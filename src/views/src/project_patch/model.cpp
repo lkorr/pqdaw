@@ -2109,12 +2109,14 @@ struct Builder {
     // TX.mixer-look: the mixer is the track's output — right of everything else the band holds (its main path and the
     // row under it), at the top (layout(): y); the master's Out after it.
     x = std::max(x, fx);
+    const float blocksEnd = std::max(x - m::kNodeGap, rowX);
     out.nodes[b.mixer].x = x;
     x += out.nodes[b.mixer].w + m::kNodeGap;
     if (b.output != kNone) {
       out.nodes[b.output].x = x;
       x += out.nodes[b.output].w + m::kNodeGap;
     }
+    if (column()) return blocksEnd;  // CI.2: the mixer is in the column (alignMixers)
     return x - m::kNodeGap;
   }
 
@@ -2128,7 +2130,7 @@ struct Builder {
     const float x0 = mx.x, y0 = mx.y;
     const doc::PatchNudge* placed = nullptr;
     if (opt.nudges != nullptr)
-      if (const auto it = opt.nudges->find(b.track.value); it != opt.nudges->end() && it->second.mixerPlaced) placed = &it->second;
+      if (const auto it = opt.nudges->find(b.track.value); it != opt.nudges->end() && it->second.mixerPlaced && !column()) placed = &it->second;
     b.mixerX0 = x0, b.mixerFollows = placed == nullptr;  // TX.drag-grow
     if (placed != nullptr) {
       mx.x = b.x0 + placed->mixerX;
@@ -2142,6 +2144,7 @@ struct Builder {
       for (const uint32_t d : b.devices) reach(d);
       mx.x = std::max(mx.x, right + m::kNodeGap);
     }
+    if (column()) mx.y = std::max(mx.y, b.y + m::kTitle + m::kColumnTop);  // CI.2: under the header's name
     if (b.output != kNone) {
       Node& o = out.nodes[b.output];
       o.x += mx.x - x0;
@@ -2170,6 +2173,7 @@ struct Builder {
 
   // TL.1: whether bands have lanes (not in a scoped model: a group's panel, the free rack).
   bool lanes() const noexcept { return !opt.scope.valid() && !opt.freeTrack.valid(); }
+  bool column() const noexcept { return opt.mixerColumn && lanes(); }  // CI.2
 
   void layout() {
     // x
@@ -2412,6 +2416,7 @@ struct Builder {
       };
       reach(b.source);
       for (const uint32_t d : b.devices) reach(d);
+      if (column()) continue;  // CI.2: those two are right of the lanes
       reach(b.mixer);
       reach(b.output);
     }
@@ -2528,16 +2533,23 @@ struct Builder {
       right = std::max(right, b.x1);
     }
     const float x0 = left + m::kLaneInset;
-    const float x1 = std::max(right - m::kLaneInset, x0 + 160.0f);
+    const float x1 = std::max(right - m::kLaneInset, x0 + (column() ? m::kColumnLaneW : 160.0f));
+    out.mixerColumn = column();
+    float headW = m::kFoldedHeadW;
+    if (column())  // CI.2: as wide as the widest band's mixer (and Out)
+      for (const Band& b : out.bands) {
+        if (b.folded || b.mixer == kNone) continue;
+        headW = std::max(headW, 2.0f * m::kColumnPad + out.nodes[b.mixer].w + (b.output != kNone ? m::kNodeGap + out.nodes[b.output].w : 0.0f));
+      }
     out.laneX0 = x0;
     out.laneX1 = x1;
     for (Band& b : out.bands) {
       b.x1 = std::max(b.x1, x1 + m::kLaneInset);
       b.baseX1 = std::max(b.baseX1, x1 + m::kLaneInset);
       b.laneY = b.y + b.h - (b.folded ? 0.0f : m::kLaneGapBelow) - b.subH - b.laneH;  // TL.2: its sub-lanes under it
-      if (b.folded) {  // CI.1
+      if (b.folded || column()) {  // CI.1, CI.2
         b.headX0 = x1 + m::kFoldedHeadGap;
-        b.headX1 = b.headX0 + m::kFoldedHeadW;
+        b.headX1 = b.headX0 + headW;
         b.x1 = b.baseX1 = b.headX1;
       }
       if (b.source != kNone && out.nodes[b.source].kind == NodeKind::Lane) {
@@ -2562,6 +2574,13 @@ struct Builder {
     for (Band& b : out.bands) {
       if (b.mixer == kNone || !b.mixerFollows) continue;
       Node& mx = out.nodes[b.mixer];
+      if (column()) {  // CI.2: in the header column, whatever a drag puts beside it (mixerFollows off: the growth leaves it)
+        const float to = b.headX0 + m::kColumnPad;
+        if (b.output != kNone) out.nodes[b.output].x += to - mx.x;
+        mx.x = b.mixerX0 = to;
+        b.mixerFollows = false;
+        continue;
+      }
       const float right = b.output != kNone ? out.nodes[b.output].x + out.nodes[b.output].w : mx.x + mx.w;
       // The band's right edge stays the lanes' (placeLanes: laneX1 + kLaneInset; reach: a block's right + 12).
       const float dx = std::max(0.0f, out.laneX1 + m::kLaneInset - 12.0f - right);

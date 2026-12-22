@@ -488,6 +488,12 @@ public:
   WorldRect frameNow(uint32_t node) const noexcept;      // a node's rect as drawn now (an opened capsule: its frame)
   // The layer the canvas draws model node `node` in (CircuitCanvas::nodeLayer: 0 in place, 1 lifted, ≥ 2 shifted).
   uint8_t liftLayerOf(uint32_t node) const noexcept { return node < liftModel_.size() ? liftModel_[node] : 0; }
+  // CI.2 (ProjectPatch::mixerColumn): how far left of its place the header column is drawn and hit now (world units, ≤ 0),
+  // so that it stays at the canvas's right edge when its own place is past it; 0 while it is in view, and zoomed in so
+  // far that it would cover more than kColumnMaxPart of the canvas. The mixers in it are a shift layer of the canvas.
+  static constexpr float kColumnMaxPart = 0.6f;
+  float columnShift() const noexcept { return columnDx_; }
+  void updateColumn(bool force = false);  // the view, the canvas's size or the scene changed
   // TX.block-drag: below this many device px across, a block is hit as if it were this size (a tiny block can be grabbed)
   // and its pins reach no further than kSmallPinReach of its size (its body is not all pins).
   static constexpr float kMinHitPx = 8.0f;
@@ -504,7 +510,14 @@ private:
   bool panLane_ = false;  // BR.AJ: the pan began over a lane (x moves the time window)
   friend class ProjectPatchView;
   ui::Cursor pressCursor(ui::Vec2 pos) const;  // T4.16c: the cursor for what a left press at `pos` would start
-  void paintFoldedHeader(ui::PaintContext& ctx, uint32_t band, bool dim);  // CI.1
+  // CI.1; CI.2: `dx` further right than its place, `placed`: in a shift layer's pass (the view has the band's shift).
+  void paintFoldedHeader(ui::PaintContext& ctx, uint32_t band, bool dim, float dx = 0.0f, bool placed = false);
+  void paintMixerColumn(ui::PaintContext& ctx);  // CI.2: this pass's headers
+  uint32_t columnBandAt(ui::Vec2 pos) const;     // CI.2: the band whose header column is under a device point (kNone: none)
+  bool columnNode(uint32_t node) const noexcept;  // CI.2: a mixer (or the master's Out) in the column
+  void shiftColumnNodes();                       // CI.2: the column's mixers into the shift layers (columnShift)
+  float columnDx_ = 0.0f;
+  bool headerClick_ = false;  // CI.2: a header was pressed: released in place it folds / unfolds its band
   void finishWire(ui::Vec2 pos);
   void finishDeviceMove(ui::Vec2 pos);
   // TX.block-drag: the dragged blocks drawn at the pointer (the lift set built on the first move and after a rebuild);

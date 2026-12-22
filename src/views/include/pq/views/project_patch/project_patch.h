@@ -459,7 +459,7 @@ struct Band {
   bool folded = false;
   // CI.1 (ticket 2026-12-21_17-45-35): a folded band reads as an arrangement track: no title strip and no ruler of its own
   // — its lane, and right of it, over its whole height, its HEADER in the track's colour (world x; 0, 0: not folded).
-  // Folded neighbours sit kFoldedGap apart.
+  // Folded neighbours sit kFoldedGap apart. CI.2: with ProjectPatch::mixerColumn an unfolded band has one too.
   float headX0 = 0, headX1 = 0;
   // TL.2: the automation sub-lanes shown under its lane (LayoutOptions::subLanes): their total height (world units), from
   // laneY + laneH down. A folded band keeps them.
@@ -473,6 +473,8 @@ struct ProjectPatch {
   float x0 = 0, y0 = 0, x1 = 0, y1 = 0;  // bounds of the bands and nodes
   float laneX0 = 0, laneX1 = 0;          // TL.1: every band's lane spans this x range (one ruler)
   uint32_t master = kNone;               // band
+  // CI.2: LayoutOptions::mixerColumn — every band's header column right of the lanes (Band::headX0 … headX1, one range).
+  bool mixerColumn = false;
   // TX.groups: the model holds only one group's contents (LayoutOptions::scope: the Device view's group panel): one band
   // (its track) without source, mixer or strip, the capsule and what is inside it. TX.free-rack: or one track's free
   // devices (LayoutOptions::freeTrack: the Device view's free-device rack).
@@ -495,6 +497,7 @@ inline constexpr float kBandGap = 12.0f;    // between bands
 // CI.1: a folded band's header right of its lane (the arrangement's track header), its gap from the lane, the gap between
 // two folded bands and the height of a folded band without a lane.
 inline constexpr float kFoldedHeadW = 300.0f, kFoldedHeadGap = 2.0f, kFoldedGap = 2.0f, kFoldedBare = 72.0f;
+inline constexpr float kColumnPad = 12.0f, kColumnTop = 20.0f, kColumnLaneW = 800.0f;  // CI.2: beside / above the column's mixers; the lanes' least width beside it
 inline constexpr float kNodeGap = 40.0f;    // between chain nodes
 inline constexpr float kFreeRowGap = 20.0f;  // TX.patching: between the chain and the free devices' row under it
 inline constexpr float kBusGap = 56.0f;     // before a summing node (room for its bus)
@@ -672,6 +675,10 @@ struct LayoutOptions {
   // height (a block placed past it still grows it), whatever its path's and its off-path row's slots would take now —
   // so the bands under it do not move either. Absent: the layout's own. Not for a folded band.
   const std::unordered_map<uint32_t, float>* bandHeights = nullptr;
+  // CI.2 (ticket 2026-12-21_20-23-15, the floating circuit): one column right of the lanes holds every band's header, and
+  // an unfolded band's mixer (and the master's Out) under it, wherever the user placed it in the other circuit views.
+  // The canvas keeps the column in view (ProjectCanvas::columnShift). Ignored in a scoped model.
+  bool mixerColumn = false;
 };
 
 // TX.mod-all: which edge of its block an anchored param's wire enters by (the one nearest the control; never the

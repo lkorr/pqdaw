@@ -1390,34 +1390,35 @@ std::optional<MatrixInfo> matrixInfo(const Project& p, DeviceId group);
 //         "Matrix" (Mix 1, Stages 2, Guard on) ─► × the per-lane decay gain ─► back into (+)
 //   (+) ─► Merge(N) ─► × kReverbWetGain ─► the dry / wet (`gain_add`: out = in + Mix · (wet − in)) ─► Out
 // THE TIMES, at param rate (N values, recomputed only in the blocks in which a knob moves):
-//   base_i  = Size · ratio_i, ratio_i the "Scatter" Spread (shape Scatter, Min 1 … Max = the preset's ratio);
-//   t_i     = ⌊max(base_i, kReverbMinTime) · sr + 0.5⌋ / sr — WHOLE samples, so the cubic read sits on a sample and loses
+//   base_i  = max(Size, kReverbTimeFloor) · ratio_i, ratio_i the "Scatter" Spread (shape Scatter, Min 1 … Max = the preset's ratio);
+//   t_i     = ⌊base_i · sr + 0.5⌋ / sr — WHOLE samples, so the cubic read sits on a sample and loses
 //             nothing while Mod is 0 (a fractional static read would damp the highs by a different amount per lane);
-//   time_i  = max(t_i + Mod · kReverbModMax · sine(phasor(Mod Rate) + phase_i), kReverbTimeFloor), Mod 0 … 1 (shown in
-//             %), phase_i the "Phases" Spread (Random).
-//   The two `max` are what gives the loop its SUB-BLOCK: whatever drives Size or Mod (a knob, automation, a cable), the
-//   Tank's newest tap is at least kReverbTimeFloor old, so the scheduler (graph/value_range.h, schedule.h "Loop") cuts
-//   the loop there and runs it in sub-blocks of ⌊kReverbTimeFloor · sr⌋ − 1 frames (383 at 48 kHz) with the Matrix's
-//   stage delays, the shelf and the gains fused inside. (The Delay Tap has no compile-time floor: its loop runs on run-time
-//   bounds, schedule.h "Run-time bounds", FD.1b.)
+//   time_i  = max(t_i + min(Mod, t_i − kReverbTimeFloor) · sine(phasor(Mod Rate) + Mod Spread · phase_i), kReverbTimeFloor),
+//             Mod 0 … 10 ms (a short lane swings no further than its own length), phase_i the "Phases" Spread (Random);
+//             Mod Spread 0: every lane swings together.
+//   THE SUB-BLOCK: the floor is far below a block, so the loop runs on run-time bounds (graph/schedule.h "Run-time bounds"):
+//   in sub-blocks as long as the shortest lane is now — the whole engine block at an ordinary Size, down to a few frames
+//   at Size 0 — with the Matrix's stage delays, the shelf and the gains fused inside.
 // DECAY (seconds, T60) and DAMP, at param rate: a lane's round trip is t_i plus the loop Matrix's stage delay, on
 //   average s = the preset's loop Smear · the mean stage fraction + (N + 1) / 2 samples (a constant of the patch), so
 //   a_i = −3 ln 10 · (t_i + s) / Decay,  gain_i = e^(a_i) = 10^(−3 (t_i + s) / Decay)   (−60 dB after Decay seconds),
 //   shelf_i = e^(a_i · Damp · kReverbDampMax): the high shelf's gain (corner "Damp Freq", Q 0.5), so above the corner the
 //   tail decays 1 + Damp · kReverbDampMax times as fast. Both ≤ 1 and the Matrix is orthogonal: the loop cannot gain.
-// The panel knobs are value blocks of the Reverb group (kReverbRoleSetting): Size, Decay, Damp, Mod, Predelay, Mix.
-// The other values are inside (open the group): the Scatter's Max (the ratio of the longest lane to the shortest), Mod
-// Rate, Damp Freq, the Diffusion's and the loop Matrix's Smear and Stages.
+// The panel knobs are value blocks of the Reverb group (kReverbRoleSetting): Size, Decay, Damp, Mod, Predelay and Mix;
+// Mod Rate, Mod Spread, Damp Freq and the input's Low Cut and High Cut (12 dB/oct, before the tank).
+// The other values are inside (open the group): the Scatter's Max (the ratio of the longest lane to the shortest), the Diffusion's and the loop Matrix's Smear and Stages.
 // PRESETS (group setting kReverbPresetSetting 1 … 3 = Room, Hall, Plate; the face's chip) are different insides behind
-// the same panel: ops::setReverb (edit_ops.h "FD.6") rebuilds the inside from reverbPreset() and keeps the six knobs.
+// the same panel: ops::setReverb (edit_ops.h "FD.6") rebuilds the inside from reverbPreset() and keeps the knobs.
 // N (kLaneCountSetting; the face's N chip, ops::setLaneCount) is 2, 4, 8 (default) or 16.
 // ReverbPreset: module_enums.h.
-enum class ReverbRole : uint8_t { None = 0, Size, Decay, Damp, Mod, Predelay, Mix };
+enum class ReverbRole : uint8_t { None = 0, Size, Decay, Damp, Mod, Predelay, Mix, ModRate, ModSpread, DampFreq, LowCut, HighCut };
+inline constexpr uint32_t kReverbRoleCount = 11;  // (None aside)
 inline constexpr std::string_view kReverbPresetSetting = "reverbPreset", kReverbRoleSetting = "reverbRole";
 inline constexpr uint32_t kReverbPresetElement = 10;  // the preset chip's panel element id (the N chip: kLaneChipElement)
-inline constexpr double kReverbMinTime = 0.010, kReverbTimeFloor = 0.008;  // seconds: the shortest lane, and with Mod
-inline constexpr double kReverbModMax = kReverbMinTime - kReverbTimeFloor;  // 2 ms
-inline constexpr double kReverbSizeMin = 0.010, kReverbSizeMax = 0.100;    // the shortest lane's delay
+inline constexpr double kReverbTimeFloor = 0.0002;                         // seconds: the Tank's shortest time (Size 0)
+inline constexpr double kReverbModMax = 0.010;                             // seconds: Mod's deepest swing
+inline constexpr double kReverbSizeMax = 0.100;                            // the shortest lane's delay (from 0)
+inline constexpr double kReverbLowCutMin = 20.0, kReverbLowCutMax = 2000.0, kReverbHighCutMin = 500.0, kReverbHighCutMax = 20000.0;
 inline constexpr double kReverbRatioMax = 4.0;                             // the Scatter's Max at most
 inline constexpr double kReverbDecayMin = 0.2, kReverbDecayMax = 30.0;
 inline constexpr double kReverbDampMax = 7.0;                              // Damp 1: the highs decay 8× as fast
@@ -1425,7 +1426,7 @@ inline constexpr double kReverbPredelayMax = 0.25;
 inline constexpr double kReverbInputGain = 0.25, kReverbWetGain = 4.0;      // 12 dB of headroom below the Guard, given back
 struct ReverbPresetValues {
   std::string_view name;
-  double size, ratio, decay, damp, dampHz, mod, modHz, predelay;  // seconds, ×, seconds, 0 … 1, Hz, 0 … 1, Hz, seconds
+  double size, ratio, decay, damp, dampHz, mod, modHz, predelay;  // seconds, ×, seconds, 0 … 1, Hz, seconds, Hz, seconds
   uint32_t diffusionStages;                                        // the input Matrix's
   double diffusionSmear, loopSmear;                                // seconds
   uint32_t phaseSeed;
@@ -1439,7 +1440,8 @@ double reverbMatrixSmear(double presetSeconds, uint32_t lanes) noexcept;
 ReverbRole reverbRole(const Device& d) noexcept;
 struct ReverbRoles {
   DeviceId group;
-  DeviceId size, decay, damp, mod, predelay, mix;  // the panel's value blocks
+  DeviceId size, decay, damp, mod, predelay, mix, modRate, modSpread, dampFreq, lowCut, highCut;  // the panel's value blocks
+  DeviceId& knob(ReverbRole role) noexcept;  // (role != None)
   DeviceId lanes, diffusion, scatter, phases, tank, damping, matrix, merge;  // Lanes, Matrices, Spreads (groups), the delay line, the shelf
 };
 struct ReverbOptions {

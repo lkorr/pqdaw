@@ -269,7 +269,8 @@ public:
   // lifted), node i in shift layer layers[i] (< offsets.size()): drawn, hit and plugged offsets[layer] (world units) from
   // their place, each layer in a pass of its own (as the lifted pass: the view shifted by its offset; paintLayer()
   // kShiftLayer0 + layer) after the scene's and before the lifted one. The same sets again (each move of a drag): only
-  // the offsets change (no allocation). Empty: none. Dropped with the lift (clearNodeDrag, a new scene).
+  // the offsets change (no allocation). Empty: none. Dropped with the lift (clearNodeDrag, a new scene). CI.2: also
+  // without a drag (nodes a host pins to the canvas's edge).
   static constexpr uint8_t kShiftLayer0 = 2;
   void setNodeShift(std::span<const uint32_t> nodes, std::span<const uint8_t> layers, std::span<const graph::Point2> offsets);
   std::span<const uint32_t> shiftedNodes() const noexcept;

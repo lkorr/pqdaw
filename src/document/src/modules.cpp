@@ -6176,12 +6176,12 @@ namespace {
 // Chaigne 1991: an FDN's total delay ≥ 0.15 · T60 for a dense modal tail — 8 lanes: Room 0.22 s, Hall 0.56 s, Plate
 // 0.26 s), frequency-dependent decay by an absorption filter per line (Jot), a diffuser before the tank (Dattorro 1997;
 // Luff, "Let's Write a Reverb", ADC 2021), slow modulation of well under a millisecond (Dattorro: ± 16 samples at about
-// 1 Hz; Mod 25 % is ± 0.5 ms), a plate bright, dense and without predelay, a hall with 20 … 30 ms of it.
+// 1 Hz; the Hall's Mod is ± 0.5 ms), a plate bright, dense and without predelay, a hall with 20 … 30 ms of it.
 constexpr ReverbPresetValues kReverbPresets[] = {
     //        size   ratio decay damp  dampHz  mod     modHz predelay stages diffSmear loopSmear seed mix
-    {"Room",  0.014, 3.0,  0.6,  0.25, 5000.0, 0.10,   0.7,  0.005,   2,     0.004,    0.0025,   11,  0.3},  // BR.AA: loop 3 → 2.5 ms
-    {"Hall",  0.034, 3.2,  2.4,  0.30, 4000.0, 0.25,   0.4,  0.025,   4,     0.004,    0.006,    23,  0.3},
-    {"Plate", 0.020, 2.4,  1.6,  0.10, 8000.0, 0.15,   1.0,  0.0,     3,     0.005,    0.004,    37,  0.3},
+    {"Room",  0.014, 3.0,  0.6,  0.25, 5000.0, 0.0002, 0.7,  0.005,   2,     0.004,    0.0025,   11,  0.3},  // BR.AA: loop 3 → 2.5 ms
+    {"Hall",  0.034, 3.2,  2.4,  0.30, 4000.0, 0.0005, 0.4,  0.025,   4,     0.004,    0.006,    23,  0.3},
+    {"Plate", 0.020, 2.4,  1.6,  0.10, 8000.0, 0.0003, 1.0,  0.0,     3,     0.005,    0.004,    37,  0.3},
 };
 
 }  // namespace
@@ -6200,18 +6200,41 @@ double reverbMatrixSmear(double presetSeconds, uint32_t lanes) noexcept {
 
 ReverbRole reverbRole(const Device& d) noexcept {
   const DeviceValue* v = d.setting(kReverbRoleSetting);
-  if (v == nullptr || v->value < 1.0 || v->value > 6.0 || v->value != std::floor(v->value)) return ReverbRole::None;
+  if (v == nullptr || v->value < 1.0 || v->value > static_cast<double>(kReverbRoleCount) || v->value != std::floor(v->value)) return ReverbRole::None;
   return static_cast<ReverbRole>(static_cast<uint8_t>(v->value));
+}
+
+DeviceId& ReverbRoles::knob(ReverbRole role) noexcept {
+  switch (role) {
+    case ReverbRole::Decay: return decay;
+    case ReverbRole::Damp: return damp;
+    case ReverbRole::Mod: return mod;
+    case ReverbRole::Predelay: return predelay;
+    case ReverbRole::Mix: return mix;
+    case ReverbRole::ModRate: return modRate;
+    case ReverbRole::ModSpread: return modSpread;
+    case ReverbRole::DampFreq: return dampFreq;
+    case ReverbRole::LowCut: return lowCut;
+    case ReverbRole::HighCut: return highCut;
+    case ReverbRole::None:
+    case ReverbRole::Size: break;
+  }
+  return size;
 }
 
 dsp::Curve reverbCurve(ReverbRole role) {
   switch (role) {
-    case ReverbRole::Size: return octave(kReverbSizeMin, kReverbSizeMax, dsp::CurveUnit::Seconds);
+    case ReverbRole::Size: return delayFromZero(kReverbSizeMax, 3.0);
+    case ReverbRole::Mod: return delayFromZero(kReverbModMax, 5.0);
+    case ReverbRole::ModRate: return rateFromZero(8.0, 7.0);  // BR21.A: from 0 Hz
+    case ReverbRole::DampFreq: return octave(500.0, 16000.0, dsp::CurveUnit::Hz);
+    case ReverbRole::LowCut: return octave(kReverbLowCutMin, kReverbLowCutMax, dsp::CurveUnit::Hz);
+    case ReverbRole::HighCut: return octave(kReverbHighCutMin, kReverbHighCutMax, dsp::CurveUnit::Hz);
     case ReverbRole::Decay: return octave(kReverbDecayMin, kReverbDecayMax, dsp::CurveUnit::Seconds);
     case ReverbRole::Predelay:
       return withUnit(dsp::curvePreset(dsp::CurvePreset::Exp0, 0.0, kReverbPredelayMax, std::log2(81.0)), dsp::CurveUnit::Seconds);
     case ReverbRole::Damp:
-    case ReverbRole::Mod:
+    case ReverbRole::ModSpread:
     case ReverbRole::Mix:
     case ReverbRole::None: break;
   }
@@ -6221,7 +6244,7 @@ dsp::Curve reverbCurve(ReverbRole role) {
 Panel reverbPanel(const ReverbRoles& r) {
   Panel p;
   p.width = 332.0f;
-  p.height = 92.0f;
+  p.height = 152.0f;
   p.elements.push_back(plate(p.width, p.height, 8.0));
   p.elements.push_back(caption(2, 10, 7, 56, 12, "Reverb"));
   p.elements.push_back(element(kReverbPresetElement, "reverbpreset", 70, 5, 138, 14, settingBinding(r.group, std::string(kReverbPresetSetting))));
@@ -6230,6 +6253,10 @@ Panel reverbPanel(const ReverbRoles& r) {
   const DeviceId knobs[] = {r.size, r.decay, r.damp, r.mod, r.predelay};  // (BR21.B: Mix is the strip's)
   for (uint32_t i = 0; i < std::size(knobs); ++i)
     p.elements.push_back(control(4 + i, "knob", 10.0f + 52.0f * static_cast<float>(i), 26, 52, 58, Sig{knobs[i], y}));
+  // The second row: the input's cuts, then what belongs to the knob above it (Damp, Mod) and Mod's spread.
+  const DeviceId more[] = {r.lowCut, r.highCut, r.dampFreq, r.modRate, r.modSpread};
+  for (uint32_t i = 0; i < std::size(more); ++i)
+    p.elements.push_back(control(11 + i, "knob", 10.0f + 52.0f * static_cast<float>(i), 86, 52, 58, Sig{more[i], y}));
   return p;
 }
 
@@ -6249,9 +6276,13 @@ BlockSet reverbBlocks(IdSource& ids, const ReverbOptions& o, ReverbRoles* roles)
   const Sig size = knob("Size", ReverbRole::Size, pv.size), decay = knob("Decay", ReverbRole::Decay, pv.decay);
   const Sig damp = knob("Damp", ReverbRole::Damp, pv.damp), mod = knob("Mod", ReverbRole::Mod, pv.mod);
   const Sig predelay = knob("Predelay", ReverbRole::Predelay, pv.predelay);
+  const Sig modRate = knob("Mod Rate", ReverbRole::ModRate, pv.modHz), modSpread = knob("Mod Spread", ReverbRole::ModSpread, 1.0);
+  const Sig dampHz = knob("Damp Freq", ReverbRole::DampFreq, pv.dampHz);
+  const Sig lowCut = knob("Low Cut", ReverbRole::LowCut, kReverbLowCutMin), highCut = knob("High Cut", ReverbRole::HighCut, kReverbHighCutMax);
   const Sig mix = k.mix(pv.mix);  // BR21.B: the strip's Mix (its default the preset's), kept as the Mix role
   addRole(k, mix, kReverbRoleSetting, static_cast<double>(ReverbRole::Mix));
   r.size = size.dev, r.decay = decay.dev, r.damp = damp.dev, r.mod = mod.dev, r.predelay = predelay.dev, r.mix = mix.dev;
+  r.modRate = modRate.dev, r.modSpread = modSpread.dev, r.dampFreq = dampHz.dev, r.lowCut = lowCut.dev, r.highCut = highCut.dev;
   auto take = [&](BlockSet set) {
     for (DevicePtr& d : set.devices) k.b.set.devices.push_back(std::move(d));
     for (Wire& w : set.wires) k.b.set.wires.push_back(std::move(w));
@@ -6259,11 +6290,15 @@ BlockSet reverbBlocks(IdSource& ids, const ReverbOptions& o, ReverbRoles* roles)
   const std::string main(kMainPort);
   auto cable = [&](const Sig& from, DeviceId to, std::string_view param) { k.b.wire(from.dev, from.port, to, param); };
 
-  // In → Predelay (a jump of the time crossfades, as the Delay Tap's) → headroom → Lanes → Diffusion.
+  // In → Predelay (a jump of the time crossfades, as the Delay Tap's) → Low Cut → High Cut → headroom → Lanes → Diffusion.
   const DeviceId pre = k.block("delay_fade", "Predelay", {{"x", k.in()}, {"time", predelay}, {"crossfade", k.k(1.0)}});
   k.setting(pre, "max", kReverbPredelayMax);
   k.setting(pre, "fade", kDelayTapFadeSeconds);
-  const Sig quiet = k.op("mul", "headroom", {{"a", Sig{pre, "out"}}, {"b", k.k(kReverbInputGain)}});
+  const DeviceId lc = k.block("svf", "Low Cut Filter", {{"x", Sig{pre, "out"}}, {"cutoff", lowCut}, {"q", k.k(0.7071)}, {"gain", k.k(1.0)}});
+  k.setting(lc, "mode", static_cast<double>(dsp::SvfMode::Highpass));
+  const DeviceId hc = k.block("svf", "High Cut Filter", {{"x", Sig{lc, "out"}}, {"cutoff", highCut}, {"q", k.k(0.7071)}, {"gain", k.k(1.0)}});
+  k.setting(hc, "mode", static_cast<double>(dsp::SvfMode::Lowpass));
+  const Sig quiet = k.op("mul", "headroom", {{"a", Sig{hc, "out"}}, {"b", k.k(kReverbInputGain)}});
   LaneModuleOptions lo;
   lo.inGroup = r.group;
   lo.lanes = lanes;
@@ -6287,7 +6322,7 @@ BlockSet reverbBlocks(IdSource& ids, const ReverbOptions& o, ReverbRoles* roles)
   const DeviceId sum = k.b.atom("add", "+ feedback");
   cable(Sig{r.diffusion, main}, sum, "a");
 
-  // The lanes' times: Size · the Scatter's ratios, not below 10 ms, on whole samples.
+  // The lanes' times: Size (not below kReverbTimeFloor) · the Scatter's ratios, on whole samples.
   SpreadOptions so;
   so.inGroup = r.group;
   so.name = "Scatter";
@@ -6301,12 +6336,12 @@ BlockSet reverbBlocks(IdSource& ids, const ReverbOptions& o, ReverbRoles* roles)
   take(spreadBlocks(ids, so, &scatter));
   r.scatter = scatter.group;
   const Sig rate{k.b.atom("sr", "sample rate"), "out"};
-  const Sig base = k.op("max", ">= 10 ms", {{"a", k.op("mul", "Size · ratio", {{"a", size}, {"b", Sig{r.scatter, main}}})}, {"b", k.k(kReverbMinTime)}});
+  const Sig least = k.op("max", ">= 0.2 ms", {{"a", size}, {"b", k.k(kReverbTimeFloor)}});
+  const Sig base = k.op("mul", "Size · ratio", {{"a", least}, {"b", Sig{r.scatter, main}}});
   const Sig samples = k.op("floor", "whole samples", {{"x", k.op("muladd", "· sr + 0.5", {{"a", base}, {"b", rate}, {"c", k.k(0.5)}})}});
   const Sig whole = k.op("div", "/ sr", {{"a", samples}, {"b", rate}});
 
-  // Mod: one slow phasor, a phase per lane (the Phases Spread), a sine each; never below 8 ms (the loop's sub-block).
-  const Sig modRate = k.val("Mod Rate", rateFromZero(8.0, 7.0), pv.modHz);  // BR21.A: from 0 Hz
+  // Mod: one slow phasor, a phase per lane (the Phases Spread), a sine each, no deeper than the lane is long.
   SpreadOptions po;
   po.inGroup = r.group;
   po.name = "Phases";
@@ -6316,10 +6351,10 @@ BlockSet reverbBlocks(IdSource& ids, const ReverbOptions& o, ReverbRoles* roles)
   SpreadRoles phases;
   take(spreadBlocks(ids, po, &phases));
   r.phases = phases.group;
-  const Sig phase = k.op("add", "+ phase", {{"a", k.op("phasor", "lfo phase", {{"hz", modRate}})}, {"b", Sig{r.phases, main}}});
+  const Sig phase = k.op("add", "+ phase", {{"a", k.op("phasor", "lfo phase", {{"hz", modRate}})}, {"b", k.op("mul", "Mod Spread · phase", {{"a", Sig{r.phases, main}}, {"b", modSpread}})}});
   const Sig lfo = k.op("sine", "lfo", {{"phase", phase}});
-  const Sig depth = k.op("mul", "Mod · 2 ms", {{"a", mod}, {"b", k.k(kReverbModMax)}});
-  const Sig time = k.op("max", ">= 8 ms", {{"a", k.op("muladd", "+ depth · lfo", {{"a", depth}, {"b", lfo}, {"c", whole}})}, {"b", k.k(kReverbTimeFloor)}});
+  const Sig depth = k.op("min", "<= the lane", {{"a", mod}, {"b", k.op("sub", "- 0.2 ms", {{"a", whole}, {"b", k.k(kReverbTimeFloor)}})}});
+  const Sig time = k.op("max", ">= 0.2 ms, swung", {{"a", k.op("muladd", "+ depth · lfo", {{"a", depth}, {"b", lfo}, {"c", whole}})}, {"b", k.k(kReverbTimeFloor)}});
 
   // Decay and Damp per lane, from the lane's round trip (its time + the loop Matrix's stage delay, on average).
   const double loopSmear = reverbMatrixSmear(pv.loopSmear, lanes);
@@ -6333,7 +6368,6 @@ BlockSet reverbBlocks(IdSource& ids, const ReverbOptions& o, ReverbRoles* roles)
   // The loop: (+) → Tank → Damping → Matrix → × decay → (+).
   r.tank = k.block("delay_cubic", "Tank", {{"x", Sig{sum, "out"}}, {"time", time}});
   k.setting(r.tank, "max", kReverbSizeMax * kReverbRatioMax + kReverbModMax + 0.01);
-  const Sig dampHz = k.val("Damp Freq", octave(500.0, 16000.0, dsp::CurveUnit::Hz), pv.dampHz);
   r.damping = k.block("svf", "Damping", {{"x", Sig{r.tank, "out"}}, {"cutoff", dampHz}, {"q", k.k(0.5)}, {"gain", shelf}});
   k.setting(r.damping, "mode", 6.0);  // high shelf
   MatrixOptions lm;
@@ -6378,19 +6412,12 @@ std::optional<ReverbInfo> reverbInfo(const Project& p, DeviceId group) {
   r.group = group;
   for (const Device* d : groupMembers(loc.track->devices, group)) {
     if (d->group != group || !isValueDevice(*d)) continue;  // (direct members only)
-    DeviceId* slot = nullptr;
-    switch (reverbRole(*d)) {
-      case ReverbRole::Size: slot = &r.size; break;
-      case ReverbRole::Decay: slot = &r.decay; break;
-      case ReverbRole::Damp: slot = &r.damp; break;
-      case ReverbRole::Mod: slot = &r.mod; break;
-      case ReverbRole::Predelay: slot = &r.predelay; break;
-      case ReverbRole::Mix: slot = &r.mix; break;
-      case ReverbRole::None: break;
-    }
-    if (slot != nullptr && !slot->valid()) *slot = d->id;
+    const ReverbRole role = reverbRole(*d);
+    if (role == ReverbRole::None) continue;
+    if (DeviceId& slot = r.knob(role); !slot.valid()) slot = d->id;
   }
-  info.complete = r.size.valid() && r.decay.valid() && r.damp.valid() && r.mod.valid() && r.predelay.valid() && r.mix.valid();
+  info.complete = true;
+  for (uint32_t i = 1; i <= kReverbRoleCount; ++i) info.complete = info.complete && r.knob(static_cast<ReverbRole>(i)).valid();
   return info;
 }
 

@@ -928,6 +928,31 @@ int selfTest(WindowApp& app, Clock::time_point windowStart) {
   frame("resize burst without events presents");
   settle();
 
+  // FS.1: full screen (F11) covers the display and presents; leaving gives the window its size back.
+  {
+    SDL_Window* win = app.window->sdl();
+    auto sync = [&](bool full) {  // the window manager may lag under load (up to 5 s)
+      settle();
+      for (int i = 0; i < 500 && ((SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN) != 0) != full; ++i) {
+        SDL_Delay(10);
+        pump(app);
+      }
+      return ((SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN) != 0) == full;
+    };
+    int w0 = 0, h0 = 0, w = 0, h = 0;
+    SDL_GetWindowSize(win, &w0, &h0);
+    check(SDL_SetWindowFullscreen(win, true) && sync(true), "window goes full screen");
+    SDL_Rect display{};
+    SDL_GetDisplayBounds(SDL_GetDisplayForWindow(win), &display);
+    SDL_GetWindowSize(win, &w, &h);
+    check(w == display.w && h == display.h, "full screen covers the display");
+    frame("full screen presents");
+    check(SDL_SetWindowFullscreen(win, false) && sync(false), "window leaves full screen");
+    SDL_GetWindowSize(win, &w, &h);
+    check(w == w0 && h == h0, "leaving full screen restores the size");
+    frame("frame after full screen presents");
+  }
+
   SDL_MinimizeWindow(app.window->sdl());
   settle();
   for (int i = 0; i < 500 && !app.window->minimized(); ++i) {  // minimise animation may lag (up to 5 s under load)

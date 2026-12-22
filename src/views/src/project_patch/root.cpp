@@ -75,6 +75,7 @@ static void canvasSize(const ProjectPatchView& v, double& lw, double& lh) noexce
 }
 
 void ProjectPatchView::viewMoved() {
+  canvas_->updateColumn();  // CI.2
   if (onLanesMoved) onLanesMoved();  // PR.2: the tethers to its lanes follow
   if (rootCheck_) return;
   rootCheck_ = true;

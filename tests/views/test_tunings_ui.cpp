@@ -217,6 +217,25 @@ TEST_CASE("menu bar: Live's six menus; items run actions with their chords; hove
   CHECK(std::none_of(rollEdit.begin(), rollEdit.end(), [](const MenuItem& m) { return m.action == "arrangement.copy"; }));
 }
 
+TEST_CASE("full screen (FS.1): F11 runs the window's handler once per press; the View menu shows its state") {
+  Ui u;
+  auto item = [&] {
+    for (const MenuItem& m : u.bar().items(3))
+      if (m.action == "view.toggleFullscreen") return m;
+    return MenuItem{};
+  };
+  CHECK(item().action == "view.toggleFullscreen");
+  CHECK_FALSE(item().checked);
+  CHECK(u.d.press("F11") == ui::KeyResult::Unhandled);  // no window, no handler
+  int runs = 0;
+  u.ctx.setViewAction("view.toggleFullscreen", [&] { u.ctx.setFullscreen(++runs % 2 == 1); });
+  CHECK(u.d.press("F11") == ui::KeyResult::Action);
+  CHECK(runs == 1);
+  CHECK(item().checked);
+  u.d.press("F11");
+  CHECK_FALSE(item().checked);
+}
+
 // SW.U1 keyboard parity: the menu bar without the pointer. F10 opens File (first item highlighted, the menu has the
 // key focus); Right / Left open the neighbouring menu, wrapping; Down / Enter run an item; Esc closes and gives the
 // focus back to the editor.
