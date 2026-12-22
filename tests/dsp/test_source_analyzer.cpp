@@ -1,0 +1,288 @@
+// VS.1: one source's analysis (pq/dsp/source_analyzer.h): cells hold the true power of sines (any frequency, any pan,
+// across the seam of the two windows) and of noise, pan is exact for a panned mono source, width tells mono, unrelated
+// and inverted channels apart, silence costs no transform, attacks stay in their column, the input's rate and
+// chunking do not matter, RtScope.
+
+#include <doctest/doctest.h>
+
+#include <cmath>
+#include <limits>
+#include <random>
+#include <vector>
+
+#include "pq/core/alloc_trap.h"
+#include "pq/core/denormal_guard.h"
+#include "pq/dsp/source_analyzer.h"
+
+using namespace pq::dsp;
+
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+
+struct Stereo {
+  std::vector<float> l, r;
+  explicit Stereo(size_t n) : l(n), r(n) {}
+};
+
+double db(double p) { return 10.0 * std::log10(std::max(p, 1e-30)); }
+
+// The columns of `x`, chunk frames per push.
+std::vector<SourceColumn> columns(SourceKernel& k, const Stereo& x, uint32_t chunk = 480, uint64_t* ffts = nullptr) {
+  SourceAnalyzer a(k);
+  std::vector<SourceColumn> out;
+  for (size_t i = 0; i < x.l.size(); i += chunk) {
+    const auto n = static_cast<uint32_t>(std::min<size_t>(chunk, x.l.size() - i));
+    a.push(x.l.data() + i, x.r.data() + i, n, [&](const SourceColumn& c) { out.push_back(c); });
+  }
+  if (ffts != nullptr) *ffts = a.transforms();
+  return out;
+}
+
+double total(const SourceColumn& c, uint32_t r0 = 0, uint32_t r1 = SourceColumn::kRows) {
+  double s = 0.0;
+  for (uint32_t r = r0; r < r1; ++r) s += c.power[r];
+  return s;
+}
+
+void addSine(Stereo& x, double sr, double hz, double gl, double gr, double phase = 0.3) {
+  for (size_t i = 0; i < x.l.size(); ++i) {
+    const double s = std::sin(2.0 * kPi * hz * static_cast<double>(i) / sr + phase);
+    x.l[i] += static_cast<float>(gl * s);
+    x.r[i] += static_cast<float>(gr * s);
+  }
+}
+
+}  // namespace
+
+TEST_CASE("source analyser: a sine's cells sum to its power at its row, any frequency and pan") {
+  pq::DenormalGuard dg;
+  for (const double sr : {44100.0, 48000.0, 96000.0, 192000.0}) {
+    SourceKernel k(sr);
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<double> u(0.0, 1.0);
+    double worst = 0.0, off = 0.0, spread = 0.0, panOff = 0.0;
+    for (int i = 0; i < 60; ++i) {
+      // Every other one in the seam (300 … 800 Hz).
+      const double hz = i % 2 != 0 ? 300.0 * std::pow(800.0 / 300.0, u(rng)) : 24.0 * std::pow(19000.0 / 24.0, u(rng));
+      const double angle = u(rng) * kPi / 2.0, amp = std::pow(10.0, -40.0 * u(rng) / 20.0);
+      const double gl = amp * std::cos(angle), gr = amp * std::sin(angle);
+      Stereo x(static_cast<size_t>(sr * 0.5));
+      addSine(x, sr, hz, gl, gr);
+      const auto cols = columns(k, x);
+      const SourceColumn& c = cols[cols.size() - 8];
+      const double want = 0.5 * (gl * gl + gr * gr);
+      worst = std::max(worst, std::fabs(db(total(c)) - db(want)));
+      // Where: the power's middle row; all of it (but 1 %) within a row of it.
+      double at = 0.0;
+      for (uint32_t r = 0; r < SourceColumn::kRows; ++r) at += (r + 0.5) * c.power[r];
+      at /= total(c);
+      const auto mid = static_cast<int>(at);
+      off = std::max(off, std::fabs(at - sourceRowOf(static_cast<float>(hz))));
+      const double near = total(c, static_cast<uint32_t>(std::max(0, mid - 1)), static_cast<uint32_t>(std::min(384, mid + 2)));
+      spread = std::max(spread, 1.0 - near / total(c));
+      const double pan = (gr * gr - gl * gl) / (gr * gr + gl * gl);
+      for (uint32_t r = 0; r < SourceColumn::kRows; ++r)
+        if (c.power[r] > 1e-4 * want) panOff = std::max(panOff, std::fabs(c.pan(r) - pan));
+      CHECK(c.width[static_cast<size_t>(mid) / 4] < 0.01f);
+    }
+    MESSAGE("rate " << sr << ": level within " << worst << " dB, row within " << off << ", outside 3 rows " << spread
+                    << ", pan within " << panOff);
+    CHECK(worst < 0.1);
+    CHECK(off < 0.75);
+    CHECK(spread < 0.01);
+    CHECK(panOff < 0.002);
+  }
+}
+
+TEST_CASE("source analyser: noise sums to its power, in every band and across the seam") {
+  pq::DenormalGuard dg;
+  constexpr double kSr = 48000.0;
+  SourceKernel k(kSr);
+  std::mt19937 rng(3);
+  std::normal_distribution<float> g(0.0f, 0.1f);
+  Stereo x(static_cast<size_t>(kSr * 20));
+  for (size_t i = 0; i < x.l.size(); ++i) {
+    x.l[i] = g(rng);
+    x.r[i] = 0.5f * g(rng);
+  }
+  const auto cols = columns(k, x);
+  std::vector<double> rows(SourceColumn::kRows, 0.0);
+  double side = 0.0;
+  size_t n = 0;
+  for (size_t c = 10; c < cols.size(); ++c, ++n)
+    for (uint32_t r = 0; r < SourceColumn::kRows; ++r) {
+      rows[r] += cols[c].power[r];
+      side += cols[c].side[r];
+    }
+  double all = 0.0;
+  for (double& p : rows) all += (p /= static_cast<double>(n));
+  const double perHz = (0.01 + 0.0025) / (kSr / 2.0);
+  CHECK(std::fabs(db(all) - db(perHz * 19980.0)) < 0.1);
+  CHECK(side / static_cast<double>(n) / all == doctest::Approx(-0.6).epsilon(0.02));
+  // Every third of the axis' 24 parts (16 rows, 0.4 octaves).
+  double worst = 0.0;
+  for (uint32_t r = 0; r < SourceColumn::kRows; r += 16) {
+    double p = 0.0;
+    for (uint32_t j = r; j < r + 16; ++j) p += rows[j];
+    const double want = perHz * (sourceRowHz(static_cast<float>(r + 16)) - sourceRowHz(static_cast<float>(r)));
+    const double e = db(p) - db(want);
+    // 20 s of noise in 6 … 50 Hz of bandwidth: the estimate itself scatters by 4.3 / sqrt(20 · Hz) dB (σ).
+    const double sigma = 4.34 / std::sqrt(20.0 * want / perHz);
+    if (std::fabs(e) - 3.0 * sigma > worst) MESSAGE("row " << r << ": " << e << " dB (sigma " << sigma << ")");
+    worst = std::max(worst, std::fabs(e) - 3.0 * sigma);
+  }
+  CHECK(worst < 0.3);
+}
+
+TEST_CASE("source analyser: width tells mono, unrelated and inverted channels apart; pan stays right") {
+  pq::DenormalGuard dg;
+  constexpr double kSr = 48000.0;
+  SourceKernel k(kSr);
+  std::mt19937 rng(5);
+  std::normal_distribution<float> g(0.0f, 0.1f);
+  auto mean = [&](auto&& gen, double& width, double& pan) {
+    Stereo x(static_cast<size_t>(kSr * 2));
+    for (size_t i = 0; i < x.l.size(); ++i) gen(x.l[i], x.r[i]);
+    const auto cols = columns(k, x);
+    double w = 0.0, p = 0.0, s = 0.0;
+    size_t n = 0;
+    for (size_t c = 40; c < cols.size(); ++c) {
+      for (uint32_t j = 24; j < SourceColumn::kWidthCells; ++j, ++n) w += cols[c].width[j];
+      for (uint32_t r = 0; r < SourceColumn::kRows; ++r) {
+        p += cols[c].power[r];
+        s += cols[c].side[r];
+      }
+    }
+    width = w / static_cast<double>(n);
+    pan = s / p;
+  };
+  double w = 0.0, p = 0.0;
+  mean([&](float& l, float& r) { l = 0.8f * (r = g(rng)); }, w, p);  // mono, a little right
+  CHECK(w < 0.001);
+  CHECK(p == doctest::Approx(0.36 / 1.64).epsilon(0.001));
+  mean([&](float& l, float& r) { r = -(l = g(rng)); }, w, p);  // inverted: in the centre, width 2
+  CHECK(w > 1.999);
+  CHECK(std::fabs(p) < 1e-4);
+  mean([&](float& l, float& r) { l = g(rng), r = g(rng); }, w, p);  // unrelated
+  CHECK(w == doctest::Approx(1.0).epsilon(0.05));
+  CHECK(std::fabs(p) < 0.02);
+  mean([&](float& l, float& r) { l = 0.0f, r = g(rng); }, w, p);  // hard right
+  CHECK(w == 0.0);
+  CHECK(p > 0.99999);
+}
+
+TEST_CASE("source analyser: silence runs no transform, the columns keep their places") {
+  pq::DenormalGuard dg;
+  SourceKernel k(48000.0);
+  SourceAnalyzer a(k, 1000.0);
+  std::vector<double> centres;
+  uint32_t sounding = 0;
+  auto sink = [&](const SourceColumn& c) {
+    centres.push_back(c.centre);
+    if (!c.silent) ++sounding;
+    if (c.silent) {
+      CHECK(total(c) == 0.0);
+    }
+  };
+  std::vector<float> zero(48000, 0.0f), tone(480);
+  a.push(zero.data(), zero.data(), 48000, sink);
+  CHECK(a.transforms() == 0);
+  a.pushSilence(480000, sink);
+  CHECK(a.transforms() == 0);
+  CHECK(sounding == 0);
+  // One 10 ms tone burst: the columns whose windows see it sound, then it rests again.
+  for (size_t i = 0; i < tone.size(); ++i) tone[i] = 0.5f * static_cast<float>(std::sin(0.1 * static_cast<double>(i)));
+  a.push(tone.data(), tone.data(), 480, sink);
+  CHECK_FALSE(a.silent());
+  a.pushSilence(48000, sink);
+  CHECK(a.silent());
+  CHECK(sounding >= 5);
+  CHECK(sounding <= 20);
+  const uint64_t ran = a.transforms();
+  CHECK(ran <= 40);
+  a.push(zero.data(), zero.data(), 48000, sink);
+  CHECK(a.transforms() == ran);
+  for (size_t i = 0; i < centres.size(); ++i) CHECK(centres[i] == 1000.0 + 512.0 * static_cast<double>(i));
+  CHECK(a.position() == 1000.0 + 48000 + 480000 + 480 + 48000 + 48000);
+  CHECK(static_cast<double>(centres.size()) == doctest::Approx((a.position() - 1000.0 - k.delayFrames()) / 512.0).epsilon(0.01));
+}
+
+TEST_CASE("source analyser: chunking changes nothing; sound after silence reads as sound after zeros; NaN does not stay") {
+  pq::DenormalGuard dg;
+  std::mt19937 rng(11);
+  std::normal_distribution<float> g(0.0f, 0.1f);
+  for (const double sr : {48000.0, 96000.0}) {
+    SourceKernel k(sr);
+    Stereo x(120000);
+    for (size_t i = 60000; i < x.l.size(); ++i) x.l[i] = g(rng), x.r[i] = g(rng);
+    const auto a = columns(k, x, 480), b = columns(k, x, 77), c = columns(k, x, 4096);
+    REQUIRE(a.size() == b.size());
+    REQUIRE(a.size() == c.size());
+    double worst = 0.0;
+    for (size_t i = 0; i < a.size(); ++i)
+      for (uint32_t r = 0; r < SourceColumn::kRows; ++r)
+        worst = std::max({worst, std::fabs(static_cast<double>(a[i].power[r] - b[i].power[r])), std::fabs(static_cast<double>(a[i].power[r] - c[i].power[r]))});
+    CHECK(worst < 1e-9);
+  }
+  SourceKernel k(48000.0);
+  Stereo x(48000);
+  addSine(x, 48000.0, 1000.0, 0.5, 0.5);
+  x.l[100] = std::numeric_limits<float>::quiet_NaN();
+  x.r[2000] = std::numeric_limits<float>::infinity();
+  const auto cols = columns(k, x);
+  for (const SourceColumn& c : cols) CHECK(std::isfinite(total(c)));
+  CHECK(std::fabs(db(total(cols[70])) - db(0.25)) < 0.1);
+  CHECK(cols[70].width[static_cast<size_t>(sourceRowOf(1000.0f)) / 4] < 0.01f);
+}
+
+TEST_CASE("source analyser: an attack lands in its own column; newest() is the same picture, half the delay earlier") {
+  pq::DenormalGuard dg;
+  SourceKernel k(48000.0);
+  CHECK(k.delayFrames() - k.newestDelayFrames() == 6 * 512);
+  CHECK(k.delayFrames() < 48000 * 0.13);
+  // A burst of a low and a high tone starting in the middle of column 60.
+  Stereo x(48000);
+  for (size_t i = 60 * 512; i < x.l.size(); ++i) {
+    const double t = static_cast<double>(i - 60 * 512) / 48000.0;
+    x.l[i] = x.r[i] = static_cast<float>(0.4 * std::sin(2 * kPi * 110.0 * t) + 0.4 * std::sin(2 * kPi * 3000.0 * t));
+  }
+  const auto cols = columns(k, x);
+  double before = 0.0;
+  for (size_t c = 0; c < 59; ++c) before += total(cols[c]);
+  const double steady = total(cols[75]);
+  CHECK(std::fabs(db(steady) - db(0.32)) < 0.1);
+  CHECK(before < 0.1 * steady);  // of 59 columns, 5 of which see it in the long window
+  SourceAnalyzer a(k);
+  SourceColumn now;
+  a.newest(now);
+  CHECK(now.silent);
+  double worst = 0.0;
+  for (size_t i = 0; i + 512 <= x.l.size(); i += 512) {
+    a.push(&x.l[i], &x.r[i], 512, [](const SourceColumn&) {});
+    a.newest(now);
+    const uint64_t c = a.computed();
+    if (c == 0) continue;
+    CHECK(now.centre == static_cast<double>((c - 1) * 512));
+    if (c > 70 && c - 1 < cols.size()) worst = std::max(worst, std::fabs(db(total(now)) - db(total(cols[c - 1]))));
+    if (c < 50) CHECK(now.silent);
+  }
+  CHECK(worst < 0.1);
+  CHECK(now.width[20] < 0.01f);
+}
+
+TEST_CASE("source analyser: push allocates nothing") {
+  pq::DenormalGuard dg;
+  SourceKernel k(96000.0);
+  SourceAnalyzer a(k);
+  std::vector<float> x(4096);
+  for (size_t i = 0; i < x.size(); ++i) x[i] = static_cast<float>(std::sin(0.05 * static_cast<double>(i)));
+  uint64_t n = 0;
+  auto sink = [&](const SourceColumn&) { ++n; };
+  CHECK(pq::alloc_trap::countRtViolations([&] {
+          for (int i = 0; i < 40; ++i) a.push(x.data(), x.data(), 4096, sink);
+          a.pushSilence(200000, sink);
+          a.push(x.data(), x.data(), 4096, sink);
+        }) == 0);
+  CHECK(n > 300);
+}

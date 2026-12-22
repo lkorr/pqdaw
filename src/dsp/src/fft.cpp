@@ -169,4 +169,27 @@ const float* RealFft::autocorrelate(const float* x, uint32_t len) noexcept {
   return in;
 }
 
+bool ComplexFft::validSize(uint32_t n) noexcept {
+  if (n < 16 || n > 65536 || n % 16 != 0) return false;
+  for (const uint32_t f : {2u, 3u, 5u})
+    while (n % f == 0) n /= f;
+  return n == 1;
+}
+
+void ComplexFft::AlignedFree::operator()(float* p) const noexcept { pffft_aligned_free(p); }
+void ComplexFft::SetupFree::operator()(PFFFT_Setup* s) const noexcept { pffft_destroy_setup(s); }
+
+ComplexFft::ComplexFft(uint32_t n) : n_(n) {
+  assert(validSize(n));
+  setup_.reset(pffft_new_setup(static_cast<int>(n), PFFFT_COMPLEX));
+  work_.reset(alignedFloats(2 * n));
+}
+
+ComplexFft::~ComplexFft() = default;
+
+void ComplexFft::forward(const float* z, float* out) noexcept {
+  assert(((reinterpret_cast<uintptr_t>(z) | reinterpret_cast<uintptr_t>(out)) & 15u) == 0);
+  pffft_transform_ordered(setup_.get(), z, out, work_.get(), PFFFT_FORWARD);
+}
+
 }  // namespace pq::dsp
