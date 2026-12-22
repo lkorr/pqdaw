@@ -1320,6 +1320,10 @@ public:
   bool ungroupSelection();  // Ctrl+Shift+G: the selected groups (or the groups of the selected members)
   // A device into a group (invalid: out of its group; a device of the series leaves it first): one undo step.
   bool setDeviceGroup(doc::DeviceId device, doc::DeviceId group);
+  // The same for a block dropped out of its group, or into circuit area `group`: its centre at world point `at`, then the
+  // overlap rule. (AQ.7: not in between: the slot the block gets first may be another block's, and the push that parts
+  // the two took it back there from where it was dropped.)
+  bool regroupAt(doc::DeviceId device, doc::DeviceId group, graph::Point2 at);
   // BR.H (user 2026-11-20: "highlighting a few modules and trying to put them into the instrument group should shrink
   // them down and try to fit them in"): blocks dropped into opened group `group` (world move dx, dy: where the drag
   // left them) join it — one undo step — keeping their arrangement, scaled by one factor so they fit the group's inner

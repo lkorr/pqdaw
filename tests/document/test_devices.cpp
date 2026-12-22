@@ -254,16 +254,13 @@ TEST_CASE("devices: add, reorder, remove, deactivate, copy / paste, duplicate ar
   REQUIRE(drive.valid());
   c.edit(ops::setDeviceParam(*c.store.current(), drive, kv, 0.75));
   // Copy / paste onto the group (fresh ids, the same values, the group's blocks with it), then duplicate there.
-  std::vector<DevicePtr> clip{c.onPath(c.midi, 2)};
-  REQUIRE(clip[0]->id == sat);
+  REQUIRE(c.onPath(c.midi, 2)->id == sat);
+  const Result<DeviceSet> clip = ops::copyDevices(*c.store.current(), std::vector<DeviceId>{sat});
+  REQUIRE(clip.ok());
   const size_t satBlocks = groupMembersDeep(c.track(c.midi).devices, sat).size();
-  const ops::Edit pasted = c.edit(ops::pasteDevices(*c.store.current(), c.store.ids(), c.group, clip));
-  REQUIRE_FALSE(pasted.devices.empty());
-  DeviceId copyId;  // the pasted group (the Edit lists its blocks too)
-  for (const DeviceId id : pasted.devices)
-    if (const Device* x = findDevice(*c.store.current(), id).device; x != nullptr && isGroupDevice(*x) && !x->group.valid())
-      copyId = id;
-  REQUIRE(copyId.valid());
+  const ops::Edit pasted = c.edit(ops::pasteDevices(*c.store.current(), c.store.ids(), c.group, *clip));
+  REQUIRE(pasted.devices.size() == 1);
+  const DeviceId copyId = pasted.devices.front();  // the pasted group
   const Device& copy = *findDevice(*c.store.current(), copyId).device;
   CHECK(copy.id != sat);
   CHECK(copy.name == "Saturator");
@@ -276,8 +273,8 @@ TEST_CASE("devices: add, reorder, remove, deactivate, copy / paste, duplicate ar
   c.edit(ops::duplicateDevices(*c.store.current(), c.store.ids(), std::vector<DeviceId>{copy.id}));
   CHECK(c.chain(c.group) == std::vector<std::string>{"Saturator(off)", "Saturator(off)"});
   // Pasting an instrument onto a group is refused.
-  std::vector<DevicePtr> instClip{instrumentEngine(c.store.ids().device())};
-  CHECK_FALSE(ops::pasteDevices(*c.store.current(), c.store.ids(), c.group, instClip).ok());
+  CHECK_FALSE(ops::pasteDevices(*c.store.current(), c.store.ids(), c.group,
+                                ops::singleDevice(instrumentEngine(c.store.ids().device()))).ok());
   // Remove.
   c.edit(ops::deleteDevices(*c.store.current(), std::vector<DeviceId>{utility, sat}));
   CHECK(c.chain(c.midi) == std::vector<std::string>{"Operator"});

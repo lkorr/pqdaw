@@ -29,6 +29,7 @@
 //
 // UI thread only.
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -85,6 +86,7 @@ public:
   bool movedRects(std::vector<ui::Rect>& out) override;
   bool needsPrepare(float pxPerUnit) const noexcept override;
   bool prepare(float pxPerUnit) override;
+  bool preparedRects(std::vector<ui::Rect>& out) const override;  // AQ.6: the elements that got a tile
   void attach(FaceHost* host) override;
   // GU.5b: an element's floating popup (the dial's range and curve) and the elements' voices (the phase orbit's dots).
   std::optional<ui::Rect> popupRect() const noexcept override;
@@ -186,10 +188,14 @@ public:
   bool sync();
   // GU.13: the rects (panel units) of the shown elements whose live key (Element::liveKey) changed since the last call,
   // or that were shown or hidden; false: no keys yet (the first call, a rebuild): repaint the whole panel.
-  // BR.V: `elsewhere`: the change was only params of devices outside this panel's group (PanelHost::notifyChanged):
-  // an element without a key of its own (Element::kAnyChange: an engine's display, a trace, an embedded panel) shows
-  // none of them and is left alone; the controls are compared as ever.
-  bool changedRects(std::vector<ui::Rect>& out, bool elsewhere = false);
+  // What changed decides for the elements without a key of their own (Element::kAnyChange: an engine's display, a trace, an
+  // embedded panel); the others are compared as ever.
+  //   Any        the document or a control: repainted
+  //   Elsewhere  BR.V: only params of devices outside this panel's group (PanelHost::notifyChanged): they show none of
+  //              them, left alone
+  //   Live       AQ.6: only live modulation (a ghost, a live range): what of them shows it (Element::modulatedRects)
+  enum class Change : uint8_t { Any, Elsewhere, Live };
+  bool changedRects(std::vector<ui::Rect>& out, Change what = Change::Any);
   PanelTarget& target() const noexcept { return *target_; }
   size_t elementCount() const noexcept { return elements_.size(); }
   Element& element(size_t i) const noexcept { return *elements_[i]; }
@@ -238,11 +244,26 @@ private:
   bool stepSubControl(ui::Key k, bool fine);
   mutable std::vector<int8_t> memo_;
   float tilesWanted_ = 0.0f;  // the scale the last paint missed tiles at (0: none missing)
+  std::vector<uint8_t> untiled_;     // AQ.6: per element: a static layer was drawn without the tile it gets next (prepare)
+  std::vector<ui::Rect> prepared_;   // … those the last prepare() made tiles for
+  // AQ.6: a static layer whose picture moves (Fold dragged on a Wavetable: its stack is another at each step) is drawn
+  // directly and gets its tile when a key stays or comes back; a tile per step cost a raster pass and was used once.
+  static constexpr uint32_t kSeenLayers = 8;
+  struct LayerSeen {
+    uint64_t key = 0, frame = 0;  // at its last paint without a tile
+    bool moving = false;
+  };
+  std::vector<LayerSeen> layerSeen_;   // per element kSeenLayers (a later layer shares the last)
+  std::array<uint64_t, 16> passed_{};  // the last keys seen moving
+  uint32_t passedAt_ = 0;
+  LayerSeen& layerSeen(size_t i, uint32_t layer);
+  bool layerMoves(size_t i, uint32_t layer, uint64_t key, uint64_t frame);
   Stats stats_;
   std::vector<uint64_t> liveKeys_;  // GU.13: per element, its live key at the last changedRects (0: hidden)
   std::vector<uint8_t> moved_;      // PX.4: per element, its live layer moved since the last movedRects
   std::vector<ui::Rect> movedScratch_;
   void markMoved(size_t i);
+  void addLocal(size_t i, std::vector<ui::Rect>& out) const;  // movedScratch_ (element i's own rects) in panel units
   // bug-mod-ghost: whether a control on the panel is modulated (cached per target revision and panel), whether the last
   // paint's displays read a ghost, the modulation serial at the last pollGhosts.
   bool modulatedControls() const;
@@ -263,7 +284,9 @@ private:
     ui::Rect control;  // the control's rect (panel units)
     DepthTrack track;
     uint32_t arcs = 0;
+    DepthLive live;  // AQ.6: the live range it was drawn with
   };
+  DepthLive liveOf(const doc::Binding& b) const;  // MD.5: the range the modulation sweeps now (the host's ring)
   void addRings(size_t element, std::vector<Ring>& out) const;  // element i's rings now, appended
   int32_t ringControlAt(ui::Vec2 local, float pxPerUnit) const noexcept;  // the ring whose control or ring `local` is over
   bool setRingHot(int32_t ring);                               // true: what is lit changed
@@ -420,6 +443,8 @@ public:
   // The document changed: repaint (and re-sync a group panel). BR.V: `elsewhere`: only params of devices that are not
   // in this panel's group changed (and no rack's macro) — GroupPanelFace::changedRects.
   void notifyChanged(bool elsewhere = false);
+  // AQ.6: only live modulation moved something (a ghost; a ring set through PanelTarget::setModulation).
+  void notifyModulated();
   // GU.13: the face's voices may have become live (a note while nothing animated): it polls again.
   void wake();
   // OP.2: the same without a repaint: arms the readout poll when it is not running (nothing while it is). For a caller
@@ -457,6 +482,7 @@ private:
   // PX.4: a poll moved the face: damage Face::movedRects (the elements that moved), else the whole panel.
   void damageMoved();
   void damageFaceRects(const std::vector<ui::Rect>& rs);  // face-local rects, mapped and clipped to the widget
+  void damageChanged(GroupPanelFace::Change what);
   std::vector<ui::Rect> movedRects_;
   std::unique_ptr<Face> face_;
   int32_t hover_ = Face::kNone;

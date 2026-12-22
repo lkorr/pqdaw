@@ -572,12 +572,15 @@ const graph::Patch* builtinBlockPatch(const Device& d) {
 // kind, params) and kept for the library's life.
 const DeviceLibrary::PluginEntry* DeviceLibrary::pluginEntry(const Device& d) const {
   if (!d.plugin) return nullptr;
+  std::lock_guard<std::mutex> lock(pluginMu_);
+  for (const PluginSeen& s : pluginSeen_)
+    if (s.kind == d.kind && !s.ref.owner_before(d.plugin) && !d.plugin.owner_before(s.ref)) return s.entry;
+  std::erase_if(pluginSeen_, [](const PluginSeen& s) { return s.ref.expired(); });
   std::string key = d.patch + (d.kind == DeviceKind::Instrument ? "|i|" : "|e|") + std::to_string(d.plugin->sidechainIn);
   for (const PluginParamRef& p : d.plugin->params)
     key += "|" + std::to_string(p.id) + ":" + p.name + ":" + std::to_string(p.defaultValue) + ":" + std::to_string(p.steps);
-  std::lock_guard<std::mutex> lock(pluginMu_);
   auto it = plugins_.find(key);
-  if (it != plugins_.end()) return it->second.get();
+  if (it != plugins_.end()) return pluginSeen_.push_back({d.plugin, d.kind, it->second.get()}), it->second.get();
   auto e = std::make_unique<PluginEntry>();
   Device shown = d;
   shown.id = DeviceId{};
@@ -591,7 +594,9 @@ const DeviceLibrary::PluginEntry* DeviceLibrary::pluginEntry(const Device& d) co
   e->info.outWidth = 2;
   for (graph::NodeIndex n = 0; n < e->patch.nodeCount(); ++n)
     if (e->patch.node(n).kind == graph::NodeKind::Param) e->info.params.push_back(paramInfo(e->patch, n));
-  return plugins_.emplace(std::move(key), std::move(e)).first->second.get();
+  const PluginEntry* made = plugins_.emplace(std::move(key), std::move(e)).first->second.get();
+  pluginSeen_.push_back({d.plugin, d.kind, made});
+  return made;
 }
 
 const graph::Patch* DeviceLibrary::patchOf(const Device& d) const {

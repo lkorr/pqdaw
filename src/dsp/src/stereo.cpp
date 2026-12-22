@@ -165,11 +165,18 @@ uint32_t CrossSpectrum::push(const float* l, const float* r, uint32_t n) noexcep
   return ran;
 }
 
+void CrossSpectrum::newest(int ch, uint32_t n, const float* w) noexcept {
+  const float* h = hist_[ch].data();
+  float* out = in_.data();
+  const uint32_t start = (at_ - n) & mask_, first = std::min(n, mask_ + 1 - start);  // (two runs of the ring)
+  for (uint32_t i = 0; i < first; ++i) out[i] = h[start + i] * w[i];
+  for (uint32_t i = first; i < n; ++i) out[i] = h[i - first] * w[i];
+}
+
 void CrossSpectrum::frame() noexcept {
   const uint32_t N = cfg_.fftSize;
   for (int ch = 0; ch < 2; ++ch) {
-    const uint32_t start = (at_ - N) & mask_;  // the newest N samples
-    for (uint32_t i = 0; i < N; ++i) in_[i] = hist_[ch][(start + i) & mask_] * win_[i];
+    newest(ch, N, win_.data());
     fft_->forward(in_.data(), re_[ch].data(), im_[ch].data());
   }
   ++frames_;
@@ -177,7 +184,9 @@ void CrossSpectrum::frame() noexcept {
   const float hopSec = static_cast<float>(cfg_.hop / cfg_.sampleRate);
   auto coef = [&](float ms) { return 1.0f - std::exp(-hopSec / std::max(1e-4f, ms * 0.001f)); };
   const float aAtk = coef(cfg_.attackMs), aRel = coef(cfg_.releaseMs), aCoh = coef(cfg_.coherenceMs);
+  const float moving = 0.32f / hopSec;  // (60 at 256 samples of 48 kHz: the same speed damps alike at any hop)
   const bool glow = (cfg_.parts & kStereoGlow) != 0, after = (cfg_.parts & kStereoAfterglow) != 0;
+  const bool mono = (cfg_.parts & kStereoMono) != 0;
   const float dbSpan = std::max(1.0f, cfg_.ceilDb - cfg_.floorDb);
   const float hAtk = 1.0f - std::exp(-hopSec / std::max(0.005f, cfg_.heatAttackS));
   const float hRel = 1.0f - std::exp(-hopSec / std::max(0.01f, cfg_.heatDecayS));
@@ -206,14 +215,15 @@ void CrossSpectrum::frame() noexcept {
       widthNow = 1.0f - coh;
     }
     s.coherence = coh;
-    const double at = a.sL + a.sR;
-    s.monoDb = at > 1e-24 ? static_cast<float>(10.0 * std::log10(std::max(at + 2.0 * a.xRe, 1e-12 * at) / at)) : 0.0f;
-    s.phaseDeg = (a.xRe != 0.0 || a.xIm != 0.0) ? static_cast<float>(std::atan2(a.xIm, a.xRe) * 180.0 / kPi) : 0.0f;
+    if (mono) {
+      const double at = a.sL + a.sR;
+      s.monoDb = at > 1e-24 ? static_cast<float>(10.0 * std::log10(std::max(at + 2.0 * a.xRe, 1e-12 * at) / at)) : 0.0f;
+    }
     s.db += (db - s.db) * (db > s.db ? aAtk : aRel);
     if (!cfg_.holdPos || db > cfg_.floorDb) {
       const float prev = s.pos;
       s.pos += (pos - s.pos) * aRel;
-      const float damp = 1.0f / (1.0f + std::fabs(s.pos - prev) * 60.0f);  // moving content keeps its shape
+      const float damp = 1.0f / (1.0f + std::fabs(s.pos - prev) * moving);  // moving content keeps its shape
       s.width += (widthNow - s.width) * aCoh * damp;
     }
     if (after) {
@@ -247,8 +257,7 @@ void CrossSpectrum::track(float hopSec) noexcept {
   const uint32_t M = cfg_.peakFft, bins = M / 2 + 1;
   assert(peakWin_.size() == M && power_.size() == bins && in_.size() >= M && hist_[0].size() >= M);
   for (int ch = 0; ch < 2; ++ch) {
-    const uint32_t start = (at_ - M) & mask_;
-    for (uint32_t i = 0; i < M; ++i) in_[i] = hist_[ch][(start + i) & mask_] * peakWin_[i];
+    newest(ch, M, peakWin_.data());
     peakFft_->forward(in_.data(), pre_[ch].data(), pim_[ch].data());
   }
   for (uint32_t b = 0; b < bins; ++b)

@@ -86,8 +86,31 @@ VoiceContexts voiceContexts(const Project& p) {
   if (!feeds.empty())
     for (const Wire& w : cables)
       if (!w.fromNoteSource() && w.to.valid() && !w.toMixer() && (w.param.empty() || w.param == "x")) signalFed.insert(w.to.value);
-  // The context of block `d` on track `t` whose main path head is `head`, or false.
-  auto contextFor = [&](const Track& t, const Device& d, const Device* head, bool onPath, VoiceContext& c) {
+  // AQ.6: a track's devices by index: each one's group, and each group's members in list order (it was a walk over the
+  // whole track per device and level: 5 million steps a call on a track of 2,500 devices, several calls a Device view sync).
+  std::unordered_map<uint32_t, int32_t> indexOf;
+  std::vector<int32_t> parent, child, next;
+  auto index = [&](const Track& t) {
+    const auto n = static_cast<int32_t>(t.devices.size());
+    indexOf.clear();
+    indexOf.reserve(t.devices.size());
+    for (int32_t i = 0; i < n; ++i) indexOf.emplace(t.devices[static_cast<size_t>(i)]->id.value, i);
+    parent.assign(t.devices.size(), -1);
+    child.assign(t.devices.size(), -1);
+    next.assign(t.devices.size(), -1);
+    for (int32_t i = n; i-- > 0;) {
+      const DeviceId g = t.devices[static_cast<size_t>(i)]->group;
+      const auto it = g.valid() ? indexOf.find(g.value) : indexOf.end();
+      if (it == indexOf.end() || it->second == i) continue;
+      const auto k = static_cast<size_t>(i), p1 = static_cast<size_t>(it->second);
+      parent[k] = it->second;
+      next[k] = child[p1];
+      child[p1] = i;
+    }
+  };
+  std::vector<std::pair<int32_t, uint32_t>> walk;
+  // The context of block `d` (device `at` of track `t`) whose main path head is `head`, or false.
+  auto contextFor = [&](const Track& t, int32_t at, const Device& d, const Device* head, bool onPath, VoiceContext& c) {
     const Wire* cross = nullptr;
     const Wire* own = nullptr;
     if (const auto it = feeds.find(d.id.value); it != feeds.end())
@@ -118,7 +141,14 @@ VoiceContexts voiceContexts(const Project& p) {
     }
     // BR22.C: its content reads the notes: a notes cable across its edge into a member (instrument_groups.h).
     if (feeds.empty() || onPath || signalFed.count(d.id.value) != 0) return false;
-    for (const Device* m : groupMembersDeep(t.devices, d.id)) {
+    walk.clear();  // its members at any depth (kMaxGroupDepth, as DeviceIndex::contains; the order does not matter here)
+    if (const int32_t c0 = child[static_cast<size_t>(at)]; c0 >= 0) walk.emplace_back(c0, 1u);
+    while (!walk.empty()) {
+      const auto [i, depth] = walk.back();
+      walk.pop_back();
+      if (next[static_cast<size_t>(i)] >= 0) walk.emplace_back(next[static_cast<size_t>(i)], depth);
+      if (child[static_cast<size_t>(i)] >= 0 && depth < kMaxGroupDepth) walk.emplace_back(child[static_cast<size_t>(i)], depth + 1);
+      const Device* m = t.devices[static_cast<size_t>(i)].get();
       if (!m->active) continue;
       const auto it = feeds.find(m->id.value);
       if (it == feeds.end() || (isGroupDevice(*m) && (inRead.count(m->id.value) == 0 || playsWholeNotes(t.devices, m->id)))) continue;
@@ -147,46 +177,42 @@ VoiceContexts voiceContexts(const Project& p) {
     // groups"): only the OUTERMOST group fed notes is an instrument — a group inside one is a plain member that runs
     // per note because its parent does (it never voices again); a group fed notes inside a plain group is one. Outer
     // groups first (by depth), so a group's ancestors are decided before it.
-    std::vector<std::pair<uint32_t, const Device*>> byDepth;
-    for (const DevicePtr& d : t.devices) {
-      if (!isGroupDevice(*d) || !d->active) continue;  // (a switched-off group plays nothing)
+    if (std::none_of(t.devices.begin(), t.devices.end(), [](const DevicePtr& d) { return isGroupDevice(*d) && d->active; })) return;
+    index(t);
+    std::vector<std::pair<uint32_t, int32_t>> byDepth;
+    for (int32_t i = 0; i < static_cast<int32_t>(t.devices.size()); ++i) {
+      const Device& d = *t.devices[static_cast<size_t>(i)];
+      if (!isGroupDevice(d) || !d.active) continue;  // (a switched-off group plays nothing)
       uint32_t depth = 0;
       bool off = false;  // GU.11: inside a switched-off group: nothing of it plays either
-      for (const Device* at = d.get(); at != nullptr && at->group.valid() && depth < kMaxGroupDepth; ++depth) {
-        const int32_t gi = t.deviceIndex(at->group);
-        at = gi >= 0 ? t.devices[static_cast<size_t>(gi)].get() : nullptr;
-        off = off || (at != nullptr && !at->active);
-      }
-      if (!off) byDepth.emplace_back(depth, d.get());
+      for (int32_t at = parent[static_cast<size_t>(i)]; at >= 0 && depth < kMaxGroupDepth; at = parent[static_cast<size_t>(at)], ++depth)
+        off = off || !t.devices[static_cast<size_t>(at)]->active;
+      if (!off) byDepth.emplace_back(depth, i);
     }
     std::stable_sort(byDepth.begin(), byDepth.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-    // The instrument group `d` sits in at any depth (its outermost such group), or kNone.
-    auto contextAbove = [&](const Device& d) -> uint32_t {
-      uint32_t found = UINT32_MAX;
-      const Device* at = &d;
-      for (uint32_t step = 0; at->group.valid() && step < kMaxGroupDepth; ++step) {
-        if (const auto it = out.byBlock.find(at->group.value); it != out.byBlock.end()) found = it->second;
-        const int32_t gi = t.deviceIndex(at->group);
-        if (gi < 0) break;
-        at = t.devices[static_cast<size_t>(gi)].get();
-      }
+    // The instrument group device `i` sits in at any depth (its outermost such group), or kNone.
+    std::vector<uint32_t> contextOf(t.devices.size(), UINT32_MAX);  // (of the blocks that are one)
+    auto contextAbove = [&](int32_t i) -> uint32_t {
+      uint32_t found = UINT32_MAX, step = 0;
+      for (int32_t at = parent[static_cast<size_t>(i)]; at >= 0 && step < kMaxGroupDepth; at = parent[static_cast<size_t>(at)], ++step)
+        if (contextOf[static_cast<size_t>(at)] != UINT32_MAX) found = contextOf[static_cast<size_t>(at)];
       return found;
     };
-    std::unordered_set<uint32_t> groups;
-    for (const auto& [depth, d] : byDepth) {
-      if (depth > 0 && contextAbove(*d) != UINT32_MAX) continue;  // inside an instrument group: a plain member
+    bool found = false;
+    for (const auto& [depth, i] : byDepth) {
+      if (depth > 0 && contextAbove(i) != UINT32_MAX) continue;  // inside an instrument group: a plain member
+      const Device& d = *t.devices[static_cast<size_t>(i)];
       VoiceContext c;
-      if (!contextFor(t, *d, head, path.contains(d->id), c)) continue;
-      const auto i = static_cast<uint32_t>(out.list.size());
+      if (!contextFor(t, i, d, head, path.contains(d.id), c)) continue;
+      contextOf[static_cast<size_t>(i)] = static_cast<uint32_t>(out.list.size());
+      out.byBlock.emplace(d.id.value, static_cast<uint32_t>(out.list.size()));
       out.list.push_back(c);
-      out.byBlock.emplace(d->id.value, i);
-      groups.insert(d->id.value);
+      found = true;
     }
-    if (!groups.empty())
-      for (const DevicePtr& d : t.devices)
-        if (d->group.valid())
-          if (const uint32_t ctx = contextAbove(*d); ctx != UINT32_MAX)
-            out.byMember.emplace(d->id.value, ctx);  // GU.2: a member at any depth runs in its outermost instrument group
+    if (found)
+      for (int32_t i = 0; i < static_cast<int32_t>(t.devices.size()); ++i)
+        if (const uint32_t ctx = contextAbove(i); ctx != UINT32_MAX)
+          out.byMember.emplace(t.devices[static_cast<size_t>(i)]->id.value, ctx);  // GU.2: a member at any depth runs in its outermost instrument group
   });
   return out;
 }

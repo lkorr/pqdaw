@@ -184,9 +184,13 @@ TEST_CASE("serialize: values JSON cannot hold are save errors with the JSON path
     Track t = *p->tracks[1];
     t.name = "bad \xFF utf8";
     p->tracks[1] = std::make_shared<const Track>(t);
+    // AQ.4: not a refusal any more. A name (a MIDI file's, say) must not stop every save and autosave of the project; it
+    // is written with U+FFFD for each byte that is no UTF-8.
     Result<std::string> r = serializeProject(*p);
-    REQUIRE_FALSE(r.ok());
-    CHECK(r.error().message == "$.tracks[1].name: string is not valid UTF-8");
+    REQUIRE(r.ok());
+    Result<LoadedProject> back = parseProject(*r);
+    REQUIRE(back.ok());
+    CHECK(back->project->tracks[1]->name == "bad \xEF\xBF\xBD utf8");
   }
   p = std::make_shared<Project>(f.doc());
   {

@@ -228,6 +228,7 @@ TEST_CASE("stereo faces: held while painted, the request their options make, wha
       CHECK(s.bandCorrelation[1] == doctest::Approx(1.0).epsilon(1e-3));
     } else if (t == &meta::stereoImageType()) {
       CHECK(s.config.fftSize == 4096);
+      CHECK(s.config.hop == 512);  // AQ.6
       CHECK(s.config.parts == 0u);
       CHECK(near(s.points, 1000.0f).coherence > 0.99f);
       s = rig.play(2.0, {.pan = -0.7});
@@ -235,6 +236,7 @@ TEST_CASE("stereo faces: held while painted, the request their options make, wha
       REQUIRE(stereoTestControl(*rig.face, "mode", 2.0));  // heat map: the tracker
       s = rig.play(1.0, {.pan = -0.7});
       CHECK((s.config.parts & dsp::kStereoParticles) != 0);
+      CHECK(s.config.hop == 256);  // (its dots' trails and births count in analyses)
       CHECK(s.particles >= 1);
       REQUIRE(stereoTestControl(*rig.face, "mode", 1.0));  // glow: the grid
       s = rig.play(0.5, {.pan = -0.7});

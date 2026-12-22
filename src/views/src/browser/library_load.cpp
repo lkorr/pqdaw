@@ -14,7 +14,9 @@
 #include "pq/document/edit_panels.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/modules.h"
+#include "pq/document/modules_effects.h"
 #include "pq/document/modules_imager.h"
+#include "pq/document/racks.h"
 #include "pq/document/meta.h"
 #include "pq/document/note_devices.h"
 #include "pq/document/plugin_devices.h"
@@ -63,6 +65,13 @@ Result<doc::PresetFile> presetOfFile(std::string_view path) {
   return doc::parsePreset(*text, path);
 }
 
+// AQ.7: the name module `key`'s presets go under ("" unknown).
+std::string_view moduleNameOf(std::string_view key) noexcept {
+  if (key == doc::kDefaultInstrumentKey) return doc::kDefaultInstrumentName;
+  const doc::ModuleInfo* m = doc::findModule(key);
+  return m != nullptr ? m->name : std::string_view{};
+}
+
 // The device a preset file holds (its own ids: cloned on load).
 Result<doc::DevicePtr> deviceOfFile(std::string_view path) {
   auto f = presetOfFile(path);
@@ -79,7 +88,7 @@ std::optional<doc::PluginRef> catalogPlugin(const ViewContext& ctx, std::string_
 
 // VP.7: a plugin device's preset (one device, its state): pasted at the slot, the state handed to its instance.
 Result<doc::DeviceId> pastePluginPreset(ViewContext& ctx, doc::DevicePtr d, std::vector<uint8_t> state, DeviceSlot at) {
-  auto e = doc::ops::pasteDevices(*ctx.doc(), ctx.store().ids(), at.track, std::span<const doc::DevicePtr>(&d, 1), at.index);
+  auto e = doc::ops::pasteDevices(*ctx.doc(), ctx.store().ids(), at.track, doc::ops::singleDevice(std::move(d)), at.index);
   auto id = firstDevice(ctx, e);
   if (id) ctx.seedPluginState(*id, std::move(state));
   return id;
@@ -168,6 +177,29 @@ Result<doc::DeviceId> intoChain(ViewContext& ctx, DeviceSlot at, const std::func
 }
 }  // namespace
 
+std::string presetItemOf(const ViewContext& ctx, doc::DeviceId device) {
+  const doc::Device* d = ctx.findDevice(device).device;
+  if (d == nullptr) return {};
+  if (const std::optional<doc::RackInfo> r = doc::rackOf(*ctx.doc(), device))
+    return std::string(r->instrument ? doc::kInstrumentRack : doc::kAudioEffectRack);
+  if (!doc::isGroupDevice(*d)) return d->patch;
+  return d->module.empty() ? std::string() : std::string(doc::kModuleItemPrefix) + d->module;
+}
+
+bool hasDefaultPreset(const ViewContext& ctx, doc::DeviceId device) {
+  const std::string item = presetItemOf(ctx, device);
+  if (item.empty() || item == doc::kInstrumentRack || item == doc::kAudioEffectRack) return false;
+  if (!item.starts_with(doc::kModuleItemPrefix)) return true;
+  const doc::ModuleInfo* m = doc::findModule(std::string_view(item).substr(doc::kModuleItemPrefix.size()));
+  return m != nullptr && m->noteDevice.empty();
+}
+
+doc::BlockSet newModuleBlocks(ViewContext& ctx, const doc::ModuleInfo& m) {
+  if (m.noteDevice.empty())
+    if (const auto def = ctx.library().defaultBlocks(m.name, std::string(doc::kModuleItemPrefix) + std::string(m.key))) return *def;
+  return doc::moduleBlocks(m.kind);
+}
+
 Result<doc::DeviceId> addCatalogDevice(ViewContext& ctx, std::string_view patch, doc::DeviceKind kind, DeviceSlot at) {
   if (at.chain.valid())
     return intoChain(ctx, at, [&](DeviceSlot off) { return addCatalogDevice(ctx, patch, kind, off); });
@@ -209,9 +241,12 @@ Result<doc::DeviceId> addCatalogDevice(ViewContext& ctx, std::string_view patch,
         return Error{ErrorCode::InvalidArgument, "instruments go on MIDI tracks", {}};
       if (!m->noteDevice.empty())  // DR.4: a preset with a note device (Drum Machine) goes on the path whole
         return firstDevice(ctx, doc::ops::addDevice(p, ctx.store().ids(), at.track, std::string(patch), doc::DeviceKind::Instrument));
-      return firstDevice(ctx, doc::ops::pasteBlocksAtNotes(p, ctx.store().ids(), at.track, doc::moduleBlocks(m->kind)));
+      return firstDevice(ctx, doc::ops::pasteBlocksAtNotes(p, ctx.store().ids(), at.track, newModuleBlocks(ctx, *m)));
     }
-    // GU.11: an effect module goes onto the path at the slot (its group: one block of the chain).
+    // GU.11: an effect module goes onto the path at the slot (its group: one block of the chain). AQ.7: with its default
+    // preset, that one's blocks.
+    if (const auto def = m->noteDevice.empty() ? ctx.library().defaultBlocks(m->name, patch) : nullptr)
+      return firstDevice(ctx, doc::ops::pasteDevices(p, ctx.store().ids(), at.track, doc::ops::deviceSetOf(*def), at.index));
     return firstDevice(ctx, doc::ops::addDevice(p, ctx.store().ids(), at.track, std::string(patch), doc::DeviceKind::AudioEffect, at.index));
   }
   if (patch.starts_with(doc::kMetaDevicePrefix)) {  // TMM.10: a chain meta device, its kind from the slot
@@ -222,29 +257,31 @@ Result<doc::DeviceId> addCatalogDevice(ViewContext& ctx, std::string_view patch,
     if (doc::DevicePtr def = ctx.library().defaultPreset(deviceDisplayName(ctx, patch), patch); def && def->patch == patch) {
       auto d = std::make_shared<doc::Device>(*def);
       d->kind = *k;
-      const doc::DevicePtr one = d;
-      return firstDevice(ctx, doc::ops::pasteDevices(p, ctx.store().ids(), at.track, std::span<const doc::DevicePtr>(&one, 1),
-                                                     at.index));
+      return firstDevice(ctx, doc::ops::pasteDevices(p, ctx.store().ids(), at.track, doc::ops::singleDevice(std::move(d)), at.index));
     }
     return firstDevice(ctx, doc::ops::addMetaDevice(p, ctx.store().ids(), at.track, std::string(patch.substr(doc::kMetaDevicePrefix.size())),
                                                     at.index));
   }
   if (doc::DevicePtr def = ctx.library().defaultPreset(deviceDisplayName(ctx, patch), patch); def && def->kind == kind)
-    return firstDevice(ctx, doc::ops::pasteDevices(p, ctx.store().ids(), at.track, std::span<const doc::DevicePtr>(&def, 1),
-                                                   at.index));
+    return firstDevice(ctx, doc::ops::pasteDevices(p, ctx.store().ids(), at.track, doc::ops::singleDevice(std::move(def)), at.index));
   return firstDevice(ctx, doc::ops::addDevice(p, ctx.store().ids(), at.track, std::string(patch), kind, at.index));
 }
 
 Result<doc::DeviceId> loadDeviceItem(ViewContext& ctx, std::string_view path, DeviceSlot at) {
+  // GU.2: a group preset is pasted whole (fresh ids). AQ.7: at the slot, as the one device it was saved from (a rack's
+  // chains stay parallel; an instrument takes the instrument's place), beside the path when nothing passes through it.
+  if (libraryItemOf(path) == LibraryItem::Preset)
+    if (auto pf = presetOfFile(path); pf && pf->groupPreset()) {
+      auto id = firstDevice(ctx, doc::ops::pasteDevices(*ctx.doc(), ctx.store().ids(), at.track,
+                                                        doc::ops::deviceSetOf(std::move(pf->blocks)), at.index, at.chain));
+      if (id && !pf->item.empty()) ctx.library().setPresetName(*id, stemOf(path));
+      return id;
+    }
   if (at.chain.valid()) return intoChain(ctx, at, [&](DeviceSlot off) { return loadDeviceItem(ctx, path, off); });
   if (const std::string_view patch = catalogPatchOf(path); !patch.empty()) {
     doc::DeviceKind kind = doc::DeviceKind::AudioEffect;
     if (patch == doc::kInstrumentRack) kind = doc::DeviceKind::Instrument;
     return addCatalogDevice(ctx, patch, kind, at);
-  }
-  // GU.2: a group preset is pasted whole (fresh ids) onto the track, off its path (outside a rack chain only).
-  if (auto blocks = libraryBlocksOf(path); blocks && !blocks->empty()) {
-    return firstDevice(ctx, doc::ops::pasteBlocks(*ctx.doc(), ctx.store().ids(), at.track, *blocks));
   }
   auto pf = presetOfFile(path);
   if (!pf) return std::move(pf).error();
@@ -262,13 +299,34 @@ Result<doc::DeviceId> loadDeviceItem(ViewContext& ctx, std::string_view path, De
       c->kind = *k;
       *d = std::move(c);
     }
-  auto id = firstDevice(ctx, doc::ops::pasteDevices(*ctx.doc(), ctx.store().ids(), at.track,
-                                                    std::span<const doc::DevicePtr>(&*d, 1), at.index));
+  auto id = firstDevice(ctx, doc::ops::pasteDevices(*ctx.doc(), ctx.store().ids(), at.track, doc::ops::singleDevice(std::move(*d)),
+                                                    at.index));
   if (id && libraryItemOf(path) == LibraryItem::Preset) ctx.library().setPresetName(*id, stemOf(path));
   return id;
 }
 
 Status hotSwapDevice(ViewContext& ctx, doc::DeviceId target, std::string_view path) {
+  if (const doc::Device* cur = ctx.findDevice(target).device; cur != nullptr && doc::isGroupDevice(*cur)) {  // AQ.7: a module
+    const std::string item = presetItemOf(ctx, target);
+    if (!item.starts_with(doc::kModuleItemPrefix))
+      return Error{ErrorCode::InvalidArgument, "only a module's preset can be swapped in place", {}};
+    doc::BlockSet with;
+    std::string name = "Default";
+    if (const std::string_view patch = catalogPatchOf(path); !patch.empty()) {
+      const std::string_view key = std::string_view(item).substr(doc::kModuleItemPrefix.size());
+      const doc::ModuleInfo* m = doc::findModule(key);
+      if (patch == item && m != nullptr) with = newModuleBlocks(ctx, *m);
+    } else {
+      auto f = presetOfFile(path);
+      if (!f) return std::move(f).error();
+      if (f->item == item) with = std::move(f->blocks);
+      name = stemOf(path);
+    }
+    if (with.empty()) return Error{ErrorCode::InvalidArgument, "a preset of another device cannot replace this device", {}};
+    Status s = dispatchEdit(ctx, doc::ops::swapModule(*ctx.doc(), ctx.store().ids(), target, std::move(with)));
+    if (s) ctx.library().setPresetName(target, std::move(name));
+    return s;
+  }
   doc::DevicePtr with;
   std::vector<uint8_t> pluginState;
   if (const std::string_view patch = catalogPatchOf(path); !patch.empty()) {
@@ -298,6 +356,7 @@ Status hotSwapDevice(ViewContext& ctx, doc::DeviceId target, std::string_view pa
   } else {
     auto f = presetOfFile(path);
     if (!f) return std::move(f).error();
+    if (f->groupPreset()) return Error{ErrorCode::InvalidArgument, "a module cannot replace a device (drop it into the track instead)", {}};
     with = std::move(f->device);
     pluginState = std::move(f->pluginState);
   }
@@ -417,8 +476,22 @@ Result<doc::ClipRef> loadClipItem(ViewContext& ctx, std::string_view path, doc::
 Result<std::string> saveDevicePreset(ViewContext& ctx, doc::DeviceId device, bool asDefault) {
   const doc::Device* d = ctx.findDevice(device).device;
   if (d == nullptr) return Error{ErrorCode::NotFound, "the device is gone", {}};
-  const std::string name = deviceDisplayName(ctx, *d);
   Library& lib = ctx.library();
+  if (const std::optional<doc::RackInfo> rack = doc::rackOf(*ctx.doc(), device); rack || doc::isGroupDevice(*d)) {
+    // AQ.7: a module, a rack or a user's group: everything in it (the device alone is an empty shell).
+    const std::string item = presetItemOf(ctx, device);
+    if (asDefault && !hasDefaultPreset(ctx, device)) return Error{ErrorCode::InvalidArgument, "it has no default preset", {}};
+    Result<doc::BlockSet> blocks = doc::ops::copyBlocks(
+        *ctx.doc(), rack ? doc::ops::rackBlocks(*rack) : std::vector<doc::DeviceId>{device});
+    if (!blocks) return std::move(blocks).error();
+    const std::string name = rack ? deviceDisplayName(ctx, item) : std::string(moduleNameOf(d->module));
+    if (asDefault) return lib.saveDefaultPreset(*blocks, item, name);
+    auto path = item.empty() || name.empty() ? lib.saveGroupPreset(*blocks, d->name.empty() ? std::string_view("Group") : d->name)
+                                             : lib.savePreset(std::move(*blocks), item, name);
+    if (path) lib.pendingRename = *path;
+    return path;
+  }
+  const std::string name = deviceDisplayName(ctx, *d);
   // VP.7: a plugin device's preset holds its instance's state (and no project state file name).
   std::vector<uint8_t> state;
   doc::Device copy = *d;

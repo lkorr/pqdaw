@@ -1,0 +1,505 @@
+// AQ.7: whole devices as sets of blocks (pq/document/edit_devices.h DeviceSet: copyDevices, pasteDevices, duplicateDevices,
+// deviceSetOf; edit_panels.h swapModule; library_files.h PresetFile::item) — a module, a rack and what is cabled to them stay
+// whole through cut / paste, duplicate, a preset file and a hot-swap.
+
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <initializer_list>
+#include <map>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "../support/blocks.h"
+#include "pq/document/audio_in.h"
+#include "pq/document/edit_modules.h"
+#include "pq/document/edit_panels.h"
+#include "pq/document/edit_tracks.h"
+#include "pq/document/library_files.h"
+#include "pq/document/modules_imager.h"
+#include "pq/document/panel.h"
+#include "pq/document/racks.h"
+#include "pq/document/wire_depth.h"
+
+using namespace pq::doc;
+using pq::Result;
+
+namespace {
+
+const DeviceLibrary& library() {
+  static std::unique_ptr<DeviceLibrary> lib = [] {
+    auto r = loadDeviceLibrary(std::string(PQ_TEST_DATA_DIR) + "/../stdlib");
+    REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
+    return std::move(*r);
+  }();
+  return *lib;
+}
+
+// A MIDI track (the Basic Synth on it) and a group track.
+struct Rig {
+  DocumentStore store;
+  TrackId midi, group;
+  Rig() {
+    midi = edit(ops::createTrack(doc(), store.ids(), TrackKind::Midi)).tracks.at(0);
+    group = edit(ops::createTrack(doc(), store.ids(), TrackKind::Group)).tracks.at(0);
+  }
+  const Project& doc() const { return *store.current(); }
+  const Track& track(TrackId t) const { return *findTrackPtr(doc(), t); }
+  // One undo step.
+  ops::Edit edit(Result<ops::Edit> e) {
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    const size_t before = store.history().cursor();
+    const pq::Status s = store.dispatch(e->command);
+    REQUIRE_MESSAGE(s.ok(), (s.ok() ? std::string() : s.error().message));
+    CHECK(store.history().cursor() == before + (e->empty() ? 0u : 1u));
+    return *e;
+  }
+  std::vector<std::string> chain(TrackId t) const {
+    std::vector<std::string> out;
+    for (const Device* d : mainPath(doc(), track(t)).blocks) out.push_back(d->name);
+    return out;
+  }
+  DeviceId onPath(TrackId t, size_t i) const { return mainPath(doc(), track(t)).blocks.at(i)->id; }
+  DeviceSet copy(const std::vector<DeviceId>& ids) const {
+    auto s = ops::copyDevices(doc(), ids);
+    REQUIRE_MESSAGE(s.ok(), (s.ok() ? std::string() : s.error().message));
+    return std::move(*s);
+  }
+};
+
+// What a set holds, whatever its ids and its order: every block by its path of names with its values and its panel, every
+// cable by its ends.
+std::vector<std::string> contents(const BlockSet& set) {
+  std::map<uint32_t, const Device*> by;
+  for (const DevicePtr& d : set.devices) by.emplace(d->id.value, d.get());
+  std::map<uint32_t, std::string> path;
+  const auto pathOf = [&](const auto& self, const Device& d) -> std::string {
+    if (const auto it = path.find(d.id.value); it != path.end()) return it->second;
+    std::string s = d.group.valid() && by.count(d.group.value) != 0 ? self(self, *by.at(d.group.value)) + "/" : std::string();
+    size_t twin = 0;  // its number among the siblings of its name
+    for (const DevicePtr& x : set.devices) {
+      if (x->id == d.id) break;
+      twin += x->group == d.group && x->name == d.name && x->patch == d.patch;
+    }
+    return path[d.id.value] = s + d.name + ":" + d.patch + "#" + std::to_string(twin);
+  };
+  std::vector<std::string> out;
+  for (const DevicePtr& d : set.devices) {
+    Device x = *d;
+    x.id = DeviceId{1};
+    x.group = {};
+    std::string panel;
+    if (x.panel) panel = " panel " + std::to_string(x.panel->elements.size());
+    x.panel = nullptr;
+    auto text = serializePreset(x, "");
+    REQUIRE_MESSAGE(text.ok(), (text.ok() ? std::string() : text.error().message));
+    out.push_back(pathOf(pathOf, *d) + panel + " " + *text);
+  }
+  for (const Wire& w : set.wires)
+    out.push_back(pathOf(pathOf, *by.at(w.from.value)) + "." + w.port + " -> " + pathOf(pathOf, *by.at(w.to.value)) + "." + w.param + " " +
+                  std::to_string(w.amount) + (w.chain ? " chain" : ""));
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+}  // namespace
+
+TEST_CASE("device sets (AQ.7): modules cut and pasted come back whole, in their order, with the cable between them") {
+  Rig r;
+  const DeviceId sat = test_blocks::addModule(r.store, r.midi, "saturator");
+  const DeviceId util = test_blocks::addModule(r.store, r.midi, "utility");
+  const DeviceId lfo = test_blocks::addModule(r.store, r.midi, "lfo", ops::kOffPath);
+  const DeviceId drive = test_blocks::member(r.doc(), sat, "Drive");
+  REQUIRE(drive.valid());
+  r.edit(ops::setDeviceParam(r.doc(), drive, std::string(kValueParam), 0.75));
+  r.edit(ops::connectDepthWire(r.doc(), r.store.ids(), lfo, "y", drive, std::string(kValueParam)));
+  CHECK(r.chain(r.midi) == std::vector<std::string>{"Basic Synth", "Saturator", "Utility"});
+  // (picked in any order: a set is in signal order; the LFO passes no signal on: it has no place)
+  const DeviceSet set = r.copy({util, lfo, sat});
+  REQUIRE(set.places.size() == 2);
+  CHECK(set.places[0].blocks == std::vector<DeviceId>{sat});
+  CHECK(set.places[1].blocks == std::vector<DeviceId>{util});
+  CHECK_FALSE(set.places[0].instrument);
+  const std::vector<std::string> before = contents(set.blocks);
+  CHECK(before.size() > 30);  // (three groups with what is in them)
+  r.edit(ops::deleteDevices(r.doc(), std::vector<DeviceId>{sat, util, lfo}));
+  CHECK(r.chain(r.midi) == std::vector<std::string>{"Basic Synth"});
+  const ops::Edit e = r.edit(ops::pasteDevices(r.doc(), r.store.ids(), r.midi, set, 1));
+  CHECK(r.chain(r.midi) == std::vector<std::string>{"Basic Synth", "Saturator", "Utility"});
+  REQUIRE(e.devices.size() == 3);
+  CHECK(e.devices[0] == r.onPath(r.midi, 1));
+  CHECK(e.devices[1] == r.onPath(r.midi, 2));
+  CHECK(e.devices[0] != sat);
+  CHECK(contents(r.copy(e.devices).blocks) == before);
+  // Again before the first, on another track: each place where it is pasted, the order kept.
+  r.edit(ops::pasteDevices(r.doc(), r.store.ids(), r.midi, set, 1));
+  CHECK(r.chain(r.midi) == std::vector<std::string>{"Basic Synth", "Saturator", "Utility", "Saturator", "Utility"});
+  r.edit(ops::pasteDevices(r.doc(), r.store.ids(), r.group, set));
+  CHECK(r.chain(r.group) == std::vector<std::string>{"Saturator", "Utility"});
+  // Undo takes a paste away whole.
+  const size_t n = r.track(r.group).devices.size();
+  CHECK(n > 0);
+  REQUIRE(r.store.undo());
+  CHECK(r.track(r.group).devices.empty());
+}
+
+TEST_CASE("device sets (AQ.7): a rack is one place: copied, duplicated and pasted with its chains, macros and mixer") {
+  Rig r;
+  const DeviceId a = r.edit(ops::addRack(r.doc(), r.store.ids(), r.midi, false)).devices.at(0);
+  const DeviceId b = r.edit(ops::addChain(r.doc(), r.store.ids(), a)).devices.at(0);
+  const DeviceId util = r.edit(ops::addToChain(r.doc(), r.store.ids(), a, "module:utility", DeviceKind::AudioEffect)).devices.at(0);
+  r.edit(ops::addToChain(r.doc(), r.store.ids(), b, "module:saturator", DeviceKind::AudioEffect));
+  r.edit(ops::mapMacro(r.doc(), r.store.ids(), a, 0, test_blocks::member(r.doc(), util, "Gain"), std::string(kValueParam)));
+  const std::optional<RackInfo> rack = rackOf(r.doc(), a);
+  REQUIRE(rack);
+  REQUIRE(rack->chains.size() == 2);
+  const std::vector<DeviceId> all = ops::rackBlocks(*rack);
+  const DeviceSet set = r.copy(all);
+  REQUIRE(set.places.size() == 1);
+  CHECK(set.places[0].blocks.size() == 2);
+  const std::vector<std::string> before = contents(set.blocks);
+  const auto racksOn = [&](TrackId t) { return findRacks(r.doc(), r.track(t)); };
+  // Duplicated: a second rack after the first, as whole.
+  const ops::Edit dup = r.edit(ops::duplicateDevices(r.doc(), r.store.ids(), all));
+  REQUIRE(racksOn(r.midi).size() == 2);
+  for (const RackInfo& x : racksOn(r.midi)) {
+    CHECK(x.chains.size() == 2);
+    CHECK(x.mappings.size() == 1);
+    CHECK(contents(r.copy(ops::rackBlocks(x)).blocks) == before);
+  }
+  const MainPath path = mainPath(r.doc(), r.track(r.midi));
+  CHECK(path.blocks.size() == 3);  // the synth and, through their first chains, the two racks
+  CHECK(path.contains(a));
+  CHECK(path.contains(dup.devices.at(0)));
+  CHECK(path.indexOf(dup.devices.at(0)) == path.indexOf(a) + 1);
+  // Pasted on another track.
+  r.edit(ops::pasteDevices(r.doc(), r.store.ids(), r.group, set));
+  REQUIRE(racksOn(r.group).size() == 1);
+  CHECK(contents(r.copy(ops::rackBlocks(racksOn(r.group)[0])).blocks) == before);
+  // Pasted into one of its own chains: a rack in a chain, after the Utility.
+  r.edit(ops::pasteDevices(r.doc(), r.store.ids(), r.midi, set, 1, a));
+  const std::optional<RackInfo> outer = rackOf(r.doc(), a);
+  REQUIRE(outer);
+  const RackChain* ca = outer->findChain(a);
+  REQUIRE(ca != nullptr);
+  REQUIRE(ca->devices.size() == 2);
+  CHECK(ca->devices[0]->id == util);
+  const std::optional<RackInfo> nested = rackOf(r.doc(), ca->devices[1]->id);
+  REQUIRE(nested);
+  CHECK(nested->chains.size() == 2);
+  CHECK(contents(r.copy(ops::rackBlocks(*nested)).blocks) == before);
+}
+
+TEST_CASE("device sets (AQ.7): into a rack chain several devices keep their order; a device copied out of one goes on a path") {
+  Rig r;
+  const DeviceId sat = test_blocks::addModule(r.store, r.midi, "saturator");
+  const DeviceId util = test_blocks::addModule(r.store, r.midi, "utility");
+  const DeviceSet two = r.copy({sat, util});
+  const DeviceId a = r.edit(ops::addRack(r.doc(), r.store.ids(), r.group, false)).devices.at(0);
+  const DeviceId comp = r.edit(ops::addToChain(r.doc(), r.store.ids(), a, "module:compressor", DeviceKind::AudioEffect)).devices.at(0);
+  r.edit(ops::pasteDevices(r.doc(), r.store.ids(), r.group, two, 0, a));
+  const auto names = [&] {
+    std::vector<std::string> out;
+    const std::optional<RackInfo> k = rackOf(r.doc(), a);
+    REQUIRE(k);
+    for (const Device* d : k->findChain(a)->devices) out.push_back(d->name);
+    return out;
+  };
+  CHECK(names() == std::vector<std::string>{"Saturator", "Utility", "Compressor"});
+  // (a chain of another track is refused, nothing changes)
+  CHECK_FALSE(ops::pasteDevices(r.doc(), r.store.ids(), r.midi, two, 0, a).ok());
+  // Duplicated in place: right after it, in the chain.
+  r.edit(ops::duplicateDevices(r.doc(), r.store.ids(), std::vector<DeviceId>{comp}));
+  CHECK(names() == std::vector<std::string>{"Saturator", "Utility", "Compressor", "Compressor"});
+  // Copied out of the chain: one place, on the path of the MIDI track.
+  const DeviceSet one = r.copy({comp});
+  REQUIRE(one.places.size() == 1);
+  r.edit(ops::pasteDevices(r.doc(), r.store.ids(), r.midi, one, 1));
+  CHECK(r.chain(r.midi) == std::vector<std::string>{"Basic Synth", "Compressor", "Saturator", "Utility"});
+}
+
+TEST_CASE("device sets (AQ.7): a pasted instrument takes the instrument's place; duplicating one is refused") {
+  Rig r;
+  const DeviceId synth = r.onPath(r.midi, 0);
+  test_blocks::addModule(r.store, r.midi, "utility");
+  const DeviceSet set = r.copy({synth});
+  REQUIRE(set.places.size() == 1);
+  CHECK(set.places[0].instrument);
+  const size_t n = r.track(r.midi).devices.size();
+  r.edit(ops::pasteDevices(r.doc(), r.store.ids(), r.midi, set));
+  CHECK(r.chain(r.midi) == std::vector<std::string>{"Basic Synth", "Utility"});
+  CHECK(r.onPath(r.midi, 0) != synth);
+  CHECK(findDevice(r.doc(), synth).device == nullptr);
+  CHECK(r.track(r.midi).devices.size() == n);  // (nothing of the old one is left)
+  const DeviceId now = r.onPath(r.midi, 0);
+  const auto dup = ops::duplicateDevices(r.doc(), r.store.ids(), std::vector<DeviceId>{now});
+  REQUIRE_FALSE(dup.ok());
+  CHECK(dup.error().message.find("one instrument") != std::string::npos);
+  // With an effect, only the effect is doubled.
+  r.edit(ops::duplicateDevices(r.doc(), r.store.ids(), std::vector<DeviceId>{now, r.onPath(r.midi, 1)}));
+  CHECK(r.chain(r.midi) == std::vector<std::string>{"Basic Synth", "Utility", "Utility"});
+  // No notes reach a group track.
+  CHECK_FALSE(ops::pasteDevices(r.doc(), r.store.ids(), r.group, set).ok());
+}
+
+TEST_CASE("device sets (AQ.7): a module's and a rack's preset file hold all of it and say what they are for") {
+  Rig r;
+  const DeviceId sat = test_blocks::addModule(r.store, r.midi, "saturator");
+  r.edit(ops::setDeviceParam(r.doc(), test_blocks::member(r.doc(), sat, "Drive"), std::string(kValueParam), 0.75));
+  const DeviceSet one = r.copy({sat});
+  auto text = serializeGroupPreset(one.blocks, "Warm", "module:saturator");
+  REQUIRE(text.ok());
+  CHECK(text->find("\"item\"") < text->find("\"devices\""));  // (the browser reads the file's first bytes)
+  auto file = parsePreset(*text);
+  REQUIRE_MESSAGE(file.ok(), (file.ok() ? std::string() : file.error().message));
+  CHECK(file->item == "module:saturator");
+  CHECK(file->groupPreset());
+  CHECK(contents(file->blocks) == contents(one.blocks));
+  // Loaded as one device: on the path at the slot.
+  const DeviceSet back = ops::deviceSetOf(file->blocks);
+  REQUIRE(back.places.size() == 1);
+  CHECK_FALSE(back.places[0].instrument);
+  r.edit(ops::pasteDevices(r.doc(), r.store.ids(), r.group, back));
+  CHECK(r.chain(r.group) == std::vector<std::string>{"Saturator"});
+  CHECK(contents(r.copy({r.onPath(r.group, 0)}).blocks) == contents(one.blocks));
+  // An instrument's.
+  CHECK(ops::deviceSetOf(r.copy({r.onPath(r.midi, 0)}).blocks).places.at(0).instrument);
+  // A rack's: its chains, and its macros beside them.
+  const DeviceId a = r.edit(ops::addRack(r.doc(), r.store.ids(), r.midi, false)).devices.at(0);
+  r.edit(ops::addChain(r.doc(), r.store.ids(), a));
+  const DeviceId util = r.edit(ops::addToChain(r.doc(), r.store.ids(), a, "module:utility", DeviceKind::AudioEffect)).devices.at(0);
+  r.edit(ops::mapMacro(r.doc(), r.store.ids(), a, 0, test_blocks::member(r.doc(), util, "Gain"), std::string(kValueParam)));
+  const DeviceSet rack = r.copy(ops::rackBlocks(*rackOf(r.doc(), a)));
+  CHECK_FALSE(serializeGroupPreset(rack.blocks, "Two", "").ok());  // (several things at the top: only a rack's preset)
+  auto rtext = serializeGroupPreset(rack.blocks, "Two", kAudioEffectRack);
+  REQUIRE_MESSAGE(rtext.ok(), (rtext.ok() ? std::string() : rtext.error().message));
+  auto rfile = parsePreset(*rtext);
+  REQUIRE_MESSAGE(rfile.ok(), (rfile.ok() ? std::string() : rfile.error().message));
+  CHECK(rfile->item == std::string(kAudioEffectRack));
+  const DeviceSet rback = ops::deviceSetOf(rfile->blocks);
+  REQUIRE(rback.places.size() == 1);
+  CHECK(rback.places[0].blocks.size() == 2);
+  r.edit(ops::pasteDevices(r.doc(), r.store.ids(), r.group, rback));
+  const std::vector<RackInfo> racks = findRacks(r.doc(), r.track(r.group));
+  REQUIRE(racks.size() == 1);
+  CHECK(racks[0].mappings.size() == 1);
+  CHECK(contents(r.copy(ops::rackBlocks(racks[0])).blocks) == contents(rack.blocks));
+}
+
+TEST_CASE("device sets (AQ.7): hot-swapping a module keeps its id, place and cables; only knobs moved: only param writes") {
+  Rig r;
+  const DeviceId sat = test_blocks::addModule(r.store, r.midi, "saturator");
+  const DeviceId util = test_blocks::addModule(r.store, r.midi, "utility");
+  const DeviceId lfo = test_blocks::addModule(r.store, r.midi, "lfo", ops::kOffPath);
+  const DeviceId drive = test_blocks::member(r.doc(), sat, "Drive");
+  r.edit(ops::setDeviceParam(r.doc(), drive, std::string(kValueParam), 0.9));
+  const BlockSet preset = r.copy({sat}).blocks;
+  r.edit(ops::setDeviceParam(r.doc(), drive, std::string(kValueParam), 0.1));
+  r.edit(ops::renameDevice(r.doc(), sat, "Mine"));
+  const WireId cable = r.edit(ops::connectDepthWire(r.doc(), r.store.ids(), lfo, "y", drive, std::string(kValueParam))).wires.at(0);
+  const ops::Edit e = r.edit(ops::swapModule(r.doc(), r.store.ids(), sat, preset));
+  for (const Command& c : std::get<Batch>(e.command.v).commands) CHECK(std::holds_alternative<SetDeviceParam>(c.v));
+  CHECK(findDevice(r.doc(), drive).device->param(kValueParam)->value == 0.9);
+  CHECK(findDevice(r.doc(), sat).device->name == "Mine");
+  CHECK(r.chain(r.midi) == std::vector<std::string>{"Basic Synth", "Mine", "Utility"});
+  const auto has = [&](WireId id) {
+    return std::any_of(wiresOf(r.doc()).begin(), wiresOf(r.doc()).end(), [&](const Wire& w) { return w.id == id; });
+  };
+  CHECK(has(cable));
+  // A preset whose circuit differs (a block more inside): rebuilt in place, the cable and the knob's id stay.
+  auto extra = std::make_shared<Device>(*makeDevice(DeviceId{9000}, std::string(kValueDevice), DeviceKind::AudioEffect));
+  extra->name = "Extra";
+  extra->group = preset.devices.front()->id;
+  BlockSet more = preset;
+  more.devices.push_back(extra);
+  r.edit(ops::swapModule(r.doc(), r.store.ids(), sat, more));
+  CHECK(test_blocks::member(r.doc(), sat, "Extra").valid());
+  CHECK(test_blocks::member(r.doc(), sat, "Drive") == drive);
+  CHECK(has(cable));
+  CHECK(r.chain(r.midi) == std::vector<std::string>{"Basic Synth", "Mine", "Utility"});
+  // Another module's preset is refused.
+  CHECK_FALSE(ops::swapModule(r.doc(), r.store.ids(), util, preset).ok());
+  CHECK_FALSE(ops::swapModule(r.doc(), r.store.ids(), drive, preset).ok());
+}
+
+// ---- Racks in a row (AQ.7: racks.h "chains") ----------------------------------------------------------------------------
+
+namespace {
+
+// Two racks of two chains on the group track, the Utility `mid` between them.
+struct Row : Rig {
+  DeviceId a, b, mid, c, d;
+  Row() {
+    a = edit(ops::addRack(doc(), store.ids(), group, false)).devices.at(0);
+    mid = test_blocks::addModule(store, group, "utility");
+    c = edit(ops::addRack(doc(), store.ids(), group, false)).devices.at(0);
+    b = edit(ops::addChain(doc(), store.ids(), a)).devices.at(0);
+    d = edit(ops::addChain(doc(), store.ids(), c)).devices.at(0);
+    REQUIRE(racks() == std::vector<size_t>{2, 2});
+  }
+  std::vector<RackInfo> found() const { return findRacks(doc(), track(group)); }
+  // The racks' chain counts, by rack id.
+  std::vector<size_t> racks() const {
+    std::map<uint32_t, size_t> by;
+    for (const RackInfo& r : found()) by[r.id.value] = r.chains.size();
+    std::vector<size_t> out;
+    for (const auto& [id, n] : by) out.push_back(n);
+    return out;
+  }
+  // The path as racks ("R" + chain count) and names.
+  std::vector<std::string> row() const {
+    std::vector<std::string> out;
+    const MainPath path = mainPath(doc(), track(group));
+    CHECK(path.complete);
+    for (const Device* x : path.blocks) {
+      const std::optional<RackInfo> r = rackOfChain(doc(), track(group), x->id);
+      out.push_back(r ? "R" + std::to_string(r->chains.size()) : x->name);
+    }
+    return out;
+  }
+  // The main cables from one of `from` to one of `to`.
+  size_t cables(std::initializer_list<DeviceId> from, std::initializer_list<DeviceId> to) const {
+    size_t n = 0;
+    for (const Wire& w : wiresOf(doc()))
+      n += w.mainLink() && std::find(from.begin(), from.end(), w.from) != from.end() && std::find(to.begin(), to.end(), w.to) != to.end();
+    return n;
+  }
+};
+using Names = std::vector<std::string>;
+
+}  // namespace
+
+TEST_CASE("racks in a row (AQ.7): two racks stay racks when nothing is left between them, and a device goes back in between") {
+  Row r;
+  CHECK(r.row() == Names{"R2", "Utility", "R2"});
+  r.edit(ops::dissolveDevices(r.doc(), r.store.ids(), nullptr, std::vector<DeviceId>{r.mid}));
+  CHECK(r.row() == Names{"R2", "R2"});
+  CHECK(r.cables({r.a, r.b}, {r.c, r.d}) == 4);  // every chain of the one into every chain of the next
+  // A chain more on either side, one less.
+  const DeviceId e = r.edit(ops::addChain(r.doc(), r.store.ids(), r.a)).devices.at(0);
+  const DeviceId f = r.edit(ops::addChain(r.doc(), r.store.ids(), r.c)).devices.at(0);
+  CHECK(r.row() == Names{"R3", "R3"});
+  CHECK(r.cables({r.a, r.b, e}, {r.c, r.d, f}) == 9);
+  r.edit(ops::deleteChains(r.doc(), r.store.ids(), std::vector<DeviceId>{r.b}));
+  r.edit(ops::deleteChains(r.doc(), r.store.ids(), std::vector<DeviceId>{f}));
+  CHECK(r.row() == Names{"R2", "R2"});
+  // A device between them: the one feed of the second, the one sum of the first.
+  r.edit(ops::addDevice(r.doc(), r.store.ids(), r.group, "module:saturator", DeviceKind::AudioEffect, 1));
+  CHECK(r.row() == Names{"R2", "Saturator", "R2"});
+  CHECK(r.cables({r.a, e}, {r.c, r.d}) == 0);
+  REQUIRE(r.store.undo());
+  CHECK(r.row() == Names{"R2", "R2"});
+  // A third between the two, then the first deleted chain by chain: the next takes its feed.
+  const DeviceId g = r.edit(ops::addRack(r.doc(), r.store.ids(), r.group, false, 1)).devices.at(0);
+  r.edit(ops::addChain(r.doc(), r.store.ids(), g));
+  CHECK(r.row() == Names{"R2", "R2", "R2"});
+  r.edit(ops::deleteChains(r.doc(), r.store.ids(), std::vector<DeviceId>{r.a, e}));
+  CHECK(r.row() == Names{"R2", "R2"});
+  CHECK(rackOf(r.doc(), g)->chains.size() == 2);
+}
+
+TEST_CASE("racks in a row (AQ.7): a rack moves along the path whole, and to another track with its macros") {
+  Row r;
+  const DeviceId util = r.edit(ops::addToChain(r.doc(), r.store.ids(), r.a, "module:utility", DeviceKind::AudioEffect)).devices.at(0);
+  r.edit(ops::mapMacro(r.doc(), r.store.ids(), r.a, 0, test_blocks::member(r.doc(), util, "Gain"), std::string(kValueParam)));
+  const std::vector<std::string> whole = contents(r.copy(ops::rackBlocks(*rackOf(r.doc(), r.a))).blocks);
+  // Behind the second rack, by either of its chains; back to the front.
+  r.edit(ops::moveOnPath(r.doc(), r.store.ids(), nullptr, r.a, {}, 3));
+  CHECK(r.row() == Names{"Utility", "R2", "R2"});
+  CHECK(mainPath(r.doc(), r.track(r.group)).indexOf(r.a) == 2);
+  r.edit(ops::moveOnPath(r.doc(), r.store.ids(), nullptr, r.b, {}, 0));
+  CHECK(r.row() == Names{"R2", "Utility", "R2"});
+  CHECK(ops::moveOnPath(r.doc(), r.store.ids(), nullptr, r.b, {}, 1)->empty());  // where it is
+  // Onto the MIDI track, behind the synth.
+  r.edit(ops::moveOnPath(r.doc(), r.store.ids(), nullptr, r.a, r.midi, kAppend));
+  CHECK(r.row() == Names{"Utility", "R2"});
+  const std::vector<RackInfo> there = findRacks(r.doc(), r.track(r.midi));
+  REQUIRE(there.size() == 1);
+  CHECK(there[0].chains.size() == 2);
+  CHECK(there[0].mappings.size() == 1);
+  CHECK(contents(r.copy(ops::rackBlocks(there[0])).blocks) == whole);
+  CHECK(mainPath(r.doc(), r.track(r.midi)).blocks.size() == 2);
+}
+
+TEST_CASE("racks in a row (AQ.7): Ctrl+G takes a rack in whole, ungrouping gives it back with all that is in the chain") {
+  Row r;
+  const DeviceId util = r.edit(ops::addToChain(r.doc(), r.store.ids(), r.a, "module:utility", DeviceKind::AudioEffect)).devices.at(0);
+  r.edit(ops::mapMacro(r.doc(), r.store.ids(), r.a, 0, test_blocks::member(r.doc(), util, "Gain"), std::string(kValueParam)));
+  const std::vector<std::string> whole = contents(r.copy(ops::rackBlocks(*rackOf(r.doc(), r.a))).blocks);
+  const DeviceId outer = r.edit(ops::groupDevices(r.doc(), r.store.ids(), std::vector<DeviceId>{r.a, r.mid})).devices.at(0);
+  CHECK(r.row() == Names{"R1", "R2"});
+  {
+    const std::optional<RackInfo> in = rackOf(r.doc(), r.a);
+    REQUIRE(in);
+    CHECK(in->parent == outer);
+    CHECK(in->chains.size() == 2);
+    CHECK(contents(r.copy(ops::rackBlocks(*in)).blocks) == whole);
+    const std::vector<const Device*> series = rackOf(r.doc(), outer)->findChain(outer)->devices;
+    REQUIRE(series.size() == 2);
+    CHECK(series[1]->id == r.mid);
+  }
+  // An LFO beside the devices in the chain, turning the Utility's Gain.
+  const DeviceId lfo = test_blocks::addModule(r.store, r.group, "lfo", ops::kOffPath);
+  r.edit(ops::setDeviceGroup(r.doc(), r.store.ids(), nullptr, lfo, outer));
+  r.edit(ops::connectDepthWire(r.doc(), r.store.ids(), lfo, "y", test_blocks::member(r.doc(), r.mid, "Gain"), std::string(kValueParam)));
+  const size_t wires = wiresOf(r.doc()).size();
+  r.edit(ops::ungroupDevices(r.doc(), r.store.ids(), outer));
+  CHECK(r.row() == Names{"R2", "Utility", "R2"});
+  CHECK(contents(r.copy(ops::rackBlocks(*rackOf(r.doc(), r.a))).blocks) == whole);
+  const DeviceLoc l = findDevice(r.doc(), lfo);
+  REQUIRE(l.device != nullptr);
+  CHECK_FALSE(l.device->group.valid());
+  CHECK(wiresOf(r.doc()).size() < wires);  // (the chain's own cables, its mixer's)
+  CHECK(std::any_of(wiresOf(r.doc()).begin(), wiresOf(r.doc()).end(), [&](const Wire& w) { return w.from == lfo && w.depth(); }));
+  // The nested rack dragged out by its second chain, into the other rack's chain.
+  const DeviceId again = r.edit(ops::groupDevices(r.doc(), r.store.ids(), std::vector<DeviceId>{r.a, r.mid})).devices.at(0);
+  r.edit(ops::moveIntoChain(r.doc(), r.store.ids(), r.b, kAppend, r.c));
+  const std::optional<RackInfo> in = rackOf(r.doc(), r.a);
+  REQUIRE(in);
+  CHECK(in->parent == r.c);
+  CHECK(in->chains.size() == 2);
+  REQUIRE(rackOf(r.doc(), again));
+  CHECK(rackOf(r.doc(), again)->findChain(again)->devices.size() == 1);  // the Utility
+}
+
+TEST_CASE("racks (AQ.7): a track that records a chain or a device leaves the rack whole; the device can still go") {
+  Row r;
+  const TrackId rec = r.edit(ops::createTrack(r.doc(), r.store.ids(), TrackKind::Audio)).tracks.at(0);
+  const auto from = [&](DeviceId d) {
+    Wire w;
+    w.from = d;
+    r.edit(ops::setAudioFrom(r.doc(), r.store.ids(), rec, AudioFrom::output(w), &library()));
+  };
+  from(r.b);
+  CHECK(r.racks() == std::vector<size_t>{2, 2});
+  from(r.mid);
+  r.edit(ops::moveOnPath(r.doc(), r.store.ids(), nullptr, r.mid, {}, 0));  // moved: still recorded
+  CHECK(r.row() == Names{"Utility", "R2", "R2"});
+  CHECK(audioFromOf(r.doc(), rec).start.from == r.mid);
+  r.edit(ops::dissolveDevices(r.doc(), r.store.ids(), nullptr, std::vector<DeviceId>{r.mid}));
+  CHECK(r.row() == Names{"R2", "R2"});
+  CHECK(audioFromOf(r.doc(), rec).kind == AudioFromKind::None);
+}
+
+TEST_CASE("groups (AQ.7): the last device taken out of a group's series leaves the signal through the group") {
+  Rig r;
+  const DeviceId util = test_blocks::addModule(r.store, r.group, "utility");
+  const DeviceId sat = test_blocks::addModule(r.store, r.group, "saturator");
+  r.edit(ops::groupInCircuit(r.store.current(), r.store.ids(), library(), std::vector<DeviceId>{util}));
+  const DeviceId own = findDevice(r.doc(), util).device->group;
+  REQUIRE(own.valid());
+  const auto through = [&] {
+    return std::any_of(wiresOf(r.doc()).begin(), wiresOf(r.doc()).end(), [&](const Wire& w) {
+      return w.from == own && w.to == own && w.port == kGroupInPort && w.param == kGroupOutPort;
+    });
+  };
+  CHECK_FALSE(through());
+  r.edit(ops::dissolveDevices(r.doc(), r.store.ids(), nullptr, std::vector<DeviceId>{util}));
+  CHECK(through());
+  const MainPath path = mainPath(r.doc(), r.track(r.group));
+  REQUIRE(path.blocks.size() == 2);
+  CHECK(path.blocks[0]->id == own);
+  CHECK(path.blocks[1]->id == sat);
+}

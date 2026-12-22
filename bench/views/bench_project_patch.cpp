@@ -18,6 +18,9 @@
 //     frames while all 200 swing (a drag offset each frame: sim + damage + paint), frames while all 200 glow (poll +
 //     paint), and idle after they settle (frames and timers: none); TX.orbit-ports: the same cables with orbiting main
 //     ports — one block dragged (its ports and its cables' other ends solved per move) and every block dragged
+//   - AQ.3 (`pq_bench_project_patch edit <project folder>`): a saved project opened in the shell with its circuit shown;
+//     200 parameter steps (a plugin's, as its editor sends them, else a track's volume), each the document change and
+//     the frame after it, and how many of them rebuilt the view
 
 // Acceptance (T4.13): zoomed-out full-project paint < 2 ms; the morph at 144 Hz with 64 tracks (a frame < 6.9 ms).
 // Run from the ship build (bench target only); results → bench/RESULTS.md.
@@ -475,6 +478,80 @@ int cablesBench(double nsPerCycle) {
 
 }  // namespace
 
+namespace {
+
+// AQ.3: parameter steps on a saved project with its circuit on screen.
+int editBench(const doc::DeviceLibrary& lib, double nsPerCycle, const char* dir) {
+  FakeTransport port;
+  ViewContext ctx(port);
+  ctx.setDeviceLibrary(&lib);
+  if (Status s = ctx.openProject(dir); !s) {
+    std::printf("project: %s\n", s.error().message.c_str());
+    return 1;
+  }
+  auto tex = createSceneText(std::make_shared<Atlas>(), UiScale(1.0f));
+  if (!tex) return 1;
+  auto tiles = std::make_shared<TileAtlas>();
+  PaintResources res = paintResources(*tex);
+  res.tiles = tiles.get();
+  UiTree tree;
+  const uint32_t w = 1920, h = 1009;
+  tree.setViewport(w, h, UiScale(1.0f));
+  tree.setResources(&res);
+  auto shell = Shell::create(tree, ctx);
+  if (!shell) return 1;
+  ProjectPatchView* view = findProjectPatch(**shell);
+  if (view == nullptr) return 1;
+  DrawList dl;
+  double now = 1.0;
+  auto frame = [&] {
+    now += 1.0 / 144.0;
+    tree.update(now);
+    tex->text->beginFrame();
+    dl.reset(w, h);
+    if (tree.needsPaint()) tree.paint(dl, res, now);
+    tiles->clearUploads();
+    tiles->beginFrame();
+  };
+  view->setShown(true, false);
+  // The device whose knob is turned: the first plugin's, else none (a track's volume then).
+  doc::DeviceId dev;
+  doc::TrackId track = ctx.doc()->tracks.empty() ? doc::TrackId{} : ctx.doc()->tracks.front()->id;
+  std::string param;
+  size_t devices = 0, audio = 0;
+  doc::forEachDevice(*ctx.doc(), [&](const doc::Device& d, const doc::Track& t) {
+    ++devices;
+    if (!dev.valid() && d.plugin && !d.plugin->params.empty()) {
+      dev = d.id;
+      track = t.id;
+      param = "p" + std::to_string(d.plugin->params.front().id);
+    }
+  });
+  doc::forEachTrack(*ctx.doc(), [&](const doc::Track& t, const doc::Track*) { audio += t.kind == doc::TrackKind::Audio ? 1 : 0; });
+  if (!track.valid()) return 1;
+  view->focusBand(track, false);
+  for (int i = 0; i < 300; ++i) frame();
+  const auto before = view->stats();
+  std::vector<double> step;
+  for (int i = 0; i < 200; ++i) {
+    const uint64_t c0 = threadCycles();
+    const Status s = dev.valid() ? ctx.store().dispatchCoalescing(doc::SetDeviceParam{dev, param, 0.2 + 0.003 * (i % 200)}, 1)
+                                 : ctx.store().dispatchCoalescing(doc::SetTrackVolume{track, -1.0f - 0.1f * static_cast<float>(i)}, 1);
+    if (!s) {
+      std::printf("edit: %s\n", s.error().message.c_str());
+      return 1;
+    }
+    frame();
+    step.push_back(static_cast<double>(threadCycles() - c0) * nsPerCycle);
+  }
+  std::printf("%zu devices, %zu audio tracks, %s: %llu of 200 steps rebuilt the view\n", devices, audio, dev.valid() ? param.c_str() : "track volume",
+              static_cast<unsigned long long>(view->stats().rebuilds - before.rebuilds));
+  pq::bench::reportStats("project_patch.param step on a saved project (document change + frame) 1920x1009", pq::bench::summarize(step), "ns CPU/step");
+  return 0;
+}
+
+}  // namespace
+
 int main(int argc, char** argv) {
   const double nsPerCycle = tscNsPerCycle();
   auto lib = doc::loadDeviceLibrary(std::string(PQ_SOURCE_DIR) + "/stdlib");
@@ -484,6 +561,7 @@ int main(int argc, char** argv) {
   }
   // TMM.13-fix2: `pq_bench_project_patch faces` runs only the TMM.4 / TMM.7 face rows (H5's A/B while iterating).
   if (argc > 1 && std::string_view(argv[1]) == "cables") return cablesBench(nsPerCycle);  // TX.cables
+  if (argc > 2 && std::string_view(argv[1]) == "edit") return editBench(**lib, nsPerCycle, argv[2]);
   if (argc > 1 && std::string_view(argv[1]) == "faces") {
     const int a = facesBench(**lib, nsPerCycle, false);
     const int b = facesBench(**lib, nsPerCycle, true);

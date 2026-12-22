@@ -3159,7 +3159,7 @@ void ProjectCanvas::finishDeviceMove(Vec2 pos) {
     if (const uint32_t a = areaAt(w, dragNode_); a != kNone && (into == kNone || a > into)) into = a;  // MX.11
     if (into != kNone && into != moved.capsule && pp.nodes[into].circuit) {  // MX.11: into a circuit area
       const graph::Point2 at{moved.x + moved.w * 0.5f + w.x - start.x, moved.y + moved.h * 0.5f + w.y - start.y};
-      if (v.setDeviceGroup(device, pp.nodes[into].device)) v.placeAt(device, at);
+      (void)v.regroupAt(device, pp.nodes[into].device, at);
       return;
     }
     if (into != kNone && into != moved.capsule) {  // BR.H: into a group: where it was dropped, fitted
@@ -3169,7 +3169,7 @@ void ProjectCanvas::finishDeviceMove(Vec2 pos) {
     }
     if (moved.capsule != kNone && into == kNone) {  // out of its group: where it was dropped
       const graph::Point2 at{moved.x + moved.w * 0.5f + w.x - start.x, moved.y + moved.h * 0.5f + w.y - start.y};
-      if (v.setDeviceGroup(device, {})) v.placeAt(device, at);
+      (void)v.regroupAt(device, {}, at);
       return;
     }
     v.nudge(device.value, w.x - start.x, w.y - start.y);
@@ -3179,6 +3179,7 @@ void ProjectCanvas::finishDeviceMove(Vec2 pos) {
   if (b == kNone) return;
   const Band& band = pp.bands[b];
   const Node& moved = pp.nodes[dragNode_];
+  const doc::DeviceId device = moved.device;  // (AQ.7: an edit rebuilds the patch: `moved` is gone after it)
   const graph::Point2 w = toWorld(pos);
   if (pp.scoped && !pp.rooted && moved.group) return;  // TX.groups: a group panel holds the group itself still
   const doc::Track* now = doc::findDevice(*v.context().doc(), moved.device).track;
@@ -3202,7 +3203,7 @@ void ProjectCanvas::finishDeviceMove(Vec2 pos) {
     }
     if (into != kNone && pp.nodes[into].circuit && now != nullptr && now->id == band.track) {  // MX.11: into another area
       const graph::Point2 at{moved.x + moved.w * 0.5f + w.x - start.x, moved.y + moved.h * 0.5f + w.y - start.y};
-      if (v.setDeviceGroup(moved.device, pp.nodes[into].device)) v.placeAt(moved.device, at);
+      (void)v.regroupAt(device, pp.nodes[into].device, at);
       return;
     }
     if (into != kNone && now != nullptr && now->id == band.track) {  // BR.H: where it was dropped, fitted
@@ -3212,7 +3213,7 @@ void ProjectCanvas::finishDeviceMove(Vec2 pos) {
     }
     if (moved.capsule != kNone) {  // out of its group: where it was dropped
       const graph::Point2 at{moved.x + moved.w * 0.5f + w.x - start.x, moved.y + moved.h * 0.5f + w.y - start.y};
-      if (now != nullptr && now->id == band.track && v.setDeviceGroup(moved.device, {})) v.placeAt(moved.device, at);
+      if (now != nullptr && now->id == band.track) (void)v.regroupAt(device, {}, at);
       return;
     }
   }

@@ -147,6 +147,7 @@ public:
   double nextWake() const noexcept override { return text_.blinkDue(typing_); }
   bool ghosted(const PanelTarget& /*t*/) const override { return false; }
   void paintGhost(ui::FacePainter&, const ElementEnv&) override {}
+  bool modulatedRects(std::vector<Rect>& /*out*/) override { return true; }  // (its text)
   uint64_t liveKey(const PanelTarget& /*t*/) const override { return kAnyChange; }
 
   // ---- interaction ----

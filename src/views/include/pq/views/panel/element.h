@@ -170,7 +170,8 @@ public:
   // no ghost (not modulated, idle, at its knob). Default: the host's live ring's `current` (setModulation).
   virtual std::optional<double> ghostPosition(const doc::Binding& b) const;
   // Reads the modulation (shared: at most one read per UI frame for every target) and returns a serial that moves
-  // whenever a ghost may have moved. The host calls it at its frame ticks (GroupPanelFace::pollGhosts).
+  // whenever a ghost of this target's controls may have moved (AQ.6: not at another panel's). The host calls it at its
+  // frame ticks (GroupPanelFace::pollGhosts).
   virtual uint64_t modulationSerial() { return 0; }
   // Whether ghosts may show or move now (the host keeps ticking while one of its controls is modulated).
   virtual bool modulationLive() const { return false; }
@@ -359,6 +360,12 @@ public:
   // control). kAnyChange: it cannot tell (an engine's face, an embedded panel, a display): repainted on every change.
   static constexpr uint64_t kAnyChange = ~0ull;
   virtual uint64_t liveKey(const PanelTarget& t) const;
+  // AQ.6: asked of an element whose key is kAnyChange when only LIVE MODULATION moved something (a ghost, a live range: up
+  // to 60 times a second while a modulated panel sounds): the rects (element-local) of its live layer that show it now,
+  // or did when they were last painted (a ghost that went), appended. False (default): not known, the whole element (a
+  // display whose response may follow a modulated control). What an element draws from its own signals or voices it
+  // reports itself (pollVoices, update), never here.
+  virtual bool modulatedRects(std::vector<ui::Rect>& /*out*/) { return false; }
 
   // ---- interaction ----
   // Where a press is the element's (default: its whole rect). DT.3: an element whose rect holds more than its control

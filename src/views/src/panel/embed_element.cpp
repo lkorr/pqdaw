@@ -125,6 +125,15 @@ public:
   }
   // bug-mod-ghost: the child panel paints its own elements' ghosts (its paintLive), so the embed has none of its own.
   bool ghosted(const PanelTarget& /*t*/) const override { return false; }
+  // AQ.6: … and knows which of them moved.
+  bool modulatedRects(std::vector<Rect>& out) override {
+    if (face_ == nullptr) return true;
+    childRects_.clear();
+    if (picked() != shown_ || face_->sync() || !face_->changedRects(childRects_, GroupPanelFace::Change::Live)) return false;
+    const doc::EmbedFit f = fit();
+    for (const Rect& r : childRects_) out.push_back({f.x + r.x0 * f.k, f.y + r.y0 * f.k, f.x + r.x1 * f.k, f.y + r.y1 * f.k});
+    return true;
+  }
   bool needsPrepare(float px) const noexcept override { return face_ != nullptr && face_->needsPrepare(px * fit().k); }
   bool prepare(float px) override { return face_ != nullptr && face_->prepare(px * fit().k); }
 
@@ -289,6 +298,7 @@ private:
   }
 
   std::unique_ptr<GroupPanelFace> face_;
+  std::vector<Rect> childRects_;
   PanelTarget* parent_ = nullptr;
   FaceHost* host_ = nullptr;
   size_t shown_ = 0;  // the binding slot face_ shows

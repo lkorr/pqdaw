@@ -303,6 +303,15 @@ Category sniffDeviceCategory(std::string_view head) noexcept {
     return false;
   };
   std::size_t at = 0;
+  if (valueAfterKey("\"item\"", 0, &at)) {  // AQ.7 (library_files.h): a module's or a rack's preset says so
+    while (at < head.size() && (head[at] == ' ' || head[at] == '\t' || head[at] == '\r' || head[at] == '\n')) ++at;
+    const std::size_t end = at < head.size() && head[at] == '"' ? head.find('"', at + 1) : std::string_view::npos;
+    if (end != std::string_view::npos) {
+      const std::string_view v = head.substr(at + 1, end - at - 1);
+      if (v == doc::kAudioEffectRack || v == doc::kInstrumentRack) return Category::Racks;
+      if (v.starts_with(doc::kModuleItemPrefix)) return moduleCategory(v.substr(doc::kModuleItemPrefix.size()));
+    }
+  }
   if (valueAfterKey("\"rack\"", 0, &at)) return Category::Racks;
   if (valueAfterKey("\"patch\"", 0, &at)) {  // TMM.10: a chain meta device's preset
     while (at < head.size() && (head[at] == ' ' || head[at] == '\t' || head[at] == '\r' || head[at] == '\n')) ++at;

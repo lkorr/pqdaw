@@ -466,7 +466,7 @@ bool ArrangementAutomation::envelopePoints(const arrangement::EditSurface& s, si
 }
 
 float ArrangementAutomation::yOfValue(const AutomationBand& b, double v) const {
-  const double n = displayNorm(paramDisplay(*view_.shown(), b.param, ctx_.deviceLibrary()), v);
+  const double n = displayNorm(paramDisplay(*view_.shown(), b.param), v);
   return static_cast<float>(static_cast<double>(b.bottom) - n * static_cast<double>(b.bottom - b.top));
 }
 
@@ -818,7 +818,7 @@ void ArrangementAutomation::press(const PointerEvent& e, const AutomationBand& b
         drag_.orig.assign(pts.begin(), pts.end());
         drag_.segment = a.id;
         drag_.curve0 = drag_.curve = a.curve;
-        const ParamDisplay d = paramDisplay(*view_.shown(), b.param, ctx_.deviceLibrary());
+        const ParamDisplay d = paramDisplay(*view_.shown(), b.param);
         // Up bulges the segment upwards: a rising segment then starts fast (curve < 0), a falling one slow (> 0).
         drag_.curveSign = displayNorm(d, z.value) > displayNorm(d, a.value) ? -1.0 : 1.0;
         return;
@@ -928,7 +928,7 @@ void ArrangementAutomation::dragTo(const PointerEvent& e) {
       const Ticks dt = std::clamp(g.snapping() && !mod::snapFree(e.mods, e.pos.x - drag_.press.x, scale) ? g.snapDelta(drag_.pressed.tick, raw) : raw, drag_.minDt,
                                   drag_.maxDt);  // SW.7: Shift off the grid
       // The value moves in the lane's display scale (Live drags volume in fader positions).
-      const ParamDisplay d = paramDisplay(*view_.shown(), b.param, ctx_.deviceLibrary());
+      const ParamDisplay d = paramDisplay(*view_.shown(), b.param);
       const double span = std::max(1.0, static_cast<double>(b.bottom - b.top));
       const double n = displayNorm(d, drag_.pressed.value) + static_cast<double>(drag_.press.y - e.pos.y) / span;
       const double dv = displayValue(d, n) - static_cast<double>(drag_.pressed.value);
@@ -964,7 +964,7 @@ void ArrangementAutomation::dragTo(const PointerEvent& e) {
 
 void ArrangementAutomation::updatePreview() {
   drag_.preview = drag_.orig;
-  const doc::ParamRange range = editRange(*view_.shown(), drag_.band.param, ctx_.deviceLibrary());
+  const doc::ParamRange range = editRange(*view_.shown(), drag_.band.param);
   readoutText_.clear();
   if (drag_.kind == DragKind::Points) {
     for (doc::Breakpoint& p : drag_.preview) {
@@ -1027,8 +1027,8 @@ std::vector<doc::Breakpoint> ArrangementAutomation::strokePoints() const {
   std::vector<doc::Breakpoint> out;
   const std::vector<doc::Breakpoint>& st = drag_.stroke;
   if (st.empty()) return out;
-  const ParamDisplay d = paramDisplay(*view_.shown(), drag_.band.param, ctx_.deviceLibrary());
-  const doc::ParamRange range = editRange(*view_.shown(), drag_.band.param, ctx_.deviceLibrary());
+  const ParamDisplay d = paramDisplay(*view_.shown(), drag_.band.param);
+  const doc::ParamRange range = editRange(*view_.shown(), drag_.band.param);
   auto value = [&](double norm) { return static_cast<float>(std::clamp(displayValue(d, norm), range.min, range.max)); };
   const Grid g = grid();
   auto cellAt = [&](Ticks t) { return g.enabled() ? g.cellAt(t) : TickRange{t, t + kPpq}; };
@@ -1064,7 +1064,7 @@ void ArrangementAutomation::release() {
   switch (d.kind) {
     case DragKind::Points: {
       if (d.created) {
-        const doc::ParamRange range = editRange(*view_.shown(), b.param, ctx_.deviceLibrary());
+        const doc::ParamRange range = editRange(*view_.shown(), b.param);
         const Ticks at = d.pressed.tick + d.dt;
         const double v = std::clamp(static_cast<double>(d.pressed.value) + d.dv, range.min, range.max);
         doc::ops::Edit made;
@@ -1195,7 +1195,7 @@ bool ArrangementAutomation::nudgeSelected(int32_t cells, double steps) {
   }
   double dv = 0.0;
   if (steps != 0.0) {  // a step of the display range, measured at the earliest point (as a drag measures at its press)
-    const auto disp = paramDisplay(*view_.shown(), selParam_, ctx_.deviceLibrary());
+    const auto disp = paramDisplay(*view_.shown(), selParam_);
     dv = displayValue(disp, std::clamp(displayNorm(disp, v0) + 0.01 * steps, 0.0, 1.0)) - v0;
   }
   if (dt == 0 && dv == 0.0) return false;
@@ -1222,7 +1222,7 @@ bool ArrangementAutomation::insertShape(doc::ops::ShapeKind kind) {
   b.param = selParam_;
   b.owner = l.owner;
   b.lane = l.lane;
-  const ParamDisplay d = paramDisplay(*view_.shown(), selParam_, ctx_.deviceLibrary());
+  const ParamDisplay d = paramDisplay(*view_.shown(), selParam_);
   doc::ops::ShapeParams sp;
   sp.kind = kind;
   sp.low = displayValue(d, 0.0);

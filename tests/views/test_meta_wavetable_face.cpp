@@ -15,6 +15,7 @@
 #include <array>
 #include <memory>
 #include <numbers>
+#include <numeric>
 #include <optional>
 #include <set>
 #include <string>
@@ -315,6 +316,104 @@ TEST_CASE("wavetable face model (BR.J): a heard table at a recycled address stil
   std::shared_ptr<const dsp::FrameTable> same(std::shared_ptr<void>{}, h.table());
   CHECK_FALSE(h.update(same, 0, {}));
   CHECK(h.key() == k);
+}
+
+// AQ.6: at every table level a note crossed (one in six semitones), and at every pause (level 0), the stack was read again
+// under a new key: a tile, and a repaint of the whole circuit view with it.
+TEST_CASE("wavetable face model (AQ.6): a level heard before is found again; with no shape in the table the levels that hold "
+          "all the stack shows share one") {
+  const AlignedBuffer<float> saw = dsp::basicCycle(dsp::BasicCycle::Saw), sq = dsp::basicCycle(dsp::BasicCycle::Square);
+  const dsp::Keyframe keys[] = {{0.0f, saw.span()}, {0.6f, sq.span()}};
+  dsp::FrameTableSpec spec;
+  spec.keyframes = keys;
+  spec.denseFrames = 16;
+  dsp::FrameTableBuilder b;
+  auto t = b.build(spec);
+  REQUIRE(t.ok());
+  const auto table = std::make_shared<const dsp::FrameTable>(std::move(t.value()));
+  const std::vector<uint32_t>& top = table->layout().top;
+  uint32_t last = 0;  // the last level with the thumbnails' 127 harmonics
+  while (last + 1 < top.size() && top[last + 1] >= wt::kPoints / 2 - 1) ++last;
+  REQUIRE(last >= 2);
+  REQUIRE(last + 3 < top.size());
+  const uint32_t high = last + 3;
+  auto rowOf = [](const wt::Heard& h, uint32_t f) { return std::vector<float>(h.frame(f).begin(), h.frame(f).end()); };
+  wt::Heard h;
+  CHECK(h.update(table, 0, {}, false));
+  const uint64_t stack = h.key(), sound = h.soundKey();
+  const std::vector<float> row = rowOf(h, 5);
+  const float gain = h.gain();
+  CHECK(h.update(table, 1, {}, false));  // the sounding frame is another, the stack is not
+  CHECK(h.level() == 1u);
+  CHECK(h.key() == stack);
+  CHECK(h.soundKey() != sound);
+  CHECK(h.update(table, high, {}, false));
+  const uint64_t highStack = h.key(), highSound = h.soundKey();
+  CHECK(highStack != stack);
+  const std::vector<float> highRow = rowOf(h, 5);
+  CHECK(highRow != row);
+  for (int i = 0; i < 3; ++i) {  // to and fro: what each had
+    CHECK(h.update(table, 0, {}, false));
+    CHECK(h.key() == stack);
+    CHECK(h.soundKey() == sound);
+    CHECK(rowOf(h, 5) == row);
+    CHECK(h.gain() == gain);
+    CHECK(h.update(table, high, {}, false));
+    CHECK(h.key() == highStack);
+    CHECK(h.soundKey() == highSound);
+    CHECK(rowOf(h, 5) == highRow);
+  }
+  CHECK_FALSE(h.update(table, high, {}, false));
+  // The shared stack is each of those levels' own first 127 harmonics to under a pixel (7e-3 of full scale on a 300 px
+  // display). (The level's own 512 reads folded a saw's harmonics back beside its jump: a point 0.24 off.)
+  (void)h.update(table, 0, {}, false);
+  constexpr uint32_t kReads = 4096, kShown = wt::kPoints / 2 - 1;
+  std::vector<double> phase(kReads), x(kReads), c(kReads), s(kReads);
+  for (uint32_t i = 0; i < kReads; ++i) {
+    phase[i] = static_cast<double>(i) / kReads;
+    c[i] = std::cos(2.0 * std::numbers::pi * phase[i]);
+    s[i] = std::sin(2.0 * std::numbers::pi * phase[i]);
+  }
+  for (uint32_t level = 0; level <= last; ++level) {
+    double worst = 0.0;
+    for (const uint32_t f : {0u, 5u, 15u}) {
+      dsp::readFrameTableReferenceMany(table->view(), phase.data(), kReads, f / 15.0, level, x.data());
+      std::vector<double> want(wt::kPoints, std::accumulate(x.begin(), x.end(), 0.0) / kReads);
+      for (uint32_t k = 1; k <= kShown; ++k) {
+        double re = 0.0, im = 0.0;
+        for (uint32_t i = 0; i < kReads; ++i) {
+          re += x[i] * c[i * k % kReads];
+          im += x[i] * s[i * k % kReads];
+        }
+        const double a = std::numbers::pi * k / (kShown + 1), taper = std::sin(a) / a;  // (the picture's own Lanczos taper)
+        for (uint32_t i = 0; i < wt::kPoints; ++i)
+          want[i] += 2.0 * taper / kReads * (re * c[i * (kReads / wt::kPoints) * k % kReads] + im * s[i * (kReads / wt::kPoints) * k % kReads]);
+      }
+      for (uint32_t i = 0; i < wt::kPoints; ++i) worst = std::max(worst, std::fabs(want[i] - static_cast<double>(h.frame(f)[i])));
+    }
+    CHECK_MESSAGE(worst < 4e-3, level << ": " << worst);
+  }
+  // A shape in the table, or a control on top of it, makes each level's picture its own; those are kept too.
+  wt::Bake live;
+  live.fold = 0.2f;
+  const std::pair<wt::Bake, bool> own[] = {{wt::Bake{}, true}, {live, false}, {live, true}};
+  for (const auto& [controls, baked] : own) {
+    (void)h.update(table, 0, controls, baked);
+    const uint64_t k0 = h.key();
+    CHECK(h.update(table, 1, controls, baked));
+    CHECK(h.key() != k0);
+    CHECK(h.update(table, 0, controls, baked));
+    CHECK(h.key() == k0);
+  }
+  // Another value of the control: everything anew.
+  (void)h.update(table, 0, live, false);
+  const uint64_t k = h.key();
+  live.fold = 0.21f;
+  CHECK(h.update(table, 0, live, false));
+  CHECK(h.key() != k);
+  CHECK(h.update(nullptr, 0, {}, false));
+  CHECK_FALSE(h.active());
+  CHECK(h.frame(0).empty());
 }
 
 TEST_CASE("wavetable face model: the source cycle at a keyframe is that keyframe; between, the reader's frame blend") {
@@ -1513,6 +1612,119 @@ TEST_CASE("render: project-meta-wavetable matches the golden image") {
   auto img = renderViewScene("project-meta-wavetable", {}, w, h, {}, o, &devLibrary());
   REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
   checkImage("project-meta-wavetable", *img);
+}
+
+// AQ.6: the live layer leaves out the parts that do not meet the clip (a panel paints the face once per section, a voice
+// frame only the display). Whatever a clip shows must still be drawn: under random clips, in every state, the triangles
+// that reach the clip are those of the unclipped paint, in the same order.
+namespace {
+double aq6Clock() { return 100.0; }
+struct Corner {
+  float x, y;
+  Rgba col;
+  bool operator==(const Corner&) const = default;
+};
+std::vector<Corner> trianglesIn(const DrawList& dl, const ClipRect& k) {
+  std::vector<Corner> out;
+  const auto v = dl.vertices();
+  const auto x = dl.indices();
+  for (size_t i = 0; i + 2 < x.size(); i += 3) {
+    const Vec2 a = v[x[i]].pos, b = v[x[i + 1]].pos, c = v[x[i + 2]].pos;
+    const float x0 = std::min({a.x, b.x, c.x}), x1 = std::max({a.x, b.x, c.x});
+    const float y0 = std::min({a.y, b.y, c.y}), y1 = std::max({a.y, b.y, c.y});
+    if (x1 <= static_cast<float>(k.x0) || x0 >= static_cast<float>(k.x1) || y1 <= static_cast<float>(k.y0) || y0 >= static_cast<float>(k.y1)) continue;
+    for (size_t j = 0; j < 3; ++j) out.push_back({v[x[i + j]].pos.x, v[x[i + j]].pos.y, v[x[i + j]].col});
+  }
+  return out;
+}
+}  // namespace
+
+TEST_CASE("wavetable face (AQ.6): a paint under a clip draws all that the whole paint shows there") {
+  auto theme = loadTheme(defaultThemePath());
+  REQUIRE(theme.ok());
+  MetaFace::setClock(&aq6Clock);
+  std::unique_ptr<MetaFace> face = makeFace(wtType());
+  REQUIRE(face != nullptr);
+  SyntheticVoices voices;
+  voices.setVoices(eightVoices(true));
+  auto own = std::make_unique<WtTarget>();
+  WtTarget* target = own.get();
+  face->bind(std::move(own), &voices);
+  voices.advance(1.0 / 60.0);
+  (void)face->pollVoices();
+  FaceJack jacks[3];
+  jacks[0] = {{0.0f, 24.0f}, true, true, true, "x"};
+  jacks[1] = {{0.0f, 140.0f}, true, true, true, "pos"};
+  jacks[2] = {{204.0f, 125.0f}, false, true, true, "out"};
+  FaceEnv env;
+  env.theme = &*theme;
+  uint64_t seed = 20261222;
+  auto rnd = [&](float lo, float hi) {
+    seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+    return lo + (hi - lo) * static_cast<float>(seed >> 40) / 16777216.0f;
+  };
+  // The sections a panel shows (pq/views/src/panel/engine_elements.cpp) and a voice frame's damage.
+  const Rect sections[] = {{8, 13, 196, 34}, {10, 34, 194, 76}, {8, 76, 200, 176}, {20, 225, 156, 241}, {158, 194, 202, 227}, {6, 76, 172, 182}};
+  DrawList whole, part;
+  size_t least = SIZE_MAX, most = 0;
+  uint32_t states = 0;
+  for (const float scale : {1.0f, 1.37f, 2.0f}) {
+    const FaceTransform t{{40.0f, 30.0f}, scale};
+    auto press = [&](Vec2 at) {
+      FacePointer e;
+      e.local = at;
+      e.device = t.map(at);
+      e.pxPerUnit = scale;
+      e.kind = FacePointer::Kind::Down;
+      (void)face->onPointer(e);
+      e.kind = FacePointer::Kind::Up;
+      (void)face->onPointer(e);
+    };
+    for (uint32_t state = 0; state < 40; ++state) {
+      env.uiScale = scale;
+      env.jacks = state % 3 == 0 ? std::span<const FaceJack>{} : std::span<const FaceJack>(jacks);
+      env.selected = state % 7 == 0;
+      env.hovered = state % 2 == 0;
+      for (double& v : target->v) v = rnd(0.0f, 1.0f);
+      target->s[0] = state % 5 == 0 ? 1.0 : 0.0;
+      if (state % 4 == 1) press({50.0f + 13.0f * static_cast<float>(state / 4 % 4), 24.0f});  // a draw tool on or off
+      const Vec2 over{rnd(2.0f, 202.0f), rnd(2.0f, 284.0f)};
+      (void)face->setHoveredPart(face->hitTest(over, scale));
+      whole.reset(600, 700);
+      {
+        ui::FacePainter p(whole, t);
+        face->paintLive(p, env);
+      }
+      for (uint32_t c = 0; c < 26; ++c) {
+        Rect r = c < std::size(sections) ? sections[c] : Rect{};
+        if (c >= std::size(sections)) {
+          r.x0 = rnd(-5.0f, 200.0f), r.y0 = rnd(-5.0f, 280.0f);
+          r.x1 = r.x0 + rnd(1.0f, 120.0f), r.y1 = r.y0 + rnd(1.0f, 120.0f);
+        }
+        const Vec2 a = t.map({r.x0, r.y0}), z = t.map({r.x1, r.y1});
+        part.reset(600, 700);
+        part.pushClip({a.x, a.y, z.x, z.y});
+        const ClipRect k = part.clip();
+        {
+          ui::FacePainter p(part, t);
+          face->paintLive(p, env);
+        }
+        CAPTURE(scale);
+        CAPTURE(state);
+        CAPTURE(c);
+        const std::vector<Corner> want = trianglesIn(whole, k), got = trianglesIn(part, k);
+        REQUIRE(got.size() == want.size());
+        CHECK(got == want);
+        least = std::min(least, static_cast<size_t>(part.vertices().size()));
+        most = std::max(most, static_cast<size_t>(part.vertices().size()));
+        part.popClip();
+      }
+      ++states;
+    }
+  }
+  MESSAGE(states << " states x 26 clips; vertices under a clip: " << least << " ... " << most);
+  CHECK(least == 0u);  // a clip beside every part draws nothing
+  MetaFace::setClock(nullptr);
 }
 
 TEST_CASE("wavetable face: the live layer's paint cost (2x, 64 frames, 8 voices) and 16 animating faces" *

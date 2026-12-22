@@ -11,6 +11,7 @@
 #include "pq/document/input_map.h"
 #include "pq/document/midi_file.h"
 #include "pq/document/midi_import.h"
+#include "pq/document/serialize.h"
 #include "pq/tuning/edo.h"
 #include "pq/document/edit_clips.h"
 #include "pq/document/edit_tracks.h"
@@ -309,6 +310,35 @@ TEST_CASE("midi import: a 3-track format-1 file → 3 tracks (the first on the d
   CHECK(e0.tracks[0] != audio);
   CHECK(d.track(e0.tracks[0]).name == "song 2");  // BR22.A: "song" is a track already (the format 1 import above)
   CHECK(d.notesOf(e0.tracks[0]).size() == 3);
+}
+
+// AQ.4: a name in another encoding made the project impossible to save (the writer refused the string), autosaves included.
+TEST_CASE("midi import (AQ.4): track names are UTF-8, or read as Windows-1252; the project saves and loads") {
+  const std::pair<const char*, const char*> kNames[] = {
+      {"\xA9 Fl\xF6te \x96 \x80 5", "\xC2\xA9 Fl\xC3\xB6te \xE2\x80\x93 \xE2\x82\xAC 5"},  // (c), o umlaut, en dash, euro
+      {"Fl\xC3\xB6te \xE2\x98\x83", "Fl\xC3\xB6te \xE2\x98\x83"},                      // UTF-8 already
+      {"Piano", "Piano"},
+  };
+  for (const auto& [raw, want] : kNames) {
+    Doc d;
+    MidiTrack t;
+    t.name(raw);
+    t.noteOn(0, 0, 60, 100);
+    t.noteOff(kFilePpq, 0, 60, 40);
+    const Imported f = roundTrip({t});
+    REQUIRE(f.notes.trackNames.size() == 1);
+    CHECK(f.notes.trackNames[0] == want);
+    const ops::Edit e = d.edit(ops::importMidi(d.doc(), d.store.ids(), f.notes, optionsFor(f.file)));
+    const Track& made = d.track(e.tracks.at(0));
+    CHECK(made.name == want);
+    REQUIRE(made.clips.size() == 1);
+    CHECK(made.clips[0].name() == want);
+    auto text = serializeProject(d.doc());
+    REQUIRE_MESSAGE(text.ok(), (text.ok() ? std::string() : text.error().message));
+    auto back = parseProject(*text);
+    REQUIRE(back.ok());
+    CHECK(*back->project == d.doc());
+  }
 }
 
 TEST_CASE("midi import: tempo and signatures only into a project without clips; a signature off a bar moves to the "

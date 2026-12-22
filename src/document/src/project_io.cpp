@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <system_error>
 
@@ -147,6 +149,39 @@ Status openProject(std::string_view dirUtf8, DocumentStore& store, const LoadOpt
   store.view() = std::move(r->view);  // AU.2: before the Reset, so its listeners see the new project's view state
   store.reset(r->project);
   return Ok{};
+}
+
+Status checkSavedProject(std::string_view dirUtf8) {
+  Result<LoadedProject> r = loadProject(dirUtf8);
+  return r ? Status(Ok{}) : Status(std::move(r).error());
+}
+
+Result<std::string> keepUnrepaired(std::string_view dirUtf8) {
+  Result<std::wstring> from = widen(joinUtf8(dirUtf8, kProjectFileName));
+  if (!from) return std::move(from).error();
+  const auto bytes = [](const std::filesystem::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(f), {});
+  };
+  std::string original;
+  for (int n = 1; n <= 99; ++n) {
+    const std::string name = "project.before-repair" + (n == 1 ? std::string() : "-" + std::to_string(n)) + ".pqd";
+    const std::string toUtf8 = joinUtf8(dirUtf8, name);
+    const Result<std::wstring> to = widen(toUtf8);
+    if (CopyFileW(from->c_str(), to->c_str(), TRUE)) return name;
+    const DWORD code = GetLastError();
+    if (code != ERROR_FILE_EXISTS && code != ERROR_ALREADY_EXISTS) return ioError("cannot create " + toUtf8, toUtf8, code);
+    if (original.empty()) original = bytes(*from);
+    if (bytes(*to) == original) return name;
+  }
+  return Error{ErrorCode::Io, "too many kept project files beside " + std::string(kProjectFileName), {std::string(dirUtf8), 0, 0}};
+}
+
+std::string repairSummary(std::span<const std::string> repairs) {
+  if (repairs.empty()) return {};
+  std::string s = std::to_string(repairs.size()) + (repairs.size() == 1 ? " damaged item: " : " damaged items: ") + repairs.front();
+  if (repairs.size() > 1) s += "; and " + std::to_string(repairs.size() - 1) + " more";
+  return s;
 }
 
 }  // namespace pq::doc

@@ -46,6 +46,7 @@
 
 #include "../support/blocks.h"
 #include "../ui/golden_check.h"
+#include "pq/core/alloc_trap.h"
 #include "pq/core/tap_ring.h"
 #include "pq/document/devices.h"
 #include "pq/document/edit_devices.h"
@@ -63,6 +64,7 @@
 #include "pq/ui/test_driver.h"
 #include "pq/views/circuit/node_catalog.h"
 #include "pq/views/circuit/node_menu.h"
+#include "pq/views/device_chain/device_chain.h"
 #include "pq/views/devices/analysis.h"
 #include "pq/views/fake_transport.h"
 #include "pq/views/panel/element.h"
@@ -2947,6 +2949,54 @@ TEST_CASE("render: math-plot-impulse / -impulse-long / -impulse-local (MX.22: th
     CHECK(plotOf(r).levelLive);
     checkImage("math-plot-impulse-local" + sfx, r.render());
   }
+}
+
+// AQ.7: (freed memory is poisoned while the press runs: a read of an element that went faults)
+TEST_CASE("math face (AQ.7): pressing another control while a shorter equation is typed commits it; the press finds the "
+          "new panel's controls") {
+  MathUi u(false, false, kTwoOps);
+  const doc::TrackId track = doc::findDevice(*u.ctx.doc(), u.g).track->id;
+  const doc::ops::EditResult in = doc::ops::insertOnPath(*u.ctx.doc(), u.ctx.store().ids(), u.g, 0);
+  REQUIRE_MESSAGE(in.ok(), (in.ok() ? std::string() : in.error().message));
+  REQUIRE(u.ctx.store().dispatch(in->command).ok());
+  u.ctx.setSelectedTrack(track);
+  u.ctx.setDetailVisible(true);
+  u.ctx.setDetailMode(DetailMode::Device);
+  u.d.tree().layoutNow();
+  u.d.step();
+  DeviceChainView* chain = findDeviceChain(*u.shell);
+  REQUIRE(chain != nullptr);
+  Widget* frame = chain->frameOf(u.g);
+  REQUIRE(frame != nullptr);
+  auto* host = dynamic_cast<panel::PanelHost*>(frame->find("panel[" + std::to_string(u.g.value) + "]"));
+  REQUIRE(host != nullptr);
+  auto& face = static_cast<panel::GroupPanelFace&>(host->face());
+  const auto centre = [&](size_t i) {
+    const doc::PanelElement& x = face.element(i).desc();
+    return host->transform().map({x.x + x.w * 0.5f, x.y + x.h * 0.5f});
+  };
+  const size_t n = face.elementCount();
+  REQUIRE(n > 8);
+  // B's value box: the last control that edits a value.
+  size_t box = n;
+  for (size_t i = 0; i < n; ++i)
+    if (const doc::Binding* b = face.element(i).binding(); b != nullptr && b->name == doc::kValueParam) box = i;
+  REQUIRE(box < n);
+  const Vec2 at = centre(box);
+  u.d.click(centre(static_cast<size_t>(face.indexOf(2))));  // the equation
+  u.d.step();
+  u.d.press("Ctrl+A");
+  u.d.type("A * 2");
+  CHECK(u.equation() == kTwoOps);
+  const size_t h = u.history();
+  {
+    alloc_trap::PoisonFrees poison;
+    u.d.click(at);
+  }
+  CHECK(u.equation() == "A * 2");
+  CHECK(u.history() == h + 1);
+  u.d.step();
+  CHECK(static_cast<panel::GroupPanelFace&>(host->face()).elementCount() <= box);
 }
 
 // ---- MX.24: spawned / simple Math modules; the canvas while typing; the plot's fixed view -------------------------------

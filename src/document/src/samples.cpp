@@ -119,8 +119,9 @@ void search(std::span<const fs::path> roots, const std::vector<const SampleRef*>
 std::vector<const SampleRef*> usedSamples(const Project& p) {
   std::vector<uint32_t> used;
   forEachTrack(p, [&](const Track& t, const Track*) {
-    for (const ClipSlot& s : t.clips)
+    forEachClipSlot(t, [&](const ClipSlot& s) {  // (AQ.7: a take's too: it was not collected)
       if (s.audio) used.push_back(s.audio->sample.value);
+    });
   });
   // SM.2: the samples meta modules play (a Sampler's), by their type's sampleRefs.
   forEachDevice(p, [&](const Device& d, const Track&) { metaSamplesOf(d, used); });

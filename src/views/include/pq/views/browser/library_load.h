@@ -27,6 +27,10 @@
 #include "pq/meta/type.h"
 #include "pq/views/view_context.h"
 
+namespace pq::doc {
+struct ModuleInfo;  // pq/document/modules.h
+}
+
 namespace pq::views {
 
 inline constexpr std::string_view kCatalogScheme = "pqdaw-device:";
@@ -73,8 +77,16 @@ Result<doc::DevicePtr> libraryDeviceOf(std::string_view path);
 // GU.2: a group preset's block set (doc::PresetFile::groupPreset: the group, everything inside it, their wires), or an
 // empty set for any other file (a one-device preset). Errors: unreadable, not a preset that parses.
 Result<doc::BlockSet> libraryBlocksOf(std::string_view path);
+// AQ.7: what a preset of `device` is one of, as the catalog and a preset file name it (doc::PresetFile::item): a module's
+// "module:<key>", a rack's patch (any block of the rack itself), "" for a user's own group; any other block's patch.
+std::string presetItemOf(const ViewContext& ctx, doc::DeviceId device);
+// AQ.7: whether a default preset of it is what a new one starts from ("Save as Default Preset"): a module, a native
+// engine, a plugin (not a rack, a user's own group, or a module that comes with a note device).
+bool hasDefaultPreset(const ViewContext& ctx, doc::DeviceId device);
+// AQ.7: the blocks of a new module `m`: its default preset's, else its definition's (doc::moduleBlocks).
+doc::BlockSet newModuleBlocks(ViewContext& ctx, const doc::ModuleInfo& m);
 // Hot-swap: the preset at `path` replaces `target` in place (doc::ops::replaceDevice; wires and macro
-// mappings onto params the new device still has are kept).
+// mappings onto params the new device still has are kept; AQ.7: a module's doc::ops::swapModule).
 Status hotSwapDevice(ViewContext& ctx, doc::DeviceId target, std::string_view path);
 // The params a block has (its library description's).
 std::vector<std::string> deviceParamNames(const ViewContext& ctx, const doc::Device& d);
@@ -91,7 +103,8 @@ Result<std::string> loadTuningItem(ViewContext& ctx, std::string_view path, cons
 // `track` when it is a MIDI track, the others on new tracks after it); returns its first clip.
 Result<doc::ClipRef> loadClipItem(ViewContext& ctx, std::string_view path, doc::TrackId track, Ticks start);
 
-// Saves (the Device view's menus): the device as a preset / as its device's default preset. Returns the written path.
+// Saves (the Device view's menus): the device as a preset / as its device's default preset (AQ.7: a module, a rack or a
+// group whole; a user's own group as a group preset). Returns the written path.
 Result<std::string> saveDevicePreset(ViewContext& ctx, doc::DeviceId device, bool asDefault);
 // A tuning ("Save to Library": the tunings panel, a tuning chip).
 Result<std::string> saveTuningToLibrary(ViewContext& ctx, const TuningTarget& target);

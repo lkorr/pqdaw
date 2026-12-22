@@ -75,6 +75,12 @@ EditResult setDeviceSetting(const Project& p, DeviceId device, std::string setti
 // enclosing definitions are built and matched).
 bool canResetModule(const Project& p, DeviceId group) noexcept;
 EditResult resetModule(const Project& p, IdSource& ids, DeviceId group);
+// AQ.7: HOT-SWAP of a module: module group `group` becomes the preset `with` (a block set, its first device a group of the
+// same module: library_files.h PresetFile::blocks), as resetModule makes it its definition: matched blocks keep their ids,
+// the group its id, name, activation and place, and the cables from outside stay while their inside end does. One undo
+// step "Hot-Swap Preset" (only param writes when only knobs differ). Errors: NotFound, InvalidArgument (not a module,
+// another module's preset).
+EditResult swapModule(const Project& p, IdSource& ids, DeviceId group, BlockSet with);
 // T4.17 (Live: Ctrl+R): the device's own name (Device::name; "" = the patch's default name). One Meta step; an unchanged
 // name is an empty edit.
 EditResult renameDevice(const Project& p, DeviceId device, std::string name);

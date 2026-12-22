@@ -31,7 +31,7 @@
 //   automate BR.AO: the hardness slider is a view of the tuning's Generator (its lane spans the MOS and its sister,
 //            collapsed – equalized – collapsed, as the slider: arrangement/automation.h paramRange). A right press on the
 //            slider offers Show Automation (the Generator lane under this track); with a lane the circle shows the
-//            lane's value at the playhead (followed each frame while playing, and at every document change), the
+//            lane's value at the playhead (followed each readout tick while playing, and at every document change), the
 //            document's own value untouched. A drag edits that own value (SetTuningParam(MosGenerator)), as every
 //            automated control's hand edit does (Record writes the lane while Automation Arm is on).
 //   EDO      an equal division of the octave is shown on the circle as its n equal steps: the n-note MOS of its fifth's
@@ -40,7 +40,8 @@
 //   lit      TU.2's CircleNotes for this track only (CircleNotes's `only`): its playback, the computer keyboard and MIDI
 //            in while it listens, its clips' auditions. Frames run only while the face is opened AND on screen: a face
 //            whose last two repaints were not painted (scrolled away, the view hidden) parks its tree until it is
-//            painted again (no idle frames while nothing plays: CircleNotes asks for frames only while playing or lit).
+//            painted again (no idle frames: while the transport plays CircleNotes polls on the readout grid, AQ.3, and
+//            only a circle whose notes glow or fade asks for frames).
 //
 // UI thread only.
 
@@ -267,13 +268,13 @@ public:
   MosChart* chart() const noexcept { return chart_; }  // null: not grown to the wheel
   const ui::Button& wheelButton() const noexcept { return *wheel_; }
 
-  // TU.2: what lights the circle — made once the panel is in its tree (a frame request outside a tree is dropped).
+  // TU.2: what lights the circle — made once the panel is in its tree (a timer asked for outside a tree is dropped).
   void startNotes() {
     if (!notes_ && tree() != nullptr) notes_ = std::make_unique<CircleNotes>(ctx_, target_, *circle_, *this, track_);
   }
-  void onFrame(double now) override {
-    if (notes_) notes_->frame(now);
-    // BR.AO: an automated generator moves the slider as it plays (frames run while the transport plays: CircleNotes).
+  void onTimer(uint32_t id) override {
+    if (!notes_ || !notes_->onTimer(id, tree()->now())) return;
+    // BR.AO: an automated generator moves the slider as it plays (polled while the transport plays: CircleNotes).
     if (!circle_->dragging() && (chart_ == nullptr || !chart_->dragging()) && automatedGenerator() != shownLaneGen_) showDraft();
   }
   void cancelEdit() { edit_.cancel(); }

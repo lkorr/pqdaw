@@ -185,16 +185,12 @@ std::string deviceKindName(const doc::Project& p, const doc::ParamRef& r, const 
 
 // ---- parameters --------------------------------------------------------------------------------------------------
 
-ParamDisplay paramDisplay(const doc::Project& p, const doc::ParamRef& r, const doc::DeviceLibrary* lib) noexcept {
+ParamDisplay paramDisplay(const doc::Project& p, const doc::ParamRef& r) noexcept {
   using S = ParamDisplay::Scale;
   switch (r.kind) {
     // T4.18: a device param in its knob's scale; a chain's volume as a fader, its pan and a wire's amount +-1. GU.1: a
     // device param's lane holds knob positions (the lane is the knob's travel; readouts go through its curve).
-    case doc::ParamKind::DeviceParam: {
-      DevParam d;
-      if (!deviceParam(p, r, lib, d)) return {S::Linear, 0.0, 1.0};
-      return {S::Linear, 0.0, 1.0};
-    }
+    case doc::ParamKind::DeviceParam: return {S::Linear, 0.0, 1.0};
     case doc::ParamKind::WireAmount: return {S::Linear, -1.0, 1.0};
     case doc::ParamKind::TrackVolume:
     case doc::ParamKind::TrackSend: return {S::Fader, doc::kMinVolumeDb, doc::kMaxVolumeDb};
@@ -247,9 +243,9 @@ ParamDisplay paramDisplay(const doc::Project& p, const doc::ParamRef& r, const d
   return {};
 }
 
-doc::ParamRange editRange(const doc::Project& p, const doc::ParamRef& r, const doc::DeviceLibrary* lib) noexcept {
+doc::ParamRange editRange(const doc::Project& p, const doc::ParamRef& r) noexcept {
   if (r.kind != doc::ParamKind::DeviceParam) return doc::paramRange(r);
-  const ParamDisplay d = paramDisplay(p, r, lib);
+  const ParamDisplay d = paramDisplay(p, r);
   return {d.lo, d.hi};
 }
 

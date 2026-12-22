@@ -401,9 +401,8 @@ public:
     const doc::Snapshot& s = ctx_.doc();
     if (!s || b.kind != doc::BindingKind::Control || !b.meta.empty() || b.name != doc::kValueParam) return false;
     const doc::WireList* wl = &doc::wiresOf(*s);
-    if (wl != replacedOf_) {  // once per wire list: the value blocks whose every outgoing wire is a replaced normal
-      replacedOf_ = wl;
-      replacedSnap_ = s;  // (holds the wire list)
+    if (const uint64_t ends = ctx_.wireEnds(); ends != replacedOf_) {  // once per set of cables: the value blocks whose
+      replacedOf_ = ends;                                              // every outgoing wire is a replaced normal
       replaced_.clear();
       std::unordered_map<uint32_t, bool> all;  // block → every wire out of it a replaced normal (so far)
       for (const doc::Wire& w : *wl) {
@@ -574,32 +573,15 @@ public:
     return f;
   }
 
-  // GU.5: the controls a wire drives, indexed once per wire list (a persistent document: the list is the same object
-  // until a wire changes), so a paint asks a sorted vector.
+  // GU.5: whether a wire drives the control (the context's index of the cables' ends, AQ.6: one for every panel, made
+  // again only when a cable's end changes); asked once per set of cables for a resolved binding (SW.P2).
   bool driven(const doc::Binding& b) const override {
-    if (b.kind != doc::BindingKind::Control || !b.meta.empty()) return false;
-    const doc::Snapshot& s = ctx_.doc();
-    if (!s) return false;
-    const doc::WireList* wl = &doc::wiresOf(*s);
-    if (wl != drivenOf_ || s != drivenSnap_) {
-      if (wl != drivenOf_) {
-        drivenOf_ = wl;
-        ++drivenGen_;  // SW.P2 (the resolutions' cached answers go)
-        driven_.clear();
-        for (const doc::Wire& w : *wl)
-          if (!w.param.empty()) driven_.emplace_back(w.to.value, w.param);
-        std::sort(driven_.begin(), driven_.end());
-      }
-      drivenSnap_ = s;
-    }
-    // SW.P2: once per wire list for a resolved binding; compared in place (no key string copied per call).
+    if (b.kind != doc::BindingKind::Control || !b.meta.empty() || !ctx_.doc()) return false;
     const Resolved& r = resolved(b);
-    if (r.drivenGen == drivenGen_) return r.drivenNow;
-    r.drivenGen = drivenGen_;
-    const auto it = std::lower_bound(driven_.begin(), driven_.end(), b, [](const std::pair<uint32_t, std::string>& e, const doc::Binding& k) {
-      return e.first != k.device.value ? e.first < k.device.value : std::string_view(e.second) < std::string_view(k.name);
-    });
-    r.drivenNow = it != driven_.end() && it->first == b.device.value && it->second == b.name;
+    if (const uint64_t ends = ctx_.wireEnds(); r.drivenGen != ends) {
+      r.drivenGen = ends;
+      r.drivenNow = ctx_.wireInto(b.device, b.name);
+    }
     return r.drivenNow;
   }
 
@@ -620,7 +602,18 @@ public:
     if (!r.info.valid || r.how != How::Param) return std::nullopt;
     return lm.ghostPosition(b.device, b.name, std::clamp(position(b), 0.0, 1.0), r.info.curve, &r.param);
   }
-  uint64_t modulationSerial() override { return ctx_.liveModulation().refresh(); }
+  // AQ.6: moves when a control of this panel's group did (every binding is inside it: apply refuses any other).
+  uint64_t modulationSerial() override {
+    sync();
+    return ctx_.liveModulation().refresh(modScope_, rev_, [&](doc::DeviceId id) {
+      const doc::Device* d = device(id);
+      for (uint32_t depth = 0; d != nullptr && depth <= doc::kMaxGroupDepth; ++depth) {
+        if (d->id == group_) return true;
+        d = d->group.valid() ? device(d->group) : nullptr;
+      }
+      return false;
+    });
+  }
   bool modulationLive() const override { return ctx_.liveModulation().live(); }
   const doc::Project* project() const override { return ctx_.doc().get(); }  // DY.2
   uint32_t laneTicks(const doc::Binding& b, LaneTick* out, uint32_t cap) const override {  // FD.11 / FD.12
@@ -753,7 +746,7 @@ private:
     doc::DevicePtr seenDevice, seenGroup;  // what it was resolved from (held: compared by identity)
     mutable double metaPos = 0.0;  // SW.P2: How::MetaParam's position, read once per resolution (curves per read were a
     mutable bool metaPosValid = false;  // fifth of a 64-track fitted frame)
-    mutable uint64_t drivenGen = 0;  // SW.P2: driven()'s answer for the target's wire index drivenGen_
+    mutable uint64_t drivenGen = 0;  // SW.P2: driven()'s answer for ViewContext::wireEnds() drivenGen
     mutable bool drivenNow = false;
   };
   struct Pending {
@@ -806,8 +799,7 @@ private:
     return std::clamp(pos, 0.0, 1.0);
   }
 
-  mutable const doc::WireList* replacedOf_ = nullptr;  // MX.5: replaced()'s index
-  mutable doc::Snapshot replacedSnap_;
+  mutable uint64_t replacedOf_ = 0;  // MX.5: replaced()'s index (made for ViewContext::wireEnds())
   mutable std::vector<uint32_t> replaced_;
 
   void sync() const {
@@ -1173,14 +1165,11 @@ private:
   mutable const std::vector<doc::DevicePtr>* list_ = nullptr;
   mutable std::unordered_map<const graph::Patch*, std::unique_ptr<devices::DeviceSignature>> sigs_;
   mutable std::unordered_map<const doc::Binding*, Resolved> cache_;
-  mutable uint64_t drivenGen_ = 0;  // SW.P2: bumped whenever driven_ is remade (from 1)
+  ModulationScope modScope_;  // AQ.6: the modulated controls of the group (modulationSerial)
   mutable const doc::Binding* lastKey_ = nullptr;  // SW.P2: resolved()'s last entry
   mutable Resolved* lastEntry_ = nullptr;
   std::vector<Pending> pending_;
   bool inGesture_ = false, storeGesture_ = false;
-  mutable const doc::WireList* drivenOf_ = nullptr;
-  mutable doc::Snapshot drivenSnap_;  // (holds the wire list driven_ was built from)
-  mutable std::vector<std::pair<uint32_t, std::string>> driven_;
   std::unordered_map<std::string, std::shared_ptr<MetaFace>> faces_;  // GU.7: engine faces by binding and type
   struct Engine {  // TL.6: the engine faces of Data bindings (held by faces_), by device and meta path
     doc::DeviceId device;

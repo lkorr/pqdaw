@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "pq/document/devices.h"
 #include "pq/document/racks.h"
 #include "pq/views/devices/device_model.h"
 #include "pq/views/meta/meta_face.h"
@@ -10,41 +11,47 @@
 
 namespace pq::views {
 
-namespace {
-// A macro's mapping (a Depth wire from a macro's value block) is the macro's knob, not modulation (as the rings).
-bool macroMapping(const doc::Project& p, const doc::Wire& w) {
-  if (!w.depth() || w.fromNoteSource()) return false;
-  const doc::Device* src = doc::findDevice(p, w.from).device;
-  return src != nullptr && doc::isValueDevice(*src) && src->setting(doc::kMacroSetting) != nullptr;
-}
-}  // namespace
-
 void LiveModulation::syncTargets() const {
-  const doc::Snapshot& s = ctx_.doc();
-  const doc::WireList* wl = s ? &doc::wiresOf(*s) : nullptr;
-  if (wl == wires_) return;
-  wires_ = wl;
-  held_ = s;
+  const uint64_t ends = ctx_.wireEnds();
+  const doc::DeviceLibrary* lib = ctx_.deviceLibrary();
+  if (ends == endsOf_ && lib == libOf_) return;
+  endsOf_ = ends;
+  libOf_ = lib;
+  ++targetsGen_;
   targets_.clear();
   query_.clear();
   byDevice_.clear();
-  if (wl == nullptr) return;
-  for (const doc::Wire& w : *wl) {
-    if (w.param.empty() || w.toMixer() || macroMapping(*s, w)) continue;
-    const uint8_t law = !w.depth() ? 1 : doc::depthInUnits(*s, w) ? 2 : 0;  // MX.5: 2 = Depth in a number curve's units
-    size_t i = 0;
-    for (; i < targets_.size(); ++i)
-      if (targets_[i].device == w.to && targets_[i].param == w.param) break;
-    if (i < targets_.size()) {
-      targets_[i].law = std::max(targets_[i].law, law);
-      continue;
-    }
-    targets_.push_back({w.to, w.param, law});
-    query_.push_back({w.to, w.param});
+  const doc::Snapshot& s = ctx_.doc();
+  if (!s) return;
+  // A macro's mapping (a Depth wire from a macro's value block) is the macro's knob, not modulation (as the rings).
+  auto macroMapping = [&](const doc::Wire& w) {
+    if (!w.depth() || w.fromNoteSource()) return false;
+    const doc::Device* src = ctx_.findDevice(w.from).device;
+    return src != nullptr && doc::isValueDevice(*src) && src->setting(doc::kMacroSetting) != nullptr;
+  };
+  // Sorted by (device, param): one target per control, whatever the number of cables into it.
+  for (const doc::Wire& w : doc::wiresOf(*s)) {
+    if (w.param.empty() || w.toMixer() || !w.to.valid()) continue;
+    const doc::Device* to = ctx_.findDevice(w.to).device;
+    if (!drivesControl(lib, to, w.param) || macroMapping(w)) continue;
+    const dsp::Curve* curve = w.depth() && to != nullptr ? to->curve(w.param) : nullptr;
+    // MX.5: 2 = Depth in a number curve's units (doc::depthInUnits)
+    targets_.push_back({w.to, w.param, static_cast<uint8_t>(!w.depth() ? 1 : curve != nullptr && doc::depthInUnits(*curve) ? 2 : 0)});
   }
+  std::sort(targets_.begin(), targets_.end(), [](const Target& a, const Target& b) {
+    if (a.device != b.device) return a.device.value < b.device.value;
+    if (const int c = a.param.compare(b.param); c != 0) return c < 0;
+    return a.law > b.law;  // (the highest law first: unique keeps it)
+  });
+  targets_.erase(std::unique(targets_.begin(), targets_.end(),
+                             [](const Target& a, const Target& b) { return a.device == b.device && a.param == b.param; }),
+                 targets_.end());
+  query_.reserve(targets_.size());
   byDevice_.reserve(targets_.size());
-  for (size_t i = 0; i < targets_.size(); ++i) byDevice_.push_back({targets_[i].device, static_cast<uint32_t>(i)});
-  std::sort(byDevice_.begin(), byDevice_.end(), [](const auto& a, const auto& b) { return a.first.value < b.first.value; });
+  for (size_t i = 0; i < targets_.size(); ++i) {
+    query_.push_back({targets_[i].device, targets_[i].param});
+    byDevice_.push_back({targets_[i].device, static_cast<uint32_t>(i)});
+  }
 }
 
 const LiveModulation::Target* LiveModulation::find(doc::DeviceId device, std::string_view param, size_t* index) const {
@@ -61,17 +68,18 @@ const LiveModulation::Target* LiveModulation::find(doc::DeviceId device, std::st
 uint64_t LiveModulation::refresh() {
   ModulationSource* src = ctx_.modulationSource();
   syncTargets();
-  if (valuesFor_ != wires_ || values_.size() != targets_.size()) {  // a new wire list: the new targets' (read below)
-    valuesFor_ = wires_;
+  if (valuesFor_ != targetsGen_) {  // other cables: the new targets' (read below)
+    valuesFor_ = targetsGen_;
     values_.assign(targets_.size(), ModSweep{});
+    moved_.assign(targets_.size(), 0);
     lastRead_ = -1.0;
-    ++serial_;
+    allMoved_ = ++serial_;
   }
   if (src == nullptr || targets_.empty()) {
     if (lit_) {
       lit_ = false;
       std::fill(values_.begin(), values_.end(), ModSweep{});
-      ++serial_;
+      allMoved_ = ++serial_;
     }
     return serial_;
   }
@@ -80,18 +88,18 @@ uint64_t LiveModulation::refresh() {
   if (!src->modulationLive() && !lit_) return serial_;  // idle: nothing to read
   lastRead_ = t;
   ++reads_;
-  std::vector<ModSweep> fresh(targets_.size());
-  src->readModulationNow(query_, fresh);
+  fresh_.assign(targets_.size(), ModSweep{});
+  src->readModulationNow(query_, fresh_);
   bool changed = false, lit = false;
-  for (size_t i = 0; i < fresh.size(); ++i) {
-    changed = changed || fresh[i].known != values_[i].known || fresh[i].now != values_[i].now;
-    lit = lit || (fresh[i].known && fresh[i].now != 0.0f);
+  for (size_t i = 0; i < fresh_.size(); ++i) {
+    lit = lit || (fresh_[i].known && fresh_[i].now != 0.0f);
+    if (fresh_[i].known == values_[i].known && fresh_[i].now == values_[i].now) continue;
+    if (!changed) ++serial_;
+    changed = true;
+    moved_[i] = serial_;
+    values_[i] = fresh_[i];
   }
   lit_ = lit;
-  if (changed) {
-    values_ = std::move(fresh);
-    ++serial_;
-  }
   return serial_;
 }
 
@@ -109,7 +117,7 @@ std::optional<LiveModulation::Now> LiveModulation::now(doc::DeviceId device, std
   syncTargets();
   size_t i = 0;
   const Target* t = find(device, param, &i);
-  if (t == nullptr || valuesFor_ != wires_ || i >= values_.size() || !values_[i].known || values_[i].now == 0.0f) return std::nullopt;
+  if (t == nullptr || valuesFor_ != targetsGen_ || i >= values_.size() || !values_[i].known || values_[i].now == 0.0f) return std::nullopt;
   return Now{values_[i].now, t->law};
 }
 

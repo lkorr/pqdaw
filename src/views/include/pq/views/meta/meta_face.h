@@ -22,6 +22,7 @@
 //
 // UI thread only.
 
+#include <algorithm>
 #include <array>
 #include <functional>
 #include <cstdint>
@@ -373,6 +374,10 @@ public:
   virtual void setPopupOverFace(bool /*on*/) {}
   // The face-local rects that change while voices sound (the host damages only these, at the readout rate).
   virtual void liveRects(std::vector<ui::Rect>& out) const = 0;
+  // AQ.6: the same for a host that shows sections of the face (a panel's engine elements) and clips the rects to the one
+  // it shows: also what moves in the sections outside the face's own frame (the Sampler's editor), and the caret of an
+  // open type-in.
+  virtual void sectionLiveRects(std::vector<ui::Rect>& out) const { liveRects(out); }
   // PX.4: the face-local rects the polls since the last call moved (frameTick, pollVoices, update: a group panel's
   // elements that answered true, each its own live rects), appended, and forgets them. False: not known (the host
   // damages liveRects). A host that damages after a poll asks this first, so nothing piles up.
@@ -401,7 +406,8 @@ public:
   // shown param is modulated or the engine sleeps.
   virtual bool pollGhosts() { return false; }
   // SW.P2: after a pollGhosts that said a ghost moved, the face-local rects of only the controls whose ghost (or shown
-  // value) moved, appended; false: not known (the host damages liveRects). A group panel knows (its live keys).
+  // value) moved, appended; false: not known (the host damages liveRects). A group panel knows (its live keys); AQ.6: a
+  // meta face where its ghosts are (MetaFace::ghostParts).
   virtual bool ghostRects(std::vector<ui::Rect>& /*out*/) { return false; }
   virtual bool ghostsLive() const { return false; }
   virtual void paintGhosts(ui::FacePainter& /*p*/, const FaceEnv& /*env*/) {}
@@ -490,6 +496,9 @@ public:
   // and fonts); true when the face must repaint. needsPrepare: whether prepare would rebuild (the host asks for a frame).
   virtual bool needsPrepare(float /*pxPerUnit*/) const noexcept { return false; }
   virtual bool prepare(float /*pxPerUnit*/) { return false; }
+  // AQ.6: where the last prepare() that answered true changed what is drawn (face-local rects, appended). False: not
+  // known, the whole face.
+  virtual bool preparedRects(std::vector<ui::Rect>& /*out*/) const { return false; }
 
 protected:
   int32_t hovered_ = kNone;
@@ -515,6 +524,35 @@ public:
   bool ghostsLive() const override;
   void paintGhosts(ui::FacePainter& p, const FaceEnv& env) override;
   bool hasGhost() const;  // a param has a ghost now
+  // AQ.6: where the ghosts of now are painted (face units), appended: all of the face while a param has one, by default. A
+  // face whose ghost pass draws in a few places names them: a ghost that moves (up to 60 times a second) then repaints
+  // only those, and of a panel that shows the face in sections only the sections holding one.
+  virtual void ghostParts(std::vector<ui::Rect>& out) const {
+    if (hasGhost()) out.push_back({0.0f, 0.0f, worldSize().x, worldSize().y});
+  }
+  // (Face) The parts of now and those painted since the last call.
+  bool ghostRects(std::vector<ui::Rect>& out) override {
+    ghostTrail_.take(*this, out);
+    return true;
+  }
+  // The parts a host painted since it last asked: a ghost that goes leaves its place to be repainted.
+  struct GhostTrail {
+    std::vector<ui::Rect> painted, now;
+    void paintedNow(const MetaFace& f) {
+      now.clear();
+      f.ghostParts(now);
+      for (const ui::Rect& r : now)
+        if (std::find_if(painted.begin(), painted.end(), [&](const ui::Rect& q) {
+              return q.x0 == r.x0 && q.y0 == r.y0 && q.x1 == r.x1 && q.y1 == r.y1;
+            }) == painted.end())
+          painted.push_back(r);
+    }
+    void take(const MetaFace& f, std::vector<ui::Rect>& out) {
+      out.insert(out.end(), painted.begin(), painted.end());
+      painted.clear();
+      f.ghostParts(out);
+    }
+  };
   static constexpr float kGhostOpacity = 0.42f;
   // Reads the voice reader into the face (the host calls it at most once per displayed frame, never from paint, so a
   // partial repaint of several rects draws one state); true when what the face shows changed (new records, or a face's
@@ -594,6 +632,7 @@ private:
   const meta::Type* type_;
   std::unique_ptr<MetaTarget> target_;
   MetaTarget* ghost_ = nullptr;  // bug-mod-ghost: the ghost pass's target while paintGhosts runs
+  GhostTrail ghostTrail_;        // AQ.6
   DepthArcDrag depthDrag_;      // MD.2
   int32_t depthHot_ = -1;       // MD.3: the param under the pointer (its rings drawn lit while hovered)
   uint64_t ghostSerial_ = 0;

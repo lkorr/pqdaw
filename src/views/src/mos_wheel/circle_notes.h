@@ -33,7 +33,9 @@ class MosCircle;
 class CircleNotes {
 public:
   static constexpr double kRebuildSeconds = 0.1;
-  // `host` asks for the frames (the popover; it forwards onFrame to frame()). BR.tuning-block: `only` valid — only the
+  // `host` asks for the polls while the transport plays (the popover; it forwards onTimer): on the readout grid
+  // (Widget::requestReadoutTimer), not a frame request, which would run at every turn of the window's loop whether or
+  // not a note changed (AQ.3). BR.tuning-block: `only` valid — only the
   // notes of that track (its playback, the keyboard / MIDI in while it listens, its clips' auditions) light the circle,
   // not every track that shares its tuning (a track's tuning block shows what passes through it).
   CircleNotes(ViewContext& ctx, const TuningTarget& target, MosCircle& circle, ui::Widget& host, doc::TrackId only = {});
@@ -41,7 +43,8 @@ public:
   CircleNotes(const CircleNotes&) = delete;
   CircleNotes& operator=(const CircleNotes&) = delete;
 
-  void frame(double now);
+  // The host's onTimer: true when `id` was this poll (the host then follows whatever else plays, a Generator lane).
+  bool onTimer(uint32_t id, double now);
 
   // Ids of the notes lit (tests): one per sounding playback note, held key, audition.
   static uint64_t keyId(uint32_t key) noexcept { return (uint64_t{1} << 56) | key; }
@@ -96,7 +99,7 @@ private:
   uint64_t auditionSeen_ = 0;
   bool auditionReleased_ = true;
 
-  bool polling_ = false;
+  uint32_t poll_ = 0;  // the host's timer of the next poll (0: the transport is stopped)
   bool playDirty_ = true;
   double lastBuild_ = -1.0;
   uint64_t lastSequence_ = ~uint64_t{0};

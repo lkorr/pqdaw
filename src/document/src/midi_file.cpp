@@ -9,6 +9,8 @@
 #include <unordered_map>
 #include <utility>
 
+#include "json_io.h"
+
 namespace pq::doc {
 
 namespace {
@@ -30,6 +32,32 @@ uint32_t le32(const uint8_t* p) noexcept {
   return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
 }
 uint16_t be16(const uint8_t* p) noexcept { return uint16_t((p[0] << 8) | p[1]); }
+
+// A text event as UTF-8 (AQ.4: a name of other bytes made the project impossible to save). The format names no
+// encoding: valid UTF-8 is taken as it is, anything else as Windows-1252, what most old files hold.
+std::string textUtf8(std::string_view raw) {
+  if (json::validUtf8(raw)) return std::string(raw);
+  static constexpr uint16_t kHigh[32] = {0x20AC, 0x81,   0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160,
+                                         0x2039, 0x0152, 0x8D,   0x017D, 0x8F,   0x90,   0x2018, 0x2019, 0x201C, 0x201D, 0x2022,
+                                         0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x9D,   0x017E, 0x0178};
+  std::string out;
+  out.reserve(raw.size() * 2);
+  for (const char ch : raw) {
+    const auto b = static_cast<unsigned char>(ch);
+    const uint32_t cp = b >= 0x80 && b < 0xA0 ? kHigh[b - 0x80] : b;
+    if (cp < 0x80) {
+      out += static_cast<char>(cp);
+    } else if (cp < 0x800) {
+      out += static_cast<char>(0xC0 | (cp >> 6));
+      out += static_cast<char>(0x80 | (cp & 0x3F));
+    } else {
+      out += static_cast<char>(0xE0 | (cp >> 12));
+      out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+      out += static_cast<char>(0x80 | (cp & 0x3F));
+    }
+  }
+  return out;
+}
 
 // A variable-length quantity at p (< end). False: truncated or longer than 4 bytes.
 bool readVlq(const uint8_t*& p, const uint8_t* end, uint32_t& out) noexcept {
@@ -870,7 +898,7 @@ private:
         break;
       case kMetaTrackName:
         if (!named_[t]) {
-          out_.trackNames[t].assign(reinterpret_cast<const char*>(p.data()), p.size());
+          out_.trackNames[t] = textUtf8({reinterpret_cast<const char*>(p.data()), p.size()});
           named_[t] = true;
         }
         break;

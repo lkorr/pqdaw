@@ -489,6 +489,41 @@ TEST_CASE("wiring: show / fade / hide (hidden: no cables, no work); the rings sh
   CHECK(src.reads() == reads);
 }
 
+// AQ.6: every cable into the shown track's blocks was a ring's target, 700 for a stock Reverb: each looked up 60 times a
+// second for a tap that only a control has, also while the clip view stood in the Device view's place.
+TEST_CASE("wiring (AQ.6): the rings ask for the modulated controls only, and for nothing while the Device view is hidden") {
+  Ui u;
+  (void)test_blocks::addModule(u.ctx.store(), u.keys, "reverb");
+  const std::string vp(doc::kValueParam);
+  FixedModulationSource src;
+  src.setLive(true);
+  u.ctx.setModulationSource(&src);
+  u.d.step();
+  u.view().pollRings();
+  const size_t own = src.reads() != 0 ? src.asked() : 0;  // the stock modules' own cables into a control
+  REQUIRE(u.ctx.store().dispatch(doc::ops::connectDepthWire(*u.ctx.doc(), u.ctx.store().ids(), u.lfoB, "y", u.control(u.util, "Width"), vp, 0.25)->command).ok());
+  u.d.step();
+  src.set(u.control(u.util, "Width"), vp, ModSweep{true, 0.1f, 0.2f, 0.05f});
+  CHECK(u.view().ringsPolling());
+  u.d.advance(0.1);
+  CHECK(src.asked() == own + 1);
+  MESSAGE(doc::wiresOf(*u.ctx.doc()).size() << " cables, " << src.asked() << " asked for");
+  CHECK(src.asked() * 20 < doc::wiresOf(*u.ctx.doc()).size());
+  // Hidden: one last timer at most, then nothing until it is shown.
+  u.ctx.setDetailVisible(false);
+  u.d.advance(0.1);
+  CHECK_FALSE(u.view().ringsPolling());
+  const uint64_t reads = src.reads();
+  u.d.advance(0.5);
+  u.ctx.signalWaking();
+  u.d.advance(0.2);
+  CHECK(src.reads() == reads);
+  u.ctx.setDetailVisible(true);
+  u.d.advance(0.3);
+  CHECK(u.view().ringsPolling());
+  CHECK(src.reads() > reads);
+}
+
 TEST_CASE("wiring (GU.1): the views' knob travel is the lowering's curve (the value block, every stdlib param)") {
   for (const graph::Patch* p : paramPatches()) {
     const devices::DeviceSignature sig = devices::signatureOf(*p);

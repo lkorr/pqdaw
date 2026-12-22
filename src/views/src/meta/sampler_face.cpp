@@ -87,6 +87,7 @@ constexpr int kEllipseSteps = 64;
 constexpr size_t kMaxGrainDots = 512;  // SM.13: the grains read per poll (TapVoices::kMaxGrains)
 
 // SM.11: the expanded editor's and the root field's sections (face units; the panel's `sampleedit` / `sampleroot`).
+constexpr Rect kWellPart{kWell.x0 - 12.0f, kWell.y0 - 6.0f, kWell.x1 + 12.0f, kWell.y1 + 6.0f};  // all paintWell draws in
 constexpr Rect kEditor{0.0f, 200.0f, 328.0f, 320.0f};
 constexpr float kEdX0 = 6.0f, kEdX1 = 322.0f;            // the whole sample, 0 … 1
 constexpr float kRulerY0 = 201.0f, kRulerY1 = 213.0f;    // seconds or beats; the warp markers
@@ -142,14 +143,6 @@ enum EditPart : int32_t {
 };
 bool within(const Rect& r, Vec2 l) noexcept { return l.x >= r.x0 && l.x <= r.x1 && l.y >= r.y0 && l.y <= r.y1; }
 constexpr double kMaxPxPerSample = 64.0;  // WF.1: the editor's deepest zoom (device px per sample)
-// Whether face rect `r` meets the painter's clip (a section's paint clips the face to it: the others are skipped).
-bool meetsClip(ui::FacePainter& p, const Rect& r) noexcept {
-  const ui::FaceTransform& t = p.transform();
-  const ui::ClipRect c = p.drawList().clip();
-  const float x0 = t.origin.x + r.x0 * t.scale, x1 = t.origin.x + r.x1 * t.scale;
-  const float y0 = t.origin.y + r.y0 * t.scale, y1 = t.origin.y + r.y1 * t.scale;
-  return x1 > static_cast<float>(c.x0) && x0 < static_cast<float>(c.x1) && y1 > static_cast<float>(c.y0) && y0 < static_cast<float>(c.y1);
-}
 std::string lowerTrim(std::string_view v) {
   std::string out;
   bool space = false;
@@ -225,7 +218,7 @@ public:
       p.roundedRect(kWell, 5.0f, ui::mulAlpha(w, 0.32f));
       return;
     }
-    if (!meetsClip(p, kWell)) return;  // (another section's paint: the editor, the root field)
+    if (!p.meetsClip(kWell)) return;  // (another section's paint: the editor, the root field)
     refresh();
     const float mid = (kWell.y0 + kWell.y1) * 0.5f;
     const media::WaveformOverview* o = smp_.overview;
@@ -243,6 +236,22 @@ public:
     const ui::Theme& th = *env.theme;
     const double now = clockNow();
     refresh();
+    if (p.meetsClip(kWellPart)) paintWell(p, env, now);
+    if (env.selected || env.hovered) {
+      ellipsePoints(pts_, kCentre, kRx, kRy, true);
+      p.polyline(pts_, env.selected ? 1.75f : 1.25f, env.selected ? th.circuit.selected : th.circuit.hover);
+    }
+    if (!env.ghost && p.meetsClip(kEditor)) paintEditor(p, th, now);  // SM.11
+    if (!env.ghost && p.meetsClip(kRoot)) paintRoot(p, th);
+    if (!env.ghost && p.meetsClip(kSlicing)) paintSlicing(p, th);
+    if (!env.ghost && p.meetsClip(kHarm)) paintHarm(p, th);  // SM.13
+    if (!env.ghost && p.meetsClip(kLens)) paintLens(p, th);  // GV.1
+    if (!env.ghost && p.meetsClip(kStream)) paintStream(p, th);
+  }
+
+  // The closed face's live part: the well's region, grains and playheads.
+  void paintWell(ui::FacePainter& p, const FaceEnv& env, double now) {
+    const ui::Theme& th = *env.theme;
     if (smp_.sample == 0) {
       p.text({(kWell.x0 + kWell.x1) * 0.5f, (kWell.y0 + kWell.y1) * 0.5f - 6.0f}, "Drop a sample here", 6.5f, ui::mulAlpha(th.face.ink, 0.8f));
     } else if (target().sampleMissing(smp_.sample)) {  // SW.U4: what to do about it
@@ -272,19 +281,21 @@ public:
         p.disc({x, y0}, 1.4f, ui::mulAlpha(ui::rgba(255, 255, 255), a));
       }
     }
-    if (env.selected || env.hovered) {
-      ellipsePoints(pts_, kCentre, kRx, kRy, true);
-      p.polyline(pts_, env.selected ? 1.75f : 1.25f, env.selected ? th.circuit.selected : th.circuit.hover);
-    }
-    if (!env.ghost && meetsClip(p, kEditor)) paintEditor(p, th, now);  // SM.11
-    if (!env.ghost && meetsClip(p, kRoot)) paintRoot(p, th);
-    if (!env.ghost && meetsClip(p, kSlicing)) paintSlicing(p, th);
-    if (!env.ghost && meetsClip(p, kHarm)) paintHarm(p, th);  // SM.13
-    if (!env.ghost && meetsClip(p, kLens)) paintLens(p, th);  // GV.1
-    if (!env.ghost && meetsClip(p, kStream)) paintStream(p, th);
   }
 
   void liveRects(std::vector<Rect>& out) const override { out.push_back({kWell.x0 - 6.0f, kWell.y0 - 4.0f, kWell.x1 + 6.0f, kWell.y1 + 4.0f}); }
+  // AQ.6: on a panel the expanded editor's playheads, grains and "N live" move too (they stood still: only the well was
+  // named), and the carets of the root and ratio fields.
+  void sectionLiveRects(std::vector<Rect>& out) const override {
+    liveRects(out);
+    out.push_back({kEdX0 - 4.0f, kWaveY0, kEdX1 + 4.0f, kEditor.y1});
+    if (typing_) out.push_back(kRootText);
+    if (harmEdit_ >= 0) out.push_back(harmCell(static_cast<size_t>(harmEdit_)));
+  }
+  // AQ.6: a ghost pass draws the well only (the region at its modulated ends).
+  void ghostParts(std::vector<Rect>& out) const override {
+    if (hasGhost()) out.push_back(kWellPart);
+  }
   bool animating() const noexcept override { return !shown_v_.empty() || grainCount_ != 0 || edgeScrolling(); }
 
   // ---- interaction: the closed face is the frame only (the panel has its controls); SM.11: the editor and the root ----

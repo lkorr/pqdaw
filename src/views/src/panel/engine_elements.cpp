@@ -248,9 +248,17 @@ public:
     fe.theme = env.theme;
     fe.hovered = env.hovered;
     fe.uiScale = env.uiScale;
+    ghosts_.paintedNow(*face_);
     face_->paintGhosts(q, fe);
     face_->paintLive(q, fe);
     dl.popClip();
+  }
+  // AQ.6: live modulation moves only the face's ghosts, where it paints them: most sections of a Wavetable hold none.
+  bool modulatedRects(std::vector<Rect>& out) override {
+    const size_t from = out.size();
+    if (face_) ghosts_.take(*face_, out);
+    toElement(out, from);
+    return true;
   }
 
   // ---- interaction ----
@@ -356,13 +364,20 @@ public:
   void liveRects(std::vector<Rect>& out) const override {
     if (!face_) return Element::liveRects(out);
     const size_t from = out.size();
-    face_->liveRects(out);
+    face_->sectionLiveRects(out);
+    toElement(out, from);
+  }
+  // `out` from `from` on: face-local rects, made element-local, clipped to the section, those outside it dropped.
+  void toElement(std::vector<Rect>& out, size_t from) const {
     const Fit f = fit();
+    size_t n = from;
     for (size_t i = from; i < out.size(); ++i) {
-      const Rect r = out[i];
-      out[i] = {std::max(0.0f, f.ox + (r.x0 - r_.x0) * f.k), std::max(0.0f, f.oy + (r.y0 - r_.y0) * f.k),
-                std::min(desc_.w, f.ox + (r.x1 - r_.x0) * f.k), std::min(desc_.h, f.oy + (r.y1 - r_.y0) * f.k)};
+      const Rect r{std::max(out[i].x0, r_.x0), std::max(out[i].y0, r_.y0), std::min(out[i].x1, r_.x1), std::min(out[i].y1, r_.y1)};
+      if (r.x1 <= r.x0 || r.y1 <= r.y0) continue;  // (another section's)
+      out[n++] = {std::max(0.0f, f.ox + (r.x0 - r_.x0) * f.k), std::max(0.0f, f.oy + (r.y0 - r_.y0) * f.k),
+                  std::min(desc_.w, f.ox + (r.x1 - r_.x0) * f.k), std::min(desc_.h, f.oy + (r.y1 - r_.y0) * f.k)};
     }
+    out.resize(n);
   }
   const void* liveSource() const noexcept override { return face_.get(); }
 
@@ -461,6 +476,7 @@ private:
   const Section& sec_;
   Rect r_;  // the face rect shown (the section's; SI.4: a compact face's whole rect)
   std::shared_ptr<MetaFace> face_;
+  MetaFace::GhostTrail ghosts_;  // AQ.6: where this section painted ghosts
   FaceHost* host_ = nullptr;
   bool pressed_ = false;
   int32_t hover_ = Face::kNone;

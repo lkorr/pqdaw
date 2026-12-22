@@ -1155,6 +1155,21 @@ TEST_CASE("mos wheel (TU.2): the clip playing, the computer keyboard and a roll 
   w.d.press("Escape");
 }
 
+TEST_CASE("mos wheel (AQ.3): an open wheel while the transport plays polls at the readout rate, not at every turn of the loop") {
+  Wheel w;
+  w.ctx.play();
+  REQUIRE(w.ctx.playing());
+  (void)w.d.runLoop(0.5);
+  const TestDriver::Loop closed = w.d.runLoop(1.0);
+  (void)w.openFromChip();
+  (void)w.d.runLoop(1.0);  // (its open animation)
+  const TestDriver::Loop open = w.d.runLoop(1.0);
+  MESSAGE("turns / frames per second: closed " << closed.turns << " / " << closed.frames << ", open " << open.turns << " / " << open.frames);
+  CHECK(open.turns <= closed.turns + 70);  // the readout grid: 60 Hz
+  CHECK(open.frames <= closed.frames + 2);
+  w.d.press("Escape");
+}
+
 // TU.2b: a hardware MIDI-in note (the app's feed: TransportPort::liveMidiNotes, view_change::kLiveNotes) lights its
 // degree when its track plays in the wheel's tuning, at its own Hz; a note on a track in another tuning does not.
 TEST_CASE("mos wheel (TU.2b): hardware MIDI-in notes light the circle's degrees") {

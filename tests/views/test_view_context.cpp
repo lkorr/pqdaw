@@ -4,9 +4,12 @@
 
 #include <doctest/doctest.h>
 
+#include <fstream>
+#include <iterator>
 #include <ostream>
 #include <string>
 
+#include "pq/core/file_io.h"
 #include "pq/document/serialize.h"
 #include "pq/views/arrangement/arrangement.h"
 #include "pq/views/fake_transport.h"
@@ -86,6 +89,47 @@ TEST_CASE("view context: save then reopen gives an identical document") {
   checkSameView(ctx.store().view(), viewBefore);
   // New ids continue after the loaded document's largest id.
   CHECK(ctx.store().ids().peek() > doc::maxEntityId(*ctx.doc()));
+}
+
+// AQ.4: one bad item in the file costs that item, not the project: it opens without it, says so, and the file as it was
+// stays beside it; a good file opens as ever. A save reads back what it wrote.
+TEST_CASE("view context: a damaged project opens without the damaged item; the file as it was is kept") {
+  FakeTransport port;
+  ViewContext ctx(port);
+  test::buildRichProject(ctx.store());
+  const std::string dir = test::tempDir("one_bad_item");  // (the status names the folder)
+  REQUIRE(ctx.saveProjectAs(dir).ok());
+  CHECK(ctx.status().rfind("Saved ", 0) == 0);
+  CHECK(ctx.status().find("left out") == std::string::npos);
+  const doc::Snapshot whole = ctx.doc();
+  const auto read = [&](const char* name) {
+    std::ifstream f(pq::pathFromUtf8(dir) / name, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(f), {});
+  };
+  std::string text = read("project.pqd");
+  const size_t at = text.find("\"tracks\": [");
+  REQUIRE(at != std::string::npos);
+  text.insert(at, "\"sparkle\": 3,\n  ");
+  {
+    std::ofstream f(pq::pathFromUtf8(dir) / "project.pqd", std::ios::binary);
+    f << text;
+  }
+  REQUIRE_FALSE(doc::checkSavedProject(dir).ok());
+  for (int again = 0; again < 2; ++again) {  // twice: the same file is kept once
+    REQUIRE(ctx.openProject(dir).ok());
+    CHECK(*ctx.doc() == *whole);
+    CHECK(ctx.status().find("without 1 damaged item") != std::string::npos);
+    CHECK(ctx.status().find("sparkle") != std::string::npos);
+    CHECK(ctx.status().find("project.before-repair.pqd") != std::string::npos);
+    CHECK(read("project.before-repair.pqd") == text);
+    CHECK(read("project.before-repair-2.pqd").empty());
+  }
+  REQUIRE(ctx.saveProject().ok());
+  CHECK(doc::checkSavedProject(dir).ok());
+  CHECK(read("project.before-repair.pqd") == text);
+  REQUIRE(ctx.openProject(dir).ok());
+  CHECK(ctx.status().rfind("Opened ", 0) == 0);
+  CHECK(ctx.status().find("damaged") == std::string::npos);
 }
 
 TEST_CASE("view context: unsaved changes follow the history (undo back to the saved state is clean)") {

@@ -1,4 +1,5 @@
-// RD.1: Reset to default — a module group back to its definition's values (pq/document/edit_ops.h resetModule).
+// RD.1: Reset to default — a module group back to its definition's values; AQ.7: the same with a preset in the
+// definition's place (pq/document/edit_panels.h resetModule, swapModule).
 #include <algorithm>
 #include <unordered_map>
 #include <unordered_set>
@@ -106,6 +107,19 @@ std::optional<Plan> planReset(const Project& p, DeviceId group) {
   return std::nullopt;
 }
 
+// The plan for module `loc` becoming `with` (its first device: the group).
+Plan planSwap(const DeviceLoc& loc, BlockSet with) {
+  Plan plan;
+  plan.loc = loc;
+  const Children tk = childrenOf(with.devices), ck = childrenOf(loc.track->devices);
+  const Device* root = with.devices.front().get();
+  plan.map.emplace(root->id.value, loc.device->id.value);
+  match(tk, ck, root->id.value, loc.device->id.value, plan.map);
+  subtree(tk, root, plan.blocks);
+  plan.def = std::move(with);
+  return plan;
+}
+
 // A wire's content without its id and its view-only route (CB.1) and tap.
 bool sameWire(Wire a, Wire b) {
   a.id = b.id;
@@ -113,6 +127,9 @@ bool sameWire(Wire a, Wire b) {
   a.tap = b.tap;
   return a == b;
 }
+
+// The edit that makes `group` what `plan` says, called `label`.
+EditResult carryOut(const Project& p, IdSource& ids, DeviceId group, const Plan& plan, const char* label);
 
 }  // namespace
 
@@ -135,8 +152,23 @@ EditResult resetModule(const Project& p, IdSource& ids, DeviceId group) {
     return invalid(isGroupDevice(*l.device) ? "Reset to Default: no module definition holds this group"
                                             : "Reset to Default: only a module (a group) has a default");
   }
-  const Track& track = *plan->loc.track;
-  const Device& g = *plan->loc.device;
+  return carryOut(p, ids, group, *plan, "Reset to Default");
+}
+
+EditResult swapModule(const Project& p, IdSource& ids, DeviceId group, BlockSet with) {
+  const DeviceLoc l = findDevice(p, group);
+  if (l.device == nullptr) return notFound("Hot-Swap: device not found");
+  if (!isGroupDevice(*l.device) || l.device->module.empty()) return invalid("Hot-Swap: only a module takes a module's preset");
+  if (with.empty() || !isGroupDevice(*with.devices.front()) || with.devices.front()->module != l.device->module)
+    return invalid("Hot-Swap: this is another device's preset");
+  return carryOut(p, ids, group, planSwap(l, std::move(with)), "Hot-Swap Preset");
+}
+
+namespace {
+
+EditResult carryOut(const Project& p, IdSource& ids, DeviceId group, const Plan& plan, const char* label) {
+  const Track& track = *plan.loc.track;
+  const Device& g = *plan.loc.device;
   // The current blocks (the group and everything inside it).
   std::vector<const Device*> cur;
   subtree(childrenOf(track.devices), &g, cur);
@@ -145,9 +177,9 @@ EditResult resetModule(const Project& p, IdSource& ids, DeviceId group) {
   // Definition id → the id it gets: the matched block's, else a fresh one.
   std::unordered_map<uint32_t, DeviceId> to;
   std::vector<std::pair<DeviceId, DeviceId>> remap;
-  for (const Device* d : plan->blocks) {
-    const auto it = plan->map.find(d->id.value);
-    const DeviceId id = it != plan->map.end() ? DeviceId{it->second} : ids.device();
+  for (const Device* d : plan.blocks) {
+    const auto it = plan.map.find(d->id.value);
+    const DeviceId id = it != plan.map.end() ? DeviceId{it->second} : ids.device();
     to.emplace(d->id.value, id);
     remap.emplace_back(d->id, id);
   }
@@ -158,11 +190,11 @@ EditResult resetModule(const Project& p, IdSource& ids, DeviceId group) {
   // The reset blocks: the definition's whole, ids mapped; the group keeps its own id, name, activation, kind, outer
   // group and definition key (its place in the circuit and what the user called it are not values).
   std::vector<DevicePtr> made;
-  made.reserve(plan->blocks.size());
-  for (const Device* d : plan->blocks) {
+  made.reserve(plan.blocks.size());
+  for (const Device* d : plan.blocks) {
     auto x = std::make_shared<Device>(*d);
     x->id = mapped(d->id);
-    if (d == plan->blocks.front()) {
+    if (d == plan.blocks.front()) {
       x->name = g.name;
       x->active = g.active;
       x->kind = g.kind;
@@ -185,10 +217,10 @@ EditResult resetModule(const Project& p, IdSource& ids, DeviceId group) {
   for (const Wire& w : wires)
     if (inside(w)) had.push_back(&w);
   std::unordered_set<uint32_t> defIds;
-  for (const Device* d : plan->blocks) defIds.insert(d->id.value);
+  for (const Device* d : plan.blocks) defIds.insert(d->id.value);
   WireList inner;
   size_t kept = 0;
-  for (const Wire& w : plan->def.wires) {
+  for (const Wire& w : plan.def.wires) {
     if (defIds.count(w.from.value) == 0 || defIds.count(w.to.value) == 0) continue;
     Wire c = w;
     c.from = mapped(w.from);
@@ -203,12 +235,12 @@ EditResult resetModule(const Project& p, IdSource& ids, DeviceId group) {
       }
     inner.push_back(std::move(c));
   }
-  Edit e = makeEdit("Reset to Default");
+  Edit e = makeEdit(label);
   e.devices.push_back(group);
   e.tracks.push_back(track.id);
   Batch& b = batchOf(e);
   // Only knobs moved (every block found, nothing else differs, the same cables): param writes, no compile.
-  bool paramsOnly = made.size() == cur.size() && plan->map.size() == made.size() && kept == had.size() && kept == inner.size();
+  bool paramsOnly = made.size() == cur.size() && plan.map.size() == made.size() && kept == had.size() && kept == inner.size();
   if (paramsOnly) {
     std::unordered_map<uint32_t, const Device*> now;
     for (const Device* d : cur) now.emplace(d->id.value, d);
@@ -239,12 +271,12 @@ EditResult resetModule(const Project& p, IdSource& ids, DeviceId group) {
   // reset — the group at its place in the list, the blocks inside after it — with the cables inside and every cable
   // to the outside whose inside end is still there (same id, same everything).
   uint32_t before = 0;  // the blocks of the subtree listed before the group (its index once they are gone)
-  for (uint32_t i = 0; i < plan->loc.index; ++i) before += inCur.count(track.devices[i]->id.value) != 0 ? 1u : 0u;
+  for (uint32_t i = 0; i < plan.loc.index; ++i) before += inCur.count(track.devices[i]->id.value) != 0 ? 1u : 0u;
   b.commands.push_back(RemoveDevice{group});
   std::unordered_set<uint32_t> survive;
   for (const DevicePtr& x : made) survive.insert(x->id.value);
   for (size_t i = 0; i < made.size(); ++i)
-    b.commands.push_back(AddDevice{track.id, made[i], i == 0 ? plan->loc.index - before : kAppend});
+    b.commands.push_back(AddDevice{track.id, made[i], i == 0 ? plan.loc.index - before : kAppend});
   for (Wire& w : inner) {
     if (!w.id.valid()) w.id = ids.wire();
     b.commands.push_back(AddWire{std::move(w)});
@@ -258,5 +290,7 @@ EditResult resetModule(const Project& p, IdSource& ids, DeviceId group) {
   }
   return e;
 }
+
+}  // namespace
 
 }  // namespace pq::doc::ops

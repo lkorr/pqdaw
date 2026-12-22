@@ -298,9 +298,10 @@ TEST_CASE("meta devices: copy / paste, duplicate and a preset keep the state (pa
   c.edit(ops::setMetaData(c.doc(), c.wt, "", "wavetable", meta::wavetableData(data)));
   const Device& src = c.dev(c.wt);
   REQUIRE(src.meta);
-  // Paste (the Device view's clipboard holds DevicePtrs): a new id, the same state.
-  const DevicePtr copy = std::make_shared<Device>(src);
-  const DeviceId pasted = c.edit(ops::pasteDevices(c.doc(), c.store.ids(), c.track, std::span<const DevicePtr>(&copy, 1), 2)).devices.at(0);
+  // Paste: a new id, the same state.
+  const Result<DeviceSet> copy = ops::copyDevices(c.doc(), std::vector<DeviceId>{c.wt});
+  REQUIRE(copy.ok());
+  const DeviceId pasted = c.edit(ops::pasteDevices(c.doc(), c.store.ids(), c.track, *copy, 2)).devices.at(0);
   const Device& p = c.dev(pasted);
   CHECK(p.id != src.id);
   CHECK(p.patch == src.patch);

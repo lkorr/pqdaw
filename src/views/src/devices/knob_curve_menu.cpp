@@ -10,6 +10,8 @@
 #include "pq/document/devices.h"
 #include "pq/document/edit_meta.h"
 #include "pq/document/lower.h"
+#include "pq/document/note_devices.h"
+#include "pq/document/plugin_devices.h"
 #include "pq/graph/param_curve.h"
 #include "pq/meta/registry.h"
 #include "pq/views/devices/device_model.h"
@@ -65,6 +67,7 @@ std::optional<ui::MenuItem> knobCurveMenu(ViewContext& ctx, doc::DeviceId device
   const doc::DeviceLoc loc = ctx.findDevice(device);
   const doc::DeviceLibrary* lib = ctx.deviceLibrary();
   if (loc.device == nullptr || lib == nullptr || param.empty()) return std::nullopt;
+  if (doc::isPluginDevice(*loc.device) || doc::isNoteDevice(*loc.device)) return std::nullopt;  // AQ.4: refused there (ops::setParamCurve)
   const graph::Patch* patch = lib->patchOf(*loc.device);
   const graph::ParamDecl* decl = patch != nullptr ? doc::findParamDecl(*patch, param) : nullptr;
   if (decl == nullptr) return std::nullopt;
