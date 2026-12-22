@@ -394,7 +394,7 @@ struct Edge {
   // SL.2: `lanesStereo`: they are stereo lanes (doc::LaneWidths::shapeOf: `lanes` pairs on 2 · lanes channels).
   uint8_t lanes = 0;
   bool lanesStereo = false;
-  bool silent = false;                  // Send: its level is −∞ (lowered, plays nothing); BR.patch-io: an input not monitored
+  bool silent = false;                  // Send: its level is −∞ (lowered, plays nothing)
   bool delayed = false;                 // an automatic 1-sample delay (a delayed send or wire)
   bool pre = false;                     // Send: pre-fader
   bool voice = false;                   // Notes / a voice source: per voice

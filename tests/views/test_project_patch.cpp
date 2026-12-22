@@ -298,6 +298,38 @@ struct Ui {
 
 }  // namespace
 
+// AQ.3: a check left over from the dimmed input cable compared each audio track's monitoring with a flag nothing sets any
+// more: beside one audio track nobody monitors (an ordinary one), every step of any knob, fader or controller lowered
+// the whole project and rebuilt this view on the UI thread.
+TEST_CASE("project patch (AQ.3): parameter steps only repaint, also beside an audio track that is not monitored") {
+  Ui u;
+  doc::DocumentStore& st = u.ctx.store();
+  auto t = doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Audio, {}, "Vox");
+  REQUIRE(t.ok());
+  REQUIRE(st.dispatch(t->command).ok());
+  const doc::TrackId vox = t->tracks.at(0);
+  u.show();
+  u.d.step();
+  REQUIRE(u.pp().bands[u.pp().bandOf(vox)].input != kNone);
+  const auto steps = [&](const char* what) {
+    CAPTURE(what);
+    const auto before = u.view().stats();
+    for (int i = 1; i <= 10; ++i) {
+      REQUIRE(st.dispatch(doc::SetTrackVolume{u.track("Keys").id, -static_cast<float>(i)}).ok());
+      u.d.step();
+    }
+    CHECK(u.view().stats().rebuilds == before.rebuilds);  // was: one each
+    CHECK(u.view().stats().repaints == before.repaints + 10);
+  };
+  steps("monitor Auto, not armed");
+  REQUIRE(st.dispatch(doc::SetTrackMonitor{vox, doc::MonitorMode::Off}).ok());
+  u.d.step();
+  steps("monitor Off");
+  REQUIRE(st.dispatch(doc::SetTrackMonitor{vox, doc::MonitorMode::In}).ok());
+  u.d.step();
+  steps("monitor In");
+}
+
 // BR.patch-io (user 2026-11-13: "inputting sound, either into an audio track or to the master, should create a long cable
 // that stretches from the very left (the input port) to the very right (the mixer)"; "the current cable that goes into
 // the master should instead go into the very left of the master before turning into a normal fluid looking cable").

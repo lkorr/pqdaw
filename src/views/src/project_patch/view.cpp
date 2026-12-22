@@ -981,15 +981,9 @@ void ProjectPatchView::onDocument(const doc::StoreEvent& e) {
         break;
       }
     }
-    // BR.patch-io: an audio input's cable is dim while the track does not monitor it (its monitor switch, its arm).
-    for (const Band& b : patch_.bands) {
-      if (rebuildNeeded || b.input == kNone || b.kind != doc::TrackKind::Audio) continue;
-      const doc::Track* t = bandTrack(static_cast<uint32_t>(&b - patch_.bands.data()));
-      if (t == nullptr) continue;
-      const bool silent = !(doc::monitorGate(t->mixer, doc::audioInWireOf(*ctx_.doc(), t->id) != nullptr) > 0.0f);
-      for (const Edge& ed : patch_.edges)
-        if (ed.from == b.input && ed.silent != silent) rebuildNeeded = true;
-    }
+    // (An audio track's input cable looks the same whether the track monitors it or not since BR.input-port: it carries
+    // the clips too. AQ.3: the check left from before that never came out equal, so one unarmed audio track made every
+    // step of any knob lower the project and rebuild this view.)
   }
   // SW.P2: a rename or a colour of tracks (Meta) while the model shown is of the snapshot before it: its bands' labels,
   // in place (a rebuild re-made the whole model and scene for them: ~10 ms at 64 tracks).
