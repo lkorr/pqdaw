@@ -27,7 +27,7 @@ set(PQ_CXX_FLAGS
 )
 # PQ_OPTIMIZED: an optimised build (check, release, ship). Use it, not NDEBUG, for checks that need optimised code
 # (wall-clock bounds): the check preset is optimised with asserts on.
-set(PQ_CXX_DEFS NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS $<$<CONFIG:Release>:PQ_OPTIMIZED=1>)
+set(PQ_CXX_DEFS NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS $<$<AND:$<CONFIG:Release>,$<NOT:$<BOOL:${PQ_FAST}>>>:PQ_OPTIMIZED=1>)
 
 function(pq_target_defaults target)
   get_target_property(_type ${target} TYPE)

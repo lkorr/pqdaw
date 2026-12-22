@@ -23,6 +23,20 @@
       }
     },
     {
+      "name": "fast",
+      "inherits": "base",
+      "displayName": "fast: UI, document and test code unoptimised with precompiled headers, audio code optimised, asserts on (cmake/PqFast.cmake); iteration only",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "PQ_FAST": "ON",
+        "PQ_JIT_AOT_SEED": "OFF",
+        "CMAKE_C_FLAGS_RELEASE": "",
+        "CMAKE_CXX_FLAGS_RELEASE": "",
+        "CMAKE_EXE_LINKER_FLAGS_RELEASE": "/INCREMENTAL:NO /OPT:REF /OPT:NOICF",
+        "CMAKE_STATIC_LINKER_FLAGS_RELEASE": ""
+      }
+    },
+    {
       "name": "check",
       "inherits": "base",
       "displayName": "check: release optimisation with asserts on (no /DNDEBUG); definition-of-done verification",
@@ -61,12 +75,15 @@
   ],
   "buildPresets": [
     { "name": "check", "configurePreset": "check" },
+    { "name": "fast", "configurePreset": "fast" },
     { "name": "dev", "configurePreset": "dev" },
     { "name": "release", "configurePreset": "release" },
     { "name": "ship", "configurePreset": "ship" }
   ],
   "testPresets": [
     { "name": "check", "configurePreset": "check", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error" },
+      "filter": { "exclude": { "label": "^(perf|slow)$" } } },
+    { "name": "fast", "configurePreset": "fast", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error" },
       "filter": { "exclude": { "label": "^(perf|slow)$" } } },
     { "name": "dev", "configurePreset": "dev", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error" },
       "filter": { "exclude": { "label": "^(perf|slow)$" } } },

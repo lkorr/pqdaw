@@ -3,7 +3,8 @@
   Configure, build and test pqdaw inside the Visual Studio x64 developer environment.
 
 .DESCRIPTION
-  Presets: `check` (the default; release optimisation with asserts on: definition-of-done verification), `dev`
+  Presets: `fast` (BS.3: the edit-compile-look loop; UI, document and test code unoptimised with precompiled
+  headers, never the final verification), `check` (the default; release optimisation with asserts on: definition-of-done verification), `dev`
   (unoptimised, for debugging), `release` (asserts off, for perf A/B) and `ship` (LTCG; recorded benchmarks).
 
   Tests: the default run (the test presets) skips the heavy sweeps (ctest label `slow`: doctest test suite
@@ -34,7 +35,7 @@
   ./scripts/build.ps1 -Preset ship -Target pq_bench_dsp -NoTests      # /GL + /LTCG: recorded benchmarks
 #>
 param(
-  [ValidateSet('check', 'dev', 'release', 'ship')] [string] $Preset = 'check',
+  [ValidateSet('check', 'fast', 'dev', 'release', 'ship')] [string] $Preset = 'check',
   [string[]] $Target = @(),   # one or more targets: -Target a,b (from Git Bash: -Target a,b as one comma list)
   [string] $TestRegex = '',
   [switch] $NoTests,
@@ -100,7 +101,18 @@ function Get-SccacheCounts([string] $sccache) {
 }
 
 # --- foreign-dependency check (Phase 1b of the 3d-sand-voxel build, adapted) ----------------------------------
-Add-Type -Path (Join-Path $PSScriptRoot 'NinjaDeps.cs')
+# Compiled once per version of the source (~0.7 s) into %LOCALAPPDATA%\pqdaw; a build that finds no usable copy compiles it.
+$depsSrc = Join-Path $PSScriptRoot 'NinjaDeps.cs'
+$depsKey = '{0}-{1}' -f (Get-FileHash $depsSrc -Algorithm SHA256).Hash.Substring(0, 16), $PSVersionTable.PSVersion
+$depsDll = Join-Path $env:LOCALAPPDATA "pqdaw\NinjaDeps-$depsKey.dll"
+if (-not (Test-Path $depsDll)) {
+  try {
+    $depsTmp = Join-Path $env:LOCALAPPDATA "pqdaw\NinjaDeps-$depsKey.$PID.tmp.dll"
+    Add-Type -Path $depsSrc -OutputAssembly $depsTmp -OutputType Library
+    Move-Item -Force $depsTmp $depsDll
+  } catch { }
+}
+try { Add-Type -Path $depsDll -ErrorAction Stop } catch { Add-Type -Path $depsSrc }
 function Repair-ForeignDeps([string] $buildDir, [string] $label) {
   $r = [Pq.NinjaDeps]::Fix($buildDir, $root, [string[]]$checkouts, $true)
   if ($r.ForeignObjects -gt 0) {

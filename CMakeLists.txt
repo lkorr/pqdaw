@@ -10,10 +10,12 @@ project(pqdaw VERSION 0.0.1 LANGUAGES C CXX)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(PqToolchain)
 include(PqCompilerCache)
+include(PqFast)
 include(PqModule)
 pq_define_build_paths()
 include(PqDependencies)
 include(PqLLVM)
+pq_fast_linker()
 
 enable_testing()
 

@@ -50,6 +50,9 @@ catch it? Run that, not more. A wider run is not "safer" if nothing in it can fa
 | DSP kernels, JIT codegen, engine, RT code, `core`, CMake / build scripts | `-Affected -Slow` | default + slow; DSP/JIT also link `-Preset ship -Target pq_bench_dsp -NoTests` once (MSVC /LTCG has crashed on kernels) |
 
 - Pure UI/visual work never runs playback, audio, or render-sweep suites.
+- **Iterate in `-Preset fast`** (compiles several times faster; UI, document and test code is unoptimised): build the app
+  or one test exe and run the cases you are working on (`--test-case=…`). Whole suites run slower there, and it is never
+  the final verification or a measurement: those stay in `check` / `release` / `ship`.
 - Iterate on one test executable; run the final check **once**, after your single rebase onto `origin/main`. Re-run
   only what failed.
 - Benchmarks only when the task is about performance or touches a hot path; numbers for `bench/RESULTS.md` come from
@@ -61,13 +64,14 @@ catch it? Run that, not more. A wider run is not "safer" if nothing in it can fa
 ```powershell
 ./scripts/build.ps1 -Target pq_tests_views -TestRegex pq_tests_views   # one exe, default tier
 ./scripts/build.ps1 -Target pqdaw -NoTests                              # just compile
+./scripts/build.ps1 -Preset fast -Target pqdaw -NoTests                 # edit loop: the app in build/fast, seconds per edit
 ./scripts/build.ps1 -Affected [-Slow]                                   # what the diff affects (scripts/affected.ps1 prints the plan)
 ./scripts/build.ps1 -Full                                               # orchestrator only
 ./scripts/build.ps1 -Preset dev -Target <t> -NoTests                    # unoptimised, for the debugger
 ./scripts/build.ps1 -Preset ship -Target pq_bench_dsp -NoTests          # recorded benchmarks
 ```
 From Git Bash: `scripts/build.sh …` (forwards to pwsh). Presets: `check` (default: /O2 + asserts; all verification),
-`dev`, `release` (asserts off; perf A/B), `ship` (/GL + /LTCG). Code needing optimised builds tests `PQ_OPTIMIZED`.
+`fast` (iteration only, BS.3), `dev`, `release` (asserts off; perf A/B), `ship` (/GL + /LTCG). Code needing optimised builds tests `PQ_OPTIMIZED`.
 Test labels: `slow` (sweeps > ~1 s; tag new ones `* doctest::test_suite("slow")`), `perf` (load-sensitive, only via
 `-Perf`). Big executables are sharded (`pq_add_test ... SHARDS n SLOW_SHARDS n`).
 

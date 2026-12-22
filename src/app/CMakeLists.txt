@@ -61,7 +61,9 @@ set_source_files_properties(src/editor_capture.cpp PROPERTIES COMPILE_OPTIONS "/
 # T5.x-bugreport: the commit (and dirty state, preset) the executable was built from, for the bug report's build line.
 # A header generated in the build directory at every build and rewritten only when it changes; only build_info.cpp
 # includes it, so a new commit recompiles that one file. No absolute path goes into a compile definition.
-if(CMAKE_BUILD_TYPE STREQUAL "Release" AND CMAKE_CXX_FLAGS_RELEASE MATCHES "/GL")
+if(PQ_FAST)
+  set(_pq_preset fast)
+elseif(CMAKE_BUILD_TYPE STREQUAL "Release" AND CMAKE_CXX_FLAGS_RELEASE MATCHES "/GL")
   set(_pq_preset ship)
 elseif(CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT CMAKE_CXX_FLAGS_RELEASE MATCHES "NDEBUG")
   set(_pq_preset check)
@@ -87,7 +89,9 @@ pq_add_executable(pqdaw
   DEPS pq_app shell32)
 # PX.0: a linker map beside pqdaw.exe (the binary is unchanged), so pq_sample_process profiles of a running app resolve
 # with tools/bench/symbolize_samples.py <samples> build/<preset>/src/app/pqdaw.map (docs/plans/OP.md §1).
-target_link_options(pqdaw PRIVATE /MAP)
+if(NOT PQ_FAST)
+  target_link_options(pqdaw PRIVATE /MAP)
+endif()
 
 # T1b.4: the AOT seed (pq/app/jit_cache.h, QUESTIONS Q116). Right after every link, the new executable compiles
 # the stock units (a new project, default-instrument tracks; 44.1/48/88.2/96 kHz) for the baseline CPU into
