@@ -117,7 +117,16 @@ doc::ops::EditResult addChoice(ViewContext& ctx, const doc::Project& p, doc::IdS
 // bug-wire-cut: Z on a port puts the VCA's output this far (world units) out from the port.
 constexpr float kVcaGap = 40.0f;
 
+// BR22.H: a preset that brings its note device (DR.4: the Drum Machine, a Drum Sequencer before the kit): two blocks on
+// the track's path, never a lone block off it.
+bool choiceIsWhole(const ProjectPatchView::NodeChoice& c) {
+  if (c.item != circuit::NodeItem::Module) return false;
+  const doc::ModuleInfo* m = doc::findModule(c.id);
+  return m != nullptr && m->instrument && !m->noteDevice.empty();
+}
+
 bool choiceIsInstrument(ViewContext& ctx, const ProjectPatchView::NodeChoice& c) {
+  if (choiceIsWhole(c)) return true;
   if (c.item == circuit::NodeItem::Rack) return c.id == doc::kInstrumentRack;
   if (c.item == circuit::NodeItem::Plugin) {  // PB.3: the scanned plugin's own description
     const std::string_view patch = catalogPatchOf(c.id);
@@ -369,7 +378,11 @@ doc::DeviceId ProjectPatchView::spawnNode(const NodeChoice& c, graph::Point2 at,
     composed.emplace(ctx_.doc(), ctx_.store().ids());
   } else {
     composed.emplace(start, ctx_.store().ids());
-    doc::ops::EditResult add = addChoice(ctx_, p, composed->ids(), c, track, doc::ops::kOffPath, false);
+    // (from a cable: the kit alone, wired by that cable below)
+    doc::ops::EditResult add = choiceIsWhole(c) && link.kind == SpawnLink::Kind::None
+                                   ? doc::ops::addDevice(p, composed->ids(), track, std::string(doc::kModuleItemPrefix) + c.id,
+                                                         doc::DeviceKind::Instrument, doc::kAppend)
+                                   : addChoice(ctx_, p, composed->ids(), c, track, doc::ops::kOffPath, false);
     if (!add || add->devices.empty()) {
       ctx_.setStatus(label + ": " + (add ? std::string("nothing was added") : add.error().message));
       return {};

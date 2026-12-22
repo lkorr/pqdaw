@@ -222,6 +222,7 @@ TEST_CASE("DR.1 Drum Sampler preset: 16 pads (chains), each a one-shot Sampler o
       if (w.id == s.id && s.status != WireStatus::Lowered && s.status != WireStatus::Inactive)
         MESSAGE(d.dev(w.from).name << ":" << w.port << " -> " << (w.to.valid() ? d.dev(w.to).name : std::string("mixer")) << ":" << w.param);
     CHECK((s.status == WireStatus::Lowered || s.status == WireStatus::Inactive));
+    CHECK(s.reason != WireRefusal::Notes);  // BR22.H: the pads play by key, none of their cables is marked as refused
   }
   const LoweredProject low = d.lowered();
   REQUIRE(low.graph.tracks.size() >= 1);

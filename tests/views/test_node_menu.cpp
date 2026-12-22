@@ -21,6 +21,7 @@
 #include "../support/blocks.h"
 #include "all_free_helpers.h"
 #include "pq/core/alloc_trap.h"
+#include "pq/document/drum_kit.h"
 #include "pq/document/edit_devices.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/modules.h"
@@ -3315,6 +3316,34 @@ TEST_CASE("node menu (BR17.K): Tab places a Send / Return node on the first retu
 
 // SW.U3: the Tab menu's hover help — the pointer on a row shows that entry's name and description in the info view; the
 // arrow keys (real dispatch) move the highlight and the info view follows while the pointer stays on the menu.
+TEST_CASE("node menu (BR22.H): Tab places a Drum Machine whole — the Drum Sequencer before the kit — in one undo step") {
+  Ui u;
+  doc::DocumentStore& st = u.ctx.store();
+  u.fit();
+  u.d.move(u.dev(u.emptyWorld()));
+  REQUIRE(u.d.press("Tab") == KeyResult::Widget);
+  u.d.step();
+  const size_t h0 = st.history().cursor();
+  u.pick("Drum Machine", "Drum Machine");
+  CHECK(st.history().cursor() == h0 + 1);
+  const doc::DeviceId kit = u.newest();
+  size_t seq = 0, kits = 0;
+  for (const doc::TrackPtr& t : st.current()->tracks) {
+    const doc::MainPath path = doc::mainPath(*st.current(), *t);
+    for (size_t i = 0; i < path.blocks.size(); ++i) {
+      if (const doc::NoteDeviceType* n = doc::noteDeviceTypeOf(*path.blocks[i]); n != nullptr && n->id == "drum_sequencer") {
+        ++seq;
+        REQUIRE(i + 1 < path.blocks.size());
+        CHECK(doc::drumKitOf(*st.current(), path.blocks[i + 1]->id).has_value());
+      }
+      kits += doc::drumKitOf(*st.current(), path.blocks[i]->id).has_value() ? 1 : 0;
+    }
+  }
+  CAPTURE(kit.value);
+  CHECK(seq == 1);
+  CHECK(kits == 1);
+}
+
 TEST_CASE("node menu (SW.U3): the highlighted entry's description is the info view's text") {
   Ui u;
   u.d.move(u.dev(u.emptyWorld()));

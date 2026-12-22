@@ -2376,6 +2376,18 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
     readsMemo.emplace(g.value, out);
     return out;
   };
+  // BR22.H: nothing inside group `g` listens to its In (a Drum Sampler's pad → its Sampler, which plays its notes by
+  // itself; through nested groups): a cable from the notes' In into it loses nothing, so it is not marked.
+  std::function<bool(DeviceId, uint32_t)> deafIn = [&](DeviceId g, uint32_t depth) -> bool {
+    for (const Wire& w : wires) {
+      if (w.fromNoteSource() || w.from != g || w.port != kGroupInPort) continue;
+      const auto at = w.toMixer() || depth >= kMaxGroupDepth ? where.end() : where.find(w.to.value);
+      if (at == where.end() || !isGroupDevice(*devs[at->second.first][at->second.second].device) ||
+          (w.param != kMainPort && w.param != "x") || !deafIn(w.to, depth + 1))
+        return false;
+    }
+    return true;
+  };
   // (planned wires name a group's main output by its patch's `y`; a document wire may still say kMainPort)
   outReads = [&](DeviceId g, uint32_t depth) -> meta::Reads {
     if (const auto it = outMemo.find(g.value); it != outMemo.end()) return it->second;
@@ -2768,10 +2780,16 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
             if (const int32_t i = t->inputIndex(w.param); i >= 0) reads = t->inputs[static_cast<size_t>(i)].reads;
         return reads;
       };
+      // BR20.A: marked, never silent (BR22.H: unless the group reached ignores its In anyway).
+      auto refusal = [&] {
+        return isGroupDevice(*dd.device) && lw.paramNode == graph::kNone && w.param != kGroupOutPort && deafIn(dd.device->id, 0)
+                   ? st.reason
+                   : WireRefusal::Notes;
+      };
       if (const meta::Reads carried = sd.callee != &groupNotesPatch() && isGroupDevice(*sd.device) ? noteCarried(w.from, 0) : meta::Reads::Signal;
           carried != meta::Reads::Signal && targetReads() != carried) {
         st.status = WireStatus::Inactive;  // MD.5: the nested In carries the note's Hz (or phase) for another reader
-        st.reason = WireRefusal::Notes;    // BR20.A: marked, never silent
+        st.reason = refusal();
         wp.states.push_back(st);
         continue;
       }
@@ -2781,7 +2799,7 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
           sourcePort = signalOutput(*sd.callee, "phase");
         } else if (reads != meta::Reads::Frequency) {
           st.status = WireStatus::Inactive;
-          st.reason = WireRefusal::Notes;  // BR20.A: marked, never silent
+          st.reason = refusal();
           wp.states.push_back(st);
           continue;
         }
