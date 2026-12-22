@@ -1,6 +1,8 @@
 // Per-track project runner (T1.x-arch1; topology changes T3.17): pq/engine/project_program.h describes the protocol.
 #include "pq/engine/project_program.h"
 
+#include "pq/dsp/convolve.h"
+
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -2121,6 +2123,7 @@ bool ProjectProgram::runUnit(Unit& U, const Slot& s, uint32_t frames, int64_t ti
   ctx.dormant = false;
   ctx.pluginCache = old != nullptr;  // VP.4: the old image runs after this one: plugin slots keep their output
   ctx.pluginTwin = false;
+  const dsp::ConvBlockScope convBlock(ctx.sampleTime);  // BR22.M: a convolver runs once per block
   if (old == nullptr) {  // PF.4b: no fade context to build (a ProcessContext is ~4 cache lines of stores)
     if (U.voices) {
       ctx.events = &U.eventBuf.list();

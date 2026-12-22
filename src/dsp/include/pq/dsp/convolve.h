@@ -177,6 +177,30 @@ struct ConvFamily {
   bool valid() const noexcept;
 };
 
+// BR22.M: which block the calling thread is in (ProcessContext::sampleTime; -1: unknown), set by the engine around a
+// unit's images (ConvBlockScope). The atom runs an engine once per block: a second caller in the same block (the
+// outgoing image of a hot swap; the old unit of a device moved to another track) gets the first one's output
+// (ConvBlockCache), as a plugin's slot does. Fed twice, the engine's history held the block twice: a click.
+namespace detail {
+inline thread_local int64_t tConvBlock = -1;
+}
+struct ConvBlockScope {  // RT-safe
+  int64_t prev;
+  explicit ConvBlockScope(int64_t sampleTime) noexcept : prev(detail::tConvBlock) { detail::tConvBlock = sampleTime; }
+  ~ConvBlockScope() { detail::tConvBlock = prev; }
+  ConvBlockScope(const ConvBlockScope&) = delete;
+  ConvBlockScope& operator=(const ConvBlockScope&) = delete;
+};
+struct ConvBlockCache {
+  static constexpr uint32_t kFrames = 1024;  // the largest block kept (a longer one: only its first frames)
+  std::atomic<bool> busy{false};             // held by the caller inside the engine: nobody else enters it
+  int64_t block = -1;                        // the block the engine last ran
+  const void* owner = nullptr;               // who ran it (its atom's state: in a feedback loop many calls a block)
+  const void* reader = nullptr;              // the last other caller, and how far it has read
+  uint32_t written = 0, read = 0, tail = 0;
+  float out[2][kFrames];
+};
+
 class ConvEngine {
 public:
   // Non-RT: an engine with empty history on `kernel` (not null), or on a kernel of its own built from `ir`.
