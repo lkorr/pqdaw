@@ -65,6 +65,11 @@ Source, READ ONLY: `C:\Users\Luke\Desktop\programming\pq meter` (uncommitted: `g
 - `PrintStore`: per source, columns on a grid of kPpq / 48 ticks (≈ 10 ms at 120 BPM; tempo edits keep it aligned) × 384 log
   rows, 8-bit level + 8-bit pan, width at a quarter of the rows; chunks allocated only where there is sound; coarser levels
   for zooming out; 256 MB limit, least recently seen first. Playing a part again overwrites it.
+- Solo never erases a print: `out` is after solo, so while a solo is on only the soloed tracks / groups and what is inside them are
+  printed; silenced tracks, partly sounding groups and returns keep their print, not outdated. Mute is a mix decision: it prints
+  silence and outdates.
+- What outdates: AF.0's `FreezeSource::unchangedIn` / `sameRenderDocument` (freeze_service.h), plus the track's mixer (they are
+  before it, the tap is after it) and plugin state changes. A group is outdated with any of its members.
 - Each column knows the revision of its track: an edit marks older columns outdated (drawn dimmed), except VS.4's known EQ.
 
 ## VS.2 👁 The window
