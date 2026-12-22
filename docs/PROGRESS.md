@@ -3421,3 +3421,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: check, -Affected (whole suite, default tier): 5 entries failed: pq_tests_views on those 2 goldens (pass after re-recording); pq_tests_library, pq_tests_playback (JI lowering time) and both idle_shell checks on timing while another build ran; each passes run alone. Slow tier not run.
 - Perf: no change of its own.
 - Notes: BS.4's open `check` run is done with this.
+
+## 2026-12-22 · BR22.A · task/BR22.A-windows-keys
+- Did: S solos / hold S resizes, held Ctrl+D, Tab at the pointer, MMB pan in the MOS chart, `freeTrackName` for every automatic name, Revert removed (reset intervals stays), one stacking rule in the overlay, Preferences a floating window, track click unfolds its band, warm white switches in Ribbon & Silicon, sends always shown. A detached view with a frame pending lost all later frames (UiTree): the lingering cable.
+- Verified: check, default tier: pq_tests_views, _document pass; _ui, _app pass on the final code. 24 goldens re-recorded on purpose. Slow tier not run.
+- Perf: work per key press or layout, none per frame; no audio code.
+- Notes: Q?-BR22.A-a / -b. Module-face switches and the automation button still red → BR22.B. Not checked live.
