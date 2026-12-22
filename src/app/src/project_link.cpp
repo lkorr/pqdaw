@@ -856,6 +856,7 @@ bool ProjectLink::pumpPlugins() {  // UI thread
   (void)pluginMain_.drain();  // VP.4b: an offline render's plugin calls
   if (!plugins_) return false;
   PluginPool::PumpResult r = plugins_->pump(current_ ? current_.get() : nullptr);
+  if (r.wake && engine_ != nullptr) engine_->wake();  // BR22.M
   bool changed = false;
   if (r.relower) {  // a latency changed: a new lowering (the atom's const) and PDC plan
     requestCompile();

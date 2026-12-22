@@ -34,10 +34,11 @@ void life(uint32_t kind, double rate = 0, bool offline = false, uint32_t maxBloc
 }
 
 struct FxCore {
-  static constexpr uint32_t kRing = 8192;  // > the largest latency (4096) + a block
+  static constexpr uint32_t kRing = 32768;  // > the largest latency (4096) + the echo (24000) + a block
   std::atomic<double> gain{0.5};
   std::atomic<double> latency{0.0};
   std::atomic<double> tail{0.0};
+  std::atomic<double> echo{0.0};   // BR22.M: VST3 param 5 "Echo": v > 0: a second copy of the output v · 24000 frames later
   std::atomic<bool> fresh{false};  // activated, no process call since (the lifecycle log's first-process entry)
   float peak = 0.0f;               // VP.13a: the last block's output peak (VST3 param 4)
   std::vector<float> ring[2] = {std::vector<float>(kRing, 0.0f), std::vector<float>(kRing, 0.0f)};
@@ -50,6 +51,7 @@ struct FxCore {
     if (fresh.exchange(false)) life(kPqFxFirstProcess);
     const float g = float(2.0 * gain.load());
     const uint32_t lat = latencyFrames();
+    const uint32_t ech = uint32_t(std::lround(std::clamp(echo.load(), 0.0, 1.0) * 24000.0));
     peak = 0.0f;
     for (uint32_t i = 0; i < frames; ++i) {
       const uint32_t w = (pos + i) & (kRing - 1), r = (pos + i + kRing - lat) & (kRing - 1);
@@ -57,8 +59,9 @@ struct FxCore {
         const float x = c < nin && in ? in[c][i] : 0.0f;
         const float s = c < nsc && sc ? sc[c][i] : 0.0f;
         ring[c][w] = x * g + s;
-        if (c < nout) out[c][i] = ring[c][r];
-        peak = std::max(peak, std::fabs(ring[c][r]));
+        const float y = ring[c][r] + (ech != 0 ? ring[c][(r + kRing - ech) & (kRing - 1)] : 0.0f);
+        if (c < nout) out[c][i] = y;
+        peak = std::max(peak, std::fabs(y));
       }
     }
     pos = (pos + frames) & (kRing - 1);
@@ -99,6 +102,7 @@ public:
     parameters.addParameter(STR16("Latency"), STR16("frames"), 4096, 0.0, ParameterInfo::kCanAutomate, 2);
     parameters.addParameter(STR16("Tail"), STR16("frames"), 0, 0.0, ParameterInfo::kCanAutomate, 3);
     parameters.addParameter(STR16("Peak"), nullptr, 0, 0.0, ParameterInfo::kIsReadOnly, 4);  // VP.13a: an output
+    parameters.addParameter(STR16("Echo"), nullptr, 0, 0.0, ParameterInfo::kCanAutomate, 5);  // BR22.M: no tail reported
     return kResultOk;
   }
   uint32 PLUGIN_API getLatencySamples() override { return core_.latencyFrames(); }
@@ -138,6 +142,7 @@ public:
           if (q->getParameterId() == 1) core_.gain.store(v);
           if (q->getParameterId() == 2) core_.latency.store(v);
           if (q->getParameterId() == 3) core_.tail.store(v);
+          if (q->getParameterId() == 5) core_.echo.store(v);
         }
       }
     if (d.numOutputs < 1) return kResultOk;

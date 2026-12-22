@@ -24,6 +24,7 @@ Result<std::unique_ptr<HostedPlugin>> HostedPlugin::create(const PluginDescripto
   std::unique_ptr<HostedPlugin> h(new HostedPlugin());
   h->desc_ = d;
   h->offline_ = offline;
+  h->minTail_ = static_cast<uint64_t>(kMinTailSeconds * sampleRate);
   h->inst_ = std::move(*inst);
   if (prepare) prepare(*h->inst_);  // VP.4b: state and values before the first activation
   if (Status s = h->inst_->activate(sampleRate, maxBlockFrames, offline); !s.ok()) return s.error();
@@ -95,7 +96,14 @@ void HostedPlugin::awaitStop() {
 void HostedPlugin::shutdown() {
   if (inst_) awaitStop();
   slot_->suspend();
+  slot_->setRinging(false);
   inst_.reset();
+}
+
+void HostedPlugin::resetIdle() noexcept {
+  quietFrames_ = 0;
+  ringFrames_ = kNeverRang;
+  sleeping_ = false;
 }
 
 Status HostedPlugin::restart(double sampleRate, uint32_t maxBlockFrames, bool offline, bool rescan) {
@@ -108,14 +116,14 @@ Status HostedPlugin::restart(double sampleRate, uint32_t maxBlockFrames, bool of
     inst_->describeInto(desc_);
   }
   offline_ = offline;
+  minTail_ = static_cast<uint64_t>(kMinTailSeconds * sampleRate);
   Status s = inst_->activate(sampleRate, maxBlockFrames, offline);
   // VP.13a (review M1): what the activation announced is read just below (refresh); left raised, the pump would
   // restart again — forever for a plugin that announces its latency in every activate.
   (void)inst_->requests().takeFlags(request::kLatencyChanged | request::kTailChanged);
   // The audio thread's note table and idle state describe the old activation.
   pitch_.reset();
-  quietFrames_ = 0;
-  sleeping_ = false;
+  resetIdle();
   refreshLatencyAndTail();
   slot_->resume();
   return s;
@@ -125,8 +133,7 @@ Status HostedPlugin::loadState(std::span<const uint8_t> blob) {
   if (!inst_) return Error{ErrorCode::NotFound, "the plugin is not loaded"};
   slot_->suspend();
   Status s = inst_->loadState(blob);
-  quietFrames_ = 0;  // (the state may make it sound)
-  sleeping_ = false;
+  resetIdle();  // (the state may make it sound)
   slot_->resume();
   return s;
 }
@@ -205,6 +212,7 @@ bool HostedPlugin::run(const engine::PluginCall& c) noexcept {  // RT-safe
     e.value = c.params[k].value;
     if (sent_) delivered(c.params[k].id, c.params[k].value);  // review M3
   }
+  const uint32_t paramEvents = n;
   // Notes (VP.5): the pitch-out translator (pitch_out.h).
   if (desc_.noteIn > 0) {
     const PitchOutMode mode = pitchMode_.load(std::memory_order_relaxed);
@@ -224,13 +232,22 @@ bool HostedPlugin::run(const engine::PluginCall& c) noexcept {  // RT-safe
   // Idle by tail (header comment). VP.13a (review M5): a wake request calls it this block.
   const uint32_t tail = tail_.load(std::memory_order_relaxed);
   const bool woken = wake_.load(std::memory_order_relaxed) && wake_.exchange(false, std::memory_order_acq_rel);
-  const bool quietIn = c.inSilent && n == 0 && pitch_.held() == 0 && tail != kInfiniteTail && !inst_->hasPendingParams() &&
-                       !woken;
+  const bool playing = c.ctx != nullptr && c.ctx->transport.playing;
+  const bool started = playing && !wasPlaying_;  // BR22.M: a sequencer inside it may begin
+  wasPlaying_ = playing;
+  const bool editor = editorOpen_.load(std::memory_order_relaxed);
+  const bool quietIn = c.inSilent && n == 0 && pitch_.held() == 0 && !inst_->hasPendingParams() && !woken && !started && !editor;
+  // BR22.M: the tail it reports is a lower bound.
+  const uint64_t window = (tail == kInfiniteTail ? minTail_ : std::max<uint64_t>(tail, minTail_)) +
+                          latency_.load(std::memory_order_relaxed) + c.frames;
+  // Something to ring from: sound, a note, a hand in its editor (a knob, a wake or Play alone: only if it then sounds,
+  // so an export's settling does not wait 10 s for a plugin that has played nothing).
+  const bool fed = !c.inSilent || n > paramEvents || pitch_.held() != 0 || editor;
   if (!quietIn) {
     quietFrames_ = 0;
     sleeping_ = false;
-  } else if (sleeping_ ||
-             quietFrames_ >= uint64_t(tail) + latency_.load(std::memory_order_relaxed) + c.frames) {
+  } else if (sleeping_ || (quietFrames_ >= window && !(playing && tail == kInfiniteTail))) {
+    slot_->setRinging(false);
     for (uint32_t ch = 0; ch < c.numOut; ++ch)
       if (c.out[ch] != nullptr) std::memset(c.out[ch], 0, sizeof(float) * c.frames);
     idleBlocks_.fetch_add(1, std::memory_order_relaxed);
@@ -263,18 +280,22 @@ bool HostedPlugin::run(const engine::PluginCall& c) noexcept {  // RT-safe
   }
   const ProcessStatus st = inst_->process(b);
   if (st == ProcessStatus::Error || st == ProcessStatus::NotActive) return false;
-  if (quietIn) {
-    bool outSilent = true;
-    for (uint32_t ch = 0; ch < c.numOut && outSilent; ++ch) {
+  if (fed) {
+    ringFrames_ = 0;
+    slot_->setRinging(true);
+  } else {
+    float peak = 0.0f;
+    for (uint32_t ch = 0; ch < c.numOut; ++ch) {
       if (c.out[ch] == nullptr) continue;  // VP.13a (review L8): as the idle path above
-      for (uint32_t f = 0; f < c.frames; ++f)
-        if (c.out[ch][f] != 0.0f) {
-          outSilent = false;
-          break;
-        }
+      for (uint32_t f = 0; f < c.frames; ++f) peak = std::max(peak, std::fabs(c.out[ch][f]));
     }
-    quietFrames_ = outSilent ? quietFrames_ + c.frames : 0;
-    sleeping_ = outSilent && st == ProcessStatus::Sleep;
+    if (quietIn) {
+      quietFrames_ = peak == 0.0f ? quietFrames_ + c.frames : 0;
+      sleeping_ = peak == 0.0f && st == ProcessStatus::Sleep;
+    }
+    // BR22.M: for the engine's gate anything under -120 dB is silence, as there (a plugin's dither is no tail).
+    ringFrames_ = peak <= 1e-6f ? ringFrames_ + c.frames : 0;
+    slot_->setRinging(!sleeping_ && ringFrames_ < window);
   }
   return true;
 }
