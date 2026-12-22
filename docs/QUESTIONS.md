@@ -5716,7 +5716,7 @@ Choice: (a) for now (most reversible; the total CPU is what the rule asks about 
 - Left out, and why:
   (1) The Wavetable's own `os` (Auto / 2× … 16×) stays. It is the engine's anti-aliasing region round its live read,
   and a group region cannot contain it (lower.h "Oversampled groups"). Removing it would lose the Auto setting.
-  (2) Round faces (Phase Accumulator, a Math op's round face) get no strip. Their OS stays in the group's context menu.
+  (2) Round faces (Phase Accumulator, VCA, a Math op's round face, the Sampler's oval; doc::roundFace) get no strip. Their OS stays in the group's context menu.
   (3) A user group without a panel gets no strip yet. It draws as a mini circuit, not a panel; Mix needs a Mix block
   inside it, and no gesture creates one yet.
   (4) Chorus Vibrato no longer forces Mix to 100 %. Its old default stays 50 %, so Vibrato now needs Mix at 100 %.

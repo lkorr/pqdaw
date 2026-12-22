@@ -52,7 +52,7 @@ const std::string kOut = "out";
 // Seven Math modules; the two states are two modules reading each other one sample late (a feedback loop ACROSS
 // modules). lp = v2 = (ic2 + ic2[−1]) / 2 (from ic2 ← 2 v2 − ic2).
 Sig svfMeta(Build& b, const Sig& x, const Sig& cutoff, const Sig& q) {
-  const DeviceId g = b.math("tan(pi * A / sr)");
+  const DeviceId g = b.math("tan(3.14159265358979323846 * A / sr)");
   b.into(cutoff, g, 'A');
   const DeviceId a1 = b.math("1 / (1 + A * (A + 1 / B))");
   b.into(Sig{g, kMain}, a1, 'A');
@@ -238,7 +238,7 @@ void lfoPair(Build& b, bool meta) {
   if (meta) {
     const DeviceId p = b.math("frac(y[-1] + A / sr)");
     b.into(rate, p, 'A');
-    const DeviceId s = b.math("sin(2 * pi * A)");
+    const DeviceId s = b.math("sin(2 * 3.14159265358979323846 * A)");
     b.into(Sig{p, kMain}, s, 'A');
     const DeviceId v = b.math("A * (0.5 + 0.5 * B)");
     b.into(b.x, v, 'A');
@@ -271,7 +271,7 @@ void chainPair(Build& b, bool meta) {
   if (meta) {
     const DeviceId p = b.math("frac(y[-1] + A / sr)");
     b.into(rate, p, 'A');
-    const DeviceId s = b.math("sin(2 * pi * A)");
+    const DeviceId s = b.math("sin(2 * 3.14159265358979323846 * A)");
     b.into(Sig{p, kMain}, s, 'A');
     const DeviceId c = b.math("800 + 600 * A");
     b.into(Sig{s, kMain}, c, 'A');

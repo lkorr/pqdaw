@@ -451,12 +451,12 @@ std::vector<Program> build() {
                  "a1 = 2 * (am - ap * cw) / a0\na2 = (ap - am * cw - sq) / a0\n"),
       {C1k, Q, G}, 'C', 0.5, make<Biquad<6>>);
   add("svf_simper",
-      "gg = tan(pi * C / sr)\nkk = 1 / Q\nc1 = 1 / (1 + gg * (gg + kk))\nc2 = gg * c1\nc3 = gg * c2\n"
+      "gg = tan(3.14159265358979323846 * C / sr)\nkk = 1 / Q\nc1 = 1 / (1 + gg * (gg + kk))\nc2 = gg * c1\nc3 = gg * c2\n"
       "v3 = A - ic2[-1]\nv1 = c1 * ic1[-1] + c2 * v3\nv2 = ic2[-1] + c2 * ic1[-1] + c3 * v3\n"
       "ic1 = 2 * v1 - ic1[-1]\nic2 = 2 * v2 - ic2[-1]\ny = v2\n",
       {C1k, Q2}, 'C', 0.5, make<SvfSimper>);
   add("svf_chamberlin",
-      "ff = 2 * sin(pi * C / sr)\nqq = 1 / Q\nlp = lp[-1] + ff * bp[-1]\nhp = A - lp - qq * bp[-1]\nbp = ff * hp + bp[-1]\ny = lp\n",
+      "ff = 2 * sin(3.14159265358979323846 * C / sr)\nqq = 1 / Q\nlp = lp[-1] + ff * bp[-1]\nhp = A - lp - qq * bp[-1]\nbp = ff * hp + bp[-1]\ny = lp\n",
       {C1k, Q2}, 'C', 0.5, make<SvfChamberlin>);
   add("ladder_linear",
       "gg = 1 - exp(-2pi * C / sr)\nu = A - 4 * R * s4[-1]\ns1 = s1[-1] + gg * (u - s1[-1])\ns2 = s2[-1] + gg * (s1 - s2[-1])\n"
@@ -478,7 +478,7 @@ std::vector<Program> build() {
       "y = lo + 0.5 * hi\n",
       {C1k}, 'C', 0.5, make<Lr4>);
   add("phaser6",
-      "tt = tan(pi * C / sr)\nca = (tt - 1) / (tt + 1)\nu = A + 0.5 * s6[-1]\ns1 = ca * u + u[-1] - ca * s1[-1]\n"
+      "tt = tan(3.14159265358979323846 * C / sr)\nca = (tt - 1) / (tt + 1)\nu = A + 0.5 * s6[-1]\ns1 = ca * u + u[-1] - ca * s1[-1]\n"
       "s2 = ca * s1 + s1[-1] - ca * s2[-1]\ns3 = ca * s2 + s2[-1] - ca * s3[-1]\ns4 = ca * s3 + s3[-1] - ca * s4[-1]\n"
       "s5 = ca * s4 + s4[-1] - ca * s5[-1]\ns6 = ca * s5 + s5[-1] - ca * s6[-1]\ny = A + s6\n",
       {{'C', 600.0, 20.0, 20000.0}}, 'C', 0.5, make<Phaser>);
@@ -499,7 +499,7 @@ std::vector<Program> build() {
       {C1k, Q}, 'C', 0.5, make<Biquad<0>>);
   add("onepole_lp_v", "coef = 1 - exp(-2pi * C / sr)\ny = y[-1] - coef * (y[-1] - A)\n", {C1k}, 'C', 0.5, make<OnePoleLp>);
   add("svf_simper_v",
-      "tg = tan(pi * C / sr)\nden = 1 / (1 + tg * (tg + 1 / Q))\n"
+      "tg = tan(3.14159265358979323846 * C / sr)\nden = 1 / (1 + tg * (tg + 1 / Q))\n"
       "st1 = 2 * (den * st1[-1] + tg * den * (A - st2[-1])) - st1[-1]\n"
       "out = st2[-1] + tg * den * st1[-1] + tg * tg * den * (A - st2[-1])\nst2 = 2 * out - st2[-1]\ny = out\n",
       {C1k, Q2}, 'C', 0.5, make<SvfSimper>);
