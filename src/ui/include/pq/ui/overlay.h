@@ -51,6 +51,8 @@ struct OverlayOptions {
   const Widget* within = nullptr;
   // PR.1: an independent popup (a floating window) is never closed along with a popup opened before it: several stay
   // open and close one by one. Set by FloatingWindow::floatingOptions.
+  // BR22.A: the stacking of the independent popups (the windows): a new one opens on top of the others, and a press
+  // anywhere in one raises it (`raise`). Every other popup (menus, popovers, dialogs) is always above all windows.
   bool independent = false;
   std::function<void()> onClosed;   // called once when the popup closes, for any reason
   // Pointer moves and presses outside every popup while this one is open (T3.19: a menu bar switches menus as the
@@ -72,6 +74,9 @@ public:
   void close(Widget& popup);
   // Re-places an open popup (a movable panel dragged by its title, T3.x-fix-look). False when it is not open here.
   bool move(Widget& popup, const IRect& anchor, Placement placement);
+  // BR22.A: puts an open window (OverlayOptions::independent) on top of the other windows, as a press in it does (for an
+  // owner that shows something in a window already open). No-op for any other popup.
+  void raise(Widget& popup);
   void closeAll();
   bool isOpen(const Widget& popup) const noexcept;
   // SW.B2: closes the newest open popup that a press outside would dismiss (a menu or popover, not a floating window or a
@@ -120,8 +125,12 @@ private:
     Widget* popup;
     OverlayOptions options;
     Widget* restoreFocus;
+    uint64_t opened;  // the order they were opened in (a popup closes those opened after it)
   };
+  size_t firstAboveWindows() const noexcept;  // index of the first popup that is not a window (none: entries_.size())
+  // Bottom to top: the windows, then the other popups. Entry i's popup is child i.
   std::vector<Entry> entries_;
+  uint64_t opened_ = 0;
   std::vector<std::unique_ptr<Widget>> graveyard_;  // closed popups, destroyed at the next frame
   UiTree* observing_ = nullptr;
   Widget* tooltip_ = nullptr;      // the tooltip popup (a child, not an entry)

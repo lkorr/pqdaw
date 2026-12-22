@@ -95,7 +95,7 @@ public:
         paint::box(ctx.dl, a, ctx.scale.exact(2.0f), th->control.fill, th->control.border);
         paint::text(ctx, f->small, a, actionLabel, th->text.primary, TextAlign::Center, 0, 0);
       } else if (row.action == Action::Check) {
-        paint::box(ctx.dl, a, ctx.scale.exact(2.0f), row.checked ? th->accent.primary : th->field.fill, th->field.border);
+        paint::box(ctx.dl, a, ctx.scale.exact(2.0f), row.checked ? th->accent.activator : th->field.fill, th->field.border);
       }
     }
   }

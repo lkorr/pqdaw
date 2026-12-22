@@ -656,6 +656,32 @@ TEST_CASE("widgets: a widget moved to another parent keeps its pending timers (s
   CHECK(next != dropped);
 }
 
+// Ticket 2026-12-21_22-33-40: a widget INSIDE the one moved kept its "frame asked for" flag while the tree dropped the
+// request, so requestFrame did nothing on it from then on (a cable dropped on the floating circuit's canvas never went).
+TEST_CASE("widgets: a widget inside one moved to another parent still gets the frame it asked for, and later ones") {
+  struct Holder : Widget {
+    explicit Holder(std::string n) : Widget(std::move(n)) {}
+    int frames = 0;
+    void onFrame(double) override { ++frames; }
+  };
+  TestDriver d(320, 200);
+  Widget& root = d.setRoot<Widget>();
+  Widget& a = root.addChild(std::make_unique<Widget>("a"));
+  Widget& b = root.addChild(std::make_unique<Widget>("b"));
+  Widget& view = a.addChild(std::make_unique<Widget>("view"));
+  Holder& h = static_cast<Holder&>(view.addChild(std::make_unique<Holder>("h")));
+  d.step();
+  h.requestFrame();
+  b.addChild(a.removeChild(view));
+  d.step();
+  CHECK(h.frames == 1);
+  h.requestFrame();
+  d.step();
+  CHECK(h.frames == 2);
+  d.step();
+  CHECK(h.frames == 2);
+}
+
 TEST_CASE("widgets: hit testing at UI scale 1.5 uses device pixels") {
   TestDriver d(450, 150, 1.5f);
   Widget& root = d.setRoot<Widget>();

@@ -45,7 +45,8 @@ std::optional<TetherPath> tetherPath(const Rect& window, const Rect& target, con
   }
   Vec2 tc{0.5f * (t.x0 + t.x1), 0.5f * (t.y0 + t.y1)};
   bool partial = false;
-  if (inside(tc, window)) {
+  // BR22.A: overlapping it at all (its centre just outside: its nearest point is under the window too, no length left).
+  if (inside(tc, window) || (!p.arrow && t.x0 < window.x1 && t.x1 > window.x0 && t.y0 < window.y1 && t.y1 > window.y0)) {
     // Partly under the window (a track's whole lane): to the biggest part of it beside the window; wholly: none.
     if (p.arrow) return std::nullopt;
     const Rect parts[4] = {{t.x0, t.y0, std::min(t.x1, window.x0), t.y1}, {std::max(t.x0, window.x1), t.y0, t.x1, t.y1},

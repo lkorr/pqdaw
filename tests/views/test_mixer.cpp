@@ -383,6 +383,7 @@ TEST_CASE("mixer: Ctrl+Shift+T / Ctrl+Alt+T insert after the selection; Ctrl+G a
   CHECK(f.arr->bottomRows().size() == 2);
   REQUIRE(f.ctx.undo());
   REQUIRE(f.ctx.undo());
+  f.d.step();  // BR22.A: the rows are a line lower again without the return's send (title() reads the laid out rows)
 
   // Ctrl+G across nested groups: Piano (in Keys) and Strings (in Keys/Pads) into one new group where Piano was.
   f.d.click(f.title("Piano"));

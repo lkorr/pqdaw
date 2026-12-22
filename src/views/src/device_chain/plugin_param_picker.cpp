@@ -67,7 +67,7 @@ public:
       const uint32_t id = p_.shown_[i];
       const bool on = p_.exposed(id);
       const IRect cb{r.x + pad, r.y + (r.h - box) / 2, box, box};
-      paint::box(ctx.dl, cb, ctx.scale.exact(2.0f), on ? th->accent.primary : th->field.fill, th->field.border);
+      paint::box(ctx.dl, cb, ctx.scale.exact(2.0f), on ? th->accent.activator : th->field.fill, th->field.border);
       const doc::PluginParamRef* pr = d != nullptr ? d->plugin->param(id) : nullptr;
       const std::string name = pr != nullptr && !pr->name.empty() ? pr->name : doc::pluginParamName(id);
       paint::text(ctx, f->small, {cb.right() + pad, r.y, r.right() - cb.right() - pad, r.h}, name,

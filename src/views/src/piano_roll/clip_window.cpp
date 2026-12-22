@@ -161,6 +161,7 @@ ClipWindow* ClipWindows::show(const doc::ClipRef& clip, bool focus) {
     open_.push_back(w);
   }
   retitle(*w);
+  overlay_.raise(*w);  // BR22.A: a clip shown in a window that was open already: on top, as a new one
   ctx_.setActiveClipView(&w->view());
   ctx_.setFloatingClip(clip);
   if (focus) {

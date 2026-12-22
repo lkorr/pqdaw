@@ -773,6 +773,8 @@ public:
   bool ungroupSelection();
   bool deleteTracks();
   bool renameSelection();
+  std::vector<doc::TrackId> soloTargets() const;  // BR22.A: S
+  bool soloSelection();
   bool setTracksColour(doc::Colour c);
   // FZ.3: Freeze / Unfreeze the selected tracks (groups: their members; one undo step; ViewContext::setTracksFrozen).
   // freezeItem: the menus' entry — "Unfreeze Track" when every MIDI / audio track of the selection is frozen, else

@@ -204,6 +204,8 @@ public:
   // --- widget ---
   void paint(ui::PaintContext& ctx) override;
   bool onPointer(const ui::PointerEvent& e) override;
+  bool panBegin(ui::Vec2 pos) override;  // BR22.A: a middle drag pans, as a left drag on the plot does
+  void panBy(ui::Vec2 delta) override;
   bool onKey(const ui::KeyEvent& e) override;
   void onHoverChanged(bool hovered) override;
   void onCaptureLost() override;
@@ -302,7 +304,9 @@ private:
 
   // Interaction.
   Drag drag_ = Drag::None;
+  void panFromPress(ui::Vec2 pos);  // the plot dragged from pressPos_ to pos
   ui::Vec2 pressPos_{};
+  ui::Vec2 panPos_{};  // panBy: where the pointer is
   double pressViewMin_ = 0.0, pressViewMax_ = 0.0;
   int32_t pressFirstSize_ = 2;
   int32_t pressScrollOffset_ = 0;

@@ -138,8 +138,8 @@ void FilterChips::paint(PaintContext& ctx) {
       const std::string& t = panel_.allTags()[i - 4];
       on = std::find(fl.tags.begin(), fl.tags.end(), t) != fl.tags.end();
     }
-    paint::box(ctx.dl, cr, static_cast<float>(cr.h) * 0.5f, on ? th->accent.primary : th->surface.sunken,
-               on ? th->accent.primary : th->surface.divider);
+    paint::box(ctx.dl, cr, static_cast<float>(cr.h) * 0.5f, on ? th->accent.activator : th->surface.sunken,
+               on ? th->accent.activator : th->surface.divider);
     paint::text(ctx, f->small, cr, chipLabel(i), on ? th->text.onAccent : th->text.secondary, TextAlign::Center, 2, 2);
   }
 }

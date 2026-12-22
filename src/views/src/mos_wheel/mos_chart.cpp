@@ -893,6 +893,31 @@ Cursor MosChart::cursorAt(Vec2 pos) const {
   return Widget::cursorAt(pos);
 }
 
+// Horizontal: pan by the pointer's cents; vertical: 1 size per 20 logical px (the explorer's 0.05).
+void MosChart::panFromPress(Vec2 pos) {
+  const double cpp = (pressViewMax_ - pressViewMin_) / geo_.w;
+  const double dx = static_cast<double>(pos.x - pressPos_.x);
+  setView(pressViewMin_ - dx * cpp, pressViewMax_ - dx * cpp);
+  const double dy = static_cast<double>(pos.y - pressPos_.y) / static_cast<double>(tree() ? tree()->scale() : 1.0f);
+  setFirstSize(static_cast<int32_t>(std::lround(std::clamp(pressFirstSize_ - dy * 0.05, 2.0, 100.0))));
+}
+
+bool MosChart::panBegin(Vec2 pos) {
+  if (drag_ != Drag::None) return false;
+  ensureLayout();
+  hideCard();
+  pressPos_ = panPos_ = pos;
+  pressViewMin_ = viewMin_;
+  pressViewMax_ = viewMax_;
+  pressFirstSize_ = firstSize_;
+  return true;
+}
+
+void MosChart::panBy(Vec2 delta) {
+  panPos_ = {panPos_.x + delta.x, panPos_.y + delta.y};
+  panFromPress(panPos_);
+}
+
 bool MosChart::onPointer(const PointerEvent& e) {
   const UiScale s(tree() ? tree()->scale() : 1.0f);
   switch (e.type) {
@@ -963,12 +988,7 @@ bool MosChart::onPointer(const PointerEvent& e) {
           [[fallthrough]];
         }
         case Drag::Pan: {
-          // Horizontal: pan by the pointer's cents; vertical: 1 size per 20 logical px (the explorer's 0.05).
-          const double cpp = (pressViewMax_ - pressViewMin_) / geo_.w;
-          const double dx = static_cast<double>(e.pos.x - pressPos_.x);
-          setView(pressViewMin_ - dx * cpp, pressViewMax_ - dx * cpp);
-          const double dy = static_cast<double>(e.pos.y - pressPos_.y) / static_cast<double>(s.factor);
-          setFirstSize(static_cast<int32_t>(std::lround(std::clamp(pressFirstSize_ - dy * 0.05, 2.0, 100.0))));
+          panFromPress(e.pos);
           return true;
         }
         case Drag::Generator: {

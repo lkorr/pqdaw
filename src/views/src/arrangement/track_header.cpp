@@ -9,6 +9,7 @@
 #include "../common/paint.h"
 #include "internal.h"
 #include "pq/document/edit_tracks.h"
+#include "pq/views/mixer/mixer.h"
 
 namespace pq::views {
 
@@ -161,7 +162,10 @@ void TrackHeader::arrange(LayoutPass& pass) {
   // T3.15: in automation mode the parameter chooser takes that line (Live's header shows its choosers in the name
   // column); RT.4: the chip, or an audio track's input choosers (MixerStrip::setInputLineHidden), give way to it.
   const int32_t qh = s.px(automation_metrics::kChooserHeight);
-  const bool lineFits = cy + ch <= r.bottom() - 1 && cw > s.px(12.0f);
+  // BR22.A: a low row's sends take the line (they always show).
+  const size_t sends = view_.sendCount(id_);
+  const bool sendsHere = sends > 0 && mixer_metrics::headerSendLine(view_.isReturn(id_), sends, static_cast<float>(r.h) / pass.scale(), chooserWanted_) < 3.0f;
+  const bool lineFits = !sendsHere && cy + ch <= r.bottom() - 1 && cw > s.px(12.0f);
   const bool chooser = chooserWanted_ && lineFits;
   const bool chipFits = lineFits && !chooser;
   if (chip_->visible() != chipFits) chip_->setVisible(chipFits);

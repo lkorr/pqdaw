@@ -40,6 +40,10 @@ void Widget::attach(UiTree* tree) noexcept {
     parkedTimers_.clear();
     if (tree->host_) tree->host_->treeNeedsUpdate();
   }
+  if (tree && has(kFrameRequested)) {  // asked for before it was detached: asked again here
+    flags_ &= ~kFrameRequested;
+    tree->requestFrame(*this);
+  }
   for (auto& c : children_) c->attach(tree);
 }
 
@@ -51,7 +55,7 @@ Widget& Widget::addChild(std::unique_ptr<Widget> child) {
 #endif
   child->parent_ = this;
   child->indexInParent_ = static_cast<uint32_t>(children_.size());
-  child->flags_ &= ~(kHovered | kFocused | kCaptured | kFrameRequested);
+  child->flags_ &= ~(kHovered | kFocused | kCaptured);
   children_.push_back(std::move(child));
   Widget& c = *children_.back();
   c.attach(tree_);
@@ -75,6 +79,17 @@ std::unique_ptr<Widget> Widget::removeChild(Widget& child) {
   out->attach(nullptr);
   if (tree_) tree_->layoutDirty(*this);
   return out;
+}
+
+void Widget::moveChild(Widget& child, size_t index) {
+  assert(child.parent_ == this && index < children_.size());
+  const size_t from = child.indexInParent_;
+  if (from == index) return;
+  const auto at = [&](size_t i) { return children_.begin() + static_cast<ptrdiff_t>(i); };
+  if (from < index) std::rotate(at(from), at(from + 1), at(index + 1));
+  else std::rotate(at(index), at(from), at(from + 1));
+  for (size_t i = std::min(from, index); i <= std::max(from, index); ++i) children_[i]->indexInParent_ = static_cast<uint32_t>(i);
+  child.markDirty();
 }
 
 void Widget::clearChildren() {

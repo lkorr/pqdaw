@@ -1093,7 +1093,7 @@ void SampleDisplay::paint(PaintContext& ctx) {
   }
   // Warp markers: a tag with a point in the strip (Live's yellow), a line over the waveform; the selected one light.
   if (isWarped && st.h > 0) {
-    const Rgba pin = th->accent.activator;
+    const Rgba pin = th->accent.primary;
     const float hw = std::max(3.0f, ctx.scale.exact(4.5f));
     const float sy0 = static_cast<float>(st.y) + 2.0f, sy1 = static_cast<float>(st.bottom());
     const float neck = sy1 - std::max(3.0f, ctx.scale.exact(4.5f));

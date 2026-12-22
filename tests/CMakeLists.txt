@@ -311,6 +311,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_piano_roll_playhead.cpp  # bug-roll-playhead: the transport's playhead in clip time, the ruler's scrub area, Follow (real dispatch), golden
     views/test_inline_circuit.cpp  # CI.1: a device's circuit in its frame / under its track's row (real dispatch)
     views/test_circuit_window.cpp  # CW.1: the floating circuit window (real dispatch: open, move, resize, shared selection, close)
+    views/test_windows_keys.cpp  # BR22.A: S tap solo, held Ctrl+D, Tab at the pointer, window stacking, track click, dropped cable, sends (real dispatch)
     views/test_clip_window.cpp  # PR.1: the floating clip editor (real dispatch: open, edit, move, resize, retarget, pin, close)
     views/test_themes.cpp  # TH.1: theme presets (a golden per preset, switch == built-in-theme, Preferences → Theme by real dispatch)
     views/test_piano_roll_help.cpp  # KB.help: the ? button and the help panel (real dispatch: open / close, keys, scroll, keys from the loaded keymap), goldens

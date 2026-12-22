@@ -164,7 +164,9 @@ Widget& OverlayLayer::open(std::unique_ptr<Widget> popup, OverlayOptions options
   Widget* restore = tree() ? tree()->focus() : nullptr;
   Widget& w = addChild(std::move(popup));
   const bool takeFocus = options.takeFocus;
-  entries_.push_back({&w, std::move(options), restore});
+  const size_t at = options.independent ? firstAboveWindows() : entries_.size();
+  entries_.insert(entries_.begin() + static_cast<ptrdiff_t>(at), {&w, std::move(options), restore, ++opened_});
+  moveChild(w, at);
   updateHittable();
   if (takeFocus && tree()) {
     if (!w.focusable()) w.setFocusable(true);
@@ -172,6 +174,21 @@ Widget& OverlayLayer::open(std::unique_ptr<Widget> popup, OverlayOptions options
   }
   w.markDirty();
   return w;
+}
+
+size_t OverlayLayer::firstAboveWindows() const noexcept {
+  size_t i = 0;
+  while (i < entries_.size() && entries_[i].options.independent) ++i;
+  return i;
+}
+
+void OverlayLayer::raise(Widget& popup) {
+  const size_t end = firstAboveWindows();
+  const auto last = entries_.begin() + static_cast<ptrdiff_t>(end);
+  const auto it = std::find_if(entries_.begin(), last, [&](const Entry& e) { return e.popup == &popup; });
+  if (it == last || it + 1 == last) return;  // not a window here, or on top already
+  std::rotate(it, it + 1, last);
+  moveChild(popup, end - 1);
 }
 
 bool OverlayLayer::isOpen(const Widget& popup) const noexcept {
@@ -196,12 +213,12 @@ const OverlayOptions* OverlayLayer::optionsOf(const Widget& popup) const noexcep
 void OverlayLayer::close(Widget& popup) {
   auto it = std::find_if(entries_.begin(), entries_.end(), [&](const Entry& e) { return e.popup == &popup; });
   if (it == entries_.end()) return;
-  const size_t from = static_cast<size_t>(it - entries_.begin());
+  const uint64_t opened = it->opened;
   // PR.1: the independent popups opened after it (floating windows) stay: only the dependent ones (menus) go along.
   std::vector<std::function<void()>> callbacks;
   UiTree* t = tree();
-  for (size_t k = entries_.size(); k-- > from;) {
-    if (k >= entries_.size() || (k != from && entries_[k].options.independent)) continue;
+  for (size_t k = entries_.size(); k-- > 0;) {
+    if (entries_[k].popup != &popup && (entries_[k].opened < opened || entries_[k].options.independent)) continue;
     Entry e = std::move(entries_[k]);
     entries_.erase(entries_.begin() + static_cast<ptrdiff_t>(k));
     const bool hadFocus = t && inSubtree(*e.popup, t->focus());
@@ -314,13 +331,20 @@ void OverlayLayer::onHoverChanged(Widget* hovered) {
   // No tooltips while a menu or a popover is open. A floating window (no focus taken, no outside dismiss: KB.help2)
   // leaves the app under it working, its tooltips included.
   for (const Entry& e : entries_)
-    if (e.options.takeFocus || e.options.dismissOnOutsideClick) return;
+    if (!e.options.independent && (e.options.takeFocus || e.options.dismissOnOutsideClick)) return;
   if (hovered->tooltip().empty()) return;
   tooltipFor_ = hovered;
   tooltipTimer_ = requestTimer(tooltipDelay_);
 }
 
-void OverlayLayer::onPointerDown(Vec2) {
+void OverlayLayer::onPointerDown(Vec2 pos) {
+  // BR22.A: a press anywhere in a window raises it (one a menu covers is hit-blocked: that press only closes the menu).
+  if (firstAboveWindows() > 1 && tree())
+    for (Widget* w = tree()->hitTest(pos); w; w = w->parent())
+      if (w->parent() == this) {
+        raise(*w);
+        break;
+      }
   if (tooltipTimer_) {
     cancelTimer(tooltipTimer_);
     tooltipTimer_ = 0;

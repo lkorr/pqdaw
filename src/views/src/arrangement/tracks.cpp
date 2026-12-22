@@ -82,6 +82,20 @@ bool Editor::deleteTracks() {
   return true;
 }
 
+// The selected tracks S solos (not the master); none selected here: the track the detail views show.
+std::vector<doc::TrackId> Editor::soloTargets() const {
+  const doc::Project& p = *ctx_.doc();
+  std::vector<doc::TrackId> out;
+  const auto add = [&](doc::TrackId id) {
+    if (const doc::Track* t = doc::findTrackPtr(p, id); t && t->kind != doc::TrackKind::Master) out.push_back(id);
+  };
+  for (doc::TrackId id : sel_.tracks) add(id);
+  if (sel_.tracks.empty()) add(ctx_.selectedTrack());
+  return out;
+}
+
+bool Editor::soloSelection() { return apply(doc::ops::toggleTracksSolo(*ctx_.doc(), soloTargets()), "Solo", false); }
+
 bool Editor::renameSelection() {
   for (doc::TrackId id : sel_.tracks)
     if (TrackHeader* h = view_.header(id)) {

@@ -307,7 +307,7 @@ TEST_CASE("midi import: a 3-track format-1 file → 3 tracks (the first on the d
   const ops::Edit e0 = d.edit(ops::importMidi(d.doc(), d.store.ids(), f0.notes, optionsFor(f0.file, audio)));
   REQUIRE(e0.tracks.size() == 1);
   CHECK(e0.tracks[0] != audio);
-  CHECK(d.track(e0.tracks[0]).name == "song");
+  CHECK(d.track(e0.tracks[0]).name == "song 2");  // BR22.A: "song" is a track already (the format 1 import above)
   CHECK(d.notesOf(e0.tracks[0]).size() == 3);
 }
 

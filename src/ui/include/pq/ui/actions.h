@@ -26,6 +26,9 @@ inline constexpr ActionIndex kNoAction = UINT32_MAX;
 
 struct ActionOptions {
   bool repeatable = false;  // fires on key auto-repeat too (e.g. nudge note up); toggles should not
+  // BR22.A: fires when its key is released, if nothing used the key as a hold meanwhile (no pointer press, no other key;
+  // auto-repeat never fires it): a key that does one thing tapped and another held (S: solo / resize with a drag).
+  bool onTap = false;
 };
 
 class ActionRegistry {

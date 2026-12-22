@@ -174,7 +174,7 @@ inline constexpr float kTimeRulerHeight = 18.0f;  // min:sec ruler under the tra
 inline constexpr float kHeaderWidth = 280.0f;
 inline constexpr float kHeaderSideWidth = 110.0f;  // T3.10 / RT.4: the mixer's side column (the title ends there)
 inline constexpr float kHeaderLine = 20.0f;        // one header line (= mixer_metrics::kLine)
-inline constexpr float kTrackHeight = 68.0f;       // default lane height (ViewState height 0): three header lines
+inline constexpr float kTrackHeight = 68.0f;       // default lane height (ViewState height 0): three header lines (+ sends)
 inline constexpr float kMinTrackHeight = 20.0f;
 inline constexpr float kMaxTrackHeight = 480.0f;
 inline constexpr float kReturnTrackHeight = 40.0f;  // default return row: title + volume / pan (RT.4; was one line)
@@ -422,9 +422,18 @@ public:
   TrackHeader* header(doc::TrackId id) const noexcept;
   // Folds/unfolds a group (ViewState, not undoable; Q26).
   void toggleFold(doc::TrackId id);
-  // A row's height in logical px (ViewState, not undoable; Q26), clamped to [kMinTrackHeight, kMaxTrackHeight].
+  // A row's height in logical px (ViewState, not undoable; Q26), clamped to [rowHeights().least, kMaxTrackHeight].
   void setTrackHeight(doc::TrackId id, float logicalPx);
   float trackHeight(doc::TrackId id) const noexcept;
+  // BR22.A: the send boxes in a track's header (one per return but itself; 0: the master, or no mixer section), and a
+  // row's default and least height: with sends, their lines on top of kTrackHeight / kReturnTrackHeight, and never so low
+  // that they are hidden (title, volume / pan, sends).
+  size_t sendCount(doc::TrackId id) const noexcept;
+  bool isReturn(doc::TrackId id) const noexcept;
+  struct RowHeights {
+    float normal, least;
+  };
+  RowHeights rowHeights(const doc::Project& p, const doc::Track& t) const noexcept;
   // T3.10: header width and the width of each header's mixer side column (logical px; RT.4: the title bar ends
   // there, 0 = no mixer section), and a hook run whenever a header is bound to a track (create or update its
   // controls there).
@@ -662,6 +671,7 @@ public:
   void onFrame(double now) override;
   void onFocusChanged(bool focused) override;
   bool onKey(const ui::KeyEvent& e) override;
+  bool onKeyAtPointer(const ui::KeyEvent& e) override;  // BR22.A: Tab
   // SP.1: Tab (with the arrangement focused, no text field) opens the sample picker (pq/views/browser/sample_picker.h)
   // at the pointer; this opens it at device point `at`: over a track's lane a placement lands on that track at the
   // snapped time of `at` (as a file dropped there), elsewhere on the selected track at the insert marker. The clips it

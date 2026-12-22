@@ -236,6 +236,7 @@ public:
   void panBy(ui::Vec2 delta) override;
   bool onPointer(const ui::PointerEvent& e) override;
   bool onKey(const ui::KeyEvent& e) override;
+  bool onKeyAtPointer(const ui::KeyEvent& e) override;  // BR22.A: Tab
   void onCaptureLost() override;
   void onInteractionCancelled() override;
   // TX.lane-drop: files and browser items dropped onto a band's lane go the arrangement's one drop path
@@ -410,7 +411,7 @@ public:
   // `pos` would resize (a closed device block; kNone: none).
   bool resizeHeld() const noexcept;
   uint32_t resizableAt(ui::Vec2 pos) const;
-  static constexpr ui::Key kResizeKey = 's';
+  static constexpr ui::Key kResizeKey = 's';  // (tapped, it solos: the keymap's track.solo, BR22.A)
   // DT.3: HORIZONTAL STRETCH — a press within kStretchEdgePx logical px inside the left or right edge of a block whose face
   // stretches (Face::stretchX: a group's panel with a stretching element) drags that edge: the face's width follows
   // (Face::stretchTo, one store gesture: one undo step; Esc: back), its height stays; dragging the left edge keeps the
@@ -878,7 +879,11 @@ public:
   bool copyGroove(doc::TrackId track);
   bool pasteGroove(doc::TrackId track, bool independent);
   void setAllFolded(bool folded);
-  void foldAllBut(doc::TrackId track);  // CI.1: every band folded but `track`'s, which is unfolded
+  void foldAllBut(doc::TrackId track);  // CI.1: every band folded but `track`'s, which is unfolded (as showTrack opens it)
+  // BR22.A: a track clicked in the arrangement beside the floating circuit: its band framed, unfolded if it was folded.
+  // A band unfolded only so folds again when the next track is shown; one the user unfolds (or folds: setBandFolded) is
+  // theirs and stays. View state: no undo step.
+  void showTrack(doc::TrackId track);
   // A lane cable's tap: where it leaves its lane's top edge (world x; nullopt: back to the default, the lane's left end). One undo
   // step (doc::SetWireTap).
   bool setCableTap(doc::WireId wire, std::optional<float> worldX);
@@ -1622,6 +1627,7 @@ private:
     float x = 0.0f;
   };
   std::optional<PendingTap> pendingTap_;
+  doc::TrackId shownBand_{};  // BR22.A: the band only showTrack / foldAllBut unfolded (invalid: none)
   bool tapOnly_ = false;   // TL.1: the change being dispatched moves cable taps only (the lowering is kept)
   bool tapGesture_ = false;  // TL.1: a cable's lane end being slid (one store gesture: one undo step)
   void beginTapDrag();

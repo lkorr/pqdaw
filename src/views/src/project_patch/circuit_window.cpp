@@ -174,10 +174,10 @@ void CircuitWindows::onView(uint32_t bits) {
     }
     view_.canvas().updateColumn();  // CI.3: circuitPinMixers
   }
-  // Shared selection: a track selected in the arrangement frames its band in the window.
+  // Shared selection: a track selected in the arrangement shows its band in the window, framed and unfolded.
   if ((bits & view_change::kSelection) && window_ != nullptr && !syncing_ && ctx_.selectedTrack().valid()) {
     syncing_ = true;
-    view_.focusBand(ctx_.selectedTrack(), false);
+    view_.showTrack(ctx_.selectedTrack());
     syncing_ = false;
   }
 }

@@ -229,6 +229,9 @@ public:
   // Detaches `child` (clearing hover/capture/focus/timers that pointed into it) and returns it.
   std::unique_ptr<Widget> removeChild(Widget& child);
   void clearChildren();
+  // BR22.A: moves `child` to position `index` among the siblings (the last one paints and hit-tests on top). Nothing is
+  // detached: hover, capture, focus and timers in it stay.
+  void moveChild(Widget& child, size_t index);
   Widget* parent() const noexcept { return parent_; }
   size_t childCount() const noexcept { return children_.size(); }
   Widget& child(size_t i) const noexcept { return *children_[i]; }
@@ -339,6 +342,10 @@ public:
   virtual bool onPointer(const PointerEvent&) { return false; }
   virtual bool onKey(const KeyEvent&) { return false; }
   virtual bool onText(const TextEvent&) { return false; }
+  // BR22.A: a key that acts at the pointer, offered to the widget under it and its ancestors before the focused widget
+  // (UiTree::keyAtPointer), so the view pointed at answers wherever the focus is: Tab, the pickers of the views. Not while
+  // typing, in a menu or dialog, during a drag, or while the focus is moved by the keyboard (its ring shown).
+  virtual bool onKeyAtPointer(const KeyEvent&) { return false; }
   // KB.2: a key nothing used (no listener, focused widget, ancestor or binding), offered to the focused widget last
   // (a plugin node editor takes the keys the app leaves). Not while a text field is focused.
   virtual bool onLeftoverKey(const KeyEvent&) { return false; }
@@ -750,7 +757,9 @@ private:
   Widget* hitRec(Widget& w, Vec2 p, const Widget* skip = nullptr) const noexcept;  // skip: that subtree is not there
   void updateHover(Vec2 p);
   bool bubblePointer(Widget* from, const PointerEvent& e, bool only = false);  // only: `from` alone (BR.AJ)
-  bool runBinding(ScopeId scope, const KeyEvent& e, KeyResult& result) const;
+  bool runBinding(ScopeId scope, const KeyEvent& e, KeyResult& result);
+  bool focusInForm() const noexcept;       // the focus is in a popup that took it when it opened (a menu, a dialog)
+  bool keyAtPointer(const KeyEvent& e);    // BR22.A: Widget::onKeyAtPointer, from the widget under the pointer up
   bool canFocus(const Widget& w) const noexcept;
   void requestFrame(Widget& w);
 
@@ -780,6 +789,8 @@ private:
   Mods mods_ = mod::kNone;  // mods()
   std::array<Key, kMaxHeldKeys> held_{};  // keyHeld()
   uint32_t heldCount_ = 0;
+  Key tapKey_ = key::kUnknown;       // BR22.A: a held ActionOptions::onTap key nothing has used yet (kUnknown: none)
+  ActionIndex tapAction_ = kNoAction;
   Vec2 pointer_{-1e9f, -1e9f};
   bool pointerInside_ = false;
 

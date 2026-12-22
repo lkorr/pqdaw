@@ -2084,7 +2084,7 @@ void RadialMenu::paint(PaintContext& ctx) {
 
     const bool on = (n.kind == RadialKind::Chip || n.kind == RadialKind::Toggle) && litOf(b.node);
     Rgba fill = isHi ? th->selection.fill : onPath ? th->surface.raised : n.count > 0 ? th->surface.panel : th->menu.fill;
-    if (on) fill = !n.enabled ? lerp(th->accent.primary, th->control.fillDisabled, 0.65f) : isHi ? detail::hoverOf(th->accent.primary) : th->accent.primary;
+    if (on) fill = !n.enabled ? lerp(th->accent.activator, th->control.fillDisabled, 0.65f) : isHi ? detail::hoverOf(th->accent.activator) : th->accent.activator;
     if (dim) fill = mulAlpha(fill, 0.55f);
     const Rgba edgeCol = onPath || lit ? (on ? th->text.onAccent : th->accent.primary) : isHi && on ? th->accent.focus : th->menu.border;
     const float edgeW = s.exact(onPath || lit ? 1.5f : 1.0f), edgeIn = onPath || lit ? s.exact(0.75f) : 0.0f;

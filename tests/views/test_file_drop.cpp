@@ -258,9 +258,9 @@ TEST_CASE("file drop: onto a MIDI track or a group: new audio tracks after it; b
   CHECK(f.names() == std::vector<std::string>{"Drums", "Keys", "One", "Group", "Pad"});
   CHECK(f.track(f.midi).clips.empty());
   CHECK(f.dropFiles({a, b}, f.at(f.group, kBar)) == DropEffect::Copy);
-  CHECK(f.names() == std::vector<std::string>{"Drums", "Keys", "One", "Group", "Pad", "One", "Two"});
+  CHECK(f.names() == std::vector<std::string>{"Drums", "Keys", "One", "Group", "Pad", "One 2", "Two"});
   CHECK(f.dropFiles({b}, f.belowTracks(0)) == DropEffect::Copy);
-  CHECK(f.names().back() == "Two");
+  CHECK(f.names().back() == "Two 2");  // BR22.A: a track name is never given twice
   CHECK(f.names().size() == 8);
 }
 
@@ -616,7 +616,7 @@ TEST_CASE("file drop: an .als on the lanes adds the set's tracks after the proje
   const std::vector<std::string> order = f.names();
   REQUIRE(order.size() >= 3);
   CHECK(order[order.size() - 3] == "Band");  // after the project's tracks, the group holding Keys
-  CHECK(order[order.size() - 2] == "Keys");
+  CHECK(order[order.size() - 2] == "Keys 2");
   CHECK(order.back() == "Tone Track");
   CHECK(f.ctx.doc()->returns.size() == returns0 + 1);
   CHECK(f.byName("Tone Track").clips.size() == 1);  // its sample found beside the set

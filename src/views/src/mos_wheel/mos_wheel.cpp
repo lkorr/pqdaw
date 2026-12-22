@@ -454,7 +454,7 @@ MosWheelPopover::MosWheelPopover(ViewContext& ctx, const TuningTarget& target)
     showDraft();
   });
 
-  // Footer: what the target plays now, Revert / Done.
+  // Footer: what the target plays now, Done.
   auto& footer = add<Widget>("footer");
   footer_ = &footer;
   footer.setLayout(LayoutKind::Row);
@@ -463,11 +463,6 @@ MosWheelPopover::MosWheelPopover(ViewContext& ctx, const TuningTarget& target)
   footer.setAlign(Align::Start, Align::Center);
   summary_ = &footer.add<Label>("summary", tuningSummary(draft_), FontRoleId::Small, TextTone::Secondary);
   summary_->setWidth(Length::flex(1));
-  revert_ = &footer.add<Button>("revert", "Revert");
-  revert_->setSize(Length::fixed(64), Length::fixed(20));
-  revert_->setFocusable(false);
-  revert_->setInfo("Revert", "Puts back the tuning this had when the wheel opened (one undo step).");
-  revert_->onClick = [this] { revert(); };
   auto& doneBtn = footer.add<Button>("done", "Done");
   doneBtn.setSize(Length::fixed(64), Length::fixed(20));
   doneBtn.setFocusable(false);
@@ -615,7 +610,6 @@ void MosWheelPopover::showDraft() {
 
 void MosWheelPopover::syncFooter() {
   summary_->setText(tuningSummary(draft_));
-  revert_->setEnabled(changed());
 }
 
 void focusChartSelection(MosChart& chart) {
@@ -886,32 +880,6 @@ bool findTemperament(Widget& field, std::string_view text, std::function<void(in
   return true;
 }
 
-void MosWheelPopover::revert() {
-  if (!changed()) return;
-  edit_->finish();
-  if (!targetTuning(*ctx_.doc(), target_)) {
-    ctx_.setStatus("Tuning: the clip or track no longer exists");
-    return;
-  }
-  applying_ = true;
-  const Status st = ctx_.store().dispatch(tuningCommand(*ctx_.doc(), target_, original_));
-  applying_ = false;
-  if (!st) {
-    ctx_.setStatus("Tuning: " + st.error().message);
-    return;
-  }
-  if (const tu::MosParams* m = original_.mos()) {
-    MosChartConfig cfg = chart_->config();
-    cfg.period = m->period;
-    cfg.periodsPerEquave = std::max(1, m->periodsPerEquave);
-    cfg.octaveStretch = m->octaveStretch;
-    chart_->setConfig(cfg);
-    circle_->setConfig(cfg);
-  }
-  draft_ = original_;
-  showDraft();
-}
-
 void MosWheelPopover::closed() {
   if (done_) return;
   done_ = true;
@@ -938,8 +906,8 @@ bool MosWheelPopover::onKey(const KeyEvent& e) {
 InfoText MosWheelPopover::info() const {
   return {"MOS Wheel", "Choose a tuning for " + tuningTargetLabel(*ctx_.doc(), target_) +
                            ": a MOS in the chart and the circle, an EDO, a Scala file or a temperament. Every change "
-                           "applies at once, so sounding notes retune while you drag (one undo step per drag); Revert "
-                           "puts back the tuning it had when the wheel opened. A floating window: the app under it "
+                           "applies at once, so sounding notes retune while you drag (one undo step per drag); reset "
+                           "intervals takes back the altered ones. A floating window: the app under it "
                            "works; drag its title to move it, \xE2\x80\x93 folds it to the circle. Right-click the "
                            "slider to automate or MIDI-learn the Generator."};
 }

@@ -3263,6 +3263,13 @@ bool ProjectCanvas::lanePointer(const ui::PointerEvent& e) {
   }
 }
 
+bool ProjectCanvas::onKeyAtPointer(const ui::KeyEvent& e) {
+  if (e.key != ui::key::kTab || (e.mods & ui::mod::kChordMask) != ui::mod::kNone) return false;
+  tree()->setFocus(this);
+  pointer_ = tree()->pointerPos();
+  return onKey(e);
+}
+
 bool ProjectCanvas::onKey(const ui::KeyEvent& e) {
   if (faceKey(e)) return true;  // TMM.7: the focused face first (a keyframe's Delete before the selection's)
   if (!e.down) return false;

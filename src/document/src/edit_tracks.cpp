@@ -58,24 +58,37 @@ Result<std::vector<Sel>> normalizeSelection(const Project& p, std::span<const Tr
   return out;
 }
 
-std::string defaultName(const Project& p, TrackKind kind) {
-  uint32_t n = 0;
-  forEachTrack(p, [&](const Track& t, const Track*) { n += t.kind == kind ? 1u : 0u; });
+// The k-th (1-based) automatic name of a kind.
+std::string numberedName(TrackKind kind, uint32_t k) {
   switch (kind) {
-    case TrackKind::Group: return std::to_string(n + 1) + " Group";
-    case TrackKind::Audio: return std::to_string(n + 1) + " Audio";
+    case TrackKind::Group: return std::to_string(k) + " Group";
+    case TrackKind::Audio: return std::to_string(k) + " Audio";
     case TrackKind::Return: {
       std::string s;
-      for (uint32_t k = n + 1; k > 0; k = (k - 1) / 26) s.insert(s.begin(), static_cast<char>('A' + (k - 1) % 26));
+      for (; k > 0; k = (k - 1) / 26) s.insert(s.begin(), static_cast<char>('A' + (k - 1) % 26));
       return s + " Return";
     }
-    default: return std::to_string(n + 1) + " MIDI";
+    default: return std::to_string(k) + " MIDI";
   }
 }
 
 const std::vector<TrackPtr>& listOf(const Project& p, TrackList l) { return l == TrackList::Returns ? p.returns : p.tracks; }
 
 }  // namespace
+
+std::string freeTrackName(const Project& p, TrackKind kind, std::string wanted) {
+  uint32_t ofKind = 0;
+  std::vector<std::string_view> used;
+  forEachTrack(p, [&](const Track& t, const Track*) {
+    ofKind += t.kind == kind ? 1u : 0u;
+    used.push_back(t.name);
+  });
+  const auto taken = [&](const std::string& n) { return std::find(used.begin(), used.end(), n) != used.end(); };
+  std::string name = wanted.empty() ? numberedName(kind, ofKind + 1) : wanted;
+  // (ends within used.size() + 1 steps: every step tries another name)
+  for (uint32_t k = 2; taken(name); ++k) name = wanted.empty() ? numberedName(kind, ofKind + k) : wanted + " " + std::to_string(k);
+  return name;
+}
 
 EditResult createTrack(const Project& p, IdSource& ids, TrackKind kind, TrackId after, std::string name, Colour colour) {
   if (kind != TrackKind::Midi && kind != TrackKind::Audio && kind != TrackKind::Group && kind != TrackKind::Return)
@@ -91,7 +104,7 @@ EditResult createTrack(const Project& p, IdSource& ids, TrackKind kind, TrackId 
       index = path->index[path->depth - 1] + 1;
     }
   }
-  if (name.empty()) name = defaultName(p, kind);
+  name = freeTrackName(p, kind, std::move(name));
   Track t = makeTrack(ids.track(), kind, std::move(name));
   t.colour = colour;
   // T4.1: a new MIDI track starts with the default instrument. TX.all-free: wired in series (its source → the
@@ -203,7 +216,7 @@ EditResult groupTracks(const Project& p, IdSource& ids, std::span<const TrackId>
     if (s.path.list != TrackList::Main) return invalid("only tracks in the main tree can be grouped");
     g.tracks.push_back(s.id);
   }
-  if (name.empty()) name = defaultName(p, TrackKind::Group);
+  name = freeTrackName(p, TrackKind::Group, std::move(name));
   const TrackId gid = ids.track();
   g.group = std::make_shared<const Track>(makeTrack(gid, TrackKind::Group, std::move(name)));
   Edit e = makeEdit("Group Tracks");
