@@ -131,6 +131,12 @@ bool ProjectPatchView::groupDevices(std::span<const doc::DeviceId> devices) {
       nu.dy = metrics::kCapsuleTitle + metrics::kCapsulePad + packed[i].y;
     }
     relayout();
+    // BR22.C: until its frame has its place it may lie past the band's left edge, and the layout holds the whole band
+    // right for it (holdWall): a shift of this layout only — stored, it moved the other blocks for good at every Ctrl+G.
+    float held = 0.0f;
+    for (const ModelCache::Placed& pl : pendingPlaces_)
+      if (pl.wall && pl.device == g.value) held = pl.x;
+    if (held > 0.0f) std::erase_if(pendingPlaces_, [](const ModelCache::Placed& pl) { return pl.wall; });
     // Its frame where the blocks were: what it holds starts at their top-left corner, inside its band.
     const uint32_t now = patch_.nodeOf(g);
     if (now != kNone) {
@@ -138,7 +144,7 @@ bool ProjectPatchView::groupDevices(std::span<const doc::DeviceId> devices) {
       graph::Point2 to{corner.x - nd.fitL, corner.y - nd.fitT};
       if (!patch_.scoped && nd.band < patch_.bands.size() && nd.capsule == kNone)
         to = {std::max(to.x, bandWall(patch_.bands[nd.band])), std::max(to.y, patch_.bands[nd.band].y + metrics::kTitle)};
-      (void)holdFrame(g, to);
+      (void)holdFrame(g, {to.x + held, to.y});
       moved_.push_back(g.value);  // (it gives way most to what it meets)
     }
   }

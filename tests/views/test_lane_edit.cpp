@@ -1013,6 +1013,12 @@ TEST_CASE("lane edit (TL.3): the automation wire from a pressed control to its s
   std::optional<std::pair<Vec2, doc::Binding>> hit;
   const Band& kb = v.patch().bands[v.patch().bandOf(keys)];
   const IRect cr = v.canvas().rect();
+  // (A knob without a cable: a cable's ring at the knob's edge takes the press — BR22.C: a Raw one's too.)
+  auto driven = [&](doc::DeviceId id) {
+    for (const doc::Wire& w : doc::wiresOf(*u.ctx.doc()))
+      if (w.to == id) return true;
+    return false;
+  };
   for (const uint32_t d : kb.devices) {
     const Node& n = v.patch().nodes[d];
     if (n.folded) continue;
@@ -1024,7 +1030,7 @@ TEST_CASE("lane edit (TL.3): the automation wire from a pressed control to its s
         const doc::DeviceLoc dl = doc::findDevice(*u.ctx.doc(), b.device);
         const auto cd = v.controlDevice(b);
         if (b.kind == doc::BindingKind::Control && b.meta.empty() && dl.track != nullptr && dl.track->id == keys && cd &&
-            cd->second > 2.0f && paramValid(*u.ctx.doc(), doc::ParamRef::device(b.device, b.name)))
+            cd->second > 2.0f && paramValid(*u.ctx.doc(), doc::ParamRef::device(b.device, b.name)) && !driven(b.device))
           hit = std::make_pair(p, b);
       }
   }

@@ -38,7 +38,8 @@ EditResult insertOnPath(const Project& p, IdSource& ids, DeviceId device, uint32
 EditResult moveOnPath(const Project& p, IdSource& ids, const DeviceLibrary* lib, DeviceId device, TrackId track, uint32_t slot);
 // Dissolve (the circuit's and the Device view's Delete: BR21.D): removes the devices, each first joining every wire into
 // its main input to every wire out of its main output (so a path through it stays connected; its other wires go with
-// it). A device without a main input or output simply goes.
+// it). A device without a main input or output simply goes. BR22.C: an instrument's notes are not joined to an effect
+// after it (it would play their Hz as audio), nor to the mixer beside another chain that reaches it.
 EditResult dissolveDevices(const Project& p, IdSource& ids, const DeviceLibrary* lib, std::span<const DeviceId> devices);
 // Splice (the circuit's Shift-drag onto a cable): `device` goes between wire `wire`'s ends — wire.from.port → its main
 // input, its main output → wire.to.param (the wire's reducer kept). A block of a path leaves it first (joined there); a
@@ -225,6 +226,10 @@ EditResult setCableSource(const Project& p, IdSource& ids, const DeviceLibrary* 
 // Inside a capsule the new group is a member of that capsule's group and the selection its members, every wire as it
 // is (nothing is on a path inside a group: the sound cannot change); ungroupInCircuit gives the members back to the
 // group it sat in. At most kMaxGroupDepth deep.
+// BR22.C: a selection that reads the notes becomes an INSTRUMENT, however it was wired. Its notes cables become one into
+// the group's main input and one from its In to each block, its cables to the mixer (or another block's main input) run
+// through its Out; its voices are then its own, so the sound may change (only that it lowers is checked). A module that
+// reads only the notes' pitch (instrument_groups.h playsWholeNotes: false) may be grouped; a whole instrument may not.
 EditResult groupInCircuit(const Snapshot& p, IdSource& ids, const DeviceLibrary& lib, std::span<const DeviceId> devices);
 // Ctrl+Shift+G: the exact inverse. TX.groups-fix1: the series is the members the group's chain links touch, in list
 // order, and its links must be exactly the ones that series makes (else refused: it was rewired); a group without chain
@@ -234,7 +239,7 @@ EditResult groupInCircuit(const Snapshot& p, IdSource& ids, const DeviceLibrary&
 // chain links the ids of the path links they stand for); the other members stay where they are, off the path; the
 // series' chain links go, every other wire stays. Refused (with the reason) when the wiring is not one series from In
 // to Out (several wires into Out, In also feeding another input, a wire into or out of the group's own ports); a group
-// off the path must have no In / Out wires. Ungrouping what groupInCircuit made gives back the same document. One step.
+// off the path has its In / Out cables joined to the ones at its main ports (BR22.C). Ungrouping what groupInCircuit made gives back the same document. One step.
 EditResult ungroupInCircuit(const Snapshot& p, IdSource& ids, const DeviceLibrary& lib, DeviceId group);
 
 // ---- Racks (GU.9 v2; pq/document/racks.h: a rack is a set of parallel groups, derived from the wiring) ------------

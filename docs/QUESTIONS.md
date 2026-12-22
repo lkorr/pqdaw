@@ -5789,3 +5789,25 @@ Choice: (a) for now (most reversible; the total CPU is what the rule asks about 
   hand since keep their new place.
 - Options: (a) as above; (b) strips in circuit areas too, making those faces taller; (c) make positions undoable.
 - Choice: (a).
+
+## Q?-BR22.C-a · Two instruments in one track share one voice count
+- Context: a track has one voice table, as large as the largest Voices of its instruments. With 4 and 16 both can play 16.
+- Options: (a) as is; (b) a voice table per instrument group (engine work).
+- Choice: (a). (b) only if you want different polyphony, stealing or mono per instrument in one track.
+
+## Q?-BR22.C-b · Effects left behind a deleted instrument
+- Context: the notes were joined to the effect after a deleted instrument, so it played their Hz as a loud DC.
+- Options: (a) the effects stay wired to the mixer without an input, and the next instrument added goes before them;
+  (b) delete them too; (c) refuse the delete.
+- Choice: (a).
+
+## Q?-BR22.C-c · A pitch cable onto a control outside the instrument
+- Context: such a control is one value for all voices. The cable summed the Hz of a chord and fell to 0 Hz between notes.
+- Options: (a) the newest note, held until the next, middle C before the first; (b) the highest or lowest note.
+- Choice: (a).
+
+## Q?-BR22.C-d · What Hz-only and gate-only cables make of a group
+- Context: a group is an instrument when its content reads the notes. A group fed only by the lane's Hz, gate or velocity
+  outputs is not one: it runs once, not per note.
+- Options: (a) as is; (b) count those cables too; an effect whose filter follows the pitch would then become an instrument.
+- Choice: (a).

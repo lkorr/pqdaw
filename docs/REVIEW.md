@@ -4742,3 +4742,16 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Ribbon & Silicon: switches inside module faces and the automation-mode button are warm white when on.
 - Check: the size and place of the strip on an open frame; the packing on your own patches; the text of an opened tuning
   panel in the floating window while zooming. Not checked in the live app.
+
+## 2026-12-22 · BR22.C 👁 Parallel instruments, depth rings, Math names (tickets 2026-12-21_23-00-23, _23-03-38, _22-14-19)
+- Two instruments in one track: paste a second one, or wire modules by hand and press Ctrl+G. Drag cables from the track's
+  jack into both and from both to the mixer's jack. Whatever reads the notes becomes an instrument, with its own title and
+  voices.
+- Ctrl+Shift+G works on such a group too. Deleting an instrument no longer sends the note's Hz into the effect after it.
+- Every cable on a knob, slider or time bar shows its depth ring faintly at rest, also at depth 0. A Raw cable has a hollow
+  handle: drag it to give it a depth.
+- A note's Hz through a VCA is a pitch: 50 % bipolar on a Delay's Time follows the notes. Outside an instrument the newest
+  note counts, and its pitch is held after it ends.
+- Inside a Math module, inputs keep the equation's letters; a result has a letter the equation does not use:
+  `x * (b - 1)` holds `b - 1` and `x * a`.
+- Check: how strong the faint rings are on a busy panel; the notes cable to a second instrument runs behind the first.

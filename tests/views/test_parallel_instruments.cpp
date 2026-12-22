@@ -237,6 +237,7 @@ TEST_CASE("parallel instruments (BR22.C): modules wired by hand, Ctrl+G — a se
   const doc::WireList loose = doc::wiresOf(*u.ctx.doc());
   u.fit();
   const std::vector<graph::Point2> spread = u.places();
+  const float synthAt = u.node(u.synth).x;
   const size_t h0 = u.history();
   u.select({u.pa, u.wt, u.env});
   u.press("Ctrl+G");
@@ -247,6 +248,8 @@ TEST_CASE("parallel instruments (BR22.C): modules wired by hand, Ctrl+G — a se
   CHECK_FALSE(u.instrument(u.pa));
   CHECK(u.instrument(u.synth));
   CHECK(u.node(g).instrument);  // its title: "Instrument · 16 voices"
+  u.settle();
+  CHECK(u.node(u.synth).x == doctest::Approx(synthAt).epsilon(0.001));  // (it moved 56 right, for good)
   CHECK(u.lowered(u.wire([&](const doc::Wire& w) { return w.fromNoteSource() && w.to == g && w.mainLink(); })));
   CHECK(u.lowered(u.wire([&](const doc::Wire& w) { return w.from == g && w.port == doc::kGroupInPort && w.to == u.pa; })));
   CHECK(u.lowered(u.wire([&](const doc::Wire& w) { return w.from == u.env && w.to == g && w.param == doc::kGroupOutPort; })));
