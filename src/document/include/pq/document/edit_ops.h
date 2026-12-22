@@ -32,12 +32,15 @@
 #include <string>
 #include <vector>
 
+#include "pq/dsp/conv_irs.h"
 #include "pq/dsp/convolve.h"
+#include "pq/dsp/curve.h"
+#include "pq/dsp/imager.h"
 #include "pq/core/grid.h"
 #include "pq/core/result.h"
 #include "pq/document/commands.h"
 #include "pq/document/model.h"
-#include "pq/document/modules.h"
+#include "pq/document/module_enums.h"
 #include "pq/document/racks.h"
 #include "pq/document/store.h"
 #include "pq/meta/type.h"

@@ -19,6 +19,7 @@
 #include "pq/document/edit_ops.h"
 #include "pq/document/input_map.h"
 #include "pq/document/midi_file.h"
+#include "pq/document/modules.h"
 #include "pq/media/wav_file.h"
 #include "pq/ui/test_driver.h"
 #include "pq/views/arrangement/arrangement.h"

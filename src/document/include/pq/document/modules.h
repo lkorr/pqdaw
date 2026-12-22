@@ -37,6 +37,7 @@
 #include "pq/document/ids.h"
 #include "pq/document/math_expr.h"
 #include "pq/document/model.h"
+#include "pq/document/module_enums.h"
 #include "pq/document/panel.h"
 #include "pq/dsp/conv_irs.h"
 #include "pq/dsp/curve.h"
@@ -507,7 +508,7 @@ inline constexpr const char* kEqModeItems = "Stereo|L/R|M/S";
 inline constexpr const char* kOversampleItems = "1×|2×|4×|8×";  // TX.group-oversample: a group's `oversample` (model.h)
 inline constexpr uint32_t kMaxBandsPerChain = 32;
 inline constexpr double kBandMaxHz = 20000.0, kBandAxisHz = 10.0;  // the Frequency curve: f = 10 · (2001^t − 1)
-enum class EqMode : uint8_t { Stereo = 0, LeftRight, MidSide };
+// EqMode: module_enums.h.
 BandRole bandRole(const Device& d) noexcept;
 EqRole eqRole(const Device& d) noexcept;
 uint32_t bandChainOf(const Device& d) noexcept;  // 1 / 2, 0: not a chain group
@@ -1161,7 +1162,7 @@ std::optional<LaneModuleInfo> laneModuleInfo(const Project& p, DeviceId group);
 // for Random, the seed cell (a click reshuffles).
 // SL.1: with kLaneStereoSetting (ops::setLaneStereo / setSpread) the output is N STEREO lanes: the same N values t_i,
 // lane i's on both of its channels (the pack holds each constant twice: 2N channels).
-enum class SpreadShape : uint8_t { Even = 0, Random, Scatter };
+// SpreadShape: module_enums.h.
 enum class SpreadRole : uint8_t { None = 0, Min, Max };
 inline constexpr std::string_view kSpreadShapeSetting = "spreadShape", kSpreadSeedSetting = "spreadSeed",
                                   kSpreadRoleSetting = "spreadRole";
@@ -1409,7 +1410,7 @@ std::optional<MatrixInfo> matrixInfo(const Project& p, DeviceId group);
 // PRESETS (group setting kReverbPresetSetting 1 … 3 = Room, Hall, Plate; the face's chip) are different insides behind
 // the same panel: ops::setReverb (edit_ops.h "FD.6") rebuilds the inside from reverbPreset() and keeps the six knobs.
 // N (kLaneCountSetting; the face's N chip, ops::setLaneCount) is 2, 4, 8 (default) or 16.
-enum class ReverbPreset : uint8_t { Room = 1, Hall, Plate };
+// ReverbPreset: module_enums.h.
 enum class ReverbRole : uint8_t { None = 0, Size, Decay, Damp, Mod, Predelay, Mix };
 inline constexpr std::string_view kReverbPresetSetting = "reverbPreset", kReverbRoleSetting = "reverbRole";
 inline constexpr uint32_t kReverbPresetElement = 10;  // the preset chip's panel element id (the N chip: kLaneChipElement)
@@ -1559,7 +1560,7 @@ inline constexpr float kImagerPanelW = 300.0f, kImagerPanelH = 292.0f;
 inline constexpr uint32_t kImagerSwapElement = 3, kImagerModeElement = 4, kImagerBoostElement = 5, kImagerScaleElement = 6,
                           kImagerImageElement = 7, kImagerWideElement = 8, kImagerPanElement = 9, kImagerScopeElement = 10,
                           kImagerCurveElement = 11;  // SI.2: the pan curve over the image
-enum class ImagerPreset : uint8_t { Init = 0, BassCentre, Alternating, Tilt, PseudoStereo };
+// ImagerPreset: module_enums.h.
 inline constexpr uint32_t kImagerPresetCount = 5;
 std::string_view imagerPresetName(ImagerPreset k) noexcept;
 dsp::ImagerCurve imagerPresetCurve(ImagerPreset k);

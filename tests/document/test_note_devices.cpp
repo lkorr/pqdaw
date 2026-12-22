@@ -18,6 +18,7 @@
 #include "pq/document/lower.h"
 #include "pq/document/main_path.h"
 #include "pq/document/meta.h"
+#include "pq/document/modules.h"
 #include "pq/document/note_devices.h"
 #include "pq/document/serialize.h"
 #include "pq/document/store.h"

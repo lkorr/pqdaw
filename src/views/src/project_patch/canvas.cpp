@@ -11,6 +11,7 @@
 #include "pq/document/audio_in.h"
 #include "pq/document/edit_ops.h"
 #include "pq/document/lanes.h"
+#include "pq/document/modules.h"
 #include "pq/document/plugin_devices.h"
 #include "pq/ui/theme.h"
 #include "internal.h"
