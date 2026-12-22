@@ -309,6 +309,7 @@ public:
   void arrange(LayoutPass& pass) final;
   void paint(PaintContext& ctx) override;
   void paintOver(PaintContext& ctx) override;  // the bottom-right grip
+  bool hitsOver(Vec2 p) const noexcept override;  // BR22.H: the grip's dots, drawn over the content's corner
   bool onPointer(const PointerEvent& e) override;
   void onCaptureLost() override;
   Cursor cursorAt(Vec2 p) const override;

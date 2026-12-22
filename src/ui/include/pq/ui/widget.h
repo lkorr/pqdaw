@@ -286,6 +286,9 @@ public:
   // a widget with see-through parts (a modeless popup's gaps) returns false there and the pointer reaches what is
   // below it. Called by hit testing: must not allocate.
   virtual bool hitsAt(Vec2 /*p*/) const noexcept { return true; }
+  // BR22.H: whether this widget takes a pointer at `p` before its children do (what it paints over them: a floating
+  // window's resize grip). Default: never. Called by hit testing: must not allocate.
+  virtual bool hitsOver(Vec2 /*p*/) const noexcept { return false; }
   // BR20.C: a hit-blocked widget and its whole subtree are skipped by hit testing (still painted): the pointer reaches
   // what is under it. The overlay layer blocks the popups opened before an open menu (a floating window under a
   // context menu), so a press on them is a press outside the menu, as anywhere else in the app.

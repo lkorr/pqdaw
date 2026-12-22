@@ -977,6 +977,27 @@ TEST_CASE("TI.1 text buffer undo: a run of typing or of Backspace is one step, a
   CHECK(te.text() == "alpha beta");
 }
 
+TEST_CASE("text edit (BR22.H): selectAllOnClick — the entering click selects a short value, so typing replaces it; the "
+          "next click places the caret; Enter starts over") {
+  Fixture f;
+  auto& te = f.add<TextEdit>(60, 18, "edo", "12");
+  te.selectAllOnClick = true;
+  const IRect r = te.rect();
+  const Vec2 at{static_cast<float>(r.right() - 4), static_cast<float>(r.y + r.h / 2)};
+  f.d.click(at);
+  f.d.type("31");
+  CHECK(te.text() == "31");
+  f.d.advance(1.0);
+  f.d.click(at);  // the field is entered: a caret at the end
+  f.d.type("1");
+  CHECK(te.text() == "311");
+  f.d.press("Enter");
+  f.d.advance(1.0);
+  f.d.click(at);
+  f.d.type("19");
+  CHECK(te.text() == "19");
+}
+
 TEST_CASE("text edit: the caret blinks on a timer only while focused") {
   Fixture f;
   auto& te = f.add<TextEdit>(120, 18, "t", "x");

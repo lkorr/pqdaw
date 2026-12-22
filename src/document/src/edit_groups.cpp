@@ -174,6 +174,20 @@ EditResult groupInCircuit(const Snapshot& snap, IdSource& ids, const DeviceLibra
     picked.push_back(l.device);
   }
   const std::vector<DevicePtr>& list = track->devices;
+  // BR22.H: a block inside a selected group is there already (a box dragged round an opened Math selects its circuit's
+  // atoms too): the group takes it along.
+  const std::vector<const Device*> all = picked;
+  std::erase_if(picked, [&](const Device* d) {
+    DeviceId up = d->group;
+    for (uint32_t k = 0; up.valid() && k <= kMaxGroupDepth; ++k) {
+      const int32_t gi = track->deviceIndex(up);
+      if (gi < 0) return false;
+      const Device* g = list[static_cast<size_t>(gi)].get();
+      if (std::find(all.begin(), all.end(), g) != all.end()) return true;
+      up = g->group;
+    }
+    return false;
+  });
   // GU.2 (model.h "Groups"): groups nest. The new group goes where the selection is — every selected block must sit
   // in the same group (or in none): it becomes a member there (`parent`) and the selection its members, wires as they
   // are (they name devices, not containers: the sound cannot change). A selected group takes its contents with it. An

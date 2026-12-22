@@ -449,6 +449,9 @@ public:
   std::function<void()> onEnter;  // Enter only (after onCommit; focus loss commits without it)
   // false: Esc keeps the text and only calls onCancel (a live search field, whose every edit already applied).
   bool revertOnEscape = true;
+  // BR22.H: a short value field (EDO): the click that enters it (and the first one after Enter) selects the text, so
+  // typing replaces it, as in a number box; the next click places the caret.
+  bool selectAllOnClick = false;
 
   const std::string& text() const noexcept { return buf_.text(); }
   void setText(std::string text);  // programmatic: also the new committed text, no callbacks
@@ -475,6 +478,7 @@ private:
   uint32_t blinkTimer_ = 0;
   bool caretOn_ = true;
   bool selecting_ = false;
+  bool fresh_ = true;  // selectAllOnClick: nothing clicked or typed since the field was entered / committed
 };
 
 // --- dropdown -------------------------------------------------------------------------------------------

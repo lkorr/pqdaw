@@ -203,6 +203,7 @@ public:
     edo_ = &header.add<ui::TextEdit>("edo");
     edo_->setSize(ui::Length::fixed(34), ui::Length::fixed(18));
     edo_->setPlaceholder("EDO");
+    edo_->selectAllOnClick = true;
     edo_->setInfo("EDO", "Type a number of equal divisions of the octave and press Enter: the track's tuning (and every "
                          "track that shares it) retunes at once.");
     edo_->onCommit = [this](const std::string& t) {

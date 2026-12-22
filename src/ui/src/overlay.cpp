@@ -1030,6 +1030,13 @@ void FloatingWindow::paintOver(PaintContext& ctx) {
     }
 }
 
+bool FloatingWindow::hitsOver(Vec2 p) const noexcept {
+  const IRect r = rect();
+  const float g = kGrip * (tree() ? tree()->scale() : 1.0f);
+  const float rt = static_cast<float>(r.right()) - p.x, bt = static_cast<float>(r.bottom()) - p.y;
+  return rt <= g && bt <= g && rt + bt <= 1.3f * g;
+}
+
 uint8_t FloatingWindow::zoneAt(Vec2 p) const noexcept {
   const IRect r = rect();
   if (!r.contains(p)) return 0;

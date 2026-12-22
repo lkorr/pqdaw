@@ -389,6 +389,7 @@ MosWheelPopover::MosWheelPopover(ViewContext& ctx, const TuningTarget& target)
   edo_ = &header.add<TextEdit>("edo");
   edo_->setSize(Length::fixed(44), Length::fixed(20));
   edo_->setPlaceholder("n");
+  edo_->selectAllOnClick = true;
   edo_->setInfo("EDO", "Type a number of equal divisions of the octave and press Enter: sounding notes retune at once.");
   edo_->onCommit = [this](const std::string& t) {
     int32_t n = 0;

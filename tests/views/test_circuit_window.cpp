@@ -244,7 +244,8 @@ TEST_CASE("circuit window: Floating opens the same view beside the arrangement; 
   CHECK(w->rect().x == before.x - 100);
   CHECK(w->rect().y == before.y - 30);
   CHECK(f.ctx.viewPrefs().circuitWindowX == doctest::Approx(w->geometry().x));
-  const Vec2 corner{static_cast<float>(w->rect().right()) - 3.0f, static_cast<float>(w->rect().bottom()) - 3.0f};
+  // (BR22.H: on the grip's inner dots, drawn over the canvas's corner: they were the canvas's)
+  const Vec2 corner{static_cast<float>(w->rect().right()) - 7.0f, static_cast<float>(w->rect().bottom()) - 7.0f};
   f.d.drag(corner, {corner.x - 80.0f, corner.y - 40.0f}, 5);
   f.d.step();
   CHECK(w->rect().w == before.w - 80);

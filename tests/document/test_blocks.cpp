@@ -135,7 +135,8 @@ TEST_CASE("blocks: Ctrl+G inside a capsule nests (wires as they are), Ctrl+Shift
   CHECK(findDevice(d.doc(), m).device->group == n);
   CHECK(wiresOf(d.doc()) == wiresOf(*flat));
   // Nesting again (the nested group and nothing else, one level deeper still).
-  const DeviceId sel2[] = {n};
+  // (BR22.H: with a block inside the selected group picked too, as a box round an opened group does)
+  const DeviceId sel2[] = {m, n, t};
   const DeviceId n2 = d.edit(ops::groupInCircuit(d.store.current(), d.store.ids(), library(), sel2)).devices.at(0);
   CHECK(findDevice(d.doc(), n).device->group == n2);
   d.edit(ops::ungroupInCircuit(d.store.current(), d.store.ids(), library(), n2));

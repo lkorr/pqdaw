@@ -335,6 +335,12 @@ bool TextEdit::onPointer(const PointerEvent& e) {
   switch (e.type) {
     case PointerType::Down: {
       if (e.button != PointerButton::Left) return false;
+      if (selectAllOnClick && fresh_ && e.clickCount == 1 && (e.mods & mod::kShift) == 0) {
+        fresh_ = false;
+        buf_.selectAll();
+        edited(false);
+        return true;
+      }
       const uint32_t b = byteAtX(static_cast<int32_t>(std::lround(e.pos.x)));
       buf_.click(b, e.clickCount, (e.mods & mod::kShift) != 0);  // TI.1: 1 caret, 2 word, 3 all
       selecting_ = true;
@@ -359,6 +365,7 @@ bool TextEdit::onKey(const KeyEvent& e) {
   const Mods m = e.mods & mod::kChordMask;
   if (e.key == key::kReturn && m == mod::kNone) {
     committed_ = buf_.text();
+    fresh_ = true;
     if (onCommit) onCommit(committed_);
     if (onEnter) onEnter();
     return true;
@@ -387,6 +394,7 @@ bool TextEdit::onKey(const KeyEvent& e) {
 bool TextEdit::onText(const TextEvent& e) {
   const std::string before = buf_.text();
   buf_.insert(e.text());
+  fresh_ = false;
   edited(buf_.text() != before);
   return true;
 }
@@ -396,6 +404,7 @@ void TextEdit::onFocusChanged(bool focused) {
     if (tree() && tree()->focusVisible()) buf_.selectAll();  // tabbing into a field selects it
     restartBlink();
   } else {
+    fresh_ = true;
     if (blinkTimer_) cancelTimer(blinkTimer_);
     blinkTimer_ = 0;
     selecting_ = false;
