@@ -730,6 +730,15 @@ public:
   TreeHost* host() const noexcept { return host_; }
   // The clock passed to the last update() (seconds): hosts that drive inner trees use one time base.
   double now() const noexcept { return now_; }
+  // AQ.9: the part of `r` (device px, of widget `w`) that is on screen: clipped as its painting is, by the ancestors that
+  // clip their children and by the window; empty while `w` or an ancestor is hidden, or the window shows nothing
+  // (setPresented). What a widget with work of its own (a poll, a clock) asks before it does it: is anybody looking?
+  IRect shownPart(const Widget& w, IRect r) const noexcept;
+  // Damages that part: what markDirty does for the whole widget, for one that knows what moved in it.
+  void damagePart(const Widget& w, const IRect& r) noexcept;
+  // The frame loop says whether the window shows its frames (false: it is minimised, nothing is painted). While it does
+  // not, nothing is on screen and nothing is damaged; all of it is, once it does again.
+  void setPresented(bool on) noexcept;
   // The clipboard text fields use (null: an in-process clipboard).
   void setClipboard(Clipboard* c) noexcept { clipboard_ = c; }
   Clipboard& clipboard();
@@ -821,6 +830,7 @@ private:
   size_t timerCursor_ = 0;  // the timerWork_ entry being dispatched (detachSubtree parks only the ones after it)
   uint32_t nextTimerId_ = 1;
   double now_ = 0;
+  bool presented_ = true;  // AQ.9
   double readoutHz_ = kReadoutHzDefault;  // OP.2
   double readoutRefresh_ = 0.0;
   ReadoutGrid readoutGrid_{};

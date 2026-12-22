@@ -301,6 +301,7 @@ struct WindowApp {
     uint32_t w = 0, h = 0;
     window->pixelSize(w, h);
     if (w && h) ui->setViewport(w, h, scale);
+    ui->setPresented(!window->minimized());  // AQ.9: (its displays let go meanwhile; restored, all of it is painted)
     alignReadouts();
     ui->update(now());
     applyCursor(ui->cursor());  // a layout or state change can move what is under a still pointer

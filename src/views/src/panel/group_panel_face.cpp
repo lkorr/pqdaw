@@ -563,7 +563,15 @@ VoiceTapReader* GroupPanelFace::voices() const noexcept {
 
 bool GroupPanelFace::pollVoices() {
   bool changed = false, due = false;
+  // AQ.9: a display on screen that stands still is not painted: it hears that it is there, so that only one that is not (in
+  // a folded section, scrolled out, on a panel drawn as a tile) takes itself for hidden and lets its feed go.
+  const Rect part = std::exchange(part_, Rect{});
+  std::vector<int8_t>* memo = part.x1 > part.x0 && part.y1 > part.y0 && !tiled_ ? &freshMemo() : nullptr;
   for (size_t i = 0; i < elements_.size(); ++i) {
+    if (memo != nullptr && elements_[i]->voiceReader(*target_) != nullptr) {
+      const Rect r = elements_[i]->rect();
+      if (r.x0 < part.x1 && r.x1 > part.x0 && r.y0 < part.y1 && r.y1 > part.y0 && shownNow(i, *memo)) elements_[i]->stillShown();
+    }
     if (elements_[i]->pollVoices(*target_)) {
       markMoved(i);
       changed = true;
@@ -571,7 +579,7 @@ bool GroupPanelFace::pollVoices() {
     // MX.16: an element that wants its frame tick now (the Math plot following a cabled value at display rate).
     due = due || elements_[i]->nextWake() <= 0.0;
   }
-  if (due && host_ != nullptr) host_->faceNeedsUpdate(*this);
+  if (due && host_ != nullptr) host_->wakePoll();  // (AQ.9: not faceNeedsUpdate: a panel host repaints all of the panel for that)
   return changed;
 }
 
@@ -1991,24 +1999,41 @@ void PanelHost::endWheel() {
   markDirty();
 }
 
+ui::IRect PanelHost::shownNow() {
+  const ui::IRect on = tree() != nullptr ? tree()->shownPart(*this, rect()) : ui::IRect{};
+  sayShown(!on.empty());
+  return on;
+}
+
+void PanelHost::sayShown(bool on) {
+  const int8_t v = on ? 1 : 0;
+  if (std::exchange(shown_, v) != v) face_->setShown(on);
+}
+
 void PanelHost::wake() {
+  if (!onScreen()) return;  // AQ.9: it is painted when it is shown again, and polled from there
   markDirty();
   (void)face_->frameTick();   // DT.1 (the dirty mark above repaints it anyway)
   (void)face_->pollGhosts();  // bug-mod-ghost (likewise)
-  if (voiceTimer_ == 0 && (face_->voices() != nullptr || face_->ticking() || face_->ghostsLive()) && tree() != nullptr)
+  if (voiceTimer_ == 0 && (face_->voices() != nullptr || face_->ticking() || face_->ghostsLive()))
     voiceTimer_ = requestReadoutTimer();
 }
 
 void PanelHost::wakeVoices() {  // OP.2
-  if (voiceTimer_ != 0 || tree() == nullptr || !visible()) return;
+  if (voiceTimer_ != 0 || !onScreen()) return;
   if (face_->voices() != nullptr || face_->ticking() || face_->ghostsLive()) voiceTimer_ = requestReadoutTimer();
 }
 
+void PanelHost::wakePoll() noexcept {
+  wakeVoices();
+  if (shown_ == 1) requestFrame();
+}
+
 void PanelHost::transportChanged() {
-  if (!visible()) return;
+  if (!onScreen()) return;
   if (face_->frameTick()) damageMoved();
   ghostTick();
-  if (voiceTimer_ == 0 && (face_->ticking() || face_->ghostsLive()) && tree() != nullptr) voiceTimer_ = requestReadoutTimer();
+  if (voiceTimer_ == 0 && (face_->ticking() || face_->ghostsLive())) voiceTimer_ = requestReadoutTimer();
 }
 
 // bug-mod-ghost: a ghost that moved repaints only the controls whose ghost moved (a group panel: notifyChanged's live
@@ -2033,13 +2058,21 @@ void PanelHost::onTimer(uint32_t id) {
   }
   if (id != voiceTimer_) return;
   voiceTimer_ = 0;
+  const ui::IRect on = shownNow();
+  if (on.empty()) return;  // AQ.9: (its own flag only, before: the Device view behind the clip view polled and repainted on)
   VoiceTapReader* v = face_->voices();
-  if (!visible()) return;
   bool moved = face_->frameTick();  // DT.1: a tempo slider while the transport plays
   ghostTick();                     // bug-mod-ghost
-  moved = (v != nullptr && face_->pollVoices()) || moved;
+  if (v != nullptr) {
+    const ui::FaceTransform tr = transform();
+    const Vec2 a = tr.unmap({static_cast<float>(on.x), static_cast<float>(on.y)});
+    const Vec2 z = tr.unmap({static_cast<float>(on.right()), static_cast<float>(on.bottom())});
+    face_->setShownPart({a.x, a.y, z.x, z.y});
+    moved = face_->pollVoices() || moved;
+  }
   if (moved) damageMoved();
-  if ((v != nullptr && (v->live() || face_->animating())) || face_->ticking() || face_->ghostsLive())
+  if (voiceTimer_ == 0 &&  // (the poll may have asked for the next one: wakePoll)
+      ((v != nullptr && (v->live() || face_->animating())) || face_->ticking() || face_->ghostsLive()))
     voiceTimer_ = requestReadoutTimer();
 }
 
@@ -2104,10 +2137,12 @@ void PanelHost::notifyChanged(bool elsewhere) {
 void PanelHost::notifyModulated() { damageChanged(GroupPanelFace::Change::Live); }
 
 void PanelHost::damageChanged(GroupPanelFace::Change what) {
-  if (auto* g = dynamic_cast<GroupPanelFace*>(face_.get()); g != nullptr && tree() != nullptr) {
+  if (GroupPanelFace* g = panelFace(); g != nullptr && tree() != nullptr) {
+    const bool rebuilt = g->sync();  // (hidden too: the layout asks the face its size)
+    if (!onScreen()) return;         // AQ.9: all of it is painted when it is shown
     // GU.13: only the elements whose shown values changed are repainted (the rest of the panel is not damaged).
     movedRects_.clear();
-    if (!g->sync() && g->changedRects(movedRects_, what) && !g->popupRect()) {
+    if (!rebuilt && g->changedRects(movedRects_, what) && !g->popupRect()) {
       damageFaceRects(movedRects_);
       return;
     }
@@ -2123,7 +2158,7 @@ void PanelHost::damageFaceRects(const std::vector<Rect>& rs) {
                                                 static_cast<int32_t>(std::ceil(z.x) - std::floor(a.x)),
                                                 static_cast<int32_t>(std::ceil(z.y) - std::floor(a.y))},
                                       rect());
-    if (!d.empty()) tree()->damage().add(d.toRect());
+    if (!d.empty()) tree()->damagePart(*this, d);  // AQ.9: (where it is on screen: not what now lies in a hidden view's place)
   }
 }
 
@@ -2136,6 +2171,7 @@ void PanelHost::damageMoved() {
 }
 
 void PanelHost::paint(ui::PaintContext& ctx) {
+  sayShown(true);
   if (ctx.res.theme == nullptr) return;
   const ui::FaceTransform tr = transform();
   FaceEnv env;
@@ -2184,8 +2220,8 @@ void PanelHost::pumpFace() {
 }
 
 void PanelHost::faceNeedsUpdate(Face& /*f*/) noexcept {
-  markDirty();  // (an analysis feed got sound: the display draws it)
-  requestFrame();
+  markDirty();
+  wakePoll();  // (an analysis feed got sound: AQ.9: polled from now on — a frame alone only ran update())
 }
 
 FacePointer PanelHost::pointerOf(const ui::PointerEvent& e) const {

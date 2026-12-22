@@ -123,6 +123,15 @@ public:
     fe.uiScale = env.uiScale;
     face_->paintLive(q, fe);
   }
+  void setShown(bool shown) override {  // AQ.9: the child's displays let go with the panel's
+    onScreen_ = shown ? 1 : 0;
+    if (face_ != nullptr) face_->setShown(shown);
+  }
+  void stillShown() override {  // (all of it: a part scrolled out of an embedded panel polls on with the rest)
+    if (face_ == nullptr) return;
+    const Vec2 ws = face_->worldSize();
+    face_->setShownPart({0.0f, 0.0f, ws.x, ws.y});
+  }
   // bug-mod-ghost: the child panel paints its own elements' ghosts (its paintLive), so the embed has none of its own.
   bool ghosted(const PanelTarget& /*t*/) const override { return false; }
   // AQ.6: … and knows which of them moved.
@@ -272,6 +281,7 @@ private:
     face_ = std::make_unique<GroupPanelFace>([pt, b]() -> doc::PanelPtr { return b.bound() ? pt->childPanel(b) : nullptr; },
                                              std::make_unique<ForwardTarget>(*parent_, desc_.id));
     face_->setOwner(b.device);
+    if (onScreen_ >= 0) face_->setShown(onScreen_ == 1);
   }
   // The pick moved: the other child's panel (a new face: nothing of the old one's hover or drag carries over).
   void follow() {
@@ -302,6 +312,7 @@ private:
   PanelTarget* parent_ = nullptr;
   FaceHost* host_ = nullptr;
   size_t shown_ = 0;  // the binding slot face_ shows
+  int8_t onScreen_ = -1;  // AQ.9: what setShown said last (−1: nothing)
   int32_t hover_ = Face::kNone;
 };
 

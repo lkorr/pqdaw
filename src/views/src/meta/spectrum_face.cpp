@@ -38,6 +38,7 @@
 #include "tone_gesture.h"
 #include "pq/ui/colormap.h"
 #include "pq/views/devices/spectrum_plot.h"
+#include "pq/views/meta/paint_probe.h"
 
 namespace pq::views {
 
@@ -301,24 +302,27 @@ public:
   bool smoothForTest() const noexcept { return smooth_; }
   uint64_t smoothStepsForTest() const noexcept { return smoothSteps_; }
 
+  void setShown(bool shown) override {  // AQ.9: off the screen: the feed goes at once (the next paint takes it again)
+    if (shown) return;
+    stopTone();
+    plot_.release();
+    smooth_ = false;
+    frames_.live_ = false;
+  }
+  void setShownPart(const Rect& /*part*/) override { probe_.seen(clockNow()); }  // (it stands still, not hidden)
+
   bool pollVoices() override {
     const bool bound = syncFeed();  // the feed before the options (VZ.9 H1: never a request to a freed feed)
     syncOptions();
     if (!bound) return true;  // no tap yet: one repaint (the host asks again at its next wake)
     const double now = clockNow();
-    // Painted lately: shown. Not painted since the last repaint it asked for: its host is hidden — let go.
-    if (now - lastPaint_ > 0.5) {
-      if (probe_ == 0.0) {
-        probe_ = now;
-        return true;  // ask for one repaint
-      }
-      if (lastPaint_ < probe_ && now - probe_ > 0.05) {
-        stopTone();
-        plot_.release();
-        frames_.live_ = false;
-        probe_ = 0.0;
-        return false;
-      }
+    const PaintProbe::Seen seen = probe_.poll(now);
+    if (seen == PaintProbe::Seen::Ask) return true;
+    if (seen == PaintProbe::Seen::Hidden) {
+      stopTone();
+      plot_.release();
+      frames_.live_ = false;
+      return false;
     }
     if (frozen_) {
       frames_.live_ = false;
@@ -358,7 +362,7 @@ public:
     syncFeed();  // (before the options: see pollVoices)
     syncOptions();
     lastPaint_ = clockNow();
-    probe_ = 0.0;
+    probe_.seen(lastPaint_);
     const ui::FaceTransform& t = p.transform();
     const Vec2 a = t.map({kPlot.x0, kPlot.y0}), b = t.map({kPlot.x1, kPlot.y1});
     const Rect r{a.x, a.y, b.x, b.y};
@@ -781,7 +785,8 @@ private:
   double pressTravel_ = 0.0;
   float hoverX_ = -1.0f;  // world x of the pointer over the plot (−1: none)
   ToneGesture tone_;
-  double lastPaint_ = 0.0, probe_ = 0.0;
+  double lastPaint_ = 0.0;
+  PaintProbe probe_;
   bool polling_ = false, painting_ = false;
   // BR.U: the display-rate ease (update / nextWake).
   FaceHost* host_ = nullptr;

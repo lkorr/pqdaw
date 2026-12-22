@@ -182,15 +182,6 @@ uint32_t SpectrumFeed::wants() const noexcept {
   return w;
 }
 
-void SpectrumFeed::setSourceLive(bool live) {
-  if (live_.exchange(live) == live) return;
-  {
-    std::lock_guard lock(mutex_);
-    settled_ = false;
-  }
-  cv_.notify_all();
-}
-
 void SpectrumFeed::addWaker(const void* key, std::function<void()> wake) { wakers_[key] = std::move(wake); }
 void SpectrumFeed::removeWaker(const void* key) { wakers_.erase(key); }
 void SpectrumFeed::runWakers() {
@@ -1301,7 +1292,7 @@ void SpectrumFeed::run() {
     // Hidden, or nothing more to show: block (no periodic work at all). A watched feed keeps looking (slowly).
     cv_.wait(lock, [&] {
       return quit_ || (consumers_.load(std::memory_order_relaxed) > 0 &&
-                       (!settled_ || live_.load(std::memory_order_relaxed) || watch_.load(std::memory_order_relaxed)));
+                       (!settled_ || watch_.load(std::memory_order_relaxed)));
     });
     if (quit_) break;
     wakeups_.fetch_add(1, std::memory_order_relaxed);
@@ -1310,7 +1301,7 @@ void SpectrumFeed::run() {
     if (lastData_ == 0.0) lastData_ = now;
     work(now);
     lock.lock();
-    const bool slow = settled_ && !live_.load(std::memory_order_relaxed);
+    const bool slow = settled_;
     cv_.wait_for(lock, std::chrono::duration<double>(slow ? kWatchSeconds : kFrameSeconds), [&] { return quit_; });
   }
 }
@@ -1334,29 +1325,62 @@ void AnalysisHub::adoptPath(doc::DeviceId device, std::string_view path, std::sh
 void AnalysisHub::setSource(TapOf tapOf, double sampleRate) {
   tapOf_ = std::move(tapOf);
   rate_ = sampleRate;
-  for (auto& [id, e] : feeds_)
-    if (e.feed && e.feed->consumers() > 0) retired_.push_back(std::move(e.feed));
+  for (auto& [id, e] : feeds_) retire(e);
   feeds_.clear();
-  for (auto& [id, e] : pathFeeds_)
-    if (e.feed && e.feed->consumers() > 0) retired_.push_back(std::move(e.feed));
+  for (auto& [id, e] : pathFeeds_) retire(e);
   pathFeeds_.clear();
 }
 
+void AnalysisHub::retire(Entry& e) {
+  if (e.feed) retired_.push_back({std::move(e.feed), clockNow()});
+}
+
+void AnalysisHub::freeRetired() {
+  if (retired_.empty()) return;
+  const double before = clockNow() - kRetireSeconds;
+  std::erase_if(retired_, [&](const Retired& r) { return r.at < before && r.feed->consumers() == 0; });
+}
+
+void AnalysisHub::sweep() {
+  const auto gone = [this](Entry& e, const std::shared_ptr<TapRing>& now) {
+    if (e.feed->consumers() > 0 || now == e.tap) return false;
+    retire(e);
+    return true;
+  };
+  std::erase_if(feeds_, [&](auto& kv) { return gone(kv.second, tapOf_ ? tapOf_(doc::DeviceId{kv.first}) : nullptr); });
+  std::erase_if(pathFeeds_, [&](auto& kv) {
+    return gone(kv.second, pathTapOf_ ? pathTapOf_(doc::DeviceId{kv.first.first}, kv.first.second) : nullptr);
+  });
+}
+
 SpectrumFeed* AnalysisHub::feed(doc::DeviceId device, std::string_view path) {
+  freeRetired();
   std::shared_ptr<TapRing> tap = pathTapOf_ ? pathTapOf_(device, path) : nullptr;
-  const auto it = pathFeeds_.find(std::make_pair(device.value, std::string(path)));
-  if (it != pathFeeds_.end() && it->second.tap == tap) return it->second.feed.get();
-  if (it != pathFeeds_.end()) {
-    if (it->second.feed && it->second.feed->consumers() > 0) retired_.push_back(std::move(it->second.feed));
+  const auto key = std::make_pair(device.value, std::string(path));
+  if (const auto it = pathFeeds_.find(key); it != pathFeeds_.end()) {
+    if (it->second.tap == tap) return it->second.feed.get();
+    retire(it->second);
     pathFeeds_.erase(it);
   }
   if (!tap) return nullptr;
-  Entry& e = pathFeeds_[std::make_pair(device.value, std::string(path))];
-  return feedOn(nullptr, std::move(tap), e);
+  sweep();
+  return (pathFeeds_[key] = make(std::move(tap))).feed.get();
 }
 
-SpectrumFeed* AnalysisHub::feedOn(Entry* /*found*/, std::shared_ptr<TapRing> tap, Entry& slot) {
-  std::erase_if(retired_, [](const std::shared_ptr<SpectrumFeed>& f) { return f->consumers() == 0; });
+SpectrumFeed* AnalysisHub::feed(doc::DeviceId device) {
+  freeRetired();
+  std::shared_ptr<TapRing> tap = tapOf_ ? tapOf_(device) : nullptr;
+  if (const auto it = feeds_.find(device.value); it != feeds_.end()) {
+    if (it->second.tap == tap) return it->second.feed.get();
+    retire(it->second);  // superseded (or gone): kept until no display holds it
+    feeds_.erase(it);
+  }
+  if (!tap) return nullptr;
+  sweep();
+  return (feeds_[device.value] = make(std::move(tap))).feed.get();
+}
+
+AnalysisHub::Entry AnalysisHub::make(std::shared_ptr<TapRing> tap) {
   auto f = std::make_shared<SpectrumFeed>(tap, config(rate_));
   f->setWatch(true);
   std::weak_ptr<SpectrumFeed> weak = f;
@@ -1366,9 +1390,7 @@ SpectrumFeed* AnalysisHub::feedOn(Entry* /*found*/, std::shared_ptr<TapRing> tap
         if (std::shared_ptr<SpectrumFeed> s = weak.lock()) s->runWakers();
       });
     });
-  SpectrumFeed* raw = f.get();
-  slot = Entry{std::move(tap), std::move(f)};
-  return raw;
+  return Entry{std::move(tap), std::move(f)};
 }
 
 dsp::SpectrumConfig AnalysisHub::config(double sampleRate) {
@@ -1379,31 +1401,6 @@ dsp::SpectrumConfig AnalysisHub::config(double sampleRate) {
   c.hop = std::max(c.hop, (static_cast<uint32_t>(c.sampleRate / 240.0) + 63) / 64 * 64);
   c.peakHold = true;  // the displays draw it when asked; computing it is a compare per point per hop
   return c;
-}
-
-SpectrumFeed* AnalysisHub::feed(doc::DeviceId device) {
-  std::shared_ptr<TapRing> tap = tapOf_ ? tapOf_(device) : nullptr;
-  auto it = feeds_.find(device.value);
-  if (it != feeds_.end() && it->second.tap == tap) return it->second.feed.get();
-  // Superseded (or gone): keep the old feed until no display holds it.
-  if (it != feeds_.end()) {
-    if (it->second.feed && it->second.feed->consumers() > 0) retired_.push_back(std::move(it->second.feed));
-    feeds_.erase(it);
-  }
-  std::erase_if(retired_, [](const std::shared_ptr<SpectrumFeed>& f) { return f->consumers() == 0; });
-  if (!tap) return nullptr;
-  auto f = std::make_shared<SpectrumFeed>(tap, config(rate_));
-  f->setWatch(true);
-  std::weak_ptr<SpectrumFeed> weak = f;
-  if (post_)
-    f->setWakePost([post = post_, weak] {
-      post([weak] {
-        if (std::shared_ptr<SpectrumFeed> s = weak.lock()) s->runWakers();
-      });
-    });
-  SpectrumFeed* raw = f.get();
-  feeds_[device.value] = Entry{std::move(tap), std::move(f)};
-  return raw;
 }
 
 }  // namespace pq::views::devices

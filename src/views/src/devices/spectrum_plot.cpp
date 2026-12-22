@@ -240,7 +240,7 @@ bool SpectrumPlot::frame(double now, bool shown) {
     drawn_.response.assign(shown_.response.begin(), shown_.response.end());
     drawn_.confidence.assign(shown_.confidence.begin(), shown_.confidence.end());
   }
-  const bool animate = changed || fresh || step > 1e-4f || !settled || feed_->live();
+  const bool animate = changed || fresh || step > 1e-4f || !settled;
   if (animate) {
     if (requestFrame_) requestFrame_();
   } else if (!feed_->watching()) {

@@ -311,6 +311,10 @@ public:
   // The face changed outside the host's own calls (a value from the document, a timer it set): the host calls
   // update() soon and repaints it. Must not re-enter the face.
   virtual void faceNeedsUpdate(Face& f) noexcept = 0;
+  // AQ.9: a display the face shows has something to read again (its analysis heard sound after silence), or wants its
+  // clock: the host polls the face's voices from the next readout tick and calls update() at the next frame, and
+  // repaints only what they say moved. Off the screen: nothing (the face hears setShown(false)). Must not re-enter it.
+  virtual void wakePoll() noexcept {}
 };
 
 class Face {
@@ -388,7 +392,12 @@ public:
   virtual VoiceTapReader* voices() const noexcept { return nullptr; }
   // SM.10: the host says whether the face is on screen (its canvas shown, the face inside its viewport) whenever that
   // changes: a face whose reader may stop for it while hidden passes it on (VoiceTapReader::shown). Default: nothing.
+  // AQ.9: from false on the host neither polls nor paints the face, so whatever works for its displays has to be let go
+  // here (an analysis feed is a thread at work); its next paint takes it again.
   virtual void setShown(bool /*shown*/) {}
+  // AQ.9: the part of the face (face-local) that is on screen, said before a poll: what stands still is not painted, and a
+  // display would take itself for hidden (paint_probe.h). Default: nothing.
+  virtual void setShownPart(const ui::Rect& /*part*/) {}
   virtual bool pollVoices() { return false; }
   // DT.1: FRAME TICKS for what follows the transport without a voice reader (a tempo slider's markings follow the tempo
   // at the playhead). The host calls frameTick() on each visible face when it wakes (kTransport, kSignal) and at its

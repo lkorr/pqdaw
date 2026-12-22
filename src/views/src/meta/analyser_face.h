@@ -19,6 +19,7 @@
 
 #include "faces.h"
 #include "option_sheet.h"
+#include "pq/views/meta/paint_probe.h"
 
 namespace pq::views::analyser {
 
@@ -101,6 +102,19 @@ public:
   bool wantsAnalysis() const noexcept override { return true; }
   VoiceTapReader* voices() const noexcept override { return feedOf_ ? &frames_ : nullptr; }
   bool animating() const noexcept override { return frames_.live_; }
+  // AQ.9: off the screen the feed goes at once (its host does not poll a face nobody sees, so nothing later would let it
+  // go); the next paint takes it again. One that measures keeps it, and is polled again once it is back.
+  void setShown(bool shown) override {
+    if (!acquired_) return;
+    if (shown || measures()) {
+      if (shown && !frozen_) frames_.live_ = true;
+      return;
+    }
+    letGo();
+    hidden();
+    frames_.live_ = false;
+  }
+  void setShownPart(const Rect& /*part*/) override { probe_.seen(clockNow()); }  // (it stands still, not hidden)
 
   bool pollVoices() override {
     // The feed first: a face that let go holds no consumer, and the hub frees such a feed when its tap or the rate
@@ -110,18 +124,13 @@ public:
     endStaleWheel();
     if (!bound) return true;  // no tap yet: one repaint (the host asks again at its next wake)
     const double now = clockNow();
-    if (now - lastPaint_ > 0.5) {  // not painted lately: its host is hidden — after one unanswered repaint, let go
-      if (probe_ == 0.0) {
-        probe_ = now;
-        return true;
-      }
-      if (lastPaint_ < probe_ && now - probe_ > 0.05) {
-        letGo();
-        hidden();
-        frames_.live_ = false;
-        probe_ = 0.0;
-        return false;
-      }
+    const PaintProbe::Seen seen = probe_.poll(now);
+    if (seen == PaintProbe::Seen::Ask) return true;
+    if (seen == PaintProbe::Seen::Hidden) {
+      letGo();
+      hidden();
+      frames_.live_ = false;
+      return false;
     }
     if (frozen_ || !acquired_) {
       frames_.live_ = false;
@@ -150,12 +159,12 @@ public:
     syncFeed();  // (before the options: see pollVoices)
     syncOptions();
     endStaleWheel();
-    lastPaint_ = clockNow();
-    probe_ = 0.0;
+    const double now = clockNow();
+    probe_.seen(now);
     if (feed_ != nullptr) feed_->look();  // BR22.F: on screen
     if (feed_ != nullptr && !acquired_) {
       acquire();
-      if (!frozen_) (void)read(lastPaint_);  // a display that just appeared draws what the feed has at once
+      if (!frozen_) (void)read(now);  // a display that just appeared draws what the feed has at once
       if (wakeHost_) wakeHost_();
     }
     const bool labels = kLabelPx * p.transform().scale >= kLabelMinDevicePx * env.uiScale;
@@ -402,6 +411,8 @@ protected:
   virtual bool readFeed(devices::SpectrumFeed& f, bool& settled) = 0;  // reads what is new; true: it changed
   virtual void feedChanged() {}                                     // another feed: drop what was read
   virtual void hidden() {}                                          // no longer painted: give back what only painting needs
+  // AQ.9: what it shows was measured since CLEAR (an integrated loudness): it goes on while its host is off the screen.
+  virtual bool measures() const noexcept { return false; }
   virtual void clearMeasurement(devices::SpectrumFeed& /*f*/) {}    // CLEAR
   virtual const char* clearText() const { return "The measurement starts again."; }
   virtual void rows(int tab, std::vector<uint32_t>& out) const = 0;
@@ -671,7 +682,8 @@ private:
 
   std::function<devices::SpectrumFeed*()> feedOf_;
   uint64_t feedSerial_ = 0;
-  double lastPaint_ = 0.0, probe_ = 0.0, lastAnim_ = 0.0;
+  double lastAnim_ = 0.0;
+  PaintProbe probe_;
   bool primed_ = false;
   uint32_t held_ = 0;
   meta::DataPtr data_;

@@ -73,23 +73,27 @@ void SignalWindow::acquire(PanelTarget& t, const doc::Binding* b) {
   feed_ = feedOf(t, b);
   if (feed_ == nullptr) return;
   feed_->acquire(devices::kWantScope);
+  feed_->addWaker(this, pollWaker(host_));
   for (auto& v : buf_) v.assign(kFrames, 0.0f);
 }
 
 void SignalWindow::release() {
-  if (feed_ != nullptr) feed_->release(devices::kWantScope);
+  if (feed_ != nullptr) {
+    feed_->removeWaker(this);
+    feed_->release(devices::kWantScope);
+  }
   feed_ = nullptr;
   end_ = 0;
   got_ = 0;
 }
 
 bool SignalWindow::poll(PanelTarget& t, const doc::Binding* b) {
-  devices::SpectrumFeed* f = feedOf(t, b);
-  if (f != feed_) {
+  if (feed_ == nullptr) return false;  // (not painted: a paint takes it)
+  if (devices::SpectrumFeed* f = feedOf(t, b); f != feed_) {
     release();
-    if (f != nullptr) acquire(t, b);
+    if (f == nullptr) return false;
+    acquire(t, b);
   }
-  if (feed_ == nullptr) return false;
   bool settled = true;
   const uint64_t end = feed_->scopeEnd(settled);
   if (end == end_) return false;
@@ -195,6 +199,9 @@ public:
   void setShown(bool shown) override {
     shown_ = shown ? 1 : 0;
     if (face_) face_->setShown(shown);
+  }
+  void stillShown() override {  // AQ.9
+    if (face_) face_->setShownPart(r_);
   }
 
   // ---- painting ----
@@ -528,9 +535,20 @@ public:
       p.line({b0.x0, y}, {b1.x1, y}, 0.6f, ui::rgba(255, 255, 255));
     }
   }
+  void bind(PanelTarget& /*t*/, FaceHost* host) override { window_.attach(host); }
+  void setShown(bool shown) override {  // AQ.9: off the screen: the feed goes at once (the next paint takes it again)
+    if (!shown) window_.release();
+  }
+  void stillShown() override { probe_.seen(MetaFace::clockNow()); }
   void paintLive(ui::FacePainter& p, const ElementEnv& env) override {
     const ui::Theme& th = *env.theme;
-    if (env.target != nullptr) window_.acquire(*env.target, binding());
+    if (env.target != nullptr) {
+      probe_.seen(MetaFace::clockNow());
+      if (!window_.acquired()) {  // (one that just appeared draws the level there is)
+        window_.acquire(*env.target, binding());
+        (void)readLevels(*env.target);
+      }
+    }
     if (const float sw = scaleW(); sw > 0.0f) {  // the quarter ticks' dB, right-aligned left of the bars
       const Rect b0 = bar(0);
       const double floor = std::clamp(num("floor", -60.0), -120.0, -6.0), range = rangeDb();
@@ -566,6 +584,16 @@ public:
   }
   VoiceTapReader* voiceReader(PanelTarget& t) const override { return window_.reader(t, binding()); }
   bool pollVoices(PanelTarget& t) override {
+    if (!window_.acquired()) return false;
+    const PaintProbe::Seen seen = probe_.poll(MetaFace::clockNow());
+    if (seen == PaintProbe::Seen::Hidden) {
+      window_.release();
+      return false;
+    }
+    return readLevels(t) || seen == PaintProbe::Seen::Ask;
+  }
+  // The levels of the window's newest frames; true: a bar moved.
+  bool readLevels(PanelTarget& t) {
     if (!window_.poll(t, binding())) return false;
     bool changed = false;
     for (int c = 0; c < 2; ++c) {
@@ -620,6 +648,7 @@ private:
     return static_cast<float>(std::clamp((dbv - floor) / -floor, 0.0, 1.0));
   }
   SignalWindow window_;
+  PaintProbe probe_;
   float rms_[2] = {0.0f, 0.0f}, peak_[2] = {0.0f, 0.0f}, gr_[2] = {0.0f, 0.0f};
 };
 
