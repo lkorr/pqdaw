@@ -46,6 +46,19 @@ TEST_CASE("jit silence: interpreter and JIT sleep and wake identically, bit for 
         asleepBlocks += interp.stats.asleepBlocks;
       }
     }
+  for (const SweptPatch& p : kSweptPatches) {  // AQ.8
+    CAPTURE(std::string(p.name));
+    const interp_test::Compiled c = interp_test::compileText(p.text);
+    const Input in = burstInput(40000 + 17);
+    const Run interp = run(c, eng::SleepMode::On, in, 60000, {64, 37});
+    const Run jit = run(c, eng::SleepMode::On, in, 60000, {64, 37}, interp_test::rigImageBuilder());
+    REQUIRE(interp.error.empty());
+    REQUIRE(jit.error.empty());
+    std::string where;
+    CHECK_MESSAGE(sameBits(interp, jit, where), where);
+    CHECK(interp.stats.sleeps > 0);
+    CHECK(interp.stats.asleepBlocks == jit.stats.asleepBlocks);
+  }
   MESSAGE("interpreter vs JIT with sleep: " << compared << " runs, " << slept << " slept (" << asleepBlocks
                                             << " segment-blocks asleep), bit-identical");
   CHECK(compared >= 80);

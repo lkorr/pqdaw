@@ -1171,7 +1171,7 @@ std::string ProjectLink::reportNonFinite() {
       buses.push_back(b);
     }
     levels.resize(buses.size());
-    if (engine::ProjectProgram* program = engine_->program(); program != nullptr) program->readLatest(buses, levels);
+    if (engine::ProjectProgram* program = engine_->program(); program != nullptr) program->readNonFinite(buses, levels);
     for (size_t i = 0; i < ids.size(); ++i) {
       uint32_t& seen = nonFiniteByTrack_[ids[i]];
       if (levels[i].nonFinite > seen) rose.emplace_back(ids[i], buses[i]);

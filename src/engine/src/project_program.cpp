@@ -276,12 +276,11 @@ struct ProjectProgram::BusStore {
   uint64_t accN = 0;
   std::atomic<float> pubPeak[2] = {0.0f, 0.0f};
   std::atomic<float> pubMs[2] = {0.0f, 0.0f};
-  std::atomic<float> pubLast[2] = {0.0f, 0.0f};  // bug-mod-ghost: the latest block's last sample (one store per block)
   std::atomic<uint32_t> pubNonFinite{0};          // SW.B4: BusLevel::nonFinite (the audio thread is its one writer)
   float* channel(uint16_t c) noexcept { return data.data() + static_cast<size_t>(c) * stride; }
   bool silent = false;  // audio thread: its producer is idle and zeroed it (idle units)
   // OP.4, audio thread: the bus was silent in every block of the current meter window so far and zeros are what the
-  // meter publishes (peak, mean square, last): a silent block has nothing to add or publish.
+  // meter publishes (peak, mean square): a silent block has nothing to add or publish.
   bool zeroPublished = false;
 };
 
@@ -1020,7 +1019,6 @@ void ProjectProgram::readMeters(std::span<const uint32_t> buses, std::span<BusLe
       for (uint32_t c = 0; c < l.channels; ++c) {
         l.peak[c] = s.pubPeak[c].load(std::memory_order_relaxed);
         l.meanSquare[c] = s.pubMs[c].load(std::memory_order_relaxed);
-        l.last[c] = s.pubLast[c].load(std::memory_order_relaxed);
       }
       l.nonFinite = s.pubNonFinite.load(std::memory_order_relaxed);
     }
@@ -1029,7 +1027,7 @@ void ProjectProgram::readMeters(std::span<const uint32_t> buses, std::span<BusLe
   meterGen_.fetch_add(1, std::memory_order_release);
 }
 
-void ProjectProgram::readLatest(std::span<const uint32_t> buses, std::span<BusLevel> out) const {
+void ProjectProgram::readNonFinite(std::span<const uint32_t> buses, std::span<BusLevel> out) const {
   std::lock_guard lock(mutex_);
   for (size_t i = 0; i < buses.size() && i < out.size(); ++i) {
     BusLevel l;
@@ -1037,7 +1035,6 @@ void ProjectProgram::readLatest(std::span<const uint32_t> buses, std::span<BusLe
     if (b < stores_.size() && stores_[b]->metered) {
       const BusStore& s = *stores_[b];
       l.channels = static_cast<uint8_t>(std::min<uint16_t>(s.width, 2));
-      for (uint32_t c = 0; c < l.channels; ++c) l.last[c] = s.pubLast[c].load(std::memory_order_relaxed);
       l.nonFinite = s.pubNonFinite.load(std::memory_order_relaxed);
     }
     out[i] = l;
@@ -2529,7 +2526,6 @@ void ProjectProgram::meter(BusStore& b, uint32_t n) noexcept {  // RT-safe
   for (uint16_t c = 0; c < ch; ++c) {
     b.pubPeak[c].store(b.accPeak[c], std::memory_order_relaxed);
     b.pubMs[c].store(static_cast<float>(b.accSq[c] * inv), std::memory_order_relaxed);
-    if (n > 0) b.pubLast[c].store(b.channel(c)[n - 1], std::memory_order_relaxed);  // bug-mod-ghost
   }
   if (b.silent && n > 0)
     b.zeroPublished = b.accPeak[0] == 0.0f && b.accPeak[1] == 0.0f && b.accSq[0] == 0.0 && b.accSq[1] == 0.0;

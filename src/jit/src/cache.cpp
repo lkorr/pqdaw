@@ -150,7 +150,7 @@ static_assert(sizeof(g::LoopBound) == 8, "graph::LoopBound changed: update codeg
 static_assert(sizeof(g::Branch) == 12, "graph::Branch changed: update codegenDigest");  // TX.uniform-branch
 static_assert(sizeof(g::Ramp) == 24, "graph::Ramp changed: update codegenDigest");
 static_assert(sizeof(g::ProbeRef) == 28, "graph::ProbeRef changed: update codegenDigest");
-static_assert(sizeof(g::SleepPlan) == 152, "graph::SleepPlan changed: update codegenDigest");
+static_assert(sizeof(g::SleepPlan) == 200, "graph::SleepPlan changed: update codegenDigest");
 static_assert(sizeof(g::RegionSleep) == 12, "graph::RegionSleep changed: update codegenDigest");
 static_assert(sizeof(HostLayout) == 272, "HostLayout changed: update codegenDigest");  // (memoOff fills padding; SM.14 runSlot)
 static_assert(sizeof(g::RampStage) == 24, "graph::RampStage changed: update codegenDigest");

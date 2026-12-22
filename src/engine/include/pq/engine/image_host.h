@@ -48,7 +48,10 @@
 //                AU.dsp, RB-DY M1: only those segments, no longer every segment of the stage).
 //                Anything else → awake for the whole block. BR.C: a skipped segment's analysis taps (signal_tap ops
 //                in its regions) get a block of zeros (nothing when unwatched), what its Z values are, so a visualiser
-//                sees the silence instead of a gap (its no-data hold froze it: bug 2026-11-19_19-55-51). The backends read regionAsleep (the interpreter) or
+//                sees the silence instead of a gap (its no-data hold froze it: bug 2026-11-19_19-55-51). AQ.8 (schedule.h
+//                "Displays"): what only displays read is no reason to stay awake unless one of them is watched this block
+//                (watchMask); then the segment also runs one block from its flushed states before it sleeps, so its taps
+//                go on at exactly what silence computes. The backends read regionAsleep (the interpreter) or
 //                the flag word in aux (layout().sleepOff + segment, generated code) per sleepable region and run
 //                it or zero its fill buffers instead (fillRegion), one branch per region per block. ε = kSleepEpsilon
 //                (2^-30, −180 dBFS on the state, so ≤ −120 dBFS at the output through 60 dB of gain): the tail cut a
@@ -375,6 +378,7 @@ private:
     float* out = nullptr;
     bool pattern = false;
     float value = 0.0f;
+    uint64_t watch = 0;  // AQ.8 (schedule.h "Watched taps"): a reducer only displays read, unwatched: nothing reads this
   };
   struct StageRun {
     bool voice = false;
@@ -405,6 +409,11 @@ private:
     uint32_t ext = graph::kNone;
     uint32_t inSlot = graph::kNone;  // a global root input: its io().globalIn slot (ProcessContext::inSilent)
     uint32_t perFrame = 1;           // floats per frame (0: an 8-float pattern)
+    uint64_t watch = 0;              // AQ.8 (schedule.h "Displays"): 0, or it counts only while one of these is watched
+  };
+  struct SegParam {
+    uint32_t slot = 0;
+    uint64_t watch = 0;              // AQ.8: as SegSource::watch
   };
   struct SegState {
     std::byte* ptr = nullptr;
@@ -417,6 +426,7 @@ private:
     uint32_t nonzeroPos = 0;         // delay: one past the last write ≠ ±0
     bool small = false;              // AU.dsp (L11): found ≤ ε since the segment last woke (its history stays so)
     bool flushed = false;            // AU.dsp: flushed since the segment last woke (exactly its rest value since)
+    uint64_t watch = 0;              // AQ.8: as SegSource::watch
   };
   struct SegRun {
     uint32_t stage = 0;
@@ -430,6 +440,11 @@ private:
     uint32_t rampLeft = 0;           // AU.dsp (M1): frames its params' ramps still move
     uint32_t* flag = nullptr;        // in aux (the generated code's copy of `skip`)
     uint32_t firstTap = 0, numTaps = 0;  // BR.C: into segTaps_ (its regions' analysis taps)
+    // AQ.8 (schedule.h "Displays"): the watches whose displays move while it is silent (awake while one is watched), and
+    // those of its own taps (watched: one block under silence before it sleeps, which its taps then go on at); whether any
+    // display has to do with it (one that arrives wakes it for a block).
+    uint64_t liveWatch = 0, tapWatch = 0;
+    bool displays = false;
   };
   struct FillRun {
     float* ptr = nullptr;
@@ -574,7 +589,7 @@ private:
   Table<uint8_t> pairable_{rtHeap()};        // per stage
   Table<SegSource> segSources_{rtHeap()};
   Table<SegState> segStates_{rtHeap()};
-  Table<uint32_t> segParams_{rtHeap()};
+  Table<SegParam> segParams_{rtHeap()};
   Table<uint32_t> regionSeg_{rtHeap()};        // per Schedule::regions entry
   Table<uint32_t> regionFillFirst_{rtHeap()};  // per region + 1 sentinel: into fills_
   Table<FillRun> fills_{rtHeap()};

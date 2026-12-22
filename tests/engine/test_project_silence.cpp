@@ -254,7 +254,7 @@ TEST_CASE("project meters: a bus read through its silence equals scanning every 
     std::vector<float> l(kBlock);
     float* outs[1] = {l.data()};
     uint64_t rtViolations = 0, windows = 0, silentWindows = 0, loudAfterSilence = 0, wrong = 0;
-    float peak = 0.0f, last = 0.0f;
+    float peak = 0.0f;
     double sumSq = 0.0;
     uint64_t n = 0, block = 0;
     for (uint64_t t = 0; t < kFrames; t += kBlock, ++block) {
@@ -271,19 +271,18 @@ TEST_CASE("project meters: a bus read through its silence equals scanning every 
         peak = std::max(peak, std::fabs(x));
         sumSq += static_cast<double>(x) * x;
       }
-      last = l[kBlock - 1];
       n += kBlock;
       if ((block + 1) % every != 0) continue;
       program.readMeters(buses, levels);
       const eng::BusLevel& out = levels[layout.outputBus];  // the device's output is this bus
       const double ms = sumSq / static_cast<double>(n);
-      const bool ok = out.channels == 1 && out.peak[0] == peak && out.last[0] == last &&
+      const bool ok = out.channels == 1 && out.peak[0] == peak &&
                       std::fabs(static_cast<double>(out.meanSquare[0]) - ms) <= 1e-5 * ms + 1e-30 &&
                       (peak != 0.0f || out.meanSquare[0] == 0.0f);
       if (!ok) {
         ++wrong;
         if (wrong <= 3) MESSAGE("window ending at block " << block << ": peak " << out.peak[0] << " want " << peak << ", ms "
-                                << out.meanSquare[0] << " want " << ms << ", last " << out.last[0] << " want " << last);
+                                << out.meanSquare[0] << " want " << ms);
       }
       // Every other metered bus: zero levels exactly when its window was silent is checked through the output bus's
       // producers too (a track bus that reads 0 while the output is loud would be a stale fast path).

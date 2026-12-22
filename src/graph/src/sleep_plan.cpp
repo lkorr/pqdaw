@@ -12,6 +12,10 @@
 // [−inf, −inf], so max(0, dB − Ceiling) is Z and the Limiter's windows and followers decay; the Compressor's Gain
 // Computer, fed the −120 dB floor and its controls, is a constant its followers converge on. A smoother whose signals are C (not Z) keeps its state once settled, a
 // follower on a C input once converged (SleepStateKind::Converged); both wake on the params their C inputs are made of.
+//
+// AQ.8 (schedule.h "Sleep plan": SOURCES, DISPLAYS): what a segment waits for is collected from what must hold for it to
+// sleep, not from everything it computes; ops that only feed displays (Schedule::watchOf) ask for nothing, and what their
+// taps record is listed for the blocks in which somebody looks.
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -47,8 +51,9 @@ bool isZero(float v) noexcept { return (std::bit_cast<uint32_t>(v) & 0x7FFFFFFFu
 
 // MX.10: an analysis-tap sink (signal_tap, trace_tap). It gives nothing anyone reads, so nothing else stops its region
 // from sleeping: a region of taps alone — the taps a scheduler puts after a per-sample loop they read — slept from the
-// first block, its ring read 0. A tap now keeps its region awake while it records a value that is not silent and comes
-// from a region that always runs (what it records from its own sleeping segment is that segment's fill, as before).
+// first block, its ring read 0. AQ.8: while somebody looks at it (its watch) its segment waits for what it records and
+// stays awake while that moves; a tap without a watch (in a Loop region) keeps its region awake as MX.10 did: while it
+// records a value that is not silent and comes from a region that always runs.
 bool isTapSink(Atom a) noexcept { return a == Atom::SignalTap || a == Atom::TraceTap; }
 
 bool isDelayAtom(Atom a) noexcept {
@@ -111,12 +116,7 @@ public:
         bool ok = true;
         for (uint32_t i = reg.firstOp; i < reg.firstOp + reg.numOps && ok; ++i) {
           if (Z_[i]) continue;
-          for (uint32_t o = 0; o < s_.ops[i].numOut && ok; ++o) {
-            const uint32_t v = valBase_[i] + o;
-            if (outputRead_[v]) ok = false;
-            for (uint32_t q : readers_[v])
-              if (!sameSegment(q, r)) ok = false;
-          }
+          for (uint32_t o = 0; o < s_.ops[i].numOut && ok; ++o) ok = !readOutside(valBase_[i] + o, r);
         }
         if (!ok) {
           cand_[r] = 0;
@@ -248,6 +248,9 @@ private:
 
   const In& in(uint32_t op, uint32_t k) const noexcept { return ins_[inBase_[op] + k]; }
   bool global(uint32_t op) const noexcept { return regionOf_[op] != kNone && global_[regionOf_[op]]; }
+  // AQ.8: op i only feeds displays (a tap included): the watches it runs for, 0: it always runs.
+  uint64_t watchOf(uint32_t i) const noexcept { return i < s_.watchOf.size() ? s_.watchOf[i] : 0; }
+  bool isTap(uint32_t i) const noexcept { return s_.ops[i].kind == OpKind::Kernel && isTapSink(s_.ops[i].kernel); }
 
   // ---- K: computed from params and constants only (constant while they are) --------------------------------------
   bool inK(const In& x) const noexcept {
@@ -354,7 +357,11 @@ private:
           const uint32_t w = op.state < writerOf_.size() ? writerOf_[op.state] : kNone;
           return w != kNone && cand_[regionOf_[w]] && s_.ops[w].numIn >= 1 && inZ(in(w, 0));
         }
-        return inZ(in(i, 0));
+        // AQ.8: every channel it keeps (convolve, widen, transient, crossover: two): with the left one silent and a live
+        // right one they slept from the first block.
+        for (uint32_t k = 0; k < op.numIn && k < 32; ++k)
+          if (((mask >> k) & 1u) && !inZ(in(i, k))) return false;
+        return true;
       }
     }
     return false;
@@ -498,8 +505,10 @@ private:
   }
   // The inputs op i's Z-ness rests on (its rule's named inputs that are Z; a smoother's signal; a memory's history).
   // AU.dsp: a value Z by its range, or C, rests on every input (a silent source among them is a source).
+  // AQ.8: a tap records every one of its inputs.
   bool relied(uint32_t i, uint32_t k) const noexcept {
     const Op& op = s_.ops[i];
+    if (isTap(i)) return in(i, k).kind == InKind::Value || in(i, k).kind == InKind::Source;
     if (!Z_[i] && !C_[i]) return false;
     if (op.kind == OpKind::Broadcast || op.kind == OpKind::Send) return k == 0;
     if (op.kind != OpKind::Kernel) return false;
@@ -510,25 +519,45 @@ private:
     if (equalK(i)) return false;
     const dsp::SilenceInfo si = dsp::silenceInfo(op.kernel);
     if (si.rule == SilenceRule::Any || si.rule == SilenceRule::MulAdd) {
-      // One silent factor is enough: rest on one (a value of this stage before a source), not on every one.
+      // One silent factor is enough: rest on one, not on every one.
       const uint32_t c = anyChoice(i, si.rule == SilenceRule::MulAdd ? 3u : si.inputs);
       if (k == c) return true;
       return si.rule == SilenceRule::MulAdd && k == 2 && inZ(in(i, 2));
     }
     return k < 32 && ((si.inputs >> k) & 1u) && inZ(in(i, k));
   }
-  // The factor an Any (or MulAdd's product) rule rests on: the first Z input among `mask`, values of this stage first.
+  // The factor an Any (or MulAdd's product) rule rests on, among `mask`'s Z inputs: a constant 0; a value that falls silent
+  // by itself, of this stage before a source; a live one last (AQ.8: `lfo * x` rested on the LFO, which is never silent).
   uint32_t anyChoice(uint32_t i, uint32_t mask) const noexcept {
     const Op& op = s_.ops[i];
-    for (int pass = 0; pass < 2; ++pass)
-      for (uint32_t k = 0; k < op.numIn && k < 32; ++k) {
-        if (!((mask >> k) & 1u)) continue;
-        const In& x = in(i, k);
-        if (!inZ(x)) continue;
-        if (pass == 0 && x.kind != InKind::Value && x.kind != InKind::ConstZero) continue;
-        return k;
-      }
-    return kNone;
+    uint32_t best = kNone;
+    int rank = 4;
+    for (uint32_t k = 0; k < op.numIn && k < 32; ++k) {
+      if (!((mask >> k) & 1u)) continue;
+      const In& x = in(i, k);
+      if (!inZ(x)) continue;
+      const int r = x.kind == InKind::ConstZero ? 0 : live(x) ? 3 : x.kind == InKind::Value ? 1 : 2;
+      if (r < rank) rank = r, best = k;
+    }
+    return best;
+  }
+  // AQ.8: whether a silent-by-assumption input rests on a LIVE source: an earlier global stage's value that is neither Z
+  // nor K (an LFO, a noise, the song position), which does not fall silent when the music stops. The voices' sums and the
+  // engine's inputs do. (A guess for anyChoice only: what it does not see — a loop's history — is still listed.)
+  bool live(const In& x) const noexcept {
+    if (x.value == kNone) return false;
+    const uint32_t j = valOp_[x.value];
+    if (x.kind == InKind::Source) return global(j) && !Z_[j] && !K_[x.value];
+    return x.kind == InKind::Value && live_[j] != 0;
+  }
+  // Per op, in op order (Z, C and K are final): what `live` reads of values of the same stage.
+  void markLive() {
+    live_.assign(n_, 0);
+    for (uint32_t i = 0; i < n_; ++i) {
+      if (!global(i) || (!Z_[i] && !C_[i])) continue;
+      for (uint32_t k = 0; k < s_.ops[i].numIn && !live_[i]; ++k)
+        if (relied(i, k) && live(in(i, k))) live_[i] = 1;
+    }
   }
 
   // ---- which ops keep their state under H -------------------------------------------------------------------------
@@ -554,6 +583,7 @@ private:
   }
   bool opKeepsState(uint32_t i) const noexcept {
     const Op& op = s_.ops[i];
+    if (watchOf(i) != 0) return true;  // AQ.8: a display's: it pauses while nobody looks, and is waited for while one does
     switch (op.kind) {
       case OpKind::Broadcast: return true;
       case OpKind::Send: return Z_[i] != 0;
@@ -591,8 +621,14 @@ private:
     const uint32_t q = regionOf_[op];
     return q != kNone && cand_[q] && find(q) == find(r);
   }
-  // Values of the same stage a candidate relies on through ops that always run: back to candidates (joined) and
-  // sources (collected).
+  // Value v of region r is read outside r's segment by something that always runs (a display that does: liveWatch).
+  bool readOutside(uint32_t v, uint32_t r) noexcept {
+    if (outputRead_[v]) return true;
+    for (const uint32_t q : readers_[v])
+      if (watchOf(q) == 0 && !sameSegment(q, r)) return true;
+    return false;
+  }
+  // Values of the same stage a candidate relies on through ops that always run: back to candidates (joined).
   // Ops already visited in the current walk generation (newWalk() starts one).
   void newWalk() {
     if (stamp_.size() != n_) stamp_.assign(n_, 0);
@@ -608,8 +644,7 @@ private:
   }
   // M4 review M9: iterative (an explicit stack of (op, next input)), in the recursive walk's order: a chain of values
   // as long as a deep rack nest's signal path does not deepen the call stack.
-  template <class OnSource>
-  void walk(uint32_t region, uint32_t value, OnSource&& onSource) {
+  void walk(uint32_t region, uint32_t value) {
     std::vector<std::pair<uint32_t, uint32_t>>& stack = walkStack_;
     stack.clear();
     auto enter = [&](uint32_t v) {
@@ -633,11 +668,43 @@ private:
       ++stack.back().second;
       if (!relied(j, k)) continue;
       const In& x = in(j, k);
-      if (x.kind == InKind::Source) onSource(x);
-      else if (x.kind == InKind::Value) enter(x.value);
+      if (x.kind == InKind::Value) enter(x.value);
+    }
+  }
+  // AQ.8: the sources value x rests on, through the relied inputs of every op on the way, the segment's own included
+  // (unite() joined every sleepable region this reaches). `first(op)`: whether the walk goes into op (once is enough).
+  // onMoving: a value on the way is neither Z nor C nor K: it moves although every source is silent.
+  template <class First, class OnSource, class OnMoving>
+  void sourcesOf(const In& x0, First&& first, OnSource&& onSource, OnMoving&& onMoving) {
+    std::vector<std::pair<uint32_t, uint32_t>>& stack = walkStack_;
+    stack.clear();
+    auto enter = [&](const In& x) {
+      if (x.kind == InKind::Source) {
+        if (x.value == kNone || !K_[x.value]) onSource(x);  // (computed from params only: the params' change wakes)
+        return;
+      }
+      if (x.kind != InKind::Value) return;
+      const uint32_t j = valOp_[x.value];
+      if (!K_[x.value] && !C_[j] && !Z_[j]) {
+        onMoving();
+        return;
+      }
+      if (first(j)) stack.emplace_back(j, 0u);
+    };
+    enter(x0);
+    while (!stack.empty()) {
+      const uint32_t j = stack.back().first;
+      const uint32_t k = stack.back().second;
+      if (k == s_.ops[j].numIn) {
+        stack.pop_back();
+        continue;
+      }
+      ++stack.back().second;
+      if (relied(j, k)) enter(in(j, k));
     }
   }
   void unite() {
+    markLive();
     uf_.resize(s_.regions.size());
     std::iota(uf_.begin(), uf_.end(), 0u);
     for (uint32_t r = 0; r < s_.regions.size(); ++r) {
@@ -652,7 +719,7 @@ private:
           if (rj != kNone && cand_[rj]) {
             join(r, rj);
           } else if (relied(i, k)) {
-            walk(r, x.value, [](const In&) {});
+            walk(r, x.value);
           }
         }
     }
@@ -730,75 +797,117 @@ private:
       }
       members[segOfRoot[root]].push_back(r);
     }
-    std::vector<uint32_t> pseen(n_, 0);  // kParams' visited ops, per segment (generation sg + 1)
+    std::vector<uint32_t> pseen(n_, 0);   // kParams' visited ops (generation pgen)
+    std::vector<uint32_t> listed(n_, 0);  // ops whose sources the segment waits for in every block (generation sg + 1)
+    uint32_t pgen = 0;
+    // What a segment waits for, with the watches it matters to (0: always; schedule.h "Displays"): one entry per key, a
+    // key wanted always and by a display is wanted always.
+    using Wanted = std::vector<std::pair<uint64_t, uint64_t>>;  // key, watch
+    auto merge = [](Wanted& w) {
+      std::sort(w.begin(), w.end());
+      size_t n = 0;
+      for (size_t k = 0; k < w.size(); ++k)
+        if (n > 0 && w[n - 1].first == w[k].first) w[n - 1].second = w[n - 1].second != 0 ? w[n - 1].second | w[k].second : 0;
+        else w[n++] = w[k];
+      w.resize(n);
+    };
     for (uint32_t sg = 0; sg < members.size(); ++sg) {
       const std::vector<uint32_t>& regs = members[sg];
       SleepSegment seg;
       seg.stage = stageOf_[s_.regions[regs.front()].firstOp];
-      std::vector<uint32_t> sources;  // operand indices
-      std::vector<uint32_t> params;
+      Wanted sources;  // operand (kind << 32 | index)
+      Wanted params;   // param slot
       std::vector<SleepState> states;
-      const uint32_t pgen = sg + 1;
-      newWalk();  // one walk generation per segment: its sources reached through always-running ops
-      auto addSource = [&](const In& x) { sources.push_back(x.index); };
+      auto addSource = [&](const In& x, uint64_t watch) {
+        const Operand& o = s_.operands[x.index];
+        sources.emplace_back((static_cast<uint64_t>(o.kind) << 32) | o.index, watch);
+      };
+      std::vector<uint32_t> found;  // params of one op
+      const uint32_t own = ++pgen;  // one generation per segment for what always counts, one per display op
+      auto addParams = [&](const In& x, uint64_t watch, bool constant) {
+        found.clear();
+        if (constant) cParams(x, found, pseen, watch != 0 ? pgen : own);
+        else kParams(x, found, pseen, watch != 0 ? pgen : own);
+        for (const uint32_t p : found) params.emplace_back(p, watch);
+      };
+      // What must hold in every block: the inputs of kept states and sends, the values read outside the segment.
+      auto once = [&](uint32_t j) { return listed[j] != sg + 1 ? (listed[j] = sg + 1, true) : false; };
       for (uint32_t r : regs) {
         const Region& reg = s_.regions[r];
         seg.feedback = seg.feedback || reg.kind == RegionKind::Loop;
         for (uint32_t i = reg.firstOp; i < reg.firstOp + reg.numOps; ++i) {
           const Op& op = s_.ops[i];
-          for (uint32_t k = 0; k < op.numIn; ++k) {
-            if (!relied(i, k)) continue;
-            const In& x = in(i, k);
-            if (x.kind == InKind::Source) {
-              addSource(x);
-            } else if (x.kind == InKind::Value && !cand_[regionOf_[valOp_[x.value]]]) {
-              walk(r, x.value, addSource);
-            }
-          }
+          const uint64_t watch = watchOf(i);
+          bool holds = op.kind == OpKind::Send ||
+                       (op.kind == OpKind::Kernel && (dsp::kernelInfo(op.kernel).stateSize != 0 || (isTap(i) && op.resource != kNone)));
+          for (uint32_t o = 0; o < op.numOut && !holds; ++o) holds = readOutside(valBase_[i] + o, r);
+          for (uint32_t k = 0; k < op.numIn && holds && watch == 0; ++k)
+            if (relied(i, k)) sourcesOf(in(i, k), once, [&](const In& x) { addSource(x, 0); }, [] {});
           if (op.kind != OpKind::Kernel) continue;
-          if (equalK(i)) {
-            kParams(in(i, 0), params, pseen, pgen);
-            kParams(in(i, 1), params, pseen, pgen);
-          }
+          if (watch != 0) ++pgen;
+          if (equalK(i)) addParams(in(i, 0), watch, false), addParams(in(i, 1), watch, false);
           if (dsp::kernelInfo(op.kernel).stateSize == 0 || op.state == kNone) continue;
           SleepStateKind kind{};
-          stateKind(i, kind);
+          if (!stateKind(i, kind)) continue;  // (a display's: it moves on its own, or on a live value: liveWatch below)
           const dsp::SilenceInfo si = dsp::silenceInfo(op.kernel);
-          if (kind == SleepStateKind::Settled) kParams(in(i, 0), params, pseen, pgen);
+          if (kind == SleepStateKind::Settled) addParams(in(i, 0), watch, false);
           if (kind == SleepStateKind::Smoother)
             for (uint32_t k = 0; k < op.numIn && k < 32; ++k) {
-              if ((si.settle >> k) & 1u) kParams(in(i, k), params, pseen, pgen);
-              if (((si.inputs >> k) & 1u) && !Z_[i]) cParams(in(i, k), params, pseen, pgen);  // AU.dsp: C signals
+              if ((si.settle >> k) & 1u) addParams(in(i, k), watch, false);
+              if (((si.inputs >> k) & 1u) && !Z_[i]) addParams(in(i, k), watch, true);  // AU.dsp: C signals
             }
           if (kind == SleepStateKind::Converged)  // its input and its coefficients: their change moves its fixed point
-            for (uint32_t k = 0; k < op.numIn; ++k) cParams(in(i, k), params, pseen, pgen);
+            for (uint32_t k = 0; k < op.numIn; ++k) addParams(in(i, k), watch, true);
           const uint32_t tail = dsp::silenceTail(op.kernel, s_.state.entries[op.state].init);
           auto it = std::find_if(states.begin(), states.end(), [&](const SleepState& x) { return x.entry == op.state; });
           if (it == states.end()) {
-            states.push_back({op.state, kind, tail});
-          } else {
+            states.push_back({op.state, kind, tail, watch});
+          } else {  // (the halves of a split pair)
             it->tail = std::max(it->tail, tail);
+            it->watch = it->watch != 0 && watch != 0 ? it->watch | watch : 0;
           }
           seg.tailFrames = std::max(seg.tailFrames, tail);
         }
       }
-      // One source per operand value (the same input read by several ops is one source).
-      auto key = [&](uint32_t oi) {
-        return (static_cast<uint64_t>(s_.operands[oi].kind) << 32) | s_.operands[oi].index;
-      };
-      std::sort(sources.begin(), sources.end(), [&](uint32_t a, uint32_t b) { return key(a) < key(b); });
-      sources.erase(std::unique(sources.begin(), sources.end(), [&](uint32_t a, uint32_t b) { return key(a) == key(b); }),
-                    sources.end());
-      std::sort(params.begin(), params.end());
-      params.erase(std::unique(params.begin(), params.end()), params.end());
+      // AQ.8: what the displays that tap it record: waited for while somebody looks.
+      for (uint32_t r : regs) {
+        const Region& reg = s_.regions[r];
+        for (uint32_t i = reg.firstOp; i < reg.firstOp + reg.numOps; ++i) {
+          const uint64_t watch = watchOf(i);
+          if (isTap(i) && watch != 0) {
+            newWalk();
+            ++pgen;
+            for (uint32_t k = 0; k < s_.ops[i].numIn; ++k) {
+              sourcesOf(in(i, k), [&](uint32_t j) { return listed[j] != sg + 1 && visit(j); },
+                        [&](const In& x) { addSource(x, watch); }, [&] { seg.liveWatch |= watch; });
+              addParams(in(i, k), watch, true);
+            }
+          }
+          if (Z_[i]) continue;  // (a display in a region that always runs reads the fills, 0, while this one sleeps)
+          for (uint32_t o = 0; o < s_.ops[i].numOut; ++o)
+            for (const uint32_t q : readers_[valBase_[i] + o])
+              if (watchOf(q) != 0 && !sameSegment(q, r)) seg.liveWatch |= watchOf(q);
+        }
+      }
+      merge(sources);
+      merge(params);
       seg.firstSource = static_cast<uint32_t>(plan.sources.size());
-      for (uint32_t oi : sources) plan.sources.push_back(s_.operands[oi]);
+      for (const auto& [key, watch] : sources) {
+        Operand o;
+        o.kind = static_cast<Operand::Kind>(key >> 32);
+        o.index = static_cast<uint32_t>(key);
+        plan.sources.push_back(o);
+        plan.sourceWatch.push_back(watch);
+      }
       seg.numSources = static_cast<uint32_t>(sources.size());
       seg.firstState = static_cast<uint32_t>(plan.states.size());
       plan.states.insert(plan.states.end(), states.begin(), states.end());
       seg.numStates = static_cast<uint32_t>(states.size());
       seg.firstParam = static_cast<uint32_t>(plan.params.size());
-      plan.params.insert(plan.params.end(), params.begin(), params.end());
+      for (const auto& [slot, watch] : params) {
+        plan.params.push_back(static_cast<uint32_t>(slot));
+        plan.paramWatch.push_back(watch);
+      }
       seg.numParams = static_cast<uint32_t>(params.size());
       // Fills: per region, the buffers of its values read outside the segment.
       for (uint32_t r : regs) {
@@ -872,6 +981,7 @@ private:
   std::vector<uint8_t> Z_;          // per op
   std::vector<uint8_t> zRule_;      // per op: Z by its silence rule (else by its range)
   std::vector<uint8_t> C_;          // per op: constant under H (AU.dsp)
+  std::vector<uint8_t> live_;       // per op: Z or C rests on a live source (AQ.8, markLive)
   std::vector<uint8_t> known_;      // per op: range_ holds its (one) output's bounds under H
   std::vector<dsp::ValueRange> range_;
   static constexpr uint32_t kMaxRangeIn = 16;

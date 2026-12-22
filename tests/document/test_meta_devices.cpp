@@ -112,8 +112,9 @@ struct MetaChain {
   }
 };
 
-Result<LoweredProject> lowerIt(const Project& p) {
+Result<LoweredProject> lowerIt(const Project& p, uint32_t ringSlotBase = 0) {
   LowerOptions o;
+  o.ringSlotBase = ringSlotBase;
   o.library = &library().library();
   o.devices = &library();
   o.slotOf = [](TrackId) { return 0u; };
@@ -496,20 +497,26 @@ TEST_CASE("meta devices (fix2): the note source's Hz wired to a meta param of it
   CHECK(statusOf(*lp, w) == WireStatus::Lowered);
   const std::string text = patchText(*lp->patches[trackIndex(*lp, c.track)]);
   CAPTURE(text);
-  // No reducer on the signal path: the Wavetable runs per voice, so the param the note drives is per voice. The one
-  // reducer is the param's tap (bug-mod-ghost: its ring and ghost read the newest voice's, voice_last).
-  for (const char* r : {"voice_highest(", "voice_lowest(", "voice_loudest("}) CHECK(text.find(r) == std::string::npos);
-  size_t at = 0, lasts = 0;
-  while ((at = text.find("voice_last(", at)) != std::string::npos) {
-    const size_t line = text.rfind('\n', at) + 1;
-    const std::string tap = "  export tap_d" + std::to_string(c.wt.value) + "_position = ";
-    CHECK(text.compare(line, tap.size(), tap) == 0);
-    ++lasts;
-    ++at;
-  }
-  CHECK(lasts == 1);
+  // No reducer on the signal path: the Wavetable runs per voice, so the param the note drives is per voice.
+  for (const char* r : {"voice_highest(", "voice_lowest(", "voice_loudest(", "voice_last("}) CHECK(text.find(r) == std::string::npos);
   CHECK(pinType(*lp, c.track, c.wt, "position").poly == pq::graph::Poly::Voice);
-  // The wire's amount is a param (an amount drag never recompiles); the modulated param has its tap (the live ring).
+  // With the rings (AQ.8: a link's) the one reducer is its ring's (bug-mod-ghost: it shows the newest voice's).
+  Result<LoweredProject> ringed = lowerIt(c.doc(), 4096);
+  REQUIRE(ringed.ok());
+  const std::string rings = patchText(*ringed->patches[trackIndex(*ringed, c.track)]);
+  CAPTURE(rings);
+  auto count = [&](std::string_view what) {
+    size_t n = 0;
+    for (size_t at = rings.find(what); at != std::string::npos; at = rings.find(what, at + 1)) ++n;
+    return n;
+  };
+  CHECK(count("voice_last(") == 1);
+  CHECK(count("trace_tap(") == 1);
+  REQUIRE(ringed->taps.size() == 1);
+  CHECK(ringed->taps[0].slot > 4096);
+  CHECK(rings.find("trace_tap(" + std::to_string(ringed->taps[0].slot) + ", voice_last(") != std::string::npos);
+  CHECK(pinType(*ringed, c.track, c.wt, "position").poly == pq::graph::Poly::Voice);
+  // The wire's amount is a param (an amount drag never recompiles); the modulated param is listed.
   const std::string amount = "wire" + std::to_string(w.value) + ":amount";
   CHECK(std::any_of(lp->params.begin(), lp->params.end(), [&](const LoweredParam& p) { return p.key == amount; }));
   CHECK(std::any_of(lp->taps.begin(), lp->taps.end(), [&](const ModulationTap& t) { return t.device == c.wt && t.param == "position"; }));

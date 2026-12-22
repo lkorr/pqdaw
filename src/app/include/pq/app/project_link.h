@@ -662,6 +662,11 @@ public:
   // (keepAlive). An undriven control has none: its value is written as its param (the curve evaluated here).
   static constexpr uint32_t kCurveSlots = 4096;
   uint32_t curveSlot(doc::DeviceId device, std::string_view param) const;  // 0: none (tests)
+  // AQ.8: a control a CABLE drives (LoweredProject::taps) also has a ring: how far its cables move it, for its knob's live
+  // ring and ghost (readModulation below). It is signal-tap slot kRingSlotBase + the control's curve slot (LowerOptions::
+  // ringSlotBase): made, kept by the images and given up with that. The engine writes it while somebody asks for it
+  // (TapRing::ask).
+  static constexpr uint32_t kRingSlotBase = kMetaSlots;
   // TMM.13-fix1 M12: bumps whenever the meta slots change (a compile's syncMetaSlots, a Reset): what metaSlot /
   // metaVoiceTap / metaFrameTable return can only differ after it moved. Any thread.
   uint64_t metaGeneration() const noexcept { return metaGen_.load(std::memory_order_acquire); }
@@ -860,8 +865,9 @@ public:
   void resetClip(doc::TrackId id) noexcept override;
 
   // ---- views::ModulationSource (UI thread; T4.7) ----
-  // The modulated params' tap buses (doc::LoweredProject::taps: metered on the audio thread like a track's out bus).
-  // Both consumers read the program's meters through one path (readLevels), so neither steals the other's peaks.
+  // How far the cables move the modulated controls asked for (AQ.8: their rings, "Control curves" above): the sweep since
+  // this call's last (readModulation), the newest value (both). Asking keeps a ring written for about a second; the first
+  // ask after a pause gives 0 (what the ring holds is old), the next poll the values.
   bool modulationLive() const noexcept override;
   void readModulation(std::span<const views::ModTarget> targets, std::span<views::ModSweep> out) noexcept override;
   void readModulationNow(std::span<const views::ModTarget> targets, std::span<views::ModSweep> out) noexcept override;
@@ -1057,9 +1063,9 @@ private:
   std::string freezeCacheDir();      // the project's folder, or the untitled document's
   void requestCompile();             // a structural compile of current_ (debounced like an edit)
   void releaseFrozenSlot(uint32_t track);  // mutex_ held
-  // T4.7: the program's bus meters for consumer `who` (0: track meters, 1: modulation taps): one program read of
-  // every metered bus, merged into both consumers' pending levels; `out` gets this consumer's since its last read.
-  void readLevels(int who, std::span<const uint32_t> buses, std::span<engine::BusLevel> out);
+  // The tracks' meters: one program read of every metered bus (it restarts all of them), kept per bus; `out` gets what
+  // came since each was last read here.
+  void readLevels(std::span<const uint32_t> buses, std::span<engine::BusLevel> out);
   void publishTempo(const doc::Project& p);
   void postTransport(const engine::TransportCommand& c);
   // T5.4 (project_link_audio.cpp). UI thread.
@@ -1167,7 +1173,6 @@ private:
     engine::TopologyBuild topo;                      // topology
     std::unordered_map<uint32_t, uint32_t> meterMap;  // topology: track id → bus of its `out`
     std::unordered_map<uint32_t, uint32_t> levelMap;  // topology (BR.K): track id → the bus its meter reads
-    std::unordered_map<std::string, uint32_t> tapMap;  // topology (T4.7): "<device id>:<param>" → its tap bus
     std::vector<engine::UnitUpdate> units;           // otherwise: the changed units' images, in order
     // M4 review M3 (topology): schedules of continued heavy units whose JIT image replaces the interpreted one in
     // topo.units before the topology is published; drainDeferred stops at it while any is waited for.
@@ -1475,14 +1480,19 @@ private:
   std::unordered_map<uint32_t, uint32_t> meterBus_;    // track id → bus index of its `out` in the published layout
   // BR.K: track id → the bus its meter reads (its `meter` export: before the mute / solo gate; the master's `out`).
   std::unordered_map<uint32_t, uint32_t> levelBus_;
-  std::unordered_map<std::string, uint32_t> tapBus_;  // T4.7: "<device id>:<param>" → its tap bus (published layout)
   uint64_t layoutSerial_ = 0;                         // bumped with every new bus map (readLevels drops its pending)
-  // SW.P1: readModulationNow's last query resolved to buses (at modSerial_): the ghosts ask for the same targets every
-  // frame; a string key built and hashed per target per frame was a sixth of the UI thread's busy time while playing.
-  std::vector<views::ModTarget> modQuery_;
-  std::vector<uint32_t> modBuses_;
-  std::vector<engine::BusLevel> modLevels_;
-  uint64_t modSerial_ = ~0ull;
+  // SW.P1: a consumer's last query (readModulation's, readModulationNow's) resolved to curve slots (0: no ring) at
+  // ringSerial_: the rings and the ghosts ask for the same targets every frame; a string key built and hashed per target
+  // per frame was a sixth of the UI thread's busy time while playing.
+  struct ModQuery {
+    std::vector<views::ModTarget> targets;
+    std::vector<uint32_t> slots;
+    uint64_t serial = 0;
+  };
+  ModQuery modQuery_[2];     // UI thread
+  uint64_t ringSerial_ = 1;  // moves when a control gets a ring or gives it up
+  const std::vector<uint32_t>& ringSlotsLocked(ModQuery& q, std::span<const views::ModTarget> targets) const;
+  views::ModSweep readRingLocked(uint32_t slot, bool sweep, bool asleep);
   uint32_t nextParam_ = 0, nextSlot_ = 0;
   uint32_t paramCapacity_ = 0;  // M4: the engine's param block (grows: reserveProjectParams)
   bool paramsExhausted_ = false;  // kMaxProjectParams reached (the status line says so once)
@@ -1573,13 +1583,19 @@ private:
   double metaDefaultRate_ = 0;
   std::array<const dsp::FrameTableSlot*, kMetaSlots> frameTableViews_{};
   std::array<VoiceTap*, kMetaSlots> voiceTapViews_{};
-  std::array<TapRing*, kMetaSlots> signalTapViews_{};  // TX.spectrum
+  std::array<TapRing*, kMetaSlots + kCurveSlots> signalTapViews_{};  // TX.spectrum; from kRingSlotBase: the knobs' rings
   std::array<const dsp::SampleSlot*, kMetaSlots> sampleViews_{};  // SM.2
   // GU.1: the control curves' slots (mutex_; see "Control curves").
   struct CurveEntry {
     std::shared_ptr<dsp::CurveSlot> slot;
     bool live = false;
+    // AQ.8: its ring (null until a cable first drives it), whether one does in the newest lowering, and what is read of
+    // it (UI thread): from the frame it was asked for, on from where readModulation stopped.
+    std::shared_ptr<TapRing> ring;
+    bool modulated = false;
+    uint64_t from = 0, at = 0;
   };
+  uint32_t ringFrames() const;  // a ring's frames: more than pass between two polls, at any rate
   std::map<std::pair<uint32_t, std::string>, uint32_t, std::less<>> curveIds_;
   std::vector<CurveEntry> curveSlots_ = std::vector<CurveEntry>(kCurveSlots);
   std::vector<uint32_t> curveTouched_;  // ids this lowering named (compile path)
@@ -1587,7 +1603,7 @@ private:
   uint32_t curveNext_ = 1;
   std::array<const dsp::CurveSlot*, kCurveSlots> curveViews_{};
   uint32_t curveSlotFor(doc::DeviceId device, std::string_view param);           // compile path (allocates)
-  void syncCurveSlots(const std::vector<doc::CurveSite>& sites);                 // compile path, after lower
+  void syncCurveSlots(const doc::LoweredProject& lp);                            // compile path, after lower
   void freeMetaSlots();  // BR22.M: compile path, after the publish: the meta and curve ids its lowering did not name
   void publishCurve(doc::DeviceId device, std::string_view param, const dsp::Curve& curve);  // UI thread
   // GU.1: the device params the last lowering drives ("dev<id>:<name>": their knob position goes to the "@pos" key).
@@ -1630,10 +1646,9 @@ private:
     float peak[2] = {0.0f, 0.0f};
     double msTime[2] = {0.0, 0.0};  // Σ mean square × seconds
     double seconds = 0.0;
-    float last[2] = {0.0f, 0.0f};  // bug-mod-ghost: the latest read's (not accumulated)
     uint8_t channels = 0;
   };
-  std::unordered_map<uint32_t, LevelAcc> pendingLevels_[2];  // per consumer, by bus (UI thread)
+  std::unordered_map<uint32_t, LevelAcc> pendingLevels_;  // by bus (UI thread)
   uint64_t levelsSerial_ = 0;
   double lastLevelRead_ = 0.0;
   std::vector<doc::WireState> wireStates_;  // T4.7 (UI thread)

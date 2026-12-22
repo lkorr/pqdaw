@@ -15,6 +15,8 @@
 #endif
 #include <windows.h>
 
+#include <immintrin.h>
+
 #include <algorithm>
 #include <optional>
 #include <bit>
@@ -587,6 +589,8 @@ Status ProjectLink::makeEngine() {
     if (kind == dsp::Resource::FrameTable || kind == dsp::Resource::VoiceTap || kind == dsp::Resource::SignalTap ||
         kind == dsp::Resource::Sample) {
       std::lock_guard lock(mutex_);
+      if (kind == dsp::Resource::SignalTap && index >= kRingSlotBase)  // AQ.8: a knob's ring
+        return index - kRingSlotBase < kCurveSlots ? curveSlots_[index - kRingSlotBase].ring : nullptr;
       if (index >= kMetaSlots) return nullptr;
       const MetaSlot& m = metaSlots_[index];
       if (kind == dsp::Resource::FrameTable) return m.table;
@@ -657,7 +661,6 @@ Status ProjectLink::setEngine(double rate, uint32_t blockFrames) {
     std::lock_guard lock(mutex_);
     meterBus_.clear();  // the new program's layout is published by compileNow
     levelBus_.clear();
-    tapBus_.clear();
     ++layoutSerial_;
     frozenReady_.clear();  // FZ.2: every render is at the old rate (re-keyed below: live until re-rendered)
     frozenReadyGen_.fetch_add(1, std::memory_order_acq_rel);
@@ -2078,7 +2081,6 @@ Status ProjectLink::drainDeferred(bool& drained) {
       if (!info.ok()) return fail(info.error());
       meterBus_ = std::move(d.meterMap);
       levelBus_ = std::move(d.levelMap);
-      tapBus_ = std::move(d.tapMap);
       pendingLatency_.reset();  // T6.2: made for the layout this one replaces (d.latency follows)
       planStale_ = true;        // M6 review L6: sent even when it equals the last one by indices (those were the old layout's)
       ++layoutSerial_;
@@ -2156,10 +2158,11 @@ std::shared_ptr<const dsp::FrameTable> ProjectLink::metaDefaultTable() {  // mut
 
 void ProjectLink::resetMetaSlotsLocked() {
   for (const auto& [key, id] : curveIds_) {  // GU.1: the curve slots too (device ids restart per project)
-    curveSlots_[id].live = false;
+    curveSlots_[id].live = curveSlots_[id].modulated = false;
     curveFree_.push_back(id);
   }
   curveIds_.clear();
+  ++ringSerial_;
   for (const auto& [key, id] : metaIds_) {
     metaSlots_[id].live = false;  // the next syncMetaSlots makes a new object for the id (images hold the old one)
     metaFree_.push_back(id);
@@ -2308,10 +2311,11 @@ void ProjectLink::freeMetaSlots() {  // compile path, once the lowering that nam
       ++it;
       continue;
     }
-    curveSlots_[it->second].live = false;
+    curveSlots_[it->second].live = curveSlots_[it->second].modulated = false;
     curveFree_.push_back(it->second);
     it = curveIds_.erase(it);
   }
+  ++ringSerial_;
   metaGen_.fetch_add(1, std::memory_order_release);  // TMM.13-fix1 M12: after every change above
 }
 
@@ -2343,9 +2347,13 @@ uint32_t ProjectLink::curveSlotFor(doc::DeviceId device, std::string_view param)
   return it->second;
 }
 
-void ProjectLink::syncCurveSlots(const std::vector<doc::CurveSite>& sites) {  // GU.1
+uint32_t ProjectLink::ringFrames() const {  // (2048 at 48 kHz: 1/27 s and a block; the readout polls 30 times a second)
+  return std::bit_ceil(std::max(static_cast<uint32_t>(cfg_.sampleRate / 24.0), 2 * engine::kEngineMaxBlockFrames));
+}
+
+void ProjectLink::syncCurveSlots(const doc::LoweredProject& lp) {  // GU.1
   std::lock_guard lock(mutex_);
-  for (const doc::CurveSite& c : sites) {
+  for (const doc::CurveSite& c : lp.curves) {
     if (c.slot == 0 || c.slot >= kCurveSlots) {
       if (c.slot == 0) setError("Playback: more driven controls than curve slots (" + std::to_string(kCurveSlots) + ")");
       continue;
@@ -2353,6 +2361,7 @@ void ProjectLink::syncCurveSlots(const std::vector<doc::CurveSite>& sites) {  //
     CurveEntry& e = curveSlots_[c.slot];
     const dsp::CurveData data = dsp::compileCurve(c.curve);
     if (!e.live) {  // a new id, or a reused one: a new object (the old one lives on in the images that hold it)
+      e = CurveEntry{};
       e.slot = std::make_shared<dsp::CurveSlot>(data);
       e.live = true;
     } else {
@@ -2360,6 +2369,16 @@ void ProjectLink::syncCurveSlots(const std::vector<doc::CurveSite>& sites) {  //
     }
     curveViews_[c.slot] = e.slot.get();
   }
+  // AQ.8: the rings of the controls cables drive now.
+  for (const auto& [key, id] : curveIds_) curveSlots_[id].modulated = false;
+  for (const doc::ModulationTap& t : lp.taps) {
+    if (t.slot <= kRingSlotBase || t.slot - kRingSlotBase >= kCurveSlots) continue;
+    CurveEntry& e = curveSlots_[t.slot - kRingSlotBase];
+    if (e.ring == nullptr) e.ring = std::make_shared<TapRing>(1, ringFrames(), engine::kEngineMaxBlockFrames);
+    e.modulated = true;
+    signalTapViews_[t.slot] = e.ring.get();
+  }
+  ++ringSerial_;
 }
 
 void ProjectLink::publishCurve(doc::DeviceId device, std::string_view param, const dsp::Curve& curve) {  // GU.1
@@ -2758,6 +2777,7 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
   }
   lo.metaSlotOf = [this](doc::DeviceId d, std::string_view path, uint32_t index) { return metaSlotFor(d, path, index); };
   lo.curveSlotOf = [this](doc::DeviceId d, std::string_view param) { return curveSlotFor(d, param); };
+  lo.ringSlotBase = kRingSlotBase;  // AQ.8
   // VP.4: the plugin devices' slots and live latencies (the pool, synced on the UI thread before this compile).
   if (plugins_) {
     lo.pluginSlotOf = [this](doc::DeviceId d) { return plugins_->slotOf(d); };
@@ -2853,7 +2873,7 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
   syncMetaSlots(lp.metaResources);  // before any image is built: resourceFor reads the slots by id
   syncMetaStretchers(lp);            // SM.5: likewise, the Complex samplers' stretchers
   if (sampleRefreshDue_.load(std::memory_order_acquire)) scheduleSampleRefresh();  // SM.2: their samples
-  syncCurveSlots(lp.curves);         // GU.1: likewise
+  syncCurveSlots(lp);                // GU.1: likewise, and the knobs' rings (AQ.8)
   if (std::exchange(tapsFresh_, false) && onAnalysisTaps) {  // TX.spectrum: displays waiting for a tap look again
     std::function<void(std::function<void()>)> post;
     {
@@ -2906,20 +2926,9 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
         m.try_emplace(static_cast<uint32_t>(std::strtoul(k.c_str(), nullptr, 10)), b);
     return m;
   };
-  // T4.7: the modulation taps ("<track id>:tap_d<device id>_<param>") → "<device id>:<param>".
-  auto tapMap = [&](const engine::ProjectLayout& layout) {
-    std::unordered_map<std::string, uint32_t> m;
-    for (const doc::ModulationTap& t : lp.taps) {
-      const std::string key = std::to_string(lp.trackIds[t.track].value) + ":" + t.port;
-      for (uint32_t b = 0; b < layout.busKey.size(); ++b)
-        if (layout.busKey[b] == key) m[std::to_string(t.device.value) + ":" + t.param] = b;
-    }
-    return m;
-  };
   auto metered = [&](engine::ProjectLayout& layout) {
     layout.busMetered.assign(layout.busKey.size(), 0);
-    for (size_t b = 0; b < layout.busKey.size(); ++b)
-      layout.busMetered[b] = layout.busKey[b].ends_with(":meter") || layout.busKey[b].find(":tap_d") != std::string::npos ? 1 : 0;
+    for (size_t b = 0; b < layout.busKey.size(); ++b) layout.busMetered[b] = layout.busKey[b].ends_with(":meter") ? 1 : 0;
     for (const auto& [id, b] : levelMap(layout)) layout.busMetered[b] = 1;  // BR.K: the master's `out`
     // AP.2b: the cables into note-device params: their buses' values, at the index the note chains map.
     layout.busValue.clear();
@@ -2987,7 +2996,6 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
       std::lock_guard lock(mutex_);
       meterBus_ = meterMap(b.value().layout);
       levelBus_ = levelMap(b.value().layout);
-      tapBus_ = tapMap(b.value().layout);
       ++layoutSerial_;
     }
     engine_->setProgram(std::move(prog.value()));
@@ -3012,7 +3020,6 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
       d.topology = true;
       d.meterMap = meterMap(tb.value().layout);
       d.levelMap = levelMap(tb.value().layout);
-      d.tapMap = tapMap(tb.value().layout);
       d.topo = std::move(tb.value());
       // M4 review M3: a rebuilt unit that continues an earlier one (the same member tracks) which plays a JIT image
       // waits for its own JIT image, like a unit update (holdForJit), instead of publishing an interpreted image that
@@ -3549,48 +3556,43 @@ void ProjectLink::signalActivity() noexcept {  // any thread
   if (auto fn = signalNotify_.load(std::memory_order_acquire)) fn(signalNotifyUser_.load(std::memory_order_relaxed));
 }
 
-void ProjectLink::readLevels(int who, std::span<const uint32_t> buses, std::span<engine::BusLevel> out) {
+void ProjectLink::readLevels(std::span<const uint32_t> buses, std::span<engine::BusLevel> out) {
   engine::ProjectProgram* program = engine_->program();
   std::vector<uint32_t> all;
   std::vector<engine::BusLevel> levels;
   {
     std::lock_guard lock(mutex_);  // the maps and the program's published layout change together (compileNow)
     if (layoutSerial_ != levelsSerial_) {  // other bus indices: what is pending belongs to the old layout
-      pendingLevels_[0].clear();
-      pendingLevels_[1].clear();
+      pendingLevels_.clear();
       levelsSerial_ = layoutSerial_;
     }
     // Every metered bus at once: the program restarts all of them at each read.
     for (const auto& [id, b] : levelBus_) all.push_back(b);
-    for (const auto& [key, b] : tapBus_) all.push_back(b);
     levels.resize(all.size());
     if (program != nullptr) program->readMeters(all, levels);
   }
   const double now = nowSeconds();
   const double dt = std::clamp(now - lastLevelRead_, 1e-3, 1.0);
   lastLevelRead_ = now;
-  for (size_t i = 0; i < all.size(); ++i)
-    for (std::unordered_map<uint32_t, LevelAcc>& pending : pendingLevels_) {
-      LevelAcc& a = pending[all[i]];
-      a.channels = std::max(a.channels, levels[i].channels);
-      for (int c = 0; c < 2; ++c) {
-        a.peak[c] = std::max(a.peak[c], levels[i].peak[c]);
-        a.msTime[c] += static_cast<double>(levels[i].meanSquare[c]) * dt;
-        a.last[c] = levels[i].last[c];
-      }
-      a.seconds += dt;
+  for (size_t i = 0; i < all.size(); ++i) {
+    LevelAcc& a = pendingLevels_[all[i]];
+    a.channels = std::max(a.channels, levels[i].channels);
+    for (int c = 0; c < 2; ++c) {
+      a.peak[c] = std::max(a.peak[c], levels[i].peak[c]);
+      a.msTime[c] += static_cast<double>(levels[i].meanSquare[c]) * dt;
     }
+    a.seconds += dt;
+  }
   for (size_t i = 0; i < buses.size() && i < out.size(); ++i) {
     engine::BusLevel l;
-    const auto it = pendingLevels_[who].find(buses[i]);
-    if (buses[i] != kNone && it != pendingLevels_[who].end()) {
+    const auto it = pendingLevels_.find(buses[i]);
+    if (buses[i] != kNone && it != pendingLevels_.end()) {
       l.channels = it->second.channels;
       for (int c = 0; c < 2; ++c) {
         l.peak[c] = it->second.peak[c];
         l.meanSquare[c] = it->second.seconds > 0.0 ? static_cast<float>(it->second.msTime[c] / it->second.seconds) : 0.0f;
-        l.last[c] = it->second.last[c];
       }
-      pendingLevels_[who].erase(it);
+      pendingLevels_.erase(it);
     }
     out[i] = l;
   }
@@ -3608,62 +3610,76 @@ engine::BusLevel ProjectLink::readTrackLevel(doc::TrackId id) {
 
 bool ProjectLink::modulationLive() const noexcept { return signalLive(false); }
 
-void ProjectLink::readModulation(std::span<const views::ModTarget> targets, std::span<views::ModSweep> out) noexcept {
-  const size_t n = std::min(targets.size(), out.size());
-  std::vector<uint32_t> buses(n, kNone);
-  {
-    std::lock_guard lock(mutex_);
-    for (size_t i = 0; i < n; ++i)
-      if (auto it = tapBus_.find(std::to_string(targets[i].device.value) + ":" + targets[i].param); it != tapBus_.end())
-        buses[i] = it->second;
-  }
-  std::vector<engine::BusLevel> levels(n);
-  readLevels(1, buses, levels);
-  const bool asleep = engine_->asleep();
-  for (size_t i = 0; i < n; ++i) {
-    views::ModSweep s;
-    s.known = buses[i] != kNone;
-    if (s.known && !asleep && levels[i].channels >= 2) {  // tap = (up, down) ≥ 0: the peaks are the sweep
-      s.up = levels[i].peak[0];
-      s.down = levels[i].peak[1];
-      s.now = levels[i].last[0] - levels[i].last[1];  // bug-mod-ghost: the latest block's
-    }
-    out[i] = s;
-  }
+// AQ.8: the curve slots of `targets` whose rings play (0: none). SW.P1: looked up again only for another query or other
+// rings (one compare per target otherwise).
+const std::vector<uint32_t>& ProjectLink::ringSlotsLocked(ModQuery& q, std::span<const views::ModTarget> targets) const {
+  bool same = q.serial == ringSerial_ && q.targets.size() == targets.size();
+  for (size_t i = 0; same && i < targets.size(); ++i)
+    same = q.targets[i].device == targets[i].device && q.targets[i].param == targets[i].param;
+  if (same) return q.slots;
+  q.serial = ringSerial_;
+  q.targets.assign(targets.begin(), targets.end());
+  q.slots.assign(targets.size(), 0);
+  for (size_t i = 0; i < targets.size(); ++i)
+    if (const auto it = curveIds_.find(std::pair<uint32_t, std::string>{targets[i].device.value, targets[i].param});
+        it != curveIds_.end() && curveSlots_[it->second].modulated)
+      q.slots[i] = it->second;
+  return q.slots;
 }
 
-// bug-mod-ghost: the taps' latest values only (ProjectProgram::readLatest: no reset, no accumulation), for the ghosts.
+// The ring of curve slot `slot`: where the cables have its control now, and (`sweep`) how far they moved it since the last
+// call with `sweep`.
+views::ModSweep ProjectLink::readRingLocked(uint32_t slot, bool sweep, bool asleep) {
+  views::ModSweep s;
+  if (slot == 0) return s;
+  CurveEntry& e = curveSlots_[slot];
+  s.known = true;
+  if (e.ring->ask()) {  // nobody wanted it until now: what it holds is old, and what sleeps runs a block for it
+    tapActivity_->refresh();
+    e.from = e.at = e.ring->written();
+  }
+  const uint64_t end = e.ring->written();
+  if (asleep || end <= e.from) return s;
+  float v = 0.0f;
+  if (e.ring->read(0, end - 1, 1, &v) == 1 && std::isfinite(v)) s.now = v;  // bug-mod-ghost
+  if (!sweep) return s;
+  __m256 up = _mm256_setzero_ps(), down = up;
+  alignas(32) float x[256];
+  for (uint64_t f = std::max({e.at, e.from, e.ring->oldestReadable()}); f < end;) {
+    const uint32_t n = e.ring->read(0, f, static_cast<uint32_t>(std::min<uint64_t>(std::size(x), end - f)), x);
+    if (n == 0) break;  // (overtaken by the writer: the next poll)
+    for (uint32_t k = n; k < ((n + 7u) & ~7u); ++k) x[k] = 0.0f;
+    for (uint32_t k = 0; k < n; k += 8) {  // (a NaN: the second operand)
+      const __m256 y = _mm256_load_ps(x + k);
+      up = _mm256_max_ps(y, up);
+      down = _mm256_min_ps(y, down);
+    }
+    f += n;
+  }
+  e.at = end;
+  alignas(32) float u[8], d[8];
+  _mm256_store_ps(u, up);
+  _mm256_store_ps(d, down);
+  s.up = *std::max_element(u, u + 8);
+  s.down = -*std::min_element(d, d + 8);
+  return s;
+}
+
+void ProjectLink::readModulation(std::span<const views::ModTarget> targets, std::span<views::ModSweep> out) noexcept {
+  const size_t n = std::min(targets.size(), out.size());
+  const bool asleep = engine_->asleep();
+  std::lock_guard lock(mutex_);
+  const std::vector<uint32_t>& slots = ringSlotsLocked(modQuery_[0], targets.first(n));
+  for (size_t i = 0; i < n; ++i) out[i] = readRingLocked(slots[i], true, asleep);
+}
+
+// bug-mod-ghost: the newest values only, consuming nothing, for the ghosts.
 void ProjectLink::readModulationNow(std::span<const views::ModTarget> targets, std::span<views::ModSweep> out) noexcept {
   const size_t n = std::min(targets.size(), out.size());
-  std::vector<uint32_t>& buses = modBuses_;
-  std::vector<engine::BusLevel>& levels = modLevels_;
-  {
-    std::lock_guard lock(mutex_);  // (the map and the program's published layout change together)
-    // SW.P1: resolved again only for a new layout or another query (one compare per target otherwise).
-    bool same = modSerial_ == layoutSerial_ && modQuery_.size() == n;
-    for (size_t i = 0; same && i < n; ++i) same = modQuery_[i].device == targets[i].device && modQuery_[i].param == targets[i].param;
-    if (!same) {
-      modSerial_ = layoutSerial_;
-      modQuery_.assign(targets.begin(), targets.begin() + static_cast<std::ptrdiff_t>(n));
-      buses.assign(n, kNone);
-      std::string key;
-      for (size_t i = 0; i < n; ++i) {
-        key = std::to_string(targets[i].device.value);
-        key += ':';
-        key += targets[i].param;
-        if (auto it = tapBus_.find(key); it != tapBus_.end()) buses[i] = it->second;
-      }
-    }
-    levels.assign(n, engine::BusLevel{});
-    if (engine::ProjectProgram* program = engine_->program(); program != nullptr) program->readLatest(buses, levels);
-  }
   const bool asleep = engine_->asleep();
-  for (size_t i = 0; i < n; ++i) {
-    views::ModSweep s;
-    s.known = buses[i] != kNone;
-    if (s.known && !asleep && levels[i].channels >= 2) s.now = levels[i].last[0] - levels[i].last[1];
-    out[i] = s;
-  }
+  std::lock_guard lock(mutex_);
+  const std::vector<uint32_t>& slots = ringSlotsLocked(modQuery_[1], targets.first(n));
+  for (size_t i = 0; i < n; ++i) out[i] = readRingLocked(slots[i], false, asleep);
 }
 
 void ProjectLink::read(std::span<const doc::TrackId> ids, std::span<ui::MeterLevels> out) noexcept {
@@ -3675,7 +3691,7 @@ void ProjectLink::read(std::span<const doc::TrackId> ids, std::span<ui::MeterLev
     for (size_t i = 0; i < n; ++i)
       if (auto it = levelBus_.find(ids[i].value); it != levelBus_.end()) buses[i] = it->second;
   }
-  readLevels(0, buses, levels);
+  readLevels(buses, levels);
   // Asleep, nothing runs and every bus is silent; the program's published levels are those of the last block it ran
   // (it restarts the accumulation only when it runs again), which froze the meters lit (T3.17-fix1, M3 review L13).
   if (engine_->asleep())

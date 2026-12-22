@@ -121,10 +121,11 @@ struct Doc {
     REQUIRE(m.has_value());
     return *m;
   }
-  LoweredProject lowered() const {
+  LoweredProject lowered(uint32_t ringSlotBase = 0) const {  // ringSlotBase: 0, the driven controls have no rings (AQ.8)
     LowerOptions lo;
     lo.library = &library().library();
     lo.devices = &library();
+    lo.ringSlotBase = ringSlotBase;
     lo.clipSlotOf = [](TrackId) { return 0u; };
     auto low = lower(doc(), lo);
     REQUIRE_MESSAGE(low.ok(), (low.ok() ? std::string() : low.error().message));
@@ -610,12 +611,13 @@ TEST_CASE("FD.2 lowering: a lane cable keeps its lanes into a control; the mixer
     const std::map<std::string, uint32_t> calls = callsOf(low);
     REQUIRE(calls.count("StereoOnly") == 1);
     CHECK(calls.at("StereoOnly") == 1);
-    // No channel pick on the cable (its NodeRole::Wire slot 3, kWChannel); the two channel atoms are the modulation
-    // tap's first lane (up, down).
+    // No channel pick on the cable (its NodeRole::Wire slot 3, kWChannel) nor anywhere else; the control's ring (AQ.8:
+    // only with a ring slot) shows the first lane, its one pick.
     bool picked = false;
     for (const auto& lp : low.patches) picked = picked || lp->patch.indexOf(pq::graph::NodeId{nodeIdFor(NodeRole::Wire, drive.value, 3)}).has_value();
     CHECK_FALSE(picked);
-    CHECK(channelAtoms(low) == 2);
+    CHECK(channelAtoms(low) == 0);
+    CHECK(channelAtoms(d.lowered(1024)) == 1);
   }
   const DeviceId util = test_blocks::addModule(d.store, d.track, "utility", 2);
   {

@@ -22,6 +22,8 @@ namespace eng = pq::engine;
 using Input = std::function<float(const eng::IoSlot& slot, bool isBool, bool isParam, uint64_t t)>;
 // Param values before the block starting at t (may change them).
 using ParamsAt = std::function<void(uint64_t t, std::vector<float>& params)>;
+// Before the block starting at t; returns whether a display arrived (ProcessContext::viewArrived).
+using Before = std::function<bool(uint64_t t)>;
 
 struct Run {
   std::vector<std::vector<float>> out;  // per global out slot, every frame
@@ -34,12 +36,13 @@ struct Run {
 
 inline Run run(const interp_test::Compiled& c, eng::SleepMode mode, const Input& input, uint64_t frames,
                const std::vector<uint32_t>& blocks, const interp_test::ImageBuilder& build = {},
-               const ParamsAt& paramsAt = {}, uint32_t maxBlock = 1024) {
+               const ParamsAt& paramsAt = {}, uint32_t maxBlock = 1024, const eng::Resources* resources = nullptr,
+               const Before& before = {}) {
   Run res;
   eng::InterpretOptions io;
   io.maxBlockFrames = maxBlock;
   io.maxVoiceGroups = 1;
-  io.resources = &interp_test::tables().resources;
+  io.resources = resources != nullptr ? resources : &interp_test::tables().resources;
   io.sleep = mode;
   auto built = build ? build(c.sched, io) : eng::buildInterpreted(c.sched, io);
   if (!built.ok()) {
@@ -86,6 +89,7 @@ inline Run run(const interp_test::Compiled& c, eng::SleepMode mode, const Input&
     ctx.params = params.data();
     ctx.numParams = static_cast<uint32_t>(params.size());
     ctx.outSilent = outSilent.data();
+    if (before) ctx.viewArrived = before(t0);
     res.rtViolations += pq::alloc_trap::countRtViolations([&] {
       pq::DenormalGuard dg;
       img.process(ctx);
@@ -106,6 +110,43 @@ inline Run run(const interp_test::Compiled& c, eng::SleepMode mode, const Input&
   if (const eng::SleepStats* st = img.sleepStats()) res.stats = *st;
   return res;
 }
+
+// AQ.8 (graph/schedule.h "Sleep plan", SOURCES): what moves on its own only sets a coefficient here, or scales the input:
+// each patch falls asleep with its input. (They waited for the LFO, so a track with a swept filter never slept.)
+struct SweptPatch {
+  const char* name;
+  const char* text;
+};
+inline constexpr SweptPatch kSweptPatches[] = {
+    {"an LFO and the input's envelope on the cutoff", R"(
+patch Swept {
+  in    x : audio
+  param depth = 400 [0..900]
+  out   y : audio
+  lfo = sine(phasor(3Hz))
+  env = follow(abs(x), 5ms, 20ms)
+  a = svf(x, 1000 + depth * lfo + 800 * env, 0.7, 1, mode: 0, stages: 2)
+  y = svf(a, 1500 + depth * lfo, 2, 1, mode: 0, stages: 1)
+}
+)"},
+    {"an LFO times the input", R"(
+patch Ring {
+  in    x : audio
+  out   y : audio
+  lfo = sine(phasor(3Hz))
+  y = svf(lfo * x, 900, 0.7, 1, mode: 0, stages: 1) + z1(x * lfo) * 0.5
+}
+)"},
+    {"one plus an LFO times the input", R"(
+patch Trem {
+  in    x : audio
+  param depth = 0.5 [0..1]
+  out   y : audio
+  lfo = sine(phasor(3Hz))
+  y = svf((1 + depth * lfo) * x, 900, 0.7, 1, mode: 0, stages: 2)
+}
+)"},
+};
 
 // Equal as floats (±0 equal: a zero fill writes +0 where running would have computed −0).
 inline bool sameValues(const Run& a, const Run& b, std::string& where) {

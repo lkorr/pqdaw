@@ -250,4 +250,11 @@ bool baseRateNode(AtomId atom) noexcept {
          (m.kernel == dsp::Atom::Noise || dsp::kernelInfo(m.kernel).resource == dsp::Resource::SignalTap);
 }
 
+bool displayTap(AtomId atom) noexcept {
+  const KernelMapping& m = kernelMapping(atom);
+  if (m.lowering != Lowering::Kernel) return false;
+  const dsp::Resource r = dsp::kernelInfo(m.kernel).resource;
+  return r == dsp::Resource::SignalTap || r == dsp::Resource::VoiceTap;
+}
+
 }  // namespace pq::graph

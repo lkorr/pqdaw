@@ -2628,11 +2628,11 @@ private:
       return r != kNone && s.regions[r].kind == RegionKind::Block && s.regions[r].numSolves == 0;
     };
     std::vector<uint64_t> watch(numOps, 0);
-    for (uint32_t i = 0; i < numOps && s.watches.size() < kMaxWatches; ++i) {
+    for (uint32_t i = 0; i < numOps; ++i) {
       const Op& op = s.ops[i];
       if (op.kind == OpKind::Kernel && (op.kernel == dsp::Atom::SignalTap || op.kernel == dsp::Atom::TraceTap) &&
           op.resource != kNone && inBlock(i)) {
-        watch[i] = uint64_t{1} << s.watches.size();
+        watch[i] = uint64_t{1} << (s.watches.size() % kMaxWatches);
         s.watches.push_back(i);
       }
     }
@@ -2661,7 +2661,6 @@ private:
     for (const SolveEquation& e : s.equations) pin(e.lhs), pin(e.rhs);
     for (const Use& u : uses_)
       if (u.after || u.solve != kNone) pinned[u.val] = 1;
-    bool any = false;
     for (uint32_t i = numOps; i-- > 0;) {
       const Op& op = s.ops[i];
       if (watch[i] != 0 || !inBlock(i) || op.numOut == 0) continue;
@@ -2685,16 +2684,9 @@ private:
         }
         if (!ok) break;
       }
-      if (ok && w != 0) {
-        watch[i] = w;
-        any = true;
-      }
+      if (ok && w != 0) watch[i] = w;
     }
-    if (!any) {  // nothing feeds a tap alone: the taps check their rings themselves, as before
-      s.watches.clear();
-      return;
-    }
-    s.watchOf = std::move(watch);
+    s.watchOf = std::move(watch);  // (AQ.8: also when nothing feeds a tap alone: the sleep plan asks which ops are displays')
   }
 
   // CX.3 (schedule.h "Pass-through outputs"): the pass ops; their outputs get buffers of their own, live to the end.

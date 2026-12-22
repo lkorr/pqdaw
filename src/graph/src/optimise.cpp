@@ -1290,6 +1290,17 @@ private:
 
   // ---- DCE ----------------------------------------------------------------------------------------------------------
 
+  // AQ.8: whether instance `i` is, or is inside, a call that writes no displays (OptimiseOptions::untapped).
+  bool untapped(uint32_t i) const noexcept {
+    if (opt_.untapped.empty() || i >= tp_.instances.size()) return false;
+    for (; tp_.instances[i].parent != kNone; i = tp_.instances[i].parent)
+      if (tp_.instances[i].parent == 0) {
+        const NodeId call = tp_.instances[0].patch->node(tp_.instances[i].callNode).id;
+        return std::find(opt_.untapped.begin(), opt_.untapped.end(), call) != opt_.untapped.end();
+      }
+    return false;
+  }
+
   void eliminateDead() {
     const auto n = static_cast<uint32_t>(nodes_.size());
     live_.assign(n, 0);
@@ -1305,7 +1316,8 @@ private:
       if (!w.alive) continue;
       const bool root = w.kind == NodeKind::Output || w.kind == NodeKind::Export || w.kind == NodeKind::Param ||
                         w.kind == NodeKind::Input ||
-                        (w.kind == NodeKind::Atom && sigOf(w.atom).has(kSideEffect));
+                        (w.kind == NodeKind::Atom && sigOf(w.atom).has(kSideEffect) &&
+                         !(untapped(w.origin.instance) && displayTap(w.atom)));
       if (root) mark(v);
     }
     while (!stack_.empty()) {

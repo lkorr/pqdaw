@@ -309,8 +309,24 @@ uint32_t segmentOf(const Schedule& s, pq::dsp::Atom k) {
 }
 }  // namespace
 
+namespace {
+// AQ.8: every tap of kernel `k`: its segment stays awake while the tap is looked at although its input is silent.
+bool awakeWhileWatched(const Schedule& s, pq::dsp::Atom k) {
+  bool any = false;
+  for (uint32_t r = 0; r < s.regions.size(); ++r)
+    for (uint32_t i = s.regions[r].firstOp; i < s.regions[r].firstOp + s.regions[r].numOps; ++i) {
+      if (s.ops[i].kind != OpKind::Kernel || s.ops[i].kernel != k) continue;
+      any = true;
+      const uint32_t g = r < s.sleep.regions.size() ? s.sleep.regions[r].segment : kNone;
+      const uint64_t watch = i < s.watchOf.size() ? s.watchOf[i] : 0;
+      if (g != kNone && (watch == 0 || (s.sleep.segments[g].liveWatch & watch) != watch)) return false;
+    }
+  return any;
+}
+}  // namespace
+
 TEST_CASE("sleep plan (MX.10): an analysis tap sleeps only while what it records is silent — a tap after a per-sample "
-          "loop that an LFO drives stays awake; a tap of the silent input sleeps with it") {
+          "loop that an LFO drives stays awake (AQ.8: while somebody looks); a tap of the silent input sleeps with it") {
   {
     Compiled c;  // (a Math module with y[-1]: its face's tap reads the loop's output and the LFO it is fed)
     compile(c, R"(
@@ -324,8 +340,8 @@ patch Loop {
   y = x
 }
 )");
-    CHECK(segmentOf(c.sched, pq::dsp::Atom::SignalTap) == kNone);
-    CHECK(segmentOf(c.sched, pq::dsp::Atom::TraceTap) == kNone);
+    CHECK(awakeWhileWatched(c.sched, pq::dsp::Atom::SignalTap));
+    CHECK(awakeWhileWatched(c.sched, pq::dsp::Atom::TraceTap));
   }
   {
     Compiled c;  // a tap of the input (and of a delay of it): silent with it, so it sleeps with its segment
@@ -342,6 +358,46 @@ patch Quiet {
     REQUIRE(g != kNone);
     CHECK(c.sched.sleep.segments[g].numSources == 1);  // the root input
   }
+}
+
+TEST_CASE("sleep plan (AQ.8): a segment waits for what must be silent, not for what only sets a coefficient, scales it or "
+          "feeds a display") {
+  // Behind the voices' sum: an LFO and an envelope on a cutoff, an LFO times the sum — with and without a knob's ring that
+  // shows how far they move it. The sum is all the segment waits for; the ring adds what it shows while it is looked at.
+  const char* const filters[] = {"svf(x, 1000 + 400 * lfo + 500 * env, 0.7, 1, mode: 0, stages: 2)", "z1(lfo * x)",
+                                 "svf((1 + 0.5 * lfo) * x, 900, 0.7, 1, mode: 0, stages: 1)"};
+  for (const char* y : filters)
+    for (const bool ring : {false, true}) {
+      CAPTURE(std::string(y));
+      CAPTURE(ring);
+      Compiled c;
+      compile(c, std::string(R"(
+patch P {
+  out y : audio
+  x = voice_sum(sine(phasor(voice.hz)) * voice.velocity)
+  lfo = sine(phasor(1Hz))
+  env = follow(abs(x), 5ms, 200ms)
+)") + (ring ? "  t = trace_tap(1, 400 * lfo + 500 * env)\n" : "") + "  y = " + y + "\n}\n", true, true);
+      const Schedule& s = c.sched;
+      REQUIRE(!s.sleep.segments.empty());
+      REQUIRE(s.sleep.sourceWatch.size() == s.sleep.sources.size());
+      uint32_t always = 0, shown = 0;
+      uint64_t live = 0;
+      for (const SleepSegment& g : s.sleep.segments) {
+        for (uint32_t k = g.firstSource; k < g.firstSource + g.numSources; ++k) {
+          CHECK(s.sleep.sources[k].kind == Operand::Kind::Buffer);
+          always += s.sleep.sourceWatch[k] == 0 ? 1u : 0u;
+          shown += s.sleep.sourceWatch[k] != 0 ? 1u : 0u;
+        }
+        live |= g.liveWatch;
+      }
+      CHECK(always == s.sleep.segments.size());  // each: the sum alone
+      // The ring shows the LFO however silent the sum is: while it is looked at the LFO keeps the segment awake (a source
+      // when it is an earlier stage's, as here; a live value of the segment's own stage: liveWatch).
+      CAPTURE(live);
+      CAPTURE(shown);
+      CHECK((live != 0 || shown != 0) == ring);
+    }
 }
 
 // DQ.1a (pq/graph/schedule.h "Voice cones"): a keyed kit's pads are voice cones — per pad its condition (a bool of the

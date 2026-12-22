@@ -1037,6 +1037,7 @@ bool ImageHost::stages(const g::Schedule& s) {
         if (s.ops[i].kind != g::OpKind::Reduce) continue;
         const ReduceInfo& info = reduceInfos_[opInfo_[i]];
         ReduceInit init;
+        init.watch = s.watchOf.empty() ? 0 : s.watchOf[i];
         init.out = resolve(s.outputsOf(s.ops[i])[0], 0);
         init.pattern = info.outPattern;
         const float inf = std::numeric_limits<float>::infinity();
@@ -1282,10 +1283,13 @@ bool ImageHost::sleepLayout(const g::Schedule& s, SleepMode mode) {
     if (sg.stage >= s.stages.size() || s.stages[sg.stage].poly != g::Poly::Global) return fail("sleep segment outside a global stage");
     if (gi > 0 && sg.stage < plan.segments[gi - 1].stage) return fail("sleep segments out of stage order");
     if (sg.firstSource + sg.numSources > plan.sources.size() || sg.firstState + sg.numStates > plan.states.size() ||
-        sg.firstParam + sg.numParams > plan.params.size())
+        sg.firstParam + sg.numParams > plan.params.size() || plan.sourceWatch.size() != plan.sources.size() ||
+        plan.paramWatch.size() != plan.params.size())
       return fail("sleep segment out of range");
     SegRun r;
     r.stage = sg.stage;
+    r.liveWatch = sg.liveWatch;
+    r.displays = sg.liveWatch != 0;
     r.firstSource = static_cast<uint32_t>(segSources_.size());
     for (uint32_t k = sg.firstSource; k < sg.firstSource + sg.numSources; ++k) {
       const g::Operand& o = plan.sources[k];
@@ -1304,6 +1308,8 @@ bool ImageHost::sleepLayout(const g::Schedule& s, SleepMode mode) {
       } else {
         return fail("sleep source is neither an engine input nor a buffer");
       }
+      src.watch = plan.sourceWatch[k];
+      r.displays = r.displays || src.watch != 0;
       segSources_.push_back(src);
     }
     r.numSources = static_cast<uint32_t>(segSources_.size()) - r.firstSource;
@@ -1331,13 +1337,16 @@ bool ImageHost::sleepLayout(const g::Schedule& s, SleepMode mode) {
       ss.kind = st.kind;
       ss.atom = e.tag.kernel;
       ss.tail = std::max<uint32_t>(st.tail, 1u);
+      ss.watch = st.watch;
+      r.displays = r.displays || st.watch != 0;
       segStates_.push_back(ss);
     }
     r.numStates = static_cast<uint32_t>(segStates_.size()) - r.firstState;
     r.firstParam = static_cast<uint32_t>(segParams_.size());
     for (uint32_t k = sg.firstParam; k < sg.firstParam + sg.numParams; ++k) {
       if (plan.params[k] >= params_.size()) return fail("sleep param out of range");
-      segParams_.push_back(plan.params[k]);
+      segParams_.push_back({plan.params[k], plan.paramWatch[k]});
+      r.displays = r.displays || plan.paramWatch[k] != 0;
     }
     r.numParams = static_cast<uint32_t>(segParams_.size()) - r.firstParam;
     r.flag = reinterpret_cast<uint32_t*>(auxp + L_.sleepOff + gi);
@@ -1382,9 +1391,11 @@ bool ImageHost::sleepLayout(const g::Schedule& s, SleepMode mode) {
         auto* t = static_cast<TapRing*>(const_cast<void*>(resource(dsp::Resource::SignalTap, op.resource)));
         if (t != nullptr && std::find(segTaps_.begin() + segs_[gi].firstTap, segTaps_.end(), t) == segTaps_.end())
           segTaps_.push_back(t);
+        segs_[gi].tapWatch |= s.watchOf.empty() ? 0 : s.watchOf[i];
       }
     }
     segs_[gi].numTaps = static_cast<uint32_t>(segTaps_.size()) - segs_[gi].firstTap;
+    segs_[gi].displays = segs_[gi].displays || segs_[gi].numTaps != 0;
   }
   return true;
 }
@@ -1584,9 +1595,11 @@ bool ImageHost::regionFillsSilent(uint32_t region, uint32_t frames) const noexce
 bool ImageHost::segmentQuiescent(SegRun& g) noexcept {  // RT-safe
   g.clean = false;  // (it may set small / flushed)
   bool quiet = true;
+  // AQ.8: a state only an unwatched display reads: paused where it is, neither waited for nor touched.
+  const auto paused = [this](const SegState& st) noexcept { return st.watch != 0 && (st.watch & watchMask_) == 0; };
   for (uint32_t k = g.firstState; k < g.firstState + g.numStates; ++k) {
     SegState& st = segStates_[k];
-    if (st.flushed || (!quiet && st.kind != g::SleepStateKind::Delay)) continue;  // a delay keeps its scan current
+    if (st.flushed || paused(st) || (!quiet && st.kind != g::SleepStateKind::Delay)) continue;  // a delay keeps its scan current
     switch (st.kind) {
       case g::SleepStateKind::Memory:
         quiet = small(*reinterpret_cast<const float*>(st.ptr));
@@ -1634,7 +1647,7 @@ bool ImageHost::segmentQuiescent(SegRun& g) noexcept {  // RT-safe
   if (!quiet) return false;
   for (uint32_t k = g.firstState; k < g.firstState + g.numStates; ++k) {  // flush the ≤ ε residue
     SegState& st = segStates_[k];
-    if (st.flushed || st.kind == g::SleepStateKind::Converged) continue;
+    if (st.flushed || st.kind == g::SleepStateKind::Converged || paused(st)) continue;
     st.flushed = true;
     if (st.kind == g::SleepStateKind::Decay) {
       if (dsp::decayStateFlush(static_cast<dsp::Atom>(st.atom), st.ptr)) ++sleepStats_.flushes;  // ≤ ε → exactly 0
@@ -1660,7 +1673,8 @@ bool ImageHost::segmentQuiescent(SegRun& g) noexcept {  // RT-safe
       st.nonzeroPos = st.loudPos = w - reach;
     }
   }
-  if (!g.converges) return true;
+  // AQ.8: a watched display goes on (TapRing::hold) at what silence computes: one block of it first.
+  if (!g.converges && (g.tapWatch & watchMask_) == 0) return true;
   // AU.dsp (H4): the followers' inputs are the exact constants only in a block that ran from the flushed others.
   if (!g.settled) {
     g.settled = true;
@@ -1670,7 +1684,7 @@ bool ImageHost::segmentQuiescent(SegRun& g) noexcept {  // RT-safe
   // to ≤ ε toward 0 is set to 0; a lane already checked keeps its answer: the calls are idempotent).
   for (uint32_t k = g.firstState; k < g.firstState + g.numStates; ++k) {
     SegState& st = segStates_[k];
-    if (st.kind == g::SleepStateKind::Converged &&
+    if (st.kind == g::SleepStateKind::Converged && !paused(st) &&
         !dsp::convergeStateStill(static_cast<dsp::Atom>(st.atom), st.ptr, kSleepEpsilon))
       return false;
   }
@@ -1678,11 +1692,15 @@ bool ImageHost::segmentQuiescent(SegRun& g) noexcept {  // RT-safe
 }
 
 void ImageHost::decideSleep(uint32_t stage, const ProcessContext& ctx, uint32_t frames) noexcept {  // RT-safe
+  // AQ.8 (schedule.h "Displays"): what only displays read counts while one of them is watched this block.
+  const uint64_t watched = watchMask_;
+  const auto counts = [watched](uint64_t watch) noexcept { return watch == 0 || (watch & watched) != 0; };
   for (uint32_t gi = stageSegFirst_[stage]; gi < stageSegFirst_[stage + 1]; ++gi) {
     SegRun& g = segs_[gi];
-    bool silentIn = true;
+    bool silentIn = (g.liveWatch & watched) == 0;
     for (uint32_t k = g.firstSource; k < g.firstSource + g.numSources && silentIn; ++k) {
       const SegSource& src = segSources_[k];
+      if (!counts(src.watch)) continue;
       if (src.inSlot != g::kNone && ctx.inSilent != nullptr && src.inSlot < ctx.numIn && ctx.inSilent[src.inSlot] != 0) continue;
       const float* p = src.buf != nullptr ? src.buf : extPtr(src.ext, 0);
       silentIn = allSilent(p, src.perFrame == 0 ? 8u : frames * src.perFrame);
@@ -1695,9 +1713,10 @@ void ImageHost::decideSleep(uint32_t stage, const ProcessContext& ctx, uint32_t 
     // it awake no longer).
     bool changed = false;
     if (paramsChanged_)  // PX.3 (X8): else every paramChanged_ is 0 (begin())
-      for (uint32_t k = g.firstParam; k < g.firstParam + g.numParams && !changed; ++k) changed = paramChanged_[segParams_[k]] != 0;
+      for (uint32_t k = g.firstParam; k < g.firstParam + g.numParams && !changed; ++k)
+        changed = paramChanged_[segParams_[k].slot] != 0 && counts(segParams_[k].watch);
     if (changed && anyRamps_ && rampStage_[stage]) g.rampLeft = rampFrames_[stage];
-    changed = changed || g.rampLeft != 0 || (ctx.viewArrived && g.numTaps != 0);  // (BR22.F)
+    changed = changed || g.rampLeft != 0 || (ctx.viewArrived && g.displays);  // (BR22.F)
     if (!silentIn || changed) {
       if (g.asleep) ++sleepStats_.wakes, --asleepSegs_;
       g.asleep = false;
@@ -1909,6 +1928,7 @@ void ImageHost::zeroOutputs(const ProcessContext& ctx) noexcept {  // RT-safe
 void ImageHost::initReducers(const StageRun& st, uint32_t frames, bool zero) noexcept {  // RT-safe
   for (uint32_t k = st.firstReduce; k < st.firstReduce + st.numReduce; ++k) {
     const ReduceInit& ri = reduceInits_[k];
+    if (ri.watch != 0 && (ri.watch & watchMask_) == 0) continue;  // AQ.8: only unwatched displays would read it
     // DQ.1a: whole 8-float stores (a buffer is sized in 16-float units, layoutMemory: the rounded-up tail stays inside
     // it); the scalar loop was not vectorised (a 16-pad kit's 32 accumulators: 8 % of its block).
     const uint32_t count = ri.pattern ? 8u : (frames + 7u) & ~7u;
@@ -1963,7 +1983,7 @@ bool ImageHost::begin(const ProcessContext& ctx) noexcept {  // RT-safe
   if (!watchTaps_.empty()) {  // JF.1: which watched taps are read this block (one relaxed load each)
     uint64_t m = 0;
     for (size_t w = 0; w < watchTaps_.size(); ++w)
-      if (watchTaps_[w] != nullptr && watchTaps_[w]->wanted()) m |= uint64_t{1} << w;
+      if (watchTaps_[w] != nullptr && watchTaps_[w]->wanted()) m |= uint64_t{1} << (w % g::kMaxWatches);
     watchMask_ = m;
   }
   run_.sends = ctx.sends;

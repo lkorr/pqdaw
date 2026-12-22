@@ -284,3 +284,132 @@ patch Echo {
   CHECK_MESSAGE(sameValues(loudOn, loudShadow, where), where);
   CHECK(firstSleepFrame(loudOn) > 4800 + 24000);  // the echo decays below ε, then the reach passes
 }
+
+TEST_CASE("silence (AQ.8): a filter swept by an LFO and by its input's envelope sleeps with its input, and so does what an "
+          "LFO scales") {
+  const std::vector<uint32_t> blocks{64, 37, 1, 100, 13};
+  for (const SweptPatch& p : kSweptPatches) {
+    CAPTURE(std::string(p.name));
+    const interp_test::Compiled c = interp_test::compileText(p.text);
+    const Run on = run(c, eng::SleepMode::On, burst(), 130000, blocks, interp_test::rigImageBuilder());
+    const Run shadow = run(c, eng::SleepMode::Shadow, burst(), 130000, blocks, interp_test::rigImageBuilder());
+    const Run off = run(c, eng::SleepMode::Off, burst(), 130000, blocks, interp_test::rigImageBuilder());
+    REQUIRE(on.error.empty());
+    REQUIRE(shadow.error.empty());
+    CHECK(on.stats.sleeps >= 2);  // after each burst
+    CHECK(on.stats.wakes >= 1);
+    CHECK(on.stats.asleepBlocks > 500);
+    CHECK(shadow.stats.violations == 0);
+    // (Not bit for bit: a moving filter designs its first frame after a sleep exactly and interpolates from other frames
+    // than one that ran on; never at a cutoff of before the sleep.)
+    CHECK(maxAbsDiff(on, shadow) <= 1e-6);
+    CHECK(on.out[0][kResume + 64] != 0.0f);
+    CHECK(maxAbsDiff(on, off) <= 4e-6);
+    CHECK(on.rtViolations == 0);
+  }
+}
+
+TEST_CASE("silence (AQ.8): an effect of two channels keeps running while one of them sounds") {
+  // The left input falls silent, the right one is a tone that never does. The plan asked only for the left one: the
+  // effect slept, and the right channel with it.
+  for (const char* fx : {"d = widen(x, n, 0.5)\n  y = d.right", "y = transient(x, n, 0.5)",
+                         "d = crossover(x, n, bands: 2, slope: 12, f1: 1000, f2: 2000, f3: 4000, f4: 8000)\n  y = channel(d, 1)"}) {
+    CAPTURE(std::string(fx));
+    const interp_test::Compiled c = interp_test::compileText(std::string("patch Two {\n  in  x : audio\n  out y : audio\n"
+                                                                         "  n = sine(phasor(440Hz))\n  ") + fx + "\n}\n");
+    const Run on = run(c, eng::SleepMode::On, burst(), 60000, {64}, interp_test::rigImageBuilder());
+    const Run off = run(c, eng::SleepMode::Off, burst(), 60000, {64}, interp_test::rigImageBuilder());
+    REQUIRE(on.error.empty());
+    std::string where;
+    CHECK_MESSAGE(sameValues(on, off, where), where);
+  }
+}
+
+namespace {
+// The newest `n` frames of a ring.
+std::vector<float> newest(const pq::TapRing& r, uint32_t n) {
+  std::vector<float> x(n);
+  const uint64_t w = r.written();
+  if (w < n || r.read(0, w - n, n, x.data()) != n) return {};
+  return x;
+}
+}  // namespace
+
+TEST_CASE("silence (AQ.8): a display keeps nothing awake unless somebody looks; looked at, it goes on at what silence gives, "
+          "follows a param, and stays awake while an LFO moves it") {
+  // A driven knob's ring: an offset (a param) and the input's envelope move a cutoff. At rest it is offset / 2.
+  const interp_test::Compiled c = interp_test::compileText(R"(
+patch Knob {
+  in    x : audio
+  param offset = 0.25 [0..1]
+  out   y : audio
+  moved = offset * 0.5 + 0.1 * follow(abs(x), 5ms, 20ms)
+  t = trace_tap(1, moved)
+  y = svf(x, 500 + 1000 * moved, 0.7, 1, mode: 0, stages: 1)
+}
+)");
+  constexpr uint64_t kMove = 60000, kEnd = 70000;
+  constexpr uint32_t kCap = 1u << 17;
+  auto params = [](uint64_t t, std::vector<float>& p) { p[0] = t < kMove ? 0.25f : 0.75f; };
+  auto play = [&](pq::TapRing& ring, uint64_t frames, const Before& before) {
+    std::vector<pq::TapRing*> rings = {nullptr, &ring};
+    eng::Resources res = interp_test::tables().resources;
+    res.signalTaps = rings;
+    const Run r = run(c, eng::SleepMode::On, burst(), frames, {64}, interp_test::rigImageBuilder(), params, 1024, &res, before);
+    REQUIRE(r.error.empty());
+    CHECK(r.rtViolations == 0);
+    return r;
+  };
+  pq::TapRing unseen(1, kCap, 1024), seen(1, kCap, 1024), late(1, kCap, 1024);
+  const Run a = play(unseen, kEnd, {});
+  CHECK(unseen.written() == 0);
+  CHECK(a.stats.sleeps == 1);
+  seen.addReader();
+  const Run b = play(seen, kEnd, {});
+  std::string where;
+  CHECK_MESSAGE(sameValues(a, b, where), where);  // looking changes nothing heard
+  CHECK(seen.written() == kEnd);
+  CHECK(b.stats.sleeps >= 2);  // asleep after the burst and again after the move
+  std::vector<float> all(kEnd);
+  REQUIRE(seen.read(0, 0, kEnd, all.data()) == kEnd);
+  float peak = 0.0f;
+  for (uint32_t t = 0; t < 4800; ++t) peak = std::max(peak, all[t]);
+  CHECK(peak > 0.15f);                                   // the envelope moved it
+  CHECK(all[kMove - 1] == doctest::Approx(0.125));       // silence: the offset alone, not 0
+  CHECK(all[kEnd - 1] == doctest::Approx(0.375));        // the param moved while it slept
+  // Somebody begins to look while all of it sleeps: its segment runs one block, the ring stands at the offset.
+  const Run d = play(late, 50048, [&](uint64_t t) {
+    if (t != 49984) return false;
+    late.addReader();
+    return true;
+  });
+  CHECK(d.stats.asleepBlocks > 0);
+  const std::vector<float> n = newest(late, 32);
+  REQUIRE(n.size() == 32);
+  CHECK(n.back() == doctest::Approx(0.125));
+  // An LFO moves it: while somebody looks the ring shows it in silence too. Alone, it and the ring run outside the filter's
+  // segment, which sleeps either way; with the input's envelope added, the sum is the segment's: awake while somebody
+  // looks, asleep while nobody does.
+  const std::string lfo = "0.5 * sine(phasor(10Hz))";
+  for (const bool envelope : {false, true})
+    for (const bool looked : {false, true}) {
+      CAPTURE(envelope);
+      CAPTURE(looked);
+      const interp_test::Compiled m = interp_test::compileText(
+          "patch Knob {\n  in    x : audio\n  out   y : audio\n  moved = " + lfo +
+          (envelope ? " + 0.1 * follow(abs(x), 5ms, 20ms)" : "") +
+          "\n  t = trace_tap(1, moved)\n  y = svf(x, 1000 + 500 * moved, 0.7, 1, mode: 0, stages: 1)\n}\n");
+      pq::TapRing ring(1, kCap, 1024);
+      if (looked) ring.addReader();
+      std::vector<pq::TapRing*> rings = {nullptr, &ring};
+      eng::Resources res = interp_test::tables().resources;
+      res.signalTaps = rings;
+      const Run r = run(m, eng::SleepMode::On, burst(), kEnd, {64}, interp_test::rigImageBuilder(), {}, 1024, &res);
+      REQUIRE(r.error.empty());
+      CAPTURE(r.stats.asleepBlocks);
+      CHECK((r.stats.asleepBlocks > 500) == !(looked && envelope));
+      const std::vector<float> x = newest(ring, 9600);
+      REQUIRE(x.empty() == !looked);
+      if (looked) CHECK(*std::max_element(x.begin(), x.end()) - *std::min_element(x.begin(), x.end()) > 0.95f);
+    }
+}
