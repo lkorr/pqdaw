@@ -1402,9 +1402,11 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **GU3 👁 Groove mode (plan docs/plans/GU3.md): G shows lines on the rows and the window; every groove of the selection has its row; colour = settings; copy and paste of grooves**
 - [x] **BR22.K Crash of 2026-12-20 21:03 (dump pqdaw.exe.30748): an uncaught C++ exception on the main thread, RtMidi `midiInUnprepareHeader` on the stack: closing a MIDI input must not end the app**
 - [x] **BR22.L 👁 Groove circle: the note markers on the circle drag (ticket 2026-12-22_07-44-57). Left from the song: Tab "eq" / "delay" + Enter picks the module, not the atom; an invalid Math equation is kept when the field loses focus; the control bar fits at 960 px; opening the circuit does not mark the project modified; a project opens zoomed to its content; roll zoom keys and Shift+Up keep the notes in view; module inner parts out of the automation menu**
-- [ ] **BR22.M Audit findings, sound and data loss first: undo of an added plugin instrument, gaps on a re-route, a take lost to Esc, groove applied twice, plugin tails and editor clicks, Resampling with plugins, OS on sample devices** (audit list, docs/reviews/AQ.md)
+- [x] **BR22.M Audit findings, sound and data loss first: undo of an added plugin instrument, gaps on a re-route, a take lost to Esc, groove applied twice, plugin tails and editor clicks, Resampling with plugins, OS on sample devices** (audit list, docs/reviews/AQ.md)
 - [ ] **BR22.N A click when a JIT image replaces a quick-tier one** (SW.B3 fuzz, tiered, PQ_FUZZ_ONLY=2026-12-21_00-39-42: about 1 run in 4, step 0.047-0.056 around 0.003; older than BR22.F; first find out whether it is a note onset in the window or a real click)
 - [ ] **BR22.O Thread priorities of the UI, pacer and analysis threads** (891f993f2 on task/BR22.F-displays: merge only after AQ.3, and only if the frame drops of 12-21_22-52-29 remain)
+- [ ] **BR22.P "The JIT did not settle in 180 s"** (SW.B3 fuzz, tiered, seed 393, project 2026-12-21_20-23-15: in many full runs of three builds, never alone in 43 runs; with BR22.N, whose click also came once in fixed/2026-12-17_22-03-02)
+- [ ] **BR22.Q Resampling: the second master only while the track is armed or monitors In, with its own plugin instances** (Q?-BR22.M-a, options c + b)
 
 ## AF · Auto-flatten heavy tracks in the background (plan docs/plans/AF.md; user, 2026-12-22)
 - [ ] **AF.0 Freeze: feedback-loop oversampling in renders, no gap at loop wraps, no unread clip renders, costs per frame**
