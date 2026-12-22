@@ -175,7 +175,7 @@ Image modulePanelImage(bool vca, bool dcOn = false) {
   panel::PanelHost* host = nullptr;
   ChordVoices chord;
   auto face = std::make_unique<panel::GroupPanelFace>(
-      panel::docPanelSource(ctx, g),
+      panel::docPanelSource(ctx, g, false),
       std::make_unique<VoicedTarget>(panel::makeDocPanelTarget(ctx, g, [&host]() -> Widget* { return host; }), &chord));
   panel::GroupPanelFace* f = face.get();
   host = &d.setRoot<panel::PanelHost>("panel", std::move(face));

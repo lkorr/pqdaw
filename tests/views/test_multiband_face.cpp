@@ -94,7 +94,7 @@ struct Rig {
     CHECK(doc::bindingsProblem(doc::findTrackPtr(*ctx.doc(), track)->devices, group, *panel) == "");
     d = std::make_unique<TestDriver>(static_cast<uint32_t>(panel->width * kScale), static_cast<uint32_t>(panel->height * kScale), kScale);
     panel::PanelHost* host = nullptr;
-    auto f = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, group),
+    auto f = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, group, false),
                                                      panel::makeDocPanelTarget(ctx, group, [&host]() -> Widget* { return host; }));
     face = f.get();
     host = &d->setRoot<panel::PanelHost>("panel", std::move(f));

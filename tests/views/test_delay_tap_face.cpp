@@ -176,7 +176,7 @@ Image panelImage(const doc::DelayTapOptions& o, float width = 0.0f, bool micro =
     REQUIRE(ctx.store().dispatch(e->command).ok());
   }
   if (width > 0.0f) {
-    panel::GroupPanelFace f(panel::docPanelSource(ctx, r.group), panel::makeDocPanelTarget(ctx, r.group, {}));
+    panel::GroupPanelFace f(panel::docPanelSource(ctx, r.group, false), panel::makeDocPanelTarget(ctx, r.group, {}));
     f.setOwner(r.group);
     REQUIRE(f.stretchX().has_value());
     REQUIRE(f.stretchTo(width));
@@ -186,7 +186,7 @@ Image panelImage(const doc::DelayTapOptions& o, float width = 0.0f, bool micro =
   const float scale = 2.0f;
   TestDriver d(static_cast<uint32_t>(p->width * scale), static_cast<uint32_t>(p->height * scale), scale);
   panel::PanelHost* host = nullptr;
-  auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, r.group),
+  auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, r.group, false),
                                                       panel::makeDocPanelTarget(ctx, r.group, [&host]() -> Widget* { return host; }));
   host = &d.setRoot<panel::PanelHost>("panel", std::move(face));
   d.tree().layoutNow();

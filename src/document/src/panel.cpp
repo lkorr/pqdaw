@@ -198,16 +198,16 @@ FoldLayout foldLayout(const Panel& p, const std::function<bool(const PanelElemen
 }
 
 Panel withStrip(const Panel& p, DeviceId group, DeviceId mixBlock) {
-  // A ROUND face (its first element a circle: the Phase Accumulator, a Math op's face) keeps its shape: no strip (its
+  // A ROUND face (its first element a circle or an ellipse: the Phase Accumulator, a Math op, the Sampler) keeps its shape: no strip (its
   // group's Oversample stays in the group's context menu).
-  if (!p.elements.empty() && p.elements.front().kind == "shape" && p.elements.front().text("shape", "") == "circle") return p;
+  if (!p.elements.empty() && p.elements.front().kind == "shape" &&
+      (p.elements.front().text("shape", "") == "circle" || p.elements.front().text("shape", "") == "ellipse"))
+    return p;
   Panel q = p;
   const float top = p.height, width = std::max(p.width, kStripOsW + 16.0f);
   q.width = width;
   q.height = p.height + kStripH;
-  uint32_t id = 0;
   for (PanelElement& e : q.elements) {
-    id = std::max(id, e.id);
     // A background covering the panel (its plate) covers the strip too.
     if (e.x <= 0.5f && e.y <= 0.5f && e.w >= p.width - 0.5f && e.h >= p.height - 0.5f && e.kind == "shape") {
       e.w = std::max(e.w, width);
@@ -216,7 +216,7 @@ Panel withStrip(const Panel& p, DeviceId group, DeviceId mixBlock) {
   }
   const float osX = width - 8.0f - kStripOsW;
   PanelElement os;
-  os.id = id + 2;
+  os.id = kStripOsId;
   os.kind = "menu";
   os.x = osX;
   os.y = top + kStripPad;
@@ -227,7 +227,7 @@ Panel withStrip(const Panel& p, DeviceId group, DeviceId mixBlock) {
   os.setField(styleNumber(std::string(kStripField), 1.0));
   if (mixBlock.valid()) {
     PanelElement mix;
-    mix.id = id + 1;
+    mix.id = kStripMixId;
     mix.kind = "slider";
     mix.x = 8.0f;
     mix.y = top + kStripPad;

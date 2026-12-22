@@ -366,7 +366,7 @@ struct FaceRig {
     // (TI.1: the target asks for the host whenever it needs the clipboard or a menu — a member, not a local of this
     // constructor: the lambda outlives it)
     auto f = std::make_unique<panel::GroupPanelFace>(
-        panel::docPanelSource(ctx, g),
+        panel::docPanelSource(ctx, g, false),
         std::make_unique<FeedTarget>(panel::makeDocPanelTarget(ctx, g, [this]() -> Widget* { return host; }), feed.get(), &cabled));
     face = f.get();
     host = &d->setRoot<panel::PanelHost>("panel", std::move(f));

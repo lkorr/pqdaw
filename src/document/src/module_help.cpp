@@ -18,6 +18,9 @@ struct Help {
 
 // (Lines end without a full stop: the info view adds ". Now: <value> …".)
 constexpr Help kHelp[] = {
+    // ---- The strip under every group's face (BR21.B; panel.h "The strip"): module "*" ----
+    {"*", "strip mix", "The mix of what goes into the module and what comes out of it (100 %: only the processed signal)"},
+    {"*", "oversample", "Runs the module at 2, 4 or 8 times the sample rate (less aliasing, more CPU, a little latency)"},
     // ---- Phase Accumulator / VCA (GU.4) ----
     {"phase_acc", "Frequency", "The phase's rate, added to what reaches In (a note's Hz); a cable may take it below 0, running the phase backwards"},
     {"phase_acc", "Pitch", "Transposes the frequency in cents (1200 = an octave)"},
@@ -102,7 +105,6 @@ constexpr Help kHelp[] = {
     {"saturator", "Drive", "Gain into the curve: more drive, more distortion"},
     {"saturator", "Output", "Gain after the curve"},
     {"saturator", "Soft Clip", "A soft clipper after the output, keeping peaks under full scale"},
-    {"saturator", "Dry/Wet", "The mix of the unprocessed and the saturated signal"},
     // ---- LFO ----
     {"lfo", "Shape", "The wave: Sine, Triangle, Saw Up, Saw Down, Square, Random (a value held per cycle) or Wander (gliding random)"},
     {"lfo", "Sync", "Hz: a free rate; ♪: locked to the song in note values"},
@@ -124,7 +126,6 @@ constexpr Help kHelp[] = {
     {"auto_pan", "Amount", "How deep the LFO pans or tremolos"},
     {"auto_pan", "Invert", "Flips the LFO's sign: the movement runs the other way"},
     {"auto_filter", "Drive", "Pushes the input into a soft clip before the filter (0: off)"},
-    {"auto_filter", "Dry/Wet", "The mix of the unfiltered and the filtered signal"},
     {"auto_filter", "LFO Amount", "How far the LFO sweeps the filter's frequency (0: off)"},
     {"auto_filter", "Env Amount", "How far the input's envelope sweeps the filter's frequency, up or down (0: off)"},
     {"chorus", "Mode", "Classic: one modulated delay; Ensemble: three voices at spread phases; Vibrato: only the modulated pitch"},
@@ -135,7 +136,6 @@ constexpr Help kHelp[] = {
     {"chorus", "Width", "The stereo width of the wet signal"},
     {"chorus", "High-pass", "Cuts the lows from the wet signal below this frequency"},
     {"chorus", "Warmth", "Soft distortion and a low pass on the wet signal (0: off)"},
-    {"chorus", "Dry/Wet", "The mix of the dry and the chorused signal"},
     {"phaser", "Mode", "Phaser: swept notches; Flanger: a swept short delay with feedback; Doubler: a short swept delay without feedback"},
     {"phaser", "Notches", "How many notches the phaser sweeps"},
     {"phaser", "Center", "The frequency the phaser's notches sweep around"},
@@ -147,7 +147,6 @@ constexpr Help kHelp[] = {
     {"phaser", "Env Amount", "How far the input's envelope sweeps the effect, up or down"},
     {"phaser", "Safe Bass", "Keeps the lows below this frequency out of the effect"},
     {"phaser", "Warmth", "Soft distortion and a low pass on the wet signal (0: off)"},
-    {"phaser", "Dry/Wet", "The mix of the dry and the processed signal"},
     {"eq_three", "Low", "The gain of the band below FreqLow"},
     {"eq_three", "Mid", "The gain of the band between FreqLow and FreqHigh"},
     {"eq_three", "High", "The gain of the band above FreqHigh"},
@@ -168,7 +167,6 @@ constexpr Help kHelp[] = {
     {"eq", "Edit Chain", "Which chain the band strip shows: the left / mid one or the right / side one"},
     {"eq", "oversample", "Runs the EQ at 2, 4 or 8 times the sample rate (truer curves near the top, more CPU, a little latency)"},
     {"eq_band", "oversample", "Runs the band at 2, 4 or 8 times the sample rate (truer curve near the top, more CPU, a little latency)"},
-    {"math", "oversample", "Runs the equation at 2 or 4 times the sample rate (less aliasing from sharp functions, more CPU, a little latency)"},
     // ---- Dynamics ----
     {"compressor", "Threshold", "The level above which the gain is reduced (below which, in Expand)"},
     {"compressor", "Ratio", "How strongly: at 4, a signal 4 dB over the threshold comes out 1 dB over"},
@@ -177,7 +175,6 @@ constexpr Help kHelp[] = {
     {"compressor", "Auto", "Auto release: short peaks recover fast, long compression lets go slowly"},
     {"compressor", "Knee", "Softens the turn at the threshold over this many dB"},
     {"compressor", "Makeup", "Gain after the compression, to bring the level back up"},
-    {"compressor", "Dry/Wet", "The mix of the uncompressed and the compressed signal (parallel compression)"},
     {"compressor", "Detector", "Peak: follows each sample's peak; RMS: follows the average power over 5 ms"},
     {"compressor", "Law", "Compress: reduces above the threshold; Expand: reduces below it (downward expansion)"},
     {"compressor", "Envelope", "Log: the attack and release run in dB (smooth on loud peaks); Lin: on the level itself"},

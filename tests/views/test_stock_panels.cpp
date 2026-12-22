@@ -89,7 +89,7 @@ Image presetPanelImage(doc::ModuleKind k, bool onAudioPath = false) {
   const float scale = 2.0f;
   TestDriver d(static_cast<uint32_t>(p->width * scale), static_cast<uint32_t>(p->height * scale), scale);
   panel::PanelHost* host = nullptr;
-  auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, g),
+  auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, g, false),
                                                       panel::makeDocPanelTarget(ctx, g, [&host]() -> Widget* { return host; }));
   host = &d.setRoot<panel::PanelHost>("panel", std::move(face));
   d.tree().layoutNow();
@@ -135,7 +135,7 @@ TEST_CASE("EQ.3 doc target: run() dispatches an op as one undo step (a refusal i
   };
   const doc::TrackId t = run(doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Audio, {}, "A")).tracks.at(0);
   const doc::DeviceId eq = run(doc::ops::pasteBlocks(*st.current(), st.ids(), t, doc::moduleBlocks(doc::ModuleKind::Eq))).devices.at(0);
-  panel::GroupPanelFace face(panel::docPanelSource(ctx, eq), panel::makeDocPanelTarget(ctx, eq, []() -> Widget* { return nullptr; }));
+  panel::GroupPanelFace face(panel::docPanelSource(ctx, eq, false), panel::makeDocPanelTarget(ctx, eq, []() -> Widget* { return nullptr; }));
   face.sync();
   panel::PanelTarget& target = face.target();
   // The Type menus of chain c's bands (EQ.4: `bandtype` glyph menus): their elements' indices.
@@ -219,7 +219,8 @@ struct ModuleRig {
   std::unique_ptr<TestDriver> d;
   panel::PanelHost* host = nullptr;
   doc::DeviceId g;
-  explicit ModuleRig(doc::ModuleKind kind = doc::ModuleKind::PhaserFlanger) {
+  // `strip`: the module's whole face (BR21.B: Mix and OS under its panel); else the panel alone.
+  explicit ModuleRig(doc::ModuleKind kind = doc::ModuleKind::PhaserFlanger, bool strip = false) {
     ctx.setDeviceLibrary(&devLib());
     doc::DocumentStore& st = ctx.store();
     auto run = [&](const doc::ops::EditResult& e) {
@@ -241,8 +242,8 @@ struct ModuleRig {
         kind == doc::ModuleKind::EnvelopeFollower)
       CHECK(gd->panel->fit);  // (PU.1 / PU.2: an Envelope fold; PU.3: a Sidechain fold)
     CHECK(doc::bindingsProblem(doc::findTrackPtr(*ctx.doc(), t)->devices, g, *gd->panel) == "");
-    d = std::make_unique<TestDriver>(static_cast<uint32_t>(gd->panel->width * 2.0f), static_cast<uint32_t>(gd->panel->height * 2.0f), 2.0f);
-    auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, g),
+    d = std::make_unique<TestDriver>(static_cast<uint32_t>(gd->panel->width * 2.0f), static_cast<uint32_t>((gd->panel->height + (strip ? doc::kStripH : 0.0f)) * 2.0f), 2.0f);
+    auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, g, strip),
                                                         panel::makeDocPanelTarget(ctx, g, [this]() -> Widget* { return host; }));
     host = &d->setRoot<panel::PanelHost>("panel", std::move(face));
     d->tree().layoutNow();
@@ -574,6 +575,53 @@ TEST_CASE("PU.2 Chorus-Ensemble panel (real dispatch): Vibrato keeps Feedback; n
   r.click(tabs, 2.5f / 3.0f, 0.5f);
   CHECK(r.el(tabs).selection(r.face().target()).value_or(-1.0) == 2.0);
   CHECK(r.shown(knobNamed(r, "Feedback")));
+}
+
+// BR21.B: the strip under every module's face, through the host.
+TEST_CASE("BR21.B strip (real dispatch): Mix drags (one undo step, the face's elements live through it), OS picks 2x; a source "
+          "has OS alone; a drag on the panel above crosses its edits") {
+  {
+    ModuleRig r(doc::ModuleKind::PhaserFlanger, true);
+    const doc::DocumentStore& st = r.ctx.store();
+    r.face().sync();
+    const doc::DeviceLoc loc = doc::findDevice(*r.ctx.doc(), r.g);
+    const doc::Device* m = doc::groupMixBlockOf(*loc.track, r.g);
+    REQUIRE(m != nullptr);
+    const doc::DeviceId mix = m->id;
+    const auto units = [&] { return doc::valueBlockUnits(*doc::findDevice(*r.ctx.doc(), mix).device); };
+    CHECK(r.shown(doc::kStripMixId));
+    CHECK(r.shown(doc::kStripOsId));
+    CHECK(r.el(doc::kStripMixId).rect().y0 > r.el(kPfFold).rect().y1);  // under the folded section
+    const panel::Element* before = &r.el(doc::kStripMixId);
+    const double at = units();
+    const size_t h0 = st.history().cursor();
+    const Rect s = r.el(doc::kStripMixId).rect();
+    const Vec2 from = r.host->transform().map({(s.x0 + s.x1) * 0.5f, (s.y0 + s.y1) * 0.5f});
+    r.d->drag(from, {from.x - 80.0f, from.y}, 8);
+    r.d->step();
+    CHECK(units() < at - 0.05);
+    CHECK(st.history().cursor() == h0 + 1);
+    CHECK(&r.el(doc::kStripMixId) == before);
+    REQUIRE(r.ctx.undo());
+    CHECK(units() == doctest::Approx(at));
+    r.click(doc::kStripOsId, 0.5f, 0.5f);
+    CHECK(r.d->press("Down") != KeyResult::Unhandled);
+    CHECK(r.d->press("Enter") != KeyResult::Unhandled);
+    r.d->step();
+    CHECK(doc::groupOversampleFactor(*doc::findDevice(*r.ctx.doc(), r.g).device) == 2);
+    // A knob above it, dragged while the module is oversampled: one step.
+    const size_t h1 = st.history().cursor();
+    const Rect k = r.el(kPfCenter).rect();
+    const Vec2 c = r.host->transform().map({(k.x0 + k.x1) * 0.5f, (k.y0 + k.y1) * 0.5f});
+    r.d->drag(c, {c.x, c.y - 40.0f}, 8);
+    r.d->step();
+    CHECK(st.history().cursor() == h1 + 1);
+  }
+  {
+    ModuleRig r(doc::ModuleKind::Lfo, true);
+    CHECK(r.face().indexOf(doc::kStripMixId) < 0);
+    CHECK(r.shown(doc::kStripOsId));
+  }
 }
 
 // PU.2: the Auto Filter folded and open, the Chorus in Vibrato (the driver at the shown size, 2x).

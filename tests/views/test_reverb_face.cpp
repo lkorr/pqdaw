@@ -201,7 +201,7 @@ Image faceImage() {
   constexpr float kScale = 2.0f;
   TestDriver d(static_cast<uint32_t>(p->width * kScale), static_cast<uint32_t>(p->height * kScale), kScale);
   panel::PanelHost* host = nullptr;
-  auto f = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, g),
+  auto f = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, g, false),
                                                    panel::makeDocPanelTarget(ctx, g, [&host]() -> Widget* { return host; }));
   host = &d.setRoot<panel::PanelHost>("panel", std::move(f));
   d.tree().layoutNow();
@@ -237,8 +237,8 @@ TEST_CASE("reverb: Tab, the name, Enter places it; the preset chip, the N chip a
     CAPTURE(i);
     const size_t h0 = u.history();
     const double before = u.units(knobs[i]);
-    const Vec2 k = u.at(g, knob(i));
-    u.d.drag(k, {k.x, k.y - 30.0f}, 8);
+    const Vec2 k = i < 5 ? u.at(g, knob(i)) : u.at(g, {u.node(g).w * 0.3f, u.node(g).h - 0.5f * doc::kStripH});  // (BR21.B: Mix is the strip's)
+    u.d.drag(k, i < 5 ? Vec2{k.x, k.y - 30.0f} : Vec2{k.x + 30.0f, k.y}, 8);
     u.settle();
     CHECK(u.units(knobs[i]) > before);
     CHECK(u.history() == h0 + 1);

@@ -70,7 +70,7 @@ struct Standalone {
   explicit Standalone(float scale) : d(static_cast<uint32_t>(480 * scale), static_cast<uint32_t>(220 * scale), scale) {
     ctx.setDeviceLibrary(&devLib());
     REQUIRE(buildPanelProject(ctx.store(), &ids).ok());
-    auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, ids.group),
+    auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, ids.group, false),
                                                         panel::makeDocPanelTarget(ctx, ids.group, [this]() -> Widget* { return host; }));
     host = &d.setRoot<panel::PanelHost>("panel", std::move(face));
     d.tree().layoutNow();
@@ -286,9 +286,11 @@ TEST_CASE("group panels: a closed group with a panel is its panel in the circuit
   CHECK(n.groupPanel);
   CHECK(n.mini.empty());
   CHECK(n.w == doctest::Approx(480.0f));
-  CHECK(n.h == doctest::Approx(220.0f));
+  CHECK(n.h == doctest::Approx(220.0f + doc::kStripH));  // (BR21.B: the strip under it)
   panel::GroupPanelFace& f = u.face();
-  CHECK(f.elementCount() == doc::findDevice(*u.ctx.doc(), u.ids.group).device->panel->elements.size());
+  const size_t strip = f.indexOf(doc::kStripMixId) >= 0 ? 2 : 1;  // OS, and Mix where the group has a Mix block
+  CHECK(f.indexOf(doc::kStripOsId) >= 0);
+  CHECK(f.elementCount() == doc::findDevice(*u.ctx.doc(), u.ids.group).device->panel->elements.size() + strip);
   // Every element removed (one step): the miniature again; undo: the panel again.
   std::vector<uint32_t> all;
   for (const doc::PanelElement& e : u.dev(u.ids.group).panel->elements) all.push_back(e.id);
@@ -585,7 +587,7 @@ TEST_CASE("group panels: a deleted block takes its elements off the face (undo b
   REQUIRE(copy.valid());
   const doc::Device& g2 = u.dev(copy);
   REQUIRE(g2.panel != nullptr);
-  CHECK(g2.panel->elements.size() == n0);
+  CHECK(g2.panel->elements.size() == u.dev(u.ids.group).panel->elements.size());
   for (const doc::PanelElement& e : g2.panel->elements)
     for (const doc::Binding& bd : e.bindings) {
       const bool inside = doc::groupContains(doc::findTrackPtr(*u.ctx.doc(), u.ids.keys)->devices, copy, bd.device) || bd.device == copy;

@@ -199,11 +199,13 @@ FoldLayout foldLayout(const Panel& p, const std::function<bool(const PanelElemen
 // bound to the group's Mix block, model.h kGroupMixSetting: 0 … 100 %, a knob like any — automation, MIDI learn, a
 // cable onto it) and an OS selector (a "menu" bound to the group's kGroupOversample setting: 1× / 2× / 4× / 8×). A group
 // without a Mix block (no audio In: a source, an LFO) shows OS alone. The elements carry kStripField (they sit under
-// every fold), ids above the panel's own. withStrip is the one place it is made (the views' docPanelSource); a round face
-// (its first element a circle shape: the Phase Accumulator, a Math op's round face) has none.
+// every fold) and ids of their own (kStripMixId / kStripOsId: a panel may use ranges of ids for what it adds later, the
+// Math module's rows). withStrip is the one place it is made (the views' docPanelSource); a round face
+// (its first element a circle or ellipse shape: the Phase Accumulator, a Math op's round face, the Sampler's oval) has none.
 inline constexpr float kStripH = 22.0f;
 inline constexpr float kStripPad = 3.0f;  // the strip's elements: kStripPad under its top
 inline constexpr float kStripOsW = 44.0f;
+inline constexpr uint32_t kStripMixId = 0x7FFF0001u, kStripOsId = 0x7FFF0002u;
 inline constexpr std::string_view kStripOsItems = "1×|2×|4×|8×";
 Panel withStrip(const Panel& p, DeviceId group, DeviceId mixBlock);
 struct Track;

@@ -792,8 +792,8 @@ Status buildFreeRackProject(doc::DocumentStore& store, uint32_t lfos, FreeRackId
   // The free devices: LFOs, each wired onto a knob of the chain (in turn through these: the modules' value blocks), and
   // a Wavetable whose audio feeds the second Saturator's input (a wire into an input), its position moved by the first
   // LFO.
-  static constexpr std::pair<int, const char*> kTargets[] = {{0, "Drive"},   {1, "Output"},  {2, "Width"}, {1, "Dry/Wet"},
-                                                             {0, "Dry/Wet"}, {2, "Balance"}, {1, "Drive"}, {0, "Output"}};
+  static constexpr std::pair<int, const char*> kTargets[] = {{0, "Drive"},   {1, "Output"},  {2, "Width"}, {1, "Mix"},
+                                                             {0, "Mix"}, {2, "Balance"}, {1, "Drive"}, {0, "Output"}};
   const doc::DeviceId chain[3] = {out.sat, out.filter, out.util};
   for (uint32_t i = 0; i < lfos; ++i) {
     const doc::DeviceId lfo = r.device(out.lead, "module:lfo", K::AudioEffect, doc::ops::kOffPath);

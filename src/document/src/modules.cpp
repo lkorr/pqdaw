@@ -218,10 +218,10 @@ constexpr std::array<ModuleInfo, 50> kModules = {{
     // FX.2 (docs/plans/LX.md "FX.2"): Live's Chorus-Ensemble, Phaser-Flanger and EQ Three.
     {ModuleKind::ChorusEnsemble, "chorus", "Chorus-Ensemble",
      "Chorus (Classic), a three-voice Ensemble or Vibrato from modulated short delays, the LFO inside: Amount, Delay, "
-     "Feedback (and Invert), Width, a high pass and Warmth on the wet, Dry/Wet."},
+     "Feedback (and Invert), Width, a high pass and Warmth on the wet (dry / wet: the strip's Mix)."},
     {ModuleKind::PhaserFlanger, "phaser", "Phaser-Flanger",
      "A phaser (1 … 12 notches swept round Center), a flanger or a doubler (a swept short delay), moved by the LFO inside "
-     "and an envelope of the input: Spread, Time, Feedback (and Invert), Safe Bass, Warmth, Dry/Wet."},
+     "and an envelope of the input: Spread, Time, Feedback (and Invert), Safe Bass, Warmth."},
     {ModuleKind::EqThree, "eq_three", "EQ Three",
      "A DJ-style three-band EQ: Low, Mid and High from -70 to +6 dB, each with a kill switch, the two crossover "
      "frequencies and a 12 or 24 dB/oct slope. Flat at 0 dB."},

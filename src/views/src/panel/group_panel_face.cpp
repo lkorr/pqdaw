@@ -1771,11 +1771,13 @@ bool GroupPanelFace::stretchTo(float width) {
   // The rule: every stretching element widens by the change, and so does one spanning the whole panel (a plate behind
   // the rest); an element whose left edge is at or right of a stretching element's right edge moves right by it (a
   // button row beside a slider keeps its place at the slider's end); the panel holds them all.
-  auto p = std::make_shared<doc::Panel>(*panel_);
+  // (BR21.B: of the group's own panel: the strip, last in the face's, is laid out again from the new width)
+  auto p = std::make_shared<doc::Panel>(doc::withoutStrip(*panel_));
+  const size_t n = std::min(p->elements.size(), elements_.size());
   std::vector<float> ends;
-  for (size_t i = 0; i < elements_.size(); ++i)
+  for (size_t i = 0; i < n; ++i)
     if (elements_[i]->stretchMinWidth() > 0.0f) ends.push_back(p->elements[i].x + p->elements[i].w);
-  for (size_t i = 0; i < elements_.size(); ++i) {
+  for (size_t i = 0; i < n; ++i) {
     doc::PanelElement& e = p->elements[i];
     if (elements_[i]->stretchMinWidth() > 0.0f) {
       e.w = std::max(elements_[i]->stretchMinWidth(), e.w + d);
@@ -1794,7 +1796,7 @@ bool GroupPanelFace::stretchTo(float width) {
   p->width = to;
   for (const doc::PanelElement& e : p->elements) p->width = std::max(p->width, e.x + e.w);
   const doc::DeviceId g = owner_;
-  doc::PanelPtr next = std::make_shared<const doc::Panel>(doc::withoutStrip(*p));  // BR21.B: the group's panel, not its face's
+  doc::PanelPtr next = std::move(p);
   return target_->run([g, next](const doc::Project& pr, doc::IdSource&) { return doc::ops::setGroupPanel(pr, g, next); });
 }
 

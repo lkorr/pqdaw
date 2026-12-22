@@ -152,7 +152,7 @@ struct Standalone {
     ids = buildSamplerProject(ctx.store(), withSample);
     voices.setVoices(std::move(sounding));
     ctx.setFaceVoices([this](doc::DeviceId dev, std::string_view) -> views::VoiceTapReader* { return dev == ids.engine ? &voices : nullptr; });
-    auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, ids.group),
+    auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, ids.group, false),
                                                         panel::makeDocPanelTarget(ctx, ids.group, [this]() -> Widget* { return host; }));
     host = &d.setRoot<panel::PanelHost>("panel", std::move(face));
     d.tree().layoutNow();

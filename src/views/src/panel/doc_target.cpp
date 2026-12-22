@@ -915,6 +915,7 @@ private:
     const bool byBlock = (b.name == doc::kValueParam && doc::isValueDevice(d)) || b.name == doc::kActiveSetting;
     const std::string_view key = byBlock ? std::string_view(d.name) : std::string_view(b.name);
     if (key.empty()) return {};
+    if (byBlock && doc::isGroupMixBlock(d)) return doc::controlHelp("*", "strip mix");  // BR21.B: the strip's Mix
     const doc::Device* parent = d.group.valid() ? device(d.group) : nullptr;
     const doc::Device* panel = device(group_);
     const std::string_view parentKey = parent == nullptr ? std::string_view{} : !parent->module.empty() ? std::string_view(parent->module)
@@ -922,7 +923,7 @@ private:
     for (const std::string_view m : {parentKey, panel != nullptr ? std::string_view(panel->module) : std::string_view{}, std::string_view(d.module)})
       if (!m.empty())
         if (const std::string_view h = doc::controlHelp(m, key); !h.empty()) return h;
-    return {};
+    return doc::controlHelp("*", key);  // (the strip's OS)
   }
 
   void resolve(const doc::Binding& b, Resolved& r) const {

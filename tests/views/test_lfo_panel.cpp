@@ -94,7 +94,7 @@ struct Scene {
     REQUIRE(p != nullptr);
     CHECK(doc::bindingsProblem(doc::findTrackPtr(*ctx.doc(), track)->devices, lfo, *p) == "");
     d = std::make_unique<TestDriver>(static_cast<uint32_t>(p->width * kScale), static_cast<uint32_t>(p->height * kScale), kScale);
-    auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, lfo),
+    auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, lfo, false),
                                                         panel::makeDocPanelTarget(ctx, lfo, [this]() -> Widget* { return host; }));
     host = &d->setRoot<panel::PanelHost>("panel", std::move(face));
     d->tree().layoutNow();

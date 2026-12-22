@@ -181,7 +181,7 @@ TEST_CASE("render: math-face-reset (MX.19: the Reset button in the full face's f
   REQUIRE(p != nullptr);
   TestDriver d(static_cast<uint32_t>(p->width), static_cast<uint32_t>(p->height), 1.0f);
   panel::PanelHost* host = nullptr;
-  auto f = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, g),
+  auto f = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, g, false),
                                                    panel::makeDocPanelTarget(ctx, g, [&host]() -> Widget* { return host; }));
   host = &d.setRoot<panel::PanelHost>("panel", std::move(f));
   d.tree().layoutNow();

@@ -3483,7 +3483,7 @@ Status setupDeviceAutomation(Shell& shell) {
 }
 
 // TX.knob-curves: knobs switched off their declared curves. Track "Keys": a Saturator (its Drive on Linear: the knob sits
-// near its start; its Dry/Wet on Exponential) -> Utility (its Gain on Logarithmic, in dB); GU.11: the modules' value
+// near its start; its Mix on Exponential) -> Utility (its Gain on Logarithmic, in dB); GU.11: the modules' value
 // blocks, their curves on the modules' panels.
 Status setupDeviceKnobCurves(Shell& shell) {
   ViewContext& ctx = shell.context();
@@ -3497,7 +3497,7 @@ Status setupDeviceKnobCurves(Shell& shell) {
   const auto ut = run(doc::ops::addDevice(*store.current(), store.ids(), track, "module:utility", doc::DeviceKind::AudioEffect));
   if (!af || !ut) return Error{ErrorCode::Unknown, "device-knob-curves: addDevice failed", {}};
   const doc::DeviceId drive = memberNamed(*store.current(), af->devices[0], "Drive"),
-                      mix = memberNamed(*store.current(), af->devices[0], "Dry/Wet"),
+                      mix = memberNamed(*store.current(), af->devices[0], "Mix"),
                       gain = memberNamed(*store.current(), ut->devices[0], "Gain");
   // GU.1: the curves first (a curve edit keeps the knob position), then the values typed in units on them.
   const doc::DeviceLibrary& lib = *ctx.deviceLibrary();
@@ -3911,7 +3911,7 @@ Status setupProjectPatchPanels(Shell& shell) {
   const std::string vp(doc::kValueParam);
   const doc::DeviceLibrary& lib = *ctx.deviceLibrary();
   if (Status s = run(doc::ops::setDeviceParamValue(*st.current(), lib, memberNamed(*st.current(), filter, "Drive"), vp, 2.0)); !s) return s;
-  if (Status s = run(doc::ops::setDeviceParamValue(*st.current(), lib, memberNamed(*st.current(), filter, "Dry/Wet"), vp, 0.4)); !s) return s;
+  if (Status s = run(doc::ops::setDeviceParamValue(*st.current(), lib, memberNamed(*st.current(), filter, "Mix"), vp, 0.4)); !s) return s;
   if (Status s = run(doc::ops::setDeviceParamValue(*st.current(), lib, memberNamed(*st.current(), util, "Width"), vp, 1.4)); !s) return s;
   if (Status s = run(doc::ops::setDeviceParamValue(*st.current(), lib, memberNamed(*st.current(), util, "Mono"), vp, 1.0)); !s) return s;
   if (Status s = run(doc::ops::connectWire(*st.current(), st.ids(), lfo, "y", memberNamed(*st.current(), util, "Gain"), vp)); !s) return s;

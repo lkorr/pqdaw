@@ -423,7 +423,7 @@ Image ringImage(const char* key, const std::function<std::vector<Cable>(const do
   constexpr float kScale = 2.0f;
   TestDriver d(static_cast<uint32_t>(p->width * kScale), static_cast<uint32_t>(p->height * kScale), kScale);
   panel::PanelHost* host = nullptr;
-  auto f = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, g),
+  auto f = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, g, false),
                                                    panel::makeDocPanelTarget(ctx, g, [&host]() -> Widget* { return host; }));
   host = &d.setRoot<panel::PanelHost>("panel", std::move(f));
   d.tree().layoutNow();
@@ -516,7 +516,7 @@ TEST_CASE("MD.4 ring repaint: a third stacked ring and the panel's own rings are
       REQUIRE(st.dispatch(w->command).ok());
       out->push_back(w->wires.at(0));
     }
-  panel::GroupPanelFace f(panel::docPanelSource(ctx, g), panel::makeDocPanelTarget(ctx, g, []() -> Widget* { return nullptr; }));
+  panel::GroupPanelFace f(panel::docPanelSource(ctx, g, false), panel::makeDocPanelTarget(ctx, g, []() -> Widget* { return nullptr; }));
   (void)f.sync();
   std::vector<Rect> rects;
   (void)f.changedRects(rects);  // (the keys)

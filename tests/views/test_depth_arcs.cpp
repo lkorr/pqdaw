@@ -296,7 +296,7 @@ Image arcsImage(const std::vector<std::pair<double, bool>>& cables) {
   constexpr float kScale = 2.0f;
   TestDriver d(static_cast<uint32_t>(p->width * kScale), static_cast<uint32_t>(p->height * kScale), kScale);
   panel::PanelHost* host = nullptr;
-  auto f = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, sat),
+  auto f = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, sat, false),
                                                    panel::makeDocPanelTarget(ctx, sat, [&host]() -> Widget* { return host; }));
   host = &d.setRoot<panel::PanelHost>("panel", std::move(f));
   d.tree().layoutNow();

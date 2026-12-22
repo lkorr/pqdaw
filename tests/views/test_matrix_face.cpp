@@ -207,7 +207,7 @@ struct FaceRig {
     g = e->devices.at(0);
     REQUIRE(doc::findDevice(*ctx.doc(), g).device->panel != nullptr);
     if (route) st.view().panelWindows[g.value].setFoldOpen(doc::kMatrixRouteFoldElement, true);
-    face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, g),
+    face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, g, false),
                                                    panel::makeDocPanelTarget(ctx, g, [this]() -> Widget* { return host; }));
     (void)face->sync();
   }

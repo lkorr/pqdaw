@@ -163,7 +163,7 @@ struct Standalone {
     ids = buildDrumProject(ctx.store());
   }
   void show() {
-    auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, ids.group),
+    auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, ids.group, false),
                                                         panel::makeDocPanelTarget(ctx, ids.group, [this]() -> Widget* { return host; }));
     host = &d.setRoot<panel::PanelHost>("panel", std::move(face));
     d.tree().layoutNow();

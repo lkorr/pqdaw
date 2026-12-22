@@ -122,7 +122,7 @@ struct Scene {
     const doc::Panel* p = doc::findDevice(*ctx.doc(), shown).device->panel.get();
     REQUIRE(p != nullptr);
     d = std::make_unique<TestDriver>(static_cast<uint32_t>(p->width * scale), static_cast<uint32_t>(p->height * scale), scale);
-    auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, shown),
+    auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, shown, false),
                                                         panel::makeDocPanelTarget(ctx, shown, [this]() -> Widget* { return host; }));
     host = &d->setRoot<panel::PanelHost>("panel", std::move(face));
     d->tree().layoutNow();
