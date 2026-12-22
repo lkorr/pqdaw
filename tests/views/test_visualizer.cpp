@@ -1,0 +1,1066 @@
+// VS.2: the Visualizer window (src/views/src/visualizer): which sources it shows and in which colours (pure functions), the
+// composing of a column, the picture's upkeep (only what changed), the window through the real pointer and key dispatch
+// (legend: hover, click, double-click, Esc; time and frequency zoom and scroll; a click places the start marker and never
+// plays; follow; splitter and views), nothing done while it is closed and no frame while it is still; goldens. The case
+// "visualizer pictures" leaves visualizer_*.png in the test's working directory for a person to look at; "visualizer
+// costs" (perf) prints what a frame costs.
+
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <bit>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <memory>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "../../src/views/src/visualizer/print_compose.h"
+#include "../../src/views/src/visualizer/print_pane.h"
+#include "../../src/views/src/visualizer/source_colours.h"
+#include "../../src/views/src/visualizer/source_set.h"
+#include "../../src/views/src/visualizer/visualizer_window.h"
+#include "../ui/golden_check.h"
+#include "../ui/thread_cpu.h"
+#include "pq/document/commands.h"
+#include "pq/ui/image.h"
+#include "pq/ui/overlay.h"
+#include "pq/ui/test_driver.h"
+#include "pq/ui/theme.h"
+#include "pq/views/fake_transport.h"
+#include "pq/views/visualizer.h"
+#include "views_test_util.h"
+#include "visualizer_fixture.h"
+
+using namespace pq;
+using namespace pq::ui;
+using namespace pq::views;
+using namespace pq::views::visualizer;
+using pq::dsp::PrintStore;
+using pq::views::vtest::TestVisualizerPort;
+
+namespace {
+
+constexpr Ticks kBar = kTicksPerWhole;
+constexpr double kBeatsPerBar = 4.0;
+
+struct Stage {
+  FakeTransport transport;
+  ViewContext ctx{transport};
+  TestVisualizerPort port;
+  TestDriver d;
+  Widget* from = nullptr;
+  OverlayLayer* layer = nullptr;
+
+  explicit Stage(uint32_t w = 1280, uint32_t h = 640, float scale = 1.0f) : d(w, h, scale) {
+    ctx.newProject();
+    std::vector<doc::TrackId> old;
+    for (const doc::TrackPtr& t : ctx.doc()->tracks) old.push_back(t->id);
+    for (const doc::TrackId t : old) REQUIRE(ctx.store().dispatch(doc::RemoveTrack{t}).ok());
+    ctx.setVisualizerPort(&port);
+    auto& root = d.setRoot<Widget>("root");
+    root.setLayout(LayoutKind::Stack);
+    from = &root.add<Widget>("app");
+    layer = &root.add<OverlayLayer>("overlay");
+    d.tree().layoutNow();
+  }
+  ~Stage() { d.tree().setRoot(std::make_unique<Widget>()); }
+
+  doc::TrackId track(const std::string& name, uint32_t rgb, doc::TrackKind kind = doc::TrackKind::Midi, doc::TrackId parent = {}) {
+    doc::Track t = doc::makeTrack(ctx.store().ids().track(), kind, name);
+    t.colour = doc::Colour{rgb};
+    const doc::TrackId id = t.id;
+    REQUIRE(ctx.store().dispatch(doc::AddTrack{std::make_shared<const doc::Track>(std::move(t)), parent}).ok());
+    VisualizerSource s;
+    s.source = static_cast<uint32_t>(port.list.size());
+    s.track = id;
+    s.parent = parent;
+    s.name = name;
+    s.rgb = rgb;
+    s.group = kind == doc::TrackKind::Group;
+    s.isReturn = kind == doc::TrackKind::Return;
+    port.list.push_back(s);
+    return id;
+  }
+  // The song of the pictures: 24 bars with an arrangement, the last ones never printed; the Lead's print is older than
+  // its last edit but for four bars.
+  void song() {
+    const doc::TrackId drums = track("Drums", 0xEF7B7B, doc::TrackKind::Group);
+    track("Kick", 0xEF7B7B, doc::TrackKind::Midi, drums);
+    track("Snare", 0xEF7B7B, doc::TrackKind::Midi, drums);
+    track("Hats", 0xEF7B7B, doc::TrackKind::Midi, drums);
+    track("Bass", 0x4BB416);
+    track("Pad", 0x8499F0);
+    track("Keys", 0x18ADC4);
+    track("Lead", 0xE0B32A);
+    const doc::TrackId vox = track("Vocals", 0xE86CC4, doc::TrackKind::Group);
+    track("Vocal", 0xE86CC4, doc::TrackKind::Midi, vox);
+    track("Double", 0xE86CC4, doc::TrackKind::Midi, vox);
+    track("Texture", 0xC4C4C4);
+    track("Reverb", 0x9A8F7A, doc::TrackKind::Return);
+    struct Part {
+      const char* name;
+      std::vector<std::pair<int, int>> bars;
+    };
+    const Part parts[] = {{"Drums", {{4, 12}, {13, 20}}}, {"Kick", {{4, 12}, {13, 20}}}, {"Snare", {{4, 12}, {13, 20}}}, {"Hats", {{4, 12}, {13, 20}}}, {"Bass", {{4, 12}, {14, 20}}},
+                          {"Pad", {{0, 20}}}, {"Keys", {{2, 14}}}, {"Lead", {{8, 16}}}, {"Vocals", {{8, 20}}}, {"Vocal", {{8, 20}}}, {"Double", {{12, 20}}}, {"Texture", {{0, 4}, {10, 16}}}, {"Reverb", {{2, 20}}}};
+    for (const Part& p : parts) {
+      VisualizerSource& s = *port.byName(p.name);
+      double at = 0.0;
+      for (const auto& [a, b] : p.bars) {
+        if (a * kBeatsPerBar > at) vtest::print(port.store, s.source, 1, p.name, at, a * kBeatsPerBar, false);
+        vtest::print(port.store, s.source, 1, p.name, a * kBeatsPerBar, b * kBeatsPerBar);
+        at = b * kBeatsPerBar;
+      }
+      if (at < 20 * kBeatsPerBar) vtest::print(port.store, s.source, 1, p.name, at, 20 * kBeatsPerBar, false);
+    }
+    VisualizerSource& lead = *port.byName("Lead");
+    lead.revision = 2;
+    vtest::print(port.store, lead.source, 2, "Lead", 12 * kBeatsPerBar, 16 * kBeatsPerBar);
+    doc::LoopRegion loop;
+    loop.start = 8 * kBar, loop.end = 16 * kBar, loop.enabled = true;
+    REQUIRE(ctx.store().dispatch(doc::SetLoop{loop}).ok());
+    ctx.setStartMarker(8 * kBar);
+  }
+  // `n` tracks of the same few instruments in other registers.
+  void many(int n) {
+    static constexpr const char* kNames[8] = {"Kick", "Hats", "Bass", "Pad", "Keys", "Lead", "Vocal", "Snare"};
+    static constexpr uint32_t kColours[8] = {0xEF7B7B, 0xF0A35E, 0x4BB416, 0x8499F0, 0x18ADC4, 0xE0B32A, 0xE86CC4, 0xC4C4C4};
+    for (int i = 0; i < n; ++i) {
+      track(std::string(kNames[i % 8]) + (i < 8 ? "" : " 2"), kColours[i % 8]);
+      vtest::print(port.store, static_cast<uint32_t>(i), 1, kNames[i % 8], 0.0, 64.0, true, i < 8 ? 0 : 23, i < 8 ? 1.0f : 0.4f);
+    }
+  }
+  VisualizerWindow& open(FloatingWindow::Geometry g = {}) {
+    if (g.w > 0.0f) {
+      ViewPrefs p = ctx.viewPrefs();
+      p.visualizerX = g.x, p.visualizerY = g.y, p.visualizerW = g.w, p.visualizerH = g.h;
+      ctx.setViewPrefs(p);
+    }
+    toggleVisualizer(*from, ctx);
+    VisualizerWindow* w = findVisualizer(*from);
+    REQUIRE(w != nullptr);
+    d.tree().layoutNow();
+    return *w;
+  }
+  void bars(VisualizerWindow& w, double a, double b) {
+    const double wide = static_cast<double>(w.print().plotRect().w) / static_cast<double>(d.tree().scale());
+    w.print().setTimeView(a * static_cast<double>(kBar), wide / ((b - a) * static_cast<double>(kBar)));
+  }
+  Image picture() {
+    Image img;
+    for (int i = 0; i < 4; ++i) {  // (what is spread over frames)
+      auto r = d.render();
+      REQUIRE_MESSAGE(r.ok(), (r.ok() ? "" : r.error().message));
+      img = std::move(*r);
+    }
+    return img;
+  }
+  void save(const std::string& name) { REQUIRE(writePng("visualizer_" + name + ".png", picture()).ok()); }
+};
+
+Vec2 centre(const IRect& r) { return {static_cast<float>(r.x) + 0.5f * static_cast<float>(r.w), static_cast<float>(r.y) + 0.5f * static_cast<float>(r.h)}; }
+
+}  // namespace
+
+// ---- pure functions ---------------------------------------------------------------------------------------------------------
+
+TEST_CASE("visualizer: which sources are shown (solo state, split, one alone)") {
+  Stage s;
+  s.song();
+  const auto& all = s.port.list;
+  auto names = [&](std::vector<const char*> soloed, const SourcePick& pick) {
+    std::vector<doc::TrackId> solo;
+    for (const char* n : soloed) solo.push_back(s.port.byName(n)->track);
+    std::string out;
+    for (const uint32_t i : shownSources(all, solo, pick)) out += (out.empty() ? "" : " ") + all[i].name;
+    return out;
+  };
+  SourcePick none;
+  CHECK(names({}, none) == "Drums Bass Pad Keys Lead Vocals Texture Reverb");
+  s.port.byName("Reverb")->sounds = false;  // a return nothing is sent to
+  CHECK(names({}, none) == "Drums Bass Pad Keys Lead Vocals Texture");
+  s.port.byName("Reverb")->sounds = true;
+  CHECK(names({"Drums"}, none) == "Kick Snare Hats");             // exactly one group: its members
+  CHECK(names({"Bass"}, none) == "Bass");                          // a track
+  CHECK(names({"Drums", "Bass"}, none) == "Drums Bass");           // several: themselves
+  CHECK(names({"Kick", "Bass", "Vocal"}, none) == "Kick Bass Vocal");  // out of their groups too
+  CHECK(names({"Drums", "Kick"}, none) == "Kick Snare Hats");      // the Kick is in the group's sound
+  CHECK(names({"Drums", "Kick", "Bass"}, none) == "Drums Bass");
+  // Split without soloing; the way back.
+  SourcePick p;
+  const doc::TrackId drums = s.port.byName("Drums")->track, kick = s.port.byName("Kick")->track;
+  p.split(drums);
+  CHECK(names({}, p) == "Kick Snare Hats");
+  p.toggleOnly(kick);
+  CHECK(names({}, p) == "Kick Snare Hats");  // (the names stay; only() says what is drawn)
+  CHECK(p.only() == kick);
+  CHECK(p.back());
+  CHECK_FALSE(p.only().valid());
+  CHECK(p.splitGroup() == drums);
+  CHECK(p.back());
+  CHECK_FALSE(p.back());
+  // The group is gone: so is its split.
+  p.split(drums);
+  std::vector<VisualizerSource> left;
+  for (const VisualizerSource& v : all)
+    if (v.track != drums && v.parent != drums) left.push_back(v);
+  p.prune(left);
+  CHECK_FALSE(p.splitGroup().valid());
+}
+
+TEST_CASE("visualizer: source colours are tellable apart, keep their track's hue, and stay while others come and go") {
+  auto hueApart = [](float a, float b) { return std::fabs(std::remainder(a - b, 360.0f)); };
+  auto id = [](uint32_t i) { return doc::TrackId{i + 1}; };
+  auto least = [](const std::vector<Oklch>& c) {
+    float d = 1e9f;
+    for (size_t i = 0; i < c.size(); ++i)
+      for (size_t j = 0; j < i; ++j) d = std::min(d, distance(c[i], c[j]));
+    return d;
+  };
+  // Out and back.
+  for (const uint32_t rgb : {0xEF7B7Bu, 0x4BB416u, 0x8499F0u, 0x102030u, 0xFFFFFFu, 0x000000u, 0xC4C4C4u}) {
+    const Rgbf c = rgbOf(oklchOf(rgb));
+    CHECK(std::lround(c.r * 255.0f) == static_cast<long>((rgb >> 16) & 255u));
+    CHECK(std::lround(c.g * 255.0f) == static_cast<long>((rgb >> 8) & 255u));
+    CHECK(std::lround(c.b * 255.0f) == static_cast<long>(rgb & 255u));
+  }
+  // 12 tracks of nearly one colour.
+  std::vector<SourceColours::Source> twelve;
+  for (uint32_t i = 0; i < 12; ++i) twelve.push_back({id(i), 0xE07060u + i * 0x000301u});
+  SourceColours a;
+  const std::vector<Oklch> c12 = a.assign(twelve);
+  CHECK(least(c12) >= kApart - 1e-4f);
+  CHECK(hueApart(c12[0].h, oklchOf(twelve[0].rgb).h) < 0.5f);  // the first keeps its hue
+  for (const Oklch& c : c12) CHECK(std::fabs(c.L - c12[0].L) < 0.12f);
+  // Tracks whose own colours are far apart keep their hues, at one lightness.
+  const std::vector<SourceColours::Source> four{{id(20), 0xEF7B7B}, {id(21), 0x4BB416}, {id(22), 0x8499F0}, {id(23), 0xE0B32A}};
+  SourceColours b;
+  const std::vector<Oklch> c4 = b.assign(four);
+  for (size_t i = 0; i < 4; ++i) {
+    CHECK(hueApart(c4[i].h, oklchOf(four[i].rgb).h) < 0.5f);
+    CHECK(c4[i].L == c4[0].L);
+  }
+  // Others come and go, in any order: nobody's colour moves, and who returns has the one it had.
+  std::vector<SourceColours::Source> some{four[2], twelve[3], four[0], twelve[4], twelve[5]};
+  const std::vector<Oklch> c5 = b.assign(some);
+  CHECK(c5[0] == c4[2]);
+  CHECK(c5[2] == c4[0]);
+  CHECK(least(c5) >= 0.6f * kApart);
+  CHECK(b.assign(std::vector<SourceColours::Source>{twelve[4]})[0] == c5[3]);
+  CHECK(b.assign(four) == c4);
+  // Its track recoloured: a new one.
+  std::vector<SourceColours::Source> changed = four;
+  changed[1].rgb = 0x20B0E0;
+  const std::vector<Oklch> cc = b.assign(changed);
+  CHECK(cc[0] == c4[0]);
+  CHECK(hueApart(cc[1].h, oklchOf(0x20B0E0).h) < 45.0f);
+  CHECK(hueApart(cc[1].h, c4[1].h) > 30.0f);
+  // 64 (the most there can be): still all different.
+  std::vector<SourceColours::Source> many;
+  for (uint32_t i = 0; i < 64; ++i) many.push_back({id(100 + i), 0x808080});
+  SourceColours d;
+  CHECK(least(d.assign(many)) > 0.012f);
+  // Along the frequencies: one colour, a little earlier in hue and deeper at the bottom.
+  for (const Oklch& c : c4) {
+    const Oklch lo = rampAt(c, 0.0f), hi = rampAt(c, 1.0f);
+    CHECK(hueApart(lo.h, hi.h) > 10.0f);
+    CHECK(hueApart(lo.h, hi.h) < 30.0f);
+    CHECK(hi.L > lo.L);
+    CHECK(distance(rampAt(c, 0.5f), c) < 1e-3f);
+  }
+}
+
+TEST_CASE("visualizer: a cell has the hue of its strongest source and the brightness of the total") {
+  // Two sources over all rows; a scalar reference of what composeColumn does.
+  std::mt19937 rng(3);
+  PrintStore store;
+  std::vector<std::vector<uint8_t>> levels(5, std::vector<uint8_t>(kRows));
+  std::vector<std::vector<float>> gain(5, std::vector<float>(kRows, 1.0f)), colour(5, std::vector<float>(4 * kRowGroups));
+  for (size_t s = 0; s < 5; ++s)
+    for (uint32_t r = 0; r < kRows; ++r) {
+      levels[s][r] = static_cast<uint8_t>(rng() % 3 == 0 ? 0 : 60 + rng() % 140);
+      gain[s][r] = s == 2 ? std::pow(10.0f, -0.1f * static_cast<float>(r % 24)) : 1.0f;
+      colour[s][r % 4 + 4 * (r / 8)] = static_cast<float>(rng() % 256);
+    }
+  std::vector<PrintLayer> layers;
+  for (size_t s = 0; s < 5; ++s) layers.push_back({levels[s].data(), gain[s].data(), colour[s].data(), static_cast<int8_t>(s == 2 ? -46 : 0), 0});
+  std::vector<uint32_t> out(kRows);
+  CHECK(composeColumn(layers.data(), 5, out.data()) > 4 * kRowGroups);
+  int off = 0;
+  for (uint32_t r = 0; r < kRows; ++r) {
+    double sum = 0.0, weights = 0.0, c[3] = {};
+    for (size_t s = 0; s < 5; ++s) {
+      const double p = static_cast<double>(store.levelPower(levels[s][r])) * gain[s][r];
+      sum += p, weights += p * p;
+      for (uint32_t k = 0; k < 3; ++k) c[k] += p * p * colour[s][4 * (r / 8) + k];
+    }
+    const double oct = std::log2(static_cast<double>(dsp::sourceRowHz(static_cast<float>(r) + 0.5f)) / 1000.0);
+    const double b = std::clamp((10.0 * std::log10(std::max(sum, 1e-30)) + kTiltDb * oct - kFloorDb) / (kCeilDb - kFloorDb), 0.0, 1.15);
+    const double shown = b * (0.62 * b + 0.38), k = shown + 1.9 * std::pow(std::max(b - 0.8, 0.0), 2.0);
+    for (uint32_t j = 0; j < 3; ++j) {
+      const double want = std::min(255.0, weights > 0.0 ? c[j] / weights * k : 0.0);
+      off = std::max(off, static_cast<int>(std::fabs(static_cast<double>((out[r] >> (8 * j)) & 255u) - want) + 0.5));
+    }
+    off = std::max(off, static_cast<int>(std::fabs(static_cast<double>(out[r] >> 24) - std::min(255.0, 255.0 * shown)) + 0.5));
+  }
+  CHECK(off <= 2);
+  // Nothing there: nothing drawn.
+  const PrintLayer none{kNoLevels, gain[0].data(), colour[0].data()};
+  CHECK(composeColumn(&none, 1, out.data()) == 0);
+  CHECK(std::all_of(out.begin(), out.end(), [](uint32_t v) { return v == 0; }));
+  // 10 dB more is enough to own the cell: its weight is 100 : 1.
+  std::vector<uint8_t> loud(kRows, 170), quiet(kRows, 150);
+  std::vector<float> red(4 * kRowGroups, 0.0f), blue(4 * kRowGroups, 0.0f);
+  for (uint32_t g = 0; g < kRowGroups; ++g) red[4 * g] = blue[4 * g + 2] = 200.0f;
+  const PrintLayer two[] = {{loud.data(), gain[0].data(), red.data()}, {quiet.data(), gain[0].data(), blue.data()}};
+  CHECK(composeColumn(two, 2, out.data()) == 2 * kRowGroups);
+  CHECK((out[200] & 255u) > 50u * std::max(1u, (out[200] >> 16) & 255u));
+  // 25 dB under a louder one a source is left out, unless its gain may lift it.
+  std::fill(quiet.begin(), quiet.end(), static_cast<uint8_t>(120));
+  CHECK(composeColumn(two, 2, out.data()) == kRowGroups);
+  const PrintLayer lifted[] = {two[0], {quiet.data(), gain[0].data(), blue.data(), 0, 20}};
+  CHECK(composeColumn(lifted, 2, out.data()) == 2 * kRowGroups);
+}
+
+// ---- the picture's upkeep (no GPU: everything but the texture) -----------------------------------------------------------------
+
+TEST_CASE("visualizer: the picture composes only what came into view, was printed or changed its looks") {
+  PrintStore store;
+  constexpr double kC = static_cast<double>(PrintStore::kColumnTicks);
+  dsp::SourceColumn loud;
+  loud.silent = false;
+  loud.power.fill(1e-4f);
+  auto print = [&](uint32_t source, int64_t c0, int64_t c1, uint32_t revision = 1) {
+    for (int64_t c = c0; c < c1; ++c) store.write(source, static_cast<double>(c) * kC, static_cast<double>(c + 1) * kC, revision, loud);
+    store.flush(source);
+  };
+  print(0, 0, 1000);
+  print(1, 0, 600);
+  PrintPicture p;
+  std::vector<PrintPicture::Source> sources{{0, 1, {0.75f, 0.15f, 20.0f}}, {1, 1, {0.75f, 0.15f, 200.0f}}};
+  p.setSources(sources);
+  PrintPicture::Span span{0.0, 1.0 / kC, 0.0f, 800.0f};  // a pixel a column
+  auto composed = [&](PrintPicture::Look look = PrintPicture::Look::All, double from = 0.0, double to = 0.0) {
+    const uint64_t before = p.stats().columns;
+    (void)p.sync(nullptr, store, span, look, from, to);
+    return p.stats().columns - before;
+  };
+  CHECK(composed() == 801);  // what is in view and a column to the right for the filter
+  CHECK(p.level() == 0);
+  CHECK(composed() == 0);
+  // Never printed: from column 1000 on, for all shown sources together.
+  span.from = 500.0 * kC;
+  CHECK(composed() == 500);  // scrolled by 500: the new ones
+  std::vector<std::pair<double, double>> bare;
+  auto unprinted = [&] {
+    bare.clear();
+    p.unprinted(span, [&](double a, double b) { bare.emplace_back(a / kC, b / kC); });
+  };
+  unprinted();
+  REQUIRE(bare.size() == 1);
+  CHECK(bare[0] == std::pair{1000.0, 1300.0});
+  // A new print: its columns, found only where it is looked for.
+  print(1, 700, 710);
+  CHECK(composed(PrintPicture::Look::None) == 0);
+  CHECK(composed(PrintPicture::Look::Near, 720.0 * kC, 760.0 * kC) == 0);
+  const PrintPicture::Change c = [&] {
+    const uint64_t before = p.stats().columns;
+    const PrintPicture::Change r = p.sync(nullptr, store, span, PrintPicture::Look::Near, 690.0 * kC, 705.0 * kC);
+    CHECK(p.stats().columns - before >= 6);
+    CHECK(p.stats().columns - before <= 7);
+    return r;
+  }();
+  CHECK(c.from == 700.0 * kC);
+  CHECK(composed() >= 3);  // the rest
+  CHECK(composed() == 0);
+  // Silence counts as printed.
+  store.write(0, 1100.0 * kC, 1120.0 * kC, 1, dsp::SourceColumn{});
+  store.flush(0);
+  (void)composed();
+  unprinted();
+  CHECK(bare.size() == 2);
+  // An edit of source 1: only the columns that show it (500 … 600 and 700 … 710) change their looks.
+  sources[1].revision = 2;
+  p.setSources(sources);
+  CHECK(composed() == 100 + 10 + 1);  // (and the filter's margin)
+  // Another edit while it is outdated already: nothing to draw.
+  sources[1].revision = 3;
+  p.setSources(sources);
+  CHECK(composed() == 0);
+  // Printed anew: just those.
+  print(1, 510, 520, 3);
+  CHECK(composed() == 10);
+  // A hover: everything in view.
+  sources[0].dimmed = true;
+  p.setSources(sources);
+  CHECK(composed() == 802);
+  // Zoomed out: the level with at least half a pixel a column.
+  span.pxPerTick = 0.4 / kC;
+  (void)composed();
+  CHECK(p.level() == 1);
+  span.pxPerTick = 0.009 / kC;
+  (void)composed();
+  CHECK(p.level() == 3);
+}
+
+// ---- the window, through the real dispatch ---------------------------------------------------------------------------------
+
+TEST_CASE("visualizer window: opens over a port only, listens while it is open, remembers its place") {
+  Stage s;
+  s.song();
+  s.ctx.setVisualizerPort(nullptr);
+  toggleVisualizer(*s.from, s.ctx);
+  CHECK_FALSE(visualizerOpen(*s.from));
+  s.ctx.setVisualizerPort(&s.port);
+  CHECK_FALSE(s.port.looking);
+  ViewPrefs saved;
+  s.ctx.setViewPrefsListener([&](const ViewPrefs& p) { saved = p; });
+  VisualizerWindow& w = s.open();
+  CHECK(s.port.looking);
+  CHECK(w.rect().w >= 640);  // (the first time: low over the app and wide)
+  CHECK(w.rect().bottom() <= 640);
+  // Moved by its title and resized by its corner: the settings hear it.
+  const IRect r0 = w.rect();
+  s.d.drag({static_cast<float>(r0.x + 200), static_cast<float>(r0.y + 10)}, {static_cast<float>(r0.x + 150), static_cast<float>(r0.y - 90)});
+  CHECK(w.rect().x == r0.x - 50);
+  CHECK(w.rect().y == r0.y - 100);
+  const IRect r1 = w.rect();
+  s.d.drag({static_cast<float>(r1.right() - 3), static_cast<float>(r1.bottom() - 3)}, {static_cast<float>(r1.right() + 57), static_cast<float>(r1.bottom() + 37)});
+  CHECK(w.rect().w == r1.w + 60);
+  CHECK(w.rect().h == r1.h + 40);
+  CHECK(saved.visualizerX == static_cast<float>(r1.x));
+  CHECK(saved.visualizerY == static_cast<float>(r1.y));
+  CHECK(saved.visualizerW == static_cast<float>(r1.w + 60));
+  CHECK(saved.visualizerH == static_cast<float>(r1.h + 40));
+  // × closes it: nobody listens any more.
+  s.d.click(centre(w.closeButton().rect()));
+  CHECK_FALSE(visualizerOpen(*s.from));
+  CHECK_FALSE(s.port.looking);
+  CHECK(s.port.changed == nullptr);
+  s.d.advance(0.1);
+  // Open again: where it was. Esc in it closes it.
+  VisualizerWindow& again = s.open();
+  CHECK(s.port.looking);
+  CHECK(again.rect() == IRect{r1.x, r1.y, r1.w + 60, r1.h + 40});
+  s.d.click(centre(again.print().axisRect()));
+  s.d.press("Escape");
+  CHECK_FALSE(visualizerOpen(*s.from));
+  CHECK_FALSE(s.port.looking);
+  CHECK(s.port.looks == 4);  // on, off, on, off
+}
+
+TEST_CASE("visualizer window: nothing is done while it is closed, no frame is drawn while nothing changes") {
+  Stage s;
+  s.song();
+  s.ctx.play();
+  s.d.advance(1.0);
+  CHECK_FALSE(s.port.looking);
+  s.ctx.togglePlay();
+  VisualizerWindow& w = s.open({0, 0, 1280, 640});
+  s.d.advance(0.5);
+  const uint64_t frames = s.d.framesDrawn();
+  const PrintPicture::Stats stats = w.print().picture().stats();
+  CHECK_FALSE(s.d.tree().needsFrame());
+  s.d.advance(5.0);
+  CHECK(s.d.framesDrawn() == frames);
+  CHECK(s.port.looking);  // still, but there
+  // Told of a change that changes nothing in view: looked once, drew nothing.
+  s.port.changed();
+  s.d.advance(1.0);
+  CHECK(s.d.framesDrawn() == frames);
+  CHECK(s.port.looks == 1);
+  CHECK(w.print().picture().stats().columns == stats.columns);
+  // Playing where nothing is printed yet: every frame drawn moves the playhead by a pixel.
+  s.bars(w, 0, 24);
+  s.d.step();
+  s.ctx.play();
+  uint64_t drawn = s.d.framesDrawn();
+  double at = 8.0;
+  for (int i = 0; i < 144; ++i) {
+    at += 1.0 / 288.0;  // bars: 120 BPM at 144 Hz
+    s.transport.setPlayheadTick(static_cast<Ticks>(at * static_cast<double>(kBar)));
+    s.d.advance(1.0 / 144.0);
+  }
+  drawn = s.d.framesDrawn() - drawn;
+  CHECK(drawn >= 20);  // half a bar at 51 px a bar: 26 steps
+  CHECK(drawn <= 32);
+  // Closed while it plays: silence.
+  s.d.click(centre(w.closeButton().rect()));
+  s.d.advance(0.1);
+  const uint64_t closed = s.d.framesDrawn();
+  s.d.advance(1.0);
+  CHECK(s.d.framesDrawn() == closed);
+}
+
+TEST_CASE("visualizer window: it looks while a view is on the screen, moving or not; hidden it follows nothing") {
+  Stage s;
+  s.song();
+  VisualizerWindow& w = s.open({0, 0, 1280, 640});
+  w.setStereoPane(std::make_unique<Widget>("image"));
+  s.bars(w, 0, 24);
+  s.d.setFrameRate(60.0);
+  s.d.advance(0.1);
+  using View = VisualizerWindow::View;
+  double at = 8.0;  // bars
+  auto play = [&](double seconds) {
+    for (int i = 0; i < std::lround(seconds * 60.0); ++i) {
+      at += 1.0 / 120.0;
+      s.transport.setPlayheadTick(static_cast<Ticks>(at * static_cast<double>(kBar)));
+      s.d.advance(1.0 / 60.0);
+    }
+  };
+  CHECK(s.port.looking);
+  const uint64_t still = s.d.framesDrawn();
+  s.d.advance(5.0);  // stopped: it stands still, and is there when Play comes
+  CHECK(s.port.looking);
+  CHECK(s.d.framesDrawn() == still);
+  s.ctx.play();
+  play(0.5);
+  // The spectrogram hidden: the stereo image is there, so it goes on looking; the hidden view follows nothing.
+  w.setShown(View::Spectrogram, false);
+  play(0.3);
+  CHECK(s.port.looking);
+  uint64_t looked = w.print().picture().stats().fullLooks;
+  const uint64_t frames = s.d.framesDrawn();
+  play(1.0);
+  CHECK(w.print().picture().stats().fullLooks == looked);
+  CHECK(s.d.framesDrawn() == frames);
+  // Shown again: with what it missed, and at the playhead.
+  w.setShown(View::Spectrogram, true);
+  play(0.05);
+  CHECK(w.print().picture().stats().fullLooks > looked);
+  REQUIRE(w.print().playhead().has_value());
+  CHECK(static_cast<double>(*w.print().playhead()) == doctest::Approx(at * static_cast<double>(kBar)).epsilon(0.005));
+  // Both hidden: nobody looks. One of them back: at once.
+  w.setShown(View::Stereo, false);
+  s.d.tree().layoutNow();
+  CHECK(s.port.looks == 1);
+  w.print().setVisible(false);
+  play(0.15);
+  CHECK_FALSE(s.port.looking);
+  w.print().setVisible(true);
+  play(0.05);
+  CHECK(s.port.looking);
+  // The whole window hidden while it plays: found out by itself, and back again.
+  play(0.1);
+  w.setVisible(false);
+  play(0.3);
+  CHECK_FALSE(s.port.looking);
+  looked = w.print().picture().stats().fullLooks;
+  s.port.changed();
+  play(1.0);
+  CHECK(w.print().picture().stats().fullLooks == looked);
+  w.setVisible(true);
+  play(0.05);
+  CHECK(s.port.looking);
+  CHECK(w.print().picture().stats().fullLooks > looked);
+}
+
+TEST_CASE("visualizer window: after a long stop the first column that is printed is drawn") {
+  Stage s;
+  (void)s.track("Lead", 0xE0B32A);
+  VisualizerWindow& w = s.open({0, 0, 1280, 640});
+  s.bars(w, 0, 1);  // 6 px a column
+  s.d.advance(10.0);
+  CHECK(s.port.looking);
+  s.ctx.play();
+  CHECK(s.port.looking);
+  s.d.advance(0.05);
+  // The first column of the song, 130 ms after its sound.
+  constexpr double kC = static_cast<double>(PrintStore::kColumnTicks);
+  s.transport.setPlayheadTick(static_cast<Ticks>(12.0 * kC));
+  s.d.advance(0.02);
+  dsp::SourceColumn c;
+  c.silent = false;
+  c.power.fill(1e-3f);
+  s.port.store.write(0, 0.0, kC, 1, c);
+  s.port.store.write(0, kC, 1.5 * kC, 1, c);  // (the next one has begun: the first is complete)
+  s.transport.setPlayheadTick(static_cast<Ticks>(12.3 * kC));
+  s.d.advance(0.05);
+  double bare = -1.0;
+  const IRect r = w.print().plotRect();
+  w.print().picture().unprinted({0.0, w.print().devicePxPerTick(), static_cast<float>(r.x), static_cast<float>(r.right())},
+                                [&](double a, double) { bare = bare < 0.0 ? a / kC : bare; });
+  CHECK(bare == 1.0);
+  const Image img = s.picture();
+  const uint8_t* px = img.pixel(static_cast<uint32_t>(w.print().xOfTick(0.4 * kC)), static_cast<uint32_t>(r.y + r.h / 2));
+  CHECK(px[0] > 120);  // gold
+  CHECK(px[1] > 90);
+  CHECK(px[2] < 90);
+}
+
+TEST_CASE("visualizer window: the names: point, click, double-click, Esc; the solo state") {
+  Stage s;
+  s.song();
+  VisualizerWindow& w = s.open({0, 0, 1280, 640});
+  s.d.step();
+  auto drawn = [&] {
+    std::string out;
+    for (const uint32_t i : w.drawn()) out += (out.empty() ? "" : " ") + s.port.list[i].name;
+    return out;
+  };
+  auto name = [&](const char* n) {
+    for (size_t i = 0; i < w.legend().items().size(); ++i)
+      if (w.legend().items()[i].name == n) return centre(w.legend().itemRect(i));
+    FAIL("no name " << n);
+    return Vec2{};
+  };
+  auto arrow = [&](const char* n) {
+    for (size_t i = 0; i < w.legend().items().size(); ++i)
+      if (w.legend().items()[i].name == n) return Vec2{static_cast<float>(w.legend().itemRect(i).right() - 8), centre(w.legend().itemRect(i)).y};
+    return Vec2{};
+  };
+  const std::string all = "Drums Bass Pad Keys Lead Vocals Texture Reverb";
+  CHECK(drawn() == all);
+  const uint64_t columns = w.print().picture().stats().columns;
+  s.d.move(name("Vocals"));  // the others step back: the picture is composed anew
+  s.d.advance(0.1);
+  CHECK(w.print().picture().stats().columns > columns);
+  CHECK(drawn() == all);
+  s.d.move(centre(w.print().plotRect()));
+  s.d.advance(0.1);
+  // One alone, and all again.
+  s.d.click(name("Bass"));
+  CHECK(drawn() == "Bass");
+  CHECK(w.legend().items().size() == 8);
+  s.d.click(name("Pad"));
+  CHECK(drawn() == "Pad");
+  s.d.click(name("Pad"));
+  CHECK(drawn() == all);
+  // A group opened by a double-click, by its arrow; one of its members alone; Esc undoes the last each time.
+  s.d.doubleClick(name("Drums"));
+  CHECK(drawn() == "Kick Snare Hats");
+  s.d.click(name("Hats"));
+  CHECK(drawn() == "Hats");
+  s.d.press("Escape");
+  CHECK(drawn() == "Kick Snare Hats");
+  s.d.press("Escape");
+  CHECK(drawn() == all);
+  s.d.click(arrow("Vocals"));
+  CHECK(drawn() == "Vocal Double");
+  s.d.click(centre(w.legend().backRect()));
+  CHECK(drawn() == all);
+  s.d.doubleClick(name("Bass"));  // no group: as a click
+  CHECK(drawn() == "Bass");
+  s.d.press("Escape");
+  CHECK(visualizerOpen(*s.from));
+  // Soloing (in the mixer) decides what is shown, and ends what was picked here; nothing is soloed by the window.
+  s.d.doubleClick(name("Drums"));
+  auto solo = [&](const char* n, bool on) { REQUIRE(s.ctx.store().dispatch(doc::SetTrackSolo{s.port.byName(n)->track, on}).ok()); };
+  solo("Vocals", true);
+  CHECK(drawn() == "Vocal Double");
+  solo("Bass", true);
+  CHECK(drawn() == "Bass Vocals");
+  solo("Vocals", false);
+  CHECK(drawn() == "Bass");
+  solo("Bass", false);
+  CHECK(drawn() == all);
+  doc::forEachTrack(*s.ctx.doc(), [&](const doc::Track& t, const doc::Track*) { CHECK_FALSE(t.mixer.solo); });
+}
+
+TEST_CASE("visualizer window: a click places the start marker and plays nothing") {
+  Stage s;
+  s.song();
+  VisualizerWindow& w = s.open({0, 0, 1280, 640});
+  s.bars(w, 0, 16);
+  s.d.step();
+  s.transport.calls.clear();
+  const IRect r = w.print().plotRect();
+  const float y = static_cast<float>(r.y + r.h / 2);
+  GridSpec g;
+  g.mode = GridMode::Fixed;
+  g.fixedExp = 2;  // 1/4
+  s.ctx.setGrid(g);
+  auto played = [&] {
+    return std::any_of(s.transport.calls.begin(), s.transport.calls.end(), [](const FakeTransport::Record& c) { return c.call == FakeTransport::Call::Play || c.call == FakeTransport::Call::Continue; });
+  };
+  s.d.click({w.print().xOfTick(5.27 * static_cast<double>(kBar)), y});
+  CHECK(s.ctx.startMarker() == 5 * kBar + kBar / 4);
+  s.d.click({std::round(w.print().xOfTick(6.3 * static_cast<double>(kBar))), y}, mod::kShift);  // free of the grid
+  CHECK(std::fabs(static_cast<double>(s.ctx.startMarker()) - 6.3 * static_cast<double>(kBar)) < 1.0 / w.print().devicePxPerTick());
+  CHECK_FALSE(played());
+  // While it plays the marker moves and playback goes on.
+  s.ctx.play();
+  s.transport.calls.clear();
+  s.d.click({w.print().xOfTick(2.0 * static_cast<double>(kBar)), y});
+  CHECK(s.ctx.startMarker() == 2 * kBar);
+  CHECK(s.transport.playhead().playing);
+  CHECK(s.transport.calls.empty());
+}
+
+TEST_CASE("visualizer window: time and frequency zoom and scroll with the arrangement's gestures") {
+  Stage s;
+  s.song();
+  VisualizerWindow& w = s.open({0, 0, 1280, 640});
+  PrintPane& p = w.print();
+  s.bars(w, 4, 20);
+  const IRect r = p.plotRect();
+  const Vec2 at{static_cast<float>(r.x + r.w / 3), static_cast<float>(r.y + r.h / 4)};
+  // Ctrl+wheel: about the pointer.
+  const double tick = p.tickAtX(at.x), zoom = p.pxPerTick();
+  s.d.wheel(at, 1.0f, 0.0f, mod::kCtrl);
+  CHECK(p.pxPerTick() == doctest::Approx(1.25 * zoom));
+  CHECK(p.tickAtX(at.x) == doctest::Approx(tick));
+  s.d.wheel(at, -1.0f, 0.0f, mod::kCtrl);
+  CHECK(p.pxPerTick() == doctest::Approx(zoom));
+  // Shift+wheel, and a wheel that goes sideways: time.
+  const double origin = p.originTick();
+  s.d.wheel(at, -1.0f, 0.0f, mod::kShift);
+  CHECK((p.originTick() - origin) * p.devicePxPerTick() == doctest::Approx(48.0));
+  s.d.wheel(at, 0.0f, -1.0f);
+  CHECK(p.originTick() == doctest::Approx(origin));
+  // Ctrl+Alt+wheel: the frequencies about the pointer; the wheel scrolls them.
+  const double row = p.rowAtY(at.y);
+  s.d.wheel(at, 6.0f, 0.0f, mod::kCtrl | mod::kAlt);
+  CHECK(p.row1() - p.row0() == doctest::Approx(kRows / std::pow(1.15, 6.0)));
+  CHECK(p.rowAtY(at.y) == doctest::Approx(row));
+  const double row0 = p.row0(), seen = p.row1() - p.row0();
+  s.d.wheel(at, -1.0f);
+  CHECK(p.row0() == doctest::Approx(row0 - 48.0 * seen / r.h));
+  CHECK(p.row1() - p.row0() == doctest::Approx(seen));
+  // Middle drag: both, the picture under the pointer.
+  const double t1 = p.tickAtX(at.x), r1 = p.rowAtY(at.y);
+  const Vec2 to{at.x + 60.0f, at.y - 25.0f};
+  s.d.drag(at, to, 4, mod::kNone, PointerButton::Middle);
+  CHECK(p.tickAtX(to.x) == doctest::Approx(t1));
+  CHECK(p.rowAtY(to.y) == doctest::Approx(r1));
+  // The axis: up and down scrolls, sideways zooms about the pressed frequency; a double-click shows all.
+  const Vec2 axis = centre(p.axisRect());
+  const double r2 = p.rowAtY(axis.y);
+  s.d.drag(axis, {axis.x, axis.y + 30.0f});
+  CHECK(p.rowAtY(axis.y + 30.0f) == doctest::Approx(r2));
+  const double before = p.row1() - p.row0(), r3 = p.rowAtY(axis.y);
+  s.d.drag(axis, {axis.x + 40.0f, axis.y});
+  CHECK(p.row1() - p.row0() == doctest::Approx(before * std::exp(-0.4)));
+  CHECK(p.rowAtY(axis.y) == doctest::Approx(r3));
+  s.d.doubleClick(axis);
+  CHECK(p.row0() == 0.0);
+  CHECK(p.row1() == kRows);
+  // The ruler: down zooms in about the pressed tick (as the arrangement's).
+  const Vec2 ruler{at.x, static_cast<float>(r.y - 38)};
+  const double t2 = p.tickAtX(ruler.x), z2 = p.pxPerTick();
+  s.d.drag(ruler, {ruler.x, ruler.y + 60.0f});
+  CHECK(p.pxPerTick() > 1.2 * z2);
+  CHECK(p.tickAtX(ruler.x) == doctest::Approx(t2).epsilon(0.001));
+  // Keys, once clicked in: = and − (about the start marker), Z the whole song, X back.
+  s.d.click(at);
+  const double z3 = p.pxPerTick(), o3 = p.originTick();
+  s.d.press("=");
+  CHECK(p.pxPerTick() == doctest::Approx(2.0 * z3));
+  s.d.press("-");
+  CHECK(p.pxPerTick() == doctest::Approx(z3));
+  s.d.press("Z");
+  CHECK(p.originTick() == 0.0);
+  CHECK(p.tickAtX(static_cast<float>(r.right())) >= 16.0 * static_cast<double>(kBar));  // the loop's end
+  CHECK(p.tickAtX(static_cast<float>(r.right())) <= 17.0 * static_cast<double>(kBar));
+  s.d.press("X");
+  CHECK(p.pxPerTick() == doctest::Approx(z3));
+  CHECK(p.originTick() == doctest::Approx(o3).epsilon(1e-6));
+  // As far as it goes: the finest columns 32 px wide, the coarsest half a pixel; never before the song.
+  for (int i = 0; i < 60; ++i) s.d.wheel(at, 2.0f, 0.0f, mod::kCtrl);
+  CHECK(p.devicePxPerTick() * static_cast<double>(PrintStore::kColumnTicks) == doctest::Approx(32.0));
+  s.d.step();
+  CHECK(p.picture().level() == 0);
+  for (int i = 0; i < 90; ++i) s.d.wheel(at, -2.0f, 0.0f, mod::kCtrl);
+  CHECK(p.devicePxPerTick() * 64.0 * static_cast<double>(PrintStore::kColumnTicks) == doctest::Approx(0.5));
+  CHECK(p.originTick() == 0.0);
+  s.d.step();
+  CHECK(p.picture().level() == 3);
+}
+
+TEST_CASE("visualizer window: it pages after the playhead unless the user looks elsewhere") {
+  Stage s;
+  s.song();
+  VisualizerWindow& w = s.open({0, 0, 1280, 640});
+  PrintPane& p = w.print();
+  s.bars(w, 0, 4);
+  s.ctx.setStartMarker(0);
+  s.d.step();
+  s.ctx.play();
+  s.transport.setPlayheadTick(3 * kBar);
+  s.d.advance(0.2);
+  CHECK(p.originTick() == 0.0);
+  s.transport.setPlayheadTick(4 * kBar + kBar / 8);
+  s.d.advance(0.2);
+  CHECK(p.originTick() == static_cast<double>(4 * kBar + kBar / 8));
+  // Scrolled away: it stays there while the playhead is out of view.
+  s.bars(w, 16, 20);
+  s.transport.setPlayheadTick(5 * kBar);
+  s.d.advance(0.2);
+  CHECK(p.originTick() == static_cast<double>(16 * kBar));
+  // Held during a gesture, done when it ends.
+  s.bars(w, 5, 9);
+  s.d.advance(0.1);
+  const Vec2 axis = centre(p.axisRect());
+  s.d.down(axis);
+  s.transport.setPlayheadTick(9 * kBar + kBar / 2);
+  s.d.advance(0.2);
+  CHECK(p.originTick() == static_cast<double>(5 * kBar));
+  s.d.up(axis);
+  s.d.advance(0.2);
+  CHECK(p.originTick() == static_cast<double>(9 * kBar + kBar / 2));
+  // Follow switched off.
+  s.ctx.setFollow(false);
+  s.transport.setPlayheadTick(15 * kBar);
+  s.d.advance(0.2);
+  CHECK(p.originTick() == static_cast<double>(9 * kBar + kBar / 2));
+}
+
+TEST_CASE("visualizer window: what is printed while it plays appears, only its columns are composed") {
+  Stage s;
+  const doc::TrackId t = s.track("Lead", 0xE0B32A);
+  (void)t;
+  VisualizerWindow& w = s.open({0, 0, 1280, 640});
+  s.bars(w, 0, 6);
+  s.d.step();
+  s.ctx.play();
+  auto stretch = [&] {
+    double to = 0.0;
+    PrintPicture::Span view{w.print().originTick(), w.print().devicePxPerTick(), static_cast<float>(w.print().plotRect().x), static_cast<float>(w.print().plotRect().right())};
+    w.print().picture().unprinted(view, [&](double a, double) { to = to == 0.0 ? a : to; });
+    return to / static_cast<double>(kPpq);
+  };
+  s.d.advance(0.3);
+  const uint64_t columns = w.print().picture().stats().columns;
+  double beat = 0.0;
+  for (int i = 0; i < 60; ++i) {
+    const double next = beat + 1.0 / 15.0;
+    vtest::print(s.port.store, 0, 1, "Lead", beat, next);
+    beat = next;
+    s.transport.setPlayheadTick(static_cast<Ticks>((beat + 0.25) * static_cast<double>(kPpq)));
+    s.d.advance(1.0 / 30.0);
+  }
+  CHECK(stretch() == doctest::Approx(4.0).epsilon(0.02));
+  const uint64_t took = w.print().picture().stats().columns - columns;
+  CHECK(took >= 4 * 48);
+  CHECK(took <= 4 * 48 * 3);  // (each printed in up to three pieces here)
+  // Stopped: the tail that is printed later shows when the port says so.
+  s.ctx.togglePlay();
+  s.d.advance(0.1);
+  vtest::print(s.port.store, 0, 1, "Lead", 4.0, 4.5);
+  s.port.changed();
+  s.d.advance(0.1);
+  CHECK(stretch() == doctest::Approx(4.5).epsilon(0.02));
+}
+
+TEST_CASE("visualizer window: two views share it by a splitter, one of them can be hidden") {
+  Stage s;
+  s.song();
+  VisualizerWindow& w = s.open({0, 0, 1280, 640});
+  using View = VisualizerWindow::View;
+  auto* stereoToggle = dynamic_cast<Toggle*>(s.d.find("overlay/visualizer/show-stereo"));
+  auto* printToggle = dynamic_cast<Toggle*>(s.d.find("overlay/visualizer/show-spectrogram"));
+  REQUIRE(stereoToggle != nullptr);
+  REQUIRE(printToggle != nullptr);
+  // Without a stereo image: the spectrogram alone, no switches.
+  CHECK_FALSE(w.shown(View::Stereo));
+  CHECK_FALSE(stereoToggle->visible());
+  const int32_t whole = w.print().rect().h;
+  auto pane = std::make_unique<Widget>("image");
+  Widget* image = pane.get();
+  w.setStereoPane(std::move(pane));
+  s.d.tree().layoutNow();
+  CHECK(w.shown(View::Stereo));
+  CHECK(image->rect().h == 220);
+  CHECK(w.print().rect().h < whole - 200);
+  // The splitter dragged: remembered.
+  const float y = static_cast<float>(image->rect().bottom()) + 2.0f;
+  s.d.drag({600.0f, y}, {600.0f, y + 40.0f});
+  s.d.tree().layoutNow();
+  CHECK(image->rect().h == 260);
+  CHECK(s.ctx.viewPrefs().visualizerSplit == 260.0f);
+  // Hidden and shown; the last one never goes.
+  s.d.click(centre(printToggle->rect()));
+  s.d.tree().layoutNow();
+  CHECK_FALSE(w.shown(View::Spectrogram));
+  CHECK(image->rect().h > 500);
+  CHECK_FALSE(s.ctx.viewPrefs().visualizerSpectrogram);
+  s.d.click(centre(stereoToggle->rect()));
+  s.d.tree().layoutNow();
+  CHECK_FALSE(w.shown(View::Stereo));
+  CHECK(w.shown(View::Spectrogram));
+  CHECK(w.print().rect().h == whole);
+  // The next window has them as they were left.
+  s.d.click(centre(w.closeButton().rect()));
+  s.d.advance(0.1);
+  VisualizerWindow& next = s.open();
+  next.setStereoPane(std::make_unique<Widget>("image"));
+  CHECK_FALSE(next.shown(View::Stereo));
+  next.setShown(View::Stereo, true);
+  s.d.tree().layoutNow();
+  CHECK(next.splitter().position() == 260.0f);
+}
+
+// ---- pictures and costs ----------------------------------------------------------------------------------------------------------
+
+TEST_CASE("visualizer pictures" * doctest::test_suite("slow")) {
+  {
+    Stage s(1600, 620);
+    s.song();
+    VisualizerWindow& w = s.open({0, 0, 1600, 620});
+    s.bars(w, 0, 24);
+    s.save("song");
+    s.bars(w, 8, 12);
+    s.save("four_bars");
+    s.bars(w, 13.0, 14.0);
+    s.save("one_bar");
+    w.print().setRows(150, 290);
+    s.save("one_bar_mids");
+    w.print().setRows(0, kRows);
+    s.bars(w, 8, 16);
+    s.d.move(centre(w.legend().itemRect(5)));  // Vocals
+    s.save("hover_vocals");
+    s.d.click(centre(w.legend().itemRect(4)));  // Lead alone: its first half is outdated
+    s.d.leave();
+    s.save("only_lead");
+    s.d.press("Escape");
+    s.d.doubleClick(centre(w.legend().itemRect(0)));
+    s.d.leave();
+    s.save("split_drums");
+  }
+  {
+    Stage s(1600, 620);
+    s.many(16);
+    VisualizerWindow& w = s.open({0, 0, 1600, 620});
+    s.bars(w, 0, 8);
+    s.save("sixteen");
+  }
+  {
+    Stage s(420, 420);
+    s.song();
+    VisualizerWindow& w = s.open({0, 0, 420, 420});
+    s.bars(w, 0, 24);
+    s.save("narrow");
+  }
+  {
+    Stage s(1400, 520);
+    (void)s.open({0, 0, 1400, 520});
+    s.save("empty");
+    s.track("Lead", 0xE0B32A);
+    vtest::print(s.port.store, 0, 1, "Vocal", 0.0, 32.0);
+    s.port.changed();
+    s.save("one_source");
+  }
+  {
+    Stage s(2560, 700, 1.5f);
+    s.song();
+    REQUIRE(s.d.enableGpu().ok());
+    auto t = loadTheme(themePresetPath("cream-board"));
+    REQUIRE(t.ok());
+    REQUIRE(s.d.setTheme(std::make_shared<const Theme>(std::move(*t))).ok());
+    VisualizerWindow& w = s.open({0, 0, 1706, 466});
+    s.bars(w, 4, 24);
+    s.ctx.play();
+    s.transport.setPlayheadTick(17 * kBar + kBar / 3);
+    s.d.advance(0.3);
+    s.save("wide_cream");
+  }
+}
+
+// What it costs (release, offscreen): 16 sources that all sound over 30 s at 2560 × 1440, playing at 144 Hz while the
+// writer prints over what is there, then a hover and a colour change; the UI thread's update and paint (the texture's
+// copies included, the GPU not).
+TEST_CASE("visualizer costs (perf)" * doctest::test_suite("perf")) {
+  using Clock = std::chrono::steady_clock;
+  const auto ms = [](Clock::duration d) { return std::chrono::duration<double, std::milli>(d).count(); };
+  const auto pct = [](std::vector<double> v, double p) {
+    std::sort(v.begin(), v.end());
+    return v.empty() ? 0.0 : v[std::min(v.size() - 1, static_cast<size_t>(p * static_cast<double>(v.size())))];
+  };
+  Stage s(2560, 1440);
+  REQUIRE(s.d.enableGpu().ok());
+  s.many(16);
+  VisualizerWindow& w = s.open({0, 0, 2560, 1440});
+  s.bars(w, 0, 15);  // 30 s at 120 BPM
+  for (int i = 0; i < 6; ++i) REQUIRE(s.d.render().ok());
+  auto frame = [&] {
+    const double c0 = pq::test::threadCpuUs();
+    const auto t0 = Clock::now();
+    const bool drew = s.d.step();
+    const auto t1 = Clock::now();
+    return std::tuple{drew, ms(t1 - t0), (pq::test::threadCpuUs() - c0) / 1000.0};
+  };
+  // Playing from bar 3.
+  s.ctx.setStartMarker(2 * kBar);
+  s.ctx.play();
+  std::vector<double> wall, cpu, empty;
+  constexpr double kFrame = 1.0 / 144.0;
+  s.d.setFrameRate(144.0);
+  std::vector<const vtest::Analysed*> sound;
+  for (int i = 0; i < 16; ++i) {
+    static constexpr const char* kNames[8] = {"Kick", "Hats", "Bass", "Pad", "Keys", "Lead", "Vocal", "Snare"};
+    sound.push_back(&vtest::analysed(kNames[i % 8]));
+  }
+  const double step = sound[0]->hop * vtest::kTicksPerFrame;
+  auto written = static_cast<int64_t>(2.0 * static_cast<double>(kBar) / step);
+  const PrintPicture::Stats before = w.print().picture().stats();
+  uint64_t drawn = 0, polls = 0;
+  for (int f = 0; f < 144 * 6; ++f) {
+    const double seconds = 4.0 + f * kFrame, tick = seconds * vtest::kBpm / 60.0 * static_cast<double>(kPpq);
+    s.transport.setPlayheadTick(static_cast<Ticks>(tick));
+    const auto upTo = static_cast<int64_t>((tick - 0.129 * vtest::kBpm / 60.0 * static_cast<double>(kPpq)) / step);
+    for (; written < upTo; ++written)
+      for (uint32_t i = 0; i < 16; ++i)
+        s.port.store.write(i, (static_cast<double>(written) - 0.5) * step, (static_cast<double>(written) + 0.5) * step, 1,
+                           sound[i]->columns[static_cast<size_t>(written) % sound[i]->columns.size()]);
+    s.d.advance(0.0);
+    const uint64_t frames = s.d.framesDrawn();
+    const double c0 = pq::test::threadCpuUs();
+    const auto t0 = Clock::now();
+    s.d.advance(kFrame);
+    const double took = ms(Clock::now() - t0), c = (pq::test::threadCpuUs() - c0) / 1000.0;
+    ++polls;
+    if (s.d.framesDrawn() != frames) wall.push_back(took), cpu.push_back(c), ++drawn;
+    else empty.push_back(took);
+    if (f % 16 == 15) REQUIRE(s.d.render().ok());  // (takes the queued texels along)
+  }
+  const PrintPicture::Stats after = w.print().picture().stats();
+  MESSAGE("playing, 16 sources, 30 s in view: " << drawn << " frames of " << polls << "; UI thread per frame p50 " << pct(wall, 0.5) << " ms, p95 "
+                                                << pct(wall, 0.95) << " ms, p99 " << pct(wall, 0.99) << " ms (CPU p50 " << pct(cpu, 0.5) << " ms); a frame without a change "
+                                                << pct(empty, 0.5) << " ms; columns composed " << after.columns - before.columns << ", looks at everything "
+                                                << after.fullLooks - before.fullLooks);
+  s.ctx.togglePlay();
+  for (int i = 0; i < 4; ++i) REQUIRE(s.d.render().ok());
+  {  // The composing alone, without the texture.
+    PrintPicture p;
+    std::vector<PrintPicture::Source> all;
+    for (uint32_t i = 0; i < 16; ++i) all.push_back({i, 1, {0.75f, 0.15f, 22.0f * static_cast<float>(i)}});
+    const PrintPicture::Span view{0.0, w.print().devicePxPerTick(), 0.0f, static_cast<float>(w.print().plotRect().w)};
+    std::vector<double> took;
+    for (int k = 0; k < 12; ++k) {
+      for (size_t i = 0; i < 16; ++i) all[i].dimmed = i != static_cast<size_t>(k);
+      p.setSources(all);
+      const uint64_t cells = p.stats().cells, columns = p.stats().columns;
+      const auto t0 = Clock::now();
+      while (p.sync(nullptr, s.port.store, view, PrintPicture::Look::All).more) {}
+      took.push_back(ms(Clock::now() - t0));
+      if (k == 0) MESSAGE("everything in view: " << p.stats().columns - columns << " columns, " << (p.stats().cells - cells) / 1024 << " k cells");
+    }
+    MESSAGE("composing alone p50 " << pct(took, 0.5) << " ms");
+  }
+  // A hover: everything in view recoloured.
+  for (const std::string what : {"hover", "recolour"}) {
+    std::vector<double> total, longest, frames;
+    for (int k = 0; k < 12; ++k) {
+      if (what[0] == 'h') {
+        s.d.move(centre(w.legend().itemRect(static_cast<size_t>(k % 16))));
+      } else {
+        s.port.list[2].rgb = k % 2 != 0 ? 0xFF3040 : 0x30FF60;
+        s.port.changed();
+      }
+      double sum = 0.0, most = 0.0, n = 0.0;
+      for (int i = 0; i < 12; ++i) {
+        const auto [drew, took, c] = frame();
+        if (!drew) continue;
+        sum += took, most = std::max(most, took), n += 1.0;
+      }
+      total.push_back(sum), longest.push_back(most), frames.push_back(n);
+      REQUIRE(s.d.render().ok());
+    }
+    MESSAGE(what << ": everything in view composed anew in " << pct(total, 0.5) << " ms (p50) over " << pct(frames, 0.5) << " frames, the longest frame p50 "
+                 << pct(longest, 0.5) << " ms, worst " << pct(longest, 0.99) << " ms");
+  }
+}

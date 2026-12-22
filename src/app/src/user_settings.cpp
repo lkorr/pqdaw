@@ -270,6 +270,17 @@ views::ViewPrefs loadViewPrefs(const std::string& path) {
     for (size_t i = 0; i < 4; ++i) ok = ok && (*f)[i].is_number() && ((g[i] = std::clamp((*f)[i].get<float>(), 0.0f, 16000.0f)), true);
     if (ok) prefs.circuitWindowX = g[0], prefs.circuitWindowY = g[1], prefs.circuitWindowW = g[2], prefs.circuitWindowH = g[3];
   }
+  // VS.2: the Visualizer's place, its splitter, the views it shows.
+  if (const auto f = it->find("visualizer"); f != it->end() && f->is_object()) {
+    auto number = [&](const char* key, float& to, float hi) {
+      if (const auto n = f->find(key); n != f->end() && n->is_number()) to = std::clamp(n->get<float>(), 0.0f, hi);
+    };
+    number("x", prefs.visualizerX, 16000.0f), number("y", prefs.visualizerY, 16000.0f);
+    number("w", prefs.visualizerW, 16000.0f), number("h", prefs.visualizerH, 16000.0f);
+    number("split", prefs.visualizerSplit, 16000.0f);
+    if (const auto b = f->find("stereo"); b != f->end() && b->is_boolean()) prefs.visualizerStereo = b->get<bool>();
+    if (const auto b = f->find("spectrogram"); b != f->end() && b->is_boolean()) prefs.visualizerSpectrogram = b->get<bool>();
+  }
   if (const auto f = it->find("theme"); f != it->end() && f->is_string())  // TH.1 (an unknown id: the default)
     prefs.theme = std::string(ui::themePreset(f->get<std::string>()).id);
   // BR20.E: the parts chosen over the preset ({"palette": a preset id, "knob": "orb", ...}; a missing or unknown one: the
@@ -342,6 +353,9 @@ Status saveViewPrefs(const std::string& path, const views::ViewPrefs& prefs) {
   v["circuitPinMixers"] = prefs.circuitPinMixers;  // CI.3
   if (prefs.circuitWindowW > 0.0f && prefs.circuitWindowH > 0.0f)
     v["circuitWindow"] = json::array({prefs.circuitWindowX, prefs.circuitWindowY, prefs.circuitWindowW, prefs.circuitWindowH});
+  if (prefs.visualizerW > 0.0f && prefs.visualizerH > 0.0f)  // VS.2
+    v["visualizer"] = json{{"x", prefs.visualizerX}, {"y", prefs.visualizerY}, {"w", prefs.visualizerW}, {"h", prefs.visualizerH},
+                           {"split", prefs.visualizerSplit}, {"stereo", prefs.visualizerStereo}, {"spectrogram", prefs.visualizerSpectrogram}};
   return saveSection(path, "views", std::move(v));
 }
 

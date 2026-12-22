@@ -60,7 +60,7 @@ set(PQ_VIEWS_SOURCES
   src/shell/default_content.cpp
   src/shell/recover_recordings.cpp
   src/shell/midi_map_list.cpp)
-foreach(sub arrangement audio_clip browser mixer piano_roll macro mos_wheel prefs tunings circuit devices device_chain project_patch bug_report meta panel export)
+foreach(sub arrangement audio_clip browser mixer piano_roll macro mos_wheel prefs tunings circuit devices device_chain project_patch bug_report meta panel export visualizer)
   include(${CMAKE_CURRENT_SOURCE_DIR}/src/${sub}/sources.cmake OPTIONAL)
   string(TOUPPER ${sub} _sub)
   list(APPEND PQ_VIEWS_SOURCES ${PQ_VIEWS_${_sub}_SOURCES})
