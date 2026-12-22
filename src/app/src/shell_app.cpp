@@ -258,9 +258,10 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window*
   // T4.15: view preferences (the circuit editor's Inactive toggle), saved whenever they change.
   app->ctx_->setViewPrefs(loadViewPrefs(userSettingsPath()));
   if (app->link_) app->link_->setRecordOffsetMs(app->ctx_->viewPrefs().recordOffsetMs);  // T6.7b
-  app->ctx_->setViewPrefsListener([link = app->link_.get()](const views::ViewPrefs& p) {
+  app->prefsSaver_ = std::make_unique<ViewPrefsSaver>(userSettingsPath());
+  app->ctx_->setViewPrefsListener([link = app->link_.get(), saver = app->prefsSaver_.get()](const views::ViewPrefs& p) {
     if (link != nullptr) link->setRecordOffsetMs(p.recordOffsetMs);  // T6.7b: Preferences → Record
-    if (Status s = saveViewPrefs(userSettingsPath(), p); !s.ok()) std::fprintf(stderr, "pqdaw: %s\n", s.error().message.c_str());
+    saver->post(p);  // VS.0: written on its thread once the changes rest (a dragged splitter changes them every move)
   });
   // EX.2: File > Export Audio… renders on the export service's worker (a private link per job, at the chosen rate).
   app->export_ = std::make_unique<ExportService>([link = app->link_.get()] {

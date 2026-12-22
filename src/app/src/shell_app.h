@@ -15,6 +15,7 @@
 #include <memory>
 #include <string>
 
+#include "pq/app/user_settings.h"
 #include "pq/app/autosave.h"
 #include "pq/app/bug_reporter.h"
 #include "pq/app/face_voices.h"
@@ -114,6 +115,7 @@ private:
   std::unique_ptr<PreviewService> browserPreview_;  // T5.10: the browser's preview (the output's cue source)
   std::unique_ptr<ToneService> tone_;               // VZ.3: the displays' tone preview (the output's monitor tone)
   std::unique_ptr<library::Indexer> indexer_;      // T5.10: the browser index of the places
+  std::unique_ptr<ViewPrefsSaver> prefsSaver_;  // VS.0: the view preferences' writes (destroyed after ctx_, which posts)
   std::unique_ptr<views::ViewContext> ctx_;
   std::unique_ptr<ExportService> export_;  // EX.2: the Export Audio job (its worker); destroyed before the context
   std::unique_ptr<RenderEditService> renderEdits_;  // FZ.4: flatten / bounce / consolidate renders (its worker)
