@@ -20,6 +20,8 @@ void audioClipWarps(const AudioTrackDesc& desc, const TimeWarp& r, WarpPool& poo
     in[i] = {d.start, d.length, d.contentStart, d.loop, d.reverse, markers[i], d.crossfadeIn, d.cutEnd, d.warp != AudioWarp::Off};
   }
   addClipWarps(pool, r, in, out);
+  for (size_t i = 0; i < desc.clips.size(); ++i)
+    if (desc.clips[i].playedTime) out[i] = WarpRange{};  // BR22.M: it was recorded or rendered under the groove
 }
 
 AudioTrackDesc lowerAudioTrack(const Project& p, const TrackPath& path, const AudioLowerOptions& options) {
@@ -54,6 +56,7 @@ AudioTrackDesc lowerAudioTrack(const Project& p, const TrackPath& path, const Au
     d.reverse = c.reverse;
     d.playable = c.active && sample != nullptr && (!options.available || options.available(c.sample));
     d.declick = !c.noEdgeFade;  // FZ.x-fix
+    d.playedTime = c.playedTime;
     d.startSeconds = tempo.ticksToSeconds(c.start);
     if (c.warp == AudioWarp::Off) {
       d.seconds = c.seconds;

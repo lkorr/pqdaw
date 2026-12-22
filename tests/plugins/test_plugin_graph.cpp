@@ -447,13 +447,18 @@ TEST_CASE("VP.13a HostedPlugin: wake() calls an idle plugin in the next block") 
   pq::plugins::HostedPlugin& hp = **h;
   SlotCall s;
   int64_t k = 0;
+  const int64_t silent = static_cast<int64_t>(pq::plugins::HostedPlugin::kMinTailSeconds * 48000.0) / kBlock;
   pq::alloc_trap::ExpectViolations expect;
   {
     pq::RtScope rt;
-    for (; k < 6; ++k) hp.slot().process(s.call(k));
+    // BR22.M: silent in, tail 0: skipped once it was silent for kMinTailSeconds (the reported tail is a lower bound;
+    // this case expected it from the second block on).
+    for (; k < silent - 1; ++k) hp.slot().process(s.call(k));
+    CHECK(hp.idleBlocks() == 0);
+    for (; k < silent + 8; ++k) hp.slot().process(s.call(k));
   }
   const uint64_t idle = hp.idleBlocks();
-  CHECK(idle >= 4);  // silent in, tail 0: skipped from the second block on
+  CHECK(idle >= 4);
   hp.wake();
   {
     pq::RtScope rt;
@@ -462,7 +467,7 @@ TEST_CASE("VP.13a HostedPlugin: wake() calls an idle plugin in the next block") 
   CHECK(hp.idleBlocks() == idle);  // called
   {
     pq::RtScope rt;
-    for (int i = 0; i < 3; ++i) hp.slot().process(s.call(k++));
+    for (int64_t i = 0; i < silent + 8; ++i) hp.slot().process(s.call(k++));  // (what woke it may sound: the 10 s anew)
   }
   CHECK(expect.count() == 0);
   CHECK(hp.idleBlocks() > idle);  // idle again

@@ -77,6 +77,11 @@ public:
   bool suspended() const noexcept { return suspended_.load(std::memory_order_seq_cst); }
   void setPassThrough(bool p) noexcept { passThrough_.store(p, std::memory_order_relaxed); }
 
+  // BR22.M: whether the plugin may still sound without new input (its ProcessFn says so in each call): the image that
+  // calls it reports a tail in progress, so neither the engine's idle gate nor a freeze cuts it. RT-safe.
+  void setRinging(bool on) noexcept { ringing_.store(on, std::memory_order_relaxed); }  // RT-safe
+  bool ringing() const noexcept { return ringing_.load(std::memory_order_relaxed); }    // RT-safe
+
   // Statistics (any thread; relaxed).
   uint64_t calls() const noexcept { return calls_.load(std::memory_order_relaxed); }       // ProcessFn calls
   uint64_t reused() const noexcept { return reused_.load(std::memory_order_relaxed); }     // twin calls served
@@ -94,6 +99,7 @@ private:
   std::atomic<bool> passThrough_;
   std::atomic<bool> busy_{false};
   std::atomic<bool> suspended_{false};
+  std::atomic<bool> ringing_{false};
   std::vector<float> cache_;  // kPluginChannels · maxFrames: the first call's output during a crossfade
   uint32_t cacheFrames_ = 0, cacheOut_ = 0;
   int64_t cacheTime_ = -1;  // the cached block's ProcessContext::sampleTime

@@ -670,7 +670,7 @@ Result<ProjectBuild> ProjectCompiler::buildFrom(const graph::ProjectGraph& g, gr
 }
 
 Result<TopologyBuild> ProjectCompiler::rebuild(const graph::ProjectGraph& g, std::span<const uint32_t> dirtyTracks,
-                                               const UnitBackend* backend) {
+                                               const UnitBackend* backend, bool continueUnits) {
   typeFailures_.clear();
   loopFailures_.clear();
   if (units_.empty()) return compileError(ErrorCode::InvalidArgument, "rebuild before build");
@@ -723,13 +723,15 @@ Result<TopologyBuild> ProjectCompiler::rebuild(const graph::ProjectGraph& g, std
     std::sort(reads.begin(), reads.end());
     std::sort(writes.begin(), writes.end());
     // T4.12-fix1: an instrument unit whose polyphony changed does not continue its old unit (a new VoiceEngine).
+    // BR22.M: polyphony, stealing and choke are a voice unit's only (a plain one, an instrument plugin's, reports 0, −1
+    // and none whatever its track says, so it was replaced at every topology change).
     const uint32_t poly = polyphonyOf(opt_, g, pu);
     uint32_t from = kNoUnit;
-    for (uint32_t o = 0; o < oldUnits.size() && from == kNoUnit; ++o)
-      if (!oldTaken[o] && oldUnits[o].memberIds == members && oldUnits[o].maxVoices == poly &&
+    for (uint32_t o = 0; o < oldUnits.size() && from == kNoUnit && continueUnits; ++o)
+      if (!oldTaken[o] && oldUnits[o].memberIds == members &&
           oldUnits[o].eventSlotted == (pu.voiceTrack != graph::kNone && g.tracks[pu.voiceTrack].eventSlot != graph::kNone) &&
-          oldUnits[o].steal == (pu.voiceTrack == graph::kNone ? -1 : stealOf(g, pu)) &&
-          (!oldUnits[o].voices || oldUnits[o].choke == chokeOf(g, pu)))  // DR.1: other choke groups: a new VoiceEngine
+          (!oldUnits[o].voices || (oldUnits[o].maxVoices == poly && oldUnits[o].steal == stealOf(g, pu) &&
+                                   oldUnits[o].choke == chokeOf(g, pu))))  // DR.1: other choke groups: a new VoiceEngine
         from = o;
     bool reuse = from != kNoUnit && oldUnits[from].readKeys == reads && oldUnits[from].writeKeys == writes;
     for (uint32_t id : members) reuse = reuse && std::find(dirtyIds.begin(), dirtyIds.end(), id) == dirtyIds.end();
@@ -751,8 +753,6 @@ Result<TopologyBuild> ProjectCompiler::rebuild(const graph::ProjectGraph& g, std
       reuse = links == old;
     }
     TopologyUnit tu;
-    tu.from = from;
-    if (from != kNoUnit) oldTaken[from] = 1;
     if (reuse) {
       CompiledUnit cu = oldUnits[from];  // a copy: the old project stays intact until the build succeeds
       for (size_t k = 0; k < cu.inKeys.size(); ++k) cu.inBus[k] = keyIndex(cu.inKeys[k]);
@@ -777,6 +777,9 @@ Result<TopologyBuild> ProjectCompiler::rebuild(const graph::ProjectGraph& g, std
       for (uint32_t b = 0; b < partition_.buses.size(); ++b)
         if (partition_.buses[b].producer == u) busTypes_[b] = graph::busType(*cu.value().typed, b);
       units_.push_back(std::move(cu.value()));
+      // BR22.M: a unit that gains or loses its voices (an instrument plugin added, removed or undone) is a new unit: the
+      // program gives a VoiceEngine to a unit when it makes it, never later.
+      if (from != kNoUnit && units_[u].voices != oldUnits[from].voices) from = kNoUnit;
       auto img = makeImage(u, be);
       if (!img.ok()) {
         restore();
@@ -786,6 +789,8 @@ Result<TopologyBuild> ProjectCompiler::rebuild(const graph::ProjectGraph& g, std
       tu.image = std::move(img.value());
       ++out.compiled;
     }
+    tu.from = from;
+    if (from != kNoUnit) oldTaken[from] = 1;
     UnitLayout ul;
     ul.name = pu.name;
     ul.voices = units_[u].voices;
@@ -886,6 +891,8 @@ Result<std::vector<UnitUpdate>> ProjectCompiler::update(const graph::ProjectGrap
   for (uint32_t u : dirty) {
     auto cu = compileUnit(g, u, &units_[u].schedule->state);
     if (!cu.ok()) return undo(cu.error());
+    if (cu.value().voices != units_[u].voices)  // BR22.M: the unit gains or loses its voice context: a new unit
+      return undo(compileError(ErrorCode::Unsupported, "unit '" + partition_.units[u].name + "' changes between voices and none: rebuild"));
     for (uint32_t b = 0; b < partition_.buses.size(); ++b)
       if (partition_.buses[b].producer == u) {
         const graph::PortType t = graph::busType(*cu.value().typed, b);

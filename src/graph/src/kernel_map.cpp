@@ -238,4 +238,16 @@ std::optional<AtomId> registryAtomOf(dsp::Atom kernel) noexcept {
   return table().byKernel[k];
 }
 
+bool engineRateAtom(AtomId atom) noexcept {
+  const KernelMapping& m = kernelMapping(atom);
+  return m.lowering == Lowering::Kernel &&
+         (m.kernel == dsp::Atom::NoiseStep || dsp::kernelInfo(m.kernel).resource == dsp::Resource::Sample);
+}
+
+bool baseRateNode(AtomId atom) noexcept {
+  const KernelMapping& m = kernelMapping(atom);
+  return m.lowering == Lowering::Kernel &&
+         (m.kernel == dsp::Atom::Noise || dsp::kernelInfo(m.kernel).resource == dsp::Resource::SignalTap);
+}
+
 }  // namespace pq::graph

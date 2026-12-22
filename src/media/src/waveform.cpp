@@ -22,6 +22,7 @@
 #endif
 #include <windows.h>
 
+#include "file_io.h"
 #include "pq/media/decoder.h"
 #include "pq/media/hash.h"
 
@@ -362,43 +363,43 @@ Status saveOverview(const WaveformOverview& o, const fs::path& file) {
   part += "." + std::to_string(GetCurrentProcessId()) + "." + std::to_string(GetCurrentThreadId()) + ".part";
   {
     std::ofstream out(part, std::ios::binary | std::ios::trunc);
-    if (!out) return Error{ErrorCode::Io, "waveform overview: cannot write " + part.string(), {}};
+    if (!out) return Error{ErrorCode::Io, "waveform overview: cannot write " + detail::pathUtf8(part), {}};
     out.write(reinterpret_cast<const char*>(&h), sizeof h);
     out.write(reinterpret_cast<const char*>(o.data().data()), static_cast<std::streamsize>(o.bytes()));
-    if (!out) return Error{ErrorCode::Io, "waveform overview: write failed " + part.string(), {}};
+    if (!out) return Error{ErrorCode::Io, "waveform overview: write failed " + detail::pathUtf8(part), {}};
   }
   fs::rename(part, file, ec);
   if (ec) {
     fs::remove(part, ec);
-    return Error{ErrorCode::Io, "waveform overview: cannot rename to " + file.string(), {}};
+    return Error{ErrorCode::Io, "waveform overview: cannot rename to " + detail::pathUtf8(file), {}};
   }
   return Ok{};
 }
 
 Result<std::shared_ptr<WaveformOverview>> loadOverview(const fs::path& file, uint64_t contentHash, bool touch) {
   std::ifstream in(file, std::ios::binary);
-  if (!in) return Error{ErrorCode::NotFound, "waveform overview: no cache file " + file.string(), {}};
+  if (!in) return Error{ErrorCode::NotFound, "waveform overview: no cache file " + detail::pathUtf8(file), {}};
   FileHeader h{};
   in.read(reinterpret_cast<char*>(&h), sizeof h);
   if (!in || std::memcmp(h.magic, kMagic, 4) != 0 || h.version != kVersion || h.channels == 0 || h.channels > 64 ||
       h.frames == 0 || h.bucketFrames != kOverviewBucketFrames || h.mipFactor != kOverviewMipFactor ||
       (contentHash != 0 && h.contentHash != contentHash))
-    return Error{ErrorCode::Parse, "waveform overview: bad cache file " + file.string(), {}};
+    return Error{ErrorCode::Parse, "waveform overview: bad cache file " + detail::pathUtf8(file), {}};
   std::error_code ec;
   const uint64_t size = fs::file_size(file, ec);
-  if (ec || size != sizeof h + h.dataBytes) return Error{ErrorCode::Parse, "waveform overview: truncated cache file " + file.string(), {}};
+  if (ec || size != sizeof h + h.dataBytes) return Error{ErrorCode::Parse, "waveform overview: truncated cache file " + detail::pathUtf8(file), {}};
   // M5 review H1: the header's frames must match its data size *before* anything is allocated from them.
   if (h.frames > kMaxOverviewFrames || WaveformOverview::bytesFor(h.channels, h.frames) != h.dataBytes)
-    return Error{ErrorCode::Parse, "waveform overview: inconsistent cache file " + file.string(), {}};
+    return Error{ErrorCode::Parse, "waveform overview: inconsistent cache file " + detail::pathUtf8(file), {}};
   std::shared_ptr<WaveformOverview> o;
   try {
     o = WaveformOverview::create(h.channels, h.frames, h.sampleRate, h.contentHash);
   } catch (const std::bad_alloc&) {
     return Error{ErrorCode::Overflow, "waveform overview: out of memory", {}};
   }
-  if (o->bytes() != h.dataBytes) return Error{ErrorCode::Parse, "waveform overview: inconsistent cache file " + file.string(), {}};
+  if (o->bytes() != h.dataBytes) return Error{ErrorCode::Parse, "waveform overview: inconsistent cache file " + detail::pathUtf8(file), {}};
   in.read(reinterpret_cast<char*>(o->dataMut().data()), static_cast<std::streamsize>(h.dataBytes));
-  if (!in) return Error{ErrorCode::Io, "waveform overview: read failed " + file.string(), {}};
+  if (!in) return Error{ErrorCode::Io, "waveform overview: read failed " + detail::pathUtf8(file), {}};
   o->publish(o->frames());
   if (touch) fs::last_write_time(file, fs::file_time_type::clock::now(), ec);
   return o;
@@ -441,7 +442,7 @@ Result<OverviewPtr> loadOrBuild(const OverviewRequest& r, const std::function<vo
   }
   std::error_code ec;
   const uint64_t size = fs::file_size(r.path, ec);
-  if (ec) return Error{ErrorCode::NotFound, "waveform overview: cannot read " + r.path.string(), {}};
+  if (ec) return Error{ErrorCode::NotFound, "waveform overview: cannot read " + detail::pathUtf8(r.path), {}};
   fs::path cacheFile;
   if (!r.cacheDir.empty()) {
     cacheFile = overviewCacheFile(r.cacheDir, hash, size, sourceMtimeOf(r.path));  // H2: mtime in the key
@@ -473,7 +474,7 @@ Result<OverviewPtr> loadOrBuildOverview(const OverviewRequest& r, const std::fun
   try {
     return loadOrBuild(r, onPublish, cancel);
   } catch (const std::bad_alloc&) {
-    return Error{ErrorCode::Overflow, "waveform overview: out of memory for " + r.path.string(), {}};
+    return Error{ErrorCode::Overflow, "waveform overview: out of memory for " + detail::pathUtf8(r.path), {}};
   }
 }
 
@@ -554,7 +555,14 @@ void AnalysisWorker::run() {
       jobs_.pop_front();
       busy_ = true;
     }
-    job();
+    // BR22.M: what a job throws ends that job (its result stays missing), not the app.
+    try {
+      job();
+    } catch (const std::exception& e) {
+      std::fprintf(stderr, "analysis: %s\n", e.what());
+    } catch (...) {
+      std::fprintf(stderr, "analysis: a job failed\n");
+    }
   }
   std::lock_guard<std::mutex> l(m_);
   busy_ = false;

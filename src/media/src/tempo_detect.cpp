@@ -9,6 +9,7 @@
 #include <fstream>
 #include <string>
 
+#include "file_io.h"
 #include "pq/media/decoder.h"
 
 namespace pq::media {
@@ -301,26 +302,26 @@ Status saveTempo(const Tempo& t, const fs::path& file) {
   part += "." + std::to_string(GetCurrentProcessId()) + "." + std::to_string(GetCurrentThreadId()) + ".part";
   {
     std::ofstream o(part, std::ios::binary | std::ios::trunc);
-    if (!o) return Error{ErrorCode::Io, "tempo: cannot write " + part.string(), {}};
+    if (!o) return Error{ErrorCode::Io, "tempo: cannot write " + detail::pathUtf8(part), {}};
     o.write(reinterpret_cast<const char*>(&kMagic), 4);
     o.write(reinterpret_cast<const char*>(&kVersion), 4);
     o.write(reinterpret_cast<const char*>(&t.contentHash), 8);
     o.write(reinterpret_cast<const char*>(&t.frames), 8);
     o.write(reinterpret_cast<const char*>(&t.estimate.bpm), 8);
     o.write(reinterpret_cast<const char*>(&t.estimate.confidence), 4);
-    if (!o) return Error{ErrorCode::Io, "tempo: write failed " + part.string(), {}};
+    if (!o) return Error{ErrorCode::Io, "tempo: write failed " + detail::pathUtf8(part), {}};
   }
   fs::rename(part, file, ec);
   if (ec) {
     fs::remove(part, ec);
-    return Error{ErrorCode::Io, "tempo: cannot rename to " + file.string(), {}};
+    return Error{ErrorCode::Io, "tempo: cannot rename to " + detail::pathUtf8(file), {}};
   }
   return Ok{};
 }
 
 Result<TempoPtr> loadTempo(const fs::path& file) {
   std::ifstream in(file, std::ios::binary);
-  if (!in) return Error{ErrorCode::NotFound, "tempo: no " + file.string(), {}};
+  if (!in) return Error{ErrorCode::NotFound, "tempo: no " + detail::pathUtf8(file), {}};
   uint32_t magic = 0, version = 0;
   auto t = std::make_shared<Tempo>();
   in.read(reinterpret_cast<char*>(&magic), 4);
@@ -331,7 +332,7 @@ Result<TempoPtr> loadTempo(const fs::path& file) {
   in.read(reinterpret_cast<char*>(&t->estimate.confidence), 4);
   if (!in || magic != kMagic || version != kVersion || !std::isfinite(t->estimate.bpm) ||
       !(t->estimate.confidence >= 0.0f && t->estimate.confidence <= 1.0f))
-    return Error{ErrorCode::InvalidArgument, "tempo: bad file " + file.string(), {}};
+    return Error{ErrorCode::InvalidArgument, "tempo: bad file " + detail::pathUtf8(file), {}};
   return TempoPtr(std::move(t));
 }
 

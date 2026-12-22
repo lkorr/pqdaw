@@ -460,6 +460,8 @@ public:
   // Tests (SW.1): the next compile fails after the plugin pool's sync, before lowering — as a real failure does,
   // nothing is published and the earlier compile's images keep running.
   void failNextCompile() noexcept { failNextCompile_.store(true, std::memory_order_relaxed); }
+  // Tests (BR22.M): the next publish is refused (the compiler has moved on, the program has not).
+  void failNextPublish() noexcept { failNextPublish_.store(true, std::memory_order_relaxed); }
   // Any thread but the audio thread: flush(), then waits until the background JIT has compiled (and published or
   // dropped) every image wanted so far; false on timeout. A JIT publish waits for room in the unit's queue, which an
   // audio thread (or the caller driving the engine) makes: with a stopped engine and a full queue it times out.
@@ -547,7 +549,8 @@ public:
   // lane or audition take) with gains, fades, crossfades, warp and the edge declicks; no devices, no mixer — through a
   // private clip player (the engine's code, offline, its samples loaded into the pool and streamed reads waited for),
   // into `sink`: begin(2 channels when a clip in the range plays a stereo sample, else 1; the engine rate; frames) →
-  // write per engine block → end. Frame k = song sample samples(from) + k. The player starts at the earliest play start
+  // write per engine block → end. Frame k = song sample samples(from) + k (BR22.M: under the track's groove R, which
+  // moves the clips here as in playback: samples(R(from)) + k). The player starts at the earliest play start
   // (minus the look-ahead) of the clips sounding in the range, so a clip that began before `from` plays exactly as it
   // does in a render of the project from its start (a stretch voice's grid is fixed by its start). `paths`: the samples'
   // absolute paths (samplePaths(), resolved on the UI thread; a missing one plays silence, as in playback). Any thread
@@ -1122,6 +1125,11 @@ private:
   std::vector<ResetKeys> resetKeysLocked(const ResetRequest& r) const;
   bool drainResets();  // compileMutex_ held: hands the queued requests over; true: none left waiting
   void setError(std::string message);
+  void toUi(std::function<void()> fn);      // BR22.M: compile path: runs fn on the UI thread (dropped with the link)
+  Status compileFailed(const Error& e);     // BR22.M: compile path: counts, keeps and shows the error
+  void compileWorked();                     // ... and takes it back once a compile has published
+  std::string compileError_;                // compileMutex_: the error compileFailed set last, "" once a compile worked
+  std::string compileStatus_;               // UI thread: what the status line was given for it
   void collectIdle();  // UI thread: collect() at most every 200 ms
   bool holdForJit(uint32_t unit, const std::shared_ptr<const graph::Schedule>& previous);  // compileMutex_ held
   void wantJit();  // compile path, compileMutex_ held: the schedules without a JIT image → the background compiler
@@ -1375,7 +1383,6 @@ private:
   mutable std::mutex mutex_;
   std::unordered_map<std::string, uint32_t> paramSlots_;
   std::vector<uint32_t> freeParams_;
-  std::vector<uint32_t> releasedParams_;         // freed at the next compile
   std::unordered_map<uint32_t, uint32_t> trackSlots_;  // track id → event slot
   std::vector<uint32_t> freeSlots_;               // FIFO: the least recently freed first
   std::unordered_map<uint32_t, uint32_t> meterBus_;    // track id → bus index of its `out` in the published layout
@@ -1494,6 +1501,7 @@ private:
   std::array<const dsp::CurveSlot*, kCurveSlots> curveViews_{};
   uint32_t curveSlotFor(doc::DeviceId device, std::string_view param);           // compile path (allocates)
   void syncCurveSlots(const std::vector<doc::CurveSite>& sites);                 // compile path, after lower
+  void freeMetaSlots();  // BR22.M: compile path, after the publish: the meta and curve ids its lowering did not name
   void publishCurve(doc::DeviceId device, std::string_view param, const dsp::Curve& curve);  // UI thread
   // GU.1: the device params the last lowering drives ("dev<id>:<name>": their knob position goes to the "@pos" key).
   std::set<std::string, std::less<>> drivenKeys_;
@@ -1592,6 +1600,12 @@ private:
   mutable std::mutex errorMutex_;
   std::string lastError_;
   std::atomic<bool> failNextCompile_{false};  // SW.1 (tests)
+  std::atomic<bool> failNextPublish_{false};  // BR22.M (tests)
+
+  // BR22.M (compileMutex_): the next compile continues no unit (ProjectCompiler::rebuild): a publish was refused, so the
+  // program does not run what the compiler last built, or a Reset gave the resource slots new objects.
+  bool continueNone_ = false;
+  void freeDeadSlotsLocked(const doc::Project* compiled);
 
   // T6.2: the last plan handed to the program (compileMutex_), the automation shift per param slot (mutex_), and a
   // flag for the UI thread (takeLatencyShifts).
@@ -1664,7 +1678,17 @@ private:
   std::vector<std::vector<engine::UnitInput>> unitInputs(const doc::LoweredProject& lp) const;  // compile path (compileMutex_)
   bool drainReports();     // UI thread: the engine's transport reports into report_ (true: a new one)
   void pollRecording();    // UI thread (playhead())
-  void finishRecording();  // UI thread: the session's commit
+  // BR22.M: a finished session on its way into the document (what its commit needs of the engine it was recorded with).
+  struct PendingTake {
+    RecordingResult result;
+    std::vector<doc::ops::RecordedAutomation> automation;
+    uint32_t pdc = 0;
+    int64_t noteBack = 0;
+  };
+  void finishRecording();  // UI thread: the session's end; its take is committed at once, or when an open gesture closes
+  void commitTakes();
+  void commitTake(doc::DocumentStore& store, const PendingTake& take);
+  std::vector<PendingTake> pendingTakes_;
   std::unique_ptr<RecordingService> recording_;
   doc::DocumentStore* recordStore_ = nullptr;
   uint64_t recordCommand_ = 0;        // commandsPosted_ once the session's Record was posted

@@ -154,6 +154,11 @@ std::string_view audioInLoop(const AudioFeeds& f, uint32_t track, const Wire& st
 // Every Audio In of the project: on an audio track, one source (one cable, or Ext. In), audio (library-free:
 // wire_types.h carriesAudio), no loop. Cheap when the project has no Audio In cable (one pass over the wires).
 Status checkAudioIns(const Project& p);
+// BR22.M: whether two tracks on Resampling both hear it (Monitor In) and play into the master: each one's master then
+// holds the other. checkAudioInEdit: checkAudioIns(after), and no edit makes that loop (a file that has it still loads,
+// and can be edited).
+bool resamplingLoop(const Project& p);
+Status checkAudioInEdit(const Project& before, const Project& after);
 // VP.4b (plugin_devices.h, Q?-VP-g): no plugin device is a member of an instrument group (it would run per voice).
 // Free while the project has no plugin device.
 Status checkPluginsOutsideVoices(const Project& p);

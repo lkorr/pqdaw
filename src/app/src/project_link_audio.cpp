@@ -210,6 +210,20 @@ void ProjectLink::requestMips(const media::SampleRef& s, uint32_t levels) {
   loadCv_.notify_all();
 }
 
+namespace {
+// BR22.M: what a load throws (a path no code page holds, no memory) is that file's error, not the end of the app.
+template <class F>
+auto loaderCall(F&& f) noexcept -> decltype(f()) {
+  try {
+    return f();
+  } catch (const std::exception& e) {
+    return Error{ErrorCode::Io, e.what(), {}};
+  } catch (...) {
+    return Error{ErrorCode::Io, "unknown error", {}};
+  }
+}
+}  // namespace
+
 void ProjectLink::loaderMain() {
   for (;;) {
     std::string path;
@@ -224,7 +238,7 @@ void ProjectLink::loaderMain() {
         media::SampleRef pinSample = std::move(pinQueue_.front().second);
         pinQueue_.pop_front();
         lock.unlock();
-        auto r = pool_->pin(pinSample);  // may decode the whole file (a streamed one) and builds the mips
+        auto r = loaderCall([&] { return pool_->pin(pinSample); });  // may decode the whole file (a streamed one) and builds the mips
         std::function<void(std::function<void()>)> post;
         {
           std::lock_guard l2(loadMutex_);
@@ -260,7 +274,7 @@ void ProjectLink::loaderMain() {
       const media::SampleView view = mipSample->view();
       if (!view.streamed()) tr.resident = &view;
       tr.cacheDir = takeAnalysisDir(tr.contentHash);
-      if (!media::loadOrDetectTransients(tr)) {  // a failure leaves the Beats clip on its 1/16 grid (not retried)
+      if (!loaderCall([&] { return media::loadOrDetectTransients(tr); })) {  // a failure leaves the Beats clip on its 1/16 grid (not retried)
         auto none = std::make_shared<media::Transients>();
         none->contentHash = tr.contentHash;
         none->frames = tr.frames;
@@ -281,7 +295,10 @@ void ProjectLink::loaderMain() {
       continue;
     }
     if (mipSample != nullptr) {  // no republish: the player reads PooledSample::mips() itself
-      (void)pool_->buildMips(*mipSample, mipLevels);
+      (void)loaderCall([&]() -> Status {
+        if (!pool_->buildMips(*mipSample, mipLevels)) return Error{ErrorCode::Io, "mips", {}};
+        return Ok{};
+      });
       mipSample.reset();
       {
         std::lock_guard lock(loadMutex_);
@@ -290,7 +307,7 @@ void ProjectLink::loaderMain() {
       loadCv_.notify_all();
       continue;
     }
-    auto r = pool_->load(pathFromUtf8(path));  // probe + decode (or head + stream source): may take a while
+    auto r = loaderCall([&] { return pool_->load(pathFromUtf8(path)); });  // probe + decode (or head + stream source): may take a while
     std::function<void(std::function<void()>)> post;
     {
       std::lock_guard lock(loadMutex_);
@@ -1416,6 +1433,12 @@ Status ProjectLink::renderClips(const doc::Project& p, doc::TrackId track, Ticks
   // The clips that may sound in the range (a crossfade plays a clip past its edges); the others are silent here.
   Ticks xfade = 0;
   for (const doc::AudioClipDesc& d : desc.clips) xfade = std::max(xfade, d.crossfadeIn);
+  // BR22.M: under the track's groove, as they play (the result is a clip at `from` that the groove moves again).
+  const doc::RegionWarps regionWarps(p);  // (owns what `groove` reads)
+  const TimeWarp groove = regionWarps.noteWarp(track);
+  WarpPool warps;
+  std::vector<WarpRange> ranges;
+  doc::audioClipWarps(desc, groove, warps, ranges);
   engine::AudioTrackDesc one;
   one.id = track.value;
   std::vector<engine::ClipSample> samples;
@@ -1423,7 +1446,7 @@ Status ProjectLink::renderClips(const doc::Project& p, doc::TrackId track, Ticks
   std::vector<media::TransientsPtr> transients;  // alive until the build copied them
   uint32_t channels = 1;
   for (const doc::AudioClipDesc& d : desc.clips) {
-    bool in = d.playable && d.start < to + xfade && d.start + d.length + xfade > from;
+    bool in = d.playable && (!groove.identity() || (d.start < to + xfade && d.start + d.length + xfade > from));
     uint32_t si = 0;
     std::span<const double> tr;
     if (in) {
@@ -1447,17 +1470,21 @@ Status ProjectLink::renderClips(const doc::Project& p, doc::TrackId track, Ticks
       }
     }
     one.clips.push_back(toEngine(d, si, in, tr));
+    one.clips.back().region = ranges[one.clips.size() - 1];
   }
   engine::AudioBuildOptions bo;
   bo.sampleRate = cfg_.sampleRate;
   bo.edgeDeclick = cfg_.edgeDeclick;
+  bo.warps = std::move(warps);
   const bool any = !samples.empty();
   auto img = engine::AudioSequenceImage::build(std::span<const engine::AudioTrackDesc>(&one, 1), std::move(samples),
                                                p.timeline->tempoMap, bo);
   if (!img) return std::move(img).error();
   const engine::AudioSequenceImage& image = **img;
   const TempoMap& tm = p.timeline->tempoMap;
-  const SampleTime s0 = tm.ticksToSamples(from, cfg_.sampleRate), s1 = tm.ticksToSamples(to, cfg_.sampleRate);
+  const SampleTime s0 = tm.ticksToSamples(groove.fwd(from), cfg_.sampleRate);
+  const SampleTime s1 = s0 + std::max(tm.ticksToSamples(to, cfg_.sampleRate) - tm.ticksToSamples(from, cfg_.sampleRate),
+                                      tm.ticksToSamples(groove.fwd(to), cfg_.sampleRate) - s0);
   // From the earliest play start of a clip sounding in the range, less the look-ahead, on the engine block grid.
   const uint32_t block = cfg_.blockFrames;
   SampleTime s = s0;

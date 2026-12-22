@@ -66,6 +66,7 @@ void SampleSlot::swapConvolver(std::unique_ptr<ConvEngine> engine, EpochReclaime
   if (cur != nullptr)
     if (ConvEngine* faded = cur->takeFadedPrevious()) reclaimer.retire(faded);
   engine->adoptPrevious(cur);  // (before it is published)
+  if (convCache_ == nullptr) convCache_ = std::make_unique<ConvBlockCache>();
   conv_.store(engine.release(), std::memory_order_release);
 }
 

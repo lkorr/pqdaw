@@ -7,10 +7,15 @@
 // transport. Owned by the app's PluginPool (pq/app/plugin_pool.h), outside every compiled image.
 //
 // Idle by tail: with silent input, no events, no held note, no param value set on the instance since its last block
-// (VP.4b: an editor's or the host's setParam wakes it) and a silent output, the instance is not called once the
-// input has been silent for its tail + latency + one block (an infinite tail: always called; CLAP_PROCESS_SLEEP:
-// skipped from that block on); its outputs are zero meanwhile. VP.13a (review M5): wake() — the pump's answer to a
-// CLAP request_process / params.request_flush — makes the next block call it whatever the rule says.
+// (VP.4b: an editor's or the host's setParam wakes it) and a silent output, the instance is not called once in and out
+// have been silent for its tail, at least kMinTailSeconds, + latency + one block (CLAP_PROCESS_SLEEP: skipped from that
+// block on); its outputs are zero meanwhile. BR22.M: the reported tail is a lower bound only (delays report 0 and play
+// their first echo after a silent gap); the count starts again when the transport starts; an infinite tail is always
+// called while the transport runs and ends like any other when it stands. VP.13a (review M5): wake() — the pump's
+// answer to a CLAP request_process / params.request_flush — makes the next block call it whatever the rule says.
+// BR22.M: while its editor is open (setEditorOpen) it is called in every block (its keys, pads and previews sound).
+// Until a plugin has been under -120 dB for that long, or its editor closes, its slot says it rings
+// (PluginSlot::ringing): the engine's idle gate waits for it.
 //
 // VP.13a (review M3): the param values the processor was given (its points: knobs, automation, modulation, mappings)
 // are kept in a small fixed table the main thread reads at UI rate (syncController): a VST3 edit controller hears them
@@ -74,6 +79,10 @@ public:
   void refreshLatencyAndTail();
   // Any thread (VP.13a, review M5): the next block calls the plugin even when the idle rule would skip it.
   void wake() noexcept { wake_.store(true, std::memory_order_release); }
+  // Any thread (BR22.M): its editor is open (the pool's pump follows PluginInstance::editorOpen).
+  void setEditorOpen(bool on) noexcept { editorOpen_.store(on, std::memory_order_relaxed); }
+  // The shortest silence after which a plugin is taken to have nothing more to say.
+  static constexpr double kMinTailSeconds = 10.0;
   // Main thread (VP.13a, review M3): every param value the processor was given since the last call that the VST3 edit
   // controller has not heard yet goes to it (setControllerParam). CLAP: nothing (one object). How many were sent.
   uint32_t syncController();
@@ -125,6 +134,9 @@ private:
   std::atomic<uint64_t> idleBlocks_{0};
   std::atomic<uint64_t> runs_{0};       // ProcessFn calls (awaitStops: is the audio calling it at all)
   std::atomic<bool> wake_{false};       // VP.13a (review M5)
+  std::atomic<bool> editorOpen_{false}; // BR22.M
+  uint64_t minTail_ = 480000;           // BR22.M: kMinTailSeconds in frames (set while nothing calls run())
+  void resetIdle() noexcept;            // while nothing calls run(): the idle rule starts anew
   std::atomic<PitchOutMode> pitchMode_{PitchOutMode::Mpe};
   std::atomic<const engine::MtsOutput*> mtsOut_{nullptr};  // VP.11
   std::atomic<uint8_t> mtsChannel_{0};
@@ -140,6 +152,9 @@ private:
   PluginEvent events_[kMaxEventsPerBlock];
   PitchOut pitch_;  // VP.5
   uint64_t quietFrames_ = 0;
+  static constexpr uint64_t kNeverRang = uint64_t{1} << 62;
+  uint64_t ringFrames_ = kNeverRang;    // BR22.M: ... since it was fed or sounded over -120 dB
+  bool wasPlaying_ = false;
   bool sleeping_ = false;
 };
 

@@ -338,6 +338,14 @@ TEST_CASE("RT.2 the lowering: an Audio In cable is an audio route into the recor
   const Wire* w = audioInWireOf(d.doc(), d.rec);
   REQUIRE(w != nullptr);
   const std::string m = "m" + std::to_string(w->id.value);
+  // BR22.M: under Monitor Auto / Off the cable is only recorded (this case expected a closed gate in the patch then).
+  {
+    const LoweredProject quiet = d.lowered();
+    const std::string text = patchText(*quiet.patches[graphIndex(quiet, d.rec)]);
+    CHECK(text.find("export rec = " + m) != std::string::npos);
+    CHECK(text.find("monitor") == std::string::npos);
+  }
+  REQUIRE(d.store.dispatch(SetTrackMonitor{d.rec, MonitorMode::In}).ok());
   const LoweredProject lp = d.lowered();
   const uint32_t src = graphIndex(lp, d.src), rec = graphIndex(lp, d.rec);
   const std::string recText = patchText(*lp.patches[rec]);
@@ -410,4 +418,48 @@ TEST_CASE("RT.2 the lowering: an Audio In cable is an audio route into the recor
   const LoweredProject after = d.lowered();
   REQUIRE(after.patches.size() == before.patches.size());
   for (size_t i = 0; i < before.patches.size(); ++i) CHECK(patchText(*before.patches[i]) == patchText(*after.patches[i]));
+}
+
+TEST_CASE("BR22.M Resampling on two tracks: both monitoring In is a loop and refused, whichever edit closes it; a file "
+          "that has it still loads") {
+  Doc d;
+  const TrackId two = d.edit(ops::createTrack(d.doc(), d.store.ids(), TrackKind::Audio, {}, "Rec 2")).tracks.at(0);
+  d.set(AudioFrom::resampling());
+  d.edit(ops::setAudioFrom(d.doc(), d.store.ids(), two, AudioFrom::resampling()));
+  // Unmonitored, neither track plays what it records: no path from the cable to its output.
+  for (const TrackId t : {d.rec, two}) {
+    const LoweredProject lp = d.lowered();
+    for (uint32_t i = 0; i < lp.ownTracks; ++i)
+      if (lp.trackIds[i] == t) {
+        CHECK(patchText(*lp.patches[i]).find("export rec") != std::string::npos);
+        CHECK(patchText(*lp.patches[i]).find("monitor") == std::string::npos);
+      }
+  }
+  const auto key = conditionalSendsKey(d.doc());
+  REQUIRE(d.store.dispatch(SetTrackMonitor{d.rec, MonitorMode::In}).ok());
+  CHECK(conditionalSendsKey(d.doc()) != key);  // (the link compiles)
+  const auto r = d.store.dispatch(SetTrackMonitor{two, MonitorMode::In});
+  REQUIRE_FALSE(r.ok());
+  CHECK(r.error().message.find(kAudioInLoop) != std::string::npos);
+  // The other way round: In first, Resampling second.
+  d.edit(ops::setAudioFrom(d.doc(), d.store.ids(), two, AudioFrom::none()));
+  REQUIRE(d.store.dispatch(SetTrackMonitor{two, MonitorMode::In}).ok());
+  auto from = ops::setAudioFrom(d.doc(), d.store.ids(), two, AudioFrom::resampling());
+  CHECK_FALSE((from.ok() && d.store.dispatch(from->command).ok()));
+  // An old file with both.
+  REQUIRE(d.store.dispatch(SetTrackMonitor{two, MonitorMode::Off}).ok());
+  d.edit(ops::setAudioFrom(d.doc(), d.store.ids(), two, AudioFrom::resampling()));
+  Project both = d.doc();
+  auto text = serializeProject(both);
+  REQUIRE(text.ok());
+  const size_t at = text->find("\"monitor\"", text->find("\"name\": \"Rec 2\""));
+  REQUIRE(at != std::string::npos);
+  const size_t q = text->find('"', text->find(':', at)), e = text->find('"', q + 1);
+  text->replace(q, e - q + 1, "\"in\"");
+  const auto loaded = parseProject(*text);
+  REQUIRE_MESSAGE(loaded.ok(), (loaded.ok() ? std::string() : loaded.error().message));
+  DocumentStore old{loaded->project};
+  REQUIRE(findTrackPtr(*old.current(), two)->mixer.monitor == MonitorMode::In);
+  CHECK(old.dispatch(RenameTrack{two, "still editable"}).ok());
+  CHECK(old.dispatch(SetTrackMonitor{two, MonitorMode::Off}).ok());
 }

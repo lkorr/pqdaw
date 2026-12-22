@@ -1486,6 +1486,10 @@ private:
       w_.key("noEdgeFade");
       w_.boolean(true);
     }
+    if (c.playedTime) {  // BR22.M: likewise
+      w_.key("playedTime");
+      w_.boolean(true);
+    }
     if (!c.markers.empty()) {  // T6.1 (schema 22): [[sourceFrame, contentTick], …]
       const PathSeg ms(&at, "markers");
       w_.key("markers");
@@ -3787,9 +3791,9 @@ private:
         "active", "notes",   "fundamental",
         "kind",   "sample",  "warp",   "contentStartFrame", "seconds", "sourceBpm", "gainDb", "transpose",
         "detuneCents", "reverse", "fadeIn", "fadeOut", "crossfadeIn", "markers", "warpParams", "take", "noEdgeFade",
-        "groups", "written", "curves", "mode", "converted"};
+        "groups", "written", "curves", "mode", "converted", "playedTime"};
     enum { kKind = 12, kSample, kWarp, kFrame, kSeconds, kBpm, kGain, kTranspose, kDetune, kReverse, kFadeIn, kFadeOut, kXfade,
-           kMarkers, kWarpParams, kTake, kNoEdgeFade, kGroups, kWritten, kCurves, kMode, kConverted };
+           kMarkers, kWarpParams, kTake, kNoEdgeFade, kGroups, kWritten, kCurves, kMode, kConverted, kPlayedTime };
     size_t jiStart = 0;
     LaneId take;  // T6.1: the slot's provenance (either kind)
     NoteClip note;  // the fields both kinds have are read into it (T5.x-perf-audio: on the stack, not the heap)
@@ -3822,6 +3826,7 @@ private:
         case kWarpParams: a.warpParams = warpParams(f); break;  // T6.1
         case kTake: take = LaneId{ref(f)}; break;               // T6.1
         case kNoEdgeFade: a.noEdgeFade = r_.readBool(f); break;  // FZ.x-fix
+        case kPlayedTime: a.playedTime = r_.readBool(f); break;  // BR22.M
         case kGroups: {  // T7.13
           jiStart = r_.pos();
           JiGroupList list = jiGroups(f);

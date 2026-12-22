@@ -17,7 +17,8 @@
 // A track B FEEDS the track its output goes to, the returns of its stored sends and the track at the other end of every
 // cable that leaves it (Audio In cables included), transitively (checks.h AudioFeeds). A source on B itself is refused
 // (kAudioInSelf), one on a track B feeds is refused (kAudioInLoop). Resampling is refused only when B reaches the master
-// other than through its own output route (a send, a cable, another track's Audio In). The rule is checked by the final
+// other than through its own output route (a send, a cable, another track's Audio In), or (BR22.M) when both it and another
+// track on Resampling are heard (Monitor In). The rule is checked by the final
 // pass of every structural command (and every send-level change) while the project has an Audio In cable, so a later
 // edit (a reroute, a send, a cable, a moved device) cannot close a loop either; the loader checks it too.
 //
