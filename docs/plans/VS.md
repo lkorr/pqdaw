@@ -14,6 +14,9 @@ User decisions (2026-12-22):
 - Multiband compressor: thresholds are planes in the waterfall's 3D space, one per band, dragged up and down; its settings
   above the plot. Also usable from the spectrogram, always over the whole song: no automation of the compressor here.
   The look of the 3D view is ours to design.
+- Beside it, as an experiment, a SPECTRAL compressor: threshold, ratio, attack, release … each a line over frequency, drawn in a
+  2D editor; the waterfall shows what it does to the sound. Both compressors get built so they can be compared. This and the
+  waterfall matter less than VS.1 – VS.5, but must look good.
 
 ## Rules for every task
 - One analysis per source feeds both views (no second FFT for the second view). Window closed: zero cost (no tap reader).
@@ -110,15 +113,47 @@ Source, READ ONLY: `C:\Users\Luke\Desktop\programming\pq meter` (uncommitted: `g
   band's terrain is shifted until its top equals the detector's level: the terrain touches the plane exactly when compression
   starts. Slope off in this view. Try it on drums, pads, noise; if the shift looks wrong, draw the detector level as its own ridge.
 - Camera limited so the planes stay readable; a front view snap = the plain threshold / spectrum picture.
-- In the Visualizer: a Compress tool on the one shown source adds the module before the paint EQ. On the spectrogram: bands are
+- One mechanism for both compressors: the terrain's shader reads the threshold as a height per frequency (a one-row texture).
+  Bands = steps with walls between them; the Spectral Compressor = its drawn line (VS.9).
+- In the Visualizer: a Compress tool (Bands | Spectral) on the one shown source adds that module before the paint EQ. On the spectrogram: bands are
   horizontal strips over the whole song, a highlight's Hz range becomes a band, what exceeds the threshold is lit. The
   waterfall replaces the stereo image pane while the tool is on.
 
+## VS.8 Spectral Compressor: engine and module
+- `module:spectral_compressor`, a group around one native atom (as the Stereo Imager around `convolve`): short-time FFT, window
+  1024 / 2048 / 4096 at 48 kHz (Detail), hop a quarter, square-root Hann in and out; latency = the window, reported (PDC).
+- Per bin, L and R linked: level = the loudest bin within the window's main lobe, calibrated so a sine reads its own level (the
+  drawn line then means what the picture shows: no height correction as in VS.7) → the Compressor's law (threshold, ratio,
+  knee) → attack / release on the reduction, once per hop → Smooth: the reduction spread over 0 … 1 octave (against warbling)
+  → × Amount, + the Gain line. Real gains, the same for L and R.
+- Lines over frequency = the engine's DATA (nodes, <= 64 each): Threshold, Ratio, Attack, Release, Knee, Gain. Drawing prepares
+  per-bin tables off the audio thread and swaps them in; never a recompile. Automatable knobs on top: Threshold ± 24 dB,
+  Amount 0 … 200 %, Attack ×, Release ×, Smooth, Dry/Wet, Output.
+- Fixed | Follow: Follow puts the threshold line relative to the sound's own smoothed spectrum (1 octave, ~300 ms), so only what
+  sticks out is turned down, at any volume. Listen: hear only what is removed.
+- Display: the engine publishes its own levels and reduction (512 points a hop) while a face looks: no second FFT.
+- Honest limits, in the help text: attack below ~10 ms cannot be real (window 21 / 43 / 85 ms), hits soften slightly early;
+  43 ms latency at the default.
+- Tests: ratio 1 = the delayed input within −120 dB; a steady sine's reduction = the law ± 0.1 dB; two sines a third of an octave
+  apart, only the loud one turned down; attack / release times; latency reported = measured; a steady sine's distortion under
+  −80 dB; RtScope; sleep. Bench in `ship`; target <= 0.5 % of a core in stereo (a real FFT of 2048 is 1.9 µs, PX.4).
+
+## VS.9 👁 Drawing the spectral compressor
+- 2D editor: frequency across; tabs Threshold | Ratio | Attack | Release | Knee | Gain, the vertical axis in that line's unit; the
+  other lines stay faint behind it. Gestures of the Stereo Imager's `pancurve` (freehand → nodes, drag, double-click,
+  right-click presets); its stroke-to-nodes code moves to a shared header.
+- Behind it, live: the input spectrum, the output over it, what exceeds the threshold lit, the reduction hanging from the top.
+- The waterfall above it on the same frequency axis: the terrain is the OUTPUT, what was removed a faint ghost over it, the
+  threshold a translucent sheet with the drawn line's shape. In the front view the line can be drawn on the sheet itself.
+- Look: one palette with the Visualizer, scenes for drums / pad / full mix, a critique pass over the screenshots before the user
+  sees it.
+
 ## Order and lanes
 VS.0 alone now. VS.1 once BR22.F's `tap_activity.h` is on main (both change the tap ring, `project_program`, `analysis`). Then VS.2 → VS.3 → VS.4 →
-VS.5 on one lane; VS.6 → VS.7 on the other (VS.7 needs VS.0). At most two workers.
+VS.5 on one lane; VS.6 and VS.8 → VS.7 and VS.9 on the other, after VS.0. The first lane goes
+first whenever only one worker fits the machine; two at most.
 
 ## Verification
-VS.0, VS.1, VS.6: DSP / engine row (`-Affected -Slow`, ship bench once). VS.2 – VS.5, VS.7: `pq_tests_views` / `pq_tests_document` for
+VS.0, VS.1, VS.6, VS.8: DSP / engine row (`-Affected -Slow`, ship bench once). VS.2 – VS.5, VS.7, VS.9: `pq_tests_views` / `pq_tests_document` for
 their cases, gestures through real dispatch; one playback null test for VS.4 / VS.5 (printed prediction against the re-rendered
 sound within 0.5 dB). Live checks only on a process the worker started, no audio device.

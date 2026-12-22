@@ -1418,3 +1418,5 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [ ] **VS.5 👁 EQ brush mode: painted area → bells with frequency / gain / Q automation, strokes stay editable**
 - [ ] **VS.6 Multiband Compressor module**
 - [ ] **VS.7 👁 Threshold planes in the waterfall; compression bands on the spectrogram**
+- [ ] **VS.8 Spectral Compressor: engine and module (experiment, compared with VS.6)**
+- [ ] **VS.9 👁 Its lines drawn over frequency; the threshold sheet and the removed sound in the waterfall**
