@@ -4554,15 +4554,18 @@ OsRegions oversampledGroups(const Project& p) {
 
 // Whether a callee computes anything in an oversample region of its own (at any depth of its calls): it cannot be
 // called inside another region (PATCH_LANGUAGE §2.3), so a device playing it stays outside its group's region and runs
-// at its own rate (the Wavetable's live path, its Shape mode).
-bool calleeHasRegion(const graph::Patch& callee, const graph::PatchLibrary* lib, uint32_t depth = 0) {
+// at its own rate (the Wavetable's live path, its Shape mode). BR22.M: likewise one that plays data made for the engine
+// rate (graph::engineRateAtom: a Sampler, a Convolution, a Stereo Imager's curve, the Noise module).
+bool calleeOutsideRegions(const graph::Patch& callee, const graph::PatchLibrary* lib, uint32_t depth = 0) {
   for (const graph::OversampleRegion& r : callee.regions())
     if (r.factor > 1 || !r.factorFrom.empty()) return true;
+  for (NodeIndex n = 0; n < callee.nodeCount(); ++n)
+    if (callee.node(n).kind == graph::NodeKind::Atom && graph::engineRateAtom(callee.node(n).atom)) return true;
   if (lib == nullptr || depth > 32) return false;
   for (NodeIndex n = 0; n < callee.nodeCount(); ++n) {
     if (callee.node(n).kind != graph::NodeKind::Subcircuit) continue;
     const graph::Patch* c = lib->find(callee.subcircuit(n).patch);
-    if (c != nullptr && c != &callee && calleeHasRegion(*c, lib, depth + 1)) return true;
+    if (c != nullptr && c != &callee && calleeOutsideRegions(*c, lib, depth + 1)) return true;
   }
   return false;
 }
@@ -4591,7 +4594,7 @@ void assignOversampleRegions(graph::Patch& p, const TrackDevs& devs, const WireP
       if (d.callee == &groupNotesPatch()) notePhase.emplace(d.device->id.value, "d" + std::to_string(d.device->id.value) + ".phase");
       continue;
     }
-    if (calleeHasRegion(*d.callee, lib != nullptr ? lib->lib : nullptr)) continue;
+    if (calleeOutsideRegions(*d.callee, lib != nullptr ? lib->lib : nullptr)) continue;
     devRegion.emplace(d.device->id.value, it->second.group);
   }
   if (devRegion.empty()) return;

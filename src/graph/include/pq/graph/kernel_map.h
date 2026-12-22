@@ -65,6 +65,15 @@ struct KernelMapping {
 // The mapping of a registry atom (AtomId of AtomRegistry::builtin()). Built once on first use; immutable.
 const KernelMapping& kernelMapping(AtomId atom) noexcept;
 
+// BR22.M: atoms that play data prepared for the engine rate (Resource::Sample: a sample's reader, the convolver, the
+// Noise module's engine noise_step) or draw noise per frame: at N times the rate a sample plays an octave up per
+// doubling, a reverb is half as long, noise loses 3 dB. A device made of one stays outside an oversampled group's
+// region, and a feedback loop through one runs at the base rate (infer()).
+bool engineRateAtom(AtomId atom) noexcept;
+// ... and those that need no such care around them, only to run at the base rate themselves: a display's tap (a sink:
+// its reader knows the engine rate only) and the plain noise source. infer() keeps them out of every region.
+bool baseRateNode(AtomId atom) noexcept;
+
 // The registry atom a kernel implements, for every dsp atom that is not a split feedback kernel (z1:read …) or the
 // block-fill `const` (used for Const nodes that must become buffers); nullopt for those.
 std::optional<AtomId> registryAtomOf(dsp::Atom kernel) noexcept;
