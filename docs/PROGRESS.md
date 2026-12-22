@@ -3451,3 +3451,10 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: 7 crashes in 480 runs before, 0 in 640 after; new test `sampler link: … keeps its sample slot` fails without the fix. check -Affected -Slow 74/77 before the rebase (3 timing misses, pass alone); after it -Affected 45/45 and the slow cases SW.B3*, MD.4*. With BR22.B merged: pq_tests_views, _document, _app, _playback default tier pass.
 - Perf: a few more owner lookups in bind(), off the audio thread; none per block.
 - Notes: dump 30748 is another bug (BR22.K). Not checked live.
+
+## 2026-12-22 · BR22.C · task/BR22.C-parallel
+- Did: several instruments side by side in one track, built live by paste, from modules + Ctrl+G, or by wiring into a group; 11 bugs found on the way fixed (Ctrl+G refused hand-wired modules, a member fed directly was silent, a deleted instrument sent Hz as DC, 24 voices for 16, …). A note's Hz through a VCA stays a pitch (Delay Time 0.301 / 0.501 / 0.811 s for octaves −1 / 0 / +1). Depth rings on every cable at rest. Math inputs keep the equation's letters.
+- Verified: check -Affected (whole suite), default tier: 114/115; pq_tests_ui failed on main since BR22.B (2 new theme tokens, count not raised; I had not run ui for that merge), fixed, 262/262. 119 goldens re-recorded. Slow tier: only the Math / groups / depth cases.
+- Live: own process, no audio device; the final build got only the Ctrl+G, render and undo / redo pass, the rest builds shortly before it.
+- Perf: not measured; one extra latch per pitch cable onto a control outside the voices.
+- Notes: Q?-BR22.C-a … -d. Mono / unequal voice counts and closed groups not tried live.
