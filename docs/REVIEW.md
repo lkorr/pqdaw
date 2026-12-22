@@ -4774,3 +4774,16 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Ctrl+C / Ctrl+V copy grooves while the window is open; Delete makes the highlighted bars straight.
 - Check: how it feels by hand (tested through the app's own input handling and screenshots, not with the real mouse), and the
   colours over your own clip colours.
+
+## 2026-12-22 · BR22.L 👁 Small things found while making a song (ticket 2026-12-22_07-44-57 and seven follow-ups)
+- Groove window: drag a dot round the circle; it moves that step like the point on the curve (snaps, Shift: free, Esc puts it
+  back). A drag on the ring between the dots still changes the mode. The downbeat's dot stays.
+- Tab: "eq", "delay" and "noise" + Enter place the EQ, Delay Tap and Noise modules; the atoms of those names come after them.
+- An equation that is not valid yet stays in the box, underlined, when you click elsewhere; the last valid one plays on and
+  Esc returns to it.
+- The control bar fits down to 840 px; the window cannot be made smaller than 840 x 500.
+- Opening the circuit no longer marks the project as modified. An opened song fills the arrangement's width.
+- Piano roll: = and - zoom the time (they did nothing there before); Shift+Up / Shift+Down scroll the moved notes into view.
+- Automation menu: a module's inner modules are in its own entry ("Basic Synth", then "Phase Accumulator: Frequency").
+- Check: the hand and the ring round a dot under the pointer; the control bar at your usual width; the length of a synth's
+  automation submenu. Not checked in the live app.
