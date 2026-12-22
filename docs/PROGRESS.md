@@ -3415,3 +3415,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: check: pq_tests_ui default tier passes; pq_tests_views default tier 1631/1632, the 1 = the menu help audit (missing help line), added and re-run with the menu / keyboard cases 31/31; `pqdaw --window-selftest` passes with new full screen checks (covers the display, presents, size restored).
 - Perf: nothing runs outside the key press; no display mode change. Audio thread untouched.
 - Notes: full screen is not remembered across starts. Not tried by hand with plugin editor windows open.
+
+## 2026-12-22 · BR22.0 · task/BR22.0-base
+- Did: merged task/BS.4-split-headers (CI.2, CI.3, RV.1, BS.4, BS.5) with FS.1; goldens circuit-window and circuit-window-ribbon-silicon re-recorded (CI.3's narrower mixer column).
+- Verified: check, -Affected (whole suite, default tier): 5 entries failed: pq_tests_views on those 2 goldens (pass after re-recording); pq_tests_library, pq_tests_playback (JI lowering time) and both idle_shell checks on timing while another build ran; each passes run alone. Slow tier not run.
+- Perf: no change of its own.
+- Notes: BS.4's open `check` run is done with this.

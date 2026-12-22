@@ -1381,11 +1381,11 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **CI.2 👁 Floating circuit: the mixers in a header column held at the right edge, a header click folds / unfolds** (ticket 12-21_20-23-15) *(not checked live)*
 - [x] **RV.1 👁 Reverb: times from 0 ms, Mod in ms, Mod Rate / Mod Spread / Damp Freq / Low Cut / High Cut** (ticket 12-21_20-31-44) *(not checked live)*
 - [x] **CI.3 👁 Floating circuit: smaller mixers, narrower column, following the view is an option (off)** *(goldens circuit-window ×2 to re-record; not checked live)*
-- [x] **BS.4 `edit_ops.h` / `modules.h` split per area** *(check default tier to run)*
+- [x] **BS.4 `edit_ops.h` / `modules.h` split per area** *(check default tier passes, BR22.0)*
 - [x] **BS.5 Dependencies on removed sibling worktrees repaired: a no-change build is a no-op again**
 
 ## BR22 · Bug batch 2026-12-21 evening (plan docs/plans/BR22.md; lanes w1 0 → A → B → C, w2 E → F → D)
-- [ ] **BR22.0 Base: BS.4 branch + FS.1 verified in `check` and merged**
+- [x] **BR22.0 Base: BS.4 branch + FS.1 verified in `check` and merged**
 - [ ] **BR22.A 👁 Windows, keys, small UI: Ctrl+D repeat, Tab picker by pointer, MMB pan in the MOS wheel, unique track names, S solo, Revert, window stacking, track click, on colour, sends visible, dropped cable** (tickets 21-23-01, 21-49-35, 21-54-58, 22-10-57, 22-12-25, 22-24-07, 22-27-41, 22-33-40, 22-35-10, 22-42-41, 22-43-37, 22-44-26)
 - [ ] **BR22.B 👁 Circuit layout: Mix strip on user groups, Ctrl+G packs, track input jack, sharp panels, room before the mixer, left bound, follower cable** (tickets 22-04-16, 22-26-09, 22-57-31, 22-59-10, 23-26-11, 23-32-36)
 - [ ] **BR22.C Parallel instruments through the live GUI, note Hz onto Delay Time + depth control always visible, Math inner names** (tickets 22-14-19, 23-00-23, 23-03-38)
