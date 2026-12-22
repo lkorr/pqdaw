@@ -442,6 +442,7 @@ EditResult commitRecording(const Project& p, IdSource& ids, const RecordingCommi
         if (!sampleKnown(s.audio->sample)) return notFound("unknown sample id " + std::to_string(s.audio->sample.value));
         AudioClip a = *s.audio;
         a.warp = AudioWarp::Off;
+        a.playedTime = true;  // BR22.M: played against the groove as it sounded (a MIDI pass below goes back through it)
         a = syncedClip(*p.timeline, std::move(a));
         PQ_DOC_TRY(checkTick(a.start, "clip start"));
         PQ_DOC_TRY(checkTick(clipEnd(a), "clip end"));
