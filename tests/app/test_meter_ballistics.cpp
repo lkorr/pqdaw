@@ -9,6 +9,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -165,4 +166,22 @@ TEST_CASE("user settings (OP.2): the meter & visualiser rate round-trips; 60 by 
   { std::ofstream(path) << R"({"views": {"readoutHz": 30}})"; }
   CHECK(pq::app::loadViewPrefs(path).readoutHz == 30);
   fs::remove_all(dir);
+}
+
+// BR22.M (audit dsp-fx-3): a feedback patch that blew up reads +inf once; the bar (and with it the lit cables and the
+// repaints) must come down again.
+TEST_CASE("BR22.M meter: an infinite peak falls again") {
+  for (const float hot : {std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN(), 770.0f}) {
+    MeterBallistics m;
+    double now = 0.0;
+    m.step(0, hot, true, now, m.advance(now));
+    CHECK(m.clip[0]);
+    if (hot == hot) CHECK(m.peakDb[0] >= 12.0f);  // still far over full scale
+    for (int k = 1; k <= 150; ++k) {
+      now = k / 30.0;
+      m.step(0, MeterBallistics::kSilenceDb, false, now, m.advance(now));
+    }
+    CHECK(m.peakDb[0] < -60.0f);
+    CHECK(m.holdDb[0] < -60.0f);
+  }
 }

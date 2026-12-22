@@ -37,8 +37,9 @@ Result<bool> needsSample(const Project& p, const SampleRef& sample) {
 }
 
 // The warp-Off clip playing region `r` of the render whose file frame 0 is tick `origin` (edit_ops.h "Render edits").
+// `played`: the render is of what the track plays, its groove included (Flatten, Bounce).
 Result<AudioClip> regionClip(const Project& p, IdSource& ids, const Track& t, const SampleRef& s, Ticks origin,
-                             const RenderRegion& r) {
+                             const RenderRegion& r, bool played) {
   PQ_DOC_TRY(checkRange(r.start, r.end));
   if (r.start < origin) return invalid("a region starts before the render");
   const TempoMap& tm = p.timeline->tempoMap;
@@ -54,6 +55,7 @@ Result<AudioClip> regionClip(const Project& p, IdSource& ids, const Track& t, co
   c.sample = s.id;
   c.warp = AudioWarp::Off;
   c.noEdgeFade = true;  // FZ.x-fix: the render is what plays there (a clip into sound must not ramp in)
+  c.playedTime = played;
   c.contentStartFrame = static_cast<double>(a - o);
   c.seconds = tm.ticksToSeconds(r.end) - tm.ticksToSeconds(r.start);  // its length syncs to exactly `end`
   c = syncedClip(*p.timeline, std::move(c));
@@ -67,7 +69,7 @@ Status addRegions(const Project& p, IdSource& ids, Edit& e, const Track& t, Trac
   Ticks last = origin;
   for (const RenderRegion& r : regions) {
     if (r.start < last) return invalid("regions must be sorted and disjoint");
-    Result<AudioClip> c = regionClip(p, ids, t, s, origin, r);
+    Result<AudioClip> c = regionClip(p, ids, t, s, origin, r, true);
     if (!c) return std::move(c).error();
     last = r.end;
     e.clips.push_back({into, c->id});
@@ -178,7 +180,7 @@ EditResult consolidateAudio(const Project& p, IdSource& ids, std::span<const Con
     Result<bool> add = needsSample(p, a.sample);
     if (!add) return std::move(add).error();
     if (*add) batchOf(e).commands.push_back(AddSample{a.sample});
-    Result<AudioClip> c = regionClip(p, ids, (*te)->track(), a.sample, start, RenderRegion{start, end});
+    Result<AudioClip> c = regionClip(p, ids, (*te)->track(), a.sample, start, RenderRegion{start, end}, false);
     if (!c) return std::move(c).error();
     (*te)->clearRange(start, end, ids);
     e.clips.push_back({a.track, c->id});

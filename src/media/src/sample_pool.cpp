@@ -557,7 +557,7 @@ Status SamplePool::makeStreamed(PooledSample& s, Decoder* d, const Residency* fr
       pcmToPlanar(PcmEncoding::F32, false, raw.data(), info.channels, static_cast<std::size_t>(headRead), ptrs);
     } else {
       const std::filesystem::path tmp =
-          cache.string() + "." + std::to_string(GetCurrentProcessId()) + "." + std::to_string(GetCurrentThreadId()) + ".tmp";
+          cache.native() + L"." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(GetCurrentThreadId()) + L".tmp";
       HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
                              FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
       if (h == INVALID_HANDLE_VALUE) return detail::ioError(tmp, "cannot create");

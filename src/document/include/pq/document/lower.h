@@ -116,7 +116,8 @@
 // Every such wire is graph::WireKind::Audio: a bus between units (no merge), latency-compensated like a send, so B's
 // input arrives at its unit's arrival A_u — the song time the recorder places it at (no device latency). Nothing is
 // lowered (no node, no bus, no shadow) without an Audio In cable; a cable whose source is not lowered is Inactive (B's
-// input reads 0). Loops are the document's to refuse (audio_in.h "Loops").
+// input reads 0). Loops are the document's to refuse (audio_in.h "Loops"). BR22.M: a cable is mixed into B only under
+// Monitor In (else B only exports `rec`, no gate): the switch to or from In is a compile (conditionalSendsKey).
 //
 // ---- Signal flow --------------------------------------------------------------------------------------------------
 //   MIDI track    its instrument (the first device, normally BasicSynth, the M3 default instrument,
@@ -1121,7 +1122,7 @@ std::vector<LoweredParam> lowerParams(const Project& project, bool tuningNodes, 
 // What, besides structural changes, decides the lowered graph: the sends that are lowered only while stored (return
 // → return sends, sends that close a loop) and which of them are delayed. A send level edit that changes this key
 // (a return's send to another return turned up from −∞, or back) needs a compile (the link compares it on every
-// Param change).
+// Param change). BR22.M: and the audio tracks that hear an Audio In cable (Monitor In).
 std::vector<uint64_t> conditionalSendsKey(const Project& project);
 // The sends lower() gives an automatic 1-sample delay (LoweredProject::delayedSends), without lowering the graph.
 std::vector<DelayedSend> delayedSends(const Project& project);

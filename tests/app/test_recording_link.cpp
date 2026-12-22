@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "playback_fixture.h"
+#include "../document/groove_util.h"
 #include "pq/app/project_link.h"
 #include "pq/core/denormal_guard.h"
 #include "pq/core/rt_scope.h"
@@ -32,6 +33,7 @@
 #include "pq/media/wav_file.h"
 #include "pq/views/view_context.h"
 #include "pq/document/edit_tracks.h"
+#include "pq/document/edit_clips.h"
 
 #include <windows.h>  // GetCurrentProcessId (L13)
 
@@ -1233,5 +1235,53 @@ TEST_CASE("VP.10b recording: MPE pressure / CC 74 record as curves within half a
     for (size_t i = at(60); i < at(kHold - 20); ++i) swell = std::max(swell, std::fabs(static_cast<double>(played[i] - live[i])));
     MESSAGE("swell: worst " << swell / K * 127.0 << " MIDI steps between live and playback");
     CHECK(swell <= 0.015 * std::fabs(K));
+  }
+}
+
+// BR22.M (audit document-8): a take was played against the groove as it sounded: it stands where it was recorded.
+TEST_CASE("BR22.M recording: an audio take on a grooved track plays back where it was played, whole and split") {
+  Rig r;
+  const TrackId t = r.audioTrack(AudioInput{0, 1});
+  r.arm(t);
+  GrooveLayers swing;
+  swing.beat = grooveSwing(grooveDivide(kPpq, 2), 1.0 / 3.0);  // the off-beat 8ths a third of an 8th late
+  groove_test::trackGroove(r.store, t, {groove_test::section({0, 32 * kPpq}, swing)});
+  r.start();
+  r.link->flush();
+  r.link->record(kPpq / 2);  // from an off-beat
+  r.run(1500);
+  r.link->stop();
+  r.run(4);
+  REQUIRE(r.link->recordCommits() == 1);
+  REQUIRE(r.track(t).clips.size() == 1);
+  const AudioClip c = *r.track(t).clips[0].audio;
+  REQUIRE(c.start == kPpq / 2);
+  const media::WavData w = readTake(r, c);
+  r.dispatch(SetTrackMonitor{t, MonitorMode::Off});
+  r.silentInput = true;
+  for (const bool split : {false, true}) {
+    CAPTURE(split);
+    if (split) {  // on the next off-beat
+      const ClipRef ref{t, r.track(t).clips[0].id};
+      const Ticks at = kPpq + kPpq / 2;
+      auto e = ops::splitClips(*r.store.current(), r.store.ids(), std::span<const ClipRef>(&ref, 1), std::span<const Ticks>(&at, 1));
+      r.apply(e);
+    }
+    r.link->flush();
+    REQUIRE(r.link->waitForSamples());
+    r.run(100);
+    r.link->play(0);
+    std::vector<float> out;
+    r.run(1500, &out);
+    r.link->stop();
+    r.run(20);
+    const int64_t s0 = r.sampleAt(kPpq / 2), cut = r.sampleAt(kPpq + kPpq / 2);
+    const double g = out[static_cast<size_t>(s0 + 5000)] / w.channels[0][5000];
+    CHECK(std::fabs(g) > 0.3);
+    double worst = 0.0;
+    for (int64_t k = s0 + 1000; k < s0 + 60000; ++k)
+      if (std::llabs(k - cut) > 1000)
+        worst = std::max(worst, std::fabs(out[static_cast<size_t>(k)] - g * w.channels[0][static_cast<size_t>(k - s0)]));
+    CHECK(worst < 1e-6);
   }
 }

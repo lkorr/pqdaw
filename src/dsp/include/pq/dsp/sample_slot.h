@@ -58,7 +58,8 @@
 namespace pq::dsp {
 
 class SamplerStretch;  // pq/dsp/sampler_stretch.h (SM.5)
-class ConvEngine;      // pq/dsp/convolve.h (CV.1)
+class ConvEngine;
+struct ConvBlockCache;      // pq/dsp/convolve.h (CV.1)
 }  // namespace pq::dsp
 namespace pq {
 class GrainTap;  // pq/core/grain_tap.h (SM.6)
@@ -153,6 +154,9 @@ public:
   const ConvEngine* convolverView() const noexcept { return conv_.load(std::memory_order_acquire); }
   // RT-safe: the engine (null: none), valid until the caller's next quiescent state; only the audio thread runs it.
   ConvEngine* convolver() const noexcept { return conv_.load(std::memory_order_acquire); }
+  // RT-safe (BR22.M): what the engine gave in this block, for a second caller (pq/dsp/convolve.h). Not null once
+  // convolver() was not; it stays.
+  ConvBlockCache* convolverCache() const noexcept { return convCache_.get(); }
 
   // RT-safe: the current entry (valid until the caller's next quiescent state).
   const Entry* acquire() const noexcept { return entry_.load(std::memory_order_acquire); }
@@ -180,6 +184,7 @@ private:
   std::atomic<SamplerStretch*> stretch_{nullptr};  // SM.5 (owned)
   std::atomic<GrainTap*> grainTap_{nullptr};       // SM.6 (grainOwner_ holds it)
   std::atomic<ConvEngine*> conv_{nullptr};         // CV.1 (owned; its previous is owned by it)
+  std::unique_ptr<ConvBlockCache> convCache_;      // BR22.M: made before the first engine is published
   std::shared_ptr<GrainTap> grainOwner_;
   std::unique_ptr<ConvEngine> convPending_;        // BR.X: the newest engine, waiting for a fade (writeMutex_)
   mutable std::mutex writeMutex_;

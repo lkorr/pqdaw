@@ -4810,3 +4810,15 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Dragging the browser's edge or the detail splitter no longer waits for the disk on every move (the settings file).
 - Check: the Waterfall while playing, alone and with several open, also zoomed in on the canvas; a turned camera with
   Perspective; whether the first second after Play looks right. Checked in offscreen pictures only, not in the live app.
+## 2026-12-22 · BR22.M Sound bugs found by the audit
+- Undo of adding an instrument plugin: the track plays again. Adding or re-routing a track while playing no longer cuts holes
+  into plugin instruments. An edit on a track with a Convolution Reverb or an Imager curve no longer clicks.
+- Status line: a change the engine cannot play is named there until the next one that works.
+- A take that ends while you still hold a drag is kept, also when you press Esc.
+- Groove: flattened, bounced and recorded audio sounds as it did before; it was grooved a second time.
+- Plugins: echoes and reverbs ring out (10 s of silence before a plugin is skipped); keys in a plugin's own window sound while
+  stopped. The price: while a plugin's window is open the engine does not sleep.
+- A meter that got an infinite peak falls again. Projects in folders with e.g. Japanese names no longer crash.
+- OS on a group with a Sampler, Convolution, Imager, Tuner or Noise no longer changes pitch, length or level.
+- Two tracks can record Resampling at once; both on Monitor In is refused as a loop.
+- Check: a plugin delay's tail after Stop; a flattened track under a groove. Not checked in the live app.

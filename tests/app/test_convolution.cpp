@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "dynamics_fixture.h"
+#include "../support/blocks.h"
 #include "effect_fixture.h"
 #include "playback_fixture.h"
 #include "pq/app/project_link.h"
@@ -167,7 +168,9 @@ Rendered renderWith(Song& s, double seconds, bool jit, uint32_t block, Edit&& ed
   out.R.reserve(samples + block);
   std::vector<float> lb(block), rb(block);
   for (int64_t t = 0; static_cast<size_t>(t) < samples; t += block) {
+    const Snapshot before = s.store.current();
     edit(t);
+    if (s.store.current() != before) link->flush();  // (BR22.M: a structural edit is played from here on)
     float* ch[2] = {lb.data(), rb.data()};
     {
       RtScope rt;
@@ -475,4 +478,31 @@ TEST_CASE("BR.X convolution: IR prep runs off the caller's thread — a run of p
   CHECK(last->seconds == doctest::Approx(first->seconds));  // (the source's envelope: the cached one)
   CHECK(last->peak == first->peak);
   s.store.unsubscribe(sub);
+}
+
+// BR22.M (audit lifetimes-2): while a hot swap crossfades, both images call the slot's one engine: each of those blocks
+// went into its history twice, a click at every structural edit of the track.
+TEST_CASE("BR22.M convolution: a structural edit of its track while it plays changes nothing in its sound") {
+  for (const bool conv : {false, true}) {  // (without it: the edit alone is transparent)
+    CAPTURE(conv);
+    auto edited = [&](bool edit) {
+      Song s(Source::Noise, conv);
+      bool done = false;
+      const Rendered r = renderWith(s, 1.0, false, 256, [&](int64_t t) {
+        if (!edit || done || t < static_cast<int64_t>(kStart) + 24000) return;
+        (void)test_blocks::addModule(s.store, s.track, "utility");
+        done = true;
+      });
+      REQUIRE(done == edit);
+      return r;
+    };
+    const Rendered plain = edited(false), with = edited(true);
+    REQUIRE(peak(plain.L) > 0.01);
+    double worst = 0.0;
+    for (size_t i = 0; i < plain.L.size(); ++i)
+      worst = std::max({worst, static_cast<double>(std::fabs(with.L[i] - plain.L[i])),
+                        static_cast<double>(std::fabs(with.R[i] - plain.R[i]))});
+    MESSAGE("largest difference: " << worst / peak(plain.L) << " of the peak");
+    CHECK(worst < 1e-4 * peak(plain.L));
+  }
 }

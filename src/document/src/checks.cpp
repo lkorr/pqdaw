@@ -1027,6 +1027,26 @@ Status checkAudioIns(const Project& p) {
   return ok();
 }
 
+bool resamplingLoop(const Project& p) {
+  if (!p.master) return false;
+  uint32_t n = 0;
+  std::optional<AudioFeeds> f;
+  for (const Wire& w : wiresOf(p)) {
+    if (!w.toRecordInput() || w.mixerOut != p.master->id) continue;
+    const Track* t = findTrackPtr(p, w.recordInput);
+    if (t == nullptr || t->mixer.monitor != MonitorMode::In) continue;
+    if (!f) f.emplace(p);
+    const std::vector<uint32_t> fed = f->fedBy(t->id.value, true);
+    if (std::binary_search(fed.begin(), fed.end(), p.master->id.value)) ++n;
+  }
+  return n > 1;
+}
+
+Status checkAudioInEdit(const Project& before, const Project& after) {
+  if (Status s = checkAudioIns(after); !s) return s;
+  return resamplingLoop(after) && !resamplingLoop(before) ? invalid(std::string(kAudioInLoop)) : ok();
+}
+
 Status checkPluginsOutsideVoices(const Project& p) {  // VP.4b
   bool any = false;
   forEachDevice(p, [&](const Device& d, const Track&) { any = any || isPluginDevice(d); });

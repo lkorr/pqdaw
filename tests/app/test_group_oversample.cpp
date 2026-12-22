@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "../golden/golden_audio.h"
+#include "../support/blocks.h"
 #include "pq/app/project_link.h"
 #include "pq/compile/compile.h"
 #include "pq/core/alloc_trap.h"
@@ -43,6 +44,7 @@
 #include "pq/engine/note_list.h"
 #include "pq/engine/project_compile.h"
 #include "pq/engine/project_program.h"
+#include "effect_fixture.h"
 #include "playback_fixture.h"
 
 using namespace pq;
@@ -598,4 +600,77 @@ TEST_CASE("TX.group-oversample + T6.2: the link compensates an oversampled group
   d.oversample(band, 0);
   link->flush();
   CHECK(link->outputLatency() == 0);
+}
+
+// BR22.M (audit numbers-2): what plays data made for the engine rate (a sample, a convolver's IR, a display's tap) or
+// draws noise per frame stays at the engine rate in an oversampled group: at 2x a sample played an octave up, a reverb was
+// half as long, the Tuner read an octave low, noise lost 3 dB.
+namespace {
+
+// The largest oversample factor any node of atom `name` runs at (0: no such node).
+uint32_t atomFactor(const Project& p, std::string_view name) {
+  const LoweredProject low = lowered(p);
+  engine::ProjectCompileOptions co;
+  co.sampleRate = kRate;
+  co.maxBlockFrames = kBlock;
+  engine::ProjectCompiler compiler(co);
+  auto build = compiler.build(low.graph);
+  REQUIRE_MESSAGE(build.ok(), (build.ok() ? std::string() : build.error().message));
+  uint32_t f = 0;
+  for (uint32_t u = 0; u < compiler.numUnits(); ++u) {
+    const graph::TypedPatch& tp = *compiler.unit(u).typed;
+    for (graph::NodeIndex n = 0; n < tp.patch.nodeCount(); ++n)
+      if (tp.patch.node(n).kind == graph::NodeKind::Atom && graph::atomSignature(tp.patch.node(n).atom).name == name)
+        f = std::max(f, tp.factorOf(tp.origin[n].region));
+  }
+  return f;
+}
+
+double rmsOf(const std::vector<float>& x, size_t from) {
+  double e = 0.0;
+  for (size_t i = from; i < x.size(); ++i) e += static_cast<double>(x[i]) * x[i];
+  return std::sqrt(e / static_cast<double>(x.size() - from));
+}
+
+}  // namespace
+
+TEST_CASE("BR22.M group-oversample: samples, convolvers, display taps and noise stay at the engine rate") {
+  struct Case {
+    const char* module;
+    const char* atom;
+  };
+  for (const Case& c : {Case{"convolution", "convolve"}, Case{"tuner", "signal_tap"}, Case{"noise", "noise_step"}}) {
+    CAPTURE(c.module);
+    Doc d;
+    const DeviceId g = test_blocks::addModule(d.store, d.track, c.module);
+    REQUIRE(atomFactor(d.doc(), c.atom) == 1);
+    d.oversample(g, 1);
+    CHECK(atomFactor(d.doc(), c.atom) == 1);
+  }
+}
+
+TEST_CASE("BR22.M group-oversample: noise in an oversampled group keeps its level") {
+  auto level = [](uint32_t exponent) {
+    Doc d(TrackKind::Audio);
+    IdSource local;
+    effect_fixture::SourceKit kit(local);
+    const DeviceId g = d.insert(kit.finish(effect_fixture::Source::Noise), 0);
+    if (exponent != 0) d.oversample(g, exponent);
+    return rmsOf(render(d.doc(), 48000)[0], 4096);
+  };
+  const double x1 = level(0), x8 = level(3);
+  REQUIRE(x1 > 1e-3);
+  MESSAGE("noise at 8x against 1x: " << 20.0 * std::log10(x8 / x1) << " dB");
+  CHECK(std::fabs(20.0 * std::log10(x8 / x1)) < 1.0);
+}
+
+TEST_CASE("BR22.M group-oversample: a feedback loop through a convolver and an oversampled group runs at the engine rate") {
+  Doc d;
+  const DeviceId conv = test_blocks::addModule(d.store, d.track, "convolution");
+  const DeviceId drive = test_blocks::addModule(d.store, d.track, "saturator");
+  d.oversample(drive, 2);
+  REQUIRE(atomFactor(d.doc(), "convolve") == 1);
+  d.wire(drive, "", conv, "x");  // back into the convolver
+  CHECK(atomFactor(d.doc(), "convolve") == 1);
+  CHECK(std::isfinite(peakOf(render(d.doc(), 8192))));
 }

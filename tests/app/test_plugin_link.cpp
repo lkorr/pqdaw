@@ -31,6 +31,7 @@
 #include "pq/app/sim_transport.h"
 #include "pq/core/denormal_guard.h"
 #include "pq/core/rt_scope.h"
+#include "pq/document/audio_in.h"
 #include "pq/document/edit_devices.h"
 #include "pq/document/edit_panels.h"
 #include "pq/document/edit_tracks.h"
@@ -43,6 +44,8 @@
 #include "pq/media/wav_file.h"
 #include "pq/plugins/hosted_plugin.h"
 #include "pq/views/view_context.h"
+
+#include <windows.h>  // BR22.M: a hidden window for a test editor
 
 using namespace pq;
 using namespace pq::doc;
@@ -816,7 +819,9 @@ TEST_CASE("VP.4b plugins: a sample-rate change re-activates the instance at the 
   }
 }
 
-TEST_CASE("VP.4b plugins: idle by tail - silent input stops the calls at once with tail 0, after the tail with one") {
+// BR22.M (audit app-io-2): this case pinned "tail 0: skipped at once", which cut or delayed the first echo of every delay
+// that reports no tail. The reported tail is a lower bound now: 0 and 12000 frames both wait the 10 s floor.
+TEST_CASE("VP.4b plugins: idle by tail - silent input stops the calls after 10 s, whatever shorter tail is reported") {
   // The note (a beat) and its release end well before 2 s; pq_test_fx (VST3) reports its Tail param (v x 48000 frames).
   auto idleBlocks = [](double tailParam, uint64_t* calls) {
     Doc d;
@@ -830,7 +835,7 @@ TEST_CASE("VP.4b plugins: idle by tail - silent input stops the calls at once wi
     REQUIRE(h != nullptr);
     const uint64_t i0 = h->idleBlocks(), c0 = h->slot().calls();
     engine::BufferSink sink;
-    REQUIRE((*link)->renderOffline(0, 96000, sink).ok());
+    REQUIRE((*link)->renderOffline(0, 13 * 48000, sink).ok());
     *calls = h->slot().calls() - c0;
     return h->idleBlocks() - i0;
   };
@@ -840,11 +845,9 @@ TEST_CASE("VP.4b plugins: idle by tail - silent input stops the calls at once wi
   MESSAGE("idle blocks: tail 0 -> " << idle0 << " of " << calls0 << ", tail 12000 -> " << idleT << " of " << callsT);
   CHECK(calls0 == callsT);  // the slot is called every block; the plugin itself is skipped while idle
   CHECK(idleT > 0);         // the tail ends: the plugin stops being called
-  REQUIRE(idle0 > idleT);
-  const uint64_t block = 64;  // the image block (LinkConfig::blockFrames default) the op runs at
-  const uint64_t extra = (idle0 - idleT) * block;
-  CHECK(extra + block >= 12000);
-  CHECK(extra <= 12000 + 2 * block);
+  CHECK(idle0 == idleT);
+  // Called for at least the floor after the note's beat, and not for ever.
+  CHECK(calls0 - idle0 >= calls0 * 10 / 13);
 }
 
 // ---- VP.13a ---------------------------------------------------------------------------------------------------------
@@ -974,7 +977,9 @@ TEST_CASE("VP.13a plugins: request_process wakes an idle plugin at the next bloc
   plugins::HostedPlugin* h = live.link->pluginPool()->find(fx);
   REQUIRE(h != nullptr);
   REQUIRE(h->instance() != nullptr);
-  live.blocks(20);  // stopped: silent in, tail 0 → idle
+  // Stopped, silent in, tail 0: idle once it has been silent for 10 s (BR22.M: the reported tail is a lower bound; this
+  // case took 20 blocks before).
+  live.blocks(static_cast<int>(10.5 * 48000.0 / live.link->engine().config().blockFrames));
   const uint64_t idle = h->idleBlocks();
   REQUIRE(idle > 0);
   h->instance()->requests().raise(plugins::request::kProcess);
@@ -1631,4 +1636,152 @@ TEST_CASE("PB.8 plugins: an export started while plugins load renders them, with
   CHECK(peak(wav->channels) > 1e-3f);
   CHECK(diff(wav->channels, ref) < 1e-5f);  // the synths, through the fx's saved gain
   (void)o.loadAll();
+}
+
+// ---- BR22.M (audit app-io-2, app-io-5): what a plugin still has to say ------------------------------------------------
+// pq_test_fx's Echo: a copy of what it plays 500 ms later, reported in no tail (as many delay plugins do).
+
+namespace {
+
+float peakOf(const std::vector<float>& x, size_t from, size_t to) {
+  float p = 0.0f;
+  for (size_t i = from; i < std::min(to, x.size()); ++i) p = std::max(p, std::fabs(x[i]));
+  return p;
+}
+
+// A live link with the app's own idle gate (250 ms).
+struct Gated {
+  std::unique_ptr<app::ProjectLink> link;
+  uint32_t frames = 0;
+  int64_t time = 0;
+  explicit Gated(Doc& d) {
+    app::LinkConfig c;
+    c.compileThread = false;
+    c.jit = false;
+    auto made = app::ProjectLink::create(c, d.store.current());
+    REQUIRE(made.ok());
+    link = std::move(*made);
+    link->setRecordStore(&d.store);
+    link->flush();
+    frames = link->engine().config().blockFrames;
+  }
+  std::vector<float> run(double seconds) {
+    std::vector<float> out, l(frames), r(frames);
+    for (int64_t k = 0; k < std::llround(seconds * 48000.0 / frames); ++k, time += frames) {
+      float* ch[2] = {l.data(), r.data()};
+      {
+        RtScope rt;
+        link->engine().process(engine::AudioBlock{nullptr, 0, ch, 2, frames, time});
+      }
+      out.insert(out.end(), l.begin(), l.end());
+    }
+    return out;
+  }
+};
+
+}  // namespace
+
+TEST_CASE("BR22.M plugins: an echo the plugin reports in no tail plays in a render, after a silent gap") {
+  // A 1/8-beat note (62 ms) into the echo: 440 ms of exact silence between the note and its copy.
+  auto make = [](double echo) {
+    Doc d;
+    auto e = ops::createTrack(*d.store.current(), d.store.ids(), TrackKind::Midi, {}, "Synth");
+    test_blocks::dispatchEdit(d.store, e);
+    const TrackId t = e->tracks.at(0);
+    std::vector<Note> n{playback_fixture::note(d.store.ids(), 0, kPpq / 8, 0, 0, 100.0f)};
+    REQUIRE(d.store.dispatch(AddClip{t, playback_fixture::clip(d.store.ids(), 0, 2 * kPpq, std::move(n), "c")}).ok());
+    (void)d.plugin(t, refOf(pqt::synthPath(PluginFormat::Vst3)), true);
+    const DeviceId fx = d.plugin(t, refOf(pqt::fxPath(PluginFormat::Vst3)));
+    d.param(fx, 5, echo);
+    auto link = app::makeOfflineLink(d.store.current(), 48000.0, "", 0, false);
+    REQUIRE(link.ok());
+    REQUIRE((*link)->settleOffline(0, app::kSettleMinSeconds, app::kSettleMaxSeconds).ok());
+    engine::BufferSink sink;
+    REQUIRE((*link)->renderOffline(0, 48000, sink).ok());
+    return std::move(sink.channels[0]);
+  };
+  const std::vector<float> dry = make(0.0), wet = make(1.0);
+  REQUIRE(peakOf(dry, 0, 4000) > 0.01f);
+  float worst = 0.0f;
+  for (size_t i = 0; i < wet.size(); ++i)
+    worst = std::max(worst, std::fabs(wet[i] - dry[i] - (i >= 24000 ? dry[i - 24000] : 0.0f)));
+  CHECK(worst < 1e-3f);
+}
+
+TEST_CASE("BR22.M plugins: after Stop an echo still plays; then the engine sleeps") {
+  Doc d;
+  const TrackId t = d.midi("Synth");
+  (void)d.plugin(t, refOf(pqt::synthPath(PluginFormat::Vst3)), true);
+  const DeviceId fx = d.plugin(t, refOf(pqt::fxPath(PluginFormat::Vst3)));
+  d.param(fx, 5, 1.0);
+  Gated g(d);
+  g.link->play(0);
+  REQUIRE(peakOf(g.run(0.1), 0, 4800) > 0.01f);
+  g.link->stop();
+  const std::vector<float> after = g.run(1.0);
+  CHECK(peakOf(after, 20000, 26000) > 0.01f);  // the 0.1 s played, 0.5 s later
+  (void)g.run(5.0);
+  CHECK_FALSE(g.link->engine().asleep());  // (it may have more to say)
+  (void)g.run(7.0);
+  CHECK(g.link->engine().asleep());
+}
+
+TEST_CASE("BR22.M plugins: request_process and an open editor keep a stopped engine running") {
+  for (const PluginFormat f : {PluginFormat::Vst3, PluginFormat::Clap}) {
+    CAPTURE(fmt(f));
+    Doc d;
+    const TrackId t = d.midi("Synth");
+    const DeviceId syn = d.plugin(t, refOf(pqt::synthPath(f)), true);
+    Gated g(d);
+    plugins::HostedPlugin* h = g.link->pluginPool()->find(syn);
+    REQUIRE(h != nullptr);
+    REQUIRE(h->instance() != nullptr);
+    (void)g.run(13.0);
+    REQUIRE(g.link->engine().asleep());
+    uint64_t calls = h->slot().calls();
+    h->instance()->requests().raise(plugins::request::kProcess);
+    (void)g.link->pumpPlugins();
+    (void)g.run(0.1);
+    CHECK(h->slot().calls() > calls);
+    (void)g.run(13.0);
+    REQUIRE(g.link->engine().asleep());
+    // Its editor, on a window that is never shown.
+    HWND w = CreateWindowExW(WS_EX_TOOLWINDOW, L"STATIC", L"", WS_POPUP, 0, 0, 400, 300, nullptr, nullptr, nullptr, nullptr);
+    REQUIRE(w != nullptr);
+    REQUIRE(h->instance()->openEditor(w).ok());
+    (void)g.link->pumpPlugins();
+    (void)g.run(13.0);
+    CHECK_FALSE(g.link->engine().asleep());
+    calls = h->slot().calls();
+    const uint64_t idle = h->idleBlocks();
+    (void)g.run(0.5);
+    CHECK(h->slot().calls() > calls);
+    CHECK(h->idleBlocks() == idle);  // called every block: a click on its keys sounds
+    h->instance()->closeEditor();
+    DestroyWindow(w);
+    (void)g.link->pumpPlugins();
+    (void)g.run(13.0);
+    CHECK(g.link->engine().asleep());
+  }
+}
+
+// BR22.M (audit, two Resampling tracks): each one's shadow of the master reads the other track, so both of them heard
+// their cable: a loop, although nothing was monitored. With a plugin on the master nothing compiled any more.
+TEST_CASE("BR22.M Resampling: two tracks record the master, unmonitored, with a plugin on it: the song plays") {
+  Doc d;
+  (void)d.midi("Synth");
+  const TrackId master = d.store.current()->master->id;
+  (void)d.plugin(master, refOf(pqt::fxPath(PluginFormat::Vst3)));
+  const auto ref = render(d.store.current());
+  REQUIRE(peak(ref) > 0.01f);
+  for (const char* name : {"Take 1", "Take 2"}) {
+    auto e = ops::createTrack(*d.store.current(), d.store.ids(), TrackKind::Audio, {}, name);
+    test_blocks::dispatchEdit(d.store, e);
+    test_blocks::dispatchEdit(d.store, ops::setAudioFrom(*d.store.current(), d.store.ids(), e->tracks.at(0), AudioFrom::resampling()));
+  }
+  auto link = liveLink(d.store.current());
+  link->flush();
+  CHECK_MESSAGE(link->lastError().empty(), link->lastError());
+  CHECK(link->stats().compileErrors == 0);
+  CHECK(diff(render(d.store.current()), ref) < 1e-6f);  // (the plugin at unity: which copy it plays in is not heard)
 }

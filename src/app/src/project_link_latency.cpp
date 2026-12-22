@@ -152,7 +152,7 @@ void ProjectLink::replanLatency() {  // compile path (compileMutex_ held)
   }
   // Only for the layout the program runs: a compile result still queued carries its own plan (made after the edit,
   // or followed by this one once it is in).
-  if (!deferred_.empty() || !lowered_ || engine_->program() == nullptr) return;
+  if (continueNone_ || !deferred_.empty() || !lowered_ || engine_->program() == nullptr) return;
   (void)applyLatency(planLatency(*lowered_));
 }
 

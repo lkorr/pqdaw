@@ -1,5 +1,6 @@
 // The recording service (T6.7): pq/app/recording.h describes it.
 #include "pq/app/recording.h"
+#include "pq/core/file_io.h"
 
 #include <algorithm>
 #include <chrono>
@@ -118,7 +119,7 @@ uint64_t removeUnsavedFolder(const std::filesystem::path& target, const std::fil
   fs::path r = root.lexically_normal(), t = target.lexically_normal();
   if (!r.has_filename()) r = r.parent_path();  // "C:/a/b/" → "C:/a/b"
   if (!t.has_filename()) t = t.parent_path();
-  if (parts(r.relative_path()) < 2) return refuse("the root is too close to the drive root: " + r.string());
+  if (parts(r.relative_path()) < 2) return refuse("the root is too close to the drive root: " + genericUtf8Of(r));
   const fs::path rel = t.lexically_relative(r);
   if (rel.empty() || parts(rel) == 0) return refuse("not inside the unsaved folder");
   for (const fs::path& e : rel)
@@ -129,7 +130,7 @@ uint64_t removeUnsavedFolder(const std::filesystem::path& target, const std::fil
     walk /= e;
     const DWORD a = GetFileAttributesW(walk.c_str());
     if (a == INVALID_FILE_ATTRIBUTES) return refuse("");  // absent: nothing to delete
-    if ((a & FILE_ATTRIBUTE_REPARSE_POINT) != 0) return refuse("a link on the way: " + walk.string());
+    if ((a & FILE_ATTRIBUTE_REPARSE_POINT) != 0) return refuse("a link on the way: " + genericUtf8Of(walk));
   }
   std::error_code ec;
   const std::uintmax_t n = fs::remove_all(t, ec);
@@ -182,7 +183,7 @@ std::vector<StaleUnsavedSession> findStaleUnsaved(const std::filesystem::path& r
         continue;
       }
       if (!w->is_regular_file(wec)) continue;
-      std::string ext = w->path().extension().string();
+      std::string ext = genericUtf8Of(w->path().extension());
       for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
       if (ext != ".wav") continue;
       s.wavs.push_back(w->path());
