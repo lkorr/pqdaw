@@ -192,7 +192,15 @@ TEST_CASE("arrangement: Z / X round trip (and = / - zoom around the centre)") {
   CHECK(f.arr->originTick() == o0);
   CHECK(f.arr->pxPerTick() == z0);
   CHECK_FALSE(f.arr->zoomBack());  // nothing left
-  // = / -: ×2 / ×½ around the centre.
+  // = / -: ×2 / ×½ around the selection's middle (BR22.H; it was always the view's) …
+  const double ts = static_cast<double>(4 * kBar) + 0.375 * static_cast<double>(kBar);
+  const float sx = f.arr->xOfTick(ts);
+  f.d.press("=");
+  CHECK(std::abs(f.arr->xOfTick(ts) - sx) <= 1.0f);
+  f.d.press("-");
+  // … and around the view's centre with neither a selection nor the play start on screen.
+  f.arr->setTimeSelection(std::nullopt);
+  f.arr->setTimeView(static_cast<double>(3 * kBar), z0);
   const IRect lv = f.arr->lanesViewport();
   const float cx = static_cast<float>(lv.x) + static_cast<float>(lv.w) * 0.5f;
   const double tc = f.arr->tickAtX(cx);
@@ -539,6 +547,26 @@ TEST_CASE("arrangement: previews are built progressively, skipped while zooming,
   }
   CHECK(st.previewsEvicted > 0);
   CHECK(f.arr->previewCacheNotes() < static_cast<size_t>(kTracksN * kClipsN * kNotesN) / 4);
+}
+
+TEST_CASE("BR22.H arrangement (real dispatch): the zoom keys hold the play start in place, so out and in again ends at the song") {
+  Fixture f;
+  f.d.move(f.lanePoint(0.3f, 0.5f));
+  f.arr->setTimeView(0.0, f.arr->pxPerTick());
+  f.ctx.setStartMarker(2 * kBar);
+  f.d.step();
+  const auto x = [&] { return (static_cast<double>(2 * kBar) - f.arr->originTick()) * f.arr->devicePxPerTick(); };
+  const double before = x();
+  REQUIRE(before > 0.0);
+  const double ppt = f.arr->pxPerTick();
+  for (int i = 0; i < 3; ++i) f.d.press("=");
+  CHECK(f.arr->pxPerTick() > ppt * 7.9);
+  CHECK(x() == doctest::Approx(before).epsilon(0.01));
+  for (int i = 0; i < 6; ++i) f.d.press("-");
+  for (int i = 0; i < 9; ++i) f.d.press("=");
+  const double w = f.arr->lanesViewport().w;
+  CHECK(x() >= 0.0);
+  CHECK(x() <= w);  // the play start is still on screen (it was hundreds of bars to the left)
 }
 
 TEST_CASE("arrangement: rows only paint where the clip region is (partial redraw)") {

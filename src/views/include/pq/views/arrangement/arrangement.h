@@ -395,8 +395,9 @@ public:
   const std::optional<TickRange>& timeSelection() const noexcept { return timeSelection_; }
   void zoomToSelection();  // Z: pushes the current view for X
   bool zoomBack();         // X: the view before the last Z (false when there is none)
-  void zoomIn();           // = : ×2 around the centre
-  void zoomOut();          // - : ×½ around the centre
+  void zoomIn();           // = : ×2 around the selection / the play start, else the centre
+  void zoomOut();          // - : ×½ around the same
+  float keyZoomX() const noexcept;  // BR22.H: what the zoom keys hold in place (device px)
 
   // ---- follow ------------------------------------------------------------------------------------------------
   // While playing with follow on, the view pages so the playhead stays visible (Live's Follow, Ctrl+Shift+F). The

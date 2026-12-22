@@ -1376,15 +1376,20 @@ bool ArrangementView::zoomBack() {
   return true;
 }
 
-void ArrangementView::zoomIn() {
+// The middle of the time selection, else the play start, while it is on screen; else the middle of the view. (Always
+// the middle of the view: after zooming out over a song, zooming in ended in empty bars far behind it.)
+float ArrangementView::keyZoomX() const noexcept {
   const IRect lv = lanesViewport();
-  zoomAt(static_cast<float>(lv.x) + static_cast<float>(lv.w) * 0.5f, 2.0);
+  const double left = lv.x, right = lv.right(), ppt = devicePxPerTick();
+  const auto at = [&](double tick) { return static_cast<double>(lanes_->rect().x) + (tick - originTick()) * ppt; };
+  double x = at(static_cast<double>(ctx_.startMarker()));
+  if (timeSelection_) x = at(0.5 * (static_cast<double>(timeSelection_->start) + static_cast<double>(timeSelection_->end)));
+  return static_cast<float>(x >= left && x <= right ? x : 0.5 * (left + right));
 }
 
-void ArrangementView::zoomOut() {
-  const IRect lv = lanesViewport();
-  zoomAt(static_cast<float>(lv.x) + static_cast<float>(lv.w) * 0.5f, 0.5);
-}
+void ArrangementView::zoomIn() { zoomAt(keyZoomX(), 2.0); }
+
+void ArrangementView::zoomOut() { zoomAt(keyZoomX(), 0.5); }
 
 void ArrangementView::reportResolvedGrid() {
   const UiTree* t = tree();
