@@ -129,8 +129,16 @@ void SourceEqs::apply(const doc::Snapshot& p, double sampleRate, std::span<const
   of_ = std::move(next);
   if (container != whole_) container_ = {};
   whole_ = container;
-  if (container.valid()) (void)readNow(*p, container, sampleRate, again, container_);
+  containerMoved_ = container.valid() && readNow(*p, container, sampleRate, again, container_);
   doc_ = p;
+}
+
+void SourceEqs::applyThen(std::shared_ptr<const PaintLog> heard) {
+  if (heard == nullptr) {
+    container_.log = nullptr, container_.then = nullptr;
+    return;
+  }
+  if (containerMoved_ || container_.log != heard || container_.then == nullptr) readThen(*heard, container_), container_.log = std::move(heard);
 }
 
 bool SourceEqs::moved(const doc::Project& p, std::span<const doc::ParamRef> overridden) const noexcept {

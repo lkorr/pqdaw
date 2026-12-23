@@ -6,6 +6,7 @@ set(PQ_VIEWS_VISUALIZER_SOURCES
   src/visualizer/highlight_readout.cpp
   src/visualizer/highlight_tool.cpp
   src/visualizer/print_compose.cpp
+  src/visualizer/print_lift.cpp
   src/visualizer/print_pane.cpp
   src/visualizer/print_picture.cpp
   src/visualizer/row_gain.cpp
@@ -14,6 +15,7 @@ set(PQ_VIEWS_VISUALIZER_SOURCES
   src/visualizer/source_eq.cpp
   src/visualizer/source_set.cpp
   src/visualizer/stereo_pane.cpp
+  src/visualizer/sum_compose.cpp
   src/visualizer/tool_strip.cpp
   src/visualizer/turn_view.cpp
   src/visualizer/eq_brush_gain.cpp

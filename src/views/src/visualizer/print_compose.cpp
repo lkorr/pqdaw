@@ -164,9 +164,6 @@ __forceinline __m256i lit(const Tables& t, uint32_t r, __m256 level, __m256 red,
   return _mm256_or_si256(_mm256_or_si256(cr, _mm256_slli_epi32(cg, 8)), _mm256_or_si256(_mm256_slli_epi32(cb, 16), _mm256_slli_epi32(ca, 24)));
 }
 
-// A mixed level: 1 + (log2(power) − kLeastLog2) · kLog2Steps.
-constexpr float kLeastLog2 = -40.0f, kLog2Steps = 1023.0f;
-
 }  // namespace
 
 uint32_t composeColumn(const PrintLayer* layers, uint32_t count, uint32_t* texels, uint16_t* heights) noexcept {
@@ -183,7 +180,7 @@ uint32_t composeColumn(const PrintLayer* layers, uint32_t count, uint32_t* texel
 }
 
 uint32_t mixColumn(const PrintLayer* layers, uint32_t count, uint16_t* levels, uint32_t* colours) noexcept {
-  const __m256 tiny = _mm256_set1_ps(kTiny), zero = _mm256_setzero_ps(), least = _mm256_set1_ps(kLeastLog2), steps = _mm256_set1_ps(kLog2Steps);
+  const __m256 tiny = _mm256_set1_ps(kTiny), zero = _mm256_setzero_ps(), least = _mm256_set1_ps(kMixLeastLog2), steps = _mm256_set1_ps(kMixSteps);
   const __m256 one = _mm256_set1_ps(1.0f), most = _mm256_set1_ps(65535.0f);
   return eachRows<true>(
       layers, count,
@@ -200,7 +197,7 @@ uint32_t mixColumn(const PrintLayer* layers, uint32_t count, uint16_t* levels, u
 
 void lightColumn(const uint16_t* levels, const uint32_t* colours, const float* all, uint32_t* texels, uint16_t* heights) noexcept {
   const Tables& t = tables();
-  const __m256 tiny = _mm256_set1_ps(kTiny), per = _mm256_set1_ps(1.0f / kLog2Steps), least = _mm256_set1_ps(kLeastLog2 - 1.0f / kLog2Steps);
+  const __m256 tiny = _mm256_set1_ps(kTiny), per = _mm256_set1_ps(1.0f / kMixSteps), least = _mm256_set1_ps(kMixLeastLog2 - 1.0f / kMixSteps);
   const __m256i byte = _mm256_set1_epi32(255);
   for (uint32_t r = 0; r < kRows; r += 8) {
     const __m128i n = _mm_loadu_si128(reinterpret_cast<const __m128i*>(levels + r));

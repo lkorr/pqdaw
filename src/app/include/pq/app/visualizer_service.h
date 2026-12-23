@@ -28,6 +28,18 @@
 //                  to have landed (about 0.4 beat; all through a drag) what is heard is printed as LOOSE: at revision 1, which
 //                  is always outdated and under which no EQ is known, and only where nothing up to date is printed. So a loop
 //                  that is tuned while it plays fills up all the same, and the next pass without an edit prints it properly.
+//   sums           (VS.12) what a group's or the master's members put into its chain is summed here, sample by sample, each member as late
+//                  as the engine makes it (latency_plan.h), and analysed as one more source: nothing in the engine is there for it.
+//                  The master's always, while somebody looks; a group's from the first time it is asked for (chain()). What
+//                  leaves the chain is the group's own source, or the master's `out` (its chain and fader in it: what the
+//                  device gets), which is tapped only once it is asked for. From then on both are cut into the same windows, the
+//                  chain's latency apart, and dsp::ChainFit tells what the chain did to everything alike from what it added.
+//                    solo      a sum that misses something a solo silences is not printed: the print of the whole song stays.
+//                    edits     any edit of a member outdates the sum; one of the chain itself only what comes after it. An exact EQ's
+//                              cannot be told in advance there (the phases), but it outdates only where it does something else, and
+//                              an undo makes the older print right again: the revisions stay as they were printed, and what each of
+//                              them was made of is remembered (Past). The same goes for groups, returns and the master, which hear
+//                              such a track through their effects: there everything from its first difference on.
 //   too late       frames the rings no longer hold when the worker comes are not silence, they are unknown: like a solo, no
 //                  column whose window reaches into them is printed, and the print from before stays as it is.
 //
@@ -38,6 +50,7 @@
 #include <functional>
 #include <memory>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "pq/app/source_watch.h"
@@ -62,6 +75,8 @@ public:
   static constexpr double kSettleSeconds = 0.05;
   static constexpr size_t kPaintStates = 256;  // of a track that are remembered; what is older is outdated
   static constexpr uint32_t kLooseRevision = 1;  // the tracks' own begin after it
+  static constexpr size_t kMostPasts = 32;     // states of a sum, a group, … that are remembered
+  static constexpr uint32_t kMostSums = 64;      // chains that are printed; their numbers in the store come after the engine's slots
   struct Options {
     // Runs a function on the UI thread, later. Null: nothing is posted; onTurn (a playhead read) or pump() does the work.
     std::function<void(std::function<void()>)> post;
@@ -77,6 +92,7 @@ public:
   std::span<const views::VisualizerSource> sources() override;
   dsp::PrintStore& prints() override { return store_; }
   const dsp::SourceColumn* newest(uint32_t source) override;
+  const views::VisualizerChain* chain(doc::TrackId container, bool after) override;
 
   // What waits for the UI thread: edits that landed, the revisions the worker found, `changed`. Posted or called at each
   // playhead read; cheap when there is nothing.
@@ -98,7 +114,9 @@ public:
 private:
   class Worker;
   struct Fresh;
+  struct Told;
   struct Row;
+  struct Sum;
   void onEdit(const doc::StoreEvent& e) override;
   void onEngine() override;
   void onPlugins(std::span<const doc::DeviceId> devices) override;
@@ -107,7 +125,20 @@ private:
   void close();
   void sync(bool reset);            // rows_ and list_ from doc_
   void publishTaps();
+  double holds(const Row& r) const;  // how many frames its ring has room for, at least
   void addTap(Row& r);
+  Row* rowOf(doc::TrackId t);
+  bool listens(const Row& r) const;  // its `out` is tapped: every track's; the master's once what leaves it is asked for
+  Sum* sumOf(doc::TrackId t);       // the one there is, or a new one; null: no such chain, or no number left
+  void sums();                      // who goes into each and how late, for the worker (what plays: once an edit has landed)
+  void outdateSums();               // those a member of which was edited
+  struct Heard;
+  struct Past;
+  void labelAll();                  // label(), and what of the older prints of groups, returns and the master is still right
+  void heardIn(uint32_t track, std::vector<Heard>& out) const;  // all that is heard in a track, by whatever way, itself aside
+  // `now` is what is heard in what is printed from `revision` on, in the place of the last one of `past`. Returns which of the older
+  // prints, from revision `oldest` on, are still right.
+  static std::shared_ptr<const views::StillRights> renew(std::vector<Past>& past, uint32_t revision, std::vector<Heard> now, uint32_t oldest);
   void solo(uint64_t frame);        // tracksChangedBySolo of doc_: what must not be printed from `frame` on
   // And what only loosely: the tracks whose EQs do something else in doc_ than in `before`, or since other automation is
   // overridden by hand (those get a new revision: no document says so).
@@ -122,6 +153,7 @@ private:
   Options opt_;
   dsp::PrintStore store_;
   doc::Snapshot doc_;
+  std::vector<std::pair<uint32_t, uint32_t>> edges_;  // RevisionTracker::edges() of the document last compared
   bool looking_ = false, stale_ = true, landing_ = false, dirty_ = false;
   std::vector<doc::ParamRef> overridden_;    // ProjectLink::overriddenAutomation() as of the last painted()
   std::vector<doc::DeviceId> pluginsMoved_;  // their own state, while nobody looked: compared at the next open
@@ -129,7 +161,11 @@ private:
   uint64_t latencySerial_ = 0;
   std::shared_ptr<engine::SourceClock> clock_;
   std::vector<Row> rows_;                        // the project's order
-  std::vector<views::VisualizerSource> list_;    // parallel to rows_
+  std::vector<views::VisualizerSource> list_;    // parallel to rows_; the master last, which sources() leaves out
+  bool master_ = false;                          // it is there
+  std::vector<std::unique_ptr<Sum>> sums_;
+  uint32_t bodies_ = 0;                          // the last Row::body
+  bool reheard_ = true;                          // outdateSums() has something to look at
   double editedAt_ = -1e9;                       // seconds (steady): the last edit
   std::shared_ptr<std::atomic<bool>> posted_ = std::make_shared<std::atomic<bool>>(false);  // a pump() is on its way
   std::unique_ptr<Worker> worker_;               // last: its thread ends first

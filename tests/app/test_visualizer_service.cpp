@@ -226,10 +226,11 @@ TEST_CASE("VS.3 service: a track asleep prints silence, from the start or after 
     constexpr Ticks kEarly = 7 * dsp::PrintStore::kColumnTicks;
     CHECK(x.all(twice, 5 * kPpq, 10 * kPpq - kEarly) == 0.0);
     CHECK(x.all(later, 0, 8 * kPpq - kEarly) == 0.0);
-    // The first column of a note, from its start.
+    // The first column with a hundredth of a note in it, from its start. (Some less is in the one before: the windows lie on one grid for
+    // all tracks, VS.12, and how far the next one reaches into the note is as that falls.)
     auto begins = [&](TrackId t, Ticks note) {
       Ticks k = note - kPpq / 8;
-      while (k < note + kPpq && x.all(t, k, k + dsp::PrintStore::kColumnTicks) < 1e-3) k += dsp::PrintStore::kColumnTicks;
+      while (k < note + kPpq && x.all(t, k, k + dsp::PrintStore::kColumnTicks) < 1e-2) k += dsp::PrintStore::kColumnTicks;
       return (k - note) / dsp::PrintStore::kColumnTicks;
     };
     const int64_t first = begins(later, 8 * kPpq);

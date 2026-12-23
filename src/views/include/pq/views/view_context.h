@@ -318,6 +318,7 @@ struct ViewPrefs {
   float visualizerSplit = 220.0f;
   bool visualizerStereo = true, visualizerSpectrogram = true;
   VisualizerTurn visualizerTurn = VisualizerTurn::Flat;  // VS.10
+  bool visualizerSummed = false, visualizerAfter = false, visualizerCancelled = false;  // VS.12: Summed | After | the marks
   float visualizerLineDb = 12.0f, visualizerLineWidth = 0.5f;  // VS.4: its EQ tools' strength and width (octaves)
   VisualizerResponse visualizerResponse;  // VS.3
   // TH.1 (Preferences → Display → Look → Theme): the chrome theme's preset id (pq/ui/theme.h themePresets; "slate" is

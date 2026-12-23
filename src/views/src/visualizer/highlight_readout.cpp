@@ -146,7 +146,7 @@ int32_t HighlightReadout::px(float v) const noexcept { return static_cast<int32_
 void HighlightReadout::setSources(std::vector<Source> sources, doc::TrackId only, std::string within, bool cut) {
   if (sources == sources_ && only == only_ && within == within_ && cut == cut_) return;
   std::vector<HighlightMeasure::Source> measured;
-  for (const Source& s : sources) measured.push_back({s.source, s.revision});
+  for (const Source& s : sources) measured.push_back({s.source, s.revision, s.still});
   // Only edited (every step of a fader that is dragged): the numbers stand until the next ones are there.
   const bool others = !std::equal(sources.begin(), sources.end(), sources_.begin(), sources_.end(), [](const Source& a, const Source& b) { return a.track == b.track && a.source == b.source; });
   // Who stays keeps his place among the rows.
@@ -165,13 +165,20 @@ void HighlightReadout::setSources(std::vector<Source> sources, doc::TrackId only
   write();
 }
 
-void HighlightReadout::setGains(std::span<const PrintPicture::Source> sources, RowGainPtr all) {
-  if (measure_.setGains(sources, std::move(all))) wantNumbers(true);
+void HighlightReadout::setGains(std::span<const PrintPicture::Source> sources, RowGainPtr all, const PrintPicture::Chain& chain) {
+  if (measure_.setGains(sources, std::move(all), chain)) wantNumbers(true);
 }
 
 InfoText HighlightReadout::info() const {
   if (hoverEq_)
     return {"EQ", "Shows this track alone with the EQ Line tool in hand: a click in the spectrogram cuts or boosts there. The highlight stays where it is."};
+  if (measure_.after())  // VS.12
+    return {"Highlight",
+            "Which tracks the highlighted sound comes from. The percentage is a track's share of the sound's energy in there, so turning down "
+            "the first track helps most; the dB say how far each is below it. Counted after everything on the group or master track; Added is "
+            "what the devices there put on top, such as reverb. Point at a row to see that track alone lit; click it to select the track and show "
+            "only it, click again for all. EQ on a row draws on that track's EQ. Drag inside the highlight to move it. Esc, or a click beside "
+            "it, takes it away."};
   return {"Highlight",
           "Which tracks the highlighted sound comes from. The percentage is a track's share of the sound's energy in there, so turning down "
           "the first track helps most; the dB say how far each is below it. Counted through the EQs as they are now, but before all else on the "

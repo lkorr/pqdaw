@@ -71,6 +71,7 @@ class TurnView final : public ui::Control {
 public:
   static constexpr float kTurnSeconds = 0.4f, kGlideSeconds = 0.35f;
   static constexpr float kFall = 0.12f;                    // seconds
+  static constexpr float kFollow = 0.05f;                  // … and the colour of a sum follows whose it is
   static constexpr double kEqDb = 24.0;                    // the EQ's axis: ± this, 0 dB at half height
   static constexpr float kEqSize = 1.7f;                   // logical px a unit of the EQ's display takes
   static constexpr float kFacing = 0.3f;                   // from here on (the front edge's cosine to the viewer) its nodes can be taken
@@ -138,6 +139,7 @@ public:
     double t0 = 0.0, t1 = 0.0, now = 0.0;
   };
   const Window& window() const noexcept { return window_; }
+  PrintPicture::Span span() const noexcept;  // what of the song is in the box
   const cam3d::Projector& projector() const noexcept { return view_; }
   const turn::Across& across() const noexcept { return across_; }
   const ui::Terrain& terrain() const noexcept { return terrain_; }
@@ -147,6 +149,7 @@ public:
   const std::array<uint16_t, kRows>& nowHeights() const noexcept { return sum_; }
   const std::array<float, kRows>& fallen() const noexcept { return held_; }  // … as drawn
   std::optional<ui::Vec2> nodeOf(doc::DeviceId band) const;
+  std::span<const PointerLine> pointerLines() const noexcept { return pointed_; }
   ui::Vec2 place(double hz, double db) const noexcept;  // in the front edge, device px
   uint64_t frames() const noexcept { return frames_; }
 
@@ -178,7 +181,6 @@ private:
   bool readTime(float dt);     // window_; true: it is another one, or still gliding
   void lay();                  // window_ for the pose
   double ticksPerSecond(double tick) const;
-  PrintPicture::Span span() const noexcept;
   bool read(PrintPicture::Look look, double from = 0.0, double to = 0.0);  // the picture over the box; true: another one
   bool prepare(ui::TexturePool* images);  // everything the terrain is drawn from; false: nothing to draw
   void slices(int64_t first, int64_t last);
@@ -250,6 +252,7 @@ private:
   std::vector<float> cells_;          // the lines' heights by the mask's cells
   std::array<float, kRows> held_{};   // … as they fall
   std::vector<float> heldEach_;
+  std::array<float, kRows> other_{};  // summed: how much of the colour is nobody's (SumMixer::kUnknown)
   std::vector<uint32_t> heldOf_;      // whose they are
   float waited_ = 0.0f;               // seconds since they fell last
   std::array<float, kRows> without_{};  // the level without the dynamic bands

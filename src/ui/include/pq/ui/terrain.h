@@ -94,6 +94,11 @@ inline float terrainMark(bool lit, float strength, uint32_t tint) noexcept {
   const auto s = static_cast<uint32_t>(std::clamp(strength, 0.0f, 1.0f) * 255.0f + 0.5f);
   return static_cast<float>((lit ? 1u : 0u) + 2u * (s + 256u * (tint % kTerrainTints)));  // (whole numbers below 2^24: exact)
 }
+// A colour (0 … 1) in such a cell of a curve's slot (TerrainCurve::kCells).
+inline float terrainColour(float r, float g, float b) noexcept {
+  const auto byte = [](float v) { return static_cast<uint32_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
+  return static_cast<float>(byte(r) + 256u * (byte(g) + 256u * byte(b)));
+}
 // A curve in the front wall: the levels of `slot`. The rest of the slot, where another one has its marks, says how strong the
 // curve is along its rows; where its level is 0 there is none.
 struct TerrainCurve {
@@ -103,7 +108,8 @@ struct TerrainCurve {
   float to = -1.0f;                                // the fill ends at this slot's curve instead, where it is the strongest
   // Where it has which colour, and how strong it is: this slot's coats say it. Below 0 it has its own, and is as strong as the
   // cells after its slot's rows say (plain numbers of 0 … 1, no marks: kOwn), or there where the marks there say lit (kOwnLit).
-  static constexpr float kOwn = -1.0f, kOwnLit = -2.0f;
+  // kCells: its colour changes along its rows, the cells after them say it (terrainColour).
+  static constexpr float kOwn = -1.0f, kOwnLit = -2.0f, kCells = -3.0f;
   float coat = kOwn;
   bool operator==(const TerrainCurve&) const = default;
 };

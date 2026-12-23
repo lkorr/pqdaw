@@ -25,7 +25,7 @@ vec2 segment(vec2 p, vec2 a, vec2 b) {
 
 void main() {
   // VS.10: a curve of the front wall, in its own colour or in its coat's
-  vec4 own = vCoat.a < 0.0 ? vec4(vCurve.rgb, vCurve.a * vAge.x) : vec4(mix(vCoat.rgb / max(vCoat.a, 1e-4), vCurve.rgb, 0.35), vCurve.a * vCoat.a);
+  vec4 own = vCoat.a < 0.0 ? vec4(vCurve.rgb, vCurve.a * vAge.x) : vCoat.a > 1.5 ? vec4(vCoat.rgb, vCurve.a) : vec4(mix(vCoat.rgb / max(vCoat.a, 1e-4), vCurve.rgb, 0.35), vCurve.a * vCoat.a);
   if (pc.mode == 2) {  // what is under it
     outColor = vec4(own.rgb, 1.0) * (own.a * vWidth.x * vAge.y);
     return;

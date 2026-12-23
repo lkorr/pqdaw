@@ -171,7 +171,7 @@ void StereoPane::setSources(std::span<const PrintPicture::Source> sources) {
   for (size_t i = 0; i < sources.size(); ++i) {
     Voice& v = voices_[i];
     const bool colours = v.source.colour != sources[i].colour || v.source.dimmed != sources[i].dimmed;
-    look = look || v.source.revision != sources[i].revision;
+    look = look || v.source.revision != sources[i].revision || v.source.still != sources[i].still;
     v.source = sources[i];
     if (colours) makeColours(v), markDirty();
   }
@@ -468,7 +468,7 @@ void StereoPane::readPrint() {
   const uint32_t level = levelFor(time.c1 - time.c0), stamp = port_.prints().stamp();
   auto age = [&](Voice& v) {
     if (v.oldest == 0) return;
-    const bool old = v.oldest < v.source.revision;
+    const bool old = outdatedPrint(v.oldest, v.source.revision, v.source.still.get(), static_cast<double>(time.c0 * PrintStore::kColumnTicks), static_cast<double>(time.c1 * PrintStore::kColumnTicks));
     if (std::exchange(v.outdated, old) != old) makeColours(v), markDirty();
   };
   if (readTime_ == time && readStamp_ == stamp) {  // a track was edited, nothing was printed: a fader that is dragged does it every frame

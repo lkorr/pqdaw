@@ -50,6 +50,15 @@ public:
     const auto it = live.find(source);
     return it != live.end() && !it->second.silent ? &it->second : nullptr;
   }
+  // VS.12: the chains there are, by their track; which were asked for, and with what is after them (chainsAsked's second).
+  std::map<uint32_t, VisualizerChain> chains;
+  std::map<uint32_t, bool> chainsAsked;
+  const VisualizerChain* chain(doc::TrackId container, bool after) override {
+    const auto it = chains.find(container.value);
+    if (it == chains.end()) return nullptr;
+    chainsAsked[container.value] = chainsAsked[container.value] || after;
+    return &it->second;
+  }
   VisualizerSource* byName(std::string_view n) {
     for (VisualizerSource& s : list)
       if (s.name == n) return &s;

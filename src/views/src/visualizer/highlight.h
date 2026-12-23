@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "pq/dsp/print_store.h"
+#include "pq/views/visualizer_port.h"
 #include "print_compose.h"
 
 namespace pq::views::visualizer {
@@ -135,8 +136,8 @@ struct HighlightShares {
   float missing = 0.0f;           // the part of the time none of them was ever printed in (the least of theirs)
   void finish();                  // rows' power → the rest, and their order
 };
-// What of the grid columns [c0, c1) a source was never printed in, and what is older than `revision`.
-void coverage(const dsp::PrintStore::View& view, uint32_t source, uint32_t revision, int64_t c0, int64_t c1, SourceShare& out);
+// What of the grid columns [c0, c1) a source was never printed in, and what is older than `revision` (but for what is `still` right).
+void coverage(const dsp::PrintStore::View& view, uint32_t source, uint32_t revision, int64_t c0, int64_t c1, SourceShare& out, const StillRights* still = nullptr);
 
 // Whole numbers that sum to 100 (largest remainders), for parts that sum to 1 (or are all 0). What is under a half stays 0.
 void percents(std::span<const float> parts, std::span<int> out);

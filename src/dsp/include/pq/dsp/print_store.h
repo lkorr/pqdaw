@@ -91,8 +91,8 @@ public:
   struct Config {
     size_t maxBytes = size_t{256} << 20;
     // Source numbers are below this; the publisher keeps a track's stable. (The engine's source slots, all of them: a
-    // pointer each, a source is allocated by its first print.)
-    uint32_t maxSources = 4096;
+    // pointer each, a source is allocated by its first print. Over them the sums of the Visualizer's chains, VS.12.)
+    uint32_t maxSources = 4096 + 3 * 64;
   };
   PrintStore() : PrintStore(Config{}) {}
   explicit PrintStore(const Config& config);

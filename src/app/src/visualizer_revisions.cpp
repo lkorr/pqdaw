@@ -245,14 +245,26 @@ std::vector<uint32_t> RevisionTracker::changed(const doc::Snapshot& s, std::span
     for (const auto& [id, n] : next)
       if (out.count(id) != 0 && nodes_.count(id) != 0 && n.track->kind != doc::TrackKind::Master) result.push_back(id);
   std::sort(result.begin(), result.end());
-  paintOnly_.clear();
-  if (!result.empty()) {
-    for (const auto& e : edges)
-      if ((e.by == By::Out ? out : own).count(e.from) != 0) body[e.to] = 1;
+  paintOnly_.clear(), fed_.clear(), edges_.clear();
+  for (const Edge& e : edges) edges_.push_back({e.from, e.to});
+  const uint32_t master = last_ != nullptr && p.master != nullptr && out.count(p.master->id.value) != 0 && nodes_.count(p.master->id.value) != 0 ? p.master->id.value : 0u;
+  master_ = master != 0 ? Master::Changed : Master::Same;
+  if (!result.empty() || master != 0) {
     for (const doc::DeviceId d : plugins)
       if (const auto t = ix.owner().find(d.value); t != ix.owner().end()) body[t->second->id.value] = 1;
+    // By more than exact EQs, its own or those of what it hears.
+    std::unordered_map<uint32_t, uint8_t> deep = body;
+    for (bool moved = true; moved;) {
+      moved = false;
+      for (const Edge& e : edges)
+        if ((e.by == By::Out ? out : own).count(e.from) != 0 && deep.count(e.from) != 0 && deep.emplace(e.to, uint8_t{1}).second) moved = true;
+    }
+    for (const auto& e : edges)
+      if ((e.by == By::Out ? out : own).count(e.from) != 0) body[e.to] = 1;
     for (const uint32_t id : result)
       if (body.count(id) == 0) paintOnly_.push_back(id);
+      else if (deep.count(id) == 0) fed_.push_back(id);
+    if (master != 0) master_ = body.count(master) == 0 ? Master::PaintOnly : deep.count(master) == 0 ? Master::Fed : Master::Changed;
   }
   nodes_ = std::move(next);
   last_ = s;

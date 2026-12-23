@@ -214,7 +214,7 @@ void HighlightShares::finish() {
   std::stable_sort(rows.begin(), rows.end(), [](const SourceShare& a, const SourceShare& b) { return a.power > b.power; });
 }
 
-void coverage(const PrintStore::View& view, uint32_t source, uint32_t revision, int64_t c0, int64_t c1, SourceShare& out) {
+void coverage(const PrintStore::View& view, uint32_t source, uint32_t revision, int64_t c0, int64_t c1, SourceShare& out, const StillRights* still) {
   c0 = std::max<int64_t>(c0, 0);
   out.missing = out.outdated = 0.0f;
   if (c1 <= c0) return;
@@ -225,7 +225,7 @@ void coverage(const PrintStore::View& view, uint32_t source, uint32_t revision, 
       // (Its fine columns were dropped: the revisions of the coarse ones do not say what is missing.)
       const uint32_t r = b.level == 0 ? b.revisions[c - b.column].load(std::memory_order_relaxed) : view.revision(source, c);
       printed += r != 0 ? 1 : 0;
-      old += r != 0 && r < revision ? 1 : 0;
+      old += r != 0 && outdatedPrint(r, revision, still, static_cast<double>(c * PrintStore::kColumnTicks), static_cast<double>((c + 1) * PrintStore::kColumnTicks)) ? 1 : 0;
     }
   });
   const auto all = static_cast<double>(c1 - c0);

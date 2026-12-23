@@ -267,6 +267,7 @@ void PrintPane::setTimeView(double origin, double pxPerTick) {
 }
 
 void PrintPane::markTimeDirty() {
+  if (lift_.on()) printsChanged();  // (something else of it is in view)
   turn_->wake();
   ruler_->markDirty();
   plot_->markDirty();
@@ -466,6 +467,14 @@ bool PrintPane::cancelGesture() {
 
 // ---- what is under the pointer -------------------------------------------------------------------------------------------
 
+namespace {
+std::string decibels(float db) {
+  char buf[24];
+  std::snprintf(buf, sizeof buf, "\xE2\x88\x92%.0f dB", static_cast<double>(std::fabs(db)));
+  return buf;
+}
+}  // namespace
+
 void PrintPane::readPointer() {
   std::vector<PointerLine> lines;
   IRect box;
@@ -484,41 +493,63 @@ void PrintPane::readPointer() {
       const PrintPicture::Source* source = nullptr;
       float db = -1e9f;  // through the EQs of now, as it is drawn
     } first, second;
+    float amplitudes = 0.0f, apart = 0.0f;  // of all of them there (SumMixer::otherShare)
     const uint32_t here = rowIn(rowAtY(at.y));
     const PrintStore::View view = port_.prints().view(false);
-    for (const PrintPicture::Source& s : sources_) {
+    const auto loudest = [&](uint32_t number, uint32_t& revision) {
       uint8_t most = 0;
-      uint32_t revision = 0;
-      view.blocks(s.number, c0, c1, level, [&](const PrintStore::Block& b) {
+      view.blocks(number, c0, c1, level, [&](const PrintStore::Block& b) {
         if (!b.cells) return;
         const int64_t each = PrintStore::span(b.level);
         for (int64_t k = std::max<int64_t>(0, (c0 - b.column) / each); k < b.columns && b.column + k * each < c1; ++k)
           for (uint32_t row = r0; row < r1; ++row)
             if (const uint8_t v = b.levels[static_cast<size_t>(k) * kRows + row]; v > most) most = v, revision = b.revisions[k].load(std::memory_order_relaxed);
       });
+      return most;
+    };
+    const double t0 = static_cast<double>(c0) * kColumn, t1 = static_cast<double>(c1) * kColumn;
+    const PrintPicture::Chain& chain = picture_.chain();
+    const float through = chain.gain != PrintPicture::Chain::kNone ? picture_.chainDb(port_.prints(), view, c0, c1, here) : 0.0f;
+    for (const PrintPicture::Source& s : sources_) {
+      uint32_t revision = 0;
+      const uint8_t most = loudest(s.number, revision);
       if (most == 0) continue;
-      const float db = PrintStore::levelDb(most) + picture_.changeDb(s, revision, static_cast<double>(c0) * kColumn, static_cast<double>(c1) * kColumn, here);
+      const float db = PrintStore::levelDb(most) + picture_.changeDb(s, revision, t0, t1, here) + (s.number != chain.added ? through : 0.0f);
+      if (const float p = std::pow(10.0f, 0.1f * db); s.number == chain.added) apart += p;
+      else amplitudes += std::sqrt(p);
       if (db > first.db) second = std::exchange(first, {&s, db});
       else if (db > second.db) second = {&s, db};
     }
     const double row = rowAtY(at.y);
     const float hz = dsp::sourceRowHz(static_cast<float>(row));
+    // Summed: how loud the sum is, then what it is made of.
+    float seen = first.db, other = 0.0f;
+    if (picture_.summed()) {
+      uint32_t revision = 0;
+      const uint8_t most = loudest(chain.sum, revision);
+      seen = most == 0 ? -1e9f : PrintStore::levelDb(most) + picture_.sumChangeDb(revision, t0, t1, here);
+      if (seen + kTiltDb * std::log2(hz / 1000.0f) > floorDbAt(hz)) {
+        lines.push_back({"Sum", 0, rgba(255, 255, 255, 235), decibels(seen)});
+        other = SumMixer::otherShare(std::pow(10.0f, 0.1f * seen), amplitudes, apart);
+      }
+    }
+    // Grey: a track that is not among these, or that has changed since one of the two was played.
+    const auto sayOther = [&] { lines.push_back({kOtherName, packed(blended({}, {})), rgba(255, 255, 255, 235), {}}); };
+    if (other > 0.5f) sayOther();
     // (Under the picture's black there is nothing to see.)
-    if (first.source != nullptr && first.db + kTiltDb * std::log2(hz / 1000.0f) > floorDbAt(hz)) {
+    if (first.source != nullptr && other < 0.9f && seen + kTiltDb * std::log2(hz / 1000.0f) > floorDbAt(hz)) {
       strongest = first.source->number;
       auto say = [&](const Heard& h, Rgba ink) {
         PointerLine l;
-        for (const VisualizerSource& s : port_.sources())
-          if (s.source == h.source->number) l.text = s.name;
+        l.text = nameOf(h.source->number);
         l.swatch = packed(rgbOf(rampAt(h.source->colour, static_cast<float>(row) / static_cast<float>(kRows))));
         l.ink = ink;
-        char buf[24];
-        std::snprintf(buf, sizeof buf, "\xE2\x88\x92%.0f dB", static_cast<double>(std::fabs(h.db)));
-        l.value = buf;
+        l.value = decibels(h.db - static_cast<float>(lift_.db()));  // (as loud as it is)
         lines.push_back(std::move(l));
       };
       say(first, rgba(255, 255, 255, 235));
       if (second.source != nullptr && first.db - second.db <= kRunnerDb) say(second, rgba(255, 255, 255, 190));
+      if (other >= 0.1f && other <= 0.5f) sayOther();
     }
     char freq[24], note[24], bar[kRulerLabelMaxChars], text[128];
     stereo::hzText(hz, freq, sizeof freq);
@@ -564,13 +595,52 @@ PrintPicture::Span PrintPane::span() const noexcept {
   return {origin_, devicePxPerTick(), static_cast<float>(r.x), static_cast<float>(r.right())};
 }
 
-void PrintPane::setSources(std::span<const PrintPicture::Source> sources, RowGainPtr all) {
+std::string_view PrintPane::nameOf(uint32_t source) const {
+  if (source == picture_.chain().added) return kAddedName;
+  for (const VisualizerSource& s : port_.sources())
+    if (s.source == source) return s.name;
+  return {};
+}
+
+void PrintPane::setSources(std::span<const PrintPicture::Source> sources, RowGainPtr all, PrintPicture::Chain chain) {
+  picture_.setChain(std::move(chain));
   picture_.setSources(sources);
-  picture_.setAll(std::move(all));
   sources_.assign(sources.begin(), sources.end());
+  lift_.show(sources.size() == 1 && sources[0].number == picture_.chain().added ? std::optional(sources[0].number) : std::nullopt, picture_.chain().after);
+  if (lift_.on()) lookLift();  // (before it is drawn)
+  all_ = std::move(all);
+  picture_.setAll(gainProduct({all_, lift_.gain()}));
   turn_->sourcesChanged();
   readPointer();
   printsChanged();
+}
+
+// How loud what is seen of it is, in whichever view.
+bool PrintPane::lookLift() {
+  if (plot_->rect().empty()) return false;  // (not laid out yet: the first look at the prints asks again)
+  const PrintPicture::Span s = turn_->on() ? turn_->span() : span();
+  return lift_.look(port_.prints(), s.from, s.to(), playhead_.has_value());
+}
+
+void PrintPane::lifted() {
+  picture_.setAll(gainProduct({all_, lift_.gain()}));
+  turn_->sourcesChanged();
+  plot_->markDirty();
+  readPointer();
+  printsChanged();
+}
+
+void PrintPane::paintLift(PaintContext& ctx, const IRect& in) {
+  const std::string text = lift_.text();
+  if (text.empty() || ctx.res.text == nullptr || ctx.res.uiFonts == nullptr) return;
+  if (lift_.state() == PrintLift::State::Nothing) {
+    paint::text(ctx, ctx.res.uiFonts->body, in, text, rgba(255, 255, 255, 120), TextAlign::Center);
+    return;
+  }
+  const std::vector<PointerLine> line{{text, 0, rgba(255, 255, 255, 210), {}}};
+  const IRect box = pointerBox(*ctx.res.text, *ctx.res.uiFonts, ctx.scale, line, {0.0f, 0.0f}, in);
+  const int32_t gap = ctx.scale.px(8.0f);
+  paintPointerBox(ctx, {in.x + gap, in.y + gap, box.w, box.h}, line);
 }
 
 void PrintPane::printsChanged() {
@@ -578,7 +648,11 @@ void PrintPane::printsChanged() {
   if (onScreen(*this)) requestFrame();  // (else when it is again: arrange)
 }
 
-void PrintPane::onFrame(double) {
+void PrintPane::onFrame(double now) {
+  if (lift_.moving() && onScreen(*this)) {
+    if (lift_.move(now - std::exchange(liftedAt_, now))) lifted();
+    if (lift_.moving()) requestFrame();
+  }
   if (!pending_ || !onScreen(*this)) return;
   pending_ = false;
   follow(PrintPicture::Look::All);
@@ -587,7 +661,14 @@ void PrintPane::onFrame(double) {
 void PrintPane::follow(PrintPicture::Look look, double from, double to) {
   const UiTree* t = tree();
   if (t == nullptr || t->resources() == nullptr || plot_->rect().empty()) return;
-  if (look == PrintPicture::Look::All) sinceFull_ = 0.0;
+  if (look == PrintPicture::Look::All) {
+    sinceFull_ = 0.0;
+    if (lift_.on()) {
+      const bool moved = lift_.moving();
+      if (lookLift()) lifted();
+      if (!moved && lift_.moving()) liftedAt_ = t->now(), requestFrame();
+    }
+  }
   if (turn_->on()) {  // (its box is another stretch of the song; while playing it looks for itself)
     if (look == PrintPicture::Look::All) turn_->printed(look);
     return;
@@ -693,6 +774,7 @@ void PrintPane::paintMarks(PaintContext& ctx) {
     const float x = std::floor(xOfTick(static_cast<double>(*playhead_)));
     dl.addRectFilled({x, f.y0, x + w, f.y1}, onGround(at.playhead));
   }
+  if (!turn_->on()) paintLift(ctx, r);
   paintPointerBox(ctx, pointedBox_, pointed_);
   if (port_.prints().bytes() == 0 && ctx.res.uiFonts != nullptr) {
     const int32_t line = ctx.scale.px(18.0f), pad = ctx.scale.px(12.0f);
