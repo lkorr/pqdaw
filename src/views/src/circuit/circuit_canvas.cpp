@@ -4721,9 +4721,11 @@ bool CircuitCanvas::facePointer(const ui::PointerEvent& e) {
       bool taken = false;
       Face* fp0 = nullptr;
       // MD.1: an Alt+press a face claims (a knob's depth arc: Alt+click toggles its polarity) is the face's too.
-      const int32_t under = (e.mods & ui::mod::kAlt) && e.button == ui::PointerButton::Left ? m.faceUnder(e.pos) : -1;
+      // BR23.A: and so is any Alt+press on what has its own meaning for Alt (Face::ownsAlt: a plugin's editor).
+      const int32_t under = (e.mods & ui::mod::kAlt) ? m.faceUnder(e.pos) : -1;
       const FacePointer ap = under >= 0 ? m.pointerOf(under, e, K::Down) : FacePointer{};
-      const bool altFace = under >= 0 && m.faces[static_cast<size_t>(under)].face->altPress(ap.local, ap.pxPerUnit);
+      const bool altFace = under >= 0 && (m.faces[static_cast<size_t>(under)].face->ownsAlt(ap.local) ||
+                                          (e.button == ui::PointerButton::Left && m.faces[static_cast<size_t>(under)].face->altPress(ap.local, ap.pxPerUnit)));
       if ((e.button == ui::PointerButton::Left || e.button == ui::PointerButton::Right) && (!(e.mods & ui::mod::kAlt) || altFace)) {
         // TX.cables: a press on a cable's plug is the cable's, not the control's under it.
         // TX.orbit-ports: a floating panel is over the cables too.

@@ -28,6 +28,8 @@ public:
   std::vector<Key> downs;     // keys delivered (presses)
   std::string typed;          // text delivered
   std::vector<bool> focuses;  // focus(on) calls: the editor has every key / not
+  std::vector<Pointer> pointers;  // presses, drags and releases delivered (not the hover)
+  bool held = false;
   bool hasEditor(doc::DeviceId) override { return true; }
   void setMode(doc::DeviceId d, doc::PluginEditorMode md) override { ctx_.store().view().pluginEditors[d.value].mode = md; }
   bool windowOnly(doc::DeviceId) override { return false; }
@@ -49,7 +51,12 @@ public:
   void setPlacement(doc::DeviceId, Rect) override {}
   void setFrameListener(doc::DeviceId, const void*, std::function<void()>) override {}
   bool framePending(doc::DeviceId) override { return false; }
-  bool pointer(doc::DeviceId, const Pointer&) override { return false; }
+  bool pointer(doc::DeviceId, const Pointer& p) override {
+    if (p.kind == Pointer::Kind::Down) held = true;
+    if (held) pointers.push_back(p);
+    if (p.kind == Pointer::Kind::Up) held = false;
+    return held;
+  }
   Cursor cursor(doc::DeviceId) override { return Cursor::Arrow; }
   bool key(doc::DeviceId, const KeyEvent& e) override {
     if (e.down) downs.push_back(e.key);
@@ -165,4 +172,54 @@ TEST_CASE("KB.2 node editor: the keys button gives the editor every key and text
   r.u.d.step();
   CHECK_FALSE(r.eds.focuses.back());
   CHECK_FALSE(r.u.view().canvas().acceptsTextInput());
+}
+
+// BR23.A (ticket 2026-12-22_19-53-01): Alt+click and Alt+drag are hotkeys of many plugins.
+TEST_CASE("node editor (BR23.A): Alt+click and Alt+drag in the editor are the plugin's; the header still moves the block") {
+  Rig r;
+  using PK = PluginEditors::Pointer::Kind;
+  auto& canvas = r.u.view().canvas();
+  const auto view0 = canvas.toWorld({0.0f, 0.0f});
+  const size_t h0 = r.u.ctx.store().history().cursor();
+  const float x0 = r.u.node(r.fx).x, y0 = r.u.node(r.fx).y;
+  const auto still = [&] {
+    const auto v = canvas.toWorld({0.0f, 0.0f});
+    return v.x == view0.x && v.y == view0.y && r.u.node(r.fx).x == x0 && r.u.node(r.fx).y == y0 && r.u.ctx.store().history().cursor() == h0;
+  };
+  for (const PointerButton b : {PointerButton::Left, PointerButton::Right}) {
+    CAPTURE(static_cast<int>(b));
+    r.eds.pointers.clear();
+    r.u.d.click(r.editorAt(100.0f, 70.0f), mod::kAlt, b);
+    r.u.d.step();
+    REQUIRE(r.eds.pointers.size() >= 2);
+    CHECK(r.eds.pointers.front().kind == PK::Down);
+    CHECK(r.eds.pointers.front().button == b);
+    CHECK((r.eds.pointers.front().mods & mod::kAlt) != 0);
+    CHECK(r.eds.pointers.front().at.x == doctest::Approx(100.0f).epsilon(0.02));
+    CHECK(r.eds.pointers.back().kind == PK::Up);
+    CHECK(still());
+  }
+  // A drag, also past the editor's edge: every move is the plugin's until the release.
+  r.eds.pointers.clear();
+  r.u.d.drag(r.editorAt(100.0f, 70.0f), r.editorAt(400.0f, 20.0f), 6, mod::kAlt);
+  r.u.d.step();
+  REQUIRE(r.eds.pointers.size() >= 4);
+  CHECK(r.eds.pointers.front().kind == PK::Down);
+  CHECK(r.eds.pointers[1].kind == PK::Move);
+  CHECK((r.eds.pointers[1].mods & mod::kAlt) != 0);
+  CHECK(r.eds.pointers.back().kind == PK::Up);
+  CHECK(still());
+  // Alt on the header: the circuit's pan, as on any block; nothing for the plugin.
+  r.eds.pointers.clear();
+  const Vec2 title = r.u.at(r.fx, {30.0f, 10.0f});
+  r.u.d.drag(title, {title.x + 40.0f, title.y + 10.0f}, 6, mod::kAlt);
+  r.u.d.step();
+  CHECK(r.eds.pointers.empty());
+  CHECK(canvas.toWorld({0.0f, 0.0f}).x != doctest::Approx(view0.x));
+  // Without it: the header moves the block.
+  const Vec2 grab = r.u.at(r.fx, {30.0f, 10.0f});
+  r.u.d.drag(grab, {grab.x + 60.0f, grab.y + 40.0f}, 6);
+  r.u.d.step();
+  CHECK(r.eds.pointers.empty());
+  CHECK((r.u.node(r.fx).x != x0 || r.u.node(r.fx).y != y0));
 }
