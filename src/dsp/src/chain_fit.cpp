@@ -350,10 +350,10 @@ void ChainFit::settle(const float* after, SourceColumn& added) const noexcept {
   }
   // A gain that bends errs where the sound is, one that moves beside it too.
   alignas(32) std::array<float, n> near = ref;
-  static const float kOct = std::log2(sourceRowHz(1.0f) / sourceRowHz(0.0f)), kFall = std::pow(10.0f, -0.1f * kSkirt * kOct), kSteep = std::pow(10.0f, -0.1f * kNearSkirt * kOct);
+  static const float kOct = std::log2(sourceRowHz(1.0f) / sourceRowHz(0.0f)), kFall = std::pow(10.0f, -0.1f * kSkirt * kOct), kSteep = std::pow(10.0f, -0.1f * kNearSkirt * kOct);  // lint-static-ok: only the Visualizer's own thread calls this
   for (uint32_t r = 1; r < n; ++r) ref[r] = std::max(ref[r], kFall * ref[r - 1]), near[r] = std::max(near[r], kSteep * near[r - 1]);
   for (uint32_t r = n - 1; r-- > 0;) ref[r] = std::max(ref[r], kFall * ref[r + 1]), near[r] = std::max(near[r], kSteep * near[r + 1]);
-  static const float kLeast = std::pow(10.0f, 0.1f * kLeastError), kMost = std::pow(10.0f, 0.1f * kMostError), kOfBend = std::pow(10.0f, 0.1f * kBend), kOfMove = std::pow(10.0f, 0.1f * kMove);
+  static const float kLeast = std::pow(10.0f, 0.1f * kLeastError), kMost = std::pow(10.0f, 0.1f * kMostError), kOfBend = std::pow(10.0f, 0.1f * kBend), kOfMove = std::pow(10.0f, 0.1f * kMove);  // lint-static-ok: only the Visualizer's own thread calls this
   constexpr float kDbOfOct = 3.0103f;
   const float still = kLeast + kOfMove * moved(added.centre);
   const auto bend = [](const std::array<float, kMostBands>& v, RowOf r) { return v[r.band] + r.up * (v[r.band + 1u] - v[r.band]); };
