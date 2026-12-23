@@ -317,6 +317,20 @@ bool ProjectCanvas::cablesUnder(uint32_t node, Vec2 d) const {
   return n.circuit && areaAt(toWorld(d)) == node;
 }
 
+bool ProjectCanvas::capsuleTitleAt(const Node& n, Vec2 d) const {
+  // Zoomed out, the strip keeps a height that can be hit (at most half the frame).
+  const float minH = kMinHitPx * (tree() ? tree()->scale() : 1.0f) / std::max(deviceScale(), 1e-6f);
+  return toWorld(d).y < n.y + std::max(metrics::kCapsuleTitle, std::min(minH, 0.5f * n.h));
+}
+
+bool ProjectCanvas::interiorAt(uint32_t node, Vec2 d) const {
+  const ProjectPatch& pp = view_.patch();
+  if (node >= pp.nodes.size()) return false;
+  const Node& n = pp.nodes[node];
+  if (n.group && n.groupOpen) return !capsuleTitleAt(n, d);
+  return n.circuit && areaAt(toWorld(d)) == node;
+}
+
 uint32_t ProjectCanvas::wireDropAt(Vec2 d) const {
   const uint32_t n = nodeAt(d);
   if (n == kNone) return kNone;
@@ -2117,7 +2131,17 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
         const Node& n = pp.nodes[node];
         const doc::DeviceId g = n.device;
         if (e.clickCount >= 2 && n.groupOpen) {
-          if (toWorld(e.pos).y < n.y + metrics::kCapsuleTitle) v.setGroupOpen(g, false);
+          if (capsuleTitleAt(n, e.pos)) v.setGroupOpen(g, false);
+          return true;
+        }
+        if (n.groupOpen && interiorAt(node, e.pos)) {
+          // BR23.A (ticket 2026-12-22_17-17-46): inside it a drag draws a selection box; a click selects the group.
+          press_ = last_ = e.pos;
+          if ((e.mods & (ui::mod::kShift | ui::mod::kCtrl)) == 0) {
+            clearSelection();
+            v.selectGroup(g);
+          }
+          beginBand(e);
           return true;
         }
         if (n.groupOpen) {
@@ -2257,6 +2281,13 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
         dragDevices_.clear();  // the mixer alone is lifted (buildLift: dragNode_)
         return true;
       }
+      // BR23.A: the background of a circuit area (a Math module's inside), as an opened group's: a drag draws a selection
+      // box over its inner modules, a click selects the module.
+      if (onPage == kNone && node != kNone && interiorAt(node, e.pos) && !pinAt(e.pos).valid()) {
+        if ((e.mods & (ui::mod::kShift | ui::mod::kCtrl)) == 0) (void)CircuitCanvas::onPointer(e);  // select it
+        beginBand(e);
+        return true;
+      }
       if (node != kNone && pp.nodes[node].kind == NodeKind::Device) {
         if (e.mods & ui::mod::kCtrl) {  // Ctrl+drag nudges the block; a Ctrl+click toggles its selection (on Up)
           drag_ = Drag::Nudge;
@@ -2291,8 +2322,10 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
     }
     case ui::PointerType::Move: {
       if (drag_ == Drag::None) {
-        hoverCursor_ = pressCursor(e.pos);  // T4.16c: what a press here would do (cursorAt returns it)
-        return CircuitCanvas::onPointer(e);
+        if (!bandDrawn()) hoverCursor_ = pressCursor(e.pos);  // T4.16c: what a press here would do (cursorAt returns it)
+        const bool taken = CircuitCanvas::onPointer(e);
+        if (bandDrawn()) v.selectGroup({});  // BR23.A: a box drawn inside a group: its blocks, not the group
+        return taken;
       }
       last_ = e.pos;
       // TX.orbit-ports: a drag out of an output port that moves along the block's edge (more than away from it) slides
@@ -2900,6 +2933,7 @@ ui::Cursor ProjectCanvas::pressCursor(Vec2 pos) const {
     }
     return ui::Cursor::Arrow;
   }
+  if (interiorAt(node, pos)) return ui::Cursor::Arrow;  // BR23.A: a selection box
   return pp.nodes[node].kind == NodeKind::Device || pp.nodes[node].kind == NodeKind::Mixer ? ui::Cursor::Move : ui::Cursor::Arrow;
 }
 
