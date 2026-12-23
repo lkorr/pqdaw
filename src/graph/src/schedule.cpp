@@ -1743,7 +1743,7 @@ private:
     for (const Step& st : steps_) {
       const NodeIndex n = st.node;
       const uint32_t cls = sccClass_[st.scc];
-      if (cls < kItemBlock || poly_[n] != Poly::Voice || reducer_[n]) continue;
+      if (cls < kItemBlock || poly_[n] != Poly::Voice) continue;
       const auto stage = static_cast<uint32_t>(sccStage_[st.scc]);
       const Node& nd = P().node(n);
       if (nk_[n] == NK::Op || nk_[n] == NK::Equation) {
@@ -2135,7 +2135,10 @@ private:
     }
     if (reducer_[n]) {
       for (uint32_t ch = 0; ch < width_[n]; ++ch) {
-        const Operand in = inputOperand(n, 0, ch);
+        // AQ.21 (audit jit-5): a per-voice pack may hold a track-level channel: its broadcast copy, as any voice op reads
+        // it (the raw block was refused by both backends, and with it every later compile of the project).
+        bool spl = false;
+        const Operand in = adapt(inputOperand(n, 0, ch), 8, control, true, spl, n);
         const Operand out = outOperand(n, 0, ch);
         Op op;
         op.kind = OpKind::Reduce;
@@ -2158,7 +2161,8 @@ private:
       double bus = 0;
       if (nd.numInputs > 1 && !constInput(n, 1, bus)) return;
       for (uint32_t ch = 0; ch < width_[n]; ++ch) {
-        const Operand in = inputOperand(n, 0, ch);
+        bool spl = false;
+        const Operand in = adapt(inputOperand(n, 0, ch), poly_[n] == Poly::Voice ? 8 : 1, control, true, spl, n);
         Op op;
         op.kind = OpKind::Send;
         op.atom = nd.atom;
