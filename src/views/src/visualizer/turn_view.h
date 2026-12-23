@@ -44,12 +44,18 @@
 //               picture stays as it was printed.
 //               Their curves in the EQ are its display's: faint the most a band does, over it what it does now (readEq).
 //
-// Gestures. Turned: drag turns (kLimits), the right button always, the left one when no tool has it (none in hand, or beside the
-// land); middle or Shift + drag moves the camera, Alt + wheel zooms it; a right click is the tool's, as in Flat (it takes away
-// what is under it). Wheel, Ctrl + Alt + wheel
-// and Ctrl + wheel do to frequency and time what they do flat, Shift + wheel moves the start marker; a node: drag, Shift fine,
-// wheel Q, Alt + wheel stages, double-click 0 dB, right-click menu; double-click elsewhere: a new band. Flat: Alt + drag, with no
-// tool in hand, takes the picture and turns it. Let go of near Flat or Front it goes there.
+// Gestures, the same in Flat, 3D and Front and with every tool in hand (VS.22).
+//   right drag   turns it, as fast sideways as up and down, wherever it began (kLimits); out of Flat it lifts off whichever way it is
+//                pulled (turn::lifted). Zoomed or moved, it turns about the place it was taken at. Let go of within kEnd of Flat or
+//                Front it goes there; never before that. A click of the right button is the node's (its menu) or the tool's.
+//   middle drag  moves it: what was taken hold of stays under the pointer. In Flat that is the song's time and frequency (PrintPane).
+//                A double-click is the way back: the view it opens with. So is 3D pressed again. (A touchpad has no such button: Shift
+//                and the right one do the same.)
+//   wheel        zooms towards the pointer (Flat's scrolls in frequency). It changes a node or a line only while that is held, or when it
+//                is the selected one and the pointer is on it. Alt + wheel scrolls in frequency, Ctrl + wheel, Ctrl + Alt + wheel
+//                and Shift + wheel do what they do flat: time, frequency, the start marker.
+//   left         is the tool's; where it has nothing to do there (beside the land, a highlight from the front) it turns as well.
+//                A node: drag, Shift fine, double-click 0 dB; selected: wheel Q, Alt + wheel stages. Double-click elsewhere: a new band.
 //
 // UI thread. Frames: while it turns, glides or the song plays; none at rest. Turning costs a new view for the GPU only.
 
@@ -81,7 +87,10 @@ using TurnMode = VisualizerTurn;
 
 class TurnView final : public ui::Control {
 public:
-  static constexpr float kTurnSeconds = 0.4f, kGlideSeconds = 0.35f;
+  static constexpr float kTurnSeconds = 0.5f, kGlideSeconds = 0.35f;
+  static constexpr float kTurn = 0.3f;                     // degrees a logical px of a drag
+  static constexpr float kSlop = EqLines::kSlip;           // logical px a press moves before it is a drag
+  static constexpr float kEnd = 5.0f;                      // degrees: let go of this near to Flat or Front it goes there
   static constexpr float kFall = 0.12f;                    // seconds
   static constexpr float kFollow = 0.05f;                  // … and the colour of a sum follows whose it is
   static constexpr double kEqDb = 24.0;                    // the EQ's axis: ± this, 0 dB at half height
@@ -118,8 +127,8 @@ public:
   void setMotion(const BandMotion* m);        // VS.11; the picture's marks ask it too, also while it is flat
 
   // ---- from the pane ----
-  // Alt + drag over the flat picture. True: taken.
-  bool pull(const ui::PointerEvent& e);
+  // A press of the right button over the flat picture, and all that follows up to its release. A click of it is the tool's.
+  void pull(const ui::PointerEvent& e);
   bool pulling() const noexcept { return pulled_; }
   void wake();                           // something it shows is, or may be, another one
   void sourcesChanged();
@@ -135,7 +144,8 @@ public:
   void onFrame(double now) override;
   bool panBegin(ui::Vec2 pos) override;
   void panBy(ui::Vec2 delta) override;
-  void panEnd() override { orbit_.end(); }
+  // The tool whose the left button is here: the pane's, else the highlight's, from anywhere but the front.
+  PlotTool* hand() const noexcept;
   ui::Cursor cursorAt(ui::Vec2 p) const override;
 
   // What dynamic bands make at one moment, for the terrain's coats, over the rows: how much (0 … 1), and which band does the most
@@ -155,7 +165,8 @@ public:
   };
   const Window& window() const noexcept { return window_; }
   PrintPicture::Span span() const noexcept;  // what of the song is in the box
-  const cam3d::Projector& projector() const noexcept { return view_; }
+  const turn::Lens& projector() const noexcept { return view_; }
+  cam3d::Pose home() const noexcept { return turn::home(turnedRect()); }  // where 3D opens
   const turn::Across& across() const noexcept { return across_; }
   const ui::Terrain& terrain() const noexcept { return terrain_; }
   const Land& ground() const noexcept { return land_; }
@@ -206,6 +217,12 @@ private:
   };
 
   bool editable() const noexcept { return edited_.lines != nullptr; }  // the EQ that stands there; not while it fades, on the way to Flat
+  ui::Rect turnedRect() const noexcept;  // what the land fills
+  void dragged(const ui::PointerEvent& e, bool flat);  // the press moves: past a click's reach it turns the picture, or moves it
+  void beginTurn(ui::Vec2 at, bool flat);
+  void turnTo(ui::Vec2 at);
+  void endTurn();
+  void viewChanged(bool stops);  // moved or zoomed by hand; `stops`: on its way to a view it does not get there now
   void leave();                // Flat → turned
   void land();                 // … and back
   void setModeNow(TurnMode m);
@@ -264,10 +281,16 @@ private:
   PrintPicture& picture_;
   cam3d::Orbit orbit_;
   TurnMode mode_ = TurnMode::Flat;
-  bool on_ = false, pulled_ = false, armed_ = false, turning_ = false;
+  bool on_ = false, pulled_ = false, armed_ = false, turning_ = false, shifting_ = false;
   ui::PointerButton armedBy_ = ui::PointerButton::Left;
   bool missed_ = false;  // a frame was wanted while nobody saw it (minimised): paint() asks again
-  ui::Vec2 press_{}, panFrom_{};
+  ui::Vec2 press_{};
+  ui::Vec2 turnFrom_{};               // the drag that turns: where the pointer was last; lifts_: where it began
+  bool lifts_ = false;                // … out of Flat
+  std::optional<Land::Place> pivot_;  // … about this, seen at press_
+  cam3d::Pose home_ = turn::home({});  // where 3D opened last: while nothing was touched it goes with the pane
+  cam3d::Pose panPose_, panSet_;      // the drag that moves: the pose it began with, the one it made
+  ui::Vec2 panWay_{};
   float away_ = 0.0f, front_ = 0.0f;  // awayOf, frontOf the pose
   double last_ = 0.0;                 // the frame before
   uint64_t frames_ = 0;
@@ -292,7 +315,7 @@ private:
   std::vector<ui::TerrainCurve> curves_;
   uint32_t frontRow_ = 0;
   bool wall_ = false;                 // now is in the box
-  cam3d::Projector view_;
+  turn::Lens view_;
   turn::Across across_;
   std::array<float, kRows> perDb_;    // height a dB makes up at each row
 

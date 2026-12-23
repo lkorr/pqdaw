@@ -12,6 +12,7 @@
 #include "on_screen.h"
 #include "pq/core/grid.h"
 #include "pq/views/mixer/mixer.h"
+#include "turn_view.h"
 
 namespace pq::views::visualizer {
 
@@ -105,11 +106,12 @@ HighlightReadout::HighlightReadout(ViewContext& ctx, VisualizerPort& port, Stere
     ctx_.placeStart(std::max<Ticks>(0, std::llround(b.x0)));
   };
   songTool_.onClick = [this](const PointerEvent& e) {
-    const PlotMap m = print_.plotMap();
+    const bool turned = print_.turn().on();
+    const PlotMap m = turned ? print_.turn().landMap() : print_.plotMap();
     const double tick = m.tickAt(e.pos.x);
     if (songTool_.has() && !songTool_.shape().contains({tick, m.rowAt(e.pos.y)})) songTool_.clear();
     else if (songTool_.has()) touch(On::Song);
-    ctx_.placeStart(print_.snapped(tick, e.mods));
+    if (!turned) ctx_.placeStart(print_.snapped(tick, e.mods));  // (turned, all of the land would slide to there)
   };
   stereoTool_.onClick = [this](const PointerEvent& e) {
     const PlotMap m = stereo_.plotMap();

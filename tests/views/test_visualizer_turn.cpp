@@ -1,7 +1,9 @@
 // VS.10 (docs/plans/VS.md): the Visualizer's spectrogram seen from anywhere (src/views/src/visualizer/turn_view.h).
 //   the mapping    from above the terrain is the spectrogram: corner by corner on paper, pixel by pixel on the GPU; along every way
 //                  between the views nothing is mirrored, upside down or rolled
-//   the window     the buttons, Alt + drag, releases near an end, the choice remembered (painting in it: test_visualizer_land.cpp)
+//   the lens       at every angle and in panes of every shape what is upright stands upright, the floor is one floor, nothing jumps (VS.22)
+//   the hand       right drag, middle drag, the wheel, double-clicks, releases near an end: the pose event by event, by real dispatch
+//   the window     the buttons, the choice remembered (painting in it: test_visualizer_land.cpp)
 //   time           the front edge: the start marker, the playhead; what comes before and after it
 //   the terrain    peaks kept when slices are coarse, wherever the box stands; one upload a slice; nothing rendered flat or at rest
 //   the EQ         its bands taken in the front edge by real dispatch: frequency and gain, one undo step, wheel, menu, Esc
@@ -50,7 +52,9 @@ using namespace pq::views;
 using namespace pq::views::visualizer;
 using pq::dsp::PrintStore;
 using pq::views::vtest::centre;
+using pq::views::vtest::inSight;
 using pq::views::vtest::kBar;
+using pq::views::vtest::ledTo;
 using pq::views::vtest::Stage;
 using pq::views::vtest::Turned;
 using pq::views::vtest::apart;
@@ -63,11 +67,24 @@ constexpr double kC = static_cast<double>(PrintStore::kColumnTicks);
 std::vector<cam3d::Pose> way(const cam3d::Pose& a, const cam3d::Pose& b) {
   cam3d::Orbit o;
   o.pose = a;
-  o.turnTo(b, 1.0f);
+  o.turnTo(b, 1.0f, turn::leadOf(a, b));
   std::vector<cam3d::Pose> out{a};
   while (o.tick(0.01f)) out.push_back(o.pose);
   return out;
 }
+
+// Panes as wide and low as they come, and as tall: the flat picture, and what the land fills of it.
+constexpr std::pair<Rect, Rect> kPanes[] = {{{0, 0, 1240, 236}, {34, 16, 1246, 214}},   {{0, 0, 880, 235}, {34, 16, 886, 234}},   {{0, 0, 922, 300}, {34, 16, 928, 298}},
+                                            {{0, 0, 1200, 480}, {34, 16, 1206, 478}}, {{0, 0, 760, 560}, {34, 16, 766, 558}}, {{0, 0, 420, 760}, {34, 16, 426, 758}}};
+// The angles a drag can reach, and some of them again as they are zoomed and moved.
+std::vector<cam3d::Pose> poses() {
+  std::vector<cam3d::Pose> out;
+  for (float yaw = turn::kLimits.yaw0; yaw <= turn::kLimits.yaw1; yaw += 7.5f)
+    for (float pitch = turn::kLimits.pitch0; pitch <= turn::kLimits.pitch1; pitch += 7.5f) out.push_back({yaw, pitch});
+  out.push_back({33.0f, 32.0f, 0.0f, 2.5f, 0.4f, -0.3f}), out.push_back({-40.0f, 20.0f, 0.0f, 0.6f, -0.2f, 0.1f}), out.push_back({70.0f, 60.0f, 0.0f, 1.4f, 0.0f, 0.5f});
+  return out;
+}
+double degreesOf(Vec2 way) { return std::atan2(static_cast<double>(way.x), -static_cast<double>(way.y)) * 57.29577951; }  // from upright
 
 }  // namespace
 
@@ -75,7 +92,7 @@ std::vector<cam3d::Pose> way(const cam3d::Pose& a, const cam3d::Pose& b) {
 
 TEST_CASE("visualizer turn: Flat's corners, Front's corners") {
   const Rect flat{100, 50, 900, 450}, turned{60, 20, 940, 470};
-  const cam3d::Projector f = turn::projector(turn::kFlat, flat, turned);
+  const turn::Lens f = turn::projector(turn::kFlat, flat, turned);
   CHECK(f.perspK == 0.0f);
   // Time to the right, frequency up, whatever the height.
   for (const float h : {-turn::kHeight, 0.0f, turn::kHeight}) {
@@ -86,7 +103,7 @@ TEST_CASE("visualizer turn: Flat's corners, Front's corners") {
     CHECK(d.x == doctest::Approx(900.0f)); CHECK(d.y == doctest::Approx(50.0f));
   }
   // Frequency to the right, level up, whatever the time.
-  const cam3d::Projector e = turn::projector(turn::kFront, flat, turned);
+  const turn::Lens e = turn::projector(turn::kFront, flat, turned);
   CHECK(e.perspK == 0.0f);
   for (const float t : {-1.0f, 0.0f, 1.0f}) {
     const Vec2 a = e(-1, -turn::kHeight, t), b = e(1, turn::kHeight, t);
@@ -99,15 +116,16 @@ TEST_CASE("visualizer turn: Flat's corners, Front's corners") {
 
 TEST_CASE("visualizer turn: on no way between two views is anything mirrored, upside down or rolled") {
   const Rect flat{0, 0, 800, 400}, turned{40, 20, 760, 380};
-  for (const auto& [a, b] : {std::pair{turn::kFlat, turn::kFront}, std::pair{turn::kFlat, turn::k3D}, std::pair{turn::k3D, turn::kFront}, std::pair{turn::kFront, turn::kFlat}}) {
+  const cam3d::Pose home = turn::home(turned);
+  for (const auto& [a, b] : {std::pair{turn::kFlat, turn::kFront}, std::pair{turn::kFlat, home}, std::pair{home, turn::kFront}, std::pair{turn::kFront, turn::kFlat}, std::pair{home, turn::kFlat}}) {
     float before[3] = {};
     bool first = true;
     for (const cam3d::Pose& p : way(a, b)) {
-      const cam3d::Projector v = turn::projector(p, flat, turned);
+      const turn::Lens v = turn::projector(p, flat, turned);
       const float* R = v.R;
       const float det = R[0] * (R[4] * R[8] - R[5] * R[7]) - R[1] * (R[3] * R[8] - R[5] * R[6]) + R[2] * (R[3] * R[7] - R[4] * R[6]);
       CHECK(det == doctest::Approx(1.0f).epsilon(1e-4));
-      CHECK(v.sx > 0.0f); CHECK(v.sy > 0.0f);
+      CHECK(v.s > 0.0f); CHECK(v.len[0] > 0.0f); CHECK(v.len[1] > 0.0f); CHECK(v.len[2] > 0.0f);
       // (right, up) of the three axes: higher is right or up, louder is up, later is right or down (towards the viewer).
       CHECK(R[0] >= -1e-5f); CHECK(R[3] >= -1e-5f);
       CHECK(std::fabs(R[1]) < 1e-5f); CHECK(R[4] >= -1e-5f);
@@ -135,15 +153,160 @@ TEST_CASE("visualizer turn: on no way between two views is anything mirrored, up
   // Wherever a drag may go: the floor is seen from above, the front edge from in front.
   for (float yaw = turn::kLimits.yaw0; yaw <= turn::kLimits.yaw1; yaw += 5.0f)
     for (float pitch = turn::kLimits.pitch0; pitch <= turn::kLimits.pitch1; pitch += 5.0f) {
-      const cam3d::Projector v = turn::projector({yaw, pitch}, flat, turned);
+      const turn::Lens v = turn::projector({yaw, pitch}, flat, turned);
       CHECK(v.R[7] >= -1e-5f); CHECK(v.R[8] >= -1e-5f); CHECK(v.R[4] >= -1e-5f); CHECK(v.R[0] >= -1e-5f);
     }
 }
 
+TEST_CASE("visualizer turn: at every angle and in every pane what is upright stands upright, and the floor is one floor seen from there") {
+  for (const auto& [flat, turned] : kPanes) {
+    CAPTURE(turned.x1 - turned.x0); CAPTURE(turned.y1 - turned.y0);
+    double leans = 0.0, off = 0.0, stretched = 0.0;
+    for (const cam3d::Pose& p : poses()) {
+      const turn::Lens v = turn::projector(p, flat, turned);
+      // Upright, wherever it stands: the edges of the box, the wall, a peak in the middle.
+      for (const float f : {-1.0f, -0.3f, 0.4f, 1.0f})
+        for (const float t : {-1.0f, 0.1f, 1.0f}) {
+          const Vec2 foot = v(f, -turn::kHeight, t), top = v(f, turn::kHeight, t), way{top.x - foot.x, top.y - foot.y};
+          if (std::hypot(way.x, way.y) > 1.0f) leans = std::max(leans, std::fabs(degreesOf(way)));
+          CHECK(way.y <= 1e-3f);  // (louder is up)
+        }
+      // The three axes from the middle, in the box' own lengths, are those of one rotation seen with one scale: what is seen of them is a
+      // right angle from there exactly when the two rows are as long as each other and at a right angle.
+      const Vec2 o = v(0, 0, 0);
+      const float eps = 1e-2f;
+      const Vec2 F = v(eps, 0, 0), H = v(0, eps, 0), T = v(0, 0, eps);
+      const auto axis = [&](Vec2 q, int k) { return std::pair{static_cast<double>(q.x - o.x) / static_cast<double>(eps * v.len[k] * v.s), static_cast<double>(o.y - q.y) / static_cast<double>(eps * v.len[k] * v.s)}; };
+      const auto [fx, fy] = axis(F, 0);
+      const auto [hx, hy] = axis(H, 1);
+      const auto [tx, ty] = axis(T, 2);
+      off = std::max(off, std::fabs(fx * fy + hx * hy + tx * ty));
+      stretched = std::max({stretched, std::fabs(fx * fx + hx * hx + tx * tx - 1.0), std::fabs(fy * fy + hy * hy + ty * ty - 1.0)});
+      CHECK(fx * ty - fy * tx <= 1e-3);  // from above: from the axis of the frequencies to that of the time it goes clockwise
+    }
+    MESSAGE("a pane of " << (turned.x1 - turned.x0) << " x " << (turned.y1 - turned.y0) << ": leans by " << leans << " degrees at most, off a right angle by " << off << ", stretched by " << stretched);
+    CHECK(leans < 0.1);
+    CHECK(off < 0.02);
+    CHECK(stretched < 0.02);
+  }
+}
+
+TEST_CASE("visualizer turn: at every angle all of the land is in the pane, the highest peak there can be included; where 3D opens it fills it") {
+  for (const auto& [flat, turned] : kPanes) {
+    CAPTURE(turned.x1 - turned.x0); CAPTURE(turned.y1 - turned.y0);
+    for (const cam3d::Pose& p : poses()) {
+      if (p.zoom != 1.0f) continue;
+      CAPTURE(p.yaw); CAPTURE(p.pitch);
+      const turn::Lens v = turn::projector(p, flat, turned);
+      const Rect r{std::min(flat.x0, turned.x0) - 0.01f, std::min(flat.y0, turned.y0) - 0.01f, std::max(flat.x1, turned.x1) + 0.01f, std::max(flat.y1, turned.y1) + 0.01f};
+      float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
+      for (const float f : {-1.0f, 1.0f})
+        for (const float h : {-turn::kHeight, turn::kHeight})
+          for (const float t : {-1.0f, 1.0f}) {
+            const Vec2 c = v(f, h, t);
+            x0 = std::min(x0, c.x), x1 = std::max(x1, c.x), y0 = std::min(y0, c.y), y1 = std::max(y1, c.y);
+          }
+      CHECK(x0 >= r.x0); CHECK(x1 <= r.x1); CHECK(y0 >= r.y0); CHECK(y1 <= r.y1);
+      CHECK(std::max((x1 - x0) / (turned.x1 - turned.x0), (y1 - y0) / (turned.y1 - turned.y0)) > 0.95f);
+    }
+    const cam3d::Pose home = turn::home(turned);
+    Rect o;
+    const turn::Lens v = turn::fitted(home, flat, turned, o);
+    CHECK(o.x0 >= turned.x0 - 0.01f); CHECK(o.x1 <= turned.x1 + 0.01f); CHECK(o.y0 >= turned.y0 - 0.01f); CHECK(o.y1 <= turned.y1 + 0.01f);
+    const float across = (o.x1 - o.x0) / (turned.x1 - turned.x0), up = (o.y1 - o.y0) / (turned.y1 - turned.y0);
+    CHECK(std::max(across, up) > 0.99f);
+    CHECK(across > 0.6f);
+    if (turned.x1 - turned.x0 > turned.y1 - turned.y0) CHECK(up > 0.9f);
+    CHECK(v(0, 0, 1).y > v(0, 0, -1).y);
+  }
+  // The taller the pane, the higher the ridges, without a step.
+  float before = 0.0f;
+  for (float pane = 0.15f; pane < 2.5f; pane *= 1.02f) {
+    const turn::Stand s = turn::standIn({0, 0, 1000, 1000 * pane});
+    CHECK(s.high >= before);
+    if (before > 0.0f) CHECK(s.high < 1.06f * before);
+    before = s.high;
+  }
+}
+
+TEST_CASE("visualizer turn: on no way and in no drag does the picture jump") {
+  for (const auto& [flat, turned] : kPanes) {
+    CAPTURE(turned.x1 - turned.x0); CAPTURE(turned.y1 - turned.y0);
+    const float across = turned.x1 - turned.x0;
+    const auto apartBy = [&](const cam3d::Pose& a, const cam3d::Pose& b) {
+      const turn::Lens v = turn::projector(a, flat, turned), w = turn::projector(b, flat, turned);
+      float most = 0.0f;
+      for (const float f : {-1.0f, 1.0f})
+        for (const float h : {-turn::kHeight, turn::kHeight})
+          for (const float t : {-1.0f, 1.0f}) {
+            const Vec2 p = v(f, h, t), q = w(f, h, t);
+            most = std::max(most, std::hypot(p.x - q.x, p.y - q.y));
+          }
+      return most;
+    };
+    // The ways of the buttons, 100 steps each: no corner goes further in one of them than a twelfth of the pane.
+    const cam3d::Pose home = turn::home(turned);
+    float most = 0.0f;
+    for (const auto& [a, b] : {std::pair{turn::kFlat, home}, std::pair{home, turn::kFlat}, std::pair{home, turn::kFront}, std::pair{turn::kFront, home}, std::pair{turn::kFlat, turn::kFront}, std::pair{turn::kFront, turn::kFlat}}) {
+      const std::vector<cam3d::Pose> w = way(a, b);
+      for (size_t i = 0; i + 1 < w.size(); ++i) most = std::max(most, apartBy(w[i], w[i + 1]));
+    }
+    // By hand, a pixel at a time, from anywhere: the largest of what turning does and of its size, which goes along so that it fills the pane.
+    float hand = 0.0f;
+    for (const cam3d::Pose& p : poses()) {
+      if (p.zoom != 1.0f) continue;
+      for (const auto& [y, x] : {std::pair{TurnView::kTurn, 0.0f}, std::pair{0.0f, TurnView::kTurn}}) {
+        cam3d::Pose q = p;
+        q.yaw = std::min(q.yaw + y, 90.0f), q.pitch = std::min(q.pitch + x, 90.0f);
+        hand = std::max(hand, apartBy(p, q));
+      }
+    }
+    MESSAGE("a pane of " << across << " x " << (turned.y1 - turned.y0) << ": a step of a way " << most << " px, a pixel of a drag " << hand << " px");
+    CHECK(most < std::max(across, turned.y1 - turned.y0) / 12.0f);
+    CHECK(hand < 0.016f * std::max(across, turned.y1 - turned.y0));
+  }
+}
+
+TEST_CASE("visualizer turn: moved, zoomed about a place, and never lost") {
+  for (const auto& [flat, turned] : kPanes) {
+    cam3d::Pose p = turn::home(turned);
+    const Vec2 at{turned.x0 + 0.3f * (turned.x1 - turned.x0), turned.y0 + 0.6f * (turned.y1 - turned.y0)};
+    float F = 0.0f, H = 0.0f;
+    REQUIRE(turn::onPlane(turn::projector(p, flat, turned), at, 1.0f, F, H));
+    for (const float by : {1.3f, 1.3f, 0.7f, 1.5f, 0.4f}) {
+      turn::zoomAt(p, by, at, turned);
+      const Vec2 now = turn::projector(p, flat, turned)(F, H, 1.0f);
+      CHECK(std::hypot(now.x - at.x, now.y - at.y) < 0.05f);
+    }
+    turn::moveBy(p, {40.0f, -25.0f}, turned);
+    const Vec2 now = turn::projector(p, flat, turned)(F, H, 1.0f);
+    CHECK(now.x == doctest::Approx(at.x + 40.0f).epsilon(0.001)); CHECK(now.y == doctest::Approx(at.y - 25.0f).epsilon(0.001));
+    // However far it is thrown, a third of it, or of the pane, stays.
+    for (const float zoom : {turn::kZoom0, 1.0f, turn::kZoom1})
+      for (const Vec2 d : {Vec2{9000, 0}, Vec2{-9000, 0}, Vec2{0, 9000}, Vec2{0, -9000}, Vec2{9000, 9000}}) {
+        cam3d::Pose q = turn::home(turned);
+        q.zoom = zoom;
+        turn::moveBy(q, d, turned);
+        turn::keepIn(q, flat, turned);
+        const turn::Lens v = turn::projector(q, flat, turned);
+        float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
+        for (const float f : {-1.0f, 1.0f})
+          for (const float h : {-turn::kHeight, turn::kHeight})
+            for (const float t : {-1.0f, 1.0f}) {
+              const Vec2 c = v(f, h, t);
+              x0 = std::min(x0, c.x), x1 = std::max(x1, c.x), y0 = std::min(y0, c.y), y1 = std::max(y1, c.y);
+            }
+        const float w = turned.x1 - turned.x0, tall = turned.y1 - turned.y0;
+        CHECK(std::min(x1, turned.x1) - std::max(x0, turned.x0) >= 0.33f * std::min(w, x1 - x0));
+        CHECK(std::min(y1, turned.y1) - std::max(y0, turned.y0) >= 0.33f * std::min(tall, y1 - y0));
+      }
+  }
+}
+
 TEST_CASE("visualizer turn: the pointer's place in the front edge, the frequency axis there and back") {
   const Rect flat{0, 0, 800, 400}, turned{40, 20, 760, 380};
-  for (const cam3d::Pose& p : {turn::kFront, turn::k3D, cam3d::Pose{-40.0f, 20.0f}, cam3d::Pose{12.0f, 5.0f, 0.0f, 1.7f, 0.2f, -0.3f}}) {
-    const cam3d::Projector v = turn::projector(p, flat, turned);
+  for (const cam3d::Pose& p : {turn::kFront, turn::home(turned), cam3d::Pose{-40.0f, 20.0f}, cam3d::Pose{12.0f, 5.0f, 0.0f, 1.7f, 0.2f, -0.3f}}) {
+    const turn::Lens v = turn::projector(p, flat, turned);
     for (const float f : {-0.9f, 0.1f, 0.7f})
       for (const float h : {-0.3f, 0.0f, 0.4f})
         for (const float t : {1.0f, 0.2f}) {
@@ -231,7 +394,7 @@ TEST_CASE("visualizer turn: at rest nothing is rendered, at any angle; pointing 
   for (const char* view : {"turned", "front"}) {
     CAPTURE(view);
     s.to(view);
-    CHECK(s.turn().pose() == (view[0] == 't' ? turn::k3D : turn::kFront));
+    CHECK(s.turn().pose() == (view[0] == 't' ? s.home() : turn::kFront));
     const uint64_t renders = s.turn().terrain().renders(), drawn = s.d.framesDrawn(), frames = s.turn().frames();
     s.d.advance(3.0);
     CHECK(s.d.framesDrawn() == drawn);
@@ -250,16 +413,16 @@ TEST_CASE("visualizer turn: turning uploads nothing") {
   s.show(4, 16);
   s.to("turned");
   const uint64_t slices = s.turn().terrain().slicesUploaded(), columns = s.w->print().picture().stats().columns;
-  s.d.drag(s.middle(), {s.middle().x - 80.0f, s.middle().y + 30.0f}, 12);
+  s.turnBy(-24.0, 9.0, 12);
   s.settle();
   CHECK(s.turn().mode() == TurnMode::Turned);
-  CHECK(s.turn().pose().yaw == doctest::Approx(turn::k3D.yaw - 32.0f).epsilon(0.1));
-  CHECK(s.turn().pose().pitch == doctest::Approx(turn::k3D.pitch + 12.0f).epsilon(0.1));
+  CHECK(s.turn().pose().yaw == doctest::Approx(s.home().yaw - 24.0f).epsilon(0.01));
+  CHECK(s.turn().pose().pitch == doctest::Approx(s.home().pitch + 9.0f).epsilon(0.01));
   CHECK(s.turn().terrain().slicesUploaded() == slices);
   CHECK(s.w->print().picture().stats().columns == columns);
 }
 
-TEST_CASE("visualizer turn: buttons, Alt and drag, letting go near Flat and Front, Shift and drag, the wheel") {
+TEST_CASE("visualizer turn: the buttons, and letting go near Flat and Front") {
   Turned s;
   s.song();
   s.show(4, 16);
@@ -277,61 +440,370 @@ TEST_CASE("visualizer turn: buttons, Alt and drag, letting go near Flat and Fron
   s.press("front");  // (again: it stays)
   s.settle();
   CHECK(lit() == "front");
-  // Turned by hand it is the 3D view.
-  s.d.drag(s.middle(), {s.middle().x + 100.0f, s.middle().y + 90.0f}, 6);
+  // Turned by hand it is the 3D view, and stays where it is let go of, also quite near to an end.
+  s.turnTo({30.0f, 27.0f});
   CHECK(lit() == "turned");
-  // Near Front it goes there …
-  const cam3d::Pose p = s.turn().pose();
-  s.d.drag(s.middle(), {s.middle().x - (p.yaw - 5.0f) / 0.4f, s.middle().y - (p.pitch - 5.0f) / 0.4f}, 6);
-  s.settle();
-  CHECK(s.turn().pose() == turn::kFront);
-  CHECK(lit() == "front");
-  // … and near Flat to Flat, where it ends.
-  s.d.drag(s.middle(), {s.middle().x + 210.0f, s.middle().y + 210.0f}, 6);
+  for (const cam3d::Pose& p : {cam3d::Pose{8.0f, 7.0f}, cam3d::Pose{81.0f, 83.0f}}) {
+    s.turnTo(p);
+    s.settle();
+    CHECK(s.turn().pose().yaw == doctest::Approx(p.yaw).epsilon(0.01)); CHECK(s.turn().pose().pitch == doctest::Approx(p.pitch).epsilon(0.01));
+    CHECK(lit() == "turned");
+  }
+  // As near as makes no difference to the eye it goes there, once it is let go of …
+  s.turnTo({88.0f, 87.0f});
   s.settle();
   CHECK_FALSE(s.turn().on());
   CHECK(lit() == "flat");
-  // Alt + drag takes the flat picture.
-  const Ticks marker = s.ctx.startMarker();
-  s.d.drag(s.middle(), {s.middle().x - 100.0f, s.middle().y - 120.0f}, 6, mod::kAlt);
-  CHECK(s.turn().on());
-  CHECK(lit() == "turned");
-  CHECK(s.turn().pose().yaw == doctest::Approx(50.0f).epsilon(0.05));
-  CHECK(s.turn().pose().pitch == doctest::Approx(42.0f).epsilon(0.05));
-  CHECK(s.ctx.startMarker() == marker);
-  // Shift + drag moves the camera, Alt + wheel brings it closer; the mode and the angles stay.
-  const cam3d::Pose q = s.turn().pose();
-  s.d.drag(s.middle(), {s.middle().x + 60.0f, s.middle().y}, 4, mod::kShift);
-  CHECK(s.turn().pose().panX > 0.05f);
-  CHECK(s.turn().pose().yaw == q.yaw);
-  s.d.wheel(s.middle(), 2.0f, 0.0f, mod::kAlt);
-  CHECK(s.turn().pose().zoom > 1.1f);
   s.to("turned");
-  CHECK(s.turn().pose() == turn::k3D);
-  // The wheel does to frequency and time what it does flat.
+  s.turnTo({3.0f, 3.0f});
+  s.settle();
+  CHECK(s.turn().pose() == turn::kFront);
+  CHECK(lit() == "front");
+  // … and not before: with the button down it follows the hand through both ends.
+  s.to("turned");
+  const Vec2 m = s.middle();
+  s.d.down(m, PointerButton::Right);
+  const float px = 1.0f / TurnView::kTurn, slop = TurnView::kSlop;
+  const cam3d::Pose home = s.home();
+  s.d.move({m.x + slop + (90.0f - home.yaw) * px, m.y + slop + (90.0f - home.pitch) * px});  // (some px short of it: slop on the longer way)
+  s.d.advance(1.0);
+  CHECK(s.turn().on());
+  CHECK(s.turn().pose().yaw > 80.0f);
+  s.d.move({m.x + slop - (home.yaw - 2.0f) * px, m.y + slop - (home.pitch - 2.0f) * px});
+  const cam3d::Pose there = s.turn().pose();
+  CHECK_FALSE(there == turn::kFront);
+  s.d.advance(1.0);
+  CHECK(s.turn().pose() == there);
+  s.d.press({key::kEscape, mod::kNone});
+  s.d.up(m, PointerButton::Right);
+  // 3D pressed again: as it opened.
+  s.turnBy(20.0, 20.0);
+  CHECK_FALSE(s.turn().pose() == home);
+  s.to("turned");
+  CHECK(s.turn().pose() == home);
+}
+
+namespace {
+struct Went {  // a drag event by event: the pose after each
+  std::vector<cam3d::Pose> at;
+  double largest = 0.0, back = 0.0;  // degrees: the largest step, the most it went against the way it had begun
+};
+Went dragged(Turned& s, Vec2 from, Vec2 each, int moves, PointerButton b = PointerButton::Right) {
+  Went w;
+  s.d.move(from);
+  s.d.down(from, b);
+  for (int i = 1; i <= moves; ++i) {
+    s.d.move({from.x + each.x * static_cast<float>(i), from.y + each.y * static_cast<float>(i)});
+    if (s.turn().on()) w.at.push_back(s.turn().pose());
+  }
+  s.d.up({from.x + each.x * static_cast<float>(moves), from.y + each.y * static_cast<float>(moves)}, b);
+  for (int k = 0; k < 2; ++k) {
+    const auto of = [&](const cam3d::Pose& p) { return static_cast<double>(k == 0 ? p.yaw : p.pitch); };
+    if (w.at.size() < 2) continue;
+    const double way = of(w.at.back()) - of(w.at.front());
+    for (size_t i = 0; i + 1 < w.at.size(); ++i) {
+      const double step = of(w.at[i + 1]) - of(w.at[i]);
+      w.largest = std::max(w.largest, std::fabs(step)), w.back = std::max(w.back, way >= 0.0 ? -step : step);
+    }
+  }
+  return w;
+}
+}  // namespace
+
+TEST_CASE("visualizer turn: the right button lifts the flat picture off whichever way it is pulled, whatever is in hand, smoothly") {
+  Turned s;
+  s.two();
+  s.show(4, 12);
+  s.alone("Pad");
+  const size_t steps = s.steps();
+  const Ticks marker = s.ctx.startMarker();
+  for (const PlotMode tool : {PlotMode::Find, PlotMode::EqLine, PlotMode::EqBrush}) {
+    s.hold(tool);
+    for (int way = 0; way < 8; ++way) {
+      CAPTURE(way * 45);
+      const Vec2 each{3.0f * std::cos(0.7853982f * static_cast<float>(way)), -3.0f * std::sin(0.7853982f * static_cast<float>(way))};
+      const Went w = dragged(s, s.middle(), each, 50);
+      REQUIRE(w.at.size() >= 48);
+      // It begins with Flat itself, not with a leap; each event as far as the hand went; it never turns round.
+      CHECK(std::max(90.0f - w.at.front().yaw, 90.0f - w.at.front().pitch) <= 1.05f * 2.0f * 3.0f * TurnView::kTurn);
+      CHECK(w.largest <= 1.05 * 3.0 * static_cast<double>(TurnView::kTurn));
+      CHECK(w.back < 1e-4);
+      CHECK(w.at.back().pitch < 65.0f);                       // it is off
+      if (each.x < -1.0f) CHECK(w.at.back().yaw < 65.0f);     // to the left: time turns away
+      if (each.x > -0.1f) CHECK(w.at.back().yaw >= 89.9f);
+      CHECK(s.turn().mode() == TurnMode::Turned);
+      CHECK(s.w->tools().mode() == tool);
+      s.to("flat");
+      CHECK_FALSE(s.turn().on());
+    }
+  }
+  CHECK(s.steps() == steps);
+  CHECK(s.ctx.startMarker() == marker);
+  CHECK_FALSE(s.w->readout().tool(HighlightReadout::On::Song).has());
+}
+
+TEST_CASE("visualizer turn: the right button turns it as fast sideways as up and down, wherever it is and however it is zoomed") {
+  Turned s;
+  s.two();
+  s.show(4, 12);
+  s.alone("Pad");
+  for (const char* view : {"turned", "front"})
+    for (const PlotMode tool : {PlotMode::Find, PlotMode::EqLine}) {
+      CAPTURE(std::string(view));
+      s.to(view);
+      s.hold(tool);
+      const cam3d::Pose was = s.turn().pose();
+      const Went across = dragged(s, s.middle(), {2.0f, 0.0f}, 42);  // 80 px beyond what is a click
+      s.settle();
+      CHECK(s.turn().pose().yaw - was.yaw == doctest::Approx(80.0f * TurnView::kTurn).epsilon(0.001));
+      CHECK(s.turn().pose().pitch == was.pitch);
+      CHECK(across.largest == doctest::Approx(2.0 * static_cast<double>(TurnView::kTurn)).epsilon(0.001));
+      CHECK(across.back < 1e-4);
+      const cam3d::Pose then = s.turn().pose();
+      (void)dragged(s, s.middle(), {0.0f, 2.0f}, 42);
+      CHECK(s.turn().pose().pitch - then.pitch == doctest::Approx(80.0f * TurnView::kTurn).epsilon(0.001));
+      CHECK(s.turn().pose().yaw == then.yaw);
+    }
+  // Zoomed: about the place it was taken at, which stays where it is.
+  s.to("turned");
+  s.hold(PlotMode::Find);
+  const Vec2 at{s.middle().x - 60.0f, s.middle().y + 20.0f};
+  for (int i = 0; i < 4; ++i) s.d.wheel(at, 1.0f);
+  s.settle(0.1);
+  const auto met = s.turn().ground().under(at);
+  REQUIRE(met.has_value());
+  s.d.down(at, PointerButton::Right);
+  for (int i = 1; i <= 30; ++i) {
+    s.d.move({at.x + 2.0f * static_cast<float>(i), at.y + 0.5f * static_cast<float>(i)});
+    s.d.advance(0.02);
+    const Vec2 now = s.turn().projector()(met->F, met->H, met->T);
+    CHECK(std::hypot(now.x - at.x, now.y - at.y) < 0.1f);
+  }
+  s.d.up({at.x + 60.0f, at.y + 15.0f}, PointerButton::Right);
+  CHECK(s.turn().pose().zoom > 1.5f);
+}
+
+TEST_CASE("visualizer turn: the middle button moves it, in every view and with every tool, and a double-click of it is the way back") {
+  Turned s;
+  s.two();
+  s.show(4, 12);
+  s.alone("Pad");
+  const size_t steps = s.steps();
+  for (const PlotMode tool : {PlotMode::Find, PlotMode::EqLine, PlotMode::EqBrush})
+    for (const char* view : {"flat", "turned", "front"}) {
+      if (tool == PlotMode::EqBrush && view[1] == 'r') continue;  // (none in Front)
+      CAPTURE(std::string(view));
+      s.to(view);
+      s.hold(tool);
+      s.w->print().setRows(100.0, 300.0);
+      s.settle(0.2);
+      const Vec2 a = s.middle(), b{a.x + 70.0f, a.y - 30.0f};
+      const auto held = [&](Vec2 p) {  // what is under the pointer: of the picture, or of the box' front
+        if (view[1] == 'l') return Vec2{static_cast<float>(s.w->print().tickAtX(p.x) / static_cast<double>(kBar)), static_cast<float>(s.w->print().rowAtY(p.y) / 100.0)};
+        float F = 9.0f, H = 9.0f;
+        REQUIRE(turn::onPlane(s.turn().projector(), p, 1.0f, F, H));
+        return Vec2{F, H};
+      };
+      const cam3d::Pose was = s.turn().pose();
+      const Vec2 first = held(a);
+      s.d.down(a, PointerButton::Middle);
+      for (int i = 1; i <= 7; ++i) {
+        const Vec2 p{a.x + 10.0f * static_cast<float>(i), a.y - 30.0f * static_cast<float>(i) / 7.0f};
+        s.d.move(p);
+        s.d.advance(0.02);
+        const Vec2 now = held(p);
+        CHECK(std::hypot(now.x - first.x, now.y - first.y) < 0.01f);
+      }
+      s.d.up(b, PointerButton::Middle);
+      CHECK(s.turn().pose().yaw == was.yaw); CHECK(s.turn().pose().pitch == was.pitch);
+      // Back: what the view opens with; Flat the whole song and every frequency.
+      s.d.wheel(a, 1.0f, 0.0f, view[1] == 'l' ? mod::kCtrl : mod::kNone);
+      s.d.down(a, PointerButton::Middle), s.d.up(a, PointerButton::Middle);
+      s.d.down(a, PointerButton::Middle, mod::kNone, 2), s.d.up(a, PointerButton::Middle, mod::kNone, 2);
+      s.settle();
+      if (view[1] == 'l') {
+        CHECK(s.w->print().originTick() == 0.0);
+        CHECK(s.w->print().row0() == 0.0); CHECK(s.w->print().row1() == static_cast<double>(kRows));
+        CHECK_FALSE(s.turn().on());
+        s.bars(*s.w, 4, 12);
+      } else {
+        CHECK(s.turn().pose() == (view[0] == 't' ? s.home() : turn::kFront));
+        CHECK(s.turn().mode() == (view[0] == 't' ? TurnMode::Turned : TurnMode::Front));
+      }
+      CHECK(s.w->tools().mode() == tool);
+    }
+  CHECK(s.steps() == steps);
+  // Shift and the right button do the same (a touchpad has no middle one), in Flat too.
+  s.hold(PlotMode::EqBrush);
+  s.to("turned");
+  const Vec2 a = s.middle();
+  const cam3d::Pose was = s.turn().pose();
+  s.d.drag(a, {a.x + 60.0f, a.y + 20.0f}, 6, mod::kShift, PointerButton::Right);
+  CHECK(s.turn().pose().yaw == was.yaw); CHECK(s.turn().pose().pitch == was.pitch);
+  CHECK(s.turn().pose().panX > was.panX + 0.05f);
+  s.to("flat");
+  const double tick = s.w->print().tickAtX(a.x);
+  s.d.drag(a, {a.x - 60.0f, a.y}, 6, mod::kShift, PointerButton::Right);
+  CHECK_FALSE(s.turn().on());
+  CHECK(s.w->print().tickAtX(a.x - 60.0f) == doctest::Approx(tick).epsilon(0.001));
+  CHECK(s.steps() == steps);
+}
+
+TEST_CASE("visualizer turn: the wheel zooms towards the pointer, and scrolls in frequency with Alt; time, frequency and the song as in Flat") {
+  Turned s;
+  s.two();
+  s.show(4, 12);
+  s.alone("Pad");
+  const doc::DeviceId id = s.bell("Pad", 1000.0, -12.0);
+  const size_t steps = s.steps();
+  for (const PlotMode tool : {PlotMode::Find, PlotMode::EqLine, PlotMode::EqBrush})
+    for (const char* view : {"turned", "front"}) {
+      if (tool == PlotMode::EqBrush && view[0] == 'f') continue;
+      CAPTURE(std::string(view));
+      s.to(view);
+      s.hold(tool);
+      s.w->lines().select({});
+      const PaintSettings before = s.w->tools().settings();
+      const double row0 = s.w->print().row0(), row1 = s.w->print().row1(), px = s.w->print().devicePxPerTick();
+      // Anywhere, over a band of the EQ too: it is not selected, so it is not meant.
+      for (const Vec2 at : {Vec2{s.middle().x + 90.0f, s.middle().y + 25.0f}, *s.turn().nodeOf(id)}) {
+        s.to(view);
+        s.d.move(at);
+        float F = 0.0f, H = 0.0f;
+        REQUIRE(turn::onPlane(s.turn().projector(), at, 1.0f, F, H));
+        for (const float notch : {1.0f, 1.0f, 1.0f, -1.0f, -4.0f}) {
+          const float zoom = s.turn().pose().zoom;
+          s.d.wheel(at, notch);
+          s.d.advance(0.02);
+          CHECK((s.turn().pose().zoom > zoom) == (notch > 0.0f));
+          const Vec2 now = s.turn().projector()(F, H, 1.0f);
+          CHECK(std::hypot(now.x - at.x, now.y - at.y) < 0.1f);
+        }
+      }
+      CHECK(s.turn().mode() == (view[0] == 't' ? TurnMode::Turned : TurnMode::Front));
+      CHECK(s.w->print().row0() == row0); CHECK(s.w->print().row1() == row1); CHECK(s.w->print().devicePxPerTick() == px);
+      CHECK(s.w->tools().settings().size == before.size); CHECK(s.w->tools().settings().width == before.width);
+      CHECK(s.steps() == steps);
+      s.to(view);
+    }
+  // … selected it is: its Q.
+  s.hold(PlotMode::Find);
+  s.to("turned");
+  s.d.click(*s.turn().nodeOf(id));
+  REQUIRE(s.w->lines().selected() == id);
+  s.d.wheel(*s.turn().nodeOf(id), 1.0f);
+  CHECK(s.steps() == steps + 1);
+  CHECK(s.turn().pose() == s.home());
+  s.w->lines().select({});
+  // With keys it does what it does in Flat.
   const double px = s.w->print().devicePxPerTick();
   s.d.wheel(s.middle(), 1.0f, 0.0f, mod::kCtrl);
   CHECK(s.w->print().devicePxPerTick() > 1.1 * px);
   s.d.wheel(s.middle(), 2.0f, 0.0f, mod::kCtrl | mod::kAlt);
-  const double rows = s.w->print().row1() - s.w->print().row0();
-  CHECK(rows < 0.95 * kRows);
+  CHECK(s.w->print().row1() - s.w->print().row0() < 0.95 * kRows);
   const double low = s.w->print().row0();
-  s.d.wheel(s.middle(), 1.0f);
-  CHECK(s.w->print().row0() != low);
-  // Shift + wheel goes through the song.
+  s.d.wheel(s.middle(), 1.0f, 0.0f, mod::kAlt);
+  CHECK(s.w->print().row0() > low);
+  const Ticks marker = s.ctx.startMarker();
   s.d.wheel(s.middle(), -2.0f, 0.0f, mod::kShift);
   CHECK(s.ctx.startMarker() > marker);
   s.settle();
   CHECK(s.turn().window().now == static_cast<double>(s.ctx.startMarker()));
-  // A click with Alt that does not move is still the pane's: it places the marker.
-  s.to("flat");
-  const Vec2 at{s.middle().x + 133.0f, s.middle().y};
-  s.d.click(at, mod::kAlt);
-  CHECK_FALSE(s.turn().on());
-  CHECK(s.ctx.startMarker() == s.w->print().snapped(s.w->print().tickAtX(at.x), mod::kNone));
+  CHECK(s.turn().pose() == s.home());
 }
 
-TEST_CASE("visualizer turn: Esc while Alt and drag has just taken the flat picture: it is flat again, to the pixel") {
+TEST_CASE("visualizer turn: the left button draws a highlight on the land, what it holds is what is seen there") {
+  Turned s;
+  s.two();
+  s.show(4, 12);
+  s.ctx.setStartMarker(12 * kBar);
+  s.alone("Pad");
+  s.to("turned");
+  const cam3d::Pose was = s.turn().pose();
+  const auto& tool = s.w->readout().tool(HighlightReadout::On::Song);
+  const auto bar = static_cast<double>(kBar);
+  // Two places on the land with nothing before them; Shift: a box from one to the other.
+  std::vector<std::pair<double, double>> open;
+  for (double b = 11.0; b > 6.0; b -= 0.25)
+    for (const double hz : {150.0, 300.0, 700.0, 1500.0, 3000.0}) {
+      if (inSight(s, b * bar, hz)) open.push_back({b * bar, hz});
+    }
+  REQUIRE(open.size() >= 2);
+  const auto a = open.front(), b = *std::max_element(open.begin(), open.end(), [&](const auto& x, const auto& y) {
+    const auto far = [&](const auto& q) { return std::fabs(q.first - a.first) / bar + 2.0 * std::fabs(std::log2(q.second / a.second)); };
+    return far(x) < far(y);
+  });
+  for (const bool box : {true, false}) {
+    CAPTURE(box);
+    const Mods m = box ? mod::kShift : mod::kNone;
+    const Vec2 from = s.turn().onLand(a.first, a.second), to = ledTo(s, from, b.first, b.second);
+    const Ticks marker = s.ctx.startMarker();
+    s.d.move(from, m);
+    s.d.down(from, PointerButton::Left, m);
+    s.d.move({0.5f * (from.x + to.x), 0.5f * (from.y + to.y) - (box ? 0.0f : 40.0f)}, m);
+    s.d.move(to, m);
+    CHECK(s.turn().pose() == was);
+    if (!box) s.d.move({0.5f * (from.x + to.x), 0.5f * (from.y + to.y) + 40.0f}, m), s.d.move(from, m);
+    s.settle(0.05);
+    // It is drawn while it is drawn.
+    const Image drawing = s.picture();
+    s.d.press({key::kEscape, mod::kNone});
+    s.settle(0.05);
+    const IRect over{static_cast<int32_t>(std::min(from.x, to.x)) - 4, static_cast<int32_t>(std::min(from.y, to.y)) - 44, static_cast<int32_t>(std::fabs(to.x - from.x)) + 8, static_cast<int32_t>(std::fabs(to.y - from.y)) + 88};
+    CHECK(apart(drawing, s.picture(), over).first > 60);
+    s.d.up(from, PointerButton::Left, m);
+    CHECK_FALSE(tool.has());
+    CHECK(s.ctx.startMarker() == marker);
+    // And now to its end.
+    s.d.down(from, PointerButton::Left, m);
+    if (!box) s.d.move({0.5f * (from.x + to.x), 0.5f * (from.y + to.y) - 40.0f}, m);
+    s.d.move(to, m);
+    if (!box) s.d.move({0.5f * (from.x + to.x), 0.5f * (from.y + to.y) + 40.0f}, m);
+    s.d.up(box ? to : from, PointerButton::Left, m);
+    s.settle(0.1);
+    REQUIRE(tool.has());
+    const HighlightShape::Bounds h = tool.shape().bounds();
+    CHECK(h.x0 <= std::min(a.first, b.first) + 0.1 * bar); CHECK(h.x1 >= a.first - 0.1 * bar);
+    if (box) {
+      CHECK(h.x0 == doctest::Approx(std::min(a.first, b.first)).epsilon(0.05)); CHECK(h.x1 == doctest::Approx(std::max(a.first, b.first)).epsilon(0.05));
+      const auto rowOf = [](double hz) { return static_cast<double>(dsp::sourceRowOf(static_cast<float>(hz))); };
+      CHECK(std::fabs(h.row0 - rowOf(std::min(a.second, b.second))) < 8.0); CHECK(std::fabs(h.row1 - rowOf(std::max(a.second, b.second))) < 8.0);
+    }
+    CHECK(s.turn().pose() == was);
+    CHECK(s.w->readout().clear());
+    s.ctx.setStartMarker(12 * kBar);
+    s.settle();
+  }
+  // A click: nothing slides away under the pointer.
+  s.ctx.setStartMarker(12 * kBar);
+  s.d.click(s.turn().onLand(a.first, a.second));
+  CHECK(s.ctx.startMarker() == 12 * kBar);
+  // From the front there is no time to draw in: there the left button turns it.
+  s.to("front");
+  s.d.drag(s.middle(), {s.middle().x + 60.0f, s.middle().y + 40.0f});
+  CHECK(s.turn().mode() == TurnMode::Turned);
+  CHECK(s.turn().pose().yaw > 10.0f);
+  CHECK_FALSE(tool.has());
+}
+
+TEST_CASE("visualizer turn: where 3D opens goes with the window, until it is turned") {
+  Turned s;
+  s.two();
+  s.show(4, 12);
+  s.to("turned");
+  const cam3d::Pose was = s.turn().pose();
+  s.w->setGeometry({0.0f, 0.0f, 900.0f, 330.0f});
+  s.settle(0.2);
+  CHECK(s.turn().pose() == s.home());
+  CHECK(s.turn().pose().pitch < was.pitch - 1.0f);  // (lower down)
+  s.turnBy(10.0, 5.0);
+  const cam3d::Pose mine = s.turn().pose();
+  s.w->setGeometry({0.0f, 0.0f, 900.0f, 540.0f});
+  s.settle(0.2);
+  CHECK(s.turn().pose() == mine);
+}
+
+TEST_CASE("visualizer turn: Esc while the right button has just taken the flat picture: it is flat again, to the pixel") {
   Turned s;
   s.song();
   s.show(4, 16);
@@ -341,13 +813,13 @@ TEST_CASE("visualizer turn: Esc while Alt and drag has just taken the flat pictu
   for (const float way : {8.0f, 60.0f}) {  // (near enough to Flat to go there by itself, and further)
     CAPTURE(way);
     const Vec2 a = s.middle();
-    s.d.down(a, PointerButton::Left, mod::kAlt);
-    s.d.move({a.x - 0.5f * way, a.y - 0.5f * way}, mod::kAlt);
-    s.d.move({a.x - way, a.y - way}, mod::kAlt);
+    s.d.down(a, PointerButton::Right);
+    s.d.move({a.x - 0.5f * way, a.y - 0.5f * way});
+    s.d.move({a.x - way, a.y - way});
     REQUIRE(s.turn().on());
     s.d.press({key::kEscape, mod::kNone});
-    s.d.move({a.x - way - 20.0f, a.y - way}, mod::kAlt);  // (the rest of the press is nobody's)
-    s.d.up({a.x - way - 20.0f, a.y - way}, PointerButton::Left, mod::kAlt);
+    s.d.move({a.x - way - 20.0f, a.y - way});  // (the rest of the press is nobody's)
+    s.d.up({a.x - way - 20.0f, a.y - way}, PointerButton::Right);
     s.settle();
     CHECK_FALSE(s.turn().on());
     CHECK(s.turn().mode() == TurnMode::Flat);
@@ -1007,18 +1479,15 @@ TEST_CASE("visualizer turn: moved or zoomed on its way to a view it is the 3D vi
   s.w->tools().setMode(PlotMode::EqLine);
   const auto on = [&](const char* n) { return dynamic_cast<Toggle*>(s.w->find(n))->on(); };
   for (const char* view : {"flat", "front"})
-    for (const char* how : {"middle", "right", "shift", "wheel"}) {
+    for (const char* how : {"middle", "right", "wheel"}) {
       CAPTURE(std::string(view));
       CAPTURE(std::string(how));
-      const PlotMode tool = how[0] == 's' ? PlotMode::Find : PlotMode::EqLine;  // (Shift + left moves it only when no tool has the left button)
       s.to("turned");
-      s.w->tools().setMode(tool);
       s.press(view);
       s.d.advance(0.1), s.d.advance(0.05);
       REQUIRE(s.turn().on());
       const Vec2 a = s.middle(), b{a.x + 60.0f, a.y + 10.0f};
-      if (how[0] == 'w') s.d.wheel(a, 1.0f, 0.0f, mod::kAlt);
-      else if (how[0] == 's') s.d.drag(a, b, 4, mod::kShift);
+      if (how[0] == 'w') s.d.wheel(a, 1.0f);
       else if (how[0] == 'r') s.d.drag(a, b, 4, mod::kNone, PointerButton::Right);
       else s.d.down(a, PointerButton::Middle), s.d.move(b), s.d.up(b, PointerButton::Middle);
       s.settle();
@@ -1027,7 +1496,7 @@ TEST_CASE("visualizer turn: moved or zoomed on its way to a view it is the 3D vi
       CHECK(s.turn().mode() == TurnMode::Turned);
       CHECK(on("turned"));
       CHECK_FALSE(on(view));
-      CHECK(s.w->tools().mode() == tool);
+      CHECK(s.w->tools().mode() == PlotMode::EqLine);
       CHECK(s.bandsOf("Pad").empty());
     }
 }
@@ -1049,8 +1518,8 @@ TEST_CASE("visualizer turn: on the way to Flat the EQ fades, in nobody's hands")
   const size_t steps = s.steps();
   const double q = s.bandsOf("Pad")[0].q.at(0.0);
   const Vec2 at = *s.turn().nodeOf(id);
-  s.d.wheel(at, 1.0f);
   s.d.doubleClick(at);
+  s.d.wheel(at, 1.0f);  // (zooms: with it the way there ends)
   CHECK(s.steps() == steps);
   CHECK(s.bandsOf("Pad")[0].q.at(0.0) == q);
   CHECK(s.w->print().row1() - s.w->print().row0() == doctest::Approx(static_cast<double>(kRows)));
@@ -1061,6 +1530,7 @@ TEST_CASE("visualizer turn: on the way to Flat the EQ fades, in nobody's hands")
   // And back: they can be taken again.
   s.to("front");
   REQUIRE(s.turn().nodeOf(id).has_value());
+  s.d.click(*s.turn().nodeOf(id));
   s.d.wheel(*s.turn().nodeOf(id), 1.0f);
   CHECK(s.steps() == steps + 1);
 }
@@ -1160,7 +1630,7 @@ TEST_CASE("visualizer turn: the wheel and a middle drag over the highlight's car
   s.d.wheel(c, -2.0f, 0.0f, mod::kShift);
   CHECK(s.w->print().originTick() == origin);
   CHECK(s.ctx.startMarker() > marker);
-  s.d.wheel(c, 1.0f, 0.0f, mod::kAlt);
+  s.d.wheel(c, 1.0f);
   CHECK(s.turn().pose().zoom > 1.05f);
 }
 
@@ -1193,18 +1663,18 @@ TEST_CASE("visualizer turn: from the front it is drawn in a way of its own, and 
     CAPTURE(what);
     s.to("front");
     const Vec2 m = s.middle();
+    const Vec2 there{m.x + TurnView::kSlop, m.y};  // (where it begins to turn)
     s.d.down(m);
-    s.d.move({m.x + 30.0f, m.y});
-    s.d.move(m);
+    s.d.move(there);
     s.settle(0.1);
     REQUIRE(s.turn().pose() == turn::kFront);
     const Image front = s.picture();
-    s.d.move({m.x + 0.01f, m.y});
+    s.d.move({there.x + 0.01f, m.y});
     s.settle(0.1);
     REQUIRE(s.turn().pose() != turn::kFront);
     REQUIRE(std::fabs(s.turn().pose().yaw) < 0.01f);
     const Image beside = s.picture();
-    s.d.move(m);
+    s.d.move(there);
     s.d.up(m);
     IRect r = s.w->print().rect();
     r.h -= static_cast<int32_t>(28.0f * s.d.tree().scale());  // (without the axis: its words stand on whole pixels)
@@ -1257,15 +1727,15 @@ TEST_CASE("visualizer turn pictures" * doctest::test_suite("slow")) {
     static constexpr struct {
       const char* name;
       cam3d::Pose pose;
-    } kViews[] = {{"0_flat", turn::kFlat}, {"1_a", {70.0f, 66.0f}}, {"2_b", {51.0f, 48.0f}}, {"3_3d", turn::k3D}, {"4_front", turn::kFront}};
+    } kViews[] = {{"0_flat", turn::kFlat}, {"1_a", {70.0f, 66.0f}}, {"2_b", {51.0f, 48.0f}}, {"3_3d", {33.0f, 32.0f}}, {"4_front", turn::kFront}};
     for (const auto& v : kViews) {
-      if (v.pose == turn::kFlat) {
+      if (v.name[0] == '0') {
         s.to("flat");
       } else {
         if (!s.turn().on()) s.press("turned");
         s.to("turned");
-        if (v.pose == turn::kFront) s.to("front");
-        else if (!(v.pose == turn::k3D)) s.d.drag(s.middle(), {s.middle().x + (v.pose.yaw - turn::k3D.yaw) / 0.4f, s.middle().y + (v.pose.pitch - turn::k3D.pitch) / 0.4f}, 8);
+        if (v.name[0] == '4') s.to("front");
+        else if (v.name[0] != '3') s.turnTo(v.pose);
       }
       s.d.leave();
       s.settle(0.3);
@@ -1395,9 +1865,9 @@ TEST_CASE("visualizer turn costs (perf)" * doctest::test_suite("perf")) {
     s.ctx.togglePlay();
     s.to("turned");
     run("turned by hand", 288, [&](int f) {
-      if (f == 0) s.d.down(s.middle());
+      if (f == 0) s.d.down(s.middle(), PointerButton::Right);
       s.d.move({s.middle().x + 60.0f * std::sin(0.05f * static_cast<float>(f + 1)), s.middle().y + 5.0f});
-      if (f == 287) s.d.up(s.middle());
+      if (f == 287) s.d.up(s.middle(), PointerButton::Right);
     });
     s.to("turned");
     s.ctx.play();
@@ -1630,7 +2100,11 @@ TEST_CASE("visualizer land: painting in 3D, its marks and a dynamic line on a sc
   s.press("eq-line");
   (void)v.run(0.2);
   s.press("dynamic");
-  s.d.click({static_cast<float>(r.x) + 0.5f * static_cast<float>(r.w), static_cast<float>(r.y) + 0.8f * static_cast<float>(r.h)});
+  double open = 0.0;
+  for (double b = 11.5; b > 6.0 && open == 0.0; b -= 0.25)
+    if (inSight(s, b * static_cast<double>(kBar), 300.0)) open = b;
+  REQUIRE(open > 0.0);
+  s.d.click(s.turn().onLand(open * static_cast<double>(kBar), 300.0));
   (void)v.run(0.5);
   CHECK(s.bandsOf("Pad").size() >= 3);
   for (const char* view : {"front", "turned", "flat"}) v.to(view);
@@ -1685,15 +2159,15 @@ TEST_CASE("visualizer turn costs on the GPU (perf)" * doctest::test_suite("perf"
       (void)v.run(0.8);
       if (hz > 0.0) MESSAGE("video memory " << flat << " MB flat, " << v.megabytes() << " MB in 3D");
       const Vec2 m = s.middle();
-      s.d.down(m);
+      s.d.down(m, PointerButton::Right);
       measure("3D, turned by hand", hz, false, [&](int f) { s.d.move({m.x + 60.0f * std::sin(0.05f * static_cast<float>(f + 1)), m.y + 5.0f}); });
-      s.d.up(m);
+      s.d.up(m, PointerButton::Right);
       v.to("turned");
       measure("3D, at rest", hz, false, nothing);
       v.to("front");
       measure("Front, playing", hz, true, nothing);
       s.d.down(m);
-      s.d.move({m.x + 15.0f, m.y});
+      s.d.move({m.x + 24.0f, m.y});
       measure("held 6 degrees beside Front, playing", hz, true, nothing);
       s.d.move(m);
       s.d.up(m);

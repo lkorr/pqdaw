@@ -19,6 +19,7 @@
 
 #include "../../src/views/src/visualizer/eq_brush_tool.h"
 #include "../../src/views/src/visualizer/visualizer_window.h"
+#include "../views/led_to.h"
 #include "pq/document/edit_eq_brush.h"
 #include "pq/document/edit_panels.h"
 #include "pq/ui/overlay.h"
@@ -241,8 +242,7 @@ struct Live : Hits {
       REQUIRE(seen != 0.0);
       const auto place = t.ground().under(from);
       REQUIRE(place.has_value());
-      const auto& box = t.window();
-      to = t.projector()(t.across().at(static_cast<double>(dsp::sourceRowOf(static_cast<float>(hz)))), place->H, static_cast<float>(2.0 * ((seen + 0.12) * kPpq - box.t0) / (box.t1 - box.t0) - 1.0));
+      to = pq::views::vtest::ledTo(t, from, *place, (seen + 0.12) * kPpq, hz);
     }
     d->move(from);
     d->down(from);
