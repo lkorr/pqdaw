@@ -201,6 +201,7 @@
 //     splMask without those bits, the ramp buffers as the operands; a not-moving ramp's buffer is filled with its
 //     value, dsp::paramRampHold), otherwise as scheduled. (JF.2: generated inline code reads a resting ramp's
 //     pattern instead of a held block — the same value; ARCHITECTURE "Param ramps" run time.)
+//     A kernel for which dsp::rampsApart holds (any mix of its inputs varies) reads as blocks only the ramps that move.
 //   - The ramp: linear over kParamRampSeconds (20 ms) from where it is to the new value, restarted from where it is
 //     by a later change. Its state is global or per voice group like any state (hot swap by key).
 // ScheduleOptions::paramRamps = false schedules no ramps (references, A/B measurements).
