@@ -1107,7 +1107,8 @@ TEST_CASE("EQ: a new band has a name no other band of the EQ has, also after one
   run(ops::removeBand(doc(), store.ids(), fifth));
   run(ops::addBand(doc(), store.ids(), eq, 0, 4, 900.0, 3.0));
   std::vector<std::string> names;
-  for (const BandInfo& b : eqInfo(doc(), eq)->bands[0]) names.push_back(findDevice(doc(), b.group).device->name);
+  const EqInfo now = *eqInfo(doc(), eq);
+  for (const BandInfo& b : now.bands[0]) names.push_back(findDevice(doc(), b.group).device->name);
   std::sort(names.begin(), names.end());
   CHECK(std::adjacent_find(names.begin(), names.end()) == names.end());
   CHECK(names.back() == "Band 7");
