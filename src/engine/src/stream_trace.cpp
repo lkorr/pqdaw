@@ -84,6 +84,7 @@ const char* traceKindName(TraceKind k) noexcept {
     case TraceKind::PrerollEnd: return "output: pre-roll end";
     case TraceKind::FadeOut: return "output: fade-out";
     case TraceKind::Recover: return "wasapi: restart after an underrun";
+    case TraceKind::SwapEngine: return "output: another project's engine";
   }
   return "?";
 }
@@ -181,6 +182,10 @@ std::string describeStreamTrace(const std::vector<TraceEvent>& ev, uint64_t t0, 
         case TraceKind::FadeOut:
           std::snprintf(line, sizeof line, "%9.2f ms %s over %d frames, then silence; waited %.1f ms%s\n", t,
                         traceKindName(e.kind), e.a, static_cast<double>(e.b) / 1000.0, e.flags & 1 ? " (timed out)" : "");
+          break;
+        case TraceKind::SwapEngine:
+          std::snprintf(line, sizeof line, "%9.2f ms %s after %.1f ms%s\n", t, traceKindName(e.kind),
+                        static_cast<double>(e.b) / 1000.0, e.flags & 1 ? " (the stream was stopped for it)" : "");
           break;
         default: std::snprintf(line, sizeof line, "%9.2f ms %s\n", t, traceKindName(e.kind)); break;
       }

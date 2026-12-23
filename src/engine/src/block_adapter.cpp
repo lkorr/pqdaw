@@ -30,6 +30,12 @@ bool BlockAdapter::prepare(AudioCallback engine, uint32_t numIn, uint32_t numOut
   return true;
 }
 
+void BlockAdapter::reset() noexcept {  // RT-safe
+  pos_ = 0;
+  if (!direct_)
+    for (uint32_t c = 0; c < numOut_; ++c) std::memset(outFifo_[c], 0, sizeof(float) * blockFrames_);
+}
+
 void BlockAdapter::runEngine(const float* const* in, float* const* out, int64_t hostTime,
                              int32_t hostOffset) noexcept {  // RT-safe
   // T6.4: the device callback's host clock, and where this block's output starts in that callback's frames.

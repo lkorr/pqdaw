@@ -1644,13 +1644,21 @@ bool DeviceChainView::paste() {
       chain = at.chain;
       index = static_cast<uint32_t>(at.index + 1);
     }
-  return impl_->run(doc::ops::pasteDevices(*ctx_.doc(), ctx_.store().ids(), track_, ctx_.deviceClipboard(), index, chain));
+  if (const std::string no = ctx_.blockPasteProblem(); !no.empty()) {
+    ctx_.setStatus(no);
+    return false;
+  }
+  const doc::ops::EditResult e = doc::ops::pasteDevices(*ctx_.doc(), ctx_.store().ids(), track_, ctx_.deviceClipboard(), index, chain);
+  if (e) ctx_.seedPastedPlugins(*e);
+  return impl_->run(e);
 }
 
 bool DeviceChainView::duplicateSelected() {
   const std::vector<doc::DeviceId> blocks = selectedBlocks();
   if (blocks.empty()) return false;
-  return impl_->run(doc::ops::duplicateDevices(*ctx_.doc(), ctx_.store().ids(), blocks));
+  const doc::ops::EditResult e = doc::ops::duplicateDevices(*ctx_.doc(), ctx_.store().ids(), blocks);
+  if (e) ctx_.seedPluginCopies(*e);
+  return impl_->run(e);
 }
 
 bool DeviceChainView::toggleSelectedActive() {

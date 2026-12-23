@@ -538,6 +538,10 @@ public:
   void seedPluginState(doc::DeviceId d, std::vector<uint8_t> blob) const {
     if (pluginStateSeed_ && !blob.empty()) pluginStateSeed_(d, std::move(blob));
   }
+  // TB.1: the plugins an edit copies (Edit::copies) start as their originals are now — a paste's as they were at the copy —,
+  // not as last saved. Call it before the edit is dispatched.
+  void seedPluginCopies(const doc::ops::Edit& e) const;  // a duplicate
+  void seedPastedPlugins(const doc::ops::Edit& e) const;  // a paste of the block clipboard
   // VP.6: the plugin devices' editors (pq/views/plugin_editors.h; the app's editor host). Null: none.
   void setPluginEditors(PluginEditors* e) noexcept { pluginEditors_ = e; }
   PluginEditors* pluginEditors() const noexcept { return pluginEditors_; }
@@ -622,9 +626,14 @@ public:
   // Ctrl+V pastes a fresh copy). One per session, shared by every project patch view (the main one, group panels).
   // AQ.7: one clipboard for the circuit and the Device view: the blocks, and which of them stand in series
   // (deviceClipboard: what the Device view pastes on a path).
-  void setBlockClipboard(doc::DeviceSet blocks) { blockClipboard_ = std::move(blocks); }
+  // TB.1: taken with it: the document it came from, and what its plugins were set to (their live states).
+  void setBlockClipboard(doc::DeviceSet blocks);
   const doc::BlockSet& blockClipboard() const noexcept { return blockClipboard_.blocks; }
   const doc::DeviceSet& deviceClipboard() const noexcept { return blockClipboard_; }
+  bool blockClipboardHere() const noexcept { return blockClipboardDoc_ == store_.serial(); }  // copied in the open document
+  // TB.1: why it cannot be pasted into the open document ("": it can): copied in another one, and it plays samples,
+  // which it names by an id of that document's table.
+  std::string blockPasteProblem() const;
   // KB.help2: the piano roll's help window, per session (RollHelpView).
   RollHelpView& rollHelpView() noexcept { return rollHelp_; }
   const RollHelpView& rollHelpView() const noexcept { return rollHelp_; }
@@ -986,9 +995,9 @@ public:
   // layer the section has) becomes the groove's.
   void followGrooveLayer(doc::GrooveId g, const doc::GrooveLayers& section);
   // GL.5: the groove copied with Ctrl+C on a groove block (Ctrl+V links it, Ctrl+Shift+V pastes an independent copy).
-  // View state; invalid: none.
-  doc::GrooveId grooveClipboard() const noexcept { return grooveClipboard_; }
-  void setGrooveClipboard(doc::GrooveId g) noexcept { grooveClipboard_ = g; }
+  // View state; invalid: none (TB.1: nor for a groove of another document).
+  doc::GrooveId grooveClipboard() const noexcept { return grooveClipboardDoc_ == store_.serial() ? grooveClipboard_ : doc::GrooveId{}; }
+  void setGrooveClipboard(doc::GrooveId g) noexcept { grooveClipboard_ = g, grooveClipboardDoc_ = store_.serial(); }
   uint64_t grooveLayerSerial() const noexcept { return grooveLayerSerial_; }
 
   // --- editing tools (T3.11) ---
@@ -1395,6 +1404,8 @@ private:
   RenderEditPort* renderEdits_ = nullptr;  // FZ.4
   const doc::DeviceLibrary* devices_ = nullptr;
   doc::DeviceSet blockClipboard_;  // GU.2, AQ.7
+  uint64_t blockClipboardDoc_ = 0;  // TB.1: DocumentStore::serial
+  std::vector<std::pair<doc::DeviceId, std::vector<uint8_t>>> blockClipboardPlugins_;  // TB.1: by the ids it has there
   RollHelpView rollHelp_;         // KB.help2
   ClipEditorOpener clipEditorOpener_;    // PR.1
   SampleZoom* sampleZoom_ = nullptr;     // ZW.1
@@ -1440,6 +1451,7 @@ private:
   std::string trackGrid_;  // GM.2
   const void* gridReporter_ = nullptr;  // GL.4
   std::vector<std::pair<uint32_t, doc::GrooveLayer>> grooveLayers_;  // GL.4: (groove id, layer), the grooves set
+  uint64_t grooveClipboardDoc_ = 0;  // TB.1
   doc::GrooveId grooveClipboard_;                                    // GL.5
   uint64_t grooveLayerSerial_ = 0;
   bool fullscreen_ = false;  // FS.1

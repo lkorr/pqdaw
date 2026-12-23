@@ -1024,7 +1024,11 @@ bool ChainRow::onPointer(const ui::PointerEvent& e) {
     }));
     items.push_back(ui::MenuItem::sep());
     items.push_back(ui::MenuItem::item("Duplicate Chain",
-                                       [im, c] { im->run(doc::ops::duplicateChain(im->doc(), im->ctx().store().ids(), c), false); }));
+                                       [im, c] {
+                                         const doc::ops::EditResult e = doc::ops::duplicateChain(im->doc(), im->ctx().store().ids(), c);
+                                         if (e) im->ctx().seedPluginCopies(*e);
+                                         im->run(e, false);
+                                       }));
     items.push_back(ui::MenuItem::item("Delete Chain", [im, c] {
       im->run(doc::ops::deleteChains(im->doc(), im->ctx().store().ids(), std::vector<doc::ChainId>{c}), false);
     }));

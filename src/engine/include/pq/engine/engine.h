@@ -286,6 +286,12 @@ public:
   // the program on the offline pool once, not twice per call (each switch resets the program's rank and trial).
   void beginOffline();
   void endOffline();
+  // TB.2 (project tabs), non-RT: runs the engine into nothing until it sleeps (voices released, tails over), for at most
+  // `maxSeconds` of audio or until `stop` is set (looked at once per block). For an engine its device was taken from in
+  // the middle of a tail: left as it is, it would play the rest of the tail when it is driven again. The transport
+  // should be stopped. Counts as the audio thread: nothing else runs process() meanwhile, and it goes online for the run
+  // and offline after it. Returns whether it sleeps.
+  bool settle(double maxSeconds, const std::atomic<bool>* stop = nullptr);
   // VP.13a (review M13): called on the render thread between renderOffline's chunks (outside the RtScope, after
   // collect): the offline link pumps its plugin pool there. Null: none. Set while no render runs.
   // `nextFrame`: the engine time the next chunk starts at.
