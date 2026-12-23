@@ -23,11 +23,13 @@
 #include <thread>
 #include <vector>
 
+#include "../../src/views/src/visualizer/eq_brush_tool.h"
 #include "../../src/views/src/visualizer/eq_marks.h"
 #include "../../src/views/src/visualizer/eq_shape.h"
 #include "../../src/views/src/visualizer/turn_land.h"
 #include "../ui/thread_cpu.h"
 #include "pq/core/tap_ring.h"
+#include "pq/document/paint_eq.h"
 #include "pq/document/panel.h"
 #include "pq/ui/overlay.h"
 #include "pq/ui/test_driver.h"
@@ -1612,6 +1614,88 @@ TEST_CASE("visualizer marks: a stroke has its mark while it grows, on the land a
     }
     s.press("marks");
     s.settle(0.3);
+  }
+}
+
+namespace {
+// What is on all that is shown (an EQ of the master or of a group) is taken away again, over bars nothing was ever played in: their
+// columns have a mark, no sound, and no mix any more.
+struct TakenAway {
+  bool stroke = false, group = false, turned = false, summed = false, undo = false;
+};
+void takeAway(const TakenAway& c) {
+  vtest::Stage s(1100, 600);
+  const doc::TrackId drums = s.track("Drums", 0xEF7B7B, doc::TrackKind::Group);
+  s.track("Kick", 0xEF7B7B, doc::TrackKind::Audio, drums), s.track("Snare", 0x18ADC4, doc::TrackKind::Audio, drums), s.track("Pad", 0x8499F0, doc::TrackKind::Audio);
+  const auto flat = std::make_shared<const PaintLog>(PaintLog{{1, {}}});
+  for (VisualizerSource& v : s.port.list) v.paint = flat;
+  const doc::TrackId on = c.group ? drums : s.ctx.doc()->master->id;
+  VisualizerChain chain;
+  chain.track = on, chain.before = 100, chain.after = 101, chain.gain = 102, chain.added = 103, chain.paint = flat;
+  chain.members = c.group ? std::vector<uint32_t>{1, 2} : std::vector<uint32_t>{0, 3};
+  s.port.chains[on.value] = chain;
+  for (const uint32_t source : {0u, 1u, 2u, 3u, 100u}) vtest::print(s.port.store, source, 1, "Pad", 0.0, 8.0);
+  s.ctx.setStartMarker(8 * vtest::kBar);
+  VisualizerWindow& w = s.open({0.0f, 0.0f, 1000.0f, 420.0f});
+  s.bars(w, 0.0, 8.0);
+  s.d.advance(0.2);
+  const auto press = [&](const char* name) {
+    const Widget* b = w.find(name);
+    if (b == nullptr) b = w.tools().find(name);
+    REQUIRE_MESSAGE(b != nullptr, name);
+    s.d.click(vtest::centre(b->rect()));
+  };
+  REQUIRE(dynamic_cast<const Toggle&>(*w.find("marks")).on());  // (as everybody has it at first)
+  if (c.group) s.d.doubleClick(vtest::centre(w.legend().itemRect(0)));
+  if (c.summed) press("summed");
+  REQUIRE(w.drawn().size() == 2);
+  press(c.stroke ? "eq-brush" : "eq-line");
+  w.brush().turnMs = 1e9;
+  const double beat = static_cast<double>(kPpq);
+  const Vec2 from{w.print().xOfTick(16.0 * beat), w.print().yOfRow(dsp::sourceRowOf(500.0f))}, to{w.print().xOfTick(20.0 * beat), from.y};
+  if (c.stroke) s.d.drag(from, to, 6);
+  else s.d.click(from);
+  s.d.advance(0.3);
+  REQUIRE(doc::paintEqs(*s.ctx.doc(), on).size() == 1);
+  if (c.stroke && !c.undo) {  // (a stroke is chosen first)
+    s.d.down({0.5f * (from.x + to.x), from.y}, PointerButton::Left, mod::kCtrl);
+    s.d.up({0.5f * (from.x + to.x), from.y}, PointerButton::Left, mod::kCtrl);
+  }
+  if (c.turned) {
+    REQUIRE(s.d.enableGpu().ok());
+    press("turned");
+    for (int k = 0; k < 4; ++k) {  // (it is there when it was drawn)
+      s.d.advance(0.3);
+      REQUIRE(s.d.render().ok());
+    }
+    s.d.advance(0.02);
+    // The keys are the picture's again: beside the land, or the line itself, which is chosen anew.
+    const IRect all = w.print().rect();
+    const Vec2 beside{static_cast<float>(all.x) + 6.0f, static_cast<float>(all.y) + 6.0f}, line = w.turn().onLand(16.0 * beat, 500.0);
+    REQUIRE_FALSE(w.turn().spotAt(beside).has_value());
+    REQUIRE(w.turn().spotAt(line).has_value());
+    s.d.click(c.stroke ? beside : line);
+  }
+  REQUIRE((w.turn().mode() == TurnMode::Turned) == c.turned);
+  s.port.changed();
+  s.d.advance(0.3);
+  if (c.undo) REQUIRE(s.ctx.undo());
+  else s.d.press("Delete");
+  const auto left = doc::paintEqs(*s.ctx.doc(), on);
+  REQUIRE((left.empty() || left[0].bands.empty()));
+  s.port.changed();
+  s.d.advance(0.3);
+  if (c.turned) REQUIRE(s.d.render().ok());
+  s.d.advance(0.3);
+  const PrintPicture& p = w.print().picture();
+  for (int64_t k = 0; !c.turned && k < 8 * 4 * 48; k += 48) CHECK(p.upToDate(k >> (2 * p.level())));
+}
+}  // namespace
+
+TEST_CASE("visualizer marks: an EQ of the master or a group is taken away over bars that were never played") {
+  for (int k = 0; k < 32; ++k) {
+    CAPTURE(k);
+    takeAway({(k & 1) != 0, (k & 2) != 0, (k & 4) != 0, (k & 8) != 0, (k & 16) != 0});
   }
 }
 
