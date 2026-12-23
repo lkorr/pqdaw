@@ -28,6 +28,7 @@
 #include "pq/dsp/convolve.h"
 #include "pq/dsp/sample_slot.h"
 #include "pq/engine/audio_workers.h"
+#include "pq/engine/callback_stats.h"
 #include "pq/engine/block_adapter.h"
 #include "pq/engine/drum_seq.h"
 #include "pq/engine/latency_plan.h"
@@ -2741,6 +2742,47 @@ TEST_CASE("AF.0 task costs: per frame, the same in 64- and 256-frame blocks and 
     CHECK(c < 2.0 * at256);
     CHECK(c > 0.5 * at256);
   }
+}
+
+// AF.1: every unit's cost for the UI thread, in % of the real-time period, measured with a pool and without one.
+TEST_CASE("AF.1 costs per unit: told with and without a pool, their sum is the graph's and close to the wall time") {
+  auto w = pool(2);
+  for (eng::AudioWorkers* workers : {static_cast<eng::AudioWorkers*>(nullptr), w.get()}) {
+    CAPTURE(workers != nullptr);
+    double best = 1e30, sum = 0.0;  // (of a few: a preemption only adds)
+    std::vector<float> units;
+    for (int i = 0; i < 5; ++i) {
+      auto r = makeRig(Options{8, 3, -1, -1}, workers, false, -300.0f, 0, 1000000);  // (the gate stays closed: serial)
+      if (workers == nullptr) r->program->setWorkers(nullptr);  // (no chaos pool either)
+      eng::ProjectProgram::Costs c;
+      r->program->readCosts(c);
+      CHECK(c.blocks == 0);
+      render(*r, kBlock * 200);
+      const auto a = std::chrono::steady_clock::now();
+      render(*r, kBlock * 100);
+      const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - a).count();
+      CHECK(r->res.violations == 0);
+      r->program->readCosts(c);
+      CHECK(c.blocks > 0);
+      REQUIRE(c.units.size() == r->program->numUnits());
+      double s = c.events;
+      for (const float u : c.units) s += u;
+      const double graph = 100.0 * r->program->stats().graphTicksPerFrame * 48000.0 / eng::tscFrequencyHz();
+      CHECK(s == doctest::Approx(graph).epsilon(0.001));  // the tolerance: 0.1 % (float32 per unit)
+      CHECK(s > 0.0);
+      best = std::min(best, 100.0 * wall * 48000.0 / (kBlock * 100));
+      if (sum == 0.0 || s < sum) sum = s, units = c.units;
+    }
+    MESSAGE("the graph's tasks " << sum << " %, the whole block with the test's checks " << best << " %");
+    CHECK(sum < 1.5 * best);
+    CHECK(sum > 0.2 * best);
+    CHECK(*std::max_element(units.begin(), units.end()) > 0.0f);
+  }
+  uint64_t x = 0;
+  const auto a = std::chrono::steady_clock::now();
+  for (int i = 0; i < 1000000; ++i) x += eng::readTsc();
+  MESSAGE("a time stamp: " << std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - a).count() * 1e-6 << " ns");
+  CHECK(x != 0);
 }
 
 TEST_CASE("MT.1b threshold: a graph that is slower on the pool goes back to the serial path after its trial" *

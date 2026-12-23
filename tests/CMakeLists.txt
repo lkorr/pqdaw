@@ -162,6 +162,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_mod_all.cpp  # TX.mod-all: a wire into any param makes it live at audio rate (repro, the sweep over every device)
     app/test_module_presets.cpp  # GU.4: the Phase Accumulator / VCA presets render as the meta modules they replace; load conversion
     app/test_export.cpp  # EX.1: the export core (== --render, stems sum to the master, solo passes, loop, PDC, tail, cancel, dither)
+    app/test_track_awake.cpp  # AF.1: why a track must stay live, both answers per reason; slow: the survey of the user's projects
     app/test_freeze.cpp  # FZ.2: frozen tracks through the link (master null vs live, one clip player, tempo re-render, cache reuse, the key)
     app/test_render_edits.cpp  # FZ.4: Flatten / Bounce to New Track / Consolidate audio through the service (nulls, one undo step, stale, save / load)
     app/test_pitch_out_link.cpp  # VP.5: pitch out through the link (Hz / MIDI clip interchange, in tune, curves, expression, setting, Bounce's live state)
@@ -505,6 +506,7 @@ pq_add_test(pq_tests_graph PERF
     graph/test_structure.cpp  # T4.15: structural constants, switched-off branches
     graph/test_oversample.cpp  # TMM.6: the oversample(n) region: text, checks, converters, schedule
     graph/test_static_transfer.cpp  # DY.3: static transfer curves of memoryless circuits (exact vs scalar, stateful -> none)
+    graph/test_song_position.cpp  # AF.1: does an output depend on the song position only (both answers per kind)
     graph/test_delay_bounds.cpp  # FD.1: value ranges, delay bounds, the cut choice, loop sub-blocks vs the per-sample oracle
   DEPS pq_graph)
 

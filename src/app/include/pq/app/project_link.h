@@ -438,6 +438,18 @@ struct LinkStats {
   uint64_t prefetches = 0;           // streams prefetched for a locate / the loop start
 };
 
+// AF.1: a reason for a track to stay live (ProjectLink::readTrackAwake; docs/plans/AF.md "Rules").
+enum class StayLive : uint8_t {
+  // its output is not proven to depend on the song position only
+  Noise, VoiceNoise, FreePhase, HeldState, Feedback, Plugin, LiveInput, Unknown,
+  NoReset, NoteChance, NoteModulation, Override, Upstream,
+  // it is played, or its inside is read
+  Frozen, Armed, Monitored, Merged, Cable, Sidechain, Watched, Shown,
+  Count
+};
+inline constexpr uint32_t kSongReasons = (1u << static_cast<uint32_t>(StayLive::Frozen)) - 1u;
+std::string_view toText(StayLive s) noexcept;
+
 class ProjectLink final : public views::TransportPort,
                           public views::MeterSource,
                           public views::ModulationSource,
@@ -838,6 +850,34 @@ public:
   void setCostMetering(bool on) override;
   bool costLive() const noexcept override;
   void readDeviceCosts(std::span<const doc::DeviceId> devices, std::span<float> nsPerFrame) override;
+  // AF.1: what every track costs while it runs, in % of one core (engine::ProjectProgram::readCosts: the CPU meter's
+  // unit, summed over the threads), smoothed over kTrackCostSeconds of running engine; always measured. A unit of
+  // several tracks (a sidechain, a cable, a loop between them) is told in equal parts, `members` of them. A frozen
+  // track's is its render's playback. UI thread; the last values while a compile holds the compile path, a topology
+  // waits for the audio thread or the engine sleeps. Shadow tracks (RT.2) count for the track they repeat.
+  struct TrackCost {
+    doc::TrackId track;
+    float percent = 0.0f;
+    uint32_t members = 1;
+  };
+  static constexpr double kTrackCostSeconds = 2.0;
+  std::span<const TrackCost> readTrackCosts();
+  // AF.1 (project_link_awake.cpp): why each MIDI / audio track must stay live, all reasons (0: it may sleep). UI thread;
+  // empty while a compile holds the compile path or a topology waits: ask again. Walks only units that changed.
+  struct TrackAwake {
+    doc::TrackId track;
+    uint32_t why = 0;        // bits of StayLive
+    double settle = 0.0;     // s: what its feedback loops need to fade by 60 dB at most (a safe bound, often far too long)
+    bool convolves = false;  // … plus its impulse response's length
+    bool may() const noexcept { return why == 0; }
+  };
+  std::span<const TrackAwake> readTrackAwake();
+  uint64_t awakeWalks() const noexcept;  // graph walks made so far (tests)
+  // After readTrackAwake: what the signal graph refused on `track` itself, one "reason: atom in device" each (a tooltip,
+  // the survey). UI thread; empty while a compile holds the compile path.
+  std::vector<std::string> awakeDetails(doc::TrackId track);
+  // The tracks whose inside a view shows beyond the selected one (the open circuit's bands): appended by `f`.
+  void setInsideShown(std::function<void(std::vector<doc::TrackId>&)> f) { insideShown_ = std::move(f); }
   // The wires as the last lowering placed them (doc::wireStates; UI thread, after a structural change).
   std::span<const doc::WireState> wireStates() const noexcept { return wireStates_; }
   // WI.2 (docs/plans/RB.md D1, ARCHITECTURE "Cut wires"): why wire `w` is cut from the compile — the type error the
@@ -1168,6 +1208,13 @@ private:
     void operator()(CostState* s) const noexcept;
   };
   static CostState* newCostState();
+  struct AwakeState;  // AF.1 (project_link_awake.cpp)
+  struct AwakeStateDeleter {
+    void operator()(AwakeState* s) const noexcept;
+  };
+  static AwakeState* newAwakeState();
+  std::unique_ptr<AwakeState, AwakeStateDeleter> awake_{newAwakeState()};
+  std::function<void(std::vector<doc::TrackId>&)> insideShown_;
   // compileMutex_. Returns the meter (null: none), which the image keeps alive (UnitImage::keepAlive).
   std::shared_ptr<const void> bindCost(engine::ProgramImage& image, const std::shared_ptr<const graph::Schedule>& schedule);
   LinkConfig cfg_;

@@ -594,6 +594,70 @@ TEST_CASE("AF.0: the render document sounds as the project does: grooves and tun
   fs::remove_all(dir);
 }
 
+// AF.1: the link's costs per track.
+TEST_CASE("AF.1: a track's cost: the dear track dearest, a frozen one its stream only, and the last values while asleep") {
+  playback_fixture::Fixture f;
+  f.store.setDeviceLibrary(&playback_fixture::unitsLibrary());
+  const TrackId dear = f.store.ids().track();
+  REQUIRE(f.store.dispatch(playback_fixture::midiWithInstrument(f.store.ids(), dear, "Dear")).ok());
+  for (int k = 0; k < 24; ++k) (void)test_blocks::addModule(f.store, dear, "saturator");
+  playback_fixture::wireSeries(f.store);
+  std::vector<Note> notes;
+  for (int n = 0; n < 64; ++n) notes.push_back(playback_fixture::note(f.store.ids(), n * kPpq / 4, kPpq / 8, n % 12, 0, 100.0f));
+  REQUIRE(f.store.dispatch(AddClip{dear, playback_fixture::clip(f.store.ids(), 0, 16 * kPpq, std::move(notes), "c")}).ok());
+  const fs::path dir = freshDir("cost");
+  auto link = makeLink(f.snap(), dir);
+  [[maybe_unused]] const ListenerId sub = f.store.subscribe([&](const StoreEvent& e) { link->onDocumentChange(e); });
+  std::vector<float> l(256), r(256);
+  float* out[2] = {l.data(), r.data()};
+  int64_t time = 0;
+  float peak = 0.0f;
+  auto play = [&](int blocks) {
+    for (int i = 0; i < blocks; ++i, time += 256) {
+      engine::AudioBlock b;
+      b.out = out;
+      b.numOut = 2;
+      b.frames = 256;
+      b.frameTime = time;
+      link->engine().process(b);
+      for (const float x : l) peak = std::max(peak, std::fabs(x));
+      if (i % 32 == 0) (void)link->readTrackCosts();
+    }
+  };
+  auto cost = [&](TrackId t) {
+    for (const app::ProjectLink::TrackCost& c : link->readTrackCosts())
+      if (c.track == t) {
+        CHECK(c.members == 1);
+        return c.percent;
+      }
+    return -1.0f;
+  };
+  auto settle = [&] {  // (the smoothing goes by the clock, 2 s: the first, cold blocks fade out of it)
+    link->play(0);
+    for (int i = 0; i < 40; ++i) {
+      play(20);
+      std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    }
+  };
+  settle();
+  CHECK(peak > 0.001f);
+  const float live = cost(dear);
+  CHECK(live > 0.0f);
+  for (const app::ProjectLink::TrackCost& c : link->readTrackCosts())
+    if (c.track != dear) CHECK(c.percent < live);
+  CHECK(cost(dear) == live);  // (nothing ran since)
+  REQUIRE(f.store.dispatch(SetTrackFrozen{dear, true}).ok());
+  link->flush();
+  REQUIRE(link->waitForFreeze());
+  REQUIRE(link->frozenSlot(dear) != app::ProjectLink::kNoSlot);
+  settle();
+  MESSAGE("live " << live << " %, frozen " << cost(dear) << " %");
+  CHECK(cost(dear) > 0.0f);
+  CHECK(cost(dear) < 0.5f * live);
+  link.reset();
+  fs::remove_all(dir);
+}
+
 // AF.0 (AF.md finding 5): what the freeze service costs the UI thread per edit in a project with many frozen tracks.
 TEST_CASE("AF.0: an edit that no frozen track hears compares no render document") {
   playback_fixture::Fixture f;
