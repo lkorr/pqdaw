@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "../common/paint.h"
+#include "pq/views/arrangement/arrangement.h"
 #include "pq/views/shell/shell.h"
 #include "pq/views/visualizer.h"
 
@@ -107,6 +108,10 @@ void Legend::hover(int i) {
   if (onHover) onHover(i >= 0 ? items_[static_cast<size_t>(i)].track : doc::TrackId{});
 }
 
+void Legend::setLit(doc::TrackId t) {
+  if (std::exchange(lit_, t) != t) markDirty();
+}
+
 void Legend::onHoverChanged(bool hovered) {
   if (!hovered) hover(-2);
 }
@@ -156,7 +161,7 @@ void Legend::paint(PaintContext& ctx) {
   for (size_t i = 0; i < items_.size(); ++i) {
     const Item& it = items_[i];
     const IRect r = itemRect(i);
-    const bool hovered = hover_ == static_cast<int>(i), alone = only_.valid() && only_ == it.track, off = only_.valid() && !alone;
+    const bool hovered = hover_ == static_cast<int>(i) || (lit_.valid() && lit_ == it.track), alone = only_.valid() && only_ == it.track, off = only_.valid() && !alone;
     if (alone || hovered) chip(r, alone ? th->control.fill : withAlpha(th->control.fill, 140));
     // The swatch runs from the colour of the lows to that of the highs.
     const float k = off ? 0.35f : it.sounds ? 1.0f : 0.5f;
@@ -202,6 +207,19 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
   stereo_ = &split_->add<StereoPane>(ctx, port);
   print_ = &split_->add<PrintPane>(ctx, port);
   stereo_->onAway = print_->onAway = [this] { updateLooking(); };
+  stereo_->onPointed = print_->onPointed = [this](std::optional<uint32_t> source) {
+    doc::TrackId t;
+    for (const VisualizerSource& s : port_.sources())
+      if (source && s.source == *source) t = s.track;
+    legend_->setLit(t);
+  };
+  readout_ = &add<HighlightReadout>(ctx, port, *stereo_, *print_);  // (the last one: over both)
+  readout_->onHover = legend_->onHover;
+  readout_->onPick = [this](doc::TrackId t) {
+    if (auto* arr = tree() != nullptr ? dynamic_cast<ArrangementView*>(tree()->find("main/body/top/track-area/arrangement")) : nullptr) arr->selectTrack(t, mod::kNone, false);
+    else ctx_.setSelectedTrack(t);
+    legend_->onPick(t, false);
+  };
   applyViews();
   docSub_ = ctx.subscribe([this](const doc::StoreEvent& e) {
     // (Another project's tracks may have the ids of this one's: what was picked means nothing there.)
@@ -213,6 +231,7 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
     refresh();
     stereo_->printsChanged();
     print_->printsChanged();
+    readout_->printsChanged();
   };
 }
 
@@ -292,6 +311,16 @@ void VisualizerWindow::refresh() {
   std::string back;
   for (const VisualizerSource& s : all)
     if (s.track == pick_.splitGroup() && pick_.splitGroup().valid()) back = s.name;
+  // The highlight's numbers are about everything shown, also while one is looked at alone.
+  std::vector<HighlightReadout::Source> measured;
+  for (size_t i = 0; i < shown_.size(); ++i) measured.push_back({all[shown_[i]].source, all[shown_[i]].revision, all[shown_[i]].track, all[shown_[i]].name, shownColours_[i]});
+  std::string of = back.empty() ? std::string() : "in " + back;
+  if (of.empty() && !solo_.empty()) {
+    of = "soloed only";
+    for (const VisualizerSource& s : all)
+      if (solo_.size() == 1 && s.track == solo_.front() && s.group && hasMembers(all, s.track)) of = "in " + s.name;
+  }
+  readout_->setSources(std::move(measured), pick_.only(), std::move(of), shown_.size() == kMaxShown);
   legend_->set(std::move(items), std::move(back), pick_.only());
   applySources();
   invalidateArrange();
@@ -317,9 +346,12 @@ void VisualizerWindow::applySources() {
 }
 
 bool VisualizerWindow::onKey(const KeyEvent& e) {
-  if (e.down && e.key == key::kEscape && (e.mods & mod::kChordMask) == mod::kNone && pick_.back()) {
-    refresh();
-    return true;
+  if (e.down && e.key == key::kEscape && (e.mods & mod::kChordMask) == mod::kNone) {
+    if (readout_->clear()) return true;
+    if (pick_.back()) {
+      refresh();
+      return true;
+    }
   }
   return FloatingWindow::onKey(e);
 }
@@ -342,6 +374,7 @@ void VisualizerWindow::arrangeBody(LayoutPass& pass, const IRect& b) {
   pass.place(*legend_, {x, b.y + top, w, h});
   const int32_t y = b.y + top + h + gap;
   pass.place(*split_, {b.x + 1, y, std::max(0, b.w - 2), std::max(0, b.bottom() - 1 - y)});
+  pass.place(*readout_, split_->rect());
   updateLooking();
 }
 

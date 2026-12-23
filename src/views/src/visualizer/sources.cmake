@@ -1,4 +1,8 @@
 set(PQ_VIEWS_VISUALIZER_SOURCES
+  src/visualizer/highlight.cpp
+  src/visualizer/highlight_measure.cpp
+  src/visualizer/highlight_readout.cpp
+  src/visualizer/highlight_tool.cpp
   src/visualizer/print_compose.cpp
   src/visualizer/print_pane.cpp
   src/visualizer/print_picture.cpp

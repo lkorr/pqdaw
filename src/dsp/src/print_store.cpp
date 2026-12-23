@@ -497,8 +497,9 @@ bool PrintStore::View::printed(uint32_t source, Ticks from, Ticks to, uint32_t r
 }
 
 double PrintStore::rows(const uint8_t* level, const int8_t* pan, const Query& q) const noexcept {
+  const float* w = q.weight;
   auto cell = [&](uint32_t r) noexcept {
-    return !q.panned || (pan[r] >= q.panLo && pan[r] <= q.panHi) ? static_cast<double>(power_[level[r]]) : 0.0;
+    return !q.panned || (pan[r] >= q.panLo && pan[r] <= q.panHi) ? static_cast<double>(power_[level[r]] * w[r]) : 0.0;
   };
   const auto first = static_cast<uint32_t>(q.r0);
   const auto last = std::min(static_cast<uint32_t>(q.r1), kRows);
@@ -510,8 +511,8 @@ double PrintStore::rows(const uint8_t* level, const int8_t* pan, const Query& q)
   __m256 a = _mm256_setzero_ps(), b = a;
   if (!q.panned) {
     for (; r + 16 <= last; r += 16) {
-      a = _mm256_add_ps(a, decode(level + r));
-      b = _mm256_add_ps(b, decode(level + r + 8));
+      a = _mm256_fmadd_ps(decode(level + r), _mm256_loadu_ps(w + r), a);
+      b = _mm256_fmadd_ps(decode(level + r + 8), _mm256_loadu_ps(w + r + 8), b);
     }
   } else {
     const __m256i lo = _mm256_set1_epi32(q.panLo - 1), hi = _mm256_set1_epi32(q.panHi + 1);
@@ -520,8 +521,8 @@ double PrintStore::rows(const uint8_t* level, const int8_t* pan, const Query& q)
       return _mm256_castsi256_ps(_mm256_and_si256(_mm256_cmpgt_epi32(v, lo), _mm256_cmpgt_epi32(hi, v)));
     };
     for (; r + 16 <= last; r += 16) {
-      a = _mm256_add_ps(a, _mm256_and_ps(decode(level + r), in(pan + r)));
-      b = _mm256_add_ps(b, _mm256_and_ps(decode(level + r + 8), in(pan + r + 8)));
+      a = _mm256_fmadd_ps(_mm256_and_ps(decode(level + r), in(pan + r)), _mm256_loadu_ps(w + r), a);
+      b = _mm256_fmadd_ps(_mm256_and_ps(decode(level + r + 8), in(pan + r + 8)), _mm256_loadu_ps(w + r + 8), b);
     }
   }
   sum += static_cast<double>(sumOf(_mm256_add_ps(a, b)));
@@ -549,12 +550,18 @@ double PrintStore::sum(const Chunk& c, const Fine* fine, const Coarse& coarse, u
   return t;
 }
 
-double PrintStore::View::energy(uint32_t source, std::span<const Region> regions) const noexcept {
+double PrintStore::View::energy(uint32_t source, std::span<const Region> regions, const float* weight) const noexcept {
+  static constexpr std::array<float, kRows> kEven = [] {
+    std::array<float, kRows> v{};
+    v.fill(1.0f);
+    return v;
+  }();
   const Source* s = store_->source(source);
   if (s == nullptr) return 0.0;
   double total = 0.0;
   for (const Region& g : regions) {
     Query q;
+    q.weight = weight != nullptr ? weight : kEven.data();
     q.r0 = std::clamp(sourceRowOf(std::max(g.fLo, 1.0f)), 0.0f, static_cast<float>(kRows));
     q.r1 = std::clamp(sourceRowOf(std::max(g.fHi, 1.0f)), 0.0f, static_cast<float>(kRows));
     if (!(q.r1 > q.r0) || g.to <= g.from) continue;

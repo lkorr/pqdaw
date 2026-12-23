@@ -1,0 +1,92 @@
+#pragma once
+
+// VS.3: what of every shown source lies in a highlight, measured from the prints (highlight.h has the sums).
+//
+//   the song       PrintStore::View::energy() over the shape's regions. A frame's worth at a time (kColumnsAFrame): 16 sources
+//                  over 8 bars are one frame, over 80 bars four; meanwhile the last numbers stand.
+//   stereo image   what the image shows (StereoPane::slice): stopped its one stretch, while playing the last second in
+//                  slices of a few columns, each kept until its print changes. Reading them is one thing (readSound), what
+//                  a shape covers of them another and quick (weigh): a loop that moves needs only that.
+//   last second    the one the analysis has printed: it is kBehind late. What a source has not printed again since that
+//                  moment was played (muted by a solo, its old print still there) is not in it.
+//   paint EQ (VS.4)  rowWeights(): the one place where what is done to a source since it was printed comes into the numbers.
+// UI thread.
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <vector>
+
+#include "highlight.h"
+#include "pq/views/visualizer_port.h"
+#include "stereo_pane.h"
+
+namespace pq::views::visualizer {
+
+class HighlightMeasure {
+public:
+  static constexpr int64_t kColumnsAFrame = 70'000;     // sources × grid columns
+  static constexpr int64_t kColumnsASource = 3000;      // what a source costs besides (a loop's strips)
+  static constexpr double kSeconds = 1.0, kBehind = 0.17;
+  static constexpr int64_t kSlice = 4, kMostSlices = 32;  // grid columns; of a second
+  struct Source {
+    uint32_t source = 0, revision = 0;
+    friend bool operator==(const Source&, const Source&) = default;
+  };
+
+  explicit HighlightMeasure(VisualizerPort& port) : port_(port) {}
+  // False: they are the same. SourceShare::source is a place in this list.
+  bool setSources(std::vector<Source> sources);
+  // The last finished ones.
+  const HighlightShares& shares() const noexcept { return shares_; }
+  void forget() { shares_ = {}, next_ = kIdle; }
+
+  // ---- the song ----
+  void begin(const HighlightShape& shape);
+  bool busy() const noexcept { return next_ != kIdle; }
+  bool step();  // a frame's worth; true: shares() are new
+  // Something in the measured stretch was printed since begin().
+  bool changed() const;
+
+  // ---- the stereo image ----
+  void readSound(StereoPane& pane, double now);
+  void weigh(const HighlightShape& shape);
+  uint32_t slicesRead() const noexcept { return read_; }  // (tests: kept ones are not read again)
+
+private:
+  // What a paint EQ does to `source` now that it did not do when these columns were printed (VS.4: now / then, as the picture
+  // draws it), as a factor for the power of each of the kRows rows; null: nothing. Always null until VS.4 is in: the shares
+  // are those of the sound as it was printed. One table is right for a stretch in which neither the EQ moves nor the
+  // printed revision changes: another one has to be measured in pieces. Valid until the next call.
+  const float* rowWeights(const Source& source, StereoPane::Columns time) const noexcept;
+
+  static constexpr size_t kIdle = ~size_t{0};
+  struct Part {
+    StereoPane::Columns time;
+    uint32_t since = 0;
+  };
+  struct Kept {
+    Part part;
+    uint32_t newest = 0, count = 0;  // of the columns in it that count: the newest stamp, how many
+    bool weighted = false;           // by rowWeights(): read again each time, its print's stamps do not tell when that changes
+    PanSlice sound;
+  };
+  VisualizerPort& port_;
+  std::vector<Source> sources_;
+  HighlightShares shares_, building_;
+  std::vector<dsp::PrintStore::Region> regions_;
+  std::vector<HighlightShape::Stretch> strips_;
+  StereoPane::Columns span_;
+  double ticks_ = 0.0;
+  size_t next_ = kIdle;
+  uint32_t stamp_ = 0;
+  std::vector<Part> parts_;
+  std::vector<std::vector<std::unique_ptr<Kept>>> kept_;  // by source, then part
+  std::vector<std::unique_ptr<Kept>> spare_;
+  std::vector<SourceShare> covered_;  // stopped: what is missing, what is old
+  PanMask mask_;
+  uint32_t read_ = 0;
+};
+
+}  // namespace pq::views::visualizer
