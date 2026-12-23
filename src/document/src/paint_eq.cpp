@@ -29,6 +29,7 @@ const Device* memberOf(const std::vector<DevicePtr>& list, DeviceId id) noexcept
 struct Shape {
   size_t blocks = 0, wires = 0;          // without its bands (chain A: In → Out)
   size_t bandBlocks = 0, bandWires = 0;  // in a band
+  size_t partBlocks = 0, partWires = 0;  // … and more in one that is or was dynamic (VS.11)
 };
 BlockSet emptyEq(IdSource& ids);
 const Shape& shape() {
@@ -38,7 +39,11 @@ const Shape& shape() {
     const auto blocks = [](const BlockSet& set) {
       return static_cast<size_t>(std::count_if(set.devices.begin() + 1, set.devices.end(), [](const DevicePtr& d) { return !isGroupMixBlock(*d); }));
     };
-    return Shape{blocks(eq), eq.wires.size(), blocks(band), band.wires.size()};
+    BandInfo info;
+    info.group = band.devices.front()->id;
+    const BlockSet part = bandDynamicsBlocks(ids, info, info.group, kGroupInPort);
+    const auto own = static_cast<size_t>(std::count_if(part.devices.begin(), part.devices.end(), [&](const DevicePtr& d) { return d->group == info.group; }));
+    return Shape{blocks(eq), eq.wires.size(), blocks(band), band.wires.size(), own, part.wires.size() - 1};  // (its cable into Out is not one more)
   }();
   return s;
 }
@@ -78,7 +83,7 @@ BlockSet emptyEq(IdSource& ids) {
 // ---- a band's curves --------------------------------------------------------------------------------------------------
 
 struct BandCurves {
-  dsp::Curve frequency, q, gain;
+  dsp::Curve frequency, q, gain, threshold;
 };
 const BandCurves& bandCurves() {
   static const BandCurves c = [] {  // lint-static-ok: immutable, never on the audio thread
@@ -94,13 +99,14 @@ const BandCurves& bandCurves() {
         default: break;
       }
     }
+    out.threshold = bandThresholdCurve();
     return out;
   }();
   return c;
 }
 const dsp::Curve* curveOf(BandRole role) {
   const BandCurves& c = bandCurves();
-  return role == BandRole::Frequency ? &c.frequency : role == BandRole::Q ? &c.q : role == BandRole::Gain ? &c.gain : nullptr;
+  return role == BandRole::Frequency ? &c.frequency : role == BandRole::Q ? &c.q : role == BandRole::Gain ? &c.gain : role == BandRole::Threshold ? &c.threshold : nullptr;
 }
 
 // ---- reading ------------------------------------------------------------------------------------------------------------
@@ -177,15 +183,49 @@ bool passes(const Device& d, std::string_view port) noexcept {
   return name == "mux" && port.starts_with("in") && port != "index";
 }
 
-// What the Out of group `block` hears of what is in it, after the group itself: a meter beside the signal is not in it.
+// What block `d` gives when nothing can move it: a stepped or constant value without a cable and a lane, a difference or a choice
+// of such. The lowering folds these (lower.h "Structural value blocks").
+std::optional<double> fixedValue(const Cables& c, const Device& d, uint32_t depth = 0) {
+  const std::span<const Wire* const> in = c.into(d.id);
+  if (isValueDevice(d)) {
+    const dsp::Curve* v = d.curve(kValueParam);
+    const bool stands = v != nullptr && (v->step > 0.0 || v->min == v->max);
+    const auto moves = [&](const LanePtr& l) { return l->param == ParamRef::device(d.id, kValueParam) && !l->points.empty(); };
+    if (!stands || !in.empty() || std::any_of(c.track.lanes.begin(), c.track.lanes.end(), moves)) return std::nullopt;
+    return valueBlockUnits(d);
+  }
+  const auto of = [&](std::string_view port) -> std::optional<double> {
+    const auto w = std::find_if(in.begin(), in.end(), [&](const Wire* x) { return x->param == port; });
+    const Device* from = w != in.end() && (*w)->amount == 1.0 ? c.blocks.find((*w)->from) : nullptr;
+    return from != nullptr && depth < 8 ? fixedValue(c, *from, depth + 1) : std::nullopt;
+  };
+  if (atomDeviceName(d) == "sub") {
+    const std::optional<double> a = of("a"), b = of("b");
+    return a && b ? std::optional<double>(*a - *b) : std::nullopt;
+  }
+  if (atomDeviceName(d) != "mux") return std::nullopt;
+  const std::optional<double> at = of("index");
+  return at ? of(*at >= 1.0 ? "in1" : "in0") : std::nullopt;  // (two inputs: a larger one is not looked through)
+}
+
+// What the Out of group `block` hears of what is in it, after the group itself: a meter beside the signal is not in it, nor what a
+// choice that stands leaves out (the part of a band that is not dynamic).
 std::vector<const Device*> heardOf(const Cables& c, const Device& block) {
   std::vector<const Device*> heard{&block};
-  for (size_t i = 0; i < heard.size(); ++i)
-    for (const Wire* w : c.into(heard[i]->id)) {
+  for (size_t i = 0; i < heard.size(); ++i) {
+    const std::span<const Wire* const> in = c.into(heard[i]->id);
+    std::string_view only;
+    if (atomDeviceName(*heard[i]) == "mux" && std::none_of(in.begin(), in.end(), [](const Wire* w) { return w->param == "in2"; }))
+      for (const Wire* w : in)
+        if (const Device* d = w->param == "index" && w->amount == 1.0 ? c.blocks.find(w->from) : nullptr; d != nullptr)
+          if (const std::optional<double> at = fixedValue(c, *d)) only = *at >= 1.0 ? "in1" : "in0";
+    for (const Wire* w : in) {
       if (i == 0 && w->param != kGroupOutPort) continue;
+      if (!only.empty() && w->param != only) continue;
       const Device* d = w->from.valid() ? c.blocks.find(w->from) : nullptr;
       if (d != nullptr && std::find(heard.begin(), heard.end(), d) == heard.end()) heard.push_back(d);
     }
+  }
   return heard;
 }
 
@@ -291,8 +331,8 @@ bool operator==(const PaintEq& a, const PaintEq& b) noexcept {
   if (a.outputDb != b.outputDb || a.outputKnown != b.outputKnown || a.mix != b.mix || a.mixKnown != b.mixKnown) return false;
   if (a.oversample != b.oversample || a.bands.size() != b.bands.size()) return false;
   return std::equal(a.bands.begin(), a.bands.end(), b.bands.begin(), [](const PaintBand& x, const PaintBand& y) {
-    return x.type == y.type && x.stages == y.stages && x.active == y.active && x.known == y.known && sameParam(x.frequency, y.frequency) &&
-           sameParam(x.q, y.q) && sameParam(x.gain, y.gain);
+    return x.type == y.type && x.stages == y.stages && x.active == y.active && x.known == y.known && x.moved == y.moved && sameParam(x.frequency, y.frequency) &&
+           sameParam(x.q, y.q) && sameParam(x.gain, y.gain) && x.dynamic == y.dynamic && (!x.dynamic || sameParam(x.threshold, y.threshold));
   });
 }
 
@@ -321,6 +361,9 @@ PaintEq readEq(const Cables& c, const Device& eq, DeviceId chain) {
   struct Inside {
     PaintBand band;
     size_t blocks = 0, wires = 0;  // in it, without a Mix
+    bool on = false;               // VS.11: its Dynamic
+    std::vector<DeviceId> part;    // … and the other blocks of its dynamic part that can be moved: nothing hears them while it is off
+    bool extra() const noexcept { return band.threshold.block.valid(); }
   };
   std::vector<Inside> bands;
   std::vector<std::pair<DeviceId, DeviceId>> inside;  // everything in the EQ, and the band it is in or is (invalid: none)
@@ -363,6 +406,8 @@ PaintEq readEq(const Cables& c, const Device& eq, DeviceId chain) {
     b->band.known = b->band.known && d->active && (!isGroupMixBlock(*d) || groupMixFull(*d));
     if (isGroupMixBlock(*d)) continue;
     ++b->blocks;
+    if (atomDeviceName(*d) == "band_dynamics") b->band.share = d->id;
+    if (bandRole(*d) == BandRole::Sidechain) b->band.sidechain = d->id;
     if (!isValueDevice(*d)) continue;
     switch (bandRole(*d)) {
       case BandRole::Frequency: b->band.frequency = paintParam(*d); break;
@@ -370,13 +415,19 @@ PaintEq readEq(const Cables& c, const Device& eq, DeviceId chain) {
       case BandRole::Gain: b->band.gain = paintParam(*d); break;
       case BandRole::Stages: b->band.stages = static_cast<uint32_t>(std::lround(std::clamp(valueBlockUnits(*d), 1.0, 64.0))); break;
       case BandRole::Type: b->band.type = static_cast<uint32_t>(std::lround(std::clamp(valueBlockUnits(*d), 0.0, 7.0))); break;
-      case BandRole::None: break;
+      case BandRole::Dynamic: b->on = valueBlockUnits(*d) >= 0.5; break;
+      case BandRole::Threshold: b->band.threshold = paintParam(*d); break;
+      case BandRole::Ratio:
+      case BandRole::Attack:
+      case BandRole::Release: b->part.push_back(d->id); break;
+      default: break;
     }
   }
+  for (Inside& b : bands) b.band.dynamic = b.on && b.band.share.valid() && bandTypeHasGain(b.band.type);
   const Shape& s = shape();
   out.known = out.known && frame == s.blocks;
   for (Inside& b : bands) {
-    b.band.known = b.band.known && b.blocks == s.bandBlocks;
+    b.band.known = b.band.known && b.blocks == s.bandBlocks + (b.extra() ? s.partBlocks : 0);
     if (!b.band.frequency.block.valid() || !b.band.q.block.valid() || !b.band.gain.block.valid()) out.form = EqForm::Rebuilt;
   }
 
@@ -389,12 +440,16 @@ PaintEq readEq(const Cables& c, const Device& eq, DeviceId chain) {
     for (const Wire* w : c.into(d)) {
       if (std::find(output.begin(), output.end(), d) != output.end()) out.outputKnown = false;
       else if (std::find(mix.begin(), mix.end(), d) != mix.end()) out.mixKnown = false;
-      else if (const auto b = in.valid() ? bandOf(in) : bands.end(); b != bands.end() && !(d == in && w->param == kMainPort)) ++b->wires, b->band.known = b->band.known && w->amount == 1.0;
+      else if (const auto b = in.valid() ? bandOf(in) : bands.end(); b != bands.end() && !(d == in && w->param == kMainPort)) {
+        // (what a band is to hear: the chain's In, another track. While it is not dynamic nothing hears it.)
+        if (b->extra() && !w->normal && w->param == kMainPort && d != in && c.blocks.find(d) != nullptr && isGroupDevice(*c.blocks.find(d))) continue;
+        ++b->wires, b->band.known = b->band.known && w->amount == 1.0;
+      }
       else ++wires, out.known = out.known && w->amount == 1.0;
     }
   for (const Wire* w : c.into(eq.id)) wires += w->param == kGroupOutPort ? 1u : 0u;
   out.known = out.known && wires == s.wires + bands.size();
-  for (Inside& b : bands) b.band.known = b.band.known && b.wires == s.bandWires;
+  for (Inside& b : bands) b.band.known = b.band.known && b.wires == s.bandWires + (b.extra() ? s.partWires : 0);
   for (DeviceId at = chain; out.bands.size() < bands.size();) {
     const Inside* next = nullptr;
     for (const Wire* w : c.out(at))
@@ -423,12 +478,14 @@ PaintEq readEq(const Cables& c, const Device& eq, DeviceId chain) {
     } else {
       for (PaintBand& b : out.bands) {
         if (b.id != in->second) continue;
-        PaintParam* q = value ? (b.frequency.block == of ? &b.frequency : b.q.block == of ? &b.q : b.gain.block == of ? &b.gain : nullptr) : nullptr;
+        PaintParam* q = value ? (b.frequency.block == of ? &b.frequency : b.q.block == of ? &b.q : b.gain.block == of ? &b.gain : b.threshold.block == of ? &b.threshold : nullptr) : nullptr;
+        const auto in2 = bandOf(b.id);
         if (q != nullptr) q->lane = l;
-        else b.known = false;
+        else if (std::find(in2->part.begin(), in2->part.end(), of) == in2->part.end()) b.known = false;
       }
     }
   }
+  for (PaintBand& b : out.bands) b.moved = !b.known, b.known = b.known && !b.dynamic;
   follow(c, eq, out);
   return out;
 }
@@ -501,7 +558,7 @@ void playKnobs(std::vector<PaintEq>& eqs, std::span<const ParamRef> overridden) 
   if (overridden.empty()) return;
   for (PaintEq& e : eqs)
     for (PaintBand& b : e.bands)
-      for (PaintParam* q : {&b.frequency, &b.q, &b.gain})
+      for (PaintParam* q : {&b.frequency, &b.q, &b.gain, &b.threshold})
         if (q->lane && std::binary_search(overridden.begin(), overridden.end(), ParamRef::device(q->block, kValueParam))) q->lane = nullptr;
 }
 
@@ -756,7 +813,7 @@ EditResult paintBands(const Project& p, IdSource& ids, const PaintTarget& target
   }
   out.devices.push_back(eq);
   for (const PaintBandEdit& e : edits) {
-    for (const std::optional<double>& v : {e.hz, e.q, e.gainDb})
+    for (const std::optional<double>& v : {e.hz, e.q, e.gainDb, e.thresholdDb})
       if (v && !std::isfinite(*v)) return invalid("a band's values are finite");
     DeviceId band = e.band;
     if (!band.valid()) {
@@ -776,17 +833,27 @@ EditResult paintBands(const Project& p, IdSource& ids, const PaintTarget& target
       PQ_DOC_TRY(k.add(removeBand(k.doc(), ids, band)));
       continue;
     }
-    const std::optional<BandInfo> b = bandInfo(k.doc(), band);
+    std::optional<BandInfo> b = bandInfo(k.doc(), band);
     if (e.band.valid()) {
       if (e.type) PQ_DOC_TRY(k.add(setBandType(k.doc(), band, *e.type)));
       if (e.hz) PQ_DOC_TRY(setUnits(k, b->frequency, std::clamp(*e.hz, 0.0, kBandMaxHz)));
       if (e.gainDb && b->gain.valid()) PQ_DOC_TRY(setUnits(k, b->gain, std::clamp(*e.gainDb, -24.0, 24.0)));
     }
     if (e.q && b->q.valid()) PQ_DOC_TRY(setUnits(k, b->q, std::clamp(*e.q, 0.1, 40.0)));
+    if (e.dynamic) {
+      PQ_DOC_TRY(k.add(setBandDynamic(k.doc(), ids, band, *e.dynamic)));
+      b = bandInfo(k.doc(), band);
+    }
+    if (e.thresholdDb) {
+      if (!b->threshold.valid()) return invalid("this band has no Threshold: it is not dynamic");
+      PQ_DOC_TRY(setUnits(k, b->threshold, std::clamp(*e.thresholdDb, kBandThresholdMinDb, 0.0)));
+    }
     for (const PaintStretch& s : e.stretches) {
       PQ_DOC_TRY(writeLane(k, ids, target.track, b->frequency, s.frequency));
       if (b->q.valid()) PQ_DOC_TRY(writeLane(k, ids, target.track, b->q, s.q));
       if (b->gain.valid()) PQ_DOC_TRY(writeLane(k, ids, target.track, b->gain, s.gain));
+      if (!s.threshold.empty() && !b->isDynamic) return invalid("this band has no Threshold: it is not dynamic");
+      PQ_DOC_TRY(writeLane(k, ids, target.track, b->threshold, s.threshold));
     }
   }
   batchOf(out).commands = std::move(k.commands);

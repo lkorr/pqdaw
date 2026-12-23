@@ -36,9 +36,11 @@
 #include "pq/media/wav_file.h"
 #include "../support/blocks.h"
 #include "pq/document/edit_devices.h"
+#include "pq/document/edit_modules.h"
 #include "pq/document/edit_panels.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/groove.h"
+#include "pq/document/modules_eq.h"
 
 using namespace pq;
 using namespace pq::doc;
@@ -194,6 +196,54 @@ TEST_CASE("FZ.2: a frozen track plays its render (master null <= -100 dB, one cl
   CHECK(patchOf(*link->lastLowering(), f.lead).patch == patchOf(*live, f.lead).patch);
   CHECK(nullDb(reference, master(*link, *f.snap(), to)) <= -120.0);
   CHECK(fs::exists(dir / "cache" / "freeze" / (std::to_string(f.lead.value) + ".json")));  // the file stays
+  link.reset();
+  fs::remove_all(dir);
+}
+
+TEST_CASE("VS.11: a frozen track with dynamic EQ bands plays what it played live, moved by itself and by another track") {
+  playback_fixture::Fixture f;
+  DocumentStore& s = f.store;
+  s.setDeviceLibrary(&playback_fixture::unitsLibrary());
+  const auto run = [&](const ops::EditResult& e) {
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(s.dispatch(e->command).ok());
+    return *e;
+  };
+  const DeviceId eq = test_blocks::addModule(s, f.lead, "eq");
+  DeviceId band[2];
+  for (int i = 0; i < 2; ++i) band[i] = run(ops::addBand(*s.current(), s.ids(), eq, 0, 4, i == 0 ? 300.0 : 700.0, i == 0 ? 12.0 : -18.0)).devices.at(0);
+  const fs::path dir = freshDir("dynamic_band");
+  auto link = makeLink(f.snap(), dir);
+  [[maybe_unused]] const ListenerId sub = s.subscribe([&](const StoreEvent& e) { link->onDocumentChange(e); });
+  const Ticks to = 2 * kTicksPerWhole;
+  const Channels still = master(*link, *f.snap(), to);
+  for (const DeviceId b : band) run(ops::setBandDynamic(*s.current(), s.ids(), b, true, -50.0));
+  const DeviceId in = bandInfo(*s.current(), band[1])->sidechain;
+  std::vector<ops::CableSource> from = ops::cableSources(*s.current(), f.lead, in);
+  std::erase_if(from, [&](const ops::CableSource& c) { return c.track != f.mos; });
+  REQUIRE_FALSE(from.empty());
+  run(ops::setCableSource(*s.current(), s.ids(), &playback_fixture::unitsLibrary(), in, std::string(kMainPort), from.front().ends));
+  link->flush();
+  const Channels live = master(*link, *f.snap(), to);
+  REQUIRE(s.dispatch(SetTrackFrozen{f.lead, true}).ok());
+  link->flush();
+  REQUIRE(link->waitForFreeze());
+  REQUIRE_MESSAGE(link->freezeStatus(f.lead).state == app::FreezeState::Ready, link->freezeStatus(f.lead).error);
+  REQUIRE(link->frozenSlot(f.lead) != app::ProjectLink::kNoSlot);
+  const double same = nullDb(live, master(*link, *f.snap(), to)), other = nullDb(live, still);
+  MESSAGE("frozen vs live " << same << " dB; static bands vs dynamic " << other << " dB");
+  CHECK(same <= -100.0);
+  CHECK(other > -20.0);
+  // The one that moves it turns: rendered again, and the same again.
+  const uint64_t renders = link->freezeService()->stats().started;
+  REQUIRE(s.dispatch(RemoveNotes{ClipRef{f.mos, f.mosClip}, {keyOf(*findTrackPtr(*f.snap(), f.mos)->clips.front().clip->notes.begin())}}).ok());
+  link->flush();
+  REQUIRE(link->waitForFreeze());
+  CHECK(link->freezeService()->stats().started == renders + 1);
+  auto plain = makeLink(f.snap(), dir, false);  // the same document, every track live
+  const double again = nullDb(master(*plain, *f.snap(), to), master(*link, *f.snap(), to));
+  MESSAGE("… and after an edit of the sidechain's track " << again << " dB");
+  CHECK(again <= -100.0);
   link.reset();
   fs::remove_all(dir);
 }
@@ -1136,6 +1186,44 @@ TEST_CASE("FZ.5: a frozen track with a Send X block still feeds the return, befo
     r.ready(r.f.lead);
     CHECK(nullDb(echo, r.of(r.f.echo)) <= -100.0);
     CHECK(nullDb(all, master(*r.link, *r.f.snap(), r.kTo)) <= -100.0);
+  }
+}
+
+TEST_CASE("VS.11: a frozen track with a dynamic band holds what its sidechain heard through an Audio In or a Send X") {
+  // Mos's band turns 18 dB down with the sound of track `source`, which is Lead's by another way than a cable from it.
+  const auto band = [](playback_fixture::Fixture& f, TrackId source) {
+    DocumentStore& s = f.store;
+    const auto run = [&](const ops::EditResult& e) {
+      REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+      REQUIRE(s.dispatch(e->command).ok());
+      return *e;
+    };
+    const DeviceId eq = test_blocks::addModule(s, f.mos, "eq");
+    const DeviceId b = run(ops::addBand(*s.current(), s.ids(), eq, 0, 4, 300.0, -18.0)).devices.at(0);
+    run(ops::setBandDynamic(*s.current(), s.ids(), b, true, -34.0));
+    const DeviceId in = bandInfo(*s.current(), b)->sidechain;
+    std::vector<ops::CableSource> from = ops::cableSources(*s.current(), f.mos, in);
+    std::erase_if(from, [&](const ops::CableSource& c) { return c.track != source; });
+    REQUIRE_FALSE(from.empty());
+    run(ops::setCableSource(*s.current(), s.ids(), &playback_fixture::unitsLibrary(), in, std::string(kMainPort), from.front().ends));
+  };
+  SUBCASE("a track that hears Lead") {
+    FreezeRig r("dynamic_in", [&](playback_fixture::Fixture& f) {
+      Wire w;
+      w.mixerOut = f.lead;
+      band(f, listener(f.store, w));
+    });
+    r.check(r.f.mos, SetTrackVolume{r.f.lead, -15.0f});
+  }
+  SUBCASE("a return that Lead's Send X feeds") {
+    DeviceId gain;
+    FreezeRig r("dynamic_send", [&](playback_fixture::Fixture& f) {
+      REQUIRE(f.store.dispatch(SetSendLevel{f.lead, f.echo, kMinVolumeDb}).ok());
+      gain = test_blocks::addModule(f.store, f.lead, "utility");
+      (void)busBlock(f.store, f.lead, true, f.echo);
+      band(f, f.echo);
+    });
+    r.check(r.f.mos, quieter(*r.f.snap(), gain));
   }
 }
 

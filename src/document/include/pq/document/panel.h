@@ -306,7 +306,9 @@ bool panelBinds(const Panel& p, DeviceId d) noexcept;
 //   Signal  "scope", "spectrum", "spectrogram",       signal_tap(transport.beat, note, x[0], x[1]): the analysis feed's
 //           "meter", "response" (EQ.4: slot 1 too,    four channels (note: the lowest voice's Hz in a voice context, else 0)
 //           the input spectrum), "transfer" (DY.3:
-//           its group's In: the live level's dot)
+//           its group's In: the live level's dot),
+//           "bandgain" (VS.11: the share a dynamic
+//           EQ band applies now)
 // The tap's slot is LowerOptions::metaSlotOf(device, tapPath(kind, port), 0), listed in LoweredProject::metaResources
 // (type "", VoiceTap / SignalTap). Several displays of one output share one tap.
 // MX.2 TRACE TAPS: a "scope" element whose slots 0 and 1 (and 2, …) are all Signals shows several signals on ONE time

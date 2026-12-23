@@ -89,6 +89,12 @@ public:
   void look() noexcept { w_.look.look(); }
   void arrived() { w_.look.arrived(); }  // its display is on screen again (tap_activity.h)
 
+  // VS.11: how many frames after its place in the song (the engine's beat) a sound arrives where the tap is: the
+  // latency before it, as the compensation has it (engine::latency_plan.h; negative with a Track Delay ahead of time).
+  // What frame f says belongs to the beat of frame f - latency(). Any thread.
+  void setLatency(float frames) noexcept { latency_.store(frames, std::memory_order_relaxed); }
+  float latency() const noexcept { return latency_.load(std::memory_order_relaxed); }
+
   // ---- writer (audio thread) ----
   // Copies `frames` frames of `numCh` planar channels (tap channels beyond numCh repeat the last one). Nothing when no
   // reader is interested. RT-safe: no allocation, no locks, bounded (frames · channels copies).
@@ -233,6 +239,7 @@ private:
   const uint32_t channels_, capacity_, mask_, maxWrite_;
   std::atomic<int32_t> readers_{0}, lease_{0};
   AlignedBuffer<float> buf_;
+  std::atomic<float> latency_{0.0f};  // (written when the compensation is planned again)
   struct alignas(kHotLineSeparation) Writer {
     Writer(std::shared_ptr<TapActivity> a, uint32_t channels) : look(std::move(a)), at(channels) {}
     std::atomic<uint64_t> written{0};

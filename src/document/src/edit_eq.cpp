@@ -84,6 +84,44 @@ std::vector<DeviceId> groupsOf(const std::vector<BandInfo>& bands) {
   return out;
 }
 
+// `as`: kStereoInputSetting's value; 0: none.
+Status declareInput(Steps& k, DeviceId group, double as) {
+  const Device* g = findDevice(k.doc(), group).device;
+  if (g == nullptr) return ok();
+  const DeviceValue* now = g->setting(kStereoInputSetting);
+  if ((now != nullptr ? now->value : 0.0) == as) return ok();
+  return k.add(SetDeviceSetting{group, std::string(kStereoInputSetting), as != 0.0 ? std::optional<double>(as) : std::nullopt});
+}
+// How `eq` reads its input (lanes.h kStereoInputSetting): as a stereo pair in L/R and M/S (FD.5: mono lanes are refused), as one or as
+// mono lanes each by itself while a band is dynamic (VS.11). Only the EQ declares it, never a band inside: it runs once per
+// stereo lane as a whole.
+Status declareInput(Steps& k, DeviceId eq) {
+  const std::optional<EqInfo> e = eqInfo(k.doc(), eq);
+  if (!e) return notFound("EQ not found");
+  const Device* mode = findDevice(k.doc(), e->mode).device;
+  bool dynamic = false;
+  for (const std::vector<BandInfo>& bands : e->bands)
+    for (const BandInfo& b : bands) {
+      dynamic = dynamic || b.isDynamic;
+      if (b.listen.valid()) PQ_DOC_TRY(declareInput(k, b.group, 0.0));
+    }
+  return declareInput(k, eq, mode != nullptr && valueBlockUnits(*mode) >= 0.5 ? 1.0 : dynamic ? kPairOrMonoLanes : 0.0);
+}
+// VS.11 (modules_eq.h "DYNAMIC BAND"): every band of `eq` that can listen hears its chain's In: the cable is laid where it is
+// missing (a band just made dynamic, one copied into the chain). A band that is static again keeps its own: it costs nothing.
+Status layListening(Steps& k, IdSource& ids, DeviceId eq) {
+  const std::optional<EqInfo> e = eqInfo(k.doc(), eq);
+  if (!e) return notFound("EQ not found");
+  for (uint32_t c = 0; c < 2; ++c)
+    for (const BandInfo& b : e->bands[c]) {
+      if (!b.listen.valid()) continue;
+      const WireList& wires = wiresOf(k.doc());
+      if (std::none_of(wires.begin(), wires.end(), [&](const Wire& w) { return !w.toMixer() && w.to == b.listen && w.param == kMainPort && !w.normal; }))
+        PQ_DOC_TRY(k.add(AddWire{seriesWire(ids, e->chain[c], kGroupInPort, b.listen, kMainPort)}));
+    }
+  return ok();
+}
+
 double frequencyOf(const Project& p, const BandInfo& b) {
   const Device* f = findDevice(p, b.frequency).device;
   return f != nullptr ? valueBlockUnits(*f) : 0.0;
@@ -115,6 +153,34 @@ Result<std::pair<EqInfo, uint32_t>> bandAt(const Project& p, DeviceId band) {
   std::optional<std::pair<EqInfo, uint32_t>> e = eqOfBand(p, band);
   if (!e) return invalid("not a band of an EQ");
   return std::move(*e);
+}
+
+}  // namespace
+
+namespace {
+
+// VS.11: band `band` was made dynamic or static (or got a type that is): how many Stages it may have, what its input declares, its
+// own panel, its EQ's strip.
+Status showDynamics(Steps& k, DeviceId band) {
+  const std::optional<BandInfo> b = bandInfo(k.doc(), band);
+  if (!b) return notFound("band not found");
+  if (const Device* s = findDevice(k.doc(), b->stages).device; s != nullptr && s->curve(kValueParam) != nullptr) {
+    const dsp::Curve range = bandStagesCurve(b->isDynamic);
+    if (const double now = valueBlockUnits(*s); !(*s->curve(kValueParam) == range)) {
+      PQ_DOC_TRY(k.add(SetParamCurve{b->stages, std::string(kValueParam), range}));
+      PQ_DOC_TRY(setUnits(k, b->stages, b->isDynamic ? 1.0 : now));
+    }
+  }
+  const Device* g = findDevice(k.doc(), band).device;
+  if (g->panel) {
+    Panel after = layBandPanel(*g->panel, *b);
+    if (!(after == *g->panel)) PQ_DOC_TRY(k.add(SetGroupPanel{band, std::make_shared<const Panel>(std::move(after))}));
+  }
+  if (const std::optional<std::pair<EqInfo, uint32_t>> at = eqOfBand(k.doc(), band)) {
+    PQ_DOC_TRY(declareInput(k, at->first.group));
+    return relayPanel(k, at->first.group);
+  }
+  return declareInput(k, band, b->isDynamic ? kPairOrMonoLanes : 0.0);  // (alone: it declares its input itself)
 }
 
 }  // namespace
@@ -170,6 +236,7 @@ EditResult removeBand(const Project& p, IdSource& ids, DeviceId band) {
   for (const BandInfo& b : e.bands[c])
     if (b.group != band) order.push_back(b.group);
   PQ_DOC_TRY(relaySeries(k, ids, e.chain[c], order));
+  PQ_DOC_TRY(declareInput(k, e.group));
   PQ_DOC_TRY(relayPanel(k, e.group));
   batchOf(out).commands = std::move(k.commands);
   return out;
@@ -182,6 +249,7 @@ EditResult setBandType(const Project& p, DeviceId band, uint32_t type) {
   Edit out = makeEdit("Band Type");
   Steps k(p);
   PQ_DOC_TRY(setUnits(k, b->type, static_cast<double>(type)));
+  if (b->dynamic.valid()) PQ_DOC_TRY(showDynamics(k, band));  // (VS.11: a type without a gain is static)
   batchOf(out).commands = std::move(k.commands);
   return out;
 }
@@ -190,6 +258,7 @@ EditResult setBandStages(const Project& p, DeviceId band, uint32_t stages) {
   const std::optional<BandInfo> b = bandInfo(p, band);
   if (!b || !b->stages.valid()) return invalid("not a band with Stages");
   if (stages < 1 || stages > 64) return invalid("a band has 1 … 64 stages");
+  if (b->isDynamic && stages > 1) return invalid(std::string(kBandOneStage));
   Edit out = makeEdit("Band Stages");
   Steps k(p);
   PQ_DOC_TRY(setUnits(k, b->stages, static_cast<double>(stages)));
@@ -203,9 +272,6 @@ EditResult setEqMode(const Project& p, IdSource& ids, DeviceId eq, EqMode mode) 
   Edit out = makeEdit("EQ Mode");
   Steps k(p);
   PQ_DOC_TRY(setUnits(k, e->mode, static_cast<double>(mode)));
-  // FD.5 (lanes.h kStereoInputSetting): L/R and M/S read the input as a stereo pair — refused on a lane cable.
-  if (const Device* g = findDevice(p, eq).device; g != nullptr && (g->setting(kStereoInputSetting) != nullptr) != (mode != EqMode::Stereo))
-    PQ_DOC_TRY(k.add(SetDeviceSetting{eq, std::string(kStereoInputSetting), mode != EqMode::Stereo ? std::optional<double>(1.0) : std::nullopt}));
   if (mode != EqMode::Stereo && e->bands[1].empty() && !e->bands[0].empty()) {
     // The first split: chain B starts as a copy of chain A.
     const Track* track = findDevice(p, eq).track;
@@ -224,6 +290,42 @@ EditResult setEqMode(const Project& p, IdSource& ids, DeviceId eq, EqMode mode) 
     }
     PQ_DOC_TRY(relaySeries(k, ids, e->chain[1], copies));
     PQ_DOC_TRY(relayPanel(k, eq));
+  }
+  PQ_DOC_TRY(layListening(k, ids, eq));
+  PQ_DOC_TRY(declareInput(k, eq));
+  batchOf(out).commands = std::move(k.commands);
+  return out;
+}
+
+EditResult setBandDynamic(const Project& p, IdSource& ids, DeviceId band, bool on, std::optional<double> thresholdDb) {
+  std::optional<BandInfo> b = bandInfo(p, band);
+  if (!b) return invalid("not a band");
+  if (thresholdDb && !std::isfinite(*thresholdDb)) return invalid("a threshold is finite");
+  Edit out = makeEdit(on ? "Dynamic Band" : "Static Band");
+  Steps k(p);
+  if (on && !b->dynamic.valid()) {
+    // Its filter: what drives its Out, one cable from a block inside it.
+    const Wire* last = nullptr;
+    uint32_t n = 0;
+    for (const Wire& w : wiresOf(p))
+      if (!w.toMixer() && w.to == band && w.param == kGroupOutPort) last = &w, ++n;
+    if (n != 1 || last->fromNoteSource() || last->from == band || !b->q.valid() || !b->gain.valid() || !b->type.valid())
+      return invalid("This band was rebuilt inside: it can't be made dynamic.");
+    const Device* type = findDevice(p, b->type).device;
+    if (!bandTypeHasGain(static_cast<uint32_t>(std::lround(std::clamp(valueBlockUnits(*type), 0.0, 7.0)))))
+      return invalid("Only a Bell, a Low Shelf or a High Shelf can be dynamic.");
+    const BlockSet set = bandDynamicsBlocks(ids, *b, last->from, last->port);
+    PQ_DOC_TRY(k.add(RemoveWire{last->id}));
+    PQ_DOC_TRY(k.addBlocks(findDevice(p, band).track->id, set));
+    for (const DevicePtr& d : set.devices) out.devices.push_back(d->id);
+    b = bandInfo(k.doc(), band);
+  } else if (b->dynamic.valid()) {
+    PQ_DOC_TRY(setUnits(k, b->dynamic, on ? 1.0 : 0.0));
+  }
+  if (thresholdDb && b->threshold.valid()) PQ_DOC_TRY(setUnits(k, b->threshold, std::clamp(*thresholdDb, kBandThresholdMinDb, 0.0)));
+  if (!k.commands.empty()) {
+    if (const std::optional<std::pair<EqInfo, uint32_t>> at = eqOfBand(k.doc(), band)) PQ_DOC_TRY(layListening(k, ids, at->first.group));
+    PQ_DOC_TRY(showDynamics(k, band));
   }
   batchOf(out).commands = std::move(k.commands);
   return out;

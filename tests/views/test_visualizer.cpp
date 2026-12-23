@@ -1535,7 +1535,7 @@ TEST_CASE("visualizer pictures" * doctest::test_suite("slow")) {
     auto shell = Shell::create(d.tree(), ctx);
     REQUIRE(shell.ok());
     TestVisualizerPort port;
-    static constexpr const char* kSounds[8] = {"Drums", "Bass", "Pad", "Keys", "Lead", "Vocals", "Texture", "Reverb"};
+    static constexpr const char* kNames[8] = {"Drums", "Bass", "Pad", "Keys", "Lead", "Vocals", "Texture", "Reverb"};
     doc::forEachTrack(*ctx.doc(), [&](const doc::Track& t, const doc::Track* parent) {
       if (t.kind == doc::TrackKind::Master) return;
       VisualizerSource v;
@@ -1546,7 +1546,7 @@ TEST_CASE("visualizer pictures" * doctest::test_suite("slow")) {
       v.rgb = t.colour.rgb;
       v.group = t.kind == doc::TrackKind::Group;
       v.isReturn = t.kind == doc::TrackKind::Return;
-      vtest::print(port.store, v.source, 1, kSounds[v.source % 8], 0.0, 40.0);
+      vtest::print(port.store, v.source, 1, kNames[v.source % 8], 0.0, 40.0);
       port.list.push_back(v);
     });
     ctx.setVisualizerPort(&port);

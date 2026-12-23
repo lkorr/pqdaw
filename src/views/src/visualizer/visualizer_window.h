@@ -28,6 +28,8 @@
 #include "pq/ui/overlay.h"
 #include "pq/views/view_context.h"
 #include "pq/views/visualizer_port.h"
+#include "band_history.h"
+#include "band_level.h"
 #include "highlight_readout.h"
 #include "print_pane.h"
 #include "source_colours.h"
@@ -36,6 +38,10 @@
 #include "source_eq.h"
 #include "tool_strip.h"
 #include "turn_view.h"
+
+namespace pq::views::panel {
+struct PickedSource;  // panel/cable_source.h
+}
 
 namespace pq::views::visualizer {
 
@@ -116,6 +122,7 @@ public:
   ToolStrip& tools() const noexcept { return *tools_; }
   EqLines& lines() const noexcept { return *lines_; }
   EqBrushTool& brush() const noexcept { return *brush_; }
+  const BandHistory& bands() const noexcept { return bands_; }
   TurnView& turn() const noexcept { return print_->turn(); }
   // Shows `track` alone, or everything when it is the master's, with the EQ Line tool in hand and `eq` as the one it draws on
   // (invalid: the track's own choice). A highlight stays. A track that is not in the list yet: as soon as it is.
@@ -124,6 +131,7 @@ public:
   doc::PaintTarget target() const;
 
   void onFrame(double now) override;
+  void onTimer(uint32_t id) override;
   bool onKey(const ui::KeyEvent& e) override;
   ui::InfoText info() const override;
 
@@ -142,6 +150,11 @@ private:
   void choose(const doc::PaintTarget& t);
   std::optional<EqChip::Text> eqText(const doc::PaintTarget& t, const std::string& refusal) const;
   void openEqMenu(ui::Vec2 at);
+  // VS.11
+  void followBands();                    // the dynamic bands of the EQ that is painted on, while the window is on the screen
+  void openSourceMenu(ui::Vec2 at);      // what the selected line listens to
+  void listenTo(const doc::PaintBand& b, const std::optional<panel::PickedSource>& source);
+  std::optional<Loudness> loudAt(const doc::PaintTarget& t, const LevelBand& band, double from, double to) const;
   void settle();     // drawOn's track, once it is in the list
   void picked();     // the legend: something else is to be shown
   void changedElsewhere();  // refresh() for what was not done in this window: a solo, a deletion
@@ -166,10 +179,14 @@ private:
   std::vector<Oklch> shownColours_;
   ViewContext::Subscription docSub_;
   ToolStrip* tools_ = nullptr;
+  BandHistory bands_{ctx_};                    // VS.11: what the dynamic ones do and did
+  uint32_t bandTimer_ = 0;
+  std::vector<LevelSource> levels_;        // … and what is heard of the sources that are drawn
   std::unique_ptr<EqLines> lines_;
   std::unique_ptr<EqBrushTool> brush_;
   ui::Toggle* turns_[3] = {};
   PlotMode put_ = PlotMode::Find;  // the paint tool that was put away while the picture is turned
+  doc::TrackId roomOf_;            // whose EQ the strip has room for (ToolStrip::setDynamicThere)
   ui::UiTree* observing_ = nullptr;
   SourceEqs eqs_;
   PaintedOn on_;                           // whose chain what is drawn goes through
