@@ -278,6 +278,7 @@ std::string BugReporter::firstShotContext(const BugWindowInfo& info) {
                   static_cast<unsigned long long>(j.published), static_cast<unsigned long long>(j.stale),
                   static_cast<unsigned long long>(j.errors));
     s += b;
+    s += link_->describeLiveInput();
     if (const std::string e = link_->lastError(); !e.empty()) s += "- engine last error: " + e + "\n";
   }
   s += "\n## Recent input\n\n(oldest first; seconds before the first shot. Pointer moves are not logged.)\n\n";

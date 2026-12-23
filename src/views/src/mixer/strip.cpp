@@ -176,7 +176,7 @@ void MixerController::openMidiInMenu(Widget& chooser, doc::TrackId id) {
   std::vector<std::string> ports{std::string(doc::kComputerKeyboardPort)};
   if (AudioPrefsPort* prefs = ctx.audioPrefs())
     for (const MidiPortEntry& m : prefs->midiInputs())
-      if (m.connected || m.enabled) ports.push_back(m.name);
+      if (m.track) ports.push_back(m.name);
   if (cur.kind == doc::MidiInputKind::Port && std::find(ports.begin(), ports.end(), cur.port) == ports.end())
     ports.push_back(cur.port);  // a port that is not connected now stays visible (and chosen)
   for (const std::string& name : ports) {

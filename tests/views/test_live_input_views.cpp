@@ -179,9 +179,10 @@ TEST_CASE("mixer view: a MIDI strip's input section edits MIDI From, channel, no
   const size_t h0 = f.ctx.store().history().cursor();
 
   Menu* m = f.openMenu(s->midiIn());
-  // All Ins, Computer Keyboard, the connected or enabled ports (KeyStep, loopMIDI, Launchkey), ─, No Input.
+  // All Ins, Computer Keyboard, the ports with Track on (Launchkey, KeyStep; AQ.15: not the Launchkey's second), ─, No Input.
   CHECK(m->items()[0].label == "All Ins");
   CHECK(m->items()[0].checked);
+  CHECK(std::none_of(m->items().begin(), m->items().end(), [](const MenuItem& i) { return i.label.find("MIDIIN2") != std::string::npos; }));
   m->choose(f.itemOf(m, "Arturia KeyStep 37"));
   f.d.step();
   CHECK(f.track("Piano").mixer.midiIn.kind == doc::MidiInputKind::Port);

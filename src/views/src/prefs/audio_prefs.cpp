@@ -50,8 +50,8 @@ bool parseAudioDriverType(std::string_view key, AudioDriverType& out) noexcept {
 
 FakeAudioPrefsPort FakeAudioPrefsPort::studio() {
   FakeAudioPrefsPort p;
-  p.midi = {{"Arturia KeyStep 37", true, true, 2.0f}, {"loopMIDI Port", true, false, 2.0f},
-            {"Launchkey 49 MIDI", false, true, 12.0f}};  // T6.4
+  p.midi = {{"Launchkey MK2 49", true, true, true, 2.0f}, {"MIDIIN2 (Launchkey MK2 49)", true, false, true, 2.0f},
+            {"Arturia KeyStep 37", false, true, false, 12.0f}};  // T6.4
   p.mts.available = true;  // VP.11: LibMTS installed, the master off
   Driver asio{AudioDriverType::Asio, {}, {}, {}};
   asio.outputs = {{"Focusrite USB ASIO", "Focusrite USB ASIO", 2, 2, false},
@@ -1015,6 +1015,7 @@ void PreferencesWindow::buildMidiTab(Widget& body) {
     auto& t = head.add<Label>("title", "MIDI Input Ports", FontRoleId::BodyStrong, TextTone::Primary);
     t.setWidth(Length::flex());
     head.add<Label>("track", "Track", FontRoleId::Small, TextTone::Secondary).setWidth(Length::fixed(48));
+    head.add<Label>("remote", "Remote", FontRoleId::Small, TextTone::Secondary).setWidth(Length::fixed(56));  // AQ.15
     head.add<Label>("bend", "Bend", FontRoleId::Small, TextTone::Secondary).setWidth(Length::fixed(84));
     head.add<Label>("mpe", "MPE", FontRoleId::Small, TextTone::Secondary).setWidth(Length::fixed(64));  // VP.10
     w.add<Divider>();
@@ -1143,7 +1144,8 @@ void PreferencesWindow::updateMidi() {
   midiShown_ = ports;
   if (sameNames && !ports.empty() && midiRows_.size() == ports.size()) {  // only the switches changed: no rebuild
     for (size_t i = 0; i < ports.size(); ++i) {
-      midiRows_[i].track->setOn(ports[i].enabled);
+      midiRows_[i].track->setOn(ports[i].track);
+      midiRows_[i].remote->setOn(ports[i].remote);
       int32_t sel = 1;
       for (int32_t k = 0; k < static_cast<int32_t>(std::size(kBendChoices)); ++k)
         if (kBendChoices[k] == ports[i].bendSemitones) sel = k;
@@ -1171,9 +1173,14 @@ void PreferencesWindow::updateMidi() {
     auto& l = r.add<Label>("name", m.connected ? m.name : m.name + " (not connected)", FontRoleId::Small,
                            m.connected ? TextTone::Primary : TextTone::Secondary);
     l.setWidth(Length::flex());
-    auto& t = r.add<Toggle>("track", "Track", ToggleStyle::Accent, m.enabled);
+    auto& t = r.add<Toggle>("track", "Track", ToggleStyle::Accent, m.track);
     t.setWidth(Length::fixed(48));
-    t.setInfo("Track", "On: this port's notes play into the tracks that listen to it (All Ins, or this port by name).");
+    t.setInfo("Track", "On: this port's notes play into the tracks that listen to it (All Ins, or this port by name). Off at "
+                       "first for a device's second port (MIDIIN2): keyboards talk to a DAW there, in messages that are no "
+                       "notes to play.");
+    auto& re = r.add<Toggle>("remote", "Remote", ToggleStyle::Accent, m.remote);
+    re.setWidth(Length::fixed(56));
+    re.setInfo("Remote", "On: this port's knobs, faders and pads move what they are mapped to, and can be mapped (Ctrl+M).");
     std::vector<std::string> items;
     int32_t sel = 1;
     for (int32_t k = 0; k < static_cast<int32_t>(std::size(kBendChoices)); ++k) {
@@ -1189,29 +1196,24 @@ void PreferencesWindow::updateMidi() {
                       "controller. On: every channel but 1 is a note channel (bend range 48), channel 1 bends them all.");
     const std::string name = m.name;
     // The port's listener refreshes the tab (a rebuild may destroy these controls): read first, then apply.
-    auto apply = [this, name](const bool* on, const float* bend, const MidiMpe* mpe) {
-      bool o = false;
-      float be = 2.0f;
-      MidiMpe mo = MidiMpe::Auto;
-      for (const MidiRow& row : midiRows_)
-        if (row.name == name) {
-          o = row.track->on();
-          be = kBendChoices[std::max(0, row.bend->index())];
-          mo = static_cast<MidiMpe>(std::clamp(row.mpe->index(), 0, 2));
-        }
-      port_.setMidiInput(name, on ? *on : o, bend ? *bend : be, mpe ? *mpe : mo);
+    auto apply = [this, name](auto&& change) {
+      const auto it = std::find_if(midiShown_.begin(), midiShown_.end(), [&](const MidiPortEntry& e) { return e.name == name; });
+      if (it == midiShown_.end()) return;
+      MidiPortEntry to = *it;
+      change(to);
+      port_.setMidiInput(to);
     };
-    t.onToggle = [apply](bool on) { apply(&on, nullptr, nullptr); };
+    t.onToggle = [apply](bool on) { apply([on](MidiPortEntry& e) { e.track = on; }); };
+    re.onToggle = [apply](bool on) { apply([on](MidiPortEntry& e) { e.remote = on; }); };
     b.onChange = [apply](int32_t k) {
       if (k < 0 || k >= static_cast<int32_t>(std::size(kBendChoices))) return;
-      apply(nullptr, &kBendChoices[k], nullptr);
+      apply([k](MidiPortEntry& e) { e.bendSemitones = kBendChoices[k]; });
     };
     mp.onChange = [apply](int32_t k) {
       if (k < 0 || k > 2) return;
-      const auto mo = static_cast<MidiMpe>(k);
-      apply(nullptr, nullptr, &mo);
+      apply([k](MidiPortEntry& e) { e.mpe = static_cast<MidiMpe>(k); });
     };
-    midiRows_.push_back({m.name, &t, &b, &mp});
+    midiRows_.push_back({m.name, &t, &re, &b, &mp});
   }
   markDirty();
 }

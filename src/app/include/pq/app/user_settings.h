@@ -20,7 +20,9 @@
 //     "library": { "folders": ["C:\\Samples"], "userLibrary": "D:\\pqdaw User Library",   (T5.10, T5.x-library-prefs)
 //                  "samplesFolder": "E:\\Samples" }                                         (T5.x-samples-folder)
 //     "plugins": { "folders": ["D:\\VST3"] } (VP.3: scanned besides the default VST3 / CLAP folders)
-//     "midi": { "inputs": [ { "name": "Arturia KeyStep 37", "enabled": true, "bend": 2 } ] }     (T6.4)
+//     "midi": { "inputs": [ { "name": "Arturia KeyStep 37", "track": true, "remote": false, "bend": 12, "mpe": "auto" } ] }
+//               (T6.4; AQ.15: only the ports whose settings the user changed; a key left out: the port's default,
+//                midi_input.h defaultMidiPort)
 //     "mtsEsp": { "master": true }   (VP.11: Preferences → MIDI → MTS-ESP Master; registered at startup when on)
 //   }
 //

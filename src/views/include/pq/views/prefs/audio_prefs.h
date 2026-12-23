@@ -41,12 +41,13 @@
 //   │         │   [Add Folder…] [Remove]                                         │
 //
 // T6.4: a MIDI tab (Live's Link, Tempo & MIDI → MIDI Ports): every input port the system shows or the settings remember,
-// with its "Track" switch (its notes reach the tracks that listen) and its pitch-bend range:
+// with its "Track" switch (its notes reach the tracks that listen), its "Remote" switch (AQ.15: its controllers move what
+// they are mapped to) and its pitch-bend range. A device's second port starts with Track off (pq/app/midi_input.h):
 //
-//   │ MIDI    │ MIDI Input Ports                          Track   Bend           │
-//   │         │   Arturia KeyStep 37                       [On]   [±2 st ▾]      │
-//   │         │   loopMIDI Port                            [Off]  [±2 st ▾]      │
-//   │         │   Launchkey 49 (not connected)             [On]   [±12 st ▾]     │
+//   │ MIDI    │ MIDI Input Ports                   Track  Remote  Bend           │
+//   │         │   Launchkey MK2 49                  [On]   [On]   [±2 st ▾]      │
+//   │         │   MIDIIN2 (Launchkey MK2 49)        [Off]  [On]   [±2 st ▾]      │
+//   │         │   Arturia KeyStep 37 (not connected) [On]  [Off]  [±12 st ▾]     │
 //   │         │ Computer MIDI Keyboard: the control bar's button (A W S E D … play degrees; Z / X equave; C / V velocity)
 //
 // VP.11: below it, MTS-ESP (pq/app/mts_esp.h): the master switch (greyed with the reason while LibMTS is not installed;
@@ -204,8 +205,9 @@ struct MtsEspState {
 // T6.4: one MIDI input port (Preferences → MIDI).
 struct MidiPortEntry {
   std::string name;
-  bool connected = false;        // the system shows it now (else: remembered from the settings)
-  bool enabled = false;          // "Track": its notes reach the tracks
+  bool connected = false;        // the system shows it now (else: remembered, its settings were changed)
+  bool track = false;            // "Track": its notes reach the tracks
+  bool remote = false;           // "Remote" (AQ.15): its controllers move what they are mapped to, and can be learned
   float bendSemitones = 2.0f;    // pitch-bend range
   MidiMpe mpe = MidiMpe::Auto;   // VP.10
   bool operator==(const MidiPortEntry&) const = default;
@@ -283,9 +285,7 @@ public:
   virtual void setListener(std::function<void()> fn) = 0;
   // T6.4: MIDI input ports (connected and remembered); the strip's MIDI From chooser lists them too.
   virtual std::vector<MidiPortEntry> midiInputs() { return {}; }
-  virtual void setMidiInput(const std::string& name, bool enabled, float bendSemitones, MidiMpe mpe) {
-    (void)name, (void)enabled, (void)bendSemitones, (void)mpe;
-  }
+  virtual void setMidiInput(const MidiPortEntry& to) { (void)to; }  // the settings of the port of that name
   // VP.11: the MTS-ESP master (Preferences → MIDI → MTS-ESP): its state, the switch (applied and saved at once) and
   // Reinitialise (after a refusal with canReinitialise).
   virtual MtsEspState mtsEsp() { return MtsEspState{.message = "MTS-ESP is not available here"}; }
@@ -367,13 +367,9 @@ public:
   }
   void setListener(std::function<void()> fn) override { listener = std::move(fn); }
   std::vector<MidiPortEntry> midiInputs() override { return midi; }
-  void setMidiInput(const std::string& name, bool enabled, float bendSemitones, MidiMpe mpe) override {
+  void setMidiInput(const MidiPortEntry& to) override {
     for (MidiPortEntry& m : midi)
-      if (m.name == name) {
-        m.enabled = enabled;
-        m.bendSemitones = bendSemitones;
-        m.mpe = mpe;
-      }
+      if (m.name == to.name) m = to;
     if (listener) listener();
   }
 
@@ -453,6 +449,7 @@ public:
   struct MidiRow {
     std::string name;
     ui::Toggle* track = nullptr;
+    ui::Toggle* remote = nullptr;  // AQ.15
     ui::Dropdown* bend = nullptr;
     ui::Dropdown* mpe = nullptr;  // VP.10: Auto | Off | On
   };

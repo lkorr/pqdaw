@@ -309,31 +309,42 @@ TEST_CASE("render: library-prefs (the Library tab: location, three Places, one s
   checkGolden("library-prefs");
 }
 
-TEST_CASE("prefs: the MIDI tab lists the ports (connected and remembered); Track, Bend and MPE apply at once") {
+TEST_CASE("prefs: the MIDI tab lists the ports (connected and remembered); Track, Remote, Bend and MPE apply at once") {
   Prefs p;
   PreferencesWindow& w = p.open();
   w.showTab(PreferencesWindow::Tab::Midi);
   CHECK(w.tab() == PreferencesWindow::Tab::Midi);
   p.d.step();
   REQUIRE(w.midiRows().size() == 3);
-  CHECK(w.midiRows()[0].name == "Arturia KeyStep 37");
+  CHECK(w.midiRows()[0].name == "Launchkey MK2 49");
   CHECK(w.midiRows()[0].track->on());
   CHECK_FALSE(w.midiRows()[1].track->on());
-  // Through real dispatch: a click on loopMIDI's Track switch turns it on.
-  const IRect r = w.midiRows()[1].track->rect();
-  p.d.click({static_cast<float>(r.x + r.w / 2), static_cast<float>(r.y + r.h / 2)});
-  CHECK(p.port.midi[1].enabled);
+  CHECK(w.midiRows()[1].remote->on());
+  CHECK_FALSE(w.midiRows()[2].remote->on());
+  // Through real dispatch: a click on the second port's Track switch turns it on; its Remote switch goes by itself.
+  auto click = [&](const Widget* t) {
+    const IRect r = t->rect();
+    p.d.click({static_cast<float>(r.x + r.w / 2), static_cast<float>(r.y + r.h / 2)});
+  };
+  click(w.midiRows()[1].track);
+  CHECK(p.port.midi[1].track);
+  CHECK(p.port.midi[1].remote);
   CHECK(w.midiRows()[1].track->on());
+  click(w.midiRows()[1].remote);
+  CHECK(p.port.midi[1].track);
+  CHECK_FALSE(p.port.midi[1].remote);
+  CHECK_FALSE(w.midiRows()[1].remote->on());
   // The bend range: ±12 st on the first port.
   p.pick(w.midiRows()[0].bend, p.itemIndex(w.midiRows()[0].bend, "\xC2\xB1" "12 st"));
   CHECK(p.port.midi[0].bendSemitones == 12.0f);
-  CHECK(p.port.midi[0].enabled);
+  CHECK(p.port.midi[0].track);
   // VP.10: the MPE mode, keeping the rest.
   CHECK(p.port.midi[0].mpe == MidiMpe::Auto);
   p.pick(w.midiRows()[0].mpe, p.itemIndex(w.midiRows()[0].mpe, "On"));
   CHECK(p.port.midi[0].mpe == MidiMpe::On);
   CHECK(p.port.midi[0].bendSemitones == 12.0f);
-  CHECK(p.port.midi[0].enabled);
+  CHECK(p.port.midi[0].track);
+  CHECK(p.port.midi[0].remote);
   // A port that went away disappears on the next refresh (the listener).
   p.port.midi.pop_back();
   p.port.listener();

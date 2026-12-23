@@ -239,7 +239,9 @@ pq_fetch_declare(rtmidi
   EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(rtmidi)
 add_library(pq_rtmidi STATIC ${rtmidi_SOURCE_DIR}/RtMidi.cpp)
-target_compile_definitions(pq_rtmidi PUBLIC __WINDOWS_MM__)
+# AQ.15: names as Windows gives them. RtMidi appends the port's place in the device list, so a port had another name after any
+# MIDI device came or went (midi_input.cpp uniquePortNames tells equal devices apart).
+target_compile_definitions(pq_rtmidi PUBLIC __WINDOWS_MM__ RTMIDI_DO_NOT_ENSURE_UNIQUE_PORTNAMES)
 target_include_directories(pq_rtmidi SYSTEM PUBLIC ${rtmidi_SOURCE_DIR})
 target_compile_options(pq_rtmidi PRIVATE /w)
 target_link_libraries(pq_rtmidi PRIVATE winmm)
