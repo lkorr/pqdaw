@@ -766,20 +766,23 @@ TEST_CASE("visualizer land: a held pointer that is far from where it paints has 
   s.brushOf(1.0, 20.0, 0.5);  // (a deep cut lets the land sink away from under it, and the line is there at once)
   const IRect r = s.w->print().rect();
   const Land& land = s.turn().ground();
-  // From a ridge to over the open ground.
+  // From a ridge, where the brush lies at the pointer, to over the open ground.
+  const auto lies = [&](const Land::Place& at) {
+    float ground = -turn::kHeight;
+    for (int i = -4; i <= 4; ++i)
+      for (int k = -4; k <= 4; ++k) ground = std::max(ground, land.cloth(std::clamp(at.F + 0.03f * static_cast<float>(i), -1.0f, 1.0f), std::clamp(at.T + 0.01f * static_cast<float>(k), -1.0f, 1.0f)));
+    return s.turn().projector()(at.F, ground, at.T);
+  };
   Vec2 a{}, b{};
   float most = 0.0f;
   for (float x = static_cast<float>(r.x) + 250.0f; x < static_cast<float>(r.right()) - 250.0f; x += 31.0f)
     for (float y = static_cast<float>(r.y) + 60.0f; y < static_cast<float>(r.bottom()) - 100.0f; y += 23.0f)
-      if (const auto from = land.under({x, y}); from && from->H > 0.0f)
+      if (const auto from = land.under({x, y}); from && from->H > 0.0f && std::fabs(lies(*from).y - y) < 5.0f)
         for (int way = 0; way < 8; ++way) {
           const Vec2 at{x + 150.0f * std::cos(0.7853982f * static_cast<float>(way)), y + 150.0f * std::sin(0.7853982f * static_cast<float>(way))};
           const Land::Place to = land.led(at, *from);
           if (std::fabs(to.F) > 0.95f || std::fabs(to.T) > 0.95f) continue;
-          float ground = -turn::kHeight;
-          for (int i = -4; i <= 4; ++i)
-            for (int k = -4; k <= 4; ++k) ground = std::max(ground, land.cloth(std::clamp(to.F + 0.03f * static_cast<float>(i), -1.0f, 1.0f), std::clamp(to.T + 0.01f * static_cast<float>(k), -1.0f, 1.0f)));
-          if (const float apart = s.turn().projector()(to.F, ground, to.T).y - at.y; apart > most) most = apart, a = {x, y}, b = at;
+          if (const float far = lies(to).y - at.y; far > most) most = far, a = {x, y}, b = at;
         }
   REQUIRE(most > 50.0f);
   const auto lit = [&](Vec2 at) {  // the brightest beside each of 24 px below it
