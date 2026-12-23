@@ -554,7 +554,7 @@ void ArrangementView::onDocument(const doc::StoreEvent& e) {
   // changes no row, lane or tuning: only the edited tracks' nodes (and their groups') are new. Repoint the rows and
   // rebind just those headers, instead of rebuilding every row and rebinding every header and strip (O(tracks) per
   // drag frame: 93 µs at 256 tracks before).
-  if (e.kind != doc::StoreEventKind::Reset && e.changes.paramOnly() && !e.changes.params.empty() &&
+  if (e.kind != doc::StoreEventKind::Reset && e.changes.paramOnly() && !e.changes.params.empty() && e.changes.tunings.empty() &&
       std::all_of(e.changes.params.begin(), e.changes.params.end(), [](const doc::ParamRef& r) {
         return r.kind == doc::ParamKind::TrackVolume || r.kind == doc::ParamKind::TrackPan || r.kind == doc::ParamKind::TrackSolo ||
                r.kind == doc::ParamKind::TrackSend;
@@ -585,8 +585,10 @@ void ArrangementView::onDocument(const doc::StoreEvent& e) {
       // T3.15: breakpoints of existing lanes: only the bands showing those lanes repaint.
       lanesUnchanged = automationOnly = true;
     } else if (c.paramOnly()) {
-      lanesUnchanged = std::none_of(c.params.begin(), c.params.end(),
-                                    [](const doc::ParamRef& r) { return r.kind == doc::ParamKind::TrackMute; });
+      // AQ.21: a tuning's param (a MOS generator, the equave, the stretch) moves the notes' previews and the audio clips
+      // transposed in steps.
+      lanesUnchanged = c.tunings.empty() && std::none_of(c.params.begin(), c.params.end(),
+                                                         [](const doc::ParamRef& r) { return r.kind == doc::ParamKind::TrackMute; });
     } else if (c.metaOnly()) {
       lanesUnchanged = c.clips.empty() && c.locators.empty() && c.tunings.empty() && c.lanes.empty();
     }

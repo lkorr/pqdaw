@@ -121,8 +121,10 @@ struct PreviewTile {
 
 struct Preview {
   doc::ClipPtr clip;                       // keeps the clip alive: the cache key is its address
-  const doc::TuningDef* tuning = nullptr;  // the tuning the pitches were resolved in
-  const void* timeline = nullptr;          // the project timeline a vibrato's period was taken from (key)
+  const doc::TuningDef* tuning = nullptr;  // the tuning the pitches were resolved in (key), in …
+  doc::TuningSlotPtr tuningSlot;           // … this slot. AQ.21: the keys are held: a drag's steps free the one before the
+  std::shared_ptr<const doc::Timeline> timeline;  // last, and the next may be made in its memory. The project timeline a
+                                                  // vibrato's period was taken from (key)
   std::vector<PreviewNote> notes;          // the steady notes, sorted by start
   Ticks maxLength = 0;                     // longest note (range lookups back off by it)
   std::vector<PreviewPath> paths;          // bug-curve-render: the moving notes, sorted by start
@@ -175,7 +177,12 @@ struct AudioTile {
 // (the Steps transpose resolves through the clip's tuning, which is not per-paint work), and its tile.
 struct AudioLayout {
   doc::AudioClipPtr clip;           // key (its address) and keeps it alive
-  const TempoMap* tempo = nullptr;  // key
+  const TempoMap* tempo = nullptr;  // key, in …
+  std::shared_ptr<const doc::Timeline> timeline;  // … this timeline, held as Preview's
+  // AQ.21: the tuning a Steps transpose goes by (key; null: another transpose): it says how fast an unwarped clip reads its
+  // file and what a warped one's rendered waveform is; and its slot, held.
+  const doc::TuningDef* tuning = nullptr;
+  doc::TuningSlotPtr tuningSlot;
   double rate = 48000.0;            // the sample's rate
   int64_t frames = 1;
   uint32_t channels = 1;
@@ -510,7 +517,6 @@ public:
   TimeWarp trackWarp(doc::TrackId track);
   // GR.13: the written ticks whose audio clips may be drawn in the played window [from, to) of `track`'s lane.
   std::pair<Ticks, Ticks> writtenWindow(const doc::Track& track, Ticks from, Ticks to);
-  AudioLayout* cachedAudioLayout(const doc::AudioClip* clip) noexcept;
   size_t audioLayoutCount() const noexcept { return audio_.size(); }
   // Overlay geometry (fade curves, crossfades, handles) of clips whose waveform is a queued tile: appended to the
   // draw list by flushTiles after the quads. Untextured geometry only.
