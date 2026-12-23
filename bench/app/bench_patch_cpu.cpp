@@ -1,7 +1,8 @@
 // CP.1: the audio CPU of a saved project with live notes held, as the window plays it (the computer keyboard into its
 // armed track, transport stopped), headless: the engine's own work on this thread (parallel units off unless
 // --parallel), no device. Prints % of one core (wall time of the blocks / their audio time) per phase:
-//   idle          no notes
+//   idle          no notes: also this thread's CPU time, collect()'s share (the main thread's work in the app) and the
+//                 dearest single call of each; PQ_BENCH_IDLE_TRACE=1: then 24 seconds one by one (what falls asleep late)
 //   held N        N keys held (degrees 0, 7, 4, 5, 2, 9, 11, 12, … of equave 0); SW.J1: also this thread's own CPU
 //                 time (QueryThreadCycleTime: not inflated by waits for a core on a busy machine)
 //   release +k s  the seconds after the keys are let go (how long the voices and tails keep running); CP.4: with the
@@ -46,6 +47,7 @@
 #include "pq/app/audio_output.h"
 #include "pq/app/project_link.h"
 #include "pq/core/denormal_guard.h"
+#include "pq/document/audibility.h"
 #include "pq/document/commands.h"
 #include "pq/document/serialize.h"
 #include "pq/document/store.h"
@@ -153,6 +155,53 @@ int runEdits(const std::string& dir, uint32_t block, int maxDevices) {
   return 0;
 }
 
+// AQ: where --play starts. Songs often begin at bar 8, and a loop can be off, empty or far from any clip: from there the
+// bench timed silence. An enabled loop with a clip that plays in it: its start, looping. Else the first clip that plays
+// (active, with notes or a file, on a track that is heard), the loop off. No such clip: found = false.
+struct PlayFrom {
+  Ticks at = 0;
+  bool loop = false, found = false;
+};
+PlayFrom playFrom(const doc::Project& p) {
+  const doc::AudibilityMap heard = doc::computeAudibility(p);
+  const doc::LoopRegion& lp = p.loop;
+  PlayFrom r;
+  doc::forEachTrack(p, [&](const doc::Track& t, const doc::Track*) {
+    const doc::TrackAudibility* a = heard.find(t.id);
+    if (a == nullptr || !a->output) return;
+    for (const doc::ClipSlot& c : t.clips) {
+      if (!c.active() || (c.clip && c.clip->notes.empty())) continue;
+      if (lp.enabled && c.start() < lp.end && c.start() + c.length() > lp.start) r.loop = true;
+      if (!r.found || c.start() < r.at) r.at = c.start();
+      r.found = true;
+    }
+  });
+  if (r.loop) r.at = lp.start;
+  return r;
+}
+
+// A 32-bit float stereo WAV of the interleaved frames `inter`.
+void writeStereoWav(const char* wav, const std::vector<float>& inter, double rate) {
+  std::ofstream f(wav, std::ios::binary);
+  auto u32 = [&](uint32_t v) { f.write(reinterpret_cast<const char*>(&v), 4); };
+  auto u16 = [&](uint16_t v) { f.write(reinterpret_cast<const char*>(&v), 2); };
+  const auto bytes = static_cast<uint32_t>(inter.size() * sizeof(float));
+  f.write("RIFF", 4);
+  u32(36 + bytes);
+  f.write("WAVEfmt ", 8);
+  u32(16);
+  u16(3);  // IEEE float
+  u16(2);
+  u32(static_cast<uint32_t>(rate));
+  u32(static_cast<uint32_t>(rate) * 8);
+  u16(8);
+  u16(32);
+  f.write("data", 4);
+  u32(bytes);
+  f.write(reinterpret_cast<const char*>(inter.data()), bytes);
+  std::printf("wrote %s (%.1f s)\n", wav, static_cast<double>(inter.size() / 2) / rate);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -249,6 +298,8 @@ int main(int argc, char** argv) {
   // counter's ticks while the thread ran, over the counter's rate measured across the run): on a busy machine the
   // wall-clock figure includes the time the thread waited for a core; this one does not.
   double threadPct = 0.0;
+  // AQ: collect() is the main thread's work in the app: its share of runFor's figure, and the dearest single call of each.
+  double collectPct = 0.0, maxBlockMs = 0.0, maxCollectMs = 0.0;
   auto threadCycles = [] {
     ULONG64 t = 0;
     QueryThreadCycleTime(GetCurrentThread(), &t);
@@ -260,15 +311,24 @@ int main(int argc, char** argv) {
     const ULONG64 cyc0 = threadCycles();
     const uint64_t tsc0 = __rdtsc();
     const auto a = std::chrono::steady_clock::now();
+    double inCollect = 0.0;
+    maxBlockMs = maxCollectMs = 0.0;
     for (uint64_t i = 0; i < blocks; ++i) {
       float* ch[2] = {l.data(), r.data()};
+      const auto b0 = std::chrono::steady_clock::now();
       processDevice(ch);
+      const auto b1 = std::chrono::steady_clock::now();
       link->collect();
+      const double c1 = std::chrono::duration<double>(std::chrono::steady_clock::now() - b1).count();
+      inCollect += c1;
+      maxCollectMs = std::max(maxCollectMs, 1e3 * c1);
+      maxBlockMs = std::max(maxBlockMs, 1e3 * std::chrono::duration<double>(b1 - b0).count());
       for (uint32_t k = 0; k < block; ++k) peak = std::max(peak, std::max(std::fabs(l[k]), std::fabs(r[k])));
     }
     const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - a).count();
     const double tscHz = static_cast<double>(__rdtsc() - tsc0) / std::max(wall, 1e-9);
     threadPct = 100.0 * static_cast<double>(threadCycles() - cyc0) / tscHz / (static_cast<double>(blocks * block) / c.sampleRate);
+    collectPct = 100.0 * inCollect / (static_cast<double>(blocks * block) / c.sampleRate);
     return 100.0 * wall / (static_cast<double>(blocks * block) / c.sampleRate);
   };
   // SW.J9: a tiered compile (SW.J8: on by default) publishes a quick first image, then the final one. This link has no
@@ -288,11 +348,29 @@ int main(int argc, char** argv) {
                 static_cast<unsigned long long>(s.refineStale), static_cast<unsigned long long>(s.refineErrors));
   }
   (void)runFor(2.0);
-  std::printf("idle: %.2f %% of one core\n", runFor(3.0));
+  std::printf("idle: %.2f %% of one core", runFor(3.0));
+  std::printf(" (thread CPU time %.2f %%; collect %.2f %%, dearest %.2f ms; dearest block %.2f ms)\n", threadPct, collectPct, maxCollectMs,
+              maxBlockMs);
+  if (std::getenv("PQ_BENCH_IDLE_TRACE") != nullptr) {
+    std::printf("idle, per second:");
+    for (int k = 0; k < 24; ++k) (void)runFor(1.0), std::printf(" %.2f", threadPct);
+    std::printf("\n");
+  }
   if (play > 0.0) {
     const doc::LoopRegion& lp = loaded->project->loop;
-    link->setLoop(views::TransportLoop{lp.start, lp.end, lp.enabled});
-    link->play(lp.enabled ? lp.start : 0);
+    const PlayFrom from = playFrom(*loaded->project);
+    if (!from.found) {
+      std::fprintf(stderr, "--play: no clip of this project can sound (use --notes): nothing measured\n");
+      return 5;
+    }
+    link->setLoop(views::TransportLoop{lp.start, lp.end, from.loop});
+    link->play(from.at);
+    const auto barOf = [&](Ticks t) {
+      const BarBeatTick bb = loaded->project->timeline->sigMap.ticksToBarBeat(t);
+      return static_cast<long long>(bb.bar + 1);
+    };
+    std::printf("play: from bar %lld%s\n", barOf(from.at),
+                from.loop ? (", looping to bar " + std::to_string(barOf(lp.end))).c_str() : " (its first clip; the loop is off or holds none)");
     double worst = 0.0;
     std::vector<std::pair<double, Ticks>> costs;  // per block: seconds, the song tick at its start
     double energy = 0.0;                          // the left channel's, over the phase (what played: a sanity check)
@@ -326,6 +404,10 @@ int main(int argc, char** argv) {
     worst = 0.0;
     energy = 0.0;
     const double pct = playFor(play);
+    if (!costs.empty())
+      std::printf("bars measured: %lld - %lld\n", barOf(costs.front().second), barOf(costs.back().second));
+    if (energy < 1e-8 * static_cast<double>(std::max<size_t>(1, costs.size()) * block))  // RMS under -80 dBFS
+      std::printf("WARNING: the output is SILENT: this is not the song's cost\n");
     std::printf("playing%s: %.2f %% of one core; dearest block %.1f us = %.1f %% of its %.1f ms\n", paced ? " (paced)" : "", pct,
                 worst * 1e6, 100.0 * worst / (block / c.sampleRate), 1e3 * block / c.sampleRate);
     {  // the spread of the block costs, and where in the bar the dearest ones start (a per-bar spike: one phase)
@@ -350,6 +432,21 @@ int main(int argc, char** argv) {
       bench::Sampler sampler;
       (void)playFor(play);
       sampler.write(out, "playing");
+    }
+    // AQ: PQ_BENCH_WAV with --play: the next `play` seconds of the song (outside the timing), from the same frame in every
+    // run: the null test of an engine or kernel change on a real project.
+    if (const char* wav = std::getenv("PQ_BENCH_WAV"); wav != nullptr && *wav != '\0') {
+      std::vector<float> inter;
+      for (uint64_t i = 0, n = std::max<uint64_t>(1, static_cast<uint64_t>(play * c.sampleRate / block)); i < n; ++i) {
+        float* ch[2] = {l.data(), r.data()};
+        processDevice(ch);
+        link->collect();
+        for (uint32_t k = 0; k < block; ++k) {
+          inter.push_back(l[k]);
+          inter.push_back(r[k]);
+        }
+      }
+      writeStereoWav(wav, inter, c.sampleRate);
     }
     if (paced) timeEndPeriod(1);
     return 0;
@@ -381,24 +478,7 @@ int main(int argc, char** argv) {
         inter.push_back(r[k]);
       }
     }
-    std::ofstream f(wav, std::ios::binary);
-    auto u32 = [&](uint32_t v) { f.write(reinterpret_cast<const char*>(&v), 4); };
-    auto u16 = [&](uint16_t v) { f.write(reinterpret_cast<const char*>(&v), 2); };
-    const auto bytes = static_cast<uint32_t>(inter.size() * sizeof(float));
-    f.write("RIFF", 4);
-    u32(36 + bytes);
-    f.write("WAVEfmt ", 8);
-    u32(16);
-    u16(3);  // IEEE float
-    u16(2);
-    u32(static_cast<uint32_t>(c.sampleRate));
-    u32(static_cast<uint32_t>(c.sampleRate) * 8);
-    u16(8);
-    u16(32);
-    f.write("data", 4);
-    u32(bytes);
-    f.write(reinterpret_cast<const char*>(inter.data()), bytes);
-    std::printf("wrote %s (%.1f s)\n", wav, static_cast<double>(inter.size() / 2) / c.sampleRate);
+    writeStereoWav(wav, inter, c.sampleRate);
   }
   for (int i = 0; i < notes && i < kMaxNotes; ++i) link->liveKey(0, kSteps[i], 0.0f, false);
   // CP.4: with each release second the live voices (every unit) and the units the idle-unit scan skipped in it (what
