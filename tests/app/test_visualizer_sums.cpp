@@ -6,13 +6,16 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <numeric>
 #include <vector>
 
 #include "../../src/app/src/visualizer_revisions.h"
 #include "../ui/thread_cpu.h"
 #include "pq/document/edit_devices.h"
+#include "pq/document/edit_eq_brush.h"
 #include "pq/document/edit_panels.h"
+#include "pq/document/eq_brush.h"
 #include "pq/document/paint_eq.h"
 #include "visualizer_rig.h"
 
@@ -830,6 +833,114 @@ TEST_CASE("VS.12 live: with the JIT's code two tracks in antiphase vanish in the
       CHECK(x.tone(s, hz, kPpq, 4 * kPpq) == doctest::Approx(own).epsilon(0.01));
     }
   }
+}
+
+TEST_CASE("VS.12 live: a track asleep on its render (AF.2) prints what it printed live, in its own print and in the sum; a stroke on it wakes it, outdates what it touches and is heard") {
+  using State = ProjectLink::TrackSleepState;
+  namespace fs = std::filesystem;
+  const fs::path dir = fs::temp_directory_path() / "pq_test_visualizer_asleep";
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+  fs::create_directories(dir);
+  {
+    Sums x;
+    x.config = [&](LinkConfig& c) { c.freeze = true, c.projectDir = dir.string(); };
+    std::vector<std::pair<Ticks, Ticks>> hits;
+    for (int k = 0; k < 8; ++k) hits.push_back({k * kPpq, k * kPpq + kPpq / 2});
+    const TrackId a = x.notes(hits), b = x.Rig::tone(6, "Beside");
+    x.look();
+    x.link->setLoop({0, 8 * kPpq, true});
+    const VisualizerChain all = x.chain(x.master());
+    x.beats(1.0);
+    const uint32_t slots[] = {x.slot(a), all.before, all.after};
+    const auto run = [&](double beats) {
+      for (int k = 0; k < static_cast<int>(8.0 * beats); ++k) x.beats(0.125), (void)x.link->playhead();
+    };
+    const auto lap = [&] {  // a lap of the loop, whole: its prints, by column, and how many columns were written
+      const uint64_t was = x.svc->stats().columns;
+      run(8.0);
+      const uint64_t wrote = x.svc->stats().columns - was;
+      std::vector<double> out;
+      for (const uint32_t s : slots)
+        for (Ticks k = 0; k < 8 * kPpq; k += kCol) out.push_back(dbOf(x.power(s, k, k + kCol)));
+      return std::pair{out, wrote};
+    };
+    const auto apart = [](const std::vector<double>& p, const std::vector<double>& q, Ticks from = 0, Ticks to = 8 * kPpq) {  // dB, where one of them sounds
+      double most = 0.0;
+      for (size_t i = 0; i < p.size(); ++i)
+        if (const Ticks at = static_cast<Ticks>(i % (8 * 48)) * kCol; at >= from && at < to && std::max(p[i], q[i]) > -50.0) most = std::max(most, std::fabs(p[i] - q[i]));
+      return most;
+    };
+    // From the start, on a whole hop of the analysis (512 frames: no part of a beat), so that every lap is cut into the same windows.
+    const auto play = [&] {
+      while (x.time % 512 != 0) x.block();
+      x.link->play(0);
+    };
+    const auto state = [&] { return x.link->trackSleep(a).state; };
+    const auto asleep = [&] {  // the transport stands still while it renders
+      x.link->stop();
+      x.beats(1.0);
+      REQUIRE_MESSAGE(x.link->requestSleep(a), x.link->trackSleep(a).why);
+      for (int k = 0; k < 200 && state() != State::Ready; ++k) {
+        REQUIRE(x.link->waitForFreeze(60.0));
+        x.beats(0.05), (void)x.link->playhead();
+      }
+      REQUIRE_MESSAGE(state() == State::Ready, x.link->trackSleep(a).why);
+      play();
+      for (int k = 0; k < 80 && state() != State::Asleep; ++k) run(0.5);
+      REQUIRE_MESSAGE(state() == State::Asleep, x.link->trackSleep(a).why);  // (that the Visualizer listens keeps no track awake)
+      run(8.0);
+    };
+    play();
+    run(16.0);  // (the first one begins in silence, the others in the end of the one before)
+    const auto live = lap();
+    const uint32_t revision = x.revision(a);
+    CHECK(*std::max_element(live.first.begin(), live.first.begin() + 8 * 48) > -30.0);
+    asleep();
+    const auto slept = lap();
+    CHECK(state() == State::Asleep);
+    MESSAGE("asleep against live: " << apart(live.first, slept.first) << " dB at most; columns " << live.second << ", " << slept.second);
+    CHECK(apart(live.first, slept.first) < 0.5);
+    CHECK(std::abs(static_cast<int64_t>(slept.second) - static_cast<int64_t>(live.second)) <= 8);
+    CHECK(x.revision(a) == revision);  // (nothing was edited: what was printed stays right)
+    CHECK(x.svc->prints().view().printed(x.slot(a), 0, 8 * kPpq, revision));
+    CHECK(x.svc->prints().view().printed(all.before, 0, 8 * kPpq, x.chain(x.master()).beforeRevision));
+
+    // Painted over at beat 4: everything the note has there, from 60 Hz up to 1.5 kHz.
+    BrushMask m(EqBrush{static_cast<double>(kPpq), 5.0, 0.3, -24.0});
+    m.moveTo(4.25 * static_cast<double>(kPpq), 300.0);
+    const auto stroke = ops::paintStroke(*x.store.current(), x.store.ids(), a, fitBrush(m));
+    REQUIRE_MESSAGE(stroke.ok(), (stroke.ok() ? std::string() : stroke.error().message));
+    const uint32_t before = x.chain(x.master()).beforeRevision;
+    x.dispatch(stroke->command);
+    x.landed();
+    (void)x.link->playhead();
+    CHECK(state() != State::Asleep);
+    CHECK(x.revision(a) == revision);  // (its own print stays: the picture lays the stroke over it until it is played)
+    REQUIRE(x.source(a).paint != nullptr);
+    CHECK(x.chain(x.master()).beforeRevision > before);
+    run(16.0);
+    CHECK(state() == State::Live);
+    const auto painted = lap();
+    const auto quieter = [&](const std::vector<double>& p, uint32_t which, int beat) {  // than it was, dB, over the note of a beat
+      double was = 0.0, is = 0.0;
+      for (int c = beat * 48 + 6; c < beat * 48 + 20; ++c) was += std::pow(10.0, 0.1 * live.first[which * 8 * 48 + static_cast<size_t>(c)]), is += std::pow(10.0, 0.1 * p[which * 8 * 48 + static_cast<size_t>(c)]);
+      return dbOf(is) - dbOf(was);
+    };
+    MESSAGE("the stroke: " << quieter(painted.first, 0, 4) << " dB in its print, " << quieter(painted.first, 1, 4) << " dB in the sum; beat 2 " << quieter(painted.first, 0, 2) << " dB");
+    CHECK(quieter(painted.first, 0, 4) < -3.0);
+    CHECK(quieter(painted.first, 1, 4) < -0.1);  // (the tone beside it goes on)
+    CHECK(std::fabs(quieter(painted.first, 0, 2)) < 0.2);
+    CHECK(x.svc->prints().view().printed(x.slot(a), 0, 8 * kPpq, x.revision(a)));
+    asleep();
+    const auto again = lap();
+    CHECK(state() == State::Asleep);
+    MESSAGE("asleep with the stroke against live with it: " << apart(painted.first, again.first) << " dB at most");
+    CHECK(apart(painted.first, again.first) < 0.5);
+    x.link->stop();
+    (void)b;
+  }
+  fs::remove_all(dir, ec);
 }
 
 TEST_CASE("VS.12 live: a group behind a limiter with lookahead and a reverb, those bypassed, the group muted: After is what is heard, where it is heard") {
