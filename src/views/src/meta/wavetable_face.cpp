@@ -883,6 +883,7 @@ private:
       if (heard.active()) (void)heard.update(nullptr, 0, {});
       return;
     }
+    swept_ = meta::wavetableSwept(h.modulated) >= 0;
     uint32_t level = 0;
     {
       float inc = 0.0f;  // the lowest sounding voice's increment (the richest level heard)
@@ -911,6 +912,11 @@ private:
     const bool baked = std::any_of(std::begin(kShapes), std::end(kShapes),
                                    [&](const auto& c) { return (liveBits & c.first) == 0 && param(c.second) != 0.0; });
     (void)heard.update(std::move(h.table), level, live, baked);
+  }
+  // Where voice `v` reads the table drawn. AQ.11: a swept table's voices report the driven control (the position along
+  // the table they play); on the one drawn here they all read at the Position.
+  float voiceU(const FaceVoice& v) const {
+    return std::clamp(swept_ ? static_cast<float>(param(meta::kWtPosition)) : v.position, 0.0f, 1.0f);
   }
   uint32_t dispFrames() const noexcept { return hd().active() ? hd().frames() : model_.frames(); }
   std::span<const float> dispFrame(uint32_t d) const { return hd().active() ? hd().frame(d) : model_.frame(d); }
@@ -1654,7 +1660,7 @@ private:
     // A voice whose frame is not the highlighted one (the pos input modulated): its own frame, faint.
     for (const Shown& s : shown_) {
       const float a = alphaOf(s, now);
-      const float vu = std::clamp(s.v.position, 0.0f, 1.0f);
+      const float vu = voiceU(s.v);
       if (std::fabs(vu - hiU) <= frameStep) continue;
       dispBlended(vu, blend_);
       place(blend_, vu, p.transform().scale);
@@ -1681,7 +1687,7 @@ private:
     // points read that curve (wt::Heard::soundAt at the shown position), not the table again at its own position
     // with the live controls (hundreds of reads a voice, every paint pass).
     auto onCurve = [&](const Shown& s) {
-      const float vu = std::clamp(s.v.position, 0.0f, 1.0f);
+      const float vu = voiceU(s.v);
       return std::fabs(vu - hiU) <= frameStep ? hiU : vu;
     };
     for (const Shown& s : shown_) {
@@ -2114,6 +2120,7 @@ private:
   mutable wt::Heard ghostHeard_;  // BR.AM: the same at the modulated values (the ghost pass)
   mutable bool ghostPass_ = false;
   mutable int32_t selected_ = 0;
+  mutable bool swept_ = false;       // AQ.11: the voices play a swept table (from the last look at the heard one)
   mutable bool atPosition_ = false;  // the edited keyframe follows the position (set by a position drag)
   mutable bool virtual_ = false;     // ... and none sits there: the blended frame, until the first edit
   mutable uint64_t targetKey_ = 0;

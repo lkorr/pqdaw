@@ -34,6 +34,17 @@
 //            live path's table (the same curve T(clamp(u)), the modulated controls applied per sample; the band
 //            follows |Δu|; no ADAA, so the clamp's corner for |x| > 1 is not corrected). The atoms write the slot's
 //            voice tap (the face's dots)
+//            AQ.11, SWEPT (Phase mode, os = auto): when exactly ONE control of the value stage (fold, drive or bias) is
+//              driven, by control signals alone (an Envelope, a macro, a lane: pq/document/wire_depth.h carriesControl),
+//              and nothing else is — the other two rest at 0, warp, sync, pd and the position are static — the table is
+//              baked over that control's whole range at the static position (dsp::FrameSweep, resource 0) and read with
+//              the control as the frame position:
+//                out = wavetable_pos(frac(x + phase), clip(fold, 0, 1), table)      (bias: clip(½ + ½·bias, 0, 1))
+//              instead of the ×8 live path: ≈ 20 ns per frame of 8 voices, not ≈ 1000. The table is off by at most
+//              −51 dB between two of its frames (frame_table_build.h); every control still moves per sample. Moving a
+//              baked knob or the position rebuilds the table, as for a static fold; taking a resting control from 0
+//              recompiles into the live path. Resource 1 is then the table the face draws (the live path's: it applies
+//              the driven control itself).
 //            bug-wavetable: fold's knob is @curve(exponential, 2·ln 2) (kWtFoldCurveK): half the travel is fold 1/3,
 //            the old full range (θ = 4π), the top half reaches fold 1 (θ = 12π, ≈ 24 folds of a full-scale input)
 //   data     WavetableData (below): 1 … 256 keyframes (position + a 2048-sample cycle + optionally the node tool's
@@ -81,6 +92,9 @@ inline constexpr uint32_t kWtDefaultFrames = 64;
 inline constexpr uint8_t kWtLiveFold = 1, kWtLiveWarp = 2, kWtLiveSync = 4;
 inline constexpr uint8_t kWtLivePd = 8, kWtLiveDrive = 16, kWtLiveBias = 32;  // WT.3
 uint8_t wavetableLiveControls(std::span<const double> settings, std::span<const uint8_t> modulated) noexcept;
+// AQ.11: the driven control the table is swept over (kWtFold, kWtDrive or kWtBias: its entry of `modulated` is
+// kParamSwept), or −1. The voice tap's position is then that control, not the Position (static).
+int32_t wavetableSwept(std::span<const uint8_t> modulated) noexcept;
 
 // The data in C++ form (the face's editing tools build it; the file keeps it as a DataValue record):
 //   {"keyframes": [{"pos": 0.0, "cycle": {"$f32": …}[, "nodes": {"$f32": …}]}, …], "gaps": ["spectral" | "crossfade", …], "frames": 64,

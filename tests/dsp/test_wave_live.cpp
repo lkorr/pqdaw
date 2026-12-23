@@ -223,6 +223,87 @@ TEST_CASE("wavetable_live: the kernel is its double evaluation (os 1, static con
   }
 }
 
+TEST_CASE("wavetable_pos over a swept table (AQ.11): a moving fold / drive / bias is the shaped cycle, sample by sample") {
+  // The control runs over its whole range and back (0 → 1 → 0, or −1 → 1 → −1) in the period analysed, at audio rate as
+  // far as the reader goes (a value per sample). The yardstick: shapeValue of the table's whole cycle at 64x — what a
+  // still knob plays (baked). The live path (x8, its automatic factor) shapes a band-limited cycle: the same for a sine,
+  // another high end for a saw (since WT.5), as the message says.
+  constexpr uint32_t N = 1u << 13, k0 = 38, R = 64;  // 223 Hz at 48 kHz
+  struct Case {
+    const char* name;
+    SweepControl control;
+    BasicCycle wave;
+    double bound;  // dB of the yardstick's power
+  };
+  const Case cases[] = {{"fold, sine", SweepControl::Fold, BasicCycle::Sine, -52.0},
+                        {"fold, triangle", SweepControl::Fold, BasicCycle::Triangle, -45.0},
+                        {"fold, saw", SweepControl::Fold, BasicCycle::Saw, -45.0},
+                        {"drive, saw", SweepControl::Drive, BasicCycle::Saw, -45.0},
+                        {"bias, saw", SweepControl::Bias, BasicCycle::Saw, -45.0}};
+  for (const Case& c : cases) {
+    const std::string name = c.name;
+    CAPTURE(name);
+    const bool bias = c.control == SweepControl::Bias;
+    const Ctl axis = [](double t) { return 0.5 - 0.5 * std::cos(kTwoPi * t / N); };  // 0 … 1: the frame position
+    const Ctl value = [&, bias](double t) { return bias ? 2.0 * axis(t) - 1.0 : axis(t); };
+    const TablePtr plain = build({ftfix::basic(c.wave)}, kSr, {}, false, 1);
+    const Ctl zero = constant(0);
+    std::vector<double> y(static_cast<size_t>(N) * R), im(y.size(), 0.0);
+    const LiveLevels whole = liveLevels(plain->view(), 0.0f);  // every harmonic
+    for (size_t i = 0; i < y.size(); ++i) {
+      const double t = static_cast<double>(i) / R, v = value(t);
+      const double phi = static_cast<double>((i * k0) % y.size()) / static_cast<double>(y.size());
+      double slope = 0;
+      const double x = liveRead(plain->view(), 0.0f, whole, phi, &slope);
+      y[i] = shapeValue(x, valueShape(c.control == SweepControl::Fold ? v : 0.0, c.control == SweepControl::Drive ? v : 0.0, bias ? v : 0.0));
+    }
+    fftInPlace(y, im, false);
+    std::vector<double> want(N / 2 + 1);
+    for (uint32_t b = 0; b <= N / 2; ++b) want[b] = (b == 0 ? 1.0 : 2.0) * std::hypot(y[b], im[b]) / static_cast<double>(y.size());
+    // The swept table, read with the control as the position.
+    FrameTableBuilder b;
+    ftfix::SpecHolder s({ftfix::basic(c.wave)}, kSr, sweepFrames(c.control));
+    s.spec.sweep = {c.control, 0.0f};
+    auto built = b.build(s.spec);
+    REQUIRE(built.ok());
+    FrameTableSlot slot(std::make_shared<const FrameTable>(std::move(built.value())));
+    State st{Atom::WavetablePos, 1, kSr};
+    const KernelFn fn = findKernel(Atom::WavetablePos, 1, 0u);
+    REQUIRE(fn != nullptr);
+    std::vector<float> ph(N), at(N), out;
+    for (uint32_t pass = 0; pass < 2; ++pass) {  // (the second period: the reader has started)
+      std::vector<float> z(N);
+      rampPhase(0, N, k0, N, ph.data());
+      for (uint32_t i = 0; i < N; ++i) at[i] = static_cast<float>(axis(i));
+      for (uint32_t f = 0; f < N; f += 64) {
+        const float* ins[2] = {ph.data() + f, at.data() + f};
+        float* outs[1] = {z.data() + f};
+        KernelArgs a{ins, outs, st.mem.data(), &slot, 64, 2, 1, 0u};
+        fn(a);
+      }
+      out = std::move(z);
+    }
+    // The live path on the plain table, for scale.
+    LiveRegion live(8, kSr, WarpMode::Bend, false, zero, c.control == SweepControl::Fold ? value : zero, zero);
+    if (c.control == SweepControl::Drive) live.drive = value;
+    if (bias) live.bias = value;
+    FrameTableSlot plainSlot(plain);
+    const std::vector<double> got = amplitudes(out), liveAmps = amplitudes(renderLive(live, plainSlot, k0, N, N));
+    const auto top = static_cast<uint32_t>(18000.0 / kSr * N);  // (below the live path's decimator edge)
+    double e = 0, el = 0, p = 0, worst = 0;
+    for (uint32_t i = 1; i <= top; ++i) {
+      e += (got[i] - want[i]) * (got[i] - want[i]);
+      el += (liveAmps[i] - want[i]) * (liveAmps[i] - want[i]);
+      p += want[i] * want[i];
+      worst = std::max(worst, std::fabs(got[i] - want[i]));
+    }
+    const double db = 10.0 * std::log10(e / p), liveDb = 10.0 * std::log10(el / p);
+    MESSAGE(name << ": swept " << db << " dB, live path x8 " << liveDb << " dB of the shaped whole cycle; worst bin "
+                 << 20.0 * std::log10(worst) << " dBFS");
+    CHECK(db <= c.bound);
+  }
+}
+
 TEST_CASE("wavetable_live (CP.2): a few occupied lanes run per lane, bit for bit; free lanes are 0 and start fresh") {
   REQUIRE(pq::alloc_trap::installed());
   const TablePtr t = build({ftfix::basic(BasicCycle::Saw), ftfix::basic(BasicCycle::Square)}, kSr);

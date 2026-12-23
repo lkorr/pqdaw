@@ -84,7 +84,9 @@ struct DensePlace {
 DensePlace densePlace(const FrameTableSpec& spec, uint32_t d) noexcept {
   const uint32_t keys = static_cast<uint32_t>(spec.keyframes.size());
   const uint32_t frames = spec.denseFrames;
-  const double u = frames > 1 ? static_cast<double>(d) / (frames - 1) : 0.0;
+  const double u = spec.sweep.active() ? static_cast<double>(spec.sweep.position)  // AQ.11: every frame the one cycle
+                   : frames > 1        ? static_cast<double>(d) / (frames - 1)
+                                       : 0.0;
   // The gap: the last keyframe at or before u whose successor is after u.
   DensePlace p;
   while (p.a + 1 < keys && static_cast<double>(spec.keyframes[p.a + 1].position) <= u) ++p.a;
@@ -289,7 +291,8 @@ struct FrameTableBuilder::Impl {
   void keyframeSpectra(const FrameTableSpec& spec);
   void denseFrames(const FrameTableSpec& spec);
   void prepareTaps(const FrameBake& b);
-  void bakeGroup(const FrameBake& b, Cd* const* fr);  // up to eight frames (null: none)
+  // Up to eight frames (null: none). `own`: each frame's bake, which differ in the value stage only (AQ.11: a sweep's).
+  void bakeGroup(const FrameBake* own, Cd* const* fr);
   void jumps(const FrameBake& b, const Cd* c);
   void levels(FrameTable& out, bool antiderivative);
   void edges(FrameTable& out);
@@ -347,7 +350,7 @@ Status FrameTableBuilder::Impl::ensure(const FrameTableSpec& spec) {
     dense.resize(static_cast<std::size_t>(capFrames) * kBins);
     sel.resize(capFrames);
   }
-  if (spec.bake.active()) {
+  if (spec.baked()) {
     const uint32_t r = frameBakeResolution(spec);
     const uint32_t m = kKeyframeCycle * r;
     if (!bakeDirect(spec.bake) && bake4X.size() < m + 2 * kFrameTableGuard) {  // (the direct path needs none)
@@ -414,6 +417,11 @@ void FrameTableBuilder::Impl::denseFrames(const FrameTableSpec& spec) {
   for (uint32_t si = 0; si < selCount; ++si) {
     const uint32_t d = sel[si];
     Cd* out = dense.data() + static_cast<std::size_t>(d) * kBins;
+    if (spec.sweep.active() && si > 0) {  // AQ.11: one cycle for all of them (the bake below tells them apart)
+      const Cd* one = dense.data() + static_cast<std::size_t>(sel[0]) * kBins;
+      std::copy(one, one + kBins, out);
+      continue;
+    }
     const DensePlace place = densePlace(spec, d);
     const uint32_t a = place.a;
     const double t = place.t;
@@ -444,12 +452,16 @@ void FrameTableBuilder::Impl::denseFrames(const FrameTableSpec& spec) {
       out[h] = std::polar(m0 + t * (m1 - m0), p0 + t * dp);
     }
   }
-  if (spec.bake.active()) {
+  if (spec.baked()) {
     for (uint32_t s0 = 0; s0 < selCount; s0 += 8) {  // eight frames per transform (WT.5)
       Cd* fr[8];
-      for (uint32_t f = 0; f < 8; ++f)
-        fr[f] = s0 + f < selCount ? dense.data() + static_cast<std::size_t>(sel[s0 + f]) * kBins : nullptr;
-      bakeGroup(spec.bake, fr);
+      FrameBake own[8];
+      for (uint32_t f = 0; f < 8; ++f) {
+        const bool here = s0 + f < selCount;
+        fr[f] = here ? dense.data() + static_cast<std::size_t>(sel[s0 + f]) * kBins : nullptr;
+        own[f] = here ? frameBakeAt(spec, sel[s0 + f]) : own[0];
+      }
+      bakeGroup(own, fr);
     }
   }
   if (spec.removeDc)
@@ -543,10 +555,10 @@ void FrameTableBuilder::Impl::jumps(const FrameBake& b, const Cd* c) {
 // harmonics are Σ_b e^(−2πihb/M)·Y_b[h], Y_b the forward transform of its b-th decimated sequence (only h ≤ 1023 and
 // M − h are formed). Each sample's taps and interpolation weights are computed once for the eight frames, the value
 // stage runs on four frames per AVX2 register. (Before: two frames per scalar M-point transform pair.)
-void FrameTableBuilder::Impl::bakeGroup(const FrameBake& b, Cd* const* fr) {
+void FrameTableBuilder::Impl::bakeGroup(const FrameBake* own, Cd* const* fr) {
   using detail::Cd4;
+  const FrameBake& b = own[0];  // (its warp, sync and phase distortion are every frame's)
   prepareTaps(b);
-  const ValueShape vs = valueShape(b.fold, b.drive, b.bias);
   const uint32_t m = bakeM, g = kFrameTableGuard, n0 = kKeyframeCycle, R = m / n0;
   const bool two = mixB != 0.0;
   // No warp, sync or phase distortion (the value stage alone: fold, drive, bias): every read is at a grid phase, so
@@ -586,27 +598,53 @@ void FrameTableBuilder::Impl::bakeGroup(const FrameBake& b, Cd* const* fr) {
   std::memset(piece8, 0, sizeof(piece8));
   for (uint32_t f = 0; f < 8; ++f) {
     if (!fr[f]) continue;
-    jumps(b, fr[f]);
+    jumps(own[f], fr[f]);
     std::memcpy(corr8[f], corr, sizeof(corr));
     for (uint32_t i = 0; i < numBp; ++i)
       for (int q = 0; q < 4; ++q) piece8[i][q][slot(f)] = piece[i][q];
   }
   // 3. y = shape(read(x)) − C at (n + ½)/M in order of n, four frames per register, stored decimated: y(a·R + b) at
   // bakeY[b·2048 + a].
-  const bool identity = vs.identity();
-  const __m256d bias = _mm256_set1_pd(vs.bias), offset = _mm256_set1_pd(vs.offset);
-  const __m256d centre = _mm256_set1_pd(vs.centre), rest = _mm256_set1_pd(vs.rest);
-  const __m256d biasNorm = _mm256_set1_pd(vs.biasNorm), half = _mm256_set1_pd(0.5);
-  const __m256d theta = _mm256_set1_pd(vs.fold.theta), norm = _mm256_set1_pd(vs.fold.norm);
-  const __m256d gain = _mm256_set1_pd(vs.gain), gainNorm = _mm256_set1_pd(vs.gainNorm);
-  const bool foldOn = vs.fold.theta != 0.0, driveOn = vs.gain != 0.0, biasOn = vs.bias != 0.0;
-  auto shape = [&](__m256d v) {  // wave_warp.h shapeValue
+  // The value stage's constants, each frame's own in its slot (AQ.11), and which frames fold and drive at all.
+  struct ValueLanes {
+    __m256d bias, biasNorm, offset, centre, rest, theta, norm, gain, gainNorm, folds, drives;
+  };
+  ValueLanes lanes[2];
+  bool identity = true, biasOn = false;
+  uint32_t folding = 0, driving = 0;
+  {
+    alignas(32) double c[11][8];
+    for (uint32_t f = 0; f < 8; ++f) {
+      const ValueShape vs = valueShape(own[f].fold, own[f].drive, own[f].bias);
+      const double on = std::bit_cast<double>(~uint64_t{0});
+      const double v[11] = {vs.bias,      vs.biasNorm, vs.offset, vs.centre,   vs.rest,
+                            vs.fold.theta, vs.fold.norm, vs.gain, vs.gainNorm, vs.fold.theta != 0.0 ? on : 0.0,
+                            vs.gain != 0.0 ? on : 0.0};
+      for (int k = 0; k < 11; ++k) c[k][slot(f)] = v[k];
+      identity = identity && vs.identity();
+      biasOn = biasOn || vs.bias != 0.0;
+      folding += vs.fold.theta != 0.0 ? 1u : 0u;
+      driving += vs.gain != 0.0 ? 1u : 0u;
+    }
+    for (int o = 0; o < 2; ++o) {
+      const auto at = [&](int k) { return _mm256_load_pd(c[k] + 4 * o); };
+      lanes[o] = {at(0), at(1), at(2), at(3), at(4), at(5), at(6), at(7), at(8), at(9), at(10)};
+    }
+  }
+  const __m256d half = _mm256_set1_pd(0.5);
+  auto shape = [&](__m256d v, int o) {  // wave_warp.h shapeValue; o: the frames in the real (0) or imaginary (1) lanes
     if (identity) return v;
+    const ValueLanes& k = lanes[o];
     __m256d u = v;
-    if (biasOn) u = _mm256_mul_pd(_mm256_fmadd_pd(bias, _mm256_fmsub_pd(v, v, half), v), biasNorm);  // WT.6
-    if (foldOn) u = _mm256_mul_pd(_mm256_sin_pd(_mm256_mul_pd(_mm256_add_pd(u, bias), theta)), norm);
-    if (driveOn) return _mm256_fmadd_pd(_mm256_tanh_pd(_mm256_mul_pd(_mm256_sub_pd(u, centre), gain)), gainNorm, rest);
-    return _mm256_sub_pd(u, offset);
+    if (biasOn) u = _mm256_mul_pd(_mm256_fmadd_pd(k.bias, _mm256_fmsub_pd(v, v, half), v), k.biasNorm);  // WT.6
+    if (folding > 0) {
+      const __m256d s = _mm256_mul_pd(_mm256_sin_pd(_mm256_mul_pd(_mm256_add_pd(u, k.bias), k.theta)), k.norm);
+      u = folding == 8 ? s : _mm256_blendv_pd(u, s, k.folds);
+    }
+    if (driving == 0) return _mm256_sub_pd(u, k.offset);
+    const __m256d t =
+        _mm256_fmadd_pd(_mm256_tanh_pd(_mm256_mul_pd(_mm256_sub_pd(u, k.centre), k.gain)), k.gainNorm, k.rest);
+    return driving == 8 ? t : _mm256_blendv_pd(_mm256_sub_pd(u, k.offset), t, k.drives);
   };
   Cd4* x = bake4X.data();  // (empty on the direct path)
   // The interpolated read of the eight cycles at a position (in samples of the M-point cycle).
@@ -660,7 +698,7 @@ void FrameTableBuilder::Impl::bakeGroup(const FrameBake& b, Cd* const* fr) {
           c = _mm256_fmadd_pd(c, u, _mm256_load_pd(p[1] + o));
           return _mm256_fmadd_pd(c, u, _mm256_load_pd(p[0] + o));
         };
-        dIn[a] = Cd4{_mm256_sub_pd(shape(dOut[a].re), cubic(0)), _mm256_sub_pd(shape(dOut[a].im), cubic(4))};
+        dIn[a] = Cd4{_mm256_sub_pd(shape(dOut[a].re, 0), cubic(0)), _mm256_sub_pd(shape(dOut[a].im, 1), cubic(4))};
       }
       fftCycle.forward(dIn, dOut);
       accumulate(tw);
@@ -705,7 +743,7 @@ void FrameTableBuilder::Impl::bakeGroup(const FrameBake& b, Cd* const* fr) {
         return _mm256_fmadd_pd(c, u, _mm256_load_pd(p[0] + o));
       };
       ys[static_cast<std::size_t>(n % R) * n0 + n / R] =
-          Cd4{_mm256_sub_pd(shape(lo), cubic(0)), _mm256_sub_pd(shape(hi), cubic(4))};
+          Cd4{_mm256_sub_pd(shape(lo, 0), cubic(0)), _mm256_sub_pd(shape(hi, 1), cubic(4))};
     }
     // 4. The remainders' harmonics.
     for (uint32_t bb = 0; bb < R; ++bb) {
@@ -945,9 +983,21 @@ void FrameTableBuilder::Impl::exacts(const FrameTableSpec& spec, FrameTable& out
   out.setExact(true, breaks, anySine);
 }
 
+FrameBake frameBakeAt(const FrameTableSpec& spec, uint32_t d) noexcept {
+  FrameBake b = spec.bake;
+  const float t = spec.denseFrames > 1 ? static_cast<float>(static_cast<double>(d) / (spec.denseFrames - 1)) : 0.0f;
+  switch (spec.sweep.control) {
+    case SweepControl::None: break;
+    case SweepControl::Fold: b.fold = t; break;
+    case SweepControl::Drive: b.drive = t; break;
+    case SweepControl::Bias: b.bias = 2.0f * t - 1.0f; break;
+  }
+  return b;
+}
+
 uint32_t frameBakeResolution(const FrameTableSpec& spec) noexcept {
-  const FrameBake& b = spec.bake;
-  if (!b.active()) return spec.bakeResolution;
+  if (!spec.baked()) return spec.bakeResolution;
+  const FrameBake b = frameBakeAt(spec, spec.denseFrames - 1);  // (a sweep's last frame needs the most)
   // Estimated bandwidth of the composed read, in harmonics: 1023 × the read phase's largest slope × the fold's
   // spread (θ, its FM-like index for a full-scale input). The bake needs M ≥ 2·B (the 16× default covers sync 16×,
   // pulse width 16× and fold up to θ = 16, ⅓ of its range; bug-wavetable: fold 1, θ = 12π ≈ 37.7, takes 64×).
@@ -1002,6 +1052,12 @@ Status FrameTableBuilder::validate(const FrameTableSpec& spec, const FrameTable&
     return invalid("bake values out of range (warp, pd and bias [−1, 1], fold, sync and drive [0, 1])");
   if (spec.bakeResolution < 4 || spec.bakeResolution > 128 || !std::has_single_bit(spec.bakeResolution))
     return invalid("bake resolution must be a power of two in [4, 128]");
+  if (spec.sweep.active()) {  // AQ.11
+    if (spec.sweep.control > SweepControl::Bias || !(spec.sweep.position >= 0.0f && spec.sweep.position <= 1.0f))
+      return invalid("a sweep's control is fold, drive or bias, its position in [0, 1]");
+    if (spec.denseFrames < 2 || spec.antiderivative)
+      return invalid("a swept table has two frames or more and no antiderivative");
+  }
   if (out.frames() != spec.denseFrames || out.layout().sampleRate != spec.sampleRate ||
       out.hasAntiderivative() != spec.antiderivative)
     return invalid("frame table was allocated for another frame count, sample rate or mode");
@@ -1087,6 +1143,7 @@ uint64_t frameTableSpecHash(const FrameTableSpec& spec) noexcept {
   mix(bits(spec.bake.warp) | bits(spec.bake.fold) << 32);
   mix(bits(spec.bake.sync) | bits(spec.bake.pd) << 32);
   mix(bits(spec.bake.drive) | bits(spec.bake.bias) << 32);
+  if (spec.sweep.active()) mix(static_cast<uint64_t>(spec.sweep.control) << 40 | bits(spec.sweep.position));  // AQ.11
   mix(spec.keyframes.size());
   for (std::size_t g = 0; g < spec.gaps.size(); ++g) mix(static_cast<uint64_t>(spec.gaps[g]) + (g << 8));
   for (const Keyframe& k : spec.keyframes) {

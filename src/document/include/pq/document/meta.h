@@ -15,6 +15,7 @@
 
 #include "pq/document/main_path.h"
 #include "pq/document/model.h"
+#include "pq/document/wire_depth.h"
 #include "pq/graph/patch.h"
 #include "pq/graph/patch_file.h"
 #include "pq/meta/type.h"
@@ -35,6 +36,15 @@ std::vector<double> metaSettings(const Device& d, std::string_view path, const m
 // baked into the module's table and only changes with its value; TMM.8: a type with a live path may still refuse with
 // some settings (meta::Type::bakedOnly; TX.mod-all: no type refuses now).
 std::string metaParamBakedOnly(const Device& d, std::string_view param);
+// AQ.11 (meta::Type::sweep): turns the entry of each driven param that device `d` of `p` reads as the axis of a table
+// from driven into meta::kParamSwept. `modulated`: per param, non-zero = driven (a lane, a cable); `wired`: per input.
+// `into`: carriesControl's.
+void sweepParams(const Project& p, const Device& d, const meta::Type& t, std::span<const uint8_t> wired,
+                 std::span<uint8_t> modulated, const WiresByTarget* into = nullptr);
+// Whether a knob edit that turns `before` (a device of track `t` of `p`) into `after` changes that answer: a resting
+// control left 0, or came back to it. Such an edit is Structural (the Wavetable changes between its swept table and its
+// live path); every other move of the same knob is a Param edit.
+bool sweepChanges(const Project& p, const Track& t, const Device& before, const Device& after);
 // A new instance of `t`: its version and default data, no values set.
 MetaInstance defaultMetaInstance(const meta::Type& t);
 

@@ -26,6 +26,7 @@
 #include "pq/document/meta.h"
 #include "pq/document/serialize.h"
 #include "pq/document/store.h"
+#include "pq/document/wire_depth.h"
 #include "pq/graph/atoms.h"
 #include "pq/graph/infer.h"
 #include "pq/graph/parse.h"
@@ -671,4 +672,169 @@ TEST_CASE("meta devices: a chain meta device holds only its own state; errors th
   d->meta = std::make_shared<const MetaMap>(std::move(m));
   d->id = c.store.ids().device();
   CHECK_FALSE(c.store.dispatch(AddDevice{c.track, d, kAppend}).ok());
+}
+
+// ---- AQ.11: control signals, and the module whose table is swept by one (wire_depth.h carriesControl; meta.h
+// sweepParams / sweepChanges; pq/meta/wavetable.h "Swept") -------------------------------------------------------------
+
+namespace {
+
+// A MIDI track's default instrument group with a Wavetable and what modulates it, all off the path.
+struct SweepRig : Doc {
+  TrackId t;
+  DeviceId g, wt, env;
+  SweepRig() {
+    t = track(TrackKind::Midi, true);
+    g = mainPath(doc(), *findTrackPtr(doc(), t)).blocks.at(0)->id;
+    wt = block("meta:wavetable");
+    env = block("meta:envelope");
+  }
+  DeviceId block(const std::string& patch, DeviceId into = {}) {
+    const DeviceId b = edit(ops::addDevice(doc(), store.ids(), t, patch, DeviceKind::AudioEffect, ops::kOffPath)).devices.at(0);
+    edit(ops::setDeviceGroup(doc(), store.ids(), &library(), b, into.valid() ? into : g));
+    return b;
+  }
+  DeviceId atom(const char* name) { return block(std::string(kAtomDevicePrefix) + name); }
+  WireId wire(DeviceId from, std::string port, DeviceId to, std::string param) {
+    return edit(ops::connectWire(doc(), store.ids(), from, std::move(port), to, std::move(param))).wires.at(0);
+  }
+  bool control(WireId w) const {
+    for (const Wire& x : wiresOf(doc()))
+      if (x.id == w) {
+        WiresByTarget into;
+        for (const Wire& y : wiresOf(doc())) into[y.to.value].push_back(&y);
+        const bool c = carriesControl(doc(), x);
+        CHECK(carriesControl(doc(), x, &into) == c);
+        return c;
+      }
+    FAIL("no such wire");
+    return false;
+  }
+  // The lowered Wavetable reads a table (true) or runs its live path (false).
+  bool swept() {
+    const Result<LoweredProject> lp = lowered();
+    const pq::graph::Patch& p = calleePatch(*lp, t, wt);
+    bool pos = false, live = false;
+    for (pq::graph::NodeIndex n = 0; n < p.nodeCount(); ++n) {
+      if (p.node(n).kind != pq::graph::NodeKind::Atom) continue;
+      pos = pos || p.node(n).atom == pq::graph::atomId("wavetable_pos");
+      live = live || p.node(n).atom == pq::graph::atomId("wavetable_live");
+    }
+    CHECK(pos != live);
+    size_t tables = 0;
+    for (const LoweredProject::MetaResource& r : lp->metaResources)
+      if (r.device == wt && r.request.kind == meta::ResourceKind::FrameTable) {
+        ++tables;
+        CHECK((meta::wavetableSwept(r.modulated) >= 0) == pos);
+      }
+    CHECK(tables == (pos ? 2 : 1));
+    return pos;
+  }
+  void set(const char* param, double value) { edit(ops::setMetaParamValue(doc(), wt, "", "wavetable", param, value)); }
+};
+
+}  // namespace
+
+TEST_CASE("control signals (AQ.11): knobs, notes, envelopes and arithmetic on them; nothing that makes a frequency") {
+  SweepRig r;
+  CHECK(r.control(r.wire(r.env, "out", r.wt, "fold")));
+  // A knob; the note outputs; a velocity × an envelope (a VCA fed by one).
+  const DeviceId knob = r.block(std::string(kValueDevice));
+  CHECK(r.control(r.wire(knob, std::string(kValueOutput), r.wt, "warp")));
+  const WireId note = r.edit(ops::connectNoteWire(r.doc(), r.store.ids(), r.t, "velocity", r.wt, "drive")).wires.at(0);
+  CHECK(r.control(note));
+  const DeviceId mul = r.atom("mul"), vel = r.atom("voice.velocity");
+  (void)r.wire(r.env, "out", mul, "a");
+  (void)r.wire(vel, "out", mul, "b");
+  const WireId product = r.wire(mul, "out", r.wt, "bias");
+  CHECK(r.control(product));
+  // An oscillator anywhere upstream makes it audio: into the arithmetic, then into the envelope's own input.
+  const DeviceId osc = r.atom("sine_hz");
+  CHECK_FALSE(r.control(r.wire(osc, "out", r.wt, "pd")));
+  const WireId toMul = r.wire(osc, "out", mul, "a");
+  CHECK_FALSE(r.control(product));
+  r.edit(ops::deleteWires(r.doc(), std::vector<WireId>{toMul}));
+  CHECK(r.control(product));
+  const WireId toEnv = r.wire(osc, "out", r.env, "in");
+  CHECK_FALSE(r.control(product));
+  r.edit(ops::deleteWires(r.doc(), std::vector<WireId>{toEnv}));
+  // A loop through the arithmetic ends (what reaches it is still only control); a phase accumulator in one is refused.
+  const DeviceId add = r.atom("add"), z = r.atom("z1");
+  (void)r.wire(r.env, "out", add, "a");
+  (void)r.wire(add, "out", z, "x");
+  (void)r.wire(z, "out", add, "b");
+  const WireId looped = r.wire(add, "out", r.wt, "sync");
+  CHECK(r.control(looped));
+  // Through a group: what reaches its Out, and that through its In.
+  const DeviceId box = r.edit(ops::addDevice(r.doc(), r.store.ids(), r.t, std::string(kGroupDevice), DeviceKind::AudioEffect, ops::kOffPath)).devices.at(0);
+  r.edit(ops::setDeviceGroup(r.doc(), r.store.ids(), &library(), box, r.g));
+  const DeviceId neg = r.block("atom:neg", box);
+  (void)r.wire(box, std::string(kGroupInPort), neg, "x");
+  (void)r.wire(neg, "out", box, std::string(kGroupOutPort));
+  (void)r.wire(r.env, "out", box, std::string(kMainPort));
+  const WireId boxed = r.wire(box, std::string(kMainPort), r.wt, "phase");
+  CHECK(r.control(boxed));
+  const WireId audio = r.wire(osc, "out", box, std::string(kMainPort));
+  CHECK_FALSE(r.control(boxed));
+  r.edit(ops::deleteWires(r.doc(), std::vector<WireId>{audio}));
+  CHECK(r.control(boxed));
+}
+
+TEST_CASE("meta devices (AQ.11): an Envelope on the Wavetable's fold plays a swept table; what takes it to the live path") {
+  SweepRig r;
+  const WireId w = r.wire(r.env, "out", r.wt, "fold");
+  CHECK(r.swept());
+  // The fold's own knob, the baked controls beside it and the position are param edits: only tables are rebuilt.
+  for (const auto& [name, value] : {std::pair{"fold", 0.2}, std::pair{"warp", 0.4}, std::pair{"position", 0.3}}) {
+    CAPTURE(name);
+    r.set(name, value);
+    CHECK_FALSE(r.store.lastChanges().structural());
+  }
+  CHECK(r.swept());
+  // A resting value control that leaves 0 is a second axis: a recompile into the live path; there its moves are param
+  // edits again; back at 0 the table returns. Undo and redo cross the same line.
+  r.set("drive", 0.25);
+  CHECK(r.store.lastChanges().structural());
+  CHECK_FALSE(r.swept());
+  r.set("drive", 0.5);
+  CHECK_FALSE(r.store.lastChanges().structural());
+  r.set("drive", 0.0);
+  CHECK(r.store.lastChanges().structural());
+  CHECK(r.swept());
+  REQUIRE(r.store.undo());
+  CHECK(r.store.lastChanges().structural());
+  CHECK_FALSE(r.swept());
+  REQUIRE(r.store.redo());
+  CHECK(r.swept());
+  // A second driven value control; a driven position; an oscillator added to the same fold: the live path.
+  const WireId bias = r.wire(r.env, "out", r.wt, "bias");
+  CHECK_FALSE(r.swept());
+  r.edit(ops::deleteWires(r.doc(), std::vector<WireId>{bias}));
+  CHECK(r.swept());
+  const WireId pos = r.wire(r.env, "out", r.wt, "pos");
+  CHECK_FALSE(r.swept());
+  r.edit(ops::deleteWires(r.doc(), std::vector<WireId>{pos}));
+  const DeviceId osc = r.atom("sine_hz");
+  const WireId fm = r.wire(osc, "out", r.wt, "fold");
+  CHECK_FALSE(r.swept());
+  r.edit(ops::deleteWires(r.doc(), std::vector<WireId>{fm}));
+  CHECK(r.swept());
+  // A chosen oversampling asks for the live path.
+  r.edit(ops::setMetaSetting(r.doc(), r.wt, "", "wavetable", "os", 3.0));
+  CHECK_FALSE(r.swept());
+  r.edit(ops::setMetaSetting(r.doc(), r.wt, "", "wavetable", "os", 0.0));
+  CHECK(r.swept());
+  // An automation lane is a control too; nothing driven: one baked table, and the drive's edits are param edits.
+  r.edit(ops::deleteWires(r.doc(), std::vector<WireId>{w}));
+  auto lane = std::make_shared<AutomationLane>();
+  lane->id = r.store.ids().lane();
+  lane->param = ParamRef::device(r.wt, "fold");
+  lane->paramName = "fold";
+  REQUIRE(r.store.dispatch(AddAutomationLane{r.t, lane}).ok());
+  CHECK(r.swept());
+  r.set("bias", -0.5);
+  CHECK(r.store.lastChanges().structural());
+  CHECK_FALSE(r.swept());
+  r.set("bias", 0.0);
+  CHECK(r.swept());
 }

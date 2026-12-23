@@ -309,7 +309,8 @@ std::shared_ptr<const Cables> cablesOf(const Project& p00, const graph::PatchLib
       }
     }
   }
-  const Project& b = c->notes.any || plain || c->replicas.any() ? c->base : p;  // AP.2: the project as its note devices leave it
+  if (!(c->notes.any || plain || c->replicas.any())) c->base = p;  // (AQ.11 reads it later: never left empty)
+  const Project& b = c->base;  // AP.2: the project as its note devices leave it
   c->q = withGroupsOff(b);
   const MainLinks mainLinks(b);  // one pass over the wires for every track's path
   forEachTrack(c->q, [&](const Track& t, const Track*) {  // (q's tracks: GU.11 a switched-off group's blocks are off)
@@ -574,7 +575,7 @@ struct PluginLower {
 bool addsAfterLaw(const Wire& w, const Device& d);  // TX.knob-curves (below)
 
 // PF.6: a project's wires by target device id (a mixer wire under its `to` as well; users filter).
-using WiresTo = std::unordered_map<uint32_t, std::vector<const Wire*>>;
+using WiresTo = WiresByTarget;  // (wire_depth.h)
 WiresTo wiresByTarget(const Project& p) {
   WiresTo out;
   out.reserve(wiresOf(p).size());
@@ -629,6 +630,11 @@ public:
         anyWired = true;
       }
     if (anyWired) c.wired = wired;
+    if (type->sweep != nullptr) {  // AQ.11: what drives them, read off the stored cables (its main paths' links too)
+      const Project& stored = u_.callees.cables != nullptr ? u_.callees.cables->base : p_;
+      if (!storedInto_) storedInto_ = wiresByTarget(stored);
+      sweepParams(stored, d, *type, wired, modulated, &*storedInto_);
+    }
     return expandInstance(d, t, "", *type, c, settings, modulated);
   }
 
@@ -659,7 +665,7 @@ private:
       resolved[i] = std::clamp(resolved[i], std::min(type.settings[i].min, type.settings[i].max),
                                std::max(type.settings[i].min, type.settings[i].max));
     const std::vector<meta::ResourceRequest> requests =
-        type.resources != nullptr ? type.resources(resolved) : std::vector<meta::ResourceRequest>{};
+        type.resources != nullptr ? type.resources(resolved, modulated) : std::vector<meta::ResourceRequest>{};
     std::vector<uint32_t> slots;
     // TMM.8-fix: the table's structural variant rides in the index's upper bits (meta::Type::tableVariant).
     const uint32_t variant = type.tableVariant != nullptr ? type.tableVariant(resolved, modulated) & 0xFFFFu : 0u;
@@ -703,6 +709,7 @@ private:
   UserCallees& u_;
   const MetaSlotOf* slotOf_;
   const WiresTo& wiresTo_;
+  std::optional<WiresTo> storedInto_;  // AQ.11: of Cables::base, made at the first device that asks
 };
 
 // BP.1 (lower.h "Free devices"): whether a switched-off device's MAIN INPUT takes the same signal shape as its main

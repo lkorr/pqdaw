@@ -330,7 +330,7 @@ Result<Expansion> expand(const Type& type, const ExpandContext& ctx, std::string
   if (ids.size() != p.nodeCount() || !p.setNodeIds(ids)) return expandError(type, "two nodes have one id");
   if (Status s = p.validate(); !s) return expandError(type, s.error().message);
   Expansion e;
-  if (type.resources != nullptr) e.resources = type.resources(b.settings_);
+  if (type.resources != nullptr) e.resources = type.resources(b.settings_, ctx.modulated);
   e.key = expansionKey(type, ctx);
   e.patch = std::move(p);
   return e;
@@ -354,7 +354,10 @@ uint64_t expansionKey(const Type& type, const ExpandContext& ctx) noexcept {
     const double v = i < ctx.settings.size() && std::isfinite(ctx.settings[i]) ? ctx.settings[i] : s.def;
     mix(std::bit_cast<uint64_t>(std::clamp(v, std::min(s.min, s.max), std::max(s.min, s.max)) + 0.0));
   }
-  for (size_t i = 0; i < type.params.size(); ++i) mix(i < ctx.modulated.size() && ctx.modulated[i] != 0 ? 1 : 0);
+  for (size_t i = 0; i < type.params.size(); ++i) {
+    const uint8_t d = i < ctx.modulated.size() ? ctx.modulated[i] : uint8_t{kParamStatic};
+    mix(d == kParamStatic || d == kParamSwept ? d : uint8_t{kParamDriven});
+  }
   // TX.patching: the wired inputs, only when there are any (an unwired chain keeps its earlier key).
   if (ctx.form != Form::Nested && std::any_of(ctx.wired.begin(), ctx.wired.end(), [](uint8_t w) { return w != 0; })) {
     mix(0x200000000ull);

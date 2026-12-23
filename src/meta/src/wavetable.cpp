@@ -44,7 +44,8 @@ constexpr std::array<OutputSpec, 1> kOutputs = {{{"out", graph::kWidthInfer}}}; 
 enum : uint32_t {
   kAddPhase, kFrac, kAddPos, kLo, kHi, kClip, kRead, kLive, kZero, kModeK, kCorrK, kShape, kAddX,
   // TX.mod-all: Shape mode's live path (u = frac(clip((x + 1)/2, 0, 1)) inside the region, then wavetable_live).
-  kShapeOneK, kShapeHalfK, kShapeAdd1, kShapeHalf, kShapeClip, kShapeFrac
+  kShapeOneK, kShapeHalfK, kShapeAdd1, kShapeHalf, kShapeClip, kShapeFrac,
+  kSweepHalfK, kSweepHalfK2, kSweepAxis, kSweepClip  // AQ.11
 };
 
 
@@ -66,7 +67,34 @@ LiveSet liveSet(std::span<const uint8_t> modulated) {
   return s;
 }
 
+// AQ.11 (wavetable.h "Swept"): Type::sweep.
+void sweepHook(std::span<const double> settings, std::span<const double> values, std::span<const uint8_t> wired,
+               std::span<uint8_t> modulated) {
+  auto setting = [&](uint32_t i) { return i < settings.size() && std::isfinite(settings[i]) ? settings[i] : 0.0; };
+  if (setting(kWtMode) >= 0.5 || std::round(setting(kWtOversampling)) >= 1.0) return;  // Shape mode; a chosen factor
+  if (kWtInPos < wired.size() && wired[kWtInPos] != 0) return;
+  for (const uint32_t i : {kWtPosition, kWtWarp, kWtSync, kWtPd})
+    if (i < modulated.size() && modulated[i] != kParamStatic) return;
+  int32_t one = -1;
+  for (const uint32_t i : {kWtFold, kWtDrive, kWtBias}) {
+    if (i >= modulated.size()) return;
+    if (modulated[i] == kParamStatic) {
+      if (i >= values.size() || values[i] != 0.0) return;
+    } else {
+      if (one >= 0 || modulated[i] != kParamControl) return;
+      one = static_cast<int32_t>(i);
+    }
+  }
+  if (one >= 0) modulated[static_cast<size_t>(one)] = kParamSwept;
+}
+
 }  // namespace
+
+int32_t wavetableSwept(std::span<const uint8_t> modulated) noexcept {
+  for (const uint32_t i : {kWtFold, kWtDrive, kWtBias})
+    if (i < modulated.size() && modulated[i] == kParamSwept) return static_cast<int32_t>(i);
+  return -1;
+}
 
 uint8_t wavetableLiveControls(std::span<const double> /*settings*/, std::span<const uint8_t> modulated) noexcept {
   // TX.mod-all: Shape mode applies them live too (its curve is read through the same live path once one is modulated).
@@ -101,6 +129,15 @@ Status body(Builder& b) {
   const bool autoOs = !(kWtOversampling < settings.size() && std::isfinite(settings[kWtOversampling]) &&
                         std::round(settings[kWtOversampling]) >= 1.0);
   const auto lo = b.konst(0.0, kLo), hi = b.konst(1.0, kHi);
+  auto readPhase = [&] { return b.atom("frac", {b.atom("add", {b.input(kWtInX), b.param(kWtPhase)}, kAddPhase)}, kFrac); };
+  if (const int32_t swept = wavetableSwept(modulated); swept >= 0) {  // AQ.11 (Phase mode, a static position: sweepHook)
+    const auto ph = readPhase();
+    auto at = b.param(static_cast<size_t>(swept));
+    if (swept == static_cast<int32_t>(kWtBias))
+      at = b.atom("muladd", {at, b.konst(0.5, kSweepHalfK), b.konst(0.5, kSweepHalfK2)}, kSweepAxis);
+    b.output(0, b.atom("wavetable_pos", {ph, b.atom("clip", {at, lo, hi}, kSweepClip), b.slot(0)}, kRead));
+    return Ok{};
+  }
   const auto pos = b.atom("clip", {b.atom("add", {b.param(kWtPosition), b.input(kWtInPos)}, kAddPos), lo, hi}, kClip);
   // TX.mod-all ("a wire into a param makes it live at audio rate": one rule, pq/document/lower.h "Modulation wires"):
   // every modulated fold / warp / sync is applied per sample, in Phase and in Shape mode; the unmodulated ones stay
@@ -141,7 +178,7 @@ Status body(Builder& b) {
     b.output(0, y);
     return Ok{};
   }
-  const auto ph = b.atom("frac", {b.atom("add", {b.input(kWtInX), b.param(kWtPhase)}, kAddPhase)}, kFrac);
+  const auto ph = readPhase();
   if (!live.any()) {
     b.output(0, b.atom("wavetable_pos", {ph, pos, b.slot(0)}, kRead));
     return Ok{};
@@ -159,10 +196,16 @@ Status body(Builder& b) {
 uint32_t tableVariant(std::span<const double> settings, std::span<const uint8_t> modulated) {
   const LiveSet l = liveSet(modulated);
   if (kWtMode < settings.size() && settings[kWtMode] >= 0.5 && !l.any()) return 8u;
-  return (l.warp ? 1u : 0u) | (l.value ? 2u : 0u) | (l.sync ? 4u : 0u) | (l.pd ? 16u : 0u);
+  const int32_t swept = wavetableSwept(modulated);  // AQ.11: a slot of its own per swept control
+  return (l.warp ? 1u : 0u) | (l.value ? 2u : 0u) | (l.sync ? 4u : 0u) | (l.pd ? 16u : 0u) |
+         (swept >= 0 ? static_cast<uint32_t>(swept) << 5 : 0u);
 }
 
-std::vector<ResourceRequest> resources(std::span<const double>) { return {ResourceRequest{ResourceKind::FrameTable, 0}}; }
+std::vector<ResourceRequest> resources(std::span<const double>, std::span<const uint8_t> modulated) {
+  std::vector<ResourceRequest> r = {ResourceRequest{ResourceKind::FrameTable, 0}};
+  if (wavetableSwept(modulated) >= 0) r.push_back(ResourceRequest{ResourceKind::FrameTable, 1});  // AQ.11: the face's
+  return r;
+}
 
 uint64_t mix(uint64_t h, uint64_t v) noexcept {
   for (int i = 0; i < 8; ++i, v >>= 8) h = (h ^ (v & 0xFF)) * 1099511628211ull;
@@ -241,7 +284,9 @@ std::string readRefs(const DataValue& v, DataRefs& out) {
 std::string dataProblemHook(const DataValue& v) { return wavetableDataProblem(v); }
 
 Status frameTable(const TableSource& src, uint32_t index, TableJob& out) {
-  if (index != 0) return Error{ErrorCode::InvalidArgument, "the Wavetable reads one table", {}};
+  // AQ.11: swept, table 0 is the sweep and table 1 the one the face draws; else there is one.
+  const int32_t sweptParam = wavetableSwept(src.modulated);
+  if (index > (sweptParam >= 0 ? 1u : 0u)) return Error{ErrorCode::InvalidArgument, "the Wavetable has no such table", {}};
   DataPtr data = src.data ? src.data : wavetableDefaultData();
   DataRefs refs;
   if (std::string e = readRefs(*data, refs); !e.empty()) return Error{ErrorCode::InvalidArgument, std::move(e), {}};
@@ -294,6 +339,20 @@ Status frameTable(const TableSource& src, uint32_t index, TableJob& out) {
   s.normalise = refs.normalise;
   s.sampleRate = src.sampleRate;
   out.focus = param(kWtPosition);  // TMM.16: where the voices read (a focused preview rebuilds the frames there first)
+  if (sweptParam >= 0 && index == 0) {  // AQ.11
+    s.sweep.control = sweptParam == static_cast<int32_t>(kWtFold)    ? dsp::SweepControl::Fold
+                      : sweptParam == static_cast<int32_t>(kWtDrive) ? dsp::SweepControl::Drive
+                                                                     : dsp::SweepControl::Bias;
+    s.sweep.position = out.keys.size() == 1 ? 0.0f : param(kWtPosition);  // (one keyframe is the same everywhere)
+    s.denseFrames = dsp::sweepFrames(s.sweep.control);
+    // The controls beside it rest at 0 when this is compiled; one that has just moved plays from here until the live
+    // path takes over.
+    s.bake.fold = param(kWtFold);
+    s.bake.drive = param(kWtDrive);
+    s.bake.bias = param(kWtBias);
+    (s.sweep.control == dsp::SweepControl::Fold ? s.bake.fold : s.sweep.control == dsp::SweepControl::Drive ? s.bake.drive : s.bake.bias) = 0.0f;
+    out.focus = -1.0f;
+  }
   out.finish();
   uint64_t h = 1469598103934665603ull;
   for (const char c : std::string_view("wavetable/1")) h = mix(h, static_cast<unsigned char>(c));
@@ -308,6 +367,10 @@ Status frameTable(const TableSource& src, uint32_t index, TableJob& out) {
   h = mix(h, static_cast<uint64_t>(s.bake.warpMode));
   h = mix(h, (s.removeDc ? 1u : 0u) | (s.normalise ? 2u : 0u) | (s.antiderivative ? 4u : 0u));
   h = mix(h, std::bit_cast<uint64_t>(s.sampleRate));
+  if (s.sweep.active()) {
+    h = mix(h, static_cast<uint64_t>(s.sweep.control));
+    h = mix(h, std::bit_cast<uint32_t>(s.sweep.position + 0.0f));
+  }
   out.key = h;
   return Ok{};
 }
@@ -334,6 +397,7 @@ Type makeType() {
   // TX.mod-all: no bakedOnly hook: every mode applies a modulated fold / warp / sync live (Type::bakedOnly stays for types
   // whose live path depends on a setting).
   t.tableVariant = &tableVariant;
+  t.sweep = &sweepHook;  // AQ.11
   return t;
 }
 

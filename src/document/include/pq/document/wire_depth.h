@@ -31,6 +31,8 @@
 // travel per octave — keytracking on any knob (a release, a cutoff on its log curve, a drive).
 
 #include <cstdint>
+#include <unordered_map>
+#include <vector>
 
 #include "pq/document/model.h"
 
@@ -68,6 +70,17 @@ bool knobTarget(const Project& p, const Wire& w);
 // group's In, or what groups (main input → In → … → Out → main output) and atom blocks pass on of one, followed
 // upstream (a Matrix, Lanes or a Math module fed by the In). Not through knobs, engines or plugins.
 bool carriesNoteHz(const Project& p, const Wire& w);
+
+// AQ.11: whether what wire `w` carries is a CONTROL signal as far as the document can tell: it moves by steps and ramps
+// (knobs, macros, automation, notes, envelopes), never at audio rate. Followed upstream; everything on the way must be
+// one of
+//   a MIDI track's notes or a note device; a value block; a group (its terminals pass on what reaches them)
+//   a meta module's output declared so (meta::OutputSpec::control: the Envelope's), when all that reaches the module is
+//   an atom block that makes no frequencies of its own (arithmetic, smoothing, lane and voice picks: a VCA's ×)
+// A block switched off, a plugin, a mixer output, an oscillator, a phase: no. `into`: the project's wires by target
+// device id, when the caller has them (else each block visited is one walk of the wire list).
+using WiresByTarget = std::unordered_map<uint32_t, std::vector<const Wire*>>;
+bool carriesControl(const Project& p, const Wire& w, const WiresByTarget* into = nullptr);
 
 // The law, polarity and depth a NEW cable `w` takes (ops::connect and the other wire builders): Depth with depth
 // kDefaultWireAmount and its source's natural polarity into a knobTarget, else Raw. BR20.B: a cable that carriesNoteHz
