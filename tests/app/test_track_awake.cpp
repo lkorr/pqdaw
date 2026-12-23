@@ -74,6 +74,7 @@ struct Rig {
       b.out = out;
       b.numOut = 2;
       b.frames = 256;
+      const DenormalGuard dg;
       link->engine().process(b);
     }
     for (const app::ProjectLink::TrackAwake& a : link->readTrackAwake())
@@ -339,7 +340,6 @@ TEST_CASE("AF.1 survey: which tracks of the user's projects may sleep, by cost a
     link.play(from);
     std::vector<float> lb(256), rb(256);
     float* out[2] = {lb.data(), rb.data()};
-    const DenormalGuard dg;  // as on an audio thread: without it the decaying delays compute subnormals (4 to 5 x the cost)
     double sum = 0.0;
     int64_t time = 0;
     const auto start = std::chrono::steady_clock::now();
@@ -351,6 +351,8 @@ TEST_CASE("AF.1 survey: which tracks of the user's projects may sleep, by cost a
       b.numOut = 2;
       b.frames = 256;
       b.frameTime = time;
+      // As on an audio thread: without it decaying delays compute subnormals (4 to 5 x the cost: AF.1's first survey).
+      const DenormalGuard dg;
       link.engine().process(b);
       for (const float x : lb) sum += static_cast<double>(x) * x;
       if (i % 16 == 0) (void)link.readTrackCosts();

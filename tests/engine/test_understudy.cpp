@@ -17,6 +17,7 @@
 #include "pq/engine/audio_workers.h"
 #include "pq/engine/project_compile.h"
 #include "pq/engine/project_program.h"
+#include "pq/engine/source_taps.h"
 #include "pq/graph/parse.h"
 #include "pq/graph/project.h"
 
@@ -150,7 +151,9 @@ struct Rig {
     pc.parallelMinMicros = 0;
     pc.eventSources.push_back({&Notes::produce, notes.get()});
     pc.restartNotes = {&Notes::restart, notes.get()};
-    auto prog = eng::ProjectProgram::create(pc, b.value().layout);
+    eng::ProjectLayout layout = b.value().layout;
+    for (const std::string& k : layout.busKey) layout.busView.push_back(k == "1:out" ? 5u : eng::kNoSourceSlot);  // VS.1
+    auto prog = eng::ProjectProgram::create(pc, std::move(layout));
     REQUIRE(prog.ok());
     program = std::move(prog.value());
     program->setWorkers(workers);
@@ -224,6 +227,36 @@ float maxStep(const std::vector<float>& x, size_t from) {  // the largest second
 }
 
 }  // namespace
+
+// VS.1: a view's tap on the track's bus reads what is heard, whoever fills the bus.
+TEST_CASE("AF.2 understudy: a source tap on its bus hears the same samples live, asleep and through both changes") {
+  Rig r("Tone");
+  auto taps = std::make_shared<eng::SourceTaps>();
+  taps->clock = std::make_shared<eng::SourceClock>();
+  auto tap = std::make_shared<eng::SourceTap>(1u << 17, kBlock);
+  taps->taps.push_back({5u, tap});
+  r.program->setSourceTaps(taps);
+  r.understudy("Tone");
+  r.run(20);
+  REQUIRE(r.program->askSleep(r.unitA(), SleepWant::Sleep));
+  r.runTo(SleepPhase::Asleep, 2.0);
+  r.run(50);
+  CHECK(r.program->clearSleeper(r.unitA()));
+  REQUIRE(r.program->askSleep(r.unitA(), SleepWant::Live));
+  r.runTo(SleepPhase::Live, 1.0);
+  r.run(20);
+  REQUIRE(r.out.size() < (1u << 17));
+  CHECK(rmsDb(r.out.data(), r.out.size()) > -40.0f);
+  REQUIRE(tap->origin.load() != eng::SourceTap::kNever);
+  std::vector<float> heard(r.out.size());
+  const auto n = static_cast<uint32_t>(heard.size());
+  REQUIRE(tap->ring.read(0, 0, n, heard.data()) == n);
+  float diff = 0.0f;
+  for (uint32_t i = 0; i < n; ++i) diff = std::max(diff, std::fabs(heard[i] - r.out[i]));
+  CHECK(diff == 0.0f);
+  CHECK(r.violations == 0);
+  r.program->setSourceTaps(nullptr);
+}
 
 TEST_CASE("AF.2 understudy: asleep and back, the bus never differs; the live image does not run; nothing allocated") {
   Rig ref("Tone"), r("Tone");
@@ -452,6 +485,7 @@ TEST_CASE("AF.2 understudy: images, topologies and a dropped bus while the unit 
     ab.numOut = 1;
     ab.frames = kBlock;
     ab.frameTime = r.time;
+    pq::DenormalGuard dg;
     r.program->process(ab);
     r.time += kBlock;
     (void)r.program->collect();
