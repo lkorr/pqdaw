@@ -638,10 +638,11 @@ TEST_CASE("VS.5 brush tool: on the user's own EQ beside their bands, and on the 
   // Two strokes wait for one new EQ on the master: one is made, not two.
   s.d.click(Stage::centre(s.w->legend().itemRect(0)));  // (again: everything)
   s.d.advance(0.1);
+  CHECK(s.w->tools().mode() == PlotMode::Find);  // (VS.18: put away, more is shown)
+  s.w->tools().setMode(PlotMode::EqBrush);
   const doc::TrackId master = s.ctx.doc()->master->id;
   REQUIRE(s.brush().target().track == master);
   CHECK(s.brush().strokes().empty());
-  s.w->tools().setMode(PlotMode::EqBrush);  // (put away: everything is shown again)
   s.brush().turnMs = 0.0;
   s.scribble(2, 3);
   s.scribble(9, 3);
