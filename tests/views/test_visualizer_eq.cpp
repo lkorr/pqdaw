@@ -497,7 +497,7 @@ struct Told {
     v.track = track, v.paint = std::make_shared<const PaintLog>(log);
     const uint32_t which = 0;
     PrintPicture::Source out;
-    eqs.apply(store.current(), 48000.0, overridden, std::span(&v, 1), std::span(&which, 1), {}, {}, std::span(&out, 1));
+    eqs.apply(store.current(), 48000.0, overridden, std::span(&v, 1), std::span(&which, 1), {}, std::span(&out, 1));
     PrintPicture p;
     return static_cast<double>(p.changeDb(out, revision, tick, tick + 160.0, static_cast<uint32_t>(dsp::sourceRowOf(static_cast<float>(hz)))));
   }

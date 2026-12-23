@@ -166,11 +166,11 @@ void PrintPicture::setChain(Chain chain) {
   if (chain == chain_) return;
   const bool sums = summed();
   const Chain was = std::exchange(chain_, std::move(chain));
-  if (was.gain == chain_.gain && was.sum == chain_.sum && was.added == chain_.added && was.in == chain_.in) {  // an edit
-    if (was.now != chain_.now) renewAll(differs(was.now.get(), chain_.now.get()));
+  if (was.gain == chain_.gain && was.sum == chain_.sum && was.added == chain_.added && was.in == chain_.in && was.late == chain_.late) {  // an edit
+    if (was.now != chain_.now) renewAll(drawnAt(differs(was.now.get(), chain_.now.get())));
     if (was.still != chain_.still || was.inStill != chain_.inStill) {
-      const TickSpan span = validityDiffers(was.revision, was.still.get(), chain_.revision, chain_.still.get()) |
-                            validityDiffers(was.inRevision, was.inStill.get(), chain_.inRevision, chain_.inStill.get());
+      const TickSpan out = validityDiffers(was.revision, was.still.get(), chain_.revision, chain_.still.get()),
+                     span = out | drawnAt(out | validityDiffers(was.inRevision, was.inStill.get(), chain_.inRevision, chain_.inStill.get()));
       const double node = level_ < 0 ? 0.0 : nodeTicks();
       for (Column& c : ring_)
         if (c.printed && c.node >= 0 && span.overlaps(static_cast<double>(c.node) * node, static_cast<double>(c.node + 1) * node)) c.looks = 0;
@@ -183,7 +183,7 @@ void PrintPicture::setChain(Chain chain) {
     for (Shown& s : shown_) makeColours(s);
   if (!mixes()) mixLevels_ = {}, mixColours_ = {};
   if (chain_.in == Chain::kNone) marks_ = {};
-  lostAt_ = -1;
+  lostAt_ = INT64_MIN;
   for (Column& c : ring_) c.mixed = false, c.lit = true;
   ++looks_;
 }
@@ -209,8 +209,16 @@ void PrintPicture::keepHeights(bool on) {
   }
 }
 
-// Source `i` looks different in `span`: the columns that show something of it there are composed again.
-void PrintPicture::renew(size_t i, const TickSpan& span) noexcept {
+TickSpan PrintPicture::drawnAt(const TickSpan& s) const noexcept {
+  if (chain_.late.none() || s.empty() || level_ < 0) return s;
+  const double a = chain_.late.heard(s.from), b = chain_.late.heard(s.to), node = nodeTicks();
+  // (a tile has one distance: where the tempo changes in it, it is off by less than the delay is long)
+  return {a - node - (std::isfinite(a) ? std::fabs(a - s.from) : 0.0), b + node + (std::isfinite(b) ? std::fabs(b - s.to) : 0.0)};
+}
+
+// Source `i` looks different in `its` stretch: the columns that show something of it there are composed again.
+void PrintPicture::renew(size_t i, const TickSpan& its) noexcept {
+  const TickSpan span = drawnAt(its);
   if (span.empty() || level_ < 0) return;
   const double node = nodeTicks();
   for (Column& c : ring_)
@@ -350,9 +358,9 @@ uint32_t PrintPicture::mixSum(const PrintStore& store, std::span<const SumMixer:
 }
 
 // What cancels out in column `node`, into its place in marks_: once for a stretch of SumMixer::kLostLevel.
-uint32_t PrintPicture::marksOf(const PrintStore& store, const PrintStore::View& view, int64_t node) {
+uint32_t PrintPicture::marksOf(const PrintStore& store, const PrintStore::View& view, int64_t node, int64_t from) {
   const uint32_t level = std::max(SumMixer::kLostLevel, static_cast<uint32_t>(level_));
-  const int64_t at = (node << (2 * level_)) >> (2 * level);
+  const int64_t at = (from << (2 * level_)) >> (2 * level);
   uint32_t cells = 1;
   if (at != lostAt_) {
     lostAt_ = at;
@@ -360,10 +368,10 @@ uint32_t PrintPicture::marksOf(const PrintStore& store, const PrintStore::View& 
     const auto read = [&](uint32_t number, uint32_t revision, const StillRights* still, bool& old) {
       const uint8_t* out = kNoLevels;
       view.blocks(number, at << (2 * level), (at + 1) << (2 * level), level, [&](const PrintStore::Block& b) {
-        const auto from = static_cast<size_t>(((at << (2 * level)) - b.column) >> (2 * b.level));
-        if (b.cells) out = b.levels + from * kRows;
+        const auto k = static_cast<size_t>(((at << (2 * level)) - b.column) >> (2 * b.level));
+        if (b.cells) out = b.levels + k * kRows;
         constexpr auto kColumn = static_cast<double>(PrintStore::kColumnTicks);
-        if (const uint32_t r = b.revisions[from].load(std::memory_order_acquire); r != 0)
+        if (const uint32_t r = b.revisions[k].load(std::memory_order_acquire); r != 0)
           old = old || outdatedPrint(r, revision, still, static_cast<double>(at << (2 * level)) * kColumn, static_cast<double>((at + 1) << (2 * level)) * kColumn);
       });
       return out;
@@ -402,7 +410,7 @@ float PrintPicture::sumChangeDb(uint32_t revision, double t0, double t1, uint32_
 
 void PrintPicture::reset() {
   for (Column& c : ring_) c.node = -1;
-  lostAt_ = -1;
+  lostAt_ = INT64_MIN;
 }
 
 void PrintPicture::drop() noexcept {
@@ -509,13 +517,16 @@ uint64_t PrintPicture::changedIn(const PrintStore::View& view, int64_t first, in
   const auto shift = static_cast<uint32_t>(2 * level_);
   uint64_t out = 0;
   for (size_t i = 0; i < shown_.size() + kBeside; ++i)
-    if (const uint32_t number = numberOf(i); number != Chain::kNone) view.blocks(number, first << shift, last << shift, static_cast<uint32_t>(level_), [&](const PrintStore::Block& b) {
-      if (b.stamp <= oldest) return;
-      const int64_t n0 = std::max(first, b.column >> shift), n1 = std::min(last, ((b.column + PrintStore::kChunkColumns - 1) >> shift) + 1);
-      for (int64_t n = n0; n < n1; ++n)
-        if (b.stamps[static_cast<size_t>(((n << shift) - b.column) >> (2 * b.level))].load(std::memory_order_acquire) > at(n).stamp)
-          out |= uint64_t{1} << (n - first);
-    });
+    if (const uint32_t number = numberOf(i); number != Chain::kNone) {
+      const int64_t early = earlierOf(i, first);
+      view.blocks(number, (first - early) << shift, (last - early) << shift, static_cast<uint32_t>(level_), [&](const PrintStore::Block& b) {
+        if (b.stamp <= oldest) return;
+        const int64_t n0 = std::max(first, (b.column >> shift) + early), n1 = std::min(last, ((b.column + PrintStore::kChunkColumns - 1) >> shift) + 1 + early);
+        for (int64_t n = n0; n < n1; ++n)
+          if (b.stamps[static_cast<size_t>((((n - early) << shift) - b.column) >> (2 * b.level))].load(std::memory_order_acquire) > at(n).stamp)
+            out |= uint64_t{1} << (n - first);
+      });
+    }
   return out;
 }
 
@@ -525,7 +536,7 @@ uint32_t PrintPicture::compose(const PrintStore& store, const PrintStore::View& 
   levels_.assign(prints * kTile, nullptr);
   outdated_.assign(prints * kTile, 0);
   printedAt_.assign(prints * kTile, 0);
-  lostAt_ = -1;
+  lostAt_ = INT64_MIN;
   layers_.resize(count);
   if (moved_.size() < (count + 1) * kRows) moved_ = AlignedBuffer<float>((count + 1) * kRows);
   const auto shift = static_cast<uint32_t>(2 * level_);
@@ -540,16 +551,17 @@ uint32_t PrintPicture::compose(const PrintStore& store, const PrintStore::View& 
     // Whether anything is printed there, and is still as it would sound: the sum says that where it is what is drawn.
     const bool counts = sums ? i == count + kSum : i < count;
     if (numberOf(i) == Chain::kNone || i == count + kIn) continue;  // (marksOf reads that one itself)
-    view.blocks(numberOf(i), a << shift, b << shift, static_cast<uint32_t>(level_), [&](const PrintStore::Block& k) {
-      const int64_t n0 = std::max(a, k.column >> shift), n1 = std::min(b, ((k.column + PrintStore::kChunkColumns - 1) >> shift) + 1);
+    const int64_t early = earlierOf(i, first);
+    view.blocks(numberOf(i), (a - early) << shift, (b - early) << shift, static_cast<uint32_t>(level_), [&](const PrintStore::Block& k) {
+      const int64_t n0 = std::max(a, (k.column >> shift) + early), n1 = std::min(b, ((k.column + PrintStore::kChunkColumns - 1) >> shift) + 1 + early);
       for (int64_t n = n0; n < n1; ++n) {
         const auto place = static_cast<size_t>(n - first);
         if ((todo >> place & 1u) == 0) continue;
-        const auto from = static_cast<size_t>(((n << shift) - k.column) >> (2 * k.level));  // (k.level: maybe coarser than asked)
+        const auto from = static_cast<size_t>((((n - early) << shift) - k.column) >> (2 * k.level));  // (k.level: maybe coarser than asked)
         const uint32_t printedAt = k.revisions[from].load(std::memory_order_acquire);
         if (printedAt == 0) continue;
         Column& c = at(n);
-        const bool before = outdatedIn(view, numberOf(i), printedAt, revision, still, n);
+        const bool before = outdatedIn(view, numberOf(i), printedAt, revision, still, n - early);
         if (counts) c.printed = true, c.outdated = c.outdated || before;
         if (before) outdated_[i * kTile + place] = 1;
         else if (i < count) c.current |= uint64_t{1} << i;
@@ -562,17 +574,18 @@ uint32_t PrintPicture::compose(const PrintStore& store, const PrintStore::View& 
   }
   uint32_t cells = 0;
   const double ticks = nodeTicks();
+  const int64_t early = earlierOf(0, first);
   for (uint64_t m = todo; m != 0; m &= m - 1) {
     const auto place = static_cast<size_t>(std::countr_zero(m));
-    const int64_t node = first + static_cast<int64_t>(place);
-    const double t0 = static_cast<double>(node) * ticks;
+    const int64_t node = first + static_cast<int64_t>(place), from = node - early;  // (where the parts and the gains are read)
+    const double t0 = static_cast<double>(from) * ticks;
     uint32_t sounding = 0;
     const size_t gainHere = (count + kGain) * kTile + place, sumAt = (count + kSum) * kTile + place;
     const bool chained = after && chainGain(store, levels_[gainHere], printedAt_[gainHere], t0, t0 + ticks);
     // Not known what the chain does there, or as it was before an edit: it says so, as an older print does.
     const bool unknown = after && (printedAt_[gainHere] == 0 || outdated_[gainHere] != 0);
     if (unknown && at(node).printed) at(node).outdated = true;
-    if (chain_.in != Chain::kNone) cells += marksOf(store, view, node);  // (it uses sumParts_ too)
+    if (chain_.in != Chain::kNone) cells += marksOf(store, view, node, from);  // (it uses sumParts_ too)
     sumParts_.clear();
     for (size_t i = 0; i < count; ++i) {
       const uint8_t* p = levels_[i * kTile + place];
@@ -584,7 +597,7 @@ uint32_t PrintPicture::compose(const PrintStore& store, const PrintStore::View& 
       if (sums) {
         uint64_t lost = 0;
         if (s.source.now != nullptr || s.source.then != nullptr) {
-          if (const uint32_t parts = partsAt(store, view, i, node, y, lost); parts != 0) {
+          if (const uint32_t parts = partsAt(store, view, i, from, y, lost); parts != 0) {
             // (what the edits make of it all in all, on what was printed)
             float* const by = moved_.data() + i * kRows;
             for (uint32_t r = 0; r < kRows; ++r) by[r] = p[r] != 0 ? store.levelPower(y.levels[r]) / store.levelPower(p[r]) : 1.0f;
@@ -600,7 +613,7 @@ uint32_t PrintPicture::compose(const PrintStore& store, const PrintStore::View& 
         continue;
       }
       uint64_t lost = 0;
-      if (const uint32_t parts = partsAt(store, view, i, node, y, lost); parts != 0) cells += parts;
+      if (const uint32_t parts = partsAt(store, view, i, from, y, lost); parts != 0) cells += parts;
       else cells += gainAt(i, printedAt_[i * kTile + place], t0, t0 + ticks, y, lost);
       if (chained && !own) cells += chainOn(i, y);
       if (lost == 0 || before) continue;
@@ -660,8 +673,9 @@ double PrintPicture::front(PrintStore& store, double tick, double hold, uint16_t
   std::fill_n(sum, kRows, uint16_t{0});
   std::fill_n(each, count * kRows, uint16_t{0});
   constexpr auto kColumn = static_cast<double>(PrintStore::kColumnTicks);
-  const auto c1 = static_cast<int64_t>(std::floor(tick / kColumn));
-  const int64_t c0 = std::max<int64_t>(0, static_cast<int64_t>(std::floor((tick - hold) / kColumn)));
+  const int64_t early = earlier(tick, kColumn);
+  const auto c1 = static_cast<int64_t>(std::floor(tick / kColumn)) - early;
+  const int64_t c0 = std::max<int64_t>(0, static_cast<int64_t>(std::floor((tick - hold) / kColumn)) - early);
   if (c1 < 0 || count == 0) return -1.0;
   layers_.resize(count);
   scratch_.resize(2 * size_t{kRows});
@@ -690,14 +704,14 @@ double PrintPicture::front(PrintStore& store, double tick, double hold, uint16_t
     uint32_t revision = 0;
     int64_t column = -1, end = -1;
   };
-  const auto newestOf = [&](uint32_t number) {
+  const auto newestOf = [&](uint32_t number, int64_t later = 0) {  // (later: so much behind the others, and told as if it were not)
     Printed out;
-    view.blocks(number, c0, c1 + 1, 0, [&](const PrintStore::Block& k) {
+    view.blocks(number, c0 + later, c1 + later + 1, 0, [&](const PrintStore::Block& k) {
       const int64_t wide = PrintStore::span(k.level);
-      for (int64_t p = std::min<int64_t>(int64_t{k.columns} - 1, (c1 - k.column) / wide); p >= 0 && k.column + (p + 1) * wide > c0; --p) {
+      for (int64_t p = std::min<int64_t>(int64_t{k.columns} - 1, (c1 + later - k.column) / wide); p >= 0 && k.column + (p + 1) * wide > c0 + later; --p) {
         const uint32_t r = k.revisions[static_cast<size_t>(p)].load(std::memory_order_acquire);
         if (r == 0) continue;
-        out = {k.cells ? k.levels + static_cast<size_t>(p) * kRows : nullptr, r, k.column + p * wide, k.column + (p + 1) * wide};
+        out = {k.cells ? k.levels + static_cast<size_t>(p) * kRows : nullptr, r, k.column + p * wide - later, k.column + (p + 1) * wide - later};
         return;
       }
     });
@@ -729,14 +743,14 @@ double PrintPicture::front(PrintStore& store, double tick, double hold, uint16_t
     high(&y, 1, each + i * kRows);
   }
   if (summed()) {
-    const Printed whole = newestOf(chain_.sum);
-    if (whole.levels == nullptr) return whole.end < 0 ? -1.0 : tickOf(whole.end);
+    const Printed whole = newestOf(chain_.sum, early);
+    if (whole.levels == nullptr) return whole.revision == 0 ? -1.0 : tickOf(whole.end + early);
     if (shares_.size() < count * kRows) shares_ = AlignedBuffer<float>(count * kRows);
     (void)mixSum(store, sumParts_, whole.levels, whole.revision, chained, tickOf(whole.column), tickOf(whole.column + 1), frontMix_.data(), scratch_.data() + kRows, shares_.data());
     lightColumn(frontMix_.data(), scratch_.data() + kRows, all, scratch_.data(), sum);
     for (size_t k = 0; k < places.size(); ++k)
       for (uint32_t r = 0; r < kRows; ++r) each[places[k] * kRows + r] = static_cast<uint16_t>(65535.0f * shares_.data()[k * kRows + r] + 0.5f);
-    return tickOf(whole.end);
+    return tickOf(whole.end + early);
   }
   if (sounding != 0) high(layers_.data(), sounding, sum);
   return newest < 0 ? -1.0 : static_cast<double>(newest) * kColumn;

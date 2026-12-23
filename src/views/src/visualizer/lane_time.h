@@ -6,6 +6,7 @@
 // delay is changed a stroke stays on its sound, and moves in the picture with it, as all automation of a track does.
 //   whose      of a track's own print and a group's own (VisualizerChain::after is one). In the prints of what goes INTO a chain, and
 //              in those that are laid over them (gain, added), nothing of its Track Delay is in yet: there a lane is where it is.
+//              Under a sum that has it in, they are all read that much earlier (PrintPicture::Chain::late).
 // UI thread.
 
 #include <cmath>

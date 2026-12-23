@@ -48,6 +48,7 @@
 #include "pq/dsp/print_store.h"
 #include "pq/ui/texture_pool.h"
 #include "pq/views/visualizer_port.h"
+#include "lane_time.h"
 #include "print_compose.h"
 #include "row_gain.h"
 #include "source_colours.h"
@@ -93,6 +94,8 @@ public:
     uint32_t in = kNone;         // the sum of what goes in, to mark what cancels out there; kNone: nothing is marked
     uint32_t inRevision = 1;     // of that one
     std::shared_ptr<const StillRights> still, inStill;  // of `revision` and `inRevision`
+    LaneTime late;               // VS.15: the group's Track Delay, where `sum` is what comes out behind it. The picture is where that is
+                                 // heard; all the others are from before the delay, and are read that much earlier (now, then: too)
     bool any() const noexcept { return gain != kNone || sum != kNone || in != kNone; }
     friend bool operator==(const Chain&, const Chain&) = default;
   };
@@ -165,6 +168,8 @@ public:
   // What the chain does to a source there, by its prints in the grid columns [c0, c1), dB; to the sum: its EQ's edits since.
   float chainDb(const dsp::PrintStore& store, const dsp::PrintStore::View& view, int64_t c0, int64_t c1, uint32_t row);
   float sumChangeDb(uint32_t revision, double t0, double t1, uint32_t row);
+  // How many columns of `ticks` each the prints of what goes into the sum are read before the place `tick` in the picture.
+  int64_t earlier(double tick, double ticks) const noexcept { return chain_.late.none() ? 0 : std::llround((tick - chain_.late.lane(tick)) / ticks); }
   struct Stats {
     uint64_t columns = 0, cells = 0, uploads = 0, fullLooks = 0;  // composed; what that took (composeColumn); …
     uint64_t lit = 0;  // columns lit again without composing them (setAll)
@@ -249,6 +254,12 @@ private:
     const size_t k = i - std::min(i, shown_.size());
     return i < shown_.size() ? shown_[i].source.number : k == kGain ? chain_.gain : k == kSum ? chain_.sum : chain_.in;
   }
+  // ... of print `i` for the column `node`: the same for all of a tile, and nothing for the sum itself.
+  int64_t earlierOf(size_t i, int64_t node) const noexcept {
+    return i == shown_.size() + kSum ? 0 : earlier(static_cast<double>((node & ~int64_t{kTile - 1}) + kTile / 2) * nodeTicks(), nodeTicks());
+  }
+  // Where in the picture a stretch of theirs is, with room for whole columns.
+  TickSpan drawnAt(const TickSpan& s) const noexcept;
   // The factor its EQs' edits since `revision` are, kRows of them. False: it was not edited.
   bool chainRatio(uint32_t revision, double t0, double t1, float* out);
   // What the chain did to all alike there: a column of its print and the edits since, in chained_. False: it is not known.
@@ -256,7 +267,7 @@ private:
   uint32_t chainOn(size_t i, PrintLayer& y);
   uint32_t mixSum(const dsp::PrintStore& store, std::span<const SumMixer::Part> parts, const uint8_t* whole, uint32_t revision, bool chained, double t0, double t1,
                   uint16_t* levels, uint32_t* colours, float* shares);
-  uint32_t marksOf(const dsp::PrintStore& store, const dsp::PrintStore::View& view, int64_t node);
+  uint32_t marksOf(const dsp::PrintStore& store, const dsp::PrintStore::View& view, int64_t node, int64_t from);  // (from: the column of the prints)
   void upload(int64_t first, uint64_t todo);
   void drop() noexcept;
 
@@ -286,7 +297,7 @@ private:
   AlignedBuffer<float> chained_;       // chainGain's; its ratio; the ratio of the sum
   AlignedBuffer<uint8_t> marks_;       // of the ring's columns, kRows each (SumMixer::lost), while they are wanted
   std::array<uint8_t, kRows> lost_{};  // of the coarse column lostAt_, for the columns composed together
-  int64_t lostAt_ = -1;
+  int64_t lostAt_ = INT64_MIN;
   std::vector<size_t> sumPlaces_;      // front(): whose the parts are
   AlignedBuffer<float> shares_;
   std::vector<uint32_t> scratch_;   // texels nobody sees, and a mix (front)
