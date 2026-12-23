@@ -23,6 +23,8 @@
 //   the song tempo stays and the notes keep their real time at it. The first note-on (of all tracks) is the clip's first
 //   downbeat; the clip goes to the bar of the insert marker, looped, its length the phrase rounded to bars
 //   (round((last onset − first onset + one beat) / bar), at least 1).
+//   AQ.20: on a track with a groove both are written through the groove's inverse, as Record's takes are (GR.6): the clip
+//   plays what was played.
 // Identities: what the ring kept at the note-on (doc::playedIdentity: Keys the key's Degree; Hz its frozen Cents plus
 // the note-on bend, as Record does; never the tuning or the track's mode as they are at Capture). A note still held
 // ends at `now`. VP.10b: the notes' movements the ring kept (its points: bends, MPE pressure / poly aftertouch, CC 74)
