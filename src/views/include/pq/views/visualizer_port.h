@@ -32,9 +32,10 @@ struct VisualizerSource {
 class VisualizerPort {
 public:
   virtual ~VisualizerPort() = default;
-  // Somebody looks, or nobody does: off, nothing is tapped or analysed. On while the window is open with a view on the
-  // screen, also while nothing plays and nothing moves (the taps must be there when Play starts); off when it closes, its
-  // views are hidden or it is not on the screen. Called when it changes only.
+  // Somebody looks, or nobody does: off, nothing is tapped or analysed. On while the window is open with a view in it,
+  // also while nothing plays and nothing moves (the taps must be there when Play starts) and while the application is
+  // minimised (what plays is printed, nothing is drawn); off when it closes or its views are hidden. Called when it
+  // changes only.
   virtual void look(bool on) = 0;
   // Every track but the master, in the project's order, groups before their members. Valid until the next `changed`.
   virtual std::span<const VisualizerSource> sources() = 0;

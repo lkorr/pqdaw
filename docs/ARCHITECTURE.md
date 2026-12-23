@@ -1201,8 +1201,10 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   with live inputs*: they are not analysed once the tail is printed. *Closed while playing*: the cut end is not printed.
 - **The Visualizer window (VS.2: `pq/views/visualizer_port.h`, `src/views/src/visualizer/`)**: a `FloatingWindow`
   over `VisualizerPort` (sources with stable numbers and revisions, the PrintStore, the newest column, `look`); View >
-  Visualizer, Ctrl+Alt+V (`installVisualizer`). `look(true)` holds while the window is open with a view on the screen,
-  playing or not (`on_screen.h`, the one place that decides, by `UiTree::shownPart`: a minimised application shows none). `source_set.h`: who is shown (solo state, a split group, one
+  Visualizer, Ctrl+Alt+V (`installVisualizer`). `look(true)` holds while the window is open with a view in it,
+  playing or not, also while the application is minimised: the print is a recording. Its panes follow playback and draw only
+  while they are on the screen (`on_screen.h`, the one place that decides: `placed`, `onScreen` = `UiTree::shownPart`).
+  `source_set.h`: who is shown (solo state, a split group, one
   alone); `source_colours.h`: the tracks' hues pushed apart in OKLCH (up to ten of them also for red-green colour
   blindness), with memory. `freq_axis.h`: the frequency axis and rules of both panes. `PrintPicture`: the spectrogram as one
   ring texture, a line per song column of the level in view and 384 rows across, so neighbours in the song are neighbours

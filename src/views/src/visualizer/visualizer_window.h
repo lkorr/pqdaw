@@ -10,7 +10,7 @@
 //   └─────────────────────────────────────────────────────────┘
 // Over both views: HighlightReadout (VS.3), who sounds in what is drawn around in one of them.
 // Which sources: source_set.h; their colours: source_colours.h. It looks at the sources (VisualizerPort::look) while one
-// of its views is on the screen (on_screen.h).
+// of its views has its place in it, also while the application is minimised (on_screen.h).
 // UI thread.
 
 #include <functional>
@@ -102,8 +102,6 @@ public:
   const std::vector<uint32_t>& drawn() const noexcept { return drawn_; }
   void refresh();
 
-  void paint(ui::PaintContext& ctx) override;
-  void onFrame(double now) override;
   bool onKey(const ui::KeyEvent& e) override;
   ui::InfoText info() const override;
 

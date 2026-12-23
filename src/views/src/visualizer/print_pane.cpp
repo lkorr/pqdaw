@@ -698,8 +698,9 @@ void PrintPane::onTimer(uint32_t id) {
     if (!away) printsChanged();
     if (onAway) onAway();
   }
-  if (away) playTimer_ = requestTimer(kAway);
-  else readPlayhead();
+  if (!away) readPlayhead();
+  else if (ctx_.transport().playhead().playing) playTimer_ = requestTimer(kAway);  // (where the port hears that something plays)
+  else refreshTransport();
 }
 
 void PrintPane::readPlayhead() {

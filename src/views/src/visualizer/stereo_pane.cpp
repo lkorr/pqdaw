@@ -365,12 +365,13 @@ void StereoPane::onTimer(uint32_t id) {
     return;
   }
   if (away != std::exchange(away_, away) && onAway) onAway();
-  if (away) {
-    if (visible()) timer_ = requestTimer(kAway);  // (its switch is off: the spectrogram is there, and arrange() comes back)
-    return;
-  }
+  // (Read also while away: it is where the port hears that something plays, and prints it.)
   if (!ctx_.transport().playhead().playing) {
     refreshTransport();
+    return;
+  }
+  if (away) {
+    if (visible()) timer_ = requestTimer(kAway);  // (its switch is off: the spectrogram is there, and arrange() comes back)
     return;
   }
   listen();

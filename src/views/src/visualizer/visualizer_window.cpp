@@ -250,17 +250,9 @@ void VisualizerWindow::closed() {
 }
 
 void VisualizerWindow::updateLooking() {
-  const bool on = open_ && (onScreen(*stereo_) || onScreen(*print_));
+  const bool on = open_ && (placed(*stereo_) || placed(*print_));
   if (std::exchange(looking_, on) != on) port_.look(on);
 }
-
-// Painted while nobody looks: the application was minimised, and is back (on_screen.h).
-void VisualizerWindow::paint(PaintContext& ctx) {
-  FloatingWindow::paint(ctx);
-  if (open_ && !looking_) requestFrame();
-}
-
-void VisualizerWindow::onFrame(double) { updateLooking(); }
 
 bool VisualizerWindow::shown(View v) const noexcept { return v == View::Stereo ? stereo_->visible() : print_->visible(); }
 
