@@ -359,6 +359,8 @@ struct LoopBound {
   int32_t bias = 0;     // added to that age. 0 always; tests set 1 to prove the bound is tight (a mutation check)
 };
 
+// AQ.25: a hosted plugin's readers are in a later global stage than it (two global stages in a row where no voice stage
+// lies between), so that they can sleep when it falls silent: a sleep segment looks at values of earlier stages only.
 struct Stage {
   Poly poly = Poly::Global;               // even stage index: Global; odd: Voice
   uint32_t index = 0;                     // stage number (stages without ops are omitted from Schedule::stages)
@@ -490,7 +492,8 @@ struct StateLayout {
 //     must be Z, else the region producing it is not sleepable (repeated until stable);
 //   - a segment's SOURCES are the values assumed silent that what must hold rests on — the input each kept state needs,
 //     its sends, its values read outside it — and that exist when its stage starts: root inputs, track.in / sidechain.in,
-//     and values of earlier stages (voice reducers). AQ.8: only those. A product rests on one silent factor, a constant 0
+//     and values of earlier stages (voice reducers; AQ.25: a hosted plugin's outputs, whose readers are in a later stage
+//     for that, and whose op is a region of its own, which never sleeps). AQ.8: only those. A product rests on one silent factor, a constant 0
 //     or a value that can fall silent before a LIVE one (an earlier global stage's value that is not Z: an LFO); what
 //     only computes a coefficient (a filter's cutoff from an LFO) is not waited for: it used to be, and an LFO is never
 //     silent, so the filter never slept;

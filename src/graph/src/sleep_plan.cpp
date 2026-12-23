@@ -93,7 +93,7 @@ public:
       const Region& reg = s_.regions[r];
       if (reg.kind == RegionKind::Control || reg.numSolves > 0 || !global_[r] || reg.numOps == 0) continue;
       bool ok = true;
-      for (uint32_t i = reg.firstOp; i < reg.firstOp + reg.numOps && ok; ++i)  // VP.4: a plugin's region never sleeps
+      for (uint32_t i = reg.firstOp; i < reg.firstOp + reg.numOps && ok; ++i)  // VP.4: a plugin's region (its own) never sleeps
         ok = s_.ops[i].kind != OpKind::Reduce && s_.ops[i].kind != OpKind::Plugin;
       cand_[r] = ok ? 1 : 0;
     }
@@ -546,12 +546,12 @@ private:
     return best;
   }
   // AQ.8: whether a silent-by-assumption input rests on a LIVE source: an earlier global stage's value that is neither Z
-  // nor K (an LFO, a noise, the song position), which does not fall silent when the music stops. The voices' sums and the
-  // engine's inputs do. (A guess for anyChoice only: what it does not see — a loop's history — is still listed.)
+  // nor K (an LFO, a noise, the song position), which does not fall silent when the music stops. The voices' sums, the
+  // engine's inputs and a hosted plugin's outputs (AQ.25) do. (A guess for anyChoice only: what it does not see — a loop's history — is still listed.)
   bool live(const In& x) const noexcept {
     if (x.value == kNone) return false;
     const uint32_t j = valOp_[x.value];
-    if (x.kind == InKind::Source) return global(j) && !Z_[j] && !K_[x.value];
+    if (x.kind == InKind::Source) return global(j) && !Z_[j] && !K_[x.value] && s_.ops[j].kind != OpKind::Plugin;
     return x.kind == InKind::Value && live_[j] != 0;
   }
   // Per op, in op order (Z, C and K are final): what `live` reads of values of the same stage.

@@ -989,6 +989,7 @@ private:
 
   // ---- stages, classes, sub-blocks ----------------------------------------------------------------------------
   bool isOpish(NodeIndex n) const noexcept { return nk_[n] == NK::Op || nk_[n] == NK::Unknown || nk_[n] == NK::Equation; }
+  bool pluginNode(NodeIndex n) const noexcept { return P().node(n).kind == NodeKind::Atom && P().node(n).atom == atomPlugin_; }
 
   void assignStages() {
     const uint32_t N = P().nodeCount();
@@ -1048,7 +1049,10 @@ private:
         continue;
       }
       sccStage_[c] = static_cast<int32_t>(stage);
-      for (NodeIndex m : mem) outStage_[m] = static_cast<int32_t>(stage + (reducer_[m] ? 1 : 0));
+      // AQ.25: what a hosted plugin gives is read by the next global stage (and by the voices of the one between), so that
+      // what follows it can sleep: a segment's sources are values of EARLIER stages, looked at before its stage runs (a
+      // plugin goes silent by its own rule).
+      for (NodeIndex m : mem) outStage_[m] = static_cast<int32_t>(stage + (reducer_[m] || pluginNode(m) ? 1 : 0));
       if (!anyOp) sccClass_[c] = kItemFree;
       else if (ctl) sccClass_[c] = kItemControl;
       else if (cyclic_[c]) sccClass_[c] = kItemLoop;
@@ -2315,6 +2319,10 @@ private:
       // DQ.1a: a voice cone's items and the rest of the stage never share a region.
       if (sccCone_[c] != regionCone_ && !S().regions.empty() && S().regions.back().stage == stage) closeRegion_ = true;
       regionCone_ = sccCone_[c];
+      // AQ.25: a hosted plugin's op is a region of its own: its region never sleeps, what is before it does.
+      const bool plugin = pluginNode(steps_[i].node);
+      if ((plugin || regionPlugin_) && !S().regions.empty() && S().regions.back().stage == stage) closeRegion_ = true;
+      regionPlugin_ = plugin;
       openRegion(stage, kind, kind == RegionKind::Loop ? sccSub_[c] : 0, sccFactor(c), kind == RegionKind::Loop && sccRt_[c]);
       if (kind == RegionKind::Loop && sccRt_[c]) S().regions.back().numBounds = 1;  // marked; filled by loopBounds()
       const bool control = kind == RegionKind::Control;
@@ -3575,6 +3583,7 @@ private:
   std::vector<uint32_t> sccCone_;   // DQ.1a: per item, its voice cone + 1 (0: none)
   uint32_t regionCone_ = 0;         // … of the region emit() is filling
   uint8_t regionFree_ = 0;        // … of the region emit() is filling
+  bool regionPlugin_ = false;     // AQ.25: … whether that is a hosted plugin's
   bool closeRegion_ = false;      // the next openRegion starts a new region
   std::vector<uint32_t> sccOrder_;
   std::vector<Step> steps_;

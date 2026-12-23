@@ -393,7 +393,8 @@ namespace pq::graph {
   // asked: voice-stage loops, a time the loop itself computes (compile-time bound or per sample, as before).
   // ScheduleOptions::runtimeLoopBounds = false: FD.1's schedule. A delay-free cycle is an
   // error (text) or gets a z1 + warning (ScheduleOptions::visualMode, Schedule::rewritten). Stages alternate global
-  // (even, lanes 1) / voice (odd, lanes 8, run per voice group); a stage = Control region (param/const ops once per
+  // (even, lanes 1) / voice (odd, lanes 8, run per voice group), a stage without ops left out (a plugin's readers are two
+  // on: two global stages in a row); a stage = Control region (param/const ops once per
   // block on 8-float patterns, param-rate solves) + Block/Loop regions. Global audio read by voice ops is broadcast;
   // voice reducers accumulate in the voice stage. Flat output: ops {kind, dsp kernel, lanes, Spl mask, operands
   // (Buffer | Param slot | Const | External), state entry, resource}, regions, stages, solve blocks, buffers (interval
@@ -1317,8 +1318,10 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   device inside an instrument group (it would run per voice) is refused by the document after every structural command
   (an insert, a move into the group, Ctrl+G with the instrument, a notes cable that makes its group one) and on load
   (`checks.cpp checkPluginsOutsideVoices`, `kPluginPerVoiceRefusal`; Q?-VP-g). A cable into the device's `sc` (any
-  track, ops::connect) feeds the plugin's aux input, PDC-aligned like every sidechain. Its region never
-  sleeps and its image is never dormant (the plugin keeps state; its tail is the slot's idle rule). Both backends call
+  track, ops::connect) feeds the plugin's aux input, PDC-aligned like every sidechain. Its op is
+  a region of its own, which never sleeps, and its image is never dormant (the plugin keeps state; its tail is the slot's
+  idle rule); its readers are in a later global stage than it (AQ.25: a sleep segment watches values of earlier stages),
+  so the devices before it and behind it sleep while it is silent. Both backends call
   `engine::host::pluginKernel` with the image's `PluginInfo` record (slot pointer from `Resources::plugins[slot]`
   resolved at build, param ids decoded from the const operands, the last values sent): the JIT reads the record through
   its pointer table, so the slot never reaches the code. A changed param value becomes one point at offset 0 (PX.8: a per-frame, cable-driven one also at every 64th frame) of the next
