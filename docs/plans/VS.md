@@ -172,6 +172,21 @@ Source, READ ONLY: `C:\Users\Luke\Desktop\programming\pq meter` (uncommitted: `g
 - Look: one palette with the Visualizer, scenes for drums / pad / full mix, a critique pass over the screenshots before the user
   sees it.
 
+## VS.4b 👁 One EQ, edited in two places (user, 2026-12-22)
+- The Visualizer is the big window of the ordinary EQ: no EQ module of its own. Lines are the EQ's bands, strokes ordinary automation on them.
+- **You paint on what you look at.** One track shown: its EQ. The members of one group shown: the group's. Everything shown: the MASTER's.
+  A mix of tracks that is no whole group: the EQ tools are off and say why.
+- **Which EQ of it:** the one the window was opened from; else the one at the end of the chain (also the user's own; not in L/R or
+  M/S, not rebuilt inside); else a new one at the end. Bands that are there are changed only when they are grabbed.
+- The strip always says which EQ on which track is edited; a click on the name lists the others and "New EQ at the end".
+- Shortest ways in: an EQ button on every row of the highlight's card (that track alone, tool on, highlight kept); a button on the EQ's
+  own display opens the window on its track and that EQ.
+- Tools: Find | Line | Brush, with Static | Dynamic and Cut | Boost: all four of line / stroke × static / dynamic exist. A dynamic stroke
+  automates the band's Gain (the most it does) and Threshold.
+- Threshold starts from the sound under the line or stroke, so that it acts at once.
+- The sources are printed BEFORE the master: its EQ is never in a print. The picture = the print through the EQ as it is now, for every source.
+- Front (VS.10) looks and works like the EQ's own display, larger.
+
 ## VS.10 👁 One view that turns: spectrogram, waterfall, spectrum (user, 2026-12-22; replaces VS.7's separate waterfall)
 - The Visualizer's spectrogram IS the waterfall seen from straight above. Buttons Flat | 3D | Front, and dragging turns it to any angle;
   leaving and reaching Flat is seamless (the terrain seen from above = the picture, pixel for pixel or nearly). Flat is the default
@@ -189,7 +204,7 @@ Source, READ ONLY: `C:\Users\Luke\Desktop\programming\pq meter` (uncommitted: `g
 - Off costs nothing (structural). On: detector = the band's own band-pass on the EQ's input or the sidechain, the Compressor's follower.
 - Seen in VS.10: the band pushes the front edge down by what it does now, a faint outline shows the level without it. In Flat: the
   line's opacity follows. The picture can't be predicted for a dynamic band: its columns count as outdated until they are played.
-- Brush strokes stay automation; a dynamic stroke is not planned.
+- Brush strokes can be dynamic too (user, 2026-12-22): automation of the Gain and Threshold of a dynamic band (VS.4b).
 - Later, as a third setting, perhaps: Spectral (VS.8's engine), hundreds of narrow bands that place themselves.
 
 ## Order and lanes

@@ -1427,5 +1427,6 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [ ] **VS.7 👁 Threshold planes in the waterfall; compression bands on the spectrogram**
 - [ ] **VS.8 Spectral Compressor: engine and module (experiment, compared with VS.6)**
 - [ ] **VS.9 👁 Its lines drawn over frequency; the threshold sheet and the removed sound in the waterfall**
+- [ ] **VS.4b 👁 One EQ, edited in two places: paint on what is shown (track, group, master), EQ button in the highlight card and on the EQ**
 - [ ] **VS.10 👁 One view that turns: spectrogram (flat), waterfall, spectrum (front)**
 - [ ] **VS.11 Dynamic EQ bands: Static | Dynamic per line, threshold, sidechain** (VS.6 - VS.9 wait: user 2026-12-22)
