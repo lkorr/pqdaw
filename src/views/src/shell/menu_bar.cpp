@@ -6,6 +6,7 @@
 
 #include "../common/paint.h"
 #include "pq/ui/theme.h"
+#include "pq/views/visualizer.h"
 #include "shell_widgets.h"
 
 namespace pq::views::shell {
@@ -322,6 +323,7 @@ std::vector<MenuItem> MenuBar::items(int32_t i) const {
       v.push_back(check(act("Tunings", "view.toggleTunings"), ctx_.tuningsVisible()));
       v.push_back(act("MOS Wheel", "tuning.openMosWheel"));
       v.push_back(act("Groove Window", "arrangement.openGroove"));  // GU2.1
+      v.push_back(check(act("Visualizer", "view.toggleVisualizer"), visualizerOpen(*this)));  // VS.1
       v.push_back(act("Cables: Show / Fade / Hide", "view.cycleCables"));  // T4.7
       v.push_back(MenuItem::sep());
       v.push_back(act("Zoom In", "arrangement.zoomIn"));

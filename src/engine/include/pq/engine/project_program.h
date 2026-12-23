@@ -199,6 +199,8 @@ class AudioWorkers;  // pq/engine/audio_workers.h
 
 namespace pq::engine {
 
+struct SourceTaps;  // pq/engine/source_taps.h (VS.1)
+
 inline constexpr uint32_t kNoBus = 0xFFFFFFFFu;
 
 struct BusRef {
@@ -235,6 +237,11 @@ struct ProjectLayout {
   // track's clip slot) or kNoBusValue: what recordSource(index, c) reads (the recorder's internal capture sources,
   // recorder.h). The index is the publisher's, stable across topologies.
   std::vector<uint32_t> busRecord;
+  // VS.1 (optional: empty, or one per bus): a SOURCE SLOT (< kMaxSourceSlots) or kNoSourceSlot: whose ring gets the bus
+  // while somebody looks (setSourceTaps; pq/engine/source_taps.h). The slot is the publisher's, stable per track, and
+  // means this bus only in the topology it came with: a list of bus indices beside it would name another track's bus
+  // between a topology's publish and its going current.
+  std::vector<uint32_t> busView;
 };
 inline constexpr uint32_t kMaxBusValues = 1024;
 inline constexpr uint32_t kNoBusValue = 0xFFFFFFFFu;
@@ -510,6 +517,10 @@ public:
   // audio thread runs (a mono bus: its channel 0 on both), or null. RT-safe.
   const float* recordSource(uint32_t source, uint16_t channel) const noexcept;
   uint32_t numBuses() const noexcept;  // of the topology the audio thread runs
+  // VS.1 (pq/engine/source_taps.h): from the next block on, the buses of these source slots go into their rings; null:
+  // nobody looks (one load per block). Non-RT, any thread, while the program runs or not; the set replaced is freed by
+  // collect() once the audio thread has passed it. A slot is listed once.
+  void setSourceTaps(std::shared_ptr<const SourceTaps> taps);
   const ProgramImage* current(uint32_t unit) const noexcept;
   bool crossfading(uint32_t unit) const noexcept;
   VoiceEngine* voices(uint32_t unit) noexcept;
@@ -566,6 +577,7 @@ private:
   static void clearTrackIn(const Unit& U, std::vector<const float*>& trackIn) noexcept;
   void recordsOf(Topology& t, const ProjectLayout& layout) const;  // RT.2: t.records from layout.busRecord
   static void ownStoresOf(Topology& t);                            // Slot::ownStores
+  static void viewsOf(Topology& t, const ProjectLayout& layout);   // VS.1: t.views from layout.busView
 
   // Non-RT (mutex_ held).
   Result<std::unique_ptr<Packet>> makePacket(const Unit& U, uint32_t unitIndex, const ProjectLayout& layout,
@@ -612,6 +624,7 @@ private:
     return static_cast<uint64_t>(static_cast<double>(parallelMinTicks_) * (1u << kCostShift) / std::max(meanFrames_, 1.0f));
   }
   void meter(BusStore& b, uint32_t frames) noexcept;
+  void writeSourceTaps(uint32_t frames) noexcept;  // VS.1: the postamble, after afterUnits
   static void onTask(void* self, uint32_t task, uint32_t worker) noexcept {
     static_cast<ProjectProgram*>(self)->runTask(task, worker);
   }
@@ -724,6 +737,7 @@ private:
   uint64_t parallelMinTicks_ = 0;                   // ProjectConfig::parallelMinMicros in TSC ticks
   uint32_t fadingNow_ = 0;                          // units that faded this block (atomic_ref while parallel)
   ProjectStats stats_;
+  std::atomic<const std::shared_ptr<const SourceTaps>*> sourceTaps_{nullptr};  // VS.1 (owned; retired by reclaimer_)
   std::vector<CaptureTap> capture_;                 // EX.1 (set while process() does not run)
   uint32_t captureAt_ = 0;
 };

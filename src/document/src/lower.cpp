@@ -5744,6 +5744,13 @@ out.wires = withLinks(wp.states, *cables, pl);
   }
   for (uint32_t i = 0; i < pl.nodes.size(); ++i)  // BR.K: every gated track's meter point (gainStages)
     if (pl.nodes[i].kind != Kind::Master) out.graph.taps.push_back({i, "meter"});
+  // VS.1: every track that is routed somewhere has a bus for its `out` (the Visualizer's sources: ProjectLayout::busView).
+  // It has one already where another unit reads it; this adds the members of a merged unit (a cycle), and nothing else.
+  std::vector<uint8_t> routed(pl.nodes.size(), 0);
+  for (const graph::ProjectWire& w : out.graph.wires)
+    if (w.from.track < routed.size() && w.from.port == "out") routed[w.from.track] = 1;
+  for (uint32_t i = 0; i < pl.nodes.size(); ++i)
+    if (routed[i] != 0 && pl.nodes[i].kind != Kind::Master) out.graph.taps.push_back({i, "out"});
   for (const uint32_t i : recTaps) {
     out.graph.taps.push_back({i, "rec"});
     const auto it = sourceOf.find(i);

@@ -1,0 +1,104 @@
+// VS.1: the Visualizer's sources through the playback link (pq/engine/source_taps.h, pq/app/visualizer_service.h): each
+// track's source slot, the layouts' busView, the slots' latencies, and whether what was edited is what plays.
+
+#include "pq/app/project_link.h"
+
+#include "pq/engine/source_taps.h"
+
+#include <algorithm>
+#include <cstdlib>
+
+namespace pq::app {
+
+// A slot belongs to a track from the edit that adds it to the one that deletes it. A deleted track's slot is given out
+// again only once every edit up to its deletion has landed (editsLanded): until then the audio thread may still run a
+// topology in which the slot means the deleted track, whose sound would go to the new one.
+void ProjectLink::syncSourceSlots(const doc::Project& p, bool reset) {  // UI thread, before the edit is published
+  const bool landed = editsLanded();  // (of the edits before this one)
+  std::lock_guard lock(mutex_);
+  if (landed && !sourceRetired_.empty()) {
+    sourceFree_.insert(sourceFree_.end(), sourceRetired_.begin(), sourceRetired_.end());
+    sourceRetired_.clear();
+    std::sort(sourceFree_.begin(), sourceFree_.end(), std::greater<>());  // the lowest is taken first (back)
+  }
+  std::unordered_map<uint32_t, uint32_t> next;
+  doc::forEachTrack(p, [&](const doc::Track& t, const doc::Track*) {
+    if (t.kind == doc::TrackKind::Master) return;
+    if (!reset)  // (track ids restart per project)
+      if (const auto it = sourceSlots_.find(t.id.value); it != sourceSlots_.end()) {
+        next.emplace(t.id.value, it->second);
+        sourceSlots_.erase(it);
+        return;
+      }
+    uint32_t slot = engine::kNoSourceSlot;
+    if (!sourceFree_.empty()) {
+      slot = sourceFree_.back();
+      sourceFree_.pop_back();
+    } else if (sourceNext_ < engine::kMaxSourceSlots) {
+      slot = sourceNext_++;
+    } else {
+      return;  // no source: never printed
+    }
+    next.emplace(t.id.value, slot);
+  });
+  for (const auto& [id, slot] : sourceSlots_) sourceRetired_.push_back(slot);
+  sourceSlots_ = std::move(next);
+}
+
+uint32_t ProjectLink::sourceSlot(doc::TrackId id) const {
+  std::lock_guard lock(mutex_);
+  const auto it = sourceSlots_.find(id.value);
+  return it != sourceSlots_.end() ? it->second : engine::kNoSourceSlot;
+}
+
+void ProjectLink::viewBuses(engine::ProjectLayout& layout) const {  // compile path: layout.busView
+  layout.busView.assign(layout.busKey.size(), engine::kNoSourceSlot);
+  std::lock_guard lock(mutex_);
+  for (size_t b = 0; b < layout.busKey.size(); ++b) {
+    const std::string& k = layout.busKey[b];
+    if (k.size() <= 4 || !k.ends_with(":out")) continue;
+    if (const auto it = sourceSlots_.find(static_cast<uint32_t>(std::strtoul(k.c_str(), nullptr, 10))); it != sourceSlots_.end())
+      layout.busView[b] = it->second;
+  }
+}
+
+void ProjectLink::sourceLatenciesLocked(const engine::ProjectLayout& layout, const std::vector<double>& busLatency) {  // mutex_ held
+  std::unordered_map<uint32_t, double> next;
+  for (size_t b = 0; b < layout.busView.size() && b < busLatency.size(); ++b)
+    if (layout.busView[b] != engine::kNoSourceSlot && busLatency[b] != 0.0) next.emplace(layout.busView[b], busLatency[b]);
+  if (next == sourceLatency_) return;
+  sourceLatency_ = std::move(next);
+  sourceLatencySerial_.fetch_add(1, std::memory_order_release);
+}
+
+double ProjectLink::sourceLatency(uint32_t slot) const {
+  std::lock_guard lock(mutex_);
+  const auto it = sourceLatency_.find(slot);
+  return it != sourceLatency_.end() ? it->second : 0.0;
+}
+
+bool ProjectLink::editsLanded() {  // UI thread
+  {
+    std::lock_guard lock(mutex_);
+    if (pending_ || busy_ || latencyReplan_) return false;
+  }
+  if (anyDeferred_.load(std::memory_order_acquire) || compileBroken_.load(std::memory_order_acquire)) return false;
+  {
+    std::lock_guard lock(loadMutex_);
+    if (loadsPending_ > 0) return false;  // a sample on its way plays silence
+  }
+  {
+    std::lock_guard lock(convMutex_);
+    if (!convJobs_.empty() || convBusy_) return false;
+  }
+  if (tables_ != nullptr && !tables_->idle()) return false;  // (not waitIdle: it would end a drag's deferred build early)
+  const engine::ProjectProgram* program = engine_ != nullptr ? engine_->program() : nullptr;
+  if (program == nullptr || program->topologyPending()) return false;
+  for (uint32_t u = 0; u < program->numUnits(); ++u)
+    if (program->queued(u) != 0) return false;
+  return true;
+}
+
+void ProjectLink::setSourceWatch(SourceWatch* watch) { sourceWatch_ = watch; }
+
+}  // namespace pq::app
