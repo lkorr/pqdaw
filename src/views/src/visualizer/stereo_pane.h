@@ -8,6 +8,10 @@
 //              source that falls silent fades out.
 //   stopped    what is printed at the START MARKER, where Play begins: the mean over the first kMarkerColumns. A new place is
 //              eased into in a few frames. Faded: printed before the track's last edit.
+//   the EQs    stopped it is what would be played, as the spectrogram draws it (print_weights.h): the prints through the EQs as they are
+//              now, the group's or the master's too, with After through their chain as it was measured. So an edit is seen at
+//              once: the prints of whom it changes are added up again, at most once a frame, and nothing else ever is. While
+//              playing it is what the tracks send out: their EQs are in that, what comes after the tracks is not.
 //   analysis   none of its own: a column's 384 rows become kPoints points. The analyser puts a partial into one or two
 //              rows; for a ribbon to hold together each row fades out over its neighbours, kSpreadDb a point; where and how
 //              wide it is is averaged further (kPlaceDb a point, kPlaceReach to each side), so the edges run and do not comb.
@@ -51,6 +55,7 @@
 #include "pointer_box.h"
 #include "print_compose.h"
 #include "print_picture.h"
+#include "print_weights.h"
 
 namespace pq::views::visualizer {
 
@@ -63,19 +68,17 @@ public:
   static constexpr double kAway = 0.25;               // seconds between asking whether it is on the screen again
   static constexpr float kMinH = 80.0f;               // logical px
   static constexpr uint32_t kRangeColumns = 24;       // a range's mean is read from the finest level with no more than this
+  static constexpr int64_t kRangePieces = 32;         // … and where an EQ moves in it, in so many pieces, each with its mean
   static_assert(kPoints == kPanPoints);
-  // A stretch of the song in the PrintStore's grid columns: [c0, c1).
-  struct Columns {
-    int64_t c0 = 0, c1 = 0;
-    friend bool operator==(const Columns&, const Columns&) = default;
-  };
+  using Columns = GridColumns;
 
   StereoPane(ViewContext& ctx, VisualizerPort& port);
 
   std::function<void()> onAway;  // while playing: it left the screen, or is back
   std::function<void(std::optional<uint32_t>)> onPointed;  // another source (its number) is under the pointer, or none
 
-  void setSources(std::span<const PrintPicture::Source> sources);
+  // `all`, `chain`: PrintPicture::setAll, setChain: what is done to all of them together.
+  void setSources(std::span<const PrintPicture::Source> sources, RowGainPtr all = nullptr, const PrintPicture::Chain& chain = {});
   // Something was printed while nothing plays (VisualizerPort::changed).
   void printsChanged();
 
@@ -118,9 +121,12 @@ public:
   bool playing() const noexcept { return playing_; }
   const PlayedLately& played() const noexcept { return played_; }  // on UiTree::now()'s clock; while playing()
   // A source over a stretch of the song as it is (or would be) drawn, its power the mean over all of the stretch: what was
-  // not printed counts as silence, and so does what was not printed again since the store's stamp was `since` (0: all counts).
-  // `weight`: a factor for the power of each of the kRows rows (null: 1); the ribbon stays where it is.
+  // not printed counts as silence.
+  // Playing: so does what was not printed again since the store's stamp was `since` (0: all counts). `weight`: a factor for the power
+  // of each of the kRows rows (null: 1); the ribbon stays where it is, which is drawn without it.
   void slice(const dsp::PrintStore::View& view, uint32_t source, Columns time, uint32_t since, const float* weight, PanSlice& out);
+  // Stopped: through what is done to it now, source `i` of `weights` (the same sum as the one that is drawn).
+  void slice(const dsp::PrintStore::View& view, uint32_t source, Columns time, PrintWeights& weights, size_t i, PanSlice& out);
 
   void arrange(ui::LayoutPass& pass) override;
   void paint(ui::PaintContext& ctx) override;
@@ -152,6 +158,10 @@ private:
     bool drawn = false;     // some of it can be seen
     bool outdated = false;  // it shows a print older than the track's last edit
     uint32_t oldest = 0;    // the revision of what readPrint() found of it, the oldest one; 0: no sound
+    bool read = false;      // stopped: that is what it is going to, as its EQs are now
+    bool printed = false;   // … and there was something
+    uint64_t lost = 0;      // … and these groups of 8 rows were cut away in it: faded (PrintWeights::lost)
+    bool fadedAt(uint32_t point) const noexcept { return outdated || (lost >> std::min(point / 4, kRowGroups - 1) & 1u) != 0; }
   };
   struct Mean {
     alignas(32) std::array<float, kRows> power, side;  // Σ over the columns
@@ -159,10 +169,16 @@ private:
     double columns = 0.0;     // so many were printed
     uint32_t revision = 0;    // the oldest of them
     bool cells = false;       // there is sound in them
+    uint64_t lost = 0;
   };
   float unit() const noexcept;
   int32_t axisW() const noexcept;  // device px
-  void sumPrint(const dsp::PrintStore::View& view, uint32_t source, Columns time, uint32_t level, uint32_t since, Mean& m) const;
+  void sumPrint(const dsp::PrintStore::View& view, uint32_t source, Columns time, uint32_t level, uint32_t since, Mean& m) const { m = {}, addPrint(view, source, time, level, since, nullptr, m); }
+  // … on top of what `m` has, each row's power times `weight` (null: 1).
+  void addPrint(const dsp::PrintStore::View& view, uint32_t source, Columns time, uint32_t level, uint32_t since, const float* weight, Mean& m) const;
+  // … all of the stretch, as it would sound now.
+  void sumNow(const dsp::PrintStore::View& view, uint32_t source, Columns time, PrintWeights& weights, size_t i, Mean& m) const;
+  void give(Mean& m, Columns time, const float* weight, PanSlice& out);  // slice()'s end
   void aimAt(Voice& v, Mean& m, double columns);  // the sums as a mean over that many columns
   void makeColours(Voice& v) const;
   void setLevels() noexcept;  // response_'s: tilt_, least_
@@ -191,11 +207,12 @@ private:
   // Per point: what is added to its level (dB) for that ceiling, and the power of a sound at the floor: less around it is silence.
   alignas(32) Curve tilt_{}, least_{};
   std::vector<Voice> voices_;
+  PrintWeights weights_;  // of voices_
   stereo::RibbonStack stack_;
   std::vector<stereo::RibbonStack::Ribbon> ribbons_;
   bool playing_ = false;
   bool pending_ = true;  // the print is to be read again
-  std::optional<Columns> readTime_;  // what the voices show was read there (none: something else) …
+  std::optional<Columns> readTime_;  // what the voices show was read for there (none: something else) …
   uint32_t readStamp_ = 0;           // … when the prints were this old
   uint32_t reads_ = 0;
   bool away_ = false;

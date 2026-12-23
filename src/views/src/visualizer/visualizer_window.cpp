@@ -1008,12 +1008,12 @@ void VisualizerWindow::applySources() {
       if (EqMarks::Layer* own = marked.empty() ? nullptr : one ? &marked.front() : through.valid() ? &marked.back() : nullptr; own != nullptr) own->gain = gainProduct({own->gain, std::move(p)});  // (in the lanes' ticks: Layer::time)
     }
   print_->setMarked(std::move(marked));
-  // The stereo image: each by itself; what the chain adds is in none of them.
+  // The stereo image: each by itself, through what the spectrogram draws it through; what the chain adds is in none of them.
   if (addedOnly_) {
     std::vector<PrintPicture::Source> faded;
     for (size_t i = 0; i < shown_.size(); ++i) faded.push_back({all[shown_[i]].source, all[shown_[i]].revision, shownColours_[i], true, whole[i].now, whole[i].then, all[shown_[i]].still});
-    stereo_->setSources(faded);
-  } else stereo_->setSources(out);
+    stereo_->setSources(faded, nullptr, chain);
+  } else stereo_->setSources(out, together, chain);
   if (after_ && !only.valid()) added.now = chain.now, added.dimmed = lit && !addedOnly_ && hovered_ != kAddedTrack, out.push_back(added);
   print_->setSources(out, std::move(together), std::move(chain));
 }
