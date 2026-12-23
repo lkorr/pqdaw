@@ -12,6 +12,7 @@
 #include "pq/document/main_path.h"
 #include "pq/document/wire_types.h"
 #include "pq/document/edit_devices.h"
+#include "pq/meta/registry.h"
 
 namespace pq::doc::ops {
 
@@ -185,30 +186,37 @@ bool parallelRemains(const Project& p, DeviceId gone, const Wire& s, const Wire&
 }
 }  // namespace
 
-Status detach(Steps& k, IdSource& ids, const DeviceLibrary* lib, DeviceId device) {
+Status detach(Steps& k, IdSource& ids, const DeviceLibrary* lib, DeviceId device) { return detach(k, ids, lib, device, device); }
+
+Status detach(Steps& k, IdSource& ids, const DeviceLibrary* lib, DeviceId device, DeviceId last) {
   const DeviceLoc loc = findDevice(k.doc(), device);
-  if (loc.device == nullptr) return notFound("device not found");
-  const MainPorts mp = mainPortsOf(*loc.device, lib);
+  const DeviceLoc end = findDevice(k.doc(), last);
+  if (loc.device == nullptr || end.device == nullptr) return notFound("device not found");
+  const MainPorts mp{mainPortsOf(*loc.device, lib).in, mainPortsOf(*end.device, lib).out};
   const bool instrument = !isNoteDevice(*loc.device) && takesNotes(*loc.track, *loc.device);
   std::vector<Wire> sources, targets;
   for (const Wire& w : wiresOf(k.doc())) {
-    const bool selfLoop = !w.fromNoteSource() && w.from == device && !w.toMixer() && w.to == device;
+    const bool selfLoop = !w.fromNoteSource() && w.from == last && !w.toMixer() && w.to == device;
     if (selfLoop || w.toRecordInput()) continue;  // (AQ.7: an audio track recording from it only listens: its cable stays)
     if (!w.toMixer() && w.to == device && (w.param.empty() || (!mp.in.empty() && w.param == mp.in))) sources.push_back(w);
-    if (!w.fromNoteSource() && w.from == device && (w.port.empty() || (!mp.out.empty() && w.port == mp.out))) targets.push_back(w);
+    if (!w.fromNoteSource() && w.from == last && (w.port.empty() || (!mp.out.empty() && w.port == mp.out))) targets.push_back(w);
   }
   for (const Wire& w : sources) PQ_DOC_TRY(k.add(RemoveWire{w.id}));
   for (const Wire& w : targets) PQ_DOC_TRY(k.add(RemoveWire{w.id}));
   for (const Wire& s : sources)
     for (const Wire& t : targets) {
-      Wire j;
+      Wire j = t;  // CD.1: into the target as the block's cable went (its law, depth, polarity, reducer)
       j.from = s.from;
       j.noteSource = s.noteSource;
+      j.mixerOut = s.mixerOut;
       j.port = s.port;
-      j.to = t.to;
-      j.mixer = t.mixer;
-      j.param = t.param;
-      j.reducer = t.reducer;
+      j.tap = s.tap;
+      j.route.clear();
+      j.normal = false;
+      if (s.single && !t.single) {
+        j.single = true;
+        j.reducer = s.reducer;
+      }
       j.chain = s.chain && t.chain;
       if (j.toMixer()) {  // a mixer takes its own track's blocks and source only
         const Track* src = j.fromNoteSource() ? findTrackPtr(k.doc(), j.noteSource) : findDevice(k.doc(), j.from).track;
@@ -715,43 +723,266 @@ EditResult moveDevicesToTrack(const Project& p, IdSource& ids, const DeviceLibra
   return e;
 }
 
-EditResult spliceIntoWire(const Project& p, IdSource& ids, const DeviceLibrary* lib, DeviceId device, WireId wire) {
-  const Wire* w0 = findWire(p, wire);
-  if (w0 == nullptr) return notFound("wire not found");
-  const Wire old = *w0;
-  const DeviceLoc loc = findDevice(p, device);
-  if (loc.device == nullptr) return notFound("device not found");
-  if ((!old.fromNoteSource() && old.from == device) || (!old.toMixer() && old.to == device))
-    return invalid("that cable is the block's own");
-  // The track whose path a link belongs to (a link of another track's path takes the block there).
-  const Track* home = old.toMixer() ? findTrackPtr(p, old.mixer)
-                      : old.fromNoteSource() ? findTrackPtr(p, old.noteSource)
-                                             : findDevice(p, old.from).track;
-  if (home == nullptr) home = loc.track;
-  if (loc.device->kind == DeviceKind::Instrument && home->kind != TrackKind::Midi)
+// ---- CD.1: blocks put into the signal path (edit_devices.h "placeInSeries") -------------------------------------------
+
+namespace {
+
+// What a block does with a cable into an input: `wired` false: nothing (it has no such input, or nothing inside a group
+// reads it); else what it reads it as. `overrides`: a jack that replaces a setting while something is plugged in (the
+// Noise module's clock): no signal to process.
+struct InputRead {
+  bool wired = false;
+  bool overrides = false;
+  meta::Reads reads = meta::Reads::Signal;
+  bool processes() const noexcept { return wired && !overrides && reads == meta::Reads::Signal; }
+};
+// Followed through the circuit of a group: a signal when it gets through to the group's Out, or into something that takes
+// one (an engine's signal input, a control); a frequency when all it does is drive an oscillator (a synth's In → its
+// Phase Accumulator: sums and products on the way to the phasor).
+class InputReader {
+public:
+  InputReader(const Project& p, const DeviceLibrary* lib) : p_(p), lib_(lib) {}
+  // `param` kMainPort: the block's main input. `inside`: the block is a step on the way through a group.
+  InputRead of(const Device& d, std::string_view param, bool inside = false) {
+    const bool main = param.empty() || param == mainPortsOf(d, lib_).in;
+    constexpr InputRead kSignal{true, false, meta::Reads::Signal};
+    if (isGroupDevice(d)) return main ? after(d.id, true) : kSignal;
+    if (isMetaDevice(d)) {
+      const meta::Type* t = meta::findType(metaDeviceType(d));
+      const int32_t i = t == nullptr ? -1 : main ? metaChainInput(d, *t) : t->inputIndex(param);
+      if (i < 0) return main ? InputRead{} : kSignal;
+      const meta::InputSpec& in = t->inputs[static_cast<size_t>(i)];
+      return {true, in.def == meta::InputDefault::Unwired, in.reads};
+    }
+    if (d.kind == DeviceKind::Instrument) return {true, false, meta::Reads::Gate};
+    if (d.patch == "atom:phasor") return {true, false, main ? meta::Reads::Frequency : meta::Reads::Gate};
+    if (main && mainPortsOf(d, lib_).in.empty()) return {};
+    return inside && d.patch.starts_with(kAtomDevicePrefix) ? after(d.id, false) : kSignal;
+  }
+
+private:
+  // What takes block `d`'s outputs (`in`: what group d's In terminal gives), as one read: a signal when any does.
+  InputRead after(DeviceId d, bool in) {
+    if (std::find(seen_.begin(), seen_.end(), d) != seen_.end()) return {};
+    seen_.push_back(d);
+    InputRead first;
+    for (const Wire& w : wiresOf(p_)) {
+      if (!fromDevice(w) || w.from != d || !toDevice(w) || (w.port == kGroupInPort) != in) continue;
+      const Device* to = findDevice(p_, w.to).device;
+      if (to == nullptr) continue;
+      const InputRead r = feedsGroupOut(w, w.to) ? InputRead{true, false, meta::Reads::Signal} : of(*to, w.param, true);
+      if (r.processes()) return r;
+      if (r.wired && !first.wired) first = r;
+    }
+    return first;
+  }
+  const Project& p_;
+  const DeviceLibrary* lib_;
+  std::vector<DeviceId> seen_;
+};
+InputRead mainRead(const Project& p, const DeviceLibrary* lib, const Device& d) { return InputReader(p, lib).of(d, {}); }
+// What the end of cable `w` reads.
+InputRead endRead(const Project& p, const DeviceLibrary* lib, const Wire& w) {
+  const Device* to = toDevice(w) && !feedsGroupOut(w, w.to) ? findDevice(p, w.to).device : nullptr;
+  return to != nullptr ? InputReader(p, lib).of(*to, w.param) : InputRead{true, false, meta::Reads::Signal};
+}
+bool hasMainOut(const Project& p, const DeviceLibrary* lib, const Device& d) {
+  if (!isGroupDevice(d)) return !mainPortsOf(d, lib).out.empty();
+  const WireList& ws = wiresOf(p);
+  return std::any_of(ws.begin(), ws.end(), [&](const Wire& w) { return feedsGroupOut(w, d.id); });
+}
+// Whether cable `w` carries whole notes: a MIDI track's own signal, what a note device makes of it, or either through a
+// group's In.
+bool carriesNotes(const Project& p, const Wire& w, uint32_t depth = 0) {
+  if (w.fromNoteSource()) {
+    const Track* t = findTrackPtr(p, w.noteSource);
+    return w.port.empty() && t != nullptr && t->kind == TrackKind::Midi;
+  }
+  const Device* d = fromDevice(w) ? findDevice(p, w.from).device : nullptr;
+  if (d == nullptr) return false;
+  if (isNoteDevice(*d)) return w.port.empty() || w.port == mainPortsOf(*d, nullptr).out;
+  if (!readsGroupIn(w, w.from) || !isGroupDevice(*d) || depth > kMaxGroupDepth) return false;
+  const WireList& ws = wiresOf(p);
+  return std::any_of(ws.begin(), ws.end(), [&](const Wire& x) { return intoGroupMain(x, d->id) && carriesNotes(p, x, depth + 1); });
+}
+
+// The blocks of `devices` that are not inside another one of them, once each.
+std::vector<DeviceId> topsOf(const Project& p, std::span<const DeviceId> devices) {
+  std::vector<DeviceId> out;
+  for (const DeviceId d : devices) {
+    if (findDevice(p, d).device == nullptr || std::find(out.begin(), out.end(), d) != out.end()) continue;
+    if (std::none_of(devices.begin(), devices.end(), [&](DeviceId g) { return within(p, d, g); })) out.push_back(d);
+  }
+  return out;
+}
+
+// How sure the place is: what the edit refuses. By hand (Tab, Z and the menus on a cable): only what the notes rule forbids.
+enum class Care : uint8_t { ByHand, Pointed, Guessed };
+
+EditResult intoSeries(const Project& p, IdSource& ids, const DeviceLibrary* lib, std::span<const DeviceId> devices,
+                      const SeriesPlace& at, Care care, const SeriesEnds& ends, const char* label) {
+  Edit e = makeEdit(label);
+  e.devices = topsOf(p, devices);
+  auto inSet = [&](DeviceId x) {
+    return std::any_of(e.devices.begin(), e.devices.end(), [&](DeviceId d) { return x == d || within(p, x, d); });
+  };
+  const Device& first = *findDevice(p, ends.in).device;
+  // Where: the cables it takes over, and the group and track that hold them.
+  WireContainer home;
+  const Device* block = nullptr;
+  MainPorts bp;
+  Wire old;
+  if (at.kind == SeriesPlace::Kind::IntoWire) {
+    const Wire* w = findWire(p, at.wire);
+    if (w == nullptr) return notFound("wire not found");
+    old = *w;
+    if ((fromDevice(old) && inSet(old.from)) || (toDevice(old) && inSet(old.to))) return invalid("that cable is the block's own");
+    if (old.toRecordInput()) return invalid("an audio track records from that cable: nothing goes into it");
+    home = wireContainer(p, old);
+  } else if (at.mixer.valid()) {
+    if (at.kind != SeriesPlace::Kind::Before) return invalid("nothing goes after a mixer");
+    home.track = at.mixer;
+  } else {
+    const DeviceLoc l = findDevice(p, at.block);
+    if (l.device == nullptr) return notFound("device not found");
+    if (inSet(at.block)) return invalid("a block does not go beside itself");
+    block = l.device;
+    bp = mainPortsOf(*block, lib);
+    home = {l.track->id, l.device->group};
+    if (at.kind == SeriesPlace::Kind::Before ? !mainRead(p, lib, *block).wired : !hasMainOut(p, lib, *block))
+      return invalid(at.kind == SeriesPlace::Kind::Before ? "that block has no input" : "that block has no output");
+  }
+  const Track* track = findTrackPtr(p, home.track);
+  if (track == nullptr) return invalid("the cable's track is gone");
+  if (home.group.valid() && inSet(home.group)) return invalid("a group does not go into itself");
+  if (first.kind == DeviceKind::Instrument && track->kind != TrackKind::Midi)
     return invalid("instruments go on MIDI tracks (the notes are their main input)");
-  Edit e = makeEdit("Splice");
-  e.devices.push_back(device);
+  // The cables a block's side has: into its (or the mixer's) main input, or out of its main output (what an audio track
+  // records from it, and a typed value's normal, stay).
+  auto taken = [&](const Wire& w) {
+    if (w.normal || w.toRecordInput()) return false;
+    if (at.kind == SeriesPlace::Kind::IntoWire) return w.id == old.id;
+    if (at.kind == SeriesPlace::Kind::After) return outOfMain(w, at.block, bp);
+    return at.mixer.valid() ? w.toMixer() && w.mixer == at.mixer && w.param.empty() : intoMain(w, at.block, bp);
+  };
+  if (at.kind != SeriesPlace::Kind::IntoWire) {  // there already: no edit
+    const MainPorts own{mainPortsOf(first, lib).in, mainPortsOf(*findDevice(p, ends.out).device, lib).out};
+    bool any = false, all = true;
+    for (const Wire& w : wiresOf(p))
+      if (taken(w)) any = true, all = all && (at.kind == SeriesPlace::Kind::Before ? outOfMain(w, ends.out, own) : intoMain(w, ends.in, own));
+    if (any && all) return e;
+  }
   Steps k(p);
-  // Off its own path first (a block of a path is taken out where it is: its neighbours joined).
-  if (mainPath(p, *loc.track).contains(device)) PQ_DOC_TRY(detach(k, ids, lib, device));
-  if (old.mainLink() && home->id != loc.track->id) PQ_DOC_TRY(k.add(MoveDevice{device, home->id, kAppend}));
-  if (findWire(k.doc(), old.id) == nullptr) return invalid("the cable went with the block's own");
-  PQ_DOC_TRY(k.add(RemoveWire{old.id}));
-  Wire a = mainLink(ids, endFrom(old), End{device, {}});
-  a.port = old.port;
-  a.tap = old.tap;  // TL.1: a lane's cable keeps where it leaves the lane
-  Wire b = mainLink(ids, End{device, {}}, endTo(old));
-  b.param = old.param;
-  b.reducer = old.reducer;
-  // AR.1 (wire_types.h): the notes rule on the two cables it makes (a note device goes only into a notes cable, and
-  // nothing but one into a cable between two notes ports).
-  for (const Wire* w : {&a, &b})
-    if (const WireClash c = notesWireClash(k.doc(), *w); c != WireClash::None) return invalid(std::string(wireClashText(c)));
-  PQ_DOC_TRY(k.add(AddWire{a}));
-  PQ_DOC_TRY(k.add(AddWire{b}));
+  std::vector<Wire> inner;  // the cables among the blocks (put back when a change of group drops one)
+  for (const Wire& w : wiresOf(p))
+    if (fromDevice(w) && toDevice(w) && inSet(w.from) && inSet(w.to)) inner.push_back(w);
+  PQ_DOC_TRY(detach(k, ids, lib, ends.in, ends.out));  // what fed them feeds what they fed
+  if (at.kind == SeriesPlace::Kind::IntoWire && findWire(k.doc(), old.id) == nullptr) return invalid("the cable went with the block's own");
+  std::vector<Wire> cut;
+  for (const Wire& w : wiresOf(k.doc()))
+    if (taken(w) && !(fromDevice(w) && inSet(w.from)) && !(toDevice(w) && inSet(w.to))) cut.push_back(w);
+
+  // Whether it belongs there: whole notes go through a note device, or into what plays them when a signal is wanted after
+  // it; a signal through what processes one. A generator (its main input is a phase, a frequency, a gate, a clock) would
+  // replace the signal of the cable: only where the pointer says so, and never what plays whole notes.
+  if (care != Care::ByHand) {
+    const InputRead mine = mainRead(p, lib, first);
+    const bool noteDevice = isNoteDevice(first);
+    const bool plays = isGroupDevice(first) ? !mine.processes() && playsWholeNotes(findDevice(p, ends.in).track->devices, first.id)
+                                            : first.kind == DeviceKind::Instrument && !isMetaDevice(first);
+    const bool guess = care == Care::Guessed || at.kind != SeriesPlace::Kind::IntoWire;
+    bool belongs = true;
+    for (const Wire& w : cut)
+      if (carriesNotes(k.doc(), w))
+        belongs = belongs && (noteDevice || (endRead(p, lib, w).processes() && (takesNotes(*findDevice(p, ends.in).track, first) || mine.reads != meta::Reads::Signal)));
+      else
+        belongs = belongs && !noteDevice && (mine.processes() || (!guess && !plays));
+    if (cut.empty()) {  // beside an end nothing is wired to: what it gives the block, or the block gives it
+      if (at.kind == SeriesPlace::Kind::Before) belongs = noteDevice != (block == nullptr || mainRead(p, lib, *block).processes());
+      else belongs = isNoteDevice(*block) ? noteDevice || plays || mine.reads != meta::Reads::Signal : !noteDevice && !plays;
+    }
+    if (!belongs) return invalid("its input is not for the signal there");
+  }
+
+  for (const DeviceId d : e.devices) {
+    if (findDevice(k.doc(), d).track->id != home.track) {
+      if (findDevice(k.doc(), d).device->group.valid()) PQ_DOC_TRY(k.add(SetDeviceGroup{d, {}}));
+      PQ_DOC_TRY(k.add(MoveDevice{d, home.track, kAppend}));
+    }
+    if (findDevice(k.doc(), d).device->group != home.group) PQ_DOC_TRY(k.add(SetDeviceGroup{d, home.group}));
+  }
+  Rewire r;
+  for (const Wire& w : inner)
+    if (findWire(k.doc(), w.id) == nullptr) r.add.push_back(again(ids, w));
+  auto into = [&](const Wire& source) {  // the source's cable, into the first block
+    Wire x = mainLink(ids, End{ends.in, {}}, End{ends.in, {}});
+    setFrom(x, source);
+    x.chain = source.chain;
+    return x;
+  };
+  for (const Wire& w : cut) {
+    r.remove.push_back(w.id);
+    if (at.kind != SeriesPlace::Kind::After) r.add.push_back(into(w));
+    if (at.kind == SeriesPlace::Kind::Before) continue;
+    Wire x = again(ids, w);  // on to where the cable went, as it went there
+    setFrom(x, ends.out, kMainPort);
+    x.normal = false;
+    r.add.push_back(x);
+  }
+  if (at.kind == SeriesPlace::Kind::Before) r.add.push_back(mainLink(ids, End{ends.out, {}}, block != nullptr ? End{at.block, {}} : End{{}, at.mixer}));
+  if (at.kind == SeriesPlace::Kind::After) r.add.push_back(mainLink(ids, End{at.block, {}}, End{ends.in, {}}));
+  // AR.1 (wire_types.h): the notes rule on the cables it makes (a note device goes only into a notes cable, and nothing but
+  // one into a cable between two notes ports); put there by a gesture, the declared types too.
+  for (const Wire& w : r.add)
+    if (const WireClash c = care == Care::ByHand ? notesWireClash(k.doc(), w) : declaredWireClash(k.doc(), w, lib); c != WireClash::None)
+      return invalid(std::string(wireClashText(c)));
+  PQ_DOC_TRY(applyRewire(k, r));
   batchOf(e).commands = std::move(k.commands);
   return e;
+}
+
+}  // namespace
+
+std::optional<SeriesEnds> seriesEnds(const Project& p, const DeviceLibrary* lib, std::span<const DeviceId> devices) {
+  const std::vector<DeviceId> tops = topsOf(p, devices);
+  SeriesEnds out;
+  for (const DeviceId d : tops) {
+    const Device& dev = *findDevice(p, d).device;
+    const MainPorts mp = mainPortsOf(dev, lib);
+    bool fed = false, feeds = false;  // by / into another of them
+    for (const Wire& w : wiresOf(p)) {
+      if (tops.size() < 2) break;
+      auto other = [&](DeviceId x) {
+        return std::any_of(tops.begin(), tops.end(), [&](DeviceId t) { return t != d && (x == t || within(p, x, t)); });
+      };
+      fed = fed || (intoMain(w, d, mp) && fromDevice(w) && other(w.from));
+      feeds = feeds || (outOfMain(w, d, mp) && toDevice(w) && other(w.to));
+    }
+    if (!fed && mainRead(p, lib, dev).wired) {
+      if (out.in.valid()) return std::nullopt;
+      out.in = d;
+    }
+    if (!feeds && hasMainOut(p, lib, dev)) {
+      if (out.out.valid()) return std::nullopt;
+      out.out = d;
+    }
+  }
+  if (!out.in.valid() || !out.out.valid()) return std::nullopt;
+  return out;
+}
+
+EditResult placeInSeries(const Project& p, IdSource& ids, const DeviceLibrary* lib, std::span<const DeviceId> devices,
+                         const SeriesPlace& at) {
+  const std::optional<SeriesEnds> ends = seriesEnds(p, lib, devices);
+  if (!ends) return invalid(devices.size() == 1 ? "it needs an input and an output" : "together they need one input and one output");
+  return intoSeries(p, ids, lib, devices, at, at.guessed ? Care::Guessed : Care::Pointed, *ends, devices.size() == 1 ? "Move Block" : "Move Blocks");
+}
+
+EditResult spliceIntoWire(const Project& p, IdSource& ids, const DeviceLibrary* lib, DeviceId device, WireId wire) {
+  if (findDevice(p, device).device == nullptr) return notFound("device not found");
+  SeriesPlace at;
+  at.wire = wire;
+  return intoSeries(p, ids, lib, std::span<const DeviceId>(&device, 1), at, Care::ByHand, SeriesEnds{device, device}, "Splice");
 }
 
 }  // namespace pq::doc::ops

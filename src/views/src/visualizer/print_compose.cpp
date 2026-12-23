@@ -20,8 +20,7 @@ constexpr float kUnseenDb = kFloorDb - 4.4f * kTiltDb - 6.0f;
 
 struct Tables {
   alignas(32) float lo[8], mid[8], hi[8];   // a level byte's power as a product: bits 0–2, 3–5, 6–7
-  alignas(32) float base[kRows];            // brightness = log2(power) · scale + base[row]
-  float scale;
+  alignas(32) float scale[kRows], base[kRows];  // brightness = log2(power) · scale[row] + base[row]
   uint8_t unseen;                           // the highest byte that is not seen
   Tables() {
     using S = dsp::PrintStore;
@@ -30,10 +29,10 @@ struct Tables {
       mid[i] = std::pow(10.0f, 0.1f * S::kDbStep * static_cast<float>(8 * i));
       hi[i] = std::pow(10.0f, 0.1f * (S::kDbFloor - S::kDbStep + S::kDbStep * static_cast<float>(64 * (i & 3))));
     }
-    scale = kDbPerOct / (kCeilDb - kFloorDb);
     for (uint32_t r = 0; r < kRows; ++r) {
-      const float octaves = std::log2(dsp::sourceRowHz(static_cast<float>(r) + 0.5f) / 1000.0f);
-      base[r] = (kTiltDb * octaves - kFloorDb) / (kCeilDb - kFloorDb);
+      const float hz = dsp::sourceRowHz(static_cast<float>(r) + 0.5f), floor = floorDbAt(hz);
+      scale[r] = kDbPerOct / (kCeilDb - floor);
+      base[r] = (kTiltDb * std::log2(hz / 1000.0f) - floor) / (kCeilDb - floor);
     }
     unseen = static_cast<uint8_t>(std::clamp((kUnseenDb - S::kDbFloor) / S::kDbStep + 1.0f, 0.0f, 255.0f));
   }
@@ -47,7 +46,7 @@ const Tables& tables() {
 
 namespace {
 
-constexpr uint8_t kBeside = 48;  // steps of 0.5 dB: 24 dB
+constexpr uint8_t kBeside = 32;  // steps of 0.5 dB: 16 dB
 
 // active[g]: the layers that count in rows [8 g, 8 g + 8). Returns how many bits it set.
 uint32_t findActive(const PrintLayer* layers, uint32_t count, uint64_t* active) noexcept {
@@ -84,10 +83,13 @@ uint32_t composeColumn(const PrintLayer* layers, uint32_t count, uint32_t* texel
   const uint32_t taken = findActive(layers, count, active);
   const Tables& t = tables();
   const __m256 lo = _mm256_load_ps(t.lo), mid = _mm256_load_ps(t.mid), hi = _mm256_load_ps(t.hi);
-  const __m256 scale = _mm256_set1_ps(t.scale), zero = _mm256_setzero_ps(), one = _mm256_set1_ps(1.0f);
+  const __m256 zero = _mm256_setzero_ps(), one = _mm256_set1_ps(1.0f);
   const __m256 tiny = _mm256_set1_ps(1e-36f), full = _mm256_set1_ps(255.0f);
   const __m256 bend = _mm256_set1_ps(0.62f), straight = _mm256_set1_ps(0.38f);
-  const __m256 knee = _mm256_set1_ps(0.80f), hot = _mm256_set1_ps(1.9f);
+  const __m256 knee = _mm256_set1_ps(0.80f), hot = _mm256_set1_ps(1.9f), vivid = _mm256_set1_ps(kVivid);
+  const __m256 lumaR = _mm256_set1_ps(0.30f), lumaG = _mm256_set1_ps(0.59f), lumaB = _mm256_set1_ps(0.11f);
+  // For the 4th powers: −94 dB stays over `tiny`; the cap keeps the sum of 64 of them finite whatever the gains.
+  const __m256 centre = _mm256_set1_ps(1e2f), cap = _mm256_set1_ps(3e8f);
   auto power = [&](const PrintLayer& y, uint32_t r) noexcept {
     const __m256i v = _mm256_cvtepu8_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(y.levels + r)));
     const __m256 a = _mm256_permutevar8x32_ps(lo, v), b = _mm256_permutevar8x32_ps(mid, _mm256_srli_epi32(v, 3));
@@ -115,7 +117,7 @@ uint32_t composeColumn(const PrintLayer* layers, uint32_t count, uint32_t* texel
       sum = red = green = blue = zero;
       for (; m != 0; m &= m - 1) {
         const PrintLayer& y = layers[_tzcnt_u64(m)];
-        const __m256 p = power(y, r), w = _mm256_mul_ps(p, p);
+        const __m256 p = power(y, r), c = _mm256_min_ps(_mm256_mul_ps(p, centre), cap), c2 = _mm256_mul_ps(c, c), w = _mm256_mul_ps(c2, c2);
         sum = _mm256_add_ps(sum, p);
         weights = _mm256_add_ps(weights, w);
         red = _mm256_fmadd_ps(w, _mm256_broadcast_ss(y.colour + 4 * g), red);
@@ -127,8 +129,14 @@ uint32_t composeColumn(const PrintLayer* layers, uint32_t count, uint32_t* texel
     }
     // Brightness: 0 at the floor, 1 at the ceiling, bent so that the quiet stays dark; over the knee the colour goes on
     // to its lightest, channel by channel.
-    __m256 b = _mm256_fmadd_ps(fastLog2(_mm256_max_ps(sum, tiny)), scale, _mm256_load_ps(t.base + r));
+    __m256 b = _mm256_fmadd_ps(fastLog2(_mm256_max_ps(sum, tiny)), _mm256_load_ps(t.scale + r), _mm256_load_ps(t.base + r));
     b = _mm256_min_ps(_mm256_max_ps(b, zero), _mm256_set1_ps(1.15f));
+    // The chroma: away from the cell's own grey, once for all its sources.
+    const __m256 grey = _mm256_fmadd_ps(red, lumaR, _mm256_fmadd_ps(green, lumaG, _mm256_mul_ps(blue, lumaB)));
+    const __m256 more = _mm256_fmadd_ps(vivid, _mm256_max_ps(_mm256_sub_ps(one, b), zero), one);
+    red = _mm256_max_ps(_mm256_fmadd_ps(_mm256_sub_ps(red, grey), more, grey), zero);
+    green = _mm256_max_ps(_mm256_fmadd_ps(_mm256_sub_ps(green, grey), more, grey), zero);
+    blue = _mm256_max_ps(_mm256_fmadd_ps(_mm256_sub_ps(blue, grey), more, grey), zero);
     const __m256 shown = _mm256_mul_ps(b, _mm256_fmadd_ps(bend, b, straight));
     const __m256 over = _mm256_max_ps(_mm256_sub_ps(b, knee), zero);
     const __m256 k = _mm256_fmadd_ps(_mm256_mul_ps(over, over), hot, shown);

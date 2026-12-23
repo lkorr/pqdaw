@@ -962,9 +962,18 @@ struct LaneRig {
   Ui u;
   doc::DeviceId fan, mod, merge;
   LaneRig(std::string_view query, std::string_view name, uint32_t mergeCol) {
+    // Row 1 lies on the band under the track's, on its one cable: a block placed there would go into it (CD.1). The rig's
+    // blocks are to be loose, so the cable is out while they are placed.
+    std::vector<doc::Wire> out;
+    for (const doc::Wire& w : doc::wiresOf(*u.ctx.doc()))
+      if (w.toMixer() && w.mixer != u.track) out.push_back(w);
+    REQUIRE(out.size() == 1);
+    REQUIRE(u.ctx.store().dispatch(doc::RemoveWire{out.front().id}).ok());
+    settle(u);
     fan = u.place(u.spot(0, 0), "lanes", "Lanes");
     mod = placeNamed(u.spot(1, 1), query, name);
     merge = u.place(u.spot(mergeCol, 1), "merge", "Merge");
+    REQUIRE(u.ctx.store().dispatch(doc::AddWire{out.front()}).ok());
     cable(u, fan, mod);
     cable(u, mod, merge);
     settle(u);

@@ -3536,3 +3536,21 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: check, on the merge with 8d3276629: default tier of _app, _audio, _document, _engine, _library, _playback, _project, _views 11/11; _engine_slow and _playback_slow pass. Worker before that merge: 82/85, the three pass alone. No window tests, not tried live.
 - Perf: a counter and a compare per delay line and block once the line is full.
 - Notes: seed 393's hang is not proven to be BR22.P's bug; its message now names the stuck units. One SIGSEGV in the PB.5 editor test, unexplained: BR22.R.
+
+## 2026-12-22 19:50 · VS.2 part B · task/VS.2-stereo
+- Did: the Visualizer's stereo image: a ribbon per source in its colour, live, or the print at the start marker when stopped; a stretch the worker is too late for keeps the old print; six fixes from a code review (closing while playing damaged the print, picks survived a project change, an edit waiting for its JIT image counted as landed, …); colours after a design review; one frequency axis for both views.
+- Verified (check, after the merge with e76764116): default tier of pq_tests_views and pq_tests_app 2/2; pqdaw links; test_visualizer_service.cpp 16/16, test_live_jit.cpp 7/7, pq_tests_dsp stereo / print / spectrum 41/41. Goldens: 4 moved, 4 new, all looked at.
+- Perf / CPU-efficiency check (release, 16 sources, 2560×1440): stereo pane 0.15-0.17 ms UI p50 (goal 0.3), spectrogram 0.07-0.09; a turn that draws nothing 0.0001 ms; closed or hidden: nothing; live inputs are not analysed while stopped.
+- Notes: "the worker's thread waits without a timeout" failed once in 27 runs of its file, never in 164 alone: unexplained, it now says what it waited for. pq_tests_app hung once in test_plugin_editors.cpp on an earlier commit. No ship link yet. Not tried in the live app.
+
+## 2026-12-22 20:36 · CD.1 · task/CD.1-drop-wires
+- Did: circuit view: a block dropped on another block's left / right half, a mixer or a cable (or within 10 px of exactly one) goes into the signal path there; Tab, paste and duplicate too (series_drop.cpp, ops::placeInSeries). The old place closes (in groups too: spliceIntoWire only did that on a main path), the row makes room, one undo step with the places. Ctrl only moves, Shift takes the pressed block alone.
+- Verified: check, on 04d0377a8: pq_tests_document, pq_tests_views, pq_tests_app default tier 3/3; pqdaw links. After that a docs-only rebase. Slow tier not run. New: 7 document cases, 10 view cases by real dispatch, goldens series-drop-block / -cable; no other golden moved. Older tests that dropped blocks on blocks or cables changed (test_cables, _node_menu, _ortho_cables, _project_patch, _spawn_resize, _lane_tabs).
+- Perf / CPU-efficiency check: UI thread only, nothing on the audio thread. A drag tries the edit once per place, set of blocks and document, then remembers it; cable tests go by bounding box first. Not measured.
+- Notes: not tried in the live app. The leftover-cable fault inside groups was read in the old code and has a test now; not reproduced on the old build. Browser and sample drops unchanged.
+
+## 2026-12-22 · AQ · task/AQ-audit
+- Did: audit of the whole code base, CPU first (16 readers, 116 of 167 findings checked again): 139 fixed in AQ.1 - AQ.25 and AQ.27, 28 open; report docs/reviews/AQ.md. Audible on purpose: a driven Fold / Drive / Bias of a Wavetable sounds as the still knob does (brighter than the live path; a chosen OS keeps that one).
+- Verified: check; the slow tiers per module by the audit on ca060e288 (some on earlier tips, see docs/reviews/AQ.md). On the merge with CD.1 (df0a1480a): default tier 36/36, app 62/62 and ui 265/265 without test_plugin_editors.cpp and test_window_startup.cpp (they open windows: still to run, with BR22.R).
+- Perf / CPU-efficiency check (release, before -> after, both at once on cores of their own): five songs of 12-21 playing 4.7 - 6.3 -> 1.1 - 2.7 % of a core, their dearest 1 % of blocks 1.4 - 1.8 -> 0.3 - 0.7 ms (of 21 ms); a song at rest 3.1 -> 0.2 %; ticket 12-21_21-47-30 (x8) 27.4 -> 4.4 %.
+- Notes: no ship numbers yet; nothing tried by hand. AQ.22's write into a freed view at every window end is the likely cause of BR22.R.

@@ -3318,7 +3318,6 @@ void ProjectLink::deliverJit(void* self, const engine::BackgroundJob& job, Resul
         auto bound = link.compiler_->bind(u, std::move(img.value()));
         if (bound.ok()) {
           d->topo.units[u].image = std::move(bound.value());
-          std::erase(link.jitHeld_, job.schedule);
           link.jitLive_.push_back(job.schedule);
           std::erase(link.jitFirst_, job.schedule);
           (job.first ? link.jitFirst_ : link.jitDone_).push_back(job.schedule);
@@ -3331,6 +3330,7 @@ void ProjectLink::deliverJit(void* self, const engine::BackgroundJob& job, Resul
         }
       }
       std::erase(d->waiting, job.schedule);
+      std::erase(link.jitHeld_, job.schedule);  // (also with the interpreted image: nothing waits any more, editsLanded)
       link.anyDeferred_.store(true, std::memory_order_release);
       link.notifyWorker();
       return;

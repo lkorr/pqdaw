@@ -928,7 +928,8 @@ struct Svf {
 
   // Audio rate, every lane of key k, the cascade in float, any mode but the shelves. A design is a function of its frame's
   // inputs alone, so the call's split does not matter and nothing of it is kept: a call at rest designs exactly (`exact`).
-  // 8 lanes: each frame's lanes at once. 1 lane: the next eight frames at once, then two sections per pass over them.
+  // 8 lanes: each frame's lanes at once. 1 lane: the next eight frames at once, then two sections per pass over them; so do
+  // the voices of a group with few (AQ.27, movingVoices).
   struct MovingCall {
     SvfState* st;
     const float* in[4];  // x, cutoff, q, gain
@@ -975,9 +976,13 @@ struct Svf {
     double sampleRate;
     uint32_t top;
     float topScale;
-    __m256 q, g;
-    svfmoving::Gain gain;
-    svfmoving::Damp damps[kRepeats ? 1 : svfmoving::kMaxSections];
+    svfmoving::Damp damps[kRepeats ? 1 : svfmoving::kMaxSections];  // (not top's)
+    // What a Q and a gain per point give.
+    struct Own {
+      __m256 q, g;
+      svfmoving::Gain gain;
+      svfmoving::Damp damp;  // section top's
+    };
 
     MovingDesign(const SvfState& st, const LaneKey& key) noexcept : k(key), rate(rateOf(st, key.prewarp)), sampleRate(st.sampleRate[0]) {
       namespace mv = svfmoving;
@@ -987,12 +992,11 @@ struct Svf {
         for (uint32_t s = 0; s < k.count; ++s)
           if (s != top) damps[s] = mv::fixedDamp(k.count, s);
     }
-    __forceinline void set(__m256 qNow, __m256 gNow) noexcept {
+    __forceinline Own own(__m256 q, __m256 g) const noexcept {
       namespace mv = svfmoving;
-      q = qNow, g = gNow;
-      gain = mv::gainOf(g);
+      const mv::Gain gain = mv::gainOf(g);
       const __m256 v = mv::sane(q, 0.01f, mv::all(100.0f), 0.70710678f);
-      damps[top] = mv::damp(kBell ? mv::mul(v, mv::root(gain.G)) : mv::mul(v, mv::all(topScale)));
+      return {q, g, gain, mv::damp(kBell ? mv::mul(v, mv::root(gain.G)) : mv::mul(v, mv::all(topScale)))};
     }
     // A cutoff per lane, of which the points `on` count.
     struct At {
@@ -1000,28 +1004,29 @@ struct Svf {
       svfmoving::Freq f;
       uint32_t beyond;  // the points out of the float designs' reach (header of svf_moving.h): that section in double
     };
-    __forceinline At at(__m256 fc, uint32_t on) const noexcept {
+    __forceinline At at(const Own& o, __m256 fc, uint32_t on) const noexcept {
       namespace mv = svfmoving;
       At p{fc, mv::freq(fc, rate), 0};
-      __m256 far = mv::less(mv::all(mv::kMaxA2), mv::mul(damps[top].z2, p.f.t));
-      if constexpr (kBell) far = _mm256_or_ps(far, mv::less(mv::all(mv::kMaxGain), gain.G));
+      __m256 far = mv::less(mv::all(mv::kMaxA2), mv::mul(o.damp.z2, p.f.t));
+      if constexpr (kBell) far = _mm256_or_ps(far, mv::less(mv::all(mv::kMaxGain), o.gain.G));
       p.beyond = mv::bits(_mm256_andnot_ps(p.f.lin, far)) & on;
       return p;
     }
-    __forceinline svfmoving::Coefs8 section(const At& p, uint32_t s) const noexcept {
-      svfmoving::Coefs8 c = svfmoving::section<kMode>(p.f, damps[s], gain);
-      if (p.beyond != 0 && s == top) patchExact(c, p.beyond, s, k, p.fc, q, g, sampleRate);
+    __forceinline svfmoving::Coefs8 section(const Own& o, const At& p, uint32_t s) const noexcept {
+      svfmoving::Coefs8 c = svfmoving::section<kMode>(p.f, kRepeats || s == top ? o.damp : damps[s], o.gain);
+      if (p.beyond != 0 && s == top) patchExact(c, p.beyond, s, k, p.fc, o.q, o.g, sampleRate);
       return c;
     }
   };
   // Frame t of 8-lane calls that share the design at the cutoffs fc.
   template <SvfMode kMode, class... Call>
-  static __forceinline void frame8(const MovingDesign<kMode>& d, __m256 fc, uint32_t t, uint32_t active, const Call&... call) noexcept {
+  static __forceinline void frame8(const MovingDesign<kMode>& d, const typename MovingDesign<kMode>::Own& o, __m256 fc, uint32_t t,
+                                   uint32_t active, const Call&... call) noexcept {
     using Ly = Layout<8>;
-    const typename MovingDesign<kMode>::At p = d.at(fc, active);
+    const typename MovingDesign<kMode>::At p = d.at(o, fc, active);
     __m256 v[sizeof...(Call)] = {_mm256_loadu_ps(call.in[0] + static_cast<size_t>(t) * call.by[0])...};
     svfmoving::Coefs8 c;
-    if constexpr (MovingDesign<kMode>::kRepeats) c = d.section(p, 0);
+    if constexpr (MovingDesign<kMode>::kRepeats) c = d.section(o, p, 0);
     const auto one = [&](SvfState& st, uint32_t s, __m256& y) {
       __m256 ic1 = S8::load(Ly::at(st, s, kIc1, 0)), ic2 = S8::load(Ly::at(st, s, kIc2, 0));
       y = step<S8>(y, ic1, ic2, Coefs<S8>{c.d1, c.b1, c.b2, c.m0, c.h1, c.h2});
@@ -1029,20 +1034,185 @@ struct Svf {
       S8::store(Ly::at(st, s, kIc2, 0), ic2);
     };
     for (uint32_t s = 0; s < d.k.count; ++s) {
-      if constexpr (!MovingDesign<kMode>::kRepeats) c = d.section(p, s);
+      if constexpr (!MovingDesign<kMode>::kRepeats) c = d.section(o, p, s);
       uint32_t i = 0;
       (one(*call.st, s, v[i++]), ...);
     }
     uint32_t i = 0;
     (_mm256_storeu_ps(call.out + static_cast<size_t>(t) * 8, v[i++]), ...);
   }
-  // Whether two cutoffs are the same but for a rounding, lane for lane: within 4 ulps (0.0005 cents). A stereo filter
-  // whose right cutoff is worked out from the left one ((f + 10) · 1 − 10) is never equal bit for bit.
-  static __forceinline bool sameCutoffs(__m256 a, __m256 b) noexcept {
+  // Whether two cutoffs are the same but for a rounding, lane for lane (`lanes`: those that count): within 4 ulps (0.0005
+  // cents). A stereo filter whose right cutoff is worked out from the left one ((f + 10) · 1 − 10) is never equal bit for bit.
+  static __forceinline bool sameCutoffs(__m256 a, __m256 b, uint32_t lanes = 0xFFu) noexcept {
     const __m256i apart = _mm256_abs_epi32(_mm256_sub_epi32(_mm256_castps_si256(a), _mm256_castps_si256(b)));
     const __m256i close = _mm256_cmpeq_epi32(_mm256_min_epu32(apart, _mm256_set1_epi32(4)), apart);
-    return _mm256_movemask_epi8(close) == -1;
+    return (static_cast<uint32_t>(_mm256_movemask_ps(_mm256_castsi256_ps(close))) | ~lanes & 0xFFu) == 0xFFu;
   }
+  // ---- AQ.27: a voice group with few voices -----------------------------------------------------------------------------
+  // A design costs the same for eight frames of one voice as for one frame of eight voices. With up to kFewVoices lanes
+  // occupied (KernelInfo::readsLanes) each voice's next eight frames are designed at once, then the recursion runs over them
+  // with the voices side by side, two sections a pass. Free lanes give 0 and their states hold (a note-on resets them).
+  static constexpr uint32_t kFewVoices = 4;
+  // Two voices or four (kFour) in a vector; with kTwin those of two filters on the same designs, b's behind a's.
+  template <bool kFour, bool kTwin>
+  struct Voices {
+    using S = std::conditional_t<kFour && kTwin, S8, S1>;  // (S1's operations are those of all four elements)
+    using F = typename S::F;
+    static constexpr uint32_t kEach = kFour ? 4 : 2;
+    uint32_t count = 0, lane[4] = {};
+    __m256i pick, ofA, ofB;  // the voices' lanes; where a lane of a, of b stands in the vector
+    __m256 on;               // the occupied lanes
+    explicit Voices(uint32_t active) noexcept {
+      alignas(32) int32_t p[8] = {}, q[8] = {}, m[8] = {};
+      for (uint32_t l = 0; l < 8; ++l) {
+        if ((active >> l & 1u) == 0) continue;
+        p[count] = static_cast<int32_t>(l), q[l] = static_cast<int32_t>(count), m[l] = -1;
+        lane[count++] = l;
+      }
+      pick = _mm256_load_si256(reinterpret_cast<const __m256i*>(p));
+      ofA = _mm256_load_si256(reinterpret_cast<const __m256i*>(q));
+      ofB = _mm256_add_epi32(ofA, _mm256_set1_epi32(static_cast<int>(kEach)));
+      on = _mm256_castsi256_ps(_mm256_load_si256(reinterpret_cast<const __m256i*>(m)));
+    }
+    __forceinline F load(const float* a, const float* b) const noexcept {  // eight lanes each
+      const auto of = [this](const float* v) { return _mm256_castps256_ps128(_mm256_permutevar8x32_ps(_mm256_loadu_ps(v), pick)); };
+      if constexpr (!kTwin) return of(a);
+      else if constexpr (kFour) return _mm256_insertf128_ps(_mm256_castps128_ps256(of(a)), of(b), 1);
+      else return _mm_movelh_ps(of(a), of(b));
+    }
+    __forceinline __m256 lanes(F v, __m256i of) const noexcept {
+      if constexpr (kFour && kTwin) return _mm256_permutevar8x32_ps(v, of);
+      else return _mm256_permutevar8x32_ps(_mm256_castps128_ps256(v), of);
+    }
+    __forceinline void out(float* a, float* b, F v) const noexcept {
+      _mm256_storeu_ps(a, _mm256_and_ps(lanes(v, ofA), on));
+      if constexpr (kTwin) _mm256_storeu_ps(b, _mm256_and_ps(lanes(v, ofB), on));
+    }
+    __forceinline void keep(float* a, float* b, F v) const noexcept {
+      _mm256_store_ps(a, _mm256_blendv_ps(_mm256_load_ps(a), lanes(v, ofA), on));
+      if constexpr (kTwin) _mm256_store_ps(b, _mm256_blendv_ps(_mm256_load_ps(b), lanes(v, ofB), on));
+    }
+    // A coefficient of the voices v, eight frames each → frame by frame; then frame i of it.
+    using Frames = float[8 * kEach];
+    static __forceinline void frames(const __m256 (&v)[4], Frames& c) noexcept {
+      const __m256 lo = _mm256_unpacklo_ps(v[0], v[1]), hi = _mm256_unpackhi_ps(v[0], v[1]);
+      if constexpr (kFour) {
+        const __m256 lo2 = _mm256_unpacklo_ps(v[2], v[3]), hi2 = _mm256_unpackhi_ps(v[2], v[3]);
+        const __m256 r[4] = {_mm256_shuffle_ps(lo, lo2, 0x44), _mm256_shuffle_ps(lo, lo2, 0xEE), _mm256_shuffle_ps(hi, hi2, 0x44),
+                             _mm256_shuffle_ps(hi, hi2, 0xEE)};
+        for (uint32_t i = 0; i < 4; ++i) {
+          _mm_store_ps(c + 4 * i, _mm256_castps256_ps128(r[i]));
+          _mm_store_ps(c + 16 + 4 * i, _mm256_extractf128_ps(r[i], 1));
+        }
+      } else {
+        _mm_store_ps(c, _mm256_castps256_ps128(lo));
+        _mm_store_ps(c + 4, _mm256_castps256_ps128(hi));
+        _mm_store_ps(c + 8, _mm256_extractf128_ps(lo, 1));
+        _mm_store_ps(c + 12, _mm256_extractf128_ps(hi, 1));
+      }
+    }
+    static __forceinline F frame(const Frames& c, uint32_t i) noexcept {
+      const float* const p = c + static_cast<size_t>(i) * kEach;
+      if constexpr (kFour && kTwin) return _mm256_broadcast_ps(reinterpret_cast<const __m128*>(p));
+      else if constexpr (kFour) return _mm_load_ps(p);
+      else if constexpr (kTwin) return _mm_castpd_ps(_mm_loaddup_pd(reinterpret_cast<const double*>(p)));
+      else return _mm_castsi128_ps(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(p)));
+    }
+  };
+  // Frames t … t + m − 1 (m ≤ 8; past them, copies of the last) of lane l.
+  static __forceinline __m256 laneFrames(const float* p, uint32_t stride, uint32_t l, uint32_t t, uint32_t m) noexcept {
+    if (stride == 0) return _mm256_broadcast_ss(p + l);
+    p += static_cast<size_t>(t) * 8 + l;
+    const auto four = [p, m](uint32_t i) {
+      const auto at = [p, m](uint32_t j) { return _mm_load_ss(p + static_cast<size_t>(j < m ? j : m - 1) * 8); };
+      return _mm_movelh_ps(_mm_unpacklo_ps(at(i), at(i + 1)), _mm_unpacklo_ps(at(i + 2), at(i + 3)));
+    };
+    return _mm256_insertf128_ps(_mm256_castps128_ps256(four(0)), four(4), 1);
+  }
+  template <SvfMode kMode, bool kFour, bool kTwin>
+  static __declspec(noinline) void movingVoices(const MovingCall& a, const MovingCall& b, const LaneKey& k, uint32_t active,
+                                                uint32_t frames) noexcept {
+    using D = MovingDesign<kMode>;
+    using Vs = Voices<kFour, kTwin>;
+    using S = typename Vs::S;
+    using F = typename S::F;
+    using Ly = Layout<8>;
+    const D d(*a.st, k);
+    const Vs vs(active);
+    const uint32_t n = k.count, qs = a.by[2], gs = D::kBell ? a.by[3] : 0u;
+    const size_t xa = a.by[0], xb = b.by[0];
+    typename D::Own own[4];
+    typename D::At at[4];
+    alignas(32) typename Vs::Frames c[2][6];
+    const auto design = [&](uint32_t s, typename Vs::Frames (&to)[6]) {
+      __m256 v[6][4];
+      for (uint32_t i = 0; i < Vs::kEach; ++i) {
+        const svfmoving::Coefs8 e = i < vs.count ? d.section(own[i], at[i], s) : svfmoving::Coefs8{};  // (0: a voice that is not)
+        v[0][i] = e.d1, v[1][i] = e.b1, v[2][i] = e.b2, v[3][i] = e.m0, v[4][i] = e.h1, v[5][i] = e.h2;
+      }
+      for (uint32_t f = 0; f < 6; ++f) Vs::frames(v[f], to[f]);
+    };
+    const auto coefs = [](const typename Vs::Frames (&v)[6], uint32_t i) {
+      return Coefs<S>{Vs::frame(v[0], i), Vs::frame(v[1], i), Vs::frame(v[2], i), Vs::frame(v[3], i), Vs::frame(v[4], i), Vs::frame(v[5], i)};
+    };
+    const auto state = [&](uint32_t s, uint32_t f) { return vs.load(Ly::at(*a.st, s, f, 0), Ly::at(*b.st, s, f, 0)); };
+    const auto hold = [&](uint32_t s, uint32_t f, F v) { vs.keep(Ly::at(*a.st, s, f, 0), Ly::at(*b.st, s, f, 0), v); };
+    for (uint32_t t = 0; t < frames; t += 8) {
+      const uint32_t m = std::min(8u, frames - t);
+      for (uint32_t i = 0; i < vs.count; ++i) {
+        const uint32_t l = vs.lane[i];
+        if (t == 0 || (qs | gs) != 0)
+          own[i] = d.own(laneFrames(a.in[2], qs, l, t, m), D::kBell ? laneFrames(a.in[3], gs, l, t, m) : svfmoving::all(1.0f));
+        at[i] = d.at(own[i], laneFrames(a.in[1], a.by[1], l, t, m), (1u << m) - 1u);
+      }
+      F y[8];
+      for (uint32_t i = 0; i < m; ++i) y[i] = vs.load(a.in[0] + (t + i) * xa, b.in[0] + (t + i) * xb);
+      if constexpr (D::kRepeats) design(0, c[0]);
+      for (uint32_t s = 0; s < n; s += 2) {
+        if constexpr (!D::kRepeats) design(s, c[0]);
+        F a1 = state(s, kIc1), a2 = state(s, kIc2);
+        if (s + 1 < n) {
+          if constexpr (!D::kRepeats) design(s + 1, c[1]);
+          const auto& c1 = c[D::kRepeats ? 0 : 1];
+          F b1 = state(s + 1, kIc1), b2 = state(s + 1, kIc2);
+          for (uint32_t i = 0; i < m; ++i) y[i] = step<S>(step<S>(y[i], a1, a2, coefs(c[0], i)), b1, b2, coefs(c1, i));
+          hold(s + 1, kIc1, b1);
+          hold(s + 1, kIc2, b2);
+        } else {
+          for (uint32_t i = 0; i < m; ++i) y[i] = step<S>(y[i], a1, a2, coefs(c[0], i));
+        }
+        hold(s, kIc1, a1);
+        hold(s, kIc2, a2);
+      }
+      for (uint32_t i = 0; i < m; ++i) vs.out(a.out + static_cast<size_t>(t + i) * 8, b.out + static_cast<size_t>(t + i) * 8, y[i]);
+    }
+  }
+  // Whether movingVoices ran the group's call (with kTwin: both calls, on one design where all their cutoffs are the same).
+  template <SvfMode kMode, bool kTwin>
+  static __forceinline bool ranVoices(const MovingCall& a, const MovingCall& b, const LaneKey& k, uint32_t active, uint32_t frames) noexcept {
+    const auto voices = static_cast<uint32_t>(std::popcount(active));
+    if (voices == 0 || voices > kFewVoices || frames < 8) return false;
+    const auto run = [&](auto twin, const MovingCall& x, const MovingCall& y) {
+      if (voices <= 2) movingVoices<kMode, false, decltype(twin)::value>(x, y, k, active, frames);
+      else movingVoices<kMode, true, decltype(twin)::value>(x, y, k, active, frames);
+    };
+    if constexpr (kTwin) {
+      bool shared = true;
+      for (uint32_t t = 0; t < frames && shared; ++t)
+        shared = sameCutoffs(_mm256_loadu_ps(a.in[1] + static_cast<size_t>(t) * a.by[1]),
+                             _mm256_loadu_ps(b.in[1] + static_cast<size_t>(t) * b.by[1]), active);
+      if (shared) {
+        run(std::true_type{}, a, b);
+        return true;
+      }
+      run(std::false_type{}, a, a);
+      run(std::false_type{}, b, b);
+    } else {
+      run(std::false_type{}, a, a);
+    }
+    return true;
+  }
+
   // kTwin (8 lanes): the frames of call b too, which has a's modes, Q and gain and does not read a's output. Where its
   // cutoffs are a's (sameCutoffs) a frame's design serves both; another frame has two.
   template <class S, SvfMode kMode, bool kTwin = false>
@@ -1054,9 +1224,11 @@ struct Svf {
     using Ly = Layout<L>;
     using D = MovingDesign<kMode>;
     constexpr bool kBell = D::kBell, kRepeats = D::kRepeats;
+    if constexpr (L == 8)
+      if (ranVoices<kMode, kTwin>(a, b, k, active, frames)) return;
     SvfState& st = *a.st;
     const uint32_t n = k.count;
-    D d(st, k);
+    const D d(st, k);
     const uint32_t cs = a.by[1], qs = a.by[2], gs = kBell ? a.by[3] : 0u;
     const bool dampMoves = (qs | gs) != 0;
     const __m256 one = mv::all(1.0f);
@@ -1071,23 +1243,23 @@ struct Svf {
         return _mm256_blendv_ps(_mm256_broadcast_ss(p + t + m - 1), _mm256_maskload_ps(p + t, in), _mm256_castsi256_ps(in));
       }
     };
-    d.set(points(a.in[2], qs, 0, 1), kBell ? points(a.in[3], gs, 0, 1) : one);
+    typename D::Own o = d.own(points(a.in[2], qs, 0, 1), kBell ? points(a.in[3], gs, 0, 1) : one);
     constexpr uint32_t kStep = L == 8 ? 1 : 8;
     for (uint32_t t = 0; t < frames; t += kStep) {
       const uint32_t m = frames - t < kStep ? frames - t : kStep;
       const __m256 fc = points(a.in[1], cs, t, m);
-      if (dampMoves) d.set(points(a.in[2], qs, t, m), kBell ? points(a.in[3], gs, t, m) : one);
+      if (dampMoves) o = d.own(points(a.in[2], qs, t, m), kBell ? points(a.in[3], gs, t, m) : one);
       if constexpr (kTwin) {
         const __m256 fb = points(b.in[1], b.by[1], t, m);
         if (sameCutoffs(fc, fb)) {
-          frame8<kMode>(d, fc, t, active, a, b);
+          frame8<kMode>(d, o, fc, t, active, a, b);
         } else {
-          for (const MovingCall* c : {&a, &b}) frame8<kMode>(d, c == &a ? fc : fb, t, active, *c);
+          for (const MovingCall* c : {&a, &b}) frame8<kMode>(d, o, c == &a ? fc : fb, t, active, *c);
         }
       } else if constexpr (L == 8) {
-        frame8<kMode>(d, fc, t, active, a);
+        frame8<kMode>(d, o, fc, t, active, a);
       } else {
-        const typename D::At p = d.at(fc, (1u << m) - 1u);
+        const typename D::At p = d.at(o, fc, (1u << m) - 1u);
         alignas(32) float y[8], c[2][6][8];
         for (uint32_t i = 0; i < m; ++i) y[i] = a.in[0][(static_cast<size_t>(t) + i) * a.by[0]];
         const auto put = [](float (&d)[6][8], const mv::Coefs8& e) {
@@ -1101,12 +1273,12 @@ struct Svf {
         const auto at = [](const float (&d)[6][8], uint32_t i) {
           return Coefs<S>{S::load(d[0] + i), S::load(d[1] + i), S::load(d[2] + i), S::load(d[3] + i), S::load(d[4] + i), S::load(d[5] + i)};
         };
-        if constexpr (kRepeats) put(c[0], d.section(p, 0));
+        if constexpr (kRepeats) put(c[0], d.section(o, p, 0));
         for (uint32_t s = 0; s < n; s += 2) {
-          if constexpr (!kRepeats) put(c[0], d.section(p, s));
+          if constexpr (!kRepeats) put(c[0], d.section(o, p, s));
           auto a1 = S::load(Ly::at(st, s, kIc1, 0)), a2 = S::load(Ly::at(st, s, kIc2, 0));
           if (s + 1 < n) {
-            if constexpr (!kRepeats) put(c[1], d.section(p, s + 1));
+            if constexpr (!kRepeats) put(c[1], d.section(o, p, s + 1));
             const auto& c1 = c[kRepeats ? 0 : 1];
             auto b1 = S::load(Ly::at(st, s + 1, kIc1, 0)), b2 = S::load(Ly::at(st, s + 1, kIc2, 0));
             for (uint32_t i = 0; i < m; ++i) S::store(y + i, step<S>(step<S>(S::load(y + i), a1, a2, at(c[0], i)), b1, b2, at(c1, i)));
@@ -1133,11 +1305,11 @@ struct Svf {
       if constexpr (L == 8) return _mm256_loadu_ps(p);
       else return _mm256_broadcast_ss(p);
     };
-    D d(st, k);
-    d.set(point(a.in[2]), D::kBell ? point(a.in[3]) : svfmoving::all(1.0f));
-    const typename D::At p = d.at(point(a.in[1]), L == 8 ? active : 1u);
+    const D d(st, k);
+    const typename D::Own o = d.own(point(a.in[2]), D::kBell ? point(a.in[3]) : svfmoving::all(1.0f));
+    const typename D::At p = d.at(o, point(a.in[1]), L == 8 ? active : 1u);
     const auto design = [&](uint32_t s) {
-      const svfmoving::Coefs8 c = d.section(p, s);
+      const svfmoving::Coefs8 c = d.section(o, p, s);
       if constexpr (L == 8) return Coefs<S>{c.d1, c.b1, c.b2, c.m0, c.h1, c.h2};
       else return Coefs<S>{_mm256_castps256_ps128(c.d1), _mm256_castps256_ps128(c.b1), _mm256_castps256_ps128(c.b2),
                            _mm256_castps256_ps128(c.m0), _mm256_castps256_ps128(c.h1), _mm256_castps256_ps128(c.h2)};

@@ -4846,3 +4846,30 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Check: play a real song once through with the window open and look whether tracks stand where their clips are; loop two
   bars and turn a filter; solo a track, play, unsolo; delete a track and undo (its print is gone, on purpose); close and
   open while playing. Not tried in the live app.
+
+## 2026-12-22 · VS.2 part B 👁 The Visualizer's stereo image
+- Above the spectrogram: every track between left and right (bottom: lows, top: highs) in its own colour, over the others:
+  louder is brighter, wide is wide, narrow sounds lie on top of wide ones. Playing: what you hear. Stopped: what was
+  played at the start marker (the first 1/24 note), so a click in the spectrogram shows that place. Two switches in the
+  window hide either view.
+- Point at it: frequency, note, pan and the track. Point at a track's name: the others dim, in both views.
+- Fixed: where the analysis came too late (a stall), the old print is kept; it was overwritten with silence.
+- Colours, both views: where two tracks sound together the louder one's colour wins sooner (less brown), quiet sound keeps
+  its colour, the lows are black where only the analysis' own smear was (the curtains beside every kick), and up to ten
+  tracks are also told apart with red-green colour blindness (orange next to yellow becomes pale or shifts its hue).
+- Pictures from test signals: `build/check/tests/visualizer_stereo_*.png` (test case "visualizer stereo pictures"). Check on
+  a real mix: whether wide sounds are bright enough, whether parts in the middle (kick, bass, vocal) can be told apart,
+  whether 1/24 note at the marker is the right length. Not tried in the live app.
+
+## 2026-12-22 · CD.1 👁 Circuit view: drop a block onto another block or a cable to change the order
+- Drag a block onto another one: its left half lights up (it goes before it) or its right half (after it). Onto a cable, or
+  close to a single one: that cable lights up and the block goes into it. Nothing lit: the drag only moves the block.
+- The place it left closes, the row makes room, one undo takes both back. Works inside groups, in and out of them, onto
+  another track, and for several selected blocks at once. Onto a track's mixer: last in the chain.
+- Ctrl+drag only moves. Shift+drag takes the pressed block alone. Esc puts it back.
+- Tab and Ctrl+V follow the same rules where the block lands. Ctrl+D goes right after the original when that has one
+  output cable, else beside it, unwired.
+- Never wired by a drop: blocks without a main input and output (an LFO), and an oscillator near an effects cable (put it
+  straight onto the cable if you want that).
+- Check: whether tidying up rewires blocks you only wanted to move (the reach is 10 px: `kNearPx`), and whether the
+  highlight is strong enough. Not tried in the live app.

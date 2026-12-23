@@ -42,16 +42,21 @@ float hueApart(float a, float b) noexcept {
 }
 float wrap(float h) noexcept { return h - 360.0f * std::floor(h / 360.0f); }
 
+std::array<float, 3> labOf(Linear c) noexcept {
+  const float l = std::cbrt(0.4122214708f * c.r + 0.5363325363f * c.g + 0.0514459929f * c.b);
+  const float m = std::cbrt(0.2119034982f * c.r + 0.6806995451f * c.g + 0.1073969566f * c.b);
+  const float s = std::cbrt(0.0883024619f * c.r + 0.2817188376f * c.g + 0.6299787005f * c.b);
+  return {0.2104542553f * l + 0.7936177850f * m - 0.0040720468f * s, 1.9779984951f * l - 2.4285922050f * m + 0.4505937099f * s,
+          0.0259040371f * l + 0.7827717662f * m - 0.8086757660f * s};
+}
+float between(const std::array<float, 3>& a, const std::array<float, 3>& b) noexcept { return std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); }
+
 }  // namespace
 
 Oklch oklchOf(uint32_t rgb) noexcept {
-  const float r = toLinear(static_cast<float>((rgb >> 16) & 255u) / 255.0f), g = toLinear(static_cast<float>((rgb >> 8) & 255u) / 255.0f);
-  const float b = toLinear(static_cast<float>(rgb & 255u) / 255.0f);
-  const float l = std::cbrt(0.4122214708f * r + 0.5363325363f * g + 0.0514459929f * b);
-  const float m = std::cbrt(0.2119034982f * r + 0.6806995451f * g + 0.1073969566f * b);
-  const float s = std::cbrt(0.0883024619f * r + 0.2817188376f * g + 0.6299787005f * b);
-  const float A = 1.9779984951f * l - 2.4285922050f * m + 0.4505937099f * s, B = 0.0259040371f * l + 0.7827717662f * m - 0.8086757660f * s;
-  return {0.2104542553f * l + 0.7936177850f * m - 0.0040720468f * s, std::hypot(A, B), wrap(std::atan2(B, A) / kDeg)};
+  const auto [L, A, B] = labOf({toLinear(static_cast<float>((rgb >> 16) & 255u) / 255.0f), toLinear(static_cast<float>((rgb >> 8) & 255u) / 255.0f),
+                                toLinear(static_cast<float>(rgb & 255u) / 255.0f)});
+  return {L, std::hypot(A, B), wrap(std::atan2(B, A) / kDeg)};
 }
 
 Rgbf rgbOf(Oklch c) noexcept {
@@ -78,24 +83,53 @@ float distance(Oklch a, Oklch b) noexcept {
   return std::sqrt((a.L - b.L) * (a.L - b.L) + da * da + db * db);
 }
 
+RedGreenBlind redGreenBlind(Oklch c) noexcept {
+  const Rgbf s = rgbOf(c);
+  const Linear x{toLinear(s.r), toLinear(s.g), toLinear(s.b)};
+  auto seen = [&](const float (&m)[9]) {
+    auto row = [&](int i) { return std::max(0.0f, m[i] * x.r + m[i + 1] * x.g + m[i + 2] * x.b); };
+    return labOf({row(0), row(3), row(6)});
+  };
+  static constexpr float kDeutan[9] = {0.367322f, 0.860646f, -0.227968f, 0.280085f, 0.672501f, 0.047413f, -0.011820f, 0.042940f, 0.968881f};
+  static constexpr float kProtan[9] = {0.152286f, 1.052583f, -0.204868f, 0.114503f, 0.786281f, 0.099216f, -0.003882f, -0.048116f, 1.051998f};
+  return {seen(kDeutan), seen(kProtan)};
+}
+
 Oklch rampAt(Oklch c, float u) noexcept {
   const float x = 2.0f * std::clamp(u, 0.0f, 1.0f) - 1.0f;
   return {c.L + 0.045f * x, c.C, wrap(c.h + 11.0f * x)};
 }
 
+Oklch shade(Oklch c, bool outdated, bool dimmed) noexcept {
+  if (outdated) c.L *= 0.70f, c.C *= 0.6f;
+  if (dimmed) c.L *= 0.72f, c.C *= 0.2f;  // (the dark gain chroma: print_compose.h kVivid)
+  return c;
+}
+
 std::vector<Oklch> SourceColours::assign(std::span<const Source> shown) {
   std::vector<Oklch> out(shown.size());
   std::vector<uint8_t> done(shown.size(), 0);
-  std::vector<Oklch> placed;
+  struct Placed {
+    Oklch colour;
+    RedGreenBlind blind;
+  };
+  std::vector<Placed> placed;
   auto nearest = [&](Oklch c) {
     float d = 1e9f;
-    for (const Oklch& p : placed) d = std::min(d, distance(p, c));
+    if (shown.size() > kBlindMost) {
+      for (const Placed& p : placed) d = std::min(d, distance(p.colour, c));
+      return d;
+    }
+    if (placed.empty()) return d;
+    const RedGreenBlind blind = redGreenBlind(c);
+    for (const Placed& p : placed)
+      d = std::min({d, distance(p.colour, c), kBlindWeight * between(p.blind.deutan, blind.deutan), kBlindWeight * between(p.blind.protan, blind.protan)});
     return d;
   };
   auto place = [&](size_t i, Oklch c) {
     out[i] = c;
     done[i] = 1;
-    placed.push_back(c);
+    placed.push_back({c, redGreenBlind(c)});
   };
   // Who has a colour keeps it, the oldest first, unless its track was recoloured or an older one is too close to it now
   // (two that were never shown together). A little closer than kApart is all right: a colour that stays is worth more.

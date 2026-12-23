@@ -73,6 +73,7 @@ struct CircuitCanvas::Impl final : FaceHost {
 
   Selection selection;
   std::vector<uint8_t> nodeSel, wireSel, wireLit;
+  uint32_t markedWire = UINT32_MAX;  // CD.1: the cable a drop goes into: in the selection's colour, a wide halo
   CanvasHit hover;
 
   // input
@@ -1156,6 +1157,7 @@ struct CircuitCanvas::Impl final : FaceHost {
     float flip = 1.0f;  // the normals' sign: the highlight on the cable's upper side
     float glow = 0.0f;  // 0 … 1 (the loose cable: none)
     bool poly = false, sel = false, hov = false;
+    bool marked = false;       // CD.1: markWire's
     uint8_t lanes = 0;  // FD.2: a lane cable's lane count (WireStyle::lanes)
     bool lanesStereo = false;  // SL.2: … of stereo lanes (WireStyle::lanesStereo)
     bool ortho = false;        // CB.1: an orthogonal cable (its normals are exact, its tube flat)
@@ -2257,6 +2259,7 @@ void CircuitCanvas::setScene(std::shared_ptr<const CircuitScene> scene, bool fit
   impl_->chunks.clear();
   impl_->chunkScale = 0.0f;
   impl_->wireLit.clear();
+  impl_->markedWire = UINT32_MAX;
   impl_->resetSelectionFlags();
   impl_->buildFaces();  // TMM.4
   impl_->syncOrbits();  // TX.orbit-ports: before the cables (their ends on orbiting ports)
@@ -2394,6 +2397,13 @@ void CircuitCanvas::setTerminalPillMinZoom(double zoom) {
   impl_->pillMinZoom = zoom;
   markDirty();
 }
+
+void CircuitCanvas::markWire(uint32_t wire) {
+  if (impl_->markedWire == wire) return;
+  impl_->markedWire = wire;
+  markDirty();
+}
+uint32_t CircuitCanvas::markedWire() const noexcept { return impl_->markedWire; }
 
 void CircuitCanvas::setWireLit(uint32_t wire, bool lit) {
   if (wire >= impl_->wireLit.size() || (impl_->wireLit[wire] != 0) == lit) return;
@@ -2711,9 +2721,10 @@ void CircuitCanvas::Impl::paintCables(ui::PaintContext& ctx, Point2 w0, Point2 w
     }
     d.count = static_cast<uint32_t>(cpts.size()) - d.first;
     const WireStyle& ws = sw.style;
-    d.sel = c.wire < wireSel.size() && wireSel[c.wire] != 0;
+    d.sel = (c.wire < wireSel.size() && wireSel[c.wire] != 0) || c.wire == markedWire;
     d.hov = hover.kind == CanvasHit::Kind::Wire && hover.index == c.wire;
-    d.col = colourOf(ws, c.wire < wireLit.size() && wireLit[c.wire]);
+    d.marked = c.wire == markedWire;
+    d.col = d.marked ? C.selected : colourOf(ws, c.wire < wireLit.size() && wireLit[c.wire]);
     d.glow = c.glowShown;
     d.poly = ws.poly;
     d.lanes = ws.lanes;
@@ -2863,7 +2874,12 @@ void CircuitCanvas::Impl::paintCables(ui::PaintContext& ctx, Point2 w0, Point2 w
         if (d.showB) cablePlug(dl, p[d.count - 1], segDir(true), d.plugB, d.col, d.alpha, plugK);
         continue;
       }
-      if (d.sel || d.hov) {
+      if (d.marked) {  // CD.1
+        const Rgba h = ui::withAlpha(C.selected, 90);
+        const float o[4] = {hw + 7.0f * us, hw + 4.0f * us, -hw - 4.0f * us, -hw - 7.0f * us};
+        const Rgba c4[4] = {ui::withAlpha(h, 0), h, h, ui::withAlpha(h, 0)};
+        cableRibbon(dl, p, nr, d.count, o, c4, 4);
+      } else if (d.sel || d.hov) {
         const Rgba h = d.sel ? ui::withAlpha(C.selected, 230) : ui::withAlpha(C.hover, 190);
         const float o[4] = {hw + 2.6f * us, hw + 1.2f * us, -hw - 1.2f * us, -hw - 2.6f * us};
         const Rgba c4[4] = {ui::withAlpha(h, 0), h, h, ui::withAlpha(h, 0)};
@@ -3275,7 +3291,7 @@ void CircuitCanvas::paint(ui::PaintContext& ctx) {
     }
   };
   auto baseWireColour = [&](uint32_t w) {
-    if (m.wireSel[w]) return C.selected;
+    if (m.wireSel[w] || w == m.markedWire) return C.selected;
     if (m.hover.kind == CanvasHit::Kind::Wire && m.hover.index == w) return C.hover;
     const WireStyle& ws = sc.wires[w].style;
     if (ws.error) return theme->code.error;  // WI.2: cut from the compile
@@ -4336,6 +4352,29 @@ std::span<const graph::Point2> CircuitCanvas::cablePoints(uint32_t wire) const n
   const Impl& m = *impl_;
   if (wire >= m.cableOf.size() || m.cableOf[wire] < 0) return {};
   return m.sim.points(static_cast<uint32_t>(m.cableOf[wire]));
+}
+
+void CircuitCanvas::cablesThrough(float x0, float y0, float x1, float y1, std::vector<uint32_t>& out) const {
+  const Impl& m = *impl_;
+  for (uint32_t i = 0; i < m.cables.size(); ++i) {
+    const CableSim::Box& b = m.sim.bounds(i);
+    if (b.x1 < x0 || b.x0 > x1 || b.y1 < y0 || b.y0 > y1 || m.inert(m.cables[i].fromNode) || m.inert(m.cables[i].toNode)) continue;
+    const std::span<const Point2> p = m.sim.points(i);
+    for (size_t j = 0; j + 1 < p.size(); ++j) {
+      // The part of the segment inside the rect (Liang–Barsky): none, or it passes through.
+      const float dx = p[j + 1].x - p[j].x, dy = p[j + 1].y - p[j].y;
+      float t0 = 0.0f, t1 = 1.0f;
+      auto clip = [&](float d, float lo, float hi) {  // lo ≤ d·t ≤ hi
+        if (d == 0.0f) return lo <= 0.0f && hi >= 0.0f;
+        const float a = lo / d, c = hi / d;
+        t0 = std::max(t0, std::min(a, c)), t1 = std::min(t1, std::max(a, c));
+        return t0 <= t1;
+      };
+      if (!clip(dx, x0 - p[j].x, x1 - p[j].x) || !clip(dy, y0 - p[j].y, y1 - p[j].y)) continue;
+      out.push_back(m.cables[i].wire);
+      break;
+    }
+  }
 }
 
 graph::Point2 CircuitCanvas::cableMidpoint(uint32_t wire) const noexcept {

@@ -92,11 +92,22 @@ bool ProjectLink::editsLanded() {  // UI thread
     if (!convJobs_.empty() || convBusy_) return false;
   }
   if (tables_ != nullptr && !tables_->idle()) return false;  // (not waitIdle: it would end a drag's deferred build early)
+  {
+    // An edit held for its JIT image (LinkConfig::interpretBudget): the image before it plays on. (Never waited for: a
+    // compile or a delivery that has the lock is itself something on its way.)
+    const std::unique_lock lock(compileMutex_, std::try_to_lock);
+    if (!lock || !jitHeld_.empty()) return false;
+  }
   const engine::ProjectProgram* program = engine_ != nullptr ? engine_->program() : nullptr;
   if (program == nullptr || program->topologyPending()) return false;
-  for (uint32_t u = 0; u < program->numUnits(); ++u)
-    if (program->queued(u) != 0) return false;
-  return true;
+  bool waits = false;
+  for (uint32_t u = 0; u < program->numUnits() && !waits; ++u) waits = program->queued(u) != 0;
+  // A JIT image that was built while the engine slept: its delivery, on another thread, may not wake it. Now it is taken in
+  // silence, not at the next Play with a crossfade out of the old sound. (Once: there may be no device to wake.)
+  const bool wake = waits && !imageWoken_ && engine_->asleep();
+  imageWoken_ = waits && (imageWoken_ || wake);
+  if (wake) engine_->wake();
+  return !waits;
 }
 
 void ProjectLink::setSourceWatch(SourceWatch* watch) { sourceWatch_ = watch; }

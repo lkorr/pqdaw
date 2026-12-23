@@ -2,7 +2,7 @@
 // rack; project atoms make valid devices), the search (fuzzy, categories, compatibility, typed specs), the menu's keys,
 // and every gesture with its undo — Tab spawn (free, at the pointer), a cable dropped on empty space (connected from an
 // output), a backwards cable (W) from a param, Z (a VCA at 1) on a chain cable and on a wire, Tab insert (in and out,
-// output only; input only at the signature level: no device lacks an output), Shift-splice, dissolve (a free and a
+// output only; input only at the signature level: no device lacks an output), a block dragged into a cable, dissolve (a free and a
 // chain block), Ctrl-release (several targets), push-apart (settled and animated: frames stop), the band growing to hold
 // a block, the circuit editor's Tab. Golden: project-node-menu (the menu over the patch view). Perf: opening the menu
 // with the full catalog.
@@ -675,7 +675,7 @@ TEST_CASE("node menu: a click on a row places the node — the closed menu is ne
 // TX.node-menu-fix1: every gesture of the node menu and the cables through real event dispatch (pointer and key events
 // into the tree, as the window delivers them), animations on (push-apart glides, swinging cables), freed memory
 // poisoned throughout, and the app's frame sequence (update, then the cursor query) after every event: Enter and a click
-// in the menu, Z, Tab on a cable, Shift-splice, dissolve, Ctrl-release, W backwards cable → menu, a cable dropped →
+// in the menu, Z, Tab on a cable, a Shift-drag into a cable, dissolve, Ctrl-release, W backwards cable → menu, a cable dropped →
 // menu → Esc, while playing, at the far zoom, into an opened group.
 TEST_CASE("node menu: every gesture through real dispatch, animated, poisoned frees — no stale widget, index or node") {
   Ui u;
@@ -753,7 +753,7 @@ TEST_CASE("node menu: every gesture through real dispatch, animated, poisoned fr
   }
   CHECK(u.history() == ++h);
   CHECK(u.device(inserted) == nullptr);
-  // Shift-splice a free block into the LFO's wire, frames during the drag.
+  // Shift-drag a free block into the LFO's wire, frames during the drag.
   REQUIRE(u.view().addFreeDevice(u.keys, "module:saturator"));
   settle();
   h = u.history();
@@ -1514,7 +1514,7 @@ TEST_CASE("node menu: Z and Tab on a cable insert into the cable's group — not
   CHECK(u.device(newestVca())->group == u.lfo);
 }
 
-TEST_CASE("node menu: Shift-drag a block over a cable highlights it and splices the block in; Delete dissolves it, "
+TEST_CASE("node menu: Shift-drag a block over a cable highlights it and puts the block into it; Delete dissolves it, "
           "Ctrl+Delete deletes it plainly (BR21.D)") {
   Ui u;
   REQUIRE(u.view().addFreeDevice(u.keys, "module:saturator"));
@@ -1528,8 +1528,8 @@ TEST_CASE("node menu: Shift-drag a block over a cable highlights it and splices 
   u.d.down(from, PointerButton::Left, mod::kShift);
   u.d.move({(from.x + on.x) * 0.5f, (from.y + on.y) * 0.5f}, mod::kShift);
   u.d.move(on, mod::kShift);
-  CHECK(u.view().canvas().spliceEdge() == edge);
-  CHECK(u.view().canvas().selection().wires.size() == 1);  // the cable shown selected
+  CHECK(u.view().canvas().seriesDrop().edge == edge);
+  CHECK(u.view().canvas().markedWire() != UINT32_MAX);  // the cable shown as a selected one (CD.1: the selection stays)
   u.d.up(on, PointerButton::Left, mod::kShift);
   u.d.step();
   u.view().sync();

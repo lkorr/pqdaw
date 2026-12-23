@@ -1419,7 +1419,7 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 ## VS · Visualizer window: every track in one picture, EQ painting, multiband compression in 3D (user 2026-12-22; plan docs/plans/VS.md)
 - [x] **VS.0 👁 PQ Meter's working tree: constant-speed scrolling, the waterfall on the GPU, slices by time, analysis step cap; frame times before / after**
 - [x] **VS.1 Live taps per track, one analyser per source, the timeline print** (after BR22.F)
-- [ ] **VS.2 👁 The window: sources in their colours, stereo image over spectrogram, the source rule, stopped = the start marker's picture**
+- [x] **VS.2 👁 The window: sources in their colours, stereo image over spectrogram, the source rule, stopped = the start marker's picture**
 - [ ] **VS.3 👁 Highlight a region: share per track; Print Song**
 - [ ] **VS.4 👁 EQ line mode: static bands on a spawned EQ, the picture follows at once**
 - [ ] **VS.5 👁 EQ brush mode: painted area → bells with frequency / gain / Q automation, strokes stay editable**
@@ -1427,3 +1427,16 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [ ] **VS.7 👁 Threshold planes in the waterfall; compression bands on the spectrogram**
 - [ ] **VS.8 Spectral Compressor: engine and module (experiment, compared with VS.6)**
 - [ ] **VS.9 👁 Its lines drawn over frequency; the threshold sheet and the removed sound in the waterfall**
+- [ ] **VS.4b 👁 One EQ, edited in two places: paint on what is shown (track, group, master), EQ button in the highlight card and on the EQ**
+- [ ] **VS.10 👁 One view that turns: spectrogram (flat), waterfall, spectrum (front)**
+- [ ] **VS.11 Dynamic EQ bands: Static | Dynamic per line, threshold, sidechain** (VS.6 - VS.9 wait: user 2026-12-22)
+- [ ] **FZ.5 Freeze misses sound that does not come by a cable** (found 2026-12-22 by the review of Print Song; the first two reproduced in small programs, the third by reading): (a) a Return X block in a frozen track: the return is not rendered with it: silent part, or the render fails ("leaves a channel of a bus it produces unwritten") when it is the only sound; (b) an Audio In that hears another track's mixer output or a record input: silence (`FreezeIndex::sourceOf` / `targetOf` know neither); (c) a Send X block in a frozen track is dropped (`frozenKeep`, lower.cpp), so the return loses it. Moving the source's fader does not make the freeze stale either. Auto-flatten (AF) builds on this.
+
+## CD · Circuit view instead of the Device view (user 2026-12-22: quick reordering first)
+- [x] **CD.1 👁 Drop a block onto another block's half or a cable: it goes into the path there; Tab, paste and duplicate too**
+
+## BR23 · Tickets of 2026-12-22 evening, open audit work
+- [ ] **BR23.A 👁 Six tickets** (bug_reports/2026-12-22_*): 17-08-03 Ctrl+E splits audio at the click; 17-17-46 a drag on the background inside an instrument group selects, only the header moves the group; 17-19-12 the tuning menu (Ctrl+Shift+W) starts on 12edo, between 5L 7s and 7L 5s; 17-23-18 a clicked MIDI clip opens centred on the clicked place; 18-03-31 tracks can be dragged out of groups as in Live; 19-53-01 Alt+click inside a plugin's editor does not drag the module
+- [ ] **GR.15 Grooves move automation only when asked** (user 2026-12-22): "Automation Too" stays in the groove window, off by default (GrooveSection::warpsAutomation false; the file says when it is on); automation is drawn and edited at its written place either way
+- [ ] **AQ.26 An edit copies the whole cable list into its undo step** (0.6 - 0.8 MB, 0.15 - 0.3 ms per move of a depth drag): an immutable list in chunks. Project::wires is read as a plain vector in many places; freeze_service.cpp sorts wire pointers by address
+- [ ] **AQ Open findings of the audit** (28, docs/reviews/AQ.md, each with where / effect / fix)

@@ -240,6 +240,258 @@ TEST_CASE("main path: insert, move, dissolve, take off, splice — each one undo
   CHECK(vcaToEq);
 }
 
+// CD.1: blocks put down in the signal path (ops::placeInSeries).
+namespace {
+
+// Every cable as "from.port>to.param" (blocks by the names given; src / mix: a track's source and mixer), sorted.
+std::vector<std::string> cables(const Project& p, std::initializer_list<std::pair<DeviceId, const char*>> names) {
+  auto name = [&](DeviceId d) {
+    for (const auto& [id, n] : names)
+      if (id == d) return std::string(n);
+    return std::string();
+  };
+  std::vector<std::string> v;
+  for (const Wire& w : wiresOf(p)) {
+    std::string a = w.fromNoteSource() ? "src" : name(w.from), b = w.toMixer() ? "mix" : name(w.to);
+    if (a.empty() || b.empty() || (a == "src" && b == "mix")) continue;  // a cable of something the test does not name
+    if (!w.port.empty()) a += "." + w.port;
+    if (!w.param.empty()) b += "." + w.param;
+    v.push_back(a + ">" + b);
+  }
+  std::sort(v.begin(), v.end());
+  return v;
+}
+using Cables = std::vector<std::string>;
+
+ops::SeriesPlace before(DeviceId b) {
+  ops::SeriesPlace at;
+  at.kind = ops::SeriesPlace::Kind::Before;
+  at.block = b;
+  return at;
+}
+ops::SeriesPlace after(DeviceId b) {
+  ops::SeriesPlace at = before(b);
+  at.kind = ops::SeriesPlace::Kind::After;
+  return at;
+}
+ops::SeriesPlace into(WireId w, bool guessed = false) {
+  ops::SeriesPlace at;
+  at.wire = w;
+  at.guessed = guessed;
+  return at;
+}
+Result<ops::Edit> put(Doc& d, std::vector<DeviceId> blocks, const ops::SeriesPlace& at) {
+  return ops::placeInSeries(d.doc(), d.store.ids(), &library(), blocks, at);
+}
+DeviceId tanhBlock(Doc& d, TrackId t = {}) {
+  return d.edit(ops::addDevice(d.doc(), d.store.ids(), t.valid() ? t : d.keys, "atom:tanh", DeviceKind::AudioEffect, ops::kOffPath)).devices.at(0);
+}
+WireId between(const Project& p, DeviceId from, DeviceId to) {
+  for (const Wire& w : wiresOf(p))
+    if (w.from == from && w.to == to && !w.toMixer()) return w.id;
+  FAIL("no such cable");
+  return {};
+}
+
+}  // namespace
+
+TEST_CASE("CD.1: a block goes before or after another: the path closes behind it and opens there, one undo step") {
+  Doc d;
+  const DeviceId u = d.add("utility"), s = d.add("saturator"), v = d.add("vca");
+  using Names = std::vector<std::string>;
+  REQUIRE(d.path(d.keys) == Names{"Basic Synth", "Utility", "Saturator", "VCA"});
+  d.edit(put(d, {v}, before(u)));
+  CHECK(d.path(d.keys) == Names{"Basic Synth", "VCA", "Utility", "Saturator"});
+  d.edit(put(d, {v}, after(u)));
+  CHECK(d.path(d.keys) == Names{"Basic Synth", "Utility", "VCA", "Saturator"});
+  d.edit(put(d, {u}, after(s)));
+  CHECK(d.path(d.keys) == Names{"Basic Synth", "VCA", "Saturator", "Utility"});
+  // Before the mixer: the end of the path.
+  ops::SeriesPlace mix;
+  mix.kind = ops::SeriesPlace::Kind::Before;
+  mix.mixer = d.keys;
+  d.edit(put(d, {v}, mix));
+  CHECK(d.path(d.keys) == Names{"Basic Synth", "Saturator", "Utility", "VCA"});
+  CHECK(d.complete(d.keys));
+  // Nothing else is wired to them: one cable in, one out, each.
+  CHECK(cables(d.doc(), {{d.inst, "i"}, {u, "u"}, {s, "s"}, {v, "v"}}) == Cables{"i>s", "s>u", "src>i", "u>v", "v>mix"});
+  // Where they are already: no edit.
+  CHECK(put(d, {v}, mix)->empty());
+  CHECK(put(d, {u}, after(s))->empty());
+  CHECK(put(d, {s}, before(u))->empty());
+  // Itself, after a mixer: refused.
+  CHECK_FALSE(put(d, {u}, after(u)).ok());
+  mix.kind = ops::SeriesPlace::Kind::After;
+  CHECK_FALSE(put(d, {u}, mix).ok());
+}
+
+TEST_CASE("CD.1: before a block takes over every cable into it, after it every cable out of it") {
+  Doc d;
+  const DeviceId a = tanhBlock(d), b = tanhBlock(d), m = tanhBlock(d), x = tanhBlock(d), y = tanhBlock(d), n = tanhBlock(d);
+  for (const auto& [f, t] : {std::pair{a, m}, {b, m}, {m, x}, {m, y}}) d.wire(link(f, t));
+  auto now = [&] { return cables(d.doc(), {{a, "a"}, {b, "b"}, {m, "m"}, {x, "x"}, {y, "y"}, {n, "n"}}); };
+  REQUIRE(now() == Cables{"a>m", "b>m", "m>x", "m>y"});
+  d.edit(put(d, {n}, before(m)));
+  CHECK(now() == Cables{"a>n", "b>n", "m>x", "m>y", "n>m"});
+  d.edit(put(d, {n}, after(m)));
+  CHECK(now() == Cables{"a>m", "b>m", "m>n", "n>x", "n>y"});
+  // Beside an end nothing is wired to: only the cable between the two.
+  const DeviceId l = tanhBlock(d);
+  d.edit(put(d, {n}, before(l)));
+  CHECK(now() == Cables{"a>m", "b>m", "m>x", "m>y"});
+  CHECK(between(d.doc(), n, l).valid());
+}
+
+TEST_CASE("CD.1: a block of a group's circuit moves within it, out of it and into it: no cable of its old place stays") {
+  Doc d;
+  const DeviceId u = d.add("utility");
+  const DeviceId a = tanhBlock(d), b = tanhBlock(d), c = tanhBlock(d);
+  d.edit(put(d, {a}, after(u)));
+  d.edit(put(d, {b}, after(a)));
+  d.edit(put(d, {c}, after(b)));
+  const DeviceId g = d.edit(ops::groupInCircuit(d.store.current(), d.store.ids(), library(), std::vector<DeviceId>{a, b, c})).devices.at(0);
+  auto now = [&] { return cables(d.doc(), {{d.inst, "i"}, {u, "u"}, {a, "a"}, {b, "b"}, {c, "c"}, {g, "g"}}); };
+  const std::string in = "g." + std::string(kGroupInPort), out = "g." + std::string(kGroupOutPort);
+  auto plain = [&] {  // (Ctrl+G's chain links name the ports: written as main ports here)
+    Cables v = now();
+    for (std::string& s : v)
+      for (const char* p : {".out", ".x"})
+        for (size_t at = s.find(p); at != std::string::npos; at = s.find(p))
+          if (const size_t after = at + std::string(p).size(); after == s.size() || s[after] == '>') s.erase(at, after - at);
+          else break;
+    std::sort(v.begin(), v.end());
+    return v;
+  };
+  auto sorted = [](Cables v) {
+    std::sort(v.begin(), v.end());
+    return v;
+  };
+  REQUIRE(plain() == sorted({"src>i", "i>u", "u>g", in + ">a", "a>b", "b>c", "c>" + out, "g>mix"}));
+  // Reordered inside, by a block's side and by a cable (the leftover cables: b fed c and a fed b still).
+  d.edit(put(d, {c}, before(a)));
+  CHECK(plain() == sorted({"src>i", "i>u", "u>g", in + ">c", "c>a", "a>b", "b>" + out, "g>mix"}));
+  d.edit(ops::spliceIntoWire(d.doc(), d.store.ids(), &library(), c, between(d.doc(), a, b)));
+  CHECK(plain() == sorted({"src>i", "i>u", "u>g", in + ">a", "a>c", "c>b", "b>" + out, "g>mix"}));
+  // Out of the group, onto the path; and a block of the path into the group.
+  d.edit(put(d, {c}, before(g)));
+  CHECK(plain() == sorted({"src>i", "i>u", "u>c", "c>g", in + ">a", "a>b", "b>" + out, "g>mix"}));
+  CHECK_FALSE(findDevice(d.doc(), c).device->group.valid());
+  d.edit(put(d, {u}, into(between(d.doc(), a, b))));
+  CHECK(plain() == sorted({"src>i", "i>c", "c>g", in + ">a", "a>u", "u>b", "b>" + out, "g>mix"}));
+  CHECK(findDevice(d.doc(), u).device->group == g);
+  // A group does not go into itself.
+  CHECK_FALSE(put(d, {g}, after(a)).ok());
+  CHECK_FALSE(put(d, {g}, into(between(d.doc(), a, u))).ok());
+}
+
+TEST_CASE("CD.1: a cable keeps its depth, polarity and reducer through a block put into it and out of it again") {
+  Doc d;
+  const DeviceId e = d.add("vca");
+  const DeviceId ev = test_blocks::member(d.doc(), e, kVcaValueName);
+  const DeviceId lfo = d.add("lfo", ops::kOffPath);
+  const DeviceId x = tanhBlock(d);
+  const WireId mod = d.edit(ops::connectWire(d.doc(), d.store.ids(), lfo, std::string(kMainPort), ev, std::string(kValueParam))).wires.at(0);
+  REQUIRE(d.store.dispatch(SetWireLaw{mod, WireLaw::Depth, -0.3, true}).ok());
+  auto kept = [&](const Wire& c) { return c.depth() && c.amount == doctest::Approx(-0.3) && c.bipolar; };
+  REQUIRE(kept(*findWire(d.doc(), mod)));
+  d.edit(put(d, {x}, into(mod)));
+  CHECK(findWire(d.doc(), mod) == nullptr);
+  const Wire in = *findWire(d.doc(), between(d.doc(), lfo, x));
+  CHECK(in.mainLink());
+  CHECK(in.raw());
+  CHECK(kept(*findWire(d.doc(), between(d.doc(), x, ev))));
+  // Away again (onto the path): the LFO reaches the value as it did.
+  d.edit(put(d, {x}, after(e)));
+  CHECK(kept(*findWire(d.doc(), between(d.doc(), lfo, ev))));
+  CHECK(cables(d.doc(), {{x, "x"}, {e, "e"}}) == Cables{"e>x", "x>mix"});
+}
+
+TEST_CASE("CD.1: several blocks go as one by the one input and the one output they have together") {
+  Doc d;
+  const DeviceId u = d.add("utility"), s = d.add("saturator"), v = d.add("vca");
+  const DeviceId lfo = d.add("lfo", ops::kOffPath);
+  const DeviceId sv = test_blocks::member(d.doc(), v, kVcaValueName);
+  d.edit(ops::connectWire(d.doc(), d.store.ids(), lfo, std::string(kMainPort), sv, std::string(kValueParam)));
+  auto ends = [&](std::vector<DeviceId> b) { return ops::seriesEnds(d.doc(), &library(), b); };
+  REQUIRE(ends({s, v}).has_value());
+  CHECK(ends({v, s})->in == s);
+  CHECK(ends({v, s})->out == v);
+  CHECK(ends({s, sv, v})->out == v);  // a block inside another of them comes with it
+  CHECK(ends({u})->in == u);
+  CHECK_FALSE(ends({lfo}).has_value());   // no input to process
+  CHECK_FALSE(ends({u, v}).has_value());  // two loose blocks: which goes first is not said
+  CHECK_FALSE(ends({}).has_value());
+  auto now = [&] { return cables(d.doc(), {{d.inst, "i"}, {u, "u"}, {s, "s"}, {v, "v"}, {lfo, "l"}}); };
+  d.edit(put(d, {v, s}, before(u)));
+  CHECK(now() == Cables{"i>s", "s>v", "src>i", "u>mix", "v>u"});
+  CHECK(between(d.doc(), lfo, sv).valid());  // what modulates one of them stays on it
+  // Into another group, with the cable between them.
+  const DeviceId a = tanhBlock(d);
+  d.edit(put(d, {a}, after(u)));
+  const DeviceId g = d.edit(ops::groupInCircuit(d.store.current(), d.store.ids(), library(), std::vector<DeviceId>{a})).devices.at(0);
+  d.edit(put(d, {s, v}, before(a)));
+  CHECK(findDevice(d.doc(), s).device->group == g);
+  CHECK(findDevice(d.doc(), v).device->group == g);
+  CHECK(now() == Cables{"i>u", "s>v", "src>i"});
+  CHECK(between(d.doc(), g, s).valid());
+  CHECK(between(d.doc(), v, a).valid());
+  CHECK(between(d.doc(), u, g).valid());
+}
+
+TEST_CASE("CD.1: a block goes to another track with the place it is put; the one it left closes") {
+  Doc d;
+  const TrackId bass = d.edit(ops::createTrack(d.doc(), d.store.ids(), TrackKind::Midi, {}, "Bass")).tracks.at(0);
+  const TrackId audio = d.edit(ops::createTrack(d.doc(), d.store.ids(), TrackKind::Audio, {}, "Vox")).tracks.at(0);
+  const DeviceId u = d.add("utility"), s = d.add("saturator");
+  ops::SeriesPlace mix;
+  mix.kind = ops::SeriesPlace::Kind::Before;
+  mix.mixer = bass;
+  d.edit(put(d, {u}, mix));
+  CHECK(d.path(d.keys) == std::vector<std::string>{"Basic Synth", "Saturator"});
+  CHECK(d.path(bass) == std::vector<std::string>{"Basic Synth", "Utility"});
+  CHECK(d.complete(d.keys));
+  CHECK(d.complete(bass));
+  d.edit(put(d, {s}, after(u)));
+  CHECK(d.path(bass) == std::vector<std::string>{"Basic Synth", "Utility", "Saturator"});
+  // The instrument stays where notes are.
+  mix.mixer = audio;
+  CHECK_FALSE(put(d, {d.inst}, mix).ok());
+  d.edit(put(d, {s}, mix));
+  CHECK(d.path(audio) == std::vector<std::string>{"Saturator"});
+}
+
+TEST_CASE("CD.1: what does not belong there is refused: its own cables, notes into an effect, a signal into an oscillator") {
+  Doc d;
+  const DeviceId u = d.add("utility"), s = d.add("saturator");
+  const MainPath p = mainPath(d.doc(), d.track(d.keys));
+  REQUIRE(p.links.size() == 4);  // notes > synth > utility > saturator > mixer
+  CHECK_FALSE(put(d, {u}, into(p.links[1])).ok());
+  CHECK_FALSE(put(d, {u}, into(p.links[2])).ok());
+  // Notes: an effect neither into their cable nor before the instrument; the instrument not among the effects.
+  CHECK_FALSE(put(d, {s}, into(p.links[0])).ok());
+  CHECK_FALSE(put(d, {s}, before(d.inst)).ok());
+  CHECK_FALSE(put(d, {d.inst}, into(p.links[2])).ok());
+  CHECK_FALSE(put(d, {d.inst}, after(u)).ok());
+  // An oscillator (its main input is a phase) near a signal's cable is not put into it; pointed at the cable, it is.
+  const DeviceId osc = d.edit(ops::addMetaDevice(d.doc(), d.store.ids(), d.keys, "wavetable", ops::kOffPath)).devices.at(0);
+  CHECK_FALSE(put(d, {osc}, into(p.links[2], true)).ok());
+  CHECK_FALSE(put(d, {osc}, before(s)).ok());
+  CHECK_FALSE(put(d, {osc}, after(u)).ok());
+  CHECK(put(d, {osc}, into(p.links[2])).ok());
+  // An effect near a cable that carries a phase: a signal goes through it (a phase bent by a shaper is a sound of its own).
+  const DeviceId osc2 = d.edit(ops::addMetaDevice(d.doc(), d.store.ids(), d.keys, "wavetable", ops::kOffPath)).devices.at(0);
+  const DeviceId lfo = d.add("lfo", ops::kOffPath);
+  const WireId phase = d.wire(link(lfo, osc2));
+  CHECK(put(d, {tanhBlock(d)}, into(phase, true)).ok());
+  CHECK_FALSE(put(d, {osc}, into(phase, true)).ok());
+  // Beside an end nothing is wired to nothing is replaced: the oscillator feeds an effect, the LFO feeds the oscillator.
+  const DeviceId loose = tanhBlock(d);
+  CHECK(put(d, {osc}, before(loose)).ok());
+  CHECK(put(d, {osc}, after(d.add("lfo", ops::kOffPath))).ok());
+  // An effect into the cable of a signal: guessed or pointed at.
+  CHECK(put(d, {tanhBlock(d)}, into(p.links[2], true)).ok());
+}
+
 TEST_CASE("main path: canonicalWire writes two main ports as kMainPort, so a hand-drawn cable joins the path") {
   Doc d;
   // (GU.11: two atom blocks; tanh's main ports are its `x` and `out`.)

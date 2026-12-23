@@ -8,7 +8,8 @@
 //                  back and drops rings and analysers. The prints stay until their tracks are gone.
 //   the worker     turns 60 times a second while audio comes in. When none has come for a moment (the engine sleeps) it
 //                  prints the tail that is still in the analysis windows and then waits without a timeout; the UI's next
-//                  playhead read that finds the taps moving wakes it (the rings hold over half a second).
+//                  playhead read that finds the taps moving wakes it (the rings hold over half a second). While the song
+//                  stands still and live inputs keep the engine awake, they are not analysed.
 //   where          a column's song position is that of its stream frames minus the bus's latency (PrintClock), so tracks
 //                  behind latent devices line up with the others and a Track Delay shows where it is heard.
 //   what state     every column is printed as what the audio thread played THEN, not as what the document says now. An
@@ -16,10 +17,13 @@
 //                  one only from the frame on at which the edit is known to have landed (ProjectLink::editsLanded, plus
 //                  kSettleSeconds for fades and smoothers): a column of the old sound can be marked outdated once too
 //                  often, never the other way round.
+//   closed while   the song plays: what is in the windows then is not printed; the older print of that place stays.
 //   solo           while a solo is on, only tracks are printed whose `out` is what it would be without it
 //                  (tracksChangedBySolo). The others' prints stay as they are, and are not outdated: solo is not an edit.
 //                  From the edit that silences a track until it is heard again, a window's reach on both sides, nothing
 //                  of it is printed.
+//   too late       frames the rings no longer hold when the worker comes are not silence, they are unknown: like a solo, no
+//                  column whose window reaches into them is printed, and the print from before stays as it is.
 //
 // UI thread only, but for what Worker does by itself.
 
@@ -54,6 +58,7 @@ public:
     // Runs a function on the UI thread, later. Null: nothing is posted; onTurn (a playhead read) or pump() does the work.
     std::function<void(std::function<void()>)> post;
     bool thread = true;  // false: the caller runs the worker's turns (work()); tests
+    double landSeconds = 3.0;  // an edit that has not landed is asked after at every turn for so long, then twice a second
     dsp::PrintStore::Config store;
   };
   // Not owned; the link outlives this. `p`: what the link plays now.
@@ -75,10 +80,10 @@ public:
     uint64_t wakeups = 0;     // turns of the worker
     uint64_t columns = 0;     // printed
     uint64_t transforms = 0;  // FFTs run (of the sources there are now)
-    uint64_t lost = 0;        // frames the worker came too late for (printed as silence)
+    uint64_t lost = 0;        // frames the worker came too late for, over all sources (not printed)
     uint64_t compared = 0;    // documents compared for revisions
     double compareMs = 0.0;   // the longest of them
-    bool parked = true;       // the worker waits without a timeout
+    bool parked = true;       // the worker waits for audio or work (without a timeout, but for an edit that has not landed)
   };
   Stats stats() const;
 
