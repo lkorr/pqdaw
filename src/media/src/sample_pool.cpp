@@ -865,6 +865,7 @@ void SamplePool::diskMain() {
     // M5 review M1: poll again only while some stream still had room for a read. A claimed but unengaged stream (a
     // prefetch held after Stop) with a full ring cannot advance: it needs no polling (engage() and new claims wake
     // the thread), so the thread sleeps without a timeout again instead of waking at 500 Hz.
+    if (config_.beforeDiskPass != nullptr) config_.beforeDiskPass(config_.diskUser);
     busy = diskPass();
   }
 }

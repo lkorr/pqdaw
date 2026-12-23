@@ -373,6 +373,12 @@ public:
 
   // ---- UI thread ----
   bool post(const TransportCommand& command) noexcept;  // false when the ring is full. RT-safe (wait-free)
+  // Audio thread, before process(): what sounds on slot `track` ends and starts again at that block's frame 0 (as after
+  // a locate to where the playhead stands: "Chase"). AF.2: a unit that was not running has none of it. RT-safe.
+  void restartNotes(uint32_t track) noexcept {
+    if (track < restart_.size()) restart_[track] = 1;
+    restartAny_ = true;
+  }
   bool poll(TransportReport& report) noexcept;          // the oldest unread report. RT-safe (wait-free)
 
   // ---- Audio thread ----
@@ -545,6 +551,7 @@ private:
   void swapSequence(const SequenceImage* next) noexcept;
   void swapTempo(const TempoImage* next) noexcept;
   void updateLoopSamples() noexcept;
+  void releaseTrack(uint32_t track, uint32_t frame) noexcept;
   void releaseAll(uint32_t frame) noexcept;           // note-offs for every sounding note at `frame`
   void seekAll(Ticks t) noexcept;
   void seek(uint32_t track, Ticks t) noexcept;  // t: song ticks (GR.4: the cursor seeks to R⁻¹(t))
@@ -734,6 +741,8 @@ private:
   uint64_t commandsPosted_ = 0;  // commands drained from the post() ring
   // Sequencer.
   uint32_t numTracks_ = 0;
+  std::vector<uint8_t> restart_;  // per slot: restartNotes
+  bool restartAny_ = false;
   uint32_t nextInstance_ = 1;    // event note ids: unique across tracks (wrap below 0x80000000, skipping 0: T6.4, AP.1)
   std::vector<TrackState> tracks_;
   std::vector<Ticks> next_;      // per track: min(next note-on, next note-off) — the per-track fast path

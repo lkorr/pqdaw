@@ -266,7 +266,7 @@ Result<PassResult> renderPass(ProjectLink& link, const doc::Project& project, co
     const bool master = t.bus == engine::kNoBus;
     if (!master && (link.engine().program() == nullptr || t.bus >= link.engine().program()->layout().busWidth.size()))
       return bad("bus " + std::to_string(t.bus) + " is not in the layout");
-    const int64_t shift = lap + (master ? outLatency : std::llround(link.busLatency(t.bus)));
+    const int64_t shift = lap + (spec.untrimmed ? 0 : master ? outLatency : std::llround(link.busLatency(t.bus)));
     trims.push_back(std::make_unique<TrimSink>(*t.sink, shift, limit, rateHz));
     frames = std::max(frames, shift + static_cast<int64_t>(limit));
     main.all.push_back(trims.back().get());

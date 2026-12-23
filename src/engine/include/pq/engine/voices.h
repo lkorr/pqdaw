@@ -272,6 +272,8 @@ public:
     clock_ += frames;
     ++stats_.blocks;
   }
+  // AF.2: every lane free and every buffer as after prepareLanes, the bindings kept. The engine must not run meanwhile.
+  void silence();
   bool hasDeferredNote(uint32_t lane) const noexcept { return hasPending_[lane] != 0; }
   uint32_t activeGroups() const noexcept;            // groups with a non-free lane
   uint32_t groupsRunLastBlock() const noexcept { return groupsRun_; }
@@ -296,6 +298,7 @@ private:
   };
 
   // Allocation (logical state, time order).
+  void clearLanes();  // prepareLanes' second half (the sizes are set)
   void allocate(const EventList* events, uint32_t frames) noexcept;
   void onNoteOn(const NoteEvent& e, uint32_t frame) noexcept;
   uint32_t findNote(uint32_t noteId, bool released) const noexcept;

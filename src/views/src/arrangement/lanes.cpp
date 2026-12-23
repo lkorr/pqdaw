@@ -387,6 +387,32 @@ void TrackStack::paint(PaintContext& ctx) {
                          th->arrangement.background);
 }
 
+void TrackStack::paintOver(PaintContext& ctx) {
+  const Theme* th = ctx.res.theme;
+  const std::optional<Editor::TrackDrop>& d = view_.editor().trackDrop();
+  if (th == nullptr || !view_.editor().draggingTracks() || !d) return;
+  const IRect r = rect();
+  const auto rows = view_.rows();
+  const int32_t hdr = ctx.scale.px(view_.headerWidth());
+  const float lw = static_cast<float>(std::max(2, ctx.scale.px(2.0f)));
+  const float hx = static_cast<float>(r.right() - hdr), right = static_cast<float>(r.right());
+  // The group it lands in: its header framed.
+  if (d->parentRow >= 0 && static_cast<size_t>(d->parentRow) < rows.size()) {
+    const ArrangementRow& g = rows[static_cast<size_t>(d->parentRow)];
+    const float gx = hx + static_cast<float>(ctx.scale.px(am::kGroupIndent * static_cast<float>(g.depth)));
+    const Rect box{gx, static_cast<float>(r.y + g.y), right, static_cast<float>(r.y + g.y + g.h - 1)};
+    if (d->into) ctx.dl.addRectFilled(box, withAlpha(th->accent.primary, 60));
+    ctx.dl.addRectStroke(box, th->accent.primary, lw);
+    if (d->into) return;
+  }
+  // The line between two tracks, over the lanes and, from the depth it lands at, the headers.
+  const float y = static_cast<float>(std::clamp(r.y + d->y, r.y + static_cast<int32_t>(lw), r.bottom()));
+  const int32_t depth = d->parentRow >= 0 && static_cast<size_t>(d->parentRow) < rows.size() ? rows[static_cast<size_t>(d->parentRow)].depth + 1 : 0;
+  const float dx = static_cast<float>(ctx.scale.px(am::kGroupIndent * static_cast<float>(depth)));
+  ctx.dl.addRectFilled({static_cast<float>(r.x), y - 0.5f * lw, hx, y + 0.5f * lw}, withAlpha(th->accent.primary, 120));
+  ctx.dl.addRectFilled({hx + dx, y - lw, right, y + lw}, th->accent.primary);
+}
+
 // --- LaneCanvas -----------------------------------------------------------------------------------------
 
 LaneCanvas::LaneCanvas(ArrangementView& view) : Widget("lanes"), view_(view) {}

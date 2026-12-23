@@ -253,6 +253,9 @@ public:
   }
 
   bool altPress(Vec2 l, float /*pxPerUnit*/ = 0.0f) const override { return bandAt(l).has_value(); }
+  // BR23.A (ticket 2026-12-22_19-53-01): plugins use Alt+click and Alt+drag themselves (the plugin reads the key from
+  // Windows; the editors live on this thread). The title, the strip and the foot keep the circuit's pan.
+  bool ownsAlt(Vec2 l) const override { return hitTest(l, 1.0f) == kEditor; }
   bool onPointer(const FacePointer& e) override {
     if (stripPointer(e)) return true;  // PB.7: the strip's sliders and range bands
     PluginEditors* pe = editors();

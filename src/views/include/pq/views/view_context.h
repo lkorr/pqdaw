@@ -423,6 +423,10 @@ public:
   [[nodiscard]] Subscription subscribe(doc::Listener listener);
   // View-state notifications: `fn(bits)` with view_change bits.
   [[nodiscard]] Subscription observe(std::function<void(uint32_t)> fn);
+  // AF.2: whose circuits are open and on screen. A view that can show one adds the tracks when asked (they may repeat);
+  // the playback link asks a few times a second while a track sleeps (such a track wakes). `fn` must not subscribe.
+  [[nodiscard]] Subscription addCircuitsShown(std::function<void(std::vector<doc::TrackId>&)> fn);
+  void circuitsShown(std::vector<doc::TrackId>& out) const;
 
   // --- project I/O (explicit paths) ---
   // New default project; history cleared; the project becomes untitled. Stops the transport.
@@ -1042,7 +1046,15 @@ public:
   // Setting a clip opens the detail view the first time (it starts collapsed until a clip is opened: T3.x-fix-look,
   // the M3 review's UI §5); after the user has shown or hidden it (Ctrl+Alt+L, Shift+Tab, the status bar) their
   // choice stands.
-  void setDetailClip(const doc::ClipRef& clip);
+  // BR23.A: `at` (ticks from the clip's start, 0 <= at): where the user pressed on it: the clip view comes up centred there
+  // (time, and the notes around it), also when it shows the clip already. Without it a new clip is fitted whole.
+  void setDetailClip(const doc::ClipRef& clip, std::optional<Ticks> at = std::nullopt);
+  struct DetailFocus {
+    doc::ClipRef clip{};
+    Ticks at = 0;
+    uint64_t serial = 0;  // counts up with every press; 0: none yet
+  };
+  const DetailFocus& detailFocus() const noexcept { return detailFocus_; }
   // The track the arrangement has selected (its first selected track; invalid: none). The control bar shows its tuning.
   doc::TrackId selectedTrack() const noexcept { return selectedTrack_; }
   void setSelectedTrack(doc::TrackId t);
@@ -1453,6 +1465,7 @@ private:
   std::vector<uint8_t> learnValues_;                 // MM.1: the picked source's recent values (relative detection)
   std::string learnKey_;                             // … of this source and target
   doc::ClipRef detailClip_{};
+  DetailFocus detailFocus_{};
   std::vector<doc::ParamRef> overrides_;  // sorted (T3.15)
   // AR.1: one per parameter touched while recording.
   struct AutoTake {
@@ -1510,6 +1523,7 @@ private:
   std::vector<std::string> scopes_;  // interned in this order (stable ScopeIds across applyKeymap)
 
   uint32_t nextObserver_ = 1;
+  std::vector<std::pair<uint32_t, std::function<void(std::vector<doc::TrackId>&)>>> circuitsShown_;  // AF.2
   int notifyDepth_ = 0;
   std::vector<std::pair<uint32_t, std::function<void(uint32_t)>>> observers_;
 };

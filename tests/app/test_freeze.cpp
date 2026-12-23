@@ -28,6 +28,8 @@
 #include "pq/app/export_render.h"
 #include "pq/app/freeze_service.h"
 #include "pq/app/project_link.h"
+#include "pq/app/steady_cost.h"
+#include "pq/core/denormal_guard.h"
 #include "pq/jit/compiler.h"
 #include "pq/media/probe.h"
 #include "pq/media/wav_file.h"
@@ -594,6 +596,30 @@ TEST_CASE("AF.0: the render document sounds as the project does: grooves and tun
   fs::remove_all(dir);
 }
 
+TEST_CASE("AF.2: the cost that decides ignores preemption, follows a real change and a part-time track's share") {
+  auto feed = [](app::SteadyCost& c, double seconds, auto value) {
+    for (int i = 0; i < static_cast<int>(seconds * 60.0); ++i) c.add(value(i), 1.0 / 60.0);
+  };
+  app::SteadyCost cheap, dear, part, step;
+  // Every 6th reading the cheap track lost its core: its average is above the dear one's.
+  float sum = 0.0f;
+  auto spiky = [&](int i) {
+    const float v = i % 6 == 0 ? 20.0f : 1.0f;
+    sum += v;
+    return v;
+  };
+  feed(cheap, 10.0, spiky);
+  feed(dear, 10.0, [](int) { return 3.0f; });
+  CHECK(sum / 600.0f > 3.0f);
+  CHECK(cheap.value() == doctest::Approx(1.0f));
+  CHECK(dear.value() == doctest::Approx(3.0f));
+  feed(part, 40.0, [](int i) { return i / 120 % 2 == 0 ? 8.0f : 0.0f; });  // 2 s on, 2 s off
+  CHECK(part.value() > 1.0f);
+  feed(step, 5.0, [](int) { return 1.0f; });
+  feed(step, 8.0, [](int) { return 9.0f; });
+  CHECK(step.value() > 8.5f);
+}
+
 // AF.1: the link's costs per track.
 TEST_CASE("AF.1: a track's cost: the dear track dearest, a frozen one its stream only, and the last values while asleep") {
   playback_fixture::Fixture f;
@@ -612,6 +638,7 @@ TEST_CASE("AF.1: a track's cost: the dear track dearest, a frozen one its stream
   float* out[2] = {l.data(), r.data()};
   int64_t time = 0;
   float peak = 0.0f;
+  const DenormalGuard dg;  // as on an audio thread
   auto play = [&](int blocks) {
     for (int i = 0; i < blocks; ++i, time += 256) {
       engine::AudioBlock b;
@@ -628,7 +655,7 @@ TEST_CASE("AF.1: a track's cost: the dear track dearest, a frozen one its stream
     for (const app::ProjectLink::TrackCost& c : link->readTrackCosts())
       if (c.track == t) {
         CHECK(c.members == 1);
-        return c.percent;
+        return c.steady;  // (the figure that decides; `percent` holds what other programs took)
       }
     return -1.0f;
   };
@@ -644,7 +671,7 @@ TEST_CASE("AF.1: a track's cost: the dear track dearest, a frozen one its stream
   const float live = cost(dear);
   CHECK(live > 0.0f);
   for (const app::ProjectLink::TrackCost& c : link->readTrackCosts())
-    if (c.track != dear) CHECK(c.percent < live);
+    if (c.track != dear) CHECK(c.steady < live);
   CHECK(cost(dear) == live);  // (nothing ran since)
   REQUIRE(f.store.dispatch(SetTrackFrozen{dear, true}).ok());
   link->flush();
@@ -977,4 +1004,71 @@ TEST_CASE("AU.app M2: a freeze render and an export past the RIFF limit are RF64
   REQUIRE(wav.ok());
   CHECK(wav->frames() == rep->frames);
   fs::remove_all(dir);
+}
+
+// GR.15 (user 2026-12-22): a groove moves its tracks' automation only when asked. A held note whose gain jumps from -24 dB
+// to 0 dB on the off-beat (P / 2: 12 000 frames at 120 BPM), under a groove that plays the off-beat at 2/3 (16 000).
+TEST_CASE("GR.15: automation plays where it is written under a groove; with the section's switch on it moves; live, export and frozen") {
+  for (const bool moves : {false, true}) {
+    CAPTURE(moves);
+    playback_fixture::Fixture f;
+    f.store.setDeviceLibrary(&playback_fixture::unitsLibrary());
+    IdSource& ids = f.store.ids();
+    const TrackId t = ids.track();
+    REQUIRE(f.store.dispatch(playback_fixture::midiWithInstrument(ids, t, "Held")).ok());
+    const DeviceId gain = test_blocks::member(*f.snap(), test_blocks::addModule(f.store, t, "utility"), "Gain");
+    REQUIRE(gain.valid());
+    playback_fixture::wireSeries(f.store);
+    REQUIRE(f.store.dispatch(AddClip{t, playback_fixture::clip(ids, 0, 4 * kPpq, {playback_fixture::note(ids, 0, 4 * kPpq, 0)}, "c")}).ok());
+    const fs::path dir = freshDir("automation_groove");
+    auto link = makeLink(f.snap(), dir);
+    [[maybe_unused]] const ListenerId sub = f.store.subscribe([&](const StoreEvent& e) { link->onDocumentChange(e); });
+    const Ticks to = 2 * kPpq;
+    const Channels plain = busOf(*link, *f.snap(), to, link->trackOutBus(t));  // without the lane
+    // The frame from which the lane's gain is up: the first 5 ms window that is louder than half of `plain`'s.
+    auto jumpOf = [&](const Channels& x) {
+      constexpr size_t kWindow = 240;
+      REQUIRE(x[0].size() == plain[0].size());
+      for (size_t at = 4 * kWindow; at + kWindow <= x[0].size(); at += kWindow) {
+        double a = 0.0, b = 0.0;
+        for (size_t i = at; i < at + kWindow; ++i) {
+          a += static_cast<double>(x[0][i]) * static_cast<double>(x[0][i]);
+          b += static_cast<double>(plain[0][i]) * static_cast<double>(plain[0][i]);
+        }
+        REQUIRE(b > 1e-8);
+        if (a > 0.25 * b) return static_cast<double>(at);
+      }
+      return -1.0;
+    };
+    AutomationLane l;
+    l.id = ids.lane();
+    l.param = ParamRef::device(gain, std::string(kValueParam));
+    l.paramName = std::string(kValueParam);
+    l.points = {{0, -24.0f, 0.0f, ids.breakpoint()}, {kPpq / 2, -24.0f, 0.0f, ids.breakpoint()}, {kPpq / 2, 0.0f, 0.0f, ids.breakpoint()}};
+    std::vector<Breakpoint> pts(l.points.begin(), l.points.end());
+    knob_positions::lanePositions(*f.snap(), l.param, l.paramName, pts, playback_fixture::unitsLibrary());
+    l.points = std::move(pts);
+    REQUIRE(f.store.dispatch(AddAutomationLane{t, std::make_shared<const AutomationLane>(std::move(l))}).ok());
+    GrooveSlot g;
+    g.id = ids.groove();
+    g.name = "Swing";
+    GrooveSection s{{0, 4 * kPpq}, GrooveLayers{Groove{}, grooveSwing(grooveDivide(kPpq, 2), 1.0 / 3.0)}};
+    CHECK_FALSE(s.warpsAutomation);  // the default
+    if (moves) s.warpsAutomation = true;
+    g.sections = {s};
+    REQUIRE(f.store.dispatch(AddGroove{g}).ok());
+    REQUIRE(f.store.dispatch(SetTrackGroove{t, GrooveAssignment::mainGroove(g.id)}).ok());
+    link->flush();
+    const double expected = moves ? 16000.0 : 12000.0;
+    const Channels live = busOf(*link, *f.snap(), to, link->trackOutBus(t));  // the export's pass (renderPass)
+    MESSAGE("moves " << moves << ": the gain is up at frame " << jumpOf(live));
+    CHECK(std::fabs(jumpOf(live) - expected) < 1500.0);  // (the gain's 20 ms smoothing)
+    REQUIRE(f.store.dispatch(SetTrackFrozen{t, true}).ok());
+    link->flush();
+    REQUIRE(link->waitForFreeze());
+    REQUIRE_MESSAGE(link->frozenSlot(t) != app::ProjectLink::kNoSlot, link->freezeStatus(t).error);
+    CHECK(std::fabs(jumpOf(busOf(*link, *f.snap(), to, link->trackOutBus(t))) - expected) < 1500.0);
+    link.reset();
+    fs::remove_all(dir);
+  }
 }

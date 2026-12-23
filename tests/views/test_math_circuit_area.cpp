@@ -915,3 +915,27 @@ TEST_CASE("MX.17 circuit area: the face re-laid out UNDER the held cable (the mo
     found = found || (w.to == sineDev && w.from == doc::mathInfo(*u.ctx.doc(), u.g)->roles.sides[5].in);
   CHECK(found);
 }
+
+// BR23.A (ticket 2026-12-22_17-17-46): the inside of a Math module is a group's inside too.
+TEST_CASE("circuit area zoomed in (BR23.A, real dispatch): a drag on its background selects inner modules and does not move the module") {
+  AreaUi u;
+  u.zoomIn();
+  const Node o = u.node();
+  const uint32_t own = u.owner();
+  auto clear = [&](Vec2 p) { return u.canvas().interiorAt(own, p) && u.canvas().nodeAt(p) == own && !u.canvas().pinAt(p).valid() && u.canvas().edgeAt(p) == kNone; };
+  std::optional<Vec2> a;
+  const Node& k = u.pp().nodes[u.kid("sin(C)")];
+  for (float d = 1.0f; !a && d < 200.0f; d += 1.0f)  // up and left of the sine's block
+    if (const Vec2 p = u.dev({k.x - d * o.areaScale, k.y - d * o.areaScale}); clear(p)) a = p;
+  REQUIRE(a.has_value());
+  u.d.drag(*a, u.mid(u.kid("sin(C)")), 6);
+  u.d.step();
+  const std::vector<doc::DeviceId> sel = u.view().selectedDevices();
+  CHECK(std::find(sel.begin(), sel.end(), u.pp().nodes[u.kid("sin(C)")].device) != sel.end());
+  CHECK(std::find(sel.begin(), sel.end(), u.g) == sel.end());
+  CHECK(u.node().x == o.x);
+  CHECK(u.node().y == o.y);
+  u.d.click(*a);
+  u.d.step();
+  CHECK(u.view().selectedDevices() == std::vector<doc::DeviceId>{u.g});
+}

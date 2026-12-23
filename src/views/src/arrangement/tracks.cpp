@@ -8,6 +8,7 @@
 
 #include "../common/colour_grid.h"
 #include "../common/paint.h"
+#include "../common/drag.h"
 #include "internal.h"
 #include "pq/views/render_edit_port.h"
 #include "pq/ui/theme.h"
@@ -69,6 +70,141 @@ bool Editor::ungroupSelection() {
   if (!apply(e, "Ungroup Tracks", false)) return false;
   selectTracks(e->tracks);
   return true;
+}
+
+// ---- dragging tracks (BR23.A) ----
+
+void Editor::pressTrack(doc::TrackId id, const PointerEvent& e) {
+  trackDrag_ = {};
+  const bool several = (e.mods & (mod::kShift | mod::kCtrl)) == 0 && sel_.tracks.size() > 1 && sel_.clips.empty() && !sel_.time && trackSelected(id);
+  if (!several) view_.selectTrack(id, e.mods);  // (one of several selected: a drag takes them all, a click only it)
+  trackDrag_.pressed = id;
+  trackDrag_.press = e.pos;
+  trackDrag_.collapse = several;
+  if (!trackSelected(id)) return;  // Ctrl took it out of the selection
+  const doc::Project& p = *ctx_.doc();
+  const auto draggable = [&](doc::TrackId t) {
+    const std::optional<doc::TrackPath> path = doc::findTrack(p, t);
+    return path && path->list == doc::TrackList::Main && doc::trackAt(p, *path).kind != doc::TrackKind::Master;
+  };
+  if (!draggable(id)) return;
+  const auto rows = view_.rows();
+  for (const doc::TrackId t : sel_.tracks) {
+    if (!draggable(t)) continue;
+    bool inside = false;  // of another selected group: it goes with it
+    if (const int32_t r = rowOf(t); r >= 0)
+      for (int32_t up = rows[static_cast<size_t>(r)].parent; up >= 0 && !inside; up = rows[static_cast<size_t>(up)].parent)
+        inside = trackSelected(rows[static_cast<size_t>(up)].id);
+    if (!inside) trackDrag_.tracks.push_back(t);
+  }
+}
+
+std::optional<Editor::TrackDrop> Editor::trackDropAt(float y) const {
+  const auto rows = view_.rows();
+  const std::vector<doc::TrackId>& moving = trackDrag_.tracks;
+  if (rows.empty() || moving.empty()) return std::nullopt;
+  const auto moves = [&](doc::TrackId t) { return std::find(moving.begin(), moving.end(), t) != moving.end(); };
+  const auto bottomOf = [&](const ArrangementRow& r) { return r.y + r.h + r.lanesH; };
+  TrackDrop d;
+  // The members of row `parent` (-1: the top level).
+  const auto members = [&](int32_t parent) {
+    std::vector<doc::TrackId> out;
+    if (parent >= 0) {
+      for (const doc::TrackPtr& c : rows[static_cast<size_t>(parent)].track->children) out.push_back(c->id);
+    } else {
+      for (const ArrangementRow& r : rows)
+        if (r.parent < 0) out.push_back(r.id);
+    }
+    return out;
+  };
+  // Into `parent` before its member number `at`.
+  std::vector<doc::TrackId> list;
+  size_t at = 0;
+  const auto place = [&](int32_t parent, size_t index, int32_t line) {
+    d.parentRow = parent;
+    list = members(parent);
+    at = std::min(index, list.size());
+    d.y = line;
+  };
+  const auto indexIn = [&](int32_t parent, doc::TrackId t) {
+    const std::vector<doc::TrackId> l = members(parent);
+    return static_cast<size_t>(std::find(l.begin(), l.end(), t) - l.begin());
+  };
+  size_t i = 0;
+  while (i < rows.size() && y >= static_cast<float>(bottomOf(rows[i]))) ++i;
+  if (i == rows.size()) {  // under the last track
+    place(-1, SIZE_MAX, bottomOf(rows.back()));
+  } else {
+    const ArrangementRow& r = rows[i];
+    const float f = std::clamp((y - static_cast<float>(r.y)) / static_cast<float>(std::max(1, bottomOf(r) - r.y)), 0.0f, 0.999f);
+    const bool open = r.group && !r.folded && !r.track->children.empty();
+    const int32_t row = static_cast<int32_t>(i);
+    if (f < (r.group && !open ? 1.0f / 3.0f : 0.5f)) {
+      place(r.parent, indexIn(r.parent, r.id), r.y);
+    } else if (open) {
+      place(row, 0, bottomOf(r));
+    } else if (r.group && f < 2.0f / 3.0f) {
+      place(row, SIZE_MAX, bottomOf(r));
+      d.into = true;
+    } else {
+      // After it: and, where it ends its group (and that its own), after those.
+      std::vector<int32_t> ends{row};
+      for (int32_t g = r.parent, last = row; g >= 0; last = g, g = rows[static_cast<size_t>(g)].parent) {
+        if (rows[static_cast<size_t>(g)].track->children.back()->id != rows[static_cast<size_t>(last)].id) break;
+        ends.push_back(g);
+      }
+      const float from = r.group ? 2.0f / 3.0f : 0.5f;
+      const auto k = std::min(ends.size() - 1, static_cast<size_t>((f - from) / (1.0f - from) * static_cast<float>(ends.size())));
+      const ArrangementRow& after = rows[static_cast<size_t>(ends[k])];
+      place(after.parent, indexIn(after.parent, after.id) + 1, bottomOf(r));
+    }
+  }
+  for (int32_t up = d.parentRow; up >= 0; up = rows[static_cast<size_t>(up)].parent)
+    if (moves(rows[static_cast<size_t>(up)].id)) return std::nullopt;  // into itself
+  while (at < list.size() && moves(list[at])) ++at;
+  if (at < list.size()) d.before = list[at];
+  if (d.parentRow >= 0) d.parent = rows[static_cast<size_t>(d.parentRow)].id;
+  // The members as they would be: the same as now: nothing to do there.
+  std::vector<doc::TrackId> then;
+  for (size_t k = 0; k <= list.size(); ++k) {
+    if (k == at) then.insert(then.end(), moving.begin(), moving.end());
+    if (k < list.size() && !moves(list[k])) then.push_back(list[k]);
+  }
+  if (then == list) return std::nullopt;
+  return d;
+}
+
+void Editor::dragTracks(Vec2 pos) {
+  if (trackDrag_.tracks.empty()) return;
+  const float scale = view_.tree() ? view_.tree()->scale() : 1.0f;
+  if (!trackDrag_.moved && !drag::beyondSlop(pos, trackDrag_.press, scale)) return;
+  const bool first = !std::exchange(trackDrag_.moved, true);
+  std::optional<TrackDrop> d = trackDropAt(pos.y - static_cast<float>(view_.lanes().rect().y));
+  if (!first && d == trackDrag_.drop) return;
+  trackDrag_.drop = d;
+  const std::string what = trackDrag_.tracks.size() == 1 ? "Move Track" : "Move " + std::to_string(trackDrag_.tracks.size()) + " Tracks";
+  const doc::Track* into = d && d->parent.valid() ? doc::findTrackPtr(*ctx_.doc(), d->parent) : nullptr;
+  ctx_.setStatus(into != nullptr ? what + " into " + into->name : what);
+  if (Widget* stack = view_.lanes().parent()) stack->markDirty();
+}
+
+void Editor::releaseTracks() {
+  const TrackDrag d = std::exchange(trackDrag_, {});
+  if (!d.moved) {
+    if (d.collapse) view_.selectTrack(d.pressed, mod::kNone);
+    return;
+  }
+  if (Widget* stack = view_.lanes().parent()) stack->markDirty();
+  if (!d.drop) return;
+  const auto e = doc::ops::moveTracks(*ctx_.doc(), d.tracks, d.drop->parent, d.drop->before);
+  if (apply(e, "Move Track", false)) selectTracks(e->tracks);
+}
+
+void Editor::cancelTrackDrag() {
+  const TrackDrag d = std::exchange(trackDrag_, {});
+  if (!d.moved) return;
+  if (Widget* stack = view_.lanes().parent()) stack->markDirty();
+  ctx_.setStatus("");
 }
 
 bool Editor::deleteTracks() {

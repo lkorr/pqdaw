@@ -417,6 +417,11 @@ protected:
   // TMM.4: a pointer event for the faces (subclasses call it first in onPointer; the canvas's own onPointer does): a
   // press on a face's control and the drag it starts, the hover of controls, a wheel a face uses. True: consumed.
   bool facePointer(const ui::PointerEvent& e);
+  // BR23.A: a press on the background starts a selection box (Shift / Ctrl: added to the selection). For subclasses whose
+  // background lies over a block (the inside of an opened group or of a circuit area): the moves and the release come
+  // through onPointer. A block that holds the pressed point is what the box is drawn IN: the box does not take it.
+  void beginBand(const ui::PointerEvent& e);
+  bool bandDrawn() const noexcept;  // a selection box is being dragged (past the click slop)
   // BR.U: a subclass's onPointer that handed `e` to the faces itself (facePointer returned false) and then falls through
   // to CircuitCanvas::onPointer keeps one of these alive meanwhile: the canvas's own onPointer does not hand the same
   // event to the faces again (every hover move was hit-tested by and dispatched to the face under it twice).

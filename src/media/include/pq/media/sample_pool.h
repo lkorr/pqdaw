@@ -81,6 +81,9 @@ struct PoolConfig {
   std::filesystem::path decodedCacheDir;  // empty: %LOCALAPPDATA%\pqdaw\decoded
   uint64_t decodedCacheLimitBytes = 4ull << 30;  // LRU cap of that directory (0 = none)
   EpochReclaimer* reclaimer = nullptr;            // needed for demotion
+  // Test hook (a slow disk): called on the disk thread before each look for reads; may block.
+  void (*beforeDiskPass)(void* user) = nullptr;
+  void* diskUser = nullptr;
 };
 
 // One file's frames as the audio thread sees them; replaced (never mutated) by a demotion.

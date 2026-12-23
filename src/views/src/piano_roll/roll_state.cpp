@@ -91,6 +91,7 @@ bool RollState::refresh() {
     sel_.clear();
     insertTick_.reset();
     fitted_ = false;
+    focusAt_.reset();
     drag = {};
     curvePreview_.clear();
     warpPreview_ = {};
@@ -1169,7 +1170,35 @@ void RollState::fitToClip() {
   pxPerTick_ = std::clamp(static_cast<double>(a.w) / static_cast<double>(span), kMinPxPerTick, kMaxPxPerTick);
   scrollTick_ = displayFwd(static_cast<double>(start));
   centreOnDegree(densestDegree(a.h));
+  if (focusAt_) {
+    // A long clip opened by a press on it: a readable stretch around the press, not the whole clip.
+    pxPerTick_ = std::clamp(std::max(pxPerTick_, static_cast<double>(a.w) / static_cast<double>(kFocusSpan)), kMinPxPerTick, kMaxPxPerTick);
+    centreOnOffset(*std::exchange(focusAt_, std::nullopt));
+  }
   reportResolvedGrid();
+}
+
+void RollState::takeFocus() {
+  const ViewContext::DetailFocus& f = ctx.detailFocus();
+  if (f.serial == focusSerial_ || !clip_ || !(f.clip.track == ref_.track && f.clip.clip == ref_.clip)) return;
+  focusSerial_ = f.serial;
+  if (fitted_) centreOnOffset(f.at);
+  else focusAt_ = f.at;
+}
+
+void RollState::centreOnOffset(Ticks at) {
+  const ui::IRect a = area();
+  if (!clip_ || a.w <= 0 || a.h <= 0 || !(pxPerTick_ > 0.0)) return;
+  const doc::ClipLoop l = shownLoop();
+  const Ticks c = pq::clipContentAt(shownContentStart(), {l.enabled, l.start, l.end}, at);
+  const double view = static_cast<double>(a.w) / pxPerTick_;
+  const double lo = displayFwd(static_cast<double>(regionStart())), hi = displayFwd(static_cast<double>(regionEnd()));
+  scrollToTick(std::max(lo, std::min(static_cast<double>(c) - 0.5 * view, hi - view)));
+  // The notes at the press, else those in the time shown; none: the rows stay.
+  constexpr Ticks kNear = kTicksPerWhole / 2;
+  std::optional<int64_t> d = densestDegree(a.h, c - kNear, c + kNear);
+  if (!d) d = densestDegree(a.h, static_cast<Ticks>(scrollTick_), static_cast<Ticks>(scrollTick_ + view));
+  if (d) centreOnDegree(*d);
 }
 
 // The degree to centre a fresh view on (T3.x-fix-edit, M3 review M14): the middle of the band one view tall that holds
@@ -1185,6 +1214,26 @@ int64_t RollState::densestDegree(int32_t viewHeightPx) const {
     else if (const std::optional<double> c = centsOf(note.pitch)) pos.push_back(nearestDegree(*c));
   }
   if (pos.empty()) return 0;
+  return densestOf(pos, used_.empty() ? std::nullopt : std::optional<int64_t>((used_.front() + used_.back()) / 2), viewHeightPx);
+}
+
+std::optional<int64_t> RollState::densestDegree(int32_t viewHeightPx, Ticks from, Ticks to) const {
+  if (!clip_) return std::nullopt;
+  const int32_t n = std::max(1, degreesPerEquave(tuning_));
+  std::vector<int64_t> pos;
+  for (const doc::Note& note : clip_->notes) {
+    if (note.start >= to) break;  // (sorted by start)
+    if (note.start + note.length <= from) continue;
+    if (note.pitch.kind() == tuning::PitchKind::Degree) pos.push_back(static_cast<int64_t>(note.pitch.equave()) * n + note.pitch.degree());
+    else if (const std::optional<double> c = centsOf(note.pitch)) pos.push_back(nearestDegree(*c));
+  }
+  if (pos.empty()) return std::nullopt;
+  return densestOf(pos, std::nullopt, viewHeightPx);
+}
+
+// `degrees` (not empty; sorted here): see densestDegree. `middle`: the middle of the extent to prefer (none: theirs).
+int64_t RollState::densestOf(std::vector<int64_t>& pos, std::optional<int64_t> middle, int32_t viewHeightPx) const {
+  const int32_t n = std::max(1, degreesPerEquave(tuning_));
   std::sort(pos.begin(), pos.end());
   // Degrees one view spans: an equave is about 240 logical px in the default fit (rows and lanes alike).
   const float scale = (noteArea && noteArea->tree()) ? noteArea->tree()->scale() : 1.0f;
@@ -1192,7 +1241,7 @@ int64_t RollState::densestDegree(int32_t viewHeightPx) const {
   const auto span = std::max<int64_t>(1, static_cast<int64_t>(static_cast<double>(n) * static_cast<double>(viewHeightPx) / equavePx) - 1);
   // The middle of the Degree notes' extent (Q77.5) while it shows at least a quarter of the notes: the usual clip,
   // unchanged.
-  const int64_t whole = used_.empty() ? (pos.front() + pos.back()) / 2 : (used_.front() + used_.back()) / 2;
+  const int64_t whole = middle ? *middle : (pos.front() + pos.back()) / 2;
   const auto lo = std::lower_bound(pos.begin(), pos.end(), whole - span / 2);
   const auto hi = std::upper_bound(pos.begin(), pos.end(), whole + span / 2);
   if (static_cast<size_t>(hi - lo) * 4 >= pos.size()) return whole;

@@ -787,6 +787,26 @@ public:
   bool newTrack(doc::TrackKind kind);
   bool groupSelection();
   bool ungroupSelection();
+  // BR23.A (ticket 2026-12-22_18-03-31, as in Live): a drag of a track's header moves the track (a selected one: every
+  // selected track) between, into and out of groups: a line shows the place, indented to the group it is in, a frame the
+  // folded group it goes into; one undo step at the release, Esc drops nothing. Returns and the master stay put.
+  // A row's upper half: before it. Its lower half: after it, or first inside an open group; after the LAST track of a group
+  // the half is split: inside the group, then after it (per level). A folded or empty group's middle third: into it.
+  struct TrackDrop {
+    doc::TrackId parent;     // invalid: the top level
+    doc::TrackId before;     // invalid: at the end of the parent
+    int32_t y = 0;           // the line: device px from the top of the track content
+    int32_t parentRow = -1;  // the row of `parent`
+    bool into = false;       // onto a folded or empty group: framed instead of a line
+    friend bool operator==(const TrackDrop&, const TrackDrop&) = default;
+  };
+  void pressTrack(doc::TrackId id, const ui::PointerEvent& e);
+  void dragTracks(ui::Vec2 pos);
+  void releaseTracks();
+  void cancelTrackDrag();
+  bool trackPressed() const noexcept { return trackDrag_.pressed.valid(); }
+  bool draggingTracks() const noexcept { return trackDrag_.moved; }
+  const std::optional<TrackDrop>& trackDrop() const noexcept { return trackDrag_.drop; }
   bool deleteTracks();
   bool renameSelection();
   std::vector<doc::TrackId> soloTargets() const;  // BR22.A: S
@@ -928,8 +948,19 @@ private:
   const EditSurface* clipMenuSurface_ = nullptr;  // the surface it hugs the clip on
   const EditSurface* popupSurface_ = nullptr;     // the surface the clip was last pressed on (the popup's first choice)
   EditSurface* popupSurface(doc::TrackId track) const noexcept;
+  std::optional<Ticks> detailAt_;   // BR23.A: the running press on a note clip (popupPress_): where the clip view centres
   doc::ClipRef popupPress_{};       // the clip last pressed, and where in it (ticks from its start)
   double popupPressDt_ = 0.0;
+  struct TrackDrag {
+    doc::TrackId pressed;               // the header pressed; invalid: no press
+    std::vector<doc::TrackId> tracks;   // what moves: the outermost of the selected (none: a press that drags nothing)
+    ui::Vec2 press{};
+    bool collapse = false;              // a click on one of several selected tracks: at the release only that one
+    bool moved = false;
+    std::optional<TrackDrop> drop;      // nullopt: nothing would change there
+  };
+  TrackDrag trackDrag_;
+  std::optional<TrackDrop> trackDropAt(float y) const;  // y: device px from the top of the track content
   bool popupDismissed_ = false;     // Esc / Ctrl+Space, until the selected clips change
   bool popupDragHidden_ = false;    // popupHiddenByDrag at the last sync
   // ZW.1: the sample window instead of the popup (ViewContext::sampleZooms): the same syncs drive it.
@@ -980,6 +1011,7 @@ public:
   ui::ISize contentExtent(ui::ISize viewport) const override;
   void arrange(ui::LayoutPass& pass) override;
   void paint(ui::PaintContext& ctx) override;
+  void paintOver(ui::PaintContext& ctx) override;  // BR23.A: where a dragged track lands
 
 private:
   ArrangementView& view_;

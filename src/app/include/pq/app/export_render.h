@@ -93,6 +93,7 @@ struct PassSpec {
   Ticks from = 0, to = 0;       // the range [from, to), to > from
   bool loop = false;            // render as loop (see the file comment)
   double tailMaxSeconds = 0.0;  // > 0 (and not loop): the tail (see the file comment)
+  bool untrimmed = false;       // AF.2: a bus as it stands (its latency stays: file frame k = what it holds at song sample k)
   std::vector<PassTarget> targets;
   const std::atomic<bool>* cancel = nullptr;  // polled between chunks
   std::function<void(uint64_t done, uint64_t total)> progress;  // stream frames, between chunks

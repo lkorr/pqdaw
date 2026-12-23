@@ -136,6 +136,48 @@ TEST_CASE("circuit window: In place (the default) shows the circuit over the tra
   CHECK(f.arr->visible());
 }
 
+TEST_CASE("AF.2 circuit: the tracks whose opened groups are on screen are told, in place and floating; none once it is hidden") {
+  for (const bool floating : {false, true}) {
+    CAPTURE(floating);
+    Fx f;
+    auto told = [&] {
+      std::vector<doc::TrackId> v;
+      f.ctx.circuitsShown(v);
+      return v;
+    };
+    CHECK(told().empty());  // the circuit is hidden
+    f.setFloating(floating);
+    REQUIRE(f.d.press("Ctrl+W") == KeyResult::Action);
+    f.d.advance(1.0);
+    REQUIRE(f.view->shown());
+    // Every group closed: its blocks alone do not count.
+    std::vector<doc::DeviceId> groups;
+    doc::TrackId track;
+    for (const Node& n : f.view->patch().nodes)
+      if (n.kind == NodeKind::Device && n.group && !n.folded) {
+        if (groups.empty()) track = f.view->patch().bands[n.band].track;
+        groups.push_back(n.device);
+      }
+    REQUIRE_FALSE(groups.empty());
+    for (const doc::DeviceId d : groups) f.view->setDeviceExpanded(d, false);
+    f.d.advance(1.0);
+    CHECK(told().empty());
+    f.view->setDeviceExpanded(groups.front(), true);
+    f.view->showTrack(track);
+    f.d.advance(1.0);
+    CHECK(told() == std::vector<doc::TrackId>{track});
+    f.view->canvas().panBy({1.0e6f, 0.0f});  // off the screen
+    f.d.step();
+    CHECK(told().empty());
+    f.view->canvas().panBy({-1.0e6f, 0.0f});
+    f.d.step();
+    CHECK(told() == std::vector<doc::TrackId>{track});
+    REQUIRE(f.d.press("Ctrl+W") == KeyResult::Action);
+    f.d.advance(1.0);
+    CHECK(told().empty());
+  }
+}
+
 TEST_CASE("BR22.L circuit (real dispatch): opening it, in place or floating, and walking the tracks marks nothing as modified") {
   for (const bool floating : {false, true}) {
     CAPTURE(floating);

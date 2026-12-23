@@ -165,4 +165,16 @@ ResetCount executeReset(const graph::StateLayout& layout, std::span<const uint64
   return n;
 }
 
+void resetArena(const graph::StateLayout& layout, const StateArena& arena) noexcept {
+  for (const graph::StateEntry& e : layout.entries) {
+    if (e.side) continue;
+    if (e.arena == graph::Poly::Global) {
+      if (arena.global != nullptr) initStateEntry(e, arena.global + e.offset, 0);
+    } else if (arena.voice != nullptr) {
+      for (uint32_t g = 0; g < arena.voiceGroups; ++g)
+        initStateEntry(e, arena.voice + static_cast<size_t>(g) * arena.voiceStride + e.offset, g);
+    }
+  }
+}
+
 }  // namespace pq::engine
