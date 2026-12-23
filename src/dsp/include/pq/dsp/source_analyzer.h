@@ -94,7 +94,7 @@ private:
   friend class SourceAnalyzer;
   static constexpr uint32_t kMaxBoxes = 64, kPad = 16;
   static constexpr uint32_t kTimeTerms = 8;
-  static constexpr uint32_t kNearCells = 48, kNearBins = 40;       // the width cells up to kSeamHiHz; the short window's bins they need
+  static constexpr uint32_t kAroundCells = 48, kAroundBins = 40;       // the width cells up to kSeamHiHz; the short window's bins they need
   static constexpr uint32_t kOutside = SourceColumn::kRows + 1;    // the row of what is outside the axis
   static constexpr uint32_t kStride = 4 * (SourceColumn::kRows + 4);  // floats per open column: {S, side, X, 0} a row
   static constexpr uint32_t kOpen = 16;                            // open columns (≥ 2 kReachCols + 2, a power of two)
@@ -113,8 +113,8 @@ private:
   // Adds one window's bins (z: interleaved, 16-byte aligned) to the open columns around column `at` of the ring `open`;
   // weight: its share per row.
   void run(Chain& c, const float* z, const float* weight, float* open, int64_t at) noexcept;
-  // The power around each of the first kNearCells width cells (3 bins to each side) in the short window `run` transformed last.
-  void near(float* out) const noexcept;
+  // The power around each of the first kAroundCells width cells (3 bins to each side) in the short window `run` transformed last.
+  void around(float* out) const noexcept;
   // Σ taps · z from frame z on (interleaved), for the two decimators.
   static void fir(const float* z, const float* taps, uint32_t n, float* out) noexcept;
 
@@ -126,8 +126,8 @@ private:
   uint32_t inTapFloats_ = 0, lowTapFloats_ = 0;
   Chain main_, low_;
   float widthCoef_ = 0.1f;               // the width's averages, per hop
-  std::array<uint8_t, kNearCells> nearBin_{};                 // near(): a cell's first bin,
-  alignas(32) std::array<float, 8 * kNearCells> nearTaps_{};  // and what it takes of eight from there
+  std::array<uint8_t, kAroundCells> aroundBin_{};                 // around(): a cell's first bin,
+  alignas(32) std::array<float, 8 * kAroundCells> aroundTaps_{};  // and what it takes of eight from there
   AlignedBuffer<float> weightMain_, weightLow_;  // per row (+ padding)
   AlignedBuffer<float> spec_;            // a transform's output
   AlignedBuffer<float> pr_, pi_, qr_, qi_;  // Z[k] and conj Z[−k]

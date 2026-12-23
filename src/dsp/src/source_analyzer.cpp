@@ -103,12 +103,12 @@ SourceKernel::SourceKernel(double sampleRate) : sampleRate_(sampleRate > 0.0 ? s
   buildChain(main_, kFft, baseRate_, kSeamLoHz, SourceColumn::kFMax);
   buildChain(low_, kLowFft, lowRate, SourceColumn::kFMin, kSeamHiHz);
   widthCoef_ = static_cast<float>(1.0 - std::exp(-static_cast<double>(kHop) / (baseRate_ * kWidthSeconds)));
-  for (uint32_t w = 0; w < kNearCells; ++w) {
+  for (uint32_t w = 0; w < kAroundCells; ++w) {
     const float x = sourceRowHz(static_cast<float>(SourceColumn::kWidthRows) * (static_cast<float>(w) + 0.5f)) * static_cast<float>(kFft / baseRate_);
     const auto first = static_cast<uint32_t>(std::max(0.0f, std::floor(x) - 2.0f));
-    assert(first + 8 <= kNearBins);
-    nearBin_[w] = static_cast<uint8_t>(first);
-    for (uint32_t i = 0; i < 8; ++i) nearTaps_[8 * w + i] = std::max(0.0f, 1.0f - std::fabs(static_cast<float>(first + i) - x) / 3.0f);
+    assert(first + 8 <= kAroundBins);
+    aroundBin_[w] = static_cast<uint8_t>(first);
+    for (uint32_t i = 0; i < 8; ++i) aroundTaps_[8 * w + i] = std::max(0.0f, 1.0f - std::fabs(static_cast<float>(first + i) - x) / 3.0f);
   }
 
   weightMain_ = AlignedBuffer<float>(kRows + 8);
@@ -357,12 +357,12 @@ void SourceKernel::run(Chain& c, const float* z, const float* weight, float* ope
   }
 }
 
-void SourceKernel::near(float* out) const noexcept {
+void SourceKernel::around(float* out) const noexcept {
   // The Hann-windowed bins (× 4, as in run()) of both signs: the power of both channels.
   const float* s = spec_.data();
   const auto N = static_cast<int32_t>(kFft);
-  alignas(32) float power[kNearBins];
-  for (int32_t k = 0; k < static_cast<int32_t>(kNearBins); ++k) {
+  alignas(32) float power[kAroundBins];
+  for (int32_t k = 0; k < static_cast<int32_t>(kAroundBins); ++k) {
     float p = 0.0f;
     for (const int32_t at : {k, N - k}) {
       const float *const z = s + 2 * (at & (N - 1)), *const a = s + 2 * ((at - 1) & (N - 1)), *const b = s + 2 * ((at + 1) & (N - 1));
@@ -371,8 +371,8 @@ void SourceKernel::near(float* out) const noexcept {
     }
     power[k] = p * main_.scale;
   }
-  for (uint32_t w = 0; w < kNearCells; ++w) {
-    const __m256 v = _mm256_mul_ps(_mm256_loadu_ps(power + nearBin_[w]), _mm256_load_ps(nearTaps_.data() + 8 * w));
+  for (uint32_t w = 0; w < kAroundCells; ++w) {
+    const __m256 v = _mm256_mul_ps(_mm256_loadu_ps(power + aroundBin_[w]), _mm256_load_ps(aroundTaps_.data() + 8 * w));
     __m128 h = _mm_add_ps(_mm256_castps256_ps128(v), _mm256_extractf128_ps(v, 1));
     h = _mm_add_ps(h, _mm_movehl_ps(h, h));
     out[w] = _mm_cvtss_f32(_mm_add_ss(h, _mm_movehdup_ps(h)));
@@ -512,7 +512,7 @@ void SourceAnalyzer::analyse() noexcept {
     }
     if (mainLoud) {
       K.run(K.main_, base_.data() + 2 * (c - SourceKernel::kFft / 2 - baseAt_), K.weightMain_.data(), cells_.data(), frame_);
-      K.near(heard_.data());
+      K.around(heard_.data());
       ++ffts_;
     }
     K.run(K.low_, low_.data() + 2 * (c / SourceKernel::kLowFactor - SourceKernel::kLowFft / 2 - lowAt_), K.weightLow_.data(),
@@ -529,7 +529,7 @@ void SourceAnalyzer::analyse() noexcept {
   for (uint32_t w = 0; w < W; ++w, a += 16)
     _mm_store_ps(now[w], _mm_add_ps(_mm_add_ps(_mm_load_ps(a), _mm_load_ps(a + 4)), _mm_add_ps(_mm_load_ps(a + 8), _mm_load_ps(a + 12))));
   if (mainLoud)  // above the seam the cells are the short window's
-    for (uint32_t w = SourceKernel::kNearCells; w < W; ++w) heard_[w] = now[w][0] + 0.5f * (now[w - 1][0] + (w + 1 < W ? now[w + 1][0] : 0.0f));
+    for (uint32_t w = SourceKernel::kAroundCells; w < W; ++w) heard_[w] = now[w][0] + 0.5f * (now[w - 1][0] + (w + 1 < W ? now[w + 1][0] : 0.0f));
   alignas(32) float keep[W];
   fadePast(heard_.data(), before_.data(), mean_.data(), keep, W, K.widthCoef_);
   const __m128 half = _mm_setr_ps(0.5f, 0.5f, 0.5f, 0.5f);

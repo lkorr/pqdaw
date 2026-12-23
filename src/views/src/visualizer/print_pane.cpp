@@ -429,11 +429,11 @@ void PrintPane::readPointer() {
   const IRect r = plot_->rect();
   if (pointer_ && r.contains(*pointer_)) {
     const Vec2 at = *pointer_;
-    const float near = kPointedPx * t->scale();
+    const float reach = kPointedPx * t->scale();
     const auto level = static_cast<uint32_t>(std::max(0, picture_.level()));
-    const auto c0 = static_cast<int64_t>(std::max(0.0, std::floor(tickAtX(at.x - near) / kColumn))), c1 = static_cast<int64_t>(std::max(0.0, std::floor(tickAtX(at.x + near) / kColumn))) + 1;
+    const auto c0 = static_cast<int64_t>(std::max(0.0, std::floor(tickAtX(at.x - reach) / kColumn))), c1 = static_cast<int64_t>(std::max(0.0, std::floor(tickAtX(at.x + reach) / kColumn))) + 1;
     const auto rowIn = [](double v) { return static_cast<uint32_t>(std::clamp(v, 0.0, static_cast<double>(kRows - 1))); };
-    const uint32_t r0 = rowIn(rowAtY(at.y + near)), r1 = rowIn(rowAtY(at.y - near)) + 1;
+    const uint32_t r0 = rowIn(rowAtY(at.y + reach)), r1 = rowIn(rowAtY(at.y - reach)) + 1;
     struct Heard {
       const PrintPicture::Source* source = nullptr;
       uint8_t level = 0;
