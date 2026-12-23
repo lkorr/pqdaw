@@ -1332,7 +1332,7 @@ public:
     // MX.21: a cabled input's live value, in the signal colour (what plays, not the typed value).
     std::optional<double> live;
     if (!twin_.bindings.empty()) {
-      painted_ = MetaFace::clockNow();
+      probe_.seen(MetaFace::clockNow());
       live = liveValue(t);
       shown_ = live ? static_cast<float>(*live) : std::numeric_limits<float>::quiet_NaN();
       if (tail_.held() && (binding() == nullptr || !t.replaced(*binding()))) tail_.letGo();  // (the cable went)
@@ -1439,17 +1439,24 @@ public:
   double nextWake() const noexcept override { return text_.blinkDue(typing_); }
   bool typing() const noexcept { return typing_; }
   // MX.21: the live value is the tap's (the face polls it with its scopes: one poll and a compare per displayed frame,
-  // a repaint only when the shown value moved); let go when not painted lately (hidden, off screen).
+  // a repaint only when the shown value moved); let go when hidden. AQ.9: a value that stands still is not hidden (after
+  // half a second of it the box let go, and showed the old value when the cable's moved again).
   bool pollVoices(PanelTarget& t) override {
     if (!tail_.held()) return false;
-    if (MetaFace::clockNow() - painted_ > 0.5) {
+    const PaintProbe::Seen seen = probe_.poll(MetaFace::clockNow());
+    if (seen == PaintProbe::Seen::Hidden) {
       tail_.letGo();
       return false;
     }
-    if (!tail_.poll(t, twin_)) return false;
+    if (!tail_.poll(t, twin_)) return seen == PaintProbe::Seen::Ask;
     const float x = tail_.newest(traceSlot_);
-    return std::bit_cast<uint32_t>(x) != std::bit_cast<uint32_t>(shown_);
+    return seen == PaintProbe::Seen::Ask || std::bit_cast<uint32_t>(x) != std::bit_cast<uint32_t>(shown_);
   }
+  void bind(PanelTarget& /*t*/, FaceHost* host) override { tail_.attach(host); }
+  void setShown(bool shown) override {
+    if (!shown) tail_.letGo();
+  }
+  void stillShown() override { probe_.seen(MetaFace::clockNow()); }
   VoiceTapReader* voiceReader(PanelTarget& t) const override {
     if (twin_.bindings.empty() || binding() == nullptr || !t.replaced(*binding())) return nullptr;
     return tail_.reader(t, twin_);
@@ -1525,12 +1532,12 @@ private:
   bool typing_ = false;
   FaceTypeIn text_;  // SW-A-27
   // MX.21: the trace tap (a scope bound to its signals: the face's scopes' twin), this number's slot in it, the value
-  // last drawn (NaN: the knob's) and when.
+  // last drawn (NaN: the knob's).
   doc::PanelElement twin_;
   size_t traceSlot_ = 0;
   mutable TraceTail tail_;
   mutable float shown_ = std::numeric_limits<float>::quiet_NaN();
-  mutable double painted_ = -1e9;
+  PaintProbe probe_;
 };
 
 // ---- toggle / button ----------------------------------------------------------------------------------------------

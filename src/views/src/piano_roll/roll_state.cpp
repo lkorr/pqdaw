@@ -1456,9 +1456,9 @@ NotePlace RollState::place(const tuning::PitchId& p) const {
 // every frame: the answers are kept per clip snapshot (the notes do not move while the clip pointer stands).
 const doc::Note* RollState::findNote(doc::NoteId id) const {
   if (!clip_) return nullptr;
-  if (noteCacheFor_ != clip_.get() || noteCache_.size() > 4096) {
+  if (noteCacheFor_ != clip_ || noteCache_.size() > 4096) {
     noteCache_.clear();
-    noteCacheFor_ = clip_.get();
+    noteCacheFor_ = clip_;
   }
   if (const auto it = noteCache_.find(id.value); it != noteCache_.end()) return it->second;
   const doc::Note* n = nullptr;
@@ -1474,9 +1474,9 @@ const doc::Note* RollState::findNote(doc::NoteId id) const {
 
 void RollState::cacheSelectedNotes() const {
   if (!clip_ || sel_.empty() || sel_.size() > 64) return;
-  if (noteCacheFor_ != clip_.get()) {
+  if (noteCacheFor_ != clip_) {
     noteCache_.clear();
-    noteCacheFor_ = clip_.get();
+    noteCacheFor_ = clip_;
   }
   bool missing = false;
   for (const uint32_t id : sel_) missing = missing || noteCache_.find(id) == noteCache_.end();
@@ -1775,14 +1775,14 @@ void RollState::toggleSelectionActive() {
 // harmonic numbers (doc::groupHarmonics, O(groups · notes) once per clip snapshot that has groups).
 std::optional<tuning::Rational> RollState::virtualFundamental() const {
   if (!clip_) return std::nullopt;
-  if (vfClip_ == clip_.get()) return vf_;
+  if (vfClip_ == clip_) return vf_;
   int64_t D = 0;
   for (const ChunkInfo& c : chunks_) {
     if (D < 0 || c.ratioDen == 0) continue;
     D = c.ratioDen < 0 ? -1 : (D ? doc::lcmCapped(D, c.ratioDen, kMaxHarmonicDenominator) : c.ratioDen);
     if (D > kMaxHarmonicDenominator) D = -1;
   }
-  vfClip_ = clip_.get();
+  vfClip_ = clip_;
   vf_ = doc::virtualFundamental(*clip_, D);
   groupNumbers_.clear();
   groupAnchors_.clear();

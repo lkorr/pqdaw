@@ -538,6 +538,9 @@ private:
       op_ = "setDevicesGroup";
       if (sel.size() == 1) run(ops::setDeviceGroup(p, ids, &lib_, sel.front(), into));
       else run(ops::setDevicesGroup(p, ids, &lib_, sel, into));
+    } else if (kind < 26) {
+      op_ = "moveDevicesToTrack";
+      run(ops::moveDevicesToTrack(p, ids, &lib_, someBlocks(pools), rng_.pick(pools.all)->id));
     } else if (kind < 28) {
       op_ = "takeOffPath";
       run(ops::takeOffPath(p, ids, &lib_, someBlocks(pools)));

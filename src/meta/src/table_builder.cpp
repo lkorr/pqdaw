@@ -81,7 +81,7 @@ TableBuilder::~TableBuilder() {
 }
 
 Result<dsp::FrameTable> TableBuilder::buildFull(const dsp::FrameTableSpec& spec) {
-  const bool parallel = !helpers_.empty() && spec.bake.active() && !spec.antiderivative &&
+  const bool parallel = !helpers_.empty() && spec.baked() && !spec.antiderivative &&
                         spec.denseFrames >= 16 && spec.denseFrames <= dsp::kFrameTableMaxFrames;
   if (!parallel) return builder_.build(spec);
   auto layout = dsp::frameTableLayout(spec.sampleRate);
@@ -330,7 +330,8 @@ void TableBuilder::run() {
       job.finish();
       bool focused = false;
       Result<dsp::FrameTable> built = Error{ErrorCode::Unknown, "", {}};
-      if (base && base->frames() == job.spec.denseFrames && base->layout().sampleRate == job.spec.sampleRate &&
+      const bool sweep = job.spec.sweep.active();  // AQ.11: every frame of it is read
+      if (base && !sweep && base->frames() == job.spec.denseFrames && base->layout().sampleRate == job.spec.sampleRate &&
           base->hasAntiderivative() == job.spec.antiderivative) {
         focusFrames(job, haveBefore ? &before : nullptr, focus_);
         if (!focus_.empty()) {
@@ -343,8 +344,8 @@ void TableBuilder::run() {
       }
       if (!focused) {
         dsp::FrameTableSpec spec = job.spec;
-        spec.denseFrames = kPreviewFrames;
-        built = builder_.build(spec);
+        spec.denseFrames = sweep ? kPreviewSweepFrames : kPreviewFrames;
+        built = sweep ? buildFull(spec) : builder_.build(spec);
       }
       const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
       before = TableJob{};  // release the old data outside the lock

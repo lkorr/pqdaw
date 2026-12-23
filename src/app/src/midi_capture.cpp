@@ -9,6 +9,7 @@
 #include "pq/document/clip_time.h"
 #include "pq/media/tempo_detect.h"
 #include "pq/document/edit_clips.h"
+#include "pq/document/region_groove.h"
 
 namespace pq::app {
 
@@ -100,6 +101,10 @@ CapturePlan planCapture(const doc::Project& p, std::span<const CaptureTrack> tra
     Notes notes;
   };
   std::vector<Stopped> stopped;
+  // AQ.20: played against the song as it sounds: written where the track's groove brings it back there (Record's rule,
+  // GR.6: the inverse of the groove). As played it went through the groove a second time.
+  const doc::RegionWarps regions(p);
+  auto written = [](const TimeWarp& groove, Ticks played) { return groove.identity() ? played : groove.inv(played); };
   const int64_t loopS0 = tm.ticksToSamples(t.loopStart, sr), loopS1 = tm.ticksToSamples(t.loopEnd, sr);
   for (const CaptureTrack& ct : tracks) {
     Notes cand;
@@ -128,6 +133,8 @@ CapturePlan planCapture(const doc::Project& p, std::span<const CaptureTrack> tra
     std::vector<doc::Note> notes;
     std::vector<doc::NoteCurves> curves;  // VP.10b
     const std::vector<engine::CapturedPoint> pts = byNote(ct.points);
+    const TimeWarp groove = regions.noteWarp(ct.track);
+    auto tickAt = [&](int64_t sample) { return written(groove, static_cast<Ticks>(std::llround(tm.samplesToTicks(sample, sr)))); };
     Ticks lo = std::numeric_limits<Ticks>::max(), hi = 0;
     for (size_t i = 0; i < phrase.size(); ++i) {
       const CapturedNote* n = phrase[i];
@@ -138,14 +145,14 @@ CapturePlan planCapture(const doc::Project& p, std::span<const CaptureTrack> tra
       song -= t.pdc;
       const int64_t endSong = song + (endOf(*n, t.now) - n->engineTime);
       const Ticks unfold = static_cast<Ticks>(wraps[i]) * loopTicks;
-      const auto s0 = static_cast<Ticks>(std::llround(tm.samplesToTicks(song, sr)));
+      const Ticks s0 = tickAt(song);
       const auto s = std::max<Ticks>(0, s0 + unfold);
-      const auto e = std::max<Ticks>(s + 1, static_cast<Ticks>(std::llround(tm.samplesToTicks(endSong, sr))) - s0 + s);
+      const auto e = std::max<Ticks>(s + 1, tickAt(endSong) - s0 + s);
       notes.push_back(noteOf(*n, s, e - s));
       doc::NoteCurves nc;
       const int64_t shift = song - n->engineTime;  // engine time → song sample for this note
       if (curvesOf(*n, pts, t.now, t.rampFrames, sr, s,
-                   [&](int64_t te) { return static_cast<Ticks>(std::llround(tm.samplesToTicks(te + shift, sr))) - s0 + s; }, nc)) {
+                   [&](int64_t te) { return tickAt(te + shift) - s0 + s; }, nc)) {
         nc.note = doc::NoteId{static_cast<uint32_t>(notes.size())};
         curves.push_back(std::move(nc));
       }
@@ -233,16 +240,18 @@ CapturePlan planCapture(const doc::Project& p, std::span<const CaptureTrack> tra
   std::vector<std::vector<doc::NoteCurves>> curves(stopped.size());  // VP.10b
   for (size_t i = 0; i < stopped.size(); ++i) {
     const std::vector<engine::CapturedPoint> pts = byNote(stopped[i].track->points);
+    const TimeWarp groove = regions.noteWarp(stopped[i].track->track);
+    auto contentAt = [&](int64_t te) { return std::max<Ticks>(0, written(groove, clipStart + ticksAfter(te - t0)) - clipStart); };
     for (const CapturedNote* n : stopped[i].notes) {
-      const Ticks s = ticksAfter(n->engineTime - t0);
-      const Ticks e = ticksAfter(endOf(*n, t.now) - t0);
+      const Ticks s = contentAt(n->engineTime);
+      const Ticks e = std::max<Ticks>(s + 1, contentAt(endOf(*n, t.now)));
       notes[i].push_back(noteOf(*n, s, e - s));
       doc::NoteCurves nc;
-      if (curvesOf(*n, pts, t.now, t.rampFrames, sr, s, [&](int64_t te) { return ticksAfter(te - t0); }, nc)) {
+      if (curvesOf(*n, pts, t.now, t.rampFrames, sr, s, contentAt, nc)) {
         nc.note = doc::NoteId{static_cast<uint32_t>(notes[i].size())};
         curves[i].push_back(std::move(nc));
       }
-      lastOnset = std::max(lastOnset, s);
+      lastOnset = std::max(lastOnset, ticksAfter(n->engineTime - t0));
     }
   }
   const int64_t bars = std::max<int64_t>(1, std::llround(static_cast<double>(lastOnset + beat) / static_cast<double>(bar)));

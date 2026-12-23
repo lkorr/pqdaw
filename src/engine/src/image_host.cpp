@@ -1037,6 +1037,7 @@ bool ImageHost::stages(const g::Schedule& s) {
         if (s.ops[i].kind != g::OpKind::Reduce) continue;
         const ReduceInfo& info = reduceInfos_[opInfo_[i]];
         ReduceInit init;
+        init.watch = s.watchOf.empty() ? 0 : s.watchOf[i];
         init.out = resolve(s.outputsOf(s.ops[i])[0], 0);
         init.pattern = info.outPattern;
         const float inf = std::numeric_limits<float>::infinity();
@@ -1282,10 +1283,13 @@ bool ImageHost::sleepLayout(const g::Schedule& s, SleepMode mode) {
     if (sg.stage >= s.stages.size() || s.stages[sg.stage].poly != g::Poly::Global) return fail("sleep segment outside a global stage");
     if (gi > 0 && sg.stage < plan.segments[gi - 1].stage) return fail("sleep segments out of stage order");
     if (sg.firstSource + sg.numSources > plan.sources.size() || sg.firstState + sg.numStates > plan.states.size() ||
-        sg.firstParam + sg.numParams > plan.params.size())
+        sg.firstParam + sg.numParams > plan.params.size() || plan.sourceWatch.size() != plan.sources.size() ||
+        plan.paramWatch.size() != plan.params.size())
       return fail("sleep segment out of range");
     SegRun r;
     r.stage = sg.stage;
+    r.liveWatch = sg.liveWatch;
+    r.displays = sg.liveWatch != 0;
     r.firstSource = static_cast<uint32_t>(segSources_.size());
     for (uint32_t k = sg.firstSource; k < sg.firstSource + sg.numSources; ++k) {
       const g::Operand& o = plan.sources[k];
@@ -1300,10 +1304,12 @@ bool ImageHost::sleepLayout(const g::Schedule& s, SleepMode mode) {
       } else if (o.kind == g::Operand::Kind::Buffer) {
         if (bufPerGroup_[o.index]) return fail("sleep source is a per-group buffer");
         src.buf = resolve(o, 0);
-        src.perFrame = isPatternOperand(s, o) ? 0u : lanesOfOperand(s, o);
+        src.perFrame = isPatternOperand(s, o) ? 0u : lanesOfOperand(s, o) * factorOfOperand(s, o);
       } else {
         return fail("sleep source is neither an engine input nor a buffer");
       }
+      src.watch = plan.sourceWatch[k];
+      r.displays = r.displays || src.watch != 0;
       segSources_.push_back(src);
     }
     r.numSources = static_cast<uint32_t>(segSources_.size()) - r.firstSource;
@@ -1331,13 +1337,17 @@ bool ImageHost::sleepLayout(const g::Schedule& s, SleepMode mode) {
       ss.kind = st.kind;
       ss.atom = e.tag.kernel;
       ss.tail = std::max<uint32_t>(st.tail, 1u);
+      ss.factor = std::max<uint32_t>(e.tag.factor, 1u);
+      ss.watch = st.watch;
+      r.displays = r.displays || st.watch != 0;
       segStates_.push_back(ss);
     }
     r.numStates = static_cast<uint32_t>(segStates_.size()) - r.firstState;
     r.firstParam = static_cast<uint32_t>(segParams_.size());
     for (uint32_t k = sg.firstParam; k < sg.firstParam + sg.numParams; ++k) {
       if (plan.params[k] >= params_.size()) return fail("sleep param out of range");
-      segParams_.push_back(plan.params[k]);
+      segParams_.push_back({plan.params[k], plan.paramWatch[k]});
+      r.displays = r.displays || plan.paramWatch[k] != 0;
     }
     r.numParams = static_cast<uint32_t>(segParams_.size()) - r.firstParam;
     r.flag = reinterpret_cast<uint32_t*>(auxp + L_.sleepOff + gi);
@@ -1365,7 +1375,7 @@ bool ImageHost::sleepLayout(const g::Schedule& s, SleepMode mode) {
       if (b >= s.buffers.size() || bufPerGroup_[b]) return fail("sleep fill is not a shared buffer");
       FillRun f;
       f.ptr = buf() + L_.bufOff[b];
-      f.perFrame = s.buffers[b].cls == g::Buffer::Class::Pattern ? 0u : s.buffers[b].lanes;
+      f.perFrame = s.buffers[b].cls == g::Buffer::Class::Pattern ? 0u : static_cast<uint32_t>(s.buffers[b].lanes) * s.buffers[b].factor;
       fills_.push_back(f);
     }
   }
@@ -1382,9 +1392,11 @@ bool ImageHost::sleepLayout(const g::Schedule& s, SleepMode mode) {
         auto* t = static_cast<TapRing*>(const_cast<void*>(resource(dsp::Resource::SignalTap, op.resource)));
         if (t != nullptr && std::find(segTaps_.begin() + segs_[gi].firstTap, segTaps_.end(), t) == segTaps_.end())
           segTaps_.push_back(t);
+        segs_[gi].tapWatch |= s.watchOf.empty() ? 0 : s.watchOf[i];
       }
     }
     segs_[gi].numTaps = static_cast<uint32_t>(segTaps_.size()) - segs_[gi].firstTap;
+    segs_[gi].displays = segs_[gi].displays || segs_[gi].numTaps != 0;
   }
   return true;
 }
@@ -1405,6 +1417,40 @@ inline bool allSilent(const float* p, uint32_t n) noexcept {  // RT-safe
 }
 
 inline bool small(float v) noexcept { return std::fabs(v) <= kSleepEpsilon; }  // NaN: false
+
+// AQ.23: how many ring frames of a segment's delay lines one block looks at, and how many it zeroes, besides twice what it
+// writes into each (so either gets done whatever the block and the factor). A line may hold seconds at an oversampled rate
+// (5 s at 8x: 1.9 M frames; a reverb's forty lines 2.5 M): at once, that is milliseconds of one block of the audio thread.
+constexpr uint32_t kDelayLookFrames = 8192;
+constexpr uint32_t kDelayFlushFrames = 32768;
+
+// Ring frames [from, to) from the newest: one past the first value > ε met (NaN: one), `from` when there is none; `some`:
+// a value after it is not ±0. While a tail rings, its newest frames end the look.
+uint32_t lookBack(const float* ring, uint32_t mask, uint32_t from, uint32_t to, bool& some) noexcept {  // RT-safe
+  const __m256 sign = _mm256_set1_ps(-0.0f), eps = _mm256_set1_ps(kSleepEpsilon), zero = _mm256_setzero_ps();
+  uint32_t pos = to;
+  while (pos != from) {
+    const uint32_t end = ((pos - 1) & mask) + 1;  // ring[0 … end) lies before pos in one piece
+    uint32_t n = std::min(pos - from, end);
+    const float* p = ring + end;
+    for (; n >= 8; n -= 8, p -= 8, pos -= 8) {
+      const __m256 a = _mm256_andnot_ps(sign, _mm256_loadu_ps(p - 8));
+      const auto loud = static_cast<uint32_t>(_mm256_movemask_ps(_mm256_cmp_ps(a, eps, _CMP_NLE_UQ)));
+      const auto set = static_cast<uint32_t>(_mm256_movemask_ps(_mm256_cmp_ps(a, zero, _CMP_NEQ_UQ)));
+      if (loud != 0) {
+        const uint32_t after = static_cast<uint32_t>(std::bit_width(loud));  // one past the newest loud lane
+        some = some || (set >> after) != 0;
+        return pos - 8 + after;
+      }
+      some = some || set != 0;
+    }
+    for (; n > 0; --n, --p, --pos) {
+      if (!small(p[-1])) return pos;
+      some = some || p[-1] != 0.0f;
+    }
+  }
+  return from;
+}
 
 }  // namespace
 
@@ -1581,12 +1627,16 @@ bool ImageHost::regionFillsSilent(uint32_t region, uint32_t frames) const noexce
 // Whether the segment's states have decayed (see the header); flushes them when they have. AU.dsp: a state flushed
 // since the segment last woke is exactly at rest (silent input keeps it there) and is not looked at again; Converged
 // states are checked only after a block that ran from the flushed others (g.settled): asleep once none moved in it.
-bool ImageHost::segmentQuiescent(SegRun& g) noexcept {  // RT-safe
+bool ImageHost::segmentQuiescent(SegRun& g, uint32_t frames) noexcept {  // RT-safe
   g.clean = false;  // (it may set small / flushed)
   bool quiet = true;
+  RingWork look{kDelayLookFrames};
+  // AQ.8: a state only an unwatched display reads: paused where it is, neither waited for nor touched.
+  const auto paused = [this](const SegState& st) noexcept { return st.watch != 0 && (st.watch & watchMask_) == 0; };
   for (uint32_t k = g.firstState; k < g.firstState + g.numStates; ++k) {
     SegState& st = segStates_[k];
-    if (st.flushed || (!quiet && st.kind != g::SleepStateKind::Delay)) continue;  // a delay keeps its scan current
+    if (st.kind == g::SleepStateKind::Delay && paused(st)) st.known = false;  // (it runs on unseen)
+    if (st.flushed || paused(st) || (!quiet && st.kind != g::SleepStateKind::Delay)) continue;  // a delay's looks keep up
     switch (st.kind) {
       case g::SleepStateKind::Memory:
         quiet = small(*reinterpret_cast<const float*>(st.ptr));
@@ -1600,42 +1650,26 @@ bool ImageHost::segmentQuiescent(SegRun& g) noexcept {  // RT-safe
         quiet = dsp::decayStateSmall(static_cast<dsp::Atom>(st.atom), st.ptr, kSleepEpsilon, st.small);
         st.small = quiet;
         break;
-      case g::SleepStateKind::Delay: {
-        auto& d = *reinterpret_cast<dsp::DelayState*>(st.ptr);
-        if (d.lanes != 1) {
-          quiet = false;
-          break;
-        }
-        const uint32_t reach = std::min(st.tail, d.capacity);
-        const float* ring = d.ring();
-        const uint32_t w = d.writePos;
-        if (!st.known) {  // the whole reachable history once (a fresh image, or one whose state was transferred)
-          st.known = true;
-          st.scanPos = w - reach;
-          st.loudPos = st.nonzeroPos = w - reach;
-        }
-        // The frames written since the last look (at most the ring: older ones are overwritten anyway).
-        uint32_t from = st.scanPos;
-        if (static_cast<int32_t>(w - from) > static_cast<int32_t>(d.capacity)) from = w - d.capacity;
-        for (uint32_t pos = from; pos != w; ++pos) {
-          const float v = ring[pos & d.mask];
-          const uint32_t bits = std::bit_cast<uint32_t>(v) & 0x7FFFFFFFu;
-          if (bits != 0) {
-            st.nonzeroPos = pos + 1;
-            if (!small(v)) st.loudPos = pos + 1;
-          }
-        }
-        st.scanPos = w;
-        quiet = quiet && static_cast<int32_t>(w - st.loudPos) >= static_cast<int32_t>(reach) && small(d.apY1[0]);
-        break;
-      }
+      case g::SleepStateKind::Delay: quiet = lookAtDelay(st, g.unseen, frames, look) && quiet; break;
     }
   }
+  g.unseen = 0;
+  sleepStats_.delayWork = std::max(sleepStats_.delayWork, look.done);
   if (!quiet) return false;
+  // AQ.8: a watched display goes on (TapRing::hold) at what silence computes: one block of it first. AU.dsp (H4): so do
+  // followers, whose inputs are the exact constants only in a block that ran from the flushed others.
+  const bool settles = g.converges || (g.tapWatch & watchMask_) != 0;
+  // AQ.23: the delay lines first: a long one takes several blocks. Asleep it goes on (nobody reads it; what a wake finds of
+  // it is ≤ ε); a segment that has to run from the flushed state waits for it. Shadow runs from it at once.
+  RingWork flush{sleepMode_ == SleepMode::Shadow && !settles ? 1u << 31 : kDelayFlushFrames};
+  const bool rings = !g.hasDelay || flushDelays(g, settles ? frames : 0u, flush);
+  if (!rings && settles) return false;
+  g.flushing = !rings;
   for (uint32_t k = g.firstState; k < g.firstState + g.numStates; ++k) {  // flush the ≤ ε residue
     SegState& st = segStates_[k];
-    if (st.flushed || st.kind == g::SleepStateKind::Converged) continue;
+    if (st.flushed || st.kind == g::SleepStateKind::Converged || paused(st)) continue;
     st.flushed = true;
+    if (st.kind == g::SleepStateKind::Delay) continue;  // flushDelays
     if (st.kind == g::SleepStateKind::Decay) {
       if (dsp::decayStateFlush(static_cast<dsp::Atom>(st.atom), st.ptr)) ++sleepStats_.flushes;  // ≤ ε → exactly 0
     } else if (st.kind == g::SleepStateKind::Memory) {
@@ -1644,24 +1678,9 @@ bool ImageHost::segmentQuiescent(SegRun& g) noexcept {  // RT-safe
         v = 0.0f;
         ++sleepStats_.flushes;
       }
-    } else if (st.kind == g::SleepStateKind::Delay) {
-      auto& d = *reinterpret_cast<dsp::DelayState*>(st.ptr);
-      const uint32_t reach = std::min(st.tail, d.capacity);
-      const uint32_t w = d.writePos;
-      if (static_cast<int32_t>(w - st.nonzeroPos) < static_cast<int32_t>(reach)) {
-        float* ring = d.ring();
-        for (uint32_t pos = w - reach; pos != w; ++pos) ring[pos & d.mask] = 0.0f;
-        ++sleepStats_.flushes;
-      }
-      if ((std::bit_cast<uint32_t>(d.apY1[0]) & 0x7FFFFFFFu) != 0) {
-        d.apY1[0] = 0.0f;
-        ++sleepStats_.flushes;
-      }
-      st.nonzeroPos = st.loudPos = w - reach;
     }
   }
-  if (!g.converges) return true;
-  // AU.dsp (H4): the followers' inputs are the exact constants only in a block that ran from the flushed others.
+  if (!settles) return true;
   if (!g.settled) {
     g.settled = true;
     return false;
@@ -1670,19 +1689,99 @@ bool ImageHost::segmentQuiescent(SegRun& g) noexcept {  // RT-safe
   // to ≤ ε toward 0 is set to 0; a lane already checked keeps its answer: the calls are idempotent).
   for (uint32_t k = g.firstState; k < g.firstState + g.numStates; ++k) {
     SegState& st = segStates_[k];
-    if (st.kind == g::SleepStateKind::Converged &&
+    if (st.kind == g::SleepStateKind::Converged && !paused(st) &&
         !dsp::convergeStateStill(static_cast<dsp::Atom>(st.atom), st.ptr, kSleepEpsilon))
       return false;
   }
   return true;
 }
 
+// AQ.23: a delay line under silent sources: whether nothing in its reach is > ε. From the newest frame back: what was
+// written since the last look (`unseen` frames of the block's rate), then what is older and was not looked at yet, up to
+// a loud frame, whose distance is all that counts from then on; twice what a block writes and work.left at most, the rest
+// in the blocks after.
+bool ImageHost::lookAtDelay(SegState& st, uint32_t unseen, uint32_t frames, RingWork& work) noexcept {  // RT-safe
+  const auto& d = *reinterpret_cast<const dsp::DelayState*>(st.ptr);
+  if (d.lanes != 1) return false;
+  const uint32_t w = d.writePos, reach = std::min(st.tail, d.capacity);
+  if (!st.known || uint64_t{unseen} * st.factor >= d.capacity) {  // nothing is known, or it is all overwritten
+    st.known = true;
+    st.edge = st.dirty = st.flushing = false;
+    st.lo = st.hi = w;
+  }
+  const uint32_t own = 2 * frames * st.factor, most = own + work.left;
+  uint32_t left = most;
+  if (st.hi != w) {
+    const uint32_t from = w - std::min(w - st.hi, left);
+    bool some = false;
+    const uint32_t lo = lookBack(d.ring(), d.mask, from, w, some);
+    if (lo != from || from != st.hi) {  // a loud frame, or more than one look takes: what is older starts afresh
+      st.edge = lo != from;
+      st.dirty = some;
+      st.lo = lo;
+    } else {
+      st.dirty = st.dirty || some;
+    }
+    left -= w - lo;
+    st.hi = w;
+  }
+  if (!st.edge && left != 0 && w - st.lo < reach) {
+    const uint32_t from = st.lo - std::min(reach - (w - st.lo), left);
+    const uint32_t lo = lookBack(d.ring(), d.mask, from, st.lo, st.dirty);
+    left -= st.lo - lo;
+    st.edge = lo != from;
+    st.lo = lo;
+  }
+  work.done += most - left;
+  work.left = std::min(work.left, left);
+  if (w - st.lo < reach) return false;
+  st.lo = w - reach;  // (older frames cannot be read: the distance stays comparable)
+  return small(d.apY1[0]);
+}
+
+// AQ.23: what is not ±0 in the reach of the segment's delay lines (quiet: ≤ ε) → 0, the oldest frames first, work.left of
+// them and twice what a block of `frames` writes into each line (0: the segment sleeps, nothing is written); true once
+// there is nothing left.
+bool ImageHost::flushDelays(SegRun& g, uint32_t frames, RingWork& work) noexcept {  // RT-safe
+  bool done = true;
+  for (uint32_t k = g.firstState; k < g.firstState + g.numStates; ++k) {
+    SegState& st = segStates_[k];
+    if (st.kind != g::SleepStateKind::Delay || (st.watch != 0 && (st.watch & watchMask_) == 0)) continue;
+    auto& d = *reinterpret_cast<dsp::DelayState*>(st.ptr);
+    if ((std::bit_cast<uint32_t>(d.apY1[0]) & 0x7FFFFFFFu) != 0) {
+      d.apY1[0] = 0.0f;
+      ++sleepStats_.flushes;
+    }
+    if (!st.dirty) continue;
+    const uint32_t w = d.writePos, reach = std::min(st.tail, d.capacity);
+    uint32_t pos = st.flushing && w - st.cleanTo < reach ? st.cleanTo : w - reach;
+    const uint32_t own = 2 * frames * st.factor, n0 = std::min(w - pos, own + work.left), end = pos + n0;
+    work.left -= n0 > own ? n0 - own : 0u;
+    work.done += n0;
+    for (float* ring = d.ring(); pos != end;) {
+      const uint32_t at = pos & d.mask, n = std::min(end - pos, d.capacity - at);
+      std::memset(ring + at, 0, sizeof(float) * n);
+      pos += n;
+    }
+    st.cleanTo = end;
+    st.flushing = st.dirty = end != w;
+    if (st.dirty) done = false;
+    else ++sleepStats_.flushes;
+  }
+  if (sleepMode_ == SleepMode::On) sleepStats_.delayWork = std::max(sleepStats_.delayWork, work.done);
+  return done;
+}
+
 void ImageHost::decideSleep(uint32_t stage, const ProcessContext& ctx, uint32_t frames) noexcept {  // RT-safe
+  // AQ.8 (schedule.h "Displays"): what only displays read counts while one of them is watched this block.
+  const uint64_t watched = watchMask_;
+  const auto counts = [watched](uint64_t watch) noexcept { return watch == 0 || (watch & watched) != 0; };
   for (uint32_t gi = stageSegFirst_[stage]; gi < stageSegFirst_[stage + 1]; ++gi) {
     SegRun& g = segs_[gi];
-    bool silentIn = true;
+    bool silentIn = (g.liveWatch & watched) == 0;
     for (uint32_t k = g.firstSource; k < g.firstSource + g.numSources && silentIn; ++k) {
       const SegSource& src = segSources_[k];
+      if (!counts(src.watch)) continue;
       if (src.inSlot != g::kNone && ctx.inSilent != nullptr && src.inSlot < ctx.numIn && ctx.inSilent[src.inSlot] != 0) continue;
       const float* p = src.buf != nullptr ? src.buf : extPtr(src.ext, 0);
       silentIn = allSilent(p, src.perFrame == 0 ? 8u : frames * src.perFrame);
@@ -1695,40 +1794,36 @@ void ImageHost::decideSleep(uint32_t stage, const ProcessContext& ctx, uint32_t 
     // it awake no longer).
     bool changed = false;
     if (paramsChanged_)  // PX.3 (X8): else every paramChanged_ is 0 (begin())
-      for (uint32_t k = g.firstParam; k < g.firstParam + g.numParams && !changed; ++k) changed = paramChanged_[segParams_[k]] != 0;
+      for (uint32_t k = g.firstParam; k < g.firstParam + g.numParams && !changed; ++k)
+        changed = paramChanged_[segParams_[k].slot] != 0 && counts(segParams_[k].watch);
     if (changed && anyRamps_ && rampStage_[stage]) g.rampLeft = rampFrames_[stage];
-    changed = changed || g.rampLeft != 0 || (ctx.viewArrived && g.numTaps != 0);  // (BR22.F)
+    changed = changed || g.rampLeft != 0 || (ctx.viewArrived && g.displays);  // (BR22.F)
     if (!silentIn || changed) {
       if (g.asleep) ++sleepStats_.wakes, --asleepSegs_;
       g.asleep = false;
       g.settled = false;
+      g.flushing = false;
       // PX.3 (X8): an awake segment whose states nothing marked since its last reset skips the walk.
       if (!g.clean) {
         for (uint32_t k = g.firstState; k < g.firstState + g.numStates; ++k) segStates_[k].small = segStates_[k].flushed = false;
         g.clean = true;
       }
-      // This block writes the delay lines. CP.4: what it writes is scanned at the next look like any other write (a block
-      // awake for a param change or for its input writes what the region computes: zeros from a silent region), instead
-      // of counting the block as loud — which kept every segment with a delay awake for the ring's whole reach after
-      // any wake: 5 s of a Delay Tap's loop at a project's start and after each param move. The scan window stays
-      // within the ring (older writes are overwritten; the positions stay comparable however long it is awake).
-      for (uint32_t k = g.firstState; g.hasDelay && k < g.firstState + g.numStates; ++k) {
-        SegState& st = segStates_[k];
-        if (st.kind != g::SleepStateKind::Delay || !st.known) continue;  // unknown: the next look scans the reach
-        const auto& d = *reinterpret_cast<const dsp::DelayState*>(st.ptr);
-        const uint32_t oldest = d.writePos + frames - d.capacity;
-        if (static_cast<int32_t>(st.scanPos - oldest) < 0) st.scanPos = oldest;
-        if (static_cast<int32_t>(st.loudPos - oldest) < 0) st.loudPos = oldest;
-        if (static_cast<int32_t>(st.nonzeroPos - oldest) < 0) st.nonzeroPos = oldest;
+      // What this block writes into the delay lines is looked at at the next look like any other write (CP.4: a block
+      // awake for a param change writes what the region computes: zeros from a silent region).
+    } else if (!g.asleep) {
+      if (segmentQuiescent(g, frames)) {
+        g.asleep = true;
+        ++sleepStats_.sleeps;
+        ++asleepSegs_;
       }
-    } else if (!g.asleep && segmentQuiescent(g)) {
-      g.asleep = true;
-      ++sleepStats_.sleeps;
-      ++asleepSegs_;
+    } else if (g.flushing) {
+      RingWork flush{kDelayFlushFrames};
+      g.flushing = !flushDelays(g, 0, flush);
     }
     if (g.asleep) ++sleepStats_.asleepBlocks;
     g.skip = g.asleep && sleepMode_ == SleepMode::On;
     *g.flag = g.skip ? 0xFFFFFFFFu : 0u;
+    if (!g.skip) g.unseen = std::min(g.unseen, 1u << 30) + frames;  // its delay lines are written
     if (g.skip)  // BR.C: a skipped signal_tap writes nothing: its taps go on at what stands there (BR22.F; silence: 0)
       for (uint32_t k = g.firstTap; k < g.firstTap + g.numTaps; ++k) segTaps_[k]->hold(frames);
   }
@@ -1743,6 +1838,7 @@ void ImageHost::stateReset() noexcept {  // RT-safe
     g.asleep = false;
     g.skip = false;
     g.settled = false;
+    g.flushing = false;
     g.clean = true;
     if (g.flag != nullptr) *g.flag = 0u;
   }
@@ -1909,6 +2005,7 @@ void ImageHost::zeroOutputs(const ProcessContext& ctx) noexcept {  // RT-safe
 void ImageHost::initReducers(const StageRun& st, uint32_t frames, bool zero) noexcept {  // RT-safe
   for (uint32_t k = st.firstReduce; k < st.firstReduce + st.numReduce; ++k) {
     const ReduceInit& ri = reduceInits_[k];
+    if (ri.watch != 0 && (ri.watch & watchMask_) == 0) continue;  // AQ.8: only unwatched displays would read it
     // DQ.1a: whole 8-float stores (a buffer is sized in 16-float units, layoutMemory: the rounded-up tail stays inside
     // it); the scalar loop was not vectorised (a 16-pad kit's 32 accumulators: 8 % of its block).
     const uint32_t count = ri.pattern ? 8u : (frames + 7u) & ~7u;
@@ -1963,7 +2060,7 @@ bool ImageHost::begin(const ProcessContext& ctx) noexcept {  // RT-safe
   if (!watchTaps_.empty()) {  // JF.1: which watched taps are read this block (one relaxed load each)
     uint64_t m = 0;
     for (size_t w = 0; w < watchTaps_.size(); ++w)
-      if (watchTaps_[w] != nullptr && watchTaps_[w]->wanted()) m |= uint64_t{1} << w;
+      if (watchTaps_[w] != nullptr && watchTaps_[w]->wanted()) m |= uint64_t{1} << (w % g::kMaxWatches);
     watchMask_ = m;
   }
   run_.sends = ctx.sends;

@@ -100,6 +100,10 @@ public:
   // once in the status line.
   double tick(views::ViewContext& ctx, double now);
 
+  // AQ.21, UI thread: the app closes on an error. Writes the document as it is now, mid-gesture and with the preference
+  // off too, and waits for it. True: written; false: nothing was unsaved; an error: the write failed.
+  Result<bool> saveNow(views::ViewContext& ctx);
+
   // UI thread: queues a write of `p` + `view` with `meta` (savedAt and originMtime are filled in by the worker) and the
   // plugin states `plugins` (VP.4b).
   using PluginStates = std::vector<std::pair<doc::DeviceId, std::vector<uint8_t>>>;

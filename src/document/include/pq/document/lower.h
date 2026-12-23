@@ -112,7 +112,8 @@
 //                        the master WITHOUT B: every group on B's output route and the master are lowered again as a
 //                        SHADOW graph track (LoweredProject::ownTracks: the same patch and params, its own id), each
 //                        reading what its original reads except B's route (the previous shadow's out instead), and B
-//                        reads the master's shadow's `out`. B reaching no master reads the master's own `out`.
+//                        reads the master's shadow's `out`. B reaching no master reads the master's own `out`. (AQ.8: a
+//                        shadow writes no displays, ProjectTrack::shadow: its original does.)
 // Every such wire is graph::WireKind::Audio: a bus between units (no merge), latency-compensated like a send, so B's
 // input arrives at its unit's arrival A_u — the song time the recorder places it at (no device latency). Nothing is
 // lowered (no node, no bus, no shadow) without an Audio In cable; a cable whose source is not lowered is Inactive (B's
@@ -274,6 +275,9 @@ struct LowerOptions {
   // the identity on the position). Unset: the lowering numbers its driven controls 1, 2, … in LoweredProject::curves
   // order and owns their slots (graph.curveSlots: a compile given no Resources::curves reads them; tests, tools).
   std::function<uint32_t(DeviceId, std::string_view param)> curveSlotOf;
+  // AQ.8: a modulated control's ring ("Modulation wires", ring) is in signal-tap slot ringSlotBase + its curve slot (one
+  // numbering for both: the link makes and frees them together). 0: no rings (tests, tools, renders).
+  uint32_t ringSlotBase = 0;
   // WI.2 ("Cut wires" below): the wires to leave out because the compile refused their signal (the playback link's cut
   // set). Unset (the default): none — the lowering never asks.
   std::function<bool(WireId)> cutWires;
@@ -359,11 +363,12 @@ uint32_t nodeIdFor(NodeRole role, uint32_t entity, uint32_t k) noexcept;
 //          when delayed, arriving as the root `in m<wire>` / leaving as the root `export m<wire>` across tracks)
 //   p    = clip(pk + s, 0, 1);  value = lo + p·(hi − lo)  (Linear)  or  lo·e^(p·ln(hi/lo))  (Log: @curve(exp), dB
 //          gains with a positive floor), rounded for @steps params → the device's param pin
-//   tap  = export tap_d<id>_<name> = voice_last((max(p − pk, 0), max(pk − p, 0))): how far the modulation moved the
-//          param up and down (bug-mod-ghost: per voice the newest sounding voice's; on a global value voice_last is an
-//          alias); a metered bus (LoweredProject::taps) the views read for the knob's live ring (its sweep) and its
-//          ghost (the latest block's value). Zero exactly when the modulation is, so a silent modulation keeps its unit
-//          idle.
+//   ring = trace_tap(slot, voice_last(p − pk)): how far the modulation moves the param, up (> 0) or down (bug-mod-ghost:
+//          per voice the newest sounding voice's; on a global value voice_last is an alias), on a display ring of its own
+//          (pq/core/tap_ring.h; LowerOptions::ringSlotBase, LoweredProject::taps) the views read for the knob's live ring
+//          (its sweep) and its ghost (the newest value). AQ.8: like any display it costs nothing while nobody asks for it
+//          (schedule.h "Watched taps") and keeps nothing awake; it was an `export` on a metered bus of its own, computed
+//          for every voice in every block whether a panel showed the knob or not. One: lane 0's (FD.2).
 // TMM.10-fix2: a wire from a MIDI track's NOTE SOURCE (Wire::noteSource; its port a model.h kNoteOutputs entry) is the
 // same math with src = that track's voice terminal (NodeRole::Wire slot kWNote): "hz" the pitch the devices hear (the
 // last tuning node's `hz` when the patch has tuning nodes, else voice.hz), "gate" gate_to_real(voice.gate) (kWNoteReal),
@@ -384,13 +389,13 @@ uint32_t nodeIdFor(NodeRole role, uint32_t entity, uint32_t k) noexcept;
 //           TMM.18: ±max(|lo|, |hi|) for a param marked @signed — the Phase accumulator's freq, a negative
 //           frequency running its phase backwards),
 //           rounded for @steps; centre = the knob (the root param d<id>__<name>, param rate) or the mapped value, or the
-//           Depth wires' result when a param has both kinds. No amount param, no multiply. The tap is then in units:
-//           (max(v − centre, 0), max(centre − v, 0)) (ModulationTap::units; the views convert it to knob travel).
+//           Depth wires' result when a param has both kinds. No amount param, no multiply. The ring is then in units:
+//           v − centre (ModulationTap::Domain::Curve; the views convert it to knob travel).
 //   input   the pin reads what it read before (the chain's signal) + Σ src_i in id order (TX.groups-fix1: chain links
 //           first, as the chain's signal is first); an input nothing drove takes
 //           the wires alone (an unpatched input's default is what it reads only while no wire reaches it). On the
 //           source's own track the source keeps every channel (a stereo output into a stereo input); across tracks
-//           its first channel (export m<wire> / in m<wire>, as for params). No tap.
+//           its first channel (export m<wire> / in m<wire>, as for params). No ring.
 //   GU.1 (docs/plans/GU.md "Curves"; model.h ControlCurve, WireLaw): a DRIVEN control — a param with a lowered wire,
 //           an automation lane (even an empty one: a lane is structural) or a macro mapping — is lowered as its knob
 //           POSITION (the root param d<id>__<name>, now in [0, 1] — the mapped position for a mapped param), then
@@ -400,7 +405,7 @@ uint32_t nodeIdFor(NodeRole role, uint32_t entity, uint32_t k) noexcept;
 //           curve (clamp / wrap / mirror for a signed curve, the segments, the step, the output conversion); stage
 //           2, on a linear curve: + Σ src of the Raw wires in the curve's units, clamped to the curve's range (not
 //           for wrap; ±max(|min|, |max|) for signed), stepped, then the output conversion (`curve` with convert 0,
-//           then db_to_gain: a dB gain adds in dB). The tap is the last stage's (ModulationTap: position or curve
+//           then db_to_gain: a dB gain adds in dB). The ring is the last stage's (ModulationTap: position or curve
 //           units). An UNDRIVEN control has no op at all: its value is the curve at its position, evaluated on the UI
 //           thread (lowerParams: dsp::evalCurve) and written as the runtime param, as before GU.1 (inside instrument
 //           groups too). A rack's params (macros, the selector) are not curves: values 0 … 127, lowered as before.
@@ -601,7 +606,7 @@ struct WireState {
 // the IR it always did:
 //   CONTROLS    a lane cable into a control ON ITS OWN TRACK carries every lane (no `channel(…, 0)`): the control's
 //               site (the position sum, the curve atom, the add / units stages: all element-wise) is per lane, and so is
-//               everything the control feeds — in every wire law. Its modulation tap (two channels: up, down) reads
+//               everything the control feeds — in every wire law. Its ring shows
 //               the first lane. A mono or stereo cable gives its first channel as before, and across tracks a wire
 //               into a control always does (a control's m<wire> bus is one channel). (graph: a callee `param` bound at
 //               the call takes any width, infer.h.)
@@ -727,7 +732,7 @@ struct WireState {
 // (SL.1: on a cable of N stereo lanes the two packs are 2N wide — t i and o i on channels 2i and 2i + 1 — and the
 // params stay one per lane: N of each)
 // then everything after (the wires' sum, the `curve` atom, the add / units stages) element-wise as for a lane cable into
-// the control, which adds on top per lane; the modulation tap reads the first lane. All (d<id>__value, the knob
+// the control, which adds on top per lane; the ring shows the first lane. All (d<id>__value, the knob
 // position: "@pos") broadcasts over the packs, so a knob turn on All, its automation and its macros move every lane and
 // the whole spread by the same amount; the clip is at evaluation only (All to an edge and back gives the lanes' shape
 // back). Each offset and each end of a spread is its own runtime param (LoweredParam "dev<id>:value__l<i>@pos",
@@ -773,13 +778,13 @@ inline bool nodeEntity(uint32_t id, uint32_t& entity, uint32_t& slot) noexcept {
   return true;
 }
 
-// A modulated param's tap: the export `port` of graph track `track`.
+// A modulated param's ring: the display ring in signal-tap slot `slot` (AQ.8), written by graph track `track`.
 struct ModulationTap {
   DeviceId device;
   std::string param;
   uint32_t track = 0;  // index into graph.tracks
-  std::string port;    // "tap_d<id>_<param>"
-  // GU.1: what the tap measures — how far the wires moved the control up and down — in knob POSITION (stage 1: Depth
+  uint32_t slot = 0;   // LowerOptions::ringSlotBase + its curve slot; 0: no ring (no base, or no curve slot)
+  // GU.1: what the ring holds — how far the wires move the control, up or down — in knob POSITION (stage 1: Depth
   // wires, Raw wires on a curved control; not clamped), or in the curve's UNITS (stage 2: Raw wires on a linear curve;
   // dB for a dB gain).
   enum class Domain : uint8_t { Position, Curve };
@@ -858,7 +863,7 @@ struct LoweredProject {
   // MX.19 ("Replicated groups" above): ids at or above replicaBase and below replicaHelperBase are lane copies — of the
   // document entity id % replicaBase (0: nothing replicated); ids from replicaHelperBase are stateless helpers.
   uint32_t replicaBase = 0, replicaHelperBase = 0;
-  std::vector<ModulationTap> taps;                            // T4.7: one per modulated param (also graph.taps)
+  std::vector<ModulationTap> taps;                            // T4.7: one per modulated param
   std::vector<LoweredNoteMod> noteMods;                       // AP.2b: one per lowered cable into a note-device param
   std::vector<CurveSite> curves;                              // GU.1: one per driven control (its `curve` atom's slot)
   std::vector<AudioInputBinding> audioInputs;                 // T6.1: the audio tracks reading `trackInput`
@@ -982,7 +987,7 @@ inline bool addsInUnits(const dsp::Curve& curve) noexcept { return dsp::curveIsL
 // 20k"): whether a DEPTH wire into a control on `curve` adds in its UNITS — depth 1 (100 %) = ±1 unit × the normalised
 // source — rather than in knob travel. True for a NUMBER curve: the VCA preset (dsp::CurvePreset::Vca: a fine ±1 zone
 // out to ±20000, the VCA's gain, the Math module's A / B), whose range is a typed number's, not a knob's travel: 50 % of
-// it is ±10000. The tap is then in the curve's units (ModulationTap::Domain::Curve), as a Raw wire's on a linear curve.
+// it is ±10000. The ring is then in the curve's units (ModulationTap::Domain::Curve), as a Raw wire's on a linear curve.
 inline bool depthInUnits(const dsp::Curve& curve) noexcept { return curve.preset == dsp::CurvePreset::Vca; }
 // The document's side: whether Depth wire `w`'s target control has such a curve (its own curve, Device::curves: every
 // value block's, and any knob whose curve the user set; a declared one is a knob's travel).

@@ -16,6 +16,12 @@
 //                                                                      mirror is within one frame of it)
 //            computed in 32.32 fixed point from an anchor and an integer step (no accumulation, so a position depends
 //            on s alone: renders are bit-identical whatever the block size).
+//            AQ.19, at the file's own speed (speed = the file's rate): the clip plays WHOLE frames of the file at the
+//            engine's rate. The file's first frame (reversed: its place past the clip's end) sits on the song sample its
+//            instant rounds to, whichever part of the file the clip plays: at most half a sample from f(s), and both
+//            halves of a split go on exactly where the other stops, forwards and reversed. A file at the engine's rate is
+//            then copied; one at another rate is resampled at these places, or copied once its sample has a copy at
+//            the engine's rate (media::SampleAtRate, the same reads made once): ~10 → ≤ 1 ns per frame.
 //   RePitch  f(s) = W(clipContentAt(contentStart, loop, o)) with o = samplesToTicks(s) − start (reverse: length − o)
 //            and W the warp law content tick → source frame (T6.3: piecewise linear through the clip's WarpSegments,
 //            one implied segment through (0, 0) at framesPerTick without markers), evaluated exactly at the ends of a
@@ -129,6 +135,11 @@ struct ClipSample {
   std::shared_ptr<const void> owner;                  // keeps `fixed`'s frames alive
   // The frames to read now (media::SampleCursor's Sample concept). RT-safe: one acquire load for a pool entry.
   const media::SampleView& view() const noexcept { return pooled ? pooled->view() : fixed; }
+  // AQ.19: the sample's copy at `rate`, if the pool has made it (media::SampleAtRate), or null. RT-safe: one acquire load.
+  const media::SampleView* atRate(double rate) const noexcept {
+    const media::SampleAtRate* r = pooled ? pooled->atRate() : nullptr;
+    return r != nullptr && static_cast<double>(r->view.sampleRate) == rate ? &r->view : nullptr;
+  }
   // The same sample in two images (a swap keeps a playing voice only on the same sample).
   bool sameAs(const ClipSample& o) const noexcept {
     return pooled ? pooled == o.pooled : (!o.pooled && fixed.data[0] == o.fixed.data[0] && fixed.frames == o.fixed.frames);
@@ -191,6 +202,9 @@ struct AudioBuildOptions {
   bool edgeDeclick = true;      // linear fades of declickSeconds at clip edges without a longer fade or a crossfade
   double declickSeconds = kClipEdgeDeclickSeconds;  // pq/core/clip_envelope.h (the views draw the same)
   WarpPool warps;               // GR.13: every warp the clips' ranges name (copied into the image)
+  // AQ.21: TempoImage::serial() of the tempo image with build's `tempo` (0: none in particular). The timeline takes the
+  // image together with that map, never before it (Timeline::publishAudio).
+  uint64_t tempoSerial = 0;
 };
 
 // GR.13: sets every clip's warp of a slot under its track's groove warp `r` (pq::addClipWarps into `pool`, which
@@ -224,6 +238,10 @@ public:
     // Off: f(s) = anchor + (s − bodyStart) · step in 32.32 (reverse: step < 0, anchor = f(bodyStart)).
     int64_t anchor = 0;
     int64_t step = 0;
+    // AQ.19: at the file's own speed: the frame at bodyStart of the file at the engine's rate; frame whole ± (s − bodyStart)
+    // plays at s, and f(s) is its place in the file.
+    bool natural = false;
+    int64_t whole = 0;
     // Warped (RePitch and the time-stretch modes).
     Ticks start = 0, length = 1, contentStart = 0;
     ContentLoop loop;
@@ -274,6 +292,7 @@ public:
   const ClipSample& sample(uint32_t i) const noexcept { return samples_[i]; }  // RT-safe
   uint32_t numSamples() const noexcept { return static_cast<uint32_t>(samples_.size()); }
   const TempoMap& tempo() const noexcept { return tempo_; }
+  uint64_t tempoSerial() const noexcept { return tempoSerial_; }  // AudioBuildOptions::tempoSerial. RT-safe
   double sampleRate() const noexcept { return sr_; }
   uint32_t declickFrames() const noexcept { return declick_; }
   size_t totalClips() const noexcept { return clips_.size(); }
@@ -323,6 +342,7 @@ private:
   WarpPool warps_;                                       // GR.13
   uint32_t sliceFade_ = 96;
   TempoMap tempo_;
+  uint64_t tempoSerial_ = 0;
   double sr_ = 48000.0;
   uint32_t declick_ = 0;
 };

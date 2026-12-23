@@ -3983,6 +3983,9 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   PanelHost already poll only what they show), and the probe goes; (c) a longer probe period.
 - **Choice:** (a) for now: two small repaints a second only while a signal is live and exactly steady. (b) is the clean
   end state but changes five faces' let-go logic and their tests.
+- **AQ.9 (2026-12-22):** (b), with the probe kept for what no host says. Hosts tell a face when it leaves the screen and,
+  before every poll, what part of it is on screen; a shown display that stands still is not repainted any more. One that is
+  in a folded section or scrolled out still finds out by one repaint that does not come. The faces' tests stand as they were.
 
 ## Q355 · 2026-12-06 · PB.8 · Where a project's plugins are created: a plugin thread, or turns on the UI thread
 - **Context:** opening a project created every VST3 / CLAP instance inside the open, on the UI thread. What the hosting

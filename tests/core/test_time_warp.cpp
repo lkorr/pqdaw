@@ -96,8 +96,10 @@ TEST_CASE("time warp: swing grid ticks round-trip and amount rounding") {
   const WarpCycleId half = pool.addCycle(P, nodes, 0.5);
   REQUIRE(full != kIdentityCycle);
   CHECK(pool.cyclePeriod(full) == P);
-  const TimeWarp wf = pool.view(pool.addWarp(std::vector<WarpPiece>{{full, 0, 8 * P, 0}}));
-  const TimeWarp wh = pool.view(pool.addWarp(std::vector<WarpPiece>{{half, 0, 8 * P, 0}}));
+  // (Both added before either is viewed: a view points into the pool, which may move when it grows. AQ.22)
+  const WarpRange rf = pool.addWarp(std::vector<WarpPiece>{{full, 0, 8 * P, 0}});
+  const WarpRange rh = pool.addWarp(std::vector<WarpPiece>{{half, 0, 8 * P, 0}});
+  const TimeWarp wf = pool.view(rf), wh = pool.view(rh);
   for (Ticks k = 0; k < 8; ++k) {
     const Ticks b = k * P;
     CHECK(wf.fwd(b) == b);

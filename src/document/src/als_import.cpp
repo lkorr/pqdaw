@@ -451,6 +451,30 @@ using namespace detail;
 namespace {
 
 Ticks beatTicks(double beats) { return static_cast<Ticks>(std::llround(beats * static_cast<double>(kPpq))); }
+
+// AQ.21 (audit document-10): the set's tempo as our points. Events at one time are a jump in Live: the segment before them
+// arrives at the first, the one after them leaves from the last. (The first was dropped, so a flat stretch up to a jump
+// became a ramp to the new tempo.)
+std::vector<TempoPoint> tempoPointsOf(const AlsSet& set) {
+  auto bpm = [](double v) { return std::clamp(v, kMinBpm, kMaxBpm); };
+  const std::vector<AlsPoint>& env = set.tempoEnv;
+  if (env.empty()) return {{0, bpm(set.tempo), TempoCurve::Step}};
+  auto tick = [&](size_t i) { return std::max<Ticks>(0, beatTicks(env[i].time)); };
+  std::vector<TempoPoint> out;
+  if (tick(0) > 0) out.push_back({0, bpm(env.front().value), TempoCurve::Step});
+  for (size_t i = 0; i < env.size();) {
+    size_t last = i;
+    while (last + 1 < env.size() && tick(last + 1) <= tick(i)) ++last;
+    const double arrives = bpm(env[i].value), leaves = bpm(env[last].value);
+    if (!out.empty() && out.back().bpm != arrives) {
+      out.back().curve = TempoCurve::Linear;
+      if (arrives != leaves && tick(i) - 1 > out.back().tick) out.push_back({tick(i) - 1, arrives, TempoCurve::Step});  // the ramp's end
+    }
+    out.push_back({tick(i), leaves, TempoCurve::Step});
+    i = last + 1;
+  }
+  return out;
+}
 float gainDb(double linear, float floor = kMinVolumeDb, float ceil = kMaxVolumeDb) {
   if (!(linear > 0.0)) return floor;
   return static_cast<float>(std::clamp(20.0 * std::log10(linear), static_cast<double>(floor), static_cast<double>(ceil)));
@@ -567,21 +591,12 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
   }
 
   // 1. Timing: the tempo map, the time signatures, the locators, the loop.
+  const std::vector<TempoPoint> setTempo = tempoPointsOf(set);
+  const Result<TempoMap> setClock = TempoMap::create(setTempo);
+  if (!setClock) return setClock.error();
   rep.timingImported = opt.replaceProject || !projectHasClips(p);
   if (rep.timingImported) {
-    std::vector<TempoPoint> tempo;
-    if (set.tempoEnv.empty()) {
-      tempo.push_back({0, std::clamp(set.tempo, kMinBpm, kMaxBpm), TempoCurve::Step});
-    } else {
-      if (set.tempoEnv.front().time > 0.0) tempo.push_back({0, std::clamp(set.tempoEnv.front().value, kMinBpm, kMaxBpm), TempoCurve::Step});
-      for (const AlsPoint& q : set.tempoEnv) {
-        const Ticks t = std::max<Ticks>(0, beatTicks(q.time));
-        if (!tempo.empty() && tempo.back().tick == t) tempo.pop_back();  // Live's steps: two points at one time
-        tempo.push_back({t, std::clamp(q.value, kMinBpm, kMaxBpm), TempoCurve::Linear});
-      }
-      // A step in Live is two points at one time: the earlier of them ends a ramp there.
-    }
-    PQ_DOC_TRY(take(SetTempoMap{std::move(tempo)}));
+    PQ_DOC_TRY(take(SetTempoMap{setTempo}));
     // Signatures: each change on the bar line at or after it.
     std::vector<TimeSigChange> ch;
     double barStart = 0.0, beatsPerBar = 4.0;
@@ -774,7 +789,6 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
       a.detuneCents = static_cast<float>(std::clamp(c.pitchFine, -kMaxDetuneCents, kMaxDetuneCents));
       a.reverse = c.reversed;
       a.active = !c.disabled;
-      const double tempoHere = std::clamp(set.tempo, kMinBpm, kMaxBpm);
       if (isWarped(a.warp)) {
         a.contentStart = beatTicks(c.loopStart + (c.loopOn ? c.startRelative : 0.0));
         a.loop = ClipLoop{c.loopOn, beatTicks(c.loopStart), std::max(beatTicks(c.loopEnd), beatTicks(c.loopStart) + 1)};
@@ -794,9 +808,11 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
       } else {
         // Unwarped: Live's loop / start values are seconds of the source; the clip keeps its duration in seconds.
         a.contentStartFrame = std::max(0.0, (c.loopStart + (c.loopOn ? c.startRelative : 0.0)) * rate);
-        a.seconds = std::max(1e-3, (c.end - c.start) * 60.0 / tempoHere);
-        a.fadeIn = AudioFade{beatTicks(c.fadeIn * tempoHere / 60.0), 0.0f};
-        a.fadeOut = AudioFade{beatTicks(c.fadeOut * tempoHere / 60.0), 0.0f};
+        // AQ.21: at the set's tempo where the clip lies (its manual tempo said nothing about an automated one).
+        const Ticks from = beatTicks(c.start), to = beatTicks(c.end);
+        a.seconds = std::max(1e-3, setClock->ticksToSeconds(to) - setClock->ticksToSeconds(from));
+        a.fadeIn = AudioFade{beatTicks(c.fadeIn * setClock->bpmAt(from) / 60.0), 0.0f};
+        a.fadeOut = AudioFade{beatTicks(c.fadeOut * setClock->bpmAt(std::max(from, to - 1)) / 60.0), 0.0f};
       }
       PQ_DOC_TRY(take(AddClip{id, nullptr, std::make_shared<const AudioClip>(std::move(a)), {}}));
       ++rep.audioClips;

@@ -371,71 +371,114 @@ double spectrumDiff(const std::vector<double>& a, const std::vector<double>& b, 
 
 }  // namespace
 
-TEST_CASE("meta wavetable: automating fold switches to the live path and back (one compile each), seamlessly") {
-  // TMM.10's Accept (Q175 10): the live path's table is built before the recompiled image plays (its own slot: baked
-  // and live never mix), so neither switch clicks, and back on the baked path the sound is the one before. WT.5: the
-  // bake is full-band (pitch-independent, Print exact) while the live path keeps its band rule, so the live stretch's
-  // timbre differs (measured and reported: QUESTIONS Q?-WT.2-a) — no longer the TMM.8-fix "same sound" criterion.
-  WtSong s;
-  const DeviceId wt = s.track({{0, 64 * kPpq, 0}});
-  s.data(wt, oneCycle(dsp::BasicCycle::Saw));
-  auto link = makeLink(s.store.current());
-  [[maybe_unused]] const ListenerId sub = s.store.subscribe([&](const StoreEvent& e) { link->onDocumentChange(e); });
-  REQUIRE(link->waitForMetaTables());
-  // A static fold: baked (no compile).
-  s.param(wt, "fold", 0.4);
-  link->flush();
-  REQUIRE(link->waitForMetaTables());
-  const auto bakedSlot = link->metaFrameTable(wt, "", 0);
-  REQUIRE(bakedSlot != nullptr);
-  const auto baked = bakedSlot->table();
-  Driver d{*link};
-  link->play(0);
-  d.run(200);
-  const double stepBaked = maxStep(d.out, d.out.size() - 8192, d.out.size());
-  const std::vector<double> before = spectrumDb(d.out, d.out.size() - 8192, 8192);
-  // A lane holding 0.4: one structural compile onto the live path, in a new slot whose table bakes no fold. (A lane
-  // holds the knob's position: bug-wavetable's fold knob is exponential, so the position that gives 0.4.)
-  const app::LinkStats s0 = link->stats();
-  const auto lane04 = static_cast<float>(meta::valueToTravel(meta::wavetableType().params[meta::kWtFold], 0.4));
-  s.lane(0, wt, "fold", {Breakpoint{0, lane04, 0.0f, {}}, Breakpoint{64 * kPpq, lane04, 0.0f, {}}});
-  const size_t at1 = d.out.size();
-  link->flush();
-  REQUIRE(link->lastError().empty());
-  CHECK(link->stats().compiles == s0.compiles + 1);
-  const auto liveSlot = link->metaFrameTable(wt, "", 0);
-  REQUIRE(liveSlot != nullptr);
-  CHECK(liveSlot != bakedSlot);           // its own slot
-  CHECK(liveSlot->table() != baked);      // already built when the image was published (no wait here)
-  CHECK(bakedSlot->table() == baked);     // the old image's table is untouched
-  d.run(200);
-  const double stepSwitch1 = maxStep(d.out, at1, at1 + 4096);
-  const double stepLive = maxStep(d.out, d.out.size() - 8192, d.out.size());
-  const std::vector<double> live = spectrumDb(d.out, d.out.size() - 8192, 8192);
-  // Back: the lane deleted, one compile to the baked path again.
-  const app::LinkStats s1 = link->stats();
-  const LaneId laneId = findTrackPtr(s.doc(), s.tracks.at(0))->lanes.at(0)->id;
-  s.must(RemoveAutomationLane{s.tracks.at(0), laneId});
-  const size_t at2 = d.out.size();
-  link->flush();
-  CHECK(link->stats().compiles == s1.compiles + 1);
-  const auto back = link->metaFrameTable(wt, "", 0);
-  REQUIRE(back != nullptr);
-  CHECK(back->table() != nullptr);
-  CHECK(sameTable(*back->table(), *baked));
-  d.run(200);
-  const double stepSwitch2 = maxStep(d.out, at2, at2 + 4096);
-  const std::vector<double> after = spectrumDb(d.out, d.out.size() - 8192, 8192);
-  const double dLive = spectrumDiff(before, live, 48000.0), dBack = spectrumDiff(before, after, 48000.0);
-  MESSAGE("fold 0.4, baked -> live -> baked: largest step " << stepBaked << " / " << stepSwitch1 << " (live " << stepLive
-                                                           << ") / " << stepSwitch2 << "; spectrum difference live "
-                                                           << dLive << " dB (WT.5: reported), back " << dBack << " dB");
-  // No click: a switch's largest sample step stays within 5 % of the larger of the two steady signals' own (the saw's
-  // edge); back on the baked path the spectrum agrees within 0.1 dB over every bin above −60 dBFS.
-  const double stepMax = std::max(stepBaked, stepLive);
-  CHECK(stepSwitch1 <= 1.05 * stepMax + 1e-3);
-  CHECK(stepSwitch2 <= 1.05 * stepMax + 1e-3);
-  CHECK(dBack <= 0.1);
+TEST_CASE("meta wavetable: automating fold switches to a swept table, or the live path, and back (one compile each), seamlessly") {
+  // TMM.10's Accept (Q175 10): the other form's table is built before the recompiled image plays (its own slot: baked
+  // and live never mix), so neither switch clicks, and back on the baked path the sound is the one before.
+  // AQ.11: a lane alone on the fold reads a table swept over it, which sounds as the static bake does; with a chosen
+  // oversampling it is the live path. WT.5: the bake is full-band (pitch-independent, Print exact) while the live path
+  // keeps its band rule, so the live stretch's timbre differs (measured and reported: QUESTIONS Q?-WT.2-a) — no longer
+  // the TMM.8-fix "same sound" criterion.
+  for (const bool live : {false, true}) {
+    CAPTURE(live);
+    WtSong s;
+    const DeviceId wt = s.track({{0, 64 * kPpq, 0}});
+    s.data(wt, oneCycle(dsp::BasicCycle::Saw));
+    if (live) s.setting(wt, "os", 3.0);  // x8, what the automatic factor is for a fold
+    auto link = makeLink(s.store.current());
+    [[maybe_unused]] const ListenerId sub = s.store.subscribe([&](const StoreEvent& e) { link->onDocumentChange(e); });
+    REQUIRE(link->waitForMetaTables());
+    // A static fold: baked (no compile).
+    s.param(wt, "fold", 0.4);
+    link->flush();
+    REQUIRE(link->waitForMetaTables());
+    const auto bakedSlot = link->metaFrameTable(wt, "", 0);
+    REQUIRE(bakedSlot != nullptr);
+    CHECK(link->metaFrameTable(wt, "", 1) == nullptr);
+    const auto baked = bakedSlot->table();
+    Driver d{*link};
+    link->play(0);
+    d.run(200);
+    const double stepBaked = maxStep(d.out, d.out.size() - 8192, d.out.size());
+    const std::vector<double> before = spectrumDb(d.out, d.out.size() - 8192, 8192);
+    // A lane holding 0.4: one structural compile onto the other form, in a new slot whose table bakes no fold. (A lane
+    // holds the knob's position: bug-wavetable's fold knob is exponential, so the position that gives 0.4.)
+    const app::LinkStats s0 = link->stats();
+    const auto lane04 = static_cast<float>(meta::valueToTravel(meta::wavetableType().params[meta::kWtFold], 0.4));
+    s.lane(0, wt, "fold", {Breakpoint{0, lane04, 0.0f, {}}, Breakpoint{64 * kPpq, lane04, 0.0f, {}}});
+    const size_t at1 = d.out.size();
+    link->flush();
+    REQUIRE(link->lastError().empty());
+    CHECK(link->stats().compiles == s0.compiles + 1);
+    const auto liveSlot = link->metaFrameTable(wt, "", 0);
+    REQUIRE(liveSlot != nullptr);
+    CHECK(liveSlot != bakedSlot);           // its own slot
+    CHECK(liveSlot->table() != baked);      // already built when the image was published (no wait here)
+    CHECK(bakedSlot->table() == baked);     // the old image's table is untouched
+    CHECK((link->metaFrameTable(wt, "", 1) == nullptr) == live);  // AQ.11: a swept one has a table for its face
+    d.run(200);
+    const double stepSwitch1 = maxStep(d.out, at1, at1 + 4096);
+    REQUIRE(link->waitForMetaTables());  // AQ.11: (a sweep plays a preview of 64 frames first)
+    if (!live) CHECK(liveSlot->table()->frames() == dsp::kSweepFramesFold);
+    d.run(200);
+    const double stepLive = maxStep(d.out, d.out.size() - 8192, d.out.size());
+    const std::vector<double> other = spectrumDb(d.out, d.out.size() - 8192, 8192);
+    // Back: the lane deleted, one compile to the baked path again.
+    const app::LinkStats s1 = link->stats();
+    const LaneId laneId = findTrackPtr(s.doc(), s.tracks.at(0))->lanes.at(0)->id;
+    s.must(RemoveAutomationLane{s.tracks.at(0), laneId});
+    const size_t at2 = d.out.size();
+    link->flush();
+    CHECK(link->stats().compiles == s1.compiles + 1);
+    const auto back = link->metaFrameTable(wt, "", 0);
+    REQUIRE(back != nullptr);
+    CHECK(back->table() != nullptr);
+    CHECK(sameTable(*back->table(), *baked));
+    d.run(200);
+    const double stepSwitch2 = maxStep(d.out, at2, at2 + 4096);
+    const std::vector<double> after = spectrumDb(d.out, d.out.size() - 8192, 8192);
+    const double dOther = spectrumDiff(before, other, 48000.0), dBack = spectrumDiff(before, after, 48000.0);
+    MESSAGE("fold 0.4, baked -> " << std::string(live ? "live" : "swept") << " -> baked: largest step " << stepBaked << " / "
+                                  << stepSwitch1 << " (steady " << stepLive << ") / " << stepSwitch2
+                                  << "; spectrum difference meanwhile " << dOther << " dB, back " << dBack << " dB");
+    // No click: a switch's largest sample step stays within 5 % of the larger of the two steady signals' own (the saw's
+    // edge); back on the baked path the spectrum agrees within 0.1 dB over every bin above −60 dBFS.
+    const double stepMax = std::max(stepBaked, stepLive);
+    CHECK(stepSwitch1 <= 1.05 * stepMax + 1e-3);
+    CHECK(stepSwitch2 <= 1.05 * stepMax + 1e-3);
+    CHECK(dBack <= 0.1);
+    if (!live) CHECK(dOther <= 1.0);  // the same sound (bins down to −60 dBFS)
+  }
+}
+
+TEST_CASE("meta wavetable (AQ.11): a fold swept from end to end by a lane never steps where the live path does not") {
+  // The lane runs the knob over its whole travel and back in two bars under a held note: 256 frames blended against the
+  // fold applied per sample. A step between frames, a table swap or a wrong end would be a larger sample step.
+  std::array<std::vector<float>, 2> outs;
+  for (const bool live : {false, true}) {
+    WtSong s;
+    const DeviceId wt = s.track({{0, 16 * kPpq, 0}});
+    s.data(wt, oneCycle(dsp::BasicCycle::Sine));
+    if (live) s.setting(wt, "os", 3.0);
+    s.lane(0, wt, "fold", {Breakpoint{0, 0.0f, 0.0f, {}}, Breakpoint{4 * kPpq, 1.0f, 0.0f, {}}, Breakpoint{8 * kPpq, 0.0f, 0.0f, {}}});
+    auto link = makeLink(s.store.current());
+    REQUIRE(link->waitForMetaTables());
+    Driver d{*link};
+    link->play(0);
+    d.run(static_cast<uint32_t>(48000.0 * 4.0 / kBlock));  // (120 bpm: eight quarters)
+    outs[live ? 1 : 0] = std::move(d.out);
+  }
+  // Per 2048 samples: the largest step and the level of the swept table's sound beside the live path's.
+  double worstStep = 0, worstLevel = 0;
+  for (size_t at = 4096; at + 4096 <= outs[0].size(); at += 2048) {
+    const double a = maxStep(outs[0], at, at + 2048), b = maxStep(outs[1], at, at + 2048);
+    worstStep = std::max(worstStep, a / std::max(b, 1e-4));
+    double ea = 0, eb = 0;
+    for (size_t i = at; i < at + 2048; ++i) ea += double(outs[0][i]) * outs[0][i], eb += double(outs[1][i]) * outs[1][i];
+    worstLevel = std::max(worstLevel, std::fabs(10.0 * std::log10(std::max(ea, 1e-12) / std::max(eb, 1e-12))));
+  }
+  MESSAGE("fold swept end to end: largest step swept / live " << worstStep << ", level difference " << worstLevel << " dB");
+  CHECK(worstStep <= 1.15);
+  CHECK(worstLevel <= 0.5);
 }
 
 TEST_CASE("meta wavetable: a Wavetable effect in Shape mode shapes the track's audio (ADAA, oversampled)") {

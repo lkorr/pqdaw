@@ -270,7 +270,8 @@ bool HostedPlugin::run(const engine::PluginCall& c) noexcept {  // RT-safe
     b.transport.samplePos = t.songSample;  // SW.1 (review SW-B-02): the song's, not the engine's running count
     b.transport.steadyPos = c.ctx->sampleTime;
     b.transport.playing = t.playing;
-    b.transport.timeSigNum = std::max(1, static_cast<int32_t>(std::lround(t.beatsPerBar)));
+    b.transport.timeSigNum = t.barNumerator;
+    b.transport.timeSigDen = t.barDenominator;
     b.transport.barStartPpq = t.barStartBeat;
     b.transport.loopActive = t.loopActive;
     b.transport.loopStartPpq = t.loopStartBeat;

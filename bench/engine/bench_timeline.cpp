@@ -20,7 +20,8 @@
 //                                track-frame. T5.x-perf-audio (Q151 item 1): +24 st and +36 st read directly (the
 //                                stretched kernel) and "… mips" from the sample's decimated copies (a pooled resident
 //                                sample with media::SamplePool::buildMips; the loop is shortened so the reads stay
-//                                inside the file)
+//                                inside the file). AQ.19: "44.1 kHz file, copied": from the sample's copy at the
+//                                engine's rate (SamplePool::buildAtRate), what the app plays
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -122,11 +123,14 @@ int main(int argc, char** argv) {
     bool later;
     bool mips = false;
     Ticks loop = 60 * kPpq;  // 30 s at 120 BPM
+    bool copied = false;     // AQ.19
   };
   for (const ClipCase& cc : {ClipCase{"rate 1", 1.0, false}, ClipCase{"+3 st", std::pow(2.0, 3.0 / 12.0), false},
                              ClipCase{"+7 st", std::pow(2.0, 7.0 / 12.0), false},
                              ClipCase{"-5 st", std::pow(2.0, -5.0 / 12.0), false},
-                             ClipCase{"44.1 kHz file", 44100.0 / 48000.0, false}, ClipCase{"no clip under the playhead", 1.0, true},
+                             ClipCase{"44.1 kHz file", 44100.0 / 48000.0, false},
+                             ClipCase{"44.1 kHz file, copied", 44100.0 / 48000.0, false, false, 60 * kPpq, true},
+                             ClipCase{"no clip under the playhead", 1.0, true},
                              ClipCase{"+24 st", 4.0, false, false, 24 * kPpq}, ClipCase{"+24 st mips", 4.0, false, true, 24 * kPpq},
                              ClipCase{"+36 st", 8.0, false, false, 12 * kPpq}, ClipCase{"+36 st mips", 8.0, false, true, 12 * kPpq}}) {
     r.add(std::string("clips/64 ") + cc.name, [cc](pq::bench::Context& c) {
@@ -146,24 +150,29 @@ int main(int argc, char** argv) {
       smp.fixed.channels = 2;
       smp.fixed.sampleRate = 48000;
       // The mips rows: the same frames as a pooled resident sample with its decimated copies.
-      static std::unique_ptr<pq::media::SamplePool> pool;
-      static pq::media::SampleRef pooled;
-      if (cc.mips) {
+      static std::unique_ptr<pq::media::SamplePool> pools[2];
+      static pq::media::SampleRef pooledRefs[2];
+      if (cc.mips || cc.copied) {
+        std::unique_ptr<pq::media::SamplePool>& pool = pools[cc.copied ? 1 : 0];
+        pq::media::SampleRef& pooled = pooledRefs[cc.copied ? 1 : 0];
+        const uint32_t fileRate = cc.copied ? 44100 : 48000;
         if (!pooled) {
-          const std::filesystem::path p = std::filesystem::temp_directory_path() / "pq_bench_timeline_60s.wav";
+          const std::filesystem::path p =
+              std::filesystem::temp_directory_path() / ("pq_bench_timeline_60s_" + std::to_string(fileRate) + ".wav");
           std::vector<std::vector<float>> ch(2, std::vector<float>(static_cast<size_t>(frames)));
           for (int64_t i = 0; i < frames; ++i) {
             ch[0][static_cast<size_t>(i)] = smp.fixed.data[0][i];
             ch[1][static_cast<size_t>(i)] = smp.fixed.data[1][i];
           }
-          if (!pq::media::writeWav(p, ch, 48000).ok()) die("write wav");
+          if (!pq::media::writeWav(p, ch, fileRate).ok()) die("write wav");
           pq::media::PoolConfig pc;
           pc.residentLimitBytes = 1ull << 30;
           pool = std::make_unique<pq::media::SamplePool>(pc);
           auto s = pool->load(p);
           if (!s) die(s.error().message);
           pooled = std::move(s.value());
-          if (!pool->buildMips(*pooled, pq::dsp::kMaxMipLevels)) die("mips");
+          if (cc.copied ? !pool->buildAtRate(*pooled, static_cast<uint32_t>(kRate)) : !pool->buildMips(*pooled, pq::dsp::kMaxMipLevels))
+            die("copies");
         }
         smp = {};
         smp.pooled = pooled;
@@ -174,7 +183,7 @@ int main(int argc, char** argv) {
         d.id = k + 1;
         d.start = cc.later ? 1200 * kPpq : 0;
         d.length = 110 * kPpq;
-        d.speed = kRate * cc.rate;
+        d.speed = cc.copied ? 44100.0 : kRate * cc.rate;  // (exactly the file's rate)
         d.contentStartFrame = 0.0;
         slots[k].id = k + 1;
         slots[k].clips.push_back(d);

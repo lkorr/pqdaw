@@ -231,8 +231,10 @@ public:
   // adding to it: `c` is applied to the document as it was before that step (for the first one: as it is now), so a
   // drag that rebuilds its whole edit from the press every frame leaves exactly that edit, whatever its earlier frames
   // dispatched (a length it no longer changes, a mode it left). A command that is a no-op there puts that document
-  // back. When another dispatch came in since the replaced step, `c` applies on top of it (nothing is lost). Listeners
-  // hear Dispatch with what this step and the one it replaced touched. Outside a gesture: an error.
+  // back. A dispatch that came in since the replaced step (a hardware knob, a plugin's own window) is kept: it goes into
+  // the document the steps start from (AQ.21); only one that cannot, because it names what the step made, stays with
+  // that step, and `c` applies on top of both. Listeners hear Dispatch with what this step and the one it replaced
+  // touched. Outside a gesture: an error.
   Status dispatchReplacing(const Command& c);
 
   // Undo/redo restore the stored snapshot pointer. Both return false when there is nothing to do or a gesture is

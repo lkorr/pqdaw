@@ -219,6 +219,18 @@ TEST_CASE("groove block (GL.2): one per MIDI and audio band, left of the tuning 
   CHECK(checkAgainstGraph(u.pp(), *u.ctx.doc(), *u.view().lowered()) == "");
 }
 
+TEST_CASE("groove block (AQ.21): a band moved by its title takes its groove block along") {
+  Ui u;
+  const doc::TrackId keys = u.track("Keys");
+  const float y0 = u.block("Keys").y;
+  u.view().nudge(keys.value, 0.0f, 24.0f);
+  const Node& g = u.block("Keys");
+  const Node& t = u.pp().nodes[u.band("Keys").tuning];
+  CHECK(g.y == doctest::Approx(y0 + 24.0f));
+  CHECK(g.y == doctest::Approx(t.y));
+  CHECK(g.x + g.w == doctest::Approx(t.x - metrics::kGrooveGap));
+}
+
 TEST_CASE("groove block: a double-click opens it in place (saved), growing leftward; another on its header closes it") {
   Ui u;
   const doc::TrackId keys = u.track("Keys");

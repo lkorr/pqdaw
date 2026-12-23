@@ -189,6 +189,31 @@ TEST_CASE("FX.1b Auto Filter: the LFO's stereo channels move L and R cutoffs apa
   CHECK(std::fabs(l0 - r0) < 0.01);
 }
 
+// AQ.14: at Stereo Phase 0 without Spin the right channel's half of the LFO and its cutoff formula ran beside the left's to
+// give the same values: nothing of them is compiled now, and turning either up compiles them.
+TEST_CASE("AQ.14 a stereo LFO at Stereo Phase 0 and Spin 0 runs once: the right channel reads the left one") {
+  constexpr int kTone = 1;  // (the input is a sine of its own)
+  for (const char* key : {"auto_filter", "phaser", "auto_pan"}) {
+    CAPTURE(std::string(key));
+    FxRig r(key, 1000.0, 0.5);
+    const DeviceId lfo = r.sub("LFO");
+    r.set("Rate", 5.0, lfo);
+    if (std::string(key) == "auto_filter") r.set("LFO Amount", 1.0);
+    r.set("Stereo Phase", 0.0, lfo);
+    CHECK(countOf(r.store.current(), "sine") == kTone + 1);
+    CHECK(countOf(r.store.current(), "phasor") == kTone + 1);
+    if (std::string(key) == "auto_filter") CHECK(countOf(r.store.current(), "fast_exp") == 0);  // (the right cutoff's shift)
+    const golden::Channels one = r.out(static_cast<uint32_t>(kSettle + 9600));
+    CHECK(one[0] == one[1]);  // (a mono input)
+    r.set("Stereo Phase", 0.25, lfo);
+    CHECK(countOf(r.store.current(), "sine") == kTone + 2);
+    CHECK(r.out(static_cast<uint32_t>(kSettle + 9600))[0] == one[0]);  // the left channel is as it was
+    r.set("Stereo Phase", 0.0, lfo);
+    r.set("Spin", 0.5, lfo);
+    CHECK(countOf(r.store.current(), "phasor") == kTone + 2);
+  }
+}
+
 // Ticket 2026-12-21_22-49-09: the random shapes (and the Jitter) drew each channel's own values whatever Stereo Phase said.
 TEST_CASE("FX.1 (BR22.E) a stereo LFO's random is mono at Stereo Phase 0 and comes apart as it rises") {
   auto correlation = [](const golden::Channels& o) {

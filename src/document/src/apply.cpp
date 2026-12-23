@@ -2388,6 +2388,12 @@ Res apply_(const Snapshot& s, const SetDeviceParam& c, ChangeSet& cs) {
     after.params = params;
     toLiteral = toLiteral || groupMixFull(after) != groupMixFull(*loc.device);
   }
+  // AQ.11 (pq/document/meta.h): a resting control that leaves 0 beside a swept one.
+  if (isMetaDevice(*loc.device)) {
+    Device after = *loc.device;
+    after.params = params;
+    toLiteral = toLiteral || sweepChanges(*s, *loc.track, *loc.device, after);
+  }
   const ChangeFlag cls =
       lowersAsLiteral(*s, *loc.device) || toLiteral || (lane && !fractions && had != c.value.has_value()) ||
               (plugin && had != c.value.has_value())  // VP.4: a plugin param exposed or no longer: its patch changes
@@ -2496,6 +2502,12 @@ Res apply_(const Snapshot& s, const SetParamCurve& c, ChangeSet& cs) {  // GU.1
     structural = lowersAsLiteral(*s, *loc.device) || lowersAsLiteral(*s, after);
     // FD.3 (model.h kValueRangedSetting): a ranged block's declared range is its curve's.
     structural = structural || rangedValueBlock(*loc.device) || rangedValueBlock(after);
+  }
+  if (!structural && isMetaDevice(*loc.device)) {  // AQ.11: where the knob rests, its curve may put it at or off 0
+    Device after = *loc.device;
+    std::erase_if(after.curves, [&](const ControlCurve& x) { return x.param == c.param; });
+    if (c.curve) after.curves.push_back(ControlCurve{c.param, *c.curve});
+    structural = sweepChanges(*s, *loc.track, *loc.device, after);
   }
   if (!structural) cs.params.push_back(ParamRef::device(c.device, c.param));
   return editDeviceAt(s, c.device, cs, structural ? kChangeStructural : kChangeParam, [&](Device& d) {

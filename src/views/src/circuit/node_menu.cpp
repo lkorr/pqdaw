@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
+#include <utility>
 
 #include "../common/menu_parts.h"
 #include "../common/paint.h"
@@ -18,6 +20,7 @@ using ui::Rgba;
 using ui::Vec2;
 
 NodeMenu::NodeMenu(NodeMenuOptions options) : ui::Control("node-menu"), opt_(std::move(options)) {
+  samples_ = opt_.catalog->samples.lock();
   setFocusable(true);
   setAcceptsTextInput(true);
   setVisualOverflow(ui::Insets::all(8));
@@ -107,8 +110,9 @@ void NodeMenu::refresh() {
   for (const char ch : q) blank = blank && ch == ' ';
   if (!tabPicked_) tab_ = blank ? openTab_ : NodeTab::All;  // TM.1: a search covers everything until a tab is picked
   const std::vector<std::string> recent = tab_ == NodeTab::Recent ? recentNodes() : std::vector<std::string>{};
-  const std::vector<NodeHit> hits = searchNodes(c, q, tab_, opt_.filter, recent);
+  const std::vector<NodeHit> hits = searchNodes(c, q, tab_, opt_.filter, recent, samples_.get(), &sampleTotal_);
   rows_.clear();
+  shownSamples_.clear();
   // A typed spec that names no entry exactly: offered first (Enter places it).
   specValid_ = false;
   typed_.reset();
@@ -118,7 +122,8 @@ void NodeMenu::refresh() {
       if (ch != ' ' || !folded.empty()) folded.push_back(library::foldChar(ch));
     while (!folded.empty() && folded.back() == ' ') folded.pop_back();
     bool exact = false;
-    for (const NodeHit& h : hits) exact = exact || c.entries[h.entry].foldedName == folded;
+    for (const NodeHit& h : hits)
+      exact = exact || (h.sample ? std::ranges::equal(sampleName(*samples_, h.entry), folded, {}, library::foldChar) : c.entries[h.entry].foldedName == folded);
     // CB.2: what the opener makes of the query, first (an exact name still ranks before it: no row then).
     if (!exact && opt_.typed && opt_.onTyped) {
       typed_ = opt_.typed(q);
@@ -134,14 +139,14 @@ void NodeMenu::refresh() {
   NodeCategory cat = NodeCategory::Atoms;
   bool compat = true;
   for (const NodeHit& h : hits) {
-    const NodeEntry& e = c.entries[h.entry];
-    if (tab_ != NodeTab::Recent && (first || e.category != cat || h.compatible != compat)) {
-      rows_.push_back({Row::Kind::Header, 0, e.category, h.compatible});
-      cat = e.category;
+    const NodeCategory of = h.sample ? NodeCategory::Samples : c.entries[h.entry].category;
+    if (tab_ != NodeTab::Recent && (first || of != cat || h.compatible != compat)) {
+      rows_.push_back({Row::Kind::Header, 0, of, h.compatible});
+      cat = of;
       compat = h.compatible;
     }
     first = false;
-    rows_.push_back({Row::Kind::Entry, h.entry, e.category, h.compatible});
+    rows_.push_back({h.sample ? Row::Kind::Sample : Row::Kind::Entry, h.entry, of, h.compatible});
   }
   scroll_ = 0;
   hi_ = step(-1, 1);
@@ -166,10 +171,16 @@ void NodeMenu::setHighlighted(int32_t row) {
   infoChanged();  // SW.U3: the info view shows the highlighted entry
 }
 
-const NodeEntry* NodeMenu::highlightedEntry() const noexcept {
-  if (hi_ < 0 || hi_ >= static_cast<int32_t>(rows_.size())) return nullptr;
-  const Row& r = rows_[static_cast<size_t>(hi_)];
-  return r.kind == Row::Kind::Entry ? &opt_.catalog->entries[r.entry] : nullptr;
+const NodeEntry* NodeMenu::entryOf(const Row& row) const {
+  if (row.kind == Row::Kind::Entry) return &opt_.catalog->entries[row.entry];
+  if (row.kind != Row::Kind::Sample || samples_ == nullptr) return nullptr;
+  auto it = shownSamples_.find(row.entry);
+  if (it == shownSamples_.end()) it = shownSamples_.emplace(row.entry, sampleEntry(*samples_, row.entry)).first;
+  return &it->second;
+}
+
+const NodeEntry* NodeMenu::highlightedEntry() const {
+  return hi_ < 0 || hi_ >= static_cast<int32_t>(rows_.size()) ? nullptr : entryOf(rows_[static_cast<size_t>(hi_)]);
 }
 
 void NodeMenu::ensureVisible(int32_t row) {
@@ -188,11 +199,12 @@ bool NodeMenu::choose() {
   if (hi_ < 0 || hi_ >= static_cast<int32_t>(rows_.size()) || closing_) return false;
   const Row r = rows_[static_cast<size_t>(hi_)];
   // Copies: the callbacks may close (and later destroy) this menu.
-  const std::shared_ptr<const NodeCatalog> keep = opt_.catalog;
   auto onPick = opt_.onPick;
   auto onSpec = opt_.onSpec;
   auto onTyped = opt_.onTyped;
   const std::string spec = buf_.text();
+  const NodeEntry* const picked = entryOf(r);
+  const NodeEntry e = picked != nullptr ? *picked : NodeEntry{};
   close();
   if (r.kind == Row::Kind::Typed) {
     if (onTyped) onTyped(spec);
@@ -202,7 +214,6 @@ bool NodeMenu::choose() {
     if (onSpec) onSpec(spec);
     return true;
   }
-  const NodeEntry& e = keep->entries[r.entry];
   noteRecentNode(e.key);
   if (onPick) onPick(e);
   return true;
@@ -217,9 +228,12 @@ void NodeMenu::close() {
 int32_t NodeMenu::rowAt(Vec2 p) const noexcept {
   const IRect l = listRect();
   if (!l.contains(p)) return -1;
-  for (int32_t i = 0; i < static_cast<int32_t>(rows_.size()); ++i) {
-    const IRect rr = rowRect(i);
-    if (p.y >= static_cast<float>(rr.y) && p.y < static_cast<float>(rr.bottom())) return i;
+  const Metrics m = metrics();
+  int32_t y = l.y + m.pad / 2 - scroll_;
+  for (int32_t i = 0; i < static_cast<int32_t>(rows_.size()); ++i) {  // (one pass: a rowRect sums the rows before it)
+    const int32_t h = rows_[static_cast<size_t>(i)].kind == Row::Kind::Header ? m.headH : m.rowH;
+    if (p.y >= static_cast<float>(y) && p.y < static_cast<float>(y + h)) return i;
+    y += h;
   }
   return -1;
 }
@@ -513,9 +527,10 @@ void NodeMenu::paintMenu(ui::PaintContext& ctx) {
   // The list.
   const IRect l = listRect();
   ctx.dl.pushClip(l.toRect());
-  const NodeCatalog& c = *opt_.catalog;
+  int32_t top = l.y + m.pad / 2 - scroll_;
   for (int32_t i = 0; i < static_cast<int32_t>(rows_.size()); ++i) {
-    const IRect rr = rowRect(i);
+    const int32_t h = rows_[static_cast<size_t>(i)].kind == Row::Kind::Header ? m.headH : m.rowH;
+    const IRect rr{l.x, std::exchange(top, top + h), l.w, h};
     if (rr.bottom() < l.y) continue;
     if (rr.y > l.bottom()) break;
     const Row& row = rows_[static_cast<size_t>(i)];
@@ -523,6 +538,8 @@ void NodeMenu::paintMenu(ui::PaintContext& ctx) {
       std::string head(categoryName(row.category));
       for (char& ch : head) ch = static_cast<char>(ch >= 'a' && ch <= 'z' ? ch - 32 : ch);
       if (!row.compatible) head += "  \xC2\xB7  NOT CONNECTABLE";
+      if (row.category == NodeCategory::Samples && sampleTotal_ > kMaxSampleHits)
+        head += "  \xC2\xB7  " + std::to_string(kMaxSampleHits) + " OF " + std::to_string(sampleTotal_);
       const Vec2 gc{static_cast<float>(rr.x + m.pad) + ctx.scale.exact(8.0f), static_cast<float>(rr.y + rr.h / 2) + ctx.scale.exact(2.0f)};
       glyph(ctx.dl, row.category, gc, ctx.scale.exact(9.0f), ui::mulAlpha(F.ink, 0.85f), std::max(1.0f, ctx.scale.exact(1.1f)));
       paint::text(ctx, f->small, IRect{rr.x, rr.y + ctx.scale.px(4), rr.w, rr.h - ctx.scale.px(4)}, head, F.ink, ui::TextAlign::Left,
@@ -542,7 +559,7 @@ void NodeMenu::paintMenu(ui::PaintContext& ctx) {
       paint::text(ctx, f->small, rr, "TYPED", hi ? F.signal : F.ink, ui::TextAlign::Right, m.pad, m.pad + ctx.scale.px(10));
       continue;
     }
-    const NodeEntry& e = c.entries[row.entry];
+    const NodeEntry& e = *entryOf(row);
     int32_t detailW = 0;  // PB.2: the secondary text (a plugin's vendor), quiet, right of the name, before the ports
     if (!e.detail.empty() && ctx.res.text != nullptr) {
       detailW = std::min(ctx.res.text->measure(f->small, e.detail), rr.w * 2 / 5);

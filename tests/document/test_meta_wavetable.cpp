@@ -213,23 +213,35 @@ TEST_CASE("wavetable document: fold / warp / sync are automated, wired and mappe
   REQUIRE(lp0.ok());
   CHECK(expansionHas(*lp0, "wavetable_pos"));
   CHECK_FALSE(expansionHas(*lp0, "wavetable_live"));
-  // A lane on fold: the live path, fold not baked.
+  // (the synth track's default instrument holds a Wavetable engine too: its own resource)
+  const auto resourceOf = [&](const LoweredProject& l) {
+    const auto res = std::find_if(l.metaResources.begin(), l.metaResources.end(),
+                                  [&](const LoweredProject::MetaResource& m) { return m.device == s.wt; });
+    REQUIRE(res != l.metaResources.end());
+    CHECK(res->type == "wavetable");
+    CHECK(res->slot >= 40u);
+    REQUIRE(res->modulated.size() == meta::wavetableType().params.size());
+    return *res;
+  };
+  // A lane on fold alone (AQ.11): a table swept over the fold, read as the static one is; the fold is not baked.
   REQUIRE(laneFor(s.wt, s.wtTrack, "fold").ok());
   Result<LoweredProject> lp = lower(s.doc(), o);
   REQUIRE_MESSAGE(lp.ok(), (lp.ok() ? std::string() : lp.error().message));
   CHECK(lp->deviceErrors.empty());
-  CHECK(expansionHas(*lp, "wavetable_live"));
-  // (the synth track's default instrument holds a Wavetable engine too: its own resource)
-  const auto res = std::find_if(lp->metaResources.begin(), lp->metaResources.end(),
-                                [&](const LoweredProject::MetaResource& m) { return m.device == s.wt; });
-  REQUIRE(res != lp->metaResources.end());
-  CHECK(res->type == "wavetable");
-  CHECK(res->slot >= 40u);
-  REQUIRE(res->modulated.size() == meta::wavetableType().params.size());
-  CHECK(res->modulated[meta::kWtFold] == 1);
-  CHECK(res->modulated[meta::kWtWarp] == 0);
-  // Lanes on warp and sync, a wire to warp, a macro on sync: all accepted.
-  CHECK(laneFor(s.wt, s.wtTrack, "warp").ok());
+  CHECK(expansionHas(*lp, "wavetable_pos"));
+  CHECK_FALSE(expansionHas(*lp, "wavetable_live"));
+  CHECK(resourceOf(*lp).modulated[meta::kWtFold] == meta::kParamSwept);
+  CHECK(resourceOf(*lp).modulated[meta::kWtWarp] == meta::kParamStatic);
+  // A lane on warp as well: the live path, neither of the two baked.
+  REQUIRE(laneFor(s.wt, s.wtTrack, "warp").ok());
+  Result<LoweredProject> lw = lower(s.doc(), o);
+  REQUIRE_MESSAGE(lw.ok(), (lw.ok() ? std::string() : lw.error().message));
+  CHECK(lw->deviceErrors.empty());
+  CHECK(expansionHas(*lw, "wavetable_live"));
+  CHECK(resourceOf(*lw).modulated[meta::kWtFold] == meta::kParamDriven);
+  CHECK(resourceOf(*lw).modulated[meta::kWtWarp] == meta::kParamDriven);
+  CHECK(resourceOf(*lw).modulated[meta::kWtSync] == meta::kParamStatic);
+  // A lane on sync, a wire to warp, a macro on sync: all accepted.
   CHECK(laneFor(s.wt, s.wtTrack, "sync").ok());
   Wire w;
   w.id = s.store.ids().wire();

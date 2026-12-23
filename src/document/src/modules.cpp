@@ -1174,16 +1174,18 @@ BlockSet utilityBlocks(IdSource& ids, const StockModuleOptions& o) {
   // The matrix, at param rate (the old patch's Control region, term for term): channel mode, phase, mid / side
   // (width, the Mid/Side balance, mono), balance, gain and mute.
   const Sig one = k.k(1.0), zero = k.k(0.0), half = k.k(0.5);
-  // (Switches are reals 0 / 1 and choices go through muxes: in[floor(index)]. An atom block's bool input sums its wires
-  // as reals, so the comparisons and selects of the old patch are written as muxes of real indices here.)
+  // AQ.14: the switches are reals 0 / 1 and choose by arithmetic, in0 + index (in1 - in0). They went through muxes: a
+  // choice's index is structural (lower.h "Structural value blocks"), so Mute, Phase, Mono, Mid/Side and the channel mode each
+  // compiled the track anew and were heard 60 to 200 ms after the press. Now they are params: the next block, over the
+  // ramp every param has. (All of it param rate: a few operations per block.)
   auto mux = [&](const Sig& index, const Sig& in0, const Sig& in1, std::string n) {
-    return k.op("mux", std::move(n), {{"index", index}, {"in0", in0}, {"in1", in1}});
+    return k.op("muladd", n, {{"a", index}, {"b", k.op("sub", n + " 1 - 0", {{"a", in1}, {"b", in0}})}, {"c", in0}});
   };
   auto mul = [&](const Sig& a, const Sig& b, std::string n) { return k.op("mul", std::move(n), {{"a", a}, {"b", b}}); };
   auto add = [&](const Sig& a, const Sig& b, std::string n) { return k.op("add", std::move(n), {{"a", a}, {"b", b}}); };
   auto sub = [&](const Sig& a, const Sig& b, std::string n) { return k.op("sub", std::move(n), {{"a", a}, {"b", b}}); };
   // cLL = mux(chan, 1, 1, 0, 0), cLR = 1 − cLL, cRL = mux(chan, 0, 1, 0, 1) = chan mod 2, cRR = 1 − cRL
-  const Sig cLL = mux(mul(chan, half, "chan / 2"), one, zero, "cLL"), cLR = sub(one, cLL, "cLR");
+  const Sig cLR = k.op("floor", "cLR = floor(chan / 2)", {{"x", mul(chan, half, "chan / 2")}}), cLL = sub(one, cLR, "cLL");
   const Sig cRL = k.op("mod", "cRL = chan mod 2", {{"a", chan}, {"b", k.k(2.0)}});
   const Sig cRR = sub(one, cRL, "cRR");
   const Sig pL = mux(invL, one, k.k(-1.0), "pL"), pR = mux(invR, one, k.k(-1.0), "pR");
@@ -1517,6 +1519,7 @@ BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o, LfoRoles* roles, 
     // FX.1: the right channel's phase: the left's, or (Spin above 0: off at zero) its own at the rate · (1 + Spin),
     // then + Stereo Phase.
     const Sig stereoPhase = k.val("Stereo Phase", linear(0.0, 1.0), stereoPhaseDefault);
+    k.setting(stereoPhase.dev, std::string(kValueOffAtZeroSetting), 1.0);
     const Sig spin = offAtZero(k, "Spin");
     r.stereoPhase = stereoPhase.dev, r.spin = spin.dev;
     const Sig faster = k.op("add", "1 + spin", {{"a", k.k(1.0)}, {"b", spin}});
@@ -1531,7 +1534,11 @@ BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o, LfoRoles* roles, 
     const Sig half = k.op("min", "2 x stereo phase, <= 1", {{"a", k.op("mul", "2 x stereo phase", {{"a", stereoPhase}, {"b", k.k(2.0)}})}, {"b", k.k(1.0)}});
     const Sig amount = k.op("select", "apart", {{"cond", k.op("gt", "spin > 0 (apart)", {{"a", spin}, {"b", k.k(0.0)}})}, {"a", k.k(1.0)}, {"b", half}});
     const Apart apart{&left, amount, base};
-    const Sig right = channel(phR, k.op("mul", "cycle Hz R", {{"a", cycleHz}, {"b", faster}}), " R", r.waveR, own, &apart);
+    const Sig own2 = channel(phR, k.op("mul", "cycle Hz R", {{"a", cycleHz}, {"b", faster}}), " R", r.waveR, own, &apart);
+    // AQ.14: with both at 0 the right channel is the left one, and none of its own is lowered (it was computed again).
+    const Sig apartOn = k.op("gt", "channels apart?", {{"a", k.op("max", "stereo phase or spin", {{"a", stereoPhase}, {"b", spin}})}, {"b", k.k(0.0)}});
+    const Sig right = k.op("select", "right", {{"cond", apartOn}, {"a", own2}, {"b", lfo}});
+    r.apart = apartOn.dev;
     r.outR = right.dev;
     r.outRPort = right.port;
   }
@@ -2972,7 +2979,9 @@ BlockSet autoFilterBlocks(IdSource& ids, const StockModuleOptions& o, AutoFilter
   const Sig shift = k.op("fast_exp", "2001^(travel (R - L))",
                          {{"x", k.op("mul", "x bend travel", {{"a", k.op("sub", "R - L", {{"a", modR}, {"b", mod}})}, {"b", k.k(bend * kAutoFilterModTravel)}})}});
   const Sig fL{r.frequency, std::string(kValueOutput)};
-  const Sig fR = k.op("max", "cutoff R", {{"a", k.op("muladd", "(f + 10) shift - 10", {{"a", k.op("add", "f + 10", {{"a", fL}, {"b", k.k(kBandAxisHz)}})}, {"b", shift}, {"c", k.k(-kBandAxisHz)}})}, {"b", k.k(1.0)}});
+  const Sig shifted = k.op("max", "cutoff R apart", {{"a", k.op("muladd", "(f + 10) shift - 10", {{"a", k.op("add", "f + 10", {{"a", fL}, {"b", k.k(kBandAxisHz)}})}, {"b", shift}, {"c", k.k(-kBandAxisHz)}})}, {"b", k.k(1.0)}});
+  // AQ.14: the LFO's channels one: the band's own cutoff (the formula gives it but for a rounding, at a price per frame).
+  const Sig fR = k.op("select", "cutoff R", {{"cond", Sig{r.lfo.apart, "out"}}, {"a", shifted}, {"b", fL}});
   const DeviceId svfR = k.block("svf", "Filter R", {{"x", Sig{inR, "out"}}, {"cutoff", fR}, {"q", Sig{bandQ, std::string(kValueOutput)}},
                                                     {"gain", Sig{bandGain, std::string(kValueOutput)}}, {"mode", Sig{bandType, std::string(kValueOutput)}},
                                                     {"stages", Sig{bandStages, std::string(kValueOutput)}}});
@@ -3295,7 +3304,8 @@ BlockSet eqThreeBlocks(IdSource& ids, const StockModuleOptions& o) {
   const DeviceId xo = k.block("crossover", "crossover", {{"x", channelOf(k, 0.0, "L")}, {"xr", channelOf(k, 1.0, "R")}, {"slope", slope}, {"f1", freqLow}, {"f2", freqHigh}});
   k.setting(xo, "bands", 3.0);
   auto g = [&](const Sig& v, const Sig& kill, const char* n) {
-    return k.op("select", std::string("gain ") + n, {{"cond", k.op("gt", std::string("kill ") + n, {{"a", kill}, {"b", k.k(0.0)}})}, {"a", k.k(0.0)}, {"b", v}});
+    // AQ.14: by arithmetic, not a select (a choice is structural: a kill compiled the track anew, heard 60 to 200 ms later).
+    return k.op("mul", std::string("gain ") + n, {{"a", v}, {"b", k.op("sub", std::string("1 - kill ") + n, {{"a", k.k(1.0)}, {"b", kill}})}});
   };
   const Sig gl = g(low, killLow, "low"), gm = g(mid, killMid, "mid"), gh = g(high, killHigh, "high");
   auto sum = [&](const char* b1, const char* b2, const char* b3, const char* n) {

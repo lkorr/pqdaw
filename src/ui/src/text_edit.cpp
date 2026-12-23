@@ -413,6 +413,7 @@ void TextEdit::onFocusChanged(bool focused) {
       committed_ = buf_.text();
       if (onCommit) onCommit(committed_);
     }
+    if (onBlur) onBlur();
   }
   markDirty();
 }

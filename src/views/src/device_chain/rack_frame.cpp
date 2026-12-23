@@ -732,6 +732,7 @@ public:
     macroRename_->buffer().selectAll();
     macroRename_->onCommit = [this](const std::string&) { endMacroRename(true); };
     macroRename_->onCancel = [this] { endMacroRename(false); };
+    macroRename_->onBlur = [this] { endMacroRename(false); };
     invalidateArrange();
     markDirty();
     if (ui::UiTree* t = tree()) {
@@ -881,6 +882,7 @@ void ChainRow::beginRename() {
   rename_->buffer().selectAll();
   rename_->onCommit = [this](const std::string&) { endRename(true); };
   rename_->onCancel = [this] { endRename(false); };
+  rename_->onBlur = [this] { endRename(false); };
   invalidateArrange();
   markDirty();
   if (ui::UiTree* t = tree()) {

@@ -12,6 +12,7 @@
 #include <mutex>
 
 #include "call_guard.h"
+#include "mono_bus.h"
 #include "pq/core/mpsc_queue.h"
 #include "pq/core/rt_scope.h"
 #include "win_util.h"
@@ -29,6 +30,7 @@
 #include "pluginterfaces/vst/ivstnoteexpression.h"
 #include "pluginterfaces/vst/ivstparameterchanges.h"
 #include "pluginterfaces/vst/ivstprocesscontext.h"
+#include "pluginterfaces/vst/vstspeaker.h"
 #include "public.sdk/source/common/memorystream.h"
 #include "public.sdk/source/vst/hosting/hostclasses.h"
 #include "public.sdk/source/vst/hosting/module.h"
@@ -335,6 +337,7 @@ struct Vst3Instance::Impl {
   std::vector<AudioBusBuffers> inBufs, outBufs;
   std::vector<std::vector<float*>> inPtrs, outPtrs;  // per bus channel pointers
   std::vector<float> silence;                          // maxBlock zeros (inputs we do not have)
+  std::vector<float> monoIn, monoSide;                 // maxBlock: what a one-channel input hears (mono_bus.h)
   std::vector<std::vector<float>> scratch;             // output channels we do not deliver
   std::vector<float*> mainOutScratch;                  // the main output bus's scratch channels
   EventListImpl inEvents, outEvents;
@@ -458,6 +461,17 @@ void Vst3Instance::describeInto(PluginDescriptor& d) {
 Status Vst3Instance::activate(double sampleRate, uint32_t maxBlockFrames, bool offline) {
   Impl& m = *impl_;
   if (m.active) deactivate();
+  // AQ.13: a main input or output that starts with one channel is asked for two, the host's signals being stereo. A plugin
+  // that refuses keeps its own (the counts are read again below): mono_bus.h then.
+  const auto mono = [](const std::vector<Impl::Bus>& buses, int32 i) { return i >= 0 && buses[size_t(i)].channels == 1; };
+  if (mono(m.inBuses, m.mainIn) || mono(m.outBuses, m.mainOut)) {
+    std::vector<SpeakerArrangement> ins(m.inBuses.size(), SpeakerArr::kEmpty), outs(m.outBuses.size(), SpeakerArr::kEmpty);
+    for (size_t i = 0; i < ins.size(); ++i) (void)m.processor->getBusArrangement(kInput, int32(i), ins[i]);
+    for (size_t i = 0; i < outs.size(); ++i) (void)m.processor->getBusArrangement(kOutput, int32(i), outs[i]);
+    if (mono(m.inBuses, m.mainIn)) ins[size_t(m.mainIn)] = SpeakerArr::kStereo;
+    if (mono(m.outBuses, m.mainOut)) outs[size_t(m.mainOut)] = SpeakerArr::kStereo;
+    (void)m.processor->setBusArrangements(ins.data(), int32(ins.size()), outs.data(), int32(outs.size()));
+  }
   ProcessSetup setup{offline ? kOffline : kRealtime, kSample32, int32(maxBlockFrames), sampleRate};
   if (m.processor->canProcessSampleSize(kSample32) != kResultTrue)
     return Error{ErrorCode::Unsupported, "VST3: no 32-bit float processing"};
@@ -480,6 +494,8 @@ Status Vst3Instance::activate(double sampleRate, uint32_t maxBlockFrames, bool o
   m.maxBlock = maxBlockFrames;
   m.sampleRate = sampleRate;
   m.silence.assign(maxBlockFrames, 0.0f);
+  m.monoIn.assign(maxBlockFrames, 0.0f);
+  m.monoSide.assign(maxBlockFrames, 0.0f);
   size_t outChannels = 0;
   for (const auto& b : m.outBuses) outChannels += size_t(std::max(0, b.channels));
   m.scratch.assign(outChannels, std::vector<float>(maxBlockFrames, 0.0f));
@@ -564,14 +580,16 @@ ProcessStatus Vst3Instance::process(const ProcessBlock& b) noexcept {  // RT-saf
   bool usesSilence = false;
   if (m.mainIn >= 0) {
     auto& p = m.inPtrs[size_t(m.mainIn)];
-    for (size_t c = 0; c < p.size(); ++c) {
+    if (p.size() == 1 && b.inChannels > 1) p[0] = monoOf(b.in, b.frames, m.monoIn);
+    else for (size_t c = 0; c < p.size(); ++c) {
       p[c] = c < b.inChannels ? const_cast<float*>(b.in[c]) : m.silence.data();
       usesSilence |= c >= b.inChannels;
     }
   }
   if (m.sideIn >= 0) {
     auto& p = m.inPtrs[size_t(m.sideIn)];
-    for (size_t c = 0; c < p.size(); ++c) {
+    if (p.size() == 1 && b.sidechainChannels > 1) p[0] = monoOf(b.sidechain, b.frames, m.monoSide);
+    else for (size_t c = 0; c < p.size(); ++c) {
       p[c] = c < b.sidechainChannels ? const_cast<float*>(b.sidechain[c]) : m.silence.data();
       usesSilence |= c >= b.sidechainChannels;
     }
@@ -680,9 +698,8 @@ ProcessStatus Vst3Instance::process(const ProcessBlock& b) noexcept {  // RT-saf
     ParamQueueImpl& q = m.outParams.queue(i);
     if (q.count > 0) m.requests.pushEdit({ParamEdit::Kind::Output, q.id, q.values[q.count - 1]});
   }
-  // Output channels the plugin does not have (a mono plugin on a stereo bus) are silent.
-  for (uint32_t ch = m.mainOut >= 0 ? uint32_t(m.outPtrs[size_t(m.mainOut)].size()) : 0; ch < b.outChannels; ++ch)
-    std::memset(b.out[ch], 0, sizeof(float) * b.frames);
+  // Output channels the plugin does not have: a mono plugin's one in both, else silence.
+  fillOutputs(b.out, b.outChannels, m.mainOut >= 0 ? m.outPtrs[size_t(m.mainOut)].size() : 0, b.frames);
   if (r != kResultOk) {
     clearOut();
     return ProcessStatus::Error;

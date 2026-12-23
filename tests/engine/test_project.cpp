@@ -648,3 +648,72 @@ TEST_CASE("30-track fixture: about 20k ops; an edit recompiles one unit of about
   CHECK(r->program->unitStats(u).crossfades == 1);
   CHECK(r->program->stats().maxFadingUnits == 1);
 }
+
+TEST_CASE("AQ.8 a shadow track (Resampling: a second run of a track's patch) writes no display: one unit writes each ring, and "
+          "it holds every block once") {
+  const char* text = R"(
+patch Tone {
+  out out : audio global stereo
+  s = sine(phasor(440Hz)) * 0.25
+  out = pack(s, s)
+}
+patch Bus {
+  in  in : audio global stereo
+  out out : audio global stereo
+  t = signal_tap(channel(in, 0), channel(in, 1), channel(in, 0), channel(in, 1), 1)
+  out = in
+}
+)";
+  auto pr = graph::parseDetailed(text, "shadow.pqp");
+  REQUIRE_MESSAGE(pr.ok(), (pr.diagnostics.empty() ? std::string() : pr.diagnostics.front().message));
+  graph::PatchLibrary lib;
+  for (const bool shadow : {true, false}) {
+    CAPTURE(shadow);
+    graph::ProjectGraph g;
+    g.library = &lib;
+    g.tracks.push_back({1, "A", &pr.file.patches[0], graph::TrackRole::Audio, graph::kNone});
+    g.tracks.push_back({2, "M", &pr.file.patches[1], graph::TrackRole::Master, graph::kNone});
+    g.tracks.push_back({3, "M again", &pr.file.patches[1], graph::TrackRole::Audio, graph::kNone});
+    g.tracks[2].shadow = shadow;
+    g.wires.push_back({{0, "out"}, {1, "in"}, graph::WireKind::Audio});
+    g.wires.push_back({{0, "out"}, {2, "in"}, graph::WireKind::Audio});
+    g.taps.push_back({2, "out"});  // (something reads it: the recorder)
+    g.output = {1, "out"};
+    pq::TapRing ring(4, 1u << 14, kBlock);
+    ring.addReader();
+    std::vector<pq::TapRing*> rings = {nullptr, &ring};
+    eng::Resources res;
+    res.signalTaps = rings;
+    eng::ProjectCompileOptions co = compileOptions();
+    co.resources = &res;
+    eng::ProjectCompiler compiler(co);
+    auto b = compiler.build(g);
+    REQUIRE_MESSAGE(b.ok(), (b.ok() ? "" : b.error().message));
+    REQUIRE(b.value().images.size() == 3);
+    uint32_t writers = 0;
+    for (const eng::UnitImage& u : b.value().images) writers += static_cast<uint32_t>(u.signalTaps.size());
+    CHECK(writers == (shadow ? 1u : 2u));  // (unmarked: two, the bug it was; not run: they may write at the same time)
+    if (!shadow) continue;
+    eng::ProjectConfig pc;
+    pc.sampleRate = kSr;
+    pc.maxBlockFrames = kBlock;
+    pc.numOut = 2;
+    auto prog = eng::ProjectProgram::create(pc, b.value().layout);
+    REQUIRE(prog.ok());
+    for (uint32_t u = 0; u < b.value().images.size(); ++u) REQUIRE((*prog)->publish(u, std::move(b.value().images[u])).ok());
+    std::vector<float> l(kBlock), r(kBlock);
+    float* outs[2] = {l.data(), r.data()};
+    constexpr uint32_t kBlocks = 40;
+    for (uint32_t k = 0; k < kBlocks; ++k) {
+      eng::AudioBlock ab;
+      ab.out = outs;
+      ab.numOut = 2;
+      ab.frames = kBlock;
+      ab.frameTime = int64_t(k) * kBlock;
+      pq::DenormalGuard dg;
+      (*prog)->process(ab);
+    }
+    CHECK(ring.written() == uint64_t{kBlocks} * kBlock);
+    ring.removeReader();
+  }
+}

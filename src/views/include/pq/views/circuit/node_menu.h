@@ -24,6 +24,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "pq/ui/controls.h"
@@ -67,16 +68,20 @@ public:
   NodeTab tab() const noexcept { return tab_; }
   void setTab(NodeTab t);
   struct Row {
-    enum class Kind : uint8_t { Header, Entry, Spec, Typed };  // (Typed: NodeMenuOptions::typed's offer)
+    enum class Kind : uint8_t { Header, Entry, Spec, Typed, Sample };  // (Typed: NodeMenuOptions::typed's offer)
     Kind kind = Kind::Entry;
-    uint32_t entry = 0;     // Entry: index into the catalog
+    uint32_t entry = 0;     // Entry: index into the catalog; Sample (AQ.13): into the library's index
     NodeCategory category = NodeCategory::Atoms;  // Header
     bool compatible = true;
   };
   const std::vector<Row>& rows() const noexcept { return rows_; }
   int32_t highlighted() const noexcept { return hi_; }  // a row index (never a header), −1 none
   void setHighlighted(int32_t row);
-  const NodeEntry* highlightedEntry() const noexcept;
+  const NodeEntry* highlightedEntry() const;
+  // What an Entry or a Sample row places (a sample's is made when first asked for; valid until the next search), else null.
+  const NodeEntry* entryOf(const Row& row) const;
+  uint32_t sampleTotal() const noexcept { return sampleTotal_; }  // Samples tab: how many match (rows: kMaxSampleHits at most)
+  size_t sampleEntriesMade() const noexcept { return shownSamples_.size(); }
   bool specOffered() const noexcept { return specValid_; }
   // CB.2: the opener's offer for the query (NodeMenuOptions::typed), when it is shown.
   const NodeMenuOptions::TypedOffer* typedOffer() const noexcept { return typed_ ? &*typed_ : nullptr; }
@@ -126,6 +131,9 @@ private:
   NodeTab openTab_ = NodeTab::MetaModules;  // TM.1: the tab it opened on
   bool tabPicked_ = false;                   // a tab was picked: queries stay in it
   std::vector<Row> rows_;
+  std::shared_ptr<const NodeSamples> samples_;  // AQ.13: the catalog's, held while the menu is open
+  mutable std::unordered_map<uint32_t, NodeEntry> shownSamples_;  // the samples' entries made since the last search
+  uint32_t sampleTotal_ = 0;
   int32_t hi_ = -1;
   int32_t scroll_ = 0;  // device px
   bool specValid_ = false;

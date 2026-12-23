@@ -15,6 +15,7 @@
 
 #include <windows.h>
 
+#include "pq/core/alloc_fill.h"
 #include "pq/core/alloc_trap.h"
 #include "pq/core/parallel_test.h"
 
@@ -72,6 +73,13 @@ TEST_CASE("alloc trap is linked into this test executable") {
 
 int main(int argc, char** argv) {
   pq::alloc_trap::setHandler(&failRunningTest);
+  // AQ.22: a use after free fails where it happens, in every run (pq/core/alloc_fill.h).
+  const auto env = [](const char* name, bool byDefault) {
+    const char* v = std::getenv(name);
+    return v == nullptr || *v == '\0' ? byDefault : *v != '0';
+  };
+  pq::alloc_trap::fillFreed(env("PQ_FILL_FREED", true));
+  pq::alloc_trap::fillNew(env("PQ_FILL_NEW", false));
   // MT.5 (ARCHITECTURE "2. Threads", the integration contract 6): every engine render of every test runs on a
   // 2-thread chaos pool at parallel threshold 0, so each test's own checks are an oracle of the parallel path.
   // MT.6: the random ready order everywhere; the injected delays (which widen race windows, and cost wall time: views

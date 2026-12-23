@@ -265,6 +265,10 @@ Result<CompiledUnit> ProjectCompiler::compileUnit(const graph::ProjectGraph& g, 
     oo.sampleRate = opt_.sampleRate;
     std::vector<uint32_t> valueMap;
     if (points != nullptr) oo.valueMap = &valueMap;
+    std::vector<NodeId> shadows;  // AQ.8: they write no displays (ProjectTrack::shadow)
+    for (const uint32_t t : partition_.units[u].tracks)
+      if (gp->tracks[t].shadow) shadows.push_back(NodeId{gp->tracks[t].id});
+    oo.untapped = shadows;
     auto opt = optimise(std::move(infd.typed), oo);
     if (!opt.ok()) return compileError(opt.error().code, who + opt.error().message);
     if (points != nullptr) *points = probePoints(opt.value().patch, infd.probeSources, valueMap);

@@ -217,7 +217,7 @@ TEST_CASE("BR.Z arrangement: a session that ends after the transport stopped tak
     n.length = kPpq;
     n.hz = 440.0;
     n.velocity = 0.8f;
-    ov.notes.push_back(n);
+    ov.add(n);
     RecordingOverlay::Region mg;
     mg.trackId = n.trackId;
     mg.start = 0;
@@ -573,6 +573,47 @@ TEST_CASE("AU.app H1: after a Recover the dead session's autosave survives until
   CHECK_FALSE(fs::exists(f.session));
 }
 
+// AQ.21 (audit new-timeline-1): the bars lie between the take's lowest and highest note: those already drawn stayed where
+// they were when a new one came.
+TEST_CASE("AQ.21 arrangement: a new highest note of the running take moves the bars already drawn") {
+  Fixture f;
+  REQUIRE(f.d.enableGpu().ok());
+  auto* view = dynamic_cast<ArrangementView*>(f.d.find("main/body/top/track-area/arrangement"));
+  REQUIRE(view != nullptr);
+  auto shown = [&] {
+    auto img = f.d.render();
+    REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
+    return std::move(*img);
+  };
+  auto differing = [](const Image& a, const Image& b) { return compareImages(a, b, 0).pixelsOverTolerance; };
+  REQUIRE_FALSE(view->rows().empty());
+  const uint32_t top = view->rows()[0].id.value;
+  RecordingOverlay& ov = f.port.overlay;
+  ov.revision = 1;
+  ov.session = 1;
+  ov.active = true;
+  RecordingOverlay::Region g;
+  g.trackId = top;
+  g.end = 4 * kPpq;
+  ov.regions.push_back(g);
+  ov.add({top, kPpq / 2, kPpq, 220.0, 0.8f});
+  ov.add({top, 2 * kPpq, kPpq / 2, 330.0, 0.8f});
+  f.d.press("F9");
+  f.d.advance(0.3);
+  REQUIRE(view->recording().notes.size() == 2);
+  const Image before = shown();
+  ov.kept = 2;
+  ov.add({top, 3 * kPpq, kPpq / 2, 880.0, 0.8f});
+  ++ov.revision;
+  f.d.advance(0.2);
+  REQUIRE(view->recording().notes.size() == 3);
+  const Image after = shown();
+  CHECK(differing(after, before) > 0);
+  f.d.tree().damage().addAll();
+  CHECK(differing(shown(), after) == 0);
+  f.d.press("Space");
+}
+
 // SW.6 (SW-A-29, measured): a long MIDI take while recording — the view's per-frame cost of reading the overlay (one
 // held note growing) and painting it, with 4000 recorded notes on one track.
 TEST_CASE("T6.7 arrangement (SW.6): a long recorded take's overlay per frame" * doctest::test_suite("perf")) {
@@ -593,12 +634,14 @@ TEST_CASE("T6.7 arrangement (SW.6): a long recorded take's overlay per frame" * 
   ov.regions.push_back(g);
   constexpr int kNotes = 4000;
   for (int i = 0; i < kNotes; ++i)
-    ov.notes.push_back({top, static_cast<Ticks>(i) * kPpq / 1024, kPpq / 256, 220.0 * (1.0 + (i % 24) / 24.0), 0.8f});
+    ov.add({top, static_cast<Ticks>(i) * kPpq / 1024, kPpq / 256, 220.0 * (1.0 + (i % 24) / 24.0), 0.8f});
   f.d.press("F9");
   f.d.advance(0.3);
   REQUIRE(view->recording().notes.size() == kNotes);
   std::vector<double> us;
   for (int i = 0; i < 60; ++i) {
+    ov.kept = kNotes;
+    ov.grown.assign(1, {kNotes - 1, ov.notes.back().length});
     ov.notes.back().length += kPpq / 256;
     ov.regions[0].end += kPpq / 64;
     ++ov.revision;

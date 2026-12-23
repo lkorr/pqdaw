@@ -330,8 +330,10 @@ TEST_CASE("clip waves (BR.V): a render's parts — each the result's frames, tog
   };
   std::vector<Got> parts;
   int64_t total = 0;
-  // Beats over a resident sample, 2 threads: 4 ranges taken in turn; the one holding the focus (the last tenth) and
-  // its neighbour are the first two.
+  // Beats over a resident sample, 2 threads: 4 ranges taken in turn, the one holding the focus (the last tenth) first, then
+  // its neighbour, the farthest one last. A range is taken when another is done, so the first part is one of the first two
+  // and the farthest range comes third at the earliest (not: the second part is the neighbour; a thread that waits for a
+  // core hands it over after the third).
   {
     const int64_t n = static_cast<int64_t>(13.0 * 48000.0);
     auto out = render(AudioWarp::Beats, 2, n * 9 / 10, n, parts, total);
@@ -339,8 +341,7 @@ TEST_CASE("clip waves (BR.V): a render's parts — each the result's frames, tog
     REQUIRE(parts.size() == 4);
     checkWhole(parts, *out, total);
     CHECK(parts[0].frame0 >= total * 2 / 5);
-    CHECK(parts[1].frame0 >= total * 2 / 5);
-    CHECK(parts[2].frame0 < total * 2 / 5);
+    CHECK(parts[1].frame0 > 0);
     // No focus: from the start.
     auto plain = render(AudioWarp::Beats, 4, 0, 0, parts, total);
     REQUIRE(plain.ok());

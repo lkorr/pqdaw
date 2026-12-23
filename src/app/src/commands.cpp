@@ -112,6 +112,15 @@ struct WindowApp {
   std::string scene;
   Clock::time_point start = Clock::now();
   bool inFrame = false;  // re-entrancy guard: live-resize expose events draw from inside SDL's modal loop
+  uint32_t busy = 0;     // AQ.21: ... and run the tree's timers there, unless a handler or an update is on the stack
+  struct Busy {
+    uint32_t& n;
+    explicit Busy(uint32_t& count) : n(count) { ++n; }
+    ~Busy() { --n; }
+    Busy(const Busy&) = delete;
+    Busy& operator=(const Busy&) = delete;
+  };
+  uint32_t liveW = 0, liveH = 0;  // AQ.21: the window's pixel size at the last tick of that loop
   bool quit = false;
   uint32_t framesPresented = 0;
   uint32_t framesSkipped = 0;
@@ -297,10 +306,12 @@ struct WindowApp {
   // Runs the tree's timers/frame requests/layout and turns its damage into a frame request.
   void updateUi() {
     if (!ui) return;
+    const Busy onStack(busy);
     const auto u0 = Clock::now();
     uint32_t w = 0, h = 0;
     window->pixelSize(w, h);
     if (w && h) ui->setViewport(w, h, scale);
+    ui->setPresented(!window->minimized());  // AQ.9: (its displays let go meanwhile; restored, all of it is painted)
     alignReadouts();
     ui->update(now());
     applyCursor(ui->cursor());  // a layout or state change can move what is under a still pointer
@@ -533,6 +544,7 @@ struct WindowApp {
   }
 
   void handle(const SDL_Event& e) {
+    const Busy onStack(busy);
     if (themeNotify && e.type == themeNotify->eventType()) {
       themeNotify->acknowledge();
       themeCheckDue = true;
@@ -606,14 +618,21 @@ struct WindowApp {
     }
   }
 
-  // Win32 runs a modal loop while the user drags the window border, so the main loop's SDL_WaitEvent does
-  // not return until the drag ends. SDL dispatches EXPOSED (data1 = 1 for live resize) to event watchers
-  // from inside that loop; drawing there keeps the content live during the drag.
+  // Win32 runs a modal loop while the user drags the window border or title bar or has the window's menu open, so the
+  // main loop's SDL_WaitEvent does not return until that ends. SDL dispatches EXPOSED (data1 = 1 for live resize) to event
+  // watchers from inside that loop, some 60 to 100 times a second whether or not the size changed; drawing there keeps
+  // the content live. AQ.21: as the main loop does it: the timers run, and a frame is drawn if something changed
+  // (beginFrame sees a new size itself). Each tick made the swapchain again and painted the whole window, and the playhead
+  // and the meters stood still.
   static bool SDLCALL liveResizeWatch(void* user, SDL_Event* e) {
     auto* app = static_cast<WindowApp*>(user);
     if (e->type == SDL_EVENT_WINDOW_EXPOSED && e->window.data1 == 1 && !app->inFrame) {
-      app->swapchain->invalidate();
-      app->drawFrame();
+      uint32_t w = 0, h = 0;
+      app->window->pixelSize(w, h);
+      if (w != app->liveW || h != app->liveH) app->damage.addAll();
+      app->liveW = w, app->liveH = h;
+      if (app->busy == 0) app->updateUi();
+      if (app->frameDue() && !app->window->minimized()) app->drawFrame();
     }
     return true;
   }
@@ -841,6 +860,7 @@ int interactive(WindowApp& app) {
       if (!app.drawFrame()) {
         std::fprintf(stderr, "pqdaw: frame failed: %s\n", app.error.c_str());
         SDL_RemoveEventWatch(&WindowApp::liveResizeWatch, &app);
+        if (app.shell) app.shell->onFatalError(app.error);
         return 1;
       }
       paceIfAnotherFrameDue(app);
@@ -941,6 +961,17 @@ int selfTest(WindowApp& app, Clock::time_point windowStart) {
   for (int i = 0; i < 5; ++i) SDL_SetWindowSize(app.window->sdl(), 500 + 37 * i, 300 + 23 * i);
   frame("resize burst without events presents");
   settle();
+  if (!app.damage.animating() && !app.overlayAnimating) {
+    // AQ.21: ticks of Win32's modal loop without a new size (the window is moved, its menu is open).
+    SDL_Event tick{};
+    tick.type = SDL_EVENT_WINDOW_EXPOSED;
+    tick.window.data1 = 1;
+    WindowApp::liveResizeWatch(&app, &tick);  // (the first one paints)
+    const uint32_t made = app.swapchain->recreateCount(), drawn = app.framesPresented;
+    for (int i = 0; i < 5; ++i) WindowApp::liveResizeWatch(&app, &tick);
+    check(app.swapchain->recreateCount() == made, "a moved window keeps its swapchain");
+    check(app.framesPresented == drawn, "a moved window in which nothing changes draws nothing");
+  }
 
   // FS.1: full screen (F11) covers the display and presents; leaving gives the window its size back.
   {

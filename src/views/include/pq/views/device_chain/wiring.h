@@ -27,11 +27,11 @@
 //
 // The live ring (SPEC §11 "a modulated knob shows a live ring of its modulation range"): each modulated knob of the
 // shown chain draws the range its wires can sweep (knob ± Σ|amount|, a faint arc) and the part the modulation swept
-// since the last poll (a bright arc), read from a ModulationSource (the app: the engine's tap buses, metered on the
-// audio thread like a track meter) at 30 Hz while the source is live and a modulated knob is shown. Nothing polls
-// otherwise.
+// since the last poll (a bright arc), read from a ModulationSource (the app: a display ring per driven control, AQ.8: which
+// the engine writes only while it is asked for) at 30 Hz while the source is live and a modulated knob is shown. Nothing
+// polls otherwise.
 //
-// bug-mod-ghost: ModSweep::now is where the modulation has the param now (the latest block's value of its tap); the
+// bug-mod-ghost: ModSweep::now is where the modulation has the param now (its ring's newest value); the
 // ghosts (views::LiveModulation, pq/views/live_modulation.h) read it with readModulationNow for every host.
 //
 // UI thread only.
@@ -62,8 +62,8 @@ struct ModSweep {
   bool known = false;  // false: no tap for it (not lowered yet, or no source)
   float up = 0.0f;     // the farthest it went above the knob
   float down = 0.0f;   // … below the knob
-  // bug-mod-ghost: where the modulation has it NOW, relative to the knob (the latest block's last sample of the tap:
-  // up − down, same domain; per voice the newest sounding voice's). 0 while nothing runs. The ghosts draw it.
+  // bug-mod-ghost: where the modulation has it NOW, relative to the knob (the newest value of its ring: up > 0, same
+  // domain; per voice the newest sounding voice's). 0 while nothing runs. The ghosts draw it.
   float now = 0.0f;
 };
 
@@ -73,7 +73,7 @@ struct ModSweep {
 // test's context): true. A lookup in the device's patch.
 bool drivesControl(const doc::DeviceLibrary* lib, const doc::Device* device, std::string_view param);
 
-// Where the rings' levels come from (the app implements it over the engine's tap buses; plain data in and out).
+// Where the rings' levels come from (the app implements it over the engine's display rings; plain data in and out).
 class ModulationSource {
 public:
   virtual ~ModulationSource() = default;
@@ -96,7 +96,8 @@ public:
   void readModulationNow(std::span<const ModTarget> targets, std::span<ModSweep> out) noexcept override;
   uint64_t reads() const noexcept { return reads_; }
   uint64_t nowReads() const noexcept { return nowReads_; }
-  size_t asked() const noexcept { return asked_; }  // the targets of the last readModulation
+  size_t asked() const noexcept { return asked_; }        // the targets of the last readModulation
+  size_t nowAsked() const noexcept { return nowAsked_; }  // … readModulationNow
 
 private:
   struct Entry {
@@ -107,7 +108,7 @@ private:
   std::vector<Entry> entries_;
   bool live_ = false;
   uint64_t reads_ = 0, nowReads_ = 0;
-  size_t asked_ = 0;
+  size_t asked_ = 0, nowAsked_ = 0;
 };
 
 enum class CableMode : uint8_t { Show, Fade, Hide };

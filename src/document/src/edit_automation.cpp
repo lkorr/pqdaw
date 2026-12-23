@@ -246,7 +246,8 @@ struct CurveFit {
   }
   // The curvature in [−1, 1] with the least largest error (golden-section search: each sample's model value is
   // monotonic in c, so the largest error is quasi-convex in it). `enough` > 0: stop at the first curvature within it.
-  std::pair<double, double> best(size_t a, size_t b, double enough) const {
+  // `precision`: of the curvature.
+  std::pair<double, double> best(size_t a, size_t b, double enough, double precision) const {
     constexpr double kInf = std::numeric_limits<double>::infinity();
     if (b <= a + 1) return {0.0, 0.0};
     const double flat = error(a, b, 0.0, kInf);
@@ -256,7 +257,7 @@ struct CurveFit {
     double x1 = hi - g * (hi - lo), x2 = lo + g * (hi - lo);
     double f1 = error(a, b, x1, kInf), f2 = error(a, b, x2, kInf);
     double bc = 0.0, be = flat;
-    for (int it = 0; it < 48 && hi - lo > 1e-7; ++it) {
+    for (int it = 0; it < 48 && hi - lo > precision; ++it) {
       if (f1 < be) bc = x1, be = f1;
       if (f2 < be) bc = x2, be = f2;
       if (be <= enough) return {bc, be};
@@ -293,7 +294,12 @@ std::vector<Breakpoint> fitAutomation(std::span<const Breakpoint> samples, doubl
     // The furthest end b whose segment fits (b = a + 1 always does: no sample between). Galloping (a + 2, a + 4,
     // a + 8 …) to the first end that does not fit, then a binary search below it: the cost follows the segments'
     // lengths, not the stroke's (a long stroke's first tries are not whole-stroke fits).
-    const auto fits = [&](size_t m) { return f.best(a, m, tol).second <= tol; };
+    // AQ.21: the curvature as finely as the tolerance asks (it moves the segment by at most 0.75 of its height per unit):
+    // about half the evaluations, most of which went into the ends that do not fit.
+    const auto fits = [&](size_t m) {
+      const double rise = std::max(tol, std::fabs(f.shown[m] - f.shown[a]));
+      return f.best(a, m, tol, std::clamp(0.25 * tol / std::max(rise, 1e-300), 1e-7, 1e-2)).second <= tol;
+    };
     size_t b = a + 1, step = 1, lo = a + 2, hi = n - 1;
     while (true) {
       const size_t m = std::min(a + 2 * step, n - 1);
@@ -316,7 +322,7 @@ std::vector<Breakpoint> fitAutomation(std::span<const Breakpoint> samples, doubl
       }
     }
     Breakpoint p = samples[a];
-    p.curve = static_cast<float>(f.best(a, b, 0.0).first);
+    p.curve = static_cast<float>(f.best(a, b, 0.0, 1e-7).first);
     out.push_back(p);
     a = b;
   }

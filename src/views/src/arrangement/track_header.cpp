@@ -301,6 +301,7 @@ void TrackHeader::beginRename() {
   rename_->buffer().selectAll();
   rename_->onCommit = [this](const std::string&) { endRename(true); };
   rename_->onCancel = [this] { endRename(false); };
+  rename_->onBlur = [this] { endRename(false); };  // AQ.21: left as it was, it stayed open and blocked the next rename
   invalidateArrange();
   markDirty();
   if (UiTree* t = tree()) {

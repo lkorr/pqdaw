@@ -39,6 +39,10 @@
 //                a delay line's last `tail` written frames ≤ ε (the frames written since the last check are scanned,
 //                once the whole span), smoother residuals exactly 0. Quiescent → flushed (the ≤ ε residue set to 0)
 //                and asleep. Asleep with silent sources and unchanged params → stays asleep (state untouched).
+//                AQ.23: a delay line is looked at from its newest frame back to the last one > ε, a bounded number of
+//                frames a block (a tail that rings costs a few of them; seconds of history take some blocks more), and
+//                flushed so many frames a block, the rest while it sleeps. Regions of an oversample factor sleep like
+//                the others: sources and fills of lanes · factor samples a frame, delay lines written factor · frames.
 //                AU.dsp (RB-DY H4): a segment with CONVERGED states (a follower on a constant) first flushes the
 //                others and runs one more block from them (so the follower's input is the exact constant), then
 //                sleeps once each is within tolerance of it (y set to it). A state found ≤ ε (or flushed) is not
@@ -48,7 +52,10 @@
 //                AU.dsp, RB-DY M1: only those segments, no longer every segment of the stage).
 //                Anything else → awake for the whole block. BR.C: a skipped segment's analysis taps (signal_tap ops
 //                in its regions) get a block of zeros (nothing when unwatched), what its Z values are, so a visualiser
-//                sees the silence instead of a gap (its no-data hold froze it: bug 2026-11-19_19-55-51). The backends read regionAsleep (the interpreter) or
+//                sees the silence instead of a gap (its no-data hold froze it: bug 2026-11-19_19-55-51). AQ.8 (schedule.h
+//                "Displays"): what only displays read is no reason to stay awake unless one of them is watched this block
+//                (watchMask); then the segment also runs one block from its flushed states before it sleeps, so its taps
+//                go on at exactly what silence computes. The backends read regionAsleep (the interpreter) or
 //                the flag word in aux (layout().sleepOff + segment, generated code) per sleepable region and run
 //                it or zero its fill buffers instead (fillRegion), one branch per region per block. ε = kSleepEpsilon
 //                (2^-30, −180 dBFS on the state, so ≤ −120 dBFS at the output through 60 dB of gain): the tail cut a
@@ -375,6 +382,7 @@ private:
     float* out = nullptr;
     bool pattern = false;
     float value = 0.0f;
+    uint64_t watch = 0;  // AQ.8 (schedule.h "Watched taps"): a reducer only displays read, unwatched: nothing reads this
   };
   struct StageRun {
     bool voice = false;
@@ -404,19 +412,29 @@ private:
     float* buf = nullptr;            // a buffer of an earlier stage, or null: the external `ext`
     uint32_t ext = graph::kNone;
     uint32_t inSlot = graph::kNone;  // a global root input: its io().globalIn slot (ProcessContext::inSilent)
-    uint32_t perFrame = 1;           // floats per frame (0: an 8-float pattern)
+    uint32_t perFrame = 1;           // floats per frame: lanes · its oversample factor (0: an 8-float pattern)
+    uint64_t watch = 0;              // AQ.8 (schedule.h "Displays"): 0, or it counts only while one of these is watched
+  };
+  struct SegParam {
+    uint32_t slot = 0;
+    uint64_t watch = 0;              // AQ.8: as SegSource::watch
   };
   struct SegState {
     std::byte* ptr = nullptr;
     graph::SleepStateKind kind = graph::SleepStateKind::Memory;
     uint16_t atom = 0;               // Decay: the dsp::Atom whose state it is (dsp::decayStateSmall)
     uint32_t tail = 0;
-    bool known = false;              // delay: the ring positions below are valid
-    uint32_t scanPos = 0;            // delay: writes before this ring counter are accounted for
-    uint32_t loudPos = 0;            // delay: one past the last write > ε
-    uint32_t nonzeroPos = 0;         // delay: one past the last write ≠ ±0
+    uint32_t factor = 1;             // AQ.23: delay: ring frames per frame of a block (its region's oversample factor)
     bool small = false;              // AU.dsp (L11): found ≤ ε since the segment last woke (its history stays so)
     bool flushed = false;            // AU.dsp: flushed since the segment last woke (exactly its rest value since)
+    // AQ.23: what is known of a delay line's ring (positions in its wrapping write count), looked at from its newest
+    // frame back, a bounded number of frames a block (lookAtDelay): [lo, hi) holds nothing > ε.
+    bool known = false;              // lo … cleanTo are valid (false: a fresh image, transferred or reset state)
+    bool edge = false;               // the frame before lo is > ε: nothing older has to be looked at
+    bool dirty = false;              // [lo, hi) holds something other than ±0 (the flush zeroes the reach)
+    bool flushing = false;           // a flush in progress: the reach is ±0 up to cleanTo
+    uint32_t lo = 0, hi = 0, cleanTo = 0;
+    uint64_t watch = 0;              // AQ.8: as SegSource::watch
   };
   struct SegRun {
     uint32_t stage = 0;
@@ -426,14 +444,21 @@ private:
     bool converges = false;          // AU.dsp: holds a Converged state
     bool settled = false;            // AU.dsp: its other states were flushed before the block that just ran
     bool clean = false;              // PX.3 (X8): its states' small / flushed are all false (nothing to reset on a wake)
-    bool hasDelay = false;           // PX.3 (X8): holds a Delay state (an awake block moves its ring positions)
+    bool hasDelay = false;           // holds a Delay state
+    bool flushing = false;           // AQ.23: asleep, a long delay line's flush not done yet (some of it every block)
+    uint32_t unseen = 0;             // AQ.23: frames its regions ran since its delay lines were last looked at (saturates)
     uint32_t rampLeft = 0;           // AU.dsp (M1): frames its params' ramps still move
     uint32_t* flag = nullptr;        // in aux (the generated code's copy of `skip`)
     uint32_t firstTap = 0, numTaps = 0;  // BR.C: into segTaps_ (its regions' analysis taps)
+    // AQ.8 (schedule.h "Displays"): the watches whose displays move while it is silent (awake while one is watched), and
+    // those of its own taps (watched: one block under silence before it sleeps, which its taps then go on at); whether any
+    // display has to do with it (one that arrives wakes it for a block).
+    uint64_t liveWatch = 0, tapWatch = 0;
+    bool displays = false;
   };
   struct FillRun {
     float* ptr = nullptr;
-    uint32_t perFrame = 1;           // floats per frame (0: an 8-float pattern)
+    uint32_t perFrame = 1;           // floats per frame: lanes · its oversample factor (0: an 8-float pattern)
   };
   bool sleepLayout(const graph::Schedule& s, SleepMode mode);
   bool coneLayout(const graph::Schedule& s, SleepMode mode);  // DQ.1a
@@ -447,7 +472,14 @@ private:
     graph::SleepStateKind kind = graph::SleepStateKind::Memory;
   };
   void decideSleep(uint32_t stage, const ProcessContext& ctx, uint32_t frames) noexcept;
-  bool segmentQuiescent(SegRun& g) noexcept;
+  // AQ.23: a segment's work on its delay lines in one block, in ring frames.
+  struct RingWork {
+    uint32_t left = 0;  // may still be done, besides twice what the block writes into each line
+    uint32_t done = 0;  // was done (SleepStats::delayWork)
+  };
+  bool segmentQuiescent(SegRun& g, uint32_t frames) noexcept;
+  bool lookAtDelay(SegState& st, uint32_t unseen, uint32_t frames, RingWork& work) noexcept;  // its reach is ≤ ε
+  bool flushDelays(SegRun& g, uint32_t frames, RingWork& work) noexcept;                       // every ring's reach is ±0
   // outsSilent: every global out written this block is exactly ±0 (copyGlobalOut's reports; ctx.outSilent is set).
   void sleepReports(ProcessContext& ctx, bool anyVoice, bool outsSilent) noexcept;
 
@@ -574,7 +606,7 @@ private:
   Table<uint8_t> pairable_{rtHeap()};        // per stage
   Table<SegSource> segSources_{rtHeap()};
   Table<SegState> segStates_{rtHeap()};
-  Table<uint32_t> segParams_{rtHeap()};
+  Table<SegParam> segParams_{rtHeap()};
   Table<uint32_t> regionSeg_{rtHeap()};        // per Schedule::regions entry
   Table<uint32_t> regionFillFirst_{rtHeap()};  // per region + 1 sentinel: into fills_
   Table<FillRun> fills_{rtHeap()};

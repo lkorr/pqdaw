@@ -25,6 +25,8 @@
 //    the same formulas) are subtracted as periodic Bernoulli polynomials before the FFT and added back exactly after
 //    it, so the sampled remainder is C2 and its aliasing is negligible. R = frameBakeResolution(spec): 16 for any
 //    single control (≤ −126 dB from a 64× bake over sweeps of every control), raised for combinations.
+//    A SWEEP (AQ.11, FrameSweep below): every dense frame is the ONE cycle at the sweep's position (step 2 at that u),
+//    and the bake gives each its own value of the swept control.
 // 4. `removeDc` zeroes every dense frame's DC (after the bake, which can create DC).
 // 5. Levels: harmonic h of level j is c_h / H(h / len_j) (frameInterpResponse) for h ≤ H_j; an inverse FFT of
 //    len_j points gives the row; eight frames share one transform (four AVX2 lanes × real and imaginary). With
@@ -117,6 +119,30 @@ struct FrameBake {
   Shaping shaping() const noexcept { return {warpMode, warp, fold, sync, pd, drive, bias}; }
 };
 
+// AQ.11: a table SWEPT over one control of the value stage. Dense frame d is the cycle at `position` with the control at
+// d / (F − 1) of its range (fold and drive 0 … 1, bias −1 … 1); the bake's own value of it is not read, its other
+// controls apply to every frame. Read with the control as the frame position (0 … 1 over that range), it plays a control
+// that moves at audio rate for the price of a table read: what each value of it sounds like was baked band-limited, so
+// nothing is oversampled (pq/meta/wavetable.h "Swept").
+//   Between two frames the reader blends linearly. Every harmonic of a folded wave is a smooth function of θ = 12π·fold,
+//   so the blend is off by at most (Δθ)²/8 of it, Δθ = 12π / (F − 1): −51 dB at the peak, −55 dB in power, with 256
+//   frames; only in the wave's own harmonics, and nothing at the frames themselves. A static drive on top multiplies the
+//   error by about 1 + g² (audible from drive ½ on), a static fold under a swept bias by its θ: whoever builds one keeps
+//   the other controls of the value stage at 0. kSweepFrames…: what keeps each control alone below −55 dB (the drive and
+//   the bias: −65 and −80 dB).
+enum class SweepControl : uint8_t { None, Fold, Drive, Bias };
+struct FrameSweep {
+  SweepControl control = SweepControl::None;
+  float position = 0;  // [0, 1]: where on the keyframes its cycle is
+  bool active() const noexcept { return control != SweepControl::None; }
+};
+inline constexpr uint32_t kSweepFramesFold = 256;
+inline constexpr uint32_t kSweepFramesDrive = 64;
+inline constexpr uint32_t kSweepFramesBias = 65;  // odd: a frame at bias 0 exactly (its normalisation has a corner there)
+inline constexpr uint32_t sweepFrames(SweepControl c) noexcept {
+  return c == SweepControl::Fold ? kSweepFramesFold : c == SweepControl::Drive ? kSweepFramesDrive : kSweepFramesBias;
+}
+
 struct FrameTableSpec {
   std::span<const Keyframe> keyframes;  // 1 … 256
   std::span<const GapMode> gaps;        // keyframes − 1 entries, or empty (all Spectral)
@@ -130,7 +156,11 @@ struct FrameTableSpec {
   // allocated with them). Step 5 writes, per level, the rows of P (harmonics c_h / (2πih), pre-emphasised like the
   // value rows), the frame's DC and the level's value at phase 0.
   bool antiderivative = false;
+  FrameSweep sweep;  // AQ.11: none, or what the dense frames run over (not with `antiderivative`)
+  bool baked() const noexcept { return bake.active() || sweep.active(); }
 };
+// AQ.11: the bake of dense frame d (< denseFrames): the spec's, with a sweep's control at the frame's value.
+FrameBake frameBakeAt(const FrameTableSpec& spec, uint32_t d) noexcept;
 
 // The bake resolution actually used: spec.bakeResolution, doubled (up to kMaxAutoBakeResolution, never above what
 // was asked for when that is higher) while M = 2048·R is below twice the composed read's estimated bandwidth

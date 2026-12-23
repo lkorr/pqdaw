@@ -74,6 +74,11 @@ EditResult setDeviceGroup(const Project& p, IdSource& ids, const DeviceLibrary* 
 // it and the wires among them that went are put back. Joining round a block never wires a block onto itself. One step.
 EditResult setDevicesGroup(const Project& p, IdSource& ids, const DeviceLibrary* lib, std::span<const DeviceId> devices,
                            DeviceId group);
+// The circuit's drop of blocks on another track: those that are not on `toTrack` go there, off their paths (takeOffPath: the
+// neighbours joined), their other wires kept; a group takes its members along. AQ.13: a member of a group that stays
+// leaves it first (setDevicesGroup: a block and its group are on one track, so its move was refused). One step.
+EditResult moveDevicesToTrack(const Project& p, IdSource& ids, const DeviceLibrary* lib, std::span<const DeviceId> devices,
+                              TrackId toTrack);
 
 // ---- Devices (T4.1; QUESTIONS Q129) -----------------------------------------------------------------------
 // Each builder is one Batch = one undo step. Device kinds come from the catalog entry (devices.h). TX.all-free: on a

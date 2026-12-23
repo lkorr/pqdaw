@@ -604,6 +604,40 @@ TEST_CASE("jit: steady frames — a settled envelope loop fills its frames with 
   CHECK(cs.maxVsInterp == 0.0);
 }
 
+// AQ.21 (audit jit-4): an op of the loop writes over its own input (1 - d over d), and the first frame's store came before the
+// scan read that input's first frame: where all eight lanes stepped at a block's second frame from the value the store
+// had left, the block was taken for steady and the step came a block late (audit: 1 of 64 release positions).
+TEST_CASE("jit: steady frames — an input written in place is compared as it was (AQ.21)") {
+  const Compiled c = compileText(R"(patch SteadyInPlace {
+  out y : audio voice
+  d  = delay(gate_to_real(voice.gate), 48smp, 96smp)
+  e1 = z1(e1 + (d - e1) * 0.5)
+  e2 = z1(e2 + (d * 0.25 - e2) * 0.3)
+  e3 = z1(max(e3 * 0.9, d * 0.75))
+  k  = 1 - d
+  y  = exp((e1 + e2 + e3) * 0.1) * 0.3 + exp(k) * 0.1
+}
+)");
+  jit::CompileStats st;
+  REQUIRE(compiler().compile(c.sched, {}, &st).ok());
+  CHECK(st.steadyLoops >= 1);
+  for (const uint32_t block : {64u, 256u}) {
+    for (const uint32_t edge : {0u, 1u, 2u, block - 1}) {  // the frame of a block on which the delayed gate falls
+      CAPTURE(block);
+      CAPTURE(edge);
+      const uint32_t on = 1024 + edge - 48;
+      Setup s(c, 8, 0);
+      s.gateAt = [on](uint32_t, uint64_t t) { return t < on; };
+      const InterpRun want = runInterp(s, 2048, block);
+      const InterpRun got = runInterp(s, 2048, block, 1024, jitBuilder());
+      REQUIRE(want.error.empty());
+      REQUIRE(got.error.empty());
+      REQUIRE(want.streams.size() == got.streams.size());
+      for (const auto& [key, stream] : want.streams) CHECK(got.streams.at(key) == stream);
+    }
+  }
+}
+
 // OP.5: a stage starts with the kernel calls that are ready, so what leads into a per-sample loop (an oscillator's
 // phase that reads a call) and what reads the loop are inline ops next to it, in Block regions that also hold calls.
 // The loop's chain takes those ops (codegen.h "Chains"): they run in its loop over frames.

@@ -48,9 +48,24 @@ __forceinline void rows6(const float* d, __m128i idx, __m128 (&r)[6]) noexcept {
   for (int q = 0; q < 6; ++q) r[q] = _mm_load_ss(p + q);
 }
 
+// AQ.1: kInterp with each coefficient repeated for 8 lanes, so an FMA takes it as its memory operand. (As set1 of the
+// scalar MSVC loads each of the 18 into a register first: a tenth of the live Wavetable's samples sat on those.)
+struct alignas(32) InterpLanes {
+  float c[3][6][8];
+};
+constexpr InterpLanes makeInterpLanes() noexcept {
+  InterpLanes r{};
+  for (int d = 0; d < 3; ++d)
+    for (int n = 0; n < 6; ++n)
+      for (int l = 0; l < 8; ++l) r.c[d][n][l] = kInterp[d][n];
+  return r;
+}
+inline constexpr InterpLanes kInterpLanes = makeInterpLanes();
+
 __forceinline __m256 coef(int n, __m256 a0, __m256 a1, __m256 a2) noexcept {
-  return _mm256_fmadd_ps(_mm256_set1_ps(kInterp[2][n]), a2,
-                         _mm256_fmadd_ps(_mm256_set1_ps(kInterp[1][n]), a1, _mm256_mul_ps(_mm256_set1_ps(kInterp[0][n]), a0)));
+  return _mm256_fmadd_ps(a2, _mm256_load_ps(kInterpLanes.c[2][n]),
+                         _mm256_fmadd_ps(a1, _mm256_load_ps(kInterpLanes.c[1][n]),
+                                         _mm256_mul_ps(a0, _mm256_load_ps(kInterpLanes.c[0][n]))));
 }
 __forceinline __m128 coef(int n, __m128 a0, __m128 a1, __m128 a2) noexcept {
   return _mm_fmadd_ps(_mm_set1_ps(kInterp[2][n]), a2,

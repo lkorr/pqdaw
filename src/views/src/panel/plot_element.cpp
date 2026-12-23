@@ -98,7 +98,7 @@ public:
   void paintLive(ui::FacePainter& p, const ElementEnv& env) override {
     const ui::Theme& th = *env.theme;
     if (env.target != nullptr && !env.ghost) {
-      painted_ = MetaFace::clockNow();
+      probe_.seen(MetaFace::clockNow());
       hold(*env.target);
       refresh(*env.target);
     }
@@ -178,12 +178,19 @@ public:
       letGo();
       return true;
     }
-    if (MetaFace::clockNow() - painted_ > 0.5) {  // not painted lately: hidden
+    // AQ.9: (an output that stood still for half a second was taken for a hidden plot, and the dot stayed there when it
+    // moved again.)
+    const PaintProbe::Seen seen = probe_.poll(MetaFace::clockNow());
+    if (seen == PaintProbe::Seen::Hidden) {
       letGo();
       return false;
     }
-    return read();
+    return read() || seen == PaintProbe::Seen::Ask;
   }
+  void setShown(bool shown) override {  // off the screen: the taps go at once (the next paint takes them again)
+    if (!shown) letGo();
+  }
+  void stillShown() override { probe_.seen(MetaFace::clockNow()); }
   bool animating() const noexcept override { return held_ && (!settled_ || !traces_.empty()); }
   uint64_t liveKey(const PanelTarget& /*t*/) const override { return kAnyChange; }
   void describe(const PanelTarget& /*t*/, std::string& title, std::string& body) const override {
@@ -356,8 +363,7 @@ private:
       feed_->acquire(devices::kWantScope);
       feed_->addWaker(this, [this] {
         settled_ = false;
-        if (host_ != nullptr)
-          if (ui::Widget* w = host_->hostWidget()) w->requestFrame();
+        if (host_ != nullptr) host_->wakePoll();
       });
     }
     held_ = true;
@@ -525,7 +531,7 @@ private:
   uint64_t voiceOrder_ = 0;
   mutable Reader reader_;
   bool held_ = false, settled_ = true;
-  double painted_ = 0.0;
+  PaintProbe probe_;
   uint64_t end_ = 0;
   std::vector<float> x_, y_;
   double liveX_ = std::numeric_limits<double>::quiet_NaN(), liveY_ = std::numeric_limits<double>::quiet_NaN();

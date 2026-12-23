@@ -1239,7 +1239,9 @@ private:
   NoteColours colours_{};
   std::vector<uint8_t> scaleMask_;
   mutable std::unordered_map<uint32_t, const doc::Note*> noteCache_;  // findNote's answers for noteCacheFor_
-  mutable const doc::NoteClip* noteCacheFor_ = nullptr;
+  // AQ.21 (audit views-timeline-14): the caches below that point into a clip hold the clip they are for: by its bare address
+  // a new clip in the freed one's memory looked like the same.
+  mutable doc::ClipPtr noteCacheFor_;
   mutable std::unordered_map<uint32_t, const doc::Note*> anchorIndex_;
   mutable bool anchorIndexValid_ = false;
   // VP.1: a MIDI clip's key → pitch map (the track's note input in the clip's tuning): what each key sounds at (the
@@ -1339,7 +1341,7 @@ private:
   doc::JiGroupId hoverGroup_;
   // The path cache (pathOf).
   struct PathCache {
-    const doc::NoteClip* clip = nullptr;
+    doc::ClipPtr clip;
     const void* timeline = nullptr;
     uint64_t tuningGen = 0;
     bool resolved = false;
@@ -1367,7 +1369,7 @@ private:
   bool previewTouches(const doc::Note& n) const;
   void touchPreview();  // curvePreview_ / warpPreview_ changed: the preview paths go (previewGen_)
   mutable std::vector<GroupInfo> groupInfos_;
-  mutable const doc::NoteClip* groupInfosFor_ = nullptr;
+  mutable doc::ClipPtr groupInfosFor_;
   mutable uint64_t groupInfosGen_ = 0;
   mutable std::string groupInfosTuning_;
   mutable std::vector<CurveHandle> handleScratch_;
@@ -1382,7 +1384,7 @@ private:
   HoverPart hoverPart_;
   std::optional<ui::Vec2> hoverPartPos_;  // the pointer's last position over the note area (none: outside)
   std::shared_ptr<RollState*> self_;
-  mutable const doc::NoteClip* vfClip_ = nullptr;  // virtualFundamental() cache (per clip snapshot)
+  mutable doc::ClipPtr vfClip_;  // virtualFundamental() cache (per clip snapshot)
   mutable std::optional<tuning::Rational> vf_;
   // T7.13: the same snapshot's JI group numbers ((note id, its number), sorted by id; the anchors' ids, sorted), and
   // the active group for the current selection (activeJiGroup()).

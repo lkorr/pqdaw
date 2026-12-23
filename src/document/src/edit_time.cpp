@@ -4,6 +4,7 @@
 
 #include "edit_common.h"
 #include "pq/document/edit_tracks.h"
+#include "pq/document/groove.h"
 
 namespace pq::doc::ops {
 
@@ -356,6 +357,66 @@ void editSignatures(const Project& p, const TimeEdit& teIn, Batch& out) {
   if (!same) out.commands.push_back(SetTimeSignatures{std::move(clean)});
 }
 
+// ---- Grooves (AQ.13) ---------------------------------------------------------------------------------------------
+// The sections of every groove (disabled ones too) move with what they shape: each note keeps its place in its cycle.
+// A section is whole cycles, so one that the edit cuts continues as one section where the cycles still fit (the time
+// put in or taken out is whole cycles), else as one on each side of the seam, without the cycle the seam cuts. Time
+// inserted inside a section is in it (as the tempo and the envelopes hold on through it).
+
+void editGrooves(const Project& p, const TimeEdit& te, Batch& out) {
+  struct Run {  // [start, end) after the edit, its cycles counted from `origin`
+    Ticks start, end, origin;
+  };
+  for (const GrooveSlotPtr& slot : *p.grooves) {
+    std::vector<GrooveSection> next;
+    next.reserve(slot->sections.size() + 1);
+    for (const GrooveSection& s : slot->sections) {
+      const Ticks a = s.range.start, e = s.range.end, P = grooveLayersPeriod(s.groove);
+      std::vector<Run> runs;
+      auto part = [&](Ticks from, Ticks to, Ticks by) {  // the section's part of the old [from, to), moved
+        from = std::max(from, a), to = std::min(to, e);
+        if (from < to) runs.push_back({from + by, to + by, a + by});
+      };
+      switch (te.op) {
+        case TimeOp::Insert:
+          if (a < te.a && te.a < e) {
+            // The cycle the seam cuts plays out into the gap and starts again before its end, when both fit in there.
+            const Ticks cut = te.a - (te.a - a) % P;
+            const bool fits = te.len >= P || cut == te.a;
+            runs.push_back({a, fits ? cut + te.len : te.a, a});
+            runs.push_back({fits ? cut + te.len : te.a + te.len, e + te.len, a + te.len});
+          } else {
+            part(a, e, a >= te.a ? te.len : 0);
+          }
+          break;
+        case TimeOp::Delete:
+          part(a, te.a, 0);
+          part(te.b, e, -te.len);
+          break;
+        case TimeOp::Duplicate:
+          part(a, te.b, 0);
+          part(te.a, te.b, te.len);
+          part(te.b, e, te.len);
+          break;
+      }
+      for (size_t i = 0; i < runs.size(); ++i) {
+        Run r = runs[i];
+        while (i + 1 < runs.size() && runs[i + 1].start == r.end && (runs[i + 1].origin - r.origin) % P == 0) r.end = runs[++i].end;
+        r.start = std::max<Ticks>(r.start, 0);  // (a section starts at or after 0)
+        // Whole cycles inside: the first one that starts in it, the last one that ends in it.
+        const Ticks in = (r.start - r.origin) % P, over = (r.end - r.origin) % P;
+        const Ticks start = r.start + (in > 0 ? P - in : -in), end = r.end - (over < 0 ? over + P : over);
+        if (start < end) next.push_back({{start, end}, s.groove, s.warpsAutomation});
+      }
+    }
+    std::sort(next.begin(), next.end(), [](const GrooveSection& x, const GrooveSection& y) { return x.range.start < y.range.start; });
+    if (next == slot->sections) continue;
+    GrooveSlot g = *slot;
+    g.sections = std::move(next);
+    out.commands.push_back(SetGroove{std::move(g)});
+  }
+}
+
 // ---- All of it ---------------------------------------------------------------------------------------------------
 
 EditResult timeEdit(const Project& p, IdSource& ids, const TimeEdit& te, std::string label) {
@@ -381,6 +442,7 @@ EditResult timeEdit(const Project& p, IdSource& ids, const TimeEdit& te, std::st
   editPunch(p, te, b);  // T6.1
   editTempo(p, te, b);
   editSignatures(p, te, b);
+  editGrooves(p, te, b);
   return e;
 }
 

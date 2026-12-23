@@ -30,8 +30,13 @@ int32_t PluginList::itemOf(std::string_view format, std::string_view uid) const 
 }
 
 PluginList buildPluginList(std::vector<doc::PluginRef> refs) {
+  return buildPluginList(std::make_shared<const std::vector<doc::PluginRef>>(std::move(refs)));
+}
+
+PluginList buildPluginList(std::shared_ptr<const std::vector<doc::PluginRef>> refs) {
   PluginList out;
-  out.refs = std::move(refs);
+  out.list = std::move(refs);
+  if (out.list) out.refs = *out.list;
   // Merge by (kind, folded vendor, folded name): one pass over the refs sorted by that key; a second ref in a format the
   // item already has is ignored (the first one stays).
   struct Key {
