@@ -909,6 +909,13 @@ SPEC §15 (2026-10-21, M1 review H6): the compile unit is the track, not the pro
   `FreezeService`s share: a trim or Clear asks every one of them before it deletes a file, a file is claimed while it is
   written (two tabs with copies of one project render to the same name), and its lock is held from a cache hit until that
   file counts as used.
+  The strip (TB.6; `src/views/src/shell/tab_strip.h`, a child of `MenuBar`, only when the context has a `ProjectTabs`):
+  each project's tree has its own, all of them `ProjectTabs::Listener`s, told after an open, close, switch, rename or
+  change of the unsaved mark. `ShellApp::drainOsDrags`: a dropped project folder or project.pqd opens in a tab wherever it
+  lands but on the browser (there a folder becomes a place).
+- **Graphics driver starts one at a time** (TB.5; `pq::ui::gpuDriverStart()`, pq/ui/gpu.h): NVIDIA's Vulkan and D3D11
+  drivers can deadlock when both start at once. `GpuContext::create` and the D3D11 device of the plugin editors' capture
+  (`CaptureDevice::createAsync`) hold this mutex while they create their device; so must anything new that creates one.
 - **Engine swap** (TB.2, docs/plans/TB.md; `AudioOutput::swapEngine` / `waitSwapped`, tests/app/test_engine_swap.cpp;
   caller: `AudioDeviceManager::retarget`, TB.5): another project's engine under the running stream, without a driver
   restart or a pre-roll. The control thread gives the next engine the worker pool, the stream's latencies and the wake
