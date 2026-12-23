@@ -6,6 +6,7 @@ pq_add_module(pq_app
     src/audio_commands.cpp
     src/play_command.cpp
     src/shell_app.cpp
+    src/project_tab.cpp  # TB.3: one open project of the window (its link, context, views and services)
     src/sim_transport.cpp
     src/startup.cpp
     src/pipeline_cache.cpp

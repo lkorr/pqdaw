@@ -5854,7 +5854,7 @@ Choice: (a) for now (most reversible; the total CPU is what the rule asks about 
 - Options: (a) as is; (b) a solo elsewhere also closes a track's Send X blocks, as its sends: one smoothed gain per block,
   no recompile; mute keeps leaving them open.
 - Recommendation: (b). A Return X's stem would still lack the other tracks' sends: that is what a solo pass means.
-- Choice: none yet; nothing changed for this.
+- Choice: (b) (user, 2026-12-23). Done in FZ.6.
 
 ## Q?-FZ.5-b · Flatten with a Send X block
 - Context: a Send X after the instrument needs the track's notes, which Flatten removes. Flatten used to drop the block
