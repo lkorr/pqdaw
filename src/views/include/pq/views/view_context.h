@@ -46,6 +46,7 @@
 #include "pq/ui/actions.h"
 #include "pq/ui/keymap_file.h"
 #include "pq/ui/theme_parts.h"
+#include "pq/views/clipboards.h"
 #include "pq/views/computer_keyboard.h"
 #include "pq/views/export/export_port.h"
 #include "pq/views/transport_port.h"
@@ -634,13 +635,20 @@ public:
   // AQ.7: one clipboard for the circuit and the Device view: the blocks, and which of them stand in series
   // (deviceClipboard: what the Device view pastes on a path).
   // TB.1: taken with it: the document it came from, and what its plugins were set to (their live states).
+  // TB.9: ... and the samples it plays. One for all open projects (pq/views/clipboards.h): setClipboards, before the
+  // first copy; without it a context has its own.
   void setBlockClipboard(doc::DeviceSet blocks);
-  const doc::BlockSet& blockClipboard() const noexcept { return blockClipboard_.blocks; }
-  const doc::DeviceSet& deviceClipboard() const noexcept { return blockClipboard_; }
-  bool blockClipboardHere() const noexcept { return blockClipboardDoc_ == store_.serial(); }  // copied in the open document
-  // TB.1: why it cannot be pasted into the open document ("": it can): copied in another one, and it plays samples,
-  // which it names by an id of that document's table.
-  std::string blockPasteProblem() const;
+  const doc::BlockSet& blockClipboard() const noexcept { return clipboards_->blocks.set.blocks; }
+  const doc::DeviceSet& deviceClipboard() const noexcept { return clipboards_->blocks.set; }
+  bool blockClipboardHere() const noexcept { return clipboards_->blocks.document == store_.serial(); }  // copied in the open document
+  // TB.9: `make`'s edit pasting the clipboard's blocks into the open document. Copied in another project, they come with
+  // the samples they play (found in this project's table or added to it, in the same undo step; a recording of an unsaved
+  // project goes into this one's recordings), a Send X / Return X naming no return. `note`: what the status line adds
+  // about that ("": nothing). The plugins' states are seeded: dispatch the edit next.
+  using PasteBlocksFn = std::function<doc::ops::EditResult(const doc::Project&, const doc::DeviceSet&)>;
+  doc::ops::EditResult pasteBlockClipboard(const PasteBlocksFn& make, std::string* note = nullptr);
+  void setClipboards(std::shared_ptr<Clipboards> c) { clipboards_ = std::move(c); }
+  Clipboards& clipboards() noexcept { return *clipboards_; }
   // KB.help2: the piano roll's help window, per session (RollHelpView).
   RollHelpView& rollHelpView() noexcept { return rollHelp_; }
   const RollHelpView& rollHelpView() const noexcept { return rollHelp_; }
@@ -1424,9 +1432,8 @@ private:
   ExportPort* exportPort_ = nullptr;  // EX.2
   RenderEditPort* renderEdits_ = nullptr;  // FZ.4
   const doc::DeviceLibrary* devices_ = nullptr;
-  doc::DeviceSet blockClipboard_;  // GU.2, AQ.7
-  uint64_t blockClipboardDoc_ = 0;  // TB.1: DocumentStore::serial
-  std::vector<std::pair<doc::DeviceId, std::vector<uint8_t>>> blockClipboardPlugins_;  // TB.1: by the ids it has there
+  std::shared_ptr<Clipboards> clipboards_ = std::make_shared<Clipboards>();  // GU.2, AQ.7, TB.9
+  Result<std::string> placeTake(const std::string& path) const;  // TB.9: a carried recording into this project's own
   RollHelpView rollHelp_;         // KB.help2
   ClipEditorOpener clipEditorOpener_;    // PR.1
   SampleZoom* sampleZoom_ = nullptr;     // ZW.1

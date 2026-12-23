@@ -114,6 +114,7 @@ Result<std::unique_ptr<ProjectTab>> ProjectTab::create(const AppServices& app, u
   ctx.setExportPort(t->export_.get());
   ctx.setFileDialogs(app.dialogs);
   ctx.setProjectTabs(app.tabs);  // TB.5
+  if (app.clipboards) ctx.setClipboards(app.clipboards);
   if (app.applyTheme) ctx.setThemeApplier(app.applyTheme);
   // T5.8: background work (Collect All and Save's copy) comes back to the UI thread as a user event.
   ctx.setUiPoster(t->poster());

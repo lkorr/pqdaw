@@ -476,20 +476,54 @@ void ViewContext::pluginStateChanged() {
 }
 
 void ViewContext::setBlockClipboard(doc::DeviceSet blocks) {
-  blockClipboard_ = std::move(blocks);
-  blockClipboardDoc_ = store_.serial();
-  blockClipboardPlugins_.clear();
-  for (const doc::DevicePtr& d : blockClipboard_.blocks.devices)
+  BlockClipboard c;
+  c.set = std::move(blocks);
+  c.document = store_.serial();
+  std::vector<uint32_t> samples;
+  const auto& nudges = store_.view().patchNudges;
+  for (const doc::DevicePtr& d : c.set.blocks.devices) {
     if (d->plugin)
-      if (std::vector<uint8_t> s = pluginStateOf(d->id); !s.empty()) blockClipboardPlugins_.emplace_back(d->id, std::move(s));
+      if (std::vector<uint8_t> s = pluginStateOf(d->id); !s.empty()) c.plugins.emplace_back(d->id, std::move(s));
+    doc::metaSamplesOf(*d, samples);
+    if (const auto it = nudges.find(d->id.value); it != nudges.end() && it->second.scale != 1.0f)
+      c.scales.emplace_back(d->id.value, it->second.scale);
+  }
+  c.samples = doc::carrySamples(*doc(), samples, sampleRes_, projectDir_);
+  clipboards_->keepTakes(c.samples, unsaved_.root);
+  clipboards_->blocks = std::move(c);
+  clipboards_->sweep();
 }
 
-std::string ViewContext::blockPasteProblem() const {
-  if (blockClipboardHere()) return {};
-  std::vector<uint32_t> samples;
-  for (const doc::DevicePtr& d : blockClipboard_.blocks.devices) doc::metaSamplesOf(*d, samples);
-  if (samples.empty()) return {};
-  return "Paste: copied in another project, whose samples these blocks play (samples cannot be pasted between projects yet)";
+Result<std::string> ViewContext::placeTake(const std::string& path) const {
+  const std::string dir = projectDir_.empty() ? unsavedRecordingDir_ : projectDir_ + "/samples/recorded";
+  if (dir.empty()) return Error{ErrorCode::NotFound, "this project has no folder for the recording these blocks play", {}};
+  return linkOrCopy(path, dir);
+}
+
+doc::ops::EditResult ViewContext::pasteBlockClipboard(const PasteBlocksFn& make, std::string* note) {
+  const BlockClipboard& c = clipboards_->blocks;
+  doc::ops::EditResult e = [&]() -> doc::ops::EditResult {
+    if (blockClipboardHere()) return make(*doc(), c.set);
+    const Result<doc::AdoptedSamples> samples = doc::adoptSamples(*doc(), store_.ids(), c.samples, sampleRes_, projectDir_,
+                                                                  [this](const std::string& path) { return placeTake(path); });
+    if (!samples) return samples.error();
+    uint32_t unbound = 0;
+    doc::DeviceSet set = c.set;
+    set.blocks = doc::rehomeBlocks(c.set.blocks, samples->ids, &unbound);
+    const Result<doc::Snapshot> with = doc::withSamples(doc(), samples->added);
+    if (!with) return with.error();
+    doc::ops::EditResult made = make(**with, set);
+    if (!made) return made;
+    if (note != nullptr) {
+      if (!samples->added.empty())
+        *note = std::to_string(samples->added.size()) + (samples->added.size() == 1 ? " sample" : " samples") + " added to the project";
+      if (unbound > 0)
+        *note += (note->empty() ? "" : "; ") + std::string(unbound == 1 ? "a Send / Return block has" : "Send / Return blocks have") + " no return track yet";
+    }
+    return doc::ops::withSamplesFirst(std::move(*made), samples->added);
+  }();
+  if (e) seedPastedPlugins(*e);
+  return e;
 }
 
 void ViewContext::seedPluginCopies(const doc::ops::Edit& e) const {
@@ -498,7 +532,7 @@ void ViewContext::seedPluginCopies(const doc::ops::Edit& e) const {
 }
 
 void ViewContext::seedPastedPlugins(const doc::ops::Edit& e) const {
-  for (const auto& [id, state] : blockClipboardPlugins_)
+  for (const auto& [id, state] : clipboards_->blocks.plugins)
     for (const auto& [from, to] : e.copies)
       if (from == id) seedPluginState(to, state);
 }

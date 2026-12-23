@@ -27,6 +27,7 @@
 #   set(PQ_VIEWS_<SUBTREE>_SOURCES src/<subtree>/a.cpp ...)   # paths relative to this directory
 # which is included below once it exists.
 set(PQ_VIEWS_SOURCES
+  src/clipboards.cpp  # TB.9
   src/view_context.cpp
   src/common/menu_help.cpp  # SW.U3: the stock menu entries' hover help (pq/views/menu_help.h)
   src/common/groove_editor.cpp  # GR.7: the groove editor (the roll's Groove lane, GR.8's arrangement strip)

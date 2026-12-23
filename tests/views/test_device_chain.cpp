@@ -6,6 +6,8 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -17,11 +19,13 @@
 #include "pq/document/main_path.h"
 #include "pq/document/modules_instruments.h"
 #include "pq/document/racks.h"
+#include "pq/document/samples.h"
 #include "pq/ui/controls.h"
 #include "pq/ui/gpu.h"
 #include "pq/ui/image.h"
 #include "pq/ui/overlay.h"
 #include "pq/ui/test_driver.h"
+#include "pq/views/clipboards.h"
 #include "pq/views/device_chain/device_chain.h"
 #include "pq/views/panel/block_frame.h"
 #include "pq/views/fake_transport.h"
@@ -33,6 +37,7 @@
 using namespace pq;
 using namespace pq::ui;
 using namespace pq::views;
+namespace fs = std::filesystem;
 
 namespace {
 
@@ -508,7 +513,8 @@ TEST_CASE("device view (TB.1, real dispatch): a pasted plugin starts as the orig
   CHECK(seeded[1].second == std::vector<uint8_t>{9});
   u.ctx.setPluginStateHooks({}, {});
 
-  // Another project (the same ids): the plugin comes over, a Sampler does not.
+  // Another project (the same ids): the plugin comes over, a Sampler too (TB.9; one whose sample its own project does not
+  // know plays none, not whatever has that id here).
   const auto another = [&] {
     u.ctx.store().reset(u.ctx.doc());
     u.ctx.setSelectedTrack(u.keys);
@@ -516,17 +522,99 @@ TEST_CASE("device view (TB.1, real dispatch): a pasted plugin starts as the orig
   };
   another();
   const size_t n = u.chain(u.keys).size();
-  CHECK(u.ctx.blockPasteProblem().empty());
   CHECK(u.view().paste());
   CHECK(u.chain(u.keys).size() == n + 1);
   doc::IdSource local;
   doc::SamplerOptions o;
   o.sample = 1;
   u.ctx.setBlockClipboard(doc::ops::deviceSetOf(doc::samplerBlocks(local, o)));
-  CHECK(u.ctx.blockPasteProblem().empty());
   another();
-  const doc::Snapshot before = u.ctx.doc();
-  CHECK_FALSE(u.view().paste());
-  CHECK(u.ctx.doc() == before);
-  CHECK(u.ctx.status().find("another project") != std::string::npos);
+  CHECK(u.view().paste());
+  std::vector<uint32_t> played;
+  for (const doc::DevicePtr& d : u.track(u.keys).devices) doc::metaSamplesOf(*d, played);
+  CHECK(played.empty());
+}
+
+// TB.9: two projects open side by side share the clipboard.
+TEST_CASE("device view (TB.9, real dispatch): a Sampler copied in one project is pasted in another with its sample; the first may be "
+          "closed; a take of an unsaved project comes along") {
+  const fs::path home = fs::temp_directory_path() / "pq_test_carry_views";
+  fs::remove_all(home);
+  for (const char* d : {"a/unsaved/1", "b/unsaved/2", "files"}) fs::create_directories(home / d);
+  const auto u8 = [](const fs::path& p) {
+    const std::u8string s = p.generic_u8string();
+    return std::string(s.begin(), s.end());
+  };
+  std::ofstream(home / "files" / "kick.wav", std::ios::binary) << "kick, as bytes";
+  std::ofstream(home / "a/unsaved/1/take.wav", std::ios::binary) << "a take, as bytes";
+  auto shared = std::make_shared<Clipboards>();
+  shared->setFolder(u8(home / "s" / "cache" / "clipboard"));
+  auto unsavedIn = [&](ViewContext& c, const char* root, const char* dir) {
+    ViewContext::UnsavedRecordings un;
+    un.root = u8(home / root);
+    un.current = u8(home / root / dir);
+    c.setUnsavedRecordings(un);
+    c.setClipboards(shared);
+  };
+  const auto probe = [](std::string_view) -> Result<doc::SampleProbe> { return doc::SampleProbe{4800, 48000.0, 1}; };
+  Ui b;
+  unsavedIn(b.ctx, "b/unsaved", "2");
+  // b has other samples: the ids do not agree.
+  for (const char* n : {"x.wav", "y.wav"}) {
+    std::ofstream(home / "files" / n, std::ios::binary) << n;
+    auto r = doc::makeSampleRef(b.ctx.store().ids(), u8(home / "files" / n), {}, probe);
+    REQUIRE(r.ok());
+    REQUIRE(b.ctx.store().dispatch(doc::AddSample{*r}).ok());
+  }
+  auto a = std::make_unique<Ui>();
+  unsavedIn(a->ctx, "a/unsaved", "1");
+  std::vector<uint32_t> ids;
+  for (const fs::path& f : {home / "files" / "kick.wav", home / "a/unsaved/1/take.wav"}) {
+    auto r = doc::makeSampleRef(a->ctx.store().ids(), u8(f), {}, probe);
+    REQUIRE(r.ok());
+    REQUIRE(a->ctx.store().dispatch(doc::AddSample{*r}).ok());
+    ids.push_back(r->id.value);
+  }
+  const auto paste = [&](uint32_t sample) {
+    doc::SamplerOptions o;
+    o.sample = sample;
+    a->ctx.setBlockClipboard(doc::ops::deviceSetOf(doc::samplerBlocks(a->ctx.store().ids(), o)));
+    b.ctx.setSelectedTrack(b.keys);
+    b.d.tree().layoutNow();
+    const size_t undo = b.ctx.store().history().cursor();
+    REQUIRE(b.view().paste());
+    CHECK(b.ctx.store().history().cursor() == undo + 1);
+    std::vector<uint32_t> played;
+    for (const doc::DevicePtr& d : b.track(b.keys).devices) doc::metaSamplesOf(*d, played);
+    REQUIRE_FALSE(played.empty());
+    const doc::SampleRef* r = doc::findSample(*b.ctx.doc(), doc::SampleId{played.back()});
+    REQUIRE(r != nullptr);
+    return *r;
+  };
+  // A file somewhere: referenced there. Pasted twice it is one entry.
+  const size_t table = doc::samplesOf(*b.ctx.doc()).size();
+  const doc::SampleRef kick = paste(ids[0]);
+  CHECK(kick.displayName == "kick");
+  CHECK(fs::equivalent(fs::path(std::u8string(kick.path.begin(), kick.path.end())), home / "files" / "kick.wav"));
+  CHECK(b.ctx.status() == "Pasted: 1 sample added to the project");
+  CHECK(paste(ids[0]).id == kick.id);
+  CHECK(doc::samplesOf(*b.ctx.doc()).size() == table + 1);
+  // A take: this project's own copy, whatever becomes of the other project.
+  a->ctx.setBlockClipboard({});
+  doc::SamplerOptions o;
+  o.sample = ids[1];
+  a->ctx.setBlockClipboard(doc::ops::deviceSetOf(doc::samplerBlocks(a->ctx.store().ids(), o)));
+  a.reset();
+  fs::remove_all(home / "a");
+  REQUIRE(b.view().paste());
+  const doc::SampleRef take = doc::samplesOf(*b.ctx.doc()).back();
+  CHECK(take.displayName == "take");
+  CHECK(fs::exists(home / "b/unsaved/2/take.wav"));
+  CHECK(fs::equivalent(fs::path(std::u8string(take.path.begin(), take.path.end())), home / "b/unsaved/2/take.wav"));
+  // The clipboard's own link goes with the entry.
+  CHECK(fs::exists(home / "s"));
+  b.ctx.setBlockClipboard({});
+  CHECK_FALSE(fs::exists(home / "s"));
+  std::error_code ec;
+  fs::remove_all(home, ec);
 }

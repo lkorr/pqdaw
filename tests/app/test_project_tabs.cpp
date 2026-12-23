@@ -20,6 +20,7 @@
 #include "pq/app/autosave.h"
 #include "pq/app/user_settings.h"
 #include "pq/document/commands.h"
+#include "pq/document/edit_devices.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/app/sim_transport.h"
 #include "pq/ui/input.h"
@@ -419,6 +420,39 @@ TEST_CASE("TB.5 tabs: what a closed project's services posted does not run; what
     a.app->closeNow(a.app->front().id());
   }
   CHECK(a.app->tabCount() == 1);
+}
+
+TEST_CASE("TB.9 tabs: blocks copied in one tab are pasted in another, also after the first was closed") {
+  App a;
+  const std::string one = a.saved("One");
+  a.app->openTab(one);
+  a.pump();
+  const doc::Track* t = nullptr;
+  doc::forEachTrack(*a.ctx().doc(), [&](const doc::Track& x, const doc::Track*) { if (x.name == "One") t = &x; });
+  REQUIRE(t != nullptr);
+  auto add = doc::ops::addDevice(*a.ctx().doc(), a.ctx().store().ids(), t->id, std::string(doc::kValueDevice), doc::DeviceKind::AudioEffect, doc::ops::kOffPath);
+  REQUIRE(add.ok());
+  REQUIRE(a.ctx().store().dispatch(add->command).ok());
+  auto set = doc::ops::copyDevices(*a.ctx().doc(), add->devices);
+  REQUIRE(set.ok());
+  a.ctx().setBlockClipboard(std::move(*set));
+  a.app->newTab();
+  a.pump();
+  REQUIRE(a.app->tabCount() == 2);
+  a.dialogs.choice["One"] = views::SaveChoice::Discard;
+  a.app->closeTab(a.app->tabs()[0].id);
+  a.pump();
+  REQUIRE(a.app->tabCount() == 1);
+  views::ViewContext& c = a.ctx();
+  CHECK_FALSE(c.blockClipboardHere());
+  doc::TrackId into;
+  doc::forEachTrack(*c.doc(), [&](const doc::Track& x, const doc::Track*) { if (!into.valid() && x.kind == doc::TrackKind::Midi) into = x.id; });
+  REQUIRE(into.valid());
+  const size_t before = doc::findTrackPtr(*c.doc(), into)->devices.size();
+  auto e = c.pasteBlockClipboard([&](const doc::Project& p, const doc::DeviceSet& s) { return doc::ops::pasteBlocks(p, c.store().ids(), into, s.blocks, {}); });
+  REQUIRE(e.ok());
+  REQUIRE(c.store().dispatch(e->command).ok());
+  CHECK(doc::findTrackPtr(*c.doc(), into)->devices.size() == before + 1);
 }
 
 TEST_CASE("TB.7 tabs: after a crash with several projects open Recover All opens each in its own tab, changed") {

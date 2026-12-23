@@ -102,11 +102,17 @@ std::string ProjectLink::recordDir() const {
   return unsavedDir_;
 }
 
-std::string ProjectLink::unsavedRoot() const {
-  if (!cfg_.unsavedDir.empty()) return genericUtf8Of(pathFromUtf8(cfg_.unsavedDir).lexically_normal());
+static std::filesystem::path defaultUnsavedRoot() {
   std::string base = envUtf8(L"LOCALAPPDATA");
   if (base.empty()) base = genericUtf8Of(std::filesystem::temp_directory_path());
-  return genericUtf8Of(pathFromUtf8(base) / "pqdaw" / "Unsaved");
+  return pathFromUtf8(base) / "pqdaw" / "Unsaved";
+}
+
+std::string clipboardFolder() { return genericUtf8Of(defaultUnsavedRoot() / newSessionName() / "cache" / "clipboard"); }
+
+std::string ProjectLink::unsavedRoot() const {
+  if (!cfg_.unsavedDir.empty()) return genericUtf8Of(pathFromUtf8(cfg_.unsavedDir).lexically_normal());
+  return genericUtf8Of(defaultUnsavedRoot());
 }
 
 std::string ProjectLink::unsavedBase() const {

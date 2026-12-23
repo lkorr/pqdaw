@@ -211,6 +211,8 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(WindowHost host, SDL_Window* 
   sv.tabs = raw;
   sv.sleepUsers = std::make_shared<SleepFolderUsers>();
   sv.sampleMemory = std::make_shared<media::PoolBudget>();
+  sv.clipboards = std::make_shared<views::Clipboards>();
+  sv.clipboards->setFolder(clipboardFolder());
   // TH.1; TB.5: a tab shown again takes over the choice another tab made (ProjectTab::follow), which is applied already.
   sv.applyTheme = [raw](std::string_view id, const ui::ThemeParts& parts) {
     if (raw->theme_.first == id && raw->theme_.second == parts) return;
