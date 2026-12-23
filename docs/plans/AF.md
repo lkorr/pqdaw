@@ -106,7 +106,11 @@ another history; the two free phases differed by 0 and -13 dB.
   the law follows their correlation r: gains (1-g) and g, divided by sqrt((1-g)^2 + g^2 + 2 r g (1-g)).
 - What an urgent wake costs in sound (song 12-16_17-10-24, a delay network that rings for 10 s): the fade itself is level, but
   the echoes of what was played before the edit are missing: about 6 dB below the live track 1 to 2 s after it, 1 dB from 4 s
-  on, the same to -47 dB after 8 to 12 s, to -98 dB after 12 to 16 s. Selecting the track first (calm) shortens that.
+  on, the same to -47 dB after 8 to 12 s, to -98 dB after 12 to 16 s. This is the design (user, 2026-12-22: it is like
+  starting playback in the middle of a song): tracks with long echoes may sleep, no catch-up, no snapshots. What stays
+  required: no click, no gap, a calm wake when the track is selected first, and AF.3 keeps selected and recently edited
+  tracks awake. The fade is started in one place (`project_understudy.inl`, `runUnderstudy`, phase Hidden).
+- AF.4's listening check on that song includes an edit WITHOUT selecting the track first (a mapped knob, an undo).
 - Many at once (tempo change, undo, loop change): no render runs meanwhile; the edited track goes first, calm ones wait their
   turn when the audio thread would run over.
 
