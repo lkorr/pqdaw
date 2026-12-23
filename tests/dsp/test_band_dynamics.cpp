@@ -242,6 +242,64 @@ TEST_CASE("VS.11 band_dynamics: the louder channel counts; any split of the fram
   }
 }
 
+TEST_CASE("VS.11 band_dynamics: a sound that is one value per lane is heard as a block of it, on either side or both") {
+  for (const uint32_t lanes : {1u, 8u})
+    for (const uint32_t mode : {4u, 5u, 6u})
+      for (const uint32_t one : {1u, 2u, 3u}) {
+        CAPTURE(lanes);
+        CAPTURE(mode);
+        CAPTURE(one);
+        std::vector<Settings> k(lanes);
+        for (uint32_t v = 0; v < lanes; ++v) k[v].mode = mode, k[v].hz = 90.0 + 20.0 * v, k[v].thresholdDb = -40.0;
+        Ears a(k), b(k);
+        constexpr uint32_t kFrames = 700;
+        const std::vector<float> tone = sine(150.0, -12.0, static_cast<size_t>(kFrames) * lanes);
+        std::vector<float> in[2] = {tone, tone}, out[2] = {std::vector<float>(tone.size()), std::vector<float>(tone.size())};
+        for (uint32_t c = 0; c < 2; ++c)
+          if ((one >> c & 1u) != 0)
+            for (size_t i = 0; i < in[c].size(); ++i) in[c][i] = 0.3f + 0.05f * static_cast<float>(i % lanes);
+        pq::AlignedBuffer<float> l(tone.size()), r(tone.size()), o(tone.size());
+        std::copy(in[0].begin(), in[0].end(), l.data()), std::copy(in[1].begin(), in[1].end(), r.data());
+        a.call(l.data(), r.data(), o.data(), kFrames);
+        std::copy_n(o.data(), tone.size(), out[0].data());
+        const uint32_t mask = Ears::kSpl | one;
+        const KernelFn fn = findKernel(Atom::BandDynamics, lanes, mask);
+        REQUIRE(fn != nullptr);
+        const float* ins[10] = {l.data(), r.data()};
+        for (size_t i = 0; i < b.held.size(); ++i) ins[2 + i] = b.held[i].data();
+        float* outs[1] = {o.data()};
+        fn(KernelArgs{ins, outs, b.state.data(), nullptr, kFrames, 10, 1, mask});
+        std::copy_n(o.data(), tone.size(), out[1].data());
+        CHECK(out[0] == out[1]);
+        if (mode == 5) CHECK(*std::max_element(out[0].begin(), out[0].end()) > 0.1f);
+      }
+}
+
+TEST_CASE("VS.11 band_dynamics: when it began is forgotten: two that hear the same soon do the same") {
+  // Bursts of 0.2 s that die away, a kick's and a bass's, over a floor.
+  std::vector<float> x = sine(110.0, -8.0, 96000);
+  const std::vector<float> body = sine(63.0, -14.0, x.size()), floor = sine(100.0, -45.0, x.size());
+  for (size_t i = 0; i < x.size(); ++i) {
+    const double t = static_cast<double>(i % 9600) / kRate;
+    x[i] = static_cast<float>(x[i] * std::exp(-t / 0.03) + body[i] * std::exp(-t / 0.08)) + floor[i];
+  }
+  for (const uint32_t mode : {4u, 5u, 6u})
+    for (const size_t lead : {40u, 616u, 2664u}) {
+      CAPTURE(mode);
+      CAPTURE(lead);
+      Settings k;
+      k.mode = mode, k.hz = mode == 6 ? 60.0 : 100.0, k.q = 1.0, k.thresholdDb = -40.0, k.gainDb = -18.0, k.release = 0.050;
+      Ears a({k}), b({k});
+      const std::vector<float> quiet = sine(90.0, -50.0, lead);
+      (void)b.run(quiet, quiet);
+      const std::vector<float> one = a.run(x, x), other = b.run(x, x);
+      float most = 0.0f, moves = 0.0f;
+      for (size_t i = 48000; i < x.size(); ++i) most = std::max(most, std::fabs(one[i] - other[i])), moves = std::max(moves, std::fabs(one[i] - one[i - 1200]));
+      CHECK(moves > 0.1f);
+      CHECK(most < 1e-4f);
+    }
+}
+
 TEST_CASE("VS.11 band_dynamics: rest is exactly nothing; silence decays and flushes; a NaN does not stay") {
   for (const uint32_t mode : {4u, 5u, 6u}) {
     CAPTURE(mode);

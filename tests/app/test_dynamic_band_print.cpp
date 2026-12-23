@@ -59,10 +59,10 @@ struct Heard : Rig {
     test_blocks::dispatchEdit(store, ops::setDeviceSetting(*store.current(), d, "frames", frames));
   }
   DeviceId edit(const ops::PaintBandEdit& e) {
-    const auto r = ops::paintBands(*store.current(), store.ids(), a, std::span(&e, 1), "EQ");
-    REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
-    dispatch(r->command);
-    return r->devices.size() > 1 ? r->devices[1] : DeviceId{};
+    const auto made = ops::paintBands(*store.current(), store.ids(), a, std::span(&e, 1), "EQ");
+    REQUIRE_MESSAGE(made.ok(), (made.ok() ? std::string() : made.error().message));
+    dispatch(made->command);
+    return made->devices.size() > 1 ? made->devices[1] : DeviceId{};
   }
   void dynamicBand() {
     ops::PaintBandEdit e;

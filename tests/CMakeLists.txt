@@ -193,6 +193,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_eq_render.cpp  # EQ.3: a band == a plain svf bit for bit per type; the EQ's L/R and M/S == Stereo with equal chains; chain B costs nothing in Stereo
     app/test_dynamic_band.cpp  # VS.11: a dynamic EQ band in the engine (off: node for node the static one; the law, channels, sidechain, automation, mono lanes, oversampling, switching without a click; the tap)
     app/test_dynamic_band_print.cpp  # VS.11: what a dynamic band did against a print of its track (a latency before, after and beside it, a Track Delay, a loop); which of its edits outdate a print
+    app/test_dynamic_band_play.cpp  # VS.11: dynamic bands while bass and drums play, with the JIT (every edit: no click, no thump, settles to a fresh link's sound); a resting sidechain track; export == live; the cost per band (perf)
     app/test_compressor_module.cpp  # DY.4: the Compressor (static curve vs the formula, attack / release, lookahead latency, a sidechain ducking a pad; interp == JIT)
     app/test_multiband_split_module.cpp  # MB.1: the Multiband Split (flat sum at every count / slope, interp == JIT, Solo / Mute / Gain, band jacks' crossover points, setMultibandBands keeps named bands and their cables, undo)
     app/test_transient_detector_module.cpp  # TD.1: the Transient Detector (Bang → Envelope Trigger on the aligned audio with Lookahead 0 / 2 / 1 / 5 / 10 ms, latency, interp == JIT, Out = Bang, Amount 0 … 1, defaults)

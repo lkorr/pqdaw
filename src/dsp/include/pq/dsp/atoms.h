@@ -136,7 +136,7 @@
 //                                     band-pass at cutoff and q; 5 low shelf, 6 high shelf: its own side): its
 //                                     peak, held for half a wave. One control step every kBandDynamicsStep frames since the state's start
 //                                     (any split of the frames into calls gives the same bits), the share on a line between.
-//                                     xL, xR blocks; cutoff … release any rate, read at the steps (times in samples: the
+//                                     xL … release any rate, all but the sound read at the steps (times in samples: the
 //                                     compiler multiplies seconds by sr); mode Spl (structural). 1 or 8 lanes. Silence: a
 //                                     Memory atom whose state decays (hasDecayState): flushed, the share is 0.
 // Generators:

@@ -5844,3 +5844,14 @@ Choice: (a) for now (most reversible; the total CPU is what the rule asks about 
 - Recommendation: (c) with (b). It costs nothing until you arm, and the take is what you heard. Built-in devices get their
   own state in the shadow the same way. Arming then rebuilds the graph (a 10 ms crossfade, as any edit).
 - Choice: none yet; nothing changed for this but the reverb / imager note above.
+
+## Q?-VS.11-a · Choosing a sidechain cuts both tracks off for a moment
+- Context: on main too, with the Compressor as with a dynamic EQ band. SPEC §15 (2026-10-21) joins tracks with a sidechain or
+  modulation cable between them into one unit, unless both are instruments (Q84). The joined unit is a new one, so the moment
+  the cable is made or removed both tracks start from nothing: a click (up to -20 dBFS above 9 kHz in
+  tests/app/test_dynamic_band_play.cpp), reverb and delay tails gone. They also never run on two cores after that.
+- Options: (a) as it is; (b) a sidechain goes through a bus in the same block, as between two instruments today; only loops still
+  join tracks. One line in graph::partitionProject. Tried: no click (under -95 dBFS), nothing starts anew, the same sound; (c) (b)
+  for modulation cables too (not tried).
+- Recommendation: (b), then (c). It changes a decision of the SPEC, so it is not in.
+- Choice: none yet; (a) stands.

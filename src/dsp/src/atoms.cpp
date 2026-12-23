@@ -163,9 +163,9 @@ constexpr KernelInfo kInfo[kAtomCount] = {
      true},
     // MB.1 (kernels_crossover.cpp): xL, xR blocks; bands, slope Spl (structural); f1 … f4 blocks → 5 stereo pairs (1 lane only).
     {"crossover", 8, 10, false, false, 0, 0, 0, kB2 | kB3, sizeof(CrossoverState), Resource::None, false, false, true},
-    // VS.11 (kernels_band_dynamics.cpp): xL, xR blocks; cutoff, q, gain, threshold, ratio, attack, release (frames) a block or
-    // a Spl value (read from KernelArgs::splMask); mode Spl (structural) → the share.
-    {"band_dynamics", 10, 1, false, false, 0, 0, 0x1FCu, 1u << 9, sizeof(BandDynamicsState), Resource::None, false},
+    // VS.11 (kernels_band_dynamics.cpp): xL, xR, cutoff, q, gain, threshold, ratio, attack, release (frames), each a block or a
+    // Spl value (read from KernelArgs::splMask); mode Spl (structural) → the share.
+    {"band_dynamics", 10, 1, false, false, 0, 0, 0x1FFu, 1u << 9, sizeof(BandDynamicsState), Resource::None, false},
 };
 
 bool isDelay(Atom a) noexcept {

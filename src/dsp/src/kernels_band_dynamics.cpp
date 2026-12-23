@@ -117,14 +117,22 @@ inline typename S::F shareOf(typename S::F env, typename S::F toLog2, typename S
 }
 
 // The level is the peak of what is heard, so it must be held from one half wave's to the next: the largest of the last
-// kBandDynamicsHolds + 1 stretches of st.holdSteps steps, the running one among them. RT-safe.
+// kBandDynamicsHolds + 1 stretches of st.holdSteps steps, the running one among them. The stretches are counted from the
+// loudest: a level as loud as all that is held starts them anew. So it is the sound that says when a level is let go, not the
+// moment the state began, and two circuits that hear the same (a track and its render) soon do the same. RT-safe.
 template <class S>
 inline typename S::F held(BandDynamicsState& st, typename S::F peak) noexcept {
-  typename S::F top = S::max(peak, S::load(st.hold[0]));
-  S::store(st.hold[0], top);
+  typename S::F top = S::load(st.hold[0]), from = S::load(st.holdAt);
   for (uint32_t i = 1; i <= kBandDynamicsHolds; ++i) top = S::max(top, S::load(st.hold[i]));
+  const typename S::F first = S::ge(peak, top);
+  if (S::any(first)) {
+    for (uint32_t i = 1; i <= kBandDynamicsHolds; ++i) S::store(st.hold[i], S::select(first, S::zero(), S::load(st.hold[i])));
+    from = S::select(first, S::zero(), from);
+  }
+  S::store(st.hold[0], S::max(peak, S::load(st.hold[0])));
+  top = S::max(peak, top);
   // (each lane its own stretches: a high shelf's length follows its corner)
-  const typename S::F at = S::add(S::load(st.holdAt), S::set(1.0f)), ends = S::ge(at, S::load(st.holdSteps));
+  const typename S::F at = S::add(from, S::set(1.0f)), ends = S::ge(at, S::load(st.holdSteps));
   if (S::any(ends)) {
     for (uint32_t i = kBandDynamicsHolds; i > 0; --i) S::store(st.hold[i], S::select(ends, S::load(st.hold[i - 1]), S::load(st.hold[i])));
     S::store(st.hold[0], S::select(ends, S::zero(), S::load(st.hold[0])));
@@ -268,8 +276,8 @@ inline void line(typename S::F s, typename S::F d, float* out, uint32_t from, ui
     S::store(out + static_cast<size_t>(f) * L, S::fma(S::set(static_cast<float>(from + f + 1)), d, s));
 }
 
-// in: x, xr (blocks); cutoff, q, gain, threshold, ratio, attack, release (frames): a block or a pattern each, taken at the last
-// frame of every step; mode (a pattern: structural). out: the share.
+// in: x, xr, cutoff, q, gain, threshold, ratio, attack, release (frames): a block or a pattern each, all but the sound taken at
+// the last frame of every step; mode (a pattern: structural). out: the share.
 template <class S>
 void bandDynamicsKernel(const KernelArgs& a) noexcept {  // RT-safe
   constexpr uint32_t L = S::kW;
@@ -300,11 +308,18 @@ void bandDynamicsKernel(const KernelArgs& a) noexcept {  // RT-safe
             st.attack[0] == at[kAttack][0] && st.release[0] == at[kRelease][0];
   F s0 = S::load(st.share), d = S::load(st.slope);
   alignas(32) float peaks[L == 1 ? kBatch : L], share[L == 1 ? kBatch : L];
-  const uint32_t most = (still ? kBatch : 1u) * kStep;
+  // A sound that holds still (an input nothing is plugged into) is spread out once, and then heard in short stretches.
+  constexpr uint32_t kSpread = 64 / L;  // frames
+  alignas(32) float spread[2][kSpread * L];
+  const bool flat = (a.splMask & 3u) != 0;
+  for (uint32_t c = 0; flat && c < 2; ++c)
+    if (((a.splMask >> c) & 1u) != 0)
+      for (uint32_t f = 0; f < kSpread; ++f) S::store(spread[c] + static_cast<size_t>(f) * L, S::load(a.in[c]));
+  const uint32_t most = !still ? kStep : flat ? kSpread : kBatch * kStep;
+  const auto sound = [&](uint32_t c, uint32_t f) noexcept { return ((a.splMask >> c) & 1u) != 0 ? spread[c] : a.in[c] + static_cast<size_t>(f) * L; };
   for (uint32_t f = 0; f < frames;) {
     const uint32_t n = std::min(most - phase, frames - f), steps = (phase + n) / kStep;
-    const float* x = a.in[kX] + static_cast<size_t>(f) * L;
-    const float* xr = a.in[kXr] + static_cast<size_t>(f) * L;
+    const float *x = sound(kX, f), *xr = sound(kXr, f);
     if (band == BandHears::Bell) listen<S, BandHears::Bell>(st, x, xr, n, phase, peaks);
     else if (band == BandHears::Low) listen<S, BandHears::Low>(st, x, xr, n, phase, peaks);
     else listen<S, BandHears::High>(st, x, xr, n, phase, peaks);
