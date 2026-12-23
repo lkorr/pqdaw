@@ -3239,6 +3239,15 @@ void ProjectLink::deliverJit(void* self, const engine::BackgroundJob& job, Resul
     std::fprintf(stderr, "pqdaw: JIT: %s (the unit stays %s)\n", img.error().message.c_str(),
                  job.refine ? "on its first JIT image" : "interpreted");
     count([&](JitStats& st) { ++(job.refine ? st.refineErrors : st.errors); });
+    link.setError("JIT: " + img.error().message);
+    // AQ.21: interpreted is several times the CPU, and only stderr knew. (toUi runs in place without a compile thread:
+    // this is the JIT's worker.)
+    if (!job.refine && link.cfg_.compileThread)
+      link.toUi([&link, why = img.error().message] {
+        if (link.ctx_ != nullptr)
+          link.ctx_->setStatus("A track plays in slow mode and costs more CPU: its compiled code could not be made (" + why +
+                               "). Starting pqdaw again may help; please report it (F12)");
+      });
     std::lock_guard lock(link.compileMutex_);
     std::erase(link.jitFirst_, job.schedule);
     link.jitDone_.push_back(job.schedule);  // not retried
@@ -3351,14 +3360,18 @@ uint32_t ProjectLink::quickTierUnits() {
   return n;
 }
 
-std::string ProjectLink::jitStateText() {
-  std::lock_guard lock(compileMutex_);
+std::string ProjectLink::jitStateText(bool wait) {
+  std::unique_lock lock(compileMutex_, std::defer_lock);
+  if (wait) lock.lock();
+  else if (!lock.try_lock()) return "a compile is running";
   if (jit_ == nullptr) return "no JIT";
   const engine::BackgroundCompiler::Pending p = jit_->pending();
   const JitStats js = jitStats();
   const engine::ProjectProgram* program = engine_->program();
   std::string s = "queue " + std::to_string(p.queued.size()) + ", running " + std::to_string(p.running.size()) + ", parked " +
-                  std::to_string(parked_.size()) + ", deferred results " + std::to_string(deferred_.size()) + ", output " +
+                  std::to_string(parked_.size()) + " (of " + std::to_string(stats_.parkedJit) + " so far), held edits " +
+                  std::to_string(jitHeld_.size()) + " (of " + std::to_string(stats_.heldForJit) + " so far), deferred results " +
+                  std::to_string(deferred_.size()) + ", output " +
                   (engine_->audioStopped() ? "stopped" : "running") + ", topology " +
                   (program != nullptr && program->topologyPending() ? "pending" : "taken") +
                   (continueNone_ ? ", the last compile failed or a Reset waits (no image is taken)" : "") + "; published " +

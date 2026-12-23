@@ -485,9 +485,10 @@ public:
   // SW.B3: units whose current schedule plays a quick first JIT image (Q111 C / SW.J7's quick tier) whose final image
   // is not published yet; 0 once every refinement is in. Any thread but the audio thread (takes the compile lock).
   uint32_t quickTierUnits();
-  // BR22.P: what the JIT still owes, in words: its queue, the builds that run, parked images, and each unit not on its
-  // final image with where that image is. For test failures and logs; not the audio thread.
-  std::string jitStateText();
+  // BR22.P: what the JIT still owes, in words: its queue, the builds that run, parked images, held edits (AQ.21), and each
+  // unit not on its final image with where that image is. For test failures, logs and the F12 report, which passes
+  // `wait` = false: a compile that is running (or stuck) is named instead of waited for. Not the audio thread.
+  std::string jitStateText(bool wait = true);
 
   // T3.18: another sample rate (the audio preferences, a driver that changed its clock). Every compiled image has
   // the rate folded in (`sr` constants, durations in samples, the timeline's tick ↔ sample map, the smoothing

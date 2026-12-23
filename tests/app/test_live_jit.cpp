@@ -413,6 +413,11 @@ TEST_CASE("M2: a held edit whose JIT compile fails plays interpreted, not the pr
   }, 30.0));
   CHECK(l.jitStats().errors >= 1);
   CHECK(l.stats().compileErrors == 0);
+  CHECK(l.lastError() == "JIT: simulated JIT failure");  // AQ.21: the F12 report says so
+  const std::string jit = l.jitStateText(false);
+  CAPTURE(jit);
+  CHECK(jit.find("held edits 0 (of " + std::to_string(held0 + 1) + " so far)") != std::string::npos);
+  CHECK(jit.find("a compile is running") == std::string::npos);
 }
 
 // M3: a topology rebuild that continues a unit playing a JIT image (the Operator group's `voices` makes a new unit for
