@@ -13,6 +13,7 @@
 
 #include "pq/core/alloc_trap.h"
 #include "pq/core/denormal_guard.h"
+#include "pq/dsp/fft.h"
 #include "pq/dsp/source_analyzer.h"
 
 using namespace pq::dsp;
@@ -420,4 +421,62 @@ TEST_CASE("source analyser: push allocates nothing") {
           a.push(x.data(), x.data(), 4096, sink);
         }) == 0);
   CHECK(n > 300);
+}
+
+TEST_CASE("source analyser: its transform is the discrete Fourier transform") {
+  std::mt19937 rng(5);
+  std::uniform_real_distribution<float> u(-1.0f, 1.0f);
+  CHECK_FALSE(ComplexFft::validSize(1024));
+  for (const uint32_t n : {2048u, 768u}) {
+    CAPTURE(n);
+    REQUIRE(ComplexFft::validSize(n));
+    ComplexFft f(n);
+    pq::AlignedBuffer<float> z(2 * n), re(n), im(n);
+    std::vector<double> c(n), s(n);
+    for (uint32_t i = 0; i < n; ++i) c[i] = std::cos(2.0 * kPi * i / n), s[i] = -std::sin(2.0 * kPi * i / n);
+    // Noise, and a line in every residue the passes tell apart.
+    for (int kind = 0; kind < 2; ++kind) {
+      double all = 0.0;
+      for (uint32_t i = 0; i < n; ++i) {
+        z[2 * i] = kind == 0 ? u(rng) : static_cast<float>(c[(5 * i) % n] + 0.1 * c[(n / 2 - 3) * size_t{i} % n]);
+        z[2 * i + 1] = kind == 0 ? u(rng) : static_cast<float>(s[(77 * i) % n]);
+        all += double{z[2 * i]} * z[2 * i] + double{z[2 * i + 1]} * z[2 * i + 1];
+      }
+      CHECK(pq::alloc_trap::countRtViolations([&] { f.forward(z.data(), re.data(), im.data()); }) == 0);
+      double worst = 0.0;
+      for (uint32_t k = 0; k < n; ++k) {
+        double x = 0.0, y = 0.0;
+        for (uint32_t i = 0; i < n; ++i) {
+          const size_t j = size_t{k} * i % n;
+          x += z[2 * i] * c[j] - z[2 * i + 1] * s[j], y += z[2 * i] * s[j] + z[2 * i + 1] * c[j];
+        }
+        worst = std::max(worst, std::hypot(x - double{re[k]}, y - double{im[k]}));
+      }
+      CHECK(worst < 1e-6 * std::sqrt(all * n));  // -120 dB under the whole
+    }
+  }
+}
+
+TEST_CASE("source analyser: columns made of the kept spectra are the columns") {
+  pq::DenormalGuard dg;
+  SourceKernel k(48000.0);
+  SourceAnalyzer a(k), b(k);
+  SpectraQueue queue;
+  a.keep(&queue);
+  Stereo x(48000);
+  addSine(x, 48000.0, 82.0, 0.3, 0.1);
+  addSine(x, 48000.0, 1234.0, 0.1, 0.2);
+  addSine(x, 48000.0, 9000.0, 0.05, 0.0);
+  std::vector<SourceColumn> one, two;
+  for (uint32_t i = 0; i + 512 <= x.l.size(); i += 512) {
+    a.push(x.l.data() + i, x.r.data() + i, 512, [&](const SourceColumn& c) { one.push_back(c); });
+    for (; !queue.empty(); queue.pop()) b.pushSpectra(queue.front(), [&](const SourceColumn& c) { two.push_back(c); });
+  }
+  REQUIRE(one.size() == two.size());
+  REQUIRE(one.size() > 60);
+  for (size_t i = 0; i < one.size(); ++i) {
+    CAPTURE(i);
+    CHECK(one[i].power == two[i].power);
+    CHECK(one[i].side == two[i].side);
+  }
 }
