@@ -153,6 +153,10 @@ struct alignas(32) WavetableLiveState {
   float prevP[8];                  // WT.3: the previous sample's phase distortion
   float prevSpA[8], prevSpB[8];    // the previous sample's level speeds (the left side of an event)
   float bendW[8], bendC[8];        // CP.3: Bend's c = 2^(−2·warp) for the warp it was last computed at (c 0: none yet)
+  // WV.1 (wave_live.h "Stride"): the outputs a lane still holds back so that every stride has the same delay, and the
+  // stride it runs at (0: none chosen yet; prevDelta is per stride). Zeros outside an automatic factor's region.
+  float wait[12][8];
+  float stride[8];
   uint64_t generation;
   uint32_t fadeLeft;
   uint32_t group;
@@ -516,7 +520,7 @@ static_assert(sizeof(FollowState) == 64 && sizeof(WindowState) == 256);
 static_assert(sizeof(TruePeakState) == 352);
 static_assert(sizeof(WavetablePosState) == 192);
 static_assert(sizeof(VoiceTapState) == 64);
-static_assert(sizeof(WavetableLiveState) == 960);  // (CP.3: + Bend's kept c; CP.4: + the per-frame pair's variant; SW.J2: + the inline view)
+static_assert(sizeof(WavetableLiveState) == 1376);  // (CP.3: + Bend's kept c; CP.4: + the per-frame pair's variant; SW.J2: + the inline view; WV.1: + the stride's rows)
 static_assert(sizeof(WavetableShapeState) == 160);
 static_assert(sizeof(SampleReadState) == 160);
 static_assert(sizeof(SampleScrubState) == 32);

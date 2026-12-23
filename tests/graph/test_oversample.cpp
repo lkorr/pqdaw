@@ -527,6 +527,34 @@ TEST_CASE("oversample (AQ.13): any number of phase accumulators in a region sche
   }
 }
 
+TEST_CASE("oversample (WV.1): a live Wavetable in a feedback loop runs without strides, one outside a loop keeps them") {
+  auto mode = [](const std::string& phase) {
+    Front f;
+    front(f, R"(
+patch W {
+  in x : audio
+  out y : audio
+  ph = )" + phase + R"(
+  oversample(16, phase: ph) {
+    v = wavetable_live(ph, 0, 0.3, 0, 0, 0, 0, 0, 0, 1.25, 1)
+  }
+  y = v
+}
+)");
+    const Patch& p = f.typed.patch;
+    for (const Wire& w : p.wires())
+      if (p.node(w.to.node).kind == NodeKind::Atom && p.node(w.to.node).atom == atomId("wavetable_live") &&
+          p.inputName(w.to.node, w.to.port) == "mode") {
+        REQUIRE(p.node(w.from.node).kind == NodeKind::Const);
+        return p.constant(w.from.node).value();
+      }
+    return -1.0;
+  };
+  CHECK(mode("frac(x)") == 1.25);
+  CHECK(mode("frac(x + z1(v) * 0.1)") == 1.0);              // a frame a call
+  CHECK(mode("frac(x + delay(v, 100, 200) * 0.1)") == 1.0);  // sub-blocks
+}
+
 TEST_CASE("oversample (OS.1): the loop factor caps a region a feedback loop runs through") {
   auto loopSrc = [](const std::string& head) {
     return std::string(R"(

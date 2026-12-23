@@ -9,6 +9,7 @@
 #include <string_view>
 
 #include "pq/dsp/tables.h"
+#include "pq/dsp/wave_live.h"
 #include "pq/meta/table_builder.h"
 
 namespace pq::meta {
@@ -113,7 +114,8 @@ uint32_t wavetableOversampling(std::span<const double> settings, std::span<const
   // TMM.8-fix (measured, QUESTIONS TMM.8): ×16 whenever the read phase moves (a live warp or sync: their kinks and
   // steps at 4.4 kHz alias −89 … −94 dBFS at ×8 with an envelope at full depth, −105 at ×16); ×8 for fold alone.
   // TX.mod-all: Shape mode with a live control reads through the same live path, by the same rule. WT.3: a live pd
-  // takes sync along (×16); the value stage alone ×8, as fold.
+  // takes sync along (×16); the value stage alone ×8, as fold. WV.1: the factor is what the worst note needs, not what a
+  // note costs (body: liveRead).
   return live.sync ? 16u : 8u;
 }
 
@@ -143,10 +145,12 @@ Status body(Builder& b) {
   // every modulated fold / warp / sync is applied per sample, in Phase and in Shape mode; the unmodulated ones stay
   // baked into the table.
   const LiveSet live = liveSet(modulated);
-  // The live read of phase `ph`: the live controls wired, 0 for the others (baked into the table).
+  // The live read of phase `ph`: the live controls wired, 0 for the others (baked into the table). WV.1: in Phase mode
+  // at an automatic factor the kernel may compute fewer of the region's frames for a note that needs no more
+  // (pq/dsp/wave_live.h "Stride"); a factor the user set runs every frame.
   auto liveRead = [&](Builder::PortRef ph) {
     const auto zero = b.konst(0.0, kZero);
-    const double wm = live.warp ? b.setting(kWtWarpMode) : 0.0;
+    const double wm = (live.warp ? b.setting(kWtWarpMode) : 0.0) + (autoOs && !shape ? double{dsp::kLiveAutomatic} : 0.0);
     return b.atom("wavetable_live",
                   {ph, pos, live.warp ? b.param(kWtWarp) : zero, live.value ? b.param(kWtFold) : zero,
                    live.sync ? b.param(kWtSync) : zero, live.pd ? b.param(kWtPd) : zero,

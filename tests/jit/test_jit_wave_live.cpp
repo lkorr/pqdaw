@@ -181,7 +181,7 @@ TEST_CASE("wavetable_live / wavetable_shape in oversample regions: interpreter =
 // the interpreter calls the kernel: bit-identical, Mirror with corrections and Bend without, through a table swap and
 // its crossfade (the step's fallback to the kernel), at odd block sizes; nothing allocates.
 TEST_CASE("wavetable_live in a per-sample feedback loop: the JIT's per-frame pair == the interpreter's kernel (CP.4)") {
-  for (const char* modes : {"1, 1", "0, 0", "2, 1", "0, 1"}) {  // the warp mode, the corrections (after the table)
+  for (const char* modes : {"1, 1", "0, 0", "2, 1", "0, 1", "1.25, 1", "0.25, 0"}) {  // the warp mode, the corrections (after the table)
     CAPTURE(std::string(modes));
     const std::string text = std::string(R"(
 patch L {
