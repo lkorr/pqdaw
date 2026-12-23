@@ -519,6 +519,11 @@ bool ArrangementView::onKey(const KeyEvent& e) {
     editor_->dragStateChanged();  // SX.6: the clip popup comes back
     return true;
   }
+  if (e.down && e.key == key::kEscape && editor_->draggingTracks()) {  // BR23.A
+    editor_->cancelTrackDrag();
+    if (tree() && tree()->captured()) tree()->releaseCapture();
+    return true;
+  }
   if (e.down && e.key == key::kEscape && editor_->dragging()) {
     editor_->abortDrag();
     if (tree() && tree()->captured()) tree()->releaseCapture();
@@ -1294,6 +1299,7 @@ void ArrangementView::panBy(Vec2 d) {
 
 int32_t ArrangementView::scrollY() const noexcept { return scroll_->scrollY(); }
 void ArrangementView::scrollToY(int32_t devicePx) { scroll_->scrollTo(0, devicePx); }
+bool ArrangementView::scrollTracksForDrag(Vec2 pos, double dt) { return scroll_->autoScrollDrag(pos, dt); }
 
 void ArrangementView::revealTick(Ticks t) {
   const IRect lv = lanesViewport();
