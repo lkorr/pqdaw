@@ -672,6 +672,41 @@ TEST_CASE("VS.12 sums: a track a whole second late: the others wait for it, and 
   (void)a;
 }
 
+TEST_CASE("VS.15 sums: a group with a Track Delay: the gain is of the same moments, and lies where the members do") {
+  for (const float ms : {250.0f, 500.0f, -500.0f}) {
+    CAPTURE(ms);
+    Sums x;
+    // Half a beat on every beat, each of another level: held against another beat's the gain would show it.
+    const double level[] = {1.0, 0.3, 0.7, 0.2, 0.9, 0.4, 0.6, 0.25};
+    x.signal = [&](uint32_t c, int64_t n) { return c == 2 && n % 24000 < 12000 ? level[(n / 24000) % 8] * sine(kHz[2], n) : 0.0; };
+    const TrackId a = x.Rig::tone(2, "A"), g = x.group({a});
+    ops::PaintBandEdit e;  // the group's EQ: a deep cut over the hit on beat 5, and nowhere else
+    e.hz = kHz[2], e.q = 0.5, e.gainDb = 0.0;
+    ops::PaintStretch s;
+    const auto at = [](double beat, double db) { return Breakpoint{static_cast<Ticks>(beat * kPpq), static_cast<float>(paintPosition(BandRole::Gain, db)), 0.0f, {}}; };
+    s.gain = {at(4.9, 0.0), at(4.95, -18.0), at(5.6, -18.0), at(5.7, 0.0)};
+    e.stretches = {s};
+    const auto made = ops::paintBands(*x.store.current(), x.store.ids(), PaintTarget{g}, std::span(&e, 1), "EQ");
+    REQUIRE(made.ok());
+    x.dispatch(made->command);
+    x.dispatch(SetTrackVolume{g, -6.0f});
+    x.dispatch(SetTrackDelay{g, ms});
+    x.look();
+    const VisualizerChain ch = x.chain(g);
+    x.beats(3.5);
+    x.play(10.0);
+    const double late = static_cast<double>(ms) / 500.0;
+    for (int beat = 2; beat < 8; ++beat) {
+      CAPTURE(beat);
+      const Ticks from = beat * kPpq + kPpq / 8, to = beat * kPpq + 3 * kPpq / 8, heard = static_cast<Ticks>(late * kPpq);
+      const double cut = beat == 5 ? 18.0 : 0.0, in = x.power(ch.before, from, to);
+      CHECK(x.gainDb(ch.gain, kHz[2], from, to) == doctest::Approx(-6.0 - cut).epsilon(0.05));
+      CHECK(10.0 * std::log10(x.power(ch.after, from + heard, to + heard) / in) == doctest::Approx(-6.0 - cut).epsilon(0.05));
+      CHECK(x.power(ch.added, from, to) < 1e-3 * in);
+    }
+  }
+}
+
 TEST_CASE("VS.12 sums: the window is closed and opened, and the chain is turned on, while it plays") {
   Sums x;
   const TrackId a = x.Rig::tone(0, "A"), b = x.Rig::tone(2, "B");

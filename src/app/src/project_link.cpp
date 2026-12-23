@@ -2996,7 +2996,7 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
       if (paramShift_ != job.shift) shiftsChanged_.store(true, std::memory_order_release);
       paramShift_ = std::move(job.shift);
       busLatency_ = job.plan.busLatency;  // T6.6
-      sourceLatenciesLocked(b.value().layout, busLatency_);  // VS.1
+      sourceLatenciesLocked(b.value().layout, busLatency_, job.delays);  // VS.1
       tapLatenciesLocked(job.taps);  // VS.11
     }
     {

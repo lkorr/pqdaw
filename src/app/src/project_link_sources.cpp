@@ -61,10 +61,14 @@ void ProjectLink::viewBuses(engine::ProjectLayout& layout) const {  // compile p
   }
 }
 
-void ProjectLink::sourceLatenciesLocked(const engine::ProjectLayout& layout, const std::vector<double>& busLatency) {  // mutex_ held
-  std::unordered_map<uint32_t, double> next;
-  for (size_t b = 0; b < layout.busView.size() && b < busLatency.size(); ++b)
-    if (layout.busView[b] != engine::kNoSourceSlot && busLatency[b] != 0.0) next.emplace(layout.busView[b], busLatency[b]);
+void ProjectLink::sourceLatenciesLocked(const engine::ProjectLayout& layout, const std::vector<double>& busLatency, const std::vector<int32_t>& delays) {  // mutex_ held
+  std::unordered_map<uint32_t, SourceTime> next;
+  for (size_t b = 0; b < layout.busView.size() && b < busLatency.size(); ++b) {
+    if (layout.busView[b] == engine::kNoSourceSlot) continue;
+    const uint32_t unit = b < layout.busProducer.size() ? layout.busProducer[b] : engine::kNoUnit;
+    const SourceTime t{busLatency[b], unit < delays.size() ? static_cast<double>(delays[unit]) : 0.0};
+    if (!(t == SourceTime{})) next.emplace(layout.busView[b], t);
+  }
   if (next == sourceLatency_) return;
   sourceLatency_ = std::move(next);
   sourceLatencySerial_.fetch_add(1, std::memory_order_release);
@@ -73,7 +77,13 @@ void ProjectLink::sourceLatenciesLocked(const engine::ProjectLayout& layout, con
 double ProjectLink::sourceLatency(uint32_t slot) const {
   std::lock_guard lock(mutex_);
   const auto it = sourceLatency_.find(slot);
-  return it != sourceLatency_.end() ? it->second : 0.0;
+  return it != sourceLatency_.end() ? it->second.latency : 0.0;
+}
+
+double ProjectLink::sourceDelay(uint32_t slot) const {
+  std::lock_guard lock(mutex_);
+  const auto it = sourceLatency_.find(slot);
+  return it != sourceLatency_.end() ? it->second.delay : 0.0;
 }
 
 bool ProjectLink::editsLanded() {  // UI thread

@@ -13,6 +13,7 @@
 #include <complex>
 #include <memory>
 #include <numbers>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -490,12 +491,13 @@ struct Told {
     REQUIRE(store.dispatch(doc::ops::connectDepthWire(*store.current(), store.ids(), lfo, "", doc::bandInfo(*store.current(), band)->gain, std::string(doc::kValueParam))->command).ok());
   }
   // How many dB the picture draws what was printed at `revision` over it, near `hz`.
-  double change(const PaintLog& log, uint32_t revision, double hz, std::span<const doc::ParamRef> overridden = {}, double tick = 0.0) {
+  double change(const PaintLog& log, uint32_t revision, double hz, std::span<const doc::ParamRef> overridden = {}, double tick = 0.0, double late = 0.0) {
     VisualizerSource v;
+    v.late = late;
     v.track = track, v.paint = std::make_shared<const PaintLog>(log);
     const uint32_t which = 0;
     PrintPicture::Source out;
-    eqs.apply(store.current(), 48000.0, overridden, std::span(&v, 1), std::span(&which, 1), {}, std::span(&out, 1));
+    eqs.apply(store.current(), 48000.0, overridden, std::span(&v, 1), std::span(&which, 1), {}, {}, std::span(&out, 1));
     PrintPicture p;
     return static_cast<double>(p.changeDb(out, revision, tick, tick + 160.0, static_cast<uint32_t>(dsp::sourceRowOf(static_cast<float>(hz)))));
   }
@@ -533,6 +535,62 @@ TEST_CASE("VS.4b eqs: what is not known of a band, now or then, leaves the other
   (void)t.edit(e);
   CHECK(std::fabs(t.change(log, 3, 3000.0)) < 0.2);
   CHECK(t.change(log, 2, 3000.0) == doctest::Approx(6.0).epsilon(0.05));  // (that one was known)
+}
+
+TEST_CASE("VS.15 eqs: what a lane does is drawn where the Track Delay puts it, in what was heard then and in what is now") {
+  Told t;
+  t.gain(t.a, 0.0), t.gain(t.b, 0.0);
+  const auto beat = static_cast<double>(kPpq);
+  const PaintLog flat{{1, {}}};
+  doc::ops::PaintBandEdit e;
+  e.hz = 1000.0, e.q = 1.0, e.gainDb = 0.0;
+  doc::ops::PaintStretch s;
+  const auto at = [](double beats, double db) { return doc::Breakpoint{static_cast<Ticks>(beats * kPpq), static_cast<float>(doc::paintPosition(doc::BandRole::Gain, db)), 0.0f, {}}; };
+  s.gain = {at(7.5, 0.0), at(7.9, -12.0), at(8.1, -12.0), at(8.5, 0.0)};
+  e.stretches = {s};
+  (void)t.edit(e);
+  for (const double late : {0.0, 0.5, -0.5}) {  // seconds: a beat
+    CAPTURE(late);
+    const double there = 8.0 + 2.0 * late;
+    CHECK(t.change(flat, 1, 1000.0, {}, there * beat, late) == doctest::Approx(-12.0).epsilon(0.03));
+    for (const double beats : {there - 1.0, there + 1.0}) CHECK(std::fabs(t.change(flat, 1, 1000.0, {}, beats * beat, late)) < 0.05);
+    // Heard through it: as it was printed. Undone after that: louder where it was heard, and only there.
+    const PaintLog heard{{1, {t.logged()}}};
+    CHECK(t.change(heard, 1, 1000.0, {}, there * beat, late) == doctest::Approx(0.0));
+    REQUIRE(t.store.undo());
+    CHECK(t.change(heard, 1, 1000.0, {}, there * beat, late) == doctest::Approx(12.0).epsilon(0.03));
+    CHECK(std::fabs(t.change(heard, 1, 1000.0, {}, (there + 1.0) * beat, late)) < 0.05);
+    REQUIRE(t.store.redo());
+  }
+  // The tempo moves what is that many seconds away.
+  (void)t.change(flat, 1, 1000.0, {}, 0.0, 0.5);
+  CHECK_FALSE(t.eqs.moved(*t.store.current(), {}));
+  REQUIRE(t.store.dispatch(doc::SetTempoMap{{TempoPoint{0, 60.0}}}).ok());
+  CHECK(t.eqs.moved(*t.store.current(), {}));
+  CHECK(t.change(flat, 1, 1000.0, {}, 8.5 * beat, 0.5) == doctest::Approx(-12.0).epsilon(0.03));
+}
+
+TEST_CASE("VS.15 lane time: there and back is the same tick, over tempo changes too; what is without end stays it") {
+  auto timeline = std::make_shared<doc::Timeline>();
+  CHECK(LaneTime(timeline, 0.0).none());
+  CHECK(LaneTime(timeline, 0.5).heard(100.0) == doctest::Approx(100.0 + static_cast<double>(kPpq)));
+  CHECK(LaneTime(timeline, 0.5) == LaneTime(std::make_shared<doc::Timeline>(), 0.5));
+  timeline->tempo = {{0, 120.0, TempoCurve::Linear}, {8 * kPpq, 60.0, TempoCurve::Step}, {16 * kPpq, 180.0, TempoCurve::Step}};
+  auto map = TempoMap::create(timeline->tempo);
+  REQUIRE(map.ok());
+  timeline->tempoMap = std::move(map.value());
+  const TempoMap& tempo = timeline->tempoMap;
+  for (const double late : {0.7, -0.7}) {
+    const LaneTime t(timeline, late);
+    CHECK_FALSE(t.none());
+    for (double beat = 2.0; beat < 24.0; beat += 0.37) {
+      const double tick = std::floor(beat * static_cast<double>(kPpq));
+      CAPTURE(beat);
+      CHECK(t.lane(t.heard(tick)) == doctest::Approx(tick).epsilon(1e-6));
+      CHECK(tempo.ticksToSeconds(static_cast<Ticks>(std::llround(t.heard(tick)))) - tempo.ticksToSeconds(static_cast<Ticks>(tick)) == doctest::Approx(late).epsilon(1e-3));
+    }
+    CHECK(t.heard(std::numeric_limits<double>::infinity()) == std::numeric_limits<double>::infinity());
+  }
 }
 
 TEST_CASE("VS.4b eqs: a lane that is overridden by hand is drawn as its knob") {

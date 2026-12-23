@@ -10,6 +10,8 @@
 //                that is going on in the meantime
 //   whose EQ     the user's own on the track, its bands untouched; the master's while everything is shown; with all bands taken a
 //                press says so and paints nothing, with one free a stroke makes do with it; one new EQ for all that wait for one
+//   late         behind a Track Delay (VS.15): written on the sound that is under the brush; drawn, predicted, found and moved where that
+//                is heard; it stays on its sound when the delay is changed
 //   the gain     what the preview says is the mask, and while a stroke is moved what the document will be
 //   "eq brush perf" (perf) prints what a pointer move, the preview, the turns of a fit and the drawing cost; "eq brush pictures" leaves
 //   eq_brush_*.png in the working directory for a person to look at
@@ -310,6 +312,57 @@ TEST_CASE("VS.5 brush tool: strokes selected, moved, made stronger and removed")
   CHECK(s.strokes().empty());
   for (int i = 0; i < 6; ++i) REQUIRE(s.ctx.store().undo());
   CHECK(*s.ctx.doc() == *before);
+}
+
+TEST_CASE("VS.15 brush tool: behind a Track Delay a stroke is on the sound that was painted over, and is there in the picture") {
+  for (const double late : {0.5, -0.5}) {  // seconds: a beat
+    CAPTURE(late);
+    Stage s;
+    const double beats = 2.0 * late, perPx = 16.0 / s.w->print().plotRect().w;
+    const auto delayed = [&](double by) {
+      s.port.list[0].late = by;
+      s.port.changed();
+      s.d.advance(0.05);
+    };
+    s.port.list[0].paint = std::make_shared<const PaintLog>(PaintLog{{1, {}}});  // (printed through no EQ)
+    delayed(late);
+    s.settings(6.0, 30.0, 1.0);
+    const auto middle = [](const TickSpan& t) { return 0.5 * (t.from + t.to) / kBeat; };
+    const auto drawn = [&] { return middle(visualizer::differs(s.w->print().sources()[0].now.get(), nullptr)); };
+    s.d.move(s.at(8, 300));
+    s.d.down(s.at(8, 300));
+    CHECK(drawn() == doctest::Approx(8.0).epsilon(perPx / 8.0));  // (while it is painted)
+    s.d.up(s.at(8, 300));
+    REQUIRE(s.strokes().size() == 1);
+    const doc::PaintedStroke was = s.strokes()[0];
+    CHECK(0.5 * static_cast<double>(was.from + was.to) / kBeat == doctest::Approx(8.0 - beats).epsilon(perPx / 8.0));
+    CHECK(drawn() == doctest::Approx(8.0).epsilon(perPx / 8.0));
+
+    // Found and moved where it is drawn, not where its lanes are.
+    s.d.click(s.at(8.0 - beats, 300), mod::kCtrl);
+    CHECK(s.brush().selected() == nullptr);
+    s.d.click(s.at(8, 300), mod::kCtrl);
+    REQUIRE(s.brush().selected() != nullptr);
+    s.d.down(s.at(8, 300), PointerButton::Left, mod::kCtrl);
+    for (int i = 1; i <= 4; ++i) s.d.move(s.at(8 + 0.5 * i, 300), mod::kCtrl);
+    // (the picture is what it was, but for the two places)
+    CHECK(drawn() == doctest::Approx(9.0).epsilon(2.0 * perPx / 9.0));
+    s.d.up(s.at(10, 300), PointerButton::Left, mod::kCtrl);
+    REQUIRE(s.strokes().size() == 1);
+    CHECK(static_cast<double>(s.strokes()[0].from - was.from) / kBeat == doctest::Approx(2.0).epsilon(0.01));
+    CHECK(drawn() == doctest::Approx(10.0).epsilon(perPx / 8.0));
+
+    // Another delay: the lanes stay, on their sound, and are drawn where that is now.
+    const doc::Snapshot doc = s.ctx.doc();
+    delayed(0.0);
+    CHECK(s.ctx.doc() == doc);
+    CHECK(drawn() == doctest::Approx(10.0 - beats).epsilon(perPx / 8.0));
+    delayed(late);
+    s.d.click(s.at(10.0 - beats, 300), mod::kNone, PointerButton::Right);
+    CHECK(s.strokes().size() == 1);
+    s.d.click(s.at(10, 300), mod::kNone, PointerButton::Right);
+    CHECK(s.strokes().empty());
+  }
 }
 
 TEST_CASE("VS.5 brush tool: a stroke that takes more than one frame stays on the picture until its lanes are there") {

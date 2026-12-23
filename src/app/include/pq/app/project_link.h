@@ -558,6 +558,9 @@ public:
   // How late the slot's bus is against the song, frames (the plan of the last published layout; a Track Delay counts: a
   // track played later than written is printed where it is heard). Any thread. The serial rises when one changes.
   double sourceLatency(uint32_t slot) const;
+  // … and what of that is its Track Delay, turned round: what is written at a place in the song is heard that much later
+  // (frames; below 0: earlier), its lanes with it. Tracks played by one unit share one. As new as sourceLatency.
+  double sourceDelay(uint32_t slot) const;
   uint64_t sourceLatencySerial() const noexcept { return sourceLatencySerial_.load(std::memory_order_acquire); }
   // UI thread: everything edited so far is what the audio thread plays, crossfades and smoothers aside (about 20 ms): no
   // compile or sample load is on its way, no image or topology waits. False too while the last compile failed (the song
@@ -1163,6 +1166,7 @@ private:
     std::vector<std::vector<engine::UnitInput>> inputs;  // T6.7: per unit, its track inputs (RT.2: one per member)
     std::vector<std::pair<uint32_t, uint32_t>> sourceOffsets;  // RT.2: (internal source, capture offset frames)
     std::vector<std::pair<uint32_t, float>> taps;  // VS.11: (SignalTap slot, TapRing::latency)
+    std::vector<int32_t> delays;  // VS.15: per unit, its tracks' Track Delay, frames (empty: none)
   };
   // `lp`: the lowering the compiler just built (its trackIds name the partition's tracks: Track Delay, T6.6).
   LatencyJob planLatency(const doc::LoweredProject& lp);  // compile path (compileMutex_), after the build
@@ -1747,14 +1751,18 @@ private:
   std::unordered_map<uint32_t, uint32_t> sourceSlots_;
   std::vector<uint32_t> sourceRetired_, sourceFree_;
   uint32_t sourceNext_ = 0;
-  std::unordered_map<uint32_t, double> sourceLatency_;
+  struct SourceTime {
+    double latency = 0.0, delay = 0.0;
+    friend bool operator==(const SourceTime&, const SourceTime&) = default;
+  };
+  std::unordered_map<uint32_t, SourceTime> sourceLatency_;
   std::atomic<uint64_t> sourceLatencySerial_{0};
   std::atomic<bool> compileBroken_{false};  // compileFailed … compileWorked
   SourceWatch* sourceWatch_ = nullptr;      // UI thread
   bool imageWoken_ = false;  // editsLanded (UI thread): the engine was woken for the images that wait
   void syncSourceSlots(const doc::Project& p, bool reset);
   void viewBuses(engine::ProjectLayout& layout) const;
-  void sourceLatenciesLocked(const engine::ProjectLayout& layout, const std::vector<double>& busLatency);
+  void sourceLatenciesLocked(const engine::ProjectLayout& layout, const std::vector<double>& busLatency, const std::vector<int32_t>& delays);
   void tapLatenciesLocked(const std::vector<std::pair<uint32_t, float>>& taps);  // VS.11: LatencyJob::taps to their rings
   // T1b.5. compileMutex_ serialises the compile path's use of compiler_ / program publishes with JIT deliveries.
   std::mutex compileMutex_;

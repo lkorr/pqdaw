@@ -17,6 +17,9 @@
 //
 // Drawn: a ring as large as the brush and, inside, where it is half as strong; the paint as a tint (also where no sound was
 // printed yet), blue where it takes away and amber where it adds; a line along the middle of every stroke that is there.
+// VS.15: behind a Track Delay the picture has the sound later than the lanes that act on it. Here every tick is a lane's; the map
+// the pane hands over is told about it (inLanes()), so a stroke acts on the sound it was painted over, and is drawn, found and
+// moved where that is.
 // While painting, the picture itself shows the result (preview()): the sound follows with the edit, when the button is let go
 // — a compile per pointer move, for bands that are not known before the stroke is whole, would be of no use.
 //
@@ -70,6 +73,8 @@ public:
   // brush's own settings while there is one, and then again what it showed before.
   void setTarget(const doc::PaintTarget& t);
   const doc::PaintTarget& target() const noexcept { return target_; }
+  // Where what its lanes do is in the picture (preview() is in their ticks).
+  void setTime(const LaneTime& t);
   // A stroke made or took this EQ: from now on it is the one of that track, whatever comes after it in the chain later. (Not
   // always target(): something else may be shown by the time a stroke lands.)
   std::function<void(const doc::PaintTarget&)> onEq;
@@ -124,6 +129,11 @@ private:
     std::optional<doc::BrushFitJob> job;   // none yet: those before it are not in the document, and take bands too
     bool found = false;
   };
+  PlotMap inLanes(const PlotMap& map) const {
+    PlotMap out = map;
+    out.time = time_;
+    return out;
+  }
   doc::EqBrush brushAt(const PlotMap& map) const noexcept;
   const doc::PaintedStroke* strokeUnder(ui::Vec2 p, const PlotMap& map) const noexcept;
   void paintTo(const ui::PointerEvent& e, const PlotMap& map);
@@ -161,6 +171,7 @@ private:
   ViewContext& ctx_;
   ToolStrip& strip_;
   doc::PaintTarget target_;
+  LaneTime time_;
   std::optional<doc::PaintEq> eq_;
   std::vector<doc::PaintedStroke> strokes_;
   std::optional<doc::PaintedStroke> selected_, hover_;

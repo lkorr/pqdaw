@@ -31,9 +31,10 @@ namespace pq::views::visualizer {
 class SourceEqs {
 public:
   // Fills in .now and .then of `out`, whose i-th source is all[which[i]]. Nothing for a port that does not say what was heard.
-  // `container`: the group or the master they all go into together, or invalid; of() is about it.
+  // `container`: the group or the master they all go into together, or invalid; of() is about it, `heard` where its lanes are in
+  // these prints (VS.15; of a source's own: VisualizerSource::late).
   void apply(const doc::Snapshot& p, double sampleRate, std::span<const doc::ParamRef> overridden, std::span<const VisualizerSource> all,
-             std::span<const uint32_t> which, doc::TrackId container, std::span<PrintPicture::Source> out);
+             std::span<const uint32_t> which, doc::TrackId container, const LaneTime& heard, std::span<PrintPicture::Source> out);
   // `heard`: the container's own log, where a print after its chain is shown (VS.12): then() is what its EQs were in that one.
   void applyThen(std::shared_ptr<const PaintLog> heard);
   const RowGainPtr& of() const noexcept { return container_.now; }
@@ -50,6 +51,7 @@ private:
   struct Entry {
     const doc::Track* track = nullptr;  // doc_ holds it
     double rate = 0.0;
+    LaneTime time;                      // of every gain here
     Shapes is;                          // in the document
     RowGainPtr now;
     std::shared_ptr<const PaintLog> log;
@@ -57,9 +59,9 @@ private:
     std::vector<std::vector<RowGainPtr>> parts;  // of `then`, one each
     std::shared_ptr<const PrintedGains> then;
   };
-  static Shape shapeOf(std::shared_ptr<const doc::PaintEq> eq, double rate);
+  static Shape shapeOf(std::shared_ptr<const doc::PaintEq> eq, double rate, const LaneTime& time);
   // False: its EQs are the ones they were. `again`: also when its track is the same.
-  bool readNow(const doc::Project& p, doc::TrackId track, double rate, bool again, Entry& e) const;
+  bool readNow(const doc::Project& p, doc::TrackId track, double rate, const LaneTime& time, bool again, Entry& e) const;
   static void readThen(const PaintLog& log, Entry& e);
   doc::Snapshot doc_;
   std::vector<doc::ParamRef> overridden_;

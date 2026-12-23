@@ -383,15 +383,18 @@ void VisualizerWindow::addTools() {
   lines_->nowDb = [this](doc::DeviceId band) { return bands_.now(band); };
   brush_->thresholdsFor = [this](const doc::PaintTarget& at, const doc::BrushFit& fit) {
     std::vector<double> out;
+    // (measured in a print of its own, or in those of a group's members, which are before its Track Delay)
+    const LaneTime time = at.track != target().track || on_.what == PaintedOn::What::One ? timeOf(at.track) : LaneTime{};
     for (const doc::BrushTrack& t : fit.tracks) {
       double most = 0.0;
       for (const doc::Breakpoint& g : t.gain) most = std::max(most, std::fabs(doc::paintUnits(doc::BandRole::Gain, static_cast<double>(g.value))));
       LevelBand band;
-      band.at = [&t](double tick) {
+      band.at = [&t, &time](double heard) {
+        const double tick = time.lane(heard);
         return std::pair{doc::paintUnits(doc::BandRole::Frequency, static_cast<double>(evalAutomation(std::span<const doc::Breakpoint>(t.frequency), tick))),
                          doc::paintUnits(doc::BandRole::Q, static_cast<double>(evalAutomation(std::span<const doc::Breakpoint>(t.q), tick)))};
       };
-      const std::optional<Loudness> loud = loudAt(at, band, static_cast<double>(fit.from), static_cast<double>(fit.to));
+      const std::optional<Loudness> loud = loudAt(at, band, time.heard(static_cast<double>(fit.from)), time.heard(static_cast<double>(fit.to)));
       out.push_back(loud ? thresholdFor(*loud, most, doc::kBandRatio) : doc::kBandThresholdDb);
     }
     return out;
@@ -556,6 +559,8 @@ void VisualizerWindow::applyTool() {
   const bool line = tools_->mode() == PlotMode::EqLine, brush = tools_->mode() == PlotMode::EqBrush;
   lines_->setTarget(line || turned ? t : doc::PaintTarget{});
   brush_->setTarget(brush ? t : doc::PaintTarget{});
+  const LaneTime time = drawnTime();
+  brush_->setTime(time);
   if (line || brush) {
     const std::optional<doc::PaintEq> eq = t.track.valid() ? doc::paintEq(*ctx_.doc(), t) : std::nullopt;
     const bool there = eq && std::any_of(eq->bands.begin(), eq->bands.end(), [](const doc::PaintBand& b) { return b.dynamic; });
@@ -564,7 +569,7 @@ void VisualizerWindow::applyTool() {
   if (turned) {  // (what the pane had in hand stays drawn until it has faded, and nothing reaches it)
     // Whose dynamic bands, and whether they come after what was printed: the EQ of the one source that is shown is in its print.
     // (After: a group's and the master's are in theirs too.)
-    TurnView::Edited edited{t.track.valid() ? lines_.get() : nullptr, BandMotion::kMaster, on_.what != PaintedOn::What::One && !after_};
+    TurnView::Edited edited{t.track.valid() ? lines_.get() : nullptr, BandMotion::kMaster, on_.what != PaintedOn::What::One && !after_, time};
     for (const VisualizerSource& s : port_.sources())
       if (s.track == t.track) edited.source = s.source;
     turn().setEdited(edited);
@@ -694,7 +699,7 @@ std::optional<Loudness> VisualizerWindow::loudAt(const doc::PaintTarget& t, cons
       if (s.track == t.track) own.push_back({s.source, nullptr, nullptr});
   if (track == nullptr || (!shown && own.empty())) return std::nullopt;
   const std::optional<doc::PaintEq> eq = doc::paintEq(*ctx_.doc(), t);
-  return loudUnder(port_.prints(), shown ? levels_ : own, band, from, to, ctx_.sampleRate(), eq && eq->active ? std::make_shared<const EqShape>(*eq, ctx_.sampleRate()) : nullptr,
+  return loudUnder(port_.prints(), shown ? levels_ : own, band, from, to, ctx_.sampleRate(), eq && eq->active ? gainHeard(std::make_shared<const EqShape>(*eq, ctx_.sampleRate()), timeOf(t.track)) : nullptr,
                    static_cast<double>(track->mixer.volumeDb));
 }
 
@@ -884,6 +889,14 @@ void VisualizerWindow::refresh() {
   invalidateArrange();
 }
 
+LaneTime VisualizerWindow::timeOf(doc::TrackId track) const {
+  for (const VisualizerSource& s : port_.sources())
+    if (s.track == track) return LaneTime(ctx_.doc()->timeline, s.late);
+  return {};
+}
+
+LaneTime VisualizerWindow::drawnTime() const { return on_.what == PaintedOn::What::One ? timeOf(on_.track) : after_ && summing_ ? timeOf(container_) : LaneTime{}; }
+
 void VisualizerWindow::applySources() {
   const std::span<const VisualizerSource> all = port_.sources();
   // Pointed at a name right after an edit: the list may be a newer one already, `changed` (refresh()) is on its way.
@@ -894,7 +907,7 @@ void VisualizerWindow::applySources() {
   std::vector<PrintPicture::Source> whole(shown_.size());
   for (size_t i = 0; i < shown_.size(); ++i) whole[i].number = all[shown_[i]].source;
   const PaintedOn on = paintedOn(all, shown_, master_);
-  eqs_.apply(ctx_.doc(), ctx_.sampleRate(), ctx_.automationOverrides(), all, shown_, after_ ? container_ : chainOf(on), whole);
+  eqs_.apply(ctx_.doc(), ctx_.sampleRate(), ctx_.automationOverrides(), all, shown_, after_ ? container_ : chainOf(on), after_ && summing_ ? timeOf(container_) : LaneTime{}, whole);
   eqs_.applyThen(after_ ? chain_.paint : nullptr);
   // VS.12: after the chain, what its EQs did is in what was measured of it, and only their edits since come on top.
   PrintPicture::Chain chain;
@@ -937,7 +950,7 @@ void VisualizerWindow::applySources() {
   if (PlotTool* t = print_->tool(); t != nullptr)
     if (RowGainPtr p = t->preview()) {
       RowGainPtr& to = on_.what == PaintedOn::What::One ? out[0].now : after_ ? chain.now : together;
-      to = gainProduct({to, std::move(p)});
+      to = gainProduct({to, gainHeard(std::move(p), drawnTime())});
     }
   // The stereo image: each by itself; what the chain adds is in none of them.
   if (addedOnly_) {

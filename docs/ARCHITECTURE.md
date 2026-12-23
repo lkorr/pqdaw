@@ -1250,6 +1250,13 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   and Q lanes into bands of the EQ that `PaintTarget` names. Such a band is marked (`kBandStrokesSetting`); nothing else about
   a stroke is stored: it is the stretch between two zeros of a marked band's gain (`paintedStrokes`). Strokes that do not
   overlap in time share bands. Until its lanes are there a stroke is a late edit, and its tint breathes after 0.3 s.
+- **Behind a Track Delay (VS.15: `src/views/src/visualizer/lane_time.h`)**: the prints are where a track is *heard*, its lanes are
+  at the ticks of its sound, and its Track Delay lies between them (`VisualizerSource::late`, seconds, from
+  `ProjectLink::sourceDelay`). `LaneTime` goes there and back (`lane`, `heard`) through the tempo map. What the pointer paints,
+  picks and moves is turned into lane ticks where it enters (`PlotMap::time`, `EqBrushTool::inLanes`), and what lanes do is
+  turned back where it is drawn (`gainHeard`). So a stroke stays on its sound when the delay is changed, as every automation
+  does. Over a group's members, also with the gain of its chain on them (`VisualizerChain::gain`, `added` lie where the members do),
+  and over the sum before its chain nothing is late: the group's EQ is before its delay.
 - **The spectrogram that turns (VS.10: `turn_pose.h`, `turn_view.h`)**: Flat | 3D | Front, or any angle, of one picture.
   Flat is `PrintPane` alone: `TurnView`, its last child, is hidden and computes nothing. Turned, it covers the pane and draws a
   GPU terrain coloured by `PrintPicture`'s own texture and as high as `PrintPicture::heights` says (the mix's level over the

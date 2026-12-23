@@ -43,6 +43,7 @@ ProjectLink::LatencyJob ProjectLink::planLatency(const doc::LoweredProject& lp) 
   LatencyJob job;
   const std::vector<engine::UnitLatency> lat = compiler_->latencies();
   job.plan = engine::planCompensation(layout, lat, offset);
+  for (const int32_t o : offset) job.delays.push_back(-o);  // VS.15
   job.inputs = unitInputs(lp);  // T6.7: the units' track inputs
   for (uint32_t u = 0; u < lat.size() && u < job.plan.arrival.size(); ++u)  // VS.11
     for (const auto& [slot, frames] : lat[u].taps)
@@ -93,7 +94,7 @@ Status ProjectLink::applyLatency(const LatencyJob& job) {  // compile path (comp
   {
     std::lock_guard lock(mutex_);  // T6.6: the strips' readouts
     busLatency_ = job.plan.busLatency;
-    sourceLatenciesLocked(program->layout(), busLatency_);  // VS.1 (the plan is for the last published layout)
+    sourceLatenciesLocked(program->layout(), busLatency_, job.delays);  // VS.1 (the plan is for the last published layout)
     tapLatenciesLocked(job.taps);  // VS.11
   }
   // A project without latency never makes a plan; an unchanged plan is not sent again — unless a topology came in

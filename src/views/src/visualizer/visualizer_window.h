@@ -156,6 +156,8 @@ protected:
 private:
   std::vector<doc::TrackId> soloed() const;
   void applySources();
+  LaneTime timeOf(doc::TrackId track) const;  // VS.15: in its own print, and of a group behind its fader; the master's: as it is
+  LaneTime drawnTime() const;                 // … of the EQ that is painted on, in what is drawn
   void applyViews();
   void addTools();
   void applyTool();  // VS.4: what the strip says, and the document, into the pane's hand
