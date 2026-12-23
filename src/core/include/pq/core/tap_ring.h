@@ -10,8 +10,12 @@
 //   relaxed load, so a hidden visualiser costs nothing on the audio side (T4.6 acceptance).
 // - Exactly one writer thread and one reader thread at a time.
 // - Memory order (TMM.13-fix1 L2): the reader's check is sound when the writer's plain data stores of a chunk become
-//   visible no earlier than the counter store before them (store → store order). x86-64 (TSO) guarantees that for
-//   free; a weakly ordered target would need the data written as relaxed atomics (or a fence per chunk). Pinned below.
+//   visible no earlier than the counter store before them (store → store order), and the counter store no earlier than
+//   the data before it. The HARDWARE's half: x86-64 (TSO) never reorders stores; a weakly ordered target would need the
+//   data written as relaxed atomics (or a fence per chunk). Pinned below. The COMPILER's half: write() and hold() store
+//   the counter seq_cst (an interlocked exchange, which nothing is moved across); writeInRow() stores it release, which
+//   holds back only what comes before it, so an atomic_signal_fence (no instruction) behind it keeps the next chunk's
+//   data from moving ahead: the reader allows for ONE chunk in progress.
 // - T4.5 generalises probing (taps on any wire); this is the minimal form the device panels need.
 
 #include <algorithm>
@@ -83,29 +87,14 @@ public:
   void write(const float* const* ch, uint32_t numCh, uint32_t frames, uint32_t constMask = 0) noexcept {
     if (!wanted() || numCh == 0 || detail::tTapWritesMuted) return;
     if (TapActivity* a = w_.look.watched(frames)) a->note(a->moving() || moved(ch, numCh, frames, constMask));
-    uint32_t done = 0;
-    uint64_t w = w_.written.load(std::memory_order_relaxed);
-    while (done < frames) {
-      const uint32_t n = std::min(frames - done, maxWrite_);
-      const uint32_t pos = static_cast<uint32_t>(w) & mask_;
-      const uint32_t first = std::min(n, capacity_ - pos);
-      for (uint32_t c = 0; c < channels_; ++c) {
-        const uint32_t from = std::min(c, numCh - 1);
-        float* dst = buf_.data() + static_cast<size_t>(c) * capacity_;
-        if ((constMask >> from) & 1u) {
-          const float v = ch[from][0];
-          std::fill(dst + pos, dst + pos + first, v);
-          if (first < n) std::fill(dst, dst + (n - first), v);
-          continue;
-        }
-        const float* src = ch[from] + done;
-        std::memcpy(dst + pos, src, first * sizeof(float));
-        if (first < n) std::memcpy(dst, src + first, (n - first) * sizeof(float));
-      }
-      w += n;
-      w_.written.store(w, std::memory_order_seq_cst);  // publish after the data (the reader's seqlock check)
-      done += n;
-    }
+    put<std::memory_order_seq_cst>(ch, numCh, frames, constMask);
+  }
+  // VS.1: for a writer that fills many rings in a row, always read, without a TapActivity. The count is published by a
+  // plain store instead of an interlocked exchange, which would wait until every store before it is done: the cache
+  // misses of one ring do not hold up the next. (The order the reader's check needs: "Memory order" above.) RT-safe,
+  // bounded.
+  void writeInRow(const float* const* ch, uint32_t numCh, uint32_t frames, uint32_t constMask = 0) noexcept {
+    if (numCh != 0) put<std::memory_order_release>(ch, numCh, frames, constMask);
   }
 
   // BR22.F: `frames` frames of a source that is skipped (an idle unit): a channel that STOOD at a value (its newest
@@ -161,6 +150,33 @@ public:
   }
 
 private:
+  template <std::memory_order kPublish>
+  void put(const float* const* ch, uint32_t numCh, uint32_t frames, uint32_t constMask) noexcept {
+    uint32_t done = 0;
+    uint64_t w = w_.written.load(std::memory_order_relaxed);
+    while (done < frames) {
+      const uint32_t n = std::min(frames - done, maxWrite_);
+      const uint32_t pos = static_cast<uint32_t>(w) & mask_;
+      const uint32_t first = std::min(n, capacity_ - pos);
+      for (uint32_t c = 0; c < channels_; ++c) {
+        const uint32_t from = std::min(c, numCh - 1);
+        float* dst = buf_.data() + static_cast<size_t>(c) * capacity_;
+        if ((constMask >> from) & 1u) {
+          const float v = ch[from][0];
+          std::fill(dst + pos, dst + pos + first, v);
+          if (first < n) std::fill(dst, dst + (n - first), v);
+          continue;
+        }
+        const float* src = ch[from] + done;
+        std::memcpy(dst + pos, src, first * sizeof(float));
+        if (first < n) std::memcpy(dst, src + first, (n - first) * sizeof(float));
+      }
+      w += n;
+      w_.written.store(w, kPublish);  // publish after the data (the reader's seqlock check)
+      if constexpr (kPublish != std::memory_order_seq_cst) std::atomic_signal_fence(std::memory_order_seq_cst);  // and before the next
+      done += n;
+    }
+  }
   // The value the newest frames of a channel stand at, else 0 (a NaN too).
   float standing(const float* x, uint64_t w) const noexcept {
     constexpr uint32_t kStandFrames = 32;  // (within one block: a unit may have run for just one)

@@ -21,6 +21,9 @@ pq_add_module(pq_app
     src/project_link_cost.cpp
     src/project_link_awake.cpp  # AF.1: why a track must stay live
     src/project_link_reset.cpp  # MX.19: a block state reset (no recompile)
+    src/project_link_sources.cpp  # VS.1: the Visualizer's source slots, their buses and latencies, whether edits have landed
+    src/visualizer_revisions.cpp  # VS.1: which tracks an edit makes sound different at their `out`
+    src/visualizer_service.cpp  # VS.1: the Visualizer's sources: taps, the analysis worker, revisions, the solo rule
     src/project_link_ji.cpp
     src/note_stage_render.cpp  # AP.7: the note devices offline (the roll preview, Flatten to clip)
     src/project_link_latency.cpp

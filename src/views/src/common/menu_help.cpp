@@ -77,6 +77,7 @@ constexpr Line kLines[] = {
     {"Follow", "Scrolls the view to keep the playhead in sight while playing"},
     {"Automation Mode", "Shows the automation lanes in place of the clips' contents"},
     {"Groove Window", "Shapes when the selection plays: swing or uneven patterns, on the highlighted tracks and bars only"},
+    {"Visualizer", "Every track's sound in its colour, printed along the song as it plays, in a window of its own"},
     {"Keep Groove Lines Visible", "Shows each track's groove as a line over its row even while the groove window is closed"},
     // ---- Options ----
     {"Narrow Grid", "Halves the grid's step"},

@@ -429,6 +429,13 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window*
     markStartupPhase("  link: MTS-ESP, patch preview, browser preview");
     app->tone_ = std::make_unique<ToneService>(app->audio_->output());
     app->ctx_->setTonePort(app->tone_.get());
+    // VS.1: the Visualizer's sources (nothing is tapped and no thread wakes until its window opens).
+    app->visualizer_ = std::make_unique<VisualizerService>(
+        *app->link_, app->ctx_->doc(),
+        VisualizerService::Options{.post = [type = app->userEvent_](std::function<void()> fn) {
+          pushUser(type, kRunOnUi, new std::function<void()>(std::move(fn)));
+        }});
+    app->ctx_->setVisualizerPort(app->visualizer_.get());
     // VP.4: the plugin scan in the background (the cache first; children only for new or changed files), so the
     // Device view's + menu lists the plugins. $PQ_NO_PLUGIN_SCAN=1 (and test runs of the exe, $PQ_NO_MIDI=1) skip it.
     const char* noScan = std::getenv("PQ_NO_PLUGIN_SCAN");
@@ -611,6 +618,8 @@ ShellApp::~ShellApp() {
     ctx_->library().setIndexer(nullptr);
   }
   browserPreview_.reset();
+  if (ctx_) ctx_->setVisualizerPort(nullptr);  // VS.1
+  visualizer_.reset();
   if (ctx_) ctx_->setTonePort(nullptr);  // VZ.3
   tone_.reset();
   indexer_.reset();
