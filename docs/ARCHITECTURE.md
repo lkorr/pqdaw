@@ -138,7 +138,7 @@ Arrows point at dependencies. A module may only include headers from modules bel
   rank (critical path first) every 16 blocks.
   AF.1: the costs are measured with one thread and with threading off too. Every 16 blocks they are summed for the UI
   thread (`ProjectProgram::readCosts`: per unit, its clip slots' tasks included, relaxed atomics) and into
-  `ProjectStats::graphTicksPerFrame` — the same sum. `ProjectLink::readTrackCosts` tells them per track, in % of one core
+  `ProjectStats::graphTicksPerFrame` — the same sum. `ProjectLink::readTrackCosts` tells them per track (`percent` to show; `steady`, AF.2: the lowest reading of each 0.25 s, averaged on the UI thread, to decide by: preemption only adds time), in % of one core
   (the CPU meter's unit; the meter divides wall time, so on the pool the tracks' sum may exceed it), smoothed over 2 s.
 - **The scheduler** (`AudioWorkers::run`): reset the counters, publish the roots as tagged ready words (32 bits + the
   block's tag, so a late worker can never take a task of the next block), any thread takes the best-ranked ready task

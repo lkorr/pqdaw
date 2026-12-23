@@ -21,7 +21,7 @@ a state of the playback link, NOT of the document: no undo step, no refusal of e
   mixer and fills the same bus. AF.2 guarantees: same `out` bus, same latency (busLatency_), also during the change-over.
 - When (defaults; 1 core = 100 %, the unit the CPU meter uses must be checked first and the same one used):
   muted: 20 s, cost >= 0.5 %. Any track: 2 min untouched, cost >= 2 %. Project over 40 %: dearest first, 15 s untouched, until
-  under 30 % (hysteresis: no flapping). Cost = the track's own measured cost while live, smoothed.
+  under 30 % (hysteresis: no flapping). Cost = the track's own measured cost while live: `TrackCost::steady` (without what preemption adds).
 - Touched = an edit that changes its freeze key, or selecting it / opening its devices, clip or circuit (wakes BEFORE the edit).
 - Change-over both ways in playback: live and render run together, sample-aligned (see "How AF.2 changes over"). Waking: the
   live side chases held notes and runs hidden first.
@@ -64,22 +64,25 @@ Code: `graph::songPosition` (rules in song_position.h), `ProjectLink::readTrackA
 - AF.2 must wire `ProjectLink::setInsideShown` to the open circuit views (in place, floating, rows, device strip); today only
   the selected track and the open clip count as shown. The rings that draw modulation ranges on knobs do not count.
 
-The survey: 19 songs of bug_reports (37 older states of the same songs left out; 5 are silent where their clips are and are not
-counted), 28 tracks, 121 % of a core together (unoptimised host code, busy PC: read shares, not absolutes).
-May sleep: 22 tracks, 84 % of the cost (the same with recent songs counted double). One song decides that: 12-16_17-10-24 is
-97 of the 121 %. Without it: 21 tracks, 21 % of the rest.
+The survey (rerun 2026-12-22 evening; `fast` build, JIT code optimised, PC in use): 20 songs of bug_reports (40 older states
+of the same songs left out, 5 are silent where their clips are and are not counted), 31 tracks, 45.5 % of a core together.
+The first run's figures (97 % for one track, 121 % together) were wrong: its loop ran the engine without the DenormalGuard
+every audio thread has, so decaying delays computed subnormals at 4 to 5 times the cost. The reasons did not depend on it.
+May sleep: 24 tracks, 60 % of the cost. One song decides that: 12-16_17-10-24 is 21.1 of the 45.5 %. Without it: 23 tracks,
+26 % of the rest. Only two eligible tracks cost more than 1 % (21.1 and 3.2 %).
 | reason | tracks | share of the cost | only obstacle |
 |---|---|---|---|
-| free phase (global LFO, Phase Accumulator) | 2 | 14.8 % | 1 track, 3.2 % |
-| feedback not proven to fade | 2 | 12.5 % | 1 track, 0.9 % |
-| shares a program with another track | 2 | 0.5 % | 1 track, 0.3 % |
-| sidechain to another track | 1 | 0.3 % | 0 |
-| noise per voice | 1 | 0.0 % | 1 track, 0.0 % |
+| free phase (global LFO, Phase Accumulator) | 3 | 36.5 % | 1 track, 9.6 % |
+| feedback not proven to fade | 3 | 28.7 % | 1 track, 1.8 % |
+| shares a program with another track | 2 | 1.7 % | 1 track, 0.8 % |
+| sidechain to another track | 1 | 0.8 % | 0 |
+| noise per voice | 1 | 0.1 % | 1 track, 0.1 % |
 | plugin, noise, fed by such a track, muted and refused | 0 (a plugin only in a silent song) | 0 | 0 |
 
-Dearest: 97 % 12-16_17-10-24 (Delay Tap network: may sleep), 14 % 12-17_23-52-58 (Reverb: free LFO, and its tank is not
-proven while the LFO moves it), 3.3-3.9 % 12-21_22-47-37 (a free Phase Accumulator), 2.9 % 12-15_17-40-21 (may), 1.0 %
-12-06_12-07-47 (Delay Tap: not proven), 0.8 % 12-20_21-32-26 (may), then all under 0.4 %.
+Dearest: 21.1 % 12-16_17-10-24 (Delay Tap network: may sleep), 9.3 % 12-17_23-52-58 (Reverb: free LFO, and its tank is not
+proven while the LFO moves it), 4.4 % 12-21_22-47-37 (a free Phase Accumulator), 3.2 % 12-15_17-40-21 (may), 3.0 %
+12-22_17-23-18 (free phase, feedback), 0.8 % 12-20_21-32-26 (may), 0.8 % 12-06_12-07-47 (Delay Tap: not proven), then all
+under 0.5 %.
 Checked by rendering: every track that may sleep and sounds there gave the same samples (difference 0) in two runs with
 another history; the two free phases differed by 0 and -13 dB.
 
