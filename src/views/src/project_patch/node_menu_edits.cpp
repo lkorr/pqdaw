@@ -1,5 +1,5 @@
 // TX.node-menu (SPEC §15 2026-11-02 "cables and the node menu"): the project patch view's node placements — spawn at the
-// pointer (free blocks, wired from a cable), insert on a cable, Z (a VCA at 1), Shift-splice, dissolve — each composed
+// pointer (free blocks, wired from a cable), insert on a cable, Z (a VCA at 1), dissolve — each composed
 // from the document's edit builders on a scratch snapshot and dispatched as ONE Batch (one undo step); and the push-apart
 // of blocks after a spawn (view state). See pq/views/project_patch/project_patch_view.h "node menu".
 
@@ -265,27 +265,6 @@ bool ProjectPatchView::dispatchSteps(const char* label, std::vector<doc::Command
   return dispatch(doc::Batch{label, std::move(steps)}, label);
 }
 
-// PB.3: an effect plugin placed with other edits (spawned from a cable, into a group, inserted on a cable) is added as
-// a browser drop adds it (loadDeviceItem: its default preset, its state seeded to the new instance), off the track's
-// path, and the rest is composed on the document after it; a gesture makes the two ONE undo step (cancelled, nothing
-// stays, when the rest fails).
-struct PluginGesture {
-  doc::DocumentStore& store;
-  bool own = false;
-  explicit PluginGesture(doc::DocumentStore& s, const std::string& label) : store(s) {
-    own = !store.inGesture() && store.beginGesture(label).ok();
-  }
-  ~PluginGesture() {
-    if (own) (void)store.cancelGesture();
-  }
-  void commit() {
-    if (own) (void)store.commitGesture();
-    own = false;
-  }
-  PluginGesture(const PluginGesture&) = delete;
-  PluginGesture& operator=(const PluginGesture&) = delete;
-};
-
 // ---- spawn ---------------------------------------------------------------------------------------------------------
 
 bool ProjectPatchView::placeTarget(graph::Point2 at, doc::TrackId& track, doc::DeviceId& group, uint32_t& band) const {
@@ -350,6 +329,10 @@ doc::DeviceId ProjectPatchView::spawnNode(const NodeChoice& c, graph::Point2 at,
   }
   const std::vector<Place> before = places();  // bug-spawn-resize
   const std::string label = "Add " + c.name;
+  // CD.1: put down on a block, a mixer or a cable, or close to one cable, it goes into the path there.
+  const bool intoPath = link.kind == SpawnLink::Kind::None && !link.loose;
+  const SeriesDrop pointed = intoPath ? canvas_->pointedPlace(canvas_->toDevice(at), {}) : SeriesDrop{};
+  PlaceStep step = placeStep(std::span<const doc::TrackId>(&track, 1));
   const bool plugin = c.item == circuit::NodeItem::Plugin;
   if (plugin && (choiceIsInstrument(ctx_, c) || (link.kind == SpawnLink::Kind::None && !group.valid()))) {
     // PB.2: a plugin is added exactly as a drop from the browser adds it (loadDeviceItem at the end of the track's chain:
@@ -364,7 +347,7 @@ doc::DeviceId ProjectPatchView::spawnNode(const NodeChoice& c, graph::Point2 at,
     return *r;
   }
   // PB.3: an effect plugin from a cable or into a group: as any effect (free, wired from the cable), one undo step.
-  PluginGesture gesture(ctx_.store(), label);
+  StoreGesture gesture(ctx_.store(), label);
   std::optional<Composer> composed;
   doc::DeviceId id;
   if (plugin) {
@@ -431,14 +414,17 @@ doc::DeviceId ProjectPatchView::spawnNode(const NodeChoice& c, graph::Point2 at,
     ctx_.store().view().patchNudges.erase(id.value);
     return {};
   }
-  gesture.commit();
   if (c.item == circuit::NodeItem::LibraryFile && libraryItemOf(c.id) == LibraryItem::Preset) {
     std::string stem = c.id.substr(c.id.find_last_of("\\/") + 1);
     if (const size_t dot = stem.rfind('.'); dot != std::string::npos) stem.resize(dot);
     ctx_.library().setPresetName(id, stem);
   }
   if (!note.empty()) ctx_.setStatus(note);
-  finishSpawn(before, id, at, inAt, outAt);
+  placeSpawn(before, id, at, inAt, outAt);
+  const bool wired = intoPath && wirePlaced(std::span<const doc::DeviceId>(&id, 1), pointed, at, step);
+  gesture.commit();
+  if (wired) keepPlaceStep(std::move(step));
+  focusSpawn(id);
   return id;
 }
 
@@ -454,13 +440,16 @@ void ProjectPatchView::setSpawnScale(doc::DeviceId device) {
   ctx_.store().view().patchNudges[device.value].scale = k;  // (a fresh id: a fresh entry)
 }
 
-void ProjectPatchView::finishSpawn(const std::vector<Place>& before, doc::DeviceId device, graph::Point2 at,
-                                   std::string_view inPort, std::string_view outPort) {
+void ProjectPatchView::placeSpawn(const std::vector<Place>& before, doc::DeviceId device, graph::Point2 at,
+                                  std::string_view inPort, std::string_view outPort) {
   settleHeld_ = true;
   (void)keepPlaces(before);
   placeAt(device, at, inPort, outPort, true);
   settleHeld_ = false;
   (void)settleOverlaps();  // what is left (a capsule the block went into grown into its neighbours)
+}
+
+void ProjectPatchView::focusSpawn(doc::DeviceId device) {
   // MX.24: a new block whose face has a text field to fill first (a new Math module's equation box) takes the keys with
   // that text selected: typing replaces it.
   sync();
@@ -581,7 +570,7 @@ bool closer(const float* a, const float* b, float gap) noexcept {  // rects {x, 
 
 bool ProjectPatchView::blockGestureRunning() const noexcept {
   const ProjectCanvas::Drag d = canvas_->drag();
-  return d == ProjectCanvas::Drag::MoveDevice || d == ProjectCanvas::Drag::Nudge || d == ProjectCanvas::Drag::Splice || d == ProjectCanvas::Drag::MoveMixer ||
+  return d == ProjectCanvas::Drag::MoveDevice || d == ProjectCanvas::Drag::Nudge || d == ProjectCanvas::Drag::MoveMixer ||
          d == ProjectCanvas::Drag::Resize || d == ProjectCanvas::Drag::Stretch;  // DT.3
 }
 
@@ -749,17 +738,18 @@ bool ProjectPatchView::startPush() {
   // Only the blocks that move glide (the standing bodies and the blocks left where they are drop out).
   std::erase_if(bs, [](const Push::Body& b) { return !b.movable || (std::fabs(b.tx) < 0.5f && std::fabs(b.ty) < 0.5f); });
   if (bs.empty()) return false;
-  push_.bodies = std::move(bs);
+  glide(std::move(bs), !moved_.empty() || !resized_.empty());
+  return true;
+}
+
+void ProjectPatchView::glide(std::vector<Push::Body> bodies, bool user) {
+  push_.bodies = std::move(bodies);
   push_.last = -1.0;
   push_.frames = 0;
   ++push_.count;
-  push_.user = !moved_.empty() || !resized_.empty();
-  if (!pushAnimated_ || !shown()) {
-    finishPushNow();
-    return true;
-  }
-  requestFrame();
-  return true;
+  push_.user = user;
+  if (!pushAnimated_ || !shown()) finishPushNow();
+  else requestFrame();
 }
 
 bool ProjectPatchView::stepPush(double seconds) {
@@ -884,14 +874,14 @@ bool ProjectPatchView::insertImpl(uint32_t edge, const NodeChoice& c, bool vca, 
     }
   const bool onPath = slot != doc::ops::kOffPath;
   // PB.3: an effect plugin goes onto the cable as any effect does: added as a browser drop adds it (its default preset,
-  // its state), off the path, then spliced in below; one undo step (PluginGesture). An instrument plugin goes on the
+  // its state), off the path, then spliced in below; one undo step (StoreGesture). An instrument plugin goes on the
   // track's chain (Tab on empty space): an instrument's place there is the notes.
   const bool plugin = c.item == circuit::NodeItem::Plugin;
   if (plugin && choiceIsInstrument(ctx_, c)) {
     ctx_.setStatus(label + ": an instrument plugin goes on the track's chain (Tab on empty space)");
     return false;
   }
-  PluginGesture gesture(ctx_.store(), label);
+  StoreGesture gesture(ctx_.store(), label);
   std::optional<Composer> composed;
   doc::DeviceId id;
   if (plugin) {
@@ -1133,32 +1123,6 @@ bool ProjectPatchView::insertVcaAtPort(uint32_t node, uint32_t port) {
 }
 
 // ---- splice, dissolve -------------------------------------------------------------------------------------------------
-
-bool ProjectPatchView::spliceIntoEdge(doc::DeviceId device, uint32_t edge) {
-  sync();
-  if (edge >= patch_.edges.size()) return false;
-  const Edge e = patch_.edges[edge];
-  const doc::Project& p = *ctx_.doc();
-  const doc::DeviceLoc loc = doc::findDevice(p, device);
-  if (loc.device == nullptr) return false;
-  const std::string name = deviceDisplayName(ctx_, *loc.device);
-  const circuit::MainPorts mp = doc::mainPortsOf(*loc.device, ctx_.deviceLibrary());
-  const bool takesNotes = loc.device->kind == doc::DeviceKind::Instrument;
-  if ((mp.in.empty() && !takesNotes) || mp.out.empty()) {
-    ctx_.setStatus("Splice: " + name + " needs an input and an output");
-    return false;
-  }
-  const uint32_t self = patch_.nodeOf(device);
-  if (e.from == self || e.to == self) {
-    ctx_.setStatus("Splice: that cable is the block's own");
-    return false;
-  }
-  if (!e.wire.valid() || e.kind == EdgeKind::Route || e.kind == EdgeKind::Send) {
-    ctx_.setStatus("Splice: routes and sends are buses (splice into a cable between blocks)");
-    return false;
-  }
-  return apply(doc::ops::spliceIntoWire(p, ctx_.store().ids(), ctx_.deviceLibrary(), device, e.wire), "Splice");
-}
 
 bool ProjectPatchView::dissolve(doc::DeviceId device) {
   const doc::Project& p = *ctx_.doc();

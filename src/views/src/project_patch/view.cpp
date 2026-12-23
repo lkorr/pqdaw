@@ -2705,7 +2705,7 @@ bool ProjectPatchView::copySelection() {
   return copyBlocks(d);
 }
 
-bool ProjectPatchView::pasteAt(graph::Point2 at) {
+bool ProjectPatchView::pasteAt(graph::Point2 at, bool loose) {
   sync();
   const doc::BlockSet& clip = ctx_.blockClipboard();
   if (clip.empty()) {
@@ -2724,6 +2724,8 @@ bool ProjectPatchView::pasteAt(graph::Point2 at) {
     ctx_.setStatus(e.error().message);
     return false;
   }
+  const SeriesDrop pointed = canvas_->pointedPlace(canvas_->toDevice(at), {});  // CD.1
+  PlaceStep step = placeStep(std::span<const doc::TrackId>(&track, 1));
   // The top-level blocks of the copy come first in Edit::devices (the rest are inside them), in the copy's order.
   size_t count = 0;
   std::vector<uint32_t> copied;  // the top-level blocks' ids where they were copied from
@@ -2738,6 +2740,7 @@ bool ProjectPatchView::pasteAt(graph::Point2 at) {
       nudges[top[i].value].scale = k;
     }
   const std::vector<Place> before = places();
+  StoreGesture gesture(ctx_.store(), "Paste");
   settleHeld_ = true;
   if (!apply(e, "Paste")) {
     settleHeld_ = false;
@@ -2749,7 +2752,10 @@ bool ProjectPatchView::pasteAt(graph::Point2 at) {
   for (size_t i = 0; i < top.size(); ++i)
     placeAt(top[i], {at.x + 24.0f * static_cast<float>(i), at.y + 24.0f * static_cast<float>(i)}, {}, {});
   settleHeld_ = false;
-  (void)settleOverlaps();
+  const bool wired = !loose && wirePlaced(top, pointed, at, step);
+  gesture.commit();
+  if (wired) keepPlaceStep(std::move(step));
+  else (void)settleOverlaps();
   canvas_->clearSelection();
   if (top.size() == 1 && doc::isGroupDevice(*ctx_.findDevice(top.front()).device)) selectGroup(top.front());
   ctx_.setStatus("Pasted " + std::to_string(e->devices.size()) + (e->devices.size() == 1 ? " block" : " blocks"));
@@ -2765,7 +2771,8 @@ bool ProjectPatchView::duplicateSelection() {
     ctx_.setStatus("Duplicate: select blocks first (click, Ctrl+click or drag a box around them)");
     return false;
   }
-  const doc::Project& p = *ctx_.doc();
+  const doc::Snapshot start = ctx_.doc();
+  const doc::Project& p = *start;
   Result<doc::BlockSet> set = doc::ops::copyBlocks(p, d);
   if (!set) {
     ctx_.setStatus("Duplicate: " + set.error().message);
@@ -2814,6 +2821,8 @@ bool ProjectPatchView::duplicateSelection() {
     ++oi;
   }
   const std::vector<Place> before = places();
+  PlaceStep step = placeStep(std::span<const doc::TrackId>(&first.track->id, 1));
+  StoreGesture gesture(ctx_.store(), "Duplicate");
   settleHeld_ = true;
   if (!apply(e, "Duplicate")) {
     settleHeld_ = false;
@@ -2832,7 +2841,26 @@ bool ProjectPatchView::duplicateSelection() {
       if (src && o.id == (*src)->id) placeAt(top[i], {o.centre.x + dx, o.centre.y});
   }
   settleHeld_ = false;
-  (void)settleOverlaps();
+  // CD.1: into the path right after the originals, where that is one cable on.
+  bool wired = false;
+  if (const auto ends = doc::ops::seriesEnds(p, ctx_.deviceLibrary(), d); ends && !freeRack_ && !inSeries(top)) {
+    const std::string out = doc::mainPortsOf(*doc::findDevice(p, ends->out).device, ctx_.deviceLibrary()).out;
+    const doc::WireList& ws = doc::wiresOf(p);
+    const auto cables = std::count_if(ws.begin(), ws.end(), [&](const doc::Wire& w) {
+      return w.from == ends->out && !w.normal && !w.toRecordInput() && (w.port.empty() || w.port == out);
+    });
+    doc::ops::SeriesPlace after;
+    after.kind = doc::ops::SeriesPlace::Kind::After;
+    after.block = ends->out;
+    wired = cables == 1 && fitsInSeries(top, after) && placeInSeries(top, after, 0.0f, 0.0f, &step);
+  }
+  gesture.commit();
+  if (wired) {
+    for (const doc::DeviceId id : top) step.places.emplace_back(id.value, std::nullopt);
+    keepPlaceStep(std::move(step));
+  } else {
+    (void)settleOverlaps();
+  }
   sync();
   // The copies selected.
   canvas_->clearSelection();

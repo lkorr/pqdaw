@@ -235,11 +235,12 @@ struct Ui {
     view().sync();
   }
   // Tab at world point `at`, the VCA picked: the new block.
-  doc::DeviceId tabVca(graph::Point2 at) {
+  doc::DeviceId tabVca(graph::Point2 at) { return tab(at, "vca", "VCA"); }
+  doc::DeviceId tab(graph::Point2 at, std::string_view query, std::string_view name) {
     const size_t h = history();
     d.move(dev(at));
     REQUIRE(d.press("Tab") == KeyResult::Widget);
-    pick("vca", "VCA");
+    pick(query, name);
     REQUIRE(history() == h + 1);
     return newest();
   }
@@ -483,7 +484,9 @@ TEST_CASE("bug-spawn-resize: a spawn onto blocks lands at the nearest free spot 
     const graph::Point2 at = u.centreOf(u.fb);
     u.look(z, at);
     const auto was = u.all();
-    const doc::DeviceId v = u.tabVca(at);
+    // (A block that is in no path: one with an input and an output goes into it, before or after the block it is put on —
+    // CD.1, test_series_drop.cpp — and that row makes room.)
+    const doc::DeviceId v = u.tab(at, "value", "Value");
     const R r = u.rect(v), rb = u.rect(u.fb);
     CHECK(u.view().overlappingBlocks().empty());
     // Beside b (its nearest free spot): a gap from it on one side, not a block's length further.

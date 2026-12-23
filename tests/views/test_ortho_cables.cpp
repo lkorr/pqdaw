@@ -851,6 +851,7 @@ bool cableBlue(const Ui& u, const Image& img, Point2 w) {
   return c[2] > 180 && c[2] > c[0] + 50;
 }
 // Block `g` dragged by its body so that its centre lands on world point `to` (a real pointer drag).
+// (Ctrl: it only moves; without it a block dropped on a cable goes into it, CD.1.)
 void dragBlockOnto(Ui& u, doc::DeviceId g, Point2 to) {
   const Node nd = u.node(g);
   // Where a press takes the block (not a control of its face, once the face is laid out; not a port).
@@ -867,9 +868,9 @@ void dragBlockOnto(Ui& u, doc::DeviceId g, Point2 to) {
   REQUIRE(found);
   const Vec2 from = u.dev(grip), by{(to.x - (nd.x + 0.5f * nd.w)), (to.y - (nd.y + 0.5f * nd.h))};
   u.d.move(from);
-  u.d.down(from);
-  for (int i = 1; i <= 8; ++i) u.d.move({from.x + by.x * static_cast<float>(i) / 8.0f, from.y + by.y * static_cast<float>(i) / 8.0f});
-  u.d.up({from.x + by.x, from.y + by.y});
+  u.d.down(from, PointerButton::Left, mod::kCtrl);
+  for (int i = 1; i <= 8; ++i) u.d.move({from.x + by.x * static_cast<float>(i) / 8.0f, from.y + by.y * static_cast<float>(i) / 8.0f}, mod::kCtrl);
+  u.d.up({from.x + by.x, from.y + by.y}, PointerButton::Left, mod::kCtrl);
   u.settle(true);
 }
 }  // namespace

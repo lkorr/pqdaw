@@ -386,6 +386,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_circuit_layout.cpp  # BR22.B: Ctrl+G packs, the group strip, the note jack, the left wall, room before the mixer, cables of folded tracks, sharp panels, face.on
     views/test_parallel_instruments.cpp  # BR22.C: two instruments in one circuit by hand (cables, Ctrl+G / Ctrl+Shift+G, undo), real dispatch
     views/test_node_menu.cpp  # TX.node-menu: catalog, search, the menu, spawn / insert / Z / splice / dissolve / Ctrl-release / push-apart, golden, perf
+    views/test_series_drop.cpp  # CD.1: blocks dropped / pasted / spawned on a block or a cable go into the path
     views/test_spawn_resize.cpp  # bug-spawn-resize: a resize / stretch moves only what it overlaps; spawns at the pointer (nearest free spot), camera-sized on every path (real dispatch)
     views/test_wire_cut.cpp  # bug-wire-cut: X cuts a cable (both halves re-plugged in either order, empty click, Esc, refusal), Z on a port (real dispatch)
     views/test_cables.cpp  # TX.cables: hanging cables (rest shape, rope sim, drag swing, hit tests on the curve, glow, goldens)

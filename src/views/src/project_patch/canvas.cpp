@@ -1729,13 +1729,7 @@ void ProjectCanvas::paintOverlay(ui::PaintContext& ctx) {
       dl.addCircleFilled(c, 1.9f * cw + 3.0f * us, ui::mulAlpha(th.circuit.selected, 0.16f));
       dl.addCircleStroke(c, 1.9f * cw + 3.0f * us, ui::mulAlpha(th.circuit.selected, 0.85f), std::max(1.0f, std::round(1.5f * us)));
     }
-  if (drag_ == Drag::Splice && dragNode_ != kNone && dragNode_ < pp.nodes.size()) {
-    const Node& n = pp.nodes[dragNode_];
-    const Rect r = deviceRect(n.x, n.y, n.w, n.h);
-    const float dx = last_.x - press_.x, dy = last_.y - press_.y;
-    dl.addRectStroke(snapRect({r.x0 + dx, r.y0 + dy, r.x1 + dx, r.y1 + dy}), spliceEdge_ != kNone ? th.circuit.selected : th.circuit.hover,
-                     std::max(1.0f, std::round((spliceEdge_ != kNone ? 2.0f : 1.0f) * us)));
-  }
+  if (drop_.node != kNone) paintDrop(ctx);  // CD.1
   if (drag_ == Drag::Resize) {  // TX.resize: the block's outline and its scale at its bottom-right corner
     uint32_t rn = resizeTrack_.valid() ? kNone : pp.nodeOf(resizeDevice_);
     if (const uint32_t b = resizeTrack_.valid() ? pp.bandOf(resizeTrack_) : kNone; b != kNone) rn = pp.bands[b].mixer;  // TL.4
@@ -2280,16 +2274,16 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
           drag_ = Drag::MaybeMoveDevice;
           dragNode_ = node;
           pickDragDevices(node);  // TX.block-drag: the selection it is in moves with it
+          dropRestKnown_ = false;
           return true;
         }
-        // TX.node-menu: Shift + drag splices the block into the cable it is released over; a Shift+click adds it to the
-        // selection (on release).
+        // CD.1: Shift + drag moves the pressed block alone (whatever is selected); a Shift+click adds it to the selection (on
+        // release).
         if (!(pp.nodes[node].group && pp.nodes[node].groupOpen)) {
-          drag_ = Drag::MaybeSplice;
+          drag_ = Drag::MaybeMoveAlone;
           dragNode_ = node;
           dragDevices_.assign(1, pp.nodes[node].device);  // TX.block-drag: the block alone, drawn live
-          spliceKeep_ = selection();
-          spliceEdge_ = kNone;
+          dropRestKnown_ = false;
           return true;
         }
       }
@@ -2383,7 +2377,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
               leaveOutside(e.pos);
             }
           }
-          liftDrag();  // TX.block-drag: the block itself at the pointer, its cables on its ports
+          dragToPlace(e.pos, e.mods);  // TX.block-drag: the block itself at the pointer, its cables on its ports; CD.1
           break;
         case Drag::Nudge:
           if (!liftBuilt_) v.landPush();  // TX.block-drag: a push still gliding lands first
@@ -2407,10 +2401,11 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
           markDirty();
           break;
         case Drag::MaybeMoveDevice:
+        case Drag::MaybeMoveAlone:  // CD.1
           if (std::max(std::fabs(e.pos.x - press_.x), std::fabs(e.pos.y - press_.y)) >= drag::kClickSlop * us) {
             v.landPush();  // TX.block-drag: a push still gliding lands first (the drag moves blocks where they are)
             drag_ = Drag::MoveDevice;
-            liftDrag();
+            dragToPlace(e.pos, e.mods);
           }
           break;
         case Drag::MaybeMoveMixer:  // TX.mixer-look
@@ -2438,18 +2433,6 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
           updateLoose(e.pos);
           markDirty();
           break;
-        case Drag::MaybeSplice:
-          if (std::max(std::fabs(e.pos.x - press_.x), std::fabs(e.pos.y - press_.y)) >= drag::kClickSlop * us) {
-            v.landPush();
-            drag_ = Drag::Splice;
-            liftDrag();
-            updateSplice(e.pos);
-          }
-          break;
-        case Drag::Splice:
-          liftDrag();
-          updateSplice(e.pos);
-          break;
         case Drag::Lane:
         case Drag::LaneSize:  // TL.1: laneEdgePointer's
         case Drag::Tap:
@@ -2461,6 +2444,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
     }
     case ui::PointerType::Up: {
       const Drag d = drag_;
+      if (d == Drag::MoveDevice) updateDrop(e.pos, e.mods);  // CD.1: what is lit at the release
       drag_ = Drag::None;
       endMergeEdge();  // BR.AB: the hovered cable's highlight ends (finishWire finds the cable again)
       v.setPanelDropHover(e.pos, false);  // GU.5
@@ -2530,13 +2514,12 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
           finishBackWire(e.pos);
           if (!menuFromDrop_) dropLooseCable();
           break;
-        case Drag::MaybeSplice:
+        case Drag::MaybeMoveAlone:
           if (dragNode_ < v.scene().sceneNode.size() && v.scene().sceneNode[dragNode_] != kNone) {  // a Shift+click: add it
             const uint32_t one[1] = {v.scene().sceneNode[dragNode_]};
             select(one, {}, true);
           }
           break;
-        case Drag::Splice: endSplice(true, e.pos); break;
         case Drag::MoveDevice:
           // GU.5: blocks dropped on a panel window: their controls go onto that panel (the blocks stay where they were).
           if (panel::PanelWindow* pw = v.panelWindowAt(e.pos)) {
@@ -2854,7 +2837,7 @@ ui::Cursor ProjectCanvas::cursorAt(Vec2 pos) const {
     return ui::Cursor::ResizeNWSE;
   switch (drag_) {
     case Drag::Wire: return wireCursor_;
-    case Drag::MoveDevice: return bandAt(pos) == kNone && !view_.freeRack() ? ui::Cursor::NotAllowed : ui::Cursor::Move;
+    case Drag::MoveDevice: return bandAt(pos) == kNone && !view_.freeRack() && !drop_.valid() ? ui::Cursor::NotAllowed : ui::Cursor::Move;
     case Drag::MaybeMoveDevice:
     case Drag::Nudge: return ui::Cursor::Move;
     case Drag::MaybeMoveMixer: return ui::Cursor::Move;  // TX.mixer-look
@@ -2864,8 +2847,7 @@ ui::Cursor ProjectCanvas::cursorAt(Vec2 pos) const {
     case Drag::Resize: return ui::Cursor::ResizeNWSE;
     case Drag::Lane: return laneCursor_;  // TX.lane-edit: the arrangement's gesture cursor
     case Drag::BackWire: return ui::Cursor::Crosshair;  // TX.node-menu
-    case Drag::MaybeSplice:
-    case Drag::Splice: return ui::Cursor::Move;
+    case Drag::MaybeMoveAlone: return ui::Cursor::Move;
     case Drag::Port: return ui::Cursor::Move;  // TX.orbit-ports
     case Drag::LaneSize: return ui::Cursor::ResizeNS;  // TL.1
     case Drag::Tap: return ui::Cursor::ResizeEW;
@@ -3087,6 +3069,13 @@ void ProjectCanvas::finishDeviceMove(Vec2 pos) {
   ProjectPatchView& v = view_;
   const ProjectPatch& pp = v.patch();
   if (dragNode_ == kNone) return;
+  if (const SeriesDrop drop = drop_; drop.valid()) {  // CD.1: into the path where it is lit
+    setDrop({});
+    const graph::Point2 w = toWorld(pos), start = toWorld(press_);
+    const std::vector<doc::DeviceId> moved = dragDevices_;
+    (void)v.placeInSeries(moved, drop.at, w.x - start.x, w.y - start.y);
+    return;
+  }
   // TX.block-drag: a selection of blocks moves together — by the drag in its own band(s) (the free rack: inside it), or
   // all to the band it is dropped on (one undo step), each where it was dropped.
   if (dragDevices_.size() > 1) {
@@ -3303,6 +3292,7 @@ bool ProjectCanvas::onKeyAtPointer(const ui::KeyEvent& e) {
 }
 
 bool ProjectCanvas::onKey(const ui::KeyEvent& e) {
+  if (drag_ == Drag::MoveDevice && tree() != nullptr) updateDrop(last_, tree()->mods());  // CD.1: Ctrl pressed or released, the pointer still
   if (faceKey(e)) return true;  // TMM.7: the focused face first (a keyframe's Delete before the selection's)
   if (!e.down) return false;
   const ui::Mods mods = e.mods & ui::mod::kChordMask;
@@ -3388,7 +3378,11 @@ bool ProjectCanvas::onKey(const ui::KeyEvent& e) {
       return CircuitCanvas::onKey(e);
     }
     if (edge != kNone) (void)view_.openInsertMenu(edge, at);
-    else (void)view_.openSpawnMenu(at);
+    else {
+      ProjectPatchView::SpawnLink link;
+      link.loose = !rect().contains(tree()->pointerPos());  // CD.1 (pointer_: the last point it was over the canvas at)
+      (void)view_.openSpawnMenu(at, link);
+    }
     return true;
   }
   // TMM.13-fix2 (MM review M5): an embedded canvas (a group's panel, the free rack) reports these handled only when
@@ -3428,7 +3422,7 @@ bool ProjectCanvas::onKey(const ui::KeyEvent& e) {
   if (e.key == 'v' && mods == ui::mod::kCtrl) {
     Vec2 at = pointer_;
     if (!rect().contains(at)) at = {static_cast<float>(rect().x + rect().w / 2), static_cast<float>(rect().y + rect().h / 2)};
-    return view_.pasteAt(toWorld(at)) || swallow;
+    return view_.pasteAt(toWorld(at), !rect().contains(tree()->pointerPos())) || swallow;
   }
   // DU.1: Ctrl+D duplicates the selected blocks beside them (an embedded canvas with nothing selected leaves it to the
   // Device view around it).
@@ -3600,6 +3594,7 @@ void ProjectCanvas::updateGrow() {
     case Drag::MoveMixer: plan = moved.kind == NodeKind::Mixer && under == moved.band ? Plan::InPlace : Plan::None; break;
     case Drag::MoveDevice: {
       if (v.panelWindowAt(last_) != nullptr) break;  // GU.5: its controls go onto the panel; the blocks stay
+      if (drop_.node != kNone) break;                // CD.1: beside a block: not where the drag has them
       const graph::Point2 w = toWorld(last_);
       auto openUnder = [&](uint32_t band) {  // the innermost opened capsule under the pointer (not the block or in it)
         uint32_t found = kNone;
@@ -3644,7 +3639,7 @@ void ProjectCanvas::updateGrow() {
       }
       break;
     }
-    default: break;  // a band by its title, a splice: nothing grows
+    default: break;  // a band by its title: nothing grows
   }
   if (plan == Plan::None) return finish();
   // The blocks the drop places (the dragged selection's tops) and where each goes: its capsule (kNone: its band's level)
@@ -3907,7 +3902,7 @@ void ProjectCanvas::onCaptureLost() {
   if (drag_ == Drag::Port && portPin_ != kNone) releasePort(portPin_);  // TX.orbit-ports: unpinned, as it was
   portPin_ = kNone;
   portMaybe_ = portMoved_ = portWire_ = false;
-  if (drag_ == Drag::Splice) endSplice(false, last_);  // TX.node-menu
+  setDrop({});  // CD.1
   if (sticky_) return;  // TX.node-menu: a held cable has no capture (no button is down)
   endMergeEdge();        // BR.AB
   if (drag_ == Drag::Wire || drag_ == Drag::BackWire) clearLooseCable();  // TX.node-menu-fix1
@@ -3932,7 +3927,7 @@ void ProjectCanvas::onInteractionCancelled() {
   portPin_ = kNone;
   portMaybe_ = portMoved_ = portWire_ = false;
   if (drag_ == Drag::Wire || drag_ == Drag::BackWire || sticky_) clearLooseCable();  // TX.node-menu-fix1
-  if (drag_ == Drag::Splice) endSplice(false, last_);  // TX.node-menu
+  setDrop({});  // CD.1
   endMergeEdge();                                       // BR.AB
   sticky_ = false;
   if (drag_ == Drag::Lane) view_.laneAbort();  // TX.lane-edit
@@ -4033,19 +4028,16 @@ void ProjectCanvas::afterRebuild() {
     }
     lost = lost || (!from_.valid() && (drag_ == Drag::Wire || sticky_));
   }
-  // A splice's cable: found again on the next move (edge indices are the model's).
-  if (drag_ == Drag::Splice || drag_ == Drag::MaybeSplice) {
-    spliceEdge_ = kNone;
-    spliceKeep_ = selection();
-  }
+  // CD.1: a drag's place in the path: found again on the next move (its indices are the model's).
+  drop_ = {};
+  dropRestKnown_ = false;
   // BR.AB: likewise the cable a VCA drop is over (its kept selection's scene indices went with the old scene).
   mergeEdge_ = kNone;
   mergeKeep_ = {};
   keepNode_ = keepFrom_ = {};
   keepBand_ = {};
   const bool indexed = drag_ == Drag::Wire || drag_ == Drag::MaybeMoveDevice || drag_ == Drag::MoveDevice || drag_ == Drag::Nudge ||
-                       drag_ == Drag::MaybeMoveMixer || drag_ == Drag::MoveMixer || drag_ == Drag::MaybeSplice ||
-                       drag_ == Drag::Splice;
+                       drag_ == Drag::MaybeMoveMixer || drag_ == Drag::MoveMixer || drag_ == Drag::MaybeMoveAlone;
   if (lost && (indexed || sticky_)) {
     // What the gesture held went away (an undo, another edit): it ends here, without an edit (its release does nothing).
     endLift();
@@ -4054,7 +4046,6 @@ void ProjectCanvas::afterRebuild() {
     sticky_ = false;
     dragNode_ = dragBand_ = kNone;
     from_ = {};
-    spliceEdge_ = kNone;
     markDirty();
     return;
   }
@@ -4327,7 +4318,7 @@ void ProjectCanvas::updateMergeEdge(Vec2 pos) {
     mergeKeep_ = {};
     if (view_.context().status() == kMergeHint) view_.context().setStatus("");  // BR22.H: (it stayed for good)
   } else {
-    // The cable the VCA would go into is shown selected (as a Shift-splice shows its cable); the status line says so.
+    // The cable the VCA would go into is shown selected; the status line says so.
     const ProjectScene& ps = view_.scene();
     for (uint32_t w = 0; w < ps.modelEdge.size(); ++w)
       if (ps.modelEdge[w] == edge) {
@@ -4346,45 +4337,6 @@ void ProjectCanvas::endMergeEdge() {
   select(mergeKeep_.nodes, mergeKeep_.wires);
   mergeKeep_ = {};
   if (view_.context().status() == kMergeHint) view_.context().setStatus("");
-  markDirty();
-}
-
-void ProjectCanvas::updateSplice(Vec2 pos) {
-  last_ = pos;
-  const ProjectPatch& pp = view_.patch();
-  uint32_t edge = edgeAt(pos);
-  if (edge != kNone && edge < pp.edges.size()) {
-    const Edge& e = pp.edges[edge];
-    const bool own = e.from == dragNode_ || e.to == dragNode_;
-    const bool cuttable = e.kind == EdgeKind::Chain || e.kind == EdgeKind::Modulation;
-    if (own || !cuttable) edge = kNone;
-  }
-  if (edge != spliceEdge_) {
-    spliceEdge_ = edge;
-    // The cable it would go into is shown selected (the canvas's own highlight: straight or hanging, as drawn).
-    if (edge != kNone) {
-      const ProjectScene& ps = view_.scene();
-      for (uint32_t w = 0; w < ps.modelEdge.size(); ++w)
-        if (ps.modelEdge[w] == edge) {
-          const uint32_t one[1] = {w};
-          select({}, one);
-          break;
-        }
-    } else {
-      select(spliceKeep_.nodes, spliceKeep_.wires);
-    }
-  }
-  markDirty();
-}
-
-void ProjectCanvas::endSplice(bool apply, Vec2 pos) {
-  const uint32_t edge = spliceEdge_;
-  spliceEdge_ = kNone;
-  const ProjectPatch& pp = view_.patch();
-  const doc::DeviceId device = dragNode_ < pp.nodes.size() ? pp.nodes[dragNode_].device : doc::DeviceId{};
-  select(spliceKeep_.nodes, spliceKeep_.wires);
-  (void)pos;
-  if (apply && edge != kNone && device.valid()) (void)view_.spliceIntoEdge(device, edge);
   markDirty();
 }
 
@@ -4819,6 +4771,9 @@ ui::InfoText ProjectCanvas::info() const {
             "Click an input, a param pin or a control: the half from the old output connects there. Click an output: the half "
             "into the old input connects from it. Either order. Empty canvas (or a right click) lets go of what still hangs; "
             "Esc puts the cable back. One undo step."};
+  if (drag_ == Drag::MoveDevice && drop_.valid())  // CD.1
+    return {drop_.edge != kNone ? "Into the cable" : drop_.at.kind == doc::ops::SeriesPlace::Kind::Before ? "Before this block" : "After this block",
+            "Released here it is wired into the signal path; where it was, the path closes. Hold Ctrl to only move it, Esc cancels."};
   if (drag_ == Drag::Resize || (drag_ == Drag::None && resizeHeld() && resizableAt(pointer_) != kNone)) {  // TX.resize
     const ProjectPatch& pp = view_.patch();
     const uint32_t at = drag_ == Drag::Resize ? (resizeTrack_.valid() ? kNone : pp.nodeOf(resizeDevice_)) : resizableAt(pointer_);
@@ -4956,7 +4911,7 @@ ui::InfoText ProjectCanvas::info() const {
     }
     infoTitle_ = ro.value +
                  "  ·  X cuts it (its two halves on the pointer, to re-plug), Z inserts a VCA at x1, Tab inserts a node, a block "
-                 "Shift-dragged onto it is spliced in.";
+                 "dragged onto it goes into it.";
     return {ro.title, infoTitle_};
   }
   // TL.1: a lane's edges — its cables' ends, its port chips (a MIDI lane's notes and note outputs), its bottom edge.
@@ -5022,6 +4977,8 @@ ui::InfoText ProjectCanvas::info() const {
           "Ctrl+Shift+M: a MIDI clip there, a clip's title moves it, Alt copies, its edges trim; A: automation). "
           "Ctrl+G groups the selected blocks into a capsule (Ctrl+Shift+G ungroups; inside a capsule it nests). "
           "Ctrl+C copies the selected blocks, Ctrl+V pastes them at the pointer. "
+          "Drag a block onto another to put it before (left half) or after it (right half), or onto a cable to put it in; "
+          "Ctrl+drag only moves it. "
           "Ctrl+W returns to the arrangement."};
 }
 
