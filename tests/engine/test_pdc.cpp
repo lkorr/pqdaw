@@ -948,6 +948,61 @@ TEST_CASE("pdc (M6 review M3): a plan within a dropped line's fade keeps fading 
   CHECK(rt == 0);
 }
 
+// BR22.N: a delay longer than its line's history plays silence until the first frame pushed
+// arrives. That is inherent, but the sound came back in mid-wave with a hard edge. Both edges of the gap fade now, and
+// a change the history covers (or one of a few samples) is a plain crossfade without a gap.
+TEST_CASE("pdc (BR22.N): a delay that changes while a sound plays has no hard edge, and no gap when its history covers it") {
+  struct Case {
+    const char* what;
+    double from, mid, to;  // (mid: another change `midFrames` after the first; < 0: none)
+    uint32_t midFrames;
+    bool gap;
+  };
+  const Case cases[] = {
+      {"latency added", 0.0, -1.0, 4800.0, 0, true},
+      {"latency removed", 4800.0, -1.0, 0.0, 0, false},
+      {"shorter", 4800.0, -1.0, 700.0, 0, false},
+      {"longer than the history", 1200.0, -1.0, 24000.0, 0, true},
+      {"longer, covered by the history", 1200.0, -1.0, 1210.0, 0, false},
+      {"a few samples added", 0.0, -1.0, 5.0, 0, false},
+      {"less than a fade added", 0.0, -1.0, 300.0, 0, false},
+      {"changed again while the line fills", 0.0, 4800.0, 2400.0, 4600, true},
+      {"changed again while the sound comes back", 0.0, 4800.0, 9600.0, 4992, true},
+  };
+  for (const Case& k : cases) {
+    CAPTURE(k.what);
+    DropRig d;
+    auto r = makeRig(d.g.g, false);
+    const uint32_t uq = r->compiler->partition().unitOf[d.q];
+    if (k.from > 0.0) REQUIRE(r->program->setCompensation(DropRig::planWith(*r, uq, k.from)).ok());
+    (void)render(*r, 9600 + 128);  // the 100 Hz sine is near its top here: an edge shows
+    std::vector<float> y;
+    if (k.mid >= 0.0) {
+      REQUIRE(r->program->setCompensation(DropRig::planWith(*r, uq, k.mid)).ok());
+      y = render(*r, k.midFrames);
+    }
+    REQUIRE(r->program->setCompensation(DropRig::planWith(*r, uq, k.to)).ok());
+    const std::vector<float> y2 = render(*r, 36000);
+    y.insert(y.end(), y2.begin(), y2.end());
+    CHECK(r->rtViolations == 0);
+    float top = 0.0f, step = 0.0f, quietest = 1e9f;
+    for (size_t i = y.size() - 960; i < y.size(); ++i) top = std::max(top, std::fabs(y[i]));  // the settled sine
+    REQUIRE(top > 0.1f);
+    for (size_t i = 1; i < y.size(); ++i) step = std::max(step, std::fabs(y[i] - y[i - 1]));
+    for (size_t i = 0; i + 480 <= y.size(); i += 32) {
+      float p = 0.0f;
+      for (size_t j = i; j < i + 480; ++j) p = std::max(p, std::fabs(y[j]));
+      quietest = std::min(quietest, p);
+    }
+    CAPTURE(top);
+    CAPTURE(quietest);
+    CHECK(step < 0.03f * top);  // (the sine's own largest step is 0.013 of its level)
+    if (k.gap) CHECK(quietest == 0.0f);
+    else if (std::fabs(k.to - k.from) <= 10.0) CHECK(quietest > 0.9f * top);
+    else CHECK(quietest > 0.0f);
+  }
+}
+
 TEST_CASE("pdc (M6 review M2): 63 delay lines that outgrow their rings copy their history over blocks, exactly") {
   // 64 tracks into the master; track 0's negative Track Delay makes the master delay the other 63 (mono lines). The
   // delay goes from 24000 to 24100: the rings (24064 frames) grow, and the copy of their history is spread over the
@@ -1012,7 +1067,9 @@ TEST_CASE("pdc (M6 review M2): new long lines start on their fresh rings without
   CHECK(r->program->stats().lineCopyFloats == 0);
   for (size_t f = 480; f < y.size(); ++f) {
     const size_t n = 4800 + f;
-    const float delayed = n >= 4800 + 24000 ? s[n - 24000] : 0.0f;  // (the ring's history starts at the switch)
+    // The ring's history starts at the switch; BR22.N: its first frames come in over 10 ms, not with a hard edge.
+    const float delayed =
+        n >= 4800 + 24000 ? s[n - 24000] * std::min(1.0f, static_cast<float>(n - 4800 - 24000 + 1) / 481.0f) : 0.0f;
     REQUIRE(std::fabs(y[f] - (s[n] / 64.0f + 63.0f * delayed / 64.0f)) < 1e-3f);
   }
   CHECK(r->rtViolations == 0);
