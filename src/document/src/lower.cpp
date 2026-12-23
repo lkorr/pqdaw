@@ -770,7 +770,7 @@ UserCallees makeCallees(const Project& p, std::shared_ptr<const Cables> cables, 
                         bool combined, const MetaSlotOf* metaSlotOf = nullptr, PluginLower plugins = {}) {
   UserCallees u;
   u.callees.lib = base;
-  u.callees.cables = std::move(cables);
+  u.callees.cables = cables;  // (read again below)
   if (base == nullptr) return u;
   // TMM.3: meta modules — the native engines.
   const WiresTo wiresTo = wiresByTarget(p);  // PF.6
