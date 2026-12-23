@@ -1322,6 +1322,26 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   EQ of `EqLines` stands in it with its nodes, drawn and grabbed by the code of the EQ's own display (`panel/eq_plot.h`), which
   both share. `BandMotion` (`band_motion.h`) is what VS.11 tells it: how much every dynamic band does at a tick; it shows as a
   coloured sheet the front edge is pushed down by, and as a coat on the dents behind it.
+- **The sum, and a chain's two ends (VS.12: `pq/dsp/chain_fit.h`; `VisualizerChain` in `visualizer_port.h`; `sum_compose.h`)**: two
+  switches, Separate | Summed and Before | After (the chain of the group, or of the master at the top level). A sum is always analysed
+  from the signal, never added up from the tracks' prints: `VisualizerService` reads its members' rings, holds each back as the
+  engine does, adds and prints them as a source of its own; no tap of the engine is new. The master's sum is analysed whenever
+  the window looks, a group's from the first time it is asked for, what leaves the master (behind its fader) and the fit from the
+  first After. While a solo changes what goes in, a sum is not printed; its older prints stay. *After* is `Before × gain + added`:
+  `ChainFit` finds the gain that is common to all of the input (one per hop, and a slow one a third of an octave smooth) from the
+  spectra of both ends, the chain's latency taken out; the gain and what is left (*Added*: one more source, neutral, only in After)
+  are prints too. What may be the fit's own error is not printed (`ChainFit::settle`: it grows where the gain bends over frequency
+  and where it moves over time), so a chain without effects adds nothing, and the picture says "Nothing added". Shown alone, Added
+  is turned up by one gain of the whole picture (`PrintLift`: its loudest 1 % in view to where a track's are, at most 24 dB, at most
+  6 dB/s after the first look), which the picture states and the dB at the pointer leave out. Separate + After is every print ×
+  gain, an estimate (the button says ≈); Summed + After is the real signal. All sources are analysed on one grid of frames. The
+  colour of the sum (`SumMixer`): per cell the members' shares from their prints and the sum's level (which tells how the
+  phases met: exact for two, close for more), squared, mixed in OKLab; what is in the sum and in none of the prints beside it (a
+  track that is not shown, or was changed since) is grey, "Other sound" at the pointer. *Older prints*: an edit of a member gives the
+  sum a new revision. Of exact EQs alone (`RevisionTracker::takeFed`) the port also says which older prints are right all the same,
+  and but for which ticks (`StillRights`): an undo makes them right again, a stroke on a track that goes straight in outdates its own
+  bars, one that is heard through effects (a nested group, a return, what leaves the chain) everything from its start on. *Marks*: the members' powers against the sum before the
+  chain, so nothing a chain does is taken for cancellation. The stereo image shows every source by itself, before the chain.
 - **Dynamic bands in it (VS.11)**: `PaintBand::dynamic` / `threshold`; such a band is never `known`, so nothing is predicted for it
   and an edit of it outdates the print; `moved` says that something else than its controls moves it. `band_history.h`
   implements `BandMotion`: it reads each dynamic band's share off its display tap (kBandShareOutput) at the readouts' pace, only while the window is on

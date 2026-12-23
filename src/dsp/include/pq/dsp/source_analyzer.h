@@ -31,6 +31,9 @@
 //          average over the columns goes by (StereoEase). The cells' own power is no guide there: in the lows it comes in
 //          spikes (reassigned in time). Of the newest column only.
 //
+// Spectra (VS.12): keep() hands out every window's transform beside the columns, and pushSpectra() makes columns of windows
+// somebody else worked out (what is left of a sound when another one is taken off it: chain_fit.h).
+//
 // Delay: a column is computed once the stream is half a long window (64 ms) past it: newest(). It is final, and handed to
 // the sink, another 64 ms later (no later window reaches it any more): delayFrames(), 129 ms.
 //
@@ -71,6 +74,28 @@ struct SourceColumn {
 float sourceRowOf(float hz) noexcept;
 float sourceRowHz(float row) noexcept;
 
+// One column's windows as they were transformed: per window four lanes of floats, the real and imaginary parts of P = L + iR
+// and Q = L − iR at every bin the analysis reads, unwindowed. Which bins: SourceKernel::laneFloats(), its chains.
+struct SourceSpectra {
+  double centre = 0.0;             // the stream frame at the windows' middle
+  bool main = false, low = false;  // that window holds something; else its lanes are not filled in
+  AlignedBuffer<float> mainLanes, lowLanes;
+};
+// Those still to be read, oldest first. One thread. Allocates until it was as long as it gets.
+class SpectraQueue {
+public:
+  bool empty() const noexcept { return count_ == 0; }
+  size_t size() const noexcept { return count_; }
+  const SourceSpectra& front() const noexcept { return *ring_[first_]; }
+  void pop() noexcept { first_ = (first_ + 1) % ring_.size(), --count_; }
+  void clear() noexcept { count_ = 0; }
+  SourceSpectra& push();  // to be filled in
+
+private:
+  std::vector<std::unique_ptr<SourceSpectra>> ring_;
+  size_t first_ = 0, count_ = 0;
+};
+
 // The transforms, tables and scratch every source of one sample rate shares.
 class SourceKernel {
 public:
@@ -92,6 +117,7 @@ public:
 
 private:
   friend class SourceAnalyzer;
+  friend class ChainFit;
   static constexpr uint32_t kMaxBoxes = 64, kPad = 16;
   static constexpr uint32_t kTimeTerms = 8;
   static constexpr uint32_t kAroundCells = 48, kAroundBins = 40;       // the width cells up to kSeamHiHz; the short window's bins they need
@@ -113,6 +139,14 @@ private:
   // Adds one window's bins (z: interleaved, 16-byte aligned) to the open columns around column `at` of the ring `open`;
   // weight: its share per row.
   void run(Chain& c, const float* z, const float* weight, float* open, int64_t at) noexcept;
+  // The two halves of it: the transform, unpacked into the lanes, and from there into the columns.
+  void transform(Chain& c, const float* z) noexcept;
+  void place(Chain& c, const float* weight, float* open, int64_t at) noexcept;
+  // The lanes' floats for a chain, one lane: from bin firstBin(c), a multiple of 8.
+  static int32_t firstBin(const Chain& c) noexcept { return static_cast<int32_t>(c.k0) - static_cast<int32_t>(kTimeTerms) - 1; }
+  static uint32_t laneFloats(const Chain& c) noexcept { return (c.k1 - c.k0 + 2 * kTimeTerms + 2 + 8 + 7) / 8 * 8; }
+  void saveLanes(const Chain& c, AlignedBuffer<float>& out) const;  // allocates the first time
+  void loadLanes(const Chain& c, const AlignedBuffer<float>& in) noexcept;
   // The power around each of the first kAroundCells width cells (3 bins to each side) in the short window `run` transformed last.
   void around(float* out) const noexcept;
   // Σ taps · z from frame z on (interleaved), for the two decimators.
@@ -166,6 +200,15 @@ public:
       drain(sink);
     }
   }
+  // The same for one column's windows that are given instead of samples (one a call, kernel.hopFrames() apart). An analyser is
+  // fed either this way or with samples.
+  template <class Sink>
+  void pushSpectra(const SourceSpectra& s, Sink&& sink) noexcept {
+    given(s);
+    if (++frame_ > kReach) sink(finished(frame_ - 1 - kReach));
+  }
+  // From now on every window's spectra go into `queue` as well (null: no more), those of silence empty. Not owned.
+  void keep(SpectraQueue* queue) noexcept { queue_ = queue; }
   // The newest column (its number: computed()): what a live display draws, half the delay behind the sink's. What an
   // attack puts into it from windows still to come is missing (a click reads up to 3 dB low); steady sound is whole.
   void newest(SourceColumn& out) const noexcept;
@@ -196,6 +239,9 @@ private:
   void forget() noexcept;             // the averages' past
   void rest() noexcept;               // sound → silence: nothing audible is left in any window
   void analyse() noexcept;            // the windows at next() into the open columns
+  void given(const SourceSpectra& s) noexcept;  // those of `s`
+  void openColumns() noexcept;        // the ones the windows at next() may reach for the first time
+  void widths(bool mainLoud) noexcept;  // the newest column's
   bool open(int64_t c) const noexcept { return c >= 0 && at_[static_cast<size_t>(c) % SourceKernel::kOpen] == c; }
   const SourceColumn& finished(int64_t c) noexcept;
   bool fill(int64_t c, SourceColumn& out) const noexcept;  // an open column's cells; false: nothing audible
@@ -217,6 +263,7 @@ private:
   alignas(32) std::array<float, SourceColumn::kWidthCells> heard_{}, before_{}, mean_{};  // and what they go by: fadePast()
   alignas(32) std::array<std::array<float, SourceColumn::kWidthCells>, SourceKernel::kOpen> width_{};
   uint64_t ffts_ = 0;
+  SpectraQueue* queue_ = nullptr;
   SourceColumn col_, empty_;
 };
 

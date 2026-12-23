@@ -14,14 +14,18 @@
 //   sums             a group, a return, the master: its own blocks, lanes, cables and mixer (compared by the same
 //                    sameRenderDocument, as a document of that one track), and everything that reaches it: outdated when a
 //                    contributor is, or when what contributes changed.
-//   record inputs    a track monitoring another one (Monitor In with a cable) follows it.
+//   record inputs    a track monitoring another one (Monitor In with a cable) follows it, and outdates when the cable comes or goes.
+//   Send X, Return X the cables they stand for (doc::busCables), likewise: a block that is gone names nobody any more.
 //   plugins          a plugin whose own state moved (its editor, a preset) is not in the document: its track counts as edited.
 // A tempo or signature edit outdates every track: notes, synced times and tails fall on other ticks.
 //
 // VS.4: an edit of an EQ alone whose doing is known exactly (pq/document/paint_eq.h PaintEq::exact, the user's own ones too)
 // changes the sound in a way that can be told without playing. Such tracks are named apart: compared once more without those
-// EQs they are the same. Not what else hears them: a group's sum has changed by something that is not its own EQ. (The master's
-// EQ is in no print: the tracks are tapped before it.)
+// EQs they are the same. Not what else hears them: a group's sum has changed by something that is not its own EQ.
+//
+// VS.12: the master, which is in no list of tracks, is asked for by itself: takeMaster(). What hears a track whose exact EQs alone
+// moved (its group, a return, the master) has changed too, but it is again what it was once they are: such ones are named apart
+// (takeFed), and who is heard in what: edges().
 
 #include <cstdint>
 #include <optional>
@@ -43,6 +47,14 @@ public:
   std::vector<uint32_t> changed(const doc::Snapshot& p, std::span<const doc::DeviceId> plugins = {});
   // Those of them of which only exact EQs moved (sorted). Taken: a second call has none.
   std::vector<uint32_t> takePaintOnly() noexcept { return std::exchange(paintOnly_, {}); }
+  // Those of them (sorted) that changed by nothing but exact EQs, at least one of them on a track that is heard in them. Taken too.
+  std::vector<uint32_t> takeFed() noexcept { return std::exchange(fed_, {}); }
+  // Whether the last call changed what the master puts out, and whether only by its own exact EQs, or by those of others (too).
+  enum class Master : uint8_t { Same, PaintOnly, Fed, Changed };
+  Master takeMaster() noexcept { return std::exchange(master_, Master::Same); }
+  // (from, to), the ids: `from` is heard in `to`, by its output, a send or a cable. Of the last document.
+  using Edges = std::vector<std::pair<uint32_t, uint32_t>>;
+  const Edges& edges() const noexcept { return edges_; }
 
 private:
   // (a contributor, the send it comes by: level, pre-fader, its lane)
@@ -54,10 +66,13 @@ private:
     std::optional<doc::Project> own;
     doc::Project local;                 // its mixer; of a sum its blocks too
     std::vector<Feed> feeds;            // a sum's
+    doc::WireList heard;                // the cables into it that neither document above tells: changed()
   };
   doc::Snapshot last_;
   std::unordered_map<uint32_t, Node> nodes_;  // by track id
-  std::vector<uint32_t> paintOnly_;
+  std::vector<uint32_t> paintOnly_, fed_;
+  Edges edges_;
+  Master master_ = Master::Same;
 };
 
 }  // namespace pq::app

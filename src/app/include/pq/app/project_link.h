@@ -554,7 +554,7 @@ public:
   double busLatency(uint32_t bus) const;
   // ---- VS.1: the Visualizer's sources (project_link_sources.cpp; pq/engine/source_taps.h) ----
   // The track's source slot: its number in every layout's busView, the same from the edit that adds it to the one that
-  // deletes it (engine::kNoSourceSlot: the master, no such track). Any thread.
+  // deletes it (engine::kNoSourceSlot: no such track). The master's: what leaves its chain and fader (VS.12). Any thread.
   uint32_t sourceSlot(doc::TrackId id) const;
   // How late the slot's bus is against the song, frames (the plan of the last published layout; a Track Delay counts: a
   // track played later than written is printed where it is heard). Any thread. The serial rises when one changes.

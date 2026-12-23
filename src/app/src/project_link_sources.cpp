@@ -23,7 +23,6 @@ void ProjectLink::syncSourceSlots(const doc::Project& p, bool reset) {  // UI th
   }
   std::unordered_map<uint32_t, uint32_t> next;
   doc::forEachTrack(p, [&](const doc::Track& t, const doc::Track*) {
-    if (t.kind == doc::TrackKind::Master) return;
     if (!reset)  // (track ids restart per project)
       if (const auto it = sourceSlots_.find(t.id.value); it != sourceSlots_.end()) {
         next.emplace(t.id.value, it->second);

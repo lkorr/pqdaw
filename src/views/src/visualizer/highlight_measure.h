@@ -37,6 +37,7 @@ public:
   static constexpr int64_t kSlice = 4, kMostSlices = 32;  // grid columns; of a second
   struct Source {
     uint32_t source = 0, revision = 0;
+    std::shared_ptr<const StillRights> still;  // PrintPicture::Source's
     friend bool operator==(const Source&, const Source&) = default;
   };
 
@@ -46,9 +47,11 @@ public:
   bool setSources(std::vector<Source> sources, bool others);
   // What the EQs do to each of them now and did when it was printed, and to `all` of them together (the picture's: as many as there
   // are sources). False: the same. The last numbers stand until they are measured again.
-  bool setGains(std::span<const PrintPicture::Source> sources, RowGainPtr all);
+  // VS.12: and the chain, as the picture has it: after it, every source but what it added is weighed by what it does.
+  bool setGains(std::span<const PrintPicture::Source> sources, RowGainPtr all, const PrintPicture::Chain& chain = {});
   // The last finished ones.
   const HighlightShares& shares() const noexcept { return shares_; }
+  bool after() const noexcept { return chain_.gain != PrintPicture::Chain::kNone; }  // VS.12: counted after the chain
   void forget() { shares_ = {}, next_ = kIdle; }
 
   // ---- the song ----
@@ -67,12 +70,15 @@ private:
   // What is done to source `i` now that was not done to it when it was printed at `revision` (now / then × all_, as the picture
   // draws it), as a factor for the power of each of the kRows rows; null: nothing. The mean over `time` of what moves. Valid
   // until the next call.
-  const float* rowWeights(size_t i, uint32_t revision, StereoPane::Columns time);
+  const float* rowWeights(const dsp::PrintStore::View& view, size_t i, uint32_t revision, StereoPane::Columns time);
+  // chain_'s gain over `time`, the mean, on top of `out`.
+  void chained(const dsp::PrintStore::View& view, StereoPane::Columns time, float* out);
+  bool chains(size_t i) const noexcept { return chain_.gain != PrintPicture::Chain::kNone && sources_[i].source != chain_.added; }
   // Σ power × ticks of source `i` in regions_, each stretch of it by the weights of the EQ it was heard through; pieces of at
   // most kPieces a highlight where the EQ moves.
   double energy(const dsp::PrintStore::View& view, size_t i);
   static constexpr int64_t kPieces = 64;
-  bool weighed(size_t i) const noexcept { return all_ != nullptr || (i < gains_.size() && gains_[i].any()); }
+  bool weighed(size_t i) const noexcept { return all_ != nullptr || chains(i) || (i < gains_.size() && gains_[i].any()); }
   struct Gain {
     RowGainPtr now;
     std::shared_ptr<const PrintedGains> then;
@@ -95,8 +101,9 @@ private:
   std::vector<Source> sources_;
   std::vector<Gain> gains_;  // by source, or none
   RowGainPtr all_;
+  PrintPicture::Chain chain_;  // its gain, and who does not go through it
   GainRatio ratio_;
-  AlignedBuffer<float> weights_;
+  AlignedBuffer<float> weights_, by_;
   std::vector<dsp::PrintStore::Region> piece_;
   HighlightShares shares_, building_;
   std::vector<dsp::PrintStore::Region> regions_;

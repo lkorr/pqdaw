@@ -4966,3 +4966,26 @@ stripes), and the Display tab golden with the new rows. Not checked live.
   until a band is added or removed; the band's menu has Dynamic.
 - Pictures: `visualizer_dynamic_{3,9}_{3d,front}.png` (test case "VS.11 3D view pictures"); goldens `eq-dynamic`, `eq-band-dynamic`. Listen for: is a new
   dynamic line's effect about right without touching anything, are 10 ms / 100 ms good starts. Not tried in the live app, not heard.
+
+## 2026-12-23 · VS.12 👁 The Visualizer shows the sum, and the sound behind the effects
+- Two new buttons left of Stereo Image | Spectrogram (in a narrow window: under them). Off, everything is as it was.
+- **Summed**: all tracks as the one sound they are together, as loud as it really is, for Flat, 3D and Front. Two tracks that cancel
+  each other show nothing, partials 2 Hz apart pulse. The colour is a blend by how much each track puts in; one that dominates
+  keeps its own. With tracks picked that are no whole group the button is off and says why.
+- **After**: the sound behind the effects and the fader of the group (of the master at the top level). With it the names have one more,
+  **Added**, in grey: what the effects put in themselves (reverb, echoes, saturation). Click it to see it alone: it is quiet, so alone
+  it is shown louder, and a line at the top left says by how much ("Added, shown +21 dB"); the dB at the pointer stay the real ones.
+  Of a slow compressor or a low-pass it says "Nothing added", of an EQ of some 6 dB only with a whole song in view. Zoomed in, or on a
+  single instrument, such an EQ leaves some faint sound in it that nothing added, and so do a fast compressor and a limiter. Under
+  long held notes most of a reverb is missing from it, and so are three quarters of a saturation (also of one behind a low-pass).
+  "≈ After" without Summed is an estimate of each track by itself; with Summed it is the real sound.
+- Grey in Summed is sound that none of the shown tracks explains ("Other sound" at the pointer): a track you did not pick, or one that
+  you changed since it was played.
+- Change an EQ on a track: the sum's older parts turn dull until they are played again, but only where the change is heard, and undo
+  makes them right again at once.
+- **Ø** (beside Summed, while that is on): hatches where tracks cancel each other out. A fader, an EQ, a compressor or a mute is never
+  hatched.
+- Remembered with the window. A sum is only known from when it was played with the window open; a group's from the first time you look
+  at its sum. While something is soloed, the sum is not recorded, and what was recorded before stays.
+- Pictures: `visualizer_sum_*.png` (test case "visualizer sum pictures"). Check on a real mix: whether the blend can be read where many
+  tracks overlap, whether Added is quiet enough, whether you want After to come with Summed. Not tried in the live app.

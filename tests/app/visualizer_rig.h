@@ -46,6 +46,7 @@ struct Rig {
   ListenerId sub = 0;
   int64_t time = 0;
   std::function<double(uint32_t, int64_t)> level = [](uint32_t, int64_t) { return 1.0; };  // per channel, engine frame
+  std::function<double(uint32_t, int64_t)> signal;  // what channel c hears instead of its tone
   uint64_t changes = 0;
   std::function<void(LinkConfig&)> config;  // what a case wants otherwise (before start)
   std::function<void(VisualizerService::Options&)> options;
@@ -125,7 +126,7 @@ struct Rig {
     for (uint32_t c = 0; c < kInputs; ++c) {
       in[c].resize(kBlock);
       for (uint32_t f = 0; f < kBlock; ++f)
-        in[c][f] = static_cast<float>(kAmp * level(c, time + f) * std::sin(6.283185307179586 * kHz[c] / kSr * static_cast<double>(time + f)));
+        in[c][f] = static_cast<float>(kAmp * (signal ? signal(c, time + f) : level(c, time + f) * std::sin(6.283185307179586 * kHz[c] / kSr * static_cast<double>(time + f))));
       ins[c] = in[c].data();
     }
     float* outs[2] = {l.data(), r.data()};

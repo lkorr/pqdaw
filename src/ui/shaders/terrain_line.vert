@@ -12,18 +12,20 @@ layout(location = 3) flat out vec4 vNeighbours; // the previous segment's start,
 layout(location = 4) flat out vec4 vEnds;       // (frequency, level) at both ends
 layout(location = 5) flat out vec4 vCurve;      // VS.10, mode 1: its colour
 layout(location = 6) flat out vec2 vWidth;      // half its width (px), its halo
-layout(location = 7) out vec4 vCoat;            // its coat's colour times its strength, its strength (its own: the second below 0)
+layout(location = 7) out vec4 vCoat;            // its coat's colour times its strength, its strength (its own: the second below 0; one of its slot's cells: 2, and just the colour)
 
 // TerrainCurve::coat
 float ownAt(vec3 s, float coat, float i) {
   if (coat > -0.5) return 1.0;
   if (coat > -1.5) return restAt(s, rowAt(i));
+  if (coat < -2.5) return 1.0;
   float lit;
   vec4 none;
   marksAt(s, rowAt(i), lit, none);
   return lit;
 }
-vec4 coatOf(float slot, float i) {
+vec4 coatOf(vec3 s, float slot, float i) {
+  if (slot < -2.5) return vec4(colourAt(s, rowAt(i)), 2.0);
   if (slot < 0.0) return vec4(0.0, 0.0, 0.0, -1.0);
   float lit;
   vec4 coat;
@@ -69,7 +71,7 @@ void main() {
       vPos = linePoint(foot && to >= 0.0 ? vec4(to, to, r0.zw) : r0, k, level, z);
       if (foot && to < 0.0) project(acrossAt(float(k)), -u.size.w, r0.w, vPos, z, w), z /= w;
       vAge = vec2(ownAt(r0.xyz, coat, float(k)), to >= 0.0 ? foot ? 1.0 : 0.45 : foot ? 0.0 : 1.0);
-      vCoat = coatOf(coat, float(k));
+      vCoat = coatOf(r0.xyz, coat, float(k));
       vWidth = vec2(c.y, 0.0);
       vSeg = vNeighbours = vEnds = vec4(0.0);
       gl_Position = c.y > 0.0 ? vec4(ndc(vPos), z, 1.0) : vec4(2.0, 2.0, 0.0, 1.0);
@@ -90,6 +92,6 @@ void main() {
   float age = ageOf(r0.w);
   float end = float(i + (far ? 1 : 0));
   vAge = pc.mode == 1 ? vec2(ownAt(r0.xyz, coat, end), 1.0) : vec2(age, fadeOf(age));
-  if (pc.mode == 1) vCoat = coatOf(coat, end);
+  if (pc.mode == 1) vCoat = coatOf(r0.xyz, coat, end);
   gl_Position = vec4(ndc(vPos), far ? z1 : z0, 1.0);
 }
