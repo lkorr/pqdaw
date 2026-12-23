@@ -26,6 +26,7 @@
 #include "pq/core/automation_curve.h"
 #include "pq/document/commands.h"
 #include "pq/document/edit_automation.h"
+#include "pq/document/edit_devices.h"
 #include "pq/document/edit_eq_brush.h"
 #include "pq/document/edit_modules.h"
 #include "pq/document/edit_clips.h"
@@ -980,4 +981,134 @@ TEST_CASE("VS.5 eq strokes: one across a clip's edge stays what it is when the c
     s.move(32.0, false);
     CHECK(s.db(44.0) == doctest::Approx(-6.0).epsilon(0.01));
   }
+}
+
+TEST_CASE("VS.5 eq brush: a thin brush plays both limbs of a stroke too, at any strength") {
+  // (What is missing counts by its average over a third of an octave: of a thin bell that is a small part of its dB.)
+  for (const double octaves : {0.05, 0.07, 0.1, 0.2})
+    for (const double db : {-1.0, -3.1, -6.0, 12.0}) {
+      CAPTURE(octaves);
+      CAPTURE(db);
+      BrushMask mask(EqBrush{0.64 * kBeat, octaves, 1.0, db});
+      const auto line = [&](double b0, double hz0, double b1, double hz1) {
+        for (int k = 0; k <= 60; ++k) mask.moveTo(kAt + (b0 + (b1 - b0) * k / 60.0) * kBeat, hz0 * std::pow(hz1 / hz0, k / 60.0));
+      };
+      line(0.0, 1000.0, 16.0, 1000.0);
+      line(16.0, 1000.0, 16.0, 250.0);
+      line(16.0, 250.0, 0.0, 250.0);
+      const BrushFit f = fitBrush(mask);
+      for (const double hz : {250.0, 1000.0}) CHECK(std::fabs(f.db(kAt + 8.0 * kBeat, hz) - db) < 0.1 + 0.1 * std::fabs(db));
+    }
+}
+
+TEST_CASE("VS.5 eq brush: where bells overlap a stroke is never much louder than its brush") {
+  std::mt19937 rng(3);
+  const auto any = [&](double a, double b) { return std::uniform_real_distribution<double>(a, b)(rng); };
+  for (int i = 0; i < 24; ++i) {
+    CAPTURE(i);
+    const double db = (i % 2 == 0 ? 1.0 : -1.0) * any(9.0, 24.0), beatsPerPx = any(0.004, 0.2), size = any(5.0, 40.0);
+    BrushMask mask(EqBrush{size * beatsPerPx * kBeat, size / 60.0, any(0.3, 1.0), db});
+    double x = 300.0, y = 300.0;  // a scribble on a picture of 600 px for the ten octaves
+    for (int k = 0; k < 120; ++k) {
+      x = std::clamp(x + any(-40.0, 40.0), 0.0, 1200.0), y = std::clamp(y + any(-40.0, 40.0), 0.0, 600.0);
+      mask.moveTo(kAt + x * beatsPerPx * kBeat, 20.0 * std::exp2((600.0 - y) / 60.2));
+    }
+    const BrushFit f = fitBrush(mask);
+    double most = 0.0;
+    for (int s = 0; s < mask.slices(); ++s)
+      for (int o = 0; o < 240; ++o) most = std::max(most, std::copysign(1.0, db) * f.db(mask.sliceTick(s), 20.0 * std::exp2(o * 9.97 / 240.0)));
+    CHECK(most < std::fabs(db) + 2.0);  // (kOver, and what the lanes' curves are off)
+  }
+}
+
+TEST_CASE("EQ: the first split to L/R or M/S gives chain B the automation, the strokes and the sidechain of chain A") {
+  for (const EqMode mode : {EqMode::LeftRight, EqMode::MidSide}) {
+    DocumentStore store;
+    const auto doc = [&]() -> const Project& { return *store.current(); };
+    const auto run = [&](const ops::EditResult& e) {
+      REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+      const pq::Status st = store.dispatch(e->command);
+      REQUIRE_MESSAGE(st.ok(), (st.ok() ? std::string() : st.error().message));
+      return *e;
+    };
+    const TrackId track = run(ops::createTrack(doc(), store.ids(), TrackKind::Audio, {}, "A")).tracks.at(0);
+    const TrackId kick = run(ops::createTrack(doc(), store.ids(), TrackKind::Audio, {}, "Kick")).tracks.at(0);
+    const DeviceId eq = test_blocks::addModule(store, track, "eq");
+    // A dynamic band that hears another track, and a stroke.
+    const DeviceId band = eqInfo(doc(), eq)->bands[0][1].group;
+    run(ops::setBandDynamic(doc(), store.ids(), band, true));
+    Wire source;
+    source.noteSource = kick;
+    run(ops::setCableSource(doc(), store.ids(), nullptr, bandInfo(doc(), band)->sidechain, std::string(kMainPort), source, {}, ""));
+    const double beat = static_cast<double>(kPpq);
+    BrushMask mask(EqBrush{beat, 0.5, 1.0, -12.0});
+    mask.moveTo(8.0 * beat, 300.0);
+    mask.moveTo(12.0 * beat, 900.0);
+    run(ops::paintStroke(doc(), store.ids(), PaintTarget{track, eq}, fitBrush(mask)));
+    const Snapshot before = store.current();
+
+    run(ops::setEqMode(doc(), store.ids(), eq, mode));
+    const EqInfo e = *eqInfo(doc(), eq);
+    REQUIRE(e.bands[1].size() == e.bands[0].size());
+    const auto laneOf = [&](DeviceId knob) -> const AutomationLane* {
+      for (const LanePtr& l : findTrackPtr(doc(), track)->lanes)
+        if (knob.valid() && l->param == ParamRef::device(knob, kValueParam)) return l.get();
+      return nullptr;
+    };
+    size_t automated = 0;
+    for (size_t i = 0; i < e.bands[0].size(); ++i) {
+      const BandInfo &a = e.bands[0][i], &b = e.bands[1][i];
+      CHECK(findDevice(doc(), a.group).device->name == findDevice(doc(), b.group).device->name);
+      CHECK(a.isDynamic == b.isDynamic);
+      for (const auto& [x, y] : {std::pair{a.frequency, b.frequency}, {a.q, b.q}, {a.gain, b.gain}, {a.threshold, b.threshold}}) {
+        const AutomationLane *la = laneOf(x), *lb = laneOf(y);
+        REQUIRE((la != nullptr) == (lb != nullptr));
+        if (la == nullptr) continue;
+        ++automated;
+        CHECK(la->id != lb->id);
+        REQUIRE(la->points.size() == lb->points.size());
+        for (size_t n = 0; n < la->points.size(); ++n) {
+          CHECK(la->points[n].tick == lb->points[n].tick);
+          CHECK(la->points[n].value == lb->points[n].value);
+          CHECK(la->points[n].curve == lb->points[n].curve);
+        }
+      }
+      // What each hears: its own chain, and the same other track.
+      const auto into = [&](DeviceId to, auto&& from) {
+        return std::count_if(wiresOf(doc()).begin(), wiresOf(doc()).end(), [&](const Wire& w) { return to.valid() && w.to == to && !w.normal && from(w); });
+      };
+      CHECK(into(b.sidechain, [&](const Wire& w) { return w.noteSource == kick; }) == into(a.sidechain, [&](const Wire& w) { return w.noteSource == kick; }));
+      CHECK(into(b.listen, [&](const Wire& w) { return w.from == e.chain[1]; }) == (b.listen.valid() ? 1 : 0));
+      CHECK(into(b.listen, [&](const Wire& w) { return w.from == e.chain[0]; }) == 0);
+    }
+    CHECK(automated >= 2);  // the stroke's Gain and Frequency at least
+    const auto text = serializeProject(doc());
+    REQUIRE(text.ok());
+    const auto back = parseProject(*text);
+    REQUIRE(back.ok());
+    CHECK(*back->project == doc());
+    store.undo();
+    CHECK(store.current() == before);
+  }
+}
+
+TEST_CASE("EQ: a new band has a name no other band of the EQ has, also after one was deleted") {
+  DocumentStore store;
+  const auto doc = [&]() -> const Project& { return *store.current(); };
+  const auto run = [&](const ops::EditResult& e) {
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(store.dispatch(e->command).ok());
+    return *e;
+  };
+  const TrackId track = run(ops::createTrack(doc(), store.ids(), TrackKind::Audio, {}, "A")).tracks.at(0);
+  const DeviceId eq = test_blocks::addModule(store, track, "eq");
+  const DeviceId fifth = run(ops::addBand(doc(), store.ids(), eq, 0, 4, 500.0, 3.0)).devices.front();
+  run(ops::addBand(doc(), store.ids(), eq, 0, 4, 700.0, 3.0));
+  run(ops::removeBand(doc(), store.ids(), fifth));
+  run(ops::addBand(doc(), store.ids(), eq, 0, 4, 900.0, 3.0));
+  std::vector<std::string> names;
+  for (const BandInfo& b : eqInfo(doc(), eq)->bands[0]) names.push_back(findDevice(doc(), b.group).device->name);
+  std::sort(names.begin(), names.end());
+  CHECK(std::adjacent_find(names.begin(), names.end()) == names.end());
+  CHECK(names.back() == "Band 7");
 }

@@ -9,6 +9,7 @@
 #include <cmath>
 #include <limits>
 #include <numbers>
+#include <numeric>
 #include <optional>
 #include <utility>
 
@@ -1197,8 +1198,11 @@ public:
     if (out.to <= out.from) return;
     peak_ = std::fabs(mask.brush().db);
     limit_ = std::max(options.toleranceDb, options.tolerance * peak_);
-    // (Of a weak stroke audibleDb may be all there is: no part of it is left out for that.)
-    audible_ = std::max(std::min(options.audibleDb, 0.4 * peak_), options.tolerance * peak_);
+    // (Of a weak stroke audibleDb may be all there is, and of a narrow one its average over a third of an octave (hear) is small:
+    // no part of it is left out for that.)
+    between_ = bellDb(1.0, mask.brush().q(), peak_, std::exp2(0.5 * mask.rowStep())) / peak_;
+    const double whole = peak_ * std::min(1.0, wholeBell(mask.brush().q(), peak_) / 0.8);
+    audible_ = std::max(std::min(options.audibleDb, 0.4 * whole), options.tolerance * whole);
     // Every second moment and row is enough to find the bells by; of a stroke longer than some ninety radii every fourth moment.
     grid_.emplace(mask, mask.slices() > kLong ? 4 : mask.slices() > 16 ? 2 : 1, 2);
     stage_ = Stage::Read;
@@ -1216,6 +1220,7 @@ private:
   static constexpr int kLong = 1500;  // slices
   static constexpr int kMend = 2;
   static constexpr double kBandPrice = 0.3;  // of audible_
+  static constexpr double kOver = 1.0;  // dB (capAt)
   static constexpr double kNear = 0.8;  // of the limit (between the moments and rows of the grid it is a little further off)
 
   // One stage, or as much of it as the turn allows (false: it goes on there).
@@ -1282,6 +1287,13 @@ private:
   // ---- how many bells, and where: all moments free (`loose_`), then on few points (`trial_`) ------------------------------------
 
   double stress() const noexcept { return 1.0 / (limit_ * limit_); }
+  // The average of a whole bell over the third of an octave round it, of its peak: near 1 for a wide one.
+  static double wholeBell(double q, double db) noexcept {
+    constexpr int kSteps = 32;
+    double sum = 0.0;
+    for (int i = 0; i < kSteps; ++i) sum += bellDb(1.0, q, db, std::exp2((i + 0.5) / (6.0 * kSteps)));
+    return sum / (kSteps * db);
+  }
   void another() {
     seeder_.start(*grid_);
     stage_ = Stage::Seed;
@@ -1440,7 +1452,37 @@ private:
         if (moved < 1e-3 * peak_) break;
       }
     }
+    capAt(i, g);
     for (size_t k = 0; k < K; ++k) gains_[k][static_cast<size_t>(i)] = g[k];
+  }
+  // The bells of moment i overlap, and on the way to the next moment they pass each other: together they never play much more than
+  // the paint's top there and kOver (looked at where each has its middle). What is too much goes from those that make it, each by its part.
+  void capAt(int i, std::array<double, 8>& g) const {
+    const size_t K = best_.size();
+    if (std::accumulate(g.data(), g.data() + K, 0.0) <= kOver) return;
+    // (The top of a thin brush lies between two rows: `between_` of its dB is there at least.)
+    const std::span<const float> power = mask_.slice(i);
+    const double top = kDbPerLn * std::log(static_cast<double>(*std::max_element(power.begin(), power.end()))) / between_;
+    const double most = std::min(top, peak_) + kOver;
+    for (const double at : {i - 0.5, static_cast<double>(i), i + 0.5}) {
+      std::array<double, 8> hz{}, q{}, slope{};
+      for (size_t k = 0; k < K; ++k) hz[k] = hzOfX(best_[k].x.value(at)), q[k] = std::exp(best_[k].v.value(at));
+      for (int round = 0; round < 6; ++round) {
+        double much = most, squares = 0.0;
+        for (size_t k = 0; k < K; ++k) {
+          double sum = 0.0;
+          for (size_t m = 0; m < K; ++m) sum += g[m] > 0.0 ? bellDb(hz[m], q[m], g[m], hz[k]) : 0.0;
+          if (sum <= much) continue;
+          much = sum, squares = 0.0;
+          for (size_t m = 0; m < K; ++m) {
+            slope[m] = g[m] > 0.0 ? bellDb(hz[m], q[m], g[m], hz[k]) / g[m] : 0.0;
+            squares += slope[m] * slope[m];
+          }
+        }
+        if (squares == 0.0) break;
+        for (size_t m = 0; m < K; ++m) g[m] = std::max(0.0, g[m] - (much - most) * slope[m] / squares);
+      }
+    }
   }
 
   // ---- the lanes ------------------------------------------------------------------------------------------------------------
@@ -1540,7 +1582,7 @@ private:
 
   const BrushMask& mask_;
   size_t most_;
-  double peak_ = 0.0, limit_ = 0.0, audible_ = 0.0;
+  double peak_ = 0.0, limit_ = 0.0, audible_ = 0.0, between_ = 1.0;
   std::optional<Grid> grid_, closer_;
   Seeder seeder_;
   Solver solver_;
