@@ -8,15 +8,21 @@
 //                samples, on its worker thread: a keystroke submits and returns; the rows shown are the last finished
 //                result's until the new one arrives (through the context's UI poster).
 //   sort         Relevance (the search's order) | Most used (use count descending, then the search's order), in the
-//                header (a click); the choice is ViewPrefs::samplePickerSort (the app saves it). It orders the flat
-//                lists; with no text it is inert (quiet: BR.X).
+//                header (a click); the choice is ViewPrefs::samplePickerSort (the app saves it). It orders the
+//                flat lists and, in a searched tree, the samples within each folder; with no text it is inert
+//                (quiet: BR.X).
 //   sidebar      BR17.D: a left column — the browser's own sidebar (browser_parts.h Sidebar over this picker as its
-//                SourceHost): Collections and Places (no Categories). A click chooses what the list shows. It starts on
-//                the place of the library's Samples folder (else the first place).
-//   list         BR17.D: with no text and a place chosen, that place's FOLDER TREE (the browser's buildPlaceTree): its
-//                folders, pruned to those that hold samples, foldable (a click, Enter, Right / Left), and their samples;
-//                a collection, or any search text, gives the flat list — with no text the most-used samples first, then
-//                the rest; with text the search's ranking within the place / collection. A sample row: its name, and
+//                SourceHost): All, Collections and Places (no Categories). A click chooses what the list shows. It starts on
+//                the place of the library's Samples folder (else the first place), or on All when that was used last
+//                (SP.4; ViewPrefs::samplePickerAll).
+//   list         BR17.D: a place's FOLDER TREE (the browser's buildPlaceTree): its folders, pruned to those that hold
+//                samples, foldable (a click, Enter, Right / Left), and their samples. SP.4: a search text NARROWS the
+//                tree (SearchQuery::folders): a folder whose name matches stays with everything in it, any other folder
+//                stays while a sample below it matches and shows only those. Folders start closed; the ones above a
+//                folder found by its name are open, and a single match is shown opened up (type, Enter). What is folded
+//                during a search is forgotten with its text; the tree behind it keeps its own open folders.
+//                All (every place) and a collection give a flat list: with no text the most-used samples first, then the rest; with text the
+//                search's ranking. A sample row: its name, and
 //                quiet secondary text — its folder (flat lists only), length, tempo and root key when the probe knows
 //                them, and how often it was used. Up / Down / PageUp / PageDown / Ctrl+Home / Ctrl+End
 //                move the highlight, hovering moves it too (once the pointer has moved a few px since the keys moved
@@ -43,14 +49,15 @@
 //                secondary text gives way first.
 //
 // CPU: nothing here is proportional to the index on the UI thread — a keystroke is a submit; a result builds at most
-// kMaxRows rows (a hash lookup per row for its use count; Most used is a stable sort of those); painting shapes the
-// visible rows only. No timers; frames only during the open animation; idle, it repaints nothing.
+// kMaxRows rows (a hash lookup per row for its use count; Most used is a stable sort of those; the tree adds a pass over
+// the folders and the matches); painting shapes the visible rows only. No timers; frames only during the open animation; idle, it repaints nothing.
 // Keys: it keeps every key from the arrangement behind except what a focused text field lets through (ui::passesTextField:
 // F-keys such as F12's bug report, Ctrl+S, Ctrl+Shift+Space panic).
 // UI thread only (the Searcher's worker apart).
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -96,9 +103,11 @@ public:
     uint32_t uses = 0;
     bool dir = false;    // BR17.D
     uint16_t depth = 0;  // BR17.D: the tree's indent
+    bool open = false;   // a folder's state
   };
   const std::vector<Row>& rows() const noexcept { return rows_; }
   const std::shared_ptr<const library::Index>& index() const noexcept { return index_; }
+  std::string_view shownQuery() const noexcept;  // the text the rows are the result of
   std::string rowName(int32_t row) const;       // the file name
   std::string rowDetail(int32_t row) const;     // the secondary text
   int32_t highlighted() const noexcept { return hi_; }  // −1 none
@@ -120,7 +129,7 @@ public:
   ui::Widget& sidebar() const noexcept;
   BrowserSource source() const noexcept { return source_; }
   void setSource(BrowserSource s);
-  bool treeShown() const noexcept;               // the folder tree (no text, a place chosen)
+  bool treeShown() const noexcept;               // the rows are a place's folder tree (not All's or a collection's list)
   bool folderOpen(int32_t row) const noexcept;   // a folder row's state
   void setFolderOpen(int32_t row, bool open);    // a folder row (keeps it highlighted)
   ui::IRect listRectForTests() const noexcept { return listRect(); }
@@ -255,6 +264,8 @@ private:
   BrowserSource source_{BrowserSource::Kind::Place, 0};
   bool sourceChosen_ = false;           // false: the default (the Samples folder's place) once an index is known
   std::vector<std::string> openDirs_;   // the open folders, by path (sorted)
+  std::map<std::string, bool> searchDirs_;  // SP.4: folders the user opened (true) or closed during this search, by path
+  bool listKeys_ = false;  // SP.4: the arrows were last used on the list (Right / Left are the tree's), not the text
 };
 
 // Opens the picker in `from`'s tree's overlay layer, focused, beside device point `at` exactly as openNodeMenu places

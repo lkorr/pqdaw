@@ -27,6 +27,7 @@
 #include "pq/core/grid.h"
 #include "pq/core/result.h"
 #include "pq/core/time.h"
+#include "pq/document/chunk_list.h"
 #include "pq/document/groove.h"
 #include "pq/document/ids.h"
 #include "pq/dsp/curve.h"
@@ -1103,15 +1104,21 @@ bool isValueDevice(const Device& d) noexcept;
 // delay time with a floor: its loop runs in sub-blocks). The price: an edit of its curve recompiles (SetParamCurve on
 // it is structural), where any other knob's range drags without one. lower.h "Ranged value blocks".
 inline constexpr std::string_view kValueRangedSetting = "ranged";
-// Whether `d` is a value block with that setting whose curve has a range to declare: min < max, not stepped, Clip
-// mode, no output conversion (its output is then within [min, max] at every position).
+// Whether `d` is a value block with that setting, or a Matrix's Smear (BR22.I: by its role), whose curve has a range to
+// declare: min < max, not stepped, Clip mode, no output conversion (its output is then within [min, max] at every
+// position).
 bool rangedValueBlock(const Device& d) noexcept;
 // LF.1: an OFF-AT-ZERO value block — the setting kValueOffAtZeroSetting = 1 on a continuous one (the LFO's Jitter and
-// Smooth) — is STRUCTURAL only while its knob gives exactly 0 and it chooses a branch (lower.h "Structural value
-// blocks"): there it lowers as the literal 0, so what it switches on is not compiled; anywhere else it is a runtime param
+// Smooth) — is STRUCTURAL only while its knob gives exactly 0 and it chooses a branch or is a factor of a product (lower.h
+// "Structural value blocks"): there it lowers as the literal 0, so what it switches on is not compiled; anywhere else it is a runtime param
 // (a drag never recompiles, only crossing 0 does).
 inline constexpr std::string_view kValueOffAtZeroSetting = "offAtZero";
-// Whether `d` is such a block whose knob now gives exactly 0 (its curve's output at its position).
+// A STEREO value block — the setting kValueStereoSetting = 1 on it — takes BOTH channels of a stereo cable from its own
+// track (any other control takes the first), as every control takes a lane cable's lanes: its position, its curve with the
+// clamp at its ends and what it feeds are then per channel (lower.h "Lane cables" CONTROLS; the Auto Filter's Frequency).
+inline constexpr std::string_view kValueStereoSetting = "stereo";
+bool stereoValueBlock(const Device& d) noexcept;
+// Whether `d` is an off-at-zero block whose knob now gives exactly 0 (its curve's output at its position).
 bool offAtZeroNow(const Device& d) noexcept;
 // BR21.B (lower.h "Group Mix"): a group's MIX — the dry / wet of the strip every group face shows (Mix bar + OS selector,
 // pq/document/panel.h "The strip") — is a value block DIRECTLY inside the group with the setting kGroupMixSetting = 1
@@ -1360,7 +1367,10 @@ struct Wire {
   }
   friend bool operator==(const Wire&, const Wire&) = default;
 };
-using WireList = std::vector<Wire>;  // sorted by id
+// AQ.26 (chunk_list.h): what a project holds, sorted by id: immutable, in chunks its versions share (an edit: with(),
+// without()). A wire's address is stable within a version but says nothing about its place: order wires by id.
+using WireList = ChunkList<Wire>;
+using WireVec = std::vector<Wire>;  // a working list: a block set's, one being made (a WireList takes it over)
 // AQ.6: whether two lists hold the same cables between the same ends (their law and kind too), whatever their depths,
 // polarity, reducers and routes: a depth drag makes a new list at every step, and what a view indexes by the ends (which
 // controls are driven, what replaces a normal) stays through it. O(wires) compares.
@@ -1384,7 +1394,7 @@ bool normalOverridden(const Project& p, const Wire& w);
 // is saved without such bands (ops::presetBlocks).
 struct BlockSet {
   std::vector<DevicePtr> devices;  // its top-level blocks first, then what is inside them (each in list order)
-  WireList wires;                  // by id
+  WireVec wires;                   // by id
   std::vector<LanePtr> lanes;      // what plays the painted bands among `devices` (in track order)
   bool empty() const noexcept { return devices.empty(); }
 };

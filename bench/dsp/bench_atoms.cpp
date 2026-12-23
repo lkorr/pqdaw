@@ -47,7 +47,7 @@ void printOversampleTable();
 namespace {
 
 constexpr uint32_t kFrames = 64;
-constexpr uint32_t kMaxIn = 11, kMaxOut = 4;  // SM.2: sample_read has 11 inputs
+constexpr uint32_t kMaxIn = 13, kMaxOut = 4;  // sample_read has 13 inputs (SM.15: tempo, sampleBpm)
 
 struct Fixture {
   // All block buffers are slices of one arena, like the interpreter's scratch memory. `pad` floats between
@@ -89,6 +89,13 @@ struct Fixture {
 float gWavetableInc = 0.013f, gWavetableSpread = 0.1f;
 // SM.2: the sample atoms read the stereo slot (the " (stereo …)" rows).
 bool gSampleStereo = false;
+// sample_read's rows by what a call meets: the lanes playing (of eight), one rate for all (0: 0.6 to 1.4), the loop
+// crossfade and the fade in (frames).
+struct SampleCase {
+  uint32_t lanes = 8;
+  float rate = 0.0f, loopFade = 0.0f, fadeIn = 0.0f;
+};
+SampleCase gSample;
 // DT.4: delay_fade's `crossfade` input: 1 Crossfade (DT.2's rows), 0 Repitch (the " (repitch)" rows).
 float gDelayFadeXfade = 1.0f;
 // DY.1: window's length (frames) and op for the " (L …)" rows.
@@ -118,9 +125,12 @@ float inputValue(Atom a, uint32_t i, uint32_t t, uint32_t l, bool isBool) {
     case Atom::Wavetable:
       return std::fmod(gWavetableInc * static_cast<float>(t) * (1.0f + gWavetableSpread * l), 1.0f);
     // rate, reset, start, loopStart, loopEnd (a loop over most of the sample); SM.2: fade, pingpong 0, end (none),
-    // fadeIn / fadeOut 0, units 0 (frames).
+    // fadeIn, fadeOut 0, units 0 (frames); tempo 0 (off), sampleBpm.
     case Atom::SampleReadLinear: case Atom::SampleReadCubic:
-      return i == 0 ? 0.5f + r : i == 2 ? 0.0f : i == 3 ? 1000.0f : i == 4 ? 40000.0f : i == 7 ? 1.0e30f : 0.0f;
+      if (i == 0) return gSample.rate > 0.0f ? gSample.rate : 0.5f + r;
+      if (i == 5) return gSample.loopFade;
+      if (i == 8) return gSample.fadeIn;
+      return i == 3 ? 1000.0f : i == 4 ? 40000.0f : i == 7 ? 1.0e30f : 0.0f;
     case Atom::SamplePosLinear: case Atom::SamplePosCubic:
       return 100.0f + 30000.0f * r;
     case Atom::Mux: case Atom::Demux:
@@ -186,7 +196,7 @@ TableRow benchAtom(pq::bench::Context& ctx, Fixture& fx, Atom a, uint32_t splMas
       auto& st = *reinterpret_cast<pq::dsp::SampleReadState*>(fx.state.data());
       const auto* slot = static_cast<const pq::dsp::SampleSlot*>(resource);
       for (uint32_t l = 0; l < 8; ++l) {
-        st.active[l] = pq::dsp::boolMask(true);
+        st.active[l] = pq::dsp::boolMask(l < gSample.lanes);
         st.gen[l] = static_cast<uint32_t>(slot->generation());
         st.index[l] = 0;  // (as the pre-SM.2 read started: every lane at frame 0, playing)
       }
@@ -298,6 +308,21 @@ int main(int argc, char** argv) {
       gSampleStereo = true;
       rows.push_back(benchAtom(c, fx, Atom::SampleReadCubic, split, suffix));
       gSampleStereo = false;
+    });
+  // The same read by what its calls meet: few lanes of the loop, a mip level, a loop crossfade, a fade in.
+  for (const auto& [sc, suffix] : {std::pair{SampleCase{1}, " (stereo, spl, loop, 1 of 8)"},
+                                   std::pair{SampleCase{3}, " (stereo, spl, loop, 3 of 8)"},
+                                   std::pair{SampleCase{1, 2.5f}, " (stereo, spl, rate 2.5, 1 of 8)"},
+                                   std::pair{SampleCase{8, 2.5f}, " (stereo, spl, rate 2.5)"},
+                                   std::pair{SampleCase{8, 0.0f, 900.0f}, " (stereo, spl, loop fade)"},
+                                   std::pair{SampleCase{1, 0.0f, 0.0f, 240.0f}, " (stereo, spl, 5 ms fade in, 1 of 8)"},
+                                   std::pair{SampleCase{8, 0.0f, 0.0f, 240.0f}, " (stereo, spl, 5 ms fade in)"}})
+    runner.add(std::string("atom/sample_read_cubic") + suffix, [&fx, &rows, sc, suffix](pq::bench::Context& c) {
+      gSample = sc;
+      gSampleStereo = true;
+      rows.push_back(benchAtom(c, fx, Atom::SampleReadCubic, 0b11, suffix));
+      gSampleStereo = false;
+      gSample = {};
     });
   // DY.1: follow with param-rate times (the dynamics devices' case; the plain row has audio-rate times: an exp per
   // frame); window max / mean / min at 1, 10, 100 ms (48 kHz).

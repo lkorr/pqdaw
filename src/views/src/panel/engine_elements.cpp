@@ -314,6 +314,7 @@ public:
     return false;
   }
   bool dragging() const noexcept override { return pressed_ && face_ && face_->dragging(); }
+  bool holdsMoves() const noexcept override { return pressed_ && face_ && face_->holdsMoves(); }
   // BR.AF: the engine's own sample slot (the Sampler's well) under `local`: this engine takes the sample.
   doc::DeviceId sampleTargetAt(Vec2 local, const PanelTarget& /*t*/) const override {
     const doc::Binding* b = binding();

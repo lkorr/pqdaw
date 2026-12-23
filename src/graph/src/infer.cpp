@@ -1385,6 +1385,20 @@ private:
       return true;
     };
     std::erase_if(loops, [&](const std::vector<NodeIndex>& loop) { return !movable(loop); });
+    // WV.1: a live Wavetable in a loop computes every frame (pq/dsp/wave_live.h "Stride": the longer delay of its strides
+    // would be the loop's, and a loop's sub-blocks need not be whole base frames): `mode` without kLiveAutomatic.
+    for (const std::vector<NodeIndex>& loop : loops)
+      for (const NodeIndex x : loop) {
+        const Node& nd = p.node(x);
+        if (nd.kind != NodeKind::Atom || nd.atom != atomWavetableLive_) continue;
+        for (uint32_t i = 0; i < nd.numInputs; ++i) {
+          if (p.inputName(x, i) != "mode") continue;
+          const WireIndex w = adj.driver[p.flatInput(x, i)];
+          if (w == kNone || p.node(p.wire(w).from.node).kind != NodeKind::Const) continue;
+          const NodeIndex c = p.wire(w).from.node;
+          tp.patch.constant(c) = Constant::real(std::floor(p.constant(c).value()));
+        }
+      }
     // OS.1: the loop factors.
     std::vector<uint8_t> capped(regions_.size(), 0);
     for (const std::vector<NodeIndex>& loop : loops)
@@ -1587,6 +1601,7 @@ private:
   const AtomId atomOsPhase_ = atomId("oversample_phase");
   const AtomId atomOsHold_ = atomId("oversample_hold");
   const AtomId atomOsAny_ = atomId("oversample_any");
+  const AtomId atomWavetableLive_ = atomId("wavetable_live");
   std::vector<std::pair<uint32_t, bool>> voiceReads_;  // (FNode, is voice.cents) of non-root voice.hz/cents reads
 
   std::vector<PortRef> flatOut_;    // emit: per out-port

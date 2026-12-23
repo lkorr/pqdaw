@@ -3113,6 +3113,8 @@ Context: docs/plans/WF.md "WF.2". Choices made where the plan left room (all rev
 - Choice: B. The lowering decides before inference, from the document's estimate (`lanes.h laneWidths`). A 2-lane
   cable (Lanes at N = 2) is a stereo cable in every respect. Across tracks a cable into a control carries its first lane
   (a control's bus is one channel). Reversible: A is one condition in `lowerSites` and one in `laneWidths`.
+- 2026-12-23: C as well, per control instead of per wire: a value block with the setting `stereo` (`model.h`
+  kValueStereoSetting) takes both channels. The Auto Filter's Frequency has it (Stereo Phase / Spin).
 
 ## Q?-FD.2-b · 2026-11-28 · FD.2 · What refuses a lane cable, and what does not yet
 - Context: "stereo-only consumers refuse width > 2 with a readable reason". The mixer does (a `StereoOnly` bound per lane
@@ -5843,7 +5845,7 @@ Choice: (a) for now (most reversible; the total CPU is what the rule asks about 
   so that playback and export are always right, then (a) or (b) for the time it is armed.
 - Recommendation: (c) with (b). It costs nothing until you arm, and the take is what you heard. Built-in devices get their
   own state in the shadow the same way. Arming then rebuilds the graph (a 10 ms crossfade, as any edit).
-- Choice: none yet; nothing changed for this but the reverb / imager note above.
+- Choice: (c) with (b). Done in BR22.Q.
 
 ## Q?-FZ.5-a · A solo, and the Send X blocks of the other tracks
 - Context: a solo closes the other tracks' mixer sends, but not their Send X blocks (they feed the return before the

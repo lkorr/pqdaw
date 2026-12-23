@@ -1394,7 +1394,7 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [ ] **BR22.D CPU: the ticket patches** (tickets 21-47-30, 22-52-29, 12-08_20-53-17, 12-16_16-37-20, 12-17_23-52-58)
 - [x] **BR22.G Intermittent SIGSEGV in the SW.B3 engine fuzz (project 2026-12-21_08-08-20, ~1 in 100 runs, older than BR22); a cable dropped on the Stereo Imager's Scale does not drive it (MD.4 slow test)** (Q?-BR22.E-c)
 - [x] **BR22.H 👁 Make a song in the live app through the UI only; fix the visual bugs and friction found, measure CPU / memory at each step** (user, 2026-12-22)
-- [ ] **BR22.I Read the machine code of the JIT and the kernels in the main situations (voices, lanes, oversampling, feedback, modulation, silence) and remove wasted operations and memory; audible change none** (user, 2026-12-22)
+- [x] **BR22.I Read the machine code of the JIT and the kernels in the main situations (voices, lanes, oversampling, feedback, modulation, silence) and remove wasted operations and memory; audible change none** (user, 2026-12-22) — done with BR24 (2026-12-23); what is left is in BR24.1
 - [ ] **BR22.J Test time: duration per case, shard pq_tests_app, tag heavy cases slow; a list of proposed deletions for the user (delete none without a yes)** (user, 2026-12-22)
 
 ## GU2 · Groove window (plan docs/plans/GU2.md)
@@ -1406,8 +1406,8 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **BR22.N A click when a JIT image replaces a quick-tier one** (SW.B3 fuzz, tiered, PQ_FUZZ_ONLY=2026-12-21_00-39-42: about 1 run in 4, step 0.047-0.056 around 0.003; older than BR22.F; first find out whether it is a note onset in the window or a real click)
 - [ ] **BR22.O Thread priorities of the UI, pacer and analysis threads** (891f993f2 on task/BR22.F-displays: merge only after AQ.3, and only if the frame drops of 12-21_22-52-29 remain)
 - [x] **BR22.P "The JIT did not settle in 180 s"** (SW.B3 fuzz, tiered, seed 393, project 2026-12-21_20-23-15: in many full runs of three builds, never alone in 43 runs; with BR22.N, whose click also came once in fixed/2026-12-17_22-03-02)
-- [ ] **BR22.Q Resampling: the second master only while the track is armed or monitors In, with its own plugin instances** (Q?-BR22.M-a, options c + b)
-- [ ] **BR22.R SIGSEGV once in pq_tests_app, "PB.5 editors: the node keeps its size through zooms"** (2026-12-22, full parallel run on task/BR22.N-jit-swap; log lost; not seen again in 10 runs of the editor cases. Repeat one copy at a time, with nobody at the PC, output kept)
+- [x] **BR22.Q Resampling: the second master only while the track is armed or monitors In, with its own plugin instances** (Q?-BR22.M-a, options c + b) — done with BR24 (2026-12-23)
+- [x] **BR22.R SIGSEGV once in pq_tests_app, "PB.5 editors: the node keeps its size through zooms"** (2026-12-22, full parallel run on task/BR22.N-jit-swap; log lost; not seen again in 10 runs of the editor cases. Repeat one copy at a time, with nobody at the PC, output kept) — done with BR24 (2026-12-23): a frame that arrives while its capture ends, a capture device ready in the middle of a pump, a key that closes its editor
 
 ## AF · Auto-flatten heavy tracks in the background (plan docs/plans/AF.md; user, 2026-12-22)
 - [x] **AF.0 Freeze: feedback-loop oversampling in renders, no gap at loop wraps, no unread clip renders, costs per frame**
@@ -1458,8 +1458,14 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 ## BR23 · Tickets of 2026-12-22 evening, open audit work
 - [x] **BR23.A 👁 Six tickets** (bug_reports/2026-12-22_*): 17-08-03 Ctrl+E splits audio at the click; 17-17-46 a drag on the background inside an instrument group selects, only the header moves the group; 17-19-12 the tuning menu (Ctrl+Shift+W) starts on 12edo, between 5L 7s and 7L 5s; 17-23-18 a clicked MIDI clip opens centred on the clicked place; 18-03-31 tracks can be dragged out of groups as in Live; 19-53-01 Alt+click inside a plugin's editor does not drag the module
 - [x] **GR.15 Grooves move automation only when asked** (user 2026-12-22): "Move Automation" stays in the groove window, off by default (GrooveSection::warpsAutomation false; the file says when it is on); automation is drawn and edited at its written place either way
-- [ ] **AQ.26 An edit copies the whole cable list into its undo step** (0.6 - 0.8 MB, 0.15 - 0.3 ms per move of a depth drag): an immutable list in chunks. Project::wires is read as a plain vector in many places; freeze_service.cpp sorts wire pointers by address
-- [ ] **AQ Open findings of the audit** (28, docs/reviews/AQ.md, each with where / effect / fix)
+- [x] **AQ.26 An edit copies the whole cable list into its undo step** (0.6 - 0.8 MB, 0.15 - 0.3 ms per move of a depth drag): an immutable list in chunks. Project::wires is read as a plain vector in many places; freeze_service.cpp sorts wire pointers by address — done with BR24 (2026-12-23): chunk_list.h
+- [ ] **AQ Open findings of the audit** (28, docs/reviews/AQ.md, each with where / effect / fix) BR24 (2026-12-23) did most of them (`git log --grep BR24`); check a finding against main before starting it.
+- [x] **BR24 The swarm: 16 pieces on the open CPU / audit tasks, reviewed, one merge** (user, 2026-12-23)
+- [x] **SP.4 👁 Tab sample picker and browser: a search keeps the place's folders, narrowed; All = one flat list over every place** (user, 2026-12-23)
+- [ ] **BR24.1 Follow-ups of the swarm** (engine / kernels): a live Wavetable at x16 is 1 sample late, latency.h does not count it; outputLatency() reads 0 when A and the master share a unit; envelopes of silent Operator operators still run; 8x regions of 2048 frames x ~40 buffers overflow L2; evalOne call per 8 values in kernels_curve.cpp; Spin > 0 and Noise's Sync keep transport.beat; voice_tap's display work without a viewer (~0.2 %); the loop change measured at x8, 8 / 16 keys and high notes; `sample_read` rows in bench/RESULTS.md since SM.15 are suspect
+- [ ] **BR24.2 Follow-ups of the swarm** (document / UI): an edit of a depth drag lowers the whole project, 12-20 ms (lower incrementally); paste's follow-up pass per device (edit_devices.cpp); the value drags that do not hold their moves yet; a block that already feeds its new neighbour is refused with "already wired"; plugins whose saved state always differs leave gaps in Resampling takes; a project saved armed loads the master's plugins twice; Monitor In + a cable track → master can fail to compile
+- [ ] **BR24.3 Tests that fail under load**: AF.2 sleep "no folder to write into" (test_track_sleep.cpp:535), 25 ms JI lowering, 20 ms wavetable document, indexer wake-ups
+- [ ] **BR24.4 Random UI driver over every view** (clicks, keys, drags, undo; freed memory filled), as the Visualizer's found its crash
 
 
 ## ZW · Sample window: the audio clip panel, magnified under the clip (user 2026-12-22; plan docs/plans/ZW.md)

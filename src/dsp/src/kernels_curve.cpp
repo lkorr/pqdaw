@@ -120,12 +120,36 @@ typename S::F evalOne(const CurveData& D, typename S::F x, bool convert) noexcep
   return y;
 }
 
+constexpr uint32_t kRestFloats = 64;  // shorter calls just run
+
+// Every row of 8 floats equals the first bit for bit (count: a multiple of 8, > 0). The last row is looked at first: a
+// position that moves ends there.
+bool resting(const float* x, uint32_t count) noexcept {  // RT-safe
+  const auto bits = [](const float* p) { return _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p)); };
+  const __m256i first = bits(x);
+  for (uint32_t i = count - 8; i > 0; i -= 8)
+    if (_mm256_movemask_epi8(_mm256_cmpeq_epi32(first, bits(x + i))) != -1) return false;
+  return true;
+}
+
 template <bool kSpl, bool kMulti, uint32_t kShape>
 void run(const KernelArgs& a, uint32_t count, const CurveData& D, bool convert) noexcept {  // RT-safe
   float* out = a.out[0];
   const uint32_t vecEnd = count & ~7u;
   const In<S8, kSpl> x(a.in[0]);
-  for (uint32_t i = 0; i < vecEnd; i += 8) S8::store(out + i, evalOne<S8, kMulti, kShape>(D, x.at(i >> 3), convert));
+  uint32_t from = 0;
+  if constexpr (!kSpl) {
+    // BR24: a position at rest over the block (an envelope at its sustain) is one value. Moving: one compare a call. (A
+    // plain line costs less than the look.)
+    const bool dear = kMulti || kShape != static_cast<uint32_t>(CurveShape::Linear) ||
+                      (convert && D.output == static_cast<uint32_t>(CurveOutput::DbToGain));
+    if (dear && vecEnd >= kRestFloats && resting(a.in[0], vecEnd)) {
+      const S8::F y = evalOne<S8, kMulti, kShape>(D, x.at(0), convert);
+      for (uint32_t i = 0; i < vecEnd; i += 8) S8::store(out + i, y);
+      from = vecEnd;
+    }
+  }
+  for (uint32_t i = from; i < vecEnd; i += 8) S8::store(out + i, evalOne<S8, kMulti, kShape>(D, x.at(i >> 3), convert));
   for (uint32_t i = vecEnd; i < count; ++i) {
     const float* px = kSpl ? a.in[0] : a.in[0] + i;
     S1::store(out + i, evalOne<S1, kMulti, kShape>(D, S1::load(px), convert));

@@ -24,7 +24,8 @@
 //                   "Lane tabs", "Lane cables" CONTROLS: 2N channels, lane k's value on 2k and 2k + 1) — its lane offsets
 //                   and live spread, a lane cable into it, and a cable from a block of the instances (lane k's signal
 //                   packed onto lane k: a cable inside the module modulates per lane). Instance k reads channel 2k of it
-//                   (of a control that is one value: that value). A control with no lane value and no cable into it is
+//                   (of a control that is one value: that value), of a stereo control (model.h kValueStereoSetting) both 2k
+//                   and 2k + 1. A control with no lane value and no cable into it is
 //                   read directly (so a literal one still folds: lower.h "Structural value blocks").
 //   analysers       a native engine that passes its input on untouched (meta::Type::analyser: the Stereo Image, the
 //                   Phase Scope, the Spectrum …): every lane's signal is wired into the one engine — cables into one

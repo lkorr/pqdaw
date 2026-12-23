@@ -61,8 +61,8 @@
 //   values in registers) — each with its own analysis of what is inline and what reaches memory; per stretch of frames
 //   the slices run when the bound is at least kMinBoundSlice (2: the delay lines' calls are paid once per slice), else
 //   the per-frame form. Such a region joins no chain. The output is the same bits either way.
-//   Memo Control regions (T1b.x-perf, QUESTIONS Q126): a global Control region that computes only from params and
-//   constants into buffers nothing else writes (the interpreter's memo rule) is behind one branch on a flag word
+//   Memo Control regions (T1b.x-perf, QUESTIONS Q126): a global Control region that computes only from params,
+//   constants, curves and the tempo (graph::memoOp, memoExternal) into buffers nothing else writes (the interpreter's memo rule) is behind one branch on a flag word
 //   (HostLayout::memoOff) that JitImage::process sets when the block's params equal the previous block's
 //   (ImageHost::paramsChanged): a settled
 //   mixer's dB / pan math (exact transcendentals: SVML calls) then costs nothing, as in the interpreter. TX.vca-knob2:
@@ -80,6 +80,9 @@
 //       flip-flops, schmitt, samplehold, latch, counter, clockdiv, pulse, timer, phasor, sine_hz), whose state is
 //       loaded and stored per frame so LLVM can keep it in registers across the loop.
 //     - the rest (delay lines, wavetable, noise, shaper, sample_*) is a call of the dsp kernel for one frame.
+//     - a voice loop whose cycles all pass a live Wavetable with corrections (its output is kLiveCorrHalf frames
+//       late) runs slices of that many frames as one wide frame, and frame by frame only where a correction event or a
+//       check asks for it (codegen.cpp "Loop slices").
 //     - solve blocks: Newton exactly as the interpreter (pq/engine/newton.h, QUESTIONS Q53), the body generated
 //       inline with its forward-mode tangents (one evaluation per iteration: newton::tangentOp instantiated on IR);
 //       finite differences (1 + 2n evaluations) for bodies without tangent rules and, in a cold branch, for lanes
@@ -159,6 +162,7 @@ struct GenResult {
   uint32_t framePairs = 0;   // CP.4: per-frame kernel calls emitted through a pair (emitFrameOp)
   uint32_t svfChains = 0;    // SW.2, AQ.5: dsp::svfChain calls emitted (emitSvfChain; a pair function's two halves: one)
   uint32_t curvesInline = 0;  // SW.J1: curve ops generated inline in per-sample loops (emitCurveInline)
+  uint32_t slicedLoops = 0;       // per-sample loops that also have a form of several frames at once (emitSlicedLoop)
   uint32_t wavetablesInline = 0;  // SW.J2: live Wavetable frames generated inline in per-sample loops
   // SW.J6: the generated functions' relocation records (uint32 fields, one record after another) and per stage where
   // its stage function's / pair function's record starts (0 when it has none).

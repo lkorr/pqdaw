@@ -113,6 +113,21 @@ Channels busOf(app::ProjectLink& link, const Project& p, Ticks to, uint32_t bus)
   return out.ch;
 }
 
+// `bus` and the master of one pass over [0, to): both are heard in the same render.
+struct Heard {
+  Channels own, all;
+};
+Heard heard(app::ProjectLink& link, const Project& p, Ticks to, uint32_t bus) {
+  Collect own, all;
+  app::PassSpec spec;
+  spec.from = 0;
+  spec.to = to;
+  spec.targets = {app::PassTarget{bus, &own}, app::PassTarget{engine::kNoBus, &all}};
+  auto r = app::renderPass(link, p, spec);
+  REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
+  return {std::move(own.ch), std::move(all.ch)};
+}
+
 // 20·log10(max |a − b| / max |a|).
 double nullDb(const Channels& a, const Channels& b) {
   REQUIRE(a.size() == b.size());
@@ -744,7 +759,7 @@ TEST_CASE("AF.1: a track's cost: the dear track dearest, a frozen one its stream
 TEST_CASE("AF.0: an edit that no frozen track hears compares no render document") {
   playback_fixture::Fixture f;
   f.store.setDeviceLibrary(&playback_fixture::unitsLibrary());
-  constexpr int kTracks = 40, kDevices = 8;
+  constexpr int kTracks = 12, kDevices = 8;  // (what is checked are counts; 40 for the figures of AF.md)
   std::vector<TrackId> tracks;
   std::vector<DeviceId> devices;
   for (int i = 0; i < kTracks; ++i) {
@@ -1110,7 +1125,9 @@ struct FreezeRig {
   }
   static constexpr Ticks kTo = 2 * kTicksPerWhole;
   Channels of(TrackId t) { return busOf(*link, *f.snap(), kTo, link->trackOutBus(t)); }
+  Heard both(TrackId t) { return heard(*link, *f.snap(), kTo, link->trackOutBus(t)); }
   void run(const Command& c) {
+    pump(*link);
     const Status s = f.store.dispatch(c);
     REQUIRE_MESSAGE(s.ok(), (s.ok() ? std::string() : s.error().message));
     link->flush();
@@ -1123,10 +1140,11 @@ struct FreezeRig {
   }
   // Frozen, `t` and the master sound as live; what `move` moves makes the render stale, and the next one right again.
   void check(TrackId t, const Command& move) {
-    const Channels own = of(t), all = master(*link, *f.snap(), kTo);
+    const auto [own, all] = both(t);
     run(SetTrackFrozen{t, true});
     ready(t);
-    const double db = nullDb(own, of(t)), dbAll = nullDb(all, master(*link, *f.snap(), kTo));
+    const Heard frozen = both(t);
+    const double db = nullDb(own, frozen.own), dbAll = nullDb(all, frozen.all);
     MESSAGE("frozen vs live: its out " << db << " dB, the master " << dbAll << " dB");
     CHECK(db <= -100.0);
     CHECK(dbAll <= -100.0);
@@ -1295,11 +1313,12 @@ TEST_CASE("FZ.5: a frozen track with a Send X block still feeds the return, befo
       (void)busBlock(f.store, f.lead, true, f.echo);
       REQUIRE(f.store.dispatch(SetTrackMute{f.lead, mute}).ok());
     });
-    const Channels echo = r.of(r.f.echo), all = master(*r.link, *r.f.snap(), r.kTo);
+    const auto [echo, all] = r.both(r.f.echo);
     r.run(SetTrackFrozen{r.f.lead, true});
     r.ready(r.f.lead);
-    CHECK(nullDb(echo, r.of(r.f.echo)) <= -100.0);
-    CHECK(nullDb(all, master(*r.link, *r.f.snap(), r.kTo)) <= -100.0);
+    const Heard frozen = r.both(r.f.echo);
+    CHECK(nullDb(echo, frozen.own) <= -100.0);
+    CHECK(nullDb(all, frozen.all) <= -100.0);
   }
 }
 

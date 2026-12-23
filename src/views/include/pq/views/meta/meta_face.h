@@ -442,6 +442,9 @@ public:
   // says "a modulation range is here" (CircuitCanvas::faceDepthAt).
   virtual bool ownsAlt(ui::Vec2 /*local*/) const { return false; }
   virtual bool dragging() const noexcept = 0;
+  // While dragging: the drag sets a value, so the host may hand over the newest move alone, once per frame
+  // (ui::Widget::holdsMoves). False: every point counts (a drawn curve, painted bars).
+  virtual bool holdsMoves() const noexcept { return false; }
   // TMM.7: a key while this face holds the canvas's key focus (the last press went to it); true: consumed.
   virtual bool onKey(const ui::KeyEvent& /*e*/) { return false; }
   // KB.2: a key nothing in the app used, while this face holds the key focus (ui::Widget::onLeftoverKey).
@@ -598,6 +601,7 @@ public:
   static constexpr int32_t kDepthPart = 1 << 28, kDepthStride = 64;
   static constexpr bool isDepthPart(int32_t part) noexcept { return part >= kDepthPart; }
   bool altPress(ui::Vec2 local, float pxPerUnit = 0.0f) const override { return depthHit(local, pxPerUnit) != kNone; }
+  bool holdsMoves() const noexcept override { return depthDragging(); }
   // MD.4: whether the face draws param i's ranges itself (it has a depthTrack for it); a group panel showing the face draws
   // the others' (round the param's paramRect: panel::Element::depthTrackFor).
   bool drawsDepth(size_t param) const { return depthTrack(param).has_value(); }

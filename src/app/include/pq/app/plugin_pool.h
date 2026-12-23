@@ -59,6 +59,16 @@
 //              PluginInstance::LoadWatch: a load that hangs the UI thread can be quit (the plugin watchdog names it); a
 //              load that fails leaves the missing-plugin slot (missing()).
 //
+//   shadows    BR22.Q (doc::resampleShadows): while an audio track on Resampling is armed or monitors In, the tracks on
+//              its way to the master run a second time without it, and every plugin on them gets a second instance for
+//              that (shadowSlotOf; keyed by device AND recording track). It is made from the original's state as it is
+//              now and the document's values, by the same turns as a deferred device (createShadows: at once, for a
+//              take that starts), and retired when the track is disarmed; the original is never touched. It follows the
+//              original: the exposed params through the graph (both patches read the same ones), an edit in the
+//              original's editor param by param, anything else that moves its state (a preset) as a whole state
+//              kFollowSeconds after the last sign of it, when the two differ (followState: at once). It has no editor, is
+//              in no save, and nothing it reports reaches the document.
+//
 // Threads: everything on the main thread except slotOf / latencyOf / slots (any thread: the compile worker). VP.4b: a
 // pool with Config::mainThread (an offline render's, on a worker) runs sync / reset / restart and its destruction —
 // every plugin create, activate, state and destroy call — through it, on the main thread; only process() runs on the
@@ -121,6 +131,7 @@ public:
     double turnSeconds = 0.05;              // PB.8: without a presented frame, the wait between two deferred creates
   };
   static constexpr double kDeferSeconds = 0.02;  // BR.S: an unpainted pending device waits at least this long
+  static constexpr double kFollowSeconds = 0.25;  // BR22.Q: a shadow takes a moved state once it has been still this long
   explicit PluginPool(const Config& c);
   ~PluginPool();
   PluginPool(const PluginPool&) = delete;
@@ -159,6 +170,9 @@ public:
   // Any thread.
   uint32_t slotOf(doc::DeviceId d) const;     // doc::kNoPluginSlot: none
   uint32_t latencyOf(doc::DeviceId d) const;  // the live instance's (0 for a missing one)
+  // BR22.Q (the header's "shadows"): the second instance of `d` in the shadow of recording track `by`.
+  uint32_t shadowSlotOf(doc::DeviceId d, doc::TrackId by) const;
+  uint32_t shadowLatencyOf(doc::DeviceId d, doc::TrackId by) const;
   // VP.13a (review L3): atomics — written on the main thread (sync), read by the compile worker (image builds).
   std::span<const std::atomic<engine::PluginSlot*>> slots() const noexcept { return {slots_.get(), kMaxPluginSlots}; }
   // Any thread (the compile worker's bind, SW.1): what keeps slot `index`'s object alive for an image that names it
@@ -191,8 +205,20 @@ public:
   // `only` (AF.0): just these devices'.
   PluginStates captureStates(const std::vector<doc::DeviceId>* only = nullptr);
 
+  // BR22.Q, main thread: the shadows still waiting for their instance get it now (a take starts). True: one was made
+  // (the link compiles again: a slot of its own).
+  bool createShadows(const doc::Project& p);
+  // BR22.Q, main thread: the state of `d` was loaded by the host: its shadows take it now.
+  void followState(doc::DeviceId d);
+
+  // BR22.Q, main thread: the tracks a running take records from Resampling (LowerOptions::takes), for the next sync.
+  void setTakes(std::vector<doc::TrackId> takes) { takes_ = std::move(takes); }
+  // BR22.Q, main thread: the names of the plugins that play but whose shadow did not load (one instance only, a licence).
+  std::vector<std::string> failedShadows() const;
+
   // Main thread (tests, the status line).
   plugins::HostedPlugin* find(doc::DeviceId d);
+  plugins::HostedPlugin* findShadow(doc::DeviceId d, doc::TrackId by);  // BR22.Q
   std::vector<doc::DeviceId> missing() const;
   size_t size() const noexcept { return live_.size(); }
   size_t buried() const noexcept { return graveyard_.size(); }  // SW.1: retired instances an image may still call
@@ -207,8 +233,22 @@ private:
     bool pending = false, painted = false;
     double since = 0.0;
     uint32_t pumps = 0;
+    // BR22.Q: the device it plays; `by`: the recording track it is a shadow for (invalid: the device's own instance)
+    doc::DeviceId device;
+    doc::TrackId by;
+    double movedAt = -1.0;  // a shadow: when its original's state last moved (< 0: it has it)
+    bool shadow() const noexcept { return by.valid(); }
   };
-  void create(uint32_t id, const doc::Device& d, Entry& e);  // BR.S: the slot taken, the instance made, the table set
+  // BR22.Q: live_ keys of shadows, from here up (no document id is that large: lower.h nodeIdFor), per (device,
+  // recording track). Under mu_.
+  static constexpr uint32_t kShadowKeys = 0x80000000u;
+  std::map<std::pair<uint32_t, uint32_t>, uint32_t> shadowKeys_;
+  uint32_t shadowKey(doc::DeviceId d, doc::TrackId by);  // main thread (allocates)
+  std::pair<uint32_t, uint32_t> shadowLookup(doc::DeviceId d, doc::TrackId by) const;
+  void createEntry(uint32_t id, const doc::Device& d, Entry& e);  // a pending entry's instance, its placeholder buried
+  void takeState(Entry& shadow);                                  // the original's state, when it differs
+  std::vector<uint8_t> stateNow(doc::DeviceId d);                 // captureStates of one device (empty: none)
+  void create(const doc::Device& d, Entry& e);  // BR.S: the slot taken, the instance made, the table set
   bool createPending(const doc::Project& p);                  // ... of the one due pending device whose turn it is
   // PB.8: the blob a device is created from (the cache, the prefetch, the project's / fallback folder's file; empty:
   // none). `take`: for the create (moved out of the cache; a missing file is reported), else a copy (captureStates).
@@ -219,7 +259,7 @@ private:
   void stopAll(const std::function<bool(uint32_t, const Entry&)>& which);  // VP.13a (review L1): their requestStop
   void buryOld();  // SW.1: frees the graveyard's instances nothing holds any more (main thread)
   double now() const;
-  std::unique_ptr<plugins::HostedPlugin> make(const doc::Device& d);
+  std::unique_ptr<plugins::HostedPlugin> make(const doc::Device& d, bool shadow);
   uint32_t takeSlot();
   template <class F>
   void onMain(F&& f) {  // the lifecycle calls (Config::mainThread)
@@ -260,6 +300,7 @@ private:
   std::function<void(doc::DeviceId)> beforeShutdown_;          // VP.6
   const engine::MtsOutput* mtsOut_ = nullptr;                  // VP.11
   std::map<uint32_t, uint8_t> mtsChannels_;
+  std::vector<doc::TrackId> takes_;  // BR22.Q (setTakes)
 };
 
 }  // namespace pq::app

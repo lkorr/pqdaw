@@ -8,6 +8,8 @@
 //   response     Auto Filter: low pass 1 kHz, 24 dB — 250 Hz passes, 4 kHz is ≥ 40 dB down; the LFO held at +1 with LFO
 //                Amount 100 % opens the cutoff ≈ 4 octaves (4 kHz passes); Dry/Wet 0 is the input
 //   envelope     Env Amount −100 % on a loud 500 Hz tone closes the filter on it (≥ 12 dB quieter than at 0)
+//   knob's ends  Stereo Phase, the LFO sweeping past either end of the Frequency knob: the right channel is the left one of
+//                an LFO that much further on (its cutoff on the knob's own law, held at the same ends)
 //   CPU          what is compiled: one svf, no soft clip at Drive 0, no LFO path at LFO Amount 0
 #include <doctest/doctest.h>
 
@@ -189,6 +191,32 @@ TEST_CASE("FX.1b Auto Filter: the LFO's stereo channels move L and R cutoffs apa
   CHECK(std::fabs(l0 - r0) < 0.01);
 }
 
+// modules-at-rest-4: the right cutoff was the left one, already held at the knob's end, moved by the channels' difference: once
+// the left met the end the right swept another range.
+TEST_CASE("FX.1b Auto Filter: with Stereo Phase the right channel sweeps the Frequency knob's own law, past its ends too") {
+  for (const double hz : {40.0, 1000.0, 5000.0}) {
+    CAPTURE(hz);
+    auto play = [&](const char* phase) {
+      FxRig r("auto_filter", 700.0, 0.5);
+      const DeviceId lfo = r.sub("LFO");
+      r.set("Rate", 4.0, lfo);
+      r.set(phase, 0.25, lfo);
+      r.set("LFO Amount", 1.0);
+      r.set("Frequency", hz, r.sub("Filter"));
+      return r.out(static_cast<uint32_t>(kSettle + 24000));
+    };
+    const golden::Channels stereo = play("Stereo Phase"), late = play("Phase");  // (a mono input: L of `late` is what R must be)
+    double d = 0.0, apart = 0.0;
+    for (size_t i = kSettle; i < stereo[1].size(); ++i) {
+      d = std::max(d, std::fabs(static_cast<double>(stereo[1][i]) - late[0][i]));
+      apart = std::max(apart, std::fabs(static_cast<double>(stereo[1][i]) - stereo[0][i]));
+    }
+    MESSAGE("Frequency " << hz << " Hz: right against the left a quarter cycle on " << d << ", against the left " << apart);
+    CHECK(d < 1e-4);
+    CHECK(apart > 1e-2);
+  }
+}
+
 // AQ.14: at Stereo Phase 0 without Spin the right channel's half of the LFO and its cutoff formula ran beside the left's to
 // give the same values: nothing of them is compiled now, and turning either up compiles them.
 TEST_CASE("AQ.14 a stereo LFO at Stereo Phase 0 and Spin 0 runs once: the right channel reads the left one") {
@@ -202,7 +230,6 @@ TEST_CASE("AQ.14 a stereo LFO at Stereo Phase 0 and Spin 0 runs once: the right 
     r.set("Stereo Phase", 0.0, lfo);
     CHECK(countOf(r.store.current(), "sine") == kTone + 1);
     CHECK(countOf(r.store.current(), "phasor") == kTone + 1);
-    if (std::string(key) == "auto_filter") CHECK(countOf(r.store.current(), "fast_exp") == 0);  // (the right cutoff's shift)
     const golden::Channels one = r.out(static_cast<uint32_t>(kSettle + 9600));
     CHECK(one[0] == one[1]);  // (a mono input)
     r.set("Stereo Phase", 0.25, lfo);
@@ -287,9 +314,9 @@ TEST_CASE("FX.1 Auto Filter: Env Amount -100 % closes the filter on a loud tone 
   CHECK(closed < open - 12.0);
 }
 
-TEST_CASE("FX.1 CPU: Auto Filter compiles two svfs (L, R), no soft clip at Drive 0; Auto Pan's Panning no tremolo path") {
+TEST_CASE("FX.1 CPU: Auto Filter compiles one svf for both channels, no soft clip at Drive 0; Auto Pan's Panning no tremolo path") {
   FxRig f("auto_filter", 250.0, 0.5);
-  CHECK(countOf(f.store.current(), "svf") == 2);  // (FX.1b: the band on L, its linked svf on R)
+  CHECK(countOf(f.store.current(), "svf") == 1);  // (the band, each channel at its own cutoff)
   CHECK(countOf(f.store.current(), "fast_tanh") == 0);
   f.set("Drive", 6.0);
   CHECK(countOf(f.store.current(), "fast_tanh") == 1);

@@ -70,12 +70,13 @@ ProjectLink::LatencyJob ProjectLink::planLatency(const doc::LoweredProject& lp) 
   std::vector<uint8_t> seen;
   bool any = false;
   for (const engine::ProjectParamLink& l : compiler_->options().paramLinks) {
+    if (lp.ownTracks != 0 && l.track >= lp.ownTracks) continue;  // BR22.Q: Resampling's second master reads the first one's lanes, on its own time
     if (l.track >= part.unitOf.size() || part.unitOf[l.track] >= job.plan.arrival.size()) continue;
     const uint32_t u = part.unitOf[l.track];
     double t = 0.0;
-    if (u < lat.size() && l.track < lp.trackIds.size())
+    if (u < lat.size() && l.track < lp.graph.tracks.size())
       for (const auto& [id, shift] : lat[u].trackShift)
-        if (id == lp.trackIds[l.track].value) t = shift;
+        if (id == lp.graph.tracks[l.track].id) t = shift;
     if (u < acts.size())
       if (const auto it = acts[u].find(l.projectParam); it != acts[u].end()) t = std::max(t, it->second);
     const auto a = static_cast<uint32_t>(std::max(0L, std::lround(job.plan.arrival[u] + t)));

@@ -40,6 +40,7 @@
 #include "pq/meta/noise.h"
 #include "pq/meta/registry.h"
 #include "pq/meta/user_defaults.h"
+#include "pq/meta/wavetable.h"
 
 namespace pq::doc {
 
@@ -828,6 +829,26 @@ BlockSet engineModuleBlocks(IdSource& ids, ModuleKind k, const EngineModuleOptio
 
 // ---- GU.8: the Wavetable Synth -------------------------------------------------------------------------------------
 
+namespace {
+
+// `d` with setting `name` = `v`.
+DevicePtr withSetting(const Device& d, std::string_view name, double v) {
+  auto c = std::make_shared<Device>(d);
+  c->settings.push_back(DeviceValue{std::string(name), v});
+  std::sort(c->settings.begin(), c->settings.end(), [](const DeviceValue& x, const DeviceValue& y) { return x.name < y.name; });
+  return c;
+}
+// How many keyframes the table of Wavetable engine `engine` in `set` has (its factory table: one, a sine).
+size_t tableFrames(const BlockSet& set, DeviceId engine) {
+  for (const DevicePtr& d : set.devices)
+    if (d->id == engine)
+      if (const MetaInstance* in = d->metaAt(""); in != nullptr && in->data != nullptr)
+        if (const auto t = meta::parseWavetableData(*in->data); t.ok()) return t->keyframes.size();
+  return 1;
+}
+
+}  // namespace
+
 BlockSet wavetableSynthBlocks(IdSource& ids, DeviceId inGroup, WavetableSynthRoles* roles) {
   WavetableSynthRoles r;
   r.group = ids.device();
@@ -879,7 +900,9 @@ BlockSet wavetableSynthBlocks(IdSource& ids, DeviceId inGroup, WavetableSynthRol
   // curve's units: position, cents).
   constexpr double kRate[2] = {0.5, 5.0};         // Hz
   constexpr double kDepthMax[2] = {1.0, 1200.0};  // position, cents
-  constexpr double kDepth[2] = {0.25, 0.0};       // a quarter of the table; vibrato off
+  // A quarter of the table when it has several frames (a saved default may), else off: one frame has no position to sweep.
+  // Vibrato off. An LFO at Depth 0 (off at zero: model.h kValueOffAtZeroSetting) is not compiled.
+  const double kDepth[2] = {tableFrames(out, r.wavetable.engine) > 1 ? 0.25 : 0.0, 0.0};
   for (int i = 0; i < 2; ++i) {
     PhaseAccumulatorOptions o;
     o.inGroup = r.group;
@@ -900,6 +923,7 @@ BlockSet wavetableSynthBlocks(IdSource& ids, DeviceId inGroup, WavetableSynthRol
     dsp::Curve dc = dsp::curvePreset(dsp::CurvePreset::Linear, 0.0, kDepthMax[i]);
     if (i == 1) dc = withUnit(dc, dsp::CurveUnit::Cents);
     r.depth[i] = b.value("Depth", dc, kDepth[i] / kDepthMax[i]);
+    b.set.devices.back() = withSetting(*b.set.devices.back(), kValueOffAtZeroSetting, 1.0);
     r.mul[i] = b.atom("mul", "× depth");
     for (DevicePtr& d : b.set.devices) out.devices.push_back(std::move(d));
     wire(r.lfo[i].group, kMainPort, r.lfoShape[i].group, kMainPort);
@@ -1328,6 +1352,14 @@ constexpr SyncRate kLfoSyncRates[] = {
     {"1/1T", 8.0 / 3.0},  {"1/2D", 3.0},         {"1/1", 4.0},         {"1/1D", 6.0},       {"2/1", 8.0},
     {"4/1", 16.0},        {"8/1", 32.0},         {"16/1", 64.0}};
 static_assert(std::size(kLfoSyncRates) == kLfoSyncRateCount);
+// The LFO reads transport.beatMod: each rate must go into its period a whole number of times.
+static_assert([] {
+  for (const SyncRate& s : kLfoSyncRates) {
+    const double cycles = graph::kBeatMod / s.beats, off = cycles - static_cast<double>(static_cast<int64_t>(cycles + 0.5));
+    if (off > 1e-9 || off < -1e-9) return false;
+  }
+  return true;
+}());
 
 // A 0 … 100 % control that is OFF AT ZERO (model.h kValueOffAtZeroSetting): at 0 the circuit it switches in (a branch
 // it chooses) is not lowered — a Jitter or Smooth at 0 costs nothing — and above 0 it is a runtime param (a drag
@@ -1389,11 +1421,15 @@ BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o, LfoRoles* roles, 
   const Sig trig = k.choose(retrig, std::array<Sig, 3>{never, note, bar}, "retrigger");
   // Free: the phasor, reset by the trigger.
   const Sig free = k.op("phasor", "free phase", {{"hz", k.op("mul", "rate x running", {{"a", freeHz}, {"b", running}})}, {"reset", trig}});
-  // Sync: the song's beat (counted from the last trigger) in cycles, held by a latch while Hold is on.
-  const Sig beat = k.op("transport.beat", "beat", {});
-  const Sig sinceNote = k.op("sub", "since note", {{"a", beat}, {"b", k.op("samplehold", "note beat", {{"x", beat}, {"trig", note}})}});
-  const Sig sinceBar = k.op("sub", "since bar", {{"a", beat}, {"b", k.op("samplehold", "bar beat", {{"x", beat}, {"trig", bar}})}});
-  const Sig fromTrig = k.choose(retrig, std::array<Sig, 3>{beat, sinceNote, sinceBar}, "beats from");
+  // Sync: the song's beat (counted from the last trigger) in cycles, held by a latch while Hold is on. transport.beatMod,
+  // not transport.beat: far into a song that moves in steps (a 1/16 sine at bar 1300 was off by -50 dB); its jumps by 192
+  // beats are whole cycles of every rate.
+  auto beatsFrom = [&](const Sig& beat, const std::string& n) {
+    const Sig sinceNote = k.op("sub", "since note" + n, {{"a", beat}, {"b", k.op("samplehold", "note beat" + n, {{"x", beat}, {"trig", note}})}});
+    const Sig sinceBar = k.op("sub", "since bar" + n, {{"a", beat}, {"b", k.op("samplehold", "bar beat" + n, {{"x", beat}, {"trig", bar}})}});
+    return k.choose(retrig, std::array<Sig, 3>{beat, sinceNote, sinceBar}, "beats from" + n);
+  };
+  const Sig fromTrig = beatsFrom(k.op("transport.beatMod", "beat", {}), "");
   const Sig song = k.op("frac", "song phase", {{"x", k.op("mul", "beats x rate", {{"a", fromTrig}, {"b", perBeat}})}});
   // BR21.A (ticket 2026-12-21_08-19-03): while the transport is stopped the synced phase runs on from where it stopped at
   // the rate the sync implies (bpm / 60 / beats, 0 while held), so a stopped LFO plays what it will sound like; a
@@ -1525,7 +1561,9 @@ BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o, LfoRoles* roles, 
     const Sig faster = k.op("add", "1 + spin", {{"a", k.k(1.0)}, {"b", spin}});
     const Sig hzR = k.op("mul", "rate x running x spin", {{"a", k.op("mul", "rate x running R", {{"a", freeHz}, {"b", running}})}, {"b", faster}});
     const Sig freeR = k.op("phasor", "free phase R", {{"hz", hzR}, {"reset", trig}});
-    const Sig songR = k.op("frac", "song phase R", {{"x", k.op("mul", "x spin", {{"a", k.op("mul", "beats x rate R", {{"a", fromTrig}, {"b", perBeat}})}, {"b", faster}})}});
+    // (Spin: 192 beats are no whole cycles at rate x (1 + Spin): the unwrapped beat. Lowered only with Spin above 0.)
+    const Sig fromTrigR = beatsFrom(k.op("transport.beat", "song beat R", {}), " R");
+    const Sig songR = k.op("frac", "song phase R", {{"x", k.op("mul", "x spin", {{"a", k.op("mul", "beats x rate R", {{"a", fromTrigR}, {"b", perBeat}})}, {"b", faster}})}});
     const Sig hzSyncR = k.op("mul", "cycle Hz x spin", {{"a", cycleHz}, {"b", faster}});
     const Sig heldR = k.op("latch", "hold R", {{"x", runOn(songR, hzSyncR, " R")}, {"enable", k.op("lt", "not held R", {{"a", hold}, {"b", k.k(0.5)}})}});
     const Sig spun = k.choose(sync, std::array<Sig, 2>{freeR, heldR}, "sync R?");
@@ -1538,7 +1576,6 @@ BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o, LfoRoles* roles, 
     // AQ.14: with both at 0 the right channel is the left one, and none of its own is lowered (it was computed again).
     const Sig apartOn = k.op("gt", "channels apart?", {{"a", k.op("max", "stereo phase or spin", {{"a", stereoPhase}, {"b", spin}})}, {"b", k.k(0.0)}});
     const Sig right = k.op("select", "right", {{"cond", apartOn}, {"a", own2}, {"b", lfo}});
-    r.apart = apartOn.dev;
     r.outR = right.dev;
     r.outRPort = right.port;
   }
@@ -1699,16 +1736,28 @@ BlockSet operatorBlocks(IdSource& ids, const StockModuleOptions& o) {
   // = the old Fine) → Wavetable (its default table: a sine) → Envelope (its Amount = the operator's level). The FM matrix
   // is wires: the old device's algorithm 1, D → C → B → A, each modulator's Envelope into the next one's Phase
   // Accumulator Phase (phase modulation in cycles: the Phase control wraps); only A's Envelope reaches Out (and ends the
-  // voices). B, C and D start at level 0 (the old default: A alone). (Operators as nested groups would read better, but
+  // voices). B, C and D start at Level 0 (the old default: A alone). (Operators as nested groups would read better, but
   // a cable into a nested group on the path to Out keeps the lowering from finding the Envelope that ends the voices:
   // QUESTIONS Q?-GU.10-a.)
   constexpr std::array<const char*, 4> kOps = {"A", "B", "C", "D"};
   std::array<VoiceRoles, 4> roles{};
-  for (size_t i = 0; i < 4; ++i) append(out, voiceChain(ids, group, true, i == 0 ? 1.0 : 0.0, roles[i], kOps[i], i == 0));
-  Builder b{ids, {}, group};
+  for (size_t i = 0; i < 4; ++i) append(out, voiceChain(ids, group, true, 1.0, roles[i], kOps[i], i == 0));
+  // A's level is its Envelope's Amount (it is the voice's amplitude). B, C and D have a Level of their own, off at zero
+  // (model.h kValueOffAtZeroSetting): at 0 the product is that 0 and the operator, with all that only it hears, is not
+  // compiled; moved, automated or modulated off 0 it plays.
+  std::array<Binding, 4> level;
+  level[0] = controlBinding(roles[0].envelope, "amount");
+  Kit k(ids, group);
   // GU.f7: a plain per-voice cable into the Phase control (GU.f5: a modulation tap never ends a voice).
-  for (size_t i = 3; i > 0; --i) b.wire(roles[i].envelopeGroup, kMainPort, roles[i - 1].phase, std::string(kValueParam));
-  for (Wire& w : b.set.wires) out.wires.push_back(std::move(w));
+  for (size_t i = 3; i > 0; --i) {
+    const std::string n = std::string(" ") + kOps[i];
+    const Sig v = k.val("Level" + n, linear(0.0, 1.0), 0.0);
+    k.setting(v.dev, std::string(kValueOffAtZeroSetting), 1.0);
+    level[i] = controlBinding(v.dev, std::string(kValueParam));
+    const Sig pm = k.op("mul", "x level" + n, {{"a", Sig{roles[i].envelopeGroup, std::string(kMainPort)}}, {"b", v}});
+    k.b.wire(pm.dev, pm.port, roles[i - 1].phase, kValueParam);
+  }
+  append(out, std::move(k.b.set));
   sortWires(out);
   // The panel: the old face's oscillator rows (A … D: Coarse, Fine, Level) and its envelope display under the A … D
   // tabs (each operator's Envelope panel embedded, shown under its tab).
@@ -1730,7 +1779,7 @@ BlockSet operatorBlocks(IdSource& ids, const StockModuleOptions& o) {
     p.elements.push_back(std::move(name));
     const std::array<Binding, 3> bound = {controlBinding(roles[i].coarse, std::string(kValueParam)),
                                           controlBinding(roles[i].pitch, std::string(kValueParam)),
-                                          controlBinding(roles[i].envelope, "amount")};
+                                          level[i]};
     for (size_t c = 0; c < 3; ++c) {
       PanelElement e = element(id++, "number", kHeads[c].second, y + 2, 50, 20, bound[c]);
       e.setField(styleText("label", "-"));
@@ -3127,15 +3176,11 @@ BlockSet autoFilterBlocks(IdSource& ids, const StockModuleOptions& o, AutoFilter
   BlockSet band = eqBandBlocks(ids, bo);
   r.filter = band.devices.front()->id;
   r.frequency = memberNamed(band, "Frequency");
-  const DeviceId bandQ = memberNamed(band, "Q"), bandGain = memberNamed(band, "Gain"), bandType = memberNamed(band, "Type"),
-                 bandStages = memberNamed(band, "Stages");
+  const DeviceId bandQ = memberNamed(band, "Q");
   const Panel bandFace = panelOf(band);
   takeInto(k, std::move(band));
-  // FX.1b: the band filters the LEFT channel; the right channel's svf (below) reads the band's own controls.
-  const DeviceId inL = k.block("channel", "driven L", {{"x", driven}}), inR = k.block("channel", "driven R", {{"x", driven}});
-  k.setting(inL, "index", 0.0);
-  k.setting(inR, "index", 1.0);
-  k.b.wire(inL, "out", r.filter, kMainPort);
+  k.setting(r.frequency, std::string(kValueStereoSetting), 1.0);  // (each channel its own cutoff: the modulation below)
+  k.b.wire(driven.dev, driven.port, r.filter, kMainPort);
   // The envelope: an Envelope Follower module on the input (its sidechain section: another track instead).
   StockModuleOptions eo;
   eo.inGroup = group;
@@ -3144,7 +3189,7 @@ BlockSet autoFilterBlocks(IdSource& ids, const StockModuleOptions& o, AutoFilter
   const Panel efFace = panelOf(ef);
   takeInto(k, std::move(ef));
   k.b.wire(k.in().dev, k.in().port, r.envelope, kMainPort);
-  // The LFO (stereo: L moves the band, R the right channel's svf).
+  // The LFO (stereo: L moves the left channel's cutoff, R the right one's).
   StockModuleOptions lo;
   lo.inGroup = group;
   // BR21.A: Stereo Phase 0 by default (a sweep: both channels follow the drawn shape, one sweep per cycle).
@@ -3153,9 +3198,9 @@ BlockSet autoFilterBlocks(IdSource& ids, const StockModuleOptions& o, AutoFilter
   takeInto(k, std::move(lfoSet));
   // The cutoff's modulation, −1 … 1 of 36 % of the Frequency knob's travel (≈ ±4 octaves): LFO Amount · LFO + Env Amount
   // · Env, each off at zero (nothing of it compiled), into the band's Frequency by a bipolar Depth cable.
-  // FX.1b: per channel (L from the LFO's left, R from its right: Stereo Phase / Spin). The cable carries L's; R's svf runs
-  // at the band's (L-modulated) frequency moved by the difference, in the Frequency curve's own terms (f = 10 · (2001^t −
-  // 1): a step Δt of the knob multiplies f + 10 by 2001^Δt), so R sits exactly where the knob would put it.
+  // FX.1b: per channel (L from the LFO's left, R from its right: Stereo Phase / Spin): the one cable carries both and the
+  // Frequency is a stereo control (model.h kValueStereoSetting), so each channel's cutoff is where the knob would put it, held
+  // at the knob's ends by itself.
   const Sig envMod = k.op("select", "env?", {{"cond", k.op("ne", "env amount != 0", {{"a", envAmount}, {"b", k.k(0.0)}})},
                                             {"a", k.op("mul", "amount x env", {{"a", envAmount}, {"b", Sig{r.envelope, std::string(kMainPort)}}})}, {"b", k.k(0.0)}});
   auto channelMod = [&](const Sig& lfo, const std::string& n) {
@@ -3163,18 +3208,9 @@ BlockSet autoFilterBlocks(IdSource& ids, const StockModuleOptions& o, AutoFilter
                                                   {"a", k.op("mul", "amount x lfo " + n, {{"a", lfoAmount}, {"b", lfo}})}, {"b", k.k(0.0)}});
     return k.op("clip", "modulation " + n, {{"x", k.op("add", "lfo + env " + n, {{"a", lfoMod}, {"b", envMod}})}, {"lo", k.k(-1.0)}, {"hi", k.k(1.0)}});
   };
-  const Sig mod = channelMod(Sig{r.lfo.out, r.lfo.outPort}, "L");
+  const Sig modL = channelMod(Sig{r.lfo.out, r.lfo.outPort}, "L");
   const Sig modR = channelMod(Sig{r.lfo.outR, r.lfo.outRPort}, "R");
-  const double bend = std::log(1.0 + kBandMaxHz / kBandAxisHz);
-  const Sig shift = k.op("fast_exp", "2001^(travel (R - L))",
-                         {{"x", k.op("mul", "x bend travel", {{"a", k.op("sub", "R - L", {{"a", modR}, {"b", mod}})}, {"b", k.k(bend * kAutoFilterModTravel)}})}});
-  const Sig fL{r.frequency, std::string(kValueOutput)};
-  const Sig shifted = k.op("max", "cutoff R apart", {{"a", k.op("muladd", "(f + 10) shift - 10", {{"a", k.op("add", "f + 10", {{"a", fL}, {"b", k.k(kBandAxisHz)}})}, {"b", shift}, {"c", k.k(-kBandAxisHz)}})}, {"b", k.k(1.0)}});
-  // AQ.14: the LFO's channels one: the band's own cutoff (the formula gives it but for a rounding, at a price per frame).
-  const Sig fR = k.op("select", "cutoff R", {{"cond", Sig{r.lfo.apart, "out"}}, {"a", shifted}, {"b", fL}});
-  const DeviceId svfR = k.block("svf", "Filter R", {{"x", Sig{inR, "out"}}, {"cutoff", fR}, {"q", Sig{bandQ, std::string(kValueOutput)}},
-                                                    {"gain", Sig{bandGain, std::string(kValueOutput)}}, {"mode", Sig{bandType, std::string(kValueOutput)}},
-                                                    {"stages", Sig{bandStages, std::string(kValueOutput)}}});
+  const Sig mod = k.op("pack", "modulation L, R", {{"in0", modL}, {"in1", modR}});
   {
     Wire w;
     w.id = ids.wire();
@@ -3188,7 +3224,7 @@ BlockSet autoFilterBlocks(IdSource& ids, const StockModuleOptions& o, AutoFilter
     k.b.set.wires.push_back(std::move(w));
   }
   // (BR21.B: the dry / wet is the strip's Mix, r.dryWet)
-  k.out(k.op("pack", "filtered L, R", {{"in0", Sig{r.filter, std::string(kMainPort)}}, {"in1", Sig{svfR, "out"}}}));
+  k.out(Sig{r.filter, std::string(kMainPort)});
   // The panel (BR21.E: one 240-wide column): the Filter's curve; under it its types as icons (the EQ Band's Type) with
   // the stages box; Frequency, Q, Drive and (the types that have one) Gain; the LFO section (lfoSection: LFO Amount is
   // its depth) and the folded Envelope section.
@@ -4026,10 +4062,10 @@ Panel mathPanel(const MathScript& s, const MathRoles& r, bool compact, const Mat
   // program as one expression where it is one (mathScriptFlatten), else from a stand-in that says "a circuit, no plot".
   std::optional<MathExpr> flat = mathScriptFlatten(s);
   // MX.17: the plot shows for every program with a setup — one expression plots as that expression, any other
-  // (a line feeding back, a loop across lines) by its lines' linear system (math_plot.h "MX.17"): the plot element's
-  // `equation` is then the program's text.
+  // (a line feeding back, a loop across lines) by its lines' linear system (math_plot.h "MX.17"). The plot element's
+  // `equation` is the program's own text either way (the element flattens it): written out as one expression, a program
+  // whose lines read earlier ones more than once grows with every line, k reads over n lines to k^n.
   const bool plotOk = mathPlotSetup(s).mode != MathPlotMode::None;
-  const std::string plotText = flat ? mathExprText(*flat) : mathScriptText(s);
   MathExpr e;
   if (flat) {
     e = std::move(*flat);
@@ -4039,7 +4075,8 @@ Panel mathPanel(const MathScript& s, const MathRoles& r, bool compact, const Mat
   }
   e.tolerance = s.tolerance;
   e.gate = s.gate;
-  return mathPanelOf(e, r, compact, {}, {}, mathScriptText(s), true, plotOk, plotText, face);
+  const std::string text = mathScriptText(s);
+  return mathPanelOf(e, r, compact, {}, {}, text, true, plotOk, text, face);
 }
 
 namespace {
@@ -4889,6 +4926,9 @@ struct MathCircuits::Impl {
       for (const MathNode& n : b.e.nodes)
         if (n.op == MathOp::Delay && n.number > static_cast<double>(kMathMaxDelay))
           return {std::nullopt, "delays in a row longer than 65536 samples", {}, false};
+    // (An expression holds what several inputs read once, its text writes it out at each of them: bounded.)
+    for (const Walk::Builder& b : w.builders)
+      if (mathExprPrintedNodes(b.e) > kMathMaxPrinted) return {std::nullopt, "too long to write out as an equation", {}, false};
     if (w.builders.size() == 1) {  // one expression, as before MX.16
       if (!mathExprFeedbackDelayed(top.e)) return {std::nullopt, "a loop without a delay (y needs y[-1])", {}, false};
       mathExprSetLowerLetters(top.e, lower);

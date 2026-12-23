@@ -114,7 +114,7 @@ EditResult createTrack(const Project& p, IdSource& ids, TrackKind kind, TrackId 
   // In → Phase Accumulator → Wavetable → Envelope → Out, the group on the path: source → group → mixer. Its blocks are
   // listed first, the group after them.
   DeviceId groupId;
-  WireList inner;
+  WireVec inner;
   if (kind == TrackKind::Midi) {
     groupId = ids.device();
     StockModuleOptions o;

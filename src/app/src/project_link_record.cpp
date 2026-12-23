@@ -9,6 +9,7 @@
 #include <map>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
@@ -21,6 +22,7 @@
 #include "pq/document/audio_in.h"
 #include "pq/document/edit_clips.h"
 #include "pq/document/input_map.h"
+#include "pq/document/lower.h"
 #include "pq/document/samples.h"
 #include "pq/media/probe.h"
 
@@ -131,6 +133,7 @@ uint64_t ProjectLink::discardUnsavedRecordings(const std::string& dir) {  // UI 
     if (playhead().recording) postTransport({engine::TransportCommandKind::RecordOff, false, 0, 0, 0});
     const RecordingResult dropped = recording_->finish();
     (void)dropped;
+    holdResampling({});  // BR22.Q
     if (inputUseFn_) inputUseFn_();
   }
   if (dir == unsavedDir_) pendingTakes_.clear();
@@ -280,6 +283,57 @@ void ProjectLink::syncRecordInputs(const doc::Project& p, bool force) {  // UI t
   }
 }
 
+// BR22.Q: arming made the second master in the background (a debounced compile, its plugins at later pumps). A take
+// started before all that is in would begin with silence, or without a plugin: what is missing is done now.
+void ProjectLink::readyResampling() {  // UI thread
+  bool any = false;
+  for (const doc::ResampleShadow& s : doc::resampleShadows(*current_)) {
+    const doc::Track* t = doc::findTrackPtr(*current_, s.by);
+    any = any || (t != nullptr && t->mixer.arm);
+  }
+  if (!any || parked()) return;
+  if (plugins_ && plugins_->createShadows(*current_)) requestCompile();
+  if (const std::vector<std::string> failed = plugins_ ? plugins_->failedShadows() : std::vector<std::string>{}; !failed.empty()) {
+    const std::string text = "Resampling: a second '" + failed.front() + "' did not load: the take is recorded without it";
+    setError(text);
+    if (ctx_ != nullptr) ctx_->setStatus(text);
+  }
+  bool waiting = false;
+  {
+    std::lock_guard lock(mutex_);
+    waiting = pending_ || busy_;
+  }
+  if (waiting) flush();
+  (void)waitForSamples(0.5);  // (an impulse response still in its prep job; returns at once when nothing is loading)
+  const engine::ProjectProgram* program = engine_->program();
+  if (!cfg_.compileThread || program == nullptr || !(waiting || program->topologyPending())) return;  // (no thread: the caller runs the audio)
+  // The audio thread takes the new units at its next block; their gains rise from silence (a 2 ms smoother: after 20 ms
+  // 90 dB below the signal). A stopped output takes them as it starts, before the first frame of the song.
+  using namespace std::chrono;
+  for (const auto until = steady_clock::now() + milliseconds(250);
+       program->topologyPending() && !engine_->audioStopped() && steady_clock::now() < until;) {
+    engine_->wake();
+    std::this_thread::sleep_for(milliseconds(1));
+  }
+  if (!engine_->audioStopped()) std::this_thread::sleep_for(milliseconds(20));
+}
+
+void ProjectLink::holdResampling(std::vector<doc::TrackId> takes) {  // UI thread
+  std::vector<doc::TrackId> had;
+  {
+    std::lock_guard lock(mutex_);
+    had = std::exchange(resampleTakes_, takes);
+  }
+  if (plugins_) plugins_->setTakes(std::move(takes));
+  const std::vector<doc::ResampleShadow> now = doc::resampleShadows(*current_);
+  const bool goes = std::any_of(had.begin(), had.end(), [&](doc::TrackId t) {
+    return std::none_of(now.begin(), now.end(), [&](const doc::ResampleShadow& s) { return s.by == t; });
+  });
+  if (!goes) return;
+  if (plugins_) (void)plugins_->sync(*current_);
+  requestCompile();
+}
+
 void ProjectLink::record(Ticks from) {  // UI thread
   const views::PlayheadSnapshot ph = playhead();
   if (recording_->active() || ph.recording) {  // Record again: recording ends, playback goes on (the commit follows)
@@ -288,6 +342,7 @@ void ProjectLink::record(Ticks from) {  // UI thread
     optimistic_.recording = false;
     return;
   }
+  readyResampling();  // BR22.Q
   // The session: every armed track — an audio track with an input records a file, a MIDI track its live notes.
   std::vector<RecordingTrack> tracks;
   const std::filesystem::path dir = pathFromUtf8(recordDir());
@@ -330,6 +385,11 @@ void ProjectLink::record(Ticks from) {  // UI thread
     if (Status st = recording_->begin(std::move(tracks), cfg_.sampleRate); !st.ok()) {
       setError("recording: " + st.error().message);
       if (ctx_ != nullptr) ctx_->setStatus("Recording failed: " + st.error().message);
+    } else {  // BR22.Q
+      std::vector<doc::TrackId> held;
+      for (const doc::ResampleShadow& s : doc::resampleShadows(*current_))
+        if (const doc::Track* t = doc::findTrackPtr(*current_, s.by); t != nullptr && armed(*t)) held.push_back(s.by);
+      holdResampling(std::move(held));
     }
   engine::TransportCommand c{engine::TransportCommandKind::Record, false, from, 0, 0};
   if (ph.playing && !ph.countingIn) {
@@ -409,6 +469,7 @@ void ProjectLink::toLanePlaces(doc::ops::RecordedAutomation& a, const doc::Proje
 
 void ProjectLink::finishRecording() {  // UI thread
   RecordingResult r = recording_->finish();
+  holdResampling({});  // BR22.Q
   if (inputUseFn_) inputUseFn_();  // T6.7b: an input reopen held back during the session may go now
   for (const std::string& e : r.errors) setError("recording: " + e);
   doc::DocumentStore* store = ctx_ != nullptr ? &ctx_->store() : recordStore_;

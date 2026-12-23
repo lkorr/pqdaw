@@ -541,3 +541,76 @@ TEST_CASE("browser (DR.4): a double-click on Drum Machine puts a Drum Sequencer 
   CHECK(kit->tagged());
   CHECK(kit->pads.at(0).role == doc::DrumRole::Kick);
 }
+
+// SP.4: a place searched keeps its folders (as the Tab sample picker's); All is the flat list over every place.
+TEST_CASE("browser: a search in a place narrows its folder tree; All lists the matches of every place, best first") {
+  using Names = std::vector<std::string>;
+  Fixture f;
+  f.b->setSource({BrowserSource::Kind::Place, 0});
+  const auto type = [&](std::string_view text) {
+    f.d.tree().setFocus(&f.b->searchField());
+    f.d.press("Ctrl+A");
+    if (text.empty()) f.d.press("Backspace");
+    else f.d.type(text);
+    f.b->waitForSearch();
+    f.d.tree().layoutNow();
+    REQUIRE(f.b->query() == text);
+  };
+  const auto clickTriangle = [&](std::string_view folder) {
+    const Vec2 p = f.rowCentre(f.rowOf(folder));
+    f.d.click({static_cast<float>(f.b->listWidget().rect().x + 8), p.y});
+  };
+  f.b->setFolderOpen(f.b->rows()[static_cast<size_t>(f.rowOf("Loops/"))].id, true);
+  const Names before = f.names();
+  // Found by its name: closed, everything in it once opened.
+  type("drums");
+  CHECK(f.names() == Names{"Drums/"});
+  clickTriangle("Drums/");
+  Names in = f.names();
+  std::sort(in.begin() + 1, in.end());
+  CHECK(in == Names{"Drums/", "Hat Open.aif", "Kick 01.wav", "Snare Tight.wav"});
+  // A column's order holds within the folder.
+  f.b->setSort(BrowserColumn::Name, true);
+  f.b->waitForSearch();
+  CHECK(f.names() == Names{"Drums/", "Snare Tight.wav", "Kick 01.wav", "Hat Open.aif"});
+  f.b->setSort(BrowserColumn::Relevance, false);
+  f.b->waitForSearch();
+  // A single match is shown opened up.
+  type("snare");
+  CHECK(f.names() == Names{"Drums/", "Snare Tight.wav"});
+  // Without the text: the tree as it was left.
+  type("");
+  CHECK(f.names() == before);
+  // All (a click on the first item of the sidebar): every place, flat.
+  type("o");
+  f.d.click({f.d.center("main/body/top/browser/browser/body/sidebar").x,
+             static_cast<float>(f.d.rect("main/body/top/browser/browser/body/sidebar").y + 12)});
+  f.b->waitForSearch();
+  CHECK(f.b->source() == BrowserSource{BrowserSource::Kind::All, 0});
+  CHECK(f.rowOf("Rain on Roof.wav") >= 0);  // (the second place)
+  CHECK(f.rowOf("Hat Open.aif") >= 0);
+  CHECK(std::none_of(f.b->rows().begin(), f.b->rows().end(), [](const BrowserRow& r) { return r.dir; }));
+}
+
+TEST_CASE("browser: a new index keeps the folders open by path, not by number") {
+  Fixture f;
+  f.b->setSource({BrowserSource::Kind::Place, 0});
+  f.b->setFolderOpen(f.b->rows()[static_cast<size_t>(f.rowOf("Loops/"))].id, true);
+  // The same library with one more folder before the others: every folder's number moves.
+  const library::Index& old = *f.b->index();
+  auto idx = std::make_shared<library::Index>();
+  idx->places = old.places;
+  idx->placeOnline = old.placeOnline;
+  std::vector<uint32_t> dirOf(old.dirCount());
+  for (uint32_t d = 0; d < old.dirCount(); ++d) {
+    const uint32_t up = old.dirs.parent[d];
+    dirOf[d] = idx->addDir(up == library::Index::kNone ? up : dirOf[up], old.dirName(d), old.dirs.place[d], old.dirs.depth[d]);
+    if (d == 0) (void)idx->addDir(dirOf[0], "Aaa", old.dirs.place[0], 1);
+  }
+  f.ctx.library().setIndex(idx);
+  f.b->waitForSearch();
+  REQUIRE(f.b->index() == idx.get());
+  REQUIRE(f.rowOf("Aaa/") == 0);
+  for (const BrowserRow& r : f.b->rows())
+    if (r.dir) CHECK(f.b->folderOpen(r.id) == (idx->dirName(r.id) == "Loops"));
+}

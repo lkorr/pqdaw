@@ -409,7 +409,8 @@ void Timeline::pickUpImages() noexcept {  // RT-safe
     takeClips = takeClips && t->serial() >= au->tempoSerial();
     if (!takeClips) t = tempo_;
   }
-  if (t != tempo_) swapTempo(t);
+  ClipPlayer::Move move;
+  const bool clipsMove = t != tempo_ && swapTempo(t, takeClips, &move);
   hazard_[2].cur.store(tempo_, std::memory_order_seq_cst);
   hazard_[2].cand.store(nullptr, std::memory_order_release);
   const SequenceImage* s = acquireImage(pubSeq_, hazard_[0], seq_, static_cast<const SequenceImage*>(nullptr));
@@ -436,7 +437,7 @@ void Timeline::pickUpImages() noexcept {  // RT-safe
     clips_->adoptStretchers(pubStretch_.exchange(nullptr, std::memory_order_acq_rel));
   if (takeClips) {
     hazard_[4].cur.store(audio_, std::memory_order_seq_cst);  // before cur moves on: never unprotected
-    clips_->setImage(au, pos_, playing_);
+    clips_->setImage(au, pos_, playing_, clipsMove ? &move : nullptr);
     audio_ = au;
     ++stats_.audioSwaps;
   }
@@ -445,15 +446,21 @@ void Timeline::pickUpImages() noexcept {  // RT-safe
   hazard_[4].cur.store(clips_->previousImage(), std::memory_order_seq_cst);
 }
 
-void Timeline::swapTempo(const TempoImage* next) noexcept {  // RT-safe
+bool Timeline::swapTempo(const TempoImage* next, bool withClips, ClipPlayer::Move* move) noexcept {  // RT-safe
   // Keep the musical position: the next tick to play stays, its sample moves.
   const Ticks t = resolveTick();  // under the old map
   const bool moved = next->tempoKey() != tempo_->tempoKey();  // AQ.21: (a signature edit moves none: the clips play on)
+  const SampleTime from = pos_, loopFrom = loopStartSample_;
   tempo_ = next;
   if (moved) pos_ = next->tempo().ticksToSamples(t, cfg_.sampleRate);
   minNextDirty_ = true;
   updateLoopSamples();
-  if (moved) {
+  const bool clipsMove = moved && playing_ && withClips;
+  if (clipsMove) {  // the Complex voices play on through it (ClipPlayer "Tempo changes"), a cue before a wrap stays one
+    const SampleTime cue = clips_->cuePosition();
+    move->from = from;
+    move->cueTo = cue == INT64_MIN ? INT64_MIN : cue == from ? pos_ : cue == loopFrom ? loopStartSample_ : INT64_MIN;
+  } else if (moved) {
     if (playing_) clips_->releaseAll(0);  // T5.4: the clips' sample positions moved with the map
     clips_->seek(pos_);
   }
@@ -465,6 +472,7 @@ void Timeline::swapTempo(const TempoImage* next) noexcept {  // RT-safe
   ++stats_.tempoSwaps;
   tempoRemapped_ = playing_;  // AP.8a (M3)
   if (playing_) resyncCurvesToTempo();  // T7.1: the running curve ramps get their new lengths
+  return clipsMove;
 }
 
 void Timeline::swapSequence(const SequenceImage* next) noexcept {  // RT-safe

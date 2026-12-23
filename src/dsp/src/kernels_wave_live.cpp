@@ -1429,8 +1429,12 @@ void liveDispatch(const FrameTableSlot::Entry& e, WavetableLiveState& s, const L
 constexpr uint32_t kLiveSparseLanes = kWaveLiveSparseLanes;  // calls of < 8 frames (the 8-lane form above it)
 constexpr uint32_t kLaneChunk = kTimeChunk;  // frames per de-interleaved chunk (the region's n·block frames in pieces)
 constexpr uint32_t kTransposeLanes = 3;      // from here on 8×8 transposes beat a gather per lane (and a store per value)
-constexpr uint32_t kLaneRows = static_cast<uint32_t>(offsetof(WavetableLiveState, generation) / (8 * sizeof(float)));
-static_assert(offsetof(WavetableLiveState, generation) == kLaneRows * 8 * sizeof(float), "the per-lane part is [8] rows");
+// The per-lane rows of the state: kLaneRows without a stride (what the per-frame forms copy), kAllRows with its rows.
+constexpr uint32_t kLaneRows = static_cast<uint32_t>(offsetof(WavetableLiveState, wait) / (8 * sizeof(float)));
+constexpr uint32_t kAllRows = static_cast<uint32_t>(offsetof(WavetableLiveState, generation) / (8 * sizeof(float)));
+static_assert(offsetof(WavetableLiveState, wait) == kLaneRows * 8 * sizeof(float) &&
+                  offsetof(WavetableLiveState, generation) == kAllRows * 8 * sizeof(float),
+              "the per-lane part is [8] rows");
 
 __forceinline void transpose8(__m256 (&r)[8]) noexcept {
   const __m256 t0 = _mm256_unpacklo_ps(r[0], r[1]), t1 = _mm256_unpackhi_ps(r[0], r[1]);
@@ -1450,28 +1454,157 @@ __forceinline void transpose8(__m256 (&r)[8]) noexcept {
   r[6] = _mm256_permute2f128_ps(u2, u6, 0x31);
   r[7] = _mm256_permute2f128_ps(u3, u7, 0x31);
 }
-// n frames of 8 interleaved lanes ↔ 8 runs of n frames.
-void splitLanes(const float* src, uint32_t n, float (*dst)[kLaneChunk]) noexcept {
+// c frames of 8 interleaved lanes, `step` floats apart (8: every frame) ↔ 8 runs of c frames.
+void splitLanes(const float* src, size_t step, uint32_t c, float (*dst)[kLaneChunk]) noexcept {
   uint32_t f = 0;
-  for (; f + 8 <= n; f += 8) {
+  for (; f + 8 <= c; f += 8) {
     __m256 r[8];
-    for (uint32_t j = 0; j < 8; ++j) r[j] = _mm256_loadu_ps(src + static_cast<size_t>(f + j) * 8);
+    for (uint32_t j = 0; j < 8; ++j) r[j] = _mm256_loadu_ps(src + (f + j) * step);
     transpose8(r);
     for (uint32_t l = 0; l < 8; ++l) _mm256_storeu_ps(dst[l] + f, r[l]);
   }
-  for (; f < n; ++f)
-    for (uint32_t l = 0; l < 8; ++l) dst[l][f] = src[static_cast<size_t>(f) * 8 + l];
+  for (; f < c; ++f)
+    for (uint32_t l = 0; l < 8; ++l) dst[l][f] = src[f * step + l];
 }
-void joinLanes(const float (*src)[kLaneChunk], uint32_t n, float* dst) noexcept {
+void joinLanes(const float* const (&src)[8], uint32_t c, float* dst, size_t step) noexcept {
   uint32_t f = 0;
-  for (; f + 8 <= n; f += 8) {
+  for (; f + 8 <= c; f += 8) {
     __m256 r[8];
     for (uint32_t l = 0; l < 8; ++l) r[l] = _mm256_loadu_ps(src[l] + f);
     transpose8(r);
-    for (uint32_t j = 0; j < 8; ++j) _mm256_storeu_ps(dst + static_cast<size_t>(f + j) * 8, r[j]);
+    for (uint32_t j = 0; j < 8; ++j) _mm256_storeu_ps(dst + (f + j) * step, r[j]);
   }
-  for (; f < n; ++f)
-    for (uint32_t l = 0; l < 8; ++l) dst[static_cast<size_t>(f) * 8 + l] = src[l][f];
+  for (; f < c; ++f)
+    for (uint32_t l = 0; l < 8; ++l) dst[f * step + l] = src[l][f];
+}
+
+// ---- WV.1: strides (wave_live.h "Stride") -----------------------------------------------------------------------------
+constexpr uint32_t kStrideRate = 4;  // a stride leaves at least this factor
+constexpr uint32_t kMaxStride = 4;   // (×16 at a quarter)
+constexpr uint32_t kWaitRows = kD * (kMaxStride - 1);
+static_assert(sizeof(WavetableLiveState::wait) == kWaitRows * 8 * sizeof(float));
+constexpr uint32_t kWaitPad = 16;    // room before a run's outputs for the ones that waited
+constexpr uint32_t kSwitchSkip = 32;    // region frames a new stride's run needs before its output is whole: its delay and
+                                        // its events' reach before it, 4·kD + kD·stride at most
+constexpr uint32_t kSwitchFrames = 512;  // ... and the region frames both strides run at a change (fewer in a shorter call)
+constexpr uint32_t kSwitchMin = 64;      // the shortest call that changes a stride
+
+// The lanes of a call that run alike, each on its own copy of the state (lane 0 = its lane).
+struct LaneSet {
+  WavetableLiveState* st[8];
+  uint32_t lane[8];
+  uint32_t count = 0;
+  void add(WavetableLiveState& s, uint32_t l) noexcept {
+    st[count] = &s;
+    lane[count++] = l;
+  }
+};
+enum class Ramp : uint8_t { None, In, Out };
+struct SpanMode {
+  uint32_t stride = 1;  // every stride-th frame is computed, the others are 0 (its outputs × stride: one level)
+  uint32_t wait = 0;    // outputs held back beyond the corrections' delay (in strides)
+  bool add = false;     // add to `out` instead of writing its frames
+  Ramp ramp = Ramp::None;
+  uint32_t rampEnd = 0;  // region frame where the ramp is done
+};
+
+// Runs the set's lanes over the call's first n region frames (`total`: all of them, what a param ramps over), chunk by
+// chunk, so what a chunk writes stays in L1. L 8: the group's layout, a lane that is not in the set 0. A stride reads the
+// LAST frame of each group of `stride`, so all strides share the frames at the ends of calls. RT-safe.
+template <uint32_t L>
+void laneSpan(const FrameTableSlot::Entry& e, const LiveArgs& a0, uint32_t n, uint32_t total, float* out,
+              const LaneSet& set, uint32_t variant, const SpanMode& sp) noexcept {
+  const uint32_t S = sp.stride, m = n / S;
+  const size_t step = static_cast<size_t>(S) * L, first = static_cast<size_t>(S - 1) * L;
+  alignas(32) float buf[kLiveInputs][L][kLaneChunk];  // (touched: the per-sample inputs' rows only)
+  alignas(32) float y[L][kWaitPad + kLaneChunk];
+  const float* rows[8] = {};
+  bool split = false;  // the inputs as 8×8 transposes
+  if constexpr (L == 8) split = set.count >= kTransposeLanes;
+  const bool whole = split && !sp.add;  // ... and the output
+  if (whole) {
+    uint32_t in = 0;
+    for (uint32_t k = 0; k < set.count; ++k) in |= 1u << set.lane[k];
+    for (uint32_t l = 0; l < L; ++l) {
+      rows[l] = y[l] + kWaitPad - sp.wait;
+      if (((in >> l) & 1u) == 0) std::memset(y[l], 0, sizeof y[l]);
+    }
+  }
+  const int32_t s8 = static_cast<int32_t>(step);
+  const __m256i far8 = _mm256_setr_epi32(0, s8, 2 * s8, 3 * s8, 4 * s8, 5 * s8, 6 * s8, 7 * s8);
+  for (uint32_t j0 = 0; j0 < m; j0 += kLaneChunk) {
+    const uint32_t c = m - j0 < kLaneChunk ? m - j0 : kLaneChunk;
+    const size_t at = first + j0 * step;
+    if constexpr (L == 8)
+      if (split)
+        for (uint32_t i = 0; i < kLiveInputs; ++i)
+          if (!isConstInput(i) && !splBit(a0.spl, i)) splitLanes(a0.in[i] + at, step, c, buf[i]);
+    float* chunk = out + j0 * step;
+    if (!sp.add && !whole && (S > 1 || set.count != 1)) std::memset(chunk, 0, c * step * sizeof(float));
+    for (uint32_t k = 0; k < set.count; ++k) {
+      const uint32_t l = set.lane[k];
+      WavetableLiveState& st = *set.st[k];
+      LiveArgs a = a0;
+      a.f0 = j0;
+      a.total = total / S;
+      a.last = a0.last && j0 + c == m;
+      for (uint32_t i = 0; i < kLiveInputs; ++i) {
+        if (isConstInput(i)) continue;
+        if (splBit(a.spl, i)) {
+          a.in[i] = a0.in[i] + l;  // a pattern: the lane's value
+          continue;
+        }
+        const float* src = a0.in[i] + at + l;
+        if (step == 1) {
+          a.in[i] = src;
+          continue;
+        }
+        float* b = buf[i][l];
+        a.in[i] = b;
+        if (split) continue;
+        uint32_t f = 0;
+        for (; f + 8 <= c; f += 8) _mm256_store_ps(b + f, _mm256_i32gather_ps(src + f * step, far8, 4));
+        for (; f < c; ++f) b[f] = src[f * step];
+      }
+      float* o1 = y[l] + kWaitPad - sp.wait;
+      for (uint32_t w = 0; w < sp.wait; ++w) o1[w] = st.wait[w][0];
+      liveDispatch<S1, true>(e, st, a, c, y[l] + kWaitPad, variant);
+      for (uint32_t w = 0; w < sp.wait; ++w) st.wait[w][0] = o1[c + w];
+      if (S > 1) {
+        const __m256 g = _mm256_set1_ps(static_cast<float>(S));
+        for (uint32_t f = 0; f < c; f += 8) _mm256_storeu_ps(o1 + f, _mm256_mul_ps(_mm256_loadu_ps(o1 + f), g));
+      }
+      if (sp.ramp != Ramp::None)  // (smoothstep: no corner a decimator would let through)
+        for (uint32_t f = 0; f < c; ++f) {
+          const float r = static_cast<float>((j0 + f + 1) * S);
+          float x = (r - kSwitchSkip) / static_cast<float>(sp.rampEnd - kSwitchSkip);
+          x = x > 0.0f ? (x < 1.0f ? x : 1.0f) : 0.0f;
+          const float w = x * x * (3.0f - 2.0f * x);
+          o1[f] *= sp.ramp == Ramp::In ? w : 1.0f - w;
+        }
+      if (whole) continue;
+      if (sp.add) {
+        for (uint32_t f = 0; f < c; ++f) chunk[first + f * step + l] += o1[f];
+        continue;
+      }
+      if constexpr (L == 8) {
+        if (set.count == 1) {
+          // SW.J1: a lone voice's frames are written as whole vectors (its value in its lane, 0 elsewhere).
+          alignas(32) uint32_t keep[8] = {};
+          keep[l] = 0xFFFFFFFFu;
+          const __m256 mk = _mm256_load_ps(reinterpret_cast<const float*>(keep));
+          for (uint32_t f = 0; f < c; ++f)
+            _mm256_storeu_ps(chunk + first + f * step, _mm256_and_ps(_mm256_broadcast_ss(o1 + f), mk));
+          continue;
+        }
+      }
+      for (uint32_t f = 0; f < c; ++f) chunk[first + f * step + l] = o1[f];
+    }
+    if (whole) {
+      if (S > 1) std::memset(chunk, 0, c * step * sizeof(float));
+      joinLanes(rows, c, chunk + first, step);
+    }
+  }
 }
 
 void liveLanes(const FrameTableSlot::Entry& e, WavetableLiveState& s, const LiveArgs& a0, uint32_t n, float* out,
@@ -1481,94 +1614,266 @@ void liveLanes(const FrameTableSlot::Entry& e, WavetableLiveState& s, const Live
   for (uint32_t l = 0; l < 8; ++l)
     if (((active >> l) & 1u) == 0)
       for (uint32_t r = 0; r < kLaneRows; ++r) sr[r][l] = 0.0f;
-  // Each occupied lane on its own copy of the state (lane 0 = its lane; the group's words as the call starts), chunk
-  // by chunk, so the chunk of the output the lanes write stays in L1 (free lanes: 0).
+  // Each occupied lane on its own copy of the state (lane 0 = its lane; the group's words as the call starts).
   constexpr size_t kWords = offsetof(WavetableLiveState, generation);
-  uint32_t lanes[8];
   WavetableLiveState ls[8];
-  uint32_t count = 0;
-  for (uint32_t m = active & 0xFFu; m != 0; m &= m - 1, ++count) {
+  LaneSet set;
+  for (uint32_t m = active & 0xFFu; m != 0; m &= m - 1) {
     const uint32_t l = static_cast<uint32_t>(std::countr_zero(m));
-    lanes[count] = l;
-    std::memcpy(reinterpret_cast<char*>(&ls[count]) + kWords, reinterpret_cast<const char*>(&s) + kWords, sizeof s - kWords);
-    float(*lr)[8] = rows(ls[count]);
+    WavetableLiveState& st = ls[set.count];
+    std::memcpy(reinterpret_cast<char*>(&st) + kWords, reinterpret_cast<const char*>(&s) + kWords, sizeof s - kWords);
+    float(*lr)[8] = rows(st);
     for (uint32_t r = 0; r < kLaneRows; ++r) lr[r][0] = sr[r][l];
+    set.add(st, l);
   }
-  if (count == 0) {
-    for (uint32_t f = 0; f < n; ++f) _mm256_storeu_ps(out + static_cast<size_t>(f) * 8, _mm256_setzero_ps());
+  if (set.count == 0) {
+    std::memset(out, 0, static_cast<size_t>(n) * 8 * sizeof(float));
     return;
   }
-  auto copyBack = [&] {
-    for (uint32_t k = 0; k < count; ++k) {
-      const float(*lr)[8] = rows(ls[k]);
-      for (uint32_t r = 0; r < kLaneRows; ++r) sr[r][lanes[k]] = lr[r][0];
+  laneSpan<8>(e, a0, n, n, out, set, variant, {});
+  for (uint32_t k = 0; k < set.count; ++k) {
+    const float(*lr)[8] = rows(ls[k]);
+    for (uint32_t r = 0; r < kLaneRows; ++r) sr[r][set.lane[k]] = lr[r][0];
+  }
+  // The group's words after the call: every lane's run steps them alike (the table's fade, the ring position).
+  std::memcpy(reinterpret_cast<char*>(&s) + kWords, reinterpret_cast<const char*>(&ls[0]) + kWords, sizeof s - kWords);
+}
+
+// WV.1: the highest |value| of an input over a call and its largest step per base frame, read once per base frame (what
+// enters the region is the base rate's signal). A pattern: over its ramp from the block before. RT-safe.
+template <class S>
+struct Reach {
+  typename S::F top, step;
+};
+template <class S>
+__forceinline Reach<S> reachOf(const LiveArgs& a, const WavetableLiveState& s, uint32_t c, uint32_t n, uint32_t os) noexcept {
+  using F = typename S::F;
+  const uint32_t i = kCtlIn[c];
+  F prev = S::load(a.in[i]);
+  F top = S::abs(prev), step = S::zero();
+  if (splBit(a.spl, i)) {
+    const F was = S::select(S::load(s.primed), S::load(s.prevCtl[c]), prev);
+    return {S::max(top, S::abs(was)), S::mul(S::abs(S::sub(prev, was)), S::set(static_cast<float>(os) / static_cast<float>(n)))};
+  }
+  for (uint32_t f = os - 1; f < n; f += os) {
+    const F v = S::load(a.in[i] + static_cast<size_t>(f) * S::kW);
+    top = S::max(top, S::abs(v));
+    step = S::max(step, S::abs(S::sub(v, prev)));
+    prev = v;
+  }
+  return {top, step};
+}
+
+// The rates a call's lanes may run at: bit masks of the lanes that need no more than ×4 / ×8, and of those that are
+// clear of the limits (a lane goes to a longer stride only there, so one near a limit does not go to and fro).
+struct StrideMasks {
+  uint32_t x4 = 0, x8 = 0, x4Clear = 0, x8Clear = 0;
+};
+// The limits (wave_live.h "Stride"), per base frame: the read's speed in cycles, the same times the value stage's
+// spread, the motion of sync's ratio, of warp and pd (`pulse`: the warp of
+// Pulse width, whose kink moves with it), of the value stage's angle, and of the position in table frames
+// (its blend has a corner at every frame it passes, uncorrected: p frames a base frame alias at 2p² / (2π·(n − 0.4))²).
+struct StrideLimit {
+  float speed, band, sync, warp, pulse, value, frame;
+};
+constexpr StrideLimit kLimitX4{0.028f, 0.25f, 0.003f, 0.003f, 1e-6f, 0.003f, 0.04f};
+constexpr StrideLimit kLimitX8{0.15f, 0.35f, 0.004f, 0.004f, 0.001f, 0.003f, 0.1f};
+constexpr float kLimitClear = 0.75f;
+
+template <class S>
+StrideMasks strideMasks(const LiveArgs& a, const WavetableLiveState& s, uint32_t n, uint32_t os, uint32_t variant,
+                        uint32_t frames) noexcept {  // RT-safe
+  using F = typename S::F;
+  const F one = S::set(1.0f);
+  auto k = [](double v) { return S::set(static_cast<float>(v)); };
+  F inc = S::zero();
+  if (!splBit(a.spl, 0)) {
+    F prev = S::load(a.in[0]);
+    prev = S::select(S::load(s.primed), S::load(s.prevPhase), prev);
+    for (uint32_t f = os - 1; f < n; f += os) {
+      const F phi = S::load(a.in[0] + static_cast<size_t>(f) * S::kW);
+      const F d = S::sub(phi, prev);
+      inc = S::max(inc, S::abs(S::sub(d, S::round(d))));
+      prev = phi;
     }
-    // The group's words after the call: every lane's run steps them alike (the table's fade, the ring position).
-    std::memcpy(reinterpret_cast<char*>(&s) + kWords, reinterpret_cast<const char*>(&ls[0]) + kWords, sizeof s - kWords);
+  }
+  const uint32_t mode = variant / 2;
+  F warpStep = S::zero(), syncStep = S::zero(), pdStep = S::zero(), valueStep = S::zero();
+  F speed = inc, spread = one;
+  if ((variant & 1u) != 0) {  // (without corrections warp, sync and pd are 0)
+    const Reach<S> w = reachOf<S>(a, s, kCtlWarp, n, os), sy = reachOf<S>(a, s, kCtlSync, n, os);
+    warpStep = w.step;
+    syncStep = S::mul(sy.step, k(kSyncMaxRatio - 1.0));
+    speed = S::fma(speed, S::fma(S::min(sy.top, one), k(kSyncMaxRatio - 1.0), one), syncStep);
+    const F top = S::min(w.top, one);
+    if (mode == 0) {  // a Bend's slope is 4^|w| at most (≤ 1 + 3|w|), its motion ∂a/∂w ≤ ln 2 / 2
+      speed = S::fma(speed, S::fma(top, k(3.0), one), S::mul(warpStep, k(0.5 * std::numbers::ln2)));
+    } else if (mode == 2) {  // Pulse width's ½ / w at its narrow side
+      const F slope = S::div(k(0.5), S::fma(top, k(-(0.5 - kPulseMinWidth)), k(0.5)));
+      speed = S::mul(S::fma(warpStep, k(0.5 - kPulseMinWidth), speed), slope);
+    }
+    if (a.pdOn) {
+      const Reach<S> p = reachOf<S>(a, s, kCtlPd, n, os);
+      pdStep = p.step;
+      speed = S::fma(speed, S::add(one, S::min(p.top, one)), S::mul(pdStep, k(0.5 / std::numbers::pi)));
+    }
+  }
+  if (a.foldOn || a.driveOn || a.biasOn) {
+    const Reach<S> none{S::zero(), S::zero()};
+    const Reach<S> f = a.foldOn ? reachOf<S>(a, s, kCtlFold, n, os) : none;
+    const Reach<S> d = a.driveOn ? reachOf<S>(a, s, kCtlDrive, n, os) : none;
+    const Reach<S> b = a.biasOn ? reachOf<S>(a, s, kCtlBias, n, os) : none;
+    const F theta = S::mul(S::min(f.top, one), k(kFoldMaxTheta)), gain = S::mul(S::min(d.top, one), k(kDriveMaxGain));
+    const F bias = S::min(b.top, one);
+    spread = valueSpreadS<S>(theta, gain, bias);
+    // The angle's motion in cycles: θ·(u + bias) through the drive's gain, the gain's own, the bias's bend.
+    const F turn = S::mul(S::fma(theta, b.step, S::mul(S::mul(f.step, k(kFoldMaxTheta)), S::add(one, bias))), k(0.5 / std::numbers::pi));
+    valueStep = S::add(S::fma(turn, S::add(one, gain), b.step), S::mul(d.step, k(0.5 * kDriveMaxGain / std::numbers::pi)));
+  }
+  F frameStep = S::zero();
+  if (frames > 1 && !splBit(a.spl, 1)) {  // (a held position does not move inside a call)
+    F prev = S::load(a.in[1]);
+    for (uint32_t f = os - 1; f < n; f += os) {
+      const F v = S::load(a.in[1] + static_cast<size_t>(f) * S::kW);
+      frameStep = S::max(frameStep, S::abs(S::sub(v, prev)));
+      prev = v;
+    }
+    frameStep = S::mul(frameStep, S::set(static_cast<float>(frames - 1)));
+  }
+  const F band = S::mul(speed, spread);
+  auto within = [&](const StrideLimit& l, float by) {
+    const float warp = by * (mode == 2 ? l.pulse : l.warp);
+    F ok = S::band(S::lt(speed, S::set(by * l.speed)), S::lt(band, S::set(by * l.band)));
+    ok = S::band(ok, S::band(S::lt(syncStep, S::set(by * l.sync)), S::lt(warpStep, S::set(warp))));
+    ok = S::band(ok, S::band(S::lt(pdStep, S::set(by * l.warp)), S::lt(valueStep, S::set(by * l.value))));
+    ok = S::band(ok, S::lt(frameStep, S::set(by * l.frame)));
+    alignas(32) float m[8] = {};
+    S::store(m, ok);
+    uint32_t bits = 0;
+    for (uint32_t j = 0; j < S::kW; ++j) bits |= (std::bit_cast<uint32_t>(m[j]) >> 31) << j;
+    return bits;
   };
-  alignas(32) float buf[kLiveInputs][8][kLaneChunk];  // (touched: the per-sample inputs' rows only)
-  alignas(32) float y[8][kLaneChunk];
-  if (count >= kTransposeLanes) {
-    for (uint32_t l = 0; l < 8; ++l)
-      if (((active >> l) & 1u) == 0) std::memset(y[l], 0, sizeof y[l]);
-    for (uint32_t f0 = 0; f0 < n; f0 += kLaneChunk) {
-      const uint32_t c = n - f0 < kLaneChunk ? n - f0 : kLaneChunk;
-      for (uint32_t i = 0; i < kLiveInputs; ++i)
-        if (!isConstInput(i) && !splBit(a0.spl, i)) splitLanes(a0.in[i] + static_cast<size_t>(f0) * 8, c, buf[i]);
-      for (uint32_t k = 0; k < count; ++k) {
-        const uint32_t l = lanes[k];
-        LiveArgs a = a0;
-        a.f0 = f0;
-        a.last = a0.last && f0 + c == n;
-        for (uint32_t i = 0; i < kLiveInputs; ++i)
-          if (!isConstInput(i)) a.in[i] = splBit(a.spl, i) ? a0.in[i] + l : buf[i][l];
-        liveDispatch<S1, true>(e, ls[k], a, c, y[l], variant);
-      }
-      joinLanes(y, c, out + static_cast<size_t>(f0) * 8);
+  return {within(kLimitX4, 1.0f), within(kLimitX8, 1.0f), within(kLimitX4, kLimitClear), within(kLimitX8, kLimitClear)};
+}
+
+// Back to no stride (a loop's frames, fixed-rate forms): what a lane held back is dropped. RT-safe.
+void leaveStrides(WavetableLiveState& s) noexcept {
+  const __m256 v = _mm256_load_ps(s.stride);
+  if (_mm256_testz_ps(_mm256_cmp_ps(v, _mm256_setzero_ps(), _CMP_NEQ_UQ), _mm256_castsi256_ps(_mm256_set1_epi32(-1))) != 0) return;
+  std::memset(s.wait, 0, sizeof s.wait);
+  std::memset(s.stride, 0, sizeof s.stride);
+}
+
+// WV.1: a call of whole base frames (n = base · os) in an automatic factor's region: each lane at the stride its call
+// needs. The outputs come out kD·(os / kStrideRate) region frames late at every stride (1 base frame at ×16), with the
+// corrections; without, at once. A lane that changes its stride runs both for up to kSwitchFrames and crossfades. RT-safe.
+template <uint32_t L>
+void liveStrided(const FrameTableSlot::Entry& e, WavetableLiveState& s, const LiveArgs& a0, uint32_t n, float* out,
+                 uint32_t active, uint32_t variant, uint32_t os) noexcept {
+  using S = std::conditional_t<L == 8, S8, S1>;
+  constexpr size_t kWords = offsetof(WavetableLiveState, generation);
+  auto rows = [](WavetableLiveState& st) { return reinterpret_cast<float(*)[8]>(&st); };
+  float(*sr)[8] = rows(s);
+  if constexpr (L == 8) {
+    const uint32_t ran = static_cast<uint32_t>(_mm256_movemask_ps(_mm256_load_ps(s.primed)));
+    if ((ran & ~active & 0xFFu) != 0) {  // freed lanes: back to the initial zeros
+      alignas(32) uint32_t keep[8];
+      for (uint32_t l = 0; l < 8; ++l) keep[l] = ((active >> l) & 1u) != 0 ? 0xFFFFFFFFu : 0u;
+      const __m256 m = _mm256_load_ps(reinterpret_cast<const float*>(keep));
+      for (uint32_t r = 0; r < kAllRows; ++r) _mm256_store_ps(sr[r], _mm256_and_ps(_mm256_load_ps(sr[r]), m));
     }
-    copyBack();
+  }
+  if (active == 0) {
+    std::memset(out, 0, static_cast<size_t>(n) * L * sizeof(float));
     return;
   }
-  // SW.J1: a lone voice's frames are written as whole vectors (its value in its lane, 0 elsewhere: one store a frame,
-  // no zero fill to overwrite), its inputs read 8 frames a gather; 2 voices: the zero fill and a store per lane.
-  const __m256i stride8 = _mm256_setr_epi32(0, 8, 16, 24, 32, 40, 48, 56);
-  for (uint32_t f0 = 0; f0 < n; f0 += kLaneChunk) {
-    const uint32_t c = n - f0 < kLaneChunk ? n - f0 : kLaneChunk;
-    float* chunk = out + static_cast<size_t>(f0) * 8;
-    if (count != 1)
-      for (uint32_t f = 0; f < c; ++f) _mm256_storeu_ps(chunk + static_cast<size_t>(f) * 8, _mm256_setzero_ps());
-    for (uint32_t k = 0; k < count; ++k) {
-      const uint32_t l = lanes[k];
-      float* o1 = y[0];
-      LiveArgs a = a0;
-      a.f0 = f0;
-      a.last = a0.last && f0 + c == n;
-      for (uint32_t i = 0; i < kLiveInputs; ++i) {
-        if (isConstInput(i)) continue;
-        if (splBit(a.spl, i)) {
-          a.in[i] = a0.in[i] + l;  // a pattern: the lane's value
-          continue;
-        }
-        const float* src = a0.in[i] + static_cast<size_t>(f0) * 8 + l;
-        float* b = buf[i][0];
-        uint32_t f = 0;
-        for (; f + 8 <= c; f += 8) _mm256_store_ps(b + f, _mm256_i32gather_ps(src + static_cast<size_t>(f) * 8, stride8, 4));
-        for (; f < c; ++f) b[f] = src[static_cast<size_t>(f) * 8];
-        a.in[i] = b;
-      }
-      liveDispatch<S1, true>(e, ls[k], a, c, o1, variant);
-      if (count == 1) {
-        alignas(32) uint32_t keep[8] = {};
-        keep[l] = 0xFFFFFFFFu;
-        const __m256 m = _mm256_load_ps(reinterpret_cast<const float*>(keep));
-        for (uint32_t f = 0; f < c; ++f)
-          _mm256_storeu_ps(chunk + static_cast<size_t>(f) * 8, _mm256_and_ps(_mm256_broadcast_ss(o1 + f), m));
-      } else {
-        for (uint32_t f = 0; f < c; ++f) chunk[static_cast<size_t>(f) * 8 + l] = o1[f];
-      }
+  const uint32_t longest = os / kStrideRate < kMaxStride ? os / kStrideRate : kMaxStride;
+  const bool corr = (variant & 1u) != 0;
+  const StrideMasks can = strideMasks<S>(a0, s, n, os, variant, e.view.frames);
+  // A longer stride waits for the end of a table's crossfade; a shorter one does not (tables published without a pause
+  // would hold it off for as long): both runs of the change then crossfade the tables alike, each on its own state.
+  const bool mayChange = n >= kSwitchMin, mayGrow = s.fadeLeft == 0 && s.generation == e.generation;
+  WavetableLiveState ls[8], was[8];
+  LaneSet now[3], before[3];  // by stride: 1, 2, 4
+  auto strideOf = [&](uint32_t l, uint32_t x4, uint32_t x8) {
+    return ((x4 >> l) & 1u) != 0 ? longest : ((x8 >> l) & 1u) != 0 ? longest / 2 : 1u;
+  };
+  uint32_t count = 0;
+  for (uint32_t m = active; m != 0; m &= m - 1, ++count) {
+    const uint32_t l = static_cast<uint32_t>(std::countr_zero(m));
+    WavetableLiveState& st = ls[count];
+    std::memcpy(reinterpret_cast<char*>(&st) + kWords, reinterpret_cast<const char*>(&s) + kWords, sizeof s - kWords);
+    float(*lr)[8] = rows(st);
+    for (uint32_t r = 0; r < kAllRows; ++r) lr[r][0] = sr[r][l];
+    if (s.ringPos != 0) {  // (after a loop's frames: the slots from the start)
+      for (uint32_t j = 0; j < kRing; ++j) st.ring[j][0] = sr[offsetof(WavetableLiveState, ring) / 32 + ((j + s.ringPos) & (kRing - 1))][l];
+      st.ringPos = 0;
     }
+    const uint32_t cur = static_cast<uint32_t>(st.stride[0]);
+    const uint32_t need = std::max(strideOf(l, can.x4, can.x8), 1u), clear = std::max(strideOf(l, can.x4Clear, can.x8Clear), 1u);
+    uint32_t to = cur == 0 ? need : need < cur ? need : clear > cur && mayGrow ? clear : cur;
+    if (cur != 0 && !mayChange) to = cur;
+    auto at = [&](WavetableLiveState& x, uint32_t stride) {
+      x.sampleRate = s.sampleRate / static_cast<float>(stride);
+      x.fadeLeft = s.fadeLeft / stride;
+    };
+    if (cur != 0 && to != cur) {
+      was[count] = st;
+      at(was[count], cur);
+      before[std::countr_zero(cur)].add(was[count], l);
+      // The new stride starts from the lane's last frame (one the strides share), its corrections from nothing.
+      st.prevDelta[0] *= static_cast<float>(to) / static_cast<float>(cur);
+      for (auto& r : st.ring) r[0] = 0.0f;
+      for (auto& r : st.wait) r[0] = 0.0f;
+    }
+    st.stride[0] = static_cast<float>(to);
+    at(st, to);
+    now[std::countr_zero(to)].add(st, l);
   }
-  copyBack();
+  // First the lanes that keep their stride, then the changing ones' two halves of the crossfade.
+  SpanMode sp;
+  const uint32_t rampEnd = n < kSwitchFrames ? n : kSwitchFrames;
+  auto run = [&](const LaneSet& set, uint32_t i, Ramp ramp, uint32_t frames, bool last) {
+    if (set.count == 0) return;
+    sp.stride = 1u << i;
+    sp.wait = corr ? kD * (longest / sp.stride - 1) : 0;
+    sp.ramp = ramp;
+    sp.rampEnd = rampEnd;
+    LiveArgs a = a0;
+    a.last = last;
+    a.os = static_cast<float>(os / sp.stride);
+    laneSpan<L>(e, a, frames, n, out, set, variant, sp);
+    sp.add = true;
+  };
+  for (uint32_t i = 0; i < 3; ++i) {
+    LaneSet still, moved;
+    for (uint32_t k = 0; k < now[i].count; ++k) {
+      const uint32_t l = now[i].lane[k];
+      const bool changes = s.stride[l] != 0.0f && static_cast<uint32_t>(s.stride[l]) != (1u << i);
+      (changes ? moved : still).add(*now[i].st[k], l);
+    }
+    run(still, i, Ramp::None, n, true);
+    run(moved, i, Ramp::In, n, true);
+  }
+  for (uint32_t i = 0; i < 3; ++i) run(before[i], i, Ramp::Out, rampEnd, false);
+  uint32_t k = 0;
+  for (uint32_t m = active; m != 0; m &= m - 1, ++k) {
+    const uint32_t l = static_cast<uint32_t>(std::countr_zero(m));
+    if (ls[k].ringPos != 0) {  // (a call of an odd number of base frames)
+      float ring[kRing];
+      for (uint32_t j = 0; j < kRing; ++j) ring[j] = ls[k].ring[(j + ls[k].ringPos) & (kRing - 1)][0];
+      for (uint32_t j = 0; j < kRing; ++j) ls[k].ring[j][0] = ring[j];
+      ls[k].ringPos = 0;
+    }
+    const float(*lr)[8] = rows(ls[k]);
+    for (uint32_t r = 0; r < kAllRows; ++r) sr[r][l] = lr[r][0];
+  }
+  // The group's words: the table's fade in region frames.
+  const WavetableLiveState& g = ls[0];
+  s.generation = g.generation;
+  s.fromGen = g.fromGen;
+  s.fadeLeft = g.fadeLeft * static_cast<uint32_t>(g.stride[0]);
+  s.ringPos = 0;
 }
 
 // AQ.1: a 1-lane op is one voice: 8 of its frames a step as well, kTimeChunk of them a run (liveRunT's buffer).
@@ -1687,6 +1992,14 @@ uint32_t wavetableLiveRun(const KernelArgs& k) noexcept {  // RT-safe
   const uint32_t mode = modeF >= 1.5f ? 2u : modeF >= 0.5f ? 1u : 0u;
   const bool corr = k.in[9][0] != 0.0f;
   const uint32_t variant = mode * 2 + (corr ? 1u : 0u);
+  // WV.1: an automatic factor's region (whole base frames a call: not a loop's inner frames): a stride per lane.
+  if constexpr (!kLanesForm) {
+    if (modeF != std::floor(modeF) && os >= 2 * kStrideRate && k.frames % os == 0) {
+      liveStrided<L>(e, s, a, k.frames, k.out[0], L == 8 ? k.laneMask & 0xFFu : 1u, variant, os);
+      return os;
+    }
+    leaveStrides(s);  // (also a state that comes from an automatic factor to a set one)
+  }
   // CP.3 (ticket 2026-12-17_23-52-58): a call of fewer than 8 frames (a feedback loop run inside the region: one frame
   // a call) has no 8 frames to run a lane by: one occupied lane runs by the 1-lane form on a lane-sized copy
   // (liveSmall: the sparse form's per-call copies were most of such a call); two or more by the 8-lane form (a frame of
@@ -1724,7 +2037,7 @@ void wavetableLiveK(const KernelArgs& k) noexcept {  // RT-safe
   const float* lastPos = posSpl ? k.in[1] : k.in[1] + static_cast<size_t>(k.frames - 1) * L;
   for (uint32_t l = 0; l < L; ++l) position[l] = lastPos[l];
   float inc[8];
-  for (uint32_t l = 0; l < L; ++l) inc[l] = s.prevDelta[l] * static_cast<float>(os);
+  for (uint32_t l = 0; l < L; ++l) inc[l] = s.prevDelta[l] * static_cast<float>(os) / (s.stride[l] > 1.0f ? s.stride[l] : 1.0f);
   const bool phSpl = splBit(k.splMask, 0);
   tap->write(s.group, L, k.in[0], phSpl ? 0u : L * os, phSpl ? k.frames : k.frames / os, true, position, inc);
 }
@@ -1749,6 +2062,7 @@ uint32_t liveVariant(const KernelArgs& k) noexcept {
 template <uint32_t L>
 void wavetableLivePrepare(const KernelArgs& k) noexcept {  // RT-safe (no allocation; any block)
   auto& s = *static_cast<WavetableLiveState*>(k.state);
+  leaveStrides(s);  // WV.1: a loop's frames run at the region's rate
   s.stepVariant = liveVariant(k) + 1;
   // The oversampling factor the table and the state's rate give, for the table generation it was worked out for.
   const FrameTableSlot::Entry& e = *static_cast<const FrameTableSlot*>(k.resource)->acquire();

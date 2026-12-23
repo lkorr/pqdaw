@@ -204,6 +204,7 @@ public:
   // --- widget ---
   void paint(ui::PaintContext& ctx) override;
   bool onPointer(const ui::PointerEvent& e) override;
+  bool holdsMoves() const noexcept override { return drag_ == Drag::Generator; }
   bool panBegin(ui::Vec2 pos) override;  // BR22.A: a middle drag pans, as a left drag on the plot does
   void panBy(ui::Vec2 delta) override;
   bool onKey(const ui::KeyEvent& e) override;

@@ -2,6 +2,7 @@
 
 // Internals shared by the edit-operation builders (T3.6). Private to pq_doc.
 
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <span>
@@ -154,6 +155,16 @@ struct Scratch {
     if (!next) return std::move(next).error();
     snap = std::move(*next);
     done.push_back(std::move(c));
+    return ok();
+  }
+  // An edit's commands as the one command they are (what follows a command runs once, runs of like steps go in one pass).
+  Status pushAll(std::vector<Command> steps) {
+    if (steps.empty()) return ok();
+    ChangeSet cs;
+    Result<Snapshot> next = applyAll(snap, steps, cs);
+    if (!next) return std::move(next).error();
+    snap = std::move(*next);
+    done.insert(done.end(), std::make_move_iterator(steps.begin()), std::make_move_iterator(steps.end()));
     return ok();
   }
 };

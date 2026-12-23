@@ -384,6 +384,7 @@ public:
   // host that pans on Alt+drag (the circuit) passes such a press on instead.
   virtual bool altPress(ui::Vec2 /*local*/, const PanelTarget& /*t*/, float /*pxPerUnit*/ = 0.0f) const { return false; }
   virtual bool dragging() const noexcept { return false; }
+  virtual bool holdsMoves() const noexcept { return false; }  // Face::holdsMoves
   virtual void cancelDrag(PanelTarget& /*t*/) {}
   virtual bool onKey(const ui::KeyEvent& /*e*/, PanelTarget& /*t*/) { return false; }
   virtual bool onText(const ui::TextEvent& /*e*/, PanelTarget& /*t*/) { return false; }

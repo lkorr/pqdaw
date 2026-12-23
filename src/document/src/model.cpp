@@ -5,6 +5,7 @@
 #include <numeric>
 
 #include "checks.h"
+#include "pq/document/modules_lanes.h"
 #include "pq/tuning/mos_tuning.h"
 
 namespace pq::doc {
@@ -302,6 +303,10 @@ std::string_view atomDeviceName(const Device& d) noexcept {
   return isAtomDevice(d) ? std::string_view(d.patch).substr(kAtomDevicePrefix.size()) : std::string_view();
 }
 bool isValueDevice(const Device& d) noexcept { return d.patch == kValueDevice; }
+bool stereoValueBlock(const Device& d) noexcept {
+  const DeviceValue* s = isValueDevice(d) ? d.setting(kValueStereoSetting) : nullptr;
+  return s != nullptr && s->value == 1.0;
+}
 bool offAtZeroNow(const Device& d) noexcept {
   if (!isValueDevice(d)) return false;
   const DeviceValue* s = d.setting(kValueOffAtZeroSetting);
@@ -343,7 +348,11 @@ const Device* groupMixBlockOf(const Track& t, DeviceId group) noexcept {
 bool rangedValueBlock(const Device& d) noexcept {
   if (!isValueDevice(d)) return false;
   const DeviceValue* r = d.setting(kValueRangedSetting);
-  if (r == nullptr || r->value != 1.0) return false;
+  // BR22.I: a Matrix's Smear is one by its role: each lane's delay line is then as long as that lane can get (schedule.h
+  // "maxDelayFrames"), not as the longest lane's.
+  const DeviceValue* role = d.setting(kMatrixRoleSetting);
+  const bool smear = role != nullptr && role->value == static_cast<double>(MatrixRole::Smear);
+  if (!smear && (r == nullptr || r->value != 1.0)) return false;
   const dsp::Curve* c = d.curve(kValueParam);
   return c != nullptr && c->min < c->max && c->step <= 0.0 && c->mode == dsp::CurveMode::Clip && c->output == dsp::CurveOutput::None;
 }
@@ -1185,7 +1194,7 @@ const SampleRef* findSample(const Project& p, SampleId id) noexcept {
 }
 
 bool sameWireEnds(const WireList& a, const WireList& b) noexcept {
-  return &a == &b || std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const Wire& x, const Wire& y) {
+  return &a == &b || WireList::equal(a, b, [](const Wire& x, const Wire& y) {
            return x.id == y.id && x.from == y.from && x.to == y.to && x.law == y.law && x.normal == y.normal && x.chain == y.chain &&
                   x.bus == y.bus && x.noteSource == y.noteSource && x.mixer == y.mixer && x.recordInput == y.recordInput &&
                   x.mixerOut == y.mixerOut && x.single == y.single && x.param == y.param && x.port == y.port;
@@ -1204,9 +1213,7 @@ const NoteOutput* findNoteOutput(std::string_view port) noexcept {
 }
 
 const Wire* findWire(const Project& p, WireId id) noexcept {
-  const WireList& w = wiresOf(p);
-  const auto it = std::lower_bound(w.begin(), w.end(), id, [](const Wire& a, WireId b) { return a.id < b; });
-  return it != w.end() && it->id == id ? &*it : nullptr;
+  return wiresOf(p).find(id);
 }
 
 const Track* laneHome(const Project& p, const ParamRef& r) noexcept {
@@ -1237,7 +1244,7 @@ Snapshot makeDefaultProject(IdSource& ids, bool wireMaster) {
     w.id = ids.wire();
     w.noteSource = p->master->id;
     w.mixer = p->master->id;
-    p->wires = std::make_shared<const WireList>(WireList{std::move(w)});
+    p->wires = std::make_shared<const WireList>(WireVec{std::move(w)});
   }
   // GL.5: the Master groove, disabled (straight) until switched on; its fixed id (ids.h kMasterGrooveId).
   p->masterGroove = kMasterGrooveId;

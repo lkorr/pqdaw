@@ -130,6 +130,7 @@ struct CompileStats {
   bool quickTier = false;       // SW.J7: … whose new stage codes were compiled at the quick tier (CompileOptions::quickFirst),
   uint32_t quickProbeFallbacks = 0;  // … except these, compiled at the session's level (stack probes without
                                      // tierProbes, or SW.J8 a frame chain over kMaxStackBytes)
+  uint32_t slicedLoops = 0;       // per-sample loops that run several frames at once between events; fresh compiles only
 };
 
 // What the machine code is compiled for.

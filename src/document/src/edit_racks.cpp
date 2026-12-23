@@ -112,10 +112,11 @@ Status relay(Steps& k, IdSource& ids, DeviceId chain, const std::vector<DeviceId
              bool instrumentFirst, bool voiceChains) {
   const DeviceLoc loc = findDevice(k.doc(), chain);
   if (loc.track == nullptr) return notFound("chain not found");
-  std::vector<WireId> gone;
+  std::vector<Command> steps;
   for (const Wire& w : wiresOf(k.doc()))
-    if (seriesLink(*loc.track, chain, w)) gone.push_back(w.id);
-  for (const WireId w : gone) PQ_DOC_TRY(k.add(RemoveWire{w}));
+    if (seriesLink(*loc.track, chain, w)) steps.push_back(RemoveWire{w.id});
+  PQ_DOC_TRY(k.addAll(steps));
+  steps.clear();
   auto member = [&](RackRole role) -> DeviceId {
     for (const DevicePtr& d : findDevice(k.doc(), chain).track->devices)
       if (d->group == chain && rackRole(*d) == role && isGroupDevice(*d)) return d->id;
@@ -154,7 +155,7 @@ Status relay(Steps& k, IdSource& ids, DeviceId chain, const std::vector<DeviceId
         for (const DeviceId b : stages[i]) {
           Wire w = link(ids, a, prevIsIn ? kGroupInPort : kMainPort, b, kMainPort);
           if (!prevIsIn && static_cast<int32_t>(i) - 1 == voiceEnd && !voiceChains) w.single = true;
-          PQ_DOC_TRY(k.add(AddWire{std::move(w)}));
+          steps.push_back(AddWire{std::move(w)});
         }
     prev = stages[i];
     prevIsIn = false;
@@ -163,9 +164,9 @@ Status relay(Steps& k, IdSource& ids, DeviceId chain, const std::vector<DeviceId
     for (const DeviceId a : prev) {
       Wire w = link(ids, a, prevIsIn ? kGroupInPort : kMainPort, chain, kGroupOutPort);
       if (!prevIsIn && static_cast<int32_t>(stages.size()) - 1 == voiceEnd && !voiceChains) w.single = true;
-      PQ_DOC_TRY(k.add(AddWire{std::move(w)}));
+      steps.push_back(AddWire{std::move(w)});
     }
-  return ok();
+  return k.addAll(steps);
 }
 
 // Whether chain `c`'s first device is its instrument (an Instrument Rack's chain whose In feeds it).
@@ -933,9 +934,11 @@ EditResult groupDevices(const Project& p, IdSource& ids, std::span<const DeviceI
   for (const Stage& s : stages)
     for (const DeviceId d : s) PQ_DOC_TRY(detach(k, ids, nullptr, d));
   PQ_DOC_TRY(splice(k, ids, t.id, chain, static_cast<uint32_t>(at.front())));
+  std::vector<Command> into;
   for (const Stage& s : stages)
-    for (const DeviceId d : s) PQ_DOC_TRY(k.add(SetDeviceGroup{d, chain}));
-  for (const DeviceId d : controls) PQ_DOC_TRY(k.add(SetDeviceGroup{d, chain}));
+    for (const DeviceId d : s) into.push_back(SetDeviceGroup{d, chain});
+  for (const DeviceId d : controls) into.push_back(SetDeviceGroup{d, chain});
+  PQ_DOC_TRY(k.addAll(into));
   std::vector<DeviceId> firsts;
   for (const Stage& s : stages) firsts.push_back(s.front());
   PQ_DOC_TRY(relay(k, ids, chain, firsts, instrument, instrument, false));

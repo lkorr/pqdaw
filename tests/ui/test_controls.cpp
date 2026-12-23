@@ -639,6 +639,7 @@ TEST_CASE("drag box: a drag frame allocates nothing") {
       e.type = PointerType::Move;
       e.pos = {c.x, y};
       f.d.tree().dispatchPointer(e);
+      f.d.tree().deliverHeldMove();  // what the next frame does first (Widget::holdsMoves)
     }
   });
   CHECK(n == 0);

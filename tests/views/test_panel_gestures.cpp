@@ -238,6 +238,39 @@ TEST_CASE("panel gestures: map mode maps a leaf's and a group's knob alike (a ma
   }
 }
 
+TEST_CASE("panel gestures: a module knob's drag edits the document once per frame; the release keeps the last value, a lost window focus restores") {
+  Ui u;
+  const Ui::Knob k{u.drive, std::string(doc::kValueParam)};
+  size_t events = 0;
+  const doc::ListenerId sub = u.ctx.store().subscribe([&](const doc::StoreEvent&) { ++events; });
+  u.d.setHoldMoves(true);
+  const size_t h0 = u.history();
+  const Vec2 at = u.at(k);
+  u.d.move(at);
+  u.d.down(at);
+  u.d.step();
+  events = 0;
+  for (const float dy : {20.0f, 40.0f, 60.0f}) u.d.move({at.x, at.y - dy});
+  CHECK(events == 0);
+  u.d.step();
+  CHECK(events == 1);
+  const double v1 = u.stored(k);
+  CHECK(v1 > 0.5);
+  u.d.move({at.x, at.y - 70.0f});
+  u.d.up({at.x, at.y - 70.0f});  // no frame between
+  const double v2 = u.stored(k);
+  CHECK(v2 == doctest::Approx(v1 + 10.0 / 200.0));
+  CHECK(u.history() == h0 + 1);
+  u.d.step();
+  u.d.down(at);
+  u.d.move({at.x, at.y + 50.0f});
+  u.d.tree().cancelInteraction();  // (the window lost the focus: UiTree::cancelInteraction)
+  u.d.step();
+  CHECK(u.stored(k) == v2);
+  CHECK(u.history() == h0 + 1);
+  u.ctx.store().unsubscribe(sub);
+}
+
 TEST_CASE("panel gestures: detents (TX.detent) — a knob drag sticks at the Saturator's 0 dB and leaves it without a jump; "
           "Shift ignores it; a wheel notch across it lands on it — real dispatch") {
   Ui u;

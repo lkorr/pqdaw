@@ -9,6 +9,7 @@
 #include <immintrin.h>
 #include <numbers>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "fft_mixed.h"
@@ -293,6 +294,11 @@ struct FrameTableBuilder::Impl {
   void prepareTaps(const FrameBake& b);
   // Up to eight frames (null: none). `own`: each frame's bake, which differ in the value stage only (AQ.11: a sweep's).
   void bakeGroup(const FrameBake* own, Cd* const* fr);
+  // BR24: a group of at most four frames, its transforms filled with more of the decimated sequences.
+  template <uint32_t L, class Shape>
+  void bakeNarrow(bool direct, bool two, const Shape& shape);
+  bool wideOnly = false;      // tests: always eight frames a group
+  uint64_t transforms = 0;    // 2048-point Cd4 transforms the bakes ran
   void jumps(const FrameBake& b, const Cd* c);
   void levels(FrameTable& out, bool antiderivative);
   void edges(FrameTable& out);
@@ -555,12 +561,19 @@ void FrameTableBuilder::Impl::jumps(const FrameBake& b, const Cd* c) {
 // harmonics are Σ_b e^(−2πihb/M)·Y_b[h], Y_b the forward transform of its b-th decimated sequence (only h ≤ 1023 and
 // M − h are formed). Each sample's taps and interpolation weights are computed once for the eight frames, the value
 // stage runs on four frames per AVX2 register. (Before: two frames per scalar M-point transform pair.)
+// BR24, NARROW: a group of one to four frames (a Wavetable of one keyframe: every step of a fold drag) leaves lanes
+// empty. Those hold further decimated sequences of the same frames instead: L lanes of frames (1 or 2) times P = 4 / L
+// sequences b … b + P − 1, so R / P transform pairs do the work of R. A lane's arithmetic is the same in either place
+// and the sums over b keep their order: the same bits (bakeNarrow; tests/dsp/test_frame_table.cpp).
 void FrameTableBuilder::Impl::bakeGroup(const FrameBake* own, Cd* const* fr) {
   using detail::Cd4;
   const FrameBake& b = own[0];  // (its warp, sync and phase distortion are every frame's)
   prepareTaps(b);
   const uint32_t m = bakeM, g = kFrameTableGuard, n0 = kKeyframeCycle, R = m / n0;
   const bool two = mixB != 0.0;
+  uint32_t count = 0;
+  while (count < 8 && fr[count] != nullptr) ++count;
+  const uint32_t L = wideOnly || count > 4 ? 4u : count > 2 ? 2u : 1u;  // lanes of frames (R is a power of two ≥ 4)
   // No warp, sync or phase distortion (the value stage alone: fold, drive, bias): every read is at a grid phase, so
   // each decimated sequence is shaped and transformed straight from its inverse transform (at (n + ½)/M: no
   // interpolation, no M-point buffers).
@@ -577,8 +590,8 @@ void FrameTableBuilder::Impl::bakeGroup(const FrameBake* own, Cd* const* fr) {
   std::fill(bakeSpP.begin(), bakeSpP.end(), zero);
   std::fill(bakeSpN.begin(), bakeSpN.end(), zero);
   for (uint32_t lane = 0; lane < 4; ++lane) {
-    const Cd* ca = fr[2 * lane];
-    const Cd* cb = fr[2 * lane + 1];
+    const Cd* ca = fr[2 * (lane % L)];  // (narrow: the same frames in every lane)
+    const Cd* cb = fr[2 * (lane % L) + 1];
     if (!ca) continue;
     double* z0 = reinterpret_cast<double*>(&bakeSpP[0]);
     z0[lane] = ca[0].real();
@@ -600,8 +613,9 @@ void FrameTableBuilder::Impl::bakeGroup(const FrameBake* own, Cd* const* fr) {
     if (!fr[f]) continue;
     jumps(own[f], fr[f]);
     std::memcpy(corr8[f], corr, sizeof(corr));
-    for (uint32_t i = 0; i < numBp; ++i)
-      for (int q = 0; q < 4; ++q) piece8[i][q][slot(f)] = piece[i][q];
+    for (uint32_t k = f; k < 8; k += 2 * L)
+      for (uint32_t i = 0; i < numBp; ++i)
+        for (int q = 0; q < 4; ++q) piece8[i][q][slot(k)] = piece[i][q];
   }
   // 3. y = shape(read(x)) − C at (n + ½)/M in order of n, four frames per register, stored decimated: y(a·R + b) at
   // bakeY[b·2048 + a].
@@ -615,7 +629,8 @@ void FrameTableBuilder::Impl::bakeGroup(const FrameBake* own, Cd* const* fr) {
   {
     alignas(32) double c[11][8];
     for (uint32_t f = 0; f < 8; ++f) {
-      const ValueShape vs = valueShape(own[f].fold, own[f].drive, own[f].bias);
+      const FrameBake& o = own[f % (2 * L)];
+      const ValueShape vs = valueShape(o.fold, o.drive, o.bias);
       const double on = std::bit_cast<double>(~uint64_t{0});
       const double v[11] = {vs.bias,      vs.biasNorm, vs.offset, vs.centre,   vs.rest,
                             vs.fold.theta, vs.fold.norm, vs.gain, vs.gainNorm, vs.fold.theta != 0.0 ? on : 0.0,
@@ -677,7 +692,11 @@ void FrameTableBuilder::Impl::bakeGroup(const FrameBake* own, Cd* const* fr) {
       add(bakeAccN[h], cmul(dOut[n0 - h], std::conj(tw[h])));
     }
   };
-  if (direct) {
+  if (L < 4) {
+    if (L == 1) bakeNarrow<1>(direct, two, shape);
+    else bakeNarrow<2>(direct, two, shape);
+  } else if (direct) {
+    transforms += 2 * R;
     // Per b: x((a·R + b + ½)/M) from the spectrum twiddled by e^(2πih(b + ½)/M), shaped, transformed, accumulated.
     const double(*p)[8] = piece8[0];  // one piece (the breakpoint at 0)
     for (uint32_t bb = 0; bb < R; ++bb) {
@@ -704,6 +723,7 @@ void FrameTableBuilder::Impl::bakeGroup(const FrameBake* own, Cd* const* fr) {
       accumulate(tw);
     }
   } else {
+    transforms += 2 * R;
     // The cycles at M points: x(a·R + b) for each b from one inverse 2048-point transform.
     for (uint32_t bb = 0; bb < R; ++bb) {
       const Cd* tw = bakeTw.data() + static_cast<std::size_t>(bb) * kBins;  // e^(−2πih·bb/M)
@@ -776,6 +796,181 @@ void FrameTableBuilder::Impl::bakeGroup(const FrameBake* own, Cd* const* fr) {
       }
       fr[f][h] = y;
     }
+  }
+}
+
+// The transforms of a group in L lanes of frames (bakeGroup "NARROW"; its steps 3 and 4): lane l of a Cd4 is frame lane
+// l % L of the decimated sequence b0 + l / L. bakeSpP / bakeSpN and piece8 hold the frames repeated over the lanes; the
+// sums go to lanes 0 … L − 1 of bakeAccP / bakeAccN. shape: bakeGroup's value stage.
+template <uint32_t L, class Shape>
+void FrameTableBuilder::Impl::bakeNarrow(bool direct, bool two, const Shape& shape) {
+  using detail::Cd4;
+  constexpr uint32_t P = 4 / L, S = 2 * L;  // sequences per transform; doubles per stored sample (L real, L imaginary)
+  const uint32_t m = bakeM, g = kFrameTableGuard, n0 = kKeyframeCycle, R = m / n0;
+  const Cd4 zero{_mm256_setzero_pd(), _mm256_setzero_pd()};
+  const __m256d sign = _mm256_set1_pd(-0.0);
+  Cd4* dIn = buf4In.data();
+  Cd4* dOut = buf4Out.data();
+  transforms += 2 * (R / P);
+  // (bakeGroup's cmul with a twiddle per lane; conj: std::conj's.)
+  const auto cmul = [](const Cd4& z, const Cd4& t) {
+    return Cd4{_mm256_fmsub_pd(z.re, t.re, _mm256_mul_pd(z.im, t.im)), _mm256_fmadd_pd(z.re, t.im, _mm256_mul_pd(z.im, t.re))};
+  };
+  const auto conj = [&](const Cd4& z) { return Cd4{z.re, _mm256_xor_pd(z.im, sign)}; };
+  // The twiddles e^(−2πihb/M) of the four lanes' sequences, at h.
+  const Cd* row[4]{};
+  const auto rows = [&](uint32_t b0) {
+    for (uint32_t l = 0; l < 4; ++l) row[l] = bakeTw.data() + static_cast<std::size_t>(b0 + l / L) * kBins;
+  };
+  const auto tw = [&](uint32_t h) {
+    const auto at = [&](uint32_t l) { return _mm_loadu_pd(reinterpret_cast<const double*>(row[l] + h)); };
+    const __m256d a = _mm256_set_m128d(at(2), at(0)), b = _mm256_set_m128d(at(3), at(1));
+    return Cd4{_mm256_unpacklo_pd(a, b), _mm256_unpackhi_pd(a, b)};
+  };
+  // a += each sequence's part of v, in the order of b.
+  const auto addLanes = [](__m256d& a, __m256d v) {
+    __m128d s = _mm256_castpd256_pd128(a);
+    const __m128d lo = _mm256_castpd256_pd128(v), hi = _mm256_extractf128_pd(v, 1);
+    if constexpr (L == 2) {
+      s = _mm_add_pd(_mm_add_pd(s, lo), hi);
+    } else {
+      s = _mm_add_sd(_mm_add_sd(s, lo), _mm_unpackhi_pd(lo, lo));
+      s = _mm_add_sd(_mm_add_sd(s, hi), _mm_unpackhi_pd(hi, hi));
+    }
+    a = _mm256_zextpd128_pd256(s);
+  };
+  const auto add = [&](Cd4& a, const Cd4& v) {
+    addLanes(a.re, v.re);
+    addLanes(a.im, v.im);
+  };
+  const auto accumulate = [&] {
+    add(bakeAccP[0], dOut[0]);
+    for (uint32_t h = 1; h < kBins; ++h) {
+      const Cd4 t = tw(h);
+      add(bakeAccP[h], cmul(dOut[h], t));
+      add(bakeAccN[h], cmul(dOut[n0 - h], conj(t)));
+    }
+  };
+  const auto cubicOf = [](const __m256d* c, __m256d u) {
+    return _mm256_fmadd_pd(_mm256_fmadd_pd(_mm256_fmadd_pd(c[3], u, c[2]), u, c[1]), u, c[0]);
+  };
+  if (direct) {
+    __m256d c[2][4];  // one piece (the breakpoint at 0)
+    for (int o = 0; o < 2; ++o)
+      for (int q = 0; q < 4; ++q) c[o][q] = _mm256_load_pd(piece8[0][q] + 4 * o);
+    const __m256d half = _mm256_set1_pd(0.5), md = _mm256_set1_pd(m), at0 = _mm256_set1_pd(bp[0]);
+    for (uint32_t b0 = 0; b0 < R; b0 += P) {
+      rows(b0);
+      dIn[0] = bakeSpP[0];
+      dIn[n0 / 2] = zero;
+      for (uint32_t h = 1; h < kBins; ++h) {
+        // conj(tw)·e^(iπh/M), as std::complex multiplies (no fused operation).
+        const Cd4 w = conj(tw(h));
+        const __m256d hr = _mm256_set1_pd(bakeHalf[h].real()), hi = _mm256_set1_pd(bakeHalf[h].imag());
+        const Cd4 t{_mm256_sub_pd(_mm256_mul_pd(w.re, hr), _mm256_mul_pd(w.im, hi)),
+                    _mm256_add_pd(_mm256_mul_pd(w.re, hi), _mm256_mul_pd(w.im, hr))};
+        dIn[h] = cmul(bakeSpP[h], t);
+        dIn[n0 - h] = cmul(bakeSpN[h], conj(t));
+      }
+      fftCycle.inverse(dIn, dOut);
+      const __m256d b = _mm256_set_pd(b0 + 3 / L, b0 + 2 / L, b0 + 1 / L, b0);
+      for (uint32_t a = 0; a < n0; ++a) {
+        const __m256d n = _mm256_add_pd(_mm256_set1_pd(static_cast<double>(a) * R), b);
+        const __m256d u = _mm256_sub_pd(_mm256_div_pd(_mm256_add_pd(n, half), md), at0);
+        dIn[a] = Cd4{_mm256_sub_pd(shape(dOut[a].re, 0), cubicOf(c[0], u)),
+                     _mm256_sub_pd(shape(dOut[a].im, 1), cubicOf(c[1], u))};
+      }
+      fftCycle.forward(dIn, dOut);
+      accumulate();
+    }
+    return;
+  }
+  // The cycles at M points, S doubles a sample, and the wrap guards.
+  double* x = reinterpret_cast<double*>(bake4X.data());
+  for (uint32_t b0 = 0; b0 < R; b0 += P) {
+    rows(b0);
+    dIn[0] = bakeSpP[0];
+    dIn[n0 / 2] = zero;
+    for (uint32_t h = 1; h < kBins; ++h) {
+      const Cd4 t = tw(h);
+      dIn[h] = cmul(bakeSpP[h], conj(t));
+      dIn[n0 - h] = cmul(bakeSpN[h], t);
+    }
+    fftCycle.inverse(dIn, dOut);
+    for (uint32_t a = 0; a < n0; ++a) {
+      __m256d p = dOut[a].re, q = dOut[a].im;
+      if constexpr (L == 1) {
+        const __m256d lo = _mm256_unpacklo_pd(p, q), hi = _mm256_unpackhi_pd(p, q);
+        p = lo, q = hi;
+      }
+      double* to = x + static_cast<std::size_t>(g + a * R + b0) * S;
+      _mm256_storeu_pd(to, _mm256_permute2f128_pd(p, q, 0x20));
+      _mm256_storeu_pd(to + 4, _mm256_permute2f128_pd(p, q, 0x31));
+    }
+  }
+  std::memcpy(x, x + static_cast<std::size_t>(m) * S, sizeof(double) * g * S);
+  std::memcpy(x + static_cast<std::size_t>(g + m) * S, x + static_cast<std::size_t>(g) * S, sizeof(double) * g * S);
+  // The interpolated read of one sample (its L real, L imaginary parts), P consecutive samples to a Cd4.
+  using One = std::conditional_t<L == 1, __m128d, __m256d>;
+  const auto read = [&](double pos) {
+    const double fi = std::floor(pos);
+    double w[6];
+    interpWeights(pos - fi, w);
+    const double* y = x + (static_cast<int64_t>(fi) + g - 2) * static_cast<int64_t>(S);
+    if constexpr (L == 1) {
+      __m128d v = _mm_mul_pd(_mm_set1_pd(w[0]), _mm_loadu_pd(y));
+      for (int k = 1; k < 6; ++k) v = _mm_fmadd_pd(_mm_set1_pd(w[k]), _mm_loadu_pd(y + S * k), v);
+      return v;
+    } else {
+      __m256d v = _mm256_mul_pd(_mm256_set1_pd(w[0]), _mm256_loadu_pd(y));
+      for (int k = 1; k < 6; ++k) v = _mm256_fmadd_pd(_mm256_set1_pd(w[k]), _mm256_loadu_pd(y + S * k), v);
+      return v;
+    }
+  };
+  Cd4* ys = bakeY.data();
+  uint32_t pc = 0;
+  for (uint32_t n = 0; n < m; n += P) {
+    One v[P];
+    alignas(32) double u[4];
+    uint32_t pcs[P];
+    for (uint32_t k = 0; k < P; ++k) {
+      const double phi = (n + k + 0.5) / m;
+      while (pc + 1 < numBp && phi >= bp[pc + 1]) ++pc;
+      pcs[k] = pc;
+      for (uint32_t l = 0; l < L; ++l) u[k * L + l] = phi - bp[pc];
+      v[k] = read(tapPos[0][n + k]);
+      if (two) {
+        const One vb = read(tapPos[1][n + k]);
+        if constexpr (L == 1) v[k] = _mm_fmadd_pd(vb, _mm_set1_pd(mixB), _mm_mul_pd(v[k], _mm_set1_pd(1.0 - mixB)));
+        else v[k] = _mm256_fmadd_pd(vb, _mm256_set1_pd(mixB), _mm256_mul_pd(v[k], _mm256_set1_pd(1.0 - mixB)));
+      }
+    }
+    __m256d lo, hi;
+    if constexpr (L == 1) {
+      const __m256d a = _mm256_set_m128d(v[2], v[0]), b = _mm256_set_m128d(v[3], v[1]);
+      lo = _mm256_unpacklo_pd(a, b), hi = _mm256_unpackhi_pd(a, b);
+    } else {
+      lo = _mm256_permute2f128_pd(v[0], v[1], 0x20), hi = _mm256_permute2f128_pd(v[0], v[1], 0x31);
+    }
+    __m256d c[2][4];
+    if (pcs[0] == pc) {
+      for (int o = 0; o < 2; ++o)
+        for (int q = 0; q < 4; ++q) c[o][q] = _mm256_load_pd(piece8[pc][q] + 4 * o);
+    } else {  // a breakpoint among them
+      for (int o = 0; o < 2; ++o)
+        for (int q = 0; q < 4; ++q) {
+          const auto at = [&](uint32_t l) { return piece8[pcs[l / L]][q][4 * o + l]; };
+          c[o][q] = _mm256_set_pd(at(3), at(2), at(1), at(0));
+        }
+    }
+    const __m256d uu = _mm256_load_pd(u);
+    ys[static_cast<std::size_t>(n % R / P) * n0 + n / R] =
+        Cd4{_mm256_sub_pd(shape(lo, 0), cubicOf(c[0], uu)), _mm256_sub_pd(shape(hi, 1), cubicOf(c[1], uu))};
+  }
+  for (uint32_t b0 = 0; b0 < R; b0 += P) {
+    rows(b0);
+    fftCycle.forward(ys + static_cast<std::size_t>(b0 / P) * n0, dOut);
+    accumulate();
   }
 }
 
@@ -1117,6 +1312,9 @@ std::span<const std::complex<double>> FrameTableBuilder::frameSpectrum(uint32_t 
 }
 
 uint32_t FrameTableBuilder::frames() const noexcept { return impl_->lastFrames; }
+
+void FrameTableBuilder::bakeWideOnly(bool on) noexcept { impl_->wideOnly = on; }
+uint64_t FrameTableBuilder::bakeTransforms() const noexcept { return impl_->transforms; }
 
 void FrameTableBuilder::releaseLargeArenas() noexcept {
   Impl& i = *impl_;
