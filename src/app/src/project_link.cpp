@@ -3179,7 +3179,8 @@ ProjectLink::JitPublish ProjectLink::publishJit(const std::shared_ptr<const grap
   std::erase(jitHeld_, sc);
   if (std::find(jitLive_.begin(), jitLive_.end(), sc) == jitLive_.end()) jitLive_.push_back(sc);
   std::erase(jitFirst_, sc);
-  (first ? jitFirst_ : jitDone_).push_back(sc);
+  // (BR22.P: a parked first image whose refinement failed meanwhile: nothing better comes, so it counts as done)
+  if (std::find(jitDone_.begin(), jitDone_.end(), sc) == jitDone_.end()) (first ? jitFirst_ : jitDone_).push_back(sc);
   count([&](JitStats& st) {
     if (refine) ++st.refined;
     else ++st.published, st.firstImages += first ? 1 : 0;
@@ -3296,6 +3297,12 @@ void ProjectLink::deliverJit(void* self, const engine::BackgroundJob& job, Resul
     {
       std::lock_guard lock(link.compileMutex_);
       const JitPublish r = link.publishJit(job.schedule, job.first, job.refine, img.value());
+      if (r == JitPublish::Published && job.refine) {
+        // BR22.P: its quick first image may still be parked (the output stopped, or a full queue, when that one came):
+        // published by the next drain, it would replace this final one for good.
+        const size_t n = std::erase_if(link.parked_, [&](const ParkedJit& p) { return p.schedule == job.schedule; });
+        if (n != 0) count([&](JitStats& st) { st.superseded += n; });
+      }
       if (r == JitPublish::Published || r == JitPublish::Failed) return;
       if (r == JitPublish::Stale || link.jitWorker_->stopping()) break;
       if (!link.deferred_.empty() || link.engine_->audioStopped() || nowSeconds() >= deadline) {
@@ -3325,6 +3332,38 @@ uint32_t ProjectLink::quickTierUnits() {
   for (uint32_t u = 0; u < compiler_->numUnits(); ++u)
     n += std::find(jitFirst_.begin(), jitFirst_.end(), compiler_->unit(u).schedule) != jitFirst_.end() ? 1u : 0u;
   return n;
+}
+
+std::string ProjectLink::jitStateText() {
+  std::lock_guard lock(compileMutex_);
+  if (jit_ == nullptr) return "no JIT";
+  const engine::BackgroundCompiler::Pending p = jit_->pending();
+  const JitStats js = jitStats();
+  const engine::ProjectProgram* program = engine_->program();
+  std::string s = "queue " + std::to_string(p.queued.size()) + ", running " + std::to_string(p.running.size()) + ", parked " +
+                  std::to_string(parked_.size()) + ", deferred results " + std::to_string(deferred_.size()) + ", output " +
+                  (engine_->audioStopped() ? "stopped" : "running") + ", topology " +
+                  (program != nullptr && program->topologyPending() ? "pending" : "taken") +
+                  (continueNone_ ? ", the last compile failed or a Reset waits (no image is taken)" : "") + "; published " +
+                  std::to_string(js.published) + " (" + std::to_string(js.firstImages) + " first), refined " +
+                  std::to_string(js.refined) + ", stale " + std::to_string(js.stale) + " + " + std::to_string(js.refineStale) +
+                  ", superseded " + std::to_string(js.superseded) + ", errors " + std::to_string(js.errors) + " + " + std::to_string(js.refineErrors);
+  for (const auto& r : p.running)
+    s += "; a " + std::string(r.refine ? "final" : "first") + " build has run for " + std::to_string(r.seconds) + " s" +
+         (compiler_->unitOf(r.schedule) == engine::kNoUnit ? " (for a unit that has moved on)" : "");
+  for (uint32_t u = 0; u < compiler_->numUnits(); ++u) {
+    const auto& sc = compiler_->unit(u).schedule;
+    auto in = [&](const auto& list) { return std::find(list.begin(), list.end(), sc) != list.end(); };
+    if (in(jitDone_)) continue;
+    s += "; unit " + std::to_string(u) + " (tracks";
+    for (const uint32_t id : compiler_->unit(u).memberIds) s += " " + std::to_string(id);
+    s += in(jitFirst_) ? ") in the quick tier" : ") interpreted";
+    const bool queued = std::find(p.queued.begin(), p.queued.end(), sc.get()) != p.queued.end();
+    const bool running = std::any_of(p.running.begin(), p.running.end(), [&](const auto& r) { return r.schedule == sc.get(); });
+    const bool parked = std::any_of(parked_.begin(), parked_.end(), [&](const ParkedJit& k) { return k.schedule == sc; });
+    s += running ? ", its build runs" : queued ? ", its build is queued" : parked ? ", its image is parked" : ", NOTHING is on its way";
+  }
+  return s;
 }
 
 JitStats ProjectLink::jitStats() const {

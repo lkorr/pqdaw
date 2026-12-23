@@ -25,6 +25,7 @@
 #include "pq/document/edit_panels.h"
 #include "pq/document/lower.h"
 #include "pq/engine/null_device.h"
+#include "pq/jit/compiler.h"
 
 using namespace pq;
 using namespace pq::doc;
@@ -466,4 +467,87 @@ TEST_CASE("M3: a polyphony change (a topology rebuild) keeps the JIT image playi
   CHECK(d.interpretedBlocks == 0);  // from the old unit's JIT image straight to the new unit's
   CHECK(l.stats().compileErrors == 0);
   CHECK(l.jitStats().errors == 0);
+}
+
+// BR22.P (the engine fuzz's "the JIT did not settle"): a unit's quick-tier image was parked (the output stopped, a new
+// topology not taken yet); the output came back and the final image was published at once by its worker, before anything
+// drained the parked one, which then replaced the final image: the unit stayed in the quick tier for good. The order is
+// forced here: parked, room again, final published, parked drained.
+TEST_CASE("BR22.P: a parked quick-tier image never replaces the final image published before it") {
+  struct Tiers {  // the tiered JIT, each tier behind a gate
+    engine::UnitBackend inner;
+    Gate quickGate, finalGate;
+    std::atomic<uint32_t> firsts{0}, finals{0};
+    static Result<std::unique_ptr<engine::ProgramImage>> quick(void* self, const graph::Schedule& s, uint32_t maxBlock,
+                                                               uint32_t groups, const engine::Resources* res, bool* refine) {
+      auto& t = *static_cast<Tiers*>(self);
+      Gate::wait(&t.quickGate);
+      auto r = t.inner.quick(t.inner.user, s, maxBlock, groups, res, refine);
+      if (*refine) ++t.firsts;
+      return r;
+    }
+    static Result<std::unique_ptr<engine::ProgramImage>> final(void* self, const graph::Schedule& s, uint32_t maxBlock,
+                                                               uint32_t groups, const engine::Resources* res) {
+      auto& t = *static_cast<Tiers*>(self);
+      ++t.finals;
+      Gate::wait(&t.finalGate);
+      return t.inner.fn(t.inner.user, s, maxBlock, groups, res);
+    }
+  };
+  playback_fixture::Fixture f;
+  jit::CompilerConfig jc;
+  jc.tierInstructions = 1;  // every unit has a quick tier
+  auto compiler = jit::Compiler::create(jc);
+  REQUIRE(compiler.ok());
+  Tiers tiers;
+  tiers.inner = compile::jitUnitBackend(compiler.value().get(), true);
+  LinkConfig c;
+  c.compileThread = false;  // nothing drains but flush() / waitForJit()
+  c.sleepAfterMs = 0.0f;
+  c.jit = true;
+  c.jitThreads = 1;  // every first image, then every final one
+  c.interpretBudget = 0.0f;
+  c.jitBackend = engine::UnitBackend{&Tiers::final, &tiers, &Tiers::quick};
+  auto made = ProjectLink::create(c, f.snap());
+  REQUIRE(made.ok());
+  ProjectLink& l = *made.value();
+  const ListenerId sub = f.store.subscribe([&](const StoreEvent& e) { l.onDocumentChange(e); });
+  Player p(l);
+  p.run(4);
+  l.engine().audioOffline();
+  REQUIRE(f.store.dispatch(RemoveTrack{f.muted}).ok());  // a new topology, which the stopped output does not take
+  l.flush();
+  REQUIRE(l.engine().program()->topologyPending());
+  tiers.quickGate.release();
+  {
+    std::unique_lock lock(tiers.finalGate.m);
+    REQUIRE(tiers.finalGate.cv.wait_for(lock, std::chrono::seconds(120), [&] { return tiers.finalGate.waiting >= 1; }));
+  }
+  CHECK(l.stats().parkedJit >= 1);
+  l.engine().audioOnline();
+  p.run(8);  // the topology plays: every unit has room
+  REQUIRE_FALSE(l.engine().program()->topologyPending());
+  tiers.finalGate.release();
+  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(120);
+  auto finalsIn = [&] {
+    const app::JitStats js = l.jitStats();
+    return js.refined + js.refineStale + js.refineErrors >= tiers.firsts.load();
+  };
+  while (!finalsIn() && std::chrono::steady_clock::now() < end) {
+    p.run(1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  REQUIRE(finalsIn());
+  REQUIRE(l.waitForJit(120.0));  // drains what is parked
+  p.run(8);
+  CHECK(l.waitForJit(120.0));
+  CHECK(l.quickTierUnits() == 0);
+  const app::JitStats js = l.jitStats();
+  CHECK(js.refined >= 1);
+  CHECK(js.superseded >= 1);  // the order this test is about happened
+  CHECK(js.errors == 0);
+  CHECK(js.refineErrors == 0);
+  MESSAGE(l.stats().parkedJit << " parked, " << js.firstImages << " first images published, " << js.refined << " refined, "
+                              << js.superseded << " superseded, " << l.quickTierUnits() << " units in the quick tier");
+  f.store.unsubscribe(sub);
 }
