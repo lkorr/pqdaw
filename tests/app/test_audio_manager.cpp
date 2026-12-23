@@ -364,6 +364,7 @@ TEST_CASE("settings: the view prefs section (T4.15) round-trips next to the audi
   v.midiExportMode = doc::MidiExportMode::Degrees;  // MF.3: the clip menu's last Export MIDI mode
   v.floatingClipEditor = true;  // PR.1: the clip editor Floating, and its window's place
   v.clipWindowX = 120.0f, v.clipWindowY = 300.0f, v.clipWindowW = 880.0f, v.clipWindowH = 410.0f;
+  v.sampleWindow = true, v.sampleWindowW = 900.0f, v.sampleWindowH = 340.0f;  // ZW.1
   v.circuitMode = views::CircuitMode::TrackRow;  // CW.1, CI.1
   v.circuitPinMixers = true;  // CI.3
   v.circuitWindowX = 400.0f, v.circuitWindowY = 90.0f, v.circuitWindowW = 760.0f, v.circuitWindowH = 520.0f;

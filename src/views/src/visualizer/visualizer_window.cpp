@@ -8,6 +8,7 @@
 #include "pq/views/arrangement/arrangement.h"
 #include "pq/views/shell/shell.h"
 #include "pq/views/visualizer.h"
+#include "eq_brush_tool.h"
 #include "eq_lines.h"
 #include "pq/document/paint_eq.h"
 #include "response_card.h"
@@ -255,6 +256,10 @@ void VisualizerWindow::closed() {
   eqSub_ = {}, handSub_ = {};
   print_->setTool(nullptr);
   lines_->setTarget({});
+  brush_->setTarget({});
+  brush_->finish();
+  if (observing_ != nullptr) observing_->removeObserver(this);
+  observing_ = nullptr;
   port_.changed = nullptr;
   updateLooking();
   docSub_ = {};
@@ -263,6 +268,20 @@ void VisualizerWindow::closed() {
 void VisualizerWindow::updateLooking() {
   const bool on = open_ && (placed(*stereo_) || placed(*print_));
   if (std::exchange(looking_, on) != on) port_.look(on);
+}
+
+void VisualizerWindow::onFrame(double now) {
+  brush_->turn(now);  // (strokes that were let go: some of the work on them; it asks for the next frame as long as there are any)
+}
+
+// A press anywhere but on the picture that is being painted on, in the whole application: whatever it does works on a document that
+// has all the strokes in it, as a command does (doc::LateEdits; ViewContext's actions). The next stroke does not wait for them.
+void VisualizerWindow::onPointerDown(Vec2 at) {
+  if (brush_->waiting() == 0) return;
+  if (tools_->mode() == PlotMode::EqBrush)
+    for (const Widget* w = tree()->hitTest(at); w != nullptr; w = w->parent())
+      if (w == print_) return;
+  (void)ctx_.settledDoc();
 }
 
 bool VisualizerWindow::shown(View v) const noexcept { return v == View::Stereo ? stereo_->visible() : print_->visible(); }
@@ -298,11 +317,20 @@ void VisualizerWindow::addTools() {
     choose(lines_->target());
     applyTool();
   };
-  tools_->setOffered(PlotMode::EqBrush, false);  // VS.5: its tool in applyTool(), and this line goes
+  brush_ = std::make_unique<EqBrushTool>(ctx_, *tools_);
+  brush_->turnWanted = [this] {
+    requestFrame();
+    if (observing_ == nullptr && tree() != nullptr) (observing_ = tree())->addObserver(this);
+  };
+  brush_->onEq = [this](const doc::PaintTarget& t) {
+    choose(t);
+    applyTool();
+  };
   tools_->onMode = [this](PlotMode) { applyTool(); };
   tools_->onEq = [this](Vec2 at) { openEqMenu(at); };
   tools_->onSettings = [this](ToolStrip::Phase p) {
     if (tools_->mode() == PlotMode::EqLine) lines_->settingsTurned(p);
+    if (tools_->mode() == PlotMode::EqBrush) brush_->settingsTurned(p);
     if (p != ToolStrip::Phase::End) return;
     remember();
     // Turned with the mouse: the keys are the spectrogram's again (Delete takes the selected line away; in the control it
@@ -312,6 +340,7 @@ void VisualizerWindow::addTools() {
   eqSub_ = ctx_.subscribe([this](const doc::StoreEvent& e) {
     if (e.kind == doc::StoreEventKind::Reset) chosen_.clear();
     lines_->documentChanged();
+    brush_->documentChanged();
     applyTool();  // (frozen, a first instrument, another EQ at the end)
     if (listed() && eqs_.moved(*ctx_.doc(), ctx_.automationOverrides())) applySources();
   });
@@ -337,9 +366,10 @@ void VisualizerWindow::applyTool() {
   const std::string refusal = t.track.valid() ? doc::paintRefusal(*ctx_.doc(), t) : on_.refusal;
   tools_->setEq(eqText(t, refusal));
   tools_->setRefusal(refusal);
-  const bool line = tools_->mode() == PlotMode::EqLine;
+  const bool line = tools_->mode() == PlotMode::EqLine, brush = tools_->mode() == PlotMode::EqBrush;
   lines_->setTarget(line ? t : doc::PaintTarget{});
-  PlotTool* tool = line ? lines_.get() : nullptr;
+  brush_->setTarget(brush ? t : doc::PaintTarget{});
+  PlotTool* tool = line ? static_cast<PlotTool*>(lines_.get()) : brush ? brush_.get() : nullptr;
   if (tool != nullptr) tool->previewChanged = [this] { applySources(); };
   print_->setTool(tool);
 }
@@ -521,15 +551,16 @@ void VisualizerWindow::refresh() {
   solo_ = soloed();
   bool cut = false;
   shown_ = shownSources(all, solo_, pick_, &cut);
-  if (lines_->holding()) {
-    // Something else is drawn on under a line that is held: its gesture ends before anything here is made of the new state.
+  if (lines_->holding() || brush_->holding()) {
+    // Something else is drawn on under a line or a stroke that is held: its gesture ends before anything here is made of the new state.
     // That is an edit itself, and what was done elsewhere since the press goes with it (a solo): what is shown is read again.
     std::vector<uint32_t> drawn = shown_;
     if (pick_.only().valid()) std::erase_if(drawn, [&](uint32_t i) { return all[i].track != pick_.only(); });
     const PaintedOn now = paintedOn(all, drawn.empty() ? shown_ : drawn, master_ && !pick_.only().valid());
     const doc::TrackId track = now.what == PaintedOn::What::Master ? (ctx_.doc()->master ? ctx_.doc()->master->id : doc::TrackId{}) : now.track;
-    if (track != lines_->target().track) {
+    if (track != (lines_->holding() ? lines_->target() : brush_->target()).track) {
       (void)lines_->cancel();
+      (void)brush_->cancel();
       refresh();
       return;
     }

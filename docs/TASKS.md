@@ -1422,12 +1422,13 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **VS.2 👁 The window: sources in their colours, stereo image over spectrogram, the source rule, stopped = the start marker's picture**
 - [x] **VS.3 👁 Highlight a region: share per track** *(merged 3e3c2146c with accurate widths and the Response card; Print Song dropped by the user 2026-12-22)*
 - [x] **VS.4 👁 EQ line mode: static bands on a spawned EQ, the picture follows at once** *(merged 2026-12-23)*
-- [ ] **VS.5 👁 EQ brush mode: painted area → bells with frequency / gain / Q automation, strokes stay editable**
+- [x] **VS.5 👁 EQ brush mode: painted area → bells with frequency / gain / Q automation, strokes stay editable** *(merged 2026-12-23)*
 - [ ] **VS.6 Multiband Compressor module**
 - [ ] **VS.7 👁 Threshold planes in the waterfall; compression bands on the spectrogram**
 - [ ] **VS.8 Spectral Compressor: engine and module (experiment, compared with VS.6)**
 - [ ] **VS.9 👁 Its lines drawn over frequency; the threshold sheet and the removed sound in the waterfall**
 - [ ] **VS.4b 👁 One EQ, edited in two places: paint on what is shown (track, group, master), EQ button in the highlight card and on the EQ** *(merged 2026-12-23 but for the button on the EQ, which comes with VS.11)*
+- [ ] **VS.5b EQ bands that rest at 0 dB cost nothing**: 32 brush bands with lanes cost 0.7 - 0.9 % of a core outside their strokes; the EQ kernel should skip a band whose gain rests at 0 dB, without a click when it wakes. After VS.11, which changes the same kernel.
 - [ ] **VS.10 👁 One view that turns: spectrogram (flat), waterfall, spectrum (front)**
 - [ ] **VS.11 Dynamic EQ bands: Static | Dynamic per line, threshold, sidechain** (VS.6 - VS.9 wait: user 2026-12-22)
 - [ ] **VS.12 👁 Separate | Summed: the real sum of a group or the master, coloured by who is in it**
@@ -1443,3 +1444,22 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [ ] **GR.15 Grooves move automation only when asked** (user 2026-12-22): "Automation Too" stays in the groove window, off by default (GrooveSection::warpsAutomation false; the file says when it is on); automation is drawn and edited at its written place either way
 - [ ] **AQ.26 An edit copies the whole cable list into its undo step** (0.6 - 0.8 MB, 0.15 - 0.3 ms per move of a depth drag): an immutable list in chunks. Project::wires is read as a plain vector in many places; freeze_service.cpp sorts wire pointers by address
 - [ ] **AQ Open findings of the audit** (28, docs/reviews/AQ.md, each with where / effect / fix)
+
+
+## ZW · Sample window: the audio clip panel, magnified under the clip (user 2026-12-22; plan docs/plans/ZW.md)
+- [x] ZW.1 👁 Sample Editor: Docked | Zoom; the panel in a window under the clip, the lens, part of a clip dimmed
+- [x] ZW.2 👁 Several clips: the cards alone, ranges, one undo step per change for all
+- [ ] ZW.3 Warp markers of several clips of the same length (only if asked)
+
+## TB · Project tabs: several projects open, switching stops playback, copy between them (user 2026-12-22; plan docs/plans/TB.md; after AQ-merge and AF.2)
+- [ ] TB.1 Paste guard: a clipboard from another project is refused until TB.9 / TB.10; copied plugins keep their state
+- [ ] TB.2 AudioOutput::swapEngine: another engine under the running stream
+- [ ] TB.3 ShellApp split into the app and one ProjectTab, no change in behaviour
+- [ ] TB.4 Several links in one process: a session folder each, park / unpark
+- [ ] TB.5 Open, switch, close; prompts; audio, MIDI, preferences follow the front tab
+- [ ] TB.6 👁 Tab strip after Help; a dropped project opens in a tab
+- [ ] TB.7 Recovery of several documents
+- [ ] TB.8 One sample memory budget
+- [ ] TB.9 Paste blocks, devices and racks across projects
+- [ ] TB.10 Paste clips, notes, grooves and panel elements across projects
+- [ ] TB.11 Measure: switch time, idle CPU, memory per tab

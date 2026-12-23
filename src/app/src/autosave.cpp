@@ -182,11 +182,12 @@ double Autosaver::tick(views::ViewContext& ctx, double now) {
   const double due = std::max(std::min(lastChange_ + policy_.quietSeconds, dirtySince_ + policy_.maxSeconds), retryAt_);
   if (now < due) return due - now;
   revWritten_ = rev;
-  submit(cur, ctx.store().view(), metaOf(ctx), ctx.capturePluginStates());  // VP.4b: the plugins' states now
+  submit(ctx.settledDoc(), ctx.store().view(), metaOf(ctx), ctx.capturePluginStates());  // VS.5; VP.4b: the plugins' states now
   return kOutcomePollSeconds;  // L1: back for its outcome
 }
 
 Result<bool> Autosaver::saveNow(views::ViewContext& ctx) {
+  (void)ctx.settledDoc();  // VS.5: strokes that are still being worked out too, some 0.2 s: what was painted is an unsaved change
   if (ctx.doc() == ctx.savedSnapshot() && !ctx.pluginStateDirty()) return false;
   recovery_ = ctx.heldRecovery();
   revWritten_ = ctx.pluginStateRev();

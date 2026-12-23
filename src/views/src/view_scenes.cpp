@@ -1964,6 +1964,50 @@ Status setupClipMenu(Shell& shell, bool beats) {
   return Ok{};
 }
 
+// ZW.1 / ZW.2: the sample window (the preference Zoom) under the first Drums clip (Beats); `Part`: a drag over the
+// middle half of its bar; `Several`: that clip, the one after it and Vox. The scene's frames run the lens out.
+enum class SampleWindowScene : uint8_t { One, Part, Several };
+Status setupSampleWindow(Shell& shell, SampleWindowScene what) {
+  ArrangementView* a = arrangementOf(shell);
+  if (!a) return Error{ErrorCode::NotFound, "arrangement view not installed", {}};
+  ViewContext& ctx = shell.context();
+  ViewPrefs p = ctx.viewPrefs();
+  p.sampleWindow = true;
+  ctx.setViewPrefs(p);
+  a->setTimeView(-0.1 * static_cast<double>(kTicksPerWhole), 210.0 / static_cast<double>(kTicksPerWhole));
+  std::vector<doc::ClipRef> refs;
+  doc::forEachTrack(*ctx.doc(), [&](const doc::Track& t, const doc::Track*) {
+    for (size_t i = 0; i < t.clips.size() && i < 2; ++i)
+      if (t.clips[i].isAudio() && (t.name == "Drums" || t.name == "Vox")) refs.push_back({t.id, t.clips[i].id});
+  });
+  if (refs.size() < 3) return Error{ErrorCode::NotFound, "sample-window: needs the audio fixture", {}};
+  auto e = doc::ops::setWarpMode(*ctx.doc(), std::span<const doc::ClipRef>(refs.data(), 1), doc::AudioWarp::Beats);
+  if (!e) return e.error();
+  if (Status st = ctx.store().dispatch(e->command); !st) return st;
+  shell.tree().layoutNow();
+  if (what == SampleWindowScene::Part) {
+    const ui::IRect box = a->clipRect(refs[0]);
+    const float y = static_cast<float>(box.y + box.h * 2 / 3);
+    ui::PointerEvent ev;
+    ev.pos = {a->xOfTick(0.25 * static_cast<double>(kTicksPerWhole)), y};
+    ev.type = ui::PointerType::Down;
+    ev.button = ui::PointerButton::Left;
+    ev.clickCount = 1;
+    (void)shell.tree().dispatchPointer(ev);
+    ev.pos = {a->xOfTick(0.75 * static_cast<double>(kTicksPerWhole)), y};
+    ev.type = ui::PointerType::Move;
+    ev.button = ui::PointerButton::None;
+    (void)shell.tree().dispatchPointer(ev);
+    ev.type = ui::PointerType::Up;
+    ev.button = ui::PointerButton::Left;
+    (void)shell.tree().dispatchPointer(ev);
+  } else {
+    a->selectClips(std::span<const doc::ClipRef>(refs.data(), what == SampleWindowScene::Several ? 3 : 1), false);
+  }
+  shell.tree().layoutNow();
+  return Ok{};
+}
+
 // SX.4: rendered waveforms (tests/views/fixtures/audio; needs the app's clip renderer, setSceneClipWaveSource): Drums'
 // first clip Beats +7 st, drawn from its render (the slices re-triggered at the pitch: the glitched shape) beside its Off
 // copy (the second clip: the same file from its start, -6 dB, crossfaded in), zoomed in to show both.
@@ -5413,6 +5457,9 @@ constexpr SceneEntry kScenes[] = {
     {"arrangement-audio-warp", 1280, 800, setupArrangementAudioWarp},  // SX.3: the same --project
     {"clip-menu-off", 1280, 800, [](Shell& s) { return setupClipMenu(s, false); }},  // SX.2: the same --project
     {"clip-menu-beats", 1280, 800, [](Shell& s) { return setupClipMenu(s, true); }},  // SX.2
+    {"sample-window", 1280, 1000, [](Shell& s) { return setupSampleWindow(s, SampleWindowScene::One); }},  // ZW.1: the same --project
+    {"sample-window-part", 1280, 1000, [](Shell& s) { return setupSampleWindow(s, SampleWindowScene::Part); }},  // ZW.1
+    {"sample-window-several", 1280, 1000, [](Shell& s) { return setupSampleWindow(s, SampleWindowScene::Several); }},  // ZW.2
     {"arrangement-audio-rendered", 1280, 800, setupArrangementAudioRendered},  // SX.4: the same --project (+ the clip renderer)
     {"arrangement-takes", 1280, 800, [](Shell& s) { return setupArrangementTakes(s, false); }},  // T6.10: the same --project
     {"arrangement-comp", 1280, 800, [](Shell& s) { return setupArrangementTakes(s, true); }},    // T6.10

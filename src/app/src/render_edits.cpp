@@ -328,7 +328,7 @@ bool RenderEditService::start(const RenderEditJob& req) {
     ctx_.setStatus(std::string(label) + ": another render edit is still running");
     return false;
   }
-  const doc::Snapshot snap = ctx_.doc();
+  const doc::Snapshot snap = ctx_.settledDoc();
   auto j = std::make_shared<Job>();
   j->req = req;
   j->snap = snap;
@@ -469,7 +469,7 @@ bool RenderEditService::poll() {
     return true;
   }
   // The document must still hold what was rendered.
-  const doc::Snapshot cur = ctx_.doc();
+  const doc::Snapshot cur = ctx_.settledDoc();
   bool stale = false;
   for (const Job::Item& it : j->items) {
     const doc::Track* now = doc::findTrackPtr(*cur, it.track);

@@ -467,6 +467,18 @@ void DrawList::addConvexPolyFilled(std::span<const Vec2> pts, Rgba col) {
   addConvexAA(pts.data(), &col, 0, n, area2 > 0.0f ? 1.0f : -1.0f);
 }
 
+void DrawList::addConvexPolyFilled(std::span<const Vec2> pts, std::span<const Rgba> cols) {
+  const uint32_t n = static_cast<uint32_t>(pts.size());
+  if (n < 3 || cols.size() != pts.size()) return;
+  float area2 = 0.0f;
+  for (uint32_t i = 0; i < n; ++i) {
+    const Vec2 a = pts[i], b = pts[i + 1 == n ? 0 : i + 1];
+    area2 += a.x * b.y - b.x * a.y;
+  }
+  if (area2 == 0.0f) return;
+  addConvexAA(pts.data(), cols.data(), 1, n, area2 > 0.0f ? 1.0f : -1.0f);
+}
+
 void DrawList::addTriangleFilled(Vec2 a, Vec2 b, Vec2 c, Rgba col) {
   const float area2 = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
   if (area2 == 0.0f) return;

@@ -267,6 +267,12 @@ public:
   const ValueSpec& spec() const noexcept { return spec_; }
   void setSpec(ValueSpec spec);
   bool inGesture() const noexcept { return gesture_; }
+  // ZW.2: the control stands for several values that differ (`value()` is the first one's). An exact edit then applies
+  // even when it equals value(). exactEdit: during onChange, the value was typed or reset to the default rather than
+  // moved from the last one (an owner of several values sets them all to it; a moved one shifts each).
+  void setMixed(bool on) noexcept { mixed_ = on; }
+  bool mixed() const noexcept { return mixed_; }
+  bool exactEdit() const noexcept { return exact_; }
 
   std::function<void()> onGestureBegin;
   std::function<void(double value)> onChange;
@@ -319,6 +325,8 @@ protected:
   double clampQuantise(double v) const noexcept;
   // A user edit: starts the gesture if needed, sets, notifies.
   void userSet(double v);
+  // A typed value or a reset: one gesture of its own, reported with exactEdit().
+  void userSetExact(double v);
   void endGesture();
   // Relative drag: `unitsPerPx` is the coarse change per device px along `axis` (pointer up/right = more).
   void dragStart(Vec2 pos);
@@ -331,6 +339,7 @@ protected:
   ValueSpec spec_;
   double value_ = 0.0;
   double raw_ = 0.0;  // unquantised accumulator of the current drag
+  bool mixed_ = false, exact_ = false;  // ZW.2
   Vec2 last_{0, 0};
   bool dragging_ = false;
   bool gesture_ = false;
