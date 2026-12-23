@@ -20,32 +20,34 @@ using namespace detail;
 
 namespace detail {
 
-Steps::Steps(const Project& p) : snap_(std::make_shared<const Project>(p)) {}
+Steps::Steps(const Project& p) : snap_(std::make_shared<const Project>(p)), settled_(snap_) {}
 
-Status Steps::add(const Command& c) {
-  ChangeSet cs;
-  auto next = apply(snap_, c, cs);
+Status Steps::take(std::span<const Command> steps) {
+  if (refused_) return *refused_;
+  auto next = doc::detail::applyUnfinished(snap_, steps, changes_);
   if (!next) return std::move(next).error();
+  pending_ = pending_ || *next != snap_;
   snap_ = std::move(*next);
-  commands.push_back(c);
+  commands.insert(commands.end(), steps.begin(), steps.end());
   return ok();
 }
+
+void Steps::settle() const {
+  pending_ = false;
+  if (auto next = doc::detail::finishSteps(settled_, snap_, changes_)) snap_ = std::move(*next);
+  else refused_ = std::move(next).error();
+  settled_ = snap_;
+  changes_ = {};
+}
+
+Status Steps::add(const Command& c) { return take(std::span<const Command>(&c, 1)); }
 
 Status Steps::add(const EditResult& e) {
   if (!e) return e.error();
   return addAll(e->batch().commands);
 }
 
-Status Steps::addAll(std::span<const Command> steps) {
-  if (steps.empty()) return ok();
-  if (steps.size() == 1) return add(steps.front());
-  ChangeSet cs;
-  auto next = doc::detail::applyAll(snap_, steps, cs);
-  if (!next) return std::move(next).error();
-  snap_ = std::move(*next);
-  commands.insert(commands.end(), steps.begin(), steps.end());
-  return ok();
-}
+Status Steps::addAll(std::span<const Command> steps) { return steps.empty() ? ok() : take(steps); }
 
 Status Steps::addBlocks(TrackId track, const BlockSet& set) {
   std::vector<Command> steps;
@@ -112,23 +114,23 @@ DeviceId unfedHead(const Project& p, const Track& t, DeviceId except) {
 }  // namespace
 
 Status splice(Steps& k, IdSource& ids, TrackId track, DeviceId device, uint32_t slot) {
-  const Track* t = findTrackPtr(k.doc(), track);
+  const Track* t = findTrackPtr(k.blocks(), track);
   if (t == nullptr) return notFound("track not found");
-  const MainPath path = mainPath(k.doc(), *t);
+  const MainPath path = mainPath(k.blocks(), *t);
   if (path.contains(device)) return ok();  // already on it
   // AP.2 (note_devices.h): the notes reach the notes link's stages first — a note device goes no further than the end
   // of the path's note run (after the stages there, before the first block that takes the notes), any other block
   // no earlier than it.
-  if (const DeviceLoc dl = findDevice(k.doc(), device); dl.device != nullptr) {
+  if (const DeviceLoc dl = findDevice(k.blocks(), device); dl.device != nullptr) {
     const uint32_t run = noteRun(path);
     slot = isNoteDevice(*dl.device) ? std::min(slot, run) : std::max(slot, run);
   }
   const End self{device, {}};
   auto leftBy = [&]() -> DeviceId {
-    const Track* now = findTrackPtr(k.doc(), track);
-    const DeviceLoc dl = findDevice(k.doc(), device);
+    const Track* now = findTrackPtr(k.blocks(), track);
+    const DeviceLoc dl = findDevice(k.blocks(), device);
     if (now->kind != TrackKind::Midi || dl.device == nullptr || isNoteDevice(*dl.device) || !takesNotes(*now, *dl.device)) return {};
-    return unfedHead(k.doc(), *now, device);
+    return unfedHead(k.blocks(), *now, device);
   };
   if (path.links.empty()) {  // no path at all: the source → it → the mixer
     PQ_DOC_TRY(k.add(AddWire{mainLink(ids, End{{}, track}, self)}));
@@ -138,13 +140,13 @@ Status splice(Steps& k, IdSource& ids, TrackId track, DeviceId device, uint32_t 
   }
   const size_t at = std::min<size_t>(slot, path.blocks.size());
   if (at < path.links.size()) {  // the link into that slot: link.from → it → link.to
-    const Wire* l = findWire(k.doc(), path.links[at]);
+    const Wire* l = findWire(k.blocks(), path.links[at]);
     // GU.9 (racks.h): an end that is a rack's chain stands for every chain of it (they stay parallel: the same feeds, the
     // same sums; AQ.7: both ends, between two racks in a row).
     const auto endsLike = [&](const End& e) {
       std::vector<End> out;
       if (e.device.valid())
-        if (const std::optional<RackInfo> r = rackOfChain(k.doc(), *t, e.device))
+        if (const std::optional<RackInfo> r = rackOfChain(k.blocks(), *t, e.device))
           for (const RackChain& c : r->chains) out.push_back(End{c.id, {}});
       if (out.empty()) out.push_back(e);
       return out;
@@ -154,7 +156,7 @@ Status splice(Steps& k, IdSource& ids, TrackId track, DeviceId device, uint32_t 
       return std::any_of(v.begin(), v.end(), [&](const End& x) { return x.device == e.device && x.track == e.track; });
     };
     std::vector<WireId> gone;
-    for (const Wire& w : wiresOf(k.doc()))
+    for (const Wire& w : wiresOf(k.blocks()))
       if (w.mainLink() && among(from, endFrom(w)) && among(to, endTo(w))) gone.push_back(w.id);
     for (const WireId w : gone) PQ_DOC_TRY(k.add(RemoveWire{w}));
     for (const End& a : from) PQ_DOC_TRY(k.add(AddWire{mainLink(ids, a, self)}));
@@ -164,7 +166,7 @@ Status splice(Steps& k, IdSource& ids, TrackId track, DeviceId device, uint32_t 
   // At the end of a broken path: after its last block; on into the mixer when nothing reaches its main input yet.
   PQ_DOC_TRY(k.add(AddWire{mainLink(ids, End{path.blocks.back()->id, {}}, self)}));
   if (const DeviceId head = leftBy(); head.valid()) return k.add(AddWire{mainLink(ids, self, End{head, {}})});
-  for (const Wire& w : wiresOf(k.doc()))
+  for (const Wire& w : wiresOf(k.blocks()))
     if (w.toMixer() && w.mixer == track && w.mainLink()) return ok();
   return k.add(AddWire{mainLink(ids, self, End{{}, track})});
 }
@@ -189,17 +191,17 @@ bool parallelRemains(const Project& p, DeviceId gone, const Wire& s, const Wire&
 Status detach(Steps& k, IdSource& ids, const DeviceLibrary* lib, DeviceId device) { return detach(k, ids, lib, device, device); }
 
 Status detach(Steps& k, IdSource& ids, const DeviceLibrary* lib, DeviceId device, DeviceId last) {
-  const DeviceLoc loc = findDevice(k.doc(), device);
-  const DeviceLoc end = findDevice(k.doc(), last);
+  const DeviceLoc loc = findDevice(k.blocks(), device);
+  const DeviceLoc end = findDevice(k.blocks(), last);
   if (loc.device == nullptr || end.device == nullptr) return notFound("device not found");
   const MainPorts mp{mainPortsOf(*loc.device, lib).in, mainPortsOf(*end.device, lib).out};
   const bool instrument = !isNoteDevice(*loc.device) && takesNotes(*loc.track, *loc.device);
   std::vector<Wire> sources, targets;
-  for (const Wire& w : wiresOf(k.doc())) {
+  for (const Wire& w : wiresOf(k.blocks())) {
     const bool selfLoop = !w.fromNoteSource() && w.from == last && !w.toMixer() && w.to == device;
     if (selfLoop || w.toRecordInput()) continue;  // (AQ.7: an audio track recording from it only listens: its cable stays)
-    if (!w.toMixer() && w.to == device && (w.param.empty() || (!mp.in.empty() && w.param == mp.in))) sources.push_back(w);
-    if (!w.fromNoteSource() && w.from == last && (w.port.empty() || (!mp.out.empty() && w.port == mp.out))) targets.push_back(w);
+    if (!w.toMixer() && w.to == device && (w.param.empty() || (!mp.in.empty() && w.param == mp.in))) sources.push_back(doc::detail::asPlaced(k.blocks(), w));
+    if (!w.fromNoteSource() && w.from == last && (w.port.empty() || (!mp.out.empty() && w.port == mp.out))) targets.push_back(doc::detail::asPlaced(k.blocks(), w));
   }
   for (const Wire& w : sources) PQ_DOC_TRY(k.add(RemoveWire{w.id}));
   for (const Wire& w : targets) PQ_DOC_TRY(k.add(RemoveWire{w.id}));
@@ -219,7 +221,7 @@ Status detach(Steps& k, IdSource& ids, const DeviceLibrary* lib, DeviceId device
       }
       j.chain = s.chain && t.chain;
       if (j.toMixer()) {  // a mixer takes its own track's blocks and source only
-        const Track* src = j.fromNoteSource() ? findTrackPtr(k.doc(), j.noteSource) : findDevice(k.doc(), j.from).track;
+        const Track* src = j.fromNoteSource() ? findTrackPtr(k.blocks(), j.noteSource) : findDevice(k.blocks(), j.from).track;
         if (src == nullptr || src->id != j.mixer) continue;
       }
       if (j.fromNoteSource() && !j.port.empty() && j.toMixer()) continue;  // a note output is not audio for a mixer
@@ -229,23 +231,23 @@ Status detach(Steps& k, IdSource& ids, const DeviceLibrary* lib, DeviceId device
       // (AQ.7: a group's own In to its Out is no loop: the last device taken out of a group leaves the signal through it.)
       const bool through = j.port == kGroupInPort && j.param == kGroupOutPort;
       if (!j.fromNoteSource() && !j.toMixer() && j.from == j.to && !through) continue;
-      if (hasEnds(k.doc(), j)) continue;
+      if (hasEnds(k.blocks(), j)) continue;
       // BR22.C: the notes an instrument played are not joined to what took its sound (an effect: it would play the note's
       // Hz as audio, a loud DC); another instrument or the mixer (silence) keeps the path. A new instrument goes before
       // the effects left (splice).
       // Nor to the mixer (silence: it only keeps an empty track's path) beside another chain that reaches it.
       if (instrument && j.fromNoteSource() && j.mainLink() && j.toMixer())
-        if (const Track* home = findTrackPtr(k.doc(), j.mixer); home != nullptr && mainPath(k.doc(), *home).complete) continue;
+        if (const Track* home = findTrackPtr(k.blocks(), j.mixer); home != nullptr && mainPath(k.blocks(), *home).complete) continue;
       if (instrument && j.mainLink() && !j.toMixer()) {
-        const DeviceLoc to = findDevice(k.doc(), j.to);
-        const Track* src = j.fromNoteSource() ? findTrackPtr(k.doc(), j.noteSource) : nullptr;
-        const Device* before = j.fromNoteSource() ? nullptr : findDevice(k.doc(), j.from).device;
+        const DeviceLoc to = findDevice(k.blocks(), j.to);
+        const Track* src = j.fromNoteSource() ? findTrackPtr(k.blocks(), j.noteSource) : nullptr;
+        const Device* before = j.fromNoteSource() ? nullptr : findDevice(k.blocks(), j.from).device;
         const bool notes = (src != nullptr && src->kind == TrackKind::Midi) || (before != nullptr && isNoteDevice(*before));
         if (notes && to.device != nullptr && !takesNotes(*to.track, *to.device)) continue;
       }
       // GU.9 (racks.h): a parallel branch already joins the two ends (another group fed from the same point and summed
       // into the same one, a rack's other chain): no bypass beside it.
-      if (parallelRemains(k.doc(), device, s, t)) continue;
+      if (parallelRemains(k.blocks(), device, s, t)) continue;
       j.id = ids.wire();
       if (const Status st = k.add(AddWire{j}); !st) return st;
     }
@@ -343,9 +345,9 @@ EditResult dissolveDevices(const Project& p, IdSource& ids, const DeviceLibrary*
   Edit e = makeEdit(devices.size() == 1 ? "Dissolve Device" : "Dissolve Devices");
   Steps k(p);
   for (const DeviceId id : devices) {
-    if (findDevice(k.doc(), id).device == nullptr) continue;  // went with a rack or a group removed before it
+    if (findDevice(k.blocks(), id).device == nullptr) continue;  // went with a rack or a group removed before it
     PQ_DOC_TRY(detach(k, ids, lib, id));
-    PQ_DOC_TRY(k.add(deleteDevices(k.doc(), std::span<const DeviceId>(&id, 1))));
+    PQ_DOC_TRY(k.add(deleteDevices(k.blocks(), std::span<const DeviceId>(&id, 1))));
   }
   batchOf(e).commands = std::move(k.commands);
   return e;
@@ -355,9 +357,9 @@ EditResult takeOffPath(const Project& p, IdSource& ids, const DeviceLibrary* lib
   Edit e = makeEdit("Take Off Path");
   Steps k(p);
   for (const DeviceId id : devices) {
-    const DeviceLoc l = findDevice(k.doc(), id);
+    const DeviceLoc l = findDevice(k.blocks(), id);
     if (l.device == nullptr) return notFound("device not found");
-    if (!mainPath(k.doc(), *l.track).contains(id)) continue;
+    if (!mainPath(k.blocks(), *l.track).contains(id)) continue;
     PQ_DOC_TRY(detach(k, ids, lib, id));
     e.devices.push_back(id);
   }

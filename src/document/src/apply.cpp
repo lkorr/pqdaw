@@ -2200,6 +2200,42 @@ Res editDeviceAt(const Snapshot& s, DeviceId id, ChangeSet& cs, ChangeFlag flag,
   return r;
 }
 
+// The groups `d` sits in, outward: all that checkListDevice looks up of a list.
+DeviceIndex groupsAround(const std::vector<DevicePtr>& list, const Device& d) {
+  DeviceIndex out;
+  DeviceId at = d.group;
+  for (uint32_t depth = 0; at.valid() && depth <= kMaxGroupDepth; ++depth) {
+    const auto g = std::find_if(list.begin(), list.end(), [&](const DevicePtr& x) { return x->id == at; });
+    if (g == list.end()) break;
+    out.add(**g);
+    at = (*g)->group;
+  }
+  return out;
+}
+
+// Whether block `x` of `list` may sit in the group it names now (the list held before that changed): its own rules, and
+// how deep what is inside it gets.
+bool groupHolds(ListKind kind, const std::vector<DevicePtr>& list, const Device& x) {
+  const DeviceIndex around = groupsAround(list, x);
+  if (!checkListDevice(kind, x, around)) return false;
+  if (!isGroupDevice(x)) return true;
+  size_t depth = around.size();
+  std::vector<DeviceId> level{x.id}, next;
+  while (depth <= kMaxGroupDepth) {
+    next.clear();
+    bool any = false;
+    for (const DevicePtr& d : list)
+      if (d->group.valid() && std::find(level.begin(), level.end(), d->group) != level.end()) {
+        any = true;
+        if (isGroupDevice(*d)) next.push_back(d->id);
+      }
+    if (!any) return true;
+    ++depth;
+    level.swap(next);
+  }
+  return false;
+}
+
 Res apply_(const Snapshot& s, const AddDevice& c, ChangeSet& cs) {
   if (!c.device) return invalid("no device");
   Result<ListAt> at = locateList(*s, c.track);
@@ -2209,7 +2245,8 @@ Res apply_(const Snapshot& s, const AddDevice& c, ChangeSet& cs) {
   std::vector<DevicePtr> chain = *at->list;
   const size_t index = std::min<size_t>(c.index, chain.size());
   chain.insert(chain.begin() + static_cast<std::ptrdiff_t>(index), c.device);
-  PQ_DOC_TRY(checkList(at->kind, chain));
+  // (The list held before: only the new block can break a rule, and only the groups it sits in decide.)
+  PQ_DOC_TRY(checkListDevice(at->kind, *c.device, groupsAround(chain, *c.device)));
   Res r = editTrack(s, at->path, cs, kChangeStructural, [&](Track& t) {
     t.devices = std::move(chain);
     return ok();
@@ -2258,8 +2295,7 @@ Res apply_(const Snapshot& s, const MoveDevice& c, ChangeSet& cs) {
     chain.erase(chain.begin() + from->index);
     const size_t at = std::min<size_t>(c.index, chain.size());
     if (at == from->index) return s;  // where it is
-    chain.insert(chain.begin() + static_cast<std::ptrdiff_t>(at), dev);
-    PQ_DOC_TRY(checkList(to->kind, chain));
+    chain.insert(chain.begin() + static_cast<std::ptrdiff_t>(at), dev);  // (no rule asks for an order: nothing to check)
     Res r = editTrack(s, to->path, cs, kChangeStructural, [&](Track& t) {
       t.devices = std::move(chain);
       return ok();
@@ -2550,13 +2586,9 @@ Res apply_(const Snapshot& s, const SetDeviceGroup& c, ChangeSet& cs) {  // TX.g
   Result<ListAt> at = locateList(*s, loc.track->id);
   if (!at) return std::move(at).error();
   std::vector<DevicePtr> list = *at->list;
-  for (DevicePtr& d : list)
-    if (d->id == c.device) {
-      auto x = std::make_shared<Device>(*d);
-      x->group = c.group;
-      d = std::move(x);
-    }
-  PQ_DOC_TRY(checkList(at->kind, list));
+  Device& moved = *mutableDevice(list, c.device);
+  moved.group = c.group;
+  if (!groupHolds(at->kind, list, moved)) PQ_DOC_TRY(checkList(at->kind, list));  // (the refusal, as the whole list gives it)
   // GU.2: Structural, not Meta — joining or leaving an instrument group (at any depth) decides whether the block runs
   // per note (instrument_groups.h), and a nested group's variant (lower.h "Groups").
   Res r = editTrack(s, at->path, cs, kChangeStructural, [&](Track& t) {
@@ -3231,6 +3263,7 @@ Snapshot finishDeviceLanes(const Snapshot& s, ChangeSet& cs) {
 // cable, planned in id order (model.h "Modulation wires"). Such a project used to save and then not load (the loader
 // checks chainLinkProblem). Free while the project has no chain link; else one pass over the blocks.
 Snapshot finishChainLinks(const Snapshot& s, ChangeSet& cs) {
+  if (cs.tracks.empty()) return s;  // (cables only: AddWire checks its own, and no block changed its group)
   const WireList& ws = wiresOf(*s);
   if (std::none_of(ws.begin(), ws.end(), [](const Wire& w) { return w.chain; })) return s;
   std::unordered_map<uint32_t, DeviceLoc> at;
@@ -3583,7 +3616,9 @@ TrackId frozenConflict(const Project& before, const Project& after) {
 }
 
 namespace {
-// What follows a whole command (its follow-ups, and the rules checked once after it).
+// What follows a whole command: its follow-ups, and the rules checked once after it.
+Result<Snapshot> followUps(const Snapshot& s, Snapshot cur, ChangeSet& changes);
+Status checkCommand(const Snapshot& s, const Snapshot& cur, const ChangeSet& changes);
 Result<Snapshot> finishCommand(const Snapshot& s, Snapshot cur, ChangeSet& changes);
 }  // namespace
 
@@ -3602,12 +3637,29 @@ Result<Snapshot> applyAll(const Snapshot& s, std::span<const Command> commands, 
   if (*r != s) changes.merge(acc);
   return finishCommand(s, std::move(r).value(), changes);
 }
+
+Result<Snapshot> applyUnfinished(const Snapshot& s, std::span<const Command> commands, ChangeSet& changes) {
+  size_t failed = 0;
+  ChangeSet acc;
+  Res r = applySteps(s, commands, acc, failed);
+  if (!r) return r;
+  PQ_DOC_TRY(checkCommand(s, *r, acc));
+  if (*r != s) changes.merge(acc);
+  return r;
+}
+
+Result<Snapshot> finishSteps(const Snapshot& before, const Snapshot& after, ChangeSet& changes) {
+  return followUps(before, after, changes);
+}
 }  // namespace detail
 
 namespace {
-Result<Snapshot> finishCommand(const Snapshot& s, Snapshot cur, ChangeSet& changes) {
+thread_local uint64_t followUpCount = 0;
+
+Result<Snapshot> followUps(const Snapshot& s, Snapshot cur, ChangeSet& changes) {
   changes.normalize();
   if (cur != s && changes.structural()) {  // T4.18: device lanes follow their devices (after the whole command)
+    ++followUpCount;
     cur = finishDeviceLanes(cur, changes);
     cur = finishPanels(cur, changes);  // GU.3
     cur = finishChainLinks(cur, changes);  // AQ.4
@@ -3628,6 +3680,10 @@ Result<Snapshot> finishCommand(const Snapshot& s, Snapshot cur, ChangeSet& chang
     cur = finishCrossfades(cur, changes);
     changes.normalize();
   }
+  return cur;
+}
+
+Status checkCommand(const Snapshot& s, const Snapshot& cur, const ChangeSet& changes) {
   // FZ.1 (model.h "Frozen tracks"; D4): one rule after the whole command, its follow-ups included.
   if (cur != s && frozenConflict(*s, *cur).valid())
     return Error{ErrorCode::InvalidArgument, std::string(kFrozenRefusal), {}};
@@ -3640,10 +3696,18 @@ Result<Snapshot> finishCommand(const Snapshot& s, Snapshot cur, ChangeSet& chang
   // VP.4b (plugin_devices.h kPluginPerVoiceRefusal): no edit puts a plugin inside an instrument group — an insert, a
   // move into a group, a notes cable that makes its group one. Free while the project has no plugin device.
   if (cur != s && changes.structural()) PQ_DOC_TRY(checkPluginsOutsideVoices(*cur));
-  return cur;
+  return ok();
+}
+
+Result<Snapshot> finishCommand(const Snapshot& s, Snapshot cur, ChangeSet& changes) {
+  Result<Snapshot> r = followUps(s, std::move(cur), changes);
+  if (!r) return r;
+  PQ_DOC_TRY(checkCommand(s, *r, changes));
+  return r;
 }
 }  // namespace
 
+uint64_t followUpPasses() noexcept { return followUpCount; }
 
 // MX.16 (modules.h): the Math modules in the no-equation state whose circuit prints NOW get their text and face (a
 // project saved before circuits of nested modules printed as programs: bug 2026-12-08_20-51-34 showed "?" for a valid

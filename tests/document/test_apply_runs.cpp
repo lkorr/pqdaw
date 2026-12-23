@@ -7,6 +7,8 @@
 //                 two wires on one pair of ports, a wire id in use, a block removed twice — is refused at the same step
 //                 with the same words, wherever in a run the step sits
 //   one undo      the chips' edits are one undo step each, and each builds the commands the store applies unchanged
+//   finished once (document-12) grouping devices of the Device view runs what follows a command as often for 12 as for 3,
+//                 and a block put into a group is refused as the check of the whole list refuses it
 //   linear        (perf) the op and its dispatch at 16 lanes cost at most a few times the 8-lane ones, and stay within
 //                 a frame's order of magnitude (they took 6 to 12 s)
 #include <doctest/doctest.h>
@@ -24,6 +26,7 @@
 #include "pq/document/edit_tracks.h"
 #include "pq/document/modules_lanes.h"
 #include "pq/document/modules_reverb.h"
+#include "pq/document/racks.h"
 #include "pq/document/model.h"
 #include "pq/document/store.h"
 
@@ -320,6 +323,63 @@ TEST_CASE("FD.8 runs: a chip's edit is one undo step, and the builder's commands
   CHECK(*d.store.current() == *after);
   // Every block the edit names is there (Edit::devices: what the views select).
   for (const DeviceId id : e.devices) CHECK(findDevice(*after, id).device != nullptr);
+}
+
+TEST_CASE("document-12: grouping devices looks the document over as often for 12 as for 3") {
+  std::vector<uint64_t> passes;
+  for (const size_t n : {size_t{3}, size_t{12}}) {
+    Doc d;
+    std::vector<DeviceId> devs;
+    for (size_t i = 0; i < n; ++i) devs.push_back(d.module("utility"));
+    const uint64_t from = followUpPasses();
+    const auto e = ops::groupDevices(d.doc(), d.store.ids(), devs);
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    passes.push_back(followUpPasses() - from);
+    d.edit(e);
+    const auto rack = rackOf(d.doc(), e->devices.at(0));
+    REQUIRE(rack.has_value());
+    REQUIRE(rack->chains.size() == 1);
+    std::vector<DeviceId> inside;
+    for (const Device* x : rack->chains[0].devices) inside.push_back(x->id);
+    CHECK(inside == devs);
+  }
+  CHECK(passes[0] == passes[1]);
+  CHECK(passes[1] <= 4);
+}
+
+TEST_CASE("document-12: a block put into a group is refused as the whole list is") {
+  Doc d;
+  IdSource& ids = d.store.ids();
+  Batch b{"Test", {}};
+  auto add = [&](DevicePtr x) {
+    b.commands.push_back(AddDevice{d.track, x, kAppend});
+    return x->id;
+  };
+  std::vector<DeviceId> nest;  // kMaxGroupDepth groups, one in the other
+  for (uint32_t i = 0; i < kMaxGroupDepth; ++i) nest.push_back(add(group(ids.device(), nest.empty() ? DeviceId{} : nest.back())));
+  const DeviceId leaf = add(atom(ids.device()));
+  const DeviceId outer = add(group(ids.device())), inner = add(group(ids.device(), outer));
+  const DeviceId deep = add(atom(ids.device(), inner));
+  ChangeSet built;
+  auto made = apply(d.store.current(), b, built);
+  REQUIRE_MESSAGE(made.ok(), (made.ok() ? std::string() : made.error().message));
+  const Snapshot s = *made;
+  auto put = [&](DeviceId x, DeviceId into) -> std::string {
+    ChangeSet cs;
+    auto r = apply(s, SetDeviceGroup{x, into}, cs);
+    if (!r) return r.error().message;
+    CHECK(findDevice(**r, x).device->group == into);
+    return "";
+  };
+  const std::string tooDeep = "groups nest at most " + std::to_string(kMaxGroupDepth) + " deep";
+  CHECK(put(leaf, nest.back()) == "");  // its 16th group
+  CHECK(put(outer, nest[kMaxGroupDepth - 3]) == "");       // `deep` in 16 groups
+  CHECK(put(outer, nest[kMaxGroupDepth - 2]) == tooDeep);  // `deep` in 17: the block two levels inside is what breaks it
+  CHECK(put(outer, inner) == "a group cannot be inside itself");
+  CHECK(put(outer, outer) == "a group cannot be inside itself");
+  CHECK(put(leaf, deep) == "a group member's group is not a group");
+  CHECK(put(leaf, DeviceId{999999}) == "a group member's group is not in its track");
+  CHECK(put(inner, DeviceId{}) == "");
 }
 
 namespace {
