@@ -94,6 +94,10 @@ public:
   PrintPane& print() const noexcept { return *print_; }
   ui::Splitter& splitter() const noexcept { return *split_; }
   HighlightReadout& readout() const noexcept { return *readout_; }
+  // The settings of the stereo image (response_card.h), beside the window: right of it, else left, else over the right end
+  // of the image, never over its middle; false: they are open already.
+  bool openResponse();
+  bool closeResponse();  // false: they are not open
   // What is drawn, as indices into VisualizerPort::sources(), and the colours in that order.
   const std::vector<uint32_t>& drawn() const noexcept { return drawn_; }
   void refresh();

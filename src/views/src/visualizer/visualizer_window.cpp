@@ -8,6 +8,7 @@
 #include "pq/views/arrangement/arrangement.h"
 #include "pq/views/shell/shell.h"
 #include "pq/views/visualizer.h"
+#include "response_card.h"
 
 namespace pq::views {
 
@@ -205,6 +206,10 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
   split_->setLimits(static_cast<int32_t>(StereoPane::kMinH), kUnbounded, static_cast<int32_t>(PrintPane::kMinH));
   split_->onUserMoved = [this] { remember(); };
   stereo_ = &split_->add<StereoPane>(ctx, port);
+  stereo_->setResponse(clamped(p.visualizerResponse));
+  stereo_->onAdjust = [this](bool button) {
+    if (!openResponse() && button) (void)closeResponse();
+  };
   print_ = &split_->add<PrintPane>(ctx, port);
   stereo_->onAway = print_->onAway = [this] { updateLooking(); };
   stereo_->onPointed = print_->onPointed = [this](std::optional<uint32_t> source) {
@@ -275,7 +280,34 @@ void VisualizerWindow::remember() {
   p.visualizerSplit = split_->position();
   p.visualizerStereo = stereoToggle_->on();
   p.visualizerSpectrogram = printToggle_->on();
+  p.visualizerResponse = stereo_->response();
   ctx_.setViewPrefs(p);
+}
+
+bool VisualizerWindow::openResponse() {
+  OverlayLayer* layer = OverlayLayer::of(*this);
+  if (layer == nullptr || layer->find("response-card") != nullptr) return false;
+  const UiScale s = tree()->uiScale();
+  const int32_t w = s.px(ResponseCard::kW), gap = s.px(4.0f);
+  const IRect &room = layer->rect(), &win = rect(), &image = stereo_->rect();
+  IRect at{win.right() + gap, image.y, 0, 0};
+  if (at.x + w > room.right()) at.x = win.x - gap - w;
+  if (at.x < room.x) at.x = image.right() - gap - w, at.y += gap;
+  auto card = std::make_unique<ResponseCard>(stereo_->response());
+  card->onChange = [this](const VisualizerResponse& r) {
+    stereo_->setResponse(r);
+    remember();
+  };
+  (void)layer->open(std::move(card), ResponseCard::options(at));  // (the window's end is its end: it was opened after it)
+  return true;
+}
+
+bool VisualizerWindow::closeResponse() {
+  OverlayLayer* layer = OverlayLayer::of(*this);
+  Widget* card = layer != nullptr ? layer->find("response-card") : nullptr;
+  if (card == nullptr) return false;
+  layer->close(*card);
+  return true;
 }
 
 std::vector<doc::TrackId> VisualizerWindow::soloed() const {
@@ -347,7 +379,7 @@ void VisualizerWindow::applySources() {
 
 bool VisualizerWindow::onKey(const KeyEvent& e) {
   if (e.down && e.key == key::kEscape && (e.mods & mod::kChordMask) == mod::kNone) {
-    if (readout_->clear()) return true;
+    if (closeResponse() || readout_->clear()) return true;
     if (pick_.back()) {
       refresh();
       return true;

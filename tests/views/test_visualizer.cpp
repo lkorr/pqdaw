@@ -837,7 +837,12 @@ dsp::SourceColumn tone(float hz, float db, float pos, float width, double centre
   c.silent = false;
   return vtest::steady(c);
 }
-float levelAt(float hz, float db) { return std::clamp((db + kTiltDb * std::log2(hz / 1000.0f) - floorDbAt(hz)) / (kCeilDb - floorDbAt(hz)), 0.0f, 1.0f); }
+// As bright as it is drawn there, untouched. Under 800 Hz the floor is higher, by the spectrogram's part of the range.
+float levelAt(float hz, float db) {
+  constexpr VisualizerResponse r;
+  const float k = (kCeilDb - kFloorDb) / (kCeilDb - floorDbAt(hz));
+  return StereoPane::curve(1.0f + k * (db + kTiltDb * std::log2(hz / 1000.0f) - r.ceilDb) / (r.ceilDb - r.floorDb), r.contrast);
+}
 
 }  // namespace
 

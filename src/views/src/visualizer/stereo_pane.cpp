@@ -6,6 +6,7 @@
 #include <cmath>
 
 #include "../common/paint.h"
+#include "../meta/stereo_response.h"
 #include "freq_axis.h"
 #include "pq/core/fast_math.h"
 #include "pq/views/mixer/mixer.h"
@@ -23,13 +24,12 @@ constexpr float kSilentDb = -140.0f;
 constexpr float kStill = 1.0f / 512.0f;  // less than this is not seen to move
 constexpr double kJumpSeconds = 0.05;  // the time constant towards another place's print
 constexpr float kDimmed = 0.30f;       // opacity while another source's name is pointed at
-constexpr stereo::RibbonLook kLook{kFloorDb, kCeilDb, 1.0f};
+constexpr float kShine = 0.8f;         // of full contrast: the loudest one's ridge goes so much of the way to white
 
 struct Tables {
-  // As bright as the spectrogram under it: a level's distance from the ceiling, stretched where the floor is higher.
-  alignas(32) std::array<float, (StereoPane::kPoints + 7) & ~7u> slope{}, tilt{};
-  // The power of a sound at the floor: less than that around a point is silence.
-  alignas(32) std::array<float, (StereoPane::kPoints + 7) & ~7u> least{};
+  // Tilted as the spectrogram under it: a level's distance from the ceiling, stretched where its floor is higher. (With another
+  // range the floor of the lows is higher by the same part of it.)
+  alignas(32) std::array<float, (StereoPane::kPoints + 7) & ~7u> slope{}, stretch{}, tilt{};
   float spread = std::pow(10.0f, -0.1f * StereoPane::kSpreadDb);  // of a point's power in its neighbour
   std::array<float, StereoPane::kPlaceReach + 1> place{};         // what a point so far away counts for the place
   Tables() {
@@ -37,8 +37,8 @@ struct Tables {
     for (uint32_t i = 0; i < tilt.size(); ++i) {
       const float hz = dsp::sourceRowHz(static_cast<float>(2 * i)), k = (kCeilDb - kFloorDb) / (kCeilDb - floorDbAt(hz));
       slope[i] = 3.01029996f * k;
-      tilt[i] = kCeilDb + k * (kTiltDb * std::log2(hz / 1000.0f) - kCeilDb);
-      least[i] = std::exp2((kFloorDb - tilt[i]) / slope[i]);
+      stretch[i] = k;
+      tilt[i] = kTiltDb * std::log2(hz / 1000.0f);
     }
   }
 };
@@ -55,10 +55,61 @@ StereoPane::StereoPane(ViewContext& ctx, VisualizerPort& port) : Control("stereo
           "Where every track sits between left and right, from the lows at the bottom to the highs at the top, each in its own colour. The "
           "louder, the brighter; a wide sound is a wide band. While the song plays it shows what you hear, otherwise the sound at the "
           "start marker. Point at it for the frequency, the note, the pan and the track. Draw a loop around a sound, or hold Shift and drag a "
-          "box, to read which tracks are in it.");
+          "box, to read which tracks are in it. Right-click for how quickly it follows the sound and how bright it is.");
+  button_ = &add<Button>("response", "Response");
+  button_->setFocusable(false);
+  button_->setInfo("Response", "Opens the settings of the stereo image: how quickly tracks light up, fade and move, which levels show, and with how much "
+                               "contrast. A right click on the image opens them too.");
+  button_->onClick = [this] {
+    if (onAdjust) onAdjust(true);
+  };
+  setLevels();
   viewSub_ = ctx.observe([this](uint32_t bits) {
     if ((bits & view_change::kTransport) != 0) refreshTransport();
   });
+}
+
+// ---- how it follows the sound ------------------------------------------------------------------------------------------------
+
+void StereoPane::setLevels() noexcept {
+  const Tables& t = tables();
+  floor_ = response_.floorDb, ceil_ = stereo::ceilingOver(response_.floorDb, response_.ceilDb);
+  for (uint32_t i = 0; i < kPad; ++i) {
+    tilt_[i] = ceil_ + t.stretch[i] * (t.tilt[i] - ceil_);
+    least_[i] = std::exp2((floor_ - tilt_[i]) / t.slope[i]);
+  }
+}
+
+void StereoPane::setResponse(const VisualizerResponse& r) {
+  if (r == response_) return;
+  const bool range = r.floorDb != response_.floorDb || r.ceilDb != response_.ceilDb, seen = range || r.contrast != response_.contrast;
+  response_ = r;
+  if (!seen) return;  // (the next step goes by the new times)
+  // What is drawn takes the new levels now, not at the pace of the release.
+  const Curve before = tilt_;
+  setLevels();
+  for (Voice& v : voices_) {
+    for (uint32_t i = 0; i < kPad; ++i) v.db[i] += tilt_[i] - before[i], v.dbTo[i] += tilt_[i] - before[i];
+    relevel(v);
+  }
+  markDirty();
+  if (range && !playing_) printsChanged();  // (what was too quiet to be seen has not taken its place yet)
+}
+
+namespace {
+// x^g / (x^g + (1 − x)^g).
+inline __m256 curve8(__m256 x, __m256 g) noexcept {
+  const __m256 one = _mm256_set1_ps(1.0f), tiny = _mm256_set1_ps(1e-6f);
+  const __m256 odds = _mm256_sub_ps(fastLog2(_mm256_max_ps(_mm256_sub_ps(one, x), tiny)), fastLog2(_mm256_max_ps(x, tiny)));
+  const __m256 y = _mm256_div_ps(one, _mm256_add_ps(one, fastExp2(_mm256_mul_ps(g, odds))));
+  // (the ends exactly)
+  return _mm256_blendv_ps(_mm256_and_ps(y, _mm256_cmp_ps(x, _mm256_setzero_ps(), _CMP_GT_OQ)), one, _mm256_cmp_ps(x, one, _CMP_GE_OQ));
+}
+float steepness(float contrast) noexcept { return std::exp2(0.02f * std::clamp(contrast, 0.0f, 100.0f)); }  // 1 … 4
+}  // namespace
+
+float StereoPane::curve(float x, float contrast) noexcept {
+  return _mm256_cvtss_f32(curve8(_mm256_set1_ps(std::clamp(x, 0.0f, 1.0f)), _mm256_set1_ps(steepness(contrast))));
 }
 
 int32_t StereoPane::axisW() const noexcept { return UiScale(tree() != nullptr ? tree()->scale() : 1.0f).px(kFreqAxisW); }
@@ -126,10 +177,11 @@ void StereoPane::setSources(std::span<const PrintPicture::Source> sources) {
   if (look) printsChanged();
 }
 
-void StereoPane::silence(Voice& v) noexcept {
+void StereoPane::silence(Voice& v) const noexcept {
   v.sounds = false;
   v.column = std::numeric_limits<double>::quiet_NaN();
   v.dbTo.fill(kSilentDb);
+  if (!response_.hold) v.posTo.fill(0.0f), v.widthTo.fill(0.0f);  // (as a silent row of a column: aim())
   v.power.fill(0.0f), v.heard.fill(0.0f);
   v.past = {};  // (its place is held while it fades; what comes next decides for itself)
 }
@@ -172,7 +224,7 @@ void StereoPane::aim(Voice& v, const float* power, const float* side, const floa
       add(kR + i - d, k), add(kR + i + d, k);
     }
     const __m256 per = _mm256_div_ps(_mm256_set1_ps(1.0f), _mm256_max_ps(p, tiny));
-    _mm256_store_ps(v.dbTo.data() + i, _mm256_fmadd_ps(fastLog2(_mm256_max_ps(here, tiny)), _mm256_load_ps(t.slope.data() + i), _mm256_load_ps(t.tilt.data() + i)));
+    _mm256_store_ps(v.dbTo.data() + i, _mm256_fmadd_ps(fastLog2(_mm256_max_ps(here, tiny)), _mm256_load_ps(t.slope.data() + i), _mm256_load_ps(tilt_.data() + i)));
     _mm256_store_ps(v.posTo.data() + i, _mm256_mul_ps(s, per));
     _mm256_store_ps(v.widthTo.data() + i, _mm256_mul_ps(w, per));
     _mm256_store_ps(v.power.data() + i, p);
@@ -180,17 +232,17 @@ void StereoPane::aim(Voice& v, const float* power, const float* side, const floa
   if (heard != nullptr)
     for (uint32_t i = 0; i < kPad; ++i) {
       const float h = heard[std::min(2 * i / SourceColumn::kWidthRows, SourceColumn::kWidthCells - 1)];
-      v.heard[i] = h > t.least[i] ? h : 0.0f;
+      v.heard[i] = h > least_[i] ? h : 0.0f;
     }
   v.sounds = true;
 }
 
-void StereoPane::relevel(Voice& v) noexcept {
-  const __m256 floor = _mm256_set1_ps(kLook.floorDb), per = _mm256_set1_ps(1.0f / (kLook.ceilDb - kLook.floorDb));
+void StereoPane::relevel(Voice& v) const noexcept {
+  const __m256 floor = _mm256_set1_ps(floor_), per = _mm256_set1_ps(1.0f / (ceil_ - floor_)), steep = _mm256_set1_ps(steepness(response_.contrast));
   __m256 loudest = _mm256_setzero_ps();
   for (uint32_t i = 0; i < kPad; i += 8) {
     const __m256 x = _mm256_mul_ps(_mm256_sub_ps(_mm256_load_ps(v.db.data() + i), floor), per);
-    const __m256 level = _mm256_min_ps(_mm256_max_ps(x, _mm256_setzero_ps()), _mm256_set1_ps(1.0f));
+    const __m256 level = curve8(_mm256_min_ps(_mm256_max_ps(x, _mm256_setzero_ps()), _mm256_set1_ps(1.0f)), steep);
     _mm256_store_ps(v.level.data() + i, level);
     loudest = _mm256_max_ps(loudest, level);
   }
@@ -198,7 +250,7 @@ void StereoPane::relevel(Voice& v) noexcept {
   if (!v.drawn && !v.sounds) v.db.fill(kSilentDb);
 }
 
-void StereoPane::follow(Voice& v, const dsp::StereoEase& ease) noexcept {
+void StereoPane::follow(Voice& v, const dsp::StereoEase& ease) const noexcept {
   if (!v.sounds && !v.drawn) return;
   ease.step({v.db.data(), v.pos.data(), v.width.data()},
             {v.past.heard.data(), v.past.meanPos.data(), v.past.meanWidth.data(), v.past.weightPos.data(), v.past.weightWidth.data()},
@@ -206,12 +258,12 @@ void StereoPane::follow(Voice& v, const dsp::StereoEase& ease) noexcept {
   relevel(v);
 }
 
-float StereoPane::glide(Voice& v, float part) noexcept {
+float StereoPane::glide(Voice& v, float part) const noexcept {
   if (!v.sounds && !v.drawn) return 0.0f;
   const Curve pos = v.pos, width = v.width, level = v.level;
   for (uint32_t i = 0; i < kPad; ++i) {
     v.db[i] += (v.dbTo[i] - v.db[i]) * part;
-    if (v.dbTo[i] <= kLook.floorDb) continue;  // (it fades out where it is)
+    if (v.dbTo[i] <= floor_) continue;  // (it fades out where it is)
     const float way = level[i] > 0.0f ? part : 1.0f;  // (what cannot be seen is there at once)
     v.pos[i] += (v.posTo[i] - v.pos[i]) * way, v.width[i] += (v.widthTo[i] - v.width[i]) * way;
   }
@@ -284,7 +336,10 @@ void StereoPane::onFrame(double) {
   readPrint();
 }
 
-void StereoPane::arrange(LayoutPass&) {
+void StereoPane::arrange(LayoutPass& pass) {
+  const StereoImagePlot pm = plot();  // the button: under the picture, before "RIGHT"
+  const int32_t w = pass.px(64.0f), h = pass.px(15.0f), right = static_cast<int32_t>(pm.plot.x1) - pass.px(48.0f);
+  pass.place(*button_, {right - w, rect().bottom() - pass.px(1.5f) - h, w, h});
   if (marker_ < 0) refreshTransport();
   if (onMapped) onMapped();
   if (pending_ && !playing_) requestFrame();
@@ -325,8 +380,9 @@ void StereoPane::listen() {
     if (at.countingIn) played_.clear();
     else played_.push(tree()->now(), static_cast<double>(at.tick), p.timeline->tempoMap.bpmAt(at.tick) / 60.0 * static_cast<double>(kPpq), loop, port_.prints().stamp());
   }
-  dsp::CrossSpectrumConfig c;  // (the module's own times)
-  c.floorDb = kFloorDb;
+  dsp::CrossSpectrumConfig c;
+  c.attackMs = response_.attackMs, c.releaseMs = response_.releaseMs, c.coherenceMs = response_.widthMs;
+  c.holdPos = response_.hold, c.floorDb = floor_;
   const dsp::StereoEase ease(c, static_cast<float>(elapsed()));
   bool seen = false;
   for (Voice& v : voices_) {
@@ -512,9 +568,10 @@ void StereoPane::paint(PaintContext& ctx) {
   });
   for (const float g : {-1.0f, -0.5f, 0.5f, 1.0f}) down(g, 1.0f, freqRuleColour(1));
   down(0.0f, static_cast<float>(std::max(1, ctx.scale.px(1.0f))), rgba(255, 255, 255, 45));
+  const float shine = 0.01f * kShine * response_.contrast;
   ribbons_.clear();
   for (const Voice& v : voices_)
-    if (v.drawn) ribbons_.push_back({v.pos.data(), v.width.data(), v.level.data(), v.colour.data(), v.ridge.data(), v.source.dimmed ? kDimmed : 1.0f});
+    if (v.drawn) ribbons_.push_back({v.pos.data(), v.width.data(), v.level.data(), v.colour.data(), v.ridge.data(), v.source.dimmed ? kDimmed : 1.0f, shine});
   stack_.draw(dl, pm, ribbons_, kPoints, u);
   stereo::sideLabels(p, pm, pm.plot.y1 + 4.5f * u, u);
   if (highlight_ != nullptr) highlight_->paint(ctx, plotMap());
@@ -604,7 +661,13 @@ bool StereoPane::onPointer(const PointerEvent& e) {
     tellPointed();
   }
   if (e.type == PointerType::Up && e.button == PointerButton::Left && std::exchange(over_, false)) return true;
-  if (highlight_ == nullptr || over_) return over_;
+  if (over_) return true;
+  // A right click opens the settings, unless a highlight is in hand (its press is all of the pointer's).
+  if (!held_ && e.type == PointerType::Down && e.button == PointerButton::Right) {
+    if (onAdjust) onAdjust(false);
+    return true;
+  }
+  if (highlight_ == nullptr) return false;
   const PlotMap m = plotMap();
   if (!held_ && !m.rect.contains(e.pos)) return false;
   const bool took = highlight_->pointer(e, m);

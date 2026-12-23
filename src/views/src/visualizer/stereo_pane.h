@@ -14,7 +14,11 @@
 //              No neighbour counts for more than the sound at the point itself: a quiet mono one stays narrow beside a loud
 //              wide one (12 dB under it, a third of an octave away, it was drawn half as wide).
 //   accuracy   the first column of a sound after a pause puts it where it is, as wide as it is: dsp::fadePast()
-//   levels     as in the spectrogram under it (print_compose.h: floor, ceiling, tilt), so both are as bright.
+//   levels     a range of its own (setResponse: floor, ceiling), tilted as the spectrogram under it is (print_compose.h), and
+//              an S-curve from the one to the other: the loud ones brighter and the quiet ones fainter at once (curve()).
+//              Opacity ends at the top, so the loudest gain lightness (RibbonStack::Ribbon::shine).
+//   response   how fast it follows and those levels: the user's (ViewPrefs), set in a card (response_card.h) that the
+//              button at the bottom right or a right click asks for (onAdjust)
 //   axis       at the left, the spectrogram's own (freq_axis.h), so the two stand in line; always 20 Hz to 20 kHz
 //   highlight  (VS.3) the same gesture as in the spectrogram, in pan × frequency (setHighlight, highlight_tool.h). What is
 //              measured in it is what is drawn: a source's ribbon (slice()). While a stretch of the SONG is highlighted
@@ -91,6 +95,15 @@ public:
   Shown shown(uint32_t source, float hz) const noexcept;
   bool moving() const noexcept { return timer_ != 0; }
 
+  // ---- how it follows the sound (VS.3) ----
+  void setResponse(const VisualizerResponse& r);  // seen at once, playing or not
+  const VisualizerResponse& response() const noexcept { return response_; }
+  std::function<void(bool button)> onAdjust;  // the button, or a right click: the user wants to change it
+  ui::Button& responseButton() const noexcept { return *button_; }
+  // The opacity of a level that is `x` (0 … 1) of the way from the floor to the ceiling, with that contrast (%): monotonic, 0 at
+  // 0, 1 at 1, ½ in the middle whatever the contrast, and from 0 on without a step or a corner (unless it is 0: a line).
+  static float curve(float x, float contrast) noexcept;
+
   // ---- the highlight (VS.3) ----
   // Gets the pointer over the image first; x is the position, −1 … +1. Not owned; null: none.
   void setHighlight(PlotTool* tool);
@@ -150,14 +163,15 @@ private:
   void sumPrint(const dsp::PrintStore::View& view, uint32_t source, Columns time, uint32_t level, uint32_t since, Mean& m) const;
   void aimAt(Voice& v, Mean& m, double columns);  // the sums as a mean over that many columns
   void makeColours(Voice& v) const;
+  void setLevels() noexcept;  // response_'s: tilt_, least_
   // `heard`: a column's (null: a print's, for glide()).
   void aim(Voice& v, const float* power, const float* side, const float* width, const float* heard);
-  static void silence(Voice& v) noexcept;
+  void silence(Voice& v) const noexcept;
   // Playing: one step of the ballistics.
-  static void follow(Voice& v, const dsp::StereoEase& ease) noexcept;
+  void follow(Voice& v, const dsp::StereoEase& ease) const noexcept;
   // Stopped: that part of the way to the print. Returns how far it moved, in what is seen of it (level, and place times level).
-  static float glide(Voice& v, float part) noexcept;
-  static void relevel(Voice& v) noexcept;  // db → what is seen of it
+  float glide(Voice& v, float part) const noexcept;
+  void relevel(Voice& v) const noexcept;  // db → what is seen of it
   void refreshTransport();
   void readPrint();        // stopped: every source's print at the marker is where it goes
   void listen();           // playing: the newest columns
@@ -168,6 +182,11 @@ private:
 
   ViewContext& ctx_;
   VisualizerPort& port_;
+  ui::Button* button_ = nullptr;
+  VisualizerResponse response_;
+  float floor_ = 0.0f, ceil_ = 0.0f;  // dB, response_'s as they are used: the ceiling over the floor
+  // Per point: what is added to its level (dB) for that ceiling, and the power of a sound at the floor: less around it is silence.
+  alignas(32) Curve tilt_{}, least_{};
   std::vector<Voice> voices_;
   stereo::RibbonStack stack_;
   std::vector<stereo::RibbonStack::Ribbon> ribbons_;

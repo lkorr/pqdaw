@@ -68,6 +68,7 @@ struct RibbonLook {
 //              in the same place. (One mesh whose index list is sorted per row: the vertices of a ribbon are shared.)
 //   opacity    its level; the wider, the more transparent (the same sound over more room), most at its position, so
 //              the ridge down a wide ribbon is where it sits
+//   shine      over the middle levels, where opacity runs out, a narrow one gains lightness: the ridge most, the body a little
 //   passing    from one sound at the left to the next one up at the right it goes unseen: nothing sounds in between
 //   glow       a halo beside it, brighter and farther the louder
 //   edge       one that takes more than half of the image is too thin to show where it ends: a line there, 1 px, instead of
@@ -83,6 +84,7 @@ public:
     const Rgba* colour = nullptr;   // opaque
     const Rgba* ridge = nullptr;    // the lighter shade at its position
     float opacity = 1.0f;
+    float shine = 0.0f;             // 0 … 1: so much of the way to white goes the ridge of a full one
   };
   // Into `dl` at `plot` (device px), clipped to it.
   void draw(ui::DrawList& dl, const StereoImagePlot& plot, std::span<const Ribbon> ribbons, uint32_t n, float unit);

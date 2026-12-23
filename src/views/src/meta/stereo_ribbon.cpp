@@ -10,6 +10,14 @@ constexpr float kSeen = 1.5f / 255.0f;  // a level under it draws nothing
 constexpr uint32_t kAcross = 7;         // vertices across a ribbon
 constexpr float kGlowAlpha = 0.30f;     // of the halo at the ribbon's edge
 constexpr float kEdgeAlpha = 0.35f;     // of the line at a wide one's edge, over its body
+constexpr float kBodyShine = 0.35f;     // of the ridge's
+
+// `part` (0 … 1) of the way to white.
+Rgba lighter(Rgba c, float part) noexcept {
+  const auto k = static_cast<uint32_t>(256.0f * part + 0.5f);
+  auto up = [k](uint32_t v) { return v + (((255 - v) * k) >> 8); };
+  return ui::rgba(up(ui::redOf(c)), up(ui::greenOf(c)), up(ui::blueOf(c)), ui::alphaOf(c));
+}
 
 }  // namespace
 
@@ -75,7 +83,8 @@ void RibbonStack::draw(ui::DrawList& dl, const StereoImagePlot& plot, std::span<
       const float glow = std::min(kGlowAlpha * a.level * seen, edge), reach = kGlow * unit * (0.35f + 0.65f * a.level);
       auto alpha = [](Rgba c, float k) { return ui::withAlpha(c, static_cast<uint32_t>(255.0f * k + 0.5f)); };
       const Rgba c = in.colour[j * stride];
-      const Rgba none = ui::withAlpha(c, 0), halo = alpha(c, glow), body = alpha(c, edge), ridge = alpha(in.ridge[j * stride], mid);
+      const float light = in.shine * a.level * a.level * a.level * a.level * (1.0f - wide);  // (a wide one has opacity to gain, and would turn grey)
+      const Rgba none = ui::withAlpha(c, 0), halo = alpha(c, glow), body = alpha(lighter(c, kBodyShine * light), edge), ridge = alpha(lighter(in.ridge[j * stride], light), mid);
       // From half of the image on (over a tenth of it, so that no row stands out) the halo's vertices make the edge line.
       const float lined = std::clamp(10.0f * (share - 0.5f), 0.0f, 1.0f);
       const Rgba side = lined > 0.0f ? alpha(c, glow + (edge + kEdgeAlpha * seen * (1.0f - edge) - glow) * lined) : halo;
