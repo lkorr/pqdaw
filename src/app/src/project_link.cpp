@@ -3202,6 +3202,9 @@ ProjectLink::JitPublish ProjectLink::publishJit(const std::shared_ptr<const grap
     if (refine) ++st.refined;
     else ++st.published, st.firstImages += first ? 1 : 0;
   });
+  // AQ.21 (audit session-growth-4): the held edit published nothing when it was compiled, so no plan was made for a
+  // latency it changed (a look-ahead limiter added): the track played late against the others until another edit.
+  if (held && lowered_) (void)applyLatency(planLatency(*lowered_));
   return JitPublish::Published;
 }
 
@@ -3281,6 +3284,7 @@ void ProjectLink::deliverJit(void* self, const engine::BackgroundJob& job, Resul
     upd.unit = u;
     upd.image = std::move(bound.value());
     d.units.push_back(std::move(upd));
+    if (link.lowered_) d.latency = link.planLatency(*link.lowered_);  // AQ.21: as publishJit
     link.deferred_.push_back(std::move(d));
     link.anyDeferred_.store(true, std::memory_order_release);
     link.notifyWorker();
