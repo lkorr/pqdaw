@@ -501,3 +501,52 @@ TEST_CASE("VS.4 service: Print Song renders nothing again for a line, and says t
   CHECK(*eq == paintEq(*x.store.current(), m).value());
   CHECK(x.all(m, kPpq, 3 * kPpq) < 0.7 * plain);
 }
+
+TEST_CASE("VS.4b service: a loop shorter than the gap an edit leaves: once nothing is turned any more, no loose column stays") {
+  for (const Ticks length : {kPpq / 4, kPpq / 2, 2 * kPpq}) {
+    CAPTURE(static_cast<double>(length) / kPpq);
+    Paint x;
+    x.start();
+    x.svc->look(true);
+    x.beats(0.5);
+    const DeviceId band = x.line(x.g, 520.0, 1.4, -12.0);
+    x.landed();
+    x.link->setLoop({kPpq, kPpq + length, true});
+    x.link->play(kPpq);
+    for (int i = 0; i < 64; ++i) {
+      x.move(x.g, band, 500.0 + 10.0 * (i % 7));
+      x.beats(0.0625);
+    }
+    int loose = 0, blank = 0;
+    const auto count = [&] {
+      loose = blank = 0;
+      for (Ticks k = kPpq; k < kPpq + length; k += kCol) {
+        const uint32_t r = x.printedAt(x.g, k);
+        blank += r == 0 ? 1 : 0, loose += r == app::VisualizerService::kLooseRevision ? 1 : 0;
+      }
+    };
+    count();
+    MESSAGE("while it is turned: " << loose << " loose, " << blank << " blank of " << length / kCol);
+    CHECK(blank == 0);
+    x.landed();
+    x.beats(3.0 * static_cast<double>(length) / kPpq + 1.0);
+    count();
+    CHECK(loose == 0);
+    CHECK(blank == 0);
+    CHECK(x.revision(x.g) <= x.printedAt(x.g, kPpq + length / 2));
+    // Stopped in the middle of an edit: the last bit is loose, and the next pass replaces it.
+    for (int i = 0; i < 8; ++i) {
+      x.move(x.g, band, 700.0 + 10.0 * i);
+      x.beats(0.0625);
+    }
+    x.link->stop();
+    x.beats(0.5);
+    x.rest();
+    x.link->play(kPpq);
+    x.beats(3.0 * static_cast<double>(length) / kPpq + 1.0);
+    count();
+    CHECK(loose == 0);
+    CHECK(blank == 0);
+    x.link->stop();
+  }
+}

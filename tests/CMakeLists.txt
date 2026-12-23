@@ -285,6 +285,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_analyser_zoom.cpp  # BR.P: every analyser face's frame (vertices, uploads, textures) by canvas zoom
     views/test_eq_lines.cpp  # VS.4: the EQ lines in the spectrogram (real dispatch: click, drag, wheel, right click, Esc, undo, the strip), the predicted picture against the filter design and against filtered sound; costs
     views/test_visualizer_eq.cpp  # VS.4b: whose EQ is drawn on (track, group, master), the strip's menu, the highlight card's EQ button, opened from an EQ, Esc, the narrowest window; what is known of an EQ, overridden lanes, a Mix, rows that were cut away, an EQ over all sources; costs (perf)
+    views/test_visualizer_eq_target.cpp  # VS.4b: whose EQ is drawn on when what is shown changes under the hand (a solo let go, one while a line is held, a frozen track)
     views/test_spectrogram_display.cpp  # TX.spectrogram: the feed's columns, the Spectrogram face, its ring texture, scenes, 4-spectrogram frame
     views/test_view3d_display.cpp  # VZ.7: the 3D camera's projection, the waterfall / cloud stages, the faces, goldens at each view
     views/test_visualizer.cpp  # VS.2: the Visualizer window (source rule, colours, composing, the picture's upkeep; real dispatch: legend, zoom, scroll, follow, splitter; nothing while closed or still), goldens, pictures, costs

@@ -58,6 +58,7 @@ public:
 
   const std::optional<doc::PaintEq>& eq() const noexcept { return eq_; }
   doc::DeviceId selected() const noexcept { return selected_; }
+  bool holding() const noexcept { return dragged_.valid() || open_; }  // a gesture is going on
   doc::DeviceId hovered() const noexcept { return hover_; }
 
   // ---- editing the target's bands ----

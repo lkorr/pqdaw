@@ -237,10 +237,10 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
     if (e.kind != doc::StoreEventKind::Reset && soloed() == solo_) return;
     pick_ = {};  // what is soloed is what the user listens to now: it is shown, whatever was picked here before
     picked();
-    refresh();
+    changedElsewhere();
   });
   port_.changed = [this] {
-    refresh();
+    changedElsewhere();
     settle();
     stereo_->printsChanged();
     print_->printsChanged();
@@ -451,6 +451,7 @@ void VisualizerWindow::settle() {
   master_ = master, wanted_ = {}, hovered_ = {};
   refresh();
   tools_->setMode(PlotMode::EqLine);
+  if (tools_->mode() != PlotMode::EqLine) ctx_.setStatus("EQ Line: " + doc::paintRefusal(*ctx_.doc(), target()));  // (frozen: it was asked for, so it is said)
 }
 
 // Whether the port's list is still the one shown_ is of. If not, `changed` (refresh()) is on its way.
@@ -514,12 +515,33 @@ std::vector<doc::TrackId> VisualizerWindow::soloed() const {
   return out;
 }
 
+// A solo let go or the track deleted that was drawn on: the picture is a wider one now, and the hand still where the line was. A
+// click there would cut the whole mix: the tool is put away. (A single track instead of another one: it stays, to solo along.)
+void VisualizerWindow::changedElsewhere() {
+  const doc::TrackId was = target().track;
+  refresh();
+  if (on_.what != PaintedOn::What::One && target().track != was) tools_->setMode(PlotMode::Find);
+}
+
 void VisualizerWindow::refresh() {
   const std::span<const VisualizerSource> all = port_.sources();
   pick_.prune(all);
   solo_ = soloed();
   bool cut = false;
   shown_ = shownSources(all, solo_, pick_, &cut);
+  if (lines_->holding()) {
+    // Something else is drawn on under a line that is held: its gesture ends before anything here is made of the new state.
+    // That is an edit itself, and what was done elsewhere since the press goes with it (a solo): what is shown is read again.
+    std::vector<uint32_t> drawn = shown_;
+    if (pick_.only().valid()) std::erase_if(drawn, [&](uint32_t i) { return all[i].track != pick_.only(); });
+    const PaintedOn now = paintedOn(all, drawn.empty() ? shown_ : drawn, master_ && !pick_.only().valid());
+    const doc::TrackId track = now.what == PaintedOn::What::Master ? (ctx_.doc()->master ? ctx_.doc()->master->id : doc::TrackId{}) : now.track;
+    if (track != lines_->target().track) {
+      (void)lines_->cancel();
+      refresh();
+      return;
+    }
+  }
   std::vector<SourceColours::Source> tracks;
   shownTracks_.clear();
   for (const uint32_t i : shown_) tracks.push_back({all[i].track, all[i].rgb}), shownTracks_.push_back(all[i].track);

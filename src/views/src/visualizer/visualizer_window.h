@@ -137,6 +137,7 @@ private:
   void openEqMenu(ui::Vec2 at);
   void settle();     // drawOn's track, once it is in the list
   void picked();     // the legend: something else is to be shown
+  void changedElsewhere();  // refresh() for what was not done in this window: a solo, a deletion
   bool listed() const;
   void updateLooking();
   void remember();

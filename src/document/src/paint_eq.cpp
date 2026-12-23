@@ -432,19 +432,24 @@ PaintEq readEq(const Cables& c, const Device& eq, DeviceId chain) {
   return out;
 }
 
-// The limiter that ends the chain of `t` (null: none): meters and what is switched off after it do not count.
+// The limiter that ends the chain of `t` (null: none): meters and what is switched off after it do not count. One that is switched
+// off is one too: it may be on again when the song is exported.
 const Device* endLimiter(const Cables& c, const MainPath& path) {
   if (!path.complete) return nullptr;
+  const Device* off = nullptr;
   for (size_t i = path.blocks.size(); i-- > 0;) {
     const Device& d = *path.blocks[i];
+    bool limits = d.module == "limiter";
+    if (!limits && d.plugin != nullptr) {
+      std::string name = d.plugin->name;
+      for (char& ch : name) ch = ch >= 'A' && ch <= 'Z' ? static_cast<char>(ch - 'A' + 'a') : ch;
+      limits = name.find("limit") != std::string::npos || name.find("maximi") != std::string::npos;
+    }
+    if (limits && !d.active) off = &d;
     if (onlyShows(c, d)) continue;
-    if (d.module == "limiter") return &d;
-    if (d.plugin == nullptr) return nullptr;
-    std::string name = d.plugin->name;
-    for (char& ch : name) ch = ch >= 'A' && ch <= 'Z' ? static_cast<char>(ch - 'A' + 'a') : ch;
-    return name.find("limit") != std::string::npos || name.find("maximi") != std::string::npos ? &d : nullptr;
+    return limits ? &d : off;
   }
-  return nullptr;
+  return off;
 }
 
 const PaintEq* chosen(const std::vector<PaintEq>& all, const PaintTarget& target) noexcept {
