@@ -251,6 +251,9 @@ bool windowStateSmall(const void* state, float eps, bool historySmall) noexcept;
 bool windowStateFlush(void* state) noexcept;
 bool truePeakStateSmall(const void* state, float eps) noexcept;  // DY.5
 bool truePeakStateFlush(void* state) noexcept;
+// AQ.23 (kernels_oversample.cpp): the half-band cascades of oversample_up / _down.
+bool oversampleStateSmall(const void* state, float eps) noexcept;
+bool oversampleStateFlush(void* state) noexcept;
 // CV.1 (kernels_convolve.cpp): convolve (1 lane); its state is "small" once the input has been silent for the engine's
 // tail (the output is then exactly 0: nothing to flush).
 KernelFn findConvolveKernel(Atom a, uint32_t lanes, uint32_t specMask) noexcept;

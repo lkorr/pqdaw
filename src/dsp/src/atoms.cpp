@@ -398,6 +398,10 @@ SilenceInfo silenceInfo(Atom a) noexcept {  // RT-safe
     case Atom::Widen: return {R::Memory, i0 | i1, 0};     // SI.1: its lines decay (decayStateSmall), whatever g
     case Atom::Transient: return {R::Memory, i0 | i1, 0};  // TD.1: its envelopes decay; flushed, out 0 and no bang
     case Atom::Crossover: return {R::Memory, i0 | i1, 0};  // MB.1: its sections decay; flushed, every band 0
+    case Atom::OversampleUp:  // AQ.23: x (input 1 is the factor); their half-band cascades decay
+    case Atom::OversampleDown: return {R::Memory, i0, 0};
+    case Atom::OversampleHold:  // no state: the frame's mask in every sub-sample; any of a frame's sub-samples
+    case Atom::OversampleAny: return {R::All, i0, 0};
     case Atom::Z1Read:
     case Atom::DelayReadLinear:
     case Atom::DelayReadCubic:
@@ -428,7 +432,7 @@ uint32_t silenceTail(Atom a, const StateInit& init) noexcept {  // RT-safe
 
 bool hasDecayState(Atom a) noexcept {  // RT-safe
   return a == Atom::Svf || a == Atom::Follow || a == Atom::Window || a == Atom::TruePeak || a == Atom::Convolve ||
-         a == Atom::Widen || a == Atom::Transient || a == Atom::Crossover;
+         a == Atom::Widen || a == Atom::Transient || a == Atom::Crossover || a == Atom::OversampleUp || a == Atom::OversampleDown;
 }
 
 bool decayStateSmall(Atom a, const void* state, float eps, bool historySmall) noexcept {  // RT-safe
@@ -441,6 +445,8 @@ bool decayStateSmall(Atom a, const void* state, float eps, bool historySmall) no
     case Atom::Widen: return detail::widenStateSmall(state, eps, historySmall);  // SI.1
     case Atom::Transient: return detail::transientStateSmall(state, eps);  // TD.1
     case Atom::Crossover: return detail::crossoverStateSmall(state, eps);  // MB.1
+    case Atom::OversampleUp:
+    case Atom::OversampleDown: return detail::oversampleStateSmall(state, eps);  // AQ.23
     default: return false;
   }
 }
@@ -454,6 +460,8 @@ bool decayStateFlush(Atom a, void* state) noexcept {  // RT-safe
     case Atom::Widen: return detail::widenStateFlush(state);  // SI.1
     case Atom::Transient: return detail::transientStateFlush(state);  // TD.1
     case Atom::Crossover: return detail::crossoverStateFlush(state);  // MB.1
+    case Atom::OversampleUp:
+    case Atom::OversampleDown: return detail::oversampleStateFlush(state);  // AQ.23
     default: return false;
   }
 }

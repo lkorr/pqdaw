@@ -404,6 +404,79 @@ patch P {
 // voice stage's Control region: key == pad key), the states H relies on (the trigger's rise, the envelope's z1) and
 // whole regions of its own (the scheduler orders each cone's items together); the sum and the voice output run. Off with
 // ScheduleOptions::voiceCones = false, and with sleep off.
+TEST_CASE("sleep plan (AQ.23): an oversampled feedback loop sleeps with its converters and what follows; an LFO that moves it "
+          "runs on alone") {
+  {
+    Compiled c;
+    compile(c, R"(
+patch Loop {
+  in    x : audio
+  param fb = 0.5 [0..0.95]
+  out   y : audio
+  oversample(8) {
+    d = delay(x + d * fb, 10ms, 100ms)
+  }
+  y = z1(d)
+}
+)");
+    const Schedule& s = c.sched;
+    REQUIRE(s.sleep.segments.size() == 1);
+    const SleepSegment& g = s.sleep.segments[0];
+    CHECK(g.feedback);
+    CHECK(g.numSources == 1);  // the root input
+    CHECK(g.tailFrames == 8 * 4800 + 3);  // of the line's own rate
+    uint32_t delays = 0, decays = 0, memories = 0;
+    for (uint32_t k = g.firstState; k < g.firstState + g.numStates; ++k) {
+      const SleepStateKind kind = s.sleep.states[k].kind;
+      delays += kind == SleepStateKind::Delay, decays += kind == SleepStateKind::Decay, memories += kind == SleepStateKind::Memory;
+    }
+    CHECK(delays == 1);
+    CHECK(decays == 2);  // up and down
+    CHECK(memories == 1);
+    CHECK(s.sleep.dormantCapable);
+    bool inner = false;
+    for (uint32_t r = 0; r < s.regions.size(); ++r) {
+      const bool ramps = s.regions[r].numOps > 0 && s.ops[s.regions[r].firstOp].kernel == pq::dsp::Atom::ParamRamp;
+      if (s.regions[r].kind == RegionKind::Control || ramps) continue;
+      CHECK(s.sleep.regions[r].segment == 0);
+      inner = inner || s.regions[r].factor == 8;
+    }
+    CHECK(inner);
+  }
+  {
+    Compiled c;
+    compile(c, R"(
+patch Swept {
+  in    x : audio
+  out   y : audio
+  lfo = sine(phasor(3Hz))
+  oversample(4) {
+    d = delay(x + d * 0.5, 7ms + 2ms * lfo, 20ms)
+  }
+  y = d
+}
+)");
+    const Schedule& s = c.sched;
+    REQUIRE(s.sleep.segments.size() == 1);
+    CHECK_FALSE(s.sleep.dormantCapable);  // the LFO
+    uint32_t loops = 0, live = 0;
+    for (uint32_t r = 0; r < s.regions.size(); ++r) {
+      if (s.regions[r].kind == RegionKind::Loop) {
+        ++loops;
+        CHECK(s.regions[r].factor == 4);
+        CHECK(s.sleep.regions[r].segment == 0);
+      }
+      for (uint32_t i = s.regions[r].firstOp; i < s.regions[r].firstOp + s.regions[r].numOps; ++i)
+        if (s.ops[i].kind == OpKind::Kernel && s.ops[i].kernel == pq::dsp::Atom::Phasor) {
+          ++live;
+          CHECK(s.sleep.regions[r].segment == kNone);
+        }
+    }
+    CHECK(loops == 1);
+    CHECK(live == 1);
+  }
+}
+
 TEST_CASE("DQ.1a voice cones: each pad of a keyed kit is a cone of whole regions with its states; off when asked") {
   const char* src = R"(patch Kit {
   out out : audio global mono

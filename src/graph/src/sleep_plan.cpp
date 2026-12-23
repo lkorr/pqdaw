@@ -16,6 +16,11 @@
 // AQ.8 (schedule.h "Sleep plan": SOURCES, DISPLAYS): what a segment waits for is collected from what must hold for it to
 // sleep, not from everything it computes; ops that only feed displays (Schedule::watchOf) ask for nothing, and what their
 // taps record is listed for the blocks in which somebody looks.
+//
+// AQ.23: a region of an oversample factor sleeps like any other (its buffers hold n samples per frame, its delay lines and
+// tails count inner frames): the converters at its edges are Memory atoms whose half-bands decay. Before, whatever ran
+// oversampled never slept, nor did a feedback loop with a part of it inside: a Reverb at 8x cost as much in silence as in
+// sound, and its unit reported no tail, so that the engine's idle gate cut the echoes that came after a gap.
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -86,8 +91,7 @@ public:
     cand_.assign(s_.regions.size(), 0);
     for (uint32_t r = 0; r < s_.regions.size(); ++r) {
       const Region& reg = s_.regions[r];
-      // TMM.6: an oversample region never sleeps (its buffers hold n samples per frame; its converters ring on).
-      if (reg.kind == RegionKind::Control || reg.numSolves > 0 || !global_[r] || reg.numOps == 0 || reg.factor > 1) continue;
+      if (reg.kind == RegionKind::Control || reg.numSolves > 0 || !global_[r] || reg.numOps == 0) continue;
       bool ok = true;
       for (uint32_t i = reg.firstOp; i < reg.firstOp + reg.numOps && ok; ++i)  // VP.4: a plugin's region never sleeps
         ok = s_.ops[i].kind != OpKind::Reduce && s_.ops[i].kind != OpKind::Plugin;
@@ -310,7 +314,7 @@ private:
   bool eligible(uint32_t i) const noexcept {
     if (!global(i)) return false;
     const Region& reg = s_.regions[regionOf_[i]];
-    if (reg.kind == RegionKind::Control || reg.numSolves > 0 || reg.factor > 1) return false;
+    if (reg.kind == RegionKind::Control || reg.numSolves > 0) return false;
     const Op& op = s_.ops[i];
     if (op.kind == OpKind::Reduce || op.kind == OpKind::Plugin) return false;
     if (op.kind == OpKind::Kernel && dsp::kernelInfo(op.kernel).stateSize != 0) return cand_[regionOf_[i]] != 0;

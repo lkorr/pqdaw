@@ -209,6 +209,7 @@ struct SleepStats {
   uint64_t loopSubBlocks = 0;
   uint64_t loopBoundQueries = 0;
   uint64_t coneSkips = 0;       // DQ.1a: voice cones found asleep (per voice group and block; ImageHost::decideCones)
+  uint32_t delayWork = 0;       // AQ.23: the most ring frames of a segment's delay lines looked at, or zeroed, in one block
 };
 
 // One slot of the program's interface: a root `in`, `out` or `export` channel.

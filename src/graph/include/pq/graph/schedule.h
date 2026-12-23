@@ -484,6 +484,7 @@ struct StateLayout {
 //     its state under H (a memory atom with a Z input: z1, delay lines, rise/fall/change; a z1 of a K value; a gain /
 //     gain_add with a Z signal and K target and time) and its sends carry Z values; stateless ops may compute anything
 //     that only sleepable ops of its segment read;
+//     (AQ.23: whatever its oversample factor; its converters are memory atoms, and its tails count its own frames);
 //   - sleepable regions that exchange values (directly or through stateless ops outside them) form one SEGMENT; every
 //     value a segment produces that something outside it reads (later regions, later stages, the image's outputs)
 //     must be Z, else the region producing it is not sleepable (repeated until stable);

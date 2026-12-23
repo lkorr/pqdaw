@@ -148,6 +148,47 @@ patch Trem {
 )"},
 };
 
+// AQ.23: regions of an oversample factor sleep (a module above 1x, a feedback loop through one), with their rate
+// converters, and so does what follows them. An LFO that moves such a delay is converted in a region of its own, which
+// runs on.
+inline constexpr SweptPatch kOversampledPatches[] = {
+    {"a loop at 8x", R"(
+patch Loop {
+  in    x : audio
+  param fb = 0.6 [0..0.9]
+  out   y : audio
+  oversample(8) {
+    d = delay(x + tanh(d * fb), 7ms, 20ms)
+  }
+  y = z1(d) * 0.5
+}
+)"},
+    {"a loop at 4x whose delay an LFO moves", R"(
+patch Swept {
+  in    x : audio
+  param fb = 0.6 [0..0.9]
+  out   y : audio
+  lfo = sine(phasor(3Hz))
+  oversample(4) {
+    d = delay(x + d * fb, 7ms + 2ms * lfo, 20ms)
+    s = z1(s * 0.9 + d * 0.1)
+  }
+  y = s
+}
+)"},
+    {"a saturator at 2x before a filter", R"(
+patch Drive {
+  in    x : audio
+  param drive = 3 [1..10]
+  out   y : audio
+  oversample(2) {
+    w = tanh(x * drive)
+  }
+  y = svf(w, 900, 0.7, 1, mode: 0, stages: 2)
+}
+)"},
+};
+
 // Equal as floats (±0 equal: a zero fill writes +0 where running would have computed −0).
 inline bool sameValues(const Run& a, const Run& b, std::string& where) {
   if (a.out.size() != b.out.size()) {
