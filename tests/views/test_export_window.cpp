@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "../support/late_edits.h"
 #include "../ui/golden_check.h"
 #include "pq/ui/image.h"
 #include "pq/ui/overlay.h"
@@ -190,6 +191,21 @@ TEST_CASE("export: the rows change the remembered choices; Export starts the mat
   CHECK(j.folder == "E:\\Bounces");
   CHECK(j.baseName == "Mix");
   CHECK(j.projectDir == f.ctx.projectDir());
+}
+
+TEST_CASE("export: what is still being worked out is exported too; the window only waits for it when Export is pressed") {
+  Fx f;
+  ExportWindow& w = f.open();
+  test_support::FakeLateEdits late(f.ctx.store());
+  const doc::TrackId track = f.ctx.doc()->tracks.at(0)->id;
+  late.add(doc::SetTrackVolume{track, -7.0f});
+  f.pick(w.bitsChooser(), "16");
+  CHECK(late.late() == 1);
+  f.click(w.exportButton());
+  CHECK(late.late() == 0);
+  REQUIRE(f.port.started.size() == 1);
+  CHECK(f.port.started[0].snapshot == f.ctx.doc());
+  CHECK(doc::findTrackPtr(*f.port.started[0].snapshot, track)->mixer.volumeDb == -7.0f);
 }
 
 TEST_CASE("export: 32-bit float disables Dither (the job has none); the song range carries the tail flag") {

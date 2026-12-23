@@ -836,6 +836,7 @@ void ViewContext::moveUnsavedRecordings(std::string_view dirUtf8) {
 
 Status ViewContext::saveProjectAs(std::string_view dirUtf8) {
   if (dirUtf8.empty()) return Error{ErrorCode::InvalidArgument, "save: empty project directory", {}};
+  (void)settledDoc();  // VS.5
   if (!unsaved_.root.empty() && pathInside(dirUtf8, unsaved_.root, true)) {  // M6 review H1
     setStatus("Could not save " + std::string(dirUtf8) + ": that folder holds unsaved recordings and may be deleted");
     return Error{ErrorCode::InvalidArgument, "save: a project cannot be saved inside the unsaved recordings folder", {}};
@@ -1126,7 +1127,7 @@ bool ViewContext::confirmQuit(std::function<void()> quitAfterSave) {
 // --- undo -----------------------------------------------------------------------------------------------
 
 bool ViewContext::undo() {
-  const std::string label(store_.history().undoLabel());
+  const std::string label(store_.undoLabel());
   if (!store_.undo()) return false;
   setStatus(undoStatus_ = "Undo " + label);
   return true;
@@ -2115,7 +2116,12 @@ void ViewContext::registerGlobalActions() {
   // Disabled while there is nothing to undo or a gesture is running: the chord then falls through (Q27). A wheel run's
   // gesture is committed by the key press before this runs (SW-A-03: UiTree::finishWheelRun), and a focused text
   // field keeps Ctrl+Z (SW-A-02).
-  add("edit.undo", [this] { (void)undo(); }, [this] { return store_.history().canUndo() && !store_.inGesture(); });
+  add("edit.undo", [this] { (void)undo(); }, [this] { return store_.canUndo(); });
+  // VS.5: a command works on what the user sees: late edits are in the document before it reads it (the store alone would bring
+  // them in between what the command worked out and its edit).
+  actions_.before = [this, undo = actions_.find("edit.undo")](ui::ActionIndex a) {
+    if (a != undo) (void)settledDoc();
+  };
   add("edit.redo", [this] { (void)redo(); }, [this] { return store_.history().canRedo() && !store_.inGesture(); });
   add("file.new", [this] { requestNew(); });
   add("file.open", [this] { requestOpen(); }, [this] { return dialogs_ != nullptr; });

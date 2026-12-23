@@ -37,7 +37,8 @@
 
 namespace pq::views::visualizer {
 
-class EqLines;  // eq_lines.h
+class EqLines;      // eq_lines.h
+class EqBrushTool;  // eq_brush_tool.h
 
 // The names: a click shows one alone (again: all), a double-click or its arrow opens a group, hovering lights one.
 class Legend final : public ui::Control {
@@ -87,7 +88,7 @@ private:
   mutable int32_t placedW_ = -1;
 };
 
-class VisualizerWindow final : public ui::FloatingWindow {
+class VisualizerWindow final : public ui::FloatingWindow, private ui::TreeObserver {
 public:
   static constexpr float kMinW = 380.0f, kMinH = 230.0f;
   enum class View : uint8_t { Stereo, Spectrogram };
@@ -112,6 +113,7 @@ public:
   void refresh();
   ToolStrip& tools() const noexcept { return *tools_; }
   EqLines& lines() const noexcept { return *lines_; }
+  EqBrushTool& brush() const noexcept { return *brush_; }
   // Shows `track` alone, or everything when it is the master's, with the EQ Line tool in hand and `eq` as the one it draws on
   // (invalid: the track's own choice). A highlight stays. A track that is not in the list yet: as soon as it is.
   void drawOn(doc::TrackId track, doc::DeviceId eq);
@@ -132,6 +134,7 @@ private:
   void applyViews();
   void addTools();
   void applyTool();  // VS.4: what the strip says, and the document, into the pane's hand
+  void onPointerDown(ui::Vec2 at) override;  // TreeObserver, from the first stroke that waited on
   void choose(const doc::PaintTarget& t);
   std::optional<EqChip::Text> eqText(const doc::PaintTarget& t, const std::string& refusal) const;
   void openEqMenu(ui::Vec2 at);
@@ -160,6 +163,8 @@ private:
   ViewContext::Subscription docSub_;
   ToolStrip* tools_ = nullptr;
   std::unique_ptr<EqLines> lines_;
+  std::unique_ptr<EqBrushTool> brush_;
+  ui::UiTree* observing_ = nullptr;
   SourceEqs eqs_;
   PaintedOn on_;                           // whose chain what is drawn goes through
   bool master_ = false;                    // the master's is meant, also when a single track is all there is (drawOn)

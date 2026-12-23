@@ -133,6 +133,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
   SOURCES
     app/test_playback.cpp
     app/test_playback_link.cpp
+    app/test_eq_brush_playback.cpp  # VS.5: brush strokes through the real engine: the level of what was painted, no clicks
     app/test_playback_ir.cpp
     app/test_playback_semantics.cpp
     app/test_tuning_playback.cpp
@@ -286,6 +287,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_eq_lines.cpp  # VS.4: the EQ lines in the spectrogram (real dispatch: click, drag, wheel, right click, Esc, undo, the strip), the predicted picture against the filter design and against filtered sound; costs
     views/test_visualizer_eq.cpp  # VS.4b: whose EQ is drawn on (track, group, master), the strip's menu, the highlight card's EQ button, opened from an EQ, Esc, the narrowest window; what is known of an EQ, overridden lanes, a Mix, rows that were cut away, an EQ over all sources; costs (perf)
     views/test_visualizer_eq_target.cpp  # VS.4b: whose EQ is drawn on when what is shown changes under the hand (a solo let go, one while a line is held, a frozen track)
+    views/test_eq_brush_tool.cpp  # VS.5: the EQ brush in the spectrogram (real dispatch: paint, size, Alt + drag, Esc; strokes selected, moved, made stronger, removed), the preview's gain, pictures, costs
     views/test_spectrogram_display.cpp  # TX.spectrogram: the feed's columns, the Spectrogram face, its ring texture, scenes, 4-spectrogram frame
     views/test_view3d_display.cpp  # VZ.7: the 3D camera's projection, the waterfall / cloud stages, the faces, goldens at each view
     views/test_visualizer.cpp  # VS.2: the Visualizer window (source rule, colours, composing, the picture's upkeep; real dispatch: legend, zoom, scroll, follow, splitter; nothing while closed or still), goldens, pictures, costs
@@ -748,6 +750,7 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
     document/test_reset_module.cpp  # RD.1
     document/test_commands.cpp
     document/test_store.cpp
+    document/test_late_edits.cpp  # VS.5: edits still being worked out: what comes next finds them done, undo takes the newest back
     document/test_serialize.cpp
     document/test_serialize_errors.cpp
     document/test_project_io.cpp
@@ -796,6 +799,7 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
     document/test_lane_mask.cpp  # FD.5: the lane mask (LaneWidths::on, setLaneMask, the lowering, no op / state for a masked-out lane, the loop rule, stereo-only modules, the outer blame)
     document/test_apply_runs.cpp  # FD.8: a Batch's runs (blocks appended, cables, blocks removed in one pass) == the steps one by one: the chips' batches, refusals at the same step with the same words, one undo step; perf: Reverb preset / N at 16 lanes
     document/test_paint_eq.cpp  # VS.4b: the EQ that is drawn on (chosen, at the end, before the master's limiter, or made), bands and strokes in one undo step, moved / deleted / full / frozen, what is known of it part by part, the document without it
+    document/test_eq_brush.cpp  # VS.5: a brush stroke as bells (exact cases, a table of shapes against the EQ's real response), strokes in an EQ's lanes: written, read back, moved, scaled, removed, edited by hand
     document/test_reverb.cpp  # FD.6: the Reverb (its modules per preset and N, the 383-frame loop sub-block also with driven knobs, setReverb one undo step keeping the knobs)
     document/test_eq_modules.cpp  # EQ.3: the band and EQ modules (roles, const inputs), their ops (one undo step, save / load), the EQ's response matrix
     document/test_panels.cpp  # GU.3: group panels (rules, SetGroupPanel + builders, final pass on delete / move out, save / load, paste remap, presets)

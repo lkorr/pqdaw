@@ -316,7 +316,7 @@ void BugReporter::onKey(bool shift, Result<ui::Image> frame, const BugWindowInfo
       draft_.trailer = firstShotContext(info);
       // The document as it is now (unsaved edits included), samples' relative paths made absolute so the copy opens
       // from the report folder with every sample where it is.
-      doc::Project copy = *ctx_.doc();
+      doc::Project copy = *ctx_.settledDoc();
       if (copy.samples && !copy.samples->empty()) {
         auto list = std::make_shared<doc::SampleList>(*copy.samples);
         for (doc::SampleRef& r : *list)

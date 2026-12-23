@@ -11,6 +11,7 @@
 #include <random>
 #include <string>
 
+#include "../support/late_edits.h"
 #include "pq/app/autosave.h"
 #include "pq/app/recording.h"
 #include "pq/app/sim_transport.h"
@@ -138,6 +139,39 @@ TEST_CASE("AQ.4: an autosave that does not read back is kept and reported once")
   REQUIRE(back.ok());
   CHECK(repairs.size() == 1);
   CHECK(doc::samplesOf(*back->project).size() == 2);
+}
+
+TEST_CASE("VS.5: an autosave has what is still being worked out; closing on an error writes what is there") {
+  Fixture f;
+  test_support::FakeLateEdits late(f.ctx.store());
+  const doc::TrackId master = f.ctx.doc()->master->id;
+  const auto volumeIn = [&](const fs::path& dir) {
+    auto loaded = doc::loadProject(utf8(dir));
+    REQUIRE(loaded.ok());
+    return loaded->project->master->mixer.volumeDb;
+  };
+  f.addSample("C:/samples/a.wav");
+  CHECK(f.saver.tick(f.ctx, 0.0) == doctest::Approx(10.0));
+  late.add(doc::SetTrackVolume{master, -7.0f});
+  CHECK(f.saver.tick(f.ctx, 5.0) == doctest::Approx(5.0));
+  CHECK(late.late() == 1);  // (not before it is written)
+  (void)f.saver.tick(f.ctx, 10.0);
+  CHECK(late.late() == 0);
+  CHECK(f.saver.pump());
+  CHECK(volumeIn(f.dir()) == -7.0f);
+  // It is the document that was written: nothing more to do for what came in with it.
+  (void)f.saver.tick(f.ctx, 11.0);
+  (void)f.saver.tick(f.ctx, 30.0);
+  CHECK_FALSE(f.saver.pump());
+
+  late.add(doc::SetTrackVolume{master, -9.0f});
+  f.addSample("C:/samples/b.wav");
+  late.add(doc::SetTrackVolume{master, -11.0f});
+  const Result<bool> kept = f.saver.saveNow(f.ctx);
+  REQUIRE(kept.ok());
+  CHECK(*kept);
+  CHECK(late.late() == 1);
+  CHECK(volumeIn(f.dir()) == -9.0f);
 }
 
 TEST_CASE("AU.2: a plugin's own state change makes the project dirty and is autosaved; a save makes it clean") {
