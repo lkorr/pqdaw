@@ -393,7 +393,17 @@ const T* Timeline::acquireImage(std::atomic<T*>& pub, Hazard& h, const T* cur, c
 void Timeline::pickUpImages() noexcept {  // RT-safe
   // Each kind: take the newest published image, swap to it (the swap still reads the old one), then the old one is
   // no longer held (cur) and may be retired.
+  // AQ.21: clips built for a map newer than the playing one wait for it, and it for them (serials grow): both or none.
   const TempoImage* t = acquireImage(pubTempo_, hazard_[2], tempo_, defaultTempo_.get());
+  const AudioSequenceImage* au =
+      acquireImage(pubAudio_, hazard_[3], audio_, static_cast<const AudioSequenceImage*>(nullptr));
+  // T5.4: an audio image is taken only once the voices of the one before have faded out (ClipPlayer::swapping); the
+  // image they read stays protected (hazard 4) until then.
+  bool takeClips = au != audio_ && !clips_->swapping();
+  if (au != nullptr && au != audio_ && au->tempoSerial() > tempo_->serial()) {
+    takeClips = takeClips && t->serial() >= au->tempoSerial();
+    if (!takeClips) t = tempo_;
+  }
   if (t != tempo_) swapTempo(t);
   hazard_[2].cur.store(tempo_, std::memory_order_seq_cst);
   hazard_[2].cand.store(nullptr, std::memory_order_release);
@@ -417,19 +427,13 @@ void Timeline::pickUpImages() noexcept {  // RT-safe
   }
   hazard_[1].cur.store(auto_, std::memory_order_seq_cst);
   hazard_[1].cand.store(nullptr, std::memory_order_release);
-  // T5.4: an audio image is taken only once the voices of the one before have faded out (ClipPlayer::swapping); the
-  // image they read stays protected (hazard 4) until then.
   if (pubStretch_.load(std::memory_order_relaxed) != nullptr)  // T6.x-fix-warp: stretchers for the images to come
     clips_->adoptStretchers(pubStretch_.exchange(nullptr, std::memory_order_acq_rel));
-  if (!clips_->swapping()) {
-    const AudioSequenceImage* au =
-        acquireImage(pubAudio_, hazard_[3], audio_, static_cast<const AudioSequenceImage*>(nullptr));
-    if (au != audio_) {
-      hazard_[4].cur.store(audio_, std::memory_order_seq_cst);  // before cur moves on: never unprotected
-      clips_->setImage(au, pos_, playing_);
-      audio_ = au;
-      ++stats_.audioSwaps;
-    }
+  if (takeClips) {
+    hazard_[4].cur.store(audio_, std::memory_order_seq_cst);  // before cur moves on: never unprotected
+    clips_->setImage(au, pos_, playing_);
+    audio_ = au;
+    ++stats_.audioSwaps;
   }
   hazard_[3].cur.store(audio_, std::memory_order_seq_cst);
   hazard_[3].cand.store(nullptr, std::memory_order_release);

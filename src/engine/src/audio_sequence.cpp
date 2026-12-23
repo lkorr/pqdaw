@@ -169,6 +169,7 @@ Result<std::unique_ptr<AudioSequenceImage>> AudioSequenceImage::build(std::span<
   if (!(options.sampleRate >= 1000.0)) return audioError("bad sample rate");
   std::unique_ptr<AudioSequenceImage> img(new AudioSequenceImage());
   img->tempo_ = tempo;
+  img->tempoSerial_ = options.tempoSerial;
   img->sr_ = options.sampleRate;
   const double sr = options.sampleRate;
   img->sliceFade_ = static_cast<uint32_t>(dsp::warpFadeFrames(sr));

@@ -998,6 +998,79 @@ TEST_CASE("clip player (AQ.19): a sample's copy at the engine's rate plays what 
 // played in real time (one 64-frame block per 1.33 ms of wall clock, the disk thread polling as in playback): every
 // wrap reads data the disk thread fetched ahead (the voice's second cursor, claimed ~0.5 s before the wrap), so no
 // frame is missing. Before: each wrap claimed a fresh stream at the loop start and underran.
+// AQ.21: the tempo map was published some milliseconds before the clips built for it: a block between the two played the
+// old clips at the new map's positions.
+TEST_CASE("clip player (AQ.21): a new tempo map and the clips built for it are taken in one block") {
+  // Frame k of the sample holds k / 2^20, so what sounds tells the position in it. The clip starts on beat 4.
+  const auto at = [](int64_t k) { return static_cast<float>(static_cast<double>(k) / 1048576.0); };
+  const e::ClipSample ramp = makeSample(960000, 1, [&](uint32_t, int64_t i) { return at(i); });
+  const auto tempoOf = [](double bpm) {
+    const pq::TempoPoint p{0, bpm, pq::TempoCurve::Step};
+    auto r = e::TempoImage::create({&p, 1}, {});
+    REQUIRE(r.ok());
+    return std::move(r.value());
+  };
+  Rig rig(64);
+  const auto publishClips = [&](const pq::TempoMap& map, uint64_t serial, double contentStartFrame) {
+    const std::vector<e::AudioTrackDesc> slots = {{1, {offClip(1, 4 * kPpq, 64 * kPpq, kSr, contentStartFrame)}}};
+    e::AudioBuildOptions o;
+    o.sampleRate = kSr;
+    o.tempoSerial = serial;
+    auto r = e::AudioSequenceImage::build(slots, {ramp}, map, o);
+    REQUIRE(r.ok());
+    REQUIRE(rig.tl->publishAudio(std::move(r.value())).ok());
+  };
+  const auto publishTempo = [&](std::unique_ptr<e::TempoImage> t) { REQUIRE(rig.tl->publishTempo(std::move(t)).ok()); };
+  auto t120 = tempoOf(120.0);
+  const pq::TempoMap map120 = t120->tempo();
+  publishClips(t120->tempo(), t120->serial(), 0.0);
+  publishTempo(std::move(t120));
+  rig.command(e::TransportCommandKind::Play, 6 * kPpq);  // beat 6: one second into the clip, its frame 48000
+  std::vector<float> out = rig.render(6400);
+  for (size_t i = 96; i < out.size(); ++i) REQUIRE(out[i] == at(48000 + static_cast<int64_t>(i)));
+  REQUIRE(rig.tl->stats().tempoSwaps == 1);
+  REQUIRE(rig.tl->stats().audioSwaps == 1);
+
+  // The clips for 60 BPM are there, their map is not yet: the old ones play on.
+  auto t60 = tempoOf(60.0);
+  const pq::TempoMap map60 = t60->tempo();
+  publishClips(t60->tempo(), t60->serial(), 0.0);
+  out = rig.render(640);
+  for (size_t i = 0; i < out.size(); ++i) REQUIRE(out[i] == at(54400 + static_cast<int64_t>(i)));
+  CHECK(rig.tl->stats().audioSwaps == 1);
+  // With the map both swap: the next tick to play stays (Timeline::swapTempo), the first one that falls on the next frame,
+  // 7040 after beat 6. At 60 BPM beat 6 + 7040 / 24000 lies 110080 frames into the clip, that tick up to one before it.
+  const pq::SampleTime nextFrame = map120.ticksToSamples(6 * kPpq, kSr) + 7040;
+  pq::Ticks next = 6 * kPpq + 7040 * 2 * kPpq / 48000;
+  while (map120.ticksToSamples(next - 1, kSr) >= nextFrame) --next;
+  while (map120.ticksToSamples(next, kSr) < nextFrame) ++next;
+  const int64_t there = map60.ticksToSamples(next, kSr) - map60.ticksToSamples(4 * kPpq, kSr);
+  REQUIRE(there >= 110079);
+  REQUIRE(there <= 110080);
+  publishTempo(std::move(t60));
+  out = rig.render(640);
+  CHECK(rig.tl->stats().tempoSwaps == 2);
+  CHECK(rig.tl->stats().audioSwaps == 2);
+  for (size_t i = 0; i < 96; ++i) REQUIRE(out[i] <= at(there + 96));  // (the 2 ms from the one to the other)
+  for (size_t i = 96; i < out.size(); ++i) REQUIRE(out[i] == at(there + static_cast<int64_t>(i)));
+
+  // While a voice of the image before fades out no newer clips are taken: the map waits with them.
+  publishClips(rig.tl->clipPlayer().image()->tempo(), 0, 5000.0);  // (another part of the sample, on the playing map)
+  (void)rig.render(64);
+  REQUIRE(rig.tl->stats().audioSwaps == 3);
+  REQUIRE(rig.tl->clipPlayer().swapping());
+  auto t90 = tempoOf(90.0);
+  publishClips(t90->tempo(), t90->serial(), 5000.0);
+  publishTempo(std::move(t90));
+  int blocks = 0;
+  for (; blocks < 8 && rig.tl->stats().audioSwaps == 3; ++blocks) {
+    (void)rig.render(64);
+    CHECK(rig.tl->stats().tempoSwaps - 2 == rig.tl->stats().audioSwaps - 3);  // in the same block
+  }
+  CHECK(rig.tl->stats().audioSwaps == 4);
+  CHECK(blocks > 1);
+}
+
 TEST_CASE("clip player: a looped RePitch clip on a streamed sample wraps without underruns (real time)") {
   auto fn = [](uint32_t c, int64_t i) { return static_cast<float>(0.5 * std::sin(0.0137 * static_cast<double>(i) + c)); };
   const fs::path wav = writeWav("loopwrap.wav", 400000, 2, fn);

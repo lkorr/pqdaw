@@ -991,7 +991,9 @@ void ProjectLink::publishAudio(const doc::Project& p, bool force) {
     if (ctx_ != nullptr) (void)ctx_->pollFreeze();
   };
   std::sort(key.begin(), key.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-  if (!force && warpsSame && sameKey(key, audioKey_) && samplesKey == audioSamplesKey_ && fkey == frozenKey_) {
+  // (A new tempo map always goes with clips built for it: handOverTempo.)
+  if (!force && nextTempo_ == nullptr && warpsSame && sameKey(key, audioKey_) && samplesKey == audioSamplesKey_ &&
+      fkey == frozenKey_) {
     frozenReady();
     return;  // nothing an audio track plays changed
   }
@@ -1002,10 +1004,12 @@ void ProjectLink::publishAudio(const doc::Project& p, bool force) {
   bo.sampleRate = cfg_.sampleRate;
   bo.edgeDeclick = cfg_.edgeDeclick;
   bo.warps = clipWarps;
+  bo.tempoSerial = tempoSerial_;
   audioWarpKey_ = std::move(wkey);
   audioWarps_ = std::move(clipWarps);
   auto img = engine::AudioSequenceImage::build(slots, std::move(samples), p.timeline->tempoMap, bo);
   if (!img.ok()) {
+    handOverTempo();
     setError(img.error().message);
     return;
   }
@@ -1037,8 +1041,10 @@ void ProjectLink::publishAudio(const doc::Project& p, bool force) {
     if (natural[i] != 0 && ref->info().sampleRate != rate && (at == nullptr || at->view.sampleRate != rate))
       requestMips(ref, kRateJob | rate);
   }
-  if (Status s = engine_->timeline().publishAudio(std::move(img.value())); !s.ok()) {
-    setError(s.error().message);
+  const Status published = engine_->timeline().publishAudio(std::move(img.value()));
+  handOverTempo();
+  if (!published.ok()) {
+    setError(published.error().message);
     return;
   }
   lastAudio_ = raw;

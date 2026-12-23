@@ -157,7 +157,7 @@
 // loop wrap fade the sounding clips out (2 ms) and start the clips under the new position with a fade in; while
 // stopped only those fades run. publishAudio swaps the AudioSequenceImage like the other images (an image whose voices
 // still fade out after a swap stays held: hazards cur + prev). A tempo swap while playing fades the clips over too
-// (their sample positions moved). clipPlayer() exposes the slots' audio for ProcessContext::clipIn. Pooled samples:
+// (their sample positions moved); a new map and the clips built for it swap in one block (AQ.21). clipPlayer() exposes the slots' audio for ProcessContext::clipIn. Pooled samples:
 // the audio thread reads their residency (media::PooledSample::view) under TimelineConfig::sampleReclaimer, on which it
 // announces a quiescent state at the end of every process() like on its own reclaimer.
 //
@@ -359,6 +359,9 @@ public:
   Status publishAutomation(std::unique_ptr<AutomationImage> image);
   Status publishTempo(std::unique_ptr<TempoImage> image);
   // T5.4. Errors: null image, more clip slots than configured.
+  // AQ.21: an image built for a tempo image that is not published yet (its tempoSerial) goes first, its tempo image
+  // right after it: the audio thread takes the two in one block, and until then plays the old clips on the old map. The
+  // other way round, a block between the two would play the old clips at the new map's positions.
   Status publishAudio(std::unique_ptr<AudioSequenceImage> image);
   // Frees retired images every reader has passed; returns how many. publish*() calls it too.
   size_t collect();

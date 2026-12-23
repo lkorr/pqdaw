@@ -1575,7 +1575,14 @@ void ProjectLink::publishTempo(const doc::Project& p) {
   if (p.timeline.get() == tempoTimeline_) return;
   tempoTimeline_ = p.timeline.get();
   auto img = engine::TempoImage::create(p.timeline->tempo, p.timeline->signatures);
-  if (img.ok() && engine_->timeline().publishTempo(std::move(img.value())).ok()) ++stats_.tempoPublishes;
+  if (!img.ok()) return;
+  nextTempo_ = std::move(img.value());
+  tempoSerial_ = nextTempo_->serial();
+}
+
+void ProjectLink::handOverTempo() {
+  if (nextTempo_ == nullptr) return;
+  if (engine_->timeline().publishTempo(std::move(nextTempo_)).ok()) ++stats_.tempoPublishes;
   engine_->wake();
 }
 

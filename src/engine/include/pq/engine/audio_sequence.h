@@ -202,6 +202,9 @@ struct AudioBuildOptions {
   bool edgeDeclick = true;      // linear fades of declickSeconds at clip edges without a longer fade or a crossfade
   double declickSeconds = kClipEdgeDeclickSeconds;  // pq/core/clip_envelope.h (the views draw the same)
   WarpPool warps;               // GR.13: every warp the clips' ranges name (copied into the image)
+  // AQ.21: TempoImage::serial() of the tempo image with build's `tempo` (0: none in particular). The timeline takes the
+  // image together with that map, never before it (Timeline::publishAudio).
+  uint64_t tempoSerial = 0;
 };
 
 // GR.13: sets every clip's warp of a slot under its track's groove warp `r` (pq::addClipWarps into `pool`, which
@@ -289,6 +292,7 @@ public:
   const ClipSample& sample(uint32_t i) const noexcept { return samples_[i]; }  // RT-safe
   uint32_t numSamples() const noexcept { return static_cast<uint32_t>(samples_.size()); }
   const TempoMap& tempo() const noexcept { return tempo_; }
+  uint64_t tempoSerial() const noexcept { return tempoSerial_; }  // AudioBuildOptions::tempoSerial. RT-safe
   double sampleRate() const noexcept { return sr_; }
   uint32_t declickFrames() const noexcept { return declick_; }
   size_t totalClips() const noexcept { return clips_.size(); }
@@ -338,6 +342,7 @@ private:
   WarpPool warps_;                                       // GR.13
   uint32_t sliceFade_ = 96;
   TempoMap tempo_;
+  uint64_t tempoSerial_ = 0;
   double sr_ = 48000.0;
   uint32_t declick_ = 0;
 };

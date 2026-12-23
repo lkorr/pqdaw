@@ -1068,7 +1068,10 @@ private:
   // The tracks' meters: one program read of every metered bus (it restarts all of them), kept per bus; `out` gets what
   // came since each was last read here.
   void readLevels(std::span<const uint32_t> buses, std::span<engine::BusLevel> out);
+  // AQ.21: makes the tempo image of a new timeline; publishAudio, which every caller calls after it, builds the clips
+  // for it and hands over both, the clips first: the engine takes the two in one block (Timeline::publishAudio).
   void publishTempo(const doc::Project& p);
+  void handOverTempo();
   void postTransport(const engine::TransportCommand& c);
   // T5.4 (project_link_audio.cpp). UI thread.
   // Publishes the audio sequence image when a description or a sample changed (force: always; a new engine).
@@ -1634,6 +1637,8 @@ private:
   std::vector<uint64_t> audioWarpKey_;
   WarpPool audioWarps_;
   const void* tempoTimeline_ = nullptr;
+  std::unique_ptr<engine::TempoImage> nextTempo_;  // made, not handed over yet
+  uint64_t tempoSerial_ = 0;                       // the newest one's
   views::ViewContext* ctx_ = nullptr;
   views::ViewContext::Subscription sub_;
   views::ViewContext::Subscription observer_;  // the context's automation overrides (T3.17-fix3, M3 review M4)
