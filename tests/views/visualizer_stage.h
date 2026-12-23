@@ -28,6 +28,14 @@ using visualizer::VisualizerWindow;
 inline constexpr Ticks kBar = kTicksPerWhole;
 inline constexpr double kBeatsPerBar = 4.0;
 
+// Where the Visualizer's tools and their controls are, one by one: the window's own buttons stand in the strip's first row too.
+inline std::vector<IRect> placesOf(const visualizer::ToolStrip& strip) {
+  std::vector<IRect> out;
+  for (size_t i = 0; i < strip.childCount(); ++i)
+    if (const Widget& c = strip.child(i); c.visible() && !c.rect().empty()) out.push_back(c.rect());
+  return out;
+}
+
 struct Stage {
   FakeTransport transport;
   ViewContext ctx{transport};

@@ -70,5 +70,8 @@ Status intoChain(Steps& k, IdSource& ids, DeviceId chain, const std::vector<Devi
 
 // A value block set to `value` in its curve's units (the knob position that gives it; nothing when it is there). edit_eq.cpp.
 Status setUnits(Steps& k, DeviceId block, double value);
+// VS.13: EQ band `band` (no band of its chain soloed) once more, right after it: its blocks, the cables into them and their automation,
+// all but that of its Frequency, Q, Gain and Threshold, which a brush stroke brings itself. The copy. edit_eq.cpp.
+Result<DeviceId> copyBand(Steps& k, IdSource& ids, DeviceId band);
 
 }  // namespace pq::doc::ops::detail

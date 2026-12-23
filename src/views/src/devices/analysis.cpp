@@ -153,9 +153,10 @@ void SpectrumFeed::acquire(uint32_t wants) {
   }
   if (wants & kWantWaterfall) wantWf_.fetch_add(1, std::memory_order_relaxed);
   if (wants & kWantCloud) wantCloud_.fetch_add(1, std::memory_order_relaxed);
+  if (wants & kWantSteady) wantSteady_.fetch_add(1, std::memory_order_relaxed);
   // A consumer of the history, the columns, the loudness, the cross-spectrum, the waterfall or the cloud only: no spectrum
   // is computed for it.
-  constexpr uint32_t kOwnWork = kWantScope | kWantSpectrogram | kWantLoudness | kWantStereo | kWantBands | kWantWave | kWantWaterfall | kWantCloud;
+  constexpr uint32_t kOwnWork = kWantScope | kWantSpectrogram | kWantLoudness | kWantStereo | kWantBands | kWantWave | kWantWaterfall | kWantCloud | kWantSteady;
   if (wants != 0 && (wants & ~kOwnWork) == 0) noOutput_.fetch_add(1, std::memory_order_relaxed);
   if (wants & kWantInput) wantIn_.fetch_add(1, std::memory_order_relaxed);
   if (wants & kWantResponse) wantResp_.fetch_add(1, std::memory_order_relaxed);
@@ -180,7 +181,8 @@ void SpectrumFeed::release(uint32_t wants) {
   if (wants & kWantWave) wantWave_.fetch_sub(1, std::memory_order_relaxed);
   if (wants & kWantWaterfall) wantWf_.fetch_sub(1, std::memory_order_relaxed);
   if (wants & kWantCloud) wantCloud_.fetch_sub(1, std::memory_order_relaxed);
-  constexpr uint32_t kOwnWork = kWantScope | kWantSpectrogram | kWantLoudness | kWantStereo | kWantBands | kWantWave | kWantWaterfall | kWantCloud;
+  if (wants & kWantSteady) wantSteady_.fetch_sub(1, std::memory_order_relaxed);
+  constexpr uint32_t kOwnWork = kWantScope | kWantSpectrogram | kWantLoudness | kWantStereo | kWantBands | kWantWave | kWantWaterfall | kWantCloud | kWantSteady;
   if (wants != 0 && (wants & ~kOwnWork) == 0) noOutput_.fetch_sub(1, std::memory_order_relaxed);
   if (wants & kWantInput) wantIn_.fetch_sub(1, std::memory_order_relaxed);
   if (wants & kWantResponse) wantResp_.fetch_sub(1, std::memory_order_relaxed);
@@ -1170,7 +1172,10 @@ uint32_t SpectrumFeed::work(double now) {
     data = true;
     sound = sound || !quiet;
     // Settled and silent: nothing to show, nothing to compute (the analysers already rest at the floor).
-    if (quiet && wasSettled && !sound) continue;
+    if (quiet && wasSettled && !sound) {
+      if (scope && wantSteady_.load(std::memory_order_relaxed) > 0) scopeAppend(sc, k, true);
+      continue;
+    }
     if (scope) {
       scopeAppend(sc, k, quiet);
       scopeStand(sc, k);

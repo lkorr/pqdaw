@@ -47,6 +47,13 @@ uint8_t fillOf(double db, bool gains, bool lit, float on) noexcept {
   return static_cast<uint8_t>(std::lround(static_cast<double>(on) * (14.0 + 46.0 * much + (lit ? 14.0 : 0.0))));
 }
 
+Rgba tintOf(const doc::PaintBand& b) noexcept {
+  constexpr Rgba kCut = rgba(120, 175, 255), kBoost = rgba(255, 190, 90), kPlain = rgba(200, 200, 200);
+  if (!doc::bandTypeHasGain(b.type)) return b.type == static_cast<uint32_t>(dsp::SvfMode::Allpass) ? kPlain : kCut;
+  const double db = b.gain.at(0.0);
+  return db < 0.0 ? kCut : db > 0.0 ? kBoost : kPlain;
+}
+
 // Its lower and upper edge, device px (top < bottom), within the picture's.
 std::pair<float, float> edges(const doc::PaintBand& b, const PlotMap& map) noexcept {
   const double hz = b.frequency.at(0.0), half = std::exp2(0.5 * widthOfQ(b.q.at(0.0)));
@@ -108,16 +115,17 @@ void EqLines::select(doc::DeviceId id) {
   const doc::PaintBand* b = band(id);
   selected_ = b != nullptr ? id : doc::DeviceId{};
   const bool gains = b == nullptr || doc::bandTypeHasGain(b->type);
+  if (strip_.mode() == PlotMode::EqBrush) return;  // (a band taken in the turned view's front edge: the strip is the brush's)
   strip_.setHasGain(gains);
   std::optional<EqChip::Text> source;
   if (b != nullptr && b->dynamic) {
     const panel::CableSourceText from = panel::cableSourceText(*ctx_.doc(), ctx_.deviceLibrary(), b->sidechain, {});
-    source = EqChip::Text{from.any ? from.text : std::string("Itself"),
-                          from.any ? "The line that is selected acts when " + from.text + " is loud at its frequency. Click to pick what it listens to."
+    source = EqChip::Text{from.any ? from.text : std::string(ToolStrip::kNoSidechain),
+                          from.any ? "The line that is selected acts when " + from.text + " is loud at its frequency. Click to pick another sidechain."
                                    : std::string("The line that is selected acts when the sound that comes into the EQ is loud at its frequency. Click to let it listen to another track."),
                           false, from.any};
   }
-  strip_.setAnswers(source.has_value(), source);
+  strip_.setAnswers(source.has_value(), source, source.has_value());
   if (b == nullptr) return;
   PaintSettings s = strip_.settings();
   if (gains) {
@@ -354,10 +362,23 @@ Cursor EqLines::cursorAt(Vec2 p, const PlotMap& map) const {
 
 // ---- the picture -------------------------------------------------------------------------------------------------------------
 
+// VS.13: over the turned picture: a line across all of its time.
+void EqLines::lines(const PlotMap& map, const std::function<void(const Line&)>& draw) const {
+  if (!eq_ || eq_->form != doc::EqForm::Plain || map.rect.empty()) return;
+  for (const doc::PaintBand& b : eq_->bands) {
+    if (!shown(b)) continue;
+    const float y = map.yOfHz(static_cast<float>(b.frequency.at(0.0)));
+    if (y < static_cast<float>(map.rect.y) || y > static_cast<float>(map.rect.bottom())) continue;
+    const bool lit = b.id == hover_ || b.id == selected_;
+    const float on = eq_->active && b.active ? 1.0f : 0.35f;
+    const Vec2 ends[2] = {{static_cast<float>(map.rect.x), y}, {static_cast<float>(map.rect.right()), y}};
+    draw({ends, withAlpha(tintOf(b), static_cast<uint8_t>(std::lround(on * (lit ? 240.0f : 150.0f)))), (b.id == selected_ ? 2.0f : 1.25f) * map.scale, true, b.dynamic, true});
+  }
+}
+
 void EqLines::paint(PaintContext& ctx, const PlotMap& map) {
   dynamic_.clear();
   if (!eq_ || eq_->form != doc::EqForm::Plain || map.rect.empty()) return;
-  constexpr Rgba kCut = rgba(120, 175, 255), kBoost = rgba(255, 190, 90), kPlain = rgba(200, 200, 200);
   const float x0 = static_cast<float>(map.rect.x), x1 = static_cast<float>(map.rect.right());
   const float y0 = static_cast<float>(map.rect.y), y1 = static_cast<float>(map.rect.bottom());
   const float px = std::max(1.0f, std::round(map.scale));
@@ -368,11 +389,11 @@ void EqLines::paint(PaintContext& ctx, const PlotMap& map) {
       if (!shown(b) || lit != front) continue;
       const bool gains = doc::bandTypeHasGain(b.type);
       const double db = gains ? b.gain.at(0.0) : 0.0;
-      const Rgba tint = gains ? (db < 0.0 ? kCut : db > 0.0 ? kBoost : kPlain) : b.type == static_cast<uint32_t>(dsp::SvfMode::Allpass) ? kPlain : kCut;
+      const Rgba tint = tintOf(b);
       const float on = eq_->active && b.active ? 1.0f : 0.35f;
       auto [top, bottom] = edges(b, map);
       top = std::clamp(std::round(top), y0, y1), bottom = std::clamp(std::round(bottom), y0, y1);
-      if (bottom > top) {
+      if (bottom > top && (lit || !marked)) {  // (marked: the picture has its tint and its edges)
         const uint8_t fill = fillOf(b.dynamic ? does(b) : db, gains, lit, on);
         ctx.dl.addRectFilled({x0, top, x1, bottom}, withAlpha(tint, fill));
         if (b.dynamic) dynamic_.push_back({b.id, {map.rect.x, static_cast<int32_t>(top), map.rect.w, static_cast<int32_t>(bottom - top)}, fill});

@@ -1345,7 +1345,9 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   does. Over a group's members, also with the gain of its chain on them (`VisualizerChain::gain`, `added` lie where the members do),
   and over the sum before its chain nothing is late: the group's EQ is before its delay. The sum behind the chain is a print of what
   is heard, and drawn there; its colours, marks, edits and the numbers beside it come from the others, which `PrintPicture` and
-  `HighlightMeasure` read the delay earlier (`PrintPicture::Chain::late`, whole columns, one distance a tile).
+  `HighlightMeasure` read the delay earlier (`PrintPicture::Chain::late`, whole columns, one distance a tile). The marks are made in
+  lane ticks from what the lanes say and are turned back as they are drawn (`EqMarks::Layer::time`, with the group's delay on top for its
+  members there). What dynamic bands did is kept in lane ticks (`BandHistory`): there it stays right under another delay.
 - **The spectrogram that turns (VS.10: `turn_pose.h`, `turn_view.h`)**: Flat | 3D | Front, or any angle, of one picture.
   Flat is `PrintPane` alone: `TurnView`, its last child, is hidden and computes nothing. Turned, it covers the pane and draws a
   GPU terrain coloured by `PrintPicture`'s own texture and as high as `PrintPicture::heights` says (the mix's level over the
@@ -1380,10 +1382,31 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
 - **Dynamic bands in it (VS.11)**: `PaintBand::dynamic` / `threshold`; such a band is never `known`, so nothing is predicted for it
   and an edit of it outdates the print; `moved` says that something else than its controls moves it. `band_history.h`
   implements `BandMotion`: it reads each dynamic band's share off its display tap (kBandShareOutput) at the readouts' pace, only while the window is on
-  the screen, and keeps the gain it stands for as a byte per band and column of the song. Where in the song a frame of a tap belongs is the tap's
+  the screen, and keeps the gain it stands for as a byte per band and column of the song. An edit of a band's place (frequency, width, type)
+  forgets it there; one of its Gain, of how it answers (Threshold, Ratio, Attack, Release) or of its sidechain keeps it for `at()` (it is in the print), but not for `heard()`. Where in the song a frame of a tap belongs is the tap's
   own beat, `TapRing::latency()` frames back: the latency before the tap (`UnitLatency::taps`, set with the plan by `ProjectLink`).
   `band_level.h` reads a print on the detector's scale (`loudUnder`: the levels of its loud and of its typical moments) and makes the
-  Threshold of a new line or stroke of it (`thresholdFor`: half the Gain at the loud moments, nothing at a typical one). Strokes: `edit_eq_brush.h` "DYNAMIC".
+  Threshold of a new line or stroke of it (`thresholdFor`: half the Gain at the loud moments, nothing at a typical one). Strokes: `edit_eq_brush.h` "DYNAMIC"; which band
+  one goes into is `suits()` there: drawing never takes over what the strip does not show, moving never changes anything but place (a band just
+  like its own, else a copy of it: `PaintBandEdit::like`).
+- **Painting on the land (VS.13: `turn_land.h`, `TurnView::give`)**: `Land` keeps the heights the terrain was given and says where
+  the pointer meets them; that place, as a place of the flat picture, goes to the very same tools (`PrintPane::toolPointer`), so
+  a stroke in 3D is the edit it is in Flat. What touches the land (pointer, ring, outlines) touches a cloth over it that spans
+  the gaps between a note's harmonics. Only a gesture's start is met on the land: from there on the pointer goes over the level
+  plane at that height (`Land::led`; seen flatter than 30 degrees the plane rises to that), so a straight drag is a straight
+  stroke, never a jump behind a ridge, whatever the land does under it. A thin line leads from a held pointer to its place when
+  that is elsewhere. While a tool whose gesture is about time (`PlotTool::timing`) is held, the box stands still though the song
+  plays on. A tool draws itself through `PlotTool::lines`, laid over the land, and what `grips` is taken where it is seen (`TurnView::touched`); the words at the pointer are Flat's, of that place
+  (`PrintPane::tell`). From the front there is no time: lines only.
+- **Marks (VS.13: `eq_marks.h`, `eq_outline.h`)**: where the paint EQs' strokes and the named EQ's lines act. A tint, blended into the
+  columns of `PrintPicture` (so both views have it, and only columns whose marks changed are made again), and an outline at half
+  of the dB, lines that each view draws itself. Found from `PaintEq` alone (`SourceEqs::marked`, of every source that is seen and of the
+  group or master it goes into, whether what they do is known or not); nothing is stored. The land wears them as a coat too. A dynamic
+  band is hollow and filled from its middle outwards as far as `BandMotion::heard` says it worked as it is now: to its outline when it did all of its Gain.
+- **The window's buttons (`VisualizerWindow::arrangeBody`, `ToolStrip::fitOf`)** go by the width alone, never by the tool in hand:
+  what is seen, and which sound, in the top row; Marks and Flat | 3D | Front at the right end of the tools' row, which the strip
+  leaves free (`keepFree`). The tools' controls are beside them where all fit with their names, else in rows under them.
+  The spectrogram never gets lower than `PrintPane::kMinH`: the stereo image makes way first, then the window gets higher (`fitViews`).
 - **Widget-owned textures (TX.spectrogram, `pq/ui/texture_pool.h`)**: `Renderer::images()` is a `TexturePool` (`SceneTextures::images`, `PaintResources::images`, `FacePainter::setImages` / `images()`; null without a GPU) through which a widget or face creates an RGBA8 texture, updates rects of it (`Renderer::updateTexture`: staged now, on the GPU before the next frame's draws; a one-texel-wide column is a rect of w = 1 with rowPitch 4) and destroys it, while painting. The renderer detaches the pool when it goes (calls become no-ops), so a face may outlive it (it holds the pool through `share()`). The canvas and the FaceDisplay pass it to the faces' painters.
 
 ### Analytic responses (EQ.2: `pq/graph/response_rule.h`, `pq/graph/response.h`, `pq/graph/control_eval.h`, `pq/document/group_response.h`; docs/plans/EQ.md "Analytic responses"; DY.3 static transfer)

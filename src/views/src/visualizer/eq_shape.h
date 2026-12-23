@@ -51,6 +51,10 @@ private:
 
 // Where the bands of an EQ in two states do something else (its Output, its Mix and whether it is on are the same).
 TickSpan bandsDiffer(const doc::PaintEq& a, const doc::PaintEq& b) noexcept;
+// Where two states of a band are not the same, whether it does anything there or not: from the first to the last point of a lane that
+// is another one, or everywhere (another type, a knob, switched off).
+TickSpan bandDiffers(const doc::PaintBand& a, const doc::PaintBand& b) noexcept;
+TickSpan laneDiffers(const doc::PaintParam& a, const doc::PaintParam& b) noexcept;  // … of one of its controls
 // Where a band does anything: not while its gain is 0 dB.
 TickSpan bandActs(const doc::PaintBand& b) noexcept;
 // |H|² of a band at `tick` for the middle of every row, multiplied into `rows` (kRows, 32-byte aligned).

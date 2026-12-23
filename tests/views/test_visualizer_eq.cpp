@@ -62,8 +62,6 @@ struct Lines {
   TestDriver d;
   VisualizerWindow* w = nullptr;
   doc::TrackId a;
-  // (The strip's slider is a drag box in a window as narrow as the usual one here: Dynamic is beside it. VS.11.)
-  static constexpr uint32_t kForSlider = 1400;
   explicit Lines(uint32_t width = 1000) : d(width, 420) {
     ctx.newProject();
     std::vector<doc::TrackId> old;
@@ -174,7 +172,7 @@ TEST_CASE("VS.4 lines: a band that does nothing is no line: a click beside it dr
 }
 
 TEST_CASE("VS.4 lines: turning one control of the strip leaves the band's other one alone") {
-  Lines s(Lines::kForSlider);
+  Lines s;
   const doc::DeviceId faint = s.band(1000.0, 1.0, 0.3);  // weaker than the strip shows
   s.d.click(s.at(1000.0));
   REQUIRE(s.w->lines().selected() == faint);
@@ -213,7 +211,7 @@ TEST_CASE("VS.4 lines: the wheel goes on from the width there is, also after an 
 TEST_CASE("VS.4 lines: Delete takes the selected line away, also after the strip was turned") {
   for (const char* name : {"strength", "width", "boost"}) {
     CAPTURE(name);
-    Lines s(Lines::kForSlider);
+    Lines s;
     s.d.click(s.at(1000.0));
     s.d.click(s.at(1000.0));  // (picked up: the sides turn it)
     REQUIRE(s.bands().size() == 1);
