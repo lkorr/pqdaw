@@ -641,6 +641,75 @@ TEST_CASE("manager T6.7b: the stream opens the inputs the tracks use (bounded by
   store.unsubscribe(sub);
 }
 
+TEST_CASE("manager TB.5: another project under the open stream: no reopen, the inputs of every project stay open, and one "
+          "whose rate was left behind is rebuilt when it is shown") {
+  FakeHardware hw;
+  const fs::path dir = tempDir("retarget");
+  doc::DocumentStore store{playback_fixture::unwiredDefaultProject()};
+  LinkConfig lc;
+  lc.compileThread = false;
+  lc.sleepAfterMs = 0.0f;
+  lc.blockFrames = 256;
+  lc.unsavedDir = (fs::path(dir) / "recorded").string();
+  auto made = ProjectLink::create(lc, store.current());
+  REQUIRE_MESSAGE(made.ok(), (made.ok() ? std::string() : made.error().message));
+  std::unique_ptr<ProjectLink> a = std::move(made.value());
+  const doc::ListenerId sub = store.subscribe([&](const doc::StoreEvent& e) { a->onDocumentChange(e); });
+  auto b = ProjectLink::create(lc, playback_fixture::Fixture().snap());
+  REQUIRE(b.ok());
+  auto t = doc::ops::createTrack(*store.current(), store.ids(), doc::TrackKind::Audio);
+  REQUIRE(t.ok());
+  REQUIRE(store.dispatch(t->command).ok());
+  REQUIRE(store.dispatch(doc::SetTrackAudioInput{t->tracks.at(0), doc::AudioInput{2, 1}}).ok());
+  AudioSettings s;
+  s.driver = AudioDriverType::Asio;
+  s.outputDevice = "Fake ASIO";
+  AudioDeviceManager m(*a, s, hw.hooks((fs::path(dir) / "settings.json").string()));
+  REQUIRE(waitUntil(m, [&] { return runningWith(m, s) && hw.lastConfig().inputChannels == 3; }));
+  const uint64_t violations0 = alloc_trap::violationCount();
+  const int opens0 = hw.openCount();
+  a->play(0);
+  REQUIRE(advances(*a));
+  // To B: the input A uses stays open.
+  m.retarget(**b, a->usedAudioInputs());
+  m.output().waitSwapped();
+  CHECK(&m.link() == b->get());
+  CHECK(a->engine().audioStopped());
+  CHECK_FALSE((*b)->engine().audioStopped());
+  CHECK((*b)->audioInputChannels() == 4);  // its strips list the device's inputs
+  (*b)->play(0);
+  CHECK(advances(**b));
+  CHECK(m.wantedInputs() == 3);
+  m.poll();
+  CHECK(hw.openCount() == opens0);
+  // What A does in the background does not touch the device; the app tells when the need changes.
+  REQUIRE(store.dispatch(doc::SetTrackAudioInput{t->tracks.at(0), doc::AudioInput{0, 1}}).ok());
+  m.poll();
+  CHECK(hw.openCount() == opens0);
+  m.retarget(**b, a->usedAudioInputs());
+  REQUIRE(waitUntil(m, [&] { return hw.openCount() == opens0 + 1 && runningWith(m, s); }));
+  CHECK(hw.lastConfig().inputChannels == 1);
+  // Another rate while B is shown: A follows when it comes back, without a second reopen.
+  AudioSettings n = s;
+  n.sampleRate = 96000;
+  m.apply(n);
+  REQUIRE(waitUntil(m, [&] { return runningWith(m, n); }));
+  CHECK((*b)->engine().config().sampleRate == 96000.0);
+  CHECK(a->engine().config().sampleRate == 48000.0);
+  const int opens1 = hw.openCount();
+  m.retarget(*a, (*b)->usedAudioInputs());
+  m.output().waitSwapped();
+  CHECK(a->engine().config().sampleRate == 96000.0);
+  b->reset();  // its tab is closed
+  a->play(0);
+  CHECK(advances(*a));
+  m.poll();
+  CHECK(runningWith(m, n));
+  CHECK(hw.openCount() == opens1);
+  CHECK(alloc_trap::violationCount() == violations0);
+  store.unsubscribe(sub);
+}
+
 TEST_CASE("manager: the settings persist across restarts") {
   FakeHardware hw;
   const fs::path dir = tempDir("persist");

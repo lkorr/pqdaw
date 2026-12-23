@@ -30,6 +30,7 @@
 // While a port is open the audio output does not suspend in the background (AudioOutput::setKeepRunning): a MIDI note
 // played into a backgrounded pqdaw must sound, and waking a suspended stream from the MIDI thread would need a lock.
 
+#include <atomic>
 #include <cstdint>
 #include <exception>
 #include <functional>
@@ -109,13 +110,16 @@ MidiPortSetting defaultMidiPort(std::string name);
 class MidiInputService {
 public:
   // `save` persists the settings after every change (null: not persisted): those that are not a port's defaults. `link`
-  // must outlive the service.
+  // must outlive the service, or its place in it (retarget).
   MidiInputService(ProjectLink& link, std::unique_ptr<MidiSource> source, std::vector<MidiPortSetting> settings,
                    std::function<void(const std::vector<MidiPortSetting>&)> save = nullptr);
   ~MidiInputService();  // closes every port (All Notes Off for each)
   MidiInputService(const MidiInputService&) = delete;
   MidiInputService& operator=(const MidiInputService&) = delete;
 
+  // TB.5: another project gets the ports from now on (none is closed: opening one takes tens of ms); what they hold in
+  // the last one is let go of there. On return no port's thread touches the last one any more. UI thread.
+  void retarget(ProjectLink& next);
   // Re-enumerates, opens / closes ports to match the settings, updates the link. UI thread.
   void refresh();
   // Preferences → MIDI: the connected ports in the source's order, then the others whose settings the user changed.
@@ -135,9 +139,10 @@ private:
     bool track = false;            // opened with "Track" on: it may hold notes
     std::unique_ptr<MidiInPort> port;
     struct Ctx {
-      engine::LivePorts* rings;
-      uint8_t index;
-      ProjectLink* link;  // KB.3: signalActivity
+      Ctx(ProjectLink* l, uint8_t i) : link(l), index(i) {}
+      std::atomic<ProjectLink*> link;    // TB.5: whose rings (livePorts) this port's thread fills
+      std::atomic<bool> inside{false};   // ... and while it does
+      const uint8_t index;
     };
     std::unique_ptr<Ctx> ctx;      // the callback's user pointer (stable address)
   };
@@ -145,10 +150,11 @@ private:
   MidiPortSetting& settingFor(const std::string& name);
   void save();
   void close(Open& o);
+  void letGo(const Open& o, ProjectLink& link);  // All Notes Off, the wheel centred, on every channel of its ring
   void publish();
   void fail(std::string message);  // lastError_ + the log
 
-  ProjectLink& link_;
+  ProjectLink* link_;
   std::unique_ptr<MidiSource> source_;
   std::vector<MidiPortSetting> settings_;
   std::function<void(const std::vector<MidiPortSetting>&)> save_;

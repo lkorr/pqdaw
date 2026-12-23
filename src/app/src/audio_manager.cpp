@@ -93,28 +93,28 @@ OutputConfig AudioDeviceManager::outputConfigFor(const views::AudioSettings& s, 
 
 AudioDeviceManager::AudioDeviceManager(ProjectLink& link, const views::AudioSettings& initial, ManagerHooks hooks,
                                        uint32_t cliDeviceIndex)
-    : link_(link), hooks_(std::move(hooks)), settings_(initial), cliDeviceIndex_(cliDeviceIndex) {
+    : link_(&link), hooks_(std::move(hooks)), settings_(initial), cliDeviceIndex_(cliDeviceIndex) {
   OutputConfig c = outputConfigFor(settings_, cliDeviceIndex_, wantedInputs());
   requestedInputs_ = wantedInputs();
-  c.sampleRate = engineRate(link_);
+  c.sampleRate = engineRate(*link_);
   settings_.sampleRate = c.sampleRate;
   // PX.8: the images for the buffer asked for, before the first open (the app's link is usually made at it already).
-  if (const uint32_t block = deviceImageBlock(settings_.bufferFrames); block != link_.config().blockFrames) {
-    if (Status st = link_.setBlockFrames(block); !st.ok()) {
+  if (const uint32_t block = deviceImageBlock(settings_.bufferFrames); block != link_->config().blockFrames) {
+    if (Status st = link_->setBlockFrames(block); !st.ok()) {
       lastError_ = st.error().message;
       std::fprintf(stderr, "pqdaw: audio: %s\n", lastError_.c_str());
     } else {
       ++engineRebuilds_;
     }
   }
-  output_ = std::make_unique<AudioOutput>(link_.engine(), c, hooks_.factory);
+  output_ = std::make_unique<AudioOutput>(link_->engine(), c, hooks_.factory);
   output_->setCuePair(settings_.cueOutput);
   output_->setNotify(&AudioDeviceManager::onOutput, this);
-  link_.setInputUseListener([this] { onInputUse(); });  // T6.7b
+  link_->setInputUseListener([this] { onInputUse(); });  // T6.7b
 }
 
 AudioDeviceManager::~AudioDeviceManager() {
-  link_.setInputUseListener({});
+  link_->setInputUseListener({});
   output_->setNotify(nullptr, nullptr);
   output_.reset();
 }
@@ -145,14 +145,14 @@ uint32_t AudioDeviceManager::deviceInputs() {
 }
 
 uint32_t AudioDeviceManager::wantedInputs() {
-  const uint32_t used = std::min(link_.usedAudioInputs(), engine::kMaxChannels);
+  const uint32_t used = std::min(std::max(link_->usedAudioInputs(), backgroundInputs_), engine::kMaxChannels);
   if (settings_.driver != AudioDriverType::Asio && settings_.inputDevice.empty()) return 0;
   const uint32_t have = deviceInputs();
   return have > 0 ? std::min(used, have) : used;  // unknown: the device bounds it when it opens
 }
 
 void AudioDeviceManager::onInputUse() {  // UI thread (the link's syncRecordInputs / end of a session)
-  if (opening_ || link_.recordingActive()) return;
+  if (opening_ || link_->recordingActive()) return;
   const uint32_t want = wantedInputs();
   if (want == requestedInputs_) return;  // (the output's config() follows a reconfigure asynchronously)
   std::printf("pqdaw: audio: the tracks use %u input%s: reopening\n", want, want == 1 ? "" : "s");
@@ -171,7 +171,7 @@ bool AudioDeviceManager::poll() {
     changed = true;
   }
   // The device runs at another rate than the engine (an ASIO driver changed its clock, or kept its own): follow it.
-  if (st.rateMismatch && st.stream.sampleRate >= 8000 && st.stream.sampleRate != engineRate(link_) &&
+  if (st.rateMismatch && st.stream.sampleRate >= 8000 && st.stream.sampleRate != engineRate(*link_) &&
       st.state != OutputStatus::State::Opening) {
     char msg[128];
     std::snprintf(msg, sizeof msg, "the device runs at %u Hz: the engine follows", st.stream.sampleRate);
@@ -189,7 +189,7 @@ bool AudioDeviceManager::poll() {
     const bool seen = bufferAsked_ == settings_.bufferFrames && bufferGot_ == st.stream.bufferFrames;
     bufferAsked_ = settings_.bufferFrames;
     bufferGot_ = st.stream.bufferFrames;
-    if (!seen && deviceImageBlock(bufferGot_) != link_.config().blockFrames) {
+    if (!seen && deviceImageBlock(bufferGot_) != link_->config().blockFrames) {
       std::printf("pqdaw: audio: the device runs %u-frame buffers: the engine follows (%u-frame images)\n", bufferGot_,
                   deviceImageBlock(bufferGot_));
       open(settings_);
@@ -197,11 +197,42 @@ bool AudioDeviceManager::poll() {
     }
   }
   if (changed) {  // T6.7b: the strips list the device's inputs; a bound learnt from the opened driver may differ
-    link_.setAvailableInputs(std::max(deviceInputs(), st.stream.inputChannels));
+    link_->setAvailableInputs(std::max(deviceInputs(), st.stream.inputChannels));
     onInputUse();
   }
   if (changed && listener_) listener_();
   return changed;
+}
+
+void AudioDeviceManager::retarget(ProjectLink& next, uint32_t backgroundInputs) {  // TB.5, UI thread
+  backgroundInputs_ = backgroundInputs;
+  if (&next == link_) {
+    onInputUse();
+    return;
+  }
+  ProjectLink& old = *link_;
+  old.setInputUseListener({});
+  // The rate or the buffer changed while this project was in the background.
+  if (engineRate(next) != engineRate(old) || next.config().blockFrames != old.config().blockFrames) {
+    if (Status st = next.setEngine(engineRate(old), old.config().blockFrames); !st.ok()) {  // (the output reopens for it)
+      lastError_ = st.error().message;
+      std::fprintf(stderr, "pqdaw: audio: %s\n", lastError_.c_str());
+    } else {
+      ++engineRebuilds_;
+    }
+  }
+  link_ = &next;
+  settings_.sampleRate = engineRate(next);
+  next.setAvailableInputs(std::max(deviceInputs(), output_->status().stream.inputChannels));
+  output_->swapEngine(next.engine());
+  if (mts_ != nullptr) {
+    old.setMtsMaster(nullptr);
+    mts_->setOutput(next.mtsOutput());
+    next.setMtsMaster(mts_);
+  }
+  next.setInputUseListener([this] { onInputUse(); });
+  onInputUse();
+  if (listener_) listener_();
 }
 
 std::vector<views::MidiPortEntry> AudioDeviceManager::midiInputs() {  // T6.4
@@ -219,8 +250,8 @@ void AudioDeviceManager::setMtsEsp(MtsEspMaster* master) {  // VP.11
   mts_ = master;
   const std::string path = hooks_.settingsPath.empty() ? userSettingsPath() : hooks_.settingsPath;
   mtsOn_ = master != nullptr && hooks_.persist && loadMtsEspMaster(path);
-  if (master != nullptr && mtsOn_) (void)master->enable(link_.mtsOutput());
-  link_.setMtsMaster(master);
+  if (master != nullptr && mtsOn_) (void)master->enable(link_->mtsOutput());
+  link_->setMtsMaster(master);
 }
 
 views::MtsEspState AudioDeviceManager::mtsEsp() {
@@ -232,9 +263,9 @@ views::MtsEspState AudioDeviceManager::mtsEsp() {
 void AudioDeviceManager::setMtsEsp(bool on) {
   if (mts_ == nullptr) return;
   mtsOn_ = on;
-  if (on) (void)mts_->enable(link_.mtsOutput());
+  if (on) (void)mts_->enable(link_->mtsOutput());
   else mts_->disable();
-  link_.mtsMasterChanged();
+  link_->mtsMasterChanged();
   if (hooks_.persist) {
     const std::string path = hooks_.settingsPath.empty() ? userSettingsPath() : hooks_.settingsPath;
     if (Status st = saveMtsEspMaster(path, on); !st.ok()) std::fprintf(stderr, "pqdaw: %s\n", st.error().message.c_str());
@@ -245,8 +276,8 @@ void AudioDeviceManager::setMtsEsp(bool on) {
 void AudioDeviceManager::reinitialiseMtsEsp() {
   if (mts_ == nullptr) return;
   mtsOn_ = true;
-  (void)mts_->reinitialise(link_.mtsOutput());
-  link_.mtsMasterChanged();
+  (void)mts_->reinitialise(link_->mtsOutput());
+  link_->mtsMasterChanged();
   if (listener_) listener_();
 }
 
@@ -255,21 +286,21 @@ void AudioDeviceManager::open(const views::AudioSettings& s) {
   // PX.8: the images' block for the device's buffer — the one it ran at for these settings when known (a driver that
   // chose its own, shared WASAPI's period, the null device's 256), else the one asked for.
   const uint32_t block = deviceImageBlock(s.bufferFrames == bufferAsked_ && bufferGot_ != 0 ? bufferGot_ : s.bufferFrames);
-  const bool rate = s.sampleRate != engineRate(link_);
-  if (rate || block != link_.config().blockFrames) {
+  const bool rate = s.sampleRate != engineRate(*link_);
+  if (rate || block != link_->config().blockFrames) {
     output_->close();  // the old engine is not called again
-    if (Status st = link_.setEngine(s.sampleRate, block); !st.ok()) {
+    if (Status st = link_->setEngine(s.sampleRate, block); !st.ok()) {
       lastError_ = st.error().message;
       std::fprintf(stderr, "pqdaw: audio: %s\n", lastError_.c_str());
     } else {
       rateChanges_ += rate ? 1u : 0u;
       ++engineRebuilds_;
     }
-    output_->rebind(link_.engine());
+    output_->rebind(link_->engine());
   }
   requestedInputs_ = wantedInputs();
   OutputConfig c = outputConfigFor(s, cliDeviceIndex_, requestedInputs_);
-  c.sampleRate = engineRate(link_);  // what the engine actually runs at (a failed rebuild kept the old rate)
+  c.sampleRate = engineRate(*link_);  // what the engine actually runs at (a failed rebuild kept the old rate)
   settings_.sampleRate = c.sampleRate;
   output_->reconfigure(c);
   opening_ = false;
@@ -439,8 +470,8 @@ views::AudioStatus AudioDeviceManager::status() {
   return a;
 }
 
-uint64_t AudioDeviceManager::diskUnderruns() { return link_.diskUnderruns(); }  // T5.4
-uint64_t AudioDeviceManager::stretchFallbacks() { return link_.stretchFallbacks(); }  // T6.x-fix-warp (M6 review H2)
+uint64_t AudioDeviceManager::diskUnderruns() { return link_->diskUnderruns(); }  // T5.4
+uint64_t AudioDeviceManager::stretchFallbacks() { return link_->stretchFallbacks(); }  // T6.x-fix-warp (M6 review H2)
 
 namespace {
 
@@ -493,7 +524,7 @@ views::CpuLoad AudioDeviceManager::cpuLoad(views::CpuLoadCursor& c) {
   return load;
 }
 
-bool AudioDeviceManager::engineAwake() { return link_.modulationLive(); }  // PX.1: awake, or just woken (KB.3)
+bool AudioDeviceManager::engineAwake() { return link_->modulationLive(); }  // PX.1: awake, or just woken (KB.3)
 
 void AudioDeviceManager::setTestTone(bool on, float levelDb, float hz) { output_->setTestTone(on, levelDb, hz); }
 

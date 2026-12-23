@@ -152,6 +152,16 @@ MtsEspMaster::Status MtsEspMaster::reinitialise(std::shared_ptr<const engine::Mt
   return enable(std::move(out));
 }
 
+void MtsEspMaster::setOutput(std::shared_ptr<const engine::MtsOutput> out) {  // TB.5
+  if (!registered_ || out == out_) return;
+  SetEvent(static_cast<HANDLE>(stopEvent_));
+  if (thread_.joinable()) thread_.join();
+  ResetEvent(static_cast<HANDLE>(stopEvent_));
+  out_ = std::move(out);
+  pushed_.store(0, std::memory_order_release);
+  thread_ = std::thread([this] { run(); });
+}
+
 void MtsEspMaster::disable() {
   if (thread_.joinable()) {
     SetEvent(static_cast<HANDLE>(stopEvent_));

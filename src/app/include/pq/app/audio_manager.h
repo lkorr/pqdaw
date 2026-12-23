@@ -65,7 +65,7 @@ public:
                                       uint32_t inputs = 0);
 
   // Starts the output on `link`'s engine (which must already run at initial.sampleRate). `link` must outlive the
-  // manager.
+  // manager, or its place in it (retarget).
   AudioDeviceManager(ProjectLink& link, const views::AudioSettings& initial, ManagerHooks hooks = {},
                      uint32_t cliDeviceIndex = engine::kDefaultDevice);
   ~AudioDeviceManager() override;
@@ -77,7 +77,13 @@ public:
   bool poll();
 
   AudioOutput& output() noexcept { return *output_; }
-  ProjectLink& link() noexcept { return link_; }
+  ProjectLink& link() noexcept { return *link_; }
+  // TB.5: the window shows another project: the output, the tuning master and the input use follow `next` from now on,
+  // without a driver restart (AudioOutput::swapEngine; output().waitSwapped() then tells when the last link's engine is
+  // free). `next` must not be parked. Its engine is rebuilt first when the device settings changed while it was in the
+  // background. `backgroundInputs`: the inputs the other projects use: the stream opens enough for every project, so
+  // that a switch does not reopen it. Call it again with the same link when only those changed.
+  void retarget(ProjectLink& next, uint32_t backgroundInputs);
   uint64_t rateChanges() const noexcept { return rateChanges_; }
   uint64_t engineRebuilds() const noexcept { return engineRebuilds_; }  // PX.8: rate or engine-block changes
   const std::string& lastError() const noexcept { return lastError_; }
@@ -128,7 +134,8 @@ private:
   const std::vector<engine::DeviceInfo>& devices(engine::Backend b);
   void save();
 
-  ProjectLink& link_;
+  ProjectLink* link_;  // the project the output plays
+  uint32_t backgroundInputs_ = 0;  // TB.5
   ManagerHooks hooks_;
   views::AudioSettings settings_;
   uint32_t cliDeviceIndex_;
