@@ -115,6 +115,7 @@ ProjectConfig Engine::projectConfig() noexcept {
   pc.parallelMinMicros = cfg_.parallelMinMicros;  // MT.1
   if (cfg_.clipTasks)  // MT.6
     pc.clipTasks = {&Engine::onClipSlot, &Engine::onClipRest, &Engine::onClipFinish, &Engine::onClipThreads, this};
+  pc.restartNotes = {[](void* tl, uint32_t slot) noexcept { static_cast<Timeline*>(tl)->restartNotes(slot); }, timeline_.get()};  // AF.2
   pc.slotEvents = cfg_.slotEvents;  // MT.6 (Q318): onSlot touches only its slot's state
   pc.eventSources.reserve(slots_.size());
   for (SlotSource& s : slots_) pc.eventSources.push_back({&Engine::onSlot, &s});

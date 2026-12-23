@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -203,12 +204,11 @@ struct ProjectProgram::Reset {
 
 struct ProjectProgram::Unit {  // (128-aligned: its ring)
   explicit Unit(uint32_t pending) : ring(pending) {}
-  ~Unit() {
-    for (Packet* p : inflight) delete p;
-  }
+  ~Unit();
   // Audio thread, read by every block's runUnit (PF.4b: together, on the unit's first cache line).
   Packet* cur = nullptr;
   Packet* fadeFrom = nullptr;
+  std::atomic<Understudy*> understudy{nullptr};  // AF.2 (owned; non-RT writes it, under mutex_)
   Packet* next = nullptr;    // MT.1: popped by the block's preamble, made current by the unit's task
   uint64_t cost = 0;         // MT.1: its task's measured cost (TSC ticks per frame << kCostShift, EWMA; written by the task)
   std::atomic<uint64_t> pubCost{0};  // AF.1: `cost` and its clip slots', as of the last sum (readCosts)
@@ -297,6 +297,10 @@ struct ProjectProgram::Slot {
   std::vector<BusStore*> ownStores;  // the topology's buses holding `own` (idle units mark them silent)
 };
 
+}  // namespace pq::engine
+#include "project_understudy.h"
+namespace pq::engine {
+
 struct ProjectProgram::Topology {
   uint64_t seq = 0;
   std::vector<Slot> order;
@@ -306,6 +310,7 @@ struct ProjectProgram::Topology {
   BusStore* output = nullptr;
   std::vector<std::pair<uint32_t, Packet*>> swaps;   // (order index, packet) made current at the switch
   std::vector<BusStore*> zeroAtSwitch;               // buses whose zombies were dropped
+  std::vector<Unit*> evict;                          // AF.2: units whose understudy uses a bus this topology drops
   Graph* graph = nullptr;  // MT.1: its first task graph (owned by graphInflight_), current from the switch
   std::vector<std::pair<BusStore*, uint32_t>> values;  // AP.2b: (bus, bus value index), ProjectLayout::busValue
   std::vector<BusStore*> records;                      // RT.2: per record source, its bus (ProjectLayout::busRecord)
@@ -794,6 +799,7 @@ Result<TopologyInfo> ProjectProgram::publishTopology(ProjectLayout layout, std::
   for (uint32_t i = 0; i < n; ++i) {
     addPacket(i, packets[i].get());
     addPacket(i, unitPtr[i]->last);  // the image that runs until the swap (or keeps running)
+    if (const Understudy* us = unitPtr[i]->understudy.load(std::memory_order_relaxed)) addPacket(i, us->unit.last);  // AF.2
     for (float* ch : own[i])
       if (const BusStore* s = storeOf(ch)) writes[i].insert(s);
   }
@@ -834,6 +840,13 @@ Result<TopologyInfo> ProjectProgram::publishTopology(ProjectLayout layout, std::
   }
   auto* t = new Topology;
   std::unique_ptr<Topology> guard(t);
+  for (Unit* U : unitPtr)  // AF.2 (its own hold on the buses keeps them alive until then)
+    if (const Understudy* us = U->understudy.load(std::memory_order_relaxed))
+      for (const BusStore* b : us->slot.ownStores)
+        if (std::none_of(stores.begin(), stores.end(), [&](const auto& x) { return x.get() == b; })) {
+          t->evict.push_back(U);
+          break;
+        }
   if (order.size() < total) {  // no feed-forward order with the zombies: drop them
     order.clear();
     for (uint32_t i = 0; i < n; ++i) order.push_back(i);
@@ -1036,6 +1049,10 @@ bool ProjectProgram::computeQuiet() const noexcept {
     if (t.alive[i].load(std::memory_order_relaxed) == 0) continue;
     const Unit& U = *t.order[i].unit;
     if (U.fadeFrom != nullptr || !U.ring.emptyApprox()) return false;
+    if (const Understudy* us = U.understudy.load(std::memory_order_acquire); us != nullptr && us->phase != SleepPhase::Live) {  // AF.2
+      if (us->phase != SleepPhase::Listening && (us->phase != SleepPhase::Asleep || !us->unit.tailsDone)) return false;
+      if (us->phase == SleepPhase::Asleep) continue;
+    }
     if (U.voices && U.voices->liveVoices() > 0) return false;
     if (!U.tailsDone) return false;  // T1.x-silence: a reverb or delay tail is still ringing out
   }
@@ -1153,10 +1170,12 @@ std::unique_ptr<ProjectProgram::Graph> ProjectProgram::makeGraph(const Topology&
     const Unit& U = *t.order[k].unit;
     std::vector<const BusStore*>& r = g->reads[k];
     std::vector<uint32_t>& cr = g->clipReads[k];
-    for (const Packet* p : U.inflight) {
+    auto readsOf = [&](const Packet* p) {
       r.insert(r.end(), p->inStores.begin(), p->inStores.end());
       cr.insert(cr.end(), p->clipSlots.begin(), p->clipSlots.end());
-    }
+    };
+    for (const Packet* p : U.inflight) readsOf(p);
+    if (const Understudy* us = U.understudy.load(std::memory_order_acquire)) readsOf(us->unit.last);  // AF.2
     for (const Compensation* c : compInflight_) linesOf(*c, &U, r, cr);
     if (compLast_ != nullptr) linesOf(*compLast_, &U, r, cr);
     if (extra != nullptr) linesOf(*extra, &U, r, cr);
@@ -1639,7 +1658,8 @@ float ProjectProgram::unitPeak(const Slot& s) const noexcept {  // RT-safe
 
 // MT.1: runs in the unit's task (or the preamble, at a topology switch); the param block it links is adopted by the
 // preamble first (M4: links reserved after the block's adoption check), never here (other units read params_).
-void ProjectProgram::install(Unit& U, const Slot& s, Packet* p) noexcept {  // RT-safe
+// AF.2: `instant`: the unit sleeps (its live side does not run): no fade.
+void ProjectProgram::install(Unit& U, const Slot& s, Packet* p, bool instant) noexcept {  // RT-safe
   ++U.stats.swaps;
   U.quietBlocks = 0;  // a new image runs (idle units)
   U.idle = false;
@@ -1654,8 +1674,8 @@ void ProjectProgram::install(Unit& U, const Slot& s, Packet* p) noexcept {  // R
     U.stats.transferBytes = 0;
     return;
   }
-  bool fade = p->mode == SwapMode::Crossfade;
-  if (p->mode == SwapMode::Auto)
+  bool fade = p->mode == SwapMode::Crossfade && !instant;
+  if (p->mode == SwapMode::Auto && !instant)
     fade = transport_.playing || (U.voices && U.voices->activeGroups() > 0) || unitPeak(s) > silence_;
   const StateArena from = old->image->stateArena(), to = p->image->stateArena();
   const uint32_t* groupMask = U.voices && U.cfg.voice.resetOnNoteOn ? U.voices->laneMasks() : nullptr;
@@ -1689,6 +1709,11 @@ void ProjectProgram::maybeSwitchTopology() noexcept {  // RT-safe
       ++stats_.topologyWaitBlocks;
       return;
     }
+    if (const Understudy* us = U.understudy.load(std::memory_order_acquire);
+        us != nullptr && us->live.load(std::memory_order_acquire) == Understudy::Clearing) {  // AF.2: its live side is taken
+      ++stats_.topologyWaitBlocks;
+      return;
+    }
   }
   for (BusStore* b : t.zeroAtSwitch) std::memset(b->data.data(), 0, sizeof(float) * b->data.size());
   topo_ = topoPending_;
@@ -1699,8 +1724,16 @@ void ProjectProgram::maybeSwitchTopology() noexcept {  // RT-safe
   trial_.retrial(stats_.blocks, true);  // MT.1b / MT.5: a new topology: a fresh serial sample, then a new trial
   for (const auto& [idx, p] : t.swaps) {
     if (p->paramsNeeded > numParams_) adoptProjectParams();
-    install(*t.order[idx].unit, t.order[idx], p);
+    Unit& U = *t.order[idx].unit;
+    Understudy* us = U.understudy.load(std::memory_order_acquire);
+    if (us != nullptr && us->phase == SleepPhase::Asleep) {  // AF.2 (taken by a clear since the look above: next block)
+      U.next = p;
+      (void)installAsleep(U, t.order[idx], *us);
+      continue;
+    }
+    install(U, t.order[idx], p);
   }
+  for (Unit* U : t.evict) evictUnderstudy(*U);
   ++stats_.topologySwitches;
   topoCurrent_.store(t.seq, std::memory_order_release);
 }
@@ -2228,6 +2261,7 @@ void ProjectProgram::planCopies(uint32_t frames) noexcept {  // RT-safe
 
 // MT.1: the serial part of an image block before the graph runs (see the header's "Parallel units").
 void ProjectProgram::preamble(uint32_t n, int64_t time) noexcept {  // RT-safe
+  if (understudies_.load(std::memory_order_acquire) != 0) stepUnderstudies();  // AF.2
   if (cfg_.hook.fn != nullptr) cfg_.hook.fn(cfg_.hook.user, time, n, transport_, std::span<float>(params_, numParams_));
   // L1: this block's param generation (a hook without a counter may have written anything: a new generation).
   const uint64_t hookWrites =
@@ -2459,7 +2493,9 @@ void ProjectProgram::runTask(uint32_t task, uint32_t w) noexcept {  // RT-safe
   Unit& U = *s.unit;
   WorkerLocal& L = *locals_[w];
   if (cfg_.slotEvents) gatherUnitEvents(U, s);  // MT.6 (Q318)
-  if (runUnit(U, s, blockFrames_, blockTime_, L)) {
+  Understudy* const us = U.understudy.load(std::memory_order_acquire);  // AF.2
+  if (us == nullptr || us->phase == SleepPhase::Live ? runUnit(U, s, blockFrames_, blockTime_, L)
+                                                     : runUnderstudy(U, s, *us, blockFrames_, blockTime_, L)) {
     if (parallel_) std::atomic_ref<uint32_t>(fadingNow_).fetch_add(1, std::memory_order_relaxed);
     else ++fadingNow_;
   }
@@ -2535,3 +2571,5 @@ void ProjectProgram::process(const AudioBlock& block) noexcept {  // RT-safe
 }
 
 }  // namespace pq::engine
+
+#include "project_understudy.inl"

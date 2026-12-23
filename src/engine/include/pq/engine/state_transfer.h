@@ -84,4 +84,7 @@ struct ResetCount {
 // (a binary search per entry) plus initStateEntry per reset entry and group.
 ResetCount executeReset(const graph::StateLayout& layout, std::span<const uint64_t> keys, const StateArena& arena) noexcept;
 
+// AF.2: every entry but the side ones, in every voice group: a fresh image's state. Off the audio thread (O(bytes)).
+void resetArena(const graph::StateLayout& layout, const StateArena& arena) noexcept;
+
 }  // namespace pq::engine

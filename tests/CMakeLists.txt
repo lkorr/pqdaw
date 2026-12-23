@@ -575,6 +575,7 @@ pq_add_test(pq_tests_project PERF  # MT.1b: the parallel threshold on measured w
     engine/test_project.cpp
     engine/test_project_silence.cpp  # T1.x-silence: dormant units, silent buses, the engine's gate waits for tails
     engine/test_pdc.cpp  # T6.2: plugin-delay compensation (reported latency, the plan, reader-owned delay lines)
+    engine/test_understudy.cpp  # AF.2: a sleeping unit's second image, falling asleep and waking
     engine/test_parallel.cpp  # MT.1: the task graph, the worker pool, the determinism oracle over project scenarios
   DEPS pq_engine pq_plugins)
 # VP.4: test_parallel.cpp's plugin scenario plays the test plugins.

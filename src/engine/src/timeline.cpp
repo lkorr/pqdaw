@@ -114,6 +114,7 @@ Timeline::Timeline(const TimelineConfig& config)
   eventCount_.assign(cfg_.maxTracks, 0);
   matchedScratch_.assign(cfg_.maxTracks, 0);
   chaseScratch_.assign(cfg_.maxSoundingPerTrack, 0);
+  restart_.assign(cfg_.maxTracks, 0);  // AF.2
   sources_.resize(cfg_.maxTracks);
   for (uint32_t k = 0; k < cfg_.maxTracks; ++k) sources_[k] = {this, k};
   automation_.prepare(cfg_.maxAutomationLanes, cfg_.maxBlockFrames);
@@ -1137,13 +1138,15 @@ Ticks Timeline::offTick(Ticks on, Ticks off) const noexcept {  // RT-safe
 
 void Timeline::releaseAll(uint32_t frame) noexcept {  // RT-safe
   clips_->releaseAll(frame);  // T5.4: sounding clips fade out from `frame`
-  for (uint32_t k = 0; k < cfg_.maxTracks; ++k) {
-    TrackState& t = tracks_[k];
-    while (t.heapSize != 0) emitOff(k, heapPop(t), frame);
-    t.nextCurve = kNever;
-    next_[k] = t.cur.nextOn;
-    minNextDirty_ = true;
-  }
+  for (uint32_t k = 0; k < cfg_.maxTracks; ++k) releaseTrack(k, frame);
+}
+
+void Timeline::releaseTrack(uint32_t k, uint32_t frame) noexcept {  // RT-safe
+  TrackState& t = tracks_[k];
+  while (t.heapSize != 0) emitOff(k, heapPop(t), frame);
+  t.nextCurve = kNever;
+  next_[k] = t.cur.nextOn;
+  minNextDirty_ = true;
 }
 
 template <bool Curves, bool Warped>
@@ -1553,6 +1556,16 @@ void Timeline::process(int64_t sampleTime, uint32_t frames) noexcept {  // RT-sa
     if (playing_) chaseAll(resolveTick(), 0);  // T7.3: the notes under the new position
     clips_->seek(pos_);
     seekPending_ = false;
+  } else if (restartAny_ && playing_ && seq_ != nullptr) {  // AF.2 (a seek has just done it for every track)
+    for (uint32_t k = 0; k < numTracks_; ++k)
+      if (restart_[k] != 0) {
+        releaseTrack(k, 0);
+        chase(k, resolveTick(), 0, pos_);
+      }
+  }
+  if (restartAny_) {
+    std::fill(restart_.begin(), restart_.end(), uint8_t{0});
+    restartAny_ = false;
   }
   if (playing_ || snapshotDirty_) {
     computeSnapshot();
