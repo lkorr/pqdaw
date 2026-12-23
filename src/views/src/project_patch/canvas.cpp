@@ -3926,6 +3926,7 @@ void ProjectCanvas::onCaptureLost() {
   drag_ = Drag::None;
   dragNode_ = dragBand_ = kNone;
   CircuitCanvas::onCaptureLost();
+  updateColumn(true);  // AQ.21: the base cleared every node's shift, the pinned mixer column's too (it vanished)
 }
 
 void ProjectCanvas::onInteractionCancelled() {
@@ -3956,6 +3957,7 @@ void ProjectCanvas::onInteractionCancelled() {
   dragNode_ = dragBand_ = kNone;
   from_ = {};
   CircuitCanvas::onInteractionCancelled();
+  updateColumn(true);  // AQ.21: as onCaptureLost
 }
 
 // ---- TX.node-menu ----------------------------------------------------------------------------------------------------

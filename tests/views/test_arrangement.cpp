@@ -119,6 +119,26 @@ TEST_CASE("arrangement: installed in the track area, rows follow the track tree"
   CHECK(f.arr->rowAt(static_cast<float>(hr.y + 3)) == 2);
 }
 
+TEST_CASE("arrangement (AQ.21): a change of the grid repaints the pinned returns and the master as it does the lanes") {
+  Fixture f;
+  f.d.step();
+  const IRect lanes = f.arr->lanesViewport();
+  REQUIRE_FALSE(f.arr->bottomRect().empty());
+  const Widget* bottom = f.arr->find("returns");
+  REQUIRE(bottom != nullptr);
+  const IRect pinned = bottom->child(0).rect();  // (its lanes: below the line above them)
+  REQUIRE(pinned.w == lanes.w);
+  f.d.tree().damage().clear();
+  f.ctx.setGrid(f.ctx.grid().tripletToggled());
+  auto repainted = [&](const IRect& part) {
+    for (const ClipRect& r : f.d.tree().damage().rects())
+      if (r.x0 <= part.x && r.y0 <= part.y && r.x1 >= part.right() && r.y1 >= part.bottom()) return true;
+    return false;
+  };
+  CHECK(repainted(lanes));
+  CHECK(repainted(pinned));
+}
+
 TEST_CASE("arrangement: folding a group hides its members (view state, not undoable)") {
   Fixture f;
   const size_t undo0 = f.ctx.store().history().cursor();

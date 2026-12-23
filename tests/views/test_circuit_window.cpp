@@ -9,6 +9,7 @@
 #include <doctest/doctest.h>
 
 #include <memory>
+#include <algorithm>
 #include <optional>
 #include <string>
 
@@ -228,6 +229,34 @@ TEST_CASE("circuit window: the mixer sits in the header column, kept at the righ
     CHECK(c.nodeAt(mixerAt()) == band(first).mixer);
     const uint32_t sn = f.view->scene().sceneNode[band(first).mixer];
     CHECK(c.nodeOffset(sn).x == doctest::Approx(c.columnShift()));
+    // AQ.21: a drag given up (Esc): the mixers stay in the column (they were drawn at their place beyond the edge).
+    // The first block of the band, 220 px left of the edge (the mixers' column covers the last of them), below the ruler.
+    const auto& nodes = f.view->patch().nodes;
+    const auto block = std::find_if(nodes.begin(), nodes.end(), [&](const Node& n) {
+      return n.kind == NodeKind::Device && n.band == f.view->patch().bandOf(first);
+    });
+    REQUIRE(block != nodes.end());
+    const float px = c.toDevice({1.0f, 0.0f}).x - c.toDevice({0.0f, 0.0f}).x;
+    v.x = block->x - (static_cast<float>(c.rect().w) - 220.0f) / px;
+    v.y = block->y - 100.0f / px;
+    c.setView(v);
+    f.d.step();
+    const Vec2 at = c.toDevice({block->x + block->w * 0.5f, block->y + 3.0f});
+    REQUIRE(f.d.tree().hitTest(at) == &c);
+    REQUIRE(c.nodeAt(at) == static_cast<uint32_t>(block - nodes.begin()));
+    REQUIRE(c.hitTest(at).kind == circuit::CanvasHit::Kind::Node);
+    f.d.move(at);
+    REQUIRE(f.d.down(at));
+    f.d.move({at.x + 30.0f, at.y + 20.0f});
+    f.d.move({at.x + 60.0f, at.y + 40.0f});
+    f.d.step();
+    f.d.press("Escape");
+    f.d.up({at.x + 60.0f, at.y + 40.0f});
+    f.d.step();
+    CHECK(c.columnShift() < 0.0f);
+    CHECK(c.nodeOffset(f.view->scene().sceneNode[band(first).mixer]).x == doctest::Approx(c.columnShift()));
+    CHECK(c.nodeAt(mixerAt()) == band(first).mixer);
+    f.d.advance(1.0);  // (no double click with the next press)
   }
   // A folded track's header: a click unfolds it, a click on it again folds it; the first stays as it was.
   const doc::TrackId second = f.arr->rows()[1].id;

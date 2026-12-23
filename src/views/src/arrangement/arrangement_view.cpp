@@ -610,6 +610,7 @@ void ArrangementView::onViewChange(uint32_t bits) {
   if (bits & view_change::kGrid) {
     lanes_->markDirty();
     ruler_->markDirty();
+    if (bottom_->childCount()) bottom_->child(0).markDirty();  // AQ.21: the pinned returns and master show the grid too
     if (groove_) groove_->refresh();  // GL.4: a track's groove layer may have switched (the circuit, the roll): the header
   }
   // T5.6: an overview arrived or grew, or a sample was found / lost (the missing overlay): the audio clips repaint.
