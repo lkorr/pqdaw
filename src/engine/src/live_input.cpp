@@ -357,6 +357,7 @@ void LiveInput::record(LiveNoteRecord::Kind kind, uint32_t slot, int64_t time, f
 void LiveInput::releaseHeld(uint32_t i, float releaseVelocity, int64_t time, const RawMidi* m, const Block& b) noexcept {  // RT-safe
   flushCapture(held_[i]);  // VP.13b (L17): its last movement before its end
   const Held h = held_[i];
+  time = std::max(time, h.start);  // a panic / an overflow at the block's start: its note-on may play later than that
   if (queue(time, h.slot, engine::noteOff(0, h.noteId, releaseVelocity), true)) ++stats_.noteOffs;
   if (m != nullptr) record(LiveNoteRecord::Kind::Off, h.slot, time, releaseVelocity * 127.0f, nullptr, *m, b);
   if (h.capture != nullptr) h.capture->end(h.captureSeq, time, releaseVelocity * 127.0f);  // T6.9
@@ -429,7 +430,7 @@ void LiveInput::onNoteOn(const RawMidi& m, int64_t time, const LiveRouteImage& i
                                                                  static_cast<float>(m.d2), bend, p->id, m, pressure, timbre)
                                               : 0;
     held_[numHeld_++] = Held{static_cast<uint8_t>(src), static_cast<uint8_t>(ch), static_cast<uint8_t>(key), false,
-                             p->id.kind() != tuning::PitchKind::Degree, t.slot, id, p->hz, t.capture, seq};
+                             p->id.kind() != tuning::PitchKind::Degree, t.slot, id, p->hz, t.capture, seq, time};
     ++stats_.noteOns;
     record(LiveNoteRecord::Kind::On, t.slot, time, static_cast<float>(m.d2), p, m, b, pressure, timbre);
   }
@@ -869,11 +870,8 @@ bool LiveInput::process(const Block& b) noexcept {  // RT-safe
   }
   seenActivity_ = activity;
   for (uint32_t s = 0; s < kLiveSources; ++s) {
-    if (const uint64_t o = ports_->overflows(s); o != seenOverflow_[s]) {  // messages were lost: no stuck notes
-      seenOverflow_[s] = o;
-      releaseSource(s, b.start, b);
-      any = true;
-    }
+    // Read before the ring: everything a loss counted here left in it is played below, in this block.
+    const uint64_t lost = ports_->overflows(s);
     SpscRing<RawMidi>& ring = ports_->ring(s);
     RawMidi m;
     // Bounded: at most one ring's worth per block (a producer pushing meanwhile waits for the next block).
@@ -892,6 +890,11 @@ bool LiveInput::process(const Block& b) noexcept {  // RT-safe
         t = std::min(t, latest);
       }
       handle(m, t, stale, img, b);
+    }
+    if (lost != seenOverflow_[s]) {  // messages were lost: no stuck notes, those begun just now included
+      seenOverflow_[s] = lost;
+      releaseSource(s, b.start, b);
+      any = true;
     }
   }
   if (captureDirty_) {  // VP.13b (L17): the movements held back this block
