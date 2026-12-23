@@ -508,7 +508,10 @@ FuzzReport engineFuzz(uint64_t seed, const Snapshot& base, const std::string& pr
       if (block % 16 == 0) {
         const bool settled = tiered == nullptr ? (L.flush(), true) : L.waitForJit(0.0) && L.quickTierUnits() == 0;
         if (settled) break;
-        if (std::chrono::steady_clock::now() >= deadline) FAIL("the JIT did not settle in 180 s: " << L.jitStateText());
+        if (std::chrono::steady_clock::now() >= deadline) {  // (not fatal: the projects after this one are still tested)
+          FAIL_CHECK("the JIT did not settle in 180 s: " << L.jitStateText());
+          break;
+        }
       }
       std::this_thread::sleep_for(std::chrono::microseconds(500));
     }
