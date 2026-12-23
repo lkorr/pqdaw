@@ -74,6 +74,8 @@ struct TerrainLine {
 struct TerrainView {
   float R[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
   float sx = 1.0f, sy = 1.0f, cx = 0.0f, cy = 0.0f, perspK = 0.0f;
+  // With a picture (VS.22): what 1 is along F, H, T (q is their product), and w goes by the depth without H's part: 1 − perspK · (R₆ F + R₈ T).
+  float len[3] = {1.0f, 1.0f, 1.0f};
   float floorDb = -78.0f, invRange = 1.0f / 78.0f, gamma = 1.0f;  // level = clamp((dB − floor) · invRange) ^ gamma
   float height = 1.0f;     // H runs ± height
   float shading = 1.0f, emissive = 1.0f, timeFade = 0.0f;

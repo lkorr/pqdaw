@@ -81,9 +81,12 @@ float fadeOf(float age) { return clamp(1.0 - age * u.level.w, 0.0, 1.0); }
 
 // The one projection. px: target px; z: clip z, linear in the view depth (0 near … w far), so it interpolates like the
 // position does and anything else drawn with it (a plane of any size) meets the terrain where it should.
+// VS.22, a picture's: each axis with its own length, and perspective by the floor's part of the depth alone, so what is upright stands
+// upright on the screen (views' turn_pose.h, Lens). z still orders what lies on one line of sight.
 void project(float F, float H, float T, out vec2 px, out float z, out float w) {
-  vec3 q = vec3(dot(u.R0.xyz, vec3(F, H, T)), dot(u.R1.xyz, vec3(F, H, T)), dot(u.R2.xyz, vec3(F, H, T)));
-  w = max(0.35, 1.0 - u.size.z * q.z);
+  vec3 at = pictured() ? vec3(F, H, T) * vec3(u.R0.w, u.R1.w, u.R2.w) : vec3(F, H, T);
+  vec3 q = vec3(dot(u.R0.xyz, at), dot(u.R1.xyz, at), dot(u.R2.xyz, at));
+  w = max(0.35, 1.0 - u.size.z * (pictured() ? u.R2.x * at.x + u.R2.z * at.z : q.z));
   px = u.xf.zw + vec2(q.x, -q.y) / w * u.xf.xy;
   z = 0.2 * (2.5 - q.z);
 }

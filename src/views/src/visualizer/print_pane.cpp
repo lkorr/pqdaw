@@ -67,8 +67,8 @@ public:
             "Every track's sound over the song, each in its own colour: the brighter, the louder. It fills in as the song plays. "
             "Faded parts under a yellow line are older than the track's last edit, hatched parts have not been played yet. Point at a sound "
             "to read whose it is. Click to set where playback "
-            "starts. Draw a loop around a sound, or hold Shift and drag a box, to read which tracks are in it. Ctrl+wheel zooms in time, Ctrl+Alt+wheel in frequency; Shift+wheel and wheel scroll, and so does dragging "
-            "with the middle button. Z shows the whole song, X goes back. Flat, 3D and Front turn it, and so does Alt and dragging it.");
+            "starts. Draw a loop around a sound, or hold Shift and drag a box, to read which tracks are in it. Ctrl+wheel zooms in time, Ctrl+Alt+wheel in frequency; Shift+wheel and wheel scroll. "
+            "Drag with the middle button to move it, with the right one to turn it into the landscape that 3D shows. Z, or a double-click of the middle button, shows the whole song, X goes back.");
   }
   void paint(PaintContext& ctx) override { p_.paintPlot(ctx); }
   void onHoverChanged(bool hovered) override {
@@ -89,8 +89,15 @@ public:
     return t != nullptr ? t->cursorAt(at, p_.plotMap()) : Control::cursorAt(at);
   }
   bool onPointer(const PointerEvent& e) override {
-    if ((p_.turn_->pulling() || (p_.tool_ == nullptr && p_.holder_ == nullptr && !p_.over_)) && p_.turn_->pull(e)) {
+    // The right button's drag turns it, whatever is in hand; its click is the tool's (TurnView::pull).
+    if (p_.turn_->pulling() || (e.type == PointerType::Down && e.button == PointerButton::Right && p_.holder_ == nullptr && !p_.over_)) {
       if (UiTree* t = tree(); t != nullptr && e.type == PointerType::Down) t->setFocus(&p_);
+      p_.turn_->pull(e);
+      return true;
+    }
+    if (e.type == PointerType::Down && e.button == PointerButton::Middle && e.clickCount == 2) {
+      p_.fitSong();
+      p_.setRows(0.0, kRows);
       return true;
     }
     const bool took = p_.toolPointer(e, p_.plotMap());
@@ -462,7 +469,7 @@ bool PrintPane::toolPointer(const PointerEvent& e, const PlotMap& map, bool turn
     return took || e.type != PointerType::Wheel;  // (a wheel the tool leaves zooms and scrolls under its gesture)
   }
   for (PlotTool* t : {tool_, highlight_}) {
-    if (t == nullptr || (turned && t == highlight_) || !t->pointer(e, map)) continue;
+    if (t == nullptr || (turned && t == highlight_ && turn_->hand() != t) || !t->pointer(e, map)) continue;
     if (e.type == PointerType::Down) {
       holder_ = t;
       held_ = e.button;

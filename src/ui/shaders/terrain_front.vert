@@ -32,7 +32,7 @@ void main() {
     marksAt(r1.xyz, at, vLit.y, vCoat1);
   }
   // A pixel larger: on a flank that is as much as the rows rise within a pixel across.
-  float px = 1.0 / (2.0 * u.size.w * u.xf.y), before = u.xf.x * (F - acrossAt(float(c0))), after = u.xf.x * (acrossAt(float(c1)) - F);  // (px to the points beside it)
+  float wide = u.xf.x * u.R0.w, px = 1.0 / (2.0 * u.size.w * u.xf.y * u.R1.w), before = wide * (F - acrossAt(float(c0))), after = wide * (acrossAt(float(c1)) - F);  // (px to the points beside it)
   float a0 = rowAt(float(c0)), a1 = rowAt(float(c1));
   vec2 next = vec2(rowLevelAt(r0.xyz, a1), rowLevelAt(r1.xyz, a1)) * rise;
   vec2 h0 = mix(vHeight, vec2(rowLevelAt(r0.xyz, a0), rowLevelAt(r1.xyz, a0)) * rise, 1.0 / max(before, 1.0)), h1 = mix(vHeight, next, 1.0 / max(after, 1.0));
