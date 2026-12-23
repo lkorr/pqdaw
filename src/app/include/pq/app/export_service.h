@@ -37,6 +37,9 @@ public:
     mainThread_ = mainThread;
   }
 
+  // AF.3 (UI thread): true when an export starts, false at the first status() after it ended (its window or the shell polls).
+  std::function<void(bool)> onRunning;
+
   uint32_t engineSampleRate() override;
   bool start(const views::ExportJob& job) override;
   views::ExportStatus status() override;
@@ -49,6 +52,7 @@ private:
   std::function<PluginStates()> capture_;  // VP.4b
   MainThreadCalls* mainThread_ = nullptr;
   std::thread worker_;
+  bool told_ = false;  // onRunning(true) went out
   std::atomic<bool> running_{false};  // the worker has not returned yet (VP.4b: the destructor drains meanwhile)
   std::atomic<float> progress_{0.0f};
   std::atomic<bool> cancel_{false};

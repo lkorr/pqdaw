@@ -456,6 +456,39 @@ TEST_CASE("AF.2 sleep: a muted track with a Send X block does not sleep: its bus
   r.run(0.1);
   CHECK_FALSE(r.a->link->requestSleep(r.f.lead));
   CHECK(r.sleep().why.find(app::toText(app::StayLive::Cable)) != std::string::npos);
+  // FZ.6: a solo elsewhere closes the block as well: still no sleep (the solo may end at any time).
+  r.edit(SetTrackSolo{r.f.mos, true});
+  r.run(0.5);
+  CHECK_FALSE(r.a->link->requestSleep(r.f.lead));
+}
+
+// (AF.4: the one that hears used to be rendered first and refused after it, at every try.)
+TEST_CASE("AF.4 sleep: a track that hears another by a cable, and the one it hears, are refused before anything is rendered") {
+  bool band = false;
+  SUBCASE("into any block") {}
+  SUBCASE("into the sidechain of a dynamic EQ band") { band = true; }
+  Rig r(band ? "reads_band" : "reads", [&](playback_fixture::Fixture& f) {
+    if (band) return (void)dynamicBand(f, f.mos);
+    Wire w;
+    w.from = test_blocks::appendAfter(f.store, f.mos, "atom:tanh");
+    w.to = test_blocks::appendAfter(f.store, f.lead, "atom:sub");
+    w.param = "b";
+    test_blocks::dispatchEdit(f.store, ops::connect(*f.snap(), f.store.ids(), w));
+  });
+  r.run(0.1);
+  auto refused = [&](TrackId t, app::StayLive why) {
+    CHECK_FALSE(r.a->link->requestSleep(t));
+    CHECK(r.a->link->trackSleep(t).why == app::toText(why));
+    REQUIRE(r.a->link->waitForFreeze(60.0));
+    r.run(0.1);
+    CHECK(r.a->link->trackSleep(t).state == State::Live);
+  };
+  refused(r.f.lead, app::StayLive::Reads);
+  refused(r.f.mos, app::StayLive::Sidechain);
+  r.edit(SetTrackMute{r.f.lead, true});  // muted as well
+  r.run(0.1);
+  refused(r.f.lead, app::StayLive::Reads);
+  CHECK(r.a->link->freezeService()->stats().started == 0);
 }
 
 TEST_CASE("AF.2 sleep: no folder to write into, a render that vanished, an edit during the render: it stays live") {
@@ -480,7 +513,8 @@ TEST_CASE("AF.2 sleep: no folder to write into, a render that vanished, an edit 
     REQUIRE(r.a->link->waitForFreeze(60.0));
     r.run(0.1);
     CHECK(r.sleep().state == State::Live);
-    CHECK_FALSE(fs::exists(r.dir / "cache" / "freeze" / (std::to_string(r.f.lead.value) + "-sleep.json")));
+    std::error_code ec;
+    CHECK((!fs::exists(r.dir / "cache" / "sleep") || fs::is_empty(r.dir / "cache" / "sleep", ec)));
   }
   SUBCASE("found again, and its file gone") {
     r.ready(r.f.lead);
@@ -493,7 +527,7 @@ TEST_CASE("AF.2 sleep: no folder to write into, a render that vanished, an edit 
     r.a->link->requestWake(r.f.lead, true);
     r.run(0.3);
     r.a->link->collect();
-    for (const auto& e : fs::directory_iterator(r.dir / "cache" / "freeze"))
+    for (const auto& e : fs::directory_iterator(r.dir / "cache" / "sleep"))
       if (e.path().extension() == ".wav") fs::resize_file(e.path(), 10);  // (a broken file)
     CHECK(r.a->link->requestSleep(r.f.lead));
     REQUIRE(r.a->link->waitForFreeze(60.0));

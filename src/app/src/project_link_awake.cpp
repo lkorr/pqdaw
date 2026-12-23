@@ -76,7 +76,7 @@ std::string_view toText(StayLive s) noexcept {
       "noise", "noise per voice", "free phase", "held state", "feedback", "plugin", "live input", "not proven",
       "no reset in the loop", "note chance", "modulated note device", "automation overridden", "fed by such a track",
       "frozen by hand", "armed", "monitored", "shares a program with another track", "cable to another track",
-      "sidechain to another track", "a display reads it", "on screen"};
+      "sidechain to another track", "hears another track by a cable", "a display reads it", "on screen"};
   static_assert(std::size(kNames) == static_cast<size_t>(StayLive::Count));
   return s < StayLive::Count ? kNames[static_cast<size_t>(s)] : std::string_view{};
 }
@@ -146,6 +146,7 @@ std::span<const ProjectLink::TrackAwake> ProjectLink::readTrackAwake() {
     if (w.from.track == w.to.track || w.from.port == "out" || w.from.port == "post" || w.from.port == "pre" || w.from.port == "meter") continue;
     if (idOf(w.from.track) == idOf(w.to.track)) continue;
     own[idOf(w.from.track)] |= bit(w.kind == graph::WireKind::Sidechain ? StayLive::Sidechain : StayLive::Cable);
+    own[idOf(w.to.track)] |= bit(StayLive::Reads);
   }
   {
     std::lock_guard slots(mutex_);

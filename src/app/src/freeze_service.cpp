@@ -270,14 +270,15 @@ std::shared_ptr<doc::Track> normalTrack(const doc::Track& t, bool content, bool 
 
 std::string keyField(uint64_t v) { return hex64(v); }
 
-fs::path metaPath(const fs::path& dir, doc::TrackId track, bool sleep) {
-  return dir / pathFromUtf8(std::to_string(track.value) + (sleep ? "-sleep.json" : ".json"));
+// A frozen track has one render; a sleeping track's (AF.3) are named by their keys.
+fs::path metaPath(const fs::path& dir, doc::TrackId track, const FreezeKey& key, bool sleep) {
+  return sleep ? (dir / pathFromUtf8(freezeFileName(track, key))).replace_extension(".json") : dir / pathFromUtf8(std::to_string(track.value) + ".json");
 }
 
 // The render a cache `.json` describes, if it matches `key` and its WAV exists.
 std::optional<FreezeService::Render> lookupCache(const fs::path& dir, doc::TrackId track, const FreezeKey& key, bool sleep = false) {
   std::error_code ec;
-  const fs::path meta = metaPath(dir, track, sleep);
+  const fs::path meta = metaPath(dir, track, key, sleep);
   if (!fs::is_regular_file(meta, ec)) return std::nullopt;
   std::ifstream in(meta, std::ios::binary);
   std::stringstream ss;
@@ -329,7 +330,7 @@ Status writeCacheMeta(const fs::path& dir, doc::TrackId track, const FreezeKey& 
   j["file"] = utf8Of(wav.filename());
   j["frames"] = frames;
   j["channels"] = channels;
-  const fs::path meta = metaPath(dir, track, sleep);
+  const fs::path meta = metaPath(dir, track, key, sleep);
   fs::path tmp = meta;
   tmp += ".part";
   {
@@ -1145,6 +1146,8 @@ bool FreezeService::fileInUse(const std::string& path) const {  // mutex_ held
     if (e.file && e.file->path == path) return true;
   for (const auto& [id, e] : sleeps_)  // AF.2
     if (e.path == path) return true;
+  for (const std::shared_ptr<Job>& j : sleepResults_)  // (about to be)
+    if (j->path == path) return true;
   return false;
 }
 
@@ -1323,7 +1326,7 @@ void FreezeService::requestSleepRender(SleepRequest rq) {  // AF.2
   job->track = rq.track;
   job->plan.project = std::move(rq.document);
   job->rate = static_cast<uint32_t>(std::lround(opt_.rate));
-  job->dir = pathFromUtf8(rq.cacheDir) / "cache" / "freeze";
+  job->dir = pathFromUtf8(rq.dir);
   job->projectDir = std::move(rq.projectDir);
   job->due = nowSeconds();
   jobs_.push_back(job);
@@ -1383,6 +1386,87 @@ void FreezeService::holdSleepRenders(bool on) {
   if (holdSleep_.exchange(on, std::memory_order_acq_rel) == on) return;
   std::lock_guard lock(mutex_);
   cv_.notify_all();
+}
+
+// ---- AF.3: the sleeping tracks' folder ---------------------------------------------------------------------------------
+
+void FreezeService::setSleepLimit(uint64_t bytes) { sleepLimit_.store(bytes, std::memory_order_relaxed); }
+
+void FreezeService::tidySleepRenders(const std::string& dir, bool clear) {
+  std::lock_guard lock(mutex_);
+  if (tidy_ && tidy_->clear && !clear) return;  // (it counts too)
+  tidy_ = Tidy{pathFromUtf8(dir), clear, 0.0, clear ? 10 : 1};
+  if (!worker_.joinable()) worker_ = std::thread([this] { workerMain(); });
+  cv_.notify_all();
+}
+
+std::optional<uint64_t> FreezeService::sleepBytes() const {
+  const uint64_t n = sleepBytes_.load(std::memory_order_acquire);
+  return n != kNotCounted ? std::optional(n) : std::nullopt;
+}
+
+// Deletes the least recently used renders no track plays until the rest take `limit` at most (`clear`: all of them);
+// returns what stays. `left`: files nobody plays that could not be deleted (still open).
+uint64_t FreezeService::trimSleep(const fs::path& dir, uint64_t limit, bool clear, size_t* left) {
+  struct File {
+    fs::file_time_type used;
+    uint64_t bytes = 0;
+    fs::path wav, meta;
+  };
+  std::vector<File> files;
+  uint64_t total = 0;
+  std::error_code ec;
+  for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+    if (it->path().extension() != ".wav") continue;
+    std::error_code fec;
+    File f;
+    f.wav = it->path();
+    f.meta = fs::path(f.wav).replace_extension(".json");
+    f.bytes = fs::file_size(f.wav, fec);
+    if (fec) continue;
+    f.used = fs::last_write_time(f.meta, fec);
+    if (fec) f.used = fs::last_write_time(f.wav, fec);
+    total += f.bytes;
+    files.push_back(std::move(f));
+  }
+  std::sort(files.begin(), files.end(), [](const File& a, const File& b) { return a.used < b.used; });
+  for (const File& f : files) {
+    if (!clear && total <= limit) break;
+    {
+      std::lock_guard lock(mutex_);
+      if (fileInUse(utf8Of(f.wav))) continue;
+    }
+    std::error_code rec;
+    if (fs::remove(f.wav, rec) && !rec) {
+      total -= f.bytes;
+      removeQuietly(f.meta);
+    } else if (left != nullptr) {
+      ++*left;
+    }
+  }
+  sleepBytes_.store(total, std::memory_order_release);
+  return total;
+}
+
+// Before a sleeping track's render: whether it may be written, at the most it can take (stereo, the whole tail).
+Status FreezeService::roomForSleep(const Job& job) {
+  const auto rate = static_cast<double>(job.plan.key.rate);
+  const TempoMap& tempo = job.plan.project->timeline->tempoMap;
+  double frames = static_cast<double>(tempo.ticksToSamples(job.to, rate) - tempo.ticksToSamples(job.from, rate));
+  if (!job.loop) frames += kFreezeTailSeconds * rate;
+  const auto bytes = static_cast<uint64_t>(std::max(frames, 0.0) * 2.0 * sizeof(float));
+  const uint64_t limit = sleepLimit_.load(std::memory_order_relaxed);
+  if (bytes > limit || trimSleep(job.dir, limit - bytes) > limit - bytes) return freezeError("the background renders may not take more of the disk");
+  uint64_t free = 0;
+  if (opt_.freeBytes) {
+    free = opt_.freeBytes(job.dir);
+  } else {
+    std::error_code ec;
+    const fs::space_info s = fs::space(job.dir, ec);
+    free = ec ? 0 : s.available;
+  }
+  if (free < kSleepLeastFree + (job.loop ? 3 : 1) * bytes) return freezeError("the disk is nearly full");  // (a loop: two laps beside it)
+  return Ok{};
 }
 
 void FreezeService::deliver(const std::shared_ptr<Job>& job) {  // mutex_ held
@@ -1452,7 +1536,7 @@ std::vector<std::string> FreezeService::takeSuperseded() {
 bool FreezeService::waitIdle(double timeoutSeconds) {
   const auto until = std::chrono::steady_clock::now() + std::chrono::duration<double>(timeoutSeconds);
   std::unique_lock lock(mutex_);
-  auto idle = [&] { return jobs_.empty() && !running_; };
+  auto idle = [&] { return jobs_.empty() && !running_ && !tidy_ && !tidying_; };
   if (opt_.pluginMainThread == nullptr || !opt_.pluginMainThread->onOwnerThread())
     return cv_.wait_until(lock, until, idle);
   // VP.5: on the main thread a render may wait for it (its plugin calls): drain while waiting.
@@ -1477,7 +1561,8 @@ void FreezeService::finish(const std::shared_ptr<Job>& job) {  // mutex_ held
   deliver(job);
 }
 
-void FreezeService::sweep(const fs::path& dir) {
+// `shared`: another pqdaw may be writing there: what is an hour old at least.
+void FreezeService::sweep(const fs::path& dir, bool shared) {
   if (std::find(swept_.begin(), swept_.end(), dir) != swept_.end()) return;
   swept_.push_back(dir);
   std::error_code ec;
@@ -1499,6 +1584,10 @@ void FreezeService::sweep(const fs::path& dir) {
   uint64_t n = 0;
   for (const fs::path& f : candidates) {
     if (utf8Of(f.extension()) == ".wav" && named.count(utf8Of(f.filename())) != 0) continue;
+    if (std::error_code tec; shared) {
+      const auto at = fs::last_write_time(f, tec);
+      if (tec || fs::file_time_type::clock::now() - at < std::chrono::hours(1)) continue;
+    }
     {
       std::lock_guard lock(mutex_);
       if (fileInUse(utf8Of(f))) continue;
@@ -1534,7 +1623,7 @@ void FreezeService::planJob(const std::shared_ptr<Job>& job) {
     planned->key.content = fnv("sleep:" + std::to_string((job->loop ? 1 : 0) + (job->unheard ? 2 : 0)) + ":" + std::to_string(job->from) + ":" +
                                std::to_string(job->to) + ":" + hex64(planned->key.content));
   }
-  sweep(job->dir);
+  sweep(job->dir, job->sleep);
   std::optional<Render> have;  // the track's file now, and the key it was made for
   FreezeKey haveKey;
   {
@@ -1587,6 +1676,10 @@ void FreezeService::planJob(const std::shared_ptr<Job>& job) {
     }
   }
   if (!found) found = lookupCache(job->dir, job->track, job->plan.key, job->sleep);
+  if (found && job->sleep) {  // AF.3: used now
+    std::error_code ec;
+    fs::last_write_time(metaPath(job->dir, job->track, job->plan.key, true), fs::file_time_type::clock::now(), ec);
+  }
   bool stale = false;
   {
     std::lock_guard lock(mutex_);
@@ -1646,13 +1739,14 @@ void FreezeService::renderJob(const std::shared_ptr<Job>& job) {
     rq.pluginStates = job->states;
     rq.pluginMainThread = opt_.pluginMainThread;
   }
-  const std::string replaced = job->sleep ? cacheFileOf(metaPath(job->dir, job->track, true)) : std::string();
   const double begun = nowSeconds();
   if (job->sleep) {
     rq.from = job->from;
     rq.to = job->to;
   }
+  const Status room = !ec && job->sleep ? roomForSleep(*job) : Status(Ok{});  // AF.3
   Result<OwnRender> r = ec ? Result<OwnRender>(freezeError("cannot create " + utf8Of(job->dir) + ": " + ec.message()))
+                        : !room.ok() ? Result<OwnRender>(room.error())
                         : job->sleep ? renderTrackAsHeard(rq, job->loop, job->unheard, &job->sleepStats, &holdSleep_)
                                      : renderTrackOwn(rq);
   job->renderSeconds = nowSeconds() - begun;
@@ -1668,8 +1762,6 @@ void FreezeService::renderJob(const std::shared_ptr<Job>& job) {
       if (Status st = writeCacheMeta(job->dir, job->track, job->plan.key, wav, r->frames, r->channels, job->sleep); !st) {
         if (!fileInUse(utf8Of(wav))) removeQuietly(wav);
         r = st.error();
-      } else if (!replaced.empty() && replaced != utf8Of(wav.filename()) && !fileInUse(utf8Of(job->dir / pathFromUtf8(replaced)))) {
-        removeQuietly(job->dir / pathFromUtf8(replaced));  // (AF.2: a track keeps one sleep render)
       }
     if (!r) {
       job->error = r.error().message;
@@ -1689,6 +1781,7 @@ void FreezeService::renderJob(const std::shared_ptr<Job>& job) {
       deliver(job);
     }
   }
+  if (ended && job->ok && job->sleep) (void)trimSleep(job->dir, sleepLimit_.load(std::memory_order_relaxed));  // AF.3 (it counts)
   cv_.notify_all();
   bump();
   if (ended && opt_.notify) opt_.notify();
@@ -1707,12 +1800,29 @@ void FreezeService::workerMain() {
     bool render = false;
     {
       std::unique_lock lock(mutex_);
-      cv_.wait(lock, [&] { return quit_ || !jobs_.empty(); });
+      cv_.wait(lock, [&] { return quit_ || !jobs_.empty() || tidy_; });
       if (quit_) return;
       // A due job to plan first (planning is cheap and a load's cache hits must not wait behind a render), then a
       // planned one to render. The debounce: a newer edit cancels a job meanwhile.
       const double now = nowSeconds();
       double next = std::numeric_limits<double>::infinity();
+      if (tidy_ && tidy_->due <= now) {  // AF.3
+        Tidy t = *std::exchange(tidy_, std::nullopt);
+        tidying_ = true;
+        lock.unlock();
+        sweep(t.dir, true);
+        size_t left = 0;
+        (void)trimSleep(t.dir, sleepLimit_.load(std::memory_order_relaxed), t.clear, &left);
+        lock.lock();
+        tidying_ = false;
+        if (t.clear && left > 0 && --t.tries > 0 && !tidy_) {
+          t.due = now + 0.5;
+          tidy_ = std::move(t);
+        }
+        cv_.notify_all();
+        continue;
+      }
+      if (tidy_) next = tidy_->due;
       for (const std::shared_ptr<Job>& j : jobs_) {
         if (j->planned) continue;
         if (j->due <= now) {

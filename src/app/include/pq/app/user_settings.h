@@ -23,6 +23,7 @@
 //     "midi": { "inputs": [ { "name": "Arturia KeyStep 37", "track": true, "remote": false, "bend": 12, "mpe": "auto" } ] }
 //               (T6.4; AQ.15: only the ports whose settings the user changed; a key left out: the port's default,
 //                midi_input.h defaultMidiPort)
+//     "flatten": { "on": false, "trackPercent": 2, "projectPercent": 40, "diskGb": 2 }   (AF.3: Preferences → Audio → CPU)
 //     "mtsEsp": { "master": true }   (VP.11: Preferences → MIDI → MTS-ESP Master; registered at startup when on)
 //   }
 //
@@ -111,6 +112,12 @@ Status savePluginFolders(const std::string& path, const std::vector<std::string>
 // VP.11: the "mtsEsp" section's "master" switch (false when absent or invalid).
 bool loadMtsEspMaster(const std::string& path);
 Status saveMtsEspMaster(const std::string& path, bool on);
+// AF.3: the "flatten" section (lenient; a number out of its range is brought into it).
+views::FlattenPrefs loadFlattenPrefs(const std::string& path);
+Status saveFlattenPrefs(const std::string& path, const views::FlattenPrefs& p);
+// AF.3: the folder of the sleeping tracks' renders, one for all projects: <settings dir>/flattened when $PQ_SETTINGS_DIR is
+// set (test runs), else %LOCALAPPDATA%\pqdaw\flattened. Empty: none (each project's cache folder then). Not created here.
+std::string flattenedDir();
 // T5.x-samples-folder: the Samples folder chosen in Preferences → Library ({"samplesFolder": "E:\\…"}); "" = none.
 std::string loadSamplesFolderSetting(const std::string& path);
 Status saveSamplesFolderSetting(const std::string& path, const std::string& rootUtf8);

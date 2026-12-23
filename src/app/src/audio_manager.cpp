@@ -111,10 +111,14 @@ AudioDeviceManager::AudioDeviceManager(ProjectLink& link, const views::AudioSett
   output_->setCuePair(settings_.cueOutput);
   output_->setNotify(&AudioDeviceManager::onOutput, this);
   link_.setInputUseListener([this] { onInputUse(); });  // T6.7b
+  link_.setEngineLoad([this] { return cpuLoad(flattenCursor_).engine; });  // AF.3
+  if (hooks_.persist) flatten_ = loadFlattenPrefs(hooks_.settingsPath.empty() ? userSettingsPath() : hooks_.settingsPath);
+  applyFlatten();
 }
 
 AudioDeviceManager::~AudioDeviceManager() {
   link_.setInputUseListener({});
+  link_.setEngineLoad({});  // AF.3
   output_->setNotify(nullptr, nullptr);
   output_.reset();
 }
@@ -221,6 +225,26 @@ void AudioDeviceManager::setMtsEsp(MtsEspMaster* master) {  // VP.11
   mtsOn_ = master != nullptr && hooks_.persist && loadMtsEspMaster(path);
   if (master != nullptr && mtsOn_) (void)master->enable(link_.mtsOutput());
   link_.setMtsMaster(master);
+}
+
+void AudioDeviceManager::applyFlatten() {  // AF.3
+  link_.setAutoSleep({flatten_.on, flatten_.trackPercent, flatten_.projectPercent,
+                      static_cast<uint64_t>(static_cast<double>(flatten_.diskGb) * static_cast<double>(1ull << 30))});
+}
+
+void AudioDeviceManager::setFlatten(const views::FlattenPrefs& p) {
+  flatten_ = p;
+  applyFlatten();
+  if (!hooks_.persist) return;
+  const std::string path = hooks_.settingsPath.empty() ? userSettingsPath() : hooks_.settingsPath;
+  if (Status st = saveFlattenPrefs(path, p); !st.ok()) std::fprintf(stderr, "pqdaw: %s\n", st.error().message.c_str());
+}
+
+int64_t AudioDeviceManager::flattenBytes() {
+  if (!flattenCounted_) link_.countSleepRenders();
+  flattenCounted_ = true;
+  const std::optional<uint64_t> n = link_.sleepDiskBytes();
+  return n ? static_cast<int64_t>(*n) : -1;
 }
 
 views::MtsEspState AudioDeviceManager::mtsEsp() {
