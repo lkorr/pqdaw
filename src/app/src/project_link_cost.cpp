@@ -4,8 +4,9 @@
 // of a track gets its whole instance's ns per sample. See pq/app/project_link.h.
 // Lifetime (M4 review H2): every image bound to a meter holds it (UnitImage::keepAlive, released by the program's epoch
 // reclaimer once the audio thread can no longer run that image), so a meter is never freed while an image may write
-// it, however long an edit is held for its JIT image (interpretBudget). The link's map drops its own reference once the
-// schedule no longer runs and no image holds the meter any more.
+// it, however long an edit is held for its JIT image (interpretBudget). The link's map drops its own reference, and the
+// schedule with it, at the first compile after no image holds the meter any more (AQ.17: that used to happen only while
+// the cost labels were read, so every edit kept its old schedules and 64 KB meters for the rest of the session).
 
 #include <algorithm>
 #include <chrono>
@@ -56,6 +57,8 @@ ProjectLink::CostState* ProjectLink::newCostState() { return new CostState; }
 std::shared_ptr<const void> ProjectLink::bindCost(engine::ProgramImage& image,
                                                   const std::shared_ptr<const graph::Schedule>& schedule) {
   if (!schedule) return nullptr;
+  // The meters only this map holds: their images are gone (every image is bound here, under compileMutex_).
+  std::erase_if(cost_->meters, [&](const auto& e) { return e.first != schedule.get() && e.second.meter.use_count() == 1; });
   CostState::Meter& m = cost_->meters[schedule.get()];
   if (!m.meter) {
     m.meter = std::make_shared<engine::CostMeter>();
@@ -71,7 +74,14 @@ void ProjectLink::setCostMetering(bool on) {
   std::lock_guard lock(compileMutex_);
   cost_->on = on;
   for (auto& [s, m] : cost_->meters) m.meter->setEnabled(on);
-  if (!on) cost_->deviceNs.clear();
+  if (on) return;
+  cost_->deviceNs.clear();
+  cost_->attribution.clear();  // (each holds its schedule)
+}
+
+size_t ProjectLink::costMeters() {
+  std::lock_guard lock(compileMutex_);
+  return cost_->meters.size();
 }
 
 std::span<const ProjectLink::TrackCost> ProjectLink::readTrackCosts() {

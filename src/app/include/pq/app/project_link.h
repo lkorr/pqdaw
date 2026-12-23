@@ -880,6 +880,7 @@ public:
   void setCostMetering(bool on) override;
   bool costLive() const noexcept override;
   void readDeviceCosts(std::span<const doc::DeviceId> devices, std::span<float> nsPerFrame) override;
+  size_t costMeters();  // tests: the schedules (each with its meter) kept for their images
   // AF.1: what every track costs while it runs, in % of one core (engine::ProjectProgram::readCosts: the CPU meter's
   // unit, summed over the threads), smoothed over kTrackCostSeconds of running engine; always measured. A unit of
   // several tracks (a sidechain, a cable, a loop between them) is told in equal parts, `members` of them. A frozen
