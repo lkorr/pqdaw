@@ -1678,7 +1678,7 @@ AudioClipView::AudioClipView(ViewContext& ctx) : Widget("audio-clip-view"), ctx_
   bindGesture(*detune_, "Clip Detune", [this](double v) {
     turn(*detune_, v, "Detune", [](const doc::AudioClip& c) { return static_cast<double>(c.detuneCents); },
          [this](const doc::Project& p, const doc::ClipRef& r, const doc::AudioClip& c, double x) -> doc::ops::EditResult {
-           if (several() && !clip_edits::transposeApplies(c.warp)) return doc::ops::Edit{};
+           if (several() && !clip_edits::transposeApplies(c.warp)) return clip_edits::noEdit();
            return clip_edits::detuneEdit(p, r, c, static_cast<float>(x));
          });
   });
@@ -2139,6 +2139,7 @@ void AudioClipView::setStacked(bool on) {
   const bool many = several();
   for (Widget* w : {static_cast<Widget*>(name_), static_cast<Widget*>(file_), static_cast<Widget*>(format_)}) w->setVisible(!on);
   display_->setVisible(!many);
+  flow_->setEven(on);
   transpose_->setWidth(Length::fixed(many ? 124.0f : 100.0f));
   detune_->setWidth(Length::fixed(many ? 82.0f : 54.0f));
   gain_->setWidth(Length::fixed(many ? 92.0f : 54.0f));
@@ -2199,7 +2200,7 @@ void AudioClipView::turnTranspose() {
   const doc::AudioTranspose from = base_.front()->transpose;
   (void)clip_edits::editClips(
       ctx_, refs, "Transpose", [&](const doc::Project& p, const doc::ClipRef& r, const doc::AudioClip& a, size_t i) -> doc::ops::EditResult {
-        if (!clip_edits::transposeApplies(a.warp) || base_[i] == nullptr) return doc::ops::Edit{};
+        if (!clip_edits::transposeApplies(a.warp) || base_[i] == nullptr) return clip_edits::noEdit();
         return clip_edits::transposeEdit(p, r, a, i == 0 ? to : clip_edits::movedTranspose(baseTunings_[0], from, to, baseTunings_[i], base_[i]->transpose));
       });
 }

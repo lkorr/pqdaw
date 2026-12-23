@@ -331,7 +331,12 @@ void SampleWindows::place(const Target& t, bool grow) {
     size = {dev(win_->view().cardsWidth() + 2.0f * FloatingWindow::kEdge), dev(SampleWindow::kCompactH)};
     least.h = size.h;
   }
-  const std::optional<IRect> at = sampleWindowPlace(area, t.clear, t.pressX, size, least, dev(kGap));
+  // Over the lanes, clear of the track headers, where they are wide enough; else anywhere in the body.
+  const IRect lanes = intersect(area, IRect{t.lanes.x, area.y, t.lanes.w, area.h});
+  if (!several && !(p.sampleWindowW > 0.0f) && lanes.w >= dev(SampleWindow::kSnugW)) size.w = std::min(size.w, lanes.w);
+  std::optional<IRect> at;
+  if (lanes.w >= size.w) at = sampleWindowPlace(lanes, t.clear, t.pressX, size, least, dev(kGap));
+  if (!at) at = sampleWindowPlace(area, t.clear, t.pressX, size, least, dev(kGap));
   if (!at) return dock();
   win_->setMinHeight(several ? SampleWindow::kCompactH : SampleWindow::kMinH);
   win_->setGeometry({static_cast<float>(at->x) / sc, static_cast<float>(at->y) / sc, static_cast<float>(at->w) / sc, static_cast<float>(at->h) / sc});

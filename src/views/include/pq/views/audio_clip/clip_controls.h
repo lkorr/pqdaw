@@ -116,16 +116,20 @@ public:
   // The width (logical px) the visible cards need when the flow is `height` logical px tall: one column (`single`),
   // or the columns they flow into; `columns` (optional) receives the count.
   float plan(float height, float single, int* columns = nullptr) const;
+  // Every column ends where the longest does: its last card is made taller (a row of cards: one height).
+  void setEven(bool on);
   void arrange(ui::LayoutPass& pass) override;
 
 private:
   struct Column {
     size_t first = 0, end = 0;  // children_ indices [first, end) of the visible cards
     float width = 0.0f;         // logical px
+    float height = 0.0f;        // logical px, its cards and the gaps between them
   };
   float naturalWidth(const ui::Widget& card) const;
   std::vector<Column> columnsFor(float height) const;  // greedy: the fewest columns of contiguous cards
   std::vector<std::pair<const ui::Widget*, float>> widths_;
+  bool even_ = false;
 };
 
 }  // namespace pq::views::audio_clip

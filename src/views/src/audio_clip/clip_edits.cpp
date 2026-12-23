@@ -203,6 +203,12 @@ doc::AudioTranspose movedTranspose(const std::optional<tuning::Tuning>& tun, con
 
 // --- edits ---
 
+doc::ops::EditResult noEdit() {
+  doc::ops::Edit e;
+  e.command = doc::Batch{};
+  return e;
+}
+
 bool editClips(ViewContext& ctx, const Clips& clips, std::string_view what, const ClipOp& op) {
   const doc::Snapshot p = ctx.doc();
   doc::Batch all;
@@ -232,22 +238,22 @@ bool editClips(ViewContext& ctx, const Clips& clips, std::string_view what, cons
 }
 
 doc::ops::EditResult gainEdit(const doc::Project& p, const doc::ClipRef& ref, const doc::AudioClip& c, float db) {
-  if (db == c.gainDb) return doc::ops::Edit{};
+  if (db == c.gainDb) return noEdit();
   return doc::ops::setAudioClipGain(p, one(ref), db);
 }
 
 doc::ops::EditResult transposeEdit(const doc::Project& p, const doc::ClipRef& ref, const doc::AudioClip& c, const doc::AudioTranspose& t) {
-  if (t == c.transpose) return doc::ops::Edit{};
+  if (t == c.transpose) return noEdit();
   return doc::ops::setAudioClipTranspose(p, one(ref), t);
 }
 
 doc::ops::EditResult detuneEdit(const doc::Project& p, const doc::ClipRef& ref, const doc::AudioClip& c, float cents) {
-  if (cents == c.detuneCents) return doc::ops::Edit{};
+  if (cents == c.detuneCents) return noEdit();
   return doc::ops::setAudioClipDetune(p, one(ref), cents);
 }
 
 doc::ops::EditResult sourceBpmEdit(const doc::Project& p, const doc::ClipRef& ref, const doc::AudioClip& c, double bpm) {
-  if (!doc::isWarped(c.warp) || bpm == c.sourceBpm) return doc::ops::Edit{};
+  if (!doc::isWarped(c.warp) || bpm == c.sourceBpm) return noEdit();
   return doc::ops::setAudioClipWarp(p, one(ref), c.warp, bpm);
 }
 
@@ -266,12 +272,12 @@ doc::ops::EditResult fadesEdit(const doc::Project& p, const doc::ClipRef& ref, c
   }
   if (curveIn) fi.curve = std::clamp(*curveIn, -1.0f, 1.0f);
   if (curveOut) fo.curve = std::clamp(*curveOut, -1.0f, 1.0f);
-  if (fi == a.fadeIn && fo == a.fadeOut) return doc::ops::Edit{};
+  if (fi == a.fadeIn && fo == a.fadeOut) return noEdit();
   return doc::ops::setAudioClipFades(p, ref, fi, fo);
 }
 
 doc::ops::EditResult warpParamsEdit(const doc::Project& p, const doc::ClipRef& ref, const doc::AudioClip& c, const doc::WarpParams& w) {
-  if (w == c.warpParams) return doc::ops::Edit{};
+  if (w == c.warpParams) return noEdit();
   return doc::ops::setAudioClipWarpParams(p, one(ref), w);
 }
 
@@ -281,7 +287,7 @@ bool setGain(ViewContext& ctx, const Clips& clips, float db) {
 
 bool setTranspose(ViewContext& ctx, const Clips& clips, const doc::AudioTranspose& t) {
   return editClips(ctx, clips, "Transpose", [&](const doc::Project& p, const doc::ClipRef& r, const doc::AudioClip& c, size_t) -> doc::ops::EditResult {
-    if (clips.several() && !transposeApplies(c.warp)) return doc::ops::Edit{};
+    if (clips.several() && !transposeApplies(c.warp)) return noEdit();
     return transposeEdit(p, r, c, t);
   });
 }
@@ -297,21 +303,21 @@ bool setTransposeText(ViewContext& ctx, const Clips& clips, std::string_view tex
 
 bool setDetune(ViewContext& ctx, const Clips& clips, float cents) {
   return editClips(ctx, clips, "Detune", [&](const doc::Project& p, const doc::ClipRef& r, const doc::AudioClip& c, size_t) -> doc::ops::EditResult {
-    if (clips.several() && !transposeApplies(c.warp)) return doc::ops::Edit{};
+    if (clips.several() && !transposeApplies(c.warp)) return noEdit();
     return detuneEdit(p, r, c, cents);
   });
 }
 
 bool setReverse(ViewContext& ctx, const Clips& clips, bool on) {
   return editClips(ctx, clips, "Reverse", [on](const doc::Project& p, const doc::ClipRef& r, const doc::AudioClip& c, size_t) -> doc::ops::EditResult {
-    if (on == c.reverse) return doc::ops::Edit{};
+    if (on == c.reverse) return noEdit();
     return doc::ops::setAudioClipsReverse(p, one(r), on);
   });
 }
 
 bool setWarp(ViewContext& ctx, const Clips& clips, doc::AudioWarp warp) {
   return editClips(ctx, clips, "Warp", [warp](const doc::Project& p, const doc::ClipRef& r, const doc::AudioClip& c, size_t) -> doc::ops::EditResult {
-    if (warp == c.warp) return doc::ops::Edit{};
+    if (warp == c.warp) return noEdit();
     return doc::ops::setWarpMode(p, one(r), warp);
   });
 }
@@ -319,7 +325,7 @@ bool setWarp(ViewContext& ctx, const Clips& clips, doc::AudioWarp warp) {
 bool setWarped(ViewContext& ctx, const Clips& clips, bool on) {
   const doc::AudioWarp to = on ? ctx.viewPrefs().defaultWarpMode : doc::AudioWarp::Off;
   return editClips(ctx, clips, "Warp", [on, to](const doc::Project& p, const doc::ClipRef& r, const doc::AudioClip& c, size_t) -> doc::ops::EditResult {
-    if (on == doc::isWarped(c.warp) || to == c.warp) return doc::ops::Edit{};
+    if (on == doc::isWarped(c.warp) || to == c.warp) return noEdit();
     return doc::ops::setWarpMode(p, one(r), to);
   });
 }
@@ -331,14 +337,14 @@ bool setSourceBpm(ViewContext& ctx, const Clips& clips, double bpm) {
 bool scaleSourceBpm(ViewContext& ctx, const Clips& clips, double factor) {
   return editClips(ctx, clips, "Clip Tempo", [factor](const doc::Project& p, const doc::ClipRef& r, const doc::AudioClip& c, size_t) -> doc::ops::EditResult {
     const double bpm = c.sourceBpm * factor;
-    if (bpm < kMinBpm || bpm > kMaxBpm) return doc::ops::Edit{};
+    if (bpm < kMinBpm || bpm > kMaxBpm) return noEdit();
     return sourceBpmEdit(p, r, c, bpm);
   });
 }
 
 bool setLoopEnabled(ViewContext& ctx, const Clips& clips, bool on) {
   return editClips(ctx, clips, "Loop", [on](const doc::Project& p, const doc::ClipRef& r, const doc::AudioClip& c, size_t) -> doc::ops::EditResult {
-    if (!doc::isWarped(c.warp) || on == c.loop.enabled) return doc::ops::Edit{};
+    if (!doc::isWarped(c.warp) || on == c.loop.enabled) return noEdit();
     doc::ClipLoop l = c.loop;
     l.enabled = on;
     if (l.end <= l.start) {  // a fresh loop: the clip's own span of content

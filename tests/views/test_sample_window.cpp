@@ -198,7 +198,7 @@ TEST_CASE("sample window (real dispatch): a click on an audio clip opens the pan
   const doc::ClipRef beat = f.clip("Drums", 0), vox = f.clip("Vox", 0), keys = f.clip("Keys", 0);
   CHECK(f.win->window() == nullptr);
   const size_t h0 = f.history();
-  const Vec2 p = f.title(beat, kBar);
+  const Vec2 p = f.title(beat, kBar / 2);
   CHECK(f.d.down(p));
   CHECK_FALSE(f.win->shown());  // not while the button is down
   f.d.up(p);
@@ -209,6 +209,7 @@ TEST_CASE("sample window (real dispatch): a click on an audio clip opens the pan
   const IRect box = f.arr->clipRect(beat), r = w.rect();
   CHECK(f.clear(box));
   CHECK(r.y > box.bottom());  // below it
+  CHECK(r.right() <= f.arr->lanesViewport().right());  // the track headers stay in reach
   CHECK(r.y - box.bottom() < 60);
   CHECK(&w.view() == f.panel);  // the docked panel itself
   CHECK(w.view().clipRef().clip == beat.clip);
@@ -272,8 +273,8 @@ TEST_CASE("sample window (real dispatch): its controls edit the clip, one undo s
 TEST_CASE("sample window (real dispatch): a drag over part of a clip shows that part, the rest dimmed; the edits are the whole "
           "clip's") {
   Fixture f;
-  const doc::ClipRef beat = f.clip("Drums", 0);  // two bars, warp Off
-  const Vec2 a = f.body(beat, kBar / 2), b = f.body(beat, kBar);
+  const doc::ClipRef beat = f.clip("Drums", 0);  // one bar, warp Off
+  const Vec2 a = f.body(beat, kBar / 4), b = f.body(beat, kBar / 2);
   CHECK(f.d.down(a));
   for (int i = 1; i <= 4; ++i) f.d.move({a.x + (b.x - a.x) * 0.25f * static_cast<float>(i), a.y});
   CHECK_FALSE(f.win->shown());
@@ -287,7 +288,7 @@ TEST_CASE("sample window (real dispatch): a drag over part of a clip shows that 
   CHECK(hx->first > static_cast<float>(s.x));  // some of the rest shows on both sides
   CHECK(hx->second < static_cast<float>(s.right()));
   CHECK(hx->second - hx->first > 0.6f * static_cast<float>(s.w));
-  // Half of the first bar's audio: at the tempo, from a quarter of what the two bars play to its half.
+  // The bar's second quarter: from a quarter of what the clip plays to its half (a constant tempo).
   const doc::AudioClip& c = f.get(beat);
   const doc::SampleRef* sample = doc::findSample(*f.ctx.doc(), c.sample);
   REQUIRE(sample != nullptr);
@@ -328,11 +329,11 @@ TEST_CASE("sample window (real dispatch): several clips: the cards alone; a turn
   CHECK(f.history() == ++h);
   // Typed: all of them, the first one's own value too (which it has already).
   f.d.tree().setFocus(&gain);
-  CHECK(f.d.type("-"));
-  CHECK(f.d.type("3"));
+  f.d.press("3");  // (a digit opens the entry)
+  REQUIRE(gain.typingIn());
   f.d.press("Return");
   f.d.step();
-  for (const doc::ClipRef& r : {a, b, v}) CHECK(f.get(r).gainDb == doctest::Approx(-3.0f));
+  for (const doc::ClipRef& r : {a, b, v}) CHECK(f.get(r).gainDb == doctest::Approx(3.0f));
   CHECK_FALSE(gain.mixed());
   CHECK(f.history() == ++h);
   REQUIRE(f.ctx.store().undo());
@@ -344,8 +345,9 @@ TEST_CASE("sample window (real dispatch): several clips: the cards alone; a turn
   CHECK(f.d.down(c));
   f.d.move({c.x, c.y - 900.0f});
   for (const doc::ClipRef& r : {a, b, v}) CHECK(f.get(r).gainDb == doc::kMaxClipGainDb);
-  f.d.move({c.x, c.y});
-  CHECK(f.get(v).gainDb - f.get(b).gainDb == doctest::Approx(12.0f));
+  f.d.move({c.x, c.y - 840.0f});
+  CHECK(f.get(a).gainDb < doc::kMaxClipGainDb);
+  CHECK(f.get(a).gainDb - f.get(b).gainDb == doctest::Approx(6.0f));
   f.d.move({c.x, c.y - 900.0f});
   f.d.up({c.x, c.y - 900.0f});
   f.d.step();

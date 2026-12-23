@@ -320,6 +320,7 @@ void Editor::syncSampleZoom() {
   } else {
     t.region = all;
   }
+  t.lanes = s.viewport();
   t.clear = all.empty() ? t.region : t.region.empty() ? all : unite(t.region, all);
   if (c != nullptr && row >= 0 && popupPress_.clip == lead.clip && popupPress_.track == lead.track && !t.clear.empty())
     t.pressX = std::clamp(static_cast<float>(s.axis(row).x(static_cast<double>(c->start()) + popupPressDt_)), static_cast<float>(t.clear.x),

@@ -92,6 +92,7 @@ class SampleWindow : public ui::FloatingWindow {
 public:
   // Logical px: the first size, and the least of a window with a waveform.
   static constexpr float kWidth = 1020.0f, kHeight = 430.0f, kMinW = 560.0f;
+  static constexpr float kSnugW = 900.0f;  // its first width may shrink to this, to stay over the lanes (clear of the track headers)
   static constexpr float kMinH = kTitleH + 110.0f + AudioClipView::kCardsH + kEdge;
   static constexpr float kCompactH = kTitleH + AudioClipView::kCardsH + kEdge;  // several clips: the cards alone
 

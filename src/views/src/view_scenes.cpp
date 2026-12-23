@@ -1964,8 +1964,8 @@ Status setupClipMenu(Shell& shell, bool beats) {
   return Ok{};
 }
 
-// ZW.1 / ZW.2: the sample window (the preference Zoom) under the first Drums clip (Beats); `Part`: a drag over it from the
-// middle of its first bar to the middle of its second; `Several`: that clip, the one after it and Vox. The scene's frames run the lens out.
+// ZW.1 / ZW.2: the sample window (the preference Zoom) under the first Drums clip (Beats); `Part`: a drag over the
+// middle half of its bar; `Several`: that clip, the one after it and Vox. The scene's frames run the lens out.
 enum class SampleWindowScene : uint8_t { One, Part, Several };
 Status setupSampleWindow(Shell& shell, SampleWindowScene what) {
   ArrangementView* a = arrangementOf(shell);
@@ -1989,12 +1989,12 @@ Status setupSampleWindow(Shell& shell, SampleWindowScene what) {
     const ui::IRect box = a->clipRect(refs[0]);
     const float y = static_cast<float>(box.y + box.h * 2 / 3);
     ui::PointerEvent ev;
-    ev.pos = {a->xOfTick(0.5 * static_cast<double>(kTicksPerWhole)), y};
+    ev.pos = {a->xOfTick(0.25 * static_cast<double>(kTicksPerWhole)), y};
     ev.type = ui::PointerType::Down;
     ev.button = ui::PointerButton::Left;
     ev.clickCount = 1;
     (void)shell.tree().dispatchPointer(ev);
-    ev.pos = {a->xOfTick(1.5 * static_cast<double>(kTicksPerWhole)), y};
+    ev.pos = {a->xOfTick(0.75 * static_cast<double>(kTicksPerWhole)), y};
     ev.type = ui::PointerType::Move;
     ev.button = ui::PointerButton::None;
     (void)shell.tree().dispatchPointer(ev);

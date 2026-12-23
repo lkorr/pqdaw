@@ -70,6 +70,8 @@ struct Clips {
 // out as one command labelled as the ops label it. A refused one leaves its clip alone (the status line says why).
 using ClipOp = std::function<doc::ops::EditResult(const doc::Project& p, const doc::ClipRef& ref, const doc::AudioClip& c, size_t i)>;
 bool editClips(ViewContext& ctx, const Clips& clips, std::string_view what, const ClipOp& op);
+// The edit that changes nothing: a batch without commands (a default doc::ops::Edit holds no batch: asking it is an error).
+doc::ops::EditResult noEdit();
 // The edits of one clip (empty: the clip has the value already).
 doc::ops::EditResult gainEdit(const doc::Project& p, const doc::ClipRef& ref, const doc::AudioClip& c, float db);
 doc::ops::EditResult transposeEdit(const doc::Project& p, const doc::ClipRef& ref, const doc::AudioClip& c, const doc::AudioTranspose& t);

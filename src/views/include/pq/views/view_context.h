@@ -332,6 +332,7 @@ public:
     std::optional<TickRange> highlight;   // a time selection's range (none: whole clips)
     ui::IRect region{};    // the clips' selected part as drawn, inside their surface's viewport (device px); empty: out of view
     ui::IRect clear{};     // everything highlighted there (`region` and the rest of a time selection): never covered
+    ui::IRect lanes{};     // their surface's viewport: the window keeps to its width when that is enough
     float pressX = 0.0f;   // where it was pressed (device px; NaN: nowhere, the region's centre)
     uint64_t serial = 0;   // a new one for every press in the lanes: a window closed by its × opens again
     bool pressed = false;  // the button is still down: the window for a new selection waits for the release

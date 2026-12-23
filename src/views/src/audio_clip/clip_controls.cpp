@@ -226,6 +226,12 @@ void CardFlow::setCardWidth(const Widget& card, float width) {
   invalidateArrange();
 }
 
+void CardFlow::setEven(bool on) {
+  if (even_ == on) return;
+  even_ = on;
+  invalidateArrange();
+}
+
 float CardFlow::naturalWidth(const Widget& card) const {
   for (const auto& [c, w] : widths_)
     if (c == &card) return w;
@@ -234,18 +240,16 @@ float CardFlow::naturalWidth(const Widget& card) const {
 
 std::vector<CardFlow::Column> CardFlow::columnsFor(float height) const {
   std::vector<Column> cols;
-  float used = 0.0f;
   for (size_t i = 0; i < childCount(); ++i) {
     const Widget& c = child(i);
     if (!c.visible()) continue;
     const float h = c.height().value;
-    if (cols.empty() || used + kGap + h > height) {  // a new column (a card taller than the flow gets one alone)
-      cols.push_back({i, i + 1, naturalWidth(c)});
-      used = h;
+    if (cols.empty() || cols.back().height + kGap + h > height) {  // a new column (a card taller than the flow gets one alone)
+      cols.push_back({i, i + 1, naturalWidth(c), h});
     } else {
       cols.back().end = i + 1;
       cols.back().width = std::max(cols.back().width, naturalWidth(c));
-      used += kGap + h;
+      cols.back().height += kGap + h;
     }
   }
   return cols;
@@ -273,6 +277,8 @@ void CardFlow::arrange(LayoutPass& pass) {
   const double k = cols.size() <= 1 || natural <= 0.0f
                        ? 1.0
                        : std::min(1.0, static_cast<double>(free) / (static_cast<double>(natural) * pass.scale()));
+  float tallest = 0.0f;
+  for (const Column& c : cols) tallest = std::max(tallest, c.height);
   int32_t x = in.x;
   for (const Column& c : cols) {
     const int32_t w = cols.size() == 1 ? in.w : static_cast<int32_t>(std::lround(c.width * pass.scale() * k));
@@ -280,7 +286,8 @@ void CardFlow::arrange(LayoutPass& pass) {
     for (size_t i = c.first; i < c.end; ++i) {
       Widget& card = child(i);
       if (!card.visible()) continue;
-      const int32_t h = pass.px(card.height().value);
+      const float more = even_ && i + 1 == c.end ? tallest - c.height : 0.0f;
+      const int32_t h = pass.px(card.height().value + more);
       pass.place(card, {x, y, w, h});
       y += h + gap;
     }
