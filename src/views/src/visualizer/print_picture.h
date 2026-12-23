@@ -13,6 +13,15 @@
 //              anew (its stamps), or when what is shown changed (setSources: the set, a colour, a hover, an edit that
 //              outdates it). Only those columns, only then. What merely changed its looks is spread over frames
 //              (kFrameCells a look); what is missing never waits.
+//   the paint EQ (VS.4)   a print holds what was heard, the EQ of that moment included. Source::then says which gain that
+//              was, by the revision a column was printed at, Source::now what it is now; the column is drawn as printed ×
+//              now / then (power, row by row, at the column's ticks). So an edit of the EQ is seen at once, without playing,
+//              and a column that is printed again carries the new revision and needs less of it, or nothing: the picture
+//              does not change by it. What `now` does otherwise than before decides which columns are composed again.
+//   all together (VS.4b)   what is done to all shown sources after they were tapped, so that no print has it in it (the master's
+//              EQ, over a group's members the group's): setAll(). It is applied once per column, not once per source, and while
+//              there is one the ring keeps every column's mix (mixColumn: 6 bytes a cell, about 9 MB for a wide window), so a
+//              drag of it only lights columns again: as cheap with 16 sources as with one.
 //   while playing   sync() follows only the stretch given to it (what the writer can have reached since the last look);
 //              a look at everything in view, which also tells the store what is on screen, comes every kFullLook seconds.
 //
@@ -29,17 +38,31 @@
 #include "pq/dsp/print_store.h"
 #include "pq/ui/texture_pool.h"
 #include "print_compose.h"
+#include "row_gain.h"
 #include "source_colours.h"
 
 namespace pq::views::visualizer {
+
+// What a source's gain was when it was printed: from `revision` on, until the next entry's (rising).
+struct PrintedGain {
+  uint32_t revision = 0;
+  RowGainPtr gain;  // null: none
+  friend bool operator==(const PrintedGain&, const PrintedGain&) = default;
+};
+using PrintedGains = std::vector<PrintedGain>;
+// What a source's gain was in a column printed at `revision`, in `out`. False: that is not known (it is from before the first
+// entry, or what was heard while an edit landed): it is drawn as it was printed.
+bool gainThen(const PrintedGains* log, uint32_t revision, const RowGain*& out) noexcept;
 
 class PrintPicture {
 public:
   struct Source {
     uint32_t number = 0;    // in the PrintStore
-    uint32_t revision = 1;  // its track's current one
+    uint32_t revision = 1;  // a column printed at a lower one is outdated
     Oklch colour;
     bool dimmed = false;    // another one is hovered
+    RowGainPtr now;         // VS.4: what is done to it now
+    std::shared_ptr<const PrintedGains> then;  // and what was; null: never anything
     friend bool operator==(const Source&, const Source&) = default;
   };
   // The stretch of the song in view, as the quads place it: tick `from` is at device x `x0`.
@@ -65,6 +88,8 @@ public:
 
   // What is shown: at most 64 sources, the drawn ones only.
   void setSources(std::span<const Source> sources);
+  // VS.4b: what is done to all of them together, after all that is done to each (null: nothing).
+  void setAll(RowGainPtr now);
   // Forgets every column (another store, a project that was opened).
   void reset();
   // Brings the picture up to date for `span`. Without a pool (no GPU) everything but the texture.
@@ -82,8 +107,13 @@ public:
     stretches(span, [&](int64_t n) { return !ring_.empty() && at(n).node == n && at(n).outdated; }, f);
   }
   int level() const noexcept { return level_; }
+  // The grid column `column` (at this level) is composed as its source is now (tests).
+  bool upToDate(int64_t column) const noexcept { return !ring_.empty() && at(column).node == column && at(column).looks == looks_ && at(column).lit; }
+  // How many dB row `row` of `s`, printed at `revision`, is drawn over what was printed there, over the ticks [t0, t1).
+  float changeDb(const Source& s, uint32_t revision, double t0, double t1, uint32_t row);
   struct Stats {
     uint64_t columns = 0, cells = 0, uploads = 0, fullLooks = 0;  // composed; what that took (composeColumn); …
+    uint64_t lit = 0;  // columns lit again without composing them (setAll)
   };
   const Stats& stats() const noexcept { return stats_; }
   bool hasTexture() const noexcept { return texture_ != 0; }
@@ -93,19 +123,34 @@ public:
 private:
   static constexpr uint32_t kTile = 64;         // columns composed together
   static constexpr uint32_t kColumnCells = 60;  // what a column costs beside its cells
+  static constexpr uint32_t kRatioCells = 20;   // a gain made for one column, beside what the RowGain says
+  static constexpr uint32_t kLightCells = 20;   // lighting a mixed column
   struct Column {
     int64_t node = -1;      // which column of the song is there
     uint32_t stamp = 0;     // the store's stamp when it was composed
     uint32_t looks = 0;     // looks_ then
     uint64_t current = 0;   // the sources (their places) it shows that are not outdated
+    uint64_t sound = 0;     // and those something of is printed there
     bool printed = false;
     bool outdated = false;  // some source's is
+    bool mixed = false;     // its mix is kept
+    bool lit = true;        // … and shown as all_ has it
   };
   struct Shown {
     Source source;
     alignas(32) std::array<float, 2 * 4 * kRowGroups> colour{};  // PrintLayer::colour, current and outdated
     const float* gain = nullptr;
     int8_t steps = 0;  // of 0.5 dB: what it is
+    // VS.4: now / then, one per `then` met.
+    struct Ratio {
+      const RowGain* then = nullptr;
+      std::unique_ptr<AlignedBuffer<float>> table;  // null: it moves
+      int8_t lo = 0, hi = 0;
+      uint64_t lost = 0;  // GainRatio's
+    };
+    std::vector<Ratio> ratios;
+    alignas(32) std::array<float, 4 * kRowGroups> patched{};  // `colour` with the groups of `patch` outdated
+    uint64_t patch = 0;
   };
   double nodeTicks() const noexcept { return static_cast<double>(dsp::PrintStore::kColumnTicks) * dsp::PrintStore::span(static_cast<uint32_t>(level_)); }
   Column& at(int64_t node) noexcept { return ring_[static_cast<size_t>(node) & (ring_.size() - 1)]; }
@@ -125,12 +170,25 @@ private:
     }
   }
   void makeColours(Shown& s) const;
+  void renew(size_t source, const TickSpan& span) noexcept;
+  // The gain of source `i` at column `node`, printed at `revision`, in `y`; the groups of rows it cannot be told for are added
+  // to `lost`. Returns what it took, in cells.
+  uint32_t gainAt(size_t i, uint32_t revision, int64_t node, PrintLayer& y, uint64_t& lost);
+  // The same for a coarse column whose parts were heard through different EQs, each with the factor of its own (its revision
+  // is that of the oldest). 0: they were not, or it cannot be told (the fine columns were dropped).
+  uint32_t partsAt(const dsp::PrintStore& store, const dsp::PrintStore::View& view, size_t i, int64_t node, PrintLayer& y, uint64_t& lost);
   uint64_t changedIn(const dsp::PrintStore::View& view, int64_t first, int64_t last) const;
-  uint32_t compose(const dsp::PrintStore::View& view, int64_t first, uint64_t todo, uint32_t stamp);
+  uint32_t compose(const dsp::PrintStore& store, const dsp::PrintStore::View& view, int64_t first, uint64_t todo, uint32_t stamp);
+  // The texels of a mixed column, at `place` of the tile. Returns what it took, in cells.
+  uint32_t light(int64_t node, size_t place);
   void upload(int64_t first, uint64_t todo);
   void drop() noexcept;
 
   std::vector<Shown> shown_;
+  RowGainPtr all_;
+  AlignedBuffer<uint16_t> mixLevels_;   // the ring's mixed columns, kRows each (mixColumn), while there is all_
+  AlignedBuffer<uint32_t> mixColours_;
+  int64_t resume_ = -1;        // the tile the last look had no more time for (−1: it was through)
   uint32_t looks_ = 1;         // rises when every column's looks changed
   std::vector<Column> ring_;   // a power of two
   int level_ = -1;
@@ -140,7 +198,12 @@ private:
   AlignedBuffer<uint32_t> texels_;  // a tile's
   std::vector<const uint8_t*> levels_;  // per source, kTile: the column's levels (null: nothing there)
   std::vector<uint8_t> outdated_;       // the same shape
+  std::vector<uint32_t> printedAt_;     // the same shape
+  GainRatio ratio_;
+  AlignedBuffer<float> moved_;          // per source: the gain of the column being composed, then room for another one
   std::vector<PrintLayer> layers_;
+  AlignedBuffer<uint8_t> parts_;        // per source: the levels partsAt made
+  AlignedBuffer<float> partSums_;
   Stats stats_;
 };
 

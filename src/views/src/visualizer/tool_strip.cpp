@@ -1,0 +1,294 @@
+#include "tool_strip.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <utility>
+
+#include "../common/paint.h"
+#include "pq/ui/theme.h"
+
+namespace pq::views::visualizer {
+
+using namespace pq::ui;
+
+namespace {
+constexpr const char* kNames[3] = {"Find", "EQ Line", "EQ Brush"};
+constexpr const char* kHelp[3] = {
+    "The pointer finds: click to set where playback starts, draw a loop around a sound to read which tracks are in it.",
+    ("Click in the spectrogram to cut or boost that frequency over the whole song. Drag a line to move it, turn the wheel over it to make it "
+     "wider or narrower, right-click to remove it. The lines are the bands of the EQ that is named beside the tools."),
+    "Paint in the spectrogram to cut or boost a sound where and when it is. The strokes are automation of the EQ that is named beside the tools."};
+ValueSpec spec(double lo, double hi, double def, double step, double px, int decimals, const char* unit) {
+  ValueSpec s;
+  s.min = lo, s.max = hi, s.def = def, s.step = step, s.dragPixels = px, s.decimals = decimals, s.unit = unit;
+  return s;
+}
+// logical px: the parts of the strip, left to right, with their names and without.
+constexpr float kFind = 44.0f, kLine = 56.0f, kBrush = 62.0f, kBetween = 3.0f;
+struct Wide {
+  float gap, chip, mode[2], side[2], strength, width, size, softness;
+};
+constexpr float kStrengthName = 50.0f, kSlider = 96.0f, kDb = 54.0f, kWidthName = 34.0f, kSizeName = 26.0f, kSoftnessName = 48.0f;
+constexpr Wide kNamed{14.0f, 150.0f, {46.0f, 58.0f}, {38.0f, 44.0f}, kStrengthName + 2.0f + kSlider + 6.0f + kDb, 58.0f, 48.0f, 48.0f};
+constexpr Wide kBare{6.0f, 118.0f, {42.0f, 54.0f}, {33.0f, 40.0f}, 56.0f, 52.0f, 42.0f, 42.0f};
+float controls(const Wide& w, bool named, bool dynamic, bool brush) {
+  const float line = (named ? kWidthName + 2.0f : 0.0f) + w.width;
+  const float stroke = (named ? kSizeName + kSoftnessName + 4.0f + 10.0f : 4.0f) + w.size + w.softness;
+  return (dynamic ? w.mode[0] + 1.0f + w.mode[1] + w.gap : 0.0f) + w.side[0] + 1.0f + w.side[1] + w.gap + w.strength + w.gap + (brush ? std::max(line, stroke) : line);
+}
+}  // namespace
+
+// ---- the EQ ------------------------------------------------------------------------------------------------------------------
+
+void EqChip::set(Text t) {
+  if (t == text_) return;
+  text_ = std::move(t);
+  setInfo("EQ", text_.info);
+  markDirty();
+}
+
+void EqChip::paint(PaintContext& ctx) {
+  const Theme* th = ctx.res.theme;
+  if (th == nullptr || ctx.res.uiFonts == nullptr) return;
+  const IRect r = rect();
+  const VisualState v = visualState();
+  Rgba fill = th->field.fill;
+  if (v.pressed) fill = paint::pressOf(fill);
+  else if (v.hover) fill = paint::hoverOf(fill);
+  paint::box(ctx.dl, r, ctx.scale.exact(th->radius.control), fill, th->field.border);
+  const float tx = static_cast<float>(r.right()) - ctx.scale.exact(9.0f), ty = static_cast<float>(r.y) + 0.5f * static_cast<float>(r.h), h = ctx.scale.exact(3.0f);
+  ctx.dl.addTriangleFilled({tx - h, ty - h * 0.6f}, {tx + h, ty - h * 0.6f}, {tx, ty + h * 0.8f}, th->text.secondary);
+  int32_t right = ctx.scale.px(16.0f);
+  const FontId font = ctx.res.uiFonts->small;
+  if (text_.estimate) right += paint::text(ctx, font, r, "\xE2\x89\x88", th->text.secondary, TextAlign::Right, 0, right) + ctx.scale.px(4.0f);
+  paint::text(ctx, font, r, text_.name, text_.live ? th->text.primary : th->text.secondary, TextAlign::Left, ctx.scale.px(6.0f), right);
+}
+
+bool EqChip::onPointer(const PointerEvent& e) {
+  if (e.type == PointerType::Down && (e.button == PointerButton::Left || e.button == PointerButton::Right)) {
+    if (onOpen) onOpen({static_cast<float>(rect().x), static_cast<float>(rect().bottom())});
+    return true;
+  }
+  return false;
+}
+
+// ---- the strip ---------------------------------------------------------------------------------------------------------------
+
+ToolStrip::ToolStrip() : Widget("tools") {
+  setLayout(LayoutKind::Custom);
+  setHittable(false);
+  setKeepsFocus(true);  // (a press on a button leaves the keys with the spectrogram: Delete is the selected line's)
+  const PaintSettings d;
+  for (size_t i = 0; i < 3; ++i) {
+    Toggle& t = add<Toggle>(i == 0 ? "find" : i == 1 ? "eq-line" : "eq-brush", kNames[i], ToggleStyle::Accent, i == 0);
+    t.setFocusable(false);
+    t.onToggle = [this, i](bool on) {
+      // The one in hand pressed again: back to finding.
+      const PlotMode m = on ? static_cast<PlotMode>(i) : PlotMode::Find;
+      const bool other = m != mode_;
+      mode_ = m;
+      show();
+      if (other && onMode) onMode(mode_);
+    };
+    tools_[i] = &t;
+  }
+  eq_ = &add<EqChip>("eq");
+  eq_->onOpen = [this](Vec2 at) {
+    if (onEq) onEq(at);
+  };
+  eq_->setVisible(false);
+  // One of two: the other one is off when it is on.
+  auto half = [&](const char* name, const char* text, bool PaintSettings::*field, bool value, const char* help) {
+    Toggle& t = add<Toggle>(name, text, ToggleStyle::Accent, settings_.*field == value);
+    t.setFocusable(false);
+    t.setInfo(text, help);
+    t.onToggle = [this, field, value](bool) {
+      const bool other = settings_.*field != value;
+      if (other) turn(Phase::Begin);
+      settings_.*field = value;
+      show();
+      if (other) turn(Phase::Change), turn(Phase::End);
+    };
+    return &t;
+  };
+  static_ = half("static", "Static", &PaintSettings::dynamic, false, "What is drawn takes the sound down or brings it up all the time.");
+  dynamic_ = half("dynamic", "Dynamic", &PaintSettings::dynamic, true, "What is drawn acts only while the sound there is louder than its threshold.");
+  cut_ = half("cut", "Cut", &PaintSettings::boost, false, "What is drawn takes the sound down there.");
+  boost_ = half("boost", "Boost", &PaintSettings::boost, true, "What is drawn brings the sound up there.");
+  auto label = [&](const char* name, const char* text) { return &add<Label>(name, text, FontRoleId::Small, TextTone::Secondary, TextAlign::Left); };
+  strengthName_ = label("strength-name", "Strength");
+  strength_ = &add<Fader>("strength", spec(PaintSettings::kMinDb, PaintSettings::kMaxDb, d.strength, 0.1, 90.0, 1, "dB"), Fader::Orientation::Horizontal);
+  strengthBox_ = &add<DragBox>("strength-box", spec(PaintSettings::kMinDb, PaintSettings::kMaxDb, d.strength, 0.1, 200.0, 1, "dB"));
+  for (ValueControl* c : {static_cast<ValueControl*>(strength_), static_cast<ValueControl*>(strengthBox_)})
+    c->setInfo("Strength", "How far the sound is taken down or brought up: of the line that is selected, and of what is drawn next. Off while a "
+                           "line without a strength is selected, a low cut for example.");
+  strengthText_ = label("strength-text", "");
+  widthName_ = label("width-name", "Width");
+  width_ = &add<DragBox>("width", spec(PaintSettings::kMinWidth, PaintSettings::kMaxWidth, d.width, 0.01, 300.0, 2, "oct"));
+  width_->setInfo("Width", "How many octaves a line is wide: of the line that is selected, and of what is drawn next. The wheel over a line changes it too.");
+  sizeName_ = label("size-name", "Size");
+  size_ = &add<DragBox>("size", spec(PaintSettings::kMinSize, PaintSettings::kMaxSize, d.size, 1.0, 200.0, 0, "px"));
+  size_->setInfo("Size", "The brush's radius on the screen: zoom in to paint finer.");
+  softnessName_ = label("softness-name", "Softness");
+  softness_ = &add<DragBox>("softness", spec(0.0, 100.0, 100.0 * d.softness, 1.0, 200.0, 0, "%"));
+  softness_->setInfo("Softness", "How much of the brush's radius fades out: 100 % from its middle on, 0 % only at its rim.");
+  wire(*strength_, &PaintSettings::strength, 1.0);
+  wire(*strengthBox_, &PaintSettings::strength, 1.0);
+  wire(*width_, &PaintSettings::width, 1.0);
+  wire(*size_, &PaintSettings::size, 1.0);
+  wire(*softness_, &PaintSettings::softness, 0.01);
+  show();
+}
+
+void ToolStrip::turn(Phase p) {
+  if (onSettings) onSettings(p);
+}
+
+void ToolStrip::wire(ValueControl& c, double PaintSettings::*field, double perUnit) {
+  c.onGestureBegin = [this] { turn(Phase::Begin); };
+  c.onChange = [this, field, perUnit](double v) {
+    settings_.*field = v * perUnit;
+    show();
+    turn(Phase::Change);
+  };
+  c.onGestureEnd = [this] { turn(Phase::End); };
+  c.onGestureCancel = [this, field, perUnit, &c] {
+    settings_.*field = c.value() * perUnit;
+    show();
+    turn(Phase::Cancel);
+  };
+}
+
+void ToolStrip::setMode(PlotMode m) {
+  if (m != PlotMode::Find && (!refusal_.empty() || !offered_[static_cast<size_t>(m)])) m = PlotMode::Find;
+  if (m == mode_) return;
+  mode_ = m;
+  show();
+  if (onMode) onMode(mode_);
+}
+
+void ToolStrip::setRefusal(std::string why) {
+  if (why == refusal_) return;
+  refusal_ = std::move(why);
+  show();
+  if (!refusal_.empty()) setMode(PlotMode::Find);
+}
+
+void ToolStrip::setOffered(PlotMode m, bool on) {
+  if (std::exchange(offered_[static_cast<size_t>(m)], on) == on) return;
+  show();
+  if (!on && m == mode_) setMode(PlotMode::Find);
+}
+
+void ToolStrip::setDynamicOffered(bool on) {
+  if (std::exchange(dynamicOffered_, on) != on) show();
+}
+
+void ToolStrip::setHasGain(bool on) {
+  if (std::exchange(hasGain_, on) != on) show();
+}
+
+void ToolStrip::setEq(std::optional<EqChip::Text> eq) {
+  if (eq.has_value() != eq_->visible()) eq_->setVisible(eq.has_value()), invalidateArrange();
+  if (eq) eq_->set(std::move(*eq));
+}
+
+void ToolStrip::setSettings(const PaintSettings& s) {
+  if (s == settings_) return;
+  settings_ = s;
+  settings_.strength = std::clamp(s.strength, PaintSettings::kMinDb, PaintSettings::kMaxDb);
+  settings_.width = std::clamp(s.width, PaintSettings::kMinWidth, PaintSettings::kMaxWidth);
+  show();
+}
+
+void ToolStrip::show() {
+  const bool line = mode_ == PlotMode::EqLine, brush = mode_ == PlotMode::EqBrush, eq = line || brush;
+  for (size_t i = 0; i < 3; ++i) {
+    tools_[i]->setOn(static_cast<size_t>(mode_) == i);
+    tools_[i]->setVisible(offered_[i]);
+    tools_[i]->setEnabled(i == 0 || refusal_.empty());
+    tools_[i]->setInfo(kNames[i], i == 0 || refusal_.empty() ? kHelp[i] : refusal_);
+  }
+  static_->setOn(!settings_.dynamic), dynamic_->setOn(settings_.dynamic);
+  static_->setVisible(eq && dynamicOffered_), dynamic_->setVisible(eq && dynamicOffered_);
+  cut_->setOn(!settings_.boost), boost_->setOn(settings_.boost);
+  strength_->setValue(settings_.strength), strengthBox_->setValue(settings_.strength);
+  width_->setValue(settings_.width);
+  size_->setValue(settings_.size);
+  softness_->setValue(100.0 * settings_.softness);
+  char text[32];
+  std::snprintf(text, sizeof text, "%s%.1f dB", settings_.boost ? "+" : "\xE2\x88\x92", settings_.strength);
+  if (strengthText_->text() != text) strengthText_->setText(text);
+  for (Widget* w : {static_cast<Widget*>(cut_), static_cast<Widget*>(boost_), static_cast<Widget*>(strength_), static_cast<Widget*>(strengthBox_),
+                    static_cast<Widget*>(strengthName_), static_cast<Widget*>(strengthText_)})
+    w->setVisible(eq);
+  for (Widget* w : {static_cast<Widget*>(cut_), static_cast<Widget*>(boost_), static_cast<Widget*>(strength_), static_cast<Widget*>(strengthBox_)}) w->setEnabled(hasGain_);
+  widthName_->setVisible(line), width_->setVisible(line);
+  sizeName_->setVisible(brush), size_->setVisible(brush);
+  softnessName_->setVisible(brush), softness_->setVisible(brush);
+  invalidateArrange();
+}
+
+ToolStrip::Fit ToolStrip::fitOf(float width) const noexcept {
+  const bool brush = offered_[2];
+  const float tools = kFind + (offered_[1] ? kBetween + kLine : 0.0f) + (brush ? kBetween + kBrush : 0.0f);
+  const float named = controls(kNamed, true, dynamicOffered_, brush), bare = controls(kBare, false, dynamicOffered_, brush);
+  if (tools + kNamed.gap + kNamed.chip + kNamed.gap + named <= width) return {1, true};
+  if (tools + kBare.gap + kBare.chip + kBare.gap + bare <= width) return {1, false};
+  return {2, named <= width};
+}
+
+int32_t ToolStrip::heightFor(int32_t width, float scale) const noexcept {
+  return fitOf(static_cast<float>(width) / scale).rows * static_cast<int32_t>(std::lround(kH * scale));
+}
+
+void ToolStrip::arrange(LayoutPass& pass) {
+  const IRect r = rect();
+  const Fit fit = fitOf(static_cast<float>(r.w) / pass.scale());
+  const Wide& w = fit.named ? kNamed : kBare;
+  const int32_t row = pass.px(kH), h = pass.px(18.0f);
+  int32_t y = r.y + (row - h) / 2;
+  float x = 0.0f;  // logical: what is added up is rounded once
+  // In reading order; what does not fit any more is left out rather than cut.
+  auto put = [&](Widget& c, float width, float after) {
+    if (!c.visible()) return;
+    const int32_t a = r.x + pass.px(x), b = r.x + pass.px(x + width);
+    const bool fits = b <= r.right();
+    pass.place(c, {a, y, fits ? b - a : 0, fits ? h : 0});
+    x += width + after;
+  };
+  auto none = [&](Widget& c) { pass.place(c, {r.x, r.y, 0, 0}); };
+  put(*tools_[0], kFind, kBetween);
+  put(*tools_[1], kLine, kBetween);
+  put(*tools_[2], kBrush, kBetween);
+  x += w.gap - kBetween;
+  // Its place in the row is kept also while there is none.
+  const float chip = fit.rows == 1 ? w.chip : kNamed.chip;
+  put(*eq_, chip, w.gap);
+  if (!eq_->visible()) x += chip + w.gap;
+  if (fit.rows == 2) x = 0.0f, y += row;
+  put(*static_, w.mode[0], 1.0f);
+  put(*dynamic_, w.mode[1], w.gap);
+  put(*cut_, w.side[0], 1.0f);
+  put(*boost_, w.side[1], w.gap);
+  if (fit.named) {
+    none(*strengthBox_);
+    put(*strengthName_, kStrengthName, 2.0f);
+    put(*strength_, kSlider, 6.0f);
+    put(*strengthText_, kDb, w.gap);
+    put(*widthName_, kWidthName, 2.0f);
+  } else {
+    for (Widget* c : {static_cast<Widget*>(strengthName_), static_cast<Widget*>(strength_), static_cast<Widget*>(strengthText_), static_cast<Widget*>(widthName_),
+                      static_cast<Widget*>(sizeName_), static_cast<Widget*>(softnessName_)})
+      none(*c);
+    put(*strengthBox_, w.strength, w.gap);
+  }
+  put(*width_, w.width, 0.0f);
+  if (fit.named) put(*sizeName_, kSizeName, 2.0f);
+  put(*size_, w.size, fit.named ? 10.0f : 4.0f);
+  if (fit.named) put(*softnessName_, kSoftnessName, 2.0f);
+  put(*softness_, w.softness, 0.0f);
+}
+
+}  // namespace pq::views::visualizer

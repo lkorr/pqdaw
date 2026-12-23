@@ -8,6 +8,8 @@
 #include "pq/views/arrangement/arrangement.h"
 #include "pq/views/shell/shell.h"
 #include "pq/views/visualizer.h"
+#include "eq_lines.h"
+#include "pq/document/paint_eq.h"
 #include "response_card.h"
 
 namespace pq::views {
@@ -185,12 +187,14 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
     applySources();
   };
   legend_->onPick = [this](doc::TrackId t, bool open) {
+    picked();
     if (open) pick_.split(t);
     else pick_.toggleOnly(t);
     hovered_ = {};
     refresh();
   };
   legend_->onBack = [this] {
+    picked();
     (void)pick_.back();
     refresh();
   };
@@ -202,6 +206,7 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
   for (Toggle* t : {stereoToggle_, printToggle_}) t->setFocusable(false);
   stereoToggle_->onToggle = [this](bool on) { setShown(View::Stereo, on); };
   printToggle_->onToggle = [this](bool on) { setShown(View::Spectrogram, on); };
+  addTools();
   split_ = &add<Splitter>("views", Splitter::Axis::Vertical, p.visualizerSplit);
   split_->setLimits(static_cast<int32_t>(StereoPane::kMinH), kUnbounded, static_cast<int32_t>(PrintPane::kMinH));
   split_->onUserMoved = [this] { remember(); };
@@ -225,15 +230,18 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
     else ctx_.setSelectedTrack(t);
     legend_->onPick(t, false);
   };
+  readout_->onEq = [this](doc::TrackId t) { drawOn(t, {}); };
   applyViews();
   docSub_ = ctx.subscribe([this](const doc::StoreEvent& e) {
     // (Another project's tracks may have the ids of this one's: what was picked means nothing there.)
     if (e.kind != doc::StoreEventKind::Reset && soloed() == solo_) return;
     pick_ = {};  // what is soloed is what the user listens to now: it is shown, whatever was picked here before
-    refresh();
+    picked();
+    changedElsewhere();
   });
   port_.changed = [this] {
-    refresh();
+    changedElsewhere();
+    settle();
     stereo_->printsChanged();
     print_->printsChanged();
     readout_->printsChanged();
@@ -244,6 +252,9 @@ VisualizerWindow::~VisualizerWindow() { closed(); }
 
 void VisualizerWindow::closed() {
   if (!std::exchange(open_, false)) return;
+  eqSub_ = {}, handSub_ = {};
+  print_->setTool(nullptr);
+  lines_->setTarget({});
   port_.changed = nullptr;
   updateLooking();
   docSub_ = {};
@@ -269,9 +280,178 @@ void VisualizerWindow::setShown(View v, bool on) {
 void VisualizerWindow::applyViews() {
   stereo_->setVisible(stereoToggle_->on());
   print_->setVisible(printToggle_->on());
+  tools_->setVisible(printToggle_->on());
   readout_->viewsChanged();
   split_->invalidateArrange();
   invalidateArrange();
+}
+
+// ---- the EQ (VS.4) ---------------------------------------------------------------------------------------------------------
+
+void VisualizerWindow::addTools() {
+  tools_ = &add<ToolStrip>();
+  PaintSettings last;  // (the tool in hand is not remembered: a window opens finding)
+  last.strength = static_cast<double>(ctx_.viewPrefs().visualizerLineDb), last.width = static_cast<double>(ctx_.viewPrefs().visualizerLineWidth);
+  tools_->setSettings(last);
+  lines_ = std::make_unique<EqLines>(ctx_, *tools_);
+  lines_->onEq = [this](doc::DeviceId) {
+    choose(lines_->target());
+    applyTool();
+  };
+  tools_->setOffered(PlotMode::EqBrush, false);  // VS.5: its tool in applyTool(), and this line goes
+  tools_->onMode = [this](PlotMode) { applyTool(); };
+  tools_->onEq = [this](Vec2 at) { openEqMenu(at); };
+  tools_->onSettings = [this](ToolStrip::Phase p) {
+    if (tools_->mode() == PlotMode::EqLine) lines_->settingsTurned(p);
+    if (p != ToolStrip::Phase::End) return;
+    remember();
+    // Turned with the mouse: the keys are the spectrogram's again (Delete takes the selected line away; in the control it
+    // would set its default). A click alone leaves them with the control, to type a value.
+    if (const Widget* c = tree() != nullptr ? tree()->captured() : nullptr; c != nullptr && c->parent() == tools_) tree()->setFocus(print_);
+  };
+  eqSub_ = ctx_.subscribe([this](const doc::StoreEvent& e) {
+    if (e.kind == doc::StoreEventKind::Reset) chosen_.clear();
+    lines_->documentChanged();
+    applyTool();  // (frozen, a first instrument, another EQ at the end)
+    if (listed() && eqs_.moved(*ctx_.doc(), ctx_.automationOverrides())) applySources();
+  });
+  handSub_ = ctx_.observe([this](uint32_t bits) {
+    if ((bits & view_change::kAutomation) != 0 && listed() && eqs_.moved(*ctx_.doc(), ctx_.automationOverrides())) applySources();
+  });
+}
+
+doc::PaintTarget VisualizerWindow::target() const {
+  const doc::TrackId track = on_.what == PaintedOn::What::Master ? (ctx_.doc()->master ? ctx_.doc()->master->id : doc::TrackId{}) : on_.track;
+  for (const doc::PaintTarget& t : chosen_)
+    if (t.track == track) return t;
+  return {track};
+}
+
+void VisualizerWindow::choose(const doc::PaintTarget& t) {
+  std::erase_if(chosen_, [&](const doc::PaintTarget& c) { return c.track == t.track; });
+  chosen_.push_back(t);
+}
+
+void VisualizerWindow::applyTool() {
+  const doc::PaintTarget t = target();
+  const std::string refusal = t.track.valid() ? doc::paintRefusal(*ctx_.doc(), t) : on_.refusal;
+  tools_->setEq(eqText(t, refusal));
+  tools_->setRefusal(refusal);
+  const bool line = tools_->mode() == PlotMode::EqLine;
+  lines_->setTarget(line ? t : doc::PaintTarget{});
+  PlotTool* tool = line ? lines_.get() : nullptr;
+  if (tool != nullptr) tool->previewChanged = [this] { applySources(); };
+  print_->setTool(tool);
+}
+
+namespace {
+std::string blockName(const doc::Project& p, doc::DeviceId id, const char* none) {
+  const doc::Device* d = doc::findDevice(p, id).device;
+  return d == nullptr || d->name.empty() ? std::string(none) : d->name;
+}
+std::string trackName(const doc::Project& p, doc::TrackId t) {
+  if (p.master && p.master->id == t) return "Master";
+  const doc::Track* at = doc::findTrackPtr(p, t);
+  return at != nullptr ? at->name : std::string();
+}
+// Where in the chain, for a sentence and for the menu.
+std::string placeOf(const doc::Project& p, const doc::PaintEq& e) {
+  if (e.nested) return "in " + blockName(p, doc::findDevice(p, e.id).device->group, "a group");
+  return e.next.valid() ? "before " + blockName(p, e.next, "another device") : "at the end";
+}
+const char* whyNot(doc::EqForm f) {
+  return f == doc::EqForm::Split ? "It works on left and right, or mid and side, apart: set it to Stereo to draw on it."
+                                 : "It was rebuilt inside: its bands are not one after the other any more.";
+}
+}  // namespace
+
+// What the strip says of the EQ. `refusal`: why it cannot be drawn on.
+std::optional<EqChip::Text> VisualizerWindow::eqText(const doc::PaintTarget& t, const std::string& refusal) const {
+  if (!t.track.valid()) return std::nullopt;
+  const doc::Project& p = *ctx_.doc();
+  const std::string of = trackName(p, t.track);
+  const std::optional<doc::PaintEq> e = doc::paintEq(p, t);
+  EqChip::Text out;
+  if (!e) {
+    out.name = "New EQ \xC2\xB7 " + of;
+    out.info = refusal.empty() ? "What you draw makes a new EQ on " + of + ". Click to pick one that is there." : refusal;
+    return out;
+  }
+  out.live = e->active;
+  out.name = blockName(p, e->id, "EQ") + " \xC2\xB7 " + of + (e->active ? "" : " (off)");
+  out.info = "The EQ that is drawn on: " + placeOf(p, *e) + (e->nested ? " on " : e->next.valid() ? " on " : " of ") + of + ". Click to pick another one, or to make a new one.";
+  if (!refusal.empty()) out.info += " " + refusal;
+  if (!e->active) out.info += " It is switched off: nothing of it is heard.";
+  if (e->form != doc::EqForm::Plain) return out;
+  const bool container = on_.what != PaintedOn::What::One;  // (what it does is in no print)
+  if (e->place == doc::EqPlace::Beside)
+    out.info += container ? " Only a part of the sound goes through it, so the picture does not show what it does." : " Only a part of the sound goes through it, so the picture shows an edit only once it is played.";
+  else if (e->place == doc::EqPlace::Under)
+    out.info += container ? " \xE2\x89\x88 What comes after it answers to its sound, and that is not in the picture."
+                          : " \xE2\x89\x88 What comes after it answers to its sound, so the picture of an edit is an estimate until it is played.";
+  if (!e->told()) out.info += " A cable or automation moves a part of it: the picture leaves that part out.";
+  out.estimate = !e->exact() || !e->told();
+  return out;
+}
+
+void VisualizerWindow::openEqMenu(Vec2 at) {
+  const doc::PaintTarget now = target();
+  if (!now.track.valid()) return;
+  const doc::Snapshot p = ctx_.doc();
+  const doc::DeviceId current = doc::paintEqOf(*p, now);
+  std::vector<MenuItem> items;
+  const auto pick = [this](const doc::PaintTarget& t) {
+    choose(t);
+    applyTool();
+    if (tools_->mode() == PlotMode::Find) tools_->setMode(PlotMode::EqLine);
+  };
+  bool off = false;
+  for (const doc::PaintEq& e : doc::paintEqs(*p, now.track)) {
+    MenuItem i = MenuItem::item(blockName(*p, e.id, "EQ") + (e.active ? "" : " (off)"), [pick, to = doc::PaintTarget{now.track, e.id}] { pick(to); }, placeOf(*p, e));
+    i.checked = e.id == current;
+    i.enabled = e.form == doc::EqForm::Plain;
+    i.info = i.enabled ? "Draw on this one." : whyNot(e.form);
+    off = off || (i.checked && !e.active);
+    items.push_back(std::move(i));
+  }
+  if (off)
+    items.push_back(MenuItem::item("Switch On", [this, current] {
+      if (const Status st = ctx_.store().dispatch(doc::SetDeviceActive{current, true}); !st.ok()) ctx_.setStatus(st.error().message);
+    }));
+  if (!items.empty()) items.push_back(MenuItem::sep());
+  MenuItem fresh = MenuItem::item("New EQ at the end", [pick, to = doc::PaintTarget{now.track, {}, true}] { pick(to); });
+  fresh.checked = !current.valid();
+  fresh.enabled = doc::paintRefusal(*p, doc::PaintTarget{now.track, {}, true}).empty();
+  fresh.info = "It is made with the first line, after everything else on the track; on the master before a limiter that ends it.";
+  items.push_back(std::move(fresh));
+  (void)openContextMenu(*this, at, std::move(items));
+}
+
+void VisualizerWindow::picked() { master_ = false, wanted_ = {}; }
+
+void VisualizerWindow::drawOn(doc::TrackId track, doc::DeviceId eq) {
+  if (!shown(View::Spectrogram)) setShown(View::Spectrogram, true);
+  if (eq.valid()) choose({track, eq});
+  wanted_ = track;
+  settle();
+}
+
+void VisualizerWindow::settle() {
+  if (!wanted_.valid()) return;
+  const bool master = ctx_.doc()->master && ctx_.doc()->master->id == wanted_;
+  if (!pick_.reveal(port_.sources(), soloed(), master ? doc::TrackId{} : wanted_)) return;
+  master_ = master, wanted_ = {}, hovered_ = {};
+  refresh();
+  tools_->setMode(PlotMode::EqLine);
+  if (tools_->mode() != PlotMode::EqLine) ctx_.setStatus("EQ Line: " + doc::paintRefusal(*ctx_.doc(), target()));  // (frozen: it was asked for, so it is said)
+}
+
+// Whether the port's list is still the one shown_ is of. If not, `changed` (refresh()) is on its way.
+bool VisualizerWindow::listed() const {
+  const std::span<const VisualizerSource> all = port_.sources();
+  for (size_t i = 0; i < shown_.size(); ++i)
+    if (shown_[i] >= all.size() || all[shown_[i]].track != shownTracks_[i]) return false;
+  return true;
 }
 
 void VisualizerWindow::remember() {
@@ -282,6 +462,8 @@ void VisualizerWindow::remember() {
   p.visualizerStereo = stereoToggle_->on();
   p.visualizerSpectrogram = printToggle_->on();
   p.visualizerResponse = stereo_->response();
+  if (tools_->mode() != PlotMode::EqBrush)  // (the brush has its own in the strip)
+    p.visualizerLineDb = static_cast<float>(tools_->settings().strength), p.visualizerLineWidth = static_cast<float>(tools_->settings().width);
   ctx_.setViewPrefs(p);
 }
 
@@ -325,14 +507,36 @@ std::vector<doc::TrackId> VisualizerWindow::soloed() const {
   return out;
 }
 
+// A solo let go or the track deleted that was drawn on: the picture is a wider one now, and the hand still where the line was. A
+// click there would cut the whole mix: the tool is put away. (A single track instead of another one: it stays, to solo along.)
+void VisualizerWindow::changedElsewhere() {
+  const doc::TrackId was = target().track;
+  refresh();
+  if (on_.what != PaintedOn::What::One && target().track != was) tools_->setMode(PlotMode::Find);
+}
+
 void VisualizerWindow::refresh() {
   const std::span<const VisualizerSource> all = port_.sources();
   pick_.prune(all);
   solo_ = soloed();
   bool cut = false;
   shown_ = shownSources(all, solo_, pick_, &cut);
+  if (lines_->holding()) {
+    // Something else is drawn on under a line that is held: its gesture ends before anything here is made of the new state.
+    // That is an edit itself, and what was done elsewhere since the press goes with it (a solo): what is shown is read again.
+    std::vector<uint32_t> drawn = shown_;
+    if (pick_.only().valid()) std::erase_if(drawn, [&](uint32_t i) { return all[i].track != pick_.only(); });
+    const PaintedOn now = paintedOn(all, drawn.empty() ? shown_ : drawn, master_ && !pick_.only().valid());
+    const doc::TrackId track = now.what == PaintedOn::What::Master ? (ctx_.doc()->master ? ctx_.doc()->master->id : doc::TrackId{}) : now.track;
+    if (track != lines_->target().track) {
+      (void)lines_->cancel();
+      refresh();
+      return;
+    }
+  }
   std::vector<SourceColours::Source> tracks;
-  for (const uint32_t i : shown_) tracks.push_back({all[i].track, all[i].rgb});
+  shownTracks_.clear();
+  for (const uint32_t i : shown_) tracks.push_back({all[i].track, all[i].rgb}), shownTracks_.push_back(all[i].track);
   shownColours_ = colours_.assign(tracks);
   std::vector<Legend::Item> items;
   bool only = false;
@@ -349,7 +553,8 @@ void VisualizerWindow::refresh() {
   std::vector<HighlightReadout::Source> measured;
   for (size_t i = 0; i < shown_.size(); ++i) measured.push_back({all[shown_[i]].source, all[shown_[i]].revision, all[shown_[i]].track, all[shown_[i]].name, shownColours_[i]});
   std::string of = back.empty() ? std::string() : "in " + back;
-  if (of.empty() && !solo_.empty()) {
+  if (back.empty() && pick_.everything()) back = "Soloed";  // (the way back to them)
+  if (of.empty() && !solo_.empty() && !pick_.everything()) {
     of = "soloed only";
     for (const VisualizerSource& s : all)
       if (solo_.size() == 1 && s.track == solo_.front() && s.group && hasMembers(all, s.track)) of = "in " + s.name;
@@ -365,6 +570,13 @@ void VisualizerWindow::applySources() {
   // Pointed at a name right after an edit: the list may be a newer one already, `changed` (refresh()) is on its way.
   if (std::any_of(shown_.begin(), shown_.end(), [&](uint32_t i) { return i >= all.size(); })) return;
   const doc::TrackId only = pick_.only();
+  const auto chainOf = [&](const PaintedOn& on) { return on.what == PaintedOn::What::Master && ctx_.doc()->master ? ctx_.doc()->master->id : on.what == PaintedOn::What::Group ? on.track : doc::TrackId{}; };
+  // Of everything shown, also while one is looked at alone: the highlight's numbers are about them all.
+  std::vector<PrintPicture::Source> whole(shown_.size());
+  for (size_t i = 0; i < shown_.size(); ++i) whole[i].number = all[shown_[i]].source;
+  const PaintedOn on = paintedOn(all, shown_, master_);
+  eqs_.apply(ctx_.doc(), ctx_.sampleRate(), ctx_.automationOverrides(), all, shown_, chainOf(on), whole);
+  readout_->setGains(whole, eqs_.of());
   bool lit = false;
   for (const uint32_t i : shown_) lit = lit || (hovered_.valid() && all[i].track == hovered_);
   drawn_.clear();
@@ -373,16 +585,31 @@ void VisualizerWindow::applySources() {
     const VisualizerSource& s = all[shown_[i]];
     if (only.valid() && s.track != only) continue;
     drawn_.push_back(shown_[i]);
-    out.push_back({s.source, s.revision, shownColours_[i], lit && !only.valid() && s.track != hovered_});
+    out.push_back({s.source, s.revision, shownColours_[i], lit && !only.valid() && s.track != hovered_, whole[i].now, whole[i].then});
   }
+  on_ = only.valid() ? paintedOn(all, drawn_) : on;
+  RowGainPtr together = only.valid() ? nullptr : eqs_.of();
+  applyTool();
+  if (PlotTool* t = print_->tool(); t != nullptr)
+    if (RowGainPtr p = t->preview()) {
+      RowGainPtr& to = on_.what == PaintedOn::What::One ? out[0].now : together;
+      to = gainProduct({to, std::move(p)});
+    }
   stereo_->setSources(out);
-  print_->setSources(out);
+  print_->setSources(out, std::move(together));
 }
 
 bool VisualizerWindow::onKey(const KeyEvent& e) {
   if (e.down && e.key == key::kEscape && (e.mods & mod::kChordMask) == mod::kNone) {
+    // A tool in hand first: what is selected, then the tool. (A drag ended before, in the picture.) What is shown stays.
+    if (tools_->mode() != PlotMode::Find) {
+      if (lines_->selected().valid()) lines_->select({});
+      else tools_->setMode(PlotMode::Find);
+      return true;
+    }
     if (closeResponse() || readout_->clear()) return true;
     if (pick_.back()) {
+      picked();
       refresh();
       return true;
     }
@@ -392,7 +619,7 @@ bool VisualizerWindow::onKey(const KeyEvent& e) {
 
 InfoText VisualizerWindow::info() const {
   return {"Visualizer", "Shows the sound of every track at once, each in its own colour, so you can see where they get in each other's way. "
-                        "It listens only while it is open."};
+                        "Draw on it to change the EQ of the track, the group or the whole mix that is shown. It listens only while it is open."};
 }
 
 void VisualizerWindow::arrangeBody(LayoutPass& pass, const IRect& b) {
@@ -406,7 +633,9 @@ void VisualizerWindow::arrangeBody(LayoutPass& pass, const IRect& b) {
   }
   const int32_t x = b.x + m - pass.px(kPadX) / 2, w = std::max(0, right - x), h = legend_->heightFor(w);
   pass.place(*legend_, {x, b.y + top, w, h});
-  const int32_t y = b.y + top + h + gap;
+  const int32_t wide = std::max(0, b.w - 2 * m), strip = tools_->visible() ? tools_->heightFor(wide, pass.scale()) : 0;
+  pass.place(*tools_, {b.x + m, b.y + top + h + gap / 2, wide, strip});
+  const int32_t y = b.y + top + h + gap + strip;
   pass.place(*split_, {b.x + 1, y, std::max(0, b.w - 2), std::max(0, b.bottom() - 1 - y)});
   pass.place(*readout_, split_->rect());
   updateLooking();
@@ -421,16 +650,13 @@ VisualizerWindow* findVisualizer(const Widget& from) noexcept {
 
 bool visualizerOpen(const Widget& from) noexcept { return visualizer::findVisualizer(from) != nullptr; }
 
-void toggleVisualizer(Widget& from, ViewContext& ctx) {
+namespace {
+// A new one over `from`'s tree, at the place it was last; null: there is no port.
+visualizer::VisualizerWindow* open(Widget& from, ViewContext& ctx) {
   OverlayLayer* layer = OverlayLayer::of(from);
   UiTree* tree = from.tree();
-  if (layer == nullptr || tree == nullptr) return;
-  if (visualizer::VisualizerWindow* open = visualizer::findVisualizer(from)) {
-    layer->close(*open);
-    return;
-  }
   VisualizerPort* port = ctx.visualizerPort();
-  if (port == nullptr) return;
+  if (layer == nullptr || tree == nullptr || port == nullptr) return nullptr;
   auto w = std::make_unique<visualizer::VisualizerWindow>(ctx, *port);
   visualizer::VisualizerWindow* raw = w.get();
   const ViewPrefs& p = ctx.viewPrefs();
@@ -453,6 +679,20 @@ void toggleVisualizer(Widget& from, ViewContext& ctx) {
   o.onClosed = [raw] { raw->closed(); };  // (the layer keeps it until the next frame)
   layer->open(std::move(w), std::move(o));
   raw->refresh();
+  return raw;
+}
+}  // namespace
+
+void toggleVisualizer(Widget& from, ViewContext& ctx) {
+  if (visualizer::VisualizerWindow* there = visualizer::findVisualizer(from)) OverlayLayer::of(from)->close(*there);
+  else (void)open(from, ctx);
+}
+
+void openVisualizer(Widget& from, ViewContext& ctx, doc::TrackId track, doc::DeviceId eq) {
+  visualizer::VisualizerWindow* w = visualizer::findVisualizer(from);
+  if (w != nullptr) OverlayLayer::of(from)->raise(*w);
+  else w = open(from, ctx);
+  if (w != nullptr) w->drawOn(track, eq);
 }
 
 void installVisualizer(Shell& shell) {

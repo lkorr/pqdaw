@@ -16,6 +16,16 @@ namespace pq::doc::ops {
 
 using namespace detail;
 
+Status detail::setUnits(Steps& k, DeviceId block, double value) {
+  const Device* d = findDevice(k.doc(), block).device;
+  if (d == nullptr || d->curve(kValueParam) == nullptr) return notFound("value block not found");
+  const dsp::Curve& c = *d->curve(kValueParam);
+  const DeviceValue* now = d->param(kValueParam);
+  const double pos = dsp::curvePosition(c, dsp::curveOutput(c, value), now != nullptr ? now->value : 0.0);
+  if (now != nullptr && now->value == pos) return ok();
+  return k.add(SetDeviceParam{block, std::string(kValueParam), pos});
+}
+
 namespace {
 
 Wire seriesWire(IdSource& ids, DeviceId from, std::string_view port, DeviceId to, std::string_view param) {
@@ -77,17 +87,6 @@ std::vector<DeviceId> groupsOf(const std::vector<BandInfo>& bands) {
 double frequencyOf(const Project& p, const BandInfo& b) {
   const Device* f = findDevice(p, b.frequency).device;
   return f != nullptr ? valueBlockUnits(*f) : 0.0;
-}
-
-// A value block set to `value` in its curve's units (the knob position that gives it).
-Status setUnits(Steps& k, DeviceId block, double value) {
-  const Device* d = findDevice(k.doc(), block).device;
-  if (d == nullptr || d->curve(kValueParam) == nullptr) return notFound("value block not found");
-  const dsp::Curve& c = *d->curve(kValueParam);
-  const DeviceValue* now = d->param(kValueParam);
-  const double pos = dsp::curvePosition(c, dsp::curveOutput(c, value), now != nullptr ? now->value : 0.0);
-  if (now != nullptr && now->value == pos) return ok();
-  return k.add(SetDeviceParam{block, std::string(kValueParam), pos});
 }
 
 bool soloed(const Project& p, DeviceId band) {
