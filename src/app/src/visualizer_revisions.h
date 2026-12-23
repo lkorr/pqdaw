@@ -66,7 +66,7 @@ private:
     std::optional<doc::Project> own;
     doc::Project local;                 // its mixer; of a sum its blocks too
     std::vector<Feed> feeds;            // a sum's
-    doc::WireList heard;                // the cables into it that neither document above tells: changed()
+    doc::WireVec heard;                 // the cables into it that neither document above tells: changed()
   };
   doc::Snapshot last_;
   std::unordered_map<uint32_t, Node> nodes_;  // by track id
