@@ -513,6 +513,8 @@ TEST_CASE("FZ.5: stems hold what comes without a cable (a Return X's sum, a hear
     parts.push_back(readBack(fileOf(solo, t)).channels);
     MESSAGE("solo pass " << t.value << ": peak " << peakOf(parts.back()));
   }
+  CHECK(peakOf(parts[0]) > 0.01f);
+  CHECK(peakOf(parts[3]) == 0.0f);  // FZ.6: a muted track's pass holds nothing of Lead's Send X
   MESSAGE("solo passes summed against the master: " << 20.0 * std::log10(std::max(maxDiff(sum(parts), m), 1e-30) / peakOf(m)) << " dB");
   fs::remove_all(dir);
 }

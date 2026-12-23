@@ -134,8 +134,8 @@ std::vector<StaleUnsavedSession> findStaleUnsaved(const std::filesystem::path& r
 // findStaleUnsaved never offers. Returns how many went. ProjectLink::staleRecordings runs it before it lists.
 uint32_t sweepStaleUnsaved(const std::filesystem::path& root, std::string_view own,
                            const std::function<bool(uint32_t pid, int64_t started)>& alive = {});
-// True while process `pid` runs and was created within a few minutes before `started` (a reused pid is another
-// process); a process this user cannot query counts as alive.
+// True while process `pid` runs and was created within a day before `started` (a reused pid is another process, created
+// after it); a process this user cannot query counts as alive.
 bool processAlive(uint32_t pid, int64_t started);
 
 class RecordingService {

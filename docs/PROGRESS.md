@@ -3609,3 +3609,15 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified (check): pq_tests_app 63/63 without test_plugin_editors.cpp (needs the monitor on). A real window (own copy, own settings, null device): opens a project, plays, F12 report written, quits with 0; --idle-check: 0 frames, pqdaw's threads 0.027 % of a core.
 - Perf / CPU-efficiency check: the same work in the same order, nothing added per frame; first frame 285 ms after main() (check preset).
 - Notes: not tried: a plugin's editor in the split app, MIDI, a real audio device.
+
+## 2026-12-23 05:53 · FZ.6 · task/FZ.6-solo-sendx
+- Did: a solo elsewhere closes a track's Send X blocks with its sends (`sendGate<block id>`, a param of the return's patch); its own solo, a solo of the return alone and a mute leave them open. A stem through the returns no longer holds other tracks' Send X.
+- Verified (check, 4f3b82cc9): default tier of every test program, engine and playback also slow. The 25 ms JI lowering limit and the indexer's wake-up count failed under load and passed on a rerun. No window tests.
+- Perf / CPU-efficiency check: gain_add instead of add per Send X block in the return's sum (one multiply per sample and channel at rest); a solo stays a param change, no recompile.
+- Notes: a track that plays another track's sound through a Return X block is silent when soloed, as it already was with mixer sends. Not tried in the live app.
+
+## 2026-12-23 06:07 · TB.4 · task/TB.4-parking
+- Did: several links in one process: a session folder of untitled recordings each (they shared one: discarding one project's would have deleted the other's), and ProjectLink::park / unpark for a project in the background (transport stopped, tails run out unheard on the compile worker, nothing polls, late compile results published at the return); analysis feeds and the Visualizer pause with it. No caller in the app yet (TB.5).
+- Verified (check): default tier of pq_tests_audio, _views, _playback (4/4 parts), _app 63/63 without test_plugin_editors.cpp (needs the monitor on). Two faults put in on purpose (a shared folder, polling while parked) fail the new tests.
+- Perf / CPU-efficiency check: five parked projects: 0 % of a core, no wakeup of the compile worker in 1 s. Memory: an empty link 20 MB private, the 5-track fixture with JIT 100 - 124 MB (for TB.8 / TB.11).
+- Notes: parked plugins' own threads and timers go on. Not tried: a parked link with real plugins.

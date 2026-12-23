@@ -96,6 +96,14 @@ SpectrumFeed::~SpectrumFeed() {
   delete wave_.load();
 }
 
+void SpectrumFeed::setPaused(bool paused) {
+  {
+    std::lock_guard lock(mutex_);
+    paused_ = paused;
+  }
+  cv_.notify_all();
+}
+
 void SpectrumFeed::acquire(uint32_t wants) {
   if (wants & kWantScope) {
     {
@@ -1313,7 +1321,7 @@ void SpectrumFeed::run() {
   while (!quit_) {
     // Hidden, or nothing more to show: block (no periodic work at all). A watched feed keeps looking (slowly).
     cv_.wait(lock, [&] {
-      return quit_ || (consumers_.load(std::memory_order_relaxed) > 0 &&
+      return quit_ || (!paused_ && consumers_.load(std::memory_order_relaxed) > 0 &&
                        (!settled_ || watch_.load(std::memory_order_relaxed)));
     });
     if (quit_) break;
@@ -1405,6 +1413,7 @@ SpectrumFeed* AnalysisHub::feed(doc::DeviceId device) {
 AnalysisHub::Entry AnalysisHub::make(std::shared_ptr<TapRing> tap) {
   auto f = std::make_shared<SpectrumFeed>(tap, config(rate_));
   f->setWatch(true);
+  if (paused_) f->setPaused(true);
   std::weak_ptr<SpectrumFeed> weak = f;
   if (post_)
     f->setWakePost([post = post_, weak] {
@@ -1413,6 +1422,17 @@ AnalysisHub::Entry AnalysisHub::make(std::shared_ptr<TapRing> tap) {
       });
     });
   return Entry{std::move(tap), std::move(f)};
+}
+
+void AnalysisHub::setPaused(bool paused) {
+  if (paused == paused_) return;
+  paused_ = paused;
+  for (auto& [id, e] : feeds_)
+    if (e.feed) e.feed->setPaused(paused);
+  for (auto& [id, e] : pathFeeds_)
+    if (e.feed) e.feed->setPaused(paused);
+  for (Retired& r : retired_)
+    if (r.feed) r.feed->setPaused(paused);
 }
 
 dsp::SpectrumConfig AnalysisHub::config(double sampleRate) {

@@ -151,7 +151,7 @@ bool processAlive(uint32_t pid, int64_t started) {
   if (alive && GetProcessTimes(h, &created, &exited, &kernel, &user) != 0) {
     const uint64_t t = (static_cast<uint64_t>(created.dwHighDateTime) << 32) | created.dwLowDateTime;
     const auto createdUnix = static_cast<int64_t>(t / 10000000ull) - 11644473600ll;  // FILETIME: 100 ns since 1601
-    alive = started >= createdUnix - 5 && started <= createdUnix + 600;  // the session is named once the link starts
+    alive = started >= createdUnix - 5 && started <= createdUnix + 86400;  // named once the link starts, + 1 s per project opened (TB.4)
   }
   CloseHandle(h);
   return alive;

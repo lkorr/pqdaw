@@ -3873,6 +3873,8 @@ enum TargetK : uint32_t {
   kTMoved, kTMovedLane, kTMovedVoice, kTRingSlot, kTRing,
 };
 static_assert(static_cast<uint32_t>(kWTarget) + static_cast<uint32_t>(kTRing) < kWireNodeSlots, "a wire's nodes fit its NodeRole::Wire slots");
+// FZ.6: the solo gate of a Send node's cable, a param of the return's patch.
+std::string busGateName(const Wire& w) { return "sendGate" + std::to_string(w.id.value); }
 static_assert(kWMid == 13, "stereoOnly (above) names the slot by number");
 // MD.1: a Depth wire's normalisation (wire_depth.h) — it ends on a param, never an input, so the mid slots (an input's)
 // are free: its scale and offset params, each times its depth (param rate), then one muladd with the source (kWTerm).
@@ -4758,6 +4760,7 @@ Result<graph::Patch> buildPatch(const Plan& pl, uint32_t index, const LowerOptio
       acc = ir.atom("gain_add", {acc, src, g, time}, id(kSAdd));
     }
     // BR17.K (model.h "Bus nodes"): the Send nodes' cables into this bus, at 0 dB, in the same sum (a loop's through z1).
+    // FZ.6: each behind its track's solo gate (addParams), smoothed as a send's level; a mute leaves it open.
     for (const uint32_t wi : wp.wiresInto(index)) {
       const LWire& w = wp.wires[wi];
       if (!w.toBus) continue;
@@ -4765,7 +4768,8 @@ Result<graph::Patch> buildPatch(const Plan& pl, uint32_t index, const LowerOptio
       constexpr graph::PortType kRoute = graph::portType(graph::Kind::Infer, graph::Rate::Audio, graph::Poly::Global, graph::kWidthInfer);
       PortRef src = ir.input("m" + std::to_string(w.wire->id.value), c0, wid(kWIn), kRoute);
       if (w.delayed) src = ir.atom("z1", {src}, wid(kWDelay));
-      acc = acc.node == c0.node ? src : ir.atom("add", {acc, src}, wid(kWSum));
+      const PortRef gate = ir.param(busGateName(*w.wire), 1.0, 0.0, 1.0, wid(kWAmount));
+      acc = ir.atom("gain_add", {acc, src, gate, time}, wid(kWSum));
     }
     x = acc;
   } else {
@@ -4955,13 +4959,20 @@ void addParams(const Project& doc, const Plan& pl, uint32_t index, const Audibil
   }
   if (pl.hearsAudioIn(t) && !sourceOff)  // T6.1 / RT.2: the monitor gate (its ref: the monitor switch); FZ.5: none in a render
     add("monitor", monitorGate(t.mixer, pl.audioInOf(t) != nullptr), ParamRef::track(ParamKind::TrackMonitor, t.id));
-  if (n.kind == Kind::Return)
+  if (n.kind == Kind::Return) {
+    for (const uint32_t wi : wp.wiresInto(index))  // FZ.6: a Send node's cable: closed with its track's sends by a solo
+      if (const LWire& w = wp.wires[wi]; w.toBus) {
+        const TrackAudibility* a = aud.find(pl.nodes[w.fromNode].track->id);
+        const std::string name = busGateName(*w.wire);
+        out.push_back(LoweredParam{id + ":" + name, index, name, a == nullptr || a->sends ? 1.0f : 0.0f, std::nullopt});
+      }
     for (const SendLink& l : pl.sends) {
       if (l.to != index) continue;
       const TrackId from = pl.nodes[l.from].track->id;
       out.push_back(LoweredParam{std::to_string(from.value) + ":send:" + id, index, "send" + std::to_string(from.value),
                                  l.levelDb, ParamRef::track(ParamKind::TrackSend, from, t.id)});
     }
+  }
   for (size_t k = 0; k < n.tunings.size(); ++k) {  // tuning node params: one key per tuning, shared by its followers
     const TuningNode& node = n.tunings[k];
     const TuningDef& d = *node.def;
