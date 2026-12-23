@@ -1,5 +1,5 @@
 // AF.2 (docs/plans/AF.md "How AF.2 changes over"): tracks that sleep: they play their render while their circuit rests.
-// A state of the link, not of the document. Nothing starts by itself: requestSleep / requestWake (tests, AF.3's policy).
+// A state of the link, not of the document. Nothing starts by itself: requestSleep / requestWake (tests, project_link_autosleep.cpp).
 //
 //   request    the track must be eligible (readTrackAwake; muted: only what its song reasons say may be ignored), then its
 //              render is made or found (FreezeService::requestSleepRender: one lap of the loop, or the song), loaded into a
@@ -25,16 +25,13 @@
 #include "pq/document/store.h"
 #include "pq/dsp/sample_slot.h"
 #include "pq/views/view_context.h"
+#include "sleep_reasons.h"
 
 namespace pq::app {
 
 namespace {
 
 constexpr uint32_t kNone = 0xFFFFFFFFu;
-constexpr uint32_t bit(StayLive s) noexcept { return 1u << static_cast<uint32_t>(s); }
-constexpr uint32_t kCalmReasons = bit(StayLive::Armed) | bit(StayLive::Monitored) | bit(StayLive::Watched) | bit(StayLive::Shown);
-// Also of a muted track: a plugin's render would need its instance, a merged unit is two tracks'.
-constexpr uint32_t kNeverReasons = ~kSongReasons | bit(StayLive::Plugin) | bit(StayLive::LiveInput);
 constexpr double kAwakeEvery = 0.1;            // s: how often the reasons to stay live are asked again
 constexpr double kCalmLimit = 10.0;            // s: a calm wake that finds no agreement becomes an urgent one
 // How long a calm wake must agree: as long as its feedback fades (TrackAwake::settle), 1 s at least, 4 s at most and
@@ -54,16 +51,6 @@ std::string textOf(uint32_t why) {
   return s;
 }
 
-// Nothing of the track is heard whatever plays: it is muted (and no lane moves that), or others are soloed.
-bool unheard(const doc::Project& p, const doc::Track& t) {
-  for (const doc::LanePtr& l : t.lanes)
-    if (l->param.kind == doc::ParamKind::TrackMute) return false;
-  if (t.mixer.mute) return true;
-  const doc::AudibilityMap aud = doc::computeAudibility(p);
-  const doc::TrackAudibility* a = aud.find(t.id);
-  return a != nullptr && !a->output && !a->sends;
-}
-
 // The render document. Arming and monitoring are no edits of it: they wake the track by themselves, calmly.
 std::optional<doc::Project> sleepDocument(const doc::Snapshot& s, doc::TrackId track, const FreezeIndex& ix, FreezeSource& source) {
   source = {};
@@ -78,12 +65,22 @@ std::optional<doc::Project> sleepDocument(const doc::Snapshot& s, doc::TrackId t
 
 }  // namespace
 
+bool trackUnheard(const doc::Project& p, const doc::Track& t) {
+  for (const doc::LanePtr& l : t.lanes)
+    if (l->param.kind == doc::ParamKind::TrackMute) return false;
+  if (t.mixer.mute) return true;
+  const doc::AudibilityMap aud = doc::computeAudibility(p);
+  const doc::TrackAudibility* a = aud.find(t.id);
+  return a != nullptr && !a->output && !a->sends;
+}
+
 struct ProjectLink::Sleeper {
   enum class Stage : uint8_t { None, Rendering, Loading, Building, Built };
   doc::TrackId track;
   bool want = false;
   Stage stage = Stage::None;
   std::string why;            // it is live although it was asked to sleep, or why it woke
+  SleepEnd end = SleepEnd::Woken;
   uint64_t serial = 0;        // of the job on the compile path that its answer must name
   // What it was rendered from.
   FreezeSource source;
@@ -134,7 +131,7 @@ bool ProjectLink::requestSleep(doc::TrackId track) {
 void ProjectLink::requestWake(doc::TrackId track, bool urgent) {
   const auto it = sleep_->all.find(track.value);
   if (it == sleep_->all.end()) return;
-  wakeSleeper(it->second, urgent, "asked to wake");
+  wakeSleeper(it->second, urgent, "asked to wake", SleepEnd::Woken);
   pumpSleep();
 }
 
@@ -145,6 +142,7 @@ ProjectLink::TrackSleep ProjectLink::trackSleep(doc::TrackId track) const {
   const Sleeper& s = it->second;
   r.asked = s.want;
   r.why = s.why;
+  r.end = s.end;
   r.stats = s.stats;
   r.cached = s.cached;
   r.renderSeconds = s.renderSeconds;
@@ -180,7 +178,8 @@ uint32_t ProjectLink::sleepUnit(doc::TrackId track) const {
 }
 
 // The track goes live; what it held is given back (pumpSleep, once it is).
-void ProjectLink::wakeSleeper(Sleeper& s, bool urgent, std::string why) {
+void ProjectLink::wakeSleeper(Sleeper& s, bool urgent, std::string why, SleepEnd end) {
+  if (s.want) s.end = end;
   s.want = false;
   if (!why.empty()) s.why = std::move(why);
   if (s.stage != Sleeper::Stage::Built) {
@@ -262,6 +261,7 @@ void ProjectLink::sleepSlots(const std::function<void(const FrozenPub&, Ticks, T
 
 // A Reset (New / Open), another engine: what sleeps is gone with it.
 void ProjectLink::clearSleepers() {
+  forgetAutoSleep();  // AF.3
   if (sleep_->all.empty()) return;
   auto all = std::exchange(sleep_->all, {});
   for (auto& [id, s] : all) giveSleeper(s);
@@ -279,11 +279,11 @@ void ProjectLink::sleepOnChange() {
     if (s.stage == Sleeper::Stage::None) continue;
     const doc::Track* t = doc::findTrackPtr(*current_, s.track);
     if (t == nullptr) {
-      wakeSleeper(s, true, "deleted");
+      wakeSleeper(s, true, "deleted", SleepEnd::Woken);
       continue;
     }
-    if (s.unheard && !unheard(*current_, *t)) {
-      wakeSleeper(s, true, "heard again");
+    if (s.unheard && !trackUnheard(*current_, *t)) {
+      wakeSleeper(s, true, "heard again", SleepEnd::Edited);
       continue;
     }
     if (!ix) ix.emplace(*current_);
@@ -291,7 +291,7 @@ void ProjectLink::sleepOnChange() {
     FreezeSource source;
     const std::optional<doc::Project> d = sleepDocument(current_, s.track, *ix, source);
     if (d && s.document && sameRenderDocument(*s.document, *d)) s.source = std::move(source);
-    else wakeSleeper(s, true, "edited");
+    else wakeSleeper(s, true, "edited", SleepEnd::Edited);
   }
 }
 
@@ -398,9 +398,9 @@ void ProjectLink::pumpSleep() {
     const doc::Track* t = doc::findTrackPtr(*current_, s.track);
     if (looked && s.want) {
       const auto it = why.find(id);
-      const bool silent = t != nullptr && unheard(*current_, *t);
+      const bool silent = t != nullptr && trackUnheard(*current_, *t);
       const uint32_t w = it == why.end() ? kNone : silent ? it->second.first & kNeverReasons : it->second.first;
-      if (w != 0) wakeSleeper(s, (w & ~kCalmReasons) != 0, it == why.end() ? "not a track that plays" : textOf(w));
+      if (w != 0) wakeSleeper(s, (w & ~kCalmReasons) != 0, it == why.end() ? "not a track that plays" : textOf(w), SleepEnd::Woken);
       else if (s.stage == Stage::None && !s.waking && now >= s.notBefore) {
         s.unheard = silent && it->second.first != 0;
         s.calmWindows = it->second.second;
@@ -423,7 +423,7 @@ void ProjectLink::pumpSleep() {
         rq.unheard = s.unheard;
         rq.from = s.loop.start;
         rq.to = s.loop.end;
-        rq.cacheDir = freezeCacheDir();
+        rq.dir = sleepDir();
         rq.projectDir = ctx_ != nullptr ? ctx_->projectDir() : cfg_.projectDir;
         s.stage = Stage::Rendering;
         freeze_->requestSleepRender(std::move(rq));
@@ -512,7 +512,11 @@ void ProjectLink::pumpSleep() {
       }
     }
   }
-  freeze_->holdSleepRenders(waking);
+  freeze_->holdSleepRenders(waking || backgroundHold_ || recordingActive());
+  if (sleepClearing_ && std::all_of(sleep_->all.begin(), sleep_->all.end(), [](const auto& x) { return x.second.stage == Stage::None; })) {
+    sleepClearing_ = false;  // AF.3: what played a render has given it back
+    freeze_->tidySleepRenders(sleepDir(), true);
+  }
 }
 
 // ---- The compile path ----------------------------------------------------------------------------------------------------

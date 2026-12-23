@@ -64,6 +64,7 @@ Result<std::unique_ptr<ProjectTab>> ProjectTab::create(const AppServices& app, u
     lc.sampleRate = audio.sampleRate;
     lc.blockFrames = deviceImageBlock(audio.bufferFrames);  // PX.8 (the device manager follows the stream's buffer)
     lc.freeze = true;  // FZ.2: frozen tracks play their renders
+    lc.sleepDir = flattenedDir();  // AF.3
     // BR.S / PB.8: an added plugin's block is painted ("Loading …") before the plugin loads; a project's plugins load
     // after it opened, one per frame.
     lc.deferPluginCreate = true;
@@ -101,6 +102,7 @@ Result<std::unique_ptr<ProjectTab>> ProjectTab::create(const AppServices& app, u
   if (t->link_) {  // VP.4b: the live plugin states at the export's start; its instances made on this (main) thread
     ProjectLink* lk = t->link_.get();
     t->export_->setPlugins([lk] { return lk->capturePluginStates(); }, &lk->pluginMainThread());
+    t->export_->onRunning = [lk](bool on) { lk->holdBackgroundRenders(on); };  // AF.3
   }
   ctx.setExportPort(t->export_.get());
   ctx.setFileDialogs(app.dialogs);

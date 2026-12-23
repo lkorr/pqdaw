@@ -968,6 +968,30 @@ TEST_CASE("manager: the stream keeps running while the app is in the foreground;
   CHECK(advances(*link));
 }
 
+TEST_CASE("manager (AF.3): Flatten heavy tracks is off without a settings file, reaches the link at once, and is there again after a restart") {
+  FakeHardware hw;
+  const fs::path dir = tempDir("flatten");
+  const std::string path = (dir / "settings.json").string();
+  auto link = makeLink(48000.0, 50.0f);
+  {
+    AudioDeviceManager m(*link, AudioSettings{}, hw.hooks(path));
+    CHECK_FALSE(link->autoSleep().on);
+    CHECK(link->autoSleep() == ProjectLink::AutoSleep{});
+    m.setFlatten({true, 3.5f, 60.0f, 0.5f});
+    CHECK(link->autoSleep() == ProjectLink::AutoSleep{true, 3.5f, 60.0f, 512ull << 20});
+    CHECK(m.liveLoad() < 0.0);
+    m.setFlatten({false, 3.5f, 60.0f, 0.5f});
+    CHECK_FALSE(link->autoSleep().on);
+    m.setFlatten({true, 3.5f, 60.0f, 0.5f});
+  }
+  AudioDeviceManager again(*link, AudioSettings{}, hw.hooks(path));
+  CHECK(again.flatten() == views::FlattenPrefs{true, 3.5f, 60.0f, 0.5f});
+  CHECK(link->autoSleep().on);
+  // By hand, out of range.
+  REQUIRE(saveFlattenPrefs(path, {true, 1000.0f, 0.0f, -1.0f}).ok());
+  CHECK(loadFlattenPrefs(path) == views::FlattenPrefs{true, views::FlattenPrefs::kTrackMax, views::FlattenPrefs::kProjectMin, views::FlattenPrefs::kDiskMin});
+}
+
 // KB.3: the user's "after the DAW stops for a few seconds, playing the keyboard shows no audio in the mixer". The views
 // poll the link's meters only while live() and stop once the engine sleeps; only the transport re-armed them. Through the
 // real link + AudioOutput on the fake device's real-time thread: the poll the views make (read, then live()) stops; a
