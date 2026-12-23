@@ -29,7 +29,7 @@ BandHistory::Kept* BandHistory::kept(doc::DeviceId band) noexcept {
 }
 
 void BandHistory::release(Kept& k) {
-  if (k.feed != nullptr) k.feed->release(devices::kWantScope);
+  if (k.feed != nullptr) k.feed->release(devices::kWantScope | devices::kWantSteady);
   k.feed = nullptr;
   k.runs = false, k.column = -1, k.sum = 0.0, k.n = 0;
   k.share = 0.0f;
@@ -111,7 +111,7 @@ bool BandHistory::read(Kept& k) {
   devices::SpectrumFeed* f = ctx_.analysisFeed(k.band.share, path);
   if (f != k.feed) {  // the first time, or the engine made another tap
     release(k);
-    if (f != nullptr) f->acquire(devices::kWantScope);
+    if (f != nullptr) f->acquire(devices::kWantScope | devices::kWantSteady);
     k.feed = f;
     bool settled = true;
     if (f != nullptr) k.next = f->scopeEnd(settled);

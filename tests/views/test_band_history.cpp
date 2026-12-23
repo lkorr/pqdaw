@@ -3,6 +3,7 @@
 // the sound that is there, which is `late` frames older than the beat.
 //   place      for a latency, none and a Track Delay ahead of time: every column of a loop holds what the band did to the sound
 //              of that column, over the loop's end too; before anything was played, and past the loop, nothing is known
+//   rest       a band that had nothing to do for so long that its feed rests: what it does next is where that is heard
 //   tempo      a tempo that changes in between moves nothing
 //   standing   a transport that stands still keeps nothing; what is heard then is now()
 //   again      a second pass replaces the first; the gain is the one the band had while it played
@@ -108,7 +109,9 @@ struct Played {
       devices::SpectrumFeed* f = ctx.analysisFeed(share_, doc::tapPath(doc::ElementTap::Signal, doc::kBandShareOutput));
       REQUIRE(f != nullptr);
       bool settled = false;
-      for (int k = 0; k < 2000 && ring->wanted() && f->scopeEnd(settled) < static_cast<uint64_t>(frame); ++k) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+      while (ring->wanted() && f->scopeEnd(settled) < static_cast<uint64_t>(frame) && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      if (ring->wanted()) REQUIRE(f->scopeEnd(settled) >= static_cast<uint64_t>(frame));  // (all of it, also while the feed rests)
       (void)h.poll();
     }
     beats.resize(static_cast<size_t>(frame));
@@ -171,6 +174,19 @@ TEST_CASE("VS.11 band history: while it plays, what comes just after the last re
   CHECK(std::isnan(x.at(0.5)));
   x.port.stop();
   CHECK(x.at(1.5) == before);
+}
+
+TEST_CASE("VS.11 band history: after a long rest what the band does is still kept where it is heard, whatever the latency before the tap") {
+  for (const int64_t late : {int64_t{0}, int64_t{12000}, int64_t{-12000}}) {
+    CAPTURE(late);
+    Played x;
+    x.share = [](double beat) { return beat >= 7.0 && beat < 7.4 ? 1.0 : 0.0; };  // (3.5 s: the feed rests after 2.2)
+    x.follow();
+    x.run(4096 * 52, late, true, 4096);  // … to beat 8.8
+    for (const double beat : {7.05, 7.2, 7.35}) CHECK(x.at(beat) == doctest::Approx(-12.0).epsilon(0.01));
+    for (double beat = 0.05; beat < 8.2; beat += 0.1)
+      if (beat < 6.95 || beat > 7.45) CHECK(std::isnan(x.at(beat)));
+  }
 }
 
 TEST_CASE("VS.11 band history: a tempo that changes on the way moves nothing") {
