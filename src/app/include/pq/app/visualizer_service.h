@@ -74,6 +74,7 @@ public:
   ~VisualizerService() override;
 
   void look(bool on) override;
+  bool looking() const noexcept { return looking_; }  // UI thread
   std::span<const views::VisualizerSource> sources() override;
   dsp::PrintStore& prints() override { return store_; }
   const dsp::SourceColumn* newest(uint32_t source) override;

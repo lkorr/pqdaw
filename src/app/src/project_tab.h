@@ -89,6 +89,10 @@ public:
 
   void onEvent(int32_t code);  // a (tab) code of shell_events.h but kRunOnUi
   void framePresented();       // after each frame of this tab: the next pending plugin, the autosave policy, the faces
+  // TB.4: the window shows another tab from now on / this one again (ProjectLink::park, unpark: the order around
+  // AudioOutput::swapEngine is theirs). What looks at the sound stops; the autosave goes on.
+  void park(std::function<void()> released);
+  void unpark();
   void engineRateChanged();    // the engine was rebuilt at another rate: what plays or measures beside it follows
   // The autosave ends: `clean` (the user let it go, or nothing differs from the saved file) deletes what was written;
   // otherwise it stays for the recovery at the next start.
@@ -134,6 +138,7 @@ private:
   bool pluginPollArmed_ = false;         // VP.4: the kPluginPoll timer is armed
   PluginWake pluginWake_;                // AU.2: at most one kPluginPump event queued
   bool connected_ = false;
+  bool visualizerLooked_ = false;        // TB.4: its window was open when the tab was parked
 };
 
 }  // namespace pq::app

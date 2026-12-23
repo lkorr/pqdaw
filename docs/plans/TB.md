@@ -45,7 +45,8 @@ then units compile in the background as today.
 3. `output.swapEngine(new)`: asynchronous, the UI does not wait.
 4. MIDI target, MTS-ESP, input use, watchdog unchanged; old tab's plugin windows hidden, new tab's shown.
 5. `WindowApp::ui` = new tree: `setViewport`, `invalidateAll`, cursor, text input state, window title.
-6. `old.link.park()`, `new.link.unpark()`.
+6. `old.link.park()`. As built (TB.4): `new.link.unpark()` comes BEFORE step 3: its tail run must have ended when the
+   audio thread takes the engine.
 
 ### The engine swap (new; the riskiest piece)
 Today's only way is `close()` (AO:126, blocks) → `rebind()` (AO:134) → `reconfigure()`: driver restart plus at least 0.25 s of

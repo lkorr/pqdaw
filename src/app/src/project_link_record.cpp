@@ -35,15 +35,31 @@ std::string envUtf8(const wchar_t* name) {
   return genericUtf8Of(std::filesystem::path(std::wstring(buf, n)));
 }
 
-// This process's unsaved-recordings folder (one per run).
-const std::string& sessionName() {
-  static const std::string name = [] {
-    char b[64];
-    std::snprintf(b, sizeof b, "%lu-%lld", static_cast<unsigned long>(GetCurrentProcessId()),
-                  static_cast<long long>(std::time(nullptr)));
-    return std::string(b);
-  }();
-  return name;
+// This run's session folders of unsaved recordings, "<pid>-<unix time>", one per link that records (TB.4: two open
+// projects must never share one: discarding the one would delete the other's takes). The k-th is named k seconds after
+// the first: the name keeps its form, and no two are the same.
+struct RunSessions {
+  const int64_t base = static_cast<int64_t>(std::time(nullptr));
+  std::atomic<int64_t> count{0};
+};
+RunSessions& runSessions() {
+  static RunSessions s;
+  return s;
+}
+
+std::string newSessionName() {
+  RunSessions& s = runSessions();
+  char b[64];
+  std::snprintf(b, sizeof b, "%lu-%lld", static_cast<unsigned long>(GetCurrentProcessId()),
+                static_cast<long long>(s.base + s.count.fetch_add(1, std::memory_order_acq_rel)));
+  return b;
+}
+
+// processAlive, and every session of this run for certain (whatever the clock did since the process began).
+bool sessionAlive(uint32_t pid, int64_t started) {
+  const RunSessions& s = runSessions();
+  if (pid == GetCurrentProcessId() && started >= s.base && started < s.base + s.count.load(std::memory_order_acquire)) return true;
+  return processAlive(pid, started);
 }
 
 // A file-name-safe version of a track name.
@@ -95,7 +111,8 @@ std::string ProjectLink::unsavedRoot() const {
 
 std::string ProjectLink::unsavedBase() const {
   if (!cfg_.unsavedDir.empty()) return unsavedRoot();
-  return genericUtf8Of(pathFromUtf8(unsavedRoot()) / sessionName());
+  if (session_.empty()) session_ = newSessionName();
+  return genericUtf8Of(pathFromUtf8(unsavedRoot()) / session_);
 }
 
 std::string ProjectLink::freshUnsavedDir() {  // UI thread
@@ -125,8 +142,9 @@ uint64_t ProjectLink::discardUnsavedRecordings(const std::string& dir) {  // UI 
 
 std::vector<views::ViewContext::StaleRecordings> ProjectLink::staleRecordings() const {  // UI thread
   std::vector<views::ViewContext::StaleRecordings> out;
-  (void)sweepStaleUnsaved(pathFromUtf8(unsavedRoot()), sessionName());  // AU.app M5: dead sessions holding only caches
-  for (const StaleUnsavedSession& s : findStaleUnsaved(pathFromUtf8(unsavedRoot()), sessionName())) {
+  // AU.app M5: dead sessions holding only caches. TB.4: this run's, of every open project, are alive (sessionAlive).
+  (void)sweepStaleUnsaved(pathFromUtf8(unsavedRoot()), {}, sessionAlive);
+  for (const StaleUnsavedSession& s : findStaleUnsaved(pathFromUtf8(unsavedRoot()), {}, sessionAlive)) {
     views::ViewContext::StaleRecordings r;
     r.dir = genericUtf8Of(s.dir);
     for (const std::filesystem::path& w : s.wavs) r.files.push_back(genericUtf8Of(w));
@@ -158,9 +176,8 @@ bool ProjectLink::discardStaleRecordings(const std::string& dir) {  // UI thread
   unsigned long pid = 0;
   long long started = 0;
   char tail = 0;
-  if (name == sessionName() || std::sscanf(name.c_str(), "%lu-%lld%c", &pid, &started, &tail) != 2 ||
-      processAlive(static_cast<uint32_t>(pid), started))
-    return false;  // this run's, not a session folder, or its run is still going
+  if (std::sscanf(name.c_str(), "%lu-%lld%c", &pid, &started, &tail) != 2 || sessionAlive(static_cast<uint32_t>(pid), started))
+    return false;  // not a session folder, or its run is still going (this one's too)
   std::string why;
   const uint64_t n = removeUnsavedFolder(d, root, &why);
   if (!why.empty()) setError("unsaved recordings: " + why);

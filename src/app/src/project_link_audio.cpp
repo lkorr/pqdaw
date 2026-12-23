@@ -688,8 +688,9 @@ void ProjectLink::convMain() {
     {
       std::unique_lock lock(convMutex_);
       auto ready = [&] { return convQuit_ || (!convJobs_.empty() && !convHold_); };
-      if (convWaiting_.empty()) convCv_.wait(lock, ready);
-      else convCv_.wait_for(lock, delay, ready);
+      if (!convWaiting_.empty() && !convParked_) convCv_.wait_for(lock, delay, ready);
+      else convCv_.wait(lock, [&] { return ready() || (!convWaiting_.empty() && !convParked_); });
+      workerWakeups_.fetch_add(1, std::memory_order_relaxed);
       if (convQuit_) return;
       if (!convJobs_.empty() && !convHold_) {
         job = std::move(convJobs_.front());
