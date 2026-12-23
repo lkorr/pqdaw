@@ -47,10 +47,10 @@ struct Hits : Rig {
     test_blocks::dispatchEdit(store, ops::setDeviceSetting(*store.current(), dv, "frames", frames));
   }
   DeviceId eq(TrackId t) {
-    const auto r = ops::ensurePaintEq(*store.current(), store.ids(), PaintTarget{t});
-    REQUIRE(r.ok());
-    dispatch(r->command);
-    return r->devices.at(0);
+    const auto made = ops::ensurePaintEq(*store.current(), store.ids(), PaintTarget{t});
+    REQUIRE(made.ok());
+    dispatch(made->command);
+    return made->devices.at(0);
   }
   // The window over the song as it is; from here on it is its document that is edited.
   void open() {
@@ -75,8 +75,8 @@ struct Hits : Rig {
     d->advance(0.3);
   }
   ui::Vec2 point(double beat) const {
-    const ui::IRect r = w->print().plotRect();
-    return {static_cast<float>(r.x + beat / 8.0 * r.w), w->print().yOfRow(dsp::sourceRowOf(static_cast<float>(kHz[kTone])))};
+    const ui::IRect plot = w->print().plotRect();
+    return {static_cast<float>(plot.x + beat / 8.0 * plot.w), w->print().yOfRow(dsp::sourceRowOf(static_cast<float>(kHz[kTone])))};
   }
   void playAll() {
     link->play(0);

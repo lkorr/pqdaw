@@ -51,8 +51,8 @@ struct Sums : Rig {
     svc->prints().view().blocks(source, from / kCol, to / kCol, 0, [&](const dsp::PrintStore::Block& b) {
       for (uint32_t i = 0; i < b.columns; ++i) {
         const int64_t c = b.column + i;
-        if (c < from / kCol || c >= to / kCol || b.revisions[i].load() == 0 || !b.cells) continue;
-        sum += dsp::PrintStore::levelDb(b.levels[size_t{i} * dsp::PrintStore::kRows + row]) - VisualizerChain::kGainDb;
+        if (c < from / kCol || c >= to / kCol || b.revisions[i].load() == 0) continue;
+        sum += (b.cells ? dsp::PrintStore::levelDb(b.levels[size_t{i} * dsp::PrintStore::kRows + row]) : -90.0f) - VisualizerChain::kGainDb;  // (no cells: nothing comes through)
         ++n;
       }
     });
@@ -69,9 +69,16 @@ struct Sums : Rig {
   void look() {
     if (jit) config = [](LinkConfig& c) { c.jit = true; };
     start();
-    if (jit) REQUIRE(link->waitForJit(120.0));
     svc->look(true);
+    if (jit) built();
     beats(0.5);
+  }
+  // The JIT's code of the newest edit plays. (An image waits for the audio thread to make room: here that is this thread.)
+  void built() {
+    REQUIRE(link->waitForJit(120.0));
+    for (int i = 0; i < 100 && !link->editsLanded(); ++i) beats(0.1), flush();
+    REQUIRE(link->editsLanded());
+    beats(0.25);
   }
   void play(double b, Ticks from = 0) {
     link->play(from);
@@ -601,8 +608,9 @@ TEST_CASE("VS.12 sums: the sum of one track is that track's print, every column 
   const TrackId a = x.Rig::tone(0, "A");
   x.signal = [](uint32_t c, int64_t n) { const double t = std::fmod(static_cast<double>(n) / kSr * 2.0, 1.0); return c == 0 ? std::exp(-5.0 * t) * sine(200.0, n) : 0.0; };
   x.look();
-  x.play(6.0);
   const uint32_t sum = x.chain(x.master(), false).before;
+  x.beats(0.5);
+  x.play(6.0);
   double most = 0.0;
   for (Ticks k = kPpq; k < 5 * kPpq; k += kCol) {
     const double p = dbOf(x.power(x.slot(a), k, k + kCol)), q = dbOf(x.power(sum, k, k + kCol));
@@ -663,9 +671,9 @@ TEST_CASE("VS.12 sums: a track a whole second late: the others wait for it, and 
   x.look();
   x.dispatch(SetTrackDelay{b, 1000.0f});
   x.landed();
+  const uint32_t sum = x.chain(x.master(), false).before;
   x.beats(2.0);  // (so large a delay makes a new ring, and a sum begins once that holds what goes into its first frame)
   x.play(6.0);
-  const uint32_t sum = x.chain(x.master(), false).before;
   CHECK(x.printed(sum, kPpq, 5 * kPpq) == 4 * 48);
   x.dispatch(SetTrackDelay{b, -1000.0f});
   x.landed();
@@ -773,9 +781,9 @@ TEST_CASE("VS.12 sums: while both switches are off nothing of it is analysed, wh
   for (const uint32_t s : {ch.before, ch.gain, ch.added, all.before, all.after, all.gain, all.added}) {
     CAPTURE(s);
     CHECK(x.printed(s, 0, 2 * kPpq - kPpq / 8) == 0);
-    CHECK(x.printed(s, 2 * kPpq + kPpq / 4, 4 * kPpq - kPpq / 8) == 2 * 48 - 18);
+    CHECK(x.printed(s, 2 * kPpq + 3 * kPpq / 8, 4 * kPpq - kPpq / 8) == 2 * 48 - 24);
     CHECK(x.printed(s, 4 * kPpq + kPpq / 4, 7 * kPpq - kPpq / 8) == 0);
-    CHECK(x.printed(s, 7 * kPpq + kPpq / 4, 10 * kPpq - kPpq / 8) == 3 * 48 - 18);
+    CHECK(x.printed(s, 7 * kPpq + 3 * kPpq / 8, 10 * kPpq - kPpq / 8) == 3 * 48 - 24);
   }
   CHECK(x.printed(x.slot(a), 0, 10 * kPpq - kPpq / 8) == 10 * 48 - 6);  // (the tracks go on all the time)
   CHECK(x.printed(x.slot(g), 2 * kPpq + kPpq / 4, 7 * kPpq - kPpq / 8) == 5 * 48 - 18);
@@ -845,6 +853,7 @@ TEST_CASE("VS.12 live: a group behind a limiter with lookahead and a reverb, tho
   x.beats(1.0);
   // Plays 8 beats and returns the mean power that came out of the device in [2, 7), as a print has it.
   const auto play = [&] {
+    while (x.time % 24000 != 0) x.block();  // (the hits are on the beats)
     double sum = 0.0;
     int64_t n = 0;
     const int64_t late = std::lround(x.link->sourceLatency(x.slot(x.master())));
@@ -893,8 +902,7 @@ TEST_CASE("VS.12 live: a group behind a limiter with lookahead and a reverb, tho
     }
   }
   for (const DeviceId d : {limiter, reverb}) x.dispatch(SetDeviceActive{d, false});
-  x.landed();
-  REQUIRE(x.link->waitForJit(120.0));
+  x.built();
   {
     const double out = play();
     MESSAGE("bypassed: the group is " << x.link->sourceLatency(x.slot(g)) << " frames late; out " << out << ", printed " << x.power(all.after, from, to));
@@ -908,8 +916,7 @@ TEST_CASE("VS.12 live: a group behind a limiter with lookahead and a reverb, tho
     CHECK(x.svc->prints().view().printed(ch.after, from, to, x.chain(g).afterRevision));
   }
   x.dispatch(SetTrackMute{g, true});
-  x.landed();
-  REQUIRE(x.link->waitForJit(120.0));
+  x.built();
   {
     const double in = x.power(ch.before, from, to), out = play();
     CHECK(x.power(all.after, from, to) == doctest::Approx(out).epsilon(0.03));

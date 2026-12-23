@@ -245,9 +245,6 @@ TEST_CASE("VS.3 service: a track asleep prints silence, from the start or after 
       for (int k = 3; k < 7; ++k) most = std::max(most, x.all(t, note - k * dsp::PrintStore::kColumnTicks, note - (k - 1) * dsp::PrintStore::kColumnTicks));
       return most;
     };
-    MESSAGE("TMP columns before: " << x.all(later, 8 * kPpq - dsp::PrintStore::kColumnTicks, 8 * kPpq) << " " << x.all(later, 8 * kPpq - 2 * dsp::PrintStore::kColumnTicks, 8 * kPpq - dsp::PrintStore::kColumnTicks) << " earlier "
-            << trace(later, 8 * kPpq) << "; twice " << x.all(twice, 10 * kPpq - dsp::PrintStore::kColumnTicks, 10 * kPpq) << " " << x.all(twice, 10 * kPpq - 2 * dsp::PrintStore::kColumnTicks, 10 * kPpq - dsp::PrintStore::kColumnTicks) << " earlier "
-            << trace(twice, 10 * kPpq) << "; half " << begins(later, 8 * kPpq) << " " << begins(twice, 10 * kPpq));
     CHECK(trace(later, 8 * kPpq) < 1e-3);
     CHECK(trace(twice, 10 * kPpq) < 1e-3);
     const double first = begins(later, 8 * kPpq);
