@@ -1420,7 +1420,7 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **VS.0 👁 PQ Meter's working tree: constant-speed scrolling, the waterfall on the GPU, slices by time, analysis step cap; frame times before / after**
 - [x] **VS.1 Live taps per track, one analyser per source, the timeline print** (after BR22.F)
 - [x] **VS.2 👁 The window: sources in their colours, stereo image over spectrogram, the source rule, stopped = the start marker's picture**
-- [ ] **VS.3 👁 Highlight a region: share per track; Print Song** *(highlight, widths and the Response card merged 2026-12-22; Print Song is next)*
+- [x] **VS.3 👁 Highlight a region: share per track** *(merged 3e3c2146c with accurate widths and the Response card; Print Song dropped by the user 2026-12-22)*
 - [ ] **VS.4 👁 EQ line mode: static bands on a spawned EQ, the picture follows at once**
 - [ ] **VS.5 👁 EQ brush mode: painted area → bells with frequency / gain / Q automation, strokes stay editable**
 - [ ] **VS.6 Multiband Compressor module**

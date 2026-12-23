@@ -87,7 +87,7 @@ Source, READ ONLY: `C:\Users\Luke\Desktop\programming\pq meter` (uncommitted: `g
 - Drag = freehand loop, Shift+drag = box, in either view. Readout at the region: Hz range, note names, per source its share in
   % and its dB below the loudest; live while playing (stereo image: the last second). Hover a row: that source alone lit; click:
   select the track and show only it. The start marker goes to the highlight's left edge.
-- Print Song: one offline pass with every source bus captured (EX.1 `BusCapture`), cancellable, below normal priority; prints
+- DROPPED by the user 2026-12-22 (don't offer it again; the spectrogram fills by playing): Print Song: one offline pass with every source bus captured (EX.1 `BusCapture`), cancellable, below normal priority; prints
   only what is missing or outdated. The painting tasks need it: you can only paint what you see.
 
 ## VS.4 👁 EQ: line mode
@@ -208,7 +208,7 @@ Source, READ ONLY: `C:\Users\Luke\Desktop\programming\pq meter` (uncommitted: `g
 - Later, as a third setting, perhaps: Spectral (VS.8's engine), hundreds of narrow bands that place themselves.
 
 ## Order and lanes
-**2026-12-22 evening: VS.3 with the stereo image's response → Print Song → VS.4 → VS.5 → VS.10 → VS.11. The rest waits.**
+**2026-12-22 evening: VS.3 with the stereo image's response (merged) → VS.4 with VS.4b → VS.5 → VS.10 → VS.11. The rest waits.**
 VS.0 alone now. VS.1 once BR22.F's `tap_activity.h` is on main (both change the tap ring, `project_program`, `analysis`). Then VS.2 → VS.3 → VS.4 →
 VS.5 on one lane; VS.6 and VS.8 → VS.7 and VS.9 on the other, after VS.0. The first lane goes
 first whenever only one worker fits the machine; two at most.
