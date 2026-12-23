@@ -157,6 +157,8 @@ private:
   bool gestureInView() const noexcept;
   void markTimeDirty();
   void readPointer();
+  // A run of the wheel that moves the view goes on with that: a line or a band that comes by under the pointer is not what it means.
+  bool wheelsOn(const ui::PointerEvent& e) const noexcept;
   bool lookLift();                                            // true: lift_ is another one
   void lifted();                                              // lift_ is another one
   void paintLift(ui::PaintContext& ctx, const ui::IRect& in);  // its line
@@ -200,6 +202,8 @@ private:
   PlotTool* holder_ = nullptr;  // whose press it is (tool_, highlight_)
   ui::PointerButton held_ = ui::PointerButton::None;  // and with which button
   bool over_ = false;           // its gesture was cancelled: the rest of the press is nobody's
+  std::optional<ui::Vec2> wheeledAt_;  // the wheel moved the view there last, with these keys
+  ui::Mods wheeledBy_ = ui::mod::kNone;
   bool heldView_ = false;
   bool marked_ = false;         // setMarks
   std::vector<ui::Vec2> outline_;

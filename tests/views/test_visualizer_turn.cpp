@@ -829,6 +829,226 @@ TEST_CASE("visualizer turn: Esc while the right button has just taken the flat p
   }
 }
 
+TEST_CASE("visualizer turn: while it is moved by hand nothing is pointed at, and the pointer says so") {
+  Turned s;
+  s.two();
+  s.show(4, 12);
+  s.alone("Pad");
+  for (const char* view : {"flat", "turned"})
+    for (const PlotMode tool : {PlotMode::Find, PlotMode::EqLine, PlotMode::EqBrush})
+      for (const bool shift : {false, true}) {
+        CAPTURE(std::string(view)); CAPTURE(static_cast<int>(tool)); CAPTURE(shift);
+        s.to(view);
+        s.hold(tool);
+        const auto told = [&] { return view[0] == 'f' ? s.w->print().pointerLines().size() : s.turn().pointerLines().size(); };
+        const Vec2 a = s.middle(), b{a.x + 70.0f, a.y + 20.0f};
+        const PointerButton by = shift ? PointerButton::Right : PointerButton::Middle;
+        const Mods m = shift ? mod::kShift : mod::kNone;
+        s.d.move(a), s.d.advance(0.05);
+        CHECK(told() > 0);
+        s.d.down(a, by, m);
+        for (int i = 1; i <= 7; ++i) s.d.move({a.x + 10.0f * static_cast<float>(i), a.y + 20.0f * static_cast<float>(i) / 7.0f}, m), s.d.advance(0.02);
+        CHECK(told() == 0);  // (it would stay behind at the press, or run along with the picture)
+        CHECK(s.d.tree().cursor() == Cursor::Move);
+        s.d.up(b, by, m);
+        s.d.move({b.x + 1.0f, b.y}), s.d.advance(0.05);
+        CHECK(told() > 0);
+      }
+  // Turned out of Flat the same, with a tool in hand.
+  s.to("flat");
+  s.hold(PlotMode::EqLine);
+  const Vec2 a = s.middle();
+  s.d.down(a, PointerButton::Right), s.d.move({a.x - 30.0f, a.y - 30.0f});
+  REQUIRE(s.turn().on());
+  CHECK(s.d.tree().cursor() == Cursor::Move);
+  s.d.up({a.x - 30.0f, a.y - 30.0f}, PointerButton::Right);
+}
+
+TEST_CASE("visualizer turn: Esc in a drag that moves it ends that drag alone") {
+  Turned s;
+  s.two();
+  s.show(4, 12);
+  s.alone("Pad");
+  for (const char* view : {"flat", "turned"}) {
+    CAPTURE(std::string(view));
+    s.to(view);
+    s.hold(PlotMode::EqLine);
+    const Vec2 a = s.middle();
+    s.d.down(a, PointerButton::Right, mod::kShift), s.d.move({a.x + 40.0f, a.y}, mod::kShift);
+    s.d.press({key::kEscape, mod::kNone});
+    REQUIRE(visualizerOpen(*s.from));
+    CHECK(s.w->tools().mode() == PlotMode::EqLine);
+    const double origin = s.w->print().originTick();
+    const cam3d::Pose at = s.turn().pose();
+    s.d.move({a.x - 90.0f, a.y}, mod::kShift), s.d.up({a.x - 90.0f, a.y}, PointerButton::Right, mod::kShift);
+    CHECK(s.w->print().originTick() == origin);
+    CHECK(s.turn().pose() == at);
+  }
+}
+
+TEST_CASE("visualizer turn: what the wheel brings under the pointer is not what the wheel means") {
+  Turned s;
+  s.two();
+  s.show(4, 12);
+  s.alone("Pad");
+  const doc::DeviceId id = s.bell("Pad", 1000.0, -12.0);
+  s.w->print().setRows(40.0, 240.0);
+  s.settle();
+  // Scrolled in frequency: the selected band comes by.
+  for (const char* view : {"turned", "front"}) {
+    CAPTURE(std::string(view));
+    s.w->print().setRows(40.0, 240.0);
+    s.to(view);
+    s.d.click(*s.turn().nodeOf(id));
+    s.settle(0.1);
+    REQUIRE(s.w->lines().selected() == id);
+    const size_t steps = s.steps();
+    const double row = s.w->print().row0();
+    s.w->print().scrollRowsByPx(3.0 * 48.0);
+    s.settle(0.1);
+    const Vec2 there = *s.turn().nodeOf(id);  // where it will be after three notches
+    const double moved = s.w->print().row0() - row;
+    s.w->print().setRows(row, row + 200.0);
+    s.settle(0.1);
+    s.d.move(there);
+    for (int i = 0; i < 6; ++i) s.d.wheel(there, 1.0f, 0.0f, mod::kAlt), s.settle(0.02);
+    CHECK(s.steps() == steps);
+    CHECK(s.w->print().row0() == doctest::Approx(row + 2.0 * moved));
+  }
+  // Flat, a line of EQ Line.
+  s.to("flat");
+  s.hold(PlotMode::EqLine);
+  s.w->print().setRows(40.0, 240.0);
+  s.settle(0.1);
+  const size_t steps = s.steps();
+  const auto y = [&] { return s.flatAt(6.0 * static_cast<double>(kBar), 1000.0).y; };
+  const Vec2 at{s.middle().x, y() + 3.0f * 48.0f * s.d.tree().scale()};
+  s.d.move(at);
+  for (int i = 0; i < 3; ++i) s.d.wheel(at, 1.0f);
+  REQUIRE(std::fabs(y() - at.y) < 2.0f);
+  const double row = s.w->print().row0();
+  s.d.wheel(at, 1.0f);
+  CHECK(s.steps() == steps);
+  CHECK(s.w->print().row0() > row + 1.0);
+  // Gone to it with the pointer it is the line's width.
+  const Vec2 line{at.x + 30.0f, y()};
+  s.d.move(line);
+  s.d.wheel(line, 1.0f);
+  CHECK(s.steps() == steps + 1);
+}
+
+TEST_CASE("visualizer turn: the wheel does nothing under a button that is pressed to turn it") {
+  Turned s;
+  s.two();
+  s.show(4, 12);
+  s.alone("Pad");
+  const doc::DeviceId id = s.bell("Pad", 1000.0, -12.0);
+  s.to("turned");
+  const Vec2 at = *s.turn().nodeOf(id), aside{at.x + 80.0f, at.y - 60.0f};
+  s.d.click(at);
+  REQUIRE(s.w->lines().selected() == id);
+  const size_t steps = s.steps();
+  const cam3d::Pose was = s.turn().pose();
+  s.d.down(aside, PointerButton::Right);
+  s.d.wheel(aside, 1.0f);
+  CHECK(s.turn().pose() == was);
+  s.d.wheel(at, 1.0f);  // over the selected band
+  s.d.move({aside.x + 30.0f, aside.y});
+  if (const auto now = s.turn().nodeOf(id)) s.d.wheel(*now, 1.0f);
+  s.d.up({aside.x + 30.0f, aside.y}, PointerButton::Right);
+  CHECK(s.steps() == steps);
+}
+
+TEST_CASE("visualizer turn: close by it turns about where it was taken, over the land and beside it too") {
+  Turned s;
+  s.two();
+  s.show(4, 12);
+  const IRect r = s.w->print().rect();
+  const auto in = [&](float x, float y) { return Vec2{static_cast<float>(r.x) + x * static_cast<float>(r.w), static_cast<float>(r.y) + y * static_cast<float>(r.h)}; };
+  const auto land = [&] {  // what the land fills (TurnView::turnedRect)
+    const Rect all = s.turn().rect().toRect();
+    return Rect{all.x0 + 34.0f, all.y0 + 16.0f, all.x1 - 34.0f, all.y1 - 26.0f};
+  };
+  for (const char* view : {"turned", "front"}) {
+    CAPTURE(std::string(view));
+    s.to(view);
+    const Vec2 mid = in(0.7f, 0.5f);
+    for (int i = 0; i < 12; ++i) s.d.wheel(mid, 1.0f);
+    s.settle(0.1);
+    REQUIRE(s.turn().pose().zoom > 4.0f);
+    int sky = 0;
+    for (const float y : {0.08f, 0.2f, 0.35f, 0.5f, 0.8f})
+      for (const float x : {0.3f, 0.7f}) {
+        const Vec2 at = in(x, y);
+        float F = 0.0f, H = 0.0f;
+        if (s.turn().ground().under(at) || !turn::onPlane(s.turn().projector(), at, 1.0f, F, H) || std::fabs(F) > 1.0f || std::fabs(H) > turn::kHeight) continue;
+        ++sky;
+        CAPTURE(x); CAPTURE(y);
+        // Ten degrees: what of the box is at the pointer runs nowhere.
+        s.d.down(at, PointerButton::Right);
+        float far = 0.0f;
+        for (int i = 1; i <= 12; ++i) {
+          s.d.move({at.x + 3.0f * static_cast<float>(i), at.y}), s.d.advance(0.02);
+          const Vec2 now = turn::projector(s.turn().pose(), s.w->print().plotRect().toRect(), land())(F, H, 1.0f);
+          far = std::max(far, std::hypot(now.x - at.x, now.y - at.y));
+        }
+        s.d.up({at.x + 36.0f, at.y}, PointerButton::Right);
+        CHECK(far < 1.0f);
+        s.to(view);
+        for (int i = 0; i < 12; ++i) s.d.wheel(mid, 1.0f);
+        s.settle(0.1);
+      }
+    if (view[0] == 'f') CHECK(sky > 3);
+  }
+}
+
+TEST_CASE("visualizer turn: moved aside it is not lost when the window gets another shape") {
+  Turned s(1100, 900);
+  s.two();
+  s.show(4, 12);
+  s.w->setGeometry({0.0f, 0.0f, 640.0f, 880.0f});
+  s.settle(0.2);
+  s.to("turned");
+  const Vec2 a = s.middle();
+  s.d.down(a, PointerButton::Middle), s.d.move({a.x + 900.0f, a.y - 900.0f}), s.d.up({a.x + 900.0f, a.y - 900.0f}, PointerButton::Middle);
+  for (const FloatingWindow::Geometry& to : {FloatingWindow::Geometry{0.0f, 0.0f, 1090.0f, 330.0f}, FloatingWindow::Geometry{0.0f, 0.0f, 640.0f, 880.0f}}) {
+    s.w->setGeometry(to);
+    s.settle(0.2);
+    const Rect all = s.turn().rect().toRect(), in{all.x0 + 34.0f, all.y0 + 16.0f, all.x1 - 34.0f, all.y1 - 26.0f};
+    Rect o{1e9f, 1e9f, -1e9f, -1e9f};
+    for (const float f : {-1.0f, 1.0f})
+      for (const float h : {-turn::kHeight, turn::kHeight})
+        for (const float t : {-1.0f, 1.0f}) {
+          const Vec2 c = s.turn().projector()(f, h, t);
+          o = {std::min(o.x0, c.x), std::min(o.y0, c.y), std::max(o.x1, c.x), std::max(o.y1, c.y)};
+        }
+    CHECK(std::min(o.x1, in.x1) - std::max(o.x0, in.x0) >= 0.33f * std::min(o.x1 - o.x0, in.x1 - in.x0));
+    CHECK(std::min(o.y1, in.y1) - std::max(o.y0, in.y0) >= 0.33f * std::min(o.y1 - o.y0, in.y1 - in.y0));
+  }
+  // Another shape while it is on its way to where 3D opens: that is where it arrives.
+  s.press("turned");
+  s.d.advance(0.1), s.d.advance(0.05);
+  s.w->setGeometry({0.0f, 0.0f, 1090.0f, 330.0f});
+  s.settle();
+  CHECK(s.turn().pose() == s.home());
+}
+
+TEST_CASE("visualizer turn: a touchpad's part of a notch sideways does not throw the song a beat on") {
+  Turned s;
+  s.two();
+  s.show(4, 12);
+  s.to("turned");
+  const Ticks was = s.ctx.startMarker();
+  for (int i = 0; i < 9; ++i) s.d.wheel(s.middle(), 0.0f, 0.1f), s.d.advance(0.02);
+  CHECK(s.ctx.startMarker() == was);
+  s.d.wheel(s.middle(), 0.0f, 0.1f);
+  s.settle();
+  const Ticks once = s.ctx.startMarker();
+  CHECK(once > was);
+  s.d.wheel(s.middle(), 0.0f, 1.0f);
+  CHECK(s.ctx.startMarker() - once == once - was);
+}
+
 TEST_CASE("visualizer window: at every width all is there and apart, and no button moves when one is pressed") {
   Turned s(1400, 640);
   s.two();
