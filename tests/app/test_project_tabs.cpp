@@ -445,9 +445,10 @@ TEST_CASE("TB.9 tabs: blocks copied in one tab are pasted in another, also after
   REQUIRE(a.app->tabCount() == 1);
   views::ViewContext& c = a.ctx();
   CHECK_FALSE(c.blockClipboardHere());
-  doc::TrackId into;
-  doc::forEachTrack(*c.doc(), [&](const doc::Track& x, const doc::Track*) { if (!into.valid() && x.kind == doc::TrackKind::Midi) into = x.id; });
-  REQUIRE(into.valid());
+  auto keys = doc::ops::createTrack(*c.doc(), c.store().ids(), doc::TrackKind::Midi);
+  REQUIRE(keys.ok());
+  REQUIRE(c.store().dispatch(keys->command).ok());
+  const doc::TrackId into = keys->tracks.at(0);
   const size_t before = doc::findTrackPtr(*c.doc(), into)->devices.size();
   auto e = c.pasteBlockClipboard([&](const doc::Project& p, const doc::DeviceSet& s) { return doc::ops::pasteBlocks(p, c.store().ids(), into, s.blocks, {}); });
   REQUIRE(e.ok());

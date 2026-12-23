@@ -53,6 +53,7 @@ TEST_CASE("carry (TB.9): samples are taken along with the path they have now, an
   DocumentStore to;
   for (const SampleRef& r : {sample(1, "D:/other/one.wav", 77), sample(2, "samples/same.wav", 11), sample(3, "E:/MOVED/Snare.wav", 0), sample(4, "D:/x/gone.wav", 33)})
     REQUIRE(to.dispatch(AddSample{r}).ok());
+  to.ids().reserveThrough(4);  // (as loading a project does)
   const std::vector<SampleResolution> here = {at(1, "D:/other/one.wav"), at(2, "C:/b/samples/same.wav"), at(3, "E:/MOVED/Snare.wav"), at(4, "")};
   const Result<AdoptedSamples> a = adoptSamples(*to.current(), to.ids(), c, here, "C:/b", noTake);
   REQUIRE(a.ok());
