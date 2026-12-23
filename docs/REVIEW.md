@@ -5031,8 +5031,8 @@ stripes), and the Display tab golden with the new rows. Not checked live.
   Ctrl+F4 closes the one shown. Moving the keyboard focus was on Ctrl+Tab and is on F6 / Shift+F6 now.
 - A project's folder or its project.pqd dropped on the window opens it, except on the browser, where a folder becomes a place.
 - With more than fit: the tabs shrink, then the wheel moves them and the arrow lists all.
-- Not there yet: pasting devices, clips and samples from one project into another (TB.9, TB.10); after a crash only one
-  project is offered back (TB.7).
+- Devices, racks and blocks copied in one project paste into another with their samples and recordings. Clips and notes
+  between projects are not there yet (TB.10). After a crash Recover All opens every project that was open.
 - Check: a switch on your ASIO device (listen for a click or a gap when the engine changes), a project with plugin windows open
   in two tabs, and whether the strip is quiet enough beside the menus. Not tried on real audio hardware.
 
