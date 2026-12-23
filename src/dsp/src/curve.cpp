@@ -584,6 +584,16 @@ uint64_t curveHash(const Curve& c) noexcept {
   return h | 1u;
 }
 
+namespace {
+// Written by publish() only (never on an audio thread); a cache line of its own, as every image reads it in every block.
+struct alignas(64) Generation {
+  std::atomic<uint32_t> count{0};
+};
+constinit Generation gGeneration;  // lint-static-ok: an atomic, written off the audio threads
+}  // namespace
+
+uint32_t CurveSlot::generation() noexcept { return gGeneration.count.load(std::memory_order_acquire); }  // RT-safe
+
 std::size_t CurveSlot::pointerOffset() noexcept {
   static_assert(sizeof(std::atomic<const CurveData*>) == sizeof(const CurveData*), "a plain pointer load");
   return offsetof(CurveSlot, data_);
@@ -598,6 +608,8 @@ bool CurveSlot::publish(const CurveData& data, EpochReclaimer& reclaimer) {
   const CurveData* cur = data_.load(std::memory_order_relaxed);
   if (cur != nullptr && sameData(*cur, data)) return false;
   data_.store(new CurveData(data), std::memory_order_release);
+  version_.fetch_add(1, std::memory_order_release);
+  gGeneration.count.fetch_add(1, std::memory_order_release);
   if (cur != nullptr) reclaimer.retire(const_cast<CurveData*>(cur), [](void* p) noexcept { delete static_cast<CurveData*>(p); });
   return true;
 }

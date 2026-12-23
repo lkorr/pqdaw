@@ -50,7 +50,8 @@ inline constexpr double kBeat = 24000.0;  // frames per beat at the default 120 
 
 inline const DeviceLibrary& library() { return playback_fixture::unitsLibrary(); }
 
-inline golden::Channels render(const Snapshot& s, uint32_t frames, bool jit = false, uint32_t* latency = nullptr) {
+inline golden::Channels render(const Snapshot& s, uint32_t frames, bool jit = false, uint32_t* latency = nullptr,
+                               Ticks from = 0) {
   app::LinkConfig c;
   c.compileThread = false;
   c.sleepAfterMs = 0.0f;
@@ -62,7 +63,7 @@ inline golden::Channels render(const Snapshot& s, uint32_t frames, bool jit = fa
   REQUIRE(link.waitForMetaTables());
   if (jit) REQUIRE(link.waitForJit(180.0));
   if (latency != nullptr) *latency = link.outputLatency();
-  link.play(0);
+  link.play(from);
   golden::Channels out(2);
   std::vector<float> L(kBlock), R(kBlock);
   int64_t t = 0;

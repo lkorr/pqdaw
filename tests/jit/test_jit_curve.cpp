@@ -215,6 +215,67 @@ patch L {
   for (uint32_t i = 0; i < kN; ++i) CHECK(std::fabs(outs[1][0][i] - x[i] * g) <= 1e-6f * std::max(1.0f, std::fabs(x[i] * g)));
 }
 
+TEST_CASE("curve atom in a memo region: computed again when the curve or the tempo changes, not only its param; interpreter == JIT") {
+  const Compiled c = compileText(R"(
+patch M {
+  in x : audio
+  param k = 0.5 [0..1]
+  param j = 0.25 [0..1]
+  out y : audio
+  y = x * (curve(k, 1, 1) * 2 + exp(j) * (transport.bpm / 60))
+}
+)");
+  REQUIRE(c.sched.memoMask.size() == c.sched.ops.size());  // a memo candidate, although it reads a curve and the tempo
+  for (uint32_t i = 0; i < c.sched.ops.size(); ++i)
+    if (c.sched.ops[i].kernel == dsp::Atom::Curve) CHECK(c.sched.memoMask[i] != 0);
+  auto linear = [](double top) { return dsp::curvePreset(dsp::CurvePreset::Linear, 0.0, top); };
+  constexpr uint32_t kBlock = 64, kBlocks = 200;
+  const std::vector<float> ones(kBlock, 1.0f);
+  const float* in[1] = {ones.data()};
+  std::vector<float> outs[2];
+  for (int backend = 0; backend < 2; ++backend) {
+    CAPTURE(backend);
+    Rig rig(linear(1.0), linear(1.0));
+    auto img = buildImage(backend, c.sched, rig.res, kBlock, 1);
+    REQUIRE(img.ok());
+    float params[2] = {0.5f, 0.25f};
+    double top = 1.0, bpm = 120.0;
+    for (uint32_t b = 0; b < kBlocks; ++b) {
+      bool moved = b == 0;
+      if (b == 40) rig.a->publish(dsp::compileCurve(linear(top = 3.0)), rig.rec);
+      if (b == 80) bpm = 90.0;
+      if (b == 120) params[1] = 0.75f, moved = true;
+      if (b == 160) rig.b->publish(dsp::compileCurve(linear(7.0)), rig.rec);  // not read
+      rig.rec.collect();
+      std::vector<float> y(kBlock);
+      float* out[1] = {y.data()};
+      eng::ProcessContext ctx;
+      ctx.frames = kBlock;
+      ctx.sampleRate = 48000.0;
+      ctx.transport.bpm = bpm;
+      ctx.in = in;
+      ctx.numIn = 1;
+      ctx.out = out;
+      ctx.numOut = 1;
+      ctx.params = params;
+      ctx.numParams = 2;
+      ctx.paramsUnchanged = !moved;  // (a curve is no param: the image finds out itself)
+      CHECK(pq::alloc_trap::countRtViolations([&] {
+              pq::DenormalGuard dg;
+              (*img)->process(ctx);
+            }) == 0);
+      rig.rec.quiescent(rig.reader);
+      if (b % 40 == 39)  // settled: every ramp has ended
+        CHECK(y.back() == doctest::Approx(0.5 * top * 2.0 + std::exp(static_cast<double>(params[1])) * bpm / 60.0).epsilon(1e-5));
+      outs[backend].insert(outs[backend].end(), y.begin(), y.end());
+    }
+    float step = 0.0f;  // the curve's change glides like a knob's (20 ms), no step
+    for (uint32_t i = 40 * kBlock; i < 60 * kBlock; ++i) step = std::max(step, std::fabs(outs[backend][i] - outs[backend][i - 1]));
+    CHECK(step < 0.01f);
+  }
+  CHECK(sameBits(outs[0], outs[1]));
+}
+
 TEST_CASE("curve atom (voices, audio rate): interpreter == JIT per voice, = evalCurve of each voice's phase") {
   const Compiled c = compileText(R"(
 patch V {

@@ -4186,7 +4186,7 @@ private:
 
   // TX.vca-knob2: a memo region in runs of one param mask (graph::Schedule::memoMask), each behind a test of the
   // block's changed-param mask (HostLayout::memoOff + 2, a u64: JitImage::process from ImageHost::paramsChangedMask;
-  // all bits in the first block). A run of constants only (mask 0) runs in the first block. The values a run hands on
+  // all bits in the first block and when a curve or the tempo changed). A run without params (mask 0) runs in those. The values a run hands on
   // are in memory (store elimination: each run is a group), so each run starts with an empty value map.
   void emitMaskedRegion(uint32_t r) {
     const g::Region& reg = s_.regions[r];
@@ -4213,16 +4213,17 @@ private:
   }
 
   // A global Control region whose results stay valid while the params do (the interpreter's RegionRun::memo rule,
-  // src/engine/src/interpreter.cpp): no solve, every op a stateless kernel without a resource reading params,
-  // constants and values of the region itself, into buffers that no other op (and no solve unknown) writes.
+  // src/engine/src/interpreter.cpp): no solve, every op a graph::memoOp reading params, constants, the tempo
+  // (graph::memoExternal) and values of the region itself, into buffers that no other op (and no solve unknown) writes.
   bool memoizable(const g::Region& reg) const {
     if (reg.kind != g::RegionKind::Control || reg.poly != g::Poly::Global || reg.numSolves != 0) return false;
     std::vector<uint32_t> written;
     for (uint32_t i = reg.firstOp; i < reg.firstOp + reg.numOps; ++i) {
       const g::Op& op = s_.ops[i];
-      if (op.kind != g::OpKind::Kernel || op.state != g::kNone || op.resource != g::kNone) return false;
+      if (!g::memoOp(op)) return false;
       for (const g::Operand& o : s_.inputs(op)) {
         if (o.kind == g::Operand::Kind::Param || o.kind == g::Operand::Kind::Const) continue;
+        if (o.kind == g::Operand::Kind::External && g::memoExternal(s_.externals[o.index])) continue;
         if (o.kind != g::Operand::Kind::Buffer) return false;
         if (std::find(written.begin(), written.end(), o.index) == written.end()) return false;
       }

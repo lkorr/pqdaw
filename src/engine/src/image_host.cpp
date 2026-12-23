@@ -833,6 +833,7 @@ bool ImageHost::externals(const g::Schedule& s) {
         r.index = ex.channel;
         if (name == "transport.bpm") r.src = Src::TransportBpm;
         else if (name == "transport.beat") r.src = Src::TransportBeat;
+        else if (name == "transport.beatMod") r.src = Src::TransportBeatMod;
         else if (name == "transport.barPhase") r.src = Src::TransportBarPhase;
         else if (name == "transport.playing") r.src = Src::TransportPlaying;
         else if (name == "track.in") r.src = Src::TrackIn;
@@ -850,6 +851,7 @@ bool ImageHost::externals(const g::Schedule& s) {
       }
     }
     exts_.push_back(r);
+    if (g::memoExternal(ex)) memoExts_.push_back({static_cast<uint32_t>(exts_.size() - 1), 0});
   }
   extPtr_.assign(std::max<size_t>(s.externals.size() * L_.groups, 1), zeros_);
   for (const g::OutputRef& o : s.outputs) {
@@ -895,6 +897,11 @@ void ImageHost::specialOps(const g::Schedule& s) {
   for (uint32_t i = 0; i < s.ops.size(); ++i) {
     const g::Op& op = s.ops[i];
     opKind_[i] = op.kind;
+    if (op.kind == g::OpKind::Kernel && dsp::kernelInfo(op.kernel).resource == dsp::Resource::Curve) {
+      const auto* slot = static_cast<const dsp::CurveSlot*>(resource(dsp::Resource::Curve, op.resource));
+      if (slot != nullptr && std::none_of(curves_.begin(), curves_.end(), [&](const CurveWatch& w) { return w.slot == slot; }))
+        curves_.push_back({slot, 0});  // (version 0, generation 0: the first block looks if anything was ever published)
+    }
     if (op.kind == g::OpKind::Reduce && op.numIn >= 1 && op.numOut >= 1) {
       ReduceInfo ri;
       const std::string_view name = g::atomSignature(op.atom).name;
@@ -1792,7 +1799,7 @@ void ImageHost::decideSleep(uint32_t stage, const ProcessContext& ctx, uint32_t 
     // transport played.) A ramp lasts the stage's ramp length (kParamRampSeconds) after a change: nothing at rest.
     // AU.dsp (RB-DY M1): per segment, from its own params' changes (rampLeft; the stage's ramps of other params keep
     // it awake no longer).
-    bool changed = false;
+    bool changed = curvesChanged_;  // (whichever values rest on the curve: every segment runs)
     if (paramsChanged_)  // PX.3 (X8): else every paramChanged_ is 0 (begin())
       for (uint32_t k = g.firstParam; k < g.firstParam + g.numParams && !changed; ++k)
         changed = paramChanged_[segParams_[k].slot] != 0 && counts(segParams_[k].watch);
@@ -1867,13 +1874,14 @@ void ImageHost::sleepReports(ProcessContext& ctx, bool anyVoice, bool outsSilent
 // arithmetic: beat + f · beatsPerFrame, then (beat − barStart) / beatsPerBar, its fraction), not one frame per pass
 // with the source re-tested (the session scenario's most sampled host function).
 void ImageHost::transportRamp(ExtRun& e, const TransportSnapshot& tr, uint32_t frames) noexcept {  // RT-safe
-  const bool beatOnly = e.src == Src::TransportBeat;
+  const bool wrapped = e.src == Src::TransportBeatMod, beatOnly = wrapped || e.src == Src::TransportBeat;
   const double bpb = tr.beatsPerBar > 0.0 ? tr.beatsPerBar : 4.0;
   const __m256d bar0 = _mm256_set1_pd(tr.barStartBeat), bars = _mm256_set1_pd(bpb);
   const __m128 one = _mm_set1_ps(1.0f), below = _mm_set1_ps(0.99999994f);
   const __m256d four = _mm256_set1_pd(4.0);
   // Frames [from, to) on the line beat0 + (f − from) · step (PX.8: a jump inside the block starts a second line).
   auto line = [&](uint32_t from, uint32_t to, double beat0, double step) noexcept {
+    if (wrapped) beat0 = g::beatMod(beat0);  // (its first frame decides: a line may run a block past the edge)
     const __m256d b0 = _mm256_set1_pd(beat0), st = _mm256_set1_pd(step);
     __m256d idx = _mm256_setr_pd(0.0, 1.0, 2.0, 3.0);
     uint32_t f = from;
@@ -1911,6 +1919,7 @@ float* ImageHost::resolveGlobal(ExtRun& e, const ProcessContext& ctx, uint32_t f
   auto rampValue = [&](uint32_t f) noexcept -> float {
     const double beat = tr.beatAt(f);
     if (e.src == Src::TransportBeat) return static_cast<float>(beat);
+    if (e.src == Src::TransportBeatMod) return static_cast<float>(g::beatMod(beat));
     const double bars = (beat - tr.barStartBeat) / (tr.beatsPerBar > 0.0 ? tr.beatsPerBar : 4.0);
     const float ph = static_cast<float>(bars - std::floor(bars));
     return ph < 1.0f ? ph : 0.99999994f;
@@ -1936,6 +1945,7 @@ float* ImageHost::resolveGlobal(ExtRun& e, const ProcessContext& ctx, uint32_t f
       for (uint32_t f = 0; f < frames; ++f) e.own[f] = dsp::boolMask(tr.playingAt(f));  // PX.8: a count-in's end
       return e.own;
     case Src::TransportBeat:
+    case Src::TransportBeatMod:
     case Src::TransportBarPhase:
       if (e.pattern) {
         splat8(e.own, rampValue(0));
@@ -2071,14 +2081,19 @@ bool ImageHost::begin(const ProcessContext& ctx) noexcept {  // RT-safe
   // of them changed since the previous block.
   // T5.x-perf-audio: the caller vouches that the params are the previous block's, and that block changed none of them
   // (paramChanged_ is all 0 already): nothing to read, clamp or splat.
-  if (ctx.paramsUnchanged && !firstBlock_ && !paramsChanged_) {
+  // A curve published since the previous block counts as a change of every param: what is computed from it runs, its
+  // ramps glide to the new values and sleeping segments wake.
+  curvesChanged_ = takeCurves();
+  if (ctx.paramsUnchanged && !firstBlock_ && !paramsChanged_ && !curvesChanged_) {
     paramsChangedMask_ = 0;
     resolveExternals(ctx, frames);
+    takeMemoExts();
     if (anyRamps_) decideRamps();
     return true;
   }
-  bool anyChanged = firstBlock_;
-  uint64_t changedMask = firstBlock_ ? ~uint64_t{0} : 0;
+  const bool all = firstBlock_ || curvesChanged_;
+  bool anyChanged = all;
+  uint64_t changedMask = all ? ~uint64_t{0} : 0;
   for (uint32_t i = 0; i < params_.size(); ++i) {
     const ParamRun& p = params_[i];
     float v = ctx.params != nullptr && i < ctx.numParams ? ctx.params[i] : p.def;
@@ -2090,7 +2105,7 @@ bool ImageHost::begin(const ProcessContext& ctx) noexcept {  // RT-safe
     }
     splat8(p.pattern, v);
     const uint32_t bits = std::bit_cast<uint32_t>(v);
-    paramChanged_[i] = firstBlock_ || bits != paramBits_[i] ? 1 : 0;
+    paramChanged_[i] = all || bits != paramBits_[i] ? 1 : 0;
     anyChanged = anyChanged || bits != paramBits_[i];
     changedMask |= bits != paramBits_[i] ? uint64_t{1} << (i & 63u) : 0;
     paramBits_[i] = bits;
@@ -2098,8 +2113,34 @@ bool ImageHost::begin(const ProcessContext& ctx) noexcept {  // RT-safe
   paramsChanged_ = anyChanged;
   paramsChangedMask_ = changedMask;
   resolveExternals(ctx, frames);
+  takeMemoExts();
   if (anyRamps_) decideRamps();
   return true;
+}
+
+bool ImageHost::takeCurves() noexcept {  // RT-safe: one load while no curve anywhere is published
+  const uint32_t gen = dsp::CurveSlot::generation();
+  if (gen == curveGen_) return false;
+  curveGen_ = gen;  // (read before the versions: a publication meanwhile is looked for again in the next block)
+  bool moved = false;
+  for (CurveWatch& w : curves_) {
+    const uint32_t v = w.slot->version();
+    moved = moved || v != w.version;
+    w.version = v;
+  }
+  return moved;
+}
+
+// The tempo (graph::memoExternal) is an input of memo regions, but no param: a change runs them whole and wakes nothing.
+void ImageHost::takeMemoExts() noexcept {  // RT-safe: after resolveExternals()
+  bool moved = false;
+  for (MemoExt& m : memoExts_) {
+    const uint32_t bits = std::bit_cast<uint32_t>(extPtr(m.ext, 0)[0]);
+    moved = moved || bits != m.bits;
+    m.bits = bits;
+  }
+  memoExtsChanged_ = moved;
+  if (moved) paramsChangedMask_ = ~uint64_t{0};
 }
 
 // TX.smooth-fix1 (pq/graph/schedule.h "Param ramps"): which stages run their ramp mode this block. A static ramp
@@ -2122,7 +2163,7 @@ void ImageHost::decideRamps() noexcept {  // RT-safe
   bool live = false;
   for (uint32_t k = 0; k < K; ++k) {
     if (!rampStage_[k]) continue;
-    bool changed = firstBlock_;
+    bool changed = firstBlock_ || curvesChanged_;
     if (!changed && paramsChanged_) {
       const uint32_t* p = rampParams_.data() + rampFirst_[k];
       for (uint32_t i = 0; i < rampCount_[k] && !changed; ++i) changed = paramChanged_[p[i]] != 0;

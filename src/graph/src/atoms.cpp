@@ -524,6 +524,8 @@ const AtomSignature kAtoms[] = {
     // Transport and sample rate.
     {"transport.bpm", C::Transport, kNoPorts, pGlobalRP, 0, kNeedsTransport, 0, {}, "tempo in BPM"},
     {"transport.beat", C::Transport, kNoPorts, pGlobalRA, 0, kNeedsTransport, 0, {}, "position in beats"},
+    {"transport.beatMod", C::Transport, kNoPorts, pGlobalRA, 0, kNeedsTransport, 0, {},
+     "position in beats less the nearest multiple of 192: exact far into a song (synced phases)"},
     {"transport.barPhase", C::Transport, kNoPorts, pGlobalRA, 0, kNeedsTransport, 0, {}, "phase within the bar 0..1"},
     {"transport.playing", C::Transport, kNoPorts, pGlobalBP, 0, kNeedsTransport, 0, {}, "true while playing"},
     {"sr", C::Transport, kNoPorts, pGlobalRC, 0, 0, 0, {}, "sample rate (const after specialisation)"},
