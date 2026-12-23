@@ -111,13 +111,13 @@ Source, READ ONLY: `C:\Users\Luke\Desktop\programming\pq meter` (uncommitted: `g
   moves, strength changes, Delete removes. Ordinary automation: it follows clips unless envelopes are locked.
 - Measure the CPU of a moving lane here (BR22.D: one moving lane makes every unit redo its parameters).
 
-## VS.6 Multiband Compressor module
+## VS.6 Multiband Compressor module (drafted and reviewed 2026-12-22, on the shelf: dynamic bands, VS.11, come first)
 - `module:multiband_compressor`: `crossover` (2 … 5 bands; 1 = none) → per band the Compressor's detector, computer and gain
   (reuse `compressorBlocks`' parts) → sum. Per band Threshold, Ratio, Attack, Release, Knee, Gain, On, Solo; crossovers;
   Dry/Wet; Output. Per band taps: detector level and gain reduction for the display. Band add / remove ops like
   `ops::setMultibandBands`. All bands at ratio 1 = the crossover's sum (all-pass), tested. Bench row in `ship`.
 
-## VS.7 👁 Compression in the waterfall and the spectrogram
+## VS.7 👁 Compression in the waterfall and the spectrogram (superseded by VS.10 / VS.11)
 - The module's panel: settings of the selected band above, the waterfall below. Each band is a translucent plane over its
   frequency range and the whole time depth, at the height of its threshold; walls between bands are the crossovers. Drag a
   plane: threshold; a wall: crossover; wheel on a plane: ratio; click selects; double-click splits a band; right click removes.
@@ -142,7 +142,7 @@ Source, READ ONLY: `C:\Users\Luke\Desktop\programming\pq meter` (uncommitted: `g
   threshold is lit": the print is taken after the compressor and the fader, it cannot be compared with the threshold). The
   waterfall replaces the stereo image pane while the tool is on.
 
-## VS.8 Spectral Compressor: engine and module
+## VS.8 Spectral Compressor: engine and module (PAUSED by the user 2026-12-22; draft kept)
 - `module:spectral_compressor`, a group around one native atom (as the Stereo Imager around `convolve`): short-time FFT, window
   1024 / 2048 / 4096 at 48 kHz (Detail), hop a quarter, square-root Hann in and out; latency = the window, reported (PDC).
 - Per bin, L and R linked: level = the loudest bin within the window's main lobe, calibrated so a sine reads its own level (the
@@ -161,7 +161,7 @@ Source, READ ONLY: `C:\Users\Luke\Desktop\programming\pq meter` (uncommitted: `g
   apart, only the loud one turned down; attack / release times; latency reported = measured; a steady sine's distortion under
   −80 dB; RtScope; sleep. Bench in `ship`; target <= 0.5 % of a core in stereo (a real FFT of 2048 is 1.9 µs, PX.4).
 
-## VS.9 👁 Drawing the spectral compressor
+## VS.9 👁 Drawing the spectral compressor (paused with VS.8)
 - 2D editor: frequency across; tabs Threshold | Ratio, the others behind "More" (with a 43 ms window an attack per frequency is
   barely audible): Attack | Release | Knee | Gain, the vertical axis in that line's unit; the
   other lines stay faint behind it. Gestures of the Stereo Imager's `pancurve` (freehand → nodes, drag, double-click,
@@ -172,7 +172,28 @@ Source, READ ONLY: `C:\Users\Luke\Desktop\programming\pq meter` (uncommitted: `g
 - Look: one palette with the Visualizer, scenes for drums / pad / full mix, a critique pass over the screenshots before the user
   sees it.
 
+## VS.10 👁 One view that turns: spectrogram, waterfall, spectrum (user, 2026-12-22; replaces VS.7's separate waterfall)
+- The Visualizer's spectrogram IS the waterfall seen from straight above. Buttons Flat | 3D | Front, and dragging turns it to any angle;
+  leaving and reaching Flat is seamless (the terrain seen from above = the picture, pixel for pixel or nearly). Flat is the default
+  and the only view one paints in: from the side, peaks hide what is behind them.
+- The front edge is NOW: the playhead, or the start marker while stopped; the song before it runs into the depth and fades. In
+  Flat, time runs to the right and frequency up; Front has frequency to the right and level up: the turn is one clean movement
+  (a quarter turn in the plane together with the tilt), about 400 ms, never through a mirrored or upside-down picture.
+- Height = level, colour = the source's, as in the picture (one composition, no second analysis). Built on `ui::Terrain`.
+- EQ in it: a cut is a valley, a boost a ridge, from the same prediction as Flat (VS.4's RowGain). At the front edge the band lines
+  stand as handles: drag = frequency and gain. Highlights show as a lit patch.
+## VS.11 Dynamic bands: an EQ line that answers to the sound (user, 2026-12-22)
+- An EQ line has a switch Static | Dynamic. Static: always the full strength. Dynamic: the strength is the MOST it does, reached as the
+  sound in the band rises over a Threshold (Ratio or softness kept simple), with Attack and Release; it may listen to another track
+  (Sidechain). Works for cut and boost. It is a property of `module:eq_band`, so every EQ gets it, not just the painted one.
+- Off costs nothing (structural). On: detector = the band's own band-pass on the EQ's input or the sidechain, the Compressor's follower.
+- Seen in VS.10: the band pushes the front edge down by what it does now, a faint outline shows the level without it. In Flat: the
+  line's opacity follows. The picture can't be predicted for a dynamic band: its columns count as outdated until they are played.
+- Brush strokes stay automation; a dynamic stroke is not planned.
+- Later, as a third setting, perhaps: Spectral (VS.8's engine), hundreds of narrow bands that place themselves.
+
 ## Order and lanes
+**2026-12-22 evening: VS.3 with the stereo image's response → Print Song → VS.4 → VS.5 → VS.10 → VS.11. The rest waits.**
 VS.0 alone now. VS.1 once BR22.F's `tap_activity.h` is on main (both change the tap ring, `project_program`, `analysis`). Then VS.2 → VS.3 → VS.4 →
 VS.5 on one lane; VS.6 and VS.8 → VS.7 and VS.9 on the other, after VS.0. The first lane goes
 first whenever only one worker fits the machine; two at most.
