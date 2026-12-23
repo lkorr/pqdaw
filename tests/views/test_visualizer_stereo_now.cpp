@@ -104,8 +104,8 @@ struct Now : Stage {
     ctx.setStartMarker(static_cast<Ticks>(beat * kBeat));
     d.advance(1.5);  // (it glides there)
   }
-  void over(double from, double to) {
-    pane().setRange(GridColumns{static_cast<int64_t>(from * kBeat) / PrintStore::kColumnTicks, static_cast<int64_t>(to * kBeat) / PrintStore::kColumnTicks});
+  void over(double beat0, double beat1) {
+    pane().setRange(GridColumns{static_cast<int64_t>(beat0 * kBeat) / PrintStore::kColumnTicks, static_cast<int64_t>(beat1 * kBeat) / PrintStore::kColumnTicks});
     d.advance(1.5);
   }
   void show(std::vector<PrintPicture::Source> s, RowGainPtr all = nullptr, const PrintPicture::Chain& chain = {}) {
