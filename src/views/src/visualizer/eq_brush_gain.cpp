@@ -48,6 +48,10 @@ uint32_t BrushGain::over(double tick0, double tick1, float* out) const noexcept 
   uint32_t strokes = 0;
   for (const Paint& p : paint_)
     if (p.acts().overlaps(tick0, tick1)) step = std::min(step, p.stroke->mask.step()), ++strokes;
+  if (strokes == 0) {  // (between two of them: acts() is from the first one to the last)
+    std::fill_n(out, kRows, 1.0f);
+    return 2;
+  }
   const auto n = static_cast<uint32_t>(std::clamp(std::ceil(width / std::max(step, static_cast<double>(dsp::PrintStore::kColumnTicks))), 1.0, 8.0));
   alignas(32) std::array<float, kRows> db, more;
   const __m256 toExp = _mm256_set1_ps(0.332192809f), per = _mm256_set1_ps(1.0f / static_cast<float>(n));  // log2(10) / 10

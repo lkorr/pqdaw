@@ -54,7 +54,7 @@ void Legend::set(std::vector<Item> items, std::string back, doc::TrackId only) {
   only_ = only;
   if (places) {
     placedW_ = -1;
-    hover_ = -2;
+    if (std::exchange(hover_, -2) >= 0 && onHover) onHover({});  // (another name may be under the pointer now, or none: the next move says)
   }
   markDirty();
 }
@@ -537,7 +537,7 @@ void VisualizerWindow::readChain() {
     }
   }
   summing_ = wantsSum && container_.valid(), after_ = wantsAfter && container_.valid();
-  if (!after_) addedOnly_ = false;
+  if (!after_ && std::exchange(addedOnly_, false)) return readChain();  // (it is not one sound any more: there may be a sum)
   summed.setEnabled(noSum.empty());
   summed.setInfo("Summed", noSum.empty() ? kSummedInfo : noSum);
   after.setEnabled(noAfter.empty());
@@ -876,12 +876,14 @@ void VisualizerWindow::refresh() {
   solo_ = soloed();
   bool cut = false;
   shown_ = shownSources(all, solo_, pick_, &cut);
+  // (What was shown alone is in none of them any more: it went into a group, a return sounds no more. All is shown, for all below.)
+  if (pick_.only().valid() && std::none_of(shown_.begin(), shown_.end(), [&](uint32_t i) { return all[i].track == pick_.only(); })) pick_.toggleOnly(pick_.only());
   if (lines_->holding() || brush_->holding()) {
     // Something else is drawn on under a line or a stroke that is held: its gesture ends before anything here is made of the new state.
     // That is an edit itself, and what was done elsewhere since the press goes with it (a solo): what is shown is read again.
     std::vector<uint32_t> drawn = shown_;
     if (pick_.only().valid()) std::erase_if(drawn, [&](uint32_t i) { return all[i].track != pick_.only(); });
-    const PaintedOn now = paintedOn(all, drawn.empty() ? shown_ : drawn, master_ && !pick_.only().valid());
+    const PaintedOn now = paintedOn(all, drawn, master_ && !pick_.only().valid());
     const doc::TrackId track = now.what == PaintedOn::What::Master ? (ctx_.doc()->master ? ctx_.doc()->master->id : doc::TrackId{}) : now.track;
     if (track != (lines_->holding() ? lines_->target() : brush_->target()).track) {
       (void)lines_->cancel();
@@ -897,13 +899,10 @@ void VisualizerWindow::refresh() {
   for (const uint32_t i : shown_) tracks.push_back({all[i].track, all[i].rgb}), shownTracks_.push_back(all[i].track);
   shownColours_ = colours_.assign(tracks);
   std::vector<Legend::Item> items;
-  bool only = false;
   for (size_t i = 0; i < shown_.size(); ++i) {
     const VisualizerSource& s = all[shown_[i]];
     items.push_back({s.track, s.name, shownColours_[i], s.group && hasMembers(all, s.track), s.sounds && goesIn(s)});
-    only = only || s.track == pick_.only();
   }
-  if (!only && pick_.only().valid()) pick_.toggleOnly(pick_.only());  // (a return that sounds no more)
   if (after_) items.push_back({kAddedTrack, kAddedName, kAddedColour});
   std::string back;
   for (const VisualizerSource& s : all)
