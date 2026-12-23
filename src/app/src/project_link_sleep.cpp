@@ -415,7 +415,7 @@ void ProjectLink::pumpSleep() {
         s.document = std::make_shared<const doc::Project>(std::move(*d));
         s.why.clear();
         for (const TrackCost& c : readTrackCosts())
-          if (c.track == s.track) s.cost = c.percent / static_cast<float>(std::max(1u, c.members));
+          if (c.track == s.track) s.cost = c.steady / static_cast<float>(std::max(1u, c.members));
         FreezeService::SleepRequest rq;
         rq.track = s.track;
         rq.document = s.document;

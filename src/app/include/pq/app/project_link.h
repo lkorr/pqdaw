@@ -859,6 +859,7 @@ public:
     doc::TrackId track;
     float percent = 0.0f;
     uint32_t members = 1;
+    float steady = 0.0f;  // without what preemption adds (steady_cost.h): decide by this one, show the other
   };
   static constexpr double kTrackCostSeconds = 2.0;
   std::span<const TrackCost> readTrackCosts();

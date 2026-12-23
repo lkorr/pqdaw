@@ -28,6 +28,8 @@
 #include "pq/app/export_render.h"
 #include "pq/app/freeze_service.h"
 #include "pq/app/project_link.h"
+#include "pq/app/steady_cost.h"
+#include "pq/core/denormal_guard.h"
 #include "pq/jit/compiler.h"
 #include "pq/media/probe.h"
 #include "pq/media/wav_file.h"
@@ -594,6 +596,30 @@ TEST_CASE("AF.0: the render document sounds as the project does: grooves and tun
   fs::remove_all(dir);
 }
 
+TEST_CASE("AF.2: the cost that decides ignores preemption, follows a real change and a part-time track's share") {
+  auto feed = [](app::SteadyCost& c, double seconds, auto value) {
+    for (int i = 0; i < static_cast<int>(seconds * 60.0); ++i) c.add(value(i), 1.0 / 60.0);
+  };
+  app::SteadyCost cheap, dear, part, step;
+  // Every 6th reading the cheap track lost its core: its average is above the dear one's.
+  float sum = 0.0f;
+  auto spiky = [&](int i) {
+    const float v = i % 6 == 0 ? 20.0f : 1.0f;
+    sum += v;
+    return v;
+  };
+  feed(cheap, 10.0, spiky);
+  feed(dear, 10.0, [](int) { return 3.0f; });
+  CHECK(sum / 600.0f > 3.0f);
+  CHECK(cheap.value() == doctest::Approx(1.0f));
+  CHECK(dear.value() == doctest::Approx(3.0f));
+  feed(part, 40.0, [](int i) { return i / 120 % 2 == 0 ? 8.0f : 0.0f; });  // 2 s on, 2 s off
+  CHECK(part.value() > 1.0f);
+  feed(step, 5.0, [](int) { return 1.0f; });
+  feed(step, 8.0, [](int) { return 9.0f; });
+  CHECK(step.value() > 8.5f);
+}
+
 // AF.1: the link's costs per track.
 TEST_CASE("AF.1: a track's cost: the dear track dearest, a frozen one its stream only, and the last values while asleep") {
   playback_fixture::Fixture f;
@@ -612,6 +638,7 @@ TEST_CASE("AF.1: a track's cost: the dear track dearest, a frozen one its stream
   float* out[2] = {l.data(), r.data()};
   int64_t time = 0;
   float peak = 0.0f;
+  const DenormalGuard dg;  // as on an audio thread
   auto play = [&](int blocks) {
     for (int i = 0; i < blocks; ++i, time += 256) {
       engine::AudioBlock b;
@@ -628,7 +655,7 @@ TEST_CASE("AF.1: a track's cost: the dear track dearest, a frozen one its stream
     for (const app::ProjectLink::TrackCost& c : link->readTrackCosts())
       if (c.track == t) {
         CHECK(c.members == 1);
-        return c.percent;
+        return c.steady;  // (the figure that decides; `percent` holds what other programs took)
       }
     return -1.0f;
   };
@@ -644,7 +671,7 @@ TEST_CASE("AF.1: a track's cost: the dear track dearest, a frozen one its stream
   const float live = cost(dear);
   CHECK(live > 0.0f);
   for (const app::ProjectLink::TrackCost& c : link->readTrackCosts())
-    if (c.track != dear) CHECK(c.percent < live);
+    if (c.track != dear) CHECK(c.steady < live);
   CHECK(cost(dear) == live);  // (nothing ran since)
   REQUIRE(f.store.dispatch(SetTrackFrozen{dear, true}).ok());
   link->flush();

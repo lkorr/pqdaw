@@ -22,6 +22,7 @@
 #include "playback_fixture.h"
 #include "pq/app/export_render.h"
 #include "pq/app/project_link.h"
+#include "pq/core/denormal_guard.h"
 #include "pq/compile/compile.h"
 #include "pq/core/tap_ring.h"
 #include "pq/document/edit_devices.h"
@@ -338,6 +339,7 @@ TEST_CASE("AF.1 survey: which tracks of the user's projects may sleep, by cost a
     link.play(from);
     std::vector<float> lb(256), rb(256);
     float* out[2] = {lb.data(), rb.data()};
+    const DenormalGuard dg;  // as on an audio thread: without it the decaying delays compute subnormals (4 to 5 x the cost)
     double sum = 0.0;
     int64_t time = 0;
     const auto start = std::chrono::steady_clock::now();
