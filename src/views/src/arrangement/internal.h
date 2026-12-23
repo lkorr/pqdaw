@@ -479,6 +479,14 @@ public:
   bool tilesMissing = false;
   bool approxDrawn = false;
   bool approxForZoom = false;  // ... of which a clip skipped only because the zoom is changing
+  // ... and where: device px from the top of the lanes, over all of them (AQ.21: only that is painted again).
+  int32_t approxTop = 0, approxBottom = 0;
+  void drewApprox(float top, float bottom, const ui::IRect& lanes) noexcept {
+    const auto y0 = static_cast<int32_t>(std::floor(top)) - 1 - lanes.y, y1 = static_cast<int32_t>(std::ceil(bottom)) + 1 - lanes.y;
+    approxTop = approxBottom > approxTop ? std::min(approxTop, y0) : y0;
+    approxBottom = std::max(approxBottom, y1);
+    approxDrawn = true;
+  }
   uint32_t fallbackRects = 0;
   // BR.AD: clips drawn approximately by a paint that covered only part of them (a playhead strip): the strip may show
   // another representation than its neighbours (stretched tile, direct rects, nothing). Their visible boxes are damaged
@@ -1066,6 +1074,7 @@ private:
   uint32_t previewBudget_ = arrangement_metrics::kPreviewBuildNotesPerPaint;
   bool repaintWhenBuilt_ = false;  // a paint drew a clip approximately: repaint once everything is built
   uint64_t latchBuilds_ = 0;       // previews + tiles built when repaintWhenBuilt_ was set
+  int32_t repaintTop_ = 0, repaintBottom_ = 0;  // ... and where they are (Model::approxTop, approxBottom)
   uint64_t paintFrame_ = 0;        // PaintContext::frame of the last paint (stats and budgets are per frame)
   ui::Mods mods_ = ui::mod::kNone;     // held at the last pointer / key event
   std::optional<ui::Vec2> pointer_;    // the pointer over the canvas (none: outside)

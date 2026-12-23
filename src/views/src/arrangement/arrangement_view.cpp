@@ -568,7 +568,7 @@ void ArrangementView::onDocument(const doc::StoreEvent& e) {
   // rebuilding every row and re-syncing every header (O(tracks) and a layout pass per drag frame).
   if (e.kind != doc::StoreEventKind::Reset && e.changes.sequenceOnly() && !e.changes.clips.empty() &&
       e.changes.lanes.empty() && e.changes.tunings.empty() && e.changes.locators.empty() && e.changes.devices.empty() &&
-      e.changes.wires.empty() && repointClipRows()) {
+      e.changes.wires.empty() && repointClipRows(*e.before)) {
     editor_->afterDocumentChange(e);
     comper_->afterDocumentChange();
     return;
@@ -799,7 +799,7 @@ void ArrangementView::rebuildRows(bool lanesUnchanged) {
   markDirty();
 }
 
-void ArrangementView::rebindTrackNodes() {
+void ArrangementView::rebindTrackNodes(std::vector<size_t>* changedRows) {
   Model& m = *model_;
   m.shown = ctx_.doc();
   const doc::Project& p = *m.shown;
@@ -817,6 +817,7 @@ void ArrangementView::rebindTrackNodes() {
       ArrangementRow& r = m.rows[i];
       const bool changed = r.track != t.get();
       r.track = t.get();
+      if (changed && changedRows != nullptr) changedRows->push_back(i);
       if (changed && i < headers_.size()) {
         headers_[i]->bind(r, m.rows);
         if (decorator_) decorator_(*headers_[i], r);
@@ -847,7 +848,30 @@ void ArrangementView::rebindTrackNodes() {
   if (!shapeOk || i != m.rows.size() || b != m.bottomRows.size()) rebuildRows(true);  // not expected: be safe
 }
 
-bool ArrangementView::repointClipRows() {
+namespace {
+
+// Whether the song overview draws the same for both: where the clips lie, their colours, which are active.
+bool sameClipBlocks(const doc::Project& a, const doc::Project& b) {
+  std::vector<const doc::Track*> was;
+  doc::forEachTrack(a, [&](const doc::Track& t, const doc::Track*) { was.push_back(&t); });
+  size_t i = 0;
+  bool same = true;
+  doc::forEachTrack(b, [&](const doc::Track& t, const doc::Track*) {
+    const doc::Track* o = i < was.size() ? was[i] : nullptr;
+    ++i;
+    if (!same || o == &t) return;
+    same = o != nullptr && o->id == t.id &&
+           std::equal(o->clips.begin(), o->clips.end(), t.clips.begin(), t.clips.end(), [](const doc::ClipSlot& x, const doc::ClipSlot& y) {
+             return (x.clip == y.clip && x.audio == y.audio) ||
+                    (x.start() == y.start() && x.length() == y.length() && x.active() == y.active() && x.colour() == y.colour());
+           });
+  });
+  return same && i == was.size();
+}
+
+}  // namespace
+
+bool ArrangementView::repointClipRows(const doc::Project& before) {
   Model& m = *model_;
   const doc::Project& p = *ctx_.doc();
   // Same walk as rebindTrackNodes, but nothing is changed until the shape is known to hold: the same tracks in the
@@ -876,7 +900,8 @@ bool ArrangementView::repointClipRows() {
   for (const doc::TrackPtr& t : p.returns) checkBottom(*t);
   if (p.master) checkBottom(*p.master);
   if (!shapeOk || b != m.bottomRows.size()) return false;
-  rebindTrackNodes();  // repoints the rows and rebinds the edited tracks' headers (the shape holds)
+  std::vector<size_t> changed;
+  rebindTrackNodes(&changed);  // repoints the rows and rebinds the edited tracks' headers (the shape holds)
   // What rebuildRows does for a new snapshot: the song's end (clips moved or resized), the model's caches.
   size_t clipCount = 0;
   Ticks end = 8 * kTicksPerWhole;
@@ -896,9 +921,18 @@ bool ArrangementView::repointClipRows() {
   }
   m.afterDocumentChange(clipCount);
   ++m.stats.rowRepoints;
-  overview_->invalidateCache();
-  overview_->markDirty();  // (the song overview draws the clips)
-  lanes_->markDirty();
+  // AQ.21: what the edit can have changed: the rows whose track is another node (a folded group's is, with a member's), and
+  // the song overview if its blocks are others. Each frame of a note's drag painted the whole arrangement.
+  if (!sameClipBlocks(before, p)) {
+    overview_->invalidateCache();
+    overview_->markDirty();
+  }
+  if (UiTree* t = tree()) {
+    const IRect lv = lanesViewport();
+    const int32_t top = lanes_->rect().y;
+    for (const size_t r : changed)
+      if (r < m.rows.size()) t->damagePart(*lanes_, intersect({lv.x, top + m.rows[r].y, lv.w, m.rows[r].h}, lv));
+  }
   return true;
 }
 

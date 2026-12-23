@@ -1130,6 +1130,53 @@ TEST_CASE("automation (BR.AE, real dispatch): moving back trims the stroke; Shif
 // precision to the drawn shape"; "when snap grid is on draw should just be drawing stepwise automation of that grid
 // size") ------------------------------------------------------------------------------------------------------------
 
+// AQ.21 (audit views-timeline-3): the whole stroke was fitted twice per pointer move, so a long one took ms each.
+TEST_CASE("automation (AQ.21, real dispatch): a stroke becomes breakpoints once per frame, however many moves came") {
+  Fixture f;
+  REQUIRE(f.d.enableGpu().ok());  // (the paint makes them)
+  setSnap(f, false);
+  f.au().showLanes(f.track("Bass").id, true);
+  const AutomationBand b = f.band("Bass", f.pan("Bass"));
+  f.ctx.setDrawMode(true);
+  const float mid = 0.5f * (b.top + b.bottom);
+  f.d.move({f.x(2.0), mid});
+  f.d.down({f.x(2.0), mid});
+  f.d.step();
+  const uint64_t fits = f.au().stats().strokeFits;
+  const uint32_t handles = f.au().stats().handles;
+  for (int i = 1; i <= 8; ++i) f.d.move({f.x(2.0 + 0.1 * i), mid - static_cast<float>(i % 3) * 4.0f});
+  CHECK(f.au().stats().strokeFits == fits);
+  f.d.step();
+  CHECK(f.au().stats().strokeFits == fits + 1);
+  CHECK(f.au().stats().handles > handles);  // and shows them while the button is down
+  f.d.step();  // (nothing new)
+  CHECK(f.au().stats().strokeFits == fits + 1);
+  f.d.up({f.x(2.8), mid - 8.0f});
+  CHECK(f.points(b.param).size() >= 2);
+  // A pinned track's band (the master's, in automation mode) the same.
+  f.ctx.setDrawMode(false);
+  f.au().setMode(true);
+  f.d.tree().layoutNow();
+  f.d.step();
+  const doc::TrackId master = f.ctx.doc()->master->id;
+  const doc::ParamRef volume = doc::ParamRef::track(doc::ParamKind::TrackVolume, master);
+  const auto m = f.au().band(master, volume, true);
+  REQUIRE(m.has_value());
+  REQUIRE(m->pinned);
+  f.ctx.setDrawMode(true);
+  const float y = 0.5f * (m->top + m->bottom);
+  f.d.move({f.x(2.0), y});
+  f.d.down({f.x(2.0), y});
+  f.d.step();
+  const uint64_t before = f.au().stats().strokeFits;
+  REQUIRE(f.au().dragging());
+  for (int i = 1; i <= 4; ++i) f.d.move({f.x(2.0 + 0.1 * i), y - static_cast<float>(i % 2) * 3.0f});
+  CHECK(f.au().stats().strokeFits == before);
+  f.d.step();
+  CHECK(f.au().stats().strokeFits == before + 1);
+  f.d.up({f.x(2.4), y});
+}
+
 TEST_CASE("automation (BR.AI, real dispatch): grid off, a freehand half-sine is a few curved points within a pixel; grid on, one step per cell; Shift freehand") {
   Fixture f;
   f.au().showLanes(f.track("Bass").id, true);
