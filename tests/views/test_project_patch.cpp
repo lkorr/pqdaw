@@ -1216,11 +1216,12 @@ TEST_CASE("project patch: a wire, a re-route, add / remove / move devices, mixer
     CHECK(chain->frameOf(util) != nullptr);
     // Move within the band: drag the Utility block left of the EQ Eight (TX.panel-faces: by its panel's title bar; the
     // band framed again, the new panel widened it past the window). TX.all-free: a block is placed anywhere — the move
-    // is view state (a nudge), the cables keep the path as it was.
+    // is view state (a nudge), the cables keep the path as it was. (CD.1: with Ctrl; without it a block dropped on
+    // another goes before or after it: test_series_drop.cpp.)
     u.zoomTo("Pad");
     const std::vector<const doc::Device*> before = doc::mainPath(*u.ctx.doc(), u.track("Pad")).blocks;
     const Node& eqn = u.pp().nodes[u.deviceNode(eq)];
-    u.d.drag(u.grip(u.deviceNode(util)), u.dev(eqn.x + 4.0f, eqn.y + eqn.h * 0.5f), 8);
+    u.d.drag(u.grip(u.deviceNode(util)), u.dev(eqn.x + 4.0f, eqn.y + eqn.h * 0.5f), 8, mod::kCtrl);
     CHECK(u.history() == h0 + 1);
     CHECK(doc::mainPath(*u.ctx.doc(), u.track("Pad")).blocks == before);
     CHECK(u.ctx.store().view().patchNudges.count(util.value) == 1);

@@ -51,6 +51,8 @@ Status splice(Steps& k, IdSource& ids, TrackId track, DeviceId device, uint32_t 
 // Takes `device`'s main-port wires away, joining every wire into its main input to every wire out of its main output
 // (a path through it stays connected); the device and its other wires stay.
 Status detach(Steps& k, IdSource& ids, const DeviceLibrary* lib, DeviceId device);
+// CD.1: the same of several blocks in series, `first` … `last`: what feeds the first joined to what the last feeds.
+Status detach(Steps& k, IdSource& ids, const DeviceLibrary* lib, DeviceId first, DeviceId last);
 // AQ.7: the order that lists every group of `devices` before what is inside it (AddDevice is checked against the list so
 // far), stable: indices into `devices`; `depth` (optional) gets each index's depth inside the set.
 std::vector<size_t> groupsFirst(const std::vector<DevicePtr>& devices, std::vector<uint32_t>* depth = nullptr);

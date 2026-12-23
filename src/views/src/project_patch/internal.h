@@ -71,6 +71,26 @@ private:
   doc::IdSource& ids_;
 };
 
+// Several dispatches as one undo step (a store gesture, unless one runs already): what is not committed is taken back. A
+// plugin added and then wired (PB.3), blocks pasted and then put into the path (CD.1).
+class StoreGesture {
+public:
+  StoreGesture(doc::DocumentStore& s, const std::string& label) : store_(s), own_(!s.inGesture() && s.beginGesture(label).ok()) {}
+  ~StoreGesture() {
+    if (own_) (void)store_.cancelGesture();
+  }
+  void commit() {
+    if (own_) (void)store_.commitGesture();
+    own_ = false;
+  }
+  StoreGesture(const StoreGesture&) = delete;
+  StoreGesture& operator=(const StoreGesture&) = delete;
+
+private:
+  doc::DocumentStore& store_;
+  bool own_ = false;
+};
+
 inline ui::Rect snapRect(ui::Rect r) noexcept { return {std::round(r.x0), std::round(r.y0), std::round(r.x1), std::round(r.y1)}; }
 
 inline ui::IRect toIRect(const ui::Rect& r) noexcept {
