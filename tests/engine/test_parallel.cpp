@@ -609,8 +609,7 @@ bool sameMeters(const std::vector<eng::BusLevel>& a, const std::vector<eng::BusL
     // SW.B4: field by field, bits of each float (memcmp also compared BusLevel's padding bytes after `channels`).
     if (a[i].channels != b[i].channels || a[i].nonFinite != b[i].nonFinite ||
         std::memcmp(a[i].peak, b[i].peak, sizeof a[i].peak) != 0 ||
-        std::memcmp(a[i].meanSquare, b[i].meanSquare, sizeof a[i].meanSquare) != 0 ||
-        std::memcmp(a[i].last, b[i].last, sizeof a[i].last) != 0)
+        std::memcmp(a[i].meanSquare, b[i].meanSquare, sizeof a[i].meanSquare) != 0)
       return false;
   return true;
 }

@@ -34,7 +34,7 @@ inline Status testBody(Builder& b) {
   return Ok{};
 }
 
-inline std::vector<ResourceRequest> testResources(std::span<const double>) {
+inline std::vector<ResourceRequest> testResources(std::span<const double>, std::span<const uint8_t>) {
   return {ResourceRequest{ResourceKind::FrameTable, 0}};
 }
 

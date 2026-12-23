@@ -39,6 +39,10 @@ using dsp::toFixed;
 
 // anchor + d · step in 32.32 (pq/dsp/fixed.h).
 int64_t lawAt(int64_t anchor, SampleTime d, int64_t step) noexcept { return dsp::fixedAt(anchor, d, step); }  // RT-safe
+// AQ.19: the frame of its file at the engine's rate a clip at the file's own speed plays at song sample s.
+int64_t wholeAt(const AudioSequenceImage::Clip& c, SampleTime s) noexcept {  // RT-safe
+  return c.whole + (c.reverse ? c.bodyStart - s : s - c.bodyStart);
+}
 
 bool sameSegments(const AudioSequenceImage& ia, const AudioSequenceImage::Clip& a, const AudioSequenceImage& ib,
                   const AudioSequenceImage::Clip& b) noexcept {  // RT-safe
@@ -67,8 +71,10 @@ bool sameLaw(const AudioSequenceImage& ia, const AudioSequenceImage::Clip& a, co
   if (a.warp != b.warp || a.reverse != b.reverse || a.warpKey != b.warpKey || a.sample == AudioSequenceImage::kNoSample ||
       b.sample == AudioSequenceImage::kNoSample || !ia.sample(a.sample).sameAs(ib.sample(b.sample)))
     return false;
-  if (a.warp == dsp::AudioWarp::Off)
+  if (a.warp == dsp::AudioWarp::Off) {
+    if (a.natural && b.natural) return a.step == b.step && wholeAt(a, s) == wholeAt(b, s);  // (AQ.19: also with its start trimmed)
     return a.step == b.step && lawAt(a.anchor, s - a.bodyStart, a.step) == lawAt(b.anchor, s - b.bodyStart, b.step);
+  }
   if (!sameSegments(ia, a, ib, b)) return false;
   if (dsp::warpStretches(a.warp))  // T6.3: grains and slices are anchored on the clip's own samples
     return a.bodyStart == b.bodyStart && a.start == b.start && a.length == b.length &&
@@ -1216,10 +1222,32 @@ void ClipPlayer::renderRun(Voice& v, uint32_t frame, SampleTime s, uint32_t n) n
   if (view.channels == 0 || view.frames <= 0) return;
   float* ch0 = touch(v.slot);
   float* out[2] = {ch0 + frame, ch0 + cfg_.maxBlockFrames + frame};
+  if (c.natural && c.step != kOne && c.step != -kOne && !view.streamed()) {
+    // AQ.19: the sample's copy at the engine's rate holds what the resampler would give at these very places.
+    if (const media::SampleView* at = v.img->sample(c.sample).atRate(cfg_.sampleRate); at != nullptr) {
+      copyFrames(v, *at, wholeAt(c, s), c.reverse ? -1 : 1, n, out, env, c.gain);
+      return;
+    }
+  }
   for (uint32_t k = 0; k < np; ++k) {
     float* o[2] = {out[0] + pc[k].at, out[1] + pc[k].at};
     read(v, v.reader, view, pc[k], o, env != nullptr ? env + pc[k].at : nullptr, c.gain, kSlack);
   }
+}
+
+// AQ.19: n frames of a sample's copy at the engine's rate from frame `at` on, one per output frame; its guard frames hold
+// the filter's spill-over, beyond them it is silent.
+void ClipPlayer::copyFrames(Voice& v, const media::SampleView& view, int64_t at, int32_t dir, uint32_t n, float* const* out,
+                            const float* env, float gain) noexcept {  // RT-safe
+  const int64_t lo = -int64_t{media::kSampleGuardFrames}, hi = view.frames + media::kSampleGuardFrames;  // readable: [lo, hi)
+  const int64_t from = std::clamp<int64_t>(dir > 0 ? lo - at : at - hi + 1, 0, n);
+  const int64_t to = std::clamp<int64_t>(dir > 0 ? hi - at : at - lo + 1, from, n);
+  if (to <= from) return;
+  const uint32_t ch = std::min<uint32_t>(view.channels, 2);
+  const float* const in[2] = {view.data[0], view.data[ch - 1]};
+  float* const o[2] = {out[0] + from, out[1] + from};
+  dsp::gainCopy(in, ch, at + dir * from, dir, static_cast<uint32_t>(to - from), env != nullptr ? env + from : nullptr, gain, o);
+  W(v).st.copyFrames += static_cast<uint64_t>(to - from);
 }
 
 void ClipPlayer::read(Voice& v, Reader& r, const media::SampleView& sampleView, const Piece& piece, float* const* out,

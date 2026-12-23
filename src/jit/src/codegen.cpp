@@ -2092,6 +2092,13 @@ private:
     Value* splV = c32(spl);
     if (ramped != 0) splV = B_.CreateSelect(opActive, c32(op.splMask & ~ramped), splV);
     B_.CreateStore(splV, B_.CreateStructGEP(kargsTy_, ka, 7));
+    if (op.kind == g::OpKind::Kernel && dsp::kernelInfo(op.kernel).readsLanes) {
+      // SM.14: the group's occupied lanes, from the host's run record (ImageHost::runCtx; 0xFF outside a voice).
+      Value* lanes = c32(0xFFu);
+      if (voice_ && op.lanes == 8)
+        lanes = B_.CreateAlignedLoad(i32_, tabSlot(h ? L_.runSlotB : L_.runSlot), llvm::Align(4));
+      B_.CreateStore(lanes, B_.CreateStructGEP(kargsTy_, ka, 8));
+    }
     if (at) return;
     if (age) {
       llvm::FunctionType* ty = llvm::FunctionType::get(i32_, {ptr_}, false);
@@ -2103,13 +2110,6 @@ private:
       const void* fnRamp = callWhich_ != 0 ? pairFn(op, op.splMask & ~ramped)
                                            : reinterpret_cast<const void*>(dsp::findKernel(op.kernel, op.lanes, op.splMask & ~ramped));
       fnV = B_.CreateSelect(opActive, tabLoad(fnRamp), fnV);
-    }
-    if (op.kind == g::OpKind::Kernel && dsp::kernelInfo(op.kernel).readsLanes) {
-      // SM.14: the group's occupied lanes, from the host's run record (ImageHost::runCtx; 0xFF outside a voice).
-      Value* lanes = c32(0xFFu);
-      if (voice_ && op.lanes == 8)
-        lanes = B_.CreateAlignedLoad(i32_, tabSlot(h ? L_.runSlotB : L_.runSlot), llvm::Align(4));
-      B_.CreateStore(lanes, B_.CreateStructGEP(kargsTy_, kargs_, 8));
     }
     llvm::FunctionType* ty = llvm::FunctionType::get(void_, {ptr_}, false);
     // CX.3: a pass op asks its predicate first; when the call would only copy, its outputs' slots take the inputs'
@@ -2733,6 +2733,13 @@ private:
     }
   }
 
+  // Whether frame `fr` runs a pair's prepare: a block's first frame (the loop's frames start there: not a bounded one)
+  // and every kFramePairPrepareFrames base-rate frames from it.
+  Value* prepareDue(uint32_t i, const Frame& fr) {
+    const uint64_t every = uint64_t{dsp::kFramePairPrepareFrames} * std::max<uint32_t>(s_.regions[regionOf(i)].factor, 1u);
+    llvm::Type* tt = fr.t->getType();
+    return B_.CreateICmpEQ(B_.CreateAnd(fr.t, llvm::ConstantInt::get(tt, every - 1)), llvm::ConstantInt::get(tt, 0));
+  }
   // An op in a per-frame context: inline, or a kernel call for this one frame.
   void emitFrameOp(uint32_t i, const Frame& fr) {
     if (inline_[i]) {
@@ -2752,11 +2759,11 @@ private:
       return;
     }
     if (const dsp::KernelFramePair fp = framePairOf(i); fp.step != nullptr) {
-      if (fp.prepare != nullptr) {  // at the block's first frame (the loop's frames start there: not a bounded one)
+      if (fp.prepare != nullptr) {
         llvm::BasicBlock* prep = llvm::BasicBlock::Create(C_, "frame_prepare", F_);
         llvm::BasicBlock* go = llvm::BasicBlock::Create(C_, "frame_step", F_);
         llvm::MDBuilder md(C_);
-        B_.CreateCondBr(B_.CreateICmpEQ(fr.t, llvm::ConstantInt::get(fr.t->getType(), 0)), prep, go, md.createBranchWeights(1, 63));
+        B_.CreateCondBr(prepareDue(i, fr), prep, go, md.createBranchWeights(1, 63));
         B_.SetInsertPoint(prep);
         callWhich_ = 1;
         emitCall(i, fr.t, c32(1));
@@ -2980,10 +2987,10 @@ private:
     B_.clearFastMathFlags();  // the kernel's roundings, operation by operation
     Value* in[8];
     for (uint32_t k = 0; k < 8; ++k) in[k] = read(ins[k], fr);  // before the branches: both paths' frames see them
-    {  // the pair's prepare at the block's first frame (it writes the view; a voice pair: each group's)
+    {  // the pair's prepare (it writes the view and samples the tap; a voice pair: each group's)
       llvm::BasicBlock* prep = llvm::BasicBlock::Create(C_, "wl_prepare", F_);
       llvm::BasicBlock* go = llvm::BasicBlock::Create(C_, "wl_frame", F_);
-      B_.CreateCondBr(B_.CreateICmpEQ(fr.t, llvm::ConstantInt::get(fr.t->getType(), 0)), prep, go, md.createBranchWeights(1, 63));
+      B_.CreateCondBr(prepareDue(i, fr), prep, go, md.createBranchWeights(1, 63));
       B_.SetInsertPoint(prep);
       callWhich_ = 1;
       emitCall(i, fr.t, c32(1));
@@ -3087,27 +3094,11 @@ private:
     auto at = [&](size_t off) { return B_.CreateConstInBoundsGEP1_64(i8, sp, off); };
     auto ldPtr = [&](size_t off) { return B_.CreateAlignedLoad(ptr_, at(off), llvm::Align(8)); };
     WlCheck c;
-    // The slot's entry (FrameTableSlot::acquire) is the one the view describes, and no tap reads the voices.
-    llvm::BasicBlock* chk = llvm::BasicBlock::Create(C_, "wl_check", F_);
-    llvm::BasicBlock* after = llvm::BasicBlock::Create(C_, "wl_checked", F_);
+    // The slot's entry (FrameTableSlot::acquire) is the one the view describes.
     llvm::LoadInst* entry = B_.CreateAlignedLoad(
         ptr_, B_.CreateConstInBoundsGEP1_64(i8, tabSlot(L_.opInfo[i]), dsp::FrameTableSlot::entryOffset()), llvm::Align(8));
     entry->setAtomic(llvm::AtomicOrdering::Acquire);
-    Value* same = B_.CreateICmpEQ(entry, ldPtr(offsetof(St, irEntry)));
-    llvm::BasicBlock* from = B_.GetInsertBlock();
-    llvm::MDBuilder md(C_);
-    B_.CreateCondBr(same, chk, after, md.createBranchWeights(63, 1));
-    B_.SetInsertPoint(chk);  // (the readers' word through the view only while the view is current)
-    llvm::LoadInst* readers = B_.CreateAlignedLoad(i32_, ldPtr(offsetof(St, irTapReaders)), llvm::Align(4));
-    readers->setAtomic(llvm::AtomicOrdering::Monotonic);
-    Value* untapped = B_.CreateICmpSLE(readers, c32(0));
-    llvm::BasicBlock* chkEnd = B_.GetInsertBlock();
-    B_.CreateBr(after);
-    B_.SetInsertPoint(after);
-    llvm::PHINode* ok = B_.CreatePHI(B_.getInt1Ty(), 2);
-    ok->addIncoming(B_.getFalse(), from);
-    ok->addIncoming(untapped, chkEnd);
-    c.ok = ok;
+    c.ok = B_.CreateICmpEQ(entry, ldPtr(offsetof(St, irEntry)));
     if (voice_) {
       // The step's lane rule: a group with no voice, or a sparse one with a lane that ran and is free now (the kernel
       // clears it), calls it.
@@ -3751,8 +3742,8 @@ private:
   // operator D). A kernel call per frame costs the call and the spills of every live vector around it, so frames
   // whose read the readers would do as a sine (frame_table.h "Sine tables") are computed inline instead: the kernel
   // runs at the block's first frame (swaps, crossfades, taps, the frame choice: everything the slot decides) and
-  // leaves WavetablePosState::sineOn with the lanes' coefficients; the following frames run inline while it is set,
-  // else call the kernel. The inline step is the readers' sine path with the same operations (the same bits as the
+  // leaves WavetablePosState::sineMask with the lanes' coefficients: which of the following frames run inline and which
+  // call the kernel. The inline step is the readers' sine path with the same operations (the same bits as the
   // interpreter) and updates the reader state as they do. Not in solve bodies, Control regions or the scalar-lane
   // voice baseline (calls there).
   bool opReadsRamps(uint32_t i) const noexcept {
@@ -3777,12 +3768,13 @@ private:
     Vx v(B_, fr.w);
     IrScope scope(v);
     Value* p = read(s_.inputs(op)[0], fr);  // before the branch: both paths' frames see it
-    auto flag = [&](unsigned h) {
-      Value* q = B_.CreateConstInBoundsGEP1_64(i8, statePtr(sp, h), offsetof(dsp::WavetablePosState, sineOn));
-      return B_.CreateICmpNE(B_.CreateAlignedLoad(i32_, q, llvm::Align(4)), c32(0));
+    auto maskOf = [&](unsigned h) {
+      Value* q = B_.CreateConstInBoundsGEP1_64(i8, statePtr(sp, h), offsetof(dsp::WavetablePosState, sineMask));
+      return B_.CreateAlignedLoad(i32_, q, llvm::Align(4));
     };
-    Value* on = B_.CreateAnd(B_.CreateICmpNE(fr.t, c64(0)), flag(0));
-    if (voice_ && vw_ == 16) on = B_.CreateAnd(on, flag(1));
+    Value* mask = maskOf(0);
+    if (voice_ && vw_ == 16) mask = B_.CreateAnd(mask, maskOf(1));  // (a pair's groups share the table and its tap)
+    Value* on = B_.CreateICmpNE(B_.CreateAnd(B_.CreateTrunc(fr.t, i32_), mask), c32(0));
     llvm::BasicBlock* fast = llvm::BasicBlock::Create(C_, "wt_sine", F_);
     llvm::BasicBlock* slow = llvm::BasicBlock::Create(C_, "wt_call", F_);
     llvm::BasicBlock* join = llvm::BasicBlock::Create(C_, "wt_join", F_);
@@ -3804,8 +3796,10 @@ private:
     st(sp, off(offsetof(S, prevPhase)), p, v);
     llvm::BasicBlock* fastEnd = B_.GetInsertBlock();
     B_.CreateBr(join);
-    // The kernel for this frame (it writes the output buffer and decides sineOn for the next frames).
+    // The kernel for this frame (it writes the output buffer and decides sineMask for the next frames).
     B_.SetInsertPoint(slow);
+    for (unsigned g = 0; g < (voice_ && vw_ == 16 ? 2u : 1u); ++g)
+      B_.CreateAlignedStore(c32(1), B_.CreateConstInBoundsGEP1_64(i8, statePtr(sp, g), offsetof(S, sineCall)), llvm::Align(4));
     emitCall(i, fr.t, c32(1));
     const Frame plain{fr.t, fr.w, nullptr, fr.hoist, fr.mask};
     Value* ySlow = loadBlk(s_.outputsOf(op)[0], plain);
@@ -3910,18 +3904,10 @@ private:
     for (const uint32_t e : entries)
       for (uint32_t off = 0; off < s_.state.entries[e].size; off += 32)
         before.push_back(B_.CreateAlignedLoad(v8i, B_.CreateConstInBoundsGEP1_64(i8, statePtr(e), off), llvm::Align(32)));
-    Map m0;
-    first(m0);
-    Value* diff = llvm::Constant::getNullValue(v8i);
-    size_t q = 0;
-    for (const uint32_t e : entries)
-      for (uint32_t off = 0; off < s_.state.entries[e].size; off += 32) {
-        Value* y = B_.CreateAlignedLoad(v8i, B_.CreateConstInBoundsGEP1_64(i8, statePtr(e), off), llvm::Align(32));
-        diff = B_.CreateOr(diff, B_.CreateXor(before[q++], y));
-      }
-    Value* stateSame = B_.CreateICmpEQ(B_.CreateOrReduce(diff), c32(0));
     // The block inputs: every buffer or engine block an op reads before an op of the loop wrote it in the frame (in
-    // op order: an op that writes its own input in place still reads the block's frame).
+    // op order: an op that writes its own input in place still reads the block's frame). AQ.21 (audit jit-4): their first
+    // frame is loaded before the ops run it: one that writes in place stores its output there, and the scan compared
+    // the later inputs with that.
     std::vector<uint32_t> written;
     std::vector<g::Operand> inputs;
     each([&](uint32_t i) {
@@ -3933,6 +3919,18 @@ private:
       for (const g::Operand& o : s_.outputsOf(s_.ops[i]))
         if (o.kind == g::Operand::Kind::Buffer) written.push_back(o.index);
     });
+    std::vector<Value*> at0;
+    for (const g::Operand& o : inputs) at0.push_back(B_.CreateBitCast(voiceLoad(o, t0, B_), v8i));
+    Map m0;
+    first(m0);
+    Value* diff = llvm::Constant::getNullValue(v8i);
+    size_t q = 0;
+    for (const uint32_t e : entries)
+      for (uint32_t off = 0; off < s_.state.entries[e].size; off += 32) {
+        Value* y = B_.CreateAlignedLoad(v8i, B_.CreateConstInBoundsGEP1_64(i8, statePtr(e), off), llvm::Align(32));
+        diff = B_.CreateOr(diff, B_.CreateXor(before[q++], y));
+      }
+    Value* stateSame = B_.CreateICmpEQ(B_.CreateOrReduce(diff), c32(0));
     llvm::BasicBlock* scan = llvm::BasicBlock::Create(C_, "steady_scan", F_);
     llvm::BasicBlock* fill = llvm::BasicBlock::Create(C_, "steady_fill", F_);
     llvm::BasicBlock* moving = llvm::BasicBlock::Create(C_, "steady_moving", F_);
@@ -3943,8 +3941,6 @@ private:
     if (inputs.empty()) {
       B_.CreateBr(fill);
     } else {
-      std::vector<Value*> at0;
-      for (const g::Operand& o : inputs) at0.push_back(B_.CreateBitCast(voiceLoad(o, t0, B_), v8i));
       llvm::BasicBlock* pre = B_.GetInsertBlock();
       llvm::BasicBlock* head = llvm::BasicBlock::Create(C_, "steady_scan_head", F_);
       llvm::BasicBlock* body = llvm::BasicBlock::Create(C_, "steady_scan_body", F_);
@@ -4442,12 +4438,15 @@ private:
 
   // SW.2 (SW-B-04): consecutive 1-lane svf calls of a global slice (an EQ's bands, both channels, with the signal taps
   // between them) as one dsp::svfChain call: each member's KernelArgs as its own call would get them (ramps included),
-  // in per-function arrays. 1: an svf member, 2: a signal_tap (a sink), 0: neither.
+  // in per-function arrays. AQ.5: the 8-lane ones of a voice slice too (a stereo filter's channels), one call per half.
+  // 1: an svf member (one that only a display needs is a call of its own: emitCall skips it), 2: a signal_tap (a sink,
+  // which asks for its readers itself), 0: neither.
   uint32_t chainMember(uint32_t i) const {
     const g::Op& op = s_.ops[i];
-    if (voice_ || inline_[i] || op.kind != g::OpKind::Kernel || op.lanes != 1 || op.numIn > kChainOperands) return 0;
+    if (inline_[i] || op.kind != g::OpKind::Kernel || op.lanes != (voice_ ? 8u : 1u) || op.numIn > kChainOperands) return 0;
     if (s_.regions[regionOf(i)].kind == g::RegionKind::Control) return 0;
-    if (op.kernel == Atom::Svf && op.state != g::kNone && op.numOut == 1) return 1;
+    const bool watched = !s_.watchOf.empty() && s_.watchOf[i] != 0;
+    if (op.kernel == Atom::Svf && op.state != g::kNone && op.numOut == 1 && !watched) return 1;
     if (op.kernel == Atom::SignalTap && op.numOut == 0) return 2;
     return 0;
   }
@@ -4474,17 +4473,20 @@ private:
         eb.CreateStore(eb.CreateConstInBoundsGEP2_64(chainArgs_->getAllocatedType(), chainArgs_, 0, k),
                        eb.CreateConstInBoundsGEP1_64(ptr_, chainList_, k));
     }
-    uint32_t sinks = 0;
-    for (uint32_t i = a; i < b; ++i) {
-      const uint32_t k = i - a;
-      if (chainMember(i) == 2) sinks |= 1u << k;
-      const ArgsAt at{B_.CreateConstInBoundsGEP2_64(chainArgs_->getAllocatedType(), chainArgs_, 0, k),
-                      B_.CreateConstInBoundsGEP1_64(ptr_, chainIn_, static_cast<uint64_t>(k) * kChainOperands),
-                      B_.CreateConstInBoundsGEP1_64(ptr_, chainOut_, k)};
-      emitCallHalfBody(i, t0, n32, 0, nullptr, &at);
+    ++res_.svfChains;
+    for (unsigned h = 0; h < (vw_ == 16 ? 2u : 1u); ++h) {
+      uint32_t sinks = 0;
+      for (uint32_t i = a; i < b; ++i) {
+        const uint32_t k = i - a;
+        if (chainMember(i) == 2) sinks |= 1u << k;
+        const ArgsAt at{B_.CreateConstInBoundsGEP2_64(chainArgs_->getAllocatedType(), chainArgs_, 0, k),
+                        B_.CreateConstInBoundsGEP1_64(ptr_, chainIn_, static_cast<uint64_t>(k) * kChainOperands),
+                        B_.CreateConstInBoundsGEP1_64(ptr_, chainOut_, k)};
+        emitCallHalfBody(i, t0, n32, h, nullptr, &at);
+      }
+      llvm::FunctionType* ty = llvm::FunctionType::get(void_, {ptr_, i32_, i32_}, false);
+      callPtr(ty, tabLoad(reinterpret_cast<const void*>(&dsp::svfChain)), {chainList_, c32(b - a), c32(sinks)});
     }
-    llvm::FunctionType* ty = llvm::FunctionType::get(void_, {ptr_, i32_, i32_}, false);
-    callPtr(ty, tabLoad(reinterpret_cast<const void*>(&dsp::svfChain)), {chainList_, c32(b - a), c32(sinks)});
   }
 
   void emitSliceOps(uint32_t a, uint32_t b, Value* t0, Value* n) {

@@ -97,6 +97,10 @@ struct ProjectTrack {
   std::shared_ptr<const std::vector<AlignSet>> align;  // MX.5: its aligned cables (above); null: none
   // DR.1: Instrument: its CHOKE GROUPS, key (0 … 127) → group (0: none; engine::VoiceConfig::choke); null: none
   std::shared_ptr<const std::array<uint8_t, 128>> choke;
+  // AQ.8: it runs a patch another track runs too (a Resampling shadow, document/lower.h "Audio In"), which writes the
+  // displays: its own display taps (kernel_map.h displayTap) and what only feeds them are left out (OptimiseOptions::
+  // untapped). A display's ring has one writer; with two it got every block twice, from two threads at once.
+  bool shadow = false;
 };
 
 enum class WireKind : uint8_t { Audio, Sidechain, Modulation };
@@ -117,8 +121,8 @@ struct ProjectGraph {
   std::vector<ProjectWire> wires;
   ProjectPort output;                     // what the device plays
   const PatchLibrary* library = nullptr;  // callees of the track patches (devices, stdlib); may be null
-  // T4.7: out/export ports that get a bus even when no other unit reads them (analysis taps: a modulated param's
-  // range, read by the views as a metered bus). Their buses come after the output's, so adding a tap never renumbers
+  // T4.7: out/export ports that get a bus even when no other unit reads them (a track's meter point, a recorder's
+  // capture point, a value the note stage reads). Their buses come after the output's, so adding a tap never renumbers
   // another bus. wholeProject() ignores them.
   std::vector<ProjectPort> taps;
   // GU.1: the CurveSlots its `curve` atoms read when the compile is given no Resources::curves — a lowering made without

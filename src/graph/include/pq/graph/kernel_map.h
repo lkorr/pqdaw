@@ -73,6 +73,8 @@ bool engineRateAtom(AtomId atom) noexcept;
 // ... and those that need no such care around them, only to run at the base rate themselves: a display's tap (a sink:
 // its reader knows the engine rate only) and the plain noise source. infer() keeps them out of every region.
 bool baseRateNode(AtomId atom) noexcept;
+// AQ.8: atoms that only record for a display (signal_tap, trace_tap, voice_tap): nothing reads what they do.
+bool displayTap(AtomId atom) noexcept;
 
 // The registry atom a kernel implements, for every dsp atom that is not a split feedback kernel (z1:read …) or the
 // block-fill `const` (used for Const nodes that must become buffers); nullopt for those.

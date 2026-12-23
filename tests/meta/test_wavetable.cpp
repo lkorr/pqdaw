@@ -337,6 +337,135 @@ TEST_CASE("wavetable: expansion — x unwired is phase 0 (no implicit note); ref
   CHECK(has(chain->patch, "phasor"));
 }
 
+TEST_CASE("wavetable (AQ.11): one value control that only control signals drive is read off a table swept over it") {
+  const Type& t = wavetableType();
+  REQUIRE(t.sweep != nullptr);
+  const std::vector<double> rest(t.params.size(), 0.0);
+  // The hook's answer: the swept param, −1 = none (everything else comes back as it went in).
+  auto swept = [&](std::initializer_list<std::pair<uint32_t, uint8_t>> driven, std::vector<double> values = {},
+                   std::vector<double> settings = {}, bool posWired = false) {
+    std::vector<uint8_t> mod(t.params.size(), kParamStatic);
+    for (const auto& [i, how] : driven) mod[i] = how;
+    const std::vector<uint8_t> asked = mod, wired{0, static_cast<uint8_t>(posWired ? 1 : 0)};
+    if (values.empty()) values = rest;
+    t.sweep(settings, values, wired, mod);
+    for (size_t i = 0; i < mod.size(); ++i) CHECK((mod[i] == asked[i] || (mod[i] == kParamSwept && asked[i] == kParamControl)));
+    return wavetableSwept(mod);
+  };
+  for (const uint32_t i : {kWtFold, kWtDrive, kWtBias}) {
+    CHECK(swept({{i, kParamControl}}) == static_cast<int32_t>(i));
+    CHECK(swept({{i, kParamDriven}}) == -1);  // audio may reach it: per sample, oversampled
+  }
+  CHECK(swept({}) == -1);
+  // What is baked or read beside it does not matter: warp, sync, pd, the position's value, a driven phase, its own knob.
+  std::vector<double> v = rest;
+  v[kWtWarp] = 0.4, v[kWtSync] = 0.2, v[kWtPd] = -0.5, v[kWtPosition] = 0.3, v[kWtFold] = 0.185;
+  CHECK(swept({{kWtFold, kParamControl}}, v) == static_cast<int32_t>(kWtFold));
+  CHECK(swept({{kWtFold, kParamControl}, {kWtPhase, kParamDriven}}, v) == static_cast<int32_t>(kWtFold));
+  // Another value control at work (static or driven): two axes. A driven position or read phase: the same.
+  for (const uint32_t i : {kWtDrive, kWtBias}) {
+    std::vector<double> w = rest;
+    w[i] = 0.1;
+    CHECK(swept({{kWtFold, kParamControl}}, w) == -1);
+    CHECK(swept({{kWtFold, kParamControl}, {i, kParamControl}}) == -1);
+  }
+  CHECK(swept({{kWtDrive, kParamControl}}, v) == -1);  // (the fold is at 0.185)
+  for (const uint32_t i : {kWtPosition, kWtWarp, kWtSync, kWtPd})
+    CHECK(swept({{kWtFold, kParamControl}, {i, kParamControl}}) == -1);
+  CHECK(swept({{kWtFold, kParamControl}}, {}, {}, true) == -1);  // the pos input is wired
+  CHECK(swept({{kWtFold, kParamControl}}, {}, {1.0, 0.0, 0.0}) == -1);  // Shape mode
+  CHECK(swept({{kWtFold, kParamControl}}, {}, {0.0, 0.0, 3.0}) == -1);  // a chosen oversampling is the live path's
+
+  // The expansion: a table read at the base rate, its position the control; two tables, each with a slot of its own.
+  auto has = [&](const graph::Patch& p, std::string_view atom) {
+    for (graph::NodeIndex n = 0; n < p.nodeCount(); ++n)
+      if (p.node(n).kind == graph::NodeKind::Atom && p.node(n).atom == graph::atomId(atom)) return true;
+    return false;
+  };
+  const DataPtr two = wavetableData(sawToSquare());
+  std::vector<uint64_t> keys;
+  std::vector<uint32_t> variants{wavetableType().tableVariant({}, {})};
+  for (const uint32_t i : {kWtFold, kWtDrive, kWtBias}) {
+    CAPTURE(i);
+    std::vector<uint8_t> mod(t.params.size(), 0), live = mod;
+    mod[i] = kParamSwept;
+    live[i] = kParamDriven;
+    ExpandContext c;
+    const std::vector<uint32_t> slots{7, 8};
+    c.slots = slots;
+    c.modulated = mod;
+    auto e = expand(t, c, "wt");
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    CHECK(has(e->patch, "wavetable_pos"));
+    CHECK_FALSE(has(e->patch, "wavetable_live"));
+    CHECK(e->patch.regions().empty());
+    REQUIRE(e->resources.size() == 2);
+    CHECK((e->resources[0].index == 0 && e->resources[1].index == 1));
+    c.modulated = live;
+    auto l = expand(t, c, "wt");
+    REQUIRE(l.ok());
+    CHECK(l->resources.size() == 1);
+    CHECK(l->key != e->key);
+    for (const uint64_t k : keys) CHECK(k != e->key);
+    keys.push_back(e->key);
+    // Its slots are never the live path's or another control's (a table published into one must not reach the other).
+    for (const std::vector<uint8_t>* m : {&mod, &live}) variants.push_back(wavetableType().tableVariant({}, *m));
+
+    // Table 0: the sweep at the Position, whatever the control's own knob says; table 1: the live path's.
+    TableSource src;
+    src.data = two;
+    src.dataHash = dataHash(*two);
+    std::vector<double> params(t.params.size(), 0.0);
+    params[kWtPosition] = 0.3, params[kWtWarp] = 0.5, params[i] = 0.4;
+    src.params = params;
+    src.sampleRate = 48000;
+    src.modulated = mod;
+    TableJob sweep, face, plain;
+    REQUIRE(t.frameTable(src, 0, sweep).ok());
+    REQUIRE(t.frameTable(src, 1, face).ok());
+    CHECK_FALSE(t.frameTable(src, 2, plain).ok());
+    const auto control = static_cast<dsp::SweepControl>(i == kWtFold ? 1 : i == kWtDrive ? 2 : 3);
+    CHECK(sweep.spec.sweep.control == control);
+    CHECK(sweep.spec.sweep.position == 0.3f);
+    CHECK(sweep.spec.denseFrames == dsp::sweepFrames(control));
+    CHECK(sweep.spec.bake.warp == 0.5f);
+    CHECK((sweep.spec.bake.fold == 0.0f && sweep.spec.bake.drive == 0.0f && sweep.spec.bake.bias == 0.0f));
+    src.modulated = live;
+    REQUIRE(t.frameTable(src, 0, plain).ok());
+    CHECK(face.key == plain.key);
+    CHECK_FALSE(face.spec.sweep.active());
+    CHECK(sweep.key != plain.key);
+    src.modulated = mod;
+    TableJob again;
+    params[i] = 0.9;  // the driven control's knob is a param of the circuit, not of the table
+    REQUIRE(t.frameTable(src, 0, again).ok());
+    CHECK(again.key == sweep.key);
+    params[kWtPosition] = 0.6;
+    REQUIRE(t.frameTable(src, 0, again).ok());
+    CHECK(again.key != sweep.key);
+  }
+  std::sort(variants.begin(), variants.end());
+  // (the live path's slots are shared by every value control driven: static, live and three swept)
+  CHECK(std::distance(variants.begin(), std::unique(variants.begin(), variants.end())) == 5);
+  // One keyframe is the same everywhere: moving the position rebuilds nothing.
+  {
+    TableSource src;
+    src.data = wavetableDefaultData();
+    src.dataHash = dataHash(*src.data);
+    std::vector<uint8_t> mod(t.params.size(), 0);
+    mod[kWtFold] = kParamSwept;
+    src.modulated = mod;
+    std::vector<double> params(t.params.size(), 0.0);
+    src.params = params;
+    src.sampleRate = 48000;
+    TableJob a, b;
+    REQUIRE(t.frameTable(src, 0, a).ok());
+    params[kWtPosition] = 0.7;
+    REQUIRE(t.frameTable(src, 0, b).ok());
+    CHECK(a.key == b.key);
+  }
+}
+
 TEST_CASE("wavetable: table jobs — identity keys, dense frames, bake values, warp mode only with a warp") {
   const DataPtr one = wavetableDefaultData();
   const DataPtr two = wavetableData(sawToSquare());

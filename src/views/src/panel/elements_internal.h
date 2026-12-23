@@ -10,6 +10,7 @@
 #include <string_view>
 #include <vector>
 
+#include "pq/views/meta/paint_probe.h"
 #include "pq/views/panel/element.h"
 #include "pq/views/panel/glyphs.h"  // PU.1
 
@@ -19,10 +20,18 @@ class SpectrumFeed;
 
 namespace pq::views::panel {
 
+// AQ.9: the waker of an element's feed (sound after silence): its host polls the panel again. `host`: the element's own
+// (it outlives the feed's hold).
+inline std::function<void()> pollWaker(FaceHost* const& host) {
+  return [&host] {
+    if (host != nullptr) host->wakePoll();
+  };
+}
+
 // GU.7 / DY.3: the newest kFrames frames (50 ms at 48 kHz) of a Signal binding's analysis feed (its tap's signal
-// channels), for the meter and the transfer display's live level. The feed is acquired on the first paint (acquire)
-// and released when the element goes (or its binding's feed changes): an element that is never painted costs nothing.
-// UI thread only.
+// channels), for the meter and the transfer display's live level. The feed is acquired by a paint (acquire) and released
+// when the element is hidden (release: PaintProbe, Element::setShown) or goes: an element that is not painted costs
+// nothing. UI thread only.
 class SignalWindow {
 public:
   static constexpr uint32_t kFrames = 2400;
@@ -30,9 +39,10 @@ public:
   SignalWindow(const SignalWindow&) = delete;
   SignalWindow& operator=(const SignalWindow&) = delete;
   ~SignalWindow() { release(); }
+  void attach(FaceHost* host) noexcept { host_ = host; }  // whom sound after silence wakes
   void acquire(PanelTarget& t, const doc::Binding* b);
   void release();
-  // Element::pollVoices: reads the newest window when the feed moved (true; channel(0 / 1) then hold frames()
+  // Element::pollVoices: reads the newest window of a feed held when it moved (true; channel(0 / 1) then hold frames()
   // frames); false: nothing new.
   bool poll(PanelTarget& t, const doc::Binding* b);
   std::span<const float> channel(int c) const noexcept;
@@ -49,6 +59,7 @@ private:
     bool live() const noexcept override;
   };
   static devices::SpectrumFeed* feedOf(PanelTarget& t, const doc::Binding* b);
+  FaceHost* host_ = nullptr;
   devices::SpectrumFeed* feed_ = nullptr;
   mutable Reader reader_;
   uint64_t end_ = 0;
@@ -260,6 +271,7 @@ public:
   ~TraceTail();
   TraceTail(const TraceTail&) = delete;
   TraceTail& operator=(const TraceTail&) = delete;
+  void attach(FaceHost* host) noexcept;                      // AQ.9: whom sound after silence wakes
   bool hold(PanelTarget& t, const doc::PanelElement& twin);  // false: no feed
   bool poll(PanelTarget& t, const doc::PanelElement& twin);
   void letGo();

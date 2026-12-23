@@ -157,7 +157,8 @@
 // loop wrap fade the sounding clips out (2 ms) and start the clips under the new position with a fade in; while
 // stopped only those fades run. publishAudio swaps the AudioSequenceImage like the other images (an image whose voices
 // still fade out after a swap stays held: hazards cur + prev). A tempo swap while playing fades the clips over too
-// (their sample positions moved). clipPlayer() exposes the slots' audio for ProcessContext::clipIn. Pooled samples:
+// (their sample positions moved); a new map and the clips built for it swap in one block, and a signature edit, which
+// moves no sample, leaves the clips playing (AQ.21). clipPlayer() exposes the slots' audio for ProcessContext::clipIn. Pooled samples:
 // the audio thread reads their residency (media::PooledSample::view) under TimelineConfig::sampleReclaimer, on which it
 // announces a quiescent state at the end of every process() like on its own reclaimer.
 //
@@ -208,10 +209,13 @@ public:
   // AU.1: a number unique to each image made (a copy keeps it: the same maps). Caches key on it, not on the address:
   // a freed image's address can come back for the next one. RT-safe.
   uint64_t serial() const noexcept { return serial_; }
+  // AQ.21: equal keys = equal tempo points (a hash of them): only the signatures differ, no sample moves. RT-safe.
+  uint64_t tempoKey() const noexcept { return tempoKey_; }
 
 private:
   static uint64_t nextSerial() noexcept;  // off the audio thread (where images are made)
   uint64_t serial_ = nextSerial();
+  uint64_t tempoKey_ = 0;  // (the default map's)
   TempoMap tempo_;
   TimeSigMap sig_;
   std::vector<Ticks> pointTick_;   // segment starts
@@ -359,6 +363,9 @@ public:
   Status publishAutomation(std::unique_ptr<AutomationImage> image);
   Status publishTempo(std::unique_ptr<TempoImage> image);
   // T5.4. Errors: null image, more clip slots than configured.
+  // AQ.21: an image built for a tempo image that is not published yet (its tempoSerial) goes first, its tempo image
+  // right after it: the audio thread takes the two in one block, and until then plays the old clips on the old map. The
+  // other way round, a block between the two would play the old clips at the new map's positions.
   Status publishAudio(std::unique_ptr<AudioSequenceImage> image);
   // Frees retired images every reader has passed; returns how many. publish*() calls it too.
   size_t collect();
@@ -727,6 +734,7 @@ private:
   TransportSnapshot snapshot_;
   Ticks barStartTick_ = 0, barEndTick_ = 0;  // the bar containing the last snapshot's tick
   double beatsPerBar_ = 4.0;
+  TimeSignature barSig_;
   Ticks bpmFrom_ = 0, bpmTo_ = 0;            // the constant-tempo segment of the last snapshot (empty: none)
   double bpmConst_ = 120.0;
   uint64_t framesSinceReport_ = UINT64_MAX / 2;

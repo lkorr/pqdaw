@@ -238,8 +238,12 @@ void readFrameTableL1(const FrameTableView& t, FrameReadState& st, const float* 
                       bool positionPerSample, uint32_t frames, float* out, bool wide = false) noexcept;
 // L8: one voice group, buffers frame-major with the 8 voices interleaved (phase[n·8 + v]); position is frames·8
 // floats when positionPerSample, else 8 per-voice floats for the block. RT-safe.
+// AQ.18 `lanes`: the occupied ones (KernelArgs::laneMask). Up to 4 of them are read one by one (8 frames of a voice a
+// step instead of 8 voices a frame), from 8 frames a call on and not for a sine table: the same bits per lane. What a free
+// lane gives and whether its state moves is then undefined (0, and it stays, in that form).
 void readFrameTableL8(const FrameTableView& t, FrameReadState& st, const float* phase, const float* position,
-                      bool positionPerSample, uint32_t frames, float* out, bool wide = false) noexcept;
+                      bool positionPerSample, uint32_t frames, float* out, bool wide = false,
+                      uint32_t lanes = 0xFFu) noexcept;
 
 // TMM.12-fix1: the sine path's per-lane coefficients for a block, as the readers take them ("Sine tables"): lanes 1
 // or 8; position = `lanes` floats (a Spl pattern), or null for a per-sample position. Writes 8 floats each to dc, amp,

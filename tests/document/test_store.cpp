@@ -149,12 +149,16 @@ TEST_CASE("store: dispatchReplacing replaces the gesture's previous step (from t
   // A no-op from the base puts the base back, pointer and all.
   REQUIRE(f.store.dispatchReplacing(Batch{}).ok());
   CHECK(f.store.current() == base);
-  // A dispatch in between stays: the next replacing step applies on top of it.
-  REQUIRE(f.store.dispatchReplacing(SetTrackPan{f.lead, 0.2f}).ok());
+  // A dispatch in between stays, and the next replacing step still replaces the one before it (AQ.21: what that one did
+  // and the next does not is gone; it used to stay, a Transform preview's made notes for good).
+  const float bassVol0 = f.track(f.bass).mixer.volumeDb;
+  REQUIRE(f.store.dispatchReplacing(Batch{"both", {SetTrackPan{f.lead, 0.2f}, SetTrackVolume{f.bass, -9.0f}}}).ok());
   REQUIRE(f.store.dispatch(SetTrackVolume{f.lead, -3.0f}).ok());
+  CHECK(f.track(f.bass).mixer.volumeDb == -9.0f);
   REQUIRE(f.store.dispatchReplacing(SetTrackPan{f.lead, 0.4f}).ok());
   CHECK(track().mixer.pan == 0.4f);
   CHECK(track().mixer.volumeDb == -3.0f);
+  CHECK(f.track(f.bass).mixer.volumeDb == bassVol0);
   REQUIRE(f.store.dispatchReplacing(SetTrackPan{f.lead, 0.1f}).ok());
   CHECK(track().mixer.volumeDb == -3.0f);
   REQUIRE(f.store.commitGesture().ok());

@@ -615,12 +615,23 @@ struct CircuitCanvas::Impl final : FaceHost {
   void hideFaces() {
     for (Hosted& h : faces) showFace(h, false);
   }
+  // AQ.9: the canvas as it is on screen (empty: its view is hidden): what its faces and cables damage, and whether anybody
+  // sees what a poll would find.
+  ui::IRect shownRect() const noexcept {
+    const ui::UiTree* tr = self.tree();
+    return tr != nullptr ? tr->shownPart(self, self.rect()) : ui::IRect{};
+  }
 
   // On the readout grid (OP.2) while a visible face's reader is live: new voice records damage that face's live rects only.
   void pollFaces() {
     if (!facesShown || !scene) return;
     bool live = false;
     ui::UiTree* tr = self.tree();
+    const ui::IRect on = shownRect();
+    if (tr != nullptr && on.empty()) {  // AQ.9: (the next paint polls them again)
+      hideFaces();
+      return;
+    }
     const uint64_t built = facesBuilt;
     for (size_t i = 0; i < faces.size() && built == facesBuilt; ++i) {
       Hosted& h = faces[i];
@@ -634,6 +645,7 @@ struct CircuitCanvas::Impl final : FaceHost {
       if (built != facesBuilt) break;  // BR.B: rebuilt by a face's call
       live = live || h.face->ticking() || h.face->ghostsLive();
       if (rd == nullptr && !ticked) continue;
+      if (rd != nullptr) h.face->setShownPart(facePart(h, on));  // AQ.9
       const bool polled = rd != nullptr && h.face->pollVoices();
       if (built != facesBuilt) break;  // BR.B
       if ((ticked | polled) && tr != nullptr) {
@@ -649,13 +661,22 @@ struct CircuitCanvas::Impl final : FaceHost {
     if (live && faceTimer == 0 && tr != nullptr) faceTimer = self.requestReadoutTimer();
   }
 
+  // Device rect `r` in face h's own units.
+  ui::Rect facePart(const Hosted& h, const ui::IRect& r) const noexcept {
+    SceneNode n = scene->nodes[h.node];
+    n.x += shiftOf(h.node).x, n.y += shiftOf(h.node).y;  // TX.block-drag
+    const float x = devX(n.x), y = devY(n.y), k = std::max(1e-6f, s() * h.scale);
+    return {(static_cast<float>(r.x) - x) / k, (static_cast<float>(r.y) - y) / k, (static_cast<float>(r.right()) - x) / k,
+            (static_cast<float>(r.bottom()) - y) / k};
+  }
+
   // Face-local rects of face h, damaged in device px (grown by 2 for anti-aliasing, clipped to the canvas).
   void damageFaceRects(const Hosted& h, const std::vector<ui::Rect>& rects) {
     ui::UiTree* tr = self.tree();
     if (tr == nullptr || !scene) return;
     SceneNode n = scene->nodes[h.node];
     n.x += shiftOf(h.node).x, n.y += shiftOf(h.node).y;  // TX.block-drag
-    const ui::IRect cr = self.rect();
+    const ui::IRect cr = shownRect();
     const float k = h.scale;
     for (const ui::Rect& lr : rects) {
       const ui::Rect d{devX(n.x + lr.x0 * k) - 2.0f, devY(n.y + lr.y0 * k) - 2.0f, devX(n.x + lr.x1 * k) + 2.0f,
@@ -816,13 +837,20 @@ struct CircuitCanvas::Impl final : FaceHost {
     pumpWanted = true;
     self.requestFrame();
   }
+  void wakePoll() noexcept override {  // AQ.9
+    if (!pumpWanted) {
+      pumpWanted = true;
+      self.requestFrame();
+    }
+    if (faceTimer == 0) faceTimer = self.requestReadoutTimer();
+  }
   // The face's device rect, damaged (clipped to the canvas).
   void damageFace(const Hosted& h) {
     ui::UiTree* tr = self.tree();
     if (tr == nullptr || !scene) return;
     SceneNode n = scene->nodes[h.node];
     n.x += shiftOf(h.node).x, n.y += shiftOf(h.node).y;  // TX.block-drag
-    const ui::IRect cr = self.rect();
+    const ui::IRect cr = shownRect();
     const ui::Rect d{std::max(devX(n.x) - 4.0f, static_cast<float>(cr.x)), std::max(devY(n.y) - 4.0f, static_cast<float>(cr.y)),
                      std::min(devX(n.x + n.w) + 4.0f, static_cast<float>(cr.right())),
                      std::min(devY(n.y + n.h) + 4.0f, static_cast<float>(cr.bottom()))};
@@ -1485,7 +1513,7 @@ struct CircuitCanvas::Impl final : FaceHost {
     if (tr == nullptr || !scene) return;
     const Point2 p = orbitPos(o, true);
     const float r = (kOrbitPortR * 2.4f) * nodeScale(o.node) * s() + 3.0f * uiScale();
-    const ui::IRect cr = self.rect();
+    const ui::IRect cr = shownRect();
     const ui::Rect d{std::max(devX(p.x) - r, static_cast<float>(cr.x)), std::max(devY(p.y) - r, static_cast<float>(cr.y)),
                      std::min(devX(p.x) + r, static_cast<float>(cr.right())), std::min(devY(p.y) + r, static_cast<float>(cr.bottom()))};
     if (d.x1 > d.x0 && d.y1 > d.y0) tr->damage().add(d);
@@ -1689,7 +1717,7 @@ struct CircuitCanvas::Impl final : FaceHost {
     ui::UiTree* tr = self.tree();
     if (tr == nullptr) return;
     const float pad = 4.5f * cableWidth() + 6.0f;
-    const ui::IRect cr = self.rect();
+    const ui::IRect cr = shownRect();
     const ui::Rect d{std::max(devX(b.x0) - pad, static_cast<float>(cr.x)), std::max(devY(b.y0) - pad, static_cast<float>(cr.y)),
                      std::min(devX(b.x1) + pad, static_cast<float>(cr.right())), std::min(devY(b.y1) + pad, static_cast<float>(cr.bottom()))};
     if (d.x1 > d.x0 && d.y1 > d.y0) tr->damage().add(d);
@@ -1715,7 +1743,7 @@ struct CircuitCanvas::Impl final : FaceHost {
     const float pad = 2.25f * kLaneCableWidth * std::max(cableWidth(), std::min(1.0f, us)) + 2.0f * us + 3.0f;
     const std::span<const Point2> P = sim.points(i);
     if (P.empty()) return;
-    const ui::IRect cr = self.rect();
+    const ui::IRect cr = shownRect();
     auto flush = [&](float x0, float y0, float x1, float y1) {
       const ui::Rect d{std::max(x0 - pad, static_cast<float>(cr.x)), std::max(y0 - pad, static_cast<float>(cr.y)),
                        std::min(x1 + pad, static_cast<float>(cr.right())), std::min(y1 + pad, static_cast<float>(cr.bottom()))};
@@ -1781,17 +1809,12 @@ struct CircuitCanvas::Impl final : FaceHost {
   }
 
   // ---- glow ----
-  bool shownInTree() const noexcept {
-    for (const ui::Widget* w = &self; w != nullptr; w = w->parent())
-      if (!w->visible()) return false;
-    return self.tree() != nullptr && !self.rect().empty();
-  }
   // On the readout grid (OP.2) while the sources are live (and once after): the visible cables' levels, smoothed; glowing cables repaint
   // (their light flows), silent ones do not; nothing visible to light: no poll.
   void pollCables() {
     ++stats.cableGlowPolls;
     const bool live = self.cableSignalLive ? self.cableSignalLive() : false;
-    const bool visible = shownInTree() && lod() != Lod::Far && scene != nullptr;
+    const bool visible = !shownRect().empty() && lod() != Lod::Far && scene != nullptr;
     glowWires.clear();
     if (visible && self.cableLevels) {
       const ui::IRect r = self.rect();
@@ -4222,7 +4245,7 @@ void CircuitCanvas::damageFace(uint32_t node, const ui::Rect* local) {  // TL.6
   SceneNode n = m.scene->nodes[h.node];
   n.x += m.shiftOf(h.node).x, n.y += m.shiftOf(h.node).y;  // TX.block-drag
   const float k = h.scale;
-  const ui::IRect cr = rect();
+  const ui::IRect cr = m.shownRect();
   const ui::Rect d{std::max(m.devX(n.x + local->x0 * k) - 2.0f, static_cast<float>(cr.x)),
                    std::max(m.devY(n.y + local->y0 * k) - 2.0f, static_cast<float>(cr.y)),
                    std::min(m.devX(n.x + local->x1 * k) + 2.0f, static_cast<float>(cr.right())),
@@ -4235,6 +4258,7 @@ void CircuitCanvas::setFacesShown(bool on) {
   Impl& m = *impl_;
   if (m.facesShown == on) return;
   m.facesShown = on;
+  if (!on) m.hideFaces();
   m.chunks.clear();  // the Far chunks hold face nodes as boxes when faces are off
   m.chunkScale = 0.0f;
   markDirty();

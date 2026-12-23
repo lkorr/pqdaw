@@ -602,6 +602,99 @@ TEST_CASE("frame table builder: buildFramesInto rebuilds only the frames listed 
   }
 }
 
+// AQ.11: swept tables (FrameSweep).
+namespace {
+// The spectrum of the frame at `position` (a quarter: 0, ¼ … 1) of a table with the static bake `bake`.
+std::vector<std::complex<double>> bakedFrame(const std::vector<ftfix::Cycle>& cycles, float position, const FrameBake& bake) {
+  FrameTableBuilder b;
+  ftfix::SpecHolder s(cycles, 48000, cycles.size() > 1 ? 5 : 1);
+  s.spec.bake = bake;
+  s.spec.bakeResolution = 64;
+  (void)buildOrFail(b, s.spec);
+  const auto a = b.frameSpectrum(cycles.size() > 1 ? static_cast<uint32_t>(std::lround(position * 4.0f)) : 0u);
+  return {a.begin(), a.end()};
+}
+double errorDb(std::span<const std::complex<double>> a, std::span<const std::complex<double>> want) {  // power, relative
+  double e = 0, p = 0;
+  for (size_t h = 0; h < want.size(); ++h) e += std::norm(a[h] - want[h]), p += std::norm(want[h]);
+  return 10.0 * std::log10(std::max(e, 1e-40) / std::max(p, 1e-40));
+}
+FrameBake with(FrameBake b, SweepControl c, float v) {
+  (c == SweepControl::Fold ? b.fold : c == SweepControl::Drive ? b.drive : b.bias) = v;
+  return b;
+}
+}  // namespace
+
+TEST_CASE("frame table builder: a swept table's frames are the cycle at its position, baked at each value of the control") {
+  const std::vector<ftfix::Cycle> two = {ftfix::basic(BasicCycle::Saw), ftfix::basic(BasicCycle::Square)};
+  struct Case {
+    SweepControl control;
+    FrameBake beside;  // (its own value of the swept control must not matter)
+  };
+  const Case cases[] = {
+      {SweepControl::Fold, {WarpMode::Bend, 0, 0.7f, 0}},
+      {SweepControl::Fold, {WarpMode::Mirror, 0.4f, 0, 0.1f, 0.5f, 0.3f, -0.4f}},  // every other control static
+      {SweepControl::Drive, {}},
+      {SweepControl::Drive, {WarpMode::Bend, 0, 0.2f, 0, 0, 0, 0.5f}},
+      {SweepControl::Bias, {}},
+      {SweepControl::Bias, {WarpMode::Bend, 0, 0.2f, 0, 0, 0.5f, 0}},
+  };
+  constexpr uint32_t kFrames = 11;  // a full group of eight and a part of one
+  constexpr float kPosition = 0.25f;
+  for (const Case& c : cases) {
+    CAPTURE(static_cast<int>(c.control));
+    FrameTableBuilder b;
+    ftfix::SpecHolder s(two, 48000, kFrames);
+    s.spec.bake = c.beside;
+    s.spec.bakeResolution = 64;
+    s.spec.sweep = {c.control, kPosition};
+    const FrameTable t = buildOrFail(b, s.spec);
+    CHECK(t.frames() == kFrames);
+    double worst = -400;
+    for (uint32_t d = 0; d < kFrames; d += 2) {
+      const float u = static_cast<float>(d) / (kFrames - 1);
+      const FrameBake at = with(c.beside, c.control, c.control == SweepControl::Bias ? 2.0f * u - 1.0f : u);
+      const FrameBake got = frameBakeAt(s.spec, d);
+      CHECK(got.fold == doctest::Approx(at.fold));
+      CHECK(got.drive == doctest::Approx(at.drive));
+      CHECK(got.bias == doctest::Approx(at.bias));
+      worst = std::max(worst, errorDb(b.frameSpectrum(d), bakedFrame(two, kPosition, got)));
+    }
+    MESSAGE("swept control " << static_cast<int>(c.control) << ": its frames against static bakes, worst " << worst << " dB");
+    CHECK(worst <= -110.0);  // the same arithmetic but for the transform's partner: rounding (Mirror reads float taps)
+  }
+}
+
+TEST_CASE("frame table builder: between two frames a swept table is off by what its header says (AQ.11)") {
+  struct Case {
+    SweepControl control;
+    double bound;
+  };
+  // Halfway between two frames, where a linear blend is worst, over the whole range and both harsh and plain waves.
+  for (const Case& c : {Case{SweepControl::Fold, -53.0}, Case{SweepControl::Drive, -62.0}, Case{SweepControl::Bias, -75.0}}) {
+    CAPTURE(static_cast<int>(c.control));
+    double worst = -400;
+    for (const BasicCycle wave : {BasicCycle::Sine, BasicCycle::Saw}) {
+      const std::vector<ftfix::Cycle> one = {ftfix::basic(wave)};
+      FrameTableBuilder b;
+      const uint32_t frames = sweepFrames(c.control);
+      ftfix::SpecHolder s(one, 48000, frames);
+      s.spec.sweep = {c.control, 0.0f};
+      const FrameTable t = buildOrFail(b, s.spec);
+      for (uint32_t k = 0; k < 7; ++k) {
+        const uint32_t d = k * (frames - 2) / 6;
+        const auto lo = b.frameSpectrum(d), hi = b.frameSpectrum(d + 1);
+        std::vector<std::complex<double>> mid(lo.size());
+        for (size_t h = 0; h < mid.size(); ++h) mid[h] = 0.5 * (lo[h] + hi[h]);
+        const float u = (static_cast<float>(d) + 0.5f) / static_cast<float>(frames - 1);
+        worst = std::max(worst, errorDb(mid, bakedFrame(one, 0.0f, with({}, c.control, c.control == SweepControl::Bias ? 2.0f * u - 1.0f : u))));
+      }
+    }
+    MESSAGE("swept control " << static_cast<int>(c.control) << ", halfway between two frames: worst " << worst << " dB");
+    CHECK(worst <= c.bound);
+  }
+}
+
 TEST_CASE("frame table builder: spec validation, hashing, basic cycles") {
   const auto saw = ftfix::basic(BasicCycle::Saw);
   FrameTableBuilder b;
@@ -646,6 +739,27 @@ TEST_CASE("frame table builder: spec validation, hashing, basic cycles") {
   other = spec;
   other.sampleRate = 44100;
   CHECK(frameTableSpecHash(other) != h0);
+  {  // AQ.11: a sweep's control and position are part of what it is; what it cannot be
+    FrameTableSpec swept = spec;
+    swept.sweep = {SweepControl::Fold, 0.0f};
+    const uint64_t hs = frameTableSpecHash(swept);
+    CHECK(hs != h0);
+    other = swept;
+    other.sweep.control = SweepControl::Drive;
+    CHECK(frameTableSpecHash(other) != hs);
+    other = swept;
+    other.sweep.position = 0.5f;
+    CHECK(frameTableSpecHash(other) != hs);
+    CHECK(b.build(swept).ok());
+    other.sweep.position = 1.5f;
+    CHECK_FALSE(b.build(other).ok());
+    other = swept;
+    other.antiderivative = true;
+    CHECK_FALSE(b.build(other).ok());
+    other = swept;
+    other.denseFrames = 1;
+    CHECK_FALSE(b.build(other).ok());
+  }
 
   for (const BasicCycle shape : {BasicCycle::Sine, BasicCycle::Triangle, BasicCycle::Saw, BasicCycle::Square,
                                  BasicCycle::Pulse25, BasicCycle::Noise}) {

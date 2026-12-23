@@ -91,7 +91,8 @@ constexpr KernelInfo kInfo[kAtomCount] = {
     {"gain", 4, 1, false, false, 0, 0, kB0 | kB1, kB2 | kB3, sizeof(GainState), Resource::None, true},
     {"gain_add", 5, 1, false, false, 0, 0, kB0 | kB1 | kB2, kB3 | kB4, sizeof(GainState), Resource::None, true},
     // TMM.2 (kernels_frame_table.cpp): the live frame-table read and the voice-tap sink.
-    {"wavetable_pos", 2, 1, false, false, 0, 0, kB0 | kB1, 0, sizeof(WavetablePosState), Resource::FrameTable, false},
+    {"wavetable_pos", 2, 1, false, false, 0, 0, kB0 | kB1, 0, sizeof(WavetablePosState), Resource::FrameTable, false,
+     true},  // AQ.18: readsLanes (few voices: each occupied lane read on its own)
     {"voice_tap", 1, 0, false, false, 0, 0, kB0, 0, sizeof(VoiceTapState), Resource::VoiceTap, false},
     // TMM.6 (kernels_oversample.cpp): x is a block, the factor a splat; the output has another frame count.
     {"oversample_up", 2, 1, false, false, 0, 0, 0, kB1, sizeof(OversampleState), Resource::None, false, true},  // CP.3: readsLanes (voices in lanes 0 … 3: packed)
@@ -261,6 +262,7 @@ KernelFramePair findKernelFramePair(Atom a, uint32_t lanes, uint32_t splMask) no
   const uint32_t spec = splMask & kernelInfo(a).splSpecMask;
   using namespace detail;
   if (const KernelFramePair p = findWaveLiveFramePair(a, lanes); p.step != nullptr) return p;
+  if (const KernelFramePair p = findSvfFramePair(a, lanes, spec); p.step != nullptr) return p;
   return findCurveFramePair(a, lanes, spec);
 }
 
@@ -396,6 +398,10 @@ SilenceInfo silenceInfo(Atom a) noexcept {  // RT-safe
     case Atom::Widen: return {R::Memory, i0 | i1, 0};     // SI.1: its lines decay (decayStateSmall), whatever g
     case Atom::Transient: return {R::Memory, i0 | i1, 0};  // TD.1: its envelopes decay; flushed, out 0 and no bang
     case Atom::Crossover: return {R::Memory, i0 | i1, 0};  // MB.1: its sections decay; flushed, every band 0
+    case Atom::OversampleUp:  // AQ.23: x (input 1 is the factor); their half-band cascades decay
+    case Atom::OversampleDown: return {R::Memory, i0, 0};
+    case Atom::OversampleHold:  // no state: the frame's mask in every sub-sample; any of a frame's sub-samples
+    case Atom::OversampleAny: return {R::All, i0, 0};
     case Atom::Z1Read:
     case Atom::DelayReadLinear:
     case Atom::DelayReadCubic:
@@ -426,7 +432,7 @@ uint32_t silenceTail(Atom a, const StateInit& init) noexcept {  // RT-safe
 
 bool hasDecayState(Atom a) noexcept {  // RT-safe
   return a == Atom::Svf || a == Atom::Follow || a == Atom::Window || a == Atom::TruePeak || a == Atom::Convolve ||
-         a == Atom::Widen || a == Atom::Transient || a == Atom::Crossover;
+         a == Atom::Widen || a == Atom::Transient || a == Atom::Crossover || a == Atom::OversampleUp || a == Atom::OversampleDown;
 }
 
 bool decayStateSmall(Atom a, const void* state, float eps, bool historySmall) noexcept {  // RT-safe
@@ -439,6 +445,8 @@ bool decayStateSmall(Atom a, const void* state, float eps, bool historySmall) no
     case Atom::Widen: return detail::widenStateSmall(state, eps, historySmall);  // SI.1
     case Atom::Transient: return detail::transientStateSmall(state, eps);  // TD.1
     case Atom::Crossover: return detail::crossoverStateSmall(state, eps);  // MB.1
+    case Atom::OversampleUp:
+    case Atom::OversampleDown: return detail::oversampleStateSmall(state, eps);  // AQ.23
     default: return false;
   }
 }
@@ -452,6 +460,8 @@ bool decayStateFlush(Atom a, void* state) noexcept {  // RT-safe
     case Atom::Widen: return detail::widenStateFlush(state);  // SI.1
     case Atom::Transient: return detail::transientStateFlush(state);  // TD.1
     case Atom::Crossover: return detail::crossoverStateFlush(state);  // MB.1
+    case Atom::OversampleUp:
+    case Atom::OversampleDown: return detail::oversampleStateFlush(state);  // AQ.23
     default: return false;
   }
 }
@@ -813,8 +823,12 @@ void initState(Atom a, void* state, const StateInit& init) noexcept {  // RT-saf
     case Atom::Svf: {  // key 0: designed on the first call
       auto& s = *static_cast<SvfState*>(state);
       const uint32_t n = init.svfSections < 1 ? 1u : init.svfSections > kSvfStateSections ? kSvfStateSections : init.svfSections;
+      const auto f = static_cast<float>(init.sampleRate);
+      const double sr = f > 0.0f && f < 1e12f ? f : 48000.0;  // (NaN: 48000)
       for (uint32_t l = 0; l < 8; ++l) {
-        s.sampleRate[l] = static_cast<float>(init.sampleRate);
+        s.sampleRate[l] = f;
+        s.wPerHz[l] = static_cast<float>(6.283185307179586 / sr);
+        s.maxHz[l] = static_cast<float>(0.49 * sr);
         s.sections[l] = n;
         s.lanes[l] = init.lanes == kGroupLanes ? 8u : 1u;
       }

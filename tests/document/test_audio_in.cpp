@@ -394,6 +394,8 @@ TEST_CASE("RT.2 the lowering: an Audio In cable is an audio route into the recor
     CHECK(rs.trackIds[shadow] == d.master());
     CHECK(rs.patches[shadow] == rs.patches[master]);
     CHECK(rs.graph.tracks[shadow].id >= kShadowTrackBase);
+    CHECK(rs.graph.tracks[shadow].shadow);  // AQ.8: it writes no displays, the master does
+    for (uint32_t t = 0; t < rs.ownTracks; ++t) CHECK_FALSE(rs.graph.tracks[t].shadow);
     const pq::graph::ProjectWire* x = wireInto(rs, rec, "m" + std::to_string(audioInWireOf(d.doc(), d.rec)->id.value));
     REQUIRE(x != nullptr);
     CHECK(x->from.track == shadow);

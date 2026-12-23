@@ -129,7 +129,8 @@ bool choiceIsInstrument(ViewContext& ctx, const ProjectPatchView::NodeChoice& c)
   if (c.item == circuit::NodeItem::Rack) return c.id == doc::kInstrumentRack;
   if (c.item == circuit::NodeItem::Plugin) {  // PB.3: the scanned plugin's own description
     const std::string_view patch = catalogPatchOf(c.id);
-    for (const doc::PluginRef& r : ctx.pluginCatalog())
+    const auto catalog = ctx.pluginCatalog();
+    for (const doc::PluginRef& r : *catalog)
       if (doc::pluginDevicePatch(r.format, r.uid) == patch) return doc::pluginRefIsInstrument(r);
     return false;
   }

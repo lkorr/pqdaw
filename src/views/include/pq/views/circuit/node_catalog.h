@@ -35,7 +35,8 @@
 // query must match; names outrank aliases outrank descriptions.
 //
 // Cost: the catalog is built once per device library and user-library index snapshot (≈ 300 entries: well under a
-// millisecond) and shared; a search is one pass over it with a 64-bit character prefilter. UI thread.
+// millisecond) and shared; a search is one pass over it with a 64-bit character prefilter; the Samples tab's is one over
+// the index (a few ms at 100,000 files). UI thread.
 
 #include <cstdint>
 #include <memory>
@@ -113,12 +114,22 @@ struct NodeEntry {
   uint64_t mask = 0;  // character set of name + aliases + description (a term outside it cannot match)
 };
 
+// The library's index as the menu reads it: a handle (a pq::library::Index; its namespace stays out of this header).
+struct NodeSamples;
+
 struct NodeCatalog {
   enum class Scope : uint8_t { Project, Circuit };
   Scope scope = Scope::Project;
-  std::vector<NodeEntry> entries;  // grouped by category (menu order), by name inside each
+  std::vector<NodeEntry> entries;  // grouped by category (menu order), by name inside each; the samples are not in it
+  // AQ.13: the library index the samples are in. They were entries: a hundred thousand files took half a second and 140 MB
+  // to list, at the first opening after every change in a watched folder. searchNodes finds them in the index, sampleEntry
+  // makes the entry of one that is shown or placed. (Weak: an open menu holds it.)
+  std::weak_ptr<const NodeSamples> samples;
   const NodeEntry* find(std::string_view key) const noexcept;
 };
+// The entry (NodeItem::Sample) of sample `entry` of the index, and its name.
+NodeEntry sampleEntry(const NodeSamples& samples, uint32_t entry);
+std::string_view sampleName(const NodeSamples& samples, uint32_t entry) noexcept;
 
 // The catalog for `scope`: atoms, meta modules (and, at the project level, the stock devices and racks of `lib`, and
 // with a context the User Library's devices and presets: its browser index; PB.2: its plugin scan). Built once per
@@ -136,9 +147,10 @@ enum class NodeFilter : uint8_t { None, WithInput, WithOutput, WithBoth, FromNot
 bool compatible(const NodeEntry& e, NodeFilter f) noexcept;
 
 struct NodeHit {
-  uint32_t entry = 0;
+  uint32_t entry = 0;  // of the catalog; `sample`: of the library index
   int32_t score = 0;
   bool compatible = true;
+  bool sample = false;
 };
 // The entries of `tab` matching `query` (every space-separated term fuzzy in the name or an alias, or a substring of the
 // description): compatible ones first, grouped by category (with a query the group holding the best match first, else
@@ -148,8 +160,13 @@ struct NodeHit {
 // menu opened on searches All). An entry whose name IS the query (folded) comes first (among the compatible), atoms
 // included: "tanh" + Enter places the tanh atom. BR22.L: but a module of that name (EQ, eq), or whose first words it
 // is (Delay Tap, delay), comes before the atom.
+// AQ.13: the Samples tab (and the samples among `recent`) come from `samples` (NodeCatalog::samples; null: none): the best
+// kMaxSampleHits (an empty query: the first by name), `sampleTotal` how many match. Every term is fuzzy in the file's name,
+// or a little lower in its folder's or its place's.
+inline constexpr uint32_t kMaxSampleHits = 1000;
 std::vector<NodeHit> searchNodes(const NodeCatalog& c, std::string_view query, NodeTab tab, NodeFilter filter,
-                                 std::span<const std::string> recent = {});
+                                 std::span<const std::string> recent = {}, const NodeSamples* samples = nullptr,
+                                 uint32_t* sampleTotal = nullptr);
 
 // Recent picks of this session (keys, newest first, at most kRecentNodes).
 inline constexpr size_t kRecentNodes = 16;

@@ -33,6 +33,9 @@ constexpr uint32_t kNone = 0xFFFFFFFFu;
 // T6.3: a loader job (mipQueue_) with this bit analyses the sample's transients instead of building mips (the link's
 // declaration is shared with other lanes, so the job kind travels in the levels word).
 constexpr uint32_t kTransientJob = 0x80000000u;
+// AQ.19: ... with this bit makes the sample's copy at the engine's rate (the low bits: the rate).
+constexpr uint32_t kRateJob = 0x40000000u;
+constexpr uint32_t kJobKind = kTransientJob | kRateJob;
 
 // Every active audio track with its path (main tree; deactivated groups hide their members).
 template <class F>
@@ -203,7 +206,9 @@ void ProjectLink::requestMips(const media::SampleRef& s, uint32_t levels) {
   {
     std::lock_guard lock(loadMutex_);
     for (const auto& [q, l] : mipQueue_)
-      if (q == s && (l & kTransientJob) == (levels & kTransientJob) && (l & ~kTransientJob) >= (levels & ~kTransientJob)) return;
+      if (q == s && (l & kJobKind) == (levels & kJobKind) &&
+          ((levels & kRateJob) != 0 ? l == levels : (l & ~kJobKind) >= (levels & ~kJobKind)))
+        return;
     mipQueue_.emplace_back(s, levels);
     ++loadsPending_;
   }
@@ -294,9 +299,11 @@ void ProjectLink::loaderMain() {
       });
       continue;
     }
-    if (mipSample != nullptr) {  // no republish: the player reads PooledSample::mips() itself
+    if (mipSample != nullptr) {  // no republish: the player reads PooledSample::mips() / atRate() itself
       (void)loaderCall([&]() -> Status {
-        if (!pool_->buildMips(*mipSample, mipLevels)) return Error{ErrorCode::Io, "mips", {}};
+        const bool built = (mipLevels & kRateJob) != 0 ? pool_->buildAtRate(*mipSample, mipLevels & ~kJobKind)
+                                                       : pool_->buildMips(*mipSample, mipLevels);
+        if (!built) return Error{ErrorCode::Io, "mips", {}};
         return Ok{};
       });
       mipSample.reset();
@@ -986,7 +993,9 @@ void ProjectLink::publishAudio(const doc::Project& p, bool force) {
     if (ctx_ != nullptr) (void)ctx_->pollFreeze();
   };
   std::sort(key.begin(), key.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-  if (!force && warpsSame && sameKey(key, audioKey_) && samplesKey == audioSamplesKey_ && fkey == frozenKey_) {
+  // (A new tempo map always goes with clips built for it: handOverTempo.)
+  if (!force && nextTempo_ == nullptr && warpsSame && sameKey(key, audioKey_) && samplesKey == audioSamplesKey_ &&
+      fkey == frozenKey_) {
     frozenReady();
     return;  // nothing an audio track plays changed
   }
@@ -997,10 +1006,12 @@ void ProjectLink::publishAudio(const doc::Project& p, bool force) {
   bo.sampleRate = cfg_.sampleRate;
   bo.edgeDeclick = cfg_.edgeDeclick;
   bo.warps = clipWarps;
+  bo.tempoSerial = tempoSerial_;
   audioWarpKey_ = std::move(wkey);
   audioWarps_ = std::move(clipWarps);
   auto img = engine::AudioSequenceImage::build(slots, std::move(samples), p.timeline->tempoMap, bo);
   if (!img.ok()) {
+    handOverTempo();
     setError(img.error().message);
     return;
   }
@@ -1011,20 +1022,31 @@ void ProjectLink::publishAudio(const doc::Project& p, bool force) {
     for (uint32_t i = 0; i < raw->numSamples(); ++i) used.push_back(raw->sample(i).pooled.get());
     pool_->markInUse(used);
   }
-  // Q151 item 1: the mip levels each resident sample's fastest clip needs (rates above 2).
+  // Q151 item 1: the mip levels each resident sample's fastest clip needs (rates above 2). AQ.19: a copy at the engine's
+  // rate of a sample at another one that some clip plays at its own speed.
   std::vector<double> fastest(raw->numSamples(), 0.0);
+  std::vector<uint8_t> natural(raw->numSamples(), 0);
   for (uint32_t slot = 0; slot < raw->numSlots(); ++slot)
     for (const engine::AudioSequenceImage::Clip& c : raw->clips(slot))
-      if (c.sample != engine::AudioSequenceImage::kNoSample) fastest[c.sample] = std::max(fastest[c.sample], c.peakRate);
+      if (c.sample != engine::AudioSequenceImage::kNoSample) {
+        fastest[c.sample] = std::max(fastest[c.sample], c.peakRate);
+        if (c.natural) natural[c.sample] = 1;
+      }
+  const auto rate = static_cast<uint32_t>(std::llround(cfg_.sampleRate));
   for (uint32_t i = 0; i < raw->numSamples(); ++i) {
     const media::SampleRef& ref = raw->sample(i).pooled;
+    if (ref == nullptr || ref->view().streamed()) continue;
     const uint32_t levels = dsp::mipLevelFor(fastest[i], dsp::kMaxMipLevels);
-    if (levels == 0 || ref == nullptr || ref->view().streamed()) continue;
     const media::SampleMips* have = ref->mips();
-    if (have == nullptr || have->levels < levels) requestMips(ref, levels);
+    if (levels != 0 && (have == nullptr || have->levels < levels)) requestMips(ref, levels);
+    const media::SampleAtRate* at = ref->atRate();
+    if (natural[i] != 0 && ref->info().sampleRate != rate && (at == nullptr || at->view.sampleRate != rate))
+      requestMips(ref, kRateJob | rate);
   }
-  if (Status s = engine_->timeline().publishAudio(std::move(img.value())); !s.ok()) {
-    setError(s.error().message);
+  const Status published = engine_->timeline().publishAudio(std::move(img.value()));
+  handOverTempo();
+  if (!published.ok()) {
+    setError(published.error().message);
     return;
   }
   lastAudio_ = raw;
@@ -1173,7 +1195,7 @@ std::string ProjectLink::reportNonFinite() {
       buses.push_back(b);
     }
     levels.resize(buses.size());
-    if (engine::ProjectProgram* program = engine_->program(); program != nullptr) program->readLatest(buses, levels);
+    if (engine::ProjectProgram* program = engine_->program(); program != nullptr) program->readNonFinite(buses, levels);
     for (size_t i = 0; i < ids.size(); ++i) {
       uint32_t& seen = nonFiniteByTrack_[ids[i]];
       if (levels[i].nonFinite > seen) rose.emplace_back(ids[i], buses[i]);

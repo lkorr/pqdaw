@@ -60,6 +60,7 @@
 #include "pq/ui/renderer.h"
 #include "pq/ui/texture_pool.h"
 #include "pq/views/devices/analysis.h"
+#include "pq/views/meta/paint_probe.h"
 
 namespace pq::views {
 
@@ -975,25 +976,29 @@ public:
   }
   double nextWake() const noexcept override { return smooth_ ? nextStep_ : std::numeric_limits<double>::infinity(); }
 
+  void setShown(bool shown) override {  // AQ.9: off the screen: the feed goes at once (the next paint takes it again)
+    if (shown) return;
+    stopTone();
+    letGo();
+    dropTexture();
+    frames_.live_ = false;
+  }
+  void setShownPart(const Rect& /*part*/) override { probe_.seen(clockNow()); }  // (it stands still, not hidden)
+
   bool pollVoices() override {
     bound_ = true;
     const bool bound = syncFeed();  // the feed before the options (VZ.9 H1: never a request to a freed feed)
     syncOptions();
     if (!bound) return true;  // no tap yet: one repaint (the host asks again at its next wake)
     const double now = clockNow();
-    if (now - lastPaint_ > 0.5) {  // not painted lately: its host is hidden — after one unanswered repaint, let go
-      if (probe_ == 0.0) {
-        probe_ = now;
-        return true;
-      }
-      if (lastPaint_ < probe_ && now - probe_ > 0.05) {
-        stopTone();
-        letGo();
-        dropTexture();
-        frames_.live_ = false;
-        probe_ = 0.0;
-        return false;
-      }
+    const PaintProbe::Seen seen = probe_.poll(now);
+    if (seen == PaintProbe::Seen::Ask) return true;
+    if (seen == PaintProbe::Seen::Hidden) {
+      stopTone();
+      letGo();
+      dropTexture();
+      frames_.live_ = false;
+      return false;
     }
     if (frozen_ || !acquired_) {
       frames_.live_ = geomPending_;  // a zoom that rested still gets its rebuild
@@ -1023,7 +1028,7 @@ public:
     syncFeed();  // (before the options: see pollVoices)
     syncOptions();
     lastPaint_ = clockNow();
-    probe_ = 0.0;
+    probe_.seen(lastPaint_);
     const ui::FaceTransform& t = p.transform();
     const float scale = t.scale;
     const Vec2 a = t.map({kPlot.x0, kPlot.y0}), b = t.map({kPlot.x1, kPlot.y1});
@@ -2061,7 +2066,8 @@ private:
   std::function<SpectrumFeed*()> feedOf_;
   uint64_t feedSerial_ = 0;
   std::function<void()> wakeHost_;
-  double lastPaint_ = 0.0, probe_ = 0.0;
+  double lastPaint_ = 0.0;
+  PaintProbe probe_;
   bool bound_ = false;
 
   Options opts_;

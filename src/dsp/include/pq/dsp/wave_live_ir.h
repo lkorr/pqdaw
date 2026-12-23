@@ -3,11 +3,11 @@
 // SW.J2: what generated code needs to run wavetable_live's per-frame step inline (pq/jit codegen "Wavetable frame
 // inline"). In a per-sample Loop region the JIT calls the kernel's per-frame pair (atoms.h "KernelFramePair"): its
 // `prepare` at the block's first frame also writes WavetableLiveState's ir* view (the slot entry it describes, that
-// entry's table arrays, the tap's reader count, the oversampling factor); the generated frame then runs liveRun's
-// arithmetic itself (kernels_wave_live.cpp, kN = 1: the same operations in the same order) while the view describes the
-// slot's current entry, no table crossfade runs, no tap is wanted and the lanes are as the step would run them in place;
-// otherwise it calls the step. The scalar per-lane event pass of the corrections (rare: a few frames per cycle) stays
-// native: the frame stores its vectors as WaveLiveEvent rows and calls wavetableLiveIrEvents.
+// entry's table arrays, the oversampling factor); the generated frame then runs liveRun's arithmetic itself
+// (kernels_wave_live.cpp, kN = 1: the same operations in the same order) while the view describes the slot's current
+// entry, no table crossfade runs and the lanes are as the step would run them in place; otherwise it calls the step.
+// The scalar per-lane event pass of the corrections (rare: a few frames per cycle) stays native: the frame stores its
+// vectors as WaveLiveEvent rows and calls wavetableLiveIrEvents.
 
 #include <cstdint>
 

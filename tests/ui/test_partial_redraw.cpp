@@ -20,6 +20,7 @@
 #include "pq/ui/offscreen.h"
 #include "pq/ui/renderer.h"
 #include "pq/ui/scenes.h"
+#include "pq/ui/test_driver.h"
 #include "pq/ui/text.h"
 #include "pq/ui/widget.h"
 
@@ -553,6 +554,69 @@ private:
 };
 
 }  // namespace
+
+namespace {
+// Its children at fixed rects, from its own top left.
+class At final : public Widget {
+public:
+  At() { setLayout(LayoutKind::Custom); }
+  std::vector<IRect> places;
+  void arrange(LayoutPass& pass) override {
+    for (size_t i = 0; i < childCount(); ++i) {
+      const IRect& r = places[i];
+      pass.place(child(i), {rect().x + r.x, rect().y + r.y, r.w, r.h});
+    }
+  }
+};
+}  // namespace
+
+TEST_CASE("AQ.9: the part of a widget that is on screen: clipped by the ancestors that clip and by the window, nothing while "
+          "it is hidden or the window shows no frames; damagePart damages that part") {
+  TestDriver d(300, 200);
+  UiTree& tree = d.tree();
+  At& root = d.setRoot<At>();
+  At& view = root.add<At>();
+  root.places = {{50, 20, 100, 80}};
+  view.setClipChildren(true);
+  Widget& w = view.add<Widget>();
+  view.places = {{-30, 10, 200, 40}};
+  tree.layoutNow();
+  REQUIRE(w.rect() == IRect{20, 30, 200, 40});
+  CHECK(tree.shownPart(w, w.rect()) == IRect{50, 30, 100, 40});
+  const auto damaged = [&](const IRect& r) {
+    tree.damage().clear();
+    tree.damagePart(w, r);
+    return tree.damage().area();
+  };
+  CHECK(damaged(w.rect()) == 100 * 40);
+  CHECK(damaged({0, 35, 60, 10}) == 10 * 10);  // (what is left of the view is not shown)
+  CHECK(damaged({160, 35, 20, 10}) == 0);
+  // Not clipped by a parent that does not clip, but by the window.
+  view.setClipChildren(false);
+  root.places = {{150, 20, 100, 80}};
+  root.invalidateLayout();
+  tree.layoutNow();
+  REQUIRE(w.rect() == IRect{120, 30, 200, 40});
+  CHECK(tree.shownPart(w, w.rect()) == IRect{120, 30, 180, 40});
+  // Hidden, by itself or by an ancestor (its own flag still says visible).
+  view.setVisible(false);
+  tree.layoutNow();
+  CHECK(w.visible());
+  CHECK(tree.shownPart(w, {120, 30, 180, 40}).empty());
+  CHECK(damaged({120, 30, 180, 40}) == 0);
+  view.setVisible(true);
+  tree.layoutNow();
+  CHECK_FALSE(tree.shownPart(w, w.rect()).empty());
+  // A window that shows no frames (minimised): nothing is on screen, nothing is damaged; all of it once it is back.
+  tree.damage().clear();
+  tree.setPresented(false);
+  CHECK(tree.shownPart(w, w.rect()).empty());
+  w.markDirty();
+  CHECK_FALSE(tree.damage().needsFrame());
+  tree.setPresented(true);
+  CHECK(tree.damage().full());
+  CHECK_FALSE(tree.shownPart(w, w.rect()).empty());
+}
 
 TEST_CASE("partial redraw: a widget tree painted with the damage as clip equals a full repaint (100 random sequences)") {
   constexpr uint32_t W = 480, H = 320;

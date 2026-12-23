@@ -2,6 +2,7 @@
 // block sizes), both equal to svfResponse of the design (the impulse response, transformed) within 0.01 dB / 0.1°, for
 // every mode, both prewarps and stages 1 / 2 / 8 (64: slow) (the cutoff sweep 20 Hz … 0.45·sr is tests/dsp/test_svf.cpp's,
 // on the kernel both backends call); RtScope on every process(). (The atom:svf block: tests/document/test_blocks.cpp.)
+// AQ.5: a stereo filter per voice, whose channels the JIT runs as one svfChain call.
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -19,6 +20,8 @@
 #include "pq/core/denormal_guard.h"
 #include "pq/dsp/svf_design.h"
 #include "pq/engine/interpreter.h"
+#include "pq/engine/note_events.h"
+#include "pq/engine/voices.h"
 #include "pq/jit/compiler.h"
 
 using namespace interp_test;
@@ -212,4 +215,99 @@ patch B {
   CHECK(sameBits(a[0], b[0]));
   CHECK(violations == 0);
   CHECK(a[0][0] != 0.0f);
+}
+
+// AQ.5 (pq/dsp/atoms.h svfChain): a voice's left and right filter, whose cutoff a fast LFO moves, are one svfChain call in
+// generated code, which shares their designs where the cutoffs are equal: here they are (two buffers of the same values, as
+// an Auto Filter without stereo phase has them), or an amount apart, or stand still. One voice, a full group, two groups
+// (the stage's pair function) and lanes that empty: the interpreter's bits (it calls the kernels), no allocation.
+TEST_CASE("svf in a voice (AQ.5): a stereo filter with a moving cutoff, its channels one call; interpreter == JIT") {
+  const char* const kModes[] = {"0, 2", "1, 3", "2, 2", "3, 1", "4, 1", "5, 1", "7, 6"};  // the mode, the stages
+  for (const jit::VoiceCode vc : {jit::VoiceCode::Groups, jit::VoiceCode::Pairs256, jit::VoiceCode::Pairs512})
+    for (const char* mode : kModes) {
+      CAPTURE(static_cast<int>(vc));
+      CAPTURE(std::string(mode));
+      const Compiled c = compileText(std::string(R"(
+patch VF {
+  param cut = 900 [20..20000]
+  param depth = 0.8 [0..1]
+  param apart = 0 [0..1]
+  param q = 1.4 [0.1..20]
+  out l : audio voice
+  out r : audio voice
+  ph = phasor(voice.hz)
+  g = gate_to_real(voice.gate)
+  m = sin(6.2831853 * phasor(voice.hz * 7))
+  cl = cut * (1 + depth * m)
+  cr = cut * (1 + depth * m) * (1 + apart)
+  l = svf(ph * 2 - 1, cl, q, 1.7, )") + mode + R"(, 0) * g
+  r = svf(ph * ph - 0.3, cr, q, 1.7, )" + mode + R"(, 0) * g
+}
+)");
+      constexpr uint32_t kGroups = 4, kBlock = 64, kBlocks = 60;
+      std::vector<float> mix[2][2];
+      uint64_t violations = 0;
+      for (int backend = 0; backend < 2; ++backend) {
+        CAPTURE(backend);
+        static const eng::Resources res{};
+        pq::Result<std::unique_ptr<eng::ProgramImage>> img = [&]() -> pq::Result<std::unique_ptr<eng::ProgramImage>> {
+          if (backend == 0) {
+            eng::InterpretOptions io;
+            io.maxBlockFrames = 64;
+            io.maxVoiceGroups = kGroups;
+            io.resources = &res;
+            return eng::buildInterpreted(c.sched, io);
+          }
+          jit::CompileOptions o;
+          o.maxBlockFrames = 64;
+          o.maxVoiceGroups = kGroups;
+          o.resources = &res;
+          o.voiceCode = vc;
+          jit::CompileStats st;
+          auto made = compiler().compile(c.sched, o, &st);
+          CHECK(st.svfChains >= 1);
+          CHECK((st.pairedStages >= 1) == (vc != jit::VoiceCode::Groups));
+          return made;
+        }();
+        REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
+        eng::VoiceEngine ve;
+        eng::VoiceConfig cfg;
+        cfg.maxVoices = 24;
+        REQUIRE(ve.prepare(img->get(), cfg).ok());
+        REQUIRE(ve.numMixes() == 2);
+        eng::EventBuffer buf(64);
+        for (uint32_t b = 0; b < kBlocks; ++b) {
+          buf.clear();
+          if (b == 0) buf.push(eng::noteOn(0, 1, 110.0f, 0.7f));
+          if (b == 6)
+            for (uint32_t v = 2; v <= 8; ++v) buf.push(eng::noteOn(7, v, 60.0f + 47.0f * v, 0.5f));  // a full group
+          if (b == 12)
+            for (uint32_t v = 9; v <= 14; ++v) buf.push(eng::noteOn(21, v, 90.0f + 31.0f * v, 0.5f));  // two
+          if (b == 40)
+            for (uint32_t v = 1; v <= 14; v += 3) buf.push(eng::noteOff(3, v));
+          eng::ProcessContext ctx;
+          ctx.frames = b % 9 == 8 ? 1u : b % 7 == 6 ? 23u : kBlock;
+          ctx.sampleRate = kSr;
+          ctx.sampleTime = static_cast<int64_t>(b) * kBlock;
+          ctx.events = &buf.list();
+          // The knobs: the cutoff moves by hand (a ramp), the LFO stops, the channels drift apart.
+          const float params[4] = {b < 18 ? 900.0f : 2100.0f, b >= 28 && b < 34 ? 0.0f : 0.8f, b < 46 ? 0.0f : 0.2f, b < 24 ? 1.4f : 4.0f};
+          ctx.params = params;
+          violations += pq::alloc_trap::countRtViolations([&] {
+            pq::DenormalGuard dg;
+            ve.process(ctx);
+          });
+          for (uint32_t k = 0; k < 2; ++k) mix[backend][k].insert(mix[backend][k].end(), ve.mix(k), ve.mix(k) + ctx.frames);
+        }
+      }
+      CHECK(violations == 0);
+      for (uint32_t k = 0; k < 2; ++k) {
+        CAPTURE(k);
+        CHECK(sameBits(mix[0][k], mix[1][k]));
+        double peak = 0.0;
+        for (const float v : mix[1][k]) peak = std::max(peak, std::fabs(static_cast<double>(v)));
+        CHECK(peak > 0.05);
+        CHECK(std::isfinite(peak));
+      }
+    }
 }

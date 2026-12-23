@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "../document/groove_util.h"
 #include "playback_fixture.h"
 #include "pq/app/midi_capture.h"
 #include "pq/app/project_link.h"
@@ -25,6 +26,7 @@
 #include "pq/document/edit_clips.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/input_map.h"
+#include "pq/document/region_groove.h"
 #include "pq/ui/test_driver.h"
 #include "pq/views/shell/shell.h"
 #include "pq/views/view_context.h"
@@ -284,6 +286,72 @@ TEST_CASE("T6.9 capture: stopped at 97 BPM, the tempo becomes 97 ±1 and a one-b
   REQUIRE(n2.size() == 4);
   const double ticksPerSecond = tempo * kPpq / 60.0;
   CHECK(std::llabs(n2[1].start - static_cast<Ticks>(0.5 * ticksPerSecond)) < kPpq / 50);
+}
+
+// AQ.20 (audit app-io-6): the ticks were stored as heard, so the clip went through the track's groove a second time.
+TEST_CASE("AQ.20 capture: on a grooved track the clip plays what was played, captured while playing and stopped") {
+  Rig r;
+  const TrackId t = midiTrack(r.store, World::Edo31, NoteInputMode::Keys);
+  GrooveLayers swing;
+  swing.beat = grooveSwing(grooveDivide(kPpq, 2), 1.0 / 3.0);  // the off-beat 8ths a third of an 8th late
+  groove_test::trackGroove(r.store, t, {groove_test::section({0, 64 * kPpq}, swing)});
+  r.start();
+  r.run(10);
+  auto groove = [&](const RegionWarps& w) { return w.noteWarp(t); };
+  auto play = [&](uint8_t key, uint32_t holdBlocks) {
+    r.push(midi(0x90, key, 100));
+    const int64_t on = r.link->playhead().playing ? r.song() : r.time;
+    r.run(holdBlocks);
+    r.push(midi(0x80, key, 50));
+    return std::pair<int64_t, int64_t>{on, r.link->playhead().playing ? r.song() : r.time};
+  };
+  std::vector<std::pair<int64_t, int64_t>> played;
+  r.link->play(0);
+  r.run(37);
+  for (const uint32_t gap : {90u, 143u, 187u, 201u, 240u}) {  // on and between the swung 8ths
+    played.push_back(play(60, 77));
+    r.run(gap);
+  }
+  REQUIRE(r.link->captureMidi(0));
+  {
+    const RegionWarps w(*r.store.current());
+    REQUIRE_FALSE(groove(w).identity());
+    REQUIRE(r.track(t).clips.size() == 1);
+    const NoteClip& c = *r.track(t).clips[0].clip;
+    const std::vector<Note> notes = r.notesOf(r.track(t).clips[0]);
+    REQUIRE(notes.size() == played.size());
+    Ticks moved = 0;
+    for (size_t i = 0; i < notes.size(); ++i) {
+      CAPTURE(i);
+      const Ticks a = c.start + notes[i].start, b = a + notes[i].length;
+      CHECK(std::llabs(r.sampleAt(groove(w).fwd(a)) - played[i].first) <= 48);  // ±1 ms
+      CHECK(std::llabs(r.sampleAt(groove(w).fwd(b)) - played[i].second) <= 48);
+      moved = std::max(moved, std::abs(groove(w).fwd(a) - a));
+    }
+    CHECK(moved > kPpq / 20);  // the groove moves some of them: the case is one
+  }
+  // Stopped: its first note on the bar of the insert marker, the others where they were played after it.
+  r.link->stop();
+  r.run(200);
+  played.clear();
+  for (const uint32_t gap : {90u, 143u, 187u, 60u}) {
+    played.push_back(play(64, 40));
+    r.run(gap);
+  }
+  REQUIRE(r.link->captureMidi(8 * kPpq));
+  {
+    const RegionWarps w(*r.store.current());
+    REQUIRE(r.track(t).clips.size() == 2);
+    const NoteClip& c = *r.track(t).clips[1].clip;
+    CHECK(c.start == 8 * kPpq);
+    const std::vector<Note> notes = r.notesOf(r.track(t).clips[1]);
+    REQUIRE(notes.size() == played.size());
+    for (size_t i = 0; i < notes.size(); ++i) {
+      CAPTURE(i);
+      const int64_t at = r.sampleAt(groove(w).fwd(c.start + notes[i].start)) - r.sampleAt(c.start);
+      CHECK(std::llabs(at - (played[i].first - played[0].first)) <= 48);
+    }
+  }
 }
 
 TEST_CASE("T6.9 capture: Keys and Hz identities on 31-EDO and a MOS (Hz within 0.001 cent), the computer keyboard too") {

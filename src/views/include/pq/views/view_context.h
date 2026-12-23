@@ -447,13 +447,23 @@ public:
   // VP.4b: a recovered autosave's folder (its plugins/ holds the states the recovered document names); "" otherwise.
   const std::string& pluginStateFallbackDir() const noexcept { return pluginStateFallback_; }
   // VP.4: the scanned plugins the Device view's + menu offers (the app's background scan; VP.7 adds the browser).
-  // Unset / empty: none listed.
-  using PluginCatalog = std::function<std::vector<doc::PluginRef>()>;
+  // Unset / empty: none listed. AQ.21: one list handed on, not copied: with 140 plugins it holds over 100,000 parameters,
+  // and each menu that lists them made two copies per plugin.
+  using PluginRefs = std::shared_ptr<const std::vector<doc::PluginRef>>;
+  struct PluginRefsOf {  // what a provider returns: the list it keeps, or one it makes
+    PluginRefs list;
+    PluginRefsOf(PluginRefs l) : list(std::move(l)) {}
+    PluginRefsOf(std::vector<doc::PluginRef> v) : list(std::make_shared<const std::vector<doc::PluginRef>>(std::move(v))) {}
+  };
+  using PluginCatalog = std::function<PluginRefsOf()>;
   void setPluginCatalog(PluginCatalog c) {
     pluginCatalog_ = std::move(c);
     pluginCatalogGen_ = nextPluginCatalogGeneration();  // VP.7
   }
-  std::vector<doc::PluginRef> pluginCatalog() const { return pluginCatalog_ ? pluginCatalog_() : std::vector<doc::PluginRef>{}; }
+  PluginRefs pluginCatalog() const {  // never null
+    PluginRefs l = pluginCatalog_ ? pluginCatalog_().list : nullptr;
+    return l ? l : std::make_shared<const std::vector<doc::PluginRef>>();
+  }
   // VP.7: the catalog changed (a scan finished): the browser's Plugins category rebuilds (kLibrary). UI thread.
   void pluginCatalogChanged() {
     pluginCatalogGen_ = nextPluginCatalogGeneration();

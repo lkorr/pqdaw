@@ -121,8 +121,10 @@ struct PreviewTile {
 
 struct Preview {
   doc::ClipPtr clip;                       // keeps the clip alive: the cache key is its address
-  const doc::TuningDef* tuning = nullptr;  // the tuning the pitches were resolved in
-  const void* timeline = nullptr;          // the project timeline a vibrato's period was taken from (key)
+  const doc::TuningDef* tuning = nullptr;  // the tuning the pitches were resolved in (key), in …
+  doc::TuningSlotPtr tuningSlot;           // … this slot. AQ.21: the keys are held: a drag's steps free the one before the
+  std::shared_ptr<const doc::Timeline> timeline;  // last, and the next may be made in its memory. The project timeline a
+                                                  // vibrato's period was taken from (key)
   std::vector<PreviewNote> notes;          // the steady notes, sorted by start
   Ticks maxLength = 0;                     // longest note (range lookups back off by it)
   std::vector<PreviewPath> paths;          // bug-curve-render: the moving notes, sorted by start
@@ -175,7 +177,12 @@ struct AudioTile {
 // (the Steps transpose resolves through the clip's tuning, which is not per-paint work), and its tile.
 struct AudioLayout {
   doc::AudioClipPtr clip;           // key (its address) and keeps it alive
-  const TempoMap* tempo = nullptr;  // key
+  const TempoMap* tempo = nullptr;  // key, in …
+  std::shared_ptr<const doc::Timeline> timeline;  // … this timeline, held as Preview's
+  // AQ.21: the tuning a Steps transpose goes by (key; null: another transpose): it says how fast an unwarped clip reads its
+  // file and what a warped one's rendered waveform is; and its slot, held.
+  const doc::TuningDef* tuning = nullptr;
+  doc::TuningSlotPtr tuningSlot;
   double rate = 48000.0;            // the sample's rate
   int64_t frames = 1;
   uint32_t channels = 1;
@@ -479,6 +486,14 @@ public:
   bool tilesMissing = false;
   bool approxDrawn = false;
   bool approxForZoom = false;  // ... of which a clip skipped only because the zoom is changing
+  // ... and where: device px from the top of the lanes, over all of them (AQ.21: only that is painted again).
+  int32_t approxTop = 0, approxBottom = 0;
+  void drewApprox(float top, float bottom, const ui::IRect& lanes) noexcept {
+    const auto y0 = static_cast<int32_t>(std::floor(top)) - 1 - lanes.y, y1 = static_cast<int32_t>(std::ceil(bottom)) + 1 - lanes.y;
+    approxTop = approxBottom > approxTop ? std::min(approxTop, y0) : y0;
+    approxBottom = std::max(approxBottom, y1);
+    approxDrawn = true;
+  }
   uint32_t fallbackRects = 0;
   // BR.AD: clips drawn approximately by a paint that covered only part of them (a playhead strip): the strip may show
   // another representation than its neighbours (stretched tile, direct rects, nothing). Their visible boxes are damaged
@@ -502,7 +517,6 @@ public:
   TimeWarp trackWarp(doc::TrackId track);
   // GR.13: the written ticks whose audio clips may be drawn in the played window [from, to) of `track`'s lane.
   std::pair<Ticks, Ticks> writtenWindow(const doc::Track& track, Ticks from, Ticks to);
-  AudioLayout* cachedAudioLayout(const doc::AudioClip* clip) noexcept;
   size_t audioLayoutCount() const noexcept { return audio_.size(); }
   // Overlay geometry (fade curves, crossfades, handles) of clips whose waveform is a queued tile: appended to the
   // draw list by flushTiles after the quads. Untextured geometry only.
@@ -1066,6 +1080,7 @@ private:
   uint32_t previewBudget_ = arrangement_metrics::kPreviewBuildNotesPerPaint;
   bool repaintWhenBuilt_ = false;  // a paint drew a clip approximately: repaint once everything is built
   uint64_t latchBuilds_ = 0;       // previews + tiles built when repaintWhenBuilt_ was set
+  int32_t repaintTop_ = 0, repaintBottom_ = 0;  // ... and where they are (Model::approxTop, approxBottom)
   uint64_t paintFrame_ = 0;        // PaintContext::frame of the last paint (stats and budgets are per frame)
   ui::Mods mods_ = ui::mod::kNone;     // held at the last pointer / key event
   std::optional<ui::Vec2> pointer_;    // the pointer over the canvas (none: outside)

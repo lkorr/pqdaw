@@ -36,8 +36,10 @@ fs::path writeTemp(const std::string& name, const std::string& text) {
 
 std::vector<float> render(const fs::path& file, const std::string& notes, double seconds,
                           std::vector<std::pair<std::string, float>> params = {},
-                          pqc::Backend backend = pqc::Backend::Interpreter, const std::string& patch = {}) {
+                          pqc::Backend backend = pqc::Backend::Interpreter, const std::string& patch = {},
+                          double sampleRate = 48000.0) {
   pqc::RenderOptions o;
+  o.compile.sampleRate = sampleRate;
   o.patch = patch;
   o.notes = notes;
   o.seconds = seconds;
@@ -340,6 +342,39 @@ TEST_CASE("TD.1 envelope Trigger: a one-sample gate plays attack → decay → r
   }
   fs::remove(trig);
   fs::remove(gate);
+}
+
+TEST_CASE("AQ.13 envelope Trigger: a slow decay above zero ends at its time (it droned for good); a retrigger inside it times anew") {
+  // The decay's float level stops moving 6.2e-5 above a sustain of 0.6 while "arrived" wants 4e-5: with the default
+  // knobs (0.4 s, 0.6), any slower decay and any higher rate the note never released.
+  const fs::path trig = writeTemp("trigslow.pqp", envWith(1.0, false, pulsedRoot(0.05)));
+  struct Case {
+    double decay, sustain, rate;
+  };
+  for (const Case& c : {Case{0.4, 0.6, 48000.0}, Case{0.4, 0.6, 96000.0}, Case{0.4, 0.97, 48000.0}, Case{3.0, 0.6, 48000.0}}) {
+    CAPTURE(c.decay);
+    CAPTURE(c.sustain);
+    CAPTURE(c.rate);
+    const double a = 0.01, r = 0.1;
+    const std::vector<float> y =
+        render(trig, "", a + c.decay + 2 * r, {{"env1__attack", static_cast<float>(a)}, {"env1__decay", static_cast<float>(c.decay)},
+                                               {"env1__sustain", static_cast<float>(c.sustain)}, {"env1__release", static_cast<float>(r)}},
+               pqc::Backend::Jit, "R", c.rate);
+    auto when = [&](double t) { return static_cast<size_t>(std::llround(t * c.rate)); };
+    CHECK(y[when(a + c.decay * 0.98)] >= 0.999f * static_cast<float>(c.sustain));  // not released early
+    CHECK(y[when(a + c.decay + r / 2)] == doctest::Approx(envFallLevel(envFallLaw(0.0), c.sustain, 0.0, 1.0, 0.5)).epsilon(0.03));
+    CHECK(y[when(a + c.decay + 1.5 * r)] < 1e-3f);
+  }
+  fs::remove(trig);
+  // Pulses 0.25 s apart, a decay of 0.4 s and an attack of one sample: each restarts the decay, so the level is never
+  // released (below the sustain) while they come.
+  const fs::path again = writeTemp("trigagain.pqp", envWith(1.0, false, pulsedRoot(4.0)));
+  for (const pqc::Backend b : {pqc::Backend::Interpreter, pqc::Backend::Jit}) {
+    CAPTURE(compile::backendLabel(b));
+    const std::vector<float> y = render(again, "", 1.0, {{"env1__attack", 0.0f}, {"env1__decay", 0.4f}, {"env1__sustain", 0.6f}, {"env1__release", 0.02f}}, b, "R");
+    CHECK(*std::min_element(y.begin() + 16, y.end()) >= 0.599f);
+  }
+  fs::remove(again);
 }
 
 TEST_CASE("TD.1 envelope Trigger: a retrigger restarts the attack from the current level (no step); voices play one-shots") {

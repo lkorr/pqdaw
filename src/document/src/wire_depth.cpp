@@ -233,6 +233,59 @@ bool carriesNoteHz(const Project& p, const Wire& w) {
   return hz(hz, w.from, w.port);
 }
 
+bool carriesControl(const Project& p, const Wire& w, const WiresByTarget* into) {
+  static constexpr std::string_view kAtoms[] = {
+      "add",       "sub",    "mul",     "neg",   "min",     "max",        "clip",       "abs",
+      "muladd",    "lerp",   "select",  "gain",  "gain_add", "curve",     "sign",       "floor",
+      "gate_to_real", "db_to_gain", "gain_to_db", "cents_to_hz", "hz_to_cents", "z1", "latency", "lead", "svf",
+      "channel",   "pack",   "voice_sum", "voice_last", "voice_highest", "voice_lowest", "voice_loudest",
+      "voice.hz",  "voice.cents", "voice.gate", "voice.velocity", "voice.key", "voice.pressure", "voice.timbre"};
+  constexpr size_t kMostBlocks = 64;
+  std::vector<uint64_t> seen;
+  auto control = [&](auto&& self, const Wire& x) -> bool {
+    if (x.fromNoteSource()) {  // a note output, a MIDI track's notes; any other track's own signal is audio
+      const Track* src = findTrackPtr(p, x.noteSource);
+      return !x.port.empty() || (src != nullptr && src->kind == TrackKind::Midi);
+    }
+    if (x.fromMixerOut()) return false;
+    const bool in = x.port == kGroupInPort;
+    const uint64_t key = (uint64_t{x.from.value} << 1) | (in ? 1u : 0u);
+    if (std::find(seen.begin(), seen.end(), key) != seen.end()) return true;  // (what reaches it is being asked)
+    if (seen.size() >= kMostBlocks) return false;
+    seen.push_back(key);
+    const Device* d = findDevice(p, x.from).device;
+    if (d == nullptr) return false;
+    if (isNoteDevice(*d)) return true;
+    if (!d->active) return isValueDevice(*d);  // a knob switched off gives nothing; any other block passes its input on
+    const bool group = isGroupDevice(*d);
+    if (isMetaDevice(*d)) {
+      const meta::Type* t = meta::findType(metaDeviceType(*d));
+      if (t == nullptr || t->outputs.empty()) return false;
+      const meta::OutputSpec* o = &t->outputs.front();
+      for (const meta::OutputSpec& s : t->outputs)
+        if (s.name == x.port) o = &s;
+      if (!o->control) return false;
+    } else if (isAtomDevice(*d)) {
+      if (std::find(std::begin(kAtoms), std::end(kAtoms), atomDeviceName(*d)) == std::end(kAtoms)) return false;
+    } else if (!group && !isValueDevice(*d)) {
+      return false;
+    }
+    auto reaches = [&](const Wire& y) {
+      if (y.toMixer() || y.toRecordInput() || y.to != d->id) return false;
+      if (!group) return true;
+      return in ? y.param == kMainPort || y.param == "x" : y.param == kGroupOutPort;
+    };
+    if (into != nullptr) {
+      const auto it = into->find(d->id.value);
+      if (it == into->end()) return true;
+      return std::all_of(it->second.begin(), it->second.end(), [&](const Wire* y) { return !reaches(*y) || self(self, *y); });
+    }
+    const WireList& all = wiresOf(p);
+    return std::all_of(all.begin(), all.end(), [&](const Wire& y) { return !reaches(y) || self(self, y); });
+  };
+  return control(control, w);
+}
+
 void defaultLaw(const Project& p, Wire& w) {
   w.law = WireLaw::Raw;
   w.amount = 1.0;

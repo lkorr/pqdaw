@@ -358,6 +358,7 @@ void presetSet(sheet::Values& o, uint32_t changed) {
 
 class LufsMeterFace final : public LoudnessFace {
 public:
+  bool measures() const noexcept override { return true; }  // AQ.9: the integrated loudness, LRA, the maxima
   static constexpr float kW = 200.0f, kH = 160.0f;
   explicit LufsMeterFace(const meta::Type& t) : LoudnessFace(t, kW, kH, kLufsOpts) {}
 
@@ -584,6 +585,7 @@ const Opt kHistOpts[hCount] = {
 
 class LoudnessHistoryFace final : public LoudnessFace {
 public:
+  bool measures() const noexcept override { return true; }  // AQ.9: (LufsMeterFace)
   static constexpr float kW = 300.0f, kH = 160.0f;
   explicit LoudnessHistoryFace(const meta::Type& t) : LoudnessFace(t, kW, kH, kHistOpts) {}
 

@@ -515,11 +515,17 @@ TEST_CASE("bug-mod-ghost (AQ.6): an LFO elsewhere in the song repaints nothing o
   for (int i = 0; i < 6; ++i) g.advance(0.05);  // the ghosts shown, the panel's live keys known
   REQUIRE(g.face().stats().ghosts > 0);
   panel::PanelTarget& t = g.face().target();
+  // (Another panel shows that control: what nobody shows is not read at all, the next case.)
+  ModulationScope other;
+  auto otherPanel = [&] { return g.ctx.liveModulation().refresh(other, 0, [&](doc::DeviceId id) { return id == width; }); };
+  const uint64_t there = otherPanel();
   const uint64_t frames = g.d.framesDrawn(), reads = g.src.nowReads(), serial = t.modulationSerial(), song = g.ctx.liveModulation().serial();
   for (int i = 1; i <= 10; ++i) {
     elsewhere(0.1f + 0.02f * static_cast<float>(i));
     g.advance(0.05);
+    (void)otherPanel();
   }
+  CHECK(otherPanel() > there);
   CHECK(g.src.nowReads() > reads);  // (the panel does poll: its own controls are modulated too)
   CHECK(g.ctx.liveModulation().serial() > song);
   CHECK(t.modulationSerial() == serial);
@@ -537,6 +543,53 @@ TEST_CASE("bug-mod-ghost (AQ.6): an LFO elsewhere in the song repaints nothing o
   g.repaint();
   CHECK(g.face().stats().ghosts == 0);
   CHECK(g.d.framesDrawn() > f1);
+}
+
+// AQ.8: the engine computes a knob's live value only while it is asked for, for every voice: a panel on screen asks for its
+// own modulated controls, not for the whole song's (it did: one panel open, and every driven knob of 30 tracks was paid for).
+TEST_CASE("live modulation (AQ.8): only what a host on screen shows is read; one that appears is read at once, one that goes no more") {
+  Ghosts g;
+  doc::DocumentStore& st = g.ctx.store();
+  const doc::DeviceId util = test_blocks::addModule(st, g.ids.keys, "utility", doc::ops::kOffPath);
+  const doc::DeviceId width = test_blocks::member(*st.current(), util, "Width");
+  REQUIRE(width.valid());
+  run(st, doc::ops::connectWire(*st.current(), st.ids(), g.lfo, "y", width, g.vp));
+  g.modulate(0.1f);
+  g.src.set(width, g.vp, ModSweep{true, 0.2f, 0.0f, 0.2f});
+  g.repaint();
+  for (int i = 0; i < 12; ++i) g.advance(0.05);
+  LiveModulation& lm = g.ctx.liveModulation();
+  REQUIRE(g.face().stats().ghosts > 0);
+  const size_t own = lm.shownCount();
+  CHECK(own == 4);  // the panel's four driven controls
+  CHECK(lm.targetCount() > own);
+  CHECK(g.src.nowAsked() == own);
+  CHECK(lm.modulated(width, g.vp));  // (known to be driven, its value not read)
+  CHECK_FALSE(lm.now(width, g.vp).has_value());
+  // A host that shows it appears: its value is there in the same frame, although this frame's read was done.
+  ModulationScope other;
+  auto otherPanel = [&] { return lm.refresh(other, 0, [&](doc::DeviceId id) { return id == width; }); };
+  const uint64_t reads = lm.reads();
+  const uint64_t s0 = otherPanel();
+  CHECK(lm.reads() == reads + 1);
+  CHECK(lm.shownCount() == own + 1);
+  REQUIRE(lm.now(width, g.vp).has_value());
+  CHECK(lm.now(width, g.vp)->delta == 0.2f);
+  CHECK(otherPanel() == s0);
+  CHECK(lm.reads() == reads + 1);  // (one read a frame again)
+  // It goes: the panel that stays repaints nothing for it, and it is asked for no more.
+  const uint64_t frames = g.d.framesDrawn(), serial = g.face().target().modulationSerial();
+  for (int i = 0; i < 12; ++i) g.advance(0.05);
+  CHECK(lm.shownCount() == own);
+  CHECK(g.src.nowAsked() == own);
+  CHECK_FALSE(lm.now(width, g.vp).has_value());
+  CHECK(g.face().target().modulationSerial() == serial);
+  CHECK(g.d.framesDrawn() == frames);
+  // Back again, with the value of now.
+  g.src.set(width, g.vp, ModSweep{true, 0.0f, 0.3f, -0.3f});
+  CHECK(otherPanel() > s0);
+  REQUIRE(lm.now(width, g.vp).has_value());
+  CHECK(lm.now(width, g.vp)->delta == -0.3f);
 }
 
 // AQ.6: a depth drag makes a new wire list at every step; what the views know by the cables' ends (which controls are

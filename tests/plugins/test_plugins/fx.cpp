@@ -23,6 +23,7 @@
 
 namespace {
 std::atomic<uint64_t> gProcessCount{0};
+std::atomic<uint32_t> gMono{0};  // AQ.13: PqTestFxMono, of the instances made from now on
 constexpr uint32_t kFxStateMagic = 0x58465150;  // "PQFX" (VP.13a)
 
 // The lifecycle log (a test plugin: a lock is fine, also in process — once per activation).
@@ -70,6 +71,7 @@ struct FxCore {
 }  // namespace
 
 extern "C" __declspec(dllexport) uint64_t pq_test_fx_process_count() { return gProcessCount.load(); }
+extern "C" __declspec(dllexport) void pq_test_fx_set_mono(uint32_t mode) { gMono.store(mode); }
 extern "C" __declspec(dllexport) uint32_t pq_test_fx_lifecycle(PqTestFxLife* out, uint32_t max) {
   std::lock_guard lock(gLifeMu);
   const uint32_t n = std::min<uint32_t>(max, uint32_t(gLife.size()));
@@ -95,9 +97,9 @@ public:
   static FUnknown* createInstance(void*) { return static_cast<IAudioProcessor*>(new FxVst3()); }
   tresult PLUGIN_API initialize(FUnknown* ctx) override {
     if (SingleComponentEffect::initialize(ctx) != kResultOk) return kResultFalse;
-    addAudioInput(STR16("In"), SpeakerArr::kStereo);
+    addAudioInput(STR16("In"), mono_ != 0 ? SpeakerArr::kMono : SpeakerArr::kStereo);
     addAudioInput(STR16("Sidechain"), SpeakerArr::kStereo, kAux);
-    addAudioOutput(STR16("Out"), SpeakerArr::kStereo);
+    addAudioOutput(STR16("Out"), mono_ != 0 ? SpeakerArr::kMono : SpeakerArr::kStereo);
     parameters.addParameter(STR16("Gain"), nullptr, 0, 0.5, ParameterInfo::kCanAutomate, 1);
     parameters.addParameter(STR16("Latency"), STR16("frames"), 4096, 0.0, ParameterInfo::kCanAutomate, 2);
     parameters.addParameter(STR16("Tail"), STR16("frames"), 0, 0.0, ParameterInfo::kCanAutomate, 3);
@@ -117,6 +119,10 @@ public:
     }
     if (id == 3) core_.tail.store(v);
     return r;
+  }
+  tresult PLUGIN_API setBusArrangements(SpeakerArrangement* in, int32 numIn, SpeakerArrangement* out, int32 numOut) override {
+    if (mono_ == kPqFxMonoOnly) return kResultFalse;
+    return SingleComponentEffect::setBusArrangements(in, numIn, out, numOut);
   }
   tresult PLUGIN_API setupProcessing(ProcessSetup& setup) override {
     setup_ = setup;
@@ -189,6 +195,7 @@ public:
 
 private:
   FxCore core_;
+  const uint32_t mono_ = gMono.load();
   ProcessSetup setup_{};
   ParamValue reportedPeak_ = -1.0;
 };
@@ -212,6 +219,7 @@ struct Fx {
   clap_plugin_t plugin{};
   FxCore core;
   bool offline = false;  // CLAP render extension
+  uint32_t mono = gMono.load();
 };
 Fx* self(const clap_plugin_t* p) { return static_cast<Fx*>(p->plugin_data); }
 
@@ -221,13 +229,14 @@ const clap_plugin_descriptor_t kDesc = {CLAP_VERSION_INIT, "dev.pqdaw.tests.fx",
 
 const clap_plugin_audio_ports_t kPorts{
     [](const clap_plugin_t*, bool isInput) -> uint32_t { return isInput ? 2 : 1; },
-    [](const clap_plugin_t*, uint32_t index, bool isInput, clap_audio_port_info_t* info) -> bool {
+    [](const clap_plugin_t* p, uint32_t index, bool isInput, clap_audio_port_info_t* info) -> bool {
       if (index > (isInput ? 1u : 0u)) return false;
       info->id = index;
       std::snprintf(info->name, sizeof info->name, "%s", isInput ? (index == 0 ? "In" : "Sidechain") : "Out");
       info->flags = index == 0 ? CLAP_AUDIO_PORT_IS_MAIN : 0;
-      info->channel_count = 2;
-      info->port_type = CLAP_PORT_STEREO;
+      const bool one = index == 0 && self(p)->mono != 0;
+      info->channel_count = one ? 1 : 2;
+      info->port_type = one ? CLAP_PORT_MONO : CLAP_PORT_STEREO;
       info->in_place_pair = CLAP_INVALID_ID;
       return true;
     }};

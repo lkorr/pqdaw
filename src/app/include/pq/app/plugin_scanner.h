@@ -55,7 +55,7 @@ public:
   // Starts a scan (the cache first; children for new / changed files). No-op while one runs.
   void start();
   void wait();  // until the running scan (if any) finished (tests)
-  std::vector<doc::PluginRef> catalog() const;
+  std::shared_ptr<const std::vector<doc::PluginRef>> catalog() const;
 
   // views::PluginScanPort
   uint64_t revision() override;
@@ -79,7 +79,7 @@ private:
   Config cfg_;
   plugins::ScanService scan_;
   mutable std::mutex mu_;
-  std::vector<doc::PluginRef> catalog_;
+  std::shared_ptr<const std::vector<doc::PluginRef>> catalog_;  // (replaced, never changed: views hold it)
   views::PluginScanState state_;
   std::vector<std::pair<std::string, bool>> pendingFlags_;  // set while a scan ran (it rewrites the cache at its end)
   struct Known {

@@ -62,9 +62,9 @@ struct ProjectProgram::Packet : RtHeapObject {
   // Idle units (see the header).
   uint32_t idleAfter = 0;                                 // UnitImage::idleAfterBlocks
   Table<TapRing*> signalTaps{rtHeap()};                   // BR.C: UnitImage::signalTaps (zeros while idle)
-  Table<float> linked{rtHeap()};                          // the linked params' values in the last block
-  uint64_t linkedGen = ~uint64_t{0};                      // the param generation `linked` was read at (L1)
-  uint64_t paramsGen = ~uint64_t{0};                      // the generation `params` was last written at (T5.x-perf-audio)
+  uint64_t paramsGen = ~uint64_t{0};                      // the param generation `params` was last brought to (L1)
+  bool paramsMoved = true;                                // since the image's last block a linked param got another value …
+  bool paramsLent = false;                                // … or the caller of params() may have written any (AQ.16)
   uint32_t paramsNeeded = 0;                              // 1 + the highest project param it links (M4)
   Table<const BusStore*> inStores{rtHeap()};              // the distinct buses it reads
   Table<uint32_t> clipSlots{rtHeap()};                    // T5.4: the clip slots it reads (io().clipSlots)
@@ -276,12 +276,11 @@ struct ProjectProgram::BusStore {
   uint64_t accN = 0;
   std::atomic<float> pubPeak[2] = {0.0f, 0.0f};
   std::atomic<float> pubMs[2] = {0.0f, 0.0f};
-  std::atomic<float> pubLast[2] = {0.0f, 0.0f};  // bug-mod-ghost: the latest block's last sample (one store per block)
   std::atomic<uint32_t> pubNonFinite{0};          // SW.B4: BusLevel::nonFinite (the audio thread is its one writer)
   float* channel(uint16_t c) noexcept { return data.data() + static_cast<size_t>(c) * stride; }
   bool silent = false;  // audio thread: its producer is idle and zeroed it (idle units)
   // OP.4, audio thread: the bus was silent in every block of the current meter window so far and zeros are what the
-  // meter publishes (peak, mean square, last): a silent block has nothing to add or publish.
+  // meter publishes (peak, mean square): a silent block has nothing to add or publish.
   bool zeroPublished = false;
 };
 
@@ -603,7 +602,6 @@ Result<std::unique_ptr<ProjectProgram::Packet>> ProjectProgram::makePacket(
   p->signalTaps.assign(ui.signalTaps.begin(), ui.signalTaps.end());
   for (uint32_t k : io.clipSlots)  // T5.4
     if (k < cfg_.numClipSlots) p->clipSlots.push_back(k);
-  p->linked.assign(p->paramLinks.size(), std::numeric_limits<float>::quiet_NaN());
   for (const BusRef& r : ui.in)
     if (r.bus != kNoBus && std::find(p->inStores.begin(), p->inStores.end(), stores[r.bus].get()) == p->inStores.end())
       p->inStores.push_back(stores[r.bus].get());
@@ -1033,7 +1031,6 @@ void ProjectProgram::readMeters(std::span<const uint32_t> buses, std::span<BusLe
       for (uint32_t c = 0; c < l.channels; ++c) {
         l.peak[c] = s.pubPeak[c].load(std::memory_order_relaxed);
         l.meanSquare[c] = s.pubMs[c].load(std::memory_order_relaxed);
-        l.last[c] = s.pubLast[c].load(std::memory_order_relaxed);
       }
       l.nonFinite = s.pubNonFinite.load(std::memory_order_relaxed);
     }
@@ -1042,7 +1039,7 @@ void ProjectProgram::readMeters(std::span<const uint32_t> buses, std::span<BusLe
   meterGen_.fetch_add(1, std::memory_order_release);
 }
 
-void ProjectProgram::readLatest(std::span<const uint32_t> buses, std::span<BusLevel> out) const {
+void ProjectProgram::readNonFinite(std::span<const uint32_t> buses, std::span<BusLevel> out) const {
   std::lock_guard lock(mutex_);
   for (size_t i = 0; i < buses.size() && i < out.size(); ++i) {
     BusLevel l;
@@ -1050,7 +1047,6 @@ void ProjectProgram::readLatest(std::span<const uint32_t> buses, std::span<BusLe
     if (b < stores_.size() && stores_[b]->metered) {
       const BusStore& s = *stores_[b];
       l.channels = static_cast<uint8_t>(std::min<uint16_t>(s.width, 2));
-      for (uint32_t c = 0; c < l.channels; ++c) l.last[c] = s.pubLast[c].load(std::memory_order_relaxed);
       l.nonFinite = s.pubNonFinite.load(std::memory_order_relaxed);
     }
     out[i] = l;
@@ -1617,6 +1613,7 @@ std::span<float> ProjectProgram::params(uint32_t unit) noexcept {  // RT-safe
   Packet* p = units_[unit]->cur;
   if (p == nullptr) return {};
   p->paramsGen = ~uint64_t{0};  // the caller may write: the next block reads them all
+  p->paramsLent = true;
   return std::span<float>(p->params);
 }
 
@@ -2153,6 +2150,19 @@ bool ProjectProgram::runUnit(Unit& U, const Slot& s, uint32_t frames, int64_t ti
     const DelayLine* l = clipLines ? clipLine(k) : nullptr;
     return l != nullptr ? l->outSilent : cfg_.clipActive[k] == 0;
   };
+  // The params this packet links, read only when a project param may have been written since it last did (M4 review L1).
+  // AQ.16: only one that has another value now keeps the unit awake and costs its image the param pass
+  // (T5.x-perf-audio: ProcessContext::paramsUnchanged). There is one generation for all params: a moving automation lane
+  // or a turned knob anywhere used to cost every unit that pass in each block.
+  if (p->paramsGen != blockGen_) {
+    p->paramsGen = blockGen_;
+    for (const auto& [slot, param] : p->paramLinks) {
+      const float v = params_[param];
+      if (std::bit_cast<uint32_t>(v) == std::bit_cast<uint32_t>(p->params[slot])) continue;
+      p->params[slot] = v;
+      p->paramsMoved = true;
+    }
+  }
   if (cfg_.idleUnits) {
     // Idle units (see the header): bit-exact skip of a unit that would change nothing — proven by the compiler
     // (idleAfterBlocks: settled gains only), or reported by its image after its last block (T1.x-silence: dormant,
@@ -2165,15 +2175,7 @@ bool ProjectProgram::runUnit(Unit& U, const Slot& s, uint32_t frames, int64_t ti
       for (const BusStore* b : p->inStores) quiet = quiet && b->silent;
     }
     for (uint32_t k : p->clipSlots) quiet = quiet && clipSilent(k);  // T5.4: no audio from its clips (T6.2b: delayed)
-    // M4 review L1: the links are compared only when a param may have changed since they were last read.
-    if (p->linkedGen != blockGen_) {
-      p->linkedGen = blockGen_;
-      for (size_t i = 0; i < p->paramLinks.size(); ++i) {
-        const float v = params_[p->paramLinks[i].second];
-        quiet = quiet && std::bit_cast<uint32_t>(v) == std::bit_cast<uint32_t>(p->linked[i]);
-        p->linked[i] = v;
-      }
-    }
+    quiet = quiet && !p->paramsMoved;
     U.quietBlocks = quiet ? U.quietBlocks + 1 : 0;
     if ((p->idleAfter != 0 && U.quietBlocks > p->idleAfter) || (U.dormant && quiet)) {
       U.tailsDone = true;  // settled gains (idleAfterBlocks' proof), or every sleepable region asleep (dormant)
@@ -2191,13 +2193,6 @@ bool ProjectProgram::runUnit(Unit& U, const Slot& s, uint32_t frames, int64_t ti
   if (U.idle) {
     U.idle = false;
     for (BusStore* b : s.ownStores) b->silent = false;
-  }
-  // T5.x-perf-audio: no project param written since this packet's params were last refreshed (the same generation the
-  // idle-unit scan uses): they are unchanged, and the image is told so (it skips its param pass).
-  const bool paramsSame = p->paramsGen == blockGen_;
-  if (!paramsSame) {
-    for (const auto& [slot, param] : p->paramLinks) p->params[slot] = params_[param];
-    p->paramsGen = blockGen_;
   }
   // T6.2: a compensated input reads its delay line's block (or the zeros, once the line reads only silence); the other
   // slots keep their bus (mapLines). O(compensated slots).
@@ -2256,7 +2251,8 @@ bool ProjectProgram::runUnit(Unit& U, const Slot& s, uint32_t frames, int64_t ti
   ctx.numParams = static_cast<uint32_t>(p->params.size());
   // OP.4: voice units too. The VoiceEngine hands this context to its image as it is (PF.4b; it sets only `voices`)
   // in every block it is given, so the image's previous block is this packet's previous run, as for any other unit.
-  ctx.paramsUnchanged = paramsSame;
+  ctx.paramsUnchanged = !p->paramsMoved && !p->paramsLent;
+  p->paramsMoved = p->paramsLent = false;
   ctx.clipIn = clipLines ? ce->clipIn.data() : cfg_.clipIn;  // T5.4 (T6.2b: delayed)
   ctx.trackIn = trackIn.data();  // T6.7 / RT.2 (MT.1: this thread's)
   ctx.events = nullptr;
@@ -2563,7 +2559,6 @@ void ProjectProgram::meter(BusStore& b, uint32_t n) noexcept {  // RT-safe
   for (uint16_t c = 0; c < ch; ++c) {
     b.pubPeak[c].store(b.accPeak[c], std::memory_order_relaxed);
     b.pubMs[c].store(static_cast<float>(b.accSq[c] * inv), std::memory_order_relaxed);
-    if (n > 0) b.pubLast[c].store(b.channel(c)[n - 1], std::memory_order_relaxed);  // bug-mod-ghost
   }
   if (b.silent && n > 0)
     b.zeroPublished = b.accPeak[0] == 0.0f && b.accPeak[1] == 0.0f && b.accSq[0] == 0.0 && b.accSq[1] == 0.0;

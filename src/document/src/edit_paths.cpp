@@ -694,6 +694,27 @@ EditResult setDevicesGroup(const Project& p, IdSource& ids, const DeviceLibrary*
   return e;
 }
 
+EditResult moveDevicesToTrack(const Project& p, IdSource& ids, const DeviceLibrary* lib, std::span<const DeviceId> devices,
+                              TrackId toTrack) {
+  Edit e = makeEdit(devices.size() > 1 ? "Move Devices" : "Move Device");
+  std::vector<DeviceId> members;
+  for (const DeviceId d : devices) {
+    const DeviceLoc l = findDevice(p, d);
+    if (l.device == nullptr) return notFound("device not found");
+    const bool withItsGroup = std::any_of(devices.begin(), devices.end(), [&](DeviceId g) { return within(p, d, g); });
+    if (l.track->id == toTrack || withItsGroup || std::find(e.devices.begin(), e.devices.end(), d) != e.devices.end()) continue;
+    e.devices.push_back(d);
+    if (l.device->group.valid()) members.push_back(d);
+  }
+  if (e.devices.empty()) return e;
+  Steps k(p);
+  if (!members.empty()) PQ_DOC_TRY(k.add(setDevicesGroup(p, ids, lib, members, {})));
+  PQ_DOC_TRY(k.add(takeOffPath(k.doc(), ids, lib, e.devices)));
+  for (const DeviceId d : e.devices) PQ_DOC_TRY(k.add(MoveDevice{d, toTrack, kAppend}));
+  batchOf(e).commands = std::move(k.commands);
+  return e;
+}
+
 EditResult spliceIntoWire(const Project& p, IdSource& ids, const DeviceLibrary* lib, DeviceId device, WireId wire) {
   const Wire* w0 = findWire(p, wire);
   if (w0 == nullptr) return notFound("wire not found");

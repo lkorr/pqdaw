@@ -92,9 +92,11 @@ patch P {
 
 enum class Backend { Interp, Jit };
 
-std::unique_ptr<eng::ProgramImage> build(const g::Schedule& s, const eng::Resources& res, Backend b) {
+std::unique_ptr<eng::ProgramImage> build(const g::Schedule& s, const eng::Resources& res, Backend b,
+                                         eng::SleepMode sleep = eng::SleepMode::On) {
   if (b == Backend::Interp) {
     eng::InterpretOptions o;
+    o.sleep = sleep;
     o.maxBlockFrames = kBlock;
     o.resources = &res;
     auto r = eng::buildInterpreted(s, o);
@@ -107,6 +109,7 @@ std::unique_ptr<eng::ProgramImage> build(const g::Schedule& s, const eng::Resour
     return std::move(c.value());
   }();
   pq::jit::CompileOptions o;
+  o.sleep = sleep;
   o.maxBlockFrames = kBlock;
   o.resources = &res;
   auto r = jit->compile(s, o);
@@ -302,6 +305,92 @@ patch V {
           CHECK(c.sched.ops[i].lanes == 1);
         }
     CHECK(ops == 1);
+  }
+}
+
+// AQ.25: a plugin's own region never sleeps (the slot has its own idle rule), but it was also the region of the effects
+// before it, and those after it had no source to wait for: a reverb behind a synth plugin ran in silence for ever.
+TEST_CASE("plugin op (AQ.25): the effects before and after a plugin sleep while it is silent and wake in the block it sounds in") {
+  // In: a tone in blocks 8 to 11 and 300 to 303. The plugin passes its input on (Fake) or is an instrument that sounds in
+  // those blocks whatever its input.
+  struct Synth {
+    int64_t block = 0;
+    static bool on(int64_t b) noexcept { return (b >= 8 && b < 12) || (b >= 300 && b < 304); }
+    static bool fn(void* user, const eng::PluginCall& c) noexcept {
+      auto& f = *static_cast<Synth*>(user);
+      const bool s = on(f.block++);
+      for (uint32_t ch = 0; ch < c.numOut; ++ch)
+        for (uint32_t i = 0; i < c.frames; ++i) c.out[ch][i] = s ? std::sin(0.05f * float(i)) : 0.0f;
+      return true;
+    }
+  };
+  const auto effect = compileText(R"(
+patch Effect {
+  in  x : audio stereo
+  out y : audio stereo
+  a = delay(x[0] + a * 0.4, 5ms, 20ms)
+  p = plugin(0, 0, a)
+  b = delay(p[0] + b * 0.4, 7ms, 20ms)
+  y = b
+}
+)");
+  const auto instrument = compileText(R"(
+patch Instrument {
+  in  x : audio stereo
+  out y : audio stereo
+  p = plugin(0, 0, 0)
+  b = delay(p[0] + b * 0.4, 7ms, 20ms)
+  y = b + x * 0
+}
+)");
+  for (const auto* c : {&effect, &instrument}) {
+    const g::Schedule& s = c->sched;
+    CHECK(s.sleep.segments.size() == (c == &effect ? 2u : 1u));  // before and after it; after it
+    for (const g::Region& r : s.regions)
+      for (uint32_t i = r.firstOp; i < r.firstOp + r.numOps; ++i)
+        if (s.ops[i].kind == g::OpKind::Plugin) CHECK(r.numOps == 1);
+    for (Backend b : {Backend::Interp, Backend::Jit}) {
+      CAPTURE(c == &effect);
+      CAPTURE(int(b));
+      std::vector<float> sound[2];
+      for (const bool sleeps : {false, true}) {
+        Fake fake;
+        Synth synth;
+        eng::PluginSlot slot(kBlock, c == &effect ? &Fake::fn : &Synth::fn, c == &effect ? static_cast<void*>(&fake) : &synth, true);
+        std::atomic<eng::PluginSlot*> slots[] = {&slot};
+        eng::Resources res;
+        res.plugins = slots;
+        auto img = build(s, res, b, sleeps ? eng::SleepMode::On : eng::SleepMode::Off);
+        Io io;
+        std::fill(io.inR.begin(), io.inR.end(), 0.0f);
+        const std::vector<float> tone = io.inL, zeros(kBlock);
+        pq::alloc_trap::ExpectViolations expect;
+        for (int64_t k = 0; k < 600; ++k) {
+          io.in[0] = Synth::on(k) ? tone.data() : zeros.data();
+          eng::ProcessContext ctx = io.ctx(k);
+          {
+            pq::RtScope rt;
+            img->process(ctx);
+          }
+          sound[sleeps].insert(sound[sleeps].end(), io.outL.begin(), io.outL.end());
+          if (sleeps && k == 14) CHECK_FALSE(ctx.tailsDone);  // what the plugin feeds still rings (the engine's idle gate asks)
+          if (sleeps && (k == 299 || k == 599)) CHECK(ctx.tailsDone);
+        }
+        CHECK(expect.count() == 0);
+        REQUIRE(img->sleepStats() != nullptr);
+        if (sleeps) {
+          const uint32_t n = c == &effect ? 2 : 1;
+          CHECK(img->sleepStats()->sleeps >= 2 * n);  // after each sound
+          CHECK(img->sleepStats()->asleepBlocks > 300 * n);
+        }
+      }
+      // Asleep, only what is under -180 dB is missing; the first frames of the second sound are there.
+      float worst = 0.0f, onset = 0.0f;
+      for (size_t i = 0; i < sound[0].size(); ++i) worst = std::max(worst, std::fabs(sound[0][i] - sound[1][i]));
+      for (size_t i = 300 * kBlock; i < 303 * kBlock; ++i) onset = std::max(onset, std::fabs(sound[1][i]));
+      CHECK(worst <= 1e-8f);
+      CHECK(onset > 0.1f);
+    }
   }
 }
 

@@ -157,11 +157,11 @@ std::string RollState::tuningLabel() const {
 const std::vector<GroupInfo>& RollState::groupInfos() const {
   if (!clip_ || !clip_->groups) {
     groupInfos_.clear();
-    groupInfosFor_ = clip_.get();
+    groupInfosFor_ = clip_;
     return groupInfos_;
   }
-  if (groupInfosFor_ == clip_.get() && groupInfosGen_ == tuningGen_ && groupInfosTuning_ == tuningName_) return groupInfos_;
-  groupInfosFor_ = clip_.get();
+  if (groupInfosFor_ == clip_ && groupInfosGen_ == tuningGen_ && groupInfosTuning_ == tuningName_) return groupInfos_;
+  groupInfosFor_ = clip_;
   groupInfosGen_ = tuningGen_;
   groupInfosTuning_ = tuningName_;
   groupInfos_.clear();

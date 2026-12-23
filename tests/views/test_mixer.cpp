@@ -442,6 +442,29 @@ TEST_CASE("mixer: rename via Ctrl+R + Enter (one step), Esc cancels; Delete dele
   CHECK(f.ctx.doc()->tracks.size() == n - 1);
 }
 
+// AQ.21 (audit ui-core-6): the field stayed over the title, and Ctrl+R did nothing until it was closed by hand.
+TEST_CASE("mixer (AQ.21, real dispatch): a rename left without typing goes with the focus; the next one opens") {
+  Fixture f;
+  const size_t h = f.history();
+  f.d.click(f.title("Bass"));
+  REQUIRE(f.d.press("Ctrl+R") == KeyResult::Action);
+  REQUIRE(f.header("Bass").renaming());
+  f.d.click(f.title("Drums"));
+  f.d.step();  // (the field is removed at the next frame)
+  CHECK(f.header("Bass").renameField() == nullptr);
+  CHECK(f.history() == h);
+  REQUIRE(f.d.press("Ctrl+R") == KeyResult::Action);
+  CHECK(f.header("Drums").renaming());
+  CHECK(f.d.tree().focus() == f.header("Drums").renameField());
+  // Left after typing: committed once, as before.
+  f.d.type("Kit");
+  f.d.click(f.title("Bass"));
+  f.d.step();
+  CHECK(f.history() == h + 1);
+  CHECK(f.track("Kit").kind == doc::TrackKind::Midi);
+  CHECK(f.header("Kit").renameField() == nullptr);
+}
+
 TEST_CASE("mixer (SW-A-02, real dispatch): a rename field owns Ctrl+Z, Ctrl+D and arrows; the view behind does nothing") {
   Fixture f;
   f.d.click(f.title("Bass"));

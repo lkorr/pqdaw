@@ -547,28 +547,29 @@ void ArrangementView::onDocument(const doc::StoreEvent& e) {
     model_->clear();
     zoomStack_.clear();
     timeSelection_.reset();
+    automation_->documentReset();
   }
   groove_->afterDocumentChange();  // GR.8: closes when its region is gone
   // T3.x-fix-paint (M3 review M12a): a mixer value change (volume, pan, sends, solo: a Param event per frame of a drag)
   // changes no row, lane or tuning: only the edited tracks' nodes (and their groups') are new. Repoint the rows and
   // rebind just those headers, instead of rebuilding every row and rebinding every header and strip (O(tracks) per
   // drag frame: 93 µs at 256 tracks before).
-  if (e.kind != doc::StoreEventKind::Reset && e.changes.paramOnly() && !e.changes.params.empty() &&
+  if (e.kind != doc::StoreEventKind::Reset && e.changes.paramOnly() && !e.changes.params.empty() && e.changes.tunings.empty() &&
       std::all_of(e.changes.params.begin(), e.changes.params.end(), [](const doc::ParamRef& r) {
         return r.kind == doc::ParamKind::TrackVolume || r.kind == doc::ParamKind::TrackPan || r.kind == doc::ParamKind::TrackSolo ||
                r.kind == doc::ParamKind::TrackSend;
       })) {
-    automation_->afterDocumentChange(e);
     rebindTrackNodes();
+    automation_->afterDocumentChange();
     return;
   }
-  automation_->afterDocumentChange(e);
   // SW.6 (SW-A-30): a clip-content change (a roll live-drag frame, a trim, a fade or gain drag, a clip added or moved)
   // keeps every row, take lane and automation lane: repoint the edited tracks' rows and repaint the lanes, instead of
   // rebuilding every row and re-syncing every header (O(tracks) and a layout pass per drag frame).
   if (e.kind != doc::StoreEventKind::Reset && e.changes.sequenceOnly() && !e.changes.clips.empty() &&
       e.changes.lanes.empty() && e.changes.tunings.empty() && e.changes.locators.empty() && e.changes.devices.empty() &&
-      e.changes.wires.empty() && repointClipRows()) {
+      e.changes.wires.empty() && repointClipRows(*e.before)) {
+    automation_->afterDocumentChange();
     editor_->afterDocumentChange(e);
     comper_->afterDocumentChange();
     return;
@@ -584,8 +585,10 @@ void ArrangementView::onDocument(const doc::StoreEvent& e) {
       // T3.15: breakpoints of existing lanes: only the bands showing those lanes repaint.
       lanesUnchanged = automationOnly = true;
     } else if (c.paramOnly()) {
-      lanesUnchanged = std::none_of(c.params.begin(), c.params.end(),
-                                    [](const doc::ParamRef& r) { return r.kind == doc::ParamKind::TrackMute; });
+      // AQ.21: a tuning's param (a MOS generator, the equave, the stretch) moves the notes' previews and the audio clips
+      // transposed in steps.
+      lanesUnchanged = c.tunings.empty() && std::none_of(c.params.begin(), c.params.end(),
+                                                         [](const doc::ParamRef& r) { return r.kind == doc::ParamKind::TrackMute; });
     } else if (c.metaOnly()) {
       lanesUnchanged = c.clips.empty() && c.locators.empty() && c.tunings.empty() && c.lanes.empty();
     }
@@ -593,6 +596,7 @@ void ArrangementView::onDocument(const doc::StoreEvent& e) {
   // GL.7: breakpoints of a groove's lanes move the warped clips (the groove compile samples them): everything repaints.
   const uint64_t regionGen = model_->regionGeneration();
   rebuildRows(lanesUnchanged);
+  automation_->afterDocumentChange();
   if (automationOnly && model_->regionGeneration() != regionGen) {
     automationOnly = false;
     invalidateArrange();
@@ -608,6 +612,7 @@ void ArrangementView::onViewChange(uint32_t bits) {
   if (bits & view_change::kGrid) {
     lanes_->markDirty();
     ruler_->markDirty();
+    if (bottom_->childCount()) bottom_->child(0).markDirty();  // AQ.21: the pinned returns and master show the grid too
     if (groove_) groove_->refresh();  // GL.4: a track's groove layer may have switched (the circuit, the roll): the header
   }
   // T5.6: an overview arrived or grew, or a sample was found / lost (the missing overlay): the audio clips repaint.
@@ -799,7 +804,7 @@ void ArrangementView::rebuildRows(bool lanesUnchanged) {
   markDirty();
 }
 
-void ArrangementView::rebindTrackNodes() {
+void ArrangementView::rebindTrackNodes(std::vector<size_t>* changedRows) {
   Model& m = *model_;
   m.shown = ctx_.doc();
   const doc::Project& p = *m.shown;
@@ -817,6 +822,7 @@ void ArrangementView::rebindTrackNodes() {
       ArrangementRow& r = m.rows[i];
       const bool changed = r.track != t.get();
       r.track = t.get();
+      if (changed && changedRows != nullptr) changedRows->push_back(i);
       if (changed && i < headers_.size()) {
         headers_[i]->bind(r, m.rows);
         if (decorator_) decorator_(*headers_[i], r);
@@ -847,7 +853,30 @@ void ArrangementView::rebindTrackNodes() {
   if (!shapeOk || i != m.rows.size() || b != m.bottomRows.size()) rebuildRows(true);  // not expected: be safe
 }
 
-bool ArrangementView::repointClipRows() {
+namespace {
+
+// Whether the song overview draws the same for both: where the clips lie, their colours, which are active.
+bool sameClipBlocks(const doc::Project& a, const doc::Project& b) {
+  std::vector<const doc::Track*> was;
+  doc::forEachTrack(a, [&](const doc::Track& t, const doc::Track*) { was.push_back(&t); });
+  size_t i = 0;
+  bool same = true;
+  doc::forEachTrack(b, [&](const doc::Track& t, const doc::Track*) {
+    const doc::Track* o = i < was.size() ? was[i] : nullptr;
+    ++i;
+    if (!same || o == &t) return;
+    same = o != nullptr && o->id == t.id &&
+           std::equal(o->clips.begin(), o->clips.end(), t.clips.begin(), t.clips.end(), [](const doc::ClipSlot& x, const doc::ClipSlot& y) {
+             return (x.clip == y.clip && x.audio == y.audio) ||
+                    (x.start() == y.start() && x.length() == y.length() && x.active() == y.active() && x.colour() == y.colour());
+           });
+  });
+  return same && i == was.size();
+}
+
+}  // namespace
+
+bool ArrangementView::repointClipRows(const doc::Project& before) {
   Model& m = *model_;
   const doc::Project& p = *ctx_.doc();
   // Same walk as rebindTrackNodes, but nothing is changed until the shape is known to hold: the same tracks in the
@@ -876,7 +905,8 @@ bool ArrangementView::repointClipRows() {
   for (const doc::TrackPtr& t : p.returns) checkBottom(*t);
   if (p.master) checkBottom(*p.master);
   if (!shapeOk || b != m.bottomRows.size()) return false;
-  rebindTrackNodes();  // repoints the rows and rebinds the edited tracks' headers (the shape holds)
+  std::vector<size_t> changed;
+  rebindTrackNodes(&changed);  // repoints the rows and rebinds the edited tracks' headers (the shape holds)
   // What rebuildRows does for a new snapshot: the song's end (clips moved or resized), the model's caches.
   size_t clipCount = 0;
   Ticks end = 8 * kTicksPerWhole;
@@ -896,9 +926,18 @@ bool ArrangementView::repointClipRows() {
   }
   m.afterDocumentChange(clipCount);
   ++m.stats.rowRepoints;
-  overview_->invalidateCache();
-  overview_->markDirty();  // (the song overview draws the clips)
-  lanes_->markDirty();
+  // AQ.21: what the edit can have changed: the rows whose track is another node (a folded group's is, with a member's), and
+  // the song overview if its blocks are others. Each frame of a note's drag painted the whole arrangement.
+  if (!sameClipBlocks(before, p)) {
+    overview_->invalidateCache();
+    overview_->markDirty();
+  }
+  if (UiTree* t = tree()) {
+    const IRect lv = lanesViewport();
+    const int32_t top = lanes_->rect().y;
+    for (const size_t r : changed)
+      if (r < m.rows.size()) t->damagePart(*lanes_, intersect({lv.x, top + m.rows[r].y, lv.w, m.rows[r].h}, lv));
+  }
   return true;
 }
 
@@ -1519,11 +1558,12 @@ void ArrangementView::onFrame(double) {
 // T6.7: the live recording overlay. The rows of tracks whose regions changed are damaged from the earliest changed x
 // on (a growing region repaints only its new columns' part of the row and whatever moved).
 void ArrangementView::readRecording() {
-  // What the damage compares (not the waveform: it can be large, and only grows with the regions).
+  // What the damage compares (not the waveform and the notes: a long take has many, and the overlay says which are new).
   RecordingOverlay before;
   before.active = recording_.active;
   before.regions = recording_.regions;
-  before.notes = recording_.notes;
+  before.ranges = recording_.ranges;
+  const size_t notesBefore = recording_.notes.size();
   if (!ctx_.transport().recordingOverlay(recording_)) return;
   UiTree* tr = tree();
   if (!tr) return;
@@ -1535,9 +1575,12 @@ void ArrangementView::readRecording() {
       const IRect lr = lanes_->rect();
       const int32_t x0 = std::max(lv.x, static_cast<int32_t>(std::floor(xOfTick(fromTick))) - 1);
       const IRect box{x0, lr.y + row.y, lv.right() - x0, row.h};
-      const IRect vis = intersect(box, lv);
-      if (!vis.empty()) tr->damage().add(vis.toRect());
+      tr->damagePart(*lanes_, intersect(box, lv));  // (AQ.21: none while the circuit or the mixer is in front)
     }
+  };
+  auto damageTrack = [&](uint32_t trackId) {  // all it has recorded so far
+    for (const RecordingOverlay::Region& g : recording_.regions)
+      if (g.trackId == trackId) damageRow(trackId, static_cast<double>(g.start));
   };
   // A region that is new, gone or changed damages its row from its start (or its old end when it only grew).
   const size_t n = std::max(before.regions.size(), recording_.regions.size());
@@ -1551,12 +1594,18 @@ void ArrangementView::readRecording() {
     if (a) damageRow(a->trackId, static_cast<double>(a->start));
     if (b) damageRow(b->trackId, static_cast<double>(b->start));
   }
-  for (size_t i = 0; i < recording_.notes.size(); ++i) {  // new notes, and held ones that grew
-    const RecordingOverlay::Note& nn = recording_.notes[i];
-    if (i >= before.notes.size()) damageRow(nn.trackId, static_cast<double>(nn.start));
-    else if (before.notes[i].length != nn.length)
-      damageRow(nn.trackId, static_cast<double>(nn.start + std::min(nn.length, before.notes[i].length)) - 1.0);
+  // New notes, and held ones that grew; a new lowest or highest one moves all of its track's bars (AQ.21: those already
+  // drawn stayed where they were).
+  for (size_t i = recording_.kept; i < recording_.notes.size(); ++i)
+    damageRow(recording_.notes[i].trackId, static_cast<double>(recording_.notes[i].start));
+  for (const RecordingOverlay::Grown& g : recording_.grown) {
+    const RecordingOverlay::Note& nn = recording_.notes[g.note];
+    damageRow(nn.trackId, static_cast<double>(nn.start + std::min(nn.length, g.was)) - 1.0);
   }
+  for (const RecordingOverlay::Range& r : before.ranges)
+    if (const RecordingOverlay::Range* now = recording_.range(r.trackId); now == nullptr || !(*now == r)) damageTrack(r.trackId);
+  if (recording_.kept < notesBefore)  // all placed again
+    for (const RecordingOverlay::Region& g : before.regions) damageRow(g.trackId, static_cast<double>(g.start));
   if (before.active && !recording_.active)  // the session ended: its clips come with the document change
     for (const RecordingOverlay::Region& g : before.regions) damageRow(g.trackId, static_cast<double>(g.start));
 }
@@ -1622,8 +1671,7 @@ void ArrangementView::damagePlayheadColumn(Ticks t) {
   const IRect bt = bottomRect();
   const int32_t bottomY = bt.empty() ? lv.bottom() : bt.bottom();  // through the pinned returns / master too
   const IRect col{static_cast<int32_t>(x) - 1, ru.y, w + 2, bottomY - ru.y};
-  const IRect vis = intersect(intersect(col, {lv.x, ru.y, lv.w, bottomY - ru.y}), rect());
-  if (!vis.empty()) tr->damage().add(vis.toRect());
+  tr->damagePart(*this, intersect(intersect(col, {lv.x, ru.y, lv.w, bottomY - ru.y}), rect()));
 }
 
 // --- install --------------------------------------------------------------------------------------------

@@ -329,7 +329,7 @@ const meta::Type& registerWtType() {
     x.name = "TMM.2 test wavetable";
     x.inputs = kWtInputs;
     x.outputs = kWtOutputs;
-    x.resources = [](std::span<const double>) {
+    x.resources = [](std::span<const double>, std::span<const uint8_t>) {
       return std::vector<meta::ResourceRequest>{{meta::ResourceKind::FrameTable, 0}, {meta::ResourceKind::VoiceTap, 1}};
     };
     x.body = [](meta::Builder& b) -> Status {

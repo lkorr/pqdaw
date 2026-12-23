@@ -115,6 +115,7 @@ struct CompileStats {
   uint32_t chainedOps = 0;      // inline ops that run in a chain: one loop over frames for several regions (OP.5)
   uint32_t steadyLoops = 0;     // DQ.1c: frame loops with a steady-frames check (codegen.cpp emitSteady); fresh compiles only
   uint32_t framePairs = 0;      // CP.4: per-frame kernel calls made through a pair (dsp::KernelFramePair); fresh compiles only
+  uint32_t svfChains = 0;       // SW.2, AQ.5: runs of svf calls made as one dsp::svfChain call; fresh compiles only
   uint32_t curvesInline = 0;    // SW.J1: curve ops generated inline in per-sample loops; fresh compiles only
   uint32_t wavetablesInline = 0;  // SW.J2: live Wavetable frames generated inline in per-sample loops; fresh compiles only
   uint32_t pairedStages = 0;    // voice stages that got a two-group function (VoiceCode::Pairs*, T1b.2)

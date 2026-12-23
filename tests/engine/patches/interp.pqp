@@ -93,3 +93,15 @@ patch LoopBroadcast {
   lp = z1(lp * 0.9 + x * 0.1)
   y = lp * voice.velocity + sine(phasor(voice.hz)) * 0.1
 }
+
+// AQ.21: a per-voice pack with one track-level channel, reduced and sent as it is: that channel counts once per voice.
+patch PackedSum {
+  in x : audio
+  out y : audio global
+  out hi : audio global
+  osc = sine(phasor(voice.hz)) * gate_to_real(voice.gate)
+  p = (osc, x)
+  y = voice_sum(p)
+  hi = voice_highest(p)
+  sent = send(p, 1)
+}

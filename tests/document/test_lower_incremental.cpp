@@ -127,7 +127,8 @@ void checkSame(const LoweredProject& a, const LoweredProject& b) {
   for (size_t i = 0; i < a.taps.size(); ++i) {
     CHECK(a.taps[i].device == b.taps[i].device);
     CHECK(a.taps[i].param == b.taps[i].param);
-    CHECK(a.taps[i].port == b.taps[i].port);
+    CHECK(a.taps[i].slot == b.taps[i].slot);
+    CHECK(a.taps[i].domain == b.taps[i].domain);
   }
   REQUIRE(a.curves.size() == b.curves.size());
   for (size_t i = 0; i < a.curves.size(); ++i) {

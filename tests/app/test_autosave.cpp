@@ -188,6 +188,35 @@ TEST_CASE("AS.1: a long editing run is autosaved 60 s after its first change; ne
   CHECK(f.saver.writes() == 2);
 }
 
+TEST_CASE("AQ.21: closing on an error writes the document as it is, at once; nothing unsaved writes nothing") {
+  Fixture f;
+  Result<bool> kept = f.saver.saveNow(f.ctx);
+  REQUIRE(kept.ok());
+  CHECK_FALSE(*kept);
+  CHECK_FALSE(f.written());
+  // Unsaved, with the preference off, inside a gesture: written all the same, without the ten seconds.
+  views::ViewPrefs prefs = f.ctx.viewPrefs();
+  prefs.autosave = false;
+  f.ctx.setViewPrefs(prefs);
+  REQUIRE(f.ctx.store().beginGesture("drag").ok());
+  const doc::SampleId a = f.addSample("C:/samples/a.wav");
+  kept = f.saver.saveNow(f.ctx);
+  REQUIRE(kept.ok());
+  CHECK(*kept);
+  REQUIRE(f.written());
+  auto loaded = doc::loadProject(utf8(f.dir()));
+  REQUIRE(loaded.ok());
+  CHECK(doc::findSample(*loaded->project, a) != nullptr);
+  REQUIRE(f.ctx.store().commitGesture().ok());
+  // A folder that cannot be written: said, not swallowed.
+  Fixture g;
+  std::ofstream(g.dir()) << "a file where the autosave folder goes";
+  g.addSample("C:/samples/b.wav");
+  const Result<bool> failed = g.saver.saveNow(g.ctx);
+  REQUIRE_FALSE(failed.ok());
+  CHECK_FALSE(failed.error().message.empty());
+}
+
 TEST_CASE("AS.1: Save As, New, an undo back to the saved state and the preference off delete the autosave") {
   Fixture f;
   auto autosaveAt = [&](double t) {

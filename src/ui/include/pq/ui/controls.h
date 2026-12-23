@@ -447,6 +447,8 @@ public:
   std::function<void(const std::string&)> onCommit;
   std::function<void()> onCancel;
   std::function<void()> onEnter;  // Enter only (after onCommit; focus loss commits without it)
+  // AQ.21: the focus left (after the commit, if the text had changed): a field put over something for one edit goes.
+  std::function<void()> onBlur;
   // false: Esc keeps the text and only calls onCancel (a live search field, whose every edit already applied).
   bool revertOnEscape = true;
   // BR22.H: a short value field (EDO): the click that enters it (and the first one after Enter) selects the text, so

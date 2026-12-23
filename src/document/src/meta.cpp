@@ -61,6 +61,51 @@ std::vector<double> metaSettings(const Device& d, std::string_view path, const m
   return out;
 }
 
+void sweepParams(const Project& p, const Device& d, const meta::Type& t, std::span<const uint8_t> wired,
+                 std::span<uint8_t> modulated, const WiresByTarget* into) {
+  if (t.sweep == nullptr || std::none_of(modulated.begin(), modulated.end(), [](uint8_t m) { return m != 0; })) return;
+  std::vector<uint8_t> asked(modulated.begin(), modulated.end());
+  for (uint8_t& m : asked) m = m != 0 ? meta::kParamControl : meta::kParamStatic;
+  auto cable = [&](const Wire& w) {
+    if (w.toMixer() || w.toRecordInput() || w.to != d.id) return;
+    const int32_t i = t.paramIndex(w.param);
+    if (i < 0 || static_cast<size_t>(i) >= asked.size() || asked[static_cast<size_t>(i)] != meta::kParamControl) return;
+    if (!carriesControl(p, w, into)) asked[static_cast<size_t>(i)] = meta::kParamDriven;
+  };
+  if (into == nullptr) {
+    for (const Wire& w : wiresOf(p)) cable(w);
+  } else if (const auto it = into->find(d.id.value); it != into->end()) {
+    for (const Wire* w : it->second) cable(*w);
+  }
+  std::vector<double> values(t.params.size());
+  for (size_t i = 0; i < values.size(); ++i) values[i] = metaParamValue(d, "", t, i);
+  t.sweep(metaSettings(d, "", t), values, wired, asked);
+  for (size_t i = 0; i < modulated.size(); ++i)
+    if (asked[i] == meta::kParamSwept) modulated[i] = meta::kParamSwept;
+}
+
+bool sweepChanges(const Project& p, const Track& t, const Device& before, const Device& after) {
+  const meta::Type* type = isMetaDevice(before) ? meta::findType(metaDeviceType(before)) : nullptr;
+  if (type == nullptr || type->sweep == nullptr) return false;
+  bool rest = false;  // (all the hook may ask of a static value: meta::Type::sweep)
+  for (size_t i = 0; i < type->params.size() && !rest; ++i)
+    rest = (metaParamValue(before, "", *type, i) == 0.0) != (metaParamValue(after, "", *type, i) == 0.0);
+  if (!rest) return false;
+  std::vector<uint8_t> driven(type->params.size(), 0), wired(type->inputs.size(), 0);
+  for (const LanePtr& l : t.lanes)
+    for (size_t i = 0; i < driven.size(); ++i)
+      if (l->param == ParamRef::device(before.id, type->params[i].name)) driven[i] = 1;
+  for (const Wire& w : wiresOf(p)) {
+    if (w.toMixer() || w.toRecordInput() || w.to != before.id) continue;
+    if (const int32_t i = type->paramIndex(w.param); i >= 0) driven[static_cast<size_t>(i)] = 1;
+    if (const int32_t i = type->inputIndex(w.param); i >= 0) wired[static_cast<size_t>(i)] = 1;
+  }
+  std::vector<uint8_t> a = driven, b = driven;
+  sweepParams(p, before, *type, wired, a);
+  sweepParams(p, after, *type, wired, b);
+  return a != b;
+}
+
 MetaInstance defaultMetaInstance(const meta::Type& t) {
   MetaInstance m;
   m.type = std::string(t.id);

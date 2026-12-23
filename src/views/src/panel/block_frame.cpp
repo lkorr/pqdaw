@@ -106,6 +106,7 @@ public:
     rename_->buffer().selectAll();
     rename_->onCommit = [this](const std::string&) { endRename(true); };
     rename_->onCancel = [this] { endRename(false); };
+    rename_->onBlur = [this] { endRename(false); };
     invalidateArrange();
     markDirty();
     if (ui::UiTree* t = tree()) {

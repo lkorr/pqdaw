@@ -24,7 +24,9 @@ views::VoiceTapReader* FaceVoiceHub::voices(doc::DeviceId device, std::string_vi
         },
                                                 [link, device, p] {
                                                   views::TapVoices::TableSlotRef t;
-                                                  t.slot = link->metaFrameTable(device, p, 0, t.modulated);
+                                                  // AQ.11: swept, table 1 is the one to draw (0 is the sweep)
+                                                  t.slot = link->metaFrameTable(device, p, 1, t.modulated);
+                                                  if (!t.slot) t.slot = link->metaFrameTable(device, p, 0, t.modulated);
                                                   return t;
                                                 },
                                                 // TMM.17: increments per sample at the engine's rate (voice colours)

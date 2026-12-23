@@ -230,16 +230,16 @@ std::vector<ui::MenuItem> DeviceChainView::Impl::deviceMenu(doc::TrackId trackId
   }
   // VP.4 (pq/document/plugin_devices.h): the scanned plugins (instruments replace the instrument heading the path).
   // VP.7: the browser's op (addCatalogDevice: its default preset, a rack chain too; effects only there).
-  if (const std::vector<doc::PluginRef> plugins = view.ctx_.pluginCatalog(); !plugins.empty()) {
+  if (const auto plugins = view.ctx_.pluginCatalog(); !plugins->empty()) {
     items.push_back(ui::MenuItem::sep());
     ui::MenuItem head = ui::MenuItem::item("Plugins");
     head.enabled = false;
     items.push_back(std::move(head));
-    for (const doc::PluginRef& r : plugins) {
+    for (const doc::PluginRef& r : *plugins) {
       const bool inst = doc::pluginRefIsInstrument(r);
       const std::string label = "   " + r.name + (r.format == "clap" ? "  (CLAP)" : "  (VST3)");
-      ui::MenuItem it = ui::MenuItem::item(label, [add, r, inst] {
-        add(doc::pluginDevicePatch(r.format, r.uid), inst ? doc::DeviceKind::Instrument : doc::DeviceKind::AudioEffect);
+      ui::MenuItem it = ui::MenuItem::item(label, [add, patch = doc::pluginDevicePatch(r.format, r.uid), inst] {
+        add(patch, inst ? doc::DeviceKind::Instrument : doc::DeviceKind::AudioEffect);
       });
       it.enabled = inst ? (!chain.valid() && instruments) : true;
       items.push_back(std::move(it));
