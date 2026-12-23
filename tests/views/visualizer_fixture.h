@@ -25,6 +25,15 @@
 
 namespace pq::views::vtest {
 
+// A column as SourceAnalyzer::newest() gives it of a sound that lasts: the power around each width cell.
+inline dsp::SourceColumn steady(dsp::SourceColumn c) {
+  constexpr uint32_t W = dsp::SourceColumn::kWidthCells, R = dsp::SourceColumn::kWidthRows;
+  std::array<float, W + 2> cell{};
+  for (uint32_t r = 0; r < dsp::SourceColumn::kRows; ++r) cell[1 + r / R] += c.power[r];
+  for (uint32_t w = 0; w < W; ++w) c.heard[w] = cell[w + 1] + 0.5f * (cell[w] + cell[w + 2]);
+  return c;
+}
+
 class TestVisualizerPort final : public VisualizerPort {
 public:
   std::vector<VisualizerSource> list;
@@ -282,7 +291,7 @@ inline const Analysed& analysed(const std::string& name) {
   dsp::SourceAnalyzer x(kernel, -static_cast<double>(before));
   auto sink = [&](const dsp::SourceColumn& c) {
     const auto i = static_cast<int64_t>(std::llround(c.centre / a.hop));
-    if (i >= 0 && i < n) a.columns[static_cast<size_t>(i)] = c;
+    if (i >= 0 && i < n) a.columns[static_cast<size_t>(i)] = steady(c);
   };
   x.push(s.l.data() + (kPhrase - before), s.r.data() + (kPhrase - before), static_cast<uint32_t>(before), sink);
   x.push(s.l.data(), s.r.data(), static_cast<uint32_t>(kPhrase), sink);

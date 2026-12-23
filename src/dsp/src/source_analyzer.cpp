@@ -11,6 +11,7 @@
 #include "kaiser.h"
 #include "pq/core/fast_math.h"
 #include "pq/dsp/fft.h"
+#include "pq/dsp/stereo.h"
 
 namespace pq::dsp {
 
@@ -101,7 +102,14 @@ SourceKernel::SourceKernel(double sampleRate) : sampleRate_(sampleRate > 0.0 ? s
 
   buildChain(main_, kFft, baseRate_, kSeamLoHz, SourceColumn::kFMax);
   buildChain(low_, kLowFft, lowRate, SourceColumn::kFMin, kSeamHiHz);
-  widthKeep_ = static_cast<float>(std::exp(-static_cast<double>(kHop) / (baseRate_ * kWidthSeconds)));
+  widthCoef_ = static_cast<float>(1.0 - std::exp(-static_cast<double>(kHop) / (baseRate_ * kWidthSeconds)));
+  for (uint32_t w = 0; w < kAroundCells; ++w) {
+    const float x = sourceRowHz(static_cast<float>(SourceColumn::kWidthRows) * (static_cast<float>(w) + 0.5f)) * static_cast<float>(kFft / baseRate_);
+    const auto first = static_cast<uint32_t>(std::max(0.0f, std::floor(x) - 2.0f));
+    assert(first + 8 <= kAroundBins);
+    aroundBin_[w] = static_cast<uint8_t>(first);
+    for (uint32_t i = 0; i < 8; ++i) aroundTaps_[8 * w + i] = std::max(0.0f, 1.0f - std::fabs(static_cast<float>(first + i) - x) / 3.0f);
+  }
 
   weightMain_ = AlignedBuffer<float>(kRows + 8);
   weightLow_ = AlignedBuffer<float>(kRows + 8);
@@ -349,6 +357,28 @@ void SourceKernel::run(Chain& c, const float* z, const float* weight, float* ope
   }
 }
 
+void SourceKernel::around(float* out) const noexcept {
+  // The Hann-windowed bins (× 4, as in run()) of both signs: the power of both channels.
+  const float* s = spec_.data();
+  const auto N = static_cast<int32_t>(kFft);
+  alignas(32) float power[kAroundBins];
+  for (int32_t k = 0; k < static_cast<int32_t>(kAroundBins); ++k) {
+    float p = 0.0f;
+    for (const int32_t at : {k, N - k}) {
+      const float *const z = s + 2 * (at & (N - 1)), *const a = s + 2 * ((at - 1) & (N - 1)), *const b = s + 2 * ((at + 1) & (N - 1));
+      const float re = 2.0f * z[0] - a[0] - b[0], im = 2.0f * z[1] - a[1] - b[1];
+      p += re * re + im * im;
+    }
+    power[k] = p * main_.scale;
+  }
+  for (uint32_t w = 0; w < kAroundCells; ++w) {
+    const __m256 v = _mm256_mul_ps(_mm256_loadu_ps(power + aroundBin_[w]), _mm256_load_ps(aroundTaps_.data() + 8 * w));
+    __m128 h = _mm_add_ps(_mm256_castps256_ps128(v), _mm256_extractf128_ps(v, 1));
+    h = _mm_add_ps(h, _mm_movehl_ps(h, h));
+    out[w] = _mm_cvtss_f32(_mm_add_ss(h, _mm_movehdup_ps(h)));
+  }
+}
+
 // ---- One source -------------------------------------------------------------------------------------------------------
 
 SourceAnalyzer::SourceAnalyzer(SourceKernel& kernel, double frame) : k_(&kernel) {
@@ -369,9 +399,7 @@ void SourceAnalyzer::restart(double frame) noexcept {
   opened_ = -1;
   loud_ = INT64_MIN / 2;
   idle_ = true;
-  wl_.fill(0.0f);
-  wr_.fill(0.0f);
-  wx_.fill(0.0f);
+  forget();
 }
 
 void SourceAnalyzer::wake() noexcept {
@@ -445,11 +473,13 @@ void SourceAnalyzer::feed(const float* l, const float* r, uint32_t n) noexcept {
   else if (loud_ <= next() - static_cast<int64_t>(k_->reach_)) rest();
 }
 
+void SourceAnalyzer::forget() noexcept {
+  for (auto* v : {&wl_, &wr_, &wx_, &heard_, &before_, &mean_}) v->fill(0.0f);
+}
+
 void SourceAnalyzer::rest() noexcept {
   idle_ = true;
-  wl_.fill(0.0f);
-  wr_.fill(0.0f);
-  wx_.fill(0.0f);
+  forget();
 }
 
 void SourceAnalyzer::feedSilence(uint32_t n) noexcept {
@@ -469,6 +499,8 @@ void SourceAnalyzer::analyse() noexcept {
   const int64_t c = next();
   const bool mainLoud = !idle_ && loud_ > c - SourceKernel::kFft / 2;
   const bool lowLoud = !idle_ && loud_ > c - static_cast<int64_t>(K.reach_);
+  before_ = heard_;
+  heard_.fill(0.0f);
   if (lowLoud) {
     // The columns these windows may reach for the first time (one more: the share of the column after the last).
     for (int64_t j = std::max(opened_ + 1, frame_ - kReach); j <= frame_ + kReach + 1; ++j) {
@@ -480,6 +512,7 @@ void SourceAnalyzer::analyse() noexcept {
     }
     if (mainLoud) {
       K.run(K.main_, base_.data() + 2 * (c - SourceKernel::kFft / 2 - baseAt_), K.weightMain_.data(), cells_.data(), frame_);
+      K.around(heard_.data());
       ++ffts_;
     }
     K.run(K.low_, low_.data() + 2 * (c / SourceKernel::kLowFactor - SourceKernel::kLowFft / 2 - lowAt_), K.weightLow_.data(),
@@ -489,15 +522,23 @@ void SourceAnalyzer::analyse() noexcept {
   if (!open(frame_)) return;
   // The width: averages over 4 rows and time, taken while the column is the newest (what is still to come changes its
   // power, not how alike its channels are).
+  constexpr uint32_t W = SourceColumn::kWidthCells;
   const auto slot = static_cast<size_t>(frame_ & (SourceKernel::kOpen - 1));
   const float* a = cells_.data() + slot * SourceKernel::kStride;
-  const float keep = K.widthKeep_;
-  for (uint32_t w = 0; w < SourceColumn::kWidthCells; ++w, a += 16) {
+  alignas(16) float now[W][4];  // {S, side, X, 0}
+  for (uint32_t w = 0; w < W; ++w, a += 16)
+    _mm_store_ps(now[w], _mm_add_ps(_mm_add_ps(_mm_load_ps(a), _mm_load_ps(a + 4)), _mm_add_ps(_mm_load_ps(a + 8), _mm_load_ps(a + 12))));
+  if (mainLoud)  // above the seam the cells are the short window's
+    for (uint32_t w = SourceKernel::kAroundCells; w < W; ++w) heard_[w] = now[w][0] + 0.5f * (now[w - 1][0] + (w + 1 < W ? now[w + 1][0] : 0.0f));
+  alignas(32) float keep[W];
+  fadePast(heard_.data(), before_.data(), mean_.data(), keep, W, K.widthCoef_);
+  const __m128 half = _mm_setr_ps(0.5f, 0.5f, 0.5f, 0.5f);
+  for (uint32_t w = 0; w < W; ++w) {
     alignas(16) float v[4];
-    _mm_store_ps(v, _mm_add_ps(_mm_add_ps(_mm_load_ps(a), _mm_load_ps(a + 4)), _mm_add_ps(_mm_load_ps(a + 8), _mm_load_ps(a + 12))));
-    wl_[w] = keep * wl_[w] + 0.5f * (v[0] - v[1]);
-    wr_[w] = keep * wr_[w] + 0.5f * (v[0] + v[1]);
-    wx_[w] = keep * wx_[w] + v[2];
+    _mm_store_ps(v, _mm_mul_ps(_mm_load_ps(now[w]), half));
+    wl_[w] = keep[w] * wl_[w] + v[0] - v[1];
+    wr_[w] = keep[w] * wr_[w] + v[0] + v[1];
+    wx_[w] = keep[w] * wx_[w] + 2.0f * v[2];
   }
   // 1 − correlation; a channel far under the other has no phase worth comparing (a hard-panned source is mono).
   const __m256 one = _mm256_set1_ps(1.0f), two = _mm256_set1_ps(2.0f), zero = _mm256_setzero_ps();
@@ -540,8 +581,10 @@ void SourceAnalyzer::newest(SourceColumn& out) const noexcept {
     out.power.fill(0.0f);
     out.side.fill(0.0f);
     out.width.fill(0.0f);
+    out.heard.fill(0.0f);
     out.silent = true;
   } else {
+    out.heard = heard_;
     out.silent = false;
   }
   out.centre = origin_ + static_cast<double>(c * SourceKernel::kHop) * k_->factor_;

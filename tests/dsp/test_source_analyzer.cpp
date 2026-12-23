@@ -1,10 +1,11 @@
 // VS.1: one source's analysis (pq/dsp/source_analyzer.h): cells hold the true power of sines (any frequency, any pan,
 // across the seam of the two windows) and of noise, pan is exact for a panned mono source, width tells mono, unrelated
 // and inverted channels apart, silence costs no transform, attacks stay in their column, the input's rate and
-// chunking do not matter, RtScope.
+// chunking do not matter, a sound after a pause is not judged by the one before it, RtScope.
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <random>
@@ -290,6 +291,119 @@ TEST_CASE("source analyser: an attack lands in its own column; newest() is the s
   }
   CHECK(worst < 0.1);
   CHECK(now.width[20] < 0.01f);
+}
+
+// A second sound after a first one of 0.4 s and a pause: hits of 30 ms, 50 ms apart. What the newest columns say of the second
+// one's width and pan where it is heard, from the first column whose middle is in it.
+namespace {
+struct Hits {
+  double worst = 0.0;    // the farthest it is from the truth in a cell of the hits' sound (−35 dB of the loudest)
+  double settled = 0.0;  // ms after the first hit's start: the last column that is over 0.02 off
+};
+enum class Sound { WideNoise, MonoNoise, MonoTones, LeftTones, RightTones };
+Hits hits(Sound first, Sound hit, double pauseMs, float hitDb, float loHz, float hiHz) {
+  SourceKernel k(48000.0);
+  SourceAnalyzer a(k);
+  std::mt19937 rng(5);
+  std::normal_distribution<float> noise(0.0f, 0.2f);
+  Stereo x(48000);
+  auto put = [&](Sound s, double from, double seconds, float gain) {
+    const auto at = static_cast<size_t>(from * 48000.0), n = static_cast<size_t>(seconds * 48000.0);
+    for (size_t i = 0; i < n && at + i < x.l.size(); ++i) {
+      const float g = gain * std::min(1.0f, static_cast<float>(std::min(i, n - i)) / 96.0f);
+      float tones = 0.0f;
+      for (const double hz : {110.0, 277.0, 700.0, 1500.0, 4000.0, 9000.0}) tones += static_cast<float>(0.1 * std::sin(2 * kPi * hz * static_cast<double>(i) / 48000.0));
+      const float l = s == Sound::WideNoise || s == Sound::MonoNoise ? noise(rng) : s == Sound::RightTones ? 0.0f : tones;
+      const float r = s == Sound::WideNoise ? noise(rng) : s == Sound::MonoNoise ? l : s == Sound::LeftTones ? 0.0f : tones;
+      x.l[at + i] += g * l, x.r[at + i] += g * r;
+    }
+  };
+  put(first, 0.1, 0.4, 1.0f);
+  const double start = 0.5 + pauseMs / 1000.0;
+  for (int i = 0; i < 4; ++i) put(hit, start + 0.08 * i, 0.03, std::pow(10.0f, hitDb / 20.0f));
+  Hits h;
+  SourceColumn now;
+  uint64_t seen = 0;
+  const auto c0 = static_cast<uint32_t>(sourceRowOf(loHz) / 4), c1 = static_cast<uint32_t>(sourceRowOf(hiHz) / 4);
+  const float want = hit == Sound::WideNoise ? 1.0f : 0.0f;
+  for (size_t i = 0; i + 64 <= x.l.size(); i += 64) {
+    a.push(&x.l[i], &x.r[i], 64, [](const SourceColumn&) {});
+    if (a.computed() == seen) continue;
+    seen = a.computed();
+    a.newest(now);
+    const double ms = now.centre / 48.0 - start * 1000.0;
+    if (now.silent || ms < 0.0) continue;
+    std::vector<float> power(SourceColumn::kWidthCells), side(SourceColumn::kWidthCells);
+    for (uint32_t r = 0; r < SourceColumn::kRows; ++r) power[r / 4] += now.power[r], side[r / 4] += now.side[r];
+    const float loudest = *std::max_element(power.begin() + c0, power.begin() + c1);
+    for (uint32_t c = c0; c < c1; ++c) {
+      if (power[c] < loudest * 3e-4f || power[c] < 1e-8f) continue;
+      double off = std::fabs(std::min(now.width[c], 1.0f) - want);
+      if (hit == Sound::RightTones) off = std::fabs(side[c] / power[c] - 1.0f);
+      h.worst = std::max(h.worst, off);
+      if (off > 0.02) h.settled = std::max(h.settled, ms);
+    }
+  }
+  return h;
+}
+}  // namespace
+
+TEST_CASE("source analyser: a sound after a pause is as wide as it is from its first column on, whatever was before") {
+  pq::DenormalGuard dg;
+  for (const Sound first : {Sound::WideNoise, Sound::LeftTones})
+    for (const Sound hit : {Sound::MonoNoise, Sound::MonoTones, Sound::RightTones})
+      for (const float db : {0.0f, -20.0f})
+        for (const double pause : {50.0, 200.0}) {
+          CAPTURE(static_cast<int>(first));
+          CAPTURE(static_cast<int>(hit));
+          CAPTURE(db);
+          CAPTURE(pause);
+          CHECK(hits(first, hit, pause, db, 650.0f, 16000.0f).worst < 0.02);
+          // The lows' window is 128 ms long: it still holds the end of what stopped less than 64 ms ago.
+          const Hits low = hits(first, hit, pause, db, 60.0f, 600.0f);
+          if (pause > 64.0) CHECK(low.worst < 0.02);
+          else CHECK(low.settled < 50.0);
+        }
+  // Without a pause: from the first gap between the hits or the second one on (it was 350 ms at every frequency, after a pause as well).
+  for (const float db : {0.0f, -20.0f}) {
+    const Hits high = hits(Sound::WideNoise, Sound::MonoNoise, 0.0, db, 650.0f, 16000.0f), low = hits(Sound::WideNoise, Sound::MonoNoise, 0.0, db, 60.0f, 600.0f);
+    MESSAGE("mono hits right after a wide sound (" << db << " dB): within 0.02 after " << high.settled << " ms, under 600 Hz " << low.settled << " ms");
+    CHECK(high.settled < 90.0);
+    CHECK(low.settled < 90.0);
+  }
+}
+
+TEST_CASE("source analyser: steady unrelated channels stay as wide, and as steady, as an average of 100 ms makes them") {
+  pq::DenormalGuard dg;
+  SourceKernel k(48000.0);
+  SourceAnalyzer a(k);
+  std::mt19937 rng(5);
+  std::normal_distribution<float> noise(0.0f, 0.1f);
+  Stereo x(48000 * 8);
+  for (size_t i = 0; i < x.l.size(); ++i) x.l[i] = noise(rng), x.r[i] = noise(rng);
+  std::vector<double> sum(SourceColumn::kWidthCells), square(SourceColumn::kWidthCells);
+  int n = 0;
+  a.push(x.l.data(), x.r.data(), static_cast<uint32_t>(x.l.size()), [&](const SourceColumn& c) {
+    if (c.centre < 24000.0) return;
+    for (uint32_t w = 0; w < SourceColumn::kWidthCells; ++w) sum[w] += std::min(c.width[w], 1.0f), square[w] += std::min(c.width[w], 1.0f) * std::min(c.width[w], 1.0f);
+    ++n;
+  });
+  // Before fadePast(): 0.874 ± 0.167, 0.930 ± 0.100, 0.965 ± 0.052, 0.979 ± 0.031.
+  const float edge[] = {60.0f, 300.0f, 1500.0f, 6000.0f, 18000.0f};
+  const double mean[] = {0.874, 0.930, 0.965, 0.979}, sway[] = {0.167, 0.100, 0.052, 0.031};
+  for (int b = 0; b < 4; ++b) {
+    double m = 0.0, s = 0.0;
+    int cells = 0;
+    for (uint32_t w = 0; w < SourceColumn::kWidthCells; ++w) {
+      const float hz = sourceRowHz(4.0f * static_cast<float>(w) + 2.0f);
+      if (hz < edge[b] || hz >= edge[b + 1]) continue;
+      const double at = sum[w] / n;
+      m += at, s += std::sqrt(square[w] / n - at * at), ++cells;
+    }
+    MESSAGE("unrelated noise " << edge[b] << " to " << edge[b + 1] << " Hz: width " << m / cells << " +- " << s / cells);
+    CHECK(m / cells == doctest::Approx(mean[b]).epsilon(0.01));
+    CHECK(s / cells < sway[b] * 1.1);
+  }
 }
 
 TEST_CASE("source analyser: push allocates nothing") {

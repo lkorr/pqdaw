@@ -40,7 +40,7 @@ void SourcePick::prune(std::span<const VisualizerSource> all) {
   std::erase_if(split_, [&](doc::TrackId g) { return !hasMembers(all, g); });
 }
 
-std::vector<uint32_t> shownSources(std::span<const VisualizerSource> all, std::span<const doc::TrackId> soloed, const SourcePick& pick) {
+std::vector<uint32_t> shownSources(std::span<const VisualizerSource> all, std::span<const doc::TrackId> soloed, const SourcePick& pick, bool* cut) {
   std::vector<uint32_t> out;
   auto membersOf = [&](doc::TrackId group) {
     for (uint32_t i = 0; i < all.size(); ++i)
@@ -65,6 +65,7 @@ std::vector<uint32_t> shownSources(std::span<const VisualizerSource> all, std::s
         if (!all[i].parent.valid() && (!all[i].isReturn || all[i].sounds)) out.push_back(i);
     }
   }
+  if (cut != nullptr) *cut = out.size() > kMaxShown;
   if (out.size() > kMaxShown) out.resize(kMaxShown);
   return out;
 }

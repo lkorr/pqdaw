@@ -10,9 +10,19 @@
 //              eased into in a few frames. Faded: printed before the track's last edit.
 //   analysis   none of its own: a column's 384 rows become kPoints points. The analyser puts a partial into one or two
 //              rows; for a ribbon to hold together each row fades out over its neighbours, kSpreadDb a point; where and how
-//              wide it is is averaged further (kPlaceDb a point), so the edges run and do not comb.
-//   levels     as in the spectrogram under it (print_compose.h: floor, ceiling, tilt), so both are as bright.
+//              wide it is is averaged further (kPlaceDb a point, kPlaceReach to each side), so the edges run and do not comb.
+//              No neighbour counts for more than the sound at the point itself: a quiet mono one stays narrow beside a loud
+//              wide one (12 dB under it, a third of an octave away, it was drawn half as wide).
+//   accuracy   the first column of a sound after a pause puts it where it is, as wide as it is: dsp::fadePast()
+//   levels     a range of its own (setResponse: floor, ceiling), tilted as the spectrogram under it is (print_compose.h), and
+//              an S-curve from the one to the other: the loud ones brighter and the quiet ones fainter at once (curve()).
+//              Opacity ends at the top, so the loudest gain lightness (RibbonStack::Ribbon::shine).
+//   response   how fast it follows and those levels: the user's (ViewPrefs), set in a card (response_card.h) that the
+//              button at the bottom right or a right click asks for (onAdjust)
 //   axis       at the left, the spectrogram's own (freq_axis.h), so the two stand in line; always 20 Hz to 20 kHz
+//   highlight  (VS.3) the same gesture as in the spectrogram, in pan × frequency (setHighlight, highlight_tool.h). What is
+//              measured in it is what is drawn: a source's ribbon (slice()). While a stretch of the SONG is highlighted
+//              (setRange) the stopped image is that stretch's mean, not the start marker's.
 //   pointer    a line at its frequency with Hz, note, pan and the source under it
 //   at most    RibbonStack::kMax (64) sources, the first ones: as many as the spectrogram (PrintPicture::setSources)
 //
@@ -35,7 +45,10 @@
 #include "pq/ui/controls.h"
 #include "pq/views/view_context.h"
 #include "pq/views/visualizer_port.h"
+#include "highlight.h"
 #include "on_screen.h"
+#include "plot_tool.h"
+#include "pointer_box.h"
 #include "print_compose.h"
 #include "print_picture.h"
 
@@ -45,13 +58,22 @@ class StereoPane final : public ui::Control {
 public:
   static constexpr uint32_t kPoints = kRows / 2 + 1;  // each the two rows around it; the ends are the axis' ends
   static constexpr uint32_t kMarkerColumns = 8;       // 1/24 note: 83 ms at 120 BPM
-  static constexpr float kSpreadDb = 7.0f, kPlaceDb = 2.0f;
+  static constexpr float kSpreadDb = 7.0f, kPlaceDb = 3.0f;
+  static constexpr uint32_t kPlaceReach = 7;
   static constexpr double kAway = 0.25;               // seconds between asking whether it is on the screen again
   static constexpr float kMinH = 80.0f;               // logical px
+  static constexpr uint32_t kRangeColumns = 24;       // a range's mean is read from the finest level with no more than this
+  static_assert(kPoints == kPanPoints);
+  // A stretch of the song in the PrintStore's grid columns: [c0, c1).
+  struct Columns {
+    int64_t c0 = 0, c1 = 0;
+    friend bool operator==(const Columns&, const Columns&) = default;
+  };
 
   StereoPane(ViewContext& ctx, VisualizerPort& port);
 
   std::function<void()> onAway;  // while playing: it left the screen, or is back
+  std::function<void(std::optional<uint32_t>)> onPointed;  // another source (its number) is under the pointer, or none
 
   void setSources(std::span<const PrintPicture::Source> sources);
   // Something was printed while nothing plays (VisualizerPort::changed).
@@ -73,11 +95,41 @@ public:
   Shown shown(uint32_t source, float hz) const noexcept;
   bool moving() const noexcept { return timer_ != 0; }
 
+  // ---- how it follows the sound (VS.3) ----
+  void setResponse(const VisualizerResponse& r);  // seen at once, playing or not
+  const VisualizerResponse& response() const noexcept { return response_; }
+  std::function<void(bool button)> onAdjust;  // the button, or a right click: the user wants to change it
+  ui::Button& responseButton() const noexcept { return *button_; }
+  // The opacity of a level that is `x` (0 … 1) of the way from the floor to the ceiling, with that contrast (%): monotonic, 0 at
+  // 0, 1 at 1, ½ in the middle whatever the contrast, and from 0 on without a step or a corner (unless it is 0: a line).
+  static float curve(float x, float contrast) noexcept;
+
+  // ---- the highlight (VS.3) ----
+  // Gets the pointer over the image first; x is the position, −1 … +1. Not owned; null: none.
+  void setHighlight(PlotTool* tool);
+  PlotMap plotMap() const noexcept;
+  std::function<void()> onMapped;   // plotMap() is another one (while it is laid out)
+  std::function<void()> onPlaying;  // playing() is another one
+  bool cancelDrag();                // Esc; true: a gesture was cancelled
+  // Stopped, it shows the mean of this stretch of the song (none: what the start marker is at).
+  void setRange(std::optional<Columns> range);
+  Columns shownTime() const noexcept;
+  uint32_t printReads() const noexcept { return reads_; }  // tests: so often the prints were added up to show them
+  bool playing() const noexcept { return playing_; }
+  const PlayedLately& played() const noexcept { return played_; }  // on UiTree::now()'s clock; while playing()
+  // A source over a stretch of the song as it is (or would be) drawn, its power the mean over all of the stretch: what was
+  // not printed counts as silence, and so does what was not printed again since the store's stamp was `since` (0: all counts).
+  // `weight`: a factor for the power of each of the kRows rows (null: 1); the ribbon stays where it is.
+  void slice(const dsp::PrintStore::View& view, uint32_t source, Columns time, uint32_t since, const float* weight, PanSlice& out);
+
   void arrange(ui::LayoutPass& pass) override;
   void paint(ui::PaintContext& ctx) override;
   bool onPointer(const ui::PointerEvent& e) override;
   void onFrame(double now) override;
   void onTimer(uint32_t id) override;
+  bool onKey(const ui::KeyEvent& e) override;
+  void onCaptureLost() override;
+  ui::Cursor cursorAt(ui::Vec2 p) const override;
 
 protected:
   void onHoverChanged(bool hovered) override;
@@ -91,38 +143,73 @@ private:
     std::array<ui::Rgba, kPoints> colour{}, ridge{};
     alignas(32) Curve db{}, pos{}, width{}, level{};  // as drawn
     alignas(32) Curve dbTo{}, posTo{}, widthTo{};     // where it is going
+    alignas(32) Curve power{}, heard{};               // while playing: how much that counts (StereoEase::Now)
+    struct Past {
+      alignas(32) Curve heard{}, meanPos{}, meanWidth{}, weightPos{}, weightWidth{};
+    } past;                                           // and what came before it (StereoEase::Past)
     double column = std::numeric_limits<double>::quiet_NaN();  // the analysed column that is from (its centre)
     bool sounds = false;    // it is going to something
     bool drawn = false;     // some of it can be seen
     bool outdated = false;  // it shows a print older than the track's last edit
+    uint32_t oldest = 0;    // the revision of what readPrint() found of it, the oldest one; 0: no sound
+  };
+  struct Mean {
+    alignas(32) std::array<float, kRows> power, side;  // Σ over the columns
+    alignas(32) std::array<float, dsp::SourceColumn::kWidthCells> width, weight;
+    double columns = 0.0;     // so many were printed
+    uint32_t revision = 0;    // the oldest of them
+    bool cells = false;       // there is sound in them
   };
   float unit() const noexcept;
   int32_t axisW() const noexcept;  // device px
+  void sumPrint(const dsp::PrintStore::View& view, uint32_t source, Columns time, uint32_t level, uint32_t since, Mean& m) const;
+  void aimAt(Voice& v, Mean& m, double columns);  // the sums as a mean over that many columns
   void makeColours(Voice& v) const;
-  void aim(Voice& v, const float* power, const float* side, const float* width);
-  static void silence(Voice& v) noexcept;
-  // One step of the ballistics. Returns how far it moved, in what is seen of it (level, and place times level).
-  static float move(Voice& v, const dsp::StereoEase& ease) noexcept;
+  void setLevels() noexcept;  // response_'s: tilt_, least_
+  // `heard`: a column's (null: a print's, for glide()).
+  void aim(Voice& v, const float* power, const float* side, const float* width, const float* heard);
+  void silence(Voice& v) const noexcept;
+  // Playing: one step of the ballistics.
+  void follow(Voice& v, const dsp::StereoEase& ease) const noexcept;
+  // Stopped: that part of the way to the print. Returns how far it moved, in what is seen of it (level, and place times level).
+  float glide(Voice& v, float part) const noexcept;
+  void relevel(Voice& v) const noexcept;  // db → what is seen of it
   void refreshTransport();
   void readPrint();        // stopped: every source's print at the marker is where it goes
+  void catchUp();  // shown (again), laid out or only painted: what it missed, and it follows playback at once
   void listen();           // playing: the newest columns
   void settle();           // stopped: a step towards the print
   double elapsed() noexcept;
   void paintPointer(ui::PaintContext& ctx, ui::FacePainter& p, const StereoImagePlot& pm);
+  void tellPointed();
 
   ViewContext& ctx_;
   VisualizerPort& port_;
+  ui::Button* button_ = nullptr;
+  VisualizerResponse response_;
+  float floor_ = 0.0f, ceil_ = 0.0f;  // dB, response_'s as they are used: the ceiling over the floor
+  // Per point: what is added to its level (dB) for that ceiling, and the power of a sound at the floor: less around it is silence.
+  alignas(32) Curve tilt_{}, least_{};
   std::vector<Voice> voices_;
   stereo::RibbonStack stack_;
   std::vector<stereo::RibbonStack::Ribbon> ribbons_;
   bool playing_ = false;
   bool pending_ = true;  // the print is to be read again
+  std::optional<Columns> readTime_;  // what the voices show was read there (none: something else) …
+  uint32_t readStamp_ = 0;           // … when the prints were this old
+  uint32_t reads_ = 0;
   bool away_ = false;
   Ticks marker_ = -1;
   uint32_t timer_ = 0;
   double last_ = 0.0;
   Empty empty_ = Empty::No;
   std::optional<ui::Vec2> pointer_;
+  std::optional<uint32_t> pointed_;
+  PlotTool* highlight_ = nullptr;
+  bool held_ = false, over_ = false;  // a press is the highlight's; it was cancelled, the rest of it is nobody's
+  std::optional<Columns> range_;
+  PlayedLately played_;
+  Voice probe_;  // slice()'s
   ViewContext::Subscription viewSub_;
 };
 
