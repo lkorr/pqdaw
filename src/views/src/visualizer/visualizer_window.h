@@ -102,6 +102,8 @@ public:
   const std::vector<uint32_t>& drawn() const noexcept { return drawn_; }
   void refresh();
 
+  void paint(ui::PaintContext& ctx) override;
+  void onFrame(double now) override;
   bool onKey(const ui::KeyEvent& e) override;
   ui::InfoText info() const override;
 

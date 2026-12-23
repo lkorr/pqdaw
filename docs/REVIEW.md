@@ -4887,3 +4887,5 @@ stripes), and the Display tab golden with the new rows. Not checked live.
   its free ground. Kept for you, not in the project. New start values: -82 to -18 dB, contrast 60 %.
 - Pictures: `visualizer_contrast_*.png` (test case "visualizer contrast pictures"). Check on a real mix: contrast and range;
   whether reverbs and other wide noise move too nervously now (Width smoothing calms them). Not tried in the live app.
+- Changed: while pqdaw is minimised the Visualizer does nothing, as every display since AQ.9, so what plays meanwhile is not
+  printed (hatched, or the old print). It goes on as soon as the window is back.

@@ -472,6 +472,73 @@ TEST_CASE("visualizer window: it looks while a view is on the screen, moving or 
   CHECK(w.print().picture().stats().fullLooks > looked);
 }
 
+TEST_CASE("visualizer window: the application minimised, it asks for nothing and nobody looks; restored, only painted, both views go on") {
+  Stage s;
+  s.stereo = true;
+  s.song();
+  VisualizerWindow& w = s.open({0, 0, 1280, 640});
+  s.bars(w, 0, 24);
+  s.d.setFrameRate(60.0);
+  s.d.advance(0.1);
+  double at = 8.0;  // bars
+  auto play = [&](double seconds) {
+    for (int i = 0; i < std::lround(seconds * 60.0); ++i) {
+      at += 1.0 / 120.0;
+      s.transport.setPlayheadTick(static_cast<Ticks>(at * static_cast<double>(kBar)));
+      s.d.advance(1.0 / 60.0);
+    }
+  };
+  auto looks = [&] { return w.print().picture().stats().fullLooks; };
+  // While it plays.
+  s.ctx.play();
+  play(0.5);
+  CHECK(s.port.looking);
+  s.d.tree().setPresented(false);
+  play(0.1);  // (its next look finds out)
+  CHECK_FALSE(s.port.looking);
+  int asked = s.port.asked;
+  uint64_t looked = looks(), frames = s.d.framesDrawn();
+  s.port.changed();
+  play(1.0);
+  CHECK(s.port.asked == asked);
+  CHECK(looks() == looked);
+  CHECK(s.d.framesDrawn() == frames);
+  s.d.tree().setPresented(true);
+  play(0.05);
+  CHECK(s.port.looking);
+  CHECK(s.port.asked > asked);
+  CHECK(looks() > looked);
+  REQUIRE(w.print().playhead().has_value());
+  CHECK(static_cast<double>(*w.print().playhead()) == doctest::Approx(at * static_cast<double>(kBar)).epsilon(0.005));
+  // Playback ends while it is minimised: restored it shows the start marker's place, and is there when Play comes.
+  s.d.tree().setPresented(false);
+  play(0.3);
+  CHECK_FALSE(s.port.looking);
+  s.ctx.togglePlay();
+  s.port.changed();
+  s.d.advance(0.5);
+  looked = looks();
+  asked = s.port.asked;
+  s.d.advance(0.5);
+  CHECK(looks() == looked);
+  s.d.tree().setPresented(true);
+  s.d.advance(1.0);
+  CHECK(s.port.looking);
+  CHECK(looks() > looked);
+  CHECK_FALSE(w.stereo().moving());
+  // … and then it stands still.
+  frames = s.d.framesDrawn();
+  looked = looks();
+  s.d.advance(3.0);
+  CHECK(s.d.framesDrawn() == frames);
+  CHECK(looks() == looked);
+  CHECK(s.port.asked == asked);
+  s.ctx.play();
+  play(0.1);
+  CHECK(s.port.looking);
+  CHECK(s.port.asked > asked);
+}
+
 TEST_CASE("visualizer window: after a long stop the first column that is printed is drawn") {
   Stage s;
   (void)s.track("Lead", 0xE0B32A);

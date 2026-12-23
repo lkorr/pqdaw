@@ -344,8 +344,12 @@ void StereoPane::arrange(LayoutPass& pass) {
   pass.place(*button_, {right - w, rect().bottom() - pass.px(1.5f) - h, w, h});
   if (marker_ < 0) refreshTransport();
   if (onMapped) onMapped();
+  catchUp();
+}
+
+void StereoPane::catchUp() {
   if (pending_ && !playing_) requestFrame();
-  if (playing_ && (away_ || timer_ == 0)) {  // shown again
+  if (playing_ && (away_ || timer_ == 0)) {
     if (timer_ != 0) cancelTimer(timer_);
     timer_ = requestReadoutTimer();
   }
@@ -570,6 +574,7 @@ Cursor StereoPane::cursorAt(Vec2 p) const {
 // ---- the picture -------------------------------------------------------------------------------------------------------------
 
 void StereoPane::paint(PaintContext& ctx) {
+  catchUp();
   DrawList& dl = ctx.dl;
   dl.addRectFilled(intersect(rect(), ctx.clip).toRect(), signal_theme::kBackground);
   const StereoImagePlot pm = plot();

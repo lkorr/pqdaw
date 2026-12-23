@@ -176,6 +176,7 @@ private:
   void relevel(Voice& v) const noexcept;  // db → what is seen of it
   void refreshTransport();
   void readPrint();        // stopped: every source's print at the marker is where it goes
+  void catchUp();  // shown (again), laid out or only painted: what it missed, and it follows playback at once
   void listen();           // playing: the newest columns
   void settle();           // stopped: a step towards the print
   double elapsed() noexcept;

@@ -127,6 +127,7 @@ private:
   void damageLine(Ticks t);
   void refreshTransport();
   void readPlayhead();
+  void catchUp();  // shown (again), laid out or only painted: what it missed, and it follows playback at once
   void schedulePlayhead();
   bool gestureInView() const noexcept;
   void markTimeDirty();

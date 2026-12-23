@@ -488,6 +488,7 @@ bool HighlightReadout::onPointer(const PointerEvent& e) {
 }
 
 void HighlightReadout::paint(PaintContext& ctx) {
+  if ((shape_ || sound_) && on_ != On::None) requestFrame();  // (the application was minimised: on_screen.h)
   const IRect r = card_;
   if (r.empty() || ctx.res.uiFonts == nullptr || intersect(r, ctx.clip).empty()) return;
   DrawList& dl = ctx.dl;

@@ -197,9 +197,15 @@ void PrintPane::arrange(LayoutPass& pass) {
   if (openSpan_ > 0.0 && plot.w > 0) setTimeView(origin_, static_cast<double>(plot.w) / static_cast<double>(pass.scale()) / std::exchange(openSpan_, 0.0));
   if (!marker_) refreshTransport();
   if (onMapped) onMapped();
-  // Shown (again): what it missed, and the playhead at once.
+  catchUp();
+}
+
+void PrintPane::catchUp() {
   if (pending_ || away_) printsChanged();
-  if (away_ && playTimer_ != 0) {
+  if (!away_) return;
+  if (playTimer_ == 0) {  // it stands still
+    away_ = false;
+  } else {
     cancelTimer(playTimer_);
     playTimer_ = requestTimer(0.0);
   }
@@ -571,6 +577,7 @@ void PrintPane::paintPlot(PaintContext& ctx) {
   const Theme* th = ctx.res.theme;
   const IRect r = plot_->rect(), c = intersect(r, ctx.clip);
   if (c.empty()) return;
+  catchUp();
   const PrintPicture::Span s = span();
   (void)picture_.sync(ctx.res.images, port_.prints(), s, PrintPicture::Look::None);
   if (th == nullptr) return;

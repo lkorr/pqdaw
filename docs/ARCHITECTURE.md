@@ -1202,7 +1202,7 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
 - **The Visualizer window (VS.2: `pq/views/visualizer_port.h`, `src/views/src/visualizer/`)**: a `FloatingWindow`
   over `VisualizerPort` (sources with stable numbers and revisions, the PrintStore, the newest column, `look`); View >
   Visualizer, Ctrl+Alt+V (`installVisualizer`). `look(true)` holds while the window is open with a view on the screen,
-  playing or not (`on_screen.h`, the one place that decides). `source_set.h`: who is shown (solo state, a split group, one
+  playing or not (`on_screen.h`, the one place that decides, by `UiTree::shownPart`: a minimised application shows none). `source_set.h`: who is shown (solo state, a split group, one
   alone); `source_colours.h`: the tracks' hues pushed apart in OKLCH (up to ten of them also for red-green colour
   blindness), with memory. `freq_axis.h`: the frequency axis and rules of both panes. `PrintPicture`: the spectrogram as one
   ring texture, a line per song column of the level in view and 384 rows across, so neighbours in the song are neighbours
