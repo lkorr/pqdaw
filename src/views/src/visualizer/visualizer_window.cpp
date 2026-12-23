@@ -444,6 +444,11 @@ void VisualizerWindow::applyTool() {
   const bool line = tools_->mode() == PlotMode::EqLine, brush = tools_->mode() == PlotMode::EqBrush;
   lines_->setTarget(line || turned ? t : doc::PaintTarget{});
   brush_->setTarget(brush ? t : doc::PaintTarget{});
+  if (line || brush) {
+    const std::optional<doc::PaintEq> eq = t.track.valid() ? doc::paintEq(*ctx_.doc(), t) : std::nullopt;
+    const bool there = eq && std::any_of(eq->bands.begin(), eq->bands.end(), [](const doc::PaintBand& b) { return b.dynamic; });
+    tools_->setDynamicThere(there, std::exchange(roomOf_, t.track) != t.track);
+  }
   if (turned) {  // (what the pane had in hand stays drawn until it has faded, and nothing reaches it)
     // Whose dynamic bands, and whether they come after what was printed: the EQ of the one source that is shown is in its print.
     TurnView::Edited edited{t.track.valid() ? lines_.get() : nullptr, BandMotion::kMaster, on_.what != PaintedOn::What::One};

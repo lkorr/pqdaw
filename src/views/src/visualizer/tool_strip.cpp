@@ -90,6 +90,7 @@ ToolStrip::ToolStrip() : Widget("tools") {
       const PlotMode m = on ? static_cast<PlotMode>(i) : PlotMode::Find;
       const bool other = m != mode_;
       mode_ = m;
+      fitRoom();
       show();
       if (other && onMode) onMode(mode_);
     };
@@ -111,6 +112,7 @@ ToolStrip::ToolStrip() : Widget("tools") {
       settings_.*field = value;
       show();
       if (other) turn(Phase::Change), turn(Phase::End);
+      fitRoom();  // (what was selected may have been the last that is dynamic)
     };
     return &t;
   };
@@ -177,6 +179,7 @@ void ToolStrip::setMode(PlotMode m) {
   if (m != PlotMode::Find && (!refusal_.empty() || !offered_[static_cast<size_t>(m)])) m = PlotMode::Find;
   if (m == mode_) return;
   mode_ = m;
+  fitRoom();
   show();
   if (onMode) onMode(mode_);
 }
@@ -196,6 +199,16 @@ void ToolStrip::setOffered(PlotMode m, bool on) {
 
 void ToolStrip::setDynamicOffered(bool on) {
   if (std::exchange(dynamicOffered_, on) != on) show();
+}
+
+void ToolStrip::setDynamicThere(bool on, bool other) {
+  dynamicThere_ = on;
+  if (on || other) fitRoom();
+}
+
+void ToolStrip::fitRoom() {
+  const bool room = needsRoom();
+  if (std::exchange(roomForDynamic_, room) != room) invalidateLayout();
 }
 
 void ToolStrip::setHasGain(bool on) {
@@ -255,8 +268,7 @@ void ToolStrip::show() {
   const bool listening = eq && dynamicOffered_ && settings_.dynamic && hasGain_;
   for (Widget* w : {static_cast<Widget*>(thresholdName_), static_cast<Widget*>(thresholdShort_), static_cast<Widget*>(threshold_), static_cast<Widget*>(listensTo_)}) w->setVisible(listening);
   threshold_->setEnabled(answers_), listensTo_->setEnabled(listens_);
-  const bool room = dynamicOffered_ && settings_.dynamic;
-  if (std::exchange(roomForDynamic_, room) != room) invalidateLayout();  // (it can take a row more)
+  if (!roomForDynamic_) fitRoom();  // (it can take a row more)
   invalidateArrange();
 }
 

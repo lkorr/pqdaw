@@ -239,6 +239,49 @@ TEST_CASE("VS.11 strip: Threshold takes room only while Dynamic is chosen, and t
   }
 }
 
+TEST_CASE("VS.11 strip: the picture stays where it is under a pointer that picks up a dynamic line, or a static one") {
+  for (const float wide : {400.0f, 600.0f, 700.0f, 860.0f, 1000.0f}) {  // (at 400, 600 and 860 Threshold has a row of its own)
+    CAPTURE(wide);
+    Song s;
+    s.only("Pad");
+    FloatingWindow::Geometry g = s.w->geometry();
+    g.w = wide;
+    s.w->setGeometry(g);
+    s.d.tree().layoutNow();
+    s.press("eq-line");
+    s.press("dynamic");
+    s.d.click(s.at(1000.0));
+    (void)s.d.press("Escape");  // (it is let go of: the strip is for the next one)
+    s.press("static");
+    s.d.tree().layoutNow();
+    s.d.click(s.at(200.0));
+    s.d.tree().layoutNow();
+    REQUIRE(s.eq(s.pad).bands.size() == 2);
+    const IRect was = s.w->print().rect();
+    for (const double hz : {1000.0, 200.0, 1000.0}) {
+      CAPTURE(hz);
+      const Vec2 on = s.at(hz);
+      s.d.down(on);
+      s.d.tree().layoutNow();
+      CHECK(s.w->print().rect() == was);
+      s.d.up(on);
+      s.d.click(on);
+      s.d.tree().layoutNow();
+      CHECK(s.w->print().rect() == was);
+      CHECK(s.eq(s.pad).bands.size() == 2);  // (clicked again it is the same line, not one more beside it)
+    }
+    // Without the dynamic one the row goes with the next button of the strip.
+    s.d.click(s.at(1000.0), mod::kNone, PointerButton::Right);
+    s.d.tree().layoutNow();
+    CHECK(s.w->print().rect() == was);
+    s.press("eq-line");
+    s.press("eq-line");
+    s.d.tree().layoutNow();
+    CHECK(s.w->tools().rect().h == s.w->tools().heightFor(s.w->tools().rect().w, 1.0f));
+    CHECK(s.w->print().rect().y <= was.y);
+  }
+}
+
 TEST_CASE("VS.11 lines: it can listen to another track, with a threshold that fits that one's sound") {
   Song s;
   s.only("Bass");

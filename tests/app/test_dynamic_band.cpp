@@ -634,6 +634,43 @@ TEST_CASE("VS.11 mono lanes: a sidechain moves them all; one of lanes each its o
   CHECK(peak(x.play().L) > 1e-3);
 }
 
+TEST_CASE("VS.11 a sidechain of another number of lanes than the EQ has: its first two are left and right, the EQ plays as wide as it is") {
+  const auto listen = [](Song& s, DeviceId band, const std::vector<double>& levels) {
+    DocumentStore& st = s.store;
+    const TrackId other = run(st, ops::createTrack(*st.current(), st.ids(), TrackKind::Audio, {}, "Kick")).tracks.at(0);
+    IdSource ids;
+    Circuit c(ids);
+    const LaneModuleRoles p = c.lanes(LaneModule::Pack, static_cast<uint32_t>(levels.size()));
+    for (size_t i = 0; i < levels.size(); ++i) {
+      const DeviceId t = c.atom("channel");
+      c.wire(tones(c, {{1000.0, levels[i], levels[i]}}), "out", t, "x");
+      c.wire(t, "out", p.lane[i], kMainPort);
+    }
+    c.out(p.group, kMainPort);
+    Wire w;
+    w.from = run(st, ops::pasteBlocks(*st.current(), st.ids(), other, c.set)).devices.at(0);
+    w.id = st.ids().wire();
+    w.port = w.param = std::string(kMainPort);
+    w.to = bandInfo(*st.current(), band)->sidechain;
+    w.law = WireLaw::Raw;
+    REQUIRE(st.dispatch(AddWire{w}).ok());
+  };
+  Rig pair({{1000.0, -50.0, -50.0}});
+  const double dry = toneDb(pair.play().L, 1000.0);
+  const DeviceId b = pair.add(4, 1000.0, 1.0, -12.0);
+  pair.dynamic(b, true, -30.0);
+  listen(pair.s, b, {-50.0, -10.0, -50.0});
+  CHECK(std::fabs(toneDb(pair.play().L, 1000.0) - dry - law(-10.0, -30.0, -12.0)) < 0.25);
+  for (const size_t own : {size_t{2}, size_t{3}, size_t{5}}) {
+    CAPTURE(own);
+    MonoLanes x(std::vector<double>(own, -50.0), 0u);
+    const double cut = toneDb(x.play().L, 1000.0);
+    x.dynamic(true);
+    listen(x.s, x.band, own == 3 ? std::vector<double>{-10.0, -50.0, -50.0, -50.0, -50.0} : std::vector<double>{-10.0, -50.0, -50.0});
+    CHECK(std::fabs(toneDb(x.play().L, 1000.0) - cut - (law(-10.0, -30.0, -12.0) + 12.0)) < 0.25);
+  }
+}
+
 TEST_CASE("VS.11 alone: a band on a track without an EQ hears its own input; it declares how it reads it while it is dynamic") {
   constexpr double kHz = 1000.0;
   Song s;

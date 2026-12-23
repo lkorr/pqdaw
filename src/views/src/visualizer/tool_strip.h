@@ -79,8 +79,10 @@ class ToolStrip final : public ui::Widget {
 public:
   static constexpr float kH = 22.0f;  // logical px, a row
   ToolStrip();
-  // device px. Under another tool than Find as many rows as its controls need, whatever is selected, and one more while Dynamic is
-  // chosen where Threshold does not fit beside them. Static | Dynamic and what is before them stay where they are.
+  // device px. Under another tool than Find as many rows as its controls need, whatever is selected, and one more where Threshold does
+  // not fit beside them, once it is needed: Dynamic is chosen, or something dynamic is there to be picked up. Only a button of the
+  // strip, or another track, takes that row away again: the picture never moves under a pointer that picks something up in it.
+  // Static | Dynamic and what is before them stay where they are.
   int32_t heightFor(int32_t width, float scale) const noexcept;
 
   PlotMode mode() const noexcept { return mode_; }
@@ -91,6 +93,8 @@ public:
   // A tool that is not there (yet) has no button; nor have Static | Dynamic.
   void setOffered(PlotMode m, bool on);
   void setDynamicOffered(bool on);
+  // Whether the EQ that is painted on has something dynamic. `other`: it is another track's than before.
+  void setDynamicThere(bool on, bool other);
   // What is selected is of a kind that has no gain (a low cut): Strength and Cut | Boost are off.
   void setHasGain(bool on);
   // Something dynamic is selected: its Threshold can be set. What it listens to; none: that is not to be chosen (a stroke's: its
@@ -121,13 +125,15 @@ private:
   };
   Fit fitOf(float width) const noexcept;  // logical px
   void show();
+  void fitRoom();  // the row for Threshold as it is needed now, also away
+  bool needsRoom() const noexcept { return dynamicOffered_ && (settings_.dynamic || dynamicThere_); }
   void wire(ui::ValueControl& c, double PaintSettings::*field, double perUnit);
   void turn(Phase p);
   PlotMode mode_ = PlotMode::Find;
   PaintSettings settings_;
   std::string refusal_;
   bool offered_[3] = {true, true, true};
-  bool dynamicOffered_ = false, roomForDynamic_ = false;
+  bool dynamicOffered_ = false, dynamicThere_ = false, roomForDynamic_ = false;
   bool hasGain_ = true, answers_ = false, listens_ = false;
   ui::Toggle* tools_[3] = {};
   EqChip* eq_ = nullptr;

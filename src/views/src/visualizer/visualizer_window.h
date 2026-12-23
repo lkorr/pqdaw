@@ -186,6 +186,7 @@ private:
   std::unique_ptr<EqBrushTool> brush_;
   ui::Toggle* turns_[3] = {};
   PlotMode put_ = PlotMode::Find;  // the paint tool that was put away while the picture is turned
+  doc::TrackId roomOf_;            // whose EQ the strip has room for (ToolStrip::setDynamicThere)
   ui::UiTree* observing_ = nullptr;
   SourceEqs eqs_;
   PaintedOn on_;                           // whose chain what is drawn goes through

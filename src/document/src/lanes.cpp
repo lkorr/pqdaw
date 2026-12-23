@@ -599,11 +599,14 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
     const auto it = id.valid() ? indexOf.find(id.value) : indexOf.end();
     return it != indexOf.end() ? it->second : graph::kNone;
   };
+  std::vector<uint32_t> wholes;  // the picks of `whole` (none without a dynamic band)
+  for (uint32_t k = 0; k < devs.size(); ++k)
+    if (devs[k].whole) wholes.push_back(k);
   // The wires by target device (CSR), and by source device (who to look at again when a width grows).
   const uint32_t nw = static_cast<uint32_t>(wires.size());
   std::vector<uint32_t> to(nw, graph::kNone), from(nw, graph::kNone);
   for (uint32_t i = 0; i < nw; ++i) {
-    to[i] = wires[i].normal && wires[i].port == kGroupInPort && normalOverridden(p, wires[i]) ? graph::kNone : devOf(wires[i].to);  // (MX.5: one from an In that another cable replaces brings no lanes)
+    to[i] = wires[i].normal && wires[i].port != kValueOutput && normalOverridden(p, wires[i]) ? graph::kNone : devOf(wires[i].to);  // (MX.5: a signal that another cable replaces brings no lanes)
     from[i] = wires[i].fromNoteSource() || wires[i].fromMixerOut() ? graph::kNone : devOf(wires[i].from);
     if (to[i] != graph::kNone) ++devs[to[i]].wireCount;
   }
@@ -670,6 +673,13 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
     return w > graph::kWidthStereo && !cross ? w : graph::kWidthMono;
   };
   auto cap = [](uint32_t w) { return static_cast<uint16_t>(std::min<uint32_t>(w, graph::kMaxWidth)); };
+  // VS.11: what a `whole` pick gives: the lane cable that reaches it, when the band around it filters as many. Of another number
+  // (a sidechain's) it is a pick as any (1), or the band would play as many lanes as its sidechain has.
+  auto passed = [&](const Dev& d) -> uint16_t {
+    uint16_t w = 1;
+    for (uint32_t k = 0; k < d.wireCount; ++k) w = std::max(w, arriving(into[d.firstWire + k], d));
+    return w > graph::kWidthStereo && d.parent != graph::kNone && w == devs[d.parent].in ? w : graph::kWidthMono;
+  };
   // One device's widths from the wires into it; true when one grew.
   auto update = [&](Dev& d) {
     uint16_t in = d.in, out = d.out;
@@ -678,7 +688,8 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
       case Rule::Fixed: return false;
       case Rule::Join:
         for (uint32_t k = 0; k < d.wireCount; ++k)
-          if (const uint16_t w = arriving(into[d.firstWire + k], d); !d.whole || w > graph::kWidthStereo) out = std::max(out, w);
+          if (!d.whole) out = std::max(out, arriving(into[d.firstWire + k], d));
+        if (d.whole) out = std::max(out, passed(d));
         break;
       case Rule::Group: {
         uint16_t raw = d.inRaw;
@@ -798,6 +809,12 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
       todo.pop_back();
       queued[k] = 0;
       if (!update(devs[k])) continue;
+      if (devs[k].rule == Rule::Group)
+        for (const uint32_t next : wholes)  // (they compare with its input: passed)
+          if (devs[next].parent == k && queued[next] == 0) {
+            queued[next] = 1;
+            todo.push_back(next);
+          }
       for (uint32_t j = outBegin[k]; j < outBegin[k + 1]; ++j)
         if (const uint32_t next = to[outOf[j]]; next != graph::kNone && queued[next] == 0) {
           queued[next] = 1;
@@ -879,7 +896,7 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
     else if (n == 0 && g.stereoIn && g.in > graph::kWidthStereo && !(g.monoLanes && g.kindIn != kStereoLanes)) result.bound.emplace_back(g.id, graph::kWidthStereo);
   }
   for (const Dev& d : devs)
-    if (d.whole && d.active && d.out > graph::kWidthStereo && d.kindOut != kStereoLanes) result.whole.push_back(d.id);
+    if (d.whole && d.active && passed(d) > graph::kWidthStereo && d.kindOut != kStereoLanes) result.whole.push_back(d.id);
   std::sort(result.whole.begin(), result.whole.end());
   std::sort(result.bound.begin(), result.bound.end());
   std::sort(result.replicated.begin(), result.replicated.end());
