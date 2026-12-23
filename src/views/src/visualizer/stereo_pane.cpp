@@ -50,7 +50,8 @@ StereoPane::StereoPane(ViewContext& ctx, VisualizerPort& port) : Control("stereo
   setInfo("Stereo Image",
           "Where every track sits between left and right, from the lows at the bottom to the highs at the top, each in its own colour. The "
           "louder, the brighter; a wide sound is a wide band. While the song plays it shows what you hear, otherwise the sound at the "
-          "start marker. Point at it for the frequency, the note, the pan and the track.");
+          "start marker. Point at it for the frequency, the note, the pan and the track. Draw a loop around a sound, or hold Shift and drag a "
+          "box, to read which tracks are in it.");
   viewSub_ = ctx.observe([this](uint32_t bits) {
     if ((bits & view_change::kTransport) != 0) refreshTransport();
   });
@@ -199,6 +200,7 @@ void StereoPane::refreshTransport() {
     marker_ = marker;
     if (std::exchange(playing_, true)) return;
     pending_ = false;
+    played_.clear();
     if (empty_ != Empty::No) empty_ = Empty::No, markDirty();
     for (Voice& v : voices_) {
       silence(v);
@@ -207,13 +209,30 @@ void StereoPane::refreshTransport() {
     (void)elapsed();
     if (timer_ != 0) cancelTimer(timer_);
     timer_ = requestReadoutTimer();
+    if (onPlaying) onPlaying();
     return;
   }
   if (!playing_ && marker == marker_) return;
-  playing_ = false;
+  const bool was = std::exchange(playing_, false);
+  const Columns before = shownTime();
   marker_ = marker;
-  if (timer_ != 0) cancelTimer(timer_);
-  timer_ = 0;
+  if (was || before != shownTime()) {
+    if (timer_ != 0) cancelTimer(timer_);
+    timer_ = 0;
+    printsChanged();
+  }
+  if (was && onPlaying) onPlaying();
+}
+
+StereoPane::Columns StereoPane::shownTime() const noexcept {
+  if (range_) return *range_;
+  const int64_t c = std::max<Ticks>(marker_, 0) / PrintStore::kColumnTicks;
+  return {c, c + kMarkerColumns};
+}
+
+void StereoPane::setRange(std::optional<Columns> range) {
+  if (range == range_) return;
+  range_ = range;
   printsChanged();
 }
 
@@ -230,6 +249,7 @@ void StereoPane::onFrame(double) {
 
 void StereoPane::arrange(LayoutPass&) {
   if (marker_ < 0) refreshTransport();
+  if (onMapped) onMapped();
   if (pending_ && !playing_) requestFrame();
   if (playing_ && (away_ || timer_ == 0)) {  // shown again
     if (timer_ != 0) cancelTimer(timer_);
@@ -260,6 +280,14 @@ void StereoPane::onTimer(uint32_t id) {
 }
 
 void StereoPane::listen() {
+  if (highlight_ != nullptr && tree() != nullptr) {
+    const PlayheadSnapshot at = ctx_.transport().playhead();
+    const doc::Project& p = *ctx_.doc();
+    PlayedLately::Loop loop;
+    if (p.loop.enabled) loop = {static_cast<double>(p.loop.start), static_cast<double>(p.loop.end)};
+    if (at.countingIn) played_.clear();
+    else played_.push(tree()->now(), static_cast<double>(at.tick), p.timeline->tempoMap.bpmAt(at.tick) / 60.0 * static_cast<double>(kPpq), loop, port_.prints().stamp());
+  }
   dsp::CrossSpectrumConfig c;  // (the module's own times)
   c.floorDb = kFloorDb;
   const dsp::StereoEase ease(c, static_cast<float>(elapsed()));
@@ -277,52 +305,66 @@ void StereoPane::listen() {
     seen = seen || v.drawn;
   }
   if (seen) markDirty();
+  if (pointer_) tellPointed();
 }
+
+// Adds up what is printed of a source in a stretch of the song. `since`: only what was printed after that stamp.
+void StereoPane::sumPrint(const PrintStore::View& view, uint32_t source, Columns time, uint32_t level, uint32_t since, Mean& m) const {
+  m = {};
+  const PrintStore& store = port_.prints();
+  view.blocks(source, time.c0, time.c1, level, [&](const PrintStore::Block& b) {
+    const int64_t span = PrintStore::span(b.level);
+    for (uint32_t i = 0; i < b.columns; ++i) {
+      const int64_t at = b.column + i * span;
+      const auto part = static_cast<float>(std::min(at + span, time.c1) - std::max(at, time.c0));
+      const uint32_t revision = part > 0.0f ? b.revisions[i].load(std::memory_order_relaxed) : 0;
+      if (revision == 0 || (since != 0 && b.stamps[i].load(std::memory_order_acquire) <= since)) continue;
+      m.columns += static_cast<double>(part);
+      m.revision = m.revision == 0 ? revision : std::min(m.revision, revision);
+      if (!b.cells) continue;
+      const uint8_t* cell = b.levels + size_t{i} * kRows;
+      const int8_t* pan = b.pans + size_t{i} * kRows;
+      const uint8_t* width = b.widths + size_t{i} * PrintStore::kWidthCells;
+      for (uint32_t r = 0; r < kRows; ++r) {
+        if (cell[r] == 0) continue;
+        const float p = part * store.levelPower(cell[r]), c = p * PrintStore::widthOf(width[r / SourceColumn::kWidthRows]);
+        m.power[r] += p, m.side[r] += p * PrintStore::panOf(pan[r]);
+        m.width[r / SourceColumn::kWidthRows] += c, m.weight[r / SourceColumn::kWidthRows] += p;
+        m.cells = true;
+      }
+    }
+  });
+}
+
+void StereoPane::aimAt(Voice& v, Mean& m, double columns) {
+  const auto per = static_cast<float>(1.0 / columns);
+  for (uint32_t r = 0; r < kRows; ++r) m.power[r] *= per, m.side[r] *= per;
+  for (uint32_t k = 0; k < SourceColumn::kWidthCells; ++k) m.width[k] = m.weight[k] > 0.0f ? m.width[k] / m.weight[k] : 0.0f;
+  aim(v, m.power.data(), m.side.data(), m.width.data());
+}
+
+namespace {
+uint32_t levelFor(int64_t columns) noexcept {
+  uint32_t level = 0;
+  while (level + 1 < PrintStore::kLevels && columns > int64_t{StereoPane::kRangeColumns} * PrintStore::span(level)) ++level;
+  return level;
+}
+}  // namespace
 
 void StereoPane::readPrint() {
   pending_ = false;
-  struct Mean {
-    alignas(32) std::array<float, kRows> power, side;
-    alignas(32) std::array<float, SourceColumn::kWidthCells> width, weight;
-  };
   Mean m;
-  const int64_t c0 = marker_ / PrintStore::kColumnTicks, c1 = c0 + kMarkerColumns;
+  const Columns time = shownTime();
+  const uint32_t level = levelFor(time.c1 - time.c0);
   bool printed = false, sounds = false;
-  const PrintStore& store = port_.prints();
   const PrintStore::View view = port_.prints().view(false);
   for (Voice& v : voices_) {
-    double columns = 0.0;
-    bool cells = false, old = false;
-    m = {};
-    view.blocks(v.source.number, c0, c1, 0, [&](const PrintStore::Block& b) {
-      const int64_t span = PrintStore::span(b.level);
-      for (uint32_t i = 0; i < b.columns; ++i) {
-        const int64_t at = b.column + i * span;
-        const auto part = static_cast<float>(std::min(at + span, c1) - std::max(at, c0));
-        const uint32_t revision = part > 0.0f ? b.revisions[i].load(std::memory_order_relaxed) : 0;
-        if (revision == 0) continue;
-        columns += static_cast<double>(part);
-        old = old || revision < v.source.revision;
-        if (!b.cells) continue;
-        const uint8_t* level = b.levels + size_t{i} * kRows;
-        const int8_t* pan = b.pans + size_t{i} * kRows;
-        const uint8_t* width = b.widths + size_t{i} * PrintStore::kWidthCells;
-        for (uint32_t r = 0; r < kRows; ++r) {
-          if (level[r] == 0) continue;
-          const float p = part * store.levelPower(level[r]), c = p * PrintStore::widthOf(width[r / SourceColumn::kWidthRows]);
-          m.power[r] += p, m.side[r] += p * PrintStore::panOf(pan[r]);
-          m.width[r / SourceColumn::kWidthRows] += c, m.weight[r / SourceColumn::kWidthRows] += p;
-          cells = true;
-        }
-      }
-    });
-    printed = printed || columns > 0.0;
-    sounds = sounds || cells;
-    if (cells) {
-      const auto per = static_cast<float>(1.0 / columns);
-      for (uint32_t r = 0; r < kRows; ++r) m.power[r] *= per, m.side[r] *= per;
-      for (uint32_t k = 0; k < SourceColumn::kWidthCells; ++k) m.width[k] = m.weight[k] > 0.0f ? m.width[k] / m.weight[k] : 0.0f;
-      aim(v, m.power.data(), m.side.data(), m.width.data());
+    sumPrint(view, v.source.number, time, level, 0, m);
+    printed = printed || m.columns > 0.0;
+    sounds = sounds || m.cells;
+    if (m.cells) {
+      aimAt(v, m, m.columns);
+      const bool old = m.revision < v.source.revision;
       if (std::exchange(v.outdated, old) != old) makeColours(v), markDirty();
     } else {
       silence(v);
@@ -334,6 +376,17 @@ void StereoPane::readPrint() {
   settle();
 }
 
+void StereoPane::slice(const PrintStore::View& view, uint32_t source, Columns time, uint32_t since, const float* weight, PanSlice& out) {
+  Mean m;
+  sumPrint(view, source, time, since != 0 ? 0 : levelFor(time.c1 - time.c0), since, m);
+  out.sounds = m.cells && time.c1 > time.c0;
+  if (!out.sounds) return;
+  aimAt(probe_, m, static_cast<double>(time.c1 - time.c0));
+  out.power = {};
+  for (uint32_t r = 0; r < kRows; ++r) out.power[(r + 1) / 2] += weight != nullptr ? m.power[r] * weight[r] : m.power[r];
+  out.pos = probe_.posTo, out.width = probe_.widthTo;
+}
+
 void StereoPane::settle() {
   dsp::StereoEase ease;
   ease.attack = ease.release = ease.coherence = 1.0f - static_cast<float>(std::exp(-elapsed() / kJumpSeconds));
@@ -341,6 +394,7 @@ void StereoPane::settle() {
   float most = 0.0f;
   for (Voice& v : voices_) most = std::max(most, move(v, ease));
   if (most > 0.01f * kStill) markDirty();
+  if (pointer_) tellPointed();
   if (most > kStill) {
     timer_ = requestReadoutTimer();
     return;
@@ -349,6 +403,56 @@ void StereoPane::settle() {
   float rest = 0.0f;
   for (Voice& v : voices_) rest = std::max(rest, move(v, ease));
   if (rest > 0.01f * kStill) markDirty();  // … but for what comes out of silence: its first step stayed under the floor
+}
+
+// ---- the highlight -----------------------------------------------------------------------------------------------------------
+
+void StereoPane::setHighlight(PlotTool* tool) {
+  if (tool == highlight_) return;
+  (void)cancelDrag();
+  if (highlight_ != nullptr) highlight_->leave(), highlight_->damage = nullptr;
+  highlight_ = tool;
+  if (tool != nullptr)
+    tool->damage = [this](const IRect& part) {
+      const IRect r = intersect(part, rect());
+      if (part.empty()) markDirty();
+      else if (!r.empty() && visible() && tree() != nullptr) tree()->damage().add(r.toRect());
+    };
+  markDirty();
+}
+
+PlotMap StereoPane::plotMap() const noexcept {
+  const StereoImagePlot pm = plot();
+  const double per = static_cast<double>(kRows) / static_cast<double>(pm.plot.y1 - pm.plot.y0);
+  PlotMap m;
+  const auto x0 = static_cast<int32_t>(std::floor(pm.plot.x0)), y0 = static_cast<int32_t>(std::floor(pm.plot.y0));
+  m.rect = {x0, y0, static_cast<int32_t>(std::ceil(pm.plot.x1)) - x0, static_cast<int32_t>(std::ceil(pm.plot.y1)) - y0};
+  m.ticksPerPx = 1.0 / static_cast<double>(pm.halfW());
+  m.tick0 = (static_cast<double>(x0) - static_cast<double>(pm.cx())) * m.ticksPerPx;
+  m.row0 = (static_cast<double>(pm.plot.y1) - m.rect.bottom()) * per;
+  m.row1 = (static_cast<double>(pm.plot.y1) - m.rect.y) * per;
+  m.scale = tree() != nullptr ? tree()->scale() : 1.0f;
+  return m;
+}
+
+bool StereoPane::cancelDrag() {
+  if (!std::exchange(held_, false)) return false;
+  over_ = true;
+  (void)highlight_->cancel();
+  return true;
+}
+
+void StereoPane::onCaptureLost() {
+  (void)cancelDrag();
+  over_ = false;
+}
+
+bool StereoPane::onKey(const KeyEvent& e) { return e.down && e.key == key::kEscape && cancelDrag(); }  // (it holds the pointer)
+
+Cursor StereoPane::cursorAt(Vec2 p) const {
+  if (highlight_ != nullptr)
+    if (const PlotMap m = plotMap(); held_ || m.rect.contains(p)) return highlight_->cursorAt(p, m);
+  return Control::cursorAt(p);
 }
 
 // ---- the picture -------------------------------------------------------------------------------------------------------------
@@ -379,8 +483,15 @@ void StereoPane::paint(PaintContext& ctx) {
     if (v.drawn) ribbons_.push_back({v.pos.data(), v.width.data(), v.level.data(), v.colour.data(), v.ridge.data(), v.source.dimmed ? kDimmed : 1.0f});
   stack_.draw(dl, pm, ribbons_, kPoints, u);
   stereo::sideLabels(p, pm, pm.plot.y1 + 4.5f * u, u);
+  if (highlight_ != nullptr) highlight_->paint(ctx, plotMap());
+  if (range_ && !playing_ && ctx.res.uiFonts != nullptr) {  // (it is not the start marker's sound)
+    const Rect& f = pm.plot;
+    paint::text(ctx, ctx.res.uiFonts->small, {static_cast<int32_t>(f.x0), static_cast<int32_t>(f.y0) + ctx.scale.px(3.0f), static_cast<int32_t>(f.width()), ctx.scale.px(16.0f)},
+                "The highlighted time", rgba(255, 255, 255, 130), TextAlign::Left, ctx.scale.px(6.0f), 0);
+  }
   if (empty_ != Empty::No && ctx.res.uiFonts != nullptr) {
-    const std::string_view s = empty_ == Empty::Silent ? "Silence at the start marker." : "Nothing played yet at the start marker.";
+    const std::string_view s = range_ ? (empty_ == Empty::Silent ? "Silence in the highlighted time." : "Nothing played yet in the highlighted time.")
+                                      : (empty_ == Empty::Silent ? "Silence at the start marker." : "Nothing played yet at the start marker.");
     const FontId font = ctx.res.uiFonts->body;
     const Rect& f = pm.plot;
     const IRect at{static_cast<int32_t>(f.x0), static_cast<int32_t>(f.y0), static_cast<int32_t>(f.width()), static_cast<int32_t>(f.height())};
@@ -390,7 +501,7 @@ void StereoPane::paint(PaintContext& ctx) {
     }
     paint::text(ctx, font, at, s, rgba(255, 255, 255, 120), TextAlign::Center);
   }
-  if (pointer_) paintPointer(ctx, p, pm);
+  if (pointer_ && !held_) paintPointer(ctx, p, pm);
   paintFreqAxis(ctx, {rect().x, rect().y, std::min(axisW(), rect().w), rect().h}, static_cast<double>(SourceColumn::kFMin), static_cast<double>(SourceColumn::kFMax),
                 [&](double hz) { return pm.yOf(static_cast<float>(hz)); });
 }
@@ -432,44 +543,46 @@ void StereoPane::paintPointer(PaintContext& ctx, FacePainter& p, const StereoIma
   // The pan of a sound that is there: the image's own reading of a position (as the Stereo Imager's curve: pan_curve.h).
   const double pan = std::asin(std::clamp(static_cast<double>(pm.posAt(at.x)), -1.0, 1.0)) * 2.0 / 3.14159265358979;
   std::snprintf(text, sizeof text, "%s   %s   %s", freq, note, formatPan(pan).c_str());
-  std::string name;
-  Rgba colour = 0;
-  if (const auto n = sourceAt(at)) {
+  std::array<PointerLine, 2> lines;
+  size_t n = 0;
+  if (const auto who = sourceAt(at)) {
     for (const VisualizerSource& s : port_.sources())
-      if (s.source == *n) name = s.name;
+      if (s.source == *who) lines[0].text = s.name;
     for (const Voice& v : voices_)
-      if (v.source.number == *n) colour = v.colour[kPoints / 2];
+      if (v.source.number == *who) lines[0].swatch = v.colour[kPoints / 2];
+    n = lines[0].text.empty() ? 0 : 1;
   }
-  // Beside the pointer, on the side with room.
-  const FontId font = ctx.res.uiFonts->small;
-  const auto px = [&](float v) { return ctx.scale.px(v); };
-  const int32_t line = px(15.0f), pad = px(6.0f), swatch = px(8.0f), wide = ctx.res.text->measure(font, text);
-  const int32_t w = 2 * pad + std::max(wide, name.empty() ? 0 : std::min(ctx.res.text->measure(font, name), px(160.0f)) + swatch + px(5.0f)), h = line * (name.empty() ? 1 : 2) + px(5.0f);
-  const auto x0 = static_cast<int32_t>(pm.plot.x0), x1 = static_cast<int32_t>(pm.plot.x1), y0 = static_cast<int32_t>(pm.plot.y0), y1 = static_cast<int32_t>(pm.plot.y1);
-  int32_t x = static_cast<int32_t>(at.x) + px(12.0f), y = static_cast<int32_t>(at.y) - h - px(5.0f);
-  if (x + w > x1) x = static_cast<int32_t>(at.x) - px(12.0f) - w;
-  if (y < y0) y = static_cast<int32_t>(at.y) + px(6.0f);
-  x = std::max(x, x0), y = std::clamp(y, y0, std::max(y0, y1 - h));
-  ctx.dl.addRoundedRectFilled(IRect{x, y, w, h}.toRect(), static_cast<float>(px(3.0f)), rgba(18, 20, 26, 225));
-  int32_t row = y + px(2.5f);
-  if (!name.empty()) {
-    ctx.dl.addRectFilled(IRect{x + pad, row + (line - swatch) / 2, swatch, swatch}.toRect(), colour);
-    paint::text(ctx, font, {x, row, w, line}, name, rgba(255, 255, 255, 235), TextAlign::Left, pad + swatch + px(5.0f), pad - 1);
-    row += line;
-  }
-  paint::text(ctx, font, {x, row, w, line}, text, rgba(255, 255, 255, name.empty() ? 210 : 165), TextAlign::Left, pad, pad - 1);
+  lines[n] = {text, 0, rgba(255, 255, 255, n == 0 ? 210 : 165), {}};
+  const auto x0 = static_cast<int32_t>(pm.plot.x0), y0 = static_cast<int32_t>(pm.plot.y0);
+  const std::span<const PointerLine> shown(lines.data(), n + 1);
+  paintPointerBox(ctx, pointerBox(*ctx.res.text, *ctx.res.uiFonts, ctx.scale, shown, at, {x0, y0, static_cast<int32_t>(pm.plot.x1) - x0, static_cast<int32_t>(pm.plot.y1) - y0}), shown);
+}
+
+void StereoPane::tellPointed() {
+  const std::optional<uint32_t> now = pointer_ && !held_ ? sourceAt(*pointer_) : std::nullopt;
+  if (std::exchange(pointed_, now) != now && onPointed) onPointed(now);
 }
 
 bool StereoPane::onPointer(const PointerEvent& e) {
   if (e.type == PointerType::Move && (!pointer_ || pointer_->x != e.pos.x || pointer_->y != e.pos.y)) {
     pointer_ = e.pos;
-    markDirty();
+    if (!held_) markDirty();
+    tellPointed();
   }
-  return false;
+  if (e.type == PointerType::Up && e.button == PointerButton::Left && std::exchange(over_, false)) return true;
+  if (highlight_ == nullptr || over_) return over_;
+  const PlotMap m = plotMap();
+  if (!held_ && !m.rect.contains(e.pos)) return false;
+  const bool took = highlight_->pointer(e, m);
+  if (took && e.type == PointerType::Down) held_ = true, markDirty();  // (without the pointer's line)
+  if (e.type == PointerType::Up && e.button == PointerButton::Left && std::exchange(held_, false)) markDirty();
+  return took;
 }
 
 void StereoPane::onHoverChanged(bool hovered) {
-  if (!hovered && std::exchange(pointer_, std::nullopt)) markDirty();
+  if (hovered || !std::exchange(pointer_, std::nullopt)) return;
+  markDirty();
+  tellPointed();
 }
 
 }  // namespace pq::views::visualizer

@@ -8,8 +8,15 @@
 //   │   1k │ the picture                   │   about the pointer, Shift+wheel, the ruler's drag, middle drag, = - Z X);
 //   │  100 │                               │   frequency: wheel, Ctrl+Alt+wheel, the axis' drag (as the piano roll's rows)
 //   └──────┴───────────────────────────────┘
+// Pointed at: the strongest source there with its level, the runner-up if it is within kRunnerDb, frequency, note and place in
+// the song (pointer_box.h). Painted again only when one of these is another one.
 // It pages after the playhead as the arrangement does (ViewContext::follow). A click moves the start marker, never what
-// plays. Brighter: louder; colour: whose; faded: printed before its track's last edit; hatched: never printed.
+// plays. Brighter: louder; colour: whose; faded, and under a yellow
+// line at the top: printed before its track's last edit; hatched: never printed.
+//
+// Tools (plot_tool.h; VS.3 – VS.5) get the picture's pointer events before the pane does and paint over the picture, under
+// the start marker and the playhead. Two places: the tool in hand (setTool: an EQ line, a brush) and under it the
+// highlight (setHighlight), which gets what the tool leaves and stays to be seen while the tool works.
 //
 // UI thread. Frames: none while nothing moves; while playing one per pixel the playhead moves, of the columns that changed.
 // Not on the screen (on_screen.h) it follows nothing, and asks four times a second, while playing, whether it is back.
@@ -25,6 +32,8 @@
 #include "pq/views/visualizer_port.h"
 #include "freq_axis.h"
 #include "on_screen.h"
+#include "plot_tool.h"
+#include "pointer_box.h"
 #include "print_picture.h"
 
 namespace pq::views::visualizer {
@@ -35,11 +44,15 @@ public:
   static constexpr double kMinRows = 24.0;                // the least of the frequency axis in view: 0.6 octaves
   static constexpr double kFullLook = 0.25;               // seconds between looks at everything in view while playing
   static constexpr double kAway = 0.25;                   // seconds between asking whether it is on the screen again
+  static constexpr float kPointedPx = 1.5f;               // logical px around the pointer that count as under it
+  static constexpr float kRunnerDb = 12.0f;
+  static constexpr float kOldLine = 3.0f;                 // logical px: the line over what is outdated
 
   PrintPane(ViewContext& ctx, VisualizerPort& port);
   ~PrintPane() override;
 
   std::function<void()> onAway;  // while playing: it left the screen, or is back
+  std::function<void(std::optional<uint32_t>)> onPointed;  // another source (its number) is the strongest under the pointer
 
   void setSources(std::span<const PrintPicture::Source> sources);
   // Everything in view is looked at again at the next frame: something was printed while nothing plays
@@ -72,7 +85,23 @@ public:
   ui::IRect axisRect() const noexcept;
   std::optional<Ticks> playhead() const noexcept { return playhead_; }
   const PrintPicture& picture() const noexcept { return picture_; }
+  // Esc: ends what the pointer is in the middle of here, a tool's gesture or the ruler's drag, without an edit.
   bool cancelDrag();
+
+  // ---- tools (plot_tool.h) ----
+  // The tool in hand; null: none. Not owned: whoever takes it away or destroys it sets another one (or null) first.
+  // One in the middle of a gesture is cancelled, and nothing more of that press reaches anybody.
+  void setTool(PlotTool* tool) { hold(tool_, tool); }
+  PlotTool* tool() const noexcept { return tool_; }
+  void setHighlight(PlotTool* tool) { hold(highlight_, tool); }
+  PlotMap plotMap() const noexcept;
+  // What the box beside the pointer says (empty: there is none), and where it is.
+  std::span<const PointerLine> pointerLines() const noexcept { return pointed_; }
+  ui::IRect pointerRect() const noexcept { return pointedBox_; }
+  // plotMap() is another one: scrolled, zoomed, placed anew (also while it is laid out).
+  std::function<void()> onMapped;
+  // On: it does not page after the playhead (what is highlighted stays in view). Off: it does so again at once.
+  void holdView(bool on) noexcept { heldView_ = on; }
 
   void arrange(ui::LayoutPass& pass) override;
   bool onKey(const ui::KeyEvent& e) override;
@@ -99,6 +128,13 @@ private:
   void schedulePlayhead();
   bool gestureInView() const noexcept;
   void markTimeDirty();
+  void readPointer();
+  void hold(PlotTool*& place, PlotTool* tool);
+  bool toolPointer(const ui::PointerEvent& e);
+  void toolsLeave();
+  bool cancelGesture();
+  void damagePlot(const ui::IRect& part);
+  PlotTool* toolAt() const noexcept { return holder_ != nullptr ? holder_ : tool_ != nullptr ? tool_ : highlight_; }
 
   ViewContext& ctx_;
   VisualizerPort& port_;
@@ -121,6 +157,17 @@ private:
   double wait_ = 0.0, sinceFull_ = 0.0;
   bool pending_ = false;  // a look at everything is due
   bool away_ = false;     // it was not on the screen when it last looked
+  PlotTool* tool_ = nullptr;
+  PlotTool* highlight_ = nullptr;
+  PlotTool* holder_ = nullptr;  // whose press it is (tool_, highlight_)
+  ui::PointerButton held_ = ui::PointerButton::None;  // and with which button
+  bool over_ = false;           // its gesture was cancelled: the rest of the press is nobody's
+  bool heldView_ = false;
+  std::vector<PrintPicture::Source> sources_;
+  std::optional<ui::Vec2> pointer_;      // over the picture, and no tool's
+  std::vector<PointerLine> pointed_;
+  ui::IRect pointedBox_;
+  std::optional<uint32_t> pointedAt_;    // the strongest one there
   bool panOn_ = false;
   ui::Vec2 panWay_{};
   double panOrigin_ = 0.0, panRow0_ = 0.0, panSetOrigin_ = 0.0, panSetRow0_ = 0.0;

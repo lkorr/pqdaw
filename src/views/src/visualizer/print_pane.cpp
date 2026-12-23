@@ -7,6 +7,8 @@
 #include <utility>
 
 #include "../common/paint.h"
+#include "../meta/stereo_ribbon.h"
+#include "pq/core/grid.h"
 
 namespace pq::views::visualizer {
 
@@ -60,14 +62,36 @@ public:
   explicit Plot(PrintPane& p) : Control("picture"), p_(p) {
     setInfo("Spectrogram",
             "Every track's sound over the song, each in its own colour: the brighter, the louder. It fills in as the song plays. "
-            "Faded parts are older than the track's last edit, hatched parts have not been played yet. Click to set where playback "
-            "starts. Ctrl+wheel zooms in time, Ctrl+Alt+wheel in frequency; Shift+wheel and wheel scroll, and so does dragging "
+            "Faded parts under a yellow line are older than the track's last edit, hatched parts have not been played yet. Point at a sound "
+            "to read whose it is. Click to set where playback "
+            "starts. Draw a loop around a sound, or hold Shift and drag a box, to read which tracks are in it. Ctrl+wheel zooms in time, Ctrl+Alt+wheel in frequency; Shift+wheel and wheel scroll, and so does dragging "
             "with the middle button. Z shows the whole song, X goes back.");
   }
   void paint(PaintContext& ctx) override { p_.paintPlot(ctx); }
-  void onHoverChanged(bool) override {}
+  void onHoverChanged(bool hovered) override {
+    if (hovered) return;
+    p_.toolsLeave();
+    p_.pointer_.reset();
+    p_.readPointer();
+  }
   void onFocusChanged(bool) override {}
+  void onCaptureLost() override {
+    (void)p_.cancelGesture();
+    p_.over_ = false;
+  }
+  bool onKey(const KeyEvent& e) override { return e.down && e.key == key::kEscape && p_.cancelGesture(); }  // (it holds the pointer)
+  Cursor cursorAt(Vec2 at) const override {
+    const PlotTool* t = p_.toolAt();
+    return t != nullptr ? t->cursorAt(at, p_.plotMap()) : Control::cursorAt(at);
+  }
   bool onPointer(const PointerEvent& e) override {
+    const bool took = p_.toolPointer(e);
+    if (e.type != PointerType::Wheel) {
+      if (took && e.type != PointerType::Up) p_.pointer_.reset();
+      else p_.pointer_ = e.pos;
+      p_.readPointer();
+    }
+    if (took) return true;
     if (e.type == PointerType::Down && e.button == PointerButton::Left) {
       if (UiTree* t = tree()) t->setFocus(&p_);
       p_.ctx_.placeStart(p_.snapped(p_.tickAtX(e.pos.x), e.mods));
@@ -176,6 +200,7 @@ void PrintPane::arrange(LayoutPass& pass) {
   pass.place(*axis_, {r.x, r.y, std::min(axis, r.w), r.h});
   if (openSpan_ > 0.0 && plot.w > 0) setTimeView(origin_, static_cast<double>(plot.w) / static_cast<double>(pass.scale()) / std::exchange(openSpan_, 0.0));
   if (!marker_) refreshTransport();
+  if (onMapped) onMapped();
   // Shown (again): what it missed, and the playhead at once.
   if (pending_ || away_) printsChanged();
   if (away_ && playTimer_ != 0) {
@@ -233,6 +258,8 @@ void PrintPane::setTimeView(double origin, double pxPerTick) {
 void PrintPane::markTimeDirty() {
   ruler_->markDirty();
   plot_->markDirty();
+  readPointer();
+  if (onMapped) onMapped();
 }
 
 void PrintPane::zoomAt(float x, double factor) {
@@ -278,7 +305,9 @@ void PrintPane::setRows(double a, double b) {
   row0_ = a;
   row1_ = a + seen;
   plot_->markDirty();
+  readPointer();
   axis_->markDirty();
+  if (onMapped) onMapped();
 }
 
 void PrintPane::zoomRowsAt(float y, double factor) {
@@ -317,15 +346,157 @@ void PrintPane::panBy(Vec2 d) {
   panSetRow0_ = row0_;
 }
 
-bool PrintPane::cancelDrag() { return ruler_->cancelDrag(); }
+bool PrintPane::cancelDrag() { return cancelGesture() || ruler_->cancelDrag(); }
+
+// ---- the tools -----------------------------------------------------------------------------------------------------------
+
+PlotMap PrintPane::plotMap() const noexcept {
+  PlotMap m;
+  m.rect = plot_->rect();
+  m.tick0 = origin_;
+  m.ticksPerPx = 1.0 / devicePxPerTick();
+  m.row0 = row0_;
+  m.row1 = row1_;
+  m.scale = tree() ? tree()->scale() : 1.0f;
+  return m;
+}
+
+void PrintPane::hold(PlotTool*& place, PlotTool* tool) {
+  if (tool == place) return;
+  if (place != nullptr) {
+    if (holder_ == place) (void)cancelGesture();
+    place->leave();
+    place->damage = nullptr;
+  }
+  place = tool;
+  if (tool != nullptr) tool->damage = [this](const IRect& part) { damagePlot(part); };
+  plot_->markDirty();
+}
+
+void PrintPane::damagePlot(const IRect& part) {
+  if (part.empty()) {
+    plot_->markDirty();
+    return;
+  }
+  UiTree* t = tree();
+  const IRect r = intersect(part, plot_->rect());
+  if (t != nullptr && !r.empty() && visible()) t->damage().add(r.toRect());
+}
+
+// Every event over the picture, and of a press that began there. True: a tool's.
+bool PrintPane::toolPointer(const PointerEvent& e) {
+  if (over_ || holder_ != nullptr) {
+    const bool took = holder_ != nullptr && holder_->pointer(e, plotMap());
+    if (e.type == PointerType::Up && e.button == held_) {
+      holder_ = nullptr;
+      over_ = false;
+    }
+    return took || e.type != PointerType::Wheel;  // (a wheel the tool leaves zooms and scrolls under its gesture)
+  }
+  for (PlotTool* t : {tool_, highlight_}) {
+    if (t == nullptr || !t->pointer(e, plotMap())) continue;
+    if (e.type == PointerType::Down) {
+      holder_ = t;
+      held_ = e.button;
+      if (UiTree* u = tree()) u->setFocus(this);
+    }
+    return true;
+  }
+  return false;
+}
+
+void PrintPane::toolsLeave() {
+  for (PlotTool* t : {tool_, highlight_})
+    if (t != nullptr && t != holder_) t->leave();
+}
+
+bool PrintPane::cancelGesture() {
+  if (holder_ == nullptr) return false;
+  PlotTool* t = std::exchange(holder_, nullptr);
+  over_ = true;
+  (void)t->cancel();
+  return true;
+}
+
+// ---- what is under the pointer -------------------------------------------------------------------------------------------
+
+void PrintPane::readPointer() {
+  std::vector<PointerLine> lines;
+  IRect box;
+  std::optional<uint32_t> strongest;
+  const UiTree* t = tree();
+  const PaintResources* res = t != nullptr ? t->resources() : nullptr;
+  const IRect r = plot_->rect();
+  if (pointer_ && r.contains(*pointer_)) {
+    const Vec2 at = *pointer_;
+    const float near = kPointedPx * t->scale();
+    const auto level = static_cast<uint32_t>(std::max(0, picture_.level()));
+    const auto c0 = static_cast<int64_t>(std::max(0.0, std::floor(tickAtX(at.x - near) / kColumn))), c1 = static_cast<int64_t>(std::max(0.0, std::floor(tickAtX(at.x + near) / kColumn))) + 1;
+    const auto rowIn = [](double v) { return static_cast<uint32_t>(std::clamp(v, 0.0, static_cast<double>(kRows - 1))); };
+    const uint32_t r0 = rowIn(rowAtY(at.y + near)), r1 = rowIn(rowAtY(at.y - near)) + 1;
+    struct Heard {
+      const PrintPicture::Source* source = nullptr;
+      uint8_t level = 0;
+    } first, second;
+    const PrintStore::View view = port_.prints().view(false);
+    for (const PrintPicture::Source& s : sources_) {
+      uint8_t most = 0;
+      view.blocks(s.number, c0, c1, level, [&](const PrintStore::Block& b) {
+        if (!b.cells) return;
+        const int64_t each = PrintStore::span(b.level);
+        for (int64_t k = std::max<int64_t>(0, (c0 - b.column) / each); k < b.columns && b.column + k * each < c1; ++k)
+          for (uint32_t row = r0; row < r1; ++row) most = std::max(most, b.levels[static_cast<size_t>(k) * kRows + row]);
+      });
+      if (most > first.level) second = std::exchange(first, {&s, most});
+      else if (most > second.level) second = {&s, most};
+    }
+    const double row = rowAtY(at.y);
+    const float hz = dsp::sourceRowHz(static_cast<float>(row));
+    // (Under the picture's black there is nothing to see.)
+    if (first.source != nullptr && PrintStore::levelDb(first.level) + kTiltDb * std::log2(hz / 1000.0f) > floorDbAt(hz)) {
+      strongest = first.source->number;
+      auto say = [&](const Heard& h, Rgba ink) {
+        PointerLine l;
+        for (const VisualizerSource& s : port_.sources())
+          if (s.source == h.source->number) l.text = s.name;
+        l.swatch = packed(rgbOf(rampAt(h.source->colour, static_cast<float>(row) / static_cast<float>(kRows))));
+        l.ink = ink;
+        char buf[24];
+        std::snprintf(buf, sizeof buf, "\xE2\x88\x92%.0f dB", static_cast<double>(std::fabs(PrintStore::levelDb(h.level))));
+        l.value = buf;
+        lines.push_back(std::move(l));
+      };
+      say(first, rgba(255, 255, 255, 235));
+      if (second.source != nullptr && PrintStore::levelDb(first.level) - PrintStore::levelDb(second.level) <= kRunnerDb) say(second, rgba(255, 255, 255, 190));
+    }
+    char freq[24], note[24], bar[kRulerLabelMaxChars], text[128];
+    stereo::hzText(hz, freq, sizeof freq);
+    stereo::noteText(hz, note, sizeof note);
+    const std::string_view where(bar, formatRulerPosition(rulerPosition(ctx_.doc()->timeline->sigMap, static_cast<Ticks>(std::max(0.0, tickAtX(at.x)))), bar));
+    std::snprintf(text, sizeof text, "%s   %s   %.*s", freq, note, static_cast<int>(where.size()), where.data());
+    lines.push_back({text, 0, rgba(255, 255, 255, lines.empty() ? 210 : 165), {}});
+    if (res != nullptr && res->text != nullptr && res->uiFonts != nullptr) box = pointerBox(*res->text, *res->uiFonts, t->uiScale(), lines, at, r);
+  }
+  if (lines != pointed_ || box != pointedBox_) {
+    if (!pointedBox_.empty()) damagePlot(pointedBox_);
+    pointed_ = std::move(lines);
+    pointedBox_ = box;
+    if (!pointedBox_.empty()) damagePlot(pointedBox_);
+  }
+  if (std::exchange(pointedAt_, strongest) != strongest && onPointed) onPointed(strongest);
+}
+
+// ---- keys ----------------------------------------------------------------------------------------------------------------
 
 bool PrintPane::onKey(const KeyEvent& e) {
+  if (e.down && e.key == key::kEscape && cancelDrag()) return true;
+  for (PlotTool* t : {tool_, highlight_})
+    if (t != nullptr && t->key(e)) return true;
   if (!e.down || (e.mods & mod::kChordMask) != mod::kNone) return false;
   const IRect r = plot_->rect();
   const float marker = xOfTick(static_cast<double>(ctx_.startMarker()));
   const float x = marker >= static_cast<float>(r.x) && marker <= static_cast<float>(r.right()) ? marker : static_cast<float>(r.x) + 0.5f * static_cast<float>(r.w);
   switch (e.key) {
-    case key::kEscape: return cancelDrag();
     case '=': zoomAt(x, 2.0); return true;
     case '-': zoomAt(x, 0.5); return true;
     case 'z': fitSong(); return true;
@@ -343,6 +514,8 @@ PrintPicture::Span PrintPane::span() const noexcept {
 
 void PrintPane::setSources(std::span<const PrintPicture::Source> sources) {
   picture_.setSources(sources);
+  sources_.assign(sources.begin(), sources.end());
+  readPointer();
   printsChanged();
 }
 
@@ -363,6 +536,8 @@ void PrintPane::follow(PrintPicture::Look look, double from, double to) {
   if (look == PrintPicture::Look::All) sinceFull_ = 0.0;
   const PrintPicture::Change c = picture_.sync(t->resources()->images, port_.prints(), span(), look, from, to);
   if (c.any()) damageTicks(c.from, c.to);
+  if (c.any() && pointer_)
+    if (const double at = tickAtX(pointer_->x), node = kColumn * PrintStore::span(static_cast<uint32_t>(std::max(0, picture_.level()))); at >= c.from - node && at < c.to + node) readPointer();
   if (c.more) printsChanged();
 }
 
@@ -433,6 +608,16 @@ void PrintPane::paintPlot(PaintContext& ctx) {
     dl.addRectFilled({x, f.y0, x + 1.0f, f.y1}, rgba(255, 255, 255, g.strength == GridStrength::Bar ? 15 : 8));
   }
 
+  // Outdated: a line along the top (faded alone looks like quiet).
+  const float line = std::max(1.0f, std::round(static_cast<float>(ctx.scale.px(kOldLine))));
+  picture_.outdated(s, [&](double t0, double t1) {
+    const float x0 = std::max(std::round(s.x(t0)), static_cast<float>(c.x)), x1 = std::min(std::round(s.x(t1)), static_cast<float>(c.right()));
+    if (x1 > x0) dl.addRectFilled({x0, f.y0, x1, f.y0 + line}, withAlpha(signal_theme::kMeterWarn, 200));
+  });
+
+  if (highlight_ != nullptr) highlight_->paint(ctx, plotMap());
+  if (tool_ != nullptr) tool_->paint(ctx, plotMap());
+
   const float w = static_cast<float>(std::max(1, ctx.scale.px(1.0f)));
   const float marker = std::floor(xOfTick(static_cast<double>(ctx_.startMarker())));
   dl.addRectFilled({marker, f.y0, marker + w, f.y1}, withAlpha(onGround(at.startMarker), 150));
@@ -440,6 +625,7 @@ void PrintPane::paintPlot(PaintContext& ctx) {
     const float x = std::floor(xOfTick(static_cast<double>(*playhead_)));
     dl.addRectFilled({x, f.y0, x + w, f.y1}, onGround(at.playhead));
   }
+  paintPointerBox(ctx, pointedBox_, pointed_);
   if (port_.prints().bytes() == 0 && ctx.res.uiFonts != nullptr) {
     const int32_t line = ctx.scale.px(18.0f), pad = ctx.scale.px(12.0f);
     IRect row{r.x, r.y - line / 2, r.w, r.h};
@@ -517,7 +703,7 @@ void PrintPane::readPlayhead() {
     return x >= static_cast<float>(r.x) && x < static_cast<float>(r.right() - 1);
   };
   if (ctx_.follow() && r.w > 0 && !inView(ph.tick) && (followStart_ || followHeld_ || !playhead_ || inView(*playhead_))) {
-    if (gestureInView()) {
+    if (gestureInView() || heldView_) {
       followHeld_ = true;
     } else {
       followStart_ = followHeld_ = false;
