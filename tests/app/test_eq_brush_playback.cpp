@@ -25,6 +25,7 @@
 #include "pq/core/denormal_guard.h"
 #include "pq/core/rt_scope.h"
 #include "pq/document/edit_eq_brush.h"
+#include "pq/document/edit_modules.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/eq_brush.h"
 #include "pq/document/paint_eq.h"
@@ -74,28 +75,31 @@ struct Strokes {
     }
     return db;
   }
-  // A tone's level from beat 0 on, dB against what it is in the first beat, every kHop frames.
-  std::vector<double> level(double hz, double beats) const {
+  // A tone's level from beat 0 on, dB against what it is in the first beat, every kHop frames. `first`, `second`: how loud it goes into the
+  // two input channels; `at`: the side that is listened to.
+  std::vector<double> level(double hz, double beats, double first = 1.0, double second = 1.0, int at = 0) const {
     app::LinkConfig c;
     c.compileThread = false, c.jit = false, c.sleepAfterMs = 0.0f;
     auto made = app::ProjectLink::create(c, store.current());
     REQUIRE_MESSAGE(made.ok(), (made.ok() ? std::string() : made.error().message));
     const std::unique_ptr<app::ProjectLink> link = std::move(made.value());
     link->flush();
-    std::vector<float> in(kBlock), l(kBlock), r(kBlock), out;
+    std::vector<float> in(kBlock), other(kBlock), l(kBlock), r(kBlock), out;
     int64_t time = 0;
     const auto run = [&](int blocks, bool keep) {
       for (int k = 0; k < blocks; ++k, time += kBlock) {
         for (uint32_t f = 0; f < kBlock; ++f)
-          in[f] = static_cast<float>(0.25 * std::sin(2.0 * std::numbers::pi * hz / kSr * static_cast<double>(time + f)));
-        const float* ins[1] = {in.data()};
+          in[f] = static_cast<float>(0.25 * first * std::sin(2.0 * std::numbers::pi * hz / kSr * static_cast<double>(time + f)));
+        for (uint32_t f = 0; f < kBlock; ++f)
+          other[f] = static_cast<float>(0.25 * second * std::sin(2.0 * std::numbers::pi * hz / kSr * static_cast<double>(time + f)));
+        const float* ins[2] = {in.data(), other.data()};
         float* outs[2] = {l.data(), r.data()};
         {
           RtScope rt;
           DenormalGuard dg;
-          link->engine().process(engine::AudioBlock{ins, 1, outs, 2, kBlock, time});
+          link->engine().process(engine::AudioBlock{ins, 2, outs, 2, kBlock, time});
         }
-        if (keep) out.insert(out.end(), l.begin(), l.end());
+        if (keep) out.insert(out.end(), at == 0 ? l.begin() : r.begin(), at == 0 ? l.end() : r.end());
       }
     };
     run(100, false);
@@ -164,6 +168,60 @@ TEST_CASE("VS.5 playback: from one hard stroke to the next the bell is not heard
     for (size_t i = 0; i < is.size(); ++i)
       if (s.beatOf(i) > 1.0) most = std::max(most, std::fabs(is[i]));
     CHECK(most < 0.6);
+  }
+}
+
+TEST_CASE("VS.20 playback: a scribble is heard no louder than its brush") {
+  // To and fro with a thin brush: its bells overlap, and what they play adds up (22.7 dB for the 13 painted, before there was a limit).
+  std::mt19937 rng(3);
+  const auto any = [&](double a, double b) { return a + (b - a) * static_cast<double>(rng()) / 4294967296.0; };
+  const double size = any(4.0, 9.0), beatsPerPx = 32.0 / 1200.0, pxPerOctave = 600.0 / 9.97;
+  std::vector<std::pair<double, double>> way;
+  double x = 600.0, y = 400.0;
+  for (int k = 0; k < 160; ++k) {
+    way.emplace_back(x * beatsPerPx, 20.0 * std::exp2((600.0 - y) / pxPerOctave));
+    x = std::clamp(x + any(-40.0, 40.0), 200.0, 1200.0), y = std::clamp(y + any(-40.0, 40.0), 0.0, 600.0);
+  }
+  Strokes s;
+  s.paint(EqBrush{size * beatsPerPx * static_cast<double>(kPpq), size / pxPerOctave, 0.5, 13.0}, way);
+  const std::vector<double> is = s.level(1947.0, 18.0);
+  double most = 0.0, least = 0.0, at = 0.0;
+  for (size_t i = 0; i < is.size(); ++i) {
+    if (s.beatOf(i) < 1.0) continue;
+    if (is[i] > most) most = is[i], at = s.beatOf(i);
+    least = std::min(least, is[i]);
+  }
+  MESSAGE("a brush of +13 dB: " << most << " dB at the most, on beat " << at << "; " << least << " dB at the least");
+  CHECK(most > 11.0);
+  CHECK(most < 15.0);
+  CHECK(least > -0.5);
+}
+
+TEST_CASE("VS.20 playback: strokes on an EQ that is then switched to L/R or M/S are heard on both sides, as they were painted") {
+  const auto beat = static_cast<double>(kPpq);
+  for (const EqMode mode : {EqMode::LeftRight, EqMode::MidSide}) {
+    CAPTURE(static_cast<int>(mode));
+    Strokes s;
+    s.dispatch(SetTrackAudioInput{s.track, AudioInput{0, 2}});
+    s.paint(EqBrush{beat, 1.0, 1.0, -12.0}, {{3.0, 1000.0}});
+    const PaintEq eq = s.eq();
+    const auto split = ops::setEqMode(*s.store.current(), s.store.ids(), eq.id, mode);
+    REQUIRE_MESSAGE(split.ok(), (split.ok() ? std::string() : split.error().message));
+    s.dispatch(split->command);
+    for (const bool other : {false, true}) {  // left and right by themselves; the middle, and what is only at the sides
+      CAPTURE(other);
+      const std::vector<double> is = mode == EqMode::LeftRight ? s.level(1000.0, 5.0, other ? 0.0 : 1.0, other ? 1.0 : 0.0, other ? 1 : 0)
+                                                               : s.level(1000.0, 5.0, 1.0, other ? -1.0 : 1.0);
+      double worst = 0.0, deepest = 0.0;
+      for (size_t i = 0; i < is.size(); ++i) {
+        if (s.beatOf(i) < 1.0) continue;
+        worst = std::max(worst, std::fabs(is[i] - Strokes::should(eq, s.beatOf(i), 1000.0)));
+        deepest = std::min(deepest, is[i]);
+      }
+      MESSAGE(std::string(mode == EqMode::LeftRight ? (other ? "right" : "left") : (other ? "side" : "mid")) << ": " << deepest << " dB at the deepest, at most " << worst << " dB off");
+      CHECK(deepest < -10.0);
+      CHECK(worst < 0.5);
+    }
   }
 }
 
