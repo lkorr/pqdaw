@@ -801,7 +801,7 @@ Status setupLibraryPrefs(Shell& shell) {
   return Ok{};
 }
 
-// T6.4: the MIDI tab (three ports: one on, one off, one remembered but not connected).
+// T6.4: the MIDI tab (a keyboard, its second port: no notes, only controllers; one remembered but not connected).
 Status setupMidiPrefs(Shell& shell) {
   if (Status s = openAudioPrefs(shell, false); !s) return s;
   PreferencesWindow* w = openPreferencesWindow(shell.overlay());

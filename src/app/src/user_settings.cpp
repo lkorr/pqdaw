@@ -474,9 +474,9 @@ std::vector<MidiPortSetting> loadMidiSettings(const std::string& path) {  // T6.
     if (!v.is_object()) continue;
     const auto name = v.find("name");
     if (name == v.end() || !name->is_string() || name->get<std::string>().empty()) continue;
-    MidiPortSetting s;
-    s.name = name->get<std::string>();
-    if (const auto f = v.find("enabled"); f != v.end() && f->is_boolean()) s.enabled = f->get<bool>();
+    MidiPortSetting s = defaultMidiPort(name->get<std::string>());
+    if (const auto f = v.find("track"); f != v.end() && f->is_boolean()) s.track = f->get<bool>();
+    if (const auto f = v.find("remote"); f != v.end() && f->is_boolean()) s.remote = f->get<bool>();
     if (const auto f = v.find("bend"); f != v.end() && f->is_number() && f->get<double>() > 0.0 && f->get<double>() <= 96.0)
       s.bendSemitones = f->get<float>();
     if (const auto f = v.find("mpe"); f != v.end() && f->is_string()) {  // VP.10
@@ -492,7 +492,8 @@ Status saveMidiSettings(const std::string& path, const std::vector<MidiPortSetti
   json a = json::array();
   for (const MidiPortSetting& s : ports)
     a.push_back({{"name", s.name},
-                 {"enabled", s.enabled},
+                 {"track", s.track},
+                 {"remote", s.remote},
                  {"bend", s.bendSemitones},
                  {"mpe", s.mpe == views::MidiMpe::Off ? "off" : s.mpe == views::MidiMpe::On ? "on" : "auto"}});
   return saveSection(path, "midi", std::move(a), "inputs");

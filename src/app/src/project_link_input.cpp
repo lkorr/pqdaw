@@ -69,7 +69,9 @@ void eachMidi(const std::vector<doc::TrackPtr>& list, doc::TrackPath path, F& f)
 }  // namespace
 
 void ProjectLink::setLivePorts(std::vector<std::string> names, std::vector<float> bendSemitones,
-                               std::vector<engine::LiveMpe> mpe) {  // UI thread
+                               std::vector<engine::LiveMpe> mpe, uint32_t tracks, uint32_t remote) {  // UI thread
+  livePortTracks_ = tracks;
+  livePortRemote_ = remote;
   for (uint32_t i = 0; i < engine::kLivePorts; ++i) {
     std::string name = i < names.size() ? std::move(names[i]) : std::string();
     if (name != livePortNames_[i]) ++livePortSerial_[i];  // VP.10: another device: its MPE zones start again
@@ -79,6 +81,63 @@ void ProjectLink::setLivePorts(std::vector<std::string> names, std::vector<float
   }
   liveRouteKey_.clear();  // the port indices may mean other ports now
   publishLiveRoutes(*current_, true);
+}
+
+uint32_t ProjectLink::livePortsNamed(std::string_view name) const {  // UI thread (AQ.15)
+  auto named = [this](std::string_view n) {
+    uint32_t bits = 0;
+    for (uint32_t i = 0; i < engine::kLivePorts; ++i)
+      if (!livePortNames_[i].empty() && livePortNames_[i] == n) bits |= 1u << i;
+    return bits;
+  };
+  if (const uint32_t bits = named(name); bits != 0) return bits;
+  const size_t space = name.find_last_of(' ');
+  if (space == std::string_view::npos || name.find_first_not_of("0123456789", space + 1) != std::string_view::npos) return 0;
+  return named(name.substr(0, space));
+}
+
+std::string ProjectLink::describeLiveInput() const {  // UI thread (AQ.15)
+  std::string ports;
+  for (uint32_t i = 0; i < engine::kLivePorts; ++i) {
+    if (livePortNames_[i].empty()) continue;
+    const bool notes = (livePortTracks_ >> i) & 1u, controls = (livePortRemote_ >> i) & 1u;
+    ports += (ports.empty() ? "" : ", ") + ("\"" + livePortNames_[i] + "\"") +
+             (notes && controls ? " (notes, controllers)" : notes ? " (notes)" : " (controllers)");
+  }
+  std::string s = "- MIDI input: " + (ports.empty() ? std::string("no port open") : ports) + "\n";
+  struct Open {
+    uint32_t track;
+    engine::CapturedNote note;
+  };
+  std::vector<Open> held;
+  std::vector<engine::CapturedNote> notes;
+  for (const auto& [id, c] : capture_) {
+    if (!c.ring) continue;
+    notes.clear();
+    const uint64_t written = c.ring->written();
+    c.ring->read(written - std::min<uint64_t>(written, c.ring->capacity()), notes);
+    for (const engine::CapturedNote& n : notes)
+      if (n.endTime == engine::kCaptureOpen) held.push_back({id, n});
+  }
+  if (held.empty()) return s;
+  std::sort(held.begin(), held.end(), [](const Open& a, const Open& b) { return a.note.engineTime < b.note.engineTime; });
+  constexpr size_t kMost = 24;
+  s += "- live notes held (no note-off yet): " + std::to_string(held.size()) + "\n";
+  for (size_t i = 0; i < std::min(held.size(), kMost); ++i) {
+    const engine::RawMidi& m = held[i].note.raw;
+    const doc::Track* t = current_ ? doc::findTrackPtr(*current_, doc::TrackId{held[i].track}) : nullptr;
+    const bool keyboard = m.port == engine::kLiveKeyboard;
+    double hz = 0.0;
+    if (const auto e = liveCache_.find(held[i].track); e != liveCache_.end())
+      if (const auto& keys = keyboard ? e->second.keyboard : e->second.keys; m.d1 < keys.size()) hz = keys[m.d1].hz;
+    char b[160];
+    std::snprintf(b, sizeof b, " channel %d key %d velocity %d: %.2f Hz, for %.1f s, on track %u", (m.status & 0x0F) + 1, m.d1, m.d2, hz,
+                  static_cast<double>(engine_->liveInput().engineNow() - held[i].note.engineTime) / cfg_.sampleRate, held[i].track);
+    s += "  - " + (keyboard ? std::string("the computer keyboard") : m.port < engine::kLivePorts ? livePortNames_[m.port] : "?") + b +
+         (t != nullptr ? " \"" + t->name + "\"\n" : std::string(" (deleted)\n"));
+  }
+  if (held.size() > kMost) s += "  - (" + std::to_string(held.size() - kMost) + " more)\n";
+  return s;
 }
 
 Ticks ProjectLink::liveClipAt() const noexcept {  // UI thread (KB.2): as playhead() reports the transport
@@ -112,12 +171,11 @@ void ProjectLink::publishLiveRoutes(const doc::Project& p, bool force) {  // UI 
     if (m.midiIn.kind == doc::MidiInputKind::All) {
       sources = 1u << engine::kLiveKeyboard;
       for (uint32_t i = 0; i < engine::kLivePorts; ++i)
-        if (!livePortNames_[i].empty()) sources |= 1u << i;
+        if (!livePortNames_[i].empty()) sources |= livePortTracks_ & (1u << i);
     } else if (m.midiIn.port == doc::kComputerKeyboardPort) {
       sources = 1u << engine::kLiveKeyboard;
     } else {
-      for (uint32_t i = 0; i < engine::kLivePorts; ++i)
-        if (livePortNames_[i] == m.midiIn.port) sources |= 1u << i;
+      sources = livePortsNamed(m.midiIn.port) & livePortTracks_;
     }
     if (sources == 0) return;  // its port is not open
     const uint32_t slot = slotForTrack(t.id);
@@ -316,9 +374,11 @@ void ProjectLink::controlDescs(const doc::Project& p, std::vector<engine::LiveCo
   for (const doc::ControlMapping& m : doc::controlMappingsOf(p)) {
     const std::optional<ControlTarget> target = controlTarget(p, m);
     if (!target) continue;
-    uint32_t sources = 0;
-    for (uint32_t i = 0; i < engine::kLivePorts; ++i)
-      if (!livePortNames_[i].empty() && (m.port.empty() || livePortNames_[i] == m.port)) sources |= 1u << i;
+    uint32_t sources = m.port.empty() ? 0u : livePortsNamed(m.port);
+    if (m.port.empty())
+      for (uint32_t i = 0; i < engine::kLivePorts; ++i)
+        if (!livePortNames_[i].empty()) sources |= 1u << i;
+    sources &= livePortRemote_;
     const std::string id = std::to_string(static_cast<int>(m.target.kind)) + ":" + std::to_string(m.target.owner) + ":" +
                            std::to_string(m.target.target) + ":" + m.param + "|" + m.port + "|" + std::to_string(m.channel) +
                            ":" + std::to_string(static_cast<int>(m.source)) + ":" + std::to_string(m.number);
@@ -528,7 +588,8 @@ void ProjectLink::drainMidiNotes() {  // UI thread
         controlMsg = true;
         // CC 120 / 121 / 123 (sound off, reset, notes off) are channel messages, never a learned control.
         const bool channelMode = kind == 0xB0 && (m.d1 == 120 || m.d1 == 121 || m.d1 == 123);
-        if (midiLearn_.load(std::memory_order_relaxed) && ctx_ != nullptr && !channelMode) {
+        const bool remote = (livePortRemote_ >> p) & 1u;  // AQ.15
+        if (midiLearn_.load(std::memory_order_relaxed) && ctx_ != nullptr && !channelMode && remote) {
           views::ViewContext::LearnedControl lc;
           lc.port = livePortNames_[p];
           lc.channel = static_cast<uint8_t>((m.status & 0x0F) + 1);

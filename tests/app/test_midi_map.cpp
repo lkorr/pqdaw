@@ -390,6 +390,37 @@ TEST_CASE("MM.1 MIDI Learn once: one controller message maps the param outside M
   CHECK(doc::controlMappingsOf(*a.ctx->doc()).size() == 1);
 }
 
+TEST_CASE("AQ.15 MIDI Map: a mapping finds its device when the port's number changed; Remote off neither moves nor learns") {
+  MapApp a;
+  doc::ControlMapping m;
+  m.target = a.ref();
+  m.param = a.control.name;
+  m.port = "Ctl 3";
+  m.source = doc::ControlSourceKind::Cc;
+  m.number = 21;
+  m.takeover = doc::ControlTakeover::None;
+  REQUIRE(a.ctx->store().dispatch(doc::SetControlMapping{m}).ok());
+  a.frame();
+  CHECK(a.link->controlMappingsRouted() == 1);
+  a.send(midi(0xB0, 21, 127));
+  a.block();
+  a.link->drainMidiNotes();
+  CHECK(a.position() == doctest::Approx(1.0));
+  a.link->setLivePorts({"Ctl"}, {2.0f}, {}, 1u, 0u);  // Track on, Remote off
+  a.send(midi(0xB0, 21, 0));
+  a.block();
+  a.link->drainMidiNotes();
+  CHECK(a.position() == doctest::Approx(1.0));
+  const doc::ParamRef pan = doc::ParamRef::track(doc::ParamKind::TrackPan, a.track);
+  a.ctx->learnOnce(views::ViewContext::MidiMapTarget{pan, {}});
+  a.learn(midi(0xE0, 0, 64));
+  CHECK(doc::findControlMapping(*a.ctx->doc(), pan) == nullptr);
+  CHECK(a.ctx->learningOnce());
+  a.link->setLivePorts({"Ctl"}, {2.0f}, {}, 0u, 1u);  // Track off, Remote on
+  a.learn(midi(0xE0, 0, 64));
+  CHECK(doc::findControlMapping(*a.ctx->doc(), pan) != nullptr);
+}
+
 // ---- MM.2: the Tuning block, the tunings panel and the groove controls, end to end ----------------------------------
 // Each surface by real dispatch on the shell: a right-click → MIDI Learn (outside the mode; Esc cancels one) or Ctrl+M +
 // a click (the pick: nothing moves), a controller message through the link's feed (the learn), then a CC through the

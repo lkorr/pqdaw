@@ -109,8 +109,9 @@
 // ---- Live input (T6.4; src/app/src/project_link_input.cpp) ---------------------------------------------------------
 // The link owns the live input's producer rings (engine::LivePorts: the MIDI service pushes into them; every engine the
 // link makes consumes them) and builds the engine's LiveRouteImage from the document: every MIDI track that listens
-// (Monitor In, or Auto while armed) and has an event slot gets its sources (MidiInput All = every open port and the
-// computer keyboard; Port = that port by name, doc::kComputerKeyboardPort = the keyboard), its channel, and its pitch
+// (Monitor In, or Auto while armed) and has an event slot gets its sources (MidiInput All = every open port whose notes
+// may reach the tracks (setLivePorts: `tracks`) and the computer keyboard; Port = that port by name (livePortsNamed),
+// doc::kComputerKeyboardPort = the keyboard), its channel, and its pitch
 // tables — doc::buildInputPitchMap (resolved in the node table's definition, as lowerTrack resolves drawn notes) lowered
 // to engine::LivePitch exactly as lowerTrack lowers a drawn note (node index, Degree / Reference), the keyboard's table
 // from InputPitchMap::pitchForDegree. KB.2: a track's tables play in the tuning of its live clip (doc::liveClip: the
@@ -769,9 +770,19 @@ public:
 
   // ---- Live input (T6.4; see the file comment) ----
   // UI thread: the MIDI service's open ports (index = engine::LivePorts port, at most kLivePorts; "" = unused) and
-  // their pitch-bend ranges in semitones (0: 2) and (VP.10) MPE modes (missing: Auto). The routes are rebuilt.
+  // their pitch-bend ranges in semitones (0: 2) and (VP.10) MPE modes (missing: Auto). AQ.15 (bit i: port i): `tracks` the
+  // ports whose notes reach the tracks that listen, `remote` those whose controllers move what they are mapped to and can
+  // be learned (Preferences → MIDI "Track", "Remote"). The routes are rebuilt.
   void setLivePorts(std::vector<std::string> names, std::vector<float> bendSemitones,
-                    std::vector<engine::LiveMpe> mpe = {});
+                    std::vector<engine::LiveMpe> mpe = {}, uint32_t tracks = ~0u, uint32_t remote = ~0u);
+  // AQ.15: the open ports a project means by a port's name (bit i: port i). The one of that name; if none has it, the one
+  // that has it without the number at its end: that number only tells equal devices apart (midi_input.h
+  // uniquePortNames), and which of them has which depends on what else is plugged in.
+  uint32_t livePortsNamed(std::string_view name) const;
+  // AQ.15: for a bug report: the open ports with what they do, and the notes held now (a note-on that no note-off
+  // followed), with the port, channel and key they came from, their track and for how long. From the tracks' capture
+  // rings: nothing is asked of the audio thread.
+  std::string describeLiveInput() const;
   const std::shared_ptr<engine::LivePorts>& livePorts() const noexcept { return livePorts_; }
   // The tracks the last published route image listens with (tests).
   uint32_t liveRouteTracks() const noexcept { return liveTracks_; }
@@ -1364,6 +1375,7 @@ private:
   std::array<float, engine::kLiveSources> liveBend_{};
   std::array<engine::LiveMpe, engine::kLiveSources> liveMpe_{};  // VP.10
   std::array<uint32_t, engine::kLiveSources> livePortSerial_{};  // VP.10: bumped when an index gets another port
+  uint32_t livePortTracks_ = ~0u, livePortRemote_ = ~0u;         // AQ.15: setLivePorts' `tracks`, `remote`
   struct LiveCacheEntry {
     const void* def = nullptr;    // the effective TuningDef (keeps its address: `from` holds it)
     const void* table = nullptr;  // the node table entry its static Hz resolve in (null: none)
