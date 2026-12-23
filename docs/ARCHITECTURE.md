@@ -1220,6 +1220,26 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   and no press outside it): times, range and contrast, the stereo image's own. The highlight (VS.3): `HighlightTool` (the
   gesture, one per pane), `HighlightShape` (a loop or a box in x × rows), `HighlightMeasure` (each source's share, spread
   over frames), `HighlightReadout` (the card, over both panes).
+- **Drawing on an EQ (VS.4 / VS.4b: `pq/document/paint_eq.h`, `tool_strip.h`, `eq_lines.h`, `row_gain.h`, `eq_shape.h`,
+  `source_eq.h`)**: the Visualizer is the big window of the ordinary EQ. *Whose* (`paintedOn`): what is shown, a track's, a
+  group's when exactly its members are, the master's when everything is. *Which* (`doc::PaintTarget`): the one it was opened
+  from (`openVisualizer`) or that was picked in the strip, else the last plain EQ at the end of that chain, else a new one there
+  (on the master before a limiter that ends it). Nothing marks it; a still band is a line, a band with lanes the brush's strokes
+  (VS.5). `ops::paintBands` makes or finds the EQ and edits any number of bands in one step, as knobs also while automation is
+  recorded (`ViewContext::NoTouch`). *The picture follows without playing*: a source is drawn as its print × (what its EQs do
+  now / what they did when it was printed), `PrintPicture::Source::now` / `then`, `RowGain`s: power per row over a stretch of
+  ticks, from the engine's own filter design; what is the same in both cancels out (`GainRatio`), and `differs` limits an edit
+  to the columns it changes. The tracks are tapped before the group's and the master's devices, so those EQs are in no print:
+  `PrintPicture::setAll` applies them once per column to the mixed colours, whatever the number of sources. An edit of EQs
+  alone does not outdate a print (`RevisionTracker::takePaintOnly`: `doc::withoutPaintEqs` of both documents is the same). It
+  gets a new revision for what is printed from now on, and `VisualizerSource::paint` lists what every revision was heard
+  through, for `VisualizerService::kPaintStates` states under which something was printed; older prints are outdated. From such
+  an edit until it has landed the track is printed *loosely* (`kLooseRevision`: drawn as heard, outdated, replaced by the next
+  print, never over one whose EQ is known). *Not known* are, part by part, a band with a cable or an odd lane, an Output or Mix
+  that something moves (`PaintBand::known`, …): they stay as they were heard, the rest is predicted. *An estimate* is an EQ with
+  something after it that answers to level (`EqPlace::Under`): its edits outdate the prints, which are drawn with it all the
+  same until they are played. The highlight's shares and the box at the pointer go through the same gains; the stereo image
+  shows what was heard.
 - **Widget-owned textures (TX.spectrogram, `pq/ui/texture_pool.h`)**: `Renderer::images()` is a `TexturePool` (`SceneTextures::images`, `PaintResources::images`, `FacePainter::setImages` / `images()`; null without a GPU) through which a widget or face creates an RGBA8 texture, updates rects of it (`Renderer::updateTexture`: staged now, on the GPU before the next frame's draws; a one-texel-wide column is a rect of w = 1 with rowPitch 4) and destroys it, while painting. The renderer detaches the pool when it goes (calls become no-ops), so a face may outlive it (it holds the pool through `share()`). The canvas and the FaceDisplay pass it to the faces' painters.
 
 ### Analytic responses (EQ.2: `pq/graph/response_rule.h`, `pq/graph/response.h`, `pq/graph/control_eval.h`, `pq/document/group_response.h`; docs/plans/EQ.md "Analytic responses"; DY.3 static transfer)

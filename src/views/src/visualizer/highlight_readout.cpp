@@ -21,8 +21,8 @@ using dsp::PrintStore;
 namespace {
 
 // logical px
-constexpr float kCardW = 272.0f, kPad = 10.0f, kTitleH = 18.0f, kLineH = 15.0f, kRowH = 18.0f, kGapY = 5.0f, kSwatch = 9.0f;
-constexpr float kNameX = 16.0f, kNameW = 86.0f, kLongNameW = 146.0f, kNameGap = 6.0f, kPercentW = 40.0f, kBelowW = 50.0f, kBarH = 6.0f, kBeside = 10.0f;
+constexpr float kCardW = 300.0f, kPad = 10.0f, kTitleH = 18.0f, kLineH = 15.0f, kRowH = 18.0f, kGapY = 5.0f, kSwatch = 9.0f;
+constexpr float kNameX = 16.0f, kNameW = 86.0f, kLongNameW = 146.0f, kNameGap = 6.0f, kPercentW = 40.0f, kBelowW = 50.0f, kEqW = 28.0f, kBarH = 6.0f, kBeside = 10.0f;
 constexpr Rgba kBack = rgba(18, 20, 26, 240), kEdge = rgba(255, 255, 255, 40), kInk = rgba(255, 255, 255, 235), kSoft = rgba(255, 255, 255, 165), kFaint = rgba(255, 255, 255, 90);
 constexpr Rgba kWarn = rgba(240, 180, 70, 255);
 constexpr const char* kDash = " \xE2\x80\x93 ";
@@ -93,11 +93,6 @@ HighlightReadout::HighlightReadout(ViewContext& ctx, VisualizerPort& port, Stere
     : Control("highlight"), ctx_(ctx), stereo_(stereo), print_(print), songTool_(0.0, 1e18), stereoTool_(-1.0, 1.0), measure_(port) {
   setLayout(LayoutKind::Custom);
   setKeepsFocus(true);  // (Esc belongs to the picture under it)
-  setInfo("Highlight",
-          "Which tracks the highlighted sound comes from. The percentage is a track's share of the sound's energy in there, so turning down "
-          "the first track helps most; the dB say how far each is below it. Measured before the master track's own devices. Point at a row to see that "
-          "track alone lit; click it to select the track and show only it, click again for all. Drag inside the highlight to move it. Esc, "
-          "or a click beside it, takes it away.");
   songTool_.onStart = [this] { touch(On::Song); };
   stereoTool_.onStart = [this] { touch(On::Stereo); };
   songTool_.onShape = [this] { shapeChanged(On::Song); };
@@ -168,6 +163,20 @@ void HighlightReadout::setSources(std::vector<Source> sources, doc::TrackId only
   }
   if (measure_.setSources(std::move(measured), others)) wantNumbers(true);
   write();
+}
+
+void HighlightReadout::setGains(std::span<const PrintPicture::Source> sources, RowGainPtr all) {
+  if (measure_.setGains(sources, std::move(all))) wantNumbers(true);
+}
+
+InfoText HighlightReadout::info() const {
+  if (hoverEq_)
+    return {"EQ", "Shows this track alone with the EQ Line tool in hand: a click in the spectrogram cuts or boosts there. The highlight stays where it is."};
+  return {"Highlight",
+          "Which tracks the highlighted sound comes from. The percentage is a track's share of the sound's energy in there, so turning down "
+          "the first track helps most; the dB say how far each is below it. Counted through the EQs as they are now, but before all else on the "
+          "master track. Point at a row to see that track alone lit; click it to select the track and show only it, click again for all. "
+          "EQ on a row draws on that track's EQ. Drag inside the highlight to move it. Esc, or a click beside it, takes it away."};
 }
 
 // ---- the highlights --------------------------------------------------------------------------------------------------------
@@ -451,13 +460,20 @@ IRect HighlightReadout::rowRect(size_t i) const noexcept {
   return {card_.x + 1, card_.y + px(kPad) - px(1.0f) + px(kTitleH) + px(kLineH) + px(kGapY) + static_cast<int32_t>(i) * px(kRowH), card_.w - 2, px(kRowH)};
 }
 
+IRect HighlightReadout::eqRect(size_t i) const noexcept {
+  const IRect r = rowRect(i);
+  const int32_t h = std::min(r.h, px(15.0f));
+  return {card_.right() - px(kPad) - px(kEqW - 6.0f), r.y + (r.h - h) / 2, px(kEqW - 6.0f), h};
+}
+
 int HighlightReadout::hit(Vec2 p) const noexcept {
   for (size_t i = 0; i < rows_.size(); ++i)
     if (rows_[i].source >= 0 && rowRect(i).contains(p)) return static_cast<int>(i);
   return -1;
 }
 
-void HighlightReadout::hover(int row) {
+void HighlightReadout::hover(int row, bool eq) {
+  if (std::exchange(hoverEq_, eq && row >= 0) != hoverEq_) damageCard();
   if (row == hover_) return;
   hover_ = row;
   damageCard();
@@ -479,11 +495,15 @@ bool HighlightReadout::onPointer(const PointerEvent& e) {
   }
   if (e.type == PointerType::Down && e.button == PointerButton::Middle) return false;  // (panBegin)
   if (e.type == PointerType::Move) {
-    hover(hit(e.pos));
+    const int i = hit(e.pos);
+    hover(i, i >= 0 && eqRect(static_cast<size_t>(i)).contains(e.pos));
     return true;
   }
   if (e.type == PointerType::Down && e.button == PointerButton::Left)
-    if (const int i = hit(e.pos); i >= 0 && e.clickCount < 2 && onPick) onPick(sources_[static_cast<size_t>(rows_[static_cast<size_t>(i)].source)].track);
+    if (const int i = hit(e.pos); i >= 0 && e.clickCount < 2) {
+      const auto& to = eqRect(static_cast<size_t>(i)).contains(e.pos) ? onEq : onPick;
+      if (to) to(sources_[static_cast<size_t>(rows_[static_cast<size_t>(i)].source)].track);
+    }
   return true;  // (nothing under the card gets a press)
 }
 
@@ -513,7 +533,13 @@ void HighlightReadout::paint(PaintContext& ctx) {
     const Rgba ink = off ? kSoft : kInk;
     const int32_t q = px(kSwatch), x = r.x + pad;
     if (s != nullptr) dl.addRectFilled(IRect{x, at.y + (at.h - q) / 2, q, q}.toRect(), colour);
-    const int32_t nameX = x + px(kNameX), percentR = right - px(kBelowW), barX = nameX + nameW_, barR = percentR - px(kPercentW);
+    const int32_t nameX = x + px(kNameX), percentR = right - px(kEqW) - px(kBelowW), barX = nameX + nameW_, barR = percentR - px(kPercentW);
+    if (s != nullptr) {
+      const IRect eq = eqRect(i);
+      const bool on = hovered && hoverEq_;
+      paint::box(dl, eq, static_cast<float>(px(3.0f)), rgba(255, 255, 255, on ? 60 : hovered ? 34 : 16), rgba(255, 255, 255, on ? 90 : 36));
+      paint::text(ctx, f.small, eq, "EQ", on ? kInk : kSoft, TextAlign::Center);
+    }
     paint::text(ctx, f.small, {nameX, at.y, nameW_ - px(kNameGap), at.h}, row.name, ink, TextAlign::Left);
     if (barR > barX) {
       const int32_t h = px(kBarH), top = at.y + (at.h - h) / 2;
@@ -522,7 +548,7 @@ void HighlightReadout::paint(PaintContext& ctx) {
       dl.addRectFilled({static_cast<float>(barX), static_cast<float>(top), static_cast<float>(barX) + w, static_cast<float>(top + h)}, colour);
     }
     paint::text(ctx, f.numeric, {barR, at.y, percentR - barR, at.h}, row.percent, ink, TextAlign::Right);
-    paint::text(ctx, f.numeric, {percentR, at.y, right - percentR, at.h}, row.below, kSoft, TextAlign::Right);
+    paint::text(ctx, f.numeric, {percentR, at.y, px(kBelowW), at.h}, row.below, kSoft, TextAlign::Right);
   }
   if (!rows_.empty()) y += px(kGapY) + static_cast<int32_t>(rows_.size()) * px(kRowH);
   if (!lines_.empty()) y += px(kGapY);

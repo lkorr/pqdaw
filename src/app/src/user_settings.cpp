@@ -278,6 +278,7 @@ views::ViewPrefs loadViewPrefs(const std::string& path) {
     number("x", prefs.visualizerX, 16000.0f), number("y", prefs.visualizerY, 16000.0f);
     number("w", prefs.visualizerW, 16000.0f), number("h", prefs.visualizerH, 16000.0f);
     number("split", prefs.visualizerSplit, 16000.0f);
+    number("lineDb", prefs.visualizerLineDb, 24.0f), number("lineWidth", prefs.visualizerLineWidth, 5.0f);  // VS.4 (the strip keeps them in its ranges)
     if (const auto b = f->find("stereo"); b != f->end() && b->is_boolean()) prefs.visualizerStereo = b->get<bool>();
     if (const auto b = f->find("spectrogram"); b != f->end() && b->is_boolean()) prefs.visualizerSpectrogram = b->get<bool>();
     if (const auto r = f->find("response"); r != f->end() && r->is_object()) {  // VS.3 (the pane keeps them in its options' ranges)
@@ -368,7 +369,8 @@ Status saveViewPrefs(const std::string& path, const views::ViewPrefs& prefs) {
                            {"split", prefs.visualizerSplit}, {"stereo", prefs.visualizerStereo}, {"spectrogram", prefs.visualizerSpectrogram},
                            {"response", {{"attack", prefs.visualizerResponse.attackMs}, {"release", prefs.visualizerResponse.releaseMs}, {"width", prefs.visualizerResponse.widthMs},
                                          {"floor", prefs.visualizerResponse.floorDb}, {"ceiling", prefs.visualizerResponse.ceilDb}, {"contrast", prefs.visualizerResponse.contrast},
-                                         {"hold", prefs.visualizerResponse.hold}}}};
+                                         {"hold", prefs.visualizerResponse.hold}}},
+                           {"lineDb", prefs.visualizerLineDb}, {"lineWidth", prefs.visualizerLineWidth}};  // VS.4
   return saveSection(path, "views", std::move(v));
 }
 

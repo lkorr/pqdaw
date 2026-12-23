@@ -9,8 +9,9 @@
 //   chroma       the darker, the more: scaling a colour to black takes its chroma too, and every quiet source turned the
 //                same brown-grey (kVivid)
 //   layer        a source's levels in the column, times its gain per row, in its colour per 8 rows. The gain is a pointer
-//                per source AND column: what dims a source while another name is hovered goes through it, and VS.4's EQ is
-//                nothing but another table here (the response of the bands at that column, as power).
+//                per source AND column: what dims a source while another name is hovered goes through it, and what its paint EQ
+//                does now and did not do when the column was printed (VS.4: row_gain.h, PrintPicture). A cell nothing was
+//                printed in stays dark whatever the gain.
 // Premultiplied RGBA8 out, one texel per row, the lowest frequency first. What cannot be seen costs next to nothing: rows
 // are taken 8 at a time, and a source 16 dB under the strongest one in all 8 of them is left out (it could change neither
 // the hue nor, by more than 0.1 dB, the brightness).
@@ -44,11 +45,21 @@ struct PrintLayer {
   const uint8_t* levels = nullptr;  // PrintStore bytes, kRows of them (never null: kNoLevels)
   const float* gain = nullptr;      // power factors, kRows
   const float* colour = nullptr;    // red, green, blue, 0 for each group of 8 rows; 0 … 255 at full brightness
-  int8_t gainLo = 0, gainHi = 0;    // what `gain` lies between, in steps of 0.5 dB (decides what is left out)
+  int8_t gainLo = 0, gainHi = 0;    // what `gain` lies between, in steps of 0.5 dB (decides what is left out), ±127 at most
 };
 extern const uint8_t kNoLevels[kRows];
 
 // At most 64 layers. Returns how many source × 8-row cells it took (what the work is measured in).
 uint32_t composeColumn(const PrintLayer* layers, uint32_t count, uint32_t* texels) noexcept;
+
+// VS.4b: the same in two steps, for what is done to all sources TOGETHER after they were printed (the master's EQ): it changes
+// how bright a cell is, never its colour, so while it changes only the second step runs again, whatever the number of sources.
+//   mix      per cell the total power (`levels`, log2 in steps of 0.003 dB; 0: nothing was printed there, and nothing makes
+//            something out of it) and the sources' colour before brightness and chroma (`colours`, RGB8). Nothing is left out
+//            because it cannot be seen: it may be raised.
+//   light    the texels, `all` being the power factor of each row (null: 1)
+// A mixed column lit with null is composeColumn's, to a step or two of rounding.
+uint32_t mixColumn(const PrintLayer* layers, uint32_t count, uint16_t* levels, uint32_t* colours) noexcept;
+void lightColumn(const uint16_t* levels, const uint32_t* colours, const float* all, uint32_t* texels) noexcept;
 
 }  // namespace pq::views::visualizer

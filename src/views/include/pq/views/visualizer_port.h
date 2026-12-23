@@ -8,14 +8,29 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <span>
 #include <string>
+#include <vector>
 
 #include "pq/document/ids.h"
 #include "pq/dsp/print_store.h"
 #include "pq/dsp/source_analyzer.h"
 
+namespace pq::doc {
+struct PaintEq;
+}
+
 namespace pq::views {
+
+// VS.4: a track's EQs (pq/document/paint_eq.h paintEqs) as they were in what is printed at `revision` and after it, up to the
+// next entry's. The window draws a print × (an EQ as it is now / as it was then), so an edit of one is seen without playing.
+// One that did not change from one entry to the next is the same object in both.
+struct PaintState {
+  uint32_t revision = 0;
+  std::vector<std::shared_ptr<const doc::PaintEq>> eqs;
+};
+using PaintLog = std::vector<PaintState>;  // rising
 
 struct VisualizerSource {
   uint32_t source = 0;      // its number in the PrintStore, the same as long as the track lives
@@ -26,7 +41,9 @@ struct VisualizerSource {
   bool group = false;
   bool isReturn = false;
   bool sounds = true;       // it has been heard since it was last edited, or may be (a return without sends: false)
-  uint32_t revision = 1;    // its track's edits: what is printed now carries it, what carries less is outdated
+  uint32_t revision = 1;    // its track's edits: what was printed at a lower one is outdated (what is printed now carries it,
+                            // or a higher one: the edits since changed only EQs whose doing is known exactly)
+  std::shared_ptr<const PaintLog> paint;  // null: not known, nothing is made of its EQs
 };
 
 class VisualizerPort {

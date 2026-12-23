@@ -112,7 +112,8 @@ public:
   // `column` was the song's ticks [tick0, tick1) (PrintClock::spans of its frames). Spans that follow each other fill the
   // grid; anything else (a loop, a jump, a start) finishes the open grid column with what it has: a column heard for less
   // than half its length replaces an older print of it only if that is outdated. Before the song's start: nothing.
-  void write(uint32_t source, double tick0, double tick1, uint32_t revision, const SourceColumn& column);
+  // `keep` > 0 (VS.4b): it only fills in: a column that was printed at `keep` or later stays as it is.
+  void write(uint32_t source, double tick0, double tick1, uint32_t revision, const SourceColumn& column, uint32_t keep = 0);
   // Playback stopped, or the source's stream ends: the open column and the coarse levels are brought up to date (else they
   // are as the columns complete them: a level's column every 4, 16, 64). Costs nothing when there is nothing open.
   void flush(uint32_t source);
@@ -213,6 +214,7 @@ private:
     double end = 0.0;        // the song tick the last span reached
     double covered = 0.0;    // ticks of the column heard
     uint32_t revision = 0;
+    uint32_t keep = 0;       // the highest `keep` of what is in it
     bool sound = false;      // the sums hold something
     alignas(32) std::array<float, kRows> power{}, side{};
     alignas(32) std::array<float, kWidthCells> width{}, weight{};
