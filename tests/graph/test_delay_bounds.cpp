@@ -992,3 +992,58 @@ TEST_CASE("run-time bounds: an FDN of taps with per-lane times from one Size kno
   CHECK(loopSubs(s) == std::vector<uint32_t>{kNoCap});
   CHECK(kernels(s, dsp::Atom::DelayReadLinear) == 4);
 }
+
+TEST_CASE("BR22.I delay lines: each lane's ring is as long as its own time can get, never longer than max") {
+  // The state entries of the lines, by channel.
+  auto frames = [](const Built& b) {
+    std::vector<uint32_t> f;
+    for (const StateEntry& e : b.sched.schedule.state.entries)
+      if (e.tag.kernel == static_cast<uint16_t>(dsp::Atom::DelayWhole)) {
+        if (f.size() <= e.channel) f.resize(e.channel + 1u);
+        f[e.channel] = e.init.maxDelayFrames;
+        CHECK(e.tag.extra == e.init.maxDelayFrames);
+      }
+    return f;
+  };
+  Built b;
+  build(b, R"(patch P {
+  in x : audio
+  param size = 1 [0..2]
+  out y : audio ch(4)
+  y = delay_whole(x, (30ms, 12ms, 700ms, 1ms) * size, 1s)
+}
+)");
+  const std::vector<uint32_t> f = frames(b);
+  REQUIRE(f.size() == 4);
+  // (The times are float products: up to one frame above the exact one.)
+  const double want[] = {0.060, 0.024, 1.0, 0.002};
+  for (uint32_t ch = 0; ch < 4; ++ch) {
+    CAPTURE(ch);
+    CHECK(f[ch] >= static_cast<uint32_t>(want[ch] * 48000.0));
+    CHECK(f[ch] <= static_cast<uint32_t>(want[ch] * 48000.0) + 1);
+  }
+  Built k;  // 990 ms of 1 s: the same ring (65536 frames), so `max` stays and with it the state's tag
+  build(k, R"(patch P {
+  in x : audio
+  param size = 1 [0..1]
+  out y : audio ch(2)
+  y = delay_whole(x, (990ms, 10ms) * size, 1s)
+}
+)");
+  const std::vector<uint32_t> h = frames(k);
+  REQUIRE(h.size() == 2);
+  CHECK(h[0] == 48000);
+  CHECK(h[1] <= 481);
+  Built u;  // a time nothing bounds, and a literal one: max
+  build(u, R"(patch P {
+  in x : audio
+  in t : audio
+  out y : audio ch(2)
+  y = delay_whole(x, (t, 10ms), 1s)
+}
+)");
+  const std::vector<uint32_t> g = frames(u);
+  REQUIRE(g.size() == 2);
+  CHECK(g[0] == 48000);
+  CHECK(g[1] == 48000);  // (one known value keeps max: an edit of the literal keeps the line's contents)
+}
