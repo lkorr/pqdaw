@@ -1105,7 +1105,17 @@ void ArrangementAutomation::release() {
         });
       return;
     case DragKind::Range:
-      if (selRange_ && selRange_->end <= selRange_->start && selPoints_.empty()) clearSelection();  // a click
+      if (selRange_ && selRange_->end <= selRange_->start && selPoints_.empty()) {  // a click
+        clearSelection();
+        // BR23.A: over the clips it leaves the insert marker there, as a click on the lane out of automation mode does:
+        // Ctrl+E cuts the clip at the click, Ctrl+V pastes there.
+        if (d.band.overClips) {
+          ArrangementView::Selection s;
+          s.tracks = {d.band.track};
+          s.time = TickRange{d.anchor, d.anchor};
+          view_.setSelection(std::move(s), false);
+        }
+      }
       return;
     case DragKind::Draw: {
       const AutomationBand band = d.band;

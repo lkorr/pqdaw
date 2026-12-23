@@ -1499,3 +1499,22 @@ TEST_CASE("GL.6 arrangement: inside a track's groove section the snap grid is it
     if (c.id == ref.clip) now = c.start();
   CHECK(now == start + kBar / 7);
 }
+
+// BR23.A (ticket 2026-12-22_17-08-03): the click on a groove selects its bars, and Ctrl+E still cuts at the click.
+TEST_CASE("groove mode (BR23.A): Ctrl+E after a click on a groove cuts the MIDI clip there, one undo step") {
+  Fixture f;
+  const doc::TrackId bass = f.trackId("Bass");
+  f.add(bass, 0, 8 * kBar, doc::grooveSwing(doc::grooveDivide(kQ, 2), 1.0 / 3.0));
+  f.arr->setGrooveMode(true);
+  f.d.step();
+  const size_t h0 = f.history(), n0 = doc::findTrackPtr(*f.ctx.doc(), bass)->clips.size();
+  f.d.click({f.arr->xOfTick(static_cast<double>(2 * kBar) + 0.1 * kQ), f.bodyY("Bass")});
+  f.d.step();
+  CHECK(f.arr->selection().range);  // the groove's bars, as before
+  CHECK(f.d.press("Ctrl+E") != KeyResult::Unhandled);  // (the window has the keys, and hands it on)
+  CHECK(f.history() == h0 + 1);
+  const doc::Track& t = *doc::findTrackPtr(*f.ctx.doc(), bass);
+  REQUIRE(t.clips.size() == n0 + 1);
+  CHECK(t.clips[0].end() == 2 * kBar);
+  CHECK(t.clips[1].start() == 2 * kBar);
+}

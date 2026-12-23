@@ -902,12 +902,14 @@ void GrooveWindow::onMode(int32_t mode, groove::GrooveCircle::Gesture g) {
 
 bool GrooveWindow::onKey(const KeyEvent& e) {
   if (e.down && e.key == key::kEscape && (curve_->cancelDrag() || envelope_->cancelDrag())) return true;
-  // The arrangement's groove keys, with the focus here (Ctrl+C, X, V; Delete).
+  // The arrangement's groove keys, with the focus here (Ctrl+C, X, V; Delete), and Ctrl+E (BR23.A: the click that
+  // opened the window placed the marker it cuts at).
   if (e.down) {
     const uint32_t chord = e.mods & mod::kChordMask;
     const char* id = chord == mod::kCtrl && e.key == 'c'   ? "arrangement.copy"
                      : chord == mod::kCtrl && e.key == 'x' ? "arrangement.cut"
                      : chord == mod::kCtrl && e.key == 'v' ? "arrangement.paste"
+                     : chord == mod::kCtrl && e.key == 'e' ? "arrangement.split"
                      : chord == mod::kNone && e.key == key::kDelete ? "arrangement.delete"
                                                                     : nullptr;
     if (id != nullptr) {

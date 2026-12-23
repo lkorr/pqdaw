@@ -1673,9 +1673,11 @@ bool Editor::duplicateSelection() {
 bool Editor::splitSelection() {
   if (!sel_.time) return false;
   std::vector<Ticks> at;
-  if (sel_.range && sel_.time->end > sel_.time->start) at = {sel_.time->start, sel_.time->end};
+  // The clicked place first: a click in a clip's body (BR17.C) or on a groove in groove mode (BR23.A) selects a span
+  // around the marker, but the cut goes where the click was. A range drag has no marker: cut at its edges.
+  if (sel_.insert) at = {*sel_.insert};
+  else if (sel_.range && sel_.time->end > sel_.time->start) at = {sel_.time->start, sel_.time->end};
   else if (sel_.time->end == sel_.time->start) at = {sel_.time->start};
-  else if (sel_.insert) at = {*sel_.insert};  // BR17.C: a click in a clip's body: cut there
   else return false;  // whole clips selected: nothing to cut at (Live)
   const doc::Project& p = *ctx_.doc();
   std::vector<doc::ClipRef> clips;
