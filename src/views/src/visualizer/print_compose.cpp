@@ -21,6 +21,7 @@ constexpr float kUnseenDb = kFloorDb - 4.4f * kTiltDb - 6.0f;
 struct Tables {
   alignas(32) float lo[8], mid[8], hi[8];   // a level byte's power as a product: bits 0–2, 3–5, 6–7
   alignas(32) float scale[kRows], base[kRows];  // brightness = log2(power) · scale[row] + base[row]
+  alignas(32) float rise[kRows];                // height = that, not cut off, · rise[row]
   uint8_t unseen;                           // the highest byte that is not seen
   Tables() {
     using S = dsp::PrintStore;
@@ -33,6 +34,7 @@ struct Tables {
       const float hz = dsp::sourceRowHz(static_cast<float>(r) + 0.5f), floor = floorDbAt(hz);
       scale[r] = kDbPerOct / (kCeilDb - floor);
       base[r] = (kTiltDb * std::log2(hz / 1000.0f) - floor) / (kCeilDb - floor);
+      rise[r] = 65535.0f * (kCeilDb - floor) / (kPeakDb - floor);
     }
     unseen = static_cast<uint8_t>(std::clamp((kUnseenDb - S::kDbFloor) / S::kDbStep + 1.0f, 0.0f, 255.0f));
   }
@@ -132,8 +134,8 @@ __forceinline uint32_t eachRows(const PrintLayer* layers, uint32_t count, Put&& 
   return taken;
 }
 
-// The texels of 8 cells from row r on: log2 of their power, and their colour.
-__forceinline __m256i lit(const Tables& t, uint32_t r, __m256 level, __m256 red, __m256 green, __m256 blue) noexcept {
+// The texels of 8 cells from row r on: log2 of their power, and their colour. Their heights too, if asked for.
+__forceinline __m256i lit(const Tables& t, uint32_t r, __m256 level, __m256 red, __m256 green, __m256 blue, uint16_t* heights) noexcept {
   const __m256 zero = _mm256_setzero_ps(), one = _mm256_set1_ps(1.0f), full = _mm256_set1_ps(255.0f);
   const __m256 bend = _mm256_set1_ps(0.62f), straight = _mm256_set1_ps(0.38f);
   const __m256 knee = _mm256_set1_ps(0.80f), hot = _mm256_set1_ps(1.9f), vivid = _mm256_set1_ps(kVivid);
@@ -141,6 +143,10 @@ __forceinline __m256i lit(const Tables& t, uint32_t r, __m256 level, __m256 red,
   // Brightness: 0 at the floor, 1 at the ceiling, bent so that the quiet stays dark; over the knee the colour goes on
   // to its lightest, channel by channel.
   __m256 b = _mm256_fmadd_ps(level, _mm256_load_ps(t.scale + r), _mm256_load_ps(t.base + r));
+  if (heights != nullptr) {
+    const __m256i h = _mm256_cvtps_epi32(_mm256_min_ps(_mm256_max_ps(_mm256_mul_ps(b, _mm256_load_ps(t.rise + r)), zero), _mm256_set1_ps(65535.0f)));
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(heights + r), _mm_packus_epi32(_mm256_castsi256_si128(h), _mm256_extracti128_si256(h, 1)));
+  }
   b = _mm256_min_ps(_mm256_max_ps(b, zero), _mm256_set1_ps(1.15f));
   // The chroma: away from the cell's own grey, once for all its sources.
   const __m256 grey = _mm256_fmadd_ps(red, lumaR, _mm256_fmadd_ps(green, lumaG, _mm256_mul_ps(blue, lumaB)));
@@ -163,14 +169,17 @@ constexpr float kLeastLog2 = -40.0f, kLog2Steps = 1023.0f;
 
 }  // namespace
 
-uint32_t composeColumn(const PrintLayer* layers, uint32_t count, uint32_t* texels) noexcept {
+uint32_t composeColumn(const PrintLayer* layers, uint32_t count, uint32_t* texels, uint16_t* heights) noexcept {
   const Tables& t = tables();
   const __m256 tiny = _mm256_set1_ps(kTiny);
   const auto at = [&](uint32_t r) noexcept { return reinterpret_cast<__m256i*>(texels + r); };
   return eachRows<false>(
       layers, count,
-      [&](uint32_t r, const Cells& c) noexcept { _mm256_storeu_si256(at(r), lit(t, r, fastLog2(_mm256_max_ps(c.power, tiny)), c.red, c.green, c.blue)); },
-      [&](uint32_t r) noexcept { _mm256_storeu_si256(at(r), _mm256_setzero_si256()); });
+      [&](uint32_t r, const Cells& c) noexcept { _mm256_storeu_si256(at(r), lit(t, r, fastLog2(_mm256_max_ps(c.power, tiny)), c.red, c.green, c.blue, heights)); },
+      [&](uint32_t r) noexcept {
+        _mm256_storeu_si256(at(r), _mm256_setzero_si256());
+        if (heights != nullptr) _mm_storeu_si128(reinterpret_cast<__m128i*>(heights + r), _mm_setzero_si128());
+      });
 }
 
 uint32_t mixColumn(const PrintLayer* layers, uint32_t count, uint16_t* levels, uint32_t* colours) noexcept {
@@ -189,7 +198,7 @@ uint32_t mixColumn(const PrintLayer* layers, uint32_t count, uint16_t* levels, u
       [&](uint32_t r) noexcept { _mm_storeu_si128(reinterpret_cast<__m128i*>(levels + r), _mm_setzero_si128()); });
 }
 
-void lightColumn(const uint16_t* levels, const uint32_t* colours, const float* all, uint32_t* texels) noexcept {
+void lightColumn(const uint16_t* levels, const uint32_t* colours, const float* all, uint32_t* texels, uint16_t* heights) noexcept {
   const Tables& t = tables();
   const __m256 tiny = _mm256_set1_ps(kTiny), per = _mm256_set1_ps(1.0f / kLog2Steps), least = _mm256_set1_ps(kLeastLog2 - 1.0f / kLog2Steps);
   const __m256i byte = _mm256_set1_epi32(255);
@@ -197,13 +206,14 @@ void lightColumn(const uint16_t* levels, const uint32_t* colours, const float* a
     const __m128i n = _mm_loadu_si128(reinterpret_cast<const __m128i*>(levels + r));
     if (_mm_testz_si128(n, n) != 0) {
       _mm256_storeu_si256(reinterpret_cast<__m256i*>(texels + r), _mm256_setzero_si256());
+      if (heights != nullptr) _mm_storeu_si128(reinterpret_cast<__m128i*>(heights + r), _mm_setzero_si128());
       continue;
     }
     const __m256i wide = _mm256_cvtepu16_epi32(n), rgb = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(colours + r));
     __m256 level = _mm256_fmadd_ps(_mm256_cvtepi32_ps(wide), per, least);
     if (all != nullptr) level = _mm256_add_ps(level, fastLog2(_mm256_max_ps(_mm256_loadu_ps(all + r), tiny)));
     const auto channel = [&](int shift) noexcept { return _mm256_cvtepi32_ps(_mm256_and_si256(_mm256_srli_epi32(rgb, shift), byte)); };
-    const __m256i v = lit(t, r, level, channel(0), channel(8), channel(16));
+    const __m256i v = lit(t, r, level, channel(0), channel(8), channel(16), heights);
     _mm256_storeu_si256(reinterpret_cast<__m256i*>(texels + r), _mm256_andnot_si256(_mm256_cmpeq_epi32(wide, _mm256_setzero_si256()), v));
   }
 }

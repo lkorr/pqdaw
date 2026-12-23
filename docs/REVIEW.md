@@ -4937,3 +4937,17 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - It is automation of bands of the ordinary EQ of what is shown (the same one the lines use), up to 32 bands at one moment.
 - Check: whether strokes are where you painted them on a real mix, whether the lines along finished strokes say enough, and the
   brush's first strength (30 %). Fast scribbles can sound uneven at single spots. Not tried in the live app.
+
+## 2026-12-22 · VS.10 👁 The spectrogram turns: Flat | 3D | Front
+- Three buttons at the right of the tools (in a narrow window: beside the names). Flat is the spectrogram as it was. 3D is the same
+  picture as a landscape: louder is higher, the front edge is what sounds now, older sound runs back and fades. Front is
+  the spectrum of now with the EQ over it. The window remembers which one.
+- Drag in 3D to turn it; let go near Flat or Front and it goes there. Shift+drag moves it, Alt+wheel comes closer, Ctrl+wheel
+  shows more or less time. In Flat, with Find in hand, Alt+drag turns it too.
+- The EQ of what is shown (the master's with everything shown) stands in the front edge: drag a band, wheel for Q, double-click
+  for a new one, right-click for more. Its cuts are valleys and its boosts ridges, at once.
+- Dynamic bands (with VS.11): the front edge is pushed down under a sheet in the band's colour, stronger the more it takes away;
+  the dents run back into the landscape.
+- Stopped: it shows the place at the start marker. A highlight is lit, the rest goes dark.
+- Pictures: `visualizer_turn_*.png` (test case "visualizer turn pictures"). Check on a real mix: whether 3D is calm enough while
+  playing, whether Front with many tracks can be read. Not tried in the live app.

@@ -18,6 +18,8 @@
 // the start marker and the playhead. Two places: the tool in hand (setTool: an EQ line, a brush) and under it the
 // highlight (setHighlight), which gets what the tool leaves and stays to be seen while the tool works.
 //
+// VS.10: turn() is the same picture seen from anywhere else, over all of this pane; flat, it is not there.
+//
 // UI thread. Frames: none while nothing moves; while playing one per pixel the playhead moves, of the columns that changed.
 // Not on the screen (on_screen.h) it follows nothing, and asks four times a second, while playing, whether it is back.
 
@@ -37,6 +39,8 @@
 #include "print_picture.h"
 
 namespace pq::views::visualizer {
+
+class TurnView;  // turn_view.h
 
 class PrintPane final : public ui::Widget {
 public:
@@ -86,6 +90,8 @@ public:
   ui::IRect axisRect() const noexcept;
   std::optional<Ticks> playhead() const noexcept { return playhead_; }
   const PrintPicture& picture() const noexcept { return picture_; }
+  std::span<const PrintPicture::Source> sources() const noexcept { return sources_; }
+  TurnView& turn() const noexcept { return *turn_; }
   // Esc: ends what the pointer is in the middle of here, a tool's gesture or the ruler's drag, without an edit.
   bool cancelDrag();
 
@@ -112,15 +118,18 @@ public:
   // The wheel's zoom and scroll; also for what lies over the picture and leaves the wheel to it (the highlight's card).
   void wheel(const ui::PointerEvent& e);
   void panBy(ui::Vec2 delta) override;
-  void panEnd() override { panOn_ = false; }
+  void panEnd() override;
 
 private:
   class Plot;
   class Axis;
   friend class Plot;
   friend class Axis;
+  friend class TurnView;
   PrintPicture::Span span() const noexcept;
   void paintPlot(ui::PaintContext& ctx);
+  void paintMarks(ui::PaintContext& ctx);  // everything but the picture itself, over it
+  void turned(bool on);                   // turn() takes over, or gives back
   // Composes what changed (PrintPicture::sync) and damages just that.
   void follow(PrintPicture::Look look, double from = 0.0, double to = 0.0);
 
@@ -145,6 +154,7 @@ private:
   arrangement::Ruler* ruler_ = nullptr;
   Plot* plot_ = nullptr;
   Axis* axis_ = nullptr;
+  TurnView* turn_ = nullptr;
   PrintPicture picture_;
   double origin_ = 0.0, pxPerTick_ = arrangement_metrics::kDefaultPxPerTick;
   double openSpan_ = 0.0;  // the ticks to show once the first layout gives a width (0: done)

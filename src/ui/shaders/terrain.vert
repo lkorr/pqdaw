@@ -11,6 +11,9 @@
 layout(location = 0) out vec3 vNormal;
 layout(location = 1) out vec4 vShade;  // frequency 0..1, level 0..1, foot (1 at the floor), fade
 layout(location = 2) flat out int vTop;  // the winding of a triangle whose top is seen: 1 front, -1 back; 0: a wall
+layout(location = 3) out vec4 vPicture;  // VS.10: the picture's column and row, the bar, lit
+layout(location = 4) out vec4 vCoat;     // its colour times its strength, its strength
+layout(location = 5) flat out float vRule;  // the rule nearest to it, the picture's row (of a triangle, which spans about one row)
 
 void main() {
   int cols = pc.mode == 0 ? N + 4 : N;
@@ -20,7 +23,16 @@ void main() {
   vec4 r0 = rows[2 * row], r1 = rows[2 * row + 1];
   int i = pc.mode == 0 ? clamp(c - 2, 0, N - 1) : c;
   float f = float(i) / float(N - 1), F = 2.0 * f - 1.0, T = r0.w;
-  float level = levelAt(r0.xyz, i), H = heightOf(level), foot = 0.0;
+  bool pic = pictured();
+  vec4 look = pic ? lookOf(row) : vec4(0.0, 1.0, 1.0, 0.0);
+  float at = pic ? rowAt(float(i)) : 0.0;
+  if (pic) F = acrossAt(float(i));
+  float level = pic ? rowLevelAt(r0.xyz, at) : levelAt(r0.xyz, i), H = heightOf(level * look.y), foot = 0.0;
+  float lit = 1.0;
+  vCoat = vec4(0.0);
+  if (pic && u.pic2.x + u.pic3.x > 0.0) marksAt(r0.xyz, at, lit, vCoat);
+  vPicture = pic ? vec4(look.x, at, look.w, lit) : vec4(0.0);
+  vRule = pic && pc.mode == 0 && u.pic2.y > 0.0 ? nearestRule(at) : -1e6;
   vTop = 0;
   if (pc.mode == 1) {
     vNormal = vec3(0.0, 0.0, T > 0.9999 ? 1.0 : -1.0);
@@ -28,6 +40,13 @@ void main() {
   } else if (c < 2 || c > N + 1) {
     vNormal = vec3(c < 2 ? -1.0 : 1.0, 0.0, 0.0);
     if (c == 0 || c == N + 3) { H = -u.size.w; foot = 1.0; }
+  } else if (pic) {
+    // The slope over at least a row to either side (closer in, the points lie closer than what they show).
+    float per = float(N - 1) / (u.pic0.w - u.pic0.z), by = max(1.0, per), i0 = max(float(i) - by, 0.0), i1 = min(float(i) + by, float(N - 1));
+    float dF = (heightOf(rowLevelAt(r0.xyz, rowAt(i1)) * look.y) - heightOf(rowLevelAt(r0.xyz, rowAt(i0)) * look.y)) / (acrossAt(i1) - acrossAt(i0));
+    float dT = (H - heightOf(rowLevelAt(r1.xyz, at) * look.y)) * r1.w;
+    vNormal = vec3(-dF, 1.0, -dT);
+    vTop = pc.flip == 0 ? 1 : -1;  // (its rows always run oldest to newest)
   } else {
     int i0 = max(i - 1, 0), i1 = min(i + 1, N - 1);
     float dF = (heightOf(levelAt(r0.xyz, i1)) - heightOf(levelAt(r0.xyz, i0))) * float(N - 1) / (2.0 * float(i1 - i0));
@@ -36,7 +55,8 @@ void main() {
     int first = pc.row + gl_InstanceIndex;
     vTop = (rows[2 * first + 2].w > rows[2 * first].w) == (pc.flip == 0) ? 1 : -1;
   }
-  vShade = vec4(f, level, foot, fadeOf(ageOf(T)));
+  if (pic) vNormal = vec3(dot(u.R0.xyz, vNormal), dot(u.R1.xyz, vNormal), dot(u.R2.xyz, vNormal));
+  vShade = vec4(f, level, foot, pic ? look.z * (pc.mode == 0 ? seen(level) : 1.0) : fadeOf(ageOf(T)));
   vec2 px;
   float z, w;
   project(F, H, T, px, z, w);
