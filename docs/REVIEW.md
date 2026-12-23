@@ -4887,5 +4887,17 @@ stripes), and the Display tab golden with the new rows. Not checked live.
   its free ground. Kept for you, not in the project. New start values: -82 to -18 dB, contrast 60 %.
 - Pictures: `visualizer_contrast_*.png` (test case "visualizer contrast pictures"). Check on a real mix: contrast and range;
   whether reverbs and other wide noise move too nervously now (Width smoothing calms them). Not tried in the live app.
-- Changed: while pqdaw is minimised the Visualizer does nothing, as every display since AQ.9, so what plays meanwhile is not
-  printed (hatched, or the old print). It goes on as soon as the window is back.
+- While pqdaw is minimised the Visualizer goes on printing what plays, but draws nothing.
+- The Stereo Spectrogram device's ribbon had the same fault (a width of 0.8 and a wrong side for a second) and has the same fix.
+
+## 2026-12-22 · VS.4 👁 Draw EQ lines into the Visualizer
+- "EQ Line" in the new row under the track names: click into the spectrogram and a cut (or Boost) runs over the whole song at
+  that frequency. Drag a line to move it, wheel over it for its width, right click or Delete takes it away, Strength and Width
+  in the row change the selected one. The picture shows it at once, without playing.
+- It is an ordinary EQ at the end of the chain of what is shown: everything = the master, a split group = that group, one soloed
+  track = that track. An EQ that is there already is used; the box in the row says which one, and offers the others and a new one.
+  The EQ buttons in the highlight's card show that track alone with the tool in hand.
+- "≈" in the box: something after the EQ reacts to level (a compressor, a limiter), so the picture is an estimate until played.
+- With several tracks shown that have no chain of their own together, the tool is off and says why.
+- Check: whether the lines are easy to hit and to read over a dense mix, and whether New EQ on the master is what you expect when
+  everything is shown. Heard about 50 ms after the click, a dragged line at once. Not tried in the live app.

@@ -1,0 +1,127 @@
+#pragma once
+
+// VS.4 / VS.4b: the strip over the spectrogram that says what the pointer does there, and to which EQ:
+//
+//   [Find] [EQ Line] [EQ Brush]  [EQ · Drums  ≈ ▾]  ( Static | Dynamic )  ( Cut | Boost )  Strength ─●── −12.0 dB  Width 0.50 oct
+//                                                                                                  Size 40 px  Softness 100 %
+//
+//   Find       the plain pointer and the highlight (VS.3)
+//   EQ Line    a cut or a boost over the whole song (eq_lines.h, VS.4)
+//   EQ Brush   painted where and when it is wanted (VS.5)
+//   the EQ     whose bands these are: a click lists the others there and a new one (onEq). ≈: what the picture shows of an
+//              edit is an estimate until it is played. Always there, whichever tool is in hand.
+//   Static | Dynamic   for a line and a stroke alike (VS.11; not offered before)
+// Where the picture is a mix that has no chain of its own the EQ tools are off and their info text says why (setRefusal); one
+// that was in hand is put away. Only the controls the tool in hand has are there.
+//
+// Narrow: one row, then one row without the names, then a second one under it for the controls. Which of them depends on the
+// width and on what is offered, never on the tool in hand: the picture under it stays where it is.
+//
+// UI thread.
+
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+#include <utility>
+
+#include "pq/ui/controls.h"
+
+namespace pq::views::visualizer {
+
+enum class PlotMode : uint8_t { Find, EqLine, EqBrush };
+
+// What the strip's controls say. One set for both EQ tools; each uses what it needs.
+struct PaintSettings {
+  static constexpr double kMinDb = 0.5, kMaxDb = 24.0;            // the EQ's Gain ends at ±24
+  static constexpr double kMinWidth = 0.04, kMaxWidth = 5.0;      // octaves
+  static constexpr double kMinSize = 4.0, kMaxSize = 200.0;       // logical px
+  bool dynamic = false;    // only above a threshold (VS.11)
+  bool boost = false;
+  double strength = 12.0;  // dB
+  double width = 0.5;      // a line's, in octaves, between the two places where half its dB are left
+  double size = 28.0;      // the brush's radius
+  double softness = 1.0;   // the brush's: 0 … 1
+  double db() const noexcept { return boost ? strength : -strength; }
+  friend bool operator==(const PaintSettings&, const PaintSettings&) = default;
+};
+
+// The EQ in the strip: its name, and a click for the others.
+class EqChip final : public ui::Control {
+public:
+  struct Text {
+    std::string name;       // "EQ · Drums"
+    std::string info;       // which one it is, in a sentence, and what about it is to be known
+    bool estimate = false;  // what the picture shows of an edit is one
+    bool live = true;       // it is switched on
+    friend bool operator==(const Text&, const Text&) = default;
+  };
+  explicit EqChip(std::string name) : Control(std::move(name)) { setFocusable(false); }
+  std::function<void(ui::Vec2)> onOpen;  // the menu goes there
+  const Text& text() const noexcept { return text_; }
+  void set(Text t);
+  void paint(ui::PaintContext& ctx) override;
+  bool onPointer(const ui::PointerEvent& e) override;
+  ui::Cursor cursorAt(ui::Vec2) const override { return ui::Cursor::Pointer; }
+
+private:
+  Text text_;
+};
+
+class ToolStrip final : public ui::Widget {
+public:
+  static constexpr float kH = 22.0f;  // logical px, a row
+  ToolStrip();
+  int32_t heightFor(int32_t width, float scale) const noexcept;  // device px
+
+  PlotMode mode() const noexcept { return mode_; }
+  std::function<void(PlotMode)> onMode;  // also when a refusal puts a tool away
+  void setMode(PlotMode m);
+  // Why the EQ tools cannot be used ("": they can).
+  void setRefusal(std::string why);
+  // A tool that is not there (yet) has no button; nor have Static | Dynamic.
+  void setOffered(PlotMode m, bool on);
+  void setDynamicOffered(bool on);
+  // What is selected is of a kind that has no gain (a low cut): Strength and Cut | Boost are off.
+  void setHasGain(bool on);
+  // The EQ that is painted on (none: nothing is named).
+  void setEq(std::optional<EqChip::Text> eq);
+  const EqChip& eq() const noexcept { return *eq_; }
+  std::function<void(ui::Vec2)> onEq;  // it was clicked: the menu goes there
+
+  const PaintSettings& settings() const noexcept { return settings_; }
+  // From the tool (what it has picked up); no callback.
+  void setSettings(const PaintSettings& s);
+  // The user turns a control: Begin, any number of Change, End or Cancel. A button is all of it at once.
+  enum class Phase : uint8_t { Begin, Change, End, Cancel };
+  std::function<void(Phase)> onSettings;
+
+  void arrange(ui::LayoutPass& pass) override;
+
+private:
+  struct Fit {
+    int rows = 1;
+    bool named = true;  // the controls have their names, the strength its slider
+  };
+  Fit fitOf(float width) const noexcept;  // logical px
+  void show();
+  void wire(ui::ValueControl& c, double PaintSettings::*field, double perUnit);
+  void turn(Phase p);
+  PlotMode mode_ = PlotMode::Find;
+  PaintSettings settings_;
+  std::string refusal_;
+  bool offered_[3] = {true, true, true};
+  bool dynamicOffered_ = false;
+  bool hasGain_ = true;
+  ui::Toggle* tools_[3] = {};
+  EqChip* eq_ = nullptr;
+  ui::Toggle *static_ = nullptr, *dynamic_ = nullptr;
+  ui::Toggle* cut_ = nullptr;
+  ui::Toggle* boost_ = nullptr;
+  ui::Fader* strength_ = nullptr;
+  ui::Label *strengthName_ = nullptr, *strengthText_ = nullptr, *widthName_ = nullptr, *sizeName_ = nullptr, *softnessName_ = nullptr;
+  ui::DragBox* strengthBox_ = nullptr;  // the strength where there is no room for the slider
+  ui::DragBox *width_ = nullptr, *size_ = nullptr, *softness_ = nullptr;
+};
+
+}  // namespace pq::views::visualizer

@@ -54,7 +54,7 @@ StereoPane::StereoPane(ViewContext& ctx, VisualizerPort& port) : Control("stereo
   setInfo("Stereo Image",
           "Where every track sits between left and right, from the lows at the bottom to the highs at the top, each in its own colour. The "
           "louder, the brighter; a wide sound is a wide band. While the song plays it shows what you hear, otherwise the sound at the "
-          "start marker. Point at it for the frequency, the note, the pan and the track. Draw a loop around a sound, or hold Shift and drag a "
+          "start marker. An EQ line drawn below shows here once it is played. Point at it for the frequency, the note, the pan and the track. Draw a loop around a sound, or hold Shift and drag a "
           "box, to read which tracks are in it. Right-click for how quickly it follows the sound and how bright it is.");
   button_ = &add<Button>("response", "Response");
   button_->setFocusable(false);
@@ -365,12 +365,13 @@ void StereoPane::onTimer(uint32_t id) {
     return;
   }
   if (away != std::exchange(away_, away) && onAway) onAway();
-  if (away) {
-    if (visible()) timer_ = requestTimer(kAway);  // (its switch is off: the spectrogram is there, and arrange() comes back)
-    return;
-  }
+  // (Read also while away: it is where the port hears that something plays, and prints it.)
   if (!ctx_.transport().playhead().playing) {
     refreshTransport();
+    return;
+  }
+  if (away) {
+    if (visible()) timer_ = requestTimer(kAway);  // (its switch is off: the spectrogram is there, and arrange() comes back)
     return;
   }
   listen();

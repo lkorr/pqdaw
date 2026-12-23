@@ -4,8 +4,8 @@
 //
 //   ┌ 180 – 640 Hz ────────── F#3 – D#5 ┐
 //   │ Bars 13.2 – 17                     │   the song's time, or: at the start marker, the last second
-//   │ ■ Pad     ▇▇▇▇▇▇▇▇▇▇   61 %   0 dB │   power shares of every shown source, the loudest first
-//   │ ■ Keys    ▇▇▇▇▇        31 %  −3 dB │   pointed at: it alone is lit; clicked: selected and shown alone
+//   │ ■ Pad   ▇▇▇▇▇▇▇▇▇  61 %   0 dB  EQ │   power shares of every shown source, the loudest first
+//   │ ■ Keys  ▇▇▇▇▇      31 %  −3 dB  EQ │   pointed at: it alone is lit; clicked: selected and shown alone; EQ: to draw on
 //   │ ■ 3 others              8 %  −9 dB │
 //   │ ▲ Older than the last edit: Keys   │   what the numbers do not know
 //   └────────────────────────────────────┘
@@ -17,7 +17,8 @@
 // Not misleading:
 //   whom        the shown sources: never a group and its members both (source_set.h); returns are sources of their own. Showing
 //               one alone (SourcePick::only) changes the pictures, not the numbers.
-//   what        power, before the master's own devices (docs/plans/VS.md)
+//   what        power, before the master's own devices (docs/plans/VS.md), but through the EQs as they are now (VS.4b), those of the
+//               group whose members are shown, or of the master, too
 //   unknown     a remark says what part was never printed, who was missing when it was, whose print is older than its edit
 //   nothing     no rows where nothing sounds, and "very quiet" where 100 % is next to nothing
 //
@@ -26,6 +27,7 @@
 
 #include <functional>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -65,10 +67,13 @@ public:
 
   std::function<void(doc::TrackId)> onHover;  // a row is pointed at; invalid: none
   std::function<void(doc::TrackId)> onPick;   // clicked
+  std::function<void(doc::TrackId)> onEq;     // its EQ button (VS.4b)
 
   // Everything that is shown, also what `only` leaves out of the pictures. `within`: of what they are the parts ("in Drums"; empty: of all).
   // `cut`: there are more than are counted.
   void setSources(std::vector<Source> sources, doc::TrackId only, std::string within, bool cut);
+  // After it: what the EQs do to each of them (PrintPicture::Source::now, then) and to `all` together, as the picture shows it.
+  void setGains(std::span<const PrintPicture::Source> sources, RowGainPtr all);
   void printsChanged();  // while nothing plays (VisualizerPort::changed)
   // Esc: takes the last highlight away; false: there is none.
   bool clear();
@@ -94,6 +99,7 @@ public:
   const std::vector<std::string>& remarks() const noexcept { return remarks_; }
   ui::IRect card() const noexcept { return card_; }  // empty: not to be seen
   ui::IRect rowRect(size_t i) const noexcept;
+  ui::IRect eqRect(size_t i) const noexcept;  // its EQ button
 
   void arrange(ui::LayoutPass& pass) override;
   void paint(ui::PaintContext& ctx) override;
@@ -106,6 +112,7 @@ public:
   void onFrame(double now) override;
   void onTimer(uint32_t id) override;
   ui::Cursor cursorAt(ui::Vec2 p) const override;
+  ui::InfoText info() const override;
 
 protected:
   void onHoverChanged(bool hovered) override;
@@ -124,7 +131,7 @@ private:
   void reposition();
   void damageCard();
   int hit(ui::Vec2 p) const noexcept;
-  void hover(int row);
+  void hover(int row, bool eq = false);
   int32_t px(float v) const noexcept;
 
   ViewContext& ctx_;
@@ -149,6 +156,7 @@ private:
   int32_t nameW_ = 0;  // the names' column, device px
   CardSide side_ = CardSide::None;
   int hover_ = -1;
+  bool hoverEq_ = false;  // on its EQ button
   ViewContext::Subscription viewSub_, docSub_;
 };
 

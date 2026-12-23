@@ -4,17 +4,22 @@
 //
 //   ┌ Visualizer ───────────────────────────────────────── × ┐
 //   │ ◂ Drums   ■ Kick  ■ Snare  ■ Hats ▸  …                 │   Legend: every shown source by name and colour
+//   │ [Find] [EQ Line] [EQ · Drums ▾] …                       │   ToolStrip: what the pointer does in the spectrogram, to which EQ
 //   │ ┌ StereoPane: every source between left and right ────┐ │
 //   │ ├ splitter ───────────────────────────────────────────┤ │
 //   │ │ PrintPane: the spectrogram on the song's time       │ │   either view can be hidden, not both
 //   └─────────────────────────────────────────────────────────┘
 // Over both views: HighlightReadout (VS.3), who sounds in what is drawn around in one of them.
+// The big window of the ordinary EQ (VS.4b): the EQ tools draw on the chain of what is shown, a track's, a group's or the
+// master's (paintedOn), on the EQ the window was opened from or that was picked in the strip, else on the one at that chain's
+// end (pq/document/paint_eq.h). Both pictures' sources, and the highlight's numbers, go through the EQs as they are now.
 // Which sources: source_set.h; their colours: source_colours.h. It looks at the sources (VisualizerPort::look) while one
-// of its views is on the screen (on_screen.h).
+// of its views has its place in it, also while the application is minimised (on_screen.h).
 // UI thread.
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -27,8 +32,12 @@
 #include "source_colours.h"
 #include "source_set.h"
 #include "stereo_pane.h"
+#include "source_eq.h"
+#include "tool_strip.h"
 
 namespace pq::views::visualizer {
+
+class EqLines;  // eq_lines.h
 
 // The names: a click shows one alone (again: all), a double-click or its arrow opens a group, hovering lights one.
 class Legend final : public ui::Control {
@@ -101,9 +110,14 @@ public:
   // What is drawn, as indices into VisualizerPort::sources(), and the colours in that order.
   const std::vector<uint32_t>& drawn() const noexcept { return drawn_; }
   void refresh();
+  ToolStrip& tools() const noexcept { return *tools_; }
+  EqLines& lines() const noexcept { return *lines_; }
+  // Shows `track` alone, or everything when it is the master's, with the EQ Line tool in hand and `eq` as the one it draws on
+  // (invalid: the track's own choice). A highlight stays. A track that is not in the list yet: as soon as it is.
+  void drawOn(doc::TrackId track, doc::DeviceId eq);
+  // The EQ that is drawn on (an invalid track: what is shown has no chain of its own).
+  doc::PaintTarget target() const;
 
-  void paint(ui::PaintContext& ctx) override;
-  void onFrame(double now) override;
   bool onKey(const ui::KeyEvent& e) override;
   ui::InfoText info() const override;
 
@@ -114,6 +128,15 @@ private:
   std::vector<doc::TrackId> soloed() const;
   void applySources();
   void applyViews();
+  void addTools();
+  void applyTool();  // VS.4: what the strip says, and the document, into the pane's hand
+  void choose(const doc::PaintTarget& t);
+  std::optional<EqChip::Text> eqText(const doc::PaintTarget& t, const std::string& refusal) const;
+  void openEqMenu(ui::Vec2 at);
+  void settle();     // drawOn's track, once it is in the list
+  void picked();     // the legend: something else is to be shown
+  void changedElsewhere();  // refresh() for what was not done in this window: a solo, a deletion
+  bool listed() const;
   void updateLooking();
   void remember();
   ViewContext& ctx_;
@@ -133,6 +156,15 @@ private:
   std::vector<uint32_t> shown_, drawn_;
   std::vector<Oklch> shownColours_;
   ViewContext::Subscription docSub_;
+  ToolStrip* tools_ = nullptr;
+  std::unique_ptr<EqLines> lines_;
+  SourceEqs eqs_;
+  PaintedOn on_;                           // whose chain what is drawn goes through
+  bool master_ = false;                    // the master's is meant, also when a single track is all there is (drawOn)
+  std::vector<doc::PaintTarget> chosen_;   // the EQ that was picked, one a track
+  doc::TrackId wanted_;                    // drawOn's, while the port does not list it
+  std::vector<doc::TrackId> shownTracks_;  // of shown_
+  ViewContext::Subscription eqSub_, handSub_;
 };
 
 VisualizerWindow* findVisualizer(const ui::Widget& from) noexcept;

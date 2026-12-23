@@ -1,6 +1,7 @@
 #include "source_set.h"
 
 #include <algorithm>
+#include <utility>
 
 namespace pq::views::visualizer {
 
@@ -10,6 +11,20 @@ const VisualizerSource* find(std::span<const VisualizerSource> all, doc::TrackId
   for (const VisualizerSource& s : all)
     if (s.track == t) return &s;
   return nullptr;
+}
+
+// What there is when nothing is soloed. (`also`: a return that is asked for, silent or not.)
+std::vector<uint32_t> topLevel(std::span<const VisualizerSource> all, doc::TrackId also) {
+  std::vector<uint32_t> out;
+  for (uint32_t i = 0; i < all.size(); ++i)
+    if (!all[i].parent.valid() && (!all[i].isReturn || all[i].sounds || all[i].track == also)) out.push_back(i);
+  return out;
+}
+std::vector<uint32_t> membersOf(std::span<const VisualizerSource> all, doc::TrackId group) {
+  std::vector<uint32_t> out;
+  for (uint32_t i = 0; i < all.size(); ++i)
+    if (all[i].parent == group) out.push_back(i);
+  return out;
 }
 
 }  // namespace
@@ -25,14 +40,31 @@ void SourcePick::split(doc::TrackId group) {
   if (splitGroup() != group) split_.push_back(group);
 }
 
+bool SourcePick::reveal(std::span<const VisualizerSource> all, std::span<const doc::TrackId> soloed, doc::TrackId t) {
+  const VisualizerSource* s = t.valid() ? find(all, t) : nullptr;
+  if (t.valid() && s == nullptr) return false;
+  only_ = t;
+  if (s != nullptr) {
+    // In the picture already: all it takes.
+    for (const uint32_t i : shownSources(all, soloed, *this))
+      if (all[i].track == t) return true;
+  }
+  split_.clear();
+  if (s != nullptr && s->parent.valid()) split_.push_back(s->parent);
+  everything_ = split_.empty() && !soloed.empty();
+  return true;
+}
+
 bool SourcePick::back() {
   if (only_.valid()) {
     only_ = {};
     return true;
   }
-  if (split_.empty()) return false;
-  split_.pop_back();
-  return true;
+  if (!split_.empty()) {
+    split_.pop_back();
+    return true;
+  }
+  return std::exchange(everything_, false);
 }
 
 void SourcePick::prune(std::span<const VisualizerSource> all) {
@@ -42,13 +74,9 @@ void SourcePick::prune(std::span<const VisualizerSource> all) {
 
 std::vector<uint32_t> shownSources(std::span<const VisualizerSource> all, std::span<const doc::TrackId> soloed, const SourcePick& pick, bool* cut) {
   std::vector<uint32_t> out;
-  auto membersOf = [&](doc::TrackId group) {
-    for (uint32_t i = 0; i < all.size(); ++i)
-      if (all[i].parent == group) out.push_back(i);
-  };
   if (const doc::TrackId g = pick.splitGroup(); hasMembers(all, g)) {
-    membersOf(g);
-  } else {
+    out = membersOf(all, g);
+  } else if (!pick.everything()) {
     auto isSoloed = [&](doc::TrackId t) { return std::find(soloed.begin(), soloed.end(), t) != soloed.end(); };
     for (uint32_t i = 0; i < all.size(); ++i) {
       if (!isSoloed(all[i].track)) continue;
@@ -56,17 +84,33 @@ std::vector<uint32_t> shownSources(std::span<const VisualizerSource> all, std::s
       for (const VisualizerSource* p = find(all, all[i].parent); p != nullptr && !inside; p = find(all, p->parent)) inside = isSoloed(p->track);
       if (!inside) out.push_back(i);
     }
-    if (out.size() == 1 && all[out[0]].group && hasMembers(all, all[out[0]].track)) {
-      const doc::TrackId only = all[out[0]].track;
-      out.clear();
-      membersOf(only);
-    } else if (out.empty()) {
-      for (uint32_t i = 0; i < all.size(); ++i)
-        if (!all[i].parent.valid() && (!all[i].isReturn || all[i].sounds)) out.push_back(i);
-    }
+    if (out.size() == 1 && all[out[0]].group && hasMembers(all, all[out[0]].track)) out = membersOf(all, all[out[0]].track);
   }
+  if (out.empty()) out = topLevel(all, pick.only());
   if (cut != nullptr) *cut = out.size() > kMaxShown;
   if (out.size() > kMaxShown) out.resize(kMaxShown);
+  return out;
+}
+
+PaintedOn paintedOn(std::span<const VisualizerSource> all, std::span<const uint32_t> drawn, bool master) {
+  PaintedOn out;
+  if (drawn.empty()) {
+    out.refusal = "There is no track to draw on.";
+    return out;
+  }
+  if (drawn.size() == 1 && !(master && topLevel(all, {}) == std::vector<uint32_t>(drawn.begin(), drawn.end()))) return {PaintedOn::What::One, all[drawn[0]].track, {}};
+  // Both in the order of `all`.
+  const auto is = [&](std::vector<uint32_t> whole) {
+    if (whole.size() > kMaxShown) whole.resize(kMaxShown);
+    return std::equal(whole.begin(), whole.end(), drawn.begin(), drawn.end());
+  };
+  if (const doc::TrackId parent = all[drawn[0]].parent; parent.valid()) {
+    if (is(membersOf(all, parent))) return {PaintedOn::What::Group, parent, {}};
+  } else if (is(topLevel(all, {}))) {
+    return {PaintedOn::What::Master, {}, {}};
+  }
+  out.refusal = "These tracks share no chain of their own an EQ could sit on. Show one track, the tracks of one group, or all of them: "
+                "click a name, double-click a group's, or change what is soloed.";
   return out;
 }
 

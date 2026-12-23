@@ -13,7 +13,8 @@
 //               display's axis (8 bands, 8 each, the leftover handed to the bands that want more).
 //   the ribbon  one slice per hop: the Stereo Image's per-band pan / width / level (pq/dsp/stereo.h's maths) from the
 //               same plain spectra over kRibBands points, the bands under ~700 Hz from a `loFactor` × longer window
-//               (blended over an octave around 500 Hz).
+//               (blended over an octave around 500 Hz). Its averages are the Stereo Image's too (fadePast(), StereoEase):
+//               what a band was before counts only as much as it still sounds.
 // Not for the audio thread (the analysis worker); push() never allocates.
 
 #include <algorithm>
@@ -108,7 +109,20 @@ private:
   struct Accum {
     double sL = 0.0, sR = 0.0, xRe = 0.0, xIm = 0.0;
   };
-  std::array<Accum, kRibBands> acc_{}, accLo_{};
+  static_assert(kRibBands % 8 == 0);
+  using Bands = std::array<float, kRibBands>;
+  // One of the ribbon's two windows: its averages, what goes into them, and what they go by (fadePast()).
+  struct Ribbon {
+    std::array<Accum, kRibBands> acc{}, now{};
+    alignas(32) Bands power{}, before{}, mean{};
+  };
+  Ribbon ribShort_, ribLong_;
+  static constexpr int32_t kAround = 2;  // bands each side a band's heard power is averaged over
+  // What the slice shows, and what its easing remembers (StereoEase::Past).
+  struct Eased {
+    alignas(32) Bands db{}, pos{}, width{}, heard{}, meanPos{}, meanWidth{}, weightPos{}, weightWidth{};
+  };
+  Eased eased_;
   std::array<float, kRibBands> ribHz_{}, ribPrevHz_{}, ribNextHz_{};
   RibSlice rib_;
 };

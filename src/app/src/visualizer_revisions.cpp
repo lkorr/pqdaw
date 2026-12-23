@@ -4,9 +4,35 @@
 #include <algorithm>
 #include <utility>
 
+#include "pq/document/paint_eq.h"
+
 namespace pq::app {
 
 namespace {
+
+// VS.4: a MIDI or audio track's local document without the main links from its own source and blocks into its mixer: they
+// are in its freeze document, where the EQs can be taken out of them.
+doc::Project withoutOwnLinks(doc::Project q, const doc::Track& t) {
+  auto wires = std::make_shared<doc::WireList>(doc::wiresOf(q).begin(), doc::wiresOf(q).end());
+  std::erase_if(*wires, [&](const doc::Wire& w) {
+    if (!w.toMixer() || !w.param.empty()) return false;
+    return w.fromNoteSource() ? w.noteSource == t.id && w.port.empty() : std::any_of(t.devices.begin(), t.devices.end(), [&](const doc::DevicePtr& d) { return d->id == w.from; });
+  });
+  q.wires = wires->empty() ? nullptr : std::shared_ptr<const doc::WireList>(std::move(wires));
+  return q;
+}
+// A group's or return's local document (localDocument) as if it had no EQ that is exact: without a block it holds less.
+doc::Project withoutOwnEqs(const doc::Project& local, doc::TrackId t) {
+  doc::Project q = doc::withoutPaintEqs(local, t);
+  if (!q.tracks.front()->devices.empty()) return q;
+  const doc::Project none;
+  q.tunings = none.tunings;
+  q.defaultTuning = none.defaultTuning;
+  q.grooves = none.grooves;
+  q.masterGroove = none.masterGroove;
+  q.master = none.master;
+  return q;
+}
 
 bool sum(const doc::Track& t) noexcept {
   return t.kind == doc::TrackKind::Group || t.kind == doc::TrackKind::Return || t.kind == doc::TrackKind::Master;
@@ -160,6 +186,7 @@ std::vector<uint32_t> RevisionTracker::changed(const doc::Snapshot& s, std::span
   }
 
   std::unordered_map<uint32_t, uint8_t> own, out;  // changed: what reaches the mixer; what leaves it
+  std::unordered_map<uint32_t, uint8_t> body;      // of those: by something else than its exact EQs
   for (const doc::Track* t : ix.all) {
     const uint32_t id = t->id.value;
     Node& n = next.at(id);
@@ -169,7 +196,7 @@ std::vector<uint32_t> RevisionTracker::changed(const doc::Snapshot& s, std::span
       n.feeds = std::move(f->second);
       std::sort(n.feeds.begin(), n.feeds.end());
     }
-    if (old == nullptr || n.feeds != old->feeds) own[id] = 1;
+    if (old == nullptr || n.feeds != old->feeds) own[id] = body[id] = 1;
     if (!sum(*t)) {
       if (old != nullptr && old->own && old->source.unchangedIn(s, ix)) {
         n.source = std::move(old->source);
@@ -178,14 +205,25 @@ std::vector<uint32_t> RevisionTracker::changed(const doc::Snapshot& s, std::span
         n.own = freezeDocument(p, t->id, ix, &n.source);
         n.source.from = s;
         if (n.own) outOfGroups(*n.own, n.source);
-        if (old == nullptr || n.own.has_value() != old->own.has_value() || (n.own && !sameRenderDocument(*old->own, *n.own))) own[id] = 1;
+        if (old == nullptr || n.own.has_value() != old->own.has_value() || (n.own && !sameRenderDocument(*old->own, *n.own))) {
+          own[id] = 1;
+          if (old == nullptr || !n.own || !old->own ||
+              !sameRenderDocument(doc::withoutPaintEqs(*old->own, t->id), doc::withoutPaintEqs(*n.own, t->id)))
+            body[id] = 1;
+        }
       }
     }
     if (old != nullptr && around && old->track == t && old->active == n.active && (!sum(*t) || t->devices.empty() || ix.slotLanes.empty())) {
       n.local = std::move(old->local);
     } else {
       n.local = localDocument(p, *t, n.active, wiresInto(id), ix);
-      if (old == nullptr || !sameRenderDocument(old->local, n.local)) (sum(*t) ? own : out)[id] = 1;
+      if (old == nullptr || !sameRenderDocument(old->local, n.local)) {
+        (sum(*t) ? own : out)[id] = 1;
+        if (old == nullptr ||
+            !(sum(*t) ? sameRenderDocument(withoutOwnEqs(old->local, t->id), withoutOwnEqs(n.local, t->id))
+                      : n.own && sameRenderDocument(withoutOwnLinks(old->local, *old->track), withoutOwnLinks(n.local, *t))))
+          body[id] = 1;
+      }
     }
   }
   for (const doc::DeviceId d : plugins)
@@ -206,9 +244,18 @@ std::vector<uint32_t> RevisionTracker::changed(const doc::Snapshot& s, std::span
   if (last_ != nullptr)
     for (const auto& [id, n] : next)
       if (out.count(id) != 0 && nodes_.count(id) != 0 && n.track->kind != doc::TrackKind::Master) result.push_back(id);
+  std::sort(result.begin(), result.end());
+  paintOnly_.clear();
+  if (!result.empty()) {
+    for (const auto& e : edges)
+      if ((e.by == By::Out ? out : own).count(e.from) != 0) body[e.to] = 1;
+    for (const doc::DeviceId d : plugins)
+      if (const auto t = ix.owner().find(d.value); t != ix.owner().end()) body[t->second->id.value] = 1;
+    for (const uint32_t id : result)
+      if (body.count(id) == 0) paintOnly_.push_back(id);
+  }
   nodes_ = std::move(next);
   last_ = s;
-  std::sort(result.begin(), result.end());
   return result;
 }
 
