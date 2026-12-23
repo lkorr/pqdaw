@@ -1,5 +1,8 @@
 #include "pq/core/alloc_trap.h"
 
+#include "pq/core/alloc_fill.h"
+
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -206,7 +209,14 @@ std::atomic<uint64_t> gPoisoned{0};
 std::atomic<std::size_t> gQuarantineCount{0};
 // Static storage: the quarantine itself must not allocate (it runs inside operator delete).
 Quarantined gQuarantine[PoisonFrees::kQuarantineBlocks];
+// AQ.22 (pq/core/alloc_fill.h).
+std::atomic<bool> gFillFreed{false}, gFillNew{false};
+constexpr std::size_t kFillBytes = std::size_t{1} << 20;
+constexpr unsigned char kNewByte = 0xCD;
 }  // namespace
+
+void fillFreed(bool on) noexcept { gFillFreed.store(on, std::memory_order_relaxed); }
+void fillNew(bool on) noexcept { gFillNew.store(on, std::memory_order_relaxed); }
 
 PoisonFrees::PoisonFrees() noexcept {
   gPoisoned.store(0, std::memory_order_relaxed);
@@ -231,9 +241,19 @@ namespace detail {
 void markInstalled() noexcept { gInstalled.store(true, std::memory_order_release); }
 void markCallsTrapped(uint32_t patched) noexcept { gCallsTrapped.store(patched, std::memory_order_release); }
 
+void* filledNew(void* p, std::size_t size) noexcept {
+  if (p != nullptr && gFillNew.load(std::memory_order_relaxed)) std::memset(p, kNewByte, std::min(size, kFillBytes));
+  return p;
+}
+
 bool poisonFree(void* p, std::size_t size, std::size_t align) noexcept {
-  if (!gPoison.load(std::memory_order_acquire)) return false;
+  const bool keep = gPoison.load(std::memory_order_acquire);
+  if (!keep && !gFillFreed.load(std::memory_order_relaxed)) return false;
   const std::size_t bytes = size != 0 ? size : align == 0 ? _msize(p) : _aligned_msize(p, align, 0);
+  if (!keep) {
+    std::memset(p, PoisonFrees::kPoisonByte, std::min(bytes, kFillBytes));
+    return false;
+  }
   std::memset(p, PoisonFrees::kPoisonByte, bytes);
   gPoisoned.fetch_add(1, std::memory_order_relaxed);
   const std::size_t slot = gQuarantineCount.fetch_add(1, std::memory_order_acq_rel);
