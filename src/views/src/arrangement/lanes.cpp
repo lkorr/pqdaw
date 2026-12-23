@@ -1107,13 +1107,9 @@ void paintRecording(LanePaint& lp, const ArrangementRow& row, float top, float b
                        withAlpha(arm, 220));
     }
   }
-  double lo = 0.0, hi = 0.0;
-  for (const RecordingOverlay::Note& n : ov.notes)
-    if (n.trackId == row.id.value && n.hz > 0.0) {
-      lo = lo == 0.0 ? n.hz : std::min(lo, n.hz);
-      hi = std::max(hi, n.hz);
-    }
-  if (lo <= 0.0) return;
+  const RecordingOverlay::Range* span = ov.range(row.id.value);
+  if (span == nullptr) return;
+  const double lo = span->lo, hi = span->hi;
   const float nh = std::max(2.0f, std::floor((bottom - top - edge) / 24.0f));
   const double range = hi > lo ? std::log2(hi / lo) : 1.0;
   for (const RecordingOverlay::Note& n : ov.notes) {

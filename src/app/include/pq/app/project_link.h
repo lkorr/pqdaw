@@ -1831,6 +1831,20 @@ private:
   uint32_t unsavedSerial_ = 0;
   uint64_t overlayRevision_ = 0;
   int64_t overlaySongEnd_ = 0;
+  struct OverlayNotes {  // AQ.21: the overlay's notes so far, and what they were placed by
+    uint32_t session = 0;
+    size_t passes = 0;
+    int64_t noteBack = 0, latency = 0;
+    std::shared_ptr<const doc::Timeline> timeline;
+    std::vector<uint32_t> midi;  // the armed MIDI tracks
+    size_t read = 0;             // the records of recLive_.notes taken
+    struct Held {
+      uint32_t track = 0;
+      uint8_t port = 0, channel = 0, key = 0;
+      uint32_t note = 0;  // into RecordingOverlay::notes
+    };
+    std::vector<Held> held;
+  } overlayNotes_;
 };
 
 }  // namespace pq::app

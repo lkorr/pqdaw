@@ -1519,11 +1519,12 @@ void ArrangementView::onFrame(double) {
 // T6.7: the live recording overlay. The rows of tracks whose regions changed are damaged from the earliest changed x
 // on (a growing region repaints only its new columns' part of the row and whatever moved).
 void ArrangementView::readRecording() {
-  // What the damage compares (not the waveform: it can be large, and only grows with the regions).
+  // What the damage compares (not the waveform and the notes: a long take has many, and the overlay says which are new).
   RecordingOverlay before;
   before.active = recording_.active;
   before.regions = recording_.regions;
-  before.notes = recording_.notes;
+  before.ranges = recording_.ranges;
+  const size_t notesBefore = recording_.notes.size();
   if (!ctx_.transport().recordingOverlay(recording_)) return;
   UiTree* tr = tree();
   if (!tr) return;
@@ -1535,9 +1536,12 @@ void ArrangementView::readRecording() {
       const IRect lr = lanes_->rect();
       const int32_t x0 = std::max(lv.x, static_cast<int32_t>(std::floor(xOfTick(fromTick))) - 1);
       const IRect box{x0, lr.y + row.y, lv.right() - x0, row.h};
-      const IRect vis = intersect(box, lv);
-      if (!vis.empty()) tr->damage().add(vis.toRect());
+      tr->damagePart(*lanes_, intersect(box, lv));  // (AQ.21: none while the circuit or the mixer is in front)
     }
+  };
+  auto damageTrack = [&](uint32_t trackId) {  // all it has recorded so far
+    for (const RecordingOverlay::Region& g : recording_.regions)
+      if (g.trackId == trackId) damageRow(trackId, static_cast<double>(g.start));
   };
   // A region that is new, gone or changed damages its row from its start (or its old end when it only grew).
   const size_t n = std::max(before.regions.size(), recording_.regions.size());
@@ -1551,12 +1555,18 @@ void ArrangementView::readRecording() {
     if (a) damageRow(a->trackId, static_cast<double>(a->start));
     if (b) damageRow(b->trackId, static_cast<double>(b->start));
   }
-  for (size_t i = 0; i < recording_.notes.size(); ++i) {  // new notes, and held ones that grew
-    const RecordingOverlay::Note& nn = recording_.notes[i];
-    if (i >= before.notes.size()) damageRow(nn.trackId, static_cast<double>(nn.start));
-    else if (before.notes[i].length != nn.length)
-      damageRow(nn.trackId, static_cast<double>(nn.start + std::min(nn.length, before.notes[i].length)) - 1.0);
+  // New notes, and held ones that grew; a new lowest or highest one moves all of its track's bars (AQ.21: those already
+  // drawn stayed where they were).
+  for (size_t i = recording_.kept; i < recording_.notes.size(); ++i)
+    damageRow(recording_.notes[i].trackId, static_cast<double>(recording_.notes[i].start));
+  for (const RecordingOverlay::Grown& g : recording_.grown) {
+    const RecordingOverlay::Note& nn = recording_.notes[g.note];
+    damageRow(nn.trackId, static_cast<double>(nn.start + std::min(nn.length, g.was)) - 1.0);
   }
+  for (const RecordingOverlay::Range& r : before.ranges)
+    if (const RecordingOverlay::Range* now = recording_.range(r.trackId); now == nullptr || !(*now == r)) damageTrack(r.trackId);
+  if (recording_.kept < notesBefore)  // all placed again
+    for (const RecordingOverlay::Region& g : before.regions) damageRow(g.trackId, static_cast<double>(g.start));
   if (before.active && !recording_.active)  // the session ended: its clips come with the document change
     for (const RecordingOverlay::Region& g : before.regions) damageRow(g.trackId, static_cast<double>(g.start));
 }
@@ -1622,8 +1632,7 @@ void ArrangementView::damagePlayheadColumn(Ticks t) {
   const IRect bt = bottomRect();
   const int32_t bottomY = bt.empty() ? lv.bottom() : bt.bottom();  // through the pinned returns / master too
   const IRect col{static_cast<int32_t>(x) - 1, ru.y, w + 2, bottomY - ru.y};
-  const IRect vis = intersect(intersect(col, {lv.x, ru.y, lv.w, bottomY - ru.y}), rect());
-  if (!vis.empty()) tr->damage().add(vis.toRect());
+  tr->damagePart(*this, intersect(intersect(col, {lv.x, ru.y, lv.w, bottomY - ru.y}), rect()));
 }
 
 // --- install --------------------------------------------------------------------------------------------

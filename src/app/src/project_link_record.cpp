@@ -678,29 +678,49 @@ bool ProjectLink::recordingOverlay(views::RecordingOverlay& out) {  // UI thread
       out.regions.push_back(g);
     }
   }
-  // Notes (the slots of the armed MIDI tracks), approximately placed (the commit maps them exactly).
-  out.notes.clear();
-  std::unordered_map<uint32_t, uint32_t> slotTrack;
-  for (uint32_t id : midi) slotTrack[eventSlot(doc::TrackId{id})] = id;
+  // Notes (the slots of the armed MIDI tracks), approximately placed (the commit maps them exactly). AQ.21: a read takes
+  // the records since the last one and grows the held notes; it took all of them, 48 times a second. All are placed again
+  // when what placed them is another one.
   const int64_t noteBack = int64_t{engine_->liveInput().latency()} + engine_->recorder().outputLatency();
-  std::map<std::tuple<uint32_t, uint8_t, uint8_t, uint8_t>, size_t> held;
-  const Ticks now = recLive_.passes.empty() ? 0 : ticks(recLive_.passes.back().songEnd);
-  for (const engine::LiveNoteRecord& n : recLive_.notes) {
-    if (recLive_.passes.empty()) break;
-    const auto it = slotTrack.find(n.slot);
-    if (it == slotTrack.end()) continue;
-    const Ticks tick = ticks(songAt(recLive_.passes, n.engineTime - noteBack).first - outputLatency());
-    const auto key = std::make_tuple(n.slot, n.raw.port, static_cast<uint8_t>(n.raw.status & 15u), n.raw.d1);
-    if (n.kind == engine::LiveNoteRecord::Kind::Bend) continue;  // VP.10: a pitch movement (the overlay draws notes)
-    if (n.kind == engine::LiveNoteRecord::Kind::On) {
-      if (!n.pitch.mapped()) continue;
-      held[key] = out.notes.size();
-      out.notes.push_back({it->second, tick, std::max<Ticks>(1, now - tick), n.pitch.hz, n.velocity});
-    } else if (auto h = held.find(key); h != held.end()) {
-      views::RecordingOverlay::Note& note = out.notes[h->second];
-      note.length = std::max<Ticks>(1, tick - note.start);
-      held.erase(h);
+  const int64_t latency = outputLatency();
+  OverlayNotes& o = overlayNotes_;
+  out.grown.clear();
+  if (out.revision != overlayRevision_ || o.session != recLive_.session || o.passes != recLive_.passes.size() ||
+      o.noteBack != noteBack || o.latency != latency || o.timeline != p.timeline || o.midi != midi) {
+    out.notes.clear();
+    out.ranges.clear();
+    o = OverlayNotes{recLive_.session, recLive_.passes.size(), noteBack, latency, p.timeline, midi, 0, {}};
+  }
+  out.kept = static_cast<uint32_t>(out.notes.size());
+  if (!recLive_.passes.empty()) {
+    const Ticks now = ticks(recLive_.passes.back().songEnd);
+    auto grow = [&](uint32_t i, Ticks length) {
+      views::RecordingOverlay::Note& note = out.notes[i];
+      if (note.length == length) return;
+      if (i < out.kept) out.grown.push_back({i, note.length});
+      note.length = length;
+    };
+    for (; o.read < recLive_.notes.size(); ++o.read) {
+      const engine::LiveNoteRecord& n = recLive_.notes[o.read];
+      const bool on = n.kind == engine::LiveNoteRecord::Kind::On;
+      if (!on && n.kind != engine::LiveNoteRecord::Kind::Off) continue;  // (a bend, pressure or timbre ended the drawn note)
+      if (on && !n.pitch.mapped()) continue;
+      const auto track = std::find_if(midi.begin(), midi.end(), [&](uint32_t id) { return eventSlot(doc::TrackId{id}) == n.slot; });
+      if (track == midi.end()) continue;
+      const Ticks tick = ticks(songAt(recLive_.passes, n.engineTime - noteBack).first - latency);
+      const auto channel = static_cast<uint8_t>(n.raw.status & 15u);
+      const auto held = std::find_if(o.held.begin(), o.held.end(), [&](const OverlayNotes::Held& h) {
+        return h.track == *track && h.port == n.raw.port && h.channel == channel && h.key == n.raw.d1;
+      });
+      if (held != o.held.end()) {  // let go, or struck again
+        grow(held->note, std::max<Ticks>(1, tick - out.notes[held->note].start));
+        o.held.erase(held);
+      }
+      if (!on) continue;
+      o.held.push_back({*track, n.raw.port, channel, n.raw.d1, static_cast<uint32_t>(out.notes.size())});
+      out.add({*track, tick, std::max<Ticks>(1, now - tick), n.pitch.hz, n.velocity});
     }
+    for (const OverlayNotes::Held& h : o.held) grow(h.note, std::max<Ticks>(1, now - out.notes[h.note].start));
   }
   out.revision = ++overlayRevision_;
   return true;
