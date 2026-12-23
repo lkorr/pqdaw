@@ -546,6 +546,108 @@ TEST_CASE("dsp atoms: delay and z1 split kernels (per-sample feedback) match the
   }
 }
 
+// AQ.24: a mono read works on 8 frames at a time and fetches them as two neighbouring runs of the ring where the time moves
+// slowly, else with gathers: whatever the time does, a block reads what a call per frame reads, and a block write is what a
+// call per frame writes.
+TEST_CASE("dsp atoms: a moving delay time reads the same bits in blocks as frame by frame (AQ.24)") {
+  constexpr uint32_t T = 3000;
+  struct Kind { Atom atom, read; };
+  const Kind kinds[] = {{Atom::DelayLinear, Atom::DelayReadLinear}, {Atom::DelayCubic, Atom::DelayReadCubic}, {Atom::DelayWhole, Atom::DelayReadWhole}};
+  std::mt19937 rng(2412);
+  std::uniform_real_distribution<float> ux(-1.0f, 1.0f);
+  std::vector<float> x(T);
+  for (float& v : x) v = ux(rng);
+  pq::dsp::StateInit init;
+  init.lanes = 1;
+  init.maxDelayFrames = 118;  // a ring of 128 frames without slack: the taps cross its end every 128 frames
+  const size_t bytes = pq::dsp::stateBytes(Atom::DelayLinear, init);
+  struct Move { const char* name; float from, slope, wobble; };
+  const Move moves[] = {{"at rest", 41.3f, 0.0f, 0.0f},          {"an LFO at 8x", 40.0f, 0.0009f, 0.0f},
+                        {"a chorus", 90.0f, -0.024f, 0.0f},      {"fast", 5.0f, 0.03f, 1.7f},
+                        {"around the minimum", 0.4f, 0.001f, 0.6f}, {"around two samples", 1.7f, 0.0002f, 0.2f},
+                        {"past the maximum", 112.0f, 0.004f, 0.0f}};
+  for (const Move& mv : moves) {
+    std::vector<float> d(T);
+    for (uint32_t t = 0; t < T; ++t)
+      d[t] = mv.from + mv.slope * static_cast<float>(t) + mv.wobble * std::sin(0.11f * static_cast<float>(t));
+    d[1501] = std::numeric_limits<float>::quiet_NaN();  // reads at the minimum
+    for (const Kind& k : kinds) {
+      CAPTURE(mv.name);
+      CAPTURE(static_cast<int>(k.atom));
+      pq::AlignedBuffer<float> blocks(bytes / 4), split(bytes / 4), frames(bytes / 4);
+      pq::dsp::initState(k.atom, blocks.data(), init);
+      pq::dsp::initState(k.read, split.data(), init);
+      pq::dsp::initState(k.read, frames.data(), init);
+      std::vector<float> a(T), b(T), c(T);
+      uint32_t t0 = 0;
+      for (const uint32_t n : randomBlocks(rng, T, 200)) {
+        runBlock(k.atom, 1, blocks.data(), {x.data() + t0, d.data() + t0}, {a.data() + t0}, n);
+        t0 += n;
+      }
+      // The split pair in blocks no longer than its shortest tap (a sub-blocked loop's), and frame by frame.
+      for (uint32_t t = 0; t < T;) {
+        uint32_t n = 1;
+        while (n < 40 && t + n < T && d[t + n] > static_cast<float>(n + 4)) ++n;
+        if (!(d[t] > static_cast<float>(n + 4))) n = 1;
+        runBlock(k.read, 1, split.data(), {d.data() + t}, {b.data() + t}, n);
+        runBlock(Atom::DelayWrite, 1, split.data(), {x.data() + t}, {}, n);
+        t += n;
+      }
+      for (uint32_t t = 0; t < T; ++t) {
+        runBlock(k.read, 1, frames.data(), {d.data() + t}, {c.data() + t}, 1);
+        runBlock(Atom::DelayWrite, 1, frames.data(), {x.data() + t}, {}, 1);
+      }
+      uint32_t wrongBlocks = 0, wrongSplit = 0;
+      for (uint32_t t = 0; t < T; ++t) {
+        wrongBlocks += std::bit_cast<uint32_t>(a[t]) != std::bit_cast<uint32_t>(c[t]);
+        wrongSplit += std::bit_cast<uint32_t>(b[t]) != std::bit_cast<uint32_t>(c[t]);
+      }
+      CHECK(wrongBlocks == 0);
+      CHECK(wrongSplit == 0);
+    }
+  }
+}
+
+TEST_CASE("dsp atoms: a delay at a constant time reads the same bits in blocks as frame by frame, across every end of the ring (AQ.24)") {
+  constexpr uint32_t T = 2000;
+  const Atom atoms[] = {Atom::DelayLinear, Atom::DelayCubic, Atom::DelayWhole};
+  const Atom reads[] = {Atom::DelayReadLinear, Atom::DelayReadCubic, Atom::DelayReadWhole};
+  std::mt19937 rng(77);
+  std::uniform_real_distribution<float> ux(-1.0f, 1.0f);
+  std::vector<float> x(T);
+  for (float& v : x) v = ux(rng);
+  pq::dsp::StateInit init;
+  init.lanes = 1;
+  init.maxDelayFrames = 118;  // a ring of 128 frames without slack
+  const size_t bytes = pq::dsp::stateBytes(Atom::DelayLinear, init);
+  for (const float time : {0.0f, 1.0f, 1.4f, 2.0f, 2.5f, 7.9f, 8.0f, 40.25f, 117.6f, 118.0f, 500.0f}) {
+    const std::vector<float> d(T, time);
+    for (int k = 0; k < 3; ++k) {
+      CAPTURE(time);
+      CAPTURE(k);
+      pq::AlignedBuffer<float> blocks(bytes / 4), frames(bytes / 4);
+      pq::dsp::initState(atoms[k], blocks.data(), init);
+      pq::dsp::initState(reads[k], frames.data(), init);
+      std::vector<float> a(T), c(T);
+      uint32_t t0 = 0;
+      for (const uint32_t n : randomBlocks(rng, T, 300)) {
+        const float* ins[] = {x.data() + t0, &time};
+        float* outs[] = {a.data() + t0};
+        const pq::dsp::KernelArgs args{ins, outs, blocks.data(), nullptr, n, 2, 1, 0b10};
+        pq::dsp::findKernel(atoms[k], 1, 0b10)(args);
+        t0 += n;
+      }
+      for (uint32_t t = 0; t < T; ++t) {
+        runBlock(reads[k], 1, frames.data(), {d.data() + t}, {c.data() + t}, 1);
+        runBlock(Atom::DelayWrite, 1, frames.data(), {x.data() + t}, {}, 1);
+      }
+      uint32_t wrong = 0;
+      for (uint32_t t = 0; t < T; ++t) wrong += std::bit_cast<uint32_t>(a[t]) != std::bit_cast<uint32_t>(c[t]);
+      CHECK(wrong == 0);
+    }
+  }
+}
+
 TEST_CASE("dsp atoms: z1 starts at StateInit::z1Init (the language's `init`), fused and split") {
   for (uint32_t lanes : {1u, 8u}) {
     pq::dsp::StateInit init;

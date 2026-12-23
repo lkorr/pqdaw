@@ -431,9 +431,11 @@ TEST_CASE("oversample: the schedule runs the region at n× (regions, buffers, st
     if (o.value.kind == Operand::Kind::Buffer) CHECK(sc.buffers[o.value.index].factor == 1);
   CHECK(dump(sc, f.typed).find("oversampled x4") != std::string::npos);
   CHECK(sched_replay::check(f.typed, ScheduleOptions{}) == "");
-  // Never asleep.
-  for (uint32_t r = 0; r < sc.regions.size() && r < sc.sleep.regions.size(); ++r)
-    if (sc.regions[r].factor > 1) CHECK(sc.sleep.regions[r].segment == kNone);
+  // AQ.23: the region sleeps in silence (tanh(0) = 0, the converters' histories decay), with its converters: they are in it.
+  REQUIRE(sc.sleep.regions.size() == sc.regions.size());
+  for (uint32_t r = 0; r < sc.regions.size(); ++r)
+    if (sc.regions[r].factor > 1 && sc.regions[r].numOps > 0 && sc.ops[sc.regions[r].firstOp].kernel != pq::dsp::Atom::ParamRamp)
+      CHECK(sc.sleep.regions[r].segment != kNone);
 }
 
 TEST_CASE("oversample: a setting names the factor (TMM.12) — per instance, round trip, 1 = no region, errors") {
