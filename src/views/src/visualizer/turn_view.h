@@ -97,6 +97,7 @@ public:
     EqLines* lines = nullptr;
     uint32_t source = BandMotion::kMaster;
     bool together = false;
+    LaneTime time;  // VS.15: where its lanes are in the picture
     friend bool operator==(const Edited&, const Edited&) = default;
   };
   void setEdited(const Edited& e);

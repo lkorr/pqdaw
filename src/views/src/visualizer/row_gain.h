@@ -13,6 +13,7 @@
 #include <span>
 #include <vector>
 
+#include "lane_time.h"
 #include "print_compose.h"
 
 namespace pq::views::visualizer {
@@ -52,6 +53,8 @@ public:
 
 // Several, one after the other: null gains left out, none: null, one: itself.
 RowGainPtr gainProduct(std::vector<RowGainPtr> gains);
+// VS.15: `g`, whose ticks are the lanes', where it is heard (null, or nothing late: itself).
+RowGainPtr gainHeard(RowGainPtr g, const LaneTime& time);
 // Where `a` does something else than `b` (null: nothing). Of products only the parts that are not the same.
 TickSpan differs(const RowGain* a, const RowGain* b) noexcept;
 

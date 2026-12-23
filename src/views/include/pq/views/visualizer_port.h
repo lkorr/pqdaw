@@ -65,6 +65,8 @@ struct VisualizerSource {
                             // or a higher one: the edits since changed only EQs whose doing is known exactly)
   std::shared_ptr<const PaintLog> paint;  // null: not known, nothing is made of its EQs
   std::shared_ptr<const StillRights> still;  // of a group or return: older prints that are right all the same; null: none
+  double late = 0.0;        // VS.15: its Track Delay as it plays, seconds: what its lanes do at a place in the song is printed that
+                            // much later (below 0: earlier)
 };
 
 // VS.12: a group or the master: all that goes into its chain as one sound, and what the chain makes of it. All but `after` are prints
@@ -74,6 +76,7 @@ struct VisualizerSource {
 //   gain     what the chain does to everything alike (dsp::ChainFit), |G|² per row, printed kGainDb down
 //   added    what no such gain explains: a reverb's tail, echoes, a drive's harmonics
 // after = before × gain + added; and a member's share of it is its own print × gain.
+// VS.15: `after` lies where it is heard, the others where the members do: before the Track Delay of the group (VisualizerSource::late).
 struct VisualizerChain {
   static constexpr float kGainDb = -30.0f;
   doc::TrackId track;

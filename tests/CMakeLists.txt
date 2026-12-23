@@ -215,6 +215,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_recording_link.cpp  # T6.7: recording through the link (audio bit-exact + latency placement, loop takes, punch, Keys / Hz notes, overdub)
     ui/thread_cpu.cpp  # (VS.1 perf: the worker's own CPU time)
     app/test_visualizer_sums.cpp  # VS.12: the sums of the Visualizer (antiphase, beats, the group and the master before and after their chain, latency, solo, edits)
+    app/test_visualizer_late.cpp  # VS.15: painted over what a Track Delay (and latency) moves, with the real window: that hit gets quieter
     app/test_visualizer_service.cpp  # VS.1: the Visualizer's prints of the playing project (tones per track, latency, loop, jump, tempo, stop, edits, solo, the worker's sleep)
     app/test_audio_in_link.cpp  # RT.2: recording from a track (a device, a mixer out, a source, a rack chain, Resampling; monitor; merged Ext. Ins)
     app/test_capture_link.cpp  # T6.9: Capture MIDI through the link (playing ±1 ms, stopped 97 BPM loop, Keys / Hz identities, Ctrl+Shift+C by key dispatch)

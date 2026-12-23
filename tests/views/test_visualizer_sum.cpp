@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "../../src/views/src/visualizer/eq_brush_tool.h"
 #include "../../src/views/src/visualizer/print_lift.h"
 #include "../../src/views/src/visualizer/print_pane.h"
 #include "../../src/views/src/visualizer/sum_compose.h"
@@ -22,6 +23,7 @@
 #include "../../src/views/src/visualizer/visualizer_window.h"
 #include "../ui/thread_cpu.h"
 #include "pq/document/commands.h"
+#include "pq/document/edit_eq_brush.h"
 #include "pq/document/paint_eq.h"
 #include "pq/ui/image.h"
 #include "pq/views/visualizer.h"
@@ -886,6 +888,45 @@ TEST_CASE("visualizer sum: whose it is: the master's, a group's, nobody's; solo"
   // The group soloed: what is in it, and its sum.
   solo(g, true);
   CHECK(drawn() == s.port.chains.at(g.value).before);
+}
+
+TEST_CASE("visualizer sum: a stroke on a group with a Track Delay: on what goes in, and in the sum behind its chain where that is heard (VS.15)") {
+  Summing s;
+  const Signal tone = Signal(16).add(sine(500.0, 0.1));
+  const doc::TrackId g = s.track("Group", kGreen, doc::TrackKind::Group);
+  vtest::print(s.port.store, 0, 1, tone);
+  s.signals.push_back(tone);
+  s.port.list.back().late = 0.5;  // seconds: a beat
+  s.add("In One", kRed, tone, g), s.add("In Other", kBlue, tone, g);
+  s.chain(g, {1, 2});
+  s.show(0, 4);
+  s.w->legend().onPick(g, true);
+  s.w->tools().setMode(PlotMode::EqBrush);
+  s.w->brush().turnMs = std::numeric_limits<double>::infinity();
+  PaintSettings brush = s.w->tools().settings();
+  brush.strength = 24.0, brush.size = 24.0;
+  s.w->tools().setSettings(brush);
+  double beat = 2.0;
+  for (const auto& [summed, after] : {std::pair{false, false}, std::pair{true, false}, std::pair{true, true}, std::pair{false, true}}) {
+    CAPTURE(summed);
+    CAPTURE(after);
+    s.w->setSound(Sound::Summed, summed), s.w->setSound(Sound::After, after);
+    s.d.advance(0.05);
+    REQUIRE(s.w->brush().target().track == g);
+    const Image before = s.picture();
+    s.d.click(s.at(beat, 500.0));
+    s.d.advance(0.05);
+    // On the lane: the last one that was painted.
+    const doc::PaintEq eq = doc::paintEq(*s.ctx.doc(), g).value();
+    const std::vector<doc::PaintedStroke> strokes = doc::paintedStrokes(eq);
+    REQUIRE(!strokes.empty());
+    const doc::PaintedStroke& k = strokes.back();
+    CHECK(0.5 * static_cast<double>(k.from + k.to) / static_cast<double>(kPpq) == doctest::Approx(summed && after ? beat - 1.0 : beat).epsilon(0.01));
+    const Image now = s.picture();
+    CHECK(s.light(now, beat, 500.0) < s.light(before, beat, 500.0) - 40);
+    for (const double beside : {beat - 1.0, beat + 1.0}) CHECK(std::abs(s.light(now, beside, 500.0) - s.light(before, beside, 500.0)) <= 2);
+    beat += 3.5;
+  }
 }
 
 TEST_CASE("visualizer sum: a track that does not go into the chain is not in its sum") {

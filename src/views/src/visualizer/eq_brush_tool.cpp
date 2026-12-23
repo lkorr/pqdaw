@@ -65,6 +65,12 @@ void EqBrushTool::setTarget(const doc::PaintTarget& t) {
   showPaint();  // (strokes that wait show on their own track)
 }
 
+void EqBrushTool::setTime(const LaneTime& t) {
+  if (t == time_) return;
+  time_ = t;
+  redraw();
+}
+
 void EqBrushTool::documentChanged() {
   std::optional<doc::PaintEq> now = target_.track.valid() ? doc::paintEq(*ctx_.doc(), target_) : std::nullopt;
   if (now == eq_ && (!now || (now->id == eq_->id && std::equal(now->bands.begin(), now->bands.end(), eq_->bands.begin(), eq_->bands.end(),
@@ -429,8 +435,9 @@ void EqBrushTool::remove(doc::PaintedStroke s) {  // (a copy: the list is read a
 
 // ---- the pointer -------------------------------------------------------------------------------------------------------------
 
-bool EqBrushTool::pointer(const PointerEvent& e, const PlotMap& map) {
-  if (!target_.track.valid() || map.rect.empty()) return false;
+bool EqBrushTool::pointer(const PointerEvent& e, const PlotMap& picture) {
+  if (!target_.track.valid() || picture.rect.empty()) return false;
+  const PlotMap map = inLanes(picture);
   const bool wasSelecting = selecting();
   ctrl_ = (e.mods & mod::kCtrl) != 0;
   if (state_ == State::Idle && wasSelecting != selecting()) redraw();
@@ -568,7 +575,7 @@ bool EqBrushTool::key(const KeyEvent& e) {
 Cursor EqBrushTool::cursorAt(Vec2 p, const PlotMap& map) const {
   if (!target_.track.valid()) return Cursor::Arrow;
   if (state_ == State::Pressed || state_ == State::Moving) return Cursor::Move;
-  if (state_ == State::Idle && selecting()) return strokeUnder(p, map) != nullptr ? Cursor::Move : Cursor::Arrow;
+  if (state_ == State::Idle && selecting()) return strokeUnder(p, inLanes(map)) != nullptr ? Cursor::Move : Cursor::Arrow;
   return Cursor::Crosshair;
 }
 
@@ -612,9 +619,10 @@ void EqBrushTool::tint(PaintContext& ctx, const PlotMap& map, double from, doubl
   }
 }
 
-void EqBrushTool::paint(PaintContext& ctx, const PlotMap& map) {
-  const IRect clip = intersect(map.rect, ctx.clip);
+void EqBrushTool::paint(PaintContext& ctx, const PlotMap& picture) {
+  const IRect clip = intersect(picture.rect, ctx.clip);
   if (clip.empty() || !target_.track.valid()) return;
+  const PlotMap map = inLanes(picture);
   DrawList& dl = ctx.dl;
   dl.pushClip(clip.toRect());
   const double tick0 = map.tickAt(static_cast<float>(clip.x) - 4.0f), tick1 = map.tickAt(static_cast<float>(clip.right()) + 4.0f);

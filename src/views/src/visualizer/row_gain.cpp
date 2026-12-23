@@ -56,6 +56,27 @@ private:
   AlignedBuffer<float> still_;     // none of them moves
 };
 
+class Heard final : public RowGain {
+public:
+  Heard(RowGainPtr of, LaneTime time) : of_(std::move(of)), time_(std::move(time)) {}
+  TickSpan acts() const noexcept override { return heard(of_->acts()); }
+  TickSpan differs(const RowGain& o) const noexcept override {
+    const auto* h = dynamic_cast<const Heard*>(&o);
+    return h != nullptr && h->time_ == time_ ? heard(of_->differs(*h->of_)) : acts() | o.acts();
+  }
+  bool pairs(const RowGain& o) const noexcept override {
+    const auto* h = dynamic_cast<const Heard*>(&o);
+    return h != nullptr && h->time_ == time_ && of_->pairs(*h->of_);
+  }
+  const float* still() const noexcept override { return of_->still(); }
+  uint32_t over(double tick0, double tick1, float* out) const noexcept override { return of_->over(time_.lane(tick0), time_.lane(tick1), out); }
+
+private:
+  TickSpan heard(const TickSpan& s) const noexcept { return s.empty() ? s : TickSpan{time_.heard(s.from), time_.heard(s.to)}; }
+  RowGainPtr of_;  // not a product
+  LaneTime time_;
+};
+
 // f(part) for each of its parts.
 template <class F>
 void each(const RowGain* g, F&& f) {
@@ -81,6 +102,14 @@ RowGainPtr gainProduct(std::vector<RowGainPtr> gains) {
   }
   if (parts.size() < 2) return parts.empty() ? nullptr : std::move(parts[0]);
   return std::make_shared<const Product>(std::move(parts));
+}
+
+RowGainPtr gainHeard(RowGainPtr g, const LaneTime& time) {
+  if (g == nullptr || time.none()) return g;
+  if (g->parts().empty()) return std::make_shared<const Heard>(std::move(g), time);
+  std::vector<RowGainPtr> parts;
+  for (const RowGainPtr& p : g->parts()) parts.push_back(gainHeard(p, time));
+  return gainProduct(std::move(parts));
 }
 
 TickSpan differs(const RowGain* a, const RowGain* b) noexcept {

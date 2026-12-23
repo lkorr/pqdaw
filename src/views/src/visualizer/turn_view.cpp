@@ -143,6 +143,7 @@ void TurnView::setEdited(const Edited& e) {
     edited_.lines = nullptr;
     return;
   }
+  if (!(e.time == edited_.time)) eq_.reset(), nodes_.clear();  // (read again)
   edited_ = e;
   nowStale_ = true;
   if (e.together && motion_ != nullptr)
@@ -323,7 +324,7 @@ bool TurnView::pushOf(const Moves& m, double tick, float* db, Coat* coat) const 
     const doc::PaintBand* b = band(m.all[i].band);
     if (b == nullptr || std::fabs(m.all[i].db) < 0.05f) continue;
     one.fill(1.0f);
-    timesBand(*b, tick, ctx_.sampleRate() * eq_->oversample, one.data(), static_cast<double>(m.all[i].db));
+    timesBand(*b, edited_.time.lane(tick), ctx_.sampleRate() * eq_->oversample, one.data(), static_cast<double>(m.all[i].db));
     if (coat != nullptr) cover(*coat, static_cast<uint32_t>(b - eq_->bands.data()), one.data());
     for (uint32_t r = 0; r < kRows; ++r) power[r] *= one[r];
     any = true;
@@ -559,7 +560,7 @@ void TurnView::readEq() {
   for (uint32_t i = 0; i < eq_->bands.size(); ++i) {
     const doc::PaintBand& b = eq_->bands[i];
     one_.assign(kCurvePoints, 1.0);
-    if (!b.moved) timesBandAt(b, now_, rate, hz_, one_.data());  // (what a cable makes of a band is not known here, nor in the picture)
+    if (!b.moved) timesBandAt(b, edited_.time.lane(now_), rate, hz_, one_.data());  // (what a cable makes of a band is not known here, nor in the picture)
     dynamicH_[i].clear(), bandFull_[i].clear();
     std::vector<float>& db = b.dynamic && b.active ? bandFull_[i] : bandDb_[i];
     db.resize(kCurvePoints);
@@ -593,7 +594,7 @@ void TurnView::readBands() {
     bandNow_[i] = 0.0f;
     for (size_t k = 0; k < moves.n; ++k)
       if (moves.all[k].band == id) bandNow_[i] = moves.all[k].db;
-    const double share = dsp::bandDynamicsShare(std::fabs(static_cast<double>(bandNow_[i])), eq_->bands[i].gain.at(now_));
+    const double share = dsp::bandDynamicsShare(std::fabs(static_cast<double>(bandNow_[i])), eq_->bands[i].gain.at(edited_.time.lane(now_)));
     bandDb_[i].resize(kCurvePoints);
     for (uint32_t k = 0; k < kCurvePoints; ++k) {
       const std::complex<double> h = 1.0 + share * (dynamicH_[i][k] - 1.0);

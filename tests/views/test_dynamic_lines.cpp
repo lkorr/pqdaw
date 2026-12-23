@@ -372,6 +372,37 @@ TEST_CASE("VS.11 brush: dynamic strokes have bands of their own, with the thresh
   CHECK(s.w->brush().selected()->same(s.w->brush().strokes()[1]));
 }
 
+TEST_CASE("VS.15 brush: behind a Track Delay a dynamic stroke's threshold is of the sound it was painted over") {
+  std::optional<double> loud;
+  for (const double late : {0.0, 0.5, -0.5}) {  // seconds: a beat
+    CAPTURE(late);
+    Song s;
+    const uint32_t source = s.port.byName("Pad")->source;
+    // A tone that is loud for a beat in every four.
+    for (int k = 0; k < 8; ++k)
+      for (int beat = 0; beat < 4; ++beat) {
+        dsp::SourceColumn c;
+        c.silent = false;
+        c.power[static_cast<size_t>(dsp::sourceRowOf(400.0f))] = beat == 2 ? 1e-2f : 1e-5f;
+        s.port.store.write(source, (4.0 * k + beat) * kBeat, (4.0 * k + beat + 1.0) * kBeat, 1, c);
+      }
+    s.port.store.flush(source);
+    s.port.byName("Pad")->late = late;
+    s.port.changed();
+    s.only("Pad");
+    s.press("eq-brush");
+    s.press("dynamic");
+    s.d.drag(s.at(400.0, 6.4), s.at(400.0, 6.6));
+    s.w->brush().finish();
+    REQUIRE(s.w->brush().strokes().size() == 1);
+    REQUIRE(s.w->brush().strokes()[0].threshold().has_value());
+    const double t = *s.w->brush().strokes()[0].threshold();
+    if (!loud) loud = t;
+    CHECK(t == doctest::Approx(*loud).epsilon(0.01));
+    CHECK(t > -30.0);
+  }
+}
+
 TEST_CASE("VS.11 brush: a dynamic stroke that waits is a late edit, and its threshold is of the sound it was painted over") {
   Song s;
   s.only("Bass");

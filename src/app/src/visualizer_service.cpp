@@ -167,6 +167,9 @@ public:
     // numbers of the two prints that come of both. Those have the states of `after`: its own now is `afterState`.
     uint32_t after = engine::kNoSourceSlot, gain = 0, added = 0;
     int64_t shift = 0;
+    // VS.15: the Track Delay of `after`, frames: no tap has it in it, only the places where it is printed. The two prints that come of
+    // both are laid over what goes in, so they lie where that does: before the delay.
+    double delay = 0.0;
     State afterState;
   };
 
@@ -232,8 +235,8 @@ public:
       sources_.push_back(std::move(s));
       if (a.after == engine::kNoSourceSlot) return;
       auto c = std::make_unique<Chain>(*kernel_);
-      c->before = a.slot, c->after = a.after, c->shift = a.shift;
-      for (Source* p : {&c->gain, &c->added}) p->states = {a.afterState}, p->states[0].from = -1e18;
+      c->before = a.slot, c->after = a.after, c->shift = a.shift, c->delay = a.delay;
+      for (Source* p : {&c->gain, &c->added}) p->states = {a.afterState}, p->states[0].from = -1e18, p->states[0].latency += a.delay;
       c->gain.slot = a.gain, c->added.slot = a.added;
       join(*c);
       chains_.push_back(std::move(c));
@@ -256,7 +259,8 @@ public:
       for (Source& s : sources_)
         if (s.slot == slot) put(s);
       for (const auto& c : chains_)
-        if (c->after == slot) put(c->gain), put(c->added);
+        if (c->after == slot)
+          for (Source* p : {&c->gain, &c->added}) put(*p), p->states.back().latency += c->delay;
     });
   }
   void compare(doc::Snapshot p, std::vector<doc::DeviceId> plugins, uint64_t serial) {
@@ -365,6 +369,7 @@ private:
     explicit Chain(dsp::SourceKernel& k) : fit(k), rest(k) {}
     uint32_t before = 0, after = 0;
     int64_t shift = 0;
+    double delay = 0.0;
     dsp::SpectraQueue in, out;
     std::vector<Kept> kept;
     dsp::ChainFit fit;
@@ -1020,6 +1025,7 @@ void VisualizerService::sync(bool reset) {
     s.revision = row.current;
     s.paint = row.paint;
     s.still = row.still;
+    s.late = link_.sourceDelay(slot) / link_.engine().config().sampleRate;
     next.push_back(std::move(row));
     list.push_back(std::move(s));
     master_ = t.kind == doc::TrackKind::Master;
@@ -1161,8 +1167,7 @@ std::shared_ptr<const views::StillRights> VisualizerService::renew(std::vector<P
 }
 
 double VisualizerService::delayOf(const Row& r) const {
-  const doc::Track* t = doc::findTrackPtr(*doc_, r.track);
-  return t != nullptr ? static_cast<double>(t->mixer.trackDelayMs) * 1e-3 * link_.engine().config().sampleRate : 0.0;
+  return link_.sourceDelay(r.slot);
 }
 
 VisualizerService::Heard VisualizerService::heardFrom(const Row& r) const {
@@ -1270,9 +1275,12 @@ void VisualizerService::sums() {
       if (r != rows_.end() && r->tap != nullptr) next.members.push_back({slot, std::lround(latest - link_.sourceLatency(slot)), r->tap});
     }
     Row* own = rowOf(s->view.track);
-    if (s->after && own->tap != nullptr) next.after = own->slot, next.shift = std::lround(link_.sourceLatency(own->slot)) - std::lround(latest);
+    if (s->after && own->tap != nullptr) {
+      next.after = own->slot, next.delay = delayOf(*own);
+      next.shift = std::lround(link_.sourceLatency(own->slot) + next.delay) - std::lround(latest);  // (as far apart as the taps have them)
+    }
     s->latest = latest;  // (posted.latency is what the worker was told: land() compares)
-    if (next.members == s->asked.members && next.after == s->asked.after && next.shift == s->asked.shift) continue;
+    if (next.members == s->asked.members && next.after == s->asked.after && next.shift == s->asked.shift && next.delay == s->asked.delay) continue;
     next.state = {0.0, s->revision, false, latest, s->revision};  // (land() says from when on it is printed)
     next.afterState = own->posted;
     next.afterState.print = false;
@@ -1588,6 +1596,8 @@ void VisualizerService::pump() {
       latencySerial_ = l;
       landing_ = true;
       worker_->remind(true);
+      for (views::VisualizerSource& s : list_)
+        if (const double late = link_.sourceDelay(s.source) / link_.engine().config().sampleRate; std::exchange(s.late, late) != late) dirty_ = true;
     }
     if (Worker::Answer now; worker_->compared(answered_, now)) {
       edges_ = std::move(now.edges);
