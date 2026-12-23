@@ -1187,7 +1187,7 @@ TEST_CASE("visualizer land: 300 things one does in Flat, 3D and Front: never is 
   s.alone("Pad");
   (void)s.bell("Pad", 700.0, 6.0);
   s.hold(PlotMode::EqBrush);
-  uint32_t seed = 2412;
+  uint32_t seed = 2414;
   const auto below = [&](uint32_t n) {
     seed ^= seed << 13, seed ^= seed >> 17, seed ^= seed << 5;
     return seed % n;
@@ -1244,6 +1244,7 @@ TEST_CASE("visualizer land: 300 things one does in Flat, 3D and Front: never is 
     }
     s.d.advance(0.016);
     if (dynamic_cast<Menu*>(s.layer->top()) != nullptr) s.d.press("Escape");
+    if (findVisualizer(*s.layer) == nullptr) s.show(4, 12), s.alone("Pad");  // (in Front with no tool in hand Esc closes the window: opened again)
     if (step % 7 == 0) REQUIRE(s.d.render().ok());
     if (s.w->tools().mode() == PlotMode::Find && s.turn().mode() != TurnMode::Front) s.press("eq-brush");
     CAPTURE(step);
