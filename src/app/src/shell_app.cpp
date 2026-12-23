@@ -25,6 +25,7 @@
 #include "pq/app/user_settings.h"
 #include "pq/compile/compile.h"
 #include "pq/meta/user_defaults.h"
+#include "pq/ui/code_editor.h"
 #include "pq/views/browser/library.h"
 #include "pq/views/panel/style_schemas.h"
 #include "shell_events.h"
