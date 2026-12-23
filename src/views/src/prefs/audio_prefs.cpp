@@ -486,7 +486,7 @@ PreferencesWindow::PreferencesWindow(AudioPrefsPort& port, ViewContext* ctx)
       b.formatter = [words = std::string(words)](double v) {
         char t[48];
         std::snprintf(t, sizeof t, "%s %g %%", words.c_str(), v);
-        return t;
+        return std::string(t);
       };
       b.setSpec(vs);  // (the text anew)
       b.onGestureEnd = [this] { sendFlatten(); };
