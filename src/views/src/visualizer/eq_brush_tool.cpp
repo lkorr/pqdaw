@@ -16,6 +16,7 @@
 #include "pq/core/fast_math.h"
 #include "pq/document/commands.h"
 #include "pq/document/edit_eq_brush.h"
+#include "pq/document/modules_eq.h"
 #include "pq/ui/draw_list.h"
 #include "pq/ui/lines.h"
 
@@ -58,7 +59,7 @@ void EqBrushTool::setTarget(const doc::PaintTarget& t) {
     keep = strip_.settings();
     strip_.setSettings(has ? mine_ : lines_);
   }
-  selected_.reset();
+  if (selected_) select(nullptr);
   hover_.reset();
   documentChanged();
   showPaint();  // (strokes that wait show on their own track)
@@ -78,7 +79,9 @@ void EqBrushTool::documentChanged() {
     if (it != strokes_.end()) s = *it;
     else s.reset();
   };
+  const bool had = selected_.has_value();
   again(selected_);
+  if (had && !selected_) strip_.setAnswers(false, std::nullopt);
   again(hover_);
   if (!selected_ && (state_ == State::Pressed || state_ == State::Moving)) (void)cancel();
   redraw();
@@ -101,7 +104,7 @@ bool EqBrushTool::dispatch(const doc::ops::EditResult& r, const char* label, boo
 void EqBrushTool::warnIfOverridden() {
   if (!eq_ || !ctx_.anyAutomationOverridden()) return;
   for (const doc::PaintBand& b : eq_->bands)
-    for (const doc::PaintParam* p : {&b.gain, &b.frequency, &b.q})
+    for (const doc::PaintParam* p : {&b.gain, &b.frequency, &b.q, &b.threshold})
       if (p->lane && ctx_.automationOverridden(p->lane->param)) {
         ctx_.setStatus("EQ Brush: a control of this EQ was moved by hand, its automation is off", {"Re-enable Automation", [c = &ctx_] { c->reenableAutomation(); }});
         return;
@@ -120,6 +123,8 @@ void EqBrushTool::hoverStroke(const doc::PaintedStroke* s) {
 }
 
 void EqBrushTool::select(const doc::PaintedStroke* s) {
+  const std::optional<double> threshold = s != nullptr ? s->threshold() : std::nullopt;
+  strip_.setAnswers(threshold.has_value(), std::nullopt);
   if (s == nullptr) {
     if (!selected_) return;
     selected_.reset();
@@ -130,8 +135,26 @@ void EqBrushTool::select(const doc::PaintedStroke* s) {
   PaintSettings to = strip_.settings();
   to.boost = selected_->db() > 0.0;
   to.strength = std::clamp(std::fabs(selected_->db()), PaintSettings::kMinDb, PaintSettings::kMaxDb);
+  to.dynamic = threshold.has_value();
+  if (threshold) to.threshold = *threshold;
   strip_.setSettings(to);
   redraw();
+}
+
+// Of the strokes that lie where `was` lies, moved: the one that is nearest to it in pitch.
+void EqBrushTool::selectNear(const doc::PaintedStroke& was, Ticks by, double octaves, bool dynamic) {
+  const doc::PaintedStroke* now = nullptr;
+  double best = 1e300;
+  for (const doc::PaintedStroke& s : strokes_) {
+    if (s.from != was.from + by || s.to != was.to + by || s.parts.size() != was.parts.size() || s.threshold().has_value() != dynamic) continue;
+    const double d = std::fabs(std::log2(s.parts[0].hz / was.parts[0].hz) - octaves);
+    if (d < best) best = d, now = &s;
+  }
+  select(now);
+}
+
+std::vector<double> EqBrushTool::thresholdsOf(const doc::PaintTarget& t, const doc::BrushFit& fit) const {
+  return thresholdsFor ? thresholdsFor(t, fit) : std::vector<double>(fit.tracks.size(), doc::kBandThresholdDb);
 }
 
 void EqBrushTool::setSelecting(bool on) {
@@ -164,14 +187,34 @@ void EqBrushTool::settingsTurned(ToolStrip::Phase p) {
   }
   // (nothing selected: only the next stroke's; the store's gesture begins with the first change)
   if (p == ToolStrip::Phase::Begin || !selected_ || state_ != State::Idle) return;
-  const double db = strip_.settings().db();
-  if (std::fabs(selected_->db() - db) < 0.01) return;
+  const PaintSettings& now = strip_.settings();
+  const double db = now.db();
+  const std::optional<double> threshold = selected_->threshold();
+  const bool strength = std::fabs(selected_->db() - db) >= 0.01, kind = now.dynamic != threshold.has_value();
+  if (!strength && !kind && !(threshold && std::fabs(*threshold - now.threshold) >= 0.01)) return;
   if (!open_) {
     if (ctx_.store().inGesture() || !ctx_.store().beginGesture("EQ Stroke Strength").ok()) return;  // (strokes that wait land first)
     open_ = true;
     if (!selected_) return;
   }
-  (void)dispatch(doc::ops::setStrokeDb(*ctx_.doc(), ctx_.store().ids(), target_, *selected_, db), "EQ Stroke Strength");
+  if (strength) {
+    (void)dispatch(doc::ops::setStrokeDb(*ctx_.doc(), ctx_.store().ids(), target_, *selected_, db), "EQ Stroke Strength");
+    return;
+  }
+  const doc::PaintedStroke was = *selected_;
+  std::vector<double> to;
+  if (now.dynamic) {
+    doc::BrushFit fit{was.from, was.to, {}};
+    for (const doc::PaintedStroke::Part& part : was.parts) {
+      if (threshold) to.push_back(std::clamp(part.threshold.value_or(*threshold) + now.threshold - *threshold, doc::kBandThresholdMinDb, 0.0));
+      else  // (as a stroke that stands where it is the loudest)
+        fit.tracks.push_back({{{was.from, static_cast<float>(doc::paintPosition(doc::BandRole::Frequency, part.hz)), 0.0f, {}}},
+                              {{was.from, static_cast<float>(doc::paintPosition(doc::BandRole::Q, part.q)), 0.0f, {}}},
+                              {{was.from, static_cast<float>(doc::paintPosition(doc::BandRole::Gain, part.db)), 0.0f, {}}}});
+    }
+    if (kind) to = thresholdsOf(target_, fit);
+  }
+  if (dispatch(doc::ops::setStrokeThreshold(*ctx_.doc(), ctx_.store().ids(), target_, was, to), "EQ Stroke Threshold")) selectNear(was, 0, 0.0, now.dynamic);
 }
 
 // ---- the brush ---------------------------------------------------------------------------------------------------------------
@@ -220,8 +263,8 @@ void EqBrushTool::paintTo(const PointerEvent& e, const PlotMap& map) {
 void EqBrushTool::showPaint() {
   std::vector<std::shared_ptr<const GrowingStroke>> strokes;
   for (const Waiting& w : waiting_)
-    if (w.target.track == target_.track) strokes.push_back(w.stroke);
-  if (stroke_ != nullptr) strokes.push_back(stroke_);
+    if (w.target.track == target_.track && !w.stroke->dynamic) strokes.push_back(w.stroke);
+  if (stroke_ != nullptr && !stroke_->dynamic) strokes.push_back(stroke_);
   if (strokes.empty()) return show(nullptr);
   auto now = std::make_shared<const BrushGain>(strokes);
   if (preview_ == nullptr || !now->differs(*preview_).empty()) show(std::move(now));
@@ -240,7 +283,7 @@ bool EqBrushTool::start(Waiting& w) {
   if (w.job) return true;
   const doc::BrushMask& mask = w.stroke->mask;
   doc::BrushFitOptions options;
-  const uint32_t room = doc::strokeRoom(doc::paintEq(*ctx_.doc(), w.target), std::max<Ticks>(0, std::llround(mask.from())), std::llround(mask.to()));
+  const uint32_t room = doc::strokeRoom(doc::paintEq(*ctx_.doc(), w.target), std::max<Ticks>(0, std::llround(mask.from())), std::llround(mask.to()), w.stroke->dynamic);
   if (room == 0) {
     waiting_.erase(waiting_.begin());
     ctx_.setStatus("EQ Brush: " + doc::noStrokeRoom());
@@ -287,7 +330,8 @@ void EqBrushTool::land() {
   waiting_.erase(waiting_.begin());
   waitsSince_ = waiting_.empty() ? 0.0 : now_;
   breath_ = 1.0f;
-  const doc::ops::EditResult r = doc::ops::paintStroke(*ctx_.doc(), ctx_.store().ids(), w.target, w.job->take());
+  const doc::BrushFit fit = w.job->take();
+  const doc::ops::EditResult r = doc::ops::paintStroke(*ctx_.doc(), ctx_.store().ids(), w.target, fit, w.stroke->dynamic ? thresholdsOf(w.target, fit) : std::vector<double>{});
   if (dispatch(r, kLabel, true)) {
     if (!r->devices.empty() && r->devices.front().valid() && r->devices.front() != w.target.eq) {
       const doc::PaintTarget was = std::exchange(w.target, doc::PaintTarget{w.target.track, r->devices.front(), w.target.fresh});
@@ -371,15 +415,7 @@ void EqBrushTool::finishMove() {
   if (by != 0 || oct != 0.0) {
     const bool done = dispatch(doc::ops::moveStroke(*ctx_.settledDoc(), ctx_.store().ids(), target_, was, by, oct), "Move EQ Stroke");
     if (done) {
-      // It is the one that ends up nearest to where it was put.
-      const doc::PaintedStroke* now = nullptr;
-      double best = 1e300;
-      for (const doc::PaintedStroke& s : strokes_) {
-        if (s.from != was.from + by || s.to != was.to + by || s.parts.size() != was.parts.size()) continue;
-        const double d = std::fabs(std::log2(s.parts[0].hz / was.parts[0].hz) - oct);
-        if (d < best) best = d, now = &s;
-      }
-      select(now);
+      selectNear(was, by, oct, was.threshold().has_value());  // (the one that ends up nearest to where it was put)
       warnIfOverridden();
     }
   }
@@ -431,12 +467,13 @@ bool EqBrushTool::pointer(const PointerEvent& e, const PlotMap& map) {
         return true;
       }
       const doc::EqBrush brush = brushAt(map);
-      if (const double at = std::max(0.0, map.tickAt(e.pos.x)); doc::strokeRoom(eq_, std::max<Ticks>(0, std::llround(at - brush.radiusTicks)), std::llround(at + brush.radiusTicks)) == 0) {
+      if (const double at = std::max(0.0, map.tickAt(e.pos.x)); doc::strokeRoom(eq_, std::max<Ticks>(0, std::llround(at - brush.radiusTicks)), std::llround(at + brush.radiusTicks), strip_.settings().dynamic) == 0) {
         ctx_.setStatus("EQ Brush: " + doc::noStrokeRoom());  // (before anything is painted in vain)
         return true;
       }
       select(nullptr);
       stroke_ = std::make_shared<GrowingStroke>(brush);
+      stroke_->dynamic = strip_.settings().dynamic;
       cell_ = std::clamp(std::round(strip_.settings().size * map.scale / 4.0), 2.0, 10.0);
       state_ = State::Painting;
       paintTo(e, map);
@@ -608,14 +645,19 @@ void EqBrushTool::paint(PaintContext& ctx, const PlotMap& map) {
       for (const doc::PaintedStroke::Part& part : s.parts)
         for (const doc::PaintBand& b : eq->bands) {
           if (b.id != part.band) continue;
-          line.clear();
           const float x0 = std::max(static_cast<float>(clip.x) - 4.0f, map.xOf(from)), x1 = std::min(static_cast<float>(clip.right()) + 4.0f, map.xOf(to));
           const float step = b.frequency.lane ? 3.0f * map.scale : std::max(1.0f, x1 - x0);  // (a straight one: its two ends)
-          for (float x = x0; x < x1; x += step) line.push_back({x, map.yOfHz(static_cast<float>(b.frequency.at(map.tickAt(x))))});
-          line.push_back({x1, map.yOfHz(static_cast<float>(b.frequency.at(map.tickAt(x1))))});
-          if (line.size() < 2 || !(line.back().x > line.front().x)) continue;
-          strokePolyline(dl, line, withAlpha(kHalo, lit ? 130 : 80), (lit ? 4.0f : 3.0f) * map.scale);
-          strokePolyline(dl, line, withAlpha(colourOf(part.db), lit ? 245 : selecting() ? 190 : 120), (chosen ? 2.0f : 1.25f) * map.scale);
+          // A dynamic one: in dashes, which stay where they are however much of it is drawn.
+          const float dash = b.dynamic ? 6.0f * map.scale : std::max(1.0f, x1 - x0), period = b.dynamic ? 10.0f * map.scale : dash, first = b.dynamic ? map.xOf(from) : x0;
+          for (float d = first + std::floor((x0 - first) / period) * period; d < x1; d += period) {
+            const float a = std::max(d, x0), z = std::min(d + dash, x1);
+            line.clear();
+            for (float x = a; x < z; x += step) line.push_back({x, map.yOfHz(static_cast<float>(b.frequency.at(map.tickAt(x))))});
+            line.push_back({z, map.yOfHz(static_cast<float>(b.frequency.at(map.tickAt(z))))});
+            if (line.size() < 2 || !(line.back().x > line.front().x)) continue;
+            strokePolyline(dl, line, withAlpha(kHalo, lit ? 130 : 80), (lit ? 4.0f : 3.0f) * map.scale);
+            strokePolyline(dl, line, withAlpha(colourOf(part.db), lit ? 245 : selecting() ? 190 : 120), (chosen ? 2.0f : 1.25f) * map.scale);
+          }
         }
     }
 

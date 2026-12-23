@@ -27,16 +27,18 @@ ValueSpec spec(double lo, double hi, double def, double step, double px, int dec
 // logical px: the parts of the strip, left to right, with their names and without.
 constexpr float kFind = 44.0f, kLine = 56.0f, kBrush = 62.0f, kBetween = 3.0f;
 struct Wide {
-  float gap, chip, mode[2], side[2], strength, width, size, softness;
+  float gap, chip, mode[2], side[2], strength, width, size, softness, thresholdName, threshold, listensTo;
 };
 constexpr float kStrengthName = 50.0f, kSlider = 96.0f, kDb = 54.0f, kWidthName = 34.0f, kSizeName = 26.0f, kSoftnessName = 48.0f;
-constexpr Wide kNamed{14.0f, 150.0f, {46.0f, 58.0f}, {38.0f, 44.0f}, kStrengthName + 2.0f + kSlider + 6.0f + kDb, 58.0f, 48.0f, 48.0f};
-constexpr Wide kBare{6.0f, 118.0f, {42.0f, 54.0f}, {33.0f, 40.0f}, 56.0f, 52.0f, 42.0f, 42.0f};
-float controls(const Wide& w, bool named, bool dynamic, bool brush) {
+constexpr Wide kNamed{14.0f, 150.0f, {46.0f, 58.0f}, {38.0f, 44.0f}, kStrengthName + 2.0f + kSlider + 6.0f + kDb, 58.0f, 48.0f, 48.0f, 54.0f, 58.0f, 96.0f};
+constexpr Wide kBare{6.0f, 118.0f, {42.0f, 54.0f}, {33.0f, 40.0f}, 56.0f, 52.0f, 42.0f, 42.0f, 18.0f, 54.0f, 62.0f};
+float modes(const Wide& w, bool dynamic) { return dynamic ? w.mode[0] + 1.0f + w.mode[1] + w.gap : 0.0f; }
+float controls(const Wide& w, bool named, bool brush) {
   const float line = (named ? kWidthName + 2.0f : 0.0f) + w.width;
   const float stroke = (named ? kSizeName + kSoftnessName + 4.0f + 10.0f : 4.0f) + w.size + w.softness;
-  return (dynamic ? w.mode[0] + 1.0f + w.mode[1] + w.gap : 0.0f) + w.side[0] + 1.0f + w.side[1] + w.gap + w.strength + w.gap + (brush ? std::max(line, stroke) : line);
+  return w.side[0] + 1.0f + w.side[1] + w.gap + w.strength + w.gap + (brush ? std::max(line, stroke) : line);
 }
+float listening(const Wide& w) { return w.gap + w.thresholdName + 2.0f + w.threshold + 4.0f + w.listensTo; }
 }  // namespace
 
 // ---- the EQ ------------------------------------------------------------------------------------------------------------------
@@ -44,7 +46,7 @@ float controls(const Wide& w, bool named, bool dynamic, bool brush) {
 void EqChip::set(Text t) {
   if (t == text_) return;
   text_ = std::move(t);
-  setInfo("EQ", text_.info);
+  setInfo(title_, text_.info);
   markDirty();
 }
 
@@ -113,7 +115,9 @@ ToolStrip::ToolStrip() : Widget("tools") {
     return &t;
   };
   static_ = half("static", "Static", &PaintSettings::dynamic, false, "What is drawn takes the sound down or brings it up all the time.");
-  dynamic_ = half("dynamic", "Dynamic", &PaintSettings::dynamic, true, "What is drawn acts only while the sound there is louder than its threshold.");
+  dynamic_ = half("dynamic", "Dynamic", &PaintSettings::dynamic, true,
+                  "What is drawn acts only while the sound there is louder than its threshold: the more, the louder it is, up to its strength. The threshold "
+                  "is set from the sound that is printed there. A held sound has no loud moments: there it does about 2 dB all the time.");
   cut_ = half("cut", "Cut", &PaintSettings::boost, false, "What is drawn takes the sound down there.");
   boost_ = half("boost", "Boost", &PaintSettings::boost, true, "What is drawn brings the sound up there.");
   auto label = [&](const char* name, const char* text) { return &add<Label>(name, text, FontRoleId::Small, TextTone::Secondary, TextAlign::Left); };
@@ -133,6 +137,15 @@ ToolStrip::ToolStrip() : Widget("tools") {
   softnessName_ = label("softness-name", "Softness");
   softness_ = &add<DragBox>("softness", spec(0.0, 100.0, 100.0 * d.softness, 1.0, 200.0, 0, "%"));
   softness_->setInfo("Softness", "How much of the brush's radius fades out: 100 % from its middle on, 0 % only at its rim.");
+  thresholdName_ = label("threshold-name", "Threshold");
+  thresholdShort_ = label("threshold-short", "Thr");
+  threshold_ = &add<DragBox>("threshold", spec(PaintSettings::kMinThreshold, 0.0, d.threshold, 0.5, 240.0, 1, "dB"));
+  threshold_->setInfo("Threshold", "How loud the sound must be there for the line that is selected to act. What is drawn next gets its own, from the sound under it.");
+  listensTo_ = &add<EqChip>("listens-to", "Listens To");
+  listensTo_->onOpen = [this](Vec2 at) {
+    if (listens_ && onListensTo) onListensTo(at);
+  };
+  wire(*threshold_, &PaintSettings::threshold, 1.0);
   wire(*strength_, &PaintSettings::strength, 1.0);
   wire(*strengthBox_, &PaintSettings::strength, 1.0);
   wire(*width_, &PaintSettings::width, 1.0);
@@ -189,6 +202,14 @@ void ToolStrip::setHasGain(bool on) {
   if (std::exchange(hasGain_, on) != on) show();
 }
 
+void ToolStrip::setAnswers(bool threshold, std::optional<EqChip::Text> source) {
+  const bool on = source.has_value();
+  listensTo_->set(on ? std::move(*source) : EqChip::Text{"Itself", "What the line that is selected listens to.", false, false});
+  const bool same = answers_ == threshold && listens_ == on;
+  answers_ = threshold, listens_ = on;
+  if (!same) show();
+}
+
 void ToolStrip::setEq(std::optional<EqChip::Text> eq) {
   if (eq.has_value() != eq_->visible()) eq_->setVisible(eq.has_value()), invalidateArrange();
   if (eq) eq_->set(std::move(*eq));
@@ -199,6 +220,7 @@ void ToolStrip::setSettings(const PaintSettings& s) {
   settings_ = s;
   settings_.strength = std::clamp(s.strength, PaintSettings::kMinDb, PaintSettings::kMaxDb);
   settings_.width = std::clamp(s.width, PaintSettings::kMinWidth, PaintSettings::kMaxWidth);
+  settings_.threshold = std::clamp(s.threshold, PaintSettings::kMinThreshold, 0.0);
   show();
 }
 
@@ -217,36 +239,56 @@ void ToolStrip::show() {
   width_->setValue(settings_.width);
   size_->setValue(settings_.size);
   softness_->setValue(100.0 * settings_.softness);
+  threshold_->setValue(settings_.threshold);
   char text[32];
   std::snprintf(text, sizeof text, "%s%.1f dB", settings_.boost ? "+" : "\xE2\x88\x92", settings_.strength);
   if (strengthText_->text() != text) strengthText_->setText(text);
   for (Widget* w : {static_cast<Widget*>(cut_), static_cast<Widget*>(boost_), static_cast<Widget*>(strength_), static_cast<Widget*>(strengthBox_),
                     static_cast<Widget*>(strengthName_), static_cast<Widget*>(strengthText_)})
     w->setVisible(eq);
-  for (Widget* w : {static_cast<Widget*>(cut_), static_cast<Widget*>(boost_), static_cast<Widget*>(strength_), static_cast<Widget*>(strengthBox_)}) w->setEnabled(hasGain_);
+  for (Widget* w : {static_cast<Widget*>(cut_), static_cast<Widget*>(boost_), static_cast<Widget*>(strength_), static_cast<Widget*>(strengthBox_), static_cast<Widget*>(static_),
+                    static_cast<Widget*>(dynamic_)})
+    w->setEnabled(hasGain_);
   widthName_->setVisible(line), width_->setVisible(line);
   sizeName_->setVisible(brush), size_->setVisible(brush);
   softnessName_->setVisible(brush), softness_->setVisible(brush);
+  const bool listening = eq && dynamicOffered_ && settings_.dynamic && hasGain_;
+  for (Widget* w : {static_cast<Widget*>(thresholdName_), static_cast<Widget*>(thresholdShort_), static_cast<Widget*>(threshold_), static_cast<Widget*>(listensTo_)}) w->setVisible(listening);
+  threshold_->setEnabled(answers_), listensTo_->setEnabled(listens_);
+  const bool room = dynamicOffered_ && settings_.dynamic;
+  if (std::exchange(roomForDynamic_, room) != room) invalidateLayout();  // (it can take a row more)
   invalidateArrange();
 }
 
 ToolStrip::Fit ToolStrip::fitOf(float width) const noexcept {
   const bool brush = offered_[2];
   const float tools = kFind + (offered_[1] ? kBetween + kLine : 0.0f) + (brush ? kBetween + kBrush : 0.0f);
-  const float named = controls(kNamed, true, dynamicOffered_, brush), bare = controls(kBare, false, dynamicOffered_, brush);
-  if (tools + kNamed.gap + kNamed.chip + kNamed.gap + named <= width) return {1, true};
-  if (tools + kBare.gap + kBare.chip + kBare.gap + bare <= width) return {1, false};
-  return {2, named <= width};
+  const auto lead = [&](const Wide& w) { return tools + w.gap + w.chip + w.gap; };
+  const auto all = [&](const Wide& w, bool named) { return modes(w, dynamicOffered_) + controls(w, named, brush); };
+  Fit f;
+  if (lead(kNamed) + all(kNamed, true) <= width) f.named = true;
+  else if (lead(kBare) + all(kBare, false) <= width) f.named = false;
+  else f.below = true, f.named = all(kNamed, true) <= width;
+  if (!roomForDynamic_) return f;
+  const Wide& w = f.named ? kNamed : kBare;
+  const float before = (f.below ? 0.0f : lead(w)) + modes(w, true);
+  if (before + controls(w, f.named, brush) + listening(w) <= width) return f;
+  f.less = f.named && before + controls(kBare, false, brush) + listening(kBare) <= width;
+  f.own = !f.less;
+  return f;
 }
 
 int32_t ToolStrip::heightFor(int32_t width, float scale) const noexcept {
-  return fitOf(static_cast<float>(width) / scale).rows * static_cast<int32_t>(std::lround(kH * scale));
+  const int rows = mode_ == PlotMode::Find ? 1 : fitOf(static_cast<float>(width) / scale).rows();
+  return rows * static_cast<int32_t>(std::lround(kH * scale));
 }
 
 void ToolStrip::arrange(LayoutPass& pass) {
   const IRect r = rect();
   const Fit fit = fitOf(static_cast<float>(r.w) / pass.scale());
   const Wide& w = fit.named ? kNamed : kBare;
+  const bool named = fit.named && !fit.less;
+  const Wide &rest = named ? kNamed : kBare, &last = fit.own ? kNamed : rest;
   const int32_t row = pass.px(kH), h = pass.px(18.0f);
   int32_t y = r.y + (row - h) / 2;
   float x = 0.0f;  // logical: what is added up is rounded once
@@ -264,31 +306,37 @@ void ToolStrip::arrange(LayoutPass& pass) {
   put(*tools_[2], kBrush, kBetween);
   x += w.gap - kBetween;
   // Its place in the row is kept also while there is none.
-  const float chip = fit.rows == 1 ? w.chip : kNamed.chip;
+  const float chip = fit.below ? kNamed.chip : w.chip;
   put(*eq_, chip, w.gap);
   if (!eq_->visible()) x += chip + w.gap;
-  if (fit.rows == 2) x = 0.0f, y += row;
+  if (fit.below) x = 0.0f, y += row;
   put(*static_, w.mode[0], 1.0f);
   put(*dynamic_, w.mode[1], w.gap);
-  put(*cut_, w.side[0], 1.0f);
-  put(*boost_, w.side[1], w.gap);
-  if (fit.named) {
+  put(*cut_, rest.side[0], 1.0f);
+  put(*boost_, rest.side[1], rest.gap);
+  if (named) {
     none(*strengthBox_);
     put(*strengthName_, kStrengthName, 2.0f);
     put(*strength_, kSlider, 6.0f);
-    put(*strengthText_, kDb, w.gap);
+    put(*strengthText_, kDb, rest.gap);
     put(*widthName_, kWidthName, 2.0f);
   } else {
     for (Widget* c : {static_cast<Widget*>(strengthName_), static_cast<Widget*>(strength_), static_cast<Widget*>(strengthText_), static_cast<Widget*>(widthName_),
                       static_cast<Widget*>(sizeName_), static_cast<Widget*>(softnessName_)})
       none(*c);
-    put(*strengthBox_, w.strength, w.gap);
+    put(*strengthBox_, rest.strength, rest.gap);
   }
-  put(*width_, w.width, 0.0f);
-  if (fit.named) put(*sizeName_, kSizeName, 2.0f);
-  put(*size_, w.size, fit.named ? 10.0f : 4.0f);
-  if (fit.named) put(*softnessName_, kSoftnessName, 2.0f);
-  put(*softness_, w.softness, 0.0f);
+  put(*width_, rest.width, rest.gap);
+  if (named) put(*sizeName_, kSizeName, 2.0f);
+  put(*size_, rest.size, named ? 10.0f : 4.0f);
+  if (named) put(*softnessName_, kSoftnessName, 2.0f);
+  put(*softness_, rest.softness, rest.gap);
+  if (fit.own) x = 0.0f, y += row;
+  const bool spelled = &last == &kNamed;
+  none(spelled ? *thresholdShort_ : *thresholdName_);
+  put(spelled ? *thresholdName_ : *thresholdShort_, last.thresholdName, 2.0f);
+  put(*threshold_, last.threshold, 4.0f);
+  put(*listensTo_, last.listensTo, 0.0f);
 }
 
 }  // namespace pq::views::visualizer

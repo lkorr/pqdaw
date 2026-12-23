@@ -33,6 +33,7 @@
 //               level without it to the lit edge it is pushed to, the stronger the more it does, nothing at 0 dB. The dents run
 //               back with the history, in a coat of the same colour, as far as is known what the band did; where it is not, the
 //               picture stays as it was printed.
+//               Their curves in the EQ are its display's: faint the most a band does, over it what it does now (readEq).
 //
 // Gestures. Turned: drag turns (kLimits), Shift or middle drag moves the camera, Alt + wheel zooms it; wheel, Ctrl + Alt + wheel
 // and Ctrl + wheel do to frequency and time what they do flat, Shift + wheel moves the start marker; a node: drag, Shift fine,
@@ -184,8 +185,11 @@ private:
   void readNow(float dt);      // the front edge
   void readShape();            // the lit patch
   void readEq();               // curve_, bands_
+  void readBands();            // … as its dynamic bands do now, over what readEq made
+  void mixed(std::span<const std::complex<double>> wet, std::vector<float>& db) const;  // … with its Mix, dB
   void placeNodes();
   bool movesAt(double tick, Moves& out) const;       // the dynamic bands' there; false: none, or none is known
+  bool movesNow(Moves& out) const;                   // … in the front edge: stopped, the most each does in the stretch that is shown there
   // `m` at `tick`: over kRows what they make together, dB; coat: with theirs over it. False: nothing.
   bool pushOf(const Moves& m, double tick, float* db, Coat* coat) const;
   void cover(Coat& c, uint32_t band, const float* power) const noexcept;
@@ -265,12 +269,16 @@ private:
   std::optional<doc::PaintEq> eq_;    // as curve_ has it
   double eqTick_ = 0.0, eqRow0_ = 0.0, eqRow1_ = 0.0;
   bool eqMoves_ = false;              // a band has lanes
+  uint64_t eqStamp_ = 0;              // motion_'s, where a band is dynamic
   bool stands_ = false;               // there is an EQ in the front edge, or there can be
   std::vector<double> hz_;
-  std::vector<std::complex<double>> whole_, one_;
+  std::vector<std::complex<double>> whole_, one_;            // of the static bands together; scratch
+  std::vector<std::vector<std::complex<double>>> dynamicH_;  // of each dynamic band at its Gain (else empty)
   std::vector<double> curveRow_;
   std::vector<float> total_;          // dB at hz_
-  std::vector<std::vector<float>> bandDb_;
+  std::vector<std::vector<float>> bandDb_, bandFull_;  // what each does now; the most a dynamic one does (else empty)
+  std::vector<float> totalFull_;      // … and all of it with every dynamic one at its Gain (none: empty)
+  std::vector<float> bandNow_;        // the gain each applies now, dB
   std::vector<Node> nodes_;
   doc::DeviceId hover_, dragged_;
   ui::Vec2 dragFrom_{}, dragPress_{};

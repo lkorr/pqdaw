@@ -340,6 +340,27 @@ struct alignas(32) CrossoverState {
   uint32_t bands, slope; // the tree the sections hold state for (0: none yet)
 };
 
+// VS.11: band_dynamics (kernels_band_dynamics.cpp, pq/dsp/band_dynamics.h): the detector's filter per channel and lane, the
+// largest level (power) of the running control step, a shelf's peak hold (the running stretch of holdSteps steps, then the
+// ones before it), the follower (dB), the share's line (its value at the step's start and its slope per frame), then the
+// coefficients and the inputs they are for. EVERY word is per lane (LaneState::Whole): the phases and the rate are replicated.
+inline constexpr uint32_t kBandDynamicsHolds = 3;
+struct alignas(32) BandDynamicsState {
+  float ic1[2][8], ic2[2][8];
+  float peak[8];
+  float hold[kBandDynamicsHolds + 1][8];
+  float env[8];
+  float share[8], slope[8];
+  float d1[8], b1[8], b2[8], k[8];       // the filter (the svf kernel's form)
+  float most[8], toLog2[8], norm[8];     // |Gain| in dB (0: none), ± log2(10) / 20, 1 / (G - 1)
+  float up[8], down[8];                  // the follower's steps
+  float cutoff[8], q[8], gain[8], attack[8], release[8];  // the inputs seen
+  uint32_t phase[8];                     // frames into the control step
+  float holdAt[8], holdSteps[8];         // steps into the running stretch, and its length
+  uint32_t started[8];                   // the filter was designed (0 after a reset)
+  float sampleRate[8];
+};
+
 // TMM.6: oversample_up / oversample_down (pq/dsp/oversample.h): per allpass of the half-band cascade its previous
 // output, per stage and path the path's previous input (18 allpasses over 4 stages; a lower factor uses the first
 // stages). Every field is per lane.
@@ -505,6 +526,7 @@ static_assert(sizeof(ConvolveState) == 32);
 static_assert(sizeof(WidenState) == 64);
 static_assert(sizeof(TransientState) == 224);
 static_assert(sizeof(CrossoverState) == 672);
+static_assert(sizeof(BandDynamicsState) == 31 * 32);
 static_assert(std::is_trivially_copyable_v<DelayState> && std::is_trivially_copyable_v<PhasorState>);
 
 }  // namespace pq::dsp

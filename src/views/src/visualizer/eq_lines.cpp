@@ -6,6 +6,7 @@
 #include <span>
 
 #include "../common/paint.h"
+#include "../panel/cable_source.h"
 #include "eq_shape.h"
 #include "pq/dsp/svf_design.h"
 
@@ -38,6 +39,12 @@ std::string decibels(double db) {
   char t[32];
   std::snprintf(t, sizeof t, "%s%.1f dB", db < 0.0 ? "\xE2\x88\x92" : "+", std::fabs(db));
   return t;
+}
+
+// How much there is of its fill.
+uint8_t fillOf(double db, bool gains, bool lit, float on) noexcept {
+  const double much = gains ? std::min(1.0, std::fabs(db) / PaintSettings::kMaxDb) : 0.7;
+  return static_cast<uint8_t>(std::lround(static_cast<double>(on) * (14.0 + 46.0 * much + (lit ? 14.0 : 0.0))));
 }
 
 // Its lower and upper edge, device px (top < bottom), within the picture's.
@@ -102,6 +109,15 @@ void EqLines::select(doc::DeviceId id) {
   selected_ = b != nullptr ? id : doc::DeviceId{};
   const bool gains = b == nullptr || doc::bandTypeHasGain(b->type);
   strip_.setHasGain(gains);
+  std::optional<EqChip::Text> source;
+  if (b != nullptr && b->dynamic) {
+    const panel::CableSourceText from = panel::cableSourceText(*ctx_.doc(), ctx_.deviceLibrary(), b->sidechain, {});
+    source = EqChip::Text{from.any ? from.text : std::string("Itself"),
+                          from.any ? "The line that is selected acts when " + from.text + " is loud at its frequency. Click to pick what it listens to."
+                                   : std::string("The line that is selected acts when the sound that comes into the EQ is loud at its frequency. Click to let it listen to another track."),
+                          false, from.any};
+  }
+  strip_.setAnswers(source.has_value(), source);
   if (b == nullptr) return;
   PaintSettings s = strip_.settings();
   if (gains) {
@@ -109,8 +125,26 @@ void EqLines::select(doc::DeviceId id) {
     if (std::fabs(db) >= PaintSettings::kMinDb - 0.05) s.boost = db > 0.0, s.strength = std::fabs(db);
   }
   s.width = widthOfQ(b->q.at(0.0));
+  s.dynamic = b->dynamic;
+  if (b->dynamic) s.threshold = b->threshold.at(0.0);
   strip_.setSettings(s);
   seen_ = strip_.settings();
+}
+
+double EqLines::does(const doc::PaintBand& b) const {
+  if (!doc::bandTypeHasGain(b.type)) return 0.0;
+  return b.dynamic ? nowDb ? static_cast<double>(nowDb(b.id)) : 0.0 : b.gain.at(0.0);
+}
+
+std::optional<double> EqLines::threshold(const doc::PaintBand* b, double hz, double q, double db) const {
+  return thresholdAt ? thresholdAt(hz, q, b != nullptr ? b->type : 4u, db) : std::nullopt;
+}
+
+void EqLines::moved() {
+  if (!eq_ || !damage) return;
+  for (const Drawn& d : dynamic_)
+    if (const doc::PaintBand* b = band(d.band); b != nullptr && std::abs(int{fillOf(does(*b), true, b->id == hover_ || b->id == selected_, eq_->active && b->active ? 1.0f : 0.35f)} - int{d.fill}) > 1)
+      damage(d.at);
 }
 
 bool EqLines::edit(const doc::ops::PaintBandEdit& e, const char* label, uint64_t key) {
@@ -179,9 +213,15 @@ void EqLines::settingsTurned(ToolStrip::Phase p) {
   if (doc::bandTypeHasGain(b->type)) {
     if (s.strength != was.strength) e.gainDb = s.db();
     else if (s.boost != was.boost) e.gainDb = s.boost ? std::fabs(b->gain.at(0.0)) : -std::fabs(b->gain.at(0.0));
+    if (s.dynamic != b->dynamic) {
+      e.dynamic = s.dynamic;
+      if (s.dynamic && !b->threshold.block.valid()) e.thresholdDb = threshold(b, b->frequency.at(0.0), b->q.at(0.0), b->gain.at(0.0));
+    } else if (b->dynamic && s.threshold != was.threshold) {
+      e.thresholdDb = s.threshold;
+    }
   }
   if (s.width != was.width) e.q = qOfWidth(s.width);
-  if (!e.gainDb && !e.q) return;
+  if (!e.gainDb && !e.q && !e.dynamic && !e.thresholdDb) return;
   if (begin("EQ Line")) (void)edit(e, "EQ Line");
 }
 
@@ -216,6 +256,7 @@ bool EqLines::pointer(const PointerEvent& e, const PlotMap& map) {
         add.hz = std::clamp(static_cast<double>(map.hzAt(e.pos.y)), kMinHz, kMaxHz);
         add.q = qOfWidth(s.width);
         add.gainDb = s.db();
+        if (s.dynamic) add.dynamic = true, add.thresholdDb = threshold(nullptr, *add.hz, *add.q, *add.gainDb);
         if (!begin("EQ Line")) return true;
         if (!edit(add, "EQ Line")) {
           end(false);
@@ -226,7 +267,7 @@ bool EqLines::pointer(const PointerEvent& e, const PlotMap& map) {
         drawn_ = {};
       }
       dragged_ = hover_ = selected_;
-      resting_ = b != nullptr;
+      resting_ = b != nullptr, placing_ = b == nullptr;
       lastY_ = e.pos.y;
       if (const doc::PaintBand* now = band(dragged_); now != nullptr) row_ = dsp::sourceRowOf(static_cast<float>(now->frequency.at(0.0)));
       return true;
@@ -248,6 +289,7 @@ bool EqLines::pointer(const PointerEvent& e, const PlotMap& map) {
       doc::ops::PaintBandEdit move;
       move.band = dragged_;
       move.hz = std::clamp(static_cast<double>(dsp::sourceRowHz(static_cast<float>(row_))), kMinHz, kMaxHz);
+      if (placing_ && b->dynamic) move.thresholdDb = threshold(b, *move.hz, b->q.at(0.0), b->gain.at(0.0));
       if (begin("Move EQ Line")) (void)edit(move, "Move EQ Line");
       return true;
     }
@@ -313,6 +355,7 @@ Cursor EqLines::cursorAt(Vec2 p, const PlotMap& map) const {
 // ---- the picture -------------------------------------------------------------------------------------------------------------
 
 void EqLines::paint(PaintContext& ctx, const PlotMap& map) {
+  dynamic_.clear();
   if (!eq_ || eq_->form != doc::EqForm::Plain || map.rect.empty()) return;
   constexpr Rgba kCut = rgba(120, 175, 255), kBoost = rgba(255, 190, 90), kPlain = rgba(200, 200, 200);
   const float x0 = static_cast<float>(map.rect.x), x1 = static_cast<float>(map.rect.right());
@@ -327,12 +370,12 @@ void EqLines::paint(PaintContext& ctx, const PlotMap& map) {
       const double db = gains ? b.gain.at(0.0) : 0.0;
       const Rgba tint = gains ? (db < 0.0 ? kCut : db > 0.0 ? kBoost : kPlain) : b.type == static_cast<uint32_t>(dsp::SvfMode::Allpass) ? kPlain : kCut;
       const float on = eq_->active && b.active ? 1.0f : 0.35f;
-      const double much = gains ? std::min(1.0, std::fabs(db) / PaintSettings::kMaxDb) : 0.7;
       auto [top, bottom] = edges(b, map);
       top = std::clamp(std::round(top), y0, y1), bottom = std::clamp(std::round(bottom), y0, y1);
       if (bottom > top) {
-        const auto fill = static_cast<uint8_t>(std::lround(on * (14.0 + 46.0 * much + (lit ? 14.0 : 0.0))));
+        const uint8_t fill = fillOf(b.dynamic ? does(b) : db, gains, lit, on);
         ctx.dl.addRectFilled({x0, top, x1, bottom}, withAlpha(tint, fill));
+        if (b.dynamic) dynamic_.push_back({b.id, {map.rect.x, static_cast<int32_t>(top), map.rect.w, static_cast<int32_t>(bottom - top)}, fill});
         const auto edge = static_cast<uint8_t>(std::lround(on * (lit ? 110.0f : 60.0f)));
         if (top > y0) ctx.dl.addRectFilled({x0, top, x1, top + px}, withAlpha(tint, edge));
         if (bottom < y1) ctx.dl.addRectFilled({x0, bottom - px, x1, bottom}, withAlpha(tint, edge));
@@ -341,11 +384,14 @@ void EqLines::paint(PaintContext& ctx, const PlotMap& map) {
       const float y = std::round(map.yOfHz(static_cast<float>(hz)));
       if (y < y0 - px || y > y1) continue;
       const float half = b.id == selected_ ? px : 0.5f * px;
-      ctx.dl.addRectFilled({x0, y - std::floor(half), x1, y - std::floor(half) + 2.0f * half}, withAlpha(tint, static_cast<uint8_t>(std::lround(on * (lit ? 240.0f : 170.0f)))));
+      const Rgba line = withAlpha(tint, static_cast<uint8_t>(std::lround(on * (lit ? 240.0f : 170.0f))));
+      const float step = b.dynamic ? std::round(9.0f * map.scale) : x1 - x0, dash = b.dynamic ? std::round(5.0f * map.scale) : x1 - x0;
+      for (float x = x0; x < x1; x += std::max(1.0f, step)) ctx.dl.addRectFilled({x, y - std::floor(half), std::min(x + dash, x1), y - std::floor(half) + 2.0f * half}, line);
       if (!lit || ctx.res.text == nullptr || font == kNoFont) continue;
       // What it is, over the line at the left, or under it where there is no room.
       std::string text = frequency(hz);
       if (gains) text += "  " + decibels(db);
+      if (b.dynamic) text += "  over " + decibels(b.threshold.at(0.0));
       const int32_t h = ctx.scale.px(15.0f), pad = ctx.scale.px(5.0f), gap = ctx.scale.px(3.0f), w = ctx.res.text->measure(font, text) + 2 * pad;
       const int32_t at = static_cast<int32_t>(y);
       const IRect box{map.rect.x + gap, at - gap - h >= map.rect.y ? at - gap - h : at + gap, w, h};

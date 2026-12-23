@@ -209,6 +209,8 @@ struct BandText {
   uint32_t type = 4, stages = 1;  // (stages: 1 where the type has none)
   std::string now = {};           // more to say of one that is on
 };
+// … of one that answers to the sound (VS.11): what it does now, dB.
+inline std::string bandNow(double db) { return "now " + fmt("%+.1f dB", db); }
 inline void paintBandText(ui::FacePainter& p, const ui::Theme& th, Vec2 at, const BandText& b, Rgba col) {
   std::string s = fmt(b.hz >= 1000.0 ? "%.2f kHz" : "%.0f Hz", b.hz >= 1000.0 ? b.hz / 1000.0 : b.hz);
   if (b.hasGain) s += "   " + fmt("%+.1f dB", b.db);
@@ -223,16 +225,16 @@ inline void paintBandText(ui::FacePainter& p, const ui::Theme& th, Vec2 at, cons
   p.textAligned({at.x + (b.hasType ? 26.0f : 0.0f), at.y}, s, 5.8f, ui::lerp(col, th.device.bandSelected, 0.5f), 0.0f);
 }
 
-// A band's menu. run(op): what a choice does, op(const doc::Project&, doc::IdSource&) being the edit; `remove`: Delete's; `more`:
-// what comes after its kind.
+// A band's menu. run(op): what a choice does, op(const doc::Project&, doc::IdSource&) being the edit; `remove`: Delete's.
 struct BandMenu {
   doc::DeviceId band;
   bool hasType = true, hasStages = true, off = false, solo = false;
   bool inEq = true;  // Solo and Delete are for the bands of an EQ
   uint32_t type = 4, stages = 1;
+  bool hasGain = false, dynamic = false;  // VS.11: one with a gain can answer to the sound
 };
 template <class Run>
-std::vector<ui::MenuItem> bandMenu(const BandMenu& b, Run&& run, std::function<void()> remove, std::vector<ui::MenuItem> more = {}) {
+std::vector<ui::MenuItem> bandMenu(const BandMenu& b, Run&& run, std::function<void()> remove) {
   const doc::DeviceId g = b.band;
   std::vector<ui::MenuItem> menu;
   if (b.hasType) {
@@ -248,15 +250,26 @@ std::vector<ui::MenuItem> bandMenu(const BandMenu& b, Run&& run, std::function<v
   if (b.hasStages) {
     std::vector<ui::MenuItem> stages;
     for (const uint32_t s : {1u, 2u, 3u, 4u, 6u, 8u, 12u, 16u, 24u, 32u, 48u, 64u}) {
+      if (b.dynamic && s > 1) break;
       ui::MenuItem m = ui::MenuItem::item(std::to_string(s) + (s == 1 ? " stage" : " stages"),
                                           run([g, s](const doc::Project& p, doc::IdSource&) { return doc::ops::setBandStages(p, g, s); }));
       m.checked = s == b.stages;
       stages.push_back(std::move(m));
     }
+    if (b.dynamic) {  // (VS.11: a dynamic band has one)
+      ui::MenuItem more = ui::MenuItem::item("More: only a static band");
+      more.enabled = false;
+      stages.push_back(std::move(more));
+    }
     menu.push_back(ui::MenuItem::sub("Stages", std::move(stages)));
+    if (b.dynamic) menu.back().info = std::string(doc::kBandOneStage);
   }
-  for (ui::MenuItem& m : more) menu.push_back(std::move(m));
-  const bool off = b.off, solo = b.solo;
+  const bool off = b.off, solo = b.solo, on = b.dynamic;
+  if (b.hasGain) {
+    ui::MenuItem dyn = ui::MenuItem::item("Dynamic", run([g, on](const doc::Project& p, doc::IdSource& ids) { return doc::ops::setBandDynamic(p, ids, g, !on); }));
+    dyn.checked = on;
+    menu.push_back(std::move(dyn));
+  }
   ui::MenuItem bypass = ui::MenuItem::item("Bypass", run([g, off](const doc::Project& p, doc::IdSource&) { return doc::ops::setBandBypass(p, g, !off); }));
   bypass.checked = off;
   menu.push_back(std::move(bypass));

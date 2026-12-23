@@ -1162,6 +1162,7 @@ private:
     std::vector<uint32_t> shift;
     std::vector<std::vector<engine::UnitInput>> inputs;  // T6.7: per unit, its track inputs (RT.2: one per member)
     std::vector<std::pair<uint32_t, uint32_t>> sourceOffsets;  // RT.2: (internal source, capture offset frames)
+    std::vector<std::pair<uint32_t, float>> taps;  // VS.11: (SignalTap slot, TapRing::latency)
   };
   // `lp`: the lowering the compiler just built (its trackIds name the partition's tracks: Track Delay, T6.6).
   LatencyJob planLatency(const doc::LoweredProject& lp);  // compile path (compileMutex_), after the build
@@ -1754,6 +1755,7 @@ private:
   void syncSourceSlots(const doc::Project& p, bool reset);
   void viewBuses(engine::ProjectLayout& layout) const;
   void sourceLatenciesLocked(const engine::ProjectLayout& layout, const std::vector<double>& busLatency);
+  void tapLatenciesLocked(const std::vector<std::pair<uint32_t, float>>& taps);  // VS.11: LatencyJob::taps to their rings
   // T1b.5. compileMutex_ serialises the compile path's use of compiler_ / program publishes with JIT deliveries.
   std::mutex compileMutex_;
   std::deque<Deferred> deferred_;                 // compileMutex_; see drainDeferred

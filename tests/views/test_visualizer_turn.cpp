@@ -127,6 +127,15 @@ struct Turned : Stage {
       if (std::find(before.begin(), before.end(), b.id) == before.end() && b.gain.at(0.0) != 0.0) return b.id;
     return {};
   }
+  // … that answers to the sound, with this Gain (VS.11).
+  void dynamic(doc::TrackId on, doc::DeviceId band, double db) {
+    doc::ops::PaintBandEdit e;
+    e.band = band, e.gainDb = db, e.dynamic = true;
+    const auto r = doc::ops::paintBands(*ctx.doc(), ctx.store().ids(), on, std::span(&e, 1), "EQ Line");
+    REQUIRE(r.ok());
+    REQUIRE(ctx.store().dispatch(r->command).ok());
+    settle(0.1);
+  }
   Vec2 middle() const { return centre(w->print().rect()); }
 };
 
@@ -868,6 +877,7 @@ TEST_CASE("visualizer turn: what dynamic bands do now is asked for the EQ in the
   s.show(4, 12);
   s.alone("Pad");
   const doc::DeviceId id = s.bell("Pad", 1000.0, -3.0);
+  s.dynamic(s.trackOf("Pad"), id, -12.0);
   s.to("front");
   Moves m;
   m.all = {{id, -9.0f}};
@@ -900,6 +910,7 @@ TEST_CASE("visualizer turn: the push of a dynamic band is seen among eight sourc
   m.band = s.w->lines().selected();
   m.now = 13.0 * static_cast<double>(kBar);
   REQUIRE(m.band.valid());
+  s.dynamic(s.ctx.doc()->master->id, m.band, -12.0);
   s.d.leave();
   s.settle(0.5);
   const IRect plot = s.w->print().rect();
@@ -935,7 +946,7 @@ TEST_CASE("visualizer turn: the push of a dynamic band is seen among eight sourc
       s.settle(0.1);
       const double is = redder();
       MESSAGE(std::string(view) << " " << db << " dB: " << is);
-      CHECK(is > 2.0 * before);
+      CHECK(is > 1.5 * before);  // (3 dB are seen by the band's curve too, not only by the sheet: VS.11)
       before = is;
     }
     // At rest, and with another stamp under which nothing has changed, no slice is sent again: only the front edge is.
@@ -969,6 +980,7 @@ TEST_CASE("visualizer turn: the master's dynamic bands push down what was printe
   s.settle(0.1);
   const doc::DeviceId id = s.w->lines().selected();
   REQUIRE(id.valid());
+  s.dynamic(s.ctx.doc()->master->id, id, -12.0);
   const double each = s.w->print().picture().columnTicks() * static_cast<double>(s.turn().sliceColumns());
   const auto early = static_cast<int64_t>(5.5 * static_cast<double>(kBar) / each), late = static_cast<int64_t>(7.5 * static_cast<double>(kBar) / each);
   const auto heights = [&](int64_t n) {
@@ -1281,6 +1293,7 @@ TEST_CASE("visualizer turn pictures" * doctest::test_suite("slow")) {
     s.d.doubleClick(s.turn().place(260.0, 0.0));
     s.settle();
     const doc::DeviceId id = s.w->lines().selected();
+    s.dynamic(s.ctx.doc()->master->id, id, -9.0);
     s.d.leave();
     Pumping m;
     m.band = id, m.now = 13.0 * static_cast<double>(kBar);

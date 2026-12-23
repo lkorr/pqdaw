@@ -193,6 +193,9 @@ struct LaneWidths {
   std::vector<DeviceId> stereoOn;
   uint16_t onOf(DeviceId module) const noexcept;  // N lanes, or 0: not on a lane cable
   LaneShape onShape(DeviceId module) const noexcept;  // {0, false}: not on a lane cable
+  // VS.11 (kChannelWholeSetting): the `channel` blocks (sorted) that read a cable of MONO lanes and give all of it: a detector that
+  // reads its input as a left / right pair reads each mono lane as both of them, so it runs once per lane.
+  std::vector<DeviceId> whole;
   bool empty() const noexcept { return wide.empty() && bound.empty() && fanned.empty(); }
   friend bool operator==(const LaneWidths&, const LaneWidths&) = default;
 };
@@ -239,7 +242,12 @@ LaneCableEdges laneCableEdges(const Project& p, DeviceId module);
 
 // FD.5: a group whose main input is a left / right pair by nature (1: yes): bound to stereo on a lane cable (above).
 // SL.3: on a cable of stereo lanes it runs once per lane (LaneWidths::replicated).
+// VS.11: 2 (kPairOrMonoLanes), a pair, or mono lanes each by itself: such a group is bound to nothing on mono lanes (the picks of
+// its detector carry kChannelWholeSetting); on stereo lanes as with 1.
 inline constexpr std::string_view kStereoInputSetting = "stereo_in";
+inline constexpr double kPairOrMonoLanes = 2.0;
+// VS.11, on a `channel` block: 1: of a cable of mono lanes it passes every lane on instead of picking one (LaneWidths::whole).
+inline constexpr std::string_view kChannelWholeSetting = "whole";
 // SL.3: the lowering's own mark on its copy of a replicated group (its value: N) — never stored in a document. Such a
 // group passes its input's kind on (its inside is the lowering's N instances between channel picks and packs).
 inline constexpr std::string_view kLaneReplicaSetting = "lanes_rep";

@@ -485,8 +485,8 @@ Result<CompiledUnit> ProjectCompiler::compileUnit(const graph::ProjectGraph& g, 
     // T6.2b: the unit's sources. Every clip slot its patch plays (a clipPlayer's constant), shifted by T of the member
     // whose patch plays it (the lowering puts a track's clipPlayer at its patch's top level; elsewhere: 0).
     const AtomId clipAtom = atomId("clipPlayer");
-    auto slotOf = [&](const Patch& p, const Adjacency& adj, NodeIndex n) -> uint32_t {
-      const WireIndex w = adj.driver[p.flatInput(n, 0)];
+    auto slotOf = [&](const Patch& p, const Adjacency& adj, NodeIndex n, uint32_t port = 0) -> uint32_t {
+      const WireIndex w = adj.driver[p.flatInput(n, port)];
       if (w == kNone || p.node(p.wire(w).from.node).kind != NodeKind::Const) return kNone;
       const double v = p.constant(p.wire(w).from.node).value();
       return v >= 0.0 && v < 4294967295.0 ? static_cast<uint32_t>(v) : kNone;
@@ -501,8 +501,12 @@ Result<CompiledUnit> ProjectCompiler::compileUnit(const graph::ProjectGraph& g, 
       if (target[t] >= 0.5) cu.trackShift.emplace_back(g.tracks[t].id, target[t]);
     }
     const Adjacency adj = tp.patch.adjacency();
+    const AtomId tapAtom = atomId("signal_tap"), traceAtom = atomId("trace_tap");  // (the slot: the last input, the first)
     for (NodeIndex n = 0; n < tp.patch.nodeCount(); ++n) {
-      if (tp.patch.node(n).kind != NodeKind::Atom || tp.patch.node(n).atom != clipAtom) continue;
+      if (tp.patch.node(n).kind != NodeKind::Atom) continue;
+      if (const AtomId a = tp.patch.node(n).atom; a == tapAtom || a == traceAtom)  // VS.11
+        if (const uint32_t s = slotOf(tp.patch, adj, n, a == tapAtom ? dsp::kSignalTapChannels : 0u); s != kNone) cu.tapLatency.emplace_back(s, lat[n]);
+      if (tp.patch.node(n).atom != clipAtom) continue;
       const uint32_t s = slotOf(tp.patch, adj, n);
       if (s == kNone || std::any_of(cu.clipShift.begin(), cu.clipShift.end(), [&](const auto& x) { return x.first == s; })) continue;
       double shift = 0.0;
@@ -621,6 +625,7 @@ std::vector<UnitLatency> ProjectCompiler::latencies() const {
     out[u].clips = units_[u].clipShift;  // T6.2b
     out[u].eventShift = units_[u].eventShift;
     out[u].trackShift = units_[u].trackShift;
+    out[u].taps = units_[u].tapLatency;  // VS.11
   }
   return out;
 }

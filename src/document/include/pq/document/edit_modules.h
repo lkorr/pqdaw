@@ -23,7 +23,7 @@ EditResult addBand(const Project& p, IdSource& ids, DeviceId eq, uint32_t chain,
 // The band and what is inside it; its chain closes over it. Removing the soloed band restores the others.
 EditResult removeBand(const Project& p, IdSource& ids, DeviceId band);
 EditResult setBandType(const Project& p, DeviceId band, uint32_t type);
-EditResult setBandStages(const Project& p, DeviceId band, uint32_t stages);  // 1 … 64
+EditResult setBandStages(const Project& p, DeviceId band, uint32_t stages);  // 1 … 64; a dynamic band: 1 (else kBandOneStage)
 // Mode (doc::EqMode). The first switch to L/R or M/S while chain B is empty copies chain A into it (fresh ids).
 EditResult setEqMode(const Project& p, IdSource& ids, DeviceId eq, EqMode mode);
 // The band group switched off (passes its input through) or on. While another band of its chain is soloed it only
@@ -32,6 +32,12 @@ EditResult setBandBypass(const Project& p, DeviceId band, bool bypass);
 // Solo: every other band of the chain switched off, each remembering its state (kSoloRestoreSetting), the band on and
 // marked (kBandSoloSetting); soloing another band unsolos the first. Unsolo restores them. Settings: undo and save keep it.
 EditResult setBandSolo(const Project& p, DeviceId band, bool solo);
+// VS.11 (modules_eq.h "DYNAMIC BAND"): the band answers to the sound, or is static again. The first time it gets the blocks for it
+// (Edit::devices), later only its Dynamic block turns: Threshold and the others, their lanes and the sidechain stay. The EQ (a
+// band alone: the band) declares how it reads its input while a band is dynamic (lanes.h kStereoInputSetting), the panel shows
+// the controls only then, and Stages go to 1 (modules_eq.h kBandOneStage; static again they stay there, free to go up). `thresholdDb`: also sets Threshold. A structural edit, one undo step; nothing to change: empty.
+// Refused: a type without a gain switched on, a band whose circuit was rebuilt so that its output is no single filter.
+EditResult setBandDynamic(const Project& p, IdSource& ids, DeviceId band, bool on, std::optional<double> thresholdDb = {});
 
 // ---- MX.6 / MX.9: the Math module (pq/document/modules.h "the Math module"; math_expr.h; docs/plans/MX.md) ----------
 // The equation of Math group `math` set to `text` (parseMathExpr; a text that does not parse is refused with the

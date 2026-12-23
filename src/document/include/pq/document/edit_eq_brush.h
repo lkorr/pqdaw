@@ -30,6 +30,10 @@
 // ROOM. Strokes that do not overlap in time share a band, whichever gesture they come from: what an EQ's 32 bands bound is how
 // many sound at one moment, not how many there are in a song (strokeRoom).
 //
+// DYNAMIC (VS.11, modules_eq.h "DYNAMIC BAND"). A stroke is static or dynamic as its bands are: a new one goes into bands of its
+// kind only. A dynamic one writes the Threshold over its stretch too, as it writes Frequency and Q; each of its parts has its own,
+// since each hears what is at its own frequency.
+//
 // Every builder makes ONE undo step. Not RT code (UI thread).
 
 #include <optional>
@@ -52,12 +56,14 @@ struct PaintedStroke {
   struct Part {
     DeviceId band;
     double hz = 0.0, q = 0.0, db = 0.0;  // where its gain is largest
+    std::optional<double> threshold;     // … dB; none: a static band
     friend bool operator==(const Part&, const Part&) noexcept = default;
   };
   Ticks from = 0, to = 0;    // its two zeros (endless: `to` is the lane's last point)
   bool endless = false;
   std::vector<Part> parts;   // from low to high
   double db() const noexcept;  // the largest of its parts' (signed)
+  std::optional<double> threshold() const noexcept;  // that part's
   // The same stroke, for a selection that is looked up again after an edit: the same bands from the same tick to the same.
   bool same(const PaintedStroke& o) const noexcept;
   bool covers(double tick) const noexcept { return tick >= static_cast<double>(from) && (endless || tick <= static_cast<double>(to)); }
@@ -74,7 +80,8 @@ double strokeDb(const PaintEq& eq, const PaintedStroke& s, double tick, double h
 const PaintedStroke* strokeAt(const PaintEq& eq, std::span<const PaintedStroke> strokes, double tick, double hz) noexcept;
 
 // How many bands a stroke from `from` to `to` can have on that EQ (none yet: `eq` is empty), and what to say when there is none.
-uint32_t strokeRoom(const std::optional<PaintEq>& eq, Ticks from, Ticks to);
+// `dynamic`: a dynamic one (VS.11): it shares bands with its own kind only.
+uint32_t strokeRoom(const std::optional<PaintEq>& eq, Ticks from, Ticks to, bool dynamic = false);
 std::string noStrokeRoom();
 
 namespace ops {
@@ -82,13 +89,17 @@ namespace ops {
 // `fit` into the EQ of `target` (paintEqOf; made when missing). Each of its tracks takes a band of the brush's whose gain is 0 all
 // the while (one that already stands at its frequency and Q first: no lane to add, nothing to compile), else a new band.
 // Refused: paintRefusal; more bands at once than an EQ has (strokeRoom). Edit::devices: the EQ, then the bands.
-EditResult paintStroke(const Project& p, IdSource& ids, const PaintTarget& target, const BrushFit& fit);
+// `thresholds`: a dynamic stroke, dB for each of the fit's tracks (none: a static one).
+EditResult paintStroke(const Project& p, IdSource& ids, const PaintTarget& target, const BrushFit& fit, std::span<const double> thresholds = {});
 // `s` as paintedStrokes read it from the same `p` (Error: it is not there any more).
 // Later by dt (not before the song's start) and higher by `octaves` (its loudest frequencies stay within 20 Hz … 20 kHz): in its
 // own bands where they are free there, else in others. Refused for an endless one.
 EditResult moveStroke(const Project& p, IdSource& ids, const PaintTarget& target, const PaintedStroke& s, Ticks dt, double octaves);
 // Its largest dB becomes `db` (within ±24, the sign too: a cut turned into a boost), every part in proportion.
 EditResult setStrokeDb(const Project& p, IdSource& ids, const PaintTarget& target, const PaintedStroke& s, double db);
+// Dynamic with these thresholds, one for each of its parts; none: static. In its own bands where they are of that kind, else in
+// others. Refused for an endless one.
+EditResult setStrokeThreshold(const Project& p, IdSource& ids, const PaintTarget& target, const PaintedStroke& s, std::span<const double> thresholds);
 // Its gains are 0 dB again; a band of the brush's without any stroke left is removed (it would cost CPU for nothing).
 EditResult deleteStroke(const Project& p, IdSource& ids, const PaintTarget& target, const PaintedStroke& s);
 

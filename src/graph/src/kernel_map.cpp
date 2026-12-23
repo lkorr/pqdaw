@@ -61,6 +61,9 @@ constexpr ArgMap kWiden[] = {{U::Input, 0}, {U::Input, 1}, {U::Input, 2}};      
 constexpr ArgMap kTransient[] = {{U::Input, 0}, {U::Input, 1}, {U::Input, 2}, {U::InputSeconds, 3}, {U::Input, 4}};  // TD.1
 constexpr ArgMap kCrossover[] = {{U::Input, 0}, {U::Input, 1}, {U::Input, 2}, {U::Input, 3},  // x, xr, bands, slope,
                                  {U::Input, 4}, {U::Input, 5}, {U::Input, 6}, {U::Input, 7}};  // f1 … f4 (MB.1)
+constexpr ArgMap kBandDynamics[] = {{U::Input, 0}, {U::Input, 1}, {U::Input, 2}, {U::Input, 3},  // VS.11: x, xr, cutoff, q,
+                                    {U::Input, 4}, {U::Input, 5}, {U::Input, 6},                 // gain, threshold, ratio,
+                                    {U::InputSeconds, 7}, {U::InputSeconds, 8}, {U::Input, 9}};  // attack, release, mode
 constexpr ArgMap kTuningHz[] = {{U::Input, 0}, {U::Input, 1}, {U::Input, 2}, {U::Input, 3},  // degree, equave, hz,
                                 {U::Input, 4}, {U::Input, 5}, {U::Input, 6}, {U::Input, 7},  // cents, generator, period,
                                 {U::Resource, 0},                                            // stretch, reference, table,
@@ -112,6 +115,7 @@ constexpr Special kSpecial[] = {
     {"widen", kWiden},               // SI.1
     {"transient", kTransient},       // TD.1
     {"crossover", kCrossover},       // MB.1
+    {"band_dynamics", kBandDynamics},  // VS.11
     {"tuning_hz", kTuningHz},
     {"gain", kGain},
     {"gain_add", kGainAdd},

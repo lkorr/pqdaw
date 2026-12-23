@@ -9,13 +9,17 @@
 //                    click selects it (±kSlip: it does not move yet): the strip shows its strength and width, and changes them
 //   Cut | Boost      turns the line that was picked up; a line just drawn keeps its sign and is let go: the button was
 //                    pressed for the next one
+//   Static | Dynamic (VS.11, modules_eq.h "DYNAMIC BAND")  turns the selected line, also one just drawn, and is what the next one
+//                    is. A line that becomes dynamic for the first time, and one that is drawn, gets its Threshold from the
+//                    sound under it (thresholdAt), while it is being placed too; from then on it is the user's.
 //   Esc              while dragging: as if it had never been touched; else the selection goes, then the tool (the window's)
 // One undo step per gesture (a run of the wheel over one line is one). While dragging every step is an edit of the
 // document, so the sound follows; only the first one, a new band, costs a compile. It is the knobs that are turned, over the
 // whole song: also while automation is recorded, nothing goes into a lane (ViewContext::NoTouch).
 //
 // Drawn: a band as high as it is wide (between the places where half its dB are left; a shelf or a cut to the picture's
-// edge), blue where it takes away and amber where it adds, the stronger the more. Bands with automation are the brush's
+// edge), blue where it takes away and amber where it adds, the stronger the more; a dynamic one with a dashed line, as strong
+// as what it does at the moment (nowDb). Bands with automation are the brush's
 // (VS.5) and are neither drawn nor taken; nor is one that does nothing, at 0 dB (a new EQ from the menus has four) or switched off,
 // unless it is the selected one: a click there draws a new line. The bands of the EQ's own panel are the same bands: what is done there is seen here.
 //
@@ -29,6 +33,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "plot_tool.h"
 #include "pq/document/paint_eq.h"
@@ -51,6 +56,12 @@ public:
   const doc::PaintTarget& target() const noexcept { return target_; }
   // An edit made or took this EQ: from now on it is target().eq, whatever comes after it in the chain later.
   std::function<void(doc::DeviceId eq)> onEq;
+  // VS.11: the Threshold with which a band of this kind acts at once on the sound that is printed (none: nothing is).
+  std::function<std::optional<double>(double hz, double q, uint32_t type, double gainDb)> thresholdAt;
+  // What a dynamic band does now, dB; moved(): it may be another number.
+  std::function<float(doc::DeviceId band)> nowDb;
+  void moved();
+  const doc::PaintBand* selectedBand() const noexcept { return band(selected_); }
   // After every edit of the document.
   void documentChanged();
   // The strip's controls were turned (ToolStrip::onSettings, while this tool is in hand).
@@ -83,6 +94,8 @@ private:
   const doc::PaintBand* band(doc::DeviceId id) const noexcept;
   const doc::PaintBand* hit(float y, const PlotMap& map) const noexcept;
   bool shown(const doc::PaintBand& b) const noexcept;  // drawn, and there to be taken
+  double does(const doc::PaintBand& b) const;          // dB: its gain, a dynamic one's now
+  std::optional<double> threshold(const doc::PaintBand* b, double hz, double q, double db) const;
   void hoverAt(ui::Vec2 p, const PlotMap& map);
   void redraw() { if (damage) damage({}); }
 
@@ -94,6 +107,7 @@ private:
   doc::DeviceId drawn_;       // this tool just made it, and it was not picked up since
   // The gesture: a press on a line, or a control of the strip.
   doc::DeviceId dragged_;     // valid: a press holds it
+  bool placing_ = false;      // … and drew it
   float lastY_ = 0.0f;
   bool resting_ = false;      // it has not left the press yet (kSlip)
   double row_ = 0.0;          // where the drag has it
@@ -102,6 +116,13 @@ private:
   doc::DeviceId wheeled_;
   double wheelWidth_ = 0.0;
   PaintSettings seen_;        // what the strip showed when it was last looked at: what differs was turned
+  // The dynamic lines as they were drawn last: where, and how strong.
+  struct Drawn {
+    doc::DeviceId band;
+    ui::IRect at;
+    uint8_t fill = 0;
+  };
+  std::vector<Drawn> dynamic_;
 };
 
 // The width in octaves between a bell's half-gain places, and its Q (a bell's do not depend on its gain).

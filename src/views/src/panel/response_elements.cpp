@@ -31,6 +31,12 @@
 //   bandtype   a band's Type as its glyph and short code (LP, HP, BP, NO, PK, LS, HS, AP) in the band's colour, a
 //              menu on click (the EQ's strip columns).
 //
+// VS.11 (band_gain.h; pq/dsp/band_dynamics.h): a DYNAMIC band's Gain is the most it does. The magnitude area then has both: the
+// full curves thin and faint, and strong what is applied now — a band's H_now = 1 + s · (H − 1) with its share s off its tap, the
+// total moved by what its dynamic bands leave out (a pure series of bands: their dB add up). Stopped, they do nothing and the
+// strong curve says so. The nodes stay at Gain; phase and delay are those of the full curves.
+// An EQ's magnitude area also has a small button (left of SPEC, from kOpenMinW on) that opens the Visualizer on it.
+//
 // Gestures on `response` (edits through the PanelTarget; one undo step each): double-click empty space adds a Bell
 // there (addBand; an EQ only), a node drags frequency (x) and gain (y; Q for the gainless types), the wheel on a node
 // turns Q (a run of notches: one step), Alt + wheel steps Stages, Shift: fine, double-click a node resets its gain to
@@ -54,11 +60,13 @@
 #include <string>
 #include <vector>
 
+#include "band_gain.h"
 #include "elements_internal.h"
 #include "eq_plot.h"
 #include "pq/document/edit_modules.h"
 #include "pq/document/modules_eq.h"
 #include "pq/document/lanes.h"
+#include "pq/dsp/band_dynamics.h"
 #include "pq/ui/lines.h"
 #include "pq/ui/overlay.h"
 #include "pq/views/devices/spectrum_plot.h"
@@ -92,6 +100,8 @@ const std::vector<double>& grid() {
 struct BandRef {
   doc::DeviceId group;
   doc::Binding freq, q, gain, stages, type;  // the role blocks' values (unbound: the band has none)
+  doc::Binding share;                        // VS.11: the share it applies now (unbound: a static band)
+  BandShare applied;                         // … as polled
   uint32_t index = 0;                        // its place in its chain: its colour and number
   bool off = false, solo = false;
   double hz = 1000.0, db = 0.0;  // at the knobs (the node; bug-mod-ghost: the ghost pass draws it where modulation has it)
@@ -114,6 +124,9 @@ bool pureSeries(const doc::Project& p, doc::DeviceId chain, const std::vector<do
       if (bands[i].group == id) return i + 1;
     return 0;
   };
+  auto listens = [&](doc::DeviceId id) {
+    return std::any_of(bands.begin(), bands.end(), [&](const doc::BandInfo& b) { return b.listen.valid() && b.listen == id; });
+  };
   size_t members = 0;
   for (const doc::DevicePtr& d : loc.list())
     if (d->group == chain) {
@@ -130,6 +143,7 @@ bool pureSeries(const doc::Project& p, doc::DeviceId chain, const std::vector<do
     if (a != 0 && w.port == doc::kGroupInPort) a = 0;  // (a band's own In / Out terminal: inside it)
     if (z != 0 && w.param == doc::kGroupOutPort) z = 0;
     if (!fromIn && !toOut && a == 0 && z == 0) continue;
+    if (fromIn && !w.toMixer() && listens(w.to)) continue;  // VS.11: what a dynamic band hears is not on the signal's path
     if (w.toMixer() || w.fromNoteSource()) return false;
     const size_t from = fromIn ? 0 : a, to = toOut ? n + 1 : z;
     if ((!fromIn && (a == 0 || w.port != doc::kMainPort)) || (!toOut && (z == 0 || w.param != doc::kMainPort)) || to != from + 1)
@@ -187,7 +201,8 @@ struct Shown {
       for (size_t i = 0; same && i < v.size(); ++i) {
         const doc::BandInfo& b = found[c][i];
         same = v[i]->group == b.group && v[i]->freq.device == b.frequency && v[i]->q.device == b.q && v[i]->gain.device == b.gain &&
-               v[i]->stages.device == b.stages && v[i]->type.device == b.type;
+               v[i]->stages.device == b.stages && v[i]->type.device == b.type &&
+               v[i]->share.device == (b.isDynamic ? b.dynamics : doc::DeviceId{});
       }
       if (!same) {
         v.clear();
@@ -199,6 +214,7 @@ struct Shown {
           r->gain = valueOf(b.gain);
           r->stages = valueOf(b.stages);
           r->type = valueOf(b.type);
+          if (b.isDynamic) r->share = doc::signalBinding(b.dynamics, std::string(doc::kBandShareOutput));
           v.push_back(std::move(r));
         }
       }
@@ -475,6 +491,10 @@ public:
     layout(t);
     zoom_ = t.viewValue(id(), "zoom", 24.0);
     refresh(t);
+    probe_.seen(MetaFace::clockNow());  // VS.11: as the spectra: the paint takes the taps, a poll does not
+    busy_ = true;
+    (void)pollShares(t);
+    busy_ = false;
     for (int32_t a = 0; a < kAreas; ++a) {
       if (!area_[a].open) {
         paintBar(p, th, a);
@@ -625,6 +645,7 @@ public:
     body = "The analytic response of " + (shown_.eq ? std::string("the chain being edited") : std::string("the group")) +
            ": magnitude, phase and group delay, each opened or closed by its title chip (MAG, PHASE, DELAY).";
     if (shown_.eq) body += " Double-click: add a band.";
+    if (hoverChip_ == kOpenChip) title = "Open in the Visualizer", body = "Opens the Visualizer on this EQ: its bands as lines on the sound of the track.";
     if (!shown_.bands[shown_.active].empty())
       body += " Drag a node: frequency and gain (Q for cuts and pass filters; Shift: fine). Wheel: Q, Alt + wheel: stages. "
               "Double-click a node: 0 dB. Right-click: type, stages, bypass, solo, delete.";
@@ -634,21 +655,30 @@ public:
   // ---- the analyser ----
   VoiceTapReader* voiceReader(PanelTarget& t) const override {
     reader_.feed = spectrumOn(t) ? feedOf(t, 0) : nullptr;
+    if (reader_.feed == nullptr && area_[kMag].open)
+      for (const auto& b : shown_.bands[shown_.active])
+        if (b->share.bound() && !b->off && reader_.feed == nullptr) reader_.feed = t.signalFeed(b->share);
     return reader_.feed != nullptr ? &reader_ : nullptr;
   }
   // AQ.9: the feeds are held while it is painted: the paint takes them, a poll does not (a folded EQ in a panel kept
   // both spectra computed).
   bool pollVoices(PanelTarget& t) override {
-    if (out_.feed() == nullptr) return false;
+    if (out_.feed() == nullptr && !sharesHeld()) return false;
     const double now = MetaFace::clockNow();
     const PaintProbe::Seen seen = probe_.poll(now);
-    if (!spectrumOn(t) || seen == PaintProbe::Seen::Hidden) {
+    if (seen == PaintProbe::Seen::Hidden) {
       letGo();
       return false;
     }
     busy_ = true;
+    const bool moved = pollShares(t);  // VS.11
+    if (!spectrumOn(t)) {
+      letGoSpectra();
+      busy_ = false;
+      return moved || seen == PaintProbe::Seen::Ask;
+    }
     syncFeeds(t);
-    bool changed = out_.frame(now, true);
+    bool changed = out_.frame(now, true) || moved;
     if (in_.feed() != nullptr) changed = in_.frame(now, true) || changed;
     busy_ = false;
     return changed || seen == PaintProbe::Seen::Ask;
@@ -658,9 +688,22 @@ public:
     if (!shown) letGo();
   }
   void stillShown() override { probe_.seen(MetaFace::clockNow()); }
-  bool animating() const noexcept override { return out_.feed() != nullptr && out_.feed()->live(); }
+  bool animating() const noexcept override {
+    if (out_.feed() != nullptr && out_.feed()->live()) return true;
+    const auto& v = shown_.bands[shown_.active];
+    return std::any_of(v.begin(), v.end(), [](const auto& b) { return b->applied.live(); });
+  }
 
   // Tests.
+  void showShare(doc::DeviceId band, float share) {  // VS.11: as if its tap said so
+    for (const auto& v : shown_.bands)
+      for (const auto& b : v)
+        if (b->group == band) b->applied.showForTest(share);
+  }
+  float nowDb(float x) const {
+    if (!nowTotal_.valid()) return std::numeric_limits<float>::quiet_NaN();
+    return nowTotal_.v[static_cast<size_t>(std::lround(std::clamp(x / desc_.w, 0.0f, 1.0f) * (kPoints - 1)))];
+  }
   void showSpectrum(devices::SpectrumSnapshot s) { out_.setShownForTest(std::move(s), 256.0f); }
   float drawnDb(float x) const {
     const Derived& d = total_[shown_.active];
@@ -734,6 +777,7 @@ private:
   bool unwrapOn(const PanelTarget& t) const { return t.viewValue(id(), "unwrap", 0.0) >= 0.5; }
   // The areas top to bottom: a closed one a bar, the open ones sharing the rest by kWeight (the element keeps its size).
   void layout(const PanelTarget& t) {
+    open_ = shown_.eq && desc_.w >= kOpenMinW && t.hasVisualizer();
     float free = desc_.h - kGap * (kAreas - 1), weights = 0.0f;
     for (int32_t a = 0; a < kAreas; ++a) {
       area_[a].open = areaOpen(t, a);
@@ -752,6 +796,7 @@ private:
   // close; a closed area's whole bar), 5 WRAP / UNWRAP (on the phase area). test::ResponseChip names them.
   static int32_t titleChip(int32_t a) noexcept { return a == kMag ? 3 : a == kPhase ? 4 : 6; }
   Rect chipRect(int32_t c) const noexcept {
+    if (c == kOpenChip) return openRect();
     if (c >= 3) {
       const int32_t a = c == 3 ? kMag : c == 6 ? kDelay : kPhase;
       const float y0 = area_[a].y0 + 3.0f, y1 = area_[a].y0 + 12.0f;
@@ -765,6 +810,13 @@ private:
     const float x1 = binding(1) != nullptr ? r - wz - wi - 6.0f : r - wz - 3.0f;
     return {x1 - ws, y0, x1, y1};
   }
+  // VS.11: chip 7, the button that opens the Visualizer: left of the row above, where the readout still has its room.
+  static constexpr int32_t kOpenChip = 7;
+  static constexpr float kOpenMinW = 250.0f;
+  Rect openRect() const noexcept {
+    const Rect r = chipRect(0);
+    return {r.x0 - 16.0f, r.y0, r.x0 - 3.0f, r.y1};
+  }
   int32_t chipAt(Vec2 l) const noexcept {
     for (int32_t a = 0; a < kAreas; ++a) {
       const Span& s = area_[a];
@@ -774,6 +826,7 @@ private:
       }
       if (inside(chipRect(titleChip(a)), l)) return titleChip(a);
     }
+    if (open_ && area_[kMag].open && inside(openRect(), l)) return kOpenChip;
     if (area_[kMag].open)
       for (int32_t c = 0; c < 3; ++c)
         if ((c != 1 || binding(1) != nullptr) && inside(chipRect(c), l)) return c;
@@ -781,6 +834,7 @@ private:
     return -1;
   }
   void toggleChip(int32_t c, PanelTarget& t) {
+    if (c == kOpenChip) return t.openVisualizer(shown_.bound);  // VS.11
     if (c == 0) t.setViewValue(id(), "spectrum", t.viewValue(id(), "spectrum", 1.0) >= 0.5 ? 0.0 : 1.0);
     if (c == 1) t.setViewValue(id(), "input", inputOn(t) ? 0.0 : 1.0);
     if (c == 2) {
@@ -792,15 +846,36 @@ private:
     for (int32_t a = 0; a < kAreas; ++a)
       if (c == titleChip(a)) t.setViewValue(id(), kOpenKey[a], areaOpen(t, a) ? 0.0 : 1.0);
     if (c == 5) t.setViewValue(id(), "unwrap", unwrapOn(t) ? 0.0 : 1.0);
-    if (!spectrumOn(t)) letGo();
+    if (!spectrumOn(t)) letGoSpectra();
+  }
+  // VS.11: what the dynamic bands of the chain shown apply now. True: one moved.
+  bool pollShares(PanelTarget& t) {
+    const bool open = area_[kMag].open;
+    bool moved = false;
+    for (uint32_t c = 0; c < 2; ++c)
+      for (const auto& b : shown_.bands[c]) {
+        if (!b->share.bound()) continue;
+        if (open && c == shown_.active && !b->off) moved = b->applied.poll(t, b->share, waker()) || moved;
+        else b->applied.release();
+      }
+    return moved;
   }
   devices::SpectrumFeed* feedOf(PanelTarget& t, size_t slot) const {
     const doc::Binding* b = binding(slot);
     return b != nullptr && b->kind == doc::BindingKind::Signal ? t.signalFeed(*b) : nullptr;
   }
-  void letGo() {
+  void letGoSpectra() {
     out_.setFeed(nullptr, {});
     in_.setFeed(nullptr, {});
+  }
+  void letGo() {
+    letGoSpectra();
+    for (const auto& v : shown_.bands)
+      for (const auto& b : v) b->applied.release();
+  }
+  bool sharesHeld() const noexcept {  // VS.11
+    const auto& v = shown_.bands[shown_.active];
+    return std::any_of(v.begin(), v.end(), [](const auto& b) { return b->applied.feed() != nullptr; });
   }
   // Sound after silence: the host polls again (a poll or a paint under way goes on by itself).
   std::function<void()> waker() {
@@ -883,6 +958,8 @@ private:
       total_[0].clear();
       total_[1].clear();
       band_.clear();
+      now_.clear();
+      nowTotal_.clear();
       phaseTotal_.clear();
       phaseSel_.clear();
       delayTotal_.clear();
@@ -902,7 +979,13 @@ private:
       else total_[1 - act].clear();
       const auto& bands = shown_.bands[act];
       band_.resize(bands.size());
-      for (size_t i = 0; i < bands.size(); ++i) deriveDb(bands[i]->off ? nullptr : r->curve(bands[i]->group, hz, kGridKey), band_[i], lane);
+      now_.resize(bands.size());
+      for (size_t i = 0; i < bands.size(); ++i) {
+        const GroupResponses::Curve* c = bands[i]->off ? nullptr : r->curve(bands[i]->group, hz, kGridKey);
+        deriveDb(c, band_[i], lane);
+        deriveNow(c, *bands[i], now_[i], lane);
+      }
+      deriveNowTotal();
     }
     const bool phase = area_[kPhase].open, delay = area_[kDelay].open, unwrap = phase && unwrapOn(t);
     unwrap_ = unwrap;  // (BR.A: the ghost pass's target has no view state of its own)
@@ -925,6 +1008,39 @@ private:
       derivePhase(tot, unwrap, &delayTotal_, phaseTotal_, lane);
       derivePhase(one, unwrap, &delaySel_, phaseSel_, lane);
     }
+  }
+
+  // VS.11: a dynamic band's curve as it is applied now, 1 + s (H - 1) (cleared: it is static). Derived again when the
+  // evaluation is a new one or the share moved.
+  static void deriveNow(const GroupResponses::Curve* c, const BandRef& b, Derived& d, uint16_t ch) {
+    if (c == nullptr || !b.share.bound()) return d.clear();
+    const auto s = static_cast<double>(b.applied.now());
+    const uint64_t key = 1 + static_cast<uint64_t>(std::lround(s * 65536.0));
+    if (c->version == d.version && key == d.version2 && d.ch == ch) return;
+    d.version = c->version;
+    d.version2 = key;
+    d.ch = ch;
+    d.kind = c->kind;
+    d.v.resize(kPoints);
+    float last = 0.0f;
+    for (uint32_t k = 0; k < kPoints; ++k) {
+      const double a = std::norm(1.0 + s * (laneAt(*c, k, ch) - 1.0));
+      d.v[k] = last = std::isfinite(a) ? static_cast<float>(10.0 * std::log10(std::max(a, 1e-18))) : last;
+    }
+  }
+  // The total of now: the full one less what the dynamic bands of a pure series leave out (cleared: none, or another circuit,
+  // whose total cannot be taken apart: its full one is drawn as before).
+  void deriveNowTotal() {
+    const Derived& full = total_[shown_.active];
+    const auto& bands = shown_.bands[shown_.active];
+    const bool any = std::any_of(now_.begin(), now_.end(), [](const Derived& d) { return d.valid(); });
+    if (!any || !full.valid() || (shown_.eq && !shown_.series[shown_.active])) return nowTotal_.clear();
+    nowTotal_.version = full.version;
+    nowTotal_.kind = full.kind;
+    nowTotal_.v = full.v;
+    for (size_t i = 0; i < bands.size(); ++i)
+      if (now_[i].valid() && band_[i].valid())
+        for (uint32_t k = 0; k < kPoints; ++k) nowTotal_.v[k] += now_[i].v[k] - band_[i].v[k];
   }
 
   // ---- the areas ----
@@ -976,8 +1092,12 @@ private:
     const auto& bands = shown_.bands[shown_.active];
     if (bands.size() > 1 || !shown_.eq)
       for (size_t i = 0; i < bands.size() && i < band_.size(); ++i) {
-        const Derived& d = band_[i];
-        if (!d.valid() || bands[i]->off) continue;
+        if (!band_[i].valid() || bands[i]->off) continue;
+        if (now_[i].valid()) {  // VS.11: the most it does, faint; below as it is now
+          curvePoints(band_[i].v, 0, kPoints, pts_);
+          p.series(pts_, 0.9f, ui::mulAlpha(bandColour(bands[i]->index), 0.3f));
+        }
+        const Derived& d = now_[i].valid() ? now_[i] : band_[i];
         uint32_t a = 0, b = 0;
         if (!bandSpan(d.v, a, b)) continue;
         curvePoints(d.v, a, b, pts_);
@@ -987,7 +1107,11 @@ private:
         paintBandLine(p, pts_, std::span<const float>(d.v).subspan(a), c, sel, dev_, cols_);
       }
     // The total.
-    const Derived& tot = total_[shown_.active];
+    if (nowTotal_.valid()) {  // VS.11: with every dynamic band at its Gain, faint; below as it is now
+      curvePoints(total_[shown_.active].v, 0, kPoints, pts_);
+      p.series(pts_, 1.0f, ui::mulAlpha(th.device.response, 0.4f));
+    }
+    const Derived& tot = nowTotal_.valid() ? nowTotal_ : total_[shown_.active];
     if (tot.valid()) {
       curvePoints(tot.v, 0, kPoints, pts_);
       const Rgba m = th.device.response;
@@ -1006,6 +1130,16 @@ private:
     paintFreqLabels(p, th, w, A.y1 - 5.5f, 5.8f);
     paintReadout(p, th, t);
     // The chips.
+    if (open_) {  // VS.11: a window with columns of sound in it
+      const Rect r = openRect();
+      chip(p, th, r, "", false, hoverChip_ == kOpenChip);
+      const Rgba c = hoverChip_ == kOpenChip ? th.device.response : th.device.displayText;
+      constexpr float kBars[4] = {0.45f, 0.9f, 0.65f, 0.3f};
+      for (int32_t k = 0; k < 4; ++k) {
+        const float x = r.x0 + 3.2f + 2.2f * static_cast<float>(k), h = (r.y1 - r.y0 - 4.0f) * kBars[k];
+        p.line({x, r.y1 - 2.0f}, {x, r.y1 - 2.0f - h}, 1.2f, c);
+      }
+    }
     chip(p, th, chipRect(3), "MAG", true, hoverChip_ == 3);
     for (int32_t c = 0; c < 3; ++c) {
       const bool on = c == 0 ? spectrumOn(t) : c == 1 ? inputOn(t) : true;
@@ -1338,7 +1472,9 @@ private:
     const BandRef& b = band(i);
     const Rgba col = b.off ? th.device.bandOff : bandColour(b.index);
     paintBandText(p, th, {27.0f, area_[kMag].y0 + 8.0f},
-                  {b.hz, b.db, b.hasGain(), b.type.bound(), b.off, b.q.bound() ? t.format(b.q, t.position(b.q)) : std::string(), b.typeV, b.hasStages() ? b.stagesV : 1u}, col);
+                  {b.hz, b.db, b.hasGain(), b.type.bound(), b.off, b.q.bound() ? t.format(b.q, t.position(b.q)) : std::string(), b.typeV, b.hasStages() ? b.stagesV : 1u,
+                   b.share.bound() ? bandNow(dsp::bandDynamicsGainDb(b.applied.now(), b.db)) : std::string()},
+                  col);
   }
 
   // ---- gestures ----
@@ -1405,7 +1541,7 @@ private:
     const doc::DeviceId g = b.group;
     PanelTarget* target = &t;
     auto run = [target](PanelTarget::EditBuilder f) { return [target, f = std::move(f)] { (void)target->run(f); }; };
-    std::vector<ui::MenuItem> menu = bandMenu({g, b.type.bound(), b.hasStages(), b.off, b.solo, shown_.eq, b.typeV, b.stagesV}, run, [target, g] {
+    std::vector<ui::MenuItem> menu = bandMenu({g, b.type.bound(), b.hasStages(), b.off, b.solo, shown_.eq, b.typeV, b.stagesV, b.hasGain(), b.share.bound()}, run, [target, g] {
       target->selectGroup({});
       (void)target->run([g](const doc::Project& p, doc::IdSource& ids) { return doc::ops::removeBand(p, ids, g); });
     });
@@ -1413,10 +1549,13 @@ private:
   }
 
   Shown shown_;
+  bool open_ = false;  // VS.11: the button is offered (last layout)
   std::vector<doc::DeviceId> want_;
   Span area_[kAreas];
   Derived total_[2];
   std::vector<Derived> band_;
+  std::vector<Derived> now_;         // VS.11: a dynamic band's curve as it is applied now (cleared: a static one)
+  Derived nowTotal_;                 // … and the total with them (cleared: no dynamic band)
   Derived ghostTotal_;               // bug-mod-ghost: the silhouette (the active chain's total at the ghost positions)
   std::vector<Derived> ghostBand_;   // a modulated band's own curve there (its node rides on it)
   Derived phaseTotal_, phaseSel_, delayTotal_, delaySel_;
@@ -1531,6 +1670,7 @@ void registerResponseElements(void (*reg)(std::string_view, std::string_view, st
                                           float, float, ElementFactory)) {
   reg("response", "Response", {}, kResponseSlots, 400, 156, &make<ResponseDisplay>);
   reg("bandtype", "Band Type", BandType::kStyle, kValueSlot, 56, 18, &make<BandType>);
+  registerBandElements(reg);  // VS.11 (band_gain.cpp)
 }
 
 // ---- tests (pq/views/panel/response_display.h) ------------------------------------------------------------------------
@@ -1547,6 +1687,16 @@ std::optional<float> drawnDb(const Element& e, float x) {
   const auto* r = dynamic_cast<const ResponseDisplay*>(&e);
   if (r == nullptr) return std::nullopt;
   return r->drawnDb(x);
+}
+bool showShare(Element& e, doc::DeviceId band, float share) {
+  auto* r = dynamic_cast<ResponseDisplay*>(&e);
+  if (r != nullptr) r->showShare(band, share);
+  return r != nullptr;
+}
+std::optional<float> nowDb(const Element& e, float x) {
+  const auto* r = dynamic_cast<const ResponseDisplay*>(&e);
+  if (r == nullptr) return std::nullopt;
+  return r->nowDb(x);
 }
 uint32_t responsePoints() noexcept { return kPoints; }
 double responseHz(uint32_t k) noexcept { return grid()[std::min(k, kPoints - 1)]; }

@@ -44,6 +44,9 @@ ProjectLink::LatencyJob ProjectLink::planLatency(const doc::LoweredProject& lp) 
   const std::vector<engine::UnitLatency> lat = compiler_->latencies();
   job.plan = engine::planCompensation(layout, lat, offset);
   job.inputs = unitInputs(lp);  // T6.7: the units' track inputs
+  for (uint32_t u = 0; u < lat.size() && u < job.plan.arrival.size(); ++u)  // VS.11
+    for (const auto& [slot, frames] : lat[u].taps)
+      job.taps.emplace_back(slot, static_cast<float>(job.plan.arrival[u] + frames + (u < offset.size() ? offset[u] : 0)));
   // RT.2 (recorder.h "Capture"): a track recording a cable captures its Audio In at its unit's arrival A_u — the delay
   // its bus input gets — plus, when its source is in the same unit (no bus between them), the member's shift T(t): the
   // song time the signal stands for, with no device latency.
@@ -91,6 +94,7 @@ Status ProjectLink::applyLatency(const LatencyJob& job) {  // compile path (comp
     std::lock_guard lock(mutex_);  // T6.6: the strips' readouts
     busLatency_ = job.plan.busLatency;
     sourceLatenciesLocked(program->layout(), busLatency_);  // VS.1 (the plan is for the last published layout)
+    tapLatenciesLocked(job.taps);  // VS.11
   }
   // A project without latency never makes a plan; an unchanged plan is not sent again — unless a topology came in
   // between (M6 review L6: a plan queued for the older one may have been dropped unused, and equal indices name other
@@ -134,6 +138,11 @@ Status ProjectLink::applyLatency(const LatencyJob& job) {  // compile path (comp
     }
   }
   return Ok{};
+}
+
+void ProjectLink::tapLatenciesLocked(const std::vector<std::pair<uint32_t, float>>& taps) {  // mutex_ held
+  for (const auto& [slot, frames] : taps)
+    if (slot < metaSlots_.size() && metaSlots_[slot].ring) metaSlots_[slot].ring->setLatency(frames);
 }
 
 void ProjectLink::applySourceOffsets(std::vector<std::pair<uint32_t, uint32_t>> offsets) {  // compile path / init

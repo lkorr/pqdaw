@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "pq/core/automation_curve.h"
+#include "pq/dsp/band_dynamics.h"
 #include "pq/dsp/curve.h"
 #include "pq/dsp/svf_design.h"
 
@@ -153,9 +154,18 @@ double mixOf(const doc::PaintEq& e) noexcept { return e.mixKnown ? e.mix : 1.0; 
 }  // namespace
 
 void timesBand(const doc::PaintBand& b, double tick, double sampleRate, float* rows, std::optional<double> db) noexcept {
-  Moment m = momentOf(b, tick);
-  m.db = db.value_or(m.db);
-  if (b.active) times(paramsOf(b, m, sampleRate), rows);
+  if (!b.active) return;
+  const Moment m = momentOf(b, tick);
+  const dsp::SvfParams p = paramsOf(b, m, sampleRate);
+  if (!db) return times(p, rows);
+  const auto s = static_cast<float>(dsp::bandDynamicsShare(std::fabs(*db), m.db));
+  alignas(32) std::array<float, kRows> re, im;
+  re.fill(1.0f), im.fill(0.0f);
+  timesComplex(p, re.data(), im.data());
+  for (uint32_t r = 0; r < kRows; ++r) {
+    const float x = 1.0f + s * (re[r] - 1.0f), y = s * im[r];
+    rows[r] *= x * x + y * y;
+  }
 }
 
 void timesBandAt(const doc::PaintBand& b, double tick, double sampleRate, std::span<const double> hz, std::complex<double>* h) noexcept {

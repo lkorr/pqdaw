@@ -26,6 +26,21 @@ namespace pq::doc {
 //   Stages     1 … 64, stepped → the svf's const input `stages` (a structural value: lower.h "Structural value blocks")
 //   Type       0 … 7, stepped, the svf modes in their order (kBandTypeItems) → the const input `mode`
 // Bell and Notch run one stage whatever Stages says (the atom's rule). Bypass = the band group switched off.
+// DYNAMIC BAND (VS.11, docs/plans/VS.md; the law: pq/dsp/band_dynamics.h). A band with a gain (Bell, Low Shelf, High Shelf) can
+// answer to the sound: Gain is then the MOST it does, reached as the level in the band rises over Threshold. A new band has none of
+// it; ops::setBandDynamic (edit_modules.h) builds it in when it is first switched on and from then on turns only the block Dynamic:
+//   Dynamic    0 | 1, stepped, a structural value: 0 folds all of this away and the band compiles to what it was
+//   Threshold  -80 ... 0 dB, a straight line in dB: the peak of a sine in the band (bandHearsPower: the same scale from a print)
+//   Ratio      1 ... 100, octave law (the Compressor's): how far the band moves per dB over Threshold, at most Gain
+//   Attack, Release  the Compressor's curves (seconds)
+//   Listen     a group, In -> Out: what the band hears. Its In has the band's own In as its normal (model.h Wire::normal);
+//              in an EQ a cable from the chain's In takes its place, so every band hears what comes INTO the EQ
+//   Sidechain  a group, In -> Out: its normal is Listen; a cable from another track (the `cablesource` picker) takes its place
+// All of them take cables and automation as Gain, Frequency and Q do (Dynamic none: it is structural). At a Gain of 0 dB the band
+// is its input, whatever it hears. Stages: one while it is dynamic (bandStagesCurve). The atom `band_dynamics` gives the
+// SHARE of the filter that is applied, 0 ... 1, on its `out`: a tap there (BandInfo::dynamics) is what the displays read. A mono
+// input is heard alone, a stereo one by its louder channel, mono lanes each by itself (lanes.h kChannelWholeSetting), stereo
+// lanes a lane at a time (kStereoInputSetting).
 // EQ (module:eq): value blocks Mode (Stereo | L/R | M/S, stepped: structural), Output (±24 dB) and Edit Chain (the strip's
 // A / B tabs; feeds nothing), each with an `eqRole`; two chain groups with a `bandChain` setting (1 = A, 2 = B) holding
 // bands in series (In → band → … → Out; an empty chain wires In to Out); the matrix as literal muxes on Mode:
@@ -38,7 +53,11 @@ namespace pq::doc {
 // display), its Type as a `bandtype` glyph menu, Hz, Q, a gain slider for the gain types, Stages for the others —, chain
 // A's shown in Stereo or when the tabs pick A, chain B's when they pick B. The ops (edit_ops.h "EQ") lay the strip out
 // again.
-enum class BandRole : uint8_t { None = 0, Frequency, Q, Gain, Stages, Type };
+enum class BandRole : uint8_t {
+  None = 0, Frequency, Q, Gain, Stages, Type,
+  Dynamic, Threshold, Ratio, Attack, Release,  // VS.11: value blocks, there once the band was dynamic
+  Listen, Sidechain,                           // VS.11: its two groups (the setting is on the group)
+};
 enum class EqRole : uint8_t { None = 0, Mode, Output, EditChain };
 inline constexpr std::string_view kBandRoleSetting = "bandRole", kEqRoleSetting = "eqRole";
 inline constexpr std::string_view kBandChainSetting = "bandChain";  // a chain group: 1 = A, 2 = B
@@ -61,10 +80,27 @@ uint32_t bandChainOf(const Device& d) noexcept;  // 1 / 2, 0: not a chain group
 bool bandTypeHasGain(uint32_t type) noexcept;
 bool bandTypeHasStages(uint32_t type) noexcept;
 dsp::Curve bandFrequencyCurve();
+// VS.11: a dynamic band's curves and what it starts with.
+inline constexpr double kBandThresholdMinDb = -80.0, kBandThresholdDb = -30.0, kBandRatio = 4.0;
+inline constexpr double kBandAttackSeconds = 0.010, kBandReleaseSeconds = 0.100;
+inline constexpr std::string_view kBandShareOutput = "out";  // of BandInfo::dynamics: the share applied now (tap this)
+dsp::Curve bandThresholdCurve();  // straight in dB: position = 1 + dB / 80
+dsp::Curve bandRatioCurve();
+dsp::Curve bandAttackCurve();
+dsp::Curve bandReleaseCurve();
+// A dynamic band has ONE stage: what it does now is a share of the filter mixed with its input, and the phase of a longer row of
+// shelves makes such a mix notch at the corner, far beyond Gain (two stages: by 18 dB and more at 24 dB of Gain and a Q of 2; one
+// stage dips by 1 dB at most). Its Stages block then has the range 1 … 1, so no knob, cable or typed value takes it further.
+inline constexpr std::string_view kBandOneStage =
+    "A dynamic band has one stage: while a longer row is only partly on, it would cut a notch beside the band.";
+dsp::Curve bandStagesCurve(bool dynamic);  // 1 … 64, or 1 … 1
 
 struct BandInfo {
   DeviceId group;
   DeviceId frequency, q, gain, stages, type;  // the role blocks (invalid: missing)
+  // VS.11 (invalid: the band never was dynamic). `dynamics`: the atom block whose `out` is the share applied now.
+  DeviceId dynamic, threshold, ratio, attack, release, listen, sidechain, dynamics;
+  bool isDynamic = false;  // it answers to the sound: Dynamic is on and its type has a gain
 };
 struct EqInfo {
   DeviceId group;
@@ -97,6 +133,12 @@ struct EqBandOptions {
   bool active = true;
 };
 BlockSet eqBandBlocks(IdSource& ids, const EqBandOptions& o = {});
+// VS.11: what makes band `band` dynamic ("DYNAMIC BAND" above): the blocks and cables to add inside its group (no group device of
+// their own), Dynamic on. `filtered`: the output that drove the band's Out until now, the filter's; its cable into Out is the
+// caller's to remove (one comes with the set).
+BlockSet bandDynamicsBlocks(IdSource& ids, const BandInfo& band, DeviceId filtered, std::string_view port);
+// The band's own panel laid out for `band` as it is now: a dynamic band has a row of controls more.
+Panel layBandPanel(const Panel& panel, const BandInfo& band);
 BlockSet eqBlocks(IdSource& ids, const StockModuleOptions& o = {});
 // `panel` with its band strip laid out again for `bands` (A, B): the elements tagged as strip columns replaced, the
 // panel's width (and its plate) following the longest chain. Element ids: fresh ones past the panel's.
