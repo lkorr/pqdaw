@@ -3513,3 +3513,14 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: check, default + slow, without the pqdaw_* window tests, on BR22.M + these: 84/85; pq_tests_app missed the 10 s wait for a plugin editor's picture (VP.6b) under load, then 6/6 alone and 83/83 twice as a whole. After merging VS.2 part A: pq_tests_views, _ui, _app, _dsp default tier pass, pqdaw links.
 - Perf: UI thread per edit with 39 frozen tracks: knob 139 -> 0.05 ms, cable 134 -> 0.9, tempo 109 -> 13 (check build). An open tuning block / MOS wheel no longer spins the UI loop (up to a core before).
 - Notes: window tests not run (the user is at the PC). Not checked live.
+
+## 2026-12-22 · AQ.15 · task/AQ.15-midi-ports (audit session)
+- Did: MIDI ports have Live's two switches, Track (notes) and Remote (mapped controllers); a device's further ports (MIDIIN2 …) start with Track off, so a Launchkey's reply to another program is no held 16 Hz note (ticket 12-21_00-39-42). Port names no longer hold the device-list index; old mappings still match. Only changed settings are saved. F12 lists open ports and held live notes.
+- Verified: check, default tier of pq_tests_app, _views, _ui, _audio, _document, _playback: 8/9; _playback_s1 missed the JI lowering limit under full load (27.7 of 25 ms; alone 14.6). Golden midi-prefs re-recorded on purpose. Not run: slow tier, window tests, real devices.
+- Perf: nothing on the audio thread.
+
+## 2026-12-22 · AF.1 · task/AF.1-analyses
+- Did: cost per track in % of a core, with and without a pool (ProjectLink::readTrackCosts); whether a track's output depends on the song position only, from its compiled graph (graph::songPosition), and who reads its inside (readTrackAwake). No playback change.
+- Verified: check, -Affected -Slow without window tests, on ac9002208: 81/85 under full load (SW.B3 fuzz: BR22.N; PX.3 timing, as on the baseline; the wavetable and JI lowering limits, pass alone). Merged with aff8cea61: graph, app, playback, engine, project default tier 8/8. AQ.15 (MIDI ports) came in after that; no file in common beyond project_link.h.
+- Perf: two time stamps (about 9 ns each) per task in every 4th block; analysis 0.2-2.9 ms once, 0.03-0.16 ms repeated (fast build).
+- Notes: 14 songs, 28 tracks: 22 may sleep, 84 % of the cost; one track is most of that (without it 21 %). Obstacles: free global LFOs, feedback not proven to fade. Details in AF.md.

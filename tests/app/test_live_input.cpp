@@ -10,7 +10,10 @@
 #include <chrono>
 #include <cmath>
 #include <memory>
+#include <filesystem>
+#include <fstream>
 #include <optional>
+#include <random>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -19,6 +22,7 @@
 #include "playback_fixture.h"
 #include "pq/app/midi_input.h"
 #include "pq/app/project_link.h"
+#include "pq/app/user_settings.h"
 #include "pq/core/rt_scope.h"
 #include "pq/document/input_map.h"
 #include "pq/tuning/midi_key.h"
@@ -565,15 +569,14 @@ TEST_CASE("live input: the MIDI service opens enabled ports, stamps and pushes, 
   std::vector<app::MidiPortSetting> saved;
   int opened = 0;
   {
-    app::MidiInputService svc(*link, std::move(src), {{"Pads", false, 2.0f}},
+    app::MidiInputService svc(*link, std::move(src), {{"Pads", false, false, 2.0f}},
                               [&](const std::vector<app::MidiPortSetting>& v) { saved = v; });
     svc.setOpenListener([&](bool on) { opened += on ? 1 : -1; });
     svc.refresh();
     CHECK(opened == 1);
     REQUIRE(fake->opened.size() == 1);
     CHECK(svc.openPorts()[0] == "Keys 49");
-    REQUIRE(saved.size() == 2);  // the new port remembered (on)
-    CHECK(saved[1] == app::MidiPortSetting{"Keys 49", true, 2.0f});
+    CHECK(saved.empty());  // AQ.15: a port as it comes is nothing to remember
     // The callback: stamped and pushed into ring 0; system messages ignored.
     const uint8_t on[3] = {0x90, 69, 100}, clock[1] = {0xF8};
     FakeSource::Port* p = fake->port("Keys 49");
@@ -593,19 +596,133 @@ TEST_CASE("live input: the MIDI service opens enabled ports, stamps and pushes, 
     CHECK(opened == 0);
     (void)run(*link, 1, [](uint32_t) {});
     CHECK(link->engine().liveInput().heldNotes() == 0);
-    // Preferences: the remembered port is listed (not connected); switching Pads on opens it.
-    const std::vector<views::MidiPortEntry> list = svc.ports();
-    REQUIRE(list.size() == 2);
+    // Preferences: switching Pads on opens it. A port that went is listed only when its settings were changed.
+    std::vector<views::MidiPortEntry> list = svc.ports();
+    REQUIRE(list.size() == 1);
     CHECK(list[0].name == "Pads");
     CHECK(list[0].connected);
-    CHECK_FALSE(list[0].enabled);
-    CHECK(list[1].name == "Keys 49");
-    CHECK_FALSE(list[1].connected);
-    svc.setPort("Pads", true, 12.0f);
+    CHECK_FALSE(list[0].track);
+    CHECK_FALSE(list[0].remote);
+    svc.setPort({"Pads", true, true, 12.0f});
     CHECK(fake->opened.size() == 1);
-    CHECK(saved[0] == app::MidiPortSetting{"Pads", true, 12.0f});
+    REQUIRE(saved.size() == 1);
+    CHECK(saved[0] == app::MidiPortSetting{"Pads", true, true, 12.0f});
+    fake->names = {"Keys 49"};
+    list = svc.ports();
+    REQUIRE(list.size() == 2);
+    CHECK(list[0].name == "Keys 49");
+    CHECK(list[1].name == "Pads");
+    CHECK_FALSE(list[1].connected);
+    CHECK(list[1].bendSemitones == 12.0f);
   }
   CHECK(opened == 0);
+}
+
+// AQ.15 (ticket 2026-12-21_00-39-42, a low tone that stayed): a keyboard talks to a DAW on its second port, "MIDIIN2 (<the
+// keyboard>)", and a Launchkey answers another program's greeting there with a note-on for key 12 (16.35 Hz) that no
+// note-off follows. Such a port plays no notes until the user says so; its controllers work.
+TEST_CASE("AQ.15 MIDI ports: a device's second port plays no notes at first; Track switched off lets go of a held one") {
+  LiveFixture f(Case::Edo12, NoteInputMode::Keys);
+  auto link = makeLink(f.store.current());
+  auto src = std::make_unique<FakeSource>();
+  FakeSource* fake = src.get();
+  const std::string keys = "Launchkey MK2 49", second = "MIDIIN2 (Launchkey MK2 49)";
+  fake->names = {keys, second};
+  std::vector<app::MidiPortSetting> saved;
+  app::MidiInputService svc(*link, std::move(src), {}, [&](const std::vector<app::MidiPortSetting>& v) { saved = v; });
+  svc.refresh();
+  engine::LiveInput& in = link->engine().liveInput();
+  auto block = [&] { (void)run(*link, 1, [](uint32_t) {}); };
+  REQUIRE(fake->port(keys) != nullptr);
+  REQUIRE(fake->port(second) != nullptr);  // open: its controllers can be mapped
+  const uint8_t greeting[3] = {0x9F, 12, 127}, note[3] = {0x90, 60, 100}, off[3] = {0x80, 60, 0};
+  auto send = [&](const std::string& port, const uint8_t* m) {
+    FakeSource::Port* p = fake->port(port);
+    REQUIRE(p != nullptr);
+    p->cb(p->user, m, 3);
+    block();
+  };
+  link->listenMidiNotes(true);
+  send(second, greeting);
+  link->drainMidiNotes();
+  CHECK(in.heldNotes() == 0);
+  CHECK(link->liveMidiNotes().empty());
+  send(keys, note);  // the first port plays
+  link->drainMidiNotes();
+  CHECK(in.heldNotes() == 1);
+  CHECK(link->liveMidiNotes().size() == 1);
+  CHECK(link->describeLiveInput().find("\"" + second + "\" (controllers)") != std::string::npos);
+  CHECK(link->describeLiveInput().find("held (no note-off yet): 1\n") != std::string::npos);
+  CHECK(link->describeLiveInput().find(keys + " channel 1 key 60 velocity 100: 261.63 Hz") != std::string::npos);
+  send(keys, off);
+  CHECK(in.heldNotes() == 0);
+  CHECK(link->describeLiveInput().find("held") == std::string::npos);
+
+  // The user lets the second port play: the greeting sounds, and a report says where the tone comes from.
+  const std::vector<views::MidiPortEntry> list = svc.ports();
+  REQUIRE(list.size() == 2);
+  CHECK(list[0].track);
+  CHECK_FALSE(list[1].track);
+  CHECK(list[1].remote);
+  svc.setPort({second, true, true});
+  REQUIRE(saved.size() == 1);
+  CHECK(saved[0].name == second);
+  send(second, greeting);
+  CHECK(in.heldNotes() == 1);
+  CHECK(link->describeLiveInput().find(second + " channel 16 key 12 velocity 127: 16.35 Hz") != std::string::npos);
+  // Track off again: the note ends, the port stays open for its controllers. Remote off too: it is closed.
+  svc.setPort({second, false, true});
+  CHECK(saved.empty());  // as it came
+  block();
+  CHECK(in.heldNotes() == 0);
+  CHECK(fake->port(second) != nullptr);
+  send(second, greeting);
+  CHECK(in.heldNotes() == 0);
+  svc.setPort({second, false, false});
+  CHECK(fake->port(second) == nullptr);
+  CHECK(fake->port(keys) != nullptr);
+  link->listenMidiNotes(false);
+}
+
+TEST_CASE("AQ.15 MIDI ports: a name says which device, not its place in the system's list") {
+  CHECK(app::uniquePortNames({"Osmose", "MIDIIN2 (Osmose)", "Keys"}) == std::vector<std::string>{"Osmose", "MIDIIN2 (Osmose)", "Keys"});
+  CHECK(app::uniquePortNames({"Keys", "Osmose", "MIDIIN2 (Osmose)"}) == std::vector<std::string>{"Keys", "Osmose", "MIDIIN2 (Osmose)"});
+  CHECK(app::uniquePortNames({"Keys", "Pads", "Keys", "Keys"}) == std::vector<std::string>{"Keys", "Pads", "Keys 2", "Keys 3"});
+  for (const char* n : {"Osmose", "Launchkey MK2 49", "MIDIIN", "MIDIIN2", "MIDIIN (Osmose)", "My MIDIIN2 (Osmose)"}) {
+    CAPTURE(std::string(n));
+    CHECK(app::defaultMidiPort(n) == app::MidiPortSetting{n, true, true});
+  }
+  for (const char* n : {"MIDIIN2 (Osmose)", "MIDIIN3 (Launchkey MK2 49)", "MIDIIN12 (X)", "MIDIIN2 (Osmose) 2"}) {
+    CAPTURE(std::string(n));
+    CHECK(app::defaultMidiPort(n) == app::MidiPortSetting{n, false, true});
+  }
+  // The port a project means: the one of that name, else the one that differs only in the number for equal devices.
+  LiveFixture f(Case::Edo12, NoteInputMode::Keys);
+  auto link = makeLink(f.store.current());
+  link->setLivePorts({"Launchkey MK2 49", "Keys", "", "Keys 2"}, {2.0f, 2.0f, 0.0f, 2.0f});
+  CHECK(link->livePortsNamed("Launchkey MK2 49") == 0b0001u);
+  CHECK(link->livePortsNamed("Launchkey MK2 49 3") == 0b0001u);
+  CHECK(link->livePortsNamed("Launchkey MK2") == 0u);
+  CHECK(link->livePortsNamed("Launchkey MK2 61") == 0u);
+  CHECK(link->livePortsNamed("Keys") == 0b0010u);
+  CHECK(link->livePortsNamed("Keys 2") == 0b1000u);
+  CHECK(link->livePortsNamed("Keys 3") == 0b0010u);
+  CHECK(link->livePortsNamed("") == 0u);
+  CHECK(link->livePortsNamed(" 2") == 0u);
+
+  // The settings file: what was changed comes back; what it does not say is the port's default.
+  const std::filesystem::path dir = std::filesystem::temp_directory_path() / ("pq_aq15_" + std::to_string(std::random_device{}()));
+  std::filesystem::create_directories(dir);
+  const std::string path = (dir / "settings.json").string();
+  const std::vector<app::MidiPortSetting> v = {{"MIDIIN2 (Osmose)", true, false, 48.0f, views::MidiMpe::On}, {"Keys", false, true}};
+  REQUIRE(app::saveMidiSettings(path, v).ok());
+  CHECK(app::loadMidiSettings(path) == v);
+  {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out << R"json({"midi": {"inputs": [{"name": "MIDIIN2 (Osmose)", "bend": 12.0}, {"name": "Keys"}]}})json";
+  }
+  CHECK(app::loadMidiSettings(path) == std::vector<app::MidiPortSetting>{{"MIDIIN2 (Osmose)", false, true, 12.0f}, {"Keys", true, true}});
+  std::filesystem::remove_all(dir);
 }
 
 // BR22.K: what RtMidi's WinMM input does when its device is gone: closePort throws and leaves the port "connected", so a

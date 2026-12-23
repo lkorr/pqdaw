@@ -12,13 +12,19 @@
 // listens; its notify posts one event per burst).
 // SysEx, MIDI clock and other system messages are ignored. No lock, no allocation on that path but that one post.
 //
-// MidiInputService (UI thread) keeps the user's port settings (Preferences → MIDI: a port's "Track" switch, its pitch-bend
-// range; persisted in the user settings file, "midi" section), enumerates the source's ports, opens the enabled ones
-// that are connected (each gets one of the kLivePorts ring indices while open), closes the rest, and tells the link
-// (ProjectLink::setLivePorts: the routes name ports). refresh() runs at start, when the device list may have changed
-// (a hardware change: AudioDeviceManager::poll) and whenever the preferences ask for the list. A port that goes away
-// (unplugged, disabled) gets All Notes Off on every channel pushed after its close: none of its notes stays stuck.
-// A new port (not in the settings) is enabled, as Live does for a controller it sees first.
+// MidiInputService (UI thread) keeps the user's port settings (Preferences → MIDI: a port's "Track" and "Remote" switches,
+// its pitch-bend range; persisted in the user settings file, "midi" section), enumerates the source's ports, opens those
+// with a switch on that are connected (each gets one of the kLivePorts ring indices while open), closes the rest, and
+// tells the link (ProjectLink::setLivePorts: the routes name ports). refresh() runs at start, when the device list may
+// have changed (a hardware change: AudioDeviceManager::poll) and whenever the preferences ask for the list. A port that
+// goes away (unplugged, switched off, "Track" switched off) gets All Notes Off on every channel pushed after its close:
+// none of its notes stays stuck.
+//
+// AQ.15: only what the user changed is saved, and a remembered port that is not connected is listed only then: every
+// other port has defaultMidiPort's settings. That is both switches on (as Live does for a controller it sees first), but
+// for a device's further ports, which Windows calls "MIDIIN2 (<device>)" and so on: their notes reach no track until the
+// user says so. A keyboard talks to a DAW there, and what it says is no music: a Launchkey answers another program's
+// greeting with a note-on for key 12 that no note-off follows (a 16 Hz tone, for good). Its controllers work.
 //
 // While a port is open the audio output does not suspend in the background (AudioOutput::setKeepRunning): a MIDI note
 // played into a backgrounded pqdaw must sound, and waking a suspended stream from the MIDI thread would need a lock.
@@ -85,17 +91,24 @@ public:
 // RtMidi 6.0.0, WinMM backend (the only one built).
 std::unique_ptr<MidiSource> makeWinMmSource();
 
+// The names of the system's list as portNames() gives them: the second of two equal ones gets " 2" (and so on).
+std::vector<std::string> uniquePortNames(const std::vector<std::string>& names);
+
 struct MidiPortSetting {
   std::string name;
-  bool enabled = true;          // Live's "Track" switch: its notes reach the tracks that listen
+  bool track = true;            // Live's "Track" switch: its notes reach the tracks that listen
+  bool remote = true;           // Live's "Remote" (AQ.15): its controllers move what they are mapped to, and can be learned
   float bendSemitones = 2.0f;   // pitch-bend range
   views::MidiMpe mpe = views::MidiMpe::Auto;  // VP.10 (engine/live_input.h "MPE")
   friend bool operator==(const MidiPortSetting&, const MidiPortSetting&) = default;
 };
+// AQ.15: port `name`'s settings while the user has changed none (see above).
+MidiPortSetting defaultMidiPort(std::string name);
 
 class MidiInputService {
 public:
-  // `save` persists the settings after every change (null: not persisted). `link` must outlive the service.
+  // `save` persists the settings after every change (null: not persisted): those that are not a port's defaults. `link`
+  // must outlive the service.
   MidiInputService(ProjectLink& link, std::unique_ptr<MidiSource> source, std::vector<MidiPortSetting> settings,
                    std::function<void(const std::vector<MidiPortSetting>&)> save = nullptr);
   ~MidiInputService();  // closes every port (All Notes Off for each)
@@ -104,9 +117,9 @@ public:
 
   // Re-enumerates, opens / closes ports to match the settings, updates the link. UI thread.
   void refresh();
-  // Preferences → MIDI: every port connected or remembered, in the source's order (remembered ones after).
+  // Preferences → MIDI: the connected ports in the source's order, then the others whose settings the user changed.
   std::vector<views::MidiPortEntry> ports();
-  void setPort(const std::string& name, bool enabled, float bendSemitones, views::MidiMpe mpe = views::MidiMpe::Auto);
+  void setPort(MidiPortSetting to);  // the settings of the port of that name
   // Called with true when the first port opens and false when the last closes (AudioOutput::setKeepRunning).
   void setOpenListener(std::function<void(bool)> fn) { onOpen_ = std::move(fn); }
 
@@ -118,6 +131,7 @@ private:
   struct Open {
     std::string name;
     uint32_t index = 0;            // LivePorts ring
+    bool track = false;            // opened with "Track" on: it may hold notes
     std::unique_ptr<MidiInPort> port;
     struct Ctx {
       engine::LivePorts* rings;
@@ -128,6 +142,7 @@ private:
   };
   static void onMessage(void* user, const uint8_t* bytes, size_t size) noexcept;
   MidiPortSetting& settingFor(const std::string& name);
+  void save();
   void close(Open& o);
   void publish();
   void fail(std::string message);  // lastError_ + the log

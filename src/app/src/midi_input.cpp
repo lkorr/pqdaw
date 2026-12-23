@@ -11,14 +11,15 @@
 #include "pq/app/project_link.h"
 #include "pq/engine/audio_block.h"
 
+// Without it every name ends in the port's place in the device list, and settings, learned controls and a track's MIDI From
+// lose their port whenever that list changes (cmake/PqDependencies.cmake).
+#ifndef RTMIDI_DO_NOT_ENSURE_UNIQUE_PORTNAMES
+#error "pq_rtmidi must be compiled with RTMIDI_DO_NOT_ENSURE_UNIQUE_PORTNAMES"
+#endif
+
 namespace pq::app {
 
-// ---- RtMidi (WinMM) ------------------------------------------------------------------------------------------------
-
-namespace {
-
-// Port names as RtMidi gives them; a second device with the same name gets " 2" (and so on).
-std::vector<std::string> uniqueNames(const std::vector<std::string>& names) {
+std::vector<std::string> uniquePortNames(const std::vector<std::string>& names) {
   std::vector<std::string> out;
   for (size_t i = 0; i < names.size(); ++i) {
     const auto n = std::count(names.begin(), names.begin() + static_cast<std::ptrdiff_t>(i), names[i]);
@@ -26,6 +27,22 @@ std::vector<std::string> uniqueNames(const std::vector<std::string>& names) {
   }
   return out;
 }
+
+MidiPortSetting defaultMidiPort(std::string name) {
+  // "MIDIIN<n> (": how Windows names the further ports of one device (its first has the device's name).
+  constexpr std::string_view kFurther = "MIDIIN";
+  size_t at = kFurther.size();
+  if (name.starts_with(kFurther))
+    while (at < name.size() && name[at] >= '0' && name[at] <= '9') ++at;
+  MidiPortSetting s;
+  s.track = at == kFurther.size() || std::string_view(name).substr(at, 2) != " (";
+  s.name = std::move(name);
+  return s;
+}
+
+// ---- RtMidi (WinMM) ------------------------------------------------------------------------------------------------
+
+namespace {
 
 class RtMidiPort final : public MidiInPort {
 public:
@@ -52,7 +69,7 @@ public:
     std::vector<std::string> names;
     const unsigned n = probe.getPortCount();
     for (unsigned i = 0; i < n; ++i) names.push_back(probe.getPortName(i));
-    return uniqueNames(names);
+    return uniquePortNames(names);
   }
   Result<std::unique_ptr<MidiInPort>> open(const std::string& name, MidiCallback cb, void* user) override {
     try {
@@ -61,7 +78,7 @@ public:
         std::vector<std::string> v;
         const unsigned n = in->getPortCount();
         for (unsigned i = 0; i < n; ++i) v.push_back(in->getPortName(i));
-        return uniqueNames(v);
+        return uniquePortNames(v);
       }();
       const auto it = std::find(names.begin(), names.end(), name);
       if (it == names.end()) return Error{ErrorCode::NotFound, "MIDI port '" + name + "' is not connected", {}};
@@ -113,9 +130,16 @@ void MidiInputService::onMessage(void* user, const uint8_t* bytes, size_t size) 
 MidiPortSetting& MidiInputService::settingFor(const std::string& name) {
   for (MidiPortSetting& s : settings_)
     if (s.name == name) return s;
-  settings_.push_back(MidiPortSetting{name, true, 2.0f});  // a port seen for the first time: on (as Live does)
-  if (save_) save_(settings_);
+  settings_.push_back(defaultMidiPort(name));  // a port seen for the first time
   return settings_.back();
+}
+
+void MidiInputService::save() {
+  if (!save_) return;
+  std::vector<MidiPortSetting> changed;
+  std::copy_if(settings_.begin(), settings_.end(), std::back_inserter(changed),
+               [](const MidiPortSetting& s) { return s != defaultMidiPort(s.name); });
+  save_(changed);
 }
 
 void MidiInputService::close(Open& o) {
@@ -150,19 +174,23 @@ void MidiInputService::refresh() {
     fail(std::string("listing the MIDI ports: ") + e.what());
     return;  // the open ports stay as they are; the next refresh lists again
   }
-  // Close what went away or was switched off.
+  // Close what went away or was switched off. A port whose notes reach the tracks no longer is closed too, and opened
+  // again below for its controllers: that lets go of the notes it holds (a ring has one producer, its port's thread).
   for (auto it = open_.begin(); it != open_.end();) {
     const bool present = std::find(present_.begin(), present_.end(), it->name) != present_.end();
-    if (!present || !settingFor(it->name).enabled) {
+    const MidiPortSetting& s = settingFor(it->name);
+    if (!present || !(s.track || s.remote) || (it->track && !s.track)) {
       close(*it);
       it = open_.erase(it);
     } else {
+      it->track = s.track;
       ++it;
     }
   }
-  // Open what is enabled and present, into free ring indices.
+  // Open what is switched on and present, into free ring indices.
   for (const std::string& name : present_) {
-    if (!settingFor(name).enabled) continue;
+    const MidiPortSetting& s = settingFor(name);
+    if (!s.track && !s.remote) continue;
     if (std::any_of(open_.begin(), open_.end(), [&](const Open& o) { return o.name == name; })) continue;
     uint32_t index = 0;
     while (index < engine::kLivePorts &&
@@ -175,6 +203,7 @@ void MidiInputService::refresh() {
     Open o;
     o.name = name;
     o.index = index;
+    o.track = s.track;
     o.ctx = std::make_unique<Open::Ctx>(Open::Ctx{link_.livePorts().get(), static_cast<uint8_t>(index), &link_});
     auto port = [&]() -> Result<std::unique_ptr<MidiInPort>> {
       try {
@@ -197,15 +226,18 @@ void MidiInputService::publish() {
   std::vector<std::string> names(engine::kLivePorts);
   std::vector<float> bends(engine::kLivePorts, 0.0f);
   std::vector<engine::LiveMpe> mpe(engine::kLivePorts, engine::LiveMpe::Auto);
+  uint32_t tracks = 0, remote = 0;
   for (const Open& o : open_) {
     names[o.index] = o.name;
     const MidiPortSetting& s = settingFor(o.name);
+    if (s.track) tracks |= 1u << o.index;
+    if (s.remote) remote |= 1u << o.index;
     bends[o.index] = s.bendSemitones;
     mpe[o.index] = s.mpe == views::MidiMpe::Off ? engine::LiveMpe::Off
                    : s.mpe == views::MidiMpe::On ? engine::LiveMpe::On
                                                  : engine::LiveMpe::Auto;
   }
-  link_.setLivePorts(std::move(names), std::move(bends), std::move(mpe));
+  link_.setLivePorts(std::move(names), std::move(bends), std::move(mpe), tracks, remote);
   const bool any = !open_.empty();
   if (any != anyOpen_) {
     anyOpen_ = any;
@@ -218,21 +250,20 @@ std::vector<views::MidiPortEntry> MidiInputService::ports() {
   std::vector<views::MidiPortEntry> out;
   for (const std::string& name : present_) {
     const MidiPortSetting& s = settingFor(name);
-    out.push_back({name, true, s.enabled, s.bendSemitones, s.mpe});
+    out.push_back({name, true, s.track, s.remote, s.bendSemitones, s.mpe});
   }
   for (const MidiPortSetting& s : settings_)
-    if (std::find(present_.begin(), present_.end(), s.name) == present_.end())
-      out.push_back({s.name, false, s.enabled, s.bendSemitones, s.mpe});
+    if (s != defaultMidiPort(s.name) && std::find(present_.begin(), present_.end(), s.name) == present_.end())
+      out.push_back({s.name, false, s.track, s.remote, s.bendSemitones, s.mpe});
   return out;
 }
 
-void MidiInputService::setPort(const std::string& name, bool enabled, float bendSemitones, views::MidiMpe mpe) {
-  MidiPortSetting& s = settingFor(name);
-  if (s.enabled == enabled && s.bendSemitones == bendSemitones && s.mpe == mpe) return;
-  s.enabled = enabled;
-  s.mpe = mpe;
-  s.bendSemitones = bendSemitones > 0.0f ? bendSemitones : 2.0f;
-  if (save_) save_(settings_);
+void MidiInputService::setPort(MidiPortSetting to) {
+  if (!(to.bendSemitones > 0.0f)) to.bendSemitones = 2.0f;
+  MidiPortSetting& s = settingFor(to.name);
+  if (s == to) return;
+  s = std::move(to);
+  save();
   refresh();
 }
 

@@ -107,7 +107,7 @@ public:
   // re-enumerates them too.
   void setMidi(MidiInputService* midi) noexcept { midi_ = midi; }
   std::vector<views::MidiPortEntry> midiInputs() override;
-  void setMidiInput(const std::string& name, bool enabled, float bendSemitones, views::MidiMpe mpe) override;
+  void setMidiInput(const views::MidiPortEntry& to) override;
   // VP.11: the MTS-ESP master (Preferences → MIDI → MTS-ESP; pq/app/mts_esp.h). setMtsEsp(master) attaches it (null:
   // detaches, disabling it): its switch is read from the settings file ("mtsEsp"), and when on it registers now; the
   // link republishes its tables on every change of the registration.

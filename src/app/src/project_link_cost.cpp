@@ -7,6 +7,9 @@
 // it, however long an edit is held for its JIT image (interpretBudget). The link's map drops its own reference once the
 // schedule no longer runs and no image holds the meter any more.
 
+#include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -39,6 +42,11 @@ struct ProjectLink::CostState {
   };
   std::unordered_map<const graph::Schedule*, Attribution> attribution;
   std::unordered_map<uint32_t, float> deviceNs;  // device id → the last reading (UI thread)
+  // AF.1 (UI thread): readTrackCosts.
+  std::vector<TrackCost> tracks;
+  engine::ProjectProgram::Costs read;
+  uint64_t blocks = 0;
+  std::chrono::steady_clock::time_point at{};
 };
 
 void ProjectLink::CostStateDeleter::operator()(CostState* s) const noexcept { delete s; }
@@ -64,6 +72,43 @@ void ProjectLink::setCostMetering(bool on) {
   cost_->on = on;
   for (auto& [s, m] : cost_->meters) m.meter->setEnabled(on);
   if (!on) cost_->deviceNs.clear();
+}
+
+std::span<const ProjectLink::TrackCost> ProjectLink::readTrackCosts() {
+  CostState& cs = *cost_;
+  std::unique_lock lock(compileMutex_, std::try_to_lock);
+  const engine::ProjectProgram* program = engine_->program();
+  if (!lock.owns_lock() || program == nullptr || !compiler_ || !lowered_ || !deferred_.empty()) return cs.tracks;
+  program->readCosts(cs.read);
+  const auto now = std::chrono::steady_clock::now();
+  const graph::ProjectPartition& part = compiler_->partition();
+  if (cs.read.blocks == cs.blocks || cs.read.units.size() != part.units.size()) {
+    cs.at = now;  // nothing ran since: the last values stand
+    return cs.tracks;
+  }
+  const double dt = std::min(std::chrono::duration<double>(now - cs.at).count(), 1.0);
+  const auto mix = static_cast<float>(1.0 - std::exp(-dt / kTrackCostSeconds));
+  cs.at = now;
+  cs.blocks = cs.read.blocks;
+  std::vector<TrackCost> next;
+  for (size_t i = 0; i < lowered_->trackIds.size() && i < part.unitOf.size(); ++i) {
+    const uint32_t u = part.unitOf[i];
+    if (u >= part.units.size()) continue;
+    const auto members = static_cast<uint32_t>(part.units[u].tracks.size());
+    const float c = cs.read.units[u] / static_cast<float>(std::max(members, 1u));
+    const doc::TrackId id = lowered_->trackIds[i];
+    if (i >= lowered_->ownTracks && lowered_->ownTracks != 0)
+      if (const auto it = std::find_if(next.begin(), next.end(), [&](const TrackCost& t) { return t.track == id; }); it != next.end()) {
+        it->percent += c;
+        continue;
+      }
+    next.push_back({id, c, members});
+  }
+  for (TrackCost& t : next)
+    if (const auto it = std::find_if(cs.tracks.begin(), cs.tracks.end(), [&](const TrackCost& o) { return o.track == t.track; }); it != cs.tracks.end())
+      t.percent = it->percent + mix * (t.percent - it->percent);
+  cs.tracks = std::move(next);
+  return cs.tracks;
 }
 
 bool ProjectLink::costLive() const noexcept { return signalLive(false); }  // KB.3: and just after activity

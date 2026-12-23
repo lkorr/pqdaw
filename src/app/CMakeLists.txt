@@ -19,6 +19,7 @@ pq_add_module(pq_app
     src/editor_capture.cpp  # VP.6: Windows.Graphics.Capture of the hidden editors → D3D11 shared textures
     src/gl_capture.cpp  # VP.6c: OpenGL presents of hidden editors copied in-process (swap hooks, NV_DX_interop2)
     src/project_link_cost.cpp
+    src/project_link_awake.cpp  # AF.1: why a track must stay live
     src/project_link_reset.cpp  # MX.19: a block state reset (no recompile)
     src/project_link_sources.cpp  # VS.1: the Visualizer's source slots, their buses and latencies, whether edits have landed
     src/visualizer_revisions.cpp  # VS.1: which tracks an edit makes sound different at their `out`

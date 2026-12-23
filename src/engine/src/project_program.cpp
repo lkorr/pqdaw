@@ -213,6 +213,7 @@ struct ProjectProgram::Unit {  // (128-aligned: its ring)
   Packet* fadeFrom = nullptr;
   Packet* next = nullptr;    // MT.1: popped by the block's preamble, made current by the unit's task
   uint64_t cost = 0;         // MT.1: its task's measured cost (TSC ticks per frame << kCostShift, EWMA; written by the task)
+  std::atomic<uint64_t> pubCost{0};  // AF.1: `cost` and its clip slots', as of the last sum (readCosts)
   std::unique_ptr<VoiceEngine> voices;
   // T6.2: its entry in the plan the audio thread runs (valid while compSeq is that plan's sequence).
   const Compensation::Entry* compEntry = nullptr;
@@ -327,6 +328,7 @@ struct ProjectProgram::Graph {
   std::vector<std::vector<const BusStore*>> reads;  // per slot (sorted): what its unit may read (coverage checks)
   std::vector<std::vector<uint32_t>> clipReads;     // MT.6: per slot (sorted): the clip slots its unit may read
   std::vector<uint32_t> clipSlot;                   // MT.6: per clip task, its clip slot
+  std::vector<uint32_t> clipOwner;                  // AF.1: ... the first run slot that reads it (its cost is told there)
   std::vector<std::vector<uint32_t>> inlineClips;   // MT.6: per slot, the clip slots its task renders first
   std::vector<uint8_t> clipMask;                    // MT.6: per clip slot (numClipSlots): 1 = the graph renders it
   // Audio thread.
@@ -1218,7 +1220,11 @@ std::unique_ptr<ProjectProgram::Graph> ProjectProgram::makeGraph(const Topology&
       if (readers[c] == 0) continue;
       g->clipMask[c] = 1;
       if (readers[c] == 1 && waits[reader[c]] == 0) g->inlineClips[reader[c]].push_back(c);
-      else g->clipSlot.push_back(c);
+      else {
+        g->clipSlot.push_back(c);
+        const auto reads = [c](const std::vector<uint32_t>& r) { return std::binary_search(r.begin(), r.end(), c); };
+        g->clipOwner.push_back(static_cast<uint32_t>(std::find_if(g->clipReads.begin(), g->clipReads.end(), reads) - g->clipReads.begin()));
+      }
     }
   }
   const auto C = static_cast<uint32_t>(g->clipSlot.size());
@@ -2330,22 +2336,23 @@ void ProjectProgram::preamble(uint32_t n, int64_t time) noexcept {  // RT-safe
   shortBlock_ = 2.0f * static_cast<float>(n) < meanFrames_;
   measureDue_ = measureDue_ || stats_.blocks % kMeasureEvery == 0;
   measureFresh_ = pool && measureNow_ && !shortBlock_;  // MT.5 (M5): a load jump's measurement replaces the costs
-  measure_ = pool && (measureDue_ || measureNow_) && !shortBlock_;
+  measure_ = (measureDue_ || measureNow_) && !shortBlock_;
   if (!shortBlock_) measureNow_ = measureDue_ = false;
   poolable_ = pool;
   if (!pool) {
     parallel_ = gate_ = false;
+    if (rankIn_ == 0) {  // AF.1: the costs are told without a pool too
+      sumCosts();
+      rankIn_ = kRankEvery;
+    }
+    --rankIn_;
     return;
   }
   if (rankIn_ == 0 || !graph_->ranked) {
     Graph& g = *graph_;
-    if (g.clipBase != 0) g.cost[0] = eventsCost_;
-    for (uint32_t j = 0; j < g.clipSlot.size(); ++j) g.cost[g.clipBase + j] = clipCost_[g.clipSlot[j]];  // MT.6
-    for (uint32_t k = 0; k < t.order.size(); ++k)  // (a dead zombie's unit may be freed: not read)
-      g.cost[g.unitBase + k] = t.alive[k].load(std::memory_order_relaxed) != 0 ? t.order[k].unit->cost : 0u;
+    sumCosts();
     const auto [total, critical] = g.tasks.rank(g.cost);
     g.total = total;
-    stats_.graphTicksPerFrame = static_cast<double>(total) / static_cast<double>(1u << kCostShift);
     g.critical = critical;
     // The threads the block can use (MT.0 §5 asks for the P where the list-scheduled makespan stops improving by
     // 10 %; total / critical path is that bound for a graph of independent chains, and costs nothing to compute).
@@ -2371,6 +2378,43 @@ void ProjectProgram::preamble(uint32_t n, int64_t time) noexcept {  // RT-safe
   // MT.1b: the estimate's costs come from whichever path measured them (cold on the pool), so it is only the gate: the
   // measured wall times decide (ParallelGate: trials, re-trials, the overrun guard).
   parallel_ = trial_.decide(stats_.blocks, gate_);
+}
+
+// AF.1: the tasks' measured costs into Graph::cost, per unit and in total to the readers (readCosts, stats). Every
+// kRankEvery blocks, in the preamble: no task runs.
+void ProjectProgram::sumCosts() noexcept {  // RT-safe
+  const Topology& t = *topo_;
+  Graph& g = *graph_;
+  uint64_t total = 0;
+  if (g.clipBase != 0) total = g.cost[0] = eventsCost_;
+  pubEvents_.store(total, std::memory_order_relaxed);
+  for (uint32_t k = 0; k < t.order.size(); ++k) {  // (a dead zombie's unit may be freed: not read)
+    const bool alive = t.alive[k].load(std::memory_order_relaxed) != 0;
+    const uint64_t c = g.cost[g.unitBase + k] = alive ? t.order[k].unit->cost : 0u;
+    if (alive) t.order[k].unit->pubCost.store(c, std::memory_order_relaxed);
+    total += c;
+  }
+  for (uint32_t j = 0; j < g.clipSlot.size(); ++j) {  // MT.6
+    const uint64_t c = g.cost[g.clipBase + j] = clipCost_[g.clipSlot[j]];
+    const uint32_t k = g.clipOwner[j];
+    if (k < t.order.size() && t.alive[k].load(std::memory_order_relaxed) != 0) {
+      std::atomic<uint64_t>& p = t.order[k].unit->pubCost;  // (this thread is its one writer)
+      p.store(p.load(std::memory_order_relaxed) + c, std::memory_order_relaxed);
+    }
+    total += c;
+  }
+  stats_.graphTicksPerFrame = static_cast<double>(total) / static_cast<double>(1u << kCostShift);
+  pubBlocks_.store(stats_.blocks, std::memory_order_relaxed);
+}
+
+void ProjectProgram::readCosts(Costs& out) const {
+  std::lock_guard lock(mutex_);
+  const double percent = 100.0 * cfg_.sampleRate / (tscFrequencyHz() * static_cast<double>(1u << kCostShift));
+  out.units.resize(units_.size());
+  for (size_t u = 0; u < units_.size(); ++u)
+    out.units[u] = static_cast<float>(percent * static_cast<double>(units_[u]->pubCost.load(std::memory_order_relaxed)));
+  out.events = static_cast<float>(percent * static_cast<double>(pubEvents_.load(std::memory_order_relaxed)));
+  out.blocks = pubBlocks_.load(std::memory_order_relaxed);
 }
 
 // MT.1b / MT.5: the graph's wall time of this block (`ticks`), on the pool or serial, to the gate (see
