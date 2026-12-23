@@ -609,10 +609,10 @@ void PrintPane::paintPlot(PaintContext& ctx) {
   }
 
   // Outdated: a line along the top (faded alone looks like quiet).
-  const float line = std::max(1.0f, std::round(static_cast<float>(ctx.scale.px(kOldLine))));
+  const float mark = std::max(1.0f, std::round(static_cast<float>(ctx.scale.px(kOldLine))));
   picture_.outdated(s, [&](double t0, double t1) {
     const float x0 = std::max(std::round(s.x(t0)), static_cast<float>(c.x)), x1 = std::min(std::round(s.x(t1)), static_cast<float>(c.right()));
-    if (x1 > x0) dl.addRectFilled({x0, f.y0, x1, f.y0 + line}, withAlpha(signal_theme::kMeterWarn, 200));
+    if (x1 > x0) dl.addRectFilled({x0, f.y0, x1, f.y0 + mark}, withAlpha(signal_theme::kMeterWarn, 200));
   });
 
   if (highlight_ != nullptr) highlight_->paint(ctx, plotMap());
