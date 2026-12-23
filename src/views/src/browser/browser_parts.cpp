@@ -7,6 +7,7 @@
 #include <cmath>
 #include <filesystem>
 
+#include "../common/menu_parts.h"
 #include "../common/paint.h"
 #include "../common/waveform_data.h"
 #include "pq/ui/overlay.h"
@@ -285,6 +286,7 @@ Sidebar::Sidebar(SourceHost& host) : Control("sidebar"), panel_(host) {
 
 void Sidebar::rebuild() {
   std::vector<Item> v;
+  if (panel_.listsAll()) v.push_back({"All", false, {BrowserSource::Kind::All, 0}, 0});
   v.push_back({"COLLECTIONS", true, {}, 0});
   Library& lib = panel_.hostContext().library();
   const auto& names = lib.tags().collectionNames();
@@ -335,6 +337,14 @@ void Sidebar::paint(PaintContext& ctx) {
       const int32_t sw = ctx.scale.px(8.0f);
       paint::box(ctx.dl, {ir.x + pad, ir.y + (ir.h - sw) / 2, sw, sw}, 1.5f * ctx.scale.factor, it.swatch, 0);
       x += sw + ctx.scale.px(5.0f);
+    }
+    if (it.source.kind == BrowserSource::Kind::All) {  // SP.4: a magnifier
+      const Rgba ink = sel ? th->selection.text : th->text.secondary;
+      const float gx = static_cast<float>(ir.x + pad) + ctx.scale.exact(3.5f), gy = static_cast<float>(ir.y) + static_cast<float>(ir.h) * 0.5f - ctx.scale.exact(1.0f);
+      ctx.dl.addCircleStroke({gx, gy}, ctx.scale.exact(3.0f), ink, ctx.scale.exact(1.2f));
+      menu_parts::segment(ctx.dl, {gx + ctx.scale.exact(2.2f), gy + ctx.scale.exact(2.2f)}, {gx + ctx.scale.exact(4.8f), gy + ctx.scale.exact(4.8f)}, ink,
+                          ctx.scale.exact(1.3f));
+      x += ctx.scale.px(13.0f);
     }
     paint::text(ctx, f->small, ir, it.label, sel ? th->selection.text : th->text.primary, TextAlign::Left, x, pad / 2);
   }

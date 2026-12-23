@@ -61,7 +61,7 @@ class Library;
 
 // Where the list comes from.
 struct BrowserSource {
-  enum class Kind : uint8_t { Place, Category, Collection };
+  enum class Kind : uint8_t { Place, Category, Collection, All };  // SP.4: All: every place (the Tab sample picker)
   Kind kind = Kind::Category;
   uint32_t index = static_cast<uint32_t>(library::Category::Samples);  // place index / Category / collection 0..6
   bool operator==(const BrowserSource&) const = default;
@@ -144,15 +144,18 @@ public:
   virtual BrowserSource hostSource() const noexcept = 0;
   virtual void chooseSource(BrowserSource s) = 0;
   virtual bool listsCategories() const noexcept { return true; }
+  virtual bool listsAll() const noexcept { return false; }  // SP.4: an "All" item first
 };
 
-// BR17.D: the rows of a place's folder tree (what the browser's list and the sample picker show with no search text):
+// BR17.D: the rows of a place's folder tree (the browser's list with no search text; the sample picker's, SP.4: searched too):
 // depth-first, each folder's subfolders (by name) and then its files (sortFiles orders them; null: the index's order);
-// a folder's contents only when open(dir). keepFile (null: all) picks the files listed; with `prune` a folder is listed
-// only when a kept file lies somewhere below it.
+// a folder's contents only when open(dir). `keep` (null: all): the files listed, in index order (a search's matches); a
+// folder is then listed only when one of them lies somewhere below it. The cost is the folders and `keep`, not the index.
 void buildPlaceTree(const library::Index& ix, uint32_t place, const std::function<bool(uint32_t dir)>& open,
-                    const std::function<bool(uint32_t entry)>& keepFile, const std::function<void(std::vector<BrowserRow>&)>& sortFiles,
-                    bool prune, std::vector<BrowserRow>& out);
+                    const std::vector<uint32_t>* keep, const std::function<void(std::vector<BrowserRow>&)>& sortFiles,
+                    std::vector<BrowserRow>& out);
+// SP.4: per directory: 1 when one of `keep` lies in it or below it.
+std::vector<uint8_t> foldersHolding(const library::Index& ix, const std::vector<uint32_t>& keep);
 
 namespace browser {
 class Sidebar;

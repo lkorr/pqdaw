@@ -49,7 +49,18 @@ std::vector<Term> splitTerms(std::string_view text) {
 bool canNarrow(const SearchResult* prev, const std::shared_ptr<const Index>& index,
                const std::shared_ptr<const EntryTags>& tags, const SearchQuery& q) {
   return prev && !prev->cancelled && prev->index == index && prev->tags == tags && prev->query.filter == q.filter &&
+         prev->query.folders == q.folders &&
          q.text.size() >= prev->query.text.size() && q.text.compare(0, prev->query.text.size(), prev->query.text) == 0;
+}
+
+// `term` (folded) as one piece of `s`, case-insensitive.
+bool holdsTerm(std::string_view s, std::string_view term) noexcept {
+  for (std::size_t j = 0; j + term.size() <= s.size(); ++j) {
+    std::size_t k = 0;
+    while (k < term.size() && foldChar(s[j + k]) == term[k]) ++k;
+    if (k == term.size()) return true;
+  }
+  return false;
 }
 
 }  // namespace
@@ -227,8 +238,32 @@ SearchResult search(const std::shared_ptr<const Index>& indexPtr, const std::sha
   };
   std::vector<Scored> scored;
 
-  const bool narrow = canNarrow(previous, indexPtr, tagsPtr, query);
+  // SP.4: which terms the folders above (and including) each directory hold: a bit per term, handed down from the
+  // parent, which comes first (a term past the 64th is looked for in names only).
+  const bool byFolder = query.folders && hasText;
+  std::vector<uint64_t> held;
+  if (byFolder) {
+    held.assign(index.dirCount(), 0);
+    res.named.assign(index.dirCount(), 0);
+    for (uint32_t d = 0; d < index.dirCount(); ++d) {
+      const uint32_t parent = index.dirs.parent[d];
+      if (parent == Index::kNone) continue;  // (a place's root: its name says nothing about what is in it)
+      uint64_t own = 0;
+      for (std::size_t ti = 0; ti < std::min<std::size_t>(terms.size(), 64); ++ti)
+        if (holdsTerm(index.dirName(d), terms[ti].text)) own |= uint64_t{1} << ti;
+      res.named[d] = own != 0;
+      held[d] = held[parent] | own;
+    }
+  }
+
+  const bool canPrev = canNarrow(previous, indexPtr, tagsPtr, query);
+  // Whole terms first. The text before this one had no whole match: a longer one has none either.
+  bool whole = byFolder && !(canPrev && previous->loose);
+again:;
+  // (Subsequence matches lie within the previous ones only when those were subsequence matches too.)
+  const bool narrow = canPrev && (!byFolder || whole || previous->loose);
   res.narrowed = narrow;
+  res.loose = byFolder && !whole;
   const uint32_t n = narrow ? static_cast<uint32_t>(previous->matches.size()) : index.entryCount();
   const uint32_t* list = narrow ? previous->matches.data() : nullptr;
   if (!impossible) {
@@ -269,28 +304,29 @@ SearchResult search(const std::shared_ptr<const Index>& indexPtr, const std::sha
     if (hasText) {
       const uint64_t nameMask = E.mask[e];
       const uint64_t avail = nameMask | (c != 0 ? tags->combos[c].mask : 0);
+      const uint64_t inFolder = byFolder ? held[E.dir[e]] : 0;
+      const auto folderHas = [&](std::size_t ti) { return ti < 64 && ((inFolder >> ti) & 1u) != 0; };
       bool ok = true;
-      for (const Term& t : terms)
-        if (t.mask & ~avail) {
-          ok = false;
-          break;
-        }
+      for (std::size_t ti = 0; ti < terms.size() && ok; ++ti)
+        if ((terms[ti].mask & ~avail) != 0 && !folderHas(ti)) ok = false;
       if (!ok) continue;
       const std::string_view stem = index.stem(e);
       for (std::size_t ti = 0; ti < terms.size() && ok; ++ti) {
         const Term& t = terms[ti];
-        int32_t best = (t.mask & ~nameMask) ? kNoMatch : fuzzyScore(t.text, stem, scratch);
+        int32_t best = (t.mask & ~nameMask) || (whole && !holdsTerm(stem, t.text)) ? kNoMatch : fuzzyScore(t.text, stem, scratch);
         if (c != 0) {
           int32_t& ts = tagScore[std::size_t{c} * terms.size() + ti];
           if (ts == kUnknown) {
             ts = kNoMatch;
             for (uint32_t tag : tags->combos[c].tags) {
+              if (whole && !holdsTerm(tags->tagNames[tag], t.text)) continue;
               const int32_t s = fuzzyScore(t.text, tags->tagNames[tag], scratch);
               if (s != kNoMatch) ts = std::max(ts, s - kScoreTagPenalty);
             }
           }
           best = std::max(best, ts);
         }
+        if (folderHas(ti)) best = std::max(best, kScoreMatch * static_cast<int32_t>(t.text.size()));
         if (best == kNoMatch) ok = false;
         else total += best;
       }
@@ -299,6 +335,11 @@ SearchResult search(const std::shared_ptr<const Index>& indexPtr, const std::sha
     }
     res.matches.push_back(e);
     scored.push_back({e, total, E.stemLen[e]});
+  }
+  if (whole && res.matches.empty() && !impossible) {  // nothing holds the terms whole: as subsequences
+    whole = false;
+    std::fill(tagScore.begin(), tagScore.end(), kUnknown);
+    goto again;
   }
   res.total = static_cast<uint32_t>(res.matches.size());
 

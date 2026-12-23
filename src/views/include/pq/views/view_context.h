@@ -292,6 +292,8 @@ struct ViewPrefs {
   static constexpr uint32_t kReadoutRates[] = {30, 60};
   // SP.1: the sample picker's sort (its header; Tab in the picker).
   SampleSort samplePickerSort = SampleSort::Relevance;
+  // SP.4: it opens on All (every place, one ranked list) instead of the Samples folder's tree: what was chosen last.
+  bool samplePickerAll = false;
   // SP.2: the picker's size, logical px (0: its default; the right / bottom edges drag it).
   float samplePickerWidth = 0.0f, samplePickerHeight = 0.0f;
   // PR.1 (Preferences → Display → Windows; docs/plans/UX.md D1): the MIDI clip editor Docked in the detail view (Live's

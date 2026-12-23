@@ -315,3 +315,69 @@ TEST_CASE("library: search ignores tags built for another index (no out-of-bound
   q.filter.collections = 2;  // needs the tags: none apply
   CHECK(search(big, tags, q).total == 0);
 }
+
+// SP.4: a folder tree's search against its definition: every term whole in the stem, a tag or a folder's name; nothing at all:
+// as subsequences of the stem or a tag (folder names whole). Typed letter by letter, narrowing or not.
+TEST_CASE("library: a folder search finds what a folder's name holds, whole terms first; narrowing changes nothing") {
+  auto idx = syntheticIndex(4000, 21);
+  TagStore store;
+  tagSome(store, *idx, 5, 22);
+  auto tags = buildEntryTags(*idx, store);
+  const auto fold = [](std::string_view s) {
+    std::string o(s);
+    for (char& c : o) c = refFold(c);
+    return o;
+  };
+  const auto matches = [&](const std::string& text, bool whole) {
+    std::vector<std::string> terms;
+    for (size_t i = 0; i < text.size();) {
+      const size_t e = std::min(text.find(' ', i), text.size());
+      if (e > i) terms.push_back(fold(text.substr(i, e - i)));
+      i = e + 1;
+    }
+    std::vector<uint32_t> out;
+    for (uint32_t e = 0; e < idx->entryCount(); ++e) {
+      bool all = true;
+      for (const std::string& t : terms) {
+        const auto in = [&](std::string_view s) { return whole ? fold(s).find(t) != std::string::npos : bruteScore(t, s) != kNoMatch; };
+        bool hit = in(idx->stem(e));
+        for (const uint32_t tag : tags->combos[tags->combo[e]].tags) hit = hit || in(tags->tagNames[tag]);
+        for (uint32_t d = idx->entries.dir[e]; idx->dirs.parent[d] != Index::kNone; d = idx->dirs.parent[d])
+          hit = hit || fold(idx->dirName(d)).find(t) != std::string::npos;
+        all = all && hit;
+      }
+      if (all) out.push_back(e);
+    }
+    return out;
+  };
+  std::vector<std::string> words = {"kick 808", "snrl", "drums", "kk", "zzzz", "loop 9"};
+  for (uint32_t d = 0; d < idx->dirCount() && words.size() < 9; ++d)  // some folders' own names, and one with a second word
+    if (idx->dirs.parent[d] != Index::kNone && idx->dirs.entryCount[d] > 0) words.push_back(std::string(idx->dirName(d)) + (words.size() == 8 ? " kick" : ""));
+  REQUIRE(words.size() == 9);
+  int loose = 0, narrowed = 0, byFolder = 0;
+  for (const std::string& w : words) {
+    SearchResult prev;
+    bool have = false;
+    for (const std::string& text : prefixes(w)) {
+      CAPTURE(text);
+      SearchQuery q{text, {}};
+      q.folders = true;
+      SearchResult r = search(idx, tags, q, have ? &prev : nullptr);
+      std::vector<uint32_t> want = matches(text, true);
+      CHECK(r.loose == want.empty());
+      if (want.empty()) want = matches(text, false);
+      CHECK(r.matches == want);
+      CHECK(r.total == want.size());
+      CHECK(r.hits.size() == std::min<size_t>(want.size(), kMaxResults));
+      loose += r.loose;
+      narrowed += r.narrowed;
+      q.folders = false;
+      byFolder += r.total > search(idx, tags, q).total;
+      prev = std::move(r);
+      have = true;
+    }
+  }
+  CHECK(loose > 0);
+  CHECK(narrowed > 0);
+  CHECK(byFolder > 0);
+}
