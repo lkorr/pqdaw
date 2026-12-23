@@ -7,6 +7,7 @@
 #include <cstring>
 
 #include "pq/dsp/fft.h"
+#include "pq/dsp/stereo.h"
 #include "kaiser.h"
 
 namespace pq::dsp {
@@ -88,8 +89,9 @@ void StereoCloud::configure(const StereoCloudConfig& c) {
   batch_.reserve(static_cast<size_t>(bins) * 2);
   scratch_.reserve(static_cast<size_t>(bins) * 2);
   band_.reserve(static_cast<size_t>(bins) * 2);
-  acc_.fill({});
-  accLo_.fill({});
+  ribShort_ = ribLong_ = Ribbon{};
+  eased_ = Eased{};
+  eased_.db.fill(-140.0f);
   for (uint32_t b = 0; b < kRibBands; ++b) {
     const float inv = 1.0f / (kRibBands - 1);
     ribHz_[b] = axis_.hz(b * inv);
@@ -249,71 +251,78 @@ void StereoCloud::ribbon() noexcept {
   const float hopSec = static_cast<float>(hop() / cfg_.sampleRate);
   auto coef = [&](float ms) { return 1.0f - std::exp(-hopSec / std::max(1e-4f, ms * 0.001f)); };
   const float aAtk = coef(cfg_.ribAttackMs), aRel = coef(cfg_.ribReleaseMs), aCoh = coef(cfg_.ribCoherenceMs);
-  const float blendLo = 500.0f * std::exp2(-0.5f), blendHi = 500.0f * std::exp2(0.5f);
-  struct Sums {
-    double pL = 0.0, pR = 0.0, xRe = 0.0, xIm = 0.0;
-  };
+  const float blendLo = 500.0f * std::exp2(-0.5f);  // … an octave on: all the short window's
   auto sums = [](const std::vector<float>* re, const std::vector<float>* im, uint32_t bins, float gHz, float f, float fp, float fn) {
     float lo = 0.5f * (fp + f) / gHz, hi = 0.5f * (f + fn) / gHz;
     if (hi - lo < 2.0f) lo = f / gHz - 1.0f, hi = f / gHz + 1.0f;
     const uint32_t b0 = static_cast<uint32_t>(std::clamp(static_cast<int>(std::floor(lo)), 1, static_cast<int>(bins) - 1));
     const uint32_t b1 = static_cast<uint32_t>(std::clamp(static_cast<int>(std::ceil(hi)), 1, static_cast<int>(bins) - 1));
-    Sums s;
+    Accum s;
     for (uint32_t b = b0; b <= b1; ++b) {
       const double lr = re[0][b], li = im[0][b], rr = re[1][b], ri = im[1][b];
-      s.pL += lr * lr + li * li;
-      s.pR += rr * rr + ri * ri;
+      s.sL += lr * lr + li * li;
+      s.sR += rr * rr + ri * ri;
       s.xRe += lr * rr + li * ri;
       s.xIm += li * rr - lr * ri;
     }
     return s;
   };
-  auto width = [&](Accum& a, const Sums& s) {
-    a.sL += (s.pL - a.sL) * aCoh;
-    a.sR += (s.pR - a.sR) * aCoh;
-    a.xRe += (s.xRe - a.xRe) * aCoh;
-    a.xIm += (s.xIm - a.xIm) * aCoh;
-    if (a.sL > 1e-24 && a.sR > 1e-24)
-      return 1.0f - static_cast<float>(std::clamp(std::sqrt(a.xRe * a.xRe + a.xIm * a.xIm) / std::sqrt(a.sL * a.sR), 0.0, 1.0));
-    return 0.0f;
-  };
-  rib_.tSamples = head_;
+  std::array<float, kRibBands> longPart;  // how much of a band is the long window's
   for (uint32_t b = 0; b < kRibBands; ++b) {
-    const float f = ribHz_[b];
-    float wLo = 0.0f;
-    if (f < blendHi) {
-      if (f <= blendLo) wLo = 1.0f;
-      else {
-        const float u = std::clamp(std::log2(f / blendLo), 0.0f, 1.0f);
-        wLo = 1.0f - u * u * (3.0f - 2.0f * u);
-      }
-    }
-    float posS = 0.0f, widthS = 0.0f, lvlS = 0.0f, posL = 0.0f, widthL = 0.0f, lvlL = 0.0f;
-    if (wLo < 1.0f) {
-      const Sums s = sums(hRe_, hIm_, nb, binHz, f, ribPrevHz_[b], ribNextHz_[b]);
-      const double tot = s.pL + s.pR;
-      lvlS = static_cast<float>(std::sqrt(tot / std::max(1.0f, enbw_))) * norm;
-      posS = tot > 1e-20 ? static_cast<float>((s.pR - s.pL) / tot) : 0.0f;
-      widthS = width(acc_[b], s);
-    }
-    if (wLo > 0.0f) {
-      const Sums s = sums(loRe_, loIm_, loNb, loBinHz, f, ribPrevHz_[b], ribNextHz_[b]);
-      const double tot = s.pL + s.pR;
-      lvlL = static_cast<float>(std::sqrt(tot / std::max(1.0f, loEnbw_))) * loNorm;
-      posL = tot > 1e-20 ? static_cast<float>((s.pR - s.pL) / tot) : 0.0f;
-      widthL = width(accLo_[b], s);
-    }
-    const float level = std::sqrt(wLo * lvlL * lvlL + (1.0f - wLo) * lvlS * lvlS);
-    const float db = level > 1e-9f ? 20.0f * std::log10(level) : -140.0f;
-    float& cdb = rib_.db[b];
-    cdb += (db - cdb) * (db > cdb ? aAtk : aRel);
-    if (db > cfg_.floorDb) {
-      const float prev = rib_.pos[b];
-      rib_.pos[b] += (posS * (1.0f - wLo) + posL * wLo - rib_.pos[b]) * aRel;
-      const float damp = 1.0f / (1.0f + std::fabs(rib_.pos[b] - prev) * 60.0f);
-      rib_.width[b] += (widthS * (1.0f - wLo) + widthL * wLo - rib_.width[b]) * aCoh * damp;
-    }
+    const float u = std::clamp(std::log2(ribHz_[b] / blendLo), 0.0f, 1.0f);
+    longPart[b] = 1.0f - u * u * (3.0f - 2.0f * u);
   }
+  // One window's sums (`power`: as a level's square), what is heard around each band, and its width.
+  auto analyse = [&](Ribbon& w, bool isLong, float scale, Bands& width, Bands& heard) {
+    for (uint32_t b = 0; b < kRibBands; ++b) {
+      const bool used = isLong ? longPart[b] > 0.0f : longPart[b] < 1.0f;
+      w.now[b] = !used    ? Accum{}
+                 : isLong ? sums(loRe_, loIm_, loNb, loBinHz, ribHz_[b], ribPrevHz_[b], ribNextHz_[b])
+                          : sums(hRe_, hIm_, nb, binHz, ribHz_[b], ribPrevHz_[b], ribNextHz_[b]);
+      w.power[b] = scale * static_cast<float>(w.now[b].sL + w.now[b].sR);
+    }
+    for (int32_t b = 0; b < static_cast<int32_t>(kRibBands); ++b) {
+      const int32_t from = std::max(0, b - kAround), to = std::min(static_cast<int32_t>(kRibBands) - 1, b + kAround);
+      heard[b] = 0.0f;
+      for (int32_t k = from; k <= to; ++k) heard[b] += w.power[k];
+      heard[b] /= static_cast<float>(to - from + 1);
+    }
+    alignas(32) Bands keep;
+    fadePast(heard.data(), w.before.data(), w.mean.data(), keep.data(), kRibBands, aCoh);
+    w.before = heard;
+    for (uint32_t b = 0; b < kRibBands; ++b) {
+      const double k = keep[b], c = aCoh;
+      const Accum& x = w.now[b];
+      Accum& a = w.acc[b];
+      if (heard[b] > 0.0f)  // (silence: the reading stays; the next sound starts a new one)
+        a = {a.sL * k + x.sL * c, a.sR * k + x.sR * c, a.xRe * k + x.xRe * c, a.xIm * k + x.xIm * c};
+      width[b] = a.sL > 1e-24 && a.sR > 1e-24
+                     ? 1.0f - static_cast<float>(std::clamp(std::sqrt(a.xRe * a.xRe + a.xIm * a.xIm) / std::sqrt(a.sL * a.sR), 0.0, 1.0))
+                     : 0.0f;
+    }
+  };
+  alignas(32) Bands widthS, widthL, heardS, heardL, dbNow, posNow, widthNow, power, heard;
+  analyse(ribShort_, false, norm * norm / std::max(1.0f, enbw_), widthS, heardS);
+  analyse(ribLong_, true, loNorm * loNorm / std::max(1.0f, loEnbw_), widthL, heardL);
+  const float least = std::pow(10.0f, 0.1f * cfg_.floorDb);
+  // The two windows together, each by what it hears (a sound that ended is in the long one longer).
+  auto place = [](const Accum& s) { return static_cast<float>((s.sR - s.sL) / std::max(s.sL + s.sR, 1e-30)); };
+  for (uint32_t b = 0; b < kRibBands; ++b) {
+    const float l = longPart[b], s = 1.0f - l;
+    const float powerL = l * ribLong_.power[b], powerS = s * ribShort_.power[b], hearsL = l * heardL[b], hearsS = s * heardS[b];
+    power[b] = powerL + powerS;
+    dbNow[b] = power[b] > 1e-18f ? 10.0f * std::log10(power[b]) : -140.0f;
+    posNow[b] = (powerL * place(ribLong_.now[b]) + powerS * place(ribShort_.now[b])) / std::max(power[b], 1e-30f);
+    widthNow[b] = (hearsL * widthL[b] + hearsS * widthS[b]) / std::max(hearsL + hearsS, 1e-30f);
+    heard[b] = hearsL + hearsS > least ? hearsL + hearsS : 0.0f;
+  }
+  StereoEase ease;
+  ease.attack = aAtk, ease.release = aRel, ease.coherence = aCoh, ease.floorDb = cfg_.floorDb;
+  ease.step({eased_.db.data(), eased_.pos.data(), eased_.width.data()},
+            {eased_.heard.data(), eased_.meanPos.data(), eased_.meanWidth.data(), eased_.weightPos.data(), eased_.weightWidth.data()},
+            {dbNow.data(), posNow.data(), widthNow.data(), power.data(), heard.data()}, kRibBands);
+  rib_.tSamples = head_;
+  rib_.db = eased_.db, rib_.pos = eased_.pos, rib_.width = eased_.width;
 }
 
 }  // namespace pq::dsp

@@ -1,6 +1,7 @@
 // VZ.7: the 3D analysers' analysis — the waterfall (slices of the spectrum analysis: a tone's level at its frequency, the
 // slice pitch from the span, the span clamped by the window, channels, rest) and the stereo cloud (a panned tone's points
-// at its frequency and pan, reassigned in time, ≤ 64 a hop spent across the bands, the ribbon's pan, silence), RtScope
+// at its frequency and pan, reassigned in time, ≤ 64 a hop spent across the bands, the ribbon's pan, its place and width
+// right after another sound (VS.3), silence), RtScope
 // and the worker cost per face.
 
 #include <doctest/doctest.h>
@@ -9,6 +10,7 @@
 #include <cmath>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "pq/core/alloc_trap.h"
@@ -82,6 +84,71 @@ TEST_CASE("waterfall: a tone reads its level at its frequency; slices at the spa
   CHECK_FALSE(w.atRest());
   run([&](const float* l, const float* r, uint32_t n) { w.push(l, r, n); }, 4.0, [](uint64_t, float& l, float& r) { l = r = 0.0f; }, t);
   CHECK(w.atRest());
+}
+
+TEST_CASE("stereo cloud: the ribbon shows a sound after a pause where it is and as wide as it is at once, whatever was before") {
+  pq::DenormalGuard dg;
+  enum class Sound { Wide, Mono, Left, Right };
+  const FreqAxis axis(FreqScale::Log, 10.0f, 24000.0f);
+  auto hz = [&](uint32_t b) { return axis.hz(static_cast<float>(b) / static_cast<float>(StereoCloud::kRibBands - 1)); };
+  // How far off at worst, where the second sound is heard: 30 ms in every 120, after half a second of the first.
+  auto worst = [&](Sound first, Sound second, double pause, float db) {
+    StereoCloud s;
+    std::mt19937 a(5);
+    std::normal_distribution<float> n(0.0f, 0.2f);
+    auto sound = [&](Sound k, float gain, float& l, float& r) {
+      l = gain * n(a), r = k == Sound::Wide ? gain * n(a) : l;
+      if (k == Sound::Left) r = 0.0f;
+      if (k == Sound::Right) l = 0.0f;
+    };
+    const auto start = static_cast<int>((0.5 + pause) * kSr);
+    std::vector<float> l(256), r(256), before(StereoCloud::kRibBands, -140.0f);
+    double off = 0.0;
+    int seen = 0;
+    for (int at = 0; at < start + 24000; at += 256) {
+      for (int i = 0; i < 256; ++i) {
+        l[i] = r[i] = 0.0f;
+        if (at + i < 24000) sound(first, 1.0f, l[i], r[i]);
+        else if (at + i >= start && (at + i - start) % 5760 < 1440) sound(second, std::pow(10.0f, db / 20.0f), l[i], r[i]);
+      }
+      s.push(l.data(), r.data(), 256, [](const CloudPoint*, uint32_t) {}, [&](const StereoCloud::RibSlice& p) {
+        for (uint32_t b = 0; b < StereoCloud::kRibBands; ++b) {
+          const bool louder = p.db[b] > std::exchange(before[b], p.db[b]);  // (elsewhere the first still fades out, where it was)
+          if (at + 256 <= start || !louder || hz(b) < 60.0f || hz(b) > 16000.0f || p.db[b] < -90.0f) continue;
+          off = std::max(off, static_cast<double>(second == Sound::Right ? std::fabs(p.pos[b] - 1.0f) : p.width[b]));
+          ++seen;
+        }
+      });
+    }
+    CHECK(seen > 1000);
+    return off;
+  };
+  for (const double pause : {0.2, 0.1})  // (the lows' window is 85 ms)
+    for (const float db : {0.0f, -20.0f}) {
+      CAPTURE(pause);
+      CAPTURE(db);
+      CHECK(worst(Sound::Wide, Sound::Mono, pause, db) < 0.02);  // (it was 0.77 to 0.92, and off for a second)
+      CHECK(worst(Sound::Left, Sound::Right, pause, db) < 0.02);  // (1.6 to 1.7)
+    }
+  // Steady noise: as wide, and nearly as steady, as before (0.910 +- 0.026, place +- 0.068).
+  StereoCloud s;
+  std::mt19937 a(5);
+  std::normal_distribution<float> n(0.0f, 0.2f);
+  double width = 0.0, square = 0.0, place = 0.0;
+  int k = 0;
+  uint64_t t = 0;
+  run([&](const float* l, const float* r, uint32_t m) {
+    s.push(l, r, m, [](const CloudPoint*, uint32_t) {}, [&](const StereoCloud::RibSlice& p) {
+      if (t < static_cast<uint64_t>(2.0 * kSr)) return;
+      for (uint32_t b = 0; b < StereoCloud::kRibBands; ++b)
+        if (hz(b) > 700.0f && hz(b) < 2000.0f) width += p.width[b], square += p.width[b] * p.width[b], place += p.pos[b] * p.pos[b], ++k;
+    });
+  }, 8.0, [&](uint64_t, float& l, float& r) { l = n(a), r = n(a); }, t);
+  width /= k;
+  MESSAGE("steady noise, 0.7 to 2 kHz: width " << width << " +- " << std::sqrt(square / k - width * width) << ", place +- " << std::sqrt(place / k));
+  CHECK(width == doctest::Approx(0.910).epsilon(0.01));
+  CHECK(std::sqrt(square / k - width * width) < 0.04);
+  CHECK(std::sqrt(place / k) < 0.1);
 }
 
 TEST_CASE("stereo cloud: a panned tone's points sit at its frequency and pan; reassigned near the frame; the ribbon's pan") {
