@@ -166,7 +166,7 @@ private:
   std::string_view lateLabel() const noexcept override { return kLabel; }
   void finishLate() override { finish(); }
   void dropLate() override;
-  void warnIfOverridden();
+  void letStrokesOn(const doc::PaintTarget& t);
   void end(bool keep);
   void redraw() { if (damage) damage({}); }
   template <class Db>

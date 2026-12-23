@@ -7,7 +7,8 @@
 // removed when they are empty. The mark is part of the document: undo, copy and paste, a saved project keep it as they keep the
 // band. What the user does to a marked band on the EQ's own panel holds:
 //   its Frequency or Q turned   the strokes without a lane there go with it: they are what is heard
-//   its Gain turned             the lane is off until automation is let on again (ViewContext::automationOverrides)
+//   its Gain turned             the lane is off until automation is let on again (ViewContext::automationOverrides), or a stroke of this
+//                               EQ is painted, moved or changed in the Visualizer: all of them are on again then
 //   its gain lane removed       no strokes any more; at 0 dB the band is free for new ones, turned up it is the user's
 //   another type, more stages, a Mix, a sidechain, another Ratio (VS.11)   for the strokes that are in it; new ones do not go into it
 //   its Attack, its Release     for all of its strokes, also for new ones

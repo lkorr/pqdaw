@@ -8,6 +8,7 @@
 //                 one is hollow and filled where its band worked, on a track and on the master (in a sum: test_visualizer_sum.cpp)
 //   a delay       behind a Track Delay (VS.15) a stroke that is painted in 3D, its line, its mark and what fills it are at the hit that was
 //                 painted over, in 3D and in Flat
+//   heard         nothing one does with the mouse, the wheel or the keys in Flat, 3D and Front switches a stroke's automation off (VS.24)
 // "visualizer land pictures" (slow) leaves visualizer_land_*.png in the working directory for a person to look at; "visualizer land
 // costs", "eq marks perf" (perf) print what a step costs.
 
@@ -1133,6 +1134,130 @@ TEST_CASE("visualizer land: a band taken in the front edge leaves the brush's se
   CHECK_FALSE(s.w->tools().settings().boost);
   CHECK(s.strokesOf("Pad").empty());
   CHECK(s.bandsOf("Pad")[0].gain.at(0.0) < 6.0);
+}
+
+TEST_CASE("visualizer land: a painted band is no line and has no node: nobody takes hold of it, nor of one that a stroke has gone into (VS.24)") {
+  Turned s;
+  s.two();
+  s.show(4, 12);
+  s.ctx.setStartMarker(9 * kBar);
+  s.alone("Pad");
+  const doc::DeviceId line = s.bell("Pad", 700.0, 6.0);
+  s.hold(PlotMode::EqBrush);
+  s.brushOf(9.0, 30.0, 1.0);
+  s.d.click(s.flatAt(9.0 * static_cast<double>(kBar), 2500.0));
+  s.landed();
+  const std::vector<doc::PaintBand> bands = s.bandsOf("Pad");
+  REQUIRE(bands.size() == 2);
+  const doc::DeviceId painted = bands[0].strokes ? bands[0].id : bands[1].id;
+  for (const char* view : {"turned", "front"}) {
+    s.to(view);
+    CHECK(s.turn().nodeOf(line).has_value());
+    CHECK_FALSE(s.turn().nodeOf(painted).has_value());
+  }
+  s.to("flat");
+  s.w->lines().select(painted);
+  CHECK_FALSE(s.w->lines().selected().valid());
+  doc::ops::PaintBandEdit e;
+  e.band = painted, e.gainDb = 3.0;
+  const size_t steps = s.steps();
+  CHECK_FALSE(s.w->lines().edit(e, "Move EQ Line"));
+  CHECK(s.steps() == steps);
+  CHECK_FALSE(s.ctx.anyAutomationOverridden());
+  // The line that is selected gets a lane: it is let go.
+  s.hold(PlotMode::EqLine);
+  s.d.click(s.flatAt(9.0 * static_cast<double>(kBar), 700.0));
+  REQUIRE(s.w->lines().selected() == line);
+  const doc::DeviceId gain = std::find_if(bands.begin(), bands.end(), [&](const doc::PaintBand& b) { return b.id == line; })->gain.block;
+  auto lane = std::make_shared<doc::AutomationLane>();
+  lane->id = s.ctx.store().ids().lane();
+  lane->param = doc::ParamRef::device(gain, std::string(doc::kValueParam));
+  lane->paramName = std::string(doc::kValueParam);
+  lane->points = {doc::Breakpoint{0, 0.4f, 0.0f, s.ctx.store().ids().breakpoint()}, doc::Breakpoint{kPpq, 0.6f, 0.0f, s.ctx.store().ids().breakpoint()}};
+  REQUIRE(s.ctx.store().dispatch(doc::AddAutomationLane{s.trackOf("Pad"), lane}).ok());
+  CHECK_FALSE(s.w->lines().selected().valid());
+}
+
+TEST_CASE("visualizer land: 300 things one does in Flat, 3D and Front: never is a stroke's automation off (VS.24)" * doctest::test_suite("slow")) {
+  Turned s;
+  s.two();
+  s.show(4, 12);
+  s.ctx.setStartMarker(9 * kBar);
+  s.alone("Pad");
+  (void)s.bell("Pad", 700.0, 6.0);
+  s.hold(PlotMode::EqBrush);
+  uint32_t seed = 2412;
+  const auto below = [&](uint32_t n) {
+    seed ^= seed << 13, seed ^= seed >> 17, seed ^= seed << 5;
+    return seed % n;
+  };
+  const auto spot = [&] {
+    const bool turned = s.turn().mode() != TurnMode::Flat;
+    const IRect r = turned ? s.turn().rect() : s.w->print().plotRect();
+    if (turned && below(3) == 0) {  // on a node, as often as not nobody would by chance
+      const std::vector<doc::PaintBand> all = s.bandsOf("Pad");
+      if (!all.empty())
+        if (const auto n = s.turn().nodeOf(all[below(static_cast<uint32_t>(all.size()))].id); n && n->x > 0.0f) return *n;
+    }
+    return Vec2{static_cast<float>(r.x + 4 + static_cast<int32_t>(below(static_cast<uint32_t>(r.w - 8)))), static_cast<float>(r.y + 4 + static_cast<int32_t>(below(static_cast<uint32_t>(r.h - 8))))};
+  };
+  constexpr Mods kHeld[] = {mod::kNone, mod::kNone, mod::kNone, mod::kShift, mod::kCtrl, mod::kAlt};
+  std::vector<std::string> done;
+  size_t most = 0;
+  double at = 9.0;
+  for (int step = 0; step < 300; ++step) {
+    const uint32_t what = below(20);
+    s.brush().turnMs = below(2) == 0 ? 0.0 : 1e9;  // (found over several frames, or at the release)
+    const Mods m = kHeld[below(6)];
+    if (what < 9) {
+      const PointerButton b = below(5) != 0 ? PointerButton::Left : below(2) != 0 ? PointerButton::Right : PointerButton::Middle;
+      Vec2 p = spot();
+      s.d.move(p, m), s.d.down(p, b, m);
+      for (uint32_t i = 0, n = below(8); i < n; ++i) p.x += static_cast<float>(below(121)) - 60.0f, p.y += static_cast<float>(below(81)) - 40.0f, s.d.move(p, m);
+      if (below(12) == 0) s.d.press("Escape");
+      s.d.up(p, b, m);
+    } else if (what < 11) {
+      const Vec2 p = spot();
+      const float way = below(2) != 0 ? 1.0f : -1.0f;
+      for (uint32_t i = 0, n = 1 + below(5); i < n; ++i) s.d.wheel(p, way, 0.0f, m);
+    } else if (what == 11) {
+      s.d.doubleClick(spot(), m);
+    } else if (what < 14) {
+      s.press(std::array{"flat", "turned", "front"}[below(3)]);
+      s.d.advance(below(2) != 0 ? 0.7 : 0.05);
+    } else if (what == 14) {
+      s.press(std::array{"eq-brush", "eq-line"}[below(2)]);
+    } else if (what < 18) {
+      const Widget* c = s.w->tools().find(std::array{"cut", "boost", "static", "dynamic", "strength", "size", "width", "threshold"}[below(8)]);
+      if (c == nullptr || !c->visible() || c->rect().empty()) continue;
+      const Vec2 p = centre(c->rect());
+      if (below(2) != 0) s.d.drag(p, {p.x + static_cast<float>(below(81)) - 40.0f, p.y + static_cast<float>(below(41)) - 20.0f});
+      else s.d.click(p);
+    } else if (what == 18) {
+      if (below(3) == 0) (void)s.ctx.store().undo();
+      else if (below(2) == 0) (void)s.ctx.store().redo();
+      else s.d.press(below(2) != 0 ? "Delete" : "Escape");
+    } else {
+      at = 5.0 + 0.1 * below(70);
+      s.ctx.setStartMarker(static_cast<Ticks>(at * static_cast<double>(kBar)));
+    }
+    s.d.advance(0.016);
+    if (dynamic_cast<Menu*>(s.layer->top()) != nullptr) s.d.press("Escape");
+    if (step % 7 == 0) REQUIRE(s.d.render().ok());
+    if (s.w->tools().mode() == PlotMode::Find && s.turn().mode() != TurnMode::Front) s.press("eq-brush");
+    CAPTURE(step);
+    CAPTURE(what);
+    REQUIRE_FALSE(s.ctx.anyAutomationOverridden());  // (nobody made automation but the brush)
+    most = std::max(most, s.strokesOf("Pad").size());
+    if (!s.ctx.store().history().entries().empty() && s.ctx.store().history().cursor() > 0) done.push_back(s.ctx.store().history().entries()[s.ctx.store().history().cursor() - 1].label);
+  }
+  // It was no walk past the EQ: strokes, their changes, lines and nodes.
+  const auto was = [&](const char* label) { return std::count(done.begin(), done.end(), label); };
+  CHECK(most >= 5);
+  for (const char* label : {"Paint EQ Cut", "Paint EQ Boost", "Move EQ Stroke", "EQ Line", "Move Band"}) {
+    CAPTURE(std::string(label));
+    CHECK(was(label) > 0);
+  }
 }
 
 // ---- the marks ------------------------------------------------------------------------------------------------------------------
