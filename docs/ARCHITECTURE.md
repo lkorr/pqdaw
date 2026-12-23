@@ -917,11 +917,17 @@ SPEC §15 (2026-10-21, M1 review H6): the compile unit is the track, not the pro
   crashed run left several projects, opens each session in a tab of its own (an untouched untitled tab gives its place). A
   project open already is recovered in its tab, after its "save changes?" question. What could not be opened is reported
   and offered again. Autosave runs for every tab, parked ones too (`ProjectTab::pollAutosave` after each frame).
+  Recovered tabs that are not shown are parked like any other; a take that cannot be read goes back to the crashed
+  session's folder instead of being deleted. Unsaved recordings another tab still uses (`AppServices::sessionUsed`) are
+  neither thrown away nor offered as stale. Autosave switched on or off reaches the parked tabs too.
   One sample memory limit (TB.8; `media::PoolBudget`, `AppServices::sampleMemory`, 2 GB): every link's `SamplePool` counts
   into it. A load that would pass it demotes samples of parked projects first, least recently used first, those in their
   last image too (`SamplePool::setBehind`, set by `park` / `unpark`: nothing plays there), then its own as before; a
   parked project never takes from the shown one. A demoted sample streams when its project comes back. `settleParked` ends
   by collecting what the parked pool retired.
+  The budget's lock is never held over a decode: opening a tab does not wait for another's, closing one waits only for an
+  eviction under way. A thread other than the audio thread that reads a sample's frames holds a `SamplePool::Reading`
+  (the same epoch scheme): transients, clip renders and waveforms may run while another tab pushes the sample out.
 - **Graphics driver starts one at a time** (TB.5; `pq::ui::gpuDriverStart()`, pq/ui/gpu.h): NVIDIA's Vulkan and D3D11
   drivers can deadlock when both start at once. `GpuContext::create` and the D3D11 device of the plugin editors' capture
   (`CaptureDevice::createAsync`) hold this mutex while they create their device; so must anything new that creates one.
