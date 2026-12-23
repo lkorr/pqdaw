@@ -211,6 +211,7 @@ public:
   // --- widget ---
   void paint(ui::PaintContext& ctx) override;
   bool onPointer(const ui::PointerEvent& e) override;
+  bool holdsMoves() const noexcept override { return drag_ == Drag::Slider || drag_ == Drag::Modmos; }
   bool onKey(const ui::KeyEvent& e) override;
   void onCaptureLost() override;
   void onInteractionCancelled() override;  // a drag ends as Esc ends it (Cancel)

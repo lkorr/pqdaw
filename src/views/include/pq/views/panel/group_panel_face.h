@@ -119,6 +119,7 @@ public:
   int32_t hitTest(ui::Vec2 local, float pxPerUnit) const noexcept override;
   bool onPointer(const FacePointer& e) override;
   bool dragging() const noexcept override;
+  bool holdsMoves() const noexcept override;
   bool onKey(const ui::KeyEvent& e) override;
   bool onText(const ui::TextEvent& e) override;
   bool wantsText() const noexcept override;
@@ -463,6 +464,7 @@ public:
 
   void paint(ui::PaintContext& ctx) override;
   bool onPointer(const ui::PointerEvent& e) override;
+  bool holdsMoves() const noexcept override { return captured_ && face_->holdsMoves(); }
   bool onKey(const ui::KeyEvent& e) override;
   bool onText(const ui::TextEvent& e) override;
   void onFrame(double now) override;

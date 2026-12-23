@@ -432,6 +432,11 @@ bool ProjectPatchView::laneDragging() const noexcept {
   return arr->editor().dragSurface() == s || arr->automation().dragSurface() == s;
 }
 
+bool ProjectPatchView::laneHoldsMoves() const noexcept {
+  ArrangementView* arr = laneArrangement();
+  return arr != nullptr && arr->editor().dragSurface() == laneEdit_.get() && arr->editor().holdsMoves();
+}
+
 void ProjectPatchView::laneHover(Vec2 pos, ui::Mods mods) {
   LaneEditSurface* s = laneEditReady();
   if (s == nullptr || laneDragging()) return;

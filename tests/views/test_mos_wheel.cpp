@@ -746,6 +746,47 @@ TEST_CASE("mos wheel: the clip box chip opens the wheel; a chart drag retunes th
   CHECK(w.view().rows().degreesPerEquave() == 12);
 }
 
+TEST_CASE("mos wheel: the circle's slider retunes once per frame; the release keeps the last generator, Esc restores") {
+  Wheel w;
+  MosWheelPopover& p = w.openFromChip();
+  REQUIRE(p.chooseMos({5, 2}, 696.0));
+  w.d.advance(0.5);
+  auto generator = [&] { return w.tuningOf(w.a1)->mos()->generator; };
+  size_t events = 0;
+  const doc::ListenerId sub = w.ctx.store().subscribe([&](const doc::StoreEvent&) { ++events; });
+  w.d.setHoldMoves(true);
+  const size_t h0 = w.history();
+  const IRect s = p.circle().geometry().slider;
+  const float y = static_cast<float>(s.y) + static_cast<float>(s.h) * 0.5f;
+  const auto x = [&](float t) { return static_cast<float>(s.x) + static_cast<float>(s.w) * t; };
+  w.d.move({x(0.30f), y}, mod::kAlt);
+  w.d.down({x(0.30f), y}, PointerButton::Left, mod::kAlt);
+  w.d.step();
+  const double g0 = generator();
+  events = 0;
+  for (const float t : {0.32f, 0.34f, 0.36f}) w.d.move({x(t), y}, mod::kAlt);
+  CHECK(events == 0);
+  w.d.step();
+  CHECK(events == 1);
+  const double g1 = generator();
+  CHECK(g1 != g0);
+  w.d.move({x(0.40f), y}, mod::kAlt);
+  w.d.up({x(0.40f), y}, PointerButton::Left, mod::kAlt);  // no frame between
+  const double g2 = generator();
+  CHECK(std::fabs(g2 - g0) > std::fabs(g1 - g0));
+  CHECK(w.history() == h0 + 1);
+  w.d.step();
+  w.d.down({x(0.40f), y}, PointerButton::Left, mod::kAlt);
+  w.d.move({x(0.45f), y}, mod::kAlt);
+  (void)w.d.press("Escape");
+  w.d.step();
+  w.d.up({x(0.45f), y}, PointerButton::Left, mod::kAlt);
+  w.d.step();
+  CHECK(generator() == g2);
+  CHECK(w.history() == h0 + 1);
+  w.ctx.store().unsubscribe(sub);
+}
+
 TEST_CASE("mos wheel (TU.3): a chip's menu picks a named tuning or a New Tuning; the wheel edits the shared tuning, so "
           "every linked track and clip changes with it") {
   Wheel w;
