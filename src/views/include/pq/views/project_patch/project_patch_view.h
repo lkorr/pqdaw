@@ -794,6 +794,9 @@ public:
   // morph into the bands (or back) over kMorphSeconds; without, it switches at once (tests, scenes).
   static constexpr double kMorphSeconds = 0.36;
   bool shown() const noexcept;
+  // AF.2: the tracks with an opened circuit (a group's inside, a circuit area large enough to edit; an embedded view: what
+  // it holds) in the part of the canvas that is on screen. A closed block is none: its displays keep its track awake.
+  void circuitsShown(std::vector<doc::TrackId>& out) const;
   void setShown(bool on, bool animate = true);
   void toggle();  // view.togglePatch
   bool morphing() const noexcept { return morph_.active; }
@@ -1612,7 +1615,7 @@ private:
 
   ViewContext& ctx_;
   ViewContext::Subscription docSub_;
-  ViewContext::Subscription viewSub_;
+  ViewContext::Subscription viewSub_, circuitsSub_;
   ProjectCanvas* canvas_ = nullptr;
   MeterSource* meters_ = nullptr;
   doc::Snapshot built_;               // the snapshot the model was built from

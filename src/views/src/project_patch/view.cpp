@@ -97,6 +97,7 @@ ProjectPatchView::ProjectPatchView(ViewContext& ctx) : Widget("project-patch"), 
   canvas_->onZoomCap = [this](ui::Vec2 device) { return zoomCapAt(device); };
   canvas_->onViewMoved = [this] { viewMoved(); };
   docSub_ = ctx_.subscribe([this](const doc::StoreEvent& e) { onDocument(e); });
+  circuitsSub_ = ctx_.addCircuitsShown([this](std::vector<doc::TrackId>& out) { circuitsShown(out); });  // AF.2
   viewSub_ = ctx_.observe([this](uint32_t bits) {
     if ((bits & view_change::kProject) && stale_ && shown()) sync();  // a project opened: laid out with its view state
     if (bits & view_change::kTransport) refreshTransport();
@@ -176,6 +177,26 @@ ProjectPatchView::~ProjectPatchView() {
   ctx_.clearViewAction("view.togglePatch");
   ctx_.clearViewAction("view.trackCircuit");
   ctx_.setCircuitOpener({});
+}
+
+void ProjectPatchView::circuitsShown(std::vector<doc::TrackId>& out) const {
+  if (!shown() || tree() == nullptr) return;
+  const ui::IRect on = tree()->shownPart(*canvas_, canvas_->rect());
+  if (on.empty()) return;
+  const ProjectPatch& pp = patch();
+  const double zoom = canvas_->view().zoom;
+  uint32_t last = kNone;
+  for (const Node& n : pp.nodes) {
+    if (n.kind != NodeKind::Device || n.folded || n.band >= pp.bands.size() || n.band == last) continue;
+    const bool area = n.circuit && zoom >= n.minZoom && zoom * static_cast<double>(n.areaScale) >= static_cast<double>(metrics::kAreaEditZoom);
+    if (!(embedded() || n.expanded || (n.group && n.groupOpen) || area)) continue;
+    const ui::Rect r = canvas_->deviceRect(n.x, n.y, n.w, n.h);
+    if (r.x1 <= static_cast<float>(on.x) || r.x0 >= static_cast<float>(on.right()) || r.y1 <= static_cast<float>(on.y) ||
+        r.y0 >= static_cast<float>(on.bottom()))
+      continue;
+    out.push_back(pp.bands[n.band].track);
+    last = n.band;
+  }
 }
 
 // ---- shown and the morph --------------------------------------------------------------------------------------------
