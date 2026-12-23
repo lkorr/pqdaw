@@ -826,7 +826,7 @@ TEST_CASE("VS.12 sums: more groups were looked at than there are numbers: the on
   const auto shown = [&](TrackId t) {
     const VisualizerChain c = x.chain(t, false);
     x.svc->shows(t, false);
-    x.beats(0.25);
+    x.beats(0.5);  // (a sum's first column takes the 128 ms before it: a quarter beat is 125)
     return c;
   };
   const uint32_t first = shown(g).before;
