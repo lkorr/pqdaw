@@ -186,7 +186,9 @@ std::vector<float> filtered(const std::vector<float>& in, const doc::PaintEq& eq
       }
     }
   }
-  return {x.begin(), x.end()};
+  std::vector<float> out(x.size());
+  for (size_t i = 0; i < x.size(); ++i) out[i] = static_cast<float>(x[i]);
+  return out;
 }
 
 std::vector<dsp::SourceColumn> analysedSound(const std::vector<float>& l, const std::vector<float>& r) {

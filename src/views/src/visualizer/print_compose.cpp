@@ -96,7 +96,9 @@ __forceinline uint32_t eachRows(const PrintLayer* layers, uint32_t count, Put&& 
     const __m256 d = _mm256_permutevar8x32_ps(hi, _mm256_srli_epi32(v, 6));
     const __m256 p = _mm256_mul_ps(_mm256_mul_ps(_mm256_mul_ps(a, b), d), _mm256_loadu_ps(y.gain + r));
     // Byte 0, nothing, comes out as −110.5 dB: far below the floor, and too little to give a colour, unless it is raised.
-    if (!kRaised && y.gainHi <= 0) return p;
+    if constexpr (!kRaised) {
+      if (y.gainHi <= 0) return p;
+    }
     return _mm256_andnot_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(v, _mm256_setzero_si256())), p);
   };
   for (uint32_t g = 0; g < kRowGroups; ++g) {

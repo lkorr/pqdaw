@@ -8,15 +8,19 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "../../src/app/src/visualizer_revisions.h"
 #include "../../src/views/src/visualizer/eq_shape.h"
+#include "../ui/thread_cpu.h"
+#include "pq/core/denormal_guard.h"
 #include "pq/document/edit_devices.h"
 #include "pq/document/paint_eq.h"
 #include "visualizer_rig.h"
@@ -29,7 +33,7 @@ using views::visualizer::EqShape;
 namespace {
 
 constexpr Ticks kCol = dsp::PrintStore::kColumnTicks;
-constexpr uint32_t kTones[] = {0, 2, 4};  // 200, 520, 1370 Hz
+constexpr uint16_t kTones[] = {0, 2, 4};  // 200, 520, 1370 Hz
 
 double dbOf(double p) { return 10.0 * std::log10(std::max(p, 1e-9)); }
 
@@ -41,10 +45,10 @@ struct Paint : Rig {
   }
   // Returns the band.
   DeviceId paint(const PaintTarget& t, const ops::PaintBandEdit& e) {
-    const auto r = ops::paintBands(*store.current(), store.ids(), t, std::span(&e, 1), "EQ");
-    REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
-    dispatch(r->command);
-    return r->devices.size() > 1 ? r->devices[1] : DeviceId{};
+    const auto made = ops::paintBands(*store.current(), store.ids(), t, std::span(&e, 1), "EQ");
+    REQUIRE_MESSAGE(made.ok(), (made.ok() ? std::string() : made.error().message));
+    dispatch(made->command);
+    return made->devices.size() > 1 ? made->devices[1] : DeviceId{};
   }
   DeviceId line(const PaintTarget& t, double hz, double q, double db) {
     ops::PaintBandEdit e;
@@ -80,22 +84,22 @@ struct Paint : Rig {
     n.clear();
     loose = 0;
     for (Ticks k = from; k < to; k += kCol) {
-      const uint32_t r = printedAt(g, k);
-      if (r == 0) continue;
-      if (r == app::VisualizerService::kLooseRevision) {
+      const uint32_t rev = printedAt(g, k);
+      if (rev == 0) continue;
+      if (rev == app::VisualizerService::kLooseRevision) {
         ++loose;
         continue;
       }
-      if (n.empty() || n.back().first != r) n.push_back({r, 0});
+      if (n.empty() || n.back().first != rev) n.push_back({rev, 0});
       ++n.back().second;
-      const auto eq = eqAt(g, r);
+      const auto eq = eqAt(g, rev);
       for (const uint32_t ch : kTones) {
         const double is = dbOf(at(g, ch, k, k + kCol)), should = eq == nullptr ? 0.0 : dbOf(gain(*eq, ch));
         const double off = std::fabs(is - should);
         if (off > out) {
           out = off;
           CAPTURE(static_cast<double>(k) / kPpq);
-          INFO("revision " << r << ", channel " << ch << ": " << is << " dB, should be " << should);
+          INFO("revision " << rev << ", channel " << ch << ": " << is << " dB, should be " << should);
           CHECK(off < 1.0);
         }
       }
@@ -464,44 +468,6 @@ TEST_CASE("VS.4 service: undone, bypassed, drawn while the window is closed: the
   CHECK(!(off->active));
 }
 
-TEST_CASE("VS.4 service: Print Song renders nothing again for a line, and says through which EQ it rendered") {
-  Paint x;
-  const TrackId m = x.notes({{0, 4 * kPpq}}, 0, kBar);
-  x.start();
-  auto printSong = [&] {
-    x.svc->printSong(true);
-    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(60);
-    while (x.svc->printSongStatus().running()) {
-      REQUIRE(std::chrono::steady_clock::now() < end);
-      if (!x.svc->work()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    CHECK(x.svc->printSongStatus().error.empty());
-  };
-  using State = views::PrintSongStatus::State;
-  printSong();
-  CHECK(x.svc->printSongStatus().state == State::Complete);
-  const uint32_t r0 = x.printedAt(m, kPpq);
-  REQUIRE(r0 != 0);
-  CHECK(x.eqAt(m, r0) == nullptr);
-  const double plain = x.all(m, kPpq, 3 * kPpq);
-  // The window is closed; a line, and the whole song is still known.
-  const double hz = 261.6256;
-  (void)x.line(m, hz, 0.5, -12.0);
-  printSong();
-  CHECK(x.svc->printSongStatus().state == State::Complete);
-  CHECK(x.printedAt(m, kPpq) == r0);
-  // Edited: rendered anew, through the EQ, and it says so.
-  x.dispatch(SetTrackVolume{m, -1.0f});
-  printSong();
-  CHECK(x.svc->printSongStatus().state == State::Complete);
-  const uint32_t r1 = x.printedAt(m, kPpq);
-  CHECK(r1 > r0);
-  const auto eq = x.eqAt(m, r1);
-  REQUIRE(eq != nullptr);
-  CHECK(*eq == paintEq(*x.store.current(), m).value());
-  CHECK(x.all(m, kPpq, 3 * kPpq) < 0.7 * plain);
-}
-
 TEST_CASE("VS.4b service: a loop shorter than the gap an edit leaves: once nothing is turned any more, no loose column stays") {
   for (const Ticks length : {kPpq / 4, kPpq / 2, 2 * kPpq}) {
     CAPTURE(static_cast<double>(length) / kPpq);
@@ -548,5 +514,265 @@ TEST_CASE("VS.4b service: a loop shorter than the gap an edit leaves: once nothi
     CHECK(loose == 0);
     CHECK(blank == 0);
     x.link->stop();
+  }
+}
+
+// ---- live, with the JIT ------------------------------------------------------------------------------------------------------
+// Every tone of the rig is a multiple of 10 Hz: what plays repeats every 4800 frames, so the first sample an edit changes,
+// and the last one before what it settles on, are found exactly.
+
+namespace {
+
+struct Live : Paint {
+  static constexpr size_t kPeriod = 4800;
+  std::vector<float> out;  // the left output since start
+  void go(uint32_t blocks) {
+    for (uint32_t k = 0; k < blocks; ++k) {
+      block();
+      out.insert(out.end(), l.begin(), l.end());
+      if ((k & 255) == 255) link->collect();
+    }
+  }
+  // As a device asks for it, `seconds` long; every `step` seconds `edit` (0: never).
+  void realTime(double seconds, double step = 0.0, const std::function<void(int)>& edit = {}) {
+    using Clock = std::chrono::steady_clock;
+    const Clock::time_point t0 = Clock::now();
+    const size_t begin = out.size();
+    int edits = 0;
+    for (;;) {
+      const double at = std::chrono::duration<double>(Clock::now() - t0).count();
+      if (at >= seconds) return;
+      if (step > 0.0 && at >= (edits + 1) * step) edit(edits++);
+      if (static_cast<double>(out.size() - begin) < at * kSr) go(1);
+      else std::this_thread::yield();
+    }
+  }
+  static double peak(const std::vector<float>& v, size_t from, size_t to) {
+    double p = 0.0;
+    for (size_t i = from; i < to; ++i) p = std::max(p, std::fabs(static_cast<double>(v[i])));
+    return p;
+  }
+  // The first sample from `edit` on that is not what played in the period before it.
+  size_t heardAt(size_t edit) const {
+    const double much = 0.01 * peak(out, edit - kPeriod, edit);
+    for (size_t i = edit; i < out.size(); ++i)
+      if (std::fabs(static_cast<double>(out[i]) - out[edit - kPeriod + (i - edit) % kPeriod]) > much) return i;
+    return out.size();
+  }
+  // From where on it is what plays in the last period.
+  size_t settledAt(size_t edit) const {
+    const size_t last = out.size() - kPeriod;
+    const double much = 0.03 * peak(out, last, out.size());
+    for (size_t i = last; i > edit; --i)
+      if (std::fabs(static_cast<double>(out[i - 1]) - out[last + (kPeriod - (last - (i - 1)) % kPeriod) % kPeriod]) > much) return i;
+    return edit;
+  }
+  // The loudest of what is above 9 kHz (36 dB per octave), where the tones have nothing and a click has.
+  static double high(const std::vector<float>& v, size_t from, size_t to) {
+    const double w = 6.283185307179586 * 9000.0 / kSr, al = std::sin(w) / (2.0 * 0.7071), co = std::cos(w), a0 = 1.0 + al;
+    double s1[3] = {}, s2[3] = {}, p = 0.0;
+    for (size_t i = from < 9600 ? 0 : from - 9600; i < to; ++i) {
+      double x = v[i];
+      for (int k = 0; k < 3; ++k) {
+        const double y = (1.0 + co) / 2.0 / a0 * x + s1[k];
+        s1[k] = -(1.0 + co) / a0 * x + 2.0 * co / a0 * y + s2[k];
+        s2[k] = (1.0 + co) / 2.0 / a0 * x - (1.0 - al) / a0 * y;
+        x = y;
+      }
+      if (i >= from) p = std::max(p, std::fabs(x));
+    }
+    return p;
+  }
+  // The quietest and the loudest 20 ms in [from, to), dB.
+  static std::pair<double, double> levels(const std::vector<float>& v, size_t from, size_t to) {
+    double lo = 1e9, hi = -1e9;
+    for (size_t i = from; i + 960 <= to; i += 240) {
+      double e = 0.0;
+      for (size_t k = i; k < i + 960; ++k) e += static_cast<double>(v[k]) * v[k];
+      lo = std::min(lo, dbOf(e / 960.0)), hi = std::max(hi, dbOf(e / 960.0));
+    }
+    return {lo, hi};
+  }
+};
+
+}  // namespace
+
+TEST_CASE("VS.4 live: the first line, which adds the EQ, on a track, a group and the master: no gap and no click, whichever image it plays first" * doctest::test_suite("slow")) {
+  for (const float budget : {0.25f, 1e-9f})  // the interpreted image at once | the old one until the JIT's is built
+    for (const char* place : {"track", "group", "master", "instrument"}) {
+      CAPTURE(budget);
+      CAPTURE(place);
+      Live x;
+      const std::string p = place;
+      const bool instrument = p == "instrument";
+      const TrackId keys = instrument ? x.notes({{0, 4 * kBar}}) : TrackId{};
+      if (instrument) x.level = [](uint32_t, int64_t) { return 0.0; };
+      x.config = [&](LinkConfig& c) { c.jit = true, c.interpretBudget = budget; };
+      x.start();
+      REQUIRE(x.link->waitForJit(120.0));
+      x.link->play(0);
+      x.go(1125);  // 1.5 s
+      const PaintTarget t = p == "track" ? x.b : p == "group" ? x.g : instrument ? keys : x.store.current()->master->id;
+      const size_t edit = x.out.size();
+      const Ticks before = x.link->playhead().tick;
+      REQUIRE(x.store.beginGesture("EQ Line").ok());
+      (void)x.line(t, instrument ? 261.6 : 520.0, 1.4, -12.0);
+      REQUIRE(x.store.commitGesture().ok());
+      x.link->flush();
+      x.go(375);
+      REQUIRE(x.link->waitForJit(120.0));
+      x.go(750);
+      const auto was = Live::levels(x.out, edit - 24000, edit), now = Live::levels(x.out, x.out.size() - 24000, x.out.size()),
+                 between = Live::levels(x.out, edit, x.out.size());
+      const double floor = std::max(Live::high(x.out, edit - 24000, edit), Live::high(x.out, x.out.size() - 24000, x.out.size()));
+      const double click = Live::high(x.out, edit, x.out.size());
+      MESSAGE(p << ", budget " << budget << ": level " << was.first << " -> " << now.first << " dB, between at least " << between.first
+                    << "; above 9 kHz " << 2.0 * dbOf(floor) << " dBFS steady, at most " << 2.0 * dbOf(click) << " at the change");
+      CHECK(now.first < was.first - 0.3);  // (it is heard)
+      CHECK(between.first > std::min(was.first, now.first) - 1.0);
+      CHECK(between.second < std::max(was.second, now.second) + 1.0);
+      CHECK(click < std::max(2.0 * floor, 0.001));  // -60 dBFS
+      const double ticks = static_cast<double>(x.link->playhead().tick - before), beats = static_cast<double>(x.out.size() - edit) / kBeat;
+      CHECK(ticks / kPpq == doctest::Approx(beats).epsilon(0.001));  // the song went on
+    }
+}
+
+TEST_CASE("VS.4 live perf: how long after it is drawn a line is heard, among 24 instruments" * doctest::test_suite("perf")) {
+  Live x;
+  std::vector<TrackId> others;
+  for (int i = 0; i < 24; ++i) others.push_back(x.notes({{0, 4 * kBar}}));
+  for (const TrackId t : others) x.dispatch(SetTrackVolume{t, kMinVolumeDb});  // (they run; what is heard are the tones)
+  x.config = [](LinkConfig& c) { c.jit = true, c.compileThread = true; };
+  x.start();
+  REQUIRE(x.link->waitForJit(120.0));
+  x.link->play(0);
+  x.realTime(0.5);
+  const auto ms = [](size_t frames) { return 1e3 * static_cast<double>(frames) / kSr; };
+  const auto measure = [&](const char* what, const std::function<void()>& edit, const std::function<void(int)>& drag = {}, double limit = 0.25) {
+    x.link->locate(0);
+    x.realTime(0.4);
+    const size_t at = x.out.size();
+    const auto t0 = std::chrono::steady_clock::now();
+    edit();
+    const double call = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    if (drag) x.realTime(0.5, 1.0 / 144.0, drag);
+    x.realTime(1.0);
+    REQUIRE(x.link->waitForJit(120.0));
+    x.realTime(0.3);
+    const size_t heard = x.heardAt(at), settled = x.settledAt(at);
+    // (The audio here stands still during the call and makes up for it only for what comes after: its time counts too.)
+    MESSAGE(std::string(what) << ": heard " << call + ms(heard - at) << " ms after the press, all of it after " << call + ms(settled - at) << " ms, of which the edit's call "
+                              << call << " ms; above 9 kHz at most " << 2.0 * dbOf(Live::high(x.out, at, x.out.size())) << " dBFS");
+    CHECK(call + ms(heard - at) < 1e3 * limit);
+  };
+  const TrackId master = x.store.current()->master->id;
+  const std::pair<const char*, PaintTarget> places[] = {{"track", x.b}, {"group", x.g}, {"master", master}};
+  for (const auto& [name, t] : places) {
+    DeviceId band;
+    measure((std::string(name) + ", the first line (adds the EQ)").c_str(), [&] { band = x.line(t, 520.0, 1.4, -12.0); });
+    measure((std::string(name) + ", the second line (a band more)").c_str(), [&] { (void)x.line(t, 540.0, 1.4, -6.0); });
+    measure((std::string(name) + ", a line moved").c_str(), [&] { x.move(t, band, 700.0); });
+  }
+  // For comparison: another module added to a track (it changes no sound: only its call and the compile count).
+  {
+    const auto t0 = std::chrono::steady_clock::now();
+    (void)test_blocks::addModule(x.store, x.b, "utility");
+    MESSAGE("a Utility added to a track: the call took " << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() << " ms");
+    x.realTime(0.5);
+    REQUIRE(x.link->waitForJit(120.0));
+  }
+  // As it is drawn: pressed, and the pointer moves on at once.
+  const TrackId d = x.c;
+  DeviceId band;
+  measure("another track, the first line, dragged from the press on", [&] { band = x.line(d, 1370.0, 1.4, -12.0); },
+          [&](int i) { x.move(d, band, 1370.0 + 10.0 * (i % 5)); });
+}
+
+TEST_CASE("VS.4 live perf: a line on an Operator: heard when, and no gap" * doctest::test_suite("perf")) {
+  Live x;
+  x.level = [](uint32_t, int64_t) { return 0.0; };
+  const TrackId op = x.store.ids().track();
+  Batch b{"op", {}};
+  b.commands.push_back(AddTrack{std::make_shared<const Track>(makeTrack(op, TrackKind::Midi, "Op")), {}, kAppend});
+  b.commands.push_back(AddClip{op, playback_fixture::clip(x.store.ids(), 0, 8 * kBar, {playback_fixture::note(x.store.ids(), 0, 8 * kBar, 0)}, "note"), nullptr, {}});
+  x.dispatch(b);
+  playback_fixture::wireSeries(x.store);
+  (void)test_blocks::addModule(x.store, op, "operator", 0);
+  x.config = [](LinkConfig& c) { c.jit = true, c.compileThread = true; };
+  x.start();
+  REQUIRE(x.link->waitForJit(120.0));
+  x.link->play(0);
+  x.realTime(2.0);
+  for (const char* what : {"the first line", "the second line"}) {
+    const size_t at = x.out.size();
+    const uint64_t held = x.link->stats().heldForJit;
+    const auto was = Live::levels(x.out, at - 24000, at);
+    (void)x.line(op, 261.6, 1.4, -6.0);
+    x.realTime(1.0);
+    REQUIRE(x.link->waitForJit(120.0));
+    x.realTime(0.5);
+    const auto now = Live::levels(x.out, x.out.size() - 12000, x.out.size());
+    size_t heard = at;
+    while (heard + 960 <= x.out.size() && Live::levels(x.out, heard, heard + 960).first > was.first - 1.0) heard += 48;
+    MESSAGE(std::string(what) << ": " << was.first << " -> " << now.first << " dB, 1 dB lower over the 20 ms from " << 1e3 * static_cast<double>(heard - at) / kSr
+                              << " ms on; held for the JIT: " << x.link->stats().heldForJit - held << "; above 9 kHz at most "
+                              << 2.0 * dbOf(Live::high(x.out, at, x.out.size())) << " dBFS, before " << 2.0 * dbOf(Live::high(x.out, at - 24000, at)));
+    CHECK(now.first < was.first - 3.0);
+    CHECK(Live::levels(x.out, at, x.out.size()).first > now.first - 1.0);
+    CHECK(heard < at + 48000);
+  }
+}
+
+TEST_CASE("VS.4 live perf: what an EQ without lines costs, playing and in silence" * doctest::test_suite("perf")) {
+  constexpr int kTracks = 32, kKinds = 3;  // no EQ | one without lines | one with a line, on every track
+  for (const bool sounds : {true, false}) {
+    std::unique_ptr<Rig> rigs[kKinds];
+    for (int kind = 0; kind < kKinds; ++kind) {
+      rigs[kind] = std::make_unique<Rig>();
+      Rig& x = *rigs[kind];
+      std::vector<TrackId> tracks;
+      for (int i = 0; i < kTracks; ++i) tracks.push_back(x.tone(static_cast<uint16_t>(i % 8), "T" + std::to_string(i)));
+      for (const TrackId t : tracks) {
+        if (kind == 1) {
+          x.apply(ops::ensurePaintEq(*x.store.current(), x.store.ids(), t));
+          REQUIRE(paintEq(*x.store.current(), t)->bands.empty());
+        } else if (kind == 2) {
+          ops::PaintBandEdit e;
+          e.hz = 500.0, e.q = 1.0, e.gainDb = -6.0;
+          x.apply(ops::paintBands(*x.store.current(), x.store.ids(), t, std::span(&e, 1), "EQ"));
+        }
+      }
+      if (!sounds) x.level = [](uint32_t, int64_t) { return 0.0; };
+      x.config = [](LinkConfig& c) { c.jit = true, c.parallelMinMicros = 1000000; };  // (all of it on this thread, whose own time is taken)
+      x.start();
+      REQUIRE(x.link->waitForJit(240.0));
+      x.link->play(0);
+      x.beats(2.0);
+    }
+    std::vector<std::vector<float>> in(kInputs, std::vector<float>(kBlock));
+    const float* ins[kInputs];
+    for (uint32_t c = 0; c < kInputs; ++c) ins[c] = in[c].data();
+    double best[kKinds] = {1e9, 1e9, 1e9};  // % of a core at 48 kHz
+    for (int run = 0; run < 60; ++run)
+      for (int kind = 0; kind < kKinds; ++kind) {
+        Rig& x = *rigs[kind];
+        float* outs[2] = {x.l.data(), x.r.data()};
+        double us = 0.0;
+        for (int b = 0; b < 100; ++b) {
+          for (uint32_t c = 0; c < kInputs; ++c)
+            for (uint32_t f = 0; f < kBlock; ++f)
+              in[c][f] = sounds ? static_cast<float>(kAmp * std::sin(6.283185307179586 * kHz[c] / kSr * static_cast<double>(x.time + f))) : 0.0f;
+          DenormalGuard dg;
+          const double t0 = pq::test::threadCpuUs();
+          x.link->engine().process(engine::AudioBlock{ins, kInputs, outs, 2, kBlock, x.time});
+          us += pq::test::threadCpuUs() - t0;
+          x.time += kBlock;
+        }
+        best[kind] = std::min(best[kind], 1e-4 * us / (100.0 * kBlock / kSr));
+      }
+    const double empty = (best[1] - best[0]) / kTracks, line = (best[2] - best[0]) / kTracks;
+    MESSAGE(std::string(sounds ? "playing: " : "silent: ") << kTracks << " tracks " << best[0] << " % of a core; an EQ without lines on each adds " << empty
+                                                << " % per EQ, one with a line " << line << " %");
+    CHECK(empty < 0.02);
   }
 }

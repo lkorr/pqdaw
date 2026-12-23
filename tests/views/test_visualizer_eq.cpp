@@ -36,6 +36,7 @@
 #include "pq/views/visualizer.h"
 #include "pq/dsp/svf_design.h"
 #include "../support/blocks.h"
+#include "../ui/golden_check.h"
 #include "visualizer_fixture.h"
 #include "visualizer_stage.h"
 
@@ -977,6 +978,35 @@ TEST_CASE("VS.4b strip: strength and width are there again the next time, the to
   s.ready();
   CHECK(s.w->tools().mode() == PlotMode::Find);
   CHECK(s.w->tools().settings().width == doctest::Approx(wide).epsilon(0.001));
+}
+
+TEST_CASE("visualizer eq goldens") {
+  vtest::Stage s(900, 420);
+  REQUIRE(s.d.enableGpu().ok());
+  s.song();
+  VisualizerWindow& w = s.open({0, 0, 900, 420});
+  s.bars(w, 8, 16);
+  const auto press = [&](const char* name) {
+    Widget* c = w.tools().find(name);
+    REQUIRE(c != nullptr);
+    s.d.click(vtest::centre(c->rect()));
+  };
+  const auto at = [&](double hz) { return Vec2{static_cast<float>(vtest::centre(w.print().plotRect()).x), w.print().yOfRow(dsp::sourceRowOf(static_cast<float>(hz)))}; };
+  press("eq-line");
+  s.d.click(at(3000.0));  // a cut and a boost over everything: the master's EQ; the boost is selected, the cut pointed at
+  press("boost");
+  s.d.click(at(250.0));
+  s.d.move(at(3000.0));
+  s.d.advance(1.0);
+  REQUIRE(doc::paintEq(*s.ctx.doc(), s.ctx.doc()->master->id)->bands.size() == 2);
+  const Image img = s.picture();
+  auto ref = readPng(std::string(PQ_TEST_DATA_DIR) + "/views/golden/visualizer-eq-lines.png");
+  if (!ref.ok()) {
+    REQUIRE(writePng("visualizer-eq-lines.actual.png", img).ok());
+    FAIL_CHECK("no golden visualizer-eq-lines: wrote visualizer-eq-lines.actual.png");
+    return;
+  }
+  CHECK(ui::test::matchesGolden("visualizer-eq-lines", img, *ref));
 }
 
 TEST_CASE("VS.4b costs: a drag of an EQ over 16 sources" * doctest::test_suite("perf")) {

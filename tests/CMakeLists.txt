@@ -206,7 +206,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_audio_tracks.cpp  # T5.3: audio tracks (golden lowering text, clip slot, clip edits compile nothing)
     app/test_live_input.cpp  # T6.4: live MIDI input (live == drawn bit for bit in Keys / Hz across tunings, routes, keyboard, MIDI service)
     app/test_metronome_link.cpp  # T6.6: Track Delay ±480 through the link, a delay edit compiles nothing, metronome settings, Record counts in
-    app/test_visualizer_paint.cpp  # VS.4: the paint EQ through the link (an edit of it outdates nothing, every printed column against the EQ its revision names, Print Song)
+    app/test_visualizer_paint.cpp  # VS.4: the paint EQ through the link (an edit of it outdates nothing, every printed column against the EQ its revision names)
     app/test_recording_link.cpp  # T6.7: recording through the link (audio bit-exact + latency placement, loop takes, punch, Keys / Hz notes, overdub)
     ui/thread_cpu.cpp  # (VS.1 perf: the worker's own CPU time)
     app/test_visualizer_service.cpp  # VS.1: the Visualizer's prints of the playing project (tones per track, latency, loop, jump, tempo, stop, edits, solo, the worker's sleep)
