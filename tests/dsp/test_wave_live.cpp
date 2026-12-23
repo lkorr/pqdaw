@@ -1001,6 +1001,252 @@ TEST_CASE("wavetable_live: the corrections remove the sync step's and the kinks'
   }
 }
 
+// ---- WV.1: an automatic factor's strides (wave_live.h "Stride") --------------------------------------------------------
+namespace {
+
+float strideOf(const LiveRegion& r) {
+  return static_cast<const WavetableLiveState*>(static_cast<const void*>(r.live.mem.data()))->stride[0];
+}
+// The worst bin below 20 kHz between two renders of N samples (periodic in N), the first one `late` samples later.
+double shiftedDifference(const std::vector<float>& a, const std::vector<float>& b, double late) {
+  const uint32_t N = static_cast<uint32_t>(a.size());
+  RealFft fft(N);
+  std::vector<float> ar(N / 2 + 1), ai(N / 2 + 1), br(N / 2 + 1), bi(N / 2 + 1);
+  fft.forward(a.data(), ar.data(), ai.data());
+  fft.forward(b.data(), br.data(), bi.data());
+  double worst = 0;
+  for (uint32_t q = 1; q < N / 2 && q * kSr / N < 20000.0; ++q) {
+    const double w = -kTwoPi * q * late / N, co = std::cos(w), si = std::sin(w);
+    worst = std::max(worst, std::hypot(ar[q] - (br[q] * co - bi[q] * si), ai[q] - (br[q] * si + bi[q] * co)));
+  }
+  return 20.0 * std::log10(std::max(worst * 2.0 / N, 1e-30));
+}
+constexpr double kStrideLate = 0.75;  // base samples: kLiveCorrHalf·4 region frames instead of kLiveCorrHalf, at x16
+
+struct StrideCase {
+  AliasCase c;
+  double hz;
+  uint32_t os;
+  float shortest, longest;  // the strides it may run at
+};
+
+}  // namespace
+
+TEST_CASE("wavetable_live (WV.1): an automatic factor computes low notes at x4 and gives what every frame gives") {
+  constexpr uint32_t N = 1u << 13;
+  const double lfo = 1.0 / N;  // 5.9 Hz
+  const auto off = constant(0);
+  const StrideCase cases[] = {
+      {{"pd", WarpMode::Bend, off, off, off, true, sine(0.4, 0.3, lfo)}, 110, 16, 4, 4},
+      {{"bend", WarpMode::Bend, sine(0.4, 0.4, lfo), off, off, true}, 220, 16, 4, 4},
+      {{"mirror + pd", WarpMode::Mirror, sine(0.9, 0.0, lfo), off, off, true, constant(0.4)}, 330, 16, 4, 4},
+      {{"sync", WarpMode::Bend, off, off, sine(0.05, 0.1, lfo), true}, 110, 16, 4, 4},
+      {{"pd + fold", WarpMode::Bend, off, sine(0.05, 0.1, lfo), off, true, constant(0.4)}, 110, 16, 4, 4},
+      {{"fold", WarpMode::Bend, off, sine(0.05, 0.1, lfo), off, false}, 220, 8, 2, 2},
+      // The safe rates of high and driven notes: as the second reader of AQ found, x4 is not enough for this one.
+      {{"pulse width + sync 7.5 + pd", WarpMode::PulseWidth, constant(0.5), off, constant(6.5 / 15.0), true, constant(0.5)}, 439, 16, 1, 1},
+      {{"bend high", WarpMode::Bend, sine(0.4, 0.4, lfo), off, off, true}, 1760, 16, 1, 2},
+      {{"fold full", WarpMode::Bend, off, sine(0.5, 0.5, lfo), off, false}, 1760, 8, 1, 1},
+  };
+  const TablePtr t = build({ftfix::basic(BasicCycle::Saw)}, kSr);
+  for (const StrideCase& s : cases) {
+    CAPTURE(s.c.name);
+    const uint32_t k0 = static_cast<uint32_t>(std::lround(s.hz * N / kSr)) | 1u;
+    FrameTableSlot slot(t);
+    auto region = [&](bool automatic) {
+      LiveRegion r(s.os, kSr, s.c.mode, s.c.corr, s.c.warp, s.c.fold, s.c.sync);
+      r.pd = s.c.pd;
+      r.automatic = automatic;
+      return r;
+    };
+    LiveRegion fixed = region(false), automatic = region(true);
+    const std::vector<float> y0 = renderLive(fixed, slot, k0, N), y1 = renderLive(automatic, slot, k0, N);
+    CHECK(strideOf(fixed) == 0.0f);
+    CHECK(strideOf(automatic) >= s.shortest);
+    CHECK(strideOf(automatic) <= s.longest);
+    const double d = shiftedDifference(y1, y0, s.c.corr ? kStrideLate : 0.0);
+    Reference ref;
+    ref.os = s.os;
+    ref.pd = s.c.pd;
+    const std::vector<double> want = ref.amplitudes(t->view(), s.c.mode, s.c.warp, s.c.fold, s.c.sync, k0, N);
+    const double a0 = compare(amplitudes(y0), want, kSr, N).worstDb, a1 = compare(amplitudes(y1), want, kSr, N).worstDb;
+    MESSAGE(s.c.name << " at " << s.hz << " Hz: stride " << strideOf(automatic) << ", against every frame " << d
+                     << " dBFS; aliases " << a1 << " (every frame " << a0 << ") dBFS");
+    CHECK(d <= -100.0);
+    CHECK(a1 <= std::max(-100.0, a0 + 1.0));
+  }
+}
+
+TEST_CASE("wavetable_live (WV.1): a stride that changes inside a held note leaves no trace") {
+  // pd's depth and the sync sweep the bounds up and down across the limits, so the stride goes 4 → 2 → 1 and back.
+  constexpr uint32_t N = 1u << 13, k0 = 37;
+  const TablePtr t = build({ftfix::basic(BasicCycle::Saw)}, kSr);
+  for (const uint32_t block : {64u, 128u, 17u}) {
+    CAPTURE(block);
+    FrameTableSlot slot(t);
+    auto render = [&](bool automatic, uint32_t& changes) {
+      LiveRegion r(16, kSr, WarpMode::Bend, true, constant(0.3), constant(0), sine(0.45, 0.5, 1.0 / N));
+      r.automatic = automatic;
+      std::vector<float> out, ph(block), y(block);
+      float last = 0;
+      while (r.time < 2 * N) {
+        const uint32_t b = std::min<uint32_t>(block, static_cast<uint32_t>(2 * N - r.time));
+        rampPhase(r.time, b, k0, N, ph.data());
+        r.block(slot, ph.data(), b, y.data());
+        out.insert(out.end(), y.begin(), y.begin() + b);
+        changes += strideOf(r) != last;
+        last = strideOf(r);
+      }
+      return std::vector<float>(out.end() - N, out.end());
+    };
+    uint32_t c0 = 0, c1 = 0;
+    const std::vector<float> y0 = render(false, c0), y1 = render(true, c1);
+    CHECK(c0 == 0);
+    CHECK(c1 >= 5);
+    const double d = shiftedDifference(y1, y0, kStrideLate);
+    MESSAGE("blocks of " << block << ": " << c1 << " strides, against every frame " << d << " dBFS");
+    CHECK(d <= -90.0);
+  }
+}
+
+TEST_CASE("wavetable_live (WV.1): 8 lanes at their own strides equal each lane alone, bit for bit; freed lanes are 0") {
+  const TablePtr a = build({ftfix::basic(BasicCycle::Saw)}, kSr), b = build({ftfix::basic(BasicCycle::Square)}, kSr);
+  pq::EpochReclaimer rec;
+  FrameTableSlot slot(a);
+  constexpr uint32_t kOs = 16, kMaxBase = 128;
+  const double hz[8] = {55, 220, 700, 1500, 3000, 12000, 110, 440};
+  for (const uint32_t mode : {0u, 1u, 2u})
+    for (const uint32_t mask : {0xFFu, 0x25u, 0x10u}) {
+      CAPTURE(mode);
+      CAPTURE(mask);
+      State all(Atom::WavetableLive, 8, kSr * kOs);
+      std::vector<State> one;
+      for (uint32_t l = 0; l < 8; ++l) one.emplace_back(Atom::WavetableLive, 1, kSr * kOs);
+      alignas(32) float zero[8] = {}, modeV[8], corr[8];
+      std::fill(modeV, modeV + 8, static_cast<float>(mode) + kLiveAutomatic);
+      std::fill(corr, corr + 8, 1.0f);
+      std::vector<float> ph(kMaxBase * kOs * 8), pd(ph.size()), y(ph.size()), p1(kMaxBase * kOs), d1(p1.size()), y1(p1.size());
+      uint64_t frame = 0;
+      uint32_t seen = 0, wrong = 0, round = 0;
+      for (const uint32_t base : {128u, 7u, 64u, 1u, 128u, 33u, 128u, 2u, 128u, 128u}) {
+        if (++round == 4) slot.publish(slot.acquire()->generation % 2 ? b : a, rec);
+        const uint32_t n = base * kOs;
+        for (uint32_t f = 0; f < n; ++f, ++frame)
+          for (uint32_t l = 0; l < 8; ++l) {
+            const double x = static_cast<double>(frame + 1) * hz[l] * (round >= 5 ? 1.0 : 0.5) / (kSr * kOs);
+            ph[f * 8 + l] = std::min(static_cast<float>(x - std::floor(x)), 0.99999994f);
+            pd[f * 8 + l] = static_cast<float>(0.4 * std::sin(1e-5 * static_cast<double>(frame) + l));
+          }
+        constexpr uint32_t kSpl = 0x3DEu;  // all but the phase and pd
+        const float* in8[10] = {ph.data(), zero, zero, zero, zero, pd.data(), zero, zero, modeV, corr};
+        float* out8[1] = {y.data()};
+        KernelArgs k8{in8, out8, all.mem.data(), &slot, n, 10, 1, kSpl};
+        k8.laneMask = mask;
+        findKernel(Atom::WavetableLive, 8, kSpl)(k8);
+        const auto& st = *static_cast<const WavetableLiveState*>(static_cast<const void*>(all.mem.data()));
+        for (uint32_t l = 0; l < 8; ++l) {
+          if (((mask >> l) & 1u) == 0) {
+            for (uint32_t f = 0; f < n; ++f) wrong += y[f * 8 + l] != 0.0f;
+            continue;
+          }
+          seen |= static_cast<uint32_t>(st.stride[l]);
+          for (uint32_t f = 0; f < n; ++f) {
+            p1[f] = ph[f * 8 + l];
+            d1[f] = pd[f * 8 + l];
+          }
+          const float* in1[10] = {p1.data(), zero, zero, zero, zero, d1.data(), zero, zero, modeV, corr};
+          float* out1[1] = {y1.data()};
+          KernelArgs k1{in1, out1, one[l].mem.data(), &slot, n, 10, 1, kSpl};
+          findKernel(Atom::WavetableLive, 1, kSpl)(k1);
+          for (uint32_t f = 0; f < n; ++f) wrong += y1[f] != y[f * 8 + l];
+        }
+      }
+      CHECK(wrong == 0);
+      if (mask == 0xFFu) CHECK(seen == 7u);  // every stride ran
+      rec.collect();
+    }
+}
+
+TEST_CASE("wavetable_live (WV.1): a loop's calls of one frame run as without strides; nothing allocates") {
+  REQUIRE(pq::alloc_trap::installed());
+  FrameTableSlot slot(build({ftfix::basic(BasicCycle::Saw)}, kSr));
+  State plain(Atom::WavetableLive, 1, kSr * 16), automatic(Atom::WavetableLive, 1, kSr * 16);
+  alignas(32) float zero[8] = {}, warp[8], modeP[8] = {}, modeA[8], corr[8];
+  std::fill(warp, warp + 8, 0.4f);
+  std::fill(modeA, modeA + 8, kLiveAutomatic);
+  std::fill(corr, corr + 8, 1.0f);
+  constexpr uint32_t kSpl = 0x3FEu;
+  const KernelFn fn = findKernel(Atom::WavetableLive, 1, kSpl);
+  uint32_t wrong = 0;
+  uint64_t violations = 0;
+  auto call = [&](State& s, const float* mode, const float* ph, uint32_t n, float* out) {
+    const float* in[10] = {ph, zero, warp, zero, zero, zero, zero, zero, mode, corr};
+    float* outs[1] = {out};
+    KernelArgs k{in, outs, s.mem.data(), &slot, n, 10, 1, kSpl};
+    fn(k);
+  };
+  violations += pq::alloc_trap::countRtViolations([&] {
+    for (uint32_t f = 0; f < 4000; ++f) {
+      const float ph = static_cast<float>((f * 9u) % 4096u) / 4096.0f;
+      float a = 0, b = 0;
+      call(plain, modeP, &ph, 1, &a);
+      call(automatic, modeA, &ph, 1, &b);
+      wrong += a != b;
+    }
+  });
+  CHECK(wrong == 0);
+  std::vector<float> ph(2048), y(2048);
+  for (uint32_t f = 0; f < 2048; ++f) ph[f] = static_cast<float>(f % 1024u) / 1024.0f * 0.5f;
+  violations += pq::alloc_trap::countRtViolations([&] {
+    for (uint32_t i = 0; i < 4; ++i) call(automatic, modeA, ph.data(), 2048, y.data());
+  });
+  CHECK(violations == 0);
+}
+
+TEST_CASE("wavetable_live (WV.1): a fast position, tables published without a pause and a set factor end long strides") {
+  const TablePtr a = build({ftfix::basic(BasicCycle::Saw), ftfix::basic(BasicCycle::Square)}, kSr), b = build({ftfix::basic(BasicCycle::Square), ftfix::basic(BasicCycle::Saw)}, kSr);
+  constexpr uint32_t kOs = 16, kN = 128 * kOs;
+  pq::EpochReclaimer rec;
+  FrameTableSlot slot(a);
+  State state(Atom::WavetableLive, 1, kSr * kOs);
+  const auto& st = *static_cast<const WavetableLiveState*>(static_cast<const void*>(state.mem.data()));
+  alignas(32) float zero[8] = {}, warp[8], mode[8], corr[8];
+  std::fill(warp, warp + 8, 0.3f);
+  std::fill(corr, corr + 8, 1.0f);
+  std::vector<float> ph(kN), pos(kN), y(kN);
+  double phase = 0;
+  uint64_t frame = 0;
+  // One block of 128 base frames at `hz`, the position swinging over both table frames at `posHz`.
+  auto run = [&](double hz, double posHz, bool automatic) {
+    std::fill(mode, mode + 8, automatic ? kLiveAutomatic : 0.0f);
+    for (uint32_t f = 0; f < kN; ++f, ++frame) {
+      ph[f] = std::min(static_cast<float>(phase), 0.99999994f);
+      phase += hz / (kSr * kOs);
+      phase -= std::floor(phase);
+      pos[f] = static_cast<float>(0.5 + 0.4 * std::sin(kTwoPi * posHz * static_cast<double>(frame) / (kSr * kOs)));
+    }
+    constexpr uint32_t kSpl = 0x3FCu;  // all but the phase and the position
+    const float* in[10] = {ph.data(), pos.data(), warp, zero, zero, zero, zero, zero, mode, corr};
+    float* out[1] = {y.data()};
+    KernelArgs k{in, out, state.mem.data(), &slot, kN, 10, 1, kSpl};
+    findKernel(Atom::WavetableLive, 1, kSpl)(k);
+    return st.stride[0];
+  };
+  CHECK(run(110, 5, true) == 4.0f);
+  CHECK(run(110, 5000, true) == 1.0f);  // a corner per table frame passed: -57 dBFS at a quarter of the frames
+  CHECK(run(110, 5, true) == 4.0f);
+  for (uint32_t i = 0; i < 40; ++i) {  // a crossfade is always running
+    slot.publish(i % 2 ? a : b, rec);
+    const float stride = run(i < 20 ? 110 : 5000, 5, true);
+    CHECK(stride == (i < 20 ? 4.0f : 1.0f));
+    rec.collect();
+  }
+  for (uint32_t i = 0; i < 40; ++i) (void)run(110, 5, true);
+  CHECK(st.stride[0] == 4.0f);
+  CHECK(run(110, 5, false) == 0.0f);  // the user set the factor: every frame, nothing held back
+  for (const auto& w : st.wait) CHECK(w[0] == 0.0f);
+}
+
 TEST_CASE("wavetable_live / wavetable_shape: swaps crossfade, taps are written, no kernel call allocates") {
   REQUIRE(pq::alloc_trap::installed());
   const TablePtr a = build({ftfix::basic(BasicCycle::Saw)}, kSr, {}, true);
@@ -1098,6 +1344,7 @@ double runSlowCase(const AliasCase& c, uint32_t os, uint32_t k0, uint32_t N, boo
   FrameTableSlot slot(t);
   LiveRegion r(os, kSr, c.mode, c.corr, c.warp, c.fold, c.sync);
   r.splControls = spl;
+  r.automatic = true;  // WV.1: as the Wavetable runs them (its strides)
   const std::vector<double> live = amplitudes(renderLive(r, slot, k0, N, 16384));
   Reference ref;
   ref.os = os;

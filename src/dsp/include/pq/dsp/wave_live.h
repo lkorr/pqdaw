@@ -50,6 +50,20 @@
 // the value just after it (backwards: from the right limit to the left one), so a backward phase at static controls
 // gives the forward output time-reversed (equal spectra within −130 dB).
 //
+// Stride (WV.1): an automatic factor (×8, ×16) is chosen for the worst note a patch can play; most notes need less. With
+// kLiveAutomatic added to `mode` (the Wavetable's body does so when the user set no factor), a call of whole base frames
+// computes each lane at every 1st, 2nd or 4th region frame — never below ×4 — and leaves the frames between at 0, times
+// the stride: the region's half-band cascade takes the images away (−130 dB). The stride comes from bounds over the call,
+// read once per base frame: the fastest read (|Δφ|·s + Δs, times the warp's and pd's steepest slope), times the value
+// stage's spread, and how fast each control and the position move (an event's error is first order in it; a position's
+// blend has an uncorrected corner at every table frame it passes). A lane goes to a shorter stride at once and to a
+// longer one a quarter below the limits, once no table crossfade runs. A stride reads the last frame of its group, so all
+// strides meet at the end of a call and a change needs no new start: both run for up to 512 region frames and crossfade.
+// With corrections the output is then kLiveCorrHalf·(n / 4) region samples late at EVERY stride (1 base sample at ×16;
+// kLiveCorrHalf / n without kLiveAutomatic): the shorter strides hold their outputs back. A loop must not
+// have it (the delay would be the loop's; its sub-blocks need not be whole base frames): graph's infer takes
+// kLiveAutomatic out of `mode` there. A call that is not whole base frames runs every frame with the plain delay.
+//
 // ---- wavetable_shape (x, position; table) ----------------------------------------------------------------------
 // Shape mode: the table as a transfer curve. u = (x + 1)/2, the curve g(u) = T(clamp(u, 0, 1)) (T the frame's cycle;
 // T(1) = T(0): the reader's phase wraps, so the curve is continuous where the clamp takes over). First-order ADAA:
@@ -92,6 +106,7 @@ inline constexpr uint32_t kLiveCorrHalf = 4;         // residual half-width (sam
 inline constexpr uint32_t kLiveResidualSteps = 1024;  // residual table resolution per sample
 inline constexpr float kShapeAdaaMin = 1.0f / 4096.0f;  // |Δu| below which Shape mode reads the midpoint
 inline constexpr double kShapeHoldSeconds = 0.05;
+inline constexpr float kLiveAutomatic = 0.25f;  // WV.1: added to `mode`: the region's factor is automatic ("Stride")
 
 // Shape mode's input → table position: u = clamp((x + 1)/2, 0, 1) (NaN → 0). The one mapping the kernel's voice tap
 // writes and the Wavetable face draws its x axis with (x = −1 … 1 spans the display; BR.wt).
