@@ -5675,7 +5675,7 @@ out.wires = withLinks(wp.states, *cables, pl);
       // (TX.all-free-fix1: a cable into another track's mixer is an audio route, as a send is)
       // (DY.2: into another track's signal input a sidechain — compensated like audio; into a param modulation)
       // (RT.2: into an Audio In an audio route too: compensated, no unit merge)
-      out.graph.wires.push_back({{w.fromNode, m}, {w.toNode, m}, w.toMixer || w.toRecord ? W::Audio : crossSidechain(w) ? W::Sidechain : W::Modulation});
+      out.graph.wires.push_back({{w.fromNode, m}, {w.toNode, m}, w.toMixer || w.toRecord ? W::Audio : crossSidechain(w) ? W::Sidechain : W::Modulation, w.delayed || wp.align.count(w.wire->id.value) != 0});
     }
   // IG.1-2 (lower.h "Voice contexts"): a voice context lowered in its source's patch sends its output to the placeholder
   // on its home's path (an audio route, like a send).

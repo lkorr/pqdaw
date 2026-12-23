@@ -347,6 +347,7 @@ Result<CompiledUnit> ProjectCompiler::compileUnit(const graph::ProjectGraph& g, 
   for (uint32_t wi = 0; wi < g.wires.size(); ++wi) {
     const ProjectWire& w = g.wires[wi];
     if (w.kind == WireKind::Modulation || w.to.track >= partition_.unitOf.size() || partition_.unitOf[w.to.track] != u) continue;
+    if (w.apart) continue;  // (aligned above: the track's sources waiting for it too would count it twice)
     intoUnit.push_back(wi);
     if (w.from.track < partition_.unitOf.size() && partition_.unitOf[w.from.track] == u) internalSrc.push_back(wi);
   }

@@ -114,6 +114,8 @@ struct ProjectPort {
 struct ProjectWire {
   ProjectPort from, to;
   WireKind kind = WireKind::Audio;
+  // VS.15: to.track's sources do not wait for it: an AlignSet aligns it at its block (MX.5), or it is a loop's way back (its z1).
+  bool apart = false;
 };
 
 struct ProjectGraph {
