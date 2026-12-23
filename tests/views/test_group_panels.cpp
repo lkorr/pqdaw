@@ -804,6 +804,7 @@ TEST_CASE("BR.B: a closed group's panel changed under an open knob drag — its 
 TEST_CASE("circuit (TB.1, real dispatch): a plugin block pasted or duplicated takes the original's state with it") {
   Ui u;
   doc::PluginRef ref;
+  ref.format = "vst3";
   ref.uid = "tb1.test";
   ref.name = "Test";
   auto e = doc::ops::addPluginDevice(*u.ctx.doc(), u.ctx.store().ids(), u.ids.keys, ref, false, doc::ops::kOffPath);
