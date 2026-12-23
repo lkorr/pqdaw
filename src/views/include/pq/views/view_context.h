@@ -251,6 +251,10 @@ struct VisualizerResponse {
   bool operator==(const VisualizerResponse&) const = default;
 };
 
+// VS.10: how the Visualizer's spectrogram is seen (views/src/visualizer/turn_view.h): from above, turned, or from the front.
+enum class VisualizerTurn : uint8_t { Flat, Turned, Front };
+inline constexpr const char* kVisualizerTurnIds[] = {"flat", "3d", "front"};  // the settings file
+
 // T4.15: view preferences that are not part of a project (kept by the app in its user settings).
 struct ViewPrefs {
   bool circuitShowInactive = false;  // the circuit editor's Inactive toggle: draw switched-off branches (dimmed)
@@ -313,6 +317,7 @@ struct ViewPrefs {
   float visualizerX = 0.0f, visualizerY = 0.0f, visualizerW = 0.0f, visualizerH = 0.0f;
   float visualizerSplit = 220.0f;
   bool visualizerStereo = true, visualizerSpectrogram = true;
+  VisualizerTurn visualizerTurn = VisualizerTurn::Flat;  // VS.10
   float visualizerLineDb = 12.0f, visualizerLineWidth = 0.5f;  // VS.4: its EQ tools' strength and width (octaves)
   VisualizerResponse visualizerResponse;  // VS.3
   // TH.1 (Preferences → Display → Look → Theme): the chrome theme's preset id (pq/ui/theme.h themePresets; "slate" is

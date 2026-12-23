@@ -123,6 +123,19 @@ void PrintPicture::setAll(RowGainPtr now) {
   }
 }
 
+void PrintPicture::keepHeights(bool on) {
+  if (std::exchange(high_, on) == on || !on) return;  // (off: what is there stays for the next time)
+  if (heights_.size() != ring_.size() * kRows) {
+    heights_.assign(ring_.size() * kRows, 0);
+    for (Column& c : ring_) c.high = false;
+  }
+  for (Column& c : ring_) {
+    if (c.high) continue;
+    if (c.mixed) c.lit = false;
+    else c.looks = 0;
+  }
+}
+
 // Source `i` looks different in `span`: the columns that show something of it there are composed again.
 void PrintPicture::renew(size_t i, const TickSpan& span) noexcept {
   if (span.empty() || level_ < 0) return;
@@ -176,7 +189,7 @@ uint32_t PrintPicture::partsAt(const PrintStore& store, const PrintStore::View& 
         cells += kRowGroups;
       }
       PrintLayer own = y;
-      cells += gainAt(i, parts[k].revision, column, own, lost);
+      cells += gainAt(i, parts[k].revision, static_cast<double>(column) * nodeTicks(), static_cast<double>(column + 1) * nodeTicks(), own, lost);
       for (uint32_t x = 0; x < kRows; ++x) sum[x] += part[x] * own.gain[x];
     }
     uint8_t* out = parts_.data() + i * kRows;
@@ -190,19 +203,18 @@ uint32_t PrintPicture::partsAt(const PrintStore& store, const PrintStore::View& 
   return cells;
 }
 
-uint32_t PrintPicture::gainAt(size_t i, uint32_t revision, int64_t column, PrintLayer& y, uint64_t& lost) {
+uint32_t PrintPicture::gainAt(size_t i, uint32_t revision, double t0, double t1, PrintLayer& y, uint64_t& lost) {
   Shown& s = shown_[i];
   const RowGain *now = s.source.now.get(), *then = nullptr;
   if (!gainThen(s.source.then.get(), revision, then) || now == then) return 0;
   const float dim = s.gain[0];
-  const double node = nodeTicks(), t0 = static_cast<double>(column) * node;
   auto r = std::find_if(s.ratios.begin(), s.ratios.end(), [&](const Shown::Ratio& x) { return x.then == then; });
   if (r == s.ratios.end()) {
     s.ratios.push_back({then, nullptr, 0, 0, 0});
     r = std::prev(s.ratios.end());
     if (ratio_.still(now, then)) {
       r->table = std::make_unique<AlignedBuffer<float>>(kRows);
-      (void)ratio_.over(now, then, t0, t0 + node, r->table->data(), &r->lost);
+      (void)ratio_.over(now, then, t0, t1, r->table->data(), &r->lost);
       bounds(dim, r->table->data(), r->lo, r->hi);
     }
   }
@@ -213,7 +225,7 @@ uint32_t PrintPicture::gainAt(size_t i, uint32_t revision, int64_t column, Print
   }
   float* const mine = moved_.data() + i * kRows;
   uint64_t gone = 0;
-  const uint32_t cells = kRatioCells + ratio_.over(now, then, t0, t0 + node, mine, &gone);
+  const uint32_t cells = kRatioCells + ratio_.over(now, then, t0, t1, mine, &gone);
   lost |= gone;
   bounds(dim, mine, y.gainLo, y.gainHi);
   y.gain = mine;
@@ -258,7 +270,10 @@ PrintPicture::Change PrintPicture::sync(ui::TexturePool* pool, PrintStore& store
   // One column more on each side: the filter reads half a column past the edges.
   const int64_t n0 = std::max<int64_t>(0, static_cast<int64_t>(std::floor(span.from / node)) - 1);
   const int64_t n1 = std::max(n0, static_cast<int64_t>(std::ceil(span.to() / node)) + 1);
-  if (const size_t need = std::bit_ceil(static_cast<size_t>(std::max<int64_t>(n1 - n0 + kTile, 1024))); need > ring_.size()) ring_.assign(need, Column{});
+  if (const size_t need = std::bit_ceil(static_cast<size_t>(std::max<int64_t>(n1 - n0 + kTile, 1024))); need > ring_.size()) {
+    ring_.assign(need, Column{});
+    if (high_) heights_.assign(need * kRows, 0);
+  }
   if (pool != nullptr && pool->attached()) {
     if (pool_.get() != pool || texture_ == 0 || textureColumns_ != ring_.size()) {
       drop();
@@ -382,8 +397,11 @@ uint32_t PrintPicture::compose(const PrintStore& store, const PrintStore::View& 
     });
   }
   uint32_t cells = 0;
+  const double ticks = nodeTicks();
   for (uint64_t m = todo; m != 0; m &= m - 1) {
     const auto place = static_cast<size_t>(std::countr_zero(m));
+    const int64_t node = first + static_cast<int64_t>(place);
+    const double t0 = static_cast<double>(node) * ticks;
     uint32_t sounding = 0;
     for (size_t i = 0; i < count; ++i) {
       const uint8_t* p = levels_[i * kTile + place];
@@ -393,10 +411,9 @@ uint32_t PrintPicture::compose(const PrintStore& store, const PrintStore::View& 
       const bool old = outdated_[i * kTile + place] != 0;
       y = {p, s.gain, s.colour.data() + (old ? 4 * size_t{kRowGroups} : 0), s.steps, s.steps};
       if (s.source.now == nullptr && s.source.then == nullptr) continue;
-      const int64_t column = first + static_cast<int64_t>(place);
       uint64_t lost = 0;
-      if (const uint32_t parts = partsAt(store, view, i, column, y, lost); parts != 0) cells += parts;
-      else cells += gainAt(i, printedAt_[i * kTile + place], column, y, lost);
+      if (const uint32_t parts = partsAt(store, view, i, node, y, lost); parts != 0) cells += parts;
+      else cells += gainAt(i, printedAt_[i * kTile + place], t0, t0 + ticks, y, lost);
       if (lost == 0 || old) continue;
       if (s.patch != lost) {
         s.patch = lost;
@@ -406,11 +423,11 @@ uint32_t PrintPicture::compose(const PrintStore& store, const PrintStore::View& 
       y.colour = s.patched.data();
     }
     if (all_ == nullptr) {
-      cells += composeColumn(layers_.data(), sounding, texels_.data() + place * kRows) + kColumnCells;
+      at(node).high = high_;
+      cells += composeColumn(layers_.data(), sounding, texels_.data() + place * kRows, heightsAt(node)) + kColumnCells;
       continue;
     }
-    const int64_t node = first + static_cast<int64_t>(place);
-    const size_t line = (static_cast<size_t>(node) & (ring_.size() - 1)) * kRows;
+    const size_t line = slotOf(node) * kRows;
     cells += mixColumn(layers_.data(), sounding, mixLevels_.data() + line, mixColours_.data() + line) + kColumnCells;
     at(node).mixed = true;
     cells += light(node, place);
@@ -423,6 +440,7 @@ uint32_t PrintPicture::compose(const PrintStore& store, const PrintStore::View& 
 uint32_t PrintPicture::light(int64_t node, size_t place) {
   Column& c = at(node);
   c.lit = true;
+  c.high = high_;
   uint32_t cells = kLightCells;
   const float* gain = nullptr;
   if (c.sound != 0 && (gain = all_->still()) == nullptr) {
@@ -431,9 +449,65 @@ uint32_t PrintPicture::light(int64_t node, size_t place) {
     cells += all_->over(t0, t0 + ticks, moved);
     gain = moved;
   }
-  const size_t line = (static_cast<size_t>(node) & (ring_.size() - 1)) * kRows;
-  lightColumn(mixLevels_.data() + line, mixColours_.data() + line, gain, texels_.data() + place * kRows);
+  const size_t line = slotOf(node) * kRows;
+  lightColumn(mixLevels_.data() + line, mixColours_.data() + line, gain, texels_.data() + place * kRows, heightsAt(node));
   return cells;
+}
+
+double PrintPicture::front(PrintStore& store, double tick, double hold, uint16_t* sum, uint16_t* each) {
+  const size_t count = shown_.size();
+  std::fill_n(sum, kRows, uint16_t{0});
+  std::fill_n(each, count * kRows, uint16_t{0});
+  constexpr auto kColumn = static_cast<double>(PrintStore::kColumnTicks);
+  const auto c1 = static_cast<int64_t>(std::floor(tick / kColumn));
+  const int64_t c0 = std::max<int64_t>(0, static_cast<int64_t>(std::floor((tick - hold) / kColumn)));
+  if (c1 < 0 || count == 0) return -1.0;
+  layers_.resize(count);
+  scratch_.resize(2 * size_t{kRows});
+  frontMix_.resize(kRows);
+  if (moved_.size() < (count + 1) * kRows) moved_ = AlignedBuffer<float>((count + 1) * kRows);
+  const float* all = nullptr;
+  if (all_ != nullptr && (all = all_->still()) == nullptr) {
+    float* const moved = moved_.data() + count * kRows;
+    (void)all_->over(static_cast<double>(c1) * kColumn, static_cast<double>(c1 + 1) * kColumn, moved);
+    all = moved;
+  }
+  const auto high = [&](const PrintLayer* layers, uint32_t n, uint16_t* heights) {
+    if (all == nullptr) {
+      (void)composeColumn(layers, n, scratch_.data(), heights);
+      return;
+    }
+    (void)mixColumn(layers, n, frontMix_.data(), scratch_.data() + kRows);
+    lightColumn(frontMix_.data(), scratch_.data() + kRows, all, scratch_.data(), heights);
+  };
+  const PrintStore::View view = store.view(false);
+  uint32_t sounding = 0;
+  int64_t newest = -1;  // the end of the newest printed one of all sources
+  for (size_t i = 0; i < count; ++i) {
+    const Shown& s = shown_[i];
+    const uint8_t* levels = nullptr;
+    uint32_t printedAt = 0;
+    int64_t column = -1;  // the newest printed one up to c1 (the blocks come in order)
+    view.blocks(s.source.number, c0, c1 + 1, 0, [&](const PrintStore::Block& k) {
+      const int64_t wide = PrintStore::span(k.level);
+      for (int64_t p = std::min<int64_t>(int64_t{k.columns} - 1, (c1 - k.column) / wide); p >= 0 && k.column + (p + 1) * wide > c0; --p) {
+        const uint32_t r = k.revisions[static_cast<size_t>(p)].load(std::memory_order_acquire);
+        if (r == 0) continue;
+        newest = std::max(newest, k.column + (p + 1) * wide);
+        column = k.column + p * wide, printedAt = r, levels = k.cells ? k.levels + static_cast<size_t>(p) * kRows : nullptr;
+        return;
+      }
+    });
+    if (levels == nullptr) continue;
+    PrintLayer& y = layers_[sounding++];
+    y = {levels, s.gain, s.colour.data(), s.steps, s.steps};
+    uint64_t lost = 0;
+    if (s.source.now != nullptr || s.source.then != nullptr)
+      (void)gainAt(i, printedAt, static_cast<double>(column) * kColumn, static_cast<double>(column + 1) * kColumn, y, lost);
+    high(&y, 1, each + i * kRows);
+  }
+  if (sounding != 0) high(layers_.data(), sounding, sum);
+  return newest < 0 ? -1.0 : static_cast<double>(newest) * kColumn;
 }
 
 void PrintPicture::upload(int64_t first, uint64_t todo) {

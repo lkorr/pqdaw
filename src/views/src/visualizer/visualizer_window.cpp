@@ -232,6 +232,13 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
     legend_->onPick(t, false);
   };
   readout_->onEq = [this](doc::TrackId t) { drawOn(t, {}); };
+  turn().setHighlight(&readout_->tool(HighlightReadout::On::Song));
+  turn().setMode(ctx.viewPrefs().visualizerTurn, false);
+  turn().onMode = [this] {
+    applyTurn();
+    remember();
+  };
+  applyTurn();
   applyViews();
   docSub_ = ctx.subscribe([this](const doc::StoreEvent& e) {
     // (Another project's tracks may have the ids of this one's: what was picked means nothing there.)
@@ -254,6 +261,8 @@ VisualizerWindow::~VisualizerWindow() { closed(); }
 void VisualizerWindow::closed() {
   if (!std::exchange(open_, false)) return;
   eqSub_ = {}, handSub_ = {};
+  turn().onMode = nullptr;
+  turn().setEdited({});
   print_->setTool(nullptr);
   lines_->setTarget({});
   brush_->setTarget({});
@@ -301,6 +310,7 @@ void VisualizerWindow::applyViews() {
   print_->setVisible(printToggle_->on());
   tools_->setVisible(printToggle_->on());
   readout_->viewsChanged();
+  for (Toggle* t : turns_) t->setVisible(printToggle_->on());
   split_->invalidateArrange();
   invalidateArrange();
 }
@@ -328,6 +338,21 @@ void VisualizerWindow::addTools() {
   };
   tools_->onMode = [this](PlotMode) { applyTool(); };
   tools_->onEq = [this](Vec2 at) { openEqMenu(at); };
+  constexpr const char* kTurns[3][3] = {
+      {"flat", "Flat", "The spectrogram from above: time runs to the right, pitch upwards. You can only paint in this view."},
+      {"turned", "3D",
+       "The spectrogram as a landscape: its front edge is what sounds now, what came before runs away from it. Drag it to turn it; Alt and drag turns the "
+       "flat picture too."},
+      {"front", "Front", "The spectrum of what sounds now, from the front, with the EQ over it as its own panel shows it: drag its bands."}};
+  for (size_t i = 0; i < 3; ++i) {
+    turns_[i] = &add<Toggle>(kTurns[i][0], kTurns[i][1], ToggleStyle::Accent, i == 0);
+    turns_[i]->setInfo(kTurns[i][1], kTurns[i][2]);
+    turns_[i]->setFocusable(false);
+    turns_[i]->onToggle = [this, i](bool) {
+      turn().setMode(static_cast<TurnMode>(i));
+      applyTurn();  // (the one that is on stays on)
+    };
+  }
   tools_->onSettings = [this](ToolStrip::Phase p) {
     if (tools_->mode() == PlotMode::EqLine) lines_->settingsTurned(p);
     if (tools_->mode() == PlotMode::EqBrush) brush_->settingsTurned(p);
@@ -361,14 +386,37 @@ void VisualizerWindow::choose(const doc::PaintTarget& t) {
   chosen_.push_back(t);
 }
 
+void VisualizerWindow::applyTurn() {
+  for (size_t i = 0; i < 3; ++i) turns_[i]->setOn(static_cast<size_t>(turn().mode()) == i);
+  const bool turned = turn().mode() != TurnMode::Flat;
+  if (turned && tools_->mode() != PlotMode::Find) put_ = tools_->mode();
+  applyTool();
+  if (!turned && put_ != PlotMode::Find) tools_->setMode(std::exchange(put_, PlotMode::Find));  // (back in hand, if it can be)
+}
+
+void VisualizerWindow::takeLine() {
+  if (turn().mode() == TurnMode::Flat) tools_->setMode(PlotMode::EqLine);
+  else put_ = PlotMode::EqLine;  // (the EQ is in the front edge; the tool is there once it is flat)
+}
+
 void VisualizerWindow::applyTool() {
   const doc::PaintTarget t = target();
   const std::string refusal = t.track.valid() ? doc::paintRefusal(*ctx_.doc(), t) : on_.refusal;
   tools_->setEq(eqText(t, refusal));
-  tools_->setRefusal(refusal);
+  const bool turned = turn().mode() != TurnMode::Flat;
+  tools_->setRefusal(turned ? "You can only paint in the flat view: press Flat, and the tool you had is back in your hand. From here, drag the EQ's bands in the front edge." : refusal);
   const bool line = tools_->mode() == PlotMode::EqLine, brush = tools_->mode() == PlotMode::EqBrush;
-  lines_->setTarget(line ? t : doc::PaintTarget{});
+  lines_->setTarget(line || turned ? t : doc::PaintTarget{});
   brush_->setTarget(brush ? t : doc::PaintTarget{});
+  if (turned) {  // (what the pane had in hand stays drawn until it has faded, and nothing reaches it)
+    // Whose dynamic bands, and whether they come after what was printed: the EQ of the one source that is shown is in its print.
+    TurnView::Edited edited{t.track.valid() ? lines_.get() : nullptr, BandMotion::kMaster, on_.what != PaintedOn::What::One};
+    for (const VisualizerSource& s : port_.sources())
+      if (s.track == t.track) edited.source = s.source;
+    turn().setEdited(edited);
+    return;
+  }
+  turn().setEdited({});
   PlotTool* tool = line ? static_cast<PlotTool*>(lines_.get()) : brush ? brush_.get() : nullptr;
   if (tool != nullptr) tool->previewChanged = [this] { applySources(); };
   print_->setTool(tool);
@@ -433,7 +481,7 @@ void VisualizerWindow::openEqMenu(Vec2 at) {
   const auto pick = [this](const doc::PaintTarget& t) {
     choose(t);
     applyTool();
-    if (tools_->mode() == PlotMode::Find) tools_->setMode(PlotMode::EqLine);
+    if (tools_->mode() == PlotMode::Find) takeLine();
   };
   bool off = false;
   for (const doc::PaintEq& e : doc::paintEqs(*p, now.track)) {
@@ -472,8 +520,8 @@ void VisualizerWindow::settle() {
   if (!pick_.reveal(port_.sources(), soloed(), master ? doc::TrackId{} : wanted_)) return;
   master_ = master, wanted_ = {}, hovered_ = {};
   refresh();
-  tools_->setMode(PlotMode::EqLine);
-  if (tools_->mode() != PlotMode::EqLine) ctx_.setStatus("EQ Line: " + doc::paintRefusal(*ctx_.doc(), target()));  // (frozen: it was asked for, so it is said)
+  takeLine();
+  if (turn().mode() == TurnMode::Flat && tools_->mode() != PlotMode::EqLine) ctx_.setStatus("EQ Line: " + doc::paintRefusal(*ctx_.doc(), target()));  // (frozen: it was asked for, so it is said)
 }
 
 // Whether the port's list is still the one shown_ is of. If not, `changed` (refresh()) is on its way.
@@ -491,6 +539,7 @@ void VisualizerWindow::remember() {
   p.visualizerSplit = split_->position();
   p.visualizerStereo = stereoToggle_->on();
   p.visualizerSpectrogram = printToggle_->on();
+  p.visualizerTurn = turn().mode();
   p.visualizerResponse = stereo_->response();
   if (tools_->mode() != PlotMode::EqBrush)  // (the brush has its own in the strip)
     p.visualizerLineDb = static_cast<float>(tools_->settings().strength), p.visualizerLineWidth = static_cast<float>(tools_->settings().width);
@@ -542,7 +591,7 @@ std::vector<doc::TrackId> VisualizerWindow::soloed() const {
 void VisualizerWindow::changedElsewhere() {
   const doc::TrackId was = target().track;
   refresh();
-  if (on_.what != PaintedOn::What::One && target().track != was) tools_->setMode(PlotMode::Find);
+  if (on_.what != PaintedOn::What::One && target().track != was) put_ = PlotMode::Find, tools_->setMode(PlotMode::Find);  // (put_: turned, it would come back with Flat)
 }
 
 void VisualizerWindow::refresh() {
@@ -662,10 +711,25 @@ void VisualizerWindow::arrangeBody(LayoutPass& pass, const IRect& b) {
     pass.place(*t, {right, b.y + top + (row - h) / 2, w, h});
     right -= pass.px(3.0f);
   }
-  const int32_t x = b.x + m - pass.px(kPadX) / 2, w = std::max(0, right - x), h = legend_->heightFor(w);
+  // Flat | 3D | Front at the right of the tools; in a window too narrow for both (the tools need kMinW less the margins, and are not
+  // to break into another row for them) under the two above, beside the names, which mostly take a second row there anyway.
+  constexpr float kTurnW[3] = {40.0f, 32.0f, 46.0f}, kTurnGap = 3.0f, kTurnsW = kTurnW[0] + kTurnW[1] + kTurnW[2] + 2.0f * kTurnGap;
+  const int32_t whole = std::max(0, b.w - 2 * m), beside = std::max(0, whole - pass.px(kTurnsW + 9.0f));
+  const bool shows = tools_->visible();
+  const bool under = shows && (beside < pass.px(kMinW) - 2 * m || tools_->heightFor(beside, pass.scale()) > tools_->heightFor(whole, pass.scale()));
+  const int32_t x = b.x + m - pass.px(kPadX) / 2, w = std::max(0, right - x), h = std::max(legend_->heightFor(w), under ? 2 * row : 0);
   pass.place(*legend_, {x, b.y + top, w, h});
-  const int32_t wide = std::max(0, b.w - 2 * m), strip = tools_->visible() ? tools_->heightFor(wide, pass.scale()) : 0;
-  pass.place(*tools_, {b.x + m, b.y + top + h + gap / 2, wide, strip});
+  const int32_t toolY = b.y + top + h + gap / 2, wide = shows && !under ? beside : whole;
+  const int32_t strip = shows ? tools_->heightFor(wide, pass.scale()) : 0;
+  pass.place(*tools_, {b.x + m, toolY, wide, strip});
+  if (shows) {
+    const int32_t high = pass.px(18.0f), at = under ? b.y + top + row + (row - high) / 2 : toolY + (pass.px(ToolStrip::kH) - high) / 2;
+    int32_t end = b.right() - m;
+    for (size_t i = 3; i-- > 0; end -= pass.px(kTurnGap)) {
+      end -= pass.px(kTurnW[i]);
+      pass.place(*turns_[i], {end, at, pass.px(kTurnW[i]), high});
+    }
+  }
   const int32_t y = b.y + top + h + gap + strip;
   pass.place(*split_, {b.x + 1, y, std::max(0, b.w - 2), std::max(0, b.bottom() - 1 - y)});
   pass.place(*readout_, split_->rect());

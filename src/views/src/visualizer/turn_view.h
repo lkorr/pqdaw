@@ -1,0 +1,289 @@
+#pragma once
+
+// VS.10: the Visualizer's spectrogram seen from anywhere: one picture that turns, not a second one.
+//
+//        Flat                     3D                                Front
+//   ┌ from above ──┐       ┌ in between ─────┐            ┌ from the front ─┐
+//   │f ▒▓░  ▒▓░    │       │      ╱╲  older ╱│            │ dB  ╱╲   ●──╮    │
+//   │  ░▒▓▒░░▒▓▒   │  ⇄    │  now ╲ ╲╱╲ ╱╲╱ ╱ │     ⇄      │ ●──╯  ╲╱╲  ╲╱╲  │
+//   └──── time ────┘       └──── frequency ───┘           └── frequency ────┘
+//
+// While it is flat this view does not exist to anybody: it is hidden, nothing here is computed or rendered, and PrintPane draws
+// and takes the pointer as ever. Turned, it lies over the whole pane.
+//   picture     the terrain (pq/ui/terrain.h) is coloured by the spectrogram's own texture and stands as high as the same
+//               composition says (PrintPicture::heights): sources, EQ, preview, dimmed and outdated parts are all in it. From
+//               straight above it is the spectrogram pixel for pixel; what Flat has besides (rules, hatching, highlight, tools,
+//               the playhead) fades out over the first degrees, so neither leaving nor reaching Flat is seen.
+//   time        the box holds as much time as Flat shows: the depth's zoom is the same Ctrl + wheel, and turning changes what is
+//               seen, not how much. Its front edge is NOW: the playhead while playing, the start marker while stopped. What came
+//               before runs away from it and fades. While the way there goes on, the box slides from what Flat shows.
+//               Playing: nothing lies after now (it would stand in front of it). Stopped, with less song before the marker than the
+//               box holds (at bar 1: none): the box holds the first bars instead, and what comes after the marker lies in front of
+//               it, low and dim, so there is something to see. The same with a highlight after the marker (drawing one puts the
+//               marker at its beginning): the box reaches to its end.
+//   slices      a slice is S of the picture's columns, S the least with which the box fits into the terrain's 320 slots (longer
+//               ranges: coarser slices, like the spectrogram's own columns); it lies fixed on the song and takes the PEAK of its
+//               columns, so nothing flickers while it passes. One is uploaded when it changed, 2 KB.
+//   now         the front edge as finely as it was printed (10 ms at 120 BPM), not a slice: a wall with a line for each source in
+//               its colour. While playing it rises at once and falls in kFall.
+//   EQ          of the EQ that is painted on (EqLines: one for all that is shown), its response and its bands' nodes stand in the
+//               front edge, drawn and grabbed as in the EQ's own display (panel/eq_plot.h), dark-rimmed over the sources; what it
+//               does to them is in the picture already. The paint tools need the flat picture: the window switches them off.
+//   dynamic     bands (VS.11, BandMotion): the front edge as it is heard, pushed down: a sheet in the band's colour hangs from the
+//               level without it to the lit edge it is pushed to, the stronger the more it does, nothing at 0 dB. The dents run
+//               back with the history, in a coat of the same colour, as far as is known what the band did; where it is not, the
+//               picture stays as it was printed.
+//
+// Gestures. Turned: drag turns (kLimits), Shift or middle drag moves the camera, Alt + wheel zooms it; wheel, Ctrl + Alt + wheel
+// and Ctrl + wheel do to frequency and time what they do flat, Shift + wheel moves the start marker; a node: drag, Shift fine,
+// wheel Q, Alt + wheel stages, double-click 0 dB, right-click menu; double-click elsewhere: a new band. Flat: Alt + drag, with no
+// tool in hand, takes the picture and turns it. Let go of near Flat or Front it goes there.
+//
+// UI thread. Frames: while it turns, glides or the song plays; none at rest. Turning costs a new view for the GPU only.
+
+#include <array>
+#include <complex>
+#include <cstdint>
+#include <functional>
+#include <limits>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "band_motion.h"
+#include "eq_lines.h"
+#include "highlight_tool.h"
+#include "pointer_box.h"
+#include "pq/ui/controls.h"
+#include "pq/ui/terrain.h"
+#include "pq/views/view_context.h"
+#include "print_picture.h"
+#include "turn_pose.h"
+
+namespace pq::views::visualizer {
+
+class PrintPane;
+
+using TurnMode = VisualizerTurn;
+
+class TurnView final : public ui::Control {
+public:
+  static constexpr float kTurnSeconds = 0.4f, kGlideSeconds = 0.35f;
+  static constexpr float kFall = 0.12f;                    // seconds
+  static constexpr double kEqDb = 24.0;                    // the EQ's axis: ± this, 0 dB at half height
+  static constexpr float kEqSize = 1.7f;                   // logical px a unit of the EQ's display takes
+  static constexpr float kFacing = 0.3f;                   // from here on (the front edge's cosine to the viewer) its nodes can be taken
+  static constexpr uint32_t kMostCurves = 20;              // sources with a line of their own
+  static constexpr uint32_t kMaskCells = ui::kTerrainCols - kRows;
+  static constexpr uint32_t kCurvePoints = 512;
+
+  TurnView(ViewContext& ctx, VisualizerPort& port, PrintPane& pane, PrintPicture& picture);
+  ~TurnView() override;
+
+  // ---- which view ----
+  TurnMode mode() const noexcept { return mode_; }  // that it has, or is turning to (Turned: any angle between)
+  void setMode(TurnMode m, bool turning = true);
+  std::function<void()> onMode;                     // mode() is another one
+  bool on() const noexcept { return on_; }          // not flat, or on the way
+  bool covers() const noexcept { return on_ && away_ >= kVeil; }  // nothing of the flat pane is seen any more
+  const cam3d::Pose& pose() const noexcept { return orbit_.pose; }
+
+  // ---- what stands in the front edge ----
+  // The EQ that is edited: `lines` looks after its bands (null: none is shown). `source`: whose moves BandMotion is asked for.
+  // `together`: the EQ comes after the prints (the master's, a group's over its members), it is not in them.
+  struct Edited {
+    EqLines* lines = nullptr;
+    uint32_t source = BandMotion::kMaster;
+    bool together = false;
+    friend bool operator==(const Edited&, const Edited&) = default;
+  };
+  void setEdited(const Edited& e);
+  void setHighlight(const HighlightTool* t);  // its shape is lit
+  void setMotion(const BandMotion* m);        // VS.11
+
+  // ---- from the pane ----
+  // Alt + drag over the flat picture. True: taken.
+  bool pull(const ui::PointerEvent& e);
+  bool pulling() const noexcept { return pulled_; }
+  void wake();                           // something it shows is, or may be, another one
+  void sourcesChanged();
+  void printed(PrintPicture::Look look, double from = 0.0, double to = 0.0);  // PrintPane::follow while turned
+  bool cancel();                         // Esc: a drag of a node is taken back, one of the picture ends
+  bool key(const ui::KeyEvent& e);
+
+  void paint(ui::PaintContext& ctx) override;
+  bool onPointer(const ui::PointerEvent& e) override;
+  void onHoverChanged(bool hovered) override;
+  void onFocusChanged(bool) override {}
+  void onCaptureLost() override;
+  void onFrame(double now) override;
+  bool panBegin(ui::Vec2 pos) override;
+  void panBy(ui::Vec2 delta) override;
+  void panEnd() override { orbit_.end(); }
+  ui::Cursor cursorAt(ui::Vec2 p) const override;
+
+  // What dynamic bands make at one moment, for the terrain's coats, over the rows: how much (0 … 1), and which band does the most.
+  struct Coat {
+    std::array<float, kMaskCells> strong{};
+    std::array<uint8_t, kMaskCells> band{};
+  };
+  // Slice `n`: its heights, kRows of 0 … 1: its columns' peaks, pushed down; its coat. Returns what the dynamic bands did there
+  // (Moves::key).
+  uint32_t slice(int64_t n, float* heights, Coat& coat) const;
+
+  // ---- tests ----
+  // The song's stretch in the box, and now.
+  struct Window {
+    double t0 = 0.0, t1 = 0.0, now = 0.0;
+  };
+  const Window& window() const noexcept { return window_; }
+  const cam3d::Projector& projector() const noexcept { return view_; }
+  const turn::Across& across() const noexcept { return across_; }
+  const ui::Terrain& terrain() const noexcept { return terrain_; }
+  std::span<const ui::TerrainRow> rows() const noexcept { return rows_; }
+  std::span<const ui::TerrainRowLook> looks() const noexcept { return looks_; }
+  int64_t sliceColumns() const noexcept { return per_; }
+  const std::array<uint16_t, kRows>& nowHeights() const noexcept { return sum_; }
+  const std::array<float, kRows>& fallen() const noexcept { return held_; }  // … as drawn
+  std::optional<ui::Vec2> nodeOf(doc::DeviceId band) const;
+  ui::Vec2 place(double hz, double db) const noexcept;  // in the front edge, device px
+  uint64_t frames() const noexcept { return frames_; }
+
+private:
+  // awayOf: by then what the flat pane draws over the picture has faded (rules, tools, playhead), and its ruler and axis.
+  static constexpr float kOver = 0.07f, kVeil = 0.2f;
+  struct Slot {
+    int64_t slice = std::numeric_limits<int64_t>::min();
+    bool stale = true;
+    uint32_t moved = 0;        // what the dynamic bands did there, as a number (Moves::key)
+  };
+  struct Moves {
+    std::array<BandMove, doc::kMaxBandsPerChain> all;
+    size_t n = 0;
+    uint32_t key() const noexcept;  // the same for what looks the same (to 1/8 dB)
+  };
+  struct Node {
+    doc::DeviceId band;
+    uint32_t number = 0, type = 4;
+    ui::Rgba colour = 0;
+    ui::Vec2 at;       // device px
+    bool off = false, gains = true;
+  };
+
+  bool editable() const noexcept { return edited_.lines != nullptr; }  // the EQ that stands there; not while it fades, on the way to Flat
+  void leave();                // Flat → turned
+  void land();                 // … and back
+  void setModeNow(TurnMode m);
+  bool readTime(float dt);     // window_; true: it is another one, or still gliding
+  void lay();                  // window_ for the pose
+  double ticksPerSecond(double tick) const;
+  PrintPicture::Span span() const noexcept;
+  bool read(PrintPicture::Look look, double from = 0.0, double to = 0.0);  // the picture over the box; true: another one
+  bool prepare(ui::TexturePool* images);  // everything the terrain is drawn from; false: nothing to draw
+  void slices(int64_t first, int64_t last);
+  void readNow(float dt);      // the front edge
+  void readShape();            // the lit patch
+  void readEq();               // curve_, bands_
+  void placeNodes();
+  bool movesAt(double tick, Moves& out) const;       // the dynamic bands' there; false: none, or none is known
+  // `m` at `tick`: over kRows what they make together, dB; coat: with theirs over it. False: nothing.
+  bool pushOf(const Moves& m, double tick, float* db, Coat* coat) const;
+  void cover(Coat& c, uint32_t band, const float* power) const noexcept;
+  void mark(const Coat& c, const bool* lit, float* cells) const noexcept;
+  float facing() const noexcept { return view_.R[8]; }
+  void paintLabels(ui::PaintContext& ctx, float alpha);
+  void paintEq(ui::PaintContext& ctx, float alpha);
+  void readPointer();
+  const Node* nodeAt(ui::Vec2 p) const noexcept;
+  const doc::PaintBand* band(doc::DeviceId id) const noexcept;
+  bool wheelNode(const ui::PointerEvent& e);
+  void dragNode(const ui::PointerEvent& e);
+  bool addAt(ui::Vec2 p);  // false: that is not on the front edge
+  void openMenu(const Node& n, ui::Vec2 at);
+  void run(const doc::ops::EditResult& r, const char* label);
+  void changed() { markDirty(); }
+
+  ViewContext& ctx_;
+  VisualizerPort& port_;
+  PrintPane& pane_;
+  PrintPicture& picture_;
+  cam3d::Orbit orbit_;
+  TurnMode mode_ = TurnMode::Flat;
+  bool on_ = false, pulled_ = false, armed_ = false, turning_ = false;
+  bool missed_ = false;  // a frame was wanted while nobody saw it (minimised): paint() asks again
+  ui::Vec2 press_{}, panFrom_{};
+  float away_ = 0.0f, front_ = 0.0f;  // awayOf, frontOf the pose
+  double last_ = 0.0;                 // the frame before
+  uint64_t frames_ = 0;
+
+  // time
+  Window window_;                     // as drawn
+  double now_ = 0.0, flatTicks_ = 0.0, end_ = 0.0;  // now; how much Flat shows; the box' end once turned
+  double slip_ = 0.0;                 // the box is this far from there, gliding
+  float slipWay_ = 1.0f, after_ = 1.0f;  // … ; how much is seen of what lies after now
+  float dip_ = 1.0f;                  // the light while it goes to another place of the song
+  bool playing_ = false, timed_ = false;
+  double printedTo_ = -1.0;           // while playing nothing is there after it
+
+  // the terrain
+  ui::Terrain terrain_;
+  std::array<Slot, ui::kTerrainSlots> slots_;
+  int64_t per_ = 0;                   // columns a slice
+  double column_ = 0.0;               // ticks each
+  std::vector<float> batch_;
+  std::vector<ui::TerrainRow> rows_;
+  std::vector<ui::TerrainRowLook> looks_;
+  std::vector<ui::TerrainCurve> curves_;
+  uint32_t frontRow_ = 0;
+  bool wall_ = false;                 // now is in the box
+  cam3d::Projector view_;
+  turn::Across across_;
+  std::array<float, kRows> perDb_;    // height a dB makes up at each row
+
+  // now
+  std::array<uint16_t, kRows> sum_{};
+  std::vector<uint16_t> each_, read_;
+  std::vector<float> cells_;          // the lines' heights by the mask's cells
+  std::array<float, kRows> held_{};   // … as they fall
+  std::vector<float> heldEach_;
+  std::vector<uint32_t> heldOf_;      // whose they are
+  float waited_ = 0.0f;               // seconds since they fell last
+  std::array<float, kRows> without_{};  // the level without the dynamic bands
+  bool pushed_ = false;
+  double nowAt_ = -1.0;               // the tick they were read at
+  bool nowStale_ = true;
+  std::vector<uint32_t> curveOf_;     // which sources have a line, by place
+
+  // the lit patch
+  const HighlightTool* highlight_ = nullptr;
+  HighlightShape shape_;
+
+  // the EQ
+  Edited edited_;
+  const BandMotion* motion_ = nullptr;
+  uint64_t motionStamp_ = 0;
+  std::optional<doc::PaintEq> eq_;    // as curve_ has it
+  double eqTick_ = 0.0, eqRow0_ = 0.0, eqRow1_ = 0.0;
+  bool eqMoves_ = false;              // a band has lanes
+  bool stands_ = false;               // there is an EQ in the front edge, or there can be
+  std::vector<double> hz_;
+  std::vector<std::complex<double>> whole_, one_;
+  std::vector<double> curveRow_;
+  std::vector<float> total_;          // dB at hz_
+  std::vector<std::vector<float>> bandDb_;
+  std::vector<Node> nodes_;
+  doc::DeviceId hover_, dragged_;
+  ui::Vec2 dragFrom_{}, dragPress_{};
+  bool resting_ = false;  // it has not left the press yet (EqLines::kSlip)
+  double dragQ_ = 0.0;
+  uint64_t wheelKey_ = 0;
+  doc::DeviceId wheeled_;
+  double wheelQ_ = 0.0;
+  std::optional<ui::Vec2> pointer_;
+  std::vector<PointerLine> pointed_;
+  std::vector<ui::Vec2> pts_, base_, dev_;
+  std::vector<ui::Rgba> cols_;
+  std::vector<uint32_t> idx_;
+};
+
+}  // namespace pq::views::visualizer

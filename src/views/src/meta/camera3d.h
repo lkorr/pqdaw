@@ -12,6 +12,8 @@
 //   drags     Left: orbit (yaw / pitch, 0.4 °/px), Shift: pan, Ctrl: roll; the wheel zooms (0.3 … 4); releasing near
 //             a canonical view (within 5° flat, or pitch past 84°) eases into it (50 ms); a double-click snaps to the
 //             nearest named view (or the 3D view from one); the face's chips snap to each named view.
+//   turnTo    (VS.10) the way to a pose in a given time instead: every angle covers the same share of its way at every moment,
+//             slow at both ends. Limits keep a view that must not be seen from behind or below from being dragged there.
 
 #include <algorithm>
 #include <cmath>
@@ -77,29 +79,47 @@ struct Projector {
 // An angle in degrees into [-180, 180) (yaw and roll turn all the way round).
 inline float wrap180(float a) noexcept { return a - 360.0f * std::floor((a + 180.0f) / 360.0f); }
 
+// How far a drag turns (a yaw range of 360° or more: round and round).
+struct Limits {
+  float yaw0 = -180.0f, yaw1 = 180.0f, pitch0 = -90.0f, pitch1 = 90.0f;
+};
+
 // The camera's motion: drags, the wheel, snaps (eased). Times in seconds.
 class Orbit {
 public:
   enum class Drag { None, Orbit, Pan, Roll };
   Pose pose;
+  Limits limits;
   bool snapping() const noexcept { return snap_; }
   const Pose& target() const noexcept { return target_; }  // where a snap eases to
   bool dragging() const noexcept { return drag_ != Drag::None; }
   // A named view: the angles and the default framing (zoom 1, no pan).
   void snapTo(float yaw, float pitch, float roll = 0.0f) noexcept {
     snap_ = true;
+    seconds_ = 0.0f;
     target_ = {yaw, pitch, roll, 1.0f, 0.0f, 0.0f};
   }
   // The release snap: only the angles (the zoom and pan the user set stay).
   void snapAngles(float yaw, float pitch, float roll = 0.0f) noexcept {
     snap_ = true;
+    seconds_ = 0.0f;
     target_ = {yaw, pitch, roll, pose.zoom, pose.panX, pose.panY};
   }
-  void stopSnap() noexcept { snap_ = false; }
+  void turnTo(const Pose& target, float seconds) noexcept {
+    snap_ = true;
+    from_ = pose;
+    target_ = target;
+    way_ = 0.0f;
+    seconds_ = std::max(seconds, 1e-3f);
+  }
+  void stopSnap() noexcept {
+    snap_ = false;
+    seconds_ = 0.0f;
+  }
   void begin(Drag d, ui::Vec2 at) noexcept {
     drag_ = d;
     last_ = at;
-    snap_ = false;
+    stopSnap();
   }
   // `w`, `h`: the plot's size in the pointer's units (pan moves one half-width per half-width dragged).
   void move(ui::Vec2 at, float w, float h) noexcept {
@@ -107,8 +127,9 @@ public:
     last_ = at;
     switch (drag_) {
       case Drag::Orbit:
-        pose.yaw = wrap180(pose.yaw + dx * 0.4f);  // round and round (pitch stops at the poles)
-        pose.pitch = std::clamp(pose.pitch + dy * 0.4f, -90.0f, 90.0f);
+        pose.yaw = limits.yaw1 - limits.yaw0 >= 360.0f ? wrap180(pose.yaw + dx * 0.4f)  // round and round (pitch stops at the poles)
+                                                       : std::clamp(pose.yaw + dx * 0.4f, limits.yaw0, limits.yaw1);
+        pose.pitch = std::clamp(pose.pitch + dy * 0.4f, limits.pitch0, limits.pitch1);
         break;
       case Drag::Pan:
         pose.panX = std::clamp(pose.panX + dx / std::max(1.0f, 0.5f * w), -1.5f, 1.5f);
@@ -130,7 +151,7 @@ public:
   }
   void wheel(float notches) noexcept {
     pose.zoom = std::clamp(pose.zoom * std::exp(notches * 0.12f), 0.3f, 4.0f);
-    snap_ = false;
+    stopSnap();
   }
   // Double-click: the nearest of the named views (yaw / pitch distance); from that view, the last one (3D).
   void snapNearest(const NamedView* views, int n) noexcept {
@@ -146,6 +167,18 @@ public:
   // Advances an eased snap by dt; true while it moves.
   bool tick(float dt) noexcept {
     if (!snap_) return false;
+    if (seconds_ > 0.0f) {
+      way_ = std::min(1.0f, way_ + std::clamp(dt, 0.0f, 0.1f) / seconds_);
+      const float s = way_ * way_ * (3.0f - 2.0f * way_);
+      const auto at = [s](float a, float b) { return a + (b - a) * s; };
+      pose = {at(from_.yaw, target_.yaw),   at(from_.pitch, target_.pitch), at(from_.roll, target_.roll),
+              at(from_.zoom, target_.zoom), at(from_.panX, target_.panX),   at(from_.panY, target_.panY)};
+      if (way_ >= 1.0f) {
+        pose = target_;
+        stopSnap();
+      }
+      return true;
+    }
     const float a = 1.0f - std::exp(-std::clamp(dt, 0.0f, 0.1f) / 0.05f);
     pose.yaw = wrap180(pose.yaw + wrap180(target_.yaw - pose.yaw) * a);  // the short way round
     pose.pitch += (target_.pitch - pose.pitch) * a;
@@ -167,6 +200,8 @@ private:
   ui::Vec2 last_{};
   bool snap_ = false;
   Pose target_;
+  Pose from_;                          // turnTo's way: from here, this far, in this time (0: a snap)
+  float way_ = 0.0f, seconds_ = 0.0f;
 };
 
 // The view a snap chip names is the one shown (or the one a snap is easing to): its angles within half a degree.

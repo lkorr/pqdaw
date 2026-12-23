@@ -34,8 +34,10 @@ struct Renderer::TerrainGpu {
     std::array<uint64_t, kMaxFramesInFlight> retireAfter{};  // (a replaced one: freed as a destroyed texture is)
   };
   struct Pass {
-    TerrainPass d;  // (its rows are the vector's)
+    TerrainPass d;  // (its rows, looks and curves are the vectors')
     std::vector<TerrainRow> rows;
+    std::vector<TerrainRowLook> looks;
+    std::vector<TerrainCurve> curves;
     uint32_t which = 0;  // the target
   };
   struct Slot {

@@ -55,6 +55,7 @@
 #include <vector>
 
 #include "elements_internal.h"
+#include "eq_plot.h"
 #include "pq/document/edit_modules.h"
 #include "pq/document/modules_eq.h"
 #include "pq/document/lanes.h"
@@ -73,11 +74,6 @@ using ui::Vec2;
 namespace {
 
 // ---- the axis ------------------------------------------------------------------------------------------------------
-constexpr double kAxisHz = doc::kBandAxisHz, kTopHz = doc::kBandMaxHz;
-const double kAxisSpan = std::log1p(kTopHz / kAxisHz);
-double tOfHz(double hz) noexcept { return std::log1p(std::max(hz, 0.0) / kAxisHz) / kAxisSpan; }
-double hzOfT(double t) noexcept { return kAxisHz * std::expm1(std::clamp(t, 0.0, 1.0) * kAxisSpan); }
-
 // The frequencies every display evaluates at: kPoints uniform in x (one shared evaluation per group: GroupResponses).
 constexpr uint32_t kPoints = 768;
 constexpr uint64_t kGridKey = kPoints;
@@ -89,31 +85,6 @@ const std::vector<double>& grid() {
     return v;
   }();
   return g;
-}
-
-constexpr std::array<std::string_view, 8> kCodes = {"LP", "HP", "BP", "NO", "PK", "LS", "HS", "AP"};
-Rgba bandColour(uint32_t i) noexcept { return ui::signal_theme::kBands[i % std::size(ui::signal_theme::kBands)]; }
-
-// A filter type's glyph in `r` (a 14 × 9 design box).
-void typeGlyph(ui::FacePainter& p, const Rect& r, uint32_t type, float thick, Rgba col) {
-  struct G {
-    uint32_t n;
-    Vec2 pt[6];
-  };
-  static constexpr G kG[8] = {
-      {5, {{0, 3}, {7, 3}, {10, 3.6f}, {12, 6}, {14, 9}}},            // Low Pass
-      {5, {{0, 9}, {2, 6}, {4, 3.6f}, {7, 3}, {14, 3}}},              // High Pass
-      {6, {{0, 9}, {3, 7}, {6, 2.5f}, {8, 2.5f}, {11, 7}, {14, 9}}},  // BP
-      {6, {{0, 3}, {5, 3}, {6.5f, 8.5f}, {7.5f, 8.5f}, {9, 3}, {14, 3}}},  // NO
-      {6, {{0, 6}, {4, 6}, {6, 2}, {8, 2}, {10, 6}, {14, 6}}},        // PK (Bell)
-      {4, {{0, 2}, {4, 2}, {10, 6}, {14, 6}}},                        // LS
-      {4, {{0, 6}, {4, 6}, {10, 2}, {14, 2}}},                        // HS
-      {6, {{0, 4.5f}, {5, 4.5f}, {7, 2}, {9, 7}, {11, 4.5f}, {14, 4.5f}}},  // AP
-  };
-  const G& g = kG[std::min<uint32_t>(type, 7)];
-  Vec2 pts[6];
-  for (uint32_t i = 0; i < g.n; ++i) pts[i] = {r.x0 + g.pt[i].x / 14.0f * r.width(), r.y0 + g.pt[i].y / 9.0f * r.height()};
-  p.polyline({pts, g.n}, thick, col);
 }
 
 // ---- what a display shows, from the document ------------------------------------------------------------------------
@@ -381,60 +352,11 @@ void derivePhase(const GroupResponses::Curve* c, bool unwrap, const Derived* tau
   }
 }
 
-std::string fmt(const char* f, double v) {
-  char b[48];
-  std::snprintf(b, sizeof b, f, v);
-  return b;
-}
-
 // The knob position of `b` that gives `units` (a value block's curve: Hz, dB through its output conversion, Q).
 double positionOf(PanelTarget& t, const doc::Binding& b, double units) {
   const BoundInfo& i = t.info(b);
   if (!i.valid) return t.position(b);
   return std::clamp(dsp::curvePosition(i.curve, dsp::curveOutput(i.curve, units), t.position(b)), 0.0, 1.0);
-}
-
-// The vertical frequency rules (Hz; major: decades) and the labels, in placement priority.
-constexpr double kRules[] = {10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000};
-struct FreqLabel {
-  double hz;
-  std::string_view text;
-};
-constexpr FreqLabel kLabels[] = {{0, "0"},     {20000, "20k"}, {100, "100"}, {1000, "1k"}, {10000, "10k"}, {20, "20"},
-                                 {50, "50"},   {200, "200"},   {500, "500"}, {2000, "2k"}, {5000, "5k"}};
-
-// An area's backdrop, frequency rules and labels (y0 … y1 of the element; `rules`: false for a closed area's bar).
-void paintPlate(ui::FacePainter& p, const ui::Theme& th, float w, float y0, float y1, bool rules = true) {
-  const float h = y1 - y0;
-  p.roundedRect({0.0f, y0, w, y1}, 4.0f, th.device.display);
-  if (!rules) return;
-  // A faint teal rise from the bottom.
-  const Vec2 haze[2] = {{0.0f, y0 + h * 0.45f}, {w, y0 + h * 0.45f}};
-  p.fillUnder(haze, y1, ui::withAlpha(th.device.response, 0), ui::mulAlpha(th.device.response, 0.07f));
-  for (const double f : kRules) {
-    const float x = static_cast<float>(tOfHz(f)) * w;
-    const bool major = f == 100 || f == 1000 || f == 10000;
-    p.line({x, y0}, {x, y1}, major ? 0.9f : 0.6f, major ? ui::mulAlpha(th.device.responseGrid, 2.0f) : th.device.responseGrid);
-  }
-}
-
-void paintFreqLabels(ui::FacePainter& p, const ui::Theme& th, float w, float y, float px) {
-  float placed[std::size(kLabels)][2];
-  size_t n = 0;
-  for (const FreqLabel& l : kLabels) {
-    const float tw = 0.56f * px * static_cast<float>(l.text.size());
-    float x = static_cast<float>(tOfHz(l.hz)) * w, x0 = x - tw * 0.5f, align = 0.5f;
-    if (l.hz == 0) x = 3.0f, x0 = 3.0f, align = 0.0f;
-    else if (l.hz >= kTopHz) x = w - 3.0f, x0 = w - 3.0f - tw, align = 1.0f;
-    const float x1 = x0 + tw;
-    bool free = x0 >= 1.0f && x1 <= w - 1.0f;
-    for (size_t k = 0; free && k < n; ++k) free = x1 + 5.0f < placed[k][0] || x0 > placed[k][1] + 5.0f;
-    if (!free) continue;
-    placed[n][0] = x0;
-    placed[n][1] = x1;
-    ++n;
-    p.textAligned({x, y}, l.text, px, th.device.displayText, align);
-  }
 }
 
 // A small chip (a toggle / chooser drawn on a display): on → tinted.
@@ -941,7 +863,7 @@ private:
     return {x, yOf(0.0)};
   }
   int32_t nodeAt(Vec2 l, float pxPerUnit) const {
-    const float r = std::max(7.0f, 9.0f / std::max(pxPerUnit, 0.1f));
+    const float r = nodeReach(pxPerUnit);
     int32_t best = -1;
     float bestD = r * r;
     const auto& v = shown_.bands[shown_.active];
@@ -1039,12 +961,8 @@ private:
       busy_ = false;
     }
     // dB rules.
-    const double step = zoom_ <= 6.0 ? 2.0 : zoom_ <= 12.0 ? 3.0 : zoom_ <= 24.0 ? 6.0 : 12.0;
-    for (double db = -zoom_; db <= zoom_ + 1e-9; db += step) {
-      const float y = yOf(db);
-      const bool zero = std::fabs(db) < 1e-9;
-      p.line({0.0f, y}, {w, y}, zero ? 0.9f : 0.6f, zero ? ui::mulAlpha(th.device.responseGrid, 2.6f) : th.device.responseGrid);
-    }
+    const auto y = [this](double db) { return yOf(db); };
+    paintDbRules(p, th, w, zoom_, y);
     const float y0 = yOf(0.0);
     // The inactive chain's total, translucent behind.
     if (shown_.split()) {
@@ -1060,51 +978,31 @@ private:
       for (size_t i = 0; i < bands.size() && i < band_.size(); ++i) {
         const Derived& d = band_[i];
         if (!d.valid() || bands[i]->off) continue;
-        uint32_t a = 0, b = kPoints;
-        // Only the span where the band does something, its line fading out toward 0 dB (its tails would show as
-        // lines along 0 dB under the total).
-        while (a < kPoints && std::fabs(d.v[a]) < 0.05f) ++a;
-        while (b > a && std::fabs(d.v[b - 1]) < 0.05f) --b;
-        if (b <= a) continue;
-        a = a > 0 ? a - 1 : 0;
-        b = std::min(kPoints, b + 1);
+        uint32_t a = 0, b = 0;
+        if (!bandSpan(d.v, a, b)) continue;
         curvePoints(d.v, a, b, pts_);
         const Rgba c = bandColour(bands[i]->index);
         const bool sel = bands[i]->group == t.selectedGroup();
-        p.fillUnder(pts_, y0, ui::mulAlpha(c, sel ? 0.30f : 0.18f), ui::mulAlpha(c, 0.03f));
-        const ui::FaceTransform& ft = p.transform();
-        dev_.resize(pts_.size());
-        cols_.resize(pts_.size());
-        for (size_t k = 0; k < pts_.size(); ++k) {
-          dev_[k] = ft.map(pts_[k]);
-          cols_[k] = ui::mulAlpha(c, (sel ? 0.85f : 0.5f) * std::clamp(std::fabs(d.v[a + k]) / 1.5f, 0.0f, 1.0f));
-        }
-        p.gradientLineDevice(dev_, cols_, std::max(0.75f, 0.9f * ft.scale));  // (through the painter: its ghost / tint)
+        p.fillUnder(pts_, y0, ui::mulAlpha(c, bandFill(sel)), ui::mulAlpha(c, kBandFill0));
+        paintBandLine(p, pts_, std::span<const float>(d.v).subspan(a), c, sel, dev_, cols_);
       }
     // The total.
     const Derived& tot = total_[shown_.active];
     if (tot.valid()) {
       curvePoints(tot.v, 0, kPoints, pts_);
       const Rgba m = th.device.response;
-      p.fillUnder(pts_, y0, ui::mulAlpha(m, 0.16f), ui::mulAlpha(m, 0.02f));
+      p.fillUnder(pts_, y0, ui::mulAlpha(m, kTotalFill), ui::mulAlpha(m, kTotalFill0));
       if (tot.kind == graph::ResponseKind::Approximate) {
         p.dashed(pts_, 1.5f, 4.0f, 3.0f, m);
       } else {
-        // WF.2: series — the 768 points are two per device px at 1×: a column per px instead (a third of the vertices
-        // of the three ribbons, re-made on every analyser frame), a spline where a wide element spreads them out.
-        p.series(pts_, 6.0f, ui::mulAlpha(m, 0.06f));
-        p.series(pts_, 3.2f, ui::mulAlpha(m, 0.14f));
-        p.series(pts_, 1.5f, m);
+        paintTotalLine(p, pts_, m);
       }
     } else {
       p.text({w * 0.5f, A.y0 + 12.0f}, "no curve", 6.5f, th.device.displayText);
     }
     paintNodes(p, th, t);
     // dB labels on the right, frequency labels along the bottom.
-    for (double db = -zoom_ + step; db < zoom_ - 1e-9; db += step) {
-      if (std::fmod(std::fabs(db), 2.0 * step) > 1e-9 && std::fabs(db) > 1e-9) continue;
-      p.textAligned({w - 3.0f, yOf(db) - 3.0f}, db > 0 ? fmt("+%.0f", db) : fmt("%.0f", db), 6.0f, th.device.displayText, 1.0f);
-    }
+    paintDbLabels(p, th, w, zoom_, y);
     paintFreqLabels(p, th, w, A.y1 - 5.5f, 5.8f);
     paintReadout(p, th, t);
     // The chips.
@@ -1369,17 +1267,8 @@ private:
       // or a ring when the host has no live range.
       paintModulation(p, th, t, b, c);
       if (!b.off) paintLanes(p, th, t, b, c, col);
-      if (!b.off) {
-        p.beginGlow();
-        p.glow(c, sel || hot ? 12.0f : 9.0f, ui::mulAlpha(col, sel || hot ? 0.45f : 0.3f));
-        p.endGlow();
-      }
-      if (sel) p.ring(c, 7.2f, 1.3f, th.device.bandSelected);
-      else if (hot) p.ring(c, 7.2f, 1.0f, ui::mulAlpha(th.device.bandSelected, 0.55f));
-      p.disc(c, 5.4f, th.device.display);
-      if (b.off) p.ring(c, 4.2f, 1.2f, col);
-      else p.disc(c, 4.4f, col);
-      p.text(c, std::to_string(i + 1), 4.8f, b.off ? col : th.device.bandText);
+      if (!b.off) paintNodeGlow(p, c, col, sel || hot);
+      paintNode(p, th, c, col, i + 1, b.off, sel, hot);
     }
   }
   // LV.1 (ValueElement::paintLanes on a node): the lanes of a band whose Frequency / Gain is lane-plural — a tick each
@@ -1448,17 +1337,8 @@ private:
     if (i < 0 || static_cast<size_t>(i) >= shown_.bands[shown_.active].size()) return;
     const BandRef& b = band(i);
     const Rgba col = b.off ? th.device.bandOff : bandColour(b.index);
-    std::string s = fmt(b.hz >= 1000.0 ? "%.2f kHz" : "%.0f Hz", b.hz >= 1000.0 ? b.hz / 1000.0 : b.hz);
-    if (b.hasGain()) s += "   " + fmt("%+.1f dB", b.db);
-    if (b.q.bound()) s += "   Q " + t.format(b.q, t.position(b.q));
-    if (b.hasStages() && b.stagesV > 1) s += "   \xC3\x97" + std::to_string(b.stagesV);
-    if (b.off) s += "   off";
-    const float x = 27.0f, y = area_[kMag].y0 + 8.0f;
-    if (b.type.bound()) {
-      typeGlyph(p, {x, y - 3.0f, x + 10.0f, y + 3.4f}, b.typeV, 0.9f, col);
-      p.textAligned({x + 13.0f, y}, kCodes[b.typeV], 5.8f, col, 0.0f);
-    }
-    p.textAligned({x + (b.type.bound() ? 26.0f : 0.0f), y}, s, 5.8f, ui::lerp(col, th.device.bandSelected, 0.5f), 0.0f);
+    paintBandText(p, th, {27.0f, area_[kMag].y0 + 8.0f},
+                  {b.hz, b.db, b.hasGain(), b.type.bound(), b.off, b.q.bound() ? t.format(b.q, t.position(b.q)) : std::string(), b.typeV, b.hasStages() ? b.stagesV : 1u}, col);
   }
 
   // ---- gestures ----
@@ -1467,8 +1347,7 @@ private:
     if (drag_.band < 0 || static_cast<size_t>(drag_.band) >= shown_.bands[shown_.active].size()) return;
     const BandRef& b = band(drag_.band);
     const float fine = (e.mods & ui::mod::kShift) != 0 ? 0.1f : 1.0f;
-    const float k = fine / std::max(e.pxPerUnit, 0.01f);
-    const Vec2 l{drag_.startLocal.x + (e.device.x - drag_.startDev.x) * k, drag_.startLocal.y + (e.device.y - drag_.startDev.y) * k};
+    const Vec2 l = draggedTo(drag_.startLocal, drag_.startDev, e.device, e.mods, e.pxPerUnit);
     const double hz = std::clamp(hzOfT(std::clamp(l.x / desc_.w, 0.0f, 1.0f)), 0.0, kTopHz);
     t.setPosition(b.freq, positionOf(t, b.freq, hz));
     if (b.hasGain()) {
@@ -1526,41 +1405,10 @@ private:
     const doc::DeviceId g = b.group;
     PanelTarget* target = &t;
     auto run = [target](PanelTarget::EditBuilder f) { return [target, f = std::move(f)] { (void)target->run(f); }; };
-    std::vector<ui::MenuItem> menu;
-    if (b.type.bound()) {
-      std::vector<ui::MenuItem> types;
-      const std::vector<std::string> names = splitItems(doc::kBandTypeItems);
-      for (uint32_t k = 0; k < names.size(); ++k) {
-        ui::MenuItem m = ui::MenuItem::item(names[k], run([g, k](const doc::Project& p, doc::IdSource&) { return doc::ops::setBandType(p, g, k); }));
-        m.checked = k == b.typeV;
-        types.push_back(std::move(m));
-      }
-      menu.push_back(ui::MenuItem::sub("Type", std::move(types)));
-    }
-    if (b.hasStages()) {
-      std::vector<ui::MenuItem> stages;
-      for (const uint32_t s : {1u, 2u, 3u, 4u, 6u, 8u, 12u, 16u, 24u, 32u, 48u, 64u}) {
-        ui::MenuItem m = ui::MenuItem::item(std::to_string(s) + (s == 1 ? " stage" : " stages"),
-                                            run([g, s](const doc::Project& p, doc::IdSource&) { return doc::ops::setBandStages(p, g, s); }));
-        m.checked = s == b.stagesV;
-        stages.push_back(std::move(m));
-      }
-      menu.push_back(ui::MenuItem::sub("Stages", std::move(stages)));
-    }
-    const bool off = b.off, solo = b.solo;
-    ui::MenuItem bypass = ui::MenuItem::item("Bypass", run([g, off](const doc::Project& p, doc::IdSource&) { return doc::ops::setBandBypass(p, g, !off); }));
-    bypass.checked = off;
-    menu.push_back(std::move(bypass));
-    if (shown_.eq) {
-      ui::MenuItem so = ui::MenuItem::item("Solo", run([g, solo](const doc::Project& p, doc::IdSource&) { return doc::ops::setBandSolo(p, g, !solo); }));
-      so.checked = solo;
-      menu.push_back(std::move(so));
-      menu.push_back(ui::MenuItem::sep());
-      menu.push_back(ui::MenuItem::item("Delete", [target, g] {
-        target->selectGroup({});
-        (void)target->run([g](const doc::Project& p, doc::IdSource& ids) { return doc::ops::removeBand(p, ids, g); });
-      }, "Del"));
-    }
+    std::vector<ui::MenuItem> menu = bandMenu({g, b.type.bound(), b.hasStages(), b.off, b.solo, shown_.eq, b.typeV, b.stagesV}, run, [target, g] {
+      target->selectGroup({});
+      (void)target->run([g](const doc::Project& p, doc::IdSource& ids) { return doc::ops::removeBand(p, ids, g); });
+    });
     (void)ui::openContextMenu(*host, e.device, std::move(menu));
   }
 

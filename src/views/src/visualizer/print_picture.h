@@ -22,6 +22,9 @@
 //              EQ, over a group's members the group's): setAll(). It is applied once per column, not once per source, and while
 //              there is one the ring keeps every column's mix (mixColumn: 6 bytes a cell, about 9 MB for a wide window), so a
 //              drag of it only lights columns again: as cheap with 16 sources as with one.
+//   heights (VS.10)   while keepHeights() is on, how high the terrain of the turned view stands at every row of a column
+//              (composeColumn's), kept beside the texture: the same composition, one more number of it. front() makes one moment as
+//              finely as it was printed, all together and each source alone.
 //   while playing   sync() follows only the stretch given to it (what the writer can have reached since the last look);
 //              a look at everything in view, which also tells the store what is on screen, comes every kFullLook seconds.
 //
@@ -106,6 +109,22 @@ public:
   void outdated(const Span& span, F&& f) const {
     stretches(span, [&](int64_t n) { return !ring_.empty() && at(n).node == n && at(n).outdated; }, f);
   }
+  // ---- VS.10: the turned view ----
+  // From now on heights() of what is composed. What was composed without them is composed again as after an edit.
+  void keepHeights(bool on);
+  // Of column `node` (columnTicks() each), kRows of them, 0 … 65535; null: not composed yet.
+  const uint16_t* heights(int64_t node) const noexcept {
+    return !ring_.empty() && at(node).node == node && at(node).high ? heights_.data() + slotOf(node) * kRows : nullptr;
+  }
+  double columnTicks() const noexcept { return level_ < 0 ? 0.0 : nodeTicks(); }
+  ui::TextureId texture() const noexcept { return texture_; }
+  uint32_t lines() const noexcept { return static_cast<uint32_t>(ring_.size()); }  // of the texture's ring, without its two spare ones
+  size_t sources() const noexcept { return shown_.size(); }
+  // The moment `tick`: the heights of all together in `sum`, and in `each` (kRows a source, in setSources' order) of every one
+  // alone. Where nothing of a source is printed yet: its newest column at most `hold` ticks before. Returns the tick up to
+  // which anything is printed (below 0: nothing is, that near).
+  double front(dsp::PrintStore& store, double tick, double hold, uint16_t* sum, uint16_t* each);
+
   int level() const noexcept { return level_; }
   // The grid column `column` (at this level) is composed as its source is now (tests).
   bool upToDate(int64_t column) const noexcept { return !ring_.empty() && at(column).node == column && at(column).looks == looks_ && at(column).lit; }
@@ -135,6 +154,7 @@ private:
     bool outdated = false;  // some source's is
     bool mixed = false;     // its mix is kept
     bool lit = true;        // … and shown as all_ has it
+    bool high = false;      // its heights are there
   };
   struct Shown {
     Source source;
@@ -153,8 +173,10 @@ private:
     uint64_t patch = 0;
   };
   double nodeTicks() const noexcept { return static_cast<double>(dsp::PrintStore::kColumnTicks) * dsp::PrintStore::span(static_cast<uint32_t>(level_)); }
-  Column& at(int64_t node) noexcept { return ring_[static_cast<size_t>(node) & (ring_.size() - 1)]; }
-  const Column& at(int64_t node) const noexcept { return ring_[static_cast<size_t>(node) & (ring_.size() - 1)]; }
+  size_t slotOf(int64_t node) const noexcept { return static_cast<size_t>(node) & (ring_.size() - 1); }
+  Column& at(int64_t node) noexcept { return ring_[slotOf(node)]; }
+  const Column& at(int64_t node) const noexcept { return ring_[slotOf(node)]; }
+  uint16_t* heightsAt(int64_t node) noexcept { return high_ ? heights_.data() + slotOf(node) * kRows : nullptr; }
   bool printed(int64_t node) const noexcept { return !ring_.empty() && at(node).node == node && at(node).printed; }
   // The stretches of columns `is` holds for: f(tick0, tick1), in order.
   template <class P, class F>
@@ -171,9 +193,9 @@ private:
   }
   void makeColours(Shown& s) const;
   void renew(size_t source, const TickSpan& span) noexcept;
-  // The gain of source `i` at column `node`, printed at `revision`, in `y`; the groups of rows it cannot be told for are added
+  // The gain of source `i` over the ticks [t0, t1), printed at `revision`, in `y`; the groups of rows it cannot be told for are added
   // to `lost`. Returns what it took, in cells.
-  uint32_t gainAt(size_t i, uint32_t revision, int64_t node, PrintLayer& y, uint64_t& lost);
+  uint32_t gainAt(size_t i, uint32_t revision, double t0, double t1, PrintLayer& y, uint64_t& lost);
   // The same for a coarse column whose parts were heard through different EQs, each with the factor of its own (its revision
   // is that of the oldest). 0: they were not, or it cannot be told (the fine columns were dropped).
   uint32_t partsAt(const dsp::PrintStore& store, const dsp::PrintStore::View& view, size_t i, int64_t node, PrintLayer& y, uint64_t& lost);
@@ -202,6 +224,10 @@ private:
   GainRatio ratio_;
   AlignedBuffer<float> moved_;          // per source: the gain of the column being composed, then room for another one
   std::vector<PrintLayer> layers_;
+  bool high_ = false;
+  std::vector<uint16_t> heights_;   // kRows a column of the ring, from the first keepHeights(true) on
+  std::vector<uint32_t> scratch_;   // texels nobody sees, and a mix (front)
+  std::vector<uint16_t> frontMix_;
   AlignedBuffer<uint8_t> parts_;        // per source: the levels partsAt made
   AlignedBuffer<float> partSums_;
   Stats stats_;

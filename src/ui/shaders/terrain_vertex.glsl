@@ -2,7 +2,51 @@
 
 layout(set = 0, binding = 0) uniform sampler2D levels;
 // Two vec4 a row (ui::TerrainRow): slot a, slot b, mix, T; the row behind it: slot a, slot b, mix, 1 / dT.
+// VS.10, after them all: a vec4 a row (ui::TerrainRowLook): column, rise, alpha, bar; then two a curve: slot, fill, half width, halo; colour.
 layout(set = 0, binding = 3, std430) readonly buffer Rows { vec4 rows[]; };
+
+// VS.10. The picture's row of point i (fractions reach the edges); where it stands across: evenly, bent to the EQ's axis, or between.
+float rowAt(float i) { return mix(u.pic0.z, u.pic0.w, i / float(N - 1)); }
+float bent(float row) { return log(1.0 + u.pic1.z * exp2(u.pic1.w * row / u.pic0.x) / u.pic1.y); }
+float acrossAt(float i) {
+  float even = 2.0 * i / float(N - 1) - 1.0;
+  if (u.pic1.x == 0.0) return even;
+  float lo = bent(u.pic0.z), hi = bent(u.pic0.w);
+  return mix(even, 2.0 * (bent(rowAt(i)) - lo) / (hi - lo) - 1.0, u.pic1.x);
+}
+// A slot's heights at a row of the picture, between the middles of its two nearest ones.
+float rowLevel(int slot, float row) {
+  float x = clamp(row - 0.5, 0.0, u.pic0.x - 1.0);
+  int a = int(x), b = min(a + 1, int(u.pic0.x) - 1);
+  return mix(texelFetch(levels, ivec2(a, slot), 0).r, texelFetch(levels, ivec2(b, slot), 0).r, x - float(a));
+}
+float rowLevelAt(vec3 s, float row) {
+  float v = rowLevel(int(s.x + 0.5), row);
+  if (s.z != 0.0) v = mix(v, rowLevel(int(s.y + 0.5), row), s.z);
+  return clamp(v, 0.0, 1.0);
+}
+// What is left of a slot after its rows, spread over all of them (ui::terrainMark; of a curve's slot: how strong it is there).
+float restAt(vec3 s, float row) {
+  int cells = N - int(u.pic0.x), base = int(u.pic0.x);
+  float x = clamp(row / u.pic0.x * float(cells) - 0.5, 0.0, float(cells - 1));
+  int a = int(x), b = min(a + 1, cells - 1), y = int(s.x + 0.5);
+  return mix(texelFetch(levels, ivec2(base + a, y), 0).r, texelFetch(levels, ivec2(base + b, y), 0).r, x - float(a));
+}
+// Lit; the coat: its colour times its strength, its strength.
+void marksAt(vec3 s, float row, out float lit, out vec4 coat) {
+  int cells = N - int(u.pic0.x), base = int(u.pic0.x), y = int(s.x + 0.5);
+  float x = clamp(row / u.pic0.x * float(cells) - 0.5, 0.0, float(cells - 1));
+  int a = int(x);
+  lit = 0.0;
+  coat = vec4(0.0);
+  for (int k = 0; k < 2; ++k) {
+    int v = int(texelFetch(levels, ivec2(base + min(a + k, cells - 1), y), 0).r + 0.5);
+    float share = k == 0 ? 1.0 - (x - float(a)) : x - float(a), strong = float((v >> 1) & 255) / 255.0;
+    lit += share * float(v & 1);
+    coat += share * strong * vec4(u.tints[(v >> 9) & 7].rgb, 1.0);
+  }
+}
+vec4 lookOf(int row) { return rows[2 * int(u.pic2.w) + row]; }
 
 float levelAt(vec3 s, int i) {
   float db = texelFetch(levels, ivec2(i, int(s.x + 0.5)), 0).r;
