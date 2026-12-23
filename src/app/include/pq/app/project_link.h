@@ -447,6 +447,9 @@ enum class StayLive : uint8_t {
   NoReset, NoteChance, NoteModulation, Override, Upstream,
   // it is played, or its inside is read
   Frozen, Armed, Monitored, Merged, Cable, Sidechain, Watched, Shown,
+  // FZ.5: sound that comes or goes without a cable, which a render document does not know: a Send X or Return X block
+  // (muted too: a Send X adds to its bus before the mixer), an Audio In that is heard
+  Uncabled,
   Count
 };
 inline constexpr uint32_t kSongReasons = (1u << static_cast<uint32_t>(StayLive::Frozen)) - 1u;

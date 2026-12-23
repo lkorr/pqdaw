@@ -26,6 +26,7 @@
 #include "pq/compile/compile.h"
 #include "pq/core/tap_ring.h"
 #include "pq/document/edit_devices.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/serialize.h"
 #include "pq/jit/compiler.h"
 
@@ -69,13 +70,17 @@ struct Rig {
   uint32_t why(TrackId t) {
     std::vector<float> l(256), r(256);  // (the audio thread takes what was published)
     float* out[2] = {l.data(), r.data()};
-    for (int i = 0; i < 8; ++i) {
-      engine::AudioBlock b;
-      b.out = out;
-      b.numOut = 2;
-      b.frames = 256;
-      const DenormalGuard dg;
-      link->engine().process(b);
+    for (int round = 0; round < 20; ++round) {  // (none told: a compile's topology waits for the audio thread; ask again)
+      for (int i = 0; i < 8; ++i) {
+        engine::AudioBlock b;
+        b.out = out;
+        b.numOut = 2;
+        b.frames = 256;
+        const DenormalGuard dg;
+        link->engine().process(b);
+      }
+      if (!link->readTrackAwake().empty()) break;
+      link->flush();
     }
     for (const app::ProjectLink::TrackAwake& a : link->readTrackAwake())
       if (a.track == t) return a.why;
@@ -153,6 +158,37 @@ TEST_CASE("AF.1 awake: armed, monitored, frozen by hand, on screen, a watched di
   CHECK(r.why(r.f.mos) == 0u);
   r.run(SetTrackFrozen{r.f.muted, true});
   CHECK((r.why(r.f.muted) & bit(StayLive::Frozen)) != 0);
+}
+
+// FZ.5: sound that comes or goes without a cable: a render of the track alone does not hold it.
+TEST_CASE("AF.2 awake: a Send X, a Return X, an Audio In that is heard: each keeps its track live, muted too") {
+  for (const bool send : {true, false}) {
+    CAPTURE(send);
+    Rig r;
+    Device d = *makeDevice(r.f.store.ids().device(), std::string(send ? kBusSendDevice : kBusReturnDevice), DeviceKind::AudioEffect);
+    d.settings.push_back({std::string(kBusSetting), static_cast<double>(r.f.echo.value)});
+    r.run(AddDevice{r.f.lead, std::make_shared<const Device>(std::move(d)), kAppend});
+    CHECK((r.why(r.f.lead) & bit(StayLive::Uncabled)) != 0);
+    CHECK((r.why(r.f.mos) & bit(StayLive::Uncabled)) == 0);
+    r.run(SetTrackMute{r.f.lead, true});
+    CHECK((r.why(r.f.lead) & bit(StayLive::Uncabled)) != 0);
+  }
+  Rig r;
+  auto e = ops::createTrack(*r.f.snap(), r.f.store.ids(), TrackKind::Audio, {}, "In");
+  REQUIRE(e.ok());
+  const TrackId in = e->tracks.front();
+  r.run(e->command);
+  Wire w;
+  w.id = r.f.store.ids().wire();
+  w.mixerOut = r.f.lead;
+  w.recordInput = in;
+  r.run(AddWire{w});
+  CHECK((r.why(in) & bit(StayLive::Uncabled)) == 0);  // monitoring Auto, not armed: its clips only
+  r.run(SetTrackMonitor{in, MonitorMode::In});
+  CHECK((r.why(in) & bit(StayLive::Uncabled)) != 0);
+  r.run(SetTrackMute{in, true});
+  CHECK((r.why(in) & bit(StayLive::Uncabled)) != 0);
+  CHECK((r.why(r.f.lead) & bit(StayLive::Uncabled)) == 0);  // heard at its mixer: asleep that is the same
 }
 
 TEST_CASE("AF.1 awake: a note that plays by chance") {

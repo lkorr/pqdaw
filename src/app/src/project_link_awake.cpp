@@ -76,7 +76,8 @@ std::string_view toText(StayLive s) noexcept {
       "noise", "noise per voice", "free phase", "held state", "feedback", "plugin", "live input", "not proven",
       "no reset in the loop", "note chance", "modulated note device", "automation overridden", "fed by such a track",
       "frozen by hand", "armed", "monitored", "shares a program with another track", "cable to another track",
-      "sidechain to another track", "a display reads it", "on screen"};
+      "sidechain to another track", "a display reads it", "on screen",
+      "a Send, a Return or an Audio In of its own"};
   static_assert(std::size(kNames) == static_cast<size_t>(StayLive::Count));
   return s < StayLive::Count ? kNames[static_cast<size_t>(s)] : std::string_view{};
 }
@@ -128,6 +129,10 @@ std::span<const ProjectLink::TrackAwake> ProjectLink::readTrackAwake() {
         if (c.active && std::any_of(c.notes.begin(), c.notes.end(),
                                     [](const engine::NoteDesc& n) { return n.enabled && (n.chance < 1.0f || n.velocityRange != 0.0f); }))
           why |= bit(StayLive::NoteChance);
+    if (std::any_of(t.devices.begin(), t.devices.end(), [](const doc::DevicePtr& d) { return doc::isBusDevice(*d); })) why |= bit(StayLive::Uncabled);
+    if ((why & (bit(StayLive::Armed) | bit(StayLive::Monitored))) != 0 &&
+        p.wires != nullptr && std::any_of(p.wires->begin(), p.wires->end(), [&](const doc::Wire& w) { return w.recordInput == t.id; }))
+      why |= bit(StayLive::Uncabled);
     own[t.id.value] = why;
   });
   auto trackOf = [&](doc::DeviceId d) {
