@@ -891,7 +891,12 @@ SPEC §15 (2026-10-21, M1 review H6): the compile unit is the track, not the pro
   project, views), the app's services around the first engine, `connect` (the two joined); at the end `disconnect` (all
   that uses the output or the index), the devices, then the tabs with their links. Whatever a tab's services post to
   the UI thread (SDL user events, timers, `postToUi` functions) carries the tab's id, and is dropped once that tab is
-  gone. There is exactly one tab until TB.5.
+  gone. There is exactly one tab until TB.5. AF.3, for a second tab: `ProjectTab::create` gives each link the sleep folder
+  (`LinkConfig::sleepDir`) and the export's hold; the settings (`setAutoSleep`) and the CPU reading (`setEngineLoad`) come
+  from `AudioDeviceManager`, which knows one link: a retarget must hand both on, and a background tab runs no policy. The
+  folder is one for all links, but `clearSleepRenders` and the 2 GB trim spare only the files in use by their OWN link
+  (`FreezeService::fileInUse`): with several tabs they need the set of files in use of every link, or one tab's Clear
+  deletes a render another tab plays.
 - **Engine swap** (TB.2, docs/plans/TB.md; `AudioOutput::swapEngine` / `waitSwapped`, tests/app/test_engine_swap.cpp;
   no caller in the app yet: project tabs, TB.5): another project's engine under the running stream, without a driver
   restart or a pre-roll. The control thread gives the next engine the worker pool, the stream's latencies and the wake

@@ -9,7 +9,8 @@ constexpr uint32_t bit(StayLive s) noexcept { return 1u << static_cast<uint32_t>
 constexpr uint32_t kCalmReasons = bit(StayLive::Armed) | bit(StayLive::Monitored) | bit(StayLive::Watched) | bit(StayLive::Shown);
 // Also of a muted track: a plugin's render would need its instance, a merged unit is two tracks'.
 constexpr uint32_t kNeverReasons = ~kSongReasons | bit(StayLive::Plugin) | bit(StayLive::LiveInput);
-// Nothing of the track is heard whatever plays: it is muted (and no lane moves that), or others are soloed.
+// Nothing of the track's mixer is heard whatever plays: it is muted (and no lane moves that), or others are soloed. A
+// Send X block feeds its bus before the mixer, through a mute (FZ.6): StayLive::Cable, in kNeverReasons, keeps it awake.
 bool trackUnheard(const doc::Project& p, const doc::Track& t);
 
 }  // namespace pq::app
