@@ -3561,3 +3561,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Staccato mono after a wide sound: before 0.35 - 0.75 wide for over 340 ms at any gap; now 0.000 after 200 ms of silence, within 0.02 after 65 ms with no gap (lows up to 75 ms). Mono 12 dB under a wide sound a third of an octave away: 0.43 - 0.54 -> 0.01 - 0.02.
 - Perf / CPU-efficiency check: stereo pane, 16 sources, release: p50 0.17 - 0.18 ms a frame as before, p95 0.29 - 0.33 (was 0.25 - 0.30); worker 0.244 - 0.265 % of a core a source (was 0.240 - 0.249).
 - Notes: nothing prints while pqdaw is minimised. Open: reacting sooner in the highs; the Stereo Spectrogram's ribbon carries old widths over the same way. Steady noise moves 1.2 - 2x more a frame. Not tried in the live app.
+
+## 2026-12-23 · ZW.1, ZW.2 · task/ZW.1-sample-window
+- Did: Preferences > Display > Sample Editor: Docked | Zoom. In Zoom a pressed audio clip opens its panel in a window under it (never over the highlight), joined to its corners by a lens; a highlighted part is shown, the rest dimmed; several clips: the cards alone, one command per change for all (clip_edits takes one or several clips). The popup is off while it is on. Plans ZW.md, TB.md (project tabs, not started).
+- Verified (check, before the merge with VS.4, which has no conflict): pq_tests_views default tier passes, pq_tests_ui default 267/267, pq_tests_audio "settings:*" 4/4, pqdaw links. Goldens: three new, display-prefs in two themes re-recorded (the new row). After the merge: the files both sides touch compile.
+- Perf / CPU-efficiency check: Docked costs one branch per sync. Open and idle: no frames (tested). The lens is a few polygons, repainted with what is under it; the frame's growth runs 0.12 s. Not measured.
+- Notes: not tried in the live app. Left out: warp markers of several clips (ZW.3). Two first-draft faults caught by the tests: an edit that changes nothing threw; the window covered the track headers.
