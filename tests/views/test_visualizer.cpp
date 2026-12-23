@@ -1528,7 +1528,7 @@ TEST_CASE("visualizer stereo costs (perf)" * doctest::test_suite("perf")) {
       else still.push_back(took);
       if (f % 16 == 15) REQUIRE(s.d.render().ok());
     }
-    MESSAGE("stereo image, 16 sources " << (sounding ? "sounding" : "silent") << ", 2560 x 1440, 6 s at 144 Hz: " << wall.size() << " frames drawn; UI thread per frame p50 " << pct(wall, 0.5)
+    MESSAGE("stereo image, 16 sources " << std::string(sounding ? "sounding" : "silent") << ", 2560 x 1440, 6 s at 144 Hz: " << wall.size() << " frames drawn; UI thread per frame p50 " << pct(wall, 0.5)
                                         << " ms, p95 " << pct(wall, 0.95) << " ms, p99 " << pct(wall, 0.99) << " ms (CPU p50 " << pct(cpu, 0.5) << " ms); a turn that draws nothing p50 "
                                         << pct(still, 0.5) << " ms");
   }

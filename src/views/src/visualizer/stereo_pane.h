@@ -13,6 +13,7 @@
 //              wide it is is averaged further (kPlaceDb a point), so the edges run and do not comb.
 //   levels     as in the spectrogram under it (print_compose.h: floor, ceiling, tilt), so both are as bright.
 //   pointer    a line at its frequency with Hz, note, pan and the source under it
+//   at most    RibbonStack::kMax (64) sources, the first ones: as many as the spectrogram (PrintPicture::setSources)
 //
 // UI thread. Frames: while playing at the readouts' pace (UiTree::requestReadoutTimer) and only while something sounds or fades;
 // while stopped only until a new place is reached. Off the screen (on_screen.h) nothing; while playing it then asks four
