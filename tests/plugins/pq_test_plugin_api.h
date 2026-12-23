@@ -29,10 +29,18 @@
 // parameter change, so the edit controller knows it only through the host. VP.4b: its lifecycle log
 // (pq_test_fx_lifecycle: create / activate / deactivate / destroy / the first process call after each activation, with
 // the calling thread, the rate and the offline mode) and (VST3) param 3 "Tail": frames = round(v · 48000), reported as
-// its tail. pq_test_crash: crashes in its
+// its tail. AQ.13: pq_test_fx_set_mono(PqTestFxMono): the instances made from then on have a one-channel In and Out.
+// pq_test_crash: crashes in its
 // factory (VST3 GetPluginFactory, CLAP clap_entry.init). pq_test_hang (CLAP): never returns from init.
 
 #include <cstdint>
+
+enum PqTestFxMono : uint32_t {
+  kPqFxStereo = 0,
+  kPqFxMonoOnly = 1,     // mono In and Out, any other arrangement refused (VST3)
+  kPqFxMonoAtFirst = 2,  // mono In and Out until it is asked for stereo (VST3; a CLAP stays mono)
+};
+using PqTestFxMonoFn = void (*)(uint32_t);  // pq_test_fx_set_mono
 
 enum PqTestLogKind : uint32_t {
   kPqLogNoteOn = 1,

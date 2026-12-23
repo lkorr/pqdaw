@@ -23,6 +23,7 @@
 #include "pq/ui/atlas.h"
 #include "pq/ui/text.h"
 #include "pq/ui/theme.h"
+#include "pq/views/panel/forwarding_target.h"
 #include "pq/views/panel/group_responses.h"
 #include "pq/views/view_context.h"
 
@@ -65,20 +66,32 @@ ElementTiles& elementTiles() {
 // ---- bug-mod-ghost: the ghost pass's target --------------------------------------------------------------------------
 // What an element's ghost is painted with: each control at its ghost position (the stored one where it has none), its
 // responses held at the ghost positions (GroupResponses::usePositions), everything else the panel's; it edits nothing.
-class GhostTarget final : public PanelTarget {
+class GhostTarget final : public ForwardingTarget {
 public:
-  explicit GhostTarget(PanelTarget& in) : in_(in) {}
+  explicit GhostTarget(PanelTarget& in) : ForwardingTarget(in) {}
   ~GhostTarget() override {
     if (used_ != nullptr) used_->releasePositions(this);
   }
-  const BoundInfo& info(const doc::Binding& b) const override { return in_.info(b); }
   double position(const doc::Binding& b) const override {
     if (b.kind == doc::BindingKind::Control)
       if (const std::optional<double> g = in_.ghostPosition(b)) return *g;
     return in_.position(b);
   }
-  std::string format(const doc::Binding& b, double position) const override { return in_.format(b, position); }
-  std::optional<double> parse(const doc::Binding& b, std::string_view text) const override { return in_.parse(b, text); }
+  bool ghostPass() const noexcept override { return true; }
+  GroupResponses* responses() override {
+    GroupResponses* r = in_.responses();  // (the panel's target sets its own positions: ours after it)
+    if (r != nullptr) r->usePositions(this, true);
+    used_ = r;
+    return r;
+  }
+  // No rings, lane ticks or arcs of its own: the panel's pass under it drew them.
+  bool driven(const doc::Binding&) const override { return false; }
+  const ui::ModulationRing* modulation(const doc::Binding&) const override { return nullptr; }
+  uint32_t laneTicks(const doc::Binding&, LaneTick*, uint32_t) const override { return 0; }
+  std::optional<SpreadBand> spreadBand(const doc::Binding&) const override { return std::nullopt; }
+  bool spreadTool(const doc::Binding&) const override { return false; }
+  std::span<const DepthArc> depthArcs(const doc::Binding&) const override { return {}; }
+  // It edits nothing.
   void begin(const doc::Binding&, const char*) override {}
   void setPosition(const doc::Binding&, double) override {}
   void setCurve(const doc::Binding&, const dsp::Curve&) override {}
@@ -86,35 +99,30 @@ public:
   void cancel() override {}
   void setOnce(const doc::Binding&, double, const char*) override {}
   void reset(const doc::Binding&) override {}
-  uint64_t revision() const override { return in_.revision(); }
-  const TextDraft* textDraft(doc::DeviceId device) const override { return in_.textDraft(device); }  // BR22.L
+  void notice(std::string_view) override {}
+  void setTextDraft(doc::DeviceId, TextDraft) override {}
+  void bindingsChanged() override {}
   ui::Widget* menuHost() const noexcept override { return nullptr; }
-  VoiceTapReader* voices(const doc::Binding& b) override { return in_.voices(b); }
-  doc::PanelPtr childPanel(const doc::Binding& b) const override { return in_.childPanel(b); }
-  std::shared_ptr<MetaFace> engineFace(const doc::Binding& b, std::string_view typeId, FaceHost* host) override {
-    return in_.engineFace(b, typeId, host);
-  }
-  devices::SpectrumFeed* signalFeed(const doc::Binding& b) override { return in_.signalFeed(b); }
-  devices::SpectrumFeed* traceFeed(const doc::PanelElement& e) override { return in_.traceFeed(e); }
-  std::optional<double> ghostPosition(const doc::Binding& b) const override { return in_.ghostPosition(b); }
-  bool modulationLive() const override { return in_.modulationLive(); }
-  bool ghostPass() const noexcept override { return true; }
-  std::optional<bool> foldOpen(uint32_t id) const override { return in_.foldOpen(id); }  // SM.9
+  bool connect(const doc::Binding&, const doc::Binding&) override { return false; }
+  bool resetState(const doc::Binding&) override { return false; }
+  bool auditionKey(doc::DeviceId, int32_t, float, float) override { return false; }
+  void releaseAuditions() override {}
+  bool setModulation(const doc::Binding&, const ui::ModulationRing&) override { return false; }
+  bool showPosition(const doc::Binding&, std::optional<double>) override { return false; }
+  uint64_t modulationSerial() override { return 0; }
+  bool run(const EditBuilder&) override { return false; }
   void setFoldOpen(uint32_t, bool) override {}
-  double tempoBpm() const override { return in_.tempoBpm(); }
-  bool transportPlaying() const override { return in_.transportPlaying(); }
-  double sampleRate() const override { return in_.sampleRate(); }
-  const doc::Project* project() const override { return in_.project(); }
-  const doc::DeviceLibrary* deviceLibrary() const override { return in_.deviceLibrary(); }
-  GroupResponses* responses() override {
-    GroupResponses* r = in_.responses();  // (the panel's target sets its own positions: ours after it)
-    if (r != nullptr) r->usePositions(this, true);
-    used_ = r;
-    return r;
-  }
+  bool pickSample(ui::Vec2, std::string, SampleEditBuilder) override { return false; }
+  void setNotePreview(bool) override {}
+  void setSpread(const doc::Binding&, double, double) override {}
+  void beginDepth(doc::WireId) override {}
+  void setDepth(doc::WireId, double) override {}
+  void endDepth() override {}
+  void cancelDepth() override {}
+  void togglePolarity(doc::WireId) override {}
+  void resetDepth(doc::WireId) override {}
 
 private:
-  PanelTarget& in_;
   GroupResponses* used_ = nullptr;
 };
 

@@ -3,10 +3,12 @@
 #include "pq/views/devices/analysis.h"
 
 #include <algorithm>
+#include <bit>
 #include <optional>
 #include <utility>
 #include <chrono>
 #include <cmath>
+#include <limits>
 
 #include "pq/core/denormal_guard.h"
 
@@ -35,6 +37,22 @@ bool silent(const float* x, uint32_t n) noexcept {
   float m = 0.0f;
   for (uint32_t i = 0; i < n; ++i) m = std::max(m, std::fabs(x[i]));
   return m < kSilent;
+}
+
+// AQ.13: one sample that is no number, infinite or huge (a circuit that diverges for a moment) stayed in every running
+// average and filter behind it: the Stereo Image showed no width and the meters nothing until the app was restarted. What
+// is no number or infinite is 0, what is past ±`most` is held there (what follows is seen again in seconds).
+constexpr float kMostSample = 1000.0f;  // +60 dBFS
+void bounded(float* x, uint32_t n, float most) noexcept {
+  const uint32_t lim = std::bit_cast<uint32_t>(most);
+  uint32_t top = 0;
+  for (uint32_t i = 0; i < n; ++i) top = std::max(top, std::bit_cast<uint32_t>(x[i]) & 0x7FFFFFFFu);
+  if (top <= lim) return;
+  for (uint32_t i = 0; i < n; ++i) {
+    const uint32_t a = std::bit_cast<uint32_t>(x[i]) & 0x7FFFFFFFu;
+    if (a >= 0x7F800000u) x[i] = 0.0f;
+    else if (a > lim) x[i] = std::copysign(most, x[i]);
+  }
 }
 }  // namespace
 
@@ -1107,6 +1125,10 @@ uint32_t SpectrumFeed::work(double now) {
       pos_ = tap_.oldestReadable();
       continue;
     }
+    // AQ.13: (a scope shows values, which may be large; its clock and note are left alone, NaN there is "none")
+    const float most = scope ? std::numeric_limits<float>::max() : kMostSample;
+    for (uint32_t c = 0; c < scopeChannels(); ++c)
+      if (c == oL || c == oR || (readMonoIn && c < 2) || (wideScope && c >= 1)) bounded(ch_[c].data(), k, most);
     for (uint32_t i = 0; i < k; ++i) mono_[i] = 0.5f * (ch_[oL][i] + ch_[oR][i]);
     // BR.P: the output spectrum's channel (PQ Meter's Left / Right / Side; the mid is `mono_`).
     const float* spec = mono_.data();

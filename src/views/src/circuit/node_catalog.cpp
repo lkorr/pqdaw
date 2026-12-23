@@ -133,6 +133,8 @@ bool visualiser(std::string_view metaId) noexcept {
 // shapers: the meta modules are their form —, voice sources need a voice context, I/O and structure atoms the lowering's).
 bool projectAtom(const graph::AtomSignature& s) noexcept { return doc::atomBlockAllowed(s); }
 
+constexpr std::string_view kSampleKey = "sample:";  // + the file's path: a sample's NodeEntry::key
+
 void finish(NodeEntry& e) {
   e.foldedName = fold(e.name);
   e.foldedAliases = fold(e.aliases);
@@ -365,39 +367,6 @@ void addLibrary(NodeCatalog& c, const library::Index& index) {
   for (NodeEntry& e : files) c.entries.push_back(std::move(e));
 }
 
-// BR.AF: the index's samples (every place: the User Library, packs, folders, the project), by name. One entry each: a
-// name, the place and folder as searchable aliases and secondary text. Built with the catalog (once per index snapshot).
-void addSamples(NodeCatalog& c, const library::Index& index) {
-  std::vector<NodeEntry> files;
-  for (uint32_t i = 0; i < index.entryCount(); ++i) {
-    if (index.kind(i) != library::ItemKind::Sample) continue;
-    NodeEntry e;
-    e.item = NodeItem::Sample;
-    e.category = NodeCategory::Samples;
-    e.id = index.path(i);
-    e.key = "sample:" + e.id;
-    e.name = std::string(index.stem(i));
-    // The folder holding it and its place ("Drums / Kicks · User Library").
-    std::string_view dir(e.id);
-    if (const size_t cut = dir.find_last_of("/\\"); cut != std::string_view::npos) dir = dir.substr(0, cut);
-    if (const size_t cut = dir.find_last_of("/\\"); cut != std::string_view::npos) dir = dir.substr(cut + 1);
-    const uint32_t place = index.placeOf(i);
-    const std::string placeName = place < index.places.size() ? index.places[place].name : std::string();
-    e.detail = std::string(dir) + (placeName.empty() ? std::string() : std::string(" \xC2\xB7 ") + placeName);
-    e.aliases = std::string(dir) + " " + placeName + " sample";
-    e.chip = "SAMPLE";
-    e.description = "A sample: placing it adds a Sampler that plays it.";
-    e.instrument = true;  // a Sampler takes the notes
-    e.takesNotes = true;
-    e.hasOut = true;
-    e.outputs = {"out"};
-    finish(e);
-    files.push_back(std::move(e));
-  }
-  std::stable_sort(files.begin(), files.end(), [](const NodeEntry& a, const NodeEntry& b) { return a.foldedName < b.foldedName; });
-  for (NodeEntry& e : files) c.entries.push_back(std::move(e));
-}
-
 // PB.2: the scanned plugins, one entry per plugin (library::buildPluginList: the browser's rows, its default format),
 // instruments then effects, by vendor then name; the vendor is the row's secondary text and searchable.
 void addPlugins(NodeCatalog& c, std::vector<doc::PluginRef> refs) {
@@ -435,7 +404,7 @@ void addPlugins(NodeCatalog& c, std::vector<doc::PluginRef> refs) {
     }
 }
 
-std::shared_ptr<const NodeCatalog> build(NodeCatalog::Scope scope, const doc::DeviceLibrary* lib, const library::Index* index,
+std::shared_ptr<NodeCatalog> build(NodeCatalog::Scope scope, const doc::DeviceLibrary* lib, const library::Index* index,
                                          std::vector<doc::PluginRef> plugins) {
   (void)lib;  // GU.11: nothing of the library is listed (the blocks are the atoms, the modules and the engines)
   auto c = std::make_shared<NodeCatalog>();
@@ -456,7 +425,6 @@ std::shared_ptr<const NodeCatalog> build(NodeCatalog::Scope scope, const doc::De
   for (NodeEntry& e : visualisers) c->entries.push_back(std::move(e));
   if (scope == NodeCatalog::Scope::Project) addPlugins(*c, std::move(plugins));
   if (scope == NodeCatalog::Scope::Project && index != nullptr) addLibrary(*c, *index);
-  if (scope == NodeCatalog::Scope::Project && index != nullptr) addSamples(*c, *index);  // BR.AF
   return c;
 }
 
@@ -506,6 +474,37 @@ NodeTab tabOf(NodeCategory c) noexcept {
   return NodeTab::All;
 }
 
+// AQ.13: the handle is the index itself.
+static const library::Index& indexOf(const NodeSamples& s) noexcept { return reinterpret_cast<const library::Index&>(s); }
+
+std::string_view sampleName(const NodeSamples& samples, uint32_t entry) noexcept { return indexOf(samples).stem(entry); }
+
+// BR.AF: a sample of the index: its name, the folder holding it and its place ("Kicks · User Library").
+NodeEntry sampleEntry(const NodeSamples& samples, uint32_t entry) {
+  const library::Index& index = indexOf(samples);
+  NodeEntry e;
+  e.item = NodeItem::Sample;
+  e.category = NodeCategory::Samples;
+  e.id = index.path(entry);
+  e.key = std::string(kSampleKey) + e.id;
+  e.name = std::string(index.stem(entry));
+  const uint32_t place = index.placeOf(entry);
+  const std::string placeName = place < index.places.size() ? index.places[place].name : std::string();
+  std::string_view dir(e.id);
+  if (const size_t cut = dir.find_last_of("/\\"); cut != std::string_view::npos) dir = dir.substr(0, cut);
+  if (const size_t cut = dir.find_last_of("/\\"); cut != std::string_view::npos) dir = dir.substr(cut + 1);
+  e.detail = std::string(dir) + (placeName.empty() ? std::string() : std::string(" \xC2\xB7 ") + placeName);
+  e.aliases = std::string(dir) + " " + placeName + " sample";
+  e.chip = "SAMPLE";
+  e.description = "A sample: placing it adds a Sampler that plays it.";
+  e.instrument = true;  // a Sampler takes the notes
+  e.takesNotes = true;
+  e.hasOut = true;
+  e.outputs = {"out"};
+  finish(e);
+  return e;
+}
+
 const NodeEntry* NodeCatalog::find(std::string_view key) const noexcept {
   for (const NodeEntry& e : entries)
     if (e.key == key) return &e;
@@ -531,8 +530,10 @@ std::shared_ptr<const NodeCatalog> cachedCatalog(NodeCatalog::Scope scope, const
   const bool sameIndex = !project || (c.indexRaw == index.get() && (index == nullptr || !c.index.expired()));
   const bool samePlugins = !project || c.pluginsGen == gen;  // (unique across contexts: ViewContext)
   if (c.catalog && c.lib == lib && sameIndex && samePlugins) return c.catalog;
-  c.catalog = build(scope, project ? lib : nullptr, index.get(),
+  auto made = build(scope, project ? lib : nullptr, index.get(),
                     project && ctx != nullptr ? ctx->pluginCatalog() : std::vector<doc::PluginRef>{});
+  if (project) made->samples = std::shared_ptr<const NodeSamples>(index, reinterpret_cast<const NodeSamples*>(index.get()));
+  c.catalog = std::move(made);
   c.lib = lib;
   c.index = index;
   c.indexRaw = index.get();
@@ -565,8 +566,75 @@ bool compatible(const NodeEntry& e, NodeFilter f) noexcept {
   return true;
 }
 
+namespace {
+
+// BR.AF / AQ.13: the library's samples against a query's terms (none: every sample, score 0). A folder's and its place's
+// names are scored once per folder, a file's name only where its characters allow a match.
+class SampleSearch {
+public:
+  SampleSearch(const library::Index& index, std::span<const std::string> terms, std::span<const uint64_t> masks)
+      : ix_(index), terms_(terms), masks_(masks), dirs_(terms.size() * index.dirCount(), kUnknown) {}
+  int32_t score(uint32_t e) {
+    int32_t total = 0;
+    for (size_t k = 0; k < terms_.size(); ++k) {
+      int32_t best = (masks_[k] & ~ix_.entries.mask[e]) == 0 ? library::fuzzyScore(terms_[k], ix_.stem(e), scratch_) : library::kNoMatch;
+      best = std::max(best, dirScore(k, ix_.entries.dir[e]));
+      if (best == library::kNoMatch) return library::kNoMatch;
+      total += best;
+    }
+    return total;
+  }
+
+private:
+  static constexpr int32_t kUnknown = library::kNoMatch + 1;
+  int32_t dirScore(size_t k, uint32_t dir) {
+    int32_t& s = dirs_[k * ix_.dirCount() + dir];
+    if (s != kUnknown) return s;
+    const uint32_t place = ix_.dirs.place[dir];
+    const library::PlaceSpec* const in = place < ix_.places.size() ? &ix_.places[place] : nullptr;
+    std::string_view folder = ix_.dirName(dir);
+    if (folder.empty() && in != nullptr) {  // a place's own folder: named as its path ends (sampleEntry)
+      folder = in->root;
+      while (!folder.empty() && (folder.back() == '/' || folder.back() == '\\')) folder.remove_suffix(1);
+      if (const size_t cut = folder.find_last_of("/\\"); cut != std::string_view::npos) folder.remove_prefix(cut + 1);
+    }
+    const std::string words = std::string(folder) + " " + (in != nullptr ? in->name : std::string()) + " sample";
+    const int32_t a = library::fuzzyScore(terms_[k], words, scratch_);
+    return s = a == library::kNoMatch ? library::kNoMatch : a - 24;
+  }
+  const library::Index& ix_;
+  std::span<const std::string> terms_;
+  std::span<const uint64_t> masks_;
+  std::vector<int32_t> dirs_;  // per term and folder
+  std::vector<int32_t> scratch_;
+};
+
+std::vector<NodeHit> sampleHits(const library::Index& index, std::span<const std::string> terms, std::span<const uint64_t> masks,
+                                bool fits, uint32_t* total) {
+  std::vector<NodeHit> out;
+  SampleSearch find(index, terms, masks);
+  for (uint32_t i = 0; i < index.entryCount(); ++i)
+    if (index.kind(i) == library::ItemKind::Sample)
+      if (const int32_t s = find.score(i); s != library::kNoMatch) out.push_back({i, s, fits, true});
+  if (total != nullptr) *total = static_cast<uint32_t>(out.size());
+  const bool byName = terms.empty();
+  auto before = [&](const NodeHit& a, const NodeHit& b) {
+    const std::string_view x = index.stem(a.entry), y = index.stem(b.entry);
+    if (!byName) return a.score != b.score ? a.score > b.score : x.size() != y.size() ? x.size() < y.size() : a.entry < b.entry;
+    const int d = library::compareFolded(x, y);
+    return d != 0 ? d < 0 : a.entry < b.entry;
+  };
+  const size_t n = std::min<size_t>(out.size(), kMaxSampleHits);
+  std::partial_sort(out.begin(), out.begin() + static_cast<ptrdiff_t>(n), out.end(), before);
+  out.resize(n);
+  return out;
+}
+
+}  // namespace
+
 std::vector<NodeHit> searchNodes(const NodeCatalog& c, std::string_view query, NodeTab tab, NodeFilter filter,
-                                 std::span<const std::string> recent) {
+                                 std::span<const std::string> recent, const NodeSamples* sampleIndex, uint32_t* sampleTotal) {
+  const library::Index* const samples = sampleIndex != nullptr ? &indexOf(*sampleIndex) : nullptr;
   std::vector<NodeHit> out;
   // Terms, folded.
   std::vector<std::string> terms;
@@ -584,6 +652,11 @@ std::vector<NodeHit> searchNodes(const NodeCatalog& c, std::string_view query, N
   }
   std::vector<uint64_t> termMasks;
   for (const std::string& t : terms) termMasks.push_back(library::charMask(t));
+  if (sampleTotal != nullptr) *sampleTotal = 0;
+  NodeEntry sampler;  // (what every sample is to a cable: sampleEntry's ports)
+  sampler.hasOut = sampler.takesNotes = true;
+  const bool sampleFits = compatible(sampler, filter);
+  if (tab == NodeTab::Samples) return samples != nullptr ? sampleHits(*samples, terms, termMasks, sampleFits, sampleTotal) : out;
   std::vector<int32_t> scratch;
   auto score = [&](const NodeEntry& e) -> int32_t {
     int32_t total = 0;
@@ -611,9 +684,18 @@ std::vector<NodeHit> searchNodes(const NodeCatalog& c, std::string_view query, N
     out.push_back({i, s, compatible(e, filter)});
   };
   if (tab == NodeTab::Recent) {
-    for (const std::string& key : recent)
+    std::optional<SampleSearch> find;
+    for (const std::string& key : recent) {
+      if (key.starts_with(kSampleKey)) {
+        const uint32_t e = samples != nullptr ? samples->findPath(std::string_view(key).substr(kSampleKey.size())) : library::Index::kNone;
+        if (e == library::Index::kNone) continue;
+        if (!find) find.emplace(*samples, terms, termMasks);
+        if (const int32_t s = find->score(e); s != library::kNoMatch) out.push_back({e, s, sampleFits, true});
+        continue;
+      }
       for (uint32_t i = 0; i < c.entries.size(); ++i)
         if (c.entries[i].key == key && (!terms.empty() || c.entries[i].category != NodeCategory::Atoms)) consider(i);  // TM.1
+    }
     std::stable_sort(out.begin(), out.end(), [&](const NodeHit& a, const NodeHit& b) {
       if (a.compatible != b.compatible) return a.compatible;
       return !terms.empty() && a.score > b.score;
@@ -623,8 +705,7 @@ std::vector<NodeHit> searchNodes(const NodeCatalog& c, std::string_view query, N
   const bool atoms = !terms.empty() && tab == NodeTab::All;  // TM.1: atoms have no tab: a query finds them in All
   for (uint32_t i = 0; i < c.entries.size(); ++i) {
     const NodeCategory cat = c.entries[i].category;
-    // BR.AF: samples on their own tab only (not in All: thousands of them would bury the devices).
-    if (cat == NodeCategory::Atoms ? atoms : cat == NodeCategory::Samples ? tab == NodeTab::Samples : (tab == NodeTab::All || tabOf(cat) == tab))
+    if (cat == NodeCategory::Atoms ? atoms : (tab == NodeTab::All || tabOf(cat) == tab))
       consider(i);
   }
   // Grouped by category; with a query the group holding the best match comes first (then the next best group …).

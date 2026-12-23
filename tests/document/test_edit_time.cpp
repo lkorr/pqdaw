@@ -6,7 +6,9 @@
 #include <algorithm>
 
 #include "edit_helpers.h"
+#include "groove_util.h"
 #include "pq/document/edit_tracks.h"
+#include "pq/document/groove.h"
 
 using namespace pq::doc;
 using namespace edit_test;
@@ -250,6 +252,85 @@ TEST_CASE("time edits: looped clips keep their playback through insert / delete 
     }
     CHECK(played(f.track(f.lead)) == expect);
     CHECK(idsUnique(f.doc()));
+  }
+}
+
+// AQ.13: Insert, Delete and Duplicate Time moved the clips and left the groove sections where they were.
+TEST_CASE("time edits: groove sections move with the notes: each keeps its place in its cycle") {
+  Fixture f;
+  const TrackId track = f.lead;
+  auto swung = [](Ticks period, float swing) {
+    GrooveLayers l;
+    l.bar.period = period;
+    l.bar.divisions = 8;
+    l.bar.swing = swing;
+    return normalizeGrooveLayers(l);
+  };
+  const GrooveSection first = groove_test::section({kBar, 3 * kBar}, swung(kBar, 0.4f));
+  const GrooveSection second = groove_test::section({4 * kBar, 10 * kBar}, swung(2 * kBar, 0.3f), false);
+  const GrooveId id = groove_test::trackGroove(f.store, track, {first, second});
+  const std::vector<GrooveSection> before = findGroove(*f.store.current(), id)->sections;
+  // What shapes a note at `t`: its section's groove and the place in its cycle.
+  struct At {
+    GrooveLayers groove;
+    Ticks phase = -1;  // straight
+    bool operator==(const At&) const = default;
+  };
+  auto at = [](const std::vector<GrooveSection>& ss, Ticks t) {
+    for (const GrooveSection& s : ss)
+      if (t >= s.range.start && t < s.range.end) return At{s.groove, (t - s.range.start) % grooveLayersPeriod(s.groove)};
+    return At{};
+  };
+  struct Case {
+    const char* what;
+    Map map;
+    std::vector<pq::TickRange> want;             // the sections after it
+    std::vector<std::pair<Ticks, Ticks>> straight;  // old ranges whose cycle the seam cuts
+  };
+  const Ticks half = kBar / 2;
+  const std::vector<Case> cases = {
+      {"insert before both", {Map::Insert, 0, 0, 4 * kBar}, {{5 * kBar, 7 * kBar}, {8 * kBar, 14 * kBar}}, {}},
+      {"insert at the second's start", {Map::Insert, 4 * kBar, 4 * kBar, kBar}, {{kBar, 3 * kBar}, {5 * kBar, 11 * kBar}}, {}},
+      {"insert whole cycles inside: it grows", {Map::Insert, 5 * kBar, 5 * kBar, 4 * kBar}, {{kBar, 3 * kBar}, {4 * kBar, 14 * kBar}}, {}},
+      {"insert 3 bars in the middle of a 2-bar cycle: both halves play on", {Map::Insert, 5 * kBar, 5 * kBar, 3 * kBar},
+       {{kBar, 3 * kBar}, {4 * kBar, 6 * kBar}, {7 * kBar, 13 * kBar}}, {}},
+      {"insert 1 bar in the middle of a 2-bar cycle: that cycle goes straight", {Map::Insert, 7 * kBar, 7 * kBar, kBar},
+       {{kBar, 3 * kBar}, {4 * kBar, 6 * kBar}, {9 * kBar, 11 * kBar}}, {{6 * kBar, 8 * kBar}}},
+      {"insert half a bar between two cycles", {Map::Insert, 2 * kBar, 2 * kBar, half},
+       {{kBar, 2 * kBar}, {2 * kBar + half, 3 * kBar + half}, {4 * kBar + half, 10 * kBar + half}}, {}},
+      {"delete whole cycles inside", {Map::Delete, 5 * kBar, 7 * kBar, 2 * kBar}, {{kBar, 3 * kBar}, {4 * kBar, 8 * kBar}}, {}},
+      {"delete 1 bar at the start of a 2-bar cycle", {Map::Delete, 6 * kBar, 7 * kBar, kBar},
+       {{kBar, 3 * kBar}, {4 * kBar, 6 * kBar}, {7 * kBar, 9 * kBar}}, {{7 * kBar, 8 * kBar}}},
+      {"delete across both", {Map::Delete, 2 * kBar, 6 * kBar, 4 * kBar}, {{kBar, 2 * kBar}, {2 * kBar, 6 * kBar}}, {}},
+      {"delete the first and more", {Map::Delete, 0, 4 * kBar, 4 * kBar}, {{0, 6 * kBar}}, {}},
+      {"duplicate the first with a bar around it", {Map::Duplicate, 0, 4 * kBar, 4 * kBar},
+       {{kBar, 3 * kBar}, {5 * kBar, 7 * kBar}, {8 * kBar, 14 * kBar}}, {}},
+      {"duplicate inside: it grows", {Map::Duplicate, 6 * kBar, 8 * kBar, 2 * kBar}, {{kBar, 3 * kBar}, {4 * kBar, 12 * kBar}}, {}},
+      {"duplicate exactly it", {Map::Duplicate, kBar, 3 * kBar, 2 * kBar}, {{kBar, 5 * kBar}, {6 * kBar, 12 * kBar}}, {}},
+      {"after everything", {Map::Insert, 12 * kBar, 12 * kBar, kBar}, {{kBar, 3 * kBar}, {4 * kBar, 10 * kBar}}, {}},
+  };
+  for (const Case& c : cases) {
+    CAPTURE(std::string(c.what));
+    const Project& p = *f.store.current();
+    ops::EditResult e = c.map.kind == Map::Insert   ? ops::insertTime(p, f.store.ids(), c.map.a, c.map.len)
+                        : c.map.kind == Map::Delete ? ops::deleteTime(p, f.store.ids(), c.map.a, c.map.b)
+                                                    : ops::duplicateTime(p, f.store.ids(), c.map.a, c.map.b);
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    if (!e->empty()) REQUIRE(f.store.dispatch(e->command).ok());
+    const std::vector<GrooveSection> after = findGroove(*f.store.current(), id)->sections;
+    std::vector<pq::TickRange> got;
+    for (const GrooveSection& s : after) got.push_back(s.range);
+    CHECK(got == c.want);
+    for (Ticks t = 0; t < 11 * kBar; t += 997) {
+      const std::optional<Ticks> n = c.map(t);
+      if (!n) continue;
+      CAPTURE(t);
+      const bool cut = std::any_of(c.straight.begin(), c.straight.end(), [&](const auto& r) { return t >= r.first && t < r.second; });
+      CHECK(at(after, *n) == (cut ? At{} : at(before, t)));
+      if (c.map.kind == Map::Duplicate && t >= c.map.a && t < c.map.b) CHECK(at(after, t + c.map.len) == at(before, t));
+    }
+    if (!e->empty()) REQUIRE(f.store.undo());
+    CHECK(findGroove(*f.store.current(), id)->sections == before);
   }
 }
 

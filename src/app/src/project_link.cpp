@@ -1437,6 +1437,7 @@ void ProjectLink::publishNoteStages(const doc::Project& p, bool reset) {  // AP.
   if (!engine_) return;
   if (reset) {  // AP.8a (review M9): another project: nothing of the last one's arps carries over
     noteChains_.clear();
+    noteStatus_.clear();
     ++noteEpoch_;  // the new stages' keys never match the running ones (no adoption)
   }
   pruneBusValues(p, reset);
@@ -1514,13 +1515,10 @@ void ProjectLink::publishNoteStages(const doc::Project& p, bool reset) {  // AP.
     next.push_back({std::move(c), slot, std::move(boxes)});
   }
   noteChains_ = std::move(next);
-  for (auto it = noteStatus_.begin(); it != noteStatus_.end();) {  // AP.6: a device no chain plays any more
-    const bool used = std::any_of(noteChains_.begin(), noteChains_.end(), [&](const PublishedNotes& n) {
-      return std::any_of(n.chain.stages.begin(), n.chain.stages.end(),
-                         [&](const doc::LoweredNoteStage& st) { return st.device.value == it->first; });
-    });
-    it = used ? std::next(it) : noteStatus_.erase(it);
-  }
+  // AP.6: gone with its device. AQ.13: not when no chain plays it for now (switched off, its cable pulled): its panel
+  // holds this one, and showed no step again once the device was back on with a new one.
+  for (auto it = noteStatus_.begin(); it != noteStatus_.end();)
+    it = doc::findDevice(p, doc::DeviceId{it->first}).device != nullptr ? std::next(it) : noteStatus_.erase(it);
   engine_->wake();
 }
 

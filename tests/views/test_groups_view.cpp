@@ -251,6 +251,37 @@ TEST_CASE("groups view: wiring inside a capsule and across it, a block dragged o
   CHECK(doc::findDevice(*u.ctx.doc(), u.ids.pa2).device != nullptr);  // it had left the group
 }
 
+TEST_CASE("AQ.13: a block dragged out of an opened group onto another track moves there (one step; it did nothing)") {
+  Ui u;
+  u.show();
+  u.selectBlocks({u.ids.pa1, u.ids.wt, u.ids.pa2});
+  REQUIRE(u.d.press("Ctrl+G") != KeyResult::Unhandled);
+  u.d.step();
+  const doc::DeviceId g = u.groupOf(u.ids.pa2);
+  REQUIRE(g.valid());
+  u.view().fitAll(false);
+  u.d.tree().layoutNow();
+  u.d.step();
+  REQUIRE(u.pp().nodes[u.node(u.ids.pa2)].capsule == u.node(g));
+  const Node& p2 = u.pp().nodes[u.node(u.ids.pa2)];
+  const Band& bass = u.pp().bands[u.pp().bandOf(u.ids.bass)];
+  const doc::Snapshot before = u.ctx.doc();
+  const size_t h0 = u.history();
+  const graph::Point2 at{bass.x0 + 900.0f, bass.y + bass.h * 0.5f};
+  {
+    alloc_trap::PoisonFrees poison;  // the drop rebuilds the patch the drag read
+    u.d.drag(u.dev(p2.x + p2.w * 0.5f, p2.y + 8.0f), u.dev(at.x, at.y), 8);  // (its title: the corner has ports near)
+  }
+  u.d.step();
+  CHECK(u.history() == h0 + 1);
+  CHECK(doc::findDevice(*u.ctx.doc(), u.ids.pa2).track->id == u.ids.bass);
+  CHECK_FALSE(u.groupOf(u.ids.pa2).valid());
+  CHECK(u.groupOf(u.ids.wt) == g);  // the others stay
+  CHECK(checkAgainstGraph(u.pp(), *u.ctx.doc(), *u.view().lowered()) == "");
+  REQUIRE(u.ctx.undo());
+  CHECK(u.ctx.doc() == before);
+}
+
 TEST_CASE("AQ.7: a block moved to another track stays where it was dropped, also when the slot it gets there first is taken") {
   Ui u;
   u.show();

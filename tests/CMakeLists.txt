@@ -375,6 +375,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_keyboard_audit.cpp  # SW.U4: panels, menu bar, context menus and the project patch reached and operated by keys
     views/test_engine_elements.cpp  # GU.7: the engines' faces as rich elements, the modules' panels, harmonic / envelope drags
     views/test_panel_window.cpp  # GU.5: the panel window (open / move / resize / minimise), send to panel (button, P, drag), the editor and inspector, mod-source cables, link lines, goldens
+    views/test_forwarding_target.cpp  # AQ.13: what an embedded panel and a ghost are told: every PanelTarget function
     views/test_panel_embed.cpp  # GU.6: a child group embedded on its parent's panel (send, play, rename, move out), break apart, any depth, golden
     views/test_panel_folds.cpp  # SM.9: the oval face shape (plate, hit, orbiting ports) and fold sections (fit, view state, re-layout), goldens 1x / 2x
     views/test_arp_panel.cpp  # AP.6: the Arpeggiator's panel (goldens: default, Ratio, Harmonic Walk, Pulse, lanes playing; real-dispatch lane drags, length, unit, folds)
@@ -383,6 +384,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_groups_view.cpp  # TX.groups: Ctrl+G / Ctrl+Shift+G in the circuit, capsules, the Device view group panel, goldens
     views/test_circuit_layout.cpp  # BR22.B: Ctrl+G packs, the group strip, the note jack, the left wall, room before the mixer, cables of folded tracks, sharp panels, face.on
     views/test_parallel_instruments.cpp  # BR22.C: two instruments in one circuit by hand (cables, Ctrl+G / Ctrl+Shift+G, undo), real dispatch
+    views/test_node_menu_samples.cpp  # AQ.13: the Samples tab: found in the library index, rows on demand, Recent, a large library
     views/test_node_menu.cpp  # TX.node-menu: catalog, search, the menu, spawn / insert / Z / splice / dissolve / Ctrl-release / push-apart, golden, perf
     views/test_spawn_resize.cpp  # bug-spawn-resize: a resize / stretch moves only what it overlaps; spawns at the pointer (nearest free spot), camera-sized on every path (real dispatch)
     views/test_wire_cut.cpp  # bug-wire-cut: X cuts a cable (both halves re-plugged in either order, empty click, Esc, refusal), Z on a port (real dispatch)

@@ -255,6 +255,7 @@ public:
     fe.theme = env.theme;
     fe.hovered = env.hovered;
     fe.uiScale = env.uiScale;
+    fe.section = true;
     ghosts_.paintedNow(*face_);
     face_->paintGhosts(q, fe);
     face_->paintLive(q, fe);

@@ -238,6 +238,9 @@ struct FaceEnv {
   // bug-mod-ghost: this paint is the face's GHOST pass (Face::paintGhosts: its target reads the modulated values, the
   // painter is translucent and draws no text). A face may leave out what is not a value (its voice dots).
   bool ghost = false;
+  // AQ.13: this paint is one section of the face on a panel (EngineSection), clipped to it. A face with parts outside its
+  // own world (the Sampler's expanded editor) draws them only then: a host that shows the whole face has other things there.
+  bool section = false;
   // SW.P6: the host's paint serial (ui::PaintContext::frame: one value for every damage rect of one frame; 0: unknown).
   uint64_t frame = 0;
 };

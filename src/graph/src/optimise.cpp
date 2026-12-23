@@ -1795,7 +1795,7 @@ private:
         const uint32_t a = in(an, k), b = in(an, 1 - k);
         if (a == kNone || b == kNone || !unit[a]) continue;
         const uint64_t key = nodes_[v].key;
-        const NodeOrigin& org = nodes_[v].origin;
+        const NodeOrigin org = nodes_[v].origin;  // a copy: addNode below grows nodes_ (AQ.13)
         uint32_t bw = b;
         if (!unit[b]) {  // b' = frac(b): unit
           const uint32_t ins[1] = {b};

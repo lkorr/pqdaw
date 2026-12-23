@@ -11,12 +11,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <string>
 #include <utility>
 
 #include "elements_internal.h"
 #include "pq/document/modules_instruments.h"
+#include "pq/views/panel/forwarding_target.h"
 #include "pq/views/panel/group_panel_face.h"
 #include "pq/views/view_context.h"
 
@@ -28,68 +30,18 @@ using ui::Vec2;
 namespace {
 
 // The parent's target, shared by the child panel (not owned: the parent face outlives its elements).
-class ForwardTarget final : public PanelTarget {
+class ForwardTarget final : public ForwardingTarget {
 public:
+  ForwardTarget(PanelTarget& t, uint32_t embed) : ForwardingTarget(t), embed_(embed) {}
   // DS.1: the child's folds are the PARENT's view state under doc::embedFoldId(embed element, fold): saved with the
   // parent group, shared by every child the embed shows, and what the circuit's model sizes the parent's block by.
-  ForwardTarget(PanelTarget& t, uint32_t embed) : t_(t), embed_(embed) {}
-  std::optional<bool> foldOpen(uint32_t id) const override { return t_.foldOpen(doc::embedFoldId(embed_, id)); }
-  void setFoldOpen(uint32_t id, bool open) override { t_.setFoldOpen(doc::embedFoldId(embed_, id), open); }
-  bool auditionKey(doc::DeviceId d, int32_t key, float velocity, float ms) override { return t_.auditionKey(d, key, velocity, ms); }
-  void releaseAuditions() override { t_.releaseAuditions(); }
-  const BoundInfo& info(const doc::Binding& b) const override { return t_.info(b); }
-  double position(const doc::Binding& b) const override { return t_.position(b); }
-  std::string format(const doc::Binding& b, double position) const override { return t_.format(b, position); }
-  std::optional<double> parse(const doc::Binding& b, std::string_view text) const override { return t_.parse(b, text); }
-  void begin(const doc::Binding& b, const char* label) override { t_.begin(b, label); }
-  void setPosition(const doc::Binding& b, double position) override { t_.setPosition(b, position); }
-  void setCurve(const doc::Binding& b, const dsp::Curve& c) override { t_.setCurve(b, c); }
-  void end() override { t_.end(); }
-  void cancel() override { t_.cancel(); }
-  void setOnce(const doc::Binding& b, double position, const char* label) override { t_.setOnce(b, position, label); }
-  void reset(const doc::Binding& b) override { t_.reset(b); }
-  uint64_t revision() const override { return t_.revision(); }
-  void notice(std::string_view message) override { t_.notice(message); }
-  const TextDraft* textDraft(doc::DeviceId device) const override { return t_.textDraft(device); }  // BR22.L
-  void setTextDraft(doc::DeviceId device, TextDraft draft) override { t_.setTextDraft(device, std::move(draft)); }
-  // (Not forwarded: the parent's per-binding cache also holds the parent's own elements; a child rebuild only adds
-  // entries for its new bindings.)
+  std::optional<bool> foldOpen(uint32_t id) const override { return in_.foldOpen(doc::embedFoldId(embed_, id)); }
+  void setFoldOpen(uint32_t id, bool open) override { in_.setFoldOpen(doc::embedFoldId(embed_, id), open); }
+  // (Kept here: the parent's per-binding cache also holds the parent's own elements; a child rebuild only adds entries
+  // for its new bindings.)
   void bindingsChanged() override {}
-  ui::Widget* menuHost() const noexcept override { return t_.menuHost(); }
-  bool driven(const doc::Binding& b) const override { return t_.driven(b); }
-  bool connect(const doc::Binding& from, const doc::Binding& to) override { return t_.connect(from, to); }
-  VoiceTapReader* voices(const doc::Binding& b) override { return t_.voices(b); }
-  doc::PanelPtr childPanel(const doc::Binding& b) const override { return t_.childPanel(b); }
-  // GU.8: an embedded engine module (the Wavetable Synth's tabs) shows its engine's face, not the missing-face box.
-  std::shared_ptr<MetaFace> engineFace(const doc::Binding& b, std::string_view typeId, FaceHost* host) override {
-    return t_.engineFace(b, typeId, host);
-  }
-  devices::SpectrumFeed* signalFeed(const doc::Binding& b) override { return t_.signalFeed(b); }
-  devices::SpectrumFeed* traceFeed(const doc::PanelElement& e) override { return t_.traceFeed(e); }
-  const ui::ModulationRing* modulation(const doc::Binding& b) const override { return t_.modulation(b); }
-  std::optional<double> ghostPosition(const doc::Binding& b) const override { return t_.ghostPosition(b); }  // bug-mod-ghost
-  uint64_t modulationSerial() override { return t_.modulationSerial(); }
-  bool modulationLive() const override { return t_.modulationLive(); }
-  bool setModulation(const doc::Binding& b, const ui::ModulationRing& r) override { return t_.setModulation(b, r); }
-  std::span<const DepthArc> depthArcs(const doc::Binding& b) const override { return t_.depthArcs(b); }  // MD.1
-  void beginDepth(doc::WireId w) override { t_.beginDepth(w); }
-  void setDepth(doc::WireId w, double d) override { t_.setDepth(w, d); }
-  void endDepth() override { t_.endDepth(); }
-  void cancelDepth() override { t_.cancelDepth(); }
-  void togglePolarity(doc::WireId w) override { t_.togglePolarity(w); }
-  void resetDepth(doc::WireId w) override { t_.resetDepth(w); }
-  std::string depthHelp(doc::WireId w) const override { return t_.depthHelp(w); }
-  bool showPosition(const doc::Binding& b, std::optional<double> p) override { return t_.showPosition(b, p); }
-  double tempoBpm() const override { return t_.tempoBpm(); }
-  bool transportPlaying() const override { return t_.transportPlaying(); }
-  // EQ.4b: an embedded EQ's displays draw its curves and its band ops edit (they showed "no curve" and did nothing).
-  bool run(const EditBuilder& build) override { return t_.run(build); }
-  const doc::Project* project() const override { return t_.project(); }  // DY.2
-  const doc::DeviceLibrary* deviceLibrary() const override { return t_.deviceLibrary(); }
-  GroupResponses* responses() override { return t_.responses(); }
 
 private:
-  PanelTarget& t_;
   uint32_t embed_ = 0;
 };
 
@@ -257,6 +209,15 @@ public:
   }
   void setPopupOverFace(bool on) override {
     if (face_ != nullptr) face_->setPopupOverFace(on);
+  }
+  // AQ.13: the child's own clock (a caret that blinks, an analyser between the readout polls) and which of it moved.
+  bool update(double now) override { return face_ != nullptr && face_->update(now); }
+  double nextWake() const noexcept override { return face_ != nullptr ? face_->nextWake() : std::numeric_limits<double>::infinity(); }
+  void liveRects(std::vector<Rect>& out) const override {
+    std::vector<Rect> child;
+    if (face_ == nullptr || !face_->movedRects(child)) return Element::liveRects(out);
+    const doc::EmbedFit f = fit();
+    for (const Rect& r : child) out.push_back({f.x + r.x0 * f.k, f.y + r.y0 * f.k, f.x + r.x1 * f.k, f.y + r.y1 * f.k});
   }
   bool pollVoices(PanelTarget& /*t*/) override { return face_ != nullptr && face_->pollVoices(); }
   bool animating() const noexcept override { return face_ != nullptr && face_->animating(); }

@@ -397,6 +397,57 @@ TEST_CASE("BR.K into / out of a group at its head or tail: the wires go through 
 }
 
 
+// AQ.13: a block dropped on another track. A member of a group could not go: its group stays, and a block and its group are
+// on one track.
+TEST_CASE("AQ.13: blocks to another track: a member leaves its group first, a group takes its members, a selection goes as one step") {
+  Doc d;
+  auto direct = [&](const char* name) {
+    for (const DevicePtr& x : d.track(d.keys).devices)
+      if (x->group == d.inst && x->name == name) return x->id;
+    return DeviceId{};
+  };
+  auto trackOf = [&](DeviceId x) { return findDevice(d.doc(), x).track->id; };
+  auto linked = [&](DeviceId from, DeviceId to, std::string_view param) {
+    const WireList& ws = wiresOf(d.doc());
+    return std::any_of(ws.begin(), ws.end(), [&](const Wire& w) { return !w.fromNoteSource() && !w.toMixer() && w.from == from && w.to == to && w.param == param; });
+  };
+  auto sound = [&] {
+    for (const WireState& s : lowered(d.doc()).wires) CHECK((s.status == WireStatus::Lowered || s.status == WireStatus::Inactive));
+  };
+  const TrackId bass = d.edit(ops::createTrack(d.doc(), d.store.ids(), TrackKind::Midi, {}, "Bass")).tracks.at(0);
+  const DeviceId env = direct("Envelope"), wave = direct("Wavetable");
+  REQUIRE((env.valid() && wave.valid()));
+  REQUIRE(linked(env, d.inst, kGroupOutPort));
+  const Snapshot start = d.store.current();
+  // The group's last block: what fed it feeds the group's output, and it is on the other track, off its path, in no group.
+  CHECK(d.edit(ops::moveDevicesToTrack(d.doc(), d.store.ids(), &library(), std::array{env}, bass)).devices == std::vector{env});
+  CHECK(trackOf(env) == bass);
+  CHECK_FALSE(findDevice(d.doc(), env).device->group.valid());
+  CHECK_FALSE(mainPath(d.doc(), d.track(bass)).contains(env));
+  CHECK(linked(wave, d.inst, kGroupOutPort));
+  CHECK(d.complete(d.keys));
+  sound();
+  REQUIRE(d.store.undo());  // (one step)
+  CHECK(d.store.current() == start);
+  // Two members together.
+  d.edit(ops::moveDevicesToTrack(d.doc(), d.store.ids(), &library(), std::array{wave, env}, bass));
+  CHECK((trackOf(env) == bass && trackOf(wave) == bass));
+  sound();
+  REQUIRE(d.store.undo());
+  CHECK(d.store.current() == start);
+  // The group with one of its members picked too: both go, the member still in it.
+  const size_t inside = d.track(d.keys).devices.size();
+  CHECK(d.edit(ops::moveDevicesToTrack(d.doc(), d.store.ids(), &library(), std::array{d.inst, env}, bass)).devices == std::vector{d.inst});
+  CHECK((trackOf(d.inst) == bass && trackOf(env) == bass && trackOf(wave) == bass));
+  CHECK(findDevice(d.doc(), env).device->group == d.inst);
+  CHECK(d.track(d.keys).devices.size() < inside);
+  sound();
+  // On that track already: nothing to do.
+  const auto none = ops::moveDevicesToTrack(d.doc(), d.store.ids(), &library(), std::array{d.inst}, bass);
+  REQUIRE(none.ok());
+  CHECK(none->empty());
+}
+
 // BR.L (bug 2026-11-21_12-16-20: "this patch explodes when the delay line is inside the instrument group rather than
 // outside of it"): a VCA after the instrument with a Delay Tap looped through it (VCA → Delay → VCA), both dropped into
 // the instrument group together. Before the fix each went in on its own: the first one's path neighbours were joined
