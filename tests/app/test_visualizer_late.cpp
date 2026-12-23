@@ -407,6 +407,44 @@ TEST_CASE("VS.12: Summed pressed after the song was played without it: the sum i
   x.link->stop();
 }
 
+TEST_CASE("VS.20: a track that is shown alone goes into a group: the service tells the window by itself, and all of them are shown, and their sum") {
+  Hits x;
+  const TrackId b = x.tone(4, "B");
+  std::vector<std::function<void()>> posted;  // to the UI thread, as the app does it
+  x.options = [&](VisualizerService::Options& o) { o.post = [&](std::function<void()> f) { posted.push_back(std::move(f)); }; };
+  x.start();
+  x.open();
+  auto& summed = x.w->soundToggle(VisualizerWindow::Sound::Summed);
+  const ui::IRect r = summed.rect();
+  x.d->click({static_cast<float>(r.x) + 0.5f * static_cast<float>(r.w), static_cast<float>(r.y) + 0.5f * static_cast<float>(r.h)});
+  x.beats(0.5);
+  x.d->advance(0.2);
+  REQUIRE(summed.on());
+  const uint32_t song = x.w->print().picture().chain().sum;
+  REQUIRE(song != PrintPicture::Chain::kNone);
+  REQUIRE(x.w->drawn().size() == 2);
+  x.w->legend().onPick(b, false);
+  x.d->advance(0.2);
+  REQUIRE(x.w->drawn().size() == 1);
+  REQUIRE_FALSE(summed.enabled());
+  // Ctrl+G. Nothing is played, edited or pointed at after it: only what was posted runs, and frames go by.
+  const auto turn = [&] {
+    for (const auto& f : std::exchange(posted, {})) f();
+  };
+  while (!posted.empty()) turn();
+  DocumentStore& s = x.ctx.store();
+  const TrackId members[] = {b};
+  const auto g = ops::groupTracks(*s.current(), s.ids(), members, "Keys");
+  REQUIRE(g.ok());
+  REQUIRE(s.dispatch(g->command).ok());
+  CHECK_FALSE(posted.empty());
+  turn();
+  x.d->advance(0.2);
+  CHECK(x.w->drawn().size() == 2);  // (the group and A)
+  CHECK(summed.enabled());
+  CHECK(x.w->print().picture().chain().sum == song);
+}
+
 TEST_CASE("VS.13: a dynamic stroke behind a Track Delay: its mark is on the hit it was painted over, and its band is known to have worked there") {
   for (const float delayMs : {500.0f, -500.0f}) {  // a beat
     CAPTURE(delayMs);

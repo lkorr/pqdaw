@@ -80,7 +80,6 @@ bool EqChip::onPointer(const PointerEvent& e) {
 ToolStrip::ToolStrip() : Widget("tools") {
   setLayout(LayoutKind::Custom);
   setHittable(false);
-  setKeepsFocus(true);  // (a press on a button leaves the keys with the spectrogram: Delete is the selected line's)
   const PaintSettings d;
   for (size_t i = 0; i < 3; ++i) {
     Toggle& t = add<Toggle>(i == 0 ? "find" : i == 1 ? "eq-line" : "eq-brush", kNames[i], ToggleStyle::Accent, i == 0);

@@ -135,6 +135,8 @@ std::string formatParamValue(const doc::Project& p, const doc::ParamRef& r, doub
 double currentParamValue(const doc::Project& p, const doc::ParamRef& r, const doc::DeviceLibrary* lib = nullptr) noexcept;
 // Whether `r` names something that exists in `p` and can be automated (a removed return or tuning: false).
 bool paramValid(const doc::Project& p, const doc::ParamRef& r) noexcept;
+// Whether it belongs to a band the EQ brush made (modules_eq.h kBandStrokesSetting): three lanes a band, and dozens of bands.
+bool drawnByBrush(const doc::Project& p, const doc::ParamRef& r) noexcept;
 // T4.18: the range a lane's values are clamped to while editing: the display range for device params (the document
 // leaves theirs open), else doc::paramRange.
 doc::ParamRange editRange(const doc::Project& p, const doc::ParamRef& r) noexcept;
