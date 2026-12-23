@@ -123,6 +123,7 @@ public:
   // ---- Either thread ----------------------------------------------------------------------------------------------------------
   uint32_t stamp() const noexcept { return stamp_.load(std::memory_order_acquire); }  // rises with every change
   size_t bytes() const noexcept { return bytes_.load(std::memory_order_relaxed); }
+  bool any(uint32_t source) const noexcept { return this->source(source) != nullptr; }  // printed anywhere, ever (or since clear())
 
   // ---- The reader ------------------------------------------------------------------------------------------------------------
   // One level's columns of one chunk. `cells` is false where the columns are silent or not printed: revision tells which.

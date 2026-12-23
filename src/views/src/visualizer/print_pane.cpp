@@ -630,6 +630,16 @@ void PrintPane::lifted() {
   printsChanged();
 }
 
+std::pair<const char*, const char*> PrintPane::hint() const {
+  const dsp::PrintStore& store = port_.prints();
+  if (store.bytes() == 0) return {"Play the song: its sound is drawn here as it goes by.", "Colour = the loudest track there, brightness = how loud."};
+  // Summed and After are only added up while one of them is on (VisualizerPort::noChains).
+  const PrintPicture::Chain& c = picture_.chain();
+  if (c.sum != PrintPicture::Chain::kNone && !store.any(c.sum)) return {"Play the song: from now on its tracks are added up as it goes by.", "What was played before is there without Summed."};
+  if (c.gain != PrintPicture::Chain::kNone && !store.any(c.gain)) return {"Play the song: from now on what the effects do is listened to as it goes by.", "What was played before is there without After."};
+  return {nullptr, nullptr};
+}
+
 void PrintPane::paintLift(PaintContext& ctx, const IRect& in) {
   const std::string text = lift_.text();
   if (text.empty() || ctx.res.text == nullptr || ctx.res.uiFonts == nullptr) return;
@@ -661,6 +671,7 @@ void PrintPane::onFrame(double now) {
 void PrintPane::follow(PrintPicture::Look look, double from, double to) {
   const UiTree* t = tree();
   if (t == nullptr || t->resources() == nullptr || plot_->rect().empty()) return;
+  if (hint().first != said_) plot_->markDirty();  // (the first print of it: all of the text goes)
   if (look == PrintPicture::Look::All) {
     sinceFull_ = 0.0;
     if (lift_.on()) {
@@ -776,12 +787,14 @@ void PrintPane::paintMarks(PaintContext& ctx) {
   }
   if (!turn_->on()) paintLift(ctx, r);
   paintPointerBox(ctx, pointedBox_, pointed_);
-  if (port_.prints().bytes() == 0 && ctx.res.uiFonts != nullptr) {
+  const auto [say, more] = hint();
+  said_ = say;
+  if (say != nullptr && ctx.res.uiFonts != nullptr) {
     const int32_t line = ctx.scale.px(18.0f), pad = ctx.scale.px(12.0f);
     IRect row{r.x, r.y - line / 2, r.w, r.h};
-    paint::text(ctx, ctx.res.uiFonts->body, row, "Play the song: its sound is drawn here as it goes by.", rgba(255, 255, 255, 120), TextAlign::Center, pad, pad);
+    paint::text(ctx, ctx.res.uiFonts->body, row, say, rgba(255, 255, 255, 120), TextAlign::Center, pad, pad);
     row.y += line;
-    paint::text(ctx, ctx.res.uiFonts->body, row, "Colour = the loudest track there, brightness = how loud.", rgba(255, 255, 255, 80), TextAlign::Center, pad, pad);
+    paint::text(ctx, ctx.res.uiFonts->body, row, more, rgba(255, 255, 255, 80), TextAlign::Center, pad, pad);
   }
   dl.popClip();
 }

@@ -33,6 +33,7 @@ struct Hits : Rig {
   std::unique_ptr<ui::TestDriver> d;
   VisualizerWindow* w = nullptr;
   ListenerId edits = 0;
+  bool jit = false;  // what plays is the JIT's code
   Hits() {
     level = [](uint32_t c, int64_t t) { return c == kTone && t % 24000 < 6000 ? 1.0 : 0.0; };
     a = tone(kTone, "A");
@@ -92,7 +93,9 @@ struct Hits : Rig {
   }
   // Paints over the hit that is printed on beat 4 and plays it all again: the beats that got quieter.
   std::vector<double> quieterAfterPaintingBeat4(TrackId t, DeviceId on) {
+    if (jit) config = [](LinkConfig& c) { c.jit = true; };
     start();
+    if (jit) REQUIRE(link->waitForJit(120.0));
     svc->look(true);
     beats(3.0);
     playAll();
@@ -111,6 +114,7 @@ struct Hits : Rig {
     d->advance(0.2);
     REQUIRE(w->brush().strokes().size() == 1);
     link->flush();
+    if (jit) REQUIRE(link->waitForJit(120.0));
     beats(3.0);
     playAll();
     const std::vector<double> now = halves(t);
@@ -124,9 +128,11 @@ struct Hits : Rig {
 }  // namespace
 
 TEST_CASE("VS.15: the hit that is painted over is the one that gets quieter, early and late") {
-  for (const float delayMs : {500.0f, -500.0f}) {  // a beat
+  for (const auto& [delayMs, jit] : {std::pair{500.0f, false}, std::pair{-500.0f, false}, std::pair{500.0f, true}, std::pair{-500.0f, true}}) {  // a beat
     CAPTURE(delayMs);
+    CAPTURE(jit);
     Hits x;
+    x.jit = jit;
     const DeviceId eq = x.eq(x.a);
     x.dispatch(SetTrackDelay{x.a, delayMs});
     CHECK(x.quieterAfterPaintingBeat4(x.a, eq) == std::vector<double>{4.0});

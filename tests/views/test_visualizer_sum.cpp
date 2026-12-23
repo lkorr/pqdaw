@@ -1077,11 +1077,46 @@ TEST_CASE("visualizer sum: Separate and Before are the picture they always were"
   vtest::print(s.port.store, c, x, x);
   s.port.chains[c.track.value] = c;
   CHECK(mostApart(s.picture(), never, s.w->print().plotRect()) == 0);
+  CHECK_FALSE(s.port.chained);
+  CHECK(s.port.chainsAsked.empty());
   s.press("summed"), s.press("after");
+  CHECK(s.port.chained);
   CHECK(mostApart(s.picture(), never, s.w->print().plotRect()) > 60);
-  s.press("after"), s.press("summed");
+  s.press("after");
+  CHECK(s.port.chained);
+  s.press("summed");
+  CHECK_FALSE(s.port.chained);  // (nothing is added up for nobody)
   (void)s.d.move(Vec2{1.0f, 1.0f});
   CHECK(mostApart(s.picture(), never, s.w->print().plotRect()) == 0);
+}
+
+TEST_CASE("visualizer sum: a sum that was never played says what to do, until its first sound is there") {
+  Summing s;
+  s.add("One", kRed, Signal(16).add(sine(500.0, 0.2)));
+  s.add("Two", kBlue, Signal(16).add(sine(900.0, 0.2)));
+  VisualizerChain c;
+  c.track = s.ctx.doc()->master->id, c.members = {s.port.list[0].source, s.port.list[1].source};
+  c.before = 100, c.gain = 101, c.added = 102, c.after = 103;
+  s.port.chains[c.track.value] = c;
+  s.show(1, 3);
+  const auto says = [&] { return std::string(s.w->print().hint().first != nullptr ? s.w->print().hint().first : ""); };
+  CHECK(says() == "");
+  s.press("after");
+  CHECK(says().find("what the effects do") != std::string::npos);
+  s.press("after"), s.press("summed");
+  CHECK(says().find("added up") != std::string::npos);
+  const Image empty = s.picture();
+  // It is played: the text is gone, whole, though only the first columns are new.
+  const Signal x = Signal(16).add(sine(500.0, 0.2)).add(sine(900.0, 0.2));
+  vtest::print(s.port.store, c, x, x);
+  s.w->print().printsChanged();
+  s.d.advance(0.1);
+  CHECK(says() == "");
+  const Image played = s.picture();
+  s.press("summed"), s.press("summed");  // (all of it painted anew)
+  (void)s.d.move(Vec2{1.0f, 1.0f});
+  CHECK(mostApart(played, empty, s.w->print().plotRect()) > 60);
+  CHECK(mostApart(s.picture(), played, s.w->print().plotRect()) == 0);
 }
 
 // ---- pictures and costs ------------------------------------------------------------------------------------------------------
@@ -1127,6 +1162,16 @@ TEST_CASE("visualizer sum pictures" * doctest::test_suite("slow")) {
     s.show(0, 4);
     s.w->setSound(Sound::Marks, true);
     save(s, "antiphase");
+  }
+  {  // Summed for the first time, over what was played without it.
+    Summing s;
+    const uint32_t one = s.add("One", kRed, Signal(16).add(sine(500.0, 0.2)));
+    VisualizerChain& c = s.port.chains[s.ctx.doc()->master->id.value];
+    c.track = s.ctx.doc()->master->id, c.members = {one}, c.before = 100, c.gain = 101, c.added = 102, c.after = 103;
+    (void)s.add("Two", kBlue, Signal(16).add(sine(900.0, 0.2)));
+    c.members.push_back(s.port.list.back().source);
+    s.show(0, 4);
+    save(s, "unplayed");
   }
   {  // Partials 2 Hz apart.
     Summing s;

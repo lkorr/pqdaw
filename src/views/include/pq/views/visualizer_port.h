@@ -107,6 +107,8 @@ public:
     (void)container, (void)after;
     return nullptr;
   }
+  // Nobody looks at a chain any more: none is analysed until the next chain(), and all of this costs nothing. What was printed stays.
+  virtual void noChains() {}
   // Set by the window. The app calls it (UI thread, at most once per frame) when sources() changed, a revision included,
   // and when something was printed while the transport stands still (the tail of what just stopped): while it
   // plays the window looks by itself.

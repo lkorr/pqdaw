@@ -448,8 +448,8 @@ void VisualizerWindow::addTools() {
 namespace {
 constexpr const char* kSummedInfo =
     "Shows everything as the one sound it is together, as loud as it really is: what two tracks take from each other is not there. The colour is a blend "
-    "of the tracks', by how much each one puts into it; grey is sound of none of them, such as a track that is not shown or was changed since. Every sound is added up while it plays: the whole song's whenever this window is open, a group's from the "
-    "first time you look at its sum.";
+    "of the tracks', by how much each one puts into it; grey is sound of none of them, such as a track that is not shown or was changed since. It is added up while the song plays, from the first time you look at it and as long as Summed or "
+    "After is on: play the song for it.";
 constexpr const char* kAfterInfo =
     "Shows the sound behind the effects and the volume of the group, or of the master track at the top level, instead of in front of them. \"Added\" among the "
     "names is what the effects put in themselves, such as a reverb's tail. What leaves them is listened to from the first time you switch this on: play the song for it.";
@@ -464,9 +464,9 @@ constexpr const char* kMarksInfo =
 void VisualizerWindow::addSounds() {
   const ViewPrefs& p = ctx_.viewPrefs();
   const bool on[3] = {p.visualizerSummed, p.visualizerAfter, p.visualizerCancelled};
-  constexpr const char* kSounds[3][2] = {{"summed", "Summed"}, {"after", "After"}, {"cancelled", "\xC3\x98"}};
+  constexpr const char* kNames[3][2] = {{"summed", "Summed"}, {"after", "After"}, {"cancelled", "\xC3\x98"}};
   for (size_t i = 0; i < 3; ++i) {
-    sounds_[i] = &add<Toggle>(kSounds[i][0], kSounds[i][1], ToggleStyle::Accent, on[i]);
+    sounds_[i] = &add<Toggle>(kNames[i][0], kNames[i][1], ToggleStyle::Accent, on[i]);
     sounds_[i]->setFocusable(false);
     sounds_[i]->onToggle = [this, i](bool to) { setSound(static_cast<Sound>(i), to); };
   }
@@ -503,6 +503,7 @@ void VisualizerWindow::readChain() {
   }
   const bool wantsSum = summed.on() && noSum.empty(), wantsAfter = after.on() && noAfter.empty();
   container_ = {};
+  if (!summed.on() && !after.on()) port_.noChains();
   if (wantsSum || wantsAfter) {
     // (It is asked for what is wanted only: from then on it is analysed.)
     const VisualizerChain* c = port_.chain(into, wantsAfter);

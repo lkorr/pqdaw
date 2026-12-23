@@ -36,11 +36,11 @@ struct Sums : Rig {
   }
   // The mean power of a print in [from, to) between two frequencies; 1 = a tone of the rig.
   double power(uint32_t source, Ticks from, Ticks to, double lo = 20.0, double hi = 20000.0) {
-    dsp::PrintStore::Region r;
-    r.from = from, r.to = to;
-    r.fLo = static_cast<float>(lo), r.fHi = static_cast<float>(hi);
+    dsp::PrintStore::Region region;
+    region.from = from, region.to = to;
+    region.fLo = static_cast<float>(lo), region.fHi = static_cast<float>(hi);
     const auto v = svc->prints().view();
-    return v.energy(source, std::span(&r, 1)) / static_cast<double>(to - from) / (kAmp * kAmp);
+    return v.energy(source, std::span(&region, 1)) / static_cast<double>(to - from) / (kAmp * kAmp);
   }
   double tone(uint32_t source, double hz, Ticks from, Ticks to) { return power(source, from, to, hz / 1.09, hz * 1.09); }
   // The mean gain a chain's print of it says at `hz`, dB.
@@ -65,8 +65,11 @@ struct Sums : Rig {
     for (int64_t c = from / kCol; c < to / kCol; ++c) n += v.revision(source, c) != 0 ? 1 : 0;
     return n;
   }
+  bool jit = false;  // what plays is the JIT's code
   void look() {
+    if (jit) config = [](LinkConfig& c) { c.jit = true; };
     start();
+    if (jit) REQUIRE(link->waitForJit(120.0));
     svc->look(true);
     beats(0.5);
   }
@@ -608,12 +611,14 @@ TEST_CASE("VS.12 sums: the sum of one track is that track's print, every column 
   CHECK(most < 1.0);
 }
 
-TEST_CASE("VS.12 sums: a project is opened while the window is there: the whole song's sum is there without being asked for") {
+TEST_CASE("VS.12 sums: a project is opened while the window is there and shows the sum: the new song's is there") {
   Sums x;
   (void)x.Rig::tone(0, "A");
   x.look();
+  (void)x.chain(x.master(), false);
   x.store.reset(playback_fixture::unwiredDefaultProject());
   (void)x.Rig::tone(2, "B");
+  (void)x.chain(x.master(), false);  // (the window asks again: `changed`)
   x.landed();
   x.beats(0.5);
   x.play(4.0);
@@ -733,11 +738,196 @@ TEST_CASE("VS.12 sums: the window is closed and opened, and the chain is turned 
   CHECK(x.gainDb(ch.gain, kHz[0], 6 * kPpq, 7 * kPpq) == doctest::Approx(0.0).epsilon(0.05).scale(1.0));
 }
 
+TEST_CASE("VS.12 sums: while both switches are off nothing of it is analysed, what was printed stays, and on again it goes on") {
+  Sums x;
+  const TrackId a = x.Rig::tone(0, "A"), b = x.Rig::tone(2, "B"), c = x.Rig::tone(4, "C");
+  const TrackId g = x.group({a, b});
+  x.look();
+  x.link->play(0);
+  x.beats(1.0);
+  const auto transforms = [&] {  // in a beat, and columns
+    const app::VisualizerService::Stats was = x.svc->stats();
+    x.beats(1.0);
+    const app::VisualizerService::Stats is = x.svc->stats();
+    return std::pair{is.transforms - was.transforms, is.columns - was.columns};
+  };
+  const auto never = transforms();  // [1, 2)
+  const VisualizerChain ch = x.chain(g), all = x.chain(x.master());
+  x.beats(1.0);
+  const auto on = transforms();  // [3, 4)
+  CHECK(on.first > never.first * 3 / 2);  // (four sources, and: two sums, what leaves the master)
+  x.svc->noChains();
+  x.beats(1.0);
+  const auto off = transforms();  // [5, 6)
+  CHECK(off.first == never.first);
+  CHECK(off.second == never.second);
+  // Changed while nobody looks: that is known when it is looked at again.
+  x.dispatch(SetTrackVolume{a, -6.0f});
+  x.beats(1.0);
+  const uint32_t was = ch.beforeRevision;
+  (void)x.chain(g), (void)x.chain(x.master());
+  x.beats(3.0);  // [7, 10)
+  x.link->stop();
+  x.beats(1.0);
+  x.rest();
+  for (const uint32_t s : {ch.before, ch.gain, ch.added, all.before, all.after, all.gain, all.added}) {
+    CAPTURE(s);
+    CHECK(x.printed(s, 0, 2 * kPpq - kPpq / 8) == 0);
+    CHECK(x.printed(s, 2 * kPpq + kPpq / 4, 4 * kPpq - kPpq / 8) == 2 * 48 - 18);
+    CHECK(x.printed(s, 4 * kPpq + kPpq / 4, 7 * kPpq - kPpq / 8) == 0);
+    CHECK(x.printed(s, 7 * kPpq + kPpq / 4, 10 * kPpq - kPpq / 8) == 3 * 48 - 18);
+  }
+  CHECK(x.printed(x.slot(a), 0, 10 * kPpq - kPpq / 8) == 10 * 48 - 6);  // (the tracks go on all the time)
+  CHECK(x.printed(x.slot(g), 2 * kPpq + kPpq / 4, 7 * kPpq - kPpq / 8) == 5 * 48 - 18);
+  const VisualizerChain& now = x.chain(g);
+  CHECK(now.beforeRevision > was);
+  CHECK(x.svc->prints().view().printed(ch.before, 8 * kPpq, 9 * kPpq, now.beforeRevision));
+  CHECK_FALSE(x.svc->prints().view().printed(ch.before, 2 * kPpq + kPpq / 4, 3 * kPpq, now.beforeRevision));
+  CHECK(x.tone(ch.before, kHz[0], 8 * kPpq, 9 * kPpq) == doctest::Approx(std::pow(10.0, -0.6)).epsilon(0.05));
+  CHECK(x.power(all.added, 8 * kPpq, 9 * kPpq) < 1e-6);
+  // The window closed and open again, and still nobody looks at them.
+  x.svc->noChains();
+  x.svc->look(false), x.svc->look(true);
+  x.link->play(0);
+  x.beats(1.0);
+  CHECK(transforms().first == never.first);
+  (void)c;
+}
+
+TEST_CASE("VS.12 live: with the JIT's code two tracks in antiphase vanish in the sum, a wide pad does not") {
+  Sums x;
+  x.jit = true;
+  const TrackId a = x.Rig::tone(0, "A"), b = x.Rig::tone(1, "B"), pad = x.Rig::tone(6, "Pad");
+  x.dispatch(SetTrackAudioInput{pad, AudioInput{6, 2}});
+  // The pad: 900 Hz only in the difference of its sides, 1400 Hz a quarter apart on them, 2300 Hz on the left.
+  x.signal = [](uint32_t c, int64_t n) {
+    if (c == 0) return sine(200.0, n);
+    if (c == 1) return -sine(200.0, n);
+    if (c == 6) return sine(900.0, n) + sine(1400.0, n) + sine(2300.0, n);
+    return c == 7 ? -sine(900.0, n) + std::cos(6.283185307179586 * 1400.0 / kSr * static_cast<double>(n)) : 0.0;
+  };
+  x.look();
+  const VisualizerChain all = x.chain(x.master());
+  x.beats(1.0);
+  x.play(5.0);
+  CHECK(x.tone(x.slot(a), 200.0, kPpq, 4 * kPpq) == doctest::Approx(1.0).epsilon(0.05));
+  CHECK(x.tone(x.slot(b), 200.0, kPpq, 4 * kPpq) == doctest::Approx(1.0).epsilon(0.05));
+  for (const uint32_t s : {all.before, all.after}) {
+    CAPTURE(s);
+    CHECK(x.tone(s, 200.0, kPpq, 4 * kPpq) < 1e-6);
+    for (const double hz : {900.0, 1400.0, 2300.0}) {
+      CAPTURE(hz);
+      const double own = x.tone(x.slot(pad), hz, kPpq, 4 * kPpq);
+      CHECK(own > 0.4);
+      CHECK(x.tone(s, hz, kPpq, 4 * kPpq) == doctest::Approx(own).epsilon(0.01));
+    }
+  }
+}
+
+TEST_CASE("VS.12 live: a group behind a limiter with lookahead and a reverb, those bypassed, the group muted: After is what is heard, where it is heard") {
+  Sums x;
+  x.jit = true;
+  const TrackId a = x.Rig::tone(0, "Hits"), b = x.Rig::tone(4, "Held"), other = x.Rig::tone(6, "Other");
+  const TrackId g = x.group({a, b});
+  // A hit of 0.15 s on every beat, loud enough for the limiter; a quiet held tone; another one beside the group.
+  x.signal = [](uint32_t c, int64_t n) {
+    if (c == 0) return n % 24000 < 7200 ? 3.0 * sine(kHz[0], n) * std::min({1.0, static_cast<double>(n % 24000) / 48.0, static_cast<double>(7200 - n % 24000) / 480.0}) : 0.0;
+    return c == 4 ? 0.2 * sine(kHz[4], n) : c == 6 ? 0.5 * sine(kHz[6], n) : 0.0;
+  };
+  const DeviceId limiter = test_blocks::addModule(x.store, g, "limiter"), reverb = test_blocks::addModule(x.store, g, "reverb");
+  const auto set = [&](DeviceId group, const char* name, double value) {
+    x.apply(ops::setDeviceParamValue(*x.store.current(), playback_fixture::unitsLibrary(), test_blocks::member(*x.store.current(), group, name), std::string(kValueParam), value));
+  };
+  set(limiter, "Gain", 12.0);
+  set(limiter, "Lookahead", 0.006);
+  x.look();
+  const VisualizerChain ch = x.chain(g), all = x.chain(x.master());
+  x.beats(1.0);
+  // Plays 8 beats and returns the mean power that came out of the device in [2, 7), as a print has it.
+  const auto play = [&] {
+    double sum = 0.0;
+    int64_t n = 0;
+    const int64_t late = std::lround(x.link->sourceLatency(x.slot(x.master())));
+    x.link->play(0);
+    const int64_t from = x.time + 48000 + late, to = x.time + 7 * 24000 + late;
+    for (int k = 0; k < 9 * 375; ++k) {
+      const int64_t t = x.time;
+      x.block();
+      for (uint32_t f = 0; f < kBlock; ++f)
+        if (t + f >= from && t + f < to) sum += static_cast<double>(x.l[f]) * x.l[f] + static_cast<double>(x.r[f]) * x.r[f], ++n;
+      if (k % 16 == 15) (void)x.svc->work();
+    }
+    x.link->stop();
+    x.beats(1.0);
+    x.rest();
+    return sum / static_cast<double>(n) / (kAmp * kAmp);
+  };
+  // The column of a beat in which half of the hit's power is reached.
+  const auto begins = [&](uint32_t source, int beat) {
+    const double half = 0.5 * x.tone(source, kHz[0], beat * kPpq + kPpq / 8, beat * kPpq + kPpq / 4);
+    int k = -6;
+    while (k < 12 && x.tone(source, kHz[0], beat * kPpq + k * kCol, beat * kPpq + (k + 1) * kCol) < half) ++k;
+    return k;
+  };
+  const Ticks from = 2 * kPpq, to = 7 * kPpq;
+  {
+    const double out = play();
+    MESSAGE("the group is " << x.link->sourceLatency(x.slot(g)) << " frames late; out " << out << ", printed " << x.power(all.after, from, to));
+    CHECK(x.link->sourceLatency(x.slot(g)) > 288.0);
+    CHECK(x.power(all.after, from, to) == doctest::Approx(out).epsilon(0.03));
+    CHECK(x.power(all.before, from, to) == doctest::Approx(out).epsilon(0.03));  // (nothing is on the master)
+    for (int beat = 2; beat < 7; ++beat) {
+      CAPTURE(beat);
+      CHECK(std::abs(begins(ch.before, beat)) <= 1);
+      CHECK(std::abs(begins(ch.after, beat) - begins(ch.before, beat)) <= 1);
+      const Ticks at = beat * kPpq, tail = at + 5 * kPpq / 8, end = at + 7 * kPpq / 8;
+      const double in = x.tone(ch.before, kHz[0], at + kPpq / 8, at + kPpq / 4), hit = x.tone(ch.after, kHz[0], at + kPpq / 8, at + kPpq / 4);
+      const double rest = x.tone(ch.after, kHz[0], tail, end), added = x.tone(ch.added, kHz[0], tail, end);
+      if (beat == 4)
+        MESSAGE("a hit: " << dbOf(in) << " dB in, " << dbOf(hit) << " dB out, gain " << x.gainDb(ch.gain, kHz[0], at + kPpq / 8, at + kPpq / 4) << " dB, added " << dbOf(x.tone(ch.added, kHz[0], at + kPpq / 8, at + kPpq / 4))
+                          << "; its tail " << dbOf(rest) << " dB, added " << dbOf(added) << ", in " << dbOf(x.tone(ch.before, kHz[0], tail, end)));
+      CHECK(hit < 4.0 * in);  // (12 dB up would be 16)
+      CHECK(x.tone(ch.before, kHz[0], tail, end) < 1e-6);
+      CHECK(rest > 1e-5);
+      CHECK(added == doctest::Approx(rest).epsilon(0.3));
+    }
+  }
+  for (const DeviceId d : {limiter, reverb}) x.dispatch(SetDeviceActive{d, false});
+  x.landed();
+  REQUIRE(x.link->waitForJit(120.0));
+  {
+    const double out = play();
+    MESSAGE("bypassed: the group is " << x.link->sourceLatency(x.slot(g)) << " frames late; out " << out << ", printed " << x.power(all.after, from, to));
+    CHECK(x.power(all.after, from, to) == doctest::Approx(out).epsilon(0.03));
+    for (const uint32_t t : {0u, 4u}) {
+      CAPTURE(t);
+      CHECK(x.tone(ch.after, kHz[t], from, to) == doctest::Approx(x.tone(ch.before, kHz[t], from, to)).epsilon(0.01));
+      CHECK(x.gainDb(ch.gain, kHz[t], from, to) == doctest::Approx(0.0).epsilon(0.05).scale(1.0));
+    }
+    CHECK(x.power(ch.added, from, to) < 1e-6);
+    CHECK(x.svc->prints().view().printed(ch.after, from, to, x.chain(g).afterRevision));
+  }
+  x.dispatch(SetTrackMute{g, true});
+  x.landed();
+  REQUIRE(x.link->waitForJit(120.0));
+  {
+    const double in = x.power(ch.before, from, to), out = play();
+    CHECK(x.power(all.after, from, to) == doctest::Approx(out).epsilon(0.03));
+    CHECK(x.power(ch.before, from, to) == doctest::Approx(in).epsilon(0.01));
+    CHECK(x.power(ch.after, from, to) < 1e-6);
+    CHECK(x.power(ch.added, from, to) < 1e-6);
+    CHECK(x.gainDb(ch.gain, kHz[4], from, to) < -50.0);
+    CHECK(x.tone(all.before, kHz[0], from, to) < 1e-6);
+    CHECK(x.tone(all.before, kHz[6], from, to) == doctest::Approx(0.25).epsilon(0.05));
+  }
+  (void)other;
+}
+
 TEST_CASE("VS.12 perf: what a sum and a whole chain cost the worker, 16 sources" * doctest::test_suite("perf")) {
   Sums x;
   std::vector<TrackId> tracks;
   for (uint16_t k = 0; k < 16; ++k) tracks.push_back(x.Rig::tone(k % kInputs, "T" + std::to_string(k)));
-  const TrackId g = x.group({tracks.begin(), tracks.begin() + 8});
+  const TrackId g = x.group({tracks.begin(), tracks.begin() + 8}), g2 = x.group({tracks.begin() + 8, tracks.end()});
   x.look();
   x.link->play(0);
   auto cost = [&](const char* what) {
@@ -755,9 +945,11 @@ TEST_CASE("VS.12 perf: what a sum and a whole chain cost the worker, 16 sources"
       least = std::min(least, us);
     }
     const double percent = least / (kTurns * 12.0 * kBlock / kSr * 1e6) * 100.0;
-    std::printf("visualizer worker, 16 tracks and a group, %s: %.2f %% of a core\n", what, percent);
+    std::printf("visualizer worker, 16 tracks and two groups, %s: %.3f %% of a core\n", what, percent);
     return percent;
   };
+  const double none = cost("both switches off");
+  (void)x.chain(x.master(), false);
   const double one = cost("the master's sum");
   (void)x.chain(g, false);
   const double two = cost("and the group's");
@@ -765,4 +957,11 @@ TEST_CASE("VS.12 perf: what a sum and a whole chain cost the worker, 16 sources"
   const double three = cost("and the master's chain");
   CHECK(two - one < 0.6);
   CHECK(three - two < 1.0);
+  (void)x.chain(g), (void)x.chain(g2);
+  const double most = cost("and both groups' chains: everything");
+  CHECK(most < none + 3.0);
+  x.svc->noChains();
+  CHECK(cost("both off again") < none + 0.4);
+  x.svc->look(false);
+  CHECK(cost("the window closed") < 0.02);
 }

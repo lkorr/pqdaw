@@ -28,6 +28,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "../arrangement/internal.h"
@@ -99,6 +100,8 @@ public:
   TurnView& turn() const noexcept { return *turn_; }
   const PrintLift& lift() const noexcept { return lift_; }
   int liftDb() const noexcept { return lift_.db(); }  // how much louder it is drawn than it is
+  // What the empty picture says, two lines: nothing was printed yet, or not of what is asked for (null: nothing to say).
+  std::pair<const char*, const char*> hint() const;
   // Esc: ends what the pointer is in the middle of here, a tool's gesture or the ruler's drag, without an edit.
   bool cancelDrag();
 
@@ -152,6 +155,7 @@ private:
   bool lookLift();                                            // true: lift_ is another one
   void lifted();                                              // lift_ is another one
   void paintLift(ui::PaintContext& ctx, const ui::IRect& in);  // its line
+  const char* said_ = nullptr;  // hint()'s first line as painted
   void hold(PlotTool*& place, PlotTool* tool);
   bool toolPointer(const ui::PointerEvent& e);
   void toolsLeave();
