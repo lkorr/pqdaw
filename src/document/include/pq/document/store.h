@@ -221,6 +221,9 @@ public:
   DocumentStore& operator=(const DocumentStore&) = delete;
 
   const Snapshot& current() const noexcept { return current_; }
+  // TB.1: which document this is: another number after every reset (open / new), unique in the process. Ids (samples,
+  // tunings, tracks, devices …) mean something only inside their document: what keeps some for later (a clipboard) keeps this too.
+  uint64_t serial() const noexcept { return serial_; }
   // The document with everything the user has done: late edits are finished first.
   const Snapshot& settled() {
     settle();
@@ -310,7 +313,9 @@ private:
 
   void notify(StoreEventKind kind, const Snapshot& before, const Snapshot& after, const ChangeSet& changes);
   void settle();
+  static uint64_t nextSerial() noexcept;
 
+  uint64_t serial_ = nextSerial();
   IdSource ids_;  // before current_: the default constructor draws the default project's ids from it
   const DeviceLibrary* devices_ = nullptr;  // GU.1
   Snapshot current_;

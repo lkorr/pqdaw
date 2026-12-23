@@ -1013,4 +1013,13 @@ TEST_CASE("FX.1 panel editor: Ctrl+C / Ctrl+V in a panel and into another group'
   REQUIRE(u.panel()->find(w.selection().front())->binding() != nullptr);
   CHECK(u.panel()->find(w.selection().front())->binding()->device == depth);
   CHECK(doc::bindingsProblem(doc::findTrackPtr(*u.ctx.doc(), u.ids.keys)->devices, u.ids.group, *u.panel()) == "");
+  // TB.1: in another project (here one with the same ids) the element comes unbound: its block is not the one with that id.
+  u.ctx.store().reset(u.ctx.doc());
+  u.d.step();
+  panel::PanelWindow& w2 = u.open(1000.0f, 30.0f, 760.0f, 600.0f);
+  const size_t had = u.panel()->elements.size();
+  REQUIRE(w2.paste());
+  CHECK(u.panel()->elements.size() == had + 1);
+  CHECK(u.panel()->find(w2.selection().front())->kind == "knob");
+  CHECK(u.panel()->find(w2.selection().front())->binding() == nullptr);
 }

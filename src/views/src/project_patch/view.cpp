@@ -2692,6 +2692,10 @@ bool ProjectPatchView::pasteAt(graph::Point2 at, bool loose) {
     ctx_.setStatus("Paste: nothing copied (Ctrl+C copies the selected blocks)");
     return false;
   }
+  if (const std::string no = ctx_.blockPasteProblem(); !no.empty()) {
+    ctx_.setStatus(no);
+    return false;
+  }
   doc::TrackId track;
   doc::DeviceId group;
   uint32_t band = kNone;
@@ -2714,12 +2718,13 @@ bool ProjectPatchView::pasteAt(graph::Point2 at, bool loose) {
   const std::vector<doc::DeviceId> top(e->devices.begin(), e->devices.begin() + static_cast<std::ptrdiff_t>(std::min(count, e->devices.size())));
   // bug-spawn-resize: a paste keeps the copied blocks' sizes (not the zoom's), and the blocks already there their places.
   auto& nudges = ctx_.store().view().patchNudges;
-  for (size_t i = 0; i < top.size() && i < copied.size(); ++i)
+  for (size_t i = 0; i < top.size() && i < copied.size() && ctx_.blockClipboardHere(); ++i)
     if (const auto it = nudges.find(copied[i]); it != nudges.end() && it->second.scale != 1.0f) {
       const float k = it->second.scale;  // (the insertion below may rehash)
       nudges[top[i].value].scale = k;
     }
   const std::vector<Place> before = places();
+  ctx_.seedPastedPlugins(*e);
   StoreGesture gesture(ctx_.store(), "Paste");
   settleHeld_ = true;
   if (!apply(e, "Paste")) {
@@ -2802,6 +2807,7 @@ bool ProjectPatchView::duplicateSelection() {
   }
   const std::vector<Place> before = places();
   PlaceStep step = placeStep(std::span<const doc::TrackId>(&first.track->id, 1));
+  ctx_.seedPluginCopies(*e);
   StoreGesture gesture(ctx_.store(), "Duplicate");
   settleHeld_ = true;
   if (!apply(e, "Duplicate")) {

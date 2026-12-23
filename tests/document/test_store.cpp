@@ -263,9 +263,18 @@ TEST_CASE("store: reset loads a document, clears history and continues ids after
   CHECK(other.history().entries().empty());
   CHECK(other.current() == doc);
   DocumentStore third;
+  const uint64_t was = third.serial();
+  CHECK(was != other.serial());
   third.reset(doc);
   CHECK(third.ids().peek() >= maxId + 1);
   CHECK_FALSE(third.undo());
+  // TB.1: another document each time, though its content and ids are the same; an edit is not another document.
+  CHECK(third.serial() != was);
+  CHECK(third.serial() != other.serial());
+  const uint64_t now = third.serial();
+  REQUIRE(third.dispatch(RenameTrack{f.bass, "Other"}).ok());
+  REQUIRE(third.undo());
+  CHECK(third.serial() == now);
 }
 
 TEST_CASE("sharing: a one-note edit leaves every other subtree pointer-equal") {

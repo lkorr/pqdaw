@@ -140,7 +140,8 @@ EditResult pasteBlocks(const Project& p, IdSource& ids, TrackId track, const Blo
     if (gi < 0 || !isGroupDevice(*t->devices[static_cast<size_t>(gi)]))
       return invalid("Paste: the capsule to paste into is not a group of this track");
   }
-  BlockSet fresh = remapBlocks(set, ids);
+  std::vector<std::pair<DeviceId, DeviceId>> copies;
+  BlockSet fresh = remapBlocks(set, ids, &copies);
   for (DevicePtr& d : fresh.devices) {
     if (!d->group.valid() && intoGroup.valid()) {
       auto c = std::make_shared<Device>(*d);
@@ -151,6 +152,7 @@ EditResult pasteBlocks(const Project& p, IdSource& ids, TrackId track, const Blo
   std::vector<uint32_t> depth;
   const std::vector<size_t> order = groupsFirst(fresh.devices, &depth);
   Edit e = makeEdit(fresh.devices.size() == 1 ? "Paste Block" : "Paste Blocks");
+  e.copies = std::move(copies);
   Batch& b = batchOf(e);
   for (const size_t i : order) {
     if (depth[i] == 0) e.devices.push_back(fresh.devices[i]->id);

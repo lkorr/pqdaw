@@ -258,6 +258,27 @@ TEST_CASE("blocks: copy takes a group with everything inside and the wires among
   }
   CHECK(fresh.devices[1]->group == to(n));
   CHECK(fresh.devices[2]->group == to(n));
+  // TB.1: every edit that copies says of what: each block of the set once, its copy in the document after the edit.
+  const auto copiesOf = [&](const ops::EditResult& e, std::vector<DeviceId> from) {
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    std::vector<DeviceId> a;
+    ChangeSet cs;
+    const Result<Snapshot> after = apply(d.store.current(), e->command, cs);
+    REQUIRE(after.ok());
+    for (const auto& [x, y] : e->copies) {
+      a.push_back(x);
+      REQUIRE(findDevice(**after, y).device != nullptr);
+      CHECK(findDevice(**after, y).device->patch == findDevice(d.doc(), x).device->patch);
+      CHECK(findDevice(d.doc(), y).device == nullptr);
+    }
+    const auto less = [](DeviceId x, DeviceId y) { return x.value < y.value; };
+    std::sort(a.begin(), a.end(), less);
+    std::sort(from.begin(), from.end(), less);
+    CHECK(a == from);
+  };
+  copiesOf(ops::pasteBlocks(d.doc(), d.store.ids(), d.keys, *set), {n, m, v});
+  copiesOf(ops::pasteDevices(d.doc(), d.store.ids(), d.keys, ops::deviceSetOf(*set), ops::kOffPath), {n, m, v});
+  copiesOf(ops::duplicateDevices(d.doc(), d.store.ids(), pick), {n, m, v});
   for (size_t i = 0; i < fresh.wires.size(); ++i) {
     CHECK(fresh.wires[i].from == to(set->wires[i].from));
     CHECK(fresh.wires[i].to == to(set->wires[i].to));

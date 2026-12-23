@@ -656,6 +656,7 @@ struct ClipboardEntry {
 struct Clipboard {
   std::vector<ClipboardEntry> clips;
   Ticks length = 0;  // the copied span (a range, or the clips' extent)
+  uint64_t document = 0;  // TB.1: where it was copied (DocumentStore::serial): its ids mean nothing elsewhere
 };
 
 class Editor {

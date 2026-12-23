@@ -24,6 +24,7 @@
 #include "pq/document/lanes.h"
 #include "pq/document/pitch_resolve.h"
 #include "pq/document/racks.h"
+#include "pq/document/samples.h"
 #include "pq/graph/types.h"
 #include "pq/document/serialize.h"
 #include "pq/views/prefs/audio_prefs.h"
@@ -471,6 +472,34 @@ void ViewContext::pluginStateChanged() {
     lastDirty_ = true;
     notify(view_change::kProject);
   }
+}
+
+void ViewContext::setBlockClipboard(doc::DeviceSet blocks) {
+  blockClipboard_ = std::move(blocks);
+  blockClipboardDoc_ = store_.serial();
+  blockClipboardPlugins_.clear();
+  for (const doc::DevicePtr& d : blockClipboard_.blocks.devices)
+    if (d->plugin)
+      if (std::vector<uint8_t> s = pluginStateOf(d->id); !s.empty()) blockClipboardPlugins_.emplace_back(d->id, std::move(s));
+}
+
+std::string ViewContext::blockPasteProblem() const {
+  if (blockClipboardHere()) return {};
+  std::vector<uint32_t> samples;
+  for (const doc::DevicePtr& d : blockClipboard_.blocks.devices) doc::metaSamplesOf(*d, samples);
+  if (samples.empty()) return {};
+  return "Paste: copied in another project, whose samples these blocks play (samples cannot be pasted between projects yet)";
+}
+
+void ViewContext::seedPluginCopies(const doc::ops::Edit& e) const {
+  for (const auto& [from, to] : e.copies)
+    if (const doc::Device* d = doc::findDevice(*doc(), from).device; d != nullptr && d->plugin) seedPluginState(to, pluginStateOf(from));
+}
+
+void ViewContext::seedPastedPlugins(const doc::ops::Edit& e) const {
+  for (const auto& [id, state] : blockClipboardPlugins_)
+    for (const auto& [from, to] : e.copies)
+      if (from == id) seedPluginState(to, state);
 }
 
 void ViewContext::afterLoad() {
