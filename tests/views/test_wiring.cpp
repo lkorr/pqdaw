@@ -172,8 +172,8 @@ std::vector<const graph::Patch*> paramPatches() {
 }
 
 // The drawn wires of the project that `before` did not hold (the modules come with wires of their own).
-doc::WireList newWires(const Ui& u, const doc::WireList& before) {
-  doc::WireList out;
+doc::WireVec newWires(const Ui& u, const doc::WireVec& before) {
+  doc::WireVec out;
   for (const doc::Wire& w : all_free::drawnWires(*u.ctx.doc()))
     if (std::none_of(before.begin(), before.end(), [&](const doc::Wire& b) { return b.id == w.id; })) out.push_back(w);
   return out;
@@ -184,11 +184,11 @@ doc::WireList newWires(const Ui& u, const doc::WireList& before) {
 TEST_CASE("wiring: a drag from a jack onto a knob is one undo step and draws a cable between them") {
   Ui u;
   const size_t h0 = u.history();
-  const doc::WireList before = all_free::drawnWires(*u.ctx.doc());  // (the modules' own inner wires)
+  const doc::WireVec before = all_free::drawnWires(*u.ctx.doc());  // (the modules' own inner wires)
   const Vec2 from = u.jack(u.lfoB), to = u.knob(u.util, "Width");
   u.d.drag(from, to, 10);
   CHECK(u.history() == h0 + 1);
-  const doc::WireList wires = newWires(u, before);
+  const doc::WireVec wires = newWires(u, before);
   REQUIRE(wires.size() == 1);
   CHECK(wires[0].from == u.lfoB);
   CHECK(wires[0].port == "y");
@@ -233,13 +233,13 @@ TEST_CASE("wiring (BR.J): a free-rack cable's end is where its orbiting port is 
   // Q?-BR.I-b: the new wire turns the LFO's orbiting output toward its cable (the rack's scene is rebuilt, the port
   // slides over frames); nothing lays out then — the rack's canvas tells the cable layer that its pins moved.
   Ui u;
-  const doc::WireList before = all_free::drawnWires(*u.ctx.doc());
+  const doc::WireVec before = all_free::drawnWires(*u.ctx.doc());
   const Vec2 from = u.jack(u.lfoB), to = u.knob(u.util, "Width");
   project_patch::ProjectPatchView* r = u.view().freeRackView();
   REQUIRE(r != nullptr);
   const Vec2 pin0 = *r->outputPoint(u.lfoB, "y");
   u.d.drag(from, to, 10);
-  const doc::WireList wires = newWires(u, before);
+  const doc::WireVec wires = newWires(u, before);
   REQUIRE(wires.size() == 1);
   auto pinNow = [&] {  // where the rack draws the port now (no layoutNow: u.jack() would lay out)
     const std::optional<Vec2> p = r->outputPoint(u.lfoB, "y");
@@ -282,7 +282,7 @@ TEST_CASE("wiring (WI.3): a cable whose declared type clashes is refused at the 
     FAIL("no socket " << input);
     return Vec2{};
   };
-  const doc::WireList before = all_free::drawnWires(*u.ctx.doc());
+  const doc::WireVec before = all_free::drawnWires(*u.ctx.doc());
   const size_t h0 = u.history();
   const Vec2 from = u.jack(value), sock = socket("b");
   u.d.down(from);
@@ -321,7 +321,7 @@ TEST_CASE("wiring: a cable to another track: hovering its row shows its chain, t
   REQUIRE(modRow >= 0);
   const IRect lane = arr->rowLaneRect(modRow);
   const size_t h0 = u.history();
-  const doc::WireList before = all_free::drawnWires(*u.ctx.doc());
+  const doc::WireVec before = all_free::drawnWires(*u.ctx.doc());
   const Vec2 from = u.jack(u.lfoB);
   u.d.down(from);
   u.d.move({from.x + 5, from.y - 5});
@@ -334,7 +334,7 @@ TEST_CASE("wiring: a cable to another track: hovering its row shows its chain, t
   u.d.move(to);
   u.d.up(to);
   CHECK(u.history() == h0 + 1);
-  const doc::WireList wires = newWires(u, before);
+  const doc::WireVec wires = newWires(u, before);
   REQUIRE(wires.size() == 1);
   CHECK(wires[0].from == u.lfoB);
   CHECK(wires[0].to == u.control(u.utilA, "Gain"));
@@ -350,7 +350,7 @@ TEST_CASE("wiring: a cable to another track: hovering its row shows its chain, t
 
 TEST_CASE("wiring: cables follow scrolling in the same frame and damage only themselves") {
   Ui u;
-  const doc::WireList before = all_free::drawnWires(*u.ctx.doc());
+  const doc::WireVec before = all_free::drawnWires(*u.ctx.doc());
   const std::string vp(doc::kValueParam);
   REQUIRE(u.ctx.store().dispatch(doc::ops::connectDepthWire(*u.ctx.doc(), u.ctx.store().ids(), u.lfoB, "y", u.control(u.util, "Width"), vp)->command).ok());
   REQUIRE(u.ctx.store().dispatch(doc::ops::connectDepthWire(*u.ctx.doc(), u.ctx.store().ids(), u.lfoA, "y", u.control(u.util, "Gain"), vp)->command).ok());
@@ -405,7 +405,7 @@ TEST_CASE("wiring: cables follow scrolling in the same frame and damage only the
 
 TEST_CASE("wiring: the badge sets the amount (one undo step, Param only), Delete removes the wire; z⁻¹ on a loop") {
   Ui u;
-  const doc::WireList before = all_free::drawnWires(*u.ctx.doc());
+  const doc::WireVec before = all_free::drawnWires(*u.ctx.doc());
   const std::string vp(doc::kValueParam);
   REQUIRE(u.ctx.store().dispatch(doc::ops::connectDepthWire(*u.ctx.doc(), u.ctx.store().ids(), u.lfoB, "y", u.control(u.util, "Width"), vp)->command).ok());
   // The Utility's output into the LFO's rate: LFO → Width → Utility → Rate → LFO, a delay-free loop.
@@ -446,7 +446,7 @@ TEST_CASE("wiring: show / fade / hide (hidden: no cables, no work); the rings sh
     REQUIRE(u.ctx.store().dispatch(e->command).ok());
     return e->devices.at(0);
   }();
-  const doc::WireList before = all_free::drawnWires(*u.ctx.doc());
+  const doc::WireVec before = all_free::drawnWires(*u.ctx.doc());
   REQUIRE(u.ctx.store().dispatch(doc::ops::connectDepthWire(*u.ctx.doc(), u.ctx.store().ids(), u.lfoB, "y", wt, "position", 0.25)->command).ok());
   u.d.step();
   auto wireCount = [&] {
@@ -576,7 +576,7 @@ TEST_CASE("wiring cursors (T4.16c): jacks Crosshair; a dragged cable Crosshair o
     u.d.move(p);
     return u.d.tree().cursor();
   };
-  const doc::WireList before = all_free::drawnWires(*u.ctx.doc());
+  const doc::WireVec before = all_free::drawnWires(*u.ctx.doc());
   const Vec2 from = u.jack(u.lfoB), to = u.knob(u.util, "Width");
   CHECK(at(from) == Cursor::Crosshair);
   u.d.down(from);

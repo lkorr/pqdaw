@@ -143,8 +143,8 @@ inline std::vector<WireState> drawn(std::span<const WireState> states, const Pro
     if (const Wire* w = findWire(p, s.id); w != nullptr && !w->mainLink()) out.push_back(s);
   return out;
 }
-inline WireList drawnWires(const Project& p) {
-  WireList out;
+inline WireVec drawnWires(const Project& p) {
+  WireVec out;
   for (const Wire& w : wiresOf(p))
     if (!w.mainLink()) out.push_back(w);
   return out;

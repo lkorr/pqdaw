@@ -1107,7 +1107,7 @@ bool noteDegreeTable(const TuningDef& def, NoteDegreeTable& out);
 // FZ.2: the export is a bus of the graph (ProjectGraph::taps, "<id>:own"), which the freeze render captures.
 // FZ.5: the cables the bus nodes stand for ("Bus nodes" above): one per Send X / Return X block that is on and names an
 // active return, made as the lowering makes them and never stored. Whoever asks what a track hears or feeds adds these.
-WireList busCables(const Project& p);
+WireVec busCables(const Project& p);
 struct FrozenKeep {
   std::vector<DeviceId> blocks;  // the track's blocks that keep running (list order)
   bool source = false;           // its own source (notes, clips, input) still feeds another track

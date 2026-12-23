@@ -1091,9 +1091,7 @@ void ProjectLink::applyParams(const doc::Project& p, bool forceAll) {
   {
     std::lock_guard lock(cutMutex_);
     if (!cut_.empty()) {
-      doc::WireList rest;
-      for (const doc::Wire& w : doc::wiresOf(p))
-        if (cut_.count(w.id.value) == 0) rest.push_back(w);
+      doc::WireList rest = doc::wiresOf(p).without([&](const doc::Wire& w) { return cut_.count(w.id.value) != 0; });
       if (rest.size() != doc::wiresOf(p).size()) {
         compiled = p;
         compiled.wires = rest.empty() ? nullptr : std::make_shared<const doc::WireList>(std::move(rest));

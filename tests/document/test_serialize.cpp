@@ -322,7 +322,7 @@ TEST_CASE("serialize: modulation wires round-trip and are validated") {
   REQUIRE(f.store.dispatch(b).ok());
   const LoadedProject back = roundTrip(f.doc(), f.store.view());
   CHECK(*back.project == f.doc());
-  WireList drawn;  // the three drawn here (TX.all-free: beside the main paths' links and the instruments' inner wires)
+  WireVec drawn;  // the three drawn here (TX.all-free: beside the main paths' links and the instruments' inner wires)
   for (const Wire& x : wiresOf(*back.project))
     if (x.id == a.id || x.id == c.id || x.id == d.id) drawn.push_back(x);
   REQUIRE(drawn.size() == 3);

@@ -2581,11 +2581,11 @@ void dropWiresOf(Project& np, const std::vector<DeviceId>& gone, ChangeSet& cs, 
            (w.fromMixerOut() && std::binary_search(goneTracks.begin(), goneTracks.end(), w.mixerOut));
   };
   if (std::none_of(np.wires->begin(), np.wires->end(), touches)) return;
-  WireList keep;
-  for (const Wire& w : *np.wires) {
-    if (touches(w)) cs.wires.push_back(w.id);
-    else keep.push_back(w);
-  }
+  WireList keep = np.wires->without([&](const Wire& w) {
+    if (!touches(w)) return false;
+    cs.wires.push_back(w.id);
+    return true;
+  });
   np.wires = keep.empty() ? nullptr : std::make_shared<const WireList>(std::move(keep));
 }
 
@@ -2635,17 +2635,12 @@ Res apply_(const Snapshot& s, const AddWire& c, ChangeSet& cs) {
     if (w.id == c.wire.id) return invalid("wire id already in use");
     if (w.sameEnds(c.wire)) return invalid("these two ports are already wired");
   }
-  WireList list = cur;
-  list.insert(std::upper_bound(list.begin(), list.end(), c.wire.id, [](WireId a, const Wire& b) { return a < b.id; }),
-              c.wire);
-  return withWires(s, std::move(list), cs, kChangeStructural, c.wire.id);
+  return withWires(s, cur.with(c.wire), cs, kChangeStructural, c.wire.id);
 }
 
 Res apply_(const Snapshot& s, const RemoveWire& c, ChangeSet& cs) {
   if (!findWire(*s, c.wire)) return notFound("wire not found");
-  WireList list = wiresOf(*s);
-  std::erase_if(list, [&](const Wire& w) { return w.id == c.wire; });
-  return withWires(s, std::move(list), cs, kChangeStructural, c.wire);
+  return withWires(s, wiresOf(*s).without([&](const Wire& w) { return w.id == c.wire; }), cs, kChangeStructural, c.wire);
 }
 
 template <class F>
@@ -2656,10 +2651,7 @@ Res editWire(const Snapshot& s, WireId id, ChangeSet& cs, ChangeFlag flag, F&& f
   f(w);
   if (w == *old) return s;
   PQ_DOC_TRY(checkWire(w));
-  WireList list = wiresOf(*s);
-  for (Wire& x : list)
-    if (x.id == id) x = w;
-  return withWires(s, std::move(list), cs, flag, id);
+  return withWires(s, wiresOf(*s).with(std::move(w)), cs, flag, id);
 }
 
 Res apply_(const Snapshot& s, const SetWireAmount& c, ChangeSet& cs) {
@@ -2706,24 +2698,24 @@ Res apply_(const Snapshot& s, const SetWireTap& c, ChangeSet& cs) {  // TL.1: vi
 }
 
 Res apply_(const Snapshot& s, const SetWireRoute& c, ChangeSet& cs) {  // CB.1: view only (Meta)
-  WireList list = wiresOf(*s);
-  bool any = false;
+  WireVec changed;
   for (const SetWireRoute::One& one : c.wires) {
-    Wire* w = nullptr;
-    for (Wire& x : list)
-      if (x.id == one.wire) w = &x;
+    const auto again = std::find_if(changed.begin(), changed.end(), [&](const Wire& x) { return x.id == one.wire; });
+    const Wire* w = again != changed.end() ? &*again : findWire(*s, one.wire);
     if (w == nullptr) return notFound("wire not found");
     std::vector<WireRoute> r = one.route;
     while (!r.empty() && r.back().automatic()) r.pop_back();
     if (r == w->route) continue;
-    w->route = std::move(r);
-    PQ_DOC_TRY(checkWire(*w));
+    Wire x = *w;
+    x.route = std::move(r);
+    PQ_DOC_TRY(checkWire(x));
     cs.wires.push_back(one.wire);
-    any = true;
+    if (again != changed.end()) *again = std::move(x);
+    else changed.push_back(std::move(x));
   }
-  if (!any) return s;
+  if (changed.empty()) return s;
   auto np = copyOf(s);
-  np->wires = std::make_shared<const WireList>(std::move(list));
+  np->wires = std::make_shared<const WireList>(wiresOf(*s).with(std::move(changed)));
   cs.mark(kChangeMeta);
   return Snapshot(std::move(np));
 }
@@ -2998,17 +2990,11 @@ Res addWiresRun(const Snapshot& s, std::span<const Command> run, ChangeSet& cs, 
     ends.insert(&w);
     cs.wires.push_back(w.id);
   }
-  WireList added;
+  WireVec added;
   added.reserve(run.size());
   for (const Command& c : run) added.push_back(std::get<AddWire>(c.v).wire);
-  const auto byId = [](const Wire& a, const Wire& b) { return a.id < b.id; };
-  std::sort(added.begin(), added.end(), byId);
-  WireList list;
-  list.reserve(cur.size() + added.size());
-  std::merge(cur.begin(), cur.end(), std::make_move_iterator(added.begin()), std::make_move_iterator(added.end()), std::back_inserter(list),
-             byId);
   auto np = copyOf(s);
-  np->wires = std::make_shared<const WireList>(std::move(list));
+  np->wires = std::make_shared<const WireList>(cur.with(std::move(added)));
   cs.mark(kChangeStructural);
   return Snapshot(std::move(np));
 }
@@ -3241,17 +3227,16 @@ Snapshot finishChainLinks(const Snapshot& s, ChangeSet& cs) {
     const auto it = at.find(d.value);
     return it != at.end() ? it->second : DeviceLoc{};
   };
-  std::vector<size_t> plain;
-  for (size_t i = 0; i < ws.size(); ++i)
-    if (ws[i].chain && !chainLinkProblem(ws[i], find(ws[i].from), find(ws[i].to)).empty()) plain.push_back(i);
+  WireVec plain;
+  for (const Wire& w : ws)
+    if (w.chain && !chainLinkProblem(w, find(w.from), find(w.to)).empty()) plain.push_back(w);
   if (plain.empty()) return s;
-  WireList list = ws;
-  for (const size_t i : plain) {
-    list[i].chain = false;
-    cs.wires.push_back(list[i].id);
+  for (Wire& w : plain) {
+    w.chain = false;
+    cs.wires.push_back(w.id);
   }
   auto np = copyOf(s);
-  np->wires = std::make_shared<const WireList>(std::move(list));
+  np->wires = std::make_shared<const WireList>(ws.with(std::move(plain)));
   cs.mark(kChangeStructural);
   return Snapshot(std::move(np));
 }
@@ -3545,8 +3530,8 @@ Snapshot finishCrossfades(const Snapshot& s, ChangeSet& cs) {
   return np ? Snapshot(std::move(np)) : s;
 }
 // FZ.1: a frozen track's own wires (ownedByFrozen), in id order, without their view-only tap.
-WireList ownWires(const Project& p, const Track& t) {
-  WireList out;
+WireVec ownWires(const Project& p, const Track& t) {
+  WireVec out;
   for (const Wire& w : wiresOf(p))
     if (ownedByFrozen(t, w)) {
       out.push_back(w);

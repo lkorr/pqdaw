@@ -165,6 +165,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_export.cpp  # EX.1: the export core (== --render, stems sum to the master, solo passes, loop, PDC, tail, cancel, dither)
     app/test_sleep_policy.cpp  # AF.3: which track falls asleep next (a fake clock), the renders' folder and its limits
     app/test_auto_sleep.cpp  # AF.3: heavy tracks fall asleep by themselves, through the link
+    app/test_auto_sleep_songs.cpp  # AF.4: the policy on the user's songs
     app/test_track_sleep.cpp  # AF.2: tracks that play their render, against a link where none does
     app/test_track_awake.cpp  # AF.1: why a track must stay live, both answers per reason; slow: the survey of the user's projects
     app/test_freeze.cpp  # FZ.2: frozen tracks through the link (master null vs live, one clip player, tempo re-render, cache reuse, the key)
@@ -761,6 +762,7 @@ pq_add_test(pq_tests_meta PERF  # TMM.13-fix1 M2: the preview rate of a drag (wa
 pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (wall-clock)
   SOURCES
     document/test_note_seq.cpp
+    document/test_chunk_list.cpp  # AQ.26: the project's cables in chunks its versions share
     document/test_groove.cpp  # GR.1 / GM.1: the groove derivation (divide, MOS + hardness, swing, hand offsets), figure, MOS list, validation, hash, compile
     document/test_groove_edit.cpp  # GR.2 / GR.12: groove sections: command, ops (add / trim / delete / several tracks), files
     document/test_region_groove.cpp  # GR.6 / GR.12: sections → per-track warps (own sections only), recording inverse, MIDI export

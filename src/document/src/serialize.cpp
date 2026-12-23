@@ -352,7 +352,7 @@ public:
     presetFile(one, {}, name, pluginState);
   }
   // GU.2: a group preset holds the group, everything inside it and the wires among them (a block set).
-  void presetFile(const std::vector<DevicePtr>& devices, const WireList& list, std::string_view name,
+  void presetFile(const std::vector<DevicePtr>& devices, const WireVec& list, std::string_view name,
                   std::span<const uint8_t> pluginState = {}, std::string_view item = {}) {
     const PathSeg root;
     libraryHead(root, "pqpreset", name);
@@ -841,7 +841,8 @@ private:
   }
 
   // T4.7: the modulation wires, one line each (the key only when there are wires); `reducer` only when not "sum".
-  void wires(const PathSeg& at, const WireList& list) {
+  template <class List>  // (WireList; WireVec: a block set's)
+  void wires(const PathSeg& at, const List& list) {
     if (list.empty()) return;
     w_.key("wires");
     w_.beginArray(true);
@@ -2134,7 +2135,7 @@ public:
         continue;
       }
       if (k == 4) {  // GU.2: a group preset's wires
-        if (std::shared_ptr<const WireList> w = wireList(f)) out.blocks.wires = *w;
+        if (std::shared_ptr<const WireList> w = wireList(f)) out.blocks.wires = w->vec();
         continue;
       }
       if (k == 5) {  // VP.7: a plugin device's state
@@ -3122,7 +3123,7 @@ private:
 
   // T4.7: the wires, sorted by id in the file (ends are checked against the devices in validate()).
   std::shared_ptr<const WireList> wireList(const PathSeg& at) {
-    WireList v;
+    WireVec v;
     r_.beginArray(at);
     for (size_t i = 0; r_.nextElement(at); ++i) {
       const PathSeg el(&at, i);
