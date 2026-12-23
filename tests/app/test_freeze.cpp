@@ -20,6 +20,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <string>
 #include <vector>
@@ -33,7 +34,10 @@
 #include "pq/jit/compiler.h"
 #include "pq/media/probe.h"
 #include "pq/media/wav_file.h"
+#include "../support/blocks.h"
 #include "pq/document/edit_devices.h"
+#include "pq/document/edit_panels.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/groove.h"
 
 using namespace pq;
@@ -1004,4 +1008,193 @@ TEST_CASE("AU.app M2: a freeze render and an export past the RIFF limit are RF64
   REQUIRE(wav.ok());
   CHECK(wav->frames() == rep->frames);
   fs::remove_all(dir);
+}
+
+// ---- FZ.5: sound that comes or goes without a cable between blocks ---------------------------------------------------
+
+namespace {
+
+// A Send X or Return X block naming return `bus`, at the end of `t`'s path.
+DeviceId busBlock(DocumentStore& s, TrackId t, bool send, TrackId bus) {
+  const DeviceId d = test_blocks::appendAfter(s, t, std::string(send ? kBusSendDevice : kBusReturnDevice));
+  REQUIRE(s.dispatch(SetDeviceSetting{d, std::string(kBusSetting), static_cast<double>(bus.value)}).ok());
+  return d;
+}
+
+// The Gain of Utility `util`, moved to -9 dB.
+Command quieter(const Project& p, DeviceId util) {
+  auto e = ops::setDeviceParamValue(p, playback_fixture::unitsLibrary(), test_blocks::member(p, util, "Gain"), std::string(kValueParam), -9.0);
+  REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+  return e->command;
+}
+
+// An audio track that hears `source` (a cable's start) under Monitor In.
+TrackId listener(DocumentStore& s, Wire source) {
+  auto made = ops::createTrack(*s.current(), s.ids(), TrackKind::Audio, {}, "In");
+  test_blocks::dispatchEdit(s, made);
+  const TrackId in = made->tracks.at(0);
+  source.id = s.ids().wire();
+  source.recordInput = in;
+  REQUIRE(s.dispatch(AddWire{source}).ok());
+  REQUIRE(s.dispatch(SetTrackMonitor{in, MonitorMode::In}).ok());
+  return in;
+}
+
+struct FreezeRig {
+  playback_fixture::Fixture f;
+  fs::path dir;
+  std::unique_ptr<app::ProjectLink> link;
+  ListenerId sub{};
+  FreezeRig(const std::string& name, const std::function<void(playback_fixture::Fixture&)>& edit) : dir(freshDir(name)) {
+    f.store.setDeviceLibrary(&playback_fixture::unitsLibrary());
+    edit(f);
+    link = makeLink(f.snap(), dir);
+    sub = f.store.subscribe([this](const StoreEvent& e) { link->onDocumentChange(e); });
+  }
+  ~FreezeRig() {
+    f.store.unsubscribe(sub);
+    link.reset();
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+  }
+  static constexpr Ticks kTo = 2 * kTicksPerWhole;
+  Channels of(TrackId t) { return busOf(*link, *f.snap(), kTo, link->trackOutBus(t)); }
+  void run(const Command& c) {
+    const Status s = f.store.dispatch(c);
+    REQUIRE_MESSAGE(s.ok(), (s.ok() ? std::string() : s.error().message));
+    link->flush();
+  }
+  void ready(TrackId t) {
+    REQUIRE(link->waitForFreeze());
+    pump(*link);
+    REQUIRE_MESSAGE(link->frozenSlot(t) != app::ProjectLink::kNoSlot, link->freezeStatus(t).error);
+    REQUIRE_MESSAGE(link->stats().compileErrors == 0, link->lastError());  // (the engine would play on what it had)
+  }
+  // Frozen, `t` and the master sound as live; what `move` moves makes the render stale, and the next one right again.
+  void check(TrackId t, const Command& move) {
+    const Channels own = of(t), all = master(*link, *f.snap(), kTo);
+    run(SetTrackFrozen{t, true});
+    ready(t);
+    const double db = nullDb(own, of(t)), dbAll = nullDb(all, master(*link, *f.snap(), kTo));
+    MESSAGE("frozen vs live: its out " << db << " dB, the master " << dbAll << " dB");
+    CHECK(db <= -100.0);
+    CHECK(dbAll <= -100.0);
+    run(move);
+    CHECK(link->frozenSlot(t) == app::ProjectLink::kNoSlot);  // stale at once: it plays live
+    ready(t);
+    const Channels again = of(t);
+    CHECK(nullDb(own, again) > -40.0);  // (it was heard)
+    run(SetTrackFrozen{t, false});
+    CHECK(nullDb(of(t), again) <= -100.0);
+  }
+};
+
+}  // namespace
+
+TEST_CASE("FZ.5: a frozen track with a Return X block holds the return's sum: the mixers' sends and the Send X blocks") {
+  SUBCASE("a mixer send") {
+    FreezeRig r("return_send", [](playback_fixture::Fixture& f) { (void)busBlock(f.store, f.mos, false, f.echo); });
+    r.check(r.f.mos, SetTrackVolume{r.f.lead, -9.0f});
+  }
+  SUBCASE("a Send X block, of a muted track") {
+    DeviceId gain;
+    FreezeRig r("return_node", [&](playback_fixture::Fixture& f) {
+      REQUIRE(f.store.dispatch(SetSendLevel{f.lead, f.echo, kMinVolumeDb}).ok());
+      gain = test_blocks::addModule(f.store, f.muted, "utility");
+      (void)busBlock(f.store, f.muted, true, f.echo);
+      (void)busBlock(f.store, f.mos, false, f.echo);
+    });
+    r.check(r.f.mos, quieter(*r.f.snap(), gain));
+  }
+  SUBCASE("a return that is off comes on") {
+    FreezeRig r("return_off", [](playback_fixture::Fixture& f) {
+      (void)busBlock(f.store, f.mos, false, f.echo);
+      REQUIRE(f.store.dispatch(SetTrackActive{f.echo, false}).ok());
+    });
+    r.run(SetTrackFrozen{r.f.mos, true});
+    REQUIRE(r.link->waitForFreeze());
+    CHECK_MESSAGE(r.link->freezeStatus(r.f.mos).state == app::FreezeState::Ready, r.link->freezeStatus(r.f.mos).error);  // (silence)
+    r.run(SetTrackActive{r.f.echo, true});
+    CHECK(r.link->frozenSlot(r.f.mos) == app::ProjectLink::kNoSlot);
+    r.ready(r.f.mos);
+    const Channels frozen = r.of(r.f.mos);
+    r.run(SetTrackFrozen{r.f.mos, false});
+    CHECK(nullDb(r.of(r.f.mos), frozen) <= -100.0);
+  }
+}
+
+TEST_CASE("FZ.5: a frozen track with a Send X block still feeds the return, before its own fader and mute") {
+  for (const bool mute : {false, true}) {
+    CAPTURE(mute);
+    FreezeRig r("send_node", [&](playback_fixture::Fixture& f) {
+      REQUIRE(f.store.dispatch(SetSendLevel{f.lead, f.echo, kMinVolumeDb}).ok());
+      (void)busBlock(f.store, f.lead, true, f.echo);
+      REQUIRE(f.store.dispatch(SetTrackMute{f.lead, mute}).ok());
+    });
+    const Channels echo = r.of(r.f.echo), all = master(*r.link, *r.f.snap(), r.kTo);
+    r.run(SetTrackFrozen{r.f.lead, true});
+    r.ready(r.f.lead);
+    CHECK(nullDb(echo, r.of(r.f.echo)) <= -100.0);
+    CHECK(nullDb(all, master(*r.link, *r.f.snap(), r.kTo)) <= -100.0);
+  }
+}
+
+TEST_CASE("FZ.5: a frozen audio track holds what its Audio In hears under Monitor In") {
+  auto from = [](TrackId t) {
+    Wire w;
+    w.mixerOut = t;
+    return w;
+  };
+  TrackId in;
+  SUBCASE("a track after its mixer") {
+    FreezeRig r("in_track", [&](playback_fixture::Fixture& f) { in = listener(f.store, from(f.lead)); });
+    r.check(in, SetTrackVolume{r.f.lead, -9.0f});
+  }
+  SUBCASE("a group after its mixer") {
+    FreezeRig r("in_group", [&](playback_fixture::Fixture& f) { in = listener(f.store, from(f.grp)); });
+    r.check(in, SetTrackVolume{r.f.mos, -9.0f});
+  }
+  SUBCASE("the master (Resampling)") {
+    FreezeRig r("in_master", [&](playback_fixture::Fixture& f) { in = listener(f.store, from(f.master)); });
+    r.check(in, SetTrackVolume{r.f.master, -9.0f});
+  }
+  SUBCASE("a block") {
+    DeviceId util;
+    FreezeRig r("in_block", [&](playback_fixture::Fixture& f) {
+      util = test_blocks::addModule(f.store, f.lead, "utility");
+      Wire w;
+      w.from = util;
+      in = listener(f.store, w);
+    });
+    r.check(in, quieter(*r.f.snap(), util));
+  }
+  SUBCASE("not monitored: its clips only, and the source's fader is not in the render") {
+    FreezeRig r("in_auto", [&](playback_fixture::Fixture& f) {
+      in = listener(f.store, from(f.lead));
+      REQUIRE(f.store.dispatch(SetTrackMonitor{in, MonitorMode::Auto}).ok());
+    });
+    const auto a = app::freezeDocument(*r.f.snap(), in);
+    REQUIRE(a.has_value());
+    CHECK(findTrackPtr(*a, r.f.lead) == nullptr);
+    CHECK(wiresOf(*a).size() <= 1);  // (its main path)
+  }
+}
+
+TEST_CASE("FZ.5: a track that hears a live input says so instead of holding silence") {
+  TrackId in;
+  FreezeRig r("in_ext", [&](playback_fixture::Fixture& f) {
+    auto made = ops::createTrack(*f.snap(), f.store.ids(), TrackKind::Audio, {}, "In");
+    test_blocks::dispatchEdit(f.store, made);
+    in = made->tracks.at(0);
+    REQUIRE(f.store.dispatch(SetTrackAudioInput{in, AudioInput{0, 2}}).ok());
+    REQUIRE(f.store.dispatch(SetTrackMonitor{in, MonitorMode::In}).ok());
+  });
+  r.run(SetTrackFrozen{in, true});
+  REQUIRE(r.link->waitForFreeze());
+  CHECK(r.link->freezeStatus(in).state == app::FreezeState::Failed);
+  CHECK(r.link->freezeStatus(in).error.find("live input") != std::string::npos);
+  CHECK(r.link->frozenSlot(in) == app::ProjectLink::kNoSlot);  // it plays live
+  r.run(SetTrackMonitor{in, MonitorMode::Off});
+  REQUIRE(r.link->waitForFreeze());
+  CHECK(r.link->freezeStatus(in).state == app::FreezeState::Ready);
 }

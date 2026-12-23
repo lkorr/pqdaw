@@ -379,7 +379,7 @@ TEST_CASE("AF.2 sleep: a muted track with a Send X block does not sleep: its bus
   });
   r.run(0.1);
   CHECK_FALSE(r.a->link->requestSleep(r.f.lead));
-  CHECK(r.sleep().why.find(app::toText(app::StayLive::Uncabled)) != std::string::npos);
+  CHECK(r.sleep().why.find(app::toText(app::StayLive::Cable)) != std::string::npos);
 }
 
 TEST_CASE("AF.2 sleep: no folder to write into, a render that vanished, an edit during the render: it stays live") {
