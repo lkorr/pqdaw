@@ -391,6 +391,7 @@ struct JitStats {
   // count first images and final images built at once (a cache hit, nothing to pair); refinements only these three.
   uint64_t firstImages = 0;
   uint64_t refined = 0, refineStale = 0, refineErrors = 0;
+  uint64_t superseded = 0;  // BR22.P: parked first images dropped because their final image was published before them
   double totalCompileMs = 0.0;
 };
 
@@ -484,6 +485,9 @@ public:
   // SW.B3: units whose current schedule plays a quick first JIT image (Q111 C / SW.J7's quick tier) whose final image
   // is not published yet; 0 once every refinement is in. Any thread but the audio thread (takes the compile lock).
   uint32_t quickTierUnits();
+  // BR22.P: what the JIT still owes, in words: its queue, the builds that run, parked images, and each unit not on its
+  // final image with where that image is. For test failures and logs; not the audio thread.
+  std::string jitStateText();
 
   // T3.18: another sample rate (the audio preferences, a driver that changed its clock). Every compiled image has
   // the rate folded in (`sr` constants, durations in samples, the timeline's tick ↔ sample map, the smoothing
@@ -504,6 +508,9 @@ public:
   const LinkStats& stats() const noexcept { return stats_; }  // read after flush() (written by the compile path)
   // FD.8: structural compiles whose results were handed to the program (any thread; stats() is the compile path's).
   uint64_t compilesPublished() const noexcept { return compilesPublished_.load(std::memory_order_acquire); }
+  // BR22.N: compiles begun (each takes the newest document), and the one that published last (1 = the first). Any thread.
+  uint64_t compilesBegun() const noexcept { return compileStarts_.load(std::memory_order_acquire); }
+  uint64_t lastCompilePublished() const noexcept { return compiledFrom_.load(std::memory_order_acquire); }
   // T6.2: how late the output is behind the transport (the master's compensated latency, frames). Any thread.
   uint32_t outputLatency() const noexcept;
   // The last error any path reported (compile, sequence build, tuning tables). Any thread (T3.17-fix1, M3 review

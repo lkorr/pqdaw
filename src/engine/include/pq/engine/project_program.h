@@ -92,7 +92,9 @@
 // preallocated event delay). Timeline lanes are shifted by the app.
 // The audio thread takes a plan at an image-block boundary, once it runs the topology the plan was made for (a plan
 // for an older topology is dropped unused). A changed delay crossfades from the old tap to the new one over 10 ms
-// (two reads and a write per channel during the fade); a delay line that a new plan drops fades to 0 first, then stops. A line
+// (two reads and a write per channel during the fade); a delay line that a new plan drops fades to 0 first, then stops.
+// BR22.N: a new delay longer than the line's history leaves a gap (inherent: the sound has to be delayed first); the sound
+// comes back with a fade-in of at most 10 ms, not with a hard edge. A line
 // whose input bus has been silent (ProjectProgram's silence flags) for the last delay + block frames reads silence:
 // it reports its block silent and costs no copy once its ring is all zeros, so idle units stay idle. Lines of the
 // same (reader, bus) carry over from plan to plan (their history and taps), and so does a dropped line while it still
