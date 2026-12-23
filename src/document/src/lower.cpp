@@ -5257,6 +5257,48 @@ uint64_t patchHash(const graph::Patch& p) noexcept {
 
 std::string patchText(const LoweredPatch& p) { return graph::print(p.patch); }
 
+namespace {
+
+// BR22.Q (lower.h "Audio In": Resampling): node b's output route, the groups and then the master; empty when it does
+// not reach the master.
+std::vector<uint32_t> masterRoute(const Plan& pl, uint32_t b) {
+  std::vector<uint32_t> route;
+  for (uint32_t k = pl.dest[b]; k != graph::kNone && route.size() <= pl.nodes.size(); k = pl.dest[k]) route.push_back(k);
+  if (route.empty() || route.back() != pl.master) route.clear();
+  return route;
+}
+
+// ... whether recording track `t`, on Resampling, needs the master without it now.
+bool resamplesNow(const Track& t, bool recording, std::span<const TrackId> takes = {}) noexcept {
+  return t.mixer.monitor == MonitorMode::In || (recording && (t.mixer.arm || std::find(takes.begin(), takes.end(), t.id) != takes.end()));
+}
+
+bool fromMaster(const Project& p, const Wire& w) noexcept {
+  return w.toRecordInput() && w.fromMixerOut() && p.master && w.mixerOut == p.master->id;
+}
+
+}  // namespace
+
+std::vector<ResampleShadow> resampleShadows(const Project& p, bool recording, std::span<const TrackId> takes) {
+  std::vector<ResampleShadow> out;
+  std::optional<Plan> pl;
+  for (const Wire& w : wiresOf(p)) {
+    if (!fromMaster(p, w)) continue;
+    const Track* t = findTrackPtr(p, w.recordInput);
+    if (t == nullptr || !resamplesNow(*t, recording, takes)) continue;
+    if (!pl) pl = plan(p, nullptr, nullptr);
+    const auto at = pl->indexOf.find(t->id.value);
+    if (at == pl->indexOf.end()) continue;  // (not lowered)
+    ResampleShadow s{t->id, {}};
+    for (const uint32_t n : masterRoute(*pl, at->second)) s.route.push_back(pl->nodes[n].track->id);
+    if (!s.route.empty()) out.push_back(std::move(s));
+  }
+  return out;
+}
+
+std::string shadowMetaPath(std::string_view path, TrackId by) { return std::string(path) + "#rs" + std::to_string(by.value); }
+bool isShadowMetaPath(std::string_view path) noexcept { return path.find('#') != std::string_view::npos; }
+
 float monitorGate(const Mixer& m, bool internalSource) noexcept {
   switch (m.monitor) {
     case MonitorMode::In: return 1.0f;
@@ -5526,6 +5568,99 @@ std::vector<WireState> withLinks(std::vector<WireState> states, const Cables& c,
   std::sort(states.begin(), states.end(), byId);
   return states;
 }
+
+// BR22.Q: `patch` as a LoweredPatch of graph track `id`: the previous lowering's object when its IR is the same (its
+// unit is then not recompiled).
+std::shared_ptr<const LoweredPatch> sharedPatch(graph::Patch patch, uint32_t id, const LoweredProject* previous) {
+  auto made = std::make_shared<LoweredPatch>();
+  made->hash = patchHash(patch);
+  made->patch = std::move(patch);
+  if (previous != nullptr)
+    for (size_t j = previous->ownTracks; j < previous->graph.tracks.size() && j < previous->patches.size(); ++j)
+      if (previous->graph.tracks[j].id == id && previous->patches[j]->hash == made->hash && previous->patches[j]->patch == made->patch)
+        return previous->patches[j];
+  return made;
+}
+
+// BR22.Q (lower.h "Audio In": Resampling): the capture of recording track B: what the shadow of the master gives (`in
+// <port>`, every channel) as `rec`.
+std::shared_ptr<const LoweredPatch> capturePatch(const std::string& port, uint32_t id, const LoweredProject* previous) {
+  graph::Patch p("resample_take" + std::to_string(id));
+  const NodeIndex in = p.addInput(port, graph::portType(graph::Kind::Infer, graph::Rate::Audio, graph::Poly::Global, graph::kWidthInfer));
+  const NodeIndex rec = p.addExport("rec");
+  p.connect(in, rec, 0);
+  return sharedPatch(std::move(p), id, previous);
+}
+
+// BR22.Q: route track patch `from` as recording track `by`'s shadow (graph track `id`) plays it. The callees that name
+// something with sound in it outside the image get copies that name the shadow's own: a plugin its second instance, a
+// convolution or a stretcher its own sample slot (the same data: listed in `resources` as the original's is). The calls
+// keep their ids, so params, state keys and automation are the original's. Nothing of the kind: `from` itself.
+std::shared_ptr<const LoweredPatch> shadowPatch(const std::shared_ptr<const LoweredPatch>& from, const Project& q,
+                                                const TrackDevs& devs, TrackId by, uint32_t id, const LowerOptions& o,
+                                                graph::PatchLibrary* library, MetaPatches* patches,
+                                                std::vector<LoweredProject::MetaResource>& resources,
+                                                const LoweredProject* previous) {
+  if (library == nullptr || patches == nullptr) return from;  // (no plugin and no engine anywhere)
+  const size_t listed = resources.size();
+  auto pluginCopy = [&](const std::string& name) -> std::optional<graph::Patch> {
+    for (const LDev& d : devs.devs) {
+      if (d.callee == nullptr || d.bypass || !isPluginDevice(*d.device) || d.callee->name() != name) continue;
+      const DeviceLoc at = findDevice(q, d.device->id);
+      if (at.device == nullptr) return std::nullopt;
+      const uint32_t slot = o.shadowPluginSlotOf ? o.shadowPluginSlotOf(d.device->id, by) : kNoPluginSlot;
+      const uint32_t latency = slot != kNoPluginSlot && o.shadowPluginLatencyOf ? o.shadowPluginLatencyOf(d.device->id, by) : 0u;
+      return pluginCalleePatch(*at.device, exposedPluginParams(q, *at.track, *at.device), slot, latency);
+    }
+    return std::nullopt;
+  };
+  auto engineCopy = [&](const graph::Patch& callee) -> std::optional<graph::Patch> {
+    std::optional<graph::Patch> copy;
+    for (size_t r = 0; r < listed; ++r) {
+      if (resources[r].slot == 0 || resources[r].request.kind != meta::ResourceKind::Sample ||
+          !(resources[r].request.convolve || resources[r].request.stretch))
+        continue;
+      NodeIndex slotNode = graph::kNone;  // the const its atoms read their `sample` from (meta::Builder::slot)
+      for (const graph::Wire& w : callee.wires())
+        if (callee.node(w.from.node).kind == graph::NodeKind::Const && callee.node(w.to.node).kind == graph::NodeKind::Atom &&
+            callee.inputName(w.to.node, w.to.port) == "sample" &&
+            callee.constant(w.from.node).value() == static_cast<double>(resources[r].slot))
+          slotNode = w.from.node;
+      if (slotNode == graph::kNone) continue;
+      LoweredProject::MetaResource own = resources[r];
+      own.slot = o.metaSlotOf ? o.metaSlotOf(own.device, shadowMetaPath(own.path, by), own.request.index | (own.instance << 8)) : 0u;
+      if (!copy) copy = callee;
+      copy->setName(copy->name() + "__s" + std::to_string(own.slot));
+      copy->constant(slotNode) = graph::Constant::real(static_cast<double>(own.slot));
+      resources.push_back(std::move(own));
+    }
+    return copy;
+  };
+  std::unordered_map<std::string, std::string> renamed;  // callee → its copy ("" when it plays as it is)
+  std::optional<graph::Patch> out;
+  for (NodeIndex n = 0; n < from->patch.nodeCount(); ++n) {
+    if (from->patch.node(n).kind != graph::NodeKind::Subcircuit) continue;
+    const std::string& name = from->patch.subcircuit(n).patch;
+    auto it = renamed.find(name);
+    if (it == renamed.end()) {
+      it = renamed.emplace(name, std::string()).first;
+      const graph::Patch* callee = library->find(name);
+      std::optional<graph::Patch> copy = pluginCopy(name);
+      if (!copy && callee != nullptr) copy = engineCopy(*callee);
+      if (copy && copy->name() != name) {
+        it->second = copy->name();
+        if (library->find(copy->name()) == nullptr) library->add(patches->patches.emplace_back(std::move(*copy)));
+      }
+    }
+    if (it->second.empty()) continue;
+    if (!out) {
+      out = from->patch;
+      out->setName(from->patch.name() + "__s" + std::to_string(id));  // (one unit may hold both: a name each)
+    }
+    out->setSubcircuitPatch(n, it->second);
+  }
+  return out ? sharedPatch(std::move(*out), id, previous) : from;
+}
 }  // namespace
 
 Result<LoweredProject> lower(const Project& doc, const LowerOptions& o, const LoweredProject* previous) {
@@ -5568,6 +5703,8 @@ std::shared_ptr<const Cables> cables = cablesOf(frozenDoc ? *frozenDoc : in, o.l
 UserCallees uc = makeCallees(q, cables, o.library, true, &o.metaSlotOf,
                                PluginLower{&o.pluginSlotOf, &o.pluginLatencyOf});  // TMM.3 meta modules, VP.4 plugins
   const Callees* lib = &uc.callees;
+  const std::shared_ptr<graph::PatchLibrary> combined = uc.combined;  // BR22.Q: the shadows' own callees join them
+  const std::shared_ptr<MetaPatches> ownPatches = uc.meta;
 const Plan pl = plan(q, &o.tuningTableOf, lib);
 const AudibilityMap aud = computeAudibility(q, AudibilityOptions{true});
   LoweredProject out;
@@ -5590,6 +5727,7 @@ out.wires = withLinks(wp.states, *cables, pl);
   out.frozenKeep = std::move(fz.keep);
   std::vector<uint32_t> ownTaps;  // FZ.2: the captureOwn tracks' graph indices (`export own` gets a bus)
   std::vector<uint32_t> recTaps;  // RT.2: the audio tracks recording from a cable (`export rec` gets a bus)
+  std::vector<uint32_t> captures;  // BR22.Q: the armed ones on Resampling that do not play it
   std::unordered_map<uint32_t, std::shared_ptr<const LoweredPatch>> prev;  // track id → its previous patch
   if (previous != nullptr)
     for (size_t j = 0; j < previous->trackIds.size(); ++j) prev.emplace(previous->trackIds[j].value, previous->patches[j]);
@@ -5649,7 +5787,14 @@ out.wires = withLinks(wp.states, *cables, pl);
     if (voices && pt.eventSlot == graph::kNone) out.withoutSlot.push_back(n.track->id);
     if (n.kind == Kind::Audio && !mix.sourceOff && !n.track->mixer.audioIn.none())  // T6.1 (RT.2: its slot)
       out.audioInputs.push_back(AudioInputBinding{n.track->id, n.track->mixer.audioIn, clipSlot != graph::kNone ? clipSlot : 0u});
-    if (n.kind == Kind::Audio && !mix.sourceOff && pl.audioInOf(*n.track) != nullptr) recTaps.push_back(i);  // RT.2
+    if (const Wire* a = n.kind == Kind::Audio && !mix.sourceOff ? pl.audioInOf(*n.track) : nullptr) {  // RT.2
+      // BR22.Q: Resampling, not heard here: its own graph track captures it (below), and only while the track is armed.
+      if (fromMaster(p, *a) && !pl.hearsAudioIn(*n.track) && !masterRoute(pl, i).empty()) {
+        if (resamplesNow(*n.track, o.recording, o.takes)) captures.push_back(i);
+      } else {
+        recTaps.push_back(i);
+      }
+    }
     out.graph.tracks.push_back(std::move(pt));
     if (mix.captureOwn) ownTaps.push_back(i);
     addParams(doc, pl, i, aud, out.params, lib, wp, devs[i], mix.sourceOff);
@@ -5703,23 +5848,25 @@ out.wires = withLinks(wp.states, *cables, pl);
   // route and the master are lowered again as SHADOW graph tracks (the same patch, the same params, each reading what
   // its original reads except what came from B's route: the previous shadow instead), and B reads the master's
   // shadow's `out`. Only while a track resamples; B reaching no master: the master's own `out` (B adds nothing to it).
+  // BR22.Q: only while B is armed or monitors In; unless it does the latter, a capture track reads the shadow for it.
   out.ownTracks = static_cast<uint32_t>(out.graph.tracks.size());
   std::unordered_map<uint32_t, uint32_t> sourceOf;  // recording graph track → the graph track its source is in
   for (const LWire& w : wp.wires)
     if (w.toRecord && readsCable(w.toNode)) sourceOf[w.toNode] = w.fromNode;
   for (const Wire& w : cables->audioIns) {
     const auto to = pl.indexOf.find(w.recordInput.value);
-    if (to == pl.indexOf.end() || !readsCable(to->second)) continue;
+    if (to == pl.indexOf.end()) continue;
     const uint32_t b = to->second;
+    const bool apart = std::find(captures.begin(), captures.end(), b) != captures.end();
+    if (!apart && !readsCable(b)) continue;
     const std::string m = "m" + std::to_string(w.id.value);
     if (w.fromMixerOut() && w.mixerOut != p.master->id) {
       if (const auto f = pl.indexOf.find(w.mixerOut.value); f != pl.indexOf.end()) sourceOf[b] = f->second;
       continue;
     }
     if (!w.fromMixerOut()) continue;
-    std::vector<uint32_t> route;  // B's output route: the groups, then the master
-    for (uint32_t k = pl.dest[b]; k != graph::kNone && route.size() <= pl.nodes.size(); k = pl.dest[k]) route.push_back(k);
-    if (route.empty() || route.back() != pl.master) {
+    const std::vector<uint32_t> route = masterRoute(pl, b);
+    if (route.empty()) {
       out.graph.wires.push_back({{pl.master, "out"}, {b, m}, W::Audio});
       sourceOf[b] = pl.master;
       continue;
@@ -5734,8 +5881,12 @@ out.wires = withLinks(wp.states, *cables, pl);
       st.id = kShadowTrackBase | (pl.nodes[b].track->id.value << 6 & 0x3FFFFFC0u) | static_cast<uint32_t>(k & 63);
       st.name += " (resampled by " + pl.nodes[b].track->name + ")";
       st.shadow = true;  // AQ.8: its original writes the displays (a tap has one writer)
+      std::shared_ptr<const LoweredPatch> sp =
+          shadowPatch(out.patches[n], q, devs[n], pl.nodes[b].track->id, st.id, o, combined.get(), ownPatches.get(),
+                      out.metaResources, previous);
+      st.patch = &sp->patch;
       out.graph.tracks.push_back(std::move(st));
-      out.patches.push_back(out.patches[n]);
+      out.patches.push_back(std::move(sp));
       out.trackIds.push_back(out.trackIds[n]);
       for (size_t i = 0; i < wires; ++i) {  // what n reads, without B's route (the previous shadow's out instead)
         graph::ProjectWire x = out.graph.wires[i];
@@ -5757,6 +5908,21 @@ out.wires = withLinks(wp.states, *cables, pl);
       before = n;
       prevShadow = s;
     }
+    if (apart) {  // BR22.Q: the capture, a unit of its own
+      const auto c = static_cast<uint32_t>(out.graph.tracks.size());
+      graph::ProjectTrack ct;
+      ct.id = kShadowTrackBase | (pl.nodes[b].track->id.value << 6 & 0x3FFFFFC0u) | kCapturePosition;
+      ct.name = pl.nodes[b].track->name + " (take)";
+      ct.shadow = true;
+      std::shared_ptr<const LoweredPatch> cp = capturePatch(m, ct.id, previous);
+      ct.patch = &cp->patch;
+      out.graph.tracks.push_back(std::move(ct));
+      out.patches.push_back(std::move(cp));
+      out.trackIds.push_back(pl.nodes[b].track->id);
+      out.graph.wires.push_back({{prevShadow, "out"}, {c, m}, W::Audio});
+      out.audioInTaps.push_back({pl.nodes[b].track->id, c, prevShadow});
+      continue;
+    }
     out.graph.wires.push_back({{prevShadow, "out"}, {b, m}, W::Audio});
     sourceOf[b] = prevShadow;
   }
@@ -5769,6 +5935,7 @@ out.wires = withLinks(wp.states, *cables, pl);
     if (w.from.track < routed.size() && w.from.port == "out") routed[w.from.track] = 1;
   for (uint32_t i = 0; i < pl.nodes.size(); ++i)
     if (routed[i] != 0 && pl.nodes[i].kind != Kind::Master) out.graph.taps.push_back({i, "out"});
+  for (const LoweredProject::AudioInTap& t : out.audioInTaps) out.graph.taps.push_back({t.track, "rec"});  // BR22.Q: the captures
   for (const uint32_t i : recTaps) {
     out.graph.taps.push_back({i, "rec"});
     const auto it = sourceOf.find(i);
@@ -6050,6 +6217,7 @@ std::vector<uint64_t> conditionalSendsKey(const Project& p) {
     if (!w.toRecordInput()) continue;
     const Track* t = findTrackPtr(p, w.recordInput);
     if (t != nullptr && t->mixer.monitor == MonitorMode::In) key.push_back((uint64_t{1} << 63) | t->id.value);
+    else if (t != nullptr && fromMaster(p, w) && resamplesNow(*t, true)) key.push_back((uint64_t{3} << 62) | t->id.value);  // BR22.Q
   }
   return key;
 }

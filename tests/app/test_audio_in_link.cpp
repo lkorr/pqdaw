@@ -15,11 +15,14 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <memory>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "playback_fixture.h"
@@ -28,6 +31,7 @@
 #include "pq/core/denormal_guard.h"
 #include "pq/core/rt_scope.h"
 #include "pq/document/audio_in.h"
+#include "pq/document/modules_reverb.h"
 #include "pq/document/racks.h"
 #include "pq/media/wav_file.h"
 #include "../support/blocks.h"
@@ -106,9 +110,9 @@ struct Rig {
   void from(const AudioFrom& f, TrackId t = {}) {
     apply(ops::setAudioFrom(*store.current(), store.ids(), t.valid() ? t : b, f, &playback_fixture::unitsLibrary()));
   }
-  void start() {
+  void start(bool compileThread = false) {
     LinkConfig c;
-    c.compileThread = false;
+    c.compileThread = compileThread;
     c.jit = false;
     c.sleepAfterMs = 0.0f;
     c.unsavedDir = (dir / "recorded").string();
@@ -150,6 +154,10 @@ struct Rig {
     apply(ops::armTrack(*store.current(), b, true));
     link->flush();
     run(100);  // settled (the gains' smoothing, the monitor gate)
+    return take(blocks, e0);
+  }
+  // ... with B as it is.
+  std::vector<std::vector<float>> take(uint32_t blocks, int64_t& e0) {
     link->record(0);
     e0 = time;
     run(blocks);
@@ -258,6 +266,238 @@ TEST_CASE("RT.2 Resampling records the master without the recording track (B mon
   CHECK(rms(take[0]) > 0.05);
   // master = A + B's monitor of the take's signal = 2 · the take, aligned.
   CHECK(worstVsMaster(r, take, e0, kLat, 0.5) <= 1e-6);
+}
+
+TEST_CASE("BR22.Q Resampling: arming B changes no sample and no latency of what is heard; a take started at once has its "
+          "first frames") {
+  // The master has latency of its own: before, B read the second master although it did not play it, and what is heard
+  // waited for that a second time (outputLatency 480 + 256 + 256), armed or not.
+  constexpr int64_t kMasterLat = 256;
+  auto build = [](Rig& r) {
+    r.build();
+    const TrackId master = r.store.current()->master->id;
+    const DeviceId l = test_blocks::appendAfter(r.store, master, "atom:latency");
+    r.apply(ops::setDeviceSetting(*r.store.current(), l, "frames", static_cast<double>(kMasterLat)));
+  };
+  Rig ref;
+  build(ref);
+  ref.start();
+  ref.run(600);
+  Rig r;
+  build(r);
+  r.from(AudioFrom::resampling());
+  r.start();
+  CHECK(r.link->outputLatency() == static_cast<uint32_t>(kLat + kMasterLat));
+  r.run(100);
+  r.apply(ops::armTrack(*r.store.current(), r.b, true));  // no flush, no block: Record right after the click on Arm
+  int64_t e0 = 0;
+  const auto take = r.take(500, e0);
+  CHECK(e0 == 100 * kBlock);
+  CHECK(r.link->outputLatency() == static_cast<uint32_t>(kLat + kMasterLat));
+  CHECK(rms(take[0]) > 0.05);
+  // From its first frame. (The second master began at Record, its frame 736 is the take's first: its gains' 2 ms smoothers
+  // are 5e-4 from their values there and there within 300 frames. With a running output record() waits that out.)
+  CHECK(worstVsMaster(r, take, e0, kLat + kMasterLat) <= 1e-4);
+  auto settled = take;
+  for (auto& c : settled) c.erase(c.begin(), c.begin() + 1000);
+  CHECK(worstVsMaster(r, settled, e0 + 1000, kLat + kMasterLat) <= 1e-6);
+  const size_t n = std::min(ref.outL.size(), r.outL.size());
+  REQUIRE(n >= 600 * kBlock);
+  size_t differ = 0;
+  for (size_t i = 0; i < n; ++i) differ += ref.outL[i] != r.outL[i] || ref.outR[i] != r.outR[i] ? 1u : 0u;
+  CHECK(differ == 0);
+}
+
+TEST_CASE("BR22.Q Resampling: with the output running, Record right after Arm waits for the second master: the take's first "
+          "frame is what was heard") {
+  Rig r;
+  r.build();
+  r.from(AudioFrom::resampling());
+  r.start(true);
+  std::atomic<bool> quit{false};
+  std::atomic<int64_t> played{0};
+  std::thread audio([&] {  // about real time; the only thread that touches outL / outR until it is joined
+    while (!quit.load(std::memory_order_acquire)) {
+      r.block();
+      played.store(r.time, std::memory_order_release);
+      std::this_thread::sleep_for(std::chrono::microseconds(500));
+    }
+  });
+  auto until = [&](int64_t frames) {
+    while (played.load(std::memory_order_acquire) < frames) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  };
+  until(100 * kBlock);
+  r.apply(ops::armTrack(*r.store.current(), r.b, true));
+  const auto t0 = std::chrono::steady_clock::now();
+  r.link->record(0);
+  const double waited = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  MESSAGE("record() after arming took " << waited << " ms");
+  REQUIRE(r.link->engine().program() != nullptr);
+  CHECK_FALSE(r.link->engine().program()->topologyPending());
+  const int64_t asked = played.load(std::memory_order_acquire);
+  for (int k = 0; k < 20; ++k) {
+    until(asked + (k + 1) * 20 * kBlock);
+    (void)r.link->recording().pump();
+  }
+  r.link->stop();
+  until(played.load(std::memory_order_acquire) + 20 * kBlock);
+  quit.store(true, std::memory_order_release);
+  audio.join();
+  (void)r.link->playhead();
+  REQUIRE(r.link->recordCommits() == 1);
+  const Track* t = findTrackPtr(*r.store.current(), r.b);
+  REQUIRE(t->clips.size() == 1);
+  const SampleRef* s = findSample(*r.store.current(), t->clips[0].audio->sample);
+  REQUIRE(s != nullptr);
+  auto w = media::readWav(fs::path(std::u8string(reinterpret_cast<const char8_t*>(s->path.data()), s->path.size())));
+  REQUIRE(w.ok());
+  const auto& take = w.value().channels;
+  REQUIRE(take[0].size() > 10000);
+  // Where the song began: the one frame of the (rising) input the take's 5000th is.
+  size_t at = 0;
+  for (size_t k = static_cast<size_t>(asked); k < r.outL.size(); ++k)
+    if (std::fabs(r.outL[k] - take[0][5000]) < std::fabs(r.outL[at] - take[0][5000]) || at == 0) at = k;
+  REQUIRE(at >= 5000);
+  CHECK(worstVsMaster(r, take, static_cast<int64_t>(at) - 5000, 0) <= 1e-4);
+}
+
+TEST_CASE("BR22.Q Resampling: arming leaves a master that another track modulates in its unit, its delays running; its "
+          "automation stays on its samples") {
+  // Two ways it went wrong. A cable from A into a block on the master puts both in one unit, and the second master, which
+  // reads the same cable, joined it: another member list, so a new unit with empty delay lines, or (aligned cables: two patches of
+  // one name) no compile at all. And a lane took the earlier of the two masters' arrivals: with a latent B
+  // the second one (it does not wait for B) is earlier.
+  for (const bool cable : {false, true})
+    for (const bool latentB : {false, true}) {
+      CAPTURE(cable);
+      CAPTURE(latentB);
+      auto build = [&](Rig& r) {
+        r.build();
+        const TrackId master = r.store.current()->master->id;
+        const DeviceId l = test_blocks::appendAfter(r.store, master, "atom:latency");
+        r.apply(ops::setDeviceSetting(*r.store.current(), l, "frames", 2048.0));
+        const DeviceId sum = test_blocks::appendAfter(r.store, master, "atom:add");
+        if (cable) {
+          Wire w;
+          w.from = r.fx;
+          w.to = sum;
+          w.param = "b";
+          r.apply(ops::connect(*r.store.current(), r.store.ids(), w));
+        }
+        if (latentB) {
+          const DeviceId late = test_blocks::appendAfter(r.store, r.b, "atom:latency");
+          r.apply(ops::setDeviceSetting(*r.store.current(), late, "frames", 1200.0));
+        }
+        auto lane = std::make_shared<AutomationLane>();
+        lane->id = r.store.ids().lane();
+        lane->param = ParamRef::track(ParamKind::TrackVolume, master);
+        for (int k = 0; k < 24; ++k)  // a zigzag: any shift is heard anywhere
+          lane->points.push_back({k * kPpq / 4, k % 2 == 0 ? 0.0f : -18.0f, 0.0f, r.store.ids().breakpoint()});
+        r.dispatch(AddAutomationLane{master, lane});
+        r.from(AudioFrom::resampling());
+        r.start();
+        r.link->play(0);
+        r.run(200);
+      };
+      Rig ref, r;
+      build(ref);
+      build(r);
+      ref.run(400);
+      r.apply(ops::armTrack(*r.store.current(), r.b, true));
+      r.link->flush();
+      r.run(200);
+      r.apply(ops::armTrack(*r.store.current(), r.b, false));
+      r.link->flush();
+      r.run(200);
+      CHECK(r.link->stats().compileErrors == 0);
+      // (A and the master in one unit and nothing beside them late: no plan, and the readout is 0; not this test's.)
+      if (latentB || !cable) CHECK(r.link->outputLatency() == ref.link->outputLatency());
+      REQUIRE(ref.outL.size() == r.outL.size());
+      CHECK(rms(ref.outL) > 0.01);
+      float worst = 0.0f;
+      size_t first = 0;
+      for (size_t i = 0; i < ref.outL.size(); ++i) {
+        const float d = std::max(std::fabs(ref.outL[i] - r.outL[i]), std::fabs(ref.outR[i] - r.outR[i]));
+        if (d > 1e-6f && first == 0) first = i;
+        worst = std::max(worst, d);
+      }
+      CAPTURE(first);
+      CHECK(worst <= 1e-6f);
+    }
+}
+
+TEST_CASE("BR22.Q Resampling: a track disarmed in the middle of a take records on until Stop, as with every other source; "
+          "then the second master goes") {
+  Rig r;
+  r.build();
+  r.from(AudioFrom::resampling());
+  r.start();
+  r.apply(ops::armTrack(*r.store.current(), r.b, true));
+  r.link->flush();
+  r.run(100);
+  r.link->record(0);
+  const int64_t e0 = r.time;
+  r.run(300);
+  r.apply(ops::armTrack(*r.store.current(), r.b, false));
+  r.link->flush();
+  const size_t held = r.link->engine().program()->numUnits();
+  r.run(500);
+  r.link->stop();
+  r.run(4);
+  r.link->flush();
+  r.run(4);
+  CHECK(r.link->engine().program()->numUnits() == held - 2);  // the second master and the capture
+  REQUIRE(r.link->recordCommits() == 1);
+  const Track* t = findTrackPtr(*r.store.current(), r.b);
+  REQUIRE(t->clips.size() == 1);
+  const SampleRef* s = findSample(*r.store.current(), t->clips[0].audio->sample);
+  REQUIRE(s != nullptr);
+  auto w = media::readWav(fs::path(std::u8string(reinterpret_cast<const char8_t*>(s->path.data()), s->path.size())));
+  REQUIRE(w.ok());
+  CHECK(static_cast<int64_t>(w.value().channels[0].size()) == 800 * kBlock - kLat);
+  CHECK(worstVsMaster(r, w.value().channels, e0, kLat) <= 1e-6);
+}
+
+TEST_CASE("BR22.Q Resampling: a Convolution Reverb on the master is an engine of its own for the take") {
+  // R: the reverb. B monitors In, so it plays the take, R(A), and the master plays R(A + R(A)). With one engine for both
+  // (a block is convolved once, the second reader gets the first one's output) the second master's wet sound was the
+  // first one's: what B adds, out − R(A), was then its dry part alone, a copy of R(A) (or the take had B's reverb in it).
+  auto build = [](Rig& r) {
+    r.build();
+    const TrackId master = r.store.current()->master->id;
+    IdSource local;
+    auto e = ops::pasteBlocks(*r.store.current(), r.store.ids(), master, convolutionBlocks(local));
+    r.apply(e);
+    r.apply(ops::insertOnPath(*r.store.current(), r.store.ids(), e->devices.at(0), 0));
+  };
+  Rig ref;  // R(A)
+  build(ref);
+  ref.start();
+  REQUIRE(ref.link->waitForSamples());
+  ref.run(1700);
+  Rig r;
+  build(r);
+  r.from(AudioFrom::resampling());
+  r.dispatch(SetTrackMonitor{r.b, MonitorMode::In});
+  r.start();
+  REQUIRE(r.link->waitForSamples());
+  r.link->flush();
+  int64_t e0 = 0;
+  const auto take = r.record(1500, e0);
+  CHECK(rms(take[0]) > 0.01);
+  CHECK(worstVsMaster(ref, take, e0, r.link->outputLatency()) <= 1e-5);
+  // What B adds is not a scaled R(A): the least-squares residual of it.
+  double xx = 0.0, xy = 0.0, yy = 0.0;
+  for (size_t i = static_cast<size_t>(e0); i < std::min(r.outL.size(), ref.outL.size()); ++i) {
+    const double x = ref.outL[i], y = double{r.outL[i]} - ref.outL[i];
+    xx += x * x;
+    xy += x * y;
+    yy += y * y;
+  }
+  REQUIRE(yy > 0.0);
+  const double residual = std::sqrt(std::max(0.0, 1.0 - xy * xy / (xx * yy)));
+  MESSAGE("what the recording track adds, the part that is not a copy of the take: " << residual);
+  CHECK(residual > 0.01);
 }
 
 double peak(const std::vector<float>& x) {

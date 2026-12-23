@@ -280,6 +280,9 @@ Result<ProjectPartition> partitionProject(const ProjectGraph& g) {
   // 2. Sidechain / modulation wires merge their tracks (SPEC §15), never two instruments.
   for (const ProjectWire& w : g.wires) {
     if (w.kind == WireKind::Audio) continue;
+    // BR22.Q: nor a shadow with what its original reads: the unit that is heard would hold the shadow too, another member
+    // list, so another unit: made anew (its delays and reverb tails cut) at every arm and disarm, or refused by composeUnit (aligned cables).
+    if (g.tracks[w.to.track].shadow) continue;
     const uint32_t a = uf.find(w.from.track), b = uf.find(w.to.track);
     if (a == b) continue;
     const std::string what = (w.kind == WireKind::Sidechain ? "sidechain " : "modulation ") +

@@ -597,6 +597,13 @@ std::string ProjectLink::buildUnderstudy(const SleepJob& j, SleepAnswer& a) {
   if (plugins_) {
     lo.pluginSlotOf = [this](doc::DeviceId d) { return plugins_->slotOf(d); };
     lo.pluginLatencyOf = [this](doc::DeviceId d) { return plugins_->latencyOf(d); };
+    lo.shadowPluginSlotOf = [this](doc::DeviceId d, doc::TrackId by) { return plugins_->shadowSlotOf(d, by); };  // BR22.Q
+    lo.shadowPluginLatencyOf = [this](doc::DeviceId d, doc::TrackId by) { return plugins_->shadowLatencyOf(d, by); };
+  }
+  lo.recording = !cfg_.offlinePlugins;  // BR22.Q
+  {
+    std::lock_guard lock(mutex_);
+    lo.takes = resampleTakes_;
   }
   std::unordered_map<uint32_t, uint32_t> frozen;
   {

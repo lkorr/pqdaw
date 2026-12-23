@@ -775,6 +775,7 @@ void ProjectLink::attach(views::ViewContext& ctx) {
         // loads with the slot suspended (review L2: not beside a process call).
         if (plugins::HostedPlugin* h = plugins_->find(d); h != nullptr && h->instance() != nullptr) {
           if (Status s = h->loadState(blob); !s && ctx_ != nullptr) ctx_->setStatus("Plugin state: " + s.error().message);
+          plugins_->followState(d);  // BR22.Q
           return;
         }
         plugins_->seedStates(PluginStates{{d, std::move(blob)}});
@@ -1596,7 +1597,12 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
   const bool reset = e.kind == doc::StoreEventKind::Reset;
   const bool relocated = e.kind == doc::StoreEventKind::SamplesRelocated;  // T5.4: sample paths changed
   const bool structural = reset || c.structural();
-  if (reset) pendingTakes_.clear();  // BR22.M: the old document's (their files stay)
+  if (reset) {
+    pendingTakes_.clear();  // BR22.M: the old document's (their files stay)
+    if (plugins_) plugins_->setTakes({});  // BR22.Q (ids restart per project)
+    std::lock_guard lock(mutex_);
+    resampleTakes_.clear();
+  }
   current_ = next;
   const doc::Project& p = *current_;
   if (reset) clearSleepers();  // AF.2
@@ -1686,6 +1692,8 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
     sendsChanged = key != conditionalSends_;
     conditionalSends_ = std::move(key);
     if (sendsChanged || structural) reportDelayedSends(p);
+    // BR22.Q: a track on Resampling armed or disarmed: the second instances of the plugins on its way to the master.
+    if (sendsChanged && !structural && plugins_) (void)plugins_->sync(p, e.kind == doc::StoreEventKind::Dispatch);
   }
   if (structural) {
     reportMissingDevices(p);
@@ -2382,7 +2390,8 @@ void ProjectLink::freeMetaSlots() {  // compile path, once the lowering that nam
     metaSlots_[it->second].live = false;
     // BR.X: its IR summary goes with it (SL.3: with the engine's own slot — a lane instance's, index | k << 8, goes
     // when the lanes do, the engine and its summary stay).
-    if (metaSlots_[it->second].convolve && (std::get<2>(it->first) & 0xFF00u) == 0) {
+    // BR22.Q: nor when only the Resampling shadow's slot of it goes.
+    if (metaSlots_[it->second].convolve && (std::get<2>(it->first) & 0xFF00u) == 0 && !doc::isShadowMetaPath(std::get<1>(it->first))) {
       std::lock_guard l2(convIrMutex_);
       convIr_.erase(std::get<0>(it->first));
     }
@@ -2868,6 +2877,13 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
   if (plugins_) {
     lo.pluginSlotOf = [this](doc::DeviceId d) { return plugins_->slotOf(d); };
     lo.pluginLatencyOf = [this](doc::DeviceId d) { return plugins_->latencyOf(d); };
+    lo.shadowPluginSlotOf = [this](doc::DeviceId d, doc::TrackId by) { return plugins_->shadowSlotOf(d, by); };  // BR22.Q
+    lo.shadowPluginLatencyOf = [this](doc::DeviceId d, doc::TrackId by) { return plugins_->shadowLatencyOf(d, by); };
+  }
+  lo.recording = !cfg_.offlinePlugins;  // BR22.Q: an offline render takes no takes
+  {
+    std::lock_guard lock(mutex_);
+    lo.takes = resampleTakes_;
   }
   // FZ.2: the frozen tracks whose current render is in the published audio image play it (one clip player); the freeze
   // render's private link exports its tracks' own contribution.
@@ -3026,12 +3042,13 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
           layout.busValue[b] = busValueIndex(m.wire);
         }
     }
-    // RT.2: the recording tracks' capture buses ("<id>:rec"), each the internal source of its track's clip slot.
+    // RT.2: the recording tracks' capture buses ("<graph id>:rec"; BR22.Q: Resampling's capture has an id of its own),
+    // each the internal source of its track's clip slot.
     layout.busRecord.clear();
     for (const doc::LoweredProject::AudioInTap& t : lp.audioInTaps) {
       const uint32_t slot = slotForTrack(t.id);
       if (slot == kNoSlot) continue;
-      const std::string key = std::to_string(t.id.value) + ":rec";
+      const std::string key = std::to_string(lp.graph.tracks[t.track].id) + ":rec";
       for (size_t b = 0; b < layout.busKey.size(); ++b)
         if (layout.busKey[b] == key) {
           if (layout.busRecord.empty()) layout.busRecord.assign(layout.busKey.size(), engine::kNoBusValue);
