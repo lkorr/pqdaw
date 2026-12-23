@@ -1691,7 +1691,7 @@ TEST_CASE("visualizer turn: a double-click beside the front edge makes no band")
   CHECK(s.steps() == steps + 1);
 }
 
-TEST_CASE("visualizer turn: moved or zoomed on its way to a view it is the 3D view, not that one") {
+TEST_CASE("visualizer turn: moved or turned on its way to a view it is the 3D view, not that one") {
   Turned s;
   s.two();
   s.show(4, 12);
@@ -1699,7 +1699,7 @@ TEST_CASE("visualizer turn: moved or zoomed on its way to a view it is the 3D vi
   s.w->tools().setMode(PlotMode::EqLine);
   const auto on = [&](const char* n) { return dynamic_cast<Toggle*>(s.w->find(n))->on(); };
   for (const char* view : {"flat", "front"})
-    for (const char* how : {"middle", "right", "wheel"}) {
+    for (const char* how : {"middle", "right"}) {
       CAPTURE(std::string(view));
       CAPTURE(std::string(how));
       s.to("turned");
@@ -1707,8 +1707,7 @@ TEST_CASE("visualizer turn: moved or zoomed on its way to a view it is the 3D vi
       s.d.advance(0.1), s.d.advance(0.05);
       REQUIRE(s.turn().on());
       const Vec2 a = s.middle(), b{a.x + 60.0f, a.y + 10.0f};
-      if (how[0] == 'w') s.d.wheel(a, 1.0f);
-      else if (how[0] == 'r') s.d.drag(a, b, 4, mod::kNone, PointerButton::Right);
+      if (how[0] == 'r') s.d.drag(a, b, 4, mod::kNone, PointerButton::Right);
       else s.d.down(a, PointerButton::Middle), s.d.move(b), s.d.up(b, PointerButton::Middle);
       s.settle();
       // What stands there and what the window says are the same thing. The tool stays in hand (VS.13).
@@ -1718,6 +1717,43 @@ TEST_CASE("visualizer turn: moved or zoomed on its way to a view it is the 3D vi
       CHECK_FALSE(on(view));
       CHECK(s.w->tools().mode() == PlotMode::EqLine);
       CHECK(s.bandsOf("Pad").empty());
+    }
+}
+
+TEST_CASE("visualizer turn: a notch of the wheel on its way to a view does not stop it there") {
+  Turned s;
+  s.two();
+  s.show(4, 12);
+  s.alone("Pad");
+  for (const PlotMode tool : {PlotMode::Find, PlotMode::EqLine, PlotMode::EqBrush})
+    for (const char* view : {"flat", "front", "turned"}) {
+      if (tool == PlotMode::EqBrush && view[1] == 'r') continue;  // (none in Front)
+      CAPTURE(static_cast<int>(tool)); CAPTURE(std::string(view));
+      s.to(view[0] == 't' ? "flat" : "turned");
+      s.hold(tool);
+      s.w->print().setRows(100.0, 300.0);
+      s.settle(0.1);
+      const Vec2 at = s.middle();
+      if (view[0] != 't') s.d.wheel(at, 1.0f), s.settle(0.1);  // zoomed there: another run of the wheel than the one that comes
+      const double row = s.w->print().row0(), size = s.w->tools().settings().size;
+      s.press(view);
+      for (int i = 0; i < 3; ++i) {
+        s.d.advance(0.05);
+        REQUIRE(s.turn().on());
+        s.d.wheel(at, 1.0f);
+      }
+      s.settle();
+      CHECK(s.turn().on() == (view[1] != 'l'));
+      CHECK(s.turn().mode() == (view[0] == 't' ? TurnMode::Turned : view[1] == 'l' ? TurnMode::Flat : TurnMode::Front));
+      CHECK(s.turn().pose() == (view[0] == 't' ? s.home() : view[1] == 'l' ? turn::kFlat : turn::kFront));
+      CHECK(s.w->print().row0() == row);
+      CHECK(s.w->tools().settings().size == size);
+      // There it does what it does there.
+      s.d.wheel(at, 1.0f);
+      if (view[1] != 'l') CHECK(s.turn().pose().zoom > 1.0f);
+      else if (tool == PlotMode::EqBrush) CHECK(s.w->tools().settings().size > size);
+      else CHECK(s.w->print().row0() > row);
+      CHECK(s.w->tools().mode() == tool);
     }
 }
 
@@ -1739,7 +1775,7 @@ TEST_CASE("visualizer turn: on the way to Flat the EQ fades, in nobody's hands")
   const double q = s.bandsOf("Pad")[0].q.at(0.0);
   const Vec2 at = *s.turn().nodeOf(id);
   s.d.doubleClick(at);
-  s.d.wheel(at, 1.0f);  // (zooms: with it the way there ends)
+  s.d.wheel(at, 1.0f);
   CHECK(s.steps() == steps);
   CHECK(s.bandsOf("Pad")[0].q.at(0.0) == q);
   CHECK(s.w->print().row1() - s.w->print().row0() == doctest::Approx(static_cast<double>(kRows)));

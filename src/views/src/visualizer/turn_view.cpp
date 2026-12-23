@@ -101,6 +101,7 @@ void TurnView::setModeNow(TurnMode m) {
 }
 
 void TurnView::setMode(TurnMode m, bool turning) {
+  pane_.wheeledAt_.reset();  // (a run of the wheel in one view says nothing about the next)
   if (m == TurnMode::Turned) home_ = home();
   const cam3d::Pose to = m == TurnMode::Flat ? turn::kFlat : m == TurnMode::Front ? turn::kFront : home_;
   if (m == TurnMode::Flat && !on_) return;
@@ -1257,6 +1258,7 @@ bool TurnView::onPointer(const PointerEvent& e) {
     case PointerType::Wheel: {
       if (holds) return (void)give(e), true;  // (the view stays as it is under a hand that holds a line)
       if (dragged_.valid() || (armed_ && !shifting_)) return true;
+      if (orbit_.snapping() && (e.mods & mod::kChordMask) == 0 && e.wheel.x == 0.0f) return true;  // (on its way to a view it gets there: a notch too early is none)
       const bool goesOn = pane_.wheelsOn(e);
       if (!goesOn && n != nullptr && edited_.lines->selected() == n->band && wheelNode(e)) return true;  // (one that is only passed is not to be changed by a zoom)
       if (!goesOn && edited_.lines != nullptr && edited_.lines == pane_.tool() && edited_.lines->selected().valid() && edited_.lines->hovered() == edited_.lines->selected() && give(e)) return true;
@@ -1283,10 +1285,8 @@ bool TurnView::onPointer(const PointerEvent& e) {
           if (to != was) ctx_.placeStart(to);
         }
       } else {
-        const bool stops = orbit_.snapping();
-        orbit_.stopSnap();
         turn::zoomAt(orbit_.pose, std::exp(0.14f * e.wheel.y), e.pos, turnedRect());
-        viewChanged(stops);
+        viewChanged(false);
       }
       return true;
     }
