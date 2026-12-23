@@ -280,7 +280,7 @@ TEST_CASE("visualizer whole: a press on a tool takes the keys from the view that
 }
 
 TEST_CASE("visualizer whole: what was played and had to be forgotten is not called not played yet") {
-  vtest::Stage s(1280, 800, 1.0f, 3000000);  // (about 50 beats of one track)
+  vtest::Stage s(1280, 800, 1.0f, 3000000);  // (about 50 beats of one track in full, some 500 in the coarsest columns)
   s.stereo = true;
   s.track("One", 0xEF7B7B), s.track("Two", 0x4BB416), s.track("Three", 0x8499F0);
   constexpr auto kBeat = static_cast<double>(kPpq);
@@ -289,7 +289,7 @@ TEST_CASE("visualizer whole: what was played and had to be forgotten is not call
   c.frames = 512.0, c.silent = false;
   const auto print = [&](uint32_t source, double from, double to) { s.port.store.write(source, from * kBeat, to * kBeat, 1, c), s.port.store.flush(source); };
   print(0, 0.0, 16.0);
-  for (double beat = 100.0; beat < 800.0; beat += 4.0) print(1, beat, beat + 4.0);
+  for (double beat = 100.0; beat < 1800.0; beat += 4.0) print(1, beat, beat + 4.0);
   REQUIRE(s.port.store.view().revision(0, 100) == 0);
   VisualizerWindow& w = s.open({0.0f, 0.0f, 1280.0f, 800.0f});
   s.d.advance(0.5);
