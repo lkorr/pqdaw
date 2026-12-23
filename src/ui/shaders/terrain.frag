@@ -2,29 +2,64 @@
 #extension GL_GOOGLE_include_directive : require
 // VS.0: the terrain's colour and light, per pixel. Premultiplied alpha.
 #include "terrain_common.glsl"
-
-layout(set = 0, binding = 1) uniform sampler2D palette;
+#include "terrain_picture.glsl"
 
 layout(location = 0) in vec3 vNormal;
 layout(location = 1) in vec4 vShade;
 layout(location = 2) flat in int vTop;
+layout(location = 3) in vec4 vPicture;  // VS.10: the picture's column and row, the bar, lit
+layout(location = 4) in vec4 vCoat;     // its colour times its strength, its strength
+layout(location = 5) flat in float vRule;  // the only rule that can be near
 layout(location = 0) out vec4 outColor;
 
+// A fixed key light, up-left-front in view space; n: the normal there, facing the viewer. A face turned away from the viewer is lit
+// from behind and dimmed, so the underside never mirrors the top. Which side is seen is the triangle's to say: along a crest the
+// interpolated normal tips over a pixel before the surface does, and judged by it every crest had a dark, ragged line. Loud areas
+// blend toward full-bright emissive.
+float litBy(vec3 n, bool behind, float level) {
+  float lit = (0.35 + 0.75 * max(0.0, dot(n, vec3(-0.38, 0.62, 0.69)))) * (behind ? 1.0 - 0.45 * u.look.x : 1.0);
+  lit = 1.0 + (lit - 1.0) * u.look.x;
+  return lit + (u.look.y - lit) * level * level;
+}
+vec3 inLight(vec3 base, float lit) { return lit >= 1.0 ? mix(base, vec3(1.0), min(1.0, lit - 1.0)) : base * lit; }
+
+// VS.10: a terrain coloured from a picture. Its strips are see-through and lie over each other, near the front by the dozen: what a
+// pixel costs here it costs dozens of times, so nothing is worked out that is not asked for. (vNormal is in view space already.)
+vec4 ofPicture() {
+  // (The front wall is a cut through the ground: what sounds there now has curves of its own, and may not be in the picture yet.)
+  bool cut = pc.mode == 1 && pc.row == int(u.line2.w);
+  float a = max(0.0, vShade.w * (pc.mode == 1 ? u.look.z : 1.0) - taken());
+  vec3 base = cut ? u.ground.rgb : pictureAt(vPicture.xy, fwidth(vPicture.x)), col = base;
+  if (u.look.x > 0.0 || u.look.y != 1.0) {  // (from the front there is no light on it)
+    bool behind = vTop == 0 ? vNormal.z < 0.0 : gl_FrontFacing != (vTop > 0);
+    vec3 n = behind ? -vNormal : vNormal;
+    col = inLight(col, litBy(normalize(vec3(n.xy, max(n.z, 1e-3 * length(n)))), behind, vShade.y));
+  }
+  if (vTop == 0) col = mix(col, base * 0.10, vShade.z);
+  col = coated(col, vCoat);
+  if (vTop != 0) {
+    float line = lineAt(vPicture.y - vRule, fwidth(vPicture.y)) * u.pic2.y;
+    if (u.pic2.z > 0.0) {
+      float per = fwidth(vPicture.z);
+      line = max(line, lineAt(fract(vPicture.z + 0.5) - 0.5, per) * clamp(1.5 - 6.0 * per, 0.0, 1.0) * u.pic2.z);
+    }
+    col = onSurface(col, line, vPicture.w, u.pic2.x > 0.0 ? fwidth(vPicture.w) : 0.0);
+  }
+  return vec4(col * a, a);
+}
+
 void main() {
+  if (pictured()) {
+    outColor = ofPicture();
+    return;
+  }
   float level = vShade.y;
   vec3 base = texture(palette, (vec2(level, vShade.x) * 63.0 + 0.5) / 64.0).rgb;
-  // A fixed key light, up-left-front in view space. A face turned away from the viewer is lit from behind and dimmed,
-  // so the underside never mirrors the top. Which side is seen is the triangle's to say: along a crest the interpolated
-  // normal tips over a pixel before the surface does, and judged by it every crest had a dark, ragged line. Loud areas
-  // blend toward full-bright emissive.
   vec3 n = normalize(vec3(dot(u.R0.xyz, vNormal), dot(u.R1.xyz, vNormal), dot(u.R2.xyz, vNormal)));
   bool behind = vTop == 0 ? n.z < 0.0 : gl_FrontFacing != (vTop > 0);
   if (behind) n = -n;
   n = normalize(vec3(n.xy, max(n.z, 1e-3)));
-  float lit = (0.35 + 0.75 * max(0.0, dot(n, vec3(-0.38, 0.62, 0.69)))) * (behind ? 1.0 - 0.45 * u.look.x : 1.0);
-  lit = 1.0 + (lit - 1.0) * u.look.x;
-  lit += (u.look.y - lit) * level * level;
-  vec3 col = lit >= 1.0 ? mix(base, vec3(1.0), min(1.0, lit - 1.0)) : base * lit;
+  vec3 col = inLight(base, litBy(n, behind, level));
   col = mix(col, base * 0.10, vShade.z);
   float a = vShade.w * (pc.mode == 1 ? u.look.z : 1.0);
   outColor = vec4(col * a, a);

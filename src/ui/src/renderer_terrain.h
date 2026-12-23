@@ -34,9 +34,11 @@ struct Renderer::TerrainGpu {
     std::array<uint64_t, kMaxFramesInFlight> retireAfter{};  // (a replaced one: freed as a destroyed texture is)
   };
   struct Pass {
-    TerrainPass d;  // (its rows are the vector's)
+    TerrainPass d;  // (its rows, looks and curves are the vectors')
     std::vector<TerrainRow> rows;
-    uint32_t which = 0;  // the target
+    std::vector<TerrainRowLook> looks;
+    std::vector<TerrainCurve> curves;
+    uint32_t which = 0;  // the target, or kDirect
   };
   struct Slot {
     VkDescriptorPool pool = VK_NULL_HANDLE;
@@ -45,12 +47,14 @@ struct Renderer::TerrainGpu {
     std::vector<VkDescriptorSet> sets;
     uint32_t count = 0;
   };
-  enum Kind : uint32_t { Surface, Line, kKinds };
+  enum Kind : uint32_t { Surface, Line, Front, kKinds };
 
   VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
   VkPipelineLayout layout = VK_NULL_HANDLE;
-  VkSampleCountFlagBits samples[2] = {VK_SAMPLE_COUNT_8_BIT, VK_SAMPLE_COUNT_4_BIT};
-  VkPipeline pipelines[2][kKinds] = {};
+  // VS.10: a terrain seen from the front is drawn into its own texture, one sample a pixel, without a depth: it smooths its edges itself.
+  static constexpr uint32_t kDirect = 2;
+  VkSampleCountFlagBits samples[3] = {VK_SAMPLE_COUNT_8_BIT, VK_SAMPLE_COUNT_4_BIT, VK_SAMPLE_COUNT_1_BIT};
+  VkPipeline pipelines[3][kKinds] = {};  // (Front: of kDirect only)
   VkDeviceSize align = 256;  // of a uniform / storage range in the slot's buffer
   Target targets[2];
   std::vector<Target> retiring;

@@ -11,6 +11,9 @@
 //
 // UI thread. Costs: tests/views/test_eq_lines.cpp "eq shape perf".
 
+#include <complex>
+#include <optional>
+#include <span>
 #include <vector>
 
 #include "pq/core/aligned_buffer.h"
@@ -49,6 +52,9 @@ private:
 // Where a band does anything: not while its gain is 0 dB.
 TickSpan bandActs(const doc::PaintBand& b) noexcept;
 // |H|² of a band at `tick` for the middle of every row, multiplied into `rows` (kRows, 32-byte aligned).
-void timesBand(const doc::PaintBand& b, double tick, double sampleRate, float* rows) noexcept;
+// `db`: with this gain instead of its own (what a dynamic band does at the moment).
+void timesBand(const doc::PaintBand& b, double tick, double sampleRate, float* rows, std::optional<double> db = {}) noexcept;
+// Its response at any frequencies (Hz), h[i] *= H(hz[i]): for a curve, which is finer than the rows, and with a Mix (VS.10).
+void timesBandAt(const doc::PaintBand& b, double tick, double sampleRate, std::span<const double> hz, std::complex<double>* h) noexcept;
 
 }  // namespace pq::views::visualizer

@@ -152,8 +152,22 @@ double outputOf(const doc::PaintEq& e) noexcept { return e.outputKnown ? e.outpu
 double mixOf(const doc::PaintEq& e) noexcept { return e.mixKnown ? e.mix : 1.0; }
 }  // namespace
 
-void timesBand(const doc::PaintBand& b, double tick, double sampleRate, float* rows) noexcept {
-  if (b.active) times(paramsOf(b, momentOf(b, tick), sampleRate), rows);
+void timesBand(const doc::PaintBand& b, double tick, double sampleRate, float* rows, std::optional<double> db) noexcept {
+  Moment m = momentOf(b, tick);
+  m.db = db.value_or(m.db);
+  if (b.active) times(paramsOf(b, m, sampleRate), rows);
+}
+
+void timesBandAt(const doc::PaintBand& b, double tick, double sampleRate, std::span<const double> hz, std::complex<double>* h) noexcept {
+  if (!b.active) return;
+  std::array<dsp::SvfSection, dsp::kSvfMaxStages> sections;
+  const dsp::SvfParams p = paramsOf(b, momentOf(b, tick), sampleRate);
+  const uint32_t n = dsp::svfDesign(p, sections.data());
+  std::array<dsp::SvfSectionPoly, dsp::kSvfMaxStages> polys;
+  for (uint32_t s = 0; s < n; ++s) polys[s] = dsp::svfSectionPoly(dsp::svfKernelCoefs(sections[s]));
+  constexpr double kPi = 3.14159265358979323846;
+  for (size_t i = 0; i < hz.size(); ++i)
+    h[i] *= dsp::svfCascadeResponseAt(polys.data(), n, dsp::svfEjwMinus1(std::min(2.0 * kPi * hz[i] / p.sampleRate, 0.999 * kPi)));
 }
 
 EqShape::EqShape(doc::PaintEq eq, double sampleRate) : eq_(std::move(eq)), rate_(sampleRate * eq_.oversample), mix_(static_cast<float>(mixOf(eq_))), still_(kRows) {

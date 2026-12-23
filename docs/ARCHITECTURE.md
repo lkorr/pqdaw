@@ -1273,6 +1273,16 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   and Q lanes into bands of the EQ that `PaintTarget` names. Such a band is marked (`kBandStrokesSetting`); nothing else about
   a stroke is stored: it is the stretch between two zeros of a marked band's gain (`paintedStrokes`). Strokes that do not
   overlap in time share bands. Until its lanes are there a stroke is a late edit, and its tint breathes after 0.3 s.
+- **The spectrogram that turns (VS.10: `turn_pose.h`, `turn_view.h`)**: Flat | 3D | Front, or any angle, of one picture.
+  Flat is `PrintPane` alone: `TurnView`, its last child, is hidden and computes nothing. Turned, it covers the pane and draws a
+  GPU terrain coloured by `PrintPicture`'s own texture and as high as `PrintPicture::heights` says (the mix's level over the
+  floor, taken where a column is composed, kept only while turned), so sources, EQ, preview and dimming are in it without
+  a second composition. `turn_pose.h` is the geometry: Flat is the terrain from straight above, pixel for pixel, both angles fall
+  together, nothing is ever mirrored. A slice is the PEAK of as many of the picture's columns as fit the box into 320 slots, on a grid
+  fixed to the song. Now (`PrintPicture::front`, the finest columns) is a wall in the front edge with a curve per source. The
+  EQ of `EqLines` stands in it with its nodes, drawn and grabbed by the code of the EQ's own display (`panel/eq_plot.h`), which
+  both share. `BandMotion` (`band_motion.h`) is what VS.11 tells it: how much every dynamic band does at a tick; it shows as a
+  coloured sheet the front edge is pushed down by, and as a coat on the dents behind it.
 - **Widget-owned textures (TX.spectrogram, `pq/ui/texture_pool.h`)**: `Renderer::images()` is a `TexturePool` (`SceneTextures::images`, `PaintResources::images`, `FacePainter::setImages` / `images()`; null without a GPU) through which a widget or face creates an RGBA8 texture, updates rects of it (`Renderer::updateTexture`: staged now, on the GPU before the next frame's draws; a one-texel-wide column is a rect of w = 1 with rowPitch 4) and destroys it, while painting. The renderer detaches the pool when it goes (calls become no-ops), so a face may outlive it (it holds the pool through `share()`). The canvas and the FaceDisplay pass it to the faces' painters.
 
 ### Analytic responses (EQ.2: `pq/graph/response_rule.h`, `pq/graph/response.h`, `pq/graph/control_eval.h`, `pq/document/group_response.h`; docs/plans/EQ.md "Analytic responses"; DY.3 static transfer)
@@ -1335,6 +1345,15 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   planes: further members of `TerrainPass`, a one-row height texture at binding 4, `project()` in terrain_common.glsl shared).
   It works where a widget paints with a `TexturePool` (window, canvas, panels, offscreen, any number at once); a paint
   without one (no GPU) shows the overlay alone: there is no CPU path.
+  With a `TerrainPicture` (VS.10) the terrain is coloured by somebody else's texture instead of the palette, a ring of columns
+  given per row (`TerrainRowLook`: column, rise, alpha, bar); a slot is then heights of 0 … 1 per row of the picture, resampled in
+  the vertex shader (its frequency axis may bend towards the EQ's), and marks in its last cells (`terrainMark`:
+  lit or not, a coat of colour); `TerrainCurve`s stand in the front row's wall, with a fill down to the floor or to another slot. Without a picture nothing of that runs: the Waterfall's shaders take the paths they always took.
+  Straight from the front (T moves nothing on the screen, no light, no bar lines: `fromFront`, renderer_terrain.cpp) some thirty
+  see-through strips lie over every pixel, and blending them into four samples each was nearly all the GPU did (7.6 ms at 2560 × 1440,
+  16 sources; now 2.4). Such a pass draws into the terrain's own texture, one sample a pixel, without the shared target; each strip
+  is grown by a pixel and works out how much of a pixel it covers (terrain_front.*), and leaves out what is less than half a step of 255.
+  Any other pose is multisampled as before: a few degrees beside Front costs 5–6 ms. A picture's terrain writes no depth.
 - **Scrolling displays** (VS.0, `pq/dsp/scroll_servo.h`, `src/views/src/meta/scroll.h`): the Spectrogram, the Waterfall and
   the Stereo Spectrogram draw their stream at `ScrollPosition::pos()` (samples), a `dsp::ScrollServo` stepped by the
   displayed frame's time (`dsp::FrameClock`: whole refreshes, `UiTree::refreshPeriod`): the audio's own rate a small margin

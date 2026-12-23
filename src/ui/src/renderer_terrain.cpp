@@ -23,6 +23,12 @@ const uint32_t kLineVert[] =
 const uint32_t kLineFrag[] =
 #include "terrain_line.frag.spv.inc"
     ;
+const uint32_t kFrontVert[] =
+#include "terrain_front.vert.spv.inc"
+    ;
+const uint32_t kFrontFrag[] =
+#include "terrain_front.frag.spv.inc"
+    ;
 
 constexpr VkFormat kColour = VK_FORMAT_R8G8B8A8_UNORM;
 // 16 bits: the depth separates a plane from the terrain, nothing else (the terrain itself is in painter's order), and
@@ -36,11 +42,18 @@ constexpr uint64_t kIdleFrames = 600;         // a target no pass used for this 
 // std140, as `View` in terrain_common.glsl.
 struct ViewBlock {
   float R0[4], R1[4], R2[4], xf[4], size[4], level[4], look[4], line[4], glow[4], line2[4];
+  float pic0[4], pic1[4], pic2[4], ground[4], rules[kTerrainRules], pic3[4], tints[kTerrainTints][4];
 };
 struct Push {
   int32_t mode, flip, row;
 };
+// VS.10: a picture's terrain seen straight from the front: a row's depth moves nothing on the screen, and there is no light and no bar
+// line on it (terrain_front.vert).
+bool fromFront(const TerrainView& v, const TerrainPicture& c) noexcept {
+  return c.texture != 0 && v.R[2] == 0.0f && v.R[5] == 0.0f && v.perspK == 0.0f && v.shading == 0.0f && v.emissive == 1.0f && c.barAlpha == 0.0f;
+}
 static_assert(sizeof(TerrainRow) == 32, "two vec4 a row (terrain_vertex.glsl)");
+static_assert(sizeof(TerrainRowLook) == 16 && kTerrainRules == 16, "a vec4 a row, four of rules (terrain_vertex.glsl, terrain_common.glsl)");
 
 }  // namespace
 
@@ -116,7 +129,8 @@ Status Renderer::TerrainGpu::create() {
 }
 
 Status Renderer::TerrainGpu::pipelinesFor(uint32_t which) {
-  if (pipelines[which][Surface] && pipelines[which][Line]) return Ok{};
+  const uint32_t kinds = which == kDirect ? kKinds : Front;
+  if (std::all_of(pipelines[which], pipelines[which] + kinds, [](VkPipeline p) { return p != VK_NULL_HANDLE; })) return Ok{};
   const VkDevice dev = r.gpu_->device();
   struct Code {
     const uint32_t* spv;
@@ -125,8 +139,9 @@ Status Renderer::TerrainGpu::pipelinesFor(uint32_t which) {
   };
   const Code code[kKinds][2] = {
       {{kSurfaceVert, sizeof kSurfaceVert, VK_SHADER_STAGE_VERTEX_BIT}, {kSurfaceFrag, sizeof kSurfaceFrag, VK_SHADER_STAGE_FRAGMENT_BIT}},
-      {{kLineVert, sizeof kLineVert, VK_SHADER_STAGE_VERTEX_BIT}, {kLineFrag, sizeof kLineFrag, VK_SHADER_STAGE_FRAGMENT_BIT}}};
-  for (uint32_t kind = 0; kind < kKinds; ++kind) {
+      {{kLineVert, sizeof kLineVert, VK_SHADER_STAGE_VERTEX_BIT}, {kLineFrag, sizeof kLineFrag, VK_SHADER_STAGE_FRAGMENT_BIT}},
+      {{kFrontVert, sizeof kFrontVert, VK_SHADER_STAGE_VERTEX_BIT}, {kFrontFrag, sizeof kFrontFrag, VK_SHADER_STAGE_FRAGMENT_BIT}}};
+  for (uint32_t kind = 0; kind < kinds; ++kind) {
     if (pipelines[which][kind]) continue;
     VkShaderModuleCreateInfo mci[2]{};
     VkPipelineShaderStageCreateInfo stages[2]{};
@@ -143,7 +158,7 @@ Status Renderer::TerrainGpu::pipelinesFor(uint32_t which) {
     if (e == VK_SUCCESS) {
       VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};  // (none)
       VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-      ia.topology = kind == Surface ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+      ia.topology = kind == Line ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
       VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
       vp.viewportCount = vp.scissorCount = 1;
       VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
@@ -167,14 +182,14 @@ Status Renderer::TerrainGpu::pipelinesFor(uint32_t which) {
       VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
       cb.attachmentCount = 1;
       cb.pAttachments = &att;
-      const VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+      const VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE};
       VkPipelineDynamicStateCreateInfo dy{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-      dy.dynamicStateCount = 2;
+      dy.dynamicStateCount = 3;
       dy.pDynamicStates = dyn;
       VkPipelineRenderingCreateInfo rci{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
       rci.colorAttachmentCount = 1;
       rci.pColorAttachmentFormats = &kColour;
-      rci.depthAttachmentFormat = kDepth;
+      rci.depthAttachmentFormat = which == kDirect ? VK_FORMAT_UNDEFINED : kDepth;
       VkGraphicsPipelineCreateInfo gp{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
       gp.pNext = &rci;
       gp.stageCount = 2;
@@ -258,12 +273,18 @@ Status Renderer::TerrainGpu::queue(const TerrainPass& p) {
   auto live = [this](TextureId id) { return id >= kFirstUserTexture && id < kMaxTextures && r.textures_[id].state == TexState::Live; };
   if (!live(p.levels) || !live(p.palette) || !live(p.out) || !r.textures_[p.out].target)
     return Error{ErrorCode::InvalidArgument, "queueTerrain: not live textures", {}};
+  if (p.picture.texture != 0 && (!live(p.picture.texture) || p.looks.size() != p.rows.size() || p.picture.front >= p.rows.size() ||
+                                 p.curves.size() > kTerrainMaxCurves))
+    return Error{ErrorCode::InvalidArgument, "queueTerrain: a picture that is not live, or not a look a row", {}};
   const Texture& out = r.textures_[p.out];
   if (p.w == 0 || p.h == 0 || p.w > out.width || p.h > out.height || p.rows.empty() || p.rows.size() > kTerrainMaxRows)
     return Error{ErrorCode::InvalidArgument, "queueTerrain: bad size or rows", {}};
-  const uint32_t which = static_cast<uint64_t>(out.width) * out.height <= kEightSamplePixels ? 0 : 1;
+  const uint32_t which = fromFront(p.view, p.picture) ? kDirect : static_cast<uint64_t>(out.width) * out.height <= kEightSamplePixels ? 0 : 1;
   if (Status s = pipelinesFor(which); !s) return s;
-  if (Status s = targetFor(which, out.width, out.height); !s) return s;
+  if (p.picture.texture != 0)  // (with the first one, not in the middle of a turn)
+    if (Status s = pipelinesFor(kDirect); !s) return s;
+  if (which != kDirect)
+    if (Status s = targetFor(which, out.width, out.height); !s) return s;
   // The last request for a texture before a frame is the one drawn.
   uint32_t k = 0;
   while (k < queuedCount && queued[k].d.out != p.out) ++k;
@@ -274,7 +295,9 @@ Status Renderer::TerrainGpu::queue(const TerrainPass& p) {
   Pass& q = queued[k];
   q.d = p;
   q.rows.assign(p.rows.begin(), p.rows.end());
-  q.d.rows = {};
+  q.looks.assign(p.looks.begin(), p.looks.end());
+  q.curves.assign(p.curves.begin(), p.curves.end());
+  q.d.rows = {}, q.d.looks = {}, q.d.curves = {};
   q.which = which;
   return Ok{};
 }
@@ -282,7 +305,7 @@ Status Renderer::TerrainGpu::queue(const TerrainPass& p) {
 void Renderer::TerrainGpu::drop(TextureId id) noexcept {
   for (uint32_t k = 0; k < queuedCount;) {
     const TerrainPass& d = queued[k].d;
-    if (d.out == id || d.levels == id || d.palette == id) std::swap(queued[k], queued[--queuedCount]);  // (any order: independent)
+    if (d.out == id || d.levels == id || d.palette == id || d.picture.texture == id) std::swap(queued[k], queued[--queuedCount]);  // (any order: independent)
     else ++k;
   }
 }
@@ -313,7 +336,9 @@ Status Renderer::TerrainGpu::bind(uint32_t slot) {
   queuedCount = 0;
   VkDeviceSize bytes = 0;
   auto up = [this](VkDeviceSize v) { return (v + align - 1) / align * align; };
-  for (uint32_t k = 0; k < s.count; ++k) bytes += up(sizeof(ViewBlock)) + up(s.passes[k].rows.size() * sizeof(TerrainRow));
+  // The storage: the rows (two vec4 each), with a picture their looks (one) and the curves (three).
+  const auto rowsOf = [](const Pass& p) { return p.rows.size() * sizeof(TerrainRow) + p.looks.size() * sizeof(TerrainRowLook) + p.curves.size() * 12 * sizeof(float); };
+  for (uint32_t k = 0; k < s.count; ++k) bytes += up(sizeof(ViewBlock)) + up(rowsOf(s.passes[k]));
   if (Status st = r.ensureBuffer(s.buffer, bytes, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT); !st) {
     s.count = 0;
     return st;
@@ -328,7 +353,8 @@ Status Renderer::TerrainGpu::bind(uint32_t slot) {
     const TerrainLine& l = p.d.line;
     const bool halo = l.glow[0] > 0.0f || l.glow[1] > 0.0f || l.glow[2] > 0.0f;
     const float half = std::max({l.halfPx, l.corePx, halo ? 3.0f * l.widthPx : 0.0f}) + 1.0f;
-    const ViewBlock b = {{v.R[0], v.R[1], v.R[2], 0.0f},
+    const TerrainPicture& c = p.d.picture;
+    ViewBlock b = {{v.R[0], v.R[1], v.R[2], 0.0f},
                          {v.R[3], v.R[4], v.R[5], 0.0f},
                          {v.R[6], v.R[7], v.R[8], 0.0f},
                          {v.sx, v.sy, v.cx, v.cy},
@@ -337,14 +363,38 @@ Status Renderer::TerrainGpu::bind(uint32_t slot) {
                          {v.shading, v.emissive, v.edgeFade, v.solid ? v.edgeFade : 1.0f},
                          {half, l.halfPx, l.corePx, l.widthPx},
                          {l.glow[0], l.glow[1], l.glow[2], halo ? l.glowMaxAge : -1.0f},
-                         {l.bright0, l.bright1, 0.0f, 0.0f}};
+                         {l.bright0, l.bright1, 0.0f, 0.0f},
+                         {c.rows, c.lines, c.row0, c.row1},
+                         {c.bend, c.bendHz, c.hz0, c.octaves},
+                         {c.lit, c.ruleAlpha, c.barAlpha, static_cast<float>(p.rows.size())},
+                         {c.ground[0], c.ground[1], c.ground[2], c.texture != 0 ? 1.0f : 0.0f},
+                         {},
+                         {c.tint, 1.0f / c.rows, 1.0f / (c.lines + 2.0f), 0.0f},
+                         {}};
+    std::copy(std::begin(c.rules), std::end(c.rules), b.rules);
+    for (uint32_t i = 0; i < kTerrainTints; ++i) std::copy_n(&c.tints[i].r, 3, b.tints[i]);
+    if (c.texture != 0) {
+      b.level[0] = c.lift, b.level[1] = c.thin;
+      b.look[2] = c.wallAlpha, b.look[3] = 1.0f;  // (a curve has its own)
+      b.line2[2] = p.rows[c.front].T, b.line2[3] = static_cast<float>(c.front);
+    }
     auto* to = static_cast<uint8_t*>(s.buffer.mapped);
     const VkDescriptorBufferInfo vb{s.buffer.buffer, at, sizeof b};
     std::memcpy(to + at, &b, sizeof b);
     at += up(sizeof b);
-    const size_t rowBytes = p.rows.size() * sizeof(TerrainRow);
+    const size_t rowBytes = rowsOf(p);
     const VkDescriptorBufferInfo rb{s.buffer.buffer, at, rowBytes};
-    std::memcpy(to + at, p.rows.data(), rowBytes);
+    uint8_t* next = to + at;
+    const auto put = [&next](const void* from, size_t n) {
+      if (n != 0) std::memcpy(next, from, n);
+      next += n;
+    };
+    put(p.rows.data(), p.rows.size() * sizeof(TerrainRow));
+    put(p.looks.data(), p.looks.size() * sizeof(TerrainRowLook));
+    for (const TerrainCurve& x : p.curves) {
+      const float packed[12] = {x.slot, x.fill, x.halfPx, x.glow, x.r, x.g, x.b, x.a, x.to, x.coat, 0.0f, 0.0f};
+      put(packed, sizeof packed);
+    }
     at += up(rowBytes);
     VkDescriptorSetAllocateInfo dai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     dai.descriptorPool = s.pool;
@@ -356,7 +406,7 @@ Status Renderer::TerrainGpu::bind(uint32_t slot) {
     }
     const VkDescriptorImageInfo img[2] = {
         {r.samplers_[1], r.textures_[p.d.levels].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-        {r.samplers_[0], r.textures_[p.d.palette].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
+        {r.samplers_[0], r.textures_[c.texture != 0 ? c.texture : p.d.palette].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
     VkWriteDescriptorSet w[4]{};
     for (uint32_t i = 0; i < 4; ++i) {
       w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -372,7 +422,7 @@ Status Renderer::TerrainGpu::bind(uint32_t slot) {
     w[2].pBufferInfo = &vb;
     w[3].pBufferInfo = &rb;
     vkUpdateDescriptorSets(dev, 4, w, 0, nullptr);
-    targets[p.which].usedAt = r.serial_;
+    if (p.which != kDirect) targets[p.which].usedAt = r.serial_;
   }
   vmaFlushAllocation(r.gpu_->allocator(), s.buffer.alloc, 0, at);
   return Ok{};
@@ -383,9 +433,10 @@ void Renderer::TerrainGpu::record(VkCommandBuffer cb, uint32_t slot) noexcept {
   constexpr VkPipelineStageFlags2 kDepthStages = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
   for (uint32_t k = 0; k < s.count; ++k) {
     const Pass& p = s.passes[k];
-    const Target& t = targets[p.which];
+    const bool direct = p.which == kDirect;
+    const Target& t = targets[direct ? 0 : p.which];
     Texture& out = r.textures_[p.d.out];
-    if (!t.color || !out.image) continue;
+    if ((!direct && !t.color) || !out.image) continue;
     // The shared target: the pass before it (of this frame or an earlier one) is done with it; its contents go. The
     // texture: earlier frames may still sample it (write after read); its contents go too.
     VkImageMemoryBarrier2 b[3];
@@ -409,19 +460,22 @@ void Renderer::TerrainGpu::record(VkCommandBuffer cb, uint32_t slot) noexcept {
     b[2].image = out.image;
     b[2].srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
     b[2].srcAccessMask = VK_ACCESS_2_NONE;
+    b[2].dstAccessMask |= VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT;  // (direct: blended into)
     VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-    di.imageMemoryBarrierCount = 3;
-    di.pImageMemoryBarriers = b;
+    di.imageMemoryBarrierCount = direct ? 1 : 3;
+    di.pImageMemoryBarriers = direct ? b + 2 : b;
     vkCmdPipelineBarrier2(cb, &di);
 
     VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-    ca.imageView = t.colorView;
+    ca.imageView = direct ? out.view : t.colorView;
     ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    ca.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
-    ca.resolveImageView = out.view;
-    ca.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     ca.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    ca.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    ca.storeOp = direct ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    if (!direct) {
+      ca.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
+      ca.resolveImageView = out.view;
+      ca.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    }
     VkRenderingAttachmentInfo da{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     da.imageView = t.depthView;
     da.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
@@ -434,12 +488,14 @@ void Renderer::TerrainGpu::record(VkCommandBuffer cb, uint32_t slot) noexcept {
     ri.layerCount = 1;
     ri.colorAttachmentCount = 1;
     ri.pColorAttachments = &ca;
-    ri.pDepthAttachment = &da;
+    ri.pDepthAttachment = direct ? nullptr : &da;
     vkCmdBeginRendering(cb, &ri);
     const VkViewport vp{0.0f, 0.0f, static_cast<float>(p.d.w), static_cast<float>(p.d.h), 0.0f, 1.0f};
     const VkRect2D sc{{0, 0}, {p.d.w, p.d.h}};
     vkCmdSetViewport(cb, 0, 1, &vp);
     vkCmdSetScissor(cb, 0, 1, &sc);
+    // (VS.10: nothing is drawn after a picture's terrain that would ask for its depth, and dozens of rows over each other would write it.)
+    vkCmdSetDepthTestEnable(cb, p.d.picture.texture == 0 ? VK_TRUE : VK_FALSE);
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &s.sets[k], 0, nullptr);
 
     const TerrainView& v = p.d.view;
@@ -457,7 +513,20 @@ void Renderer::TerrainGpu::record(VkCommandBuffer cb, uint32_t slot) noexcept {
       vkCmdDraw(cb, vertices, instances, 0, 0);
     };
     constexpr uint32_t kFace = 2 * kTerrainCols, kStrip = 2 * (kTerrainCols + 4), kCurve = 6 * (kTerrainCols - 1);
-    if (v.solid) {
+    if (p.d.picture.texture != 0) {  // VS.10: up to the front row, its wall and the curves in it, then what lies before it
+      const uint32_t front = p.d.picture.front;
+      const bool walls = p.d.picture.wallAlpha > 0.004f;
+      if (walls) draw(Surface, 1, 0, kFace, 1);
+      const auto strips = [&](uint32_t first, uint32_t count) { direct ? draw(Front, 0, first, kFace, count) : draw(Surface, 0, first, kStrip, count); };
+      strips(0, front);
+      if (walls) draw(Surface, 1, front, kFace, 1);
+      draw(Line, 2, 0, kCurve, static_cast<uint32_t>(p.curves.size()));
+      draw(Line, 1, 0, kCurve, static_cast<uint32_t>(p.curves.size()));
+      if (n > front + 2) {
+        strips(front + 1, n - front - 2);
+        if (walls) draw(Surface, 1, n - 1, kFace, 1);
+      }
+    } else if (v.solid) {
       const bool ends = v.edgeFade > 0.004f;
       const uint32_t newest = v.newestLast ? n - 1 : 0;
       if (ends) draw(Surface, 1, 0, kFace, 1);
