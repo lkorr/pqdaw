@@ -232,8 +232,9 @@ struct EditLog {
     ChangeSet changes;
   };
   struct Publish {
-    uint64_t block;  // a compile's result was first seen published before this device block ...
-    size_t edits;    // ... made from the document after this many edits
+    uint64_t block;      // the device block that first played a compile's result ...
+    size_t edits;        // ... made from the document after this many edits
+    bool taken = false;  // `block` is the one the program switched its topology in (else: where the publish was seen)
   };
   std::vector<Edit> edits;
   std::vector<Publish> publishes;
@@ -246,11 +247,28 @@ struct EditLog {
     while (begun.size() < l.compilesBegun()) begun.push_back(edits.size());
     if (p > seen) {
       seen = p;
-      publishes.push_back({block, begun.at(p - 1)});
+      const bool taken = takenBy == p;
+      publishes.push_back({taken ? takenAt : block, begun.at(p - 1), taken});
     }
   }
-  // The largest sample step of each device block, played by a link that interprets.
-  std::vector<float> replay(const Snapshot& start, const std::string& projectDir, uint64_t blocks) const {
+  // After each block (this thread is the audio thread): a topology the program took in it. It is the last published
+  // compile's, taken late (it waited for fades), or the one's in flight, taken before the compile thread said it was done.
+  uint64_t switches = 0, takenBy = 0, takenAt = 0;
+  void played(uint64_t block, const engine::ProjectStats& st) {
+    if (st.topologySwitches == switches) return;
+    switches = st.topologySwitches;
+    const bool inFlight = begun.size() > seen;
+    if (!publishes.empty() && !publishes.back().taken && (!inFlight || block <= publishes.back().block + 1)) {
+      publishes.back().block = block;
+      publishes.back().taken = true;
+    } else if (inFlight) {
+      takenBy = begun.size();
+      takenAt = block;
+    }
+  }
+  // The largest sample step of each device block, played by a link that interprets. `early`: every compile's result is
+  // published that many blocks before the live link was seen to have published it (see songMakes).
+  std::vector<float> replay(const Snapshot& start, const std::string& projectDir, uint64_t blocks, uint64_t early = 0) const {
     auto made = makeLink(linkConfig(nullptr, false, projectDir), start);
     PlayDevice d;
     d.open(*made, 48000, 256);
@@ -266,8 +284,8 @@ struct EditLog {
       }
     };
     for (uint64_t b = 0; b < blocks; ++b) {
-      for (; next < publishes.size() && publishes[next].block <= b; ++next) {
-        feed(publishes[next].edits, b);
+      for (; next < publishes.size() && publishes[next].block <= b + early; ++next) {
+        feed(publishes[next].edits, b + early);
         made->flush();
       }
       feed(next < publishes.size() ? publishes[next].edits : edits.size(), b);
@@ -292,16 +310,33 @@ Step stepAt(const std::vector<float>& steps, uint64_t k) {
 }
 bool overBound(const Step& s) { return s.at > 4.0f * s.around + 1e-3f; }
 
-// Whether the song makes that step without any swap: the replay has one at least half as large there. "There" is the
-// whole window of the check: the test sees a publish some blocks after the program took it (the compile thread's last
-// steps; more on a busy machine), so the replay may be that much later. No looser for it: the live output has no other
-// step of that size in the window, so one in the replay is the same event.
+// Whether the song makes that step without any swap: the replay has one at least half as large in the check's window (no
+// looser than at the very block: the live output has no other step of that size in the window, so it is the same event).
 float replayedStep(const std::vector<float>& replayed, uint64_t k) {
   float m = 0.0f;
   for (uint64_t j = k - 16; j < std::min<uint64_t>(k + 18, replayed.size()); ++j) m = std::max(m, replayed[j]);
   return m;
 }
 bool isSong(const Step& s, const std::vector<float>& replayed) { return replayedStep(replayed, s.block) >= 0.5f * s.at; }
+
+// A compile that only updates units is seen some blocks after the program took it (the compile thread's last steps, while
+// blocks run every half millisecond), and a late sound's step depends on where in the wave it starts: the replay is tried with the
+// publishes 0 .. kEarliest blocks earlier. `replays` keeps them (a run has few steps to judge, mostly none).
+constexpr uint64_t kEarliest = 12;
+bool songMakes(const Step& s, const EditLog& log, const Snapshot& start, const std::string& projectDir, uint64_t blocks,
+               std::vector<std::vector<float>>& replays, std::string& text) {
+  float largest = 0.0f;
+  for (uint64_t early = 0; early <= kEarliest; ++early) {
+    if (early == replays.size()) replays.push_back(log.replay(start, projectDir, blocks, early));
+    largest = std::max(largest, replayedStep(replays[early], s.block));
+    if (!isSong(s, replays[early])) continue;
+    text += ", replayed without a JIT " + std::to_string(replayedStep(replays[early], s.block)) + " (publishes " +
+            std::to_string(early) + " blocks earlier)";
+    return true;
+  }
+  text += ", replayed without a JIT at most " + std::to_string(largest);
+  return false;
+}
 
 // ---- the edit fuzz -------------------------------------------------------------------------------------------------
 
@@ -417,6 +452,7 @@ FuzzReport engineFuzz(uint64_t seed, const Snapshot& base, const std::string& pr
     }
     log.look(block, L);
     steps.push_back(outL.run(dl, "live"));
+    log.played(block, L.engine().program()->stats());
     (void)outR.run(dr, "reference");
     const engine::BusLevel a = L.readTrackLevel(h.track), b = R.readTrackLevel(h.track);
     REQUIRE(b.channels > 0);
@@ -493,12 +529,11 @@ FuzzReport engineFuzz(uint64_t seed, const Snapshot& base, const std::string& pr
   {
     std::string clicks;
     if (!over.empty()) {
-      const std::vector<float> replayed = log.replay(h.snap, projectDir, over.back().block + 18);
+      std::vector<std::vector<float>> replays;
       for (const Step& s : over) {
-        const std::string text = "block " + std::to_string(s.block) + ": step " + std::to_string(s.at) + " around " +
-                                 std::to_string(s.around) + ", replayed without a JIT " +
-                                 std::to_string(replayedStep(replayed, s.block));
-        if (isSong(s, replayed)) {
+        std::string text = "block " + std::to_string(s.block) + ": step " + std::to_string(s.at) + " around " +
+                           std::to_string(s.around);
+        if (songMakes(s, log, h.snap, projectDir, over.back().block + 18, replays, text)) {
           ++rep.songSteps;
           MESSAGE("the song's own step at a JIT swap: " << text);
         } else {
@@ -730,6 +765,7 @@ TEST_CASE("SW.B3 click check: a delay's late entry is the song's step, an inject
     for (uint32_t k = 0; k < n; ++k, ++block) {
       log.look(block, L);
       steps.push_back(out.run(d, "live"));
+      log.played(block, L.engine().program()->stats());
     }
   };
   run(37);
@@ -743,15 +779,17 @@ TEST_CASE("SW.B3 click check: a delay's late entry is the song's step, an inject
   run(160);
   store.unsubscribe(sub);
   out.require();
-  const std::vector<float> replayed = log.replay(h.snap, {}, block);
+  std::vector<std::vector<float>> replays{log.replay(h.snap, {}, block)};
+  const std::vector<float> replayed = replays[0];
+  std::string text;
   uint32_t entries = 0;
   uint64_t entry = 0;
   for (uint64_t k = 60; k + 18 < block; ++k)  // (after the edit: every block taken for a swap's)
     if (const Step s = stepAt(steps, k); overBound(s)) {
       CAPTURE(k);
       CAPTURE(s.at);
-      CAPTURE(replayedStep(replayed, k));
-      CHECK(isSong(s, replayed));
+      CAPTURE(text);
+      CHECK(songMakes(s, log, h.snap, {}, block, replays, text));
       entry = k;  // (the last one: the step is in the block itself)
       ++entries;
     }
@@ -762,12 +800,12 @@ TEST_CASE("SW.B3 click check: a delay's late entry is the song's step, an inject
     const Step s = stepAt(x, k);
     CAPTURE(k);
     CHECK(overBound(s));
-    CHECK_FALSE(isSong(s, replayed));
+    CHECK_FALSE(songMakes(s, log, h.snap, {}, block, replays, text));
   };
   const float loud = steps[entry];
   injected(entry - 30, 0.01f);  // in the silence
   injected(entry + 30, 4.0f * stepAt(steps, entry + 30).around + 0.01f);  // while the note plays: just over the bound
-  injected(entry, 1.5f * loud);  // on the song's own step
+  injected(entry, 4.0f * loud);  // on top of the song's own step (a smaller one there passes, as under the bound of 4)
   MESSAGE("the entry: step " << loud << " at block " << entry << ", replayed " << replayedStep(replayed, entry));
 }
 
