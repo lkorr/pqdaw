@@ -3536,3 +3536,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: check, on the merge with 8d3276629: default tier of _app, _audio, _document, _engine, _library, _playback, _project, _views 11/11; _engine_slow and _playback_slow pass. Worker before that merge: 82/85, the three pass alone. No window tests, not tried live.
 - Perf: a counter and a compare per delay line and block once the line is full.
 - Notes: seed 393's hang is not proven to be BR22.P's bug; its message now names the stuck units. One SIGSEGV in the PB.5 editor test, unexplained: BR22.R.
+
+## 2026-12-22 19:50 · VS.2 part B · task/VS.2-stereo
+- Did: the Visualizer's stereo image: a ribbon per source in its colour, live, or the print at the start marker when stopped; a stretch the worker is too late for keeps the old print; six fixes from a code review (closing while playing damaged the print, picks survived a project change, an edit waiting for its JIT image counted as landed, …); colours after a design review; one frequency axis for both views.
+- Verified (check, after the merge with e76764116): default tier of pq_tests_views and pq_tests_app 2/2; pqdaw links; test_visualizer_service.cpp 16/16, test_live_jit.cpp 7/7, pq_tests_dsp stereo / print / spectrum 41/41. Goldens: 4 moved, 4 new, all looked at.
+- Perf / CPU-efficiency check (release, 16 sources, 2560×1440): stereo pane 0.15-0.17 ms UI p50 (goal 0.3), spectrogram 0.07-0.09; a turn that draws nothing 0.0001 ms; closed or hidden: nothing; live inputs are not analysed while stopped.
+- Notes: "the worker's thread waits without a timeout" failed once in 27 runs of its file, never in 164 alone: unexplained, it now says what it waited for. pq_tests_app hung once in test_plugin_editors.cpp on an earlier commit. No ship link yet. Not tried in the live app.
