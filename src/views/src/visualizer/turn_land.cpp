@@ -43,7 +43,7 @@ void Land::put(uint32_t slot, const float* heights) {
   for (uint32_t r = 0; r < kRows; ++r) c[r] = std::min(c[r], filled[r]);
 }
 
-void Land::lay(std::span<const ui::TerrainRow> rows, std::span<const ui::TerrainRowLook> looks, const cam3d::Projector& view, const turn::Across& across) {
+void Land::lay(std::span<const ui::TerrainRow> rows, std::span<const ui::TerrainRowLook> looks, const turn::Lens& view, const turn::Across& across) {
   rows_.resize(std::min(rows.size(), looks.size()));
   for (size_t i = 0; i < rows_.size(); ++i)
     rows_[i] = {static_cast<uint32_t>(rows[i].slotA + 0.5f), static_cast<uint32_t>(rows[i].slotB + 0.5f), rows[i].mix, rows[i].T, looks[i].rise};
@@ -109,12 +109,19 @@ float Land::cloth(float F, float T) const {
   return h + (along(b, r, mix) - h) * (T - a.T) / (b.T - a.T);
 }
 
-// The projector's x (1 − k z) = R₀·p, the same for y, z = R₂·p; the rows of R are a basis: p = R₀ x (1 − k z) + R₁ y (1 − k z) + R₂ z.
+// The lens' x w = R₀·p, y w = R₁·p, with p in the box' own lengths, z = R₂·p, and w = 1 − k (z − R₇ p₁), the depth without the height's part.
+// The rows of R are a basis and R₁ = 0, so p₁ = R₄ y w + R₇ z, and with it w = (1 − k (1 − R₇²) z) / (1 − k R₇ R₄ y): p is linear in z.
 Land::Sight Land::sightOf(ui::Vec2 px) const noexcept {
-  const float x = (px.x - view_.cx) / view_.sx, y = (view_.cy - px.y) / view_.sy;
+  const float x = (px.x - view_.cx) / view_.s, y = (view_.cy - px.y) / view_.s, k = view_.perspK, up = view_.R[7];
   Sight s;
-  for (int i = 0; i < 3; ++i) s.A[i] = view_.R[i] * x + view_.R[3 + i] * y, s.B[i] = view_.R[6 + i] - view_.perspK * s.A[i];
-  s.z1 = 2.0f, s.z0 = -2.0f;  // (the box' corners are at most √(2 + kHeight²) away)
+  s.over = 1.0f - k * up * view_.R[4] * y;
+  if (std::fabs(s.over) < 1e-4f) s.over = 1e-4f;
+  const float w0 = 1.0f / s.over, w1 = -k * (1.0f - up * up) * w0;
+  for (int i = 0; i < 3; ++i) {
+    const float at = view_.R[i] * x + view_.R[3 + i] * y;
+    s.A[i] = at * w0 / view_.len[i], s.B[i] = (at * w1 + view_.R[6 + i]) / view_.len[i];
+  }
+  s.z1 = 4.0f, s.z0 = -4.0f;  // (no corner of the box is as far away)
   return s;
 }
 
@@ -165,12 +172,13 @@ Land::Place Land::led(ui::Vec2 px, const Place& from) const {
   if (rows_.empty()) return from;
   const float *const to = view_.R + 6, flat = std::hypot(to[0], to[2]);  // towards the viewer
   const float lean = std::max(0.0f, 0.0174533f * kLeast - std::atan2(to[1], flat)), aside = lean > 0.0f ? std::sin(lean) / flat : 0.0f;
-  const float up[3] = {aside * to[0], std::cos(lean), aside * to[2]};  // the plane's normal
-  const auto steep = [&](const Sight& s) { return up[0] * s.B[0] + up[1] * s.B[1] + up[2] * s.B[2]; };  // (even over the screen; 0 at the horizon)
+  const float up[3] = {aside * to[0] * view_.len[0], std::cos(lean) * view_.len[1], aside * to[2] * view_.len[2]};  // the plane's normal, for places in the box
+  const auto steep = [&](const Sight& s) { return up[0] * s.B[0] + up[1] * s.B[1] + up[2] * s.B[2]; };
+  const auto even = [&](const Sight& s) { return steep(s) * s.over; };  // (evenly over the screen; 0 at the horizon)
   const ui::Vec2 start = view_(from.F, from.H, from.T);
-  const float first = steep(sightOf(start)), least = kNear * first;
+  const float first = even(sightOf(start)), least = kNear * first;
   Sight s = sightOf(px);
-  if (const float d = steep(s); d < least) {
+  if (const float d = even(s); d < least) {
     const float way = (first - least) / (first - d);
     s = sightOf({start.x + (px.x - start.x) * way, start.y + (px.y - start.y) * way});
   }

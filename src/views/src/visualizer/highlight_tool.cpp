@@ -139,6 +139,19 @@ Cursor HighlightTool::cursorAt(Vec2 p, const PlotMap& map) const {
   return state_ == State::Move || (has() && shape_.contains({map.tickAt(p.x), map.rowAt(p.y)})) ? Cursor::Move : Cursor::Arrow;
 }
 
+void HighlightTool::lines(const PlotMap& map, const std::function<void(const Line&)>& line) const {
+  if (!drawing() || shape_.points().size() < 2) return;
+  std::vector<Vec2> way;
+  for (const HighlightPoint& p : shape_.points()) way.push_back({map.xOf(p.x), map.yOf(p.row)});
+  if (state_ == State::Loop) {
+    const Vec2 close[2] = {way.back(), way.front()};
+    line({close, kChord, std::max(1.0f, map.scale)});
+  } else {
+    way.push_back(way.front());
+  }
+  line({way, kLine, kLineW * map.scale, true});
+}
+
 void HighlightTool::paint(PaintContext& ctx, const PlotMap& map) {
   const IRect c = intersect(map.rect, ctx.clip);
   if (c.empty() || shape_.points().empty()) return;

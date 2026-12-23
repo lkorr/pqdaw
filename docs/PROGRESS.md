@@ -3662,3 +3662,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: check: document 694/694; app 63/63 without test_plugin_editors.cpp (needs the monitor on); views 2063/2064 (the one: golden visualizer-eq-brush, re-recorded, moved by the fix), after the last two patches the Visualizer, brush and automation cases; playback cases of brush, dynamic bands, Visualizer 82/82. A random driver of UI steps (52,000) found the crash.
 - Perf / CPU-efficiency check: nothing on the audio path changed; the fit's bounds as before.
 - Notes: still open: a very thin scribble of +13 dB peaks at 19.4 dB for some ms, as thin bells cross faster than the engine follows a lane (TX.smooth-fix2 is written, in review). Not tried by hand in the live app.
+
+## 2026-12-23 14:50 · VS.22 · task/VS.22-int
+- Did: (bug_reports/2026-12-23_11-59-48) the 3D view was turned and then stretched to the pane, uprights leant up to 33 degrees. Now one scale and perspective from the floor's depth alone (turn_pose.h, Lens): uprights upright, the floor one floor, all of the land in the pane at every angle; Flat and Front as before. Mouse, the same in Flat, 3D, Front and with every tool: right drag turns, middle (or Shift + right) drag moves, wheel in 3D and Front zooms to the pointer, Alt + wheel scrolls in frequency, double-click of the middle button or 3D again: the opening view. Find draws its highlight on the land.
+- Verified: check: views 2079/2079 (no golden moved), slow Visualizer cases 12/12, playback cases of brush, dynamic bands, Visualizer 82/82, app 63/63 without test_plugin_editors.cpp (needs the monitor on).
+- Perf / CPU-efficiency check: GPU, 16 sources at 2560x1440: 3D 2.14 -> 1.50 ms a frame, Front 2.40 -> 2.33; UI thread unchanged (0.3-0.5 ms).
+- Notes: no golden shows 3D or Front, only geometry and gesture tests do. Not tried by hand in the live app; a random driver is still running on it.

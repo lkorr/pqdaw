@@ -23,6 +23,7 @@
 #include "pq/document/edit_eq_brush.h"
 #include "pq/document/paint_eq.h"
 #include "pq/ui/image.h"
+#include "led_to.h"
 #include "visualizer_fixture.h"
 #include "visualizer_stage.h"
 
@@ -65,6 +66,16 @@ struct Turned : Stage {
     w->tools().setMode(m);
     settle(0.02);
   }
+  // Dragged with the right button by so many degrees (what is still a click comes on top); to a pose.
+  void turnBy(double yaw, double pitch, int moves = 8) {
+    const double most = std::max(std::fabs(yaw), std::fabs(pitch));
+    if (most == 0.0) return;
+    const double px = static_cast<double>(d.tree().scale()) * (most / static_cast<double>(TurnView::kTurn) + static_cast<double>(TurnView::kSlop)) / most;
+    const Vec2 at = middle();
+    d.drag(at, {at.x + static_cast<float>(yaw * px), at.y + static_cast<float>(pitch * px)}, moves, mod::kNone, PointerButton::Right);
+  }
+  void turnTo(const cam3d::Pose& p) { turnBy(static_cast<double>(p.yaw - turn().pose().yaw), static_cast<double>(p.pitch - turn().pose().pitch)); }
+  cam3d::Pose home() const { return turn().home(); }  // where 3D opens
   // A button of the window, or one of the tools' strip.
   void press(const char* name) {
     const Widget* b = w->find(name);
@@ -137,6 +148,19 @@ struct Turned : Stage {
     return e ? doc::paintedStrokes(*e) : std::vector<doc::PaintedStroke>{};
   }
 };
+
+// Nothing of the land stands before that place: a pointer there is on it.
+inline bool inSight(Turned& s, double tick, double hz) {
+  const auto at = s.turn().spotAt(s.turn().onLand(tick, hz));
+  return at && std::fabs(at->tick - tick) < 0.05 * static_cast<double>(kBar) && std::fabs(std::log2(at->hz / hz)) < 0.03;
+}
+// Where a pointer that was pressed there has to go for that place (led_to.h).
+inline Vec2 ledTo(Turned& s, Vec2 press, const visualizer::Land::Place& from, double tick, double hz) { return ledTo(s.turn(), press, from, tick, hz); }
+inline Vec2 ledTo(Turned& s, Vec2 press, double tick, double hz) {
+  const auto from = s.turn().ground().under(press);
+  REQUIRE(from.has_value());
+  return ledTo(s, press, *from, tick, hz);
+}
 
 // Differences of two pictures over a rect: the largest and the mean, 0 … 255.
 inline std::pair<int, double> apart(const Image& a, const Image& b, const IRect& r) {

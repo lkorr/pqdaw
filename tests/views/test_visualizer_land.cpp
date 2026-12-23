@@ -1,7 +1,7 @@
 // VS.13 (docs/plans/VS.md): the paint tools on the turned spectrogram, and the marks they leave in every view.
 //   the land      where the pointer meets it (turn_land.h): there and back at many angles, nothing behind a ridge, held during a press
 //   painting      by real dispatch: a dab and a stroke on the land are the edit they are in the flat picture; the land sinks and rises
-//                 meanwhile; one undo step, Esc, the wheel, Alt + drag, right click; the right button turns; a line in 3D and in Front;
+//                 meanwhile; one undo step, Esc, Alt + drag, right click; the right button turns, the wheel zooms; a line in 3D and in Front;
 //                 no brush in Front, and why
 //   the marks     (eq_marks.h) where a line or a stroke acts and nowhere else, cut and boost, less over what is loud; the same in Flat
 //                 and in 3D; off: not a pixel is another one; only what changed is made again; remembered with the window; a dynamic
@@ -26,6 +26,7 @@
 #include "../../src/views/src/visualizer/eq_brush_tool.h"
 #include "../../src/views/src/visualizer/eq_marks.h"
 #include "../../src/views/src/visualizer/eq_shape.h"
+#include "../../src/views/src/visualizer/highlight_readout.h"
 #include "../../src/views/src/visualizer/turn_land.h"
 #include "../ui/thread_cpu.h"
 #include "pq/core/tap_ring.h"
@@ -44,12 +45,16 @@ using namespace pq::views::visualizer;
 using pq::dsp::PrintStore;
 using pq::views::vtest::apart;
 using pq::views::vtest::centre;
+using pq::views::vtest::inSight;
 using pq::views::vtest::kBar;
+using pq::views::vtest::ledTo;
 using pq::views::vtest::Turned;
 
 namespace {
 
 constexpr double kC = static_cast<double>(PrintStore::kColumnTicks);
+constexpr Rect kFlatPane{0, 0, 1000, 500}, kTurnedPane{30, 20, 970, 480};
+const cam3d::Pose kHome = turn::home(kTurnedPane);  // where 3D opens in that pane
 
 // A land of hills: `slices` of them, one row each.
 struct Hilly {
@@ -71,7 +76,7 @@ struct Hilly {
       for (uint32_t k = 0; k < kRows; ++k) h[k] = hill(k + 0.5, r.T);
       land.put(i, h.data());
     }
-    land.lay(rows, looks, turn::projector(p, {0, 0, 1000, 500}, {30, 20, 970, 480}), across);
+    land.lay(rows, looks, turn::projector(p, kFlatPane, kTurnedPane), across);
   }
 };
 
@@ -84,18 +89,6 @@ double warmer(const Image& a, const Image& b, const IRect& r) {
       sum += (int{b.rgba[at]} - int{a.rgba[at]}) - (int{b.rgba[at + 2]} - int{a.rgba[at + 2]});
     }
   return sum / (1.0 * r.w * r.h);
-}
-// Nothing of the land stands before that place: a pointer there is on it.
-bool inSight(Turned& s, double tick, double hz) {
-  const auto at = s.turn().spotAt(s.turn().onLand(tick, hz));
-  return at && std::fabs(at->tick - tick) < 0.05 * static_cast<double>(kBar) && std::fabs(std::log2(at->hz / hz)) < 0.03;
-}
-// Where a pointer that was pressed at `press` has to go for that place: over the level plane it started on.
-Vec2 ledTo(Turned& s, Vec2 press, double tick, double hz) {
-  const auto from = s.turn().ground().under(press);
-  REQUIRE(from.has_value());
-  const TurnView::Window& w = s.turn().window();
-  return s.turn().projector()(s.turn().across().at(static_cast<double>(dsp::sourceRowOf(static_cast<float>(hz)))), from->H, static_cast<float>(2.0 * (tick - w.t0) / (w.t1 - w.t0) - 1.0));
 }
 // The display tap of dynamic bands, written as the engine does (band_history.h).
 struct Tapped {
@@ -192,10 +185,10 @@ TEST_CASE("eq marks: an outline follows its shape, splits and meets again, and e
 
 TEST_CASE("visualizer land: the pointer meets the first surface, at every angle") {
   for (const float bend : {0.0f, 0.6f, 1.0f})
-    for (const cam3d::Pose& p : {turn::k3D, cam3d::Pose{60.0f, 55.0f}, cam3d::Pose{-35.0f, 25.0f}, cam3d::Pose{88.0f, 88.0f}, cam3d::Pose{12.0f, 12.0f, 0.0f, 1.8f, 0.1f, -0.2f}}) {
+    for (const cam3d::Pose& p : {kHome, cam3d::Pose{60.0f, 55.0f}, cam3d::Pose{-35.0f, 25.0f}, cam3d::Pose{88.0f, 88.0f}, cam3d::Pose{12.0f, 12.0f, 0.0f, 1.8f, 0.1f, -0.2f}}) {
       CAPTURE(p.yaw); CAPTURE(p.pitch); CAPTURE(bend);
       const Hilly s(p, 200, bend);
-      const cam3d::Projector v = turn::projector(p, {0, 0, 1000, 500}, {30, 20, 970, 480});
+      const turn::Lens v = turn::projector(p, kFlatPane, kTurnedPane);
       int seen = 0, hidden = 0, grazed = 0;
       for (float F = -0.95f; F < 0.96f; F += 0.1f)
         for (float T = -0.95f; T < 0.96f; T += 0.1f) {
@@ -219,15 +212,15 @@ TEST_CASE("visualizer land: the pointer meets the first surface, at every angle"
       CHECK(grazed * 12 < seen);
       if (p.pitch < 30.0f) CHECK(hidden > 10);
     }
-  const Hilly s(turn::k3D);
+  const Hilly s(kHome);
   CHECK_FALSE(s.land.under({2.0f, 2.0f}).has_value());  // beside it
 }
 
 TEST_CASE("visualizer land: from its start on a straight way over it is a straight one, at an even speed, whatever the land does there") {
-  for (const cam3d::Pose& p : {turn::k3D, cam3d::Pose{60.0f, 55.0f}, cam3d::Pose{-35.0f, 25.0f}, cam3d::Pose{33.0f, 4.0f}, cam3d::Pose{20.0f, 0.0f}, cam3d::Pose{12.0f, 12.0f, 0.0f, 1.8f, 0.1f, -0.2f}}) {
+  for (const cam3d::Pose& p : {kHome, cam3d::Pose{60.0f, 55.0f}, cam3d::Pose{-35.0f, 25.0f}, cam3d::Pose{33.0f, 4.0f}, cam3d::Pose{20.0f, 0.0f}, cam3d::Pose{12.0f, 12.0f, 0.0f, 1.8f, 0.1f, -0.2f}}) {
     CAPTURE(p.yaw); CAPTURE(p.pitch);
     Hilly s(p);
-    const cam3d::Projector v = turn::projector(p, {0, 0, 1000, 500}, {30, 20, 970, 480});
+    const turn::Lens v = turn::projector(p, kFlatPane, kTurnedPane);
     int ways = 0;
     double most = 0.0;  // of the box, in a pixel
     for (float x = 100.0f; x < 900.0f; x += 90.0f)
@@ -270,12 +263,12 @@ TEST_CASE("visualizer land: from its start on a straight way over it is a straig
 
 TEST_CASE("visualizer land: a way that goes on beyond the land, the window and the plane's horizon stops at the edges and never turns over") {
   for (const float zoom : {1.0f, 0.6f, 0.3f})
-    for (const cam3d::Pose& q : {turn::k3D, cam3d::Pose{60.0f, 55.0f}, cam3d::Pose{-35.0f, 25.0f}, cam3d::Pose{20.0f, 0.0f}, cam3d::Pose{90.0f, 25.0f}, cam3d::Pose{80.0f, 25.0f, 0.0f, 1.0f, 0.0f, -1.5f}}) {
+    for (const cam3d::Pose& q : {kHome, cam3d::Pose{60.0f, 55.0f}, cam3d::Pose{-35.0f, 25.0f}, cam3d::Pose{20.0f, 0.0f}, cam3d::Pose{90.0f, 25.0f}, cam3d::Pose{80.0f, 25.0f, 0.0f, 1.0f, 0.0f, -1.5f}}) {
       cam3d::Pose p = q;
       p.zoom = zoom;
       CAPTURE(p.yaw); CAPTURE(p.pitch); CAPTURE(zoom);
       const Hilly s(p);
-      const cam3d::Projector v = turn::projector(p, {0, 0, 1000, 500}, {30, 20, 970, 480});
+      const turn::Lens v = turn::projector(p, kFlatPane, kTurnedPane);
       double back = 0.0;  // the most it came back
       for (const float H : {-turn::kHeight, 0.0f, turn::kHeight}) {
         const Land::Place from{0.1f, H, 0.2f};
@@ -296,7 +289,7 @@ TEST_CASE("visualizer land: a way that goes on beyond the land, the window and t
 }
 
 TEST_CASE("visualizer land: a cloth over the blades: a pointer that goes over a chord does not fall between its notes") {
-  Hilly s(turn::k3D);
+  Hilly s(kHome);
   std::array<float, kRows> blades{};
   for (uint32_t r = 100; r < 380; r += 15) blades[r] = 0.7f, blades[r + 1] = 0.6f;
   for (uint32_t i = 0; i < 200; ++i) s.land.put(i, blades.data());
@@ -304,7 +297,7 @@ TEST_CASE("visualizer land: a cloth over the blades: a pointer that goes over a 
   CHECK(s.land.cloth(F(110.0), 0.0f) > 0.0f);
   CHECK(s.land.cloth(F(100.5), 0.0f) == doctest::Approx((2.0f * 0.7f - 1.0f) * turn::kHeight));
   CHECK(s.land.cloth(F(20.0), 0.0f) == doctest::Approx(-turn::kHeight));  // the open ground is where it is
-  const cam3d::Projector v = turn::projector(turn::k3D, {0, 0, 1000, 500}, {30, 20, 970, 480});
+  const turn::Lens v = turn::projector(kHome, kFlatPane, kTurnedPane);
   const Vec2 a = v(F(120.0), s.land.cloth(F(120.0), 0.2f), 0.2f), b = v(F(380.0), s.land.cloth(F(380.0), 0.2f), 0.2f);
   std::optional<Land::Place> was;
   for (int i = 0; i <= 200; ++i) {
@@ -318,11 +311,11 @@ TEST_CASE("visualizer land: a cloth over the blades: a pointer that goes over a 
 }
 
 TEST_CASE("visualizer land: open ground that is seen beside a loud note is met where it is seen") {
-  Hilly s(turn::k3D);
+  Hilly s(kHome);
   std::array<float, kRows> note{};
   for (uint32_t r = 198; r < 203; ++r) note[r] = 0.9f;
   for (uint32_t i = 0; i < 200; ++i) s.land.put(i, note.data());
-  const cam3d::Projector v = turn::projector(turn::k3D, {0, 0, 1000, 500}, {30, 20, 970, 480});
+  const turn::Lens v = turn::projector(kHome, kFlatPane, kTurnedPane);
   int seen = 0;
   float off = 0.0f;
   for (double row = 120.0; row < 290.0; row += 5.0)
@@ -413,6 +406,7 @@ TEST_CASE("visualizer land: it sinks and rises while one paints, and a pointer t
     REQUIRE(tick > 0.0);
     const Vec2 p = s.turn().onLand(tick, hz);
     const float x0 = p.x, y0 = p.y;
+    const double met = s.turn().spotAt(p)->tick;
     const doc::Snapshot before = s.ctx.doc();
     s.d.move(p);
     s.d.down(p);
@@ -430,7 +424,7 @@ TEST_CASE("visualizer land: it sinks and rises while one paints, and a pointer t
     // As long as the brush is wide: it did not creep.
     const double wide = 2.0 * 40.0 * 8.0 * static_cast<double>(kBar) / s.w->print().plotRect().w;
     CHECK(static_cast<double>(k[0].to - k[0].from) == doctest::Approx(wide).epsilon(0.05));
-    CHECK(0.5 * static_cast<double>(k[0].to + k[0].from) == doctest::Approx(tick).epsilon(0.003));
+    CHECK(0.5 * static_cast<double>(k[0].to + k[0].from) == doctest::Approx(met).epsilon(0.003));
     const float there = s.turn().onLand(tick, hz).y;  // the edit is what was shown
     CHECK(there == doctest::Approx(painted).epsilon(0.01));
     REQUIRE(s.ctx.store().undo());
@@ -597,7 +591,7 @@ TEST_CASE("visualizer land: a stroke that is dragged out of the window at the to
 }
 
 TEST_CASE("visualizer land: a line is taken where it is seen: it lies over the peaks, not on the ground the pointer meets") {
-  for (const cam3d::Pose& pose : {turn::k3D, cam3d::Pose{60.0f, 50.0f}, cam3d::Pose{-30.0f, 25.0f}})
+  for (const cam3d::Pose& pose : {cam3d::Pose{33.0f, 32.0f}, cam3d::Pose{60.0f, 50.0f}, cam3d::Pose{-30.0f, 25.0f}})
     for (const double hz : {440.0, 1500.0}) {
       CAPTURE(pose.yaw); CAPTURE(hz);
       Turned s(1500, 700);
@@ -608,11 +602,9 @@ TEST_CASE("visualizer land: a line is taken where it is seen: it lies over the p
       s.to("turned");
       s.hold(PlotMode::EqLine);
       const doc::DeviceId line = s.bell("Pad", hz, -9.0);
-      const Vec2 mid = s.middle();  // turned by hand, 0.4 degrees a pixel
-      const cam3d::Pose now = s.turn().pose();
-      s.d.drag(mid, {mid.x + (pose.yaw - now.yaw) / 0.4f, mid.y + (pose.pitch - now.pitch) / 0.4f}, 8, mod::kNone, PointerButton::Right);
-      REQUIRE(s.turn().pose().yaw == doctest::Approx(pose.yaw).epsilon(0.1));
-      REQUIRE(s.turn().pose().pitch == doctest::Approx(pose.pitch).epsilon(0.1));
+      s.turnTo(pose);
+      REQUIRE(s.turn().pose().yaw == doctest::Approx(pose.yaw).epsilon(0.01));
+      REQUIRE(s.turn().pose().pitch == doctest::Approx(pose.pitch).epsilon(0.01));
       s.d.leave();
       s.settle(0.2);
       s.w->lines().select(line);
@@ -665,15 +657,13 @@ TEST_CASE("visualizer land: a line that was taken goes with the pointer from whe
   (void)s.bell("Pad", 440.0, -9.0);
   s.d.leave();
   s.settle(0.2);
-  const cam3d::Projector v = s.turn().projector();
   int ways = 0;
   for (size_t i = 0; i < s.turn().grips().size(); i += 9) {
     const TurnView::Grip g = s.turn().grips()[i];
     s.d.move(g.px);
     if (s.turn().cursorAt(g.px) != Cursor::ResizeNS) continue;
-    // Along the axis of the frequencies, at the height it has there: an octave of the box, as it is seen.
-    const float F = s.turn().across().at(static_cast<double>(dsp::sourceRowOf(880.0f)));
-    const Vec2 to = v(F, g.at.H, g.at.T);
+    // Along the axis of the frequencies, over the plane it has there: an octave of the box, as it is seen.
+    const Vec2 to = ledTo(s, g.px, g.at, s.turn().window().t0 + 0.5 * (static_cast<double>(g.at.T) + 1.0) * (s.turn().window().t1 - s.turn().window().t0), 880.0);
     s.d.down(g.px);
     for (int k = 1; k <= 12; ++k) s.d.move({g.px.x + (to.x - g.px.x) * static_cast<float>(k) / 12.0f, g.px.y + (to.y - g.px.y) * static_cast<float>(k) / 12.0f});
     s.d.up(to);
@@ -730,8 +720,8 @@ TEST_CASE("visualizer land: a straight drag is a straight stroke where the land 
     const double bar = static_cast<double>(kBar), wide = 2.0 * 20.0 * 8.0 / s.w->print().plotRect().w;
     const auto barOf = [&](const Land::Place& p) { return (s.turn().window().t0 + 0.5 * (static_cast<double>(p.T) + 1.0) * (s.turn().window().t1 - s.turn().window().t0)) / bar; };
     int drags = 0;
-    for (float y = static_cast<float>(r.y) + 200.0f; y < static_cast<float>(r.bottom()) - 120.0f && drags < 4; y += 53.0f)
-      for (float x = static_cast<float>(r.x) + 350.0f; x < static_cast<float>(r.right()) - 450.0f && drags < 4; x += 97.0f) {
+    for (float y = static_cast<float>(r.y) + 200.0f; y < static_cast<float>(r.bottom()) - 120.0f && drags < 4; y += 23.0f)
+      for (float x = static_cast<float>(r.x) + 350.0f; x < static_cast<float>(r.right()) - 450.0f && drags < 4; x += 47.0f) {
         const Vec2 a{x, y}, b{x + 120.0f, y - 60.0f};
         const auto from = land.under(a);
         if (!from || from->H < 0.0f) continue;
@@ -773,23 +763,26 @@ TEST_CASE("visualizer land: a held pointer that is far from where it paints has 
   s.alone("Pad");
   s.to("turned");
   s.hold(PlotMode::EqBrush);
-  s.brushOf(9.0, 20.0, 0.5);
+  s.brushOf(1.0, 20.0, 0.5);  // (a deep cut lets the land sink away from under it, and the line is there at once)
   const IRect r = s.w->print().rect();
   const Land& land = s.turn().ground();
-  // From a ridge to over the open ground.
+  // From a ridge, where the brush lies at the pointer, to over the open ground.
+  const auto lies = [&](const Land::Place& at) {
+    float ground = -turn::kHeight;
+    for (int i = -4; i <= 4; ++i)
+      for (int k = -4; k <= 4; ++k) ground = std::max(ground, land.cloth(std::clamp(at.F + 0.03f * static_cast<float>(i), -1.0f, 1.0f), std::clamp(at.T + 0.01f * static_cast<float>(k), -1.0f, 1.0f)));
+    return s.turn().projector()(at.F, ground, at.T);
+  };
   Vec2 a{}, b{};
   float most = 0.0f;
   for (float x = static_cast<float>(r.x) + 250.0f; x < static_cast<float>(r.right()) - 250.0f; x += 31.0f)
     for (float y = static_cast<float>(r.y) + 60.0f; y < static_cast<float>(r.bottom()) - 100.0f; y += 23.0f)
-      if (const auto from = land.under({x, y}); from && from->H > 0.0f)
+      if (const auto from = land.under({x, y}); from && from->H > 0.0f && std::fabs(lies(*from).y - y) < 5.0f)
         for (int way = 0; way < 8; ++way) {
           const Vec2 at{x + 150.0f * std::cos(0.7853982f * static_cast<float>(way)), y + 150.0f * std::sin(0.7853982f * static_cast<float>(way))};
           const Land::Place to = land.led(at, *from);
           if (std::fabs(to.F) > 0.95f || std::fabs(to.T) > 0.95f) continue;
-          float ground = -turn::kHeight;
-          for (int i = -4; i <= 4; ++i)
-            for (int k = -4; k <= 4; ++k) ground = std::max(ground, land.cloth(std::clamp(to.F + 0.03f * static_cast<float>(i), -1.0f, 1.0f), std::clamp(to.T + 0.01f * static_cast<float>(k), -1.0f, 1.0f)));
-          if (const float apart = s.turn().projector()(to.F, ground, to.T).y - at.y; apart > most) most = apart, a = {x, y}, b = at;
+          if (const float far = lies(to).y - at.y; far > most) most = far, a = {x, y}, b = at;
         }
   REQUIRE(most > 50.0f);
   const auto lit = [&](Vec2 at) {  // the brightest beside each of 24 px below it
@@ -838,7 +831,7 @@ TEST_CASE("visualizer land: the brush that Front put away comes back with 3D, no
   REQUIRE(s.turn().mode() == TurnMode::Turned);
   CHECK(s.w->tools().mode() == PlotMode::Find);
   const cam3d::Pose was = s.turn().pose();
-  s.d.drag(m, to, 10);  // … and on
+  s.d.drag(m, to, 10, mod::kNone, PointerButton::Right);  // … and on
   CHECK_FALSE(s.turn().pose() == was);
   CHECK(s.steps() == steps);
   // By the button: in hand again.
@@ -883,7 +876,7 @@ TEST_CASE("visualizer land: Ctrl over a pointer that lies still chooses strokes 
   CHECK_FALSE(s.brush().selecting());
 }
 
-TEST_CASE("visualizer land: Esc once more with the button still down puts the tool away, and the land turns again") {
+TEST_CASE("visualizer land: Esc once more with the button still down puts the tool away, and the buttons are free again") {
   for (const PlotMode tool : {PlotMode::EqBrush, PlotMode::EqLine}) {
     Turned s;
     s.two();
@@ -903,8 +896,12 @@ TEST_CASE("visualizer land: Esc once more with the button still down puts the to
     CHECK(s.steps() == steps);
     REQUIRE(s.w->tools().mode() == PlotMode::Find);
     const cam3d::Pose was = s.turn().pose();
-    s.d.drag(p, {p.x - 80.0f, p.y + 20.0f}, 10);
+    s.d.drag(p, {p.x - 80.0f, p.y + 20.0f}, 10, mod::kShift);  // (without a tool the left button draws the highlight, as in Flat)
+    CHECK(s.w->readout().tool(HighlightReadout::On::Song).has());
+    CHECK(s.turn().pose() == was);
+    s.d.drag(p, {p.x - 80.0f, p.y + 20.0f}, 10, mod::kNone, PointerButton::Right);
     CHECK_FALSE(s.turn().pose() == was);
+    CHECK(s.steps() == steps);
   }
 }
 
@@ -951,7 +948,7 @@ TEST_CASE("visualizer land: left paints, right turns, a right click takes away; 
   CHECK(s.steps() == steps);
   CHECK(s.w->tools().mode() == PlotMode::EqBrush);
   s.to("turned");
-  CHECK(s.turn().pose() == turn::k3D);
+  CHECK(s.turn().pose() == s.home());
   // Middle: it moves.
   drag(p, {p.x + 40.0f, p.y + 10.0f}, PointerButton::Middle);
   CHECK(s.turn().pose().panX != 0.0f);
@@ -961,13 +958,13 @@ TEST_CASE("visualizer land: left paints, right turns, a right click takes away; 
   s.d.click(p);
   s.landed();
   CHECK(s.steps() == steps + 1);
-  CHECK(s.turn().pose() == turn::k3D);
+  CHECK(s.turn().pose() == s.home());
   s.settle(0.1);
   const IRect all = s.w->print().rect();
   const Vec2 beside{static_cast<float>(all.x) + 6.0f, static_cast<float>(all.y) + 6.0f};
   REQUIRE_FALSE(s.turn().spotAt(beside).has_value());
   drag(beside, {beside.x + 60.0f, beside.y + 30.0f}, PointerButton::Left);
-  CHECK_FALSE(s.turn().pose() == turn::k3D);
+  CHECK_FALSE(s.turn().pose() == s.home());
   CHECK(s.steps() == steps + 1);
   s.to("turned");
   // Esc in the middle of a stroke.
@@ -983,28 +980,32 @@ TEST_CASE("visualizer land: left paints, right turns, a right click takes away; 
   s.landed();
   CHECK(s.steps() == steps + 1);
   CHECK(s.strokesOf("Pad").size() == 1);
-  // The wheel and Alt + drag: the brush, not the view.
+  // The wheel zooms, whatever is in hand; Alt + drag is the brush's, as in Flat.
   const double size = s.w->tools().settings().size;
   s.d.move(q);
   s.d.wheel(q, 1.0f);
-  CHECK(s.w->tools().settings().size == doctest::Approx(size * std::exp2(0.25)));
+  CHECK(s.w->tools().settings().size == size);
+  CHECK(s.turn().pose().zoom > 1.05f);
+  s.to("turned");
+  s.d.move(q);
   const double larger = s.w->tools().settings().size, soft = s.w->tools().settings().softness;
   drag(q, {q.x + 20.0f, q.y + 24.0f}, PointerButton::Left, mod::kAlt);
   CHECK(s.w->tools().settings().size == doctest::Approx(larger + 20.0).epsilon(0.001));
   CHECK(s.w->tools().settings().softness == doctest::Approx(soft - 0.2).epsilon(0.001));
-  CHECK(s.turn().pose() == turn::k3D);
+  CHECK(s.turn().pose() == s.home());
   CHECK(s.steps() == steps + 1);
   // A right click on the stroke.
   s.d.click(s.turn().onLand(tick, hz), mod::kNone, PointerButton::Right);
   CHECK(s.strokesOf("Pad").empty());
-  CHECK(s.turn().pose() == turn::k3D);
-  // Without a tool the left button turns as ever, and the right one does too.
+  CHECK(s.turn().pose() == s.home());
+  // Without a tool the right button turns all the same; so does the left one beside the land.
   s.hold(PlotMode::Find);
-  for (const PointerButton b : {PointerButton::Left, PointerButton::Right}) {
-    s.to("turned");
-    drag(p, {p.x - 50.0f, p.y}, b);
-    CHECK_FALSE(s.turn().pose() == turn::k3D);
-  }
+  s.to("turned");
+  drag(p, {p.x - 50.0f, p.y}, PointerButton::Right);
+  CHECK_FALSE(s.turn().pose() == s.home());
+  s.to("turned");
+  drag(beside, {beside.x + 60.0f, beside.y + 30.0f}, PointerButton::Left);
+  CHECK_FALSE(s.turn().pose() == s.home());
 }
 
 TEST_CASE("visualizer land: the words at the pointer are of the place where the tool would act, the same as in the flat picture") {

@@ -41,6 +41,8 @@ public:
   bool pointer(const ui::PointerEvent& e, const PlotMap& map) override;
   bool cancel() override;
   void paint(ui::PaintContext& ctx, const PlotMap& map) override;
+  void lines(const PlotMap& map, const std::function<void(const Line&)>& line) const override;  // … the one that is being drawn
+  bool timing() const override { return state_ != State::Idle; }
   ui::Cursor cursorAt(ui::Vec2 p, const PlotMap& map) const override;
 
 private:

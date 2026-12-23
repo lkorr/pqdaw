@@ -354,9 +354,9 @@ Status Renderer::TerrainGpu::bind(uint32_t slot) {
     const bool halo = l.glow[0] > 0.0f || l.glow[1] > 0.0f || l.glow[2] > 0.0f;
     const float half = std::max({l.halfPx, l.corePx, halo ? 3.0f * l.widthPx : 0.0f}) + 1.0f;
     const TerrainPicture& c = p.d.picture;
-    ViewBlock b = {{v.R[0], v.R[1], v.R[2], 0.0f},
-                         {v.R[3], v.R[4], v.R[5], 0.0f},
-                         {v.R[6], v.R[7], v.R[8], 0.0f},
+    ViewBlock b = {{v.R[0], v.R[1], v.R[2], v.len[0]},
+                         {v.R[3], v.R[4], v.R[5], v.len[1]},
+                         {v.R[6], v.R[7], v.R[8], v.len[2]},
                          {v.sx, v.sy, v.cx, v.cy},
                          {static_cast<float>(p.d.w), static_cast<float>(p.d.h), v.perspK, v.height},
                          {v.floorDb, v.invRange, v.gamma, v.timeFade},
