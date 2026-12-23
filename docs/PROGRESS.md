@@ -3603,3 +3603,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified (check, rebased on 41864025c): default tier of pq_tests_views, _document, _audio, _engine, the slow tier of the last two; before the rebase also _playback (4/4 parts) and _app (all but two window-capture cases of test_plugin_editors, which fail the same way without this change: the monitor is off). pqdaw links. The swap tests fail without the ramp and without the FIFO reset (tried); 10 repeats beside a build pass.
 - Perf / CPU-efficiency check: a swap costs the audio thread one atomic load per callback when none is wanted; no driver restart and no pre-roll (0.25 s) at a swap. Not measured on a real driver.
 - Notes: not tried in the live app; swapEngine not on a real ASIO driver (a fake one resets during swaps in the tests). test_meta_wavetable's 20 ms limit failed twice under load (33 ms), passes alone.
+
+## 2026-12-23 05:03 · TB.3 · task/TB.3-project-tab
+- Did: ShellApp split: ProjectTab (one open project and what works for it alone) and the app (devices, scan, index, dialogs, F12); exactly one tab. Events, timers and posted functions of a tab carry its id and are dropped when it is gone.
+- Verified (check): pq_tests_app 63/63 without test_plugin_editors.cpp (needs the monitor on). A real window (own copy, own settings, null device): opens a project, plays, F12 report written, quits with 0; --idle-check: 0 frames, pqdaw's threads 0.027 % of a core.
+- Perf / CPU-efficiency check: the same work in the same order, nothing added per frame; first frame 285 ms after main() (check preset).
+- Notes: not tried: a plugin's editor in the split app, MIDI, a real audio device.
