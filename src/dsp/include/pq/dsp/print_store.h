@@ -103,6 +103,7 @@ public:
   // ---- What a byte means -------------------------------------------------------------------------------------------------
   static constexpr float kDbStep = 0.5f, kDbFloor = -110.0f;  // level byte 1
   static float levelDb(uint8_t v) noexcept { return kDbFloor + kDbStep * (static_cast<float>(v) - 1.0f); }  // v ≥ 1
+  const float* levelPowers() const noexcept { return power_.data(); }  // of all 256
   float levelPower(uint8_t v) const noexcept { return power_[v]; }                                          // 0: 0
   static float panOf(int8_t v) noexcept { return static_cast<float>(v) / 127.0f; }
   static float widthOf(uint8_t v) noexcept { return static_cast<float>(v) / 127.5f; }

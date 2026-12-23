@@ -93,7 +93,7 @@ void StereoPane::setResponse(const VisualizerResponse& r) {
     relevel(v);
   }
   markDirty();
-  if (range && !playing_) printsChanged();  // (what was too quiet to be seen has not taken its place yet)
+  if (range && !playing_) readTime_.reset(), printsChanged();  // (what was too quiet to be seen has not taken its place yet)
 }
 
 namespace {
@@ -164,6 +164,7 @@ void StereoPane::setSources(std::span<const PrintPicture::Source> sources) {
       }
     }
     voices_ = std::move(next);
+    readTime_.reset();
     look = true;
     markDirty();
   }
@@ -289,6 +290,7 @@ void StereoPane::refreshTransport() {
     marker_ = marker;
     if (std::exchange(playing_, true)) return;
     pending_ = false;
+    readTime_.reset();
     played_.clear();
     if (empty_ != Empty::No) empty_ = Empty::No, markDirty();
     for (Voice& v : voices_) {
@@ -354,7 +356,7 @@ void StereoPane::onTimer(uint32_t id) {
   timer_ = 0;
   const bool away = !onScreen(*this);
   if (!playing_) {
-    if (away) pending_ = true;
+    if (away) pending_ = true, readTime_.reset();  // (it was still on its way)
     else settle();
     return;
   }
@@ -403,8 +405,9 @@ void StereoPane::listen() {
 
 // Adds up what is printed of a source in a stretch of the song. `since`: only what was printed after that stamp.
 void StereoPane::sumPrint(const PrintStore::View& view, uint32_t source, Columns time, uint32_t level, uint32_t since, Mean& m) const {
+  static_assert(SourceColumn::kWidthRows == 4 && kRows % 8 == 0);
   m = {};
-  const PrintStore& store = port_.prints();
+  const float* const powers = port_.prints().levelPowers();
   view.blocks(source, time.c0, time.c1, level, [&](const PrintStore::Block& b) {
     const int64_t span = PrintStore::span(b.level);
     for (uint32_t i = 0; i < b.columns; ++i) {
@@ -418,11 +421,20 @@ void StereoPane::sumPrint(const PrintStore::View& view, uint32_t source, Columns
       const uint8_t* cell = b.levels + size_t{i} * kRows;
       const int8_t* pan = b.pans + size_t{i} * kRows;
       const uint8_t* width = b.widths + size_t{i} * PrintStore::kWidthCells;
-      for (uint32_t r = 0; r < kRows; ++r) {
-        if (cell[r] == 0) continue;
-        const float p = part * store.levelPower(cell[r]), c = p * PrintStore::widthOf(width[r / SourceColumn::kWidthRows]);
-        m.power[r] += p, m.side[r] += p * PrintStore::panOf(pan[r]);
-        m.width[r / SourceColumn::kWidthRows] += c, m.weight[r / SourceColumn::kWidthRows] += p;
+      const __m256 times = _mm256_set1_ps(part), perPan = _mm256_set1_ps(PrintStore::panOf(1));
+      for (uint32_t r = 0; r < kRows; r += 8) {  // two width cells
+        const __m128i eight = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(cell + r));
+        if (_mm_testz_si128(eight, eight) != 0) continue;
+        const __m256 p = _mm256_mul_ps(times, _mm256_i32gather_ps(powers, _mm256_cvtepu8_epi32(eight), 4));  // (0: 0)
+        const __m256 at8 = _mm256_mul_ps(perPan, _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(pan + r)))));
+        _mm256_store_ps(m.power.data() + r, _mm256_add_ps(_mm256_load_ps(m.power.data() + r), p));
+        _mm256_store_ps(m.side.data() + r, _mm256_fmadd_ps(p, at8, _mm256_load_ps(m.side.data() + r)));
+        const __m256 two = _mm256_hadd_ps(p, p);
+        const __m128 lo = _mm256_castps256_ps128(two), hi = _mm256_extractf128_ps(two, 1);
+        const float a = _mm_cvtss_f32(_mm_add_ss(lo, _mm_movehdup_ps(lo))), b4 = _mm_cvtss_f32(_mm_add_ss(hi, _mm_movehdup_ps(hi)));
+        const uint32_t w = r / SourceColumn::kWidthRows;
+        m.weight[w] += a, m.weight[w + 1] += b4;
+        m.width[w] += a * PrintStore::widthOf(width[w]), m.width[w + 1] += b4 * PrintStore::widthOf(width[w + 1]);
         m.cells = true;
       }
     }
@@ -448,17 +460,27 @@ void StereoPane::readPrint() {
   pending_ = false;
   Mean m;
   const Columns time = shownTime();
-  const uint32_t level = levelFor(time.c1 - time.c0);
+  const uint32_t level = levelFor(time.c1 - time.c0), stamp = port_.prints().stamp();
+  auto age = [&](Voice& v) {
+    if (v.oldest == 0) return;
+    const bool old = v.oldest < v.source.revision;
+    if (std::exchange(v.outdated, old) != old) makeColours(v), markDirty();
+  };
+  if (readTime_ == time && readStamp_ == stamp) {  // a track was edited, nothing was printed: a fader that is dragged does it every frame
+    for (Voice& v : voices_) age(v);
+    return;
+  }
+  readTime_ = time, readStamp_ = stamp, ++reads_;
   bool printed = false, sounds = false;
   const PrintStore::View view = port_.prints().view(false);
   for (Voice& v : voices_) {
     sumPrint(view, v.source.number, time, level, 0, m);
     printed = printed || m.columns > 0.0;
     sounds = sounds || m.cells;
+    v.oldest = m.cells ? m.revision : 0;
     if (m.cells) {
       aimAt(v, m, m.columns);
-      const bool old = m.revision < v.source.revision;
-      if (std::exchange(v.outdated, old) != old) makeColours(v), markDirty();
+      age(v);
     } else {
       silence(v);
     }

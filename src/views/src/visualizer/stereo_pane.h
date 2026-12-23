@@ -114,6 +114,7 @@ public:
   // Stopped, it shows the mean of this stretch of the song (none: what the start marker is at).
   void setRange(std::optional<Columns> range);
   Columns shownTime() const noexcept;
+  uint32_t printReads() const noexcept { return reads_; }  // tests: so often the prints were added up to show them
   bool playing() const noexcept { return playing_; }
   const PlayedLately& played() const noexcept { return played_; }  // on UiTree::now()'s clock; while playing()
   // A source over a stretch of the song as it is (or would be) drawn, its power the mean over all of the stretch: what was
@@ -150,6 +151,7 @@ private:
     bool sounds = false;    // it is going to something
     bool drawn = false;     // some of it can be seen
     bool outdated = false;  // it shows a print older than the track's last edit
+    uint32_t oldest = 0;    // the revision of what readPrint() found of it, the oldest one; 0: no sound
   };
   struct Mean {
     alignas(32) std::array<float, kRows> power, side;  // Σ over the columns
@@ -192,6 +194,9 @@ private:
   std::vector<stereo::RibbonStack::Ribbon> ribbons_;
   bool playing_ = false;
   bool pending_ = true;  // the print is to be read again
+  std::optional<Columns> readTime_;  // what the voices show was read there (none: something else) …
+  uint32_t readStamp_ = 0;           // … when the prints were this old
+  uint32_t reads_ = 0;
   bool away_ = false;
   Ticks marker_ = -1;
   uint32_t timer_ = 0;

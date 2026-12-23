@@ -669,6 +669,26 @@ TEST_CASE("visualizer highlight: it says what it does not know") {
   CHECK(says(w, "Very quiet"));
 }
 
+TEST_CASE("visualizer highlight: 64 tracks are all counted; with one more the card says that it is not") {
+  Stage s;
+  auto add = [&](int i) {
+    s.track("T" + std::to_string(i), 0x8499F0);
+    print(s, ("T" + std::to_string(i)).c_str(), 0.0, 8.0, column({{500.0f, -30.0f}}));
+  };
+  for (int i = 0; i < 64; ++i) add(i);
+  VisualizerWindow& w = s.open({0, 0, 1280, 640});
+  s.bars(w, 0, 4);
+  s.d.step();
+  s.d.drag(at(w, 1.0, 200.0f), at(w, 6.0, 1000.0f), 6, mod::kShift);
+  s.d.advance(0.5);
+  REQUIRE_FALSE(w.readout().card().empty());
+  CHECK_FALSE(says(w, "are counted"));
+  add(64);
+  s.port.changed();
+  s.d.advance(0.5);
+  CHECK(says(w, "Only the first 64 tracks are counted"));
+}
+
 TEST_CASE("visualizer highlight: the card stays while a track is edited, step after step") {
   // More tracks and bars than one frame measures: a measurement is always going on while a fader is dragged.
   Stage s;
@@ -840,6 +860,36 @@ TEST_CASE("visualizer highlight: a card in a small window, long names") {
   CHECK(wide["Bass"] == 272);
   CHECK(wide["Lead Vocal Double L"] > 290);
   CHECK(wide["Lead Vocal Double L"] <= 272 + 60);
+}
+
+TEST_CASE("visualizer highlight: an edit alone does not read the highlighted time again in the stereo image") {
+  Stage s(1280, 800);
+  s.stereo = true;
+  s.track("One", 0x4BB416);
+  print(s, "One", 0.0, 64.0, column({{500.0f, -30.0f, 0.5f}}));
+  VisualizerWindow& w = s.open({0, 0, 1280, 800});
+  s.bars(w, 0, 16);
+  s.d.advance(0.5);
+  s.d.drag(at(w, 8.0, 200.0f), at(w, 24.0, 1000.0f), 6, mod::kShift);
+  s.d.advance(0.5);
+  const auto there = [&] { return w.stereo().shown(0, 500.0f); };
+  REQUIRE(there().level > 0.0f);
+  CHECK_FALSE(there().outdated);
+  const uint32_t reads = w.stereo().printReads();
+  for (int i = 0; i < 5; ++i) {
+    ++s.port.byName("One")->revision;
+    s.port.changed();
+    s.d.advance(1.0 / 60.0);
+  }
+  CHECK(w.stereo().printReads() == reads);
+  CHECK(there().outdated);  // (known without reading)
+  // Printed again: read, and new.
+  print(s, "One", 0.0, 64.0, column({{500.0f, -30.0f, -0.5f}}));
+  s.port.changed();
+  s.d.advance(0.5);
+  CHECK(w.stereo().printReads() == reads + 1);
+  CHECK_FALSE(there().outdated);
+  CHECK(there().pos == doctest::Approx(-0.5f).epsilon(0.03));
 }
 
 // ---- the pointer, the line over outdated parts -----------------------------------------------------------------------------

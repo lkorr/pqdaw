@@ -329,7 +329,8 @@ void VisualizerWindow::refresh() {
   const std::span<const VisualizerSource> all = port_.sources();
   pick_.prune(all);
   solo_ = soloed();
-  shown_ = shownSources(all, solo_, pick_);
+  bool cut = false;
+  shown_ = shownSources(all, solo_, pick_, &cut);
   std::vector<SourceColours::Source> tracks;
   for (const uint32_t i : shown_) tracks.push_back({all[i].track, all[i].rgb});
   shownColours_ = colours_.assign(tracks);
@@ -353,7 +354,7 @@ void VisualizerWindow::refresh() {
     for (const VisualizerSource& s : all)
       if (solo_.size() == 1 && s.track == solo_.front() && s.group && hasMembers(all, s.track)) of = "in " + s.name;
   }
-  readout_->setSources(std::move(measured), pick_.only(), std::move(of), shown_.size() == kMaxShown);
+  readout_->setSources(std::move(measured), pick_.only(), std::move(of), cut);
   legend_->set(std::move(items), std::move(back), pick_.only());
   applySources();
   invalidateArrange();
