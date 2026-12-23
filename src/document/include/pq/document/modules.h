@@ -210,9 +210,10 @@ Panel enginePanel(ModuleKind k, DeviceId engine);
 //                Wave group (7 shapes, Phase, Depth, Offset), Jitter, Smooth, on the group's Out (a modulation source:
 //                no audio passes through); its panel has the display (a `plot` of Wave), the shape icons, the jack.
 //   Operator     an instrument group of four operator rows A … D: In (the note's Hz) → × Coarse → Phase Accumulator
-//                (Pitch = fine tune) → Wavetable (a sine) → Envelope (Amount = level); FM by wires, D → C → B → A, each
-//                Envelope into the next row's Phase Accumulator Phase (a per-voice cable into the control: algorithm 1),
-//                only A's to Out; B … D at level 0.
+//                (Pitch = fine tune) → Wavetable (a sine) → Envelope (A's Amount = its level); FM by wires, D → C → B → A,
+//                each Envelope × its row's Level into the next row's Phase Accumulator Phase (a per-voice cable into the
+//                control: algorithm 1), only A's to Out; Level B … D start at 0, off at zero (model.h
+//                kValueOffAtZeroSetting): an operator nobody hears is not compiled.
 //                Its panel: Coarse / Fine / Level per row and the four Envelope panels embedded under A … D tabs.
 //   default      an instrument group "Basic Synth": In → Phase Accumulator → Wavetable → Envelope (Amount 0.25) → Out.
 // Every one is built here (the node menu, the browser and the Create menu paste moduleBlocks; createTrack the default).

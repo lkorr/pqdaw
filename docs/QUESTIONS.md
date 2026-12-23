@@ -3113,6 +3113,8 @@ Context: docs/plans/WF.md "WF.2". Choices made where the plan left room (all rev
 - Choice: B. The lowering decides before inference, from the document's estimate (`lanes.h laneWidths`). A 2-lane
   cable (Lanes at N = 2) is a stereo cable in every respect. Across tracks a cable into a control carries its first lane
   (a control's bus is one channel). Reversible: A is one condition in `lowerSites` and one in `laneWidths`.
+- 2026-12-23: C as well, per control instead of per wire: a value block with the setting `stereo` (`model.h`
+  kValueStereoSetting) takes both channels. The Auto Filter's Frequency has it (Stereo Phase / Spin).
 
 ## Q?-FD.2-b · 2026-11-28 · FD.2 · What refuses a lane cable, and what does not yet
 - Context: "stereo-only consumers refuse width > 2 with a readable reason". The mixer does (a `StereoOnly` bound per lane

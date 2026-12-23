@@ -131,6 +131,11 @@ struct MathExpr {
 
 std::optional<MathExpr> parseMathExpr(std::string_view text, MathExprError* error = nullptr);
 std::string mathExprText(const MathExpr& e);
+// How many nodes mathExprText(e) writes: a node several operands share is written at each of them, so a small expression
+// can have a text no memory holds (mathScriptFlatten, a circuit read back). Counted without writing it; saturates. Circuits
+// are read back (modules.h mathCircuitEquation) up to kMathMaxPrinted per line.
+size_t mathExprPrintedNodes(const MathExpr& e);
+inline constexpr size_t kMathMaxPrinted = 4096;
 // `values[i]` the value of letter 'A' + i. For an equation with delays: its value at the FIRST sample (every delay and y
 // read 0); MathExprSimulator runs it over time.
 double mathExprReference(const MathExpr& e, const std::array<double, kMathLetters>& values, double tolerance);
@@ -154,8 +159,12 @@ public:
   void setRate(double rate) noexcept { e_.rate = rate; }
 
 private:
+  // Every node the result reads, once each, into v_ (y reads as `y`).
+  void run(const std::array<double, kMathLetters>& values, double tolerance, double y);
   MathExpr e_;
   std::vector<char> constant_;
+  std::vector<int32_t> order_;                 // the nodes the result reads, operands before their users
+  std::vector<double> v_;                      // by node: its value this sample
   std::vector<int32_t> delayNodes_;            // the Delay nodes the result reads
   std::vector<std::vector<double>> history_;   // by node: a ring of its operand's last n values
   std::vector<uint32_t> at_;                   // by node: the ring's oldest slot
@@ -330,7 +339,8 @@ std::string mathScriptText(const MathScript& s);
 // The output line of a text (MX.23: the line starting `y =`, else the last), and how many lines it has.
 std::string_view mathScriptOutputLine(std::string_view text) noexcept;
 size_t mathScriptLineCount(std::string_view text) noexcept;
-// The program as ONE expression (every name replaced by its line), or nullopt when it has none: a line but the output
+// The program as ONE expression (every name replaced by its line; a line read more than once is one shared node: linear in
+// the program, its text need not be: mathExprPrintedNodes), or nullopt when it has none: a line but the output
 // line feeds back on itself, or a line is read above its definition. (The plot, and a program printed inside another.)
 std::optional<MathExpr> mathScriptFlatten(const MathScript& s);
 // One line's expression with its letters printed as the names they read (`names[l]` empty: the letter) and its `y` as

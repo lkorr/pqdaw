@@ -733,10 +733,8 @@ struct Eval {
   const std::array<double, kMathLetters>& values;
   double tol;
   std::span<const char> constant;
-  // MX.10: a Delay node's value this sample, by node (null: 0, the first sample), and y's.
-  const std::vector<double>* delayed = nullptr;
-  double y = 0.0;
-  // MX.15 (mathExprNodeValue): every node but `top` reads its value here.
+  // MX.15 (mathExprNodeValue, MathExprSimulator::run): every node but `top` reads its value here (null: worked out, a delay
+  // and y reading 0, the first sample).
   const double* known = nullptr;
   int32_t top = -1;
 
@@ -773,8 +771,8 @@ struct Eval {
       case MathOp::And: return gate(truth(0) && truth(1));
       case MathOp::Or: return gate(truth(0) || truth(1));
       case MathOp::Xor: return gate(truth(0) != truth(1));
-      case MathOp::Delay: return delayed != nullptr ? (*delayed)[static_cast<size_t>(i)] : 0.0;
-      case MathOp::Output: return y;
+      case MathOp::Delay:
+      case MathOp::Output: return 0.0;
       case MathOp::Call: break;
     }
     const std::string_view f = n.fn;
@@ -1316,19 +1314,26 @@ struct Compiler {
 namespace {
 
 // Copies the tree under node `i` of `src` into `dst` (operands first); a letter l becomes node letters[l] of dst when
-// `letters` is given.
-int32_t copyTree(MathExpr& dst, const MathExpr& src, int32_t i, const std::array<int32_t, kMathLetters>* letters) {
+// `letters` is given. `made` (by node of src, −1: not yet): a node shared in src is copied once and shared in dst.
+int32_t copyTree(MathExpr& dst, const MathExpr& src, int32_t i, const std::array<int32_t, kMathLetters>* letters,
+                 std::vector<int32_t>* made = nullptr) {
   const MathNode& n = src.nodes[static_cast<size_t>(i)];
   if (n.op == MathOp::Variable && letters != nullptr) return (*letters)[n.letter];
+  if (made != nullptr && (*made)[static_cast<size_t>(i)] >= 0) return (*made)[static_cast<size_t>(i)];
+  const auto added = [&](MathNode c) {
+    dst.nodes.push_back(std::move(c));
+    const int32_t at = static_cast<int32_t>(dst.nodes.size() - 1);
+    if (made != nullptr) (*made)[static_cast<size_t>(i)] = at;
+    return at;
+  };
   if (n.op == MathOp::Delay) {  // MX.10: a delay of a delay is one delay of the sum (a new node: the inner may be shared)
-    const int32_t x = copyTree(dst, src, n.args[0], letters);
+    const int32_t x = copyTree(dst, src, n.args[0], letters, made);
     const MathNode& in = dst.nodes[static_cast<size_t>(x)];
     MathNode c;
     c.op = MathOp::Delay;
     c.number = n.number + (in.op == MathOp::Delay ? in.number : 0.0);
     c.args = {in.op == MathOp::Delay ? in.args[0] : x};
-    dst.nodes.push_back(std::move(c));
-    return static_cast<int32_t>(dst.nodes.size() - 1);
+    return added(std::move(c));
   }
   MathNode c;
   c.op = n.op;
@@ -1336,9 +1341,8 @@ int32_t copyTree(MathExpr& dst, const MathExpr& src, int32_t i, const std::array
   c.letter = n.letter;
   c.fn = n.fn;
   c.args.reserve(n.args.size());
-  for (const int32_t a : n.args) c.args.push_back(copyTree(dst, src, a, letters));
-  dst.nodes.push_back(std::move(c));
-  return static_cast<int32_t>(dst.nodes.size() - 1);
+  for (const int32_t a : n.args) c.args.push_back(copyTree(dst, src, a, letters, made));
+  return added(std::move(c));
 }
 
 struct Splitter {
@@ -1481,7 +1485,9 @@ int32_t mathExprAddSum(MathExpr& dst, int32_t a, int32_t b) {
 }
 
 int32_t mathExprAddCopy(MathExpr& dst, const MathExpr& src, const std::array<int32_t, kMathLetters>& letters) {
-  return src.root < 0 ? -1 : copyTree(dst, src, src.root, &letters);
+  if (src.root < 0) return -1;
+  std::vector<int32_t> made(src.nodes.size(), -1);
+  return copyTree(dst, src, src.root, &letters, &made);
 }
 
 int32_t mathExprAddDelay(MathExpr& dst, int32_t x, uint32_t samples) {
@@ -1546,9 +1552,12 @@ MathExprSimulator::MathExprSimulator(MathExpr e) : e_(std::move(e)) {
   used[static_cast<size_t>(e_.root)] = 1;
   for (size_t i = static_cast<size_t>(e_.root) + 1; i-- > 0;) {
     if (used[i] == 0) continue;
+    order_.push_back(static_cast<int32_t>(i));
     if (e_.nodes[i].op == MathOp::Delay) delayNodes_.push_back(static_cast<int32_t>(i));
     for (const int32_t a : e_.nodes[i].args) used[static_cast<size_t>(a)] = 1;
   }
+  std::reverse(order_.begin(), order_.end());
+  v_.assign(e_.nodes.size(), 0.0);
   history_.resize(e_.nodes.size());
   at_.assign(e_.nodes.size(), 0);
   now_.assign(e_.nodes.size(), 0.0);
@@ -1566,22 +1575,31 @@ double MathExprSimulator::step(const std::array<double, kMathLetters>& values, d
   return out;
 }
 
+void MathExprSimulator::run(const std::array<double, kMathLetters>& values, double tolerance, double y) {
+  Eval ev{e_, values, tolerance, constant_, v_.data(), -1};
+  for (const int32_t i : order_) {
+    const size_t k = static_cast<size_t>(i);
+    const MathOp op = e_.nodes[k].op;
+    ev.top = i;
+    v_[k] = op == MathOp::Delay ? now_[k] : op == MathOp::Output ? y : ev.at(i);
+  }
+}
+
 double MathExprSimulator::eval(const std::array<double, kMathLetters>& values, double tolerance) {
   if (e_.root < 0) return out_ = 0.0;
   for (const int32_t i : delayNodes_) now_[static_cast<size_t>(i)] = history_[static_cast<size_t>(i)][at_[static_cast<size_t>(i)]];
-  Eval ev{e_, values, tolerance, constant_, &now_, 0.0};
-  return out_ = ev.at(e_.root);  // (y is read only under a delay: not here)
+  run(values, tolerance, 0.0);  // (y is read only under a delay: not here)
+  return out_ = v_[static_cast<size_t>(e_.root)];
 }
 
 void MathExprSimulator::commit(const std::array<double, kMathLetters>& values, double tolerance) {
-  if (e_.root < 0) return;
-  Eval ev{e_, values, tolerance, constant_, &now_, 0.0};
-  ev.y = out_;
+  if (delayNodes_.empty()) return;
+  run(values, tolerance, out_);
   // Every delay's operand this sample (y = this result), all read before any ring moves: a delay inside another's
   // operand gives its value of this sample.
   // (MX.12: the operands in a member: a step allocates nothing — the face's plot runs thousands of them)
   in_.resize(delayNodes_.size());
-  for (size_t k = 0; k < delayNodes_.size(); ++k) in_[k] = ev.at(e_.nodes[static_cast<size_t>(delayNodes_[k])].args[0]);
+  for (size_t k = 0; k < delayNodes_.size(); ++k) in_[k] = v_[static_cast<size_t>(e_.nodes[static_cast<size_t>(delayNodes_[k])].args[0])];
   for (size_t k = 0; k < delayNodes_.size(); ++k) {
     const size_t i = static_cast<size_t>(delayNodes_[k]);
     history_[i][at_[i]] = in_[k];
@@ -1595,9 +1613,7 @@ double mathExprNodeValue(const MathExpr& e, int32_t i, std::span<const double> n
                          const std::array<double, kMathLetters>& values, double tolerance) {
   const MathOp op = e.nodes[static_cast<size_t>(i)].op;
   if (op == MathOp::Delay || op == MathOp::Output) return nodes[static_cast<size_t>(i)];
-  Eval ev{e, values, tolerance, constant, nullptr, 0.0};
-  ev.known = nodes.data();
-  ev.top = i;
+  Eval ev{e, values, tolerance, constant, nodes.data(), i};
   return ev.at(i);
 }
 
@@ -1655,6 +1671,15 @@ std::string mathExprText(const MathExpr& e) {
   std::string out;
   if (e.root >= 0) print(e, e.root, 0, out);
   return out;
+}
+
+size_t mathExprPrintedNodes(const MathExpr& e) {
+  if (e.root < 0) return 0;
+  constexpr size_t kMost = std::numeric_limits<size_t>::max() / 2;
+  std::vector<size_t> n(static_cast<size_t>(e.root) + 1, 1);
+  for (size_t i = 0; i < n.size(); ++i)  // (operands come before their users)
+    for (const int32_t a : e.nodes[i].args) n[i] = std::min(kMost, n[i] + n[static_cast<size_t>(a)]);
+  return n.back();
 }
 
 // ---- MX.18: a single operation ----------------------------------------------------------------------------------------

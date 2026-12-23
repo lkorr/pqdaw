@@ -480,6 +480,7 @@ struct Dev {
   bool atom = false;     // an atom block that joins what reaches it (FD.5: a lane mask applies)
   bool stereoIn = false; // a group declaring its input a stereo pair (kStereoInputSetting)
   bool monoLanes = false;  // VS.11: … or mono lanes each by itself (kPairOrMonoLanes)
+  bool both = false;       // a value block that takes both channels of a stereo cable (model.h kValueStereoSetting)
   bool whole = false;      // VS.11: a `channel` block that passes mono lanes on (kChannelWholeSetting)
   uint32_t track = 0;    // its track's id
   uint16_t in = 1, out = 1;  // Group: what reaches its main input / its Out terminal; the others: `out`
@@ -565,6 +566,7 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
       } else if (isValueDevice(d)) {
         x.rule = Rule::Join;
         x.control = true;
+        x.both = stereoValueBlock(d);
       } else if (isMetaDevice(d)) {
         // A native engine: its first output's declared width (the lowering's takesMid rule: Noise, the Sampler), or —
         // inferred: the Wavetable, the Envelope, the analysers run per channel — what reaches it.
@@ -670,7 +672,7 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
     const uint16_t w = carried(i);
     if (!d.control) return w;
     const bool cross = from[i] != graph::kNone && devs[from[i]].track != d.track;
-    return w > graph::kWidthStereo && !cross ? w : graph::kWidthMono;
+    return (w > graph::kWidthStereo || d.both) && !cross ? w : graph::kWidthMono;
   };
   auto cap = [](uint32_t w) { return static_cast<uint16_t>(std::min<uint32_t>(w, graph::kMaxWidth)); };
   // VS.11: what a `whole` pick gives: the lane cable that reaches it, when the band around it filters as many. Of another number

@@ -1056,3 +1056,38 @@ TEST_CASE("MX.23 language: the ticket's program — inputs A, B, X; the same sam
   // The flattened program is the hand-written line exactly (the plot and a printed circuit read it): the same atoms.
   CHECK(mathExprCompile(*flat).atomCount() == mathExprCompile(hand).atomCount());
 }
+
+// document-13: 12 lines that each read the one before three times are 3^12 reads written out; shared they are a few nodes.
+TEST_CASE("MX.16 programs: a program as one expression shares the lines it reads; what its text would be is counted, not "
+          "written") {
+  std::string text = "l1 = A * A + A[-1] / 3\n";
+  for (int i = 2; i <= 12; ++i) {
+    const std::string p = "l" + std::to_string(i - 1);
+    text += "l" + std::to_string(i) + " = " + p + " * 0.5 + sin(" + p + ") * " + p + "[-1]\n";
+  }
+  const MathScript s = script(text + "l12");
+  const std::optional<MathExpr> flat = mathScriptFlatten(s);
+  REQUIRE(flat.has_value());
+  CHECK(flat->nodes.size() < 200);
+  CHECK(mathExprPrintedNodes(*flat) > 500000);
+  // Copied into another expression it stays shared.
+  MathExpr outer;
+  std::array<int32_t, kMathLetters> letters;
+  letters.fill(-1);
+  letters[0] = mathExprAddVariable(outer, 1);
+  mathExprSetRoot(outer, mathExprAddCopy(outer, *flat, letters));
+  CHECK(outer.nodes.size() < 200);
+  CHECK(mathExprPrintedNodes(outer) == mathExprPrintedNodes(*flat));
+  // Its simulator works each shared node out once per sample (this loop would take minutes otherwise) and gives the lines'
+  // own values.
+  MathScriptSimulator a(s);
+  MathExprSimulator b(*flat);
+  for (uint32_t n = 0; n < 4096; ++n) {
+    const auto v = lettersOf({{'A', std::sin(0.3 * n)}});
+    const double x = a.step(v, 0.0), y = b.step(v, 0.0);
+    if (std::fabs(x - y) > 1e-12 * std::max(1.0, std::fabs(x))) FAIL("sample " << n << ": " << x << " against " << y);
+  }
+  // A text's own count is its tree.
+  CHECK(mathExprPrintedNodes(parsed("A * 2 + B")) == 5);
+  CHECK(mathExprPrintedNodes(MathExpr{}) == 0);
+}

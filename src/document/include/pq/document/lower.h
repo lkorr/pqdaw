@@ -610,7 +610,8 @@ struct WireState {
 //   CONTROLS    a lane cable into a control ON ITS OWN TRACK carries every lane (no `channel(…, 0)`): the control's
 //               site (the position sum, the curve atom, the add / units stages: all element-wise) is per lane, and so is
 //               everything the control feeds — in every wire law. Its ring shows
-//               the first lane. A mono or stereo cable gives its first channel as before, and across tracks a wire
+//               the first lane. A mono or stereo cable gives its first channel as before (into a stereo value block, model.h
+//               kValueStereoSetting, both: the control is per channel in the same way), and across tracks a wire
 //               into a control always does (a control's m<wire> bus is one channel). (graph: a callee `param` bound at
 //               the call takes any width, infer.h.)
 //   ENGINES     no mid: a lane cable into the input of a native engine with a fixed-width output (Noise, the Sampler:
@@ -671,7 +672,7 @@ struct WireState {
 //   SETTINGS   a control (a value block) is NOT copied: one knob, one runtime param, one automation lane, one tap. It
 //              is per lane exactly as a control on a lane cable is ("Lane tabs", CONTROLS above: its lane offsets and
 //              live spread, a lane cable into it, a cable from a block of the instances — lane k's signal on lane k);
-//              instance k reads channel 2k of it. A control with no lane value and no cable into it is read directly
+//              instance k reads channel 2k of it (of a stereo control, model.h kValueStereoSetting, 2k and 2k + 1). A control with no lane value and no cable into it is read directly
 //              (a literal one still folds: "Structural value blocks").
 //   ANALYSERS  a native engine that passes its input on (meta::Type::analyser) is not copied either: every lane is
 //              wired into it (cables into one input add: its display shows the SUM of the lanes) and its readers read

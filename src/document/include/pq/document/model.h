@@ -1111,7 +1111,12 @@ bool rangedValueBlock(const Device& d) noexcept;
 // blocks"): there it lowers as the literal 0, so what it switches on is not compiled; anywhere else it is a runtime param
 // (a drag never recompiles, only crossing 0 does).
 inline constexpr std::string_view kValueOffAtZeroSetting = "offAtZero";
-// Whether `d` is such a block whose knob now gives exactly 0 (its curve's output at its position).
+// A STEREO value block — the setting kValueStereoSetting = 1 on it — takes BOTH channels of a stereo cable from its own
+// track (any other control takes the first), as every control takes a lane cable's lanes: its position, its curve with the
+// clamp at its ends and what it feeds are then per channel (lower.h "Lane cables" CONTROLS; the Auto Filter's Frequency).
+inline constexpr std::string_view kValueStereoSetting = "stereo";
+bool stereoValueBlock(const Device& d) noexcept;
+// Whether `d` is an off-at-zero block whose knob now gives exactly 0 (its curve's output at its position).
 bool offAtZeroNow(const Device& d) noexcept;
 // BR21.B (lower.h "Group Mix"): a group's MIX — the dry / wet of the strip every group face shows (Mix bar + OS selector,
 // pq/document/panel.h "The strip") — is a value block DIRECTLY inside the group with the setting kGroupMixSetting = 1

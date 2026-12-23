@@ -3923,6 +3923,10 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
   Ir& ir = b.ir;
   const TrackDevs& td = b.td;
   auto wid = [](const LWire& w, uint32_t k) { return nodeIdFor(NodeRole::Wire, w.wire->id.value, k); };
+  // Whether cable `w` into a control on its own track brings every channel (lower.h "Lane cables" CONTROLS).
+  auto perChannel = [&](const LWire& w) {
+    return w.fromNode == w.toNode && (b.laneCable(w.wire->id) || (w.toDev < td.size() && stereoValueBlock(*td[w.toDev].device)));
+  };
   // The source of a wire in this patch: its export's first channel (TMM.10-fix2: or the note output's voice terminal:
   // "hz" the tuned pitch, a bool as 0 / 1), reduced over the voices when it leaves them. TX.bool-real: a bool output is
   // its 0 / 1 too, converted here, before the reducer (summed as a gate is), so a wire across tracks carries a real
@@ -3962,9 +3966,9 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
         const PortRef r = ir.atom("channel", {s, b.c1()}, wid(w, kWMidR));
         s = ir.atom("mul", {ir.atom("add", {l, r}, wid(w, kWMidAdd)), ir.konst(0.5, kCHalf)}, wid(w, kWMid));
       }
-    } else if (w.fromNode == w.toNode && b.laneCable(w.wire->id)) {
+    } else if (perChannel(w)) {
       // FD.2 (lower.h "Lane cables"): a lane cable into a control on its own track: every lane (the control is per lane;
-      // across tracks the wire carries its first lane, as a stereo one its left).
+      // across tracks the wire carries its first lane, as a stereo one its left); a stereo one into a stereo control.
       s = from();
     } else {
       s = ir.atom("channel", {from(), b.c0()}, wid(w, kWChannel));
@@ -4186,7 +4190,7 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
     const LaneTabs tabs = name == kValueParam ? laneTabsOf(b.lib, b.pl, d) : LaneTabs{};
     const bool laned = tabs.lanes != 0 ||
                        std::any_of(sites[si].wires.begin(), sites[si].wires.end(),
-                                   [&](const LWire* w) { return w->fromNode == w->toNode && b.laneCable(w->wire->id); });
+                                   [&](const LWire* w) { return perChannel(*w); });
     // A Depth wire's term: depth · the normalised source (in knob position; MX.5: in units on a number curve).
     // SW-B-06: fixed defaults (the depth, scale and offset arrive as runtime params, addParams), so a moved depth or a
     // polarity toggle leaves the patch, its unit hash and its JIT key as they were. MD.1: depth · (scale · src +
