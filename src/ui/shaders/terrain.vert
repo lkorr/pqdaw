@@ -13,6 +13,7 @@ layout(location = 1) out vec4 vShade;  // frequency 0..1, level 0..1, foot (1 at
 layout(location = 2) flat out int vTop;  // the winding of a triangle whose top is seen: 1 front, -1 back; 0: a wall
 layout(location = 3) out vec4 vPicture;  // VS.10: the picture's column and row, the bar, lit
 layout(location = 4) out vec4 vCoat;     // its colour times its strength, its strength
+layout(location = 5) flat out float vRule;  // the rule nearest to it, the picture's row (of a triangle, which spans about one row)
 
 void main() {
   int cols = pc.mode == 0 ? N + 4 : N;
@@ -31,6 +32,7 @@ void main() {
   vCoat = vec4(0.0);
   if (pic && u.pic2.x + u.pic3.x > 0.0) marksAt(r0.xyz, at, lit, vCoat);
   vPicture = pic ? vec4(look.x, at, look.w, lit) : vec4(0.0);
+  vRule = pic && pc.mode == 0 && u.pic2.y > 0.0 ? nearestRule(at) : -1e6;
   vTop = 0;
   if (pc.mode == 1) {
     vNormal = vec3(0.0, 0.0, T > 0.9999 ? 1.0 : -1.0);
@@ -53,7 +55,8 @@ void main() {
     int first = pc.row + gl_InstanceIndex;
     vTop = (rows[2 * first + 2].w > rows[2 * first].w) == (pc.flip == 0) ? 1 : -1;
   }
-  vShade = vec4(f, level, foot, pic ? look.z * (pc.mode == 0 ? mix(1.0, smoothstep(0.1, 0.9, level), u.level.y) : 1.0) : fadeOf(ageOf(T)));
+  if (pic) vNormal = vec3(dot(u.R0.xyz, vNormal), dot(u.R1.xyz, vNormal), dot(u.R2.xyz, vNormal));
+  vShade = vec4(f, level, foot, pic ? look.z * (pc.mode == 0 ? seen(level) : 1.0) : fadeOf(ageOf(T)));
   vec2 px;
   float z, w;
   project(F, H, T, px, z, w);

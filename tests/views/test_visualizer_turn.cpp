@@ -1210,6 +1210,69 @@ TEST_CASE("visualizer turn: what was printed while the application was minimised
   CHECK(s.turn().nowHeights()[r] < 4000);
 }
 
+TEST_CASE("visualizer turn: from the front it is drawn in a way of its own, and looks as it does a hair beside it") {
+  // (Front draws one sample a pixel and smooths its edges itself, any other pose is multisampled: terrain_front.vert.)
+  const auto compare = [](Turned& s, const std::string& what) {
+    CAPTURE(what);
+    s.to("front");
+    const Vec2 m = s.middle();
+    s.d.down(m);
+    s.d.move({m.x + 30.0f, m.y});
+    s.d.move(m);
+    s.settle(0.1);
+    REQUIRE(s.turn().pose() == turn::kFront);
+    const Image front = s.picture();
+    s.d.move({m.x + 0.01f, m.y});
+    s.settle(0.1);
+    REQUIRE(s.turn().pose() != turn::kFront);
+    REQUIRE(std::fabs(s.turn().pose().yaw) < 0.01f);
+    const Image beside = s.picture();
+    s.d.move(m);
+    s.d.up(m);
+    IRect r = s.w->print().rect();
+    r.h -= static_cast<int32_t>(28.0f * s.d.tree().scale());  // (without the axis: its words stand on whole pixels)
+    const auto [most, mean] = apart(front, beside, r);
+    // Squares of 8 x 8 px: a strip, a peak or a mark that is missing or in the wrong colour would show in some of them.
+    double worst = 0.0;
+    for (int32_t y = r.y; y + 8 <= r.bottom(); y += 8)
+      for (int32_t x = r.x; x + 8 <= r.right(); x += 8)
+        for (uint32_t k = 0; k < 3; ++k) {
+          int sum = 0;
+          for (int32_t i = 0; i < 64; ++i) {
+            const size_t at = (static_cast<size_t>(y + i / 8) * front.width + static_cast<size_t>(x + i % 8)) * 4 + k;
+            sum += int{front.rgba[at]} - int{beside.rgba[at]};
+          }
+          worst = std::max(worst, std::abs(sum) / 64.0);
+        }
+    MESSAGE(what << ": mean " << mean << ", a pixel " << most << ", a square " << worst);
+    CHECK(mean > 0.0);  // (two ways indeed)
+    CHECK(mean < 0.7);
+    CHECK(worst < 14.0);
+  };
+  Turned s;
+  s.many(16);
+  s.show(0, 8);
+  s.ctx.setStartMarker(7 * kBar);
+  compare(s, "sixteen sources");
+  // A dynamic band over them, then a highlight as well.
+  s.d.doubleClick(s.turn().place(260.0, 0.0));
+  s.settle();
+  Pumping m;
+  m.band = s.w->lines().selected(), m.now = 7.0 * static_cast<double>(kBar), m.most = -9.0f, ++m.stamped;
+  REQUIRE(m.band.valid());
+  s.d.leave();
+  s.turn().setMotion(&m);
+  compare(s, "a dynamic band");
+  s.to("flat");
+  const IRect r = s.w->print().plotRect();
+  const auto at = [&](float x, float y) { return Vec2{static_cast<float>(r.x) + x * static_cast<float>(r.w), static_cast<float>(r.y) + y * static_cast<float>(r.h)}; };
+  s.d.drag(at(0.4f, 0.35f), at(0.8f, 0.62f), 6, mod::kShift);
+  s.w->readout().setVisible(false);  // (its card lies over it)
+  s.ctx.setStartMarker(7 * kBar);    // (drawing it put the marker at its beginning, and what lies after now is not seen from the front)
+  compare(s, "a highlight");
+  s.turn().setMotion(nullptr);
+}
+
 // ---- pictures and costs -----------------------------------------------------------------------------------------------------------
 
 TEST_CASE("visualizer turn pictures" * doctest::test_suite("slow")) {
@@ -1596,6 +1659,12 @@ TEST_CASE("visualizer turn costs on the GPU (perf)" * doctest::test_suite("perf"
       measure("3D, at rest", hz, false, nothing);
       v.to("front");
       measure("Front, playing", hz, true, nothing);
+      s.d.down(m);
+      s.d.move({m.x + 15.0f, m.y});
+      measure("held 6 degrees beside Front, playing", hz, true, nothing);
+      s.d.move(m);
+      s.d.up(m);
+      v.to("front");
       (void)v.run(0.8);
       if (hz > 0.0) MESSAGE("video memory in Front " << v.megabytes() << " MB");
       v.to("flat");

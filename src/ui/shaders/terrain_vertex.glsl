@@ -47,6 +47,15 @@ void marksAt(vec3 s, float row, out float lit, out vec4 coat) {
   }
 }
 vec4 lookOf(int row) { return rows[2 * int(u.pic2.w) + row]; }
+// The rule nearest to a row of the picture: of a triangle, which spans about one row, the only one that can be seen on it.
+float nearestRule(float row) {
+  float best = -1e6;
+  for (int k = 0; k < 16; ++k) {
+    float r = u.rules[k / 4][k % 4];
+    if (r >= 0.0 && abs(r - row) < abs(best - row)) best = r;
+  }
+  return best;
+}
 
 float levelAt(vec3 s, int i) {
   float db = texelFetch(levels, ivec2(i, int(s.x + 0.5)), 0).r;

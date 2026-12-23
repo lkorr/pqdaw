@@ -23,7 +23,10 @@
 //   has a FRONT row, the last one or one in the middle: its wall and the curves that stand in it are drawn there, and what lies
 //   before it over them;
 //   places its columns by the picture's rows, evenly or along the EQ display's frequency axis or in between (`bend`);
-//   carries frequency rules and bar lines on its surface, a lit patch, and coats of colour (marks beside each slot's levels).
+//   carries frequency rules and bar lines on its surface, a lit patch, and coats of colour (marks beside each slot's levels);
+//   writes no depth (nothing asks for it);
+//   seen straight from the front, where its strips lie over each other by the dozen, is drawn into its own texture with one sample a
+//   pixel, its edges smoothed by the shader (terrain_front.vert): the same picture for a third of the GPU's time.
 //
 // Terrain is the face's handle: it owns the textures through the TexturePool and renders only when something changed
 // (new levels, another palette, rows, view or line): an unchanged frame records nothing. UI thread only.

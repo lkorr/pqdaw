@@ -20,10 +20,14 @@ layout(set = 0, binding = 2, std140) uniform View {
   vec4 pic2;        // how dark outside the lit patch, the rules' alpha, the bar lines', how many rows the terrain has
   vec4 ground;      // under it; w: 1 when there is a picture
   vec4 rules[4];    // the picture's rows with a rule (< 0: none)
-  vec4 pic3;        // how much a coated part takes on its colour
+  vec4 pic3;        // how much a coated part takes on its colour; 1 / its rows, 1 / (its lines + 2)
   vec4 tints[8];    // the coats' colours
 } u;
 bool pictured() { return u.ground.w != 0.0; }
+// VS.10: how strong a point of a pictured strip is by its level: low parts are see-through; and how much is taken off that (hundreds
+// of rows less than 3 of 255 strong: their rounding would add up to a tint).
+float seen(float level) { return mix(1.0, smoothstep(0.1, 0.9, level), u.level.y); }
+float taken() { return 0.012 * u.level.y; }
 
 layout(push_constant) uniform Push {
   int mode;  // surface: 0 strips with side walls, 1 the end face of row `row`; curves: 0 a row's, 1 those of the front wall, 2 what lies under them

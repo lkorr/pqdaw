@@ -1325,6 +1325,11 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   given per row (`TerrainRowLook`: column, rise, alpha, bar); a slot is then heights of 0 … 1 per row of the picture, resampled in
   the vertex shader (its frequency axis may bend towards the EQ's), and marks in its last cells (`terrainMark`:
   lit or not, a coat of colour); `TerrainCurve`s stand in the front row's wall, with a fill down to the floor or to another slot. Without a picture nothing of that runs: the Waterfall's shaders take the paths they always took.
+  Straight from the front (T moves nothing on the screen, no light, no bar lines: `fromFront`, renderer_terrain.cpp) some thirty
+  see-through strips lie over every pixel, and blending them into four samples each was nearly all the GPU did (7.6 ms at 2560 × 1440,
+  16 sources; now 2.4). Such a pass draws into the terrain's own texture, one sample a pixel, without the shared target; each strip
+  is grown by a pixel and works out how much of a pixel it covers (terrain_front.*), and leaves out what is less than half a step of 255.
+  Any other pose is multisampled as before: a few degrees beside Front costs 5–6 ms. A picture's terrain writes no depth.
 - **Scrolling displays** (VS.0, `pq/dsp/scroll_servo.h`, `src/views/src/meta/scroll.h`): the Spectrogram, the Waterfall and
   the Stereo Spectrogram draw their stream at `ScrollPosition::pos()` (samples), a `dsp::ScrollServo` stepped by the
   displayed frame's time (`dsp::FrameClock`: whole refreshes, `UiTree::refreshPeriod`): the audio's own rate a small margin
