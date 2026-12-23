@@ -343,6 +343,7 @@ TEST_CASE("AF.2 understudy: the urgent fade keeps the level of what is not alike
   }
   MESSAGE("level through the wake: " << lo << " .. " << hi << " dBFS");
   CHECK(hi - lo < 0.3f);
+  CHECK(r.program->dropUnderstudy(r.unitA()).ok());  // (an urgent wake ends as a calm one)
   CHECK(maxStep(r.out, from) < 1.3f * 0.5f * std::pow(2.0f * 3.14159265f * 220.0f / 48000.0f, 2.0f));
 }
 

@@ -442,7 +442,7 @@ inline constexpr double kSleepAgreePower = 1e-6;       // -60 dB
 inline constexpr double kSleepFloorPower = 1e-11;      // -110 dBFS: a difference this small agrees whatever the level
 inline constexpr double kSleepQuietPower = 1e-8;       // -80 dBFS: below, a window says nothing about a sound
 inline constexpr uint32_t kSleepSoundingWindows = 10;  // before falling asleep
-inline constexpr uint32_t kSleepCalmWindows = 2;       // before a calm wake (silence agrees too)
+inline constexpr uint32_t kSleepCalmWindows = 2;       // before a calm wake, at least (silence agrees too)
 inline constexpr double kSleepFadeSeconds = 0.02;
 inline constexpr double kSleepWarmSeconds = 0.05;
 inline constexpr double kSleepUrgentSeconds = 0.3;
@@ -546,7 +546,9 @@ public:
   // asked for nothing else (else Overflow: retry); the image and what it holds are freed.
   Status setUnderstudy(uint32_t unit, UnitImage image);
   Status dropUnderstudy(uint32_t unit);
-  bool askSleep(uint32_t unit, SleepWant want);  // false: no understudy
+  // False: no understudy. `calmWindows`: how long both sides must agree in a row before a calm wake is heard; as long as
+  // the unit remembers (between two echoes of a delay they agree although the live side still lacks the next one).
+  bool askSleep(uint32_t unit, SleepWant want, uint32_t calmWindows = kSleepCalmWindows);
   SleepInfo sleepInfo(uint32_t unit) const;
   // Once Asleep, before it can wake: clears the live side's state (O(its bytes): milliseconds). True: it is cleared.
   bool clearSleeper(uint32_t unit);

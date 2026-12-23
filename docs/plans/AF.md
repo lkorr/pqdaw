@@ -95,6 +95,7 @@ another history; the two free phases differed by 0 and -13 dB.
   render, and a live side started from nothing lacks the tails of what sounded before. So the live side runs hidden until it
   agrees with the render, and only then ~20 ms go over:
   - calm (selecting, opening a clip, devices or circuit, a display that begins to read): waits for the agreement, up to 10 s.
+    It must last as long as the track remembers (1 to 4 s): between two echoes both sides agree although one is still missing.
     From the moment the live side runs hidden, the track's displays read IT, so nothing on screen stands still.
   - urgent (an edit, unmuting a track that is not eligible, leaving the loop the render was made for): ~50 ms hidden, then a
     fade of ~300 ms, or of 20 ms if they agree already. An edit during a calm wait makes it urgent.
@@ -103,6 +104,9 @@ another history; the two free phases differed by 0 and -13 dB.
 - The urgent fade must not dip. What both sides share is coherent (equal gain keeps it level), a held note whose oscillators
   stand at other phases is not (equal gain loses 3 dB in the middle). The two were measured while the live side ran hidden, so
   the law follows their correlation r: gains (1-g) and g, divided by sqrt((1-g)^2 + g^2 + 2 r g (1-g)).
+- What an urgent wake costs in sound (song 12-16_17-10-24, a delay network that rings for 10 s): the fade itself is level, but
+  the echoes of what was played before the edit are missing: about 6 dB below the live track 1 to 2 s after it, 1 dB from 4 s
+  on, the same to -47 dB after 8 to 12 s, to -98 dB after 12 to 16 s. Selecting the track first (calm) shortens that.
 - Many at once (tempo change, undo, loop change): no render runs meanwhile; the edited track goes first, calm ones wait their
   turn when the audio thread would run over.
 

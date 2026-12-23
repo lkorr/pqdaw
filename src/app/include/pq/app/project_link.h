@@ -867,6 +867,27 @@ public:
   std::vector<std::string> awakeDetails(doc::TrackId track);
   // The tracks whose inside a view shows beyond the selected one (the open circuit's bands): appended by `f`.
   void setInsideShown(std::function<void(std::vector<doc::TrackId>&)> f) { insideShown_ = std::move(f); }
+  // ---- AF.2 (project_link_sleep.cpp; docs/plans/AF.md): tracks that sleep, playing a render of themselves --------------
+  // A state of the link: no undo step, nothing saved. UI thread. Nothing sleeps unless asked; needs LinkConfig::freeze.
+  // requestSleep: false when the track must stay live (`why` says it). It is rendered, then sleeps while the transport
+  // runs inside what was rendered and both sides agree; `asked` stays set until something touches the track, which uses the
+  // request up (AF.3 asks again). requestWake: `urgent` false waits for the live side to agree with the render (10 s).
+  enum class TrackSleepState : uint8_t { Live, Rendering, Ready /* rendered; it plays live */, Asleep, Waking };
+  struct TrackSleep {
+    TrackSleepState state = TrackSleepState::Live;
+    bool asked = false;
+    std::string why;            // it was refused, or what woke it
+    float progress = 0.0f;      // Rendering
+    float differenceDb = 0.0f;  // the last sounding 50 ms both sides ran: difference / level
+    SleepRenderStats stats;
+    bool cached = false;        // the render was found, not made
+    double renderSeconds = 0.0, buildMs = 0.0, clearMs = 0.0;  // what falling asleep cost in the background
+    uint64_t frames = 0;        // of the render
+    uint32_t channels = 0;
+  };
+  bool requestSleep(doc::TrackId track);
+  void requestWake(doc::TrackId track, bool urgent);
+  TrackSleep trackSleep(doc::TrackId track) const;
   // The wires as the last lowering placed them (doc::wireStates; UI thread, after a structural change).
   std::span<const doc::WireState> wireStates() const noexcept { return wireStates_; }
   // WI.2 (docs/plans/RB.md D1, ARCHITECTURE "Cut wires"): why wire `w` is cut from the compile — the type error the
@@ -1197,6 +1218,50 @@ private:
     void operator()(CostState* s) const noexcept;
   };
   static CostState* newCostState();
+  // AF.2 (project_link_sleep.cpp)
+  struct Sleeper;
+  struct SleepState;
+  struct SleepStateDeleter {
+    void operator()(SleepState* s) const noexcept;
+  };
+  static SleepState* newSleepState();
+  std::unique_ptr<SleepState, SleepStateDeleter> sleep_{newSleepState()};  // UI thread
+  struct FrozenPub;
+  struct SleepJob {   // for the compile path: build the understudy, or clear the live side
+    bool build = false;
+    uint32_t track = 0;
+    uint64_t serial = 0;
+    uint32_t slot = 0;
+    bool mono = false;
+  };
+  struct SleepAnswer {
+    uint32_t track = 0;
+    uint64_t serial = 0;
+    bool built = false;
+    std::string error;
+    const graph::Schedule* of = nullptr;
+    double ms = 0.0;
+    bool delays = false;  // its circuit holds a second or more of sound (a delay line)
+  };
+  std::vector<SleepJob> sleepJobs_;        // mutex_
+  std::vector<SleepAnswer> sleepAnswers_;  // mutex_
+  doc::Snapshot loweredFrom_;              // compileMutex_: what lowered_ was made of
+  void pumpSleep();                                  // UI thread: playhead()
+  void sleepOnChange();                              // before a document change is applied
+  void sleepOnTransport(const engine::TransportCommand& c);  // before it is posted
+  void wakeSleeper(Sleeper& s, bool urgent, std::string why);
+  void leaveSleep(Sleeper& s, bool urgent);
+  void giveSleeper(Sleeper& s);
+  void clearSleepers();
+  void dropSleepers() noexcept;                      // the destructor's
+  bool calmTurn(const Sleeper& s) const;
+  uint32_t sleepUnit(doc::TrackId track) const;      // in the running layout
+  void sleepSlots(const std::function<void(const FrozenPub&, Ticks from, Ticks to)>& add);  // publishAudio
+  void postSleepJob(const SleepJob& j);
+  void runSleepJob(const SleepJob& j);               // compile path
+  std::string buildUnderstudy(const SleepJob& j, SleepAnswer& a);
+  void clearLiveSide(doc::TrackId track);
+  bool sleepDelayed(uint32_t unit) const;
   struct AwakeState;  // AF.1 (project_link_awake.cpp)
   struct AwakeStateDeleter {
     void operator()(AwakeState* s) const noexcept;
@@ -1600,6 +1665,7 @@ private:
   // FZ.2 ("Frozen tracks" in the file comment). Declared after everything its notify reaches; destroyed first.
   std::unique_ptr<FreezeService> freeze_;
   static constexpr uint32_t kFrozenSlotKey = 0x80000000u;  // trackSlots_ key of track id t's render: t | this
+  static constexpr uint32_t kSleepSlotKey = 0x40000000u;   // AF.2: ... of its sleep render: t | both
   std::unordered_map<uint32_t, uint32_t> frozenReady_;    // track id → slot | kFrozenMonoBit: frozenSlotOf (mutex_)
   std::atomic<uint64_t> frozenReadyGen_{0};               // FZ.3: bumps with every change of frozenReady_
   static constexpr uint32_t kFrozenMonoBit = 0x40000000u;  // the render has one channel (LowerOptions::frozenMono)

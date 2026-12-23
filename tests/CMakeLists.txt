@@ -162,6 +162,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_mod_all.cpp  # TX.mod-all: a wire into any param makes it live at audio rate (repro, the sweep over every device)
     app/test_module_presets.cpp  # GU.4: the Phase Accumulator / VCA presets render as the meta modules they replace; load conversion
     app/test_export.cpp  # EX.1: the export core (== --render, stems sum to the master, solo passes, loop, PDC, tail, cancel, dither)
+    app/test_track_sleep.cpp  # AF.2: tracks that play their render, against a link where none does
     app/test_track_awake.cpp  # AF.1: why a track must stay live, both answers per reason; slow: the survey of the user's projects
     app/test_freeze.cpp  # FZ.2: frozen tracks through the link (master null vs live, one clip player, tempo re-render, cache reuse, the key)
     app/test_render_edits.cpp  # FZ.4: Flatten / Bounce to New Track / Consolidate audio through the service (nulls, one undo step, stale, save / load)

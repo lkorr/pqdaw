@@ -112,8 +112,9 @@ Status ProjectProgram::dropUnderstudy(uint32_t unit) {
   Unit& U = *units_[unit];
   Understudy* us = U.understudy.load(std::memory_order_relaxed);
   if (us == nullptr) return Ok{};
+  const auto want = static_cast<SleepWant>(us->want.load(std::memory_order_acquire));
   if (us->pubPhase.load(std::memory_order_acquire) != static_cast<uint8_t>(SleepPhase::Live) ||
-      us->want.load(std::memory_order_acquire) != static_cast<uint8_t>(SleepWant::Live))
+      want == SleepWant::Sleep || want == SleepWant::SleepUnheard)
     return projectError(ErrorCode::Overflow, "unit '" + U.cfg.name + "': its understudy still plays");
   U.understudy.store(nullptr, std::memory_order_release);
   understudies_.fetch_sub(1, std::memory_order_acq_rel);
@@ -122,11 +123,12 @@ Status ProjectProgram::dropUnderstudy(uint32_t unit) {
   return Ok{};
 }
 
-bool ProjectProgram::askSleep(uint32_t unit, SleepWant want) {
+bool ProjectProgram::askSleep(uint32_t unit, SleepWant want, uint32_t calmWindows) {
   std::lock_guard lock(mutex_);
   if (unit >= units_.size()) return false;
   Understudy* us = units_[unit]->understudy.load(std::memory_order_relaxed);
   if (us == nullptr) return false;
+  us->calmWindows.store(std::max(calmWindows, kSleepCalmWindows), std::memory_order_relaxed);
   us->want.store(static_cast<uint8_t>(want), std::memory_order_release);
   return true;
 }
@@ -322,7 +324,7 @@ bool ProjectProgram::runUnderstudy(Unit& U, const Slot& s, Understudy& us, uint3
     if (ready && !swapping && (want == SleepWant::Sleep || want == SleepWant::SleepUnheard))
       us.fade(SleepPhase::FallingAsleep, frames_(kSleepFadeSeconds), 1.0f);
   } else if (us.phase == SleepPhase::Hidden) {
-    const bool agrees = us.agreed >= kSleepCalmWindows;
+    const bool agrees = us.agreed >= us.calmWindows.load(std::memory_order_relaxed);
     if (want == SleepWant::Urgent ? us.ran >= frames_(kSleepWarmSeconds) && us.windows != 0 : agrees)
       us.fade(SleepPhase::Waking, frames_(us.agreed != 0 ? kSleepFadeSeconds : kSleepUrgentSeconds), us.agreed != 0 ? 1.0f : us.lastRho);
   }

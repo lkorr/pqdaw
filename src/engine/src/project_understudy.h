@@ -22,6 +22,7 @@ struct ProjectProgram::Understudy {
   uint64_t graphSeq = 0;                          // the first graph that lets the unit read what it reads
   // Asked by any thread, read by the block's preamble.
   std::atomic<uint8_t> want{static_cast<uint8_t>(SleepWant::Live)};
+  std::atomic<uint32_t> calmWindows{kSleepCalmWindows};  // agreement a calm wake waits for
   // Who may touch the live side's image, voices and notes while it does not run: the audio thread (Rough: as they were
   // left; Clean: cleared) or clearSleeper (Clearing); Held: the audio thread, installing an image.
   enum : uint8_t { Rough, Clean, Clearing, Held };

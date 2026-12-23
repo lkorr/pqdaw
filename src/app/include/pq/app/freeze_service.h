@@ -177,6 +177,22 @@ struct OwnRender {
 // The render core (see the file comment). Any thread but the audio thread; blocks for the compile and the render.
 Result<OwnRender> renderTrackOwn(const OwnRenderRequest& rq);
 
+// AF.2 (docs/plans/AF.md): the render a sleeping track plays. It stands in for the live track at any moment, so it is the
+// own bus untrimmed (its latency stays in it: file frame k = what the bus holds at song sample k, or `from` + k), and
+// without a range [from, to) it is the whole song and its tail. With one it is one lap of that loop, rendered until two
+// laps that follow each other agree below kSleepAgreeDb in every 50 ms. Error (no file) if none do within kSleepLapSeconds of
+// laps or kSleepLapsMin laps, whichever is longer. `unheard` (a muted track, only its meters move): lap 2 as it is. The laps go through two temporary files, not through memory.
+inline constexpr double kSleepAgreeDb = -60.0;
+inline constexpr uint32_t kSleepLapsMin = 8;
+inline constexpr double kSleepLapSeconds = 120.0;
+struct SleepRenderStats {
+  uint32_t laps = 0;           // rendered (loop)
+  double differenceDb = -300;  // the last two laps' worst 50 ms (loop)
+  double seconds = 0.0;        // song seconds rendered
+};
+Result<OwnRender> renderTrackAsHeard(const OwnRenderRequest& rq, bool loop, bool unheard = false,
+                                     SleepRenderStats* stats = nullptr, const std::atomic<bool>* hold = nullptr);
+
 // What the track header shows (FZ.3) and the link reports.
 enum class FreezeState : uint8_t {
   None,       // not frozen (or not an active MIDI / audio track)
@@ -235,6 +251,31 @@ public:
   // UI thread: the sample rate changed (every render is stale; the next sync queues the jobs).
   void setRate(double rate);
 
+  // AF.2 (UI thread): sleeping tracks' renders (renderTrackAsHeard), beside the frozen tracks' and never touching them:
+  // the same thread (one render at a time, frozen tracks first), folder and key (which also names the range), their own
+  // `<track>-sleep.json`. `document`: freezeDocument's. A new request for a track replaces its last.
+  struct SleepRequest {
+    doc::TrackId track;
+    doc::Snapshot document;
+    bool loop = false, unheard = false;
+    Ticks from = 0, to = 0;  // loop
+    std::string cacheDir, projectDir;
+  };
+  struct SleepResult {
+    Render file;             // ok
+    bool ok = false;
+    bool cached = false;     // found, not rendered
+    std::string error;
+    SleepRenderStats stats;
+    double renderSeconds = 0.0;
+  };
+  void requestSleepRender(SleepRequest rq);
+  void dropSleepRender(doc::TrackId track);  // cancels it and lets its file go (it stays in the cache)
+  std::vector<SleepResult> takeSleepResults();
+  float sleepProgress(doc::TrackId track) const;   // 0 … 1; 0: none runs
+  // While held, no sleep render goes on (tracks are waking: the CPU is theirs). Any thread.
+  void holdSleepRenders(bool on);
+
   bool empty() const;                                  // no frozen track (any thread)
   std::vector<Render> renders() const;                 // UI thread: the files to publish
   FreezeStatus status(doc::TrackId track) const;       // any thread
@@ -265,6 +306,11 @@ private:
     bool captured = false;      // ... taken, or being taken
     bool again = false;         // a plugin's state changed since: plan again when this job has ended
     bool planned = false;       // planned, nothing to reuse: it renders next
+    bool sleep = false, loop = false, unheard = false;  // AF.2: a sleeping track's
+    Ticks from = 0, to = 0;                      // ... its loop
+    bool cached = false;
+    SleepRenderStats sleepStats;
+    double renderSeconds = 0.0;
     std::atomic<bool> cancel{false};
     std::atomic<float> progress{0.0f};
     // Result (service thread -> takeResults).
@@ -295,6 +341,7 @@ private:
   void planJob(const std::shared_ptr<Job>& job);    // service thread, mutex_ not held
   void renderJob(const std::shared_ptr<Job>& job);  // service thread, mutex_ not held
   void finish(const std::shared_ptr<Job>& job);     // mutex_ held: the job ends (to results_)
+  void deliver(const std::shared_ptr<Job>& job);    // mutex_ held: its result, to who asked for it
   void sweep(const std::filesystem::path& dir);     // service thread, mutex_ not held (M5)
   void bump() noexcept { gen_.fetch_add(1, std::memory_order_acq_rel); }
 
@@ -305,6 +352,13 @@ private:
   std::deque<std::shared_ptr<Job>> jobs_;
   std::shared_ptr<Job> running_;
   std::vector<std::shared_ptr<Job>> results_;
+  struct SleepEntry {
+    std::shared_ptr<Job> job;  // queued, running or waiting to be taken
+    std::string path;          // the file it plays
+  };
+  std::map<uint32_t, SleepEntry> sleeps_;               // AF.2, by track id (under mutex_)
+  std::vector<std::shared_ptr<Job>> sleepResults_;
+  std::atomic<bool> holdSleep_{false};
   std::vector<std::string> superseded_;
   Stats stats_;
   uint32_t nextClip_ = 0x80000000u;  // render clip ids: above every document id

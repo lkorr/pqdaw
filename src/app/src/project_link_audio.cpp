@@ -934,13 +934,14 @@ void ProjectLink::publishAudio(const doc::Project& p, bool force) {
       });
     }
     const TempoMap& tempo = p.timeline->tempoMap;
-    auto add = [&](const FrozenPub& f) {
+    auto add = [&](const FrozenPub& f, Ticks from = 0, Ticks to = 0) {  // (AF.2: file frame 0 at `from`)
       if (f.ref == nullptr) return;
       engine::AudioClipDesc c;
       c.id = f.render.clipId;
       c.sample = static_cast<uint32_t>(samples.size());
-      c.start = 0;
-      c.length = std::max<Ticks>(1, tempo.firstTickAtOrAfterSample(static_cast<SampleTime>(f.render.frames), cfg_.sampleRate));
+      c.start = from;
+      c.length = to > from ? to - from
+                           : std::max<Ticks>(1, tempo.firstTickAtOrAfterSample(static_cast<SampleTime>(f.render.frames), cfg_.sampleRate));
       c.warp = pq::dsp::AudioWarp::Off;
       c.speed = static_cast<double>(f.render.rate);
       c.declick = false;  // song sample k is file frame k
@@ -958,6 +959,7 @@ void ProjectLink::publishAudio(const doc::Project& p, bool force) {
       if (f.ref != nullptr && f.render.current) ready.emplace(id, f.slot | (f.render.channels == 1 ? kFrozenMonoBit : 0u));
     }
     for (const FrozenPub& r : retiring_) add(r);
+    sleepSlots(add);  // AF.2
   }
   ownClips();
   // GR.13: a groove edit that leaves every clip's warp as it was (another track's, a node between two anchors that

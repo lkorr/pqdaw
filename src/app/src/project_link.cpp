@@ -620,6 +620,7 @@ Status ProjectLink::setEngine(double rate, uint32_t blockFrames) {
     return linkError(ErrorCode::InvalidArgument, "engine block out of range");
   if (rate == cfg_.sampleRate && blockFrames == cfg_.blockFrames) return Ok{};
   flush();  // no structural compile pending or running (and none can start: only this thread queues them)
+  clearSleepers();  // AF.2: their understudies are the old engine's
   const views::PlayheadSnapshot ph = playhead();
   if (recording_ && recording_->active()) finishRecording();  // T6.7: the session ends with the old engine
   const double oldRate = cfg_.sampleRate;
@@ -701,6 +702,7 @@ Status ProjectLink::setEngine(double rate, uint32_t blockFrames) {
 ProjectLink::~ProjectLink() {
   tapActivity_->setHook(nullptr, nullptr);  // BR22.F (a display may hold a tap past the link)
   detach();
+  dropSleepers();   // AF.2: their samples go before the pool
   freeze_.reset();  // FZ.2: renders cancelled, its thread joined (it posts to the UI thread only)
   {
     std::lock_guard lock(mutex_);
@@ -1584,6 +1586,8 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
   if (reset) pendingTakes_.clear();  // BR22.M: the old document's (their files stay)
   current_ = next;
   const doc::Project& p = *current_;
+  if (reset) clearSleepers();  // AF.2
+  else sleepOnChange();        // ... a sleeping track wakes before it hears the edit
   // SW-B-15: a Meta edit of a plugin device (its pitch out, apply.cpp SetDeviceSetting) syncs the pool too.
   const bool pluginMeta = !structural && c.has(doc::kChangeMeta) &&
                           std::any_of(c.devices.begin(), c.devices.end(), [&](doc::DeviceId id) {
@@ -1879,6 +1883,13 @@ void ProjectLink::workerMain() {
   // them a fade later: T3.17-fix1, M3 review L13), and retries deferred publishes while there are any.
   uint32_t collects = 0;
   for (;;) {
+    if (!pending_ && !quit_ && !sleepJobs_.empty()) {  // AF.2
+      const std::vector<SleepJob> jobs = std::exchange(sleepJobs_, {});
+      lock.unlock();
+      for (const SleepJob& j : jobs) runSleepJob(j);
+      lock.lock();
+      continue;
+    }
     const bool deferred = anyDeferred_.load(std::memory_order_acquire);
     if (!pending_ && !quit_ && (deferred || collects > 0)) {
       cv_.wait_for(lock, std::chrono::milliseconds(deferred ? 20 : 100));
@@ -1898,7 +1909,7 @@ void ProjectLink::workerMain() {
       }
     }
     // M4 review M1: a parked JIT image (or a held topology whose image arrived) wakes the worker too.
-    cv_.wait(lock, [&] { return quit_ || pending_ || anyDeferred_.load(std::memory_order_acquire); });
+    cv_.wait(lock, [&] { return quit_ || pending_ || anyDeferred_.load(std::memory_order_acquire) || !sleepJobs_.empty(); });
     if (quit_) return;
     if (!pending_) continue;  // deferred work only: the branch above publishes it
     // Debounce: compile once nothing structural happened for debounceMs (flush() skips the wait). SW.J5: an edit after
@@ -3048,6 +3059,7 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
   if (compiledUnits > 0) ++stats_.compiles;
   stats_.unitCompiles += compiledUnits;
   lowered_ = shared;
+  loweredFrom_ = s;
   endJob.ok = true;
   continueNone_ = false;
   compileWorked();
@@ -3337,6 +3349,7 @@ JitStats ProjectLink::jitStats() const {
 // ---- Transport (UI thread) --------------------------------------------------------------------------------------
 
 void ProjectLink::postTransport(const engine::TransportCommand& c) {
+  sleepOnTransport(c);  // AF.2
   engine::TransportReport r;
   while (engine_->timeline().poll(r)) report_ = r;  // older reports describe the state before this command
   if (engine_->post(c)) ++commandsPosted_;
@@ -3410,6 +3423,7 @@ views::PlayheadSnapshot ProjectLink::playhead() {
   takeLatencyShifts();  // T6.2
   pollRecording();      // T6.7: notes, punch-out, the end of a session (its commit)
   followLiveClips();    // KB.2: the playhead crossed into another clip (two comparisons while it stays)
+  pumpSleep();          // AF.2 (one test while no track was asked to sleep)
   views::PlayheadSnapshot s;
   if (report_.commands >= commandsPosted_) {
     s.playing = report_.playing || report_.countingIn;  // T6.6: a count-in is the transport running
