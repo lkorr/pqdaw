@@ -210,11 +210,12 @@ Source, READ ONLY: `C:\Users\Luke\Desktop\programming\pq meter` (uncommitted: `g
 ## VS.12 👁 Summed view: one spectrogram, coloured by who is in it (user, 2026-12-22)
 - A switch Separate | Summed for what is shown, in Flat, 3D and Front. Separate stays exactly as it is and is the default.
 - Summed is always analysed from the real signal, never added up from the tracks' levels: two tracks that cancel each other show nothing,
-  two close partials beat. Three positions (user, 2026-12-22):
-  - Before (default): the sum as it enters the group's / master's chain: only members' sound, exact shares, the same sound as Separate.
-  - After: what leaves the chain, as heard; what no member explains gets a neutral colour.
-  - Added: what the processing put in: After minus the best-fitting copy of Before, gain fitted per band over time, so that a gain, EQ or
-    slow compression vanish and reverb, delay, distortion remain ("auto normalize"). Latency taken out exactly.
+  two close partials beat.
+- Second switch, for Separate and Summed alike (user, 2026-12-22): Before | After the processing of the group / master. After = Σ stems · G +
+  Added. G: the gain that fits Before to After best (fast over all, slow and smooth per band; dual-channel FFT method on the spectra that
+  are there already). Separate + After: every stem times G, so that a low-pass on the group is seen on each stem. Before is the default.
+- Added: what no gain explains (reverb, delay, saturation): one more source in the list of names with a neutral colour, only in After; a
+  click shows it alone. A gain, an EQ or slow compression do not appear in it ("auto normalize"). Latency taken out exactly.
 - Its colour in every cell is a blend of the tracks' colours by their share there, smooth over frequency and time; blends stay clean (no
   mud: one that dominates keeps its own colour). If it is cheap: shares with phase, Re(Xi · conj X) / |X|², so that the colour moves with
   the beating too; else shares by power.
