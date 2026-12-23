@@ -31,6 +31,7 @@
 //   channel(x, i) → x for a mono x;  channel(pack(…), literal i) → the pack input holding channel i, if it is mono
 //   voice_*(x) → x for a global x (the registry: "a global x passes through unchanged")
 //   f(…, select(c, a, b), …) → select(c, f(…, a, …), f(…, b, …)) when the copies are below f's rate (sinkSelect)
+//   f(…, pack(x, x), …) → pack(y, y), y = f(…, x, …)   (equalChannels)
 //   gain(x, c, t, start: 1) → x · c;  gain_add(acc, x, c, t, start: 1) → muladd(x, c, acc) (acc for c = 0) for a
 //                           literal c: a gain that starts at a target that never moves is that multiply
 //                           (T4.x-fix-dsp: device mixes whose coefficients a structural constant fixes)
@@ -816,6 +817,7 @@ private:
     if (fold(n)) return;
     if (simplify(n)) return;
     if (opt_.sinkSelects && sinkSelect(n)) return;
+    if (equalChannels(n)) return;
     if (nodes_[n].nOut > 0 && !cyclic_[n]) facts_[out(n)] = atomFacts(n);
     cse(n);
   }
@@ -1239,6 +1241,58 @@ private:
       return true;
     }
     return false;
+  }
+
+  // ---- equal channels ---------------------------------------------------------------------------------------------
+  //
+  // f(…, pack(x, x), …) → pack(y, y) with y = f(…, x, …), every other input mono or such a pack too: the scheduler runs
+  // one op per channel, so equal channels would be worked out once each. The value keeps its width (the new pack), so
+  // whatever reads it is unchanged, and the next element-wise reader follows in the next sweep. Exact: f is pure and
+  // stateless (a `curve` reads its slot's data, the same for every channel).
+
+  // The mono value every channel of `d` is, or kNone: `d` itself when mono or the one value a pack repeats.
+  uint32_t oneChannel(uint32_t d) {
+    if (outT_[d].width == kWidthMono) return d;
+    const uint32_t s = owner(d);
+    const WNode& w = nodes_[s];
+    if (w.kind != NodeKind::Atom || w.atom != a_.pack || w.nIn == 0) return kNone;
+    const uint32_t x = in(s, 0);
+    if (x == kNone || outT_[x].width != kWidthMono) return kNone;
+    for (uint32_t i = 1; i < w.nIn; ++i)
+      if (in(s, i) != x) return kNone;
+    return x;
+  }
+
+  bool equalChannels(uint32_t n) {
+    const WNode& w = nodes_[n];
+    if (cyclic_[n] || w.nOut != 1 || w.nIn == 0) return false;
+    const PortType ot = outT_[out(n)];
+    if (ot.width == kWidthMono || ot.width == kWidthInfer || ot.kind != Kind::Real) return false;
+    const KernelMapping& km = kernelMapping(w.atom);
+    if (km.lowering != Lowering::Kernel) return false;
+    const dsp::KernelInfo& ki = dsp::kernelInfo(km.kernel);
+    const bool curve = ki.resource == dsp::Resource::Curve;
+    if ((ki.resource != dsp::Resource::None && !curve) || ki.stateSize != 0) return false;
+    for (const ArgMap& am : km.args)
+      if (am.use != ArgUse::Input && !(curve && am.use == ArgUse::Resource)) return false;
+    std::vector<uint32_t> ins(w.nIn, kNone);
+    for (uint32_t i = 0; i < w.nIn; ++i)
+      if (const uint32_t d = in(n, i); d != kNone && (ins[i] = oneChannel(d)) == kNone) return false;
+    // (Value copies: addNode grows the arrays.)
+    const AtomId atom = w.atom;
+    const uint64_t key = w.key;
+    const NodeOrigin origin = w.origin;
+    PortType mono = ot;
+    mono.width = kWidthMono;
+    const auto first = static_cast<uint32_t>(nodes_.size());
+    const uint32_t y = out(addNode(NodeKind::Atom, atom, ins, 1, mono, hashMix(key, 0xE9C0), origin));
+    ins.assign(ot.width, y);
+    if (!replaceNode(n, out(addNode(NodeKind::Atom, a_.pack, ins, 1, ot, hashMix(key, 0xE9C1), origin)))) {
+      for (uint32_t m = first; m < nodes_.size(); ++m) nodes_[m].alive = false;  // (never expected: the type is n's)
+      return false;
+    }
+    ++st_.sunk;
+    return true;
   }
 
   uint16_t cseRegion(uint32_t n) const {

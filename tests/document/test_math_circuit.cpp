@@ -38,6 +38,7 @@
 #include "pq/document/modules_math.h"
 #include "pq/document/lower.h"
 #include "pq/document/math_expr.h"
+#include "pq/document/math_plot.h"
 #include "pq/document/model.h"
 #include "pq/document/panel.h"
 #include "pq/document/serialize.h"
@@ -1544,7 +1545,7 @@ TEST_CASE("MX.16 programs printed from a circuit made by hand (bug 2026-12-08_20
   CHECK(d.text(h) == "D = 1 - B * B\nA * D + sin(C)");
 }
 
-TEST_CASE("MX.16 programs: a feed-forward program plots as its one expression; lines that read each other delayed (the "
+TEST_CASE("MX.16 programs: a feed-forward program's plot has its lines; lines that read each other delayed (the "
           "trapezoidal SVF: a loop across lines) lower and print back") {
   Doc d;
   IdSource& ids = d.store.ids();
@@ -1552,7 +1553,7 @@ TEST_CASE("MX.16 programs: a feed-forward program plots as its one expression; l
   CHECK(d.text(g) == "g = A * 2\ng + B[-1]");  // (BR21.C: names as typed)
   REQUIRE(hasElement(d.dev(g), kMathPlotKind));
   for (const PanelElement& e : d.dev(g).panel->elements)
-    if (e.kind == kMathPlotKind) CHECK(e.text("equation", "") == "A * 2 + B[-1]");
+    if (e.kind == kMathPlotKind) CHECK(e.text("equation", "") == "g = A * 2\ng + B[-1]");  // (the plot flattens it itself)
   const std::string svf =
       "G = tan(3.141592653589793 * A / sr)\n"
       "K = 1 / Q\n"
@@ -1897,4 +1898,46 @@ TEST_CASE("MX.24 a single operation opened (setMathOpen): the full face with its
   CHECK_FALSE(mathPanelCompact(*d.dev(inner).panel));
   CHECK(d.text(g) == "A * (1 - B)");
   (void)d.lowered();
+}
+
+// document-13: the face wrote the program out as one expression (k reads per line over n lines: k^n), which hung the app.
+TEST_CASE("MX.16 programs: lines that read earlier ones several times make their panel at once, their text as typed; a "
+          "circuit whose equation would be too long to write says so") {
+  Doc d;
+  std::string text = "l1 = A * A + A / 3";
+  for (int i = 2; i <= 12; ++i) {
+    const std::string p = "l" + std::to_string(i - 1);
+    text += "\nl" + std::to_string(i) + " = " + p + " * " + p + " + " + p + " / 3";
+  }
+  text += "\nl12 * 0.5";
+  const DeviceId g = d.module(text);
+  CHECK(d.text(g) == text);
+  size_t size = 0;
+  for (const PanelElement& e : d.dev(g).panel->elements) {
+    size += e.text("equation", "").size() + e.text(kMathEquationField, "").size();
+    if (e.kind == kMathPlotKind) CHECK(e.text("equation", "") == text);
+  }
+  CHECK(size < 4 * text.size());
+  CHECK(hasElement(d.dev(g), kMathPlotKind));
+  // What the plot element does with that text: one pass over the shared nodes per point.
+  MathExprError err;
+  const std::optional<MathScript> s = parseMathScript(text, &err);
+  REQUIRE(s.has_value());
+  const std::optional<MathExpr> flat = mathScriptFlatten(*s);
+  REQUIRE(flat.has_value());
+  const MathPlotSetup setup = mathPlotSetup(*flat);
+  REQUIRE(setup.mode == MathPlotMode::Static);
+  std::vector<MathPlotPoint> points;
+  mathPlotStatic(*flat, setup, {}, 0.0, 256, points);
+  CHECK(points.size() >= 256);
+  // The same doubling by hand: single operations that are no lines (just "Math"), each read twice by the next.
+  std::string sums = "l1 = A + A";
+  for (int i = 2; i <= 40; ++i) {
+    const std::string p = "l" + std::to_string(i - 1);
+    sums += "\nl" + std::to_string(i) + " = " + p + " + " + p;
+  }
+  const DeviceId h = d.module(sums + "\nl40 + A");
+  for (const DeviceId c : d.info(h).roles.op) d.edit(ops::renameDevice(d.doc(), c, "Math"));
+  CHECK(d.text(h).empty());
+  CHECK(d.info(h).reason == "too long to write out as an equation");
 }

@@ -302,6 +302,7 @@ bool rackValueSetting(std::string_view name) noexcept {
   if (name == kMathRoleSetting) return true;                            // MX.2 (modules.h)
   if (name == kValueRangedSetting || name == kSpreadRoleSetting) return true;  // FD.3 (model.h, modules.h)
   if (name == kValueOffAtZeroSetting) return true;                      // LF.1 (model.h)
+  if (name == kValueStereoSetting) return true;                         // Q?-FD.2-a (model.h)
   if (name == kGroupMixSetting) return true;                            // BR21.B (model.h)
   if (name == kMatrixRoleSetting) return true;                          // FD.4 (modules.h)
   if (name == kReverbRoleSetting) return true;                          // FD.6 (modules.h)

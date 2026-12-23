@@ -31,6 +31,9 @@
 //        are below audio rate: the copies run once per block, only the select per sample (adsr's coefficient
 //        `1 − exp(−1/max(time·sr, 1))` with `time = attacking ? a : gate ? d : r`). Exact: f's value is the same
 //        whichever arm is picked; evaluating it on every arm has no effect. Mono values only.
+//      - equal channels: f(…, pack(x, x), …) → pack(y, y), y = f(…, x, …), for a pure stateless kernel f whose other
+//        inputs are mono or such packs: one op instead of one per channel (a stereo control both of whose channels are
+//        moved by the same signal: the Auto Filter at Stereo Phase 0). Exact; the value keeps its width.
 //      - PF.9: a `delay_whole` with a literal time of 1 … kSmallDelayChain whole samples and no `max` (a Math module's
 //        `X[-2]`, MX.15) is that many `z1` in series (new stateful nodes, their keys derived from the delay's): the
 //        same samples, scalar state instead of a ring (a ring in a feedback loop costs a kernel call per sub-block of n
@@ -150,7 +153,7 @@ struct OptimiseStats {
   uint32_t fused = 0;           // muladd fusions
   uint32_t reassociated = 0;    // MO.2a: linear trees of feedback loops rewritten (pass 2b)
   uint32_t approximated = 0;    // MO.2c / JF.1: exact transcendentals made fast_ / sine (passes 2c, 2d)
-  uint32_t sunk = 0;            // ops sunk below a select/mux (select sinking)
+  uint32_t sunk = 0;            // ops sunk below a select/mux (select sinking) or a pack of equal channels
   uint32_t durations = 0;       // `· sr` conversions inserted (or smp literals wired through)
 };
 

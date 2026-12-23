@@ -302,6 +302,10 @@ std::string_view atomDeviceName(const Device& d) noexcept {
   return isAtomDevice(d) ? std::string_view(d.patch).substr(kAtomDevicePrefix.size()) : std::string_view();
 }
 bool isValueDevice(const Device& d) noexcept { return d.patch == kValueDevice; }
+bool stereoValueBlock(const Device& d) noexcept {
+  const DeviceValue* s = isValueDevice(d) ? d.setting(kValueStereoSetting) : nullptr;
+  return s != nullptr && s->value == 1.0;
+}
 bool offAtZeroNow(const Device& d) noexcept {
   if (!isValueDevice(d)) return false;
   const DeviceValue* s = d.setting(kValueOffAtZeroSetting);
