@@ -209,13 +209,17 @@ Source, READ ONLY: `C:\Users\Luke\Desktop\programming\pq meter` (uncommitted: `g
 
 ## VS.12 👁 Summed view: one spectrogram, coloured by who is in it (user, 2026-12-22)
 - A switch Separate | Summed for what is shown, in Flat, 3D and Front. Separate stays exactly as it is and is the default.
-- Summed shows the REAL sum, as heard: the group's own output, with everything shown the master's. Analysed from that signal, never added
-  up from the tracks' levels: two tracks that cancel each other show nothing, two close partials beat.
+- Summed is always analysed from the real signal, never added up from the tracks' levels: two tracks that cancel each other show nothing,
+  two close partials beat. Three positions (user, 2026-12-22):
+  - Before (default): the sum as it enters the group's / master's chain: only members' sound, exact shares, the same sound as Separate.
+  - After: what leaves the chain, as heard; what no member explains gets a neutral colour.
+  - Added: what the processing put in: After minus the best-fitting copy of Before, gain fitted per band over time, so that a gain, EQ or
+    slow compression vanish and reverb, delay, distortion remain ("auto normalize"). Latency taken out exactly.
 - Its colour in every cell is a blend of the tracks' colours by their share there, smooth over frequency and time; blends stay clean (no
   mud: one that dominates keeps its own colour). If it is cheap: shares with phase, Re(Xi · conj X) / |X|², so that the colour moves with
   the beating too; else shares by power.
 - Where much more goes in than comes out (cancellation), that can be seen on request.
-- The EQ works on it as on a single source (its EQ lies in the print: ratio, exact at the chain's end). Highlight: shares as before.
+- EQ edits: over Before predicted like the master's (VS.4b), over After as on a single source. Highlight: shares as before.
 ## VS.13 👁 Painting in 3D, and marks of what was painted (user, 2026-12-22)
 - Line and Brush work in 3D as well, like raising and lowering land: the brush lies on the terrain, the terrain moves while one paints. It
   is less exact than in Flat, on purpose. Turning needs another button then. (Replaces "paints only in Flat" in VS.10.)
