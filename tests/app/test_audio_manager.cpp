@@ -377,7 +377,9 @@ TEST_CASE("settings: the view prefs section (T4.15) round-trips next to the audi
   v.themeParts.palette = "oxblood";  // BR20.E: parts chosen over the preset
   v.themeParts.style[static_cast<size_t>(ui::ThemeStylePart::Knob)] = 1;  // orb
   v.themeParts.style[static_cast<size_t>(ui::ThemeStylePart::Trim)] = 1;  // hazard
+  v.samplePickerAll = true;  // SP.4
   REQUIRE(saveViewPrefs(path, v).ok());
+  CHECK(loadViewPrefs(path).samplePickerAll);
   CHECK(loadViewPrefs(path) == v);
   REQUIRE(loadAudioSettings(path).ok());
   CHECK(loadAudioSettings(path)->settings.sampleRate == 96000);  // the audio section survives

@@ -6,6 +6,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <unordered_map>
+#include <utility>
 
 #include "../common/menu_parts.h"
 #include "../common/paint.h"
@@ -93,6 +95,7 @@ SamplePicker::SamplePicker(ViewContext& ctx, SamplePickerOptions options)
   // SP.2: the remembered size, and the browser's preview strip at the bottom over this picker.
   if (const ViewPrefs& vp = ctx_.viewPrefs(); vp.samplePickerWidth > 0.0f) w_ = std::clamp(vp.samplePickerWidth, kMinWidth, kMaxSize);
   if (const ViewPrefs& vp = ctx_.viewPrefs(); vp.samplePickerHeight > 0.0f) h_ = std::clamp(vp.samplePickerHeight, kMinHeight, kMaxSize);
+  if (ctx_.viewPrefs().samplePickerAll) source_ = {BrowserSource::Kind::All, 0};  // SP.4
   strip_ = &add<browser::PreviewStrip>(*this);
   // SP.3: the browser's filter chips (over this picker). BR17.D: the browser's sidebar (over this picker).
   chips_ = &add<browser::FilterChips>(*this);
@@ -153,8 +156,10 @@ void SamplePicker::submit() {
     markDirty();
     return;
   }
+  if (blank(buf_.text())) searchDirs_.clear();
   library::SearchQuery q;
   q.text = buf_.text();
+  q.folders = source_.kind == BrowserSource::Kind::Place;  // SP.4: the tree
   q.filter.kinds = 1u << static_cast<uint32_t>(library::ItemKind::Sample);
   applyFilters(filters_, q.filter);  // SP.3: the chips, as the browser's
   // BR17.D: the sidebar's place or collection.
@@ -198,14 +203,22 @@ void SamplePicker::setSource(BrowserSource s) {
   sourceChosen_ = true;
   if (s == source_) return;
   source_ = s;
+  searchDirs_.clear();
   side_->markDirty();
+  if (const bool all = s.kind == BrowserSource::Kind::All; s.kind != BrowserSource::Kind::Collection && all != ctx_.viewPrefs().samplePickerAll) {
+    ViewPrefs p = ctx_.viewPrefs();
+    p.samplePickerAll = all;
+    ctx_.setViewPrefs(p);
+  }
   submit();
 }
 
 ui::Widget& SamplePicker::filterChips() const noexcept { return *chips_; }
 ui::Widget& SamplePicker::sidebar() const noexcept { return *side_; }
 
-bool SamplePicker::treeShown() const noexcept { return source_.kind == BrowserSource::Kind::Place && blank(buf_.text()); }
+bool SamplePicker::treeShown() const noexcept { return result_ ? result_->query.folders : source_.kind == BrowserSource::Kind::Place; }
+
+std::string_view SamplePicker::shownQuery() const noexcept { return result_ ? std::string_view(result_->query.text) : std::string_view(); }
 
 std::string SamplePicker::rowPath(int32_t row) const {
   if (row < 0 || row >= static_cast<int32_t>(rows_.size()) || !index_) return {};
@@ -214,18 +227,20 @@ std::string SamplePicker::rowPath(int32_t row) const {
 }
 
 bool SamplePicker::folderOpen(int32_t row) const noexcept {
-  if (row < 0 || row >= static_cast<int32_t>(rows_.size()) || !rows_[static_cast<size_t>(row)].dir || !index_) return false;
-  return std::binary_search(openDirs_.begin(), openDirs_.end(), index_->dirPath(rows_[static_cast<size_t>(row)].entry));
+  return row >= 0 && row < static_cast<int32_t>(rows_.size()) && rows_[static_cast<size_t>(row)].open;
 }
 
 void SamplePicker::setFolderOpen(int32_t row, bool open) {
   if (row < 0 || row >= static_cast<int32_t>(rows_.size()) || !rows_[static_cast<size_t>(row)].dir || !index_) return;
+  if (rows_[static_cast<size_t>(row)].open == open) return;
   const std::string path = index_->dirPath(rows_[static_cast<size_t>(row)].entry);
-  const auto it = std::lower_bound(openDirs_.begin(), openDirs_.end(), path);
-  const bool is = it != openDirs_.end() && *it == path;
-  if (is == open) return;
-  if (open) openDirs_.insert(it, path);
-  else openDirs_.erase(it);
+  if (!blank(shownQuery())) {
+    searchDirs_[path] = open;
+  } else {
+    const auto it = std::lower_bound(openDirs_.begin(), openDirs_.end(), path);
+    if (open) openDirs_.insert(it, path);
+    else openDirs_.erase(it);
+  }
   hi_ = row;  // the folder stays highlighted where it is
   rebuildRows(&path);
 }
@@ -254,33 +269,70 @@ void SamplePicker::rebuildRows(const std::string* keepPath) {
   if (result_ && index_) {
     const library::Index& ix = *index_;
     Library& lib = ctx_.library();
-    if (blank(result_->query.text) && source_.kind == BrowserSource::Kind::Place) {
-      // BR17.D: the place's folder tree, pruned to the folders that hold samples passing the chips (the search's
-      // matches: every sample of the place that passes them).
+    if (result_->query.folders) {
+      // BR17.D: the place's folder tree, pruned to the folders that hold a match (with no text: every sample of the
+      // place that passes the chips).
       const std::vector<uint32_t>& pass = result_->matches;  // (index order: sorted)
-      std::vector<BrowserRow> tree;
-      buildPlaceTree(
-          ix, source_.index,
-          [&](uint32_t d) { return std::binary_search(openDirs_.begin(), openDirs_.end(), ix.dirPath(d)); },
-          [&](uint32_t e) { return std::binary_search(pass.begin(), pass.end(), e); }, nullptr, true, tree);
       const library::UsageStore& usage = lib.usage();
+      const auto usesOf = [&](uint32_t e) { return usage.empty() ? 0u : usage.countOf(ix, e); };
+      const bool searched = !blank(result_->query.text);
+      std::vector<uint8_t> shown;  // SP.4: open unless the user closed them
+      std::unordered_map<uint32_t, uint32_t> rank;  // SP.4: the search's order (its best kMaxRows)
+      if (searched) {
+        shown.assign(ix.dirCount(), 0);
+        const std::vector<uint8_t> holds = foldersHolding(ix, pass);
+        std::vector<uint8_t> inside(ix.dirCount(), 0);  // a folder found by its name, or below one (parents first)
+        for (uint32_t d = 0; d < ix.dirCount(); ++d) {
+          const uint32_t up = ix.dirs.parent[d];
+          inside[d] = result_->named[d] || (up != library::Index::kNone && inside[up]);
+          // Found by its name, and in no other such folder: what is above it opens.
+          if (result_->named[d] && holds[d] && !inside[up])
+            for (uint32_t p = up; p != library::Index::kNone && !shown[p]; p = ix.dirs.parent[p]) shown[p] = 1;
+        }
+        if (pass.size() == 1)  // one match: right there
+          for (uint32_t p = ix.entries.dir[pass[0]]; p != library::Index::kNone; p = ix.dirs.parent[p]) shown[p] = 1;
+        for (const library::SearchHit& h : result_->hits) rank.emplace(h.entry, static_cast<uint32_t>(rank.size()));
+      }
+      const auto open = [&](uint32_t d) {
+        const std::string path = ix.dirPath(d);
+        if (!searched) return std::binary_search(openDirs_.begin(), openDirs_.end(), path);
+        const auto it = searchDirs_.find(path);
+        return it != searchDirs_.end() ? it->second : shown[d] != 0;
+      };
+      const auto order = [&](std::vector<BrowserRow>& v) {
+        if (!searched) return;
+        const auto rankOf = [&](uint32_t e) {
+          const auto it = rank.find(e);
+          return it != rank.end() ? it->second : kMaxRows;
+        };
+        std::vector<std::pair<uint64_t, uint32_t>> keys;  // (once per file: a use count is a hash of its path)
+        keys.reserve(v.size());
+        const bool most = sort() == SampleSort::MostUsed;
+        for (const BrowserRow& r : v)
+          keys.emplace_back((uint64_t{most ? ~usesOf(r.id) : 0u} << 32) | rankOf(r.id), r.id);
+        std::sort(keys.begin(), keys.end());
+        for (size_t i = 0; i < v.size(); ++i) v[i].id = keys[i].second;
+      };
+      std::vector<BrowserRow> tree;
+      buildPlaceTree(ix, source_.index, open, &pass, order, tree);
       rows_.reserve(std::min<size_t>(tree.size(), kMaxRows));
       for (const BrowserRow& br : tree) {
         if (rows_.size() >= kMaxRows) break;
-        rows_.push_back({br.id, br.dir || usage.empty() ? 0u : usage.countOf(ix, br.id), br.dir, br.depth});
+        rows_.push_back({br.id, br.dir ? 0u : usesOf(br.id), br.dir, br.depth, br.dir && open(br.id)});
       }
     } else if (blank(result_->query.text)) {
       // No text: the most-used samples, then the rest in the index's order (the browser's).
       std::vector<uint32_t> listed;
-      std::vector<uint32_t> passing;  // SP.3: with a place or a chip on, the most used only where they pass
-      if (filtering()) {
+      std::vector<uint32_t> passing;  // SP.3: in a collection or with a chip on, the most used only where they pass
+      const bool some = filtering() || result_->query.filter.collections != 0;
+      if (some) {
         passing.assign(result_->matches.begin(), result_->matches.end());
         std::sort(passing.begin(), passing.end());
       }
       for (const library::UsageStore::Used& u : lib.usedSamples(index_)) {
         if (rows_.size() >= kMaxRows) break;
         if (ix.kind(u.entry) != library::ItemKind::Sample) continue;
-        if (filtering() && !std::binary_search(passing.begin(), passing.end(), u.entry)) continue;
+        if (some && !std::binary_search(passing.begin(), passing.end(), u.entry)) continue;
         rows_.push_back({u.entry, u.count});
         listed.push_back(u.entry);
       }
@@ -299,6 +351,9 @@ void SamplePicker::rebuildRows(const std::string* keepPath) {
   }
   scroll_ = 0;
   hi_ = rows_.empty() ? -1 : 0;
+  // SP.4: a search highlights what it found, not the open folders above it (Enter opens or places it).
+  if (result_ && !blank(result_->query.text))
+    while (hi_ >= 0 && hi_ + 1 < static_cast<int32_t>(rows_.size()) && rows_[static_cast<size_t>(hi_)].open) ++hi_;
   if (keepPath != nullptr && keptRow >= 0 && !rows_.empty()) {
     int32_t row = std::min(keptRow, static_cast<int32_t>(rows_.size()) - 1);
     if (!keepPath->empty())
@@ -311,6 +366,8 @@ void SamplePicker::rebuildRows(const std::string* keepPath) {
     // The highlighted row where it was on screen (the rows above it may have changed).
     scroll_ = std::clamp(keptScroll + (row - keptRow) * metrics().rowH, 0, std::max(0, contentHeight() - listRect().h));
     ensureVisible(row);
+  } else if (hi_ > 0) {
+    ensureVisible(hi_);
   }
   markDirty();
 }
@@ -715,6 +772,7 @@ bool SamplePicker::onKey(const ui::KeyEvent& e) {
     if (n <= 0) return;
     hoverArmed_ = false;  // (a small move of the mouse now does not take the highlight back)
     armAt_ = pointer_;
+    listKeys_ = true;
     setHighlighted(std::clamp(to, 0, n - 1), true);
   };
   // BR.X: what a focused text field lets through (F12's bug report, Ctrl+S, the panic) is not kept from the bindings.
@@ -731,9 +789,13 @@ bool SamplePicker::onKey(const ui::KeyEvent& e) {
       return true;
     case ui::key::kRight:
     case ui::key::kLeft:
-      // BR17.D: in the tree (no text: nothing for a caret to do) Right opens the highlighted folder, Left closes it or
-      // goes to the folder a row is in.
-      if (!treeShown() || hi_ < 0 || hi_ >= n) break;
+      // BR17.D: in the tree Right opens the highlighted folder, Left closes it or goes to the folder a row is in. SP.4:
+      // with a text they are the caret's until Up / Down went to the list, except Right at the text's end.
+      if (!treeShown() || hi_ < 0 || hi_ >= n || (m & (ui::mod::kShift | ui::mod::kCtrl)) != 0) break;
+      if (!blank(buf_.text()) && !listKeys_ &&
+          (e.key == ui::key::kLeft || buf_.hasSelection() || buf_.caret() != buf_.text().size()))
+        break;
+      listKeys_ = true;
       if (e.key == ui::key::kRight) {
         if (rows_[static_cast<size_t>(hi_)].dir) setFolderOpen(hi_, true);
       } else if (rows_[static_cast<size_t>(hi_)].dir && folderOpen(hi_)) {
@@ -755,6 +817,7 @@ bool SamplePicker::onKey(const ui::KeyEvent& e) {
   }
   bool changed = false;
   if (tree() && buf_.handleKey(e, tree()->clipboard(), changed)) {
+    listKeys_ = false;
     if (changed) submit();
     else markDirty();
     return true;
@@ -765,6 +828,7 @@ bool SamplePicker::onKey(const ui::KeyEvent& e) {
 bool SamplePicker::onText(const ui::TextEvent& e) {
   const std::string before = buf_.text();
   buf_.insert(e.text());
+  listKeys_ = false;
   if (buf_.text() != before) {
     markDirty();  // the field now; the rows when the search delivers
     submit();
@@ -778,7 +842,8 @@ ui::InfoText SamplePicker::info() const {
                       : opt_.where  ? std::string("Enter places it on the lane under the pointer")
                                     : std::string("Enter places it on the selected track at the insert marker");
   infoBody_ = (tip_.empty() ? std::string() : tip_ + "\n\n") +
-              "The left column chooses a place (its folders) or a collection. Type to search it. A click plays a sample "
+              "The left column chooses All (one list, best match first), a place (its folders) or a collection. Type to search "
+              "it: in a place the folders with a match stay, and one found by its name keeps everything in it. A click plays a sample "
               "(again: stops it) or opens a folder, Up / Down choose and play, Right / Left open and close folders, " +
               enter + " (a double-click too, or drag it onto a lane). Tab or Esc closes. Drag the right or bottom edge "
               "to make the picker wider or taller.";

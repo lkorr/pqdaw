@@ -325,6 +325,7 @@ views::ViewPrefs loadViewPrefs(const std::string& path) {
     for (size_t i = 0; i < std::size(views::kSampleSortNames); ++i)
       if (m == views::kSampleSortNames[i]) prefs.samplePickerSort = static_cast<views::SampleSort>(i);
   }
+  if (const auto f = it->find("samplePickerAll"); f != it->end() && f->is_boolean()) prefs.samplePickerAll = f->get<bool>();  // SP.4
   for (const auto& [key, field] : {std::pair{"samplePickerWidth", &views::ViewPrefs::samplePickerWidth},  // SP.2
                                    std::pair{"samplePickerHeight", &views::ViewPrefs::samplePickerHeight}})
     if (const auto f = it->find(key); f != it->end() && f->is_number())
@@ -353,6 +354,7 @@ Status saveViewPrefs(const std::string& path, const views::ViewPrefs& prefs) {
   v["autosave"] = prefs.autosave;              // AS.1
   v["export"] = exportPrefsJson(prefs.exportAudio);  // EX.2
   v["samplePickerSort"] = std::string(views::kSampleSortNames[static_cast<size_t>(prefs.samplePickerSort)]);  // SP.1
+  v["samplePickerAll"] = prefs.samplePickerAll;  // SP.4
   if (prefs.samplePickerWidth > 0.0f) v["samplePickerWidth"] = prefs.samplePickerWidth;  // SP.2
   if (prefs.samplePickerHeight > 0.0f) v["samplePickerHeight"] = prefs.samplePickerHeight;
   v["midiExportMode"] = std::string(doc::kMidiExportModeNames[static_cast<size_t>(prefs.midiExportMode)]);  // MF.3
