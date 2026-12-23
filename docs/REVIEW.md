@@ -4902,6 +4902,21 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Check: whether the lines are easy to hit and to read over a dense mix, and whether New EQ on the master is what you expect when
   everything is shown. Heard about 50 ms after the click, a dragged line at once. Not tried in the live app.
 
+- Changed: while pqdaw is minimised the Visualizer does nothing, as every display since AQ.9, so what plays meanwhile is not
+  printed (hatched, or the old print). It goes on as soon as the window is back.
+
+## 2026-12-22 · ZW.1, ZW.2 👁 Sample window: the clip panel, magnified under the clip
+- Turn it on: Preferences > Display > Windows > Sample Editor: Zoom (Docked is the default and changes nothing).
+- Click an audio clip: its panel opens in a window under it, joined to the clip's corners; × closes it, the next press on a
+  clip opens it again. It never covers what is highlighted: below, else above, else beside; no room: the panel is docked
+  for that selection. It hides while you drag a clip.
+- Drag over a part of a clip: the window shows that part, the rest is dimmed; edits are the whole clip's.
+- Several clips: no waveform. A knob moves each clip from its own value; dragged to its end, typed or reset, all get the
+  same one. Different values show as a range. One undo step per change.
+- Pictures: tests/views/golden/sample-window.png, -part, -several. Not tried in the live app.
+- Check: does the place feel the same from click to click; are the tinted faces too much over neighbouring clips; is the
+  window too large on your screen (it keeps the size you give it).
+
 ## 2026-12-23 · VS.5 👁 Paint the EQ into the Visualizer
 - "EQ Brush" beside "EQ Line": paint into the spectrogram and the sound there gets quieter (or louder, Boost), only where and
   when you painted. The wheel makes the brush larger, Alt+drag larger and softer; going over a place twice does nothing more.

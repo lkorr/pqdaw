@@ -295,6 +295,11 @@ struct ViewPrefs {
   // detail view shows the device chain. Its place and size (logical px from the window's top-left; w 0: not placed yet).
   bool floatingClipEditor = false;
   float clipWindowX = 0.0f, clipWindowY = 0.0f, clipWindowW = 0.0f, clipWindowH = 0.0f;
+  // ZW.1 (Preferences → Display → Windows → Sample Editor): the audio clip panel Docked in the detail view (the default,
+  // with the popup around the clip) or as a Zoom window that opens under the selected clip, joined to it by a lens
+  // (pq/views/audio_clip/sample_window.h). The window's size (logical px; 0: its default); its place follows the clip.
+  bool sampleWindow = false;
+  float sampleWindowW = 0.0f, sampleWindowH = 0.0f;
   // CW.1 / CI.1 (Preferences → Display → Windows → Circuit, View > Circuit View): where the circuit key (view.togglePatch)
   // shows the circuit — the project patch view In place (over the track area, the default) or Floating in a window beside
   // the arrangement (pq/views/project_patch/circuit_window.h), and that window's place; or only the clicked device's own
@@ -317,6 +322,28 @@ struct ViewPrefs {
   // the preset as it is). Choosing a preset clears them.
   ui::ThemeParts themeParts;
   bool operator==(const ViewPrefs&) const = default;
+};
+
+// ZW.1: the sample window as the arrangement's editor drives it (pq/views/audio_clip/sample_window.h implements it; the
+// editor knows the selection, where it is drawn and where it was pressed). UI thread.
+class SampleZoom {
+public:
+  struct Target {
+    std::span<const doc::ClipRef> clips;  // the selected audio clips (never empty), the one pressed last first
+    std::optional<TickRange> highlight;   // a time selection's range (none: whole clips)
+    ui::IRect region{};    // the clips' selected part as drawn, inside their surface's viewport (device px); empty: out of view
+    ui::IRect clear{};     // everything highlighted there (`region` and the rest of a time selection): never covered
+    ui::IRect lanes{};     // their surface's viewport: the window keeps to its width when that is enough
+    float pressX = 0.0f;   // where it was pressed (device px; NaN: nowhere, the region's centre)
+    uint64_t serial = 0;   // a new one for every press in the lanes: a window closed by its × opens again
+    bool pressed = false;  // the button is still down: the window for a new selection waits for the release
+    bool hidden = false;   // a drag runs in the arrangement: the window is out of the way until it ends
+  };
+  virtual ~SampleZoom() = default;
+  virtual void show(const Target& t) = 0;  // cheap when nothing changed (it runs after every layout)
+  virtual void hide() = 0;                 // no audio clip is selected
+  // The keyboard goes to the window (a double-click on the clip): now, or once it is placed.
+  virtual void focus() = 0;
 };
 
 // KB.help2: the piano roll's help window as the session last had it (views/src/piano_roll/roll_help.h): open or not,
@@ -771,8 +798,16 @@ public:
   using ClipEditorOpener = std::function<bool(const doc::ClipRef& clip, bool focus)>;
   void setClipEditorOpener(ClipEditorOpener f) { clipEditorOpener_ = std::move(f); }
   bool openFloatingClip(const doc::ClipRef& clip, bool focus);
-  // Floating mode: whether `clip` is shown by the floating editor rather than the detail view (a valid note clip).
+  // Whether `clip` is shown by a floating editor rather than the detail view: a note clip in Floating mode, an audio
+  // clip with the sample window on (ZW.1; not while the panel is docked for want of room: setSampleDocked).
   bool clipFloats(const doc::ClipRef& clip) const;
+  // ZW.1: the sample window (null: none installed). sampleZooms: it is installed and chosen in the preferences.
+  void setSampleZoom(SampleZoom* z) noexcept { sampleZoom_ = z; }
+  SampleZoom* sampleZoom() const noexcept { return sampleZoom_; }
+  bool sampleZooms() const noexcept { return viewPrefs_.sampleWindow && sampleZoom_ != nullptr; }
+  // The selection fills the track area: its panel is in the detail view for as long as it is selected.
+  void setSampleDocked(bool on);
+  bool sampleDocked() const noexcept { return sampleDocked_; }
   // The clip the active floating window edits (the live input's clip in Floating mode: liveEditedClip); set by it.
   void setFloatingClip(const doc::ClipRef& clip) noexcept { floatingClip_ = clip; }
   // PR.1: every clip view registers itself (the docked one first); the pianoroll actions act on the ACTIVE one — the
@@ -1345,6 +1380,8 @@ private:
   doc::DeviceSet blockClipboard_;  // GU.2, AQ.7
   RollHelpView rollHelp_;         // KB.help2
   ClipEditorOpener clipEditorOpener_;    // PR.1
+  SampleZoom* sampleZoom_ = nullptr;     // ZW.1
+  bool sampleDocked_ = false;            // ZW.1
   doc::ClipRef floatingClip_{};          // PR.1
   std::vector<ClipView*> clipViews_;     // PR.1: the docked one first
   ClipView* activeClipView_ = nullptr;   // PR.1

@@ -79,6 +79,9 @@ public:
   std::function<void()> onPress;
   bool on() const noexcept { return on_; }
   void setOn(bool on);  // programmatic, no callback
+  // ZW.2: it stands for several clips and only some have it (on() is then false): outlined in face.value.
+  void setMixed(bool mixed);
+  bool mixed() const noexcept { return mixed_; }
   const std::string& text() const noexcept { return text_; }
   void paint(ui::PaintContext& ctx) override;
   bool onPointer(const ui::PointerEvent& e) override;
@@ -86,16 +89,20 @@ public:
 
 private:
   std::string text_;
-  bool on_ = false;
+  bool on_ = false, mixed_ = false;
 };
 
 class FillBox : public ui::DragBox {
 public:
   FillBox(std::string name, std::string label, ui::ValueSpec spec, bool fill);
+  // Text instead of valueText() (ZW.2: the range several clips' values span); empty: valueText().
+  void setReadout(std::string text);
+  const std::string& readout() const noexcept { return readout_.empty() ? valueText() : readout_; }
   void paint(ui::PaintContext& ctx) override;
 
 private:
   std::string label_;
+  std::string readout_;
   bool fill_;
 };
 
@@ -109,16 +116,20 @@ public:
   // The width (logical px) the visible cards need when the flow is `height` logical px tall: one column (`single`),
   // or the columns they flow into; `columns` (optional) receives the count.
   float plan(float height, float single, int* columns = nullptr) const;
+  // Every column ends where the longest does: its last card is made taller (a row of cards: one height).
+  void setEven(bool on);
   void arrange(ui::LayoutPass& pass) override;
 
 private:
   struct Column {
     size_t first = 0, end = 0;  // children_ indices [first, end) of the visible cards
     float width = 0.0f;         // logical px
+    float height = 0.0f;        // logical px, its cards and the gaps between them
   };
   float naturalWidth(const ui::Widget& card) const;
   std::vector<Column> columnsFor(float height) const;  // greedy: the fewest columns of contiguous cards
   std::vector<std::pair<const ui::Widget*, float>> widths_;
+  bool even_ = false;
 };
 
 }  // namespace pq::views::audio_clip

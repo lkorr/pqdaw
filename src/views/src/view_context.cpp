@@ -1595,15 +1595,27 @@ doc::ClipRef ViewContext::liveEditedClip() const noexcept {
 // --- PR.1: the floating clip editor ---------------------------------------------------------------------------------
 
 bool ViewContext::clipFloats(const doc::ClipRef& clip) const {
-  if (!viewPrefs_.floatingClipEditor || !clip.clip.valid()) return false;
+  const bool notes = viewPrefs_.floatingClipEditor, audio = sampleZooms() && !sampleDocked_;
+  if ((!notes && !audio) || !clip.clip.valid()) return false;
   const doc::Track* t = doc::findTrackPtr(*doc(), clip.track);
   const int32_t i = t ? doc::findClipIndex(*t, clip.clip) : -1;
-  return i >= 0 && !t->clips[static_cast<size_t>(i)].isAudio();
+  return i >= 0 && (t->clips[static_cast<size_t>(i)].isAudio() ? audio : notes);
+}
+
+void ViewContext::setSampleDocked(bool on) {
+  if (on == sampleDocked_) return;
+  sampleDocked_ = on;
+  notify(view_change::kLayout);
 }
 
 bool ViewContext::openFloatingClip(const doc::ClipRef& clip, bool focus) {
-  if (!clipEditorOpener_ || !clipFloats(clip)) return false;
-  return clipEditorOpener_(clip, focus);
+  if (!clipFloats(clip)) return false;
+  const doc::Track* t = doc::findTrackPtr(*doc(), clip.track);
+  if (t->clips[static_cast<size_t>(doc::findClipIndex(*t, clip.clip))].isAudio()) {  // ZW.1: the selection opens its window
+    if (focus) sampleZoom_->focus();
+    return true;
+  }
+  return clipEditorOpener_ && clipEditorOpener_(clip, focus);
 }
 
 void ViewContext::addClipView(ClipView* v) {
