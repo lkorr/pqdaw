@@ -3507,3 +3507,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified (check, before the merge with BR22.M, which shares no code file): pq_tests_views default tier; "source analyser*,print *" 19/19; settings round trip; pqdaw links (not started). Pictures looked at before the merge.
 - Perf (release, offscreen 1440p, 16 sources, 30 s in view, machine 36-50 % loaded): playing p50 0.09-0.10 ms UI thread per frame, p95 0.26-0.30; open and stopped 0 frames; full recomposition 10-11 ms over 4 frames (goal 4 in all), worst frame 6.3.
 - Notes: no menu entry (nothing feeds it until VS.1 part B); the stereo image pane is empty and hidden. Open: a kick's lows look blocky when zoomed to one bar.
+
+## 2026-12-22 · AF.0 + AQ.3, AQ.4, AQ.6, AQ.7 · task/train-1222
+- Did: AF.0: eight faults of Freeze (loop oversampling and plugin states in the render; the key holds only what is heard; a frozen audio track's clips are not rendered twice; unit costs per frame; streamed clips read ahead at a loop wrap; auditions end). AQ: a project that saves also loads, a bad item is left out and the original kept; a knob step no longer rebuilds the circuit view beside an unmonitored audio track; the UI loop turns no faster than the display; panels repaint what moved; whole modules and racks through copy, paste, presets.
+- Verified: check, default + slow, without the pqdaw_* window tests, on BR22.M + these: 84/85; pq_tests_app missed the 10 s wait for a plugin editor's picture (VP.6b) under load, then 6/6 alone and 83/83 twice as a whole. After merging VS.2 part A: pq_tests_views, _ui, _app, _dsp default tier pass, pqdaw links.
+- Perf: UI thread per edit with 39 frozen tracks: knob 139 -> 0.05 ms, cable 134 -> 0.9, tempo 109 -> 13 (check build). An open tuning block / MOS wheel no longer spins the UI loop (up to a core before).
+- Notes: window tests not run (the user is at the PC). Not checked live.
