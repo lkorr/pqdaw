@@ -25,7 +25,13 @@ Steps::Steps(const Project& p) : snap_(std::make_shared<const Project>(p)), sett
 Status Steps::take(std::span<const Command> steps) {
   if (refused_) return *refused_;
   auto next = doc::detail::applyUnfinished(snap_, steps, changes_);
-  if (!next) return std::move(next).error();
+  if (!next) {
+    // Several at once are checked as a whole only after the last (a frozen track): refused, they are taken one by one, for
+    // the refusal the first bad one meets ("Frozen: unfreeze to edit", not what a later one runs into).
+    if (steps.size() > 1)
+      for (const Command& c : steps) PQ_DOC_TRY(take(std::span<const Command>(&c, 1)));
+    return std::move(next).error();
+  }
   pending_ = pending_ || *next != snap_;
   snap_ = std::move(*next);
   commands.insert(commands.end(), steps.begin(), steps.end());
@@ -158,10 +164,12 @@ Status splice(Steps& k, IdSource& ids, TrackId track, DeviceId device, uint32_t 
     std::vector<WireId> gone;
     for (const Wire& w : wiresOf(k.blocks()))
       if (w.mainLink() && among(from, endFrom(w)) && among(to, endTo(w))) gone.push_back(w.id);
-    for (const WireId w : gone) PQ_DOC_TRY(k.add(RemoveWire{w}));
-    for (const End& a : from) PQ_DOC_TRY(k.add(AddWire{mainLink(ids, a, self)}));
-    for (const End& b : to) PQ_DOC_TRY(k.add(AddWire{mainLink(ids, self, b)}));
-    return ok();
+    std::vector<Command> steps;  // (at once: nothing here reads what the one before made)
+    steps.reserve(gone.size() + from.size() + to.size());
+    for (const WireId w : gone) steps.push_back(RemoveWire{w});
+    for (const End& a : from) steps.push_back(AddWire{mainLink(ids, a, self)});
+    for (const End& b : to) steps.push_back(AddWire{mainLink(ids, self, b)});
+    return k.addAll(steps);
   }
   // At the end of a broken path: after its last block; on into the mixer when nothing reaches its main input yet.
   PQ_DOC_TRY(k.add(AddWire{mainLink(ids, End{path.blocks.back()->id, {}}, self)}));
@@ -195,7 +203,11 @@ Status detach(Steps& k, IdSource& ids, const DeviceLibrary* lib, DeviceId device
   const DeviceLoc end = findDevice(k.blocks(), last);
   if (loc.device == nullptr || end.device == nullptr) return notFound("device not found");
   const MainPorts mp{mainPortsOf(*loc.device, lib).in, mainPortsOf(*end.device, lib).out};
-  const bool instrument = !isNoteDevice(*loc.device) && takesNotes(*loc.track, *loc.device);
+  // (Asked only for a join the notes may come through: it looks over all that is in a group.)
+  const auto instrument = [&k, device] {
+    const DeviceLoc l = findDevice(k.blocks(), device);
+    return l.device != nullptr && !isNoteDevice(*l.device) && takesNotes(*l.track, *l.device);
+  };
   std::vector<Wire> sources, targets;
   for (const Wire& w : wiresOf(k.blocks())) {
     const bool selfLoop = !w.fromNoteSource() && w.from == last && !w.toMixer() && w.to == device;
@@ -203,8 +215,11 @@ Status detach(Steps& k, IdSource& ids, const DeviceLibrary* lib, DeviceId device
     if (!w.toMixer() && w.to == device && (w.param.empty() || (!mp.in.empty() && w.param == mp.in))) sources.push_back(doc::detail::asPlaced(k.blocks(), w));
     if (!w.fromNoteSource() && w.from == last && (w.port.empty() || (!mp.out.empty() && w.port == mp.out))) targets.push_back(doc::detail::asPlaced(k.blocks(), w));
   }
-  for (const Wire& w : sources) PQ_DOC_TRY(k.add(RemoveWire{w.id}));
-  for (const Wire& w : targets) PQ_DOC_TRY(k.add(RemoveWire{w.id}));
+  std::vector<Command> cut;
+  cut.reserve(sources.size() + targets.size());
+  for (const Wire& w : sources) cut.push_back(RemoveWire{w.id});
+  for (const Wire& w : targets) cut.push_back(RemoveWire{w.id});
+  PQ_DOC_TRY(k.addAll(cut));
   for (const Wire& s : sources)
     for (const Wire& t : targets) {
       Wire j = t;  // CD.1: into the target as the block's cable went (its law, depth, polarity, reducer)
@@ -236,14 +251,14 @@ Status detach(Steps& k, IdSource& ids, const DeviceLibrary* lib, DeviceId device
       // Hz as audio, a loud DC); another instrument or the mixer (silence) keeps the path. A new instrument goes before
       // the effects left (splice).
       // Nor to the mixer (silence: it only keeps an empty track's path) beside another chain that reaches it.
-      if (instrument && j.fromNoteSource() && j.mainLink() && j.toMixer())
+      if (j.fromNoteSource() && j.mainLink() && j.toMixer() && instrument())
         if (const Track* home = findTrackPtr(k.blocks(), j.mixer); home != nullptr && mainPath(k.blocks(), *home).complete) continue;
-      if (instrument && j.mainLink() && !j.toMixer()) {
+      if (j.mainLink() && !j.toMixer()) {
         const DeviceLoc to = findDevice(k.blocks(), j.to);
         const Track* src = j.fromNoteSource() ? findTrackPtr(k.blocks(), j.noteSource) : nullptr;
         const Device* before = j.fromNoteSource() ? nullptr : findDevice(k.blocks(), j.from).device;
         const bool notes = (src != nullptr && src->kind == TrackKind::Midi) || (before != nullptr && isNoteDevice(*before));
-        if (notes && to.device != nullptr && !takesNotes(*to.track, *to.device)) continue;
+        if (notes && to.device != nullptr && instrument() && !takesNotes(*to.track, *to.device)) continue;
       }
       // GU.9 (racks.h): a parallel branch already joins the two ends (another group fed from the same point and summed
       // into the same one, a rack's other chain): no bypass beside it.
