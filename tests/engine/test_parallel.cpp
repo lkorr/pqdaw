@@ -3051,17 +3051,20 @@ TEST_CASE("VS.1 perf: what the source taps of 16 stereo tracks cost the audio th
   r.start(nodes, nullptr);
   std::vector<float> l(kBlock), rr(kBlock);
   float* outs[2] = {l.data(), rr.data()};
-  auto blocks = [&](std::vector<double>& ns) {  // (the block alone: no reading, nothing kept)
-    for (int k = 0; k < 500; ++k) {
-      eng::AudioBlock ab;
-      ab.out = outs;
-      ab.numOut = 2;
-      ab.frames = kBlock;
-      ab.frameTime = r.time;
+  auto blocks = [&](std::vector<double>& ns) {  // (the blocks alone: no reading, nothing kept)
+    for (int k = 0; k < 25; ++k) {
+      constexpr int kRun = 20;  // (the clock ticks in steps of 100 ns)
       const auto t0 = std::chrono::steady_clock::now();
-      r.program->process(ab);
-      ns.push_back(std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count());
-      r.time += kBlock;
+      for (int b = 0; b < kRun; ++b) {
+        eng::AudioBlock ab;
+        ab.out = outs;
+        ab.numOut = 2;
+        ab.frames = kBlock;
+        ab.frameTime = r.time;
+        r.program->process(ab);
+        r.time += kBlock;
+      }
+      ns.push_back(std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count() / kRun);
       eng::SourceClock::Piece p;
       while (r.clock != nullptr && r.clock->pieces.tryPop(p)) {
       }

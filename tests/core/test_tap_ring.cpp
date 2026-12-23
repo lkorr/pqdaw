@@ -71,21 +71,37 @@ TEST_CASE("tap ring: the write is RT-safe (RtScope)") {
           for (int i = 0; i < 10; ++i) tap.write(ch, 2, 3000);
         }) == 0);
   CHECK(tap.written() == 30000);
+  TapRing row(2, 4096, 1024);
+  row.addReader();
+  CHECK(countRtViolations([&] {
+          for (int i = 0; i < 10; ++i) row.writeInRow(ch, 2, 3000);
+        }) == 0);
+  CHECK(row.written() == 30000);
 }
 
 TEST_CASE("tap ring: a concurrent reader never accepts a torn frame") {
   // The writer writes blocks whose every sample is the block's sequence number; a reader that accepts a window must
   // see consecutive blocks only (each value v followed by v or v + 1).
   constexpr uint32_t kBlock = 64;
+  bool inRow = false;    // VS.1: the count published by a plain store
+  uint32_t chunks = 1;   // of maxWriteFrames, in one call
+  SUBCASE("write") {}
+  SUBCASE("write, several chunks a call") { chunks = 4; }
+  SUBCASE("writeInRow") { inRow = true; }
+  SUBCASE("writeInRow, several chunks a call") {
+    inRow = true;
+    chunks = 4;
+  }
   TapRing tap(1, 1024, kBlock);
   tap.addReader();
   std::atomic<bool> stop{false};
   std::thread writer([&] {
-    std::vector<float> blk(kBlock);
-    for (uint32_t s = 0; s < 200000 && !stop.load(); ++s) {
-      std::fill(blk.begin(), blk.end(), static_cast<float>(s));
+    std::vector<float> blk(chunks * kBlock);
+    for (uint32_t s = 0; s < 200000 && !stop.load(); s += chunks) {
+      for (uint32_t i = 0; i < chunks * kBlock; ++i) blk[i] = static_cast<float>(s + i / kBlock);
       const float* ch[1] = {blk.data()};
-      tap.write(ch, 1, kBlock);
+      if (inRow) tap.writeInRow(ch, 1, chunks * kBlock);
+      else tap.write(ch, 1, chunks * kBlock);
     }
     stop = true;
   });

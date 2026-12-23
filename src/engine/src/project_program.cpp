@@ -1655,12 +1655,12 @@ void ProjectProgram::writeSourceTaps(uint32_t n) noexcept {  // RT-safe
     BusStore* b = e.slot < views.size() ? views[e.slot] : nullptr;
     if (b == nullptr || b->silent) {
       const float* zeros[1] = {zeros_.data()};
-      tap.ring.write(zeros, 1, n, 1u);
+      tap.ring.writeInRow(zeros, 1, n, 1u);
       continue;
     }
     const float* ch[2] = {b->channel(0), b->channel(b->width > 1 ? 1 : 0)};
     tap.loud.store(written + n, std::memory_order_release);  // before the frames: a reader that sees them sees this
-    tap.ring.write(ch, 2, n);
+    tap.ring.writeInRow(ch, 2, n);
   }
   constexpr auto kTicks = static_cast<double>(kPpq);
   const TransportSnapshot& t = transport_;
