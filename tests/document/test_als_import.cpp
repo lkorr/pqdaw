@@ -21,6 +21,8 @@
 #include "edit_helpers.h"
 #include "pq/core/file_io.h"
 #include "pq/document/als_import.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_modules.h"
 #include "pq/document/devices.h"
 #include "pq/document/drum_kit.h"
 #include "pq/document/lower.h"
@@ -466,6 +468,89 @@ TEST_CASE("als: appended after the project's tracks (a drop) keeps the project's
   CHECK_FALSE(rep.timingImported);
   CHECK(rep.missingSamples.size() == 2);
   REQUIRE(named(f.doc(), "Lead") != nullptr);  // the project's own tracks stay
+}
+
+TEST_CASE("als: the Samples folder is searched once (document-14)") {
+  // Three clips: a sample that is not there, one found by name in a subfolder, the missing one again. Its file appears
+  // while the second is probed: a second search would find it. Then the found one again: a clip without a colour of its own
+  // takes its track's, also after the clip before it replaced the track.
+  const fs::path dir = fs::temp_directory_path() / "pq_doc_als_one_search";
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+  writeWav(dir / "Samples" / "Deep" / "here.wav", 4800, 48000);
+  AlsSet set;
+  AlsTrack t;
+  t.kind = AlsTrack::Kind::Audio;
+  t.id = 1;
+  t.name = "A";
+  for (const char* n : {"gone.wav", "here.wav", "gone.wav", "here.wav"}) {
+    AlsClip c;
+    c.audio = true;
+    c.start = 4.0 * static_cast<double>(t.clips.size()), c.end = c.start + 4.0;
+    c.relativePath = std::string("Samples/Imported/") + n;
+    t.clips.push_back(c);
+  }
+  set.tracks.push_back(t);
+  Fixture f;
+  ops::AlsImportOptions opt;
+  opt.alsDir = pq::utf8Of(dir);
+  opt.probe = [&](std::string_view path) {
+    writeWav(dir / "Samples" / "Late" / "gone.wav", 4800, 48000);
+    return probeWav(path);
+  };
+  ops::AlsImportReport rep;
+  auto e = ops::importAls(f.doc(), f.store.ids(), set, opt, &rep);
+  REQUIRE_MESSAGE(e.ok(), (e.ok() ? "" : e.error().message));
+  CHECK(rep.audioClips == 2);
+  CHECK(rep.missingSamples == std::vector<std::string>{"Samples/Imported/gone.wav", "Samples/Imported/gone.wav"});
+  commit(f.store, e);
+  const Track* a = named(f.doc(), "A");
+  REQUIRE(a != nullptr);
+  REQUIRE(a->clips.size() == 2);
+  for (const ClipSlot& c : a->clips) CHECK(c.audio->colour == a->colour);
+}
+
+TEST_CASE("als: an imported EQ keeps the controls that belong to no band (document-14)") {
+  // Its panel arrives with the group, before the blocks its controls stand for: looked over after each step, the import
+  // lost the Mode menu, the chain tabs and the knob.
+  AlsSet set;
+  AlsTrack t;
+  t.kind = AlsTrack::Kind::Audio;
+  t.id = 1;
+  t.name = "Imported";
+  AlsDevice d;
+  d.name = "Eq8";
+  t.devices.push_back(d);
+  set.tracks.push_back(t);
+  Fixture f;
+  auto e = ops::importAls(f.doc(), f.store.ids(), set, ops::AlsImportOptions{});
+  REQUIRE_MESSAGE(e.ok(), (e.ok() ? "" : e.error().message));
+  commit(f.store, e);
+  const Track* imported = named(f.doc(), "Imported");
+  REQUIRE(imported != nullptr);
+  auto elements = [&](const Track& in) {
+    size_t n = 0;
+    for (const DevicePtr& x : in.devices)
+      if (!x->group.valid() && x->name == "EQ" && x->panel) n = x->panel->elements.size();
+    return n;
+  };
+  const size_t got = elements(*imported);
+  auto byHand = ops::addDevice(f.doc(), f.store.ids(), f.doc().tracks.front()->id, std::string(kModuleItemPrefix) + "eq",
+                               DeviceKind::AudioEffect, kAppend);
+  REQUIRE(byHand.ok());
+  commit(f.store, byHand);
+  // (The import takes the default bands out, and this set's EQ has none on.)
+  std::vector<DeviceId> bands;
+  for (const DevicePtr& x : f.doc().tracks.front()->devices)
+    if (x->name.starts_with("Band ") && groupContains(f.doc().tracks.front()->devices, byHand->devices.front(), x->id)) bands.push_back(x->id);
+  for (const DeviceId b : bands) {
+    auto r = ops::removeBand(f.doc(), f.store.ids(), b);
+    REQUIRE(r.ok());
+    commit(f.store, r);
+  }
+  const size_t want = elements(*f.doc().tracks.front());
+  CHECK(want > 3);
+  CHECK(got == want);
 }
 
 // ---- AL.3: instruments, racks, plug-ins, device automation (tests/document/fixtures/als/instruments_set.xml) --------

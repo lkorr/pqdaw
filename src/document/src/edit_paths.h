@@ -4,6 +4,7 @@
 // track builders. Private to pq_doc.
 
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -20,7 +21,16 @@ namespace pq::doc::ops::detail {
 class Steps {
 public:
   explicit Steps(const Project& p);
-  const Project& doc() const noexcept { return *snap_; }
+  // The document after the steps so far, as if they were one command. Audit document-12: what follows a command runs here,
+  // when a builder looks, once for all the steps since the last look (a builder that adds thirty steps in a row and one
+  // that never looks again pay for one, or none). The reference and what it points to hold until the next step.
+  const Project& doc() const {
+    if (pending_) settle();
+    return *snap_;
+  }
+  // The same without that: for reads of the blocks, their groups and settings and the cables' ends. What only a follow-up
+  // corrects may be stale in it: Wire::chain (asPlaced tells), panels, device lanes, mappings, a sidechain switch.
+  const Project& blocks() const noexcept { return *snap_; }
   Status add(const Command& c);
   Status add(const EditResult& e);  // its batch's commands, in order
   // FD.8: several steps at once — applied in turn like add() of each, but as the steps of one command (apply.cpp
@@ -32,7 +42,13 @@ public:
   std::vector<Command> commands;
 
 private:
-  Snapshot snap_;
+  Status take(std::span<const Command> steps);
+  void settle() const;
+  mutable Snapshot snap_;
+  mutable Snapshot settled_;     // the document at the last look: the follow-ups compare with it
+  mutable ChangeSet changes_;    // since then
+  mutable bool pending_ = false;
+  mutable std::optional<Error> refused_;  // a follow-up that could not be applied: the next step says so
 };
 
 // A wire end: a device, or (device invalid) a track's source (a wire's start) / mixer (its end).
