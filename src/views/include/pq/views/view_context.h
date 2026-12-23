@@ -241,6 +241,16 @@ std::string projectNameOf(std::string_view dirUtf8);
 enum class SampleSort : uint8_t { Relevance, MostUsed };
 inline constexpr const char* kSampleSortNames[] = {"relevance", "mostUsed"};  // as saved in the user settings
 
+// VS.3: how the Visualizer's stereo image follows the sound (views/src/visualizer/stereo_pane.h, response_card.h): the times
+// of its ballistics, the levels between which a ribbon goes from invisible to full, and how (0: in a straight line).
+struct VisualizerResponse {
+  float attackMs = 60.0f, releaseMs = 400.0f, widthMs = 400.0f;
+  float floorDb = -82.0f, ceilDb = -18.0f;
+  float contrast = 60.0f;  // %
+  bool hold = true;  // what falls silent stays where it was
+  bool operator==(const VisualizerResponse&) const = default;
+};
+
 // T4.15: view preferences that are not part of a project (kept by the app in its user settings).
 struct ViewPrefs {
   bool circuitShowInactive = false;  // the circuit editor's Inactive toggle: draw switched-off branches (dimmed)
@@ -298,6 +308,7 @@ struct ViewPrefs {
   float visualizerX = 0.0f, visualizerY = 0.0f, visualizerW = 0.0f, visualizerH = 0.0f;
   float visualizerSplit = 220.0f;
   bool visualizerStereo = true, visualizerSpectrogram = true;
+  VisualizerResponse visualizerResponse;  // VS.3
   // TH.1 (Preferences → Display → Look → Theme): the chrome theme's preset id (pq/ui/theme.h themePresets; "slate" is
   // the default file). A change reaches the host through ViewContext::setThemeApplier.
   std::string theme = "slate";

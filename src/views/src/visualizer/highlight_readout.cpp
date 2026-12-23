@@ -1,0 +1,541 @@
+#include "highlight_readout.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <numeric>
+#include <utility>
+
+#include "../common/paint.h"
+#include "../meta/stereo_ribbon.h"
+#include "on_screen.h"
+#include "pq/core/grid.h"
+#include "pq/views/mixer/mixer.h"
+
+namespace pq::views::visualizer {
+
+using namespace pq::ui;
+using dsp::PrintStore;
+
+namespace {
+
+// logical px
+constexpr float kCardW = 272.0f, kPad = 10.0f, kTitleH = 18.0f, kLineH = 15.0f, kRowH = 18.0f, kGapY = 5.0f, kSwatch = 9.0f;
+constexpr float kNameX = 16.0f, kNameW = 86.0f, kLongNameW = 146.0f, kNameGap = 6.0f, kPercentW = 40.0f, kBelowW = 50.0f, kBarH = 6.0f, kBeside = 10.0f;
+constexpr Rgba kBack = rgba(18, 20, 26, 240), kEdge = rgba(255, 255, 255, 40), kInk = rgba(255, 255, 255, 235), kSoft = rgba(255, 255, 255, 165), kFaint = rgba(255, 255, 255, 90);
+constexpr Rgba kWarn = rgba(240, 180, 70, 255);
+constexpr const char* kDash = " \xE2\x80\x93 ";
+
+std::string hzRange(float lo, float hi) {
+  char buf[48];
+  auto k = [](float f) { return static_cast<double>(f) / 1000.0; };
+  if (hi < 999.5f) std::snprintf(buf, sizeof buf, "%.0f%s%.0f Hz", static_cast<double>(lo), kDash, static_cast<double>(hi));
+  else if (lo >= 999.5f) std::snprintf(buf, sizeof buf, "%.3g%s%.3g kHz", k(lo), kDash, k(hi));
+  else std::snprintf(buf, sizeof buf, "%.0f Hz%s%.3g kHz", static_cast<double>(lo), kDash, k(hi));
+  return buf;
+}
+
+std::string noteName(float hz) {
+  char buf[24];
+  stereo::noteText(hz, buf, sizeof buf);
+  const std::string_view s(buf);
+  return std::string(s.substr(0, s.find(' ')));  // (without its cents)
+}
+
+std::string rulerText(const TimeSigMap& sigs, double tick) {
+  char buf[kRulerLabelMaxChars];
+  return {buf, formatRulerPosition(rulerPosition(sigs, std::max<Ticks>(0, std::llround(tick))), buf)};
+}
+
+// "Pad, Keys, Lead and 4 more"
+std::string list(const std::vector<std::string_view>& names) {
+  std::string out;
+  constexpr size_t kMost = 3;
+  for (size_t i = 0; i < std::min(names.size(), kMost); ++i) out += (i > 0 ? ", " : "") + std::string(names[i]);
+  if (names.size() > kMost) out += " and " + std::to_string(names.size() - kMost) + " more";
+  return out;
+}
+
+}  // namespace
+
+IRect placeCard(const IRect& g, int32_t w, int32_t h, const IRect& a, int32_t gap, CardSide& side) noexcept {
+  auto in = [](int32_t v, int32_t lo, int32_t hi) { return std::clamp(v, lo, std::max(lo, hi)); };
+  const int32_t x = in(g.x, a.x, a.right() - w), y = in(g.y, a.y, a.bottom() - h);
+  auto at = [&](CardSide s) -> IRect {
+    switch (s) {
+      case CardSide::Right: return {g.right() + gap, y, w, h};
+      case CardSide::Left: return {g.x - gap - w, y, w, h};
+      case CardSide::Below: return {x, g.bottom() + gap, w, h};
+      default: return {x, g.y - gap - h, w, h};
+    }
+  };
+  auto fits = [&](const IRect& r) { return r.x >= a.x && r.y >= a.y && r.right() <= a.right() && r.bottom() <= a.bottom(); };
+  if (side != CardSide::None && fits(at(side))) return at(side);
+  for (const CardSide s : {CardSide::Right, CardSide::Left, CardSide::Below, CardSide::Above})
+    if (fits(at(s))) {
+      side = s;
+      return at(s);
+    }
+  side = CardSide::None;
+  IRect best{a.x, a.y, w, h};
+  int64_t least = -1;
+  for (const int32_t cx : {std::max(a.x, a.right() - w), a.x})
+    for (const int32_t cy : {a.y, std::max(a.y, a.bottom() - h)}) {
+      const IRect r{cx, cy, w, h}, over = intersect(r, g);
+      const int64_t covers = over.empty() ? 0 : int64_t{over.w} * over.h;
+      if (least < 0 || covers < least) least = covers, best = r;
+    }
+  return best;
+}
+
+HighlightReadout::HighlightReadout(ViewContext& ctx, VisualizerPort& port, StereoPane& stereo, PrintPane& print)
+    : Control("highlight"), ctx_(ctx), stereo_(stereo), print_(print), songTool_(0.0, 1e18), stereoTool_(-1.0, 1.0), measure_(port) {
+  setLayout(LayoutKind::Custom);
+  setKeepsFocus(true);  // (Esc belongs to the picture under it)
+  setInfo("Highlight",
+          "Which tracks the highlighted sound comes from. The percentage is a track's share of the sound's energy in there, so turning down "
+          "the first track helps most; the dB say how far each is below it. Measured before the master track's own devices. Point at a row to see that "
+          "track alone lit; click it to select the track and show only it, click again for all. Drag inside the highlight to move it. Esc, "
+          "or a click beside it, takes it away.");
+  songTool_.onStart = [this] { touch(On::Song); };
+  stereoTool_.onStart = [this] { touch(On::Stereo); };
+  songTool_.onShape = [this] { shapeChanged(On::Song); };
+  stereoTool_.onShape = [this] { shapeChanged(On::Stereo); };
+  songTool_.onDone = [this] {
+    const HighlightShape::Bounds& b = songTool_.shape().bounds();
+    constexpr double kColumn = static_cast<double>(PrintStore::kColumnTicks);
+    const auto c0 = static_cast<int64_t>(std::floor(b.x0 / kColumn));
+    stereo_.setRange(StereoPane::Columns{c0, std::max(c0 + 1, static_cast<int64_t>(std::ceil(b.x1 / kColumn)))});
+    ctx_.placeStart(std::max<Ticks>(0, std::llround(b.x0)));
+  };
+  songTool_.onClick = [this](const PointerEvent& e) {
+    const PlotMap m = print_.plotMap();
+    const double tick = m.tickAt(e.pos.x);
+    if (songTool_.has() && !songTool_.shape().contains({tick, m.rowAt(e.pos.y)})) songTool_.clear();
+    else if (songTool_.has()) touch(On::Song);
+    ctx_.placeStart(print_.snapped(tick, e.mods));
+  };
+  stereoTool_.onClick = [this](const PointerEvent& e) {
+    const PlotMap m = stereo_.plotMap();
+    if (!stereoTool_.has()) return;
+    if (!stereoTool_.shape().contains({m.tickAt(e.pos.x), m.rowAt(e.pos.y)})) stereoTool_.clear();
+    else touch(On::Stereo);
+  };
+  print_.setHighlight(&songTool_);
+  stereo_.setHighlight(&stereoTool_);
+  print_.onMapped = stereo_.onMapped = [this] {
+    if (shape_ && on_ != On::None) requestFrame();  // (its view was hidden)
+    reposition();
+  };
+  stereo_.onPlaying = [this] {
+    live();
+    wantNumbers(true);
+  };
+  viewSub_ = ctx.observe([this](uint32_t bits) {
+    if ((bits & view_change::kTransport) != 0) live();
+    if ((bits & view_change::kTransport) != 0 && on_ == On::Stereo && !stereo_.playing()) wantNumbers(true);  // (the start marker's sound)
+  });
+  docSub_ = ctx.subscribe([this](const doc::StoreEvent& e) {
+    if (e.kind != doc::StoreEventKind::Reset) return;
+    // Another project: what was drawn around is another song's.
+    for (HighlightTool* t : {&songTool_, &stereoTool_}) {
+      t->cancel();
+      t->clear();
+    }
+  });
+}
+
+int32_t HighlightReadout::px(float v) const noexcept { return static_cast<int32_t>(std::lround(v * (tree() != nullptr ? tree()->scale() : 1.0f))); }
+
+void HighlightReadout::setSources(std::vector<Source> sources, doc::TrackId only, std::string within, bool cut) {
+  if (sources == sources_ && only == only_ && within == within_ && cut == cut_) return;
+  std::vector<HighlightMeasure::Source> measured;
+  for (const Source& s : sources) measured.push_back({s.source, s.revision});
+  // Only edited (every step of a fader that is dragged): the numbers stand until the next ones are there.
+  const bool others = !std::equal(sources.begin(), sources.end(), sources_.begin(), sources_.end(), [](const Source& a, const Source& b) { return a.track == b.track && a.source == b.source; });
+  // Who stays keeps his place among the rows.
+  std::vector<uint32_t> order;
+  for (const uint32_t i : order_)
+    for (uint32_t k = 0; k < sources.size(); ++k)
+      if (sources[k].track == sources_[i].track) order.push_back(k);
+  order_ = std::move(order);
+  sources_ = std::move(sources);
+  only_ = only, within_ = std::move(within), cut_ = cut;
+  if (others) {
+    hover(-1);
+    rows_.clear();
+  }
+  if (measure_.setSources(std::move(measured), others)) wantNumbers(true);
+  write();
+}
+
+// ---- the highlights --------------------------------------------------------------------------------------------------------
+
+void HighlightReadout::touch(On which) {
+  if (std::exchange(on_, which) == which) return;
+  hover(-1);
+  rows_.clear();  // (they are about the other one)
+  remarks_.clear();
+  side_ = CardSide::None;
+  order_.clear();
+  measure_.forget();
+  wantNumbers(true);
+  reposition();
+}
+
+void HighlightReadout::shapeChanged(On which) {
+  HighlightTool& t = which == On::Song ? songTool_ : stereoTool_;
+  if (which == On::Song) {
+    print_.holdView(t.has());
+    if (!t.has() && !t.drawing()) stereo_.setRange(std::nullopt);
+    if (on_ == On::Stereo) sound_ = true;
+  }
+  if (!t.has() && !t.drawing() && on_ == which) {
+    const On other = which == On::Song ? On::Stereo : On::Song;
+    touch(tool(other).has() ? other : On::None);
+  }
+  live();
+  wantNumbers(false);
+  reposition();
+}
+
+bool HighlightReadout::clear() {
+  if (on_ == On::None || (on_ == On::Stereo && !stereo_.visible())) return false;  // (a hidden one in the song still says what time the image shows)
+  (on_ == On::Song ? songTool_ : stereoTool_).clear();
+  return true;
+}
+
+void HighlightReadout::viewsChanged() {
+  const On other = on_ == On::Song ? On::Stereo : On::Song;
+  if (on_ != On::None && !paneOf(on_).visible() && paneOf(other).visible() && tool(other).has()) touch(other);
+  wantNumbers(true);
+}
+
+void HighlightReadout::printsChanged() { wantNumbers(true); }
+
+void HighlightReadout::wantNumbers(bool sound) {
+  shape_ = true;
+  sound_ = sound_ || sound;
+  if (on_ != On::None) requestFrame();
+}
+
+// While it plays the numbers are looked at again from time to time.
+void HighlightReadout::live() {
+  const bool on = on_ != On::None && ctx_.transport().playhead().playing;
+  if (on == (timer_ != 0)) return;
+  if (!on) cancelTimer(std::exchange(timer_, 0));
+  else timer_ = requestTimer(1.0 / kLive);
+}
+
+void HighlightReadout::onTimer(uint32_t id) {
+  if (id != timer_) return;
+  timer_ = 0;
+  live();
+  if (timer_ == 0 || !onScreen(paneOf(on_))) return;
+  if (on_ == On::Stereo) wantNumbers(true);
+  else if (!measure_.busy() && measure_.changed()) wantNumbers(false);
+}
+
+void HighlightReadout::onFrame(double now) {
+  if (on_ == On::None || !active().has() || !onScreen(paneOf(on_))) return;  // (arrange, when it is again)
+  if (on_ == On::Stereo) {
+    if (std::exchange(sound_, false)) measure_.readSound(stereo_, now);
+    if (!std::exchange(shape_, false)) return;
+    measure_.weigh(stereoTool_.shape());
+    write();
+    return;
+  }
+  sound_ = false;
+  if (!measure_.busy()) {
+    if (!std::exchange(shape_, false)) return;
+    measure_.begin(songTool_.shape());
+  }
+  if (measure_.step()) write();
+  if (measure_.busy() || shape_) requestFrame();
+}
+
+// ---- the texts -------------------------------------------------------------------------------------------------------------
+
+void HighlightReadout::write() {
+  if (on_ == On::None || !active().has()) {
+    rows_.clear();
+    reposition();
+    return;
+  }
+  const HighlightShape::Bounds& b = active().shape().bounds();
+  const float lo = dsp::sourceRowHz(static_cast<float>(b.row0)), hi = dsp::sourceRowHz(static_cast<float>(b.row1));
+  range_ = hzRange(lo, hi);
+  const std::string n0 = noteName(lo), n1 = noteName(hi);
+  notes_ = n0 == n1 ? n0 : n0 + kDash + n1;
+  const TimeSigMap& sigs = ctx_.doc()->timeline->sigMap;
+  const HighlightShape::Bounds& song = songTool_.shape().bounds();
+  if (on_ == On::Song || (songTool_.has() && !stereo_.playing())) when_ = "Bars " + rulerText(sigs, song.x0) + kDash + rulerText(sigs, song.x1);
+  else if (stereo_.playing()) when_ = "The last second";
+  else when_ = "At the start marker, " + rulerText(sigs, static_cast<double>(ctx_.startMarker()));
+  if (on_ == On::Stereo) {
+    auto pan = [](double pos) { return formatPan(std::asin(std::clamp(pos, -1.0, 1.0)) * 2.0 / 3.14159265358979); };  // (as the image's pointer reads it)
+    when_ += ",  " + pan(b.x0) + kDash + pan(b.x1);
+  }
+  if (!within_.empty()) when_ += ",  " + within_;
+  writeRows(shares());
+  writeRemarks(shares());
+  damageCard();  // (the texts, if it stays where it is)
+  reposition();
+}
+
+void HighlightReadout::writeRows(const HighlightShares& s) {
+  const doc::TrackId pointed = hover_ >= 0 && rows_[static_cast<size_t>(hover_)].source >= 0 ? sources_[static_cast<size_t>(rows_[static_cast<size_t>(hover_)].source)].track : doc::TrackId{};
+  const std::vector<Row> before = std::exchange(rows_, {});
+  if (s.power > 0.0 && 10.0 * std::log10(s.power) >= static_cast<double>(kNothingDb)) {
+    // Their order: by power; while the numbers move a row passes another one only when it is clearly louder, and none does
+    // while one is pointed at.
+    std::vector<const SourceShare*> by(sources_.size(), nullptr);
+    for (const SourceShare& r : s.rows) by[r.source] = &r;
+    auto power = [&](uint32_t i) { return by[i] != nullptr ? by[i]->power : 0.0; };
+    for (const SourceShare& r : s.rows)
+      if (std::find(order_.begin(), order_.end(), r.source) == order_.end()) order_.push_back(r.source);
+    const bool moving = ctx_.transport().playhead().playing;
+    if (!pointed.valid())
+      for (size_t i = 1; i < order_.size(); ++i)
+        for (size_t k = i; k > 0 && power(order_[k]) > (moving ? 1.15 : 1.0) * power(order_[k - 1]); --k) std::swap(order_[k], order_[k - 1]);
+    const double loudest = s.rows.front().power;
+    // Small ones, and what there is no room for, are the others; a single one is itself.
+    const int32_t area = rect().h - px(2.0f * kPad + kTitleH + 4.0f * kLineH + 2.0f * kGapY);
+    const auto room = static_cast<size_t>(std::clamp(area / std::max(1, px(kRowH)), 2, static_cast<int32_t>(kMostRows)));
+    std::vector<uint32_t> own, rest;
+    if (pointed.valid())  // (the rows stay who they are, however quiet they get)
+      for (const Row& r : before)
+        if (r.source >= 0 && by[static_cast<size_t>(r.source)] != nullptr) own.push_back(static_cast<uint32_t>(r.source));
+    const size_t kept = own.size();
+    for (const uint32_t i : order_)
+      if (power(i) > 0.0 && std::find(own.begin(), own.begin() + static_cast<ptrdiff_t>(kept), i) == own.begin() + static_cast<ptrdiff_t>(kept))
+        (by[i]->share >= kFold && kept == 0 ? own : rest).push_back(i);
+    if (kept == 0 && own.size() + (rest.empty() ? 0 : 1) > room) {
+      const size_t keep = room - 1;
+      rest.insert(rest.begin(), own.begin() + static_cast<ptrdiff_t>(keep), own.end());
+      own.resize(keep);
+    }
+    if (rest.size() == 1 && own.size() < room) own.push_back(rest.front()), rest.clear();
+    for (const uint32_t i : own) rows_.push_back({static_cast<int32_t>(i), sources_[i].name, {}, {}, by[i]->share, by[i]->outdated > kTold});
+    if (!rest.empty()) {
+      Row o;
+      o.name = std::to_string(rest.size()) + (rest.size() == 1 ? " other" : " others");
+      for (const uint32_t i : rest) o.share += by[i]->share;
+      rows_.push_back(std::move(o));
+    }
+    std::vector<float> parts;
+    for (const Row& r : rows_) parts.push_back(r.share);
+    std::vector<int> whole(parts.size());
+    percents(parts, whole);
+    for (size_t i = 0; i < rows_.size(); ++i) {
+      rows_[i].percent = whole[i] == 0 ? "<1 %" : std::to_string(whole[i]) + " %";
+      if (rows_[i].share <= 0.0f) {
+        rows_[i].percent = "0 %";
+        continue;
+      }
+      const double db = 10.0 * std::log10(std::max(1e-12, static_cast<double>(rows_[i].share) * s.power / loudest));
+      char buf[24];
+      if (std::fabs(db) < 0.05) std::snprintf(buf, sizeof buf, "0 dB");
+      else if (db > 0.0) std::snprintf(buf, sizeof buf, "+%.*f dB", db < 9.95 ? 1 : 0, db);  // (the others together)
+      else std::snprintf(buf, sizeof buf, "\xE2\x88\x92%.*f dB", db > -9.95 ? 1 : 0, -db);
+      rows_[i].below = buf;
+    }
+  }
+  int now = -1;
+  for (size_t i = 0; i < rows_.size(); ++i)
+    if (pointed.valid() && rows_[i].source >= 0 && sources_[static_cast<size_t>(rows_[i].source)].track == pointed) now = static_cast<int>(i);
+  if (now < 0 && hover_ >= 0) hover(-1);
+  else hover_ = now;
+}
+
+void HighlightReadout::writeRemarks(const HighlightShares& s) {
+  remarks_.clear();
+  warned_ = false;
+  const bool stereoLive = on_ == On::Stereo && stereo_.playing();
+  if (s.rows.empty()) {
+    if (sources_.empty()) remarks_.emplace_back("There is no track to listen to.");
+    else if (stereoLive) remarks_.emplace_back("Listening\xE2\x80\xA6");
+    return;
+  }
+  if (s.missing > 0.995f) {
+    remarks_.emplace_back("Not played yet, so nothing is known about it. Play it once.");
+    return;
+  }
+  std::vector<std::string_view> absent, old;
+  for (uint32_t i = 0; i < sources_.size(); ++i)
+    for (const SourceShare& r : s.rows)
+      if (r.source == i) {
+        if (r.missing - s.missing > kTold) absent.push_back(sources_[i].name);
+        if (r.outdated > kTold) old.push_back(sources_[i].name);
+      }
+  if (rows_.empty()) remarks_.emplace_back(stereoLive ? "Nothing sounds here now." : "Nothing sounds here.");
+  if (s.missing > kTold) {
+    char buf[80];
+    std::snprintf(buf, sizeof buf, "%.0f %% of this time has not been played yet.", static_cast<double>(100.0f * s.missing));
+    remarks_.emplace_back(buf);
+  }
+  if (!absent.empty()) remarks_.push_back("Not heard here yet, so not counted: " + list(absent));
+  if (!old.empty()) remarks_.push_back("From before the last edit: " + list(old));
+  if (cut_) remarks_.push_back("Only the first " + std::to_string(sources_.size()) + " tracks are counted.");
+  warned_ = s.missing > kTold || !absent.empty() || !old.empty() || cut_;
+  if (const double db = 10.0 * std::log10(std::max(1e-14, s.power)); !rows_.empty() && db < static_cast<double>(kQuietDb)) {
+    char buf[64];
+    std::snprintf(buf, sizeof buf, "Very quiet: \xE2\x88\x92%.0f dB in all.", -db);
+    remarks_.emplace_back(buf);
+  }
+}
+
+// ---- the card --------------------------------------------------------------------------------------------------------------
+
+void HighlightReadout::arrange(LayoutPass&) {
+  if (shape_ && on_ != On::None) requestFrame();
+  reposition();
+}
+
+void HighlightReadout::damageCard() {
+  if (UiTree* t = tree(); t != nullptr && !card_.empty() && visible()) t->damage().add(card_.toRect());
+}
+
+void HighlightReadout::reposition() {
+  IRect now;
+  const bool stereo = on_ == On::Stereo;
+  const bool there = on_ != On::None && active().has() && (stereo ? stereo_.visible() : print_.visible()) && (!rows_.empty() || !remarks_.empty()) && !rect().empty();
+  if (there) {
+    const PlotMap m = stereo ? stereo_.plotMap() : print_.plotMap();
+    const HighlightShape::Bounds& b = active().shape().bounds();
+    const auto x0 = static_cast<int32_t>(std::clamp(m.xOf(b.x0), -1e6f, 1e6f)), x1 = static_cast<int32_t>(std::clamp(m.xOf(b.x1), -1e6f, 1e6f));
+    const auto y0 = static_cast<int32_t>(std::clamp(m.yOf(b.row1), -1e6f, 1e6f)), y1 = static_cast<int32_t>(std::clamp(m.yOf(b.row0), -1e6f, 1e6f));
+    const IRect region = intersect({x0, y0, x1 - x0 + 1, y1 - y0 + 1}, m.rect);
+    if (!region.empty()) {
+      const IRect area = paint::inset(rect(), px(4.0f));
+      const PaintResources* res = tree() != nullptr ? tree()->resources() : nullptr;
+      auto measure = [&](std::string_view s) {
+        return res != nullptr && res->text != nullptr && res->uiFonts != nullptr ? res->text->measure(res->uiFonts->small, s) : px(6.5f * static_cast<float>(s.size()));
+      };
+      // As wide as the longest name wants, whoever has a row just now: it does not change while the numbers do.
+      nameW_ = px(kNameW);
+      for (const Source& s : sources_) nameW_ = std::max(nameW_, measure(s.name) + px(kNameGap));
+      nameW_ = std::min(nameW_, px(kLongNameW));
+      const int32_t w = std::min(px(kCardW) + nameW_ - px(kNameW), area.w);
+      // The remarks, broken into lines.
+      lines_.clear();
+      const int32_t wide = w - px(2.0f * kPad) - (warned_ ? px(kNameX) : 0);
+      for (const std::string& r : remarks_) {
+        std::string line;
+        for (size_t i = 0; i < r.size();) {
+          const size_t end = std::min(r.find(' ', i), r.size());
+          const std::string word = r.substr(i, end - i);
+          if (!line.empty() && measure(line + " " + word) > wide) lines_.push_back(std::exchange(line, word));
+          else line += (line.empty() ? "" : " ") + word;
+          i = end + 1;
+        }
+        lines_.push_back(std::move(line));
+      }
+      auto high = [&] {
+        return 2 * px(kPad) - px(2.0f) + px(kTitleH) + px(kLineH) + (rows_.empty() ? 0 : px(kGapY) + static_cast<int32_t>(rows_.size()) * px(kRowH)) +
+               (lines_.empty() ? 0 : px(kGapY) + static_cast<int32_t>(lines_.size()) * px(kLineH));
+      };
+      while (!lines_.empty() && high() > area.h) lines_.pop_back();  // a small window: never out of it
+      now = placeCard(region, w, std::min(high(), area.h), area, px(kBeside), side_);
+    }
+  }
+  if (now == card_) return;
+  damageCard();
+  card_ = now;
+  damageCard();
+  if (card_.empty()) hover(-1);
+}
+
+IRect HighlightReadout::rowRect(size_t i) const noexcept {
+  return {card_.x + 1, card_.y + px(kPad) - px(1.0f) + px(kTitleH) + px(kLineH) + px(kGapY) + static_cast<int32_t>(i) * px(kRowH), card_.w - 2, px(kRowH)};
+}
+
+int HighlightReadout::hit(Vec2 p) const noexcept {
+  for (size_t i = 0; i < rows_.size(); ++i)
+    if (rows_[i].source >= 0 && rowRect(i).contains(p)) return static_cast<int>(i);
+  return -1;
+}
+
+void HighlightReadout::hover(int row) {
+  if (row == hover_) return;
+  hover_ = row;
+  damageCard();
+  if (onHover) onHover(row >= 0 ? sources_[static_cast<size_t>(rows_[static_cast<size_t>(row)].source)].track : doc::TrackId{});
+}
+
+void HighlightReadout::onHoverChanged(bool hovered) {
+  if (!hovered) hover(-1);
+}
+
+Cursor HighlightReadout::cursorAt(Vec2 p) const { return hit(p) >= 0 ? Cursor::Pointer : Cursor::Arrow; }
+
+bool HighlightReadout::panBegin(Vec2 pos) { return print_.visible() && print_.rect().contains(pos) && print_.panBegin(pos); }
+
+bool HighlightReadout::onPointer(const PointerEvent& e) {
+  if (e.type == PointerType::Wheel) {
+    if (print_.visible() && print_.rect().contains(e.pos)) print_.wheel(e);
+    return true;
+  }
+  if (e.type == PointerType::Down && e.button == PointerButton::Middle) return false;  // (panBegin)
+  if (e.type == PointerType::Move) {
+    hover(hit(e.pos));
+    return true;
+  }
+  if (e.type == PointerType::Down && e.button == PointerButton::Left)
+    if (const int i = hit(e.pos); i >= 0 && e.clickCount < 2 && onPick) onPick(sources_[static_cast<size_t>(rows_[static_cast<size_t>(i)].source)].track);
+  return true;  // (nothing under the card gets a press)
+}
+
+void HighlightReadout::paint(PaintContext& ctx) {
+  if ((shape_ || sound_) && on_ != On::None) requestFrame();  // (the application was minimised: on_screen.h)
+  const IRect r = card_;
+  if (r.empty() || ctx.res.uiFonts == nullptr || intersect(r, ctx.clip).empty()) return;
+  DrawList& dl = ctx.dl;
+  dl.pushClip(r.toRect());
+  const ThemeFonts& f = *ctx.res.uiFonts;
+  const int32_t pad = px(kPad), right = r.right() - pad;
+  paint::box(dl, r, static_cast<float>(px(4.0f)), kBack, kEdge);
+  int32_t y = r.y + pad - px(1.0f);
+  const int32_t title = paint::text(ctx, f.bodyStrong, {r.x, y, r.w, px(kTitleH)}, range_, kInk, TextAlign::Left, pad, pad);
+  paint::text(ctx, f.small, {r.x, y, r.w, px(kTitleH)}, notes_, kSoft, TextAlign::Right, pad + title + pad, pad);
+  y += px(kTitleH);
+  paint::text(ctx, f.small, {r.x, y, r.w, px(kLineH)}, when_, kSoft, TextAlign::Left, pad, pad);
+  y += px(kLineH);
+  const float mid = 0.5f * static_cast<float>(active().shape().bounds().row0 + active().shape().bounds().row1) / static_cast<float>(kRows);
+  for (size_t i = 0; i < rows_.size(); ++i) {
+    const Row& row = rows_[i];
+    const IRect at = rowRect(i);
+    const Source* s = row.source >= 0 ? &sources_[static_cast<size_t>(row.source)] : nullptr;
+    const bool alone = only_.valid() && s != nullptr && s->track == only_, off = only_.valid() && !alone, hovered = hover_ == static_cast<int>(i);
+    if (alone || hovered) dl.addRectFilled(at.toRect(), rgba(255, 255, 255, hovered ? 30 : 20));
+    const Rgba colour = s != nullptr ? setAlpha(packed(rgbOf(shade(rampAt(s->colour, mid), row.outdated, false))), off ? 0.4f : 1.0f) : kFaint;
+    const Rgba ink = off ? kSoft : kInk;
+    const int32_t q = px(kSwatch), x = r.x + pad;
+    if (s != nullptr) dl.addRectFilled(IRect{x, at.y + (at.h - q) / 2, q, q}.toRect(), colour);
+    const int32_t nameX = x + px(kNameX), percentR = right - px(kBelowW), barX = nameX + nameW_, barR = percentR - px(kPercentW);
+    paint::text(ctx, f.small, {nameX, at.y, nameW_ - px(kNameGap), at.h}, row.name, ink, TextAlign::Left);
+    if (barR > barX) {
+      const int32_t h = px(kBarH), top = at.y + (at.h - h) / 2;
+      dl.addRectFilled(IRect{barX, top, barR - barX, h}.toRect(), rgba(255, 255, 255, 16));
+      const float w = std::max(1.0f, std::round(row.share * static_cast<float>(barR - barX)));
+      dl.addRectFilled({static_cast<float>(barX), static_cast<float>(top), static_cast<float>(barX) + w, static_cast<float>(top + h)}, colour);
+    }
+    paint::text(ctx, f.numeric, {barR, at.y, percentR - barR, at.h}, row.percent, ink, TextAlign::Right);
+    paint::text(ctx, f.numeric, {percentR, at.y, right - percentR, at.h}, row.below, kSoft, TextAlign::Right);
+  }
+  if (!rows_.empty()) y += px(kGapY) + static_cast<int32_t>(rows_.size()) * px(kRowH);
+  if (!lines_.empty()) y += px(kGapY);
+  if (warned_ && !lines_.empty()) {
+    // A small sign before them.
+    const float cx = static_cast<float>(r.x + pad) + 0.5f * static_cast<float>(px(kSwatch)), cy = static_cast<float>(y) + 0.5f * static_cast<float>(px(kLineH)), h = static_cast<float>(px(4.5f));
+    dl.addTriangleFilled({cx, cy - h}, {cx + 1.1f * h, cy + 0.9f * h}, {cx - 1.1f * h, cy + 0.9f * h}, kWarn);
+  }
+  for (const std::string& line : lines_) {
+    paint::text(ctx, f.small, {r.x, y, r.w, px(kLineH)}, line, kSoft, TextAlign::Left, pad + (warned_ ? px(kNameX) : 0), pad);
+    y += px(kLineH);
+  }
+  dl.popClip();
+}
+
+}  // namespace pq::views::visualizer

@@ -1,0 +1,155 @@
+#pragma once
+
+// VS.3: who sounds in what somebody drew around in the Visualizer: the two highlights' owner and the card beside them.
+//
+//   ┌ 180 – 640 Hz ────────── F#3 – D#5 ┐
+//   │ Bars 13.2 – 17                     │   the song's time, or: at the start marker, the last second
+//   │ ■ Pad     ▇▇▇▇▇▇▇▇▇▇   61 %   0 dB │   power shares of every shown source, the loudest first
+//   │ ■ Keys    ▇▇▇▇▇        31 %  −3 dB │   pointed at: it alone is lit; clicked: selected and shown alone
+//   │ ■ 3 others              8 %  −9 dB │
+//   │ ▲ Older than the last edit: Keys   │   what the numbers do not know
+//   └────────────────────────────────────┘
+// A highlight in the spectrogram is time × frequency; its time is also what the stereo image shows while the song does not
+// play, and the start marker goes to its left edge. One in the stereo image is pan × frequency at the time that image shows,
+// so both together are "left, at 300 Hz, in these two bars". The card is about the one touched last. It never moves what
+// plays. Gone with Esc (the last one first) or with a click beside it in its own picture.
+//
+// Not misleading:
+//   whom        the shown sources: never a group and its members both (source_set.h); returns are sources of their own. Showing
+//               one alone (SourcePick::only) changes the pictures, not the numbers.
+//   what        power, before the master's own devices (docs/plans/VS.md)
+//   unknown     a remark says what part was never printed, who was missing when it was, whose print is older than its edit
+//   nothing     no rows where nothing sounds, and "very quiet" where 100 % is next to nothing
+//
+// Measured at most once a frame, and only when something changed; while playing again kLive times a second if something was
+// printed in it. UI thread.
+
+#include <functional>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "highlight_measure.h"
+#include "highlight_tool.h"
+#include "pq/ui/controls.h"
+#include "pq/views/view_context.h"
+#include "print_pane.h"
+#include "source_colours.h"
+#include "stereo_pane.h"
+
+namespace pq::views::visualizer {
+
+// Where a card of w × h goes beside `region` in `area`: to its right, left, below, above; the side it had if it still
+// fits there. No room on any side: the corner of the area where it covers least of the region.
+enum class CardSide : uint8_t { None, Right, Left, Below, Above };
+ui::IRect placeCard(const ui::IRect& region, int32_t w, int32_t h, const ui::IRect& area, int32_t gap, CardSide& side) noexcept;
+
+class HighlightReadout final : public ui::Control {
+public:
+  static constexpr double kLive = 8.0;       // a second
+  static constexpr size_t kMostRows = 10;    // with the one for the others
+  static constexpr float kFold = 0.01f;      // shares below this are folded into it
+  static constexpr float kTold = 0.02f;      // a part of the time that is worth a remark
+  static constexpr float kNothingDb = kFloorDb - 7.0f;  // of power: the picture's black at 20 kHz, its tilt taken off
+  static constexpr float kQuietDb = -62.0f;
+  struct Source {
+    uint32_t source = 0, revision = 0;
+    doc::TrackId track;
+    std::string name;
+    Oklch colour;
+    friend bool operator==(const Source&, const Source&) = default;
+  };
+  enum class On : uint8_t { None, Song, Stereo };
+
+  HighlightReadout(ViewContext& ctx, VisualizerPort& port, StereoPane& stereo, PrintPane& print);
+
+  std::function<void(doc::TrackId)> onHover;  // a row is pointed at; invalid: none
+  std::function<void(doc::TrackId)> onPick;   // clicked
+
+  // Everything that is shown, also what `only` leaves out of the pictures. `within`: of what they are the parts ("in Drums"; empty: of all).
+  // `cut`: there are more than are counted.
+  void setSources(std::vector<Source> sources, doc::TrackId only, std::string within, bool cut);
+  void printsChanged();  // while nothing plays (VisualizerPort::changed)
+  // Esc: takes the last highlight away; false: there is none.
+  bool clear();
+  // A view was hidden or shown: the card is about a highlight that can be seen, if there is one.
+  void viewsChanged();
+
+  On on() const noexcept { return on_; }
+  const HighlightTool& tool(On which) const noexcept { return which == On::Stereo ? stereoTool_ : songTool_; }
+  const HighlightShares& shares() const noexcept { return measure_.shares(); }  // by place in the sources
+  uint32_t slicesRead() const noexcept { return measure_.slicesRead(); }
+
+  // ---- the card ----
+  struct Row {
+    int32_t source = -1;  // place in the sources; −1: the others
+    std::string name, percent, below;
+    float share = 0.0f;
+    bool outdated = false;
+  };
+  const std::vector<Row>& rows() const noexcept { return rows_; }
+  const std::string& range() const noexcept { return range_; }
+  const std::string& notes() const noexcept { return notes_; }
+  const std::string& when() const noexcept { return when_; }
+  const std::vector<std::string>& remarks() const noexcept { return remarks_; }
+  ui::IRect card() const noexcept { return card_; }  // empty: not to be seen
+  ui::IRect rowRect(size_t i) const noexcept;
+
+  void arrange(ui::LayoutPass& pass) override;
+  void paint(ui::PaintContext& ctx) override;
+  bool hitsAt(ui::Vec2 p) const noexcept override { return card_.contains(p); }
+  bool onPointer(const ui::PointerEvent& e) override;
+  // The card is in nobody's way: the wheel and a middle drag over it move the spectrogram under it.
+  bool panBegin(ui::Vec2 pos) override;
+  void panBy(ui::Vec2 delta) override { print_.panBy(delta); }
+  void panEnd() override { print_.panEnd(); }
+  void onFrame(double now) override;
+  void onTimer(uint32_t id) override;
+  ui::Cursor cursorAt(ui::Vec2 p) const override;
+
+protected:
+  void onHoverChanged(bool hovered) override;
+  void onFocusChanged(bool) override {}
+
+private:
+  const HighlightTool& active() const noexcept { return tool(on_); }
+  const ui::Widget& paneOf(On which) const noexcept { return which == On::Stereo ? static_cast<const ui::Widget&>(stereo_) : print_; }
+  void touch(On which);
+  void wantNumbers(bool sound);
+  void shapeChanged(On which);
+  void live();
+  void write();  // the numbers → the card's texts
+  void writeRows(const HighlightShares& s);
+  void writeRemarks(const HighlightShares& s);
+  void reposition();
+  void damageCard();
+  int hit(ui::Vec2 p) const noexcept;
+  void hover(int row);
+  int32_t px(float v) const noexcept;
+
+  ViewContext& ctx_;
+  StereoPane& stereo_;
+  PrintPane& print_;
+  HighlightTool songTool_, stereoTool_;
+  HighlightMeasure measure_;
+  std::vector<Source> sources_;
+  doc::TrackId only_;
+  std::string within_;
+  bool cut_ = false;
+  On on_ = On::None;
+  bool shape_ = false, sound_ = false;  // to be measured again: what is in the shape; what there is
+  uint32_t timer_ = 0;
+
+  std::vector<Row> rows_;
+  std::vector<uint32_t> order_;  // the sources as they stood
+  std::string range_, notes_, when_;
+  std::vector<std::string> remarks_, lines_;  // lines_: as they are broken
+  bool warned_ = false;                       // the first remark is about something missing
+  ui::IRect card_;
+  int32_t nameW_ = 0;  // the names' column, device px
+  CardSide side_ = CardSide::None;
+  int hover_ = -1;
+  ViewContext::Subscription viewSub_, docSub_;
+};
+
+}  // namespace pq::views::visualizer

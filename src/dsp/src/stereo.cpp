@@ -3,6 +3,8 @@
 
 #include "pq/dsp/stereo.h"
 
+#include <immintrin.h>
+
 #include <algorithm>
 #include <cassert>
 #include <cmath>
@@ -33,6 +35,52 @@ float dbOf(double power, float enbw, float norm) noexcept {
 }
 
 }  // namespace
+
+// ---- the averages ----------------------------------------------------------------------------------------------------
+
+void fadePast(const float* heard, const float* before, float* mean, float* keep, uint32_t n, float coef) noexcept {  // RT-safe
+  const __m256 c = _mm256_set1_ps(coef), k = _mm256_set1_ps(1.0f - coef), still = _mm256_set1_ps(kStillSounds), tiny = _mm256_set1_ps(1e-30f);
+  for (uint32_t i = 0; i < n; i += 8) {
+    const __m256 now = _mm256_load_ps(heard + i), m = _mm256_load_ps(mean + i), new_ = _mm256_mul_ps(c, now);
+    const __m256 per = _mm256_div_ps(_mm256_set1_ps(1.0f), _mm256_max_ps(m, tiny));
+    // No more than kStillSounds times what is heard …
+    __m256 f = _mm256_min_ps(k, _mm256_mul_ps(k, _mm256_mul_ps(_mm256_mul_ps(still, now), per)));
+    // … and, where it got louder than that times `before`, of the next average only the part that may have been there.
+    const __m256 old = _mm256_mul_ps(still, _mm256_load_ps(before + i)), more = _mm256_sub_ps(now, old);
+    const __m256 most = _mm256_mul_ps(_mm256_div_ps(_mm256_mul_ps(new_, old), _mm256_max_ps(more, tiny)), per);
+    f = _mm256_blendv_ps(f, _mm256_min_ps(f, most), _mm256_cmp_ps(more, _mm256_setzero_ps(), _CMP_GT_OQ));
+    _mm256_store_ps(keep + i, f);
+    _mm256_store_ps(mean + i, _mm256_fmadd_ps(m, f, new_));
+  }
+}
+
+void StereoEase::step(const Shown& s, const Past& p, const Now& now, uint32_t n) const noexcept {  // RT-safe
+  assert(n <= kMax);
+  alignas(32) float keepPos[256], keepWidth[256];
+  const __m256 floor = _mm256_set1_ps(floorDb), tiny = _mm256_set1_ps(1e-30f), zero = _mm256_setzero_ps();
+  for (uint32_t at = 0; at < n; at += 256) {
+    const uint32_t m = std::min(n - at, 256u);
+    fadePast(now.heard + at, p.heard + at, p.meanPos + at, keepPos, m, release);
+    fadePast(now.heard + at, p.heard + at, p.meanWidth + at, keepWidth, m, coherence);
+    for (uint32_t j = 0; j < m; j += 8) {
+      const uint32_t i = at + j;
+      const __m256 dbNow = _mm256_load_ps(now.db + i), db = _mm256_load_ps(s.db + i);
+      const __m256 pace = _mm256_blendv_ps(_mm256_set1_ps(release), _mm256_set1_ps(attack), _mm256_cmp_ps(dbNow, db, _CMP_GT_OQ));
+      _mm256_store_ps(s.db + i, _mm256_fmadd_ps(_mm256_sub_ps(dbNow, db), pace, db));
+      const __m256 on = _mm256_cmp_ps(dbNow, floor, _CMP_GT_OQ), power = _mm256_and_ps(_mm256_load_ps(now.power + i), on);
+      auto average = [&](float* shown, float* weight, const float* to, float coef, const float* keep) noexcept {
+        const __m256 c = _mm256_set1_ps(coef), part = _mm256_mul_ps(c, power);
+        const __m256 w = _mm256_fmadd_ps(_mm256_load_ps(weight + i), _mm256_load_ps(keep + j), part);
+        _mm256_store_ps(weight + i, w);
+        const __m256 g = _mm256_blendv_ps(hold ? zero : c, _mm256_div_ps(part, _mm256_max_ps(w, tiny)), on), x = _mm256_load_ps(shown + i);
+        _mm256_store_ps(shown + i, _mm256_fmadd_ps(_mm256_sub_ps(_mm256_load_ps(to + i), x), g, x));
+      };
+      average(s.pos, p.weightPos, now.pos, release, keepPos);
+      average(s.width, p.weightWidth, now.width, coherence, keepWidth);
+      _mm256_store_ps(p.heard + i, _mm256_load_ps(now.heard + i));
+    }
+  }
+}
 
 // ---- CrossSpectrum ---------------------------------------------------------------------------------------------------
 
@@ -87,6 +135,10 @@ void CrossSpectrum::configure(const CrossSpectrumConfig& c) {
     const double binHz = cfg_.sampleRate / cfg_.fftSize;
     pts_.assign(cfg_.points, StereoPoint{});
     acc_.assign(cfg_.points, Accum{});
+    now_.assign(cfg_.points, Accum{});
+    stride_ = (cfg_.points + 7) & ~7u;
+    lanes_ = AlignedBuffer<float>(static_cast<size_t>(kLanes) * stride_);
+    std::fill_n(lane(kDb), 1u * stride_, -140.0f), std::fill_n(lane(kDbNow), 1u * stride_, -140.0f);
     b0_.resize(cfg_.points);
     b1_.resize(cfg_.points);
     const float last = static_cast<float>(cfg_.points - 1);
@@ -183,12 +235,12 @@ void CrossSpectrum::frame() noexcept {
   const float norm = 2.0f / winSum_;
   const float hopSec = static_cast<float>(cfg_.hop / cfg_.sampleRate);
   const StereoEase ease(cfg_, hopSec);
-  const float aCoh = ease.coherence;
   const bool glow = (cfg_.parts & kStereoGlow) != 0, after = (cfg_.parts & kStereoAfterglow) != 0;
   const bool mono = (cfg_.parts & kStereoMono) != 0;
   const float dbSpan = std::max(1.0f, cfg_.ceilDb - cfg_.floorDb);
   const float hAtk = 1.0f - std::exp(-hopSec / std::max(0.005f, cfg_.heatAttackS));
   const float hRel = 1.0f - std::exp(-hopSec / std::max(0.01f, cfg_.heatDecayS));
+  float *const dbNow = lane(kDbNow), *const posNow = lane(kPosNow), *const widthNow = lane(kWidthNow), *const power = lane(kPower), *const heard = lane(kHeard), *const seen = lane(kSeen);
   for (uint32_t p = 0; p < cfg_.points; ++p) {
     double pL = 0.0, pR = 0.0, xRe = 0.0, xIm = 0.0;
     for (uint32_t b = b0_[p]; b <= b1_[p]; ++b) {
@@ -199,31 +251,57 @@ void CrossSpectrum::frame() noexcept {
       xIm += li * rr - lr * ri;
     }
     const double total = pL + pR;
-    const float db = dbOf(total, enbw_, norm);
-    const float pos = total > 1e-20 ? static_cast<float>((pR - pL) / total) : 0.0f;
+    now_[p] = {pL, pR, xRe, xIm};
+    dbNow[p] = dbOf(total, enbw_, norm);
+    posNow[p] = total > 1e-20 ? static_cast<float>((pR - pL) / total) : 0.0f;
+    power[p] = static_cast<float>(total);
+  }
+  // What is heard around a point: the mean over kAround points each side (one alone is a noise's chance).
+  {
+    const float level = std::pow(10.0f, 0.05f * cfg_.floorDb) / norm, least = level * level * std::max(1.0f, enbw_);
+    const auto n = static_cast<int32_t>(cfg_.points);
+    for (int32_t p = 0; p < n; ++p) {
+      const int32_t a = std::max(0, p - kAround), b = std::min(n - 1, p + kAround);
+      float sum = 0.0f;
+      for (int32_t q = a; q <= b; ++q) sum += power[q];
+      sum /= static_cast<float>(b - a + 1);
+      heard[p] = sum;
+      seen[p] = sum > least ? sum : 0.0f;
+    }
+  }
+  const float aCoh = ease.coherence, *const keep = lane(kKeep);
+  fadePast(heard, lane(kHeardBefore), lane(kMeanHeard), lane(kKeep), stride_, aCoh);
+  std::copy_n(heard, stride_, lane(kHeardBefore));
+  for (uint32_t p = 0; p < cfg_.points; ++p) {
+    const double k = keep[p], c = aCoh;
+    const Accum& x = now_[p];
     Accum& a = acc_[p];
-    a.sL += (pL - a.sL) * aCoh;
-    a.sR += (pR - a.sR) * aCoh;
-    a.xRe += (xRe - a.xRe) * aCoh;
-    a.xIm += (xIm - a.xIm) * aCoh;
+    if (heard[p] > 0.0f)  // (silence: the reading stays; the next sound starts a new one)
+      a = {a.sL * k + x.sL * c, a.sR * k + x.sR * c, a.xRe * k + x.xRe * c, a.xIm * k + x.xIm * c};
     StereoPoint& s = pts_[p];
     // Below the noise floor of either channel the ratio is unstable: silence (or one silent channel) reads narrow.
-    float coh = 0.0f, widthNow = 0.0f;
+    float coh = 0.0f;
+    widthNow[p] = 0.0f;
     if (a.sL > 1e-24 && a.sR > 1e-24) {
       coh = static_cast<float>(std::clamp(std::sqrt(a.xRe * a.xRe + a.xIm * a.xIm) / std::sqrt(a.sL * a.sR), 0.0, 1.0));
-      widthNow = 1.0f - coh;
+      widthNow[p] = 1.0f - coh;
     }
     s.coherence = coh;
     if (mono) {
       const double at = a.sL + a.sR;
       s.monoDb = at > 1e-24 ? static_cast<float>(10.0 * std::log10(std::max(at + 2.0 * a.xRe, 1e-12 * at) / at)) : 0.0f;
     }
-    ease.step(s.db, s.pos, s.width, db, pos, widthNow);
+  }
+  ease.step({lane(kDb), lane(kPos), lane(kWidth)}, {lane(kSeenBefore), lane(kMeanPos), lane(kMeanWidth), lane(kWeightPos), lane(kWeightWidth)},
+            {dbNow, posNow, widthNow, power, seen}, stride_);
+  for (uint32_t p = 0; p < cfg_.points; ++p) {
+    StereoPoint& s = pts_[p];
+    s.db = lane(kDb)[p], s.pos = lane(kPos)[p], s.width = lane(kWidth)[p];
     if (after) {
-      const float intensity = std::clamp((db - cfg_.afterglowDb) / std::max(1.0f, cfg_.ceilDb - cfg_.afterglowDb), 0.0f, 1.0f);
+      const float intensity = std::clamp((dbNow[p] - cfg_.afterglowDb) / std::max(1.0f, cfg_.ceilDb - cfg_.afterglowDb), 0.0f, 1.0f);
       if (intensity > s.glowLevel) {
         s.glowPos = s.pos;
-        s.glowWidth = widthNow;
+        s.glowWidth = widthNow[p];
         s.glowLevel = intensity;
       }
       s.glowLevel = std::max(0.0f, s.glowLevel - (cfg_.afterglowS > 0.01f ? hopSec / cfg_.afterglowS : 1.0f));

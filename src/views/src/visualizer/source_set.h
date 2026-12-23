@@ -35,8 +35,8 @@ private:
 inline constexpr size_t kMaxShown = 64;
 
 // Indices into `all`, in its order, kMaxShown at most. `soloed`: the soloed tracks of the document. What only()
-// leaves out is still in the list (the names keep their places; it just is not drawn).
-std::vector<uint32_t> shownSources(std::span<const VisualizerSource> all, std::span<const doc::TrackId> soloed, const SourcePick& pick);
+// leaves out is still in the list (the names keep their places; it just is not drawn). `cut`: there are more than kMaxShown.
+std::vector<uint32_t> shownSources(std::span<const VisualizerSource> all, std::span<const doc::TrackId> soloed, const SourcePick& pick, bool* cut = nullptr);
 bool hasMembers(std::span<const VisualizerSource> all, doc::TrackId group) noexcept;
 
 }  // namespace pq::views::visualizer

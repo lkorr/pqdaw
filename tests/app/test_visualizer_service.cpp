@@ -380,6 +380,66 @@ TEST_CASE("VS.1 service: the tail is printed when the engine falls asleep, and t
   CHECK(x.svc->stats().lost == 0);
 }
 
+TEST_CASE("VS.3 service: a track asleep prints silence, from the start or after it sounded; when it sounds again it is at its place") {
+  // One track sounds all the time, so the engine is awake and the units sleep one by one (AQ.8). Everything as it is
+  // printed with units that never sleep.
+  std::vector<uint8_t> prints[2][2];
+  for (const bool sleeps : {true, false}) {
+    CAPTURE(sleeps);
+    Rig x;
+    const TrackId on = x.tone(5, "On");
+    const TrackId twice = x.notes({{0, 2 * kPpq}, {10 * kPpq, 12 * kPpq}});
+    const TrackId later = x.notes({{8 * kPpq, 10 * kPpq}});  // (silent from the first block on)
+    x.config = [&](LinkConfig& c) { c.idleUnits = sleeps; };
+    x.start(5.0f);
+    x.svc->look(true);
+    const engine::ProjectProgram& units = *x.link->engine().program();
+    // Units that slept in at least nine of ten blocks of the next `beats`.
+    auto asleep = [&](double beats) {
+      std::vector<uint64_t> was;
+      for (uint32_t u = 0; u < units.numUnits(); ++u) was.push_back(units.unitStats(u).idleBlocks);
+      x.beats(beats);
+      int n = 0;
+      for (uint32_t u = 0; u < units.numUnits(); ++u) n += static_cast<double>(units.unitStats(u).idleBlocks - was[u]) > 0.9 * beats * kBeat / kBlock ? 1 : 0;
+      return n;
+    };
+    x.beats(1.0);
+    x.link->play(0);
+    x.beats(5.0);
+    const int both = asleep(2.5);
+    x.beats(1.0);
+    const int one = asleep(1.25);  // `later` sounds
+    x.beats(4.25);
+    x.link->stop();
+    x.beats(1.0);
+    x.rest();
+    if (sleeps) CHECK(both == one + 1);
+    CHECK((one > 0) == sleeps);
+    for (const TrackId t : {on, twice, later}) CHECK(x.count(t, 0, 14 * kPpq) == 14 * 48);
+    x.soundsAllThrough(twice, 0, 2 * kPpq);
+    x.soundsAllThrough(twice, 10 * kPpq, 12 * kPpq);
+    x.soundsAllThrough(later, 8 * kPpq, 10 * kPpq);
+    // (The lows' window hears an attack up to 64 ms early: 6.2 columns.)
+    constexpr Ticks kEarly = 7 * dsp::PrintStore::kColumnTicks;
+    CHECK(x.all(twice, 5 * kPpq, 10 * kPpq - kEarly) == 0.0);
+    CHECK(x.all(later, 0, 8 * kPpq - kEarly) == 0.0);
+    // The first column of a note, from its start.
+    auto begins = [&](TrackId t, Ticks note) {
+      Ticks k = note - kPpq / 8;
+      while (k < note + kPpq && x.all(t, k, k + dsp::PrintStore::kColumnTicks) < 1e-3) k += dsp::PrintStore::kColumnTicks;
+      return (k - note) / dsp::PrintStore::kColumnTicks;
+    };
+    const int64_t first = begins(later, 8 * kPpq);
+    CHECK(std::abs(first) <= 1);
+    CHECK(std::abs(begins(twice, 10 * kPpq) - first) <= 1);
+    CHECK(x.svc->stats().lost == 0);
+    prints[sleeps ? 1 : 0][0] = x.bytes(twice);
+    prints[sleeps ? 1 : 0][1] = x.bytes(later);
+  }
+  CHECK(prints[1][0] == prints[0][0]);
+  CHECK(prints[1][1] == prints[0][1]);
+}
+
 TEST_CASE("VS.1 service: a print never holds another track's sound while tracks come, go and are regrouped as it plays") {
   Rig x;
   const TrackId a = x.tone(0, "A"), b = x.tone(1, "B"), c = x.tone(2, "C"), d = x.tone(3, "D");

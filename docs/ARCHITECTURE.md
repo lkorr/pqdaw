@@ -1204,7 +1204,9 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   complex FFT per window (2048, and 768 on the signal / 8 for the lows), every bin's power put where its phase says it
   is in frequency and time (reassignment, from sums over neighbouring bins, no further FFT) and counted exactly once, so
   cells sum to true power. `newest()` serves a live display 64 ms behind, the final columns come 129 ms behind. Silence
-  runs no FFT. `dsp::PrintStore` keeps the columns on the song's grid (`kPpq / 48` ticks, 8-bit level and pan, coarse
+  runs no FFT. Averages over time (the widths here, `StereoEase`, `CrossSpectrum`) go by `dsp::fadePast()` (VS.3): the past
+  counts only as much as it still sounds, so a sound is where it is and as wide as it is from its first moment on; how much
+  sounds now is `SourceColumn::heard`, from the short window also in the lows. `dsp::PrintStore` keeps the columns on the song's grid (`kPpq / 48` ticks, 8-bit level and pan, coarse
   width, a revision per column) as power means, in chunks of 64 columns with three coarser levels, at most 256 MB
   (fine columns nobody looks at go first); `PrintClock` maps stream frames to song ticks across loops, jumps and tempo.
   One writer, one reader, no locks: the reader's `View` is an `EpochReclaimer` reader, cells are plain bytes with a
@@ -1224,7 +1226,7 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
 - **The Visualizer window (VS.2: `pq/views/visualizer_port.h`, `src/views/src/visualizer/`)**: a `FloatingWindow`
   over `VisualizerPort` (sources with stable numbers and revisions, the PrintStore, the newest column, `look`); View >
   Visualizer, Ctrl+Alt+V (`installVisualizer`). `look(true)` holds while the window is open with a view on the screen,
-  playing or not (`on_screen.h`, the one place that decides). `source_set.h`: who is shown (solo state, a split group, one
+  playing or not (`on_screen.h`, the one place that decides, by `UiTree::shownPart`: a minimised application shows none). `source_set.h`: who is shown (solo state, a split group, one
   alone); `source_colours.h`: the tracks' hues pushed apart in OKLCH (up to ten of them also for red-green colour
   blindness), with memory. `freq_axis.h`: the frequency axis and rules of both panes. `PrintPicture`: the spectrogram as one
   ring texture, a line per song column of the level in view and 384 rows across, so neighbours in the song are neighbours
@@ -1238,6 +1240,10 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   one mesh, at every height the widest first, so a narrow sound is never under a wide one; what takes more than half of
   the image gets a 1 px edge line instead of a halo. `StereoPane::plot()` maps pan /
   Hz ↔ px both ways (VS.3). It asks by the readouts' timer, so no frame is drawn for a poll that found nothing.
+  `StereoPane::setResponse` (VS.3; `VisualizerResponse` in `ViewPrefs`, set in `response_card.h`, a card that takes no focus
+  and no press outside it): times, range and contrast, the stereo image's own. The highlight (VS.3): `HighlightTool` (the
+  gesture, one per pane), `HighlightShape` (a loop or a box in x × rows), `HighlightMeasure` (each source's share, spread
+  over frames), `HighlightReadout` (the card, over both panes).
 - **Widget-owned textures (TX.spectrogram, `pq/ui/texture_pool.h`)**: `Renderer::images()` is a `TexturePool` (`SceneTextures::images`, `PaintResources::images`, `FacePainter::setImages` / `images()`; null without a GPU) through which a widget or face creates an RGBA8 texture, updates rects of it (`Renderer::updateTexture`: staged now, on the GPU before the next frame's draws; a one-texel-wide column is a rect of w = 1 with rowPitch 4) and destroys it, while painting. The renderer detaches the pool when it goes (calls become no-ops), so a face may outlive it (it holds the pool through `share()`). The canvas and the FaceDisplay pass it to the faces' painters.
 
 ### Analytic responses (EQ.2: `pq/graph/response_rule.h`, `pq/graph/response.h`, `pq/graph/control_eval.h`, `pq/document/group_response.h`; docs/plans/EQ.md "Analytic responses"; DY.3 static transfer)

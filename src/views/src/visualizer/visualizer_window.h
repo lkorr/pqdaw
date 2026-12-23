@@ -8,6 +8,7 @@
 //   │ ├ splitter ───────────────────────────────────────────┤ │
 //   │ │ PrintPane: the spectrogram on the song's time       │ │   either view can be hidden, not both
 //   └─────────────────────────────────────────────────────────┘
+// Over both views: HighlightReadout (VS.3), who sounds in what is drawn around in one of them.
 // Which sources: source_set.h; their colours: source_colours.h. It looks at the sources (VisualizerPort::look) while one
 // of its views is on the screen (on_screen.h).
 // UI thread.
@@ -21,6 +22,7 @@
 #include "pq/ui/overlay.h"
 #include "pq/views/view_context.h"
 #include "pq/views/visualizer_port.h"
+#include "highlight_readout.h"
 #include "print_pane.h"
 #include "source_colours.h"
 #include "source_set.h"
@@ -46,6 +48,9 @@ public:
   std::function<void(doc::TrackId)> onHover;               // invalid: none
   std::function<void(doc::TrackId, bool open)> onPick;     // open: its members
   std::function<void()> onBack;
+  // The one the pointer is on in a picture: its name is lit, nothing else happens. Invalid: none.
+  void setLit(doc::TrackId t);
+  doc::TrackId lit() const noexcept { return lit_; }
 
   int32_t heightFor(int32_t width) const;  // device px
   const std::vector<Item>& items() const noexcept { return items_; }
@@ -67,7 +72,7 @@ private:
   void hover(int i);
   std::vector<Item> items_;
   std::string back_;
-  doc::TrackId only_;
+  doc::TrackId only_, lit_;
   int hover_ = -2;
   mutable std::vector<Place> places_;
   mutable int32_t placedW_ = -1;
@@ -88,10 +93,17 @@ public:
   StereoPane& stereo() const noexcept { return *stereo_; }
   PrintPane& print() const noexcept { return *print_; }
   ui::Splitter& splitter() const noexcept { return *split_; }
+  HighlightReadout& readout() const noexcept { return *readout_; }
+  // The settings of the stereo image (response_card.h), beside the window: right of it, else left, else over the right end
+  // of the image, never over its middle; false: they are open already.
+  bool openResponse();
+  bool closeResponse();  // false: they are not open
   // What is drawn, as indices into VisualizerPort::sources(), and the colours in that order.
   const std::vector<uint32_t>& drawn() const noexcept { return drawn_; }
   void refresh();
 
+  void paint(ui::PaintContext& ctx) override;
+  void onFrame(double now) override;
   bool onKey(const ui::KeyEvent& e) override;
   ui::InfoText info() const override;
 
@@ -112,6 +124,7 @@ private:
   ui::Splitter* split_ = nullptr;
   StereoPane* stereo_ = nullptr;
   PrintPane* print_ = nullptr;
+  HighlightReadout* readout_ = nullptr;
   bool open_ = true, looking_ = false;
   SourcePick pick_;
   SourceColours colours_;

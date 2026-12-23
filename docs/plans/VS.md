@@ -87,7 +87,7 @@ Source, READ ONLY: `C:\Users\Luke\Desktop\programming\pq meter` (uncommitted: `g
 - Drag = freehand loop, Shift+drag = box, in either view. Readout at the region: Hz range, note names, per source its share in
   % and its dB below the loudest; live while playing (stereo image: the last second). Hover a row: that source alone lit; click:
   select the track and show only it. The start marker goes to the highlight's left edge.
-- Print Song: one offline pass with every source bus captured (EX.1 `BusCapture`), cancellable, below normal priority; prints
+- DROPPED by the user 2026-12-22 (don't offer it again; the spectrogram fills by playing): Print Song: one offline pass with every source bus captured (EX.1 `BusCapture`), cancellable, below normal priority; prints
   only what is missing or outdated. The painting tasks need it: you can only paint what you see.
 
 ## VS.4 👁 EQ: line mode
@@ -207,8 +207,29 @@ Source, READ ONLY: `C:\Users\Luke\Desktop\programming\pq meter` (uncommitted: `g
 - Brush strokes can be dynamic too (user, 2026-12-22): automation of the Gain and Threshold of a dynamic band (VS.4b).
 - Later, as a third setting, perhaps: Spectral (VS.8's engine), hundreds of narrow bands that place themselves.
 
+## VS.12 👁 Summed view: one spectrogram, coloured by who is in it (user, 2026-12-22)
+- A switch Separate | Summed for what is shown, in Flat, 3D and Front. Separate stays exactly as it is and is the default.
+- Summed is always analysed from the real signal, never added up from the tracks' levels: two tracks that cancel each other show nothing,
+  two close partials beat.
+- Second switch, for Separate and Summed alike (user, 2026-12-22): Before | After the processing of the group / master. After = Σ stems · G +
+  Added. G: the gain that fits Before to After best (fast over all, slow and smooth per band; dual-channel FFT method on the spectra that
+  are there already). Separate + After: every stem times G, so that a low-pass on the group is seen on each stem. Before is the default.
+- Added: what no gain explains (reverb, delay, saturation): one more source in the list of names with a neutral colour, only in After; a
+  click shows it alone. A gain, an EQ or slow compression do not appear in it ("auto normalize"). Latency taken out exactly.
+- Its colour in every cell is a blend of the tracks' colours by their share there, smooth over frequency and time; blends stay clean (no
+  mud: one that dominates keeps its own colour). If it is cheap: shares with phase, Re(Xi · conj X) / |X|², so that the colour moves with
+  the beating too; else shares by power.
+- Where much more goes in than comes out (cancellation), that can be seen on request.
+- EQ edits: over Before predicted like the master's (VS.4b), over After as on a single source. Highlight: shares as before.
+## VS.13 👁 Painting in 3D, and marks of what was painted (user, 2026-12-22)
+- Line and Brush work in 3D as well, like raising and lowering land: the brush lies on the terrain, the terrain moves while one paints. It
+  is less exact than in Flat, on purpose. Turning needs another button then. (Replaces "paints only in Flat" in VS.10.)
+- Marks: where a stroke or line acts, by frequency and time: a brush mark left in Flat, the same mark draped over the terrain in 3D.
+  A switch Marks on | off, for all views.
+- The look of VS.10 stays as it is; these are additions one can switch.
+
 ## Order and lanes
-**2026-12-22 evening: VS.3 with the stereo image's response → Print Song → VS.4 → VS.5 → VS.10 → VS.11. The rest waits.**
+**2026-12-22 evening: VS.3 with the stereo image's response (merged) → VS.4 with VS.4b → VS.5 → VS.10 → VS.11 → VS.12 / VS.13. The rest waits.**
 VS.0 alone now. VS.1 once BR22.F's `tap_activity.h` is on main (both change the tap ring, `project_program`, `analysis`). Then VS.2 → VS.3 → VS.4 →
 VS.5 on one lane; VS.6 and VS.8 → VS.7 and VS.9 on the other, after VS.0. The first lane goes
 first whenever only one worker fits the machine; two at most.

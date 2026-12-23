@@ -74,17 +74,13 @@ public:
   // The stretches of the span no shown source was ever printed in: f(tick0, tick1), in order.
   template <class F>
   void unprinted(const Span& span, F&& f) const {
-    if (level_ < 0) return;
-    const double node = nodeTicks();
-    const auto end = static_cast<int64_t>(std::ceil(span.to() / node));
-    int64_t open = -1;
-    for (int64_t n = std::max<int64_t>(0, static_cast<int64_t>(std::floor(span.from / node))); n <= end; ++n) {
-      const bool bare = n < end && !printed(n);
-      if (bare && open < 0) open = n;
-      if (!bare && open >= 0) f(static_cast<double>(open) * node, static_cast<double>(n) * node), open = -1;
-    }
+    stretches(span, [&](int64_t n) { return !printed(n); }, f);
   }
-
+  // Those some shown source's print is older in than its track's last edit.
+  template <class F>
+  void outdated(const Span& span, F&& f) const {
+    stretches(span, [&](int64_t n) { return !ring_.empty() && at(n).node == n && at(n).outdated; }, f);
+  }
   int level() const noexcept { return level_; }
   struct Stats {
     uint64_t columns = 0, cells = 0, uploads = 0, fullLooks = 0;  // composed; what that took (composeColumn); …
@@ -103,6 +99,7 @@ private:
     uint32_t looks = 0;     // looks_ then
     uint64_t current = 0;   // the sources (their places) it shows that are not outdated
     bool printed = false;
+    bool outdated = false;  // some source's is
   };
   struct Shown {
     Source source;
@@ -114,6 +111,19 @@ private:
   Column& at(int64_t node) noexcept { return ring_[static_cast<size_t>(node) & (ring_.size() - 1)]; }
   const Column& at(int64_t node) const noexcept { return ring_[static_cast<size_t>(node) & (ring_.size() - 1)]; }
   bool printed(int64_t node) const noexcept { return !ring_.empty() && at(node).node == node && at(node).printed; }
+  // The stretches of columns `is` holds for: f(tick0, tick1), in order.
+  template <class P, class F>
+  void stretches(const Span& span, P&& is, F&& f) const {
+    if (level_ < 0) return;
+    const double node = nodeTicks();
+    const auto end = static_cast<int64_t>(std::ceil(span.to() / node));
+    int64_t open = -1;
+    for (int64_t n = std::max<int64_t>(0, static_cast<int64_t>(std::floor(span.from / node))); n <= end; ++n) {
+      const bool in = n < end && is(n);
+      if (in && open < 0) open = n;
+      if (!in && open >= 0) f(static_cast<double>(open) * node, static_cast<double>(n) * node), open = -1;
+    }
+  }
   void makeColours(Shown& s) const;
   uint64_t changedIn(const dsp::PrintStore::View& view, int64_t first, int64_t last) const;
   uint32_t compose(const dsp::PrintStore::View& view, int64_t first, uint64_t todo, uint32_t stamp);

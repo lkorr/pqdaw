@@ -103,6 +103,7 @@ public:
   // ---- What a byte means -------------------------------------------------------------------------------------------------
   static constexpr float kDbStep = 0.5f, kDbFloor = -110.0f;  // level byte 1
   static float levelDb(uint8_t v) noexcept { return kDbFloor + kDbStep * (static_cast<float>(v) - 1.0f); }  // v ≥ 1
+  const float* levelPowers() const noexcept { return power_.data(); }  // of all 256
   float levelPower(uint8_t v) const noexcept { return power_[v]; }                                          // 0: 0
   static float panOf(int8_t v) noexcept { return static_cast<float>(v) / 127.0f; }
   static float widthOf(uint8_t v) noexcept { return static_cast<float>(v) / 127.5f; }
@@ -168,8 +169,8 @@ public:
     bool printed(uint32_t source, Ticks from, Ticks to, uint32_t revision) const noexcept;
     // Σ power × ticks of a source's cells in the regions (which must not overlap): what shares are made of. Whole stretches
     // are read from the coarse levels: 16 sources over 8 bars take 0.05 ms, 0.8 with a pan range or as
-    // a drawn loop (bench/RESULTS.md, on a busy machine).
-    double energy(uint32_t source, std::span<const Region> regions) const noexcept;
+    // a drawn loop (bench/RESULTS.md, on a busy machine). `weight`: a factor for each of the kRows rows (null: 1).
+    double energy(uint32_t source, std::span<const Region> regions, const float* weight = nullptr) const noexcept;
 
   private:
     friend class PrintStore;
@@ -247,6 +248,7 @@ private:
     float r0 = 0.0f, r1 = 0.0f;    // rows
     int32_t panLo = -127, panHi = 127;
     bool panned = false;           // pans are looked at
+    const float* weight = nullptr; // never null in a sum
   };
   double rows(const uint8_t* level, const int8_t* pan, const Query& q) const noexcept;
   // Σ power × columns of [a, b) (grid columns within the chunk) in column i of `level` and what is under it.

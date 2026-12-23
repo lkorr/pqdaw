@@ -177,7 +177,7 @@ uint32_t PrintPicture::compose(const PrintStore::View& view, int64_t first, uint
         const uint32_t printedAt = k.revisions[from].load(std::memory_order_acquire);
         if (printedAt == 0) continue;
         Column& c = at(n);
-        c.printed = true;
+        c.printed = true, c.outdated = c.outdated || printedAt < revision;
         if (printedAt >= revision) c.current |= uint64_t{1} << i;
         else outdated_[i * kTile + place] = 1;
         if (k.cells) levels_[i * kTile + place] = k.levels + from * kRows;

@@ -570,7 +570,7 @@ void DragBox::beginEdit() {
   double v = value_;
   if (std::fabs(v) < 0.5 * std::pow(10.0, -spec_.decimals)) v = 0.0;
   std::snprintf(buf, sizeof buf, "%.*f", std::clamp(spec_.decimals, 0, 9), v);
-  edit_.setText(buf);
+  edit_.setText(parser && formatter ? text_ : std::string(buf));  // (its own way of saying it, which it can read again)
   edit_.selectAll();
   setAcceptsTextInput(true);
   if (tree() && !focused()) tree()->setFocus(this);
