@@ -2,7 +2,8 @@
 // double per frame run in double (svfDesign, svfKernelCoefs). Every mode the float designs cover (all but the shelves), 1 and
 // 8 lanes, at 48 kHz and at 384 kHz (a filter in an x8 group):
 //   paths     a slow and a fast LFO, one at 5.66 kHz (ticket 2026-12-21_21-47-30), a new cutoff every frame, Q and gain
-//             moving with it (a bell's gain through 0 dB): the output within -90 dB of the reference
+//             moving with it (a bell's gain through 0 dB): the output within -90 dB of the reference; the lanes of a group
+//             with few voices (AQ.27: each on its own) the full group's, bit for bit, its free lanes 0
 //   designs   random points over the whole range of cutoff, Q and gain: finite, stable, and the kernel's step response to them
 //   overdamped  Qs beyond the float designs' range take the exact ones
 //   pair      one frame a call through the per-frame pair (a feedback loop's): the kernel's bits and state
@@ -50,6 +51,7 @@ using Path = std::function<Point(uint32_t t)>;
 struct Kernel {
   uint32_t lanes, mode, stages, prewarp;
   double sr;
+  uint32_t laneMask = 0xFFu;
   pq::AlignedBuffer<float> state{sizeof(SvfState) / sizeof(float)};
   pq::AlignedBuffer<float> in[7], out{64 * 8};
   Kernel(uint32_t l, uint32_t m, uint32_t s, uint32_t p, double rate) : lanes(l), mode(m), stages(s), prewarp(p), sr(rate) {
@@ -80,7 +82,8 @@ struct Kernel {
     float* outs[1] = {out.data()};
     const KernelFn fn = findKernel(Atom::Svf, lanes, spl);
     REQUIRE(fn != nullptr);
-    const KernelArgs a{ins, outs, state.data(), nullptr, frames, 7, 1, spl};
+    KernelArgs a{ins, outs, state.data(), nullptr, frames, 7, 1, spl};
+    a.laneMask = laneMask;
     {
       pq::RtScope rt;
       fn(a);
@@ -169,6 +172,25 @@ TEST_CASE("svf (AQ.5): a filter whose cutoff, Q or gain moves is within -90 dB o
           Kernel k8(8, mode, stages, prewarp, sr);
           std::vector<std::vector<float>> got8(8);
           for (uint32_t t = 0; t < kFrames; t += 64) k8.run(t, 64, x, paths, got8);
+          for (const uint32_t voices : {0x40u, 0x24u, 0x92u, 0xE1u}) {  // AQ.27: 1 … 4 lanes hold one
+            Kernel few(8, mode, stages, prewarp, sr);
+            few.laneMask = voices;
+            std::vector<std::vector<float>> got(8);
+            bool silent = true;
+            for (uint32_t t = 0, n; t < kFrames; t += n) {
+              n = std::min(t % 5 == 0 ? 64u : t % 3 == 0 ? 7u : 45u, kFrames - t);
+              few.run(t, n, x, paths, got);
+              for (uint32_t l = 0; l < 8 && n >= 8; ++l)
+                silent = silent && ((voices >> l & 1u) != 0 || std::all_of(got[l].end() - n, got[l].end(), [](float v) { return v == 0.0f; }));
+            }
+            bool same = true;
+            for (uint32_t l = 0; l < 8; ++l)
+              same = same && ((voices >> l & 1u) == 0 || std::memcmp(got[l].data(), got8[l].data(), kFrames * sizeof(float)) == 0);
+            const std::string which = std::string(kModeNames[mode]) + " s" + std::to_string(stages) + ", voices " + std::to_string(voices);
+            CAPTURE(which);
+            CHECK(same);
+            CHECK(silent);
+          }
           for (uint32_t l = 0; l < 8; ++l) {
             const std::string which = std::string(kModeNames[mode]) + " s" + std::to_string(stages) +
                                       (prewarp ? " bilinear " : " matched ") + std::to_string(sr) + " Hz, path " + std::to_string(l);

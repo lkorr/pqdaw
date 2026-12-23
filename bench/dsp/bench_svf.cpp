@@ -28,12 +28,14 @@ constexpr const char* kModeNames[] = {"lowpass", "highpass", "bandpass", "notch"
 
 enum class Drive { Param, Audio, Ramp };
 
-void benchSvf(pq::bench::Runner& runner, uint32_t mode, uint32_t stages, uint32_t prewarp, Drive drive) {
+// voices: how many lanes of the group hold a voice (AQ.27; KernelArgs::laneMask).
+void benchSvf(pq::bench::Runner& runner, uint32_t mode, uint32_t stages, uint32_t prewarp, Drive drive, uint32_t voices = 8) {
   const bool audioCutoff = drive != Drive::Param;
   std::string name = std::string("svf/") + kModeNames[mode] + " s" + std::to_string(stages);
   if (prewarp) name += " bilinear";
   if (drive == Drive::Audio) name += prewarp ? " audio cutoff" : " matched audio cutoff";
   if (drive == Drive::Ramp) name += " ramp";
+  if (voices < 8) name += " " + std::to_string(voices) + (voices == 1 ? " voice" : " voices");
   runner.add(name, [=](pq::bench::Context& ctx) {
     constexpr uint32_t kRampFrames = 960, kCycle = 2 * kRampFrames;  // 20 ms up, 20 ms down
     pq::AlignedBuffer<float> state(sizeof(pq::dsp::SvfState) / sizeof(float));
@@ -43,6 +45,7 @@ void benchSvf(pq::bench::Runner& runner, uint32_t mode, uint32_t stages, uint32_
     std::uniform_real_distribution<float> u(-1.0f, 1.0f);
     for (uint32_t i = 0; i < kFrames * 8; ++i) in[0][i] = u(rng);
     for (uint32_t lanes : {1u, 8u}) {
+      if (lanes == 1 && voices < 8) continue;
       for (uint32_t l = 0; l < 8; ++l) {
         in[1][l] = 1000.0f;
         in[2][l] = 0.9f;
@@ -70,7 +73,8 @@ void benchSvf(pq::bench::Runner& runner, uint32_t mode, uint32_t stages, uint32_
       float* outs[1] = {out.data()};
       const uint32_t mask = audioCutoff ? 0x7Cu : 0x7Eu;  // x a block; cutoff a block or a pattern
       const pq::dsp::KernelFn fn = pq::dsp::findKernel(Atom::Svf, lanes, mask);
-      const pq::dsp::KernelArgs args{ins, outs, state.data(), nullptr, kFrames, 7, 1, mask};
+      pq::dsp::KernelArgs args{ins, outs, state.data(), nullptr, kFrames, 7, 1, mask};
+      args.laneMask = (1u << voices) - 1u;
       uint32_t pos = 0;  // Ramp: the frame of the cycle the next call starts at
       auto call = [&] {
         if (drive == Drive::Ramp) {
@@ -160,6 +164,14 @@ void addSvfBenches(pq::bench::Runner& runner) {
     benchSvf(runner, 7, 32, prewarp, Drive::Audio);  // CX.2: a phaser (uniform cascade: one section designed per frame)
     benchSvf(runner, 2, 4, prewarp, Drive::Audio);
   }
+  for (uint32_t voices : {1u, 2u, 3u, 4u, 5u, 6u}) {
+    benchSvf(runner, 0, 1, 0, Drive::Audio, voices);
+    benchSvf(runner, 0, 2, 0, Drive::Audio, voices);
+    benchSvf(runner, 0, 8, 0, Drive::Audio, voices);
+    benchSvf(runner, 4, 1, 0, Drive::Audio, voices);
+    benchSvf(runner, 7, 32, 0, Drive::Audio, voices);
+  }
+  benchSvf(runner, 0, 2, 0, Drive::Audio);
   for (uint32_t mode : {0u, 4u, 5u}) benchSvf(runner, mode, 1, 0, Drive::Ramp);
   benchSvf(runner, 0, 8, 0, Drive::Ramp);
   benchSvf(runner, 5, 8, 0, Drive::Ramp);
