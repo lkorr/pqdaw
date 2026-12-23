@@ -341,10 +341,10 @@ struct Still : Sums {
   std::string after(TrackId t) { return row(chain(t).after, chain(t).afterRevision, chain(t).afterStill); }
   std::string added(TrackId t) { return row(chain(t).added, chain(t).afterRevision, chain(t).afterStill); }
   std::string own(TrackId t) { return row(source(t).source, source(t).revision, source(t).still); }
-  void ready() {
+  void ready(double before = 0.5) {  // (a Track Delay: that long more, until what was played with the edit before is through it)
     look();
     (void)chain(g), (void)chain(master());
-    beats(0.5);
+    beats(before);
     play(4.0);
   }
 };
@@ -465,6 +465,54 @@ TEST_CASE("VS.12 still right: a stroke on a member outdates its bars in the sum 
   CHECK(x.after(x.g) == kRight);
   CHECK(x.before(m) == "..........xxxxxx");
   CHECK(x.after(m) == "..........xxxxxx");
+}
+
+TEST_CASE("VS.12 still right: a stroke on a member with a Track Delay outdates the bars it is heard in") {
+  // (A lane plays in time and the delay comes after it; one that is ahead makes all the others later, and the print puts that back.)
+  for (const bool late : {true, false}) {
+    CAPTURE(late);
+    Still x;
+    x.dispatch(SetTrackDelay{x.b, late ? 500.0f : -500.0f});  // a beat
+    x.ready(2.0);
+    const TrackId m = x.master();
+    REQUIRE(x.before(x.g) == kRight);
+    (void)x.stroke(x.b, kPpq, 2 * kPpq);
+    x.settled();
+    CHECK(x.before(x.g) == (late ? "..xxxxxxxxxxxx.." : "xxxxxxxxxx......"));  // (what is not known apart, the place without it, too)
+    CHECK(x.before(m) == (late ? "..xxxxxxxxxxxxxx" : "xxxxxxxxxxxxxxxx"));
+    REQUIRE(x.store.undo());
+    x.settled();
+    CHECK(x.before(x.g) == kRight);
+  }
+}
+
+TEST_CASE("VS.12 still right: an edit is in a sum once what was heard before it is through the latest of its members") {
+  Still x;
+  x.dispatch(SetTrackDelay{x.b, 500.0f});
+  x.look();
+  (void)x.chain(x.g), (void)x.chain(x.master());
+  x.beats(0.5);
+  x.link->play(0);
+  x.beats(3.0);
+  x.dispatch(SetTrackVolume{x.b, -30.0f});
+  x.beats(5.0);
+  x.link->stop();
+  x.beats(1.5);
+  x.rest();
+  const VisualizerChain g = x.chain(x.g), m = x.chain(x.master());
+  for (const auto& [print, revision] : {std::pair{g.before, g.beforeRevision}, std::pair{g.after, g.afterRevision}, std::pair{m.before, m.beforeRevision}, std::pair{m.after, m.afterRevision}}) {
+    CAPTURE(print);
+    std::vector<int64_t> now;  // the columns that say they are as it sounds since
+    {
+      const auto v = x.svc->prints().view();
+      for (int64_t c = 0; c < 8 * 48; ++c)
+        if (v.revision(print, c) >= revision) now.push_back(c);
+    }
+    CHECK(now.size() > 2 * 48);
+    int loud = 0;
+    for (const int64_t c : now) loud += x.tone(print, 520.0, c * kCol, (c + 1) * kCol) > 0.1 ? 1 : 0;
+    CHECK(loud == 0);
+  }
 }
 
 TEST_CASE("VS.12 still right: a long drag on a member: every step outdates, letting go where it began does not") {

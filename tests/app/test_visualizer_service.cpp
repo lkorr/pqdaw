@@ -226,16 +226,23 @@ TEST_CASE("VS.3 service: a track asleep prints silence, from the start or after 
     constexpr Ticks kEarly = 7 * dsp::PrintStore::kColumnTicks;
     CHECK(x.all(twice, 5 * kPpq, 10 * kPpq - kEarly) == 0.0);
     CHECK(x.all(later, 0, 8 * kPpq - kEarly) == 0.0);
-    // The first column with a hundredth of a note in it, from its start. (Some less is in the one before: the windows lie on one grid for
-    // all tracks, VS.12, and how far the next one reaches into the note is as that falls.)
+    // Where a note has half its power, in columns from its start. (Not its first trace: the windows lie on one grid for all tracks, VS.12,
+    // so how much of a note the two columns before it hold is as that falls, 0 ... 2 % and 5 ... 17 %. Its half does not move by 0.3 of one.)
     auto begins = [&](TrackId t, Ticks note) {
-      Ticks k = note - kPpq / 8;
-      while (k < note + kPpq && x.all(t, k, k + dsp::PrintStore::kColumnTicks) < 1e-2) k += dsp::PrintStore::kColumnTicks;
-      return (k - note) / dsp::PrintStore::kColumnTicks;
+      constexpr Ticks kColumn = dsp::PrintStore::kColumnTicks;
+      const double half = 0.5 * x.all(t, note + kPpq / 2, note + kPpq);
+      double before = 0.0;
+      for (Ticks k = note - kPpq / 8; k < note + kPpq / 2; k += kColumn) {
+        const double here = x.all(t, k, k + kColumn);
+        if (here >= half) return static_cast<double>(k - note) / static_cast<double>(kColumn) + 0.5 - (here - half) / (here - before);
+        before = here;
+      }
+      return 1e9;
     };
-    const int64_t first = begins(later, 8 * kPpq);
-    CHECK(std::abs(first) <= 1);
-    CHECK(std::abs(begins(twice, 10 * kPpq) - first) <= 1);
+    const double first = begins(later, 8 * kPpq);
+    CHECK(first > -0.5);
+    CHECK(first < 2.5);
+    CHECK(std::fabs(begins(twice, 10 * kPpq) - first) < 0.35);
     CHECK(x.svc->stats().lost == 0);
     prints[sleeps ? 1 : 0][0] = x.bytes(twice);
     prints[sleeps ? 1 : 0][1] = x.bytes(later);
@@ -724,6 +731,114 @@ TEST_CASE("VS.1 revisions: an edit outdates the tracks that sound different at t
   std::vector<TempoPoint> map = x.store.current()->timeline->tempo;
   map.at(0).bpm = 90.0;
   CHECK(after(SetTempoMap{map}) == "a b c g ret m quiet");
+}
+
+TEST_CASE("VS.14 revisions: who hears a track is outdated when the cable goes or comes, also one that a Send X or Return X stands for") {
+  Rig x;
+  const TrackId a = x.tone(0, "A"), b = x.tone(1, "B"), c = x.tone(2, "C");
+  auto made = ops::createTrack(*x.store.current(), x.store.ids(), TrackKind::Audio, {}, "S");
+  x.apply(made);
+  const TrackId s = made->tracks.at(0);  // (hears nobody yet)
+  TrackId rets[2];
+  for (TrackId& r : rets) {
+    auto rt = ops::createTrack(*x.store.current(), x.store.ids(), TrackKind::Return, {}, "R");
+    x.apply(rt);
+    r = rt->tracks.at(0);
+  }
+  playback_fixture::wireSeries(x.store);
+  x.dispatch(SetTrackMonitor{s, MonitorMode::In});
+  const DeviceId onA = test_blocks::appendAfter(x.store, a, "atom:latency");
+  auto bus = [&](TrackId t, std::string_view patch, TrackId r) {
+    const DeviceId d = test_blocks::appendAfter(x.store, t, std::string(patch));
+    x.dispatch(SetDeviceSetting{d, std::string(kBusSetting), static_cast<double>(r.value)});
+    return d;
+  };
+  app::RevisionTracker tracker;
+  auto outdated = [&] {
+    std::string out;
+    const std::pair<TrackId, const char*> names[] = {{a, "a"}, {b, "b"}, {c, "c"}, {s, "s"}, {rets[0], "r1"}, {rets[1], "r2"}};
+    for (const uint32_t id : tracker.changed(x.store.current()))
+      for (const auto& [t, n] : names)
+        if (t.value == id) out += std::string(out.empty() ? "" : " ") + n;
+    return out;
+  };
+  auto after = [&](const Command& cmd) {
+    x.dispatch(cmd);
+    return outdated();
+  };
+  SUBCASE("Send X") {
+    const DeviceId send = bus(a, kBusSendDevice, rets[0]);
+    CHECK(outdated() == "");  // (the first call)
+    CHECK(after(SetDeviceSetting{onA, "frames", 100.0}) == "a r1");
+    CHECK(after(SetTrackVolume{a, -6.0f}) == "a");  // (it is before the mixer)
+    CHECK(after(SetDeviceSetting{send, std::string(kBusSetting), static_cast<double>(rets[1].value)}) == "a r1 r2");
+    CHECK(after(SetDeviceActive{send, false}) == "a r2");
+    CHECK(after(SetDeviceSetting{onA, "frames", 50.0}) == "a");
+    CHECK(after(SetDeviceActive{send, true}) == "a r2");
+    // One more on another track; each goes.
+    (void)bus(b, kBusSendDevice, rets[1]);
+    CHECK(outdated() == "b r2");
+    x.apply(ops::deleteDevices(*x.store.current(), std::vector<DeviceId>{send}));
+    CHECK(outdated() == "a r2");
+    CHECK(after(RemoveTrack{b}) == "r2");
+  }
+  SUBCASE("Return X") {
+    (void)bus(a, kBusSendDevice, rets[0]);
+    (void)bus(b, kBusReturnDevice, rets[0]);
+    (void)outdated();
+    CHECK(after(SetDeviceSetting{onA, "frames", 100.0}) == "a b r1");
+    CHECK(after(SetTrackActive{rets[0], false}) == "b r1");
+    CHECK(after(SetTrackActive{rets[0], true}) == "b r1");
+    CHECK(after(RemoveTrack{rets[0]}) == "b");
+  }
+  SUBCASE("Audio In") {
+    (void)bus(s, kBusSendDevice, rets[0]);
+    (void)outdated();
+    Wire w;
+    w.id = x.store.ids().wire();
+    w.mixerOut = a;
+    w.recordInput = s;
+    CHECK(after(AddWire{w}) == "s r1");
+    CHECK(after(SetTrackVolume{a, -6.0f}) == "a s r1");
+    CHECK(after(SetTrackMonitor{s, MonitorMode::Off}) == "s r1");
+    CHECK(after(SetTrackVolume{a, 0.0f}) == "a");  // (S only records it)
+    CHECK(after(RemoveWire{w.id}) == "");
+    CHECK(after(AddWire{w}) == "");
+    CHECK(after(SetTrackMonitor{s, MonitorMode::In}) == "s r1");
+    CHECK(after(RemoveWire{w.id}) == "s r1");
+  }
+}
+
+TEST_CASE("VS.14 service: a soloed track that hears another one after its mixer keeps its print") {
+  Rig x;
+  const TrackId a = x.tone(0, "A");
+  auto made = ops::createTrack(*x.store.current(), x.store.ids(), TrackKind::Audio, {}, "S");
+  x.apply(made);
+  const TrackId s = made->tracks.at(0);
+  playback_fixture::wireSeries(x.store);
+  x.dispatch(SetTrackMonitor{s, MonitorMode::In});
+  Wire w;
+  w.id = x.store.ids().wire();
+  w.mixerOut = a;
+  w.recordInput = s;
+  x.dispatch(AddWire{w});
+  x.start();
+  x.svc->look(true);
+  x.beats(0.5);
+  auto play = [&] {
+    x.link->play(0);
+    x.beats(2.0);
+    x.link->stop();
+    x.beats(1.0);
+    x.rest();
+  };
+  play();
+  CHECK(x.at(s, 0, kPpq / 4, 2 * kPpq - kPpq / 8) > 0.5);
+  const auto printed = x.bytes(s);
+  x.dispatch(SetTrackSolo{s, true});  // A is silent for it now
+  x.beats(0.5);
+  play();
+  CHECK(x.bytes(s) == printed);
 }
 
 TEST_CASE("VS.1 service: a column carries the revision of what played, not of what the document already says") {

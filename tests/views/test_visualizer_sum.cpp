@@ -706,6 +706,50 @@ TEST_CASE("visualizer sum: what is turned up does not breathe with the music") {
   CHECK_FALSE(l.on());
 }
 
+TEST_CASE("visualizer sum: whether anything was added is not said anew with every page while it plays") {
+  PrintStore store;
+  const auto beats = [](double t) { return t * vtest::kBpm / 60.0; };
+  vtest::print(store, 8, 1, Signal(32).add(sine(300.0, 0.2)));  // all of it
+  vtest::print(store, 7, 1, Signal(32).add([&](double t) { return beats(t) < 16.0 && std::fmod(beats(t), 6.0) < 2.0 ? 0.003 * std::sin(vtest::kTau * 1000.0 * t) : 0.0; }));
+  const auto look = [&](PrintLift& l, double a, double b, bool playing) { return l.look(store, a * static_cast<double>(kPpq), b * static_cast<double>(kPpq), playing); };
+  PrintLift l;
+  l.show(7u, 8u);
+  std::string said;  // four a second, a page is a beat: two beats with it, four without (a look sees the page before, too)
+  for (double beat = 0.5; beat < 32.0; beat += 0.5) {
+    const double page = std::floor(beat - 0.01);
+    (void)look(l, page, page + 1.0, true);
+    said += l.state() == PrintLift::State::There ? '+' : '-';
+  }
+  CHECK(said.substr(0, 28) == std::string(28, '+'));
+  CHECK(said.substr(48) == std::string(said.size() - 48, '-'));
+  CHECK(said.find("-+") == std::string::npos);
+  // Standing still it is said at once, of what is in view.
+  (void)look(l, 1, 2, false);
+  CHECK(l.state() == PrintLift::State::There);
+  (void)look(l, 22, 23, false);
+  CHECK(l.state() == PrintLift::State::Nothing);
+}
+
+TEST_CASE("visualizer sum: the stereo image of a time that was played before and after an edit that was undone is of before it") {
+  Summing s;
+  s.stereo = true;
+  const uint32_t bus = s.add("Bus", kBlue, Signal(16).add(sine(500.0, 0.2)));
+  vtest::print(s.port.store, bus, 2, Signal(4).add(sine(500.0, 0.05)));  // the first bar was played with the edit
+  const auto say = [&](uint32_t revision, const StillRights& still) {
+    s.port.list.back().revision = revision;
+    s.port.list.back().still = still.empty() ? nullptr : std::make_shared<const StillRights>(still);
+    s.w->refresh();
+    s.d.advance(1.0);
+    return s.w->stereo().shown(bus, 500.0f).outdated;
+  };
+  s.show(0, 16);
+  s.w->stereo().setRange(StereoPane::Columns{0, 16 * 48});  // (both of them)
+  CHECK(say(3, {}));
+  CHECK(say(3, {{1, 2, 0.0, 0.0}}));  // (the oldest of it is right again, that bar is not)
+  CHECK_FALSE(say(3, {{1, 3, 0.0, 0.0}}));
+  CHECK_FALSE(say(1, {}));
+}
+
 TEST_CASE("visualizer sum: the highlight counts what is after the chain, and what it added with it") {
   Summing s;
   s.add("One", kRed, Signal(16).add(sine(500.0, 0.2)));

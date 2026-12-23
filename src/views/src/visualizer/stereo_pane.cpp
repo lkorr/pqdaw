@@ -8,6 +8,7 @@
 #include "../common/paint.h"
 #include "../meta/stereo_response.h"
 #include "freq_axis.h"
+#include "highlight.h"
 #include "pq/core/fast_math.h"
 #include "pq/views/mixer/mixer.h"
 
@@ -466,9 +467,15 @@ void StereoPane::readPrint() {
   Mean m;
   const Columns time = shownTime();
   const uint32_t level = levelFor(time.c1 - time.c0), stamp = port_.prints().stamp();
+  const PrintStore::View view = port_.prints().view(false);
   auto age = [&](Voice& v) {
     if (v.oldest == 0) return;
-    const bool old = outdatedPrint(v.oldest, v.source.revision, v.source.still.get(), static_cast<double>(time.c0 * PrintStore::kColumnTicks), static_cast<double>(time.c1 * PrintStore::kColumnTicks));
+    bool old = v.oldest < v.source.revision;
+    if (old && v.source.still != nullptr) {  // (the oldest may be right again, and what was printed since not)
+      SourceShare share;
+      coverage(view, v.source.number, v.source.revision, time.c0, time.c1, share, v.source.still.get());
+      old = share.outdated > 0.0f;
+    }
     if (std::exchange(v.outdated, old) != old) makeColours(v), markDirty();
   };
   if (readTime_ == time && readStamp_ == stamp) {  // a track was edited, nothing was printed: a fader that is dragged does it every frame
@@ -477,7 +484,6 @@ void StereoPane::readPrint() {
   }
   readTime_ = time, readStamp_ = stamp, ++reads_;
   bool printed = false, sounds = false;
-  const PrintStore::View view = port_.prints().view(false);
   for (Voice& v : voices_) {
     sumPrint(view, v.source.number, time, level, 0, m);
     printed = printed || m.columns > 0.0;

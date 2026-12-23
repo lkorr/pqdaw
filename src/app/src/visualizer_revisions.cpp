@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <utility>
 
+#include "pq/document/lower.h"
 #include "pq/document/paint_eq.h"
 
 namespace pq::app {
@@ -84,7 +85,7 @@ doc::Project localDocument(const doc::Project& p, const doc::Track& t, bool acti
   doc::Project q;
   auto wires = std::make_shared<doc::WireList>();
   for (const doc::Wire* w : into) {
-    if (!whole && !w->toMixer() && !w->toRecordInput()) continue;
+    if (!whole && !w->toMixer()) continue;
     wires->push_back(*w);
     wires->back().tap.reset();  // view only
     wires->back().route.clear();
@@ -125,18 +126,31 @@ std::vector<uint32_t> RevisionTracker::changed(const doc::Snapshot& s, std::span
   };
   std::vector<Edge> edges;
   std::unordered_map<uint32_t, std::vector<const doc::Wire*>> into;
+  std::unordered_map<uint32_t, doc::WireList> heard;  // Node::heard
   auto deviceTrack = [&](doc::DeviceId d) {
     const auto& m = ix.owner();
     const auto it = m.find(d.value);
     return it != m.end() ? it->second->id.value : 0u;
   };
-  for (const doc::Wire& w : doc::wiresOf(p)) {
+  auto link = [&](const doc::Wire& w, bool told) {
     const uint32_t from = w.fromNoteSource() ? w.noteSource.value : w.fromMixerOut() ? w.mixerOut.value : deviceTrack(w.from);
     const uint32_t to = w.toMixer() ? w.mixer.value : w.toRecordInput() ? w.recordInput.value : deviceTrack(w.to);
-    if (to == 0) continue;
-    into[to].push_back(&w);
-    if (from != 0 && from != to) edges.push_back({from, to, w.toMixer() ? By::Mixer : w.fromMixerOut() ? By::Out : By::Own});
+    if (to == 0) return;
+    if (told) {
+      into[to].push_back(&w);
+    } else {
+      heard[to].push_back(w);
+      heard[to].back().route.clear(), heard[to].back().tap.reset();  // view only
+    }
+    // (a Send X adds to what the return hears, not to what its mixer does)
+    if (from != 0 && from != to) edges.push_back({from, to, w.toMixer() && !w.bus ? By::Mixer : w.fromMixerOut() ? By::Out : By::Own});
+  };
+  for (const doc::Wire& w : doc::wiresOf(p)) {
+    if (w.toRecordInput())  // (heard while it is monitored, else only recorded)
+      if (const auto t = ix.track.find(w.recordInput.value); t == ix.track.end() || !(doc::monitorGate(t->second->mixer, true) > 0.0f)) continue;
+    link(w, !w.toRecordInput());
   }
+  for (const doc::Wire& w : doc::busCables(p)) link(w, false);
   static const std::vector<const doc::Wire*> none;  // lint-static-ok: immutable empty list, never on the audio thread
   auto wiresInto = [&](uint32_t id) -> const std::vector<const doc::Wire*>& {
     const auto it = into.find(id);
@@ -176,12 +190,6 @@ std::vector<uint32_t> RevisionTracker::changed(const doc::Snapshot& s, std::span
           edges.push_back({t->id.value, l->param.target, By::Out});
         }
     }
-    for (const doc::DevicePtr& d : t->devices) {
-      const uint32_t bus = doc::busOf(*d).value;
-      if (bus == 0 || bus == t->id.value) continue;
-      if (doc::isBusSendDevice(*d)) edges.push_back({t->id.value, bus, By::Own});
-      if (doc::isBusReturnDevice(*d)) edges.push_back({bus, t->id.value, By::Own});
-    }
     next.emplace(t->id.value, std::move(n));
   }
 
@@ -196,7 +204,8 @@ std::vector<uint32_t> RevisionTracker::changed(const doc::Snapshot& s, std::span
       n.feeds = std::move(f->second);
       std::sort(n.feeds.begin(), n.feeds.end());
     }
-    if (old == nullptr || n.feeds != old->feeds) own[id] = body[id] = 1;
+    if (const auto h = heard.find(id); h != heard.end()) n.heard = std::move(h->second);
+    if (old == nullptr || n.feeds != old->feeds || n.heard != old->heard) own[id] = body[id] = 1;
     if (!sum(*t)) {
       if (old != nullptr && old->own && old->source.unchangedIn(s, ix)) {
         n.source = std::move(old->source);

@@ -55,6 +55,7 @@ void PrintLift::show(std::optional<uint32_t> source, uint32_t whole) noexcept {
   if (source == source_ && whole == whole_) return;
   source_ = source, whole_ = whole;
   state_ = State::Unknown;
+  others_ = 0;
   db_ = aim_ = 0;
   way_ = 0.0;
 }
@@ -108,6 +109,12 @@ bool PrintLift::look(PrintStore& store, double t0, double t1, bool playing) {
   for (size_t i = 0; i < lit.size(); ++i) most = std::max(most, static_cast<float>(lit[i]) / static_cast<float>(std::max({lit[i], sounds[i], few})));
   const State was = state_;
   state_ = stays || most >= (was == State::There ? kGone : kThere) ? State::There : State::Nothing;
+  if (state_ == was) others_ = 0;
+  else if (playing && was != State::Unknown && ++others_ < kLooks) {
+    state_ = was;
+    return false;
+  }
+  others_ = 0;
   if (state_ == State::Nothing) {
     db_ = aim_ = 0;
     return state_ != was;

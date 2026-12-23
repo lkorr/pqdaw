@@ -135,10 +135,14 @@ private:
   struct Heard;
   struct Past;
   void labelAll();                  // label(), and what of the older prints of groups, returns and the master is still right
+  double delayOf(const Row& r) const;   // its Track Delay, frames
+  Heard heardFrom(const Row& r) const;  // one track, through anything
+  std::vector<const Row*> rowsIn(uint32_t track) const;  // itself, then all that is heard in it
+  double wake(uint32_t track) const;
   void heardIn(uint32_t track, std::vector<Heard>& out) const;  // all that is heard in a track, by whatever way, itself aside
   // `now` is what is heard in what is printed from `revision` on, in the place of the last one of `past`. Returns which of the older
   // prints, from revision `oldest` on, are still right.
-  static std::shared_ptr<const views::StillRights> renew(std::vector<Past>& past, uint32_t revision, std::vector<Heard> now, uint32_t oldest);
+  std::shared_ptr<const views::StillRights> renew(std::vector<Past>& past, uint32_t revision, std::vector<Heard> now, uint32_t oldest) const;
   void solo(uint64_t frame);        // tracksChangedBySolo of doc_: what must not be printed from `frame` on
   // And what only loosely: the tracks whose EQs do something else in doc_ than in `before`, or since other automation is
   // overridden by hand (those get a new revision: no document says so).

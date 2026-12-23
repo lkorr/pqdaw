@@ -83,10 +83,11 @@ std::vector<uint32_t> tracksChangedBySolo(const doc::Project& p) {
     at.emplace(t.id.value, i);
     for (const doc::DevicePtr& d : t.devices) device.emplace(d->id.value, i);
   });
-  // What each track hears of others: a sum hears their `out` (gate and all), a cable what is before their mixer.
+  // What each track hears of others: a sum and an Audio In from a mixer hear their `out` (gate and all), any other cable what is
+  // before their mixer.
   struct Edge {
     uint32_t from, to;
-    bool sum;
+    bool out;
   };
   std::vector<Edge> edges;
   auto node = [&](const auto& map, uint32_t id) {
@@ -107,13 +108,13 @@ std::vector<uint32_t> tracksChangedBySolo(const doc::Project& p) {
   for (const doc::Wire& w : doc::wiresOf(p)) {
     const uint32_t from = w.fromNoteSource() ? node(at, w.noteSource.value) : w.fromMixerOut() ? node(at, w.mixerOut.value) : node(device, w.from.value);
     const uint32_t to = w.toMixer() ? node(at, w.mixer.value) : w.toRecordInput() ? node(at, w.recordInput.value) : node(device, w.to.value);
-    if (from != engine::kNoSourceSlot && to != engine::kNoSourceSlot && from != to) edges.push_back({from, to, false});
+    if (from != engine::kNoSourceSlot && to != engine::kNoSourceSlot && from != to) edges.push_back({from, to, w.fromMixerOut()});
   }
   for (bool moved = true; moved;) {
     moved = false;
     for (const Edge& e : edges) {
       const Node& f = nodes[e.from];
-      if (!nodes[e.to].whole || (f.whole && (f.open || !e.sum))) continue;
+      if (!nodes[e.to].whole || (f.whole && (f.open || !e.out))) continue;
       nodes[e.to].whole = false;
       moved = true;
     }
@@ -891,6 +892,9 @@ struct VisualizerService::Heard {
   uint32_t track = 0, body = 0;
   By by = By::Straight;
   std::shared_ptr<const Eqs> eqs;  // null: none
+  // Frames that what they do may be heard before and after its place in the song, where the print has it: a lane plays in time,
+  // then comes a Track Delay; and what is latent before an EQ hands it a sound the print puts back.
+  double early = 0.0, late = 0.0;
 };
 // What was heard in what is printed at `revision` and up to the next one's.
 struct VisualizerService::Past {
@@ -1127,10 +1131,16 @@ Ticks2 eqsDiffer(const Eqs* a, const Eqs* b) {
 
 }  // namespace
 
-std::shared_ptr<const views::StillRights> VisualizerService::renew(std::vector<Past>& past, uint32_t revision, std::vector<Heard> now, uint32_t oldest) {
+std::shared_ptr<const views::StillRights> VisualizerService::renew(std::vector<Past>& past, uint32_t revision, std::vector<Heard> now, uint32_t oldest) const {
   auto still = std::make_shared<views::StillRights>();
   // A window hears a little of what is beside its column.
   constexpr double kBeside = 16.0 * static_cast<double>(dsp::PrintStore::kColumnTicks);
+  const TempoMap& tempo = doc_->timeline->tempoMap;
+  const double rate = link_.engine().config().sampleRate;
+  const auto moved = [&](double tick, double frames) {
+    if (frames == 0.0 || !std::isfinite(tick)) return tick;
+    return tempo.secondsToTicks(tempo.ticksToSeconds(static_cast<Ticks>(std::max(tick, 0.0))) + frames / rate);
+  };
   for (size_t p = 0; p < past.size(); ++p) {
     const uint32_t until = p + 1 < past.size() ? past[p + 1].revision : revision;
     if (until <= oldest) continue;
@@ -1140,7 +1150,7 @@ std::shared_ptr<const views::StillRights> VisualizerService::renew(std::vector<P
     for (size_t i = 0; i < now.size(); ++i) {
       if (was[i].eqs == now[i].eqs) continue;
       const Ticks2 here = eqsDiffer(was[i].eqs.get(), now[i].eqs.get());
-      if (here.first < here.second) other = both(other, {here.first - kBeside, now[i].by == Heard::By::Through ? kEver : here.second + kBeside});
+      if (here.first < here.second) other = both(other, {moved(here.first, -now[i].early) - kBeside, now[i].by == Heard::By::Through ? kEver : moved(here.second, now[i].late) + kBeside});
     }
     if (other.first == -kEver && other.second == kEver) continue;
     still->push_back({std::max(past[p].revision, oldest), until, other.first, other.second});
@@ -1150,15 +1160,50 @@ std::shared_ptr<const views::StillRights> VisualizerService::renew(std::vector<P
   return still->empty() ? nullptr : still;
 }
 
-void VisualizerService::heardIn(uint32_t track, std::vector<Heard>& out) const {
+double VisualizerService::delayOf(const Row& r) const {
+  const doc::Track* t = doc::findTrackPtr(*doc_, r.track);
+  return t != nullptr ? static_cast<double>(t->mixer.trackDelayMs) * 1e-3 * link_.engine().config().sampleRate : 0.0;
+}
+
+VisualizerService::Heard VisualizerService::heardFrom(const Row& r) const {
+  const double latency = link_.sourceLatency(r.slot);  // (what is latent, less the delay: tracks played by one unit share one)
+  return {r.track.value, 0, Heard::By::Through, r.eqs, std::max(latency, 0.0), std::max({delayOf(r), -latency, 0.0})};
+}
+
+std::vector<const VisualizerService::Row*> VisualizerService::rowsIn(uint32_t track) const {
   std::vector<uint32_t> found{track};
   for (size_t k = 0; k < found.size(); ++k)
     for (const auto& [from, to] : edges_)
       if (to == found[k] && std::find(found.begin(), found.end(), from) == found.end()) found.push_back(from);
   std::sort(found.begin() + 1, found.end());
-  for (size_t k = 1; k < found.size(); ++k)
-    if (const auto r = std::find_if(rows_.begin(), rows_.end(), [&](const Row& x) { return x.track.value == found[k]; }); r != rows_.end())
-      out.push_back({found[k], 0, Heard::By::Through, r->eqs});
+  std::vector<const Row*> out;
+  for (const uint32_t id : found)
+    if (const auto r = std::find_if(rows_.begin(), rows_.end(), [&](const Row& x) { return x.track.value == id; }); r != rows_.end()) out.push_back(&*r);
+  return out;
+}
+
+void VisualizerService::heardIn(uint32_t track, std::vector<Heard>& out) const {
+  const std::vector<const Row*> in = rowsIn(track);
+  double ahead = 0.0;  // (those it is heard through may have a Track Delay that is before the beat too)
+  for (const Row* r : in) ahead += std::max(-delayOf(*r), 0.0);
+  for (const Row* r : in) {
+    if (r->track.value == track) continue;
+    out.push_back(heardFrom(*r));
+    out.back().early += ahead - std::max(-delayOf(*r), 0.0);
+  }
+}
+
+// What was heard before an edit is still on its way for that long after it, through what is latent and through Track Delays: until
+// when it is in `track`, in frames of the song (its bus: as many as its own latency later).
+double VisualizerService::wake(uint32_t track) const {
+  const std::vector<const Row*> in = rowsIn(track);
+  double behind = 0.0, most = -std::numeric_limits<double>::infinity();
+  for (const Row* r : in) behind += std::max(delayOf(*r), 0.0);
+  for (const Row* r : in) {
+    const double latency = link_.sourceLatency(r->slot), delay = delayOf(*r);
+    most = std::max(most, std::max(latency + delay, 0.0) - latency + behind - std::max(delay, 0.0));
+  }
+  return most;
 }
 
 void VisualizerService::outdateSums() {
@@ -1171,7 +1216,8 @@ void VisualizerService::outdateSums() {
       const Row* r = rowOf(t.id);
       if (r == nullptr) return;
       s->view.members.push_back(r->slot);
-      now.push_back({t.id.value, r->body, Heard::By::Straight, r->eqs});
+      now.push_back(heardFrom(*r));
+      now.back().body = r->body, now.back().by = Heard::By::Straight;
       heardIn(t.id.value, now);
     });
     const auto same = [](const Heard& a, const Heard& b) {
@@ -1510,15 +1556,19 @@ void VisualizerService::land() {
   labelAll();  // (a row that sync() added)
   outdateSums();
   sums();
+  const bool level = asleep || std::all_of(rows_.begin(), rows_.end(), [&](const Row& r) { return link_.sourceLatency(r.slot) == 0.0; });
   for (const auto& s : sums_) {
-    const Worker::State next{from, s->revision, s->whole, s->latest, oldestRight(s->still, s->revision)};
+    double late = 0.0;
+    for (const Row& r : rows_)
+      if (!level && std::find(s->view.members.begin(), s->view.members.end(), r.slot) != s->view.members.end()) late = std::max(late, wake(r.track.value) + s->latest);
+    const Worker::State next{from + late, s->revision, s->whole, s->latest, oldestRight(s->still, s->revision)};
     if (next.sameAs(s->posted)) continue;
     s->ended(std::numeric_limits<double>::infinity(), rate);
     s->posted = next;
     worker_->state(s->view.before, next);
   }
   for (Row& r : rows_) {
-    const Worker::State next{from, r.revision, r.print, link_.sourceLatency(r.slot), oldestRight(r.still, r.current)};
+    const Worker::State next{level ? from : from + std::max(wake(r.track.value) + link_.sourceLatency(r.slot), 0.0), r.revision, r.print, link_.sourceLatency(r.slot), oldestRight(r.still, r.current)};
     if (next.sameAs(r.posted) && !std::exchange(r.again, false)) continue;
     r.ended(std::numeric_limits<double>::infinity(), rate);
     r.posted = next;

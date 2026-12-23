@@ -14,7 +14,8 @@
 //   sums             a group, a return, the master: its own blocks, lanes, cables and mixer (compared by the same
 //                    sameRenderDocument, as a document of that one track), and everything that reaches it: outdated when a
 //                    contributor is, or when what contributes changed.
-//   record inputs    a track monitoring another one (Monitor In with a cable) follows it.
+//   record inputs    a track monitoring another one (Monitor In with a cable) follows it, and outdates when the cable comes or goes.
+//   Send X, Return X the cables they stand for (doc::busCables), likewise: a block that is gone names nobody any more.
 //   plugins          a plugin whose own state moved (its editor, a preset) is not in the document: its track counts as edited.
 // A tempo or signature edit outdates every track: notes, synced times and tails fall on other ticks.
 //
@@ -65,6 +66,7 @@ private:
     std::optional<doc::Project> own;
     doc::Project local;                 // its mixer; of a sum its blocks too
     std::vector<Feed> feeds;            // a sum's
+    doc::WireList heard;                // the cables into it that neither document above tells: changed()
   };
   doc::Snapshot last_;
   std::unordered_map<uint32_t, Node> nodes_;  // by track id
