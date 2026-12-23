@@ -205,6 +205,7 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(WindowHost host, SDL_Window* 
   sv.titleChanged = [raw](ProjectTab& t) {
     if (&t == &raw->front()) raw->updateTitle();
     raw->syncOpenProjects();
+    raw->notifyTabs();
   };
   sv.tabs = raw;
   sv.sleepUsers = std::make_shared<SleepFolderUsers>();
@@ -474,6 +475,7 @@ void ShellApp::activate(size_t i) {
   syncPreviewRate();
   updateTitle();
   syncTextInput();
+  notifyTabs();
 }
 
 Result<size_t> ShellApp::addTab(const std::string& project) {
@@ -486,6 +488,7 @@ Result<size_t> ShellApp::addTab(const std::string& project) {
   t.connect();
   syncOpenProjects();  // (one list for all before the index hears of it)
   t.setIndexer(indexer_.get());
+  notifyTabs();
   return tabs_.size() - 1;
 }
 
@@ -577,6 +580,7 @@ void ShellApp::destroyTab(size_t i) {
   gone.reset();
   syncOpenProjects();
   if (audio_ && front().link() != nullptr) audio_->retarget(*front().link(), inputsBehind(&front()));  // its inputs may close
+  notifyTabs();
 }
 
 // Every changed project is shown and asked about in turn, the one shown first. Any Cancel keeps all of them as they are.
@@ -843,34 +847,58 @@ void ShellApp::drainOsDrags() {
   const float density = SDL_GetWindowPixelDensity(window_);
   const float k = density > 0 ? density : 1.0f;
   ui::UiTree& tree = front().tree();
+  // TB.6: a project opens in a tab wherever it is dropped, but for the browser: there a folder becomes a place.
+  const auto opens = [&](ui::Vec2 pos) {
+    if (dropProjects_.empty()) return false;
+    for (const ui::Widget* w = tree.hitTest(pos); w != nullptr; w = w->parent())
+      if (w->name() == "browser") return false;
+    return true;
+  };
+  const auto enter = [&](ui::Vec2 pos, ui::Mods mods) {
+    ui::DragPayload p;
+    p.kind = ui::DragKind::Files;
+    p.paths = dropPaths_;
+    if (p.paths.size() == 1) {
+      const size_t s = p.paths[0].find_last_of("/\\");
+      p.label = s == std::string::npos ? p.paths[0] : p.paths[0].substr(s + 1);
+    } else {
+      p.label = std::to_string(p.paths.size()) + " files";
+    }
+    tree.dragEnter(std::move(p), pos, mods);
+    dropEffect_ = tree.dropFeedback().effect;
+  };
   for (const OsDragEvent& e : q) {
     const ui::Vec2 pos{e.x * k, e.y * k};
+    if (e.type == OsDragEvent::Type::Enter || e.type == OsDragEvent::Type::Drop) {
+      dropPaths_ = e.paths;
+      dropProjects_ = views::droppedProjects(dropPaths_);
+    }
     switch (e.type) {
-      case OsDragEvent::Type::Enter: {
-        ui::DragPayload p;
-        p.kind = ui::DragKind::Files;
-        p.paths = e.paths;
-        if (p.paths.size() == 1) {
-          const size_t s = p.paths[0].find_last_of("/\\");
-          p.label = s == std::string::npos ? p.paths[0] : p.paths[0].substr(s + 1);
+      case OsDragEvent::Type::Enter:
+      case OsDragEvent::Type::Over:
+        if (opens(pos)) {
+          if (tree.dragging()) tree.dragExit();
+          dropEffect_ = ui::DropEffect::Copy;
+        } else if (tree.dragging()) {
+          dropEffect_ = tree.dragMove(pos, e.mods);
         } else {
-          p.label = std::to_string(p.paths.size()) + " files";
+          enter(pos, e.mods);
         }
-        tree.dragEnter(std::move(p), pos, e.mods);
-        dropEffect_ = tree.dropFeedback().effect;
         break;
-      }
-      case OsDragEvent::Type::Over: dropEffect_ = tree.dragMove(pos, e.mods); break;
-      case OsDragEvent::Type::Leave: tree.dragExit(); break;
+      case OsDragEvent::Type::Leave:
+        if (tree.dragging()) tree.dragExit();
+        dropProjects_.clear();
+        break;
       case OsDragEvent::Type::Drop:
         (void)front().context().settledDoc();  // VS.5: the one edit from outside that no press and no action comes before
-        if (!tree.dragging()) {  // the Enter was coalesced away or never seen: start the session here
-          ui::DragPayload p;
-          p.kind = ui::DragKind::Files;
-          p.paths = e.paths;
-          tree.dragEnter(std::move(p), pos, e.mods);
+        if (opens(pos)) {
+          if (tree.dragging()) tree.dragExit();
+          for (const std::string& dir : dropProjects_) openTab(dir);
+        } else {
+          if (!tree.dragging()) enter(pos, e.mods);  // the Enter was coalesced away or never seen: start the session here
+          (void)tree.dragDrop(pos, e.mods);
         }
-        (void)tree.dragDrop(pos, e.mods);
+        dropProjects_.clear();
         dropEffect_ = ui::DropEffect::None;
         break;
     }

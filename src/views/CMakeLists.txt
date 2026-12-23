@@ -57,6 +57,7 @@ set(PQ_VIEWS_SOURCES
   src/shell/control_bar.cpp
   src/shell/menu_bar.cpp
   src/shell/panels.cpp
+  src/shell/tab_strip.cpp  # TB.6
   src/shell/tethers.cpp
   src/shell/default_content.cpp
   src/shell/recover_recordings.cpp

@@ -62,6 +62,7 @@
 #include "pq/views/mos_wheel/mos_wheel.h"
 #include "pq/views/plugin_editors.h"
 #include "pq/views/prefs/audio_prefs.h"
+#include "pq/views/project_tabs.h"
 #include "pq/views/project_patch/inline_circuit.h"
 #include "pq/views/project_patch/project_patch_view.h"
 #include "common/groove_circle.h"
@@ -869,6 +870,33 @@ Status setupMenuBar(Shell& shell) {
   if (!bar) return Error{ErrorCode::NotFound, "menu-bar: no menu bar", {}};
   shell.tree().layoutNow();
   if (!bar->open(2)) return Error{ErrorCode::NotFound, "menu-bar: no overlay layer", {}};
+  return Ok{};
+}
+
+// TB.6: the project tabs after the menu titles: four projects, the second shown, one unsaved, one name too long.
+Status setupProjectTabs(Shell& shell) {
+  struct Tabs final : ProjectTabs {
+    std::vector<Tab> tabs() const override {
+      return {{1, "Night Drive", "C:/songs/Night Drive", true, false},
+              {2, "31 tone study", "C:/songs/31 tone study", false, true},
+              {3, "A sketch for strings and tape in 5L 2s", "C:/songs/A sketch", false, false},
+              {4, "Untitled", "", false, false}};
+    }
+    size_t tabCount() const override { return 4; }
+    void showTab(uint32_t) override {}
+    void stepTab(int) override {}
+    void closeTab(uint32_t) override {}
+    void newTab() override {}
+    void openTab(std::string) override {}
+    void importTab(std::string) override {}
+    std::string projectOpenIn(std::string_view, const ViewContext&) const override { return {}; }
+  };
+  static Tabs tabs;
+  auto* bar = dynamic_cast<pq::views::shell::MenuBar*>(shell.tree().find("main/menu-bar"));
+  if (!bar) return Error{ErrorCode::NotFound, "project-tabs: no menu bar", {}};
+  shell.context().setProjectTabs(&tabs);
+  bar->showTabs();
+  shell.tree().layoutNow();
   return Ok{};
 }
 
@@ -5333,6 +5361,7 @@ constexpr SceneEntry kScenes[] = {
     {"project-prefs", 1280, 800, setupProjectPrefs},  // OS.1
     {"export-audio", 1280, 800, setupExportAudio},
     {"menu-bar", 1280, 800, setupMenuBar},
+    {"project-tabs", 1280, 160, setupProjectTabs},  // TB.6
     {"tunings-panel", 1280, 800, setupTuningsPanel},
     {"pianoroll-ratios", 1280, 800, setupPianoRollRatios},
     {"pianoroll-note-menu", 1280, 800, setupPianoRollNoteMenu},

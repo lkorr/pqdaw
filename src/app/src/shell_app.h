@@ -92,6 +92,7 @@ public:
   void openNow(const std::string& dirUtf8);  // "" an untitled project
   void importNow(const std::string& alsPathUtf8);
   void closeNow(uint32_t id);
+  ui::DropEffect onOsDrag(const OsDragEvent& e);  // files over the window (T5.7; OsDropTarget's sink)
 
   // PX.0: GPU time per frame in `--idle-check` (and the F12 report): the window profiles its frames (timestamp queries,
   // read back a frame or two late, never waited for) when the check runs or PQ_GPU_PROFILE=1, and hands the shell its
@@ -122,7 +123,6 @@ private:
   void syncTextInput();
   void syncPreviewRate();
   // T5.7: files dragged in from Explorer (pq/app/os_drop.h): queued from the OLE callback, played into the tree here.
-  ui::DropEffect onOsDrag(const OsDragEvent& e);
   void drainOsDrags();
 
   WindowHost host_;
@@ -158,6 +158,7 @@ private:
   std::unique_ptr<OsDropTarget> drop_;  // T5.7
   std::vector<OsDragEvent> dropQueue_;
   ui::DropEffect dropEffect_ = ui::DropEffect::None;  // what the tree said last (the OLE callback's answer)
+  std::vector<std::string> dropPaths_, dropProjects_;  // what is dragged; TB.6: ... as project folders, if they all are
   bool dropPosted_ = false;
   uint64_t quitAskedAt_ = 0;  // SDL ticks (ns) when the user was last asked about unsaved changes on quit
   bool quitAnswer_ = true;

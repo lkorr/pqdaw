@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace pq::views {
@@ -27,6 +28,12 @@ public:
     bool shown = false;
     bool operator==(const Tab&) const = default;
   };
+  struct Listener {  // called after tabs() changed
+    virtual void projectTabsChanged() = 0;
+
+  protected:
+    ~Listener() = default;
+  };
   virtual ~ProjectTabs() = default;
   virtual std::vector<Tab> tabs() const = 0;  // in the strip's order
   virtual size_t tabCount() const = 0;
@@ -39,6 +46,21 @@ public:
   virtual void importTab(std::string alsPathUtf8) = 0;    // an Ableton Live Set as a new project
   // The name of the open project saved in `dirUtf8`, other than `asking`'s ("" none): two tabs never share a folder.
   virtual std::string projectOpenIn(std::string_view dirUtf8, const ViewContext& asking) const = 0;
+
+  void addListener(Listener* l) { listeners_.push_back(l); }
+  void removeListener(Listener* l) { std::erase(listeners_, l); }
+
+protected:
+  void notifyTabs() {  // (a listener adds and removes none)
+    for (Listener* l : listeners_) l->projectTabsChanged();
+  }
+
+private:
+  std::vector<Listener*> listeners_;
 };
+
+// The projects among dropped paths, as folders: a folder with a project file in it, or that file. Empty when any of the
+// paths is something else (TB.6).
+std::vector<std::string> droppedProjects(const std::vector<std::string>& paths);
 
 }  // namespace pq::views

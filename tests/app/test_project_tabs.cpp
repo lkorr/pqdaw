@@ -397,6 +397,48 @@ TEST_CASE("TB.5 tabs: what a closed project's services posted does not run; what
   CHECK(a.app->tabCount() == 1);
 }
 
+TEST_CASE("TB.6 tabs: projects dropped on the window open in tabs; a click on the strip switches") {
+  App a;
+  const std::string one = a.saved("One"), two = a.saved("Two");
+  a.change(a.ctx());
+  auto drag = [&](OsDragEvent::Type type, std::vector<std::string> paths) {
+    OsDragEvent e;
+    e.type = type;
+    e.paths = std::move(paths);
+    e.x = 640.0f, e.y = 400.0f;  // over the arrangement
+    const ui::DropEffect r = a.app->onOsDrag(e);
+    a.pump();
+    return r;
+  };
+  drag(OsDragEvent::Type::Enter, {one, two + "/project.pqd"});
+  CHECK(drag(OsDragEvent::Type::Over, {}) == ui::DropEffect::Copy);
+  drag(OsDragEvent::Type::Drop, {one, two + "/project.pqd"});
+  REQUIRE(a.app->tabCount() == 3);
+  CHECK(a.ctx().projectName() == "Two");
+  CHECK(a.app->tabs()[1].name == "One");
+  // A folder that is no project: nothing opens.
+  drag(OsDragEvent::Type::Enter, {utf8(a.home / "projects")});
+  drag(OsDragEvent::Type::Over, {});
+  drag(OsDragEvent::Type::Drop, {utf8(a.home / "projects")});
+  CHECK(a.app->tabCount() == 3);
+  // The strip of the project shown.
+  a.shown->layoutNow();
+  ui::Widget* strip = a.shown->find("main/menu-bar/project-tabs");
+  REQUIRE(strip != nullptr);
+  ui::InputEvent in;
+  in.kind = ui::InputKind::Pointer;
+  in.pointer.pos = {static_cast<float>(strip->rect().x) + 10.0f, static_cast<float>(strip->rect().y) + 8.0f};
+  in.pointer.type = ui::PointerType::Move;
+  (void)a.shown->dispatch(in);
+  in.pointer.type = ui::PointerType::Down;
+  in.pointer.button = ui::PointerButton::Left;
+  in.pointer.clickCount = 1;
+  (void)a.shown->dispatch(in);
+  a.pump();
+  CHECK(a.app->tabs()[0].shown);
+  CHECK(a.ctx().dirty());
+}
+
 TEST_CASE("TB.5 tabs: preferences, tags and folders are the user's, not a project's") {
   App a;
   a.change(a.ctx());

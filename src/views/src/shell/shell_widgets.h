@@ -189,6 +189,7 @@ public:
   explicit MenuBar(ViewContext& ctx);
   ~MenuBar() override;
   void paint(ui::PaintContext& ctx) override;
+  void arrange(ui::LayoutPass& pass) override;  // TB.6: the project tabs, after the last title
   bool onPointer(const ui::PointerEvent& e) override;
   void onHoverChanged(bool hovered) override;
   // T4.16a: the pointer hand over a title (the hovered title, kept by onPointer: O(1)).
@@ -204,6 +205,7 @@ public:
   ui::Menu* openMenu() const noexcept { return menu_; }
   // Device-px rect of title i (from the last layout).
   ui::IRect titleRect(int32_t i) const;
+  void showTabs();  // TB.6: the strip, when the context has ProjectTabs (the constructor calls it)
   // The items menu i shows right now (state-dependent: checks, labels, the focused editor). Tests read them.
   std::vector<ui::MenuItem> items(int32_t i) const;
 
@@ -217,6 +219,7 @@ private:
   int32_t open_ = -1;
   int32_t hover_ = -1;
   ui::Menu* menu_ = nullptr;
+  ui::Widget* tabs_ = nullptr;  // TB.6: the TabStrip (null: one project, no tabs)
   std::shared_ptr<MenuBar*> alive_;
 };
 
