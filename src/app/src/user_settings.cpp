@@ -281,6 +281,9 @@ views::ViewPrefs loadViewPrefs(const std::string& path) {
     number("lineDb", prefs.visualizerLineDb, 24.0f), number("lineWidth", prefs.visualizerLineWidth, 5.0f);  // VS.4 (the strip keeps them in its ranges)
     if (const auto b = f->find("stereo"); b != f->end() && b->is_boolean()) prefs.visualizerStereo = b->get<bool>();
     if (const auto b = f->find("spectrogram"); b != f->end() && b->is_boolean()) prefs.visualizerSpectrogram = b->get<bool>();
+    if (const auto t = f->find("turn"); t != f->end() && t->is_string())  // VS.10
+      for (size_t i = 0; i < std::size(views::kVisualizerTurnIds); ++i)
+        if (t->get<std::string>() == views::kVisualizerTurnIds[i]) prefs.visualizerTurn = static_cast<views::VisualizerTurn>(i);
     if (const auto r = f->find("response"); r != f->end() && r->is_object()) {  // VS.3 (the pane keeps them in its options' ranges)
       views::VisualizerResponse& to = prefs.visualizerResponse;
       auto value = [&](const char* key, float& v, float lo, float hi) {
@@ -367,6 +370,7 @@ Status saveViewPrefs(const std::string& path, const views::ViewPrefs& prefs) {
   if (prefs.visualizerW > 0.0f && prefs.visualizerH > 0.0f)  // VS.2
     v["visualizer"] = json{{"x", prefs.visualizerX}, {"y", prefs.visualizerY}, {"w", prefs.visualizerW}, {"h", prefs.visualizerH},
                            {"split", prefs.visualizerSplit}, {"stereo", prefs.visualizerStereo}, {"spectrogram", prefs.visualizerSpectrogram},
+                           {"turn", views::kVisualizerTurnIds[static_cast<size_t>(prefs.visualizerTurn)]},
                            {"response", {{"attack", prefs.visualizerResponse.attackMs}, {"release", prefs.visualizerResponse.releaseMs}, {"width", prefs.visualizerResponse.widthMs},
                                          {"floor", prefs.visualizerResponse.floorDb}, {"ceiling", prefs.visualizerResponse.ceilDb}, {"contrast", prefs.visualizerResponse.contrast},
                                          {"hold", prefs.visualizerResponse.hold}}},

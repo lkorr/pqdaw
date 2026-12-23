@@ -12,6 +12,8 @@
 //                per source AND column: what dims a source while another name is hovered goes through it, and what its paint EQ
 //                does now and did not do when the column was printed (VS.4: row_gain.h, PrintPicture). A cell nothing was
 //                printed in stays dark whatever the gain.
+//   height       (VS.10) the same level over the same floor, but up to kPeakDb: what is at full brightness still has peaks. Only
+//                when it is asked for (`heights`: kRows of them, 0 … 65535).
 // Premultiplied RGBA8 out, one texel per row, the lowest frequency first. What cannot be seen costs next to nothing: rows
 // are taken 8 at a time, and a source 16 dB under the strongest one in all 8 of them is left out (it could change neither
 // the hue nor, by more than 0.1 dB, the brightness).
@@ -32,6 +34,7 @@ inline constexpr float kTiltDb = 1.5f;       // per octave, 0 at 1 kHz (on rows 
 inline constexpr float kFloorDb = -82.0f;    // black, from 800 Hz up
 inline constexpr float kLowFloorDb = -70.0f; // black, up to 200 Hz
 inline constexpr float kCeilDb = -24.0f;     // full brightness
+inline constexpr float kPeakDb = -4.0f;      // full height
 inline constexpr float kVivid = 0.8f;        // how much chroma the darkest colours gain (0: none)
 
 // Black at a frequency. In the lows it is higher: the ear hears nothing there at such levels (at 50 Hz the threshold is some
@@ -50,7 +53,7 @@ struct PrintLayer {
 extern const uint8_t kNoLevels[kRows];
 
 // At most 64 layers. Returns how many source × 8-row cells it took (what the work is measured in).
-uint32_t composeColumn(const PrintLayer* layers, uint32_t count, uint32_t* texels) noexcept;
+uint32_t composeColumn(const PrintLayer* layers, uint32_t count, uint32_t* texels, uint16_t* heights = nullptr) noexcept;
 
 // VS.4b: the same in two steps, for what is done to all sources TOGETHER after they were printed (the master's EQ): it changes
 // how bright a cell is, never its colour, so while it changes only the second step runs again, whatever the number of sources.
@@ -60,6 +63,6 @@ uint32_t composeColumn(const PrintLayer* layers, uint32_t count, uint32_t* texel
 //   light    the texels, `all` being the power factor of each row (null: 1)
 // A mixed column lit with null is composeColumn's, to a step or two of rounding.
 uint32_t mixColumn(const PrintLayer* layers, uint32_t count, uint16_t* levels, uint32_t* colours) noexcept;
-void lightColumn(const uint16_t* levels, const uint32_t* colours, const float* all, uint32_t* texels) noexcept;
+void lightColumn(const uint16_t* levels, const uint32_t* colours, const float* all, uint32_t* texels, uint16_t* heights = nullptr) noexcept;
 
 }  // namespace pq::views::visualizer

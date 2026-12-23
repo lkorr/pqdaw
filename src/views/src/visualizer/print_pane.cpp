@@ -9,6 +9,7 @@
 #include "../common/paint.h"
 #include "../meta/stereo_ribbon.h"
 #include "pq/core/grid.h"
+#include "turn_view.h"
 
 namespace pq::views::visualizer {
 
@@ -65,7 +66,7 @@ public:
             "Faded parts under a yellow line are older than the track's last edit, hatched parts have not been played yet. Point at a sound "
             "to read whose it is. Click to set where playback "
             "starts. Draw a loop around a sound, or hold Shift and drag a box, to read which tracks are in it. Ctrl+wheel zooms in time, Ctrl+Alt+wheel in frequency; Shift+wheel and wheel scroll, and so does dragging "
-            "with the middle button. Z shows the whole song, X goes back.");
+            "with the middle button. Z shows the whole song, X goes back. Flat, 3D and Front turn it, and so does Alt and dragging it.");
   }
   void paint(PaintContext& ctx) override { p_.paintPlot(ctx); }
   void onHoverChanged(bool hovered) override {
@@ -76,6 +77,7 @@ public:
   }
   void onFocusChanged(bool) override {}
   void onCaptureLost() override {
+    if (p_.turn_->pulling()) (void)p_.turn_->cancel();
     (void)p_.cancelGesture();
     p_.over_ = false;
   }
@@ -85,6 +87,10 @@ public:
     return t != nullptr ? t->cursorAt(at, p_.plotMap()) : Control::cursorAt(at);
   }
   bool onPointer(const PointerEvent& e) override {
+    if ((p_.turn_->pulling() || (p_.tool_ == nullptr && p_.holder_ == nullptr && !p_.over_)) && p_.turn_->pull(e)) {
+      if (UiTree* t = tree(); t != nullptr && e.type == PointerType::Down) t->setFocus(&p_);
+      return true;
+    }
     const bool took = p_.toolPointer(e);
     if (e.type != PointerType::Wheel) {
       if (took && e.type != PointerType::Up) p_.pointer_.reset();
@@ -175,6 +181,7 @@ PrintPane::PrintPane(ViewContext& ctx, VisualizerPort& port) : Widget("spectrogr
   plot_ = &add<Plot>(*this);
   axis_ = &add<Axis>(*this);
   ruler_ = &add<arrangement::Ruler>(std::make_unique<PaneAxis>(*this, ctx), "ruler");
+  turn_ = &add<TurnView>(ctx, port, *this, picture_);  // (the last one: over all of it)
   // It opens on what the arrangement shows.
   const ViewContext::TimeWindow& w = ctx.timeWindow();
   origin_ = std::max(0.0, w.start);
@@ -194,9 +201,11 @@ void PrintPane::arrange(LayoutPass& pass) {
   pass.place(*ruler_, {plot.x, r.y, plot.w, std::min(ruler, r.h)});
   pass.place(*plot_, plot);
   pass.place(*axis_, {r.x, r.y, std::min(axis, r.w), r.h});
+  pass.place(*turn_, r);
   if (openSpan_ > 0.0 && plot.w > 0) setTimeView(origin_, static_cast<double>(plot.w) / static_cast<double>(pass.scale()) / std::exchange(openSpan_, 0.0));
   if (!marker_) refreshTransport();
   if (onMapped) onMapped();
+  turn_->wake();
   catchUp();
 }
 
@@ -258,6 +267,7 @@ void PrintPane::setTimeView(double origin, double pxPerTick) {
 }
 
 void PrintPane::markTimeDirty() {
+  turn_->wake();
   ruler_->markDirty();
   plot_->markDirty();
   readPointer();
@@ -306,6 +316,7 @@ void PrintPane::setRows(double a, double b) {
   if (a == row0_ && a + seen == row1_) return;
   row0_ = a;
   row1_ = a + seen;
+  if (turn_->on()) turn_->markDirty();
   plot_->markDirty();
   readPointer();
   axis_->markDirty();
@@ -325,6 +336,10 @@ void PrintPane::scrollRowsByPx(double px) {
 }
 
 void PrintPane::wheel(const PointerEvent& e) {
+  if (turn_->on()) {  // (over the highlight's card: the picture under it is the turned one)
+    (void)turn_->onPointer(e);
+    return;
+  }
   const float step = 48.0f * (tree() ? tree()->scale() : 1.0f);
   if ((e.mods & mod::kCtrl) != 0 && (e.mods & mod::kAlt) != 0) zoomRowsAt(e.pos.y, std::pow(1.15, static_cast<double>(e.wheel.y)));
   else if ((e.mods & mod::kCtrl) != 0) zoomAt(e.pos.x, std::pow(1.25, static_cast<double>(e.wheel.y)));
@@ -332,7 +347,8 @@ void PrintPane::wheel(const PointerEvent& e) {
   else scrollRowsByPx(static_cast<double>(e.wheel.y * step));
 }
 
-bool PrintPane::panBegin(Vec2) {
+bool PrintPane::panBegin(Vec2 pos) {
+  if (turn_->on()) return turn_->panBegin(pos);
   panOn_ = true;
   panWay_ = {0.0f, 0.0f};
   panOrigin_ = panSetOrigin_ = origin_;
@@ -341,7 +357,10 @@ bool PrintPane::panBegin(Vec2) {
 }
 
 void PrintPane::panBy(Vec2 d) {
-  if (!panOn_) return;
+  if (!panOn_) {
+    if (turn_->on()) turn_->panBy(d);
+    return;
+  }
   if (origin_ != panSetOrigin_ || row0_ != panSetRow0_) {  // the wheel moved it meanwhile: it goes on from there
     panWay_ = {0.0f, 0.0f};
     panOrigin_ = origin_;
@@ -356,7 +375,23 @@ void PrintPane::panBy(Vec2 d) {
   panSetRow0_ = row0_;
 }
 
-bool PrintPane::cancelDrag() { return cancelGesture() || ruler_->cancelDrag(); }
+void PrintPane::panEnd() {
+  if (!std::exchange(panOn_, false) && turn_->on()) turn_->panEnd();
+}
+
+bool PrintPane::cancelDrag() { return turn_->cancel() || cancelGesture() || ruler_->cancelDrag(); }
+
+void PrintPane::turned(bool on) {
+  if (on) {
+    pointer_.reset();
+    readPointer();
+  }
+  markDirty();
+  plot_->markDirty();
+  axis_->markDirty();
+  ruler_->markDirty();
+  if (!on) printsChanged();  // (what changed since was only looked at where the box was)
+}
 
 // ---- the tools -----------------------------------------------------------------------------------------------------------
 
@@ -384,6 +419,7 @@ void PrintPane::hold(PlotTool*& place, PlotTool* tool) {
 }
 
 void PrintPane::damagePlot(const IRect& part) {
+  if (turn_->on()) turn_->wake(), turn_->markDirty();  // (a highlight that went, an edit)
   if (part.empty()) {
     plot_->markDirty();
     return;
@@ -505,6 +541,7 @@ void PrintPane::readPointer() {
 
 bool PrintPane::onKey(const KeyEvent& e) {
   if (e.down && e.key == key::kEscape && cancelDrag()) return true;
+  if (turn_->key(e)) return true;
   for (PlotTool* t : {tool_, highlight_})
     if (t != nullptr && t->key(e)) return true;
   if (!e.down || (e.mods & mod::kChordMask) != mod::kNone) return false;
@@ -531,6 +568,7 @@ void PrintPane::setSources(std::span<const PrintPicture::Source> sources, RowGai
   picture_.setSources(sources);
   picture_.setAll(std::move(all));
   sources_.assign(sources.begin(), sources.end());
+  turn_->sourcesChanged();
   readPointer();
   printsChanged();
 }
@@ -550,6 +588,10 @@ void PrintPane::follow(PrintPicture::Look look, double from, double to) {
   const UiTree* t = tree();
   if (t == nullptr || t->resources() == nullptr || plot_->rect().empty()) return;
   if (look == PrintPicture::Look::All) sinceFull_ = 0.0;
+  if (turn_->on()) {  // (its box is another stretch of the song; while playing it looks for itself)
+    if (look == PrintPicture::Look::All) turn_->printed(look);
+    return;
+  }
   const PrintPicture::Change c = picture_.sync(t->resources()->images, port_.prints(), span(), look, from, to);
   if (c.any()) damageTicks(c.from, c.to);
   if (c.any() && pointer_)
@@ -580,16 +622,27 @@ void PrintPane::damageLine(Ticks tick) {
 }
 
 void PrintPane::paintPlot(PaintContext& ctx) {
-  const Theme* th = ctx.res.theme;
+  if (turn_->on()) return;
   const IRect r = plot_->rect(), c = intersect(r, ctx.clip);
   if (c.empty()) return;
   catchUp();
   const PrintPicture::Span s = span();
   (void)picture_.sync(ctx.res.images, port_.prints(), s, PrintPicture::Look::None);
-  if (th == nullptr) return;
+  if (ctx.res.theme == nullptr) return;
+  ctx.dl.addRectFilled(c.toRect(), kGround);
+  ctx.dl.pushClip(c.toRect());
+  picture_.draw(ctx.dl, s, r.toRect().y0, r.toRect().y1, row0_, row1_);
+  ctx.dl.popClip();
+  paintMarks(ctx);
+}
+
+void PrintPane::paintMarks(PaintContext& ctx) {
+  const Theme* th = ctx.res.theme;
+  const IRect r = plot_->rect(), c = intersect(r, ctx.clip);
+  if (th == nullptr || c.empty()) return;
+  const PrintPicture::Span s = span();
   DrawList& dl = ctx.dl;
   const Rect f = r.toRect();
-  dl.addRectFilled(c.toRect(), kGround);
   dl.pushClip(c.toRect());
 
   // Never printed: a hatched ground, its lines fixed to the song.
@@ -607,8 +660,6 @@ void PrintPane::paintPlot(PaintContext& ctx) {
     }
     dl.popClip();
   });
-
-  picture_.draw(dl, s, f.y0, f.y1, row0_, row1_);
 
   // The frequency rules at 100, 1k and 10k (closer in: the axis' other labels), and the bars.
   const auto& at = th->arrangement;
@@ -656,6 +707,7 @@ void PrintPane::paintPlot(PaintContext& ctx) {
 // ---- the transport (the rules of ArrangementView::readPlayhead) ----------------------------------------------------------
 
 void PrintPane::refreshTransport() {
+  turn_->wake();
   const Ticks marker = ctx_.startMarker();
   if (marker_ && *marker_ != marker) damageLine(*marker_);
   if (!marker_ || *marker_ != marker) damageLine(marker);
@@ -701,7 +753,7 @@ void PrintPane::onTimer(uint32_t id) {
   const bool away = !onScreen(*this);
   if (away != away_) {
     away_ = away;
-    if (!away) printsChanged();
+    if (!away) printsChanged(), turn_->wake();
     if (onAway) onAway();
   }
   if (away) playTimer_ = requestTimer(kAway);

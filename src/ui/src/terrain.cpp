@@ -31,15 +31,17 @@ void Terrain::release() {
   levels_ = palette_ = out_ = 0;
   outW_ = outH_ = w_ = h_ = 0;
   rows_.clear();
+  picture_ = {};  // (its texture is another pool's)
   dirty_ = true;
 }
 
-bool Terrain::attach(TexturePool* pool) {
-  if (pool == pool_.get() && attached()) return false;
+bool Terrain::attach(TexturePool* pool, uint32_t more) {
+  if (pool == pool_.get() && attached() && slots_ == kTerrainSlots + 1 + more) return false;
   release();
   if (pool == nullptr || !pool->attached()) return false;
   pool_ = pool->share();
-  auto levels = pool_->createLevels(kTerrainCols, kTerrainSlots + 1, -200.0f);
+  slots_ = kTerrainSlots + 1 + more;
+  auto levels = pool_->createLevels(kTerrainCols, slots_, -200.0f);
   if (levels) levels_ = *levels;
   auto palette = pool_->create(kTerrainPalette, kTerrainPalette, TextureFilter::Linear);
   if (palette) palette_ = *palette;
@@ -52,7 +54,7 @@ bool Terrain::attach(TexturePool* pool) {
 
 void Terrain::setLevels(uint32_t slot, std::span<const float> levels) {
   const auto n = static_cast<uint32_t>(levels.size() / kTerrainCols);
-  if (!attached() || n == 0 || slot + n > kTerrainSlots + 1) return;
+  if (!attached() || n == 0 || slot + n > slots_) return;
   (void)pool_->update(levels_, {0, slot, kTerrainCols, n}, {reinterpret_cast<const uint8_t*>(levels.data()), levels.size_bytes()});
   slices_ += n;
   dirty_ = true;
@@ -65,10 +67,26 @@ void Terrain::setPalette(std::span<const Rgba> colours) {
 }
 
 bool Terrain::render(uint32_t w, uint32_t h, std::span<const TerrainRow> rows, const TerrainView& view, const TerrainLine& line) {
-  if (!attached() || w == 0 || h == 0 || rows.empty() || rows.size() > kTerrainMaxRows) return false;
-  const bool same = !dirty_ && out_ != 0 && w == w_ && h == h_ && view == view_ && line == line_ &&
-                    std::equal(rows.begin(), rows.end(), rows_.begin(), rows_.end());
-  if (same) return true;
+  TerrainPass s;
+  s.rows = rows, s.view = view, s.line = line;
+  return renderPass(w, h, s);
+}
+
+bool Terrain::render(uint32_t w, uint32_t h, std::span<const TerrainRow> rows, const TerrainView& view, const TerrainPicture& picture,
+                     std::span<const TerrainRowLook> looks, std::span<const TerrainCurve> curves) {
+  if (picture.texture == 0 || rows.empty() || looks.size() != rows.size() || curves.size() > kTerrainMaxCurves) return false;
+  TerrainPass s;
+  s.rows = rows, s.view = view, s.picture = picture, s.looks = looks, s.curves = curves;
+  s.picture.front = std::min(picture.front, static_cast<uint32_t>(rows.size() - 1));
+  return renderPass(w, h, s);
+}
+
+bool Terrain::renderPass(uint32_t w, uint32_t h, const TerrainPass& s) {
+  if (!attached() || w == 0 || h == 0 || s.rows.empty() || s.rows.size() > kTerrainMaxRows) return false;
+  const auto same = [](const auto& a, const auto& b) { return std::equal(a.begin(), a.end(), b.begin(), b.end()); };
+  if (!dirty_ && out_ != 0 && w == w_ && h == h_ && s.view == view_ && s.line == line_ && s.picture == picture_ && same(s.rows, rows_) &&
+      same(s.looks, looks_) && same(s.curves, curves_))
+    return true;
   const uint32_t tw = sizeFor(w, outW_), th = sizeFor(h, outH_);
   if (out_ == 0 || tw != outW_ || th != outH_) {
     if (out_ != 0) pool_->destroy(out_);
@@ -79,16 +97,21 @@ bool Terrain::render(uint32_t w, uint32_t h, std::span<const TerrainRow> rows, c
     outW_ = tw;
     outH_ = th;
   }
-  if (!pool_->renderTerrain({out_, levels_, palette_, w, h, rows, view, line})) {
+  TerrainPass pass = s;
+  pass.out = out_, pass.levels = levels_, pass.palette = palette_, pass.w = w, pass.h = h;
+  if (!pool_->renderTerrain(pass)) {
     dirty_ = true;
     w_ = h_ = 0;  // (nothing to draw)
     return false;
   }
   w_ = w;
   h_ = h;
-  rows_.assign(rows.begin(), rows.end());
-  view_ = view;
-  line_ = line;
+  rows_.assign(s.rows.begin(), s.rows.end());
+  view_ = s.view;
+  line_ = s.line;
+  picture_ = s.picture;
+  looks_.assign(s.looks.begin(), s.looks.end());
+  curves_.assign(s.curves.begin(), s.curves.end());
   dirty_ = false;
   ++renders_;
   return true;

@@ -10,6 +10,9 @@ layout(location = 1) in vec2 vAge;
 layout(location = 2) flat in vec4 vSeg;
 layout(location = 3) flat in vec4 vNeighbours;
 layout(location = 4) flat in vec4 vEnds;
+layout(location = 5) flat in vec4 vCurve;
+layout(location = 6) flat in vec2 vWidth;
+layout(location = 7) in vec4 vCoat;
 layout(location = 0) out vec4 outColor;
 
 vec4 over(vec4 dst, vec3 c, float a) { return vec4(c * a, a) + dst * (1.0 - a); }
@@ -21,6 +24,12 @@ vec2 segment(vec2 p, vec2 a, vec2 b) {
 }
 
 void main() {
+  // VS.10: a curve of the front wall, in its own colour or in its coat's
+  vec4 own = vCoat.a < 0.0 ? vec4(vCurve.rgb, vCurve.a * vAge.x) : vec4(mix(vCoat.rgb / max(vCoat.a, 1e-4), vCurve.rgb, 0.35), vCurve.a * vCoat.a);
+  if (pc.mode == 2) {  // what is under it
+    outColor = vec4(own.rgb, 1.0) * (own.a * vWidth.x * vAge.y);
+    return;
+  }
   vec2 s = segment(vPos, vSeg.xy, vSeg.zw);
   float d = s.x;
   // Around a joint the pixel belongs to whichever segment is nearer: a translucent line shows no bead where two overlap.
@@ -28,6 +37,12 @@ void main() {
   outColor = vec4(0.0);
   if (vEnds.x > 0.0 && segment(vPos, vNeighbours.xy, vSeg.xy).x <= d) return;
   if (vEnds.z < 1.0 && segment(vPos, vSeg.zw, vNeighbours.zw).x < d) return;
+  if (pc.mode == 1) {  // its halo a soft one
+    float halo = vWidth.y * clamp(1.0 - (d - vWidth.x) / max(2.0 * vWidth.x, 1e-3), 0.0, 1.0);
+    outColor = over(vec4(own.rgb * halo, halo), own.rgb, clamp(vWidth.x - d + 0.5, 0.0, 1.0));
+    outColor *= own.a * smoothstep(0.0, 0.02, mix(vEnds.y, vEnds.w, s.y));
+    return;
+  }
   vec2 fl = mix(vEnds.xy, vEnds.zw, s.y);
   float level = fl.y;
   vec3 base = texture(palette, (vec2(level, fl.x) * 63.0 + 0.5) / 64.0).rgb;

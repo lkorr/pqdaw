@@ -1,0 +1,1361 @@
+// VS.10 (docs/plans/VS.md): the Visualizer's spectrogram seen from anywhere (src/views/src/visualizer/turn_view.h).
+//   the mapping    from above the terrain is the spectrogram: corner by corner on paper, pixel by pixel on the GPU; along every way
+//                  between the views nothing is mirrored, upside down or rolled
+//   the window     the buttons, Alt + drag, releases near an end, the paint tools put away and back, the choice remembered
+//   time           the front edge: the start marker, the playhead; what comes before and after it
+//   the terrain    peaks kept when slices are coarse, wherever the box stands; one upload a slice; nothing rendered flat or at rest
+//   the EQ         its bands taken in the front edge by real dispatch: frequency and gain, one undo step, wheel, menu, Esc
+//   dynamic bands  the front edge pushed down and the outline without them; nothing drawn of ticks nobody knows about
+// "visualizer turn pictures" (slow) leaves visualizer_turn_*.png in the working directory for a person to look at;
+// "visualizer turn costs" (perf) prints what a frame costs.
+
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#include "../../src/views/src/panel/eq_plot.h"
+#include "../../src/views/src/visualizer/eq_lines.h"
+#include "../../src/views/src/visualizer/eq_shape.h"
+#include "../../src/views/src/visualizer/highlight_readout.h"
+#include "../../src/views/src/visualizer/print_pane.h"
+#include "../../src/views/src/visualizer/turn_view.h"
+#include "../../src/views/src/visualizer/visualizer_window.h"
+#include "../ui/thread_cpu.h"
+#include "pq/document/commands.h"
+#include "pq/document/paint_eq.h"
+#include "pq/ui/image.h"
+#include "pq/ui/overlay.h"
+#include "pq/ui/test_driver.h"
+#include "pq/views/fake_transport.h"
+#include "pq/views/visualizer.h"
+#include "visualizer_fixture.h"
+#include "visualizer_stage.h"
+
+using namespace pq;
+using namespace pq::ui;
+using namespace pq::views;
+using namespace pq::views::visualizer;
+using pq::dsp::PrintStore;
+using pq::views::vtest::centre;
+using pq::views::vtest::kBar;
+using pq::views::vtest::Stage;
+
+namespace {
+
+constexpr double kC = static_cast<double>(PrintStore::kColumnTicks);
+
+// The way from one view to another, as TurnView::setMode takes it.
+std::vector<cam3d::Pose> way(const cam3d::Pose& a, const cam3d::Pose& b) {
+  cam3d::Orbit o;
+  o.pose = a;
+  o.turnTo(b, 1.0f);
+  std::vector<cam3d::Pose> out{a};
+  while (o.tick(0.01f)) out.push_back(o.pose);
+  return out;
+}
+
+struct Turned : Stage {
+  VisualizerWindow* w = nullptr;
+  explicit Turned(uint32_t wide = 1100, uint32_t high = 560) : Stage(wide, high) {}
+  // The window over all of the stage, `a` … `b` bars in view.
+  void show(double a, double b) {
+    w = &open({0, 0, static_cast<float>(d.tree().width()) / d.tree().scale(), static_cast<float>(d.tree().height()) / d.tree().scale()});
+    bars(*w, a, b);
+    REQUIRE(d.enableGpu().ok());
+    settle();
+  }
+  // Two audio tracks (what is painted on a MIDI track needs an instrument there), 16 bars of them.
+  void two() {
+    for (const auto& [name, rgb] : {std::pair{"Pad", 0x8499F0u}, std::pair{"Bass", 0x4BB416u}}) {
+      (void)track(name, rgb, doc::TrackKind::Audio);
+      port.list.back().paint = std::make_shared<const PaintLog>(PaintLog{PaintState{1, {}}});  // (heard without an EQ)
+      vtest::print(port.store, port.list.back().source, 1, name, 0.0, 64.0);
+    }
+    ctx.setStartMarker(8 * kBar);
+  }
+  TurnView& turn() const { return w->turn(); }
+  void settle(double seconds = 0.7) {
+    d.advance(seconds);
+    for (int i = 0; i < 3; ++i) {
+      REQUIRE(d.render().ok());
+      d.advance(0.02);
+    }
+  }
+  void press(const char* name) { d.click(centre(w->find(name)->rect())); }
+  void to(const char* name) {
+    press(name);
+    settle();
+  }
+  // One track alone, by its name.
+  void alone(const char* name) {
+    for (size_t i = 0; i < w->legend().items().size(); ++i)
+      if (w->legend().items()[i].name == name) {
+        d.click(centre(w->legend().itemRect(i)));
+        settle(0.1);
+        return;
+      }
+    FAIL("no " << name);
+  }
+  size_t steps() { return ctx.store().history().cursor(); }
+  doc::TrackId trackOf(const char* name) { return port.byName(name)->track; }
+  std::vector<doc::PaintBand> bandsOf(const char* name) {
+    const auto e = doc::paintEq(*ctx.doc(), trackOf(name));
+    return e ? e->bands : std::vector<doc::PaintBand>{};
+  }
+  // A bell on a track's paint EQ.
+  doc::DeviceId bell(const char* name, double hz, double db, double q = 1.0) {
+    std::vector<doc::DeviceId> before;
+    for (const doc::PaintBand& b : bandsOf(name)) before.push_back(b.id);
+    doc::ops::PaintBandEdit e;
+    e.hz = hz, e.gainDb = db, e.q = q;
+    const auto r = doc::ops::paintBands(*ctx.doc(), ctx.store().ids(), trackOf(name), std::span(&e, 1), "EQ Line");
+    REQUIRE(r.ok());
+    REQUIRE(ctx.store().dispatch(r->command).ok());
+    for (const doc::PaintBand& b : bandsOf(name))
+      if (std::find(before.begin(), before.end(), b.id) == before.end() && b.gain.at(0.0) != 0.0) return b.id;
+    return {};
+  }
+  Vec2 middle() const { return centre(w->print().rect()); }
+};
+
+// Differences of two pictures over a rect: the largest and the mean, 0 … 255.
+std::pair<int, double> apart(const Image& a, const Image& b, const IRect& r) {
+  int most = 0;
+  double sum = 0.0;
+  for (int32_t y = r.y; y < r.bottom(); ++y)
+    for (int32_t x = r.x; x < r.right(); ++x)
+      for (uint32_t k = 0; k < 3; ++k) {
+        const size_t at = (static_cast<size_t>(y) * a.width + static_cast<size_t>(x)) * 4 + k;
+        const int d = std::abs(int{a.rgba[at]} - int{b.rgba[at]});
+        most = std::max(most, d), sum += d;
+      }
+  return {most, sum / (3.0 * r.w * r.h)};
+}
+
+}  // namespace
+
+// ---- the mapping -------------------------------------------------------------------------------------------------------------
+
+TEST_CASE("visualizer turn: Flat's corners, Front's corners") {
+  const Rect flat{100, 50, 900, 450}, turned{60, 20, 940, 470};
+  const cam3d::Projector f = turn::projector(turn::kFlat, flat, turned);
+  CHECK(f.perspK == 0.0f);
+  // Time to the right, frequency up, whatever the height.
+  for (const float h : {-turn::kHeight, 0.0f, turn::kHeight}) {
+    const Vec2 a = f(-1, h, -1), b = f(1, h, -1), c = f(-1, h, 1), d = f(1, h, 1);
+    CHECK(a.x == doctest::Approx(100.0f)); CHECK(a.y == doctest::Approx(450.0f));
+    CHECK(b.x == doctest::Approx(100.0f)); CHECK(b.y == doctest::Approx(50.0f));
+    CHECK(c.x == doctest::Approx(900.0f)); CHECK(c.y == doctest::Approx(450.0f));
+    CHECK(d.x == doctest::Approx(900.0f)); CHECK(d.y == doctest::Approx(50.0f));
+  }
+  // Frequency to the right, level up, whatever the time.
+  const cam3d::Projector e = turn::projector(turn::kFront, flat, turned);
+  CHECK(e.perspK == 0.0f);
+  for (const float t : {-1.0f, 0.0f, 1.0f}) {
+    const Vec2 a = e(-1, -turn::kHeight, t), b = e(1, turn::kHeight, t);
+    CHECK(a.x == doctest::Approx(60.0f)); CHECK(a.y == doctest::Approx(470.0f));
+    CHECK(b.x == doctest::Approx(940.0f)); CHECK(b.y == doctest::Approx(20.0f));
+  }
+  CHECK(e.depth(0, 0, 1) > e.depth(0, 0, -1));  // now is at the front
+  CHECK(f.depth(0, 1, 0) > f.depth(0, -1, 0));  // from above
+}
+
+TEST_CASE("visualizer turn: on no way between two views is anything mirrored, upside down or rolled") {
+  const Rect flat{0, 0, 800, 400}, turned{40, 20, 760, 380};
+  for (const auto& [a, b] : {std::pair{turn::kFlat, turn::kFront}, std::pair{turn::kFlat, turn::k3D}, std::pair{turn::k3D, turn::kFront}, std::pair{turn::kFront, turn::kFlat}}) {
+    float before[3] = {};
+    bool first = true;
+    for (const cam3d::Pose& p : way(a, b)) {
+      const cam3d::Projector v = turn::projector(p, flat, turned);
+      const float* R = v.R;
+      const float det = R[0] * (R[4] * R[8] - R[5] * R[7]) - R[1] * (R[3] * R[8] - R[5] * R[6]) + R[2] * (R[3] * R[7] - R[4] * R[6]);
+      CHECK(det == doctest::Approx(1.0f).epsilon(1e-4));
+      CHECK(v.sx > 0.0f); CHECK(v.sy > 0.0f);
+      // (right, up) of the three axes: higher is right or up, louder is up, later is right or down (towards the viewer).
+      CHECK(R[0] >= -1e-5f); CHECK(R[3] >= -1e-5f);
+      CHECK(std::fabs(R[1]) < 1e-5f); CHECK(R[4] >= -1e-5f);
+      CHECK(R[2] >= -1e-5f); CHECK(R[5] <= 1e-5f);
+      CHECK(R[7] >= -1e-5f); CHECK(R[8] >= -1e-5f);  // from above, and from in front
+      // The angles of the frequency axis and of now go one way only.
+      const float now[3] = {std::atan2(R[3], R[0]), R[4], R[8]};
+      if (!first)
+        for (int k = 0; k < 3; ++k) {
+          CAPTURE(k);
+          const float sign = (k == 0 ? -1.0f : 1.0f) * (b.yaw < a.yaw ? 1.0f : -1.0f);
+          CHECK(sign * (now[k] - before[k]) >= -1e-4f);
+        }
+      std::copy_n(now, 3, before);
+      first = false;
+      // All of the box is in the rect it moves through.
+      for (const float f : {-1.0f, 1.0f})
+        for (const float h : {-turn::kHeight, turn::kHeight})
+          for (const float t : {-1.0f, 1.0f}) {
+            const Vec2 c = v(f, h, t);
+            CHECK(c.x >= -0.01f); CHECK(c.x <= 800.01f); CHECK(c.y >= -0.01f); CHECK(c.y <= 400.01f);
+          }
+    }
+  }
+  // Wherever a drag may go: the floor is seen from above, the front edge from in front.
+  for (float yaw = turn::kLimits.yaw0; yaw <= turn::kLimits.yaw1; yaw += 5.0f)
+    for (float pitch = turn::kLimits.pitch0; pitch <= turn::kLimits.pitch1; pitch += 5.0f) {
+      const cam3d::Projector v = turn::projector({yaw, pitch}, flat, turned);
+      CHECK(v.R[7] >= -1e-5f); CHECK(v.R[8] >= -1e-5f); CHECK(v.R[4] >= -1e-5f); CHECK(v.R[0] >= -1e-5f);
+    }
+}
+
+TEST_CASE("visualizer turn: the pointer's place in the front edge, the frequency axis there and back") {
+  const Rect flat{0, 0, 800, 400}, turned{40, 20, 760, 380};
+  for (const cam3d::Pose& p : {turn::kFront, turn::k3D, cam3d::Pose{-40.0f, 20.0f}, cam3d::Pose{12.0f, 5.0f, 0.0f, 1.7f, 0.2f, -0.3f}}) {
+    const cam3d::Projector v = turn::projector(p, flat, turned);
+    for (const float f : {-0.9f, 0.1f, 0.7f})
+      for (const float h : {-0.3f, 0.0f, 0.4f})
+        for (const float t : {1.0f, 0.2f}) {
+          float F = 9.0f, H = 9.0f;
+          REQUIRE(turn::onPlane(v, v(f, h, t), t, F, H));
+          CHECK(F == doctest::Approx(f).epsilon(0.002)); CHECK(H == doctest::Approx(h).epsilon(0.002));
+        }
+  }
+  for (const float bend : {0.0f, 0.4f, 1.0f}) {
+    const turn::Across a{40.0, 300.0, bend};
+    CHECK(a.at(40.0) == doctest::Approx(-1.0f)); CHECK(a.at(300.0) == doctest::Approx(1.0f));
+    for (double r = 45.0; r < 300.0; r += 13.0) {
+      CHECK(a.at(r + 1.0) > a.at(r));
+      CHECK(a.rowOf(a.at(r)) == doctest::Approx(r).epsilon(0.001));
+    }
+  }
+}
+
+TEST_CASE("visualizer turn: from above the terrain is the spectrogram, pixel by pixel") {
+  for (const bool zoomed : {false, true}) {
+    CAPTURE(zoomed);
+    Turned s;
+    s.song();
+    s.show(zoomed ? 8.0 : 0.0, zoomed ? 12.0 : 24.0);
+    if (zoomed) s.w->print().setRows(100, 320);
+    s.d.leave();
+    const Image flat = s.picture();
+    // The first moment of leaving Flat: the terrain is there, and has not begun to turn.
+    s.press("turned");
+    s.d.leave();
+    s.w->turn().setMode(TurnMode::Turned);  // (from the start again: the click's own frame may have passed)
+    REQUIRE(s.turn().on());
+    const Image above = s.picture();
+    CHECK(s.turn().terrain().renders() > 0);
+    CHECK(s.turn().pose() == turn::kFlat);
+    const IRect r = s.w->print().plotRect();
+    const auto [most, mean] = apart(flat, above, r);
+    MESSAGE("terrain from above against the spectrogram: mean " << mean << ", most " << most);
+    CHECK(mean < 1.0);
+    // Corner by corner, so that a mirrored or shifted picture cannot pass by being dark.
+    for (const auto& [x, y] : {std::pair{0, 0}, std::pair{1, 0}, std::pair{0, 1}, std::pair{1, 1}}) {
+      const IRect corner{r.x + x * (r.w - r.w / 4), r.y + y * (r.h - r.h / 4), r.w / 4, r.h / 4};
+      CHECK(apart(flat, above, corner).second < 1.5);
+    }
+    // … and back in Flat: the same picture as before.
+    s.to("flat");
+    CHECK_FALSE(s.turn().on());
+    s.d.leave();
+    CHECK(apart(flat, s.picture(), r).second < 0.02);
+  }
+}
+
+// ---- the window ----------------------------------------------------------------------------------------------------------------
+
+TEST_CASE("visualizer turn: Flat costs nothing: no terrain, no frames, the pane's own gestures") {
+  Turned s;
+  s.song();
+  s.show(0, 24);
+  CHECK_FALSE(s.turn().visible());
+  CHECK(s.turn().mode() == TurnMode::Flat);
+  s.d.click(s.middle());
+  s.d.wheel(s.middle(), 1.0f, 0.0f, mod::kCtrl);
+  s.settle();
+  CHECK(s.turn().terrain().renders() == 0);
+  CHECK(s.turn().frames() == 0);
+  // There and back: nothing of it stays.
+  s.to("turned");
+  CHECK(s.turn().terrain().renders() > 0);
+  s.to("flat");
+  const uint64_t renders = s.turn().terrain().renders(), frames = s.turn().frames();
+  s.ctx.play();
+  s.transport.setPlayheadTick(10 * kBar);
+  s.settle();
+  s.ctx.togglePlay();
+  s.settle();
+  CHECK(s.turn().terrain().renders() == renders);
+  CHECK(s.turn().frames() == frames);
+  CHECK_FALSE(s.turn().visible());
+}
+
+TEST_CASE("visualizer turn: at rest nothing is rendered, at any angle; pointing at it renders nothing") {
+  Turned s;
+  s.song();
+  s.show(4, 16);
+  for (const char* view : {"turned", "front"}) {
+    CAPTURE(view);
+    s.to(view);
+    CHECK(s.turn().pose() == (view[0] == 't' ? turn::k3D : turn::kFront));
+    const uint64_t renders = s.turn().terrain().renders(), drawn = s.d.framesDrawn(), frames = s.turn().frames();
+    s.d.advance(3.0);
+    CHECK(s.d.framesDrawn() == drawn);
+    CHECK(s.turn().frames() == frames);
+    for (int i = 0; i < 10; ++i) {
+      s.d.move({s.middle().x + 6.0f * static_cast<float>(i), s.middle().y});
+      s.d.advance(0.05);
+    }
+    CHECK(s.turn().terrain().renders() == renders);
+  }
+}
+
+TEST_CASE("visualizer turn: turning uploads nothing") {
+  Turned s;
+  s.song();
+  s.show(4, 16);
+  s.to("turned");
+  const uint64_t slices = s.turn().terrain().slicesUploaded(), columns = s.w->print().picture().stats().columns;
+  s.d.drag(s.middle(), {s.middle().x - 80.0f, s.middle().y + 30.0f}, 12);
+  s.settle();
+  CHECK(s.turn().mode() == TurnMode::Turned);
+  CHECK(s.turn().pose().yaw == doctest::Approx(turn::k3D.yaw - 32.0f).epsilon(0.1));
+  CHECK(s.turn().pose().pitch == doctest::Approx(turn::k3D.pitch + 12.0f).epsilon(0.1));
+  CHECK(s.turn().terrain().slicesUploaded() == slices);
+  CHECK(s.w->print().picture().stats().columns == columns);
+}
+
+TEST_CASE("visualizer turn: buttons, Alt and drag, letting go near Flat and Front, Shift and drag, the wheel") {
+  Turned s;
+  s.song();
+  s.show(4, 16);
+  auto lit = [&] {
+    std::string out;
+    for (const char* n : {"flat", "turned", "front"})
+      if (dynamic_cast<Toggle*>(s.w->find(n))->on()) out += n;
+    return out;
+  };
+  CHECK(lit() == "flat");
+  s.press("front");
+  CHECK(lit() == "front");
+  s.settle();
+  CHECK(s.turn().pose() == turn::kFront);
+  s.press("front");  // (again: it stays)
+  s.settle();
+  CHECK(lit() == "front");
+  // Turned by hand it is the 3D view.
+  s.d.drag(s.middle(), {s.middle().x + 100.0f, s.middle().y + 90.0f}, 6);
+  CHECK(lit() == "turned");
+  // Near Front it goes there …
+  const cam3d::Pose p = s.turn().pose();
+  s.d.drag(s.middle(), {s.middle().x - (p.yaw - 5.0f) / 0.4f, s.middle().y - (p.pitch - 5.0f) / 0.4f}, 6);
+  s.settle();
+  CHECK(s.turn().pose() == turn::kFront);
+  CHECK(lit() == "front");
+  // … and near Flat to Flat, where it ends.
+  s.d.drag(s.middle(), {s.middle().x + 210.0f, s.middle().y + 210.0f}, 6);
+  s.settle();
+  CHECK_FALSE(s.turn().on());
+  CHECK(lit() == "flat");
+  // Alt + drag takes the flat picture.
+  const Ticks marker = s.ctx.startMarker();
+  s.d.drag(s.middle(), {s.middle().x - 100.0f, s.middle().y - 120.0f}, 6, mod::kAlt);
+  CHECK(s.turn().on());
+  CHECK(lit() == "turned");
+  CHECK(s.turn().pose().yaw == doctest::Approx(50.0f).epsilon(0.05));
+  CHECK(s.turn().pose().pitch == doctest::Approx(42.0f).epsilon(0.05));
+  CHECK(s.ctx.startMarker() == marker);
+  // Shift + drag moves the camera, Alt + wheel brings it closer; the mode and the angles stay.
+  const cam3d::Pose q = s.turn().pose();
+  s.d.drag(s.middle(), {s.middle().x + 60.0f, s.middle().y}, 4, mod::kShift);
+  CHECK(s.turn().pose().panX > 0.05f);
+  CHECK(s.turn().pose().yaw == q.yaw);
+  s.d.wheel(s.middle(), 2.0f, 0.0f, mod::kAlt);
+  CHECK(s.turn().pose().zoom > 1.1f);
+  s.to("turned");
+  CHECK(s.turn().pose() == turn::k3D);
+  // The wheel does to frequency and time what it does flat.
+  const double px = s.w->print().devicePxPerTick();
+  s.d.wheel(s.middle(), 1.0f, 0.0f, mod::kCtrl);
+  CHECK(s.w->print().devicePxPerTick() > 1.1 * px);
+  s.d.wheel(s.middle(), 2.0f, 0.0f, mod::kCtrl | mod::kAlt);
+  const double rows = s.w->print().row1() - s.w->print().row0();
+  CHECK(rows < 0.95 * kRows);
+  const double low = s.w->print().row0();
+  s.d.wheel(s.middle(), 1.0f);
+  CHECK(s.w->print().row0() != low);
+  // Shift + wheel goes through the song.
+  s.d.wheel(s.middle(), -2.0f, 0.0f, mod::kShift);
+  CHECK(s.ctx.startMarker() > marker);
+  s.settle();
+  CHECK(s.turn().window().now == static_cast<double>(s.ctx.startMarker()));
+  // A click with Alt that does not move is still the pane's: it places the marker.
+  s.to("flat");
+  const Vec2 at{s.middle().x + 133.0f, s.middle().y};
+  s.d.click(at, mod::kAlt);
+  CHECK_FALSE(s.turn().on());
+  CHECK(s.ctx.startMarker() == s.w->print().snapped(s.w->print().tickAtX(at.x), mod::kNone));
+}
+
+TEST_CASE("visualizer turn: the paint tools are put away while it is turned, say why, and come back") {
+  Turned s;
+  s.two();
+  s.show(4, 16);
+  s.alone("Pad");
+  ToolStrip& strip = s.w->tools();
+  strip.setMode(PlotMode::EqLine);
+  REQUIRE(s.w->print().tool() == &s.w->lines());
+  s.to("turned");
+  CHECK(strip.mode() == PlotMode::Find);
+  auto* line = dynamic_cast<Toggle*>(strip.find("eq-line"));
+  REQUIRE(line != nullptr);
+  CHECK_FALSE(line->enabled());
+  CHECK(line->info().body.find("flat view") != std::string::npos);
+  // Nothing is drawn by a click in the picture.
+  const size_t steps = s.steps();
+  s.d.click(s.middle());
+  CHECK(s.steps() == steps);
+  s.to("flat");
+  CHECK(strip.mode() == PlotMode::EqLine);
+  CHECK(line->enabled());
+  CHECK(s.w->print().tool() == &s.w->lines());
+  // With a tool in hand Alt belongs to the tool.
+  s.d.drag(s.middle(), {s.middle().x - 60.0f, s.middle().y - 60.0f}, 4, mod::kAlt);
+  CHECK_FALSE(s.turn().on());
+}
+
+TEST_CASE("visualizer turn: its buttons take nothing from the tools, in the narrowest window either") {
+  Turned s;
+  s.two();
+  s.show(4, 12);
+  const float least = static_cast<float>(VisualizerWindow::kMinW);
+  int32_t strip = 0;
+  for (const float wide : {least, 500.0f, 512.0f, 530.0f, 700.0f, 1000.0f}) {
+    CAPTURE(wide);
+    FloatingWindow::Geometry g = s.w->geometry();
+    g.w = wide;
+    s.w->setGeometry(g);
+    s.d.tree().layoutNow();
+    const IRect tools = s.w->tools().rect(), print = s.w->print().rect();
+    if (wide == least) strip = tools.w;
+    CHECK(tools.w >= strip);  // (what they need is checked with the strip, at this width)
+    CHECK(tools.bottom() <= print.y);
+    int32_t from = s.w->rect().x;
+    for (const char* name : {"flat", "turned", "front"}) {
+      CAPTURE(std::string(name));
+      const IRect r = s.w->find(name)->rect();
+      CHECK(r.w >= 24);
+      CHECK(r.x >= from);
+      CHECK(r.right() <= s.w->rect().right());
+      CHECK(r.bottom() <= print.y);
+      CHECK(intersect(r, tools).empty());
+      CHECK(intersect(r, s.w->legend().rect()).empty());
+      from = r.right();
+    }
+  }
+}
+
+TEST_CASE("visualizer turn: the view is remembered with the window") {
+  Turned s;
+  s.song();
+  s.show(4, 16);
+  s.to("front");
+  CHECK(s.ctx.viewPrefs().visualizerTurn == VisualizerTurn::Front);
+  toggleVisualizer(*s.from, s.ctx);
+  s.d.advance(0.1);
+  VisualizerWindow& w = s.open();
+  // It opens as it was, without turning there.
+  CHECK(w.turn().mode() == TurnMode::Front);
+  CHECK(w.turn().pose() == turn::kFront);
+  s.w = &w;
+  s.to("flat");
+  CHECK(s.ctx.viewPrefs().visualizerTurn == VisualizerTurn::Flat);
+}
+
+// ---- time ----------------------------------------------------------------------------------------------------------------------
+
+TEST_CASE("visualizer turn: now is the front edge: the start marker, the playhead") {
+  Turned s;
+  s.song();  // the marker is at bar 8
+  s.show(6, 10);
+  s.to("turned");
+  const double shown = s.w->print().plotRect().w / s.w->print().devicePxPerTick();
+  const auto bar = [](double b) { return b * static_cast<double>(kBar); };
+  CHECK(shown == doctest::Approx(bar(4.0)).epsilon(0.001));
+  // As much time as Flat shows, the marker at its end.
+  CHECK(s.turn().window().now == bar(8.0));
+  CHECK(s.turn().window().t1 == doctest::Approx(bar(8.0)));
+  CHECK(s.turn().window().t0 == doctest::Approx(bar(4.0)).epsilon(0.001));
+  CHECK(s.turn().rows().back().T == doctest::Approx(1.0f));
+  // Another place: it glides there.
+  s.ctx.setStartMarker(10 * kBar);
+  s.d.advance(0.1);
+  CHECK(s.turn().window().t1 > bar(8.01));
+  CHECK(s.turn().window().t1 < bar(9.99));
+  s.settle();
+  CHECK(s.turn().window().t1 == doctest::Approx(bar(10.0)));
+  // Close to the start there is not that much before it: the box holds the first bars, the rest lies in front, low and dim.
+  s.ctx.setStartMarker(kBar);
+  s.settle();
+  CHECK(s.turn().window().t0 == doctest::Approx(0.0));
+  CHECK(s.turn().window().t1 == doctest::Approx(shown));
+  CHECK(s.turn().window().now == bar(1.0));
+  {
+    const auto rows = s.turn().rows();
+    const auto looks = s.turn().looks();
+    REQUIRE(rows.size() == looks.size());
+    const float now = static_cast<float>(2.0 * bar(1.0) / shown - 1.0);
+    CHECK(rows.back().T == doctest::Approx(1.0f));
+    CHECK(looks.back().rise < 0.5f);
+    CHECK(looks.back().alpha < 0.6f);
+    for (size_t i = 0; i + 1 < rows.size(); ++i) {
+      CHECK(rows[i + 1].T >= rows[i].T);
+      if (rows[i].T < now - 1e-4f) CHECK(looks[i].rise == 1.0f);
+    }
+  }
+  // At the front view what lies after now would be before it: it is gone.
+  s.to("front");
+  for (size_t i = 0; i < s.turn().rows().size(); ++i)
+    if (s.turn().rows()[i].T > static_cast<float>(2.0 * bar(1.0) / shown - 1.0) + 1e-4f) CHECK(s.turn().looks()[i].alpha < 0.01f);
+  s.to("turned");
+  // Playing: the playhead, and nothing after it, also where the song has only begun.
+  s.ctx.play();
+  s.transport.setPlayheadTick(kBar + kBar / 2);
+  s.settle();
+  CHECK(s.turn().window().now == doctest::Approx(bar(1.5)));
+  CHECK(s.turn().window().t1 == doctest::Approx(bar(1.5)));
+  CHECK(s.turn().rows().back().T == doctest::Approx(1.0f));
+  CHECK(s.turn().looks().back().rise == 1.0f);
+  CHECK(s.turn().window().t0 < 0.0);
+  s.transport.setPlayheadTick(kBar + kBar / 2 + kBar / 64);  // (a frame on: no glide)
+  s.d.advance(0.01);
+  CHECK(s.turn().window().t1 == doctest::Approx(static_cast<double>(kBar + kBar / 2 + kBar / 64)));
+  s.ctx.togglePlay();
+}
+
+// ---- the terrain -----------------------------------------------------------------------------------------------------------------
+
+TEST_CASE("visualizer turn: a long range keeps every peak, wherever the box stands") {
+  Turned s;
+  s.track("Clicks", 0xE0B32A);
+  // Quiet, and in every bar one single column that is loud.
+  dsp::SourceColumn quiet, loud;
+  quiet.silent = loud.silent = false;
+  quiet.power.fill(1e-9f), loud.power.fill(1e-2f);
+  const auto every = static_cast<int64_t>(static_cast<double>(kBar) / kC);
+  for (int64_t c = 0; c < 64 * every; ++c) s.port.store.write(0, static_cast<double>(c) * kC, static_cast<double>(c + 1) * kC, 1, c % every == every / 3 ? loud : quiet);
+  s.port.store.flush(0);
+  s.show(0, 32);
+  s.to("turned");
+  float first = 0.0f;
+  for (const Ticks marker : {40 * kBar, 40 * kBar + kPpq / 7, 40 * kBar + kPpq / 3, 41 * kBar + kPpq / 2 + 5, 55 * kBar + 11}) {
+    CAPTURE(marker);
+    s.ctx.setStartMarker(marker);
+    s.settle();
+    CHECK(s.turn().sliceColumns() > 1);
+    const double each = s.w->print().picture().columnTicks() * static_cast<double>(s.turn().sliceColumns());
+    // One ridge a bar, each as high as every other, now and before.
+    std::vector<float> peaks, h(kRows);
+    int64_t last = -10;
+    for (auto n = static_cast<int64_t>(s.turn().window().t0 / each) + 1; n < static_cast<int64_t>(s.turn().window().t1 / each) - 1; ++n) {
+      TurnView::Coat coat;
+      (void)s.turn().slice(n, h.data(), coat);
+      if (h[200] < 0.4f) continue;
+      if (n == last + 1) peaks.back() = std::max(peaks.back(), h[200]);  // (a coarse column of the store on the edge of two slices)
+      else peaks.push_back(h[200]);
+      last = n;
+    }
+    CHECK(peaks.size() >= 31);
+    CHECK(peaks.size() <= 33);
+    if (first == 0.0f && !peaks.empty()) first = peaks.front();
+    for (const float p : peaks) CHECK(p == doctest::Approx(first).epsilon(0.02));
+  }
+}
+
+TEST_CASE("visualizer turn: while it plays one slice is uploaded for each new one") {
+  Turned s;
+  s.many(2);
+  s.show(0, 4);
+  s.to("turned");
+  s.ctx.play();
+  double tick = 8.0 * static_cast<double>(kBar);
+  s.transport.setPlayheadTick(static_cast<Ticks>(tick));
+  s.settle();
+  const uint64_t before = s.turn().terrain().slicesUploaded(), renders = s.turn().terrain().renders();
+  uint32_t frames = 0;
+  const double from = tick;
+  for (; tick < from + static_cast<double>(kBar) / 2.0; ++frames) {
+    tick += static_cast<double>(kPpq) * 2.0 / 60.0;
+    s.transport.setPlayheadTick(static_cast<Ticks>(tick));
+    s.d.advance(1.0 / 60.0);
+    REQUIRE(s.d.render().ok());
+  }
+  const double slice = s.w->print().picture().columnTicks() * static_cast<double>(s.turn().sliceColumns());
+  const double fresh = (tick - from) / slice;
+  // The wall and the lines in it every frame, and the slices that came.
+  const uint64_t live = uint64_t{s.turn().terrain().renders() - renders} * 3;
+  const uint64_t uploaded = s.turn().terrain().slicesUploaded() - before;
+  MESSAGE(frames << " frames, " << fresh << " new slices, " << uploaded << " uploads, " << live << " of them the wall's");
+  CHECK(static_cast<double>(uploaded) <= static_cast<double>(live) + fresh + 4.0);
+  s.ctx.togglePlay();
+}
+
+// ---- the EQ ----------------------------------------------------------------------------------------------------------------------
+
+TEST_CASE("visualizer turn: a minimised application draws nothing, and goes on when it is back") {
+  Turned s;
+  s.two();
+  s.show(4, 12);
+  s.to("turned");
+  double at = 8.0;
+  const auto play = [&](double seconds) {
+    for (double t = 0.0; t < seconds; t += 1.0 / 60.0) {
+      at += 1.0 / 60.0 / 2.0;
+      s.transport.setPlayheadTick(static_cast<Ticks>(at * static_cast<double>(kBar)));
+      s.d.advance(1.0 / 60.0);
+    }
+  };
+  s.ctx.play();
+  play(0.5);
+  REQUIRE(s.turn().window().now == doctest::Approx(at * static_cast<double>(kBar)).epsilon(0.005));
+  s.d.tree().setPresented(false);
+  play(0.1);
+  const uint64_t frames = s.turn().frames();
+  play(1.0);
+  CHECK(s.turn().frames() == frames);
+  s.d.tree().setPresented(true);  // (everything is painted again, nothing is laid out)
+  play(0.2);
+  CHECK(s.turn().frames() > frames);
+  CHECK(s.turn().window().now == doctest::Approx(at * static_cast<double>(kBar)).epsilon(0.005));
+}
+
+TEST_CASE("visualizer turn: the EQ's bands are taken in the front edge") {
+  Turned s;
+  s.two();
+  s.show(4, 12);
+  s.alone("Pad");
+  const doc::DeviceId id = s.bell("Pad", 1000.0, -12.0);
+  REQUIRE(id.valid());
+  auto band = [&] {
+    for (const doc::PaintBand& b : s.bandsOf("Pad"))
+      if (b.id == id) return b;
+    FAIL("the band is gone");
+    return doc::PaintBand{};
+  };
+  for (const char* view : {"front", "turned"}) {
+    CAPTURE(view);
+    s.to(view);
+    REQUIRE(s.turn().nodeOf(id).has_value());
+    const Vec2 at = *s.turn().nodeOf(id);
+    const double hz = band().frequency.at(0.0), db = band().gain.at(0.0);
+    const Vec2 there = s.turn().place(hz, db);
+    CHECK(std::hypot(at.x - there.x, at.y - there.y) < 0.6f);
+    const size_t steps = s.steps();
+    // A slip of the hand moves nothing.
+    s.d.down(at);
+    s.d.move({at.x + 2.0f, at.y - 3.0f});
+    s.d.up({at.x + 2.0f, at.y - 3.0f});
+    CHECK(s.steps() == steps);
+    CHECK(band().gain.at(0.0) == db);
+    // Dragged: its frequency and gain, the sound with every step, one undo step.
+    const Vec2 to = s.turn().place(2500.0, 6.0);
+    s.d.move(at);
+    s.d.down(at);
+    s.d.move({0.5f * (at.x + to.x), 0.5f * (at.y + to.y)});
+    CHECK(band().gain.at(0.0) > db + 1.0);
+    s.d.move(to);
+    s.d.up(to);
+    s.settle(0.1);
+    CHECK(s.steps() == steps + 1);
+    CHECK(band().frequency.at(0.0) == doctest::Approx(2500.0).epsilon(0.03));
+    CHECK(band().gain.at(0.0) == doctest::Approx(6.0).epsilon(0.1));
+    CHECK(s.w->lines().selected() == id);
+    // Esc while dragging: as if it had never been touched.
+    const Vec2 now = *s.turn().nodeOf(id);
+    s.d.down(now);
+    s.d.move({now.x + 80.0f, now.y + 40.0f});
+    CHECK(band().frequency.at(0.0) > 2600.0);
+    s.d.press("Escape");
+    s.d.up({now.x + 80.0f, now.y + 40.0f});
+    CHECK(s.steps() == steps + 1);
+    CHECK(band().frequency.at(0.0) == doctest::Approx(2500.0).epsilon(0.03));
+    // The wheel: its Q, a run of notches one step.
+    const double q = band().q.at(0.0);
+    s.d.wheel(now, 1.0f), s.d.wheel(now, 1.0f), s.d.wheel(now, 1.0f);
+    CHECK(band().q.at(0.0) > q);
+    CHECK(s.steps() == steps + 2);
+    REQUIRE(s.ctx.store().undo());
+    CHECK(band().q.at(0.0) == doctest::Approx(q));
+    REQUIRE(s.ctx.store().undo());
+    CHECK(band().frequency.at(0.0) == doctest::Approx(hz));
+    s.settle(0.1);
+  }
+  // A double-click on a node: 0 dB; elsewhere: a new band; Delete: it goes.
+  s.to("front");
+  s.d.doubleClick(*s.turn().nodeOf(id));
+  CHECK(std::fabs(band().gain.at(0.0)) < 0.01);
+  s.settle(0.1);
+  const size_t many = s.bandsOf("Pad").size();
+  const Vec2 empty = s.turn().place(300.0, 9.0);
+  s.d.doubleClick(empty);
+  s.settle(0.1);
+  REQUIRE(s.bandsOf("Pad").size() == many + 1);
+  const doc::DeviceId made = s.w->lines().selected();
+  REQUIRE(made.valid());
+  CHECK(made != id);
+  for (const doc::PaintBand& b : s.bandsOf("Pad"))
+    if (b.id == made) {
+      CHECK(b.frequency.at(0.0) == doctest::Approx(300.0).epsilon(0.03));
+      CHECK(b.gain.at(0.0) == doctest::Approx(9.0).epsilon(0.1));
+    }
+  s.d.press("Delete");
+  CHECK(s.bandsOf("Pad").size() == many);
+  // The menu is the EQ's own.
+  s.settle(0.1);
+  s.d.click(*s.turn().nodeOf(id), mod::kNone, PointerButton::Right);
+  s.d.advance(0.1);
+  const auto* menu = dynamic_cast<Menu*>(s.layer->top());
+  REQUIRE(menu != nullptr);
+  CHECK(menu->items().front().label == "Type");
+  s.d.press("Escape");
+}
+
+TEST_CASE("visualizer turn: a cut is a valley, a boost a ridge, in the terrain as in the picture") {
+  Turned s;
+  s.two();
+  s.show(4, 12);
+  s.alone("Pad");
+  s.to("turned");
+  const auto r = static_cast<size_t>(dsp::sourceRowOf(1000.0f));
+  const uint16_t before = s.turn().nowHeights()[r];
+  REQUIRE(before > 8000);
+  REQUIRE(s.bell("Pad", 1000.0, -12.0).valid());
+  s.settle(0.1);
+  const uint16_t cut = s.turn().nowHeights()[r];
+  CHECK(cut < before);
+  // As far down as 12 dB are, on the scale the heights have.
+  const float hz = dsp::sourceRowHz(static_cast<float>(r) + 0.5f);
+  CHECK(static_cast<double>(before - cut) / 65535.0 == doctest::Approx(12.0 / static_cast<double>(kPeakDb - floorDbAt(hz))).epsilon(0.1));
+  s.ctx.setStartMarker(9 * kBar);
+  s.settle();
+  REQUIRE(s.bell("Pad", 1000.0, 18.0).valid());
+  s.settle(0.1);
+  CHECK(s.turn().nowHeights()[r] > 0);
+}
+
+TEST_CASE("visualizer turn: with everything shown it is the master's EQ, once for all sources") {
+  Turned s;
+  s.two();
+  s.show(4, 12);
+  s.to("front");
+  const doc::TrackId master = s.ctx.doc()->master->id;
+  REQUIRE(s.w->lines().target().track == master);
+  const std::vector<uint16_t> before(s.turn().nowHeights().begin(), s.turn().nowHeights().end());
+  // No EQ yet: a double-click in the front edge makes it.
+  const size_t steps = s.steps();
+  s.d.doubleClick(s.turn().place(220.0, -18.0));
+  s.settle(0.1);
+  CHECK(s.steps() == steps + 1);
+  const auto eq = doc::paintEq(*s.ctx.doc(), master);
+  REQUIRE(eq.has_value());
+  REQUIRE(eq->bands.size() == 1);
+  CHECK(eq->bands[0].frequency.at(0.0) == doctest::Approx(220.0).epsilon(0.03));
+  CHECK(eq->bands[0].gain.at(0.0) == doctest::Approx(-18.0).epsilon(0.05));
+  // A valley in all of them: every row as far down as the bell is there, on the scale of the heights.
+  const std::vector<uint16_t> after(s.turn().nowHeights().begin(), s.turn().nowHeights().end());
+  alignas(32) std::array<float, kRows> power;
+  power.fill(1.0f);
+  timesBand(eq->bands[0], 0.0, s.ctx.sampleRate() * eq->oversample, power.data());
+  int looked = 0;
+  for (uint32_t r = 0; r < kRows; ++r) {
+    const double db = 10.0 * std::log10(static_cast<double>(power[r])), per = static_cast<double>(kPeakDb - floorDbAt(dsp::sourceRowHz(static_cast<float>(r) + 0.5f)));
+    const double want = static_cast<double>(before[r]) / 65535.0 + db / per;
+    if (before[r] == 0 || want < 0.02) continue;
+    ++looked;
+    CAPTURE(r);
+    CHECK(static_cast<double>(after[r]) / 65535.0 == doctest::Approx(want).epsilon(0.02).scale(1.0));
+  }
+  CHECK(looked > 30);
+}
+
+TEST_CASE("visualizer turn: what is highlighted is lit, the rest is dark") {
+  Turned s;
+  s.song();
+  s.show(4, 12);
+  // A box around the middle of the picture. Drawing one puts the start marker at its beginning: it lies after now.
+  const IRect r = s.w->print().plotRect();
+  const Vec2 a{static_cast<float>(r.x) + 0.2f * static_cast<float>(r.w), static_cast<float>(r.y) + 0.55f * static_cast<float>(r.h)};
+  const Vec2 b{static_cast<float>(r.x) + 0.45f * static_cast<float>(r.w), static_cast<float>(r.y) + 0.85f * static_cast<float>(r.h)};
+  s.d.drag(a, b, 6, mod::kShift);
+  const HighlightTool& tool = s.w->readout().tool(HighlightReadout::On::Song);
+  REQUIRE(tool.has());
+  const HighlightShape::Bounds h = tool.shape().bounds();
+  REQUIRE(static_cast<double>(s.ctx.startMarker()) == doctest::Approx(h.x0).epsilon(0.01));
+  s.to("turned");
+  s.d.leave();
+  const TurnView::Window& w = s.turn().window();
+  CHECK(w.t0 < h.x0);
+  CHECK(w.t1 > h.x1);
+  // Inside it and at the same time under it: how bright they are on the screen.
+  s.w->readout().setVisible(false);  // (its card may lie over it)
+  const auto light = [&](const Image& lit, double t0, double t1, double row0, double row1) {
+    double sum = 0.0;
+    int n = 0;
+    for (int i = 1; i < 16; ++i)
+      for (int k = 1; k < 16; ++k) {
+        const double tick = t0 + (t1 - t0) * i / 16.0, row = row0 + (row1 - row0) * k / 16.0;
+        const Vec2 at = s.turn().projector()(s.turn().across().at(row), -0.6f * turn::kHeight, static_cast<float>(2.0 * (tick - s.turn().window().t0) / (s.turn().window().t1 - s.turn().window().t0) - 1.0));
+        const auto px = lit.pixel(static_cast<uint32_t>(std::lround(at.x)), static_cast<uint32_t>(std::lround(at.y)));
+        sum += std::max({px[0], px[1], px[2]}), ++n;
+      }
+    return sum / n;
+  };
+  const Image at = s.picture();
+  const double in = light(at, h.x0, h.x1, h.row0, h.row1), under = light(at, h.x0, h.x1, 10.0, h.row0 - 12.0);
+  CAPTURE(in);
+  CAPTURE(under);
+  CHECK(in > 2.0 * under);
+  // Nothing of it in the box: nothing is dark for it.
+  s.ctx.setStartMarker(16 * kBar);
+  s.settle();
+  REQUIRE(s.turn().window().t0 > h.x1);
+  CHECK(light(s.picture(), 14.0 * static_cast<double>(kBar), 16.0 * static_cast<double>(kBar), 10.0, h.row0 - 12.0) > 1.5 * under);
+}
+
+// ---- dynamic bands ---------------------------------------------------------------------------------------------------------------
+
+namespace {
+struct Moves final : BandMotion {
+  uint64_t stamped = 1;
+  std::vector<BandMove> all;
+  double from = 0.0;  // before it nothing is known
+  mutable uint32_t source = 0;
+  size_t at(uint32_t s, double tick, std::span<BandMove> out) const override {
+    source = s;
+    if (tick < from) return 0;
+    std::copy_n(all.begin(), std::min(out.size(), all.size()), out.begin());
+    return all.size();
+  }
+  uint64_t stamp() const noexcept override { return stamped; }
+};
+// One band that is pushed down on every beat and comes back until the next.
+struct Pumping final : BandMotion {
+  uint64_t stamped = 1;
+  doc::DeviceId band;
+  double now = 0.0;     // where it does the most
+  float most = 0.0f;
+  size_t at(uint32_t, double tick, std::span<BandMove> out) const override {
+    const double beat = static_cast<double>(kBar) / 4.0, since = std::fmod(std::fmod(tick - now, beat) + beat, beat) / beat;
+    out[0] = {band, most * static_cast<float>(std::exp(-3.0 * since))};
+    return most != 0.0f ? 1 : 0;
+  }
+  uint64_t stamp() const noexcept override { return stamped; }
+};
+}  // namespace
+
+TEST_CASE("visualizer turn: what dynamic bands do now is asked for the EQ in the front edge") {
+  Turned s;
+  s.two();
+  s.show(4, 12);
+  s.alone("Pad");
+  const doc::DeviceId id = s.bell("Pad", 1000.0, -3.0);
+  s.to("front");
+  Moves m;
+  m.all = {{id, -9.0f}};
+  s.turn().setMotion(&m);
+  s.settle(0.1);
+  CHECK(m.source == s.port.byName("Pad")->source);
+  const Image with = s.picture();
+  // Nothing known: the plain print, no outline.
+  m.all.clear();
+  ++m.stamped;
+  s.turn().wake();
+  s.turn().setMotion(&m);
+  s.settle(0.1);
+  const Image without = s.picture();
+  CHECK(apart(with, without, s.w->print().rect()).second > 0.02);
+  s.turn().setMotion(nullptr);
+  s.settle(0.1);
+  CHECK(apart(s.picture(), without, s.w->print().rect()).second < 0.001);
+}
+
+TEST_CASE("visualizer turn: the push of a dynamic band is seen among eight sources, in its colour, and says nothing at 0 dB") {
+  Turned s(1100, 560);
+  s.song();
+  s.show(6, 14);
+  s.ctx.setStartMarker(13 * kBar);
+  s.to("front");
+  s.d.doubleClick(s.turn().place(260.0, 0.0));
+  s.settle();
+  Pumping m;
+  m.band = s.w->lines().selected();
+  m.now = 13.0 * static_cast<double>(kBar);
+  REQUIRE(m.band.valid());
+  s.d.leave();
+  s.settle(0.5);
+  const IRect plot = s.w->print().rect();
+  for (const char* view : {"turned", "front"}) {
+    CAPTURE(std::string(view));
+    s.turn().setMotion(nullptr);
+    s.to(view);
+    s.settle(0.1);
+    const Image none = s.picture();
+    // How much nearer to the band's colour the picture is where it differs: red over blue.
+    const Rgba c = panel::bandColour(0);
+    REQUIRE(redOf(c) > blueOf(c) + 100);
+    const auto redder = [&] {
+      const Image now = s.picture();
+      double sum = 0.0;
+      for (int32_t y = plot.y; y < plot.bottom(); ++y)
+        for (int32_t x = plot.x; x < plot.right(); ++x) {
+          const size_t at = (static_cast<size_t>(y) * now.width + static_cast<size_t>(x)) * 4;
+          const int was = int{none.rgba[at]} - int{none.rgba[at + 2]}, is = int{now.rgba[at]} - int{now.rgba[at + 2]};
+          sum += std::max(0, is - was);
+        }
+      return sum / 255.0;
+    };
+    s.turn().setMotion(&m);
+    m.most = 0.0f, ++m.stamped;
+    s.turn().wake();
+    s.settle(0.1);
+    CHECK(apart(s.picture(), none, plot).first == 0);
+    double before = 100.0;  // pixels as red as can be
+    for (const float db : {-3.0f, -9.0f}) {
+      m.most = db, ++m.stamped;
+      s.turn().wake();
+      s.settle(0.1);
+      const double is = redder();
+      MESSAGE(std::string(view) << " " << db << " dB: " << is);
+      CHECK(is > 2.0 * before);
+      before = is;
+    }
+    // At rest, and with another stamp under which nothing has changed, no slice is sent again: only the front edge is.
+    const uint64_t sent = s.turn().terrain().slicesUploaded();
+    s.settle(0.2);
+    CHECK(s.turn().terrain().slicesUploaded() == sent);
+    ++m.stamped;
+    s.turn().wake();
+    s.settle(0.1);
+    CHECK(s.turn().terrain().slicesUploaded() - sent <= 1 + TurnView::kMostCurves + 1);
+  }
+  // It runs back with the history: a slice of an earlier beat has the coat it had then, one between two beats less.
+  const double each = s.w->print().picture().columnTicks() * static_cast<double>(s.turn().sliceColumns());
+  const auto coat = [&](double bar) {
+    std::vector<float> h(kRows);
+    TurnView::Coat c;
+    (void)s.turn().slice(static_cast<int64_t>(bar * static_cast<double>(kBar) / each), h.data(), c);
+    return *std::max_element(c.strong.begin(), c.strong.end());
+  };
+  CHECK(coat(9.04) > 0.6f);
+  CHECK(coat(9.2) < 0.7f * coat(9.04));
+  s.turn().setMotion(nullptr);
+}
+
+TEST_CASE("visualizer turn: the master's dynamic bands push down what was printed before them") {
+  Turned s;
+  s.two();
+  s.show(4, 12);
+  s.to("front");
+  s.d.doubleClick(s.turn().place(400.0, 1.0));
+  s.settle(0.1);
+  const doc::DeviceId id = s.w->lines().selected();
+  REQUIRE(id.valid());
+  const double each = s.w->print().picture().columnTicks() * static_cast<double>(s.turn().sliceColumns());
+  const auto early = static_cast<int64_t>(5.5 * static_cast<double>(kBar) / each), late = static_cast<int64_t>(7.5 * static_cast<double>(kBar) / each);
+  const auto heights = [&](int64_t n) {
+    std::vector<float> h(kRows);
+    TurnView::Coat coat;
+    (void)s.turn().slice(n, h.data(), coat);
+    return h;
+  };
+  const std::vector<float> early0 = heights(early), late0 = heights(late);
+  Moves m;
+  m.all = {{id, -12.0f}};
+  m.from = 6.5 * static_cast<double>(kBar);  // nothing is known of what it did before
+  s.turn().setMotion(&m);
+  s.settle(0.1);
+  CHECK(m.source == BandMotion::kMaster);
+  CHECK(heights(early) == early0);
+  const std::vector<float> down = heights(late);
+  double most = 0.0;
+  for (uint32_t r = 0; r < kRows; ++r) {
+    CHECK(down[r] <= late0[r] + 1e-6f);
+    most = std::max(most, static_cast<double>(late0[r] - down[r]));
+  }
+  CHECK(most > 0.08);
+  s.turn().setMotion(nullptr);
+  s.settle(0.1);
+  CHECK(heights(late) == late0);
+}
+
+// ---- what a review found --------------------------------------------------------------------------------------------------------
+
+TEST_CASE("visualizer turn: a double-click beside the front edge makes no band") {
+  Turned s;
+  s.two();
+  s.show(4, 12);
+  s.to("turned");
+  const size_t steps = s.steps();
+  const IRect r = s.w->print().rect();
+  const doc::TrackId master = s.ctx.doc()->master->id;
+  int beside = 0;
+  for (const auto& [x, y] : {std::pair{0.97f, 0.05f}, std::pair{0.03f, 0.05f}, std::pair{0.97f, 0.5f}, std::pair{0.03f, 0.9f}, std::pair{0.97f, 0.97f}, std::pair{0.8f, 0.04f}}) {
+    const Vec2 at{static_cast<float>(r.x) + x * static_cast<float>(r.w), static_cast<float>(r.y) + y * static_cast<float>(r.h)};
+    float F = 0.0f, H = 0.0f;
+    REQUIRE(turn::onPlane(s.turn().projector(), at, 1.0f, F, H));
+    if (std::fabs(F) <= 1.0f && std::fabs(H) <= turn::kHeight) continue;
+    ++beside;
+    CAPTURE(x);
+    CAPTURE(y);
+    s.d.doubleClick(at);
+    s.settle(0.1);
+    CHECK(s.steps() == steps);
+    CHECK_FALSE(doc::paintEq(*s.ctx.doc(), master).has_value());
+  }
+  CHECK(beside >= 3);
+  // On it, as ever.
+  s.d.doubleClick(s.turn().place(1000.0, 6.0));
+  s.settle(0.1);
+  CHECK(s.steps() == steps + 1);
+}
+
+TEST_CASE("visualizer turn: moved or zoomed on its way to a view it is the 3D view, not that one") {
+  Turned s;
+  s.two();
+  s.show(4, 12);
+  s.alone("Pad");
+  s.w->tools().setMode(PlotMode::EqLine);
+  const auto on = [&](const char* n) { return dynamic_cast<Toggle*>(s.w->find(n))->on(); };
+  for (const char* view : {"flat", "front"})
+    for (const char* how : {"middle", "shift", "wheel"}) {
+      CAPTURE(std::string(view));
+      CAPTURE(std::string(how));
+      s.to("turned");
+      s.press(view);
+      s.d.advance(0.1), s.d.advance(0.05);
+      REQUIRE(s.turn().on());
+      const Vec2 a = s.middle(), b{a.x + 60.0f, a.y + 10.0f};
+      if (how[0] == 'w') s.d.wheel(a, 1.0f, 0.0f, mod::kAlt);
+      else if (how[0] == 's') s.d.drag(a, b, 4, mod::kShift);
+      else s.d.down(a, PointerButton::Middle), s.d.move(b), s.d.up(b, PointerButton::Middle);
+      s.settle();
+      // What stands there and what the window says are the same thing: the lit button, and the tool, which only works flat.
+      CHECK(s.turn().on());
+      CHECK(s.turn().mode() == TurnMode::Turned);
+      CHECK(on("turned"));
+      CHECK_FALSE(on(view));
+      CHECK(s.w->tools().mode() == PlotMode::Find);
+    }
+}
+
+TEST_CASE("visualizer turn: on the way to Flat the EQ fades, in nobody's hands") {
+  Turned s;
+  s.two();
+  s.show(4, 12);
+  s.alone("Pad");
+  const doc::DeviceId id = s.bell("Pad", 1000.0, -12.0);
+  s.to("front");
+  REQUIRE(s.turn().nodeOf(id).has_value());
+  s.press("flat");
+  s.d.advance(0.02), s.d.advance(0.02);
+  REQUIRE(s.d.render().ok());
+  REQUIRE(s.turn().on());
+  CHECK(s.turn().nodeOf(id).has_value());  // still drawn
+  // … and a press, the wheel, a double-click there do nothing to it.
+  const size_t steps = s.steps();
+  const double q = s.bandsOf("Pad")[0].q.at(0.0);
+  const Vec2 at = *s.turn().nodeOf(id);
+  s.d.wheel(at, 1.0f);
+  s.d.doubleClick(at);
+  CHECK(s.steps() == steps);
+  CHECK(s.bandsOf("Pad")[0].q.at(0.0) == q);
+  CHECK(s.w->print().row1() - s.w->print().row0() == doctest::Approx(static_cast<double>(kRows)));
+  s.press("flat");
+  s.settle();
+  CHECK_FALSE(s.turn().on());
+  CHECK_FALSE(s.turn().nodeOf(id).has_value());
+  // And back: they can be taken again.
+  s.to("front");
+  REQUIRE(s.turn().nodeOf(id).has_value());
+  s.d.wheel(*s.turn().nodeOf(id), 1.0f);
+  CHECK(s.steps() == steps + 1);
+}
+
+TEST_CASE("visualizer turn: an edit while it plays leaves what falls falling") {
+  Turned s;
+  (void)s.track("Clicks", 0xE0B32A, doc::TrackKind::Audio);
+  s.port.list.back().paint = std::make_shared<const PaintLog>(PaintLog{PaintState{1, {}}});
+  dsp::SourceColumn quiet, loud;
+  quiet.silent = loud.silent = false;
+  quiet.power.fill(1e-9f), loud.power.fill(1e-2f);
+  const auto bar = static_cast<int64_t>(static_cast<double>(kBar) / kC);
+  for (int64_t c = 0; c < 16 * bar; ++c) s.port.store.write(0, static_cast<double>(c) * kC, static_cast<double>(c + 1) * kC, 1, c < 8 * bar ? loud : quiet);
+  s.port.store.flush(0);
+  s.show(4, 12);
+  s.to("front");
+  s.ctx.play();
+  double at = 7.5 * static_cast<double>(kBar);
+  const auto play = [&](double until) {
+    for (; at < until * static_cast<double>(kBar); at += static_cast<double>(kPpq) * 2.0 / 60.0) {
+      s.transport.setPlayheadTick(static_cast<Ticks>(at));
+      s.d.advance(1.0 / 60.0);
+    }
+  };
+  play(8.03);  // (some 60 ms after the last loud column)
+  const float falls = s.turn().fallen()[200];
+  REQUIRE(static_cast<float>(s.turn().nowHeights()[200]) / 65535.0f < 0.5f * falls);
+  // The master's EQ is edited, as at every step of a drag: one frame on it has fallen by a frame.
+  REQUIRE(s.bell("Clicks", 8000.0, -3.0).valid());
+  s.port.changed();
+  play(8.03 + 1.0 / 60.0 / 2.0);
+  CHECK(s.turn().fallen()[200] > 0.7f * falls);
+  CHECK(s.turn().fallen()[200] < falls);
+  // The playhead stands for some frames (long audio blocks): they count too.
+  const float before = s.turn().fallen()[200];
+  for (int i = 0; i < 6; ++i) s.d.advance(1.0 / 60.0);
+  s.transport.setPlayheadTick(static_cast<Ticks>(at));
+  s.d.advance(1.0 / 60.0);
+  CHECK(s.turn().fallen()[200] < 0.62f * before);
+  s.ctx.togglePlay();
+}
+
+TEST_CASE("visualizer turn: a solo let go while it is turned puts the tool away for good, as in Flat") {
+  Turned s;
+  s.two();
+  s.show(4, 12);
+  REQUIRE(s.ctx.store().dispatch(doc::SetTrackSolo{s.trackOf("Bass"), true}).ok());
+  s.settle(0.1);
+  REQUIRE(s.w->lines().target().track == doc::TrackId{});  // (no tool, no target)
+  s.w->tools().setMode(PlotMode::EqLine);
+  REQUIRE(s.w->lines().target().track == s.trackOf("Bass"));
+  s.to("turned");
+  REQUIRE(s.ctx.store().dispatch(doc::SetTrackSolo{s.trackOf("Bass"), false}).ok());
+  s.settle(0.1);
+  s.to("flat");
+  CHECK(s.w->tools().mode() == PlotMode::Find);
+  const size_t steps = s.steps();
+  s.d.click(s.middle());
+  CHECK(s.steps() == steps);
+}
+
+TEST_CASE("visualizer turn: back in Flat its textures are gone") {
+  Turned s;
+  s.song();
+  s.show(4, 16);
+  CHECK_FALSE(s.turn().terrain().attached());
+  s.to("turned");
+  CHECK(s.turn().terrain().attached());
+  const Image before = s.picture();
+  s.to("flat");
+  CHECK_FALSE(s.turn().terrain().attached());
+  s.to("turned");
+  s.d.leave();
+  CHECK(apart(before, s.picture(), s.w->print().plotRect()).second < 0.5);
+}
+
+TEST_CASE("visualizer turn: the wheel and a middle drag over the highlight's card do what they do beside it") {
+  Turned s;
+  s.song();
+  s.show(4, 16);
+  const IRect r = s.w->print().plotRect();
+  const auto in = [&](float x, float y) { return Vec2{static_cast<float>(r.x) + x * static_cast<float>(r.w), static_cast<float>(r.y) + y * static_cast<float>(r.h)}; };
+  s.d.drag(in(0.4f, 0.4f), in(0.6f, 0.8f), 6, mod::kShift);
+  s.settle();
+  s.to("turned");
+  const IRect card = s.w->readout().card();
+  REQUIRE_FALSE(card.empty());
+  const Vec2 c{static_cast<float>(card.x) + 0.5f * static_cast<float>(card.w), static_cast<float>(card.bottom()) - 4.0f};
+  const double origin = s.w->print().originTick(), row0 = s.w->print().row0();
+  const Ticks marker = s.ctx.startMarker();
+  s.d.down(c, PointerButton::Middle), s.d.move({c.x - 90.0f, c.y}), s.d.up({c.x - 90.0f, c.y}, PointerButton::Middle);
+  CHECK(s.turn().pose().panX < -0.05f);
+  CHECK(s.w->print().originTick() == origin);  // (Flat behind it stays where it was)
+  CHECK(s.w->print().row0() == row0);
+  s.d.wheel(c, -2.0f, 0.0f, mod::kShift);
+  CHECK(s.w->print().originTick() == origin);
+  CHECK(s.ctx.startMarker() > marker);
+  s.d.wheel(c, 1.0f, 0.0f, mod::kAlt);
+  CHECK(s.turn().pose().zoom > 1.05f);
+}
+
+TEST_CASE("visualizer turn: what was printed while the application was minimised is there when it is back") {
+  Turned s;
+  s.two();
+  s.show(4, 12);
+  s.alone("Pad");
+  s.to("front");
+  const auto r = static_cast<size_t>(dsp::sourceRowOf(1000.0f));
+  REQUIRE(s.turn().nowHeights()[r] > 8000);
+  s.d.tree().setPresented(false);
+  s.d.advance(0.1);
+  dsp::SourceColumn none;
+  none.silent = false;
+  none.power.fill(1e-9f);
+  const uint32_t pad = s.port.byName("Pad")->source;
+  for (auto c = static_cast<int64_t>(7.0 * static_cast<double>(kBar) / kC); c < static_cast<int64_t>(9.0 * static_cast<double>(kBar) / kC); ++c) s.port.store.write(pad, static_cast<double>(c) * kC, static_cast<double>(c + 1) * kC, 1, none);
+  s.port.store.flush(pad);
+  s.w->print().printsChanged();
+  s.d.advance(0.5);
+  s.d.tree().setPresented(true);
+  s.settle();
+  CHECK(s.turn().nowHeights()[r] < 4000);
+}
+
+// ---- pictures and costs -----------------------------------------------------------------------------------------------------------
+
+TEST_CASE("visualizer turn pictures" * doctest::test_suite("slow")) {
+  const auto shoot = [](Turned& s, const std::string& name) {
+    static constexpr struct {
+      const char* name;
+      cam3d::Pose pose;
+    } kViews[] = {{"0_flat", turn::kFlat}, {"1_a", {70.0f, 66.0f}}, {"2_b", {51.0f, 48.0f}}, {"3_3d", turn::k3D}, {"4_front", turn::kFront}};
+    for (const auto& v : kViews) {
+      if (v.pose == turn::kFlat) {
+        s.to("flat");
+      } else {
+        if (!s.turn().on()) s.press("turned");
+        s.to("turned");
+        if (v.pose == turn::kFront) s.to("front");
+        else if (!(v.pose == turn::k3D)) s.d.drag(s.middle(), {s.middle().x + (v.pose.yaw - turn::k3D.yaw) / 0.4f, s.middle().y + (v.pose.pitch - turn::k3D.pitch) / 0.4f}, 8);
+      }
+      s.d.leave();
+      s.settle(0.3);
+      s.save("turn_" + name + "_" + v.name);
+    }
+  };
+  {
+    Turned s(1500, 700);
+    s.song();
+    s.show(6, 14);
+    s.ctx.setStartMarker(13 * kBar);
+    shoot(s, "eight");
+  }
+  {
+    Turned s(1500, 700);
+    s.two();
+    s.show(2, 10);
+    s.alone("Pad");
+    shoot(s, "plain");
+    (void)s.bell("Pad", 700.0, -14.0, 1.4);
+    (void)s.bell("Pad", 2600.0, 8.0, 2.0);
+    shoot(s, "one");
+  }
+  {  // The master's EQ over all of them, one band held by the pointer; then what is highlighted.
+    Turned s(1500, 700);
+    s.song();
+    s.show(6, 14);
+    s.ctx.setStartMarker(13 * kBar);
+    s.to("front");
+    s.d.leave();
+    s.save("turn_master_none");
+    s.d.doubleClick(s.turn().place(180.0, -15.0));
+    s.d.doubleClick(s.turn().place(3000.0, 9.0));
+    s.settle();
+    s.save("turn_master_front");
+    s.to("turned");
+    s.d.leave();
+    s.save("turn_master_3d");
+    s.to("flat");
+    const IRect r = s.w->print().plotRect();
+    const auto at = [&](float x, float y) { return Vec2{static_cast<float>(r.x) + x * static_cast<float>(r.w), static_cast<float>(r.y) + y * static_cast<float>(r.h)}; };
+    s.d.drag(at(0.5f, 0.35f), at(0.75f, 0.62f), 6, mod::kShift);
+    s.to("turned");
+    s.d.leave();
+    s.save("turn_lit_3d");
+  }
+  {  // A dynamic band of the master's EQ over eight sources, at rest, a little, a lot: as it comes and goes with every beat.
+    Turned s(1500, 700);
+    s.song();
+    s.show(6, 14);
+    s.ctx.setStartMarker(13 * kBar);
+    s.to("front");
+    s.d.doubleClick(s.turn().place(260.0, 0.0));
+    s.settle();
+    const doc::DeviceId id = s.w->lines().selected();
+    s.d.leave();
+    Pumping m;
+    m.band = id, m.now = 13.0 * static_cast<double>(kBar);
+    s.turn().setMotion(&m);
+    for (const auto& [name, db] : {std::pair{"0", 0.0f}, std::pair{"3", -3.0f}, std::pair{"9", -9.0f}}) {
+      m.most = db, ++m.stamped;
+      for (const char* view : {"turned", "front"}) {
+        s.to(view);
+        s.turn().wake();
+        s.settle(0.1);
+        s.save(std::string("turn_dynamic_") + name + (view[0] == 't' ? "_3d" : "_front"));
+      }
+    }
+    s.turn().setMotion(nullptr);
+  }
+  {
+    Turned s(500, 420);
+    s.song();
+    s.show(6, 14);
+    s.ctx.setStartMarker(13 * kBar);
+    s.to("turned");
+    s.d.leave();
+    s.save("turn_narrow_3d");
+  }
+  {
+    Turned s(1500, 700);
+    s.many(16);
+    s.show(0, 8);
+    s.ctx.setStartMarker(8 * kBar);
+    s.to("turned");
+    s.d.leave();
+    s.save("turn_sixteen_3d");
+    s.to("front");
+    s.d.leave();
+    s.save("turn_sixteen_front");
+    s.ctx.setStartMarker(kBar);
+    s.to("turned");
+    s.d.leave();
+    s.save("turn_sixteen_start");
+  }
+}
+
+TEST_CASE("visualizer turn costs (perf)" * doctest::test_suite("perf")) {
+  using Clock = std::chrono::steady_clock;
+  const auto pct = [](std::vector<double> v, double p) {
+    std::sort(v.begin(), v.end());
+    return v.empty() ? 0.0 : v[std::min(v.size() - 1, static_cast<size_t>(p * static_cast<double>(v.size())))];
+  };
+  for (const int sources : {1, 16}) {
+    Turned s(2560, 1440);
+    s.many(sources);
+    s.show(0, 15);
+    s.ctx.setStartMarker(8 * kBar);
+    const auto run = [&](const std::string& what, int frames, auto&& each) {
+      std::vector<double> wall, cpu;
+      for (int f = 0; f < frames; ++f) {
+        each(f);
+        const double c0 = pq::test::threadCpuUs();
+        const auto t0 = Clock::now();
+        s.d.advance(1.0 / 144.0);
+        wall.push_back(std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
+        cpu.push_back((pq::test::threadCpuUs() - c0) / 1000.0);
+        if (f % 8 == 7) REQUIRE(s.d.render().ok());  // (takes the queued texels along)
+      }
+      MESSAGE(sources << " sources, " << what << ": UI thread per frame p50 " << pct(wall, 0.5) << " ms, p95 " << pct(wall, 0.95) << " ms (CPU p50 " << pct(cpu, 0.5) << " ms)");
+    };
+    const auto play = [&](int f) { s.transport.setPlayheadTick(static_cast<Ticks>((8.0 + f / 144.0 / 2.0) * static_cast<double>(kBar))); };
+    s.settle();
+    s.ctx.play();
+    run("flat, playing", 576, play);
+    s.ctx.togglePlay();
+    s.to("turned");
+    run("turned by hand", 288, [&](int f) {
+      if (f == 0) s.d.down(s.middle());
+      s.d.move({s.middle().x + 60.0f * std::sin(0.05f * static_cast<float>(f + 1)), s.middle().y + 5.0f});
+      if (f == 287) s.d.up(s.middle());
+    });
+    s.to("turned");
+    s.ctx.play();
+    run("3D, playing", 576, play);
+    s.to("front");
+    run("Front, playing", 576, play);
+    s.ctx.togglePlay();
+  }
+}

@@ -4,7 +4,8 @@
 //
 //   ┌ Visualizer ───────────────────────────────────────── × ┐
 //   │ ◂ Drums   ■ Kick  ■ Snare  ■ Hats ▸  …                 │   Legend: every shown source by name and colour
-//   │ [Find] [EQ Line] [EQ · Drums ▾] …                       │   ToolStrip: what the pointer does in the spectrogram, to which EQ
+//   │ [Find] [EQ Line] [EQ · Drums ▾] …     [Flat][3D][Front] │   ToolStrip: what the pointer does in the spectrogram, to which EQ;
+//   │                                                         │   from where it is seen (turn_view.h, VS.10)
 //   │ ┌ StereoPane: every source between left and right ────┐ │
 //   │ ├ splitter ───────────────────────────────────────────┤ │
 //   │ │ PrintPane: the spectrogram on the song's time       │ │   either view can be hidden, not both
@@ -34,6 +35,7 @@
 #include "stereo_pane.h"
 #include "source_eq.h"
 #include "tool_strip.h"
+#include "turn_view.h"
 
 namespace pq::views::visualizer {
 
@@ -114,6 +116,7 @@ public:
   ToolStrip& tools() const noexcept { return *tools_; }
   EqLines& lines() const noexcept { return *lines_; }
   EqBrushTool& brush() const noexcept { return *brush_; }
+  TurnView& turn() const noexcept { return print_->turn(); }
   // Shows `track` alone, or everything when it is the master's, with the EQ Line tool in hand and `eq` as the one it draws on
   // (invalid: the track's own choice). A highlight stays. A track that is not in the list yet: as soon as it is.
   void drawOn(doc::TrackId track, doc::DeviceId eq);
@@ -134,6 +137,8 @@ private:
   void applyViews();
   void addTools();
   void applyTool();  // VS.4: what the strip says, and the document, into the pane's hand
+  void applyTurn();  // VS.10: the buttons and the tools, as the picture is seen
+  void takeLine();   // the EQ Line tool in hand, or once the picture is flat again
   void onPointerDown(ui::Vec2 at) override;  // TreeObserver, from the first stroke that waited on
   void choose(const doc::PaintTarget& t);
   std::optional<EqChip::Text> eqText(const doc::PaintTarget& t, const std::string& refusal) const;
@@ -164,6 +169,8 @@ private:
   ToolStrip* tools_ = nullptr;
   std::unique_ptr<EqLines> lines_;
   std::unique_ptr<EqBrushTool> brush_;
+  ui::Toggle* turns_[3] = {};
+  PlotMode put_ = PlotMode::Find;  // the paint tool that was put away while the picture is turned
   ui::UiTree* observing_ = nullptr;
   SourceEqs eqs_;
   PaintedOn on_;                           // whose chain what is drawn goes through
