@@ -2602,8 +2602,11 @@ void ProjectProgram::runTask(uint32_t task, uint32_t w) noexcept {  // RT-safe
   if (measure_) ewma(U.cost);
 }
 
-bool ProjectProgram::publishesBusValues() const noexcept {  // RT-safe
-  return topo_ != nullptr && !topo_->values.empty();
+bool ProjectProgram::busValuesNeedSubBlocks(bool stagesBusy) noexcept {  // RT-safe
+  if (!topo_->values.empty() && (stagesBusy || valuesMoved_)) return true;
+  if (topoPending_ != nullptr) return !topoPending_->values.empty();
+  Topology* const* next = topoRing_.front();
+  return next != nullptr && !(*next)->values.empty();
 }
 
 void ProjectProgram::process(const AudioBlock& block) noexcept {  // RT-safe
@@ -2644,8 +2647,15 @@ void ProjectProgram::process(const AudioBlock& block) noexcept {  // RT-safe
         else std::memset(dst, 0, sizeof(float) * n);
       }
     }
-    if (n > 0)  // AP.2b: the bus values the note stages read at the next block
-      for (const auto& [bp, i] : t.values) busValues_[i] = bp->channel(0)[n - 1];
+    if (n > 0) {  // AP.2b: the bus values the note stages read at the next block
+      bool moved = false;  // (as bits: a NaN that stays NaN is no move)
+      for (const auto& [bp, i] : t.values) {
+        const float v = bp->channel(0)[n - 1];
+        moved |= std::bit_cast<uint32_t>(v) != std::bit_cast<uint32_t>(busValues_[i]);
+        busValues_[i] = v;
+      }
+      valuesMoved_ = moved;
+    }
     for (uint32_t c = 0; c < numOut; ++c) {
       float* dst = block.out[c] + off;
       BusStore* ob = t.output;

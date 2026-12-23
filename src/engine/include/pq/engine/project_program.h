@@ -586,9 +586,14 @@ public:
   std::span<const float> projectParamsView() const noexcept { return {params_, numParams_}; }
   // AP.2b: the bus values (ProjectLayout::busValue) as of the end of the previous block. RT-safe.
   std::span<const float> busValuesView() const noexcept { return {busValues_.data(), busValues_.size()}; }
-  // PX.8: whether the running topology publishes bus values (a cable into a note device's param): the note stages read
-  // them once per block, one block late, so a large engine block runs as 64-frame sub-blocks (Engine::process). RT-safe.
-  bool publishesBusValues() const noexcept;
+  // PX.8: whether the next block's bus values (cables into note devices' params: the note stages read them once per
+  // block, one block late) need it to run as 64-frame sub-blocks (Engine::process): while a value moves (it changed in
+  // the last block), while a note stage is busy (`stagesBusy`: it may read a step at any time) and in the block that may
+  // switch to a topology with such values. A value that rests while nothing plays costs nothing; its first step is
+  // then read at the next whole block: up to 256 instead of 64 frames later (at most 4 ms more at 48 kHz). An arp step
+  // that starts in that very block, from rest, keeps the old value for its length. The audio thread, between blocks.
+  // RT-safe.
+  bool busValuesNeedSubBlocks(bool stagesBusy) noexcept;
   // The unit's current image's param block (a write through it is seen at the next block: the call marks the block
   // as changed).
   std::span<float> params(uint32_t unit) noexcept;
@@ -828,6 +833,7 @@ private:
   std::atomic<const std::shared_ptr<const SourceTaps>*> sourceTaps_{nullptr};  // VS.1 (owned; retired by reclaimer_)
   std::vector<CaptureTap> capture_;                 // EX.1 (set while process() does not run)
   uint32_t captureAt_ = 0;
+  bool valuesMoved_ = true;                         // audio thread: a bus value changed in the last block (true: none ran)
 };
 
 }  // namespace pq::engine
