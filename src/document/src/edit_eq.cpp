@@ -8,6 +8,7 @@
 
 #include "edit_common.h"
 #include "edit_paths.h"
+#include "pq/core/automation_curve.h"
 #include "pq/document/lanes.h"
 #include "pq/document/edit_devices.h"
 #include "pq/document/edit_modules.h"
@@ -394,6 +395,104 @@ Result<PresetBlocks> presetBlocks(const Project& p, std::span<const DeviceId> de
   Result<BlockSet> rest = copyBlocks(k.doc(), devices);
   if (!rest) return rest.error();
   out.blocks = std::move(*rest);
+  return out;
+}
+
+namespace {
+// The lane on control `block` of a painted band, and where the band does the most.
+struct StrokesLane {
+  TrackId track;
+  const AutomationLane* lane;
+  const Device* block;
+  BandRole role;
+  double tick;
+  bool before;  // a step follows at `tick`: it is what comes before it that does the most (Delete Time leaves such, and the hand)
+
+  // What the lane says there, `pts` being its points, or those turned.
+  double value(const std::vector<Breakpoint>& pts) const noexcept {
+    if (before)
+      if (const auto at = std::find_if(pts.begin(), pts.end(), [&](const Breakpoint& b) { return static_cast<double>(b.tick) >= tick; });
+          at != pts.end() && static_cast<double>(at->tick) == tick)
+        return at->value;
+    return evalAutomation(std::span<const Breakpoint>(pts), tick);
+  }
+};
+std::optional<StrokesLane> strokesLane(const Project& p, DeviceId block) {
+  const DeviceLoc l = findDevice(p, block);
+  if (l.device == nullptr || !l.device->group.valid() || l.device->curve(kValueParam) == nullptr) return std::nullopt;
+  const BandRole role = bandRole(*l.device);
+  if (role != BandRole::Frequency && role != BandRole::Q && role != BandRole::Gain && role != BandRole::Threshold) return std::nullopt;
+  const Device* g = findDevice(p, l.device->group).device;
+  if (g == nullptr || g->setting(kBandStrokesSetting) == nullptr) return std::nullopt;
+  const std::optional<BandInfo> band = bandInfo(p, g->id);
+  if (!band) return std::nullopt;
+  const auto on = [&](DeviceId knob) -> const AutomationLane* {
+    for (const LanePtr& x : l.track->lanes)
+      if (x->param == ParamRef::device(knob, kValueParam) && !x->points.empty()) return x.get();
+    return nullptr;
+  };
+  const AutomationLane *own = on(block), *gain = on(band->gain);
+  if (own == nullptr || gain == nullptr) return std::nullopt;
+  const auto away = [](const Breakpoint& b) { return std::fabs(b.value - 0.5f); };  // (0 dB is the middle)
+  const std::vector<Breakpoint>& pts = gain->points;
+  size_t most = 0;
+  for (size_t i = 1; i < pts.size(); ++i) {
+    if (i + 1 < pts.size() && pts[i - 1].tick == pts[i + 1].tick) continue;  // (within a step: nothing of it is heard)
+    if (away(pts[i]) > away(pts[most])) most = i;
+  }
+  if (away(pts[most]) * 48.0 <= 0.01) return std::nullopt;  // (edit_eq_brush.h kBrushZeroDb: no strokes)
+  return StrokesLane{l.track->id, own, l.device, role, static_cast<double>(pts[most].tick), most + 1 < pts.size() && pts[most + 1].tick == pts[most].tick};
+}
+}  // namespace
+
+std::optional<double> strokesPosition(const Project& p, DeviceId block) {
+  const std::optional<StrokesLane> s = strokesLane(p, block);
+  if (!s) return std::nullopt;
+  return s->value(s->lane->points);
+}
+
+EditResult turnStrokes(const Project& p, DeviceId block, double position) {
+  const std::optional<StrokesLane> s = strokesLane(p, block);
+  if (!s) return invalid("no painted strokes on this control");
+  if (!std::isfinite(position)) return invalid("a position is finite");
+  Edit out = makeEdit("Painted Strokes");
+  out.devices.push_back(s->block->group);
+  const std::vector<Breakpoint>& pts = s->lane->points;
+  const dsp::Curve& c = *s->block->curve(kValueParam);
+  const auto units = [&](double at) { return dsp::evalCurveUnits(c, std::clamp(at, 0.0, 1.0)); };
+  const auto [low, high] = std::minmax_element(pts.begin(), pts.end(), [](const Breakpoint& a, const Breakpoint& b) { return a.value < b.value; });
+  const double was = s->value(pts), from = units(was), lo = units(low->value), hi = units(high->value);
+  double to = units(position), by = 1.0;
+  const bool same = std::fabs(position - was) < 1e-6;  // (a drag back to where it began: exactly as it was)
+  if (s->role == BandRole::Threshold) {
+    by = same ? 0.0 : std::clamp(to - from, units(0.0) - lo, units(1.0) - hi);
+  } else if (s->role == BandRole::Gain) {
+    if (std::fabs(to) < kStrokesLeastDb) to = std::copysign(kStrokesLeastDb, to != 0.0 ? to : from);
+    by = same ? 1.0 : to / from;  // (its largest is `from`: the others stay inside too)
+  }
+  // (a lane that goes beyond what can be heard already may stay there)
+  const bool factor = (s->role == BandRole::Frequency || s->role == BandRole::Q) && from > 0.0 && lo > 0.0;
+  const double least = !factor ? 1.0 : (s->role == BandRole::Frequency ? std::min(20.0, lo) : units(0.0)) / lo;
+  const double most = !factor ? 1.0 : (s->role == BandRole::Frequency ? std::max(20000.0, hi) : units(1.0)) / hi;
+  if (factor && !same) by = std::clamp(to / from, least, most);
+  UpdateBreakpoints turned{s->track, s->lane->id, {}};
+  turned.points.reserve(pts.size());
+  for (int pass = 0; pass < 3; ++pass) {
+    turned.points.clear();
+    for (const Breakpoint& b : pts) {
+      if (s->role == BandRole::Gain && b.value == 0.5f) continue;  // (0 dB stays)
+      turned.points.push_back(b);
+      if (same) continue;
+      const double v = units(b.value), x = s->role == BandRole::Threshold ? v + by : v * by;
+      turned.points.back().value = static_cast<float>(std::clamp(dsp::curvePosition(c, dsp::curveOutput(c, x), b.value), 0.0, 1.0));
+    }
+    if (!factor || same) break;
+    // Between two points a lane goes along the knob's travel, which is no pure logarithm: a factor of both is not quite one in between.
+    const double got = units(s->value(turned.points)), next = std::clamp(by * to / got, least, most);
+    if (std::fabs(next / by - 1.0) < 1e-6) break;
+    by = next;
+  }
+  batchOf(out).commands.push_back(std::move(turned));
   return out;
 }
 

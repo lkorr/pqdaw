@@ -1898,6 +1898,7 @@ std::optional<BandInfo> bandInfo(const Project& p, DeviceId band) {
   if (loc.device == nullptr || !isGroupDevice(*loc.device)) return std::nullopt;
   BandInfo b;
   b.group = band;
+  b.painted = loc.device->setting(kBandStrokesSetting) != nullptr;
   bool on = false;
   double type = 0.0;
   for (const DevicePtr& d : loc.list())
@@ -2097,7 +2098,7 @@ Panel layEqStrip(const Panel& panel, const std::vector<BandInfo> (&bands)[2]) {
       PanelElement plate = element(id++, "shape", x - 2.0f, kStripTop - 4.0f, kColumnW + 4.0f + (b.isDynamic ? kColumnStep : 0.0f), 160.0f,
                                    panelBinding(b.group));
       plate.setField(styleText("fill", "track"));
-      plate.setField(styleNumber("opacity", 0.45));
+      plate.setField(styleNumber("opacity", b.painted ? 0.15 : 0.45));  // (a painted band steps back behind the user's own)
       plate.setField(styleText("stroke", "none"));
       plate.setField(styleNumber("radius", 4.0));
       plate.setField(styleNumber("band", static_cast<double>(i)));

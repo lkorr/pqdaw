@@ -22,6 +22,18 @@ namespace pq::doc::ops {
 EditResult addBand(const Project& p, IdSource& ids, DeviceId eq, uint32_t chain, uint32_t type, double freqHz, double gainDb);
 // The band and what is inside it; its chain closes over it. Removing the soloed band restores the others.
 EditResult removeBand(const Project& p, IdSource& ids, DeviceId band);
+// A PAINTED band (an EQ brush made it, and its gain lane holds strokes: edit_eq_brush.h) on the EQ's panel. A knob there would switch
+// the lane off (view_context.h automationOverrides), and with it every stroke of the band in the song. So its Frequency, Q, Gain and
+// Threshold stand for ALL of its strokes instead: each shows what it is where the band does the most, and turned, its whole lane
+// turns with it. The strokes keep their shape and their places in the song.
+// That position of value block `block`; none: a knob like any other (no lane on it, or no strokes in its band).
+std::optional<double> strokesPosition(const Project& p, DeviceId block);
+// `block`'s lane turned until strokesPosition is `position`: Frequency and Q by a factor, Gain by a factor of its dB (through 0 dB a cut
+// becomes a boost, but at 0 dB there would be no strokes left: it stops kStrokesLeastDb before), Threshold by a number of dB, each as far as
+// all of the lane stays in the control's range. Only its points change: no compile. For a drag `p` is the document it began on.
+inline constexpr double kStrokesLeastDb = 0.5;
+EditResult turnStrokes(const Project& p, DeviceId block, double position);
+inline constexpr std::string_view kStrokesTurned = "Painted band: all of its strokes change together. To change one of them, use the EQ Brush in the Visualizer.";
 // What a preset of `devices` holds: copyBlocks of them without the bands an EQ brush made (edit_eq_brush.h). Those are strokes at
 // places in this song, they would play nothing anywhere else. `strokes`: there were some (kNoStrokesInPreset says it to the user).
 struct PresetBlocks {

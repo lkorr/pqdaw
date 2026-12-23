@@ -194,6 +194,14 @@ inline void paintNode(ui::FacePainter& p, const ui::Theme& th, Vec2 c, Rgba col,
   else p.disc(c, 4.4f, col);
   p.text(c, std::to_string(n), 4.8f, off ? col : th.device.bandText);
 }
+// … of a band an EQ brush made: smaller and without a number, since it is not set there but painted.
+inline void paintPaintedNode(ui::FacePainter& p, const ui::Theme& th, Vec2 c, Rgba col, bool off, bool sel, bool hot) {
+  if (sel) p.ring(c, 5.2f, 1.2f, th.device.bandSelected);
+  else if (hot) p.ring(c, 5.2f, 0.9f, ui::mulAlpha(th.device.bandSelected, 0.55f));
+  p.disc(c, 3.2f, th.device.display);
+  if (off) p.ring(c, 2.2f, 0.9f, col);
+  else p.disc(c, 2.4f, ui::mulAlpha(col, sel || hot ? 1.0f : 0.65f));
+}
 // How far from its middle a node is taken.
 inline float nodeReach(float pxPerUnit) noexcept { return std::max(7.0f, 9.0f / std::max(pxPerUnit, 0.1f)); }
 // Where it goes from `start` when the pointer went from `from` to `to` (device px); Shift: a tenth of it.

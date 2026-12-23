@@ -1715,10 +1715,12 @@ Res apply_(const Snapshot& s, const RemoveBreakpoints& c, ChangeSet& cs) {
 
 Res apply_(const Snapshot& s, const UpdateBreakpoints& c, ChangeSet& cs) {
   return editLane(s, c.track, c.lane, cs, [&](std::vector<Breakpoint>& pts) -> Status {
+    size_t at = 0;  // (points in the lane's order, a whole lane turned by a drag: each is the next one)
     for (const Breakpoint& u : c.points) {
-      const auto it = std::find_if(pts.begin(), pts.end(), [&](const Breakpoint& b) { return b.id == u.id; });
-      if (it == pts.end()) return notFound("breakpoint not found");
-      *it = u;
+      if (at >= pts.size() || pts[at].id != u.id)
+        at = static_cast<size_t>(std::find_if(pts.begin(), pts.end(), [&](const Breakpoint& b) { return b.id == u.id; }) - pts.begin());
+      if (at == pts.size()) return notFound("breakpoint not found");
+      pts[at++] = u;
     }
     return ok();
   });
