@@ -5843,7 +5843,7 @@ Choice: (a) for now (most reversible; the total CPU is what the rule asks about 
   so that playback and export are always right, then (a) or (b) for the time it is armed.
 - Recommendation: (c) with (b). It costs nothing until you arm, and the take is what you heard. Built-in devices get their
   own state in the shadow the same way. Arming then rebuilds the graph (a 10 ms crossfade, as any edit).
-- Choice: none yet; nothing changed for this but the reverb / imager note above.
+- Choice: (c) with (b). Done in BR22.Q.
 
 ## Q?-FZ.5-a · A solo, and the Send X blocks of the other tracks
 - Context: a solo closes the other tracks' mixer sends, but not their Send X blocks (they feed the return before the
