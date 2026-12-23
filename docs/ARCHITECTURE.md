@@ -1318,7 +1318,9 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   picks and moves is turned into lane ticks where it enters (`PlotMap::time`, `EqBrushTool::inLanes`), and what lanes do is
   turned back where it is drawn (`gainHeard`). So a stroke stays on its sound when the delay is changed, as every automation
   does. Over a group's members, also with the gain of its chain on them (`VisualizerChain::gain`, `added` lie where the members do),
-  and over the sum before its chain nothing is late: the group's EQ is before its delay.
+  and over the sum before its chain nothing is late: the group's EQ is before its delay. The sum behind the chain is a print of what
+  is heard, and drawn there; its colours, marks, edits and the numbers beside it come from the others, which `PrintPicture` and
+  `HighlightMeasure` read the delay earlier (`PrintPicture::Chain::late`, whole columns, one distance a tile).
 - **The spectrogram that turns (VS.10: `turn_pose.h`, `turn_view.h`)**: Flat | 3D | Front, or any angle, of one picture.
   Flat is `PrintPane` alone: `TurnView`, its last child, is hidden and computes nothing. Turned, it covers the pane and draws a
   GPU terrain coloured by `PrintPicture`'s own texture and as high as `PrintPicture::heights` says (the mix's level over the

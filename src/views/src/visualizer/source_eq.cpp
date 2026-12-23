@@ -112,7 +112,7 @@ void SourceEqs::readThen(const PaintLog& log, Entry& e) {
 }
 
 void SourceEqs::apply(const doc::Snapshot& p, double sampleRate, std::span<const doc::ParamRef> overridden, std::span<const VisualizerSource> all,
-                      std::span<const uint32_t> which, doc::TrackId container, const LaneTime& heard, std::span<PrintPicture::Source> out) {
+                      std::span<const uint32_t> which, doc::TrackId container, std::span<PrintPicture::Source> out) {
   const bool again = doc_ == nullptr || doc_->wires != p->wires || !std::equal(overridden.begin(), overridden.end(), overridden_.begin(), overridden_.end());
   overridden_.assign(overridden.begin(), overridden.end());
   std::unordered_map<uint32_t, Entry> next;
@@ -129,7 +129,7 @@ void SourceEqs::apply(const doc::Snapshot& p, double sampleRate, std::span<const
   of_ = std::move(next);
   if (container != whole_) container_ = {};
   whole_ = container;
-  containerMoved_ = container.valid() && readNow(*p, container, sampleRate, heard, again, container_);
+  containerMoved_ = container.valid() && readNow(*p, container, sampleRate, {}, again, container_);
   doc_ = p;
 }
 

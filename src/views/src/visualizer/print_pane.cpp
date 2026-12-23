@@ -496,23 +496,24 @@ void PrintPane::readPointer() {
     float amplitudes = 0.0f, apart = 0.0f;  // of all of them there (SumMixer::otherShare)
     const uint32_t here = rowIn(rowAtY(at.y));
     const PrintStore::View view = port_.prints().view(false);
-    const auto loudest = [&](uint32_t number, uint32_t& revision) {
+    const auto loudest = [&](uint32_t number, uint32_t& revision, int64_t from, int64_t to) {
       uint8_t most = 0;
-      view.blocks(number, c0, c1, level, [&](const PrintStore::Block& b) {
+      view.blocks(number, from, to, level, [&](const PrintStore::Block& b) {
         if (!b.cells) return;
         const int64_t each = PrintStore::span(b.level);
-        for (int64_t k = std::max<int64_t>(0, (c0 - b.column) / each); k < b.columns && b.column + k * each < c1; ++k)
+        for (int64_t k = std::max<int64_t>(0, (from - b.column) / each); k < b.columns && b.column + k * each < to; ++k)
           for (uint32_t row = r0; row < r1; ++row)
             if (const uint8_t v = b.levels[static_cast<size_t>(k) * kRows + row]; v > most) most = v, revision = b.revisions[k].load(std::memory_order_relaxed);
       });
       return most;
     };
-    const double t0 = static_cast<double>(c0) * kColumn, t1 = static_cast<double>(c1) * kColumn;
+    const int64_t in0 = c0 - picture_.earlier(tickAtX(at.x), kColumn), in1 = in0 + (c1 - c0);  // where the parts are read
+    const double t0 = static_cast<double>(in0) * kColumn, t1 = static_cast<double>(in1) * kColumn;
     const PrintPicture::Chain& chain = picture_.chain();
-    const float through = chain.gain != PrintPicture::Chain::kNone ? picture_.chainDb(port_.prints(), view, c0, c1, here) : 0.0f;
+    const float through = chain.gain != PrintPicture::Chain::kNone ? picture_.chainDb(port_.prints(), view, in0, in1, here) : 0.0f;
     for (const PrintPicture::Source& s : sources_) {
       uint32_t revision = 0;
-      const uint8_t most = loudest(s.number, revision);
+      const uint8_t most = loudest(s.number, revision, in0, in1);
       if (most == 0) continue;
       const float db = PrintStore::levelDb(most) + picture_.changeDb(s, revision, t0, t1, here) + (s.number != chain.added ? through : 0.0f);
       if (const float p = std::pow(10.0f, 0.1f * db); s.number == chain.added) apart += p;
@@ -526,7 +527,7 @@ void PrintPane::readPointer() {
     float seen = first.db, other = 0.0f;
     if (picture_.summed()) {
       uint32_t revision = 0;
-      const uint8_t most = loudest(chain.sum, revision);
+      const uint8_t most = loudest(chain.sum, revision, c0, c1);
       seen = most == 0 ? -1e9f : PrintStore::levelDb(most) + picture_.sumChangeDb(revision, t0, t1, here);
       if (seen + kTiltDb * std::log2(hz / 1000.0f) > floorDbAt(hz)) {
         lines.push_back({"Sum", 0, rgba(255, 255, 255, 235), decibels(seen)});

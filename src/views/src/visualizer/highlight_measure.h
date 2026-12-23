@@ -101,7 +101,7 @@ private:
   std::vector<Source> sources_;
   std::vector<Gain> gains_;  // by source, or none
   RowGainPtr all_;
-  PrintPicture::Chain chain_;  // its gain, and who does not go through it
+  PrintPicture::Chain chain_;  // its gain, who does not go through it, and how much later than these prints its sum is drawn
   GainRatio ratio_;
   AlignedBuffer<float> weights_, by_;
   std::vector<dsp::PrintStore::Region> piece_;

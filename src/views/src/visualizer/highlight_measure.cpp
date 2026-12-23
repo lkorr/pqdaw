@@ -125,6 +125,12 @@ void HighlightMeasure::begin(const HighlightShape& shape) {
   regions(shape, regions_, strips_);
   span_ = {static_cast<int64_t>(std::floor(std::max(0.0, b.x0) / kColumn)), static_cast<int64_t>(std::ceil(std::max(0.0, b.x1) / kColumn))};
   ticks_ = std::max(1.0, b.x1 - b.x0);
+  // VS.15: what goes into a sum that is heard later lies that much earlier.
+  if (const double middle = 0.5 * (b.x0 + b.x1); !chain_.late.none()) {
+    const int64_t early = std::llround((middle - chain_.late.lane(middle)) / kColumn);
+    span_ = {std::max<int64_t>(0, span_.c0 - early), std::max<int64_t>(0, span_.c1 - early)};
+    for (PrintStore::Region& r : regions_) r.from -= early * PrintStore::kColumnTicks, r.to -= early * PrintStore::kColumnTicks;
+  }
   stamp_ = port_.prints().stamp();
   building_.rows.clear();
   next_ = 0;

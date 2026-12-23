@@ -908,7 +908,7 @@ void VisualizerWindow::applySources() {
   std::vector<PrintPicture::Source> whole(shown_.size());
   for (size_t i = 0; i < shown_.size(); ++i) whole[i].number = all[shown_[i]].source;
   const PaintedOn on = paintedOn(all, shown_, master_);
-  eqs_.apply(ctx_.doc(), ctx_.sampleRate(), ctx_.automationOverrides(), all, shown_, after_ ? container_ : chainOf(on), after_ && summing_ ? timeOf(container_) : LaneTime{}, whole);
+  eqs_.apply(ctx_.doc(), ctx_.sampleRate(), ctx_.automationOverrides(), all, shown_, after_ ? container_ : chainOf(on), whole);
   eqs_.applyThen(after_ ? chain_.paint : nullptr);
   // VS.12: after the chain, what its EQs did is in what was measured of it, and only their edits since come on top.
   PrintPicture::Chain chain;
@@ -917,6 +917,7 @@ void VisualizerWindow::applySources() {
     chain.gain = chain_.gain, chain.added = chain_.added, chain.after = chain_.after, chain.revision = chain_.afterRevision;
     if (chain_.paint != nullptr) chain.now = eqs_.of(), chain.then = eqs_.then();
     chain.still = chain_.afterStill;
+    if (summing_) chain.late = timeOf(container_);
     added = {chain_.added, chain_.afterRevision, kAddedColour, false, chain.now, chain.then, chain_.afterStill};
   }
   {
@@ -951,7 +952,8 @@ void VisualizerWindow::applySources() {
   if (PlotTool* t = print_->tool(); t != nullptr)
     if (RowGainPtr p = t->preview()) {
       RowGainPtr& to = on_.what == PaintedOn::What::One ? out[0].now : after_ ? chain.now : together;
-      to = gainProduct({to, gainHeard(std::move(p), drawnTime())});
+      // (after a chain it is with the others' lanes: PrintPicture::Chain::late moves them all)
+      to = gainProduct({to, on_.what == PaintedOn::What::One ? gainHeard(std::move(p), timeOf(on_.track)) : std::move(p)});
     }
   // The stereo image: each by itself; what the chain adds is in none of them.
   if (addedOnly_) {

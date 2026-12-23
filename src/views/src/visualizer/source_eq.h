@@ -31,10 +31,10 @@ namespace pq::views::visualizer {
 class SourceEqs {
 public:
   // Fills in .now and .then of `out`, whose i-th source is all[which[i]]. Nothing for a port that does not say what was heard.
-  // `container`: the group or the master they all go into together, or invalid; of() is about it, `heard` where its lanes are in
-  // these prints (VS.15; of a source's own: VisualizerSource::late).
+  // `container`: the group or the master they all go into together, or invalid; of() is about it.
+  // VS.15: a source's gains are where they are heard in its print (VisualizerSource::late), the container's where its lanes are.
   void apply(const doc::Snapshot& p, double sampleRate, std::span<const doc::ParamRef> overridden, std::span<const VisualizerSource> all,
-             std::span<const uint32_t> which, doc::TrackId container, const LaneTime& heard, std::span<PrintPicture::Source> out);
+             std::span<const uint32_t> which, doc::TrackId container, std::span<PrintPicture::Source> out);
   // `heard`: the container's own log, where a print after its chain is shown (VS.12): then() is what its EQs were in that one.
   void applyThen(std::shared_ptr<const PaintLog> heard);
   const RowGainPtr& of() const noexcept { return container_.now; }

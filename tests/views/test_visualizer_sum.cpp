@@ -929,6 +929,124 @@ TEST_CASE("visualizer sum: a stroke on a group with a Track Delay: on what goes 
   }
 }
 
+TEST_CASE("visualizer sum: behind a Track Delay the colours, the marks and the numbers are of the sound that is heard there (VS.15)") {
+  constexpr int kColumnsABar = 192;
+  constexpr double kSong = 64.0;  // beats
+  for (const int late : {kColumnsABar, -kColumnsABar, 7, -7}) {
+    CAPTURE(late);
+    Summing s;
+    // A hit a beat, of the one or of the other without any order, and a third track takes some of them away.
+    const auto one = [](int beat) { return (0x9D2B4E71u >> (beat & 31) & 1u) != 0; };
+    const auto gone = [](int beat) { return beat % 5 == 3; };
+    const auto hits = [](auto when, double amp) {
+      return [=](double t) { return when(static_cast<int>(t / 0.5)) && std::fmod(t, 0.5) < 0.25 ? amp * std::sin(vtest::kTau * 500.0 * t) : 0.0; };
+    };
+    const Signal parts[3] = {Signal(kSong).add(hits(one, 0.03)), Signal(kSong).add(hits([&](int b) { return !one(b); }, 0.03)), Signal(kSong).add(hits(gone, -0.03))};
+    const doc::TrackId g = s.track("Group", kGreen, doc::TrackKind::Group);
+    s.signals.push_back(parts[0]);
+    s.port.list.back().late = late / 96.0;  // seconds
+    s.add("One", kRed, parts[0], g), s.add("Other", kBlue, parts[1], g), s.add("Against", kYellow, parts[2], g);
+    const VisualizerChain c = s.chain(g, {1, 2, 3});  // it does nothing
+    // What leaves it is printed where it is heard.
+    const double shift = late * static_cast<double>(PrintStore::kColumnTicks), end = kSong * static_cast<double>(kPpq);
+    s.port.store.clear(c.after);
+    {
+      Signal sum = parts[0];
+      sum.mix(parts[1]).mix(parts[2]);
+      dsp::SourceAnalyzer x(vtest::kernelOf(), 0.0);
+      const auto sink = [&](const dsp::SourceColumn& k) {
+        const double from = std::max(0.0, (k.centre - 0.5 * k.frames) * vtest::kTicksPerFrame), to = std::min(end, (k.centre + 0.5 * k.frames) * vtest::kTicksPerFrame);
+        if (to > from && to + shift > 0.0) s.port.store.write(c.after, std::max(from + shift, 0.0), to + shift, c.afterRevision, k);
+      };
+      x.push(sum.l.data(), sum.r.data(), static_cast<uint32_t>(sum.size()), sink);
+      x.pushSilence(vtest::kernelOf().delayFrames() + vtest::kernelOf().hopFrames(), sink);
+      s.port.store.flush(c.after);
+    }
+    s.show(2.5, 5.5);
+    s.w->legend().onPick(g, true);
+    s.press("summed");
+    s.w->setSound(Sound::Marks, true);
+    const double bars = std::abs(late) == kColumnsABar ? late / kColumnsABar : 0.0, beats = late / 48.0;
+    // Each hit in the colour of the track it is of, from its first to its last column.
+    s.w->setSound(Sound::After, true);
+    REQUIRE(s.w->print().picture().chain().sum == c.after);
+    const Image img = s.picture();
+    for (int beat = 11; beat < 21; ++beat) {
+      CAPTURE(beat);
+      const int from = beat - static_cast<int>(bars) * 4;
+      if (gone(from)) continue;
+      for (const double in : {0.08, 0.25, 0.42}) {
+        CAPTURE(in);
+        const double x = from + beats + in;
+        CHECK(s.light(img, x, 500.0) > 60);
+        CHECK(hueApart(s.colour(img, x, 500.0).h, oklchOf(one(from) ? kRed : kBlue).h) < 15.0);
+      }
+    }
+    // With a delay of a bar, every pixel and number is that of the sum before the chain a bar away: from above, from the front, and
+    // far out, where a place in the picture is several columns.
+    if (bars == 0.0) continue;
+    const auto both = [&](double a, double b, const std::string& what, int most) {
+      CAPTURE(what);
+      std::array<Image, 2> out;
+      std::array<std::vector<PointerLine>, 2> lines;
+      std::array<std::vector<HighlightReadout::Row>, 2> rows;
+      for (const int after : {1, 0}) {
+        s.w->setSound(Sound::After, after != 0);
+        const double on = after != 0 ? 0.0 : -bars;  // bars
+        s.bars(*s.w, a + on, b + on);
+        s.ctx.setStartMarker(static_cast<Ticks>((3.5 + on) * static_cast<double>(kBar)));  // the front edge: while nothing plays
+        s.d.advance(1.0);
+        out[after] = s.picture();
+        if (s.w->print().turn().mode() != TurnMode::Flat) continue;
+        const Vec2 at = s.at(16.25 + 4.0 * on, 500.0);
+        s.d.move(at);
+        s.d.advance(0.2);
+        lines[after].assign(s.w->print().pointerLines().begin(), s.w->print().pointerLines().end());
+        s.d.drag(s.at(14.0 + 4.0 * on, 300.0), s.at(18.4 + 4.0 * on, 900.0), 5, mod::kShift);
+        s.d.advance(0.6);
+        rows[after].assign(s.w->readout().rows().begin(), s.w->readout().rows().end());
+        s.d.press("Escape");
+        s.d.move({2.0f, 2.0f});
+        s.d.advance(0.2);
+      }
+      CHECK(mostApart(out[0], out[1], s.w->print().plotRect()) <= most);
+      if (s.w->print().turn().mode() != TurnMode::Flat) return;
+      REQUIRE(lines[0].size() >= 3);  // the sum, whose it is, where
+      REQUIRE(lines[1].size() == lines[0].size());
+      for (size_t i = 0; i + 1 < lines[0].size(); ++i) CHECK((lines[0][i].text == lines[1][i].text && lines[0][i].value == lines[1][i].value));
+      for (const HighlightReadout::Row& x : rows[0]) {
+        CAPTURE(x.name);
+        const auto y = std::find_if(rows[1].begin(), rows[1].end(), [&](const HighlightReadout::Row& r) { return r.name == x.name; });
+        REQUIRE(y != rows[1].end());
+        CHECK(y->share == doctest::Approx(x.share).epsilon(0.01));
+      }
+      CHECK(rows[0].size() >= 2);
+    };
+    both(2.5, 5.5, "near", 2);
+    both(2.5, 14.5, "far", 2);
+    CHECK(s.w->print().picture().level() > 0);
+    s.w->print().turn().setMode(TurnMode::Front, false);
+    both(2.5, 5.5, "front", 2);
+    s.w->print().turn().setMode(TurnMode::Flat, false);
+    // What a member prints while one looks at the sum colours the place where it is heard, and no other.
+    s.w->setSound(Sound::After, true);
+    s.bars(*s.w, 2.5, 5.5);
+    const Image was = s.picture();
+    int beat = 13 - static_cast<int>(bars) * 4;
+    while (!one(beat) || gone(beat)) ++beat;
+    const dsp::SourceColumn nothing;
+    s.port.store.write(1, beat * static_cast<double>(kPpq), (beat + 1) * static_cast<double>(kPpq), 1, nothing);
+    s.port.store.flush(1);
+    s.w->print().printsChanged();
+    s.d.advance(0.1);
+    const Image now = s.picture();
+    CHECK(s.colour(was, beat + beats + 0.25, 500.0).C > 0.05f);
+    CHECK(s.colour(now, beat + beats + 0.25, 500.0).C < 0.03f);  // nobody's
+    for (int x = 11; x < 21; ++x)
+      if (x != beat + static_cast<int>(beats)) CHECK(std::abs(s.light(now, x + 0.25, 500.0) - s.light(was, x + 0.25, 500.0)) <= 1);
+  }
+}
+
 TEST_CASE("visualizer sum: a track that does not go into the chain is not in its sum") {
   Summing s;
   s.add("One", kRed, Signal(16).add(sine(500.0, 0.2)));
