@@ -306,7 +306,7 @@ void UiTree::update(double now) {
   if (!timers_.empty()) {
     timerWork_.clear();
     for (size_t i = 0; i < timers_.size();) {
-      if (timers_[i].due <= now) {
+      if (servedAt(timers_[i].due) <= now) {
         timerWork_.push_back(timers_[i]);
         timers_[i] = timers_.back();
         timers_.pop_back();
@@ -337,7 +337,14 @@ bool UiTree::needsFrame() const noexcept {
 double UiTree::nextWakeTime() const noexcept {
   double t = std::numeric_limits<double>::infinity();
   for (const Timer& x : timers_) t = std::min(t, x.due);
-  return t;
+  return servedAt(t);  // (it never puts a later timer first)
+}
+
+double UiTree::servedAt(double due) const noexcept {
+  if (presented_ || !(due > hiddenFrom_) || !std::isfinite(due)) return due;
+  constexpr double kTolerance = 1e-6;  // of a beat: a timer set for a beat is served there whatever the rounding
+  // Never before its own time: one that asks again for a time within the tolerance would be served over and over.
+  return std::max(due, hiddenFrom_ + (std::ceil((due - hiddenFrom_) / kHiddenBeat - kTolerance) - kTolerance) * kHiddenBeat);
 }
 
 // --- OP.2: the readout grid ---
@@ -473,6 +480,7 @@ void UiTree::setPresented(bool on) noexcept {
   if (presented_ == on) return;
   presented_ = on;
   if (on) damage_.addAll();
+  else hiddenFrom_ = now_ + kHiddenBeat;
 }
 
 void UiTree::damageWidget(const Widget& w) noexcept { damagePart(w, paintBounds(w.rect_, w.overflow_, scale_.factor)); }

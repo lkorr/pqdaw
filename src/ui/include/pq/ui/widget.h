@@ -741,6 +741,12 @@ public:
   void damagePart(const Widget& w, const IRect& r) noexcept;
   // The frame loop says whether the window shows its frames (false: it is minimised, nothing is painted). While it does
   // not, nothing is on screen and nothing is damaged; all of it is, once it does again.
+  // AQ (ui-core-7): meanwhile the timers run on a slow beat instead of up to 144 times a second. They are not stopped:
+  // what looks at the playhead also moves the engine's side on (ProjectLink::playhead: the end of a take, live clips,
+  // sleeping tracks, retired data). A timer is served at the first beat at or after its time, so at most kHiddenBeat late
+  // and all of them together; those due within the first beat keep their time (what stops when hidden finds out then).
+  // Shown again, whatever is due runs in the next update, once.
+  static constexpr double kHiddenBeat = 0.1;  // seconds
   void setPresented(bool on) noexcept;
   // The clipboard text fields use (null: an in-process clipboard).
   void setClipboard(Clipboard* c) noexcept { clipboard_ = c; }
@@ -834,6 +840,8 @@ private:
   uint32_t nextTimerId_ = 1;
   double now_ = 0;
   bool presented_ = true;  // AQ.9
+  double hiddenFrom_ = 0.0;                     // while not presented: the first beat
+  double servedAt(double due) const noexcept;  // when a timer due then runs (setPresented)
   double readoutHz_ = kReadoutHzDefault;  // OP.2
   double readoutRefresh_ = 0.0;
   ReadoutGrid readoutGrid_{};
