@@ -49,7 +49,6 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
-#include <numeric>
 #include <string>
 
 #include "../common/paint.h"
@@ -80,61 +79,6 @@ using ui::Vec2;
 namespace tu = pq::tuning;
 
 namespace {
-
-// The MOS selection a MOS tuning shows (the region of its notes per period containing its generator, the stored hint
-// first; `moreLarge`: one with more large steps than small, where the generator is at the boundary of two), as the
-// wheel's chart picks it; nullopt when no region of `c`'s set holds it.
-std::optional<MosSelection> selectionOf(const MosCircle& c, const tu::MosParams& m, bool moreLarge = false) {
-  const tu::MosRegionSet& rs = c.regionSet();
-  const tu::MosRegion* best = nullptr;
-  for (const tu::MosRegion& r : rs.regions) {
-    if (r.perPeriodSize != m.n || m.generator < r.lowCents || m.generator > r.highCents) continue;
-    if (m.region && std::fabs(r.lowCents - m.region->lowCents) < 0.01 && std::fabs(r.highCents - m.region->highCents) < 0.01) {
-      best = &r;
-      break;
-    }
-    if (best == nullptr || (moreLarge && best->perPeriodKey.nL < best->perPeriodKey.nS && r.perPeriodKey.nL > r.perPeriodKey.nS)) best = &r;
-  }
-  if (best == nullptr) return std::nullopt;
-  MosSelection s;
-  s.key = best->key;
-  s.perPeriodKey = best->perPeriodKey;
-  s.periodsPerEquave = c.config().periodsPerEquave;
-  s.period = c.config().period;
-  s.generatorCents = std::clamp(m.generator, best->lowCents, best->highCents);
-  s.regionLow = best->lowCents;
-  s.regionHigh = best->highCents;
-  s.mirror = best->isMirror;
-  s.modeRotation = m.rotation >= 0 && m.rotation < best->perPeriodSize ? m.rotation : 0;
-  for (int32_t n = 1; n <= c.config().maxEdo; ++n) {  // the generator's EDO identity (the chart's, smallest EDO)
-    const double step = s.period / static_cast<double>(n);
-    const auto k = static_cast<int32_t>(std::llround(s.generatorCents / step));
-    if (std::fabs(static_cast<double>(k) * step - s.generatorCents) < 1e-9) {
-      s.edo = MosSelection::Edo{k, n};
-      break;
-    }
-  }
-  return s;
-}
-
-// An n-EDO of the octave as its n equal steps on the circle: the n-note MOS at the equalized end of its region, the
-// generator the step nearest the EDO's fifth that is coprime with n (12: 7\12, 7L 5s at L = s: of the two regions meeting
-// there, the one with more large steps, the chromatic scale over the diatonic). nullopt: no such MOS in
-// `c`'s regions (n < 2, n past the circle's sizes, another equave).
-std::optional<MosSelection> edoSelection(const MosCircle& c, const tu::Edo& e) {
-  const auto n = static_cast<int32_t>(e.n());
-  if (n < 2 || n > c.config().maxSize || std::fabs(e.equaveCents() - 1200.0) > 1e-6 || c.config().periodsPerEquave != 1) return std::nullopt;
-  const auto fifth = static_cast<int32_t>(std::lround(static_cast<double>(n) * std::log2(1.5)));
-  for (int32_t d = 0; d < n; ++d)
-    for (const int32_t k : {fifth - d, fifth + d}) {
-      if (k < 1 || k >= n || std::gcd(k, n) != 1) continue;
-      tu::MosParams m;
-      m.n = n;
-      m.generator = 1200.0 * static_cast<double>(k) / static_cast<double>(n);
-      if (std::optional<MosSelection> s = selectionOf(c, m, true)) return s;
-    }
-  return std::nullopt;
-}
 
 // The opened face's widget tree root: the header over the circle (the circle's column, kTuningOpenW wide, at the right);
 // BR.tuning-outside: with `wheel`, the wheel's column (its header: Scala, the temperament search; the region chart) left of
@@ -379,7 +323,7 @@ private:
     else cfg.maxSize = std::max(cfg.maxSize, circle_->config().maxSize);  // (regions only grow: a size once shown stays)
     circle_->setConfig(cfg);
     if (const tu::MosParams* m = shown.mos()) {
-      circle_->setSelection(selectionOf(*circle_, *m));
+      circle_->setSelection(mosSelectionOf(*circle_, *m));
       circle_->setModmos(m->modmos);
       edo_->setText({});
     } else if (const tu::Edo* e = draft_.edo()) {

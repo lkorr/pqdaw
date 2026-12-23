@@ -10,6 +10,7 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <numeric>
 #include <sstream>
 
 #include "../common/paint.h"
@@ -604,8 +605,18 @@ void MosWheelPopover::showDraft() {
     }
     edo_->setText({});
   } else {
-    chart_->clearSelection();
-    circle_->setSelection(std::nullopt);
+    // BR23.A (ticket 2026-12-22_17-19-12): an EDO is where the two MOS of its size meet (12: the line between 5L 7s and
+    // 7L 5s), as the tuning block shows it, instead of an empty wheel: both regions in view (select scrolls their row in).
+    std::optional<MosSelection> sel;
+    if (draft_.edo() != nullptr) sel = edoSelection(*circle_, *draft_.edo());
+    if (sel && chart_->select(sel->perPeriodKey, sel->generatorCents, sel->modeRotation)) {
+      const double half = 3.0 * (sel->regionHigh - sel->regionLow);
+      chart_->setView(sel->generatorCents - half, sel->generatorCents + half);
+    } else {
+      sel.reset();
+      chart_->clearSelection();
+    }
+    circle_->setSelection(sel);
     circle_->setModmos({});
     edo_->setText(draft_.edo() ? std::to_string(draft_.edo()->n()) : std::string());
   }
@@ -614,6 +625,54 @@ void MosWheelPopover::showDraft() {
 
 void MosWheelPopover::syncFooter() {
   summary_->setText(tuningSummary(draft_));
+}
+
+std::optional<MosSelection> mosSelectionOf(const MosCircle& c, const tu::MosParams& m, bool moreLarge) {
+  const tu::MosRegionSet& rs = c.regionSet();
+  const tu::MosRegion* best = nullptr;
+  for (const tu::MosRegion& r : rs.regions) {
+    if (r.perPeriodSize != m.n || m.generator < r.lowCents || m.generator > r.highCents) continue;
+    if (m.region && std::fabs(r.lowCents - m.region->lowCents) < 0.01 && std::fabs(r.highCents - m.region->highCents) < 0.01) {
+      best = &r;
+      break;
+    }
+    if (best == nullptr || (moreLarge && best->perPeriodKey.nL < best->perPeriodKey.nS && r.perPeriodKey.nL > r.perPeriodKey.nS)) best = &r;
+  }
+  if (best == nullptr) return std::nullopt;
+  MosSelection s;
+  s.key = best->key;
+  s.perPeriodKey = best->perPeriodKey;
+  s.periodsPerEquave = c.config().periodsPerEquave;
+  s.period = c.config().period;
+  s.generatorCents = std::clamp(m.generator, best->lowCents, best->highCents);
+  s.regionLow = best->lowCents;
+  s.regionHigh = best->highCents;
+  s.mirror = best->isMirror;
+  s.modeRotation = m.rotation >= 0 && m.rotation < best->perPeriodSize ? m.rotation : 0;
+  for (int32_t n = 1; n <= c.config().maxEdo; ++n) {  // the generator's EDO identity (the chart's, smallest EDO)
+    const double step = s.period / static_cast<double>(n);
+    const auto k = static_cast<int32_t>(std::llround(s.generatorCents / step));
+    if (std::fabs(static_cast<double>(k) * step - s.generatorCents) < 1e-9) {
+      s.edo = MosSelection::Edo{k, n};
+      break;
+    }
+  }
+  return s;
+}
+
+std::optional<MosSelection> edoSelection(const MosCircle& c, const tu::Edo& e) {
+  const auto n = static_cast<int32_t>(e.n());
+  if (n < 2 || n > c.config().maxSize || std::fabs(e.equaveCents() - 1200.0) > 1e-6 || c.config().periodsPerEquave != 1) return std::nullopt;
+  const auto fifth = static_cast<int32_t>(std::lround(static_cast<double>(n) * std::log2(1.5)));
+  for (int32_t d = 0; d < n; ++d)
+    for (const int32_t k : {fifth - d, fifth + d}) {
+      if (k < 1 || k >= n || std::gcd(k, n) != 1) continue;
+      tu::MosParams m;
+      m.n = n;
+      m.generator = 1200.0 * static_cast<double>(k) / static_cast<double>(n);
+      if (std::optional<MosSelection> s = mosSelectionOf(c, m, true)) return s;
+    }
+  return std::nullopt;
 }
 
 void focusChartSelection(MosChart& chart) {
@@ -684,9 +743,7 @@ bool MosWheelPopover::chooseEdo(int32_t n) {
   d.system = *e;
   d.referenceHz = draft_.referenceHz;
   if (!setDraft(std::move(d), MosGesture::Commit)) return false;
-  chart_->clearSelection();
-  circle_->setSelection(std::nullopt);
-  edo_->setText(std::to_string(n));
+  showDraft();
   return true;
 }
 
