@@ -916,6 +916,7 @@ void TurnView::paint(PaintContext& ctx) {
     }
   }
   pane_.paintLift(ctx, rect());
+  if (port_.prints().bytes() != 0) pane_.paintHint(ctx, rect());  // (nothing played at all: the floor alone)
   if (pointer_ && !pointed_.empty() && ctx.res.text != nullptr && ctx.res.uiFonts != nullptr)
     paintPointerBox(ctx, pointerBox(*ctx.res.text, *ctx.res.uiFonts, ctx.scale, pointed_, *pointer_, rect()), pointed_);
   dl.popClip();

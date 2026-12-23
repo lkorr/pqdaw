@@ -1219,8 +1219,10 @@ TEST_CASE("visualizer sum: a sum that was never played says what to do, until it
   s.show(1, 3);
   const auto says = [&] { return std::string(s.w->print().hint().first != nullptr ? s.w->print().hint().first : ""); };
   CHECK(says() == "");
+  const Image tracks = s.picture();
   s.press("after");
-  CHECK(says().find("what the effects do") != std::string::npos);
+  CHECK(says() == "");
+  CHECK(mostApart(s.picture(), tracks, s.w->print().plotRect()) > 30);  // (the tracks are there, faded: what they are behind the effects is not known)
   s.press("after"), s.press("summed");
   CHECK(says().find("added up") != std::string::npos);
   const Image empty = s.picture();
@@ -1290,6 +1292,8 @@ TEST_CASE("visualizer sum pictures" * doctest::test_suite("slow")) {
     c.members.push_back(s.port.list.back().source);
     s.show(0, 4);
     save(s, "unplayed");
+    s.w->turn().setMode(TurnMode::Turned, false);
+    save(s, "unplayed_3d");
   }
   {  // Partials 2 Hz apart.
     Summing s;

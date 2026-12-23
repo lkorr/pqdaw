@@ -634,11 +634,19 @@ void PrintPane::lifted() {
 std::pair<const char*, const char*> PrintPane::hint() const {
   const dsp::PrintStore& store = port_.prints();
   if (store.bytes() == 0) return {"Play the song: its sound is drawn here as it goes by.", "Colour = the loudest track there, brightness = how loud."};
-  // Summed and After are only added up while one of them is on (VisualizerPort::noChains).
-  const PrintPicture::Chain& c = picture_.chain();
-  if (c.sum != PrintPicture::Chain::kNone && !store.any(c.sum)) return {"Play the song: from now on its tracks are added up as it goes by.", "What was played before is there without Summed."};
-  if (c.gain != PrintPicture::Chain::kNone && !store.any(c.gain)) return {"Play the song: from now on what the effects do is listened to as it goes by.", "What was played before is there without After."};
+  // Nothing is added up while Summed and After are off (VisualizerPort::noChains). (After alone still has the tracks to show, faded.)
+  if (const uint32_t sum = picture_.chain().sum; sum != PrintPicture::Chain::kNone && !store.any(sum)) return {"Play the song: from now on its tracks are added up as it goes by.", "What was played before is there without Summed."};
   return {nullptr, nullptr};
+}
+
+void PrintPane::paintHint(PaintContext& ctx, const IRect& in) {
+  const auto [say, more] = hint();
+  if (say == nullptr || ctx.res.uiFonts == nullptr) return;
+  const int32_t line = ctx.scale.px(18.0f), pad = ctx.scale.px(12.0f);
+  IRect row{in.x, in.y - line / 2, in.w, in.h};
+  paint::text(ctx, ctx.res.uiFonts->body, row, say, rgba(255, 255, 255, 120), TextAlign::Center, pad, pad);
+  row.y += line;
+  paint::text(ctx, ctx.res.uiFonts->body, row, more, rgba(255, 255, 255, 80), TextAlign::Center, pad, pad);
 }
 
 void PrintPane::paintLift(PaintContext& ctx, const IRect& in) {
@@ -672,7 +680,7 @@ void PrintPane::onFrame(double now) {
 void PrintPane::follow(PrintPicture::Look look, double from, double to) {
   const UiTree* t = tree();
   if (t == nullptr || t->resources() == nullptr || plot_->rect().empty()) return;
-  if (hint().first != said_) plot_->markDirty();  // (the first print of it: all of the text goes)
+  if (const char* say = hint().first; std::exchange(said_, say) != say) plot_->markDirty();  // (the first print of it: all of the text goes)
   if (look == PrintPicture::Look::All) {
     sinceFull_ = 0.0;
     if (lift_.on()) {
@@ -788,15 +796,7 @@ void PrintPane::paintMarks(PaintContext& ctx) {
   }
   if (!turn_->on()) paintLift(ctx, r);
   paintPointerBox(ctx, pointedBox_, pointed_);
-  const auto [say, more] = hint();
-  said_ = say;
-  if (say != nullptr && ctx.res.uiFonts != nullptr) {
-    const int32_t line = ctx.scale.px(18.0f), pad = ctx.scale.px(12.0f);
-    IRect row{r.x, r.y - line / 2, r.w, r.h};
-    paint::text(ctx, ctx.res.uiFonts->body, row, say, rgba(255, 255, 255, 120), TextAlign::Center, pad, pad);
-    row.y += line;
-    paint::text(ctx, ctx.res.uiFonts->body, row, more, rgba(255, 255, 255, 80), TextAlign::Center, pad, pad);
-  }
+  if (!turn_->on()) paintHint(ctx, r);
   dl.popClip();
 }
 
