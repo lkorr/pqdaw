@@ -207,6 +207,33 @@ TEST_CASE("LF.1 synced rates: 1/4, 1/8T and 1/8D at 120 BPM (song-locked)") {
   }
 }
 
+// The song position reaches the LFO as float32: as transport.beat it moved in steps of 2^-11 beat at bar 1300 (-50 dB).
+TEST_CASE("LFO synced far into a song: a 1/16 sine at bar 1300 is the one at bar 2 (below -80 dB)") {
+  Rig r;
+  r.set("Sync", 1.0);
+  size_t index = kLfoSyncRateCount;
+  for (size_t i = 0; i < kLfoSyncRateCount; ++i)
+    if (lfoSyncRateName(i) == "1/16") index = i;
+  REQUIRE(index < kLfoSyncRateCount);
+  r.set("Sync Rate", static_cast<double>(index));
+  auto at = [&](int beat) { return render(r.store.current(), 48000, false, nullptr, static_cast<Ticks>(beat) * kPpq)[0]; };
+  const std::vector<float> near = at(4);
+  for (const int beat : {95, 5196}) {  // over the edge of the wrapped beat (beat 96) in the middle; bar 1300
+    CAPTURE(beat);
+    const std::vector<float> far = at(beat);
+    double sum = 0.0, diff = 0.0;
+    for (size_t n = kSettle; n < near.size(); ++n) {
+      const double d = static_cast<double>(far[n]) - near[n];
+      sum += static_cast<double>(near[n]) * near[n];
+      diff += d * d;
+    }
+    REQUIRE(sum > 0.1 * static_cast<double>(near.size()));  // it swings
+    const double db = 10.0 * std::log10(std::max(diff, 1e-30) / sum);
+    MESSAGE("beat " << beat << ": " << db << " dB");
+    CHECK(db < -80.0);
+  }
+}
+
 TEST_CASE("LF.1 Jitter: a bounded gliding deviation of at most Jitter x Depth; at 0 none is compiled") {
   Rig r;
   r.set("Depth", 0.5);

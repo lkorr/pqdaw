@@ -481,6 +481,7 @@ private:
       double x = 0;
       if (a == "transport.bpm") x = tr.bpm;
       else if (a == "transport.beat") x = beat;
+      else if (a == "transport.beatMod") x = beat - 192.0 * std::floor(beat / 192.0 + 0.5);
       else if (a == "transport.barPhase") {
         const double bars = (beat - tr.barStartBeat) / tr.beatsPerBar;
         float ph = static_cast<float>(bars - std::floor(bars));

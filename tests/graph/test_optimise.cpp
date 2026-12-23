@@ -1182,6 +1182,47 @@ TEST_CASE("optimise: select sinking runs bit-identically on the schedule") {
   }
 }
 
+TEST_CASE("optimise: an element-wise op on a pack of one value repeated runs once; differing channels, state and widths stay") {
+  Run r;
+  optimiseText(r, R"(patch S {
+  in x : audio
+  in z : audio
+  param a = 0.25 [0..1]
+  out same : audio stereo
+  out apart : audio stereo
+  out state : audio stereo
+  out law : audio stereo
+  same = clip(a * pack(x * 0.5, 0.5 * x) + 0.1, pack(a, a), 1)
+  apart = a * pack(x, z) - 0.3
+  state = follow(pack(x, x) * 0.7, 10ms, 10ms)
+  law = curve(pack(x, x), 1, 1)
+})");
+  checkInvariants(r.before, r.after);
+  CHECK(r.stats.converged);
+  CHECK(r.stats.sunk >= 3);
+  const NodeIndex same = driver(r.after, node(r.after, "same"), 0);
+  REQUIRE(atomName(r.after, same) == "pack");  // (the value is as wide as it was)
+  CHECK(driver(r.after, same, 0) == driver(r.after, same, 1));
+  CHECK(atomName(r.after, driver(r.after, same, 0)) == "clip");
+  CHECK(r.after.outputType(driver(r.after, same, 0), 0).width == kWidthMono);
+  const NodeIndex apart = driver(r.after, node(r.after, "apart"), 0);
+  CHECK(atomName(r.after, apart) != "pack");
+  CHECK(r.after.outputType(apart, 0).width == kWidthStereo);
+  CHECK(atomName(r.after, driver(r.after, node(r.after, "state"), 0)) == "follow");
+  // One op per channel is scheduled: without the rule 2 of each.
+  auto s = schedule(r.after);
+  REQUIRE(s.ok());
+  uint32_t clips = 0, filters = 0, curves = 0;
+  for (const Op& op : s.value().ops) {
+    clips += op.kernel == pq::dsp::Atom::Clip;
+    filters += op.kernel == pq::dsp::Atom::Follow;
+    curves += op.kernel == pq::dsp::Atom::Curve;
+  }
+  CHECK(clips == 1);
+  CHECK(filters == 2);
+  CHECK(curves == 1);
+}
+
 // ---- PF.9: small constant delays --------------------------------------------------------------------------------------
 
 TEST_CASE("optimise: PF.9 — a delay_whole of 1 … kSmallDelayChain constant samples is that many z1; longer ones, a "

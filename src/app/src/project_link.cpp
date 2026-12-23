@@ -71,6 +71,27 @@ double nowSeconds() {
   return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
+// How long a publish waits for room in the program: at most 5 s (TMM.13-fix1 L19, by the clock, as a 1-ms sleep lasts
+// ≈ 15.6 ms at Windows' default timer resolution); while blocks run, room comes within a few of them. Without a compile
+// thread (`ownThread`: offline links, tests) the thread that waits is usually the one that would run the blocks: once
+// none has run for kNoBlocksSeconds, nothing will make room. The result stays queued, as after the 5 s.
+constexpr double kNoBlocksSeconds = 0.5;  // (blocksRun moves every 16 blocks)
+class RoomWait {
+public:
+  RoomWait(const engine::ProjectProgram* p, bool ownThread)
+      : ownThread_(ownThread), blocks_(p != nullptr ? p->blocksRun() : 0), moved_(nowSeconds()), deadline_(moved_ + 5.0) {}
+  bool over(const engine::ProjectProgram* p) {
+    const double now = nowSeconds();
+    if (const uint64_t n = p != nullptr ? p->blocksRun() : 0; n != blocks_) blocks_ = n, moved_ = now;
+    return now >= deadline_ || (ownThread_ && now - moved_ >= kNoBlocksSeconds);
+  }
+
+private:
+  bool ownThread_;
+  uint64_t blocks_;
+  double moved_, deadline_;
+};
+
 // SW.J5: the debounce of a structural edit after a quiet spell (LinkConfig::debounceMs: the compile worker).
 constexpr double kQuietDebounceMs = 20.0;
 
@@ -776,6 +797,7 @@ void ProjectLink::attach(views::ViewContext& ctx) {
         // loads with the slot suspended (review L2: not beside a process call).
         if (plugins::HostedPlugin* h = plugins_->find(d); h != nullptr && h->instance() != nullptr) {
           if (Status s = h->loadState(blob); !s && ctx_ != nullptr) ctx_->setStatus("Plugin state: " + s.error().message);
+          plugins_->followState(d);  // BR22.Q
           return;
         }
         plugins_->seedStates(PluginStates{{d, std::move(blob)}});
@@ -1092,9 +1114,7 @@ void ProjectLink::applyParams(const doc::Project& p, bool forceAll) {
   {
     std::lock_guard lock(cutMutex_);
     if (!cut_.empty()) {
-      doc::WireList rest;
-      for (const doc::Wire& w : doc::wiresOf(p))
-        if (cut_.count(w.id.value) == 0) rest.push_back(w);
+      doc::WireList rest = doc::wiresOf(p).without([&](const doc::Wire& w) { return cut_.count(w.id.value) != 0; });
       if (rest.size() != doc::wiresOf(p).size()) {
         compiled = p;
         compiled.wires = rest.empty() ? nullptr : std::make_shared<const doc::WireList>(std::move(rest));
@@ -1599,7 +1619,12 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
   const bool reset = e.kind == doc::StoreEventKind::Reset;
   const bool relocated = e.kind == doc::StoreEventKind::SamplesRelocated;  // T5.4: sample paths changed
   const bool structural = reset || c.structural();
-  if (reset) pendingTakes_.clear();  // BR22.M: the old document's (their files stay)
+  if (reset) {
+    pendingTakes_.clear();  // BR22.M: the old document's (their files stay)
+    if (plugins_) plugins_->setTakes({});  // BR22.Q (ids restart per project)
+    std::lock_guard lock(mutex_);
+    resampleTakes_.clear();
+  }
   current_ = next;
   const doc::Project& p = *current_;
   if (reset) clearSleepers();  // AF.2
@@ -1689,6 +1714,8 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
     sendsChanged = key != conditionalSends_;
     conditionalSends_ = std::move(key);
     if (sendsChanged || structural) reportDelayedSends(p);
+    // BR22.Q: a track on Resampling armed or disarmed: the second instances of the plugins on its way to the master.
+    if (sendsChanged && !structural && plugins_) (void)plugins_->sync(p, e.kind == doc::StoreEventKind::Dispatch);
   }
   if (structural) {
     reportMissingDevices(p);
@@ -2128,11 +2155,10 @@ Status ProjectLink::drainDeferred(bool& drained) {
   // Waits (bounded) while the audio thread runs. When the output is stopped (Engine::audioStopped) it wakes the
   // engine once (a suspended stream restarts on a wake, AudioOutput, within a few milliseconds) and gives up after
   // 30 ms: the result stays queued for the next drain.
-  // TMM.13-fix1 L19: bounded by a deadline (5 s), not 5000 × sleep_for(1 ms): with Windows' default timer resolution a
-  // 1-ms sleep lasts ≈ 15.6 ms, so the count waited ≈ 80 s.
+  // RoomWait: at most 5 s, and without a compile thread only while blocks run.
   auto waitFor = [&](auto&& ready) -> bool {
     double stoppedSince = -1.0;
-    for (const double deadline = nowSeconds() + 5.0; nowSeconds() < deadline;) {
+    for (RoomWait wait(program, !cfg_.compileThread); !wait.over(program);) {
       if (ready()) return true;
       if (background_.load(std::memory_order_acquire)) return false;  // TB.4: no audio thread comes before unpark
       if (engine_->audioStopped()) {
@@ -2388,7 +2414,8 @@ void ProjectLink::freeMetaSlots() {  // compile path, once the lowering that nam
     metaSlots_[it->second].live = false;
     // BR.X: its IR summary goes with it (SL.3: with the engine's own slot — a lane instance's, index | k << 8, goes
     // when the lanes do, the engine and its summary stay).
-    if (metaSlots_[it->second].convolve && (std::get<2>(it->first) & 0xFF00u) == 0) {
+    // BR22.Q: nor when only the Resampling shadow's slot of it goes.
+    if (metaSlots_[it->second].convolve && (std::get<2>(it->first) & 0xFF00u) == 0 && !doc::isShadowMetaPath(std::get<1>(it->first))) {
       std::lock_guard l2(convIrMutex_);
       convIr_.erase(std::get<0>(it->first));
     }
@@ -2874,6 +2901,13 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
   if (plugins_) {
     lo.pluginSlotOf = [this](doc::DeviceId d) { return plugins_->slotOf(d); };
     lo.pluginLatencyOf = [this](doc::DeviceId d) { return plugins_->latencyOf(d); };
+    lo.shadowPluginSlotOf = [this](doc::DeviceId d, doc::TrackId by) { return plugins_->shadowSlotOf(d, by); };  // BR22.Q
+    lo.shadowPluginLatencyOf = [this](doc::DeviceId d, doc::TrackId by) { return plugins_->shadowLatencyOf(d, by); };
+  }
+  lo.recording = !cfg_.offlinePlugins;  // BR22.Q: an offline render takes no takes
+  {
+    std::lock_guard lock(mutex_);
+    lo.takes = resampleTakes_;
   }
   // FZ.2: the frozen tracks whose current render is in the published audio image play it (one clip player); the freeze
   // render's private link exports its tracks' own contribution.
@@ -3032,12 +3066,13 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
           layout.busValue[b] = busValueIndex(m.wire);
         }
     }
-    // RT.2: the recording tracks' capture buses ("<id>:rec"), each the internal source of its track's clip slot.
+    // RT.2: the recording tracks' capture buses ("<graph id>:rec"; BR22.Q: Resampling's capture has an id of its own),
+    // each the internal source of its track's clip slot.
     layout.busRecord.clear();
     for (const doc::LoweredProject::AudioInTap& t : lp.audioInTaps) {
       const uint32_t slot = slotForTrack(t.id);
       if (slot == kNoSlot) continue;
-      const std::string key = std::to_string(t.id.value) + ":rec";
+      const std::string key = std::to_string(lp.graph.tracks[t.track].id) + ":rec";
       for (size_t b = 0; b < layout.busKey.size(); ++b)
         if (layout.busKey[b] == key) {
           if (layout.busRecord.empty()) layout.busRecord.assign(layout.busKey.size(), engine::kNoBusValue);
@@ -3414,13 +3449,13 @@ void ProjectLink::deliverJit(void* self, const engine::BackgroundJob& job, Resul
   }
   // Publish into the unit that still runs this schedule. While the audio thread runs, a full unit queue soon has room
   // again: retry without holding the lock (the compile path may need it, and on a test's own thread the engine only
-  // runs once that path returns), for at most 5 s. M4 review M1: when the output is stopped or earlier compile results
-  // wait (and after the 5 s), the image is parked for drainDeferred instead of dropped.
-  // TMM.13-fix1 L19: the 5 s by a deadline (5000 × sleep_for(1 ms) is ≈ 80 s at Windows' default timer resolution).
-  const double deadline = nowSeconds() + 5.0;
+  // runs once that path returns), as long as RoomWait says. M4 review M1: when the output is stopped or earlier compile results
+  // wait (and after the wait), the image is parked for drainDeferred instead of dropped.
+  std::optional<RoomWait> wait;  // (made and asked under the lock: a new sample rate replaces the engine)
   for (;;) {
     {
       std::lock_guard lock(link.compileMutex_);
+      if (!wait) wait.emplace(link.engine_->program(), !link.cfg_.compileThread);
       const JitPublish r = link.publishJit(job.schedule, job.first, job.refine, img.value());
       if (r == JitPublish::Published && job.refine) {
         // BR22.P: its quick first image may still be parked (the output stopped, or a full queue, when that one came):
@@ -3430,7 +3465,7 @@ void ProjectLink::deliverJit(void* self, const engine::BackgroundJob& job, Resul
       }
       if (r == JitPublish::Published || r == JitPublish::Failed) return;
       if (r == JitPublish::Stale || link.jitWorker_->stopping()) break;
-      if (!link.deferred_.empty() || link.engine_->audioStopped() || nowSeconds() >= deadline) {
+      if (!link.deferred_.empty() || link.engine_->audioStopped() || wait->over(link.engine_->program())) {
         link.parkImage(ParkedJit{job.schedule, job.first, job.refine, std::move(img.value())});
         return;
       }

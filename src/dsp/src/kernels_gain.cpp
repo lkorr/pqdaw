@@ -260,6 +260,16 @@ struct Gain {
     _mm256_store_ps(st.target, gAt(n - 1));
   }
 
+  // The start of an 8-lane param call: per lane prepare, retarget; returns whether any lane is moving.
+  static bool prologue8(GainState& st, const float* g, const float* t, const float* start) noexcept {  // RT-safe
+    bool moving = false;
+    for (uint32_t l = 0; l < 8; ++l) {
+      prepare(st, l, t[l]);
+      moving = retarget(st, l, finiteOr0(g[l]), start != nullptr && start[l] >= 0.5f) != 0.0f || moving;
+    }
+    return moving;
+  }
+
   template <bool accSpl, bool xSpl>
   static void param8(const KernelArgs& a) noexcept {  // RT-safe
     auto& st = *static_cast<GainState*>(a.state);
@@ -269,11 +279,7 @@ struct Gain {
     const float* g = a.in[kA + 1];
     const float* t = a.in[kA + 2];
     float* out = a.out[0];
-    bool moving = false;
-    for (uint32_t l = 0; l < 8; ++l) {
-      prepare(st, l, t[l]);
-      moving = retarget(st, l, finiteOr0(g[l]), startAt(a, l)) != 0.0f || moving;
-    }
+    const bool moving = prologue8(st, g, t, a.numIn > kStart ? a.in[kStart] : nullptr);
     const __m256 gv = _mm256_load_ps(st.target);
     if (!moving) {
       if (_mm256_movemask_ps(_mm256_cmp_ps(gv, _mm256_setzero_ps(), _CMP_EQ_OQ)) == 0) {  // no lane at 0 (the usual)
@@ -314,6 +320,10 @@ namespace pq::dsp {
 
 void gainPrologue(void* state, float g, float tau, float start) noexcept {  // RT-safe
   (void)detail::Gain<false>::prologue1(*static_cast<GainState*>(state), std::isfinite(g) ? g : 0.0f, tau, start >= 0.5f);
+}
+
+void gainPrologue8(void* state, const float* g, const float* tau, const float* start) noexcept {  // RT-safe
+  (void)detail::Gain<false>::prologue8(*static_cast<GainState*>(state), g, tau, start);
 }
 
 void gainAudioPrologue(void* state, float g0, float tau, float start) noexcept {  // RT-safe

@@ -14,6 +14,7 @@
 #include <thread>
 
 #include "pq/core/file_io.h"
+#include "pq/document/lower.h"
 #include "pq/document/plugin_devices.h"
 #include "pq/plugins/hosted_plugin.h"
 
@@ -281,7 +282,7 @@ PluginPool::~PluginPool() {
     stopAll([](uint32_t, const Entry&) { return true; });
     for (auto& [id, e] : live_)
       if (e.plugin) {
-        if (beforeShutdown_) beforeShutdown_(doc::DeviceId{id});  // VP.6: its editor closed first
+        if (beforeShutdown_ && !e.shadow()) beforeShutdown_(doc::DeviceId{id});  // VP.6: its editor closed first
         e.plugin->shutdown();
       }
     graveyard_.clear();
@@ -377,10 +378,10 @@ void PluginPool::prefetch(uint32_t id, const doc::Device& d) {
   prefetch_->add(std::move(j));
 }
 
-std::unique_ptr<plugins::HostedPlugin> PluginPool::make(const doc::Device& d) {
+std::unique_ptr<plugins::HostedPlugin> PluginPool::make(const doc::Device& d, bool shadow) {
   const plugins::PluginDescriptor desc = descriptorOf(*d.plugin);
   const std::string who = identity(*d.plugin);
-  std::vector<uint8_t> blob = stateFor(d.id.value, who, d.plugin->state, true, desc.name);
+  std::vector<uint8_t> blob = shadow ? stateNow(d.id) : stateFor(d.id.value, who, d.plugin->state, true, desc.name);
   // VP.4b: state and values before the first activation, so a latency they set is reported from the start.
   auto prepare = [&](plugins::PluginInstance& inst) {
     inst.requests().setWaker(waker_, wakerUser_);  // (VP.13a, review L3: before it is active)
@@ -402,7 +403,7 @@ std::unique_ptr<plugins::HostedPlugin> PluginPool::make(const doc::Device& d) {
   if (!h) {
     std::fprintf(stderr, "pqdaw: plugin '%s' (%s) is missing: %s\n", desc.name.c_str(), desc.path.c_str(),
                  h.error().message.c_str());
-    if (!blob.empty()) stateCache_[{d.id.value, who}] = std::move(blob);  // kept for when it loads again
+    if (!blob.empty() && !shadow) stateCache_[{d.id.value, who}] = std::move(blob);  // kept for when it loads again
     return plugins::HostedPlugin::missing(desc, cfg_.maxBlockFrames);
   }
   std::unique_ptr<plugins::HostedPlugin> p = std::move(*h);
@@ -414,8 +415,8 @@ std::unique_ptr<plugins::HostedPlugin> PluginPool::make(const doc::Device& d) {
 
 void PluginPool::retire(uint32_t device, Entry& e) {
   if (e.plugin) {
-    if (beforeShutdown_) beforeShutdown_(doc::DeviceId{device});  // VP.6: its editor closed, its windows gone
-    if (plugins::PluginInstance* inst = e.plugin->instance())
+    if (beforeShutdown_ && !e.shadow()) beforeShutdown_(doc::DeviceId{device});  // VP.6: its editor closed, its windows gone
+    if (plugins::PluginInstance* inst = e.shadow() ? nullptr : e.plugin->instance())
       if (auto st = inst->saveState(); st.ok() && !st->empty()) stateCache_[{device, e.key}] = std::move(*st);
     e.plugin->shutdown();
     graveyard_.push_back({std::move(e.plugin), holdOf(e.slot)});
@@ -430,11 +431,12 @@ bool PluginPool::sync(const doc::Project& p, bool mayDefer) {
 }
 
 // BR.S: the device's slot and instance (what sync did inline for every new device).
-void PluginPool::create(uint32_t id, const doc::Device& d, Entry& e) {
+void PluginPool::create(const doc::Device& d, Entry& e) {
   e.slot = takeSlot();
   e.key = identity(*d.plugin);
   e.state = d.plugin->state;
-  e.plugin = e.pending ? plugins::HostedPlugin::missing(descriptorOf(*d.plugin), cfg_.maxBlockFrames) : make(d);
+  e.plugin = e.pending ? plugins::HostedPlugin::missing(descriptorOf(*d.plugin), cfg_.maxBlockFrames) : make(d, e.shadow());
+  e.movedAt = -1.0;  // BR22.Q
   if (e.slot != doc::kNoPluginSlot) {
     // SW.1: a new token for the index (the previous occupant's stays with the images that hold it), then the slot.
     std::lock_guard lock(mu_);
@@ -442,8 +444,78 @@ void PluginPool::create(uint32_t id, const doc::Device& d, Entry& e) {
     slots_[e.slot].store(&e.plugin->slot(), std::memory_order_release);
   }
   e.plugin->setPitchOut(static_cast<plugins::PitchOutMode>(doc::pluginPitchOut(d)));  // VP.5
-  const auto ch = mtsChannels_.find(id);  // VP.11
+  const auto ch = mtsChannels_.find(d.id.value);  // VP.11
   e.plugin->setMts(mtsOut_, ch != mtsChannels_.end() ? ch->second : uint8_t{0});
+}
+
+// BR22.Q (the header's "shadows").
+uint32_t PluginPool::shadowKey(doc::DeviceId d, doc::TrackId by) {
+  std::lock_guard lock(mu_);
+  return shadowKeys_.try_emplace({d.value, by.value}, kShadowKeys + static_cast<uint32_t>(shadowKeys_.size())).first->second;
+}
+
+std::pair<uint32_t, uint32_t> PluginPool::shadowLookup(doc::DeviceId d, doc::TrackId by) const {
+  std::lock_guard lock(mu_);
+  const auto k = shadowKeys_.find({d.value, by.value});
+  const auto it = k != shadowKeys_.end() ? lookup_.find(k->second) : lookup_.end();
+  return it != lookup_.end() ? it->second : std::pair<uint32_t, uint32_t>{doc::kNoPluginSlot, 0u};
+}
+
+uint32_t PluginPool::shadowSlotOf(doc::DeviceId d, doc::TrackId by) const { return shadowLookup(d, by).first; }
+uint32_t PluginPool::shadowLatencyOf(doc::DeviceId d, doc::TrackId by) const { return shadowLookup(d, by).second; }
+
+plugins::HostedPlugin* PluginPool::findShadow(doc::DeviceId d, doc::TrackId by) {
+  for (auto& [id, e] : live_)
+    if (e.device == d && e.by == by && e.shadow()) return e.plugin.get();
+  return nullptr;
+}
+
+std::vector<uint8_t> PluginPool::stateNow(doc::DeviceId d) {
+  const std::vector<doc::DeviceId> one{d};
+  PluginStates s = captureStates(&one);
+  return s.empty() ? std::vector<uint8_t>{} : std::move(s.front().second);
+}
+
+void PluginPool::takeState(Entry& e) {
+  e.movedAt = -1.0;
+  if (e.pending || !e.plugin || e.plugin->instance() == nullptr) return;  // (made from it when it is made)
+  const std::vector<uint8_t> want = stateNow(e.device);
+  if (want.empty()) return;
+  if (const auto has = e.plugin->instance()->saveState(); has.ok() && *has == want) return;  // (a load costs a block)
+  if (Status s = e.plugin->loadState(want); !s.ok())
+    std::fprintf(stderr, "pqdaw: plugin '%s': its copy for Resampling did not take its state: %s\n",
+                 e.plugin->descriptor().name.c_str(), s.error().message.c_str());
+}
+
+void PluginPool::followState(doc::DeviceId d) {
+  for (auto& [id, e] : live_)
+    if (e.shadow() && e.device == d) takeState(e);
+}
+
+std::vector<std::string> PluginPool::failedShadows() const {
+  std::vector<std::string> out;
+  for (const auto& [id, e] : live_) {
+    if (!e.shadow() || e.pending || !e.plugin || !e.plugin->isMissing()) continue;
+    const auto own = live_.find(e.device.value);
+    if (own != live_.end() && own->second.plugin && !own->second.plugin->isMissing()) out.push_back(e.plugin->descriptor().name);
+  }
+  return out;
+}
+
+bool PluginPool::createShadows(const doc::Project& p) {
+  bool made = false;
+  for (auto& [id, e] : live_) {
+    if (!e.shadow() || !e.pending) continue;
+    const doc::Device* d = doc::findDevice(p, e.device).device;
+    if (d == nullptr || !doc::isPluginDevice(*d) || !d->plugin) continue;  // (gone: the next sync retires it)
+    createEntry(id, *d, e);
+    made = true;
+  }
+  if (made) {
+    std::lock_guard lock(mu_);
+    for (const auto& [id, x] : live_) lookup_[id] = {x.slot, x.plugin->latency()};
+  }
+  return made;
 }
 
 bool PluginPool::pending(doc::DeviceId d) const {
@@ -465,6 +537,18 @@ void PluginPool::framePresented() {
   if (pendingCount_ != 0 && waker_ != nullptr) waker_(wakerUser_);  // the pump whose turn it is now
 }
 
+void PluginPool::createEntry(uint32_t id, const doc::Device& d, Entry& e) {
+  graveyard_.push_back({std::move(e.plugin), holdOf(e.slot)});
+  if (e.slot != doc::kNoPluginSlot) freed_.emplace_back(e.slot, now());
+  e.pending = false;
+  --pendingCount_;
+  create(d, e);
+  if (prefetch_) prefetch_->drop(id);
+  if (!e.shadow())  // BR22.Q: a shadow made before its original had a state takes it
+    for (auto& [sid, s] : live_)
+      if (s.shadow() && s.device == e.device) s.movedAt = now();
+}
+
 // The due pending device's instance (one per call, when it is its turn: the header's "deferred"): its placeholder goes
 // as a hot-swapped instance does (the images that name its slot keep it alive), the real one takes a slot of its own.
 // A pump that creates nothing wakes nobody: the next comes with a painted plate (placeholderShown), a finished
@@ -482,7 +566,7 @@ bool PluginPool::createPending(const doc::Project& p) {
     ++e.pumps;
     if (!turn || (picked != nullptr && (picked->painted || !e.painted))) continue;  // (painted ones first)
     if (!e.painted && !(e.pumps >= 2 && t - e.since >= kDeferSeconds)) continue;
-    const doc::Device* d = doc::findDevice(p, doc::DeviceId{id}).device;
+    const doc::Device* d = doc::findDevice(p, e.device).device;
     if (d == nullptr || !doc::isPluginDevice(*d) || !d->plugin) continue;  // (gone: the next sync retires it)
     if (prefetch_ && prefetch_->busy(id)) {  // its files are still being read (they are next: placeholderShown)
       if (e.painted) wait = true;            // ... and nothing unpainted goes before it
@@ -493,13 +577,7 @@ bool PluginPool::createPending(const doc::Project& p) {
     device = d;
   }
   if (picked == nullptr || (wait && !picked->painted)) return false;
-  Entry& e = *picked;
-  graveyard_.push_back({std::move(e.plugin), holdOf(e.slot)});
-  if (e.slot != doc::kNoPluginSlot) freed_.emplace_back(e.slot, now());
-  e.pending = false;
-  --pendingCount_;
-  create(pick, *device, e);
-  if (prefetch_) prefetch_->drop(pick);
+  createEntry(pick, *device, *picked);
   lastCreate_ = nowSeconds();
   framed_ = false;
   {
@@ -515,6 +593,16 @@ bool PluginPool::syncHere(const doc::Project& p, bool mayDefer) {
   doc::forEachDevice(p, [&](const doc::Device& d, const doc::Track&) {
     if (doc::isPluginDevice(d) && d.plugin) want.emplace(d.id.value, &d);
   });
+  std::map<uint32_t, doc::TrackId> shadowBy;  // BR22.Q: (their keys come after every device's: made after their originals)
+  for (const doc::ResampleShadow& s : doc::resampleShadows(p, !cfg_.offline, takes_))
+    for (const doc::TrackId t : s.route)
+      if (const doc::Track* track = doc::findTrackPtr(p, t); track != nullptr)
+        for (const doc::DevicePtr& d : track->devices)
+          if (d->active && doc::isPluginDevice(*d) && d->plugin) {
+            const uint32_t key = shadowKey(d->id, s.by);
+            want.emplace(key, d.get());
+            shadowBy.emplace(key, s.by);
+          }
   auto goes = [&](uint32_t id, const Entry& e) {
     const auto w = want.find(id);
     return w == want.end() || identity(*w->second->plugin) != e.key;
@@ -534,14 +622,16 @@ bool PluginPool::syncHere(const doc::Project& p, bool mayDefer) {
   for (const auto& [id, d] : want) {
     if (live_.count(id) != 0) continue;
     Entry e;
+    e.device = d->id;
+    if (const auto by = shadowBy.find(id); by != shadowBy.end()) e.by = by->second;
     // BR.S: a command's new device waits for its instance behind a placeholder (the header comment).
     e.pending = mayDefer && cfg_.deferCreate && !cfg_.offline;
     if (e.pending) {
       e.since = nowSeconds();
       ++pendingCount_;
     }
-    create(id, *d, e);
-    if (e.pending) prefetch(id, *d);  // PB.8: its state and binary read off this thread
+    create(*d, e);
+    if (e.pending && !e.shadow()) prefetch(id, *d);  // PB.8: its state and binary read off this thread
     live_.emplace(id, std::move(e));
     changed = true;
   }
@@ -549,7 +639,7 @@ bool PluginPool::syncHere(const doc::Project& p, bool mayDefer) {
   for (const auto& [id, d] : want)  // VP.5: the document's pitch out (the next block plays it)
     if (auto it = live_.find(id); it != live_.end() && it->second.plugin) {
       it->second.plugin->setPitchOut(static_cast<plugins::PitchOutMode>(doc::pluginPitchOut(*d)));
-      const auto ch = mtsChannels_.find(id);  // VP.11
+      const auto ch = mtsChannels_.find(d->id.value);  // VP.11
       it->second.plugin->setMts(mtsOut_, ch != mtsChannels_.end() ? ch->second : uint8_t{0});
     }
   buryOld();
@@ -566,7 +656,7 @@ void PluginPool::setMts(const engine::MtsOutput* out, std::map<uint32_t, uint8_t
   mtsChannels_ = std::move(channels);
   for (auto& [id, e] : live_)
     if (e.plugin) {
-      const auto ch = mtsChannels_.find(id);
+      const auto ch = mtsChannels_.find(e.device.value);
       e.plugin->setMts(mtsOut_, ch != mtsChannels_.end() ? ch->second : uint8_t{0});
     }
 }
@@ -579,7 +669,7 @@ void PluginPool::resetHere() {
   stopAll([](uint32_t, const Entry&) { return true; });
   for (auto& [id, e] : live_) {
     if (e.plugin) {
-      if (beforeShutdown_) beforeShutdown_(doc::DeviceId{id});
+      if (beforeShutdown_ && !e.shadow()) beforeShutdown_(doc::DeviceId{id});
       e.plugin->shutdown();
       graveyard_.push_back({std::move(e.plugin), holdOf(e.slot)});
     }
@@ -592,6 +682,7 @@ void PluginPool::resetHere() {
   gesture_.clear();
   std::lock_guard lock(mu_);
   lookup_.clear();
+  shadowKeys_.clear();
 }
 
 Status PluginPool::restart(double sampleRate, uint32_t maxBlockFrames) {
@@ -648,11 +739,14 @@ PluginPool::PumpResult PluginPool::pump(const doc::Project* current) {
     // preset browser, a state load) are re-read by the link into the document.
     bool moved = (flags & (rq::kStateDirty | rq::kParamsChanged)) != 0;  // AF.0
     if ((flags & rq::kParamInfoChanged) != 0) e.plugin->rebuildParams();
-    r.stateDirty = r.stateDirty || (flags & rq::kStateDirty) != 0;  // AU.2
+    r.stateDirty = r.stateDirty || (!e.shadow() && (flags & rq::kStateDirty) != 0);  // AU.2
     if ((flags & rq::kParamsChanged) != 0) {
-      r.paramsChanged.push_back(doc::DeviceId{id});
+      if (!e.shadow()) r.paramsChanged.push_back(doc::DeviceId{id});
       e.plugin->controllerHeard();  // its own values win over what the host sent before
     }
+    if (moved && !e.shadow())  // BR22.Q: its shadows take the state once it is still
+      for (auto& [sid, s] : live_)
+        if (s.shadow() && s.device == e.device) s.movedAt = now();
     // Review M5: CLAP request_process / params.request_flush while active: the next block calls it even when idle.
     // BR22.M: and an open editor's plugin in every block: a click on its keys or a preview sounds while all is stopped.
     const bool open = inst->editorOpen();
@@ -666,12 +760,19 @@ PluginPool::PumpResult PluginPool::pump(const doc::Project* current) {
     while (inst->requests().popEdit(pe)) {
       // Review M3: what the processor reported, told to the VST3 edit controller (its editor shows it).
       if (pe.kind == plugins::ParamEdit::Kind::Output) inst->setControllerParam(pe.paramId, pe.value);
+      if (e.shadow()) continue;  // BR22.Q: (no editor: nothing of its own to tell the document)
       moved = moved || pe.kind == plugins::ParamEdit::Kind::Value;
+      if (pe.kind == plugins::ParamEdit::Kind::Value)  // BR22.Q: a knob in the editor, exposed or not
+        for (auto& [sid, s] : live_)
+          if (s.shadow() && s.device == e.device && !s.pending && s.plugin->instance() != nullptr)
+            s.plugin->instance()->setParam(pe.paramId, pe.value);
       r.edits.push_back(Edit{doc::DeviceId{id}, pe.paramId, pe.value, pe.kind});
     }
-    if (moved) r.stateMoved.push_back(doc::DeviceId{id});
+    if (moved && !e.shadow()) r.stateMoved.push_back(doc::DeviceId{id});
     (void)e.plugin->syncController();  // review M3: the host's values the processor was given
   }
+  for (auto& [id, e] : live_)  // BR22.Q
+    if (e.shadow() && e.movedAt >= 0.0 && now() - e.movedAt >= kFollowSeconds) takeState(e);
   buryOld();
   if (r.relower) {
     std::lock_guard lock(mu_);
@@ -687,6 +788,7 @@ void PluginPool::pumpOffline() {  // VP.13a (review M13)
 PluginStates PluginPool::captureStates(const std::vector<doc::DeviceId>* only) {
   PluginStates out;
   for (auto& [id, e] : live_) {
+    if (e.shadow()) continue;  // BR22.Q: (its original's)
     if (only != nullptr && std::find(only->begin(), only->end(), doc::DeviceId{id}) == only->end()) continue;
     if (e.pending) {  // PB.8: what it will be created from (no load is forced)
       if (auto blob = stateFor(id, e.key, e.state, false, {}); !blob.empty()) out.emplace_back(doc::DeviceId{id}, std::move(blob));
@@ -749,7 +851,7 @@ plugins::HostedPlugin* PluginPool::find(doc::DeviceId d) {
 std::vector<doc::DeviceId> PluginPool::missing() const {
   std::vector<doc::DeviceId> out;
   for (const auto& [id, e] : live_)
-    if (e.plugin && e.plugin->isMissing() && !e.pending) out.push_back(doc::DeviceId{id});  // (BR.S: pending is not missing)
+    if (e.plugin && e.plugin->isMissing() && !e.pending && !e.shadow()) out.push_back(doc::DeviceId{id});  // (BR.S: pending is not missing)
   return out;
 }
 

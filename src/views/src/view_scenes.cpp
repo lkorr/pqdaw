@@ -4079,7 +4079,7 @@ Status setupProjectPatchNotes(Shell& shell) {
     if (!e) return std::move(e).error();
     if (Status s = ctx.store().dispatch(e->command); !s) return s;
   }
-  const doc::WireId hz = doc::wiresOf(*ctx.doc()).at(1).id;
+  const doc::WireId hz = doc::wiresOf(*ctx.doc())[1].id;
   if (Status s = ctx.store().dispatch(doc::ops::setWireReducer(*ctx.doc(), hz, doc::WireReducer::Highest)->command); !s) return s;
   static SyntheticVoices accVoices, wtVoices;
   accVoices.setVoices({{0, 4.0, 0.06, 0.0, kSceneNoteInc[0]}, {1, 5.0, 0.31, 0.0, kSceneNoteInc[1]}, {2, 6.0, 0.58, 0.0, kSceneNoteInc[2]}, {3, 7.5, 0.82, 0.0, kSceneNoteInc[3]}});

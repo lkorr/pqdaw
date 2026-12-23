@@ -144,7 +144,7 @@ Snapshot inModule(const Snapshot& s, DeviceId engine, ModuleKind kind, uint32_t&
   const meta::Type* type = meta::findType(moduleEngineType(kind));
   REQUIRE(type != nullptr);
   const std::string in(type->inputs[static_cast<size_t>(type->chainInput)].name);
-  auto wires = std::make_shared<WireList>();
+  WireVec wires;
   for (Wire w : wiresOf(*s)) {
     if (w.to == engine && !w.toMixer() && (w.param == in || w.param == kMainPort)) {
       Wire inner = w;
@@ -155,8 +155,8 @@ Snapshot inModule(const Snapshot& s, DeviceId engine, ModuleKind kind, uint32_t&
       inner.param = in;
       w.to = g;
       w.param = std::string(kMainPort);
-      wires->push_back(w);
-      wires->push_back(inner);
+      wires.push_back(w);
+      wires.push_back(inner);
       continue;
     }
     if (w.from == engine && (w.port == "out" || w.port == kMainPort)) {
@@ -168,14 +168,14 @@ Snapshot inModule(const Snapshot& s, DeviceId engine, ModuleKind kind, uint32_t&
       inner.port = "out";
       w.from = g;
       w.port = std::string(kMainPort);
-      wires->push_back(w);
-      wires->push_back(inner);
+      wires.push_back(w);
+      wires.push_back(inner);
       continue;
     }
-    wires->push_back(w);
+    wires.push_back(w);
   }
-  std::sort(wires->begin(), wires->end(), [](const Wire& a, const Wire& b) { return a.id < b.id; });
-  p->wires = wires;
+  std::sort(wires.begin(), wires.end(), [](const Wire& a, const Wire& b) { return a.id < b.id; });
+  p->wires = std::make_shared<const WireList>(std::move(wires));
   return p;
 }
 

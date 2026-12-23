@@ -666,3 +666,11 @@ TEST_CASE("matrix: the soft clip reference — the identity inside ±1 exactly, 
   CHECK(softclip->variables == 1u);  // reads A only
   CHECK(mathExprCompile(*softclip).atomCount() == 6);
 }
+
+TEST_CASE("BR22.I matrix: Smear is a ranged value block (its lanes' delay lines are sized by it), Mix is not") {
+  Doc d;
+  const MatrixInfo mi = d.info(d.matrix(8, 2));
+  CHECK(rangedValueBlock(d.dev(mi.roles.smear)));
+  CHECK_FALSE(rangedValueBlock(d.dev(mi.roles.mix)));
+  CHECK_FALSE(rangedValueBlock(d.dev(mi.roles.guard)));
+}

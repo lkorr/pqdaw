@@ -529,9 +529,11 @@ Result<CompiledUnit> ProjectCompiler::compileUnit(const graph::ProjectGraph& g, 
       std::unordered_map<std::string_view, NodeIndex> params;
       for (NodeIndex n = 0; n < tp.patch.nodeCount(); ++n)
         if (tp.patch.node(n).kind == NodeKind::Param) params.emplace(tp.patch.nodeName(n), n);
-      for (const auto& [name, param] : cu.links)
-        if (const auto it = params.find(name); it != params.end())
-          if (const double x = place[it->second]; x >= least && std::isfinite(x)) cu.paramLatency.emplace_back(param, x);
+      for (const ProjectParamLink& l : opt_.paramLinks) {  // (cu.links without a shadow's: one lane, the heard track's place)
+        if (l.track >= g.tracks.size() || partition_.unitOf[l.track] != u || g.tracks[l.track].shadow) continue;
+        if (const auto it = params.find("t" + std::to_string(g.tracks[l.track].id) + "__" + l.param); it != params.end())
+          if (const double x = place[it->second]; x >= least && std::isfinite(x)) cu.paramLatency.emplace_back(l.projectParam, x);
+      }
     }
   }
   cu.idleAfterBlocks = idleAfterBlocks(opt.value(), opt_.maxBlockFrames, globalRampFrames(sr.schedule));

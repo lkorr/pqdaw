@@ -4,8 +4,11 @@
 // the lowering wires the cable.
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <map>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "pq/document/audio_in.h"
@@ -13,6 +16,8 @@
 #include "pq/document/edit_devices.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/lower.h"
+#include "pq/document/modules_reverb.h"
+#include "pq/document/plugin_devices.h"
 #include "pq/document/racks.h"
 #include "pq/document/serialize.h"
 #include "pq/document/store.h"
@@ -464,4 +469,152 @@ TEST_CASE("BR22.M Resampling on two tracks: both monitoring In is a loop and ref
   REQUIRE(findTrackPtr(*old.current(), two)->mixer.monitor == MonitorMode::In);
   CHECK(old.dispatch(RenameTrack{two, "still editable"}).ok());
   CHECK(old.dispatch(SetTrackMonitor{two, MonitorMode::Off}).ok());
+}
+
+// BR22.Q (Q?-BR22.M-a, options c + b): the second master costs nothing until a take is near, arming leaves what is heard
+// as it is, and what sounds outside the images is the shadow's own.
+TEST_CASE("BR22.Q Resampling: a shadow only while its track is armed (captured apart from it) or monitors In") {
+  Doc d;
+  d.set(AudioFrom::resampling());
+  auto lowered = [&](const LoweredProject* prev = nullptr, bool recording = true) {
+    LowerOptions lo;
+    lo.library = &library().library();
+    lo.devices = &library();
+    lo.slotOf = [](TrackId) { return 0u; };
+    lo.recording = recording;
+    auto r = lower(d.doc(), lo, prev);
+    REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
+    return std::move(*r);
+  };
+  const LoweredProject idle = lowered();
+  CHECK(idle.graph.tracks.size() == idle.ownTracks);
+  CHECK(idle.audioInTaps.empty());
+  CHECK(resampleShadows(d.doc()).empty());
+  for (const pq::graph::ProjectPort& t : idle.graph.taps) CHECK(t.port != "rec");
+
+  const auto key = conditionalSendsKey(d.doc());
+  d.edit(ops::armTrack(d.doc(), d.rec, true));
+  CHECK(conditionalSendsKey(d.doc()) != key);  // (the link compiles)
+  REQUIRE(resampleShadows(d.doc()).size() == 1);
+  CHECK(resampleShadows(d.doc())[0].by == d.rec);
+  CHECK(resampleShadows(d.doc())[0].route == std::vector<TrackId>{d.master()});
+  const LoweredProject armed = lowered(&idle);
+  // Every track that is heard: the same patch object, and the same wires between them (no unit compiles, no latency moves).
+  REQUIRE(armed.ownTracks == idle.ownTracks);
+  for (uint32_t i = 0; i < idle.ownTracks; ++i) CHECK(armed.patches[i] == idle.patches[i]);
+  size_t own = 0;
+  for (const pq::graph::ProjectWire& w : armed.graph.wires) {
+    own += w.to.track < armed.ownTracks ? 1u : 0u;
+    if (w.to.track < armed.ownTracks) CHECK(w.from.track < armed.ownTracks);
+  }
+  CHECK(own == idle.graph.wires.size());
+  REQUIRE(armed.graph.tracks.size() == armed.ownTracks + 2);  // the master again, the capture
+  const uint32_t shadow = armed.ownTracks, take = shadow + 1;
+  CHECK(armed.trackIds[shadow] == d.master());
+  CHECK(armed.trackIds[take] == d.rec);
+  CHECK(armed.graph.tracks[take].shadow);
+  CHECK(armed.graph.tracks[take].id != armed.graph.tracks[shadow].id);
+  REQUIRE(armed.audioInTaps.size() == 1);
+  CHECK(armed.audioInTaps[0].id == d.rec);
+  CHECK(armed.audioInTaps[0].track == take);
+  CHECK(armed.audioInTaps[0].source == shadow);
+  size_t taps = 0;
+  for (const pq::graph::ProjectPort& t : armed.graph.taps)
+    if (t.port == "rec") {
+      ++taps;
+      CHECK(t.track == take);
+    }
+  CHECK(taps == 1);
+  const LoweredProject again = lowered(&armed);
+  CHECK(again.patches[take] == armed.patches[take]);  // (no recompile of the capture either)
+
+  // An offline render takes no takes: armed, nothing extra; monitored, it is heard and has the shadow.
+  CHECK(lowered(nullptr, false).graph.tracks.size() == idle.ownTracks);
+  CHECK(resampleShadows(d.doc(), false).empty());
+  REQUIRE(d.store.dispatch(SetTrackMonitor{d.rec, MonitorMode::In}).ok());
+  const LoweredProject in = lowered(nullptr, false);
+  REQUIRE(in.graph.tracks.size() == in.ownTracks + 1);
+  REQUIRE(in.audioInTaps.size() == 1);
+  CHECK(in.trackIds[in.audioInTaps[0].track] == d.rec);
+  CHECK(in.audioInTaps[0].track < in.ownTracks);  // the recording track itself plays it and is what is captured
+  // Disarmed, unmonitored: as before.
+  REQUIRE(d.store.dispatch(SetTrackMonitor{d.rec, MonitorMode::Off}).ok());
+  d.edit(ops::armTrack(d.doc(), d.rec, false));
+  CHECK(lowered().graph.tracks.size() == idle.ownTracks);
+}
+
+TEST_CASE("BR22.Q Resampling: a plugin and a convolution on the master get slots of their own in the shadow; the master "
+          "keeps its patch") {
+  Doc d;
+  d.set(AudioFrom::resampling());
+  PluginRef ref;
+  ref.format = "vst3";
+  ref.uid = "test";
+  ref.name = "Test";
+  const auto e = ops::addPluginDevice(d.doc(), d.store.ids(), d.master(), ref, false, kAppend);
+  const DeviceId plugin = d.edit(e).devices.at(0);
+  IdSource local;
+  const DeviceId conv = d.edit(ops::pasteBlocks(d.doc(), d.store.ids(), d.master(), convolutionBlocks(local))).devices.at(0);
+  d.edit(ops::insertOnPath(d.doc(), d.store.ids(), conv, 1));
+
+  std::map<std::tuple<uint32_t, std::string, uint32_t>, uint32_t> slots;
+  std::vector<uint32_t> asked;  // plugin slots asked for the shadow
+  auto lowered = [&](const LoweredProject* prev = nullptr) {
+    LowerOptions lo;
+    lo.library = &library().library();
+    lo.devices = &library();
+    lo.slotOf = [](TrackId) { return 0u; };
+    lo.metaSlotOf = [&](DeviceId dev, std::string_view path, uint32_t index) {
+      return slots.try_emplace({dev.value, std::string(path), index}, static_cast<uint32_t>(slots.size()) + 1).first->second;
+    };
+    lo.pluginSlotOf = [&](DeviceId x) { return x == plugin ? 3u : kNoPluginSlot; };
+    lo.pluginLatencyOf = [](DeviceId) { return 64u; };
+    lo.shadowPluginSlotOf = [&](DeviceId x, TrackId by) {
+      CHECK(by == d.rec);
+      asked.push_back(x.value);
+      return 7u;
+    };
+    lo.shadowPluginLatencyOf = [](DeviceId, TrackId) { return 64u; };
+    auto r = lower(d.doc(), lo, prev);
+    REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
+    return std::move(*r);
+  };
+  const LoweredProject idle = lowered();
+  CHECK(asked.empty());
+  d.edit(ops::armTrack(d.doc(), d.rec, true));
+  const LoweredProject armed = lowered(&idle);
+  CHECK(asked == std::vector<uint32_t>{plugin.value});
+  uint32_t master = 0;
+  while (armed.trackIds[master] != d.master()) ++master;
+  const uint32_t shadow = armed.ownTracks;
+  CHECK(armed.patches[master] == idle.patches[master]);
+  REQUIRE(armed.patches[shadow] != armed.patches[master]);
+  // The same calls (ids: params, state keys and automation meet), each through a callee the library has.
+  const pq::graph::Patch &a = armed.patches[master]->patch, &b = armed.patches[shadow]->patch;
+  REQUIRE(a.nodeCount() == b.nodeCount());
+  size_t renamed = 0;
+  std::string text;
+  for (pq::graph::NodeIndex n = 0; n < a.nodeCount(); ++n) {
+    CHECK(a.node(n).id == b.node(n).id);
+    if (a.node(n).kind != pq::graph::NodeKind::Subcircuit) continue;
+    if (a.subcircuit(n).patch == b.subcircuit(n).patch) continue;
+    ++renamed;
+    const pq::graph::Patch* own = armed.userLibrary->find(b.subcircuit(n).patch);
+    REQUIRE(own != nullptr);
+    text += pq::graph::print(*own);
+  }
+  CHECK(renamed >= 2);  // the plugin, the convolution
+  CHECK(text.find("plugin") != std::string::npos);
+  // Every convolution slot of the master is listed once more, on a slot of its own with the same data.
+  size_t engines = 0, copies = 0;
+  for (const LoweredProject::MetaResource& r : armed.metaResources) {
+    if (!r.request.convolve) continue;
+    const bool listed = std::any_of(idle.metaResources.begin(), idle.metaResources.end(), [&](const auto& x) { return x.slot == r.slot; });
+    engines += listed ? 1u : 0u;
+    copies += listed ? 0u : 1u;
+    CHECK(std::count_if(armed.metaResources.begin(), armed.metaResources.end(), [&](const auto& x) { return x.slot == r.slot; }) == 1);
+  }
+  CHECK(engines >= 1);
+  CHECK(copies == engines);
+  CHECK(lowered(&armed).patches[shadow] == armed.patches[shadow]);  // stable: no recompile per edit
 }

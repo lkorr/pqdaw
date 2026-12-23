@@ -660,7 +660,7 @@ Project withoutPaintEqs(Project p, TrackId track) {
     feeds.emplace_back(eq, f);
     return f;
   };
-  auto wires = std::make_shared<WireList>();
+  WireVec wires;
   std::vector<Wire> mixer;
   const auto numbered = [&](const Wire& w) {
     if (w.toMixer()) return w.mixer == track && w.param.empty();
@@ -673,7 +673,7 @@ Project withoutPaintEqs(Project p, TrackId track) {
   };
   const auto keep = [&](Wire w) {
     if (numbered(w)) mixer.push_back(std::move(w));
-    else wires->push_back(std::move(w));
+    else wires.push_back(std::move(w));
   };
   for (const Wire& w : wiresOf(p)) {
     if (!w.toMixer() && !w.toRecordInput() && isGone(w.to)) continue;
@@ -698,9 +698,9 @@ Project withoutPaintEqs(Project p, TrackId track) {
     w.id = WireId{n++};
     w.tap.reset();
     w.route.clear();
-    wires->push_back(std::move(w));
+    wires.push_back(std::move(w));
   }
-  p.wires = wires->empty() ? nullptr : std::shared_ptr<const WireList>(std::move(wires));
+  p.wires = wires.empty() ? nullptr : std::make_shared<const WireList>(std::move(wires));
   if (gone.empty() && neutral.empty()) return p;
   auto next = std::make_shared<Track>(*t);
   for (DevicePtr& d : next->devices) {

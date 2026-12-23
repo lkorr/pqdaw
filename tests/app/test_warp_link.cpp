@@ -15,6 +15,8 @@
 #include <vector>
 
 #include "pq/app/project_link.h"
+#include "pq/core/denormal_guard.h"
+#include "pq/core/rt_scope.h"
 #include "pq/document/audio_sequence.h"
 #include "pq/document/edit_clips.h"
 #include "pq/document/edit_tracks.h"
@@ -213,4 +215,66 @@ TEST_CASE("warp link: Beats at transients analyses the sample on the loader (cac
     CHECK(best < 1e-5);
   }
   media::transientCache().clear();
+}
+
+// The tempo field dragged while a Complex clip plays, from the source's own tempo (120: read plainly) up 20 BPM and back:
+// each step publishes the clips and their map, and the clip sounds through all of them.
+TEST_CASE("warp link: a tempo drag while a Complex clip plays leaves it sounding at every step") {
+  Song song("pq_warp_link_tempo_drag");
+  const SampleRef s = song.sample("sine.wav", static_cast<int64_t>(kRate * 8.0), [](int64_t i) {
+    return static_cast<float>(0.5 * std::sin(2.0 * std::numbers::pi * 220.0 * static_cast<double>(i) / kRate));
+  });
+  const ClipRef c = song.clip(0, s);
+  song.apply(ops::setAudioClipWarp(*song.store.current(), std::span<const ClipRef>(&c, 1), AudioWarp::Complex, 120.0));
+  auto link = song.link();
+  const ListenerId sub = song.store.subscribe([&](const StoreEvent& e) { link->onDocumentChange(e); });
+  REQUIRE(link->waitForSamples(20.0));
+  link->play(0);
+  constexpr uint32_t kBlock = 64;
+  int64_t t = 0;
+  auto run = [&](uint32_t blocks) {
+    std::vector<float> out, l(kBlock), r(kBlock);
+    for (uint32_t b = 0; b < blocks; ++b) {
+      float* ch[2] = {l.data(), r.data()};
+      {
+        RtScope rt;
+        DenormalGuard dg;
+        link->engine().process(engine::AudioBlock{nullptr, 0, ch, 2, kBlock, t});
+      }
+      t += kBlock;
+      out.insert(out.end(), l.begin(), l.end());
+    }
+    return out;
+  };
+  auto rms = [](const std::vector<float>& x, size_t from, size_t n) {
+    double e = 0.0;
+    for (size_t i = from; i < from + n; ++i) e += static_cast<double>(x[i]) * x[i];
+    return std::sqrt(e / static_cast<double>(n));
+  };
+  const std::vector<float> before = run(750);  // 1 s
+  const double level = rms(before, 24000, 24000);
+  REQUIRE(level > 0.05);
+  CHECK(link->engine().timeline().clipPlayer().stats().stretchClaims == 0);
+  const uint64_t swaps = link->engine().timeline().stats().tempoSwaps;
+  std::vector<float> drag;
+  for (int k = 1; k <= 40; ++k) {
+    REQUIRE(song.store.dispatch(SetTempoMap{{TempoPoint{0, 120.0 + (k <= 20 ? k : 40 - k)}}}).ok());
+    const std::vector<float> part = run(12);  // 16 ms
+    drag.insert(drag.end(), part.begin(), part.end());
+  }
+  const std::vector<float> rest = run(300);
+  drag.insert(drag.end(), rest.begin(), rest.end());
+  song.store.unsubscribe(sub);
+  CHECK(link->lastError().empty());
+  const engine::ClipPlayerStats& st = link->engine().timeline().clipPlayer().stats();
+  CHECK(link->engine().timeline().stats().tempoSwaps == swaps + 40);
+  CHECK(st.stretchClaims == 1);
+  CHECK(st.stretchFallbacks == 0);
+  double quietest = 1e9, step = 0.0, own = 0.0;
+  for (size_t at = 0; at + 480 <= drag.size(); at += 480) quietest = std::min(quietest, rms(drag, at, 480));
+  for (size_t i = 1; i < drag.size(); ++i) step = std::max(step, std::abs(static_cast<double>(drag[i]) - drag[i - 1]));
+  for (size_t i = 24001; i < before.size(); ++i) own = std::max(own, std::abs(static_cast<double>(before[i]) - before[i - 1]));
+  MESSAGE("level ", level, ", quietest 10 ms of the drag ", quietest, "; largest step ", own, " -> ", step);
+  CHECK(quietest > 0.4 * level);
+  CHECK(step < 1.8 * own);  // (one 2 ms crossfade from the plain read, at whatever phase the two then have)
 }

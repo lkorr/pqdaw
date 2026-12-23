@@ -67,8 +67,8 @@ struct LfoRoles {
   // draw for both channels at Stereo Phase 0, the right one's moving toward its own as it rises (independent from 1/2 on,
   // and with Spin). Out stays the left channel; outR is read by the module that embeds it (Auto Pan, Auto Filter).
   // AQ.14: both are off at zero: with Stereo Phase and Spin at 0 outR is the left channel, and the right one's own circuit
-  // is not lowered. `apart` (a gate, port "out"): whether it is.
-  DeviceId stereoPhase, spin, waveR, outR, apart;
+  // is not lowered.
+  DeviceId stereoPhase, spin, waveR, outR;
   std::string outRPort;
 };
 // `stereoPhaseDefault`: a stereo LFO's Stereo Phase default (BR21.A: 0 in the sweep effects, Phaser-Flanger and Auto
@@ -88,9 +88,9 @@ BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o = {}, LfoRoles* ro
 //   "Filter" (low pass, 1 kHz, Q 0.707, 2 stages; its Type / Frequency / Q / Stages, its curve) → Dry/Wet (a smoothed
 //   gain_add). The cutoff moves by a bipolar Depth cable of depth kAutoFilterModTravel (≈ ±4 octaves of the Frequency
 //   knob's travel) from clip(LFO Amount · LFO + Env Amount · Env, −1, 1) PER CHANNEL (FX.1b: a stereo LFO module inside, L
-//   from its left channel, R from its right — Stereo Phase / Spin on the panel): the band filters the left channel, a
-//   second svf the right one, reading the band's Type, Stages, Q and Gain and its Frequency moved by R − L in the curve's
-//   terms ((f + 10) · 2001^(travel · (R − L)) − 10: where the knob would put it) — its own cost: one svf) and an
+//   from its left channel, R from its right — Stereo Phase / Spin on the panel): the one cable carries both and the
+//   band's Frequency is a stereo control (model.h kValueStereoSetting), so each channel's cutoff is where the knob would put
+//   it, clamped at the knob's ends, and the one band filters both) and an
 //   Envelope Follower module on In (its Attack / Release, its sidechain picker); LFO Amount (0 … 100 %) and Env Amount
 //   (−100 … 100 %) are off at zero — at 0 their path is not compiled. Panel (BR21.E, 240 wide): the band's curve, its types
 //   as icons and stages, Frequency, Q, Drive (and Gain), the LFO as a compact section (its shapes, drawing, Rate and LFO

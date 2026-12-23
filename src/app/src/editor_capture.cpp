@@ -24,6 +24,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -131,10 +132,18 @@ bool CaptureDevice::wgcSupported() noexcept {
   }
 }
 
+// BR22.R: what the FrameArrived handler touches, on a thread of the system's: shared with the handler, since taking the
+// handler off (or closing the pool) does not wait for a call already running. That call used to go on in the freed Impl.
+struct Arrivals {
+  std::function<void()> wake;  // set before the session starts, never changed
+  std::atomic<bool> pend{false};
+  std::atomic<uint64_t> count{0};
+};
+
 struct EditorCapture::Impl {
   CaptureDevice::Impl* dev = nullptr;
   HWND hwnd = nullptr;
-  std::function<void()> wake;
+  std::shared_ptr<Arrivals> in = std::make_shared<Arrivals>();
   bool print = false;
   // BR.S: the session's start on its own thread (it writes item / pool / session / poolSize, then `ready`; the UI
   // thread reads them only once ready)
@@ -148,8 +157,6 @@ struct EditorCapture::Impl {
   winrt::event_token arrivedToken{};
   winrt::Windows::Graphics::SizeInt32 poolSize{0, 0};
   wgc::Direct3D11CaptureFrame held{nullptr};  // taken but not yet copied (the mutex was busy, a texture was made)
-  std::atomic<bool> pend{false};
-  std::atomic<uint64_t> arrived{0};
   uint64_t taken = 0;
   double lastUs = 0.0;
   // GPU path: the shared texture
@@ -321,10 +328,10 @@ Result<std::unique_ptr<EditorCapture>> EditorCapture::start(CaptureDevice& dev, 
   Impl& m = *c->impl_;
   m.dev = &dev.impl();
   m.hwnd = static_cast<HWND>(hwnd);
-  m.wake = std::move(wake);
+  m.in->wake = std::move(wake);
   m.print = print;
   if (print) {
-    m.pend.store(true);
+    m.in->pend.store(true);
     m.ready.store(true, std::memory_order_release);
     return c;
   }
@@ -345,10 +352,10 @@ Result<std::unique_ptr<EditorCapture>> EditorCapture::start(CaptureDevice& dev, 
         s.poolSize = s.item.Size();
         s.pool = wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(s.dev->winrtDevice, wdx::DirectXPixelFormat::B8G8R8A8UIntNormalized, 2,
                                                                      s.poolSize);
-        s.arrivedToken = s.pool.FrameArrived([raw](const wgc::Direct3D11CaptureFramePool&, const winrt::Windows::Foundation::IInspectable&) {
-          raw->arrived.fetch_add(1, std::memory_order_relaxed);
-          raw->pend.store(true, std::memory_order_release);
-          if (raw->wake) raw->wake();
+        s.arrivedToken = s.pool.FrameArrived([in = s.in](const wgc::Direct3D11CaptureFramePool&, const winrt::Windows::Foundation::IInspectable&) {
+          in->count.fetch_add(1, std::memory_order_relaxed);
+          in->pend.store(true, std::memory_order_release);
+          if (in->wake) in->wake();
         });
         s.session = s.pool.CreateCaptureSession(s.item);
         s.session.IsCursorCaptureEnabled(false);
@@ -364,7 +371,7 @@ Result<std::unique_ptr<EditorCapture>> EditorCapture::start(CaptureDevice& dev, 
     } catch (...) {
       fail("Windows.Graphics.Capture", E_FAIL);
     }
-    if (s.wake) s.wake();
+    if (s.in->wake) s.in->wake();
   });
   return c;
 }
@@ -380,9 +387,9 @@ void EditorCapture::setOverlay(GlTap* tap) noexcept { impl_->tap = tap; }
 bool EditorCapture::pending() const noexcept {
   if (impl_->print) return true;
   if (!impl_->ready.load(std::memory_order_acquire)) return false;  // BR.S: the session is still starting
-  return impl_->pend.load(std::memory_order_acquire) || impl_->held || (impl_->tap && impl_->tap->pending());
+  return impl_->in->pend.load(std::memory_order_acquire) || impl_->held || (impl_->tap && impl_->tap->pending());
 }
-uint64_t EditorCapture::arrived() const noexcept { return impl_->arrived.load(std::memory_order_relaxed); }
+uint64_t EditorCapture::arrived() const noexcept { return impl_->in->count.load(std::memory_order_relaxed); }
 uint64_t EditorCapture::taken() const noexcept { return impl_->taken; }
 double EditorCapture::lastIntoMicros() const noexcept { return impl_->lastUs; }
 
@@ -438,7 +445,7 @@ bool EditorCapture::into(Path path, CapturedFrame& out) {
   }
   if (!m.ready.load(std::memory_order_acquire)) return done(false);  // BR.S: the session is still starting
   try {
-    m.pend.store(false, std::memory_order_release);
+    m.in->pend.store(false, std::memory_order_release);
     wgc::Direct3D11CaptureFrame frame{nullptr};
     while (wgc::Direct3D11CaptureFrame f = m.pool.TryGetNextFrame()) frame = f;
     if (frame) {
@@ -486,7 +493,7 @@ bool EditorCapture::into(Path path, CapturedFrame& out) {
       }
       // The renderer releases key 0 once its copy of the last frame ran: until then this frame waits (no wait here).
       if (m.mutex->AcquireSync(0, 0) != S_OK) {
-        m.pend.store(true, std::memory_order_release);
+        m.in->pend.store(true, std::memory_order_release);
         return done(false);
       }
       if (tex) {

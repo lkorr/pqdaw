@@ -168,11 +168,11 @@ struct Camera {
 class MathPlot final : public Element {
 public:
   explicit MathPlot(doc::PanelElement d) : Element(std::move(d)) {
-    // MX.17: the field is an equation, or a program's text (one that is no single expression: its H is solved over its
-    // lines, doc::mathPlotTransfer(MathScript) — always a response setup).
+    // MX.17: the field is an equation, or a program's text: plotted as one expression where it is one (its lines shared, not
+    // written out), else its H is solved over its lines (doc::mathPlotTransfer(MathScript) — always a response setup).
     if (std::optional<doc::MathScript> s = doc::parseMathScript(desc_.text("equation", ""))) {
-      if (s->single()) expr_ = std::move(s->lines[0].expr);
-      else script_ = std::move(s);
+      expr_ = doc::mathScriptFlatten(*s);
+      if (!expr_) script_ = std::move(s);
     }
     if (expr_) setup_ = doc::mathPlotSetup(*expr_);
     if (script_) setup_ = doc::mathPlotSetup(*script_);

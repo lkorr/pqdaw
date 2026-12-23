@@ -760,7 +760,7 @@ private:
     const dsp::Atom k = kernelMapping(P().node(m).atom).kernel;
     const bool cubic = k == dsp::Atom::DelayCubic || k == dsp::Atom::DelayFade;
     const float minD = k == dsp::Atom::DelayAllpass ? 1.5f : 1.0f;
-    const float maxD = static_cast<float>(maxDelayFramesOf(m));
+    const float maxD = static_cast<float>(maxDelayFramesOf(m, 0, false));
     uint32_t best = upper ? 1u : kMaxSubBlock;
     for (uint32_t ch = 0; ch < width_[m]; ++ch) {
       if (only != kNone && ch != only) continue;
@@ -1968,7 +1968,7 @@ private:
         init.lanes = lanes;
         if (m.kernel == dsp::Atom::DelayLinear || m.kernel == dsp::Atom::DelayCubic ||
             m.kernel == dsp::Atom::DelayAllpass || m.kernel == dsp::Atom::DelayWhole || m.kernel == dsp::Atom::DelayFade) {
-          init.maxDelayFrames = maxDelayFramesOf(n);
+          init.maxDelayFrames = maxDelayFramesOf(n, ch, m.kernel == dsp::Atom::DelayWhole);
           // A delay ring is at most dsp::kMaxDelayRingBytes (M1 review H3: a larger `max` overflowed the state
           // size and the kernel wrote out of bounds). Rejected here, never clamped silently.
           const uint32_t limit = dsp::maxDelayFramesLimit(lanes);
@@ -2070,7 +2070,11 @@ private:
   // [t, t] (pq/graph/value_range.h, after optimise() folded `sr`: the Math module's delay of n samples, n / sr seconds) —
   // gets a ring of exactly that time: ⌈t⌉ frames (t in samples once durations are lowered; else t · sr). Anything else
   // with max 0 keeps the minimum ring (the kernel clamps the read to it).
-  uint32_t maxDelayFramesOf(NodeIndex n) {
+  // BR22.I `perChannel` (delay_whole: a Matrix's stage delays): `channel`'s ring holds the longest time ITS time input can
+  // take, where that is known and below `max`: a Matrix's lanes take 1, 1/2, 1/3 … 1/17 of the Smear, and every line of
+  // a Reverb at 8x otherwise wrote its way through the ring of the longest (8 MB in 32 lines, out of the caches). The
+  // kernel's clamp to `max` never acted on such a time, so the output is the same bits.
+  uint32_t maxDelayFramesOf(NodeIndex n, uint32_t channel, bool perChannel) {
     double v = 0;
     Unit u = Unit::None;
     // T6.2: a `latency` node runs the delay line's kernel at time = frames (samples): its ring is ceil(frames); the
@@ -2095,6 +2099,20 @@ private:
     }
     const double frames = u == Unit::smp ? std::ceil(v) : std::ceil(v * opt_.sampleRate * factor_[n]);
     if (!(frames >= 0) || frames > static_cast<double>(1u << 30)) return kNone;
+    if (perChannel && ranges_) {
+      const ValueRange r = ranges_->input(n, 1, channel);
+      const double hi = r.lo < r.hi ? r.hi : std::numeric_limits<double>::infinity();  // (+inf: unknown, or one value)
+      const double longest = std::ceil(tp_->durationsInSamples ? hi : hi * opt_.sampleRate * factor_[n]);
+      if (longest < frames) {
+        // Only where the ring gets smaller (its frames are a power of two): the size is in the state's tag, and a line
+        // that keeps `max` keeps its contents when its range comes or goes (a lane or a cable on the Smear, its curve).
+        dsp::StateInit all, own;
+        all.lanes = own.lanes = 1;
+        all.maxDelayFrames = static_cast<uint32_t>(frames);
+        own.maxDelayFrames = static_cast<uint32_t>(std::max(longest, 1.0));
+        if (dsp::stateBytes(dsp::Atom::DelayWhole, own) < dsp::stateBytes(dsp::Atom::DelayWhole, all)) return own.maxDelayFrames;
+      }
+    }
     return static_cast<uint32_t>(frames);
   }
 
@@ -2783,10 +2801,11 @@ private:
       bool ok = true;
       for (uint32_t i = reg.firstOp; i < reg.firstOp + reg.numOps && ok; ++i) {
         const Op& op = s.ops[i];
-        ok = op.kind == OpKind::Kernel && op.state == kNone && op.resource == kNone;
+        ok = memoOp(op);
         for (const Operand& o : s.inputs(op)) {
           if (!ok) break;
           if (o.kind == Operand::Kind::Param || o.kind == Operand::Kind::Const) continue;
+          if (o.kind == Operand::Kind::External && memoExternal(s.externals[o.index])) continue;  // (in no mask: schedule.h)
           ok = o.kind == Operand::Kind::Buffer && vals_[o.index].def >= reg.firstOp && vals_[o.index].def < i;
         }
         for (const Operand& o : s.outputsOf(op)) ok = ok && o.kind == Operand::Kind::Buffer;
@@ -3628,6 +3647,17 @@ uint32_t Schedule::patternBuffers() const noexcept {
   uint32_t n = 0;
   for (const Buffer& b : buffers) n += b.cls == Buffer::Class::Pattern;
   return n;
+}
+
+bool memoOp(const Op& op) noexcept {
+  return op.kind == OpKind::Kernel && op.state == kNone &&
+         (op.resource == kNone || dsp::kernelInfo(op.kernel).resource == dsp::Resource::Curve);
+}
+
+bool memoExternal(const External& x) noexcept {
+  if (x.source != External::Source::Engine || x.poly != Poly::Global || x.rate == Rate::Audio) return false;
+  const std::string_view n = atomSignature(x.atom).name;
+  return n == "transport.bpm" || n == "transport.playing";
 }
 
 ScheduleResult scheduleDetailed(const TypedPatch& patch, const ScheduleOptions& options) {

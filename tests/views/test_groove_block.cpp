@@ -374,6 +374,53 @@ TEST_CASE("groove block: the mode slider and a ring drag step the MOS through it
   CHECK(u.section("Keys")->groove.bar.mos.rotation == 7);
 }
 
+TEST_CASE("groove block: a mode drag on the slider or the ring edits the song once per frame; the release keeps the last mode, Esc restores") {
+  Ui u;
+  u.addSection("Keys", doc::GrooveLayers{mos35(), doc::Groove{}});
+  groove::GrooveCircle& c = u.open("Keys");
+  auto& ms = u.widget<groove::ModeSlider>("Keys", "mode");
+  auto rotation = [&] { return u.section("Keys")->groove.bar.mos.rotation; };
+  size_t events = 0;
+  const doc::ListenerId sub = u.ctx.store().subscribe([&](const doc::StoreEvent&) { ++events; });
+  u.d.setHoldMoves(true);
+  const size_t h0 = u.history();
+  // The slider: the block's panel is a tree inside the canvas's widget, so the window's tree holds the move.
+  u.d.move(u.notch("Keys", ms, 0));
+  u.d.down(u.notch("Keys", ms, 0));
+  u.d.step();
+  events = 0;
+  for (int32_t m = 1; m <= 3; ++m) u.d.move(u.notch("Keys", ms, m));
+  CHECK(events == 0);
+  u.d.step();
+  CHECK(events == 1);
+  CHECK(rotation() == 3);
+  u.d.move(u.notch("Keys", ms, 5));
+  u.d.up(u.notch("Keys", ms, 5));  // no frame between
+  CHECK(rotation() == 5);
+  CHECK(u.history() == h0 + 1);
+  u.d.step();
+  // The ring: an eighth of a turn per mode.
+  constexpr double kPi = std::numbers::pi;
+  const auto at = [&](int k) { return u.onBlock("Keys", c.ringPoint(doc::GrooveLayer::Bar, kPi / 4.0 * k)); };
+  u.d.move(at(0));
+  u.d.down(at(0));
+  u.d.step();
+  events = 0;
+  for (int k = 1; k <= 2; ++k) u.d.move(at(k));
+  CHECK(events == 0);
+  u.d.step();
+  CHECK(events == 1);
+  CHECK(rotation() == 7);
+  u.d.move(at(1));
+  (void)u.d.press("Escape");
+  u.d.step();
+  u.d.up(at(1));
+  u.d.step();
+  CHECK(rotation() == 5);
+  CHECK(u.history() == h0 + 1);
+  u.ctx.store().unsubscribe(sub);
+}
+
 TEST_CASE("GC.1 groove block: the MOS tiles — one per family, labelled as it sounds; a click is one undo step") {
   Ui u;
   u.addSection("Keys", doc::GrooveLayers{mos35(), doc::Groove{}});

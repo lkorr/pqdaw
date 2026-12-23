@@ -278,6 +278,12 @@ struct WindowApp {
   static constexpr int64_t kPartialMaxPercent = 50;
 
   bool frameDue() const noexcept { return damage.needsFrame() || overlayAnimating; }
+  // A value drag's newest move waits for the next frame (ui::Widget::holdsMoves).
+  bool moveHeld() const noexcept { return ui && ui->moveHeld(); }
+  // Whether a frame drawn now would first wait for its refresh (OP.1; paceBeforeFrame).
+  FrameWait waitBeforeFrame() const noexcept {
+    return frameWait(now(), lastFrame, lastPass, pacer.available() ? pacer.period() : 0.0, displayPeriod);
+  }
   // The tree's damage → the frame's damage (both kept as disjoint whole-pixel rects).
   void takeUiDamage() {
     if (!ui || !ui->needsPaint()) return;
@@ -347,8 +353,9 @@ struct WindowApp {
     waitForPass();
   }
 
-  // Runs the tree's timers/frame requests/layout and turns its damage into a frame request.
-  void updateUi() {
+  // Runs the tree's timers/frame requests/layout and turns its damage into a frame request. The loop updates up to three
+  // times per frame; only the last update before it is drawn delivers a held move (the others: Keep).
+  void updateUi(HeldMove held = HeldMove::Deliver) {
     if (!ui) return;
     const Busy onStack(busy);
     const auto u0 = Clock::now();
@@ -357,7 +364,7 @@ struct WindowApp {
     if (w && h) ui->setViewport(w, h, scale);
     ui->setPresented(!window->minimized());  // AQ.9: (its displays let go meanwhile; restored, all of it is painted)
     alignReadouts();
-    ui->update(now());
+    ui->update(now(), held);
     applyCursor(ui->cursor());  // a layout or state change can move what is under a still pointer
     takeUiDamage();
     if (frameStats.on) frameStats.updateMs += std::chrono::duration<double, std::milli>(Clock::now() - u0).count();
@@ -822,7 +829,7 @@ void pump(WindowApp& app) {
 // due here, so such frames stay paced and coalesced. Returns whether it waited.
 bool paceIfAnotherFrameDue(WindowApp& app) {
   pump(app);
-  app.updateUi();
+  app.updateUi(HeldMove::Keep);  // a frame was just drawn: a drag's move waits for the next one's update
   if (app.quit) return false;
   if (!app.frameDue() && !(app.ui && app.ui->needsFrame())) {
     app.refreshPassForReadouts();  // OP.2
@@ -838,8 +845,7 @@ bool paceIfAnotherFrameDue(WindowApp& app) {
 // refresh period or more after the previous one (the first after an idle wait) is not held back. Returns whether it
 // waited.
 bool paceBeforeFrame(WindowApp& app) {
-  const FrameWait w = frameWait(app.now(), app.lastFrame, app.lastPass, app.pacer.available() ? app.pacer.period() : 0.0,
-                                app.displayPeriod);
+  const FrameWait w = app.waitBeforeFrame();
   if (w.kind == FrameWait::Kind::Pass) app.waitForPass();
   else if (w.kind == FrameWait::Kind::Sleep) app.pacer.sleep(w.seconds);
   app.lastFrame = frameTime(w, app.lastFrame, app.now(), app.displayPeriod);
@@ -891,10 +897,15 @@ int interactive(WindowApp& app) {
     if (app.quit) break;
     app.pollTheme();
     idleTurn = app.now();
-    app.updateUi();
-    if (app.frameDue() && !app.window->minimized()) {
+    // A frame that waits for its refresh first (paceBeforeFrame) takes a held move after the wait, not twice.
+    const bool minimized = app.window->minimized();
+    app.updateUi(!minimized && app.waitBeforeFrame().kind != FrameWait::Kind::None ? HeldMove::Keep : HeldMove::Deliver);
+    if ((app.frameDue() || app.moveHeld()) && !minimized) {
+      const bool waited = paceBeforeFrame(app);
+      if (waited && app.quit) break;
+      if (!waited && app.moveHeld()) app.updateUi();  // (its refresh came between the two looks at the clock)
+      if (!app.frameDue()) continue;                  // the move changed nothing that is shown
       idleTurn = -1.0;
-      if (paceBeforeFrame(app) && app.quit) break;
       if (!app.drawFrame()) {
         std::fprintf(stderr, "pqdaw: frame failed: %s\n", app.error.c_str());
         SDL_RemoveEventWatch(&WindowApp::liveResizeWatch, &app);

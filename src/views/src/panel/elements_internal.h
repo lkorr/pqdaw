@@ -76,6 +76,7 @@ public:
   using Element::Element;
   static constexpr size_t kSlots = 2;
   bool dragging() const noexcept override { return drag_ || depth_.active(); }
+  bool holdsMoves() const noexcept override { return drag_ || depth_.active(); }
   void cancelDrag(PanelTarget& t) override;
   void describe(const PanelTarget& t, std::string& title, std::string& body) const override;
   void endWheel(PanelTarget& t) override;

@@ -219,6 +219,21 @@ inline typename S::I levelFrac(typename S::I index, typename S::I frac) noexcept
   return S::addi(S::template slli<32 - L>(low), S::template srli<L>(frac));
 }
 
+// The same at a level known at run time (1 … 3), one shift count for every lane: the index and fraction at that level.
+struct LevelShift {
+  __m128i down, up;
+  explicit LevelShift(uint32_t level) noexcept
+      : down(_mm_cvtsi32_si128(static_cast<int>(level))), up(_mm_cvtsi32_si128(static_cast<int>(32 - level))) {}
+  void apply(__m256i& index, __m256i& frac) const noexcept {  // RT-safe
+    frac = _mm256_add_epi32(_mm256_sll_epi32(index, up), _mm256_srl_epi32(frac, down));
+    index = _mm256_sra_epi32(index, down);
+  }
+  void apply(__m128i& index, __m128i& frac) const noexcept {  // RT-safe
+    frac = _mm_add_epi32(_mm_sll_epi32(index, up), _mm_srl_epi32(frac, down));
+    index = _mm_sra_epi32(index, down);
+  }
+};
+
 // One entry the call reads and the lanes it serves.
 struct Group {
   const Entry* e;
@@ -399,15 +414,53 @@ struct SampleReadK {
     }
   }
 
+  // Does this call (a block-constant step, no reset, one speed) keep every playing lane clear of what the plain loop
+  // leaves out: the loop's seam taps and turns, the loop crossfade, the fades in / out? Then the plain loop's output is
+  // bit-identical, and the seam or a fade costs only the calls that touch it. Per lane: every index of the call, the one
+  // after its last frame included, lies in [lo, hi] (frames × step, rounded outwards by less than two frames).
+  template <class S, int kTap>
+  static bool clearOfEdges(const LaneConsts<S>& c, typename S::I index, typename S::F active, typename S::F back,
+                           typename S::I incHi, typename S::I incLo, uint32_t frames, bool gainOn) noexcept {  // RT-safe
+    using F = typename S::F;
+    using I = typename S::I;
+    if (frames > 1024) return false;  // (1024 × 2^20 frames, the largest step, + an index stays inside int32)
+    const I n = S::seti(static_cast<int32_t>(frames));
+    const I end = S::addi(S::addi(index, S::muli(n, incHi)),
+                          S::template srli<16>(S::muli(n, S::template srli<16>(incLo))));
+    const I lo = S::mini(index, end), hi = S::maxi(index, S::addi(end, S::seti(2)));
+    F touched = S::zero();
+    if constexpr (kTap != Taps::None) {
+      // Clear: all before the loop, all past it, or inside with the taps i − 1 … i + 2 and before the crossfade.
+      const I margin = S::maxi(S::truncToInt(c.fadeF), S::seti(2));
+      const I inside = S::andi(S::gti(lo, c.loopStart), S::gti(S::subi(c.loopEnd, margin), hi));
+      const F clear = S::bor(S::asF(inside), S::bor(S::asF(S::gti(c.loopStart, hi)), S::asF(S::gti(lo, c.lastIn))));
+      touched = S::andnot(clear, S::asF(c.loopOn));
+      if constexpr (kTap == Taps::PingPong) touched = S::bor(touched, back);  // (a backwards lane moves by −step)
+      else (void)back;
+    } else {
+      (void)back;
+    }
+    if (gainOn) {  // the gains are monotonic in the position: 1 at the call's nearest one, 1 in all of it
+      const F one = S::set(1.0f);
+      const F gi = S::mul(S::sub(S::toFloat(lo), c.startF), c.fiInv);
+      const F go = S::mul(S::sub(c.endF, S::add(S::toFloat(hi), one)), c.foInv);
+      touched = S::bor(touched, S::andnot(S::ge(gi, one), S::gt(c.fiInv, S::zero())));
+      touched = S::bor(touched, S::andnot(S::ge(go, one), S::gt(c.foInv, S::zero())));
+    }
+    return !S::any(S::band(active, touched));
+  }
+
   // DQ.1c: runSimple's plain loop (no loop taps, a block-constant rate, no reset, no tempo law) for ≤ kSparseLanes
   // playing lanes of eight. The idle lanes' frames are what the vector loop writes for them (silence, `playing` off,
   // the frozen position) — one vector store per output and frame —, then each playing lane runs alone over the block
   // with scalar taps (four neighbouring floats) and the same arithmetic as a vector lane (cubic4, the 32.32 step): the
   // output is bit-identical. A drum kit's pads run for every voice of the group while one or two voices play each pad.
   static constexpr uint32_t kSparseLanes = 3;
-  template <bool kStereo>
+  // kMip: the taps come from a decimated copy (dl, dr and lastIndex are the level's), the playhead stays in frames.
+  template <bool kStereo, bool kMip>
   static void runSparse(const KernelArgs& a, SampleReadState& st, const float* dl, const float* dr, S8::I index, S8::I frac,
-                        S8::F active, S8::I incHi, S8::I incLo, S8::I lastIndex, S8::I endEff, S8::F posMul) noexcept {  // RT-safe
+                        S8::F active, S8::I incHi, S8::I incLo, S8::I lastIndex, S8::I endEff, S8::F posMul,
+                        uint32_t level) noexcept {  // RT-safe
     using F = S8::F;
     constexpr uint32_t W = 8;
     float* outL = a.out[0];
@@ -445,14 +498,19 @@ struct SampleReadK {
       uint32_t f = 0;
       bool alive = true;
       for (; f < a.frames; ++f) {
-        const int32_t i = std::min(std::max(idx, 0), last);
+        const int32_t i = std::min(std::max(kMip ? idx >> level : idx, 0), last);
         const __m128 t = _mm_mul_ss(_mm_cvtepi32_ps(_mm_cvtsi32_si128(static_cast<int32_t>(fr >> 8))), k24);
+        __m128 tr = t;  // the fraction between the taps
+        if constexpr (kMip) {
+          const uint32_t fL = (static_cast<uint32_t>(idx) << (32 - level)) + (fr >> level);
+          tr = _mm_mul_ss(_mm_cvtepi32_ps(_mm_cvtsi32_si128(static_cast<int32_t>(fL >> 8))), k24);
+        }
         const float* pl = dl + i;
-        const __m128 yl = interp4<S1, kCubic>(_mm_set_ss(pl[-1]), _mm_set_ss(pl[0]), _mm_set_ss(pl[1]), _mm_set_ss(pl[2]), t);
+        const __m128 yl = interp4<S1, kCubic>(_mm_set_ss(pl[-1]), _mm_set_ss(pl[0]), _mm_set_ss(pl[1]), _mm_set_ss(pl[2]), tr);
         __m128 yr = yl;
         if constexpr (kStereo) {
           const float* pr = dr + i;
-          yr = interp4<S1, kCubic>(_mm_set_ss(pr[-1]), _mm_set_ss(pr[0]), _mm_set_ss(pr[1]), _mm_set_ss(pr[2]), t);
+          yr = interp4<S1, kCubic>(_mm_set_ss(pr[-1]), _mm_set_ss(pr[0]), _mm_set_ss(pr[1]), _mm_set_ss(pr[2]), tr);
         }
         const size_t o = static_cast<size_t>(f) * W + l;
         _mm_store_ss(outL + o, _mm_and_ps(on, yl));
@@ -481,12 +539,16 @@ struct SampleReadK {
     S8::store(st.active, S8::load(actA));
   }
 
-  template <class S, uint32_t SM, int kTap, bool kStereo>
-  static void runSimple(const KernelArgs& a, SampleReadState& st, const float* dl, const float* dr,
+  // kMip: level ≥ 1 (lv is that level's view; no loop taps there); else level 0.
+  template <class S, uint32_t SM, int kTap, bool kStereo, bool kMip = false>
+  static void runSimple(const KernelArgs& a, SampleReadState& st, const SampleLevelView& lv, uint32_t level,
                         const LaneConsts<S>& cc, uint32_t newGen, bool resetActive, TempoLaw<S>& tl) noexcept {  // RT-safe
     using F = typename S::F;
     using I = typename S::I;
     constexpr uint32_t W = S::kW;
+    static_assert(!kMip || kTap == Taps::None);
+    const float* const dl = lv.ch[0];
+    const float* const dr = kStereo ? lv.ch[1] : dl;
     const In<S, splBit(SM, 0)> rate(a.in[0]);
     const In<S, splBit(SM, 1)> reset(a.in[1]);
     float* outL = a.out[0];
@@ -495,7 +557,8 @@ struct SampleReadK {
     float* posOut = a.out[3];
     const I startHi = cc.startHi, startLo = cc.startLo, loopStart = cc.loopStart, loopEnd = cc.loopEnd;
     const I loopOn = cc.loopOn, loopLen = cc.loopLen, lastIn = cc.lastIn, endEff = cc.endEff, length = cc.length;
-    const I lastIndex = cc.lastIndex, pp = cc.pp;
+    const I lastIndex = kMip ? S::seti(lv.length - 1) : cc.lastIndex, pp = cc.pp;
+    const LevelShift shift(level);
     const F startValid = cc.startValid, posMul = cc.posMul;
     F scale = cc.scale;  // (SM.15: a lane's changes where its playhead crosses a marker, tl)
     const I zero = S::seti(0), one = S::seti(1), minusOne = S::seti(-1);
@@ -512,7 +575,7 @@ struct SampleReadK {
       // DQ.1c: few lanes playing (a rack's member runs for every voice of its group, while one or two of them play it:
       // a drum pad) — read those lanes alone, the rest written as the vector loop writes an idle lane. Same values.
       if (!resetActive && !tl.on && static_cast<uint32_t>(_mm_popcnt_u32(static_cast<unsigned>(_mm256_movemask_ps(active)))) <= kSparseLanes) {
-        runSparse<kStereo>(a, st, dl, dr, index, frac, active, incHi, incLo, lastIndex, endEff, posMul);
+        runSparse<kStereo, kMip>(a, st, dl, dr, index, frac, active, incHi, incLo, lastIndex, endEff, posMul, level);
         return;
       }
     }
@@ -524,14 +587,17 @@ struct SampleReadK {
         index = S::selecti(ri, startHi, index);
         frac = S::selecti(ri, startLo, frac);
         active = S::select(r, startValid, active);
-        if constexpr (kTap == Taps::PingPong) back = S::select(r, S::zero(), back);
+        back = S::select(r, S::zero(), back);  // (every mode: a sounding note switched to ping-pong goes forwards)
       }
-      const I i = S::mini(S::maxi(index, zero), lastIndex);
+      I iL = index, fL = frac;
+      if constexpr (kMip) shift.apply(iL, fL);
+      const I i = S::mini(S::maxi(iL, zero), lastIndex);
       const F fr = S::mul(S::toFloat(S::template srli<8>(frac)), S::set(k2pm24));
       F yl, yr;
       if constexpr (kTap == Taps::None) {
-        yl = sampleInterp<S, kCubic>(dl, i, fr);
-        yr = kStereo ? sampleInterp<S, kCubic>(dr, i, fr) : yl;
+        const F tr = kMip ? S::mul(S::toFloat(S::template srli<8>(fL)), S::set(k2pm24)) : fr;
+        yl = sampleInterp<S, kCubic>(dl, i, tr);
+        yr = kStereo ? sampleInterp<S, kCubic>(dr, i, tr) : yl;
       } else {
         const I inLoop = S::andi(loopOn, S::andi(S::gti(i, S::subi(loopStart, one)), S::gti(loopEnd, i)));
         const LoopTaps<S> lt{inLoop, kTap == Taps::PingPong ? pp : zero, loopStart, lastIn, loopLen, length};
@@ -698,13 +764,34 @@ struct SampleReadK {
     const bool resetActive = splBit(SM, 1) ? S::any(reset.at(0)) : blockAny(a.in[1], a.frames * W);
     bool stereo = false;
     for (uint32_t g = 0; g < nGroups; ++g) stereo = stereo || groups[g].e->channels > 1;
+    // A call in which no playing lane reaches the loop's seam or a fade is a plain read, at any level: the plain loop,
+    // and with it the sparse lanes. (One Spl instantiation: without a reset the two reset layouts are the same.)
+    if constexpr (splBit(SM, 0)) {
+      const uint32_t level = groups[0].level;
+      if (nGroups == 1 && !resetActive && !tl.on && (kTap != Taps::None || gainOn || level != 0)) {
+        I hi, lo;
+        toFixed<S>(S::mul(rate.at(0), cur.scale), hi, lo);
+        if (clearOfEdges<S, kTap>(cur, S::loadi(st.index), active, S::load(st.back), hi, lo, a.frames, gainOn)) {
+          S::store(st.active, active);
+          const SampleLevelView& lv = newest->level[level];
+          if (level == 0) {
+            if (stereo) runSimple<S, 3u, Taps::None, true>(a, st, lv, 0, cur, newGen, false, tl);
+            else runSimple<S, 3u, Taps::None, false>(a, st, lv, 0, cur, newGen, false, tl);
+          } else {
+            if (stereo) runSimple<S, 3u, Taps::None, true, true>(a, st, lv, level, cur, newGen, false, tl);
+            else runSimple<S, 3u, Taps::None, false, true>(a, st, lv, level, cur, newGen, false, tl);
+          }
+          return;
+        }
+      }
+    }
     // The common case — every lane on one entry, read at the sample itself, no loop fade, no fades in / out — runs a
     // loop with every constant in registers (the general loop below costs ≈ 2× it: QUESTIONS Q?-SM.2-a, bench).
     if (nGroups == 1 && groups[0].level == 0 && !gainOn && !fadeOn) {
       S::store(st.active, active);
       const SampleLevelView& lv = newest->level[0];
-      if (stereo) runSimple<S, SM, kTap, true>(a, st, lv.ch[0], lv.ch[1], cur, newGen, resetActive, tl);
-      else runSimple<S, SM, kTap, false>(a, st, lv.ch[0], lv.ch[0], cur, newGen, resetActive, tl);
+      if (stereo) runSimple<S, SM, kTap, true>(a, st, lv, 0, cur, newGen, resetActive, tl);
+      else runSimple<S, SM, kTap, false>(a, st, lv, 0, cur, newGen, resetActive, tl);
       return;
     }
 

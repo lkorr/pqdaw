@@ -1963,6 +1963,12 @@ private:
   mutable std::string session_;                                   // TB.4: its name (made when first asked for; UI thread)
   bool insideUnsaved(const std::filesystem::path& p) const;       // lexically inside unsavedRoot()
   void syncRecordInputs(const doc::Project& p, bool force);       // UI thread
+  // BR22.Q, UI thread: a take from Resampling starts: the second master it records (made when its track was armed) is
+  // playing when this returns, with its plugins and impulse responses. At once when it already is.
+  void readyResampling();
+  // BR22.Q, UI thread: the tracks on Resampling the running take records (none: it ended): they keep the second master
+  // until then, also when disarmed meanwhile. Compiles when one of them no longer needs it.
+  void holdResampling(std::vector<doc::TrackId> takes);
   std::vector<std::vector<engine::UnitInput>> unitInputs(const doc::LoweredProject& lp) const;  // compile path (compileMutex_)
   bool drainReports();     // UI thread: the engine's transport reports into report_ (true: a new one)
   void pollRecording();    // UI thread (playhead())
@@ -2009,6 +2015,7 @@ private:
     };
     std::vector<Held> held;
   } overlayNotes_;
+  std::vector<doc::TrackId> resampleTakes_;  // BR22.Q (holdResampling); mutex_, written on the UI thread
 };
 
 }  // namespace pq::app

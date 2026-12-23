@@ -9,6 +9,7 @@
 #include <complex>
 #include <limits>
 #include <cstdio>
+#include <cstring>
 #include <numbers>
 #include <random>
 #include <string>
@@ -523,6 +524,67 @@ TEST_CASE("frame table builder: buildInto allocates nothing once sized; readers 
           readFrameTableL1(t.view(), st, phase.data(), pos.data(), true, 61, out.data());
           readFrameTableL8(t.view(), st, phase.data(), pos.data(), false, 64, out.data());
         }) == 0);
+}
+
+TEST_CASE("frame table builder (BR24): a bake's group of one to four frames computes no empty frames, bit for bit the same table") {
+  std::vector<ftfix::Cycle> cycles;
+  for (const BasicCycle c : {BasicCycle::Saw, BasicCycle::Square, BasicCycle::Triangle}) cycles.push_back(ftfix::basic(c));
+  std::vector<FrameBake> bakes(6);
+  bakes[0].fold = 0.2f;  // the value stage alone ("direct")
+  bakes[1].fold = 0.7f, bakes[1].drive = 0.4f, bakes[1].bias = -0.3f;
+  bakes[2].warp = 0.4f;  // read at M points
+  bakes[3].sync = 0.37f, bakes[3].fold = 0.3f;
+  bakes[4].pd = -0.5f, bakes[4].drive = 0.5f;
+  bakes[5].warp = -0.6f, bakes[5].warpMode = WarpMode::PulseWidth;
+  // Transform pairs of the last group, of R: all for five frames or more, half for three or four, a quarter for one or two.
+  struct Case {
+    uint32_t frames, quarters;
+  };
+  for (size_t i = 0; i < bakes.size(); ++i)
+    for (const Case c : {Case{1, 1}, Case{2, 1}, Case{3, 2}, Case{4, 2}, Case{5, 4}, Case{8, 4}, Case{9, 5}, Case{12, 6}}) {
+      // Every count on both paths (0: direct, 2: read at M points), one of each width for the other bakes (time).
+      if (i != 0 && i != 2 && c.frames != 1 && c.frames != 3) continue;
+      CAPTURE(i);
+      CAPTURE(c.frames);
+      const std::vector<ftfix::Cycle> keys(cycles.begin(), cycles.begin() + (c.frames == 1 ? 1 : 3));
+      ftfix::SpecHolder s(keys, 48000, c.frames);
+      s.spec.bake = bakes[i];
+      s.spec.antiderivative = c.frames <= 4 && (i == 0 || i == 2);
+      const uint32_t resolution = frameBakeResolution(s.spec);
+      FrameTableBuilder narrow, wide;
+      wide.bakeWideOnly(true);
+      FrameTable a = buildOrFail(narrow, s.spec), b = buildOrFail(wide, s.spec);
+      CHECK(narrow.bakeTransforms() == 2 * resolution / 4 * c.quarters);
+      CHECK(wide.bakeTransforms() == 2 * resolution * ((c.frames + 7) / 8));
+      size_t different = 0;
+      for (uint32_t d = 0; d < c.frames; ++d) {
+        const auto x = narrow.frameSpectrum(d), y = wide.frameSpectrum(d);
+        different += std::memcmp(x.data(), y.data(), x.size_bytes()) != 0;
+        for (uint32_t j = 0; j < a.layout().levels; ++j) {
+          const size_t bytes = a.layout().length[j] * sizeof(float);
+          different += std::memcmp(a.mutableRow(d, j), b.mutableRow(d, j), bytes) != 0;
+          if (s.spec.antiderivative) different += std::memcmp(a.mutableAdRow(d, j), b.mutableAdRow(d, j), bytes) != 0;
+        }
+      }
+      CHECK(different == 0);
+    }
+}
+
+TEST_CASE("frame table builder (BR24): a swept table's last frames keep their own bake values in a narrow group") {
+  for (const uint32_t frames : {3u, 10u, 12u}) {
+    CAPTURE(frames);
+    ftfix::SpecHolder s({ftfix::basic(BasicCycle::Saw)}, 48000, frames);
+    s.spec.sweep.control = SweepControl::Fold;
+    s.spec.sweep.position = 0.0f;
+    REQUIRE(s.spec.sweep.active());
+    FrameTableBuilder narrow, wide;
+    wide.bakeWideOnly(true);
+    (void)buildOrFail(narrow, s.spec);
+    (void)buildOrFail(wide, s.spec);
+    CHECK(narrow.bakeTransforms() < wide.bakeTransforms());
+    for (uint32_t d = 0; d < frames; ++d)
+      CHECK(std::memcmp(narrow.frameSpectrum(d).data(), wide.frameSpectrum(d).data(), narrow.frameSpectrum(d).size_bytes()) == 0);
+  }
 }
 
 TEST_CASE("frame table builder: buildFramesInto rebuilds only the frames listed over a clone (TMM.16 focused previews)") {

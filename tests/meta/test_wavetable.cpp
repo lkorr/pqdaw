@@ -20,6 +20,7 @@
 #include "pq/meta/table_builder.h"
 #include "pq/meta/wavetable.h"
 #include "pq/dsp/tables.h"
+#include "pq/dsp/wave_live.h"
 #include "pq/dsp/wave_warp.h"
 #include "pq/pqc/pqc.h"
 
@@ -282,6 +283,29 @@ TEST_CASE("wavetable: expansion — x unwired is phase 0 (no implicit note); ref
     CHECK(ms->key != m->key);
     CHECK(wavetableLiveControls(shape, mod) == wavetableLiveControls({}, mod));
     CHECK(wavetableLiveControls(shape, mod) != 0);
+  }
+  // WV.1: the kernel may skip region frames (wave_live.h "Stride") at an automatic factor in Phase mode only: a chosen
+  // factor and Shape mode run every frame.
+  {
+    std::vector<uint8_t> mod(t.params.size(), 0);
+    mod[kWtWarp] = 1;
+    c.modulated = mod;
+    auto modeConst = [&](const std::vector<double>& settings) {
+      c.settings = settings;
+      auto m = expand(t, c, "wt");
+      REQUIRE(m.ok());
+      const graph::Patch& p = m->patch;
+      for (const graph::Wire& w : p.wires())
+        if (p.node(w.to.node).kind == graph::NodeKind::Atom && p.node(w.to.node).atom == graph::atomId("wavetable_live") &&
+            p.inputName(w.to.node, w.to.port) == "mode") {
+          REQUIRE(p.node(w.from.node).kind == graph::NodeKind::Const);
+          return p.constant(w.from.node).value();
+        }
+      return -1.0;
+    };
+    CHECK(modeConst({0.0, 2.0, 0.0}) == 2.0 + dsp::kLiveAutomatic);
+    CHECK(modeConst({0.0, 2.0, 4.0}) == 2.0);
+    CHECK(modeConst({1.0, 2.0, 0.0}) == 2.0);
   }
   // The os setting picks the factor (1 … 4 = ×2 … ×16).
   {

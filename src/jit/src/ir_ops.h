@@ -2,7 +2,8 @@
 
 // IR building blocks with the exact semantics of pq_dsp's lane-width abstraction (src/dsp/src/simd.h) and of
 // pq/core/fast_math.h's ops structs (T1b.1). One `Vx` emits either scalar code (W = 1: float / i32, the kernels'
-// S1 path) or 8-wide vector code (W = 8: <8 x float> / <8 x i32>, the S8 path). Every primitive maps to the
+// S1 path) or 8-wide vector code (W = 8: <8 x float> / <8 x i32>, the S8 path); 16 is a voice pair, 4 and 32 a time
+// slice of 4 frames of one lane / of 8 (codegen.cpp "Loop slices"). Every primitive maps to the
 // same x86 operation the kernels use, so generated code is bit-identical to the kernels except where fast-math
 // contraction is allowed (CompileOptions::contract):
 //   min/max          (a < b ? a : b) / (a > b ? a : b): minps/maxps, the second operand on NaN
@@ -169,6 +170,12 @@ public:
       return concat16(part(0), part(8));
     }
     llvm::Function* cvt = llvm::Intrinsic::getOrInsertDeclaration(m, llvm::Intrinsic::x86_avx_cvt_pd2dq_256);
+    if (w_ == 4) return b_.CreateCall(cvt, {p});
+    if (w_ == 32) {
+      V q[8];
+      for (unsigned k = 0; k < 8; ++k) q[k] = b_.CreateCall(cvt, {part(p, 4 * k, 4)});
+      return join(q, 8);
+    }
     if (w_ == 16) {
       llvm::Value* q[4];
       for (int k = 0; k < 4; ++k) q[k] = b_.CreateCall(cvt, {b_.CreateShuffleVector(p, {4 * k, 4 * k + 1, 4 * k + 2, 4 * k + 3})});
@@ -178,6 +185,27 @@ public:
     llvm::Value* lo = b_.CreateCall(cvt, {b_.CreateShuffleVector(p, {0, 1, 2, 3})});
     llvm::Value* hi = b_.CreateCall(cvt, {b_.CreateShuffleVector(p, {4, 5, 6, 7})});
     return b_.CreateShuffleVector(lo, hi, {0, 1, 2, 3, 4, 5, 6, 7});
+  }
+
+  // ---- parts of a value ----
+  V part(V x, unsigned base, unsigned n) {  // elements [base, base + n) (n = 1: the element)
+    if (n == 1) return x->getType()->isVectorTy() ? b_.CreateExtractElement(x, uint64_t{base}) : x;
+    llvm::SmallVector<int, 32> idx;
+    for (unsigned k = 0; k < n; ++k) idx.push_back(static_cast<int>(base + k));
+    return b_.CreateShuffleVector(x, idx);
+  }
+  V join(const V* x, unsigned count) {  // `count` (a power of two) equal parts side by side
+    if (count == 1) return x[0];
+    if (!x[0]->getType()->isVectorTy()) {
+      V r = llvm::PoisonValue::get(llvm::FixedVectorType::get(x[0]->getType(), count));
+      for (unsigned k = 0; k < count; ++k) r = b_.CreateInsertElement(r, x[k], uint64_t{k});
+      return r;
+    }
+    V lo = join(x, count / 2), hi = join(x + count / 2, count / 2);
+    const unsigned n = llvm::cast<llvm::FixedVectorType>(lo->getType())->getNumElements();
+    llvm::SmallVector<int, 32> idx;
+    for (unsigned k = 0; k < 2 * n; ++k) idx.push_back(static_cast<int>(k));
+    return b_.CreateShuffleVector(lo, hi, idx);
   }
 
 private:
@@ -206,12 +234,21 @@ private:
                                m, trunc ? llvm::Intrinsic::x86_sse_cvttss2si : llvm::Intrinsic::x86_sse_cvtss2si),
                            {v});
     }
+    if (w_ == 4)
+      return b_.CreateCall(llvm::Intrinsic::getOrInsertDeclaration(
+                               m, trunc ? llvm::Intrinsic::x86_sse2_cvttps2dq : llvm::Intrinsic::x86_sse2_cvtps2dq),
+                           {f});
     if (w_ == 16 && zmm())
       return b_.CreateCall(llvm::Intrinsic::getOrInsertDeclaration(
                                m, trunc ? llvm::Intrinsic::x86_avx512_mask_cvttps2dq_512 : llvm::Intrinsic::x86_avx512_mask_cvtps2dq_512),
                            {f, llvm::Constant::getNullValue(iT_), b_.getInt16(0xFFFF), b_.getInt32(4)});
     llvm::Function* c256 = llvm::Intrinsic::getOrInsertDeclaration(
         m, trunc ? llvm::Intrinsic::x86_avx_cvtt_ps2dq_256 : llvm::Intrinsic::x86_avx_cvt_ps2dq_256);
+    if (w_ == 32) {
+      V q[4];
+      for (unsigned k = 0; k < 4; ++k) q[k] = b_.CreateCall(c256, {part(f, 8 * k, 8)});
+      return join(q, 4);
+    }
     if (w_ == 16) return concat16(b_.CreateCall(c256, {halfOf(f, 0)}), b_.CreateCall(c256, {halfOf(f, 1)}));
     return b_.CreateCall(c256, {f});
   }

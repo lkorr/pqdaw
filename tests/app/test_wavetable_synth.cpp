@@ -3,7 +3,8 @@
 //   spawn    spawned on a MIDI track with an empty path (ops::pasteBlocksAtNotes, what the browser and the node menu
 //            do), it takes the notes: the track's path is the synth group
 //   render   a three-note chord plays through it: non-silent while the notes sound, interpreter == JIT bit for bit, with
-//            both LFOs driving (LFO 2's vibrato depth raised off its default 0)
+//            both LFOs driving (their Depths raised off their default 0)
+//   at rest  modules-at-rest-6: an LFO at Depth 0 is not compiled; its Depth raised brings it in
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -13,6 +14,7 @@
 #include <vector>
 
 #include "../golden/golden_audio.h"
+#include "dynamics_fixture.h"
 #include "playback_fixture.h"
 #include "pq/app/project_link.h"
 #include "pq/core/denormal_guard.h"
@@ -92,13 +94,35 @@ TEST_CASE("GU.8 Wavetable Synth: spawned at a MIDI track's notes, a chord plays 
   CHECK(path.complete);
   CHECK(isGroupDevice(*path.blocks[0]));
   CHECK(path.blocks[0]->hasPanel());
-  // LFO 2's vibrato on (its Depth, a value block of the synth, to 15 cents of its 0 … 1200).
-  DeviceId vibrato;
+  // The synth's two Depths: LFO 1's of the wavetable position (0 … 1), LFO 2's vibrato (0 … 1200 cents). Both start at 0,
+  // and neither LFO is compiled then.
+  DeviceId vibrato, sweep;
   forEachDevice(*s.current(), [&](const Device& d, const Track&) {
-    if (d.group == synth && d.name == "Depth" && d.curve(kValueParam) != nullptr && d.curve(kValueParam)->max == 1200.0) vibrato = d.id;
+    if (d.group == synth && d.name == "Depth" && d.curve(kValueParam) != nullptr)
+      (d.curve(kValueParam)->max == 1200.0 ? vibrato : sweep) = d.id;
   });
   REQUIRE(vibrato.valid());
+  REQUIRE(sweep.valid());
+  const auto phasors = [&] { return dynamics_fixture::atomsOf(s.current())["phasor"]; };
+  const int alone = phasors();
+  CHECK(alone > 0);
+  // (Only where the Depth is all that input of the product hears: with a second cable there the product is compiled.)
+  {
+    DeviceId product;
+    for (const Wire& w : wiresOf(*s.current()))
+      if (w.from == sweep) product = w.to;
+    REQUIRE(product.valid());
+    run(s, ops::connectWire(*s.current(), s.ids(), vibrato, std::string(kValueOutput), product, "b"));
+    CHECK(phasors() > alone);
+    REQUIRE(s.undo());
+    CHECK(phasors() == alone);
+  }
+  run(s, ops::setDeviceParam(*s.current(), sweep, std::string(kValueParam), 0.25));
+  const int swept = phasors();
+  CHECK(swept > alone);
+  // LFO 2's vibrato at 15 cents.
   run(s, ops::setDeviceParam(*s.current(), vibrato, std::string(kValueParam), 15.0 / 1200.0));
+  CHECK(phasors() > swept);
   // A chord (degrees 0, 4, 7 of the default 12-EDO), half a second.
   {
     IdSource& ids = s.ids();

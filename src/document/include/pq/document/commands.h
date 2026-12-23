@@ -424,6 +424,9 @@ std::string_view label(const Command& c) noexcept;
 // (merged into whatever it already holds; normalized). FZ.1: a command that edits a frozen track's frozen content
 // (model.h "Frozen tracks") fails with kFrozenRefusal (ErrorCode::InvalidArgument), the whole command.
 Result<Snapshot> apply(const Snapshot& s, const Command& c, ChangeSet& changes);
+// How often this thread ran what follows a structural command (its lanes, panels, chain links … looked over): one per
+// apply(), and what an edit builder's scratch steps cost. Tests count it (document-12); nothing else reads it.
+uint64_t followUpPasses() noexcept;
 
 // FZ.1 (docs/plans/RB.md D4): the one rule apply() runs after every command that changed something — the first track
 // (forEachTrack order) frozen in both `before` and `after` whose frozen content differs (sameFrozenContent, after

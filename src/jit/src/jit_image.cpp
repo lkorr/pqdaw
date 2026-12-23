@@ -23,8 +23,8 @@ JitImage::~JitImage() = default;
 void JitImage::process(e::ProcessContext& ctx) noexcept {  // RT-safe
   if (!host_.begin(ctx)) return;
   float* buf = host_.buf();
-  // The memo regions' flag (Q126): this block's (clamped) params bit for bit the previous block's, as the host's
-  // param pass found (no second pass over the params).
+  // The memo regions' flag (Q126): this block's (clamped) params, curves and tempo bit for bit the previous block's, as
+  // the host found (no second pass over the params).
   *reinterpret_cast<uint32_t*>(buf + layout_.memoOff) = host_.paramsChanged() ? 0u : 1u;
   // TX.vca-knob2: which params changed (graph::Schedule::memoMask): a memo region runs only its ops that read them.
   *reinterpret_cast<uint64_t*>(buf + layout_.memoOff + 2) = host_.paramsChangedMask();

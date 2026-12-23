@@ -115,6 +115,7 @@ Widget* TestDriver::widgetAt(Vec2 p) noexcept {
 void TestDriver::dispatch(const PointerEvent& e, bool& handled) {
   tree_.layoutNow();
   handled = tree_.dispatchPointer(e);
+  if (!holdMoves_) tree_.deliverHeldMove();
   tree_.layoutNow();
 }
 

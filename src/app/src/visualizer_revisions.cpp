@@ -14,12 +14,11 @@ namespace {
 // VS.4: a MIDI or audio track's local document without the main links from its own source and blocks into its mixer: they
 // are in its freeze document, where the EQs can be taken out of them.
 doc::Project withoutOwnLinks(doc::Project q, const doc::Track& t) {
-  auto wires = std::make_shared<doc::WireList>(doc::wiresOf(q).begin(), doc::wiresOf(q).end());
-  std::erase_if(*wires, [&](const doc::Wire& w) {
+  doc::WireList wires = doc::wiresOf(q).without([&](const doc::Wire& w) {
     if (!w.toMixer() || !w.param.empty()) return false;
     return w.fromNoteSource() ? w.noteSource == t.id && w.port.empty() : std::any_of(t.devices.begin(), t.devices.end(), [&](const doc::DevicePtr& d) { return d->id == w.from; });
   });
-  q.wires = wires->empty() ? nullptr : std::shared_ptr<const doc::WireList>(std::move(wires));
+  q.wires = wires.empty() ? nullptr : std::make_shared<const doc::WireList>(std::move(wires));
   return q;
 }
 // A group's or return's local document (localDocument) as if it had no EQ that is exact: without a block it holds less.
@@ -83,14 +82,14 @@ doc::Project localDocument(const doc::Project& p, const doc::Track& t, bool acti
       n->lanes.push_back(l);
   }
   doc::Project q;
-  auto wires = std::make_shared<doc::WireList>();
+  doc::WireVec wires;
   for (const doc::Wire* w : into) {
     if (!whole && !w->toMixer()) continue;
-    wires->push_back(*w);
-    wires->back().tap.reset();  // view only
-    wires->back().route.clear();
+    wires.push_back(*w);
+    wires.back().tap.reset();  // view only
+    wires.back().route.clear();
   }
-  if (!wires->empty()) q.wires = std::move(wires);
+  if (!wires.empty()) q.wires = std::make_shared<const doc::WireList>(std::move(wires));
   if (whole) {
     q.timeline = p.timeline;  // synced blocks
     q.loopOversample = p.loopOversample;
@@ -126,7 +125,7 @@ std::vector<uint32_t> RevisionTracker::changed(const doc::Snapshot& s, std::span
   };
   std::vector<Edge> edges;
   std::unordered_map<uint32_t, std::vector<const doc::Wire*>> into;
-  std::unordered_map<uint32_t, doc::WireList> heard;  // Node::heard
+  std::unordered_map<uint32_t, doc::WireVec> heard;  // Node::heard
   auto deviceTrack = [&](doc::DeviceId d) {
     const auto& m = ix.owner();
     const auto it = m.find(d.value);

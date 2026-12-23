@@ -415,16 +415,25 @@ TEST_CASE("RT.3 circuit: a cable dragged from a mixer's out or a block's output 
   CHECK(u.history() == h0 + 2);
   CHECK(audio_from::sourceLabel(u.ctx, u.from(u.vox)) == "Drums | " + title);
   CHECK(checkAgainstGraph(v.patch(), *u.ctx.doc(), *v.lowered()) == "");  // RT.2: the source's m<wire> route
-  // RT.2: Resampling (the master's shadow; drawn from the master's mixer).
-  REQUIRE(audio_from::set(u.ctx, u.vox, doc::AudioFrom::resampling()));
-  u.d.tree().layoutNow();
-  u.d.step();
-  {
+  // RT.2: Resampling (the master's shadow; drawn from the master's mixer). BR22.Q: the shadow is made only while the
+  // track is armed or monitors In (this checked it on the cable alone); the view agrees with the graph in every case.
+  // (The view lowers again on a structural edit, not on an arm or monitor switch: the cable is put on after it.)
+  auto resampled = [&](bool arm, doc::MonitorMode monitor, size_t extra) {
+    CAPTURE(extra);
+    REQUIRE(audio_from::set(u.ctx, u.vox, doc::AudioFrom::none()));
+    REQUIRE(u.ctx.store().dispatch(doc::SetTrackArm{u.vox, arm}).ok());
+    REQUIRE(u.ctx.store().dispatch(doc::SetTrackMonitor{u.vox, monitor}).ok());
+    REQUIRE(audio_from::set(u.ctx, u.vox, doc::AudioFrom::resampling()));
+    u.d.tree().layoutNow();
+    u.d.step();
     ProjectPatchView& vr = u.patch();
     REQUIRE(vr.lowered() != nullptr);
-    CHECK(vr.lowered()->ownTracks < vr.lowered()->graph.tracks.size());
+    CHECK(vr.lowered()->graph.tracks.size() == vr.lowered()->ownTracks + extra);
     CHECK(checkAgainstGraph(vr.patch(), *u.ctx.doc(), *vr.lowered()) == "");
-  }
+  };
+  resampled(true, doc::MonitorMode::Auto, 2);  // the master again, and the capture
+  resampled(true, doc::MonitorMode::In, 1);    // the track itself reads it
+  resampled(false, doc::MonitorMode::Auto, 0);
   REQUIRE(audio_from::set(u.ctx, u.vox, doc::AudioFrom::output(doc::Wire{.from = u.tanh})));
   u.d.tree().layoutNow();
   u.d.step();

@@ -203,8 +203,11 @@ struct RackInfo {
 std::vector<RackInfo> findRacks(const Project& p, const Track& t);
 // The rack that `id` (a chain group, a macro, the selector) belongs to; nullopt: none.
 std::optional<RackInfo> rackOf(const Project& p, DeviceId id);
-// The rack whose chain `d` is (nullopt: `d` is no rack chain).
+// The rack whose chain `d` is (nullopt: `d` is no rack chain; told without indexing the track, so asking about each block of
+// a series is cheap).
 std::optional<RackInfo> rackOfChain(const Project& p, const Track& t, DeviceId d);
+// How often this thread has indexed a track to find its racks (findRacks, rackOf, rackOfChain, groupSeries): tests count it.
+uint64_t rackWalks() noexcept;
 // A group's series: the blocks from its In terminal along main links to its Out terminal (a fan-out into a nested
 // rack's chains: the first of them, then on from where they sum).
 std::vector<const Device*> groupSeries(const Project& p, const Track& t, DeviceId group);

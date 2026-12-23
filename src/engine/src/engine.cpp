@@ -409,7 +409,7 @@ void Engine::process(const AudioBlock& device) noexcept {  // RT-safe
   ensureAudioStack();
   ++stats_.blocks;
   if (device.frames <= kEngineSubBlockFrames || program_ == nullptr ||
-      !(timeline_->subBlocksAhead(device.frames) || program_->publishesBusValues())) {
+      !(timeline_->subBlocksAhead(device.frames) || program_->busValuesNeedSubBlocks(stagesBusy_))) {
     processBlock(device);
     return;
   }

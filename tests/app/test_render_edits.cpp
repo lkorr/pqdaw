@@ -72,16 +72,21 @@ struct Collect final : engine::AudioSink {
   Status end() override { return Ok{}; }
 };
 
-// A bus (kNoBus: the master) over [from, to), PDC-trimmed.
-Channels pass(app::ProjectLink& link, const Project& p, Ticks from, Ticks to, uint32_t bus = engine::kNoBus) {
-  Collect out;
+// Buses (kNoBus: the master) over [from, to), PDC-trimmed, all heard in one render.
+std::vector<Channels> passes(app::ProjectLink& link, const Project& p, Ticks from, Ticks to, const std::vector<uint32_t>& buses) {
+  std::vector<Collect> out(buses.size());
   app::PassSpec spec;
   spec.from = from;
   spec.to = to;
-  spec.targets.push_back(app::PassTarget{bus, &out});
+  for (size_t k = 0; k < buses.size(); ++k) spec.targets.push_back(app::PassTarget{buses[k], &out[k]});
   auto r = app::renderPass(link, p, spec);
   REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
-  return out.ch;
+  std::vector<Channels> ch;
+  for (Collect& c : out) ch.push_back(std::move(c.ch));
+  return ch;
+}
+Channels pass(app::ProjectLink& link, const Project& p, Ticks from, Ticks to, uint32_t bus = engine::kNoBus) {
+  return std::move(passes(link, p, from, to, {bus}).front());
 }
 
 // 20·log10(max |a − b| / max |a|) over frames [skip, size − skipEnd).
@@ -158,6 +163,7 @@ struct App {
   }
   // One pass (EX.x-fix-settle: every pass starts settled, the first like any other).
   Channels bus(Ticks from, Ticks to, uint32_t b = engine::kNoBus) { return pass(*link, doc(), from, to, b); }
+  std::vector<Channels> buses(Ticks from, Ticks to, const std::vector<uint32_t>& b) { return passes(*link, doc(), from, to, b); }
 };
 
 constexpr Ticks kBar = kTicksPerWhole;  // 4/4
@@ -176,8 +182,8 @@ TEST_CASE("FZ.4: Flatten — frozen Lead becomes audio clips of its render, play
   REQUIRE(a.link->waitForFreeze());
   REQUIRE(a.link->freezeStatus(a.f.lead).state == app::FreezeState::Ready);
   const Snapshot frozenDoc = a.ctx->doc();
-  const Channels master = a.bus(0, to);
-  const Channels lead = a.bus(0, to, a.link->trackOutBus(a.f.lead));
+  const std::vector<Channels> live = a.buses(0, to, {engine::kNoBus, a.link->trackOutBus(a.f.lead)});
+  const Channels &master = live[0], &lead = live[1];
   const size_t h = a.history();
 
   views::RenderEditJob job;
@@ -202,8 +208,8 @@ TEST_CASE("FZ.4: Flatten — frozen Lead becomes audio clips of its render, play
   // Lead sounds from song sample 0: the clip at tick 0 has no edge declick (FZ.x-fix: AudioClip::noEdgeFade), as the
   // frozen render's clip: the two are the same from frame 0.
   CHECK(t.clips[0].audio->noEdgeFade);
-  const Channels flatMaster = a.bus(0, to);
-  const Channels flatLead = a.bus(0, to, a.link->trackOutBus(a.f.lead));
+  const std::vector<Channels> flat = a.buses(0, to, {engine::kNoBus, a.link->trackOutBus(a.f.lead)});
+  const Channels &flatMaster = flat[0], &flatLead = flat[1];
   const double dbMaster = nullDb(master, flatMaster);
   const double dbLead = nullDb(lead, flatLead);
   MESSAGE("flattened vs frozen from frame 0: the master " << dbMaster << " dB, Lead's out " << dbLead << " dB; "
@@ -485,8 +491,8 @@ TEST_CASE("FZ.x-fix: Flatten keeps Lead's LFO that modulates Mos: Mos sounds the
   const FrozenKeep keep = frozenKeep(a.doc(), a.track(a.f.lead));
   REQUIRE_FALSE(keep.blocks.empty());
   const Ticks to = 2 * kBar;
-  const Channels mos = a.bus(0, to, a.link->trackOutBus(a.f.mos));
-  const Channels master = a.bus(0, to);
+  const std::vector<Channels> live = a.buses(0, to, {a.link->trackOutBus(a.f.mos), engine::kNoBus});
+  const Channels &mos = live[0], &master = live[1];
 
   views::RenderEditJob job;
   job.kind = views::RenderEditJob::Kind::Flatten;
@@ -499,8 +505,9 @@ TEST_CASE("FZ.x-fix: Flatten keeps Lead's LFO that modulates Mos: Mos sounds the
   for (const DevicePtr& d : t.devices) left.push_back(d->id);
   CHECK(left == keep.blocks);
   CHECK(findWire(a.doc(), cable) != nullptr);
-  const double dbMos = nullDb(mos, a.bus(0, to, a.link->trackOutBus(a.f.mos)));
-  const double dbMaster = nullDb(master, a.bus(0, to));
+  const std::vector<Channels> flat = a.buses(0, to, {a.link->trackOutBus(a.f.mos), engine::kNoBus});
+  const double dbMos = nullDb(mos, flat[0]);
+  const double dbMaster = nullDb(master, flat[1]);
   MESSAGE("flattened vs frozen: Mos's out " << dbMos << " dB, the master " << dbMaster << " dB");
   CHECK(dbMos <= -120.0);
   CHECK(dbMaster <= -100.0);
@@ -729,9 +736,14 @@ TEST_CASE("FZ.5: Flatten keeps what comes or goes without a cable: a Return X's 
   a.dispatch(AddWire{w});
   a.dispatch(SetTrackMonitor{in, MonitorMode::In});
   const Ticks to = 2 * kBar;
-  std::vector<Channels> before;
   const TrackId tracks[] = {a.f.lead, a.f.mos, in, a.f.echo};
-  for (const TrackId t : tracks) before.push_back(a.bus(0, to, a.link->trackOutBus(t)));
+  auto all = [&] {
+    (void)a.bus(0, kPpq / 8);  // (the engine takes what was published)
+    std::vector<uint32_t> b;
+    for (const TrackId t : tracks) b.push_back(a.link->trackOutBus(t));
+    return a.buses(0, to, b);
+  };
+  const std::vector<Channels> before = all();
   for (const TrackId t : {a.f.lead, a.f.mos, in}) {
     a.dispatch(SetTrackFrozen{t, true});
     REQUIRE(a.link->waitForFreeze());
@@ -752,9 +764,10 @@ TEST_CASE("FZ.5: Flatten keeps what comes or goes without a cable: a Return X's 
   CHECK(findDevice(a.doc(), send).track != nullptr);
   CHECK(a.track(a.f.mos).devices.empty());
   CHECK(findWire(a.doc(), w.id) == nullptr);
+  const std::vector<Channels> after = all();
   for (size_t k = 0; k < before.size(); ++k) {
     CAPTURE(k);
-    const double db = nullDb(before[k], a.bus(0, to, a.link->trackOutBus(tracks[k])));
+    const double db = nullDb(before[k], after[k]);
     MESSAGE("flattened vs live: track " << k << " " << db << " dB");
     CHECK(db <= -100.0);
   }

@@ -8,6 +8,7 @@
 // The table is static and immutable. AtomId is the index into it; ids are stable within one build but are never
 // persisted (files store names).
 
+#include <cmath>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -127,5 +128,12 @@ private:
 // (a programming error). User-supplied names go through AtomRegistry::find.
 AtomId atomId(std::string_view name) noexcept;
 const AtomSignature& atomSignature(AtomId id) noexcept;
+
+// transport.beatMod: the song position less the nearest multiple of kBeatMod beats, in −kBeatMod/2 … kBeatMod/2 (up to a
+// block past it), taken in double before the rounding to float32: as fine far into a song as at its start, where
+// transport.beat has steps of 2^-11 beat (12 frames at 120 BPM) at bar 1300. 192 beats are whole cycles of every synced rate of the
+// LFO (64 beats, 8/3, 3/16 …), so the fraction of beatMod / rate is that of the beat's.
+inline constexpr double kBeatMod = 192.0;
+inline double beatMod(double beat) noexcept { return beat - kBeatMod * std::floor(beat / kBeatMod + 0.5); }
 
 }  // namespace pq::graph

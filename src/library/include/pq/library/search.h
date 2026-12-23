@@ -21,6 +21,12 @@
 // whose text extends the previous query's text (same index, tags and filter) searches only the previous matches.
 // Only the top kMaxResults hits are sorted and materialised.
 //
+// Searching a folder tree (SearchQuery::folders; SP.4): a term may also lie in the name of a folder above the entry (below
+// the place root), so a folder's name finds everything in it, and "paleac kick" the kicks inside Paleac. A tree has no
+// order that puts weak matches last, so terms are looked for whole first (contiguous, in the stem, a tag or a folder
+// name); only when nothing at all matches that way as subsequences (stem and tags; folder names stay whole):
+// SearchResult::loose. A term found only in a folder name scores kScoreMatch per character.
+//
 // Not RT code. search() is pure and may run on any thread; Searcher runs it on one worker thread where a newer
 // submit() cancels the query in flight.
 
@@ -92,6 +98,7 @@ struct SearchFilter {
 struct SearchQuery {
   std::string text;
   SearchFilter filter;
+  bool folders = false;  // for a folder tree: folder names match too, whole terms first (above)
 };
 
 struct SearchHit {
@@ -111,6 +118,8 @@ struct SearchResult {
   SearchQuery query;
   std::vector<uint32_t> matches;  // every matching entry, in index order
   bool narrowed = false;          // this result was computed from the previous one's matches
+  bool loose = false;             // query.folders: no whole match anywhere, so these are the subsequence matches
+  std::vector<uint8_t> named;     // query.folders with a text: per directory, whether its own name holds a term
 };
 
 // Runs a query. `tags` may be null (no tags: tag terms, collection and tag filters match nothing). `previous`

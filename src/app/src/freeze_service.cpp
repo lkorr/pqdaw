@@ -706,21 +706,21 @@ std::optional<doc::Project> freezeDocument(const doc::Project& p, doc::TrackId i
   for (const doc::Track* t : all)
     if (kept(t))  // (the bus blocks' cables are the lowering's to make: the blocks are here)
       std::copy_if(ix.into(t).begin(), ix.into(t).end(), std::back_inserter(in), [&](const doc::Wire* w) { return ix.stored(w); });
-  std::sort(in.begin(), in.end(), std::less<>());  // document order (they lie in one list)
+  std::stable_sort(in.begin(), in.end(), [](const doc::Wire* a, const doc::Wire* b) { return a->id < b->id; });  // document order (by id)
   if (!in.empty()) {
-    auto w2 = std::make_shared<doc::WireList>();
+    std::vector<doc::Wire> w2;
     for (const doc::Wire* wp : in) {
       const doc::Wire& w = *wp;
       const doc::Track* s = ix.sourceOf(w);
       const doc::Track* t = ix.targetOf(w);
       if (!kept(s)) continue;
       if (w.toRecordInput() ? hearsCable(*t) : !w.toMixer() || s == t || isFull(*t)) {
-        w2->push_back(w);
-        w2->back().tap.reset();  // view only
-        w2->back().route.clear();
+        w2.push_back(w);
+        w2.back().tap.reset();  // view only
+        w2.back().route.clear();
       }
     }
-    if (!w2->empty()) q.wires = std::move(w2);
+    if (!w2.empty()) q.wires = std::make_shared<const doc::WireList>(std::move(w2));
   }
   return q;
 }

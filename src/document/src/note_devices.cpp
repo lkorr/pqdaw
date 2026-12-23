@@ -574,7 +574,7 @@ NoteDissolve dissolveNoteDevices(const Project& p) {
   });
   if (notes.empty()) return out;
   out.any = true;
-  WireList w = wiresOf(p);
+  WireVec w = wiresOf(p).vec();
   std::vector<std::pair<WireId, WireId>> alias;
   auto runtimeParam = [&](DeviceId n, const std::string& name) {
     const Device* d = findDevice(p, n).device;
@@ -590,7 +590,7 @@ NoteDissolve dissolveNoteDevices(const Project& p) {
         break;
       }
     const std::optional<Wire> from = in != nullptr ? std::optional<Wire>(*in) : std::nullopt;
-    WireList next;
+    WireVec next;
     next.reserve(w.size());
     WireId joinedFirst;
     for (const Wire& x : w) {

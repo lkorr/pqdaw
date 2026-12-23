@@ -199,6 +199,25 @@ patch Smooth {
   }
 }
 
+TEST_CASE("sleep plan: a smoothed gain whose target is a knob's curve sleeps and wakes on the knob") {
+  Compiled c;
+  compile(c, R"(
+patch Out {
+  in    x : audio
+  param vol = 0.7 [0..1]
+  out   y : audio
+  y = gain(x, curve(vol, 1, 1), 2ms)
+}
+)");
+  const Schedule& s = c.sched;
+  REQUIRE(s.sleep.segments.size() == 1);
+  const SleepSegment& g = s.sleep.segments[0];
+  CHECK(kinds(s, g) == std::vector<SleepStateKind>{SleepStateKind::Smoother});
+  REQUIRE(g.numParams == 1);
+  CHECK(s.sleep.params[g.firstParam] == 0);
+  CHECK(s.sleep.dormantCapable);
+}
+
 TEST_CASE("sleep plan: the voice tail is the voice stage's longest delay line (T1.x-silence)") {
   Compiled c;
   compile(c, R"(

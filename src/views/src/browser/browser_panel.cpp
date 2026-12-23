@@ -64,7 +64,8 @@ BrowserPanel::BrowserPanel(Shell& shell)
   search_ = &top.add<TextEdit>("search");
   search_->setHeight(Length::fixed(20));
   search_->setPlaceholder("Search (Ctrl+F)");
-  search_->setInfo("Search", "Finds files by name and tag as you type (letters in order; word starts count most). "
+  search_->setInfo("Search", "Finds files by name and tag as you type; a place keeps its folders, narrowed (a folder found by "
+                            "its name shows all it holds), All gives one list, best match first (letters in order; word starts count most). "
                              "Up / Down move the selection, Enter loads it.");
   search_->onChange = [this](const std::string& t) { setQuery(t); };
   // M5 review H5: Enter in the field loads the selection ("type, then Enter"); Esc stops the preview (then leaves
@@ -160,6 +161,29 @@ void BrowserPanel::onLibrary() {
     takePendingRename();
     return;
   }
+  if (index_ && idx && idx != index_) {  // SP.4: the folds are kept by path (a scan that found a folder moves the ids)
+    const auto moved = [&](uint32_t d) {
+      if (d >= index_->dirCount()) return library::Index::kNone;
+      const std::string& root = index_->places[index_->dirs.place[d]].root;
+      for (uint32_t pl = 0; pl < idx->places.size(); ++pl)
+        if (idx->places[pl].root == root) return idx->findDir(pl, index_->dirRelPath(d));
+      return library::Index::kNone;
+    };
+    std::vector<uint32_t> open;
+    for (const uint32_t d : openDirs_)
+      if (const uint32_t n = moved(d); n != library::Index::kNone) open.push_back(n);
+    std::sort(open.begin(), open.end());
+    openDirs_ = std::move(open);
+    std::map<uint32_t, bool> folds;
+    for (const auto& [d, on] : searchDirs_)
+      if (const uint32_t n = moved(d); n != library::Index::kNone) folds.emplace(n, on);
+    searchDirs_ = std::move(folds);
+    searchOpen_.clear();  // (the rows are rebuilt below; a search's when it arrives)
+    if (searching()) {  // never old ids over the new index (the layout, and so the scroll, waits for the result)
+      rows_.clear();
+      selected_ = -1;
+    }
+  }
   index_ = idx;
   sidebar_->rebuild();
   tags_ = tags;
@@ -242,6 +266,7 @@ void BrowserPanel::setSource(BrowserSource s) {
   if (s == source_) return;
   source_ = s;
   result_.reset();
+  searchDirs_.clear();
   selected_ = -1;
   selectedKey_.clear();
   sidebar_->markDirty();
@@ -253,6 +278,7 @@ void BrowserPanel::setQuery(std::string text) {
   if (text == query_) return;
   query_ = std::move(text);
   if (search_->text() != query_) search_->setText(query_);
+  if (query_.find_first_not_of(' ') == std::string::npos) searchDirs_.clear();
   refresh();
 }
 
@@ -349,12 +375,14 @@ void applyFilters(const BrowserFilters& f, library::SearchFilter& out) {
 library::SearchQuery BrowserPanel::currentQuery() const {
   library::SearchQuery q;
   q.text = query_;
+  q.folders = source_.kind == BrowserSource::Kind::Place;  // SP.4: a place stays its folder tree, narrowed
   q.filter.collections = collections_;
   applyFilters(filters_, q.filter);  // T5.11: the filter chips (SP.3: shared with the sample picker)
   switch (source_.kind) {
     case BrowserSource::Kind::Place: q.filter.places = source_.index < 64 ? (1ull << source_.index) : ~0ull; break;
     case BrowserSource::Kind::Category: q.filter.categories = 1u << source_.index; break;
     case BrowserSource::Kind::Collection: q.filter.collections = static_cast<uint8_t>(collections_ | (1u << source_.index)); break;
+    case BrowserSource::Kind::All: break;
   }
   return q;
 }
@@ -403,22 +431,47 @@ void BrowserPanel::waitForSearch() {
 void BrowserPanel::applyResult(std::shared_ptr<const library::SearchResult> r) {
   if (!r || r->index != index_ || pluginMode()) return;  // VP.7: a search sent before the Plugins category was shown
   result_ = std::move(r);
+  showResult();
+}
+
+void BrowserPanel::showResult() {
   rows_.clear();
-  if (!query_.empty()) {  // best matches first (the top kMaxResults)
-    rows_.reserve(result_->hits.size());
-    for (const library::SearchHit& h : result_->hits) rows_.push_back({h.entry, 0, false});
-  } else {  // a category / collection without text: every match, in path order
-    rows_.reserve(result_->matches.size());
-    for (uint32_t e : result_->matches) rows_.push_back({e, 0, false});
+  searchOpen_.clear();
+  const library::Index& ix = *index_;
+  const bool text = result_->query.text.find_first_not_of(' ') != std::string::npos;
+  if (result_->query.folders) {  // SP.4: the place's folders that hold a match
+    std::unordered_map<uint32_t, uint32_t> rank;
+    if (text) {
+      searchOpen_ = searchOpenFolders(ix, *result_);
+      if (sort_ == BrowserColumn::Relevance) rank = searchRanks(*result_);
+    }
+    const auto rankOf = [&](uint32_t e) {
+      const auto it = rank.find(e);
+      return it != rank.end() ? it->second : library::kMaxResults;
+    };
+    buildPlaceTree(ix, source_.index, [this](uint32_t d) { return folderOpen(d); }, &result_->matches,
+                   [&](std::vector<BrowserRow>& v) {
+                     if (rank.empty()) sortFiles(v);
+                     else std::stable_sort(v.begin(), v.end(), [&](const BrowserRow& a, const BrowserRow& b) { return rankOf(a.id) < rankOf(b.id); });
+                   },
+                   rows_);
+  } else {
+    if (text) {  // best matches first (the top kMaxResults)
+      rows_.reserve(result_->hits.size());
+      for (const library::SearchHit& h : result_->hits) rows_.push_back({h.entry, 0, false});
+    } else {  // All, a category or a collection without text: every match, in path order
+      rows_.reserve(result_->matches.size());
+      for (uint32_t e : result_->matches) rows_.push_back({e, 0, false});
+    }
+    sortRows();
   }
-  sortRows();
   ++stats_.rebuilds;
-  // Keep the selection on the same file.
+  // Keep the selection on the same file (or folder).
   selected_ = -1;
   if (!selectedKey_.empty()) {
-    const uint32_t e = index_->findPath(selectedKey_);
-    for (size_t i = 0; i < rows_.size() && e != library::Index::kNone; ++i)
-      if (!rows_[i].dir && rows_[i].id == e) {
+    const uint32_t e = ix.findPath(selectedKey_);
+    for (size_t i = 0; i < rows_.size(); ++i)
+      if (rows_[i].dir ? e == library::Index::kNone && ix.dirPath(rows_[i].id) == selectedKey_ : rows_[i].id == e) {
         selected_ = static_cast<int32_t>(i);
         break;
       }
@@ -451,9 +504,40 @@ void BrowserPanel::sortFiles(std::vector<BrowserRow>& v) const {
   else std::stable_sort(v.begin(), v.end(), key);
 }
 
+std::vector<uint8_t> foldersHolding(const library::Index& ix, const std::vector<uint32_t>& keep) {
+  std::vector<uint8_t> holds(ix.dirCount(), 0);
+  for (const uint32_t e : keep)  // up to the first folder already known to hold one
+    for (uint32_t d = ix.entries.dir[e]; d != library::Index::kNone && !holds[d]; d = ix.dirs.parent[d]) holds[d] = 1;
+  return holds;
+}
+
+std::vector<uint8_t> searchOpenFolders(const library::Index& ix, const library::SearchResult& r) {
+  std::vector<uint8_t> open(ix.dirCount(), 0);
+  if (r.named.size() != open.size()) return open;
+  const std::vector<uint8_t> holds = foldersHolding(ix, r.matches);
+  std::vector<uint8_t> inside(ix.dirCount(), 0);  // a folder found by its name, or below one (parents first)
+  for (uint32_t d = 0; d < ix.dirCount(); ++d) {
+    const uint32_t up = ix.dirs.parent[d];
+    inside[d] = r.named[d] || (up != library::Index::kNone && inside[up]);
+    // Found by its name, and in no other such folder: what is above it opens.
+    if (r.named[d] && holds[d] && !inside[up])
+      for (uint32_t p = up; p != library::Index::kNone && !open[p]; p = ix.dirs.parent[p]) open[p] = 1;
+  }
+  if (r.matches.size() == 1)  // one match: right there
+    for (uint32_t p = ix.entries.dir[r.matches[0]]; p != library::Index::kNone; p = ix.dirs.parent[p]) open[p] = 1;
+  return open;
+}
+
+std::unordered_map<uint32_t, uint32_t> searchRanks(const library::SearchResult& r) {
+  std::unordered_map<uint32_t, uint32_t> rank;
+  rank.reserve(r.hits.size());
+  for (const library::SearchHit& h : r.hits) rank.emplace(h.entry, static_cast<uint32_t>(rank.size()));
+  return rank;
+}
+
 void buildPlaceTree(const library::Index& ix, uint32_t place, const std::function<bool(uint32_t)>& open,
-                    const std::function<bool(uint32_t)>& keepFile, const std::function<void(std::vector<BrowserRow>&)>& sortFiles,
-                    bool prune, std::vector<BrowserRow>& out) {
+                    const std::vector<uint32_t>* keep, const std::function<void(std::vector<BrowserRow>&)>& sortFiles,
+                    std::vector<BrowserRow>& out) {
   out.clear();
   // Children of every directory of the place (dirs are depth-first, each one's children in name order).
   uint32_t root = library::Index::kNone;
@@ -467,29 +551,22 @@ void buildPlaceTree(const library::Index& ix, uint32_t place, const std::functio
     }
   }
   if (root == library::Index::kNone) return;
-  // With `prune`: which folders hold a kept file somewhere below (children come after their parent: one backward pass).
-  std::vector<uint8_t> holds;
-  if (prune) {
-    holds.assign(ix.dirCount(), 0);
-    for (uint32_t d = ix.dirCount(); d-- > 0;) {
-      if (ix.dirs.place[d] != place) continue;
-      const uint32_t f0 = ix.dirs.firstEntry[d], n = ix.dirs.entryCount[d];
-      for (uint32_t e = f0; e < f0 + n && !holds[d]; ++e)
-        if (!keepFile || keepFile(e)) holds[d] = 1;
-      if (holds[d] && ix.dirs.parent[d] != library::Index::kNone) holds[ix.dirs.parent[d]] = 1;
-    }
-  }
+  const std::vector<uint8_t> holds = keep ? foldersHolding(ix, *keep) : std::vector<uint8_t>();
   std::vector<BrowserRow> files;
   auto emit = [&](auto&& self, uint32_t d, uint16_t depth) -> void {
     for (uint32_t c : kids[d]) {
-      if (prune && !holds[c]) continue;
+      if (keep && !holds[c]) continue;
       out.push_back({c, depth, true});
       if (open(c)) self(self, c, static_cast<uint16_t>(depth + 1));
     }
     const uint32_t f0 = ix.dirs.firstEntry[d], n = ix.dirs.entryCount[d];
     files.clear();
-    for (uint32_t e = f0; e < f0 + n; ++e)
-      if (!keepFile || keepFile(e)) files.push_back({e, depth, false});
+    if (keep) {
+      for (auto it = std::lower_bound(keep->begin(), keep->end(), f0); it != keep->end() && *it < f0 + n; ++it)
+        files.push_back({*it, depth, false});
+    } else {
+      for (uint32_t e = f0; e < f0 + n; ++e) files.push_back({e, depth, false});
+    }
     if (sortFiles) sortFiles(files);  // folders first (by name), then the folder's files in the chosen order
     out.insert(out.end(), files.begin(), files.end());
   };
@@ -498,6 +575,7 @@ void buildPlaceTree(const library::Index& ix, uint32_t place, const std::functio
 
 void BrowserPanel::buildTree() {
   rows_.clear();
+  searchOpen_.clear();
   const library::Index& ix = *index_;
   const uint32_t place = source_.index;
   const std::string placeRoot = place < ix.places.size() ? ix.places[place].root : std::string();
@@ -506,7 +584,7 @@ void BrowserPanel::buildTree() {
     openFor_ = placeRoot;
   }
   buildPlaceTree(ix, place, [this](uint32_t d) { return folderOpen(d); }, nullptr,
-                 [this](std::vector<BrowserRow>& v) { sortFiles(v); }, false, rows_);
+                 [this](std::vector<BrowserRow>& v) { sortFiles(v); }, rows_);
   ++stats_.rebuilds;
   selected_ = -1;
   if (!selectedKey_.empty())
@@ -824,15 +902,23 @@ void BrowserPanel::setRowOpen(const BrowserRow& r, bool open) {
   if (deviceTreeMode()) buildDeviceTree();
 }
 
-bool BrowserPanel::folderOpen(uint32_t dir) const noexcept { return std::binary_search(openDirs_.begin(), openDirs_.end(), dir); }
+bool BrowserPanel::folderOpen(uint32_t dir) const noexcept {
+  if (searchOpen_.empty()) return std::binary_search(openDirs_.begin(), openDirs_.end(), dir);
+  if (const auto it = searchDirs_.find(dir); it != searchDirs_.end()) return it->second;
+  return dir < searchOpen_.size() && searchOpen_[dir] != 0;
+}
 
 void BrowserPanel::setFolderOpen(uint32_t dir, bool open) {
-  const auto it = std::lower_bound(openDirs_.begin(), openDirs_.end(), dir);
-  const bool is = it != openDirs_.end() && *it == dir;
-  if (is == open) return;
-  if (open) openDirs_.insert(it, dir);
-  else openDirs_.erase(it);
+  if (folderOpen(dir) == open) return;
+  if (!searchOpen_.empty()) {
+    searchDirs_[dir] = open;  // SP.4: for this search only
+  } else if (open) {
+    openDirs_.insert(std::lower_bound(openDirs_.begin(), openDirs_.end(), dir), dir);
+  } else {
+    std::erase(openDirs_, dir);
+  }
   if (!searching()) buildTree();
+  else if (result_ && result_->query.folders && result_->index == index_) showResult();
 }
 
 std::string BrowserPanel::selectedPath() const {

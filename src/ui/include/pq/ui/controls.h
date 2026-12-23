@@ -303,6 +303,7 @@ public:
   std::optional<double> parse(std::string_view text) const;
 
   bool onKey(const KeyEvent& e) override;
+  bool holdsMoves() const noexcept override { return true; }  // every drag on it sets its value (or its type-in's caret)
   void onCaptureLost() override;
   void onInteractionCancelled() override { (void)cancelGesture(); }
   void finishWheelRun() override { finishWheel(); }  // SW-A-03

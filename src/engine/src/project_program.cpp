@@ -2,6 +2,7 @@
 #include "pq/engine/project_program.h"
 
 #include "pq/dsp/convolve.h"
+#include "pq/dsp/curve.h"
 
 #include <algorithm>
 #include <bit>
@@ -63,6 +64,7 @@ struct ProjectProgram::Packet : RtHeapObject {
   uint32_t idleAfter = 0;                                 // UnitImage::idleAfterBlocks
   Table<TapRing*> signalTaps{rtHeap()};                   // BR.C: UnitImage::signalTaps (zeros while idle)
   uint64_t paramsGen = ~uint64_t{0};                      // the param generation `params` was last brought to (L1)
+  uint32_t curveGen = 0;                                  // dsp::CurveSlot::generation() at its last block
   bool paramsMoved = true;                                // since the image's last block a linked param got another value …
   bool paramsLent = false;                                // … or the caller of params() may have written any (AQ.16)
   uint32_t paramsNeeded = 0;                              // 1 + the highest project param it links (M4)
@@ -2163,6 +2165,12 @@ bool ProjectProgram::runUnit(Unit& U, const Slot& s, uint32_t frames, int64_t ti
       p->paramsMoved = true;
     }
   }
+  // A curve published since (dsp::CurveSlot; no param moves with it): the unit runs, and its image finds the change itself.
+  bool curvesMoved = false;
+  if (const uint32_t gen = dsp::CurveSlot::generation(); p->curveGen != gen) {
+    p->curveGen = gen;
+    curvesMoved = p->image->curvesMoved();
+  }
   if (cfg_.idleUnits) {
     // Idle units (see the header): bit-exact skip of a unit that would change nothing — proven by the compiler
     // (idleAfterBlocks: settled gains only), or reported by its image after its last block (T1.x-silence: dormant,
@@ -2175,7 +2183,7 @@ bool ProjectProgram::runUnit(Unit& U, const Slot& s, uint32_t frames, int64_t ti
       for (const BusStore* b : p->inStores) quiet = quiet && b->silent;
     }
     for (uint32_t k : p->clipSlots) quiet = quiet && clipSilent(k);  // T5.4: no audio from its clips (T6.2b: delayed)
-    quiet = quiet && !p->paramsMoved;
+    quiet = quiet && !p->paramsMoved && !curvesMoved;
     U.quietBlocks = quiet ? U.quietBlocks + 1 : 0;
     if ((p->idleAfter != 0 && U.quietBlocks > p->idleAfter) || (U.dormant && quiet)) {
       U.tailsDone = true;  // settled gains (idleAfterBlocks' proof), or every sleepable region asleep (dormant)
@@ -2602,8 +2610,11 @@ void ProjectProgram::runTask(uint32_t task, uint32_t w) noexcept {  // RT-safe
   if (measure_) ewma(U.cost);
 }
 
-bool ProjectProgram::publishesBusValues() const noexcept {  // RT-safe
-  return topo_ != nullptr && !topo_->values.empty();
+bool ProjectProgram::busValuesNeedSubBlocks(bool stagesBusy) noexcept {  // RT-safe
+  if (!topo_->values.empty() && (stagesBusy || valuesMoved_)) return true;
+  if (topoPending_ != nullptr) return !topoPending_->values.empty();
+  Topology* const* next = topoRing_.front();
+  return next != nullptr && !(*next)->values.empty();
 }
 
 void ProjectProgram::process(const AudioBlock& block) noexcept {  // RT-safe
@@ -2644,8 +2655,15 @@ void ProjectProgram::process(const AudioBlock& block) noexcept {  // RT-safe
         else std::memset(dst, 0, sizeof(float) * n);
       }
     }
-    if (n > 0)  // AP.2b: the bus values the note stages read at the next block
-      for (const auto& [bp, i] : t.values) busValues_[i] = bp->channel(0)[n - 1];
+    if (n > 0) {  // AP.2b: the bus values the note stages read at the next block
+      bool moved = false;  // (as bits: a NaN that stays NaN is no move)
+      for (const auto& [bp, i] : t.values) {
+        const float v = bp->channel(0)[n - 1];
+        moved |= std::bit_cast<uint32_t>(v) != std::bit_cast<uint32_t>(busValues_[i]);
+        busValues_[i] = v;
+      }
+      valuesMoved_ = moved;
+    }
     for (uint32_t c = 0; c < numOut; ++c) {
       float* dst = block.out[c] + off;
       BusStore* ob = t.output;
