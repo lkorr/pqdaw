@@ -424,6 +424,19 @@ void ProjectTab::framePresented() {
   }
 }
 
+void ProjectTab::park(std::function<void()> released) {
+  if (browserPreview_) browserPreview_->stop();
+  if (visualizer_ && (visualizerLooked_ = visualizer_->looking())) visualizer_->look(false);
+  if (views::devices::AnalysisHub* hub = ctx_->analysisHub()) hub->setPaused(true);
+  if (link_) link_->park(std::move(released));
+}
+
+void ProjectTab::unpark() {
+  if (link_) link_->unpark();
+  if (views::devices::AnalysisHub* hub = ctx_->analysisHub()) hub->setPaused(false);
+  if (std::exchange(visualizerLooked_, false) && visualizer_) visualizer_->look(true);
+}
+
 void ProjectTab::engineRateChanged() {
   if (!link_) return;
   const double rate = link_->engine().config().sampleRate;

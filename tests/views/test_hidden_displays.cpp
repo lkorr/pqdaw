@@ -474,3 +474,34 @@ TEST_CASE("AQ.9: the analysis hub frees the feeds of displays whose taps are gon
   REQUIRE(hub.feed(doc::DeviceId{2}, "#signal:newer") != nullptr);
   CHECK(hub.pathFeeds() == 2);  // the two that have a tap
 }
+
+// TB.4 (project tabs): on the feeds' own threads.
+TEST_CASE("TB.4: the analysis hub of a project in the background: no feed's worker wakes, watched, shown or made meanwhile; "
+          "back again they go on") {
+  std::map<uint32_t, std::shared_ptr<TapRing>> rings;
+  for (uint32_t id : {1u, 2u}) rings[id] = std::make_shared<TapRing>(4u, 1u << 15, 4096);
+  devices::AnalysisHub hub([&](doc::DeviceId d) { return rings.at(d.value); }, kSr, {});
+  devices::SpectrumFeed* one = hub.feed(doc::DeviceId{1});
+  REQUIRE(one != nullptr);
+  one->acquire();
+  auto wakes = [](devices::SpectrumFeed* f, uint64_t from) {  // within 5 s
+    for (int i = 0; i < 500 && f->wakeups() <= from; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    return f->wakeups() > from;
+  };
+  REQUIRE(wakes(one, one->wakeups() + 2));  // it looks at its tap all the time
+  hub.setPaused(true);
+  devices::SpectrumFeed* two = hub.feed(doc::DeviceId{2});
+  REQUIRE(two != nullptr);
+  two->acquire();
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));  // (a turn under way ends)
+  const uint64_t w1 = one->wakeups(), w2 = two->wakeups();
+  std::this_thread::sleep_for(std::chrono::milliseconds(400));
+  CHECK(one->wakeups() == w1);
+  CHECK(two->wakeups() == w2);
+  CHECK(w2 == 0);
+  hub.setPaused(false);
+  CHECK(wakes(one, w1));
+  CHECK(wakes(two, w2));
+  one->release();
+  two->release();
+}
