@@ -17,10 +17,13 @@
 #include <vector>
 
 #include "playback_fixture.h"
+#include "pq/core/denormal_guard.h"
+#include "pq/core/rt_scope.h"
 #include "pq/app/project_link.h"
 #include "pq/document/note_devices.h"
 #include "pq/document/pitch_resolve.h"
 #include "pq/engine/arp.h"
+#include "pq/engine/block_adapter.h"
 #include "pq/document/edit_devices.h"
 #include "pq/document/edit_panels.h"
 #include "pq/document/edit_tracks.h"
@@ -269,7 +272,8 @@ TEST_CASE("note device playback (AP.2b): a value block cabled into the arp's Rat
 }
 
 // PX.8: the note stages read a cable's value once per block, one block late; at a 256-frame engine block such a program
-// runs as 64-frame sub-blocks (Engine::process, ProjectProgram::publishesBusValues), so it plays what 64 plays.
+// runs as 64-frame sub-blocks while a stage is busy (Engine::process, ProjectProgram::busValuesNeedSubBlocks), so it
+// plays what 64 plays.
 TEST_CASE("note device playback (PX.8): a cable into the arp at 256-frame blocks plays as at 64 (sub-blocks)") {
   Rig r;
   const DeviceId v = r.edit(ops::addDevice(r.doc(), r.store.ids(), r.track, std::string(kValueDevice),
@@ -290,6 +294,71 @@ TEST_CASE("note device playback (PX.8): a cable into the arp at 256-frame blocks
   double worst = 0.0;
   for (size_t i = 0; i < a.size(); ++i) worst = std::max(worst, std::fabs(static_cast<double>(a[i]) - b[i]));
   CHECK(worst <= 1e-3);  // voice.hz (hundreds of Hz): the same steps at the same samples
+}
+
+namespace {
+
+// A value block, and its cable into the rig's arp (Rate Den).
+DeviceId cableIntoArp(Rig& r) {
+  const DeviceId v = r.edit(ops::addDevice(r.doc(), r.store.ids(), r.track, std::string(kValueDevice),
+                                           DeviceKind::AudioEffect, ops::kOffPath))
+                         .devices.at(0);
+  r.edit(ops::setDeviceParamValue(r.doc(), playback_fixture::unitsLibrary(), v, std::string(kValueParam), 1.0));
+  Wire w;
+  w.from = v;
+  w.port = std::string(kValueOutput);
+  w.to = r.arp;
+  w.param = "rateDen";
+  (void)r.edit(ops::connect(r.doc(), r.store.ids(), w));
+  return v;
+}
+
+// `count` device callbacks of `frames` through an adapter.
+void callbacks(engine::BlockAdapter& ad, uint32_t frames, int count) {
+  std::vector<float> l(frames), rr(frames);
+  float* ch[2] = {l.data(), rr.data()};
+  for (int i = 0; i < count; ++i) {
+    RtScope rt;
+    DenormalGuard dg;
+    ad.process(engine::AudioBlock{nullptr, 0, ch, 2, frames, 0});
+  }
+}
+
+}  // namespace
+
+// AQ engine-events-6: the cable alone does not split the blocks; what can be heard of it does.
+TEST_CASE("note device playback: a cable into the arp splits the 256-frame blocks only while its value moves or the arp plays") {
+  Rig r;
+  const DeviceId v = cableIntoArp(r);
+  auto link = makeLink(r.store.current(), 256);
+  [[maybe_unused]] const ListenerId sub = r.store.subscribe([&](const StoreEvent& e) { link->onDocumentChange(e); });
+  engine::BlockAdapter ad;
+  REQUIRE(ad.prepare(link->callback(), 0, 2, 256, 256));
+  auto splits = [&](int blocks) {
+    const uint64_t before = link->engine().stats().subBlockSplits;
+    callbacks(ad, 256, blocks);
+    return link->engine().stats().subBlockSplits - before;
+  };
+  CHECK(splits(1) == 1);  // nothing ran yet: the value may be new
+  (void)splits(100);      // (the value's 20 ms ramp)
+  CHECK(splits(200) == 0);  // stopped, the value rests
+  // The value moves while nothing plays: the block that sees the first change is whole, the ones after it are split until
+  // the value rests again.
+  r.edit(ops::setDeviceParamValue(r.doc(), playback_fixture::unitsLibrary(), v, std::string(kValueParam), 0.25));
+  link->flush();
+  const uint64_t moving = splits(100);
+  CHECK(moving >= 1);
+  CHECK(moving < 50);
+  CHECK(splits(200) == 0);
+  // The chord (bars 1 and 2) through the arp: every block but the first (the stage was not busy before it).
+  link->play(0);
+  CHECK(splits(100) >= 99);
+  link->stop();
+  (void)splits(100);
+  CHECK(splits(200) == 0);
+  // Playing where no note is: nothing to split for.
+  link->play(12 * kQ);
+  CHECK(splits(100) == 0);
 }
 
 TEST_CASE("note device playback (AP.8b, review M8): a value block cabled into a lane step plays when the step does") {
