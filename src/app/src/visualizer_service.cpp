@@ -365,12 +365,27 @@ private:
         s.read += n;
         continue;
       }
-      // Overwritten before it was read: a gap.
+      // Overwritten before it was read: the analyser's time goes on in silence, and none of that is printed.
       const uint64_t skip = std::clamp<uint64_t>(s.tap->ring.oldestReadable() + kRead, s.read + n, to) - s.read;
+      unheard(s, static_cast<double>(origin + s.read), static_cast<double>(origin + s.read + skip));
       s.analyzer->pushSilence(skip, sink);
       s.read += skip;
       lost_.fetch_add(skip, std::memory_order_relaxed);
     }
+  }
+
+  // The tap frames [a, b) were lost: a stretch that is not printed, as one a solo silences (column()).
+  static void unheard(Source& s, double a, double b) {
+    auto stateAt = [&](double frame) {
+      return std::upper_bound(s.states.begin() + 1, s.states.end(), frame, [](double f, const State& x) { return f < x.from; }) - 1;
+    };
+    const auto first = stateAt(a), last = stateAt(b);
+    State lost = *first, after = *last;
+    lost.from = a;
+    lost.print = false;
+    after.from = b;
+    const auto at = s.states.erase(first + 1, last + 1);
+    s.states.insert(at, {lost, after});
   }
 
   // Nothing comes in any more: what is still in the windows is printed as if silence followed.
@@ -403,7 +418,7 @@ private:
 
   void column(Source& s, const dsp::SourceColumn& c) {
     // The state it was played in. Its cells are the sound at its middle, but the windows reach further: next to a change
-    // of what is heard (a solo) or of where it belongs, nothing is printed.
+    // of what is heard (a solo, a lost stretch) or of where it belongs, nothing is printed.
     const double from = c.centre - 0.5 * c.frames, reach = kernel_->newestDelayFrames();
     size_t k = s.states.size() - 1;
     while (k > 0 && s.states[k].from > from) --k;

@@ -574,6 +574,56 @@ TEST_CASE("VS.1 service: solo changes no other print; a mute prints silence") {
   }
 }
 
+TEST_CASE("VS.2 service: what the worker comes too late for keeps its old print, and is printed again after it") {
+  Rig x;
+  const TrackId a = x.tone(3, "A");
+  x.start();
+  x.svc->look(true);
+  x.beats(0.5);
+  auto song = [&](bool late) {
+    x.link->play(0);
+    x.beats(2.0);
+    if (late)  // 1.5 s without a turn: more than twice what a ring holds
+      for (uint32_t k = 0; k < static_cast<uint32_t>(3.0 * kBeat / kBlock); ++k) x.block();
+    x.beats(late ? 3.0 : 6.0);
+    x.link->stop();
+    x.beats(1.0);
+    x.rest();
+  };
+  song(false);
+  REQUIRE(x.svc->stats().lost == 0);
+  const uint32_t revision = x.printedAt(a, 3 * kPpq);
+  CHECK(revision == x.revision(a));
+  x.level = [](uint32_t, int64_t) { return 0.5; };  // whatever is printed anew shows
+  x.beats(0.5);
+  song(true);
+  const double lost = static_cast<double>(x.svc->stats().lost) / kBeat;  // beats
+  CHECK(lost > 1.0);
+  CHECK(lost < 2.0);
+  CHECK(x.count(a, 0, 8 * kPpq) == 8 * 48);
+  // Every column is whole: the first pass's or the second's, never one with a part of the gap in it.
+  int64_t kept = 0, first = -1, last = -1;
+  for (int64_t c = 2; c < 8 * 48 - 2; ++c) {
+    CAPTURE(c);
+    const Ticks k = c * dsp::PrintStore::kColumnTicks;
+    const double power = x.at(a, 3, k, k + dsp::PrintStore::kColumnTicks);
+    REQUIRE(x.printedAt(a, k) == revision);
+    if (power < 0.5) {
+      REQUIRE(power == doctest::Approx(0.25).epsilon(0.1));
+      continue;
+    }
+    REQUIRE(power == doctest::Approx(1.0).epsilon(0.1));
+    if (first < 0) first = c;
+    last = c;
+    ++kept;
+  }
+  // One stretch: the lost frames and a window's reach (64 ms: 6 columns) on both sides.
+  CHECK(last - first + 1 == kept);
+  CHECK(std::abs(static_cast<double>(kept) - (lost * 48.0 + 12.4)) < 4.0);
+  CHECK(std::abs(static_cast<double>(first) - (2.0 * 48.0 - 6.2)) < 4.0);
+  CHECK(x.revision(a) == revision);
+}
+
 TEST_CASE("VS.1 service: the worker's thread waits without a timeout while nothing plays") {
   Rig x;
   const TrackId a = x.notes({{0, 2 * kPpq}});

@@ -20,6 +20,8 @@
 //                  (tracksChangedBySolo). The others' prints stay as they are, and are not outdated: solo is not an edit.
 //                  From the edit that silences a track until it is heard again, a window's reach on both sides, nothing
 //                  of it is printed.
+//   too late       frames the rings no longer hold when the worker comes are not silence, they are unknown: like a solo, no
+//                  column whose window reaches into them is printed, and the print from before stays as it is.
 //
 // UI thread only, but for what Worker does by itself.
 
@@ -75,7 +77,7 @@ public:
     uint64_t wakeups = 0;     // turns of the worker
     uint64_t columns = 0;     // printed
     uint64_t transforms = 0;  // FFTs run (of the sources there are now)
-    uint64_t lost = 0;        // frames the worker came too late for (printed as silence)
+    uint64_t lost = 0;        // frames the worker came too late for, over all sources (not printed)
     uint64_t compared = 0;    // documents compared for revisions
     double compareMs = 0.0;   // the longest of them
     bool parked = true;       // the worker waits without a timeout
