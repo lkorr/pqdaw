@@ -23,7 +23,11 @@
 //     over" check, and the click check for everything that did not change;
 //   - the click bound at swaps that are not caused by an edit (a JIT image becoming current with no edit and no
 //     compile published within 16 blocks): the largest sample step in those two blocks is at most 4 × the largest
-//     step in the 16 blocks either side + 1e-3. Swaps an edit causes legitimately change the sound (crossfaded by the
+//     step in the 16 blocks either side + 1e-3. BR22.N: the SONG can make such a step by itself: an edit adds a Delay Tap
+//     to the Master, the song is silent for its 0.5 s and then starts in mid-wave, whatever the images do (user projects
+//     at seeds 304 and 359; it fell into a swap's window in 1 of 4 to 35 runs). So a step over the bound is judged by a
+//     replay (EditLog): the same edits, compiled at the same blocks, without a JIT. A step the replay has at that place
+//     too, half as large or more, is the song's; any other is the swap's click. Swaps an edit causes legitimately change the sound (crossfaded by the
 //     program, SPEC §7.5); they are bounded only through the held track's exact check above.
 // Storms (a second scenario): transport start / stop / continue, locates, loops (the link's and the document's, tiny
 // ones too), tempo maps (steps, ramps, extremes), sample-rate and engine-block changes (ProjectLink::setEngine) and
@@ -34,7 +38,7 @@
 //
 // Deterministic edit / storm sequences (fixed seeds, splitmix64); thread timing is not, so every check is an invariant
 // that holds whatever the timing. Knobs: PQ_FUZZ_SEED=n (the empty-project fuzz with that seed only; PQ_FUZZ_PATH=jit | interp: one path),
-// PQ_FUZZ_ONLY=<folder substring> (the user projects matching it), PQ_FUZZ_VERBOSE (every edit and block on stderr).
+// PQ_FUZZ_ONLY=<folder substring> (the user projects matching it; with PQ_FUZZ_SEED, with that seed), PQ_FUZZ_VERBOSE (every edit and block on stderr).
 
 #include <doctest/doctest.h>
 
@@ -217,10 +221,92 @@ bool sameLevel(const engine::BusLevel& a, const engine::BusLevel& b) {
   return true;
 }
 
+// ---- the click check ----------------------------------------------------------------------------------------------
+
+// What a link was told and when: enough to play the same edits again without a JIT (see "the click bound" above).
+struct EditLog {
+  struct Edit {
+    uint64_t block;  // fed before this device block
+    StoreEventKind kind;
+    Snapshot before, after;
+    ChangeSet changes;
+  };
+  struct Publish {
+    uint64_t block;  // a compile's result was first seen published before this device block ...
+    size_t edits;    // ... made from the document after this many edits
+  };
+  std::vector<Edit> edits;
+  std::vector<Publish> publishes;
+  std::vector<size_t> begun{0};  // edits fed when compile i + 1 began (the first: the link's creation)
+  uint64_t seen = 1;             // the last compile seen published
+  void edit(uint64_t block, const StoreEvent& e) { edits.push_back({block, e.kind, e.before, e.after, e.changes}); }
+  // Before an edit is fed and before each block: which compiles began, which published.
+  void look(uint64_t block, const ProjectLink& l) {
+    const uint64_t p = l.lastCompilePublished();  // (first: a compile may begin and publish between the two reads)
+    while (begun.size() < l.compilesBegun()) begun.push_back(edits.size());
+    if (p > seen) {
+      seen = p;
+      publishes.push_back({block, begun.at(p - 1)});
+    }
+  }
+  // The largest sample step of each device block, played by a link that interprets.
+  std::vector<float> replay(const Snapshot& start, const std::string& projectDir, uint64_t blocks) const {
+    auto made = makeLink(linkConfig(nullptr, false, projectDir), start);
+    PlayDevice d;
+    d.open(*made, 48000, 256);
+    made->play(0);
+    OutputCheck out;
+    std::vector<float> steps;
+    size_t fed = 0, next = 0;
+    // Edits up to `count` that the live link had by `block` (a compile must not see one it did not have).
+    auto feed = [&](size_t count, uint64_t block) {
+      for (; fed < std::min(count, edits.size()) && edits[fed].block <= block; ++fed) {
+        const Edit& e = edits[fed];
+        made->onDocumentChange(StoreEvent{e.kind, e.before, e.after, e.changes});
+      }
+    };
+    for (uint64_t b = 0; b < blocks; ++b) {
+      for (; next < publishes.size() && publishes[next].block <= b; ++next) {
+        feed(publishes[next].edits, b);
+        made->flush();
+      }
+      feed(next < publishes.size() ? publishes[next].edits : edits.size(), b);
+      steps.push_back(out.run(d, "replay"));
+      if (b % 8 == 0) (void)made->playhead();
+    }
+    return steps;
+  }
+};
+
+struct Step {
+  uint64_t block = 0;
+  float at = 0.0f, around = 0.0f;
+};
+
+// The step at a swap in block k (its block and the next) against the 16 blocks either side.
+Step stepAt(const std::vector<float>& steps, uint64_t k) {
+  Step s{k, std::max(steps.at(k), steps.at(k + 1)), 0.0f};
+  for (uint64_t j = k - 16; j < k; ++j) s.around = std::max(s.around, steps[j]);
+  for (uint64_t j = k + 2; j < k + 18; ++j) s.around = std::max(s.around, steps.at(j));
+  return s;
+}
+bool overBound(const Step& s) { return s.at > 4.0f * s.around + 1e-3f; }
+
+// Whether the song makes that step without any swap: the replay has one at least half as large there. "There" is the
+// whole window of the check: the test sees a publish some blocks after the program took it (the compile thread's last
+// steps; more on a busy machine), so the replay may be that much later. No looser for it: the live output has no other
+// step of that size in the window, so one in the replay is the same event.
+float replayedStep(const std::vector<float>& replayed, uint64_t k) {
+  float m = 0.0f;
+  for (uint64_t j = k - 16; j < std::min<uint64_t>(k + 18, replayed.size()); ++j) m = std::max(m, replayed[j]);
+  return m;
+}
+bool isSong(const Step& s, const std::vector<float>& replayed) { return replayedStep(replayed, s.block) >= 0.5f * s.at; }
+
 // ---- the edit fuzz -------------------------------------------------------------------------------------------------
 
 struct FuzzReport {
-  uint32_t edits = 0, applied = 0, rounds = 0, swapsChecked = 0;
+  uint32_t edits = 0, applied = 0, rounds = 0, swapsChecked = 0, songSteps = 0;
   app::JitStats jit;
 };
 
@@ -235,7 +321,13 @@ FuzzReport engineFuzz(uint64_t seed, const Snapshot& base, const std::string& pr
   auto ref = makeLink(linkConfig(nullptr, false, projectDir), h.snap);  // never edited: what the held track must play
   ProjectLink& L = *live;
   ProjectLink& R = *ref;
-  const ListenerId sub = store.subscribe([&](const StoreEvent& e) { L.onDocumentChange(e); });
+  EditLog log;
+  uint64_t block = 0;
+  const ListenerId sub = store.subscribe([&](const StoreEvent& e) {
+    log.look(block, L);
+    log.edit(block, e);
+    L.onDocumentChange(e);
+  });
   PlayDevice dl, dr;
   dl.open(L, 48000, 256);
   dr.open(R, 48000, 256);
@@ -296,25 +388,19 @@ FuzzReport engineFuzz(uint64_t seed, const Snapshot& base, const std::string& pr
   };
 
   // The held track's meter, both links, every block; the master's steps and the blocks a click check applies to.
-  uint64_t block = 0, levelMismatches = 0, heldAudible = 0, lastQuiet = 0;  // lastQuiet: last block with an edit / compile
+  uint64_t levelMismatches = 0, heldAudible = 0, lastQuiet = 0;  // lastQuiet: last block with an edit / compile
   std::string firstMismatch;
   std::vector<float> steps;
   std::vector<uint64_t> candidates;  // blocks where a JIT image (only) became current
   uint64_t jitSeen = 0, compilesSeen = L.compilesPublished();
-  uint64_t clickFailures = 0;
-  std::string firstClick;
+  std::vector<Step> over;  // steps over the bound: judged by a replay at the end
   auto evaluateClicks = [&](bool all) {
     while (!candidates.empty() && (all || candidates.front() + 18 <= block)) {
       const uint64_t k = candidates.front();
       candidates.erase(candidates.begin());
       if (k < 16 || k + 18 > steps.size()) continue;
-      float around = 0.0f;
-      for (uint64_t j = k - 16; j < k; ++j) around = std::max(around, steps[j]);
-      for (uint64_t j = k + 2; j < k + 18; ++j) around = std::max(around, steps[j]);
-      const float at = std::max(steps[k], steps[k + 1]);
       ++rep.swapsChecked;
-      if (at > 4.0f * around + 1e-3f && clickFailures++ == 0)
-        firstClick = "block " + std::to_string(k) + ": step " + std::to_string(at) + " around " + std::to_string(around);
+      if (const Step s = stepAt(steps, k); overBound(s)) over.push_back(s);
     }
   };
   auto runBlock = [&] {
@@ -329,6 +415,7 @@ FuzzReport engineFuzz(uint64_t seed, const Snapshot& base, const std::string& pr
       lastQuiet = block;
       std::erase_if(candidates, [&](uint64_t k) { return k + 2 > block; });  // a compile publish in that swap's window
     }
+    log.look(block, L);
     steps.push_back(outL.run(dl, "live"));
     (void)outR.run(dr, "reference");
     const engine::BusLevel a = L.readTrackLevel(h.track), b = R.readTrackLevel(h.track);
@@ -385,7 +472,7 @@ FuzzReport engineFuzz(uint64_t seed, const Snapshot& base, const std::string& pr
       if (block % 16 == 0) {
         const bool settled = tiered == nullptr ? (L.flush(), true) : L.waitForJit(0.0) && L.quickTierUnits() == 0;
         if (settled) break;
-        REQUIRE_MESSAGE(std::chrono::steady_clock::now() < deadline, "the JIT did not settle in 180 s");
+        if (std::chrono::steady_clock::now() >= deadline) FAIL("the JIT did not settle in 180 s: " << L.jitStateText());
       }
       std::this_thread::sleep_for(std::chrono::microseconds(500));
     }
@@ -404,8 +491,23 @@ FuzzReport engineFuzz(uint64_t seed, const Snapshot& base, const std::string& pr
     CHECK(levelMismatches == 0);
   }
   {
-    INFO(firstClick);
-    CHECK(clickFailures == 0);
+    std::string clicks;
+    if (!over.empty()) {
+      const std::vector<float> replayed = log.replay(h.snap, projectDir, over.back().block + 18);
+      for (const Step& s : over) {
+        const std::string text = "block " + std::to_string(s.block) + ": step " + std::to_string(s.at) + " around " +
+                                 std::to_string(s.around) + ", replayed without a JIT " +
+                                 std::to_string(replayedStep(replayed, s.block));
+        if (isSong(s, replayed)) {
+          ++rep.songSteps;
+          MESSAGE("the song's own step at a JIT swap: " << text);
+        } else {
+          clicks += text + "\n";
+        }
+      }
+    }
+    INFO(clicks);
+    CHECK(clicks.empty());
   }
   CHECK(heldAudible > block / 2);  // the held track sounds: its check is not vacuous
   if (tiered != nullptr) {
@@ -415,7 +517,8 @@ FuzzReport engineFuzz(uint64_t seed, const Snapshot& base, const std::string& pr
   MESSAGE("seed " << seed << ": " << rep.edits << " edits (" << rep.applied << " applied), " << block << " blocks, "
                   << L.compilesPublished() << " compiles published, JIT " << rep.jit.published << " published ("
                   << rep.jit.firstImages << " quick-tier first images, " << rep.jit.refined << " refined, "
-                  << rep.jit.refineStale << " refinements stale), " << rep.swapsChecked << " JIT swaps click-checked, "
+                  << rep.jit.refineStale << " refinements stale, " << rep.jit.superseded << " parked first images superseded), " << rep.swapsChecked << " JIT swaps click-checked (" << rep.songSteps
+                  << " steps the song's own), "
                   << L.engine().stats().nonFiniteBlocks << " blocks with non-finite output zeroed");
   return rep;
 }
@@ -522,7 +625,7 @@ void stormRun(uint64_t seed, jit::Compiler* tiered, uint32_t events) {
     for (;;) {
       blocks(16);
       if (L.waitForJit(0.0) && L.quickTierUnits() == 0) break;
-      REQUIRE_MESSAGE(std::chrono::steady_clock::now() < deadline, "the JIT did not settle in 180 s");
+      if (std::chrono::steady_clock::now() >= deadline) FAIL("the JIT did not settle in 180 s: " << L.jitStateText());
       std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
   }
@@ -586,6 +689,7 @@ TEST_CASE("SW.B3 engine fuzz: seeded edits while each of the user's projects pla
   uint32_t fuzzed = 0, unloadable = 0;
   uint64_t seed = 300;
   const char* only = std::getenv("PQ_FUZZ_ONLY");  // a substring of the project folders to run (seeds as in the full run)
+  const char* fixed = std::getenv("PQ_FUZZ_SEED");  // BR22.N: that seed (the numbering moves when a ticket is added)
   for (const std::string& dir : dirs) {
     auto loaded = loadProject(dir);
     if (!loaded.ok()) {  // an older format (no compatibility, CLAUDE.md rule 6)
@@ -594,11 +698,77 @@ TEST_CASE("SW.B3 engine fuzz: seeded edits while each of the user's projects pla
     }
     ++seed;
     if (only != nullptr && dir.find(only) == std::string::npos) continue;
-    (void)engineFuzz(seed, loaded->project, dir, compiler.get(), 1, 96, 64);
+    (void)engineFuzz(fixed != nullptr ? std::strtoull(fixed, nullptr, 10) : seed, loaded->project, dir, compiler.get(), 1, 96, 64);
     ++fuzzed;
   }
   MESSAGE(fuzzed << " user projects fuzzed while playing, " << unloadable << " not loadable");
   CHECK(fuzzed > 0);
+}
+
+// BR22.N: the click check itself. A Delay Tap added to the Master while the held note plays: silence for its 0.5 s, then
+// the note starts in mid-wave, over the bound. Were a swap there, the replay must call it the song's; a click injected in
+// a calm place, or a larger one on top of the song's step, must stay a click.
+TEST_CASE("SW.B3 click check: a delay's late entry is the song's step, an injected click is not") {
+  const Held h = withHeldTrack(DocumentStore().current());
+  DocumentStore store(h.snap);
+  store.setDeviceLibrary(&library());
+  auto live = makeLink(linkConfig(nullptr, true, {}), h.snap);
+  ProjectLink& L = *live;
+  EditLog log;
+  uint64_t block = 0;
+  const ListenerId sub = store.subscribe([&](const StoreEvent& e) {
+    log.look(block, L);
+    log.edit(block, e);
+    L.onDocumentChange(e);
+  });
+  PlayDevice d;
+  d.open(L, 48000, 256);
+  L.play(0);
+  OutputCheck out;
+  std::vector<float> steps;
+  auto run = [&](uint32_t n) {
+    for (uint32_t k = 0; k < n; ++k, ++block) {
+      log.look(block, L);
+      steps.push_back(out.run(d, "live"));
+    }
+  };
+  run(37);
+  TrackId master;
+  forEachTrack(*store.current(), [&](const Track& t, const Track*) {
+    if (t.kind == TrackKind::Master) master = t.id;
+  });
+  (void)test_blocks::addModule(store, master, "delay_tap");
+  run(3);
+  L.flush();
+  run(160);
+  store.unsubscribe(sub);
+  out.require();
+  const std::vector<float> replayed = log.replay(h.snap, {}, block);
+  uint32_t entries = 0;
+  uint64_t entry = 0;
+  for (uint64_t k = 60; k + 18 < block; ++k)  // (after the edit: every block taken for a swap's)
+    if (const Step s = stepAt(steps, k); overBound(s)) {
+      CAPTURE(k);
+      CAPTURE(s.at);
+      CAPTURE(replayedStep(replayed, k));
+      CHECK(isSong(s, replayed));
+      entry = k;  // (the last one: the step is in the block itself)
+      ++entries;
+    }
+  REQUIRE(entries >= 1);  // the late entry is over the bound: the false alarm
+  auto injected = [&](uint64_t k, float step) {
+    std::vector<float> x = steps;
+    x[k] += step;
+    const Step s = stepAt(x, k);
+    CAPTURE(k);
+    CHECK(overBound(s));
+    CHECK_FALSE(isSong(s, replayed));
+  };
+  const float loud = steps[entry];
+  injected(entry - 30, 0.01f);  // in the silence
+  injected(entry + 30, 4.0f * stepAt(steps, entry + 30).around + 0.01f);  // while the note plays: just over the bound
+  injected(entry, 1.5f * loud);  // on the song's own step
+  MESSAGE("the entry: step " << loud << " at block " << entry << ", replayed " << replayedStep(replayed, entry));
 }
 
 TEST_CASE("SW.B3 storms: transport, loops, tempo, sample rate, engine block and device restarts while playing" *
