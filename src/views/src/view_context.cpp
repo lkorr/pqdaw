@@ -406,7 +406,7 @@ void ViewContext::onStoreEvent(const doc::StoreEvent& e) {
   } else {
     // AR.1: while recording with Automation Arm on, a Param change is a touch (recordTouch); a gesture's end releases.
     const bool paramChange = e.kind == doc::StoreEventKind::Dispatch && e.changes.has(doc::kChangeParam);
-    const std::optional<Ticks> rec = paramChange ? recordTick(*e.after) : std::nullopt;
+    const std::optional<Ticks> rec = paramChange && noTouch_ == 0 ? recordTick(*e.after) : std::nullopt;
     if (e.kind == doc::StoreEventKind::GestureCommit || e.kind == doc::StoreEventKind::GestureCancel)
       overridesChanged = releaseTouches(e.kind == doc::StoreEventKind::GestureCancel);
     if (paramChange)

@@ -313,6 +313,7 @@ struct ViewPrefs {
   float visualizerX = 0.0f, visualizerY = 0.0f, visualizerW = 0.0f, visualizerH = 0.0f;
   float visualizerSplit = 220.0f;
   bool visualizerStereo = true, visualizerSpectrogram = true;
+  float visualizerLineDb = 12.0f, visualizerLineWidth = 0.5f;  // VS.4: its EQ tools' strength and width (octaves)
   VisualizerResponse visualizerResponse;  // VS.3
   // TH.1 (Preferences → Display → Look → Theme): the chrome theme's preset id (pq/ui/theme.h themePresets; "slate" is
   // the default file). A change reaches the host through ViewContext::setThemeApplier.
@@ -1071,6 +1072,18 @@ public:
   // while recording: the playback link takes the touches when the session ends (takeRecordedAutomation) and commits
   // them with the take as one undo step ("Record"; doc::ops::RecordingCommit::automation). Undo / redo never touch.
   bool recordingAutomation() const noexcept { return !autoTakes_.empty(); }
+  // VS.4b: while one of these lives, a change is no touch: the knob is turned, over the whole song, and nothing of it is
+  // recorded. For a tool that edits what has no moment (the Visualizer's EQ lines). UI thread.
+  class NoTouch {
+  public:
+    explicit NoTouch(ViewContext& ctx) noexcept : ctx_(ctx) { ++ctx_.noTouch_; }
+    ~NoTouch() { --ctx_.noTouch_; }
+    NoTouch(const NoTouch&) = delete;
+    NoTouch& operator=(const NoTouch&) = delete;
+
+  private:
+    ViewContext& ctx_;
+  };
   // The touches so far (open ones end at `end`, the session's last tick, when given), each recorded parameter's override
   // lifted (its lane plays what was written); the context forgets them.
   std::vector<doc::ops::RecordedAutomation> takeRecordedAutomation(std::optional<Ticks> end = std::nullopt);
@@ -1441,6 +1454,7 @@ private:
     bool overrode = false;  // that touch overrode the lane (lifted on release)
   };
   std::vector<AutoTake> autoTakes_;
+  int noTouch_ = 0;  // NoTouch
   std::optional<Ticks> recordTick(const doc::Project& p);
   bool recordTouch(const doc::StoreEvent& e, const doc::ParamRef& r, Ticks tick);
   bool releaseTouches(bool cancel);

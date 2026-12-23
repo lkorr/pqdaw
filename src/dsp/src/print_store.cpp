@@ -144,7 +144,7 @@ void PrintStore::clear(uint32_t i) {
 
 // ---- The writer ----------------------------------------------------------------------------------------------------------
 
-void PrintStore::write(uint32_t source, double tick0, double tick1, uint32_t revision, const SourceColumn& column) {
+void PrintStore::write(uint32_t source, double tick0, double tick1, uint32_t revision, const SourceColumn& column, uint32_t keep) {
   if (source >= sources_.size() || !(tick1 > tick0) || !(tick1 > 0.0)) return;
   Source* s = sources_[source].load(std::memory_order_relaxed);
   if (s == nullptr) {
@@ -166,6 +166,7 @@ void PrintStore::write(uint32_t source, double tick0, double tick1, uint32_t rev
       p.column = c;
       p.covered = 0.0;
       p.revision = revision;
+      p.keep = 0;
       p.sound = false;
     }
     const double heard = end - t;
@@ -194,6 +195,7 @@ void PrintStore::write(uint32_t source, double tick0, double tick1, uint32_t rev
     }
     p.covered += heard;
     p.revision = std::min(p.revision, revision);
+    p.keep = std::max(p.keep, keep);
     t = end;
     if (end >= top - 1e-6) {
       commit(*s);
@@ -225,7 +227,8 @@ void PrintStore::commit(Source& s) {
   p.chunk = index;
   const auto i = static_cast<uint32_t>(column & (kChunkColumns - 1));
   const uint32_t had = c->revisions[i].load(std::memory_order_relaxed);
-  if (p.covered >= 0.5 * kColumn || had < p.revision) store(*c, i, p);
+  const bool kept = p.keep != 0 && had >= p.keep;
+  if (!kept && (p.covered >= 0.5 * kColumn || had < p.revision)) store(*c, i, p);
   // The coarse columns this one completes.
   uint32_t done = 0;
   if ((i & 3u) == 3u) done |= 1u << (i >> 2);

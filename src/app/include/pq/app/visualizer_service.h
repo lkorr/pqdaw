@@ -22,6 +22,12 @@
 //                  (tracksChangedBySolo). The others' prints stay as they are, and are not outdated: solo is not an edit.
 //                  From the edit that silences a track until it is heard again, a window's reach on both sides, nothing
 //                  of it is printed.
+//   its EQs        (VS.4) an edit of an EQ alone whose doing is known exactly does not outdate a track's print:
+//                  VisualizerSource::paint says what its EQs were at each revision, and the window makes the print of then the
+//                  sound of now. So such an edit must never be printed as the state before it. From the edit until it is known
+//                  to have landed (about 0.4 beat; all through a drag) what is heard is printed as LOOSE: at revision 1, which
+//                  is always outdated and under which no EQ is known, and only where nothing up to date is printed. So a loop
+//                  that is tuned while it plays fills up all the same, and the next pass without an edit prints it properly.
 //   too late       frames the rings no longer hold when the worker comes are not silence, they are unknown: like a solo, no
 //                  column whose window reaches into them is printed, and the print from before stays as it is.
 //
@@ -54,6 +60,8 @@ std::vector<uint32_t> tracksChangedBySolo(const doc::Project& p);
 class VisualizerService final : public views::VisualizerPort, private SourceWatch {
 public:
   static constexpr double kSettleSeconds = 0.05;
+  static constexpr size_t kPaintStates = 256;  // of a track that are remembered; what is older is outdated
+  static constexpr uint32_t kLooseRevision = 1;  // the tracks' own begin after it
   struct Options {
     // Runs a function on the UI thread, later. Null: nothing is posted; onTurn (a playhead read) or pump() does the work.
     std::function<void(std::function<void()>)> post;
@@ -101,6 +109,10 @@ private:
   void publishTaps();
   void addTap(Row& r);
   void solo(uint64_t frame);        // tracksChangedBySolo of doc_: what must not be printed from `frame` on
+  // And what only loosely: the tracks whose EQs do something else in doc_ than in `before`, or since other automation is
+  // overridden by hand (those get a new revision: no document says so).
+  void painted(const doc::Project& before, uint64_t frame);
+  void label(size_t row);           // its EQs in doc_, for what is printed at its revision (every edit compared)
   void ask();                       // the worker compares doc_ (and pluginsMoved_) for revisions
   void land();                      // the rows' states, once every edit is known to play
   void schedule();                  // a pump() on the UI thread, one at a time
@@ -111,6 +123,7 @@ private:
   dsp::PrintStore store_;
   doc::Snapshot doc_;
   bool looking_ = false, stale_ = true, landing_ = false, dirty_ = false;
+  std::vector<doc::ParamRef> overridden_;    // ProjectLink::overriddenAutomation() as of the last painted()
   std::vector<doc::DeviceId> pluginsMoved_;  // their own state, while nobody looked: compared at the next open
   uint64_t asked_ = 0, answered_ = 0;  // documents given to the worker to compare, and back
   uint64_t latencySerial_ = 0;

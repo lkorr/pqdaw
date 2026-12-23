@@ -472,7 +472,7 @@ TEST_CASE("visualizer window: it looks while a view is on the screen, moving or 
   CHECK(w.print().picture().stats().fullLooks > looked);
 }
 
-TEST_CASE("visualizer window: the application minimised, it asks for nothing and nobody looks; restored, only painted, both views go on") {
+TEST_CASE("visualizer window: the application minimised, it goes on printing but asks for nothing and draws nothing; restored, both views go on") {
   Stage s;
   s.stereo = true;
   s.song();
@@ -495,7 +495,6 @@ TEST_CASE("visualizer window: the application minimised, it asks for nothing and
   CHECK(s.port.looking);
   s.d.tree().setPresented(false);
   play(0.1);  // (its next look finds out)
-  CHECK_FALSE(s.port.looking);
   int asked = s.port.asked;
   uint64_t looked = looks(), frames = s.d.framesDrawn();
   s.port.changed();
@@ -503,18 +502,21 @@ TEST_CASE("visualizer window: the application minimised, it asks for nothing and
   CHECK(s.port.asked == asked);
   CHECK(looks() == looked);
   CHECK(s.d.framesDrawn() == frames);
+  CHECK(s.port.looking);  // (the print is a recording of the song)
   s.d.tree().setPresented(true);
   play(0.05);
-  CHECK(s.port.looking);
   CHECK(s.port.asked > asked);
   CHECK(looks() > looked);
   REQUIRE(w.print().playhead().has_value());
   CHECK(static_cast<double>(*w.print().playhead()) == doctest::Approx(at * static_cast<double>(kBar)).epsilon(0.005));
   // Playback ends while it is minimised: restored it shows the start marker's place, and is there when Play comes.
+  // (It ends by itself: nobody says so, the sleeping views find out, and ask no more.)
   s.d.tree().setPresented(false);
   play(0.3);
-  CHECK_FALSE(s.port.looking);
-  s.ctx.togglePlay();
+  CHECK(std::isfinite(s.d.tree().nextWakeTime()));
+  s.transport.stop();
+  s.d.advance(0.3);
+  CHECK_FALSE(std::isfinite(s.d.tree().nextWakeTime()));
   s.port.changed();
   s.d.advance(0.5);
   looked = looks();
@@ -523,7 +525,6 @@ TEST_CASE("visualizer window: the application minimised, it asks for nothing and
   CHECK(looks() == looked);
   s.d.tree().setPresented(true);
   s.d.advance(1.0);
-  CHECK(s.port.looking);
   CHECK(looks() > looked);
   CHECK_FALSE(w.stereo().moving());
   // … and then it stands still.
@@ -535,8 +536,14 @@ TEST_CASE("visualizer window: the application minimised, it asks for nothing and
   CHECK(s.port.asked == asked);
   s.ctx.play();
   play(0.1);
-  CHECK(s.port.looking);
   CHECK(s.port.asked > asked);
+  // The window closed while the application is minimised: nobody looks.
+  CHECK(s.port.looking);
+  CHECK(s.port.looks == 1);
+  s.d.tree().setPresented(false);
+  s.d.click(centre(w.closeButton().rect()));
+  s.d.advance(0.1);
+  CHECK_FALSE(s.port.looking);
 }
 
 TEST_CASE("visualizer window: after a long stop the first column that is printed is drawn") {
@@ -1121,7 +1128,7 @@ TEST_CASE("visualizer stereo: standing still it is the print at the start marker
   s.d.advance(2.0);
   CHECK(s.d.framesDrawn() == frames);
   CHECK_FALSE(p.moving());
-  // The track was edited: the print is older. Printed again (Print Song): it is there at once.
+  // The track was edited: the print is older. Printed again: it is there at once.
   s.port.list[0].revision = 2;
   s.port.changed();
   s.d.advance(0.5);

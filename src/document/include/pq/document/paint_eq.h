@@ -1,0 +1,163 @@
+#pragma once
+
+// VS.4 / VS.4b / VS.5 (docs/plans/VS.md): painting on an EQ of a track or group, or on the master's. It is an ordinary EQ
+// (modules_eq.h), the user's own or one that was made for it; nothing marks it. Its bands are of two kinds:
+//   lines     a band without lanes: the same over the whole song (VS.4)
+//   strokes   a band with lanes on its Gain, and on its Frequency and Q where they move (VS.5): gain 0 dB outside the strokes
+// Ordinary bands and ordinary automation: whatever the EQ's own panel, the lanes or an undo make of them is what is read
+// back here; nothing about painting is stored beside them.
+//
+//   which one      PaintTarget: the EQ that was chosen (the one the Visualizer was opened from, a pick in its menu, the one that
+//                  was drawn on before); without one, the last EQ of the chain that is switched on, exact() (below) and at its
+//                  end; without such a one the first line makes a new EQ there.
+//   at the end     after everything else of the chain, a limiter included: into the mixer. So only the fader comes after it,
+//                  and a boost can go over the ceiling of a limiter before it. All that reaches the mixer goes through it, also
+//                  chains side by side.
+//                  The MASTER's end is before a limiter that ends its chain (the Limiter, a plugin called one): after it a boost
+//                  would clip.
+//   what it does   to a print, and what it would do now, is known band by band: a band with a cable into it or with other
+//                  automation than its three controls' is not (PaintBand::known), nor an Output or a Mix that something moves;
+//                  the others still are. What follows the EQ has to answer to no level (EqPlace::Clear): then a print is made the
+//                  sound of now by its response. Under a compressor that is an estimate, beside another path nothing can be told.
+//   lanes          that are overridden by hand play the knob: playKnobs.
+//   32 bands       kMaxBandsPerChain of the EQ: one more is refused with its message, nothing changes.
+//   frozen tracks  their edits are refused (model.h "FROZEN"); paintRefusal says so before the user tries.
+// Positions are knob positions (0 … 1), what a lane's points hold: the frequency's follow the display's axis, Q's are
+// octaves, the gain's are dB (all straight lines between two points there); paintPosition / paintUnits convert.
+//
+// Not RT code (UI thread; reading also any thread that has a snapshot). Reading: O(the track's blocks + the wires).
+
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "pq/document/edit_core.h"
+#include "pq/document/model.h"
+#include "pq/document/modules_eq.h"
+#include "pq/dsp/curve.h"
+
+namespace pq::doc {
+
+// One control of a band over the song.
+struct PaintParam {
+  DeviceId block;         // its value block
+  dsp::Curve curve;       // position → units
+  double position = 0.0;  // the knob's: what it is where there is no lane
+  LanePtr lane;           // null: none (one without points counts as none)
+  double positionAt(double tick) const noexcept;
+  double at(double tick) const noexcept;  // Hz, Q, dB
+  friend bool operator==(const PaintParam&, const PaintParam&) noexcept;
+};
+
+struct PaintBand {
+  DeviceId id;           // its group
+  uint32_t type = 4;     // dsp::SvfMode (4: Bell)
+  uint32_t stages = 1;
+  bool active = true;
+  PaintParam frequency, q, gain;
+  bool known = true;     // these controls are all it does: no cable into it, nothing else of it automated or rebuilt
+  bool still() const noexcept { return !frequency.lane && !q.lane && !gain.lane; }  // a line, not strokes
+  friend bool operator==(const PaintBand&, const PaintBand&) noexcept = default;
+};
+
+// Whether bands can be drawn into an EQ.
+enum class EqForm : uint8_t {
+  Plain,    // they can
+  Split,    // it works on left and right, or mid and side, apart
+  Rebuilt,  // it was rebuilt inside: its bands are not the series an EQ is made of
+};
+// What becomes of what it does on the way to the track's mixer.
+enum class EqPlace : uint8_t {
+  Clear,   // all of the track's sound comes out of it, and what follows it does to a cell what it did before, whatever its
+           // level: gains, balance, other EQs and filters. (By the atoms the signal runs through, not by a module's name.)
+  Under,   // something that follows it does not: a compressor, a distortion, a reverb
+  Beside,  // only a part of the sound comes out of it, or none
+};
+
+struct PaintEq {
+  DeviceId id;                   // its group
+  std::string name;              // the block's ("": as it was made)
+  bool nested = false;           // in another group, not a block of the chain itself
+  DeviceId next;                 // the block after it (invalid: the mixer, or it leads nowhere)
+  EqForm form = EqForm::Plain;
+  EqPlace place = EqPlace::Clear;
+  bool active = true;
+  double outputDb = 0.0;
+  double mix = 1.0;              // of what it does; the rest goes by it
+  bool outputKnown = true, mixKnown = true;  // no: a lane or a cable moves it
+  uint32_t oversample = 1;
+  std::vector<PaintBand> bands;  // in series
+  bool limited = false;          // the master's: the limiter that ends the chain comes right after it
+  // Whether there is nothing in it but its bands, Output and Mix.
+  bool known = true;
+  bool told() const noexcept;    // all of what it does is known
+  bool exact() const noexcept { return known && place == EqPlace::Clear; }   // what is known of it is not an estimate
+  bool tells() const noexcept { return known && place != EqPlace::Beside; }  // what is known of it is at least one
+  // The same sound (which ids it has, its name and its neighbours do not count).
+  friend bool operator==(const PaintEq&, const PaintEq&) noexcept;
+};
+
+// Which EQ of a track (the master's: Project::master's id) is painted on. A track alone: its own choice.
+struct PaintTarget {
+  TrackId track;
+  DeviceId eq;         // this one, while it is an EQ on the track
+  bool fresh = false;  // else a new one at the end, also where there is one that would do
+  PaintTarget() noexcept = default;
+  PaintTarget(TrackId t, DeviceId e = {}, bool f = false) noexcept : track(t), eq(e), fresh(f) {}
+  friend bool operator==(const PaintTarget&, const PaintTarget&) noexcept = default;
+};
+
+// Every EQ on `track`, in the order of the signal (an EQ inside a group where the group is; those off the chain last).
+std::vector<PaintEq> paintEqs(const Project& p, TrackId track);
+// As they play while the automation of `overridden` (sorted: ViewContext::automationOverrides) is: at their knobs.
+void playKnobs(std::vector<PaintEq>& eqs, std::span<const ParamRef> overridden);
+// The one that is painted on (invalid: none yet, the next line makes it).
+DeviceId paintEqOf(const Project& p, const PaintTarget& target);
+std::optional<PaintEq> paintEq(const Project& p, const PaintTarget& target);
+// Why nothing can be painted there ("": it can): the track is gone, frozen, or a MIDI track without an instrument (there is no
+// sound yet, and an EQ would take the notes); the chosen EQ is no plain one.
+std::string paintRefusal(const Project& p, const PaintTarget& target);
+
+// A new band's controls: units ↔ knob position (Frequency: Hz, Q, Gain: dB; any other role: 0).
+double paintPosition(BandRole role, double units) noexcept;
+double paintUnits(BandRole role, double position) noexcept;
+
+// `p` without what is known of the exact() EQs of `track`: the ones that are told() gone, their blocks, lanes and wires, and what
+// they joined joined directly; of the others the bands, the Output and the Mix that are known. The main links into the track's
+// mixer, and those of such a rest's bands, are numbered anew either way, by their ends: two documents that differ in nothing but
+// such EQs come out equal (the Visualizer: an edit of them alone does not outdate a print). Not one that was put before another
+// block since: that block's link is a new one.
+Project withoutPaintEqs(Project p, TrackId track);
+
+namespace ops {
+
+// New points of a band's lanes over one stretch of the song, as knob positions, ticks never decreasing (two on one tick:
+// a jump; Breakpoint::curve kept; ids ignored). Each list replaces its lane from its first tick to its last, as
+// drawAutomation does: outside, the lane stays exactly as it was. A lane that is not there yet is made and holds the knob's
+// value outside. Empty: that control is left alone.
+struct PaintStretch {
+  std::vector<Breakpoint> frequency, q, gain;
+};
+struct PaintBandEdit {
+  DeviceId band;                    // invalid: a new one
+  bool remove = false;              // the band and its lanes
+  std::optional<uint32_t> type;     // a dsp::SvfMode (a new band: Bell)
+  std::optional<double> hz, q, gainDb;  // the knobs (a new band: 1 kHz, Q 0.71, 0 dB)
+  std::vector<PaintStretch> stretches;  // in this order, a later one over an earlier one
+};
+// The EQ of `target` (paintEqOf), a new one at the end of the chain (above) when it has none: without bands (the default EQ's four are
+// left out). Edit::devices: it. The edit is empty when it is there already.
+EditResult ensurePaintEq(const Project& p, IdSource& ids, const PaintTarget& target);
+// All of `edits` on that EQ, which is made when missing (not for removals alone), as ONE undo step called `label`. Refused as a
+// whole when one of it is (paintRefusal, a 33rd band, a band that is not that EQ's).
+// A new band releases the solo of another one: it would not be heard.
+// Edit::devices: the EQ, then the band of each edit, in order.
+// While a gesture goes on: dispatch what makes a band once, then edit that band: knobs and lane points that change cost no
+// compile, a band or a lane that is added does.
+EditResult paintBands(const Project& p, IdSource& ids, const PaintTarget& target, std::span<const PaintBandEdit> edits, std::string label);
+
+}  // namespace ops
+}  // namespace pq::doc
