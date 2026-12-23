@@ -849,6 +849,13 @@ TEST_CASE("visualizer land: the brush that Front put away comes back with 3D, no
   s.hold(PlotMode::Find);
   s.to("turned");
   CHECK(s.w->tools().mode() == PlotMode::Find);
+  // It was for the Pad: with everything there is it stays away.
+  s.hold(PlotMode::EqBrush);
+  s.to("front");
+  s.d.press("Escape");
+  REQUIRE(s.w->drawn().size() == 2);
+  s.to("turned");
+  CHECK(s.w->tools().mode() == PlotMode::Find);
 }
 
 TEST_CASE("visualizer land: Ctrl over a pointer that lies still chooses strokes until it is let go") {

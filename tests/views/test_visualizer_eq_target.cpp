@@ -203,15 +203,62 @@ TEST_CASE("VS.4b target: a solo let go or a deletion puts the tool away where a 
   REQUIRE(s.ctx.store().dispatch(doc::RemoveTrack{s.pad}).ok());
   s.port.changed();
   CHECK(s.w->tools().mode() == PlotMode::Find);
-  // What the user does in the window keeps the tool.
-  s.name("Bass");
+  // A track more in what is drawn on: the tool stays.
   s.tool("eq-line");
-  s.name("Bass");
   CHECK(s.chip() == "New EQ \xC2\xB7 Master");
-  CHECK(s.w->tools().mode() == PlotMode::EqLine);
   (void)s.add("New", doc::TrackKind::Audio);
   s.port.changed();
   CHECK(s.w->tools().mode() == PlotMode::EqLine);
+}
+
+TEST_CASE("visualizer target: whatever the user clicks to see more puts the tool away; to see less keeps it") {
+  Live s;
+  const auto held = [&] { return s.w->tools().mode() == PlotMode::EqLine; };
+  const auto nothingCut = [&](doc::TrackId t) {
+    s.d.click(s.at(200.0));
+    CHECK(s.eqs(t).empty());
+  };
+  const auto back = [&] { s.d.click(vtest::centre(s.w->legend().backRect())); };
+  // Further in, name by name, and from one to another.
+  s.tool("eq-line");
+  s.name("Drums", true);
+  CHECK((held() && s.chip() == "New EQ \xC2\xB7 Drums"));
+  s.name("Snare");
+  CHECK((held() && s.chip() == "New EQ \xC2\xB7 Snare"));
+  s.name("Kick");
+  CHECK((held() && s.chip() == "New EQ \xC2\xB7 Kick"));
+  // The name again: the group's.
+  s.name("Kick");
+  CHECK((!held() && s.chip() == "New EQ \xC2\xB7 Drums"));
+  nothingCut(s.drums);
+  // The way back, from the group to all of them.
+  s.tool("eq-line");
+  REQUIRE(held());
+  back();
+  CHECK((!held() && s.chip() == "New EQ \xC2\xB7 Master"));
+  nothingCut(s.master());
+  // The name of a track that is shown alone.
+  s.tool("eq-line");
+  s.name("Bass");
+  REQUIRE((held() && s.chip() == "New EQ \xC2\xB7 Bass"));
+  s.name("Bass");
+  CHECK((!held() && s.chip() == "New EQ \xC2\xB7 Master"));
+  nothingCut(s.master());
+  // A row of the highlight's card is such a name.
+  s.d.drag({s.w->print().xOfTick(kBeat), s.at(60.0).y}, {s.w->print().xOfTick(6.0 * kBeat), s.at(2000.0).y}, 6, mod::kShift);
+  s.d.advance(0.3);
+  const HighlightReadout& card = s.w->readout();
+  const auto row = [&](const char* name) {
+    for (size_t i = 0; i < card.rows().size(); ++i)
+      if (card.rows()[i].name == name) return vtest::centre(card.rowRect(i));
+    FAIL("no row " << name);
+    return Vec2{};
+  };
+  s.d.click(row("Bass"));
+  s.tool("eq-line");
+  REQUIRE((held() && s.chip() == "New EQ \xC2\xB7 Bass"));
+  s.d.click(row("Bass"));
+  CHECK((!held() && s.chip() == "New EQ \xC2\xB7 Master"));
 }
 
 TEST_CASE("VS.4b target: a solo while a line is held: the tool, the strip and the picture agree on what is shown") {

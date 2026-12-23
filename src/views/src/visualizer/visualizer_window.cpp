@@ -284,10 +284,10 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
     addedOnly_ = false;
     pick_ = {};  // what is soloed is what the user listens to now: it is shown, whatever was picked here before
     picked();
-    changedElsewhere();
+    refresh();
   });
   port_.changed = [this] {
-    changedElsewhere();
+    refresh();
     settle();
     stereo_->printsChanged();
     print_->printsChanged();
@@ -847,15 +847,30 @@ std::vector<doc::TrackId> VisualizerWindow::soloed() const {
   return out;
 }
 
-// A solo let go or the track deleted that was drawn on: the picture is a wider one now, and the hand still where the line was. A
-// click there would cut the whole mix: the tool is put away. (A single track instead of another one: it stays, to solo along.)
-void VisualizerWindow::changedElsewhere() {
-  const doc::TrackId was = target().track;
-  refresh();
-  if (on_.what != PaintedOn::What::One && target().track != was) put_ = PlotMode::Find, tools_->setMode(PlotMode::Find);  // (put_: turned, it would come back with Flat)
+// Whether drawing would reach further now than on `was`: the hand is still where the line was, and a click there would cut the whole mix.
+// Going further in does not, nor does one track instead of another one (to solo or to click along).
+bool VisualizerWindow::reachesFurther(doc::TrackId was) const {
+  const doc::TrackId now = target().track;
+  if (now == was) return false;
+  const std::span<const VisualizerSource> all = port_.sources();
+  const auto inside = [&](doc::TrackId t, doc::TrackId of) {
+    for (size_t up = 0; t.valid() && of.valid() && up <= all.size(); ++up) {
+      const auto it = std::find_if(all.begin(), all.end(), [&](const VisualizerSource& s) { return s.track == t; });
+      if (it == all.end()) return false;
+      if (t = it->parent; t == of) return true;
+    }
+    return false;
+  };
+  if (on_.what == PaintedOn::What::One) return inside(was, now);
+  return on_.what == PaintedOn::What::Master || (!inside(now, was) && !(was.valid() && ctx_.doc()->master && ctx_.doc()->master->id == was));
 }
 
 void VisualizerWindow::refresh() {
+  const doc::TrackId was = target().track;
+  // Whatever it was that did it: a name, the way back, the card, a solo let go, a track deleted. (put_: turned, it would come back with Flat.)
+  const auto putAway = [&] {
+    if (reachesFurther(was)) put_ = PlotMode::Find, tools_->setMode(PlotMode::Find);
+  };
   const std::span<const VisualizerSource> all = port_.sources();
   pick_.prune(all);
   solo_ = soloed();
@@ -872,6 +887,7 @@ void VisualizerWindow::refresh() {
       (void)lines_->cancel();
       (void)brush_->cancel();
       refresh();
+      putAway();
       return;
     }
   }
@@ -908,6 +924,7 @@ void VisualizerWindow::refresh() {
   readout_->setSources(std::move(measured), alone, std::move(of), cut);
   legend_->set(std::move(items), std::move(back), alone);
   applySources();
+  putAway();
   invalidateArrange();
 }
 
