@@ -203,8 +203,9 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
   print_ = &split_->add<PrintPane>(ctx, port);
   stereo_->onAway = print_->onAway = [this] { updateLooking(); };
   applyViews();
-  docSub_ = ctx.subscribe([this](const doc::StoreEvent&) {
-    if (soloed() == solo_) return;
+  docSub_ = ctx.subscribe([this](const doc::StoreEvent& e) {
+    // (Another project's tracks may have the ids of this one's: what was picked means nothing there.)
+    if (e.kind != doc::StoreEventKind::Reset && soloed() == solo_) return;
     pick_ = {};  // what is soloed is what the user listens to now: it is shown, whatever was picked here before
     refresh();
   });
@@ -298,6 +299,8 @@ void VisualizerWindow::refresh() {
 
 void VisualizerWindow::applySources() {
   const std::span<const VisualizerSource> all = port_.sources();
+  // Pointed at a name right after an edit: the list may be a newer one already, `changed` (refresh()) is on its way.
+  if (std::any_of(shown_.begin(), shown_.end(), [&](uint32_t i) { return i >= all.size(); })) return;
   const doc::TrackId only = pick_.only();
   bool lit = false;
   for (const uint32_t i : shown_) lit = lit || (hovered_.valid() && all[i].track == hovered_);

@@ -668,6 +668,23 @@ TEST_CASE("visualizer window: the names: point, click, double-click, Esc; the so
   doc::forEachTrack(*s.ctx.doc(), [&](const doc::Track& t, const doc::Track*) { CHECK_FALSE(t.mixer.solo); });
 }
 
+TEST_CASE("visualizer window: what was picked ends with the project") {
+  Stage s;
+  s.track("Bass", 0x4BB416);
+  s.track("Pad", 0x8499F0);
+  s.track("Keys", 0x18ADC4);
+  VisualizerWindow& w = s.open({0, 0, 1280, 640});
+  s.d.step();
+  s.d.click(centre(w.legend().itemRect(0)));
+  REQUIRE(w.drawn() == std::vector<uint32_t>{0});
+  // Another project, whose first tracks have the same ids.
+  s.ctx.store().reset(std::make_shared<const doc::Project>(*s.ctx.doc()));
+  for (VisualizerSource& v : s.port.list) v.source += 3, v.name = "Other " + v.name;
+  s.port.changed();
+  s.d.step();
+  CHECK(w.drawn() == std::vector<uint32_t>{0, 1, 2});
+}
+
 TEST_CASE("visualizer window: a click places the start marker and plays nothing") {
   Stage s;
   s.song();
@@ -1066,6 +1083,31 @@ TEST_CASE("visualizer stereo: standing still it is the print at the start marker
   s.ctx.togglePlay();
   s.d.advance(1.0);
   is(0.0f, 0.0f, -24.0f);
+}
+
+TEST_CASE("visualizer stereo: stopped after everything fell silent, the print at the start marker is drawn") {
+  Stage s;
+  s.stereo = true;
+  (void)s.track("Lead", 0xE0B32A);
+  s.port.store.write(0, 0.0, 4.0 * static_cast<double>(kPpq), 1, tone(500.0f, -30.0f, -0.6f, 0.1f));
+  s.port.store.flush(0);
+  VisualizerWindow& w = s.open({0, 0, 1280, 640});
+  w.setShown(VisualizerWindow::View::Spectrogram, false);  // (it draws for reasons of its own)
+  s.d.setFrameRate(60.0);
+  s.d.advance(0.5);
+  s.port.live[0] = tone(500.0f, -30.0f, 0.5f, 0.0f);
+  s.ctx.play();
+  s.d.advance(1.0);
+  s.port.live.clear();  // past the end of the song
+  s.d.advance(3.0);
+  REQUIRE(w.stereo().shown(0, 500.0f).level == 0.0f);
+  const uint64_t frames = s.d.framesDrawn();
+  s.ctx.togglePlay();
+  s.d.advance(1.0);
+  CHECK(w.stereo().shown(0, 500.0f).level > 0.8f);
+  CHECK(s.d.framesDrawn() > frames);  // (what is shown was painted)
+  s.d.advance(1.0);
+  CHECK_FALSE(w.stereo().moving());
 }
 
 TEST_CASE("visualizer stereo: closed or hidden nothing runs; the names dim it, one alone is alone") {

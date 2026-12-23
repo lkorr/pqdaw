@@ -28,9 +28,9 @@ constexpr double kTurnSeconds = 1.0 / 60.0;
 constexpr double kStillSeconds = 0.06;     // stopped, and no audio for this long: the engine sleeps
 constexpr double kStalledSeconds = 0.5;    // playing, and no audio for this long: the device is gone
 constexpr double kRingSeconds = 0.6;       // what a ring holds at least
-constexpr double kLandSeconds = 3.0;       // how long the worker keeps asking whether an edit has landed
 constexpr double kLookedSeconds = 1.0;     // the newest column is kept for the UI this long after it last asked
 constexpr uint32_t kRead = 1024;
+static_assert(dsp::PrintStore::Config{}.maxSources >= engine::kMaxSourceSlots);  // no track is left out
 
 double seconds() noexcept {
   return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -136,7 +136,8 @@ public:
     State state;
   };
 
-  Worker(dsp::PrintStore& store, bool thread, std::function<void()> notify) : store_(store), notify_(std::move(notify)), threaded_(thread) {
+  Worker(dsp::PrintStore& store, bool thread, double landSeconds, std::function<void()> notify)
+      : store_(store), notify_(std::move(notify)), threaded_(thread), landSeconds_(landSeconds) {
     if (thread) thread_ = std::thread([this] { run(); });
   }
   ~Worker() {
@@ -155,7 +156,7 @@ public:
       clock_ = clock;
       kernel_ = std::make_unique<dsp::SourceKernel>(rate);
       print_ = std::make_unique<dsp::PrintClock>();
-      end_ = 0;
+      end_ = playedTo_ = 0;
       still_ = true;
       playing_ = false;
       frame_.store(0, std::memory_order_relaxed);
@@ -209,12 +210,13 @@ public:
     tracks = std::exchange(changedTracks_, {});
     return true;
   }
-  // Until off, or for kLandSeconds: the UI is notified at every turn (it waits for an edit to land).
+  // Until off the UI is notified (it waits for an edit to land): at every turn, after Options::landSeconds six times in as
+  // long (a big JIT image or sample is on its way; a circuit with an error never lands).
   void remind(bool on) {
     if (!on && !remind_.load(std::memory_order_relaxed)) return;
     {
       std::lock_guard lock(mutex_);
-      remindUntil_ = seconds() + kLandSeconds;
+      remindUntil_ = seconds() + landSeconds_;
       remind_.store(on, std::memory_order_relaxed);
     }
     cv_.notify_all();
@@ -284,14 +286,20 @@ private:
     std::unique_lock lock(mutex_);
     auto due = [&] { return quit_ || !todo_.empty() || compare_ != nullptr; };
     while (!quit_) {
-      const bool reminding = remind_.load(std::memory_order_relaxed) && seconds() < remindUntil_;
+      bool reminding = remind_.load(std::memory_order_relaxed) && seconds() < remindUntil_;
       // Nothing comes in, nothing to do: no timeout. (The clock is this thread's: set and dropped in turn().)
       if (!reminding && (clock_ == nullptr || still_)) {
         parked_.store(true, std::memory_order_relaxed);
-        cv_.wait(lock, [&] {
+        auto woken = [&] {
           return due() || (remind_.load(std::memory_order_relaxed) && seconds() < remindUntil_) ||
                  (clock_ != nullptr && clock_->frame.load(std::memory_order_acquire) != end_);
-        });
+        };
+        if (remind_.load(std::memory_order_relaxed)) {
+          cv_.wait_for(lock, std::chrono::duration<double>(landSeconds_ / 6.0), woken);
+          reminding = remind_.load(std::memory_order_relaxed);
+        } else {
+          cv_.wait(lock, woken);
+        }
         parked_.store(false, std::memory_order_relaxed);
         if (quit_) break;
       }
@@ -311,6 +319,7 @@ private:
     while (clock_->pieces.tryPop(piece)) {
       print_->push(static_cast<double>(piece.frame), piece.frames, piece.tick, piece.ticksPerFrame, piece.playing);
       playing_ = piece.playing;
+      if (playing_) playedTo_ = piece.frame + piece.frames;
     }
     const double now = seconds();
     if (end == end_) {
@@ -327,12 +336,41 @@ private:
       // A bus ahead of the song (a Track Delay) is read that much later: the clock must know where its frames belong.
       const double ahead = std::max(0.0, -s.states.back().latency);
       const auto wait = static_cast<uint64_t>(std::ceil(ahead));
-      read(s, end > wait ? end - wait : 0);
-      show(s, now);
+      const uint64_t to = end > wait ? end - wait : 0;
+      if (over(s, to)) {
+        rest(s, to);
+      } else {
+        read(s, to);
+        show(s, now);
+      }
       if (s.analyzer != nullptr) ffts += s.analyzer->transforms();
     }
     transforms_.store(ffts, std::memory_order_relaxed);
     return true;
+  }
+
+  // Whether the song stands still and all of it that was played is printed.
+  bool over(const Source& s, uint64_t to) const {
+    double late = 0.0;
+    for (const State& x : s.states) late = std::max(late, x.latency);
+    return !playing_ && static_cast<double>(to) > static_cast<double>(playedTo_) + late + 2.0 * kernel_->delayFrames();
+  }
+  // Then what still comes in (a live input) is printed nowhere and shown nowhere: it is not analysed. The reading stays so
+  // far behind that Play begins with full windows, as if it had been.
+  void rest(Source& s, uint64_t to) {
+    const uint64_t origin = s.tap->origin.load(std::memory_order_acquire), lead = 2 * uint64_t{kernel_->delayFrames()};
+    if (origin == engine::SourceTap::kNever) return;
+    if (!std::exchange(s.restart, true)) {
+      quiet(s);
+      flush(s);
+    }
+    s.read = to > origin + lead ? to - origin - lead : 0;
+  }
+  // The UI's newest column: none.
+  static void quiet(Source& s) {
+    const std::lock_guard lock(s.fresh->mutex);
+    s.fresh->column.silent = true;
+    ++s.fresh->serial;
   }
 
   // Analyses source `s` up to tap frame `end`.
@@ -399,15 +437,16 @@ private:
         for (State& x : s.states) x.from = std::min(x.from, static_cast<double>(end_));
     }
   }
-  void finish(Source& s) {
+  // `cut`: it sounds on, only nobody listens any more. What the windows take in of that is not known: not printed, so an
+  // older print of the place stays whole.
+  void finish(Source& s, bool cut = false) {
     read(s, end_);
     if (s.analyzer != nullptr && !s.restart) {
+      if (cut) unheard(s, static_cast<double>(s.tap->origin.load(std::memory_order_acquire) + s.read), 1e18);
       auto sink = [&](const dsp::SourceColumn& c) { column(s, c); };
       s.analyzer->pushSilence(kernel_->delayFrames(), sink);
       s.restart = true;
-      const std::lock_guard lock(s.fresh->mutex);
-      s.fresh->column.silent = true;
-      ++s.fresh->serial;
+      quiet(s);
     }
     flush(s);
   }
@@ -459,12 +498,12 @@ private:
 
   void remove(uint32_t slot) {
     for (Source& s : sources_)
-      if (s.slot == slot) finish(s);
+      if (s.slot == slot) finish(s, playing_ && !still_);
     std::erase_if(sources_, [&](const Source& s) { return s.slot == slot; });
   }
   void drop() {
     if (clock_ != nullptr) (void)advance();
-    for (Source& s : sources_) finish(s);
+    for (Source& s : sources_) finish(s, playing_ && !still_);
     sources_.clear();
     clock_ = nullptr;
     still_ = true;
@@ -495,6 +534,7 @@ private:
   dsp::PrintStore& store_;
   const std::function<void()> notify_;
   const bool threaded_;
+  const double landSeconds_;
   // Shared (mutex_).
   std::mutex mutex_;
   std::condition_variable cv_;
@@ -517,6 +557,7 @@ private:
   std::vector<Source> sources_;
   RevisionTracker revisions_;
   uint64_t end_ = 0;      // the tap frame everything was read up to
+  uint64_t playedTo_ = 0; // the tap frame the song last played up to
   double movedAt_ = 0.0;
   bool still_ = true;     // nothing comes in, and what came is printed
   bool playing_ = false;  // the newest piece
@@ -543,7 +584,7 @@ struct VisualizerService::Row {
 
 VisualizerService::VisualizerService(ProjectLink& link, doc::Snapshot p, Options options)
     : link_(link), opt_(std::move(options)), store_(opt_.store), doc_(std::move(p)) {
-  worker_ = std::make_unique<Worker>(store_, opt_.thread, [this] { schedule(); });
+  worker_ = std::make_unique<Worker>(store_, opt_.thread, opt_.landSeconds, [this] { schedule(); });
   link_.setSourceWatch(this);
   sync(false);
 }

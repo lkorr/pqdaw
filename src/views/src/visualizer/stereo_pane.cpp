@@ -336,8 +336,10 @@ void StereoPane::settle() {
     timer_ = requestReadoutTimer();
     return;
   }
-  ease.attack = ease.release = ease.coherence = 1.0f;  // the rest of the way: nobody sees it
-  for (Voice& v : voices_) (void)move(v, ease);
+  ease.attack = ease.release = ease.coherence = 1.0f;  // the rest of the way: nobody sees it …
+  float rest = 0.0f;
+  for (Voice& v : voices_) rest = std::max(rest, move(v, ease));
+  if (rest > 0.01f * kStill) markDirty();  // … but for what comes out of silence: its first step stayed under the floor
 }
 
 // ---- the picture -------------------------------------------------------------------------------------------------------------

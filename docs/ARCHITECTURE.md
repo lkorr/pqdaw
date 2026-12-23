@@ -1179,15 +1179,16 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   stamp stored after them. `View::energy` sums a region per source, mostly from the coarse levels.
   `app::VisualizerService` (the `VisualizerPort`; a `SourceWatch` of the link) connects them to the playing song. *Slots*:
   `ProjectLink::sourceSlot`, given out on the UI thread before an edit is published; a deleted track's is free again only
-  once every edit up to its deletion has landed (`ProjectLink::editsLanded`: no compile, load, image or topology on its
-  way), and its print is cleared. *Where*: a column's song position is its stream frames minus the bus's latency
+  once every edit up to its deletion has landed (`ProjectLink::editsLanded`: no compile, load, held JIT edit, image or
+  topology on its way; an image waiting for a sleeping engine wakes it), and its print is cleared. *Where*: a column's song position is its stream frames minus the bus's latency
   (`sourceLatency`, from the compensation plan). *What state*: per source a list of steps (from this tap frame on:
   revision, printed or not, latency). An edit raises the shown revision at once, but the worker prints the new one only
   from the frame at which it is known to have landed, so old sound is never marked current. *Which edits*:
   `visualizer_revisions.h` — the freeze service's decision for what a track gives its mixer (`FreezeSource`,
   `sameRenderDocument`), plus its mixer; sums are outdated with any contributor. *Solo* is not an edit: while one is on,
   only tracks whose `out` is what it would be without it are printed (`tracksChangedBySolo`), the others keep their
-  prints. *Asleep*: after 60 ms without audio the tail is printed as if silence followed, and the worker parks.
+  prints. *Asleep*: after 60 ms without audio the tail is printed as if silence followed, and the worker parks. *Stopped
+  with live inputs*: they are not analysed once the tail is printed. *Closed while playing*: the cut end is not printed.
 - **The Visualizer window (VS.2: `pq/views/visualizer_port.h`, `src/views/src/visualizer/`)**: a `FloatingWindow`
   over `VisualizerPort` (sources with stable numbers and revisions, the PrintStore, the newest column, `look`); View >
   Visualizer, Ctrl+Alt+V (`installVisualizer`). `look(true)` holds while the window is open with a view on the screen,

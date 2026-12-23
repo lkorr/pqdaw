@@ -553,7 +553,7 @@ public:
   uint64_t sourceLatencySerial() const noexcept { return sourceLatencySerial_.load(std::memory_order_acquire); }
   // UI thread: everything edited so far is what the audio thread plays, crossfades and smoothers aside (about 20 ms): no
   // compile or sample load is on its way, no image or topology waits. False too while the last compile failed (the song
-  // plays as it was) and while no audio runs that could take what waits.
+  // plays as it was) and while no audio runs that could take what waits; an image that waits for a sleeping engine wakes it.
   bool editsLanded();
   void setSourceWatch(SourceWatch* watch);  // UI thread; null: none. Not owned
 
@@ -1709,6 +1709,7 @@ private:
   std::atomic<uint64_t> sourceLatencySerial_{0};
   std::atomic<bool> compileBroken_{false};  // compileFailed … compileWorked
   SourceWatch* sourceWatch_ = nullptr;      // UI thread
+  bool imageWoken_ = false;  // editsLanded (UI thread): the engine was woken for the images that wait
   void syncSourceSlots(const doc::Project& p, bool reset);
   void viewBuses(engine::ProjectLayout& layout) const;
   void sourceLatenciesLocked(const engine::ProjectLayout& layout, const std::vector<double>& busLatency);
