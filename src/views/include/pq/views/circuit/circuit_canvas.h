@@ -159,6 +159,10 @@ public:
   std::function<void()> onPinsMoved;
   // T4.5 (bool wires lit when high): drawn in circuit.wireBoolLit. Repaints only when the flag changes.
   void setWireLit(uint32_t wire, bool lit);
+  // CD.1: one scene wire drawn as a selected one is, the selection untouched (a host's drop target; UINT32_MAX: none; a new
+  // scene has none).
+  void markWire(uint32_t wire);
+  uint32_t markedWire() const noexcept;
   // T5.x-circuit-chain (M4 review L13): pin stubs drawn only from the Near level (the overviews built on the canvas: the
   // project patch view and the track chain circuit read as boxes and wires when zoomed out). Off by default.
   void setPinStubsNearOnly(bool on);
@@ -251,6 +255,9 @@ public:
   // The cable of scene wire `wire` as it hangs now (world units, source → target; empty: not a cable), its middle.
   std::span<const graph::Point2> cablePoints(uint32_t wire) const noexcept;
   graph::Point2 cableMidpoint(uint32_t wire) const noexcept;
+  // CD.1: the scene wires whose cables, as they hang now, pass through world rect (x0, y0) … (x1, y1) (appended to `out`;
+  // not those of nodes too small to take the pointer).
+  void cablesThrough(float x0, float y0, float x1, float y1, std::vector<uint32_t>& out) const;
   // TX.block-drag: blocks being dragged while the scene still has them where they were. Scene nodes `nodes` (sorted) are
   // LIFTED: drawn `offset` (world units) from their place in a second pass over everything else (their bodies, faces,
   // panels, labels, the wires between them, the host's under- and overlay parts of them: paintUnderlay /

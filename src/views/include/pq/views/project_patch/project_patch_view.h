@@ -90,8 +90,22 @@
 //                               half into the old input; empty canvas lets go, Esc restores (ProjectCanvas::startCut).
 //                over a port    bug-wire-cut: Z over an input (a pin, a control, a mixer's input) with cables into it:
 //                               one VCA takes them all and feeds the port (insertVcaAtPort); without cables, nothing.
-//                Shift-drag     a block with a main input and output dragged with Shift held over a cable highlights it;
-//                               releasing splices the block in (as an insert does; a chain block onto its own chain moves).
+//                into the path  CD.1 (user 2026-12-22, "drag onto a block"; series_drop.cpp): blocks put down in the
+//                               signal path are wired into it. A dragged block (a selection goes as one: by the one input
+//                               and the one output its blocks have together) dropped ON A BLOCK goes before it (its left
+//                               half) or after it (its right half) and takes over every cable on that side (a mixer: before
+//                               it); dropped on a cable, into that cable; within kNearPx of ONE cable (the block held), into that one (two:
+//                               nothing — which one is not said). The cable, or the block's half, lights up while the drag is
+//                               over it: nothing lit, nothing rewired. Where it was the path closes, in a group too; it goes
+//                               into the group and onto the track that hold the place. The row makes room: its blocks
+//                               slide by what is missing, and close the space it left (a cable drop that is on neither of
+//                               the cable's ends stays exactly where it is dropped). One undo step, the places with it.
+//                               Not wired: a block without a main input or output (an LFO), an oscillator where a signal's
+//                               cable would be cut for it (doc::ops::placeInSeries says what goes where), a block already in
+//                               the path beside a cable it was next to when the drag began. Ctrl+drag (Ctrl held at the drop)
+//                               only moves. Shift+drag: the pressed block alone, whatever is selected. A block from Tab, and
+//                               pasted blocks, go in by the same rules where they are put (near: to the pointer, not to a big panel's corner; a duplicate: after its original
+//                               when that has one output cable).
 //                Delete         (BR21.D) deletes the selected blocks HEALED (dissolveDevices): each goes, and what fed its
 //                               main input is wired to what its main output fed (a chain device: the chain closes up).
 //                Ctrl+Delete    (BR21.D) deletes the selection plainly: the blocks' cables go with them.
@@ -172,6 +186,7 @@
 #include "pq/document/wire_types.h"
 #include "pq/document/commands.h"
 #include "pq/document/edit_core.h"
+#include "pq/document/series_place.h"
 #include "pq/ui/overlay.h"
 #include "pq/ui/widget.h"
 #include "pq/views/arrangement/automation_follow.h"
@@ -222,6 +237,14 @@ struct ProjectScene {
 ProjectScene buildProjectScene(const ProjectPatch& patch, std::span<const InnerScene> inner = {});
 
 class ProjectPatchView;
+
+// CD.1: a place in the signal path under a drop: a block's half or a mixer (`node`), or a cable (`edge`); model indices.
+struct SeriesDrop {
+  doc::ops::SeriesPlace at;
+  uint32_t node = kNone, edge = kNone;
+  bool valid() const noexcept { return node != kNone || edge != kNone; }
+  friend bool operator==(const SeriesDrop&, const SeriesDrop&) = default;
+};
 
 // The canvas of the view: the circuit canvas plus the bands under the scene and the mixer / clip / readout layer over it,
 // and the edit gestures.
@@ -303,13 +326,14 @@ public:
 
   // Lane (TX.lane-edit): a press in a lane went to the arrangement's editor / automation, whose drag runs. TL.1: LaneSize
   // (a lane's bottom edge dragged: its height), Tap (a lane cable's end slid along the lane's top edge).
-  // TX.node-menu: BackWire (a backwards cable out of a param), MaybeSplice / Splice (a Shift-drag of a block).
+  // TX.node-menu: BackWire (a backwards cable out of a param). CD.1: MaybeMoveAlone (a Shift-press on a block: a click adds
+  // it to the selection, a drag moves it alone).
   // TX.orbit-ports: Port (an orbiting main port dragged along its block's edge: pinned there on release).
   // TX.mixer-look: MaybeMoveMixer / MoveMixer (a mixer pressed outside its controls, then dragged: placed where it is
   // dropped, ProjectPatchView::placeMixer); its controls are its face's (MixerFace: the canvas's face routing).
   // bug-wire-cut: Cut (a cable cut with X: its halves hang on the pointer, no button held).
   enum class Drag : uint8_t {
-    None, Wire, MaybeMoveDevice, MoveDevice, Nudge, MaybeMoveMixer, MoveMixer, Resize, Lane, BackWire, MaybeSplice, Splice, Port,
+    None, Wire, MaybeMoveDevice, MoveDevice, Nudge, MaybeMoveMixer, MoveMixer, Resize, Lane, BackWire, MaybeMoveAlone, Port,
     LaneSize, Tap, LaneRuler, Stretch, Cut, MaybeRoute, Route
   };
   // FD.5 / FD.10 / FD.11: the LANE TABS of a module on a lane cable (Node::maskLanes), drawn from the mid level on a
@@ -460,8 +484,19 @@ public:
   // TX.node-menu-fix1: a node can go into model edge `edge` (Z, Tab, a splice): a chain cable or a wire (not notes,
   // routes or sends: a bus, or the chain's own note wire).
   bool cuttableEdge(uint32_t edge) const noexcept;
-  // The model edge a Shift-drag would splice into now (kNone: none).
-  uint32_t spliceEdge() const noexcept { return spliceEdge_; }
+  // CD.1 ("into the path"): where the dragged blocks would be wired in if released now (lit), else none.
+  const SeriesDrop& seriesDrop() const noexcept { return drop_; }
+  // Where the device point is in the path for `devices` (their own blocks and cables are none): the block's half, the mixer
+  // or the cable under it. Not checked (ProjectPatchView::fitsInSeries).
+  SeriesDrop pointedPlace(ui::Vec2 pos, std::span<const doc::DeviceId> devices) const;
+  // The one cable within reach of world rect `box` that `devices` go into, put down at `at` (in the same group and on the
+  // same track; none of `except`); none: no cable, or several.
+  static constexpr float kNearPx = 10.0f;   // logical px …
+  static constexpr float kNearMax = 24.0f;  // … at most this many world units (zoomed out)
+  float nearReach() const;                  // … in world units now
+  static constexpr float kRestReach = 4.0f;  // a block in the path: the cables this many reaches from where it was are none
+  SeriesDrop nearPlace(LaneRect box, graph::Point2 at, std::span<const doc::DeviceId> devices,
+                       std::span<const doc::WireId> except = {}) const;
   // BR.AB / BR.AC: the model edge a cable drawn from an output would merge into through a VCA if released at `pos` (on
   // the cable, not on a jack, a block or a mixer: insertVcaMerge), kNone: none; and the one it is over now (shown
   // selected while hovered).
@@ -550,7 +585,7 @@ private:
   std::vector<uint32_t> liftScene_;
   bool liftBuilt_ = false;
   bool liftDragging() const noexcept {
-    return drag_ == Drag::MoveDevice || drag_ == Drag::Nudge || drag_ == Drag::Splice || drag_ == Drag::MoveMixer;
+    return drag_ == Drag::MoveDevice || drag_ == Drag::Nudge || drag_ == Drag::MoveMixer;
   }
   void finishMixerMove(ui::Vec2 pos);  // TX.mixer-look: a mixer dropped (placed there)
 
@@ -678,8 +713,14 @@ private:
   EdgeInput edgeGhost_;                  // BackWire: the ghost point shown now (invalid: none)
   doc::DeviceId backModule_;             // BackWire: the block the cable's pin is on
   bool backPlain_ = false;               // BackWire begun by a plain press on an input pin (a click draws nothing)
-  void updateSplice(ui::Vec2 pos);
-  void endSplice(bool apply, ui::Vec2 pos);
+  SeriesDrop drop_;                      // CD.1: lit now
+  std::vector<doc::WireId> dropRest_;    // CD.1: the cables beside the dragged blocks where they were (blocks in the path)
+  bool dropRestKnown_ = false;
+  SeriesDrop dropPlace(ui::Vec2 pos);    // CD.1: the drag's place in the path at `pos`
+  void updateDrop(ui::Vec2 pos, uint32_t mods);
+  void dragToPlace(ui::Vec2 pos, uint32_t mods);  // a move of the drag: the lifted blocks, and what is lit
+  void setDrop(const SeriesDrop& d);
+  void paintDrop(ui::PaintContext& ctx);
   bool sticky_ = false;                  // a Ctrl-release keeps a cable on the pointer
   bool swallowUp_ = false;               // the release of a held cable's click
   doc::DeviceId fromDevice_;             // the held cable's source (re-resolved after each rebuild)
@@ -688,8 +729,6 @@ private:
   doc::DeviceId backDevice_;             // BackWire: the param's device and name, where the cable starts
   std::string backParam_;
   ui::Vec2 backStart_{0, 0};
-  uint32_t spliceEdge_ = kNone;          // Splice: the cable under the dragged block
-  Selection spliceKeep_;                 // the selection before the Shift-drag (the hovered cable is shown selected)
   uint32_t mergeEdge_ = kNone;           // BR.AB: Wire: the cable a release would merge into via a VCA (mergeEdgeAt)
   Selection mergeKeep_;                   // the selection before that cable was hovered (shown selected meanwhile)
   void updateMergeEdge(ui::Vec2 pos);
@@ -703,7 +742,7 @@ private:
   void rememberSource();                 // fromDevice_ / fromPort_ / fromNotes_ from from_
   bool resolveSource();                  // from_ from them (false: the source is gone)
   // TX.node-menu-fix1: a document change rebuilds the model while a gesture holds model indices (a block or a band
-  // being dragged, a cable's source, the cable a splice would cut). The view calls beforeRebuild() with the old model
+  // being dragged, a cable's source). The view calls beforeRebuild() with the old model
   // and afterRebuild() with the new one: the indices are found again by identity (kind, device, track); a gesture whose
   // block, band or source went away ends (no stale index is ever read).
   struct NodeKey {
@@ -1239,8 +1278,15 @@ public:
   bool insertVcaAtPort(uint32_t node, uint32_t port);
   // The document wires of the cables into model node `node`'s input `port` a node can go into (Z, Tab), once each.
   std::vector<doc::WireId> cablesInto(uint32_t node, uint32_t port) const;
-  // Shift-splice: `device` (a main input and output) into the cable.
-  bool spliceIntoEdge(doc::DeviceId device, uint32_t edge);
+  // CD.1 ("into the path", above): `devices` go to `at` (doc::ops::placeInSeries), dropped (dx, dy) world units from where
+  // they are drawn; the row makes room. One undo step. False: nothing done.
+  bool placeInSeries(std::span<const doc::DeviceId> devices, const doc::ops::SeriesPlace& at, float dx, float dy) {
+    return placeInSeries(devices, at, dx, dy, nullptr);
+  }
+  // Whether that edit would do anything (each place is tried once per document and set of blocks: a drag asks per move).
+  bool fitsInSeries(std::span<const doc::DeviceId> devices, const doc::ops::SeriesPlace& at) const;
+  // Whether a cable is on a main input or output of one of `devices`.
+  bool inSeries(std::span<const doc::DeviceId> devices) const;
   // Delete (BR21.D; the node menu's Delete): `device` goes, its main input's sources wired to its main output's targets.
   bool dissolve(doc::DeviceId device);
   // The menus: spawn at device point `at` (wired by `link`; its filter from the link), or insert on `edge`.
@@ -1636,6 +1682,21 @@ private:
   };
   void notePlaceSteps();
   std::vector<PlaceStep> placeSteps_;
+  // CD.1: a step of the blocks of `tracks` as they are now (before an edit), and its end (after it): kept for undo / redo.
+  PlaceStep placeStep(std::span<const doc::TrackId> tracks);
+  void keepPlaceStep(PlaceStep step);
+  // `outer`: the edit is part of a larger one, whose step keeps the places.
+  bool placeInSeries(std::span<const doc::DeviceId> devices, const doc::ops::SeriesPlace& at, float dx, float dy, PlaceStep* outer);
+  // Blocks just added at `at` (a spawn, a paste), wired to nothing yet: into the path at `pointed` (found before they were
+  // there), else into the one cable near them. True: wired; `step` has their places.
+  bool wirePlaced(std::span<const doc::DeviceId> placed, const SeriesDrop& pointed, graph::Point2 at, PlaceStep& step);
+  struct SeriesFits {  // fitsInSeries: what was tried on `doc` for `devices`
+    std::weak_ptr<const doc::Project> doc;
+    std::vector<doc::DeviceId> devices;
+    std::vector<std::pair<doc::ops::SeriesPlace, bool>> known;
+    bool ends = false;
+  };
+  mutable SeriesFits seriesFits_;
   std::vector<uint32_t> restored_;  // the blocks the next rebuild does not hold where they are shown (restorePlaces)
   void restorePlaces(const doc::StoreEvent& e);
   void movedByHand(uint32_t entity);
@@ -1813,6 +1874,7 @@ private:
   std::shared_ptr<int> alive_ = std::make_shared<int>(0);  // the node menu's callbacks check it (the view may go first)
   std::optional<graph::Point2> spawnMark_;  // TX.node-menu-fix1
   bool startPush();  // the rule's check and solve (true: a push started)
+  void glide(std::vector<Push::Body> bodies, bool user);  // blocks to their places (tx, ty), animated when shown
   bool stepPush(double seconds);  // false: settled
   void applyPush();
   void finishPushNow();
@@ -1836,7 +1898,13 @@ private:
   // The spawn edits' common ending: the blocks that were there kept in place (keepPlaces), then `device` placed at
   // `at` (placeAt, its free spot), then the overlap rule. The re-layouts in between do not settle.
   void finishSpawn(const std::vector<Place>& before, doc::DeviceId device, graph::Point2 at, std::string_view inPort,
-                   std::string_view outPort);
+                   std::string_view outPort) {
+    placeSpawn(before, device, at, inPort, outPort);
+    focusSpawn(device);
+  }
+  void placeSpawn(const std::vector<Place>& before, doc::DeviceId device, graph::Point2 at, std::string_view inPort,
+                  std::string_view outPort);
+  void focusSpawn(doc::DeviceId device);  // MX.24: its text field takes the keys
   bool dispatchSteps(const char* label, std::vector<doc::Command> steps);
   // plain: Z's VCA; `merge` (BR.AC): an output wired into the VCA's In too (insertVcaMerge)
   bool insertImpl(uint32_t edge, const NodeChoice& c, bool plain, std::optional<graph::Point2> at, const SpawnLink* merge = nullptr);

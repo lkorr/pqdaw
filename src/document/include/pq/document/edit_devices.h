@@ -12,6 +12,7 @@
 
 #include "pq/document/edit_core.h"
 #include "pq/document/racks.h"
+#include "pq/document/series_place.h"
 
 namespace pq::doc {
 class DeviceLibrary;  // devices.h
@@ -41,10 +42,21 @@ EditResult moveOnPath(const Project& p, IdSource& ids, const DeviceLibrary* lib,
 // it). A device without a main input or output simply goes. BR22.C: an instrument's notes are not joined to an effect
 // after it (it would play their Hz as audio), nor to the mixer beside another chain that reaches it.
 EditResult dissolveDevices(const Project& p, IdSource& ids, const DeviceLibrary* lib, std::span<const DeviceId> devices);
-// Splice (the circuit's Shift-drag onto a cable): `device` goes between wire `wire`'s ends — wire.from.port → its main
-// input, its main output → wire.to.param (the wire's reducer kept). A block of a path leaves it first (joined there); a
-// link of another track's path takes the block to that track. A link spliced into stays a path: the block is on it.
+// Splice (Tab, Z and the menus on a cable): `device` goes between wire `wire`'s ends — wire.from.port → its main input,
+// its main output → wire.to.param (the wire's depth, polarity and reducer kept) — in the group that holds the cable
+// (wireContainer). A block wired elsewhere leaves there first, in a group too (CD.1: what fed it feeds what it fed).
 EditResult spliceIntoWire(const Project& p, IdSource& ids, const DeviceLibrary* lib, DeviceId device, WireId wire);
+// CD.1 (user 2026-12-22, "drag onto a block"; series_place.h): blocks put into the signal path where they are put down in
+// the circuit. The ends of `devices` as one; nullopt: no such pair (an LFO, two loose blocks). A group's main input counts
+// when something inside reads it, its output when something inside feeds it.
+std::optional<SeriesEnds> seriesEnds(const Project& p, const DeviceLibrary* lib, std::span<const DeviceId> devices);
+// `devices` leave their place (what fed them feeds what they fed; their other cables stay on them) and go to `at`, into the
+// group and track that hold it. One step; an empty edit: they are there already. Refused: a cable of their own; notes into
+// what does not play them, a signal into an instrument; ends whose declared types clash (wire_types.h); and, but for a
+// cable that is pointed at, a block whose main input takes no signal (a phase, a frequency, a gate, a clock: a generator's)
+// where a cable would be cut for it: it would replace the signal there.
+EditResult placeInSeries(const Project& p, IdSource& ids, const DeviceLibrary* lib, std::span<const DeviceId> devices,
+                         const SeriesPlace& at);
 // The circuit's "Take Off Path": each device of a main path leaves it (as moveOnPath does where it was: its main sources
 // joined to its main targets) and stays as a block with its other wires. Devices off the path are skipped.
 EditResult takeOffPath(const Project& p, IdSource& ids, const DeviceLibrary* lib, std::span<const DeviceId> devices);

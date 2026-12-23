@@ -526,7 +526,7 @@ TEST_CASE("cables: a block drag swings its cables; the canvas stops requesting f
 
 // TX.node-menu's push-apart glides blocks (a re-layout per frame): the cables of a gliding block swing with it, then all
 // of it settles and the canvas goes idle. (bug-spawn-resize: a spawn onto a block goes to the nearest free spot and
-// pushes nothing; a block moved onto it pushes it.)
+// pushes nothing; a block moved onto it pushes it. A value: CD.1 puts a block with an input and an output into the path.)
 TEST_CASE("cables: a block pushed apart by a block moved onto it glides, its cables swing; then idle") {
   Ui u(fixture());
   doc::TrackId midi;
@@ -545,7 +545,11 @@ TEST_CASE("cables: a block pushed apart by a block moved onto it glides, its cab
   const doc::DeviceId vcaId = u.pp().nodes[vca].device;
   const graph::Point2 on{u.pp().nodes[vca].x + u.pp().nodes[vca].w * 0.5f, u.pp().nodes[vca].y + u.pp().nodes[vca].h * 0.5f};
   const float x0 = u.pp().nodes[vca].x, y0 = u.pp().nodes[vca].y;
-  const doc::DeviceId spawned = u.view().spawnNode(ProjectPatchView::specChoice("tanh"), on);
+  ProjectPatchView::NodeChoice value;
+  value.item = circuit::NodeItem::Device;
+  value.id = doc::kValueDevice;
+  value.name = "Value";
+  const doc::DeviceId spawned = u.view().spawnNode(value, on);
   REQUIRE(spawned.valid());
   CHECK_FALSE(u.view().pushing());  // (at its free spot)
   CHECK(u.pp().nodes[u.pp().nodeOf(vcaId)].x == x0);

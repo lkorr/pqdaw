@@ -851,6 +851,7 @@ bool cableBlue(const Ui& u, const Image& img, Point2 w) {
   return c[2] > 180 && c[2] > c[0] + 50;
 }
 // Block `g` dragged by its body so that its centre lands on world point `to` (a real pointer drag).
+// (Ctrl: it only moves; without it a block dropped on a cable goes into it, CD.1.)
 void dragBlockOnto(Ui& u, doc::DeviceId g, Point2 to) {
   const Node nd = u.node(g);
   // Where a press takes the block (not a control of its face, once the face is laid out; not a port).
@@ -867,9 +868,9 @@ void dragBlockOnto(Ui& u, doc::DeviceId g, Point2 to) {
   REQUIRE(found);
   const Vec2 from = u.dev(grip), by{(to.x - (nd.x + 0.5f * nd.w)), (to.y - (nd.y + 0.5f * nd.h))};
   u.d.move(from);
-  u.d.down(from);
-  for (int i = 1; i <= 8; ++i) u.d.move({from.x + by.x * static_cast<float>(i) / 8.0f, from.y + by.y * static_cast<float>(i) / 8.0f});
-  u.d.up({from.x + by.x, from.y + by.y});
+  u.d.down(from, PointerButton::Left, mod::kCtrl);
+  for (int i = 1; i <= 8; ++i) u.d.move({from.x + by.x * static_cast<float>(i) / 8.0f, from.y + by.y * static_cast<float>(i) / 8.0f}, mod::kCtrl);
+  u.d.up({from.x + by.x, from.y + by.y}, PointerButton::Left, mod::kCtrl);
   u.settle(true);
 }
 }  // namespace
@@ -1126,6 +1127,12 @@ TEST_CASE("node menu (CB.2, real dispatch): Tab over a cable, z5, Enter — the 
   CHECK(std::fabs(nz.y + 0.5f * nz.h - empty.y) < 0.5f * nz.h + 1.0f);
 
   // A lane cable takes it too (the delay goes into the ribbon).
+  {  // (both spots on the canvas: a Tab with the pointer off it places at the last point it was over, on the first block)
+    circuit::CircuitCanvas::View v = u.view().canvas().view();
+    v.y += 300.0;
+    u.view().canvas().setView(v);
+    u.settle();
+  }
   const doc::DeviceId fan = u.place(u.spot(0, 2.6f), "lanes", "Lanes"), merge = u.place(u.spot(2, 3.2f), "merge", "Merge");
   const doc::WireId fm = u.cable(fan, merge);
   const size_t h1 = u.history();
