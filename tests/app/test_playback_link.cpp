@@ -59,6 +59,40 @@ struct Driver {
 
 }  // namespace
 
+// A publish that needs room waits for blocks to make it. Where none run (an offline link between renders; a thread that
+// would run them itself) it used to wait the whole 5 s each time: 50 s for ten edits. The results stay queued, in order.
+TEST_CASE("publish: with no thread running blocks an edit does not wait 5 s for room, and nothing is lost") {
+  playback_fixture::Fixture f;
+  f.store.setDeviceLibrary(&playback_fixture::unitsLibrary());
+  auto link = makeLink(f.snap(), 0.0f);
+  [[maybe_unused]] const ListenerId sub = f.store.subscribe([&](const StoreEvent& e) { link->onDocumentChange(e); });
+  Driver d{*link};
+  d.run(64);
+  double longest = 0.0;
+  for (int k = 0; k < 4; ++k) {  // (more topologies than the program takes without a block)
+    const TrackId t = f.store.ids().track();
+    REQUIRE(f.store.dispatch(playback_fixture::midiWithInstrument(f.store.ids(), t, "T" + std::to_string(k))).ok());
+    const auto from = std::chrono::steady_clock::now();
+    link->flush();
+    longest = std::max(longest, std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count());
+  }
+  MESSAGE("the longest flush: " << longest << " s; " << link->jitStateText(true));
+  CHECK(longest < 4.0);
+  CHECK(link->engine().program()->topologyPending());  // (it is the case where room is missing)
+  for (int k = 0; k < 8; ++k) {
+    d.run(64);
+    link->flush();
+  }
+  CHECK_FALSE(link->engine().program()->topologyPending());
+  CHECK(link->lastError().empty());
+  CHECK(link->stats().topologyChanges >= 4);  // every one of them, each once there was room
+  CHECK(link->trackOutBus(f.lead) != engine::kNoBus);
+  d.peak = 0.0f;
+  link->play(0);
+  d.run(200);
+  CHECK(d.peak > 0.01f);
+}
+
 // C1: the idle gate read every unit of the current topology after the audio thread had told the reclaimer it was
 // quiescent, dead zombie slots included, so a concurrent collect() could free what it read. Under a poisoning deleter
 // (every freed block is overwritten with 0xDD and kept out of reuse), the freed zombie unit's `fadeFrom` reads
