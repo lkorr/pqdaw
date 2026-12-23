@@ -1297,6 +1297,42 @@ std::vector<PqTestTransport> drainTransport(const std::string& path) {
 
 }  // namespace
 
+// AQ.21 (audit app-io-14): the bar's length in quarters was sent as the numerator over 4: 5/8, 7/8 and 9/8 reached a plugin as
+// 3/4, 4/4 and 5/4, and its synced sequencer restarted at the wrong place.
+TEST_CASE("AQ.21 plugins: VST3 and CLAP get the bar's time signature, 7/8 as 7/8, and the next one where it changes") {
+  for (PluginFormat f : {PluginFormat::Vst3, PluginFormat::Clap}) {
+    CAPTURE(std::string(fmt(f)));
+    const std::string path = pqt::synthPath(f);
+    KeepLoaded keep(path);
+    Doc d;
+    auto e = ops::createTrack(*d.store.current(), d.store.ids(), TrackKind::Midi, {}, "Synth");
+    test_blocks::dispatchEdit(d.store, e);
+    const TrackId t = e->tracks.at(0);
+    std::vector<Note> n{playback_fixture::note(d.store.ids(), 0, 32 * kPpq, 0, 0, 100.0f)};
+    REQUIRE(d.store.dispatch(AddClip{t, playback_fixture::clip(d.store.ids(), 0, 32 * kPpq, std::move(n), "c")}).ok());
+    (void)d.plugin(t, refOf(path), true);
+    const TimeSignature seven{7, 8}, three{3, 4};
+    REQUIRE(d.store.dispatch(SetTimeSignatures{{{0, seven}, {1, three}}}).ok());
+    Driven run(d);
+    (void)drainTransport(path);
+    run.link->play(0);
+    run.blocks(4);
+    const std::vector<PqTestTransport> a = drainTransport(path);
+    REQUIRE_FALSE(a.empty());
+    CHECK(a.back().sigNumerator == 7);
+    CHECK(a.back().sigDenominator == 8);
+    CHECK(a.back().barStartPpq == doctest::Approx(0.0));
+    run.link->locate(ticksPerBar(seven));
+    run.blocks(4);
+    const std::vector<PqTestTransport> b = drainTransport(path);
+    REQUIRE_FALSE(b.empty());
+    CHECK(b.back().sigNumerator == 3);
+    CHECK(b.back().sigDenominator == 4);
+    CHECK(b.back().barStartPpq == doctest::Approx(3.5));
+    run.link->stop();
+  }
+}
+
 // Review SW-B-02: a hosted plugin's song position is the timeline's (0 at the song start, moved by a locate and a loop
 // wrap), not the engine's running sample count; VST3 and CLAP get the same position, bar and loop.
 TEST_CASE("SW.1 plugins: VST3 and CLAP get the song position: 0 at the start, reset by a locate and a loop wrap") {

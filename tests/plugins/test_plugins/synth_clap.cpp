@@ -339,6 +339,8 @@ const clap_plugin_t* create(const clap_host_t* host) {
       t.loopEndPpq = q(tr->loop_end_beats);
       t.loopStartSample = smp(tr->loop_start_seconds);
       t.loopEndSample = smp(tr->loop_end_seconds);
+      t.sigNumerator = tr->tsig_num;
+      t.sigDenominator = tr->tsig_denom;
       pqtest::logTransport(t);
     }
     const uint32_t before = x.core.latencyFrames();

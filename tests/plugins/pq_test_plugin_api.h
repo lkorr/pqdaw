@@ -146,6 +146,7 @@ struct PqTestTransport {
   int64_t steadyPos = 0;
   double ppq = 0, barStartPpq = 0, loopStartPpq = 0, loopEndPpq = 0;
   int64_t loopStartSample = 0, loopEndSample = 0;  // CLAP loop_*_seconds · rate (VST3: none)
+  int32_t sigNumerator = 0, sigDenominator = 0;    // AQ.21
 };
 extern "C" {
 typedef uint32_t (*PqTestTransportFn)(PqTestTransport* out, uint32_t max);

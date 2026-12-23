@@ -720,6 +720,7 @@ private:
   TransportSnapshot snapshot_;
   Ticks barStartTick_ = 0, barEndTick_ = 0;  // the bar containing the last snapshot's tick
   double beatsPerBar_ = 4.0;
+  TimeSignature barSig_;
   Ticks bpmFrom_ = 0, bpmTo_ = 0;            // the constant-tempo segment of the last snapshot (empty: none)
   double bpmConst_ = 120.0;
   uint64_t framesSinceReport_ = UINT64_MAX / 2;

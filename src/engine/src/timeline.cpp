@@ -1518,8 +1518,11 @@ void Timeline::computeSnapshot() noexcept {  // RT-safe
     barStartTick_ = sm.barToTicks(bbt.bar);
     barEndTick_ = sm.barToTicks(bbt.bar + 1);
     beatsPerBar_ = static_cast<double>(barEndTick_ - barStartTick_) / static_cast<double>(kPpq);
+    barSig_ = sm.signatureAt(barStartTick_);
   }
   s.beatsPerBar = beatsPerBar_;
+  s.barNumerator = barSig_.numerator;
+  s.barDenominator = barSig_.denominator;
   s.barStartBeat = static_cast<double>(barStartTick_) / static_cast<double>(kPpq);
   s.songSample = pos_;  // SW.1 (review SW-B-02): frame 0's song sample (locate and loop wraps set pos_)
   s.loopActive = loopOn_;

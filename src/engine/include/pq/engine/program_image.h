@@ -65,6 +65,7 @@ struct TransportSnapshot {
   double beatsPerFrame = 0.0;  // 0 while stopped
   double beatsPerBar = 4.0;    // > 0
   double barStartBeat = 0.0;   // a bar line (bar phase 0) at this beat
+  int32_t barNumerator = 4, barDenominator = 4;  // AQ.21: that bar's time signature (hosted plugins; 7/8 is no 4/4)
   bool playing = false;
   // SW.1 (review SW-B-02): the song position in samples at frame 0 — the timeline's (TransportReport::songSample): 0 at
   // the song start, moved by a locate and a loop wrap; not ProcessContext::sampleTime (the engine's running count) —
