@@ -641,6 +641,7 @@ TEST_CASE("VS.5 brush tool: on the user's own EQ beside their bands, and on the 
   const doc::TrackId master = s.ctx.doc()->master->id;
   REQUIRE(s.brush().target().track == master);
   CHECK(s.brush().strokes().empty());
+  s.w->tools().setMode(PlotMode::EqBrush);  // (put away: everything is shown again)
   s.brush().turnMs = 0.0;
   s.scribble(2, 3);
   s.scribble(9, 3);
