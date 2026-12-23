@@ -729,7 +729,15 @@ TEST_CASE("VS.1 service: the worker's thread waits without a timeout while nothi
   };
   auto still = [&] {
     for (int k = 0; k < 10; ++k) {  // (what the last edit or stop left to do)
-      REQUIRE(until([&] { return x.svc->stats().parked; }));
+      const bool parked = until([&] { return x.svc->stats().parked; });
+      CAPTURE(k);
+      CAPTURE(x.link->editsLanded());
+      CAPTURE(x.link->engine().asleep());
+      CAPTURE(x.link->engine().program()->topologyPending());
+      CAPTURE(x.link->engine().program()->queued(0));
+      CAPTURE(x.svc->stats().wakeups);
+      CAPTURE(x.svc->stats().compared);
+      REQUIRE(parked);
       nap(10);
     }
     const uint64_t w = x.svc->stats().wakeups;
