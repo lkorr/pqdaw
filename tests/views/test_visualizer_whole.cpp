@@ -8,8 +8,10 @@
 #include <string>
 
 #include "../../src/views/src/visualizer/eq_brush_tool.h"
+#include "../../src/views/src/visualizer/eq_lines.h"
 #include "../../src/views/src/visualizer/visualizer_window.h"
 #include "pq/document/commands.h"
+#include "pq/document/paint_eq.h"
 #include "visualizer_stage.h"
 
 using namespace pq;
@@ -166,5 +168,113 @@ TEST_CASE("visualizer whole: between two strokes that wait for their bands the p
     CHECK(s.mostDb(0, 2.5) > 1.0);  // (looked at in between, as the picture does)
     CHECK(s.mostDb(0, 13.5) > 1.0);
     CHECK(s.mostDb(0, beat) == 0.0);
+  }
+}
+
+TEST_CASE("visualizer whole: a control of the strip that is held while the track is frozen: let go, nothing stays open") {
+  for (const char* view : {"flat", "turned", "front"}) {
+    CAPTURE(view);
+    Whole s;
+    s.d.click(s.name("Bass"));
+    s.press("eq-line");
+    const Vec2 middle = vtest::centre(s.w->print().plotRect());
+    s.d.click(middle);
+    s.port.changed();
+    s.press(view);
+    REQUIRE(doc::paintEqs(*s.ctx.doc(), s.bass).size() == 1);
+    REQUIRE(s.w->lines().selected().valid());
+    auto* strength = dynamic_cast<Fader*>(s.w->tools().find("strength"));
+    REQUIRE(strength != nullptr);
+    const Vec2 thumb = vtest::centre(strength->thumbRect());
+    s.d.down(thumb);
+    s.d.move({thumb.x + 12.0f, thumb.y});
+    REQUIRE(s.ctx.store().inGesture());
+    REQUIRE(s.ctx.store().dispatch(doc::SetTrackFrozen{s.bass, true}).ok());  // (its render is done just now)
+    s.d.up({thumb.x + 12.0f, thumb.y});
+    CHECK_FALSE(s.ctx.store().inGesture());
+    s.port.changed();
+    CHECK(s.ctx.store().canUndo());
+  }
+}
+
+TEST_CASE("visualizer whole: drawn right after an undo that brings a track back, a line is on the track the tool names") {
+  Whole s;
+  REQUIRE(s.ctx.store().dispatch(doc::RemoveTrack{s.kick}).ok());
+  s.port.changed();
+  s.w->drawOn(s.snare, {});
+  s.port.changed();
+  s.d.advance(0.1);
+  s.d.click(s.name("Snare"));
+  REQUIRE(s.w->tools().mode() == PlotMode::EqLine);
+  REQUIRE(s.w->target().track == s.snare);
+  // Kick is there again, before Snare, and the pointer goes from the name into the picture: `changed` comes after that.
+  REQUIRE(s.ctx.store().undo());
+  REQUIRE(doc::findTrackPtr(*s.ctx.doc(), s.kick) != nullptr);
+  s.d.click(vtest::centre(s.w->print().plotRect()));
+  CHECK(s.w->target().track == s.snare);
+  CHECK(doc::paintEqs(*s.ctx.doc(), s.snare).size() == 1);
+  CHECK(doc::paintEqs(*s.ctx.doc(), s.kick).empty());
+  // Then the window hears of it: the group shows two tracks, more than when the tool was taken, so it is put away.
+  s.port.changed();
+  CHECK(s.w->tools().mode() == PlotMode::Find);
+  CHECK(s.w->print().tool() == nullptr);
+  CHECK(s.w->legend().items().size() == 2);
+}
+
+namespace {
+// Another view of the program, which has the keys.
+struct Elsewhere : Widget {
+  int keys = 0;
+  Elsewhere() : Widget("elsewhere") { setFocusable(true), setHittable(false); }
+  bool onKey(const KeyEvent& e) override { return e.down && e.key == key::kDelete && ++keys > 0; }
+};
+}  // namespace
+
+TEST_CASE("visualizer whole: after a press on one of its buttons Delete is the selected line's, and Space and Ctrl+Z are the program's") {
+  for (const bool from : {false, true})
+    for (const std::string button : {"turned", "front", "flat", "marks", "summed", "after", "show-stereo"}) {
+      CAPTURE(from);
+      CAPTURE(button);
+      Whole s;
+      Keymap keys;
+      REQUIRE(keys.bind("global", "Space", "transport.playStop").ok());
+      REQUIRE(keys.bind("global", "Ctrl+Z", "edit.undo").ok());
+      s.d.tree().setKeymap(&s.ctx.actions(), &keys);
+      auto& other = s.d.tree().root()->add<Elsewhere>();
+      s.d.click(s.name("Bass"));
+      s.press("eq-line");
+      s.d.click(vtest::centre(s.w->print().plotRect()));
+      s.port.changed();
+      const auto lines = [&] {
+        const auto eqs = doc::paintEqs(*s.ctx.doc(), s.bass);
+        return eqs.empty() ? size_t{0} : eqs[0].bands.size();
+      };
+      REQUIRE(lines() == 1);
+      REQUIRE(s.w->lines().selected().valid());
+      if (from) s.d.tree().setFocus(&other);  // (as after a click in the arrangement)
+      s.press(button.c_str());
+      s.d.advance(0.1);
+      REQUIRE(s.w->lines().selected().valid());
+      CHECK(s.d.press("Space") == KeyResult::Action);
+      CHECK(s.ctx.playing());
+      CHECK(s.d.press("Space") == KeyResult::Action);
+      (void)s.d.press("Delete");
+      CHECK(lines() == 0);
+      CHECK(other.keys == 0);
+      CHECK(s.d.press("Ctrl+Z") == KeyResult::Action);
+      CHECK(lines() == 1);
+    }
+}
+
+TEST_CASE("visualizer whole: a press on a tool takes the keys from the view that had them: Delete takes nothing away there") {
+  for (const std::string button : {"find", "eq-line", "eq-brush"}) {
+    CAPTURE(button);
+    Whole s;
+    auto& other = s.d.tree().root()->add<Elsewhere>();
+    s.d.click(s.name("Bass"));
+    s.d.tree().setFocus(&other);
+    s.press(button.c_str());
+    (void)s.d.press("Delete");
+    CHECK(other.keys == 0);
   }
 }

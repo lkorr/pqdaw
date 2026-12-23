@@ -444,8 +444,10 @@ void VisualizerWindow::addTools() {
     remember();
   };
   tools_->onSettings = [this](ToolStrip::Phase p) {
-    if (tools_->mode() == PlotMode::EqLine) lines_->settingsTurned(p);
-    if (tools_->mode() == PlotMode::EqBrush) brush_->settingsTurned(p);
+    // Let go: whichever has the document's gesture ends it, also if the tool was put away under the hand (the track was frozen).
+    const bool over = p == ToolStrip::Phase::End || p == ToolStrip::Phase::Cancel;
+    if (over || tools_->mode() == PlotMode::EqLine) lines_->settingsTurned(p);
+    if (over || tools_->mode() == PlotMode::EqBrush) brush_->settingsTurned(p);
     if (p != ToolStrip::Phase::End) return;
     remember();
     // Turned with the mouse: the keys are the spectrogram's again (Delete takes the selected line away; in the control it
@@ -939,7 +941,7 @@ LaneTime VisualizerWindow::drawnTime() const { return on_.what == PaintedOn::Wha
 void VisualizerWindow::applySources() {
   const std::span<const VisualizerSource> all = port_.sources();
   // Pointed at a name right after an edit: the list may be a newer one already, `changed` (refresh()) is on its way.
-  if (std::any_of(shown_.begin(), shown_.end(), [&](uint32_t i) { return i >= all.size(); })) return;
+  if (!listed()) return;  // (else the tool in hand would get another track's EQ)
   const doc::TrackId only = pick_.only();
   const auto chainOf = [&](const PaintedOn& on) { return on.what == PaintedOn::What::Master && ctx_.doc()->master ? ctx_.doc()->master->id : on.what == PaintedOn::What::Group ? on.track : doc::TrackId{}; };
   // Of everything shown, also while one is looked at alone: the highlight's numbers are about them all.
@@ -1014,6 +1016,9 @@ void VisualizerWindow::applySources() {
 }
 
 bool VisualizerWindow::onKey(const KeyEvent& e) {
+  // A press on one of the buttons gives the window the keys: they are the picture's (Delete takes the selected line away). Not
+  // setKeepsFocus on the buttons: with the focus in the arrangement Delete would take a clip away there.
+  if (focused() && print_->visible() && print_->onKey(e)) return true;
   if (e.down && e.key == key::kEscape && (e.mods & mod::kChordMask) == mod::kNone) {
     // A tool in hand first: what is selected, then the tool. (A drag ended before, in the picture.) What is shown stays.
     if (tools_->mode() != PlotMode::Find) {
