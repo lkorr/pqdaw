@@ -151,7 +151,10 @@ void PrintPicture::setAll(RowGainPtr now) {
   all_ = std::move(now);
   if (!mixes()) {
     mixLevels_ = {}, mixColours_ = {};
-    for (Column& c : ring_) c.mixed = false;
+    for (Column& c : ring_) {
+      c.mixed = false;
+      if (!std::exchange(c.lit, true)) c.looks = 0;  // (a mark went just before: there is nothing left to light it from)
+    }
   }
   if (!span.empty() && level_ >= 0) {
     const double node = nodeTicks();
@@ -486,7 +489,10 @@ PrintPicture::Change PrintPicture::sync(ui::TexturePool* pool, PrintStore& store
   if (mixes() && mixLevels_.size() != ring_.size() * kRows) {  // (a larger ring is empty)
     mixLevels_ = AlignedBuffer<uint16_t>(ring_.size() * kRows);
     mixColours_ = AlignedBuffer<uint32_t>(ring_.size() * kRows);
-    for (Column& c : ring_) c.mixed = false;
+    for (Column& c : ring_) {
+      c.mixed = false;
+      if (!std::exchange(c.lit, true)) c.looks = 0;
+    }
   }
   if (texels_.size() == 0) texels_ = AlignedBuffer<uint32_t>(size_t{kTile} * kRows);
 

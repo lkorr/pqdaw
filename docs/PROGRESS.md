@@ -3645,3 +3645,8 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: check: default tier of document, ui, views (3 goldens re-recorded, then pass); app 63/63 without test_plugin_editors.cpp (needs the monitor on); 77/77 playback cases for the Visualizer, brush and dynamic bands; its 10 slow view and 3 slow engine cases; pqdaw links; validation layer silent. Real engine: a stroke held in 3D round a loop takes only the hit under the ring down (16.4 dB), with a Track Delay too.
 - Perf / CPU-efficiency check: 16 sources, 2560 x 1440, p50: GPU 3D 2.20 to 2.22 ms, Front 2.41 to 2.41; UI thread 3D 0.50 to 0.47 ms. 21 marks in 3D cost 0.8 ms of UI thread a frame (their outlines are laid over the land anew each frame): VS.17 replaces them.
 - Notes: goldens: ten moved, all looked at. Not tried by hand in the live app.
+
+## 2026-12-23 11:15 · VS.13 fix · main
+- Did: a crash since VS.13: the last EQ line or stroke on the master (or on the group that is shown) taken away in the Visualizer, with Marks on and silent or never played bars in view: silent columns were lit again from the mix buffers that had just been freed (PrintPicture::setAll; the same loop in sync()).
+- Verified: found by an agent's random driver; 12 combinations with real clicks (line | stroke, master | group, Delete flat, undo flat and 3D) crash without the fix and pass with it (clang-cl program over the real views); release pqdaw links. The repo's suites have not run on it yet; its test comes with the next merge (Delete in 3D is still being written).
+- Perf / CPU-efficiency check: only when the last chain gain goes or the ring grows.
