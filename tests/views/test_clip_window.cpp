@@ -31,6 +31,7 @@
 #include "pq/views/shell/shell.h"
 #include "views_test_util.h"
 #include "pq/document/edit_clips.h"
+#include "pq/document/edit_notes.h"
 #include "pq/document/edit_tracks.h"
 
 using namespace pq;
@@ -515,4 +516,103 @@ TEST_CASE("render: clip-window-offscreen (the clip scrolled left of the lanes: t
 }
 TEST_CASE("render: clip-window-patch (tethered to the clip's lane in the project patch view) matches the golden image") {
   checkGolden("clip-window-patch");
+}
+
+namespace {
+
+constexpr Ticks kBar = kTicksPerWhole;
+
+// A 32-bar clip at bar 1: a note every half bar, two equaves down in its first 14 bars, two up after.
+struct CentreFixture : Fx {
+  doc::ClipRef c{};
+  uint32_t low = 0, high = 0;  // the notes at bars 8 and 20
+  bool floating;
+  explicit CentreFixture(bool f) : floating(f) {
+    doc::DocumentStore& st = ctx.store();
+    auto t = doc::ops::createTrack(*ctx.doc(), st.ids(), doc::TrackKind::Midi, a.track, "Long", doc::Colour{0x5FA8D8});
+    REQUIRE(t.ok());
+    REQUIRE(st.dispatch(t->command).ok());
+    auto e = doc::ops::insertEmptyClip(*ctx.doc(), st.ids(), t->tracks.at(0), 0, 32 * kBar, "Long");
+    REQUIRE(e.ok());
+    REQUIRE(st.dispatch(e->command).ok());
+    c = e->clips.at(0);
+    std::vector<doc::Note> notes;
+    for (int i = 0; i < 64; ++i) {
+      doc::Note n;
+      n.start = i * kBar / 2;
+      n.length = kBar / 4;
+      n.pitch = tuning::PitchId::fromDegree(0, i < 28 ? -2 : 2);
+      n.velocity = 100.0f;
+      notes.push_back(n);
+    }
+    auto added = doc::ops::addNotes(*ctx.doc(), st.ids(), c, notes);
+    REQUIRE(added.ok());
+    REQUIRE(st.dispatch(added->command).ok());
+    for (const doc::Note& n : clip(c).notes) {
+      if (n.start == 8 * kBar) low = n.id.value;
+      if (n.start == 20 * kBar) high = n.id.value;
+    }
+    setFloating(floating);
+    arr->setTimeView(0.0, 1000.0 / (33.0 * static_cast<double>(kBar)));
+    d.tree().layoutNow();
+    d.step();
+  }
+  Vec2 point(Ticks at) const {
+    const IRect r = arr->clipRect(c);
+    return {arr->xOfTick(static_cast<double>(at)), static_cast<float>(r.bottom()) - 6.0f};
+  }
+  void click(Ticks at) {
+    d.click(point(at));
+    d.step();
+    d.tree().layoutNow();
+    d.step();
+  }
+  ClipView* view() {
+    if (!floating) return docked;
+    const auto w = windows().windows();
+    return w.empty() ? nullptr : &w.back()->view();
+  }
+  double span(ClipView& v) const { return static_cast<double>(v.find("notes")->rect().w) / v.pxPerTick(); }
+  double middle(ClipView& v) const { return v.scrollTick() + 0.5 * span(v); }
+  bool shows(ClipView& v, uint32_t note) const {  // its box inside the note area
+    const IRect area = v.find("notes")->rect();
+    const IRect r = v.noteRect(doc::NoteId{note});
+    return !r.empty() && r.y >= area.y && r.bottom() <= area.bottom();
+  }
+};
+
+}  // namespace
+
+// BR23.A (ticket 2026-12-22_17-23-18): a click on a note clip brings the clip view up centred on the click: time, and the
+// notes around it. Docked and floating; a clip that is on show already too.
+TEST_CASE("clip view (BR23.A, real dispatch): a click on a clip centres the piano roll on the clicked time and its notes") {
+  for (const bool floating : {false, true}) {
+    CAPTURE(floating);
+    CentreFixture f(floating);
+    // A long clip: a stretch of it around the click, not the whole.
+    f.click(20 * kBar);
+    ClipView* v = f.view();
+    REQUIRE(v != nullptr);
+    CHECK(f.middle(*v) == doctest::Approx(20.0 * kBar).epsilon(0.02));
+    CHECK(f.span(*v) <= 4.05 * kBar);
+    CHECK(f.shows(*v, f.high));  // the note there, two equaves up
+    CHECK_FALSE(f.shows(*v, f.low));
+    // The same clip again, elsewhere: its zoom stays.
+    v->setZoom(v->pxPerTick() * 2.0, 20.0 * kBar);
+    const double zoom = v->pxPerTick();
+    f.click(8 * kBar);
+    CHECK(v == f.view());
+    CHECK(v->pxPerTick() == doctest::Approx(zoom));
+    CHECK(f.middle(*v) == doctest::Approx(8.0 * kBar).epsilon(0.02));
+    CHECK(f.shows(*v, f.low));
+    CHECK_FALSE(f.shows(*v, f.high));
+    // Near its start: the view stops at the clip's start.
+    f.click(kBar / 8);
+    CHECK(v->scrollTick() == doctest::Approx(0.0));
+    // A drag over the clip (a time selection) leaves the view alone.
+    const double at = v->scrollTick();
+    f.d.drag(f.point(10 * kBar), f.point(14 * kBar), 6);
+    f.d.step();
+    CHECK(v->scrollTick() == doctest::Approx(at));
+  }
 }

@@ -449,8 +449,15 @@ public:
   void centreOnDegree(int64_t degree);
   // The degree a fresh view centres on: the middle of the densest view-tall band of notes (M3 review M14).
   int64_t densestDegree(int32_t viewHeightPx) const;
+  // BR23.A: of the notes sounding in content [from, to) alone; nullopt: none there.
+  std::optional<int64_t> densestDegree(int32_t viewHeightPx, Ticks from, Ticks to) const;
   // Fit the played region horizontally and centre the notes vertically (a new clip in the view).
   void fitToClip();
+  // BR23.A: a press on the clip in the arrangement or a lane (ViewContext::detailFocus) centres the view there, once: at
+  // once when the clip is on show (its zoom stays), else with its first layout (fitToClip: at most kFocusSpan of time).
+  static constexpr Ticks kFocusSpan = 4 * kTicksPerWhole;
+  void takeFocus();
+  void centreOnOffset(Ticks at);  // `at` ticks after the clip's start: as near the middle as the clip's ends allow
   // After the parts were placed: rows follow a UI-scale change, the scroll stays in range, a new clip is fitted.
   void afterLayout();
   Grid grid() const noexcept;
@@ -1288,6 +1295,9 @@ private:
   NoteRenderConfig pvConfig_;
   Ticks pvUntil_ = 0;
   bool fitted_ = false;  // fitToClip ran for the current clip (needs a laid-out area)
+  std::optional<Ticks> focusAt_;  // BR23.A: the press to centre on when it runs
+  uint64_t focusSerial_ = 0;      // the last ViewContext::detailFocus taken
+  int64_t densestOf(std::vector<int64_t>& degrees, std::optional<int64_t> whole, int32_t viewHeightPx) const;
 
   std::vector<uint32_t> sel_;
   std::vector<uint64_t> selBits_;  // bitmap of sel_ from selMin_ (empty: binary search)

@@ -928,6 +928,7 @@ private:
   const EditSurface* clipMenuSurface_ = nullptr;  // the surface it hugs the clip on
   const EditSurface* popupSurface_ = nullptr;     // the surface the clip was last pressed on (the popup's first choice)
   EditSurface* popupSurface() const noexcept;
+  std::optional<Ticks> detailAt_;   // BR23.A: the running press on a note clip (popupPress_): where the clip view centres
   doc::ClipRef popupPress_{};       // the clip last pressed, and where in it (ticks from its start)
   double popupPressDt_ = 0.0;
   bool popupDismissed_ = false;     // Esc / Ctrl+Space, until the selected clips change

@@ -988,7 +988,15 @@ public:
   // Setting a clip opens the detail view the first time (it starts collapsed until a clip is opened: T3.x-fix-look,
   // the M3 review's UI §5); after the user has shown or hidden it (Ctrl+Alt+L, Shift+Tab, the status bar) their
   // choice stands.
-  void setDetailClip(const doc::ClipRef& clip);
+  // BR23.A: `at` (ticks from the clip's start, 0 <= at): where the user pressed on it: the clip view comes up centred there
+  // (time, and the notes around it), also when it shows the clip already. Without it a new clip is fitted whole.
+  void setDetailClip(const doc::ClipRef& clip, std::optional<Ticks> at = std::nullopt);
+  struct DetailFocus {
+    doc::ClipRef clip{};
+    Ticks at = 0;
+    uint64_t serial = 0;  // counts up with every press; 0: none yet
+  };
+  const DetailFocus& detailFocus() const noexcept { return detailFocus_; }
   // The track the arrangement has selected (its first selected track; invalid: none). The control bar shows its tuning.
   doc::TrackId selectedTrack() const noexcept { return selectedTrack_; }
   void setSelectedTrack(doc::TrackId t);
@@ -1385,6 +1393,7 @@ private:
   std::vector<uint8_t> learnValues_;                 // MM.1: the picked source's recent values (relative detection)
   std::string learnKey_;                             // … of this source and target
   doc::ClipRef detailClip_{};
+  DetailFocus detailFocus_{};
   std::vector<doc::ParamRef> overrides_;  // sorted (T3.15)
   // AR.1: one per parameter touched while recording.
   struct AutoTake {

@@ -1455,11 +1455,13 @@ bool ViewContext::removePickedMapping() {
   return true;
 }
 
-void ViewContext::setDetailClip(const doc::ClipRef& clip) {
+void ViewContext::setDetailClip(const doc::ClipRef& clip, std::optional<Ticks> at) {
+  if (at) detailFocus_ = {clip, std::max<Ticks>(0, *at), detailFocus_.serial + 1};
   // PR.1: in Floating mode a note clip goes to the floating editor (also the one already set: a click on it after its
   // window was closed opens it again); the detail view keeps the device chain, and is not popped open for it.
   const bool floats = clipFloats(clip);
   if (clip.track == detailClip_.track && clip.clip == detailClip_.clip) {
+    if (at) notify(view_change::kDetailClip);
     if (floats) (void)openFloatingClip(clip, false);
     return;
   }
