@@ -356,6 +356,12 @@ void ProjectLink::pollRecording() {  // UI thread
   }
 }
 
+void ProjectLink::endRecording() {
+  if (!recordingActive()) return;
+  stop();
+  finishRecording();
+}
+
 void ProjectLink::finishRecording() {  // UI thread
   RecordingResult r = recording_->finish();
   if (inputUseFn_) inputUseFn_();  // T6.7b: an input reopen held back during the session may go now

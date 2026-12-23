@@ -860,6 +860,7 @@ int interactive(WindowApp& app) {
       if (!app.drawFrame()) {
         std::fprintf(stderr, "pqdaw: frame failed: %s\n", app.error.c_str());
         SDL_RemoveEventWatch(&WindowApp::liveResizeWatch, &app);
+        if (app.shell) app.shell->onFatalError(app.error);
         return 1;
       }
       paceIfAnotherFrameDue(app);

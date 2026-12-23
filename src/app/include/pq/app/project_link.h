@@ -1792,6 +1792,8 @@ public:
   uint32_t usedAudioInputs() const noexcept { return inputsUsed_; }
   void setInputUseListener(std::function<void()> fn) { inputUseFn_ = std::move(fn); }
   bool recordingActive() const noexcept { return recording_ && recording_->active(); }
+  // AQ.21, UI thread: a running session ends here and its take is in the document on return (the app is closing on an error).
+  void endRecording();
   // T6.7b: the input channels the device has (whatever the stream opened): the strips' input chooser lists them.
   void setAvailableInputs(uint32_t n) noexcept { availableInputs_ = n; }
   uint32_t audioInputChannels() override;                        // views::TransportPort
