@@ -344,6 +344,8 @@ public:
   doc::DocumentStore& store() noexcept { return store_; }
   const doc::DocumentStore& store() const noexcept { return store_; }
   const doc::Snapshot& doc() const noexcept { return store_.current(); }
+  // VS.5: the same, with what is still being worked out finished first (doc::LateEdits): for what saves, renders or exports it.
+  const doc::Snapshot& settledDoc() { return store_.settled(); }
   // SW.P1: doc::findDevice(*doc(), id), the same answer. A view rebuild asks it thousands of times (a panel element's
   // face, a cable end), each a walk of every device of the project: after a few lookups on one document the context
   // indexes it (one walk; kept until the document changes).
@@ -534,8 +536,8 @@ public:
   std::string projectName() const { return projectNameOf(projectDir_); }
   // The document differs from the last saved/loaded one (pointer comparison: undoing back to it is clean again), or
   // view state that the project file keeps (folds, track and lane heights, lane visibility) changed since, or a plugin's
-  // own state did (AU.2).
-  bool dirty() const noexcept { return store_.current() != saved_ || viewStateDirty_ || pluginStateDirty_; }
+  // own state did (AU.2), or an edit is still being worked out (VS.5).
+  bool dirty() const noexcept { return store_.current() != saved_ || store_.waiting() || viewStateDirty_ || pluginStateDirty_; }
   // AS.1: the snapshot last saved or loaded (the autosave compares the current one with it: equal = nothing to keep).
   const doc::Snapshot& savedSnapshot() const noexcept { return saved_; }
   // Views call this after changing the store's ViewState (it is saved with the project but not undoable, so the

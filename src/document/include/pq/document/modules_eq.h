@@ -45,6 +45,9 @@ inline constexpr std::string_view kBandChainSetting = "bandChain";  // a chain g
 // Band solo (ops::setBandSolo): the soloed band carries kBandSoloSetting = 1, each other band of its chain the active
 // state it had (kSoloRestoreSetting 0 / 1) while it is held off.
 inline constexpr std::string_view kBandSoloSetting = "bandSolo", kSoloRestoreSetting = "soloRestore";
+// VS.5 (edit_eq_brush.h): 1 on a band that the Visualizer's brush made. Only such bands hold its strokes; every other one is the
+// user's own, whatever automation it has.
+inline constexpr std::string_view kBandStrokesSetting = "bandStrokes";
 inline constexpr const char* kBandTypeItems = "Low Pass|High Pass|Band Pass|Notch|Bell|Low Shelf|High Shelf|All Pass";
 inline constexpr const char* kEqModeItems = "Stereo|L/R|M/S";
 inline constexpr const char* kOversampleItems = "1×|2×|4×|8×";  // TX.group-oversample: a group's `oversample` (model.h)

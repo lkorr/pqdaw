@@ -373,6 +373,7 @@ std::optional<ExportJob> ExportWindow::job(std::string* why) const {
 
 bool ExportWindow::exportNow() {
   if (running_) return false;
+  (void)ctx_.settledDoc();  // VS.5
   std::string why;
   const std::optional<ExportJob> j = job(&why);
   if (!j) {
