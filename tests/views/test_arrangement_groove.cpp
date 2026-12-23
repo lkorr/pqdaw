@@ -489,6 +489,16 @@ TEST_CASE("GU2.1 groove window: the pattern length picks the layer; the bar patt
   f.press("span-0");
   CHECK(gs.layer() == doc::GrooveLayer::Beat);
   h = f.history();
+  // GR.15: off until asked for, for every target; one undo step each way.
+  Toggle* automation = f.get<Toggle>("automation");
+  CHECK_FALSE(automation->on());
+  CHECK_FALSE(automation->tooltip().empty());
+  CHECK_FALSE(f.regionOf(drums).warpsAutomation);
+  f.press("automation");
+  CHECK(automation->on());
+  CHECK(f.regionOf(drums).warpsAutomation);
+  CHECK(f.regionOf(bass).warpsAutomation);
+  CHECK(f.history() == ++h);
   f.press("automation");
   CHECK_FALSE(f.regionOf(drums).warpsAutomation);
   CHECK_FALSE(f.regionOf(bass).warpsAutomation);

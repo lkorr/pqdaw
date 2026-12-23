@@ -415,7 +415,7 @@ void GrooveStrip::regroup(const doc::Project& p, std::span<const doc::GrooveId> 
       if (const doc::GrooveSlot* g = doc::trackGroove(p, t); g != nullptr && g->id == id) users.push_back(t);
     for (const Part& x : partsIn(slot, start, end, beat)) {
       const doc::GrooveLayers& layers = x.section != nullptr ? x.section->groove : plain;
-      const bool warps = x.section == nullptr || x.section->warpsAutomation;
+      const bool warps = x.section != nullptr && x.section->warpsAutomation;
       const std::vector<const doc::AutomationLane*> lanes = x.section != nullptr ? doc::grooveLanes(p, id) : std::vector<const doc::AutomationLane*>{};
       const bool varies = std::any_of(lanes.begin(), lanes.end(), [&](const doc::AutomationLane* l) { return variesIn(*l, x.range); });
       auto it = std::find_if(groups_.begin(), groups_.end(), [&](const GrooveGroup& g) {

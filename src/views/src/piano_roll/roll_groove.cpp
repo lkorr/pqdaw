@@ -59,7 +59,6 @@ doc::ops::EditResult RollState::grooveEdit(const doc::Groove& groove, std::strin
     section = *cur;
   } else {  // the draft: over the clip's extent (addGrooveSection snaps the end to whole periods)
     section.range = {clip_->start, clip_->start + std::max<Ticks>(clip_->length, 1)};
-    section.warpsAutomation = true;
   }
   return doc::ops::setGrooveLayer(*ctx.doc(), self, section, grooveLayer(), groove, std::move(label));
 }

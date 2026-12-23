@@ -750,11 +750,12 @@ GrooveWindow::GrooveWindow(GrooveStrip& strip, std::shared_ptr<GrooveStrip*> own
   vary_->setFocusable(false);
   vary_->setInfo("Vary Over Time", "Shows a curve that changes swing, hardness or mode across the highlighted bars.");
   vary_->onToggle = [this](bool on) { setVarying(on); };
-  automation_ = &footer_->add<Toggle>("automation", "Move Automation", ToggleStyle::Accent, true);
+  automation_ = &footer_->add<Toggle>("automation", "Move Automation", ToggleStyle::Accent, false);
   automation_->setSize(Length::fixed(108), Length::fixed(20));
   automation_->setFocusable(false);
-  automation_->setInfo("Move Automation", "On: the tracks' automation moves with their notes and audio. Off: only the notes "
-                                                "and audio move.");
+  automation_->setInfo("Move Automation", "On: the tracks' automation plays with the groove, like their notes and audio. Off: it "
+                                                "plays where it is written.");
+  automation_->setTooltip("Automation follows the groove too");
   automation_->onToggle = [this](bool on) {
     (void)s_.setAutomation(on);
     refresh();
