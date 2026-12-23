@@ -1584,6 +1584,61 @@ TEST_CASE("visualizer turn: 3D, Front, another size, minimised and back to Flat 
   CHECK(v.gpu->validationErrorCount() == 0);
 }
 
+TEST_CASE("visualizer land: painting in 3D, its marks and a dynamic line on a screen: the validation layer has nothing to say") {
+  Turned s(1100, 560);
+  s.two();
+  s.w = &s.open({0, 0, 1100, 560});
+  s.bars(*s.w, 4, 12);
+  s.ctx.setStartMarker(12 * kBar);
+  Screen v(s, true);
+  if (!v.gpu->validationEnabled()) MESSAGE("the validation layer is not installed: only what is painted is checked");
+  (void)v.run(0.3);
+  for (size_t i = 0; i < s.w->legend().items().size(); ++i)
+    if (s.w->legend().items()[i].name == "Pad") {
+      s.d.click(centre(s.w->legend().itemRect(i)));
+      break;
+    }
+  if (!dynamic_cast<Toggle*>(s.w->find("marks"))->on()) s.press("marks");
+  v.to("turned");
+  s.press("eq-brush");
+  s.brushOf(12.0, 26.0, 0.6);
+  (void)v.run(0.3);
+  // Over the land from side to side while the song plays, a cut and a boost; the ring, its line to the ground, the tint, the marks.
+  const IRect r = s.w->print().rect();
+  size_t painted = 0;
+  for (const bool boost : {false, true}) {
+    s.brushOf(12.0, 26.0, 0.6, boost);
+    Vec2 p{static_cast<float>(r.x) + 0.35f * static_cast<float>(r.w), static_cast<float>(r.y) + (boost ? 0.55f : 0.7f) * static_cast<float>(r.h)};
+    REQUIRE(s.turn().spotAt(p).has_value());
+    s.ctx.play();
+    s.d.move(p);
+    (void)v.run(0.05);
+    s.d.down(p);
+    for (int i = 0; i < 72; ++i) {
+      s.transport.setPlayheadTick(static_cast<Ticks>((12.0 + i / 288.0) * static_cast<double>(kBar)));
+      p.x += 3.0f, p.y += 0.4f;
+      s.d.move(p);
+      (void)v.frame(1.0 / 144.0);
+    }
+    s.d.up(p);
+    s.ctx.togglePlay();
+    (void)v.run(0.3);
+    s.brush().finish();
+    CHECK(s.strokesOf("Pad").size() == ++painted);
+    (void)v.run(0.5);
+  }
+  s.press("eq-line");
+  (void)v.run(0.2);
+  s.press("dynamic");
+  s.d.click({static_cast<float>(r.x) + 0.5f * static_cast<float>(r.w), static_cast<float>(r.y) + 0.8f * static_cast<float>(r.h)});
+  (void)v.run(0.5);
+  CHECK(s.bandsOf("Pad").size() >= 3);
+  for (const char* view : {"front", "turned", "flat"}) v.to(view);
+  s.press("marks");
+  v.to("turned");
+  CHECK(v.gpu->validationErrorCount() == 0);
+}
+
 TEST_CASE("visualizer turn costs on the GPU (perf)" * doctest::test_suite("perf")) {
   const auto pct = [](std::vector<double> v, double p) {
     std::sort(v.begin(), v.end());
@@ -1651,6 +1706,28 @@ TEST_CASE("visualizer turn costs on the GPU (perf)" * doctest::test_suite("perf"
         measure("Flat again, playing", hz, true, nothing);
         v.idle(620);
         MESSAGE("video memory after 620 frames of Flat " << v.megabytes() << " MB");
+      }
+    }
+    // VS.13: Marks, of twenty strokes and a line of the master's EQ.
+    s.press("eq-brush");
+    (void)v.run(0.3);
+    for (int i = 0; i < 20; ++i) {
+      s.brushOf(9.0, 30.0, 0.6, i % 2 == 0);
+      const double at = 0.3 + 0.7 * i;
+      s.d.drag(s.flatAt(at * static_cast<double>(kBar), 200.0 * std::exp2(i % 5)), s.flatAt((at + 0.6) * static_cast<double>(kBar), 300.0 * std::exp2(i % 5)), 6);
+      s.brush().finish();
+    }
+    (void)s.bellOf(s.ctx.doc()->master->id, 900.0, -9.0);
+    CHECK(s.brush().strokes().size() >= 20);
+    s.press("find");
+    s.d.leave();
+    for (const char* view : {"flat", "turned", "front"}) {
+      v.to(view);
+      for (const bool on : {false, true, false, true}) {
+        if (dynamic_cast<Toggle*>(s.w->find("marks"))->on() != on) s.press("marks");
+        s.d.leave();
+        (void)v.run(0.6);
+        measure(std::string(view) + ", 20 strokes and a line, Marks " + (on ? "on" : "off") + ", playing", 0.0, true, nothing);
       }
     }
   }

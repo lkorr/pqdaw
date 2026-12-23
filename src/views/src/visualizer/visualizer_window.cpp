@@ -989,9 +989,9 @@ void VisualizerWindow::applySources() {
   print_->setMarked(std::move(marked));
   // The stereo image: each by itself; what the chain adds is in none of them.
   if (addedOnly_) {
-    std::vector<PrintPicture::Source> behind;
-    for (size_t i = 0; i < shown_.size(); ++i) behind.push_back({all[shown_[i]].source, all[shown_[i]].revision, shownColours_[i], true, whole[i].now, whole[i].then, all[shown_[i]].still});
-    stereo_->setSources(behind);
+    std::vector<PrintPicture::Source> faded;
+    for (size_t i = 0; i < shown_.size(); ++i) faded.push_back({all[shown_[i]].source, all[shown_[i]].revision, shownColours_[i], true, whole[i].now, whole[i].then, all[shown_[i]].still});
+    stereo_->setSources(faded);
   } else stereo_->setSources(out);
   if (after_ && !only.valid()) added.now = chain.now, added.dimmed = lit && !addedOnly_ && hovered_ != kAddedTrack, out.push_back(added);
   print_->setSources(out, std::move(together), std::move(chain));
