@@ -141,7 +141,7 @@ TEST_CASE("AQ.4: an autosave that does not read back is kept and reported once")
   CHECK(doc::samplesOf(*back->project).size() == 2);
 }
 
-TEST_CASE("VS.5: an autosave has what is still being worked out; closing on an error writes what is there") {
+TEST_CASE("VS.5: an autosave has what is still being worked out, the one of a closing on an error too") {
   Fixture f;
   test_support::FakeLateEdits late(f.ctx.store());
   const doc::TrackId master = f.ctx.doc()->master->id;
@@ -170,8 +170,14 @@ TEST_CASE("VS.5: an autosave has what is still being worked out; closing on an e
   const Result<bool> kept = f.saver.saveNow(f.ctx);
   REQUIRE(kept.ok());
   CHECK(*kept);
-  CHECK(late.late() == 1);
-  CHECK(volumeIn(f.dir()) == -9.0f);
+  CHECK(late.late() == 0);
+  CHECK(volumeIn(f.dir()) == -11.0f);
+  // Nothing but what waits: not "there were no unsaved changes".
+  late.add(doc::SetTrackVolume{master, -13.0f});
+  const Result<bool> again = f.saver.saveNow(f.ctx);
+  REQUIRE(again.ok());
+  CHECK(*again);
+  CHECK(volumeIn(f.dir()) == -13.0f);
 }
 
 TEST_CASE("AU.2: a plugin's own state change makes the project dirty and is autosaved; a save makes it clean") {

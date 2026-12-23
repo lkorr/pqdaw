@@ -101,7 +101,7 @@ public:
   double tick(views::ViewContext& ctx, double now);
 
   // AQ.21, UI thread: the app closes on an error. Writes the document as it is now, mid-gesture and with the preference
-  // off too, and waits for it. True: written; false: nothing was unsaved; an error: the write failed.
+  // off too, late edits (doc::LateEdits) finished first, and waits for it. True: written; false: nothing was unsaved; an error: the write failed.
   Result<bool> saveNow(views::ViewContext& ctx);
 
   // UI thread: queues a write of `p` + `view` with `meta` (savedAt and originMtime are filled in by the worker) and the

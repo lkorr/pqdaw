@@ -836,7 +836,13 @@ void ViewContext::moveUnsavedRecordings(std::string_view dirUtf8) {
 
 Status ViewContext::saveProjectAs(std::string_view dirUtf8) {
   if (dirUtf8.empty()) return Error{ErrorCode::InvalidArgument, "save: empty project directory", {}};
-  (void)settledDoc();  // VS.5
+  // VS.5: with what is still being worked out. That waits for the end of a gesture; one that is open now ends here, or a quit
+  // after this save would lose it.
+  (void)settledDoc();
+  if (store_.waiting()) {
+    (void)store_.commitGesture();
+    (void)settledDoc();
+  }
   if (!unsaved_.root.empty() && pathInside(dirUtf8, unsaved_.root, true)) {  // M6 review H1
     setStatus("Could not save " + std::string(dirUtf8) + ": that folder holds unsaved recordings and may be deleted");
     return Error{ErrorCode::InvalidArgument, "save: a project cannot be saved inside the unsaved recordings folder", {}};

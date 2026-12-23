@@ -414,7 +414,7 @@ TEST_CASE("VS.5 eq strokes: written in one step, read back, sharing a band while
   size_t i = 0;
   for (double beats = -1.0; beats <= 1.0; beats += 0.05) CHECK(realDb(d.eq(), kAt + beats * kBeat, 350.0) == doctest::Approx(before[i++]).epsilon(1e-4));
   // Its frequency stands before its gain rises, and nothing moves in between (a lane that moves costs CPU).
-  const PaintParam& f = d.eq().bands[0].frequency;
+  const PaintParam f = d.eq().bands[0].frequency;
   REQUIRE(f.lane);
   CHECK(f.at(static_cast<double>(d.strokes()[1].from - kBrushLead) + 1.0) == doctest::Approx(4000.0).epsilon(0.002));
   for (size_t k = 1; k < f.lane->points.size(); ++k)

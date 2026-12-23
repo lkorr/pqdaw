@@ -187,7 +187,7 @@ double Autosaver::tick(views::ViewContext& ctx, double now) {
 }
 
 Result<bool> Autosaver::saveNow(views::ViewContext& ctx) {
-  // (the document as it is, without what is still being worked out: something went wrong, nothing more is computed now)
+  (void)ctx.settledDoc();  // VS.5: strokes that are still being worked out too, some 0.2 s: what was painted is an unsaved change
   if (ctx.doc() == ctx.savedSnapshot() && !ctx.pluginStateDirty()) return false;
   recovery_ = ctx.heldRecovery();
   revWritten_ = ctx.pluginStateRev();
