@@ -1218,6 +1218,7 @@ enum Fixed : uint32_t {
   // T6.1: an audio track's input and its monitor gate (x = clips·(1 − monitor) + track.in·monitor)
   kMonitor = 124, kTrackIn, kMonNot, kMonClips, kMonSum,
   kTrackInSlot = 129, kAudioInRec,  // RT.2: track.in's slot; `export rec` (an Audio In cable's signal, for the recorder)
+  kPathAlign = 136,  // VS.15: the path's end, aligned with the other ways into the mixer
   kMeter = 131, kMeterL, kMeterR, kMeterPack, kMeterGain,  // BR.K: `export meter` (the output stage before its gate)
   kLiteralPool = 256,  // T4.1: device setting literals take ids kLiteralPool … kEntityNodeBase − 1 (per track)
 };
@@ -4825,6 +4826,18 @@ Result<graph::Patch> buildPatch(const Plan& pl, uint32_t index, const LowerOptio
     if (mix.frozenSlot != graph::kNone)
       y = ir.atom("clipPlayer", {ir.konst(static_cast<double>(mix.frozenSlot), kFrozenSlot)}, kFrozenPlayer);
     if (mix.frozenSlot != graph::kNone && mix.frozenMono) y = ir.atom("channel", {y, b.c0()}, kFrozenMono);
+    // VS.15 (lower.h "Aligned cables"): the track's own ways into its mixer (parallel chains at its end) arrive aligned.
+    graph::AlignSet ways;
+    uint32_t numWays = y.node != graph::kNone && mix.frozenSlot == graph::kNone ? 1u : 0u;
+    for (const uint32_t wi : wp.wiresInto(index))
+      if (const LWire& w = wp.wires[wi]; w.toMixer && !w.toBus && !w.delayed && w.fromNode == index) ++numWays;
+    auto alignedWay = [&](PortRef src, uint32_t id) {
+      if (numWays < 2) return src;
+      const PortRef frames = ir.konst(0.0, ir.pooledId());
+      ways.cables.push_back(graph::AlignCable{ir.idOf(src.node), src.port, ir.idOf(frames.node)});
+      return ir.atom("latency", {src, frames}, id);
+    };
+    if (y.node != graph::kNone && mix.frozenSlot == graph::kNone) y = alignedWay(y, kPathAlign);
     // own: 1 the track's own cables only, 2 the other tracks' only, 0 every cable (in id order: the playback IR).
     auto sumWires = [&](int own) {
       for (const uint32_t wi : wp.wiresInto(index)) {
@@ -4842,6 +4855,7 @@ Result<graph::Patch> buildPatch(const Plan& pl, uint32_t index, const LowerOptio
         }
         if (b.laneCable(w.wire->id)) src = stereoOnly(b, src, w.wire->id);  // FD.2: a lane cable into the mixer: refused
         if (w.delayed) src = ir.atom("z1", {src}, wid(kWDelay));
+        else if (w.fromNode == index) src = alignedWay(src, wid(kWOwn14));
         y = y.node == graph::kNone ? src : ir.atom("add", {y, src}, wid(kWSum));
       }
     };
@@ -4852,6 +4866,7 @@ Result<graph::Patch> buildPatch(const Plan& pl, uint32_t index, const LowerOptio
     } else {
       sumWires(0);
     }
+    if (ways.cables.size() > 1) b.align.push_back(std::move(ways));
     if (y.node == graph::kNone) y = ir.konst(0.0, kC0);
     x = y;
   }

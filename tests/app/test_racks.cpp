@@ -301,6 +301,26 @@ TEST_CASE("racks are parallel groups: wiring two groups in parallel by hand make
   CHECK(!racks[0].chains[0].mixer.valid());  // hand-wired: no chain mixer (the Device view shows its row without one)
 }
 
+TEST_CASE("VS.15 racks: the chains of a rack at the end of its track arrive together, behind a latent device in one of them") {
+  DocumentStore s;
+  const TrackId t = run(s, ops::createTrack(*s.current(), s.ids(), TrackKind::Midi)).tracks.at(0);
+  const DeviceId rack = run(s, ops::addRack(*s.current(), s.ids(), t, false)).devices.at(0);
+  run(s, ops::addChainWithDevice(*s.current(), s.ids(), rack, "atom:latency", DeviceKind::AudioEffect));
+  DeviceId late;
+  for (const DevicePtr& d : trackOf(s, t).devices)
+    if (d->patch == "atom:latency") late = d->id;
+  REQUIRE(late.valid());
+  run(s, ops::setDeviceSetting(*s.current(), late, "frames", 0.0));
+  const golden::Channels together = render(*s.current(), t);
+  REQUIRE(peak(together) > 0.01f);
+  run(s, ops::setDeviceSetting(*s.current(), late, "frames", 480.0));
+  const golden::Channels out = render(*s.current(), t);
+  double diff = 0.0;  // (from 50 ms on: the first notes start while the track's gains still rise from silence, 2 ms smoothing)
+  for (size_t c = 0; c < 2; ++c)
+    for (size_t i = 2400; i < out[c].size(); ++i) diff = std::max(diff, std::fabs(static_cast<double>(out[c][i]) - together[c][i - 480]));
+  CHECK(diff <= 1e-6);
+}
+
 TEST_CASE("racks find their blocks by role, not by name (GU.f1): renames keep the rack; a user group named Mixer is no "
           "chain mixer") {
   DocumentStore s;
