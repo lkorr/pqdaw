@@ -3008,6 +3008,7 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
       paramShift_ = std::move(job.shift);
       busLatency_ = job.plan.busLatency;  // T6.6
       sourceLatenciesLocked(b.value().layout, busLatency_);  // VS.1
+      tapLatenciesLocked(job.taps);  // VS.11
     }
     {
       std::lock_guard lock(mutex_);

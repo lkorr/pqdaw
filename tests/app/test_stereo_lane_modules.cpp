@@ -235,6 +235,26 @@ Case eqCase(EqMode mode) {
   };
   return k;
 }
+// VS.11: an EQ in `mode` with three dynamic bands (a cut, a boost, a shelf) and a static one: each lane's bands hear that lane.
+Case dynamicEqCase(EqMode mode) {
+  Case k{mode == EqMode::Stereo ? "EQ, dynamic bands" : "EQ M/S, dynamic bands",
+         stock<StockModuleOptions>([](IdSource& i, const StockModuleOptions& o) { return eqBlocks(i, o); }), {}};
+  k.edit = [mode](Song& s, DeviceId eq) {
+    const std::vector<BandInfo> made = eqInfo(*s.store.current(), eq)->bands[0];
+    run(s, ops::setBandDynamic(*s.store.current(), s.store.ids(), made[0].group, true, -36.0));
+    run(s, ops::setDeviceParam(*s.store.current(), made[0].gain, std::string(kValueParam), 0.8));
+    auto add = [&](double hz, double gain, std::optional<double> threshold) {
+      const ops::EditResult e = ops::addBand(*s.store.current(), s.store.ids(), eq, 0, 4, hz, gain);
+      run(s, e);
+      if (threshold) run(s, ops::setBandDynamic(*s.store.current(), s.store.ids(), e->devices.front(), true, threshold));
+    };
+    add(300.0, -18.0, -30.0);
+    add(700.0, 12.0, -24.0);
+    add(1500.0, -6.0, {});
+    if (mode != EqMode::Stereo) run(s, ops::setEqMode(*s.store.current(), s.store.ids(), eq, mode));
+  };
+  return k;
+}
 Case imagerCase(dsp::ImagerMode mode) {
   StereoImagerOptions o;
   o.preset = ImagerPreset::BassCentre;  // (a curve that is not flat)
@@ -321,6 +341,11 @@ TEST_CASE("SL.3 per lane: an Envelope Follower on 4 stereo lanes follows each la
 TEST_CASE("SL.3 per lane: an EQ in L/R and in M/S mode on 4 stereo lanes — lane k is the EQ alone on lane k") {
   perLane(eqCase(EqMode::LeftRight));
   perLane(eqCase(EqMode::MidSide));
+}
+
+TEST_CASE("VS.11 per lane: an EQ with dynamic bands (Stereo and M/S) on 4 stereo lanes — lane k is the EQ alone on lane k") {
+  perLane(dynamicEqCase(EqMode::Stereo));
+  perLane(dynamicEqCase(EqMode::MidSide));
 }
 
 TEST_CASE("SL.3 per lane: a Stereo Imager (a curve, Wide 80 %, Pan) on 4 stereo lanes, Linear and Minimum") {

@@ -10,6 +10,7 @@
 #include <cmath>
 #include <unordered_map>
 
+#include "pq/graph/atoms.h"
 #include "pq/graph/infer.h"
 
 namespace pq::doc {
@@ -152,6 +153,13 @@ Status GroupEvaluator::finish(const Project& project, const LoweredProject& lowe
       settable.push_back(flat.flatOutput(n, site.valuePort));
       settableSite.push_back(it->second);
     }
+  // VS.11: how much of a dynamic band's filter is applied follows the sound: a set port too, held at 1. The response is then the
+  // band at its full Gain, the most it does; a display has the band as it is now from that and the share: 1 + share * (H - 1).
+  std::vector<uint32_t> shares;
+  if (const std::optional<graph::AtomId> dynamics = graph::AtomRegistry::builtin().find("band_dynamics"))
+    for (graph::NodeIndex n = 0; n < flat.nodeCount(); ++n)
+      if (flat.node(n).kind == graph::NodeKind::Atom && flat.node(n).atom == *dynamics) shares.push_back(flat.flatOutput(n, 0));
+  settable.insert(settable.end(), shares.begin(), shares.end());
   prepareGraph(inf.typed, src, sink, settable);
   graph::ControlEval& ev = controls();
 
@@ -206,6 +214,10 @@ Status GroupEvaluator::finish(const Project& project, const LoweredProject& lowe
   for (uint32_t i = 0; i < ev.setPorts().size(); ++i) {
     const auto at = std::find(settable.begin(), settable.end(), ev.setPorts()[i]);
     if (at == settable.end()) continue;
+    if (static_cast<size_t>(at - settable.begin()) >= settableSite.size()) {
+      ev.setValue(i, 1.0f);  // (VS.11: a share)
+      continue;
+    }
     const CurveSite& site = lowered.curves[settableSite[static_cast<size_t>(at - settable.begin())]];
     DrivenControl c;
     c.index = i;

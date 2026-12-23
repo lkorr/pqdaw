@@ -1,15 +1,20 @@
 #include "visualizer_window.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <utility>
 
 #include "../common/paint.h"
+#include "../panel/cable_source.h"
 #include "pq/views/arrangement/arrangement.h"
 #include "pq/views/shell/shell.h"
 #include "pq/views/visualizer.h"
 #include "eq_brush_tool.h"
 #include "eq_lines.h"
+#include "eq_shape.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/modules_eq.h"
 #include "pq/document/paint_eq.h"
 #include "response_card.h"
 
@@ -233,6 +238,7 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
   };
   readout_->onEq = [this](doc::TrackId t) { drawOn(t, {}); };
   turn().setHighlight(&readout_->tool(HighlightReadout::On::Song));
+  turn().setMotion(&bands_);
   turn().setMode(ctx.viewPrefs().visualizerTurn, false);
   turn().onMode = [this] {
     applyTurn();
@@ -263,10 +269,12 @@ void VisualizerWindow::closed() {
   eqSub_ = {}, handSub_ = {};
   turn().onMode = nullptr;
   turn().setEdited({});
+  turn().setMotion(nullptr);
   print_->setTool(nullptr);
   lines_->setTarget({});
   brush_->setTarget({});
   brush_->finish();
+  bands_.follow(BandMotion::kMaster, nullptr);
   if (observing_ != nullptr) observing_->removeObserver(this);
   observing_ = nullptr;
   port_.changed = nullptr;
@@ -276,7 +284,9 @@ void VisualizerWindow::closed() {
 
 void VisualizerWindow::updateLooking() {
   const bool on = open_ && (placed(*stereo_) || placed(*print_));
-  if (std::exchange(looking_, on) != on) port_.look(on);
+  if (std::exchange(looking_, on) == on) return;
+  port_.look(on);
+  followBands();
 }
 
 void VisualizerWindow::onFrame(double now) {
@@ -336,7 +346,32 @@ void VisualizerWindow::addTools() {
     choose(t);
     applyTool();
   };
-  tools_->onMode = [this](PlotMode) { applyTool(); };
+  lines_->thresholdAt = [this](double hz, double q, uint32_t type, double gainDb) -> std::optional<double> {
+    const std::optional<Loudness> loud = loudAt(target(), {dsp::bandHears(type), hz, q, {}}, 0.0, 1e15);
+    return loud ? std::optional(thresholdFor(*loud, gainDb, doc::kBandRatio)) : std::nullopt;
+  };
+  lines_->nowDb = [this](doc::DeviceId band) { return bands_.now(band); };
+  brush_->thresholdsFor = [this](const doc::PaintTarget& at, const doc::BrushFit& fit) {
+    std::vector<double> out;
+    for (const doc::BrushTrack& t : fit.tracks) {
+      double most = 0.0;
+      for (const doc::Breakpoint& g : t.gain) most = std::max(most, std::fabs(doc::paintUnits(doc::BandRole::Gain, static_cast<double>(g.value))));
+      LevelBand band;
+      band.at = [&t](double tick) {
+        return std::pair{doc::paintUnits(doc::BandRole::Frequency, static_cast<double>(evalAutomation(std::span<const doc::Breakpoint>(t.frequency), tick))),
+                         doc::paintUnits(doc::BandRole::Q, static_cast<double>(evalAutomation(std::span<const doc::Breakpoint>(t.q), tick)))};
+      };
+      const std::optional<Loudness> loud = loudAt(at, band, static_cast<double>(fit.from), static_cast<double>(fit.to));
+      out.push_back(loud ? thresholdFor(*loud, most, doc::kBandRatio) : doc::kBandThresholdDb);
+    }
+    return out;
+  };
+  tools_->setDynamicOffered(true);
+  tools_->onListensTo = [this](Vec2 at) { openSourceMenu(at); };
+  tools_->onMode = [this](PlotMode) {
+    invalidateArrange();  // (the strip's height)
+    applyTool();
+  };
   tools_->onEq = [this](Vec2 at) { openEqMenu(at); };
   constexpr const char* kTurns[3][3] = {
       {"flat", "Flat", "The spectrogram from above: time runs to the right, pitch upwards. You can only paint in this view."},
@@ -363,7 +398,7 @@ void VisualizerWindow::addTools() {
     if (const Widget* c = tree() != nullptr ? tree()->captured() : nullptr; c != nullptr && c->parent() == tools_) tree()->setFocus(print_);
   };
   eqSub_ = ctx_.subscribe([this](const doc::StoreEvent& e) {
-    if (e.kind == doc::StoreEventKind::Reset) chosen_.clear();
+    if (e.kind == doc::StoreEventKind::Reset) chosen_.clear(), bands_.clear();
     lines_->documentChanged();
     brush_->documentChanged();
     applyTool();  // (frozen, a first instrument, another EQ at the end)
@@ -403,11 +438,17 @@ void VisualizerWindow::applyTool() {
   const doc::PaintTarget t = target();
   const std::string refusal = t.track.valid() ? doc::paintRefusal(*ctx_.doc(), t) : on_.refusal;
   tools_->setEq(eqText(t, refusal));
+  followBands();
   const bool turned = turn().mode() != TurnMode::Flat;
   tools_->setRefusal(turned ? "You can only paint in the flat view: press Flat, and the tool you had is back in your hand. From here, drag the EQ's bands in the front edge." : refusal);
   const bool line = tools_->mode() == PlotMode::EqLine, brush = tools_->mode() == PlotMode::EqBrush;
   lines_->setTarget(line || turned ? t : doc::PaintTarget{});
   brush_->setTarget(brush ? t : doc::PaintTarget{});
+  if (line || brush) {
+    const std::optional<doc::PaintEq> eq = t.track.valid() ? doc::paintEq(*ctx_.doc(), t) : std::nullopt;
+    const bool there = eq && std::any_of(eq->bands.begin(), eq->bands.end(), [](const doc::PaintBand& b) { return b.dynamic; });
+    tools_->setDynamicThere(there, std::exchange(roomOf_, t.track) != t.track);
+  }
   if (turned) {  // (what the pane had in hand stays drawn until it has faded, and nothing reaches it)
     // Whose dynamic bands, and whether they come after what was printed: the EQ of the one source that is shown is in its print.
     TurnView::Edited edited{t.track.valid() ? lines_.get() : nullptr, BandMotion::kMaster, on_.what != PaintedOn::What::One};
@@ -467,7 +508,10 @@ std::optional<EqChip::Text> VisualizerWindow::eqText(const doc::PaintTarget& t, 
   else if (e->place == doc::EqPlace::Under)
     out.info += container ? " \xE2\x89\x88 What comes after it answers to its sound, and that is not in the picture."
                           : " \xE2\x89\x88 What comes after it answers to its sound, so the picture of an edit is an estimate until it is played.";
-  if (!e->told()) out.info += " A cable or automation moves a part of it: the picture leaves that part out.";
+  const bool dynamic = std::any_of(e->bands.begin(), e->bands.end(), [](const doc::PaintBand& b) { return b.active && b.dynamic; });
+  if (dynamic) out.info += container ? " \xE2\x89\x88 Its dynamic bands answer to the sound: what they do is not in the flat picture, 3D and Front show it." : " \xE2\x89\x88 Its dynamic bands answer to the sound: the picture shows what they do once it is played.";
+  if (!e->outputKnown || !e->mixKnown || std::any_of(e->bands.begin(), e->bands.end(), [](const doc::PaintBand& b) { return b.active && b.moved; }))
+    out.info += " A cable or automation moves a part of it: the picture leaves that part out.";
   out.estimate = !e->exact() || !e->told();
   return out;
 }
@@ -503,6 +547,82 @@ void VisualizerWindow::openEqMenu(Vec2 at) {
   fresh.info = "It is made with the first line, after everything else on the track; on the master before a limiter that ends it.";
   items.push_back(std::move(fresh));
   (void)openContextMenu(*this, at, std::move(items));
+}
+
+// ---- dynamic bands (VS.11) -------------------------------------------------------------------------------------------------
+
+void VisualizerWindow::followBands() {
+  const doc::PaintTarget t = target();
+  const std::optional<doc::PaintEq> eq = open_ && looking_ && t.track.valid() ? doc::paintEq(*ctx_.doc(), t) : std::nullopt;
+  uint32_t source = BandMotion::kMaster;
+  for (const VisualizerSource& s : port_.sources())
+    if (s.track == t.track) source = s.source;
+  bands_.follow(source, eq ? &*eq : nullptr);
+  if (bands_.following() && bandTimer_ == 0) bandTimer_ = requestReadoutTimer();
+}
+
+void VisualizerWindow::onTimer(uint32_t id) {
+  if (id != bandTimer_) return FloatingWindow::onTimer(id);
+  bandTimer_ = 0;
+  if (!bands_.following()) return;
+  if (bands_.poll()) lines_->moved(), turn().wake();
+  bandTimer_ = requestReadoutTimer();
+}
+
+// How loud the sound is to a band there, where the EQ of `t` hears it (band_level.h): of what is drawn. A stroke that lands when
+// something else is shown: of its own track's print. Nothing: there is none (the master's, a group's without one).
+std::optional<Loudness> VisualizerWindow::loudAt(const doc::PaintTarget& t, const LevelBand& band, double from, double to) const {
+  const bool shown = t.track == target().track;
+  if (shown && on_.what != PaintedOn::What::One) return loudUnder(port_.prints(), levels_, band, from, to, ctx_.sampleRate());
+  const doc::Track* track = doc::findTrackPtr(*ctx_.doc(), t.track);
+  std::vector<LevelSource> own;
+  if (!shown)
+    for (const VisualizerSource& s : port_.sources())
+      if (s.track == t.track) own.push_back({s.source, nullptr, nullptr});
+  if (track == nullptr || (!shown && own.empty())) return std::nullopt;
+  const std::optional<doc::PaintEq> eq = doc::paintEq(*ctx_.doc(), t);
+  return loudUnder(port_.prints(), shown ? levels_ : own, band, from, to, ctx_.sampleRate(), eq && eq->active ? std::make_shared<const EqShape>(*eq, ctx_.sampleRate()) : nullptr,
+                   static_cast<double>(track->mixer.volumeDb));
+}
+
+void VisualizerWindow::openSourceMenu(Vec2 at) {
+  const doc::PaintBand* b = lines_->selectedBand();
+  if (b == nullptr || !b->dynamic) return;
+  std::vector<MenuItem> items = panel::cableSourceMenu(*ctx_.doc(), ctx_.deviceLibrary(), b->sidechain, std::string(doc::kMainPort),
+                                                       [this, band = *b](std::optional<panel::PickedSource> s) -> std::function<void()> { return [this, band, s] { listenTo(band, s); }; });
+  if (items.empty()) return;
+  items.front().label = "Itself";
+  items.front().info = "The line acts when the sound that comes into the EQ is loud at its frequency.";
+  (void)openContextMenu(*this, at, std::move(items));
+}
+
+// One undo step: the cable, and a Threshold that makes the line act on what it hears from then on (nothing printed of that: it stays).
+// A track's print is taken behind its devices and its fader: for its sound before them (Pre FX) it is about right.
+void VisualizerWindow::listenTo(const doc::PaintBand& b, const std::optional<panel::PickedSource>& source) {
+  const doc::Snapshot p = ctx_.doc();
+  const doc::ops::EditResult cable = doc::ops::setCableSource(*p, ctx_.store().ids(), ctx_.deviceLibrary(), b.sidechain, std::string(doc::kMainPort),
+                                                              source ? std::optional(source->ends) : std::nullopt);
+  if (!cable.ok()) return ctx_.setStatus("Listens To: " + cable.error().message);
+  if (cable->empty()) return;
+  const LevelBand band{dsp::bandHears(b.type), b.frequency.at(0.0), b.q.at(0.0), {}};
+  std::optional<Loudness> loud;
+  if (!source || source->own) {
+    loud = loudAt(target(), band, 0.0, 1e15);
+  } else {
+    for (const VisualizerSource& s : port_.sources())
+      if (s.track == source->track) loud = loudUnder(port_.prints(), std::array{LevelSource{s.source, nullptr, nullptr}}, band, 0.0, 1e15, ctx_.sampleRate());
+  }
+  if (const Status st = ctx_.store().beginGesture("Listens To"); !st.ok()) return ctx_.setStatus(st.error().message);
+  Status st = ctx_.store().dispatch(cable->command);
+  if (st.ok() && loud) {
+    doc::ops::PaintBandEdit e;
+    e.band = b.id;
+    e.thresholdDb = thresholdFor(*loud, b.gain.at(0.0), doc::kBandRatio);
+    if (const doc::ops::EditResult r = doc::ops::paintBands(*ctx_.doc(), ctx_.store().ids(), target(), std::array{e}, "Listens To"); r.ok() && !r->empty()) st = ctx_.store().dispatch(r->command);
+  }
+  const Status end = st.ok() ? ctx_.store().commitGesture() : ctx_.store().cancelGesture();
+  if (!st.ok()) ctx_.setStatus("Listens To: " + st.error().message);
+  else if (!end.ok()) ctx_.setStatus(end.error().message);
 }
 
 void VisualizerWindow::picked() { master_ = false, wanted_ = {}; }
@@ -669,6 +789,8 @@ void VisualizerWindow::applySources() {
   }
   on_ = only.valid() ? paintedOn(all, drawn_) : on;
   RowGainPtr together = only.valid() ? nullptr : eqs_.of();
+  levels_.clear();
+  for (const PrintPicture::Source& s : out) levels_.push_back({s.number, s.now, s.then});
   applyTool();
   if (PlotTool* t = print_->tool(); t != nullptr)
     if (RowGainPtr p = t->preview()) {
@@ -711,12 +833,12 @@ void VisualizerWindow::arrangeBody(LayoutPass& pass, const IRect& b) {
     pass.place(*t, {right, b.y + top + (row - h) / 2, w, h});
     right -= pass.px(3.0f);
   }
-  // Flat | 3D | Front at the right of the tools; in a window too narrow for both (the tools need kMinW less the margins, and are not
-  // to break into another row for them) under the two above, beside the names, which mostly take a second row there anyway.
+  // Flat | 3D | Front at the right of the tools, whatever tool is in hand; in a window too narrow for both (the tools need kMinW less
+  // the margins) under the two above, beside the names, which mostly take a second row there anyway.
   constexpr float kTurnW[3] = {40.0f, 32.0f, 46.0f}, kTurnGap = 3.0f, kTurnsW = kTurnW[0] + kTurnW[1] + kTurnW[2] + 2.0f * kTurnGap;
   const int32_t whole = std::max(0, b.w - 2 * m), beside = std::max(0, whole - pass.px(kTurnsW + 9.0f));
   const bool shows = tools_->visible();
-  const bool under = shows && (beside < pass.px(kMinW) - 2 * m || tools_->heightFor(beside, pass.scale()) > tools_->heightFor(whole, pass.scale()));
+  const bool under = shows && beside < pass.px(kMinW) - 2 * m;
   const int32_t x = b.x + m - pass.px(kPadX) / 2, w = std::max(0, right - x), h = std::max(legend_->heightFor(w), under ? 2 * row : 0);
   pass.place(*legend_, {x, b.y + top, w, h});
   const int32_t toolY = b.y + top + h + gap / 2, wide = shows && !under ? beside : whole;

@@ -127,6 +127,18 @@
 //                                     (j < 6) and max(|P + Q|, |P − Q|) = |P| + |Q| per pair. A NaN interpolant is
 //                                     skipped (an inf input reads inf). History: 11 frames (initially 0); a FIR, so
 //                                     silent for 11 frames → exactly 0 (tail 11; hasDecayState: the host checks all 11).
+//   band_dynamics (xL, xR, cutoff, q, gain, threshold, ratio, attack, release, mode)
+//                                     VS.11 (kernels_band_dynamics.cpp; pq/dsp/band_dynamics.h, the level, the law and the
+//                                     share): the share 0 … 1 of an EQ band's filter that is applied, so that the band
+//                                     (x + share · (svf(x) − x)) does min((1 − 1 / ratio) · (level − threshold), |gain|) dB
+//                                     towards its gain (a linear amplitude, the svf's), after a one-pole follower. The
+//                                     level is the louder channel's through a filter that fits the band (mode 4 bell: the
+//                                     band-pass at cutoff and q; 5 low shelf, 6 high shelf: its own side): its
+//                                     peak, held for half a wave. One control step every kBandDynamicsStep frames since the state's start
+//                                     (any split of the frames into calls gives the same bits), the share on a line between.
+//                                     xL, xR blocks; cutoff … release any rate, read at the steps (times in samples: the
+//                                     compiler multiplies seconds by sr); mode Spl (structural). 1 or 8 lanes. Silence: a
+//                                     Memory atom whose state decays (hasDecayState): flushed, the share is 0.
 // Generators:
 //   phasor (hz, reset)                uint32 phase; output phase/2^32 in [0, 1) (top 24 bits, truncated);
 //                                     increment = round(hz · 2^32 / sr) with hz clamped to [−sr/2, sr/2]
@@ -487,6 +499,8 @@ enum class Atom : uint16_t {
   Transient,
   // MB.1: the Multiband Split's crossover tree (see "Stereo" above; appended)
   Crossover,
+  // VS.11: what makes an EQ band dynamic (see "Dynamics" above; appended)
+  BandDynamics,
   Count_
 };
 inline constexpr uint32_t kAtomCount = static_cast<uint32_t>(Atom::Count_);

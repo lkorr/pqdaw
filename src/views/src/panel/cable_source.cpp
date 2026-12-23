@@ -24,6 +24,7 @@
 #include <string>
 #include <vector>
 
+#include "cable_source.h"
 #include "elements_internal.h"
 #include "pq/document/edit_devices.h"
 #include "pq/ui/overlay.h"
@@ -53,6 +54,52 @@ Rgba swatchOf(const doc::Project& p, doc::TrackId id) {
   const uint32_t c = t != nullptr ? t->colour.rgb : 0x808080u;
   return ui::rgba((c >> 16) & 0xFFu, (c >> 8) & 0xFFu, c & 0xFFu);
 }
+
+}  // namespace
+
+CableSourceText cableSourceText(const doc::Project& p, const doc::DeviceLibrary* lib, doc::DeviceId input, const std::string& param) {
+  CableSourceText out;
+  const doc::DeviceLoc loc = doc::findDevice(p, input);
+  if (loc.track == nullptr) return out;
+  const std::vector<doc::WireId> now = doc::ops::crossTrackWiresInto(p, lib, input, param);
+  const doc::Wire* w = now.empty() ? nullptr : doc::findWire(p, now.front());
+  if (w == nullptr) return out;
+  const doc::Track* from = doc::ops::sourceTrackOf(p, *w);
+  if (from == nullptr) return out;
+  out.any = true;
+  out.swatch = swatchOf(p, from->id);
+  for (const doc::ops::CableSource& s : doc::ops::cableSources(p, loc.track->id, input))
+    if (s.track == from->id && doc::ops::sameSourceEnd(*w, s.ends) && out.text == "None") out.text = sourceLabel(p, s);
+  if (out.text == "None") {  // a cable from another block of that track (drawn in the circuit)
+    const doc::Device* d = w->fromNoteSource() ? nullptr : doc::findDevice(p, w->from).device;
+    out.text = from->name + (d != nullptr ? ": " + (d->name.empty() ? std::string("Block") : d->name) : std::string());
+  }
+  if (now.size() > 1) out.text += " +" + std::to_string(now.size() - 1);
+  return out;
+}
+
+std::vector<ui::MenuItem> cableSourceMenu(const doc::Project& p, const doc::DeviceLibrary* lib, doc::DeviceId input, const std::string& param,
+                                          const std::function<std::function<void()>(std::optional<PickedSource>)>& pick) {
+  std::vector<ui::MenuItem> menu;
+  const doc::DeviceLoc loc = doc::findDevice(p, input);
+  if (loc.track == nullptr) return menu;
+  const std::vector<doc::WireId> now = doc::ops::crossTrackWiresInto(p, lib, input, param);
+  const doc::Wire* cur = now.empty() ? nullptr : doc::findWire(p, now.front());
+  ui::MenuItem none = ui::MenuItem::item("None", pick(std::nullopt));
+  none.checked = now.empty();
+  menu.push_back(std::move(none));
+  const std::vector<doc::ops::CableSource> sources = doc::ops::cableSources(p, loc.track->id, input);
+  if (!sources.empty()) menu.push_back(ui::MenuItem::sep());
+  for (const doc::ops::CableSource& s : sources) {
+    ui::MenuItem m = ui::MenuItem::item(sourceLabel(p, s), pick(PickedSource{s.track, s.own, s.ends}));
+    m.checked = now.size() == 1 && cur != nullptr && doc::ops::sameSourceEnd(*cur, s.ends);
+    m.swatch = swatchOf(p, s.track);
+    menu.push_back(std::move(m));
+  }
+  return menu;
+}
+
+namespace {
 
 class CableSourceElement final : public Element {
 public:
@@ -109,35 +156,20 @@ public:
     const doc::Binding* in = binding(0);
     const doc::Project* p = t.project();
     if (host == nullptr || in == nullptr || in->kind != doc::BindingKind::Input || p == nullptr) return true;
-    const doc::DeviceLoc loc = doc::findDevice(*p, in->device);
-    if (loc.track == nullptr) return true;
+    if (doc::findDevice(*p, in->device).track == nullptr) return true;
     const doc::DeviceLibrary* lib = t.deviceLibrary();
-    const std::vector<doc::WireId> now = doc::ops::crossTrackWiresInto(*p, lib, in->device, in->name);
-    const doc::Wire* cur = now.empty() ? nullptr : doc::findWire(*p, now.front());
     PanelTarget* target = &t;
     const doc::Binding input = *in;
     const doc::Binding* onB = binding(1);
     const doc::Binding on = onB != nullptr && onB->kind == doc::BindingKind::Control ? *onB : doc::Binding{};
-    auto pick = [target, input, on, lib](std::optional<doc::Wire> src) {
+    const auto pick = [target, input, on, lib](std::optional<PickedSource> src) -> std::function<void()> {
       return [target, input, on, lib, src] {
         (void)target->run([&](const doc::Project& q, doc::IdSource& ids) {
-          return doc::ops::setCableSource(q, ids, lib, input.device, input.name, src, on.device, on.name);
+          return doc::ops::setCableSource(q, ids, lib, input.device, input.name, src ? std::optional(src->ends) : std::nullopt, on.device, on.name);
         });
       };
     };
-    std::vector<ui::MenuItem> menu;
-    ui::MenuItem none = ui::MenuItem::item("None", pick(std::nullopt));
-    none.checked = now.empty();
-    menu.push_back(std::move(none));
-    const std::vector<doc::ops::CableSource> sources = doc::ops::cableSources(*p, loc.track->id, in->device);
-    if (!sources.empty()) menu.push_back(ui::MenuItem::sep());
-    for (const doc::ops::CableSource& s : sources) {
-      ui::MenuItem m = ui::MenuItem::item(sourceLabel(*p, s), pick(s.ends));
-      m.checked = now.size() == 1 && cur != nullptr && doc::ops::sameSourceEnd(*cur, s.ends);
-      m.swatch = swatchOf(*p, s.track);
-      menu.push_back(std::move(m));
-    }
-    (void)ui::openContextMenu(*host, e.device, std::move(menu));
+    (void)ui::openContextMenu(*host, e.device, cableSourceMenu(*p, lib, in->device, in->name, pick));
     return true;
   }
   void describe(const PanelTarget& t, std::string& title, std::string& body) const override {
@@ -148,11 +180,7 @@ public:
   }
 
 private:
-  struct Shown {
-    std::string text = "None";
-    Rgba swatch = 0;
-    bool any = false;
-  };
+  using Shown = CableSourceText;
   // What the wires say now, recomputed when the document changed (a new project object).
   const Shown& shown(const PanelTarget& t) const {
     const doc::Project* p = t.project();
@@ -163,22 +191,7 @@ private:
     shown_ = Shown{};
     const doc::Binding* in = binding(0);
     if (p == nullptr || in == nullptr || in->kind != doc::BindingKind::Input) return shown_;
-    const doc::DeviceLoc loc = doc::findDevice(*p, in->device);
-    if (loc.track == nullptr) return shown_;
-    const std::vector<doc::WireId> now = doc::ops::crossTrackWiresInto(*p, t.deviceLibrary(), in->device, in->name);
-    const doc::Wire* w = now.empty() ? nullptr : doc::findWire(*p, now.front());
-    if (w == nullptr) return shown_;
-    const doc::Track* from = doc::ops::sourceTrackOf(*p, *w);
-    if (from == nullptr) return shown_;
-    shown_.any = true;
-    shown_.swatch = swatchOf(*p, from->id);
-    for (const doc::ops::CableSource& s : doc::ops::cableSources(*p, loc.track->id, in->device))
-      if (s.track == from->id && doc::ops::sameSourceEnd(*w, s.ends) && shown_.text == "None") shown_.text = sourceLabel(*p, s);
-    if (shown_.text == "None") {  // a cable from another block of that track (drawn in the circuit)
-      const doc::Device* d = w->fromNoteSource() ? nullptr : doc::findDevice(*p, w->from).device;
-      shown_.text = from->name + (d != nullptr ? ": " + (d->name.empty() ? std::string("Block") : d->name) : std::string());
-    }
-    if (now.size() > 1) shown_.text += " +" + std::to_string(now.size() - 1);
+    shown_ = cableSourceText(*p, t.deviceLibrary(), in->device, in->name);
     return shown_;
   }
   Rect box() const noexcept {

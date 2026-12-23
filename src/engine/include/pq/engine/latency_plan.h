@@ -38,6 +38,9 @@ struct UnitLatency {
   std::vector<std::pair<uint32_t, double>> clips;
   double eventShift = 0.0;
   std::vector<std::pair<uint32_t, double>> trackShift;
+  // VS.11: (SignalTap slot, the latency of the longest path to it) of its display taps. With A_u and the offset before
+  // it: how late a sound is there (TapRing::latency), as L(b) is for a bus.
+  std::vector<std::pair<uint32_t, double>> taps;
 };
 
 struct InputDelay {

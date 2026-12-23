@@ -16,7 +16,8 @@
 //                  The MASTER's end is before a limiter that ends its chain (the Limiter, a plugin called one): after it a boost
 //                  would clip.
 //   what it does   to a print, and what it would do now, is known band by band: a band with a cable into it or with other
-//                  automation than its three controls' is not (PaintBand::known), nor an Output or a Mix that something moves;
+//                  automation than its three controls' is not (PaintBand::known), nor an Output or a Mix that something moves,
+//                  nor a DYNAMIC band (VS.11: modules_eq.h): what that one does depends on what it hears;
 //                  the others still are. What follows the EQ has to answer to no level (EqPlace::Clear): then a print is made the
 //                  sound of now by its response. Under a compressor that is an estimate, beside another path nothing can be told.
 //   lanes          that are overridden by hand play the knob: playKnobs.
@@ -59,8 +60,15 @@ struct PaintBand {
   bool active = true;
   bool strokes = false;  // VS.5: the brush made it (kBandStrokesSetting)
   PaintParam frequency, q, gain;
-  bool known = true;     // these controls are all it does: no cable into it, nothing else of it automated or rebuilt
-  bool still() const noexcept { return !frequency.lane && !q.lane && !gain.lane; }  // a line, not strokes
+  bool known = true;     // these controls are all it does: no cable into it, nothing else of it automated or rebuilt …
+  bool moved = false;    // … which is so here
+  // VS.11: it answers to the sound: `gain` is the most it does, from `threshold` on (an invalid block: it never did). Then it is
+  // not known either.
+  bool dynamic = false;
+  PaintParam threshold;
+  DeviceId share;        // the block that says how much of it is applied now (BandInfo::dynamics)
+  DeviceId sidechain;    // the group a cable from what it is to hear goes into
+  bool still() const noexcept { return !frequency.lane && !q.lane && !gain.lane && !(dynamic && threshold.lane); }  // a line, not strokes
   friend bool operator==(const PaintBand&, const PaintBand&) noexcept = default;
 };
 
@@ -122,7 +130,7 @@ std::optional<PaintEq> paintEq(const Project& p, const PaintTarget& target);
 // sound yet, and an EQ would take the notes); the chosen EQ is no plain one.
 std::string paintRefusal(const Project& p, const PaintTarget& target);
 
-// A new band's controls: units ↔ knob position (Frequency: Hz, Q, Gain: dB; any other role: 0).
+// A new band's controls: units ↔ knob position (Frequency: Hz, Q, Gain: dB, Threshold: dB; any other role: 0).
 double paintPosition(BandRole role, double units) noexcept;
 double paintUnits(BandRole role, double position) noexcept;
 
@@ -141,6 +149,7 @@ namespace ops {
 // value outside. Empty: that control is left alone.
 struct PaintStretch {
   std::vector<Breakpoint> frequency, q, gain;
+  std::vector<Breakpoint> threshold;  // VS.11: of a dynamic band (refused of another one)
 };
 struct PaintBandEdit {
   DeviceId band;                    // invalid: a new one
@@ -148,6 +157,8 @@ struct PaintBandEdit {
   std::optional<uint32_t> type;     // a dsp::SvfMode (a new band: Bell)
   bool strokes = false;             // VS.5: a new band is marked as the brush's
   std::optional<double> hz, q, gainDb;  // the knobs (a new band: 1 kHz, Q 0.71, 0 dB)
+  std::optional<bool> dynamic;          // VS.11: it answers to the sound, or not (a new band: not)
+  std::optional<double> thresholdDb;    // … from here on (a band that never was dynamic: kBandThresholdDb)
   std::vector<PaintStretch> stretches;  // in this order, a later one over an earlier one
 };
 // The EQ of `target` (paintEqOf), a new one at the end of the chain (above) when it has none: without bands (the default EQ's four are

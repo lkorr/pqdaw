@@ -1776,6 +1776,8 @@ double settingOf(const Device& d, std::string_view name) noexcept {
 // The panel's tags (a style text "eq"): what layEqStrip finds or replaces.
 constexpr const char* kEqTag = "eq";
 constexpr std::string_view kTagStrip = "strip", kTagChains = "chains", kTagDisplay = "display";
+constexpr std::string_view kTagDynamic = "dynamic";  // VS.11: a band's own panel: the part only a dynamic one has
+constexpr float kBandDynamicH = 98.0f;               // its height
 
 // EQ.4b: a band's Q box reads "Q 0.71", its Stages box "×16" (the number element's format fields).
 PanelElement qBox(PanelElement e) {
@@ -1788,6 +1790,9 @@ PanelElement stagesBox(PanelElement e) {
   e.setField(styleText("prefix", "\xC3\x97"));
   return e;
 }
+
+// VS.11: a dynamic band's Stages box is of another kind: "×1", held there, it says why.
+constexpr const char* stagesKind(const BandInfo& b) noexcept { return b.isDynamic ? "bandstages" : "number"; }
 
 PanelElement tagged(PanelElement e, std::string_view tag) {
   e.setField(styleText(kEqTag, std::string(tag)));
@@ -1804,19 +1809,42 @@ constexpr uint32_t kMinColumns = 6;
 
 void addRole(Kit& k, const Sig& v, std::string_view setting, double role) { k.setting(v.dev, std::string(setting), role); }
 
+// Block `d` of a band (directly in its group) into `info`; `on` and `type` collect what BandInfo::isDynamic is made of.
+void noteBandBlock(const Device& d, BandInfo& info, bool& on, double& type) {
+  if (isAtomDevice(d)) {
+    if (atomDeviceName(d) == "band_dynamics") info.dynamics = d.id;
+    return;
+  }
+  const BandRole r = bandRole(d);
+  if (isGroupDevice(d) != (r == BandRole::Listen || r == BandRole::Sidechain)) return;
+  switch (r) {
+    case BandRole::Frequency: info.frequency = d.id; break;
+    case BandRole::Q: info.q = d.id; break;
+    case BandRole::Gain: info.gain = d.id; break;
+    case BandRole::Stages: info.stages = d.id; break;
+    case BandRole::Type: info.type = d.id, type = valueBlockUnits(d); break;
+    case BandRole::Dynamic: info.dynamic = d.id, on = valueBlockUnits(d) >= 0.5; break;
+    case BandRole::Threshold: info.threshold = d.id; break;
+    case BandRole::Ratio: info.ratio = d.id; break;
+    case BandRole::Attack: info.attack = d.id; break;
+    case BandRole::Release: info.release = d.id; break;
+    case BandRole::Listen: info.listen = d.id; break;
+    case BandRole::Sidechain: info.sidechain = d.id; break;
+    case BandRole::None: break;
+  }
+}
+bool answersToSound(const BandInfo& b, bool on, double type) noexcept {
+  return on && b.dynamics.valid() && bandTypeHasGain(static_cast<uint32_t>(std::clamp(type, 0.0, 7.0)));
+}
+
 BandInfo bandOfSet(const BlockSet& b) {
   BandInfo info;
   info.group = b.devices.front()->id;
-  for (const DevicePtr& dv : b.devices) {
-    switch (bandRole(*dv)) {
-      case BandRole::Frequency: info.frequency = dv->id; break;
-      case BandRole::Q: info.q = dv->id; break;
-      case BandRole::Gain: info.gain = dv->id; break;
-      case BandRole::Stages: info.stages = dv->id; break;
-      case BandRole::Type: info.type = dv->id; break;
-      case BandRole::None: break;
-    }
-  }
+  bool on = false;
+  double type = 0.0;
+  for (const DevicePtr& dv : b.devices)
+    if (dv->group == info.group) noteBandBlock(*dv, info, on, type);
+  info.isDynamic = answersToSound(info, on, type);
   return info;
 }
 
@@ -1824,7 +1852,8 @@ BandInfo bandOfSet(const BlockSet& b) {
 
 BandRole bandRole(const Device& d) noexcept {
   const double v = settingOf(d, kBandRoleSetting);
-  return v >= 1.0 && v <= 5.0 && v == std::floor(v) ? static_cast<BandRole>(static_cast<uint8_t>(v)) : BandRole::None;
+  return v >= 1.0 && v <= static_cast<double>(BandRole::Sidechain) && v == std::floor(v) ? static_cast<BandRole>(static_cast<uint8_t>(v))
+                                                                                        : BandRole::None;
 }
 EqRole eqRole(const Device& d) noexcept {
   const double v = settingOf(d, kEqRoleSetting);
@@ -1845,6 +1874,16 @@ dsp::Curve bandFrequencyCurve() {
                   dsp::CurveUnit::Hz);
 }
 
+dsp::Curve bandThresholdCurve() { return linear(kBandThresholdMinDb, 0.0, dsp::CurveUnit::Db); }
+dsp::Curve bandRatioCurve() { return octave(1.0, 100.0); }
+dsp::Curve bandAttackCurve() { return octave(0.00001, 1.0, dsp::CurveUnit::Seconds); }
+dsp::Curve bandReleaseCurve() { return octave(0.001, 3.0, dsp::CurveUnit::Seconds); }
+dsp::Curve bandStagesCurve(bool dynamic) {
+  dsp::Curve c = linear(1.0, dynamic ? 1.0 : 64.0);
+  c.step = 1.0;
+  return c;
+}
+
 double valueBlockUnits(const Device& v) noexcept {
   const dsp::Curve* c = v.curve(kValueParam);
   const DeviceValue* pos = v.param(kValueParam);
@@ -1859,18 +1898,12 @@ std::optional<BandInfo> bandInfo(const Project& p, DeviceId band) {
   if (loc.device == nullptr || !isGroupDevice(*loc.device)) return std::nullopt;
   BandInfo b;
   b.group = band;
-  for (const DevicePtr& d : loc.list()) {
-    if (d->group != band || !isValueDevice(*d)) continue;
-    switch (bandRole(*d)) {
-      case BandRole::Frequency: b.frequency = d->id; break;
-      case BandRole::Q: b.q = d->id; break;
-      case BandRole::Gain: b.gain = d->id; break;
-      case BandRole::Stages: b.stages = d->id; break;
-      case BandRole::Type: b.type = d->id; break;
-      case BandRole::None: break;
-    }
-  }
+  bool on = false;
+  double type = 0.0;
+  for (const DevicePtr& d : loc.list())
+    if (d->group == band) noteBandBlock(*d, b, on, type);
   if (!b.frequency.valid()) return std::nullopt;
+  b.isDynamic = answersToSound(b, on, type);
   return b;
 }
 
@@ -1937,16 +1970,37 @@ std::optional<std::pair<EqInfo, uint32_t>> eqOfBand(const Project& p, DeviceId b
   return std::nullopt;
 }
 
+namespace {
+
+// VS.11: the pieces of a dynamic band both panels show. The switch (element kind "banddynamic") is bound to the band's In, not to
+// a block: a band that never was dynamic has none, and turning it is ops::setBandDynamic. (No tap: panel.h elementTap.)
+constexpr float kStagesW = 24.0f;
+PanelElement dynamicSwitch(uint32_t id, float x, float y, float w, const BandInfo& b) {
+  return element(id, "banddynamic", x, y, w, 18, signalBinding(b.group, std::string(kGroupInPort)));
+}
+// Which signal it hears: the EQ's input ("None" picked) or another track's.
+PanelElement sidechainPicker(uint32_t id, float x, float y, float w, const BandInfo& b) {
+  PanelElement e = element(id, "cablesource", x, y, w, 30, inputBinding(b.sidechain));
+  e.setField(styleText("label", "Sidechain"));
+  return e;
+}
+// What the band does now ("bandgain"): slot 0 the share (its tap is what every display of the band reads), slot 1 its Gain.
+PanelElement gainNow(uint32_t id, float x, float y, float w, float h, const BandInfo& b) {
+  PanelElement e = element(id, "bandgain", x, y, w, h, signalBinding(b.dynamics, std::string(kBandShareOutput)));
+  e.bindings.push_back(controlBinding(b.gain, std::string(kValueParam)));
+  return e;
+}
+
+}  // namespace
+
 BlockSet eqBandBlocks(IdSource& ids, const EqBandOptions& o) {
   const DeviceId group = o.id.valid() ? o.id : ids.device();
   Kit k(ids, group);
   const uint32_t type = std::min<uint32_t>(o.type, 7);
-  dsp::Curve stagesCurve = linear(1.0, 64.0);
-  stagesCurve.step = 1.0;
   const Sig freq = k.val("Frequency", bandFrequencyCurve(), o.freqHz);
   const Sig q = k.val("Q", detent(octave(0.1, 40.0), std::numbers::sqrt2 / 2.0), o.q);  // TX.reset-default: Butterworth
   const Sig gain = k.val("Gain", detent(gainDb(-24.0, 24.0), 0.0), o.gainDb);
-  const Sig stages = k.val("Stages", stagesCurve, static_cast<double>(std::clamp<uint32_t>(o.stages, 1, 64)));
+  const Sig stages = k.val("Stages", bandStagesCurve(false), static_cast<double>(std::clamp<uint32_t>(o.stages, 1, 64)));
   const Sig ty = k.val("Type", stepped(8.0), static_cast<double>(type));
   addRole(k, freq, kBandRoleSetting, static_cast<double>(BandRole::Frequency));
   addRole(k, q, kBandRoleSetting, static_cast<double>(BandRole::Q));
@@ -1970,9 +2024,48 @@ BlockSet eqBandBlocks(IdSource& ids, const EqBandOptions& o) {
   p.elements.push_back(qBox(control(4, "number", 174, kRow, 58, 18, q)));
   p.elements.push_back(shownWhen(control(5, "knob", 8, kRow + 22, 58, 44, gain), 2, {4.0, 5.0, 6.0}));
   p.elements.push_back(shownWhen(stagesBox(control(6, "number", 110, kRow + 22, 60, 18, stages)), 2, {0.0, 1.0, 2.0, 5.0, 6.0, 7.0}));
+  BandInfo own;
+  own.group = group;
+  p.elements.push_back(shownWhen(dynamicSwitch(8, 174, kRow + 22, 58, own), 2, {4.0, 5.0, 6.0}));  // VS.11
   // (BR21.B: its oversampling is the strip's OS, panel.h "The strip")
   (void)k.mix(1.0);  // BR21.B: the strip's Mix
   return stamped(k.finish(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Band") : o.name, o.active, std::move(p))), ModuleKind::EqBand);
+}
+
+Panel layBandPanel(const Panel& panel, const BandInfo& b) {
+  Panel p = panel;
+  float cut = 0.0f;  // the height the dynamic part had
+  std::erase_if(p.elements, [&](const PanelElement& e) {
+    if (e.text(kEqTag, "") != kTagDynamic) return false;
+    cut = std::max(cut, e.y + e.h);
+    return true;
+  });
+  uint32_t menuId = 0;  // the Type menu: the part is shown for the types with a gain
+  for (PanelElement& e : p.elements) {
+    if (e.binding(0) == nullptr) continue;
+    if (e.binding(0)->device == b.type && e.kind == "menu") menuId = e.id;
+    if (e.binding(0)->device == b.stages && (e.kind == "number" || e.kind == "bandstages")) e.kind = stagesKind(b);
+  }
+  if (cut > 0.0f) p.height -= kBandDynamicH;
+  if (b.isDynamic) {
+    uint32_t id = panel.nextId();
+    const float y = p.height;
+    auto bound = [](DeviceId v) { return Sig{v, std::string(kValueOutput)}; };
+    auto put = [&](PanelElement e) {
+      if (menuId != 0) e = shownWhen(std::move(e), menuId, {4.0, 5.0, 6.0});
+      p.elements.push_back(tagged(std::move(e), kTagDynamic));
+    };
+    put(control(id++, "knob", 8, y, 52, 58, bound(b.threshold)));
+    put(styled(control(id++, "knob", 64, y, 52, 58, bound(b.ratio)), {styleText("icon", "compress")}));
+    put(styled(control(id++, "knob", 120, y, 52, 58, bound(b.attack)), {styleText("icon", "attack")}));
+    put(styled(control(id++, "knob", 176, y, 52, 58, bound(b.release)), {styleText("icon", "release")}));
+    put(sidechainPicker(id++, 8, y + 62, 116, b));
+    put(gainNow(id++, 132, y + 62, 100, 30, b));
+    p.height += kBandDynamicH;
+  }
+  for (PanelElement& e : p.elements)
+    if (e.number("plate", 0.0) != 0.0) e.h = p.height;
+  return p;
 }
 
 Panel layEqStrip(const Panel& panel, const std::vector<BandInfo> (&bands)[2]) {
@@ -1984,18 +2077,25 @@ Panel layEqStrip(const Panel& panel, const std::vector<BandInfo> (&bands)[2]) {
     if (e.text(kEqTag, "") == kTagChains) chains = e.id;
     p.elements.push_back(e);
   }
-  const size_t columns = std::max<size_t>({kMinColumns, bands[0].size(), bands[1].size()});
+  // (VS.11: a dynamic band takes two columns, a static one exactly its one)
+  auto columnsOf = [](const std::vector<BandInfo>& v) {
+    return v.size() + static_cast<size_t>(std::count_if(v.begin(), v.end(), [](const BandInfo& b) { return b.isDynamic; }));
+  };
+  const size_t columns = std::max<size_t>({kMinColumns, columnsOf(bands[0]), columnsOf(bands[1])});
   p.width = kStripX + kColumnStep * static_cast<float>(columns) + 4.0f;
   uint32_t id = panel.nextId();
-  for (uint32_t c = 0; c < 2; ++c)
+  for (uint32_t c = 0; c < 2; ++c) {
+    size_t column = 0;
     for (size_t i = 0; i < bands[c].size(); ++i) {
       const BandInfo& b = bands[c][i];
-      const float x = kStripX + kColumnStep * static_cast<float>(i);
+      const float x = kStripX + kColumnStep * static_cast<float>(column);
+      column += b.isDynamic ? 2 : 1;
       auto bound = [](DeviceId v) { return Sig{v, std::string(kValueOutput)}; };
       const std::vector<double> chainValues = c == 0 ? std::vector<double>{0.0, kWhenHidden} : std::vector<double>{1.0};
       // The column's plate: bound to the band (a Panel binding on a shape: it lights up while the band is selected on
       // the response display), shown with its chain.
-      PanelElement plate = element(id++, "shape", x - 2.0f, kStripTop - 4.0f, kColumnW + 4.0f, 160.0f, panelBinding(b.group));
+      PanelElement plate = element(id++, "shape", x - 2.0f, kStripTop - 4.0f, kColumnW + 4.0f + (b.isDynamic ? kColumnStep : 0.0f), 160.0f,
+                                   panelBinding(b.group));
       plate.setField(styleText("fill", "track"));
       plate.setField(styleNumber("opacity", 0.45));
       plate.setField(styleText("stroke", "none"));
@@ -2032,12 +2132,38 @@ Panel layEqStrip(const Panel& panel, const std::vector<BandInfo> (&bands)[2]) {
         g.setField(styleText("orientation", "vertical"));
         p.elements.push_back(follow(std::move(g), b.type.valid() ? std::vector<double>{4, 5, 6} : all));
       }
-      if (b.stages.valid()) {
-        PanelElement s = stagesBox(control(id++, "number", x, kStripTop + 134, kColumnW, 18, bound(b.stages)));
+      // The last row: Stages, and for the types with a gain the Dynamic switch (VS.11), beside each other for the shelves.
+      auto stages = [&](float w, std::vector<double> types) {
+        PanelElement s = stagesBox(control(id++, stagesKind(b), x, kStripTop + 134, w, 18, bound(b.stages)));
         s.setField(styleText("label", "-"));
-        p.elements.push_back(follow(std::move(s), b.type.valid() ? std::vector<double>{0, 1, 2, 5, 6, 7} : all));
+        p.elements.push_back(follow(std::move(s), std::move(types)));
+      };
+      if (b.stages.valid() && b.type.valid()) {
+        stages(kColumnW, {0, 1, 2, 7});
+        stages(kStagesW, {5, 6});
+      } else if (b.stages.valid()) {
+        stages(b.gain.valid() ? kStagesW : kColumnW, all);
+      }
+      if (b.gain.valid() && b.type.valid())
+        p.elements.push_back(follow(dynamicSwitch(id++, x + kStagesW + 2.0f, kStripTop + 134, kColumnW - kStagesW - 2.0f, b), {4, 5, 6}));
+      if (b.isDynamic) {
+        const float x2 = x + kColumnStep;
+        auto row = [&](float y, DeviceId v, const char* field, const char* text, bool tenths) {
+          PanelElement n = control(id++, "number", x2, kStripTop + y, kColumnW, 18, bound(v));
+          n.setField(styleText("label", "-"));
+          n.setField(styleText(field, text));
+          if (tenths) n.setField(styleNumber("decimals", 1.0));
+          p.elements.push_back(follow(std::move(n), {4, 5, 6}));
+        };
+        row(0, b.threshold, "prefix", "T ", true);
+        row(22, b.ratio, "suffix", ":1", true);
+        row(44, b.attack, "prefix", "A ", false);
+        row(66, b.release, "prefix", "R ", false);
+        p.elements.push_back(follow(sidechainPicker(id++, x2, kStripTop + 87, kColumnW, b), {4, 5, 6}));
+        p.elements.push_back(follow(gainNow(id++, x2, kStripTop + 122, kColumnW, 30, b), {4, 5, 6}));
       }
     }
+  }
   for (PanelElement& e : p.elements) {
     if (e.number("plate", 0.0) != 0.0) {
       e.w = p.width;
@@ -2440,6 +2566,69 @@ Sig linkedLevel(Kit& k, const Sig& det, const Sig& detector) {
 }
 
 }  // namespace
+
+// ---- VS.11: the dynamic part of an EQ band (modules_eq.h "DYNAMIC BAND"; docs/plans/VS.md) ---------------------------
+//
+//   Listen: In ─┐ (normal)                        In ───────────────────────────────┐
+//   chain's In ─┴→ Listen → Sidechain → (L, R) → band_dynamics → share ─→ lerp(In, filtered, share) ─┐
+//   other track ───────────┘                     filtered ───────────────────────────┴─ mux on Dynamic → Out
+//
+// The filter is the band's own svf, designed at the full Gain: nothing in it moves with the level. In and not the filter's
+// input: they are the same signal.
+BlockSet bandDynamicsBlocks(IdSource& ids, const BandInfo& band, DeviceId filtered, std::string_view port) {
+  Kit k(ids, band.group);
+  auto mux = [&](const Sig& index, const Sig& in0, const Sig& in1, std::string n) {
+    return k.op("mux", std::move(n), {{"index", index}, {"in0", in0}, {"in1", in1}});
+  };
+  auto bound = [](DeviceId v) { return Sig{v, std::string(kValueOutput)}; };
+  auto control = [&](const char* name, const dsp::Curve& c, double value, BandRole role) {
+    const Sig s = k.val(name, c, value);
+    addRole(k, s, kBandRoleSetting, static_cast<double>(role));
+    return s;
+  };
+  const Sig on = control("Dynamic", stepped(2.0), 1.0, BandRole::Dynamic);
+  const Sig threshold = control("Threshold", bandThresholdCurve(), kBandThresholdDb, BandRole::Threshold);
+  const Sig ratio = control("Ratio", bandRatioCurve(), kBandRatio, BandRole::Ratio);
+  const Sig attack = control("Attack", bandAttackCurve(), kBandAttackSeconds, BandRole::Attack);
+  const Sig release = control("Release", bandReleaseCurve(), kBandReleaseSeconds, BandRole::Release);
+  // What it hears: two groups that pass their input on, each a place for a cable (the picture above).
+  auto place = [&](const char* name, BandRole role, const Sig& normal) {
+    const DeviceId g = childGroup(k, ids, name, [&](DeviceId) { k.out(k.in()); });
+    k.setting(g, std::string(kBandRoleSetting), static_cast<double>(role));
+    k.b.wire(normal.dev, normal.port, g, kMainPort);
+    k.b.set.wires.back().normal = true;
+    return Sig{g, std::string(kMainPort)};
+  };
+  const Sig listen = place("EQ Input", BandRole::Listen, k.in());
+  const Sig heard = place("Sidechain", BandRole::Sidechain, listen);
+  // As a pair, whatever arrives: a mono signal (a chain in L/R or M/S) on both sides, a stereo one as it is.
+  const Sig pair = k.op("add", "as a pair", {{"a", heard}, {"b", k.op("pack", "(0, 0)", {{"in0", k.k(0.0)}, {"in1", k.k(0.0)}})}});
+  const DeviceId l = k.block("channel", "L", {{"x", pair}}), r = k.block("channel", "R", {{"x", pair}});
+  k.setting(l, "index", 0.0);
+  k.setting(r, "index", 1.0);
+  for (const DeviceId c : {l, r}) k.setting(c, std::string(kChannelWholeSetting), 1.0);  // (mono lanes: each lane is both)
+  const Sig share = k.op("band_dynamics", "how much of it", {{"x", Sig{l, "out"}},
+                                                             {"xr", Sig{r, "out"}},
+                                                             {"cutoff", bound(band.frequency)},
+                                                             {"q", bound(band.q)},
+                                                             {"gain", bound(band.gain)},
+                                                             {"threshold", threshold},
+                                                             {"ratio", ratio},
+                                                             {"attack", attack},
+                                                             {"release", release},
+                                                             {"mode", bound(band.type)}});
+  const Sig full{filtered, std::string(port)};
+  const Sig now = k.op("lerp", "what it does now", {{"a", k.in()}, {"b", full}, {"t", share}});
+  // Only the types with a gain (4, 5, 6) are ever dynamic: literals, folded (lower.h "Structural value blocks").
+  const Sig type = bound(band.type), off = k.k(0.0);
+  const Sig from4 = mux(k.op("sub", "Type - 3", {{"a", type}, {"b", k.k(3.0)}}), off, on, "Type >= 4?");
+  const Sig acts = mux(k.op("sub", "Type - 6", {{"a", type}, {"b", k.k(6.0)}}), from4, off, "Type <= 6?");
+  k.out(mux(acts, full, now, "dynamic?"));
+  BlockSet set;
+  set.devices = std::move(k.b.set.devices);
+  set.wires = std::move(k.b.set.wires);
+  return set;
+}
 
 BlockSet compressorBlocks(IdSource& ids, const StockModuleOptions& o) {
   const DeviceId group = o.id.valid() ? o.id : ids.device();

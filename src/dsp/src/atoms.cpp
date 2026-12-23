@@ -163,6 +163,9 @@ constexpr KernelInfo kInfo[kAtomCount] = {
      true},
     // MB.1 (kernels_crossover.cpp): xL, xR blocks; bands, slope Spl (structural); f1 … f4 blocks → 5 stereo pairs (1 lane only).
     {"crossover", 8, 10, false, false, 0, 0, 0, kB2 | kB3, sizeof(CrossoverState), Resource::None, false, false, true},
+    // VS.11 (kernels_band_dynamics.cpp): xL, xR blocks; cutoff, q, gain, threshold, ratio, attack, release (frames) a block or
+    // a Spl value (read from KernelArgs::splMask); mode Spl (structural) → the share.
+    {"band_dynamics", 10, 1, false, false, 0, 0, 0x1FCu, 1u << 9, sizeof(BandDynamicsState), Resource::None, false},
 };
 
 bool isDelay(Atom a) noexcept {
@@ -254,6 +257,7 @@ KernelFn findKernel(Atom a, uint32_t lanes, uint32_t splMask) noexcept {
   if (KernelFn f = findWidenKernel(a, lanes, spec)) return f;  // SI.1
   if (KernelFn f = findTransientKernel(a, lanes)) return f;  // TD.1
   if (KernelFn f = findCrossoverKernel(a, lanes)) return f;  // MB.1
+  if (KernelFn f = findBandDynamicsKernel(a, lanes)) return f;  // VS.11
   return findTableKernel(a, lanes, spec);
 }
 
@@ -322,6 +326,7 @@ LaneStateInfo laneStateInfo(Atom a) noexcept {  // RT-safe
     case Atom::Widen: return {LaneState::Whole, 0};     // SI.1: one lane only
     case Atom::Transient: return {LaneState::Whole, 0};  // TD.1: one lane only
     case Atom::Crossover: return {LaneState::Whole, 0};  // MB.1: one lane only
+    case Atom::BandDynamics: return {LaneState::Whole, 0};  // VS.11: every word per lane (phases re-joined by the kernel)
     case Atom::TruePeak: return {LaneState::PerLane, static_cast<uint32_t>(sizeof(TruePeakState))};  // DY.5: h[k·8 + lane]
     case Atom::OversampleUp:
     case Atom::OversampleDown:
@@ -398,6 +403,7 @@ SilenceInfo silenceInfo(Atom a) noexcept {  // RT-safe
     case Atom::Widen: return {R::Memory, i0 | i1, 0};     // SI.1: its lines decay (decayStateSmall), whatever g
     case Atom::Transient: return {R::Memory, i0 | i1, 0};  // TD.1: its envelopes decay; flushed, out 0 and no bang
     case Atom::Crossover: return {R::Memory, i0 | i1, 0};  // MB.1: its sections decay; flushed, every band 0
+    case Atom::BandDynamics: return {R::Memory, i0 | i1, 0};  // VS.11: filter and follower decay; flushed, the share is 0
     case Atom::OversampleUp:  // AQ.23: x (input 1 is the factor); their half-band cascades decay
     case Atom::OversampleDown: return {R::Memory, i0, 0};
     case Atom::OversampleHold:  // no state: the frame's mask in every sub-sample; any of a frame's sub-samples
@@ -432,7 +438,7 @@ uint32_t silenceTail(Atom a, const StateInit& init) noexcept {  // RT-safe
 
 bool hasDecayState(Atom a) noexcept {  // RT-safe
   return a == Atom::Svf || a == Atom::Follow || a == Atom::Window || a == Atom::TruePeak || a == Atom::Convolve ||
-         a == Atom::Widen || a == Atom::Transient || a == Atom::Crossover || a == Atom::OversampleUp || a == Atom::OversampleDown;
+         a == Atom::Widen || a == Atom::Transient || a == Atom::Crossover || a == Atom::OversampleUp || a == Atom::OversampleDown || a == Atom::BandDynamics;
 }
 
 bool decayStateSmall(Atom a, const void* state, float eps, bool historySmall) noexcept {  // RT-safe
@@ -445,6 +451,7 @@ bool decayStateSmall(Atom a, const void* state, float eps, bool historySmall) no
     case Atom::Widen: return detail::widenStateSmall(state, eps, historySmall);  // SI.1
     case Atom::Transient: return detail::transientStateSmall(state, eps);  // TD.1
     case Atom::Crossover: return detail::crossoverStateSmall(state, eps);  // MB.1
+    case Atom::BandDynamics: return detail::bandDynamicsStateSmall(state, eps);  // VS.11
     case Atom::OversampleUp:
     case Atom::OversampleDown: return detail::oversampleStateSmall(state, eps);  // AQ.23
     default: return false;
@@ -460,6 +467,7 @@ bool decayStateFlush(Atom a, void* state) noexcept {  // RT-safe
     case Atom::Widen: return detail::widenStateFlush(state);  // SI.1
     case Atom::Transient: return detail::transientStateFlush(state);  // TD.1
     case Atom::Crossover: return detail::crossoverStateFlush(state);  // MB.1
+    case Atom::BandDynamics: return detail::bandDynamicsStateFlush(state);  // VS.11
     case Atom::OversampleUp:
     case Atom::OversampleDown: return detail::oversampleStateFlush(state);  // AQ.23
     default: return false;
@@ -694,6 +702,8 @@ uint32_t rampableInputs(Atom a, uint32_t numIn) noexcept {  // RT-safe
     // DY.1: follow's time constants (a new value takes effect at once: the envelope itself is continuous, so a ramp
     // would only move the coefficients onto the per-frame path).
     case Atom::Follow: no |= kB1 | kB2; break;
+    // VS.11: all but the gain (which has to be the svf's at every step): the follower smooths what they do.
+    case Atom::BandDynamics: no |= kB2 | kB3 | (1u << 5) | (1u << 6) | (1u << 7) | (1u << 8); break;
     // noise_step: the sync grid (a note value), colour (a design: recomputed when it changes), steps (a count), seed.
     case Atom::NoiseStep: no |= kB3 | kB6 | (1u << 8) | (1u << 9); break;
     // tuning_hz: none. Its inputs are pitch identities (degree, equave, the tuning node) and the tuning's values, which
@@ -764,6 +774,7 @@ void initState(Atom a, void* state, const StateInit& init) noexcept {  // RT-saf
     case Atom::Widen: detail::widenStateInit(state, init.sampleRate); break;  // SI.1
     case Atom::Transient: detail::transientStateInit(state, init.sampleRate); break;  // TD.1
     case Atom::Crossover: detail::crossoverStateInit(state, init.sampleRate); break;  // MB.1
+    case Atom::BandDynamics: detail::bandDynamicsStateInit(state, init.sampleRate); break;  // VS.11
     case Atom::WavetablePos: static_cast<WavetablePosState*>(state)->group = init.voiceGroup; break;
     case Atom::VoiceTap: static_cast<VoiceTapState*>(state)->group = init.voiceGroup; break;
     case Atom::SamplerWarp: static_cast<SamplerWarpState*>(state)->group = init.voiceGroup; break;  // SM.5

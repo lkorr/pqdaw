@@ -15,6 +15,7 @@
 #include "freq_axis.h"
 #include "on_screen.h"
 #include "pq/core/grid.h"
+#include "pq/dsp/band_dynamics.h"
 #include "print_pane.h"
 #include "source_colours.h"
 
@@ -43,6 +44,7 @@ constexpr Rgba kGround = signal_theme::kBackground;
 float mix(float a, float b, float s) noexcept { return a + (b - a) * s; }
 double hzOfRow(double row) noexcept { return static_cast<double>(dsp::sourceRowHz(static_cast<float>(row))); }
 double rowOfHz(double hz) noexcept { return static_cast<double>(dsp::sourceRowOf(static_cast<float>(hz))); }
+float dbOf(std::complex<double> h) noexcept { return static_cast<float>(10.0 * std::log10(std::max(std::norm(h), 1e-12))); }
 
 // The strip between two lines of as many points (painter's units): `top` at the first, `bottom` at the second.
 void fillBetween(FacePainter& p, std::span<const Vec2> a, std::span<const Vec2> b, Rgba top, Rgba bottom, std::vector<Vec2>& pts, std::vector<Rgba>& cols,
@@ -282,6 +284,23 @@ bool TurnView::movesAt(double tick, Moves& out) const {
   return out.n != 0;
 }
 
+bool TurnView::movesNow(Moves& out) const {
+  (void)movesAt(now_, out);
+  if (!playing_) {
+    Moves m;
+    for (uint32_t i = 1; i < kNowColumns; ++i) {
+      if (!movesAt(now_ + i * kColumn, m)) continue;
+      for (size_t k = 0; k < m.n; ++k) {
+        const auto end = out.all.begin() + static_cast<std::ptrdiff_t>(out.n);
+        const auto had = std::find_if(out.all.begin(), end, [&](const BandMove& x) { return x.band == m.all[k].band; });
+        if (had == end) out.all[out.n++] = m.all[k];
+        else if (std::fabs(m.all[k].db) > std::fabs(had->db)) *had = m.all[k];
+      }
+    }
+  }
+  return out.n != 0;
+}
+
 void TurnView::cover(Coat& c, uint32_t i, const float* power) const noexcept {
   constexpr uint32_t kCell = kRows / kMaskCells;
   for (uint32_t k = 0; k < kMaskCells; ++k) {
@@ -424,7 +443,7 @@ void TurnView::readNow(float dt) {
   std::array<float, kRows> db;
   Coat coat;
   Moves moves;
-  pushed_ = movesAt(now_, moves) && pushOf(moves, now_, db.data(), &coat);
+  pushed_ = movesNow(moves) && pushOf(moves, now_, db.data(), &coat);
   const auto moved = [&](std::span<const float> h, float* out, float way) {
     for (uint32_t r = 0; r < kRows; ++r) out[r] = h[r] > 0.0f && way != 0.0f ? std::clamp(h[r] + way * db[r] * perDb_[r], 0.0f, 1.0f) : h[r];
   };
@@ -470,7 +489,14 @@ void TurnView::readEq() {
   const std::optional<doc::PaintEq>* now = edited_.lines != nullptr && edited_.lines->target().track.valid() ? &edited_.lines->eq() : nullptr;
   stands_ = now != nullptr && (!*now || (*now)->form == doc::EqForm::Plain);
   const bool axis = eqRow0_ != across_.row0 || eqRow1_ != across_.row1 || hz_.empty();
-  if (stands_ && *now && eq_ && !axis && sameBands(*eq_, **now) && !(eqMoves_ && eqTick_ != now_)) return;
+  const uint64_t stamp = motion_ != nullptr ? motion_->stamp() : 0;
+  if (stands_ && *now && eq_ && !axis && sameBands(*eq_, **now) && !(eqMoves_ && eqTick_ != now_)) {
+    if (stamp != eqStamp_ || eqTick_ != now_) {
+      eqStamp_ = stamp, eqTick_ = now_;
+      if (!totalFull_.empty()) readBands();
+    }
+    return;
+  }
   if (stands_ && axis) {
     // The points lie evenly on the EQ display's axis.
     eqRow0_ = across_.row0, eqRow1_ = across_.row1;
@@ -482,31 +508,69 @@ void TurnView::readEq() {
     }
   }
   if (!stands_ || !*now) {
-    eq_.reset(), nodes_.clear(), total_.clear(), bandDb_.clear();
+    eq_.reset(), nodes_.clear(), total_.clear(), bandDb_.clear(), bandFull_.clear(), totalFull_.clear();
     return;
   }
   eq_ = **now;
-  eqTick_ = now_;
-  eqMoves_ = std::any_of(eq_->bands.begin(), eq_->bands.end(), [](const doc::PaintBand& b) { return b.known && !b.still(); });
+  eqTick_ = now_, eqStamp_ = stamp;
+  eqMoves_ = std::any_of(eq_->bands.begin(), eq_->bands.end(), [](const doc::PaintBand& b) { return !b.moved && !b.still(); });
   const double rate = ctx_.sampleRate() * eq_->oversample;
   whole_.assign(kCurvePoints, eq_->active && eq_->outputKnown ? std::pow(10.0, eq_->outputDb / 20.0) : 1.0);
-  bandDb_.resize(eq_->bands.size());
+  bandDb_.resize(eq_->bands.size()), bandFull_.resize(eq_->bands.size()), dynamicH_.resize(eq_->bands.size()), bandNow_.assign(eq_->bands.size(), 0.0f);
   nodes_.clear();
-  const auto dB = [](std::complex<double> h) { return static_cast<float>(10.0 * std::log10(std::max(std::norm(h), 1e-12))); };
+  bool dynamic = false;
   for (uint32_t i = 0; i < eq_->bands.size(); ++i) {
     const doc::PaintBand& b = eq_->bands[i];
     one_.assign(kCurvePoints, 1.0);
-    if (b.known) timesBandAt(b, now_, rate, hz_, one_.data());  // (what a cable makes of a band is not known here, nor in the picture)
+    if (!b.moved) timesBandAt(b, now_, rate, hz_, one_.data());  // (what a cable makes of a band is not known here, nor in the picture)
+    dynamicH_[i].clear(), bandFull_[i].clear();
+    std::vector<float>& db = b.dynamic && b.active ? bandFull_[i] : bandDb_[i];
+    db.resize(kCurvePoints);
+    for (uint32_t k = 0; k < kCurvePoints; ++k) db[k] = dbOf(one_[k]);
+    if (b.dynamic && b.active) {
+      dynamic = dynamic || eq_->active;
+      dynamicH_[i] = one_;
+    } else if (eq_->active) {
+      for (uint32_t k = 0; k < kCurvePoints; ++k) whole_[k] *= one_[k];
+    }
+    if (b.still()) nodes_.push_back({b.id, i + 1, b.type, panel::bandColour(i), {}, b.moved || !b.active || !eq_->active, doc::bandTypeHasGain(b.type)});
+  }
+  totalFull_.clear();
+  if (dynamic) {
+    one_ = whole_;
+    for (const std::vector<std::complex<double>>& h : dynamicH_)
+      for (size_t k = 0; k < h.size(); ++k) one_[k] *= h[k];
+    mixed(one_, totalFull_);
+  }
+  readBands();
+}
+
+// A dynamic band lets a share of what it makes of the sound at its Gain into it (pq/dsp/band_dynamics.h).
+void TurnView::readBands() {
+  Moves moves;
+  (void)movesNow(moves);
+  one_ = whole_;
+  for (size_t i = 0; i < dynamicH_.size(); ++i) {
+    if (dynamicH_[i].empty()) continue;
+    const doc::DeviceId id = eq_->bands[i].id;
+    bandNow_[i] = 0.0f;
+    for (size_t k = 0; k < moves.n; ++k)
+      if (moves.all[k].band == id) bandNow_[i] = moves.all[k].db;
+    const double share = dsp::bandDynamicsShare(std::fabs(static_cast<double>(bandNow_[i])), eq_->bands[i].gain.at(now_));
     bandDb_[i].resize(kCurvePoints);
     for (uint32_t k = 0; k < kCurvePoints; ++k) {
-      bandDb_[i][k] = dB(one_[k]);
-      if (eq_->active) whole_[k] *= one_[k];
+      const std::complex<double> h = 1.0 + share * (dynamicH_[i][k] - 1.0);
+      bandDb_[i][k] = dbOf(h);
+      if (eq_->active) one_[k] *= h;
     }
-    if (b.still()) nodes_.push_back({b.id, i + 1, b.type, panel::bandColour(i), {}, !b.known || !b.active || !eq_->active, doc::bandTypeHasGain(b.type)});
   }
-  total_.resize(kCurvePoints);
-  const double mix = eq_->active && eq_->mixKnown ? eq_->mix : 1.0;
-  for (uint32_t k = 0; k < kCurvePoints; ++k) total_[k] = dB(1.0 + mix * (whole_[k] - 1.0));
+  mixed(one_, total_);
+}
+
+void TurnView::mixed(std::span<const std::complex<double>> wet, std::vector<float>& db) const {
+  const double much = eq_->active && eq_->mixKnown ? eq_->mix : 1.0;
+  db.resize(wet.size());
+  for (size_t k = 0; k < wet.size(); ++k) db[k] = dbOf(1.0 + much * (wet[k] - 1.0));
 }
 
 Vec2 TurnView::place(double hz, double db) const noexcept {
@@ -903,13 +967,22 @@ void TurnView::paintEq(PaintContext& ctx, float alpha) {
   p.series(base_, 0.8f, withAlpha(m, 70));
   fillBetween(p, pts_, base_, mulAlpha(kGround, 0.34f), mulAlpha(kGround, 0.10f), dev_, cols_, idx_);
   const doc::DeviceId selected = editable() ? edited_.lines->selected() : doc::DeviceId{};
-  if (eq_->bands.size() > 1 && eq_->active)
+  if (!totalFull_.empty()) {  // with every dynamic band at its Gain, faint; over it as it is now
+    put(totalFull_, 0, kCurvePoints);
+    p.series(pts_, 2.6f, mulAlpha(kGround, 0.35f));
+    p.series(pts_, 1.0f, mulAlpha(m, 0.5f));
+  }
+  if (eq_->active && (eq_->bands.size() > 1 || !totalFull_.empty()))
     for (uint32_t i = 0; i < eq_->bands.size(); ++i) {
       uint32_t a = 0, b = 0;
-      if (!eq_->bands[i].active || !panel::bandSpan(bandDb_[i], a, b)) continue;
-      put(bandDb_[i], a, b);
       const bool sel = eq_->bands[i].id == selected;
       const Rgba c = panel::bandColour(i);
+      if (eq_->bands[i].active && panel::bandSpan(bandFull_[i], a, b)) {  // (none of a band that does not answer to the sound)
+        put(bandFull_[i], a, b);
+        panel::paintBandLine(p, pts_, std::span<const float>(bandFull_[i]).subspan(a, b - a), mulAlpha(c, 0.55f), sel, dev_, cols_);
+      }
+      if (!eq_->bands[i].active || !panel::bandSpan(bandDb_[i], a, b)) continue;
+      put(bandDb_[i], a, b);
       fillBetween(p, pts_, base_, mulAlpha(c, panel::bandFill(sel)), mulAlpha(c, panel::kBandFill0), dev_, cols_, idx_);
       panel::paintBandLine(p, pts_, std::span<const float>(bandDb_[i]).subspan(a, b - a), c, sel, dev_, cols_);
     }
@@ -932,7 +1005,8 @@ void TurnView::paintEq(PaintContext& ctx, float alpha) {
       const doc::PaintBand& b = *band(about);
       const Rect all = rect().toRect();
       panel::paintBandText(p, th, {(all.x0 + ctx.scale.factor * 12.0f) / unit, (all.y0 + ctx.scale.factor * 12.0f) / unit},
-                           {b.frequency.at(now_), b.gain.at(now_), n.gains, true, n.off, panel::fmt("%.2f", b.q.at(now_)), b.type, doc::bandTypeHasStages(b.type) ? b.stages : 1u},
+                           {b.frequency.at(now_), b.gain.at(now_), n.gains, true, n.off, panel::fmt("%.2f", b.q.at(now_)), b.type, doc::bandTypeHasStages(b.type) ? b.stages : 1u,
+                            b.dynamic ? panel::bandNow(static_cast<double>(bandNow_[n.number - 1])) : std::string()},
                            n.off ? th.device.bandOff : n.colour);
     }
   ctx.dl.fadeSince(from, alpha);
@@ -1242,7 +1316,7 @@ void TurnView::openMenu(const Node& n, Vec2 at) {
     return [this, op] { run(op(*ctx_.doc(), ctx_.store().ids()), "EQ Band"); };
   };
   (void)openContextMenu(*this, at,
-                        panel::bandMenu({b.id, true, doc::bandTypeHasStages(b.type), !b.active, solo != nullptr && solo->value >= 0.5, true, b.type, b.stages}, choose,
+                        panel::bandMenu({b.id, true, doc::bandTypeHasStages(b.type), !b.active, solo != nullptr && solo->value >= 0.5, true, b.type, b.stages, doc::bandTypeHasGain(b.type), b.dynamic}, choose,
                                         [this, id = b.id] {
                                           if (editable()) (void)edited_.lines->remove(id);
                                         }));

@@ -72,6 +72,8 @@ public:
   const doc::Project* project() const override { return in_.project(); }
   const doc::DeviceLibrary* deviceLibrary() const override { return in_.deviceLibrary(); }
   GroupResponses* responses() override { return in_.responses(); }
+  bool hasVisualizer() const override { return in_.hasVisualizer(); }  // VS.11
+  void openVisualizer(doc::DeviceId eq) override { in_.openVisualizer(eq); }
   std::optional<bool> foldOpen(uint32_t id) const override { return in_.foldOpen(id); }
   void setFoldOpen(uint32_t id, bool open) override { in_.setFoldOpen(id, open); }
   std::shared_ptr<const NoteStageStatus> noteStatus(doc::DeviceId device) const override { return in_.noteStatus(device); }

@@ -1,0 +1,290 @@
+// VS.11: the `band_dynamics` atom (pq/dsp/band_dynamics.h, kernels_band_dynamics.cpp), run on its own state block:
+//   law        the action is the Compressor's soft knee, limited at |Gain|; the share gives it at the band's own frequency
+//   reading    a steady sine of any level, 40 Hz … 9 kHz, is moved by what the law says of the level bandHearsPower gives;
+//              its share stands still however fast Attack is (60 Hz with 0.1 ms / 5 ms), so nothing is added to the tone
+//   the rest   what sounds outside the band does not make it louder: a bass under it and a hi-hat over it move it by no more than
+//              the band's filter lets through of them
+//   times      63 % of a step of the action after Attack, 37 % left after Release
+//   channels   the louder of the two counts
+//   splits     any split of the frames gives the same bits; 8 lanes give each lane's own (to 1e-5)
+//   rest       under the knee and at a Gain of 0 dB the share is 0 exactly; silence decays and flushes; NaN does not stay; RtScope
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <numbers>
+#include <vector>
+
+#include "pq/core/aligned_buffer.h"
+#include "pq/core/alloc_trap.h"
+#include "pq/dsp/atom_state.h"
+#include "pq/dsp/atoms.h"
+#include "pq/dsp/band_dynamics.h"
+#include "pq/dsp/kernel.h"
+
+using namespace pq::dsp;
+
+namespace {
+
+constexpr double kRate = 48000.0;
+
+struct Settings {
+  double hz = 1000.0, q = 0.70710678118654752, gainDb = -12.0, thresholdDb = -30.0, ratio = 4.0, attack = 0.010, release = 0.100;
+  uint32_t mode = 4;  // svf_design.h: 4 bell, 5 low shelf, 6 high shelf
+};
+
+struct Ears {
+  uint32_t lanes;
+  pq::AlignedBuffer<float> state;
+  KernelFn fn = nullptr;
+  std::array<pq::AlignedBuffer<float>, 8> held;  // cutoff … mode: a value per lane (Spl)
+  explicit Ears(const std::vector<Settings>& s) : lanes(static_cast<uint32_t>(s.size())) {
+    StateInit init;
+    init.sampleRate = kRate;
+    init.lanes = lanes;
+    state = pq::AlignedBuffer<float>(stateBytes(Atom::BandDynamics, init) / sizeof(float));
+    initState(Atom::BandDynamics, state.data(), init);
+    fn = findKernel(Atom::BandDynamics, lanes, kSpl);
+    REQUIRE(fn != nullptr);
+    for (auto& h : held) h = pq::AlignedBuffer<float>(8);
+    for (uint32_t v = 0; v < 8; ++v) set(v, s[v % lanes]);
+  }
+  void set(uint32_t lane, const Settings& k) {
+    const double v[8] = {k.hz, k.q, std::pow(10.0, k.gainDb / 20.0), k.thresholdDb, k.ratio, k.attack * kRate, k.release * kRate,
+                         static_cast<double>(k.mode)};
+    for (size_t i = 0; i < held.size(); ++i) held[i][lane] = static_cast<float>(v[i]);
+  }
+  // The share over `l`, `r` (lanes interleaved).
+  std::vector<float> run(const std::vector<float>& l, const std::vector<float>& r, const std::vector<uint32_t>& blocks = {128}) {
+    const size_t n = l.size() / lanes;
+    pq::AlignedBuffer<float> a(4096 * lanes), b(4096 * lanes), o(4096 * lanes);
+    std::vector<float> out(l.size());
+    size_t pos = 0;
+    for (size_t k = 0; pos < n; ++k) {
+      const auto len = static_cast<uint32_t>(std::min<size_t>(blocks[k % blocks.size()], n - pos));
+      std::copy_n(l.data() + pos * lanes, len * lanes, a.data());
+      std::copy_n(r.data() + pos * lanes, len * lanes, b.data());
+      call(a.data(), b.data(), o.data(), len);
+      std::copy_n(o.data(), len * lanes, out.data() + pos * lanes);
+      pos += len;
+    }
+    return out;
+  }
+  void call(const float* l, const float* r, float* o, uint32_t n) const noexcept {
+    const float* ins[10] = {l, r, held[0].data(), held[1].data(), held[2].data(), held[3].data(), held[4].data(), held[5].data(), held[6].data(), held[7].data()};
+    float* outs[1] = {o};
+    fn(KernelArgs{ins, outs, const_cast<float*>(state.data()), nullptr, n, 10, 1, kSpl});
+  }
+  static constexpr uint32_t kSpl = 0x3FCu;  // everything but the signal is one value per lane
+};
+
+std::vector<float> sine(double hz, double dB, size_t n) {
+  std::vector<float> x(n);
+  const double a = std::pow(10.0, dB / 20.0), w = 2.0 * std::numbers::pi * hz / kRate;
+  for (size_t i = 0; i < n; ++i) x[i] = static_cast<float>(a * std::sin(w * static_cast<double>(i) + 0.3));
+  return x;
+}
+
+}  // namespace
+
+TEST_CASE("VS.11 band_dynamics: the law is the soft knee, limited at Gain, and the share gives it back") {
+  // Under the knee nothing, past it (1 - 1 / Ratio) of what is over Threshold, at most |Gain|.
+  CHECK(bandDynamicsActionDb(-33.0, -30.0, 4.0, -12.0) == 0.0);
+  CHECK(bandDynamicsActionDb(-30.0, -30.0, 4.0, -12.0) == doctest::Approx(0.75 * 9.0 / 12.0));
+  CHECK(bandDynamicsActionDb(-20.0, -30.0, 4.0, -12.0) == doctest::Approx(7.5));
+  CHECK(bandDynamicsActionDb(0.0, -30.0, 4.0, -12.0) == 12.0);
+  CHECK(bandDynamicsActionDb(0.0, -30.0, 1.0, -12.0) == 0.0);
+  CHECK(bandDynamicsActionDb(std::nan(""), -30.0, 4.0, -12.0) == 0.0);
+  double last = -1.0;
+  for (double level = -40.0; level <= 0.0; level += 0.01) {  // continuous and rising
+    const double a = bandDynamicsActionDb(level, -30.0, 4.0, 12.0);
+    CHECK(a >= last);
+    if (last >= 0.0) CHECK(a - last < 0.0076);
+    last = a;
+  }
+  for (const double gain : {-24.0, -3.0, 5.0, 24.0})
+    for (const double action : {0.0, 0.5, 2.9, 5.0, 23.0}) {
+      const double s = bandDynamicsShare(action, gain);
+      CHECK(s >= 0.0);
+      CHECK(s <= 1.0);
+      CHECK(bandDynamicsGainDb(s, gain) == doctest::Approx(std::copysign(std::min(action, std::fabs(gain)), gain)).epsilon(1e-9));
+    }
+  CHECK(bandDynamicsShare(3.0, 0.0) == 0.0);
+}
+
+TEST_CASE("VS.11 band_dynamics: a steady sine gives the law's share, and it stands still however fast Attack is") {
+  double worst = 0.0, ripple = 0.0;
+  for (const uint32_t mode : {4u, 5u, 6u})
+    for (const double hz : {40.0, 60.0, 1000.0, 9000.0})
+      for (const double off : {0.7, 1.0, 1.6})
+        for (const double level : {-29.0, -20.0, -3.0}) {
+          CAPTURE(mode);
+          CAPTURE(hz);
+          CAPTURE(off);
+          CAPTURE(level);
+          Settings k;
+          k.mode = mode;
+          k.hz = std::min(hz * off, 18000.0);
+          k.gainDb = -24.0;
+          k.attack = 0.0001;
+          k.release = 0.005;
+          Ears e({k});
+          const std::vector<float> x = sine(hz, level, 48000), s = e.run(x, x);
+          const auto [lo, hi] = std::minmax_element(s.begin() + 24000, s.end());
+          const double heard = level + 10.0 * std::log10(bandHearsPower(bandHears(mode), hz, k.hz, k.q, kRate));
+          const double want = bandDynamicsActionDb(heard, k.thresholdDb, k.ratio, k.gainDb);
+          worst = std::max(worst, std::fabs(-bandDynamicsGainDb(*hi, k.gainDb) - want));
+          ripple = std::max(ripple, static_cast<double>(*hi) - *lo);
+        }
+  MESSAGE("largest distance from the law " << worst << " dB, largest ripple of the share " << ripple);
+  CHECK(worst < 0.2);
+  CHECK(ripple < 2e-3);
+}
+
+TEST_CASE("VS.11 band_dynamics: a bass under the band and a hi-hat over it are heard as the band's filter lets them through") {
+  struct Part {
+    double hz, level;
+  };
+  struct Case {
+    double hz, q;
+    std::vector<Part> parts;
+    uint32_t mode = 4;
+  };
+  const std::vector<Case> all{{3000.0, 1.0, {{3000.0, -40.0}, {60.0, -6.0}}},
+                              {3000.0, 4.0, {{3000.0, -40.0}, {60.0, -6.0}}},
+                              {8000.0, 1.0, {{8000.0, -40.0}, {60.0, -6.0}}},
+                              {100.0, 1.0, {{100.0, -40.0}, {5000.0, -10.0}}},
+                              {1000.0, 1.0, {{60.0, -6.0}, {12000.0, -20.0}}},
+                              {200.0, 0.7, {{60.0, -40.0}, {9000.0, -6.0}}, 5},
+                              {5000.0, 0.7, {{9000.0, -40.0}, {60.0, -6.0}}, 6}};
+  for (const Case& c : all) {
+    CAPTURE(c.hz);
+    CAPTURE(c.q);
+    Settings k;
+    k.hz = c.hz;
+    k.q = c.q;
+    k.mode = c.mode;
+    k.gainDb = -60.0;
+    k.thresholdDb = -80.0;
+    k.attack = 0.001;
+    std::vector<float> x(48000, 0.0f);
+    double most = 0.0, one = 0.0;  // the peak behind the band's filter is never over the sum of its parts', nor under the largest one's
+    for (const Part& p : c.parts) {
+      const std::vector<float> tone = sine(p.hz, p.level, x.size());
+      for (size_t i = 0; i < x.size(); ++i) x[i] += tone[i];
+      const double peak = std::pow(10.0, p.level / 20.0) * std::sqrt(bandHearsPower(bandHears(c.mode), p.hz, c.hz, c.q, kRate));
+      most += peak, one = std::max(one, peak);
+    }
+    Ears e({k});
+    const std::vector<float> s = e.run(x, x);
+    const double does = -bandDynamicsGainDb(*std::max_element(s.begin() + 24000, s.end()), k.gainDb);
+    CHECK(does < bandDynamicsActionDb(20.0 * std::log10(most), k.thresholdDb, k.ratio, k.gainDb) + 0.1);
+    CHECK(does > bandDynamicsActionDb(20.0 * std::log10(one), k.thresholdDb, k.ratio, k.gainDb) - 0.5);
+  }
+}
+
+TEST_CASE("VS.11 band_dynamics: Attack and Release are the 63 % times of the action") {
+  for (const double t : {0.005, 0.02, 0.1}) {
+    CAPTURE(t);
+    Settings k;
+    k.gainDb = -24.0;
+    k.thresholdDb = -24.0;
+    k.ratio = 100.0;
+    k.q = 0.3;  // (a wide band: its own filter's time does not count)
+    k.attack = t;
+    k.release = 2.0 * t;
+    Ears e({k});
+    std::vector<float> x = sine(1000.0, -10.0, 120000);
+    for (size_t i = 0; i < x.size(); ++i)
+      if (i < 24000 || i >= 72000) x[i] *= 0.00316f;
+    const std::vector<float> s = e.run(x, x);
+    auto action = [&](size_t i) { return -bandDynamicsGainDb(s[i], k.gainDb); };
+    const double full = action(71999);
+    size_t up = 24000, down = 72000;
+    while (action(up) < 0.632 * full) ++up;
+    while (action(down) > 0.368 * full) ++down;
+    CHECK(static_cast<double>(up - 24000) / kRate == doctest::Approx(k.attack).epsilon(0.05));
+    CHECK(static_cast<double>(down - 72000) / kRate == doctest::Approx(k.release).epsilon(0.05));
+  }
+}
+
+TEST_CASE("VS.11 band_dynamics: the louder channel counts; any split of the frames gives the same bits; 8 lanes are 8 bands") {
+  const std::vector<float> loud = sine(210.0, -10.0, 9600), soft = sine(180.0, -40.0, 9600);
+  for (const uint32_t mode : {4u, 5u, 6u}) {
+    CAPTURE(mode);
+    Settings k;
+    k.mode = mode;
+    k.hz = 200.0;
+    Ears a({k}), b({k}), c({k}), d({k}), e({k});
+    const std::vector<float> one = a.run(loud, soft);
+    CHECK(one == b.run(loud, soft, {1}));
+    CHECK(one == c.run(loud, soft, {37, 8, 500, 3}));
+    CHECK(one == d.run(soft, loud));
+    CHECK(one != e.run(soft, soft));
+    std::vector<Settings> eight(8, k);
+    for (uint32_t v = 0; v < 8; ++v) eight[v].hz = 120.0 + 40.0 * v, eight[v].gainDb = v % 2 == 0 ? -12.0 : 9.0, eight[v].thresholdDb = -36.0 + v;
+    Ears many(eight);
+    std::vector<float> l(loud.size() * 8), r(loud.size() * 8);
+    for (size_t i = 0; i < l.size(); ++i) l[i] = loud[i / 8] * (1.0f - 0.1f * static_cast<float>(i % 8)), r[i] = soft[i / 8];
+    const std::vector<float> all = many.run(l, r, {128, 31});
+    for (uint32_t v = 0; v < 8; ++v) {
+      CAPTURE(v);
+      Ears alone({eight[v]});
+      std::vector<float> x(loud.size());
+      for (size_t i = 0; i < x.size(); ++i) x[i] = loud[i] * (1.0f - 0.1f * static_cast<float>(v));
+      const std::vector<float> s = alone.run(x, soft);
+      float most = 0.0f;
+      for (size_t i = 0; i < s.size(); ++i) most = std::max(most, std::fabs(s[i] - all[i * 8 + v]));
+      CHECK(most < 1e-5f);
+    }
+  }
+}
+
+TEST_CASE("VS.11 band_dynamics: rest is exactly nothing; silence decays and flushes; a NaN does not stay") {
+  for (const uint32_t mode : {4u, 5u, 6u}) {
+    CAPTURE(mode);
+    Settings k;
+    k.mode = mode;
+    Ears e({k});
+    const std::vector<float> under = sine(1000.0, -36.0, 9600), over = sine(1000.0, -6.0, 9600), none(96000, 0.0f);
+    const auto zero = [](const std::vector<float>& s) { return std::all_of(s.begin(), s.end(), [](float v) { return v == 0.0f; }); };
+    CHECK(zero(e.run(under, under)));
+    CHECK_FALSE(zero(e.run(over, over)));
+    CHECK_FALSE(decayStateSmall(Atom::BandDynamics, e.state.data(), 1e-6f));
+    (void)e.run(none, none);
+    CHECK(decayStateSmall(Atom::BandDynamics, e.state.data(), 1e-6f));
+    CHECK(decayStateFlush(Atom::BandDynamics, e.state.data()));
+    CHECK(zero(e.run(none, none)));
+    Settings flat = k;
+    flat.gainDb = 0.0;
+    Ears f({flat});
+    CHECK(zero(f.run(over, over)));
+    std::vector<float> bad = over;
+    bad[100] = std::nanf("");
+    const std::vector<float> s = e.run(bad, over);
+    CHECK(std::all_of(s.begin(), s.end(), [](float v) { return std::isfinite(v) && v >= 0.0f && v <= 1.0f; }));
+    const std::vector<float> later = e.run(over, over), clean = Ears({k}).run(over, over);
+    CHECK(std::fabs(later.back() - clean.back()) < 1e-4f);
+  }
+}
+
+TEST_CASE("VS.11 band_dynamics: the kernel allocates nothing (RtScope), whatever moves") {
+  REQUIRE(pq::alloc_trap::installed());
+  for (const uint32_t lanes : {1u, 8u})
+    for (const uint32_t mode : {4u, 5u, 6u}) {
+      Settings k;
+      k.mode = mode;
+      Ears e(std::vector<Settings>(lanes, k));
+      pq::AlignedBuffer<float> x(1024 * lanes), o(1024 * lanes);
+      for (size_t i = 0; i < 1024 * static_cast<size_t>(lanes); ++i) x[i] = 0.5f * std::sin(0.05f * static_cast<float>(i));
+      CHECK(pq::alloc_trap::countRtViolations([&] {
+              for (uint32_t b = 0; b < 40; ++b) {
+                k.hz = 200.0 + 100.0 * b, k.gainDb = -12.0 + 0.5 * b, k.thresholdDb = -40.0 + b, k.attack = 0.001 * b;
+                for (uint32_t v = 0; v < 8; ++v) e.set(v, k);
+                e.call(x.data(), x.data(), o.data(), 1u + (b * 137u) % 1023u);
+              }
+            }) == 0);
+    }
+}
