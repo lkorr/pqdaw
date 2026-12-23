@@ -52,8 +52,9 @@ struct Rec {
   // TX.smooth: the ramped inputs (swaps_), and the kernel / Spl mask as scheduled and with them as blocks.
   uint32_t firstSwap = 0, numSwaps = 0;
   dsp::KernelFn fnBase = nullptr, fnRamp = nullptr;
-  uint32_t maskBase = 0, maskRamp = 0;
+  uint32_t maskBase = 0;
   bool rampMode = false;                 // this block reads the ramp buffers
+  bool rampsApart = false;               // (dsp::rampsApart) ... only those of the ramps that move
   // TX.uniform-branch: the guard this record runs under (guardOn_ index) and, for a branch's select, its branch.
   uint32_t guard = g::kNone;
   uint32_t branch = g::kNone;
@@ -77,6 +78,8 @@ struct Swap {
   const dsp::ParamRampState* state = nullptr;
   uint32_t stride = 1;                   // floats per frame (the op's lanes)
   bool checked = false;                  // TX.smooth-fix1: its source is not static (it may move in ramp-free blocks)
+  bool on = false;                       // this block's calls read `ramp`
+  uint32_t bit = 0;                      // the input's Spl mask bit
 };
 
 struct Reloc {
@@ -221,7 +224,7 @@ private:
   void relocateRamps(const Rec& rec, uint32_t t) noexcept {  // RT-safe
     if (!rec.rampMode) return;
     for (uint32_t k = rec.firstSwap; k < rec.firstSwap + rec.numSwaps; ++k)
-      pool_[swaps_[k].cell] = swaps_[k].ramp + static_cast<size_t>(t) * swaps_[k].stride;
+      if (swaps_[k].on) pool_[swaps_[k].cell] = swaps_[k].ramp + static_cast<size_t>(t) * swaps_[k].stride;
   }
   void runMetered(ProcessContext& ctx) noexcept;
   void runBranched(const RegionRun& r, uint32_t frames) noexcept;
@@ -248,7 +251,8 @@ private:
 };
 
 // TX.smooth: once per block before a region's records run. A record whose ramps all rest runs as scheduled (Spl
-// inputs); one with a moving ramp reads every ramp of it as a block (a resting one's buffer filled with its value).
+// inputs); one with a moving ramp reads every ramp of it as a block (a resting one's buffer filled with its value), or,
+// where the kernel takes any mix (dsp::rampsApart), only the moving ones: the resting ones keep their patterns.
 // TX.smooth-fix1: in a ramp-free block only the non-static ramps ran (their `active` is this block's); a static one
 // rests by construction (its last `active` is stale and ignored).
 void InterpretedImage::prepareRamps(const RegionRun& r, uint32_t frames) noexcept {  // RT-safe
@@ -260,16 +264,24 @@ void InterpretedImage::prepareRamps(const RegionRun& r, uint32_t frames) noexcep
       any = any || ((rampMode_ || swaps_[k].checked) && swaps_[k].state->active != 0);
     dirty = dirty || any;
     if (any) {
+      uint32_t mask = rec.maskBase;
       for (uint32_t k = rec.firstSwap; k < rec.firstSwap + rec.numSwaps; ++k) {
         Swap& sw = swaps_[k];
-        if (!((rampMode_ || sw.checked) && sw.state->active != 0)) dsp::paramRampHold(sw.state, sw.ramp, frames, sw.stride);
+        const bool moves = (rampMode_ || sw.checked) && sw.state->active != 0;
+        sw.on = moves || !rec.rampsApart;
+        if (!sw.on) {
+          if (pool_[sw.cell] == sw.ramp) pool_[sw.cell] = sw.saved;
+          continue;
+        }
+        mask &= ~sw.bit;
+        if (!moves) dsp::paramRampHold(sw.state, sw.ramp, frames, sw.stride);
         if (pool_[sw.cell] != sw.ramp) {
           sw.saved = pool_[sw.cell];  // the pattern (an engine source's is rewritten every block)
           pool_[sw.cell] = sw.ramp;
         }
       }
       rec.fn = rec.fnRamp;
-      rec.args.splMask = rec.maskRamp;
+      rec.args.splMask = mask;
       rec.rampMode = true;
     } else if (rec.rampMode) {
       for (uint32_t k = rec.firstSwap; k < rec.firstSwap + rec.numSwaps; ++k) {
@@ -783,13 +795,14 @@ private:
             sw.state = reinterpret_cast<const dsp::ParamRampState*>(host().statePtr(s_.state.entries[s_.ops[rp.op].state], gi));
             sw.stride = op.lanes;
             sw.checked = !rp.staticSource;
+            sw.bit = 1u << j;
             im.swaps_.push_back(sw);
             ramped |= 1u << j;
           }
           rec.numSwaps = static_cast<uint32_t>(im.swaps_.size()) - rec.firstSwap;
           if (ramped != 0) {
-            rec.maskRamp = op.splMask & ~ramped;
-            rec.fnRamp = dsp::findKernel(op.kernel, op.lanes, rec.maskRamp);
+            rec.fnRamp = dsp::findKernel(op.kernel, op.lanes, op.splMask & ~ramped);
+            rec.rampsApart = dsp::rampsApart(op.kernel, op.lanes, op.splMask, ramped);
             if (!rec.fnRamp) return fail(std::string("no ") + dsp::kernelInfo(op.kernel).name + " kernel for its ramps");
           }
         }

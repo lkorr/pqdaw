@@ -656,6 +656,7 @@ pq_add_test(pq_tests_jit PERF SHARDS 4 SLOW_SHARDS 8
     jit/test_jit_svf.cpp  # EQ.1: the svf atom on both backends (bit-identical, = svfResponse, audio-rate cutoff)
     jit/test_jit_dynamics.cpp  # DY.1: follow / window / latency(time) on both backends; latency reported == delayed
     jit/test_jit_wave_live.cpp  # TMM.8: wavetable_live / wavetable_shape in oversample regions on both backends
+    jit/test_jit_loop_fuzz.cpp  # BR24: random feedback loops: interpreter == JIT == JIT without loop slices (slow)
     jit/test_param_ramps.cpp  # TX.smooth: param ramps, interpreter == JIT under param motion, the ramp's shape
     jit/test_uniform_branch.cpp  # TX.uniform-branch: selects of block-uniform conditions, both backends, with and without
     jit/test_jit_trace_tap.cpp  # MX.7a: trace_tap, n signals in one ring on both backends (aligned, Spl, unwatched)
