@@ -5,7 +5,9 @@
 #include <optional>
 #include <bit>
 #include <chrono>
+#include <cmath>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 
 #include "pq/dsp/atoms.h"
@@ -345,6 +347,7 @@ Result<CompiledUnit> ProjectCompiler::compileUnit(const graph::ProjectGraph& g, 
   for (uint32_t wi = 0; wi < g.wires.size(); ++wi) {
     const ProjectWire& w = g.wires[wi];
     if (w.kind == WireKind::Modulation || w.to.track >= partition_.unitOf.size() || partition_.unitOf[w.to.track] != u) continue;
+    if (w.apart) continue;  // (aligned above: the track's sources waiting for it too would count it twice)
     intoUnit.push_back(wi);
     if (w.from.track < partition_.unitOf.size() && partition_.unitOf[w.from.track] == u) internalSrc.push_back(wi);
   }
@@ -468,13 +471,17 @@ Result<CompiledUnit> ProjectCompiler::compileUnit(const graph::ProjectGraph& g, 
   }
   std::sort(cu.readKeys.begin(), cu.readKeys.end());
   std::sort(cu.writeKeys.begin(), cu.writeKeys.end());
+  for (const ProjectParamLink& l : opt_.paramLinks)
+    if (l.track < g.tracks.size() && partition_.unitOf[l.track] == u)
+      cu.links.emplace_back("t" + std::to_string(g.tracks[l.track].id) + "__" + l.param, l.projectParam);
   {  // T6.2: the latency it reports per bus it writes, and the buses whose reads the program compensates
     const TypedPatch& tp = opt.value();
     const std::vector<double> lat = pathLatency(tp);
+    std::vector<NodeIndex> outs;
     for (NodeIndex n = 0; n < tp.patch.nodeCount(); ++n) {
       if (tp.patch.node(n).kind != NodeKind::Output) continue;
       const uint32_t b = parseBusName(tp.patch.nodeName(n));
-      if (b < busKeys_.size()) cu.outLatency.emplace_back(busKeys_[b], arrivalLatency(tp, lat, n));
+      if (b < busKeys_.size()) cu.outLatency.emplace_back(busKeys_[b], arrivalLatency(tp, lat, n)), outs.push_back(n);
     }
     for (const ProjectWire& w : g.wires) {
       if (w.kind == WireKind::Modulation || partition_.unitOf[w.to.track] != u || partition_.unitOf[w.from.track] == u) continue;
@@ -515,14 +522,22 @@ Result<CompiledUnit> ProjectCompiler::compileUnit(const graph::ProjectGraph& g, 
       cu.clipShift.emplace_back(s, shift);
     }
     if (partition_.units[u].voiceTrack != kNone) cu.eventShift = target[partition_.units[u].voiceTrack];
+    // VS.15: the lanes' (only a unit with something latent in it pays).
+    const double least = kLeastParamLatency * opt_.sampleRate;
+    if (!cu.links.empty() && std::any_of(lat.begin(), lat.end(), [&](double x) { return x >= least; })) {
+      const std::vector<double> place = soundPlace(tp, lat, outs);
+      std::unordered_map<std::string_view, NodeIndex> params;
+      for (NodeIndex n = 0; n < tp.patch.nodeCount(); ++n)
+        if (tp.patch.node(n).kind == NodeKind::Param) params.emplace(tp.patch.nodeName(n), n);
+      for (const auto& [name, param] : cu.links)
+        if (const auto it = params.find(name); it != params.end())
+          if (const double x = place[it->second]; x >= least && std::isfinite(x)) cu.paramLatency.emplace_back(param, x);
+    }
   }
   cu.idleAfterBlocks = idleAfterBlocks(opt.value(), opt_.maxBlockFrames, globalRampFrames(sr.schedule));
   const uint64_t salt = std::bit_cast<uint64_t>(opt_.sampleRate) ^ (uint64_t{opt_.maxBlockFrames} << 1) ^
                         (uint64_t{voiceGroupsOf(cu)} << 33) ^ (uint64_t{cu.maxVoices} << 45);
   cu.key = unitHash(opt.value(), salt);
-  for (const ProjectParamLink& l : opt_.paramLinks)
-    if (l.track < g.tracks.size() && partition_.unitOf[l.track] == u)
-      cu.links.emplace_back("t" + std::to_string(g.tracks[l.track].id) + "__" + l.param, l.projectParam);
   cu.typed = std::make_shared<const TypedPatch>(std::move(opt.value()));
   cu.schedule = std::make_shared<const Schedule>(std::move(sr.schedule));
   cu.frontEndMs = msSince(t0);
@@ -626,6 +641,7 @@ std::vector<UnitLatency> ProjectCompiler::latencies() const {
     out[u].eventShift = units_[u].eventShift;
     out[u].trackShift = units_[u].trackShift;
     out[u].taps = units_[u].tapLatency;  // VS.11
+    out[u].params = units_[u].paramLatency;  // VS.15
   }
   return out;
 }

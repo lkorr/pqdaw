@@ -129,6 +129,7 @@ public:
   bool closeResponse();  // false: they are not open
   // What is drawn, as indices into VisualizerPort::sources(), and the colours in that order.
   const std::vector<uint32_t>& drawn() const noexcept { return drawn_; }
+  // What is shown now. An EQ tool in hand is put away when what it draws on becomes wider: a track to its group or the master, a group to the master.
   void refresh();
   ToolStrip& tools() const noexcept { return *tools_; }
   EqLines& lines() const noexcept { return *lines_; }
@@ -184,7 +185,7 @@ private:
   std::optional<Loudness> loudAt(const doc::PaintTarget& t, const LevelBand& band, double from, double to) const;
   void settle();     // drawOn's track, once it is in the list
   void picked();     // the legend: something else is to be shown
-  void changedElsewhere();  // refresh() for what was not done in this window: a solo, a deletion
+  bool reachesFurther(doc::TrackId was) const;
   bool listed() const;
   void updateLooking();
   void remember();

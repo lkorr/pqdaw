@@ -1,6 +1,7 @@
 // VS.11 in the spectrogram that turns (turn_view.h, VS.10): dynamic bands in its front edge, through the real dispatch over a
 // printed song.
 //   the curves   faint the most a band does, strong what it does now, by the law it is heard with; its node stays at the full Gain
+//   late         behind a Track Delay: what a band did to the sound of the front edge, not what it does at that beat (VS.15)
 //   stages       one while it is dynamic: Alt and the wheel over its node say why
 //   once         the static picture leaves a dynamic band out: what it does is in the levels once, and only where it is known
 //   now          stopped, the front edge is a sixteenth note from the marker on: so is what the bands do in it
@@ -224,6 +225,39 @@ TEST_CASE("VS.11 3D view: a dynamic band in the front edge: faint the most it do
   CHECK(s.eq().bands[0].gain.at(0.0) == doctest::Approx(-6.0).epsilon(0.05));
   CHECK(s.eq().bands[0].dynamic);
   s.w->turn().setMotion(nullptr);
+}
+
+TEST_CASE("VS.15 3D view: behind a Track Delay it has what a dynamic band did to the sound that is there") {
+  struct Asked final : BandMotion {
+    mutable std::vector<double> ticks;  // of the lanes
+    size_t at(uint32_t, double tick, std::span<BandMove>) const override { return ticks.push_back(tick), 0; }
+    uint64_t stamp() const noexcept override { return 1; }
+  };
+  std::optional<std::pair<double, double>> prompt;
+  for (const double late : {0.0, 0.5, -0.5}) {  // seconds: a beat
+    CAPTURE(late);
+    Turning s;
+    s.track("Bass", 0x4BB416, doc::TrackKind::Audio), s.track("Pad", 0x8499F0, doc::TrackKind::Audio);
+    for (const VisualizerSource& x : s.port.list) vtest::print(s.port.store, x.source, 1, x.name, 0.0, 20 * 4.0);
+    s.port.byName("Bass")->late = late;
+    s.show(6, 14);
+    for (size_t i = 0; i < s.w->legend().items().size(); ++i)
+      if (s.w->legend().items()[i].name == "Bass") {
+        s.d.click(centre(s.w->legend().itemRect(i)));
+        break;
+      }
+    s.ctx.setStartMarker(9 * kBar);
+    (void)s.line(100.0);
+    Asked m;
+    s.w->turn().setMotion(&m);
+    s.to("front");
+    REQUIRE_FALSE(m.ticks.empty());
+    const auto [least, most] = std::minmax_element(m.ticks.begin(), m.ticks.end());
+    if (!prompt) prompt = {*least, *most};
+    CHECK(*least == doctest::Approx(prompt->first - late / vtest::kBarSec * kBarTicks).epsilon(1e-6));
+    CHECK(*most == doctest::Approx(prompt->second - late / vtest::kBarSec * kBarTicks).epsilon(1e-6));
+    s.w->turn().setMotion(nullptr);
+  }
 }
 
 TEST_CASE("VS.11 3D view: Alt and the wheel over a dynamic shelf's node add no stage and say why; a static one's do") {
