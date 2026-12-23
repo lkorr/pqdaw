@@ -429,6 +429,7 @@ Status placeSet(Steps& k, IdSource& ids, TrackId track, const DeviceSet& set, co
   PQ_DOC_TRY(k.addAll(steps));
   for (const DevicePtr& d : fresh.devices)
     if (!d->group.valid() && hasPlace.count(d->id.value) == 0) e.devices.push_back(d->id);
+  e.copies.insert(e.copies.end(), remap.begin(), remap.end());
   return ok();
 }
 

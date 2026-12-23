@@ -762,10 +762,10 @@ void ProjectLink::attach(views::ViewContext& ctx) {
   // instance: the live one when the edit already made it (onDocumentChange syncs the pool), else the pool's cache.
   ctx.setPluginStateHooks(
       [this](doc::DeviceId d) -> std::vector<uint8_t> {
-        plugins::HostedPlugin* h = plugins_ ? plugins_->find(d) : nullptr;
-        if (h == nullptr || h->instance() == nullptr) return {};
-        auto s = h->instance()->saveState();
-        return s ? std::move(*s) : std::vector<uint8_t>{};
+        if (!plugins_) return {};
+        const std::vector<doc::DeviceId> one{d};
+        PluginStates s = plugins_->captureStates(&one);  // (TB.1: one that is still loading or missing: what it is made from)
+        return s.empty() ? std::vector<uint8_t>{} : std::move(s.front().second);
       },
       [this](doc::DeviceId d, std::vector<uint8_t> blob) {
         if (!plugins_) return;

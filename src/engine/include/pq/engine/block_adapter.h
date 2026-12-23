@@ -67,6 +67,10 @@ public:
   // One device callback. RT-safe.
   void process(const AudioBlock& device) noexcept;
 
+  // TB.2: as after prepare() with nothing gathered and nothing left to play (another engine runs from the next callback
+  // on); the mode and the engine time go on. The audio thread, or while it does not run. RT-safe.
+  void reset() noexcept;
+
   bool directMode() const noexcept { return direct_; }
   uint32_t latencyFrames() const noexcept { return direct_ ? 0 : blockFrames_; }
   uint32_t blockFrames() const noexcept { return blockFrames_; }

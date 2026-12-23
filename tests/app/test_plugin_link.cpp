@@ -483,6 +483,71 @@ TEST_CASE("VP.4 plugins: the main-thread pump (editor edits as one undo step per
   CHECK(link.pluginPool()->find(fx) == h);
 }
 
+TEST_CASE("TB.1 plugins: a pasted plugin plays as the original did at the copy, a duplicate as it does now, neither as last saved") {
+  for (const PluginFormat f : {PluginFormat::Vst3, PluginFormat::Clap}) {
+    CAPTURE(fmt(f));
+    app::LinkConfig c;
+    c.compileThread = false;
+    c.sleepAfterMs = 0.0f;
+    c.jit = false;
+    c.blockFrames = 512;
+    IdSource ids0;
+    auto made = app::ProjectLink::create(c, makeDefaultProject(ids0));
+    REQUIRE(made.ok());
+    std::unique_ptr<app::ProjectLink> link = std::move(*made);
+    auto ctx = std::make_unique<views::ViewContext>(*link);
+    link->attach(*ctx);
+    ctx->setDeviceLibrary(&link->devices());
+    DocumentStore& st = ctx->store();
+    auto t = ops::createTrack(*st.current(), st.ids(), TrackKind::Midi, {}, "Synth");
+    REQUIRE(t.ok());
+    REQUIRE(st.dispatch(t->command).ok());
+    auto e = ops::addPluginDevice(*st.current(), st.ids(), t->tracks.at(0), refOf(pqt::fxPath(f)), false, kAppend);
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(st.dispatch(e->command).ok());
+    link->flush();
+    const DeviceId fx = e->devices.at(0);
+    const auto instance = [&](DeviceId d) {
+      plugins::HostedPlugin* h = link->pluginPool()->find(d);
+      REQUIRE(h != nullptr);
+      REQUIRE(h->instance() != nullptr);
+      return h->instance();
+    };
+    const auto set = [&](double gain) {  // in the plugin alone, as its own editor would; its processor takes it at a block
+      instance(fx)->setParam(1, gain);
+      std::vector<float> l(512), r(512);
+      for (int k = 0; k < 4; ++k) {
+        float* ch[2] = {l.data(), r.data()};
+        RtScope rt;
+        link->engine().process(engine::AudioBlock{nullptr, 0, ch, 2, 512, int64_t(k) * 512});
+      }
+    };
+    set(0.25);
+    auto copied = ops::copyDevices(*st.current(), std::vector<DeviceId>{fx});
+    REQUIRE(copied.ok());
+    ctx->setBlockClipboard(std::move(*copied));
+    set(0.75);
+    const auto run = [&](const ops::EditResult& x) {
+      REQUIRE_MESSAGE(x.ok(), (x.ok() ? std::string() : x.error().message));
+      REQUIRE(x->devices.size() == 1);
+      REQUIRE(st.dispatch(x->command).ok());
+      link->flush();
+      return x->devices.at(0);
+    };
+    const ops::EditResult pasted = ops::pasteDevices(*st.current(), st.ids(), t->tracks.at(0), ctx->deviceClipboard());
+    REQUIRE(pasted.ok());
+    ctx->seedPastedPlugins(*pasted);
+    CHECK(instance(run(pasted))->getParam(1) == doctest::Approx(0.25).epsilon(1e-6));
+    const ops::EditResult twice = ops::duplicateDevices(*st.current(), st.ids(), std::vector<DeviceId>{fx});
+    REQUIRE(twice.ok());
+    ctx->seedPluginCopies(*twice);
+    CHECK(instance(run(twice))->getParam(1) == doctest::Approx(0.75).epsilon(1e-6));
+    link->detach();
+    ctx.reset();
+    link.reset();
+  }
+}
+
 TEST_CASE("PB.7 plugins: a gesture in the plugin (VST3 / CLAP) is the last touched param; with Configure on it joins the strip") {
   for (const PluginFormat f : {PluginFormat::Vst3, PluginFormat::Clap}) {
     CAPTURE(fmt(f));

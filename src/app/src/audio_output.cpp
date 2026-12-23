@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "pq/engine/asio_device.h"
@@ -81,13 +82,13 @@ AudioOutput::AudioOutput(engine::Engine& engine, OutputConfig config, DeviceFact
 }
 
 AudioOutput::~AudioOutput() {
-  engine_.load()->setWakeHook(nullptr, nullptr);
   {
     std::lock_guard lock(mutex_);
     quit_ = true;
   }
   cv_.notify_all();
   if (control_.joinable()) control_.join();
+  engine_.load()->setWakeHook(nullptr, nullptr);  // (TB.2: after the join: a swap that was running has finished)
   if (workers_) {  // MT.1 (the device is closed: nothing runs the engine)
     engine_.load()->setWorkers(nullptr);
     workers_.reset();
@@ -131,7 +132,21 @@ void AudioOutput::close() {
   cv_.wait(lock, [&] { return parked_ || quit_; });
 }
 
+void AudioOutput::swapEngine(engine::Engine& next) {
+  {
+    std::lock_guard lock(mutex_);
+    swapTo_ = &next;
+  }
+  cv_.notify_all();
+}
+
+void AudioOutput::waitSwapped() {
+  std::unique_lock lock(mutex_);
+  cv_.wait(lock, [&] { return (swapTo_ == nullptr && !swapping_) || quit_; });
+}
+
 void AudioOutput::rebind(engine::Engine& engine) {
+  waitSwapped();  // TB.2
   engine_.store(&engine);  // the control thread is parked (close()): nothing reads it now
   engine.setWakeHook(&AudioOutput::onWake, this);
 }
@@ -265,6 +280,39 @@ Status AudioOutput::controlPanel() {
 
 // ---- Audio thread -----------------------------------------------------------------------------------------------
 
+namespace {
+
+// AU.stream / TB.2: the output's linear ramp to 0 over `len` frames, `pos` of them done before this buffer, and silence
+// after it. Returns the frame of this buffer the silence starts at (b.frames: not there yet). RT-safe.
+uint32_t rampOut(const engine::AudioBlock& b, uint32_t& pos, uint32_t len) noexcept {
+  const float inv = 1.0f / static_cast<float>(len);
+  uint32_t f = 0;
+  for (; f < b.frames && pos < len; ++f, ++pos) {
+    const float g = 1.0f - static_cast<float>(pos + 1) * inv;
+    for (uint32_t c = 0; c < b.numOut; ++c) b.out[c][f] *= g;
+  }
+  if (pos >= len)
+    for (uint32_t c = 0; c < b.numOut; ++c) std::memset(b.out[c] + f, 0, sizeof(float) * (b.frames - f));
+  return f;
+}
+
+}  // namespace
+
+// TB.2: the offered engine becomes the one this thread runs. The output is silent now (its own ramp, a pre-roll, a mute).
+void AudioOutput::takeEngine(engine::Engine& next) noexcept {  // RT-safe
+  engine::Engine* want = &next;
+  if (!swapNext_.compare_exchange_strong(want, nullptr, std::memory_order_acq_rel)) return;  // withdrawn just now
+  engine_.store(&next, std::memory_order_release);
+  adapter_.reset();  // what its FIFO holds is the old engine's
+  lastRoundTrip_ = -1;  // T6.7b: `next`'s recorder has not heard the measured one
+  swapPos_ = 0;
+  if (!pre_.active) {  // (else the pre-roll's end brings it online and ramps in)
+    next.audioOnline();  // this thread is its reader from here
+    fadeInLeft_ = fadeInLen_;
+  }
+  swapTaken_.store(true, std::memory_order_release);  // the old engine is not touched by this thread any more
+}
+
 void AudioOutput::onDevice(void* self, const engine::AudioBlock& b) noexcept {  // RT-safe
   auto& o = *static_cast<AudioOutput*>(self);
   const uint32_t outs = std::min(b.numOut, o.engineOuts_);
@@ -280,6 +328,11 @@ void AudioOutput::onDevice(void* self, const engine::AudioBlock& b) noexcept {  
     const engine::CallbackStats* st = o.devStats_.load(std::memory_order_relaxed);
     o.pre_ = Preroll{true, 0, 0, 0, st ? st->xrunsNow() : 0, engine::readTsc()};
   }
+  // TB.2: another engine waits: taken once the output is silent (the ramp at the end of this function, or anyway).
+  if (engine::Engine* next = o.swapNext_.load(std::memory_order_acquire);
+      next != nullptr && (o.swapPos_ >= o.fadeInLen_ || o.pre_.active || o.silence_.load(std::memory_order_relaxed) ||
+                          o.fade_.load(std::memory_order_acquire) >= kFadeMuted))
+    o.takeEngine(*next);
   if (o.pre_.active) {
     silence();
     Preroll& p = o.pre_;
@@ -419,19 +472,15 @@ void AudioOutput::onDevice(void* self, const engine::AudioBlock& b) noexcept {  
   }
   // AU.stream: a requested fade-out: a linear ramp to 0 over fadeLen_ frames (across buffers), then silence.
   if (o.fade_.load(std::memory_order_acquire) == kFadeRequested) {
-    const float inv = 1.0f / static_cast<float>(o.fadeLen_);
-    uint32_t f = 0;
-    for (; f < b.frames && o.fadePos_ < o.fadeLen_; ++f, ++o.fadePos_) {
-      const float g = 1.0f - static_cast<float>(o.fadePos_ + 1) * inv;
-      for (uint32_t c = 0; c < b.numOut; ++c) b.out[c][f] *= g;
-    }
+    const uint32_t f = rampOut(b, o.fadePos_, o.fadeLen_);
     if (o.fadePos_ >= o.fadeLen_) {
-      for (uint32_t c = 0; c < b.numOut; ++c) std::memset(b.out[c] + f, 0, sizeof(float) * (b.frames - f));
       o.fadeSilent_ = b.frames - f;
       o.fade_.store(o.fadeSilent_ >= o.fadeDrain_ ? kFadeDrained : kFadeMuted, std::memory_order_release);
     }
   }
-  // AU.stream: the first frames after a pre-roll ramp in from 0 (kFadeSeconds), so audio resuming after a driver
+  // TB.2: the ramp out before another engine is taken, at the next callback's start.
+  if (o.swapNext_.load(std::memory_order_relaxed) != nullptr) rampOut(b, o.swapPos_, o.fadeInLen_);
+  // AU.stream: the first frames after a pre-roll (TB.2: or an engine swap) ramp in from 0 (kFadeSeconds), so audio resuming after a driver
   // reset does not step out of the silence. (After a Play the engine starts at the note's own onset anyway.)
   if (o.fadeInLeft_ > 0) {
     const float inv = 1.0f / static_cast<float>(o.fadeInLen_);
@@ -484,6 +533,7 @@ void AudioOutput::onEngine(void* self, const engine::AudioBlock& b) noexcept {
 
 void AudioOutput::onStreamChanged(void* self, const engine::StreamInfo& info) {
   auto& o = *static_cast<AudioOutput*>(self);
+  std::unique_lock engineLock(o.engineMutex_);  // TB.2: the engine stays the output's until this is done
   engine::Engine& eng = *o.engine_.load();
   const uint32_t engineRate = static_cast<uint32_t>(std::lround(eng.config().sampleRate));
   const uint32_t outs = std::max(std::min<uint32_t>(info.outputChannels, 2), 1u);
@@ -493,11 +543,6 @@ void AudioOutput::onStreamChanged(void* self, const engine::StreamInfo& info) {
       std::min(info.inputChannels, engine::kMaxChannels) != o.engineIns_)
     prepared = o.prepareAdapter(info.inputChannels, info.outputChannels,
                                 deviceEngineBlock(info.bufferFrames, eng.config().blockFrames), info.bufferFrames);
-  // T6.4: live notes play one device period (plus the adapter's FIFO) after their stamp: a constant latency.
-  eng.liveInput().setLatency(info.bufferFrames + o.adapter_.latencyFrames());
-  // T6.7: the record latency's device part (input and output paths, each with the adapter's FIFO).
-  eng.recorder().setDeviceLatency(info.inputLatencyFrames + o.adapter_.latencyFrames(),
-                                  (info.latencyFrames > 0 ? info.latencyFrames : info.bufferFrames) + o.adapter_.latencyFrames());
   const bool mismatch = info.sampleRate != engineRate || !prepared;
   o.silence_.store(mismatch, std::memory_order_relaxed);
   {
@@ -512,11 +557,13 @@ void AudioOutput::onStreamChanged(void* self, const engine::StreamInfo& info) {
     ++o.status_.streamChanges;
     ++o.status_.revision;
   }
+  o.applyLatency(eng);
   o.toneInc_.store(toneIncrement(o.toneHzNow(), info.sampleRate), std::memory_order_relaxed);
   // AU.stream: the driver restarts cold: the engine goes offline (the audio thread is stopped) and a pre-roll runs
   // before it is run again.
   eng.audioOffline();
   o.armPreroll(info);
+  engineLock.unlock();
   o.notify();
 }
 
@@ -542,8 +589,12 @@ void AudioOutput::fadeOut(bool deviceRunning) {
   if (!deviceRunning || !streamRunning_.load(std::memory_order_relaxed) || fallback_ ||
       prerolling_.load(std::memory_order_acquire) || silence_.load(std::memory_order_relaxed))
     return;
-  engine::Engine& eng = *engine_.load();
-  if (eng.asleep() && !toneOn_.load(std::memory_order_relaxed) && extra_.load() == nullptr && cue_.load() == nullptr &&
+  bool asleep;
+  {
+    std::lock_guard lock(engineMutex_);  // TB.2: (an ASIO driver's control thread: a swap may be letting go of it)
+    asleep = engine_.load()->asleep();
+  }
+  if (asleep && !toneOn_.load(std::memory_order_relaxed) && extra_.load() == nullptr && cue_.load() == nullptr &&
       !tonePreview_.sounding())
     return;  // nothing sounds
   // One fade at a time (the control thread's stop and an ASIO reset's hook may race): claim it.
@@ -569,6 +620,80 @@ void AudioOutput::fadeOut(bool deviceRunning) {
 }
 
 // ---- Control thread ---------------------------------------------------------------------------------------------
+
+namespace {
+
+// T6.4: live notes play one device period (plus the adapter's FIFO) after their stamp: a constant latency. T6.7: the
+// record latency's device part (input and output paths, each with the adapter's FIFO).
+void setLatencies(engine::Engine& eng, const engine::StreamInfo& si, uint32_t fifo) {
+  eng.liveInput().setLatency(si.bufferFrames + fifo);
+  eng.recorder().setDeviceLatency(si.inputLatencyFrames + fifo,
+                                  (si.latencyFrames > 0 ? si.latencyFrames : si.bufferFrames) + fifo);
+}
+
+}  // namespace
+
+uint64_t AudioOutput::applyLatency(engine::Engine& eng) {
+  std::lock_guard lock(mutex_);  // (status_ and the engine's figures change together: the last writer's are the newest)
+  setLatencies(eng, status_.stream, status_.adapterLatencyFrames);
+  return status_.streamChanges;
+}
+
+// TB.2: swapEngine(), see 4b in the header.
+bool AudioOutput::swapNow(engine::Engine& next) {
+  engine::Engine& old = *engine_.load();
+  if (&old == &next) return false;
+  using clock = std::chrono::steady_clock;
+  const auto t0 = clock::now();
+  next.setWakeHook(&AudioOutput::onWake, this);
+  next.audioOffline();  // until the audio thread takes it (its compile path does not wait for a block meanwhile)
+  const bool sameShape =
+      old.config().sampleRate == next.config().sampleRate && old.config().blockFrames == next.config().blockFrames;
+  bool taken = false, restart = false, reopen = false;
+  if (device_ && !sameShape) {  // the adapter's block and the device's rate follow the engine: open again
+    closeDevice();
+    reopen = true;
+  } else if (device_ && streamRunning_.load(std::memory_order_relaxed)) {
+    next.setWorkers(workers_.get());  // (the pool runs one engine at a time: whichever the audio thread calls)
+    const uint64_t changes = applyLatency(next);
+    const engine::StreamInfo si = status().stream;
+    const double rate = si.sampleRate ? si.sampleRate : 48000.0;
+    // The ramp and the callbacks around it, and some slack for a busy machine: nobody waits for this but waitSwapped().
+    const auto bound = std::chrono::duration<double>(kFadeSeconds + 4.0 * si.bufferFrames / rate + 0.25);
+    swapTaken_.store(false, std::memory_order_relaxed);
+    swapNext_.store(&next, std::memory_order_release);
+    while (!(taken = swapTaken_.load(std::memory_order_acquire)) && clock::now() - t0 < bound)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (!taken) {
+      engine::Engine* want = &next;
+      if (swapNext_.compare_exchange_strong(want, nullptr, std::memory_order_acq_rel)) {
+        restart = true;  // no callback came (a stalled driver, one in the middle of its reset, a lost device)
+        stopStream(false);
+      } else {  // the audio thread is taking it right now
+        while (!swapTaken_.load(std::memory_order_acquire)) std::this_thread::yield();
+        taken = true;
+      }
+    }
+    if (taken && status().streamChanges != changes) applyLatency(next);  // the driver reset its stream meanwhile
+  }
+  {
+    std::lock_guard lock(engineMutex_);  // an ASIO reset that still reads the old engine finishes first
+    if (!taken) engine_.store(&next);    // no callback runs: closed, suspended or just stopped
+  }
+  old.setWakeHook(nullptr, nullptr);
+  old.setWorkers(nullptr);
+  old.audioOffline();
+  if (!taken && device_) {  // the open stream starts with it (now, or at the next wake)
+    adapter_.reset();
+    lastRoundTrip_ = -1;
+    applyLatency(next);
+  }
+  swaps_.fetch_add(1, std::memory_order_release);
+  const auto us = std::chrono::duration_cast<std::chrono::microseconds>(clock::now() - t0).count();
+  engine::streamTrace().push(engine::TraceKind::SwapEngine, restart || reopen ? 1 : 0, 0, us);
+  if (restart && !startStream()) reopen = true;  // the device went away
+  return reopen;
+}
 
 float AudioOutput::toneHzNow() const {
   std::lock_guard lock(mutex_);
@@ -664,9 +789,7 @@ bool AudioOutput::openDevice(const OutputConfig& c) {
           why = "invalid stream configuration";
           dev->close();
         } else {
-          eng.liveInput().setLatency(si.bufferFrames + adapter_.latencyFrames());  // T6.4: one device period
-          eng.recorder().setDeviceLatency(si.inputLatencyFrames + adapter_.latencyFrames(),  // T6.7
-                                          (si.latencyFrames > 0 ? si.latencyFrames : si.bufferFrames) + adapter_.latencyFrames());
+          setLatencies(eng, si, adapter_.latencyFrames());
           // T6.7b: a measured round trip (WASAPI capture) replaces the input figure once the audio thread has it.
           recOut_ = (si.latencyFrames > 0 ? si.latencyFrames : si.bufferFrames) + adapter_.latencyFrames();
           recAdapter_ = adapter_.latencyFrames();
@@ -748,6 +871,7 @@ bool AudioOutput::startStream(bool notifyUi) {
       if (auto w = engine::AudioWorkers::create(wc); w.ok()) workers_ = std::move(w.value());
   }
   eng.setWorkers(workers_.get());
+  swapPos_ = 0;  // TB.2 (no callback runs yet)
   if (fallback_) {  // the null device has no driver to settle
     fade_.store(kFadeNone, std::memory_order_relaxed);
     eng.audioOnline();
@@ -810,6 +934,21 @@ void AudioOutput::controlMain() {
     ready_.store(true, std::memory_order_release);
   };
   while (!quit_) {
+    if (swapTo_ != nullptr) {  // TB.2: first: a close() or reconfigure() asked for after it means the new engine
+      engine::Engine& next = *std::exchange(swapTo_, nullptr);
+      swapping_ = true;
+      lock.unlock();
+      const bool reopen = swapNow(next);
+      lock.lock();
+      if (reopen && !pending_) {
+        pending_ = config_;
+        pending_->sampleRate = static_cast<uint32_t>(std::lround(next.config().sampleRate));
+      }
+      wasIdle = false;
+      swapping_ = false;
+      cv_.notify_all();
+      continue;
+    }
     if (closeRequest_) {
       closeRequest_ = false;
       lock.unlock();
@@ -833,7 +972,7 @@ void AudioOutput::controlMain() {
       continue;
     }
     if (parked_) {
-      cv_.wait(lock, [&] { return quit_ || closeRequest_ || pending_.has_value(); });
+      cv_.wait(lock, [&] { return quit_ || closeRequest_ || pending_.has_value() || swapTo_ != nullptr; });
       continue;
     }
     if (panelRequest_) {
@@ -853,16 +992,16 @@ void AudioOutput::controlMain() {
       }
     }
     if (!device_) {  // not even a null device: wait for a new configuration
-      cv_.wait(lock, [&] { return quit_ || closeRequest_ || pending_.has_value() || hwChanged_; });
+      cv_.wait(lock, [&] { return quit_ || closeRequest_ || pending_.has_value() || hwChanged_ || swapTo_ != nullptr; });
       continue;
     }
     if (!streamRunning_.load(std::memory_order_relaxed)) {  // suspended: block until a wake (no periodic work)
       cv_.wait(lock, [&] {
-        return quit_ || closeRequest_ || pending_.has_value() || hwChanged_ || panelRequest_ || wakeRequest_ ||
+        return quit_ || closeRequest_ || pending_.has_value() || hwChanged_ || panelRequest_ || wakeRequest_ || swapTo_ != nullptr ||
                toneOn_.load(std::memory_order_relaxed) || extra_.load(std::memory_order_relaxed) != nullptr ||
                cue_.load(std::memory_order_relaxed) != nullptr || tonePreview_.sounding();
       });
-      if (quit_ || closeRequest_ || pending_ || hwChanged_ || panelRequest_) continue;
+      if (quit_ || closeRequest_ || pending_ || hwChanged_ || panelRequest_ || swapTo_ != nullptr) continue;
       wakeRequest_ = false;
       wasIdle = false;
       lock.unlock();
@@ -873,7 +1012,7 @@ void AudioOutput::controlMain() {
       continue;
     }
     cv_.wait_for(lock, std::chrono::milliseconds(200),
-                 [&] { return quit_ || closeRequest_ || pending_.has_value() || hwChanged_ || panelRequest_; });
+                 [&] { return quit_ || closeRequest_ || pending_.has_value() || hwChanged_ || panelRequest_ || swapTo_ != nullptr; });
     drainTrace(lock);
     drainWorkerLogs();
     if (resident_.state().active) {  // PF.9b: re-sized as the project grows (a working-set read once a second)
@@ -881,7 +1020,7 @@ void AudioOutput::controlMain() {
       resident_.tick(residentClock());
       lock.lock();
     }
-    if (quit_ || closeRequest_ || pending_ || panelRequest_) continue;
+    if (quit_ || closeRequest_ || pending_ || panelRequest_ || swapTo_ != nullptr) continue;
     // The stream stopped on its own: the device was removed (WASAPI: the audio thread ended with an error) or an ASIO
     // driver's reset failed (AsioDevice closes the stream; during a successful reset it stays open).
     const bool lost = device_->backend() == engine::Backend::Asio ? !device_->isOpen() : !device_->isRunning();

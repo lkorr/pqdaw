@@ -1527,6 +1527,7 @@ namespace {
 
 // The panel clipboard: the copied elements and the group they came from (UI thread only; one for every window).
 struct PanelClipboard {
+  uint64_t document = 0;  // TB.1: DocumentStore::serial
   doc::DeviceId from;
   std::vector<doc::PanelElement> elements;
 };
@@ -1543,6 +1544,7 @@ bool PanelWindow::copySelected() {
   const doc::PanelPtr base = docPanel();
   if (!base || selection_.empty()) return false;
   PanelClipboard c;
+  c.document = ctx_.store().serial();
   c.from = group_;
   for (const doc::PanelElement& e : base->elements)
     if (std::find(selection_.begin(), selection_.end(), e.id) != selection_.end()) c.elements.push_back(e);
@@ -1558,13 +1560,14 @@ bool PanelWindow::paste(std::optional<Vec2> at) {
   const doc::DeviceLoc gl = doc::findDevice(*s, group_);
   if (gl.track == nullptr) return false;
   std::vector<doc::PanelElement> els = c.elements;
-  // A binding this group may not hold (a block outside it) is cleared: the element comes over unbound.
+  const bool here = c.document == ctx_.store().serial();
+  // A binding this group may not hold (a block outside it, TB.1: of another document) is cleared: the element comes over unbound.
   for (doc::PanelElement& e : els)
     for (doc::Binding& b : e.bindings)
-      if (b.bound() && !doc::bindingAllowed(gl.list(), group_, b)) b = doc::Binding{};
+      if (b.bound() && (!here || !doc::bindingAllowed(gl.list(), group_, b))) b = doc::Binding{};
   float x0 = els.front().x, y0 = els.front().y;
   for (const doc::PanelElement& e : els) x0 = std::min(x0, e.x), y0 = std::min(y0, e.y);
-  const Vec2 to = at ? *at : c.from == group_ ? Vec2{x0 + 12.0f, y0 + 12.0f} : Vec2{x0, y0};
+  const Vec2 to = at ? *at : here && c.from == group_ ? Vec2{x0 + 12.0f, y0 + 12.0f} : Vec2{x0, y0};
   const doc::PanelPtr base = docPanel();
   doc::Panel p = base ? *base : *empty_;
   std::vector<uint32_t> ids = doc::appendPanelElements(p, els, to.x - x0, to.y - y0, kPlaceGap);

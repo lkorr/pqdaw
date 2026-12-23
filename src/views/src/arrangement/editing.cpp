@@ -1558,6 +1558,7 @@ bool Editor::deleteSelection() {
 // Row offsets count MIDI rows from the first selected one; clips of tracks that are not rows are left out.
 bool Editor::fillClipboard(Clipboard& out) const {
   out = {};
+  out.document = ctx_.store().serial();
   const std::vector<int32_t> mrows = midiRows();
   const auto rows = geo().rows();
   auto midiIndex = [&](doc::TrackId id) -> int32_t {
@@ -1643,6 +1644,17 @@ bool Editor::cutSelection() {
 bool Editor::pasteAt(const Clipboard& cb, Ticks at, int32_t firstMidi, std::string_view what, bool selectRange) {
   const std::vector<int32_t> mrows = midiRows();
   const auto rows = geo().rows();
+  // TB.1: from another project: a clip that names something of that one (a sample, a tuning) would play whatever has the
+  // id here.
+  const bool here = cb.document == ctx_.store().serial();
+  if (!here)
+    for (const ClipboardEntry& e : cb.clips) {
+      const bool tuned = (e.clip.audio ? e.clip.audio->tuning : e.clip.clip->tuning).mode == doc::TuningMode::Main;
+      if (e.clip.audio == nullptr && !tuned) continue;
+      ctx_.setStatus(std::string(what) + ": copied in another project, whose " +
+                     (e.clip.audio ? "samples these clips play (samples" : "tuning these clips use (tunings") + " cannot be pasted between projects yet)");
+      return false;
+    }
   doc::IdSource& ids = ctx_.store().ids();
   Chain ch(ctx_.doc(), std::string(what));
   std::vector<doc::ClipRef> made;
@@ -1667,7 +1679,7 @@ bool Editor::pasteAt(const Clipboard& cb, Ticks at, int32_t firstMidi, std::stri
     if (!ch.run(doc::AddClip{track, c.clip, c.audio})) break;
     made.push_back(ref);
     // LK.1: on the track it was copied from, the clip brings the envelopes of its source range (unless locked).
-    if (!ch.snap->lockEnvelopes && e.track == track && e.from != start) {
+    if (here && !ch.snap->lockEnvelopes && e.track == track && e.from != start) {
       const doc::ops::AutomationCopy one[1] = {{e.from, start, c.length()}};
       const doc::ops::EditResult a = doc::ops::copyTrackAutomation(*ch.snap, ids, track, one);
       if (!a) {

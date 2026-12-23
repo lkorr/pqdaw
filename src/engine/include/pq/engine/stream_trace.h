@@ -47,6 +47,7 @@ enum class TraceKind : uint16_t {
   PrerollEnd,     // the engine runs from here: a = buffers of silence, b = elapsed µs, flags 1 = bounded out (not settled)
   FadeOut,        // a fade before a stop while audio sounds: a = fade frames, b = waited µs, flags 1 = timed out
   Recover,        // WASAPI exclusive: the stream restarted itself after an underrun
+  SwapEngine,     // TB.2: the output drives another engine: b = µs since it began, flags 1 = the stream was stopped for it
 };
 
 constexpr int64_t kNoPosition = INT64_MIN;

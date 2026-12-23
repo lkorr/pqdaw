@@ -1296,6 +1296,17 @@ TEST_CASE("arrangement editing (LK.1, real dispatch): automation follows a nudge
   CHECK(f.history() == h + 1);
   CHECK(vol(16 * kBar + kBar) == doctest::Approx(was(kBar)).epsilon(1e-4));
   CHECK(vol(16 * kBar + 3 * kBar) == doctest::Approx(was(3 * kBar)).epsilon(1e-4));
+  REQUIRE(f.ctx.undo());
+
+  // TB.1: into another project whose track has the same id: the clip alone (that track's envelopes are not the copied ones).
+  f.ctx.store().reset(f.ctx.doc());
+  f.d.tree().layoutNow();
+  f.d.step();
+  const size_t clips = f.track("Bass").clips.size();
+  f.d.click(f.lane("Bass", 16 * kBar));
+  CHECK(f.d.press("Ctrl+V") == KeyResult::Action);
+  CHECK(f.track("Bass").clips.size() == clips + 1);
+  CHECK(vol(16 * kBar + kBar) == doctest::Approx(was(8 * kBar)).epsilon(1e-4));
 }
 
 // BR17.C (ticket 2026-12-17_18-33-33: "clicking on a sample should highlight it, and ctrl l should loop around the
