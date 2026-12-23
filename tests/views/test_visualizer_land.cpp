@@ -1699,6 +1699,49 @@ TEST_CASE("visualizer marks: an EQ of the master or a group is taken away over b
   }
 }
 
+TEST_CASE("visualizer land: the track goes, or its render is done, while a line is dragged: the line is let go and goes back") {
+  for (const char* view : {"turned", "front"})
+    for (const bool frozen : {false, true}) {
+      CAPTURE(std::string(view));
+      CAPTURE(frozen);
+      Turned s;
+      s.two();
+      s.show(4, 12);
+      s.ctx.setStartMarker(9 * kBar);
+      s.alone("Pad");
+      s.hold(PlotMode::EqLine);
+      s.to(view);
+      const doc::TrackId pad = s.w->target().track;
+      REQUIRE(pad.valid());
+      const Vec2 p = s.turn().onLand(9.0 * static_cast<double>(kBar), 500.0);
+      s.d.click(p);
+      s.settle(0.1);
+      REQUIRE(s.bandsOf("Pad").size() == 1);
+      const auto lines = [&] {
+        std::vector<std::pair<double, double>> out;
+        for (const doc::PaintBand& b : s.bandsOf("Pad")) out.push_back({b.frequency.at(0.0), b.gain.at(0.0)});
+        return out;
+      };
+      const std::vector<std::pair<double, double>> before = lines();
+      s.d.down(p);
+      const Vec2 to = s.turn().onLand(9.0 * static_cast<double>(kBar), 1000.0);
+      s.d.move({0.5f * (p.x + to.x), 0.5f * (p.y + to.y)});
+      s.d.move(to);
+      REQUIRE(s.w->lines().holding());
+      REQUIRE(s.ctx.store().inGesture());
+      REQUIRE(lines() != before);
+      if (frozen) REQUIRE(s.ctx.store().dispatch(doc::SetTrackFrozen{pad, true}).ok());
+      else REQUIRE(s.ctx.store().dispatch(doc::RemoveTrack{pad}).ok());
+      CHECK_FALSE(s.w->lines().holding());
+      CHECK_FALSE(s.ctx.store().inGesture());
+      s.d.up(to);
+      s.settle(0.1);
+      CHECK_FALSE(s.ctx.store().inGesture());
+      CHECK(s.w->print().tool() == nullptr);
+      if (frozen) CHECK(lines() == before);
+    }
+}
+
 TEST_CASE("visualizer land: behind a Track Delay a stroke that is painted in 3D, and its mark, are on the hit they were painted over, in 3D and in Flat (VS.15)") {
   const double bar = static_cast<double>(kBar), beat = 0.25 * bar, hit = 8.0 * bar + 2.5 * beat, hz = 700.0;  // the hit's middle
   for (const bool dynamic : {false, true})
