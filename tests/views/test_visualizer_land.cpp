@@ -1558,6 +1558,7 @@ TEST_CASE("visualizer marks: whose they are: strokes of all that is shown, of on
   s.d.click(s.flatAt(6.0 * bar, 5000.0));
   s.alone("Pad");  // (again: all of them)
   s.alone("Bass");
+  s.hold(PlotMode::EqBrush);  // (put away when all of them were shown)
   s.d.click(s.flatAt(9.0 * bar, 5000.0));
   s.landed();
   (void)s.bell("Bass", 12000.0, -12.0, 3.0);
