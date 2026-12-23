@@ -37,10 +37,11 @@ std::shared_ptr<const doc::PaintEq> comparable(const std::shared_ptr<const doc::
 }  // namespace
 
 SourceEqs::Shape SourceEqs::shapeOf(std::shared_ptr<const doc::PaintEq> eq, double rate, const LaneTime& time) {
-  Shape out{std::move(eq), nullptr};
+  Shape out{std::move(eq), nullptr, nullptr};
   if (!out.eq->tells()) return out;
   auto shape = std::make_shared<const EqShape>(*out.eq, rate);
-  if (!shape->acts().empty()) out.gain = gainHeard(std::move(shape), time);
+  if (!shape->acts().empty()) out.gain = gainHeard(shape, time);
+  if (out.eq->form == doc::EqForm::Plain) out.mark = std::move(shape);
   return out;
 }
 
@@ -50,7 +51,7 @@ bool SourceEqs::readNow(const doc::Project& p, doc::TrackId track, double rate, 
   if (!again && t == e.track) return false;
   e.track = t;
   Shapes is;
-  std::vector<RowGainPtr> gains;
+  std::vector<RowGainPtr> gains, marks;
   std::vector<doc::PaintEq> eqs = doc::paintEqs(p, track);
   doc::playKnobs(eqs, overridden_);
   for (doc::PaintEq& eq : eqs) {
@@ -63,11 +64,13 @@ bool SourceEqs::readNow(const doc::Project& p, doc::TrackId track, double rate, 
     const Shape* had = among(e.is);
     if (had == nullptr) had = among(e.known);
     is.push_back(had != nullptr ? *had : shapeOf(std::make_shared<const doc::PaintEq>(std::move(eq)), rate, time));
-    gains.push_back(is.back().gain);
+    Shape& now = is.back();
+    if (now.mark == nullptr && now.eq->form == doc::EqForm::Plain) now.mark = std::make_shared<const EqShape>(*now.eq, rate);
+    gains.push_back(now.gain), marks.push_back(now.mark);
   }
   if (is.size() == e.is.size() && std::equal(is.begin(), is.end(), e.is.begin(), [](const Shape& a, const Shape& b) { return a.eq == b.eq; })) return false;
   e.is = std::move(is);
-  e.now = gainProduct(std::move(gains));
+  e.now = gainProduct(std::move(gains)), e.marks = gainProduct(std::move(marks));
   return true;
 }
 
@@ -98,7 +101,7 @@ void SourceEqs::readThen(const PaintLog& log, Entry& e) {
       const Shape shape = s != nullptr ? *s : shapeOf(eq, e.rate, e.time);
       if (shape.gain != nullptr) parts.push_back(shape.gain);
       if (std::none_of(known.begin(), known.end(), [&](const Shape& x) { return x.eq == eq || x.eq == shape.eq; }))
-        known.push_back({s != nullptr && eq != heard ? s->eq : eq, shape.gain});
+        known.push_back({s != nullptr && eq != heard ? s->eq : eq, shape.gain, shape.mark});
     }
     // (the same as in the last look: the same object, so that nothing made of it is made again)
     const size_t i = all.size();
@@ -131,6 +134,12 @@ void SourceEqs::apply(const doc::Snapshot& p, double sampleRate, std::span<const
   whole_ = container;
   containerMoved_ = container.valid() && readNow(*p, container, sampleRate, {}, again, container_);
   doc_ = p;
+}
+
+RowGainPtr SourceEqs::marked(doc::TrackId track) const noexcept {
+  if (track == whole_) return container_.marks;
+  const auto e = of_.find(track.value);
+  return e != of_.end() ? e->second.marks : nullptr;
 }
 
 void SourceEqs::applyThen(std::shared_ptr<const PaintLog> heard) {

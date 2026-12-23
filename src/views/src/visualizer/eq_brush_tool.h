@@ -112,6 +112,9 @@ public:
   bool cancel() override;
   bool key(const ui::KeyEvent& e) override;
   void paint(ui::PaintContext& ctx, const PlotMap& map) override;
+  void lines(const PlotMap& map, const std::function<void(const Line&)>& draw) const override;
+  bool sizing() const override { return state_ == State::Sizing; }
+  bool timing() const override { return state_ == State::Painting || state_ == State::Pressed || state_ == State::Moving; }
   ui::Cursor cursorAt(ui::Vec2 p, const PlotMap& map) const override;
   std::shared_ptr<const RowGain> preview() const override { return preview_; }
 
@@ -151,6 +154,7 @@ private:
   ui::IRect ringRect(ui::Vec2 p, const PlotMap& map) const noexcept;
   void hoverStroke(const doc::PaintedStroke* s);
   void select(const doc::PaintedStroke* s);
+  void answer();
   void selectNear(const doc::PaintedStroke& was, Ticks by, double octaves, bool dynamic);
   std::vector<double> thresholdsOf(const doc::PaintTarget& t, const doc::BrushFit& fit) const;
   void show(RowGainPtr p);

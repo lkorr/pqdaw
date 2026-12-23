@@ -9,6 +9,7 @@
 #include "pq/document/panel.h"
 #include "pq/dsp/atoms.h"
 #include "pq/dsp/band_dynamics.h"
+#include "eq_shape.h"
 
 namespace pq::views::visualizer {
 
@@ -34,16 +35,25 @@ void BandHistory::release(Kept& k) {
   k.share = 0.0f;
 }
 
-void BandHistory::follow(uint32_t source, const doc::PaintEq* eq) {
+void BandHistory::follow(uint32_t source, const doc::PaintEq* eq, const LaneTime& time) {
   const auto dynamic = [&](const doc::PaintBand& b) { return b.dynamic && b.active && eq->active; };
   if (std::exchange(source_, source) != source) ++stamp_;
+  if (!(time == time_)) {
+    time_ = time;
+    for (const auto& k : all_) k->runs = false, k->column = -1, k->sum = 0.0, k->n = 0;  // (what is open of a column is kept already)
+    ++stamp_;
+  }
   followed_ = 0;
   if (eq != nullptr)
     for (const doc::PaintBand& b : eq->bands)
       if (dynamic(b)) {
         Kept* k = kept(b.id);
         if (k == nullptr) k = all_.emplace_back(std::make_unique<Kept>()).get();
-        k->band = b;
+        if (k->band != b) {
+          edited(*k, b);
+          k->band = b;
+          ++stamp_;
+        }
         ++followed_;
       }
   for (const auto& k : all_) {
@@ -52,6 +62,30 @@ void BandHistory::follow(uint32_t source, const doc::PaintEq* eq) {
     ++stamp_;
     if (!on) release(*k);
   }
+}
+
+void BandHistory::edited(Kept& k, const doc::PaintBand& to) {
+  doc::PaintBand moved = to;  // … without what makes it stronger
+  moved.gain = k.band.gain;
+  const auto over = [&](const TickSpan& where, auto&& f) {  // f(chunk, first, n) of its columns there
+    if (where.empty()) return;
+    const double end = static_cast<double>(k.columns.size() * kChunk);
+    const auto a = static_cast<size_t>(std::clamp(std::floor(where.from / kColumnTicks), 0.0, end)), b = static_cast<size_t>(std::clamp(std::ceil(where.to / kColumnTicks), 0.0, end));
+    for (size_t c = a; c < b;) {
+      const size_t in = c % kChunk, n = std::min<size_t>(kChunk - in, b - c);
+      if (Chunk* x = k.columns[c / kChunk].get(); x != nullptr) f(*x, in, n);
+      c += n;
+    }
+  };
+  over(bandDiffers(k.band, moved), [](Chunk& x, size_t in, size_t n) { std::fill_n(x.db.begin() + static_cast<std::ptrdiff_t>(in), n, kUnknown); });
+  const TickSpan answers = doc::sameHearing(k.band.hears, to.hears) ? laneDiffers(k.band.gain, to.gain) | laneDiffers(k.band.threshold, to.threshold) | laneDiffers(k.band.ratio, to.ratio) |
+                                                                          laneDiffers(k.band.attack, to.attack) | laneDiffers(k.band.release, to.release)
+                                                                    : TickSpan::all();
+  over(answers, [](Chunk& x, size_t in, size_t n) {
+    if (n == kChunk) x.heard.reset();
+    else
+      for (size_t i = in; i < in + n; ++i) x.heard.reset(i);
+  });
 }
 
 void BandHistory::clear() {
@@ -105,12 +139,14 @@ bool BandHistory::read(Kept& k) {
     if (missing < n) (void)f->scopeRead(static_cast<uint64_t>(from + missing), n - missing, out);
     uint32_t i = 0;
     for (; i < n; i += kStep) {
-      const float beat = beats_[i], share = std::isfinite(shares_[i]) ? shares_[i] : 0.0f;
+      constexpr auto kPerBeat = static_cast<double>(kPpq);
+      const float share = std::isfinite(shares_[i]) ? shares_[i] : 0.0f;
+      const double beat = time_.lane(static_cast<double>(beats_[i]) * kPerBeat) / kPerBeat;
       k.share = share;
-      const double way = static_cast<double>(beat) - k.beat;
+      const double way = beat - k.beat;
       const bool on = k.runs && way > 0.0 && way < kMostBeats;
       const bool clock = std::isfinite(beat);
-      const auto column = clock ? static_cast<int64_t>(std::floor(static_cast<double>(beat) * static_cast<double>(kPpq) / kColumnTicks)) : int64_t{-1};
+      const auto column = clock ? static_cast<int64_t>(std::floor(beat * kPerBeat / kColumnTicks)) : int64_t{-1};
       // A run starts with its second reading: whether the song goes on is seen by then. (The first one, at a loop's start, is
       // a 32nd of a column.)
       if (!on || column != k.column) {
@@ -127,7 +163,7 @@ bool BandHistory::read(Kept& k) {
       }
       if (on && column >= 0) k.sum += static_cast<double>(share), ++k.n;
       k.runs = clock;
-      k.beat = clock ? static_cast<double>(beat) : 0.0;
+      k.beat = clock ? beat : 0.0;
     }
     k.next = static_cast<uint64_t>(next) + i;  // (the next reading a step after the last one, also when it is not there yet)
     changed = close(k, k.column) || changed;   // what there is of the open one
@@ -144,10 +180,11 @@ bool BandHistory::close(Kept& k, int64_t from) {
     const auto v = static_cast<int8_t>(std::clamp<long>(std::lround(db * kPerDb), -127, 127));
     const auto chunk = static_cast<size_t>(c / kChunk);
     if (k.columns.size() <= chunk) k.columns.resize(chunk + 1);
-    if (!k.columns[chunk]) k.columns[chunk] = std::make_unique<std::array<int8_t, kChunk>>(), k.columns[chunk]->fill(kUnknown);
-    int8_t& at = (*k.columns[chunk])[static_cast<size_t>(c % kChunk)];
-    changed = changed || at != v;
-    at = v;
+    if (!k.columns[chunk]) k.columns[chunk] = std::make_unique<Chunk>(), k.columns[chunk]->db.fill(kUnknown);
+    const auto in = static_cast<size_t>(c % kChunk);
+    Chunk& to = *k.columns[chunk];
+    changed = changed || to.db[in] != v || !to.heard[in];
+    to.db[in] = v, to.heard[in] = true;
   }
   return changed;
 }
@@ -172,8 +209,20 @@ size_t BandHistory::at(uint32_t source, double tick, std::span<BandMove> out) co
       continue;
     }
     if (c / kChunk >= k->columns.size() || !k->columns[c / kChunk]) continue;
-    const int8_t v = (*k->columns[c / kChunk])[c % kChunk];
+    const int8_t v = k->columns[c / kChunk]->db[c % kChunk];
     if (v != kUnknown && v != 0) out[n++] = {k->band.id, static_cast<float>(v / kPerDb)};
+  }
+  return n;
+}
+
+size_t BandHistory::heard(uint32_t source, double tick, std::span<BandMove> out) const {
+  if (source != source_ || followed_ == 0 || !(tick >= 0.0)) return 0;
+  const auto c = static_cast<size_t>(tick / kColumnTicks);
+  size_t n = 0;
+  for (const auto& k : all_) {
+    if (!k->followed || n == out.size() || c / kChunk >= k->columns.size() || !k->columns[c / kChunk]) continue;
+    const Chunk& x = *k->columns[c / kChunk];
+    if (const int8_t v = x.db[c % kChunk]; v != kUnknown && v != 0 && x.heard[c % kChunk]) out[n++] = {k->band.id, static_cast<float>(v / kPerDb)};
   }
   return n;
 }

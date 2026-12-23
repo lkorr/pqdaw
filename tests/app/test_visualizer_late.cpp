@@ -1,12 +1,17 @@
 // VS.15: the brush of the Visualizer over what a Track Delay moves: the real window over the real service and link. A track hits
 // on every beat; the hit that is printed on beat 4 is painted over, all of it is played again, and that hit is the one that got
 // quieter, on a track and on a group, early and late, with a latent device behind the EQ too. And what the window is told of the
-// delay (VisualizerSource::late) follows an edit of it.
+// delay (VisualizerSource::late) follows an edit of it. VS.13: the mark of a dynamic stroke is on that hit, and what its band did there,
+// read off the engine's own tap, is kept at the stroke, with the stroke's Gain.
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
+#include <chrono>
 #include <cmath>
 #include <memory>
+#include <string_view>
+#include <thread>
 #include <vector>
 
 #include "../../src/views/src/visualizer/eq_brush_tool.h"
@@ -150,6 +155,64 @@ TEST_CASE("VS.15: … with a latent device behind the EQ") {
   x.latency(x.a, 24000.0);
   x.dispatch(SetTrackDelay{x.a, 500.0f});
   CHECK(x.quieterAfterPaintingBeat4(x.a, eq) == std::vector<double>{4.0});
+}
+
+TEST_CASE("VS.13: a dynamic stroke behind a Track Delay: its mark is on the hit it was painted over, and its band is known to have worked there") {
+  for (const float delayMs : {500.0f, -500.0f}) {  // a beat
+    CAPTURE(delayMs);
+    Hits x;
+    const DeviceId eq = x.eq(x.a);
+    x.dispatch(SetTrackDelay{x.a, delayMs});
+    x.start();
+    x.svc->look(true);
+    x.beats(3.0);
+    x.playAll();
+    views::ViewPrefs p = x.ctx.viewPrefs();
+    p.visualizerMarks = true;
+    x.ctx.setViewPrefs(p);
+    x.open();
+    x.ctx.setAnalysisSource([&](DeviceId d) { return x.link->deviceAnalysisTap(d); }, kSr);
+    x.ctx.setSignalTapSource([&](DeviceId d, std::string_view path) { return x.link->metaSignalTap(d, path, 0); });
+    x.w->drawOn(x.a, eq);
+    x.w->tools().setMode(PlotMode::EqBrush);
+    PaintSettings s = x.w->tools().settings();
+    s.strength = 24.0, s.size = 14.0, s.softness = 0.3, s.dynamic = true;
+    x.w->tools().setSettings(s);
+    x.w->brush().turnMs = 1e9;
+    x.d->advance(0.1);
+    x.d->drag(x.point(4.02), x.point(4.25));
+    x.d->advance(0.2);
+    REQUIRE(x.w->brush().strokes().size() == 1);
+    x.link->flush();
+    x.beats(3.0);
+    // Played again while the window looks on. (From just before the hit: the blocks come far faster than the clock goes, and a tap
+    // that is silent for two seconds of sound is looked at only now and then.)
+    x.link->play(2 * kPpq);
+    for (double done = 0.0; done < 4.5; done += 0.25) {
+      x.beats(0.25);
+      std::this_thread::sleep_for(std::chrono::milliseconds(12));  // (the feed reads on a thread of its own)
+      x.d->advance(0.125);
+    }
+    x.link->stop();
+    x.beats(3.0);
+    x.rest();
+    x.d->advance(0.3);
+    const double lane = 4.13 - static_cast<double>(delayMs) / 500.0;  // where the hit is written
+    const auto did = [&](double beat) {
+      std::array<BandMove, 8> out;
+      const size_t n = x.w->bands().heard(x.slot(x.a), beat * kPpq, out);
+      return n == 0 ? 0.0f : out[0].db;
+    };
+    MESSAGE("delay " << delayMs << " ms: at the stroke " << did(lane) << " dB, a beat before it " << did(lane - 1.0) << ", after it " << did(lane + 1.0));
+    CHECK(did(lane) < -0.9f);  // (every hit is as loud as the others: its Threshold is 2 dB under them, band_level.h)
+    for (const double beside : {lane - 1.0, lane + 1.0}) CHECK(did(beside) == 0.0f);
+    EqMarks& marks = const_cast<PrintPicture&>(x.w->print().picture()).marking();
+    const auto row = static_cast<uint32_t>(dsp::sourceRowOf(static_cast<float>(kHz[kTone])));
+    CHECK(marks.at(4.13 * kPpq, row) > 0.9f);
+    for (const double beside : {3.13, 5.13}) CHECK(marks.at(beside * kPpq, row) < 0.02f);
+    CHECK(marks.did(4.1 * kPpq, 4.16 * kPpq) != 0);  // (what fills it)
+    CHECK(marks.did(4.1 * kPpq - kPpq, 4.16 * kPpq - kPpq) == 0);
+  }
 }
 
 TEST_CASE("VS.15 service: a source says how late it plays, at every edit of the delay, and tells the window") {

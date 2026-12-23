@@ -153,10 +153,42 @@ void PrintPicture::setAll(RowGainPtr now) {
     mixLevels_ = {}, mixColours_ = {};
     for (Column& c : ring_) c.mixed = false;
   }
+  if (!span.empty() && level_ >= 0) {
+    const double node = nodeTicks();
+    for (Column& c : ring_) {
+      if (c.sound == 0 || c.node < 0 || !span.overlaps(static_cast<double>(c.node) * node, static_cast<double>(c.node + 1) * node)) continue;
+      if (c.mixed) c.lit = false;
+      else c.looks = 0;
+    }
+  }
+}
+
+// ---- VS.13: the marks -------------------------------------------------------------------------------------------------------
+
+void PrintPicture::setMarks(const EqMarks::What& what) {
+  if (what == markWhat_) return;
+  markWhat_ = what;
+  remark();
+}
+
+void PrintPicture::setMarked(std::vector<EqMarks::Layer> eqs) {
+  if (eqs == markLayers_) return;
+  markLayers_ = std::move(eqs);
+  remark();
+}
+
+void PrintPicture::setMotion(const BandMotion* m) {
+  motion_ = m;
+  motionSeen_ = {};
+  marking_.setMotion(m);
+}
+
+void PrintPicture::remark() {
+  const TickSpan span = marking_.set(markLayers_, markWhat_);
   if (span.empty() || level_ < 0) return;
   const double node = nodeTicks();
-  for (Column& c : ring_) {
-    if (c.sound == 0 || c.node < 0 || !span.overlaps(static_cast<double>(c.node) * node, static_cast<double>(c.node + 1) * node)) continue;
+  for (Column& c : ring_) {  // (also where nothing sounds: the mark is there all the same)
+    if (c.node < 0 || !span.overlaps(static_cast<double>(c.node) * node, static_cast<double>(c.node + 1) * node)) continue;
     if (c.mixed) c.lit = false;
     else c.looks = 0;
   }
@@ -463,6 +495,16 @@ PrintPicture::Change PrintPicture::sync(ui::TexturePool* pool, PrintStore& store
   if (look == Look::All) ++stats_.fullLooks;
   const uint32_t stamp = store.stamp();  // before anything is read
   const PrintStore::View view = store.view(look == Look::All);
+  // What dynamic bands did there may have come in after the print: their marks are filled again.
+  if (look != Look::None && marking_.answers())
+    if (const uint64_t now = motion_->stamp(); now != motionSeen_[look == Look::All ? 1 : 0]) {
+      motionSeen_[look == Look::All ? 1 : 0] = now;
+      for (int64_t n = std::max(n0, l0); n < std::min(n1, l1); ++n)
+        if (Column& c = at(n); c.node == n && c.did != marking_.did(static_cast<double>(n) * node, static_cast<double>(n + 1) * node)) {
+          if (c.mixed) c.lit = false;
+          else c.looks = 0;
+        }
+    }
   int64_t first = -1, last = -1;
   bool more = false;
   uint64_t recoloured = 0;
@@ -499,6 +541,14 @@ PrintPicture::Change PrintPicture::sync(ui::TexturePool* pool, PrintStore& store
       ++stats_.lit;
     }
     todo |= dull;
+    if (marking_.any())
+      for (uint64_t m = todo; m != 0; m &= m - 1) {
+        const int64_t n = t + std::countr_zero(m);
+        const double t0 = static_cast<double>(n) * node, t1 = static_cast<double>(n + 1) * node;
+        const uint32_t took = marking_.over(t0, t1, texels_.data() + static_cast<size_t>(std::countr_zero(m)) * kRows);
+        at(n).did = marking_.did(t0, t1);
+        if (((stale | dull) >> std::countr_zero(m) & 1u) != 0) recoloured += took;
+      }
     if (texture_ != 0) upload(t, todo);
     const int64_t from = t + std::countr_zero(todo), to = t + 64 - std::countl_zero(todo);
     first = first < 0 ? from : std::min(first, from), last = std::max(last, to);

@@ -28,10 +28,14 @@ class BandMotion {
 public:
   virtual ~BandMotion() = default;
   static constexpr uint32_t kMaster = UINT32_MAX;  // as `source`: the master's EQ
-  // The moves at song tick `tick` of the source with the number `source` (VisualizerSource::source), as heard in what is printed
-  // there: the band's latency to the source's tap is already taken out. At most out.size(); returns how many. A band that does
-  // nothing there, or of which nothing is known (never played, forgotten), is left out.
+  // The moves of the source with the number `source` (VisualizerSource::source) at the tick `tick` of its lanes: what they do to the
+  // sound that is written there, whatever latency lies before, in and after the EQ. Where that is in the picture: LaneTime
+  // (VS.15). At most out.size(); returns how many. A band that does nothing there, or of which nothing is known (never played,
+  // forgotten), is left out.
   virtual size_t at(uint32_t source, double tick, std::span<BandMove> out) const = 0;
+  // VS.13: only what the bands were heard to do there as they are now: nothing from before an edit of a Gain or of how it answers (that is
+  // in the print, so at() has it), nor of what lies before the playhead. For what says how far a band works (eq_marks.h).
+  virtual size_t heard(uint32_t source, double tick, std::span<BandMove> out) const { return at(source, tick, out); }
   // Another number whenever at() may answer differently: a view that finds the same one, at the same tick, draws nothing.
   virtual uint64_t stamp() const noexcept = 0;
 };

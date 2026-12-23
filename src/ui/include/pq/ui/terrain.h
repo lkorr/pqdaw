@@ -47,7 +47,7 @@ inline constexpr uint32_t kTerrainLiveSlot = kTerrainSlots;   // one more: the l
 inline constexpr uint32_t kTerrainMaxRows = kTerrainSlots + 4;
 inline constexpr uint32_t kTerrainMaxCurves = 24;             // VS.10: curves in the front wall
 inline constexpr uint32_t kTerrainRules = 16;
-inline constexpr uint32_t kTerrainTints = 8;                  // VS.10: colours a slice's parts can be coated with
+inline constexpr uint32_t kTerrainTints = 10;                 // VS.10: colours a slice's parts can be coated with
 inline constexpr uint32_t kTerrainPalette = 64;               // the palette is kTerrainPalette²: [frequency][level]
 
 // One cross-section, in painter's order. Its levels are a blend of two slots (a row can sit between slices); refA … the

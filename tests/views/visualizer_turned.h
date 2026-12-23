@@ -1,0 +1,149 @@
+#pragma once
+
+// VS.10 / VS.13: the Visualizer's window with its spectrogram turned, for its tests: Turned (Stage with a GPU, the buttons, tracks that
+// can be painted on) and apart (how far two pictures are from each other).
+
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <memory>
+#include <span>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "../../src/views/src/visualizer/eq_brush_tool.h"
+#include "../../src/views/src/visualizer/eq_lines.h"
+#include "../../src/views/src/visualizer/print_pane.h"
+#include "../../src/views/src/visualizer/turn_view.h"
+#include "../../src/views/src/visualizer/visualizer_window.h"
+#include "pq/document/commands.h"
+#include "pq/document/edit_eq_brush.h"
+#include "pq/document/paint_eq.h"
+#include "pq/ui/image.h"
+#include "visualizer_fixture.h"
+#include "visualizer_stage.h"
+
+namespace pq::views::vtest {
+
+using visualizer::EqBrushTool;
+using visualizer::PaintSettings;
+using visualizer::PlotMode;
+using visualizer::TurnView;
+
+struct Turned : Stage {
+  VisualizerWindow* w = nullptr;
+  explicit Turned(uint32_t wide = 1100, uint32_t high = 560) : Stage(wide, high) {}
+  // The window over all of the stage, `a` … `b` bars in view.
+  void show(double a, double b) {
+    w = &open({0, 0, static_cast<float>(d.tree().width()) / d.tree().scale(), static_cast<float>(d.tree().height()) / d.tree().scale()});
+    bars(*w, a, b);
+    REQUIRE(d.enableGpu().ok());
+    settle();
+  }
+  // Two audio tracks (what is painted on a MIDI track needs an instrument there), 16 bars of them.
+  void two() {
+    for (const auto& [name, rgb] : {std::pair{"Pad", 0x8499F0u}, std::pair{"Bass", 0x4BB416u}}) {
+      (void)track(name, rgb, doc::TrackKind::Audio);
+      port.list.back().paint = std::make_shared<const PaintLog>(PaintLog{PaintState{1, {}}});  // (heard without an EQ)
+      print(port.store, port.list.back().source, 1, name, 0.0, 64.0);
+    }
+    ctx.setStartMarker(8 * kBar);
+  }
+  TurnView& turn() const { return w->turn(); }
+  void settle(double seconds = 0.7) {
+    d.advance(seconds);
+    for (int i = 0; i < 3; ++i) {
+      REQUIRE(d.render().ok());
+      d.advance(0.02);
+    }
+  }
+  // A tool in hand, and the window drawn as it is with it: its controls have a row of their own.
+  void hold(PlotMode m) {
+    w->tools().setMode(m);
+    settle(0.02);
+  }
+  void press(const char* name) { d.click(centre(w->find(name)->rect())); }
+  void to(const char* name) {
+    press(name);
+    settle();
+  }
+  // One track alone, by its name.
+  void alone(const char* name) {
+    for (size_t i = 0; i < w->legend().items().size(); ++i)
+      if (w->legend().items()[i].name == name) {
+        d.click(centre(w->legend().itemRect(i)));
+        settle(0.1);
+        return;
+      }
+    FAIL("no " << name);
+  }
+  size_t steps() { return ctx.store().history().cursor(); }
+  doc::TrackId trackOf(const char* name) { return port.byName(name)->track; }
+  std::vector<doc::PaintBand> bandsOf(const char* name) {
+    const auto e = doc::paintEq(*ctx.doc(), trackOf(name));
+    return e ? e->bands : std::vector<doc::PaintBand>{};
+  }
+  // A bell on a track's paint EQ.
+  doc::DeviceId bell(const char* name, double hz, double db, double q = 1.0) { return bellOf(trackOf(name), hz, db, q); }
+  doc::DeviceId bellOf(doc::TrackId on, double hz, double db, double q = 1.0) {
+    const auto bands = [&] {
+      const auto e = doc::paintEq(*ctx.doc(), on);
+      return e ? e->bands : std::vector<doc::PaintBand>{};
+    };
+    std::vector<doc::DeviceId> before;
+    for (const doc::PaintBand& b : bands()) before.push_back(b.id);
+    doc::ops::PaintBandEdit e;
+    e.hz = hz, e.gainDb = db, e.q = q;
+    const auto r = doc::ops::paintBands(*ctx.doc(), ctx.store().ids(), on, std::span(&e, 1), "EQ Line");
+    REQUIRE(r.ok());
+    REQUIRE(ctx.store().dispatch(r->command).ok());
+    for (const doc::PaintBand& b : bands())
+      if (std::find(before.begin(), before.end(), b.id) == before.end() && b.gain.at(0.0) != 0.0) return b.id;
+    return {};
+  }
+  // That band answers to the sound, with this Gain (VS.11).
+  void dynamic(doc::TrackId on, doc::DeviceId band, double db) {
+    doc::ops::PaintBandEdit e;
+    e.band = band, e.gainDb = db, e.dynamic = true;
+    const auto r = doc::ops::paintBands(*ctx.doc(), ctx.store().ids(), on, std::span(&e, 1), "EQ Line");
+    REQUIRE(r.ok());
+    REQUIRE(ctx.store().dispatch(r->command).ok());
+    settle(0.1);
+  }
+  Vec2 middle() const { return centre(w->print().rect()); }
+  // A place of the flat picture.
+  Vec2 flatAt(double tick, double hz) const { return {w->print().xOfTick(tick), w->print().yOfRow(static_cast<double>(dsp::sourceRowOf(static_cast<float>(hz))))}; }
+  EqBrushTool& brush() const { return w->brush(); }
+  void brushOf(double strength, double size, double softness, bool boost = false) {
+    PaintSettings p = w->tools().settings();
+    p.strength = strength, p.size = size, p.softness = softness, p.boost = boost;
+    w->tools().setSettings(p);
+  }
+  void landed() {  // the strokes that wait are in the document
+    for (int i = 0; i < 100000 && brush().waiting() != 0; ++i) d.advance(0.016);
+    REQUIRE(brush().waiting() == 0);
+  }
+  std::vector<doc::PaintedStroke> strokesOf(const char* name) {
+    const auto e = doc::paintEq(*ctx.doc(), trackOf(name));
+    return e ? doc::paintedStrokes(*e) : std::vector<doc::PaintedStroke>{};
+  }
+};
+
+// Differences of two pictures over a rect: the largest and the mean, 0 … 255.
+inline std::pair<int, double> apart(const Image& a, const Image& b, const IRect& r) {
+  int most = 0;
+  double sum = 0.0;
+  for (int32_t y = r.y; y < r.bottom(); ++y)
+    for (int32_t x = r.x; x < r.right(); ++x)
+      for (uint32_t k = 0; k < 3; ++k) {
+        const size_t at = (static_cast<size_t>(y) * a.width + static_cast<size_t>(x)) * 4 + k;
+        const int d = std::abs(int{a.rgba[at]} - int{b.rgba[at]});
+        most = std::max(most, d), sum += d;
+      }
+  return {most, sum / (3.0 * r.w * r.h)};
+}
+
+}  // namespace pq::views::vtest

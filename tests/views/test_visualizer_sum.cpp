@@ -112,6 +112,19 @@ struct Summing : Stage {
     return port.chains[c.track.value] = c;
   }
   uint32_t next = 100;
+  // What leaves a chain that does nothing, printed where it is heard: `late` columns after `sum`.
+  void heardLater(const VisualizerChain& c, const Signal& sum, int late) {
+    const double shift = late * static_cast<double>(PrintStore::kColumnTicks), end = static_cast<double>(sum.size()) * vtest::kTicksPerFrame;
+    port.store.clear(c.after);
+    dsp::SourceAnalyzer x(vtest::kernelOf(), 0.0);
+    const auto sink = [&](const dsp::SourceColumn& k) {
+      const double from = std::max(0.0, (k.centre - 0.5 * k.frames) * vtest::kTicksPerFrame), to = std::min(end, (k.centre + 0.5 * k.frames) * vtest::kTicksPerFrame);
+      if (to > from && to + shift > 0.0) port.store.write(c.after, std::max(from + shift, 0.0), to + shift, c.afterRevision, k);
+    };
+    x.push(sum.l.data(), sum.r.data(), static_cast<uint32_t>(sum.size()), sink);
+    x.pushSilence(vtest::kernelOf().delayFrames() + vtest::kernelOf().hopFrames(), sink);
+    port.store.flush(c.after);
+  }
   void show(double a, double b) {
     w = &open({0, 0, static_cast<float>(d.tree().width()) / d.tree().scale(), static_cast<float>(d.tree().height()) / d.tree().scale()});
     bars(*w, a, b);
@@ -843,7 +856,162 @@ TEST_CASE("visualizer sum: an EQ edit is seen at once, before and after the chai
   for (const double hz : {500.0, 2000.0}) CHECK(std::abs(s.light(each, 8.0, hz) - s.light(heard, 8.0, hz)) <= 8);
 }
 
+// VS.13: a stroke of the brush goes to the EQ that is named, is in the picture once, and its mark is where it is.
+TEST_CASE("visualizer sum: painting before and after the chain, on tracks and on their sum") {
+  struct Shown {
+    bool summed, after;
+    const char* alone;  // whose EQ it is then
+  };
+  for (const Shown& how : {Shown{false, false, nullptr}, Shown{true, false, nullptr}, Shown{false, true, nullptr}, Shown{true, true, nullptr}, Shown{false, true, "One"}, Shown{true, true, "One"}}) {
+    CAPTURE(how.summed);
+    CAPTURE(how.after);
+    CAPTURE(how.alone != nullptr);
+    Summing s;
+    s.add("One", kRed, Signal(16).add(sine(500.0, 0.2)));
+    s.add("Other", kBlue, Signal(16).add(sine(2000.0, 0.2)));
+    s.chain({}, {0, 1}, [](const Signal& in) {
+      Signal out = in;
+      for (float& v : out.l) v *= 0.5f;
+      for (float& v : out.r) v *= 0.5f;
+      return out;
+    });
+    s.show(1, 3);
+    s.w->setSound(Sound::Summed, how.summed), s.w->setSound(Sound::After, how.after);
+    if (how.alone != nullptr) s.pick(how.alone);
+    s.d.advance(0.1);
+    const bool sum = how.summed && how.alone == nullptr;
+    const auto reading = [&](double hz) {  // dB at bar 3
+      (void)s.d.move(s.at(8.0, hz));
+      for (const PointerLine& l : s.w->print().pointerLines())
+        if (l.text == (sum ? "Sum" : hz < 1000.0 ? "One" : "Other") && l.value.size() > 3) return -std::stod(l.value.substr(3));  // ("−14 dB")
+      return 0.0;
+    };
+    (void)s.picture();
+    const double was = reading(500.0), other = how.alone == nullptr ? reading(2000.0) : 0.0;
+    REQUIRE(was < -5.0);
+    const int before = s.light(s.picture(), 8.0, 500.0);
+    s.d.click(centre(s.w->tools().find("eq-brush")->rect()));
+    s.d.tree().layoutNow();
+    REQUIRE(s.w->tools().mode() == PlotMode::EqBrush);
+    PaintSettings brush = s.w->tools().settings();
+    brush.strength = 12.0, brush.size = 24.0, brush.softness = 0.3, brush.boost = false, brush.dynamic = false;
+    s.w->tools().setSettings(brush);
+    const doc::TrackId whose = how.alone != nullptr ? s.port.byName(how.alone)->track : s.ctx.doc()->master->id;
+    CHECK(s.w->target().track == whose);
+    CHECK(s.w->tools().eq().text().name.find(how.alone != nullptr ? how.alone : "Master") != std::string::npos);
+    s.d.down(s.at(6.0, 500.0));
+    for (int i = 1; i <= 16; ++i) s.d.move(s.at(6.0 + 0.25 * i, 500.0));
+    s.d.advance(0.1);
+    EqMarks& marks = const_cast<PrintPicture&>(s.w->print().picture()).marking();
+    const auto markAt = [&](double beat, double hz) { return marks.at(beat * static_cast<double>(kPpq), static_cast<uint32_t>(rowOf(hz))); };
+    CHECK(marks.size() == 1);
+    CHECK(markAt(8.0, 500.0) > 0.8f);
+    const int held = s.light(s.picture(), 8.0, 500.0);
+    s.d.up(s.at(10.0, 500.0));
+    for (int i = 0; i < 100000 && s.w->brush().waiting() != 0; ++i) s.d.advance(0.016);
+    REQUIRE(s.w->brush().waiting() == 0);
+    s.d.advance(0.1);
+    const auto eq = doc::paintEq(*s.ctx.doc(), whose);
+    REQUIRE(eq.has_value());
+    CHECK(doc::paintedStrokes(*eq).size() == 1);
+    CHECK_FALSE(doc::paintEq(*s.ctx.doc(), how.alone != nullptr ? s.ctx.doc()->master->id : s.port.byName("One")->track).has_value());
+    CHECK(marks.size() == 1);
+    CHECK(markAt(8.0, 500.0) > 0.8f);
+    CHECK(markAt(5.0, 500.0) < 0.1f);
+    CHECK(markAt(8.0, 2000.0) < 0.1f);
+    const int landed = s.light(s.picture(), 8.0, 500.0);
+    CHECK(landed < before - 40);
+    CHECK(held < before - 0.7 * (before - landed));  // (held it was in the picture as well, once: what was found for it is a little more)
+    CHECK(held > landed - 10);
+    CHECK(reading(500.0) == doctest::Approx(was - 12.0).epsilon(0.07));  // (once)
+    if (how.alone == nullptr) CHECK(std::fabs(reading(2000.0) - other) <= 1.0);
+    // The marks off: the sound is what it was with them.
+    const double told = reading(500.0);
+    s.press("marks");
+    s.d.advance(0.1);
+    CHECK(marks.size() == 0);
+    CHECK(reading(500.0) == told);
+    // One undo takes the stroke and its mark away.
+    s.press("marks");
+    REQUIRE(s.ctx.store().undo());
+    s.d.advance(0.1);
+    CHECK(marks.size() == 0);
+    CHECK(std::fabs(reading(500.0) - was) <= 0.01);
+  }
+}
+
 // ---- the window ----------------------------------------------------------------------------------------------------------------
+
+TEST_CASE("visualizer sum: a stroke on the land goes to the EQ of the group or the master that is shown, and is in the picture once") {
+  for (const bool group : {false, true})
+    for (const int how : {1, 2, 3}) {  // Summed, After, both
+      CAPTURE(group);
+      CAPTURE(how);
+      Summing s(1100, 600);
+      const Signal tone = Signal(16).add(sine(500.0, 0.1));
+      const doc::TrackId g = s.track("Group", kGreen, doc::TrackKind::Group);
+      vtest::print(s.port.store, 0, 1, Signal(16).add(sine(500.0, 0.2)));
+      s.port.list.back().paint = std::make_shared<const PaintLog>(PaintLog{PaintState{1, {}}});
+      s.signals.push_back(Signal(16).add(sine(500.0, 0.2)));
+      s.add("In One", kRed, tone, g), s.add("In Other", kBlue, tone, g);
+      s.add("Out", kYellow, Signal(16).add(sine(3000.0, 0.1)));
+      const auto half = [](const Signal& in) {
+        Signal out = in;
+        for (float& v : out.l) v *= 0.5f;
+        for (float& v : out.r) v *= 0.5f;
+        return out;
+      };
+      s.chain({}, {0, 3}, half), s.chain(g, {1, 2}, half);
+      s.ctx.setStartMarker(4 * kBar);
+      s.show(0, 4);
+      REQUIRE(s.d.enableGpu().ok());
+      s.w->setSound(Sound::Summed, (how & 1) != 0), s.w->setSound(Sound::After, (how & 2) != 0);
+      if (group) s.w->legend().onPick(g, true);
+      s.d.advance(0.1);
+      const doc::TrackId whose = group ? g : s.ctx.doc()->master->id;
+      const auto reading = [&] {  // of the loudest that is named, at bar 3
+        (void)s.d.move(s.at(8.0, 500.0));
+        for (const PointerLine& l : s.w->print().pointerLines())
+          if (l.value.size() > 3) return -std::stod(l.value.substr(3));
+        return 0.0;
+      };
+      (void)s.picture();
+      const double was = reading();
+      REQUIRE(was < -5.0);
+      s.d.click(centre(s.w->tools().find("eq-brush")->rect()));
+      s.d.tree().layoutNow();
+      PaintSettings brush = s.w->tools().settings();
+      brush.strength = 12.0, brush.size = 30.0, brush.softness = 0.2, brush.boost = false, brush.dynamic = false;
+      s.w->tools().setSettings(brush);
+      s.press("turned");
+      s.d.advance(0.8);
+      (void)s.picture();
+      CHECK(s.w->target().track == whose);
+      REQUIRE(s.w->tools().mode() == PlotMode::EqBrush);
+      Vec2 p = s.w->turn().onLand(8.0 * static_cast<double>(kPpq), 500.0);
+      p.y += 4.0f;  // (on the ridge, not past its crest)
+      REQUIRE(s.w->turn().spotAt(p).has_value());
+      CHECK(s.w->turn().spotAt(p)->tick == doctest::Approx(8.0 * static_cast<double>(kPpq)).epsilon(0.05));
+      s.d.down(p);
+      s.d.move({p.x + 1.0f, p.y});
+      s.d.up({p.x + 1.0f, p.y});
+      for (int i = 0; i < 100000 && s.w->brush().waiting() != 0; ++i) s.d.advance(0.016);
+      REQUIRE(s.w->brush().waiting() == 0);
+      s.d.advance(0.1);
+      const auto eq = doc::paintEq(*s.ctx.doc(), whose);
+      REQUIRE(eq.has_value());
+      CHECK(doc::paintedStrokes(*eq).size() == 1);
+      for (const doc::TrackId other : {group ? s.ctx.doc()->master->id : g, s.port.byName("In One")->track, s.port.byName("Out")->track}) CHECK_FALSE(doc::paintEq(*s.ctx.doc(), other).has_value());
+      const EqMarks& marks = const_cast<PrintPicture&>(s.w->print().picture()).marking();
+      CHECK(marks.size() == 1);
+      s.press("flat");
+      s.d.advance(0.8);
+      (void)s.picture();
+      const double now = reading();
+      MESSAGE(std::string(group ? "group" : "master") << ", " << how << ": " << was << " dB, " << now << " dB");
+      CHECK(now == doctest::Approx(was - 12.0).epsilon(0.07));
+    }
+}
 
 TEST_CASE("visualizer sum: whose it is: the master's, a group's, nobody's; solo") {
   Summing s;
@@ -929,6 +1097,79 @@ TEST_CASE("visualizer sum: a stroke on a group with a Track Delay: on what goes 
   }
 }
 
+TEST_CASE("visualizer sum: a stroke that is painted on the land over a group with a Track Delay, its mark and the pointer's box are at the hit in the sum (VS.13, VS.15)") {
+  for (const int late : {48, -48}) {  // columns: a beat
+    CAPTURE(late);
+    Summing s;
+    const Signal hit = Signal(48.0).add([](double t) { return t >= 10.0 && t < 10.5 ? 0.05 * std::sin(vtest::kTau * 500.0 * t) : 0.0; });  // beat 20
+    const doc::TrackId g = s.track("Group", kGreen, doc::TrackKind::Group);
+    s.signals.push_back(hit);
+    s.port.list.back().late = late / 96.0;  // seconds
+    const Signal other = Signal(48.0).add(sine(4000.0, 0.02));
+    s.add("In", kRed, hit, g), s.add("Other", kBlue, other, g);
+    const VisualizerChain c = s.chain(g, {1, 2});
+    Signal sum = hit;
+    s.heardLater(c, sum.mix(other), late);
+    s.show(2, 8);
+    s.ctx.setStartMarker(8 * kBar);
+    s.w->legend().onPick(g, true);
+    s.w->setSound(Sound::Summed, true), s.w->setSound(Sound::After, true);
+    s.w->tools().setMode(PlotMode::EqBrush);
+    s.w->brush().turnMs = std::numeric_limits<double>::infinity();
+    PaintSettings brush = s.w->tools().settings();
+    brush.strength = 24.0, brush.size = 12.0;
+    s.w->tools().setSettings(brush);
+    s.press("turned");
+    s.d.advance(1.0);
+    (void)s.picture();
+    REQUIRE(s.w->print().picture().chain().sum == c.after);
+    REQUIRE(s.w->brush().target().track == g);
+
+    const double hitAt = 20.5 + late / 48.0;  // beats
+    const Vec2 top = s.w->turn().onLand(hitAt * static_cast<double>(kPpq), 500.0), at{top.x, top.y + 4.0f};  // (under its crest)
+    const auto spot = s.w->turn().spotAt(at);
+    REQUIRE(spot.has_value());
+    const double heard = spot->tick / static_cast<double>(kPpq), lane = heard - late / 48.0;
+    REQUIRE(std::fabs(heard - hitAt) < 0.2);  // (within the hit)
+    s.d.move(at);
+    s.d.advance(0.2);
+    std::vector<std::string> told;
+    for (const PointerLine& l : s.w->turn().pointerLines()) told.push_back(l.text);
+    REQUIRE(told.size() == 3);  // the sum, whose it is, where
+    CHECK(told[0] == "Sum");
+    CHECK(told[1] == "In");
+    EqMarks& m = const_cast<PrintPicture&>(s.w->print().picture()).marking();
+    const auto marked = [&](double beat) { return m.at(beat * static_cast<double>(kPpq), static_cast<uint32_t>(rowOf(500.0))); };
+    s.d.down(at);
+    s.d.advance(0.1);
+    CHECK(marked(heard) > 0.9f);  // (while it grows)
+    CHECK(marked(lane) < 0.02f);
+    s.d.up(at);
+    s.d.advance(0.1);
+    const std::vector<doc::PaintedStroke> strokes = doc::paintedStrokes(doc::paintEq(*s.ctx.doc(), g).value());
+    REQUIRE(strokes.size() == 1);
+    CHECK(0.5 * static_cast<double>(strokes[0].from + strokes[0].to) / static_cast<double>(kPpq) == doctest::Approx(lane).epsilon(0.003));
+    for (const char* view : {"turned", "flat"}) {
+      CAPTURE(std::string(view));
+      s.press(view);
+      s.d.advance(1.0);
+      CHECK(marked(heard) > 0.9f);
+      for (const double beside : {heard - 1.0, heard + 1.0}) CHECK(marked(beside) < 0.02f);
+    }
+    // And what it does is seen there: the hit is darker by it, in the picture without the marks.
+    s.press("marks");
+    s.d.leave();
+    s.d.advance(0.3);
+    const Image with = s.picture();
+    REQUIRE(s.ctx.store().undo());
+    s.d.advance(0.3);
+    const Image without = s.picture();
+    CHECK(s.light(without, heard, 500.0) > 60);
+    CHECK(s.light(with, heard, 500.0) < s.light(without, heard, 500.0) - 40);
+    CHECK(std::abs(s.light(with, lane, 500.0) - s.light(without, lane, 500.0)) <= 1);
+  }
+}
+
 TEST_CASE("visualizer sum: behind a Track Delay the colours, the marks and the numbers are of the sound that is heard there (VS.15)") {
   constexpr int kColumnsABar = 192;
   constexpr double kSong = 64.0;  // beats
@@ -947,21 +1188,9 @@ TEST_CASE("visualizer sum: behind a Track Delay the colours, the marks and the n
     s.port.list.back().late = late / 96.0;  // seconds
     s.add("One", kRed, parts[0], g), s.add("Other", kBlue, parts[1], g), s.add("Against", kYellow, parts[2], g);
     const VisualizerChain c = s.chain(g, {1, 2, 3});  // it does nothing
-    // What leaves it is printed where it is heard.
-    const double shift = late * static_cast<double>(PrintStore::kColumnTicks), end = kSong * static_cast<double>(kPpq);
-    s.port.store.clear(c.after);
-    {
-      Signal sum = parts[0];
-      sum.mix(parts[1]).mix(parts[2]);
-      dsp::SourceAnalyzer x(vtest::kernelOf(), 0.0);
-      const auto sink = [&](const dsp::SourceColumn& k) {
-        const double from = std::max(0.0, (k.centre - 0.5 * k.frames) * vtest::kTicksPerFrame), to = std::min(end, (k.centre + 0.5 * k.frames) * vtest::kTicksPerFrame);
-        if (to > from && to + shift > 0.0) s.port.store.write(c.after, std::max(from + shift, 0.0), to + shift, c.afterRevision, k);
-      };
-      x.push(sum.l.data(), sum.r.data(), static_cast<uint32_t>(sum.size()), sink);
-      x.pushSilence(vtest::kernelOf().delayFrames() + vtest::kernelOf().hopFrames(), sink);
-      s.port.store.flush(c.after);
-    }
+    Signal sum = parts[0];
+    sum.mix(parts[1]).mix(parts[2]);
+    s.heardLater(c, sum, late);
     s.show(2.5, 5.5);
     s.w->legend().onPick(g, true);
     s.press("summed");
@@ -1076,11 +1305,12 @@ TEST_CASE("visualizer sum: the switches are remembered, there in every window an
     CAPTURE(wide);
     s.w->setGeometry({0, 0, wide, VisualizerWindow::kMinH});
     s.d.tree().layoutNow();
-    std::vector<IRect> places{s.w->tools().rect(), s.w->legend().rect(), s.w->print().rect()};
+    std::vector<IRect> places = vtest::placesOf(s.w->tools());
+    places.insert(places.end(), {s.w->legend().rect(), s.w->print().rect()});
     CHECK(s.w->print().rect().h >= 105);
     CHECK(s.w->legend().rect().w >= 180);  // (names are to be read there)
     CHECK(s.w->print().rect().bottom() <= s.w->rect().bottom());
-    for (const char* name : {"cancelled", "summed", "after", "flat", "turned", "front", "show-stereo", "show-spectrogram"}) {
+    for (const char* name : {"cancelled", "summed", "after", "marks", "flat", "turned", "front", "show-stereo", "show-spectrogram"}) {
       CAPTURE(std::string(name));
       const IRect r = s.w->find(name)->rect();
       CHECK(r.w >= 20);

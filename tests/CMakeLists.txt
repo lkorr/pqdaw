@@ -303,6 +303,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_visualizer_response.cpp  # VS.3: how the Visualizer's stereo image follows the sound: the card by real dispatch, rise and fall timed, range, hold, remembered
     views/test_visualizer_sum.cpp  # VS.12: Summed | After: the blend of the colours by known shares, antiphase, beats, what a chain adds, EQ edits, solo, the switches by real dispatch; pictures, costs
     views/test_visualizer_turn.cpp  # VS.10: the spectrogram that turns: from above the same picture pixel by pixel, never mirrored on the way, slices keep peaks, the EQ in the front edge, dynamic bands, real dispatch, nothing rendered flat or at rest; pictures, costs
+    views/test_visualizer_land.cpp  # VS.13: the paint tools on the turned spectrogram (the pointer on the land; real dispatch: the same edits as flat, right button turns, Esc, lines from the front), the marks of lines and strokes in both views, their switch; pictures, costs
     views/test_waterfall_gpu.cpp  # VS.0: the Waterfall's terrain on the GPU (goldens, idle, two instances), the scrolling faces' motion, 1 / 4 playing (perf)
     views/test_stereo_display.cpp  # VZ.5: the feed's cross-spectrum stage, the Stereo Field / Stereo Image / Phase Scope faces, the scene
     views/test_loudness_display.cpp  # VZ.4: the feed's loudness stage, the Level Meter / LUFS Meter / Loudness History faces, scenes

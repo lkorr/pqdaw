@@ -21,7 +21,7 @@ layout(set = 0, binding = 2, std140) uniform View {
   vec4 ground;      // under it; w: 1 when there is a picture
   vec4 rules[4];    // the picture's rows with a rule (< 0: none)
   vec4 pic3;        // how much a coated part takes on its colour
-  vec4 tints[8];    // the coats' colours
+  vec4 tints[10];   // the coats' colours
 } u;
 bool pictured() { return u.ground.w != 0.0; }
 

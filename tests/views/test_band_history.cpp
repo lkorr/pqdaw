@@ -7,6 +7,8 @@
 //   standing   a transport that stands still keeps nothing; what is heard then is now()
 //   again      a second pass replaces the first; the gain is the one the band had while it played
 //   watching   the tap is read only while a dynamic band is followed
+//   delayed    behind a Track Delay (VS.15) all of it is by the place in the lanes: the Gain that was at work, what an edit changed,
+//              and where it stays when the delay is another one
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -22,7 +24,9 @@
 #include "../../src/views/src/visualizer/band_history.h"
 #include "pq/core/tap_ring.h"
 #include "pq/document/commands.h"
+#include "pq/document/edit_devices.h"
 #include "pq/document/edit_modules.h"
+#include "pq/document/edit_panels.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/modules_eq.h"
 #include "pq/document/panel.h"
@@ -73,12 +77,12 @@ struct Played {
     REQUIRE(st.dispatch(r->command).ok());
     return r->devices.size() > 1 ? r->devices[1] : doc::DeviceId{};
   }
-  void follow() {
+  void follow(const LaneTime& time = {}) {
     const std::optional<doc::PaintEq> e = doc::paintEq(*ctx.doc(), doc::PaintTarget{track});
     REQUIRE(e.has_value());
     for (const doc::PaintBand& b : e->bands)
       if (b.id == band) share_ = b.share;
-    h.follow(kSource, &*e);
+    h.follow(kSource, &*e, time);
     REQUIRE(h.following());
     (void)h.poll();
   }
@@ -111,9 +115,9 @@ struct Played {
   }
   doc::DeviceId share_;
   // What is kept at a beat; NaN: nothing.
-  float at(double beat, uint32_t source = kSource) const {
+  float at(double beat, uint32_t source = kSource, bool heard = false) const {
     std::array<BandMove, 8> out;
-    const size_t n = h.at(source, beat * kTicks, out);
+    const size_t n = heard ? h.heard(source, beat * kTicks, out) : h.at(source, beat * kTicks, out);
     REQUIRE(n <= 1);
     if (n == 0) return std::nanf("");
     CHECK(out[0].band == band);
@@ -211,6 +215,110 @@ TEST_CASE("VS.11 band history: played again it is what the band does now, at the
   x.share = [](double) { return 0.0; };
   x.run(48000, 0);
   CHECK(std::isnan(x.at(1.0)));
+}
+
+TEST_CASE("VS.13 band history: what an edit of the band made untrue was not heard; what comes next is not either") {
+  Played x;
+  x.loop = 4.0;
+  x.follow();
+  x.run(96000, 0);
+  const auto heard = [&](double beat) { return x.at(beat, kSource, true); };
+  CHECK(heard(1.5) == x.at(1.5));
+  const auto change = [&](auto&& set) {
+    doc::ops::PaintBandEdit e;
+    e.band = x.band;
+    set(e);
+    if (e.gainDb || e.hz || e.q || e.thresholdDb) (void)x.edit(e);
+    const uint64_t was = x.h.stamp();
+    x.follow();
+    CHECK(x.h.stamp() != was);
+  };
+  const auto forgets = [&](bool moves, auto&& set) {
+    const float before = x.at(1.5);
+    REQUIRE(heard(1.5) == before);
+    change(set);
+    CHECK(std::isnan(heard(1.5)));
+    CHECK(std::isnan(heard(3.5)));
+    if (moves) CHECK(std::isnan(x.at(1.5)));  // (what it did elsewhere)
+    else CHECK(x.at(1.5) == before);          // (it is in the print)
+    x.run(96000, 0);                          // and once round
+    CHECK(heard(1.5) == x.at(1.5));
+  };
+  forgets(false, [](doc::ops::PaintBandEdit& e) { e.gainDb = -3.0; });
+  forgets(true, [](doc::ops::PaintBandEdit& e) { e.hz = 3000.0; });
+  forgets(true, [](doc::ops::PaintBandEdit& e) { e.q = 3.0; });
+  forgets(false, [](doc::ops::PaintBandEdit& e) { e.thresholdDb = -11.0; });
+  // How it answers, on the EQ's panel; what it hears.
+  doc::DocumentStore& st = x.ctx.store();
+  const auto step = [&](const doc::ops::EditResult& r) {
+    REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
+    REQUIRE(st.dispatch(r->command).ok());
+  };
+  const doc::BandInfo band = *doc::bandInfo(*st.current(), x.band);
+  for (const doc::DeviceId block : {band.ratio, band.attack, band.release})
+    forgets(false, [&](doc::ops::PaintBandEdit&) { step(doc::ops::setDeviceParam(*st.current(), block, std::string(doc::kValueParam), 0.1)); });
+  const auto other = doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Audio, {}, "Kick");
+  step(other);
+  const auto listen = [&](doc::ops::PaintBandEdit&) {
+    for (const doc::ops::CableSource& s : doc::ops::cableSources(*st.current(), x.track, band.sidechain))
+      if (s.track == other->tracks.at(0) && !s.post) return step(doc::ops::setCableSource(*st.current(), st.ids(), nullptr, band.sidechain, std::string(doc::kMainPort), s.ends));
+    FAIL("no such source");
+  };
+  forgets(false, listen);
+  // The same again is no edit.
+  const uint64_t was = x.h.stamp();
+  x.follow();
+  CHECK(x.h.stamp() == was);
+  CHECK(heard(1.5) == x.at(1.5));
+  // Half a beat ahead of what was read last at() answers with now(): there nothing was heard yet but in the pass before.
+  const float before = heard(1.5);
+  x.share = [](double) { return 1.0; };
+  x.run(28800, 0);
+  x.port.play(0);
+  CHECK(x.at(1.5) != before);
+  CHECK(heard(1.5) == before);
+  CHECK(heard(1.0) == x.at(1.0));
+}
+
+TEST_CASE("VS.15 band history: behind a Track Delay it is what the band did to the sound of its lanes, and stays there under another delay") {
+  for (const double late : {0.5, -0.5}) {  // seconds: a beat
+    CAPTURE(late);
+    Played x;
+    x.share = [](double) { return 1.0; };
+    doc::ops::PaintBandEdit none;
+    none.band = x.band, none.gainDb = 0.0;
+    (void)x.edit(none);
+    // Two strokes: around beat 4 and around beat 6.
+    const auto at = [](double beats, double db) { return doc::Breakpoint{static_cast<Ticks>(beats * kTicks), static_cast<float>(doc::paintPosition(doc::BandRole::Gain, db)), 0.0f, {}}; };
+    const auto paint = [&](double beat, double db) {
+      doc::ops::PaintBandEdit e;
+      e.band = x.band;
+      doc::ops::PaintStretch s;
+      s.gain = {at(beat - 0.4, 0.0), at(beat - 0.3, db), at(beat + 0.3, db), at(beat + 0.4, 0.0)};
+      e.stretches = {s};
+      (void)x.edit(e);
+    };
+    paint(4.0, -12.0), paint(6.0, -8.0);
+    const LaneTime time(x.ctx.doc()->timeline, late);
+    x.follow(time);
+    x.run(10 * 24000, 3000);
+    const auto heard = [&](double beat) { return x.at(beat, kSource, true); };
+    CHECK(x.at(4.0) == doctest::Approx(-12.0).epsilon(0.02));
+    CHECK(x.at(6.0) == doctest::Approx(-8.0).epsilon(0.03));
+    for (const double beside : {3.0, 5.0, 7.0}) CHECK(std::isnan(x.at(beside)));  // (it has no Gain there)
+    CHECK(heard(4.0) == x.at(4.0));
+    // An edit of one of them, in its place.
+    paint(6.0, -4.0);
+    x.follow(time);
+    CHECK(std::isnan(heard(6.0)));
+    CHECK(heard(4.0) == x.at(4.0));
+    // The delay is taken away: the lanes, and what was done to their sound, are where they were.
+    const uint64_t was = x.h.stamp();
+    x.follow();
+    CHECK(x.h.stamp() != was);
+    CHECK(x.at(4.0) == doctest::Approx(-12.0).epsilon(0.02));
+    CHECK(heard(4.0) == x.at(4.0));
+  }
 }
 
 TEST_CASE("VS.11 band history: the tap is read only while a dynamic band is followed; what was kept is there again") {

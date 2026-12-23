@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <functional>
 #include <memory>
+#include <span>
 
 #include "lane_time.h"
 #include "pq/dsp/source_analyzer.h"
@@ -55,6 +56,24 @@ public:
   // VS.4: what is painted and not in the document yet, as a gain on the one source shown: the picture shows it at once.
   // Null: nothing. A changed one is another object (RowGain::differs says where; only those columns are drawn again).
   virtual std::shared_ptr<const RowGain> preview() const { return nullptr; }
+
+  // VS.13: the turned picture (turn_view.h) hands a tool the same events, at the place of the picture that the pointer is over there.
+  // Its lines, in this map's device px: they are laid over the land in paint()'s place. `under`: a dark edge around it.
+  struct Line {
+    std::span<const ui::Vec2> points;
+    ui::Rgba colour = 0;
+    float width = 1.0f;  // device px
+    bool under = false;
+    bool dashed = false;
+    bool grips = false;  // pointer() takes hold of it: a pointer on it, where it is seen, is on it
+  };
+  virtual void lines(const PlotMap&, const std::function<void(const Line&)>&) const {}
+  // The gesture that goes on is about how far the pointer goes on the screen, not about places in the picture.
+  virtual bool sizing() const { return false; }
+  // … is about a place in time: the turned picture stands still under it while the song plays, as the flat one does not turn its page.
+  virtual bool timing() const { return false; }
+  // Set by the pane: the picture shows what the lines and strokes leave in it (eq_marks.h), so paint() need not tint it.
+  bool marked = false;
 
   // Set by the pane: this part of the picture is to be drawn again (device px; empty: all of it).
   std::function<void(const ui::IRect&)> damage;

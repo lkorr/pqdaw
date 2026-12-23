@@ -47,7 +47,7 @@ class TurnView;  // turn_view.h
 
 class PrintPane final : public ui::Widget {
 public:
-  static constexpr float kAxisW = kFreqAxisW, kMinH = 120.0f;  // logical px
+  static constexpr float kAxisW = kFreqAxisW, kMinH = 130.0f;  // logical px (its ruler, and 90 of the picture)
   static constexpr double kMinRows = 24.0;                // the least of the frequency axis in view: 0.6 octaves
   static constexpr double kFullLook = 0.25;               // seconds between looks at everything in view while playing
   static constexpr double kAway = 0.25;                   // seconds between asking whether it is on the screen again
@@ -109,6 +109,11 @@ public:
   PlotTool* tool() const noexcept { return tool_; }
   void setHighlight(PlotTool* tool) { hold(highlight_, tool); }
   PlotMap plotMap() const noexcept;
+  // VS.13: the marks of what is painted, in this picture however it is turned (eq_marks.h). `lines`: the EQ whose lines have one.
+  // What is only being painted has a mark too while it is turned, also with them off: it says where the brush is at work, which the
+  // land alone does not where nothing sounds. setMarked(): the EQs whose they are, of every source that is seen and of what they go into.
+  void setMarks(bool on, doc::DeviceId lines);
+  void setMarked(std::vector<EqMarks::Layer> eqs) { picture_.setMarked(std::move(eqs)); }
   // What the box beside the pointer says (empty: there is none), and where it is.
   std::span<const PointerLine> pointerLines() const noexcept { return pointed_; }
   ui::IRect pointerRect() const noexcept { return pointedBox_; }
@@ -152,8 +157,12 @@ private:
   bool lookLift();                                            // true: lift_ is another one
   void lifted();                                              // lift_ is another one
   void paintLift(ui::PaintContext& ctx, const ui::IRect& in);  // its line
+  // What is heard at a place of `map`, as the pointer's lines: the source's number, if there is one to see.
+  std::optional<uint32_t> tell(ui::Vec2 at, const PlotMap& map, std::vector<PointerLine>& lines);
   void hold(PlotTool*& place, PlotTool* tool);
-  bool toolPointer(const ui::PointerEvent& e);
+  // `turned`: from the turned view, with its own map; only the tool in hand has it then, not the highlight.
+  bool toolPointer(const ui::PointerEvent& e, const PlotMap& map, bool turned = false);
+  void mark();
   void toolsLeave();
   bool cancelGesture();
   void damagePlot(const ui::IRect& part);
@@ -187,6 +196,9 @@ private:
   ui::PointerButton held_ = ui::PointerButton::None;  // and with which button
   bool over_ = false;           // its gesture was cancelled: the rest of the press is nobody's
   bool heldView_ = false;
+  bool marked_ = false;         // setMarks
+  std::vector<ui::Vec2> outline_;
+  doc::DeviceId markedLines_;
   std::vector<PrintPicture::Source> sources_;
   RowGainPtr all_;  // setSources'
   PrintLift lift_;
