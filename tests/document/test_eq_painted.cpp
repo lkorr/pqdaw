@@ -86,7 +86,8 @@ TEST_CASE("eq painted: a painted band's controls say what it does where it does 
   CHECK(s.units(b.gain) == doctest::Approx(all[0].parts[0].db));
   CHECK(s.units(b.frequency) == doctest::Approx(all[0].parts[0].hz));
   CHECK_FALSE(ops::strokesPosition(s.doc(), b.stages).has_value());
-  for (const BandInfo& own : eqInfo(s.doc(), s.eq)->bands[0])
+  const EqInfo now = *eqInfo(s.doc(), s.eq);
+  for (const BandInfo& own : now.bands[0])
     if (!own.painted) {
       CHECK_FALSE(ops::strokesPosition(s.doc(), own.gain).has_value());
       CHECK_FALSE(ops::turnStrokes(s.doc(), own.gain, 0.7).ok());
