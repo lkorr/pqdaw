@@ -12,7 +12,8 @@
 //   output  the track's output stage passes signal to its destination (parent group, master, an explicit output).
 //           Silence upstream is not this function's business: a muted group's gain is 0, so its members are
 //           silent through it without their own gates closing (a muted bus silences what is routed into it).
-//   sends   the track's sends feed the return tracks.
+//   sends   the track's sends feed the return tracks. Its Send blocks (model.h "Bus nodes") follow it for solo only: they
+//           are taken before the mixer, so a mute leaves them open (user, 2026-12-23).
 //
 // Ableton semantics (Live 12, "Exclusive Solo" and "Solo in Place" on, its defaults):
 //   - Mute (activator off) or deactivation closes both gates of the track.
