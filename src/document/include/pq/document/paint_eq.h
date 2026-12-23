@@ -53,6 +53,15 @@ struct PaintParam {
   friend bool operator==(const PaintParam&, const PaintParam&) noexcept;
 };
 
+// A cable that lets a dynamic band hear something else than what comes into the EQ.
+struct PaintHeard {
+  Wire cable;
+  bool sidechain = true;  // into its Sidechain (what the panel's picker lays); no: in front of that, into its EQ Input
+  friend bool operator==(const PaintHeard&, const PaintHeard&) noexcept = default;
+};
+// The same sources, as loud, at the same places.
+bool sameHearing(std::span<const PaintHeard> a, std::span<const PaintHeard> b) noexcept;
+
 struct PaintBand {
   DeviceId id;           // its group
   uint32_t type = 4;     // dsp::SvfMode (4: Bell)
@@ -65,9 +74,10 @@ struct PaintBand {
   // VS.11: it answers to the sound: `gain` is the most it does, from `threshold` on (an invalid block: it never did). Then it is
   // not known either.
   bool dynamic = false;
-  PaintParam threshold;
+  PaintParam threshold, ratio, attack, release;
   DeviceId share;        // the block that says how much of it is applied now (BandInfo::dynamics)
   DeviceId sidechain;    // the group a cable from what it is to hear goes into
+  std::vector<PaintHeard> hears;  // … and what comes in there while it is dynamic; empty: its own sound
   bool still() const noexcept { return !frequency.lane && !q.lane && !gain.lane && !(dynamic && threshold.lane); }  // a line, not strokes
   friend bool operator==(const PaintBand&, const PaintBand&) noexcept = default;
 };
@@ -149,10 +159,12 @@ namespace ops {
 // value outside. Empty: that control is left alone.
 struct PaintStretch {
   std::vector<Breakpoint> frequency, q, gain;
-  std::vector<Breakpoint> threshold;  // VS.11: of a dynamic band (refused of another one)
+  std::vector<Breakpoint> threshold, ratio, attack, release;  // VS.11: of a dynamic band (refused of another one)
 };
 struct PaintBandEdit {
   DeviceId band;                    // invalid: a new one
+  DeviceId like;                    // VS.13: a new one is a copy of this band: all that is set, cabled and automated in it, but for the lanes on
+                                    // its Frequency, Q, Gain and Threshold; what is given below goes over that
   bool remove = false;              // the band and its lanes
   std::optional<uint32_t> type;     // a dsp::SvfMode (a new band: Bell)
   bool strokes = false;             // VS.5: a new band is marked as the brush's

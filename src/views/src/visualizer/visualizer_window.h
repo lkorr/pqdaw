@@ -4,9 +4,9 @@
 //
 //   ┌ Visualizer ───────────────────────────────────────── × ┐
 //   │ ◂ Drums   ■ Kick  ■ Snare  ■ Hats ▸  …                 │   Legend: every shown source by name and colour
-//   │ [Find] [EQ Line] [EQ · Drums ▾] …     [Flat][3D][Front] │   ToolStrip: what the pointer does in the spectrogram, to which EQ;
-//   │                                                         │   from where it is seen (turn_view.h, VS.10); left of those
-//   │                                                         │   [Ø] [Summed] [After]: which sound it is (VS.12)
+//   │ [Find][EQ Line][EQ Brush] [EQ · Drums ▾]                │   ToolStrip: what the pointer does in the spectrogram, to which EQ;
+//   │ (its controls)            [Marks] [Flat][3D][Front]     │   what the EQ's lines and strokes leave in it (eq_marks.h, VS.13);
+//   │                                                         │   from where it is seen (turn_view.h, VS.10)
 //   │ ┌ StereoPane: every source between left and right ────┐ │
 //   │ ├ splitter ───────────────────────────────────────────┤ │
 //   │ │ PrintPane: the spectrogram on the song's time       │ │   either view can be hidden, not both
@@ -156,17 +156,23 @@ protected:
 private:
   std::vector<doc::TrackId> soloed() const;
   void applySources();
-  LaneTime timeOf(doc::TrackId track) const;  // VS.15: in its own print, and of a group behind its fader; the master's: as it is
-  LaneTime drawnTime() const;                 // … of the EQ that is painted on, in what is drawn
+  // VS.15: in its own print, and of a group behind its fader; the master's: as it is. `through`: in what a group makes of it.
+  LaneTime timeOf(doc::TrackId track, doc::TrackId through = {}) const;
+  LaneTime drawnTime() const;  // … of the EQ that is painted on, in what is drawn
   void applyViews();
+  // VS.13: what is painted in is never lower than PrintPane::kMinH, whatever is above it. `left`: the height there is under the tools. Where both
+  // pictures do not fit the stereo image makes way (its button stays as it was set, and it comes back with the room); a window that is too
+  // low for the one gets higher until it has the room, and lower again after it. (Moved or resized meanwhile it keeps the height it was seen
+  // with: FloatingWindow::geometry.)
+  void fitViews(ui::LayoutPass& pass, int32_t left);
   void addTools();
   void applyTool();  // VS.4: what the strip says, and the document, into the pane's hand
   void applyTurn();  // VS.10: the buttons and the tools, as the picture is seen
   void addSounds();
+  uint32_t numberOf(doc::TrackId track) const noexcept;  // its source's (BandMotion::kMaster: it has none)
   void readChain();  // VS.12: summing_, after_ and chain_ for what is shown
   // Whether source `i` of the port is in the sound that is shown: all are, but in a sum and after a chain those that do not go into it.
   bool goesIn(const VisualizerSource& s) const noexcept;
-  void takeLine();   // the EQ Line tool in hand, or once the picture is flat again
   void onPointerDown(ui::Vec2 at) override;  // TreeObserver, from the first stroke that waited on
   void choose(const doc::PaintTarget& t);
   std::optional<EqChip::Text> eqText(const doc::PaintTarget& t, const std::string& refusal) const;
@@ -206,7 +212,8 @@ private:
   std::unique_ptr<EqLines> lines_;
   std::unique_ptr<EqBrushTool> brush_;
   ui::Toggle* turns_[3] = {};
-  PlotMode put_ = PlotMode::Find;  // the paint tool that was put away while the picture is turned
+  ui::Toggle* marks_ = nullptr;
+  PlotMode put_ = PlotMode::Find;  // the brush, put away while the picture is seen from the front
   doc::TrackId roomOf_;            // whose EQ the strip has room for (ToolStrip::setDynamicThere)
   ui::UiTree* observing_ = nullptr;
   SourceEqs eqs_;

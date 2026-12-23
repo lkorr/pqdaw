@@ -28,14 +28,25 @@
 //               its colour. While playing it rises at once and falls in kFall.
 //   EQ          of the EQ that is painted on (EqLines: one for all that is shown), its response and its bands' nodes stand in the
 //               front edge, drawn and grabbed as in the EQ's own display (panel/eq_plot.h), dark-rimmed over the sources; what it
-//               does to them is in the picture already. The paint tools need the flat picture: the window switches them off.
+//               does to them is in the picture already.
+//   painting    (VS.13) with the EQ line or the brush in hand the left button works on the land, at the first surface under the
+//               pointer (turn_land.h): the tool gets the same events in the same picture as in Flat, only the place comes from the
+//               land, so strokes, fits, undo and preview are the very same, and the brush has the same ticks and octaves. That is
+//               where a gesture starts; from there on the pointer goes over a level plane (Land::led), so a straight drag is a
+//               straight stroke. The land sinks and rises with the preview, and under a gesture that is about time
+//               (PlotTool::timing) the box stands still while the song plays on: let go, it glides to where that is. A tool's lines
+//               and the brush's circle are laid over the land, faint where a ridge stands before them; a held pointer that is not
+//               where its place is has a thin line to there. From the front there is no time to paint in: a line's frequency is read
+//               off the front edge there, and the window refuses the brush. Marks: eq_marks.h, they are in the picture.
 //   dynamic     bands (VS.11, BandMotion): the front edge as it is heard, pushed down: a sheet in the band's colour hangs from the
 //               level without it to the lit edge it is pushed to, the stronger the more it does, nothing at 0 dB. The dents run
 //               back with the history, in a coat of the same colour, as far as is known what the band did; where it is not, the
 //               picture stays as it was printed.
 //               Their curves in the EQ are its display's: faint the most a band does, over it what it does now (readEq).
 //
-// Gestures. Turned: drag turns (kLimits), Shift or middle drag moves the camera, Alt + wheel zooms it; wheel, Ctrl + Alt + wheel
+// Gestures. Turned: drag turns (kLimits), the right button always, the left one when no tool has it (none in hand, or beside the
+// land); middle or Shift + drag moves the camera, Alt + wheel zooms it; a right click is the tool's, as in Flat (it takes away
+// what is under it). Wheel, Ctrl + Alt + wheel
 // and Ctrl + wheel do to frequency and time what they do flat, Shift + wheel moves the start marker; a node: drag, Shift fine,
 // wheel Q, Alt + wheel stages, double-click 0 dB, right-click menu; double-click elsewhere: a new band. Flat: Alt + drag, with no
 // tool in hand, takes the picture and turns it. Let go of near Flat or Front it goes there.
@@ -59,6 +70,7 @@
 #include "pq/ui/terrain.h"
 #include "pq/views/view_context.h"
 #include "print_picture.h"
+#include "turn_land.h"
 #include "turn_pose.h"
 
 namespace pq::views::visualizer {
@@ -88,6 +100,7 @@ public:
   std::function<void()> onMode;                     // mode() is another one
   bool on() const noexcept { return on_; }          // not flat, or on the way
   bool covers() const noexcept { return on_ && away_ >= kVeil; }  // nothing of the flat pane is seen any more
+  bool turnedByLeft() const noexcept { return turning_ && armedBy_ == ui::PointerButton::Left; }  // … at this moment, by hand
   const cam3d::Pose& pose() const noexcept { return orbit_.pose; }
 
   // ---- what stands in the front edge ----
@@ -102,7 +115,7 @@ public:
   };
   void setEdited(const Edited& e);
   void setHighlight(const HighlightTool* t);  // its shape is lit
-  void setMotion(const BandMotion* m);        // VS.11
+  void setMotion(const BandMotion* m);        // VS.11; the picture's marks ask it too, also while it is flat
 
   // ---- from the pane ----
   // Alt + drag over the flat picture. True: taken.
@@ -125,7 +138,8 @@ public:
   void panEnd() override { orbit_.end(); }
   ui::Cursor cursorAt(ui::Vec2 p) const override;
 
-  // What dynamic bands make at one moment, for the terrain's coats, over the rows: how much (0 … 1), and which band does the most.
+  // What dynamic bands make at one moment, for the terrain's coats, over the rows: how much (0 … 1), and which band does the most
+  // (after them, the two colours of marks: kCutTint, kBoostTint).
   struct Coat {
     std::array<float, kMaskCells> strong{};
     std::array<uint8_t, kMaskCells> band{};
@@ -144,13 +158,28 @@ public:
   const cam3d::Projector& projector() const noexcept { return view_; }
   const turn::Across& across() const noexcept { return across_; }
   const ui::Terrain& terrain() const noexcept { return terrain_; }
+  const Land& ground() const noexcept { return land_; }
+  // Where a line of the tool can be taken hold of (PlotTool::Line::grips), as it was drawn last.
+  struct Grip {
+    ui::Vec2 px;
+    Land::Place at;
+    bool on = false;  // the line goes on to the next one
+  };
+  std::span<const Grip> grips() const noexcept { return grips_; }
+  std::span<const PointerLine> pointerLines() const noexcept { return pointed_; }
   std::span<const ui::TerrainRow> rows() const noexcept { return rows_; }
   std::span<const ui::TerrainRowLook> looks() const noexcept { return looks_; }
   int64_t sliceColumns() const noexcept { return per_; }
   const std::array<uint16_t, kRows>& nowHeights() const noexcept { return sum_; }
   const std::array<float, kRows>& fallen() const noexcept { return held_; }  // … as drawn
   std::optional<ui::Vec2> nodeOf(doc::DeviceId band) const;
-  std::span<const PointerLine> pointerLines() const noexcept { return pointed_; }
+  // Where a place of the picture is on the screen, on the land as it is drawn; the place under the pointer (null: none).
+  ui::Vec2 onLand(double tick, double hz) const;
+  struct Spot {
+    double tick = 0.0, hz = 0.0;
+  };
+  std::optional<Spot> spotAt(ui::Vec2 p) const;
+  PlotMap landMap() const noexcept;  // what the tools are given: the box as a flat picture
   ui::Vec2 place(double hz, double db) const noexcept;  // in the front edge, device px
   uint64_t frames() const noexcept { return frames_; }
 
@@ -165,6 +194,7 @@ private:
   struct Moves {
     std::array<BandMove, doc::kMaxBandsPerChain> all;
     size_t n = 0;
+    uint32_t heard = 0;             // how many of them as they are now (BandMotion::heard: what their marks are filled by)
     uint32_t key() const noexcept;  // the same for what looks the same (to 1/8 dB)
   };
   struct Node {
@@ -196,6 +226,7 @@ private:
   // `m` at `tick`: over kRows what they make together, dB; coat: with theirs over it. False: nothing.
   bool pushOf(const Moves& m, double tick, float* db, Coat* coat) const;
   void cover(Coat& c, uint32_t band, const float* power) const noexcept;
+  void coatMarks(Coat& c, double tick0, double tick1) const;  // … where a mark (eq_marks.h) is stronger
   void mark(const Coat& c, const bool* lit, float* cells) const noexcept;
   float facing() const noexcept { return view_.R[8]; }
   void paintLabels(ui::PaintContext& ctx, float alpha);
@@ -209,6 +240,23 @@ private:
   void openMenu(const Node& n, ui::Vec2 at);
   void run(const doc::ops::EditResult& r, const char* label);
   void changed() { markDirty(); }
+  // ---- the tool in hand ----
+  std::optional<ui::Vec2> placeAt(ui::Vec2 p, bool held) const;  // in landMap()
+  // What a pointer that holds nothing is on: a line of the tool, as it is drawn (over the peaks, so not where the land under the
+  // pointer is), or the land.
+  std::optional<Land::Place> touched(ui::Vec2 p) const;
+  bool give(const ui::PointerEvent& e);  // to it, at the place on the land; false: it is not the tool's
+  void aim(ui::Mods mods);               // the pointer is over it, or lies still while it moves under it
+  // Lines of the picture, laid over the land (map px: landMap's) like a rope: no higher than its peaks around there, and evenly from
+  // one to the next. What stands behind the land is dimmer.
+  struct Laid {
+    ui::Rgba colour = 0;
+    float width = 1.0f;
+    bool under = false, dashed = false, fades = false;  // … with the land, into the depth
+  };
+  void layOver(ui::DrawList& dl, const PlotMap& m, std::span<const ui::Vec2> points, const Laid& how);
+  void paintOutlines(ui::PaintContext& ctx, float alpha);
+  void paintTool(ui::PaintContext& ctx, float alpha);
 
   ViewContext& ctx_;
   VisualizerPort& port_;
@@ -217,6 +265,7 @@ private:
   cam3d::Orbit orbit_;
   TurnMode mode_ = TurnMode::Flat;
   bool on_ = false, pulled_ = false, armed_ = false, turning_ = false;
+  ui::PointerButton armedBy_ = ui::PointerButton::Left;
   bool missed_ = false;  // a frame was wanted while nobody saw it (minimised): paint() asks again
   ui::Vec2 press_{}, panFrom_{};
   float away_ = 0.0f, front_ = 0.0f;  // awayOf, frontOf the pose
@@ -246,6 +295,23 @@ private:
   cam3d::Projector view_;
   turn::Across across_;
   std::array<float, kRows> perDb_;    // height a dB makes up at each row
+
+  // the tool in hand
+  Land land_;
+  ui::Mods mods_ = ui::mod::kNone;    // as of the last event
+  std::optional<ui::Vec2> hand_;      // where it is, in landMap(); null: beside the land
+  Land::Place from_;                  // where its gesture started …
+  ui::Vec2 grip_;                     // … and how far from the pointer that is seen (px): on a line it took hold of
+  bool sizing_ = false;               // its gesture is about the way on the screen: from here, there it was
+  ui::Vec2 sizeFrom_{}, sizeAt_{};
+  std::vector<ui::Vec2> laid_, outline_;
+  struct Rope {
+    float F, T, H, way;
+    bool in = false, seen = true;
+  };
+  std::vector<Rope> rope_;
+  std::vector<float> ropeHeights_;
+  std::vector<Grip> grips_;           // PlotTool::Line::grips, where they are seen, as they were drawn
 
   // now
   std::array<uint16_t, kRows> sum_{};

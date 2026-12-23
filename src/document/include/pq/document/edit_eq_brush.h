@@ -9,13 +9,21 @@
 //   its Frequency or Q turned   the strokes without a lane there go with it: they are what is heard
 //   its Gain turned             the lane is off until automation is let on again (ViewContext::automationOverrides)
 //   its gain lane removed       no strokes any more; at 0 dB the band is free for new ones, turned up it is the user's
-//   another type, more stages   its strokes are still there, new ones do not go into it
-//   a cable or other automation on it   the same, and it is not removed with its last stroke
+//   another type, more stages, a Mix, a sidechain, another Ratio (VS.11)   for the strokes that are in it; new ones do not go into it
+//   its Attack, its Release     for all of its strokes, also for new ones
+//   a cable or other automation on it   as with another type, and it is not removed with its last stroke
+// Two rules are behind that (VS.13):
+//   DRAWING never takes over what the user can't see in the strip. (Attack and Release are the exception: they change when a stroke acts,
+//   not what it does.)
+//   MOVING never changes anything but place. A stroke stays in its own band; where another one is in the way there, it goes into a band
+//   that is set just like it, or into a copy of it (its blocks, the cables into it, its automation). What has a lane on Frequency, Q,
+//   Threshold, Ratio, Attack or Release takes its stretch of it along; any other automation plays on where it is in the song.
 //
 // A STROKE is the stretch between two moments where a band's gain is 0 dB. Nothing else about it is stored: it is read from the
 // gain lane each time, so what an undo, a clip that took its automation along or a hand in the lane makes of it is what there
 // is. A stroke of several bands (a tall or a forked one) writes all of them from the same tick to the same tick, and stretches
-// that agree in both (and in cut or boost) are read as one stroke; edit one of its lanes at the ends and it falls apart into two.
+// that agree in both (and in cut or boost, in static or dynamic and in what they hear) are read as one stroke; edit one of its lanes
+// at the ends, or give one of its bands a sidechain, and it falls apart into two.
 //
 // When the lanes were edited by hand, what holds is:
 //   a line across 0 dB          ends the stroke there and begins one the other way (cut | boost), at the tick it crosses
@@ -79,10 +87,10 @@ double strokeDb(const PaintEq& eq, const PaintedStroke& s, double tick, double h
 // (nullptr: none).
 const PaintedStroke* strokeAt(const PaintEq& eq, std::span<const PaintedStroke> strokes, double tick, double hz) noexcept;
 
-// How many bands a stroke from `from` to `to` can have on that EQ (none yet: `eq` is empty), and what to say when there is none.
+// How many bands a new stroke from `from` to `to` can have on that EQ (none yet: `eq` is empty), and what to say when there is none.
 // `dynamic`: a dynamic one (VS.11): it shares bands with its own kind only.
 uint32_t strokeRoom(const std::optional<PaintEq>& eq, Ticks from, Ticks to, bool dynamic = false);
-std::string noStrokeRoom();
+std::string noStrokeRoom(const std::optional<PaintEq>& eq, Ticks from, Ticks to, bool dynamic = false);
 
 namespace ops {
 
@@ -93,12 +101,12 @@ namespace ops {
 EditResult paintStroke(const Project& p, IdSource& ids, const PaintTarget& target, const BrushFit& fit, std::span<const double> thresholds = {});
 // `s` as paintedStrokes read it from the same `p` (Error: it is not there any more).
 // Later by dt (not before the song's start) and higher by `octaves` (its loudest frequencies stay within 20 Hz … 20 kHz): in its
-// own bands where they are free there, else in others. Refused for an endless one.
+// own bands where they are free there, else in others that are set like them (MOVING, above). Refused for an endless one.
 EditResult moveStroke(const Project& p, IdSource& ids, const PaintTarget& target, const PaintedStroke& s, Ticks dt, double octaves);
 // Its largest dB becomes `db` (within ±24, the sign too: a cut turned into a boost), every part in proportion.
 EditResult setStrokeDb(const Project& p, IdSource& ids, const PaintTarget& target, const PaintedStroke& s, double db);
-// Dynamic with these thresholds, one for each of its parts; none: static. In its own bands where they are of that kind, else in
-// others. Refused for an endless one.
+// Dynamic with these thresholds, one for each of its parts; none: static. One that is of that kind already keeps its bands; one that was not
+// is as a new one of its Type: without a sidechain, at the Ratio the strip reckons with. Refused for an endless one.
 EditResult setStrokeThreshold(const Project& p, IdSource& ids, const PaintTarget& target, const PaintedStroke& s, std::span<const double> thresholds);
 // Its gains are 0 dB again; a band of the brush's without any stroke left is removed (it would cost CPU for nothing).
 EditResult deleteStroke(const Project& p, IdSource& ids, const PaintTarget& target, const PaintedStroke& s);

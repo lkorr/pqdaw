@@ -32,6 +32,9 @@
 //   heights (VS.10)   while keepHeights() is on, how high the terrain of the turned view stands at every row of a column
 //              (composeColumn's), kept beside the texture: the same composition, one more number of it. front() makes one moment as
 //              finely as it was printed, all together and each source alone.
+//   marks (VS.13)   setMarks(): where the paint EQs' lines and strokes act (eq_marks.h), blended over a column's texels once it is
+//              composed or lit, whatever it was made of: so every view that shows the texture shows them, and heights() know nothing
+//              of them.
 //   while playing   sync() follows only the stretch given to it (what the writer can have reached since the last look);
 //              a look at everything in view, which also tells the store what is on screen, comes every kFullLook seconds.
 //
@@ -44,6 +47,7 @@
 #include <span>
 #include <vector>
 
+#include "eq_marks.h"
 #include "pq/core/aligned_buffer.h"
 #include "pq/dsp/print_store.h"
 #include "pq/ui/texture_pool.h"
@@ -127,6 +131,17 @@ public:
   void setChain(Chain chain);
   const Chain& chain() const noexcept { return chain_; }
   bool summed() const noexcept { return chain_.sum != Chain::kNone; }
+  // VS.13: which marks are in it, and the EQs whose they are (a dimmed source's are left out by who sets them: pointing at a name
+  // leaves that track's). Those are not the gains above: what a dynamic band does is in none of them.
+  void setMarks(const EqMarks::What& what);
+  void setMarked(std::vector<EqMarks::Layer> eqs);
+  const EqMarks::What& marks() const noexcept { return markWhat_; }
+  void setMotion(const BandMotion* m);
+  // The marks' outlines between two ticks: the pane draws them over the picture, the turned view over its land.
+  void outlines(double tick0, double tick1, const std::function<void(const EqMarks::Outline&)>& f) { marking_.outlines(tick0, tick1, f); }
+  bool marked() const noexcept { return marking_.any(); }
+  void coat(double tick0, double tick1, std::span<float> cells) { marking_.coat(tick0, tick1, cells); }
+  EqMarks& marking() noexcept { return marking_; }  // tests
   // Forgets every column (another store, a project that was opened).
   void reset();
   // Brings the picture up to date for `span`. Without a pool (no GPU) everything but the texture.
@@ -195,6 +210,7 @@ private:
     bool mixed = false;     // its mix is kept
     bool lit = true;        // … and shown as all_ has it
     bool high = false;      // its heights are there
+    uint32_t did = 0;       // VS.13: EqMarks::did as it is marked
   };
   struct Shown {
     Source source;
@@ -238,6 +254,7 @@ private:
   bool mixes() const noexcept { return all_ != nullptr || summed(); }  // columns go through a mix
   void renewAll(const TickSpan& span) noexcept;
   void renew(size_t source, const TickSpan& span) noexcept;
+  void remark();  // what is marked may be something else
   // The gain of source `i` over the ticks [t0, t1), printed at `revision`, in `y`; the groups of rows it cannot be told for are added
   // to `lost`. Returns what it took, in cells.
   uint32_t gainAt(size_t i, uint32_t revision, double t0, double t1, PrintLayer& y, uint64_t& lost);
@@ -273,6 +290,11 @@ private:
 
   std::vector<Shown> shown_;
   RowGainPtr all_;
+  EqMarks::What markWhat_;
+  std::vector<EqMarks::Layer> markLayers_;
+  EqMarks marking_;
+  const BandMotion* motion_ = nullptr;
+  std::array<uint64_t, 2> motionSeen_{};  // its stamp at the last look nearby, and at the last one at everything
   AlignedBuffer<uint16_t> mixLevels_;   // the ring's mixed columns, kRows each (mixColumn), while there is all_
   AlignedBuffer<uint32_t> mixColours_;
   int64_t resume_ = -1;        // the tile the last look had no more time for (−1: it was through)

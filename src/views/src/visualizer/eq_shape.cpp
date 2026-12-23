@@ -100,6 +100,7 @@ dsp::SvfParams paramsOf(const doc::PaintBand& b, const Moment& m, double rate) n
 }
 
 using Points = std::span<const doc::Breakpoint>;
+}  // namespace
 
 // From where to where two envelopes are not the same; one without a lane is one value (`held`).
 TickSpan laneDiffers(const doc::PaintParam& a, const doc::PaintParam& b) noexcept {
@@ -131,7 +132,11 @@ TickSpan laneDiffers(const doc::PaintParam& a, const doc::PaintParam& b) noexcep
   return {f > 0 ? static_cast<double>(x[f - 1].tick) : -kInf, l > 0 ? static_cast<double>(x[x.size() - l].tick) : kInf};
 }
 
-}  // namespace
+TickSpan bandDiffers(const doc::PaintBand& a, const doc::PaintBand& b) noexcept {
+  const bool same = a.known == b.known && a.active == b.active && a.type == b.type && a.stages == b.stages && a.frequency.curve == b.frequency.curve &&
+                    a.q.curve == b.q.curve && a.gain.curve == b.gain.curve;
+  return same ? laneDiffers(a.frequency, b.frequency) | laneDiffers(a.q, b.q) | laneDiffers(a.gain, b.gain) : TickSpan::all();
+}
 
 TickSpan bandActs(const doc::PaintBand& b) noexcept {
   constexpr double kInf = std::numeric_limits<double>::infinity();
@@ -251,10 +256,7 @@ TickSpan bandsDiffer(const doc::PaintEq& a, const doc::PaintEq& o) noexcept {
       continue;
     }
     const TickSpan on = actsOf(b) | actsOf(*c);
-    if (on.empty()) continue;
-    const bool same = b.known == c->known && b.active == c->active && b.type == c->type && b.stages == c->stages && b.frequency.curve == c->frequency.curve &&
-                      b.q.curve == c->q.curve && b.gain.curve == c->gain.curve;
-    out = out | (same ? (laneDiffers(b.frequency, c->frequency) | laneDiffers(b.q, c->q) | laneDiffers(b.gain, c->gain)) & on : on);
+    if (!on.empty()) out = out | (bandDiffers(b, *c) & on);
   }
   for (const doc::PaintBand& c : o.bands)
     if (findBand(a, c.id) == nullptr) out = out | actsOf(c);

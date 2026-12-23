@@ -4999,3 +4999,27 @@ stripes), and the Display tab golden with the new rows. Not checked live.
   group's is recorded while its tracks are the ones shown; what comes behind the effects only while After is on. While something is soloed, the sum is not recorded, and what was recorded before stays.
 - Pictures: `visualizer_sum_*.png` (test case "visualizer sum pictures"). Check on a real mix: whether the blend can be read where many
   tracks overlap, whether Added is quiet enough, whether you want After to come with Summed. Not tried in the live app.
+
+## 2026-12-23 · VS.13 👁 Paint on the landscape, and see where the EQ acts (Marks)
+- EQ Line and EQ Brush now work in 3D: the ring lies on the land under the pointer, and the land sinks or rises while you paint.
+  The words at the pointer say which frequency, note and beat it is.
+- A stroke starts where you see the pointer on the land. From there it moves on a level plane at that height, so a straight drag
+  is a straight stroke and never jumps behind a ridge. Over a valley the ring is then below the pointer; a thin line joins them.
+- While you paint, the landscape stands still even if the song plays. Let go, and it glides to where the song is.
+- With one of them in hand the left button paints and **the right button turns**. A right click without moving still takes a
+  stroke or line away, the middle button moves the view, and dragging beside the land with the left button turns it too.
+- From the front there is no time to see: EQ Line works, EQ Brush is off and says why. It is back in hand in 3D and in Flat.
+- New switch Marks, left of Flat | 3D | Front: every stroke, and every line of the EQ named beside the tools, leaves a tint and a
+  thin outline where it acts, blue for a cut, amber for a boost. The outline is where it does half of its dB. In 3D the outline
+  lies on the land, with a dark edge so that it shows on a track of the same colour, and the land there has the colour too. Off,
+  the picture is exactly as it was before. The window remembers it.
+- Dynamic lines and strokes (VS.11): their mark is hollow and fills up from its middle, as far as the band worked at that moment, to
+  the dashed outline when it did all of its strength. Also in Flat, and also for the master, whose past Flat shows nowhere else.
+- With Summed and After: a stroke goes to the EQ named beside the tools, is heard in the picture once, and its mark lies where it acts.
+- The rows at the top are settled: Marks, Flat, 3D and Front stand at the right of the tools, everything about the sound above them.
+  From 640 px on the tools' controls have their names and the Strength slider, in a row of their own; from about
+  1170 px on beside the tools (Threshold from about 1390 px). Below 640 px they are bare numbers. No button moves when a tool or Dynamic is picked; the picture moves down by a row.
+- Pictures: `visualizer_land_*.png`, `visualizer_marks_dynamic_*.png`, `visualizer_widths_*.png` (test cases "visualizer land pictures…").
+- Check: whether the pointer above its ring feels right over valleys, whether painting far back in 3D is precise enough (Flat is
+  for precision), whether the marks are too strong or too weak over a full mix, and whether right = turn sits well in the hand.
+  Not tried in the live app.

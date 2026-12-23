@@ -2,13 +2,16 @@
 #include "pq/document/paint_eq.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <memory>
+#include <tuple>
 #include <utility>
 
 #include "edit_common.h"
 #include "edit_paths.h"
 #include "pq/document/edit_automation.h"
+#include "pq/document/edit_devices.h"
 #include "pq/document/edit_modules.h"
 #include "pq/document/main_path.h"
 #include "pq/document/modules.h"
@@ -326,13 +329,23 @@ bool PaintEq::told() const noexcept {
   return known && outputKnown && mixKnown && std::all_of(bands.begin(), bands.end(), [](const PaintBand& b) { return b.known; });
 }
 
+bool sameHearing(std::span<const PaintHeard> a, std::span<const PaintHeard> b) noexcept {
+  const auto among = [](const PaintHeard& x, std::span<const PaintHeard> all) {
+    return std::any_of(all.begin(), all.end(), [&](const PaintHeard& y) { return x.sidechain == y.sidechain && x.cable.amount == y.cable.amount && ops::sameSourceEnd(x.cable, y.cable); });
+  };
+  return a.size() == b.size() && std::all_of(a.begin(), a.end(), [&](const PaintHeard& x) { return among(x, b); }) &&
+         std::all_of(b.begin(), b.end(), [&](const PaintHeard& x) { return among(x, a); });
+}
+
 bool operator==(const PaintEq& a, const PaintEq& b) noexcept {
   if (a.active != b.active || a.known != b.known || a.form != b.form || a.place != b.place) return false;
   if (a.outputDb != b.outputDb || a.outputKnown != b.outputKnown || a.mix != b.mix || a.mixKnown != b.mixKnown) return false;
   if (a.oversample != b.oversample || a.bands.size() != b.bands.size()) return false;
   return std::equal(a.bands.begin(), a.bands.end(), b.bands.begin(), [](const PaintBand& x, const PaintBand& y) {
     return x.type == y.type && x.stages == y.stages && x.active == y.active && x.known == y.known && x.moved == y.moved && sameParam(x.frequency, y.frequency) &&
-           sameParam(x.q, y.q) && sameParam(x.gain, y.gain) && x.dynamic == y.dynamic && (!x.dynamic || sameParam(x.threshold, y.threshold));
+           sameParam(x.q, y.q) && sameParam(x.gain, y.gain) && x.dynamic == y.dynamic &&
+           (!x.dynamic || (sameParam(x.threshold, y.threshold) && sameParam(x.ratio, y.ratio) && sameParam(x.attack, y.attack) && sameParam(x.release, y.release) &&
+                           sameHearing(x.hears, y.hears)));
   });
 }
 
@@ -346,6 +359,8 @@ double paintUnits(BandRole role, double position) noexcept {
 }
 
 namespace {
+
+std::array<PaintParam*, 7> paramsOf(PaintBand& b) noexcept { return {&b.frequency, &b.q, &b.gain, &b.threshold, &b.ratio, &b.attack, &b.release}; }
 
 // What EQ group `eq` of the track is, its chain A being `chain`.
 PaintEq readEq(const Cables& c, const Device& eq, DeviceId chain) {
@@ -362,7 +377,6 @@ PaintEq readEq(const Cables& c, const Device& eq, DeviceId chain) {
     PaintBand band;
     size_t blocks = 0, wires = 0;  // in it, without a Mix
     bool on = false;               // VS.11: its Dynamic
-    std::vector<DeviceId> part;    // … and the other blocks of its dynamic part that can be moved: nothing hears them while it is off
     bool extra() const noexcept { return band.threshold.block.valid(); }
   };
   std::vector<Inside> bands;
@@ -417,9 +431,9 @@ PaintEq readEq(const Cables& c, const Device& eq, DeviceId chain) {
       case BandRole::Type: b->band.type = static_cast<uint32_t>(std::lround(std::clamp(valueBlockUnits(*d), 0.0, 7.0))); break;
       case BandRole::Dynamic: b->on = valueBlockUnits(*d) >= 0.5; break;
       case BandRole::Threshold: b->band.threshold = paintParam(*d); break;
-      case BandRole::Ratio:
-      case BandRole::Attack:
-      case BandRole::Release: b->part.push_back(d->id); break;
+      case BandRole::Ratio: b->band.ratio = paintParam(*d); break;
+      case BandRole::Attack: b->band.attack = paintParam(*d); break;
+      case BandRole::Release: b->band.release = paintParam(*d); break;
       default: break;
     }
   }
@@ -442,7 +456,10 @@ PaintEq readEq(const Cables& c, const Device& eq, DeviceId chain) {
       else if (std::find(mix.begin(), mix.end(), d) != mix.end()) out.mixKnown = false;
       else if (const auto b = in.valid() ? bandOf(in) : bands.end(); b != bands.end() && !(d == in && w->param == kMainPort)) {
         // (what a band is to hear: the chain's In, another track. While it is not dynamic nothing hears it.)
-        if (b->extra() && !w->normal && w->param == kMainPort && d != in && c.blocks.find(d) != nullptr && isGroupDevice(*c.blocks.find(d))) continue;
+        if (b->extra() && !w->normal && w->param == kMainPort && d != in && c.blocks.find(d) != nullptr && isGroupDevice(*c.blocks.find(d))) {
+          if (b->band.dynamic && w->from != chain) b->band.hears.push_back({*w, d == b->band.sidechain});
+          continue;
+        }
         ++b->wires, b->band.known = b->band.known && w->amount == 1.0;
       }
       else ++wires, out.known = out.known && w->amount == 1.0;
@@ -478,10 +495,11 @@ PaintEq readEq(const Cables& c, const Device& eq, DeviceId chain) {
     } else {
       for (PaintBand& b : out.bands) {
         if (b.id != in->second) continue;
-        PaintParam* q = value ? (b.frequency.block == of ? &b.frequency : b.q.block == of ? &b.q : b.gain.block == of ? &b.gain : b.threshold.block == of ? &b.threshold : nullptr) : nullptr;
-        const auto in2 = bandOf(b.id);
-        if (q != nullptr) q->lane = l;
-        else if (std::find(in2->part.begin(), in2->part.end(), of) == in2->part.end()) b.known = false;
+        PaintParam* at = nullptr;
+        for (PaintParam* q : paramsOf(b))
+          if (value && q->block == of) at = q;
+        if (at != nullptr) at->lane = l;
+        else b.known = false;
       }
     }
   }
@@ -558,7 +576,7 @@ void playKnobs(std::vector<PaintEq>& eqs, std::span<const ParamRef> overridden) 
   if (overridden.empty()) return;
   for (PaintEq& e : eqs)
     for (PaintBand& b : e.bands)
-      for (PaintParam* q : {&b.frequency, &b.q, &b.gain, &b.threshold})
+      for (PaintParam* q : paramsOf(b))
         if (q->lane && std::binary_search(overridden.begin(), overridden.end(), ParamRef::device(q->block, kValueParam))) q->lane = nullptr;
 }
 
@@ -821,9 +839,16 @@ EditResult paintBands(const Project& p, IdSource& ids, const PaintTarget& target
       if (const std::optional<EqInfo> in = eqInfo(k.doc(), eq))
         for (const BandInfo& b : in->bands[0])
           if (const Device* d = findDevice(k.doc(), b.group).device; d != nullptr && d->setting(kBandSoloSetting) != nullptr) PQ_DOC_TRY(k.add(setBandSolo(k.doc(), b.group, false)));
-      const EditResult added = addBand(k.doc(), ids, eq, 0, e.type.value_or(4u), e.hz.value_or(1000.0), e.gainDb.value_or(0.0));
-      PQ_DOC_TRY(k.add(added));
-      band = added->devices.front();
+      if (e.like.valid()) {
+        if (const auto of = eqOfBand(k.doc(), e.like); !of || of->first.group != eq) return invalid("not a band of this EQ");
+        const Result<DeviceId> copy = copyBand(k, ids, e.like);
+        if (!copy) return copy.error();
+        band = *copy;
+      } else {
+        const EditResult added = addBand(k.doc(), ids, eq, 0, e.type.value_or(4u), e.hz.value_or(1000.0), e.gainDb.value_or(0.0));
+        PQ_DOC_TRY(k.add(added));
+        band = added->devices.front();
+      }
       if (e.strokes) PQ_DOC_TRY(k.add(SetDeviceSetting{band, std::string(kBandStrokesSetting), 1.0}));
     } else if (const auto of = eqOfBand(k.doc(), band); !of || of->first.group != eq) {
       return invalid("not a band of this EQ");
@@ -834,7 +859,7 @@ EditResult paintBands(const Project& p, IdSource& ids, const PaintTarget& target
       continue;
     }
     std::optional<BandInfo> b = bandInfo(k.doc(), band);
-    if (e.band.valid()) {
+    if (e.band.valid() || e.like.valid()) {
       if (e.type) PQ_DOC_TRY(k.add(setBandType(k.doc(), band, *e.type)));
       if (e.hz) PQ_DOC_TRY(setUnits(k, b->frequency, std::clamp(*e.hz, 0.0, kBandMaxHz)));
       if (e.gainDb && b->gain.valid()) PQ_DOC_TRY(setUnits(k, b->gain, std::clamp(*e.gainDb, -24.0, 24.0)));
@@ -852,8 +877,11 @@ EditResult paintBands(const Project& p, IdSource& ids, const PaintTarget& target
       PQ_DOC_TRY(writeLane(k, ids, target.track, b->frequency, s.frequency));
       if (b->q.valid()) PQ_DOC_TRY(writeLane(k, ids, target.track, b->q, s.q));
       if (b->gain.valid()) PQ_DOC_TRY(writeLane(k, ids, target.track, b->gain, s.gain));
-      if (!s.threshold.empty() && !b->isDynamic) return invalid("this band has no Threshold: it is not dynamic");
-      PQ_DOC_TRY(writeLane(k, ids, target.track, b->threshold, s.threshold));
+      for (const auto& [block, points, name] : {std::tuple{b->threshold, &s.threshold, "Threshold"}, std::tuple{b->ratio, &s.ratio, "Ratio"},
+                                                std::tuple{b->attack, &s.attack, "Attack"}, std::tuple{b->release, &s.release, "Release"}}) {
+        if (!points->empty() && !b->isDynamic) return invalid("this band has no " + std::string(name) + ": it is not dynamic");
+        PQ_DOC_TRY(writeLane(k, ids, target.track, block, *points));
+      }
     }
   }
   batchOf(out).commands = std::move(k.commands);

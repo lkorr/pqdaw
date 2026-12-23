@@ -529,7 +529,7 @@ TEST_CASE("VS.5 eq strokes: more at once than the EQ has bands is refused and ch
   m.moveTo(kAt, 5000.0);
   const auto e = ops::paintStroke(d.doc(), d.store.ids(), d.track, fitBrush(m));
   REQUIRE_FALSE(e.ok());
-  CHECK(e.error().message == noStrokeRoom());
+  CHECK(e.error().message == noStrokeRoom(d.eq(), static_cast<Ticks>(kAt), static_cast<Ticks>(kAt + kBeat)));
   CHECK(e.error().message.find("32 bands") != std::string::npos);
   CHECK(strokeRoom(d.eq(), static_cast<Ticks>(kAt), static_cast<Ticks>(kAt + kBeat)) == 0);
   CHECK(strokeRoom(d.eq(), static_cast<Ticks>(kAt + 7.0 * kBeat), static_cast<Ticks>(kAt + 9.0 * kBeat)) == 1);
