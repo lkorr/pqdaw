@@ -24,7 +24,7 @@ User decisions (2026-12-22):
   blocks, the `crossover` atom. A shared piece is moved to a header both use, never copied.
 - The group is the only container; the EQ and the compressor are ordinary modules in the track's chain, found by a role
   setting, never by name.
-- Percentages are POWER shares, measured before the master's (or the soloed group's own) devices. Returns are sources too.
+- Percentages are POWER shares, weighted with the picture's tilt (else the lowest octave of a tall region decides), measured before the master's (or the soloed group's own) devices. Returns are sources too.
 
 ## VS.0 Port PQ Meter's working tree (independent; first)
 Source, READ ONLY: `C:\Users\Luke\Desktop\programming\pq meter` (uncommitted: `git diff`, new files `src/dsp/scroll_servo.h`,
@@ -123,14 +123,23 @@ Source, READ ONLY: `C:\Users\Luke\Desktop\programming\pq meter` (uncommitted: `g
   plane: threshold; a wall: crossover; wheel on a plane: ratio; click selects; double-click splits a band; right click removes.
 - What pokes through a plane is lit in the band's colour (per pixel, in the terrain's shader); under it the terrain is calm.
   The plane's front edge shows the gain reduction now.
-- Honest heights: a detector hears the SUM of its band, which lies above every single peak of a noisy sound. So per slice each
-  band's terrain is shifted until its top equals the detector's level: the terrain touches the plane exactly when compression
-  starts. Slope off in this view. Try it on drums, pads, noise; if the shift looks wrong, draw the detector level as its own ridge.
+- Heights (design review 2026-12-22, simulated pictures; the user picks between A and B, B unless they say otherwise):
+  a detector hears the SUM of its band: 2 dB above the terrain's top in a kick's band, 24 - 28 dB in a snare's or hats'.
+  A = the plan until then: each band's terrain lifted to its detector level; hats then look as loud as the bass and the low
+  planes vanish in the terrain. B = the terrain at its true height, tinted with the band's colour by reduction (full at 9 dB); the
+  detector a flat glass block (alpha 0.5) standing on the plane wherever the level exceeds the threshold: a block = compression.
+- Colour is a setting, white is a measurement (detector cap, reduction, output curve). Planes: band colour, alpha 0.24, selected
+  0.38, their outline drawn over everything. Walls: thin white lines with a grip on the front edge. A chip per band: `-17 dB 4:1 ↓6.0`.
+- Camera: yaw -30, pitch 27, perspective 0.55 (the quiet highs nearest); yaw ±60, pitch 0 - 65, zoom 0.8 - 2. Front view: snaps within
+  8°, history fades out over the last 12°; all handles sit on the front face, so 2D and 3D gestures are the same. Nothing playing:
+  the last terrain stands. `terrain.h` gets a threshold row, a reduction / glass-top texture, a tint row and two draws (sheet, glass).
+- Dragging a threshold outdates the source's whole print: print again on release, not while dragging.
 - Camera limited so the planes stay readable; a front view snap = the plain threshold / spectrum picture.
 - One mechanism for both compressors: the terrain's shader reads the threshold as a height per frequency (a one-row texture).
   Bands = steps with walls between them; the Spectral Compressor = its drawn line (VS.9).
 - In the Visualizer: a Compress tool (Bands | Spectral) on the one shown source adds that module before the paint EQ. On the spectrogram: bands are
-  horizontal strips over the whole song, a highlight's Hz range becomes a band, what exceeds the threshold is lit. The
+  horizontal strips over the whole song, a highlight's Hz range becomes a band, with the live reduction (not "what exceeds the
+  threshold is lit": the print is taken after the compressor and the fader, it cannot be compared with the threshold). The
   waterfall replaces the stereo image pane while the tool is on.
 
 ## VS.8 Spectral Compressor: engine and module
@@ -153,7 +162,8 @@ Source, READ ONLY: `C:\Users\Luke\Desktop\programming\pq meter` (uncommitted: `g
   −80 dB; RtScope; sleep. Bench in `ship`; target <= 0.5 % of a core in stereo (a real FFT of 2048 is 1.9 µs, PX.4).
 
 ## VS.9 👁 Drawing the spectral compressor
-- 2D editor: frequency across; tabs Threshold | Ratio | Attack | Release | Knee | Gain, the vertical axis in that line's unit; the
+- 2D editor: frequency across; tabs Threshold | Ratio, the others behind "More" (with a 43 ms window an attack per frequency is
+  barely audible): Attack | Release | Knee | Gain, the vertical axis in that line's unit; the
   other lines stay faint behind it. Gestures of the Stereo Imager's `pancurve` (freehand → nodes, drag, double-click,
   right-click presets); its stroke-to-nodes code moves to a shared header.
 - Behind it, live: the input spectrum, the output over it, what exceeds the threshold lit, the reduction hanging from the top.

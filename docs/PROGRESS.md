@@ -3523,10 +3523,16 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Did: cost per track in % of a core, with and without a pool (ProjectLink::readTrackCosts); whether a track's output depends on the song position only, from its compiled graph (graph::songPosition), and who reads its inside (readTrackAwake). No playback change.
 - Verified: check, -Affected -Slow without window tests, on ac9002208: 81/85 under full load (SW.B3 fuzz: BR22.N; PX.3 timing, as on the baseline; the wavetable and JI lowering limits, pass alone). Merged with aff8cea61: graph, app, playback, engine, project default tier 8/8. AQ.15 (MIDI ports) came in after that; no file in common beyond project_link.h.
 - Perf: two time stamps (about 9 ns each) per task in every 4th block; analysis 0.2-2.9 ms once, 0.03-0.16 ms repeated (fast build).
-- Notes: 14 songs, 28 tracks: 22 may sleep, 84 % of the cost; one track is most of that (without it 21 %). Obstacles: free global LFOs, feedback not proven to fade. Details in AF.md.
+- Notes: 14 songs, 28 tracks: 22 may sleep. (The cost shares first given here are withdrawn: the survey ran without the DenormalGuard; new figures come with AF.2.) Obstacles: free global LFOs, feedback not proven to fade. Details in AF.md.
 
 ## 2026-12-22 17:44 · VS.1 part B · task/VS.1-taps
 - Did: the Visualizer hears the project: a tap per track on its out bus (ProjectLayout::busView, setSourceTaps, song clock), VisualizerService (one worker for all sources, parks without a timeout), latency, solo never erases, revisions per track; View > Visualizer, Ctrl+Alt+V.
 - Verified: check, on the merged tree (= 7f2a9632f): default tier of pq_tests_app 80/80, _views 1742/1742, _engine 179/179, _document 610/610, _playback 725/727, _project default + slow, tap ring 5/5, VS.1 cases 10/10; pqdaw links. The two playback misses are timing checks under load: JI lowering 25.6 of 25 ms (alone 4/4), AF.1's track cost (alone 2/4, then 5/5 with less load, 5/5 without VS.1 as well). Slow tier of _engine and _playback: before the last merge only.
 - Perf / CPU-efficiency check (release): 16 taps 0.04-0.05 % of a core on the audio thread (510 ns per 64-frame block at moderate load, 593-715 with other builds running; limit 667); worker 0.19-0.23 % of a core per sounding source, 0.002-0.004 % silent; window closed: one load per block.
 - Notes: not tried in the live app or on a real audio device. A stretch the worker is too late for (> 0.6 s) prints silence over the old print: changed in VS.2 part B.
+
+## 2026-12-22 · BR22.N, BR22.P · task/BR22.N-jit-swap
+- Did: the fuzz's click was a false alarm (an edit adds a Delay Tap to the Master, the song starts mid-wave): a step over the unchanged threshold is compared with a replay without a JIT. A real click found on the way: a compensation delay that outgrows its history now fades in over at most 10 ms. BR22.P: publishing a final image drops its parked quick-tier image, which could replace it for good.
+- Verified: check, on the merge with 8d3276629: default tier of _app, _audio, _document, _engine, _library, _playback, _project, _views 11/11; _engine_slow and _playback_slow pass. Worker before that merge: 82/85, the three pass alone. No window tests, not tried live.
+- Perf: a counter and a compare per delay line and block once the line is full.
+- Notes: seed 393's hang is not proven to be BR22.P's bug; its message now names the stuck units. One SIGSEGV in the PB.5 editor test, unexplained: BR22.R.
