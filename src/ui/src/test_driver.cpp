@@ -1,8 +1,10 @@
 #include "pq/ui/test_driver.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 
+#include "pq/ui/frame_pacer.h"
 #include "pq/ui/gpu.h"
 #include "pq/ui/offscreen.h"
 #include "pq/ui/renderer.h"
@@ -71,6 +73,27 @@ void TestDriver::advance(double seconds) {
     now_ = start + static_cast<double>(i) * period_;
     step();
   }
+}
+
+TestDriver::Loop TestDriver::runLoop(double seconds, double period) {
+  constexpr double kTurn = 20e-6;
+  Loop n;
+  const double end = now_ + seconds;
+  double idleTurn = -1.0;
+  while (now_ < end) {
+    now_ = std::min(end, now_ + turnWait(now_, {tree_.needsPaint(), tree_.needsFrame(), false, tree_.nextWakeTime(), idleTurn}, period));
+    if (now_ >= end) break;
+    ++n.turns;
+    idleTurn = now_;
+    if (step()) {
+      ++n.frames;
+      idleTurn = -1.0;
+      if (tree_.needsFrame()) now_ += period;  // another frame is due: the loop waits for the next pass
+    }
+    now_ += kTurn;
+  }
+  now_ = end;
+  return n;
 }
 
 IRect TestDriver::rect(std::string_view path) {

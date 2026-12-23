@@ -464,7 +464,9 @@ protected:
     dsp::CrossSpectrumConfig c;
     c.fftSize = 1u << std::clamp(opts_.choice(iWin), 10, 14);
     c.peakFft = 1u << std::clamp(opts_.choice(iPeakWin), 9, 13);
-    c.hop = 256;
+    // AQ.6: 94 analyses a second (48 kHz) for a picture shown at most 60 times: 187 cost twice the worker's time and
+    // looked the same. The heat map's dots count in analyses (their trails, how fast they appear): theirs stay.
+    c.hop = opts_.choice(iMode) == 2 ? 256 : 512;
     c.window = dsp::SpecWindow::Kaiser;
     c.scale = dsp::freqScaleOf(opts_.choice(iScale));
     c.fMin = static_cast<float>(opts_[iFMin]);
@@ -891,6 +893,7 @@ protected:
     c.holdPos = false;
     c.floorDb = static_cast<float>(opts_[qFloor]);
     c.ceilDb = c.floorDb + 24.0f;
+    c.parts = dsp::kStereoMono;
     return c;
   }
   void rows(int tab, std::vector<uint32_t>& out) const override {

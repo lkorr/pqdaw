@@ -17,10 +17,13 @@
 #include <ctime>
 #include <cwctype>
 #include <thread>
+#include <unordered_map>
 
 #include "pq/document/commands.h"
+#include "pq/document/instrument_groups.h"
 #include "pq/document/lanes.h"
 #include "pq/document/pitch_resolve.h"
+#include "pq/document/racks.h"
 #include "pq/graph/types.h"
 #include "pq/document/serialize.h"
 #include "pq/views/prefs/audio_prefs.h"
@@ -64,6 +67,70 @@ doc::DeviceLoc ViewContext::findDevice(doc::DeviceId id) const {
   const auto it = std::lower_bound(deviceIndex_.begin(), deviceIndex_.end(), id.value,
                                    [](const auto& e, uint32_t v) { return e.first < v; });
   return it != deviceIndex_.end() && it->first == id.value ? it->second : doc::DeviceLoc{};
+}
+
+uint64_t ViewContext::wireEnds() const {
+  const doc::Snapshot& s = doc();
+  if (wireEnds_ != 0 && s == wireEndsOf_) return wireEnds_;
+  static const doc::WireList kNone;
+  const doc::WireList& now = s ? doc::wiresOf(*s) : kNone;
+  if (wireEnds_ == 0 || !doc::sameWireEnds(wireEndsOf_ ? doc::wiresOf(*wireEndsOf_) : kNone, now)) ++wireEnds_;
+  wireEndsOf_ = s;
+  return wireEnds_;
+}
+
+struct ViewContext::Derived {
+  doc::Snapshot of;  // (held: what is below points into it)
+  std::optional<doc::VoiceContexts> contexts;
+  std::unordered_map<uint32_t, std::vector<doc::RackInfo>> racks;  // by track
+};
+
+ViewContext::Derived& ViewContext::derived() const {
+  if (!derived_) derived_ = std::make_unique<Derived>();
+  if (derived_->of != doc()) *derived_ = Derived{doc(), {}, {}};
+  return *derived_;
+}
+
+bool ViewContext::isInstrumentGroup(doc::DeviceId d) const {
+  if (!doc()) return false;
+  Derived& c = derived();
+  if (!c.contexts) c.contexts = doc::voiceContexts(*c.of);
+  return c.contexts->blockOf(d) != nullptr;
+}
+
+const std::vector<doc::RackInfo>& ViewContext::racks(doc::TrackId track) const {
+  static const std::vector<doc::RackInfo> kNone;
+  if (!doc()) return kNone;
+  Derived& c = derived();
+  const auto [it, made] = c.racks.try_emplace(track.value);
+  if (made)
+    if (const doc::Track* t = doc::findTrackPtr(*c.of, track)) it->second = doc::findRacks(*c.of, *t);
+  return it->second;
+}
+
+const doc::RackInfo* ViewContext::rackOfChain(doc::DeviceId d) const {
+  const doc::DeviceLoc l = findDevice(d);
+  if (l.track == nullptr) return nullptr;
+  for (const doc::RackInfo& r : racks(l.track->id))
+    if (r.findChain(d) != nullptr) return &r;
+  return nullptr;
+}
+
+bool ViewContext::wireInto(doc::DeviceId device, std::string_view param) const {
+  if (const uint64_t ends = wireEnds(); ends != wiresIntoOf_) {
+    wiresIntoOf_ = ends;
+    wiresInto_.clear();
+    if (const doc::Snapshot& s = doc())
+      for (const doc::Wire& w : doc::wiresOf(*s))
+        if (!w.param.empty()) wiresInto_.emplace_back(w.to.value, w.param);
+    std::sort(wiresInto_.begin(), wiresInto_.end());
+    wiresInto_.erase(std::unique(wiresInto_.begin(), wiresInto_.end()), wiresInto_.end());
+  }
+  const auto it = std::lower_bound(wiresInto_.begin(), wiresInto_.end(), device.value,
+                                   [&](const std::pair<uint32_t, std::string>& e, uint32_t d) {
+                                     return e.first != d ? e.first < d : std::string_view(e.second) < param;
+                                   });
+  return it != wiresInto_.end() && it->first == device.value && it->second == param;
 }
 
 namespace {
@@ -446,16 +513,21 @@ Status ViewContext::openProject(std::string_view dirUtf8) {
   // VP.4: the new folder while the store's Reset is announced (the playback link loads plugin states from it).
   std::string before = std::exchange(projectDir_, std::string(dirUtf8));
   std::string beforeFallback = std::exchange(pluginStateFallback_, std::string());  // VP.4b
-  if (Status s = doc::openProject(dirUtf8, store_); !s) {
+  std::vector<std::string> repairs;  // AQ.4: one bad item does not cost the project
+  if (Status s = doc::openProject(dirUtf8, store_, {.fileName = {}, .repairs = &repairs}); !s) {
     projectDir_ = std::move(before);
     pluginStateFallback_ = std::move(beforeFallback);
     setStatus("Could not open " + std::string(dirUtf8) + ": " + s.error().message + ". " + openFailureHint(s.error()));
     return s;
   }
+  Result<std::string> kept = repairs.empty() ? Result<std::string>(std::string()) : doc::keepUnrepaired(dirUtf8);  // before anything saves over it
   afterLoad();
   if (wasUntitled) discardUnsaved(unsavedRecordingDir_, true);  // T6.7b
   releaseRecovery(heldRecovery());  // H1: a recovered document replaced (the user chose not to keep it)
-  if (missing_.empty()) setStatus("Opened " + projectName());  // else the status line says which samples are missing
+  if (!repairs.empty())
+    setStatus("Opened " + projectName() + " without " + doc::repairSummary(repairs) +
+              (kept ? ". The file as it was is kept as " + *kept : ". Save As keeps the file as it was (" + kept.error().message + ")"));
+  else if (missing_.empty()) setStatus("Opened " + projectName());  // else the status line says which samples are missing
   return Ok{};
 }
 
@@ -631,7 +703,8 @@ bool ViewContext::recoverStaleRecordings(const StaleRecordings& s) {
 bool ViewContext::recoverAutosave(const StaleRecordings& s) {
   if (!s.autosave) return false;
   const StaleAutosave& a = *s.autosave;
-  Result<doc::LoadedProject> loaded = doc::loadProject(a.dir);
+  std::vector<std::string> repairs;  // AQ.4
+  Result<doc::LoadedProject> loaded = doc::loadProject(a.dir, {.fileName = {}, .repairs = &repairs});
   if (!loaded) {
     setStatus("Recover: could not read the autosave of " + a.name + ": " + loaded.error().message);
     return false;
@@ -683,7 +756,8 @@ bool ViewContext::recoverAutosave(const StaleRecordings& s) {
   const std::time_t t = static_cast<std::time_t>(a.savedAt);
   if (std::tm tm{}; localtime_s(&tm, &t) == 0) std::strftime(when, sizeof when, "%H:%M", &tm);
   setStatus("Recovered " + a.name + " (autosaved " + when + ")" +
-            (placed > 0 ? ", " + std::to_string(placed) + " more recording(s) on the track Recovered" : std::string()));
+            (placed > 0 ? ", " + std::to_string(placed) + " more recording(s) on the track Recovered" : std::string()) +
+            (repairs.empty() ? std::string() : " without " + doc::repairSummary(repairs)));  // AQ.4
   return true;
 }
 
@@ -793,6 +867,7 @@ Status ViewContext::saveProjectAs(std::string_view dirUtf8) {
     setStatus("Could not save " + std::string(dirUtf8) + ": " + s.error().message);
     return s;
   }
+  const Status readable = doc::checkSavedProject(dirUtf8);  // AQ.4: a few ms per MB; a fault shows now, not at the next open
   // AU.2: the states the saved file no longer names go, only now that it is written.
   if (pluginStatePruner_) pluginStatePruner_(std::string(dirUtf8), savedDoc);
   if (!unsaved_.root.empty())  // C1: a saved project still pointing into an unsaved folder pins it
@@ -810,7 +885,9 @@ Status ViewContext::saveProjectAs(std::string_view dirUtf8) {
   if (renamed || wasDirty) notify(view_change::kProject);
   if (renamed) refreshSamples();
   releaseRecovery(heldRecovery());  // H1: the saved file holds the recovered document now
-  setStatus("Saved " + projectName());
+  if (readable) setStatus("Saved " + projectName());
+  else setStatus("Saved " + projectName() + ". One item will be left out when it is opened again (" + readable.error().message +
+                 "): please report it (F12)");
   return Ok{};
 }
 
@@ -1766,7 +1843,7 @@ std::optional<Ticks> ViewContext::recordTick(const doc::Project& p) {
   return t;
 }
 
-double ViewContext::recordTolerance(const doc::Project& p, const doc::ParamRef& r, const doc::DeviceLibrary* lib) noexcept {
+double ViewContext::recordTolerance(const doc::Project& p, const doc::ParamRef& r) noexcept {
   switch (r.kind) {
     case doc::ParamKind::TrackVolume:
     case doc::ParamKind::TrackSend: return 0.1;
@@ -1780,7 +1857,7 @@ double ViewContext::recordTolerance(const doc::Project& p, const doc::ParamRef& 
     case doc::ParamKind::GrooveSwing: return 0.005;
     case doc::ParamKind::DeviceParam:
     case doc::ParamKind::WireAmount: {
-      const doc::ParamRange g = editRange(p, r, lib);
+      const doc::ParamRange g = editRange(p, r);
       return std::isfinite(g.max - g.min) ? 0.002 * (g.max - g.min) : 0.0;
     }
     default: return 0.0;
@@ -1798,7 +1875,7 @@ bool ViewContext::recordTouch(const doc::StoreEvent& e, const doc::ParamRef& r, 
     t.rec.param = r;
     t.rec.paramName = doc::deviceParamNameOf(*e.after, lib, r);
     t.rec.before = currentParamValue(*e.before, r, lib);
-    t.rec.tolerance = recordTolerance(*e.after, r, lib);
+    t.rec.tolerance = recordTolerance(*e.after, r);
     // A tuning parameter's new lane: on the selected track, else the master (any track may hold it).
     const doc::Track* home = selectedTrack_.valid() ? doc::findTrackPtr(*e.after, selectedTrack_) : nullptr;
     if (home == nullptr) home = e.after->master.get();

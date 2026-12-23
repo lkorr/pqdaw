@@ -1899,6 +1899,48 @@ TEST_CASE("BR.S editors: a param touched under a held press (Configure on) adds 
   }
 }
 
+// AQ.3 (ticket 2026-12-21_22-19-18: "mouse moving when clickdragging on knobs in st4b, a vst, is super janky"): each value
+// the editor sends is a parameter edit. With an audio track nobody monitors in the project, every one of them lowered
+// the whole project and rebuilt the circuit on the UI thread; now it only repaints.
+TEST_CASE("AQ.3 editors: a knob turned in a node editor only repaints the circuit, also beside an unmonitored audio track") {
+  EditorApp a(PluginFormat::Clap);
+  a.host->setMode(a.dev, doc::PluginEditorMode::Node);
+  a.frames(2);
+  a.zoomTo(1.0);
+  REQUIRE(a.waitPicture(0));
+  auto vox = doc::ops::createTrack(*a.ctx->doc(), a.ctx->store().ids(), doc::TrackKind::Audio);
+  REQUIRE(vox.ok());
+  REQUIRE(a.ctx->store().dispatch(vox->command).ok());
+  a.link->flush();
+  a.frames(3);
+  const uint32_t param = doc::findDevice(*a.ctx->doc(), a.dev).device->plugin->params.at(0).id;
+  const ui::Vec2 p = a.at(100.0f, 100.0f);
+  a.d.down(p);
+  a.inst().requests().pushEdit({plugins::ParamEdit::Kind::Begin, param, 0.0});
+  a.inst().requests().pushEdit({plugins::ParamEdit::Kind::Value, param, 0.1});
+  (void)a.link->pumpPlugins();
+  a.frames(3);  // (the track's automation row follows the touched param: at most this one re-layout)
+  const auto before = a.view().stats();
+  for (int i = 1; i <= 20; ++i) {
+    a.d.move({p.x, p.y - static_cast<float>(i)});
+    a.inst().requests().pushEdit({plugins::ParamEdit::Kind::Value, param, 0.1 + 0.02 * i});
+    (void)a.link->pumpPlugins();
+    a.frames(1);
+  }
+  const auto after = a.view().stats();
+  a.inst().requests().pushEdit({plugins::ParamEdit::Kind::End, param, 0.0});
+  (void)a.link->pumpPlugins();
+  a.d.up({p.x, p.y - 20.0f});
+  a.frames(2);
+  CHECK(after.rebuilds == before.rebuilds);
+  CHECK(after.repaints >= before.repaints + 20);
+  const doc::Device* now = doc::findDevice(*a.ctx->doc(), a.dev).device;
+  REQUIRE(now != nullptr);
+  const auto v = std::find_if(now->params.begin(), now->params.end(), [&](const doc::DeviceValue& x) { return x.name == doc::pluginParamName(param); });
+  REQUIRE(v != now->params.end());
+  CHECK(v->value == doctest::Approx(0.5));
+}
+
 // The user: "VSTs take a second to load the VST frame". A plugin added by a command: in the store event already its
 // block is its editor's plate (mode Node, a size), its instance pending behind a placeholder slot; the plate's first
 // paint lets the pool create the plugin at its next pump; the editor opens at the editor host's pump after that.

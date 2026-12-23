@@ -284,7 +284,7 @@ struct SetDeviceGroup { DeviceId device; DeviceId group; };
 // which the specialised `curve` atom and the Add wire law follow; ops::setParamCurve decides it against the declared
 // curve, which the library-free document does not know), else Param (the value of an undriven control, the slot data
 // of a driven one: no compile). The param is not checked against the patch (ops::setParamCurve checks it). Never on a
-// rack or a group.
+// rack, a group, a plugin or a note device (AQ.4: their knobs have no curves of their own, and the file holds none).
 struct SetParamCurve { DeviceId device; std::string param; std::optional<dsp::Curve> curve; bool structural = true; };
 // GU.3 (pq/document/panel.h): group `group`'s panel, replaced whole (null or empty: none — the group is drawn as its
 // mini circuit). Meta: a panel is never lowered. Refused on a block that is not a group, for a panel that fails

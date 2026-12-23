@@ -36,9 +36,7 @@ namespace {
 // holds the new device first (a module: its group).
 doc::ops::EditResult addChoice(ViewContext& ctx, const doc::Project& p, doc::IdSource& ids, const ProjectPatchView::NodeChoice& c,
                                doc::TrackId track, uint32_t index, bool plain) {
-  auto paste = [&](doc::DevicePtr d) {
-    return doc::ops::pasteDevices(p, ids, track, std::span<const doc::DevicePtr>(&d, 1), index);
-  };
+  auto paste = [&](doc::DevicePtr d) { return doc::ops::pasteDevices(p, ids, track, doc::ops::singleDevice(std::move(d)), index); };
   auto meta = [&](std::string_view id) -> doc::ops::EditResult {
     const meta::Type* t = meta::findType(id);
     if (t == nullptr) return Error{ErrorCode::NotFound, "no module '" + std::string(id) + "'", {}};
@@ -76,8 +74,9 @@ doc::ops::EditResult addChoice(ViewContext& ctx, const doc::Project& p, doc::IdS
     case circuit::NodeItem::Module: {  // GU.4: a built-in module: its group preset, pasted (fresh ids, off the path)
       const doc::ModuleInfo* m = doc::findModule(c.id);
       if (m == nullptr) return Error{ErrorCode::NotFound, "no module '" + c.id + "'", {}};
-      if (m->instrument) return doc::ops::pasteBlocksAtNotes(p, ids, track, doc::moduleBlocks(m->kind));  // GU.8
-      return doc::ops::pasteBlocks(p, ids, track, doc::moduleBlocks(m->kind));
+      // GU.8: an instrument at the notes; AQ.7: its default preset (`plain`: as built)
+      const doc::BlockSet blocks = plain ? doc::moduleBlocks(m->kind) : newModuleBlocks(ctx, *m);
+      return m->instrument ? doc::ops::pasteBlocksAtNotes(p, ids, track, blocks) : doc::ops::pasteBlocks(p, ids, track, blocks);
     }
     case circuit::NodeItem::LibraryFile: {
       // GU.2: a group preset spawns as a paste of its blocks (fresh ids), off the path (the view places it).

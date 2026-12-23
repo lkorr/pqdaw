@@ -19,6 +19,7 @@
 
 #include "pq/document/model.h"
 #include "pq/views/meta/meta_face.h"
+#include "pq/views/modulation_scope.h"
 
 namespace pq::views {
 
@@ -93,6 +94,7 @@ private:
   // paint); NaN: not read yet. Cleared with seen_.
   mutable std::vector<double> values_;
   std::vector<std::pair<size_t, double>> shown_;  // TL.6: positions shown instead of the stored ones (by param)
+  ModulationScope modScope_;                       // AQ.6: the modulated controls of the device (modulationSerial)
   DepthEditor depth_{ctx_};                        // MD.2
   mutable std::vector<DepthArc> arcs_;             // MD.2: depthArcs' answer
 };

@@ -354,6 +354,23 @@ TEST_CASE("knob curves (views): a knob's Knob Curve submenu switches its curve, 
                                 doc::ops::kOffPath))
           .devices[0];
   CHECK(knobCurveMenu(u.ctx, valueBlock, std::string(doc::kValueParam)).has_value());
+  // AQ.4: a plugin's knob and a note device's have none (the command refuses a curve there; the menu offered one, and the
+  // project it was saved in did not open again).
+  doc::PluginRef ref;
+  ref.format = "vst3";
+  ref.uid = "0123456789ABCDEF0123456789ABCDEF";
+  ref.name = "Gain";
+  ref.path = "C:/VST3/Gain.vst3";
+  ref.mainIn = ref.mainOut = 2;
+  doc::PluginParamRef gain;
+  gain.id = 1;
+  gain.name = "Gain";
+  ref.params.push_back(gain);
+  const doc::DeviceId plugin = u.run(doc::ops::addPluginDevice(*u.ctx.doc(), u.ctx.store().ids(), u.bass, ref, false)).devices.at(0);
+  CHECK_FALSE(knobCurveMenu(u.ctx, plugin, "p1").has_value());
+  const doc::DeviceId arp =
+      u.run(doc::ops::addDevice(*u.ctx.doc(), u.ctx.store().ids(), u.bass, "note:arpeggiator", doc::DeviceKind::AudioEffect)).devices.at(0);
+  CHECK_FALSE(knobCurveMenu(u.ctx, arp, "rate").has_value());
 }
 
 TEST_CASE("render: device-knob-curves matches the golden image") {
@@ -480,4 +497,56 @@ TEST_CASE("AR.1 automation recording (views): a knob drag while recording is a t
   CHECK(u.ctx.automationOverridden(sustain));
   u.d.click(mid(arm->rect()));
   CHECK(u.ctx.doc()->record.automationArm);
+}
+
+// AQ.6: every step of a cable's depth drag and of a breakpoint drag (60 a second) ran the Device view's whole sync: the
+// chain, its racks and instrument groups derived again and everything laid out (16 to 30 ms on a track of 2,000 devices).
+TEST_CASE("device automation (AQ.6): a depth step and a moved point lay nothing out again; the ring and the knob follow") {
+  Ui u;
+  const doc::Binding attack = doc::controlBinding(u.filter, "attack");
+  const auto width = [&] {
+    panel::BlockFrame* f = u.view().panelOf(u.filter);
+    REQUIRE(f != nullptr);
+    const ui::ModulationRing* r = f->target().modulation(attack);
+    return r != nullptr && r->active ? r->hi - r->lo : 0.0f;
+  };
+  const auto passes = [&] {
+    u.d.tree().layoutNow();
+    return u.d.tree().stats().layoutPasses;
+  };
+  u.d.step();  // (the panels laid out by the first frame take their rings at the next)
+  const float before = width();
+  CHECK(before > 0.2f);
+  uint64_t n = passes();
+  u.run(doc::ops::setWireAmount(*u.ctx.doc(), u.wire, 0.1));
+  CHECK(width() == doctest::Approx(0.2f).epsilon(1e-4));
+  CHECK(u.view().syncedFrom() == u.ctx.doc());
+  CHECK(passes() == n);
+  REQUIRE(u.ctx.store().undo());
+  CHECK(width() == doctest::Approx(before).epsilon(1e-6));
+  CHECK(passes() == n);
+  // A lane (its LED), then its point.
+  const doc::ParamRef ref = doc::ParamRef::device(u.filter, "attack");
+  u.addLane(ref, "attack", {{0.0, 0.01f}, {2.0, 2.0f}});
+  REQUIRE(u.view().automationMarks(u.filter).size() == 1);
+  CHECK(u.shown("attack") == doctest::Approx(0.01).epsilon(1e-4));
+  const doc::AutomationLane* l = u.lane(ref);
+  REQUIRE(l != nullptr);
+  doc::Breakpoint b = l->points.at(0);
+  b.value = static_cast<float>(u.pos(u.filter, "attack", 0.5));
+  REQUIRE(u.ctx.store().dispatch(doc::UpdateBreakpoints{u.keys, l->id, {b}}).ok());
+  CHECK(u.view().syncedFrom() == u.ctx.doc());
+  CHECK(u.shown("attack") == doctest::Approx(0.5).epsilon(1e-4));
+  CHECK(u.view().automationMarks(u.filter).size() == 1);
+  // Another track and back, nothing playing: the new panels show the envelope and the ring too (they came with the next
+  // edit or poll: a panel has no place yet in the sync that makes it).
+  u.ctx.setSelectedTrack(u.bass);
+  u.d.advance(0.05);
+  u.ctx.setSelectedTrack(u.keys);
+  u.d.advance(0.05);
+  CHECK(u.shown("attack") == doctest::Approx(0.5).epsilon(1e-4));
+  CHECK(width() > 0.2f);
+  // The lane gone: its mark too.
+  REQUIRE(u.ctx.store().dispatch(doc::RemoveAutomationLane{u.keys, u.lane(ref)->id}).ok());
+  CHECK(u.view().automationMarks(u.filter).empty());
 }

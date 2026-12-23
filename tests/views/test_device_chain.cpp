@@ -421,3 +421,52 @@ TEST_CASE("device view (DU.1): Ctrl+D duplicates every kind of effect — a modu
   }
   CHECK(u.chain(u.keys).size() == 7);
 }
+
+TEST_CASE("device view (AQ.7): Ctrl+X and Ctrl+V move a module and a rack whole, in one step each, also with both "
+          "selected (real dispatch)") {
+  Ui u;
+  DeviceChainView& v = u.view();
+  u.addFromMenu("Utility");
+  u.addFromMenu("Audio Effect Rack");
+  u.d.tree().layoutNow();
+  REQUIRE(u.chain(u.keys).size() == 3);
+  const std::vector<std::string> names = u.chain(u.keys);
+  const size_t blocks = u.track(u.keys).devices.size();
+  const doc::DeviceId util = u.onPath(u.keys, 1), rack = u.onPath(u.keys, 2);
+  const auto panelOf = [&](doc::DeviceId d) {
+    const doc::Device* x = doc::findDevice(*u.ctx.doc(), d).device;
+    REQUIRE(x != nullptr);
+    return x->panel ? x->panel->elements.size() : size_t{0};
+  };
+  const size_t face = panelOf(util);
+  REQUIRE(face > 0);
+  const auto click = [&](doc::DeviceId id, Mods mods) {
+    const IRect f = u.frame(id);
+    u.d.click({static_cast<float>(f.x + f.w / 2), static_cast<float>(f.y + 18)}, mods);
+  };
+  click(util, mod::kNone);
+  click(rack, mod::kCtrl);
+  REQUIRE(v.selection().size() == 2);
+  const size_t h = u.history();
+  CHECK(u.d.press("Ctrl+X") == KeyResult::Action);
+  CHECK(u.history() == h + 1);
+  u.d.tree().layoutNow();
+  REQUIRE(u.chain(u.keys).size() == 1);
+  // (one clipboard with the circuit's: everything that went is in it)
+  CHECK(u.ctx.blockClipboard().devices.size() == blocks - u.track(u.keys).devices.size());
+  CHECK(u.d.press("Ctrl+V") == KeyResult::Action);
+  CHECK(u.history() == h + 2);
+  u.d.tree().layoutNow();
+  CHECK(u.chain(u.keys) == names);
+  CHECK(u.track(u.keys).devices.size() == blocks);
+  CHECK(panelOf(u.onPath(u.keys, 1)) == face);
+  const std::vector<doc::RackInfo> racks = doc::findRacks(*u.ctx.doc(), u.track(u.keys));
+  REQUIRE(racks.size() == 1);
+  CHECK(v.selection().size() == 2);  // (what was pasted, its frames)
+  // The synth on slot 0 is not doubled: a track plays one instrument.
+  click(u.onPath(u.keys, 0), mod::kNone);
+  const size_t h2 = u.history();
+  (void)u.d.press("Ctrl+D");
+  CHECK(u.history() == h2);
+  CHECK(u.chain(u.keys) == names);
+}

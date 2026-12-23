@@ -109,7 +109,10 @@ std::string renderPath(const PathSeg& at) {
 }
 
 void fail(const PathSeg& at, std::string message, ErrorCode code, size_t pos) {
-  throw JsonFail{code, renderPath(at), std::move(message), pos};
+  Path steps;
+  for (const PathSeg* p = &at; p && p->parent && steps.size() < 256; p = p->parent) steps.push_back({std::string(p->key), p->index, p->element});
+  std::reverse(steps.begin(), steps.end());
+  throw JsonFail{code, renderPath(at), std::move(message), pos, std::move(steps)};
 }
 
 // ---- Reader ------------------------------------------------------------------------------------------------------
@@ -480,6 +483,71 @@ void Reader::expectEnd(const PathSeg& at) {
   if (p_ != s_.size()) failHere(at, "unexpected content after the end of the document");
 }
 
+// ---- Items of a text (AQ.4) ----------------------------------------------------------------------------------------
+
+namespace {
+// Reads on to the item `step` names in the container `r` stands at: `begin` = where the text before it ends (after the
+// previous item, or after the opening bracket), `first` = no item before it. False: the container has none.
+bool seekItem(Reader& r, const PathStep& step, size_t& begin, bool& first) {
+  const PathSeg at;
+  first = true;
+  if (r.peek() == Reader::Kind::Array && step.element) {
+    r.beginArray(at);
+    for (size_t i = 0;; ++i) {
+      begin = r.pos();
+      if (!r.nextElement(at)) return false;
+      if (i == step.index) return true;
+      r.skipValue(at);
+      first = false;
+    }
+  }
+  if (r.peek() != Reader::Kind::Object || step.element) return false;
+  r.beginObject(at);
+  std::string_view k;
+  for (;;) {
+    begin = r.pos();
+    if (!r.nextKey(at, k)) return false;
+    if (k == step.key) return true;
+    r.skipValue(at);
+    first = false;
+  }
+}
+}  // namespace
+
+std::optional<TextRange> itemRange(std::string_view text, std::span<const PathStep> path) {
+  if (path.empty()) return std::nullopt;
+  Reader r(text);
+  TextRange out;
+  bool first = true;
+  for (const PathStep& s : path)
+    if (!seekItem(r, s, out.begin, first)) return std::nullopt;
+  r.skipValue(PathSeg());
+  out.end = r.pos();
+  if (first) {  // nothing before it: the comma after it goes with it
+    size_t i = out.end;
+    while (i < text.size() && isWs(text[i])) ++i;
+    if (i < text.size() && text[i] == ',') out.end = i + 1;
+  }
+  return out;
+}
+
+std::vector<std::string> memberKeys(std::string_view text, std::span<const PathStep> path) {
+  Reader r(text);
+  size_t begin = 0;
+  bool first = true;
+  for (const PathStep& s : path)
+    if (!seekItem(r, s, begin, first)) return {};
+  if (r.peek() != Reader::Kind::Object) return {};
+  const PathSeg at;
+  std::vector<std::string> keys;
+  r.beginObject(at);
+  for (std::string_view k; r.nextKey(at, k);) {
+    keys.emplace_back(k);
+    r.skipValue(at);
+  }
+  return keys;
+}
+
 // ---- Writer ------------------------------------------------------------------------------------------------------
 
 void Writer::indent(size_t depth) {
@@ -536,7 +604,7 @@ void Writer::key(std::string_view k) {
   out_ += "\": ";
 }
 
-void Writer::string(const PathSeg& at, std::string_view v) {
+void Writer::string(const PathSeg&, std::string_view v) {
   element();
   out_ += '"';
   size_t i = 0;
@@ -544,9 +612,9 @@ void Writer::string(const PathSeg& at, std::string_view v) {
     const auto c = static_cast<unsigned char>(v[i]);
     if (c >= 0x80) {
       const size_t n = utf8SeqLen(v, i);
-      if (n == 0) fail(at, "string is not valid UTF-8");
-      out_.append(v.data() + i, n);
-      i += n;
+      if (n == 0) out_ += "\xEF\xBF\xBD";  // U+FFFD
+      else out_.append(v.data() + i, n);
+      i += std::max<size_t>(n, 1);
       continue;
     }
     switch (c) {

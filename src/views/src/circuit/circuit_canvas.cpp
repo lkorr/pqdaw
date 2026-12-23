@@ -364,6 +364,7 @@ struct CircuitCanvas::Impl final : FaceHost {
     float scale = 1.0f;  // TX.resize: its node's SceneNode::scale (face-local units = world units / scale)
     uint64_t tileSalt = 0;  // TX.resize: a scaled face's tiles are its own (0: shared by its type at scale 1)
     int8_t shown = -1;      // SM.10: what Face::setShown last said (−1: nothing yet)
+    bool redraw = false;    // AQ.6: a layer of it was drawn without a tile of its scale (redrawFaces)
     MetaFace* meta() const noexcept { return panel ? nullptr : static_cast<MetaFace*>(face.get()); }
   };
   std::vector<Hosted> faces;
@@ -637,15 +638,10 @@ struct CircuitCanvas::Impl final : FaceHost {
       if (built != facesBuilt) break;  // BR.B
       if ((ticked | polled) && tr != nullptr) {
         faceRects.clear();
-        // PX.4: a group panel's elements that moved (not the whole panel). SW.P2: a moved ghost repaints only the
-        // controls whose ghost moved (ghostRects; a face that cannot tell, its live rects). movedRects' false is "not
-        // known" only when something else moved (with only a ghost it has nothing marked).
-        bool known = h.face->movedRects(faceRects) || !(frame || polled);
-        if (known && ghosts) known = h.face->ghostRects(faceRects);
-        if (!known) {
-          faceRects.clear();
-          h.face->liveRects(faceRects);
-        }
+        // PX.4: a group panel's elements that moved (not the whole panel; a face that cannot tell, its live rects).
+        // SW.P2: a moved ghost repaints only the controls whose ghost moved.
+        if ((frame || polled) && !h.face->movedRects(faceRects)) h.face->liveRects(faceRects);
+        if (ghosts && !h.face->ghostRects(faceRects)) h.face->liveRects(faceRects);
         damageFaceRects(h, faceRects);
       }
       live = live || (rd != nullptr && (rd->live() || h.face->animating()));
@@ -725,10 +721,10 @@ struct CircuitCanvas::Impl final : FaceHost {
               ++stats.faceLayersFromTiles;
             } else {
               ++stats.faceLayersStretched;
-              missing = true;
+              missing = h.redraw = true;
             }
           } else if (!(it != faceTiles.end() && it->second.failed && it->second.scale == sc)) {
-            missing = true;
+            missing = h.redraw = true;
           }
         }
         if (!drawn) {
@@ -802,6 +798,17 @@ struct CircuitCanvas::Impl final : FaceHost {
     return built;
   }
 
+  // AQ.6: the faces drawn without a tile of their scale, repainted from it now — those, not the whole canvas. (Not as the
+  // tile holds it: a layer's shapes that overlap blend twice drawn directly, once in its tile.)
+  void redrawFaces() {
+    for (Hosted& h : faces) {
+      if (!std::exchange(h.redraw, false) || !faceVisible(h)) continue;
+      const ui::Vec2 ws = h.face->worldSize();
+      faceRects.assign(1, ui::Rect{0.0f, 0.0f, ws.x, ws.y});
+      damageFaceRects(h, faceRects);
+    }
+  }
+
   // ---- TX.panel-faces: the faces' own clock and scale ----
   ui::Widget* hostWidget() noexcept override { return &self; }
   void faceNeedsUpdate(Face& /*f*/) noexcept override {
@@ -862,7 +869,10 @@ struct CircuitCanvas::Impl final : FaceHost {
     for (size_t i = 0; i < faces.size() && built == facesBuilt; ++i) {
       Hosted& h = faces[i];
       const float sc = s() * h.scale;  // TX.resize
-      if (faceVisible(h) && h.face->needsPrepare(sc) && h.face->prepare(sc)) any = true;
+      if (!faceVisible(h) || !h.face->needsPrepare(sc) || !h.face->prepare(sc)) continue;
+      faceRects.clear();
+      if (h.face->preparedRects(faceRects)) damageFaceRects(h, faceRects);  // AQ.6: what it changed, not the canvas
+      else any = true;
     }
     return any || built != facesBuilt;
   }
@@ -3746,8 +3756,9 @@ void CircuitCanvas::onFrame(double now) {
   if (!m.scene || m.zooming || !m.tilesWanted || !tree() || !tree()->resources() || !tree()->resources()->tiles) return;
   m.tilesWanted = false;
   ui::TileAtlas& atlas = *tree()->resources()->tiles;
-  bool built = m.lod() == Lod::Far ? m.buildFarChunks(atlas) : m.buildVisibleTiles(atlas);
-  built = m.buildFaceTiles(atlas) || built;  // TMM.4: a few tiles per face type (all at once: they are small)
+  const bool built = m.lod() == Lod::Far ? m.buildFarChunks(atlas) : m.buildVisibleTiles(atlas);
+  (void)m.buildFaceTiles(atlas);  // TMM.4: a few tiles per face type (all at once: they are small)
+  m.redrawFaces();
   if (built) markDirty();
   if (m.tilesWanted) requestFrame();
 }

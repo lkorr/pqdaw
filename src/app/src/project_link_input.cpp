@@ -273,7 +273,7 @@ std::optional<ProjectLink::ControlTarget> ProjectLink::controlTarget(const doc::
     return t;
   }
   if (!doc::paramTargetExists(p, m.target)) return std::nullopt;
-  t.display = views::paramDisplay(p, m.target, devices_.get());
+  t.display = views::paramDisplay(p, m.target);
   t.position = static_cast<float>(views::displayNorm(t.display, views::currentParamValue(p, m.target, devices_.get())));
   const std::string key = doc::paramKey(m.target);
   t.slot = key.empty() ? kNoSlot : paramSlot(key);

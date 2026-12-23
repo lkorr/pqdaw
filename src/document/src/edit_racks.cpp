@@ -230,33 +230,40 @@ uint32_t listIndexFor(const Project& p, const Track& t, const RackInfo& r, uint3
   return kAppend;
 }
 
-// The feed and sum wires of chain `c` (its one main input wire, its one main output wire into the sum point).
+// The wires into chain `c`'s main input and those out of its main output into where it sums, in id order (racks.h: one of
+// each, or beside another rack one per chain of it).
 struct Ends {
-  const Wire* feed = nullptr;
-  const Wire* sum = nullptr;
+  std::vector<Wire> feeds, sums;
 };
 Ends endsOf(const Project& p, DeviceId c) {
   Ends e;
   for (const Wire& w : wiresOf(p)) {
-    if (!w.toMixer() && w.to == c && w.param == kMainPort) e.feed = &w;
-    if (!w.fromNoteSource() && w.from == c && w.port == kMainPort &&
+    if (!w.toMixer() && w.to == c && w.param == kMainPort) e.feeds.push_back(w);
+    if (!w.fromNoteSource() && w.from == c && w.port == kMainPort && !w.toRecordInput() &&
         (w.toMixer() || w.param == kMainPort || w.param == kGroupOutPort))
-      e.sum = &w;
+      e.sums.push_back(w);
   }
   return e;
 }
-// Wires `chain` in parallel with `like` (the same feed and sum ends).
-Status parallel(Steps& k, IdSource& ids, DeviceId like, DeviceId chain) {
+}  // namespace
+
+std::vector<DeviceId> detail::rackControls(const RackInfo& r) {
+  std::vector<DeviceId> out;
+  for (const RackMacro& m : r.macros)
+    if (m.block.valid()) out.push_back(m.block);
+  if (r.selector.valid()) out.push_back(r.selector);
+  return out;
+}
+
+Status detail::parallel(Steps& k, IdSource& ids, DeviceId like, DeviceId chain) {
   const Ends e = endsOf(k.doc(), like);
-  if (e.feed != nullptr) {
-    Wire w = *e.feed;
+  for (Wire w : e.feeds) {
     w.id = ids.wire();
     w.to = chain;
     w.param = std::string(kMainPort);
     PQ_DOC_TRY(k.add(AddWire{std::move(w)}));
   }
-  if (const Ends e2 = endsOf(k.doc(), like); e2.sum != nullptr) {
-    Wire w = *e2.sum;
+  for (Wire w : e.sums) {
     w.id = ids.wire();
     w.from = chain;
     w.noteSource = {};
@@ -265,6 +272,49 @@ Status parallel(Steps& k, IdSource& ids, DeviceId like, DeviceId chain) {
   }
   return ok();
 }
+
+bool detail::playsTheNotes(const Project& p, const Track& t, const Device& d) {
+  if (d.kind == DeviceKind::Instrument) return true;
+  if (!isGroupDevice(d)) return false;
+  if (isInstrumentGroup(p, d.id)) return true;
+  if (!d.group.valid()) return false;
+  const std::optional<RackInfo> r = rackOfChain(p, t, d.group);
+  if (!r) return false;
+  const RackChain& c = *r->findChain(d.group);
+  return instrumentFirst(p, *r, c) && c.devices.front()->id == d.id;
+}
+
+Status detail::intoChain(Steps& k, IdSource& ids, DeviceId chain, const std::vector<DeviceId>& stage, uint32_t index,
+                         bool instrument) {
+  const DeviceLoc loc = findDevice(k.doc(), chain);
+  const std::optional<RackInfo> to = loc.track != nullptr ? rackOfChain(k.doc(), *loc.track, chain) : std::nullopt;
+  if (!to) return invalid("the chain is gone");
+  if (instrument && !to->instrument) return invalid("An instrument goes into an Instrument Rack, not an Audio Effect Rack");
+  const RackChain& tc = *to->findChain(chain);
+  const auto moving = [&](DeviceId d) { return std::find(stage.begin(), stage.end(), d) != stage.end(); };
+  std::vector<DeviceId> devs;
+  for (const Device* x : tc.devices)
+    if (!moving(x->id)) devs.push_back(x->id);
+  bool fi = !devs.empty() && instrumentFirst(k.doc(), *to, tc) && !moving(tc.devices.front()->id);
+  if (instrument) {  // it takes the notes: the chain's instrument (Live: a new one replaces it) goes
+    if (fi) {
+      for (const DeviceId d : stagesOf(k.doc(), *findDevice(k.doc(), chain).track, {devs.front()}).front())
+        PQ_DOC_TRY(k.add(RemoveDevice{d}));
+      devs.erase(devs.begin());
+    }
+    devs.insert(devs.begin(), stage.front());
+    fi = true;
+  } else {
+    const size_t lo = fi ? 1 : 0;
+    const size_t at = std::clamp<size_t>(index == kAppend ? devs.size() : index, lo, devs.size());
+    devs.insert(devs.begin() + static_cast<std::ptrdiff_t>(at), stage.front());
+  }
+  PQ_DOC_TRY(relay(k, ids, chain, devs, to->instrument, fi, to->voiceChains));
+  for (size_t i = 1; i < stage.size(); ++i) PQ_DOC_TRY(parallel(k, ids, stage.front(), stage[i]));
+  return ok();
+}
+
+namespace {
 
 Status addBlocks(Steps& k, TrackId track, const BlockSet& set) { return k.addBlocks(track, set); }
 
@@ -439,66 +489,28 @@ EditResult moveIntoChain(const Project& p, IdSource& ids, DeviceId device, uint3
   }
   for (const DeviceId m : moving)
     if (m == chain || groupContains(d.track->devices, m, chain)) return invalid("A rack cannot go inside itself");
-  if (d.device->kind == DeviceKind::Instrument && !c->rack.instrument)
-    return invalid("An instrument goes into an Instrument Rack, not an Audio Effect Rack");
+  const bool instrument = playsTheNotes(p, *d.track, *d.device);  // (AQ.7: a module too, not only a device of that kind)
+  if (instrument && !c->rack.instrument) return invalid("An instrument goes into an Instrument Rack, not an Audio Effect Rack");
   Edit e = makeEdit("Move Device");
   Steps k(p);
   // Out of where it is: another chain's series (re-laid without it), or a path / series (joined there).
   if (const std::optional<RackInfo> from = d.device->group.valid() ? rackOfChain(p, *d.track, d.device->group) : std::nullopt) {
     const RackChain& fc = *from->findChain(d.device->group);
+    const auto moves = [&](DeviceId x) { return std::find(moving.begin(), moving.end(), x) != moving.end(); };
     std::vector<DeviceId> rest;
     for (const Device* x : fc.devices)
-      if (x->id != device) rest.push_back(x->id);
-    const bool fi = instrumentFirst(p, *from, fc) && fc.devices.front()->id != device;
+      if (!moves(x->id)) rest.push_back(x->id);
+    const bool fi = instrumentFirst(p, *from, fc) && !moves(fc.devices.front()->id);
     // its own feed and sum wires go with the re-lay (they are series links of that chain)
     PQ_DOC_TRY(relay(k, ids, fc.id, rest, from->instrument, fi, from->voiceChains));
-  } else if (movingRack) {
-    // the rack's feed and sum: removed, its feed joined to its sum once
-    const Ends en = endsOf(p, movingRack->chains.front().id);
-    for (const RackChain& x : movingRack->chains) {
-      const Ends ex = endsOf(p, x.id);
-      if (ex.feed) PQ_DOC_TRY(k.add(RemoveWire{ex.feed->id}));
-      if (ex.sum) PQ_DOC_TRY(k.add(RemoveWire{ex.sum->id}));
-    }
-    if (en.feed != nullptr && en.sum != nullptr) {
-      Wire j = *en.sum;
-      j.id = ids.wire();
-      j.from = en.feed->from;
-      j.noteSource = en.feed->noteSource;
-      j.port = en.feed->port;
-      if (!hasEnds(k.doc(), j)) PQ_DOC_TRY(k.add(AddWire{std::move(j)}));
-    }
-  } else {
-    PQ_DOC_TRY(detach(k, ids, nullptr, device));
+  } else {  // (a rack: chain by chain; the last one's feeds are joined to its sums)
+    for (const DeviceId m : moving) PQ_DOC_TRY(detach(k, ids, nullptr, m));
   }
   for (const DeviceId m : moving) PQ_DOC_TRY(k.add(SetDeviceGroup{m, chain}));
-  if (movingRack) {
-    for (const RackMacro& m : movingRack->macros)
-      if (m.block.valid()) PQ_DOC_TRY(k.add(SetDeviceGroup{m.block, chain}));
-    if (movingRack->selector.valid()) PQ_DOC_TRY(k.add(SetDeviceGroup{movingRack->selector, chain}));
-  }
-  // Into the target chain's series (read again: it may have lost the device above).
-  std::optional<RackInfo> to = rackOfChain(k.doc(), *findTrackPtr(k.doc(), c->track->id), chain);
-  if (!to) return invalid("the chain is gone");
-  const RackChain& tc = *to->findChain(chain);
-  std::vector<DeviceId> devs;
-  for (const Device* x : tc.devices)
-    if (std::find(moving.begin(), moving.end(), x->id) == moving.end()) devs.push_back(x->id);
-  bool fi = to->instrument && !devs.empty() && instrumentFirst(k.doc(), *to, tc) &&
-            std::find(moving.begin(), moving.end(), tc.devices.front()->id) == moving.end();
-  if (d.device->kind == DeviceKind::Instrument) {
-    if (fi) {
-      PQ_DOC_TRY(k.add(RemoveDevice{devs.front()}));
-      devs.erase(devs.begin());
-    }
-    devs.insert(devs.begin(), moving.front());
-    fi = true;
-  } else {
-    const size_t lo = fi ? 1 : 0;
-    const size_t at = std::clamp<size_t>(index == kAppend ? devs.size() : index, lo, devs.size());
-    devs.insert(devs.begin() + static_cast<std::ptrdiff_t>(at), moving.front());
-  }
-  PQ_DOC_TRY(relay(k, ids, chain, devs, to->instrument, fi, to->voiceChains));
+  if (movingRack)
+    for (const DeviceId m : rackControls(*movingRack)) PQ_DOC_TRY(k.add(SetDeviceGroup{m, chain}));
+  // Into the target chain's series (read again: it may have lost the device above); a rack's other chains beside its first.
+  PQ_DOC_TRY(intoChain(k, ids, chain, moving, index, instrument));
   e.devices.push_back(device);
   e.tracks.push_back(c->track->id);
   batchOf(e).commands = std::move(k.commands);
@@ -527,24 +539,10 @@ EditResult deleteChains(const Project& p, IdSource& ids, std::span<const DeviceI
     std::optional<RackInfo> r;
     if (const DeviceLoc l = findDevice(k.doc(), c); l.track != nullptr) r = rackOfChain(k.doc(), *l.track, c);
     if (!r) continue;
-    if (r->chains.size() == 1) {  // the last one: the rack goes (its feed joined to its sum), with its macros
-      const Ends en = endsOf(k.doc(), c);
-      Wire j;
-      bool join = en.feed != nullptr && en.sum != nullptr;
-      if (join) {
-        j = *en.sum;
-        j.id = ids.wire();
-        j.from = en.feed->from;
-        j.noteSource = en.feed->noteSource;
-        j.port = en.feed->port;
-        j.chain = false;
-        if (r->instrument) join = false;  // notes into the sum point would be no audio
-      }
+    if (r->chains.size() == 1) {  // the last one: the rack goes (its feeds joined to its sums), with its macros
+      if (!r->instrument) PQ_DOC_TRY(detach(k, ids, nullptr, c));  // (notes into the sum point would be no audio)
       PQ_DOC_TRY(k.add(deleteDevices(k.doc(), std::vector<DeviceId>{c})));
-      for (const RackMacro& m : r->macros)
-        if (m.block.valid()) PQ_DOC_TRY(k.add(RemoveDevice{m.block}));
-      if (r->selector.valid()) PQ_DOC_TRY(k.add(RemoveDevice{r->selector}));
-      if (join && !hasEnds(k.doc(), j)) PQ_DOC_TRY(k.add(AddWire{std::move(j)}));
+      for (const DeviceId m : rackControls(*r)) PQ_DOC_TRY(k.add(RemoveDevice{m}));
       continue;
     }
     PQ_DOC_TRY(k.add(deleteDevices(k.doc(), std::vector<DeviceId>{c})));
@@ -923,10 +921,25 @@ EditResult groupDevices(const Project& p, IdSource& ids, std::span<const DeviceI
   const BlockSet set = chainBlocks(ids, {}, "Chain 1", instrument);
   const DeviceId chain = set.devices.front()->id;
   PQ_DOC_TRY(addBlocks(k, t.id, set));
-  for (const DeviceId d : order) PQ_DOC_TRY(detach(k, ids, nullptr, d));
+  // (AQ.7: a rack on the path goes in whole: every chain, its macros and its selector)
+  const std::vector<Stage> stages = stagesOf(p, t, order);
+  std::vector<DeviceId> controls;
+  for (const DeviceId d : order)
+    if (const std::optional<RackInfo> r = rackOfChain(p, t, d)) {
+      const std::vector<DeviceId> c = rackControls(*r);
+      controls.insert(controls.end(), c.begin(), c.end());
+    }
+  for (const Stage& s : stages)
+    for (const DeviceId d : s) PQ_DOC_TRY(detach(k, ids, nullptr, d));
   PQ_DOC_TRY(splice(k, ids, t.id, chain, static_cast<uint32_t>(at.front())));
-  for (const DeviceId d : order) PQ_DOC_TRY(k.add(SetDeviceGroup{d, chain}));
-  PQ_DOC_TRY(relay(k, ids, chain, order, instrument, instrument, false));
+  for (const Stage& s : stages)
+    for (const DeviceId d : s) PQ_DOC_TRY(k.add(SetDeviceGroup{d, chain}));
+  for (const DeviceId d : controls) PQ_DOC_TRY(k.add(SetDeviceGroup{d, chain}));
+  std::vector<DeviceId> firsts;
+  for (const Stage& s : stages) firsts.push_back(s.front());
+  PQ_DOC_TRY(relay(k, ids, chain, firsts, instrument, instrument, false));
+  for (const Stage& s : stages)
+    for (size_t i = 1; i < s.size(); ++i) PQ_DOC_TRY(parallel(k, ids, s.front(), s[i]));
   e.devices.push_back(chain);
   e.tracks.push_back(t.id);
   batchOf(e).commands = std::move(k.commands);
@@ -941,14 +954,15 @@ EditResult ungroupDevices(const Project& p, IdSource& ids, DeviceId rack) {
   Edit e = makeEdit("Ungroup");
   Steps k(p);
   const Ends en = endsOf(p, c.id);
-  Wire feed, sum;
-  if (en.feed) feed = *en.feed;
-  if (en.sum) sum = *en.sum;
   const std::vector<DeviceId> devs = idsOf(c.devices);
-  for (const DeviceId d : devs) PQ_DOC_TRY(k.add(SetDeviceGroup{d, r->rack.parent}));
-  for (const RackMacro& m : r->rack.macros)
-    if (m.block.valid()) PQ_DOC_TRY(k.add(RemoveDevice{m.block}));
-  if (r->rack.selector.valid()) PQ_DOC_TRY(k.add(RemoveDevice{r->rack.selector}));
+  const std::vector<Stage> stages = stagesOf(p, *r->track, devs);
+  // Out of the chain: its devices and (AQ.7) whatever else is beside them — a nested rack's other chains and macros, an
+  // LFO —, all but its mixer and zones, which go with it.
+  for (const DevicePtr& d : r->track->devices)
+    if (d->group == c.id && d->id != c.mixer && d->id != c.keyZone && d->id != c.velocityZone && d->id != c.selectZone)
+      PQ_DOC_TRY(k.add(SetDeviceGroup{d->id, r->rack.parent}));
+  for (const DeviceId m : rackControls(r->rack)) PQ_DOC_TRY(k.add(RemoveDevice{m}));
+  if (devs.empty() && !r->rack.instrument) PQ_DOC_TRY(detach(k, ids, nullptr, c.id));  // (nothing in it: its feeds to its sums)
   PQ_DOC_TRY(k.add(RemoveDevice{c.id}));  // with its mixer and zones (and every wire into them)
   auto join = [&](Wire w) -> Status {
     w.id = ids.wire();
@@ -957,29 +971,20 @@ EditResult ungroupDevices(const Project& p, IdSource& ids, DeviceId rack) {
     if (hasEnds(k.doc(), w)) return ok();
     return k.add(AddWire{std::move(w)});
   };
-  if (devs.empty()) {
-    if (en.feed && en.sum && !r->rack.instrument) {
-      Wire j = sum;
-      j.from = feed.from;
-      j.noteSource = feed.noteSource;
-      j.port = feed.port;
-      PQ_DOC_TRY(join(j));
-    }
-  } else {
-    if (en.feed) {
-      Wire j = feed;
-      j.to = devs.front();
-      j.param = std::string(kMainPort);
-      PQ_DOC_TRY(join(j));
-    }
-    if (en.sum) {
-      Wire j = sum;
-      j.from = devs.back();
-      j.noteSource = {};
-      j.port = std::string(kMainPort);
-      PQ_DOC_TRY(join(j));
-    }
-    // (the links between the devices stay as they were inside the chain)
+  if (!stages.empty()) {  // (the links between the devices stay; out of the group they are ordinary cables: apply.cpp finishChainLinks)
+    for (Wire j : en.feeds)
+      for (const DeviceId d : stages.front()) {
+        j.to = d;
+        j.param = std::string(kMainPort);
+        PQ_DOC_TRY(join(j));
+      }
+    for (Wire j : en.sums)
+      for (const DeviceId d : stages.back()) {
+        j.from = d;
+        j.noteSource = {};
+        j.port = std::string(kMainPort);
+        PQ_DOC_TRY(join(j));
+      }
   }
   e.devices = devs;
   e.tracks.push_back(r->track->id);

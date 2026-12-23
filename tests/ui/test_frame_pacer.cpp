@@ -7,9 +7,13 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <limits>
+#include <memory>
 #include <vector>
 
 #include "pq/ui/frame_pacer.h"
+#include "pq/ui/test_driver.h"
+#include "pq/ui/widget.h"
 
 using namespace pq::ui;
 
@@ -74,6 +78,62 @@ TEST_CASE("frame pacer: the first frame, and a frame a period or more after the 
   CHECK_FALSE(waitForPassBeforeFrame(9.0, 5.0, 5.0, kP));           // after idling
   CHECK_FALSE(waitForPassBeforeFrame(9.0, 5.0, -1.0, kP));
   CHECK_FALSE(waitForPassBeforeFrame(1.0, 0.999, 0.999, 0.0));      // no period known: never waits
+}
+
+// AQ.3: how long the loop blocks before a turn.
+TEST_CASE("frame pacer (AQ.3): a turn that drew nothing is followed by one a refresh later, not at once") {
+  constexpr double kInf = std::numeric_limits<double>::infinity();
+  CHECK(turnWait(5.0, {}, kP) == kInf);  // nothing due: until an event
+  CHECK(turnWait(5.0, {.nextTimer = 5.25}, kP) == doctest::Approx(0.25));
+  CHECK(turnWait(5.0, {.nextTimer = 4.9}, kP) == 0.0);
+  // Damage is drawn at once, whatever the last turn did.
+  CHECK(turnWait(5.0, {.drawDue = true, .idleTurn = 4.999}, kP) == 0.0);
+  // A frame asked for: at once after a turn that drew; else a period after the one that did not, or the next timer.
+  CHECK(turnWait(5.0, {.framesAsked = true}, kP) == 0.0);
+  CHECK(turnWait(5.0, {.framesAsked = true, .idleTurn = 5.0 - 0.25 * kP}, kP) == doctest::Approx(0.75 * kP));
+  CHECK(turnWait(5.0, {.framesAsked = true, .idleTurn = 5.0 - 1.001 * kP}, kP) == 0.0);
+  CHECK(turnWait(5.0, {.framesAsked = true, .nextTimer = 5.001, .idleTurn = 5.0}, kP) == doctest::Approx(0.001));
+  CHECK(turnWait(5.0, {.framesAsked = true, .idleTurn = 5.0}, 0.0) == doctest::Approx(1.0 / 60.0));  // no period known
+  // Minimised it never draws: damage and frames wait for the window, timers run.
+  CHECK(turnWait(5.0, {.drawDue = true, .framesAsked = true, .minimized = true}, kP) == kInf);
+  CHECK(turnWait(5.0, {.drawDue = true, .framesAsked = true, .minimized = true, .nextTimer = 5.1}, kP) == doctest::Approx(0.1));
+}
+
+namespace {
+// Asks for a frame in every frame; `moves`: and is another picture each time.
+struct Poller : Widget {
+  using Widget::Widget;
+  bool moves = false;
+  int polls = 0;
+  void onFrame(double) override {
+    ++polls;
+    if (moves) markDirty();
+    requestFrame();
+  }
+};
+}  // namespace
+
+TEST_CASE("frame pacer (AQ.3): a widget that asks for frames and changes nothing costs one turn per refresh") {
+  for (const double hz : {60.0, 144.0}) {
+    CAPTURE(hz);
+    TestDriver d(64, 64);
+    auto root = std::make_unique<Widget>("root");
+    Poller& p = root->add<Poller>("poller");
+    d.tree().setRoot(std::move(root));
+    d.step();
+    CHECK(d.runLoop(1.0, 1.0 / hz).turns == 0);  // idle: nothing asked, nothing runs
+    p.requestFrame();
+    (void)d.runLoop(0.1, 1.0 / hz);
+    p.polls = 0;
+    const TestDriver::Loop still = d.runLoop(1.0, 1.0 / hz);  // was: as often as the loop can (50 000)
+    CHECK(still.frames == 0);
+    CHECK(still.turns <= static_cast<uint32_t>(hz) + 1);
+    CHECK(p.polls >= static_cast<int>(hz) - 2);  // and it is still served at the display's rate
+    p.moves = true;
+    const TestDriver::Loop moving = d.runLoop(1.0, 1.0 / hz);  // an animation keeps the display's rate
+    CHECK(moving.frames >= static_cast<uint32_t>(hz) - 2);
+    CHECK(moving.turns <= static_cast<uint32_t>(hz) + 2);
+  }
 }
 
 TEST_CASE("frame pacer: a second frame in the pass of the last present waits; one in the next pass does not") {

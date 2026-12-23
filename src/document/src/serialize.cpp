@@ -11,11 +11,14 @@
 #include <deque>
 #include <iterator>
 #include <limits>
+#include <optional>
 #include <set>
 #include <span>
+#include <unordered_map>
 #include <unordered_set>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -40,6 +43,16 @@ namespace {
 using json::PathSeg;
 using json::Reader;
 using json::Writer;
+
+// Whether `list` is one thing, as a group preset holds it: a group (first) that is its one top-level block, or (AQ.7) a
+// rack's (`item`) chain groups with, beside them, only value blocks (its macros, its selector).
+bool oneThing(const std::vector<DevicePtr>& list, std::string_view item) {
+  if (list.empty() || !isGroupDevice(*list.front()) || list.front()->group.valid()) return false;
+  const bool rack = item == kAudioEffectRack || item == kInstrumentRack;
+  for (size_t i = 1; i < list.size(); ++i)
+    if (!list[i]->group.valid() && !(rack && (isGroupDevice(*list[i]) || isValueDevice(*list[i])))) return false;
+  return true;
+}
 
 // ---- Names -------------------------------------------------------------------------------------------------------
 
@@ -340,9 +353,13 @@ public:
   }
   // GU.2: a group preset holds the group, everything inside it and the wires among them (a block set).
   void presetFile(const std::vector<DevicePtr>& devices, const WireList& list, std::string_view name,
-                  std::span<const uint8_t> pluginState = {}) {
+                  std::span<const uint8_t> pluginState = {}, std::string_view item = {}) {
     const PathSeg root;
     libraryHead(root, "pqpreset", name);
+    if (!item.empty()) {  // AQ.7: (in the head: the browser reads what the preset is for from the file's first bytes)
+      w_.key("item");
+      w_.string(PathSeg(&root, "item"), item);
+    }
     const PathSeg devs(&root, "devices");
     w_.key("devices");
     w_.beginArray(true);
@@ -1954,6 +1971,8 @@ private:
 
 // ==== Decoder =====================================================================================================
 
+constexpr std::string_view kUnknownKey = "unknown key";  // (the repair below tells it by this)
+
 // Iterates the members of an object whose allowed keys are `names`: unknown and duplicate keys are errors.
 class Members {
 public:
@@ -1970,7 +1989,7 @@ public:
     for (size_t i = 0; i < names_.size(); ++i)
       if (names_[i] == k) return take(i);
     const std::string key(k);
-    r_.failHere(PathSeg(&at_, key), "unknown key", ErrorCode::InvalidArgument);
+    r_.failHere(PathSeg(&at_, key), std::string(kUnknownKey), ErrorCode::InvalidArgument);
   }
   bool has(int i) const noexcept { return (seen_ & (uint64_t{1} << i)) != 0; }
   int take(size_t i) {
@@ -2068,11 +2087,13 @@ public:
 
     validate(root, *np);
     const PathSeg cmAt(&root, "controlMappings");
-    for (size_t i = 0; i < mappings.size(); ++i)  // VP.9: against the whole project (the target's device)
-      check(PathSeg(&cmAt, i), detail::checkControlMapping(*np, mappings[i]));
+    std::set<ParamRef> mapped;
+    for (size_t i = 0; i < mappings.size(); ++i) {  // VP.9: against the whole project (the target's device)
+      const PathSeg el(&cmAt, i);
+      check(el, detail::checkControlMapping(*np, mappings[i]));
+      if (!mapped.insert(mappings[i].target).second) json::fail(el, "two mappings of one param");
+    }
     std::sort(mappings.begin(), mappings.end(), [](const ControlMapping& a, const ControlMapping& b) { return a.target < b.target; });
-    for (size_t i = 1; i < mappings.size(); ++i)
-      if (mappings[i].target == mappings[i - 1].target) json::fail(cmAt, "two mappings of one param");
     if (!mappings.empty()) np->controlMappings = std::make_shared<const ControlMappingList>(std::move(mappings));
     out.project = np;
     out.view = resolveView(PathSeg(&root, "view"), rawView, *np);
@@ -2102,7 +2123,7 @@ public:
   }
   PresetFile presetFile() {
     const PathSeg root;
-    static constexpr std::string_view K[] = {"format", "schemaVersion", "name", "devices", "wires", "pluginState"};
+    static constexpr std::string_view K[] = {"format", "schemaVersion", "name", "devices", "wires", "pluginState", "item"};
     PresetFile out;
     Members m(r_, root, K);
     size_t devicesPos = 0;
@@ -2120,6 +2141,10 @@ public:
         if (!meta::decodeBase64(str(f), out.pluginState)) r_.failValue(f, "not base64");
         continue;
       }
+      if (k == 6) {  // AQ.7: what it is a preset of
+        out.item = str(f);
+        continue;
+      }
       devicesPos = r_.valueStart();
       out.blocks.devices = devices(f);
     }
@@ -2130,9 +2155,7 @@ public:
       std::vector<DevicePtr>& list = out.blocks.devices;
       // One device, or (GU.2) a GROUP PRESET: one top-level group (first) with everything inside it, and their wires.
       const bool group = list.size() > 1 || !out.blocks.wires.empty();
-      size_t top = 0;
-      for (const DevicePtr& d : list) top += d->group.valid() ? 0 : 1;
-      if (list.empty() || (group && (top != 1 || !isGroupDevice(*list.front()) || list.front()->group.valid())))
+      if (list.empty() || (group && !oneThing(list, out.item)))
         json::fail(devs, "a preset holds one device, or a group (first) with what is inside it", ErrorCode::InvalidArgument,
                    devicesPos);
       if (group) {
@@ -2712,7 +2735,7 @@ private:
       }
       pos[static_cast<size_t>(k)] = r_.valueStart();
     }
-    m.require({kId, kKind, kName, kColour, kActive, kTuning, kMixer, kDevices});
+    m.require({kId, kKind, kName, kColour, kActive, kMixer, kDevices});  // (AQ.4: no "tuning": it inherits)
     auto failKey = [&](int k, std::string msg) {
       json::fail(PathSeg(&at, K[static_cast<size_t>(k)]), std::move(msg), ErrorCode::InvalidArgument,
                  pos[static_cast<size_t>(k)]);
@@ -3901,7 +3924,7 @@ private:
     if (!audio) {
       for (int k = kSample; k <= kNoEdgeFade; ++k)
         if (k != kTake && m.has(k)) json::fail(PathSeg(&at, K[static_cast<size_t>(k)]), "only audio clips have this key");
-      m.require({0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10});
+      m.require({0, 1, 2, 3, 4, 5, 6, 7, 9, 10});  // (AQ.4: no "tuning": it inherits)
       // T7.13: the groups and written identities against the notes (keys come in any order, so after the whole clip).
       checkAt(m.has(kGroups) ? PathSeg(&at, "groups") : PathSeg(&at, "notes"), m.has(kGroups) ? jiStart : m.start(),
               detail::checkClipJi(note));
@@ -3911,7 +3934,7 @@ private:
     for (int k : {7, 10, 11, static_cast<int>(kGroups), static_cast<int>(kWritten), static_cast<int>(kCurves),
                   static_cast<int>(kMode), static_cast<int>(kConverted)})
       if (m.has(k)) json::fail(PathSeg(&at, K[static_cast<size_t>(k)]), "only note clips have this key");
-    m.require({0, 1, 2, 3, 4, 5, 6, 8, 9, kKind, kSample, kWarp, kFrame, kSeconds, kBpm, kGain, kTranspose, kDetune,
+    m.require({0, 1, 2, 3, 4, 5, 6, 9, kKind, kSample, kWarp, kFrame, kSeconds, kBpm, kGain, kTranspose, kDetune,
                kReverse, kFadeIn, kFadeOut, kXfade});
     a.id = c->id;
     a.name = std::move(c->name);
@@ -4285,6 +4308,25 @@ private:
     if (Status s = detail::checkRouting(p); !s) json::fail(root, s.error().message);
     const PathSeg wiresAt(&root, "wires");
     const WireList& wl = wiresOf(p);
+    // AQ.4: every block and every pair of ends looked up once (it was a scan of the project's blocks and of the wires
+    // before it per wire).
+    std::unordered_map<uint32_t, DeviceLoc> devs;
+    std::unordered_multimap<size_t, size_t> byEnds;
+    if (!wl.empty())
+      forEachTrack(p, [&](const Track& t, const Track*) {
+        for (uint32_t i = 0; i < t.devices.size(); ++i) devs.emplace(t.devices[i]->id.value, DeviceLoc{&t, t.devices[i].get(), i});
+      });
+    const auto device = [&](DeviceId d) {
+      const auto it = devs.find(d.value);
+      return it != devs.end() ? it->second : DeviceLoc{};
+    };
+    const auto endsHash = [](const Wire& w) {
+      size_t h = std::hash<std::string_view>{}(w.port) * 31 + std::hash<std::string_view>{}(w.param);
+      for (const uint32_t v : {w.from.value, w.to.value, w.noteSource.value, w.mixer.value, w.recordInput.value, w.mixerOut.value})
+        h = h * 1099511628211ull + v;
+      return h;
+    };
+    byEnds.reserve(wl.size());
     for (size_t i = 0; i < wl.size(); ++i) {
       const PathSeg el(&wiresAt, i);
       if (wl[i].fromMixerOut()) {  // RT.1
@@ -4295,20 +4337,24 @@ private:
         // TX.all-free: port "" is any track's own signal; the note outputs are a MIDI track's.
         if (!wl[i].port.empty() && t->kind != TrackKind::Midi)
           json::fail(PathSeg(&el, "notes"), "only a MIDI track has a note source");
-      } else if (!findDevice(p, wl[i].from).track) {
+      } else if (device(wl[i].from).track == nullptr) {
         json::fail(PathSeg(&el, "from"), "no device with this id");
       }
       if (wl[i].toRecordInput()) {  // RT.1
         if (findTrackPtr(p, wl[i].recordInput) == nullptr) json::fail(PathSeg(&el, "audioIn"), "no track with this id");
       } else if (wl[i].toMixer()) {  // TX.all-free
         if (findTrackPtr(p, wl[i].mixer) == nullptr) json::fail(PathSeg(&el, "mixer"), "no track with this id");
-      } else if (!findDevice(p, wl[i].to).track) {
+      } else if (device(wl[i].to).track == nullptr) {
         json::fail(PathSeg(&el, "to"), "no device with this id");
       }
-      if (std::string e = detail::chainLinkProblem(p, wl[i]); !e.empty()) json::fail(PathSeg(&el, "chain"), e);  // L7
-      for (size_t j = 0; j < i; ++j)
-        if (wl[j].sameEnds(wl[i]))
-          json::fail(el, "these two ports are already wired (wire " + std::to_string(wl[j].id.value) + ")");
+      if (wl[i].chain)  // L7
+        if (std::string e = detail::chainLinkProblem(wl[i], device(wl[i].from), device(wl[i].to)); !e.empty())
+          json::fail(PathSeg(&el, "chain"), e);
+      const size_t h = endsHash(wl[i]);
+      for (auto [it, end] = byEnds.equal_range(h); it != end; ++it)
+        if (wl[it->second].sameEnds(wl[i]))
+          json::fail(el, "these two ports are already wired (wire " + std::to_string(wl[it->second].id.value) + ")");
+      byEnds.emplace(h, i);
     }
     // RT.1 (audio_in.h): every Audio In on an audio track, one source, audio, no loop.
     if (Status s = detail::checkAudioIns(p); !s) json::fail(wiresAt, s.error().message);
@@ -4428,7 +4474,7 @@ private:
     std::string msg = "id " + std::to_string(id) + " is used by more than one entity";
     if (where.size() == 2) msg = where[1] + ": " + msg + " (also " + where[0] + ")";
     else if (!where.empty()) msg = where[0] + ": " + msg;
-    throw json::JsonFail{ErrorCode::InvalidArgument, "", std::move(msg), std::string_view::npos};
+    throw json::JsonFail{ErrorCode::InvalidArgument, "", std::move(msg), std::string_view::npos, {}};
   }
 
   // ---- View state ----
@@ -4752,6 +4798,113 @@ int64_t readSchemaVersion(std::string_view text) {
   json::fail(root, "missing key \"schemaVersion\"", ErrorCode::InvalidArgument, 0);
 }
 
+// ---- Repair (AQ.4; serialize.h LoadOptions::repairs) ----------------------------------------------------------------
+// The strict reader names the item it refuses. The repair takes the smallest piece around it out of the file's text and
+// reads the rest again, with the same strict reader, until the project loads: it knows no rule itself, and what it hands
+// back passes them all. Pieces, smallest first: the member the failure names; a member of the item it is in whose
+// absence clears it (a device's knob curves, a clip's fade); the item. Never a track, nor a whole list of items this
+// build knows (one under a key it does not know holds nothing it could read: that goes).
+
+// How much text one repair may read again in all (a 1 MB project: about 1000 reads, some seconds).
+constexpr size_t kMaxRepairBytes = size_t{1} << 30;
+
+bool within(const json::Path& p, std::span<const json::PathStep> outer) {
+  return p.size() >= outer.size() && std::equal(outer.begin(), outer.end(), p.begin());
+}
+bool isTrack(const json::Path& item) {
+  const std::string& list = item[item.size() - 2].key;
+  return list == "children" || (item.size() == 2 && (list == "tracks" || list == "returns"));
+}
+// Records that only join other items: one without a part of it would join something else, so it goes as a whole, but for a
+// member it reads well without (a cable's "chain").
+bool joinsItems(const json::Path& item) {
+  const std::string& list = item[item.size() - 2].key;
+  return list == "wires" || list == "sends" || list == "controlMappings" || list == "lanes";
+}
+bool isListOfItems(std::string_view text, const json::Path& member) {
+  if (member.back().element) return false;
+  const auto r = json::itemRange(text, member);
+  if (!r) return false;
+  const std::string_view v = text.substr(r->begin, r->end - r->begin);
+  const size_t open = v.find_first_of("[{", v.find(':'));
+  if (open == std::string_view::npos || v[open] != '[') return false;
+  const size_t in = v.find_first_not_of(" \t\r\n", open + 1);
+  return in != std::string_view::npos && v[in] == '{';
+}
+// What the user reads: "a cable's "chain" was left out ($.wires[3].chain: …)".
+std::string leftOut(const json::Path& cut, const json::JsonFail& why) {
+  static constexpr std::pair<std::string_view, std::string_view> kNames[] = {
+      {"wires", "a cable"},   {"sends", "a send"},       {"controlMappings", "a MIDI mapping"}, {"lanes", "an automation lane"},
+      {"devices", "a device"}, {"clips", "a clip"},      {"notes", "a note"},                   {"points", "a breakpoint"},
+      {"samples", "a sample"}, {"tunings", "a tuning"},  {"grooves", "a groove"},               {"takes", "a take lane"},
+      {"locators", "a locator"}, {"tracks", "a track"},  {"returns", "a return track"},         {"children", "a track"}};
+  std::string what = cut.front().key == "view" ? "the saved view" : "the project";
+  for (size_t i = cut.size(); i-- > 1 && cut.front().key != "view";)
+    if (cut[i].element) {
+      what = "an item";
+      for (const auto& [list, name] : kNames)
+        if (cut[i - 1].key == list) what = name;
+      break;
+    }
+  if (!cut.back().element) what += "'s \"" + cut.back().key + "\"";
+  return what + " was left out (" + why.path + ": " + why.message + ")";
+}
+
+// `text` (refused with `f`) read without the items it is refused for, each named in `notes`; nullopt: it cannot be.
+std::optional<LoadedProject> readRepaired(std::string text, json::JsonFail f, std::vector<std::string>& notes) {
+  size_t budget = kMaxRepairBytes;
+  std::optional<LoadedProject> out;
+  const auto refusal = [&](std::string_view t) -> std::optional<json::JsonFail> {  // none: `out` is the project
+    budget -= std::min(budget, t.size());
+    try {
+      out = Decoder(t).project();
+      return std::nullopt;
+    } catch (json::JsonFail& e) {
+      return std::move(e);
+    }
+  };
+  const auto without = [&](const json::Path& cut) {
+    std::string t;
+    if (const auto r = json::itemRange(text, cut)) t.assign(text, 0, r->begin).append(text, r->end);
+    return t;
+  };
+  while (budget > 0 && f.code != ErrorCode::Parse && !f.steps.empty()) {
+    json::Path item = f.steps;
+    while (!item.empty() && !item.back().element) item.pop_back();
+    // `cut` goes when the rest is not refused for the same place any more.
+    std::optional<json::JsonFail> next;
+    const auto take = [&](const json::Path& cut, auto&& cleared) {
+      if (budget == 0 || (isListOfItems(text, cut) && !(f.message == kUnknownKey && cut == f.steps))) return false;
+      std::string t = without(cut);
+      if (t.empty()) return false;
+      next = refusal(t);
+      if (next && !cleared(*next)) return false;
+      text = std::move(t);
+      notes.push_back(leftOut(cut, f));
+      return true;
+    };
+    bool done = false;
+    if (f.steps.size() > item.size()) {  // the member it names; one the item cannot be without stays
+      const std::span<const json::PathStep> owner(f.steps.data(), f.steps.size() - 1);
+      done = take(f.steps, [&](const json::JsonFail& n) {
+        if (!item.empty() && joinsItems(item)) return !within(n.steps, item);
+        return !within(n.steps, f.steps) && !(n.steps.size() == owner.size() && within(n.steps, owner) && n.message.starts_with("missing key"));
+      });
+    }
+    if (!done && !item.empty() && !joinsItems(item))
+      for (const std::string& key : json::memberKeys(text, item)) {
+        json::Path part = item;
+        part.push_back({key, 0, false});
+        if (key != "id" && (done = take(part, [&](const json::JsonFail& n) { return !within(n.steps, item); }))) break;
+      }
+    if (!done && !item.empty() && !isTrack(item)) done = take(item, [](const json::JsonFail&) { return true; });
+    if (!done) return std::nullopt;
+    if (!next) return out;
+    f = std::move(*next);
+  }
+  return std::nullopt;
+}
+
 }  // namespace
 
 // The tick resolution is part of the file format (no migrations: CLAUDE.md rule 6, AU.2).
@@ -4790,8 +4943,16 @@ Result<LoadedProject> parseProject(std::string_view text, const LoadOptions& opt
                        std::to_string(kSchemaVersion) + ")",
                    {std::string(options.fileName), 0, 0}};
     }
-    Decoder d(text);
-    LoadedProject out = d.project();
+    LoadedProject out;
+    try {
+      out = Decoder(text).project();
+    } catch (const json::JsonFail& f) {
+      std::vector<std::string> notes;
+      std::optional<LoadedProject> rest = options.repairs != nullptr ? readRepaired(std::string(text), f, notes) : std::nullopt;
+      if (!rest) throw;
+      *options.repairs = std::move(notes);
+      out = std::move(*rest);
+    }
     if (out.project) out.project = mathTextsRefreshed(out.project);  // MX.16: circuits that print as programs now
     return out;
   } catch (const json::JsonFail& f) {
@@ -4850,10 +5011,10 @@ Result<std::string> serializePreset(const Device& device, std::string_view name,
     return Error{ErrorCode::InvalidArgument, "$.pluginState: only a plugin device's preset holds a plugin state", {}};
   return encodeLibrary([&](Encoder& e) { e.presetFile(device, name, pluginState); });
 }
-Result<std::string> serializeGroupPreset(const BlockSet& blocks, std::string_view name) {
-  if (blocks.devices.empty() || !isGroupDevice(*blocks.devices.front()) || blocks.devices.front()->group.valid())
+Result<std::string> serializeGroupPreset(const BlockSet& blocks, std::string_view name, std::string_view item) {
+  if (!oneThing(blocks.devices, item))
     return Error{ErrorCode::InvalidArgument, "$.devices: a group preset starts with its group", {}};
-  return encodeLibrary([&](Encoder& e) { e.presetFile(blocks.devices, blocks.wires, name); });
+  return encodeLibrary([&](Encoder& e) { e.presetFile(blocks.devices, blocks.wires, name, {}, item); });
 }
 Result<PresetFile> parsePreset(std::string_view text, std::string_view fileName) {
   return decodeLibrary<PresetFile>(text, fileName, [](Decoder& d) { return d.presetFile(); });

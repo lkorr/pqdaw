@@ -663,9 +663,18 @@ bool UiTree::dispatchPointer(const PointerEvent& e) {
   updateHover(e.pos);
   Widget* target = hovered_;
   if (e.type == PointerType::Down) {
-    Widget* f = target;
-    while (f && !canFocus(*f) && !f->keepsFocus()) f = f->parent_;
-    if (!f || !f->keepsFocus() || canFocus(*f)) setFocus(f);
+    for (int pass = 0; pass < 2; ++pass) {
+      Widget* f = target;
+      while (f && !canFocus(*f) && !f->keepsFocus()) f = f->parent_;
+      if (f && f->keepsFocus() && !canFocus(*f)) break;
+      setFocus(f);
+      if (hovered_ == target) break;
+      // AQ.7: what lost the focus committed its text and so replaced what is under the pointer (a rack's macros after a
+      // rename): the press, and the focus, go to what is there now.
+      layoutNow();
+      updateHover(e.pos);
+      target = hovered_;
+    }
   }
   // BR.AJ: a middle press bubbles as any press, but each widget on the way that leaves it is asked to pan
   // (Widget::panBegin) before its ancestors see it: the nearest view that pans takes the drag, and a container above
@@ -975,7 +984,8 @@ void UiTree::setFocus(Widget* w, bool keyboard) {
     old->set(Widget::kFocused, false);
     old->onFocusChanged(false);
   }
-  if (w) {
+  // (The handler above may have removed `w`, or moved the focus on.)
+  if (w && focus_ == w) {
     w->set(Widget::kFocused, true);
     w->onFocusChanged(true);
   }

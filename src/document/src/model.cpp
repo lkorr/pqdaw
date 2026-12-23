@@ -4,6 +4,7 @@
 #include <cmath>
 #include <numeric>
 
+#include "checks.h"
 #include "pq/tuning/mos_tuning.h"
 
 namespace pq::doc {
@@ -1133,8 +1134,7 @@ bool paramTargetExists(const Project& p, const ParamRef& r) noexcept {  // MM.1
     case ParamKind::GrooveHardness:
     case ParamKind::GrooveSwing:
     case ParamKind::GrooveMode: {
-      const GrooveSlot* g = findGroove(p, GrooveId{r.owner});
-      return g != nullptr && !g->sections.empty() && r.target <= 1;
+      return findGroove(p, GrooveId{r.owner}) != nullptr && r.target <= 1;  // AQ.4: with or without sections, as its lanes
     }
     default: break;
   }
@@ -1142,7 +1142,9 @@ bool paramTargetExists(const Project& p, const ParamRef& r) noexcept {  // MM.1
     const Track* t = findTrackPtr(p, TrackId{r.owner});
     if (t == nullptr) return false;
     if (r.kind != ParamKind::TrackSend) return true;
-    return std::any_of(t->mixer.sends.begin(), t->mixer.sends.end(), [&](const Send& s) { return s.target.value == r.target; });
+    // AQ.4: a send at -inf is not stored (Mixer::sends) but it is a knob like the others: its lane and its mapping stay.
+    const Track* to = findTrackPtr(p, TrackId{r.target});
+    return detail::trackHasSends(t->kind) && to != nullptr && to->kind == TrackKind::Return && to->id != t->id;
   }
   if (isTuningParamKind(r.kind)) {
     const TuningSlot* s = findTuning(p, TuningId{r.owner});
@@ -1180,6 +1182,14 @@ const SampleRef* findSample(const Project& p, SampleId id) noexcept {
   const SampleList& v = samplesOf(p);
   const auto it = std::lower_bound(v.begin(), v.end(), id, [](const SampleRef& a, SampleId b) { return a.id < b; });
   return it != v.end() && it->id == id ? &*it : nullptr;
+}
+
+bool sameWireEnds(const WireList& a, const WireList& b) noexcept {
+  return &a == &b || std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const Wire& x, const Wire& y) {
+           return x.id == y.id && x.from == y.from && x.to == y.to && x.law == y.law && x.normal == y.normal && x.chain == y.chain &&
+                  x.bus == y.bus && x.noteSource == y.noteSource && x.mixer == y.mixer && x.recordInput == y.recordInput &&
+                  x.mixerOut == y.mixerOut && x.single == y.single && x.param == y.param && x.port == y.port;
+         });
 }
 
 const WireList& wiresOf(const Project& p) noexcept {

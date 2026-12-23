@@ -124,6 +124,11 @@ double Autosaver::tick(views::ViewContext& ctx, double now) {
     errorsShown_ = e;
     if (const std::string why = lastError(); !why.empty()) ctx.setStatus("Autosave failed: " + why);
   }
+  if (const uint64_t u = unreadables_.load(std::memory_order_relaxed); u != unreadableShown_) {  // AQ.4: once per message
+    unreadableShown_ = u;
+    if (const std::string why = lastUnreadable(); !why.empty())
+      ctx.setStatus("One item of this project will be left out when it is opened again (" + why + "): please report it (F12)");
+  }
   // H1: a write made while the context held a recovered session's autosave holds the recovered edits now.
   if (const uint64_t held = ctx.heldRecovery(); held != 0 && recoveryWritten_.load(std::memory_order_acquire) == held)
     ctx.releaseRecovery(held);
@@ -240,6 +245,11 @@ std::string Autosaver::lastError() const {
   return lastError_;
 }
 
+std::string Autosaver::lastUnreadable() const {
+  std::lock_guard lk(mutex_);
+  return lastUnreadable_;
+}
+
 void Autosaver::workerMain() {
   SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
   std::unique_lock lk(mutex_);
@@ -263,6 +273,7 @@ void Autosaver::workerMain() {
 
 void Autosaver::run(Job& j) {
   Status s = Ok{};
+  Status readable = Ok{};  // AQ.4
   switch (j.kind) {
     case JobKind::Write: {
       std::error_code ec;
@@ -282,7 +293,10 @@ void Autosaver::run(Job& j) {
             j.meta.originDir.empty() ? 0 : fileUnixTime(pathFromUtf8(j.meta.originDir) / pathFromUtf8(doc::kProjectFileName));
         s = writeMeta(dir_, j.meta);
       }
-      if (s) prunePluginStates(genericUtf8Of(dir_), saved);
+      if (s) {
+        prunePluginStates(genericUtf8Of(dir_), saved);
+        readable = doc::checkSavedProject(genericUtf8Of(dir_));
+      }
       break;
     }
     case JobKind::Discard:
@@ -303,6 +317,11 @@ void Autosaver::run(Job& j) {
       ++writes_;
       if (j.recovery != 0) recoveryWritten_.store(j.recovery, std::memory_order_release);  // H1
       outcome_.store(j.seq << 1 | 1u, std::memory_order_release);
+      const std::string why = readable ? std::string() : readable.error().message;
+      if (why != lastUnreadable_) {
+        lastUnreadable_ = why;
+        unreadables_.fetch_add(1, std::memory_order_relaxed);
+      }
     }
     lastError_.clear();
   } else {

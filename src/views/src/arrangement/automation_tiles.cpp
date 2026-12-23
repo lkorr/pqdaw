@@ -99,7 +99,7 @@ ArrangementAutomation::EnvTileKey ArrangementAutomation::envTileKey(const Automa
   key.h = b.rect.h;
   key.top = b.top - static_cast<float>(b.rect.y);
   key.bottom = b.bottom - static_cast<float>(b.rect.y);
-  key.disp = paramDisplay(*view_.shown(), b.param, ctx_.deviceLibrary());
+  key.disp = paramDisplay(*view_.shown(), b.param);
   key.dense = dense;
   return key;
 }

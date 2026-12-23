@@ -138,33 +138,27 @@ Status splice(Steps& k, IdSource& ids, TrackId track, DeviceId device, uint32_t 
   const size_t at = std::min<size_t>(slot, path.blocks.size());
   if (at < path.links.size()) {  // the link into that slot: link.from → it → link.to
     const Wire* l = findWire(k.doc(), path.links[at]);
-    const End a = endFrom(*l), b = endTo(*l);
-    // GU.9 (racks.h): the link is a rack's feed or its sum — every chain's (they stay parallel: one feed, one sum).
-    if (b.device.valid())
-      if (const std::optional<RackInfo> r = rackOfChain(k.doc(), *t, b.device)) {
-        std::vector<WireId> feeds;
-        for (const RackChain& c : r->chains)
-          for (const Wire& w : wiresOf(k.doc()))
-            if (!w.toMixer() && w.to == c.id && w.param == kMainPort) feeds.push_back(w.id);
-        for (const WireId w : feeds) PQ_DOC_TRY(k.add(RemoveWire{w}));
-        PQ_DOC_TRY(k.add(AddWire{mainLink(ids, a, self)}));
-        for (const RackChain& c : r->chains) PQ_DOC_TRY(k.add(AddWire{mainLink(ids, self, End{c.id, {}})}));
-        return ok();
-      }
-    if (a.device.valid())
-      if (const std::optional<RackInfo> r = rackOfChain(k.doc(), *t, a.device)) {
-        std::vector<WireId> sums;
-        for (const RackChain& c : r->chains)
-          for (const Wire& w : wiresOf(k.doc()))
-            if (!w.fromNoteSource() && w.from == c.id && w.port == kMainPort && (w.toMixer() || w.param == kMainPort))
-              sums.push_back(w.id);
-        for (const WireId w : sums) PQ_DOC_TRY(k.add(RemoveWire{w}));
-        for (const RackChain& c : r->chains) PQ_DOC_TRY(k.add(AddWire{mainLink(ids, End{c.id, {}}, self)}));
-        return k.add(AddWire{mainLink(ids, self, b)});
-      }
-    PQ_DOC_TRY(k.add(RemoveWire{l->id}));
-    PQ_DOC_TRY(k.add(AddWire{mainLink(ids, a, self)}));
-    return k.add(AddWire{mainLink(ids, self, b)});
+    // GU.9 (racks.h): an end that is a rack's chain stands for every chain of it (they stay parallel: the same feeds, the
+    // same sums; AQ.7: both ends, between two racks in a row).
+    const auto endsLike = [&](const End& e) {
+      std::vector<End> out;
+      if (e.device.valid())
+        if (const std::optional<RackInfo> r = rackOfChain(k.doc(), *t, e.device))
+          for (const RackChain& c : r->chains) out.push_back(End{c.id, {}});
+      if (out.empty()) out.push_back(e);
+      return out;
+    };
+    const std::vector<End> from = endsLike(endFrom(*l)), to = endsLike(endTo(*l));
+    const auto among = [](const std::vector<End>& v, const End& e) {
+      return std::any_of(v.begin(), v.end(), [&](const End& x) { return x.device == e.device && x.track == e.track; });
+    };
+    std::vector<WireId> gone;
+    for (const Wire& w : wiresOf(k.doc()))
+      if (w.mainLink() && among(from, endFrom(w)) && among(to, endTo(w))) gone.push_back(w.id);
+    for (const WireId w : gone) PQ_DOC_TRY(k.add(RemoveWire{w}));
+    for (const End& a : from) PQ_DOC_TRY(k.add(AddWire{mainLink(ids, a, self)}));
+    for (const End& b : to) PQ_DOC_TRY(k.add(AddWire{mainLink(ids, self, b)}));
+    return ok();
   }
   // At the end of a broken path: after its last block; on into the mixer when nothing reaches its main input yet.
   PQ_DOC_TRY(k.add(AddWire{mainLink(ids, End{path.blocks.back()->id, {}}, self)}));
@@ -199,7 +193,7 @@ Status detach(Steps& k, IdSource& ids, const DeviceLibrary* lib, DeviceId device
   std::vector<Wire> sources, targets;
   for (const Wire& w : wiresOf(k.doc())) {
     const bool selfLoop = !w.fromNoteSource() && w.from == device && !w.toMixer() && w.to == device;
-    if (selfLoop) continue;
+    if (selfLoop || w.toRecordInput()) continue;  // (AQ.7: an audio track recording from it only listens: its cable stays)
     if (!w.toMixer() && w.to == device && (w.param.empty() || (!mp.in.empty() && w.param == mp.in))) sources.push_back(w);
     if (!w.fromNoteSource() && w.from == device && (w.port.empty() || (!mp.out.empty() && w.port == mp.out))) targets.push_back(w);
   }
@@ -224,7 +218,9 @@ Status detach(Steps& k, IdSource& ids, const DeviceLibrary* lib, DeviceId device
       // BR.L (bug 2026-11-21_12-16-20): a loop through the block and one neighbour (A → device → A) is not joined into
       // A's output onto its own input: that wire is a feedback loop of its own (a VCA at g on itself is a one-pole of
       // gain g / (1 − g z⁻¹)) which nothing in the circuit had, and the report's patch ran away through it.
-      if (!j.fromNoteSource() && !j.toMixer() && j.from == j.to) continue;
+      // (AQ.7: a group's own In to its Out is no loop: the last device taken out of a group leaves the signal through it.)
+      const bool through = j.port == kGroupInPort && j.param == kGroupOutPort;
+      if (!j.fromNoteSource() && !j.toMixer() && j.from == j.to && !through) continue;
       if (hasEnds(k.doc(), j)) continue;
       // BR22.C: the notes an instrument played are not joined to what took its sound (an effect: it would play the note's
       // Hz as audio, a loud DC); another instrument or the mixer (silence) keeps the path. A new instrument goes before
@@ -298,25 +294,39 @@ EditResult moveOnPath(const Project& p, IdSource& ids, const DeviceLibrary* lib,
     return invalid("a note device goes on a MIDI track (no notes reach it elsewhere)");
   Edit e = makeEdit("Move Device");
   e.devices.push_back(device);
-  // Where it is now: on its path at `from` (an unchanged place is no edit).
+  // AQ.7: a rack's chain stands for the rack: every chain moves, with its macros and its selector (one chain alone left the
+  // others where they were, and the rack fell apart).
+  std::vector<DeviceId> moving{device}, controls;
   const MainPath before = mainPath(p, *loc.track);
-  const int32_t from = before.indexOf(device);
+  int32_t from = before.indexOf(device);
+  if (const std::optional<RackInfo> r = rackOfChain(p, *loc.track, device)) {
+    for (const RackChain& c : r->chains) {
+      if (c.id != device) moving.push_back(c.id);
+      from = std::max(from, before.indexOf(c.id));
+    }
+    controls = rackControls(*r);
+  }
+  // Where it is now: on its path at `from` (an unchanged place is no edit).
   if (from >= 0 && to == loc.track->id) {
     const size_t at = std::min<size_t>(slot, before.blocks.size());
     if (at == static_cast<size_t>(from) || at == static_cast<size_t>(from) + 1) return e;
   }
   Steps k(p);
-  if (from >= 0) PQ_DOC_TRY(detach(k, ids, lib, device));
-  // GU.9: a member of a group (a rack's chain) leaves its group's series (joined there) and the group.
-  if (from < 0 && loc.device->group.valid()) {
-    PQ_DOC_TRY(detach(k, ids, lib, device));
-    PQ_DOC_TRY(k.add(SetDeviceGroup{device, {}}));
+  // GU.9: a member of a group (a block of a rack's chain) leaves its group's series (joined there) and the group.
+  const bool member = from < 0 && loc.device->group.valid();
+  if (from >= 0 || member)
+    for (const DeviceId d : moving) PQ_DOC_TRY(detach(k, ids, lib, d));
+  std::vector<DeviceId> all = moving;
+  all.insert(all.end(), controls.begin(), controls.end());
+  for (const DeviceId d : all) {
+    if (member) PQ_DOC_TRY(k.add(SetDeviceGroup{d, {}}));
+    if (to != loc.track->id) PQ_DOC_TRY(k.add(MoveDevice{d, to, kAppend}));
   }
-  if (to != loc.track->id) PQ_DOC_TRY(k.add(MoveDevice{device, to, kAppend}));
   // The slot counted on the path without it.
   uint32_t s = slot;
   if (from >= 0 && to == loc.track->id && slot != kAppend && slot > static_cast<uint32_t>(from)) --s;
   PQ_DOC_TRY(splice(k, ids, to, device, s));
+  for (size_t i = 1; i < moving.size(); ++i) PQ_DOC_TRY(parallel(k, ids, device, moving[i]));
   batchOf(e).commands = std::move(k.commands);
   return e;
 }
@@ -422,7 +432,7 @@ Status applyRewire(Steps& k, const Rewire& r) {
   for (const WireId w : r.remove)
     if (findWire(k.doc(), w) != nullptr) PQ_DOC_TRY(k.add(RemoveWire{w}));
   for (const Wire& w : r.add)
-    if (!hasEnds(k.doc(), w)) PQ_DOC_TRY(k.add(AddWire{w}));
+    if (!hasEnds(k.doc(), w)) PQ_DOC_TRY(k.add(AddWire{detail::asPlaced(k.doc(), w)}));  // AQ.4: a link of the group it left is none here
   return ok();
 }
 
@@ -678,7 +688,7 @@ EditResult setDevicesGroup(const Project& p, IdSource& ids, const DeviceLibrary*
     for (const DeviceId d : e.devices) PQ_DOC_TRY(moveToGroup(k, ids, lib, d, group));
     for (const Wire& w : inner)
       if (findDevice(k.doc(), w.from).device != nullptr && findDevice(k.doc(), w.to).device != nullptr && !hasEnds(k.doc(), w))
-        PQ_DOC_TRY(k.add(AddWire{again(ids, w)}));
+        PQ_DOC_TRY(k.add(AddWire{detail::asPlaced(k.doc(), again(ids, w))}));
   }
   batchOf(e).commands = std::move(k.commands);
   return e;

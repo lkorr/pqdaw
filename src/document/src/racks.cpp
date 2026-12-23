@@ -59,8 +59,10 @@ struct TrackIndex {
       if (w.from.valid() && byId.count(w.from.value) != 0) {
         from[w.from.value].push_back(&w);
         if (w.port == kMainPort) {
-          const bool toMain = w.toMixer() || w.param == kMainPort ||
-                              (w.param == kGroupOutPort && byId.count(w.to.value) && isGroupDevice(*byId[w.to.value]));
+          // (AQ.7: an audio track recording from a chain only listens: the chain stays in its rack)
+          const bool toMain = !w.toRecordInput() &&
+                              (w.toMixer() || w.param == kMainPort ||
+                               (w.param == kGroupOutPort && byId.count(w.to.value) && isGroupDevice(*byId[w.to.value])));
           if (toMain) outOf[w.from.value].push_back(&w);
         }
         if (w.port == kGroupInPort && isGroupDevice(*byId[w.from.value])) inTerm[w.from.value].push_back(&w);
@@ -84,12 +86,12 @@ struct TrackIndex {
   }
 };
 
-using FeedKey = std::tuple<uint32_t, std::string, uint32_t>;          // from, port, noteSource
-using SumKey = std::tuple<uint32_t, std::string, uint32_t>;           // to, param, mixer
-using SetKey = std::tuple<uint32_t, FeedKey, SumKey>;                  // parent, feed, sum
+// Where a chain is fed from, and where it sums: the far ends of its wires, sorted.
+using EndKey = std::tuple<uint32_t, std::string, uint32_t>;  // a device and its port, or a track (its source, its mixer)
+using SetKey = std::tuple<uint32_t, std::vector<EndKey>, std::vector<EndKey>>;  // parent, feeds, sums
 
-FeedKey feedKey(const Wire& w) { return {w.from.value, w.port, w.noteSource.value}; }
-SumKey sumKey(const Wire& w) { return {w.to.value, w.param, w.mixer.value}; }
+EndKey feedKey(const Wire& w) { return {w.from.value, w.port, w.noteSource.value}; }
+EndKey sumKey(const Wire& w) { return {w.to.value, w.param, w.mixer.value}; }
 
 // Whether group `g` qualifies as a chain on its own (one parallel group: it holds a chain mixer).
 bool holdsMixer(const TrackIndex& ix, const Device& g) {
@@ -104,9 +106,14 @@ std::vector<std::vector<const Device*>> parallelSets(const TrackIndex& ix) {
     if (!isGroupDevice(*d)) continue;
     const auto& in = TrackIndex::of(ix.into, d->id);
     const auto& out = TrackIndex::of(ix.outOf, d->id);
-    if (in.size() != 1 || out.size() != 1) continue;
-    if (in[0]->from == d->id || out[0]->to == d->id) continue;
-    sets[SetKey{d->group.value, feedKey(*in[0]), sumKey(*out[0])}].push_back(d.get());
+    if (in.empty() || out.empty()) continue;
+    if (std::any_of(in.begin(), in.end(), [&](const Wire* w) { return w->from == d->id; })) continue;  // (fed by itself)
+    SetKey key{d->group.value, {}, {}};
+    for (const Wire* w : in) std::get<1>(key).push_back(feedKey(*w));
+    for (const Wire* w : out) std::get<2>(key).push_back(sumKey(*w));
+    std::sort(std::get<1>(key).begin(), std::get<1>(key).end());
+    std::sort(std::get<2>(key).begin(), std::get<2>(key).end());
+    sets[std::move(key)].push_back(d.get());
   }
   std::vector<std::vector<const Device*>> out;
   for (auto& [key, groups] : sets) {
@@ -145,7 +152,7 @@ std::vector<const Device*> seriesOf(const TrackIndex& ix, DeviceId group,
     }
     if (to == nullptr) break;
     const std::vector<const Device*>* s = setOf(to);
-    if (s != nullptr && s->size() > 1) {  // a nested rack: its first chain, then on from where it sums
+    if (s != nullptr && s->size() > 1) {  // a nested rack: its first chain, then on from where it sums (maybe a rack too)
       to = s->front();
       for (const Device* c : *s) seen.insert(c->id.value);
     }
@@ -154,15 +161,6 @@ std::vector<const Device*> seriesOf(const TrackIndex& ix, DeviceId group,
     next.clear();
     for (const Wire* w : TrackIndex::of(ix.outOf, to->id))
       if (!w->toMixer() && w->param == kMainPort) next.push_back(w);
-    if (s != nullptr && s->size() > 1 && !next.empty()) {  // the sum point: a block's main input (it is next)
-      const Device* sum = ix.dev(next.front()->to);
-      next.clear();
-      if (sum == nullptr || sum->group != group || seen.count(sum->id.value)) break;
-      seen.insert(sum->id.value);
-      out.push_back(sum);
-      for (const Wire* w : TrackIndex::of(ix.outOf, sum->id))
-        if (!w->toMixer() && w->param == kMainPort) next.push_back(w);
-    }
   }
   return out;
 }

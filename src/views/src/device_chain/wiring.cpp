@@ -9,6 +9,7 @@
 #include <unordered_set>
 
 #include "../common/paint.h"
+#include "pq/document/devices.h"
 #include "pq/document/main_path.h"
 #include "pq/document/edit_devices.h"
 #include "pq/document/lower.h"
@@ -21,6 +22,15 @@
 #include "pq/views/shell/shell.h"
 
 namespace pq::views {
+
+bool drivesControl(const doc::DeviceLibrary* lib, const doc::Device* device, std::string_view param) {
+  if (lib == nullptr) return true;
+  if (device == nullptr || param.empty()) return false;
+  if (doc::isValueDevice(*device)) return param == doc::kValueParam;  // (the usual one)
+  if (doc::isGroupDevice(*device)) return false;                      // (its terminals)
+  const graph::Patch* patch = lib->patchOf(*device);
+  return patch != nullptr && doc::findParamDecl(*patch, param) != nullptr;
+}
 
 // ---- FixedModulationSource ------------------------------------------------------------------------------------------
 
@@ -35,6 +45,7 @@ void FixedModulationSource::set(doc::DeviceId device, std::string param, ModSwee
 
 void FixedModulationSource::readModulation(std::span<const ModTarget> targets, std::span<ModSweep> out) noexcept {
   ++reads_;
+  asked_ = targets.size();
   for (size_t i = 0; i < targets.size() && i < out.size(); ++i) {
     out[i] = ModSweep{};
     for (const Entry& e : entries_)

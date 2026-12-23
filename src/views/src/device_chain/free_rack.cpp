@@ -149,17 +149,21 @@ void FreeRackPanel::setDropHighlight(bool on) {
 }
 
 uint32_t FreeRackPanel::freeCount() const {
+  if (countOf_ == ctx_.doc() && countTrack_ == track_) return count_;  // AQ.6: (asked at every paint)
+  countOf_ = ctx_.doc();
+  countTrack_ = track_;
+  count_ = 0;
   const doc::Track* t = track_.valid() ? doc::findTrackPtr(*ctx_.doc(), track_) : nullptr;
   if (t == nullptr) return 0;
   uint32_t n = 0;
   const doc::MainPath path = doc::mainPath(*ctx_.doc(), *t);  // TX.all-free: the blocks off the main path
-  const std::vector<doc::RackInfo> racks = doc::findRacks(*ctx_.doc(), *t);  // GU.9: not a rack's (its frame shows them)
+  const std::vector<doc::RackInfo>& racks = ctx_.racks(track_);  // GU.9: not a rack's (its frame shows them)
   for (const doc::DevicePtr& d : t->devices)
     n += !path.contains(d->id) && !d->group.valid() &&
                  std::none_of(racks.begin(), racks.end(), [&](const doc::RackInfo& r) { return r.holds(*ctx_.doc(), d->id); })
              ? 1u
              : 0u;
-  return n;
+  return count_ = n;
 }
 
 ui::IRect FreeRackPanel::plusRect() const noexcept {

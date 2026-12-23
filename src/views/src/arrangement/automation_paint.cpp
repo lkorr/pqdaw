@@ -117,7 +117,7 @@ void ArrangementAutomation::paintBand(PaintContext& ctx, const AutomationBand& b
   const arrangement::EditSurface& surf = painting_ != nullptr ? *painting_ : view_.surfaces().own();
   const arrangement::TimeAxis pax = surf.axis(b.row);  // TX.lane-edit: the band's surface and row
   const doc::Project& p = *view_.shown();
-  const ParamDisplay disp = paramDisplay(p, b.param, ctx_.deviceLibrary());
+  const ParamDisplay disp = paramDisplay(p, b.param);
   const auto yOf = [&](double v) {
     return static_cast<float>(static_cast<double>(b.bottom) - displayNorm(disp, v) * static_cast<double>(b.bottom - b.top));
   };
@@ -227,7 +227,7 @@ void ArrangementAutomation::paintEnvelopeDirect(PaintContext& ctx, const Automat
                                                 double fallback, const IRect& vis, bool dense, Rgba lineCol, float lineW) {
   DrawList& dl = ctx.dl;
   const arrangement::TimeAxis pax = (painting_ != nullptr ? *painting_ : view_.surfaces().own()).axis(b.row);
-  const ParamDisplay disp = paramDisplay(*view_.shown(), b.param, ctx_.deviceLibrary());
+  const ParamDisplay disp = paramDisplay(*view_.shown(), b.param);
   const auto yOf = [&](double v) {
     return static_cast<float>(static_cast<double>(b.bottom) - displayNorm(disp, v) * static_cast<double>(b.bottom - b.top));
   };

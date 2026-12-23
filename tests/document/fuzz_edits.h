@@ -10,6 +10,11 @@
 // one store event per edit, as the views make). FuzzOptions::protectedTracks: tracks (and their blocks and clips) no
 // edit touches, picks or cables to; with any protected track, solo (it would gate them) and time edits (they would move
 // their clips) are left out, so what they play must carry on unchanged through every other edit.
+//
+// AQ.4, FuzzOptions::wide: also the edits the generator never made, which are where projects that saved and did not load
+// came from: racks and groups of the Device view, blocks into and out of groups, copy and paste, plugins, note devices
+// and meta devices, knob curves, MIDI mappings of every kind of param, sends down to -inf, automation lanes, grooves and
+// tunings coming, changing and going. (Off: the sequences of the existing seeds stay as they are.)
 
 #include <doctest/doctest.h>
 
@@ -27,6 +32,7 @@
 #include "pq/document/devices.h"
 #include "pq/document/edit_clips.h"
 #include "pq/document/edit_devices.h"
+#include "pq/document/edit_meta.h"
 #include "pq/document/edit_notes.h"
 #include "pq/document/edit_panels.h"
 #include "pq/document/edit_tracks.h"
@@ -45,6 +51,7 @@ struct FuzzOptions {
   bool checks = true;       // re-apply / undo / redo every applied edit
   uint32_t extraBlocks = 1500;  // the size cap: the start's blocks + this many (past it, tracks / blocks go instead)
   std::vector<TrackId> protectedTracks;
+  bool wide = false;
 };
 
 // splitmix64: fixed, platform-independent (std distributions are not).
@@ -163,6 +170,10 @@ public:
 private:
   // ---- the checks --------------------------------------------------------------------------------------------------
 
+  // A valid groove section: a bar of swung eighths.
+  static GrooveSection swungBar() {
+    return GrooveSection{{0, 4 * kPpq}, GrooveLayers{Groove{}, grooveSwing(grooveDivide(kPpq, 2), 1.0 / 3.0)}};
+  }
   void dispatchChecked(const Command& c) {
     INFO("seed " << seed_ << " step " << step_ << " op " << op_);
     const Snapshot before = store_.current();
@@ -268,6 +279,10 @@ private:
         const DeviceId d = rng_.pick(top);
         run(ops::deleteDevices(p, std::span<const DeviceId>(&d, 1)));
       }
+      return;
+    }
+    if (opt_.wide && rng_.chance(40)) {
+      wideEdit(snap, pools, ids);
       return;
     }
     if (kind < 8) {  // a track
@@ -466,6 +481,183 @@ private:
       if (rng_.chance(50))
         for (uint32_t i = 0; i < n; ++i) (void)store_.redo();
       recent_.clear();
+    }
+  }
+
+  // One to three blocks of one container of one track.
+  std::vector<DeviceId> someBlocks(const Pools& pools) {
+    const auto& [d, t] = rng_.pick(pools.devices);
+    std::vector<DeviceId> sel{d->id};
+    for (const DevicePtr& o : t->devices)
+      if (o->id != d->id && o->group == d->group && rng_.chance(40) && sel.size() < 3) sel.push_back(o->id);
+    return sel;
+  }
+
+  // A param that can be mapped or automated, with its name (a device's), of any kind: also ones that do not exist.
+  std::pair<ParamRef, std::string> someParam(const Project& p, const Pools& pools) {
+    switch (rng_.below(6)) {
+      case 0: return {ParamRef::track(ParamKind::TrackVolume, rng_.pick(pools.all)->id), {}};
+      case 1: return {ParamRef::track(ParamKind::TrackPan, rng_.pick(pools.all)->id), {}};
+      case 2:
+        if (!p.returns.empty()) return {ParamRef::track(ParamKind::TrackSend, rng_.pick(pools.all)->id, rng_.pick(p.returns)->id), {}};
+        break;
+      case 3: {
+        static const ParamKind kinds[] = {ParamKind::TuningReference, ParamKind::MosGenerator, ParamKind::MosStretch};
+        return {ParamRef::tuning(kinds[rng_.below(3)], rng_.pick(*p.tunings)->id), {}};
+      }
+      case 4: {
+        static const ParamKind kinds[] = {ParamKind::GrooveHardness, ParamKind::GrooveSwing, ParamKind::GrooveMode};
+        return {ParamRef::groove(kinds[rng_.below(3)], rng_.pick(*p.grooves)->id, static_cast<GrooveLayer>(rng_.below(2))), {}};
+      }
+      default: break;
+    }
+    if (!pools.devices.empty()) {
+      const Device* d = rng_.pick(pools.devices).first;
+      std::string name = "gain";
+      if (!d->params.empty() && rng_.chance(80)) name = rng_.pick(d->params).name;
+      return {ParamRef::device(d->id, name), name};
+    }
+    return {ParamRef::track(ParamKind::TrackVolume, rng_.pick(pools.all)->id), {}};
+  }
+
+  void wideEdit(const Snapshot& snap, const Pools& pools, IdSource& ids) {
+    const Project& p = *snap;
+    if (pools.all.empty()) return;
+    const uint32_t kind = rng_.below(100);
+    if (kind < 40 && pools.devices.empty()) return;
+    if (kind < 8) {
+      op_ = "groupDevices";
+      run(ops::groupDevices(p, ids, someBlocks(pools)));
+    } else if (kind < 14) {
+      if (pools.groupDevices.empty()) return;
+      op_ = "ungroupDevices";
+      run(ops::ungroupDevices(p, ids, rng_.pick(pools.groupDevices)->id));
+    } else if (kind < 24) {
+      const std::vector<DeviceId> sel = someBlocks(pools);
+      const DeviceId into = pools.groupDevices.empty() || rng_.chance(50) ? DeviceId{} : rng_.pick(pools.groupDevices)->id;
+      op_ = "setDevicesGroup";
+      if (sel.size() == 1) run(ops::setDeviceGroup(p, ids, &lib_, sel.front(), into));
+      else run(ops::setDevicesGroup(p, ids, &lib_, sel, into));
+    } else if (kind < 28) {
+      op_ = "takeOffPath";
+      run(ops::takeOffPath(p, ids, &lib_, someBlocks(pools)));
+    } else if (kind < 40) {
+      op_ = "copyBlocks";
+      const auto set = ops::copyBlocks(p, someBlocks(pools));
+      if (!set.ok()) return;
+      op_ = "pasteBlocks";
+      const DeviceId into = pools.groupDevices.empty() || rng_.chance(50) ? DeviceId{} : rng_.pick(pools.groupDevices)->id;
+      const TrackId to = into.valid() ? findDevice(p, into).track->id : rng_.pick(pools.all)->id;
+      if (rng_.chance(30)) run(ops::pasteBlocksAtNotes(p, ids, to, *set));
+      else run(ops::pasteBlocks(p, ids, to, *set, into));
+    } else if (kind < 48) {
+      const TrackId t = rng_.pick(pools.all)->id;
+      if (rng_.chance(40)) {
+        op_ = "addPluginDevice";
+        PluginRef r;
+        r.format = rng_.chance(50) ? "vst3" : "clap";
+        r.uid = "0123456789ABCDEF0123456789ABCDEF";
+        r.name = "Gain";
+        r.path = "C:/VST3/Gain.vst3";
+        r.mainIn = r.mainOut = 2;
+        for (uint32_t i = 1; i <= 3; ++i) {
+          PluginParamRef x;
+          x.id = i;
+          x.name = "Param " + std::to_string(i);
+          r.params.push_back(x);
+        }
+        run(ops::addPluginDevice(p, ids, t, r, rng_.chance(30)));
+      } else if (rng_.chance(50)) {
+        op_ = "addDevice (note)";
+        run(ops::addDevice(p, ids, t, "note:arpeggiator", DeviceKind::AudioEffect, rng_.chance(40) ? ops::kOffPath : kAppend));
+      } else {
+        op_ = "addMetaDevice";
+        run(ops::addMetaDevice(p, ids, t, "wavetable"));
+      }
+    } else if (kind < 56) {
+      if (pools.devices.empty()) return;
+      op_ = "SetParamCurve";
+      const Device* d = rng_.pick(pools.devices).first;
+      std::string name = rng_.chance(20) ? "p1" : "value";
+      if (!d->params.empty() && rng_.chance(80)) name = rng_.pick(d->params).name;
+      static const dsp::CurvePreset presets[] = {dsp::CurvePreset::Linear, dsp::CurvePreset::Logarithmic, dsp::CurvePreset::Exponential};
+      std::optional<dsp::Curve> curve;
+      if (rng_.chance(80)) curve = dsp::curvePreset(presets[rng_.below(3)], 0.0, 1.0);
+      dispatchChecked(SetParamCurve{d->id, name, curve, true});
+    } else if (kind < 66) {
+      const auto [ref, name] = someParam(p, pools);
+      if (rng_.chance(20)) {
+        op_ = "RemoveControlMapping";
+        dispatchChecked(RemoveControlMapping{ref});
+      } else {
+        op_ = "SetControlMapping";
+        dispatchChecked(SetControlMapping{
+            controlMappingFor(ref, name, rng_.chance(50) ? "" : "Keys", static_cast<uint8_t>(rng_.below(17)), ControlSourceKind::Cc,
+                              static_cast<uint8_t>(rng_.below(128)))});
+      }
+    } else if (kind < 74) {
+      if (p.returns.empty()) return;
+      op_ = "SetSendLevel (to -inf)";
+      dispatchChecked(SetSendLevel{rng_.pick(pools.all)->id, rng_.pick(p.returns)->id, rng_.chance(60) ? kMinVolumeDb : -6.0f});
+    } else if (kind < 82) {
+      op_ = "AddAutomationLane";
+      const auto [ref, name] = someParam(p, pools);
+      AutomationLane lane;
+      lane.id = ids.lane();
+      lane.param = ref;
+      lane.points = {Breakpoint{0, 0.5f, 0.0f, ids.breakpoint()}, Breakpoint{kPpq, 0.75f, 0.0f, ids.breakpoint()}};
+      dispatchChecked(AddAutomationLane{rng_.pick(pools.all)->id, std::make_shared<const AutomationLane>(lane)});
+    } else if (kind < 91) {
+      const GrooveSlotPtr g = rng_.pick(*p.grooves);
+      switch (rng_.below(4)) {
+        case 0: {
+          op_ = "AddGroove";
+          GrooveSlot slot;
+          slot.id = ids.groove();
+          slot.name = "Groove " + std::to_string(slot.id.value);
+          if (rng_.chance(70)) slot.sections = {swungBar()};
+          dispatchChecked(AddGroove{slot});
+          return;
+        }
+        case 1: {
+          op_ = "SetGroove (sections)";
+          GrooveSlot slot = *g;
+          if (slot.sections.empty()) slot.sections = {swungBar()};
+          else slot.sections.clear();
+          dispatchChecked(SetGroove{slot});
+          return;
+        }
+        case 2:
+          op_ = "SetTrackGroove";
+          dispatchChecked(SetTrackGroove{rng_.pick(pools.all)->id, rng_.chance(50) ? GrooveAssignment::mainGroove(g->id) : GrooveAssignment::inherit()});
+          return;
+        default:
+          op_ = "RemoveGroove";
+          dispatchChecked(RemoveGroove{g->id});
+          return;
+      }
+    } else {
+      const TuningSlotPtr t = rng_.pick(*p.tunings);
+      TuningDef def;
+      if (rng_.chance(50)) def.system = tuning::MosParams{};
+      switch (rng_.below(4)) {
+        case 0:
+          op_ = "AddTuning";
+          dispatchChecked(AddTuning{TuningSlot{ids.tuning(), "T", Colour{0x406080}, def}});
+          return;
+        case 1:
+          op_ = "SetTuningDef";
+          dispatchChecked(SetTuningDef{t->id, def});
+          return;
+        case 2:
+          op_ = "SetTrackTuning";
+          dispatchChecked(SetTrackTuning{rng_.pick(pools.all)->id, rng_.chance(50) ? TuningAssignment::mainTuning(t->id) : TuningAssignment{}});
+          return;
+        default:
+          op_ = "RemoveTuning";
+          dispatchChecked(RemoveTuning{t->id});
+          return;
+      }
     }
   }
 

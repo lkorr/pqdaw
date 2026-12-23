@@ -1409,7 +1409,7 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [ ] **BR22.Q Resampling: the second master only while the track is armed or monitors In, with its own plugin instances** (Q?-BR22.M-a, options c + b)
 
 ## AF · Auto-flatten heavy tracks in the background (plan docs/plans/AF.md; user, 2026-12-22)
-- [ ] **AF.0 Freeze: feedback-loop oversampling in renders, no gap at loop wraps, no unread clip renders, costs per frame**
+- [x] **AF.0 Freeze: feedback-loop oversampling in renders, no gap at loop wraps, no unread clip renders, costs per frame**
 - [ ] **AF.1 Cost per track; analyses: output depends on the song position only, who reads the track**
 - [ ] **AF.2 Sleep / wake with a crossfade; muted tracks**
 - [ ] **AF.3 👁 Policy (track cost, project load, disk limit), Preferences, meter tooltip**

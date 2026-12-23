@@ -47,9 +47,11 @@ const DeviceLibrary& library() {
   return *lib;
 }
 
-void fuzzEmpty(uint64_t seed, uint32_t steps, uint32_t saveEvery = 25) {
+void fuzzEmpty(uint64_t seed, uint32_t steps, uint32_t saveEvery = 25, bool wide = false) {
   DocumentStore store;
-  Fuzzer f(seed, store, library(), FuzzOptions{saveEvery, 14});
+  FuzzOptions options{saveEvery, 14};
+  options.wide = wide;
+  Fuzzer f(seed, store, library(), options);
   f.go(steps);
   MESSAGE("seed " << seed << ": " << f.applied << " applied, " << f.refused << " refused, " << f.saves << " saves");
   CHECK(f.applied > steps / 3);  // the fuzz must exercise the document, not mostly bounce off refusals
@@ -125,6 +127,22 @@ TEST_CASE("SW.B2 fuzz: edit -> undo -> redo -> save -> load over an empty projec
     for (uint64_t seed = 1000, n = std::strtoull(extra, nullptr, 10); seed < 1000 + n; ++seed) fuzzEmpty(seed, 1500);
 }
 
+// AQ.4: with the edits behind the projects that saved and did not load (fuzz_edits.h, "wide"), saved after every fifth.
+TEST_CASE("AQ.4 fuzz: racks, groups, paste, plugins, mappings, curves, grooves and tunings: what saves loads (short)") {
+  fuzzEmpty(11, 300, 5, true);
+}
+
+TEST_CASE("AQ.4 fuzz: racks, groups, paste, plugins, mappings, curves, grooves and tunings: what saves loads, several seeds" *
+          doctest::test_suite("slow")) {
+  if (const char* one = std::getenv("PQ_FUZZ_SEED")) {
+    fuzzEmpty(std::strtoull(one, nullptr, 10), 1000, 1, true);
+    return;
+  }
+  for (const uint64_t seed : {12ull, 13ull, 14ull, 15ull}) fuzzEmpty(seed, 1000, 5, true);
+  if (const char* extra = std::getenv("PQ_FUZZ_EXTRA"))
+    for (uint64_t seed = 2000, n = std::strtoull(extra, nullptr, 10); seed < 2000 + n; ++seed) fuzzEmpty(seed, 1000, 5, true);
+}
+
 TEST_CASE("SW.B2 fuzz: edit -> undo -> redo -> save -> load over each of the user's projects" * doctest::test_suite("slow")) {
   const std::vector<std::string> dirs = pq::test::userProjectDirs();
   if (dirs.empty()) {
@@ -142,7 +160,9 @@ TEST_CASE("SW.B2 fuzz: edit -> undo -> redo -> save -> load over each of the use
     }
     DocumentStore store(loaded->project);
     store.view() = loaded->view;
-    Fuzzer f(++seed, store, library(), FuzzOptions{20, 64});
+    FuzzOptions options{20, 64};
+    options.wide = true;  // AQ.4
+    Fuzzer f(++seed, store, library(), options);
     f.go(120);
     ++fuzzed;
   }
