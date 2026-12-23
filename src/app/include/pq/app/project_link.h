@@ -793,9 +793,12 @@ public:
   // UI thread: the MIDI service's open ports (index = engine::LivePorts port, at most kLivePorts; "" = unused) and
   // their pitch-bend ranges in semitones (0: 2) and (VP.10) MPE modes (missing: Auto). AQ.15 (bit i: port i): `tracks` the
   // ports whose notes reach the tracks that listen, `remote` those whose controllers move what they are mapped to and can
-  // be learned (Preferences → MIDI "Track", "Remote"). The routes are rebuilt.
+  // be learned (Preferences → MIDI "Track", "Remote"); `tell` those whose next note is told in the status line, because it
+  // reaches no track and nobody chose that (once per port name while the link lives; not a note that MIDI Map learns or
+  // that moves what it is mapped to). The routes are rebuilt.
   void setLivePorts(std::vector<std::string> names, std::vector<float> bendSemitones,
-                    std::vector<engine::LiveMpe> mpe = {}, uint32_t tracks = ~0u, uint32_t remote = ~0u);
+                    std::vector<engine::LiveMpe> mpe = {}, uint32_t tracks = ~0u, uint32_t remote = ~0u,
+                    uint32_t tell = 0);
   // AQ.15: the open ports a project means by a port's name (bit i: port i). The one of that name; if none has it, the one
   // that has it without the number at its end: that number only tells equal devices apart (midi_input.h
   // uniquePortNames), and which of them has which depends on what else is plugged in.
@@ -811,7 +814,7 @@ public:
   // T6.9: track `id`'s capture ring (null: it never listened). UI thread.
   const engine::CaptureRing* captureRing(doc::TrackId id) const;
   // TU.2b: the UI's MIDI-in note feed (see the file comment). feedMidiNote: the MIDI callback (port `port`'s thread);
-  // wait-free, nothing while no view listens. setMidiNoteNotify: called (any thread) on the first message after a
+  // wait-free, nothing while no view listens (but setLivePorts' `tell`: one note at a time). setMidiNoteNotify: called (any thread) on the first message after a
   // drain; must be thread-safe. drainMidiNotes: UI thread.
   void feedMidiNote(uint32_t port, const engine::RawMidi& m) noexcept;  // RT-safe
   void setMidiNoteNotify(void (*fn)(void*), void* user) noexcept {
@@ -1332,6 +1335,10 @@ private:
   std::array<engine::LiveMpe, engine::kLiveSources> liveMpe_{};  // VP.10
   std::array<uint32_t, engine::kLiveSources> livePortSerial_{};  // VP.10: bumped when an index gets another port
   uint32_t livePortTracks_ = ~0u, livePortRemote_ = ~0u;         // AQ.15: setLivePorts' `tracks`, `remote`
+  void tellUnplayedNote(uint32_t note);     // UI thread (AQ.15, setLivePorts' `tell`)
+  std::atomic<uint32_t> tellPorts_{0};      // the ports to tell of (bit i: port i), read by their threads
+  std::atomic<uint32_t> unplayedNote_{0};   // a port's note for the drain: 1 << 31 | port << 16 | channel << 8 | key; 0: none
+  std::vector<std::string> toldPorts_;      // UI thread: the names already told
   struct LiveCacheEntry {
     const void* def = nullptr;    // the effective TuningDef (keeps its address: `from` holds it)
     const void* table = nullptr;  // the node table entry its static Hz resolve in (null: none)

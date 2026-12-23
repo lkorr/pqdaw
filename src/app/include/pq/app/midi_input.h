@@ -24,7 +24,8 @@
 // other port has defaultMidiPort's settings. That is both switches on (as Live does for a controller it sees first), but
 // for a device's further ports, which Windows calls "MIDIIN2 (<device>)" and so on: their notes reach no track until the
 // user says so. A keyboard talks to a DAW there, and what it says is no music: a Launchkey answers another program's
-// greeting with a note-on for key 12 that no note-off follows (a 16 Hz tone, for good). Its controllers work.
+// greeting with a note-on for key 12 that no note-off follows (a 16 Hz tone, for good). Its controllers work. The first
+// note such a port sends is told in the status line, so that an instrument that plays there is not just silent.
 //
 // While a port is open the audio output does not suspend in the background (AudioOutput::setKeepRunning): a MIDI note
 // played into a backgrounded pqdaw must sound, and waking a suspended stream from the MIDI thread would need a lock.
