@@ -4902,9 +4902,6 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Check: whether the lines are easy to hit and to read over a dense mix, and whether New EQ on the master is what you expect when
   everything is shown. Heard about 50 ms after the click, a dragged line at once. Not tried in the live app.
 
-- Changed: while pqdaw is minimised the Visualizer does nothing, as every display since AQ.9, so what plays meanwhile is not
-  printed (hatched, or the old print). It goes on as soon as the window is back.
-
 ## 2026-12-22 · ZW.1, ZW.2 👁 Sample window: the clip panel, magnified under the clip
 - Turn it on: Preferences > Display > Windows > Sample Editor: Zoom (Docked is the default and changes nothing).
 - Click an audio clip: its panel opens in a window under it, joined to the clip's corners; × closes it, the next press on a
