@@ -6,7 +6,7 @@
 const int N = 512;  // ui::kTerrainCols
 
 layout(set = 0, binding = 2, std140) uniform View {
-  vec4 R0, R1, R2;  // the rotation's rows, acting on (F, H, T)
+  vec4 R0, R1, R2;  // the rotation's rows, acting on (F, H, T); w: with a picture, the box' lengths along F, H, T
   vec4 xf;          // sx, sy, cx, cy (target px, y down)
   vec4 size;        // target w, h (px), perspective, height
   vec4 level;       // floor dB, 1 / range, gamma, time fade; with a picture (VS.10): how much its dark parts are brightened, how see-through its low ones are

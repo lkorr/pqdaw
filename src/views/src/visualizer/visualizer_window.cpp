@@ -419,11 +419,14 @@ void VisualizerWindow::addTools() {
   };
   tools_->onEq = [this](Vec2 at) { openEqMenu(at); };
   constexpr const char* kTurns[3][3] = {
-      {"flat", "Flat", "The spectrogram from above: time runs to the right, pitch upwards. The view to paint in exactly."},
+      {"flat", "Flat", "The spectrogram from above: time runs to the right, pitch upwards. The view to paint in exactly. Drag with the "
+       "middle button to move it, with the right one to turn it."},
       {"turned", "3D",
-       "The spectrogram as a landscape: its front edge is what sounds now, what came before runs away from it. Drag it to turn it; with EQ Line or "
-       "EQ Brush in hand the left button raises and lowers the land and the right one turns it. Alt and drag turns the flat picture too."},
-      {"front", "Front", "The spectrum of what sounds now, from the front, with the EQ over it as its own panel shows it: drag its bands."}};
+       "The spectrogram as a landscape: its front edge is what sounds now, what came before runs away from it. Drag "
+       "with the right button to turn it, from Flat and Front as well, with the middle one to move it, and zoom with the wheel; press 3D again for this view of "
+       "it. With EQ Line or EQ Brush in hand the left button raises and lowers the land."},
+      {"front", "Front", "The spectrum of what sounds now, from the front, with the EQ over it as its own panel shows it: drag its bands. The right button turns it, "
+       "the middle one moves it, the wheel zooms."}};
   for (size_t i = 0; i < 3; ++i) {
     turns_[i] = &add<Toggle>(kTurns[i][0], kTurns[i][1], ToggleStyle::Accent, i == 0);
     turns_[i]->setInfo(kTurns[i][1], kTurns[i][2]);
@@ -585,7 +588,7 @@ void VisualizerWindow::applyTool() {
   const bool turned = turn().mode() != TurnMode::Flat;
   tools_->setRefusal(refusal);
   tools_->setRefusal(PlotMode::EqBrush, turn().mode() == TurnMode::Front ? "Seen from the front there is no time to paint in. Press 3D or Flat for the brush; EQ Line works here too." : "");
-  tools_->setHint(turned ? "Here the left button works on the land, the right one turns it and the middle one, or Shift and the right one, moves it." : "");
+  tools_->setHint(turned ? "Here the left button works on the land, the right one turns it, the middle one, or Shift and the right one, moves it, and the wheel zooms." : "");
   const bool line = tools_->mode() == PlotMode::EqLine, brush = tools_->mode() == PlotMode::EqBrush;
   lines_->setTarget(line || turned ? t : doc::PaintTarget{});
   brush_->setTarget(brush ? t : doc::PaintTarget{});

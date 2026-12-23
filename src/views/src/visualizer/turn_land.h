@@ -44,7 +44,7 @@ public:
   void put(uint32_t slot, const float* heights);
   void putNow(const float* heights) { put(ui::kTerrainLiveSlot, heights); }
   // The rows as they are drawn, and from where.
-  void lay(std::span<const ui::TerrainRow> rows, std::span<const ui::TerrainRowLook> looks, const cam3d::Projector& view, const turn::Across& across);
+  void lay(std::span<const ui::TerrainRow> rows, std::span<const ui::TerrainRowLook> looks, const turn::Lens& view, const turn::Across& across);
   void clear();  // nothing is turned: no memory
 
   // Where the pointer (device px) meets the land; null: nowhere.
@@ -67,6 +67,7 @@ private:
   };
   struct Sight {
     float A[3], B[3];    // the place at depth z: A + B z
+    float over = 1.0f;   // times this, what grows evenly over the screen does (led)
     float z0 = 0.0f, z1 = 0.0f;  // the far end and the near one
   };
   float rowAt(float F) const;
@@ -79,7 +80,7 @@ private:
   float highest_ = turn::kHeight;   // of all that is drawn
   std::vector<Row> rows_;
   std::array<uint16_t, kBins> rowIn_{};  // the row nearest to the middle of each bin
-  cam3d::Projector view_;
+  turn::Lens view_;
   turn::Across across_;
   // The picture's row at F = −1 … 1 (Across::rowOf, looked up).
   static constexpr uint32_t kAcross = 512;

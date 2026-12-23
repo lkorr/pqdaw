@@ -37,7 +37,6 @@ constexpr float kAfterSeconds = 0.3f;
 constexpr float kAfterRise = 0.4f, kAfterLight = 0.5f;  // what lies after now: this high, this bright
 constexpr float kAheadRise = 0.6f, kAheadLight = 0.9f;  // … with a highlight in it
 constexpr float kEqReach = 0.92f;          // ± kEqDb, of the box' half height
-constexpr float kSlop = EqLines::kSlip;    // logical px before a press is a drag
 constexpr float kMaskDark = 0.72f;
 constexpr float kPlumb = 10.0f;            // logical px between a pointer and its place that need no line
 constexpr uint8_t kLaidInk = 220;      // a mark's outline, with a dark edge: a cut's blue on a blue track's ridges
@@ -82,10 +81,11 @@ bool sameBands(const doc::PaintEq& a, const doc::PaintEq& b) noexcept {
 TurnView::TurnView(ViewContext& ctx, VisualizerPort& port, PrintPane& pane, PrintPicture& picture)
     : Control("turned"), ctx_(ctx), port_(port), pane_(pane), picture_(picture) {
   setInfo("Spectrogram",
-          "The spectrogram, turned: its front edge is what sounds now, what came before runs away from it. Drag to turn it, with EQ Line or EQ Brush in hand "
-          "with the right button: the left one paints on the land. Drag with the middle button to move it, Alt+wheel to come closer; let go of it near Flat or Front and it goes there. Ctrl+wheel shows more or less time, Ctrl+Alt+wheel "
-          "and wheel zoom and scroll in frequency, Shift+wheel goes through the song. The EQ that is painted on stands in the front edge: drag its "
-          "bands, wheel for Q, double-click for a new one, right-click for more.");
+          "The spectrogram, turned: its front edge is what sounds now, what came before runs away from it. Drag with the right button to turn it, with the "
+          "middle one to move it, wheel to zoom; a double-click of the middle button goes back to how it was. The left button draws: a loop around a sound to "
+          "read whose it is, or the EQ Line or EQ Brush in hand. Ctrl+wheel shows more or less time, Ctrl+Alt+wheel and Alt+wheel zoom and scroll in "
+          "frequency, Shift+wheel goes through the song. The EQ that is painted on stands in the front edge: drag its bands, wheel over the "
+          "selected one for Q, double-click for a new one, right-click for more.");
   orbit_.pose = turn::kFlat;
   orbit_.limits = turn::kLimits;
   for (uint32_t r = 0; r < kRows; ++r) perDb_[r] = 1.0f / (kPeakDb - floorDbAt(dsp::sourceRowHz(static_cast<float>(r) + 0.5f)));
@@ -101,13 +101,14 @@ void TurnView::setModeNow(TurnMode m) {
 }
 
 void TurnView::setMode(TurnMode m, bool turning) {
-  const cam3d::Pose& to = m == TurnMode::Flat ? turn::kFlat : m == TurnMode::Front ? turn::kFront : turn::k3D;
+  if (m == TurnMode::Turned) home_ = home();
+  const cam3d::Pose to = m == TurnMode::Flat ? turn::kFlat : m == TurnMode::Front ? turn::kFront : home_;
   if (m == TurnMode::Flat && !on_) return;
   (void)cancel();
   if (m != TurnMode::Flat) leave();
   setModeNow(m);
   if (turning) {
-    orbit_.turnTo(to, kTurnSeconds);
+    orbit_.turnTo(to, kTurnSeconds, turn::leadOf(orbit_.pose, to));
   } else {
     orbit_.stopSnap();
     orbit_.pose = to;
@@ -279,7 +280,7 @@ bool TurnView::read(PrintPicture::Look look, double from, double to) {
 }
 
 void TurnView::readShape() {
-  const bool has = highlight_ != nullptr && highlight_->has();
+  const bool has = highlight_ != nullptr && highlight_->has() && !highlight_->drawing();  // (its line alone while it is drawn: paintTool)
   if (has ? shape_ == highlight_->shape() : shape_.empty()) return;
   if (has) shape_ = highlight_->shape();
   else shape_.clear();
@@ -691,14 +692,17 @@ bool TurnView::prepare(TexturePool* images) {
     nowStale_ = true;
   }
   if (!timed_) (void)readTime(0.0f);
+  if (const cam3d::Pose at = home(); !(at == home_)) {  // (another pane: where 3D opens is another place)
+    if (mode_ == TurnMode::Turned && !orbit_.snapping() && orbit_.pose == home_) orbit_.pose = at;
+    home_ = at;
+  }
   lay();
   (void)read(PrintPicture::Look::None);
   if (picture_.texture() == 0 || picture_.columnTicks() <= 0.0) return false;
 
   const float s = tree()->scale();
   const Rect all = r.toRect();
-  const Rect turned{all.x0 + 34.0f * s, all.y0 + 16.0f * s, all.x1 - 34.0f * s, all.y1 - 26.0f * s};
-  view_ = turn::projector(orbit_.pose, pane_.plotRect().toRect(), turned);
+  view_ = turn::projector(orbit_.pose, pane_.plotRect().toRect(), turnedRect());
   across_ = {pane_.row0(), pane_.row1(), away_};
 
   const double ticks = window_.t1 - window_.t0;
@@ -809,7 +813,8 @@ bool TurnView::prepare(TexturePool* images) {
 
   TerrainView v;
   std::copy_n(view_.R, 9, v.R);
-  v.sx = view_.sx, v.sy = view_.sy, v.cx = view_.cx - all.x0, v.cy = view_.cy - all.y0, v.perspK = view_.perspK;
+  std::copy_n(view_.len, 3, v.len);
+  v.sx = view_.s, v.sy = view_.s, v.cx = view_.cx - all.x0, v.cy = view_.cy - all.y0, v.perspK = view_.perspK;
   v.floorDb = 0.0f, v.invRange = 1.0f, v.height = turn::kHeight;
   v.shading = 0.75f * away_ * (1.0f - front_), v.emissive = 1.0f;
   TerrainPicture pic;
@@ -976,10 +981,16 @@ void TurnView::paintLabels(PaintContext& ctx, float alpha) {
   };
   const float across = std::clamp(4.0f * std::fabs(view_.R[0]), 0.0f, 1.0f), along = std::clamp(4.0f * std::fabs(view_.R[2]) - 0.6f, 0.0f, 1.0f);
   char buf[kRulerLabelMaxChars];
+  // The frequencies stand off their edge of the floor, on the side away from the land: under it, or beside it where it goes steeply up.
+  const Vec2 low = view_(-1.0f, -turn::kHeight, 1.0f), high = view_(1.0f, -turn::kHeight, 1.0f);
+  const float length = std::max(std::hypot(high.x - low.x, high.y - low.y), 1.0f);
+  const Vec2 off{(low.y - high.y) / length, (high.x - low.x) / length};
   frequencies(hzOfRow(across_.row0), hzOfRow(across_.row1), [&](double hz, int rank) {
     if (rank > 4) return;
     const Vec2 at = view_(across_.at(rowOfHz(hz)), -turn::kHeight, 1.0f);
-    say({at.x, at.y + gap + 0.5f * cap}, 0.5f, {buf, formatHz(hz, buf)}, alpha * across, (rank < 2 ? 1.0f : 1.8f) * size);
+    const std::string_view name{buf, formatHz(hz, buf)};
+    const float away = gap + 0.5f * (std::fabs(off.x) * static_cast<float>(ts->measure(font, name)) + std::fabs(off.y) * cap);
+    say({at.x + off.x * away, at.y + off.y * away}, 0.5f, name, alpha * across, (rank < 2 ? 1.0f : 1.8f) * size);
   });
   // (the side F = −1 is the near one while T points to the right)
   const float side = view_.R[2] >= 0.0f ? -1.0f : 1.0f;
@@ -1097,11 +1108,12 @@ void TurnView::readPointer() {
   std::vector<PointerLine> lines;
   float F = 0.0f, H = 0.0f;
   const bool free = pointer_ && !turning_ && pane_.holder_ == nullptr;
-  if (free && hand_ && pane_.tool() != nullptr && mode_ != TurnMode::Front) {
-    (void)pane_.tell(*hand_, landMap(), lines);
-  } else if (free && !dragged_.valid() && !hover_.valid() && wall_ && facing() >= kFacing &&
-      turn::onPlane(view_, *pointer_, static_cast<float>(2.0 * (now_ - window_.t0) / (window_.t1 - window_.t0) - 1.0), F, H) && std::fabs(F) <= 1.0f &&
-      std::fabs(H) <= turn::kHeight) {
+  const bool edge = free && !dragged_.valid() && !hover_.valid() && wall_ && facing() >= kFacing &&
+                    turn::onPlane(view_, *pointer_, static_cast<float>(2.0 * (now_ - window_.t0) / (window_.t1 - window_.t0) - 1.0), F, H) && std::fabs(F) <= 1.0f &&
+                    std::fabs(H) <= turn::kHeight;
+  if (free && hand_ && mode_ != TurnMode::Front && (pane_.tool() != nullptr || !edge)) {
+    if (!hover_.valid()) (void)pane_.tell(*hand_, landMap(), lines);
+  } else if (edge) {
     const double row = across_.rowOf(F);
     const float hz = static_cast<float>(hzOfRow(row));
     const std::span<const PrintPicture::Source> sources = pane_.sources();
@@ -1167,12 +1179,11 @@ bool TurnView::onPointer(const PointerEvent& e) {
       wheelKey_ = 0;
       t->setFocus(&pane_);
       if (e.button == PointerButton::Right) {
-        if (n != nullptr) {
-          edited_.lines->select(n->band);
-          openMenu(*n, e.pos);
-          return true;
-        }
         armed_ = true, armedBy_ = e.button, press_ = e.pos;  // (a click or the beginning of a turn: Move and Up tell)
+        return true;
+      }
+      if (e.button == PointerButton::Middle && e.clickCount == 2) {
+        setMode(mode_ == TurnMode::Front ? TurnMode::Front : TurnMode::Turned);
         return true;
       }
       if (e.button != PointerButton::Left) return false;
@@ -1191,9 +1202,9 @@ bool TurnView::onPointer(const PointerEvent& e) {
         changed();
         return true;
       }
-      if (give(e)) return true;
-      if (pane_.tool() != nullptr && orbit_.snapping()) return true;  // (pressed Flat and at once began to paint: that turn is not to be stopped)
       if (e.clickCount >= 2 && facing() >= kFacing && stands_ && editable() && pane_.tool() == nullptr && addAt(e.pos)) return true;
+      if (give(e)) return true;
+      if (hand() != nullptr && orbit_.snapping()) return true;  // (pressed Flat and at once began to paint: that turn is not to be stopped)
       if (edited_.lines != nullptr && edited_.lines->selected().valid()) edited_.lines->select({}), changed();
       armed_ = true, armedBy_ = e.button, press_ = e.pos;
       return true;
@@ -1204,21 +1215,12 @@ bool TurnView::onPointer(const PointerEvent& e) {
         return true;
       }
       if (holds) return give(e), true;
-      if (armed_ && !turning_ && std::max(std::fabs(e.pos.x - press_.x), std::fabs(e.pos.y - press_.y)) >= kSlop * s) {
-        turning_ = true;
-        const bool pan = (e.mods & mod::kShift) != 0, stops = orbit_.snapping();  // (on its way to a view it does not get there now)
-        orbit_.begin(pan ? cam3d::Orbit::Drag::Pan : cam3d::Orbit::Drag::Orbit, press_);
-        if (!pan || stops) setModeNow(TurnMode::Turned);
-        if (PlotTool* tool = pane_.tool(); tool != nullptr) tool->leave(), hand_.reset();
-      }
-      if (turning_) {
-        const cam3d::Pose was = orbit_.pose;
-        orbit_.move(e.pos, static_cast<float>(rect().w), static_cast<float>(rect().h));
-        if (!(was == orbit_.pose)) wake(), changed();
+      if (armed_) {
+        dragged(e, false);
         return true;
       }
       if (const doc::DeviceId id = n != nullptr ? n->band : doc::DeviceId{}; std::exchange(hover_, id) != id) wheelKey_ = 0, changed();
-      if (!armed_) aim(e.mods);
+      aim(e.mods);
       readPointer();
       return true;
     case PointerType::Up: {
@@ -1232,27 +1234,29 @@ bool TurnView::onPointer(const PointerEvent& e) {
       }
       if (!armed_ || e.button != armedBy_) return true;
       armed_ = false;
-      if (e.button == PointerButton::Right && !turning_) {  // a click: the tool's, as in the flat picture
+      if (std::exchange(shifting_, false)) {
+        pane_.panEnd();
+        return true;
+      }
+      if (e.button == PointerButton::Right && !turning_) {  // a click: the node's, or the tool's as in the flat picture
+        if (const Node* on = nodeAt(press_); on != nullptr) {
+          edited_.lines->select(on->band);
+          openMenu(*on, e.pos);
+          return true;
+        }
         PointerEvent press = e;
         press.type = PointerType::Down;
         if (give(press)) (void)give(e);
         return true;
       }
-      if (std::exchange(turning_, false)) {
-        const bool panned = orbit_.pose.panX != 0.0f || orbit_.pose.panY != 0.0f;
-        orbit_.end();
-        orbit_.stopSnap();
-        const cam3d::Pose& at = orbit_.pose;
-        // Near one of its two ends it goes there.
-        if (at.yaw > 74.0f && at.pitch > 76.0f && !panned) setMode(TurnMode::Flat);
-        else if (std::fabs(at.yaw) < 9.0f && at.pitch < 9.0f && !panned) setMode(TurnMode::Front);
-        wake();
-      }
+      if (turning_) endTurn();
       return true;
     }
     case PointerType::Wheel: {
-      if (n != nullptr && wheelNode(e)) return true;
-      if (give(e) || holds) return true;  // (the view stays as it is under a hand that holds a line)
+      if (n != nullptr && edited_.lines->selected() == n->band && wheelNode(e)) return true;  // (one that is only passed is not to be changed by a zoom)
+      if (holds) return (void)give(e), true;  // (the view stays as it is under a hand that holds a line)
+      if (dragged_.valid() || turning_) return true;
+      if (edited_.lines != nullptr && edited_.lines == pane_.tool() && edited_.lines->selected().valid() && edited_.lines->hovered() == edited_.lines->selected() && give(e)) return true;
       const auto notches = static_cast<double>(e.wheel.y);
       const bool ctrl = (e.mods & mod::kCtrl) != 0, alt = (e.mods & mod::kAlt) != 0, shift = (e.mods & mod::kShift) != 0;
       float F = 0.0f, H = 0.0f;
@@ -1263,10 +1267,7 @@ bool TurnView::onPointer(const PointerEvent& e) {
         const Rect plot = pane_.plotRect().toRect();
         pane_.zoomAt(std::clamp(pane_.xOfTick(now_), plot.x0, plot.x1), std::pow(1.25, notches));
       } else if (alt) {
-        const bool stops = orbit_.snapping();
-        orbit_.wheel(e.wheel.y);
-        if (stops) setModeNow(TurnMode::Turned);
-        wake(), changed();
+        pane_.scrollRowsByPx((e.wheel.y != 0.0f ? notches : static_cast<double>(e.wheel.x)) * 48.0 * static_cast<double>(s));
       } else if (shift || e.wheel.x != 0.0f) {
         if (!playing_) {
           const double step = 48.0 * static_cast<double>(s) / pane_.devicePxPerTick() * static_cast<double>(e.wheel.x != 0.0f ? e.wheel.x : -e.wheel.y);
@@ -1276,7 +1277,10 @@ bool TurnView::onPointer(const PointerEvent& e) {
           if (to != was) ctx_.placeStart(to);
         }
       } else {
-        pane_.scrollRowsByPx(notches * 48.0 * static_cast<double>(s));
+        const bool stops = orbit_.snapping();
+        orbit_.stopSnap();
+        turn::zoomAt(orbit_.pose, std::exp(0.14f * e.wheel.y), e.pos, turnedRect());
+        viewChanged(stops);
       }
       return true;
     }
@@ -1284,56 +1288,121 @@ bool TurnView::onPointer(const PointerEvent& e) {
   }
 }
 
-bool TurnView::pull(const PointerEvent& e) {
-  UiTree* t = tree();
-  if (t == nullptr) return false;
-  if (e.type == PointerType::Down && e.button == PointerButton::Left && !pulled_ && !on_ && (e.mods & mod::kAlt) != 0 && (e.mods & (mod::kCtrl | mod::kShift)) == 0) {
-    pulled_ = true, press_ = e.pos;
-    return true;
-  }
-  if (!pulled_) return false;
-  if (e.type == PointerType::Move) {
-    if (!turning_ && std::max(std::fabs(e.pos.x - press_.x), std::fabs(e.pos.y - press_.y)) >= kSlop * t->scale()) {
-      turning_ = true;
-      leave();
-      orbit_.begin(cam3d::Orbit::Drag::Orbit, press_);
-      setModeNow(TurnMode::Turned);
-    }
-    if (turning_) {
-      orbit_.move(e.pos, static_cast<float>(rect().w), static_cast<float>(rect().h));
-      wake(), changed();
-    }
-  } else if (e.type == PointerType::Up && e.button == PointerButton::Left) {
-    pulled_ = false;
-    if (std::exchange(turning_, false)) {
-      orbit_.end(), orbit_.stopSnap();
-      if (orbit_.pose.yaw > 74.0f && orbit_.pose.pitch > 76.0f) setMode(TurnMode::Flat);
-      else if (std::fabs(orbit_.pose.yaw) < 9.0f && orbit_.pose.pitch < 9.0f) setMode(TurnMode::Front);
-      wake();
-    } else {
-      ctx_.placeStart(pane_.snapped(pane_.tickAtX(press_.x), e.mods));  // (a click: the marker, as without Alt)
-    }
-  }
-  return true;
+// ---- turning, moving -------------------------------------------------------------------------------------------------------
+
+Rect TurnView::turnedRect() const noexcept {
+  const float s = tree() != nullptr ? tree()->scale() : 1.0f;
+  const Rect all = rect().toRect();
+  return {all.x0 + 34.0f * s, all.y0 + 16.0f * s, all.x1 - 34.0f * s, all.y1 - 26.0f * s};
 }
 
-bool TurnView::panBegin(Vec2 pos) {
-  if (!on_) return false;
-  pointed_.clear();
-  const bool stops = orbit_.snapping();
-  orbit_.begin(cam3d::Orbit::Drag::Pan, pos);
-  if (stops) setModeNow(TurnMode::Turned);
-  panFrom_ = pos;
-  return true;
+void TurnView::dragged(const PointerEvent& e, bool flat) {
+  if (!turning_ && !shifting_) {
+    if (std::max(std::fabs(e.pos.x - press_.x), std::fabs(e.pos.y - press_.y)) < kSlop * tree()->scale()) return;
+    if (PlotTool* tool = flat ? pane_.toolAt() : hand(); tool != nullptr) tool->leave(), hand_.reset();
+    if ((e.mods & mod::kShift) != 0) shifting_ = pane_.panBegin(press_), turnFrom_ = press_;
+    else beginTurn(e.pos, flat);
+  }
+  if (shifting_) pane_.panBy({e.pos.x - turnFrom_.x, e.pos.y - turnFrom_.y}), turnFrom_ = e.pos;
+  else turnTo(e.pos);
 }
-void TurnView::panBy(Vec2 d) {
-  panFrom_.x += d.x, panFrom_.y += d.y;
-  orbit_.move(panFrom_, static_cast<float>(rect().w), static_cast<float>(rect().h));
+
+// A drag turns it from where it left what is still a click: that much of its way is not made up for, so it does not jump.
+void TurnView::beginTurn(Vec2 at, bool flat) {
+  const Vec2 way{at.x - press_.x, at.y - press_.y};
+  const float click = kSlop * tree()->scale() / std::max({std::fabs(way.x), std::fabs(way.y), 1e-3f});
+  turning_ = true, lifts_ = flat, turnFrom_ = {press_.x + click * way.x, press_.y + click * way.y};
+  orbit_.stopSnap();
+  if (flat) leave(), orbit_.pose = turn::kFlat;
+  const cam3d::Pose& p = orbit_.pose;
+  pivot_ = !flat && (p.zoom != 1.0f || p.panX != 0.0f || p.panY != 0.0f) ? land_.under(press_) : std::nullopt;
+  pointed_.clear();
+  setModeNow(TurnMode::Turned);
+}
+
+void TurnView::turnTo(Vec2 at) {
+  const cam3d::Pose was = orbit_.pose;
+  cam3d::Pose& p = orbit_.pose;
+  const float s = tree()->scale();
+  const Vec2 way{(at.x - turnFrom_.x) / s, (at.y - turnFrom_.y) / s};
+  if (lifts_) {
+    p = turn::lifted(way, kTurn);
+  } else {
+    turnFrom_ = at;
+    p.yaw = std::clamp(p.yaw + kTurn * way.x, turn::kLimits.yaw0, turn::kLimits.yaw1);
+    p.pitch = std::clamp(p.pitch + kTurn * way.y, turn::kLimits.pitch0, turn::kLimits.pitch1);
+    const Rect flat = pane_.plotRect().toRect(), turned = turnedRect();
+    if (pivot_) {
+      const Vec2 now = turn::projector(p, flat, turned)(pivot_->F, pivot_->H, pivot_->T);
+      turn::moveBy(p, {press_.x - now.x, press_.y - now.y}, turned);
+    }
+    turn::keepIn(p, flat, turned);
+  }
+  if (!(was == p)) wake(), changed();
+}
+
+void TurnView::endTurn() {
+  turning_ = lifts_ = false;
+  pivot_.reset();
+  const cam3d::Pose at = orbit_.pose;
+  if (at.yaw > 90.0f - kEnd && at.pitch > 90.0f - kEnd) {
+    setMode(TurnMode::Flat);
+  } else if (std::fabs(at.yaw) < kEnd && at.pitch < kEnd) {  // (as near and as far aside as it is)
+    setModeNow(TurnMode::Front);
+    orbit_.turnTo({turn::kFront.yaw, turn::kFront.pitch, 0.0f, at.zoom, at.panX, at.panY}, 0.5f * kTurnSeconds);
+  }
+  wake();
+}
+
+void TurnView::pull(const PointerEvent& e) {
+  if (e.type == PointerType::Down) {
+    if (!pulled_ && e.button == PointerButton::Right) pulled_ = true, armedBy_ = e.button, press_ = e.pos;
+    return;
+  }
+  if (!pulled_) return;
+  if (e.type == PointerType::Move) {
+    dragged(e, true);
+  } else if (e.type == PointerType::Up && e.button == PointerButton::Right) {
+    pulled_ = false;
+    if (std::exchange(shifting_, false)) {
+      pane_.panEnd();
+      return;
+    }
+    if (turning_) {
+      endTurn();
+      return;
+    }
+    PointerEvent press = e;
+    press.type = PointerType::Down;
+    if (pane_.toolPointer(press, pane_.plotMap())) (void)pane_.toolPointer(e, pane_.plotMap());
+  }
+}
+
+void TurnView::viewChanged(bool stops) {
+  if (stops) setModeNow(TurnMode::Turned);
+  turn::keepIn(orbit_.pose, pane_.plotRect().toRect(), turnedRect());
+  pointed_.clear();
   wake(), changed();
 }
 
+bool TurnView::panBegin(Vec2) {
+  if (!on_) return false;
+  panPose_ = panSet_ = orbit_.pose, panWay_ = {};
+  return true;
+}
+void TurnView::panBy(Vec2 d) {
+  const bool stops = orbit_.snapping();
+  orbit_.stopSnap();
+  if (stops || !(orbit_.pose == panSet_)) panPose_ = orbit_.pose, panWay_ = {};  // (zoomed or turned meanwhile: on from there)
+  panWay_.x += d.x, panWay_.y += d.y;
+  orbit_.pose = panPose_;
+  turn::moveBy(orbit_.pose, panWay_, turnedRect());
+  viewChanged(stops);
+  panSet_ = orbit_.pose;
+}
+
 void TurnView::onHoverChanged(bool hovered) {
-  if (hovered || dragged_.valid() || turning_) return;
+  if (hovered || dragged_.valid() || turning_ || shifting_) return;
   pane_.toolsLeave();
   hand_.reset();
   pointer_.reset(), pointed_.clear();
@@ -1351,7 +1420,8 @@ bool TurnView::cancel() {
   const bool any = dragged_.valid() || turning_, pulled = std::exchange(pulled_, false) && turning_;
   if (std::exchange(dragged_, {}).valid() && edited_.lines != nullptr) edited_.lines->end(false);
   armed_ = false;
-  if (std::exchange(turning_, false)) orbit_.end(), orbit_.stopSnap();
+  turning_ = lifts_ = false, pivot_.reset();
+  if (std::exchange(shifting_, false)) pane_.panEnd();
   if (pulled) setMode(TurnMode::Flat);  // (taken out of the flat picture: as if it had not been)
   if (any) changed();
   return any;
@@ -1370,13 +1440,15 @@ bool TurnView::key(const KeyEvent& e) {
 Cursor TurnView::cursorAt(Vec2 p) const {
   if (turning_) return Cursor::Move;
   if (nodeAt(p) != nullptr || dragged_.valid()) return Cursor::Pointer;
-  const PlotTool* t = pane_.holder_ != nullptr ? pane_.holder_ : pane_.tool();
+  const PlotTool* t = pane_.holder_ != nullptr ? pane_.holder_ : hand();
   if (t == nullptr) return Cursor::Arrow;
   const std::optional<Vec2> at = placeAt(p, pane_.holder_ != nullptr);
   return at ? t->cursorAt(*at, landMap()) : Cursor::Arrow;
 }
 
 // ---- the tool in hand (VS.13) -----------------------------------------------------------------------------------------------
+
+PlotTool* TurnView::hand() const noexcept { return pane_.tool() != nullptr ? pane_.tool() : mode_ != TurnMode::Front ? pane_.highlight_ : nullptr; }
 
 PlotMap TurnView::landMap() const noexcept {
   PlotMap m;
@@ -1421,7 +1493,7 @@ std::optional<Land::Place> TurnView::touched(Vec2 p) const {
 
 bool TurnView::give(const PointerEvent& e) {
   const bool held = pane_.holder_ != nullptr || pane_.over_;
-  PlotTool* t = pane_.holder_ != nullptr ? pane_.holder_ : pane_.tool();
+  PlotTool* t = pane_.holder_ != nullptr ? pane_.holder_ : hand();
   if (t == nullptr) {
     if (held && e.type == PointerType::Up && e.button == pane_.held_) pane_.over_ = false;  // (cancelled, and then put away)
     return held;
@@ -1452,7 +1524,7 @@ bool TurnView::give(const PointerEvent& e) {
 }
 
 void TurnView::aim(Mods mods) {
-  if (!pointer_ || pane_.tool() == nullptr || pane_.holder_ != nullptr || dragged_.valid() || turning_) return;
+  if (!pointer_ || hand() == nullptr || pane_.holder_ != nullptr || dragged_.valid() || turning_) return;
   PointerEvent e;
   e.type = PointerType::Move;
   e.pos = *pointer_;
@@ -1460,7 +1532,7 @@ void TurnView::aim(Mods mods) {
   if (nodeAt(*pointer_) == nullptr) {
     (void)give(e);
   } else if (hand_) {
-    pane_.tool()->leave(), hand_.reset(), changed();
+    hand()->leave(), hand_.reset(), changed();
   }
 }
 
@@ -1578,7 +1650,7 @@ void TurnView::paintOutlines(PaintContext& ctx, float alpha) {
 
 // The tool in hand: its lines, the brush's ring; and a thin line from the pointer that holds it to where it is, when that is elsewhere.
 void TurnView::paintTool(PaintContext& ctx, float alpha) {
-  const PlotTool* t = pane_.holder_ != nullptr ? pane_.holder_ : pane_.tool();
+  const PlotTool* t = pane_.holder_ != nullptr ? pane_.holder_ : hand();
   grips_.clear();
   if (t == nullptr || alpha <= 0.0f || rows_.empty()) return;
   const PlotMap m = landMap();
