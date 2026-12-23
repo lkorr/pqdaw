@@ -4860,3 +4860,17 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Pictures from test signals: `build/check/tests/visualizer_stereo_*.png` (test case "visualizer stereo pictures"). Check on
   a real mix: whether wide sounds are bright enough, whether parts in the middle (kick, bass, vocal) can be told apart,
   whether 1/24 note at the marker is the right length. Not tried in the live app.
+
+## 2026-12-22 · VS.3 👁 The Visualizer: highlight a place and read who is in it; the stereo image is accurate, and set by you
+- Highlight: draw a loop around something in either picture, or Shift+drag a box. A card beside it lists the tracks in it,
+  loudest first, with their share and how many dB below the loudest each one is. Drag the highlight to move it; Esc or a
+  click takes it away. With a time highlighted in the spectrogram the stopped stereo image shows that stretch.
+- Fixed: a mono sound after a wide one was drawn wide for a third of a second and more, whatever the pause (the same for left
+  and right). Now a sound is where it is and as wide as it is from its first moment on. Quiet mono sounds beside a loud wide
+  one are no longer drawn half as wide. The Stereo Image device had the same fault and has the same fix. Widths printed before
+  this keep their old values until that part is played again.
+- "Response", at the bottom right of the stereo image (or a right click on it): attack, release, width smoothing, the range of
+  levels, contrast (loud brighter and quiet fainter at once), hold position. The card stays open while you work; drag it by
+  its free ground. Kept for you, not in the project. New start values: -82 to -18 dB, contrast 60 %.
+- Pictures: `visualizer_contrast_*.png` (test case "visualizer contrast pictures"). Check on a real mix: contrast and range;
+  whether reverbs and other wide noise move too nervously now (Width smoothing calms them). Not tried in the live app.
