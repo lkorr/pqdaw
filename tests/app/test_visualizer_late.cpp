@@ -137,8 +137,10 @@ struct Hits : Rig {
 
 // The song goes round its first eight beats while the window is drawn, 16 ms of sound a frame; its playhead is the engine's.
 struct Live : Hits {
-  static constexpr double kFrame = 768.0 / kBeat;  // beats
-  std::array<double, 16> power{};                  // what came out of the master, by half beats
+  static constexpr double kFrame = 768.0 / kBeat;                             // beats
+  std::vector<float> out = std::vector<float>(static_cast<size_t>(8 * kBeat));  // the last round, as it left the master
+  uint32_t drawn = 0;
+  bool taps = false;  // what the feeds read on their own thread matters
   void start() {
     if (jit) config = [](LinkConfig& c) { c.jit = true; };
     Hits::start();
@@ -153,6 +155,7 @@ struct Live : Hits {
     ctx.setAnalysisSource([this](DeviceId dv) { return link->deviceAnalysisTap(dv); }, kSr);
     ctx.setSignalTapSource([this](DeviceId dv, std::string_view path) { return link->metaSignalTap(dv, path, 0); });
     open();
+    REQUIRE(d->enableGpu().ok());
     w->brush().turnMs = 1e9;
     link->play(0);
     ctx.play();
@@ -160,26 +163,41 @@ struct Live : Hits {
   double beat() { return static_cast<double>(link->playhead().tick) / kPpq; }
   void frame() {
     for (int i = 0; i < 12; ++i) {
+      const auto at = static_cast<size_t>(std::llround(beat() * kBeat));
       run(1);
-      double sum = 0.0;
-      for (const float v : l) sum += static_cast<double>(v) * v;
-      power[static_cast<size_t>(std::clamp(static_cast<int>(2.0 * beat()), 0, 15))] += sum;
+      for (size_t f = 0; f < l.size(); ++f) out[(at + f) % out.size()] = l[f];
     }
     (void)svc->work();
     transport.setPlayheadTick(link->playhead().tick);
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));  // (the feeds read on a thread of their own)
+    if (taps) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     d->advance(0.016);
+    if (++drawn % 4 == 0) REQUIRE(d->render().ok());  // (the land is laid when it is drawn)
   }
   void frames(double beats) {
     for (int i = static_cast<int>(std::lround(beats / kFrame)); i > 0; --i) frame();
   }
   // One round: dB by half beats.
   std::array<double, 16> round() {
-    power.fill(0.0);
     frames(8.0);
-    std::array<double, 16> out;
-    for (size_t k = 0; k < out.size(); ++k) out[k] = 10.0 * std::log10(std::max(power[k] / (0.5 * kBeat) / (0.5 * kAmp * kAmp * 0.5), 1e-9));
-    return out;
+    std::array<double, 16> dbs{};
+    const size_t n = out.size() / dbs.size();
+    for (size_t k = 0; k < dbs.size(); ++k) {
+      double sum = 0.0;
+      for (size_t i = k * n; i < (k + 1) * n; ++i) sum += static_cast<double>(out[i]) * out[i];
+      dbs[k] = 10.0 * std::log10(std::max(sum / static_cast<double>(n) / (0.25 * kAmp * kAmp), 1e-9));  // (a hit is half of its half beat)
+    }
+    return dbs;
+  }
+  // How loud `hz` is in the k-th quarter beat of that round, dB.
+  double toneDb(double hz, size_t k) const {
+    const size_t n = out.size() / 32;
+    double re = 0.0, im = 0.0;
+    for (size_t i = 0; i < n; ++i) {
+      const double x = static_cast<double>(i) / static_cast<double>(n), hann = 0.5 - 0.5 * std::cos(6.283185307179586 * x);
+      const double turn = 6.283185307179586 * hz / kSr * static_cast<double>(i);
+      re += hann * out[k * n + i] * std::cos(turn), im += hann * out[k * n + i] * std::sin(turn);
+    }
+    return 10.0 * std::log10(std::max((re * re + im * im) / (static_cast<double>(n) * static_cast<double>(n)), 1e-20));
   }
   void press(const char* name) {
     ui::Widget* b = w->find(name);
@@ -214,15 +232,17 @@ struct Live : Hits {
       TurnView& t = w->turn();
       CAPTURE(t.window().t0 / kPpq);
       CAPTURE(t.window().t1 / kPpq);
-      from = t.onLand(4.04 * kPpq, hz);
-      const auto at = t.spotAt(from);
-      REQUIRE(at.has_value());
-      CHECK(at->tick / kPpq == doctest::Approx(4.04).epsilon(0.01));
-      CHECK(at->hz == doctest::Approx(hz).epsilon(0.03));
+      // Where nothing of the land stands before that hit: the ring lies there, and the words at the pointer are of there.
+      double seen = 0.0;
+      for (double b = 4.02; b < 4.2 && seen == 0.0; b += 0.01) {
+        from = t.onLand(b * kPpq, hz);
+        if (const auto at = t.spotAt(from); at && std::fabs(at->tick / kPpq - b) < 0.02 && std::fabs(std::log2(at->hz / hz)) < 0.03) seen = b;
+      }
+      REQUIRE(seen != 0.0);
       const auto place = t.ground().under(from);
       REQUIRE(place.has_value());
       const auto& box = t.window();
-      to = t.projector()(t.across().at(static_cast<double>(dsp::sourceRowOf(static_cast<float>(hz)))), place->H, static_cast<float>(2.0 * (4.22 * kPpq - box.t0) / (box.t1 - box.t0) - 1.0));
+      to = t.projector()(t.across().at(static_cast<double>(dsp::sourceRowOf(static_cast<float>(hz)))), place->H, static_cast<float>(2.0 * ((seen + 0.12) * kPpq - box.t0) / (box.t1 - box.t0) - 1.0));
     }
     d->move(from);
     d->down(from);
@@ -246,15 +266,15 @@ struct Live : Hits {
     CHECK(link->editsLanded());
     const std::array<double, 16> now = round();
     save(picture);
-    std::vector<double> out;
+    std::vector<double> quieter;
     for (size_t k = 0; k < now.size(); ++k)
-      if (was[k] > -10.0 && now[k] < was[k] - 3.0) out.push_back(0.5 * static_cast<double>(k));
+      if (was[k] > -10.0 && now[k] < was[k] - 3.0) quieter.push_back(0.5 * static_cast<double>(k));
     MESSAGE(picture << ": beat 3 " << now[6] - was[6] << " dB, beat 4 " << now[8] - was[8] << ", beat 5 " << now[10] - was[10]);
     for (size_t k = 0; k < now.size(); k += 2)
       if (k != 8) CHECK(std::fabs(now[k] - was[k]) < 0.1);
     link->stop();
     ctx.togglePlay();
-    return out;
+    return quieter;
   }
 };
 
@@ -437,38 +457,57 @@ TEST_CASE("VS.13: a dynamic stroke behind a Track Delay: its mark is on the hit 
 }
 
 TEST_CASE("VS.13: a stroke painted in 3D while the song goes round a loop is heard where the ring was") {
-  for (const auto& [delayMs, jit] : {std::pair{0.0f, false}, std::pair{500.0f, false}, std::pair{0.0f, true}}) {
-    CAPTURE(delayMs);
+  Live x;
+  const DeviceId eq = x.eq(x.a);
+  x.start();
+  CHECK(x.quieterAfterPaintingBeat4(eq, true, 14.0, "3d") == std::vector<double>{4.0});
+}
+TEST_CASE("VS.13: … behind a Track Delay too, and with the JIT's code" * doctest::test_suite("slow")) {
+  for (const bool jit : {false, true}) {
     CAPTURE(jit);
     Live x;
     x.jit = jit;
     const DeviceId eq = x.eq(x.a);
-    if (delayMs != 0.0f) x.dispatch(SetTrackDelay{x.a, delayMs});
+    if (!jit) x.dispatch(SetTrackDelay{x.a, 500.0f});
     x.start();
-    CHECK(x.quieterAfterPaintingBeat4(eq, true, 14.0, "3d" + std::string(delayMs != 0.0f ? "_late" : "") + (jit ? "_jit" : "")) == std::vector<double>{4.0});
+    CHECK(x.quieterAfterPaintingBeat4(eq, true, 14.0, jit ? "3d_jit" : "3d_late") == std::vector<double>{4.0});
   }
 }
 
-TEST_CASE("VS.13: the smallest window with both pictures, a tool in hand: what is painted there is heard there") {
-  for (const bool turned : {false, true}) {
-    CAPTURE(turned);
-    Live x;
-    x.wide = VisualizerWindow::kMinW, x.high = VisualizerWindow::kMinH, x.stereo = true;
-    const DeviceId eq = x.eq(x.a);
-    x.start();
-    CHECK(x.w->stereo().visible());
-    CHECK(x.w->print().visible());
-    x.frames(1.0);
-    x.save("small");
-    CHECK(x.quieterAfterPaintingBeat4(eq, turned, 5.0, turned ? "small_3d" : "small_flat") == std::vector<double>{4.0});
-    CHECK(x.w->print().rect().h >= static_cast<int32_t>(PrintPane::kMinH));
-  }
+TEST_CASE("VS.13: the smallest window, and the smallest one with both pictures, a tool in hand: what is painted there is heard there" * doctest::test_suite("slow")) {
+  for (const bool both : {false, true})
+    for (const bool turned : {false, true}) {
+      CAPTURE(both);
+      CAPTURE(turned);
+      Live x;
+      x.wide = VisualizerWindow::kMinW, x.high = VisualizerWindow::kMinH, x.stereo = true;
+      const DeviceId eq = x.eq(x.a);
+      x.start();
+      x.w->drawOn(x.a, eq);
+      x.w->tools().setMode(PlotMode::EqBrush);
+      x.d->advance(0.1);
+      CHECK_FALSE(x.w->stereo().visible());  // (there is no room for it)
+      while (both && !x.w->stereo().visible()) {
+        x.high += 1.0f;
+        REQUIRE(x.high < 420.0f);
+        x.w->setGeometry({0.0f, 0.0f, x.wide, x.high});
+        x.d->advance(0.05);
+      }
+      if (both && !turned) MESSAGE("both pictures and the brush's controls from " << x.high << " px of height at " << x.wide);
+      CHECK(x.quieterAfterPaintingBeat4(eq, turned, 5.0, std::string(both ? "both" : "small") + (turned ? "_3d" : "_flat")) == std::vector<double>{4.0});
+      CHECK(x.w->stereo().visible() == both);
+      CHECK(x.w->print().rect().h >= static_cast<int32_t>(PrintPane::kMinH));
+    }
 }
 
-TEST_CASE("VS.13: a dynamic line on the master, drawn while the song plays: its mark is filled on the beats it worked on, and on no other") {
+TEST_CASE("VS.13: a dynamic line on the master, drawn while the song plays: its mark is filled where it turned the sound down, and nowhere else" * doctest::test_suite("slow")) {
   Live x;
-  // Loud on beats 0, 1, 4 and 5; 20 dB below that on the others.
-  x.level = [](uint32_t c, int64_t t) { return c == kTone && t % 24000 < 6000 ? ((t / 24000) % 4 < 2 ? 1.0 : 0.1) : 0.0; };
+  // Loud on beats 0, 1, 4 and 5; 20 dB below that on the others. Beside it, 46 dB down, a tone that never stops: how loud that one is
+  // in what leaves the master says what the line does at every moment.
+  constexpr uint32_t kProbe = kTone + 1;
+  x.level = [](uint32_t c, int64_t t) { return c == kProbe ? 0.005 : c == kTone && t % 24000 < 6000 ? ((t / 24000) % 4 < 2 ? 1.0 : 0.1) : 0.0; };
+  (void)x.tone(kProbe, "Probe");
+  x.taps = true;
   const TrackId master = x.store.current()->master->id;
   const DeviceId eq = x.eq(master);
   x.start();
@@ -476,12 +515,13 @@ TEST_CASE("VS.13: a dynamic line on the master, drawn while the song plays: its 
   x.w->tools().setMode(PlotMode::EqLine);
   REQUIRE(x.w->target().track == master);
   PaintSettings s = x.w->tools().settings();
-  s.strength = 12.0, s.dynamic = true;
+  s.strength = 12.0, s.width = 2.0, s.dynamic = true;
   x.w->tools().setSettings(s);
   x.frames(8.0);
-  const std::array<double, 16> was = x.round();
+  (void)x.round();
+  std::array<double, 32> was{};
+  for (size_t k = 0; k < was.size(); ++k) was[k] = x.toneDb(kHz[kProbe], k);
   x.d->click(x.point(5.1));  // (its Threshold is from the sound under it)
-  REQUIRE(x.w->lines().eq().has_value());
   const PaintBand* const band = x.w->lines().selectedBand();
   REQUIRE(band != nullptr);
   CHECK(band->dynamic);
@@ -489,35 +529,40 @@ TEST_CASE("VS.13: a dynamic line on the master, drawn while the song plays: its 
   x.link->flush();
   x.frames(8.0);
   CHECK(x.link->editsLanded());
-  const std::array<double, 16> now = x.round();
+  (void)x.round();
+  std::array<double, 32> turned{};
+  for (size_t k = 0; k < turned.size(); ++k) turned[k] = x.toneDb(kHz[kProbe], k) - was[k];
   x.frames(1.0);
   x.save("master_line_flat");
   EqMarks& marks = const_cast<PrintPicture&>(x.w->print().picture()).marking();
   REQUIRE(marks.size() == 1);
-  // The picture's own columns, over a grey ground: how much stronger than the hollow mark.
+  // What is laid over the picture, over a grey ground: how blue it is.
   const auto row = static_cast<uint32_t>(dsp::sourceRowOf(static_cast<float>(kHz[kTone])));
-  const auto tint = [&](double beat) {
+  const auto blue = [&](double beat) {
     std::vector<uint32_t> texels(dsp::SourceColumn::kRows, 0xFF303030u);
     const double from = std::floor(beat * kPpq / dsp::PrintStore::kColumnTicks) * dsp::PrintStore::kColumnTicks;
     (void)marks.over(from, from + dsp::PrintStore::kColumnTicks, texels.data());
-    return static_cast<int>((texels[row] >> 16) & 255) - 0x30 + (static_cast<int>(texels[row] & 255) - 0x30) * -1;
+    return static_cast<int>((texels[row] >> 16) & 255) - static_cast<int>(texels[row] & 255);
   };
-  std::string seen;
-  for (int k = 0; k < 32; ++k) seen += " " + std::to_string(tint(0.25 * k + 0.1));
-  MESSAGE("the tint by quarter beats:" << seen);
-  const int hollow = tint(2.6);
-  for (int k = 0; k < 8; ++k) {
-    CAPTURE(k);
-    const bool loud = k % 4 < 2;
-    const double gain = now[static_cast<size_t>(2 * k)] - was[static_cast<size_t>(2 * k)];
-    MESSAGE("beat " << k << ": " << gain << " dB heard, tint " << tint(k + 0.12) << ", between the hits " << tint(k + 0.7));
-    CHECK((gain < -0.5) == loud);
-    CHECK((std::abs(tint(k + 0.12)) > std::abs(hollow) + 5) == loud);
-    CHECK(tint(k + 0.7) == hollow);
-    CHECK((marks.did((k + 0.1) * kPpq, (k + 0.16) * kPpq) != 0) == loud);
+  const int hollow = blue(3.9);
+  CHECK(hollow > 0);
+  int filled = 0;
+  for (size_t k = 0; k < turned.size(); ++k) {
+    const double middle = 0.25 * static_cast<double>(k) + 0.125;
+    std::array<BandMove, 8> moves;
+    const size_t n = x.w->bands().heard(BandMotion::kMaster, middle * kPpq, moves);
+    MESSAGE("beat " << middle << ": the probe " << turned[k] << " dB, the band is said to do " << (n == 0 ? 0.0f : moves[0].db) << " dB, the mark " << blue(middle) << " (hollow " << hollow << ")");
+    CAPTURE(middle);
+    if (turned[k] < -0.5) {
+      CHECK(blue(middle) > hollow + 3);
+      ++filled;
+    }
+    if (turned[k] > -0.05) CHECK(blue(middle) == hollow);
   }
+  CHECK(filled >= 4);
+  CHECK(filled <= 20);
   x.press("turned");
-  x.frames(8.0);
+  x.frames(5.5);
   x.save("master_line_3d");
   x.link->stop();
 }
