@@ -156,6 +156,59 @@ TEST_CASE("als: the set read plain and gzip'd alike — tracks, mixer, clips, no
   CHECK_FALSE(parseAls(cut).ok());  // a damaged stream
 }
 
+// AQ.21 (audit document-10): a jump in Live is two events at one time; the earlier one was dropped, and the flat stretch before
+// the next change became a ramp: 32 beats lasted 14.8 s instead of 13.7, and everything after them was late.
+TEST_CASE("als (AQ.21): tempo jumps stay jumps, ramps ramps; an unwarped clip lasts what it does at the tempo where it lies") {
+  using Env = std::vector<AlsPoint>;
+  Fixture f;
+  const fs::path dir = fs::temp_directory_path() / "pq_doc_als_tempo";
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+  for (const char* sample : {"tone.wav", "gone.wav"})  // (the unwarped clip's is the second)
+    writeWav(dir / "Samples" / "Imported" / sample, 48000, 48000);
+  auto set = parseAls(readBytes(fixture()));
+  REQUIRE(set.ok());
+  ops::AlsImportOptions opt;
+  opt.replaceProject = true;
+  opt.alsDir = pq::utf8Of(dir);
+  opt.probe = probeWav;
+  auto import = [&](Env env) {
+    set->tempoEnv = std::move(env);
+    ops::AlsImportReport rep;
+    auto e = ops::importAls(f.doc(), f.store.ids(), *set, opt, &rep);
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? "" : e.error().message));
+    commit(f.store, e);
+    return f.doc().timeline->tempo;
+  };
+  const auto jumps = import({{8, 128}, {8, 140}, {48, 140}, {48, 120}});
+  REQUIRE(jumps.size() == 3);
+  CHECK(jumps[0].bpm == 128.0);
+  CHECK(jumps[1].tick == 8 * kQ);
+  CHECK(jumps[1].bpm == 140.0);
+  CHECK(jumps[2].tick == 48 * kQ);
+  CHECK(jumps[2].bpm == 120.0);
+  for (const pq::TempoPoint& t : jumps) CHECK(t.curve == pq::TempoCurve::Step);
+  const pq::TempoMap& map = f.doc().timeline->tempoMap;
+  CHECK(map.ticksToSeconds(48 * kQ) - map.ticksToSeconds(8 * kQ) == doctest::Approx(40.0 * 60.0 / 140.0));
+  // The unwarped clip, beats 12 to 16, after the first jump: four beats at 140, not at the set's manual 128.
+  const Track* tone = named(f.doc(), "Tone Track");
+  REQUIRE(tone != nullptr);
+  REQUIRE(tone->clips.size() == 2);
+  const AudioClip& free = *tone->clips[1].audio;
+  REQUIRE(free.warp == AudioWarp::Off);
+  CHECK(free.start == 12 * kQ);
+  CHECK(free.seconds == doctest::Approx(4.0 * 60.0 / 140.0));
+  // A ramp that ends in a jump: up to 140 over 16 beats, then 100.
+  const auto ramp = import({{0, 120}, {16, 140}, {16, 100}});
+  REQUIRE(ramp.size() == 3);
+  CHECK(ramp[0].bpm == 120.0);
+  CHECK(ramp[0].curve == pq::TempoCurve::Linear);
+  CHECK(ramp[1].tick == 16 * kQ - 1);
+  CHECK(ramp[1].bpm == 140.0);
+  CHECK(ramp[2].tick == 16 * kQ);
+  CHECK(ramp[2].bpm == 100.0);
+}
+
 TEST_CASE("als: imported as the project (one undo step) — groups nest, mixer and sends, MIDI clips with Live's note "
           "properties, an audio clip with its warp, tempo / signatures / locators / loop, the report") {
   Fixture f;
