@@ -3910,18 +3910,10 @@ private:
     for (const uint32_t e : entries)
       for (uint32_t off = 0; off < s_.state.entries[e].size; off += 32)
         before.push_back(B_.CreateAlignedLoad(v8i, B_.CreateConstInBoundsGEP1_64(i8, statePtr(e), off), llvm::Align(32)));
-    Map m0;
-    first(m0);
-    Value* diff = llvm::Constant::getNullValue(v8i);
-    size_t q = 0;
-    for (const uint32_t e : entries)
-      for (uint32_t off = 0; off < s_.state.entries[e].size; off += 32) {
-        Value* y = B_.CreateAlignedLoad(v8i, B_.CreateConstInBoundsGEP1_64(i8, statePtr(e), off), llvm::Align(32));
-        diff = B_.CreateOr(diff, B_.CreateXor(before[q++], y));
-      }
-    Value* stateSame = B_.CreateICmpEQ(B_.CreateOrReduce(diff), c32(0));
     // The block inputs: every buffer or engine block an op reads before an op of the loop wrote it in the frame (in
-    // op order: an op that writes its own input in place still reads the block's frame).
+    // op order: an op that writes its own input in place still reads the block's frame). AQ.21 (audit jit-4): their first
+    // frame is loaded before the ops run it: one that writes in place stores its output there, and the scan compared
+    // the later inputs with that.
     std::vector<uint32_t> written;
     std::vector<g::Operand> inputs;
     each([&](uint32_t i) {
@@ -3933,6 +3925,18 @@ private:
       for (const g::Operand& o : s_.outputsOf(s_.ops[i]))
         if (o.kind == g::Operand::Kind::Buffer) written.push_back(o.index);
     });
+    std::vector<Value*> at0;
+    for (const g::Operand& o : inputs) at0.push_back(B_.CreateBitCast(voiceLoad(o, t0, B_), v8i));
+    Map m0;
+    first(m0);
+    Value* diff = llvm::Constant::getNullValue(v8i);
+    size_t q = 0;
+    for (const uint32_t e : entries)
+      for (uint32_t off = 0; off < s_.state.entries[e].size; off += 32) {
+        Value* y = B_.CreateAlignedLoad(v8i, B_.CreateConstInBoundsGEP1_64(i8, statePtr(e), off), llvm::Align(32));
+        diff = B_.CreateOr(diff, B_.CreateXor(before[q++], y));
+      }
+    Value* stateSame = B_.CreateICmpEQ(B_.CreateOrReduce(diff), c32(0));
     llvm::BasicBlock* scan = llvm::BasicBlock::Create(C_, "steady_scan", F_);
     llvm::BasicBlock* fill = llvm::BasicBlock::Create(C_, "steady_fill", F_);
     llvm::BasicBlock* moving = llvm::BasicBlock::Create(C_, "steady_moving", F_);
@@ -3943,8 +3947,6 @@ private:
     if (inputs.empty()) {
       B_.CreateBr(fill);
     } else {
-      std::vector<Value*> at0;
-      for (const g::Operand& o : inputs) at0.push_back(B_.CreateBitCast(voiceLoad(o, t0, B_), v8i));
       llvm::BasicBlock* pre = B_.GetInsertBlock();
       llvm::BasicBlock* head = llvm::BasicBlock::Create(C_, "steady_scan_head", F_);
       llvm::BasicBlock* body = llvm::BasicBlock::Create(C_, "steady_scan_body", F_);
