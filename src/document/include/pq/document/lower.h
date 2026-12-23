@@ -184,7 +184,8 @@
 //   LoweredProject::delayedSends lists them for the UI. Sends are added main tracks first, then returns, each in
 //   track order: the send that closes a loop is the one delayed.
 //   Deactivated tracks (Track::active = false, structural, Q15) and their members are left out of the graph.
-//   Mute / solo: computeAudibility with mute ignored (audibility.h) → the `gate` (output) and `sendGate` params; the
+//   Mute / solo: computeAudibility with mute ignored (audibility.h) → the `gate` (output) and `sendGate` params (FZ.6:
+//   also the gate of the track's Send nodes, in the return's sum: a solo closes them, a mute does not); the
 //   mute is its own param `mute` (0 / 1; ≥ 0.5 = muted), so a mute lane plays (M3 review M3).
 //   Tuning signal (T2.6-fix1, SPEC §3.3; QUESTIONS Q100, Q105): a MIDI track gets one tuning node per main tuning
 //                 with a linear form its clips follow (trackTuningSignals: the track-level tuning, then clip
@@ -202,7 +203,8 @@
 // One LoweredParam per (track, patch param) with a stable string key (a device param "dev<device id>:<name>", T4.1;
 // a wire's amount "wire<wire id>:amount" (patch name w<wire id>, on the target's track), T4.7;
 // "<track id>:volume", ":pan", ":gate",
-// ":sendGate", ":mute", T6.1 ":monitor" (an audio track with an input); a send "<sender id>:send:<return id>", a param `send<sender id>` of the RETURN's patch; a
+// ":sendGate", ":mute", "<return id>:sendGate<Send node id>" (FZ.6: a Send node's solo gate, a param of the RETURN's
+// patch), T6.1 ":monitor" (an audio track with an input); a send "<sender id>:send:<return id>", a param `send<sender id>` of the RETURN's patch; a
 // tuning node's params "tuning:<tuning id>:reference", ":equave", ":generator", ":period", ":stretch" (patch names
 // tref<i>, tper<i>, tgen<i>, tst<i> for node i), one entry per track that follows the tuning, all with the same key)
 // that the app maps to a project param slot that never moves, and the current value; `ref` is the document ParamRef

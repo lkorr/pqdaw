@@ -644,6 +644,27 @@ TEST_CASE("bus nodes (BR17.K): a Send node adds into a return's bus as a 0 dB se
     CHECK(peak > 0.01f);
     CHECK(peak < 4.0f);
   }
+  // 4. FZ.6: a solo elsewhere closes a's Send node with its sends (b's stays); a's own solo, a solo of the return alone and
+  //    a mute of a leave it open.
+  {
+    enum class What { SoloB, SoloA, SoloReturn, MuteA };
+    for (const What what : {What::SoloB, What::SoloA, What::SoloReturn, What::MuteA}) {
+      CAPTURE(static_cast<int>(what));
+      Proj p;
+      const TrackId r = p.add(TrackKind::Return, "bus A");
+      const TrackId a = p.tone(0), b = p.tone(7);
+      p.cmd(SetTrackVolume{a, -70.0f});
+      p.cmd(SetTrackVolume{b, -70.0f});
+      (void)busNode(p, a, true, r);
+      (void)busNode(p, b, true, r);
+      if (what == What::MuteA) p.cmd(SetTrackMute{a, true});
+      else p.cmd(SetTrackSolo{what == What::SoloB ? b : what == What::SoloA ? a : r, true});
+      const Channels x = render(p.done(), 3.0);
+      const double ga = what == What::SoloB ? 0.0 : 1.0, gb = what == What::SoloA ? 0.0 : 1.0;
+      checkGain(x, 0, {ga, ga});
+      checkGain(x, 7, {gb, gb});
+    }
+  }
   // A Send node naming no return: a pass-through, nothing more.
   {
     Proj p;
