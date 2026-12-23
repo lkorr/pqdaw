@@ -71,8 +71,8 @@ struct Turned : Stage {
     const double most = std::max(std::fabs(yaw), std::fabs(pitch));
     if (most == 0.0) return;
     const double px = static_cast<double>(d.tree().scale()) * (most / static_cast<double>(TurnView::kTurn) + static_cast<double>(TurnView::kSlop)) / most;
-    const Vec2 from = middle();
-    d.drag(from, {from.x + static_cast<float>(yaw * px), from.y + static_cast<float>(pitch * px)}, moves, mod::kNone, PointerButton::Right);
+    const Vec2 at = middle();
+    d.drag(at, {at.x + static_cast<float>(yaw * px), at.y + static_cast<float>(pitch * px)}, moves, mod::kNone, PointerButton::Right);
   }
   void turnTo(const cam3d::Pose& p) { turnBy(static_cast<double>(p.yaw - turn().pose().yaw), static_cast<double>(p.pitch - turn().pose().pitch)); }
   cam3d::Pose home() const { return turn().home(); }  // where 3D opens
