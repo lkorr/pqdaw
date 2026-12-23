@@ -539,6 +539,9 @@ public:
   // and its pins reach no further than kSmallPinReach of its size (its body is not all pins).
   static constexpr float kMinHitPx = 8.0f;
   static constexpr float kSmallPinReach = 0.3f;
+  // BR23.A: the background inside `node` (an opened group under its title strip, a circuit area where it is edited): a
+  // press there draws a selection box; the title strip (the module around the area) is what moves it.
+  bool interiorAt(uint32_t node, ui::Vec2 device) const;
 
   void arrange(ui::LayoutPass& pass) override;  // TL.1: the ruler over the top strip
 
@@ -595,6 +598,7 @@ private:
   // beginCableRoute … endCableRoute; on release ProjectPatchView::routeCables stores what it returns, one undo step).
   CableSegment routeSeg_;
   bool routePress(const ui::PointerEvent& e);
+  bool capsuleTitleAt(const project_patch::Node& n, ui::Vec2 device) const;  // on an opened group's title strip
   bool cablesUnder(uint32_t node, ui::Vec2 device) const;  // MX.18: a press there is the cables' (canvas.cpp)
   ui::Vec2 press_{0, 0}, last_{0, 0};
   PinHit from_{};

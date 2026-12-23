@@ -244,6 +244,7 @@ bool TrackHeader::onResizeEdge(Vec2 pos) const noexcept {
 }
 
 Cursor TrackHeader::cursorAt(Vec2 pos) const {
+  if (view_.editor().draggingTracks()) return Cursor::Move;
   if (resizing_ || onResizeEdge(pos)) return Cursor::ResizeNS;
   return Control::cursorAt(pos);
 }
@@ -284,12 +285,30 @@ bool TrackHeader::onPointer(const PointerEvent& e) {
     view_.toggleFold(id_);
     return true;
   }
-  // A click selects the track (Shift adds, Ctrl toggles): `0` then toggles its activator (T3.9, Q15).
+  // A click selects the track (Shift adds, Ctrl toggles): `0` then toggles its activator (T3.9, Q15). BR23.A: a drag
+  // moves it (Editor::pressTrack).
   if (e.type == PointerType::Down && e.button == PointerButton::Left) {
-    view_.selectTrack(id_, e.mods);
+    view_.editor().pressTrack(id_, e);
+    return true;
+  }
+  if (view_.editor().trackPressed() && e.type == PointerType::Move) {
+    dragPos_ = e.pos;
+    view_.editor().dragTracks(e.pos);
+    if (view_.editor().draggingTracks() && view_.scrollTracksForDrag(e.pos, 0.0)) requestFrame();
+    return true;
+  }
+  if (view_.editor().trackPressed() && e.type == PointerType::Up && e.button == PointerButton::Left) {
+    dragScrolled_ = 0.0;
+    view_.editor().releaseTracks();
     return true;
   }
   return e.type == PointerType::Up && (e.button == PointerButton::Left || e.button == PointerButton::Right);
+}
+
+void TrackHeader::onCaptureLost() {
+  resizing_ = false;
+  dragScrolled_ = 0.0;
+  view_.editor().cancelTrackDrag();
 }
 
 // --- rename (Ctrl+R) ------------------------------------------------------------------------------------------------------
@@ -327,7 +346,20 @@ void TrackHeader::endRename(bool commit) {
   }
 }
 
-void TrackHeader::onFrame(double) {
+void TrackHeader::onFrame(double now) {
+  // BR23.A: a track held near the edge of the tracks scrolls them.
+  if (view_.editor().draggingTracks() && tree() != nullptr && tree()->captured() == this) {
+    const double dt = dragScrolled_ > 0.0 ? std::clamp(now - dragScrolled_, 0.0, 0.1) : 1.0 / 60.0;
+    if (view_.scrollTracksForDrag(dragPos_, 0.0)) {
+      dragScrolled_ = now;
+      (void)view_.scrollTracksForDrag(dragPos_, dt);
+      tree()->layoutNow();
+      view_.editor().dragTracks(dragPos_);
+      requestFrame();
+    } else {
+      dragScrolled_ = 0.0;
+    }
+  }
   if (rename_ && renameDone_) {
     (void)removeChild(*rename_);
     rename_ = nullptr;

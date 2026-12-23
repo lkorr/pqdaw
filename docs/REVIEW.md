@@ -4887,5 +4887,53 @@ stripes), and the Display tab golden with the new rows. Not checked live.
   its free ground. Kept for you, not in the project. New start values: -82 to -18 dB, contrast 60 %.
 - Pictures: `visualizer_contrast_*.png` (test case "visualizer contrast pictures"). Check on a real mix: contrast and range;
   whether reverbs and other wide noise move too nervously now (Width smoothing calms them). Not tried in the live app.
-- Changed: while pqdaw is minimised the Visualizer does nothing, as every display since AQ.9, so what plays meanwhile is not
-  printed (hatched, or the old print). It goes on as soon as the window is back.
+- While pqdaw is minimised the Visualizer goes on printing what plays, but draws nothing.
+- The Stereo Spectrogram device's ribbon had the same fault (a width of 0.8 and a wrong side for a second) and has the same fix.
+
+## 2026-12-22 · VS.4 👁 Draw EQ lines into the Visualizer
+- "EQ Line" in the new row under the track names: click into the spectrogram and a cut (or Boost) runs over the whole song at
+  that frequency. Drag a line to move it, wheel over it for its width, right click or Delete takes it away, Strength and Width
+  in the row change the selected one. The picture shows it at once, without playing.
+- It is an ordinary EQ at the end of the chain of what is shown: everything = the master, a split group = that group, one soloed
+  track = that track. An EQ that is there already is used; the box in the row says which one, and offers the others and a new one.
+  The EQ buttons in the highlight's card show that track alone with the tool in hand.
+- "≈" in the box: something after the EQ reacts to level (a compressor, a limiter), so the picture is an estimate until played.
+- With several tracks shown that have no chain of their own together, the tool is off and says why.
+- Check: whether the lines are easy to hit and to read over a dense mix, and whether New EQ on the master is what you expect when
+  everything is shown. Heard about 50 ms after the click, a dragged line at once. Not tried in the live app.
+
+## 2026-12-22 · BR23.A / GR.15 👁 Six tickets and the groove window's automation switch
+- Ctrl+E cuts a clip at the place you clicked, also in groove mode and automation mode (17-08-03).
+- Circuit: a drag on the empty background inside any open group draws a selection box over that group's blocks; the header
+  moves the group (17-17-46).
+- The tuning menu starts on 12edo, on the line between 5L 7s and 7L 5s; the project's tuning is not touched (17-19-12).
+- A click on a MIDI clip opens the editor around the clicked place, at most four bars of a longer clip (17-23-18). Check
+  whether four bars is the right zoom (`kFocusSpan`).
+- Drag a track by its header, out of a group or into one (18-03-31). A line shows the place, the group it goes into is
+  framed. Under a group's last track: the upper part of the lower half stays in the group, the lower part is outside.
+- Alt+click and Alt+drag in a plugin's editor are the plugin's (19-53-01). Not tried with a real plugin.
+- Groove window: Move Automation is off until you turn it on, also in songs saved before today.
+- None of it was tried in the live app.
+
+## 2026-12-22 · ZW.1, ZW.2 👁 Sample window: the clip panel, magnified under the clip
+- Turn it on: Preferences > Display > Windows > Sample Editor: Zoom (Docked is the default and changes nothing).
+- Click an audio clip: its panel opens in a window under it, joined to the clip's corners; × closes it, the next press on a
+  clip opens it again. It never covers what is highlighted: below, else above, else beside; no room: the panel is docked
+  for that selection. It hides while you drag a clip.
+- Drag over a part of a clip: the window shows that part, the rest is dimmed; edits are the whole clip's.
+- Several clips: no waveform. A knob moves each clip from its own value; dragged to its end, typed or reset, all get the
+  same one. Different values show as a range. One undo step per change.
+- Pictures: tests/views/golden/sample-window.png, -part, -several. Not tried in the live app.
+- Check: does the place feel the same from click to click; are the tinted faces too much over neighbouring clips; is the
+  window too large on your screen (it keeps the size you give it).
+
+## 2026-12-23 · VS.5 👁 Paint the EQ into the Visualizer
+- "EQ Brush" beside "EQ Line": paint into the spectrogram and the sound there gets quieter (or louder, Boost), only where and
+  when you painted. The wheel makes the brush larger, Alt+drag larger and softer; going over a place twice does nothing more.
+- Ctrl+click selects a stroke, Ctrl+drag moves it (Shift: along one axis), Strength and Cut | Boost change it, Delete or a
+  right click removes it. One undo step per stroke, Esc drops the one under your hand.
+- The picture follows while you paint; the sound follows when you let go. A long scribble takes a moment: its tint breathes until
+  it is heard. Whatever you do next (save, export, quit, any command) waits for it, so nothing painted is lost.
+- It is automation of bands of the ordinary EQ of what is shown (the same one the lines use), up to 32 bands at one moment.
+- Check: whether strokes are where you painted them on a real mix, whether the lines along finished strokes say enough, and the
+  brush's first strength (30 %). Fast scribbles can sound uneven at single spots. Not tried in the live app.

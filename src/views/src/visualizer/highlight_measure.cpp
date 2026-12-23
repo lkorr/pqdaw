@@ -18,11 +18,75 @@ bool HighlightMeasure::setSources(std::vector<Source> sources, bool others) {
   if (!others) return true;
   kept_.clear();
   covered_.clear();
+  gains_.clear();
   forget();
   return true;
 }
 
-const float* HighlightMeasure::rowWeights(const Source&, StereoPane::Columns) const noexcept { return nullptr; }
+bool HighlightMeasure::setGains(std::span<const PrintPicture::Source> sources, RowGainPtr all) {
+  std::vector<Gain> next;
+  if (sources.size() == sources_.size())
+    for (const PrintPicture::Source& s : sources) next.push_back({s.now, s.then});
+  if (std::none_of(next.begin(), next.end(), [](const Gain& g) { return g.any(); })) next.clear();
+  if (next == gains_ && all == all_) return false;
+  gains_ = std::move(next);
+  all_ = std::move(all);
+  return true;
+}
+
+const float* HighlightMeasure::rowWeights(size_t i, uint32_t revision, StereoPane::Columns time) {
+  const RowGain *now = nullptr, *then = nullptr;
+  if (i < gains_.size() && gainThen(gains_[i].then.get(), revision, then)) now = gains_[i].now.get();
+  if (now == then && all_ == nullptr) return nullptr;
+  if (weights_.size() == 0) weights_ = AlignedBuffer<float>(2 * size_t{kRows});
+  const double t0 = static_cast<double>(time.c0) * kColumn, t1 = static_cast<double>(time.c1) * kColumn;
+  float *out = weights_.data(), *moved = out + kRows;
+  (void)ratio_.over(now, then, t0, t1, out);
+  if (all_ != nullptr) {
+    const float* by = all_->still();
+    if (by == nullptr) (void)all_->over(t0, t1, moved), by = moved;
+    for (uint32_t r = 0; r < kRows; ++r) out[r] *= by[r];
+  }
+  return out;
+}
+
+double HighlightMeasure::energy(const PrintStore::View& view, size_t i) {
+  const uint32_t source = sources_[i].source;
+  if (!weighed(i)) return view.energy(source, regions_);
+  static const Gain kNone;
+  const Gain& g = i < gains_.size() ? gains_[i] : kNone;
+  const bool moves = (all_ != nullptr && all_->still() == nullptr) || (g.now != nullptr && g.now->still() == nullptr) ||
+                     (g.then != nullptr && std::any_of(g.then->begin(), g.then->end(), [](const PrintedGain& x) { return x.gain != nullptr && x.gain->still() == nullptr; }));
+  const int64_t most = moves ? std::max<int64_t>(1, (span_.c1 - span_.c0 + kPieces - 1) / kPieces) : span_.c1 - span_.c0;
+  const auto same = [&](uint32_t a, uint32_t b) {  // heard through the same EQ
+    if (a == b || g.then == nullptr) return true;
+    const RowGain *x = nullptr, *y = nullptr;
+    const bool ka = gainThen(g.then.get(), a, x), kb = gainThen(g.then.get(), b, y);
+    return x == y && ka == kb;
+  };
+  double sum = 0.0;
+  for (int64_t c = span_.c0; c < span_.c1;) {
+    uint32_t revision = 0;  // (columns that were never printed hold nothing: they belong to any stretch)
+    int64_t end = c;
+    for (const int64_t stop = std::min(span_.c1, c + most); end < stop; ++end) {
+      const uint32_t r = view.revision(source, end);
+      if (r == 0) continue;
+      if (revision == 0) revision = r;
+      else if (!same(revision, r)) break;
+    }
+    if (revision != 0) {
+      const auto a = static_cast<Ticks>(c) * PrintStore::kColumnTicks, b = static_cast<Ticks>(end) * PrintStore::kColumnTicks;
+      piece_.clear();
+      for (PrintStore::Region x : regions_) {
+        x.from = std::max(x.from, a), x.to = std::min(x.to, b);
+        if (x.to > x.from) piece_.push_back(x);
+      }
+      if (!piece_.empty()) sum += view.energy(source, piece_, rowWeights(i, revision, {c, end}));
+    }
+    c = end;
+  }
+  return sum;
+}
 
 // ---- the song ------------------------------------------------------------------------------------------------------------
 
@@ -43,7 +107,7 @@ bool HighlightMeasure::step() {
   for (; next_ < sources_.size() && left > 0; ++next_, left -= span_.c1 - span_.c0 + kColumnsASource) {
     SourceShare s;
     s.source = static_cast<uint32_t>(next_);
-    s.power = view.energy(sources_[next_].source, regions_, rowWeights(sources_[next_], span_)) / ticks_;
+    s.power = energy(view, next_) / ticks_;
     coverage(view, sources_[next_].source, sources_[next_].revision, span_.c0, span_.c1, s);
     building_.rows.push_back(s);
   }
@@ -69,7 +133,10 @@ void HighlightMeasure::readSound(StereoPane& pane, double now) {
   parts_.clear();
   covered_.clear();
   if (!pane.playing()) {
-    parts_.push_back({pane.shownTime(), 0});
+    const StereoPane::Columns all = pane.shownTime();
+    // (In pieces where an EQ weighs them: what was heard through another one gets another weight.)
+    const int64_t slice = gains_.empty() && (all_ == nullptr || all_->still() != nullptr) ? std::max<int64_t>(1, all.c1 - all.c0) : std::max(kSlice, (all.c1 - all.c0 + kMostSlices - 1) / kMostSlices);
+    for (int64_t c = all.c0; c < all.c1; c += slice) parts_.push_back({{c, std::min(all.c1, c + slice)}, 0});
   } else {
     // What was played, joined where it ran on.
     struct Run {
@@ -98,16 +165,19 @@ void HighlightMeasure::readSound(StereoPane& pane, double now) {
   for (size_t i = 0; i < sources_.size(); ++i) {
     next.clear();
     for (const Part& p : parts_) {
-      uint32_t newest = 0, count = 0;
+      uint32_t newest = 0, count = 0, revision = 0;
       view.blocks(sources_[i].source, p.time.c0, p.time.c1, 0, [&](const PrintStore::Block& b) {
         const int64_t span = PrintStore::span(b.level);
         for (int64_t k = std::max<int64_t>(0, (p.time.c0 - b.column) / span); k < b.columns && b.column + k * span < p.time.c1; ++k)
-          if (const uint32_t s = b.stamps[k].load(std::memory_order_acquire); s > p.since) newest = std::max(newest, s), ++count;
+          if (const uint32_t s = b.stamps[k].load(std::memory_order_acquire); s > p.since) {
+            newest = std::max(newest, s), ++count;
+            revision = std::max(revision, b.revisions[k].load(std::memory_order_relaxed));
+          }
       });
       const auto it = std::find_if(kept_[i].begin(), kept_[i].end(), [&](const std::unique_ptr<Kept>& k) { return k != nullptr && k->part.time == p.time; });
       std::unique_ptr<Kept> k;
       if (it != kept_[i].end()) k = std::move(*it);
-      const float* weight = rowWeights(sources_[i], p.time);
+      const float* weight = rowWeights(i, revision, p.time);
       const bool same = k != nullptr && k->newest == newest && k->count == count && !k->weighted && weight == nullptr;
       if (k == nullptr && !spare_.empty()) k = std::move(spare_.back()), spare_.pop_back();
       if (k == nullptr) k = std::make_unique<Kept>();
@@ -122,10 +192,10 @@ void HighlightMeasure::readSound(StereoPane& pane, double now) {
       if (k != nullptr) spare_.push_back(std::move(k));
     std::swap(kept_[i], next);
   }
-  if (!pane.playing())
+  if (!pane.playing() && !parts_.empty())
     for (const Source& s : sources_) {
       covered_.emplace_back();
-      coverage(view, s.source, s.revision, parts_[0].time.c0, parts_[0].time.c1, covered_.back());
+      coverage(view, s.source, s.revision, parts_.front().time.c0, parts_.back().time.c1, covered_.back());
     }
 }
 

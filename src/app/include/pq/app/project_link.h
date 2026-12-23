@@ -564,6 +564,8 @@ public:
   // plays as it was) and while no audio runs that could take what waits; an image that waits for a sleeping engine wakes it.
   bool editsLanded();
   void setSourceWatch(SourceWatch* watch);  // UI thread; null: none. Not owned
+  // VS.4b, UI thread: the automation that does not play, overridden by hand; sorted. None without a ViewContext.
+  std::span<const doc::ParamRef> overriddenAutomation() const noexcept;
 
   // T5.12: one audio clip rendered as it plays alone — gain, fades, transpose, reverse, warp, the edge declicks; no
   // crossfade with a neighbour, no track devices, no mixer — through its own clip player (the engine's code, offline:

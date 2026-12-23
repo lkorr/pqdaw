@@ -74,7 +74,7 @@ struct GrooveGroup {
     std::vector<doc::TrackId> tracks;  // the selected tracks that play them (their own groove may not be made yet)
   };
   doc::GrooveLayers layers;
-  bool warpsAutomation = true;
+  bool warpsAutomation = false;
   bool straight = false;  // nothing is applied there: the default pattern, stored by the first edit
   bool varies = false;    // an over-time curve moves it
   std::vector<Piece> pieces;  // by start; never empty

@@ -112,4 +112,8 @@ bool ProjectLink::editsLanded() {  // UI thread
 
 void ProjectLink::setSourceWatch(SourceWatch* watch) { sourceWatch_ = watch; }
 
+std::span<const doc::ParamRef> ProjectLink::overriddenAutomation() const noexcept {
+  return ctx_ != nullptr ? ctx_->automationOverrides() : std::span<const doc::ParamRef>();
+}
+
 }  // namespace pq::app

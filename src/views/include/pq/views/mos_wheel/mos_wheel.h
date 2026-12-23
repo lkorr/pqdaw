@@ -121,6 +121,17 @@ private:
   bool gesture_ = false;  // this edit's store gesture is open
 };
 
+// The MOS selection a MOS tuning shows (the region of its notes per period containing its generator, the stored hint
+// first; `moreLarge`: one with more large steps than small, where the generator is at the boundary of two), as the
+// wheel's chart picks it; nullopt when no region of `c`'s set holds it.
+std::optional<MosSelection> mosSelectionOf(const MosCircle& c, const tuning::MosParams& m, bool moreLarge = false);
+// An n-EDO of the octave as its n equal steps on the circle: the n-note MOS at the equalized end of its region, the
+// generator the step nearest the EDO's fifth that is coprime with n (12: 7\12, 7L 5s at L = s: of the two regions meeting
+// there, the one with more large steps, the chromatic scale over the diatonic). nullopt: no such MOS in
+// `c`'s regions (n < 2, n past the circle's sizes, another equave). Shown only: the tuning stays the EDO until a control
+// of the wheel is moved.
+std::optional<MosSelection> edoSelection(const MosCircle& c, const tuning::Edo& e);
+
 // BR.tuning-outside: what the wheel's controls do, shared by the popover and the tuning block's wheel (project patch).
 // Zooms `chart` to its selected region (± 1.5 region widths; no-op without one).
 void focusChartSelection(MosChart& chart);

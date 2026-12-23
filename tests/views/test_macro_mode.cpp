@@ -28,6 +28,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "../support/late_edits.h"
 #include "pq/document/commands.h"
 #include "pq/document/pitch_resolve.h"
 #include "pq/ui/gpu.h"
@@ -1029,6 +1030,30 @@ TEST_CASE("macro mode (review L14): turning it off gives the computer MIDI keybo
   f.on();
   CHECK(f.d.press("Ctrl+CapsLock") == KeyResult::Action);
   CHECK_FALSE(kb.active());
+}
+
+TEST_CASE("macro mode: - takes back an edit that is still being worked out, and only that; = finds it done") {
+  Macro f;
+  test_support::FakeLateEdits late(f.ctx.store());
+  const doc::TrackId track = f.ctx.doc()->tracks.at(0)->id;
+  f.on();
+  f.hover(f.add(PitchId::fromDegree(0, 0)));
+  f.keys({"2", "`"});
+  REQUIRE(f.noteCount() == 2);
+  late.add(doc::SetTrackVolume{track, -7.0f});
+  const doc::Snapshot is = f.ctx.doc();
+  f.keys({"-"});
+  CHECK(late.late() == 0);
+  CHECK(f.ctx.doc() == is);
+  f.keys({"-"});
+  CHECK(f.noteCount() == 1);
+  CHECK(f.ctx.store().history().canRedo());
+  // Redo: the document moves on first, the step is not made again over it.
+  late.add(doc::SetTrackVolume{track, -7.0f});
+  f.keys({"="});
+  CHECK(late.late() == 0);
+  CHECK(doc::findTrackPtr(*f.ctx.doc(), track)->mixer.volumeDb == -7.0f);
+  CHECK(f.noteCount() == 1);
 }
 
 TEST_CASE("macro mode: - / = undo and redo macro steps with their edits; Ctrl+Z stays the document's undo") {

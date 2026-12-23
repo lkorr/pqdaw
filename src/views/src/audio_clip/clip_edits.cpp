@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <iterator>
 #include <span>
+#include <variant>
 
 #include "pq/document/audio_clip.h"
 #include "pq/document/pitch_resolve.h"
@@ -20,19 +22,6 @@ namespace {
 constexpr double kConfident = 0.6;  // a detected tempo the warp commands trust (plan: auto-warp threshold)
 
 std::span<const doc::ClipRef> one(const doc::ClipRef& ref) { return {&ref, 1}; }
-
-bool dispatch(ViewContext& ctx, const doc::ops::EditResult& e, std::string_view what) {
-  if (!e) {
-    ctx.setStatus(std::string(what) + ": " + e.error().message);
-    return false;
-  }
-  if (e->empty()) return false;
-  if (Status s = ctx.store().dispatch(e->command); !s) {
-    ctx.setStatus(std::string(what) + ": " + s.error().message);
-    return false;
-  }
-  return true;
-}
 
 doc::AudioTranspose stepsOf(int64_t n) {
   doc::AudioTranspose t;
@@ -192,101 +181,189 @@ doc::AudioTranspose inUnit(const std::optional<tuning::Tuning>& tun, const doc::
   return t;
 }
 
+doc::AudioTranspose movedTranspose(const std::optional<tuning::Tuning>& tun, const doc::AudioTranspose& from, const doc::AudioTranspose& to,
+                                   const std::optional<tuning::Tuning>& ownTun, const doc::AudioTranspose& own) {
+  using enum doc::TransposeUnit;
+  auto inRange = [&](const doc::AudioTranspose& t) { return std::abs(transposeCents(ownTun, t)) <= doc::kMaxTransposeCents + 1e-6; };
+  if (from.unit == Steps && to.unit == Steps && own.unit == Steps) {
+    const doc::AudioTranspose t = stepsOf(static_cast<int64_t>(own.steps) + to.steps - from.steps);
+    if (inRange(t)) return t;
+  }
+  if (from.unit == Ratio && to.unit == Ratio && own.unit == Ratio)
+    if (const auto by = tuning::div(to.ratio, from.ratio))
+      if (const auto r = tuning::mul(own.ratio, *by)) {
+        doc::AudioTranspose t = own;
+        t.ratio = *r;
+        if (inRange(t)) return t;
+      }
+  const double cents = std::clamp(transposeCents(ownTun, own) + transposeCents(tun, to) - transposeCents(tun, from), -doc::kMaxTransposeCents,
+                                  doc::kMaxTransposeCents);
+  return to.unit == Steps ? nearestStep(ownTun, cents) : doc::AudioTranspose::inCents(cents);
+}
+
 // --- edits ---
 
-bool setGain(ViewContext& ctx, const doc::ClipRef& ref, float db) {
-  const doc::AudioClip* c = findAudioClip(*ctx.doc(), ref);
-  if (!c || db == c->gainDb) return false;
-  return dispatch(ctx, doc::ops::setAudioClipGain(*ctx.doc(), one(ref), db), "Clip Gain");
+doc::ops::EditResult noEdit() {
+  doc::ops::Edit e;
+  e.command = doc::Batch{};
+  return e;
 }
 
-bool setTranspose(ViewContext& ctx, const doc::ClipRef& ref, const doc::AudioTranspose& t) {
-  const doc::AudioClip* c = findAudioClip(*ctx.doc(), ref);
-  if (!c || t == c->transpose) return false;
-  return dispatch(ctx, doc::ops::setAudioClipTranspose(*ctx.doc(), one(ref), t), "Transpose");
+bool editClips(ViewContext& ctx, const Clips& clips, std::string_view what, const ClipOp& op) {
+  const doc::Snapshot p = ctx.doc();
+  doc::Batch all;
+  std::string refused;
+  for (size_t i = 0; i < clips.refs.size(); ++i) {
+    const doc::ClipRef& ref = clips.refs[i];
+    const doc::AudioClip* c = findAudioClip(*p, ref);
+    if (c == nullptr) continue;
+    doc::ops::EditResult e = op(*p, ref, *c, i);
+    if (!e) {
+      refused = e.error().message;
+      continue;
+    }
+    if (e->empty()) continue;
+    auto& b = std::get<doc::Batch>(e->command.v);
+    if (all.label.empty()) all.label = std::move(b.label);
+    // (Each clip's commands name that clip alone, so made from one snapshot they apply one after the other.)
+    all.commands.insert(all.commands.end(), std::make_move_iterator(b.commands.begin()), std::make_move_iterator(b.commands.end()));
+  }
+  if (!refused.empty()) ctx.setStatus(std::string(what) + ": " + refused);
+  if (all.commands.empty()) return false;
+  if (Status s = ctx.store().dispatch(std::move(all)); !s) {
+    ctx.setStatus(std::string(what) + ": " + s.error().message);
+    return false;
+  }
+  return true;
 }
 
-bool setTransposeText(ViewContext& ctx, const doc::ClipRef& ref, std::string_view text) {
-  if (!findAudioClip(*ctx.doc(), ref)) return false;
+doc::ops::EditResult gainEdit(const doc::Project& p, const doc::ClipRef& ref, const doc::AudioClip& c, float db) {
+  if (db == c.gainDb) return noEdit();
+  return doc::ops::setAudioClipGain(p, one(ref), db);
+}
+
+doc::ops::EditResult transposeEdit(const doc::Project& p, const doc::ClipRef& ref, const doc::AudioClip& c, const doc::AudioTranspose& t) {
+  if (t == c.transpose) return noEdit();
+  return doc::ops::setAudioClipTranspose(p, one(ref), t);
+}
+
+doc::ops::EditResult detuneEdit(const doc::Project& p, const doc::ClipRef& ref, const doc::AudioClip& c, float cents) {
+  if (cents == c.detuneCents) return noEdit();
+  return doc::ops::setAudioClipDetune(p, one(ref), cents);
+}
+
+doc::ops::EditResult sourceBpmEdit(const doc::Project& p, const doc::ClipRef& ref, const doc::AudioClip& c, double bpm) {
+  if (!doc::isWarped(c.warp) || bpm == c.sourceBpm) return noEdit();
+  return doc::ops::setAudioClipWarp(p, one(ref), c.warp, bpm);
+}
+
+doc::ops::EditResult fadesEdit(const doc::Project& p, const doc::ClipRef& ref, const doc::AudioClip& a, std::optional<double> inMs,
+                               std::optional<double> outMs, std::optional<float> curveIn, std::optional<float> curveOut) {
+  const TempoMap& tm = p.timeline->tempoMap;
+  doc::AudioFade fi = a.fadeIn, fo = a.fadeOut;
+  if (inMs) {
+    const double t0 = tm.ticksToSeconds(a.start);
+    fi.length = std::clamp<Ticks>(static_cast<Ticks>(std::llround(tm.secondsToTicks(t0 + std::max(0.0, *inMs) / 1000.0))) - a.start, 0, a.length);
+  }
+  if (outMs) {
+    const double t1 = tm.ticksToSeconds(a.start + a.length);
+    fo.length = std::clamp<Ticks>(
+        a.start + a.length - static_cast<Ticks>(std::llround(tm.secondsToTicks(t1 - std::max(0.0, *outMs) / 1000.0))), 0, a.length);
+  }
+  if (curveIn) fi.curve = std::clamp(*curveIn, -1.0f, 1.0f);
+  if (curveOut) fo.curve = std::clamp(*curveOut, -1.0f, 1.0f);
+  if (fi == a.fadeIn && fo == a.fadeOut) return noEdit();
+  return doc::ops::setAudioClipFades(p, ref, fi, fo);
+}
+
+doc::ops::EditResult warpParamsEdit(const doc::Project& p, const doc::ClipRef& ref, const doc::AudioClip& c, const doc::WarpParams& w) {
+  if (w == c.warpParams) return noEdit();
+  return doc::ops::setAudioClipWarpParams(p, one(ref), w);
+}
+
+bool setGain(ViewContext& ctx, const Clips& clips, float db) {
+  return editClips(ctx, clips, "Clip Gain", [db](const doc::Project& p, const doc::ClipRef& r, const doc::AudioClip& c, size_t) { return gainEdit(p, r, c, db); });
+}
+
+bool setTranspose(ViewContext& ctx, const Clips& clips, const doc::AudioTranspose& t) {
+  return editClips(ctx, clips, "Transpose", [&](const doc::Project& p, const doc::ClipRef& r, const doc::AudioClip& c, size_t) -> doc::ops::EditResult {
+    if (clips.several() && !transposeApplies(c.warp)) return noEdit();
+    return transposeEdit(p, r, c, t);
+  });
+}
+
+bool setTransposeText(ViewContext& ctx, const Clips& clips, std::string_view text) {
   const std::optional<doc::AudioTranspose> t = parseTranspose(text);
   if (!t) {
     ctx.setStatus("Transpose: type 7 (steps), 386.3c (cents), +7st (semitones) or 5/4 (a ratio)");
     return false;
   }
-  return setTranspose(ctx, ref, *t);
+  return setTranspose(ctx, clips, *t);
 }
 
-bool setDetune(ViewContext& ctx, const doc::ClipRef& ref, float cents) {
-  const doc::AudioClip* c = findAudioClip(*ctx.doc(), ref);
-  if (!c || cents == c->detuneCents) return false;
-  return dispatch(ctx, doc::ops::setAudioClipDetune(*ctx.doc(), one(ref), cents), "Detune");
+bool setDetune(ViewContext& ctx, const Clips& clips, float cents) {
+  return editClips(ctx, clips, "Detune", [&](const doc::Project& p, const doc::ClipRef& r, const doc::AudioClip& c, size_t) -> doc::ops::EditResult {
+    if (clips.several() && !transposeApplies(c.warp)) return noEdit();
+    return detuneEdit(p, r, c, cents);
+  });
 }
 
-bool setReverse(ViewContext& ctx, const doc::ClipRef& ref, bool on) {
-  const doc::AudioClip* c = findAudioClip(*ctx.doc(), ref);
-  if (!c || on == c->reverse) return false;
-  return dispatch(ctx, doc::ops::setAudioClipsReverse(*ctx.doc(), one(ref), on), "Reverse");
+bool setReverse(ViewContext& ctx, const Clips& clips, bool on) {
+  return editClips(ctx, clips, "Reverse", [on](const doc::Project& p, const doc::ClipRef& r, const doc::AudioClip& c, size_t) -> doc::ops::EditResult {
+    if (on == c.reverse) return noEdit();
+    return doc::ops::setAudioClipsReverse(p, one(r), on);
+  });
 }
 
-bool setWarp(ViewContext& ctx, const doc::ClipRef& ref, doc::AudioWarp warp) {
-  const doc::AudioClip* c = findAudioClip(*ctx.doc(), ref);
-  if (!c || warp == c->warp) return false;
-  return dispatch(ctx, doc::ops::setWarpMode(*ctx.doc(), one(ref), warp), "Warp");
+bool setWarp(ViewContext& ctx, const Clips& clips, doc::AudioWarp warp) {
+  return editClips(ctx, clips, "Warp", [warp](const doc::Project& p, const doc::ClipRef& r, const doc::AudioClip& c, size_t) -> doc::ops::EditResult {
+    if (warp == c.warp) return noEdit();
+    return doc::ops::setWarpMode(p, one(r), warp);
+  });
 }
 
-bool setWarped(ViewContext& ctx, const doc::ClipRef& ref, bool on) {
-  const doc::AudioClip* c = findAudioClip(*ctx.doc(), ref);
-  if (!c || on == doc::isWarped(c->warp)) return false;
-  return setWarp(ctx, ref, on ? ctx.viewPrefs().defaultWarpMode : doc::AudioWarp::Off);
+bool setWarped(ViewContext& ctx, const Clips& clips, bool on) {
+  const doc::AudioWarp to = on ? ctx.viewPrefs().defaultWarpMode : doc::AudioWarp::Off;
+  return editClips(ctx, clips, "Warp", [on, to](const doc::Project& p, const doc::ClipRef& r, const doc::AudioClip& c, size_t) -> doc::ops::EditResult {
+    if (on == doc::isWarped(c.warp) || to == c.warp) return noEdit();
+    return doc::ops::setWarpMode(p, one(r), to);
+  });
 }
 
-bool setSourceBpm(ViewContext& ctx, const doc::ClipRef& ref, double bpm) {
-  const doc::AudioClip* c = findAudioClip(*ctx.doc(), ref);
-  if (!c || !doc::isWarped(c->warp) || bpm == c->sourceBpm) return false;
-  return dispatch(ctx, doc::ops::setAudioClipWarp(*ctx.doc(), one(ref), c->warp, bpm), "Clip Tempo");
+bool setSourceBpm(ViewContext& ctx, const Clips& clips, double bpm) {
+  return editClips(ctx, clips, "Clip Tempo", [bpm](const doc::Project& p, const doc::ClipRef& r, const doc::AudioClip& c, size_t) { return sourceBpmEdit(p, r, c, bpm); });
 }
 
-bool scaleSourceBpm(ViewContext& ctx, const doc::ClipRef& ref, double factor) {
-  const doc::AudioClip* c = findAudioClip(*ctx.doc(), ref);
-  if (!c || !doc::isWarped(c->warp)) return false;
-  const double bpm = c->sourceBpm * factor;
-  if (bpm < kMinBpm || bpm > kMaxBpm) return false;
-  return setSourceBpm(ctx, ref, bpm);
+bool scaleSourceBpm(ViewContext& ctx, const Clips& clips, double factor) {
+  return editClips(ctx, clips, "Clip Tempo", [factor](const doc::Project& p, const doc::ClipRef& r, const doc::AudioClip& c, size_t) -> doc::ops::EditResult {
+    const double bpm = c.sourceBpm * factor;
+    if (bpm < kMinBpm || bpm > kMaxBpm) return noEdit();
+    return sourceBpmEdit(p, r, c, bpm);
+  });
 }
 
-bool setLoopEnabled(ViewContext& ctx, const doc::ClipRef& ref, bool on) {
-  const doc::AudioClip* c = findAudioClip(*ctx.doc(), ref);
-  if (!c || !doc::isWarped(c->warp) || on == c->loop.enabled) return false;
-  doc::ClipLoop l = c->loop;
-  l.enabled = on;
-  if (l.end <= l.start) {  // a fresh loop: the clip's own span of content
-    l.start = c->contentStart;
-    l.end = c->contentStart + c->length;
-  }
-  return dispatch(ctx, doc::ops::setAudioClipLoop(*ctx.doc(), ref, l), "Loop");
+bool setLoopEnabled(ViewContext& ctx, const Clips& clips, bool on) {
+  return editClips(ctx, clips, "Loop", [on](const doc::Project& p, const doc::ClipRef& r, const doc::AudioClip& c, size_t) -> doc::ops::EditResult {
+    if (!doc::isWarped(c.warp) || on == c.loop.enabled) return noEdit();
+    doc::ClipLoop l = c.loop;
+    l.enabled = on;
+    if (l.end <= l.start) {  // a fresh loop: the clip's own span of content
+      l.start = c.contentStart;
+      l.end = c.contentStart + c.length;
+    }
+    return doc::ops::setAudioClipLoop(p, r, l);
+  });
 }
 
-bool setFadesMs(ViewContext& ctx, const doc::ClipRef& ref, double inMs, double outMs, std::optional<float> curveIn,
+bool setFadesMs(ViewContext& ctx, const Clips& clips, std::optional<double> inMs, std::optional<double> outMs, std::optional<float> curveIn,
                 std::optional<float> curveOut) {
-  const doc::AudioClip* c = findAudioClip(*ctx.doc(), ref);
-  if (!c) return false;
-  const doc::AudioClip& a = *c;
-  const TempoMap& tm = ctx.doc()->timeline->tempoMap;
-  const double t0 = tm.ticksToSeconds(a.start), t1 = tm.ticksToSeconds(a.start + a.length);
-  doc::AudioFade fi = a.fadeIn, fo = a.fadeOut;
-  fi.length = std::clamp<Ticks>(static_cast<Ticks>(std::llround(tm.secondsToTicks(t0 + std::max(0.0, inMs) / 1000.0))) - a.start, 0, a.length);
-  fo.length = std::clamp<Ticks>(a.start + a.length - static_cast<Ticks>(std::llround(tm.secondsToTicks(t1 - std::max(0.0, outMs) / 1000.0))),
-                                0, a.length);
-  if (curveIn) fi.curve = std::clamp(*curveIn, -1.0f, 1.0f);
-  if (curveOut) fo.curve = std::clamp(*curveOut, -1.0f, 1.0f);
-  if (fi == a.fadeIn && fo == a.fadeOut) return false;
-  return dispatch(ctx, doc::ops::setAudioClipFades(*ctx.doc(), ref, fi, fo), "Clip Fade");
+  return editClips(ctx, clips, "Clip Fade", [&](const doc::Project& p, const doc::ClipRef& r, const doc::AudioClip& c, size_t) {
+    return fadesEdit(p, r, c, inMs, outMs, curveIn, curveOut);
+  });
 }
 
-bool setWarpParams(ViewContext& ctx, const doc::ClipRef& ref, const doc::WarpParams& p) {
-  const doc::AudioClip* c = findAudioClip(*ctx.doc(), ref);
-  if (!c || p == c->warpParams) return false;
-  return dispatch(ctx, doc::ops::setAudioClipWarpParams(*ctx.doc(), one(ref), p), "Warp Settings");
+bool setWarpParams(ViewContext& ctx, const Clips& clips, const doc::WarpParams& w) {
+  return editClips(ctx, clips, "Warp Settings", [&w](const doc::Project& p, const doc::ClipRef& r, const doc::AudioClip& c, size_t) { return warpParamsEdit(p, r, c, w); });
 }
 
 FadesMs fadesMs(const doc::Project& p, const doc::AudioClip& a) {

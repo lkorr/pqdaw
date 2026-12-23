@@ -6,6 +6,7 @@
 #include "edit_common.h"
 #include "pq/document/clip_mode.h"
 #include "pq/document/edit_clips.h"
+#include "pq/document/edit_eq_brush.h"
 
 namespace pq::doc::ops {
 
@@ -29,11 +30,13 @@ struct RangeMove {
 
 // Moves (or copies) each lane envelope of `t` over the source ranges to the destinations (exact, see
 // automation_curve.h).
-void followAutomation(const Track& t, const std::vector<RangeMove>& moves, bool copy, IdSource& ids,
+void followAutomation(const Project& p, const Track& t, const std::vector<RangeMove>& moves, bool copy, IdSource& ids,
                       uint32_t firstNew, Batch& out) {
+  const std::vector<LaneId> strokes = copy || t.lanes.empty() ? std::vector<LaneId>{} : strokeGainLanes(p, t.id);
   for (const LanePtr& lp : t.lanes) {
     const AutomationLane& lane = *lp;
     if (lane.points.empty()) continue;
+    const bool stroke = std::find(strokes.begin(), strokes.end(), lane.id) != strokes.end();
     std::vector<Points> slices;
     slices.reserve(moves.size());
     for (size_t i = 0; i < moves.size(); ++i) {
@@ -46,10 +49,12 @@ void followAutomation(const Track& t, const std::vector<RangeMove>& moves, bool 
     }
     Points r = lane.points;
     if (!copy) {
-      // The vacated range holds the value it had on its left (then the envelope after it resumes).
+      // The vacated range holds the value it had on its left (then the envelope after it resumes). The gain of brush strokes
+      // is 0 dB there (VS.5): half of one that lay across the clip's edge would be a cut as long as the clip.
       for (const RangeMove& m : moves) {
         Points next = envBefore(r, m.from, ids, true);
         Points tail = envFrom(r, m.from + m.length, ids);
+        if (stroke && !next.empty()) next.push_back(Breakpoint{m.from, kStrokeRest, 0.0f, ids.breakpoint()});
         if (!next.empty() && !tail.empty())
           next.push_back(Breakpoint{m.from + m.length, next.back().value, 0.0f, ids.breakpoint()});
         append(next, tail);
@@ -226,7 +231,7 @@ EditResult moveClips(const Project& p, IdSource& ids, std::span<const ClipMove> 
       for (const M& m : ms)
         if (m.from == m.to && &m.from->track() == t && m.start != m.src.start())
           rm.push_back({m.src.start(), m.start, m.src.length()});
-      if (!rm.empty()) followAutomation(*t, rm, opt.copy, ids, firstNew, batchOf(e));
+      if (!rm.empty()) followAutomation(p, *t, rm, opt.copy, ids, firstNew, batchOf(e));
     }
   }
   return e;
@@ -355,7 +360,7 @@ EditResult duplicateClips(const Project& p, IdSource& ids, std::span<const ClipR
       std::vector<RangeMove> rm;
       for (const ClipFound& f : found)
         if (f.track == t) rm.push_back({f.slot().start(), f.slot().start() + len, f.slot().length()});
-      followAutomation(*t, rm, true, ids, firstNew, batchOf(e));
+      followAutomation(p, *t, rm, true, ids, firstNew, batchOf(e));
     }
   }
   return e;
@@ -372,7 +377,7 @@ EditResult copyTrackAutomation(const Project& p, IdSource& ids, TrackId track, s
     PQ_DOC_TRY(checkTick(c.to, "automation destination"));
     rm.push_back({c.from, c.to, c.length});
   }
-  if (!rm.empty()) followAutomation(*t, rm, true, ids, firstNew, batchOf(e));
+  if (!rm.empty()) followAutomation(p, *t, rm, true, ids, firstNew, batchOf(e));
   return e;
 }
 

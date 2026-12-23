@@ -158,10 +158,11 @@ TEST_CASE("GR.2 / GL.5 addGrooveSection: snapped to whole periods, trimming in p
   CHECK(sections().size() == 2);
   // A 2-beat groove over [P/2, 9P/2): [0, 3P) keeps nothing before P/2 (no whole cycle), [10P, 11P) is untouched.
   Groove two = grooveSwing(grooveDivide(2 * P, 4), 0.25);
-  must(f.store, ops::addGrooveSection(f.doc(), g, GrooveSection{{P / 2, 9 * P / 2}, barOf(two), false}));
+  must(f.store, ops::addGrooveSection(f.doc(), g, GrooveSection{{P / 2, 9 * P / 2}, barOf(two), true}));
   REQUIRE(sections().size() == 2);
   CHECK(sections()[0].range == TickRange{P / 2, 9 * P / 2});
-  CHECK_FALSE(sections()[0].warpsAutomation);
+  CHECK(sections()[0].warpsAutomation);  // GR.15: asked for; without: off
+  CHECK_FALSE(sections()[1].warpsAutomation);
   CHECK(sections()[1].range == TickRange{10 * P, 11 * P});
   // Split in phase: a 2-beat section [5P, 7P) over h's [0, 8P) keeps [0, 5P) and [7P, 8P).
   must(f.store, ops::addGrooveSection(f.doc(), h, GrooveSection{{5 * P, 6 * P}, barOf(two)}));
@@ -200,11 +201,11 @@ TEST_CASE("GR.12 / GL.5 setGrooveSections: the same section in several grooves i
   REQUIRE(again.ok());
   CHECK(again->empty());
   // Replaced by a shorter two-beat section: the old [2P, 6P) goes entirely.
-  const GrooveSection shorter{{2 * P, 4 * P}, barOf(grooveSwing(grooveDivide(2 * P, 4), 0.25)), false};
+  const GrooveSection shorter{{2 * P, 4 * P}, barOf(grooveSwing(grooveDivide(2 * P, 4), 0.25)), true};
   must(f.store, ops::setGrooveSections(f.doc(), both, 2 * P, shorter, "Groove Period"));
   for (const GrooveId g : both) {
     CHECK(rangesOf(f.doc(), g) == std::vector<TickRange>{{2 * P, 4 * P}});
-    CHECK_FALSE(findGroove(f.doc(), g)->sections[0].warpsAutomation);
+    CHECK(findGroove(f.doc(), g)->sections[0].warpsAutomation);
   }
   CHECK_FALSE(ops::setGrooveSections(f.doc(), std::vector<GrooveId>{GrooveId{9999}}, std::nullopt, tmpl, "Groove").ok());
 }
@@ -270,7 +271,7 @@ TEST_CASE("GR.2 / GL.5 files: grooves and assignments round-trip; bad ones are r
   REQUIRE(m.offsets.size() == 7);
   const GrooveId a = added(f);
   GrooveSlot slot = *findGroove(f.doc(), a);
-  slot.sections = {GrooveSection{{0, P}, beatOf(g)}, GrooveSection{{2 * P, 4 * P}, beatOf(swing8()), false},
+  slot.sections = {GrooveSection{{0, P}, beatOf(g)}, GrooveSection{{2 * P, 4 * P}, beatOf(swing8()), true},
                    GrooveSection{{4 * P, 12 * P}, GrooveLayers{m, grooveSetPeriod(g, P / 2)}}};  // GL.1: both layers (GL.6: the
                                                                                                   // beat one in m's 8ths)
   REQUIRE(f.store.dispatch(SetGroove{slot}).ok());
@@ -283,6 +284,17 @@ TEST_CASE("GR.2 / GL.5 files: grooves and assignments round-trip; bad ones are r
   REQUIRE_MESSAGE(back.ok(), (back.ok() ? std::string() : back.error().message));
   CHECK(*back->project == f.doc());
   CHECK(serializeProject(*back->project).value() == *text);
+  {  // GR.15: only the section that moves automation says so; a file without the key: off
+    const size_t at = text->find("\"warpsAutomation\": true");
+    REQUIRE(at != std::string::npos);
+    CHECK(text->find("warpsAutomation", at + 20) == std::string::npos);
+    const GrooveSlot* b = findGroove(*back->project, a);
+    REQUIRE(b != nullptr);
+    REQUIRE(b->sections.size() == 3);
+    CHECK_FALSE(b->sections[0].warpsAutomation);
+    CHECK(b->sections[1].warpsAutomation);
+    CHECK_FALSE(b->sections[2].warpsAutomation);
+  }
   auto bad = [&](const std::string& from, const std::string& to) {
     std::string t = *text;
     const size_t at = t.find(from);

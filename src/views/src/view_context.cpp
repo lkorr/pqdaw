@@ -416,7 +416,7 @@ void ViewContext::onStoreEvent(const doc::StoreEvent& e) {
   } else {
     // AR.1: while recording with Automation Arm on, a Param change is a touch (recordTouch); a gesture's end releases.
     const bool paramChange = e.kind == doc::StoreEventKind::Dispatch && e.changes.has(doc::kChangeParam);
-    const std::optional<Ticks> rec = paramChange ? recordTick(*e.after) : std::nullopt;
+    const std::optional<Ticks> rec = paramChange && noTouch_ == 0 ? recordTick(*e.after) : std::nullopt;
     if (e.kind == doc::StoreEventKind::GestureCommit || e.kind == doc::StoreEventKind::GestureCancel)
       overridesChanged = releaseTouches(e.kind == doc::StoreEventKind::GestureCancel);
     if (paramChange)
@@ -846,6 +846,13 @@ void ViewContext::moveUnsavedRecordings(std::string_view dirUtf8) {
 
 Status ViewContext::saveProjectAs(std::string_view dirUtf8) {
   if (dirUtf8.empty()) return Error{ErrorCode::InvalidArgument, "save: empty project directory", {}};
+  // VS.5: with what is still being worked out. That waits for the end of a gesture; one that is open now ends here, or a quit
+  // after this save would lose it.
+  (void)settledDoc();
+  if (store_.waiting()) {
+    (void)store_.commitGesture();
+    (void)settledDoc();
+  }
   if (!unsaved_.root.empty() && pathInside(dirUtf8, unsaved_.root, true)) {  // M6 review H1
     setStatus("Could not save " + std::string(dirUtf8) + ": that folder holds unsaved recordings and may be deleted");
     return Error{ErrorCode::InvalidArgument, "save: a project cannot be saved inside the unsaved recordings folder", {}};
@@ -1136,7 +1143,7 @@ bool ViewContext::confirmQuit(std::function<void()> quitAfterSave) {
 // --- undo -----------------------------------------------------------------------------------------------
 
 bool ViewContext::undo() {
-  const std::string label(store_.history().undoLabel());
+  const std::string label(store_.undoLabel());
   if (!store_.undo()) return false;
   setStatus(undoStatus_ = "Undo " + label);
   return true;
@@ -1465,11 +1472,13 @@ bool ViewContext::removePickedMapping() {
   return true;
 }
 
-void ViewContext::setDetailClip(const doc::ClipRef& clip) {
+void ViewContext::setDetailClip(const doc::ClipRef& clip, std::optional<Ticks> at) {
+  if (at) detailFocus_ = {clip, std::max<Ticks>(0, *at), detailFocus_.serial + 1};
   // PR.1: in Floating mode a note clip goes to the floating editor (also the one already set: a click on it after its
   // window was closed opens it again); the detail view keeps the device chain, and is not popped open for it.
   const bool floats = clipFloats(clip);
   if (clip.track == detailClip_.track && clip.clip == detailClip_.clip) {
+    if (at) notify(view_change::kDetailClip);
     if (floats) (void)openFloatingClip(clip, false);
     return;
   }
@@ -1598,15 +1607,27 @@ doc::ClipRef ViewContext::liveEditedClip() const noexcept {
 // --- PR.1: the floating clip editor ---------------------------------------------------------------------------------
 
 bool ViewContext::clipFloats(const doc::ClipRef& clip) const {
-  if (!viewPrefs_.floatingClipEditor || !clip.clip.valid()) return false;
+  const bool notes = viewPrefs_.floatingClipEditor, audio = sampleZooms() && !sampleDocked_;
+  if ((!notes && !audio) || !clip.clip.valid()) return false;
   const doc::Track* t = doc::findTrackPtr(*doc(), clip.track);
   const int32_t i = t ? doc::findClipIndex(*t, clip.clip) : -1;
-  return i >= 0 && !t->clips[static_cast<size_t>(i)].isAudio();
+  return i >= 0 && (t->clips[static_cast<size_t>(i)].isAudio() ? audio : notes);
+}
+
+void ViewContext::setSampleDocked(bool on) {
+  if (on == sampleDocked_) return;
+  sampleDocked_ = on;
+  notify(view_change::kLayout);
 }
 
 bool ViewContext::openFloatingClip(const doc::ClipRef& clip, bool focus) {
-  if (!clipEditorOpener_ || !clipFloats(clip)) return false;
-  return clipEditorOpener_(clip, focus);
+  if (!clipFloats(clip)) return false;
+  const doc::Track* t = doc::findTrackPtr(*doc(), clip.track);
+  if (t->clips[static_cast<size_t>(doc::findClipIndex(*t, clip.clip))].isAudio()) {  // ZW.1: the selection opens its window
+    if (focus) sampleZoom_->focus();
+    return true;
+  }
+  return clipEditorOpener_ && clipEditorOpener_(clip, focus);
 }
 
 void ViewContext::addClipView(ClipView* v) {
@@ -2125,7 +2146,12 @@ void ViewContext::registerGlobalActions() {
   // Disabled while there is nothing to undo or a gesture is running: the chord then falls through (Q27). A wheel run's
   // gesture is committed by the key press before this runs (SW-A-03: UiTree::finishWheelRun), and a focused text
   // field keeps Ctrl+Z (SW-A-02).
-  add("edit.undo", [this] { (void)undo(); }, [this] { return store_.history().canUndo() && !store_.inGesture(); });
+  add("edit.undo", [this] { (void)undo(); }, [this] { return store_.canUndo(); });
+  // VS.5: a command works on what the user sees: late edits are in the document before it reads it (the store alone would bring
+  // them in between what the command worked out and its edit).
+  actions_.before = [this, undo = actions_.find("edit.undo")](ui::ActionIndex a) {
+    if (a != undo) (void)settledDoc();
+  };
   add("edit.redo", [this] { (void)redo(); }, [this] { return store_.history().canRedo() && !store_.inGesture(); });
   add("file.new", [this] { requestNew(); });
   add("file.open", [this] { requestOpen(); }, [this] { return dialogs_ != nullptr; });

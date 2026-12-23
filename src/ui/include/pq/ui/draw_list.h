@@ -207,6 +207,8 @@ public:
 
   // Antialiased convex polygon (either winding; ≥ 3 points; not checked for convexity). 2n vertices.
   void addConvexPolyFilled(std::span<const Vec2> pts, Rgba col);
+  // The same with a colour per point (as many as `pts`), interpolated between them: a face fading along its length.
+  void addConvexPolyFilled(std::span<const Vec2> pts, std::span<const Rgba> cols);
   // Antialiased triangle (either winding), e.g. disclosure arrows and transport buttons.
   void addTriangleFilled(Vec2 a, Vec2 b, Vec2 c, Rgba col);
   // Antialiased disc: centre fan + 1 px feather ring, circleSegments(radius) points from a cached unit-circle

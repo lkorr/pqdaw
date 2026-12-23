@@ -857,9 +857,9 @@ TEST_CASE("visualizer highlight: a card in a small window, long names") {
     s.d.advance(0.1);
     wide[name] = w.readout().card().w;
   }
-  CHECK(wide["Bass"] == 272);
-  CHECK(wide["Lead Vocal Double L"] > 290);
-  CHECK(wide["Lead Vocal Double L"] <= 272 + 60);
+  CHECK(wide["Bass"] == 300);
+  CHECK(wide["Lead Vocal Double L"] > 318);
+  CHECK(wide["Lead Vocal Double L"] <= 300 + 60);
 }
 
 TEST_CASE("visualizer highlight: an edit alone does not read the highlighted time again in the stereo image") {

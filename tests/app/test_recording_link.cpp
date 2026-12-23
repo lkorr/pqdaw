@@ -514,6 +514,12 @@ TEST_CASE("T6.7 recording: overdub merges notes into the main lane's clip; witho
 // a pressure or timbre movement ended the drawn note.
 TEST_CASE("AQ.21 recording: the overlay takes what is new; a held note grows through its pressure; a new reader gets it all") {
   Rig r;
+  // The writer thread moves the take on, and the rig runs far faster than real time: what was played is drained before each
+  // read, else a read may come before the writer woke and find nothing new.
+  auto read = [&r](views::RecordingOverlay& to) {
+    (void)r.link->recording().pump();
+    return r.link->recordingOverlay(to);
+  };
   const TrackId t = midiTrack(r, World::Edo31, NoteInputMode::Keys);
   r.start();
   r.link->setLivePorts({"Port"}, {2.0f}, {engine::LiveMpe::On});
@@ -524,19 +530,19 @@ TEST_CASE("AQ.21 recording: the overlay takes what is new; a held note grows thr
   views::RecordingOverlay o;
   r.link->record(0);
   r.run(50);
-  (void)r.link->recordingOverlay(o);
+  (void)read(o);
   CHECK(o.active);
   CHECK(o.notes.empty());
   REQUIRE(ports.push(0, midi(0x91, 60, 100)));
   r.run(50);
-  REQUIRE(r.link->recordingOverlay(o));
+  REQUIRE(read(o));
   REQUIRE(o.notes.size() == 1);
   CHECK(o.kept == 0);
   CHECK(o.notes[0].trackId == t.value);
   const Ticks first = o.notes[0].length;
   REQUIRE(ports.push(0, midi(0xD1, 90, 0)));
   r.run(50);
-  REQUIRE(r.link->recordingOverlay(o));
+  REQUIRE(read(o));
   REQUIRE(o.notes.size() == 1);
   CHECK(o.kept == 1);
   REQUIRE(o.grown.size() == 1);
@@ -548,7 +554,7 @@ TEST_CASE("AQ.21 recording: the overlay takes what is new; a held note grows thr
   r.run(20);
   REQUIRE(ports.push(0, midi(0x91, 72, 100)));
   r.run(20);
-  REQUIRE(r.link->recordingOverlay(o));
+  REQUIRE(read(o));
   REQUIRE(o.notes.size() == 2);
   CHECK(o.kept == 1);
   const Ticks ended = o.notes[0].length;
@@ -559,13 +565,13 @@ TEST_CASE("AQ.21 recording: the overlay takes what is new; a held note grows thr
   CHECK(range->hi == o.notes[1].hz);
   CHECK(range->hi > range->lo);
   r.run(50);
-  REQUIRE(r.link->recordingOverlay(o));
+  REQUIRE(read(o));
   CHECK(o.notes[0].length == ended);
   REQUIRE(o.grown.size() == 1);
   CHECK(o.grown[0].note == 1);
   // Another reader gets the whole take, and the first one again after it.
   views::RecordingOverlay other;
-  REQUIRE(r.link->recordingOverlay(other));
+  REQUIRE(read(other));
   CHECK(other.kept == 0);
   REQUIRE(other.notes.size() == 2);
   for (size_t i = 0; i < 2; ++i) {
@@ -575,7 +581,7 @@ TEST_CASE("AQ.21 recording: the overlay takes what is new; a held note grows thr
     CHECK(other.notes[i].hz == o.notes[i].hz);
   }
   r.run(20);
-  REQUIRE(r.link->recordingOverlay(o));
+  REQUIRE(read(o));
   CHECK(o.kept == 0);
   CHECK(o.notes.size() == 2);
   r.link->stop();

@@ -136,7 +136,7 @@ TEST_CASE("groove lane: a node drag edits the pattern in one undo step (snap, Sh
   REQUIRE(r.section() != nullptr);
   CHECK(doc::trackGroove(*r.ctx.doc(), r.ref.track)->id != r.ctx.doc()->masterGroove);  // GL.5: in the track's own groove
   CHECK(r.section()->range == TickRange{0, 4 * kTicksPerWhole});
-  CHECK(r.section()->warpsAutomation);
+  CHECK_FALSE(r.section()->warpsAutomation);  // GR.15: only when asked for
   REQUIRE(r.groove().period == kQ);
   REQUIRE(doc::grooveNodes(r.groove()).size() == 1);
   CHECK(doc::grooveNodes(r.groove())[0].src == kQ / 2);

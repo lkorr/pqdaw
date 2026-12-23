@@ -1375,3 +1375,65 @@ TEST_CASE("BR22.A (real dispatch): a middle drag pans the MOS wheel's chart; the
   CHECK(w.history() == h);
   CHECK(w.d.tree().captured() == nullptr);
 }
+
+// BR23.A (ticket 2026-12-22_17-19-12): the wheel of a 12-EDO tuning opens ON 12-EDO: the generator at 700 cents, the line
+// between 5L 7s and 7L 5s, both in view. Opening it changes nothing; a drag from there is the edit. Another tuning opens
+// as it is.
+TEST_CASE("mos wheel (BR23.A, real dispatch): Ctrl+Shift+W on 12-EDO starts on the line between 5L 7s and 7L 5s and writes nothing; another tuning is kept") {
+  Wheel w;
+  w.ctx.setDetailClip({});  // the project's default tuning
+  const doc::TuningId id = w.ctx.doc()->defaultTuning;
+  auto def = [&] { return doc::findTuning(*w.ctx.doc(), id)->def; };
+  REQUIRE(w.ctx.store().dispatch(doc::SetTuningDef{id, doc::TuningDef{*tu::Edo::make(12), tu::kDefaultReferenceHz}}).ok());
+  const doc::TuningDef before = def();
+  const size_t h0 = w.history();
+  w.d.press("Ctrl+Shift+W");
+  w.d.step();
+  w.d.tree().layoutNow();
+  MosWheelPopover* p = w.popover();
+  REQUIRE(p != nullptr);
+  REQUIRE(p->circle().selection().has_value());
+  REQUIRE(p->chart().selection().has_value());
+  const MosSelection s = *p->chart().selection();
+  CHECK(s.generatorCents == doctest::Approx(700.0));
+  CHECK(s.notesPerPeriod() == 12);
+  CHECK((std::fabs(s.regionLow - 700.0) < 1e-6 || std::fabs(s.regionHigh - 700.0) < 1e-6));  // the end two regions share
+  // Both regions (685.7 to 720 cents) are on the chart, the row of 12 in view.
+  const IRect r = p->chart().rect();
+  CHECK(p->chart().xOfCents(1200.0 * 4.0 / 7.0) > static_cast<float>(r.x));
+  CHECK(p->chart().xOfCents(720.0) < static_cast<float>(r.right()));
+  CHECK_FALSE(p->chart().rowRect(12).empty());
+  // Nothing written: opened, and closed again.
+  CHECK(w.history() == h0);
+  CHECK(def() == before);
+  w.d.press("Ctrl+Shift+W");
+  w.d.step();
+  CHECK(w.popover() == nullptr);
+  CHECK(w.history() == h0);
+  CHECK(def() == before);
+  // A drag of the generator from there: a MOS of twelve notes, one undo step.
+  w.d.press("Ctrl+Shift+W");
+  w.d.step();
+  w.d.tree().layoutNow();
+  p = w.popover();
+  REQUIRE(p != nullptr);
+  const IRect ax = p->chart().axisRect();
+  const float y = static_cast<float>(ax.y) + 0.5f * static_cast<float>(ax.h);
+  w.d.drag({p->chart().xOfCents(700.0), y}, {p->chart().xOfCents(706.0), y}, 6, mod::kAlt);
+  w.d.step();
+  CHECK(w.history() == h0 + 1);
+  REQUIRE(def().mos() != nullptr);
+  CHECK(def().mos()->n == 12);
+  CHECK(def().mos()->generator == doctest::Approx(706.0).epsilon(0.001));
+  w.d.press("Ctrl+Shift+W");
+  w.d.step();
+  // The project's own tuning (a MOS now) is what the wheel opens on.
+  const doc::TuningDef own = def();
+  w.d.press("Ctrl+Shift+W");
+  w.d.step();
+  REQUIRE(w.popover() != nullptr);
+  CHECK(w.popover()->chart().selection()->generatorCents == doctest::Approx(own.mos()->generator));
+  CHECK(def() == own);
+  CHECK(w.history() == h0 + 1);
+  w.popover()->apply();
+}

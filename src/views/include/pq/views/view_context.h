@@ -295,6 +295,11 @@ struct ViewPrefs {
   // detail view shows the device chain. Its place and size (logical px from the window's top-left; w 0: not placed yet).
   bool floatingClipEditor = false;
   float clipWindowX = 0.0f, clipWindowY = 0.0f, clipWindowW = 0.0f, clipWindowH = 0.0f;
+  // ZW.1 (Preferences → Display → Windows → Sample Editor): the audio clip panel Docked in the detail view (the default,
+  // with the popup around the clip) or as a Zoom window that opens under the selected clip, joined to it by a lens
+  // (pq/views/audio_clip/sample_window.h). The window's size (logical px; 0: its default); its place follows the clip.
+  bool sampleWindow = false;
+  float sampleWindowW = 0.0f, sampleWindowH = 0.0f;
   // CW.1 / CI.1 (Preferences → Display → Windows → Circuit, View > Circuit View): where the circuit key (view.togglePatch)
   // shows the circuit — the project patch view In place (over the track area, the default) or Floating in a window beside
   // the arrangement (pq/views/project_patch/circuit_window.h), and that window's place; or only the clicked device's own
@@ -308,6 +313,7 @@ struct ViewPrefs {
   float visualizerX = 0.0f, visualizerY = 0.0f, visualizerW = 0.0f, visualizerH = 0.0f;
   float visualizerSplit = 220.0f;
   bool visualizerStereo = true, visualizerSpectrogram = true;
+  float visualizerLineDb = 12.0f, visualizerLineWidth = 0.5f;  // VS.4: its EQ tools' strength and width (octaves)
   VisualizerResponse visualizerResponse;  // VS.3
   // TH.1 (Preferences → Display → Look → Theme): the chrome theme's preset id (pq/ui/theme.h themePresets; "slate" is
   // the default file). A change reaches the host through ViewContext::setThemeApplier.
@@ -316,6 +322,28 @@ struct ViewPrefs {
   // the preset as it is). Choosing a preset clears them.
   ui::ThemeParts themeParts;
   bool operator==(const ViewPrefs&) const = default;
+};
+
+// ZW.1: the sample window as the arrangement's editor drives it (pq/views/audio_clip/sample_window.h implements it; the
+// editor knows the selection, where it is drawn and where it was pressed). UI thread.
+class SampleZoom {
+public:
+  struct Target {
+    std::span<const doc::ClipRef> clips;  // the selected audio clips (never empty), the one pressed last first
+    std::optional<TickRange> highlight;   // a time selection's range (none: whole clips)
+    ui::IRect region{};    // the clips' selected part as drawn, inside their surface's viewport (device px); empty: out of view
+    ui::IRect clear{};     // everything highlighted there (`region` and the rest of a time selection): never covered
+    ui::IRect lanes{};     // their surface's viewport: the window keeps to its width when that is enough
+    float pressX = 0.0f;   // where it was pressed (device px; NaN: nowhere, the region's centre)
+    uint64_t serial = 0;   // a new one for every press in the lanes: a window closed by its × opens again
+    bool pressed = false;  // the button is still down: the window for a new selection waits for the release
+    bool hidden = false;   // a drag runs in the arrangement: the window is out of the way until it ends
+  };
+  virtual ~SampleZoom() = default;
+  virtual void show(const Target& t) = 0;  // cheap when nothing changed (it runs after every layout)
+  virtual void hide() = 0;                 // no audio clip is selected
+  // The keyboard goes to the window (a double-click on the clip): now, or once it is placed.
+  virtual void focus() = 0;
 };
 
 // KB.help2: the piano roll's help window as the session last had it (views/src/piano_roll/roll_help.h): open or not,
@@ -343,6 +371,8 @@ public:
   doc::DocumentStore& store() noexcept { return store_; }
   const doc::DocumentStore& store() const noexcept { return store_; }
   const doc::Snapshot& doc() const noexcept { return store_.current(); }
+  // VS.5: the same, with what is still being worked out finished first (doc::LateEdits): for what saves, renders or exports it.
+  const doc::Snapshot& settledDoc() { return store_.settled(); }
   // SW.P1: doc::findDevice(*doc(), id), the same answer. A view rebuild asks it thousands of times (a panel element's
   // face, a cable end), each a walk of every device of the project: after a few lookups on one document the context
   // indexes it (one walk; kept until the document changes).
@@ -537,8 +567,8 @@ public:
   std::string projectName() const { return projectNameOf(projectDir_); }
   // The document differs from the last saved/loaded one (pointer comparison: undoing back to it is clean again), or
   // view state that the project file keeps (folds, track and lane heights, lane visibility) changed since, or a plugin's
-  // own state did (AU.2).
-  bool dirty() const noexcept { return store_.current() != saved_ || viewStateDirty_ || pluginStateDirty_; }
+  // own state did (AU.2), or an edit is still being worked out (VS.5).
+  bool dirty() const noexcept { return store_.current() != saved_ || store_.waiting() || viewStateDirty_ || pluginStateDirty_; }
   // AS.1: the snapshot last saved or loaded (the autosave compares the current one with it: equal = nothing to keep).
   const doc::Snapshot& savedSnapshot() const noexcept { return saved_; }
   // Views call this after changing the store's ViewState (it is saved with the project but not undoable, so the
@@ -772,8 +802,16 @@ public:
   using ClipEditorOpener = std::function<bool(const doc::ClipRef& clip, bool focus)>;
   void setClipEditorOpener(ClipEditorOpener f) { clipEditorOpener_ = std::move(f); }
   bool openFloatingClip(const doc::ClipRef& clip, bool focus);
-  // Floating mode: whether `clip` is shown by the floating editor rather than the detail view (a valid note clip).
+  // Whether `clip` is shown by a floating editor rather than the detail view: a note clip in Floating mode, an audio
+  // clip with the sample window on (ZW.1; not while the panel is docked for want of room: setSampleDocked).
   bool clipFloats(const doc::ClipRef& clip) const;
+  // ZW.1: the sample window (null: none installed). sampleZooms: it is installed and chosen in the preferences.
+  void setSampleZoom(SampleZoom* z) noexcept { sampleZoom_ = z; }
+  SampleZoom* sampleZoom() const noexcept { return sampleZoom_; }
+  bool sampleZooms() const noexcept { return viewPrefs_.sampleWindow && sampleZoom_ != nullptr; }
+  // The selection fills the track area: its panel is in the detail view for as long as it is selected.
+  void setSampleDocked(bool on);
+  bool sampleDocked() const noexcept { return sampleDocked_; }
   // The clip the active floating window edits (the live input's clip in Floating mode: liveEditedClip); set by it.
   void setFloatingClip(const doc::ClipRef& clip) noexcept { floatingClip_ = clip; }
   // PR.1: every clip view registers itself (the docked one first); the pianoroll actions act on the ACTIVE one — the
@@ -1003,7 +1041,15 @@ public:
   // Setting a clip opens the detail view the first time (it starts collapsed until a clip is opened: T3.x-fix-look,
   // the M3 review's UI §5); after the user has shown or hidden it (Ctrl+Alt+L, Shift+Tab, the status bar) their
   // choice stands.
-  void setDetailClip(const doc::ClipRef& clip);
+  // BR23.A: `at` (ticks from the clip's start, 0 <= at): where the user pressed on it: the clip view comes up centred there
+  // (time, and the notes around it), also when it shows the clip already. Without it a new clip is fitted whole.
+  void setDetailClip(const doc::ClipRef& clip, std::optional<Ticks> at = std::nullopt);
+  struct DetailFocus {
+    doc::ClipRef clip{};
+    Ticks at = 0;
+    uint64_t serial = 0;  // counts up with every press; 0: none yet
+  };
+  const DetailFocus& detailFocus() const noexcept { return detailFocus_; }
   // The track the arrangement has selected (its first selected track; invalid: none). The control bar shows its tuning.
   doc::TrackId selectedTrack() const noexcept { return selectedTrack_; }
   void setSelectedTrack(doc::TrackId t);
@@ -1040,6 +1086,18 @@ public:
   // while recording: the playback link takes the touches when the session ends (takeRecordedAutomation) and commits
   // them with the take as one undo step ("Record"; doc::ops::RecordingCommit::automation). Undo / redo never touch.
   bool recordingAutomation() const noexcept { return !autoTakes_.empty(); }
+  // VS.4b: while one of these lives, a change is no touch: the knob is turned, over the whole song, and nothing of it is
+  // recorded. For a tool that edits what has no moment (the Visualizer's EQ lines). UI thread.
+  class NoTouch {
+  public:
+    explicit NoTouch(ViewContext& ctx) noexcept : ctx_(ctx) { ++ctx_.noTouch_; }
+    ~NoTouch() { --ctx_.noTouch_; }
+    NoTouch(const NoTouch&) = delete;
+    NoTouch& operator=(const NoTouch&) = delete;
+
+  private:
+    ViewContext& ctx_;
+  };
   // The touches so far (open ones end at `end`, the session's last tick, when given), each recorded parameter's override
   // lifted (its lane plays what was written); the context forgets them.
   std::vector<doc::ops::RecordedAutomation> takeRecordedAutomation(std::optional<Ticks> end = std::nullopt);
@@ -1334,6 +1392,8 @@ private:
   doc::DeviceSet blockClipboard_;  // GU.2, AQ.7
   RollHelpView rollHelp_;         // KB.help2
   ClipEditorOpener clipEditorOpener_;    // PR.1
+  SampleZoom* sampleZoom_ = nullptr;     // ZW.1
+  bool sampleDocked_ = false;            // ZW.1
   doc::ClipRef floatingClip_{};          // PR.1
   std::vector<ClipView*> clipViews_;     // PR.1: the docked one first
   ClipView* activeClipView_ = nullptr;   // PR.1
@@ -1400,6 +1460,7 @@ private:
   std::vector<uint8_t> learnValues_;                 // MM.1: the picked source's recent values (relative detection)
   std::string learnKey_;                             // … of this source and target
   doc::ClipRef detailClip_{};
+  DetailFocus detailFocus_{};
   std::vector<doc::ParamRef> overrides_;  // sorted (T3.15)
   // AR.1: one per parameter touched while recording.
   struct AutoTake {
@@ -1408,6 +1469,7 @@ private:
     bool overrode = false;  // that touch overrode the lane (lifted on release)
   };
   std::vector<AutoTake> autoTakes_;
+  int noTouch_ = 0;  // NoTouch
   std::optional<Ticks> recordTick(const doc::Project& p);
   bool recordTouch(const doc::StoreEvent& e, const doc::ParamRef& r, Ticks tick);
   bool releaseTouches(bool cancel);

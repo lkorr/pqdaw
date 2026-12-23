@@ -229,7 +229,7 @@ std::vector<MenuItem> MenuBar::items(int32_t i) const {
       break;
     case 1: {  // Edit
       const doc::History& h = ctx_.store().history();
-      v.push_back(act(h.canUndo() ? "Undo " + std::string(h.undoLabel()) : std::string("Undo"), "edit.undo"));
+      v.push_back(act(ctx_.store().canUndo() ? "Undo " + std::string(ctx_.store().undoLabel()) : std::string("Undo"), "edit.undo"));
       v.push_back(act(h.canRedo() ? "Redo " + std::string(h.redoLabel()) : std::string("Redo"), "edit.redo"));
       v.push_back(MenuItem::sep());
       const EditScope scope = editScope(tree());

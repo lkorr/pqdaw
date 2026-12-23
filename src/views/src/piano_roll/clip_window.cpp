@@ -132,7 +132,10 @@ void ClipWindows::retitle(ClipWindow& w) const {
 }
 
 ClipWindow* ClipWindows::show(const doc::ClipRef& clip, bool focus) {
-  if (!ctx_.clipFloats(clip)) return nullptr;
+  if (!ctx_.viewPrefs().floatingClipEditor || !ctx_.clipFloats(clip)) return nullptr;
+  if (const doc::Track* t = doc::findTrackPtr(*ctx_.doc(), clip.track);  // ZW.1: an audio clip floats in the sample window
+      t->clips[static_cast<size_t>(doc::findClipIndex(*t, clip.clip))].isAudio())
+    return nullptr;
   ClipWindow* w = nullptr;
   for (ClipWindow* o : open_)
     if (sameClip(o->clip(), clip)) w = o;

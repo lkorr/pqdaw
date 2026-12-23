@@ -51,6 +51,8 @@ public:
   bool enabled(ActionIndex a) const;
   // Runs the handler if enabled. Returns whether it ran.
   bool invoke(ActionIndex a) const;
+  // VS.5: runs before the handler of every action, whatever asked for it (a key, a menu, a button).
+  std::function<void(ActionIndex)> before;
 
 private:
   struct Action {

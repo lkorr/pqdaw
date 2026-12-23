@@ -51,6 +51,15 @@
 //   right-click   Warp From Here (at the marker or point: markers after it go, the source reads at the detected tempo
 //              from there), Warp as N-Bar Loop (N the power of two nearest the detected tempo, else 120 BPM), Delete
 //              Warp Marker.  ops::warpFromHere / warpAsLoop (an Off clip warps in the "Default warp mode" preference)
+// ZW.1 / ZW.2: in the sample window (audio_clip/sample_window.h) the same panel shows the clips it is given (showClips)
+// rather than the detail clip, laid out stacked: the waveform on top, the cards in one row under it.
+//   One clip     the view opens fitted to the part it plays; with a highlight (a time selection over part of the clip) to
+//                that part, the rest dimmed. Edits are the whole clip's, as docked.
+//   Several      no waveform (as Live's clip view: only what they have in common): the cards edit all of them, one undo
+//                step per change. A control shows the first clip's value and, where they differ, the range they span;
+//                moving it shifts every clip by as much; at an end of its range, typed or reset, all get that value.
+//                A chip some of them have is outlined; pressing it gives it to all. The mode's card shows when they
+//                share the mode.
 // SX.2: the Clip / Warp / mode cards' edits, specs and readouts are pq/views/audio_clip/clip_edits.h, shared with the
 // radial clip menu (pq/views/audio_clip/clip_menu.h), which offers every one of these controls around the clip.
 //
@@ -60,8 +69,12 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <span>
 #include <string_view>
+#include <utility>
+#include <vector>
 
+#include "pq/core/grid.h"
 #include "pq/document/edit_core.h"
 #include "pq/document/model.h"
 #include "pq/tuning/tuning.h"
@@ -107,6 +120,17 @@ public:
   bool hasClip() const noexcept { return clip_ != nullptr; }
   const doc::ClipRef& clipRef() const noexcept { return ref_; }
   const doc::AudioClip* clip() const noexcept { return clip_.get(); }
+  // ZW.1: shows `clips` (audio clips, the first one leads; those that went are passed over) with `highlight` (song ticks;
+  // one clip) instead of the detail clip, stacked, the view fitted; clearClips goes back to the detail clip, docked.
+  void showClips(std::span<const doc::ClipRef> clips, std::optional<TickRange> highlight);
+  void clearClips();
+  std::span<const doc::ClipRef> clips() const noexcept { return targets_; }
+  bool several() const noexcept { return targets_.size() > 1; }
+  // Stacked: the cards' row (logical px): its height, and the width at which no card is scaled down.
+  static constexpr float kCardsH = 132.0f;
+  float cardsWidth() const;
+  // "kick.wav · 44.1 kHz · 16-bit · stereo · 2.50 s" (one clip), as the docked box's two lines say.
+  std::string fileLine() const;
 
   // --- edits (also what the controls do; tests call them directly) ---
   bool setGain(float db);
@@ -138,6 +162,8 @@ public:
   ui::IRect sampleRect() const noexcept;    // the waveform
   ui::IRect rulerRect() const noexcept;     // the strip above it (marker, brace)
   float xOfFrame(double frame) const noexcept;
+  // ZW.1: [x0, x1] of the highlighted part (nullopt: none, or it is the whole clip).
+  std::optional<std::pair<float, float>> highlightX() const noexcept;
   // WF.1: the time ruler under the strip (a drag on it scrolls and zooms the view, a double-click shows everything), and
   // the view: the fractions z0 … z1 of the whole sample (a warped clip: of its content axis) the display shows, how much
   // of the last paint's waveform is the signal itself (0: the peak / RMS body alone … 1: the signal alone: ≤ 8 frames
@@ -173,8 +199,27 @@ private:
   friend class audio_clip::TransposeKnob;
   bool dispatch(const doc::ops::EditResult& e, std::string_view what);
   void bindGesture(ui::ValueControl& c, std::string label, std::function<void(double)> apply);
+  // ZW.2: what the controls edit (the targets, else the clip shown), and an edit of each from a control at `v`: `read` is
+  // a clip's own value, `edit` makes its edit. The clips move from where the gesture found them (base_).
+  std::span<const doc::ClipRef> edited() const noexcept { return targets_.empty() ? std::span<const doc::ClipRef>(&ref_, 1) : std::span<const doc::ClipRef>(targets_); }
+  using Read = std::function<double(const doc::AudioClip&)>;
+  using EditOne = std::function<doc::ops::EditResult(const doc::Project&, const doc::ClipRef&, const doc::AudioClip&, double)>;
+  void turn(const ui::ValueControl& c, double v, std::string_view what, const Read& read, const EditOne& edit);
+  void turnTranspose();
+  void captureBase();
+  void dropBase() noexcept;
+  void refreshSeveral();
+  void setStacked(bool on);
 
   ViewContext& ctx_;
+  // ZW.1 / ZW.2: the clips given (empty: the detail clip), the part highlighted, the clips and their tunings as the
+  // control gesture that runs found them.
+  std::vector<doc::ClipRef> targets_;
+  std::optional<TickRange> highlight_;
+  bool stacked_ = false;
+  doc::Snapshot baseDoc_;  // (holds base_)
+  std::vector<const doc::AudioClip*> base_;
+  std::vector<std::optional<tuning::Tuning>> baseTunings_;  // (several clips, a transpose turned)
   doc::ClipRef ref_{};
   doc::AudioClipPtr clip_;
   doc::Snapshot snap_;
@@ -202,6 +247,7 @@ private:
   audio_clip::Chip* loop_ = nullptr;
   // T6.8: the mode card (titled with the mode; shown when the mode has settings) and its controls.
   audio_clip::Section* mode_ = nullptr;
+  ui::Widget* clipCard_ = nullptr;  // (ZW.2: wider for several clips, whose readouts are ranges)
   float modeW_ = -1.0f;  // AC.fix: the mode card's width in a column of its own (0: hidden), as last given to flow_
   ui::Widget* beatsCol_ = nullptr;
   audio_clip::Chip* preserve_[5] = {};   // Transients, 1/4, 1/8, 1/16, 1/32
@@ -209,7 +255,8 @@ private:
   audio_clip::ClipKnob *beatsEnv_ = nullptr, *grain_ = nullptr, *flux_ = nullptr, *formants_ = nullptr, *envOrder_ = nullptr;
 };
 
-// Adds the audio clip view to the shell's ClipDetail slot (next to the piano roll; one line in installDefaultContent).
+// Adds the audio clip view to the shell's ClipDetail slot (next to the piano roll; one line in installDefaultContent), with
+// the sample window it can move into (audio_clip/sample_window.cpp).
 AudioClipView& installAudioClipView(Shell& shell);
 AudioClipView* findAudioClipView(Shell& shell);
 

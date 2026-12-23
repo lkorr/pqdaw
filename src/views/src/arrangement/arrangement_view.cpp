@@ -213,7 +213,8 @@ void ArrangementView::registerActions() {
        [ed] { return !ed->selection().clips.empty() || !ed->selection().tracks.empty(); });
   edit("arrangement.reverse", [ed] { (void)ed->reverseSelection(); }, clipsOrRange);  // BR.E: R
   // SX.6: Ctrl+Space: hides / shows the clip popup of the one selected audio clip.
-  edit("arrangement.clipMenu", [ed] { ed->toggleClipPopup(); }, [ed] { return ed->popupTarget().clip.valid(); });
+  edit("arrangement.clipMenu", [ed] { ed->toggleClipPopup(); },
+       [this, ed] { return !ctx_.sampleZooms() && ed->popupTarget().clip.valid(); });
   // TF.1: Ctrl+Q / Ctrl+Shift+Q with MIDI clips selected (else the chords fall through).
   auto noteClips = [this, ed] {
     for (const doc::ClipRef& r : ed->selection().clips)
@@ -519,6 +520,11 @@ bool ArrangementView::onKey(const KeyEvent& e) {
     editor_->dragStateChanged();  // SX.6: the clip popup comes back
     return true;
   }
+  if (e.down && e.key == key::kEscape && editor_->draggingTracks()) {  // BR23.A
+    editor_->cancelTrackDrag();
+    if (tree() && tree()->captured()) tree()->releaseCapture();
+    return true;
+  }
   if (e.down && e.key == key::kEscape && editor_->dragging()) {
     editor_->abortDrag();
     if (tree() && tree()->captured()) tree()->releaseCapture();
@@ -609,6 +615,7 @@ void ArrangementView::onDocument(const doc::StoreEvent& e) {
 void ArrangementView::onViewChange(uint32_t bits) {
   if (bits & view_change::kTimeWindow) applyTimeWindow();  // TL.1: zoomed or scrolled here or in the project patch view
   if (bits & view_change::kTransport) refreshTransport();
+  if ((bits & view_change::kPrefs) && editor_) editor_->syncClipPopup();  // ZW.1: the popup or the sample window
   if (bits & view_change::kGrid) {
     lanes_->markDirty();
     ruler_->markDirty();
@@ -1294,6 +1301,7 @@ void ArrangementView::panBy(Vec2 d) {
 
 int32_t ArrangementView::scrollY() const noexcept { return scroll_->scrollY(); }
 void ArrangementView::scrollToY(int32_t devicePx) { scroll_->scrollTo(0, devicePx); }
+bool ArrangementView::scrollTracksForDrag(Vec2 pos, double dt) { return scroll_->autoScrollDrag(pos, dt); }
 
 void ArrangementView::revealTick(Ticks t) {
   const IRect lv = lanesViewport();

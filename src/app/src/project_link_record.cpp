@@ -397,7 +397,7 @@ void ProjectLink::commitTakes() {  // UI thread
 void ProjectLink::commitTake(doc::DocumentStore& target, const PendingTake& take) {  // UI thread
   doc::DocumentStore* store = &target;
   const RecordingResult& r = take.result;
-  const doc::Project& p = *store->current();
+  const doc::Project& p = *store->settled();  // VS.5: (a take ends by itself: no action comes before it)
   const TempoMap& tm = p.timeline->tempoMap;
   const double sr = r.sampleRate;
   const uint32_t pdc = take.pdc;

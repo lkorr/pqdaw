@@ -9,9 +9,12 @@
 //                  a shape covers of them another and quick (weigh): a loop that moves needs only that.
 //   last second    the one the analysis has printed: it is kBehind late. What a source has not printed again since that
 //                  moment was played (muted by a solo, its old print still there) is not in it.
-//   paint EQ (VS.4)  rowWeights(): the one place where what is done to a source since it was printed comes into the numbers.
+//   the EQs (VS.4b)  the numbers are of the sound as it would be played now, as the picture shows it: every stretch that was heard
+//                  through one EQ is weighed by now / then of its own, and all of them by what the group's or the master's EQs do to
+//                  them together (setGains, rowWeights).
 // UI thread.
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -19,7 +22,9 @@
 #include <vector>
 
 #include "highlight.h"
+#include "pq/core/aligned_buffer.h"
 #include "pq/views/visualizer_port.h"
+#include "print_picture.h"
 #include "stereo_pane.h"
 
 namespace pq::views::visualizer {
@@ -39,6 +44,9 @@ public:
   // SourceShare::source is a place in this list. False: they are the same. `others`: not only edited since (a revision): what
   // was measured of them says nothing. Else it stands, and so does a measurement that is going on: the prints did not change.
   bool setSources(std::vector<Source> sources, bool others);
+  // What the EQs do to each of them now and did when it was printed, and to `all` of them together (the picture's: as many as there
+  // are sources). False: the same. The last numbers stand until they are measured again.
+  bool setGains(std::span<const PrintPicture::Source> sources, RowGainPtr all);
   // The last finished ones.
   const HighlightShares& shares() const noexcept { return shares_; }
   void forget() { shares_ = {}, next_ = kIdle; }
@@ -56,11 +64,21 @@ public:
   uint32_t slicesRead() const noexcept { return read_; }  // (tests: kept ones are not read again)
 
 private:
-  // What a paint EQ does to `source` now that it did not do when these columns were printed (VS.4: now / then, as the picture
-  // draws it), as a factor for the power of each of the kRows rows; null: nothing. Always null until VS.4 is in: the shares
-  // are those of the sound as it was printed. One table is right for a stretch in which neither the EQ moves nor the
-  // printed revision changes: another one has to be measured in pieces. Valid until the next call.
-  const float* rowWeights(const Source& source, StereoPane::Columns time) const noexcept;
+  // What is done to source `i` now that was not done to it when it was printed at `revision` (now / then × all_, as the picture
+  // draws it), as a factor for the power of each of the kRows rows; null: nothing. The mean over `time` of what moves. Valid
+  // until the next call.
+  const float* rowWeights(size_t i, uint32_t revision, StereoPane::Columns time);
+  // Σ power × ticks of source `i` in regions_, each stretch of it by the weights of the EQ it was heard through; pieces of at
+  // most kPieces a highlight where the EQ moves.
+  double energy(const dsp::PrintStore::View& view, size_t i);
+  static constexpr int64_t kPieces = 64;
+  bool weighed(size_t i) const noexcept { return all_ != nullptr || (i < gains_.size() && gains_[i].any()); }
+  struct Gain {
+    RowGainPtr now;
+    std::shared_ptr<const PrintedGains> then;
+    friend bool operator==(const Gain&, const Gain&) = default;
+    bool any() const noexcept { return now != nullptr || (then != nullptr && std::any_of(then->begin(), then->end(), [](const PrintedGain& g) { return g.gain != nullptr; })); }
+  };
 
   static constexpr size_t kIdle = ~size_t{0};
   struct Part {
@@ -75,6 +93,11 @@ private:
   };
   VisualizerPort& port_;
   std::vector<Source> sources_;
+  std::vector<Gain> gains_;  // by source, or none
+  RowGainPtr all_;
+  GainRatio ratio_;
+  AlignedBuffer<float> weights_;
+  std::vector<dsp::PrintStore::Region> piece_;
   HighlightShares shares_, building_;
   std::vector<dsp::PrintStore::Region> regions_;
   std::vector<HighlightShape::Stretch> strips_;

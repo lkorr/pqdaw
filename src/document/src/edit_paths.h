@@ -68,4 +68,7 @@ Status parallel(Steps& k, IdSource& ids, DeviceId like, DeviceId chain);
 // there (refused in an Audio Effect Rack).
 Status intoChain(Steps& k, IdSource& ids, DeviceId chain, const std::vector<DeviceId>& stage, uint32_t index, bool instrument);
 
+// A value block set to `value` in its curve's units (the knob position that gives it; nothing when it is there). edit_eq.cpp.
+Status setUnits(Steps& k, DeviceId block, double value);
+
 }  // namespace pq::doc::ops::detail

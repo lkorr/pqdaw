@@ -8,6 +8,8 @@
 // the drag), but only commitGesture() records history, as ONE entry from the snapshot before the gesture to the
 // last one. cancelGesture() (Esc) restores the snapshot from before the gesture and leaves no history.
 //
+// Late edits (VS.5): what the user has done and is still being worked out. See LateEdits.
+//
 // Not thread-safe: UI thread only. The engine sees the document only through the plain-data images T3.16/T3.17
 // build from snapshots.
 
@@ -189,6 +191,23 @@ struct StoreEvent {
   const ChangeSet& changes;
 };
 
+// VS.5: edits the user has made that are not in the document yet, since what they come to is still being worked out (the strokes
+// of the Visualizer's EQ brush: a fit of some frames). They are the store's to know, because whatever comes next must find them
+// done, wherever it comes from (a key, a menu, a button, a timer, a controller):
+//   every edit and gesture, redo   finishes them first (so a freeze renders them, a clip takes them along)
+//   settled()                      the same, for what reads the document as a whole and is no edit: saved, autosaved, exported
+//   undo                           takes the newest of them back, and nothing else
+//   reset                          drops them: they belong to the document that goes
+// Not while a gesture is open: they come after it, as steps of their own.
+class LateEdits {
+public:
+  virtual ~LateEdits() = default;
+  virtual size_t late() const noexcept = 0;                  // how many
+  virtual std::string_view lateLabel() const noexcept = 0;   // the newest one's, as its step in the history will be called
+  virtual void finishLate() = 0;                             // all of them, in their order, each through DocumentStore::dispatchLate
+  virtual void dropLate() = 0;                               // the newest one
+};
+
 using Listener = std::function<void(const StoreEvent&)>;
 using ListenerId = uint32_t;
 
@@ -202,6 +221,18 @@ public:
   DocumentStore& operator=(const DocumentStore&) = delete;
 
   const Snapshot& current() const noexcept { return current_; }
+  // The document with everything the user has done: late edits are finished first.
+  const Snapshot& settled() {
+    settle();
+    return current_;
+  }
+  // One at a time; null: none. It outlives its registration or takes it back.
+  void setLateEdits(LateEdits* e) noexcept { late_ = e; }
+  LateEdits* lateEdits() const noexcept { return late_; }
+  // Some wait (not: they are being brought in right now).
+  bool waiting() const noexcept { return late_ != nullptr && !bringing_ && late_->late() > 0; }
+  // An edit that was late: dispatch() without finishing the others first.
+  Status dispatchLate(const Command& c);
   IdSource& ids() noexcept { return ids_; }
   // GU.1: the device library edits made in units resolve their params' curves with (ops::setDeviceParamValue: project
   // builders, scripts; the views set it: ViewContext::setDeviceLibrary). Null: none (the store never reads it itself).
@@ -238,9 +269,13 @@ public:
   Status dispatchReplacing(const Command& c);
 
   // Undo/redo restore the stored snapshot pointer. Both return false when there is nothing to do or a gesture is
-  // in progress (commit or cancel it first).
+  // in progress (commit or cancel it first). While late edits wait undo() takes the newest of them back instead: the
+  // document, its history and what can be redone stay as they are.
   bool undo();
   bool redo();
+  // What undo() would do, and its label.
+  bool canUndo() const noexcept { return !gesture_ && (waiting() || history_.canUndo()); }
+  std::string_view undoLabel() const noexcept { return waiting() ? late_->lateLabel() : history_.undoLabel(); }
 
   // Replaces the document (open/new) and clears the history; ids continue after the new document's largest id.
   void reset(Snapshot s);
@@ -274,6 +309,7 @@ private:
   };
 
   void notify(StoreEventKind kind, const Snapshot& before, const Snapshot& after, const ChangeSet& changes);
+  void settle();
 
   IdSource ids_;  // before current_: the default constructor draws the default project's ids from it
   const DeviceLibrary* devices_ = nullptr;  // GU.1
@@ -281,6 +317,8 @@ private:
   ViewState view_;
   History history_;
   std::optional<Gesture> gesture_;
+  LateEdits* late_ = nullptr;        // VS.5
+  bool bringing_ = false;            // … they are being brought in
   uint64_t coalesceKey_ = 0;         // dispatchCoalescing: the key of the run that recorded entry coalesceAt_ − 1
   size_t coalesceAt_ = 0;
   ChangeSet step_;                   // scratch for each dispatch
