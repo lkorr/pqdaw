@@ -466,3 +466,76 @@ TEST_CASE("DS.4 drum sequencer: Pitch +1200 c on the snare doubles its rendered 
   MESSAGE("snare zero crossings in 25 ms: " << n0 << " at 0 c, " << n2 << " at +1200 c");
   CHECK(static_cast<double>(n2) == doctest::Approx(2.0 * n0).epsilon(0.1));
 }
+
+// AF.4: the sequencer does not run while its track sleeps. An edit that wakes the track in the middle of the gate starts the
+// pattern again where the song is, not at the loop's next pass.
+TEST_CASE("AF.4 drum sequencer: a track that slept, woken in the middle of its gate, plays the pattern on") {
+  Rig r("pq_af4_drums", 8.0);
+  const auto link = [&] {
+    app::LinkConfig c;
+    c.compileThread = false;
+    c.sleepAfterMs = 0.0f;
+    c.jit = false;
+    c.freeze = true;
+    c.sampleRate = kRate;
+    c.projectDir = r.dir.string();
+    auto l = app::ProjectLink::create(c, r.store.current());
+    REQUIRE_MESSAGE(l.ok(), (l.ok() ? std::string() : l.error().message));
+    REQUIRE((*l)->waitForSamples(30.0));
+    (*l)->flush();
+    (*l)->setLoop({0, 4 * kBarTicks, true});
+    return std::move(l.value());
+  };
+  const std::unique_ptr<app::ProjectLink> a = link(), b = link();
+  const ListenerId sub = r.store.subscribe([&](const StoreEvent& e) {
+    a->onDocumentChange(e);
+    b->onDocumentChange(e);
+  });
+  std::vector<float> x, y;
+  int64_t time = 0;
+  const auto run = [&](SampleTime n) {
+    std::vector<float> left(64), right(64);
+    for (; n > 0; n -= 64, time += 64)
+      for (const auto& [l, to] : {std::pair{a.get(), &x}, std::pair{b.get(), &y}}) {
+        float* out[2] = {left.data(), right.data()};
+        engine::AudioBlock block;
+        block.out = out;
+        block.numOut = 2;
+        block.frames = 64;
+        block.frameTime = time;
+        l->engine().process(block);
+        to->insert(to->end(), left.begin(), left.end());
+        (void)l->playhead();
+      }
+  };
+  using State = app::ProjectLink::TrackSleepState;
+  run(64);
+  REQUIRE(a->requestSleep(r.track));
+  for (int k = 0; k < 100 && a->trackSleep(r.track).state != State::Ready; ++k) {
+    REQUIRE(a->waitForFreeze(60.0));
+    run(64);
+  }
+  a->play(0);
+  b->play(0);
+  x.clear();
+  y.clear();
+  run(kBar);
+  for (int k = 0; k < 20 && a->trackSleep(r.track).state != State::Asleep; ++k) run(kBar);
+  REQUIRE_MESSAGE(a->trackSleep(r.track).state == State::Asleep, a->trackSleep(r.track).why);
+  // Bar 2 of a lap at least one seam later, a third of a beat in.
+  const SampleTime lap = 4 * kBar, now = static_cast<SampleTime>(x.size());
+  run((now / lap + 2) * lap + kBar + 8000 - now);
+  r.edit({ops::Edit{AddClip{r.track, playback_fixture::clip(r.store.ids(), 100 * kBarTicks, kBarTicks,
+                                                            {playback_fixture::note(r.store.ids(), 0, kPpq, 0)}, "far")}}});
+  a->flush();
+  b->flush();
+  const auto from = static_cast<SampleTime>(x.size());
+  run(kBar);
+  CHECK(a->trackSleep(r.track).state == State::Live);
+  run(kBar);
+  const double woken = rms(x, from + kBar, from + 2 * kBar), live = rms(y, from + kBar, from + 2 * kBar);
+  MESSAGE("the second bar after the edit: " << woken << ", never asleep " << live);
+  CHECK(live > 0.01);
+  CHECK(woken == doctest::Approx(live).epsilon(0.05));
+  r.store.unsubscribe(sub);
+}

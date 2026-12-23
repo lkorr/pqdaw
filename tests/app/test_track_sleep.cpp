@@ -761,6 +761,43 @@ TEST_CASE("AF.2 sleep: woken at the loop seam, urgently and calmly: no hole; fro
 
 // AQ.23 / AQ.25: oversampled regions rest in silence and tell of their tails: the live side, cleared, runs hidden through
 // the gaps of the song with its regions resting, unheard, and must come out of it as the side that never slept.
+// While a track sleeps its note devices do not run: what they held when it fell asleep has ended since, its note-off unheard.
+TEST_CASE("AF.4 sleep: woken in the middle of a note that a note device plays: it plays on, and nothing of an earlier lap") {
+  bool held = true;
+  SUBCASE("one note over the whole loop") {}
+  SUBCASE("the notes that sounded when it fell asleep are over") { held = false; }
+  Rig r(held ? "arp_held" : "arp_over", [&](playback_fixture::Fixture& f) {
+    const auto& c = *findTrackPtr(*f.snap(), f.lead)->clips.front().clip;
+    std::vector<NoteKey> all;
+    for (const Note& n : c.notes) all.push_back(keyOf(n));
+    REQUIRE(f.store.dispatch(RemoveNotes{ClipRef{f.lead, f.leadClip}, std::move(all)}).ok());
+    std::vector<Note> n;
+    if (held) n.push_back(playback_fixture::note(f.store.ids(), 0, 2 * kTicksPerWhole, 3, -1));
+    else for (int32_t i = 0; i < 4; ++i) n.push_back(playback_fixture::note(f.store.ids(), i * kTicksPerWhole / 2, kTicksPerWhole / 2, 5 * i, -1));
+    REQUIRE(f.store.dispatch(AddNotes{ClipRef{f.lead, f.leadClip}, std::move(n)}).ok());
+    test_blocks::dispatchEdit(f.store, ops::addDevice(*f.snap(), f.store.ids(), f.lead, noteDevicePatch("arpeggiator"), DeviceKind::AudioEffect));
+  });
+  r.both([](app::ProjectLink& l) { l.setLoop({0, 2 * kTicksPerWhole, true}); });
+  r.ready(r.f.lead);
+  const size_t zero = r.a->bus.size();
+  r.both([](app::ProjectLink& l) { l.play(0); });
+  r.until(State::Asleep, 30.0);
+  // Over a seam at least, then into the middle of a note: 0.7 s of the loop.
+  r.run(4.0);
+  while (std::fabs(std::fmod(static_cast<double>(r.a->bus.size() - zero) / kSr, 4.0) - 0.7) > 0.005) r.run(0.0);
+  r.edit(AddClip{r.f.lead, playback_fixture::clip(r.f.store.ids(), 100 * kTicksPerWhole, kTicksPerWhole,
+                                                  {playback_fixture::note(r.f.store.ids(), 0, kPpq, 0)}, "far")});
+  CHECK(r.sleep().state != State::Asleep);
+  r.run(0.8);
+  size_t from = r.a->bus.size();
+  r.run(1.0);
+  CHECK(r.nullDb(from) <= -60.0);
+  r.run(1.0);
+  from = r.a->bus.size();
+  r.run(4.0);
+  CHECK(r.nullDb(from) <= -60.0);
+}
+
 TEST_CASE("AF.2 sleep: an oversampled feedback loop, its regions resting while it wakes unheard: null asleep, calmly awake, and a lap after an urgent wake") {
   Rig r("oversampled", [](playback_fixture::Fixture& f) {
     const DeviceId tap = echo(f);
