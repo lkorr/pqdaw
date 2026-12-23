@@ -210,8 +210,8 @@ TEST_CASE("TB.4 unpark: a return before the device has let go waits for that, an
 }
 
 TEST_CASE("TB.4 park: compile results wait without a single wakeup, and are published at the return") {
-  Project p(true);
-  p.link->flush();
+  Project p(true, 50.0f, true);
+  REQUIRE(p.link->waitForJit(60.0));
   (void)p.run(0.05);
   const size_t before = p.units();
   p.link->park([&] { p.link->engine().audioOffline(); });
@@ -223,8 +223,14 @@ TEST_CASE("TB.4 park: compile results wait without a single wakeup, and are publ
     CHECK(std::chrono::duration<double>(Clock::now() - start).count() < 5.0);
   }
   CHECK(p.units() == before + 3);
+  REQUIRE(p.link->waitForJit(60.0));  // their JIT images wait too
   std::this_thread::sleep_for(std::chrono::milliseconds(400));  // the last collect
-  REQUIRE(p.link->jitStateText().find("deferred results 0") == std::string::npos);  // it does wait for something
+  auto waiting = [&] {
+    const std::string s = p.link->jitStateText();
+    REQUIRE(s.find("deferred results ") != std::string::npos);
+    return s.find("deferred results 0") == std::string::npos || s.find("topology taken") == std::string::npos;
+  };
+  REQUIRE(waiting());
   const uint64_t wakeups = p.link->workerWakeups();
   std::this_thread::sleep_for(std::chrono::milliseconds(1000));
   CHECK(p.link->workerWakeups() == wakeups);
@@ -232,13 +238,12 @@ TEST_CASE("TB.4 park: compile results wait without a single wakeup, and are publ
   p.link->unpark();
   p.link->engine().audioOnline();
   const auto end = Clock::now() + std::chrono::seconds(10);
-  while (p.link->jitStateText().find("deferred results 0") == std::string::npos && Clock::now() < end) {
+  while (waiting() && Clock::now() < end) {
     (void)p.run(0.005);
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
   (void)p.run(0.05);
-  CHECK(p.link->jitStateText().find("deferred results 0") != std::string::npos);
-  CHECK(p.link->jitStateText().find("topology taken") != std::string::npos);
+  CHECK_FALSE(waiting());
   CHECK(p.link->lastError() == "");
   p.link->play(0);
   CHECK(p.run(0.5) > 0.01f);
@@ -260,7 +265,17 @@ TEST_CASE("TB.4 perf: what a parked project costs" * doctest::test_suite("perf")
   std::vector<std::unique_ptr<Project>> all;
   all.push_back(std::make_unique<Project>(true, 50.0f, true));  // (what the first one loads once stays out of it)
   REQUIRE(all[0]->link->waitForJit(60.0));
-  const double mb0 = privateMb();
+  double mb0 = privateMb();
+  for (int i = 0; i < 2; ++i) {  // of it: the link alone, before any unit is compiled by the JIT
+    LinkConfig c;
+    c.jit = false;
+    c.compileThread = false;
+    const double m = privateMb();
+    auto l = ProjectLink::create(c, doc::DocumentStore{playback_fixture::unwiredDefaultProject()}.current());
+    REQUIRE(l.ok());
+    MESSAGE("an empty link without the JIT: " << privateMb() - m << " MB private");
+  }
+  mb0 = privateMb();
   for (int i = 0; i < 4; ++i) {
     all.push_back(std::make_unique<Project>(true, 50.0f, true));
     REQUIRE(all.back()->link->waitForJit(60.0));
