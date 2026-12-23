@@ -224,17 +224,17 @@ TEST_CASE("TB.2 swap: another engine under the running stream while both sound: 
   AudioOutput out(a->engine(), config(), rig.factory());
   started(rig, out);
   a->play(0);
-  rig.ticks(200);  // about 1 s
-  const float level = peakOf(rig.left.data() + rig.left.size() - 24000, 24000);
-  const float slope = stepOf(rig.left.data() + rig.left.size() - 24000, 24000);
+  rig.ticks(200);  // the song's first second
+  const float level = peakOf(rig.left.data() + rig.left.size() - 51200, 51200);
+  const float slope = stepOf(rig.left.data() + rig.left.size() - 51200, 51200);
   REQUIRE(level > 0.01f);
   const size_t from = rig.left.size();
-  b->play(0);  // told to play before it is driven: it starts with its first block
   ProjectLink* cur = a.get();
   ProjectLink* other = b.get();
   for (uint64_t k = 1; k <= 7; ++k) {
     CAPTURE(k);
     const size_t at = rig.left.size();
+    other->play(0);  // told to play before it is driven: it starts with its first block (from a note's onset, every time)
     out.swapEngine(other->engine());
     REQUIRE(rig.tickUntil([&] { return out.swaps() == k; }));
     out.waitSwapped();  // returns at once
@@ -251,10 +251,9 @@ TEST_CASE("TB.2 swap: another engine under the running stream while both sound: 
     CHECK(peakOf(rig.left.data() + rig.left.size() - 256 * 30, 256 * 30) > 0.01f);  // and the other one sounds
   }
   REQUIRE(cur == b.get());
-  // The two signals' own slope plus the 5 ms ramp's: nothing jumps.
-  const float peak = std::max(level, peakOf(rig.left.data() + from, rig.left.size() - from));
-  const float own = std::max(slope, stepOf(rig.left.data() + rig.left.size() - 256 * 36, 256 * 36));
-  CHECK(stepOf(rig.left.data() + from, rig.left.size() - from) <= (own + peak / 240.0f) * 1.05f);
+  // The song's own slope (twice: the note it was taken away in is released while the first one starts again) plus the
+  // 5 ms ramp's: nothing jumps. A cut without the ramp steps by up to the level, about eight times this.
+  CHECK(stepOf(rig.left.data() + from, rig.left.size() - from) <= 2.0f * slope + 2.0f * level / 240.0f);
   a.reset();  // the tab is closed: its engine is freed, the stream goes on
   rig.ticks(200);
   CHECK(b->playhead().playing);
