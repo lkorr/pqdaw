@@ -538,6 +538,8 @@ public:
     uint64_t blocks = 0;  // image blocks run so far: unchanged since the last read = nothing was measured since
   };
   void readCosts(Costs& out) const;
+  // Non-RT (any number of readers): Costs::blocks alone, so it moves every kRankEvery image blocks.
+  uint64_t blocksRun() const noexcept { return pubBlocks_.load(std::memory_order_relaxed); }
   // Non-RT (SW.B4): only `channels` and `nonFinite` of the same buses, read without the reset request (any number of
   // readers: it changes no accumulation). The rest of each BusLevel stays zero.
   void readNonFinite(std::span<const uint32_t> buses, std::span<BusLevel> out) const;

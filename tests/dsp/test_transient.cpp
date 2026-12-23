@@ -122,7 +122,7 @@ double prefilterDb(const TransientPrefilter& c, double rate, double f) {
   double s1 = 0.0, s2 = 0.0;
   std::complex<double> h{0.0, 0.0};
   const double w = 2.0 * std::numbers::pi * f / rate;
-  for (int n = 0; n < static_cast<int>(rate); ++n) {  // 1 s: the response has long decayed (Q ≈ 0.9)
+  for (int n = 0; n < static_cast<int>(0.05 * rate); ++n) {  // 50 ms: the response has long decayed (Q ≈ 0.9 at 1 kHz: e^-170)
     const double x = n == 0 ? 1.0 : 0.0;
     const double v3 = x - s2, v1 = c.a1 * s1 + c.a2 * v3, v2 = s2 + c.a2 * s1 + c.a3 * v3;
     s1 = 2.0 * v1 - s1;

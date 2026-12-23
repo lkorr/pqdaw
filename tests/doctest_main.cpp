@@ -88,7 +88,10 @@ int main(int argc, char** argv) {
 #ifndef PQ_TEST_CHAOS_DELAY_US
 #define PQ_TEST_CHAOS_DELAY_US 0
 #endif
-  static const pq::ParallelTestDefault kParallel{2u, static_cast<uint32_t>(PQ_TEST_CHAOS_DELAY_US)};
+  // PQ_TEST_CHAOS_DELAY_US in the environment replaces it for one run (0: none; to hunt a race, more).
+  const char* delay = std::getenv("PQ_TEST_CHAOS_DELAY_US");
+  static const pq::ParallelTestDefault kParallel{
+      2u, delay != nullptr && *delay != '\0' ? static_cast<uint32_t>(std::strtoul(delay, nullptr, 10)) : static_cast<uint32_t>(PQ_TEST_CHAOS_DELAY_US)};
   pq::setParallelTestDefault(&kParallel);
   const std::filesystem::path tempDir = isolateTempDir();
   keepShard(argc, argv);
