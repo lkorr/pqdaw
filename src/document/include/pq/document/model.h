@@ -1103,8 +1103,9 @@ bool isValueDevice(const Device& d) noexcept;
 // delay time with a floor: its loop runs in sub-blocks). The price: an edit of its curve recompiles (SetParamCurve on
 // it is structural), where any other knob's range drags without one. lower.h "Ranged value blocks".
 inline constexpr std::string_view kValueRangedSetting = "ranged";
-// Whether `d` is a value block with that setting whose curve has a range to declare: min < max, not stepped, Clip
-// mode, no output conversion (its output is then within [min, max] at every position).
+// Whether `d` is a value block with that setting, or a Matrix's Smear (BR22.I: by its role), whose curve has a range to
+// declare: min < max, not stepped, Clip mode, no output conversion (its output is then within [min, max] at every
+// position).
 bool rangedValueBlock(const Device& d) noexcept;
 // LF.1: an OFF-AT-ZERO value block — the setting kValueOffAtZeroSetting = 1 on a continuous one (the LFO's Jitter and
 // Smooth) — is STRUCTURAL only while its knob gives exactly 0 and it chooses a branch (lower.h "Structural value

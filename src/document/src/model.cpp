@@ -5,6 +5,7 @@
 #include <numeric>
 
 #include "checks.h"
+#include "pq/document/modules_lanes.h"
 #include "pq/tuning/mos_tuning.h"
 
 namespace pq::doc {
@@ -343,7 +344,11 @@ const Device* groupMixBlockOf(const Track& t, DeviceId group) noexcept {
 bool rangedValueBlock(const Device& d) noexcept {
   if (!isValueDevice(d)) return false;
   const DeviceValue* r = d.setting(kValueRangedSetting);
-  if (r == nullptr || r->value != 1.0) return false;
+  // BR22.I: a Matrix's Smear is one by its role: each lane's delay line is then as long as that lane can get (schedule.h
+  // "maxDelayFrames"), not as the longest lane's.
+  const DeviceValue* role = d.setting(kMatrixRoleSetting);
+  const bool smear = role != nullptr && role->value == static_cast<double>(MatrixRole::Smear);
+  if (!smear && (r == nullptr || r->value != 1.0)) return false;
   const dsp::Curve* c = d.curve(kValueParam);
   return c != nullptr && c->min < c->max && c->step <= 0.0 && c->mode == dsp::CurveMode::Clip && c->output == dsp::CurveOutput::None;
 }
