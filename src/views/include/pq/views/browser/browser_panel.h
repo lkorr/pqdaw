@@ -36,10 +36,12 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "pq/document/model.h"
@@ -61,7 +63,7 @@ class Library;
 
 // Where the list comes from.
 struct BrowserSource {
-  enum class Kind : uint8_t { Place, Category, Collection, All };  // SP.4: All: every place (the Tab sample picker)
+  enum class Kind : uint8_t { Place, Category, Collection, All };  // SP.4: All: every place, one flat list
   Kind kind = Kind::Category;
   uint32_t index = static_cast<uint32_t>(library::Category::Samples);  // place index / Category / collection 0..6
   bool operator==(const BrowserSource&) const = default;
@@ -144,10 +146,9 @@ public:
   virtual BrowserSource hostSource() const noexcept = 0;
   virtual void chooseSource(BrowserSource s) = 0;
   virtual bool listsCategories() const noexcept { return true; }
-  virtual bool listsAll() const noexcept { return false; }  // SP.4: an "All" item first
 };
 
-// BR17.D: the rows of a place's folder tree (the browser's list with no search text; the sample picker's, SP.4: searched too):
+// BR17.D: the rows of a place's folder tree (the browser's list and the sample picker's; SP.4: searched too):
 // depth-first, each folder's subfolders (by name) and then its files (sortFiles orders them; null: the index's order);
 // a folder's contents only when open(dir). `keep` (null: all): the files listed, in index order (a search's matches); a
 // folder is then listed only when one of them lies somewhere below it. The cost is the folders and `keep`, not the index.
@@ -156,6 +157,11 @@ void buildPlaceTree(const library::Index& ix, uint32_t place, const std::functio
                     std::vector<BrowserRow>& out);
 // SP.4: per directory: 1 when one of `keep` lies in it or below it.
 std::vector<uint8_t> foldersHolding(const library::Index& ix, const std::vector<uint32_t>& keep);
+// SP.4: a searched tree (`r`: a finished SearchQuery::folders search with a text). Per directory: 1 when it starts open —
+// what is above a folder found by its name (not that folder itself, nor what is in it), and everything around a single
+// match. And the search's order: the place of each of its best matches (entry -> 0, 1, …).
+std::vector<uint8_t> searchOpenFolders(const library::Index& ix, const library::SearchResult& r);
+std::unordered_map<uint32_t, uint32_t> searchRanks(const library::SearchResult& r);
 
 namespace browser {
 class Sidebar;
@@ -319,7 +325,8 @@ private:
   void buildTree();
   void sortRows();
   void sortFiles(std::vector<BrowserRow>& v) const;
-  bool searching() const noexcept;           // flat result mode
+  bool searching() const noexcept;           // the rows are a search's (flat, or SP.4: a place's tree narrowed)
+  void showResult();                         // result_ → rows
   library::SearchQuery currentQuery() const;
   void selectionChanged(bool preview);
   void requestOverview();
@@ -361,6 +368,8 @@ private:
   bool descending_ = false;
   std::vector<BrowserRow> rows_;
   std::vector<uint32_t> openDirs_;  // sorted dir ids (the index's) that are unfolded
+  std::map<uint32_t, bool> searchDirs_;  // SP.4: folders the user opened / closed during this search
+  std::vector<uint8_t> searchOpen_;      // SP.4: the shown tree is a search's: what starts open (searchOpenFolders); else empty
   std::string openFor_;             // the place root the fold state belongs to (a new index keeps it by path)
   int32_t selected_ = -1;
   std::string selectedKey_;         // the selected row's path: kept across rebuilds

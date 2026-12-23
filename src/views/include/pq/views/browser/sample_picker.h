@@ -192,7 +192,6 @@ public:
   BrowserSource hostSource() const noexcept override { return source_; }
   void chooseSource(BrowserSource s) override { setSource(s); }
   bool listsCategories() const noexcept override { return false; }
-  bool listsAll() const noexcept override { return true; }
 
 private:
   struct Metrics {

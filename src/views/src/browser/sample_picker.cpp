@@ -279,19 +279,8 @@ void SamplePicker::rebuildRows(const std::string* keepPath) {
       std::vector<uint8_t> shown;  // SP.4: open unless the user closed them
       std::unordered_map<uint32_t, uint32_t> rank;  // SP.4: the search's order (its best kMaxRows)
       if (searched) {
-        shown.assign(ix.dirCount(), 0);
-        const std::vector<uint8_t> holds = foldersHolding(ix, pass);
-        std::vector<uint8_t> inside(ix.dirCount(), 0);  // a folder found by its name, or below one (parents first)
-        for (uint32_t d = 0; d < ix.dirCount(); ++d) {
-          const uint32_t up = ix.dirs.parent[d];
-          inside[d] = result_->named[d] || (up != library::Index::kNone && inside[up]);
-          // Found by its name, and in no other such folder: what is above it opens.
-          if (result_->named[d] && holds[d] && !inside[up])
-            for (uint32_t p = up; p != library::Index::kNone && !shown[p]; p = ix.dirs.parent[p]) shown[p] = 1;
-        }
-        if (pass.size() == 1)  // one match: right there
-          for (uint32_t p = ix.entries.dir[pass[0]]; p != library::Index::kNone; p = ix.dirs.parent[p]) shown[p] = 1;
-        for (const library::SearchHit& h : result_->hits) rank.emplace(h.entry, static_cast<uint32_t>(rank.size()));
+        shown = searchOpenFolders(ix, *result_);
+        rank = searchRanks(*result_);
       }
       const auto open = [&](uint32_t d) {
         const std::string path = ix.dirPath(d);

@@ -278,7 +278,7 @@ bool WidthHandle::onPointer(const PointerEvent& e) {
 // --- Sidebar ---------------------------------------------------------------------------------------------------------
 
 Sidebar::Sidebar(SourceHost& host) : Control("sidebar"), panel_(host) {
-  setInfo("Browser Sidebar", "Collections (your colour labels), Categories (every place's files by kind) and Places "
+  setInfo("Browser Sidebar", "All (every place in one list), Collections (your colour labels), Categories (every place's files by kind) and Places "
                              "(the User Library, this project's folder, folders you added: drop a folder here, or "
                              "right-click Places for Add Folder\xE2\x80\xA6). A click shows it in the list.");
   setClipChildren(true);
@@ -286,7 +286,7 @@ Sidebar::Sidebar(SourceHost& host) : Control("sidebar"), panel_(host) {
 
 void Sidebar::rebuild() {
   std::vector<Item> v;
-  if (panel_.listsAll()) v.push_back({"All", false, {BrowserSource::Kind::All, 0}, 0});
+  v.push_back({"All", false, {BrowserSource::Kind::All, 0}, 0});
   v.push_back({"COLLECTIONS", true, {}, 0});
   Library& lib = panel_.hostContext().library();
   const auto& names = lib.tags().collectionNames();
