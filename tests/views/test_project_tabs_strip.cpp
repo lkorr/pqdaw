@@ -48,6 +48,7 @@ struct Tabs final : ProjectTabs {
   void newTab() override { asked.push_back("new"); }
   void openTab(std::string dir) override { asked.push_back("open " + fs::path(dir).filename().string()); }
   void importTab(std::string als) override { asked.push_back("import " + fs::path(als).filename().string()); }
+  void recoverTabs(Sessions, Sessions) override {}
   std::string projectOpenIn(std::string_view, const ViewContext&) const override { return {}; }
   void changed() { notifyTabs(); }
   std::vector<std::string> take() { return std::exchange(asked, {}); }

@@ -84,6 +84,7 @@ public:
   void newTab() override;
   void openTab(std::string dirUtf8) override;
   void importTab(std::string alsPathUtf8) override;
+  void recoverTabs(Sessions sessions, Sessions rest) override;
   std::string projectOpenIn(std::string_view dirUtf8, const views::ViewContext& asking) const override;
   // ---- the same, now (not from inside a tree's dispatch) ----
   static constexpr size_t kNone = ~size_t{0};
@@ -91,6 +92,7 @@ public:
   void activate(size_t tab);
   void openNow(const std::string& dirUtf8);  // "" an untitled project
   void importNow(const std::string& alsPathUtf8);
+  void recoverNow(Sessions sessions, Sessions rest);
   void closeNow(uint32_t id);
   ui::DropEffect onOsDrag(const OsDragEvent& e);  // files over the window (T5.7; OsDropTarget's sink)
 

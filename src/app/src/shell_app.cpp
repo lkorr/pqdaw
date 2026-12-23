@@ -29,6 +29,7 @@
 #include "pq/views/browser/library.h"
 #include "pq/views/circuit/patch_player.h"
 #include "pq/views/panel/style_schemas.h"
+#include "pq/views/shell/recover_recordings.h"
 #include "shell_events.h"
 
 namespace pq::app {
@@ -209,6 +210,7 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(WindowHost host, SDL_Window* 
   };
   sv.tabs = raw;
   sv.sleepUsers = std::make_shared<SleepFolderUsers>();
+  sv.sampleMemory = std::make_shared<media::PoolBudget>();
   // TH.1; TB.5: a tab shown again takes over the choice another tab made (ProjectTab::follow), which is applied already.
   sv.applyTheme = [raw](std::string_view id, const ui::ThemeParts& parts) {
     if (raw->theme_.first == id && raw->theme_.second == parts) return;
@@ -431,6 +433,9 @@ void ShellApp::newTab() {
 void ShellApp::openTab(std::string dir) {
   post([this, dir = std::move(dir)] { openNow(dir); });
 }
+void ShellApp::recoverTabs(Sessions sessions, Sessions rest) {
+  post([this, s = std::move(sessions), r = std::move(rest)]() mutable { recoverNow(std::move(s), std::move(r)); });
+}
 void ShellApp::importTab(std::string als) {
   post([this, als = std::move(als)] { importNow(als); });
 }
@@ -542,6 +547,64 @@ void ShellApp::importNow(const std::string& als) {
   }
 }
 
+void ShellApp::recoverNow(Sessions sessions, Sessions rest) {
+  uint32_t show = 0;  // the first one recovered
+  std::vector<uint32_t> done;
+  Sessions left;  // still offered
+  std::string failed;
+  for (const views::ViewContext::StaleRecordings& s : sessions) {
+    const std::string origin = s.autosave ? s.autosave->originDir : std::string();
+    size_t at = tabs_.size();
+    for (size_t i = 0; i < tabs_.size() && !origin.empty(); ++i)
+      if (views::sameFolder(tabs_[i]->context().projectDir(), origin)) at = i;
+    bool made = false, ok = false;
+    if (at < tabs_.size()) {
+      // Open already (a folder is open once): replaced there, unless that is one just recovered: the same project from two
+      // crashes, the user picks.
+      const auto went = std::make_shared<std::optional<bool>>();
+      if (std::find(done.begin(), done.end(), tabs_[at]->id()) == done.end()) {
+        activate(at);
+        front().letGo();
+        front().context().guardUnsaved([this, id = front().id(), s, went] {  // (by value: a Save As would answer later)
+          if (const size_t i = indexOf(id); i != kNone) *went = tabs_[i]->context().recoverAutosave(s);
+        });
+      }
+      if (!*went) {
+        left.push_back(s);
+        continue;
+      }
+      ok = **went;
+    } else {
+      at = front_;
+      if (replaceable(front())) {
+        front().letGo();
+      } else {
+        const Result<size_t> t = addTab({});
+        if (!t) {
+          failed = "Could not open another project: " + t.error().message;
+          left.push_back(s);
+          continue;
+        }
+        at = *t;
+        made = true;
+      }
+      views::ViewContext& c = tabs_[at]->context();
+      ok = s.autosave ? c.recoverAutosave(s) : c.recoverStaleRecordings(s);
+    }
+    if (ok) {
+      done.push_back(tabs_[at]->id());
+      if (show == 0) show = done.back();
+    } else {  // it stays on disk and is offered at the next start
+      failed = tabs_[at]->context().status();
+      if (made) destroyTab(at);
+    }
+  }
+  if (const size_t i = indexOf(show); i != kNone) activate(i);
+  if (done.size() > 1) front().context().setStatus("Recovered " + std::to_string(done.size()) + " projects");
+  if (!failed.empty()) front().context().setStatus(failed);
+  left.insert(left.end(), std::make_move_iterator(rest.begin()), std::make_move_iterator(rest.end()));
+  (void)views::offerRecordingRecovery(front().shell(), std::move(left));
+}
 void ShellApp::closeNow(uint32_t id) {
   size_t i = indexOf(id);
   if (i == kNone) return;
@@ -931,6 +994,7 @@ void ShellApp::onFatalError(const std::string& why) {
 void ShellApp::onFramePresented() {
   ++frames_;
   front().framePresented();
+  for (const auto& t : tabs_) t->pollAutosave();
   if (frames_ != 1) return;
   std::printf("pqdaw: %s\n", firstFrameReport().c_str());
   if (startupLogEnabled()) std::printf("%s", startupPhaseReport().c_str());

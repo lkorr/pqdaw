@@ -68,6 +68,7 @@ Result<std::unique_ptr<ProjectTab>> ProjectTab::create(const AppServices& app, u
     lc.freeze = true;  // FZ.2: frozen tracks play their renders
     lc.sleepDir = flattenedDir();  // AF.3
     lc.sleepUsers = app.sleepUsers;
+    lc.pool.budget = app.sampleMemory;
     // BR.S / PB.8: an added plugin's block is painted ("Loading …") before the plugin loads; a project's plugins load
     // after it opened, one per frame.
     lc.deferPluginCreate = true;
@@ -440,7 +441,6 @@ void ProjectTab::pollAutosave() {
 
 void ProjectTab::framePresented() {
   if (link_) link_->pluginFramePresented();  // PB.8: the next pending plugin loads after this frame
-  pollAutosave();
   // TMM.5: voices that started while no face animated (an audition, a note while stopped) wake the faces.
   if (faceView_ != nullptr && faceVoices_->anyFresh()) {
     faceView_->wakeFaces();

@@ -889,6 +889,7 @@ Status setupProjectTabs(Shell& shell) {
     void newTab() override {}
     void openTab(std::string) override {}
     void importTab(std::string) override {}
+    void recoverTabs(Sessions, Sessions) override {}
     std::string projectOpenIn(std::string_view, const ViewContext&) const override { return {}; }
   };
   static Tabs tabs;

@@ -14,9 +14,9 @@
 #include <utility>
 #include <vector>
 
-namespace pq::views {
+#include "pq/views/view_context.h"
 
-class ViewContext;
+namespace pq::views {
 
 class ProjectTabs {
 public:
@@ -44,6 +44,11 @@ public:
   virtual void newTab() = 0;                // an untitled project
   virtual void openTab(std::string dirUtf8) = 0;          // a project; one that is open already is shown
   virtual void importTab(std::string alsPathUtf8) = 0;    // an Ableton Live Set as a new project
+  // TB.7: what an earlier run left (ViewContext::staleRecordings), each in a tab of its own: the autosaved document, or a
+  // new project with the takes. An untouched untitled project gives its place; a project that is open already is replaced
+  // there, after "save changes?". Then `rest`, and whatever could not go ahead, is offered in the tab shown.
+  using Sessions = std::vector<ViewContext::StaleRecordings>;
+  virtual void recoverTabs(Sessions sessions, Sessions rest) = 0;
   // The name of the open project saved in `dirUtf8`, other than `asking`'s ("" none): two tabs never share a folder.
   virtual std::string projectOpenIn(std::string_view dirUtf8, const ViewContext& asking) const = 0;
 

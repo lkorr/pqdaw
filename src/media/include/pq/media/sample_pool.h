@@ -70,9 +70,31 @@ namespace pq::media {
 
 class Decoder;
 
+class SamplePool;
+
+// TB.8: one memory limit for the pools of several open projects (PoolConfig::budget). When a load would pass it, samples
+// of the pools behind (SamplePool::setBehind) are demoted first, also those their last image reads (nothing plays there),
+// then the loading pool's own; a load behind never takes from the pool in front. A decimated copy is worth a sample behind,
+// not one of its own pool. Pinned samples stay. Thread-safe (loader threads of several links).
+class PoolBudget {
+public:
+  explicit PoolBudget(uint64_t limitBytes = 2ull << 30) : limit_(limitBytes) {}
+  uint64_t limit() const noexcept { return limit_; }
+  uint64_t used() const noexcept { return used_.load(std::memory_order_relaxed); }  // resident data + heads, all pools
+
+private:
+  friend class SamplePool;
+  const uint64_t limit_;
+  std::atomic<uint64_t> used_{0};
+  std::atomic<uint64_t> tick_{0};    // the use order over all pools
+  std::mutex mutex_;                 // serialises making room / demotions (taken before a pool's mutex_, never under it)
+  std::vector<SamplePool*> pools_;   // mutex_
+};
+
 struct PoolConfig {
   uint64_t residentLimitBytes = 32ull << 20;
-  uint64_t budgetBytes = 2ull << 30;
+  uint64_t budgetBytes = 2ull << 30;    // of this pool alone, without `budget`
+  std::shared_ptr<PoolBudget> budget;  // TB.8: shared with other pools
   uint32_t headFrames = 1u << 17;
   uint32_t streamSlots = 256;
   // Per slot: 196608 stereo frames = 1.5 MiB, about 1 s at 4× speed of a 48 kHz file (the plan's sizing). 256 slots
@@ -191,6 +213,10 @@ public:
   // picks one of them (it demotes the least recently used of the rest; with only these left, the budget is exceeded
   // rather than make a playing sample stream mid-note). Replaces the previous set. Thread-safe.
   void markInUse(std::span<const PooledSample* const> samples);
+  // TB.8: its project is parked behind another one: its samples give way first, the image's too. A demoted one streams
+  // when it comes back. Thread-safe.
+  void setBehind(bool behind) noexcept { behind_.store(behind, std::memory_order_relaxed); }
+  const PoolBudget& budget() const noexcept { return *budget_; }
   // Builds the decimated copies 1 … levels (clamped to dsp::kMaxMipLevels) of a fully resident sample, if it does not
   // have them yet. Not RT-safe: decimates the whole file (~200 multiply-adds per frame and channel for level 1, half
   // that per further level; tens of ms for a 32 MiB file). Thread-safe; serialised with demotions. False: the sample
@@ -258,8 +284,12 @@ private:
   void removeEntry(PooledSample* s) noexcept;  // the last reference went
   void unpin(const PooledSample& s) noexcept;
   Status makeStreamed(PooledSample& s, Decoder* d, const Residency* from);
-  void enforceBudget(uint64_t incoming, const PooledSample* keep);
-  void demote(PooledSample& s);
+  bool makeRoom(uint64_t incoming, bool own);  // budget_->mutex_ held
+  bool fits(uint64_t incoming) const noexcept { return budget_->used() + incoming <= budget_->limit(); }
+  uint64_t nextTick() noexcept { return budget_->tick_.fetch_add(1, std::memory_order_relaxed) + 1; }
+  void countResident(int64_t bytes) noexcept;  // mutex_ held, as countHeads
+  void countHeads(int64_t bytes) noexcept;
+  bool demote(PooledSample& s);  // budget_->mutex_ held
   void diskMain();
   bool diskPass();  // true: a stream had room for a read (poll again soon)
   std::shared_ptr<Source> source(uint32_t id);
@@ -269,11 +299,11 @@ private:
 
   mutable std::mutex mutex_;  // entries_ and the budget accounting (non-RT threads only)
   std::unordered_map<std::string, std::weak_ptr<const PooledSample>> entries_;  // identity key → entry
-  std::mutex budgetMutex_;    // serialises enforceBudget / demote (taken before mutex_, never under it)
+  std::shared_ptr<PoolBudget> budget_;  // never null (its own without PoolConfig::budget)
+  std::atomic<bool> behind_{false};
   std::mutex sourcesMutex_;  // sources_ (taken by the disk thread briefly; never held across I/O)
   std::unordered_map<uint32_t, std::shared_ptr<Source>> sources_;
   uint32_t nextSource_ = 1;
-  uint64_t tick_ = 0;
   uint64_t useEpoch_ = 1;  // markInUse's current set (entries start at 0: not in use)
   uint64_t residentBytes_ = 0;
   uint64_t headBytes_ = 0;

@@ -25,6 +25,7 @@
 #include "pq/views/arrangement/arrangement.h"
 #include "pq/views/fake_transport.h"
 #include "pq/views/mixer/mixer.h"
+#include "pq/views/project_tabs.h"
 #include "pq/views/shell/recover_recordings.h"
 #include "pq/views/shell/shell.h"
 #include "pq/views/view_context.h"
@@ -515,6 +516,48 @@ TEST_CASE("AS.2: Recover opens a saved project's autosave titled with its folder
   CHECK_FALSE(p->current().autosave.has_value());
   CHECK(f.d.find("overlay/recover-recordings/buttons/open")->visible());
   f.click("later");
+}
+
+TEST_CASE("TB.7: with project tabs Recover hands the session to them and closes; Recover All only with several") {
+  struct Tabs final : ProjectTabs {
+    std::vector<std::pair<size_t, size_t>> asked;  // sessions, rest
+    std::vector<Tab> tabs() const override { return {}; }
+    size_t tabCount() const override { return 1; }
+    void showTab(uint32_t) override {}
+    void stepTab(int) override {}
+    void closeTab(uint32_t) override {}
+    void newTab() override {}
+    void openTab(std::string) override {}
+    void importTab(std::string) override {}
+    void recoverTabs(Sessions s, Sessions r) override { asked.push_back({s.size(), r.size()}); }
+    std::string projectOpenIn(std::string_view, const ViewContext&) const override { return {}; }
+  } tabs;
+  Stale f;
+  doc::DocumentStore crashed;
+  f.writeAutosave(*crashed.current(), "", "Untitled");
+  const std::vector<ViewContext::StaleRecordings> one = f.ctx.staleRecordings();
+  REQUIRE(one.size() == 1);
+  ViewContext::StaleRecordings takes = one[0];
+  takes.autosave.reset();
+  REQUIRE(offerRecordingRecovery(*f.shell, {one[0], one[0]}) != nullptr);
+  f.d.step();
+  CHECK_FALSE(f.d.find("overlay/recover-recordings/buttons/all")->visible());  // no tabs
+  f.click("later");
+  f.ctx.setProjectTabs(&tabs);
+  REQUIRE(offerRecordingRecovery(*f.shell, {one[0], takes}) != nullptr);
+  f.d.step();
+  CHECK_FALSE(f.d.find("overlay/recover-recordings/buttons/all")->visible());
+  f.click("recover");
+  CHECK(f.popover() == nullptr);
+  RecoverRecordingsPopover* p = offerRecordingRecovery(*f.shell, {one[0], takes, one[0]});
+  REQUIRE(p != nullptr);
+  f.d.step();
+  CHECK(f.d.find("overlay/recover-recordings/buttons/all")->visible());
+  CHECK(f.d.rect("overlay/recover-recordings/buttons/later").right() <= p->rect().right());  // the row still fits
+  f.click("all");
+  CHECK(f.popover() == nullptr);
+  CHECK(tabs.asked == std::vector<std::pair<size_t, size_t>>{{1, 1}, {2, 1}});
+  f.ctx.setProjectTabs(nullptr);
 }
 
 TEST_CASE("AS.2: Later keeps an autosave (offered again); Discard deletes it with the session") {

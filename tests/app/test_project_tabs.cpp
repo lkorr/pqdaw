@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "pq/app/audio_manager.h"
+#include "pq/app/autosave.h"
 #include "pq/app/user_settings.h"
 #include "pq/document/commands.h"
 #include "pq/document/edit_tracks.h"
@@ -26,6 +27,7 @@
 #include "pq/views/browser/library.h"
 #include "pq/views/export/export_port.h"
 #include "pq/views/project_tabs.h"
+#include "pq/views/shell/recover_recordings.h"
 #include "pq/views/view_context.h"
 #include "shell_app.h"
 
@@ -94,7 +96,7 @@ struct App {
   bool quit = false;
   std::unique_ptr<ShellApp> app;
 
-  explicit App(const std::string& project = {}) {
+  explicit App(const std::string& project = {}, const std::function<void(App&)>& before = {}) {
     env.set("PQ_SETTINGS_DIR", utf8(home / "settings"));
     env.set("LOCALAPPDATA", (home / "local").string());
     env.set("PQ_USER_LIBRARY", utf8(home / "library"));
@@ -103,6 +105,7 @@ struct App {
     env.set("PQ_NO_AUDIO_DEVICE", "1");
     env.set("PQ_NO_PLUGIN_SCAN", "1");
     fs::create_directories(home / "local");
+    if (before) before(*this);
     SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "dummy", SDL_HINT_OVERRIDE);
     REQUIRE(SDL_InitSubSystem(SDL_INIT_VIDEO));
     REQUIRE(std::string(SDL_GetCurrentVideoDriver()) == "dummy");
@@ -188,6 +191,27 @@ struct App {
     return dir;
   }
 };
+
+// TB.7: what a crashed run with a tab "<name>" leaves: its session folder with the autosaved document, changed (a track
+// "<name> edit") since the save in `origin` ("" untitled). No process has the id 1.
+void crashed(App& a, int n, const std::string& name, const std::string& origin) {
+  SimulatedTransport t{[] { return 0.0; }};
+  views::ViewContext c(t);
+  if (!origin.empty()) REQUIRE(c.openProject(origin).ok());
+  auto e = doc::ops::createTrack(*c.doc(), c.store().ids(), doc::TrackKind::Midi, {}, name + " edit");
+  REQUIRE(e.ok());
+  REQUIRE(c.store().dispatch(e->command).ok());
+  const fs::path session = a.home / "local" / "pqdaw" / "Unsaved" / ("1-" + std::to_string(1000 + n));
+  Autosaver s{session / "autosave", session, false};
+  s.submit(c.doc(), {}, AutosaveMeta{origin, "", name, 0, 0});
+  REQUIRE(s.pump());
+  REQUIRE(s.lastError().empty());
+}
+
+views::RecoverRecordingsPopover* offer(App& a) {
+  a.shown->layoutNow();
+  return dynamic_cast<views::RecoverRecordingsPopover*>(a.shown->find("overlay/recover-recordings"));
+}
 
 bool hasTrack(const views::ViewContext& c, std::string_view name) {
   bool found = false;
@@ -395,6 +419,100 @@ TEST_CASE("TB.5 tabs: what a closed project's services posted does not run; what
     a.app->closeNow(a.app->front().id());
   }
   CHECK(a.app->tabCount() == 1);
+}
+
+TEST_CASE("TB.7 tabs: after a crash with several projects open Recover All opens each in its own tab, changed") {
+  App a({}, [](App& x) {
+    crashed(x, 0, "One", x.saved("One"));
+    crashed(x, 1, "Untitled", "");
+    crashed(x, 2, "Two", x.saved("Two"));
+  });
+  views::RecoverRecordingsPopover* p = offer(a);
+  REQUIRE(p != nullptr);
+  CHECK(p->remaining() == 3);
+  p->recoverAll();
+  a.pump();
+  REQUIRE(a.app->tabCount() == 3);  // the empty project gave its place
+  const auto tabs = a.app->tabs();
+  const char* names[3] = {"One", "Untitled", "Two"};
+  for (size_t i = 0; i < 3; ++i) {
+    CHECK(tabs[i].name == names[i]);
+    CHECK(tabs[i].changed);
+    CHECK(tabs[i].dir.empty() == (i == 1));
+    CHECK(hasTrack(a.tab(i).context(), std::string(names[i]) + " edit"));
+    CHECK(a.tab(i).context().heldRecovery() != 0);  // kept on disk until this run holds it
+  }
+  CHECK(tabs[0].shown);
+  CHECK(offer(a) == nullptr);
+  CHECK(a.dialogs.asked.empty());
+  // Saved: what the crashed run left of it goes, the others' stays.
+  REQUIRE(a.ctx().saveProject().ok());
+  const fs::path unsaved = a.home / "local" / "pqdaw" / "Unsaved";
+  CHECK_FALSE(fs::exists(unsaved / "1-1000"));
+  CHECK(fs::exists(unsaved / "1-1001" / "autosave" / "project.pqd"));
+  CHECK(fs::exists(unsaved / "1-1002" / "autosave" / "project.pqd"));
+}
+
+TEST_CASE("TB.7 tabs: Recover one by one; a project that is open and changed is asked about; two crashes of one project") {
+  std::string one;
+  App a({}, [&](App& x) {
+    one = x.saved("One");
+    crashed(x, 0, "Untitled", "");
+    crashed(x, 1, "One", one);
+    crashed(x, 2, "One", one);
+  });
+  a.change(a.ctx());  // not empty any more: it keeps its tab
+  views::RecoverRecordingsPopover* p = offer(a);
+  REQUIRE(p != nullptr);
+  p->recover();
+  a.pump();
+  REQUIRE(a.app->tabCount() == 2);
+  CHECK(hasTrack(a.ctx(), "Untitled edit"));
+  CHECK(a.dialogs.asked.empty());
+  // The rest is offered in the tab shown now.
+  a.app->openTab(one);
+  a.pump();
+  a.change(a.ctx());
+  a.app->showTab(a.app->tabs()[1].id);
+  a.pump();
+  p = offer(a);
+  REQUIRE(p != nullptr);
+  CHECK(p->remaining() == 2);
+  p->recover();  // Cancel
+  a.pump();
+  CHECK(a.app->tabCount() == 3);
+  CHECK(a.app->tabs()[2].shown);
+  CHECK(a.dialogs.asked == std::vector<std::string>{"One"});
+  CHECK_FALSE(hasTrack(a.ctx(), "One edit"));
+  p = offer(a);
+  REQUIRE(p != nullptr);
+  CHECK(p->remaining() == 2);
+  a.dialogs.choice["One"] = views::SaveChoice::Discard;
+  p->recoverAll();
+  a.pump();
+  CHECK(a.app->tabCount() == 3);
+  CHECK(hasTrack(a.ctx(), "One edit"));
+  CHECK(a.dialogs.asked.size() == 2);  // the second crash's does not go over the first one's
+  p = offer(a);
+  REQUIRE(p != nullptr);
+  CHECK(p->remaining() == 1);
+  p->later();
+  CHECK(offer(a) == nullptr);
+}
+
+TEST_CASE("TB.7 tabs: an edit just before a switch is autosaved too") {
+  App a;
+  a.change(a.ctx());
+  views::ViewContext& c = a.ctx();
+  Autosaver* autosave = a.app->front().autosave();
+  REQUIRE(autosave != nullptr);
+  a.press('n', mod::kCtrl);
+  REQUIRE(a.app->tabCount() == 2);
+  REQUIRE(&a.ctx() != &c);
+  a.app->onFramePresented();  // of the other tab
+  SDL_Delay(60);
+  // The policy has counted from that frame, not from now.
+  CHECK(autosave->tick(c, static_cast<double>(SDL_GetTicksNS()) * 1e-9) < AutosavePolicy{}.quietSeconds - 0.03);
 }
 
 TEST_CASE("TB.6 tabs: projects dropped on the window open in tabs; a click on the strip switches") {

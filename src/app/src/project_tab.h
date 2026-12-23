@@ -67,6 +67,7 @@ struct AppServices {
   std::function<void(ProjectTab&)> titleChanged;  // its project's name or its unsaved mark
   views::ProjectTabs* tabs = nullptr;             // TB.5
   std::shared_ptr<SleepFolderUsers> sleepUsers;   // AF.3: one folder of renders for all tabs
+  std::shared_ptr<media::PoolBudget> sampleMemory;  // TB.8: one limit for all tabs
   std::function<void(std::string_view, const ui::ThemeParts&)> applyTheme;  // TH.1
   std::function<void()> toggleFullscreen;                                   // FS.1
 };
@@ -101,7 +102,8 @@ public:
   Autosaver* autosave() noexcept { return autosave_.get(); }
 
   void onEvent(int32_t code);  // a (tab) code of shell_events.h but kRunOnUi
-  void framePresented();       // after each frame of this tab: the next pending plugin, the autosave policy, the faces
+  void framePresented();       // after each frame of this tab: the next pending plugin, the faces
+  void pollAutosave();  // after each frame of any tab (TB.7: an edit just before a switch, a document recovered behind)
   // TB.5: another tab is about to be shown: drags, held keys, the transport and a recording (its take goes into this
   // document) end.
   void letGo();
@@ -122,7 +124,6 @@ private:
   void attachLink(bool projectLoaded, bool firstTab, double startMs);
   void makeEditors();
   void setUpLibrary(ProjectTab* like);
-  void pollAutosave();
   void pumpEditors();
   void pumpPlugins();
   void onTempoMaybeChanged();
