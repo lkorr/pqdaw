@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "../../src/views/src/shell/shell_widgets.h"
 #include "../../src/views/src/visualizer/print_compose.h"
 #include "../../src/views/src/visualizer/print_pane.h"
 #include "../../src/views/src/visualizer/source_colours.h"
@@ -1145,4 +1146,44 @@ TEST_CASE("visualizer costs (perf)" * doctest::test_suite("perf")) {
     MESSAGE(what << ": everything in view composed anew in " << pct(total, 0.5) << " ms (p50) over " << pct(frames, 0.5) << " frames, the longest frame p50 "
                  << pct(longest, 0.5) << " ms, worst " << pct(longest, 0.99) << " ms");
   }
+}
+
+TEST_CASE("visualizer entry (VS.1): Ctrl+Alt+V and View > Visualizer open and close it over the shell") {
+  FakeTransport transport;
+  ViewContext ctx{transport};
+  TestVisualizerPort port;
+  TestDriver d{1280, 800};
+  auto made = Shell::create(d.tree(), ctx);
+  REQUIRE_MESSAGE(made.ok(), (made.ok() ? "" : made.error().message));
+  std::unique_ptr<Shell> shell = std::move(*made);
+  d.tree().layoutNow();
+  auto* bar = dynamic_cast<shell::MenuBar*>(d.find("main/menu-bar"));
+  REQUIRE(bar != nullptr);
+  auto item = [&] {
+    for (const MenuItem& m : bar->items(3))
+      if (m.action == "view.toggleVisualizer") return m;
+    return MenuItem{};
+  };
+  CHECK(item().label == "Visualizer");
+  CHECK(d.press("Ctrl+Alt+V") == KeyResult::Unhandled);  // without a port there is nothing to show
+  ctx.setVisualizerPort(&port);
+  CHECK(d.press("Ctrl+Alt+V") == KeyResult::Action);
+  d.tree().layoutNow();
+  CHECK(visualizerOpen(shell->overlay()));
+  CHECK(item().checked);
+  CHECK(port.looking);
+  CHECK(d.press("Ctrl+Alt+V") == KeyResult::Action);
+  d.tree().layoutNow();
+  CHECK_FALSE(visualizerOpen(shell->overlay()));
+  CHECK_FALSE(port.looking);
+  CHECK_FALSE(item().checked);
+  // By the menu.
+  bar->open(3);
+  d.tree().layoutNow();
+  views::test::clickMenuItem(d, shell->overlay(), "Visualizer");
+  d.tree().layoutNow();
+  CHECK(visualizerOpen(shell->overlay()));
+  CHECK(port.looking);
+  d.tree().setRoot(std::make_unique<Widget>());
+  shell.reset();
 }

@@ -90,6 +90,7 @@ Status ProjectLink::applyLatency(const LatencyJob& job) {  // compile path (comp
   {
     std::lock_guard lock(mutex_);  // T6.6: the strips' readouts
     busLatency_ = job.plan.busLatency;
+    sourceLatenciesLocked(program->layout(), busLatency_);  // VS.1 (the plan is for the last published layout)
   }
   // A project without latency never makes a plan; an unchanged plan is not sent again — unless a topology came in
   // between (M6 review L6: a plan queued for the older one may have been dropped unused, and equal indices name other

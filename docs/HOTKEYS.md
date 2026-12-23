@@ -30,6 +30,7 @@ The "Live 12 manual section" column names the subsection of the Live Reference M
 | `view.toggleMixer` | `Ctrl+Alt+M` | global | Showing and Hiding Views | implemented (T3.10; the mixer view takes the track area while shown, Q89) |
 | `view.togglePatch` | `Ctrl+W` | global | — (pqdaw; SPEC §15 2026-10-24) | implemented (T4.13; the project patch view takes the track area while shown, morphing from the arrangement and back; View > Circuit; CI.1: where it shows is View > Circuit Opens: In place / Floating / In device / In track) |
 | `view.trackCircuit` | `Ctrl+Alt+C` | global | — (pqdaw) | implemented (T5.x-circuit-chain; T5.x-one-circuit: the project patch view with the selected track's band opened; View > Track Circuit, the track header's menu) |
+| `view.toggleVisualizer` | `Ctrl+Alt+V` | global | — (pqdaw; VS.1) | implemented (VS.1; the Visualizer: every track's sound in its colour, printed along the song as it plays; again: closes it; View > Visualizer) |
 | `view.toggleFollow` | `Ctrl+Shift+F` | global | Arrangement View Commands | implemented (T3.8; bug-roll-playhead: the context's switch (`ViewContext::follow`, default on, View > Follow shows it checked): the arrangement, the project patch view's lanes and the piano roll page when the playhead leaves them — the roll not while a gesture runs or after you scrolled away from the playhead) |
 | `grid.narrow` | `Ctrl+1` | global | Arrangement View Commands; MIDI Note Editor | implemented (T3.11) |
 | `grid.widen` | `Ctrl+2` | global | Arrangement View Commands; MIDI Note Editor | implemented (T3.11) |

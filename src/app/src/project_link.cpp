@@ -1,6 +1,8 @@
 // The playback link (T3.17): pq/app/project_link.h describes it.
 #include "pq/app/project_link.h"
 
+#include "pq/app/source_watch.h"
+
 #include "pq/document/wire_depth.h"
 #include "pq/document/plugin_devices.h"
 #include "pq/plugins/hosted_plugin.h"
@@ -454,6 +456,7 @@ Status ProjectLink::init(const doc::Snapshot& initial) {
     jitWorker_ = jit_.get();
   }
   current_ = initial;
+  syncSourceSlots(*current_, true);  // VS.1
   {
     std::lock_guard lock(mutex_);
     metaDoc_ = initial;
@@ -696,6 +699,7 @@ Status ProjectLink::setEngine(double rate, uint32_t blockFrames) {
   optimistic_ = {ph.playing, ph.tick, 0};
   oldCompiler.reset();
   oldEngine.reset();  // the audio output no longer calls it (precondition)
+  if (sourceWatch_ != nullptr) sourceWatch_->onEngine();  // VS.1
   return compiled;
 }
 
@@ -866,6 +870,7 @@ bool ProjectLink::pumpPlugins() {  // UI thread
     changed = true;
   }
   if (freeze_ && !r.stateMoved.empty()) freeze_->pluginsChanged(r.stateMoved);  // AF.0: their frozen tracks' keys
+  if (sourceWatch_ != nullptr && !r.stateMoved.empty()) sourceWatch_->onPlugins(r.stateMoved);  // VS.1
   if (r.stateDirty && ctx_ != nullptr) ctx_->pluginStateChanged();  // AU.2: a save / autosave has something to keep
   doc::DocumentStore* store = ctx_ != nullptr ? &ctx_->store() : recordStore_;
   if (store == nullptr) return changed;
@@ -1588,6 +1593,8 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
   const doc::Project& p = *current_;
   if (reset) clearSleepers();  // AF.2
   else sleepOnChange();        // ... a sleeping track wakes before it hears the edit
+  if (structural) syncSourceSlots(p, reset);  // VS.1
+  if (sourceWatch_ != nullptr) sourceWatch_->onEdit(e);
   // SW-B-15: a Meta edit of a plugin device (its pitch out, apply.cpp SetDeviceSetting) syncs the pool too.
   const bool pluginMeta = !structural && c.has(doc::kChangeMeta) &&
                           std::any_of(c.devices.begin(), c.devices.end(), [&](doc::DeviceId id) {
@@ -2701,6 +2708,7 @@ Status ProjectLink::compileFailed(const Error& e) {  // compileMutex_ held
   ++stats_.compileErrors;
   setError(e.message);
   compileError_ = e.message;
+  compileBroken_.store(true, std::memory_order_release);
   std::fprintf(stderr, "pqdaw: %s\n", e.message.c_str());
   toUi([this, message = "The last change is not played: " + e.message + ". The song plays as it was before it"] {
     if (ctx_ == nullptr) return;
@@ -2711,6 +2719,7 @@ Status ProjectLink::compileFailed(const Error& e) {  // compileMutex_ held
 }
 
 void ProjectLink::compileWorked() {  // compileMutex_ held
+  compileBroken_.store(false, std::memory_order_release);
   if (compileError_.empty()) return;
   {
     std::lock_guard lock(errorMutex_);
@@ -2945,6 +2954,7 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
           layout.busRecord[b] = slot;
         }
     }
+    viewBuses(layout);  // VS.1
   };
   // Publishing: in order, after whatever earlier compiles left deferred (drainDeferred waits, bounded, for the
   // audio thread to take earlier images / topologies, because a refused publish would destroy the image; when the
@@ -2982,6 +2992,7 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
       if (paramShift_ != job.shift) shiftsChanged_.store(true, std::memory_order_release);
       paramShift_ = std::move(job.shift);
       busLatency_ = job.plan.busLatency;  // T6.6
+      sourceLatenciesLocked(b.value().layout, busLatency_);  // VS.1
     }
     {
       std::lock_guard lock(mutex_);
@@ -3424,6 +3435,7 @@ views::PlayheadSnapshot ProjectLink::playhead() {
   pollRecording();      // T6.7: notes, punch-out, the end of a session (its commit)
   followLiveClips();    // KB.2: the playhead crossed into another clip (two comparisons while it stays)
   pumpSleep();          // AF.2 (one test while no track was asked to sleep)
+  if (sourceWatch_ != nullptr) sourceWatch_->onTurn();  // VS.1
   views::PlayheadSnapshot s;
   if (report_.commands >= commandsPosted_) {
     s.playing = report_.playing || report_.countingIn;  // T6.6: a count-in is the transport running

@@ -4834,3 +4834,15 @@ stripes), and the Display tab golden with the new rows. Not checked live.
   where you click, as everywhere).
 - Pictures from test signals: `build/check/tests/visualizer_*.png` (test case "visualizer pictures"). Check: whether the
   colours are far enough apart, how dark quiet sound is, how strong "outdated" and the hover's dimming are.
+
+## 2026-12-22 · VS.1 👁 The Visualizer hears the project: View > Visualizer (Ctrl+Alt+V)
+- Open it and play: every track prints its sound along the song, at the place where it is heard; playing a part again
+  overwrites it. What played while the window was closed is not printed (hatched).
+- After an edit the tracks it changes are darker until that part is played again: their own notes, clips, devices,
+  automation and fader, what feeds them, the group they are in, the returns they send to. Names, colours, solo and zoom
+  change nothing. A tempo change makes every track darker.
+- Solo never erases: only what sounds as it would without the solo is printed (the soloed tracks and what is in a soloed
+  group). A mute prints silence.
+- Check: play a real song once through with the window open and look whether tracks stand where their clips are; loop two
+  bars and turn a filter; solo a track, play, unsolo; delete a track and undo (its print is gone, on purpose); close and
+  open while playing. Not tried in the live app.
