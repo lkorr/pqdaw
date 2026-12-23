@@ -957,6 +957,20 @@ void ProjectPatchView::onDocument(const doc::StoreEvent& e) {
     expandedMixers_.clear();
     seenBlocks_.clear();  // BR.M (another project)
     heldBandH_.clear();   // BR.Z
+    // AQ.21 (audit views-circuit-10): a file's ids start again: what this view keeps by id is the other project's. A group
+    // of the new one could appear opened, and blocks be put, and saved, where the old one's had been.
+    seenGroups_.clear();
+    closedGroups_.clear();
+    pendingPlaces_.clear();
+    layoutCache_.placed.clear();
+    placeSteps_.clear();
+    restored_.clear();
+    rootPath_.clear();
+    selectedGroup_ = {};
+    focus_ = {};
+    focusKey_.clear();
+    focusSet_.clear();
+    autoWire_.reset();
     fitted_ = false;
     stale_ = true;
     if (shown()) sync();  // the loaded project's view state is already installed (doc::openProject, AU.2)

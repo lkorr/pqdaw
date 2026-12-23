@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "../support/blocks.h"
 #include "all_free_helpers.h"
 #include "pq/core/alloc_trap.h"
 #include "pq/document/edit_devices.h"
@@ -508,6 +509,38 @@ TEST_CASE("groups view (TX.group-resize): an opened group's scale is saved and l
   CHECK(u.pp().nodes[u.node(g)].groupOpen);
   CHECK(u.pp().nodes[u.node(u.ids.wt)].scale == doctest::Approx(0.6f));  // (a project opened while the view is shown:
   CHECK(u.pp().nodes[u.node(u.ids.wt)].w == doctest::Approx(w0 * 0.6f));     // laid out with its loaded view state)
+}
+
+// AQ.21 (audit views-circuit-10): the view keeps what it shows by device id, and another file's ids start again: a module of the
+// new song could appear opened, and its blocks at the places the old one's had, which were then saved with it.
+TEST_CASE("groups view (AQ.21): another project's groups start as its own: closed modules closed, no place taken over") {
+  Ui u;
+  const doc::DeviceId util = test_blocks::addModule(u.ctx.store(), u.ids.keys, "utility");
+  REQUIRE(util.valid());
+  u.show();
+  u.d.step();
+  REQUIRE(u.pp().nodeOf(util) != kNone);
+  CHECK_FALSE(u.view().groupOpen(util));
+  const std::string dir = pq::views::test::tempDir("circuit_other_project");
+  REQUIRE(u.ctx.saveProjectAs(dir).ok());
+  const auto saved = u.ctx.store().view().patchNudges;
+  // The song goes on: the module opened, selected, its blocks shown, and another one beside it.
+  u.view().setGroupOpen(util, true);
+  u.d.tree().layoutNow();
+  u.d.step();
+  u.view().selectGroup(util);
+  (void)test_blocks::addModule(u.ctx.store(), u.ids.keys, "saturator");
+  u.d.step();
+  REQUIRE(u.view().groupOpen(util));
+  // The other project, which has a module under the same id.
+  REQUIRE(u.ctx.openProject(dir).ok());
+  u.d.tree().layoutNow();
+  u.d.step();
+  REQUIRE(u.pp().nodeOf(util) != kNone);
+  CHECK_FALSE(u.view().groupOpen(util));
+  CHECK_FALSE(u.view().selectedGroup().valid());
+  CHECK(u.ctx.store().view().patchNudges == saved);
+  CHECK_FALSE(u.ctx.dirty());
 }
 
 TEST_CASE("groups view: the Device view shows the group as one device; its panel is the embedded circuit, edited in place") {
