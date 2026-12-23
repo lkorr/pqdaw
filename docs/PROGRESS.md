@@ -3591,3 +3591,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: check, merged with f55437eda: default tier of pq_tests_views, _ui, _document; _app 63/63 without test_plugin_editors.cpp (needs the monitor on); pqdaw links. Vulkan validation silent through 3D, Front, resizes, minimise and back to Flat (now a test). Not run: _playback, _engine (nothing of theirs changed).
 - Perf / CPU-efficiency check: 16 sources playing, 2560 x 1440, RTX 3060 Ti: GPU Flat 0.01 ms, 3D 2.1 - 2.6 ms, Front 2.3 - 2.4 ms (was 7.7: one sample a pixel, edges smoothed in the shader); 3 - 20 degrees off Front 5 - 6 ms, passed in every turn. UI thread 0.2 / 0.43 / 0.45 ms. At rest nothing is drawn.
 - Notes: goldens: ten moved by the new buttons only. Not tried in the live app.
+
+## 2026-12-23 04:25 · FZ.5 · task/FZ.5-freeze-blocks
+- Did: Freeze / Flatten hold a Return X's sum, a Send X's bus and a heard Audio In (doc::busCables, FreezeIndex, frozenKeep); the source's fader makes the render stale; a monitored Ext. In is refused with a message; a frozen audio track with an Audio In no longer breaks every compile ("no param monitor"); Flatten with a Send X that needs the notes refuses. Send X and Audio In tracks may sleep (AF), Return X tracks not.
+- Verified (check): 8405f6b24: default tier of every program, engine, playback and document also slow. With VS.10 (deef11b39): app, ui, views, document, playback, engine default tier. No window tests. Frozen vs live <= -576 dB (Return X, Audio In), <= -100 dB (Send X). A late EQ stroke wakes a sleeping track (test).
+- Perf / CPU-efficiency check: nothing new on the audio thread; only tracks with a Return X or a post-mixer Audio In get the full render-document compare per edit.
+- Notes: Q?-FZ.5-a (solo leaves other tracks' Send X open) is with the user. Not tried in the live app.
