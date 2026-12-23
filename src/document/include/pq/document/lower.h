@@ -598,7 +598,8 @@ struct WireState {
 // own) when a lead or a latent block makes them differ; a cable into a param (modulation) is never delayed, but its
 // arrival counts. So Env (the Envelope Follower's `lead` of its Lookahead) into Math In B delays the audio into In A,
 // and into a Utility's Gain the audio into the Utility. Inside a module nothing is aligned (its cables are inside its
-// group): a Limiter's lookahead stays.
+// group): a Limiter's lookahead stays. VS.15: a track's own ways into its mixer (the path's end and its blocks' cables, a
+// rack's chains at the end of a track) are a set too; another track's cable into the mixer is not.
 // ---- Lane cables (FD.2; docs/plans/FD.md; pq/document/lanes.h) -----------------------------------------------------
 // A LANE CABLE is a cable wider than stereo (N = 4, 8, 16 … channels: `pack` blocks make one — the Lanes and Pack
 // modules, modules.h). The compiler runs every block on it once per channel (state per channel), so the lowering has

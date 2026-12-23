@@ -31,6 +31,7 @@
 #include "pq/core/denormal_guard.h"
 #include "pq/core/rt_scope.h"
 #include "pq/document/edit_devices.h"
+#include "pq/document/edit_panels.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/modules_dynamics.h"
 #include "pq/document/modules_eq.h"
@@ -262,6 +263,44 @@ TEST_CASE("DY.4 sidechain: a kick on another track ducks a pad through the cable
 // cabled from an EARLIER POINT of the same chain (the instrument's output, before the Utility, through the picker): the
 // quiet signal the Compressor gets is ducked by the loud tap (≥ 10 dB against the same render at Dry/Wet 0); without
 // the sidechain the quiet input stays under the threshold (no reduction). A forward wire of the track.
+TEST_CASE("VS.15 sidechain: a key from a track with a latent device leaves the pad at its place in the song") {
+  // (The two tracks are one unit. The pad waited for the key twice: its notes were late by the latency, and its path into the Compressor again.)
+  DocumentStore store;
+  store.setDeviceLibrary(&library());
+  auto edit = [&](const ops::EditResult& e) {
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(store.dispatch(e->command).ok());
+    return *e;
+  };
+  const TrackId key = edit(ops::createTrack(*store.current(), store.ids(), TrackKind::Audio, {}, "Key")).tracks.at(0);
+  const TrackId pad = edit(ops::createTrack(*store.current(), store.ids(), TrackKind::Midi, {}, "Pad")).tracks.at(0);
+  const std::vector<Note> notes{playback_fixture::note(store.ids(), kPpq, kPpq, 0)};
+  REQUIRE(store.dispatch(AddClip{pad, playback_fixture::clip(store.ids(), 0, 4 * kPpq, notes, "Pad")}).ok());
+  const DeviceId late = test_blocks::appendAfter(store, key, "atom:latency");
+  edit(ops::setDeviceSetting(*store.current(), late, "frames", 4800.0));
+  const DeviceId tap = test_blocks::appendAfter(store, key, "module:utility");
+  const DeviceId comp = test_blocks::appendAfter(store, pad, "module:compressor");
+  DeviceId on, sidechain;
+  for (const Device* d : groupMembers(findTrackPtr(*store.current(), pad)->devices, comp))
+    if (d->name == "Sidechain") (isValueDevice(*d) ? on : sidechain) = d->id;
+  REQUIRE(on.valid());
+  REQUIRE(sidechain.valid());
+  REQUIRE(store.dispatch(SetDeviceParam{on, std::string(kValueParam), 1.0}).ok());
+  auto onset = [&] {  // of the pad's note, in the song
+    uint32_t latency = 0;
+    const golden::Channels out = render(store.current(), static_cast<uint32_t>(2 * kBeat), false, &latency);
+    CHECK(latency == 4800);
+    size_t n = 0;
+    while (n < out[0].size() && std::fabs(out[0][n]) < 1e-4f) ++n;
+    REQUIRE(n < out[0].size());
+    return static_cast<double>(n) - latency;
+  };
+  const double without = onset();
+  CHECK(std::fabs(without - kBeat) < 480.0);
+  edit(ops::connectWire(*store.current(), store.ids(), tap, std::string(kMainPort), sidechain, std::string(kMainPort)));
+  CHECK(std::fabs(onset() - without) <= 1.0);
+}
+
 TEST_CASE("BR21.G sidechain from earlier in the same chain: the Compressor ducks a quiet path from the loud tap before it") {
   DocumentStore store;
   store.setDeviceLibrary(&library());

@@ -135,6 +135,55 @@ patch ImpulseLate4800 {
   out = latency(pulse(), 4800)
 }
 
+patch Knobs {
+  param before = 0.5 [0..1]
+  param behind = 0.5 [0..1]
+  param smooth = 0.5 [0..1]
+  param both = 0.5 [0..1]
+  param later = 0.5 [0..1]
+  param hz = 100 [20..200]
+  param swept = 0.5 [0..1]
+  in  in : audio global mono
+  out out : audio global mono
+  x = latency((in + sine(phasor(hz))) * before * both, 480)
+  y = x * behind * svf(smooth, 100) * both * (swept + sine(phasor(1Hz)))
+  out = latency(y, 200) * later
+}
+
+patch KnobsShort {
+  param behind = 0.5 [0..1]
+  in  in : audio global mono
+  out out : audio global mono
+  out = latency(in, 40) * behind
+}
+
+patch Bus {
+  param before = 0.5 [0..1]
+  param behind = 0.5 [0..1]
+  param shown = 0.5 [0..1]
+  param depth = 0.5 [0..1]
+  param moved = 0.5 [0..1]
+  in  in : audio global mono
+  out out : audio global mono
+  x = latency(in * before, 480)
+  t = signal_tap(shown, shown, shown, shown, 0)
+  out = x * behind * shown * (1 + sine(phasor(1Hz)) * depth) * (moved + sine(phasor(2Hz)))
+}
+
+patch Ways {
+  param wet = 0.5 [0..1]
+  param dry = 0.5 [0..1]
+  param ducked = 0.5 [0..1]
+  param into = 0.5 [0..1]
+  param after = 0.5 [0..1]
+  in  in : audio global mono
+  out out : audio global mono
+  a = latency(in * wet, 480) + in * dry
+  b = a * (ducked - svf(abs(in), 10))
+  l = latency(z1(l * 0.5) + b * into, 96)
+  out = l * after
+}
+
 patch InstKeyed {
   in  key : audio global mono = 0
   out out : audio global mono
@@ -600,6 +649,75 @@ TEST_CASE("pdc: automation of a compensated unit is evaluated shiftFrames earlie
   }
   CHECK(first[0] == 24000);
   CHECK(first[1] == 24000 + 256);
+}
+
+TEST_CASE("pdc (VS.15): a param's lane waits for the sound it acts on, behind a latent device of its own track") {
+  G g;
+  const uint32_t a = g.add("Impulse"), k = g.add("Knobs"), s = g.add("KnobsShort"), m = g.add("Sum", graph::TrackRole::Master);
+  g.wire(a, "out", k, "in");
+  g.wire(k, "out", s, "in");
+  g.wire(s, "out", m, "in");
+  g.g.output = {m, "out"};
+  eng::ProjectCompileOptions o = options();
+  const char* names[] = {"before", "behind", "smooth", "both", "later", "hz", "swept"};
+  for (uint32_t i = 0; i < 7; ++i) o.paramLinks.push_back({k, names[i], i});
+  o.paramLinks.push_back({s, "behind", 7});
+  eng::ProjectCompiler compiler(o);
+  const auto built = compiler.build(g.g);
+  REQUIRE_MESSAGE(built.ok(), (built.ok() ? "" : built.error().message));
+  double late[8] = {};
+  for (const eng::UnitLatency& u : compiler.latencies())
+    for (const auto& [param, frames] : u.params) late[param] = frames;
+  CHECK(late[0] == 0.0);     // on what comes in
+  CHECK(late[1] == 480.0);
+  CHECK(late[2] == 480.0);   // smoothed at audio rate: a knob all the same
+  CHECK(late[3] == 0.0);     // on both sides: the earlier
+  CHECK(late[4] == 680.0);
+  CHECK(late[5] == 0.0);     // a generator's: its sound is late afterwards, with the rest
+  CHECK(late[6] == 480.0);   // a knob an LFO moves: neither is heard before the sound they move
+  CHECK(late[7] == 0.0);     // (less than a millisecond)
+}
+
+TEST_CASE("pdc (VS.15): on a track that only takes a bus (a group, a return, the master) lanes wait for it alike; a display does not count") {
+  G g;
+  const uint32_t a = g.add("Impulse"), m = g.add("Bus", graph::TrackRole::Master);
+  g.wire(a, "out", m, "in");
+  g.g.output = {m, "out"};
+  eng::ProjectCompileOptions o = options();
+  const char* names[] = {"before", "behind", "shown", "depth", "moved"};
+  for (uint32_t i = 0; i < 5; ++i) o.paramLinks.push_back({m, names[i], i});
+  eng::ProjectCompiler compiler(o);
+  const auto built = compiler.build(g.g);
+  REQUIRE_MESSAGE(built.ok(), (built.ok() ? "" : built.error().message));
+  double late[5] = {};
+  for (const eng::UnitLatency& u : compiler.latencies())
+    for (const auto& [param, frames] : u.params) late[param] = frames;
+  CHECK(late[0] == 0.0);
+  CHECK(late[1] == 480.0);
+  CHECK(late[2] == 480.0);  // (a scope of the knob taps it where nothing is late)
+  CHECK(late[3] == 480.0);  // an LFO's depth
+  CHECK(late[4] == 480.0);  // a knob an LFO moves
+}
+
+TEST_CASE("pdc (VS.15): a lane is heard at its place, also past ways that are shorter, and through a loop with something latent in it") {
+  G g;
+  const uint32_t a = g.add("Impulse"), m = g.add("Ways", graph::TrackRole::Master);
+  g.wire(a, "out", m, "in");
+  g.g.output = {m, "out"};
+  eng::ProjectCompileOptions o = options();
+  const char* names[] = {"wet", "dry", "ducked", "into", "after"};
+  for (uint32_t i = 0; i < 5; ++i) o.paramLinks.push_back({m, names[i], i});
+  eng::ProjectCompiler compiler(o);
+  const auto built = compiler.build(g.g);
+  REQUIRE_MESSAGE(built.ok(), (built.ok() ? "" : built.error().message));
+  double late[5] = {};
+  for (const eng::UnitLatency& u : compiler.latencies())
+    for (const auto& [param, frames] : u.params) late[param] = frames;
+  CHECK(late[0] == 0.0);
+  CHECK(late[1] == 480.0);  // a chain beside the latent one: its sound is early (chains are not aligned), its knob is not
+  CHECK(late[2] == 480.0);  // a knob that a follower of the dry sound ducks, on the late one
+  CHECK(late[3] == 480.0);
+  CHECK(late[4] == 576.0);  // (once round the loop, as the output's latency has it)
 }
 
 TEST_CASE("pdc: latency passes through feedback loops (an envelope's z1 before a lookahead and after it)") {

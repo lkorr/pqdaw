@@ -155,6 +155,7 @@ struct CompiledUnit {
   double eventShift = 0.0;
   std::vector<std::pair<uint32_t, double>> trackShift;
   std::vector<std::pair<uint32_t, double>> tapLatency;  // VS.11: UnitLatency::taps
+  std::vector<std::pair<uint32_t, double>> paramLatency;  // VS.15: UnitLatency::params
 };
 
 struct ProjectBuild {

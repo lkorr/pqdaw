@@ -62,8 +62,11 @@ ProjectLink::LatencyJob ProjectLink::planLatency(const doc::LoweredProject& lp) 
     if (slot != kNoSlot) job.sourceOffsets.emplace_back(slot, static_cast<uint32_t>(std::max(0L, std::lround(a))));
   }
   // A param's lane is shifted by its track's S(t) = A_u + T(t) (T6.2b: T > 0 in a merged unit whose member waits for a
-  // later sidechain inside it; latency_plan.h). A project param several tracks read (a tuning's generator: one lane, one
-  // tap for every tuning node) takes the smallest of their shifts (QUESTIONS Q?-T6.2b-a).
+  // later sidechain inside it; latency_plan.h), or by as much as the sound is late where it acts (VS.15: behind a latent device).
+  // A project param several tracks read (a tuning's generator: one lane, one tap for every tuning node) takes the smallest of
+  // their shifts (QUESTIONS Q?-T6.2b-a).
+  std::vector<std::unordered_map<uint32_t, double>> acts(lat.size());
+  for (size_t u = 0; u < lat.size(); ++u) acts[u].insert(lat[u].params.begin(), lat[u].params.end());
   std::vector<uint8_t> seen;
   bool any = false;
   for (const engine::ProjectParamLink& l : compiler_->options().paramLinks) {
@@ -73,6 +76,8 @@ ProjectLink::LatencyJob ProjectLink::planLatency(const doc::LoweredProject& lp) 
     if (u < lat.size() && l.track < lp.trackIds.size())
       for (const auto& [id, shift] : lat[u].trackShift)
         if (id == lp.trackIds[l.track].value) t = shift;
+    if (u < acts.size())
+      if (const auto it = acts[u].find(l.projectParam); it != acts[u].end()) t = std::max(t, it->second);
     const auto a = static_cast<uint32_t>(std::max(0L, std::lround(job.plan.arrival[u] + t)));
     if (job.shift.size() <= l.projectParam) {
       job.shift.resize(l.projectParam + 1, 0);

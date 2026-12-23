@@ -34,4 +34,10 @@ std::vector<double> pathLatency(const TypedPatch& typed);
 // The latency arriving at root `out` / `export` node `node` (its input's driver), from a pathLatency() result.
 double arrivalLatency(const TypedPatch& typed, std::span<const double> latency, NodeIndex node);
 
+// VS.15: per node, which place of the sound a change at its inputs belongs to (a param: where its value goes in): it is heard at an
+// output of `outs` (root `out`s) after the longest way there, in the sound that is `latency` late there. So the output's latency less
+// the way; the earliest over the outputs and ways; infinite where none is reached (a display's tap). `latency`: pathLatency().
+// Not RT-safe (allocates). O(nodes + wires).
+std::vector<double> soundPlace(const TypedPatch& typed, std::span<const double> latency, std::span<const NodeIndex> outs);
+
 }  // namespace pq::graph

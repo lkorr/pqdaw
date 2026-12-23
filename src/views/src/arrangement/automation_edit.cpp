@@ -80,7 +80,7 @@ bool ArrangementAutomation::lanesShown(doc::TrackId t) const noexcept {
 }
 
 // The first time a track's lanes are shown: its automated parameters whose lanes are visible (LaneView) pinned (TL.5:
-// the saved pins).
+// the saved pins). Not the EQ brush's: they are seen and moved in the Visualizer, and stay in the lane chooser.
 void ArrangementAutomation::initLanes(TrackState& s, doc::TrackId t) {
   if (s.initialised) return;
   s.initialised = true;
@@ -90,7 +90,7 @@ void ArrangementAutomation::initLanes(TrackState& s, doc::TrackId t) {
   const doc::ViewState& vs = ctx_.store().view();
   for (const doc::LanePtr& l : tr->lanes) {
     const auto it = vs.lanes.find(l->id);
-    if ((it == vs.lanes.end() || it->second.visible) && paramValid(p, l->param)) s.pinned.push_back(l->param);
+    if ((it == vs.lanes.end() || it->second.visible) && paramValid(p, l->param) && !drawnByBrush(p, l->param)) s.pinned.push_back(l->param);
   }
 }
 

@@ -810,6 +810,8 @@ TEST_CASE("VS.4b window: you draw on what is shown: a track's EQ, a group's, the
   CHECK(s.chip() == "EQ \xC2\xB7 Bass");
   s.name("Bass");  // all of them again: the master's EQ, its line still there to be taken
   CHECK(s.chip() == "EQ \xC2\xB7 Master");
+  CHECK(s.w->tools().mode() == PlotMode::Find);
+  s.tool("eq-line");
   s.d.drag(s.at(1000.0), s.at(3000.0));
   CHECK(s.eqs(s.master())[0].bands.size() == 1);
   CHECK(s.eqs(s.master())[0].bands[0].frequency.at(0.0) == doctest::Approx(3000.0).epsilon(0.05));
@@ -922,6 +924,7 @@ TEST_CASE("VS.4b window: the EQ button of the highlight's card shows that track 
   // The master's EQ counts in the numbers, as in the picture: what it takes away is taken from all of them.
   const double before = r.shares().power;
   s.name("Bass");
+  s.tool("eq-line");
   s.d.click(place(14.0, 300.0));  // (beside the card)
   REQUIRE(s.eqs(s.master()).size() == 1);
   s.d.advance(0.3);

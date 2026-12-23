@@ -1973,6 +1973,8 @@ private:
     uint32_t pdc = 0;
     int64_t noteBack = 0;
   };
+  // VS.15: recorded automation from the playhead's ticks to its lane's, `r` the session it was recorded in.
+  void toLanePlaces(doc::ops::RecordedAutomation& a, const doc::Project& p, const RecordingResult& r) const;
   void finishRecording();  // UI thread: the session's end; its take is committed at once, or when an open gesture closes
   void commitTakes();
   void commitTake(doc::DocumentStore& store, const PendingTake& take);

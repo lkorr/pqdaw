@@ -1,6 +1,6 @@
 // VS.15: the brush of the Visualizer over what a Track Delay moves: the real window over the real service and link. A track hits
 // on every beat; the hit that is printed on beat 4 is painted over, all of it is played again, and that hit is the one that got
-// quieter, on a track and on a group, early and late, with a latent device behind the EQ too. And what the window is told of the
+// quieter, on a track and on a group, early and late, with a latent device behind the EQ and before it. And what the window is told of the
 // delay (VisualizerSource::late) follows an edit of it. VS.13: the mark of a dynamic stroke is on that hit, and what its band did there,
 // read off the engine's own tap, is kept at the stroke, with the stroke's Gain. And with the window drawn while the song goes round a
 // loop (Live): a stroke painted in 3D, or in the smallest window, is heard where the ring was; a dynamic line on the master fills its
@@ -311,6 +311,15 @@ TEST_CASE("VS.15: … with a latent device behind the EQ") {
   CHECK(x.quieterAfterPaintingBeat4(x.a, eq) == std::vector<double>{4.0});
 }
 
+TEST_CASE("VS.15: … with a latent device before it: an EQ there, and one the brush makes at the end of the chain") {
+  for (const bool made : {false, true}) {
+    CAPTURE(made);
+    Hits x;
+    x.latency(x.a, 24000.0);
+    CHECK(x.quieterAfterPaintingBeat4(x.a, made ? DeviceId{} : x.eq(x.a)) == std::vector<double>{4.0});
+  }
+}
+
 // The user's way: the song is played, and only then is Summed pressed.
 TEST_CASE("VS.12: Summed pressed after the song was played without it: the sum is there, the song's and that of the group that was shown; a closed window records nothing") {
   Hits x;
@@ -396,6 +405,44 @@ TEST_CASE("VS.12: Summed pressed after the song was played without it: the sum i
   x.beats(1.0);
   CHECK(transforms(2.0) == 0);
   x.link->stop();
+}
+
+TEST_CASE("VS.20: a track that is shown alone goes into a group: the service tells the window by itself, and all of them are shown, and their sum") {
+  Hits x;
+  const TrackId b = x.tone(4, "B");
+  std::vector<std::function<void()>> posted;  // to the UI thread, as the app does it
+  x.options = [&](VisualizerService::Options& o) { o.post = [&](std::function<void()> f) { posted.push_back(std::move(f)); }; };
+  x.start();
+  x.open();
+  auto& summed = x.w->soundToggle(VisualizerWindow::Sound::Summed);
+  const ui::IRect r = summed.rect();
+  x.d->click({static_cast<float>(r.x) + 0.5f * static_cast<float>(r.w), static_cast<float>(r.y) + 0.5f * static_cast<float>(r.h)});
+  x.beats(0.5);
+  x.d->advance(0.2);
+  REQUIRE(summed.on());
+  const uint32_t song = x.w->print().picture().chain().sum;
+  REQUIRE(song != PrintPicture::Chain::kNone);
+  REQUIRE(x.w->drawn().size() == 2);
+  x.w->legend().onPick(b, false);
+  x.d->advance(0.2);
+  REQUIRE(x.w->drawn().size() == 1);
+  REQUIRE_FALSE(summed.enabled());
+  // Ctrl+G. Nothing is played, edited or pointed at after it: only what was posted runs, and frames go by.
+  const auto turn = [&] {
+    for (const auto& f : std::exchange(posted, {})) f();
+  };
+  while (!posted.empty()) turn();
+  DocumentStore& s = x.ctx.store();
+  const TrackId members[] = {b};
+  const auto g = ops::groupTracks(*s.current(), s.ids(), members, "Keys");
+  REQUIRE(g.ok());
+  REQUIRE(s.dispatch(g->command).ok());
+  CHECK_FALSE(posted.empty());
+  turn();
+  x.d->advance(0.2);
+  CHECK(x.w->drawn().size() == 2);  // (the group and A)
+  CHECK(summed.enabled());
+  CHECK(x.w->print().picture().chain().sum == song);
 }
 
 TEST_CASE("VS.13: a dynamic stroke behind a Track Delay: its mark is on the hit it was painted over, and its band is known to have worked there") {
