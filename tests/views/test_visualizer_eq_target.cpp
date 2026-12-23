@@ -8,13 +8,16 @@
 #include <string>
 #include <vector>
 
+#include "../../src/views/src/visualizer/eq_brush_tool.h"
 #include "../../src/views/src/visualizer/eq_lines.h"
 #include "../../src/views/src/visualizer/visualizer_window.h"
 #include "../support/blocks.h"
 #include "pq/document/commands.h"
 #include "pq/document/edit_devices.h"
+#include "pq/document/edit_eq_brush.h"
 #include "pq/document/edit_modules.h"
 #include "pq/document/paint_eq.h"
+#include "pq/ui/overlay.h"
 #include "visualizer_stage.h"
 
 using namespace pq;
@@ -260,4 +263,169 @@ TEST_CASE("VS.4b target: asked to draw on a frozen track the window says why it 
   s.w->drawOn(s.bass, {});
   CHECK(s.w->tools().mode() == PlotMode::Find);
   CHECK(s.ctx.status().find("frozen") != std::string::npos);
+}
+
+// ---- the brush (VS.5) under the same changes ----------------------------------------------------------------------------------
+
+namespace {
+
+struct Brushed : Live {
+  Brushed() {
+    PaintSettings p = w->tools().settings();
+    w->tools().setMode(PlotMode::EqBrush);
+    p.strength = 6.0, p.size = 30.0, p.softness = 1.0;
+    w->tools().setSettings(p);
+    w->tools().setMode(PlotMode::Find);
+  }
+  EqBrushTool& brush() const { return w->brush(); }
+  Vec2 on(double beat, double hz) const {
+    const IRect r = w->print().plotRect();
+    return {static_cast<float>(r.x + beat / 16.0 * r.w), w->print().yOfRow(dsp::sourceRowOf(static_cast<float>(hz)))};
+  }
+  size_t strokes(doc::TrackId t) const {
+    size_t n = 0;
+    for (const doc::PaintEq& e : eqs(t)) n += doc::paintedStrokes(e).size();
+    return n;
+  }
+  void solo(doc::TrackId t, bool on) { REQUIRE(ctx.store().dispatch(doc::SetTrackSolo{t, on}).ok()); }
+  // Some way to and fro: more than one turn of the fit.
+  void scribble() {
+    d.down(on(3, 200));
+    for (int i = 1; i <= 10; ++i) d.move(on(3 + (i * 5) % 7, 80.0 * std::exp2(((i * 3) % 8) * 0.8)));
+    d.up(on(6, 500));
+  }
+  // The strip's "New EQ at the end".
+  void newEq() {
+    d.click(vtest::centre(w->tools().eq().rect()));
+    auto* m = dynamic_cast<Menu*>(layer->top());
+    REQUIRE(m != nullptr);
+    for (int32_t i = 0; i < static_cast<int32_t>(m->items().size()); ++i)
+      if (m->items()[static_cast<size_t>(i)].label == "New EQ at the end") return d.click(vtest::centre(m->itemRect(i)));
+    FAIL("no such item");
+  }
+  void land() {
+    for (int n = 0; brush().waiting() > 0 && n < 100000; ++n) d.advance(0.016);
+  }
+};
+
+}  // namespace
+
+TEST_CASE("VS.5 target: a solo let go or a deletion puts the brush away; the strokes that waited are where they were painted") {
+  Brushed s;
+  s.solo(s.bass, true);
+  s.tool("eq-brush");
+  CHECK(s.chip() == "New EQ \xC2\xB7 Bass");
+  s.brush().turnMs = 0.0;
+  s.scribble();
+  REQUIRE(s.brush().waiting() == 1);
+  s.solo(s.bass, false);
+  CHECK(s.w->tools().mode() == PlotMode::Find);
+  CHECK(s.brush().waiting() == 0);  // (a solo is an edit: it finds them done)
+  s.d.click(s.on(8, 300));
+  CHECK(s.strokes(s.bass) == 1);
+  CHECK(s.eqs(s.master()).empty());
+  // The track is deleted while a stroke for it waits: it goes with it, and comes back with it.
+  s.name("Pad");
+  s.tool("eq-brush");
+  s.scribble();
+  REQUIRE(s.brush().waiting() == 1);
+  REQUIRE(s.ctx.store().dispatch(doc::RemoveTrack{s.pad}).ok());
+  s.port.changed();
+  CHECK(s.w->tools().mode() == PlotMode::Find);
+  CHECK(s.brush().waiting() == 0);
+  REQUIRE(s.ctx.undo());
+  CHECK(s.strokes(s.pad) == 1);
+  REQUIRE(s.ctx.store().redo());
+  s.port.changed();
+  // From one solo to the other: each stroke on its own.
+  s.solo(s.kick, true);
+  s.tool("eq-brush");
+  s.scribble();
+  s.solo(s.snare, true), s.solo(s.kick, false);
+  CHECK(s.strokes(s.kick) == 1);
+  CHECK(s.w->tools().mode() == PlotMode::Find);  // (both were shown in between)
+  s.tool("eq-brush");
+  s.scribble();
+  REQUIRE(s.brush().waiting() == 1);
+  s.land();
+  CHECK(s.strokes(s.kick) == 1);
+  CHECK(s.strokes(s.snare) == 1);
+}
+
+TEST_CASE("VS.5 target: a solo while the brush is held: nothing lands, the tool, the strip and the picture agree") {
+  for (const int what : {0, 1, 2, 3}) {  // painting; the selected stroke's strength; moving it; let go under a stroke that is held
+    CAPTURE(what);
+    Brushed s;
+    if (what == 3) s.solo(s.bass, true);
+    const doc::TrackId was = what == 3 ? s.bass : s.master();
+    s.tool("eq-brush");
+    s.brush().turnMs = 1e9;
+    s.d.click(s.on(4, 300));
+    REQUIRE(s.strokes(was) == 1);
+    const std::vector<doc::PaintEq> eqs = s.eqs(was);
+    ToolStrip& strip = s.w->tools();
+    if (what == 0 || what == 3) {
+      s.d.down(s.on(8, 300));
+      s.d.move(s.on(9, 500));
+      CHECK(s.brush().painting());
+    } else {
+      s.d.click(s.on(4, 300), mod::kCtrl);
+      REQUIRE(s.brush().selected() != nullptr);
+      if (what == 1) {
+        PaintSettings p = strip.settings();
+        p.strength = 12.0;
+        strip.onSettings(ToolStrip::Phase::Begin);
+        strip.setSettings(p);
+        strip.onSettings(ToolStrip::Phase::Change);
+        REQUIRE(s.ctx.store().inGesture());
+      } else {
+        s.d.down(s.on(4, 300), PointerButton::Left, mod::kCtrl);
+        s.d.move(s.on(6, 600), mod::kCtrl);
+        REQUIRE(s.brush().preview() != nullptr);
+      }
+    }
+    what == 3 ? s.solo(s.bass, false) : s.solo(s.kick, true);
+    CHECK_FALSE(s.ctx.store().inGesture());
+    if (what == 1) strip.onSettings(ToolStrip::Phase::End);
+    else s.d.move(s.on(9, 900)), s.d.up(s.on(9, 900));
+    CHECK_FALSE(s.brush().painting());
+    CHECK(s.brush().preview() == nullptr);
+    CHECK(s.brush().waiting() == 0);
+    CHECK(s.eqs(was) == eqs);
+    CHECK(s.w->tools().mode() == (what == 3 ? PlotMode::Find : PlotMode::EqBrush));
+    if (what != 3) CHECK(s.brush().target().track == s.w->target().track);
+    const bool onMaster = s.w->target().track == s.master();
+    CHECK(s.w->drawn().size() == (onMaster ? 3u : 1u));
+    if (what == 3) {
+      CHECK(onMaster);
+      CHECK(s.chip().empty() == !s.w->tools().eq().visible());
+      continue;
+    }
+    CHECK(s.chip() == (onMaster ? "EQ \xC2\xB7 Master" : "New EQ \xC2\xB7 Kick"));
+    // The next stroke is where the strip says.
+    const size_t kick = s.strokes(s.kick), master = s.strokes(s.master());
+    s.d.click(s.on(12, 2000));
+    CHECK(s.strokes(onMaster ? s.master() : s.kick) == (onMaster ? master : kick) + 1);
+  }
+}
+
+TEST_CASE("VS.5 target: a new EQ that was asked for is made once, also when something else is shown before the stroke has landed") {
+  Brushed s;
+  const doc::DeviceId own = test_blocks::addModule(s.ctx.store(), s.bass, "eq");
+  REQUIRE(own.valid());
+  s.solo(s.bass, true);
+  s.tool("eq-brush");
+  s.newEq();
+  REQUIRE(s.brush().target().fresh);
+  s.brush().turnMs = 0.0;
+  s.scribble();
+  REQUIRE(s.brush().waiting() == 1);
+  s.solo(s.bass, false);
+  s.land();
+  CHECK(s.eqs(s.bass).size() == 2);
+  s.solo(s.bass, true);
+  s.tool("eq-brush");
+  s.scribble();
+  s.land();
+  CHECK(s.eqs(s.bass).size() == 2);
 }

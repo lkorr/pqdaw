@@ -916,6 +916,7 @@ bool ShellApp::handleEvent(const SDL_Event& e, bool /*consumedByTree*/) {
       ctx_->setFullscreen(e.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN);
       return false;
     case SDL_EVENT_WINDOW_MINIMIZED:
+      if (ctx_) (void)ctx_->settledDoc();  // VS.5: no frames from now on, and those do the work: it plays on, and is autosaved
       if (audio_) audio_->output().setForeground(false);
       return false;
     case SDL_EVENT_WINDOW_DISPLAY_CHANGED:  // BR.S (audit finding 16): another monitor, another scale: the editors' too
@@ -973,6 +974,7 @@ void ShellApp::drainOsDrags() {
       case OsDragEvent::Type::Over: dropEffect_ = tree_.dragMove(pos, e.mods); break;
       case OsDragEvent::Type::Leave: tree_.dragExit(); break;
       case OsDragEvent::Type::Drop:
+        (void)ctx_->settledDoc();  // VS.5: the one edit from outside that no press and no action comes before
         if (!tree_.dragging()) {  // the Enter was coalesced away or never seen: start the session here
           ui::DragPayload p;
           p.kind = ui::DragKind::Files;

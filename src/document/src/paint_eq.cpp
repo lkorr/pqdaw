@@ -350,6 +350,7 @@ PaintEq readEq(const Cables& c, const Device& eq, DeviceId chain) {
       Inside b;
       b.band.id = d->id;
       b.band.active = d->active;
+      b.band.strokes = d->setting(kBandStrokesSetting) != nullptr;
       b.band.known = !d->active || groupOversampleFactor(*d) == 1;
       bands.push_back(std::move(b));
     }
@@ -766,6 +767,7 @@ EditResult paintBands(const Project& p, IdSource& ids, const PaintTarget& target
       const EditResult added = addBand(k.doc(), ids, eq, 0, e.type.value_or(4u), e.hz.value_or(1000.0), e.gainDb.value_or(0.0));
       PQ_DOC_TRY(k.add(added));
       band = added->devices.front();
+      if (e.strokes) PQ_DOC_TRY(k.add(SetDeviceSetting{band, std::string(kBandStrokesSetting), 1.0}));
     } else if (const auto of = eqOfBand(k.doc(), band); !of || of->first.group != eq) {
       return invalid("not a band of this EQ");
     }

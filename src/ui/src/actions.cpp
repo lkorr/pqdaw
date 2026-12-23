@@ -36,6 +36,7 @@ bool ActionRegistry::enabled(ActionIndex a) const {
 
 bool ActionRegistry::invoke(ActionIndex a) const {
   if (a >= actions_.size() || !enabled(a)) return false;
+  if (before) before(a);
   actions_[a].handler();
   return true;
 }

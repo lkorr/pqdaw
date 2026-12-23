@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <unordered_map>
+#include <utility>
 
 #include "pq/document/history.h"
 
@@ -43,7 +44,32 @@ DocumentStore::DocumentStore(Snapshot initial) : current_(std::move(initial)) {
   ids_.reserveThrough(maxEntityId(*current_));
 }
 
+namespace {
+
+struct Flag {  // set for a scope, whatever leaves it
+  bool& flag;
+  bool was;
+  explicit Flag(bool& f) noexcept : flag(f), was(std::exchange(f, true)) {}
+  ~Flag() { flag = was; }
+  Flag(const Flag&) = delete;
+  Flag& operator=(const Flag&) = delete;
+};
+
+}  // namespace
+
+void DocumentStore::settle() {
+  if (gesture_ || !waiting()) return;
+  const Flag on(bringing_);
+  late_->finishLate();
+}
+
+Status DocumentStore::dispatchLate(const Command& c) {
+  const Flag on(bringing_);
+  return dispatch(c);
+}
+
 Status DocumentStore::dispatchCoalescing(const Command& c, uint64_t key) {
+  settle();
   const bool join = key != 0 && key == coalesceKey_ && !gesture_ && history_.cursor() == coalesceAt_ &&
                     coalesceAt_ == history_.entries().size() && coalesceAt_ > 0;
   if (!join) {
@@ -71,6 +97,7 @@ Status DocumentStore::dispatchCoalescing(const Command& c, uint64_t key) {
 }
 
 Status DocumentStore::dispatch(const Command& c) {
+  settle();
   coalesceKey_ = 0;
   step_.clear();
   last_ = &empty_;
@@ -135,6 +162,7 @@ Status DocumentStore::dispatchReplacing(const Command& c) {
 }
 
 Status DocumentStore::beginGesture(std::string label) {
+  settle();
   coalesceKey_ = 0;
   if (gesture_) return Error{ErrorCode::InvalidArgument, "a gesture is already in progress", {}};
   gesture_ = Gesture{std::move(label), current_, {}};
@@ -173,6 +201,10 @@ Status DocumentStore::cancelGesture() {
 bool DocumentStore::undo() {
   coalesceKey_ = 0;
   if (gesture_) return false;
+  if (waiting()) {
+    late_->dropLate();
+    return true;
+  }
   const History::Entry* e = history_.stepBack();
   if (!e) return false;
   Snapshot before = std::move(current_);
@@ -183,6 +215,7 @@ bool DocumentStore::undo() {
 }
 
 bool DocumentStore::redo() {
+  settle();
   coalesceKey_ = 0;
   if (gesture_) return false;
   const History::Entry* e = history_.stepForward();
@@ -195,6 +228,8 @@ bool DocumentStore::redo() {
 }
 
 void DocumentStore::reset(Snapshot s) {
+  if (late_ != nullptr)
+    for (size_t n = late_->late(); n > 0; --n) late_->dropLate();
   coalesceKey_ = 0;
   gesture_.reset();
   history_.clear();

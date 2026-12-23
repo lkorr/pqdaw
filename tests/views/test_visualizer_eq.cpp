@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "../../src/views/src/visualizer/eq_brush_tool.h"
 #include "../../src/views/src/visualizer/eq_lines.h"
 #include "../../src/views/src/visualizer/eq_shape.h"
 #include "../../src/views/src/visualizer/highlight_readout.h"
@@ -26,6 +27,7 @@
 #include "../../src/views/src/visualizer/visualizer_window.h"
 #include "pq/document/commands.h"
 #include "pq/document/edit_devices.h"
+#include "pq/document/edit_eq_brush.h"
 #include "pq/document/edit_modules.h"
 #include "pq/document/edit_panels.h"
 #include "pq/document/paint_eq.h"
@@ -981,32 +983,60 @@ TEST_CASE("VS.4b strip: strength and width are there again the next time, the to
 }
 
 TEST_CASE("visualizer eq goldens") {
-  vtest::Stage s(900, 420);
-  REQUIRE(s.d.enableGpu().ok());
-  s.song();
-  VisualizerWindow& w = s.open({0, 0, 900, 420});
-  s.bars(w, 8, 16);
-  const auto press = [&](const char* name) {
-    Widget* c = w.tools().find(name);
-    REQUIRE(c != nullptr);
-    s.d.click(vtest::centre(c->rect()));
+  const auto check = [](const std::string& name, const Image& img) {
+    auto ref = readPng(std::string(PQ_TEST_DATA_DIR) + "/views/golden/" + name + ".png");
+    if (!ref.ok()) {
+      REQUIRE(writePng(name + ".actual.png", img).ok());
+      FAIL_CHECK("no golden " << name << ": wrote " << name << ".actual.png");
+      return;
+    }
+    CHECK(ui::test::matchesGolden(name, img, *ref));
   };
-  const auto at = [&](double hz) { return Vec2{static_cast<float>(vtest::centre(w.print().plotRect()).x), w.print().yOfRow(dsp::sourceRowOf(static_cast<float>(hz)))}; };
-  press("eq-line");
-  s.d.click(at(3000.0));  // a cut and a boost over everything: the master's EQ; the boost is selected, the cut pointed at
-  press("boost");
-  s.d.click(at(250.0));
-  s.d.move(at(3000.0));
-  s.d.advance(1.0);
-  REQUIRE(doc::paintEq(*s.ctx.doc(), s.ctx.doc()->master->id)->bands.size() == 2);
-  const Image img = s.picture();
-  auto ref = readPng(std::string(PQ_TEST_DATA_DIR) + "/views/golden/visualizer-eq-lines.png");
-  if (!ref.ok()) {
-    REQUIRE(writePng("visualizer-eq-lines.actual.png", img).ok());
-    FAIL_CHECK("no golden visualizer-eq-lines: wrote visualizer-eq-lines.actual.png");
-    return;
+  for (const bool brush : {false, true}) {
+    vtest::Stage s(900, 420);
+    REQUIRE(s.d.enableGpu().ok());
+    s.song();
+    VisualizerWindow& w = s.open({0, 0, 900, 420});
+    s.bars(w, 8, 16);
+    const auto press = [&](const char* name) {
+      Widget* c = w.tools().find(name);
+      REQUIRE(c != nullptr);
+      s.d.click(vtest::centre(c->rect()));
+    };
+    const auto at = [&](double beat, double hz) { return Vec2{w.print().xOfTick(beat * kBeat), w.print().yOfRow(dsp::sourceRowOf(static_cast<float>(hz)))}; };
+    const doc::TrackId master = s.ctx.doc()->master->id;  // everything is shown: its EQ
+    if (!brush) {  // a cut and a boost; the boost is selected, the cut pointed at
+      press("eq-line");
+      s.d.click(at(48.0, 3000.0));
+      press("boost");
+      s.d.click(at(48.0, 250.0));
+      s.d.move(at(48.0, 3000.0));
+      s.d.advance(1.0);
+      REQUIRE(doc::paintEq(*s.ctx.doc(), master)->bands.size() == 2);
+      check("visualizer-eq-lines", s.picture());
+      continue;
+    }
+    // Two strokes that are there, a cut that rises and a boost along the bass; a third one under the hand.
+    press("eq-brush");
+    PaintSettings p = w.tools().settings();
+    p.strength = 18.0, p.size = 26.0, p.softness = 0.5, p.boost = false;
+    w.tools().setSettings(p);
+    s.d.drag(at(38.0, 500.0), at(46.0, 4000.0), 12);
+    p.strength = 12.0, p.boost = true;
+    w.tools().setSettings(p);
+    s.d.drag(at(33.0, 90.0), at(41.0, 90.0), 12);
+    s.d.advance(1.0);
+    REQUIRE(w.brush().waiting() == 0);
+    REQUIRE(doc::paintedStrokes(*doc::paintEq(*s.ctx.doc(), master)).size() == 2);
+    p.strength = 18.0, p.boost = false;
+    w.tools().setSettings(p);
+    s.d.down(at(58.0, 1500.0));
+    for (int i = 1; i <= 12; ++i) s.d.move(at(58.0 + 4.0 * i / 12.0, 1500.0 + 1500.0 * i / 12.0));
+    s.d.advance(0.2);
+    check("visualizer-eq-brush", s.picture());
+    s.d.press("Escape");
+    s.d.up(at(62.0, 3000.0));
   }
-  CHECK(ui::test::matchesGolden("visualizer-eq-lines", img, *ref));
 }
 
 TEST_CASE("VS.4b costs: a drag of an EQ over 16 sources" * doctest::test_suite("perf")) {

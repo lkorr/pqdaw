@@ -5,7 +5,7 @@
 //   lines     a band without lanes: the same over the whole song (VS.4)
 //   strokes   a band with lanes on its Gain, and on its Frequency and Q where they move (VS.5): gain 0 dB outside the strokes
 // Ordinary bands and ordinary automation: whatever the EQ's own panel, the lanes or an undo make of them is what is read
-// back here; nothing about painting is stored beside them.
+// back here; nothing about painting is stored beside them, but for one mark: which bands the brush made (PaintBand::strokes).
 //
 //   which one      PaintTarget: the EQ that was chosen (the one the Visualizer was opened from, a pick in its menu, the one that
 //                  was drawn on before); without one, the last EQ of the chain that is switched on, exact() (below) and at its
@@ -57,6 +57,7 @@ struct PaintBand {
   uint32_t type = 4;     // dsp::SvfMode (4: Bell)
   uint32_t stages = 1;
   bool active = true;
+  bool strokes = false;  // VS.5: the brush made it (kBandStrokesSetting)
   PaintParam frequency, q, gain;
   bool known = true;     // these controls are all it does: no cable into it, nothing else of it automated or rebuilt
   bool still() const noexcept { return !frequency.lane && !q.lane && !gain.lane; }  // a line, not strokes
@@ -145,6 +146,7 @@ struct PaintBandEdit {
   DeviceId band;                    // invalid: a new one
   bool remove = false;              // the band and its lanes
   std::optional<uint32_t> type;     // a dsp::SvfMode (a new band: Bell)
+  bool strokes = false;             // VS.5: a new band is marked as the brush's
   std::optional<double> hz, q, gainDb;  // the knobs (a new band: 1 kHz, Q 0.71, 0 dB)
   std::vector<PaintStretch> stretches;  // in this order, a later one over an earlier one
 };

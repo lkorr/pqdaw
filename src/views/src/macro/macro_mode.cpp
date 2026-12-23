@@ -879,6 +879,10 @@ void MacroMode::back() {
 }
 
 void MacroMode::undo() {
+  if (ctx_.store().waiting()) {  // VS.5: the newest thing done is not in the document yet (doc::LateEdits)
+    (void)ctx_.undo();
+    return;
+  }
   if (ringPos_ == 0) {
     ctx_.setStatus("Macro: nothing to undo");
     return;
@@ -908,7 +912,7 @@ void MacroMode::redo() {
   const Step st = ring_[ringPos_];
   inStep_ = true;
   if (st.edit) {
-    if (ctx_.doc() == st.docBefore && ctx_.store().history().canRedo() && !ctx_.store().inGesture()) (void)ctx_.redo();
+    if (ctx_.settledDoc() == st.docBefore && ctx_.store().history().canRedo() && !ctx_.store().inGesture()) (void)ctx_.redo();
     else ctx_.setStatus("Macro redo: the document changed since that step; only the cursor moved");
   }
   inStep_ = false;

@@ -9,7 +9,9 @@
 #include <ostream>
 #include <string>
 
+#include "../support/late_edits.h"
 #include "pq/core/file_io.h"
+#include "pq/document/commands.h"
 #include "pq/document/serialize.h"
 #include "pq/views/arrangement/arrangement.h"
 #include "pq/views/fake_transport.h"
@@ -317,6 +319,69 @@ TEST_CASE("view context: file actions use the dialogs; unsaved changes are asked
   CHECK_FALSE(ctx.confirmQuit([&] { ++quits; }));
   CHECK(quits == 1);
   CHECK_FALSE(ctx.dirty());
+}
+
+// The EQ brush's strokes while they are still being worked out (doc::LateEdits): nothing else is unsaved.
+TEST_CASE("VS.5: quitting, saving and opening while an edit is still being worked out: asked about, and saved whole") {
+  FakeTransport port;
+  ViewContext ctx(port);
+  ScriptedDialogs dlg;
+  ctx.setFileDialogs(&dlg);
+  pq::test_support::FakeLateEdits late(ctx.store());
+  const doc::TrackId master = ctx.doc()->master->id;
+  const std::string dir = test::tempDir("late_quit");
+  REQUIRE(ctx.saveProjectAs(dir).ok());
+  const auto saved = [&] {
+    FakeTransport p;
+    ViewContext check(p);
+    REQUIRE(check.openProject(dir).ok());
+    return check.doc()->master->mixer.volumeDb;
+  };
+  // Asked, though the document itself is the saved one; Cancel leaves everything as it is, still being worked out.
+  REQUIRE_FALSE(ctx.dirty());
+  late.add(doc::SetTrackVolume{master, -3.0f});
+  CHECK(ctx.dirty());
+  dlg.choice = SaveChoice::Cancel;
+  CHECK_FALSE(ctx.confirmQuit({}));
+  CHECK(dlg.asks == 1);
+  CHECK(late.late() == 1);
+  dlg.choice = SaveChoice::Save;
+  CHECK(ctx.confirmQuit({}));
+  CHECK(saved() == -3.0f);
+  CHECK_FALSE(ctx.dirty());
+  // While a knob is held (a gesture of the store) they wait for its end: a save ends it, and has both.
+  REQUIRE(ctx.store().beginGesture("Tempo").ok());
+  REQUIRE(ctx.store().dispatch(doc::SetLoop{{0, kTicksPerWhole, true}}).ok());
+  late.add(doc::SetTrackVolume{master, -4.0f});
+  CHECK(ctx.confirmQuit({}));
+  CHECK(late.late() == 0);
+  CHECK_FALSE(ctx.store().inGesture());
+  CHECK(saved() == -4.0f);
+  CHECK(ctx.store().history().undoLabel() != "Tempo");  // (two steps, the late one after it)
+  REQUIRE(ctx.undo());
+  CHECK(ctx.store().history().undoLabel() == "Tempo");
+  REQUIRE(ctx.saveProject().ok());
+  // New and Open ask as well; Save has it in the file, and nothing of it reaches the next project.
+  for (const bool open : {false, true}) {
+    CAPTURE(open);
+    REQUIRE(ctx.openProject(dir).ok());
+    late.add(doc::SetTrackVolume{ctx.doc()->master->id, -5.0f});
+    dlg.openPath = test::fixtureDir("small") + "/project.pqd";
+    const int asks = dlg.asks;
+    open ? ctx.requestOpen() : ctx.requestNew();  // (as the dialogs' own buttons call them: no action before them)
+    CHECK(dlg.asks == asks + 1);
+    CHECK(late.late() == 0);
+    CHECK(ctx.doc()->master->mixer.volumeDb != -5.0f);
+    CHECK(saved() == -5.0f);
+    REQUIRE(ctx.openProject(dir).ok());
+    REQUIRE(ctx.store().dispatch(doc::SetTrackVolume{ctx.doc()->master->id, -1.0f}).ok());
+    REQUIRE(ctx.saveProject().ok());
+  }
+  // Discard: the user's word.
+  late.add(doc::SetTrackVolume{ctx.doc()->master->id, -6.0f});
+  dlg.choice = SaveChoice::Discard;
+  CHECK(ctx.confirmQuit({}));
+  CHECK(saved() == -1.0f);
 }
 
 TEST_CASE("view context: grid label") {
