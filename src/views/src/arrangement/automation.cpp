@@ -7,6 +7,7 @@
 
 #include "pq/views/arrangement/automation.h"
 #include "pq/document/devices.h"
+#include "pq/document/modules_eq.h"
 #include "pq/document/pitch_resolve.h"
 #include "pq/views/devices/device_model.h"
 #include "pq/views/mixer/mixer.h"
@@ -151,15 +152,16 @@ std::string deviceKindName(const doc::Project& p, const doc::ParamRef& r, const 
       if (known && doc::isValueDevice(*d.device) && d.info.name == doc::kValueParam) {
         const std::string title = deviceTitle(*d.device, lib);
         if (!full) return title;
-        const doc::Device* up = nullptr;  // the nearest module it is in, else the nearest group
+        // The nearest module it is in, else the nearest group; and the outermost module, when that is another one (an EQ's
+        // band: two EQs on a track both have a "Band 1").
+        const doc::Device *up = nullptr, *outer = nullptr;
         for (const doc::Device* g = doc::findDevice(p, d.device->group).device; g != nullptr; g = doc::findDevice(p, g->group).device) {
-          if (up == nullptr) up = g;
-          if (!g->module.empty()) {
-            up = g;
-            break;
-          }
+          if (up == nullptr || (up->module.empty() && !g->module.empty())) up = g;
+          if (!g->module.empty()) outer = g;
         }
-        return up != nullptr ? deviceTitle(*up, lib) + ": " + title : title;
+        if (up == nullptr) return title;
+        const std::string in = deviceTitle(*up, lib) + (up->setting(doc::kBandStrokesSetting) != nullptr ? " (Brush): " : ": ");
+        return (outer != nullptr && outer != up ? deviceTitle(*outer, lib) + ", " : std::string()) + in + title;
       }
       const std::string label = known ? d.info.label : std::string("Parameter");
       return full && d.device != nullptr ? deviceTitle(*d.device, lib) + ": " + label : label;
@@ -377,6 +379,13 @@ double currentParamValue(const doc::Project& p, const doc::ParamRef& r, const do
     case doc::ParamKind::MosStretch: return s->def.mos() ? s->def.mos()->octaveStretch : 0.0;
     default: return 0.0;
   }
+}
+
+bool drawnByBrush(const doc::Project& p, const doc::ParamRef& r) noexcept {
+  if (r.kind != doc::ParamKind::DeviceParam) return false;
+  const doc::DeviceLoc knob = doc::findDevice(p, doc::DeviceId{r.owner});
+  const doc::Device* band = knob.device != nullptr ? doc::findDevice(p, knob.device->group).device : nullptr;
+  return band != nullptr && band->setting(doc::kBandStrokesSetting) != nullptr;
 }
 
 bool paramValid(const doc::Project& p, const doc::ParamRef& r) noexcept {

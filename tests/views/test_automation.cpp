@@ -39,8 +39,12 @@
 #include "../ui/golden_check.h"
 #include "automation_fixture.h"
 #include "views_test_util.h"
+#include "pq/document/devices.h"
 #include "pq/document/edit_automation.h"
+#include "pq/document/edit_eq_brush.h"
 #include "pq/document/edit_tracks.h"
+#include "pq/document/modules_eq.h"
+#include "pq/document/paint_eq.h"
 
 using namespace pq;
 using namespace pq::ui;
@@ -1320,4 +1324,40 @@ TEST_CASE("automation (BR.AI, real dispatch): grid off, a freehand half-sine is 
     CHECK(inside(pts, 5.0, 6.0).size() <= 4);
     CHECK(std::abs(pq::evalAutomation(sp, 5.0 * kBar + q / 8) - pq::evalAutomation(sp, 5.0 * kBar + 7 * q / 8)) > 2.0 * pxValue);
   }
+}
+
+// The EQ brush writes up to three lanes a band and takes dozens of bands: they are in the chooser, but a track's lanes do not open with
+// all of them; and a band's lane says which EQ's it is, and that the brush drew it.
+TEST_CASE("automation: what the EQ brush drew does not flood a track's lanes, and is told from the user's own") {
+  const auto lib = doc::loadDeviceLibrary(std::string(PQ_TEST_DATA_DIR) + "/../stdlib");
+  REQUIRE(lib.ok());
+  Fixture f(1.0f, 1280, 960);
+  const auto run = [&](const doc::ops::EditResult& e) {
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(f.ctx.store().dispatch(e->command).ok());
+    return *e;
+  };
+  const doc::TrackId track = run(doc::ops::createTrack(*f.ctx.doc(), f.ctx.store().ids(), doc::TrackKind::Audio, {}, "Painted")).tracks.at(0);
+  const doc::DeviceId eq = test_blocks::addModule(f.ctx.store(), track, "eq");
+  for (int i = 0; i < 6; ++i) {  // six at once: six bands
+    doc::BrushMask m(doc::EqBrush{static_cast<double>(kBar), 0.3, 1.0, -9.0});
+    m.moveTo(2.0 * kBar, 100.0 * std::exp2(i));
+    m.moveTo(6.0 * kBar, 130.0 * std::exp2(i));
+    run(doc::ops::paintStroke(*f.ctx.doc(), f.ctx.store().ids(), doc::PaintTarget{track, eq}, doc::fitBrush(m)));
+  }
+  const doc::Track& t = *doc::findTrackPtr(*f.ctx.doc(), track);
+  REQUIRE(t.lanes.size() >= 12);
+  ArrangementAutomation& au = f.au();
+  au.showLanes(track, true);
+  f.d.step();
+  CHECK(au.shownLanes(track).size() == 1);  // the follow lane
+  for (const doc::LanePtr& l : t.lanes) {
+    CHECK_FALSE(au.pinned(track, l->param));
+    CHECK(drawnByBrush(*f.ctx.doc(), l->param));
+    CHECK(paramName(*f.ctx.doc(), l->param, lib->get()).find("(Brush): ") != std::string::npos);
+  }
+  // One the user asks for opens as ever.
+  au.setPinned(track, t.lanes.back()->param, true);
+  f.d.step();
+  CHECK(au.pinned(track, t.lanes.back()->param));
 }

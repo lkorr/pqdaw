@@ -412,8 +412,9 @@ PlotMap PrintPane::plotMap() const noexcept {
 
 void PrintPane::hold(PlotTool*& place, PlotTool* tool) {
   if (tool == place) return;
-  if (place != nullptr) {
-    if (holder_ == place) (void)cancelGesture();
+  if (PlotTool* const was = place; was != nullptr) {
+    if (holder_ == was) (void)cancelGesture();
+    if (place != was) return;  // (what it had begun went back, the window heard of it and has put the right one in already)
     place->leave();
     place->damage = nullptr;
   }

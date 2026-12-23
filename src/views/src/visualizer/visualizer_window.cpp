@@ -54,7 +54,7 @@ void Legend::set(std::vector<Item> items, std::string back, doc::TrackId only) {
   only_ = only;
   if (places) {
     placedW_ = -1;
-    hover_ = -2;
+    if (std::exchange(hover_, -2) >= 0 && onHover) onHover({});  // (another name may be under the pointer now, or none: the next move says)
   }
   markDirty();
 }
@@ -444,8 +444,10 @@ void VisualizerWindow::addTools() {
     remember();
   };
   tools_->onSettings = [this](ToolStrip::Phase p) {
-    if (tools_->mode() == PlotMode::EqLine) lines_->settingsTurned(p);
-    if (tools_->mode() == PlotMode::EqBrush) brush_->settingsTurned(p);
+    // Let go: whichever has the document's gesture ends it, also if the tool was put away under the hand (the track was frozen).
+    const bool over = p == ToolStrip::Phase::End || p == ToolStrip::Phase::Cancel;
+    if (over || tools_->mode() == PlotMode::EqLine) lines_->settingsTurned(p);
+    if (over || tools_->mode() == PlotMode::EqBrush) brush_->settingsTurned(p);
     if (p != ToolStrip::Phase::End) return;
     remember();
     // Turned with the mouse: the keys are the spectrogram's again (Delete takes the selected line away; in the control it
@@ -537,7 +539,7 @@ void VisualizerWindow::readChain() {
     }
   }
   summing_ = wantsSum && container_.valid(), after_ = wantsAfter && container_.valid();
-  if (!after_) addedOnly_ = false;
+  if (!after_ && std::exchange(addedOnly_, false)) return readChain();  // (it is not one sound any more: there may be a sum)
   summed.setEnabled(noSum.empty());
   summed.setInfo("Summed", noSum.empty() ? kSummedInfo : noSum);
   after.setEnabled(noAfter.empty());
@@ -876,12 +878,14 @@ void VisualizerWindow::refresh() {
   solo_ = soloed();
   bool cut = false;
   shown_ = shownSources(all, solo_, pick_, &cut);
+  // (What was shown alone is in none of them any more: it went into a group, a return sounds no more. All is shown, for all below.)
+  if (pick_.only().valid() && std::none_of(shown_.begin(), shown_.end(), [&](uint32_t i) { return all[i].track == pick_.only(); })) pick_.toggleOnly(pick_.only());
   if (lines_->holding() || brush_->holding()) {
     // Something else is drawn on under a line or a stroke that is held: its gesture ends before anything here is made of the new state.
     // That is an edit itself, and what was done elsewhere since the press goes with it (a solo): what is shown is read again.
     std::vector<uint32_t> drawn = shown_;
     if (pick_.only().valid()) std::erase_if(drawn, [&](uint32_t i) { return all[i].track != pick_.only(); });
-    const PaintedOn now = paintedOn(all, drawn.empty() ? shown_ : drawn, master_ && !pick_.only().valid());
+    const PaintedOn now = paintedOn(all, drawn, master_ && !pick_.only().valid());
     const doc::TrackId track = now.what == PaintedOn::What::Master ? (ctx_.doc()->master ? ctx_.doc()->master->id : doc::TrackId{}) : now.track;
     if (track != (lines_->holding() ? lines_->target() : brush_->target()).track) {
       (void)lines_->cancel();
@@ -897,13 +901,10 @@ void VisualizerWindow::refresh() {
   for (const uint32_t i : shown_) tracks.push_back({all[i].track, all[i].rgb}), shownTracks_.push_back(all[i].track);
   shownColours_ = colours_.assign(tracks);
   std::vector<Legend::Item> items;
-  bool only = false;
   for (size_t i = 0; i < shown_.size(); ++i) {
     const VisualizerSource& s = all[shown_[i]];
     items.push_back({s.track, s.name, shownColours_[i], s.group && hasMembers(all, s.track), s.sounds && goesIn(s)});
-    only = only || s.track == pick_.only();
   }
-  if (!only && pick_.only().valid()) pick_.toggleOnly(pick_.only());  // (a return that sounds no more)
   if (after_) items.push_back({kAddedTrack, kAddedName, kAddedColour});
   std::string back;
   for (const VisualizerSource& s : all)
@@ -940,7 +941,7 @@ LaneTime VisualizerWindow::drawnTime() const { return on_.what == PaintedOn::Wha
 void VisualizerWindow::applySources() {
   const std::span<const VisualizerSource> all = port_.sources();
   // Pointed at a name right after an edit: the list may be a newer one already, `changed` (refresh()) is on its way.
-  if (std::any_of(shown_.begin(), shown_.end(), [&](uint32_t i) { return i >= all.size(); })) return;
+  if (!listed()) return;  // (else the tool in hand would get another track's EQ)
   const doc::TrackId only = pick_.only();
   const auto chainOf = [&](const PaintedOn& on) { return on.what == PaintedOn::What::Master && ctx_.doc()->master ? ctx_.doc()->master->id : on.what == PaintedOn::What::Group ? on.track : doc::TrackId{}; };
   // Of everything shown, also while one is looked at alone: the highlight's numbers are about them all.
@@ -1015,6 +1016,9 @@ void VisualizerWindow::applySources() {
 }
 
 bool VisualizerWindow::onKey(const KeyEvent& e) {
+  // A press on one of the buttons gives the window the keys: they are the picture's (Delete takes the selected line away). Not
+  // setKeepsFocus on the buttons: with the focus in the arrangement Delete would take a clip away there.
+  if (focused() && print_->visible() && print_->onKey(e)) return true;
   if (e.down && e.key == key::kEscape && (e.mods & mod::kChordMask) == mod::kNone) {
     // A tool in hand first: what is selected, then the tool. (A drag ended before, in the picture.) What is shown stays.
     if (tools_->mode() != PlotMode::Find) {
