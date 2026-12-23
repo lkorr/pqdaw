@@ -1487,12 +1487,13 @@ bool DeviceChainView::addDevice(const doc::DeviceInfo& info) {
 // ---- T5.11: the user library ------------------------------------------------------------------------------------------
 
 bool DeviceChainView::savePreset(doc::DeviceId device, bool asDefault) {
-  auto r = saveDevicePreset(ctx_, device, asDefault);
+  std::string also;
+  auto r = saveDevicePreset(ctx_, device, asDefault, &also);
   if (!r) {
     ctx_.setStatus((asDefault ? "Save as Default Preset: " : "Save Preset: ") + r.error().message);
     return false;
   }
-  ctx_.setStatus((asDefault ? "Default preset saved: " : "Preset saved: ") + *r);
+  ctx_.setStatus((asDefault ? "Default preset saved: " : "Preset saved: ") + *r + (also.empty() ? "" : ". " + also));
   return true;
 }
 

@@ -5,8 +5,10 @@
 #include <unordered_set>
 
 #include "edit_common.h"
+#include "edit_paths.h"
 #include "pq/document/edit_panels.h"
 #include "pq/document/modules.h"
+#include "pq/document/modules_eq.h"
 #include "pq/document/panel.h"
 
 namespace pq::doc::ops {
@@ -25,7 +27,7 @@ Children childrenOf(const std::vector<DevicePtr>& list) {
 
 // Pairs the definition's blocks under definition group `t` with the blocks under current group `c` (and so on down):
 // first by patch, name and definition key in list order, then what is left by patch and definition key in list order
-// (a renamed block). map: definition id → current id.
+// (a renamed block). A band an EQ brush painted is nobody's: its lanes would play the band it was taken for. map: definition id → current id.
 void match(const Children& tk, const Children& ck, uint32_t t, uint32_t c, std::unordered_map<uint32_t, uint32_t>& map) {
   const auto ti = tk.find(t);
   if (ti == tk.end()) return;
@@ -42,7 +44,7 @@ void match(const Children& tk, const Children& ck, uint32_t t, uint32_t c, std::
       bool found = false;
       for (size_t i = 0; i < cur.size() && !found; ++i) {
         const Device& x = *cur[i];
-        if (taken[i] || x.patch != d->patch || x.module != d->module || (byName && x.name != d->name)) continue;
+        if (taken[i] || x.setting(kBandStrokesSetting) != nullptr || x.patch != d->patch || x.module != d->module || (byName && x.name != d->name)) continue;
         taken[i] = found = true;
         pairs.emplace_back(d, &x);
       }
@@ -161,7 +163,7 @@ EditResult swapModule(const Project& p, IdSource& ids, DeviceId group, BlockSet 
   if (!isGroupDevice(*l.device) || l.device->module.empty()) return invalid("Hot-Swap: only a module takes a module's preset");
   if (with.empty() || !isGroupDevice(*with.devices.front()) || with.devices.front()->module != l.device->module)
     return invalid("Hot-Swap: this is another device's preset");
-  return carryOut(p, ids, group, planSwap(l, std::move(with)), "Hot-Swap Preset");
+  return withStrokes(p, ids, group, carryOut(p, ids, group, planSwap(l, std::move(with)), "Hot-Swap Preset"));
 }
 
 namespace {

@@ -22,6 +22,14 @@ namespace pq::doc::ops {
 EditResult addBand(const Project& p, IdSource& ids, DeviceId eq, uint32_t chain, uint32_t type, double freqHz, double gainDb);
 // The band and what is inside it; its chain closes over it. Removing the soloed band restores the others.
 EditResult removeBand(const Project& p, IdSource& ids, DeviceId band);
+// What a preset of `devices` holds: copyBlocks of them without the bands an EQ brush made (edit_eq_brush.h). Those are strokes at
+// places in this song, they would play nothing anywhere else. `strokes`: there were some (kNoStrokesInPreset says it to the user).
+struct PresetBlocks {
+  BlockSet blocks;
+  bool strokes = false;
+};
+inline constexpr std::string_view kNoStrokesInPreset = "Painted strokes are not part of a preset.";
+Result<PresetBlocks> presetBlocks(const Project& p, std::span<const DeviceId> devices);
 EditResult setBandType(const Project& p, DeviceId band, uint32_t type);
 EditResult setBandStages(const Project& p, DeviceId band, uint32_t stages);  // 1 … 64; a dynamic band: 1 (else kBandOneStage)
 // Mode (doc::EqMode). The first switch to L/R or M/S while chain B is empty copies chain A into it (fresh ids).

@@ -261,13 +261,14 @@ EditResult removeBand(const Project& p, IdSource& ids, DeviceId band) {
 namespace {
 // Band `band` of `e` again, for its own chain or another one (`chain`), which it is in but not on the way of yet (relaySeries): its blocks,
 // the cables into it from outside, but for the series' (what it hears, what moves it; into another chain not that from its own chain's In:
-// layListening lays the other one's), and its lanes. `whole`: those of its Frequency, Q, Gain and Threshold too.
-Result<DeviceId> bandAgain(Steps& k, IdSource& ids, const EqInfo& e, DeviceId band, DeviceId chain, bool whole, bool renamed) {
-  const Track& track = *findDevice(k.doc(), band).track;
+// layListening lays the other one's), and its lanes. `whole`: those of its Frequency, Q, Gain and Threshold too. `from`: the document the
+// band is in, k's or the one before k's steps.
+Result<DeviceId> bandAgain(Steps& k, const Project& from, IdSource& ids, const EqInfo& e, DeviceId band, DeviceId chain, bool whole, bool renamed) {
+  const Track& track = *findDevice(from, band).track;
   const TrackId on = track.id;
-  const DeviceId home = findDevice(k.doc(), band).device->group;
+  const DeviceId home = findDevice(from, band).device->group;
   const DeviceId one[] = {band};
-  const Result<BlockSet> set = copyBlocks(k.doc(), one);
+  const Result<BlockSet> set = copyBlocks(from, one);
   if (!set) return set.error();
   std::vector<std::pair<DeviceId, DeviceId>> blocks;
   BlockSet fresh = remapBlocks(*set, ids, &blocks);
@@ -277,9 +278,9 @@ Result<DeviceId> bandAgain(Steps& k, IdSource& ids, const EqInfo& e, DeviceId ba
   };
   std::vector<std::pair<WireId, WireId>> cables;
   for (size_t i = 0; i < fresh.wires.size(); ++i) cables.emplace_back(set->wires[i].id, fresh.wires[i].id);  // (remapBlocks keeps the order)
-  for (const Wire& w : wiresOf(k.doc())) {
+  for (const Wire& w : wiresOf(from)) {
     if (w.toMixer() || w.toRecordInput() || (w.to == band && w.param == kMainPort) || !copied(blocks, w.to).valid() || copied(blocks, w.from).valid()) continue;
-    if (chain != home && w.from == home) continue;
+    if ((chain != home && w.from == home) || (w.from.valid() && findDevice(k.doc(), w.from).device == nullptr)) continue;
     Wire x = w;
     x.id = ids.wire();
     x.to = copied(blocks, w.to);
@@ -288,20 +289,15 @@ Result<DeviceId> bandAgain(Steps& k, IdSource& ids, const EqInfo& e, DeviceId ba
     cables.emplace_back(w.id, x.id);
     fresh.wires.push_back(std::move(x));
   }
-  const BandInfo own = *bandInfo(k.doc(), band);
-  std::vector<LanePtr> lanes;
+  const BandInfo own = *bandInfo(from, band);
+  fresh.lanes.clear();  // (which ones is decided here: the user's too, and not always the strokes)
   for (const LanePtr& l : track.lanes) {
     if (!isDeviceParamKind(l->param.kind) || l->points.empty()) continue;
     const bool cable = l->param.kind == ParamKind::WireAmount;
     const DeviceId of = cable ? DeviceId{} : DeviceId{l->param.owner};
     if (!whole && of.valid() && (of == own.frequency || of == own.q || of == own.gain || of == own.threshold)) continue;
     const uint32_t to = cable ? copied(cables, WireId{l->param.owner}).value : copied(blocks, of).value;
-    if (to == 0) continue;
-    auto lane = std::make_shared<AutomationLane>(*l);
-    lane->id = ids.lane();
-    lane->param.owner = to;
-    for (Breakpoint& b : lane->points) b.id = ids.breakpoint();
-    lanes.push_back(std::move(lane));
+    if (to != 0) fresh.lanes.push_back(laneAgain(*l, ids, to));
   }
   auto top = std::make_shared<Device>(*fresh.devices.front());
   top->group = chain;
@@ -309,7 +305,6 @@ Result<DeviceId> bandAgain(Steps& k, IdSource& ids, const EqInfo& e, DeviceId ba
   const DeviceId copy = top->id;
   fresh.devices.front() = std::move(top);
   PQ_DOC_TRY(k.addBlocks(on, fresh));
-  for (LanePtr& l : lanes) PQ_DOC_TRY(k.add(AddAutomationLane{on, std::move(l)}));
   return copy;
 }
 }  // namespace
@@ -319,13 +314,87 @@ Result<DeviceId> detail::copyBand(Steps& k, IdSource& ids, DeviceId band) {
   if (!at) return at.error();
   const auto& [e, c] = *at;
   if (e.bands[c].size() >= kMaxBandsPerChain) return invalid("A chain holds at most 32 bands");
-  const Result<DeviceId> copy = bandAgain(k, ids, e, band, e.chain[c], false, true);
+  const Result<DeviceId> copy = bandAgain(k, k.doc(), ids, e, band, e.chain[c], false, true);
   if (!copy) return copy.error();
   std::vector<DeviceId> order = groupsOf(e.bands[c]);
   order.insert(std::find(order.begin(), order.end(), band) + 1, *copy);
   PQ_DOC_TRY(relaySeries(k, ids, e.chain[c], order));
   PQ_DOC_TRY(relayPanel(k, e.group));
   return copy;
+}
+
+EditResult detail::withStrokes(const Project& p, IdSource& ids, DeviceId eq, EditResult e) {
+  const std::optional<EqInfo> was = eqInfo(p, eq);
+  if (!e || !was) return e;
+  std::vector<DeviceId> painted[2];
+  for (uint32_t c = 0; c < 2; ++c)
+    for (const BandInfo& b : was->bands[c])
+      if (findDevice(p, b.group).device->setting(kBandStrokesSetting) != nullptr) painted[c].push_back(b.group);
+  if (painted[0].empty() && painted[1].empty()) return e;
+  Steps k(p);
+  PQ_DOC_TRY(k.add(e));
+  const std::optional<EqInfo> now = eqInfo(k.doc(), eq);
+  if (!now) return e;
+  const auto split = [](const Project& q, const EqInfo& x) {
+    const Device* mode = findDevice(q, x.mode).device;
+    return mode != nullptr && valueBlockUnits(*mode) >= 0.5;
+  };
+  const bool apart = split(p, *was);
+  for (uint32_t c = 0; c < (split(k.doc(), *now) ? 2u : 1u); ++c) {  // (one chain's strokes for both sides, or both chains')
+    const std::vector<DeviceId>& from = painted[apart ? c : 0];
+    if (from.empty()) continue;
+    if (now->bands[c].size() + from.size() > kMaxBandsPerChain) return invalid("Hot-Swap: with the painted strokes this EQ would have more than 32 bands");
+    std::vector<DeviceId> order = groupsOf(now->bands[c]);
+    std::vector<BandInfo> back;
+    for (const DeviceId band : from) {
+      const Result<DeviceId> copy = bandAgain(k, p, ids, *eqInfo(k.doc(), eq), band, now->chain[c], true, true);
+      if (!copy) return copy.error();
+      order.push_back(*copy);
+      back.push_back(*bandInfo(k.doc(), *copy));
+    }
+    PQ_DOC_TRY(releaseSolo(k, back));
+    PQ_DOC_TRY(relaySeries(k, ids, now->chain[c], order));
+  }
+  PQ_DOC_TRY(layListening(k, ids, eq));
+  PQ_DOC_TRY(declareInput(k, eq));
+  PQ_DOC_TRY(relayPanel(k, eq));
+  batchOf(*e).commands = std::move(k.commands);
+  return e;
+}
+
+Result<PresetBlocks> presetBlocks(const Project& p, std::span<const DeviceId> devices) {
+  Result<BlockSet> all = copyBlocks(p, devices);
+  if (!all) return all.error();
+  PresetBlocks out;
+  std::vector<DeviceId> marked;
+  for (const DevicePtr& d : all->devices)
+    if (d->setting(kBandStrokesSetting) != nullptr) marked.push_back(d->id);
+  if (marked.empty()) {
+    out.blocks = std::move(*all);
+    return out;
+  }
+  // Taken out of a copy of the document, as the user would delete them: the chains close, the strip is laid out again.
+  IdSource ids;
+  ids.reserveThrough(maxEntityId(p));
+  Steps k(p);
+  const Track& track = *findDevice(p, marked.front()).track;
+  if (track.frozen) PQ_DOC_TRY(k.add(SetTrackFrozen{track.id, false}));
+  for (const DeviceId band : marked) {
+    const std::optional<BandInfo> b = bandInfo(k.doc(), band);
+    const Device* gain = b ? findDevice(k.doc(), b->gain).device : nullptr;
+    const auto plays = [&](const LanePtr& l) { return b && l->param == ParamRef::device(b->gain, kValueParam) && !l->points.empty(); };
+    const bool strokes = std::any_of(track.lanes.begin(), track.lanes.end(), plays);
+    out.strokes = out.strokes || strokes;
+    // (edit_eq_brush.h: without its lane and turned up it is the user's. One by itself, in no EQ, stays as a band.)
+    const bool own = !strokes && gain != nullptr && std::fabs(valueBlockUnits(*gain)) > 0.01;
+    const bool asked = std::find(devices.begin(), devices.end(), band) != devices.end();  // (the band is what is saved: without its strokes)
+    if (!own && !asked && eqOfBand(k.doc(), band)) PQ_DOC_TRY(k.add(removeBand(k.doc(), ids, band)));
+    else PQ_DOC_TRY(k.add(SetDeviceSetting{band, std::string(kBandStrokesSetting), std::nullopt}));
+  }
+  Result<BlockSet> rest = copyBlocks(k.doc(), devices);
+  if (!rest) return rest.error();
+  out.blocks = std::move(*rest);
+  return out;
 }
 
 EditResult setBandType(const Project& p, DeviceId band, uint32_t type) {
@@ -362,7 +431,7 @@ EditResult setEqMode(const Project& p, IdSource& ids, DeviceId eq, EqMode mode) 
     // The first split: chain B starts as a copy of chain A, with its automation (what the brush drew too) and what its bands hear.
     std::vector<DeviceId> copies;
     for (const BandInfo& b : e->bands[0]) {
-      const Result<DeviceId> copy = bandAgain(k, ids, *e, b.group, e->chain[1], true, false);
+      const Result<DeviceId> copy = bandAgain(k, k.doc(), ids, *e, b.group, e->chain[1], true, false);
       if (!copy) return copy.error();
       copies.push_back(*copy);
       out.devices.push_back(*copy);

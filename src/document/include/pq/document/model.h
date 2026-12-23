@@ -1379,9 +1379,13 @@ bool normalOverridden(const Project& p, const Wire& w);
 // Ctrl+V pastes (ops::pasteBlocks) and a group preset file holds (library_files.h). A device's group tag names a group of the set, or none (a top-level block
 // of the set). GU.3: a group's panel lives on its Device (bindings by DeviceId), so a set carries it with no change of
 // its own; ops::remapBlocks is the one place ids are rewritten (panel bindings join it there).
+// AUTOMATION is no part of a block and stays behind, but for one kind: the bands an EQ brush made (modules_eq.h
+// kBandStrokesSetting) ARE their lanes, so a set has these too, at the places in the song they had. A file has none: a preset
+// is saved without such bands (ops::presetBlocks).
 struct BlockSet {
   std::vector<DevicePtr> devices;  // its top-level blocks first, then what is inside them (each in list order)
   WireList wires;                  // by id
+  std::vector<LanePtr> lanes;      // what plays the painted bands among `devices` (in track order)
   bool empty() const noexcept { return devices.empty(); }
 };
 bool operator==(const BlockSet& a, const BlockSet& b) noexcept;

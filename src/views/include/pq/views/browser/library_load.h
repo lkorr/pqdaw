@@ -104,8 +104,9 @@ Result<std::string> loadTuningItem(ViewContext& ctx, std::string_view path, cons
 Result<doc::ClipRef> loadClipItem(ViewContext& ctx, std::string_view path, doc::TrackId track, Ticks start);
 
 // Saves (the Device view's menus): the device as a preset / as its device's default preset (AQ.7: a module, a rack or a
-// group whole; a user's own group as a group preset). Returns the written path.
-Result<std::string> saveDevicePreset(ViewContext& ctx, doc::DeviceId device, bool asDefault);
+// group whole, but for what an EQ brush painted; a user's own group as a group preset). Returns the written path; `also`: a
+// sentence for the user about what was left out ("" as it was: nothing).
+Result<std::string> saveDevicePreset(ViewContext& ctx, doc::DeviceId device, bool asDefault, std::string* also = nullptr);
 // A tuning ("Save to Library": the tunings panel, a tuning chip).
 Result<std::string> saveTuningToLibrary(ViewContext& ctx, const TuningTarget& target);
 

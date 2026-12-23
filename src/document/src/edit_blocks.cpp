@@ -7,6 +7,7 @@
 #include "edit_paths.h"
 #include "pq/document/main_path.h"
 #include "pq/document/edit_devices.h"
+#include "pq/document/modules_eq.h"
 
 namespace pq::doc {
 
@@ -14,7 +15,7 @@ bool operator==(const BlockSet& a, const BlockSet& b) noexcept {
   if (a.devices.size() != b.devices.size() || a.wires != b.wires) return false;
   for (size_t i = 0; i < a.devices.size(); ++i)
     if (!(*a.devices[i] == *b.devices[i])) return false;
-  return true;
+  return std::equal(a.lanes.begin(), a.lanes.end(), b.lanes.begin(), b.lanes.end(), [](const LanePtr& x, const LanePtr& y) { return *x == *y; });
 }
 
 }  // namespace pq::doc
@@ -95,7 +96,29 @@ Result<BlockSet> copyBlocks(const Project& p, std::span<const DeviceId> devices)
         out.wires.back().chain = false;
     }
   }
+  // The lanes in a band of the EQ brush's: its strokes.
+  std::unordered_set<uint32_t> painted;
+  for (const DevicePtr& d : out.devices)
+    if (d->setting(kBandStrokesSetting) != nullptr) {
+      painted.insert(d->id.value);
+      for (const Device* m : groupMembersDeep(track->devices, d->id)) painted.insert(m->id.value);
+    }
+  if (!painted.empty())
+    for (const LanePtr& l : track->lanes) {
+      const bool cable = l->param.kind == ParamKind::WireAmount;
+      const auto in = [&](const Wire& w) { return w.id.value == l->param.owner && !w.mainLink() && painted.count(w.to.value) != 0; };
+      if (cable ? std::any_of(out.wires.begin(), out.wires.end(), in) : isDeviceParamKind(l->param.kind) && painted.count(l->param.owner) != 0)
+        out.lanes.push_back(l);
+    }
   return out;
+}
+
+LanePtr detail::laneAgain(const AutomationLane& l, IdSource& ids, uint32_t owner) {
+  auto c = std::make_shared<AutomationLane>(l);
+  c->id = ids.lane();
+  c->param.owner = owner;
+  for (Breakpoint& b : c->points) b.id = ids.breakpoint();
+  return c;
 }
 
 // GU.3: a panel's bindings (DeviceId) are rewritten here with the device ids — the one place a set's ids change.
@@ -118,6 +141,7 @@ BlockSet remapBlocks(const BlockSet& set, IdSource& ids, std::vector<std::pair<D
       if (d->panel) c->panel = std::make_shared<const Panel>(remapPanel(*d->panel, remap));
       d = std::move(c);
     }
+  std::unordered_map<uint32_t, WireId> cables;
   for (const Wire& w : set.wires) {
     const DeviceId a = mapped(w.from), b = mapped(w.to);
     if (!a.valid() || !b.valid()) continue;
@@ -125,7 +149,14 @@ BlockSet remapBlocks(const BlockSet& set, IdSource& ids, std::vector<std::pair<D
     c.id = ids.wire();
     c.from = a;
     c.to = b;
+    if (!set.lanes.empty()) cables.emplace(w.id.value, c.id);
     out.wires.push_back(std::move(c));
+  }
+  for (const LanePtr& l : set.lanes) {
+    const bool cable = l->param.kind == ParamKind::WireAmount;
+    const auto it = cables.find(l->param.owner);
+    const uint32_t owner = !cable ? mapped(DeviceId{l->param.owner}).value : it != cables.end() ? it->second.value : 0;
+    if (owner != 0) out.lanes.push_back(laneAgain(*l, ids, owner));
   }
   if (remapOut != nullptr) remapOut->insert(remapOut->end(), remap.begin(), remap.end());
   return out;
@@ -164,6 +195,7 @@ EditResult pasteBlocks(const Project& p, IdSource& ids, TrackId track, const Blo
     e.wires.push_back(w.id);
     b.commands.push_back(AddWire{std::move(w)});
   }
+  for (LanePtr& l : fresh.lanes) b.commands.push_back(AddAutomationLane{track, std::move(l)});
   e.tracks.push_back(track);
   return e;
 }
