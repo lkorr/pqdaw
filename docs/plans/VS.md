@@ -24,7 +24,7 @@ User decisions (2026-12-22):
   blocks, the `crossover` atom. A shared piece is moved to a header both use, never copied.
 - The group is the only container; the EQ and the compressor are ordinary modules in the track's chain, found by a role
   setting, never by name.
-- Percentages are POWER shares, weighted with the picture's tilt (else the lowest octave of a tall region decides), measured before the master's (or the soloed group's own) devices. Returns are sources too.
+- Percentages are plain POWER shares (the picture's tilt as a weight was tried: it changes little and shrinks the bass), measured before the master's (or the soloed group's own) devices. Returns are sources too.
 
 ## VS.0 Port PQ Meter's working tree (independent; first)
 Source, READ ONLY: `C:\Users\Luke\Desktop\programming\pq meter` (uncommitted: `git diff`, new files `src/dsp/scroll_servo.h`,
