@@ -634,12 +634,13 @@ TEST_CASE("clip player: a clipPlayer atom reads its slot through ProcessContext:
 
 namespace {
 
-fs::path writeWav(const char* name, int64_t frames, uint32_t channels, const std::function<float(uint32_t, int64_t)>& fn) {
+fs::path writeWav(const char* name, int64_t frames, uint32_t channels, const std::function<float(uint32_t, int64_t)>& fn,
+                  uint32_t rate = 48000) {
   const fs::path dir = fs::temp_directory_path() / "pq_clip_player";
   fs::create_directories(dir);
   const fs::path p = dir / name;
   pq::media::WavWriter w;
-  REQUIRE(w.open(p, channels, 48000).ok());
+  REQUIRE(w.open(p, channels, rate).ok());
   std::vector<std::vector<float>> buf(channels, std::vector<float>(4096));
   for (int64_t at = 0; at < frames; at += 4096) {
     const auto n = static_cast<uint32_t>(std::min<int64_t>(4096, frames - at));
@@ -873,6 +874,124 @@ TEST_CASE("clip player: above rate 2 a resident sample's mips are read (same aud
   }
   std::error_code ec;
   fs::remove_all(wav.parent_path(), ec);
+}
+
+// AQ.19: a clip at its file's own speed plays whole frames of the file at the engine's rate. Its cuts, which start at a
+// fraction of a frame at most tempos, go on exactly where the whole clip is, and nothing of a 48 kHz file is resampled.
+TEST_CASE("clip player (AQ.19): the parts of a cut clip at the file's own speed are the whole clip, forwards and reversed") {
+  for (const uint32_t fileRate : {48000u, 44100u})
+    for (const double bpm : {155.0, 128.0, 84.0})
+      for (const bool reverse : {false, true}) {
+        CAPTURE(fileRate);
+        CAPTURE(bpm);
+        CAPTURE(reverse);
+        const double k = fileRate / kSr;
+        auto noise = [](uint32_t c, int64_t i) {  // any wrong frame shows
+          return static_cast<float>(0.5 * std::sin(0.9 * static_cast<double>(i) + c) * std::sin(0.013 * static_cast<double>(i * (i % 977))));
+        };
+        const Ticks start = kPpq / 8 * 3, length = kPpq * 2;  // at 128 BPM the start lies exactly between two samples
+        auto render = [&](const std::vector<Ticks>& cuts, double content, uint64_t* sinc) {
+          Rig rig(64, 0.0);
+          rig.tempo({{0, bpm, pq::TempoCurve::Step}});
+          e::AudioTrackDesc slot{1, {}};
+          std::vector<Ticks> at{start};
+          at.insert(at.end(), cuts.begin(), cuts.end());
+          at.push_back(start + length);
+          auto x = [&](Ticks t) { return rig.map.ticksToSamplesF(t, kSr); };
+          for (size_t i = 0; i + 1 < at.size(); ++i) {  // as doc::audioWithBounds cuts: the content's start moves by the time cut off
+            const double off = reverse ? x(at.back()) - x(at[i + 1]) : x(at[i]) - x(at.front());
+            e::AudioClipDesc c = offClip(static_cast<uint32_t>(i + 1), at[i], at[i + 1] - at[i], fileRate, content + off * k);
+            c.reverse = reverse;
+            slot.clips.push_back(c);
+          }
+          rig.audio({slot}, {makeSample(90000, 1, noise, fileRate)}, false);
+          rig.command(e::TransportCommandKind::Play, 0);
+          const std::vector<float> out = rig.render(static_cast<uint64_t>(rig.map.ticksToSamples(start + length, kSr) + 256));
+          *sinc = rig.tl->clipPlayer().stats().sincFrames;
+          return out;
+        };
+        for (const double content : {0.0, 1000.0, 2619.913}) {
+          CAPTURE(content);
+          uint64_t whole = 0, cut = 0;
+          const std::vector<float> a = render({}, content, &whole);
+          const std::vector<float> b = render({start + kPpq / 4, start + kPpq / 4 * 3, start + kPpq + kPpq / 8}, content, &cut);
+          double worst = 0.0, peak = 0.0;
+          for (size_t i = 0; i < a.size(); ++i) {
+            worst = std::max(worst, std::abs(static_cast<double>(a[i]) - b[i]));
+            peak = std::max(peak, std::abs(static_cast<double>(a[i])));
+          }
+          CHECK(peak > 0.3);
+          if (fileRate == 48000u) {
+            CHECK(worst == 0.0);
+            CHECK(whole == 0);
+            CHECK(cut == 0);
+          } else {
+            CHECK(worst < 1e-5);  // the resampler's 32.32 positions
+          }
+        }
+      }
+}
+
+TEST_CASE("clip player (AQ.19): a sample's copy at the engine's rate plays what the resampler plays, also from mid-clip on") {
+  REQUIRE(pq::alloc_trap::installed());
+  auto fn = [](uint32_t c, int64_t i) {
+    const double t = static_cast<double>(i) / 44100.0;
+    return static_cast<float>(0.4 * std::sin(2.0 * std::numbers::pi * 97.0 * t + c) + 0.3 * std::sin(2.0 * std::numbers::pi * 9013.0 * t));
+  };
+  enum class Copy { Never, First, Later };
+  for (const uint32_t channels : {1u, 2u}) {
+    const fs::path wav = writeWav(channels == 1 ? "rate1.wav" : "rate2.wav", 40000, channels, fn, 44100);
+    for (const bool reverse : {false, true}) {
+      CAPTURE(channels);
+      CAPTURE(reverse);
+      auto render = [&](Copy when, uint32_t block, uint64_t* sinc, uint64_t* copied) {
+        pq::media::SamplePool pool(pq::media::PoolConfig{});
+        auto s = pool.load(wav);
+        REQUIRE(s.ok());
+        if (when == Copy::First) REQUIRE(pool.buildAtRate(**s, 48000));
+        Rig rig(block, 0.002, &pool.streams());
+        rig.tempo({{0, 120.0, pq::TempoCurve::Step}});
+        e::ClipSample cs;
+        cs.pooled = *s;
+        // It goes on past the file's end (reversed: it starts past it).
+        e::AudioClipDesc c = offClip(1, kPpq / 7, kPpq * 2, 44100.0, 1234.567);
+        c.reverse = reverse;
+        rig.audio({{1, {c}}}, {cs});
+        rig.command(e::TransportCommandKind::Play, 0);
+        std::vector<float> out(51200), right;
+        for (size_t at = 0; at < out.size(); at += block) {
+          if (when == Copy::Later && at == 25600) REQUIRE(pool.buildAtRate(**s, 48000));
+          const auto violations = pq::alloc_trap::countRtViolations([&] { rig.tl->process(rig.time, block); });
+          if (at > 0) CHECK(violations == 0);
+          rig.time += block;
+          std::memcpy(out.data() + at, rig.tl->clipPlayer().channels()[channels - 1], block * sizeof(float));
+        }
+        *sinc = rig.tl->clipPlayer().stats().sincFrames;
+        *copied = rig.tl->clipPlayer().stats().copyFrames;
+        return out;
+      };
+      uint64_t sinc = 0, copied = 0;
+      const std::vector<float> want = render(Copy::Never, 64, &sinc, &copied);
+      CHECK(sinc > 40000);
+      CHECK(copied == 0);
+      auto worst = [&](const std::vector<float>& x) {
+        double w = 0.0;
+        for (size_t i = 0; i < x.size(); ++i) w = std::max(w, std::abs(static_cast<double>(x[i]) - want[i]));
+        return w;
+      };
+      const std::vector<float> first = render(Copy::First, 64, &sinc, &copied);
+      CHECK(sinc == 0);
+      CHECK(copied > 40000);
+      MESSAGE("copy against resampled, max |difference| ", worst(first));
+      CHECK(worst(first) < 3e-6);
+      CHECK(render(Copy::First, 256, &sinc, &copied) == first);
+      CHECK(worst(render(Copy::Later, 64, &sinc, &copied)) < 3e-6);  // it goes over in the middle: nothing to hear
+      CHECK(sinc > 10000);
+      CHECK(copied > 10000);
+    }
+    std::error_code ec;
+    fs::remove(wav, ec);
+  }
 }
 
 // T5.x-perf-audio (Q151 item 7): a looped RePitch clip on a streamed sample whose loop lies past the resident head,

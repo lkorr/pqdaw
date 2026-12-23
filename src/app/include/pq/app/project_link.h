@@ -1076,7 +1076,8 @@ private:
   void requestLoad(const std::string& path);
   // T5.x-perf-audio (Q151 item 1): decimated copies for a resident sample some clip reads faster than rate 2, built
   // on the loader thread (the player uses them from the block after they are published; until then it reads the
-  // sample itself, at the stretched kernel's cost).
+  // sample itself, at the stretched kernel's cost). AQ.19: also its copy at the engine's rate, for a clip that plays a
+  // file of another rate at its own speed (the levels word names the job: project_link_audio.cpp).
   void requestMips(const media::SampleRef& s, uint32_t levels);
   void loaderMain();
   void takeLoadedSamples();       // UI thread: republish if loads finished

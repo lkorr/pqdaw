@@ -348,6 +348,34 @@ TEST_CASE("audio playback: a clip above an octave reads the mip level the link b
   CHECK(link->lastError().empty());
 }
 
+// AQ.19: a 44.1 kHz file at its own speed in the 48 kHz engine: the link has its loader make the sample's copy at the
+// engine's rate, a render waits for it, and nothing is resampled while it plays.
+TEST_CASE("audio playback (AQ.19): a clip of a 44.1 kHz file plays the copy the link makes at the engine's rate") {
+  Song song("pq_audio_playback_rate");
+  const SampleRef s = song.sample("tone44.wav", 88200, 1, 44100.0, [](uint32_t, int64_t i) {
+    return static_cast<float>(0.5 * std::sin(2 * std::numbers::pi * 1000 * static_cast<double>(i) / 44100.0));
+  });
+  const TrackId t = song.track();
+  const ClipRef c = song.clip(t, 0, s);
+  auto link = makeLink(song.store.current());
+  const golden::Channels out = render(*link, 0.4);
+  CHECK(link->samplePool().stats().atRateBuilds == 1);
+  CHECK(link->engine().timeline().clipPlayer().stats().copyFrames > 0);
+  CHECK(link->engine().timeline().clipPlayer().stats().sincFrames == 0);
+  double worst = 0.0;
+  for (size_t i = 4800; i < out[0].size(); ++i)  // after the edge declick and the new mixer stage's fade in
+    worst = std::max(worst, std::fabs(out[0][i] - 0.5 * std::sin(2 * std::numbers::pi * 1000 * static_cast<double>(i) / 48000.0)));
+  CHECK(worst < 1e-4);
+  // Transposed it is resampled from the file itself: no other copy.
+  song.apply(ops::setAudioClipTranspose(*song.store.current(), std::span<const ClipRef>(&c, 1),
+                                        AudioTranspose{TransposeUnit::Cents, 300.0, 0, {1}}));
+  auto up = makeLink(song.store.current());
+  (void)render(*up, 0.1);
+  CHECK(up->samplePool().stats().atRateBuilds == 0);
+  CHECK(up->engine().timeline().clipPlayer().stats().sincFrames > 0);
+  CHECK(link->lastError().empty());
+}
+
 TEST_CASE("audio playback: streamed samples render like resident ones; a locate prefetches their streams") {
   GoldenSong song;
   auto resident = makeLink(song.store.current());

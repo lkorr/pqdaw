@@ -279,8 +279,9 @@ void SamplePool::removeEntry(PooledSample* s) noexcept {
       headBytes_ -= s->bytes_;
       --streamedSamples_;
     } else {
-      residentBytes_ -= s->bytes_ + s->mipBytes_;
+      residentBytes_ -= s->bytes_ + s->mipBytes_ + s->atRateBytes_;
       mipBytes_ -= s->mipBytes_;
+      atRateBytes_ -= s->atRateBytes_;
     }
   }
   if (s->streamSource_) {
@@ -427,6 +428,62 @@ bool SamplePool::buildMips(const PooledSample& s, uint32_t levels) {
   mipBytes_ = mipBytes_ - s.mipBytes_ + bytes;
   s.mipBytes_ = bytes;
   ++mipBuilds_;
+  return true;
+}
+
+bool SamplePool::buildAtRate(const PooledSample& s, uint32_t rate) {
+  std::lock_guard budget(budgetMutex_);  // as buildMips
+  if (s.pool_ != this || s.streamSource_ != 0 || rate == 0) return false;
+  const SampleView& src = s.owned_->view;
+  if (src.sampleRate == rate) return true;
+  if (src.sampleRate == 0 || src.channels == 0 || src.frames <= 0) return false;
+  const SampleAtRate* have = s.ownedAtRate_.get();
+  if (have != nullptr && have->view.sampleRate == rate) return true;
+  if (have != nullptr && config_.reclaimer == nullptr) return false;
+  const auto G = static_cast<int64_t>(kSampleGuardFrames);
+  const int64_t frames = (src.frames * static_cast<int64_t>(rate) + src.sampleRate - 1) / src.sampleRate;
+  const uint32_t channels = std::min<uint32_t>(src.channels, 2);  // what a clip plays
+  const auto stride = static_cast<size_t>(frames + 2 * G);
+  const uint64_t bytes = uint64_t{stride} * channels * sizeof(float);
+  {
+    std::lock_guard lock(mutex_);
+    if (residentBytes_ + headBytes_ - s.atRateBytes_ + bytes > config_.budgetBytes) return false;
+  }
+  auto r = std::make_unique<SampleAtRate>();
+  r->storage = AlignedBuffer<float>(stride * channels);  // zeros: the resampler adds
+  r->view.frames = r->view.residentFrames = frames;
+  r->view.channels = channels;
+  r->view.sampleRate = rate;
+  float* to[2] = {r->storage.data() + G, r->storage.data() + (channels - 1) * stride + G};
+  for (uint32_t c = 0; c < channels; ++c) r->view.data[c] = to[c];
+  // The player's own read (ClipPlayer::read) of each frame's place, so a clip can go over to the copy while it sounds.
+  const double k = static_cast<double>(src.sampleRate) / static_cast<double>(rate);  // source frames per frame of the copy
+  const dsp::SincTable& tb = dsp::prepareSincTable(dsp::ResampleQuality::High, dsp::sincStretchQ(k));
+  const int64_t step = dsp::toFixed(k);
+  constexpr int64_t kChunk = 4096;
+  std::vector<float> in[2], spare(kChunk);
+  for (int64_t m = -G; m < frames + G; m += kChunk) {
+    const auto n = static_cast<uint32_t>(std::min(kChunk, frames + G - m));
+    const int64_t pos = dsp::toFixed(static_cast<double>(m) * k);
+    const dsp::SincReach reach = dsp::sincReach(tb, pos, step, n);
+    const int64_t a = std::clamp<int64_t>(reach.first, 0, src.frames), b = std::clamp<int64_t>(reach.last, a, src.frames);
+    for (uint32_t c = 0; c < channels; ++c) {  // the sample, zeros around it
+      in[c].assign(static_cast<size_t>(reach.last - reach.first), 0.0f);
+      if (b > a) std::memcpy(in[c].data() + (a - reach.first), src.data[c] + a, static_cast<size_t>(b - a) * sizeof(float));
+    }
+    const float* const from[2] = {in[0].data(), in[channels - 1].data()};
+    float* const out[2] = {to[0] + m, channels == 2 ? to[1] + m : spare.data()};  // (a mono input goes to both)
+    dsp::sincResample(tb, from, channels, pos - reach.first * dsp::kFixedOne, step, n, nullptr, 1.0f, out);
+  }
+  std::unique_ptr<SampleAtRate> old = std::move(s.ownedAtRate_);
+  s.ownedAtRate_ = std::move(r);
+  s.atRate_.store(s.ownedAtRate_.get(), std::memory_order_release);
+  if (old) config_.reclaimer->retire(old.release());  // the audio thread may still read the old copy this block
+  std::lock_guard lock(mutex_);
+  residentBytes_ = residentBytes_ - s.atRateBytes_ + bytes;
+  atRateBytes_ = atRateBytes_ - s.atRateBytes_ + bytes;
+  s.atRateBytes_ = bytes;
+  ++atRateBuilds_;
   return true;
 }
 
@@ -683,10 +740,13 @@ void SamplePool::demote(PooledSample& s) {
   config_.reclaimer->retire(retired.release());  // the audio thread may still read the old frames this block
   s.mips_.store(nullptr, std::memory_order_release);  // a streamed sample has no mips
   if (s.ownedMips_) config_.reclaimer->retire(s.ownedMips_.release());
+  s.atRate_.store(nullptr, std::memory_order_release);  // nor a copy at another rate
+  if (s.ownedAtRate_) config_.reclaimer->retire(s.ownedAtRate_.release());
   std::lock_guard lock(mutex_);
-  residentBytes_ -= oldBytes + s.mipBytes_;
+  residentBytes_ -= oldBytes + s.mipBytes_ + s.atRateBytes_;
   mipBytes_ -= s.mipBytes_;
-  s.mipBytes_ = 0;
+  atRateBytes_ -= s.atRateBytes_;
+  s.mipBytes_ = s.atRateBytes_ = 0;
   headBytes_ += tmp.bytes_;
   s.bytes_ = tmp.bytes_;
   ++streamedSamples_;
@@ -766,6 +826,8 @@ SamplePool::Stats SamplePool::stats() const {
     s.residentBytes = residentBytes_;
     s.mipBytes = mipBytes_;
     s.mipBuilds = mipBuilds_;
+    s.atRateBytes = atRateBytes_;
+    s.atRateBuilds = atRateBuilds_;
     s.headBytes = headBytes_;
     s.demotions = demotions_;
   }

@@ -23,6 +23,12 @@
 // for level 1, +87.5 % for all three, counted in residentBytes; skipped when the budget has no room. A demotion
 // retires them with the residency. Streamed samples have none (Q151: the reasons are in the T5.x-perf-audio notes).
 //
+// Copies at the engine's rate (AQ.19): buildAtRate(sample, rate) adds a copy of a fully resident sample at another rate,
+// made once with the clip player's own filter: a clip that plays its file at the file's own speed then copies frames (≤ 1 ns
+// each) instead of resampling them on every pass (~10 ns: 44.1 kHz files in a 48 kHz engine). Built on demand by the
+// playback link's loader like the mips, counted in residentBytes (+109 % of a 44.1 kHz sample at 48 kHz), skipped when the
+// budget has no room, retired by a demotion; one rate at a time.
+//
 // Pins (SM.2, docs/plans/SM.md "Residency"): pin() makes a sample FULLY resident for as long as a SamplePin of it lives
 // (a sampler's sample: its voices read it from memory, never a stream) — a streamed one is decoded whole and its
 // residency replaced (the old one retired through the reclaimer), at most kPinMaxSeconds long (refused beyond) — and
@@ -93,6 +99,14 @@ struct SampleMips {
   AlignedBuffer<float> storage;
 };
 
+// AQ.19: a fully resident sample at another rate (immutable once published): frame m is the sample at m · (its rate /
+// view.sampleRate), frames = ceil(the sample's · view.sampleRate / its rate), the first two channels, readable on
+// [−kSampleGuardFrames, frames + kSampleGuardFrames) like a mip level (the guards hold the filter's spill-over).
+struct SampleAtRate {
+  SampleView view;
+  AlignedBuffer<float> storage;
+};
+
 class SamplePool;
 
 class PooledSample {
@@ -106,6 +120,8 @@ public:
   // The decimated copies (SamplePool::buildMips), or null. RT-safe: one acquire load; valid until the caller's next
   // quiescent state. Only meaningful while view() is fully resident.
   const SampleMips* mips() const noexcept { return mips_.load(std::memory_order_acquire); }
+  // The copy at another rate (SamplePool::buildAtRate; view.sampleRate says which), or null. As mips().
+  const SampleAtRate* atRate() const noexcept { return atRate_.load(std::memory_order_acquire); }
   const SampleInfo& info() const noexcept { return info_; }
   const std::filesystem::path& path() const noexcept { return path_; }
   uint64_t contentHash() const noexcept { return contentHash_; }
@@ -125,6 +141,9 @@ private:
   mutable std::atomic<const SampleMips*> mips_{nullptr};
   mutable std::unique_ptr<SampleMips> ownedMips_;  // retired, not freed, when replaced or demoted
   mutable uint64_t mipBytes_ = 0;
+  mutable std::atomic<const SampleAtRate*> atRate_{nullptr};
+  mutable std::unique_ptr<SampleAtRate> ownedAtRate_;  // AQ.19: as ownedMips_
+  mutable uint64_t atRateBytes_ = 0;
   mutable uint32_t streamSource_ = 0;
   mutable uint64_t lastUse_ = 0;              // pool tick of the last load()/touch()/markInUse()
   mutable uint64_t inUse_ = 0;                // == the pool's useEpoch_: the playing image reads it (never demoted)
@@ -175,6 +194,10 @@ public:
   // is streamed, the budget has no room, or more levels were asked of a sample that has some already and the pool has
   // no reclaimer to retire them (without one, a sample's mips are built once).
   bool buildMips(const PooledSample& s, uint32_t levels);
+  // AQ.19: builds the copy of a fully resident sample at `rate` (frames per second), if it does not have it; a copy at
+  // another rate is replaced. True at once when `rate` is the sample's own. Not RT-safe (~10 ns per frame of the copy).
+  // Thread-safe; serialised with demotions. False as buildMips.
+  bool buildAtRate(const PooledSample& s, uint32_t rate);
   // SM.2: pins `s` fully resident (decoding a streamed one whole) and builds its mips 1 … mipLevels (skipped when the
   // budget has no room: the pin holds anyway). Not RT-safe (may decode the whole file). Thread-safe. Errors: longer
   // than kPinMaxSeconds ("… is longer than 10 minutes: a sampler plays at most 10 minutes"), a decode failure.
@@ -217,6 +240,8 @@ public:
     uint64_t underruns = 0;
     uint64_t mipBytes = 0;          // decimated copies (included in residentBytes)
     uint64_t mipBuilds = 0;
+    uint64_t atRateBytes = 0;       // copies at another rate (AQ.19; included in residentBytes)
+    uint64_t atRateBuilds = 0;
   };
   Stats stats() const;
   const PoolConfig& config() const noexcept { return config_; }
@@ -253,6 +278,8 @@ private:
   uint64_t streamedSamples_ = 0;
   uint64_t mipBytes_ = 0;
   uint64_t mipBuilds_ = 0;
+  uint64_t atRateBytes_ = 0;
+  uint64_t atRateBuilds_ = 0;
 
   std::unique_ptr<DiskState> disk_;
   std::thread diskThread_;

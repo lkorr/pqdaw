@@ -311,7 +311,25 @@ Result<std::unique_ptr<AudioSequenceImage>> AudioSequenceImage::build(std::span<
       if (d.warp == dsp::AudioWarp::Off) {
         const double k = d.speed / sr;
         c.step = toFixed(k);
-        const int64_t a = toFixed(d.contentStartFrame);
+        int64_t a = toFixed(d.contentStartFrame);
+        if (c.sample != kNoSample) {
+          const ClipSample& cs = img->samples_[c.sample];
+          c.natural = static_cast<double>(cs.pooled ? cs.pooled->info().sampleRate : cs.fixed.sampleRate) == d.speed;
+        }
+        if (c.natural) {
+          // AQ.19: the instant (unwarped, in samples) the file's first frame plays at, going on from the clip's start (its
+          // end when reversed), and the sample it rounds to: by its tick where it has one (a clip's start mostly, also
+          // the start its left part had before a cut), so that every part of a clip finds the same one at a tie too.
+          const Ticks edge = d.reverse ? d.start + d.length : d.start;
+          const double zero = tempo.ticksToSamplesF(edge, sr) + (d.reverse ? 1.0 : -1.0) * (d.contentStartFrame / k);
+          const auto t = static_cast<Ticks>(std::llround(tempo.secondsToTicks(zero / sr)));
+          const SampleTime at = std::abs(tempo.ticksToSamplesF(t, sr) - zero) < 1e-4 ? tempo.ticksToSamples(t, sr)
+                                                                                    : static_cast<SampleTime>(std::floor(zero + 0.5));
+          // The frame at bodyStart (reversed: at fullEnd − 1).
+          const SampleTime w = d.reverse ? at - tempo.ticksToSamples(edge, sr) : tempo.ticksToSamples(edge, sr) - at;
+          a = toFixed(static_cast<double>(w) * k);
+          c.whole = d.reverse ? w + (fullEnd - c.bodyStart - 1) : w;
+        }
         if (d.reverse) {
           c.anchor = a + (fullEnd - c.bodyStart - 1) * c.step;  // f(S1 − 1) = contentStartFrame exactly (S1: whole clip)
           c.step = -c.step;
