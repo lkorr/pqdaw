@@ -111,7 +111,13 @@ struct Rig {
     svc = std::make_unique<VisualizerService>(*link, store.current(), o);
     svc->changed = [this] { ++changes; };
     sub = store.subscribe([this](const StoreEvent& e) { link->onDocumentChange(e); });
+    flush();
+  }
+  // Compiled, and the wavetables built: their thread runs in real time and below normal priority, the blocks here far
+  // faster than that, and until everything has landed nothing is printed.
+  void flush() {
     link->flush();
+    REQUIRE(link->waitForMetaTables());
   }
   void block() {
     std::vector<float> in[kInputs];
@@ -146,7 +152,7 @@ struct Rig {
   }
   // Something was edited while playing: compiled, and what plays has settled.
   void landed() {
-    link->flush();
+    flush();
     beats(0.25);
     CHECK(link->editsLanded());
   }
@@ -454,7 +460,7 @@ TEST_CASE("VS.1 service: closed and opened while it plays, another sample rate, 
   // Another project: its tracks may have the same ids; none of them has a print.
   const uint32_t old = x.slot(a);
   x.store.reset(playback_fixture::unwiredDefaultProject());
-  x.link->flush();
+  x.flush();
   x.run(200);
   for (const views::VisualizerSource& s : x.svc->sources()) {
     const auto v = x.svc->prints().view();
@@ -740,7 +746,7 @@ TEST_CASE("VS.1 service: a column carries the revision of what played, not of wh
   x.beats(2.0);
   const uint32_t b1 = x.revision(b);
   CHECK(b1 == b0 + 1);
-  x.link->flush();
+  x.flush();
   x.beats(2.0);
   x.link->stop();
   x.beats(0.5);
