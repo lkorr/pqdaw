@@ -74,12 +74,16 @@ CircuitWindows::CircuitWindows(Shell& shell, ProjectPatchView& view)
   floating_ = ctx_.viewPrefs().circuitMode == CircuitMode::Floating;
   view_.setHome(&shell.slot(ShellSlot::Patch));
   view_.floats = [c = &ctx_] { return c->viewPrefs().circuitMode == CircuitMode::Floating; };
-  view_.placeFloating = [this](bool on) { place(on); };
+  // (The slot holds the view and this: with the tree the view goes first, so ~CircuitWindows must not reach for it, and
+  // what the view keeps of this asks alive_.)
+  view_.placeFloating = [this, life = std::weak_ptr<bool>(alive_)](bool on) {
+    if (const auto a = life.lock(); a && *a) place(on);
+  };
   // Shared selection: a block selected in the window selects its track in the arrangement (after what the view does).
   auto prev = std::move(view_.canvas().onSelectionChanged);
-  view_.canvas().onSelectionChanged = [this, prev = std::move(prev)] {
+  view_.canvas().onSelectionChanged = [this, prev = std::move(prev), life = std::weak_ptr<bool>(alive_)] {
     if (prev) prev();
-    selectionChanged();
+    if (const auto a = life.lock(); a && *a) selectionChanged();
   };
   viewSub_ = ctx_.observe([this](uint32_t bits) { onView(bits); });
   // The tether: from the window to the selected track's lane in the arrangement.
@@ -97,11 +101,7 @@ CircuitWindows::CircuitWindows(Shell& shell, ProjectPatchView& view)
   });
 }
 
-CircuitWindows::~CircuitWindows() {
-  *alive_ = false;
-  view_.floats = nullptr;
-  view_.placeFloating = nullptr;
-}
+CircuitWindows::~CircuitWindows() { *alive_ = false; }
 
 ArrangementView* CircuitWindows::arrangement() const { return dynamic_cast<ArrangementView*>(trackArea_.find("arrangement")); }
 
