@@ -531,15 +531,26 @@ protected:
     const StereoImagePlot pm = plot();  // (SI.2: the mapping, shared with what is drawn over the image)
     const dsp::FreqAxis& axis = pm.axis;
     const float plotL = pm.plot.x0, plotR = pm.plot.x1, plotT = pm.plot.y0, plotB = pm.plot.y1;
-    const float plotH = plotB - plotT, halfW = pm.halfW();
+    const float plotH = plotB - plotT, cx = pm.cx(), halfW = pm.halfW();
     auto yOfT = [&](float t) { return pm.yOfUnit(t); };
     auto xOf = [&](float pos) { return pm.xOf(pos); };
     if (opts_.on(iGrid)) {
-      LabelGuard guard;  // (VZ.9: none under the chips, none on another, none past the edge)
+      dsp::FreqGridLine grid[10];
+      const int n = dsp::freqGridLines(cc.scale, cc.fMin, cc.fMax, grid, 10);
+      analyser::LabelGuard guard;  // (VZ.9: none under the chips, none on another, none past the edge)
       reserveChips(guard);
-      stereo::grid(p, pm, showLabels, guard);
+      for (int i = 0; i < n; ++i) {
+        const float y = yOfT(axis.unit(grid[i].hz));
+        p.line({plotL, y}, {plotR, y}, 0.5f, kGrid);
+        if (!showLabels) continue;
+        const Vec2 at{plotR - 1.5f, y - 3.0f};
+        const Rect box = analyser::labelBox(p, at, grid[i].label, 5.0f, 1.0f);
+        if (guard.place({box.x0, box.y0 - 1.0f, box.x1, box.y1 + 1.0f}, {plotL, plotT, plotR, plotB}))
+          p.textAligned(at, grid[i].label, 5.0f, kGridLabel, 1.0f);
+      }
+      for (const float g : {-1.0f, -0.5f, 0.5f, 1.0f}) p.line({xOf(g), plotT}, {xOf(g), plotB}, 0.5f, kGrid);
     }
-    centreLine(p, pm);
+    p.line({cx, plotT}, {cx, plotB}, 0.5f, ui::rgba(255, 255, 255, 45));  // the centre: the reference
     // Colour.
     const int colMode = opts_.choice(iColour), map = opts_.choice(iMap);
     Palette pal = kPalettes[std::clamp(opts_.choice(iPalette), 0, 5)];

@@ -1193,16 +1193,18 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   over `VisualizerPort` (sources with stable numbers and revisions, the PrintStore, the newest column, `look`); View >
   Visualizer, Ctrl+Alt+V (`installVisualizer`). `look(true)` holds while the window is open with a view on the screen,
   playing or not (`on_screen.h`, the one place that decides). `source_set.h`: who is shown (solo state, a split group, one
-  alone); `source_colours.h`: the tracks' hues pushed apart in OKLCH, with memory. `PrintPicture`: the spectrogram as one
+  alone); `source_colours.h`: the tracks' hues pushed apart in OKLCH (up to ten of them also for red-green colour
+  blindness), with memory. `freq_axis.h`: the frequency axis and rules of both panes. `PrintPicture`: the spectrogram as one
   ring texture, a line per song column of the level in view and 384 rows across, so neighbours in the song are neighbours
   in the texture (no tiles, no seams) and zoom / scroll move one quad. `print_compose.h` composes a column: hue by the
-  sources' power shares squared, brightness by the total, a gain per source and row (hover and outdated today, VS.4's EQ
+  sources' powers to the 4th, brightness by the total over a floor that is higher in the lows, a gain per source and row (hover and outdated today, VS.4's EQ
   response later). A column is composed when it comes into view or its stamp changed; a change of looks is spread over
   frames. While playing it looks only at what the writer can have reached. `StereoPane` (above it): every source's ribbon
   over the others: while playing `newest()`, eased by the Stereo Image module's own rule (`dsp::StereoEase`, which
   `CrossSpectrum` uses too); while not, the print's mean over the 8 columns at the start marker. `meta/stereo_ribbon.h` is
-  what it shares with the module's face: the mapping, grid, labels, a level's opacity; `RibbonStack` draws all ribbons as
-  one mesh, at every height the widest first, so a narrow sound is never under a wide one. `StereoPane::plot()` maps pan /
+  what it shares with the module's face: the mapping, side labels, a level's opacity; `RibbonStack` draws all ribbons as
+  one mesh, at every height the widest first, so a narrow sound is never under a wide one; what takes more than half of
+  the image gets a 1 px edge line instead of a halo. `StereoPane::plot()` maps pan /
   Hz ↔ px both ways (VS.3). It asks by the readouts' timer, so no frame is drawn for a poll that found nothing.
 - **Widget-owned textures (TX.spectrogram, `pq/ui/texture_pool.h`)**: `Renderer::images()` is a `TexturePool` (`SceneTextures::images`, `PaintResources::images`, `FacePainter::setImages` / `images()`; null without a GPU) through which a widget or face creates an RGBA8 texture, updates rects of it (`Renderer::updateTexture`: staged now, on the GPU before the next frame's draws; a one-texel-wide column is a rect of w = 1 with rowPitch 4) and destroys it, while painting. The renderer detaches the pool when it goes (calls become no-ops), so a face may outlive it (it holds the pool through `share()`). The canvas and the FaceDisplay pass it to the faces' painters.
 

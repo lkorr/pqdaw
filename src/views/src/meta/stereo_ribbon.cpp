@@ -9,6 +9,7 @@ namespace {
 constexpr float kSeen = 1.5f / 255.0f;  // a level under it draws nothing
 constexpr uint32_t kAcross = 7;         // vertices across a ribbon
 constexpr float kGlowAlpha = 0.30f;     // of the halo at the ribbon's edge
+constexpr float kEdgeAlpha = 0.35f;     // of the line at a wide one's edge, over its body
 
 }  // namespace
 
@@ -64,13 +65,25 @@ void RibbonStack::draw(ui::DrawList& dl, const StereoImagePlot& plot, std::span<
       auto alpha = [](Rgba c, float k) { return ui::withAlpha(c, static_cast<uint32_t>(255.0f * k + 0.5f)); };
       const Rgba c = in.colour[j * stride];
       const Rgba none = ui::withAlpha(c, 0), halo = alpha(c, glow), body = alpha(c, edge), ridge = alpha(in.ridge[j * stride], mid);
-      v[0] = {{a.x - a.half - reach, y}, uv, none};
-      v[1] = {{a.x - a.half - 0.5f, y}, uv, halo};
-      v[2] = {{a.x - a.half + 0.5f, y}, uv, body};
+      // From half of the image on (over a tenth of it, so that no row stands out) the halo's vertices make the edge line.
+      const float lined = std::clamp(10.0f * (share - 0.5f), 0.0f, 1.0f);
+      const Rgba side = lined > 0.0f ? alpha(c, glow + (edge + kEdgeAlpha * a.level * (1.0f - edge) - glow) * lined) : halo;
+      // How far it reaches sideways so that it is 1 px across the edge, however flat that runs.
+      const Row& below = j > 0 && row[j - 1].level > 0.0f ? row[j - 1] : a;
+      const Row& above = j + 1 < m && row[j + 1].level > 0.0f ? row[j + 1] : a;
+      auto thick = [&](float s) {
+        const float dy = down * static_cast<float>(std::max<ptrdiff_t>(1, &above - &below)), slope = (above.x + s * above.half - below.x - s * below.half) / dy;
+        return std::min(std::sqrt(1.0f + slope * slope), 0.25f * a.half);
+      };
+      auto place = [&](float s, ui::Vertex& o, ui::Vertex& l, ui::Vertex& b) {
+        const float w = lined > 0.0f ? thick(s) : 1.0f, edgeX = a.x + s * a.half;
+        o = {{edgeX + s * (reach + (0.5f * w - reach) * lined), y}, uv, none};
+        l = {{edgeX + s * (0.5f - 0.5f * (1.0f + w) * lined), y}, uv, side};
+        b = {{edgeX - s * (0.5f + (1.5f * w - 0.5f) * lined), y}, uv, body};
+      };
+      place(-1.0f, v[0], v[1], v[2]);
       v[3] = {{a.x, y}, uv, ridge};
-      v[4] = {{a.x + a.half - 0.5f, y}, uv, body};
-      v[5] = {{a.x + a.half + 0.5f, y}, uv, halo};
-      v[6] = {{a.x + a.half + reach, y}, uv, none};
+      place(1.0f, v[6], v[5], v[4]);
       v += kAcross;
     }
   }

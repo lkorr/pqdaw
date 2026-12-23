@@ -6,6 +6,7 @@
 // go. Along the frequencies a source's colour runs slightly from deeper and earlier in hue (lows) to lighter and later
 // (highs): one recognisable colour, with depth. Pure maths; UI thread.
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <span>
@@ -29,6 +30,19 @@ Rgbf rgbOf(Oklch c) noexcept;
 ui::Rgba packed(Rgbf c) noexcept;
 // Euclidean distance in OKLab: 0.02 is a just visible difference between large areas.
 float distance(Oklch a, Oklch b) noexcept;
+
+// A colour as it is seen without the red-green cones (OKLab; Machado, Oliveira, Fernandes 2009, severity 1). One in twelve
+// men sees some of that; orange and yellow at one lightness are then the same colour.
+struct RedGreenBlind {
+  std::array<float, 3> deutan{}, protan{};
+};
+RedGreenBlind redGreenBlind(Oklch c) noexcept;
+// Two sources count as kApart apart for them from kApart / kBlindWeight on: only what is as good as the same colour to them
+// moves, so a track's own hue stays wherever it can.
+inline constexpr float kBlindWeight = 2.4f;
+// … and only among this many: with more there is no room, and tracks would leave their own hue for nothing (16 tracks in 8
+// colours: a yellow one came out green).
+inline constexpr size_t kBlindMost = 10;
 
 inline constexpr float kApart = 0.075f;  // what two sources are kept apart by while there is room (about 30° of hue)
 

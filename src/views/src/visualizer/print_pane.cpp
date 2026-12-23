@@ -51,37 +51,6 @@ private:
   ViewContext& ctx_;
 };
 
-// "1.5k", "250".
-size_t formatHz(double hz, std::span<char> buf) {
-  const int n = hz >= 999.5 ? std::snprintf(buf.data(), buf.size(), "%.3gk", hz / 1000.0) : std::snprintf(buf.data(), buf.size(), "%.3g", hz);
-  return static_cast<size_t>(std::max(0, n));
-}
-
-// The frequencies worth a line, the important ones first: decades (rank 0), 2 and 5 (1), 3 and 7 (2), the other digits (3),
-// then 1.5 and 2.5 …, the even tenths, the odd ones (4 – 6).
-template <class F>
-void frequencies(double lo, double hi, F&& f) {
-  static constexpr std::array<double, 1> kDecade{1};
-  static constexpr std::array<double, 2> kHalves{2, 5}, kThirds{3, 7};
-  static constexpr std::array<double, 4> kDigits{4, 6, 8, 9};
-  auto pass = [&](std::span<const double> digits, int rank) {
-    for (double d = 10.0; d <= 10000.0; d *= 10.0)
-      for (const double k : digits)
-        if (const double hz = d * k; hz >= lo && hz <= hi) f(hz, rank);
-  };
-  pass(kDecade, 0);
-  pass(kHalves, 1);
-  pass(kThirds, 2);
-  pass(kDigits, 3);
-  for (double d = 10.0; d <= 10000.0; d *= 10.0)
-    for (const double k : {1.5, 2.5, 3.5})
-      if (const double hz = d * k; hz >= lo && hz <= hi) f(hz, 4);
-  for (const int odd : {0, 1})
-    for (double d = 10.0; d <= 10000.0; d *= 10.0)
-      for (int k = 12 + odd; k < 100; k += 2)
-        if (const double hz = d * k * 0.1; k % 10 != 0 && hz >= lo && hz <= hi) f(hz, 5 + odd);
-}
-
 }  // namespace
 
 // ---- the picture ---------------------------------------------------------------------------------------------------------
@@ -129,34 +98,8 @@ public:
   }
   void onHoverChanged(bool) override {}
   void paint(PaintContext& ctx) override {
-    const Theme* th = ctx.res.theme;
-    if (th == nullptr) return;
-    const IRect r = rect();
-    const float right = static_cast<float>(r.right());
-    ctx.dl.addRectFilled(r.toRect(), th->arrangement.ruler);
-    ctx.dl.addRectFilled({right - 1.0f, static_cast<float>(r.y), right, static_cast<float>(r.bottom())}, th->arrangement.separator);
-    TextSystem* ts = ctx.res.text;
-    if (ts == nullptr || ctx.res.uiFonts == nullptr) return;
-    const FontId font = ctx.res.uiFonts->small;
-    const float size = static_cast<float>(ts->metrics(font).pixelSize), cap = std::round(0.727f * size);
-    const float tick = std::round(static_cast<float>(ctx.scale.px(3.0f)));
-    float taken[64];
-    size_t n = 0;
-    frequencies(static_cast<double>(dsp::sourceRowHz(static_cast<float>(p_.row0_))), static_cast<double>(dsp::sourceRowHz(static_cast<float>(p_.row1_))),
-                [&](double hz, int rank) {
-                  if (rank > 4 && p_.row1_ - p_.row0_ > 0.5 * kRows) return;
-                  const float room = std::round((rank < 2 ? 1.4f : rank < 3 ? 1.7f : 2.4f) * size);
-                  const float y = std::round(p_.yOfRow(static_cast<double>(dsp::sourceRowOf(static_cast<float>(hz)))));
-                  if (n == std::size(taken) || y < static_cast<float>(r.y) + 0.5f * cap + 1.0f || y > static_cast<float>(r.bottom()) - 0.5f * cap - 1.0f) return;
-                  for (size_t i = 0; i < n; ++i)
-                    if (std::fabs(taken[i] - y) < room) return;
-                  taken[n++] = y;
-                  char buf[16];
-                  const std::string_view s(buf, formatHz(hz, buf));
-                  ctx.dl.addRectFilled({right - 1.0f - tick, y, right - 1.0f, y + 1.0f}, withAlpha(th->arrangement.rulerText, 130));
-                  const float w = static_cast<float>(ts->measure(font, s));
-                  ts->draw(ctx.dl, font, {right - 2.0f * tick - 1.0f - w, y + std::round(0.5f * cap)}, s, th->arrangement.rulerText);
-                });
+    paintFreqAxis(ctx, rect(), static_cast<double>(dsp::sourceRowHz(static_cast<float>(p_.row0_))), static_cast<double>(dsp::sourceRowHz(static_cast<float>(p_.row1_))),
+                  [&](double hz) { return p_.yOfRow(static_cast<double>(dsp::sourceRowOf(static_cast<float>(hz)))); });
   }
   bool onPointer(const PointerEvent& e) override {
     const float scale = tree() ? tree()->scale() : 1.0f;
@@ -481,7 +424,7 @@ void PrintPane::paintPlot(PaintContext& ctx) {
               [&](double hz, int rank) {
                 if (rank > (row1_ - row0_ < 0.5 * kRows ? 1 : 0)) return;
                 const float y = std::round(yOfRow(static_cast<double>(dsp::sourceRowOf(static_cast<float>(hz)))));
-                dl.addRectFilled({static_cast<float>(c.x), y, static_cast<float>(c.right()), y + 1.0f}, rgba(255, 255, 255, rank == 0 ? 20 : 11));
+                dl.addRectFilled({static_cast<float>(c.x), y, static_cast<float>(c.right()), y + 1.0f}, freqRuleColour(rank));
               });
   const auto from = static_cast<Ticks>(std::max(0.0, std::floor(tickAtX(static_cast<float>(c.x))) - 1.0));
   const auto to = static_cast<Ticks>(std::ceil(tickAtX(static_cast<float>(c.right())))) + 1;
@@ -497,8 +440,13 @@ void PrintPane::paintPlot(PaintContext& ctx) {
     const float x = std::floor(xOfTick(static_cast<double>(*playhead_)));
     dl.addRectFilled({x, f.y0, x + w, f.y1}, onGround(at.playhead));
   }
-  if (port_.prints().bytes() == 0 && ctx.res.uiFonts != nullptr)
-    paint::text(ctx, ctx.res.uiFonts->body, r, "Play the song: its sound is drawn here as it goes by.", rgba(255, 255, 255, 120), TextAlign::Center, ctx.scale.px(12.0f), ctx.scale.px(12.0f));
+  if (port_.prints().bytes() == 0 && ctx.res.uiFonts != nullptr) {
+    const int32_t line = ctx.scale.px(18.0f), pad = ctx.scale.px(12.0f);
+    IRect row{r.x, r.y - line / 2, r.w, r.h};
+    paint::text(ctx, ctx.res.uiFonts->body, row, "Play the song: its sound is drawn here as it goes by.", rgba(255, 255, 255, 120), TextAlign::Center, pad, pad);
+    row.y += line;
+    paint::text(ctx, ctx.res.uiFonts->body, row, "Colour = the loudest track there, brightness = how loud.", rgba(255, 255, 255, 80), TextAlign::Center, pad, pad);
+  }
   dl.popClip();
 }
 

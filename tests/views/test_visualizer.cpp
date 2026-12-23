@@ -265,6 +265,19 @@ TEST_CASE("visualizer: source colours are tellable apart, keep their track's hue
   CHECK(cc[0] == c4[0]);
   CHECK(hueApart(cc[1].h, oklchOf(0x20B0E0).h) < 45.0f);
   CHECK(hueApart(cc[1].h, c4[1].h) > 30.0f);
+  // Nor do two look the same to the red-green blind (orange and yellow at one lightness are one colour to them).
+  std::vector<SourceColours::Source> pairs;
+  static constexpr uint32_t kUsual[8] = {0xEF7B7B, 0xF0A35E, 0x4BB416, 0x8499F0, 0x18ADC4, 0xE0B32A, 0xE86CC4, 0xC4C4C4};
+  for (uint32_t i = 0; i < 8; ++i) pairs.push_back({id(40 + i), kUsual[i]});
+  SourceColours e;
+  const std::vector<Oklch> c8 = e.assign(pairs);
+  CHECK(least(c8) >= kApart - 1e-4f);
+  for (size_t i = 0; i < c8.size(); ++i)
+    for (size_t j = 0; j < i; ++j) {
+      const RedGreenBlind x = redGreenBlind(c8[i]), y = redGreenBlind(c8[j]);
+      CHECK(std::hypot(x.deutan[0] - y.deutan[0], x.deutan[1] - y.deutan[1], x.deutan[2] - y.deutan[2]) > 0.025f);
+      CHECK(std::hypot(x.protan[0] - y.protan[0], x.protan[1] - y.protan[1], x.protan[2] - y.protan[2]) > 0.025f);
+    }
   // 64 (the most there can be): still all different.
   std::vector<SourceColours::Source> many;
   for (uint32_t i = 0; i < 64; ++i) many.push_back({id(100 + i), 0x808080});
@@ -301,11 +314,17 @@ TEST_CASE("visualizer: a cell has the hue of its strongest source and the bright
     double sum = 0.0, weights = 0.0, c[3] = {};
     for (size_t s = 0; s < 5; ++s) {
       const double p = static_cast<double>(store.levelPower(levels[s][r])) * gain[s][r];
-      sum += p, weights += p * p;
-      for (uint32_t k = 0; k < 3; ++k) c[k] += p * p * colour[s][4 * (r / 8) + k];
+      const double w = std::pow(1e4 * p, 4.0);
+      sum += p, weights += w;
+      for (uint32_t k = 0; k < 3; ++k) c[k] += w * colour[s][4 * (r / 8) + k];
     }
-    const double oct = std::log2(static_cast<double>(dsp::sourceRowHz(static_cast<float>(r) + 0.5f)) / 1000.0);
-    const double b = std::clamp((10.0 * std::log10(std::max(sum, 1e-30)) + kTiltDb * oct - kFloorDb) / (kCeilDb - kFloorDb), 0.0, 1.15);
+    const float hz = dsp::sourceRowHz(static_cast<float>(r) + 0.5f);
+    const double oct = std::log2(static_cast<double>(hz) / 1000.0), floor = floorDbAt(hz);
+    const double b = std::clamp((10.0 * std::log10(std::max(sum, 1e-30)) + kTiltDb * oct - floor) / (kCeilDb - floor), 0.0, 1.15);
+    if (weights > 0.0) {  // the darker, the more chroma: away from its grey
+      const double grey = (0.30 * c[0] + 0.59 * c[1] + 0.11 * c[2]) / weights, more = 1.0 + kVivid * std::max(0.0, 1.0 - b);
+      for (double& x : c) x = weights * std::max(0.0, grey + (x / weights - grey) * more);
+    }
     const double shown = b * (0.62 * b + 0.38), k = shown + 1.9 * std::pow(std::max(b - 0.8, 0.0), 2.0);
     for (uint32_t j = 0; j < 3; ++j) {
       const double want = std::min(255.0, weights > 0.0 ? c[j] / weights * k : 0.0);
@@ -318,14 +337,21 @@ TEST_CASE("visualizer: a cell has the hue of its strongest source and the bright
   const PrintLayer none{kNoLevels, gain[0].data(), colour[0].data()};
   CHECK(composeColumn(&none, 1, out.data()) == 0);
   CHECK(std::all_of(out.begin(), out.end(), [](uint32_t v) { return v == 0; }));
-  // 10 dB more is enough to own the cell: its weight is 100 : 1.
+  // 10 dB more is enough to own the cell: its weight is 10000 : 1.
   std::vector<uint8_t> loud(kRows, 170), quiet(kRows, 150);
   std::vector<float> red(4 * kRowGroups, 0.0f), blue(4 * kRowGroups, 0.0f);
   for (uint32_t g = 0; g < kRowGroups; ++g) red[4 * g] = blue[4 * g + 2] = 200.0f;
   const PrintLayer two[] = {{loud.data(), gain[0].data(), red.data()}, {quiet.data(), gain[0].data(), blue.data()}};
   CHECK(composeColumn(two, 2, out.data()) == 2 * kRowGroups);
   CHECK((out[200] & 255u) > 50u * std::max(1u, (out[200] >> 16) & 255u));
-  // 25 dB under a louder one a source is left out, unless its gain may lift it.
+  // The loudest there can be, 60 dB up: still a colour (the weights are 4th powers).
+  const std::vector<uint8_t> most(kRows, 255);
+  const std::vector<float> up(kRows, 1e6f);
+  const PrintLayer huge[] = {{most.data(), up.data(), red.data(), 120, 120}, {most.data(), up.data(), blue.data(), 120, 120}};
+  CHECK(composeColumn(huge, 2, out.data()) == 2 * kRowGroups);
+  CHECK((out[200] & 255u) > 60u);
+  CHECK((out[200] & 255u) == ((out[200] >> 16) & 255u));
+  // 25 dB under a louder one a source is left out (from 16 dB on), unless its gain may lift it.
   std::fill(quiet.begin(), quiet.end(), static_cast<uint8_t>(120));
   CHECK(composeColumn(two, 2, out.data()) == kRowGroups);
   const PrintLayer lifted[] = {two[0], {quiet.data(), gain[0].data(), blue.data(), 0, 20}};
@@ -931,7 +957,7 @@ dsp::SourceColumn tone(float hz, float db, float pos, float width, double centre
   c.silent = false;
   return c;
 }
-float levelAt(float hz, float db) { return std::clamp((db + kTiltDb * std::log2(hz / 1000.0f) - kFloorDb) / (kCeilDb - kFloorDb), 0.0f, 1.0f); }
+float levelAt(float hz, float db) { return std::clamp((db + kTiltDb * std::log2(hz / 1000.0f) - floorDbAt(hz)) / (kCeilDb - floorDbAt(hz)), 0.0f, 1.0f); }
 
 }  // namespace
 
@@ -1201,6 +1227,21 @@ TEST_CASE("visualizer stereo: ribbons over each other: at every height the wides
   CHECK(strips[5] == "gbr");
   CHECK(strips[20] == "bgr");
   CHECK(strips[31] == "brg");
+  // Where one takes more than half of the image (the green one, at the bottom) its edge is a line; the others have a halo.
+  auto across = [&](Rgba colour, float y) {
+    std::vector<uint32_t> a;
+    for (const Vertex& v : dl.vertices())
+      if (std::fabs(v.pos.y - y) < 0.01f && (v.col | 0xFF000000u) == colour) a.push_back(alphaOf(v.col));
+    return a;
+  };
+  const std::vector<uint32_t> wide = across(green[0], 320.0f), middling = across(blue[0], 320.0f), narrow = across(green[32], 0.0f);
+  REQUIRE(wide.size() == 7);
+  REQUIRE(middling.size() == 7);
+  REQUIRE(narrow.size() == 7);
+  CHECK(wide[1] > wide[2] + 30);
+  CHECK(wide[5] == wide[1]);
+  CHECK(middling[1] < middling[2]);
+  CHECK(narrow[1] < narrow[2]);
 }
 
 // ---- pictures and costs ----------------------------------------------------------------------------------------------------------

@@ -5,12 +5,11 @@
 //
 //   the mapping    StereoImagePlot (faces.h): pan ↔ x, frequency ↔ y
 //   the ribbon     RibbonLook: a level's opacity, the half width a stereo width is drawn with, PQ's glow by width
-//   the frame      grid() (freqGridLines' rules and labels, the pan lines, the centre), sideLabels()
+//   the frame      sideLabels()
 //   the numbers    hzText, noteText
 //
 // The face paints its one ribbon a translucent segment at a time (PQ Meter's look). Sixteen of them that way would be
-// a muddle, the last one painted on top of all, at four times the cost: RibbonStack draws them as one mesh, layered row
-// by row.
+// a muddle, the last one painted on top of all: RibbonStack draws them as one mesh, layered row by row.
 //
 // Sizes are in units: 1 in the face's own world, more where a picture is drawn larger. UI thread.
 
@@ -21,7 +20,6 @@
 #include <span>
 #include <vector>
 
-#include "analyser_face.h"
 #include "faces.h"
 #include "pq/ui/theme.h"
 
@@ -71,6 +69,8 @@ struct RibbonLook {
 //   opacity    its level; the wider, the more transparent (the same sound over more room), most at its position, so
 //              the ridge down a wide ribbon is where it sits
 //   glow       a halo beside it, brighter and farther the louder
+//   edge       one that takes more than half of the image is too thin to show where it ends: a line there, 1 px, instead of
+//              the halo
 class RibbonStack {
 public:
   static constexpr float kThin = 0.55f, kThick = 5.5f, kGlow = 9.0f;  // units
@@ -102,27 +102,6 @@ private:
 
 // ---- the frame ---------------------------------------------------------------------------------------------------------------
 
-// The rules of the frequency axis and of −1, −½, ½ and 1 between left and right. `labels`: the frequencies' names at the
-// right edge, each only where `guard` has room for it. A unit is one of the face's.
-inline void grid(ui::FacePainter& p, const StereoImagePlot& pm, bool labels, analyser::LabelGuard& guard, float unit = 1.0f) {
-  using namespace ui::signal_theme;
-  const float plotL = pm.plot.x0, plotR = pm.plot.x1, plotT = pm.plot.y0, plotB = pm.plot.y1;
-  dsp::FreqGridLine lines[10];
-  const int n = dsp::freqGridLines(pm.axis, lines, 10);
-  for (int i = 0; i < n; ++i) {
-    const float y = pm.yOf(lines[i].hz);
-    p.line({plotL, y}, {plotR, y}, 0.5f * unit, kGrid);
-    if (!labels) continue;
-    const Vec2 at{plotR - 1.5f * unit, y - 3.0f * unit};
-    const Rect box = analyser::labelBox(p, at, lines[i].label, 5.0f * unit, 1.0f);
-    if (guard.place({box.x0, box.y0 - unit, box.x1, box.y1 + unit}, pm.plot)) p.textAligned(at, lines[i].label, 5.0f * unit, kGridLabel, 1.0f);
-  }
-  for (const float g : {-1.0f, -0.5f, 0.5f, 1.0f}) p.line({pm.xOf(g), plotT}, {pm.xOf(g), plotB}, 0.5f * unit, kGrid);
-}
-// The centre: the reference.
-inline void centreLine(ui::FacePainter& p, const StereoImagePlot& pm, float unit = 1.0f) {
-  p.line({pm.cx(), pm.plot.y0}, {pm.cx(), pm.plot.y1}, 0.5f * unit, ui::rgba(255, 255, 255, 45));
-}
 // Under the plot, their middle at y.
 inline void sideLabels(ui::FacePainter& p, const StereoImagePlot& pm, float y, float unit = 1.0f) {
   using namespace ui::signal_theme;

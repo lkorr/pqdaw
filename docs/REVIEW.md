@@ -4854,6 +4854,9 @@ stripes), and the Display tab golden with the new rows. Not checked live.
   window hide either view.
 - Point at it: frequency, note, pan and the track. Point at a track's name: the others dim, in both views.
 - Fixed: where the analysis came too late (a stall), the old print is kept; it was overwritten with silence.
+- Colours, both views: where two tracks sound together the louder one's colour wins sooner (less brown), quiet sound keeps
+  its colour, the lows are black where only the analysis' own smear was (the curtains beside every kick), and up to ten
+  tracks are also told apart with red-green colour blindness (orange next to yellow becomes pale or shifts its hue).
 - Pictures from test signals: `build/check/tests/visualizer_stereo_*.png` (test case "visualizer stereo pictures"). Check on
   a real mix: whether wide sounds are bright enough, whether parts in the middle (kick, bass, vocal) can be told apart,
   whether 1/24 note at the marker is the right length. Not tried in the live app.

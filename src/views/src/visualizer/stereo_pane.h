@@ -12,6 +12,7 @@
 //              rows; for a ribbon to hold together each row fades out over its neighbours, kSpreadDb a point; where and how
 //              wide it is is averaged further (kPlaceDb a point), so the edges run and do not comb.
 //   levels     as in the spectrogram under it (print_compose.h: floor, ceiling, tilt), so both are as bright.
+//   axis       at the left, the spectrogram's own (freq_axis.h), so the two stand in line; always 20 Hz to 20 kHz
 //   pointer    a line at its frequency with Hz, note, pan and the source under it
 //   at most    RibbonStack::kMax (64) sources, the first ones: as many as the spectrogram (PrintPicture::setSources)
 //
@@ -96,6 +97,7 @@ private:
     bool outdated = false;  // it shows a print older than the track's last edit
   };
   float unit() const noexcept;
+  int32_t axisW() const noexcept;  // device px
   void makeColours(Voice& v) const;
   void aim(Voice& v, const float* power, const float* side, const float* width);
   static void silence(Voice& v) noexcept;

@@ -6,6 +6,7 @@
 #include <cmath>
 
 #include "../common/paint.h"
+#include "freq_axis.h"
 #include "pq/core/fast_math.h"
 #include "pq/views/mixer/mixer.h"
 
@@ -25,11 +26,16 @@ constexpr float kDimmed = 0.30f;       // opacity while another source's name is
 constexpr stereo::RibbonLook kLook{kFloorDb, kCeilDb, 1.0f};
 
 struct Tables {
-  alignas(32) std::array<float, (StereoPane::kPoints + 7) & ~7u> tilt{};
+  // As bright as the spectrogram under it: a level's distance from the ceiling, stretched where the floor is higher.
+  alignas(32) std::array<float, (StereoPane::kPoints + 7) & ~7u> slope{}, tilt{};
   // Of a point's power in its neighbour: for the level, for the place.
   float level = std::pow(10.0f, -0.1f * StereoPane::kSpreadDb), place = std::pow(10.0f, -0.1f * StereoPane::kPlaceDb);
   Tables() {
-    for (uint32_t i = 0; i < tilt.size(); ++i) tilt[i] = kTiltDb * std::log2(dsp::sourceRowHz(static_cast<float>(2 * i)) / 1000.0f);
+    for (uint32_t i = 0; i < tilt.size(); ++i) {
+      const float hz = dsp::sourceRowHz(static_cast<float>(2 * i)), k = (kCeilDb - kFloorDb) / (kCeilDb - floorDbAt(hz));
+      slope[i] = 3.01029996f * k;
+      tilt[i] = kCeilDb + k * (kTiltDb * std::log2(hz / 1000.0f) - kCeilDb);
+    }
   }
 };
 const Tables& tables() {
@@ -50,10 +56,13 @@ StereoPane::StereoPane(ViewContext& ctx, VisualizerPort& port) : Control("stereo
   });
 }
 
+int32_t StereoPane::axisW() const noexcept { return UiScale(tree() != nullptr ? tree()->scale() : 1.0f).px(kFreqAxisW); }
+
 float StereoPane::unit() const noexcept { return kUnit * (tree() != nullptr ? tree()->scale() : 1.0f); }
 
 StereoImagePlot StereoPane::plot() const noexcept {
-  const Rect r = rect().toRect();
+  Rect r = rect().toRect();
+  r.x0 = std::min(r.x1, r.x0 + static_cast<float>(axisW()));
   const float u = unit();
   StereoImagePlot m;
   m.axis = dsp::FreqAxis(dsp::FreqScale::Log, SourceColumn::kFMin, SourceColumn::kFMax);
@@ -143,7 +152,7 @@ void StereoPane::aim(Voice& v, const float* power, const float* side, const floa
     _mm_store_ps(sums + 4 * i, _mm_fmadd_ps(tail, keep, up));
     tail = _mm_fmadd_ps(tail, keep, own);
   }
-  const __m256 tiny = _mm256_set1_ps(1e-14f), toDb = _mm256_set1_ps(3.01029996f);
+  const __m256 tiny = _mm256_set1_ps(1e-14f);
   for (uint32_t i = 0; i < kPad; i += 8) {
     // Eight points of four → four of eight.
     const __m256 a = _mm256_insertf128_ps(_mm256_castps128_ps256(_mm_load_ps(sums + 4 * i)), _mm_load_ps(sums + 4 * i + 16), 1);
@@ -153,7 +162,7 @@ void StereoPane::aim(Voice& v, const float* power, const float* side, const floa
     const __m256 ab = _mm256_unpacklo_ps(a, b), cd = _mm256_unpacklo_ps(c, d), ab2 = _mm256_unpackhi_ps(a, b), cd2 = _mm256_unpackhi_ps(c, d);
     const __m256 p = _mm256_max_ps(_mm256_shuffle_ps(ab, cd, 0x44), tiny), s = _mm256_shuffle_ps(ab2, cd2, 0x44), w = _mm256_shuffle_ps(ab2, cd2, 0xEE);
     const __m256 per = _mm256_div_ps(_mm256_set1_ps(1.0f), _mm256_max_ps(_mm256_shuffle_ps(ab, cd, 0xEE), tiny));
-    _mm256_store_ps(v.dbTo.data() + i, _mm256_fmadd_ps(fastLog2(p), toDb, _mm256_load_ps(t.tilt.data() + i)));
+    _mm256_store_ps(v.dbTo.data() + i, _mm256_fmadd_ps(fastLog2(p), _mm256_load_ps(t.slope.data() + i), _mm256_load_ps(t.tilt.data() + i)));
     _mm256_store_ps(v.posTo.data() + i, _mm256_mul_ps(s, per));
     _mm256_store_ps(v.widthTo.data() + i, _mm256_mul_ps(w, per));
   }
@@ -351,9 +360,20 @@ void StereoPane::paint(PaintContext& ctx) {
   const float u = unit();
   FacePainter p(dl, FaceTransform{});
   p.setText(ctx.res.text);
-  analyser::LabelGuard guard;
-  stereo::grid(p, pm, true, guard, u);
-  stereo::centreLine(p, pm, u);
+  // The rules, on whole pixels: the axis' decades and its 2 and 5, the quarters of the image, its middle.
+  auto across = [&](float hz, Rgba c) {
+    const float y = std::round(pm.yOf(hz));
+    dl.addRectFilled({pm.plot.x0, y, pm.plot.x1, y + 1.0f}, c);
+  };
+  auto down = [&](float pos, float w, Rgba c) {
+    const float x = std::round(pm.xOf(pos) - 0.5f * w);
+    dl.addRectFilled({x, pm.plot.y0, x + w, pm.plot.y1}, c);
+  };
+  frequencies(static_cast<double>(SourceColumn::kFMin), static_cast<double>(SourceColumn::kFMax), [&](double hz, int rank) {
+    if (rank <= 1) across(static_cast<float>(hz), freqRuleColour(rank));
+  });
+  for (const float g : {-1.0f, -0.5f, 0.5f, 1.0f}) down(g, 1.0f, freqRuleColour(1));
+  down(0.0f, static_cast<float>(std::max(1, ctx.scale.px(1.0f))), rgba(255, 255, 255, 45));
   ribbons_.clear();
   for (const Voice& v : voices_)
     if (v.drawn) ribbons_.push_back({v.pos.data(), v.width.data(), v.level.data(), v.colour.data(), v.ridge.data(), v.source.dimmed ? kDimmed : 1.0f});
@@ -371,6 +391,8 @@ void StereoPane::paint(PaintContext& ctx) {
     paint::text(ctx, font, at, s, rgba(255, 255, 255, 120), TextAlign::Center);
   }
   if (pointer_) paintPointer(ctx, p, pm);
+  paintFreqAxis(ctx, {rect().x, rect().y, std::min(axisW(), rect().w), rect().h}, static_cast<double>(SourceColumn::kFMin), static_cast<double>(SourceColumn::kFMax),
+                [&](double hz) { return pm.yOf(static_cast<float>(hz)); });
 }
 
 StereoPane::Shown StereoPane::shown(uint32_t source, float hz) const noexcept {
