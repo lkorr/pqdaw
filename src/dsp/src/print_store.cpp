@@ -436,7 +436,8 @@ void PrintStore::forget(Chunk& c) {
   c.sound.store(0, std::memory_order_release);
   c.behind.store(0, std::memory_order_release);
   freeCells(c);
-  for (uint32_t i = 0; i < kChunkNodes; ++i) touch(c, i, 0);
+  for (uint32_t i = 0; i < kChunkNodes; ++i)
+    if (i >= kChunkColumns || c.revisions[i].load(std::memory_order_relaxed) != 0) touch(c, i, 0);  // (never printed: no stamp)
 }
 
 void PrintStore::makeRoom(size_t bytes, const Chunk* keep) {
@@ -530,6 +531,16 @@ uint32_t PrintStore::View::revision(uint32_t source, int64_t column) const noexc
   if (s == nullptr || column < 0 || column >= int64_t{kPages} * kPageChunks * kChunkColumns) return 0;
   const Chunk* c = s->chunk(column >> kChunkShift);
   return c != nullptr ? c->revisions[static_cast<size_t>(column & (kChunkColumns - 1))].load(std::memory_order_acquire) : 0;
+}
+
+bool PrintStore::View::gaveUp(uint32_t source, int64_t column) const noexcept {
+  const Source* s = store_->source(source);
+  if (s == nullptr || column < 0 || column >= int64_t{kPages} * kPageChunks * kChunkColumns) return false;
+  const Chunk* c = s->chunk(column >> kChunkShift);
+  if (c == nullptr) return false;
+  const auto i = static_cast<size_t>(column & (kChunkColumns - 1));
+  const uint32_t stamp = c->stamps[i].load(std::memory_order_acquire);  // before the revision: a first print stores that one first
+  return stamp != 0 && c->revisions[i].load(std::memory_order_acquire) == 0;
 }
 
 bool PrintStore::View::printed(uint32_t source, Ticks from, Ticks to, uint32_t revision) const noexcept {

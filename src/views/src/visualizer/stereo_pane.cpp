@@ -532,7 +532,13 @@ void StereoPane::readPrint() {
     printed = printed || v.printed;
     sounds = sounds || v.sounds;
   }
-  const Empty empty = !printed ? Empty::NotPrinted : !sounds ? Empty::Silent : Empty::No;
+  const auto gaveUp = [&] {
+    for (const Voice& v : voices_)
+      for (int64_t c = time.c0; c < time.c1; ++c)
+        if (view.gaveUp(v.source.number, c)) return true;
+    return false;
+  };
+  const Empty empty = !printed ? (gaveUp() ? Empty::GivenUp : Empty::NotPrinted) : !sounds ? Empty::Silent : Empty::No;
   if (std::exchange(empty_, empty) != empty) markDirty();
   (void)elapsed();
   settle();
@@ -661,8 +667,9 @@ void StereoPane::paint(PaintContext& ctx) {
                 "The highlighted time", rgba(255, 255, 255, 130), TextAlign::Left, ctx.scale.px(6.0f), 0);
   }
   if (empty_ != Empty::No && ctx.res.uiFonts != nullptr) {
-    const std::string_view s = range_ ? (empty_ == Empty::Silent ? "Silence in the highlighted time." : "Nothing played yet in the highlighted time.")
-                                      : (empty_ == Empty::Silent ? "Silence at the start marker." : "Nothing played yet at the start marker.");
+    const std::string_view s = empty_ == Empty::GivenUp ? "The memory was full, and this was given up. Play it again."
+                               : range_ ? (empty_ == Empty::Silent ? "Silence in the highlighted time." : "Nothing played yet in the highlighted time.")
+                                        : (empty_ == Empty::Silent ? "Silence at the start marker." : "Nothing played yet at the start marker.");
     const FontId font = ctx.res.uiFonts->body;
     const Rect& f = pm.plot;
     const IRect at{static_cast<int32_t>(f.x0), static_cast<int32_t>(f.y0), static_cast<int32_t>(f.width()), static_cast<int32_t>(f.height())};

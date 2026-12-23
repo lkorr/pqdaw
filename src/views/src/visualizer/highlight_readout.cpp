@@ -377,26 +377,29 @@ void HighlightReadout::writeRemarks(const HighlightShares& s) {
     return;
   }
   if (s.missing > 0.995f) {
-    remarks_.emplace_back("Not played yet, so nothing is known about it. Play it once.");
+    remarks_.emplace_back(2.0f * s.gaveUp > s.missing ? "It was played, but the memory for these pictures was full. Play it again."
+                                                      : "Not played yet, so nothing is known about it. Play it once.");
     return;
   }
-  std::vector<std::string_view> absent, old;
+  std::vector<std::string_view> absent, gone, old;
   for (uint32_t i = 0; i < sources_.size(); ++i)
     for (const SourceShare& r : s.rows)
       if (r.source == i) {
-        if (r.missing - s.missing > kTold) absent.push_back(sources_[i].name);
+        if (r.missing - s.missing > kTold) (2.0f * r.gaveUp > r.missing ? gone : absent).push_back(sources_[i].name);
         if (r.outdated > kTold) old.push_back(sources_[i].name);
       }
   if (rows_.empty()) remarks_.emplace_back(stereoLive ? "Nothing sounds here now." : "Nothing sounds here.");
   if (s.missing > kTold) {
     char buf[80];
-    std::snprintf(buf, sizeof buf, "%.0f %% of this time has not been played yet.", static_cast<double>(100.0f * s.missing));
+    std::snprintf(buf, sizeof buf, 2.0f * s.gaveUp > s.missing ? "%.0f %% of this time is no longer in memory: play it again." : "%.0f %% of this time has not been played yet.",
+                  static_cast<double>(100.0f * s.missing));
     remarks_.emplace_back(buf);
   }
   if (!absent.empty()) remarks_.push_back("Not heard here yet, so not counted: " + list(absent));
+  if (!gone.empty()) remarks_.push_back("No longer in memory here, so not counted (play it again): " + list(gone));
   if (!old.empty()) remarks_.push_back("From before the last edit: " + list(old));
   if (cut_) remarks_.push_back("Only the first " + std::to_string(sources_.size()) + " tracks are counted.");
-  warned_ = s.missing > kTold || !absent.empty() || !old.empty() || cut_;
+  warned_ = s.missing > kTold || !absent.empty() || !gone.empty() || !old.empty() || cut_;
   if (const double db = 10.0 * std::log10(std::max(1e-14, s.power)); !rows_.empty() && db < static_cast<double>(kQuietDb)) {
     char buf[64];
     std::snprintf(buf, sizeof buf, "Very quiet: \xE2\x88\x92%.0f dB in all.", -db);

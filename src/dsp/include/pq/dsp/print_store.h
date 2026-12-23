@@ -22,6 +22,7 @@
 //             of revisions are never freed: 64 prints of an hour at 120 BPM are 256 MB of them.)
 //   revision  each column carries the revision of its track's edit it was printed at (≥ 1, rising; 0: never printed). It is
 //             outdated where that is below the track's current one. A coarse column carries its oldest part's.
+//             0 with a stamp: it was printed, and given up for the memory (View::gaveUp).
 //
 // Threads: ONE writer (the analysis worker: write / flush / clear), ONE reader (the UI: view()); neither ever waits.
 //   - The reader works on a View; what it can reach stays allocated until the View is gone (EpochReclaimer: the writer
@@ -171,6 +172,8 @@ public:
     }
     // The revision a grid column was printed at (0: never).
     uint32_t revision(uint32_t source, int64_t column) const noexcept;
+    // Whether it was printed and is not known any more: the memory was full (Config::maxBytes). Printed again, or never: false.
+    bool gaveUp(uint32_t source, int64_t column) const noexcept;
     // Whether every column of [from, to) was printed at `revision` or later.
     bool printed(uint32_t source, Ticks from, Ticks to, uint32_t revision) const noexcept;
     // Σ power × ticks of a source's cells in the regions (which must not overlap): what shares are made of. Whole stretches
@@ -270,7 +273,7 @@ private:
   template <class T>
   void drop(Chunk& c, std::atomic<T*>& part);  // the levels over it take over
   void freeCells(Chunk& c);   // it is silent now: the revisions stay
-  void forget(Chunk& c);      // as if never printed
+  void forget(Chunk& c);      // as if never printed, but for what View::gaveUp says
   template <class T>
   void retire(T* p, size_t bytes);
   void encode(const float* power, const float* side, const float* width, uint8_t* level, int8_t* pan, uint8_t* w) const noexcept;

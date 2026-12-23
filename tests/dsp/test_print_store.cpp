@@ -585,6 +585,43 @@ TEST_CASE("print store: what is being written is not given up for another source
   CHECK(other == 0);
 }
 
+TEST_CASE("print store: what was given up for the memory is told from what was never printed") {
+  PrintStore::Config cfg;
+  cfg.maxBytes = 3000000;
+  PrintStore s(cfg);
+  s.write(1, 10 * kCol, 50 * kCol, 1, flat(0.01f, 0.3f));  // a part of the first chunk
+  s.flush(1);
+  for (int64_t c = 0; c < 64; ++c) CHECK_FALSE(s.view().gaveUp(1, c));
+  // Enough of another source that all of it goes, its coarsest columns too. (A look now and then, as the window has them: what nobody
+  // sees goes first.)
+  for (int c = 0; c < 1200; ++c) {
+    s.write(2, c * 64 * kCol, (c + 1) * 64 * kCol, 1, flat(0.01f, 0.3f));
+    s.view().blocks(2, c * 64, (c + 1) * 64, 0, [](const PrintStore::Block&) {});
+  }
+  s.flush(2);
+  {
+    const auto v = s.view();
+    REQUIRE(v.revision(1, 20) == 0);
+    for (int64_t c = 0; c < 64; ++c) {
+      CAPTURE(c);
+      CHECK(v.gaveUp(1, c) == (c >= 10 && c < 50));
+    }
+    CHECK_FALSE(v.gaveUp(1, 64));     // a chunk that never was
+    CHECK_FALSE(v.gaveUp(1, -1));
+    CHECK_FALSE(v.gaveUp(7, 20));     // a source that never was
+    CHECK_FALSE(v.gaveUp(2, 1199 * 64));  // known
+    CHECK_FALSE(v.gaveUp(2, 1200 * 64));  // never printed
+  }
+  // Played again it is known again, silence too; and a number that is used again starts as if there had been nothing.
+  s.write(1, 20 * kCol, 30 * kCol, 2, kSilent);
+  s.flush(1);
+  CHECK_FALSE(s.view().gaveUp(1, 25));
+  CHECK(s.view().revision(1, 25) == 2);
+  CHECK(s.view().gaveUp(1, 15));
+  s.clear(1);
+  CHECK_FALSE(s.view().gaveUp(1, 15));
+}
+
 TEST_CASE("print store: a reader beside the writer sees only valid cells, and what is dropped stays readable") {
   // Once with room for everything (then a fine cell is exactly one of the levels written), once with a limit of about 20
   // chunks (fine columns come and go; a cell may be the mean of some, never more than the loudest).

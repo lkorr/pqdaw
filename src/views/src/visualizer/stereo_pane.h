@@ -86,7 +86,7 @@ public:
   StereoImagePlot plot() const noexcept;
 
   // What stands in the pane instead of a picture.
-  enum class Empty : uint8_t { No, NotPrinted, Silent };
+  enum class Empty : uint8_t { No, NotPrinted, GivenUp, Silent };  // (GivenUp: it was printed, PrintStore::View::gaveUp)
   Empty empty() const noexcept { return empty_; }
   // The source drawn at p (its number), the uppermost of several.
   std::optional<uint32_t> sourceAt(ui::Vec2 p) const noexcept;
