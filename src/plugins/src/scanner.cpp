@@ -600,6 +600,7 @@ ScanResult scan(const ScanConfig& cfg, const std::function<void(uint32_t, uint32
 
   res.entries.resize(files.size());
   std::vector<size_t> todo;
+  size_t asCached = 0;  // AQ.21: files whose entry is the cache's
   for (size_t i = 0; i < files.size(); ++i) {
     const fs::path p(widen(files[i]));
     uint64_t size = 0, mtime = 0;
@@ -609,6 +610,7 @@ ScanResult scan(const ScanConfig& cfg, const std::function<void(uint32_t, uint32
     const bool same = it != cached.end() && !retry && it->second.size == size && it->second.mtime == mtime;
     if (same && it->second.status == ScanStatus::Ok) {
       res.entries[i] = std::move(it->second);
+      ++asCached;
       continue;
     }
     // PB.1: anything not cached as ok has its header read first (cheap): a build we don't load never reaches a child,
@@ -617,10 +619,21 @@ ScanResult scan(const ScanConfig& cfg, const std::function<void(uint32_t, uint32
     e.path = files[i];
     e.size = size;
     e.mtime = mtime;
-    if (checkBinary(p, e)) continue;
-    if (same && !cfg.rescanFailed) e = std::move(it->second);
-    else todo.push_back(i);
+    if (checkBinary(p, e)) {
+      asCached += same && it->second.status == e.status && it->second.reason == e.reason ? 1u : 0u;
+      continue;
+    }
+    if (same && !cfg.rescanFailed) {
+      e = std::move(it->second);
+      ++asCached;
+    } else {
+      todo.push_back(i);
+    }
   }
+  // AQ.21: with every file as cached and no cached file gone the cache says it already: not written again (12 MB for some
+  // 140 plugins, at every start).
+  std::error_code cacheEc;
+  const bool cacheHolds = asCached == files.size() && cached.size() == files.size() && fs::exists(fs::path(widen(cacheFile)), cacheEc);
   res.stats.files = uint32_t(files.size());
   res.stats.childrenLaunched = uint32_t(todo.size());
   const uint32_t total = uint32_t(files.size());
@@ -673,7 +686,7 @@ ScanResult scan(const ScanConfig& cfg, const std::function<void(uint32_t, uint32
     if (e.status == ScanStatus::Skipped) ++res.stats.skipped;
     else if (e.status != ScanStatus::Ok) ++res.stats.failed;
   }
-  if (!cacheFile.empty())
+  if (!cacheFile.empty() && !cacheHolds)
     if (Status s = saveCache(cacheFile, res.entries); !s) res.cacheError = s.error().message;
   return res;
 }

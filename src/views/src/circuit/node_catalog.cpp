@@ -369,7 +369,7 @@ void addLibrary(NodeCatalog& c, const library::Index& index) {
 
 // PB.2: the scanned plugins, one entry per plugin (library::buildPluginList: the browser's rows, its default format),
 // instruments then effects, by vendor then name; the vendor is the row's secondary text and searchable.
-void addPlugins(NodeCatalog& c, std::vector<doc::PluginRef> refs) {
+void addPlugins(NodeCatalog& c, ViewContext::PluginRefs refs) {
   const library::PluginList list = library::buildPluginList(std::move(refs));
   for (const bool inst : {true, false})
     for (const library::PluginItem& it : list.items) {
@@ -405,7 +405,7 @@ void addPlugins(NodeCatalog& c, std::vector<doc::PluginRef> refs) {
 }
 
 std::shared_ptr<NodeCatalog> build(NodeCatalog::Scope scope, const doc::DeviceLibrary* lib, const library::Index* index,
-                                         std::vector<doc::PluginRef> plugins) {
+                                         ViewContext::PluginRefs plugins) {
   (void)lib;  // GU.11: nothing of the library is listed (the blocks are the atoms, the modules and the engines)
   auto c = std::make_shared<NodeCatalog>();
   c->scope = scope;
@@ -531,7 +531,7 @@ std::shared_ptr<const NodeCatalog> cachedCatalog(NodeCatalog::Scope scope, const
   const bool samePlugins = !project || c.pluginsGen == gen;  // (unique across contexts: ViewContext)
   if (c.catalog && c.lib == lib && sameIndex && samePlugins) return c.catalog;
   auto made = build(scope, project ? lib : nullptr, index.get(),
-                    project && ctx != nullptr ? ctx->pluginCatalog() : std::vector<doc::PluginRef>{});
+                    project && ctx != nullptr ? ctx->pluginCatalog() : nullptr);
   if (project) made->samples = std::shared_ptr<const NodeSamples>(index, reinterpret_cast<const NodeSamples*>(index.get()));
   c.catalog = std::move(made);
   c.lib = lib;

@@ -16,6 +16,8 @@
 // Not RT code; plain data, any thread.
 
 #include <cstdint>
+#include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -35,13 +37,15 @@ struct PluginItem {
 inline constexpr std::string_view kUnknownVendor = "Unknown vendor";
 
 struct PluginList {
-  std::vector<doc::PluginRef> refs;
+  std::shared_ptr<const std::vector<doc::PluginRef>> list;  // the scan's own (never copied: over 100,000 parameters)
+  std::span<const doc::PluginRef> refs;                     // *list
   std::vector<PluginItem> items;  // the header comment's order
   const doc::PluginRef& preferredRef(const PluginItem& it) const { return refs[static_cast<size_t>(it.preferred)]; }
   // The item holding the ref with this format and uid, or −1.
   int32_t itemOf(std::string_view format, std::string_view uid) const noexcept;
 };
 
+PluginList buildPluginList(std::shared_ptr<const std::vector<doc::PluginRef>> refs);
 PluginList buildPluginList(std::vector<doc::PluginRef> refs);
 
 // Items matching `query` (spaces ignored, case-folded; empty: none), best first.
