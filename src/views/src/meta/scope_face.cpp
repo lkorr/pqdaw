@@ -41,6 +41,7 @@
 #include "pq/dsp/scope.h"
 #include "pq/ui/lines.h"
 #include "pq/views/devices/analysis.h"
+#include "pq/views/meta/paint_probe.h"
 
 namespace pq::views {
 
@@ -227,24 +228,24 @@ public:
   bool wantsAnalysis() const noexcept override { return true; }
   VoiceTapReader* voices() const noexcept override { return feedOf_ ? &frames_ : nullptr; }
   bool animating() const noexcept override { return frames_.live_; }
+  void setShown(bool shown) override {  // AQ.9: off the screen: the feed goes at once (the next paint takes it again)
+    if (shown) return;
+    letGo();
+    frames_.live_ = false;
+  }
+  void setShownPart(const Rect& /*part*/) override { probe_.seen(clockNow()); }  // (it stands still, not hidden)
 
   bool pollVoices() override {
     bound_ = true;  // MetaFace::bind sets the target, then polls
     const bool bound = syncFeed();  // the feed before the options (VZ.9 H1: never a request to a freed feed)
     syncOptions();
     if (!bound) return true;  // no tap yet: one repaint (the host asks again at its next wake)
-    const double now = clockNow();
-    if (now - lastPaint_ > 0.5) {  // not painted lately: its host is hidden — after one unanswered repaint, let go
-      if (probe_ == 0.0) {
-        probe_ = now;
-        return true;
-      }
-      if (lastPaint_ < probe_ && now - probe_ > 0.05) {
-        letGo();
-        frames_.live_ = false;
-        probe_ = 0.0;
-        return false;
-      }
+    const PaintProbe::Seen seen = probe_.poll(clockNow());
+    if (seen == PaintProbe::Seen::Ask) return true;
+    if (seen == PaintProbe::Seen::Hidden) {
+      letGo();
+      frames_.live_ = false;
+      return false;
     }
     if (frozen_ || !acquired_) {
       frames_.live_ = false;
@@ -272,8 +273,7 @@ public:
     const ui::Theme& th = *env.theme;
     syncFeed();  // (before the options: see pollVoices)
     syncOptions();
-    lastPaint_ = clockNow();
-    probe_ = 0.0;
+    probe_.seen(clockNow());
     if (feed_ != nullptr) feed_->look();  // BR22.F: on screen
     if (feed_ != nullptr && !acquired_) {
       acquire();
@@ -1308,7 +1308,8 @@ private:
   std::function<devices::SpectrumFeed*()> feedOf_;
   uint64_t feedSerial_ = 0;
   std::function<void()> wakeHost_;
-  double lastPaint_ = 0.0, probe_ = 0.0, rate_ = 0.0;
+  PaintProbe probe_;
+  double rate_ = 0.0;
   bool bound_ = false;
 
   Options opts_;

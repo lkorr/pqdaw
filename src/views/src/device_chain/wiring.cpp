@@ -58,6 +58,7 @@ void FixedModulationSource::readModulation(std::span<const ModTarget> targets, s
 
 void FixedModulationSource::readModulationNow(std::span<const ModTarget> targets, std::span<ModSweep> out) noexcept {
   ++nowReads_;
+  nowAsked_ = targets.size();
   for (size_t i = 0; i < targets.size() && i < out.size(); ++i) {
     out[i] = ModSweep{};
     for (const Entry& e : entries_)

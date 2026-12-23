@@ -50,12 +50,14 @@ void ArrangementAutomation::paintLaneBackgrounds(PaintContext& ctx, const IRect&
 
 void ArrangementAutomation::paintLanes(PaintContext& ctx, const IRect& canvas) {
   if (ctx.frame != statsFrame_ || ctx.frame == 0) {
-    const uint64_t built = stats_.envTilesBuilt, failed = stats_.envTileFailures;  // totals survive
+    const Stats was = stats_;  // totals survive
     stats_ = {};
-    stats_.envTilesBuilt = built;
-    stats_.envTileFailures = failed;
+    stats_.envTilesBuilt = was.envTilesBuilt;
+    stats_.envTileFailures = was.envTileFailures;
+    stats_.strokeFits = was.strokeFits;
   }
   statsFrame_ = ctx.frame;
+  if (drag_.previewDue) updatePreview();
   const Theme* th = ctx.res.theme;
   if (!th) return;
   const IRect c = intersect(canvas, ctx.clip);
@@ -81,6 +83,7 @@ void ArrangementAutomation::paintLanes(PaintContext& ctx, const IRect& canvas) {
 
 void ArrangementAutomation::paintPinned(PaintContext& ctx, const IRect& canvas) {
   if (!mode_) return;
+  if (drag_.previewDue) updatePreview();
   const IRect c = intersect(canvas, ctx.clip);
   if (c.empty()) return;
   const arrangement::EditSurface& own = view_.surfaces().own();
@@ -94,6 +97,7 @@ void ArrangementAutomation::paintPinned(PaintContext& ctx, const IRect& canvas) 
 // TX.lane-edit: another surface's rows in automation mode (a lane window's envelope over its clips); TL.2: and its lanes
 // (a band lane's automation sub-lanes), always. The surface draws their backgrounds and separators.
 void ArrangementAutomation::paintSurface(PaintContext& ctx, arrangement::EditSurface& s, const IRect& clip) {
+  if (drag_.previewDue) updatePreview();
   if (ctx.res.theme == nullptr) return;
   painting_ = &s;
   if (mode_) {
@@ -137,8 +141,8 @@ void ArrangementAutomation::paintBand(PaintContext& ctx, const AutomationBand& b
   const bool overridden = ctx_.automationOverridden(b.param);
   const Rgba lineCol = overridden ? at.lineOverridden : at.line;
   const std::span<const doc::Breakpoint> pts = pointsOf(b);
-  const double fallback = currentParamValue(p, b.param, ctx_.deviceLibrary());
   if (pts.empty()) {
+    const double fallback = currentParamValue(p, b.param, ctx_.deviceLibrary());  // (AQ.21: a search through all devices)
     // Not automated: a dashed line at the parameter's value (Live). The dash phase is fixed to the device x, so a
     // partial repaint draws exactly the dashes a full one would.
     const float y = std::floor(yOf(fallback));
@@ -162,7 +166,7 @@ void ArrangementAutomation::paintBand(PaintContext& ctx, const AutomationBand& b
     double tileOffset = 0.0;
     const bool tiled = surf.tiles() && b.lane && pts.data() == b.lane->points.data() &&
                        paintEnvelopeTiles(ctx, b, pts, vis, dense, lineCol, lineW, tileOffset);
-    if (!tiled) paintEnvelopeDirect(ctx, b, pts, fallback, vis, dense, lineCol, lineW);
+    if (!tiled) paintEnvelopeDirect(ctx, b, pts, vis, dense, lineCol, lineW);
     const double k = pax.k;
     const auto xOf = [&](Ticks t) {
       return tiled ? static_cast<float>(tileOffset + static_cast<double>(t) * k) : pax.x(static_cast<double>(t));
@@ -224,7 +228,8 @@ void ArrangementAutomation::paintBand(PaintContext& ctx, const AutomationBand& b
 }
 
 void ArrangementAutomation::paintEnvelopeDirect(PaintContext& ctx, const AutomationBand& b, std::span<const doc::Breakpoint> pts,
-                                                double fallback, const IRect& vis, bool dense, Rgba lineCol, float lineW) {
+                                                const IRect& vis, bool dense, Rgba lineCol, float lineW) {
+  constexpr double fallback = 0.0;  // (read only without breakpoints)
   DrawList& dl = ctx.dl;
   const arrangement::TimeAxis pax = (painting_ != nullptr ? *painting_ : view_.surfaces().own()).axis(b.row);
   const ParamDisplay disp = paramDisplay(*view_.shown(), b.param);

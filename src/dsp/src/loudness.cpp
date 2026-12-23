@@ -124,8 +124,8 @@ float truePeakMax(const float* x, uint32_t n) noexcept {  // RT-safe
 
 void LoudnessHistogram::add(double meanSquare) noexcept {
   const double lufs = loudnessOf(meanSquare);
-  if (lufs <= kMinLufs) return;
-  const int i = std::min(kBins - 1, static_cast<int>((lufs - kMinLufs) / kBinLu));
+  if (!(lufs > kMinLufs) || !std::isfinite(meanSquare)) return;  // (AQ.13: an infinite block indexed far outside the bins)
+  const int i = static_cast<int>(std::min(kBins - 1.0, (lufs - kMinLufs) / kBinLu));
   bins_[static_cast<size_t>(i)].sum += meanSquare;
   ++bins_[static_cast<size_t>(i)].n;
   sum_ += meanSquare;

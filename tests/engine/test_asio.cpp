@@ -549,6 +549,37 @@ TEST_CASE("asio host: reset request → stop, release, reload, recreate, restart
   CHECK(f.refs == 0);
 }
 
+// AQ.21 (audit app-io-13): the driver offers a range, so the size of the last open still fits, and was used again.
+TEST_CASE("asio host (AQ.21): a buffer size chosen in the driver's panel is followed; pqdaw's own choice survives a reset") {
+  FakeDriver f;
+  f.minSize = 32;
+  f.maxSize = 2048;
+  f.prefSize = 256;
+  f.granularity = -1;
+  AsioDevice dev(fakeSource(f));
+  PassEngine eng;
+  StreamConfig cfg;
+  cfg.bufferFrames = 64;  // chosen in pqdaw's preferences
+  REQUIRE(dev.open(cfg, {&PassEngine::process, &eng}).ok());
+  REQUIRE(dev.start().ok());
+  REQUIRE(dev.streamInfo().bufferFrames == 64);
+  auto reset = [&] {
+    (void)f.cb->message(a::kMsgResetRequest, 0, nullptr, nullptr);
+    dev.handlePendingRequests();
+    return dev.streamInfo().bufferFrames;
+  };
+  CHECK(reset() == 64);  // for another reason: the driver prefers what it preferred
+  f.prefSize = 512;      // the panel
+  CHECK(reset() == 512);
+  CHECK(reset() == 512);
+  // A driver that names the size and leaves its preferred one alone.
+  CHECK(f.cb->message(a::kMsgBufferSizeChange, 128, nullptr, nullptr) == 1);
+  dev.handlePendingRequests();
+  CHECK(dev.streamInfo().bufferFrames == 128);
+  CHECK(reset() == 128);
+  dev.close();
+}
+
 TEST_CASE("asio host: resync, overload, latency change, sample-rate change, failed reopen") {
   FakeDriver f;
   AsioDevice dev(fakeSource(f));

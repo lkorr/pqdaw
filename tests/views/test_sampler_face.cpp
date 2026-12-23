@@ -1498,6 +1498,31 @@ TEST_CASE("sampler panel (AQ.6): a voice that moves repaints the well and the ex
   for (const Rect& r : bare) CHECK(r.y1 < 60.0f);
 }
 
+TEST_CASE("sampler face (AQ.13): shown whole (an opened Sampler's circuit) it draws nothing outside its frame; on a panel its sections do") {
+  Standalone s(1.0f, true, {});
+  auto face = s.face().target().engineFace(doc::dataBinding(s.ids.engine), "sampler", nullptr);
+  REQUIRE(face != nullptr);
+  // How far down it draws, in its own units.
+  auto lowest = [&](bool section) {
+    ui::DrawList dl;
+    dl.reset(1000, 1000);
+    ui::FacePainter p(dl, {{0.0f, 0.0f}, 1.0f});
+    FaceEnv env;
+    env.theme = s.d.resources().theme;
+    REQUIRE(env.theme != nullptr);
+    env.hovered = true;
+    env.section = section;
+    face->paintLive(p, env);
+    float y = 0.0f;
+    for (const auto& v : dl.vertices()) y = std::max(y, v.pos.y);
+    return y;
+  };
+  REQUIRE(s.d.enableGpu().ok());  // (the theme)
+  CHECK(lowest(false) > 40.0f);
+  CHECK(lowest(false) <= face->worldSize().y + 4.0f);
+  CHECK(lowest(true) > 300.0f);  // the editor under it
+}
+
 TEST_CASE("sampler panel (SM.17): no drop-down list is left — every choice is cells (2 – 3 values) or a radial menu; the "
           "closed face names its knobs") {
   Ui u;

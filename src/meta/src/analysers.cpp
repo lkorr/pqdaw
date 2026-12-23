@@ -32,7 +32,7 @@ Status body(Builder& bld) {
   return Ok{};
 }
 
-std::vector<ResourceRequest> resources(std::span<const double>) { return {ResourceRequest{ResourceKind::SignalTap, 0}}; }
+std::vector<ResourceRequest> resources(std::span<const double>, std::span<const uint8_t>) { return {ResourceRequest{ResourceKind::SignalTap, 0}}; }
 
 // The display state: a record of numbers (an empty one by default: every option at its default).
 DataPtr defaultData() { return std::make_shared<const DataValue>(DataValue::record({})); }

@@ -1,12 +1,13 @@
 // TMM.2: the wavetable_pos kernel (live frame-table slots) and the voice_tap sink — the kernel against TMM.1's readers
 // (bit for bit) and the double reference (≤ 1e-6), independence of the call partition, the swap crossfade (formula,
 // no click), slot generations, the taps' samples, RT safety, and a two-thread swap stress with poisoned retirements.
-// TMM.12-fix1: sine tables through the kernel (vs the rows' read, the JIT's sineOn, swaps between the two paths).
+// TMM.12-fix1: sine tables through the kernel (vs the rows' read, the JIT's sineMask, swaps between the two paths).
 
 #include <doctest/doctest.h>
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -61,10 +62,11 @@ struct Wp {
     si.voiceGroup = group;
     initState(Atom::WavetablePos, state.data(), si);
   }
-  void run(const FrameTableSlot& slot, const float* phase, const float* pos, uint32_t frames, float* out) {
+  void run(const FrameTableSlot& slot, const float* phase, const float* pos, uint32_t frames, float* out,
+           uint32_t voices = 0xFFu) {
     const float* in[2] = {phase, pos};
     float* o[1] = {out};
-    const KernelArgs a{in, o, state.data(), &slot, frames, 2, 1, mask};
+    const KernelArgs a{in, o, state.data(), &slot, frames, 2, 1, mask, voices};
     fn(a);
   }
   WavetablePosState& st() { return *reinterpret_cast<WavetablePosState*>(state.data()); }
@@ -178,6 +180,53 @@ TEST_CASE("wavetable_pos: any split of a block into calls gives the same bits, t
         same = same && bitsEqual(o1, o2);
       }
       CHECK(same);
+    }
+}
+
+// AQ.18: with few voices each occupied lane is read on its own; what it plays and keeps is the group's read bit for bit.
+TEST_CASE("wavetable_pos (AQ.18): an occupied lane gives the same bits however many voices its group has, through a swap") {
+  REQUIRE(kernelInfo(Atom::WavetablePos).readsLanes);
+  const TablePtr a = drawn(), b = sawSquare();
+  for (const uint32_t mask : {0u, 2u, 1u, 3u})
+    for (const uint32_t voices : {0x01u, 0x10u, 0x80u, 0x03u, 0x24u, 0x92u, 0xA3u, 0x1Fu, 0x00u}) {
+      CAPTURE(mask);
+      CAPTURE(voices);
+      pq::EpochReclaimer rec;
+      FrameTableSlot s1(a), s2(a);
+      Wp all(8, mask), few(8, mask);
+      Inputs in(8);
+      std::mt19937 rng(11);
+      constexpr uint32_t kFrames = 256;
+      std::vector<float> phase, pos, o1(kFrames * 8), o2(kFrames * 8);
+      bool same = true;
+      uint32_t oneByOne = 0;  // calls that left the free lanes at 0: the read lane by lane (the group's gives them values)
+      for (uint32_t blk = 0; blk < 10; ++blk) {
+        if (blk == 3 || blk == 6) {
+          s1.publish(blk == 3 ? b : a, rec);
+          s2.publish(blk == 3 ? b : a, rec);
+        }
+        in.repitch();
+        in.fill(phase, pos, kFrames, (mask & 2u) != 0);
+        all.run(s1, phase.data(), pos.data(), kFrames, o1.data());
+        for (uint32_t f = 0; f < kFrames;) {
+          const uint32_t n = std::min<uint32_t>(kFrames - f, 1 + rng() % 100);
+          few.run(s2, (mask & 1u) ? phase.data() : phase.data() + f * 8, (mask & 2u) ? pos.data() : pos.data() + f * 8, n,
+                  o2.data() + f * 8, voices);
+          bool free = true;
+          for (uint32_t i = f * 8; i < (f + n) * 8; ++i) {
+            if (((voices >> (i & 7u)) & 1u) != 0) same = same && std::memcmp(&o1[i], &o2[i], sizeof(float)) == 0;
+            else free = free && o2[i] == 0.0f;
+          }
+          oneByOne += free ? 1u : 0u;
+          f += n;
+        }
+        for (uint32_t l = 0; l < 8; ++l)
+          if (((voices >> l) & 1u) != 0)
+            same = same && all.st().prevPhase[l] == few.st().prevPhase[l] && all.st().prevDelta[l] == few.st().prevDelta[l];
+        same = same && all.st().generation == few.st().generation && all.st().fadeLeft == few.st().fadeLeft;
+      }
+      CHECK(same);
+      CHECK((oneByOne > 0) == (std::popcount(voices) <= 4));
     }
 }
 
@@ -428,7 +477,8 @@ TEST_CASE("wavetable_pos: on a sine table the kernel is the rows' read within �
     }
 }
 
-TEST_CASE("wavetable_pos: sineOn and the lanes' coefficients (the JIT's inline frames) only while the next frames may be inline") {
+TEST_CASE("wavetable_pos: sineMask and the lanes' coefficients (the JIT's inline frames) only while the next frames may be inline") {
+  constexpr uint32_t kInline = 0xFFFFFFFFu;  // all frames of a block but its first
   const TablePtr sine = makeTable({shiftedSine()}, 48000, 1);
   const TablePtr other = makeTable({ftfix::basic(BasicCycle::Sine)}, 48000, 1);
   const TablePtr morph = makeTable({ftfix::basic(BasicCycle::Sine), shiftedSine()}, 48000, 5);
@@ -439,38 +489,40 @@ TEST_CASE("wavetable_pos: sineOn and the lanes' coefficients (the JIT's inline f
   FrameTableSlot slot(sine);
   Wp k(8, 2);
   k.run(slot, phase.data(), pos.data(), 1, out.data());
-  REQUIRE(k.st().sineOn == 1u);
+  REQUIRE(k.st().sineMask == kInline);
   for (uint32_t l = 0; l < 8; ++l) {
     CHECK(k.st().sineDc[l] == sine->view().sine[0]);
     CHECK(k.st().sineAmp[l] == sine->view().sine[1]);
     CHECK(k.st().sineTh[l] == 2.0f * sine->view().sine[2]);  // PX.6: 2θ, the inline frames' half-turn offset
   }
-  // A tap reader: the kernel writes the tap, so every frame must call it.
+  // A tap reader: the kernel writes the tap, so some frames call it (AQ.2: every 8th; it was every one) — the others
+  // stay inline, with the same coefficients.
   slot.tap()->addReader();
   k.run(slot, phase.data(), pos.data(), 1, out.data());
-  CHECK(k.st().sineOn == 0u);
+  CHECK(k.st().sineMask == kSineTapped);
+  CHECK(k.st().sineTh[5] == 2.0f * sine->view().sine[2]);
   slot.tap()->removeReader();
   k.run(slot, phase.data(), pos.data(), 1, out.data());
-  CHECK(k.st().sineOn == 1u);
+  CHECK(k.st().sineMask == kInline);
   // A swap: off while the crossfade runs (the kernel mixes two tables), on again after its kF frames.
   slot.publish(other, rec);
   k.run(slot, phase.data(), pos.data(), 16, out.data());
   CHECK(k.st().fadeLeft == kF - 16);
-  CHECK(k.st().sineOn == 0u);
+  CHECK(k.st().sineMask == 0u);
   for (uint32_t left = kF - 17; left > 0;) {
     const uint32_t m = std::min<uint32_t>(left, 64);
     k.run(slot, phase.data(), pos.data(), m, out.data());
     left -= m;
   }
-  CHECK(k.st().sineOn == 0u);
+  CHECK(k.st().sineMask == 0u);
   k.run(slot, phase.data(), pos.data(), 1, out.data());
   CHECK(k.st().fadeLeft == 0u);
-  CHECK(k.st().sineOn == 1u);
+  CHECK(k.st().sineMask == kInline);
   CHECK(k.st().sineTh[3] == other->view().sine[2]);
   // Not a sine table: off.
   slot.publish(sawSquare(), rec);
   for (uint32_t f = 0; f < kF + 6; ++f) k.run(slot, phase.data(), pos.data(), 1, out.data());
-  CHECK(k.st().sineOn == 0u);
+  CHECK(k.st().sineMask == 0u);
   // Many sine frames: on with every lane on a frame (each its frame's coefficients), off between frames and with a
   // per-sample position.
   FrameTableSlot ms(morph);
@@ -478,21 +530,21 @@ TEST_CASE("wavetable_pos: sineOn and the lanes' coefficients (the JIT's inline f
   const float onFrames[8] = {0.0f, 0.25f, 0.5f, 0.75f, 1.0f, 0.0f, 0.5f, 1.0f};
   std::copy_n(onFrames, 8, pos.begin());
   spl.run(ms, phase.data(), pos.data(), 3, out.data());
-  REQUIRE(spl.st().sineOn == 1u);
+  REQUIRE(spl.st().sineMask == kInline);
   for (uint32_t l = 0; l < 8; ++l)
     CHECK(spl.st().sineAmp[l] == morph->view().sine[4 * static_cast<uint32_t>(onFrames[l] * 4) + 1]);
   pos[2] = 0.6f;
   spl.run(ms, phase.data(), pos.data(), 3, out.data());
-  CHECK(spl.st().sineOn == 0u);
+  CHECK(spl.st().sineMask == 0u);
   per.run(ms, phase.data(), pos.data(), 3, out.data());
-  CHECK(per.st().sineOn == 0u);
+  CHECK(per.st().sineMask == 0u);
   // One frame: any position, per sample too.
   Wp perOne(1, 0);
   perOne.run(slot, phase.data(), pos.data(), 3, out.data());  // the slot holds the saw → square table now
-  CHECK(perOne.st().sineOn == 0u);
+  CHECK(perOne.st().sineMask == 0u);
   FrameTableSlot one(sine);
   perOne.run(one, phase.data(), pos.data(), 3, out.data());
-  CHECK(perOne.st().sineOn == 1u);
+  CHECK(perOne.st().sineMask == kInline);
 }
 
 TEST_CASE("wavetable_pos: a one-frame sine table swapped to many frames (preview builds, keyframe edits) and back does not click") {

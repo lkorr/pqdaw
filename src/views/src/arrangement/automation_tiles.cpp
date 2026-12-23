@@ -128,7 +128,6 @@ bool ArrangementAutomation::paintEnvelopeTiles(PaintContext& ctx, const Automati
   const int64_t c0 = floorDiv(static_cast<int64_t>(vis.x) - off, kEnvTileWidth);
   const int64_t c1 = floorDiv(static_cast<int64_t>(vis.right()) - 1 - off, kEnvTileWidth);
   const float inv = tiles->uvScale();
-  const double fallback = currentParamValue(*view_.shown(), b.param, ctx_.deviceLibrary());
   for (int64_t chunk = c0; chunk <= c1; ++chunk) {
     const EnvTileKey key = envTileKey(b, chunk, dense, lineW);
     const auto x0 = static_cast<int32_t>(chunk * kEnvTileWidth + off);
@@ -147,20 +146,20 @@ bool ArrangementAutomation::paintEnvelopeTiles(PaintContext& ctx, const Automati
         continue;
       }
       if (e.state == EnvTile::State::Failed) {  // no room in the atlas for this key: direct, without asking again
-        paintEnvelopeDirect(ctx, b, pts, fallback, intersect(vis, {x0, b.rect.y, kEnvTileWidth, b.rect.h}), dense, lineCol, lineW);
+        paintEnvelopeDirect(ctx, b, pts, intersect(vis, {x0, b.rect.y, kEnvTileWidth, b.rect.h}), dense, lineCol, lineW);
         continue;
       }
     }
     // Not built yet: this chunk directly; onFrame builds the tile and repaints the chunk from it.
     ++stats_.envTilesMissing;
     envTilesWanted_ = true;
-    paintEnvelopeDirect(ctx, b, pts, fallback, intersect(vis, {x0, b.rect.y, kEnvTileWidth, b.rect.h}), dense, lineCol, lineW);
+    paintEnvelopeDirect(ctx, b, pts, intersect(vis, {x0, b.rect.y, kEnvTileWidth, b.rect.h}), dense, lineCol, lineW);
   }
   return true;
 }
 
-bool ArrangementAutomation::rasteriseEnvTile(TileAtlas& tiles, const AutomationBand& b, std::span<const doc::Breakpoint> pts,
-                                             const EnvTileKey& key, EnvTile& e) {
+bool ArrangementAutomation::rasteriseEnvTile(TileAtlas& tiles, std::span<const doc::Breakpoint> pts, const EnvTileKey& key,
+                                             EnvTile& e) {
   e.key = key;
   e.state = EnvTile::State::Failed;
   if (!tiles.allocate(static_cast<uint32_t>(kEnvTileWidth), static_cast<uint32_t>(key.h), e.tile)) {
@@ -173,7 +172,7 @@ bool ArrangementAutomation::rasteriseEnvTile(TileAtlas& tiles, const AutomationB
   const int32_t W = kEnvTileWidth, H = key.h;
   const double k = key.k;
   const auto G0 = static_cast<double>(key.chunk * kEnvTileWidth);
-  const double fallback = currentParamValue(*view_.shown(), b.param, ctx_.deviceLibrary());
+  constexpr double fallback = 0.0;  // (read only without breakpoints: envTileEligible)
   const auto yOf = [&](double v) {
     return static_cast<float>(static_cast<double>(key.bottom) - displayNorm(key.disp, v) * static_cast<double>(key.bottom - key.top));
   };
@@ -319,7 +318,7 @@ bool ArrangementAutomation::buildEnvelopeTiles(TileAtlas* tiles, const IRect& ca
         if (const doc::Track* owner = doc::findTrackPtr(*view_.shown(), b.owner))
           for (const doc::LanePtr& lp : owner->lanes)
             if (lp.get() == b.lane) e.hold = lp;
-        (void)rasteriseEnvTile(*tiles, b, pts, key, e);
+        (void)rasteriseEnvTile(*tiles, pts, key, e);
         texels += static_cast<size_t>(kEnvTileWidth) * static_cast<size_t>(key.h);
         builtAny = true;
         // The chunk was drawn directly (or not at all): repaint it from the tile.

@@ -279,7 +279,7 @@ TEST_CASE("VP.7 app: Preferences → Plugins over a real scan: pq_test_crash fai
   REQUIRE(finished.load() == 1);
 
   App a;
-  a.catalog = scan.catalog();
+  a.catalog = *scan.catalog();
   a.ctx->setPluginScanPort(&scan);
   a.ctx->pluginCatalogChanged();
   a.d.step();

@@ -241,12 +241,13 @@ public:
       ellipsePoints(pts_, kCentre, kRx, kRy, true);
       p.polyline(pts_, env.selected ? 1.75f : 1.25f, env.selected ? th.circuit.selected : th.circuit.hover);
     }
-    if (!env.ghost && p.meetsClip(kEditor)) paintEditor(p, th, now);  // SM.11
-    if (!env.ghost && p.meetsClip(kRoot)) paintRoot(p, th);
-    if (!env.ghost && p.meetsClip(kSlicing)) paintSlicing(p, th);
-    if (!env.ghost && p.meetsClip(kHarm)) paintHarm(p, th);  // SM.13
-    if (!env.ghost && p.meetsClip(kLens)) paintLens(p, th);  // GV.1
-    if (!env.ghost && p.meetsClip(kStream)) paintStream(p, th);
+    if (env.ghost || !env.section) return;  // AQ.13: (the bare face, an opened Sampler's engine: they lay over the blocks below it)
+    if (p.meetsClip(kEditor)) paintEditor(p, th, now);  // SM.11
+    if (p.meetsClip(kRoot)) paintRoot(p, th);
+    if (p.meetsClip(kSlicing)) paintSlicing(p, th);
+    if (p.meetsClip(kHarm)) paintHarm(p, th);  // SM.13
+    if (p.meetsClip(kLens)) paintLens(p, th);  // GV.1
+    if (p.meetsClip(kStream)) paintStream(p, th);
   }
 
   // The closed face's live part: the well's region, grains and playheads.

@@ -4,7 +4,13 @@
 //   - param rate (cutoff / q / gain Spl, or a Blk call whose inputs are constant and were constant the frame before):
 //     designed when the lane's inputs differ bitwise from the ones its coefficients are the exact design of; nothing
 //     per block at rest. Lanes whose inputs agree share one design (copied lane to lane).
-//   - audio rate (a Blk input: modulation, or the compiler's 20 ms param ramp while a knob moves), EQ.1b: a lane whose
+//   - audio rate (a Blk input: modulation, or the compiler's 20 ms param ramp while a knob moves), AQ.5: a design per
+//     frame in float, eight at once (svf_moving.h: the lanes of a group, or eight frames of a 1-lane filter), when every
+//     lane has the same mode, stages and prewarp, the mode is no shelf and the cascade runs in float. Within -90 dB of a
+//     design in double per frame on ramps, LFOs and a new cutoff every frame (tests/dsp/test_svf_moving.cpp); the few
+//     points its floats do not reach are designed in double (`patchExact`). The design is not kept: a filter that comes
+//     to rest gets its exact one.
+//   - any other audio-rate call (shelves, a cascade in double, lanes of different modes), EQ.1b: a lane whose
 //     inputs move ON A LINE (each input's second difference ≤ kSegTol of its value: a param ramp, a linear sweep) runs
 //     a RAMP SEGMENT: designs at the inputs kSegLen / 2 and kSegLen frames ahead on that line, and the six kernel
 //     coefficients of every section follow the quadratic through (now, middle, end) by forward differences (two adds
@@ -49,6 +55,9 @@
 //
 // State: sized by the sections its consts give (StateInit::svfSections; atom_state.h SvfState), every word per lane.
 //
+// One frame a call (a filter in a feedback loop, AQ.5): generated code calls the per-frame pair (`prepare`, `frame`; atoms.h
+// "KernelFramePair") instead of `run`, which spends ~130 ns on the lanes' keys and history around a few ns of filter.
+//
 // Any split of a block into calls gives the same bits: designs and segments depend only on each frame's inputs and the
 // ones before it (kept in the state), states are kept exactly between calls, and the per-call guard below only
 // touches non-finite or runaway states.
@@ -65,6 +74,7 @@
 #include "kernels_common.h"
 #include "pq/core/tap_ring.h"
 #include "pq/dsp/svf_design.h"
+#include "svf_moving.h"
 
 namespace pq::dsp::detail {
 namespace {
@@ -143,7 +153,7 @@ void writeCoefs(SvfState& st, uint32_t s, uint32_t lane, const SvfKernelCoefs& c
 }
 
 // CP.1: a bandpass / allpass cascade repeats one section (svfDesign): only out[0] is designed, every section is it.
-inline bool uniformMode(SvfMode m) noexcept { return m == SvfMode::Bandpass || m == SvfMode::Notch || m == SvfMode::Allpass; }
+constexpr bool uniformMode(SvfMode m) noexcept { return m == SvfMode::Bandpass || m == SvfMode::Notch || m == SvfMode::Allpass; }
 inline const SvfSection& sectionAt(const SvfSection* secs, const LaneKey& k, uint32_t s) noexcept {
   return secs[uniformMode(k.mode) ? 0 : s];
 }
@@ -216,6 +226,21 @@ __declspec(noinline) void designExact(SvfState& st, uint32_t l, const LaneKey& k
   st.gain[l] = v.v[2];
   st.exact[l] = 1;
   st.rem[l] = 0;
+}
+
+// Lane l takes key k without a design (AQ.5, `moving` below): what designExact does for a new key, but for the
+// coefficients of the key's own sections.
+template <uint32_t L>
+void takeKey(SvfState& st, uint32_t l, const LaneKey& k) noexcept {
+  using Ly = Layout<L>;
+  for (uint32_t s = 0; s < st.sections[0]; ++s)
+    for (uint32_t f = kF1; f < kFieldEnd; ++f) *Ly::at(st, s, f, l) = 0.0f;
+  for (uint32_t s = k.count; s < st.sections[0]; ++s) {
+    writeCoefs<L>(st, s, l, SvfKernelCoefs{});
+    for (uint32_t f = kIc1; f <= kIc2Hi; ++f) *Ly::at(st, s, f, l) = 0.0f;
+  }
+  st.key[l] = k.key;
+  st.count[l] = k.count;
 }
 
 template <uint32_t L>
@@ -875,6 +900,650 @@ struct Svf {
     S::storeu32(st.primed, S::seti(1));
   }
 
+  // ---- AQ.5: inputs that move, designed in float eight at once (svf_moving.h) ------------------------------------------
+  // Puts the exact designs of section s at the points of `mask` (inputs fc, q, g) into c: the sections beyond the float
+  // designs' range (kMaxA2, kMaxGain). A bell at exactly 0 dB is designed as the identity without poles, which would hold
+  // the state for that one frame of a moving gain (a step in the sound): it takes the poles of the next float's gain.
+  static __declspec(noinline) void patchExact(svfmoving::Coefs8& c, uint32_t mask, uint32_t s, const LaneKey& k, __m256 fc,
+                                              __m256 q, __m256 g, double sampleRate) noexcept {
+    alignas(32) float in[3][8], v[6][8];
+    _mm256_store_ps(in[0], fc);
+    _mm256_store_ps(in[1], q);
+    _mm256_store_ps(in[2], g);
+    __m256* const field[6] = {&c.d1, &c.b1, &c.b2, &c.m0, &c.h1, &c.h2};
+    for (uint32_t f = 0; f < 6; ++f) _mm256_store_ps(v[f], *field[f]);
+    for (; mask != 0; mask &= mask - 1) {
+      const uint32_t i = static_cast<uint32_t>(std::countr_zero(mask));
+      SvfSection secs[kSvfMaxStages];
+      const float gain = in[2][i] == 1.0f || in[2][i] != in[2][i] ? 1.0000001f : in[2][i];
+      svfDesign(svfParamsFromInputs(in[0][i], in[1][i], gain, static_cast<float>(k.mode), static_cast<float>(k.stages),
+                                    k.prewarp == SvfPrewarp::Bilinear ? 1.0f : 0.0f, sampleRate),
+                secs);
+      const SvfKernelCoefs e = svfKernelCoefs(secs[s]);
+      const float w[6] = {e.d1, e.b1, e.b2, e.m0, e.h1, e.h2};
+      for (uint32_t f = 0; f < 6; ++f) v[f][i] = w[f];
+    }
+    for (uint32_t f = 0; f < 6; ++f) *field[f] = _mm256_load_ps(v[f]);
+  }
+
+  // Audio rate, every lane of key k, the cascade in float, any mode but the shelves. A design is a function of its frame's
+  // inputs alone, so the call's split does not matter and nothing of it is kept: a call at rest designs exactly (`exact`).
+  // 8 lanes: each frame's lanes at once. 1 lane: the next eight frames at once, then two sections per pass over them; so do
+  // the voices of a group with few (AQ.27, movingVoices).
+  struct MovingCall {
+    SvfState* st;
+    const float* in[4];  // x, cutoff, q, gain
+    uint32_t by[4];      // floats per frame of each (0: Spl)
+    float* out;
+  };
+  static MovingCall movingCall(const KernelArgs& a, uint32_t lanes, uint32_t splMask) noexcept {
+    MovingCall c;
+    c.st = static_cast<SvfState*>(a.state);
+    for (uint32_t i = 0; i < 4; ++i) c.in[i] = a.in[i], c.by[i] = splBit(splMask, i) ? 0u : lanes;
+    c.out = a.out[0];
+    return c;
+  }
+  static svfmoving::Rate rateOf(const SvfState& st, SvfPrewarp prewarp) noexcept {
+    return {_mm256_load_ps(st.wPerHz), _mm256_load_ps(st.maxHz), prewarp == SvfPrewarp::Bilinear};
+  }
+  // What the next call goes on from, whichever path it takes: the last two frames' inputs, no design, no segment. (Before
+  // the frames run: a twin's output may take a buffer that only the first call still reads.)
+  template <class S>
+  static void remember(const MovingCall& c, uint32_t frames, bool gainMode) noexcept {
+    SvfState& st = *c.st;
+    float* const designed[3] = {st.cutoff, st.q, st.gain};
+    for (uint32_t i = 0; i < 3; ++i) {
+      const auto at = [&](uint32_t t) {
+        return i == 2 && !gainMode ? S::set(1.0f) : S::load(c.in[1 + i] + static_cast<size_t>(t) * c.by[1 + i]);
+      };
+      const auto last = at(frames - 1);
+      S::store(st.prev2[i], frames >= 2 ? at(frames - 2) : S::load(st.prev[i]));
+      S::store(st.prev[i], last);
+      S::store(designed[i], last);
+    }
+    S::storeu32(st.exact, S::seti(0));
+    S::storeu32(st.rem, S::seti(0));
+    S::storeu32(st.primed, S::seti(1));
+  }
+  // What the frames of a call at a moving cutoff share: the sections' Qs (one takes the Q input, the others, of a low pass
+  // or a high pass, stand still) and the gain, set again per frame where they move.
+  template <SvfMode kMode>
+  struct MovingDesign {
+    static constexpr bool kBell = kMode == SvfMode::Bell;
+    static constexpr bool kRepeats = uniformMode(kMode) || kBell;  // one section's design is the cascade's
+    const LaneKey& k;
+    svfmoving::Rate rate;
+    double sampleRate;
+    uint32_t top;
+    float topScale;
+    svfmoving::Damp damps[kRepeats ? 1 : svfmoving::kMaxSections];  // (not top's)
+    // What a Q and a gain per point give.
+    struct Own {
+      __m256 q, g;
+      svfmoving::Gain gain;
+      svfmoving::Damp damp;  // section top's
+    };
+
+    MovingDesign(const SvfState& st, const LaneKey& key) noexcept : k(key), rate(rateOf(st, key.prewarp)), sampleRate(st.sampleRate[0]) {
+      namespace mv = svfmoving;
+      top = kRepeats ? 0u : mv::topSection(k.count);
+      topScale = kRepeats ? 1.0f : mv::topScale(k.count);
+      if constexpr (!kRepeats)
+        for (uint32_t s = 0; s < k.count; ++s)
+          if (s != top) damps[s] = mv::fixedDamp(k.count, s);
+    }
+    __forceinline Own own(__m256 q, __m256 g) const noexcept {
+      namespace mv = svfmoving;
+      const mv::Gain gain = mv::gainOf(g);
+      const __m256 v = mv::sane(q, 0.01f, mv::all(100.0f), 0.70710678f);
+      return {q, g, gain, mv::damp(kBell ? mv::mul(v, mv::root(gain.G)) : mv::mul(v, mv::all(topScale)))};
+    }
+    // A cutoff per lane, of which the points `on` count.
+    struct At {
+      __m256 fc;
+      svfmoving::Freq f;
+      uint32_t beyond;  // the points out of the float designs' reach (header of svf_moving.h): that section in double
+    };
+    __forceinline At at(const Own& o, __m256 fc, uint32_t on) const noexcept {
+      namespace mv = svfmoving;
+      At p{fc, mv::freq(fc, rate), 0};
+      __m256 far = mv::less(mv::all(mv::kMaxA2), mv::mul(o.damp.z2, p.f.t));
+      if constexpr (kBell) far = _mm256_or_ps(far, mv::less(mv::all(mv::kMaxGain), o.gain.G));
+      p.beyond = mv::bits(_mm256_andnot_ps(p.f.lin, far)) & on;
+      return p;
+    }
+    __forceinline svfmoving::Coefs8 section(const Own& o, const At& p, uint32_t s) const noexcept {
+      svfmoving::Coefs8 c = svfmoving::section<kMode>(p.f, kRepeats || s == top ? o.damp : damps[s], o.gain);
+      if (p.beyond != 0 && s == top) patchExact(c, p.beyond, s, k, p.fc, o.q, o.g, sampleRate);
+      return c;
+    }
+  };
+  // Frame t of 8-lane calls that share the design at the cutoffs fc.
+  template <SvfMode kMode, class... Call>
+  static __forceinline void frame8(const MovingDesign<kMode>& d, const typename MovingDesign<kMode>::Own& o, __m256 fc, uint32_t t,
+                                   uint32_t active, const Call&... call) noexcept {
+    using Ly = Layout<8>;
+    const typename MovingDesign<kMode>::At p = d.at(o, fc, active);
+    __m256 v[sizeof...(Call)] = {_mm256_loadu_ps(call.in[0] + static_cast<size_t>(t) * call.by[0])...};
+    svfmoving::Coefs8 c;
+    if constexpr (MovingDesign<kMode>::kRepeats) c = d.section(o, p, 0);
+    const auto one = [&](SvfState& st, uint32_t s, __m256& y) {
+      __m256 ic1 = S8::load(Ly::at(st, s, kIc1, 0)), ic2 = S8::load(Ly::at(st, s, kIc2, 0));
+      y = step<S8>(y, ic1, ic2, Coefs<S8>{c.d1, c.b1, c.b2, c.m0, c.h1, c.h2});
+      S8::store(Ly::at(st, s, kIc1, 0), ic1);
+      S8::store(Ly::at(st, s, kIc2, 0), ic2);
+    };
+    for (uint32_t s = 0; s < d.k.count; ++s) {
+      if constexpr (!MovingDesign<kMode>::kRepeats) c = d.section(o, p, s);
+      uint32_t i = 0;
+      (one(*call.st, s, v[i++]), ...);
+    }
+    uint32_t i = 0;
+    (_mm256_storeu_ps(call.out + static_cast<size_t>(t) * 8, v[i++]), ...);
+  }
+  // Whether two cutoffs are the same but for a rounding, lane for lane (`lanes`: those that count): within 4 ulps (0.0005
+  // cents). A stereo filter whose right cutoff is worked out from the left one ((f + 10) · 1 − 10) is never equal bit for bit.
+  static __forceinline bool sameCutoffs(__m256 a, __m256 b, uint32_t lanes = 0xFFu) noexcept {
+    const __m256i apart = _mm256_abs_epi32(_mm256_sub_epi32(_mm256_castps_si256(a), _mm256_castps_si256(b)));
+    const __m256i close = _mm256_cmpeq_epi32(_mm256_min_epu32(apart, _mm256_set1_epi32(4)), apart);
+    return (static_cast<uint32_t>(_mm256_movemask_ps(_mm256_castsi256_ps(close))) | ~lanes & 0xFFu) == 0xFFu;
+  }
+  // ---- AQ.27: a voice group with few voices -----------------------------------------------------------------------------
+  // A design costs the same for eight frames of one voice as for one frame of eight voices. With up to kFewVoices lanes
+  // occupied (KernelInfo::readsLanes) each voice's next eight frames are designed at once, then the recursion runs over them
+  // with the voices side by side, two sections a pass. Free lanes give 0 and their states hold (a note-on resets them).
+  static constexpr uint32_t kFewVoices = 4;
+  // Two voices or four (kFour) in a vector; with kTwin those of two filters on the same designs, b's behind a's.
+  template <bool kFour, bool kTwin>
+  struct Voices {
+    using S = std::conditional_t<kFour && kTwin, S8, S1>;  // (S1's operations are those of all four elements)
+    using F = typename S::F;
+    static constexpr uint32_t kEach = kFour ? 4 : 2;
+    uint32_t count = 0, lane[4] = {};
+    __m256i pick, ofA, ofB;  // the voices' lanes; where a lane of a, of b stands in the vector
+    __m256 on;               // the occupied lanes
+    explicit Voices(uint32_t active) noexcept {
+      alignas(32) int32_t p[8] = {}, q[8] = {}, m[8] = {};
+      for (uint32_t l = 0; l < 8; ++l) {
+        if ((active >> l & 1u) == 0) continue;
+        p[count] = static_cast<int32_t>(l), q[l] = static_cast<int32_t>(count), m[l] = -1;
+        lane[count++] = l;
+      }
+      pick = _mm256_load_si256(reinterpret_cast<const __m256i*>(p));
+      ofA = _mm256_load_si256(reinterpret_cast<const __m256i*>(q));
+      ofB = _mm256_add_epi32(ofA, _mm256_set1_epi32(static_cast<int>(kEach)));
+      on = _mm256_castsi256_ps(_mm256_load_si256(reinterpret_cast<const __m256i*>(m)));
+    }
+    __forceinline F load(const float* a, const float* b) const noexcept {  // eight lanes each
+      const auto of = [this](const float* v) { return _mm256_castps256_ps128(_mm256_permutevar8x32_ps(_mm256_loadu_ps(v), pick)); };
+      if constexpr (!kTwin) return of(a);
+      else if constexpr (kFour) return _mm256_insertf128_ps(_mm256_castps128_ps256(of(a)), of(b), 1);
+      else return _mm_movelh_ps(of(a), of(b));
+    }
+    __forceinline __m256 lanes(F v, __m256i of) const noexcept {
+      if constexpr (kFour && kTwin) return _mm256_permutevar8x32_ps(v, of);
+      else return _mm256_permutevar8x32_ps(_mm256_castps128_ps256(v), of);
+    }
+    __forceinline void out(float* a, float* b, F v) const noexcept {
+      _mm256_storeu_ps(a, _mm256_and_ps(lanes(v, ofA), on));
+      if constexpr (kTwin) _mm256_storeu_ps(b, _mm256_and_ps(lanes(v, ofB), on));
+    }
+    __forceinline void keep(float* a, float* b, F v) const noexcept {
+      _mm256_store_ps(a, _mm256_blendv_ps(_mm256_load_ps(a), lanes(v, ofA), on));
+      if constexpr (kTwin) _mm256_store_ps(b, _mm256_blendv_ps(_mm256_load_ps(b), lanes(v, ofB), on));
+    }
+    // A coefficient of the voices v, eight frames each → frame by frame; then frame i of it.
+    using Frames = float[8 * kEach];
+    static __forceinline void frames(const __m256 (&v)[4], Frames& c) noexcept {
+      const __m256 lo = _mm256_unpacklo_ps(v[0], v[1]), hi = _mm256_unpackhi_ps(v[0], v[1]);
+      if constexpr (kFour) {
+        const __m256 lo2 = _mm256_unpacklo_ps(v[2], v[3]), hi2 = _mm256_unpackhi_ps(v[2], v[3]);
+        const __m256 r[4] = {_mm256_shuffle_ps(lo, lo2, 0x44), _mm256_shuffle_ps(lo, lo2, 0xEE), _mm256_shuffle_ps(hi, hi2, 0x44),
+                             _mm256_shuffle_ps(hi, hi2, 0xEE)};
+        for (uint32_t i = 0; i < 4; ++i) {
+          _mm_store_ps(c + 4 * i, _mm256_castps256_ps128(r[i]));
+          _mm_store_ps(c + 16 + 4 * i, _mm256_extractf128_ps(r[i], 1));
+        }
+      } else {
+        _mm_store_ps(c, _mm256_castps256_ps128(lo));
+        _mm_store_ps(c + 4, _mm256_castps256_ps128(hi));
+        _mm_store_ps(c + 8, _mm256_extractf128_ps(lo, 1));
+        _mm_store_ps(c + 12, _mm256_extractf128_ps(hi, 1));
+      }
+    }
+    static __forceinline F frame(const Frames& c, uint32_t i) noexcept {
+      const float* const p = c + static_cast<size_t>(i) * kEach;
+      if constexpr (kFour && kTwin) return _mm256_broadcast_ps(reinterpret_cast<const __m128*>(p));
+      else if constexpr (kFour) return _mm_load_ps(p);
+      else if constexpr (kTwin) return _mm_castpd_ps(_mm_loaddup_pd(reinterpret_cast<const double*>(p)));
+      else return _mm_castsi128_ps(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(p)));
+    }
+  };
+  // Frames t … t + m − 1 (m ≤ 8; past them, copies of the last) of lane l.
+  static __forceinline __m256 laneFrames(const float* p, uint32_t stride, uint32_t l, uint32_t t, uint32_t m) noexcept {
+    if (stride == 0) return _mm256_broadcast_ss(p + l);
+    p += static_cast<size_t>(t) * 8 + l;
+    const auto four = [p, m](uint32_t i) {
+      const auto at = [p, m](uint32_t j) { return _mm_load_ss(p + static_cast<size_t>(j < m ? j : m - 1) * 8); };
+      return _mm_movelh_ps(_mm_unpacklo_ps(at(i), at(i + 1)), _mm_unpacklo_ps(at(i + 2), at(i + 3)));
+    };
+    return _mm256_insertf128_ps(_mm256_castps128_ps256(four(0)), four(4), 1);
+  }
+  template <SvfMode kMode, bool kFour, bool kTwin>
+  static __declspec(noinline) void movingVoices(const MovingCall& a, const MovingCall& b, const LaneKey& k, uint32_t active,
+                                                uint32_t frames) noexcept {
+    using D = MovingDesign<kMode>;
+    using Vs = Voices<kFour, kTwin>;
+    using S = typename Vs::S;
+    using F = typename S::F;
+    using Ly = Layout<8>;
+    const D d(*a.st, k);
+    const Vs vs(active);
+    const uint32_t n = k.count, qs = a.by[2], gs = D::kBell ? a.by[3] : 0u;
+    const size_t xa = a.by[0], xb = b.by[0];
+    typename D::Own own[4];
+    typename D::At at[4];
+    alignas(32) typename Vs::Frames c[2][6];
+    const auto design = [&](uint32_t s, typename Vs::Frames (&to)[6]) {
+      __m256 v[6][4];
+      for (uint32_t i = 0; i < Vs::kEach; ++i) {
+        const svfmoving::Coefs8 e = i < vs.count ? d.section(own[i], at[i], s) : svfmoving::Coefs8{};  // (0: a voice that is not)
+        v[0][i] = e.d1, v[1][i] = e.b1, v[2][i] = e.b2, v[3][i] = e.m0, v[4][i] = e.h1, v[5][i] = e.h2;
+      }
+      for (uint32_t f = 0; f < 6; ++f) Vs::frames(v[f], to[f]);
+    };
+    const auto coefs = [](const typename Vs::Frames (&v)[6], uint32_t i) {
+      return Coefs<S>{Vs::frame(v[0], i), Vs::frame(v[1], i), Vs::frame(v[2], i), Vs::frame(v[3], i), Vs::frame(v[4], i), Vs::frame(v[5], i)};
+    };
+    const auto state = [&](uint32_t s, uint32_t f) { return vs.load(Ly::at(*a.st, s, f, 0), Ly::at(*b.st, s, f, 0)); };
+    const auto hold = [&](uint32_t s, uint32_t f, F v) { vs.keep(Ly::at(*a.st, s, f, 0), Ly::at(*b.st, s, f, 0), v); };
+    for (uint32_t t = 0; t < frames; t += 8) {
+      const uint32_t m = std::min(8u, frames - t);
+      for (uint32_t i = 0; i < vs.count; ++i) {
+        const uint32_t l = vs.lane[i];
+        if (t == 0 || (qs | gs) != 0)
+          own[i] = d.own(laneFrames(a.in[2], qs, l, t, m), D::kBell ? laneFrames(a.in[3], gs, l, t, m) : svfmoving::all(1.0f));
+        at[i] = d.at(own[i], laneFrames(a.in[1], a.by[1], l, t, m), (1u << m) - 1u);
+      }
+      F y[8];
+      for (uint32_t i = 0; i < m; ++i) y[i] = vs.load(a.in[0] + (t + i) * xa, b.in[0] + (t + i) * xb);
+      if constexpr (D::kRepeats) design(0, c[0]);
+      for (uint32_t s = 0; s < n; s += 2) {
+        if constexpr (!D::kRepeats) design(s, c[0]);
+        F a1 = state(s, kIc1), a2 = state(s, kIc2);
+        if (s + 1 < n) {
+          if constexpr (!D::kRepeats) design(s + 1, c[1]);
+          const auto& c1 = c[D::kRepeats ? 0 : 1];
+          F b1 = state(s + 1, kIc1), b2 = state(s + 1, kIc2);
+          for (uint32_t i = 0; i < m; ++i) y[i] = step<S>(step<S>(y[i], a1, a2, coefs(c[0], i)), b1, b2, coefs(c1, i));
+          hold(s + 1, kIc1, b1);
+          hold(s + 1, kIc2, b2);
+        } else {
+          for (uint32_t i = 0; i < m; ++i) y[i] = step<S>(y[i], a1, a2, coefs(c[0], i));
+        }
+        hold(s, kIc1, a1);
+        hold(s, kIc2, a2);
+      }
+      for (uint32_t i = 0; i < m; ++i) vs.out(a.out + static_cast<size_t>(t + i) * 8, b.out + static_cast<size_t>(t + i) * 8, y[i]);
+    }
+  }
+  // Whether movingVoices ran the group's call (with kTwin: both calls, on one design where all their cutoffs are the same).
+  template <SvfMode kMode, bool kTwin>
+  static __forceinline bool ranVoices(const MovingCall& a, const MovingCall& b, const LaneKey& k, uint32_t active, uint32_t frames) noexcept {
+    const auto voices = static_cast<uint32_t>(std::popcount(active));
+    if (voices == 0 || voices > kFewVoices || frames < 8) return false;
+    const auto run = [&](auto twin, const MovingCall& x, const MovingCall& y) {
+      if (voices <= 2) movingVoices<kMode, false, decltype(twin)::value>(x, y, k, active, frames);
+      else movingVoices<kMode, true, decltype(twin)::value>(x, y, k, active, frames);
+    };
+    if constexpr (kTwin) {
+      bool shared = true;
+      for (uint32_t t = 0; t < frames && shared; ++t)
+        shared = sameCutoffs(_mm256_loadu_ps(a.in[1] + static_cast<size_t>(t) * a.by[1]),
+                             _mm256_loadu_ps(b.in[1] + static_cast<size_t>(t) * b.by[1]), active);
+      if (shared) {
+        run(std::true_type{}, a, b);
+        return true;
+      }
+      run(std::false_type{}, a, a);
+      run(std::false_type{}, b, b);
+    } else {
+      run(std::false_type{}, a, a);
+    }
+    return true;
+  }
+
+  // kTwin (8 lanes): the frames of call b too, which has a's modes, Q and gain and does not read a's output. Where its
+  // cutoffs are a's (sameCutoffs) a frame's design serves both; another frame has two.
+  template <class S, SvfMode kMode, bool kTwin = false>
+  static __declspec(noinline) void moving(const MovingCall& a, [[maybe_unused]] const MovingCall& b, const LaneKey& k,
+                                          uint32_t active, uint32_t frames) noexcept {
+    namespace mv = svfmoving;
+    constexpr uint32_t L = S::kW;
+    static_assert(!kTwin || L == 8);
+    using Ly = Layout<L>;
+    using D = MovingDesign<kMode>;
+    constexpr bool kBell = D::kBell, kRepeats = D::kRepeats;
+    if constexpr (L == 8)
+      if (ranVoices<kMode, kTwin>(a, b, k, active, frames)) return;
+    SvfState& st = *a.st;
+    const uint32_t n = k.count;
+    const D d(st, k);
+    const uint32_t cs = a.by[1], qs = a.by[2], gs = kBell ? a.by[3] : 0u;
+    const bool dampMoves = (qs | gs) != 0;
+    const __m256 one = mv::all(1.0f);
+    // The points of frame t (8 lanes) or of the m frames from t on (1 lane; past them, copies of the last).
+    const auto points = [&](const float* p, uint32_t stride, uint32_t t, [[maybe_unused]] uint32_t m) -> __m256 {
+      if constexpr (L == 8) {
+        return _mm256_loadu_ps(p + static_cast<size_t>(t) * stride);
+      } else {
+        if (stride == 0) return _mm256_broadcast_ss(p);
+        if (m == 8) return _mm256_loadu_ps(p + t);
+        const __m256i in = _mm256_cmpgt_epi32(_mm256_set1_epi32(static_cast<int>(m)), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7));
+        return _mm256_blendv_ps(_mm256_broadcast_ss(p + t + m - 1), _mm256_maskload_ps(p + t, in), _mm256_castsi256_ps(in));
+      }
+    };
+    typename D::Own o = d.own(points(a.in[2], qs, 0, 1), kBell ? points(a.in[3], gs, 0, 1) : one);
+    constexpr uint32_t kStep = L == 8 ? 1 : 8;
+    for (uint32_t t = 0; t < frames; t += kStep) {
+      const uint32_t m = frames - t < kStep ? frames - t : kStep;
+      const __m256 fc = points(a.in[1], cs, t, m);
+      if (dampMoves) o = d.own(points(a.in[2], qs, t, m), kBell ? points(a.in[3], gs, t, m) : one);
+      if constexpr (kTwin) {
+        const __m256 fb = points(b.in[1], b.by[1], t, m);
+        if (sameCutoffs(fc, fb)) {
+          frame8<kMode>(d, o, fc, t, active, a, b);
+        } else {
+          for (const MovingCall* c : {&a, &b}) frame8<kMode>(d, o, c == &a ? fc : fb, t, active, *c);
+        }
+      } else if constexpr (L == 8) {
+        frame8<kMode>(d, o, fc, t, active, a);
+      } else {
+        const typename D::At p = d.at(o, fc, (1u << m) - 1u);
+        alignas(32) float y[8], c[2][6][8];
+        for (uint32_t i = 0; i < m; ++i) y[i] = a.in[0][(static_cast<size_t>(t) + i) * a.by[0]];
+        const auto put = [](float (&d)[6][8], const mv::Coefs8& e) {
+          _mm256_store_ps(d[0], e.d1);
+          _mm256_store_ps(d[1], e.b1);
+          _mm256_store_ps(d[2], e.b2);
+          _mm256_store_ps(d[3], e.m0);
+          _mm256_store_ps(d[4], e.h1);
+          _mm256_store_ps(d[5], e.h2);
+        };
+        const auto at = [](const float (&d)[6][8], uint32_t i) {
+          return Coefs<S>{S::load(d[0] + i), S::load(d[1] + i), S::load(d[2] + i), S::load(d[3] + i), S::load(d[4] + i), S::load(d[5] + i)};
+        };
+        if constexpr (kRepeats) put(c[0], d.section(o, p, 0));
+        for (uint32_t s = 0; s < n; s += 2) {
+          if constexpr (!kRepeats) put(c[0], d.section(o, p, s));
+          auto a1 = S::load(Ly::at(st, s, kIc1, 0)), a2 = S::load(Ly::at(st, s, kIc2, 0));
+          if (s + 1 < n) {
+            if constexpr (!kRepeats) put(c[1], d.section(o, p, s + 1));
+            const auto& c1 = c[kRepeats ? 0 : 1];
+            auto b1 = S::load(Ly::at(st, s + 1, kIc1, 0)), b2 = S::load(Ly::at(st, s + 1, kIc2, 0));
+            for (uint32_t i = 0; i < m; ++i) S::store(y + i, step<S>(step<S>(S::load(y + i), a1, a2, at(c[0], i)), b1, b2, at(c1, i)));
+            S::store(Ly::at(st, s + 1, kIc1, 0), b1);
+            S::store(Ly::at(st, s + 1, kIc2, 0), b2);
+          } else {
+            for (uint32_t i = 0; i < m; ++i) S::store(y + i, step<S>(S::load(y + i), a1, a2, at(c[0], i)));
+          }
+          S::store(Ly::at(st, s, kIc1, 0), a1);
+          S::store(Ly::at(st, s, kIc2, 0), a2);
+        }
+        for (uint32_t i = 0; i < m; ++i) a.out[t + i] = y[i];
+      }
+    }
+  }
+
+  // `moving` for a call of one frame (a feedback loop's): the same operations, without the loops around them, `guard` in it.
+  template <class S, SvfMode kMode>
+  static __declspec(noinline) void movingFrame(SvfState& st, const KernelArgs& a, const LaneKey& k, uint32_t active) noexcept {
+    constexpr uint32_t L = S::kW;
+    using F = typename S::F;
+    using D = MovingDesign<kMode>;
+    const auto point = [](const float* p) -> __m256 {
+      if constexpr (L == 8) return _mm256_loadu_ps(p);
+      else return _mm256_broadcast_ss(p);
+    };
+    const D d(st, k);
+    const typename D::Own o = d.own(point(a.in[2]), D::kBell ? point(a.in[3]) : svfmoving::all(1.0f));
+    const typename D::At p = d.at(o, point(a.in[1]), L == 8 ? active : 1u);
+    const auto design = [&](uint32_t s) {
+      const svfmoving::Coefs8 c = d.section(o, p, s);
+      if constexpr (L == 8) return Coefs<S>{c.d1, c.b1, c.b2, c.m0, c.h1, c.h2};
+      else return Coefs<S>{_mm256_castps256_ps128(c.d1), _mm256_castps256_ps128(c.b1), _mm256_castps256_ps128(c.b2),
+                           _mm256_castps256_ps128(c.m0), _mm256_castps256_ps128(c.h1), _mm256_castps256_ps128(c.h2)};
+    };
+    Coefs<S> c = design(0);
+    F v = S::load(a.in[0]);
+    for (uint32_t s = 0; s < k.count; ++s) {
+      if constexpr (!D::kRepeats)
+        if (s != 0) c = design(s);
+      v = sectionFrame<S>(st, s, v, c);
+    }
+    S::store(a.out[0], v);
+    remember<S>(movingCall(a, L, 0), 1, D::kBell);
+  }
+
+  // One frame of section s, states in memory and guarded.
+  template <class S>
+  static __forceinline typename S::F sectionFrame(SvfState& st, uint32_t s, typename S::F x, const Coefs<S>& c) noexcept {
+    using Ly = Layout<S::kW>;
+    const auto lim = S::set(1e30f);
+    auto ic1 = S::load(Ly::at(st, s, kIc1, 0)), ic2 = S::load(Ly::at(st, s, kIc2, 0));
+    const auto y = step<S>(x, ic1, ic2, c);
+    S::store(Ly::at(st, s, kIc1, 0), S::band(ic1, S::le(S::abs(ic1), lim)));
+    S::store(Ly::at(st, s, kIc2, 0), S::band(ic2, S::le(S::abs(ic2), lim)));
+    return y;
+  }
+
+  template <class S, SvfMode kMode>
+  static void runMoving(SvfState& st, const KernelArgs& a, const LaneKey& k, uint32_t active, uint32_t splMask) noexcept {
+    if (a.frames == 1) return movingFrame<S, kMode>(st, a, k, active);
+    const MovingCall c = movingCall(a, S::kW, splMask);
+    remember<S>(c, a.frames, k.gainMode);
+    moving<S, kMode>(c, c, k, active, a.frames);
+    guard<S>(st, k.count);
+  }
+
+  // Whether `moving` ran the call (it does unless the lanes' keys differ or the mode is a shelf).
+  template <class S, uint32_t SM>
+  static bool ranMoving(SvfState& st, const KernelArgs& a, const LaneKey* keys, uint32_t active) noexcept {
+    for (uint32_t l = 1; l < S::kW; ++l)
+      if (keys[l].key != keys[0].key) return false;
+    const LaneKey& k = keys[0];
+    if (k.mode == SvfMode::LowShelf || k.mode == SvfMode::HighShelf) return false;
+    constexpr uint32_t L = S::kW;
+    for (uint32_t l = 0; l < L; ++l)
+      if (st.key[l] != k.key) takeKey<L>(st, l, k);
+    switch (k.mode) {
+      case SvfMode::Lowpass: runMoving<S, SvfMode::Lowpass>(st, a, k, active, SM); return true;
+      case SvfMode::Highpass: runMoving<S, SvfMode::Highpass>(st, a, k, active, SM); return true;
+      case SvfMode::Bandpass: runMoving<S, SvfMode::Bandpass>(st, a, k, active, SM); return true;
+      case SvfMode::Notch: runMoving<S, SvfMode::Notch>(st, a, k, active, SM); return true;
+      case SvfMode::Bell: runMoving<S, SvfMode::Bell>(st, a, k, active, SM); return true;
+      case SvfMode::Allpass: runMoving<S, SvfMode::Allpass>(st, a, k, active, SM); return true;
+      case SvfMode::LowShelf:
+      case SvfMode::HighShelf: break;
+    }
+    return false;
+  }
+
+  // Two calls of a voice group in one slice, a before b: a stereo filter's channels. With the same modes, Q and gain and a
+  // moving cutoff that is the same for both, one design per lane and frame serves them. True: both ran, with their
+  // kernels' results (exactly, or b at a's cutoff where they differ by a rounding: sameCutoffs); false: nothing was done
+  // (other inputs, at rest, a lane that takes a new key, a shelf, a double cascade). b's output may be a buffer a reads.
+  static bool twin(const KernelArgs& a, const KernelArgs& b) noexcept {  // RT-safe
+    constexpr uint32_t kControl = 0x0Eu, kInputs = 0x7Eu;
+    const uint32_t spl = a.splMask & kInputs;
+    if (a.frames < 2 || a.frames != b.frames || spl != (b.splMask & kInputs) || (spl & kControl) == kControl) return false;
+    SvfState &sa = *static_cast<SvfState*>(a.state), &sb = *static_cast<SvfState*>(b.state);
+    if (sa.lanes[0] != 8 || sb.lanes[0] != 8 || sa.sections[0] != sb.sections[0] || sa.sampleRate[0] != sb.sampleRate[0]) return false;
+    if (((a.laneMask ^ b.laneMask) & 0xFFu) != 0) return false;
+    const auto word = [](const void* p) { return _mm256_loadu_si256(static_cast<const __m256i*>(p)); };
+    const auto none = [](__m256i x) { return _mm256_testz_si256(x, x) != 0; };
+    for (uint32_t i = 0; i < 7; ++i) {
+      if (b.in[i] == a.out[0]) return false;
+      if (i >= 2 && a.in[i] != b.in[i] && (!splBit(spl, i) || !none(_mm256_xor_si256(word(a.in[i]), word(b.in[i]))))) return false;
+    }
+    // Two cutoffs that differ in the first and in the last frame will hardly meet between them.
+    const auto apart = [&](size_t t) { return !sameCutoffs(_mm256_loadu_ps(a.in[1] + t * 8), _mm256_loadu_ps(b.in[1] + t * 8)); };
+    if (a.in[1] != b.in[1] && apart(0) && (splBit(spl, 1) || apart(a.frames - 1))) return false;
+    const uint32_t cap = sa.sections[0] < 1 ? 1u : sa.sections[0] > kSvfStateSections ? kSvfStateSections : sa.sections[0];
+    const LaneKey k = laneKey(a.in[4][0], a.in[5][0], a.in[6][0], cap);
+    if (k.mode == SvfMode::LowShelf || k.mode == SvfMode::HighShelf || (k.count >= kDoubleFrom && k.mode != SvfMode::Allpass)) return false;
+    __m256i other = _mm256_or_si256(word(sa.precision), word(sb.precision));
+    for (uint32_t i = 4; i < 7; ++i)
+      other = _mm256_or_si256(other, _mm256_xor_si256(word(a.in[i]), _mm256_castps_si256(_mm256_broadcast_ss(a.in[i]))));
+    const __m256i key = _mm256_set1_epi32(static_cast<int>(k.key));
+    other = _mm256_or_si256(other, _mm256_or_si256(_mm256_xor_si256(word(sa.key), key), _mm256_xor_si256(word(sb.key), key)));
+    if (!none(other)) return false;
+    const uint32_t gains = k.gainMode ? 0xFFu : 0u;
+    if (atRest<S8>(sa, a, gains, spl) || atRest<S8>(sb, b, gains, spl)) return false;
+    const MovingCall ca = movingCall(a, 8, a.splMask), cb = movingCall(b, 8, b.splMask);
+    remember<S8>(ca, a.frames, k.gainMode);
+    remember<S8>(cb, a.frames, k.gainMode);
+    const uint32_t active = a.laneMask & 0xFFu;
+    switch (k.mode) {
+      case SvfMode::Lowpass: moving<S8, SvfMode::Lowpass, true>(ca, cb, k, active, a.frames); break;
+      case SvfMode::Highpass: moving<S8, SvfMode::Highpass, true>(ca, cb, k, active, a.frames); break;
+      case SvfMode::Bandpass: moving<S8, SvfMode::Bandpass, true>(ca, cb, k, active, a.frames); break;
+      case SvfMode::Notch: moving<S8, SvfMode::Notch, true>(ca, cb, k, active, a.frames); break;
+      case SvfMode::Bell: moving<S8, SvfMode::Bell, true>(ca, cb, k, active, a.frames); break;
+      case SvfMode::Allpass: moving<S8, SvfMode::Allpass, true>(ca, cb, k, active, a.frames); break;
+      case SvfMode::LowShelf:
+      case SvfMode::HighShelf: break;
+    }
+    guard<S8>(sa, k.count);
+    guard<S8>(sb, k.count);
+    return true;
+  }
+
+  // Whether a call's cutoff, q and gain stand still: each what it was in the frame before (a lane that has not run yet:
+  // whatever it is) and the same over the call, no lane in a segment. `gains`: the lanes whose mode has a gain.
+  template <class S>
+  static bool atRest(const SvfState& st, const KernelArgs& a, uint32_t gains, uint32_t splMask) noexcept {
+    constexpr uint32_t L = S::kW;
+    if constexpr (L == 1) {
+      if (st.rem[0] != 0) return false;
+      if (st.primed[0] != 0 && !(same(a.in[1][0], st.prev[0][0]) && same(a.in[2][0], st.prev[1][0]) &&
+                                 same(gains != 0 ? a.in[3][0] : 1.0f, st.prev[2][0])))
+        return false;
+    } else {
+      const auto word = [](const void* p) { return _mm256_loadu_si256(static_cast<const __m256i*>(p)); };
+      const __m256i bit = _mm256_setr_epi32(1, 2, 4, 8, 16, 32, 64, 128);
+      const __m256i hasGain = _mm256_cmpeq_epi32(_mm256_and_si256(_mm256_set1_epi32(static_cast<int>(gains)), bit), bit);
+      const __m256i gain = _mm256_blendv_epi8(_mm256_castps_si256(_mm256_set1_ps(1.0f)), word(a.in[3]), hasGain);
+      __m256i moved = _mm256_or_si256(_mm256_or_si256(_mm256_xor_si256(word(a.in[1]), word(st.prev[0])), _mm256_xor_si256(word(a.in[2]), word(st.prev[1]))),
+                                      _mm256_xor_si256(gain, word(st.prev[2])));
+      moved = _mm256_andnot_si256(_mm256_cmpeq_epi32(word(st.primed), _mm256_setzero_si256()), moved);
+      moved = _mm256_or_si256(moved, word(st.rem));
+      if (_mm256_testz_si256(moved, moved) == 0) return false;
+    }
+    const auto constant = [&](const float* p) {
+      const __m256i first = L == 1 ? _mm256_castps_si256(_mm256_broadcast_ss(p)) : _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
+      const size_t n = static_cast<size_t>(a.frames) * L;
+      size_t i = 0;
+      while (i + 8 <= n) {
+        __m256i d = _mm256_setzero_si256();
+        for (const size_t end = std::min(i + 64, n); i + 8 <= end; i += 8)
+          d = _mm256_or_si256(d, _mm256_xor_si256(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + i)), first));
+        if (_mm256_testz_si256(d, d) == 0) return false;
+      }
+      for (; i < n; ++i)
+        if (!same(p[i], p[0])) return false;  // (1 lane)
+      return true;
+    };
+    return (splBit(splMask, 1) || constant(a.in[1])) && (splBit(splMask, 2) || constant(a.in[2])) &&
+           (gains == 0 || splBit(splMask, 3) || constant(a.in[3]));
+  }
+
+  // AQ.5, the per-frame pair (atoms.h "KernelFramePair") of a filter in a feedback loop, called for one frame at a time:
+  // `run` works out keys, precision and history lane by lane (~130 ns for 8 lanes) around a few ns of filter. `prepare`
+  // leaves in the state what a block's frames share (SvfState::call: every lane has one key and the cascade runs in
+  // float; else 0 and each frame is run's); `frame` then does what `run` would for a filter at rest on its exact design,
+  // or for one whose inputs move (`movingFrame`), and leaves any other frame (a design, a shelf that moves, a lane that
+  // was reset) to it.
+  template <class S>
+  static void prepare(const KernelArgs& a) noexcept {  // RT-safe
+    SvfState& st = *static_cast<SvfState*>(a.state);
+    const uint32_t cap = st.sections[0] < 1 ? 1u : st.sections[0] > kSvfStateSections ? kSvfStateSections : st.sections[0];
+    const LaneKey k = laneKey(a.in[4][0], a.in[5][0], a.in[6][0], cap);
+    bool one = k.count < kDoubleFrom || k.mode == SvfMode::Allpass;
+    for (uint32_t i = 4; i < 7; ++i)
+      for (uint32_t l = 1; l < S::kW; ++l) one = one && same(a.in[i][l], a.in[i][0]);
+    const uint32_t w = one ? k.key | k.count << 16 : 0u;
+    for (uint32_t& c : st.call) c = w;
+  }
+  template <class S, uint32_t SM>
+  static void frame(const KernelArgs& a) noexcept {  // RT-safe
+    constexpr uint32_t L = S::kW;
+    constexpr bool kAllSpl = splBit(SM, 1) && splBit(SM, 2) && splBit(SM, 3);
+    using F = typename S::F;
+    SvfState& st = *static_cast<SvfState*>(a.state);
+    const uint32_t w = st.call[0];
+    if (w == 0 || a.frames != 1) return run<S, SM>(a);
+    LaneKey k;
+    k.key = w & 0xFFFFu;
+    k.count = w >> 16;
+    k.mode = static_cast<SvfMode>((k.key >> 1) & 7u);
+    k.prewarp = static_cast<SvfPrewarp>((k.key >> 4) & 1u);
+    k.stages = k.key >> 8;
+    const bool shelf = k.mode == SvfMode::LowShelf || k.mode == SvfMode::HighShelf;
+    k.gainMode = shelf || k.mode == SvfMode::Bell;
+    const F v[3] = {S::load(a.in[1]), S::load(a.in[2]), k.gainMode ? S::load(a.in[3]) : S::set(1.0f)};
+    // Over the lanes: each on key k with float states; its inputs those of the last frame and no segment open; on the
+    // exact design of its inputs.
+    bool known, held, designed;
+    if constexpr (L == 1) {
+      const Inputs in{{_mm_cvtss_f32(v[0]), _mm_cvtss_f32(v[1]), _mm_cvtss_f32(v[2])}};
+      known = st.key[0] == k.key && st.precision[0] == 0;
+      held = st.rem[0] == 0 && same(in.v[0], st.prev[0][0]) && same(in.v[1], st.prev[1][0]) && same(in.v[2], st.prev[2][0]);
+      designed = st.rem[0] == 0 && st.exact[0] != 0 && sameInputs(st, 0, in);
+    } else {
+      const auto word = [](const auto* p) { return _mm256_load_si256(reinterpret_cast<const __m256i*>(p)); };
+      const auto differs = [&](uint32_t i, const float* p) { return _mm256_xor_si256(_mm256_castps_si256(v[i]), word(p)); };
+      const auto none = [](__m256i x) { return _mm256_testz_si256(x, x) != 0; };
+      const auto either = [](__m256i x, __m256i y) { return _mm256_or_si256(x, y); };
+      const __m256i rem = word(st.rem);
+      known = none(either(_mm256_xor_si256(word(st.key), _mm256_set1_epi32(static_cast<int>(k.key))), word(st.precision)));
+      held = none(either(either(rem, differs(0, st.prev[0])), either(differs(1, st.prev[1]), differs(2, st.prev[2]))));
+      designed = none(either(either(rem, _mm256_cmpeq_epi32(word(st.exact), _mm256_setzero_si256())),
+                             either(differs(0, st.cutoff), either(differs(1, st.q), differs(2, st.gain)))));
+    }
+    if (known && designed && (kAllSpl || held)) {
+      for (uint32_t i = 0; i < 3; ++i) {
+        S::store(st.prev2[i], S::load(st.prev[i]));
+        S::store(st.prev[i], v[i]);
+      }
+      const bool uniform = uniformMode(k.mode);
+      Coefs<S> c = loadCoefs<S, L>(st, 0);
+      F y = sectionFrame<S>(st, 0, S::load(a.in[0]), c);
+      for (uint32_t s = 1; s < k.count; ++s) {
+        if (!uniform) c = loadCoefs<S, L>(st, s);
+        y = sectionFrame<S>(st, s, y, c);
+      }
+      S::store(a.out[0], y);
+      return;
+    }
+    if constexpr (!kAllSpl) {
+      if (known && !held && !shelf) {
+        const uint32_t active = L == 1 ? 1u : a.laneMask & 0xFFu;
+        switch (k.mode) {
+          case SvfMode::Lowpass: return movingFrame<S, SvfMode::Lowpass>(st, a, k, active);
+          case SvfMode::Highpass: return movingFrame<S, SvfMode::Highpass>(st, a, k, active);
+          case SvfMode::Bandpass: return movingFrame<S, SvfMode::Bandpass>(st, a, k, active);
+          case SvfMode::Notch: return movingFrame<S, SvfMode::Notch>(st, a, k, active);
+          case SvfMode::Bell: return movingFrame<S, SvfMode::Bell>(st, a, k, active);
+          case SvfMode::Allpass: return movingFrame<S, SvfMode::Allpass>(st, a, k, active);
+          case SvfMode::LowShelf:
+          case SvfMode::HighShelf: break;
+        }
+      }
+    }
+    run<S, SM>(a);
+  }
+
   template <class S, uint32_t SM>
   static void run(const KernelArgs& a) noexcept {  // RT-safe
     constexpr uint32_t L = S::kW;
@@ -932,25 +1601,9 @@ struct Svf {
     // (exactly what the frame loop would do, without it).
     bool param = kAllSpl;
     if constexpr (!kAllSpl) {
-      param = true;
-      for (uint32_t l = 0; l < L && param; ++l) {
-        const Inputs v0 = inputsAt<kCSpl, kQSpl, kGSpl>(a, keys[l], 0, l);
-        param = st.rem[l] == 0 && (st.primed[l] == 0 || (same(v0.v[0], st.prev[0][l]) && same(v0.v[1], st.prev[1][l]) &&
-                                                         same(v0.v[2], st.prev[2][l])));
-      }
-      auto constant = [&](const float* p) {
-        for (uint32_t t = 1; t < a.frames; ++t)
-          for (uint32_t l = 0; l < L; ++l)
-            if (!same(p[static_cast<size_t>(t) * L + l], p[l])) return false;
-        return true;
-      };
-      if (param && !kCSpl) param = constant(a.in[1]);
-      if (param && !kQSpl) param = constant(a.in[2]);
-      if (param && !kGSpl) {
-        bool anyGain = false;
-        for (uint32_t l = 0; l < L; ++l) anyGain = anyGain || keys[l].gainMode;
-        if (anyGain) param = constant(a.in[3]);
-      }
+      uint32_t gains = 0;
+      for (uint32_t l = 0; l < L; ++l) gains |= keys[l].gainMode ? 1u << l : 0u;
+      param = atRest<S>(st, a, gains, SM);
     }
     if (param) {
       for (uint32_t l = 0; l < L; ++l)
@@ -964,6 +1617,7 @@ struct Svf {
         }
       }
     } else if constexpr (!kAllSpl) {
+      if (!dbl && ranMoving<S, SM>(st, a, keys, active)) return;
       using Ly = Layout<L>;
       using F = typename S::F;
       CallKeys ck;
@@ -1273,6 +1927,24 @@ KernelFn findSvfKernel(Atom a, uint32_t lanes, uint32_t specMask) noexcept {
   return a == Atom::Svf ? pick<Svf>(lanes, specMask) : nullptr;
 }
 
+namespace {
+struct SvfFrame {
+  static constexpr uint32_t kSpec = Svf::kSpec;
+  template <class S, uint32_t SM>
+  static void run(const KernelArgs& a) noexcept {
+    Svf::frame<S, SM>(a);
+  }
+};
+}  // namespace
+
+KernelFramePair findSvfFramePair(Atom a, uint32_t lanes, uint32_t specMask) noexcept {  // AQ.5
+  if (a != Atom::Svf) return {};
+  const KernelFn step = pick<SvfFrame>(lanes, specMask);
+  return step == nullptr ? KernelFramePair{} : KernelFramePair{lanes == 1 ? &Svf::prepare<S1> : &Svf::prepare<S8>, step};
+}
+
+bool svfTwin(const KernelArgs& a, const KernelArgs& b) noexcept { return Svf::twin(a, b); }  // RT-safe
+
 bool svfStateSmall(const void* state, float eps) noexcept {  // RT-safe
   auto& st = *static_cast<SvfState*>(const_cast<void*>(state));
   return st.lanes[0] == 8 ? stateSmall<8>(st, eps) : stateSmall<1>(st, eps);
@@ -1290,10 +1962,36 @@ namespace pq::dsp {
 namespace {
 
 // The kernel a call would run (findKernel's lookup, for the two atoms a chain holds).
-KernelFn chainKernel(bool sink, uint32_t splMask) noexcept {
+KernelFn chainKernel(bool sink, uint32_t splMask, uint32_t lanes = 1) noexcept {
   const Atom a = sink ? Atom::SignalTap : Atom::Svf;
   const uint32_t spec = splMask & kernelInfo(a).splSpecMask;
-  return sink ? detail::findSignalTapKernel(a, 1, spec) : detail::findSvfKernel(a, 1, spec);
+  return sink ? detail::findSignalTapKernel(a, lanes, spec) : detail::findSvfKernel(a, lanes, spec);
+}
+
+// AQ.5: a voice slice's calls (8 lanes): two svf calls next to each other, but for the taps between them, as one where
+// svfTwin takes them (a stereo filter whose cutoff moves); those taps then run after both, so the second call must not
+// write what a watched one reads. Every other call runs its kernel, in order.
+void voiceChain(const KernelArgs* const* calls, uint32_t n, uint32_t sinks) noexcept {
+  const auto sink = [&](uint32_t k) { return ((sinks >> k) & 1u) != 0; };
+  const auto run = [&](uint32_t k) { chainKernel(sink(k), calls[k]->splMask, 8)(*calls[k]); };
+  const auto reads = [&](uint32_t k, const float* p) {
+    const auto* tap = static_cast<const TapRing*>(calls[k]->resource);
+    if (tap == nullptr || !tap->wanted()) return false;
+    for (uint32_t i = 0; i < kSignalTapChannels; ++i)
+      if (calls[k]->in[i] == p) return true;
+    return false;
+  };
+  for (uint32_t k = 0; k < n; ++k) {
+    uint32_t next = k + 1;
+    while (next < n && sink(next)) ++next;
+    bool join = !sink(k) && next < n;
+    for (uint32_t s = k + 1; join && s < next; ++s) join = !reads(s, calls[next]->out[0]);
+    if (join && detail::svfTwin(*calls[k], *calls[next])) {
+      for (++k; k < next; ++k) run(k);
+    } else {
+      run(k);
+    }
+  }
 }
 
 // Chainable svf calls [0, n) in one frame loop (n ≥ 2): their prologues, the units, the loops, their guards.
@@ -1331,6 +2029,11 @@ void runChain(const KernelArgs* const* calls, uint32_t n) noexcept {
 void svfChain(const KernelArgs* const* calls, uint32_t n, uint32_t sinks) noexcept {  // RT-safe
   using namespace detail;
   if (n == 0 || n > kSvfChainMax) return;
+  for (uint32_t k = 0; k < n; ++k) {
+    if (((sinks >> k) & 1u) != 0) continue;
+    if (static_cast<const SvfState*>(calls[k]->state)->lanes[0] == 8) return voiceChain(calls, n, sinks);
+    break;
+  }
   const uint32_t frames = calls[0]->frames;
   // Runs of chainable svf calls go through one frame loop; a watched tap (one that would copy the block) and an svf
   // call that is not chainable (a ramp, more sections) run where they are, between runs; an unwatched tap does nothing

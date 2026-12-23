@@ -83,6 +83,7 @@
 #include <cstdint>
 
 #include "pq/dsp/frame_table.h"
+#include "pq/dsp/kernel.h"
 #include "pq/dsp/wave_warp.h"
 
 namespace pq::dsp {
@@ -162,6 +163,11 @@ double liveMirrorCrossing(const FrameTableView& t, float position, const LiveCon
 // step minus the ideal step (r1) and the band-limited ramp minus the ideal ramp (r2), per unit jump / unit slope
 // jump per sample. RT-safe.
 void liveResidual(int32_t k, double d, double* r1, double* r2) noexcept;
+
+// AQ.1: wavetable_live's lanes form (8 voices a step, one frame at a time; the 1-lane op on one lane) at any call
+// length. The kernel runs it for calls of fewer than 8 frames; longer ones run each occupied lane 8 frames a step, bit
+// for bit the same (the tests' reference for that).
+void wavetableLiveLanesForm(const KernelArgs& k, uint32_t lanes) noexcept;
 
 // Shape mode's curve at u (clamped) in double at a level pair (the reference). RT-safe.
 double shapeCurve(const FrameTableView& t, float position, const LiveLevels& lv, double u) noexcept;

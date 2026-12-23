@@ -57,9 +57,9 @@ Result<AlsImported> importAbletonSet(ViewContext& ctx, const std::string& path, 
     return doc::SampleProbe{f.frames, f.rate, f.channels};
   };
   // AL.3: plug-ins by class id among the scanned ones.
-  const std::vector<doc::PluginRef> catalog = ctx.pluginCatalog();
+  const auto catalog = ctx.pluginCatalog();
   opt.findPlugin = [&catalog](std::string_view format, std::string_view uid) -> std::optional<doc::PluginRef> {
-    for (const doc::PluginRef& r : catalog)
+    for (const doc::PluginRef& r : *catalog)
       if (r.format == format && r.uid == uid) return r;
     return std::nullopt;
   };

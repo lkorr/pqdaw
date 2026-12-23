@@ -61,15 +61,14 @@
 // the audio thread's write is one relaxed load. Shown: the worker runs at the display's rate (60 Hz) while the levels
 // move. Settled (every level below the display floor and nothing new to analyse) the UI stops asking for frames;
 // the worker then
-//   - for a feed whose source says when it plays (setSourceLive: the device preview) blocks too, and the display
-//     releases the feed; the source's start (DeviceChainView::wakeFaces: the panels' hosts wake) restarts it;
+//   - for a feed nobody watches (setWatch false) blocks too, and the display releases the feed;
 //   - for a WATCHED feed (setWatch: the project's taps, whose source is any audio the engine runs) keeps the reader
 //     and looks at the tap every 100 ms (an atomic load, and a scan of what arrived for a non-silent sample); new sound
 //     wakes the displays through the wake post (setWakePost: posts to the UI thread, which runs the wakers the
 //     displays registered). A unit the engine has put to sleep writes nothing.
 // AnalysisHub (below) makes the project's feeds: one per analysed device, watched, waking through the UI poster.
 //
-// Threads: acquire / release / snapshot / wakers on the UI thread; the worker its own; setSourceLive any.
+// Threads: acquire / release / snapshot / wakers on the UI thread; the worker its own.
 
 #include <algorithm>
 #include <array>
@@ -236,11 +235,12 @@ public:
   void acquire(uint32_t wants = kWantOutput);
   void release(uint32_t wants = kWantOutput);
   uint32_t consumers() const noexcept { return consumers_.load(std::memory_order_relaxed); }
-  // The source plays (true) or has stopped (false: decay to the floor, then block). Any thread.
-  void setSourceLive(bool live);
+  // A display of it has something to follow: somebody holds it and it has not settled (what a display's host asks to go on
+  // polling). AQ.9: until then a flag its source was to set, which none did: the EQ's and the Multiband's spectrum, the
+  // level and reduction meters stood still unless something else on screen kept their host polling.
   bool live() const noexcept {
     look();
-    return live_.load(std::memory_order_relaxed);
+    return consumers_.load(std::memory_order_relaxed) > 0 && !settled_.load(std::memory_order_relaxed);
   }
   // BR22.F: a display of this feed is on screen (pq/core/tap_activity.h). Every read below says so, and live(): hosts poll
   // and paint visible faces only. A face whose consumer outlives its place on screen says nothing: the engine may sleep.
@@ -383,7 +383,7 @@ private:
   std::atomic<uint32_t> consumers_{0}, wantIn_{0}, wantResp_{0}, wantScope_{0}, wantGram_{0}, wantLoud_{0}, wantStereo_{0}, noOutput_{0};
   std::atomic<uint32_t> wantBands_{0}, wantWave_{0};  // VZ.6
   std::atomic<uint32_t> wantWf_{0}, wantCloud_{0};  // VZ.7
-  std::atomic<bool> live_{false}, watch_{false};
+  std::atomic<bool> watch_{false};
   std::atomic<uint64_t> hops_{0}, wakeups_{0}, posts_{0};
   uint64_t serial_ = 0;
   std::function<void()> wakePost_;
@@ -402,7 +402,7 @@ private:
   uint32_t hopFirst_ = 0, hopCount_ = 0;
   uint64_t streamed_ = 0;
   void keepHop(uint32_t want);  // the worker, after an analysis (takes mutex_)
-  bool settled_ = true;
+  std::atomic<bool> settled_{true};  // (written under mutex_, the worker's wait looks at it there; live() reads it anywhere)
   // TX.scope: the history (scopeMutex_; allocated by the first scope consumer).
   mutable std::mutex scopeMutex_;
   std::array<std::vector<float>, kMaxScopeChannels> scope_;
@@ -517,6 +517,7 @@ public:
   void setPathSource(PathTapOf tapOf) { pathTapOf_ = std::move(tapOf); }
   SpectrumFeed* feed(doc::DeviceId device, std::string_view path);
   size_t feeds() const noexcept { return feeds_.size(); }
+  size_t pathFeeds() const noexcept { return pathFeeds_.size(); }  // (tests)
   double sampleRate() const noexcept { return rate_; }
   // Scenes and tests: `feed` (on `tap`) is the device's feed while the tap source gives `tap` for it.
   void adopt(doc::DeviceId device, std::shared_ptr<TapRing> tap, std::shared_ptr<SpectrumFeed> feed);
@@ -530,14 +531,27 @@ private:
     std::shared_ptr<TapRing> tap;
     std::shared_ptr<SpectrumFeed> feed;
   };
-  SpectrumFeed* feedOn(Entry* found, std::shared_ptr<TapRing> tap, Entry& slot);
+  // A feed whose tap went: freed once no display holds it, and not at once — the poll that asked for it a moment ago may
+  // still read it (a face's voice reader names the feed it was given).
+  struct Retired {
+    std::shared_ptr<SpectrumFeed> feed;
+    double at = 0.0;
+  };
+  static constexpr double kRetireSeconds = 1.0;
+  void retire(Entry& e);
+  void freeRetired();
+  // AQ.9: before a feed is made: those of taps that are gone (a deleted device's displays, a closed project's) and that no
+  // display holds are retired — a feed is a thread, its tap and up to 4 MB of history, and only asking for the same
+  // display again replaced it.
+  void sweep();
+  Entry make(std::shared_ptr<TapRing> tap);
   TapOf tapOf_;
   double rate_;
   Poster post_;
   std::map<uint32_t, Entry> feeds_;
   PathTapOf pathTapOf_;
   std::map<std::pair<uint32_t, std::string>, Entry, std::less<>> pathFeeds_;
-  std::vector<std::shared_ptr<SpectrumFeed>> retired_;
+  std::vector<Retired> retired_;
 };
 
 // TX.spectrum (scenes, tests; device_scenes.cpp): a device's analysis as a project device's tap carries it (input L/R,

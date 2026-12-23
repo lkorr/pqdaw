@@ -239,6 +239,8 @@ struct Setup {
   std::function<float(uint32_t slot, const ParamSlot& p, uint64_t t0, float base)> paramAt;
   // FD.1b: when set, the tempo of the block starting at t0 (else 120).
   std::function<double(uint64_t t0)> bpmAt;
+  // AQ.21: when set, the voices' gates (runInterp only), instead of voiceSignal's 450 of 700 frames, shifted per voice.
+  std::function<bool(uint32_t v, uint64_t t)> gateAt;
   // Per root input ordinal: bool kind, param rate.
   std::map<uint32_t, bool> inBool, inParam;
 
@@ -487,7 +489,8 @@ inline InterpRun runInterp(const Setup& st, uint32_t frames, uint32_t block, uin
             // not mask them out shows up as a mismatch.
             float x = voiceSignalIsBool(sig) ? pq::dsp::boolMask(true) : 900.0f + 37.0f * static_cast<float>(l);
             if (v < st.voices) {
-              const double d = voiceSignal(sig, v, t0 + f);
+              const bool own = st.gateAt && sig == static_cast<uint32_t>(eng::VoiceSignal::Gate);
+              const double d = own ? (st.gateAt(v, t0 + f) ? 1.0 : 0.0) : voiceSignal(sig, v, t0 + f);
               x = voiceSignalIsBool(sig) ? pq::dsp::boolMask(d != 0) : static_cast<float>(d);
             }
             vSig[g][sig][static_cast<size_t>(f) * 8 + l] = x;

@@ -3202,7 +3202,10 @@ void ProjectCanvas::finishDeviceMove(Vec2 pos) {
     }
     if (moved.capsule != kNone) {  // out of its group: where it was dropped
       const graph::Point2 at{moved.x + moved.w * 0.5f + w.x - start.x, moved.y + moved.h * 0.5f + w.y - start.y};
-      if (now != nullptr && now->id == band.track) (void)v.regroupAt(device, {}, at);
+      if (now != nullptr && now->id == band.track)
+        (void)v.regroupAt(device, {}, at);
+      else
+        (void)v.moveToTrack(device, band.track, at);  // AQ.13: onto another track (it did nothing)
       return;
     }
   }
@@ -3918,6 +3921,7 @@ void ProjectCanvas::onCaptureLost() {
   drag_ = Drag::None;
   dragNode_ = dragBand_ = kNone;
   CircuitCanvas::onCaptureLost();
+  updateColumn(true);  // AQ.21: the base cleared every node's shift, the pinned mixer column's too (it vanished)
 }
 
 void ProjectCanvas::onInteractionCancelled() {
@@ -3948,6 +3952,7 @@ void ProjectCanvas::onInteractionCancelled() {
   dragNode_ = dragBand_ = kNone;
   from_ = {};
   CircuitCanvas::onInteractionCancelled();
+  updateColumn(true);  // AQ.21: as onCaptureLost
 }
 
 // ---- TX.node-menu ----------------------------------------------------------------------------------------------------

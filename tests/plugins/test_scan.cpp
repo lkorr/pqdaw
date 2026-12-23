@@ -80,10 +80,14 @@ TEST_CASE("scanner: both formats scanned in child processes, then served from th
   CHECK(fv->plugins[0].sidechainIn == 2);
   CHECK(fv->plugins[0].category == PluginCategory::Effect);
 
-  // Unchanged files come from the cache: no child.
+  // Unchanged files come from the cache: no child, and (AQ.21) the cache is not written again.
+  const fs::file_time_type stamp = fs::file_time_type::clock::now() - std::chrono::hours(2);
+  fs::last_write_time(cfg.cacheFile, stamp);
+  const fs::file_time_type written = fs::last_write_time(cfg.cacheFile);
   const ScanResult again = scan(cfg);
   CHECK(again.stats.files == 4);
   CHECK(again.stats.childrenLaunched == 0);
+  CHECK(fs::last_write_time(cfg.cacheFile) == written);
   REQUIRE(entryEnding(again, "pq_test_synth.clap"));
   CHECK(entryEnding(again, "pq_test_synth.clap")->plugins[0].key() == sc->plugins[0].key());
   CHECK(entryEnding(again, "pq_test_synth.vst3")->plugins[0].params.size() == sv->plugins[0].params.size());
@@ -93,6 +97,7 @@ TEST_CASE("scanner: both formats scanned in child processes, then served from th
   const ScanResult changed = scan(cfg);
   CHECK(changed.stats.childrenLaunched == 1);
   CHECK(changed.stats.failed == 0);
+  CHECK(fs::last_write_time(cfg.cacheFile) != written);
 }
 
 TEST_CASE("scanner: a plugin that crashes while loading fails its file, not the scanner") {

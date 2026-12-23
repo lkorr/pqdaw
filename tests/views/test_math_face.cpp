@@ -1188,25 +1188,44 @@ TEST_CASE("MX.5 math face on the canvas (bug 2026-12-06_10-03-18): while the tra
     uint64_t at = 0;
     double clock = 1.0;
     std::vector<float> beat(2400), a(2400), b(2400), out(2400);
-    for (int step = 0; step < 20; ++step) {
-      for (uint32_t j = 0; j < 2400; ++j) {
-        const double t = static_cast<double>(at + j) / kSr;
-        a[j] = static_cast<float>(0.8 * std::sin(2.0 * std::numbers::pi * 110.0 * t));
-        b[j] = static_cast<float>(0.4 * std::sin(2.0 * std::numbers::pi * 27.5 * t));
-        beat[j] = static_cast<float>(t * 2.0);
-        out[j] = a[j] * b[j] + 1.0f;  // (kTwoOps)
+    const auto stream = [&](int steps) {
+      for (int step = 0; step < steps; ++step) {
+        for (uint32_t j = 0; j < 2400; ++j) {
+          const double t = static_cast<double>(at + j) / kSr;
+          a[j] = static_cast<float>(0.8 * std::sin(2.0 * std::numbers::pi * 110.0 * t));
+          b[j] = static_cast<float>(0.4 * std::sin(2.0 * std::numbers::pi * 27.5 * t));
+          beat[j] = static_cast<float>(t * 2.0);
+          out[j] = a[j] * b[j] + 1.0f;  // (kTwoOps)
+        }
+        const float* ch[4] = {beat.data(), a.data(), b.data(), out.data()};
+        tap->write(ch, 4, 2400);
+        at += 2400;
+        (void)feed->step(clock += 0.05);
+        u.d.advance(0.05);
+        animating = animating && u.view().canvas().animatingFaces();
       }
-      const float* ch[4] = {beat.data(), a.data(), b.data(), out.data()};
-      tap->write(ch, 4, 2400);
-      at += 2400;
-      (void)feed->step(clock += 0.05);
-      u.d.advance(0.05);
-      animating = animating && u.view().canvas().animatingFaces();
-    }
+    };
+    stream(20);
     const uint64_t paints = u.view().canvas().stats().paints - paints0;
     MESSAGE("zoom " << zoom << ": " << paints << " paints in 1 s of streaming");
     CHECK(animating);     // the face poll stays armed while the tap streams
     CHECK(paints >= 10);  // and the scopes are repainted with it (they were frozen: 0)
+    // AQ.9: scrolled out of the view, or the circuit closed, the scopes let the tap go; back, they take it again.
+    circuit::CircuitCanvas::View away = v;
+    away.x += 20000.0;
+    u.view().canvas().setView(away);
+    stream(4);
+    CHECK(feed->consumers() == 0);
+    u.view().canvas().setView(v);
+    stream(4);
+    CHECK(feed->consumers() == 1);
+    u.view().setShown(false, false);
+    stream(4);
+    CHECK(feed->consumers() == 0);
+    u.view().setShown(true, false);
+    u.view().canvas().setView(v);
+    stream(4);
+    CHECK(feed->consumers() == 1);
     // The tap stops (the transport stopped): once the feed has settled the poll is let go (no idle repaint).
     for (int step = 0; step < 80; ++step) {
       (void)feed->step(clock += 0.05);
@@ -1569,6 +1588,24 @@ TEST_CASE("MX.21 math face on the canvas (real dispatch): a cable dragged onto I
   // It follows the signal as the canvas polls (no poll of the test's own).
   stream(4, [](double) { return -2.5; });
   CHECK(boxB() == "-2.50");
+  // AQ.9: … also after it stood still for two seconds (box and plot let the tap go after half a second of that).
+  auto dotY = [&]() -> double {
+    const uint32_t v = u.view().scene().sceneNode[u.view().patch().nodeOf(u.g)];
+    auto* f = dynamic_cast<panel::GroupPanelFace*>(u.view().canvas().hostedFace(v));
+    REQUIRE(f != nullptr);
+    const int32_t i = f->indexOf(doc::kMathPlotId);
+    REQUIRE(i >= 0);
+    const std::optional<panel::test::MathPlotState> s = panel::test::mathPlotState(f->element(static_cast<size_t>(i)));
+    REQUIRE(s.has_value());
+    REQUIRE(s->dot);
+    return s->dotAt.y;
+  };
+  stream(40, [](double) { return -2.5; });
+  CHECK(boxB() == "-2.50");
+  const double stood = dotY();  // Out = 0.5 · −2.5 + 1 = −0.25
+  stream(4, [](double) { return -0.5; });
+  CHECK(boxB() == "-0.50");
+  CHECK(dotY() < stood - 2.0);  // Out = 0.75: higher on the plot (its view is −1 … 1)
   stream(4, [](double t) { return 2.0 * t; });
   {
     const double want = 2.0 * static_cast<double>(at - 1) / kSr;
@@ -2475,6 +2512,36 @@ TEST_CASE("MX.16 math face: a cabled coefficient moves the z-plane at DISPLAY ra
   });
   CHECK(plotOf(r).evaluations == still);
   CHECK(plotOf(r).frameUpdates == stillTicks);
+}
+
+TEST_CASE("AQ.9 math face in a panel host (the Device view's): a cabled value that moves repaints the displays that show it, "
+          "not the whole panel at every poll") {
+  FaceRig r(kUserBiquad, 1.0f);
+  r.cabled = true;
+  r.signal = [](uint32_t l, double t) {
+    if (l == 0) return 0.6 + 0.3 * std::sin(2.0 * std::numbers::pi * 0.7 * t);
+    if (l == 1) return -1.0 + 0.5 * std::sin(2.0 * std::numbers::pi * 0.45 * t);
+    return 0.5 * std::sin(2.0 * std::numbers::pi * 220.0 * t);
+  };
+  (void)r.render();
+  constexpr double kFrame = 1.0 / 60.0;
+  r.stream(kUserBiquad, 0.3, 800, [&] { r.d->advance(kFrame); });  // (the host polls by itself)
+  const IRect hr = r.host->rect();
+  const int64_t all = int64_t(hr.w) * hr.h;
+  int64_t worst = 0;
+  int moved = 0;
+  r.stream(kUserBiquad, 0.5, 800, [&] {
+    r.d->tree().update(r.d->now() + kFrame);  // the poll and the tick of this frame; its damage waits for the paint
+    if (r.d->tree().damage().needsFrame()) {
+      ++moved;
+      worst = std::max(worst, r.d->tree().damage().full() ? all : r.d->tree().damage().area());
+    }
+    r.d->advance(kFrame);
+  });
+  MESSAGE("a live Math panel: " << moved << " of 30 frames repaint, at most " << 100.0 * static_cast<double>(worst) / static_cast<double>(all)
+                                << " % of it");
+  CHECK(moved >= 25);  // (every frame: the plot follows at the display's rate)
+  CHECK(worst < all * 9 / 10);
 }
 
 // BR22.F (ticket 2026-12-21_21-33-32: "all flat until I press play"): the stream ends when the engine sleeps, and its

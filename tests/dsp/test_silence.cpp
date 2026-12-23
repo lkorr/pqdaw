@@ -5,7 +5,8 @@
 //   Memory                      after silenceTail() frames of silent input, from any history, the outputs are ±0
 //                               and the history it keeps is too (the split read halves: from the write's history);
 //                               a decaying state (svf, EQ.1b: dsp::hasDecayState) instead decays under silence until
-//                               decayStateSmall(ε), and once flushed the outputs are ±0;
+//                               decayStateSmall(ε), and once flushed the outputs are ±0 (AQ.23: the rate converters of
+//                               an oversample region, at 8x here and at every factor in their own case);
 //   Smoother                    with silent signal inputs the output is ±0 whatever the residual; a settled state
 //                               (residual exactly 0) stays bit for bit unchanged while target and time do.
 #include <doctest/doctest.h>
@@ -65,6 +66,10 @@ float coefficient(Atom atom, uint32_t i, const pq::dsp::KernelInfo& info, std::m
         case 5: return static_cast<float>(std::uniform_int_distribution<int>(1, 20)(rng));  // 17+: the double states
         default: return coin(rng) ? 1.0f : 0.0f;
       }
+    case Atom::OversampleUp:
+    case Atom::OversampleDown:
+    case Atom::OversampleHold:
+    case Atom::OversampleAny: return 8.0f;  // the factor: a constant of the call's region
     case Atom::Follow:  // DY.1: attack / release in samples (0: instant)
       if (i >= 1) return std::uniform_real_distribution<float>(0.0f, 200.0f)(rng);
       break;
@@ -289,6 +294,44 @@ TEST_CASE("dsp silence: every declaration holds for its kernel (T1.x-silence)") 
     }
   }
   CHECK(declared >= 45);
+}
+
+TEST_CASE("dsp silence (AQ.23): an oversample region's half-bands decay under silence at every factor; flushed, they are as new") {
+  std::mt19937 rng(20261222);
+  std::uniform_real_distribution<float> u(-1.0f, 1.0f);
+  constexpr float eps = 9.313225746154785e-10f;  // engine::kSleepEpsilon
+  for (const Atom atom : {Atom::OversampleUp, Atom::OversampleDown})
+    for (const uint32_t lanes : {1u, 8u})
+      for (const uint32_t factor : {2u, 4u, 8u, 16u}) {
+        CAPTURE(std::string(pq::dsp::kernelInfo(atom).name));
+        CAPTURE(lanes);
+        CAPTURE(factor);
+        pq::dsp::StateInit init;
+        init.lanes = lanes;
+        const size_t words = pq::dsp::stateBytes(atom, init) / 4;
+        pq::AlignedBuffer<uint32_t> state(words + 8), fresh(words + 8);
+        pq::dsp::initState(atom, state.data(), init);
+        pq::dsp::initState(atom, fresh.data(), init);
+        CHECK(pq::dsp::decayStateSmall(atom, state.data(), 0.0f));
+        const Kernel k{atom, lanes, pq::dsp::kernelInfo(atom).splRequired, 2, 1};
+        Run r;
+        auto sound = [&](uint32_t i, uint32_t, uint32_t) { return i == 0 ? u(rng) : static_cast<float>(factor); };
+        auto silence = [&](uint32_t i, uint32_t, uint32_t) { return i == 0 ? silentValue(rng) : static_cast<float>(factor); };
+        runKernel(k, state.data(), 32 * factor, r, sound);
+        CHECK_FALSE(pq::dsp::decayStateSmall(atom, state.data(), eps));
+        uint32_t frames = 0;  // of the base rate
+        for (; frames < 4096 && !pq::dsp::decayStateSmall(atom, state.data(), eps); frames += 16) runKernel(k, state.data(), 16 * factor, r, silence);
+        CHECK(frames >= 100);
+        CHECK(frames <= 1024);  // about 21 ms at 48 kHz: a region sleeps soon after its own tail
+        CHECK(pq::dsp::decayStateFlush(atom, state.data()));
+        CHECK_FALSE(pq::dsp::decayStateFlush(atom, state.data()));  // nothing left
+        CHECK(std::memcmp(state.data(), fresh.data(), words * 4) == 0);
+        // One voice still sounding keeps it (the check looks at every lane), and so does a NaN.
+        reinterpret_cast<float*>(state.data())[17 * 8 + lanes - 1] = 1e-6f;
+        CHECK_FALSE(pq::dsp::decayStateSmall(atom, state.data(), eps));
+        reinterpret_cast<float*>(state.data())[17 * 8 + lanes - 1] = std::numeric_limits<float>::quiet_NaN();
+        CHECK_FALSE(pq::dsp::decayStateSmall(atom, state.data(), eps));
+      }
 }
 
 TEST_CASE("dsp silence: tails (T1.x-silence)") {

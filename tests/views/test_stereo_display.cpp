@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -210,6 +211,53 @@ TEST_CASE("stereo feed: kWantStereo alone — no spectrum; a panned sine's pan; 
   stream(tap, feed, 1.0, {.on = false}, at, clock);
   CHECK(feed.stereoRead(seq, s, settled) == seq);
   feed.release(kWantStereo);
+}
+
+TEST_CASE("AQ.13 analysis feed: samples that are no number, infinite or huge pass; seconds later it reads as a fresh one") {
+  struct Rig {
+    TapRing tap{4, 32768, 4096};
+    SpectrumFeed feed{tap, AnalysisHub::config(kSr), SpectrumFeed::Manual{}};
+    uint64_t at = 0;
+    double clock = 1.0;
+    Rig() {
+      feed.setStereo(dsp::CrossSpectrumConfig{});
+      feed.acquire(kWantStereo | kWantLoudness | kWantBands);
+      stream(tap, feed, 0.5, {.pan = 0.5}, at, clock);
+    }
+  };
+  Rig hurt, fresh;
+  std::vector<float> l(4096), r(4096);
+  for (uint32_t j = 0; j < 4096; ++j) l[j] = r[j] = 0.1f;
+  l[10] = std::numeric_limits<float>::quiet_NaN();
+  r[20] = std::numeric_limits<float>::infinity();
+  l[30] = -std::numeric_limits<float>::infinity();
+  r[40] = 1.0e30f;
+  l[4095] = r[4095] = std::numeric_limits<float>::infinity();
+  const float* ch[4] = {l.data(), r.data(), l.data(), r.data()};
+  hurt.tap.write(ch, 4, 4096);
+  hurt.feed.step(hurt.clock += 4096 / kSr);
+  for (Rig* x : {&hurt, &fresh}) stream(x->tap, x->feed, 10.0, {.pan = 0.5}, x->at, x->clock);
+  StereoSnapshot a, b;
+  bool settled = false;
+  (void)hurt.feed.stereoRead(0, a, settled);
+  (void)fresh.feed.stereoRead(0, b, settled);
+  REQUIRE(a.points.size() == b.points.size());
+  CHECK(near(b.points, 1000.0f).pos == doctest::Approx(0.5f).epsilon(0.05));
+  CHECK(near(a.points, 1000.0f).pos == doctest::Approx(near(b.points, 1000.0f).pos).epsilon(0.01));
+  dsp::LoudnessReadings ra, rb;
+  (void)hurt.feed.loudnessRead(ra, settled);
+  (void)fresh.feed.loudnessRead(rb, settled);
+  CHECK(rb.momentary > -30.0f);
+  CHECK(ra.momentary == doctest::Approx(rb.momentary).epsilon(0.01));
+  CHECK(ra.shortTerm == doctest::Approx(rb.shortTerm).epsilon(0.01));
+  CHECK(std::isfinite(ra.integrated));
+  CHECK(ra.rmsDb[0] == doctest::Approx(rb.rmsDb[0]).epsilon(0.01));
+  REQUIRE(hurt.feed.bands() != nullptr);
+  REQUIRE(fresh.feed.bands() != nullptr);
+  for (uint32_t k = 0; k < 2; ++k) {
+    CAPTURE(k);
+    CHECK(hurt.feed.bands()->level(k) == doctest::Approx(fresh.feed.bands()->level(k)).epsilon(0.02));
+  }
 }
 
 TEST_CASE("stereo faces: held while painted, the request their options make, what they read; let go when hidden") {

@@ -20,7 +20,7 @@
 //
 // SHARED, not copied (one for all lanes):
 //   controls        a value block. It is the module's setting: one knob, one runtime param, one automation lane, one
-//                   modulation tap, as on a plain stereo cable. Per lane it is what a control on a lane cable is (lower.h
+//                   ring, as on a plain stereo cable. Per lane it is what a control on a lane cable is (lower.h
 //                   "Lane tabs", "Lane cables" CONTROLS: 2N channels, lane k's value on 2k and 2k + 1) — its lane offsets
 //                   and live spread, a lane cable into it, and a cable from a block of the instances (lane k's signal
 //                   packed onto lane k: a cable inside the module modulates per lane). Instance k reads channel 2k of it

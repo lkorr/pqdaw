@@ -234,6 +234,7 @@ void Engine::audioOffline() noexcept {  // RT-safe
     a.offTime = std::min(a.offTime, nextTime_);
     ++i;
   }
+  live_->audioOffline(nextTime_);  // (before collect() may free everything: a held key points into a capture ring)
   audio_.store(kAudioStopped, std::memory_order_release);
   timeline_->audioOffline();
   if (program_) program_->audioOffline();

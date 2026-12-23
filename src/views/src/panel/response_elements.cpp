@@ -44,7 +44,6 @@
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cmath>
 #include <complex>
 #include <cstdio>
@@ -447,10 +446,6 @@ void chip(ui::FacePainter& p, const ui::Theme& th, const Rect& r, std::string_vi
 
 bool inside(const Rect& r, Vec2 l) noexcept { return l.x >= r.x0 && l.x <= r.x1 && l.y >= r.y0 && l.y <= r.y1; }
 
-double nowSeconds() {
-  return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-}
-
 // ---- response ------------------------------------------------------------------------------------------------------
 
 constexpr std::array<std::string_view, 2> kResponseSlots = {"signal", "input"};
@@ -719,18 +714,28 @@ public:
     reader_.feed = spectrumOn(t) ? feedOf(t, 0) : nullptr;
     return reader_.feed != nullptr ? &reader_ : nullptr;
   }
+  // AQ.9: the feeds are held while it is painted: the paint takes them, a poll does not (a folded EQ in a panel kept
+  // both spectra computed).
   bool pollVoices(PanelTarget& t) override {
-    if (!spectrumOn(t)) {
-      out_.release();
-      in_.release();
+    if (out_.feed() == nullptr) return false;
+    const double now = MetaFace::clockNow();
+    const PaintProbe::Seen seen = probe_.poll(now);
+    if (!spectrumOn(t) || seen == PaintProbe::Seen::Hidden) {
+      letGo();
       return false;
     }
+    busy_ = true;
     syncFeeds(t);
-    const double now = nowSeconds();
     bool changed = out_.frame(now, true);
-    if (inputOn(t)) changed = in_.frame(now, true) || changed;
-    return changed;
+    if (in_.feed() != nullptr) changed = in_.frame(now, true) || changed;
+    busy_ = false;
+    return changed || seen == PaintProbe::Seen::Ask;
   }
+  void bind(PanelTarget& /*t*/, FaceHost* host) override { host_ = host; }
+  void setShown(bool shown) override {
+    if (!shown) letGo();
+  }
+  void stillShown() override { probe_.seen(MetaFace::clockNow()); }
   bool animating() const noexcept override { return out_.feed() != nullptr && out_.feed()->live(); }
 
   // Tests.
@@ -865,14 +870,21 @@ private:
     for (int32_t a = 0; a < kAreas; ++a)
       if (c == titleChip(a)) t.setViewValue(id(), kOpenKey[a], areaOpen(t, a) ? 0.0 : 1.0);
     if (c == 5) t.setViewValue(id(), "unwrap", unwrapOn(t) ? 0.0 : 1.0);
-    if (!spectrumOn(t)) {
-      out_.release();
-      in_.release();
-    }
+    if (!spectrumOn(t)) letGo();
   }
   devices::SpectrumFeed* feedOf(PanelTarget& t, size_t slot) const {
     const doc::Binding* b = binding(slot);
     return b != nullptr && b->kind == doc::BindingKind::Signal ? t.signalFeed(*b) : nullptr;
+  }
+  void letGo() {
+    out_.setFeed(nullptr, {});
+    in_.setFeed(nullptr, {});
+  }
+  // Sound after silence: the host polls again (a poll or a paint under way goes on by itself).
+  std::function<void()> waker() {
+    return [this] {
+      if (!busy_ && host_ != nullptr) host_->wakePoll();
+    };
   }
   void syncFeeds(PanelTarget& t) {
     if (!styled_) {
@@ -892,9 +904,9 @@ private:
       in_.setStyle(s);
       styled_ = true;
     }
-    if (devices::SpectrumFeed* f = feedOf(t, 0); f != out_.feed()) out_.setFeed(f, {});
+    if (devices::SpectrumFeed* f = feedOf(t, 0); f != out_.feed()) out_.setFeed(f, waker());
     devices::SpectrumFeed* fi = inputOn(t) ? feedOf(t, 1) : nullptr;
-    if (fi != in_.feed()) in_.setFeed(fi, {});
+    if (fi != in_.feed()) in_.setFeed(fi, waker());
   }
 
   // ---- geometry ----
@@ -1014,6 +1026,9 @@ private:
     dl.pushClip(dev);
     // The analyser behind: the output, the input dimmed.
     if (spectrumOn(t)) {
+      probe_.seen(MetaFace::clockNow());
+      busy_ = true;
+      syncFeeds(t);
       devices::SpectrumAxis ax{dev.x0, dev.x1, static_cast<float>(kAxisHz), static_cast<float>(kTopHz)};
       if (inputOn(t) && in_.feed() != nullptr) {
         in_.wake();
@@ -1021,6 +1036,7 @@ private:
       }
       out_.wake();
       out_.paintSpectrum(dl, dev, ax, p.transform().scale);
+      busy_ = false;
     }
     // dB rules.
     const double step = zoom_ <= 6.0 ? 2.0 : zoom_ <= 12.0 ? 3.0 : zoom_ <= 24.0 ? 6.0 : 12.0;
@@ -1573,7 +1589,9 @@ private:
   doc::DeviceId wheelBand_;
   double wheelPos_ = 0.0;
   devices::SpectrumPlot out_, in_;
-  bool styled_ = false;
+  FaceHost* host_ = nullptr;
+  PaintProbe probe_;
+  bool styled_ = false, busy_ = false;
   mutable Reader reader_;
 };
 

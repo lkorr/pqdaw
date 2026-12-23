@@ -211,7 +211,7 @@ public:
     const ui::Theme& th = *env.theme;
     dot_ = false;
     if (env.target != nullptr) {
-      painted_ = clock();
+      probe_.seen(clock());
       target_ = env.target;
       if (traces_) (void)tail_.hold(*env.target, twin_);
       refresh(*env.target);
@@ -361,21 +361,27 @@ public:
   // ---- the tap (the live dot, a cabled letter's value) ----
   bool pollVoices(PanelTarget& t) override {
     if (!tail_.held()) return false;
-    if (clock() - painted_ > 0.5) {  // not painted lately: off screen or hidden — let go
+    const PaintProbe::Seen seen = probe_.poll(clock());
+    if (seen == PaintProbe::Seen::Hidden) {
       tail_.letGo();
       return false;
     }
-    return tail_.poll(t, twin_);
+    return tail_.poll(t, twin_) || seen == PaintProbe::Seen::Ask;
   }
+  void bind(PanelTarget& /*t*/, FaceHost* host) override { tail_.attach(host); }
+  void setShown(bool shown) override {  // AQ.9: off the screen: the tap goes at once (the next paint takes it again)
+    if (!shown) tail_.letGo();
+  }
+  void stillShown() override { probe_.seen(clock()); }
   VoiceTapReader* voiceReader(PanelTarget& t) const override { return traces_ ? tail_.reader(t, twin_) : nullptr; }
   bool animating() const noexcept override { return tail_.live() || job_ != nullptr; }  // (a root job: paint until it lands)
   // MX.16 (follow-up to BR.Y: "smooth"): while a cabled letter is live and H is short (its roots found inline), the plot
   // follows it at DISPLAY rate — its own frame tick (Element::update, asked every frame while nextWake is now) polls the
   // tap and repaints when a cabled value moved; a paint then computes the new curve (refresh). Nothing is computed
-  // while the values stand still (a poll and a compare per frame).
+  // while the values stand still (a poll and a compare per frame; after half a second of that the readout poll alone).
   bool fast() const noexcept {
     return target_ != nullptr && cabled_ && evaluated_ && hOrder_ <= doc::kMathRootsInline && !heavy_ && tail_.held() && tail_.live() &&
-           clock() - painted_ <= 0.5;
+           probe_.lately(clock()) && clock() - evaluatedAt_ <= 0.5;
   }
   bool update(double /*now*/) override {
     if (!fast()) return false;
@@ -1303,7 +1309,7 @@ private:
   std::vector<doc::Binding> values_;  // each letter's typed value (Control), in `letters_` order
   doc::Binding tolerance_, oversample_;
   TraceTail tail_;
-  double painted_ = 0.0;
+  PaintProbe probe_;
   // The values the curve was computed at.
   std::array<double, doc::kMathLetters> held_{};
   double tol_ = 0.0, rate_ = 0.0, os_ = 1.0, evaluatedAt_ = -1e9;

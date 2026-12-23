@@ -101,6 +101,16 @@ TEST_CASE("loudness: EBU Tech 3341 cases 3 – 5 — the relative (−10 LU) and
   CHECK(m.readings().momentary == kNoLoudness);
 }
 
+TEST_CASE("AQ.13 loudness: a block that is infinite or no number is not counted (it indexed far outside the histogram)") {
+  LoudnessHistogram h;
+  h.add(std::numeric_limits<double>::infinity());
+  h.add(std::numeric_limits<double>::quiet_NaN());
+  CHECK(h.empty());
+  h.add(1e200);  // far over the top bin: in it
+  h.add(0.01);
+  CHECK(h.count() == 2);
+}
+
 TEST_CASE("loudness: EBU Tech 3342 cases 1 – 4 — LRA of stepped tones (± 1 LU)") {
   pq::DenormalGuard dg;
   float lra = 0.0f;

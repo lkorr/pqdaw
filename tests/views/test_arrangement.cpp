@@ -119,6 +119,26 @@ TEST_CASE("arrangement: installed in the track area, rows follow the track tree"
   CHECK(f.arr->rowAt(static_cast<float>(hr.y + 3)) == 2);
 }
 
+TEST_CASE("arrangement (AQ.21): a change of the grid repaints the pinned returns and the master as it does the lanes") {
+  Fixture f;
+  f.d.step();
+  const IRect lanes = f.arr->lanesViewport();
+  REQUIRE_FALSE(f.arr->bottomRect().empty());
+  const Widget* bottom = f.arr->find("returns");
+  REQUIRE(bottom != nullptr);
+  const IRect pinned = bottom->child(0).rect();  // (its lanes: below the line above them)
+  REQUIRE(pinned.w == lanes.w);
+  f.d.tree().damage().clear();
+  f.ctx.setGrid(f.ctx.grid().tripletToggled());
+  auto repainted = [&](const IRect& part) {
+    for (const ClipRect& r : f.d.tree().damage().rects())
+      if (r.x0 <= part.x && r.y0 <= part.y && r.x1 >= part.right() && r.y1 >= part.bottom()) return true;
+    return false;
+  };
+  CHECK(repainted(lanes));
+  CHECK(repainted(pinned));
+}
+
 TEST_CASE("arrangement: folding a group hides its members (view state, not undoable)") {
   Fixture f;
   const size_t undo0 = f.ctx.store().history().cursor();
@@ -779,4 +799,48 @@ TEST_CASE("arrangement (SW.6): a clip edit repoints the rows (the clip is drawn 
   views::test::buildLargeArrangement(f.ctx.store(), 1, 1, 1);
   f.d.step();
   CHECK(f.arr->stats().rowRebuilds > rebuilds);
+}
+
+// AQ.21 (audit views-timeline-7): each frame of a note's drag painted every lane and the overview again.
+TEST_CASE("arrangement (AQ.21): an edit of a clip's notes repaints its row alone; one of its place the overview too") {
+  Fixture f(false, 1280, 800);
+  views::test::buildLargeArrangement(f.ctx.store(), 6, 4, 8);
+  f.d.tree().layoutNow();
+  for (int i = 0; i < 4; ++i) f.d.step();  // (the clips' pictures get built)
+  doc::ClipRef ref{};
+  doc::Note note;
+  int seen = 0;
+  doc::forEachTrack(*f.ctx.doc(), [&](const doc::Track& t, const doc::Track*) {
+    if (seen++ != 2) return;
+    ref = {t.id, t.clips[0].id};
+    note = *t.clips[0].clip->notes.begin();
+  });
+  REQUIRE(f.arr->rows()[2].id == ref.track);
+  const IRect lv = f.arr->lanesViewport();
+  const IRect clip = f.arr->clipRect(ref);
+  const int32_t rowH = f.arr->rows()[2].h;
+  const IRect overview = f.d.rect(std::string(kArr) + "/overview");
+  REQUIRE(overview.h > 0);
+  auto damaged = [&](const IRect& a) {
+    if (f.d.tree().damage().full()) return true;
+    for (const ClipRect& r : f.d.tree().damage().rects())
+      if (static_cast<int32_t>(r.x0) < a.right() && static_cast<int32_t>(r.x1) > a.x && static_cast<int32_t>(r.y0) < a.bottom() &&
+          static_cast<int32_t>(r.y1) > a.y)
+        return true;
+    return false;
+  };
+  auto rowAt = [&](int32_t rows) { return IRect{lv.x, clip.y + rows * rowH + 4, lv.w, rowH - 8}; };
+  f.d.tree().damage().clear();
+  REQUIRE(f.ctx.store().dispatch(doc::ResizeNote{ref, {note.start, note.id}, std::max<Ticks>(1, note.length / 2)}).ok());
+  CHECK(damaged(rowAt(0)));
+  CHECK_FALSE(damaged(rowAt(-1)));
+  CHECK_FALSE(damaged(rowAt(1)));
+  CHECK_FALSE(damaged(overview));
+  f.d.step();
+  f.d.tree().damage().clear();
+  REQUIRE(f.ctx.store().dispatch(doc::SetClipBounds{ref, 0, kTicksPerWhole / 2, 0}).ok());
+  CHECK(damaged(rowAt(0)));
+  CHECK_FALSE(damaged(rowAt(-1)));
+  CHECK(damaged(overview));
+  f.d.step();
 }

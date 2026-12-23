@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 
+#include "../support/blocks.h"
+#include "playback_fixture.h"
 #include "pq/app/project_link.h"
 #include "pq/core/denormal_guard.h"
 #include "pq/core/rt_scope.h"
@@ -113,4 +115,34 @@ TEST_CASE("project patch cost: devices report ns per sample only while metered; 
   bool same = true;
   for (size_t i = 0; i < plain.size(); ++i) same = same && plain[i] == metered[i];
   CHECK(same);  // timing regions changes nothing that is computed
+}
+
+// AQ.17: the link kept the meter (64 KB) and the schedule of every image it had bound until the cost labels were read, so
+// each edit that compiled a track added both for the rest of the session.
+TEST_CASE("project patch cost (AQ.17): with the labels off, an edit's old schedules go with their images") {
+  playback_fixture::Fixture f;
+  auto link = makeLink(f.snap());
+  [[maybe_unused]] const doc::ListenerId sub = f.store.subscribe([&](const doc::StoreEvent& e) { link->onDocumentChange(e); });
+  link->flush();
+  link->play(0);
+  int64_t time = 0;
+  (void)run(*link, time, 64);
+  const size_t before = link->costMeters();
+  constexpr size_t kEdits = 8;
+  std::string counts;
+  for (size_t i = 0; i < kEdits; ++i) {
+    const uint64_t published = link->stats().unitPublishes;
+    (void)test_blocks::addModule(f.store, f.lead, "utility");
+    link->flush();
+    REQUIRE(link->stats().unitPublishes > published);  // the track was compiled again
+    (void)run(*link, time, 64);  // past the swap's fade
+    link->collect();  // the faded image is retired …
+    (void)run(*link, time, 2);
+    link->collect();  // … and freed once the audio thread has passed a block
+    counts += ' ' + std::to_string(link->costMeters());
+  }
+  CAPTURE(before);
+  CAPTURE(counts);
+  CAPTURE(link->costMeters());
+  CHECK(link->costMeters() <= before + 1);  // (the last swapped image's, until the next compile)
 }

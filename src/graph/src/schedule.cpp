@@ -989,6 +989,7 @@ private:
 
   // ---- stages, classes, sub-blocks ----------------------------------------------------------------------------
   bool isOpish(NodeIndex n) const noexcept { return nk_[n] == NK::Op || nk_[n] == NK::Unknown || nk_[n] == NK::Equation; }
+  bool pluginNode(NodeIndex n) const noexcept { return P().node(n).kind == NodeKind::Atom && P().node(n).atom == atomPlugin_; }
 
   void assignStages() {
     const uint32_t N = P().nodeCount();
@@ -1048,7 +1049,10 @@ private:
         continue;
       }
       sccStage_[c] = static_cast<int32_t>(stage);
-      for (NodeIndex m : mem) outStage_[m] = static_cast<int32_t>(stage + (reducer_[m] ? 1 : 0));
+      // AQ.25: what a hosted plugin gives is read by the next global stage (and by the voices of the one between), so that
+      // what follows it can sleep: a segment's sources are values of EARLIER stages, looked at before its stage runs (a
+      // plugin goes silent by its own rule).
+      for (NodeIndex m : mem) outStage_[m] = static_cast<int32_t>(stage + (reducer_[m] || pluginNode(m) ? 1 : 0));
       if (!anyOp) sccClass_[c] = kItemFree;
       else if (ctl) sccClass_[c] = kItemControl;
       else if (cyclic_[c]) sccClass_[c] = kItemLoop;
@@ -1743,7 +1747,7 @@ private:
     for (const Step& st : steps_) {
       const NodeIndex n = st.node;
       const uint32_t cls = sccClass_[st.scc];
-      if (cls < kItemBlock || poly_[n] != Poly::Voice || reducer_[n]) continue;
+      if (cls < kItemBlock || poly_[n] != Poly::Voice) continue;
       const auto stage = static_cast<uint32_t>(sccStage_[st.scc]);
       const Node& nd = P().node(n);
       if (nk_[n] == NK::Op || nk_[n] == NK::Equation) {
@@ -2135,7 +2139,10 @@ private:
     }
     if (reducer_[n]) {
       for (uint32_t ch = 0; ch < width_[n]; ++ch) {
-        const Operand in = inputOperand(n, 0, ch);
+        // AQ.21 (audit jit-5): a per-voice pack may hold a track-level channel: its broadcast copy, as any voice op reads
+        // it (the raw block was refused by both backends, and with it every later compile of the project).
+        bool spl = false;
+        const Operand in = adapt(inputOperand(n, 0, ch), 8, control, true, spl, n);
         const Operand out = outOperand(n, 0, ch);
         Op op;
         op.kind = OpKind::Reduce;
@@ -2158,7 +2165,8 @@ private:
       double bus = 0;
       if (nd.numInputs > 1 && !constInput(n, 1, bus)) return;
       for (uint32_t ch = 0; ch < width_[n]; ++ch) {
-        const Operand in = inputOperand(n, 0, ch);
+        bool spl = false;
+        const Operand in = adapt(inputOperand(n, 0, ch), poly_[n] == Poly::Voice ? 8 : 1, control, true, spl, n);
         Op op;
         op.kind = OpKind::Send;
         op.atom = nd.atom;
@@ -2311,6 +2319,10 @@ private:
       // DQ.1a: a voice cone's items and the rest of the stage never share a region.
       if (sccCone_[c] != regionCone_ && !S().regions.empty() && S().regions.back().stage == stage) closeRegion_ = true;
       regionCone_ = sccCone_[c];
+      // AQ.25: a hosted plugin's op is a region of its own: its region never sleeps, what is before it does.
+      const bool plugin = pluginNode(steps_[i].node);
+      if ((plugin || regionPlugin_) && !S().regions.empty() && S().regions.back().stage == stage) closeRegion_ = true;
+      regionPlugin_ = plugin;
       openRegion(stage, kind, kind == RegionKind::Loop ? sccSub_[c] : 0, sccFactor(c), kind == RegionKind::Loop && sccRt_[c]);
       if (kind == RegionKind::Loop && sccRt_[c]) S().regions.back().numBounds = 1;  // marked; filled by loopBounds()
       const bool control = kind == RegionKind::Control;
@@ -2628,11 +2640,11 @@ private:
       return r != kNone && s.regions[r].kind == RegionKind::Block && s.regions[r].numSolves == 0;
     };
     std::vector<uint64_t> watch(numOps, 0);
-    for (uint32_t i = 0; i < numOps && s.watches.size() < kMaxWatches; ++i) {
+    for (uint32_t i = 0; i < numOps; ++i) {
       const Op& op = s.ops[i];
       if (op.kind == OpKind::Kernel && (op.kernel == dsp::Atom::SignalTap || op.kernel == dsp::Atom::TraceTap) &&
           op.resource != kNone && inBlock(i)) {
-        watch[i] = uint64_t{1} << s.watches.size();
+        watch[i] = uint64_t{1} << (s.watches.size() % kMaxWatches);
         s.watches.push_back(i);
       }
     }
@@ -2661,7 +2673,6 @@ private:
     for (const SolveEquation& e : s.equations) pin(e.lhs), pin(e.rhs);
     for (const Use& u : uses_)
       if (u.after || u.solve != kNone) pinned[u.val] = 1;
-    bool any = false;
     for (uint32_t i = numOps; i-- > 0;) {
       const Op& op = s.ops[i];
       if (watch[i] != 0 || !inBlock(i) || op.numOut == 0) continue;
@@ -2685,16 +2696,9 @@ private:
         }
         if (!ok) break;
       }
-      if (ok && w != 0) {
-        watch[i] = w;
-        any = true;
-      }
+      if (ok && w != 0) watch[i] = w;
     }
-    if (!any) {  // nothing feeds a tap alone: the taps check their rings themselves, as before
-      s.watches.clear();
-      return;
-    }
-    s.watchOf = std::move(watch);
+    s.watchOf = std::move(watch);  // (AQ.8: also when nothing feeds a tap alone: the sleep plan asks which ops are displays')
   }
 
   // CX.3 (schedule.h "Pass-through outputs"): the pass ops; their outputs get buffers of their own, live to the end.
@@ -3579,6 +3583,7 @@ private:
   std::vector<uint32_t> sccCone_;   // DQ.1a: per item, its voice cone + 1 (0: none)
   uint32_t regionCone_ = 0;         // … of the region emit() is filling
   uint8_t regionFree_ = 0;        // … of the region emit() is filling
+  bool regionPlugin_ = false;     // AQ.25: … whether that is a hosted plugin's
   bool closeRegion_ = false;      // the next openRegion starts a new region
   std::vector<uint32_t> sccOrder_;
   std::vector<Step> steps_;

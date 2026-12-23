@@ -157,6 +157,7 @@ struct GenResult {
   uint32_t chainedOps = 0;   // ops of chains (regions fused into one loop over frames, with the ops joined at their edges)
   uint32_t steadyLoops = 0;  // DQ.1c: frame loops emitted with the steady-frames check (emitSteady)
   uint32_t framePairs = 0;   // CP.4: per-frame kernel calls emitted through a pair (emitFrameOp)
+  uint32_t svfChains = 0;    // SW.2, AQ.5: dsp::svfChain calls emitted (emitSvfChain; a pair function's two halves: one)
   uint32_t curvesInline = 0;  // SW.J1: curve ops generated inline in per-sample loops (emitCurveInline)
   uint32_t wavetablesInline = 0;  // SW.J2: live Wavetable frames generated inline in per-sample loops
   // SW.J6: the generated functions' relocation records (uint32 fields, one record after another) and per stage where

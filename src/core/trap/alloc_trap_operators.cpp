@@ -8,6 +8,7 @@
 
 #include <windows.h>
 
+#include "pq/core/alloc_fill.h"
 #include "pq/core/alloc_trap.h"
 
 namespace {
@@ -27,7 +28,7 @@ inline void check(Op op, std::size_t size, std::size_t align, void* ptr) noexcep
 // freed with _aligned_free, which the aligned delete overloads below do.
 inline void* rawAlloc(std::size_t size, std::size_t align) noexcept {
   if (size == 0) size = 1;
-  return align == 0 ? std::malloc(size) : _aligned_malloc(size, align);
+  return pq::alloc_trap::detail::filledNew(align == 0 ? std::malloc(size) : _aligned_malloc(size, align), size);
 }
 
 inline void rawFree(void* p, std::size_t align) noexcept {

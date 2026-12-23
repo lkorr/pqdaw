@@ -259,7 +259,7 @@
 // while a reader is registered (TapRing::wanted). What FEEDS it still ran every block: above all the voice reducers
 // that bring a per-voice signal to the tap's global stage (a Math module inside an instrument: three voice_sums per
 // module, each a pass over the block per voice group), which made an unwatched module's face cost more than its DSP.
-// So such ops are WATCHED (Schedule::watches, watchOf): a tap op with a resource is watch w (mask bit w); an op of a
+// So such ops are WATCHED (Schedule::watches, watchOf): a tap op with a resource is watch w (mask bit w mod 64); an op of a
 // Block region that is a voice reducer or a kernel without a resource or side effect is watched by the union of its
 // readers' masks when every value it writes is read only by watched ops — not by an output, probe, ramp, solve, a
 // later frame (after-use) or an op of a Loop / Control region (a value shown by several faces runs while any of them
@@ -268,8 +268,10 @@
 // display's history restarts from there, nothing heard changes. Everything shared with what is heard always runs. How a backend runs it (optional: running every op is the same output):
 // once per block the host takes each watch's TapRing::wanted() into a mask (ImageHost::watchMask); a watched op runs
 // only when it shares a bit with that mask — the tap op too, so the tap never writes a block its feeders skipped. A skipped op
-// writes nothing, and nothing but skipped ops reads what it would have written. At most kMaxWatches watches (64:
-// one u64); taps past that are not watched (their feeders run as before).
+// writes nothing, and nothing but skipped ops reads what it would have written. AQ.8: with more than kMaxWatches (64:
+// one u64) taps several share a bit: what feeds them runs while any of them is looked at. The knobs' modulation rings are
+// such taps too (document/lower.h ModulationTap): each driven knob used to export its ring as a metered bus, which ran for
+// every voice in every block.
 
 #include <cstdint>
 #include <memory>
@@ -284,7 +286,7 @@
 
 namespace pq::graph {
 
-inline constexpr uint32_t kMaxWatches = 64;  // JF.1: "Watched taps" above
+inline constexpr uint32_t kMaxWatches = 64;  // JF.1: "Watched taps" above (the bits of a mask; AQ.8: shared by more taps)
 // ---- Pass-through outputs (CX.3) -------------------------------------------------------------------------------------
 // A kernel with a pass-through predicate (dsp::findPassThrough: tuning_hz while its tuning is unmodulated) copies some
 // inputs to its outputs in such a call — for a voice group, frames × 8 floats per output, rows that are cold by then
@@ -357,6 +359,8 @@ struct LoopBound {
   int32_t bias = 0;     // added to that age. 0 always; tests set 1 to prove the bound is tight (a mutation check)
 };
 
+// AQ.25: a hosted plugin's readers are in a later global stage than it (two global stages in a row where no voice stage
+// lies between), so that they can sleep when it falls silent: a sleep segment looks at values of earlier stages only.
 struct Stage {
   Poly poly = Poly::Global;               // even stage index: Global; odd: Voice
   uint32_t index = 0;                     // stage number (stages without ops are omitted from Schedule::stages)
@@ -480,20 +484,32 @@ struct StateLayout {
 //     x is Z: a de-zippered coefficient's change term), or neither;
 //   - a Block or Loop region of a global stage is sleepable when it has no solve block, its every stateful op keeps
 //     its state under H (a memory atom with a Z input: z1, delay lines, rise/fall/change; a z1 of a K value; a gain /
-//     gain_add with a Z signal and K target and time) and its sends carry Z values — MX.10: and its analysis taps
-//     (signal_tap, trace_tap) record no value that is not Z from a region that always runs (they give nothing anyone
-//     reads, so a region of taps alone, as after a per-sample loop they record, slept from the first block; a tap of
-//     its own sleeping segment's values records that segment's fills, as before); stateless ops may compute anything
+//     gain_add with a Z signal and K target and time) and its sends carry Z values; stateless ops may compute anything
 //     that only sleepable ops of its segment read;
+//     (AQ.23: whatever its oversample factor; its converters are memory atoms, and its tails count its own frames);
 //   - sleepable regions that exchange values (directly or through stateless ops outside them) form one SEGMENT; every
 //     value a segment produces that something outside it reads (later regions, later stages, the image's outputs)
 //     must be Z, else the region producing it is not sleepable (repeated until stable);
-//   - a segment's SOURCES are the values its Z-ness assumes silent that exist when its stage starts: root inputs,
-//     track.in / sidechain.in, and values of earlier stages (voice reducers);
+//   - a segment's SOURCES are the values assumed silent that what must hold rests on — the input each kept state needs,
+//     its sends, its values read outside it — and that exist when its stage starts: root inputs, track.in / sidechain.in,
+//     and values of earlier stages (voice reducers; AQ.25: a hosted plugin's outputs, whose readers are in a later stage
+//     for that, and whose op is a region of its own, which never sleeps). AQ.8: only those. A product rests on one silent factor, a constant 0
+//     or a value that can fall silent before a LIVE one (an earlier global stage's value that is not Z: an LFO); what
+//     only computes a coefficient (a filter's cutoff from an LFO) is not waited for: it used to be, and an LFO is never
+//     silent, so the filter never slept;
 //   - its STATES are the stateful entries the host checks and flushes: memory (z1 / edge: |v| ≤ ε; a delay line: its
 //     last silenceTail() written frames ≤ ε; an svf: every section's states ≤ ε), smoothers (residual exactly 0),
 //     settled z1s (nothing to check);
 //   - its PARAMS are the params whose change wakes it (the K inputs of its smoothers and settled z1s).
+//   - DISPLAYS (AQ.8, "Watched taps"): a display never keeps a segment awake unless somebody looks at it. What only feeds
+//     displays (watchOf != 0: taps, an envelope that only draws) asks nothing of the segment: neither its state nor what
+//     its taps record has to be silent or constant. While one of its watches is looked at the segment must go on
+//     recording what moves, so sources, states and params carry a WATCH MASK: 0 — always waited for —, else only while
+//     one of those watches is on (what a tap's value rests on; the state of an envelope that only draws; a param an
+//     offset on screen is made of), and SleepSegment::liveWatch are the watches of the taps whose value moves although
+//     every source is silent (an LFO in this stage): awake while one of them is looked at. The host runs one block under
+//     H before a watched segment sleeps, so its taps then hold the values of silence (TapRing::hold). A tap without a
+//     watch (in a Loop region) is waited for like a kept state.
 // Each sleepable region lists the buffers it FILLS while asleep (its values read outside its segment).
 enum class SleepStateKind : uint8_t {
   Memory,    // z1 / rise / fall / change: lane 0's word ≤ ε (then flushed to 0)
@@ -512,6 +528,7 @@ struct SleepState {
   uint32_t entry = kNone;  // StateLayout::entries
   SleepStateKind kind = SleepStateKind::Memory;
   uint32_t tail = 0;       // frames of history (dsp::silenceTail)
+  uint64_t watch = 0;      // AQ.8 ("Displays"): 0, or checked only while one of these watches is looked at
 };
 
 struct SleepSegment {
@@ -521,6 +538,7 @@ struct SleepSegment {
   uint32_t firstParam = 0, numParams = 0;    // into SleepPlan::params (param slot indices)
   uint32_t tailFrames = 0;                   // its longest memory (informational: the tail after the last sound)
   bool feedback = false;                     // holds a Loop region (its tail decays rather than ends exactly)
+  uint64_t liveWatch = 0;                    // AQ.8 ("Displays"): the watches whose displays move while it is silent
 };
 
 struct RegionSleep {
@@ -531,8 +549,10 @@ struct RegionSleep {
 struct SleepPlan {
   std::vector<SleepSegment> segments;
   std::vector<Operand> sources;             // External or Buffer operands, read at the start of the segment's stage
+  std::vector<uint64_t> sourceWatch;        // AQ.8 ("Displays"): parallel to sources: 0, or the watches it matters to
   std::vector<SleepState> states;
   std::vector<uint32_t> params;
+  std::vector<uint64_t> paramWatch;         // parallel to params: as sourceWatch
   std::vector<uint32_t> fills;
   std::vector<RegionSleep> regions;         // parallel to Schedule::regions (empty: nothing sleeps)
   // Nothing in a global stage keeps state outside the segments (and no send runs outside them): with every segment
@@ -654,7 +674,7 @@ struct Schedule {
   std::vector<uint32_t> guardOf;
   // JF.1 (see "Watched taps" above): the display taps whose feeding ops run only while the tap is watched — per watch
   // the tap op (a signal_tap / trace_tap with a resource) — and per op (empty when there are none) its watch mask: 0
-  // (always runs), or bit w for each watch w what it computes ends in. At most kMaxWatches.
+  // (always runs), or bit w mod kMaxWatches for each watch w what it computes ends in.
   std::vector<uint32_t> watches;
   std::vector<uint64_t> watchOf;
   // CX.3 (see "Pass-through outputs" above): the ops whose outputs a backend may hand on as the inputs they copy.

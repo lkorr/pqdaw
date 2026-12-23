@@ -421,6 +421,23 @@ TEST_CASE("AQ.15 MIDI Map: a mapping finds its device when the port's number cha
   CHECK(doc::findControlMapping(*a.ctx->doc(), pan) != nullptr);
 }
 
+TEST_CASE("AQ.15 MIDI Map: a pad that is learned or mapped is no note without a track") {
+  MapApp a;
+  a.link->setLivePorts({"Ctl"}, {2.0f}, {}, 0u, 1u, 1u);  // Track off, and its first note is told
+  auto told = [&] { return a.ctx->status().find("no track plays") != std::string::npos; };
+  const doc::ParamRef pan = doc::ParamRef::track(doc::ParamKind::TrackPan, a.track);
+  a.ctx->learnOnce(views::ViewContext::MidiMapTarget{pan, {}});
+  a.learn(midi(0x90, 36, 100));
+  REQUIRE(doc::findControlMapping(*a.ctx->doc(), pan) != nullptr);
+  CHECK_FALSE(told());
+  a.frame();
+  CHECK(a.link->controlMappingsRouted() == 1);
+  a.learn(midi(0x90, 36, 90));
+  CHECK_FALSE(told());
+  a.learn(midi(0x90, 37, 90));  // the pad beside it
+  CHECK(told());
+}
+
 // ---- MM.2: the Tuning block, the tunings panel and the groove controls, end to end ----------------------------------
 // Each surface by real dispatch on the shell: a right-click → MIDI Learn (outside the mode; Esc cancels one) or Ctrl+M +
 // a click (the pick: nothing moves), a controller message through the link's feed (the learn), then a CC through the

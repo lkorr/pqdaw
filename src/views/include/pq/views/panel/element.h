@@ -435,6 +435,9 @@ public:
   virtual VoiceTapReader* voiceReader(PanelTarget& /*t*/) const { return nullptr; }
   // SM.10: the panel is on screen or not (Face::setShown, passed on): an element showing an engine face passes it on.
   virtual void setShown(bool /*shown*/) {}
+  // AQ.9: the element is on screen, said before a poll (Face::setShownPart: the panel knows its folds and conditions). One
+  // that reads a feed passes it to its PaintProbe.
+  virtual void stillShown() {}
   // GU.5b: the face-local rects (element-local) its live layer changes while voices sound (default: its rect).
   virtual void liveRects(std::vector<ui::Rect>& out) const { out.push_back({0.0f, 0.0f, desc_.w, desc_.h}); }
   // PX.4: what the live layer shows when it is shared with other elements (an engine section: its face, polled by each

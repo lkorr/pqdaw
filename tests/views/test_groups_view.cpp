@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "../support/blocks.h"
 #include "all_free_helpers.h"
 #include "pq/core/alloc_trap.h"
 #include "pq/document/edit_devices.h"
@@ -251,6 +252,37 @@ TEST_CASE("groups view: wiring inside a capsule and across it, a block dragged o
   CHECK(doc::findDevice(*u.ctx.doc(), u.ids.pa2).device != nullptr);  // it had left the group
 }
 
+TEST_CASE("AQ.13: a block dragged out of an opened group onto another track moves there (one step; it did nothing)") {
+  Ui u;
+  u.show();
+  u.selectBlocks({u.ids.pa1, u.ids.wt, u.ids.pa2});
+  REQUIRE(u.d.press("Ctrl+G") != KeyResult::Unhandled);
+  u.d.step();
+  const doc::DeviceId g = u.groupOf(u.ids.pa2);
+  REQUIRE(g.valid());
+  u.view().fitAll(false);
+  u.d.tree().layoutNow();
+  u.d.step();
+  REQUIRE(u.pp().nodes[u.node(u.ids.pa2)].capsule == u.node(g));
+  const Node& p2 = u.pp().nodes[u.node(u.ids.pa2)];
+  const Band& bass = u.pp().bands[u.pp().bandOf(u.ids.bass)];
+  const doc::Snapshot before = u.ctx.doc();
+  const size_t h0 = u.history();
+  const graph::Point2 at{bass.x0 + 900.0f, bass.y + bass.h * 0.5f};
+  {
+    alloc_trap::PoisonFrees poison;  // the drop rebuilds the patch the drag read
+    u.d.drag(u.dev(p2.x + p2.w * 0.5f, p2.y + 8.0f), u.dev(at.x, at.y), 8);  // (its title: the corner has ports near)
+  }
+  u.d.step();
+  CHECK(u.history() == h0 + 1);
+  CHECK(doc::findDevice(*u.ctx.doc(), u.ids.pa2).track->id == u.ids.bass);
+  CHECK_FALSE(u.groupOf(u.ids.pa2).valid());
+  CHECK(u.groupOf(u.ids.wt) == g);  // the others stay
+  CHECK(checkAgainstGraph(u.pp(), *u.ctx.doc(), *u.view().lowered()) == "");
+  REQUIRE(u.ctx.undo());
+  CHECK(u.ctx.doc() == before);
+}
+
 TEST_CASE("AQ.7: a block moved to another track stays where it was dropped, also when the slot it gets there first is taken") {
   Ui u;
   u.show();
@@ -477,6 +509,38 @@ TEST_CASE("groups view (TX.group-resize): an opened group's scale is saved and l
   CHECK(u.pp().nodes[u.node(g)].groupOpen);
   CHECK(u.pp().nodes[u.node(u.ids.wt)].scale == doctest::Approx(0.6f));  // (a project opened while the view is shown:
   CHECK(u.pp().nodes[u.node(u.ids.wt)].w == doctest::Approx(w0 * 0.6f));     // laid out with its loaded view state)
+}
+
+// AQ.21 (audit views-circuit-10): the view keeps what it shows by device id, and another file's ids start again: a module of the
+// new song could appear opened, and its blocks at the places the old one's had, which were then saved with it.
+TEST_CASE("groups view (AQ.21): another project's groups start as its own: closed modules closed, no place taken over") {
+  Ui u;
+  const doc::DeviceId util = test_blocks::addModule(u.ctx.store(), u.ids.keys, "utility");
+  REQUIRE(util.valid());
+  u.show();
+  u.d.step();
+  REQUIRE(u.pp().nodeOf(util) != kNone);
+  CHECK_FALSE(u.view().groupOpen(util));
+  const std::string dir = pq::views::test::tempDir("circuit_other_project");
+  REQUIRE(u.ctx.saveProjectAs(dir).ok());
+  const auto saved = u.ctx.store().view().patchNudges;
+  // The song goes on: the module opened, selected, its blocks shown, and another one beside it.
+  u.view().setGroupOpen(util, true);
+  u.d.tree().layoutNow();
+  u.d.step();
+  u.view().selectGroup(util);
+  (void)test_blocks::addModule(u.ctx.store(), u.ids.keys, "saturator");
+  u.d.step();
+  REQUIRE(u.view().groupOpen(util));
+  // The other project, which has a module under the same id.
+  REQUIRE(u.ctx.openProject(dir).ok());
+  u.d.tree().layoutNow();
+  u.d.step();
+  REQUIRE(u.pp().nodeOf(util) != kNone);
+  CHECK_FALSE(u.view().groupOpen(util));
+  CHECK_FALSE(u.view().selectedGroup().valid());
+  CHECK(u.ctx.store().view().patchNudges == saved);
+  CHECK_FALSE(u.ctx.dirty());
 }
 
 TEST_CASE("groups view: the Device view shows the group as one device; its panel is the embedded circuit, edited in place") {

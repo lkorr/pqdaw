@@ -12,7 +12,8 @@
 //            "Idle gate"): it stays awake while a looked-at tap moves, and kHoldSeconds after (a slow square), then sleeps
 //            on a picture that stands still.
 //   arrival  a display that begins to look (the first reader, or one back on screen) wakes the engine, and every unit
-//            runs its next block (ProjectProgram "Idle units"): the tap gets the values there are now.
+//            runs its next block (ProjectProgram "Idle units"): the tap gets the values there are now. AQ.8: a leased ring
+//            asked for again (TapRing::ask) only has the units run that block (refresh): it wakes no sleeping engine.
 //
 // Off screen, or playing: one relaxed load per watched tap and block. Nothing here changes a sample of the output: the
 // idle gate and the idle units only ever skip blocks that change nothing audible.
@@ -48,6 +49,8 @@ public:
   uint32_t arrivals() const noexcept { return arrivals_.load(std::memory_order_acquire); }  // RT-safe
 
   // ---- other threads ----
+  // AQ.8: some ring is wanted again after a while (TapRing::ask): an engine that runs has every unit run a block.
+  void refresh() noexcept { arrivals_.fetch_add(1, std::memory_order_release); }
   // A display begins to look: counted, then the hook (the engine's wake).
   void arrived() {
     arrivals_.fetch_add(1, std::memory_order_release);

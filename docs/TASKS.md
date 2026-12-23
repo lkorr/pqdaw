@@ -1434,3 +1434,9 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 
 ## CD · Circuit view instead of the Device view (user 2026-12-22: quick reordering first)
 - [x] **CD.1 👁 Drop a block onto another block's half or a cable: it goes into the path there; Tab, paste and duplicate too**
+
+## BR23 · Tickets of 2026-12-22 evening, open audit work
+- [ ] **BR23.A 👁 Six tickets** (bug_reports/2026-12-22_*): 17-08-03 Ctrl+E splits audio at the click; 17-17-46 a drag on the background inside an instrument group selects, only the header moves the group; 17-19-12 the tuning menu (Ctrl+Shift+W) starts on 12edo, between 5L 7s and 7L 5s; 17-23-18 a clicked MIDI clip opens centred on the clicked place; 18-03-31 tracks can be dragged out of groups as in Live; 19-53-01 Alt+click inside a plugin's editor does not drag the module
+- [ ] **GR.15 Grooves move automation only when asked** (user 2026-12-22): "Automation Too" stays in the groove window, off by default (GrooveSection::warpsAutomation false; the file says when it is on); automation is drawn and edited at its written place either way
+- [ ] **AQ.26 An edit copies the whole cable list into its undo step** (0.6 - 0.8 MB, 0.15 - 0.3 ms per move of a depth drag): an immutable list in chunks. Project::wires is read as a plain vector in many places; freeze_service.cpp sorts wire pointers by address
+- [ ] **AQ Open findings of the audit** (28, docs/reviews/AQ.md, each with where / effect / fix)

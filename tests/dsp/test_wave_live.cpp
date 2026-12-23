@@ -4,6 +4,7 @@
 //   - the alias proof: the region's output against the 64× double-precision reference with warp / fold / sync
 //     modulated at audio rate (wave_live_rig.h), at os 4 / 8 (16 in the slow tier), and the corrections' share;
 //   - Shape mode's alias suite (sine inputs, bin-exact, AliasMeter) at os 2 (|x| ≤ 1) and driven ×4 at os 4;
+//   - AQ.1: the per-lane form of calls of 8+ frames against the lanes form, bit for bit (random calls);
 //   - swaps crossfade; nothing allocates;
 //   - WS.1: exact curves (basic cycles, node curves, crossfade morphs, sine tables) against a double reference, the saw
 //     as the clamped identity, the fallbacks to the table, and a curve-fidelity measure of the table path.
@@ -12,11 +13,13 @@
 #include <doctest/doctest.h>
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <functional>
 #include <numbers>
+#include <random>
 #include <string>
 #include <tuple>
 
@@ -223,6 +226,87 @@ TEST_CASE("wavetable_live: the kernel is its double evaluation (os 1, static con
   }
 }
 
+TEST_CASE("wavetable_pos over a swept table (AQ.11): a moving fold / drive / bias is the shaped cycle, sample by sample") {
+  // The control runs over its whole range and back (0 → 1 → 0, or −1 → 1 → −1) in the period analysed, at audio rate as
+  // far as the reader goes (a value per sample). The yardstick: shapeValue of the table's whole cycle at 64x — what a
+  // still knob plays (baked). The live path (x8, its automatic factor) shapes a band-limited cycle: the same for a sine,
+  // another high end for a saw (since WT.5), as the message says.
+  constexpr uint32_t N = 1u << 13, k0 = 38, R = 64;  // 223 Hz at 48 kHz
+  struct Case {
+    const char* name;
+    SweepControl control;
+    BasicCycle wave;
+    double bound;  // dB of the yardstick's power
+  };
+  const Case cases[] = {{"fold, sine", SweepControl::Fold, BasicCycle::Sine, -52.0},
+                        {"fold, triangle", SweepControl::Fold, BasicCycle::Triangle, -45.0},
+                        {"fold, saw", SweepControl::Fold, BasicCycle::Saw, -45.0},
+                        {"drive, saw", SweepControl::Drive, BasicCycle::Saw, -45.0},
+                        {"bias, saw", SweepControl::Bias, BasicCycle::Saw, -45.0}};
+  for (const Case& c : cases) {
+    const std::string name = c.name;
+    CAPTURE(name);
+    const bool bias = c.control == SweepControl::Bias;
+    const Ctl axis = [](double t) { return 0.5 - 0.5 * std::cos(kTwoPi * t / N); };  // 0 … 1: the frame position
+    const Ctl value = [&, bias](double t) { return bias ? 2.0 * axis(t) - 1.0 : axis(t); };
+    const TablePtr plain = build({ftfix::basic(c.wave)}, kSr, {}, false, 1);
+    const Ctl zero = constant(0);
+    std::vector<double> y(static_cast<size_t>(N) * R), im(y.size(), 0.0);
+    const LiveLevels whole = liveLevels(plain->view(), 0.0f);  // every harmonic
+    for (size_t i = 0; i < y.size(); ++i) {
+      const double t = static_cast<double>(i) / R, v = value(t);
+      const double phi = static_cast<double>((i * k0) % y.size()) / static_cast<double>(y.size());
+      double slope = 0;
+      const double x = liveRead(plain->view(), 0.0f, whole, phi, &slope);
+      y[i] = shapeValue(x, valueShape(c.control == SweepControl::Fold ? v : 0.0, c.control == SweepControl::Drive ? v : 0.0, bias ? v : 0.0));
+    }
+    fftInPlace(y, im, false);
+    std::vector<double> want(N / 2 + 1);
+    for (uint32_t b = 0; b <= N / 2; ++b) want[b] = (b == 0 ? 1.0 : 2.0) * std::hypot(y[b], im[b]) / static_cast<double>(y.size());
+    // The swept table, read with the control as the position.
+    FrameTableBuilder b;
+    ftfix::SpecHolder s({ftfix::basic(c.wave)}, kSr, sweepFrames(c.control));
+    s.spec.sweep = {c.control, 0.0f};
+    auto built = b.build(s.spec);
+    REQUIRE(built.ok());
+    FrameTableSlot slot(std::make_shared<const FrameTable>(std::move(built.value())));
+    State st{Atom::WavetablePos, 1, kSr};
+    const KernelFn fn = findKernel(Atom::WavetablePos, 1, 0u);
+    REQUIRE(fn != nullptr);
+    std::vector<float> ph(N), at(N), out;
+    for (uint32_t pass = 0; pass < 2; ++pass) {  // (the second period: the reader has started)
+      std::vector<float> z(N);
+      rampPhase(0, N, k0, N, ph.data());
+      for (uint32_t i = 0; i < N; ++i) at[i] = static_cast<float>(axis(i));
+      for (uint32_t f = 0; f < N; f += 64) {
+        const float* ins[2] = {ph.data() + f, at.data() + f};
+        float* outs[1] = {z.data() + f};
+        KernelArgs a{ins, outs, st.mem.data(), &slot, 64, 2, 1, 0u};
+        fn(a);
+      }
+      out = std::move(z);
+    }
+    // The live path on the plain table, for scale.
+    LiveRegion live(8, kSr, WarpMode::Bend, false, zero, c.control == SweepControl::Fold ? value : zero, zero);
+    if (c.control == SweepControl::Drive) live.drive = value;
+    if (bias) live.bias = value;
+    FrameTableSlot plainSlot(plain);
+    const std::vector<double> got = amplitudes(out), liveAmps = amplitudes(renderLive(live, plainSlot, k0, N, N));
+    const auto top = static_cast<uint32_t>(18000.0 / kSr * N);  // (below the live path's decimator edge)
+    double e = 0, el = 0, p = 0, worst = 0;
+    for (uint32_t i = 1; i <= top; ++i) {
+      e += (got[i] - want[i]) * (got[i] - want[i]);
+      el += (liveAmps[i] - want[i]) * (liveAmps[i] - want[i]);
+      p += want[i] * want[i];
+      worst = std::max(worst, std::fabs(got[i] - want[i]));
+    }
+    const double db = 10.0 * std::log10(e / p), liveDb = 10.0 * std::log10(el / p);
+    MESSAGE(name << ": swept " << db << " dB, live path x8 " << liveDb << " dB of the shaped whole cycle; worst bin "
+                 << 20.0 * std::log10(worst) << " dBFS");
+    CHECK(db <= c.bound);
+  }
+}
+
 TEST_CASE("wavetable_live (CP.2): a few occupied lanes run per lane, bit for bit; free lanes are 0 and start fresh") {
   REQUIRE(pq::alloc_trap::installed());
   const TablePtr t = build({ftfix::basic(BasicCycle::Saw), ftfix::basic(BasicCycle::Square)}, kSr);
@@ -363,15 +447,170 @@ TEST_CASE("wavetable_live (CP.3): calls of 1 … 7 frames equal one long call bi
   }
 }
 
+// AQ.1: a call of 8+ frames runs each occupied lane 8 frames a step at any occupancy (a 1-lane op too). Its reference is
+// the lanes form at the same call lengths (wavetableLiveLanesForm: a frame at a time, 8 voices a step): outputs and
+// state bit for bit, for random mixes of params and audio-rate controls — params that rest, step (they ramp over the
+// call) and return to 0 —, positions on and between the frames of small and large tables, still to fast and backward
+// phases, voices that come and go, and a table swap while they sound.
+TEST_CASE("wavetable_live (AQ.1): calls of 8+ frames equal the lanes form bit for bit, whatever moves, rests or stops") {
+  REQUIRE(pq::alloc_trap::installed());
+  const TablePtr tables[3] = {
+      build({ftfix::basic(BasicCycle::Saw)}, kSr),
+      build({ftfix::basic(BasicCycle::Saw), ftfix::basic(BasicCycle::Square)}, kSr),
+      build({ftfix::basic(BasicCycle::Sine), ftfix::basic(BasicCycle::Saw), ftfix::basic(BasicCycle::Square),
+             ftfix::basic(BasicCycle::Triangle), ftfix::basic(BasicCycle::Pulse25)},
+            kSr)};
+  constexpr uint32_t kLengths[] = {8, 9, 15, 16, 64, 100, 128, 131, 256, 300};
+  constexpr uint32_t kMaxF = 300, kTrials = 360, kCalls = 9;
+  struct Range {
+    double lo, hi;
+  };
+  // position, warp, fold, sync, pd, drive, bias (the inputs 1 … 7)
+  constexpr Range kRange[8] = {{0, 1}, {0, 1}, {-1, 1}, {0, 1}, {0, 1}, {-1, 1}, {0, 1}, {-1, 1}};
+  std::mt19937 rng(20261222);
+  auto u = [&](double lo, double hi) { return std::uniform_real_distribution<double>(lo, hi)(rng); };
+  auto one = [&](uint32_t n) { return rng() % n == 0; };
+  pq::EpochReclaimer rec;
+  std::vector<float> src[8], yl(kMaxF * 8), yr(kMaxF * 8);
+  for (auto& v : src) v.resize(kMaxF * 8);
+  uint32_t rest = 0, ramps = 0, between = 0, dense = 0, sparse = 0, swaps = 0;  // calls that met each path
+  uint64_t violations = 0;
+  double peak = 0;
+  bool outputs = true, states = true;
+  for (uint32_t trial = 0; trial < kTrials && outputs && states; ++trial) {
+    CAPTURE(trial);
+    const uint32_t L = one(5) ? 1u : 8u, mode = rng() % 3, os = 1u << (rng() % 5);
+    const bool atRest = one(3);  // warp and sync are params at 0 throughout
+    uint32_t mask = (1u << 8) | (1u << 9);
+    if (one(16)) mask |= 1u;
+    for (uint32_t i = 1; i < 8; ++i)
+      if (!one(3)) mask |= 1u << i;
+    if (atRest) mask |= (1u << 2) | (1u << 4);
+    FrameTableSlot slot(tables[rng() % 3]);
+    State live(Atom::WavetableLive, L, kSr * os), ref(Atom::WavetableLive, L, kSr * os);
+    alignas(32) float param[10][8] = {};
+    std::fill(param[8], param[8] + 8, static_cast<float>(mode));
+    std::fill(param[9], param[9] + 8, one(2) ? 1.0f : 0.0f);
+    double phase[8], inc[8], centre[8][8], depth[8][8], speed[8][8];
+    for (uint32_t l = 0; l < 8; ++l) {
+      phase[l] = u(0, 1);
+      inc[l] = one(12) ? 0.0 : (one(4) ? -1.0 : 1.0) * std::exp(u(std::log(1e-5), std::log(0.3)));
+      for (uint32_t i = 1; i < 8; ++i) {
+        const Range r = kRange[i];
+        depth[i][l] = one(4) ? 0.0 : u(0, 0.5 * (r.hi - r.lo));
+        centre[i][l] = u(r.lo + depth[i][l], r.hi - depth[i][l]);
+        speed[i][l] = std::exp(u(std::log(1e-4), std::log(0.5)));
+      }
+    }
+    for (uint32_t c = 0; c < kCalls; ++c) {
+      const uint32_t n = kLengths[rng() % std::size(kLengths)];
+      uint32_t lanes = L == 1 ? 0xFFu : rng() & 0xFFu;
+      if (one(3) || lanes == 0) lanes = 0xFFu;
+      if (one(9)) {
+        slot.publish(tables[rng() % 3], rec);
+        ++swaps;
+      }
+      bool stepped = false;
+      for (uint32_t i = 0; i < 8; ++i) {
+        if (((mask >> i) & 1u) == 0) {
+          for (uint32_t f = 0; f < n; ++f)
+            for (uint32_t l = 0; l < L; ++l) {
+              double v;
+              if (i == 0) {
+                v = phase[l] + inc[l] * f;
+                v -= std::floor(v);
+              } else {
+                v = centre[i][l] + depth[i][l] * std::sin(speed[i][l] * (c * kMaxF + f));
+              }
+              src[i][static_cast<size_t>(f) * L + l] = static_cast<float>(v);
+            }
+          continue;
+        }
+        const uint32_t move = rng() % 8;  // a param: held (as in most blocks), back to 0, an end, or a new value
+        if ((atRest && (i == 2 || i == 4)) || (c > 0 && move < 4)) continue;
+        for (uint32_t l = 0; l < 8; ++l) {
+          const Range r = kRange[i];
+          const float v = move == 4   ? 0.0f
+                          : move == 5 ? static_cast<float>(one(2) ? r.lo : r.hi)
+                          : i == 3 && move == 6 ? static_cast<float>(u(0, 1.0 / 24.0))  // a fold below θ = π/2
+                                                : static_cast<float>(u(r.lo, r.hi));
+          stepped = stepped || (i > 1 && c > 0 && v != param[i][l]);
+          param[i][l] = v;
+        }
+      }
+      for (uint32_t l = 0; l < 8; ++l) phase[l] = std::fmod(phase[l] + inc[l] * n, 1.0);
+      const float* ins[10];
+      for (uint32_t i = 0; i < 10; ++i) ins[i] = ((mask >> i) & 1u) != 0 ? param[i] : src[i].data();
+      float *ol[1] = {yl.data()}, *orf[1] = {yr.data()};
+      std::fill(yl.begin(), yl.end(), 1.0f);
+      std::fill(yr.begin(), yr.end(), 1.0f);
+      KernelArgs a{ins, ol, live.mem.data(), &slot, n, 10, 1, mask};
+      a.laneMask = lanes;
+      KernelArgs b{ins, orf, ref.mem.data(), &slot, n, 10, 1, mask};
+      b.laneMask = lanes;
+      const KernelFn fn = findKernel(Atom::WavetableLive, L, mask);
+      REQUIRE(fn != nullptr);
+      if (L == 8 && one(10)) {  // a group without a voice (on a copy): silence, every lane's state back to zeros
+        State idle(Atom::WavetableLive, 8, kSr * os);
+        std::memcpy(idle.mem.data(), live.mem.data(), sizeof(WavetableLiveState));
+        KernelArgs z = a;
+        z.state = idle.mem.data();
+        z.laneMask = 0;
+        fn(z);
+        bool silent = true;
+        for (uint32_t i = 0; i < n * 8; ++i) silent = silent && yl[i] == 0.0f;
+        for (size_t i = 0; i < offsetof(WavetableLiveState, generation) / sizeof(float); ++i) silent = silent && idle.mem.data()[i] == 0.0f;
+        CHECK(silent);
+      }
+      violations += pq::alloc_trap::countRtViolations([&] { fn(a); });
+      wavetableLiveLanesForm(b, L);
+      CAPTURE(c);
+      CAPTURE(L);
+      CAPTURE(mode);
+      CAPTURE(mask);
+      CAPTURE(n);
+      CAPTURE(lanes);
+      outputs = std::memcmp(yl.data(), yr.data(), yl.size() * sizeof(float)) == 0;
+      // The state: the occupied lanes' values and the group's words. (A free lane's are zeros in both; the lanes form
+      // leaves its bendW / bendC, a cache.)
+      constexpr size_t kRows = offsetof(WavetableLiveState, generation) / (8 * sizeof(float));
+      const float *sl = live.mem.data(), *sr = ref.mem.data();
+      for (size_t r = 0; r < kRows; ++r)
+        for (uint32_t l = 0; l < L; ++l)
+          if (((lanes >> l) & 1u) != 0) states = states && std::memcmp(&sl[r * 8 + l], &sr[r * 8 + l], 4) == 0;
+      states = states && std::memcmp(sl + kRows * 8, sr + kRows * 8, sizeof(WavetableLiveState) - kRows * 32) == 0;
+      CHECK(outputs);
+      CHECK(states);
+      if (!outputs || !states) break;
+      for (uint32_t i = 0; i < n * L; ++i) peak = std::max(peak, std::fabs(static_cast<double>(yl[i])));
+      const int occupied = L == 1 ? 1 : std::popcount(lanes);
+      rest += atRest && mode == 0 ? 1 : 0;
+      ramps += stepped ? 1 : 0;
+      between += ((mask >> 1) & 1u) != 0 && param[1][0] > 0.0f && param[1][0] < 1.0f ? 1 : 0;
+      (occupied >= 3 ? dense : sparse) += 1;
+    }
+  }
+  CHECK(violations == 0);
+  CHECK(peak > 0.5);
+  // The generator reaches every path (a change to it that stops doing so is no longer this test).
+  CHECK(rest > 100);
+  CHECK(ramps > 500);
+  CHECK(between > 300);
+  CHECK(dense > 1000);
+  CHECK(sparse > 200);
+  CHECK(swaps > 100);
+}
+
 // CP.4 (atoms.h "KernelFramePair"): the per-frame pair — prepare at a block's first frame, then step a frame a call —
 // gives what the kernel's own one-frame calls give, bit for bit (outputs and the whole state), in every warp mode with
 // and without corrections: a lone voice on lane 0 (in place), three voices (the 8-lane form, free lanes cleared), the
-// lone voice on lane 2 (the step's fallback to the kernel), a 1-lane op; no allocation.
-TEST_CASE("wavetable_live (CP.4): the per-frame pair equals one-frame kernel calls bit for bit") {
+// lone voice on lane 2 (the step's fallback to the kernel), a 1-lane op; no allocation. AQ.2: the same with a reader on
+// the pair's tap, which `prepare` feeds: the phase and position of its frame, one sample a call.
+TEST_CASE("wavetable_live (CP.4): the per-frame pair equals one-frame kernel calls bit for bit, watched or not") {
   REQUIRE(pq::alloc_trap::installed());
   const TablePtr t = build({ftfix::basic(BasicCycle::Saw), ftfix::basic(BasicCycle::Square)}, kSr);
   FrameTableSlot slot(t);
-  constexpr uint32_t F = 900, kBlock = 64;
+  constexpr uint32_t F = 900;
   std::vector<float> src[6];
   for (auto& v : src) v.resize(F * 8);
   for (uint32_t i = 0; i < F; ++i)
@@ -388,10 +627,14 @@ TEST_CASE("wavetable_live (CP.4): the per-frame pair equals one-frame kernel cal
   const uint32_t mask = (1u << 2) | (1u << 6) | (1u << 7) | (1u << 8) | (1u << 9);
   for (const uint32_t lanes : {8u, 1u})
     for (const uint32_t mode : {0u, 1u, 2u})
-      for (const float corr : {0.0f, 1.0f}) {
+      for (const float corr : {0.0f, 1.0f})
+        for (const bool watched : {false, true}) {
         CAPTURE(lanes);
         CAPTURE(mode);
         CAPTURE(corr);
+        CAPTURE(watched);
+        FrameTableSlot seen(t);  // the pair's slot
+        if (watched) seen.tap()->addReader();
         std::fill(modeV, modeV + 8, static_cast<float>(mode));
         std::fill(corrV, corrV + 8, corr);
         const KernelFn fn = findKernel(Atom::WavetableLive, lanes, mask);
@@ -401,22 +644,22 @@ TEST_CASE("wavetable_live (CP.4): the per-frame pair equals one-frame kernel cal
         REQUIRE(pair.prepare != nullptr);
         const uint32_t W = lanes;
         // Frame f with lane mask `m`, through `k`.
-        auto frame = [&](KernelFn k, State& st, std::vector<float>& out, uint32_t f, uint32_t m) {
+        auto frame = [&](KernelFn k, State& st, const FrameTableSlot& sl, std::vector<float>& out, uint32_t f, uint32_t m) {
           const float* ins[10] = {src[0].data() + f * W, src[1].data() + f * W, warpP, src[3].data() + f * W,
                                   src[4].data() + f * W, src[5].data() + f * W, zero8, zero8, modeV, corrV};
           float* outs[1] = {out.data() + f * W};
-          KernelArgs a{ins, outs, st.mem.data(), &slot, 1, 10, 1, mask};
+          KernelArgs a{ins, outs, st.mem.data(), &sl, 1, 10, 1, mask};
           a.laneMask = m;
           k(a);
         };
         const uint32_t masks[3] = {0x01u, 0x49u, 0x04u};
         State kernel(Atom::WavetableLive, lanes, kSr), paired(Atom::WavetableLive, lanes, kSr);
         std::vector<float> yk(F * W), yp(F * W, 1.0f);
-        for (uint32_t f = 0; f < F; ++f) frame(fn, kernel, yk, f, masks[f / 300]);
+        for (uint32_t f = 0; f < F; ++f) frame(fn, kernel, slot, yk, f, masks[f / 300]);
         const uint64_t violations = pq::alloc_trap::countRtViolations([&] {
           for (uint32_t f = 0; f < F; ++f) {
-            if (f % kBlock == 0) frame(pair.prepare, paired, yp, f, masks[f / 300]);  // (writes nothing it outputs)
-            frame(pair.step, paired, yp, f, masks[f / 300]);
+            if (f % kFramePairPrepareFrames == 0) frame(pair.prepare, paired, seen, yp, f, masks[f / 300]);  // (outputs nothing)
+            frame(pair.step, paired, seen, yp, f, masks[f / 300]);
           }
         });
         CHECK(violations == 0);
@@ -424,6 +667,18 @@ TEST_CASE("wavetable_live (CP.4): the per-frame pair equals one-frame kernel cal
         // The state: every byte but the pair's own word.
         constexpr size_t kVar = offsetof(WavetableLiveState, stepVariant);
         CHECK(std::memcmp(kernel.mem.data(), paired.mem.data(), kVar) == 0);
+        // The tap: every full record, each sample the phase its frame read.
+        const uint64_t records = seen.tap()->written(0);
+        CHECK(records == (watched ? (F + kFramePairPrepareFrames - 1) / kFramePairPrepareFrames / pq::kVoiceTapSamples : 0u));
+        bool samples = true;
+        for (uint64_t r = 0; r < records; ++r) {
+          pq::VoiceTapRecord rec;
+          REQUIRE(seen.tap()->read(0, r, rec));
+          for (uint32_t q = 0; q < pq::kVoiceTapSamples; ++q)
+            for (uint32_t l = 0; l < W; ++l)
+              samples = samples && rec.sample[q][l] == src[0][(r * pq::kVoiceTapSamples + q) * kFramePairPrepareFrames * W + l];
+        }
+        CHECK(samples);
         double peak = 0;
         for (const float v : yk) peak = std::max(peak, std::fabs(static_cast<double>(v)));
         CHECK(peak > 0.1);

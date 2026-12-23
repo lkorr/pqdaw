@@ -176,3 +176,52 @@ TEST_CASE("BR22.F tap activity: a looked-at tap reports movement, a slow ramp to
   tap.hold(64);
   CHECK(tap.written() == w);
 }
+
+TEST_CASE("AQ.8 tap ring: asked for, it is written for kLeaseFrames, then nobody wants it; an ask says whether what it holds "
+          "is old; a refresh is an arrival without a wake") {
+  TapRing tap(1, 1024, 64);
+  std::vector<float> a(64, 0.25f);
+  const float* ch[1] = {a.data()};
+  auto write = [&] {
+    pq::RtScope rt;
+    tap.write(ch, 1, 64);
+  };
+  write();
+  CHECK_FALSE(tap.wanted());
+  CHECK(tap.written() == 0);
+  CHECK(tap.ask());  // nobody wanted it
+  CHECK(tap.wanted());
+  CHECK_FALSE(tap.ask());
+  for (uint32_t f = 0; f < TapRing::kLeaseFrames; f += 64) write();
+  CHECK_FALSE(tap.wanted());
+  const uint64_t w = tap.written();
+  CHECK(w == TapRing::kLeaseFrames);
+  write();
+  CHECK(tap.written() == w);
+  // Asked again and again (a view that draws): written without a gap.
+  CHECK(tap.ask());
+  for (int i = 0; i < 100; ++i) {
+    for (int k = 0; k < 13; ++k) write();
+    CHECK_FALSE(tap.ask());
+  }
+  CHECK(tap.written() == w + 100 * 13 * 64);
+  // A source that is skipped counts down too, and goes on at the value that stands.
+  for (uint32_t f = 0; f < TapRing::kLeaseFrames; f += 256) {
+    pq::RtScope rt;
+    tap.hold(256);
+  }
+  CHECK_FALSE(tap.wanted());
+  float x = 0.0f;
+  REQUIRE(tap.read(0, tap.written() - 1, 1, &x) == 1);
+  CHECK(x == 0.25f);
+  // A reader wants it all the time: an ask beside one is no news.
+  tap.addReader();
+  CHECK_FALSE(tap.ask());
+  tap.removeReader();
+  pq::TapActivity act;
+  uint32_t wakes = 0;
+  act.setHook([](void* n) { ++*static_cast<uint32_t*>(n); }, &wakes);
+  act.refresh();
+  CHECK(act.arrivals() == 1);
+  CHECK(wakes == 0);
+}

@@ -39,13 +39,13 @@ struct Rig {
   DocumentStore store;
   TrackId track;
   DeviceId mod;
-  explicit Rig(const char* key) {
+  explicit Rig(const char* key, double right = 1.0) {  // `right`: the right input, times the left one
     store.setDeviceLibrary(&library());
     track = run(store, ops::createTrack(*store.current(), store.ids(), TrackKind::Audio, {}, "A")).tracks.at(0);
     SourceKit k(store.ids());
     const auto step = k.op("delay", {{"x", k.V(1.0)}, {"time", k.V(kAt / kRate)}});
     const auto x = k.op("sub", {{"a", step}, {"b", k.op("z1", {{"x", step}})}});
-    const DeviceId src = run(store, ops::pasteBlocks(*store.current(), store.ids(), track, k.finish(x, x))).devices.at(0);
+    const DeviceId src = run(store, ops::pasteBlocks(*store.current(), store.ids(), track, k.finish(x, k.op("mul", {{"a", x}, {"b", k.V(right)}})))).devices.at(0);
     run(store, ops::insertOnPath(*store.current(), store.ids(), src, 0));
     mod = test_blocks::addModule(store, track, key);
   }
@@ -111,6 +111,53 @@ TEST_CASE("FX.2 Phaser-Flanger, flanger: Time T without feedback is a comb, its 
   const std::vector<double> nt = notches(r.response(), -20.0, 2000);
   REQUIRE(nt.size() >= 3);
   for (size_t k = 0; k < 3; ++k) CHECK(nt[k] == doctest::Approx((k + 0.5) / 0.001).epsilon(0.02));
+}
+
+// AQ.14: a press of one of these compiled the whole track anew (heard 60 to 200 ms later): they are params now, and the
+// Utility's matrix written without choices is the one it was: with (l, r) the inputs by the channel mode, then each side times
+// its phase, m = (l + r) / 2 and s = (l - r) / 2 by the width or the Mid/Side balance; L = m + s, R = m - s, by balance and gain.
+TEST_CASE("AQ.14 the Utility's and the EQ Three's switches are params: a press compiles nothing, and the matrix is as it was") {
+  auto press = [](Rig& r, const char* name, double value) {
+    CAPTURE(std::string(name));
+    const DeviceId v = test_blocks::member(*r.store.current(), r.mod, name);
+    REQUIRE(v.valid());
+    const Snapshot before = r.store.current();
+    REQUIRE(r.store.dispatch(SetDeviceParam{v, std::string(kValueParam), dsp::curvePosition(*findDevice(*before, v).device->curve(kValueParam), value, 0.0)}).ok());
+    if (r.store.current() != before) CHECK((r.store.lastChanges().flags & kChangeStructural) == 0);
+  };
+  Rig u("utility", -0.5);  // L 1, R -0.5
+  const struct {
+    int chan;
+    double invL, invR, mono, msMode, width, ms, balance, mute;
+  } cases[] = {{0, 0, 0, 0, 0, 1.0, 0.0, 0.0, 0},  {1, 0, 0, 0, 0, 1.0, 0.0, 0.0, 0}, {2, 0, 1, 0, 0, 1.0, 0.0, 0.0, 0},  {3, 1, 0, 0, 0, 1.0, 0.0, 0.3, 0},
+               {0, 0, 0, 0, 0, 0.25, 0.0, 0.0, 0}, {0, 1, 0, 1, 0, 2.0, 0.0, 0.0, 0}, {3, 0, 1, 0, 1, 1.0, -0.6, 0.0, 0}, {0, 0, 0, 0, 1, 3.0, 0.4, -0.5, 0},
+               {1, 1, 1, 1, 1, 0.5, 0.4, 0.0, 0},  {0, 0, 0, 0, 0, 1.0, 0.0, 0.0, 1}};
+  for (const auto& c : cases) {
+    CAPTURE(c.chan);
+    CAPTURE(c.invL);
+    CAPTURE(c.invR);
+    CAPTURE(c.mono);
+    CAPTURE(c.msMode);
+    CAPTURE(c.mute);
+    press(u, "Channel Mode", c.chan);
+    press(u, "Phase L", c.invL);
+    press(u, "Phase R", c.invR);
+    press(u, "Mono", c.mono);
+    press(u, "Mid/Side Mode", c.msMode);
+    press(u, "Mute", c.mute);
+    press(u, "Width", c.width);
+    press(u, "Mid/Side", c.ms);
+    press(u, "Balance", c.balance);
+    const double l = (c.chan < 2 ? 1.0 : -0.5) * (c.invL != 0.0 ? -1.0 : 1.0), r = (c.chan % 2 == 1 ? 1.0 : -0.5) * (c.invR != 0.0 ? -1.0 : 1.0);
+    const double gm = c.mono != 0.0 ? 1.0 : c.msMode != 0.0 ? std::min(1.0, 1.0 - c.ms) : 1.0;
+    const double gs = c.mono != 0.0 ? 0.0 : c.msMode != 0.0 ? std::min(1.0, 1.0 + c.ms) : c.width;
+    const double mid = 0.5 * gm * (l + r), side = 0.5 * gs * (l - r), g = c.mute != 0.0 ? 0.0 : 1.0;
+    const golden::Channels o = render(u.store.current(), kAt + 2 * kBlock);
+    CHECK(o[0][kAt] == doctest::Approx(g * std::min(1.0, 1.0 - c.balance) * (mid + side)).epsilon(1e-5));
+    CHECK(o[1][kAt] == doctest::Approx(g * std::min(1.0, 1.0 + c.balance) * (mid - side)).epsilon(1e-5));
+  }
+  Rig e("eq_three");
+  for (const char* kill : {"Kill Low", "Kill Mid", "Kill High"}) press(e, kill, 1.0);  // (what a kill does: below)
 }
 
 TEST_CASE("FX.2 EQ Three: flat at 0 dB; a kill takes its band out; every kill: silence; +6 dB on Low") {

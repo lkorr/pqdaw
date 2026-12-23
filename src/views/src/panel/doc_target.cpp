@@ -549,6 +549,9 @@ public:
     return path.empty() ? nullptr : ctx_.analysisFeed(b->device, path);
   }
   std::shared_ptr<MetaFace> engineFace(const doc::Binding& b, std::string_view typeId, FaceHost* host) override {
+    // AQ.9: the host the faces wake is the target's, not the one a face was made with: a panel makes its elements before
+    // it has a host (its constructor), and the faces are shared — made then, they woke nobody.
+    if (host != nullptr) faceHost_ = host;
     const bool signal = b.kind == doc::BindingKind::Signal;
     if (!signal && b.kind != doc::BindingKind::Data) return nullptr;
     const meta::Type* type = signal ? meta::findType(typeId) : metaTypeAt(ctx_, b.device, b.meta);
@@ -563,11 +566,11 @@ public:
       const std::string path = doc::tapPath(doc::ElementTap::Signal, b.name);
       f->bind(std::make_unique<LocalTarget>(*type), nullptr);
       if (f->wantsAnalysis())
-        f->setAnalysis([ctx, dev, path] { return ctx->analysisFeed(dev, path); }, wakeOf(host, f.get()));
+        f->setAnalysis([ctx, dev, path] { return ctx->analysisFeed(dev, path); }, wakeOf(f.get()));
     } else {
       f->bind(std::make_unique<DocTarget>(ctx_, dev, b.meta, *type), ctx_.faceVoices(dev, b.meta));
       engines_.push_back({dev, b.meta, f.get()});  // TL.6: shown positions reach it (showPosition)
-      if (f->wantsAnalysis()) f->setAnalysis([ctx, dev] { return ctx->analysisFeed(dev); }, wakeOf(host, f.get()));
+      if (f->wantsAnalysis()) f->setAnalysis([ctx, dev] { return ctx->analysisFeed(dev); }, wakeOf(f.get()));
     }
     faces_.emplace(std::move(key), f);
     return f;
@@ -1186,9 +1189,10 @@ private:
   mutable doc::Snapshot mappedSnap_;
   mutable std::vector<Mapped> mapped_;
 
-  static std::function<void()> wakeOf(FaceHost* host, Face* f) {
-    return [host, f] {
-      if (host != nullptr) host->faceNeedsUpdate(*f);
+  FaceHost* faceHost_ = nullptr;  // the panel's (engineFace); it owns the panel and with it this target
+  std::function<void()> wakeOf(Face* f) {
+    return [this, f] {
+      if (faceHost_ != nullptr) faceHost_->faceNeedsUpdate(*f);
     };
   }
 };

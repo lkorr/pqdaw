@@ -589,12 +589,10 @@ void ArrangementAutomation::damageDrag() {
     padR = s.px(au::kPointGrab) + s.px(96.0f);  // the readout sits right of the point
   } else if (drag_.kind == DragKind::Draw) {
     // The stroke's range (its ends hold the old envelope outside: nothing else changes).
-    if (!drag_.preview.empty() && drag_.previewValid) {
-      const std::vector<doc::Breakpoint> drawn = strokePoints();
-      if (!drawn.empty()) {
-        t0 = static_cast<double>(drawn.front().tick);
-        t1 = static_cast<double>(drawn.back().tick);
-      }
+    if (!drag_.stroke.empty() && drag_.previewValid) {
+      const TickRange r = strokeRange();
+      t0 = static_cast<double>(r.start);
+      t1 = static_cast<double>(r.end);
     }
     padL = padR = s.px(au::kPointRadius) + 2;
   } else if (drag_.kind == DragKind::Curve) {
@@ -764,7 +762,8 @@ bool ArrangementAutomation::pointer(const PointerEvent& e) {
 
 doc::TrackId ArrangementAutomation::frozenLane(const AutomationBand& b) const {
   if (!doc::isDeviceParamKind(b.param.kind)) return {};
-  const doc::Track* home = doc::laneHome(*view_.shown(), b.param);
+  const doc::Project& p = *view_.shown();
+  const doc::Track* home = b.owner.valid() ? doc::findTrackPtr(p, b.owner) : doc::laneHome(p, b.param);  // (its lane is there)
   return home != nullptr && home->frozen ? home->id : doc::TrackId{};
 }
 
@@ -910,7 +909,7 @@ void ArrangementAutomation::dragTo(const PointerEvent& e) {
   if (drag_.kind == DragKind::Draw) {  // BR.AE: every move draws (no slop: the stroke starts at the press)
     drag_.moved = true;
     drawTo(e.pos, (e.mods & mod::kShift) != 0);
-    updatePreview();
+    drag_.previewDue = true;  // AQ.21: the paint's: a long stroke's fit takes ms, and it ran twice per move
     damageDrag();
     return;
   }
@@ -963,6 +962,7 @@ void ArrangementAutomation::dragTo(const PointerEvent& e) {
 }
 
 void ArrangementAutomation::updatePreview() {
+  drag_.previewDue = false;
   drag_.preview = drag_.orig;
   const doc::ParamRange range = editRange(*view_.shown(), drag_.band.param);
   readoutText_.clear();
@@ -1023,18 +1023,30 @@ void ArrangementAutomation::drawTo(Vec2 pos, bool steps) {
 // whose curved segments (each its own Breakpoint::curve) stay within max(0.3 %, 0.75 px) of the stroke on the lane's
 // display position (doc::ops::fitAutomation). Shift swaps the two (freehand while snapping; steps of a beat, or of
 // the grid's cells, without). A click (one tick): one grid cell (a beat without a grid) at its value.
-std::vector<doc::Breakpoint> ArrangementAutomation::strokePoints() const {
+bool ArrangementAutomation::strokeSteps() const {
+  return drag_.stroke.back().tick == drag_.stroke.front().tick || grid().snapping() != drag_.steps;
+}
+
+TickRange ArrangementAutomation::strokeCell(Ticks t) const {
+  const Grid g = grid();
+  return g.enabled() ? g.cellAt(t) : TickRange{t, t + kPpq};
+}
+
+TickRange ArrangementAutomation::strokeRange() const {
+  const Ticks a = drag_.stroke.front().tick, z = drag_.stroke.back().tick;
+  return strokeSteps() ? TickRange{strokeCell(a).start, strokeCell(z).end} : TickRange{a, z};
+}
+
+std::vector<doc::Breakpoint> ArrangementAutomation::strokePoints() {
   std::vector<doc::Breakpoint> out;
   const std::vector<doc::Breakpoint>& st = drag_.stroke;
   if (st.empty()) return out;
+  ++stats_.strokeFits;
   const ParamDisplay d = paramDisplay(*view_.shown(), drag_.band.param);
   const doc::ParamRange range = editRange(*view_.shown(), drag_.band.param);
   auto value = [&](double norm) { return static_cast<float>(std::clamp(displayValue(d, norm), range.min, range.max)); };
-  const Grid g = grid();
-  auto cellAt = [&](Ticks t) { return g.enabled() ? g.cellAt(t) : TickRange{t, t + kPpq}; };
-  const bool click = st.back().tick == st.front().tick;
-  if (click || g.snapping() != drag_.steps) {
-    TickRange c = cellAt(st.front().tick);
+  if (strokeSteps()) {
+    TickRange c = strokeCell(st.front().tick);
     size_t i = 0;
     double v = st.front().value;
     constexpr int kMaxCells = 4096;
@@ -1043,7 +1055,7 @@ std::vector<doc::Breakpoint> ArrangementAutomation::strokePoints() const {
       out.push_back({c.start, value(v), 0.0f, {}});
       out.push_back({c.end, value(v), 0.0f, {}});
       if (c.end > st.back().tick) break;
-      c = cellAt(c.end);
+      c = strokeCell(c.end);
     }
     return out;
   }
@@ -1243,19 +1255,28 @@ bool ArrangementAutomation::insertShape(doc::ops::ShapeKind kind) {
 
 void ArrangementAutomation::reenable() { ctx_.reenableAutomation(); }
 
-void ArrangementAutomation::afterDocumentChange(const doc::StoreEvent& e) {
-  if (e.kind == doc::StoreEventKind::Reset) {
-    tracks_.clear();
-    drag_ = {};
-    readoutText_.clear();
-    selPoints_.clear();
-    selIds_.clear();
-    selRange_.reset();
-    return;
-  }
-  if (drag_.kind == DragKind::Points || drag_.kind == DragKind::Curve) {  // the lane changed under the drag
-    drag_ = {};
-    readoutText_.clear();
+void ArrangementAutomation::documentReset() {
+  tracks_.clear();
+  drag_ = {};
+  readoutText_.clear();
+  selPoints_.clear();
+  selIds_.clear();
+  selRange_.reset();
+}
+
+// AQ.21 (audit views-timeline-10, -11): this ran before the rows were renewed. A selected point an undo took away was looked
+// up in the old lane and stayed selected (Delete and the arrows were then refused for all of them), and any change from
+// elsewhere — a mapped knob, a plugin's own window, a take coming in — ended a drag, whose release did nothing.
+void ArrangementAutomation::afterDocumentChange() {
+  if (drag_.kind == DragKind::Points || drag_.kind == DragKind::Curve) {
+    // (lane nodes are shared between snapshots: the same node is the same envelope)
+    const std::optional<AutomationBand> b = band(drag_.band.track, drag_.band.param, drag_.band.overClips);
+    if (b && b->lane == drag_.band.lane) {
+      drag_.band = *b;
+    } else {  // the lane changed under the drag
+      drag_ = {};
+      readoutText_.clear();
+    }
   } else if (drag_.kind == DragKind::Range) {  // AU.2: it selects the points of the lane as it is now
     const LaneLookup l = view_.model().lane(drag_.band.param);
     drag_.band.lane = l.lane;

@@ -309,7 +309,8 @@ std::shared_ptr<const Cables> cablesOf(const Project& p00, const graph::PatchLib
       }
     }
   }
-  const Project& b = c->notes.any || plain || c->replicas.any() ? c->base : p;  // AP.2: the project as its note devices leave it
+  if (!(c->notes.any || plain || c->replicas.any())) c->base = p;  // (AQ.11 reads it later: never left empty)
+  const Project& b = c->base;  // AP.2: the project as its note devices leave it
   c->q = withGroupsOff(b);
   const MainLinks mainLinks(b);  // one pass over the wires for every track's path
   forEachTrack(c->q, [&](const Track& t, const Track*) {  // (q's tracks: GU.11 a switched-off group's blocks are off)
@@ -574,7 +575,7 @@ struct PluginLower {
 bool addsAfterLaw(const Wire& w, const Device& d);  // TX.knob-curves (below)
 
 // PF.6: a project's wires by target device id (a mixer wire under its `to` as well; users filter).
-using WiresTo = std::unordered_map<uint32_t, std::vector<const Wire*>>;
+using WiresTo = WiresByTarget;  // (wire_depth.h)
 WiresTo wiresByTarget(const Project& p) {
   WiresTo out;
   out.reserve(wiresOf(p).size());
@@ -629,6 +630,11 @@ public:
         anyWired = true;
       }
     if (anyWired) c.wired = wired;
+    if (type->sweep != nullptr) {  // AQ.11: what drives them, read off the stored cables (its main paths' links too)
+      const Project& stored = u_.callees.cables != nullptr ? u_.callees.cables->base : p_;
+      if (!storedInto_) storedInto_ = wiresByTarget(stored);
+      sweepParams(stored, d, *type, wired, modulated, &*storedInto_);
+    }
     return expandInstance(d, t, "", *type, c, settings, modulated);
   }
 
@@ -659,7 +665,7 @@ private:
       resolved[i] = std::clamp(resolved[i], std::min(type.settings[i].min, type.settings[i].max),
                                std::max(type.settings[i].min, type.settings[i].max));
     const std::vector<meta::ResourceRequest> requests =
-        type.resources != nullptr ? type.resources(resolved) : std::vector<meta::ResourceRequest>{};
+        type.resources != nullptr ? type.resources(resolved, modulated) : std::vector<meta::ResourceRequest>{};
     std::vector<uint32_t> slots;
     // TMM.8-fix: the table's structural variant rides in the index's upper bits (meta::Type::tableVariant).
     const uint32_t variant = type.tableVariant != nullptr ? type.tableVariant(resolved, modulated) & 0xFFFFu : 0u;
@@ -703,6 +709,7 @@ private:
   UserCallees& u_;
   const MetaSlotOf* slotOf_;
   const WiresTo& wiresTo_;
+  std::optional<WiresTo> storedInto_;  // AQ.11: of Cables::base, made at the first device that asks
 };
 
 // BP.1 (lower.h "Free devices"): whether a switched-off device's MAIN INPUT takes the same signal shape as its main
@@ -1270,6 +1277,8 @@ public:
     consts_.emplace_back(id, port);
     return port;
   }
+  // A constant whose node has an id of its own (AQ.8: a driven control's ring slot; the literal pool below is finite).
+  PortRef own(double v, uint32_t id) { return PortRef{take(p_.addConst(graph::Constant::real(v)), id), 0}; }
   // A literal of a device setting (T4.1): its own node, its id from the track's constant pool (stateless: the id
   // only has to be unique in the patch).
   PortRef literal(double v) {
@@ -3875,19 +3884,17 @@ enum WireK : uint32_t {
 };
 // A driven param's nodes (keyed by its first wire: kWTarget + k; GU.1: a site no wire reaches by its lowest automation
 // lane (an entity id like a wire's: NodeRole::Wire, kWTarget + k)): the knob, the sum, the curve atom and the stages
-// after it. (The unused slots keep the other nodes' ids.) FD.2: kT(U)UpLane / kT(U)DownLane are the tap's first lane of
-// a control a lane cable drives (lower.h "Lane cables").
+// after it.
 enum TargetK : uint32_t {
-  kTKnob, kTUpLane, kTDownLane, kTCurve, kTAdd, kTClip, kTUUpLane, kTUDownLane, kTConv, kTRoundAdd, kTFloor,
-  kTUpSub, kTUpMax, kTDownSub, kTDownMax, kTPack, kTExport,
-  kTRoundMul, kTRoundStep,
-  kTVoice,  // bug-mod-ghost: the position tap's voice_last (per voice: the newest voice's; a global value: an alias)
+  kTKnob, kTAdd, kTCurve,
   // the added stage's nodes (keyed by the stage's first wire): TX.patching's units law, GU.1's add-in-units stage
-  kTUAdd, kTUClip, kTURoundAdd, kTUFloor, kTUUpSub, kTUUpMax, kTUDownSub, kTUDownMax, kTUPack, kTUExport,
+  kTUAdd, kTUClip, kTURoundAdd, kTUFloor, kTURoundMul, kTURoundStep,
   kTUConv,  // GU.1: the output conversion after an add-in-units stage (db_to_gain)
-  kTUVoice,  // bug-mod-ghost: the stage tap's voice_last
+  // AQ.8: the ring (lower.h "Modulation wires", ring): how far the wires moved the control, its first lane (FD.2: a
+  // control a lane cable drives), the newest voice's (bug-mod-ghost; a global value: an alias), the ring's slot, the tap
+  kTMoved, kTMovedLane, kTMovedVoice, kTRingSlot, kTRing,
 };
-static_assert(static_cast<uint32_t>(kWTarget) + static_cast<uint32_t>(kTUVoice) < kWireNodeSlots, "a wire's nodes fit its NodeRole::Wire slots");
+static_assert(static_cast<uint32_t>(kWTarget) + static_cast<uint32_t>(kTRing) < kWireNodeSlots, "a wire's nodes fit its NodeRole::Wire slots");
 static_assert(kWMid == 13, "stereoOnly (above) names the slot by number");
 // MD.1: a Depth wire's normalisation (wire_depth.h) — it ends on a param, never an input, so the mid slots (an input's)
 // are free: its scale and offset params, each times its depth (param rate), then one muladd with the source (kWTerm).
@@ -3903,10 +3910,6 @@ std::string_view reducerAtom(WireReducer r) noexcept {
     case WireReducer::Loudest: return "voice_loudest";
   }
   return "voice_sum";
-}
-
-std::string tapPort(DeviceId device, std::string_view param) {
-  return "tap_d" + std::to_string(device.value) + "_" + std::string(param);
 }
 
 // BR.K (2026-11-28_00-42-09): whether a wide signal reaches meta device `d`'s inputs as its mid (l + r) / 2: a meta
@@ -3932,8 +3935,8 @@ struct Site {
 };
 
 // The wires of plan node `node` (its outgoing cross-track wires: root exports m<wire>), then every param the patch
-// builds (modulated, automated), each connected to its pins. Each modulated param's tap goes to `taps`
-// (graph track `track`).
+// builds (modulated, automated), each connected to its pins. Each modulated param is listed in `taps` (graph track
+// `track`).
 void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std::vector<ModulationTap>* taps,
                 std::vector<CurveSite>* curves) {
   Ir& ir = b.ir;
@@ -4195,7 +4198,7 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
     const LDev& d = td[dev];
     const std::string devId = std::to_string(d.device->id.value);
     // Stages 2 and 3: value = clamp(centre + Σ signals, lo, hi), rounded to `step` (step 1: floor(x + 0.5), T4.7's
-    // rounding); the tap is how far up / down the wires moved it (zero exactly when they do not move it).
+    // rounding).
     PortRef v;
     // FD.2 (lower.h "Lane cables"): a lane cable drives the control: its value is per lane (every atom below broadcasts).
     // FD.11 (lower.h "Lane tabs"): a value block with lane offsets: its knob position is per lane (All + offset) too.
@@ -4230,8 +4233,7 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
       }
       return ir.atom("muladd", {gain, src, bias}, wid(w, kWTerm));
     };
-    auto addStage = [&](const std::vector<const LWire*>& list, double lo, double hi, bool clamp, double step,
-                        bool tapIt, ModulationTap::Domain domain) {
+    auto addStage = [&](const std::vector<const LWire*>& list, double lo, double hi, bool clamp, double step) {
       auto tid = [&](uint32_t k) { return wid(*list.front(), kWTarget + k); };
       const PortRef centre = v;
       PortRef sum = kPending;
@@ -4244,25 +4246,11 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
       if (step == 1.0) {
         x = ir.atom("floor", {ir.atom("add", {x, ir.konst(0.5, kCHalf)}, tid(kTURoundAdd))}, tid(kTUFloor));
       } else if (step > 0.0) {
-        const PortRef q = ir.atom("floor", {ir.atom("add", {ir.atom("mul", {x, ir.literal(1.0 / step)}, tid(kTRoundStep)),
+        const PortRef q = ir.atom("floor", {ir.atom("add", {ir.atom("mul", {x, ir.literal(1.0 / step)}, tid(kTURoundStep)),
                                                             ir.konst(0.5, kCHalf)},
                                                    tid(kTURoundAdd))},
                                   tid(kTUFloor));
-        x = ir.atom("mul", {q, ir.literal(step)}, tid(kTRoundMul));
-      }
-      if (tapIt) {
-        // FD.2: on a per-lane control the ring shows the first lane (the tap is two channels: up, down).
-        PortRef du = ir.atom("sub", {x, centre}, tid(kTUUpSub));
-        if (laned) du = ir.atom("channel", {du, b.c0()}, tid(kTUUpLane));
-        const PortRef up = ir.atom("max", {du, b.c0()}, tid(kTUUpMax));
-        PortRef dd = ir.atom("sub", {centre, x}, tid(kTUDownSub));
-        if (laned) dd = ir.atom("channel", {dd, b.c0()}, tid(kTUDownLane));
-        const PortRef down = ir.atom("max", {dd, b.c0()}, tid(kTUDownMax));
-        const std::string port = tapPort(d.device->id, name);
-        // bug-mod-ghost: per voice the newest voice's (voice_last; on a global value an alias), not the sum over them.
-        const PortRef packed = ir.atom("pack", {up, down}, tid(kTUPack), 2);
-        ir.exportPort(port, ir.atom("voice_last", {packed}, tid(kTUVoice)), tid(kTUExport));
-        if (taps != nullptr) taps->push_back(ModulationTap{d.device->id, name, track, port, domain});
+        x = ir.atom("mul", {q, ir.literal(step)}, tid(kTURoundMul));
       }
       v = x;
     };
@@ -4311,27 +4299,28 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
     }
     const bool convertLater = !added.empty() && curve.output != dsp::CurveOutput::None;
     v = ir.atom("curve", {p, ir.literal(convertLater ? 0.0 : 1.0), ir.literal(static_cast<double>(slot))}, sid(kTCurve));
-    if (!wires.empty() && added.empty()) {  // the tap in position (the views clamp the ring)
-      PortRef du = ir.atom("sub", {p, pk}, sid(kTUpSub));  // (FD.2: a per-lane control's first lane)
-      if (laned) du = ir.atom("channel", {du, b.c0()}, sid(kTUpLane));
-      const PortRef up = ir.atom("max", {du, b.c0()}, sid(kTUpMax));
-      PortRef dd = ir.atom("sub", {pk, p}, sid(kTDownSub));
-      if (laned) dd = ir.atom("channel", {dd, b.c0()}, sid(kTDownLane));
-      const PortRef down = ir.atom("max", {dd, b.c0()}, sid(kTDownMax));
-      const std::string port = tapPort(d.device->id, name);
-      const PortRef packed = ir.atom("pack", {up, down}, sid(kTPack), 2);
-      ir.exportPort(port, ir.atom("voice_last", {packed}, sid(kTVoice)), sid(kTExport));  // bug-mod-ghost (as above)
-      if (taps != nullptr) taps->push_back(ModulationTap{d.device->id, name, track, port, ModulationTap::Domain::Position});
-    }
+    const PortRef curved = v;
     if (!added.empty()) {
       double lo = std::min(curve.min, curve.max), hi = std::max(curve.min, curve.max);
       if (curve.mode == dsp::CurveMode::Signed) {
         hi = std::max(std::fabs(lo), std::fabs(hi));
         lo = -hi;
       }
-      addStage(added, lo, hi, curve.mode != dsp::CurveMode::Wrap, curve.step, true, ModulationTap::Domain::Curve);
-      if (convertLater) v = ir.atom("db_to_gain", {v}, wid(*added.front(), kWTarget + static_cast<uint32_t>(kTUConv)));
+      addStage(added, lo, hi, curve.mode != dsp::CurveMode::Wrap, curve.step);
     }
+    if (first != nullptr) {  // the ring: in position (the views clamp it), or in the curve's units after stage 2
+      const uint32_t ring = b.o.ringSlotBase != 0 && slot != 0 ? b.o.ringSlotBase + slot : 0u;
+      if (ring != 0) {
+        PortRef moved = added.empty() ? ir.atom("sub", {p, pk}, sid(kTMoved)) : ir.atom("sub", {v, curved}, sid(kTMoved));
+        if (laned) moved = ir.atom("channel", {moved, b.c0()}, sid(kTMovedLane));
+        moved = ir.atom("voice_last", {moved}, sid(kTMovedVoice));
+        ir.atom("trace_tap", {ir.own(static_cast<double>(ring), sid(kTRingSlot)), moved}, sid(kTRing), 1);
+      }
+      if (taps != nullptr)
+        taps->push_back(ModulationTap{d.device->id, name, track, ring,
+                                      added.empty() ? ModulationTap::Domain::Position : ModulationTap::Domain::Curve});
+    }
+    if (convertLater) v = ir.atom("db_to_gain", {v}, wid(*added.front(), kWTarget + static_cast<uint32_t>(kTUConv)));
     if (curves != nullptr) {  // TX.mod-bands: the final value (the response displays' set port)
       (*curves)[siteIndex].value = ir.idOf(v.node);
       (*curves)[siteIndex].valuePort = v.port;
@@ -5646,8 +5635,7 @@ out.wires = withLinks(wp.states, *cables, pl);
     out.graph.wires.push_back({{l.from, l.pre ? "pre" : "post"}, {l.to, "s" + std::to_string(from.value)}, W::Audio});
     if (l.delayed) out.delayedSends.push_back(DelayedSend{from, pl.nodes[l.to].track->id});
   }
-  // T4.7: cross-track wires (the partition merges their units, unless that would join two instruments: a bus), then
-  // the modulation taps (buses the views meter).
+  // T4.7: cross-track wires (the partition merges their units, unless that would join two instruments: a bus).
   // RT.2: whether graph track i's patch reads its Audio In cable (a frozen recording track's does not).
   auto readsCable = [&](uint32_t i) { return std::find(recTaps.begin(), recTaps.end(), i) != recTaps.end(); };
   for (const LWire& w : wp.wires)
@@ -5671,7 +5659,6 @@ out.wires = withLinks(wp.states, *cables, pl);
       const std::string port = remotePortName(devs[r.host][r.hostDev].device->id);
       out.graph.wires.push_back({{r.host, port}, {r.home, port}, W::Audio});
     }
-  for (const ModulationTap& t : out.taps) out.graph.taps.push_back({t.track, t.port});
   // FZ.2: the freeze render's capture points are buses too ("<id>:own": renderPass captures them).
   for (const uint32_t i : ownTaps) out.graph.taps.push_back({i, "own"});
   // RT.2 (lower.h "Audio In"): the Audio In cables from a mixer's output read that track's `post` export; the recording
@@ -5716,6 +5703,7 @@ out.wires = withLinks(wp.states, *cables, pl);
       graph::ProjectTrack st = out.graph.tracks[n];
       st.id = kShadowTrackBase | (pl.nodes[b].track->id.value << 6 & 0x3FFFFFC0u) | static_cast<uint32_t>(k & 63);
       st.name += " (resampled by " + pl.nodes[b].track->name + ")";
+      st.shadow = true;  // AQ.8: its original writes the displays (a tap has one writer)
       out.graph.tracks.push_back(std::move(st));
       out.patches.push_back(out.patches[n]);
       out.trackIds.push_back(out.trackIds[n]);

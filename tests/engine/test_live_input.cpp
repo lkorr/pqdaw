@@ -474,6 +474,21 @@ TEST_CASE("live input: Engine merges live notes into the slot after the timeline
   for (int i = 0; i < 4; ++i) run(0);
   CHECK(en.liveInput().heldNotes() == 1);
   CHECK_FALSE(en.liveInput().idle());
+  // The device stops while a listening track's note is held: it ends in the track's capture ring there.
+  auto ring = std::make_shared<e::CaptureRing>(8);
+  auto t = track(3, 1u);
+  t.capture = ring;
+  en.liveInput().publish(image({t}));
+  run(0);
+  REQUIRE(en.liveInput().ports().push(0, msg(0, 0x90, 72, 100)));
+  run(0);
+  run(0);
+  en.audioOffline();
+  std::vector<e::CapturedNote> got;
+  ring->read(0, got);
+  REQUIRE(got.size() == 1);
+  CHECK(got[0].endTime == en.time());
+  CHECK(got[0].engineTime == en.time() - 128);
 }
 
 TEST_CASE("live input: BlockAdapter hands each engine block its callback's host time and output offset") {
@@ -587,6 +602,36 @@ TEST_CASE("live input: capture rings keep every note a listening track plays, al
   CHECK(got.front().seq == ring->written() - 8);
   CHECK(got.back().raw.d1 == 51);
   for (const e::CapturedNote& n : got) CHECK(n.endTime == n.engineTime + 1);  // on and off in one block: 1 frame long
+}
+
+TEST_CASE("live input: the audio stops while a key is held — its note ends in the capture ring there and lets go of it (the "
+          "ring may be freed at once, with its track); the key is still held when the audio runs again") {
+  Rig r;
+  auto ring = std::make_shared<e::CaptureRing>(8);
+  auto t = track(3, 1u);
+  t.capture = ring;
+  r.in->publish(image({t}));
+  r.push(msg(0, 0x90, 64, 100));
+  r.block(64, {3});
+  REQUIRE(r.in->heldNotes() == 1);
+  const int64_t stopped = r.now;
+  r.in->audioOffline(stopped);
+  std::vector<e::CapturedNote> got;
+  ring->read(0, got);
+  REQUIRE(got.size() == 1);
+  CHECK(got[0].endTime == stopped);
+  // Its track is deleted and the app collects with the audio stopped: nothing keeps the ring.
+  const std::weak_ptr<e::CaptureRing> gone = ring;
+  ring.reset();
+  t.capture.reset();
+  r.in->publish(image({track(4, 1u)}));
+  r.in->collect(true);
+  CHECK(gone.expired());
+  r.block(64, {3, 4});
+  CHECK(r.in->heldNotes() == 1);
+  r.push(msg(0, 0x80, 64, 0));
+  r.block(64, {3, 4});
+  CHECK(r.in->heldNotes() == 0);
 }
 
 TEST_CASE("live input: a capture ring read while the audio side writes keeps only whole notes") {

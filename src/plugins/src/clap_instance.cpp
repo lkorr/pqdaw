@@ -16,6 +16,7 @@
 #include <clap/clap.h>
 
 #include "call_guard.h"
+#include "mono_bus.h"
 #include "pq/core/mpsc_queue.h"
 #include "pq/core/rt_scope.h"
 #include "win_util.h"
@@ -132,6 +133,7 @@ struct ClapInstance::Impl {
   std::vector<clap_audio_buffer_t> inBufs, outBufs;
   std::vector<std::vector<float*>> inPtrs, outPtrs;
   std::vector<float> silence;
+  std::vector<float> monoIn, monoSide;  // what a one-channel input hears (mono_bus.h)
   std::vector<std::vector<float>> scratch;
   std::vector<float*> mainOutScratch;
   std::vector<ClapEvent> events;
@@ -456,6 +458,8 @@ Status ClapInstance::activate(double sampleRate, uint32_t maxBlockFrames, bool o
   m.maxBlock = maxBlockFrames;
   m.sampleRate = sampleRate;
   m.silence.assign(maxBlockFrames, 0.0f);
+  m.monoIn.assign(maxBlockFrames, 0.0f);
+  m.monoSide.assign(maxBlockFrames, 0.0f);
   size_t outChannels = 0;
   for (const auto& p : m.outs) outChannels += p.channels;
   m.scratch.assign(outChannels, std::vector<float>(maxBlockFrames, 0.0f));
@@ -521,14 +525,16 @@ ProcessStatus ClapInstance::process(const ProcessBlock& b) noexcept {  // RT-saf
   bool usesSilence = false;
   if (m.mainIn >= 0) {
     auto& p = m.inPtrs[size_t(m.mainIn)];
-    for (size_t c = 0; c < p.size(); ++c) {
+    if (p.size() == 1 && b.inChannels > 1) p[0] = monoOf(b.in, b.frames, m.monoIn);
+    else for (size_t c = 0; c < p.size(); ++c) {
       p[c] = c < b.inChannels ? const_cast<float*>(b.in[c]) : m.silence.data();
       usesSilence |= c >= b.inChannels;
     }
   }
   if (m.sideIn >= 0) {
     auto& p = m.inPtrs[size_t(m.sideIn)];
-    for (size_t c = 0; c < p.size(); ++c) {
+    if (p.size() == 1 && b.sidechainChannels > 1) p[0] = monoOf(b.sidechain, b.frames, m.monoSide);
+    else for (size_t c = 0; c < p.size(); ++c) {
       p[c] = c < b.sidechainChannels ? const_cast<float*>(b.sidechain[c]) : m.silence.data();
       usesSilence |= c >= b.sidechainChannels;
     }
@@ -652,9 +658,8 @@ ProcessStatus ClapInstance::process(const ProcessBlock& b) noexcept {  // RT-saf
     }
     st = running ? m.plugin->process(m.plugin, &proc) : CLAP_PROCESS_ERROR;
   }
-  // Output channels the plugin does not have (a mono plugin on a stereo bus) are silent.
-  for (uint32_t ch = m.mainOut >= 0 ? uint32_t(m.outPtrs[size_t(m.mainOut)].size()) : 0; ch < b.outChannels; ++ch)
-    std::memset(b.out[ch], 0, sizeof(float) * b.frames);
+  // Output channels the plugin does not have: a mono plugin's one in both, else silence.
+  fillOutputs(b.out, b.outChannels, m.mainOut >= 0 ? m.outPtrs[size_t(m.mainOut)].size() : 0, b.frames);
   m.steadyTime += b.frames;
   if (st == CLAP_PROCESS_ERROR) {
     clearOut();

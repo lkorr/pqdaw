@@ -510,6 +510,78 @@ TEST_CASE("T6.7 recording: overdub merges notes into the main lane's clip; witho
   }
 }
 
+// AQ.21 (audit views-timeline-2, -8, session-growth-13): each read of the overlay placed all of the take's notes again, and
+// a pressure or timbre movement ended the drawn note.
+TEST_CASE("AQ.21 recording: the overlay takes what is new; a held note grows through its pressure; a new reader gets it all") {
+  Rig r;
+  const TrackId t = midiTrack(r, World::Edo31, NoteInputMode::Keys);
+  r.start();
+  r.link->setLivePorts({"Port"}, {2.0f}, {engine::LiveMpe::On});
+  r.link->flush();
+  r.silentInput = true;
+  r.run(10);
+  engine::LivePorts& ports = *r.link->livePorts();
+  views::RecordingOverlay o;
+  r.link->record(0);
+  r.run(50);
+  (void)r.link->recordingOverlay(o);
+  CHECK(o.active);
+  CHECK(o.notes.empty());
+  REQUIRE(ports.push(0, midi(0x91, 60, 100)));
+  r.run(50);
+  REQUIRE(r.link->recordingOverlay(o));
+  REQUIRE(o.notes.size() == 1);
+  CHECK(o.kept == 0);
+  CHECK(o.notes[0].trackId == t.value);
+  const Ticks first = o.notes[0].length;
+  REQUIRE(ports.push(0, midi(0xD1, 90, 0)));
+  r.run(50);
+  REQUIRE(r.link->recordingOverlay(o));
+  REQUIRE(o.notes.size() == 1);
+  CHECK(o.kept == 1);
+  REQUIRE(o.grown.size() == 1);
+  CHECK(o.grown[0].note == 0);
+  CHECK(o.grown[0].was == first);
+  CHECK(o.notes[0].length > first);
+  // Let go, and a higher one struck.
+  REQUIRE(ports.push(0, midi(0x81, 60, 0)));
+  r.run(20);
+  REQUIRE(ports.push(0, midi(0x91, 72, 100)));
+  r.run(20);
+  REQUIRE(r.link->recordingOverlay(o));
+  REQUIRE(o.notes.size() == 2);
+  CHECK(o.kept == 1);
+  const Ticks ended = o.notes[0].length;
+  CHECK(o.notes[0].start + ended <= o.notes[1].start);
+  const views::RecordingOverlay::Range* range = o.range(t.value);
+  REQUIRE(range != nullptr);
+  CHECK(range->lo == o.notes[0].hz);
+  CHECK(range->hi == o.notes[1].hz);
+  CHECK(range->hi > range->lo);
+  r.run(50);
+  REQUIRE(r.link->recordingOverlay(o));
+  CHECK(o.notes[0].length == ended);
+  REQUIRE(o.grown.size() == 1);
+  CHECK(o.grown[0].note == 1);
+  // Another reader gets the whole take, and the first one again after it.
+  views::RecordingOverlay other;
+  REQUIRE(r.link->recordingOverlay(other));
+  CHECK(other.kept == 0);
+  REQUIRE(other.notes.size() == 2);
+  for (size_t i = 0; i < 2; ++i) {
+    CAPTURE(i);
+    CHECK(other.notes[i].start == o.notes[i].start);
+    CHECK(other.notes[i].length == o.notes[i].length);
+    CHECK(other.notes[i].hz == o.notes[i].hz);
+  }
+  r.run(20);
+  REQUIRE(r.link->recordingOverlay(o));
+  CHECK(o.kept == 0);
+  CHECK(o.notes.size() == 2);
+  r.link->stop();
+  r.run(4);
+}
+
 // The plan's throughput check (perf: wall-clock, disk-bound; run with -Perf): 16 armed mono inputs at 48 kHz, engine
 // blocks of 64, 10 minutes of audio paced at 4× real time (the disk thread must keep up with 4× the real rate), the
 // writer on the sample pool's disk thread as in the app → no dropped frame, every file whole.

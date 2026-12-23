@@ -145,6 +145,7 @@ struct ClipPlayerStats {
   uint64_t missingFrames = 0;     // frames read as silence because the disk thread was late
   uint64_t swaps = 0, kept = 0, faded = 0;   // image swaps; voices kept / faded out by them
   uint64_t copyFrames = 0, sincFrames = 0;   // output frames rendered by each path (per voice)
+  // (AQ.19: a read of the copy at the engine's rate counts as copied)
   uint64_t scans = 0;             // runs that looked for clips to start (the rest cost one compare)
   uint64_t loopClaims = 0;        // looped RePitch voices on streamed samples: next loop passes claimed ahead (Q151)
   uint64_t loopAdopts = 0;        // ... and taken over at their wrap
@@ -388,6 +389,8 @@ private:
   bool renderVoice(Voice& v, uint32_t frame, uint32_t len) noexcept;
   void renderRun(Voice& v, uint32_t frame, SampleTime s, uint32_t n) noexcept;
   uint32_t pieces(Voice& v, SampleTime s, uint32_t n, Piece* out, SampleTime* nextWrap) noexcept;
+  void copyFrames(Voice& v, const media::SampleView& view, int64_t at, int32_t dir, uint32_t n, float* const* out,
+                  const float* env, float gain) noexcept;  // AQ.19
   void read(Voice& v, Reader& r, const media::SampleView& view, const Piece& p, float* const* out, const float* env,
             float gain, int64_t keep) noexcept;
   // The frames [first, last) of the clip's source: base[c] + (f − *baseFrame) is frame f. Resident: in place (or

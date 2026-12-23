@@ -440,3 +440,98 @@ TEST_CASE("loop bounds: FD.10 an 8-lane FDN whose per-lane delay times are the T
   };
   checkCase(fdn, steps, 7 * kSeg, {1024u, 64u, 37u});
 }
+
+// AQ.23: a loop in a group with an OS setting (or with one module above 1x in it) runs oversampled, and no oversampled
+// region had a sleep segment: its unit never reported a tail in progress (ProjectProgram::quiet), so after Stop the engine
+// fell asleep in the first gap between two echoes that was longer than LinkConfig::sleepAfterMs, and the rest of them came
+// at the next Play.
+TEST_CASE("loop bounds (AQ.23): after Stop the echoes of an oversampled loop play to their end, then the track and the engine sleep") {
+  DocumentStore store;
+  store.setDeviceLibrary(&playback_fixture::unitsLibrary());
+  auto run = [&](const ops::EditResult& e) {
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    const Status st = store.dispatch(e->command);
+    REQUIRE_MESSAGE(st.ok(), (st.ok() ? std::string() : st.error().message));
+  };
+  const ops::EditResult made = ops::createTrack(*store.current(), store.ids(), TrackKind::Midi, {}, "Synth");
+  run(made);
+  const TrackId track = made->tracks.at(0);
+  REQUIRE(store.dispatch(AddClip{track, playback_fixture::clip(store.ids(), 0, 4 * kPpq, {playback_fixture::note(store.ids(), 0, kPpq / 4, 0)}, "Note")}).ok());
+  // The instrument → (+) → Delay Tap (1 s) → out, the Tap → VCA (× 0.15) → back into the sum.
+  IdSource ids;
+  Circuit c(ids);
+  Roles r;
+  const DeviceId sum = c.atom("add");
+  c.wire(c.group, kGroupInPort, sum, "a");
+  DelayTapOptions to;
+  to.inGroup = c.group;
+  to.time = dsp::curvePosition(delayTimeCurve(), 1.0, 0.0);
+  c.take(delayTapBlocks(c.ids, to, &r.tap));
+  c.wire(sum, "out", r.tap.group, kMainPort);
+  VcaOptions vo;
+  vo.inGroup = c.group;
+  vo.value = dsp::curvePosition(vcaCurve(), 0.15, 0.15);
+  c.take(vcaBlocks(c.ids, vo, &r.vca));
+  c.wire(r.tap.group, kMainPort, r.vca.group, kMainPort);
+  c.wire(r.vca.group, kMainPort, sum, "b");
+  c.out(r.tap.group, kMainPort);
+  const ops::EditResult pasted = ops::pasteBlocks(*store.current(), store.ids(), track, c.set);
+  run(pasted);
+  run(ops::insertOnPath(*store.current(), store.ids(), pasted->devices.at(0), 1));
+  REQUIRE(store.dispatch(SetDeviceSetting{pasted->devices.at(0), std::string(kGroupOversample), 3.0}).ok());  // 8x
+
+  struct Run {
+    std::vector<float> out;
+    int64_t asleep = -1;  // the first frame the engine's idle gate was shut
+  };
+  auto play = [&](bool gate) {
+    constexpr uint32_t kFrames = 256;
+    app::LinkConfig cfg;
+    cfg.compileThread = false;
+    cfg.jit = false;
+    cfg.sampleRate = kRate;
+    cfg.blockFrames = kFrames;
+    cfg.sleepAfterMs = gate ? 250.0f : 0.0f;
+    cfg.idleUnits = gate;
+    auto l = app::ProjectLink::create(cfg, store.current());
+    REQUIRE_MESSAGE(l.ok(), (l.ok() ? std::string() : l.error().message));
+    app::ProjectLink& link = **l;
+    REQUIRE(link.waitForMetaTables());
+    link.play(0);
+    Run res;
+    std::vector<float> L(kFrames), R(kFrames);
+    for (int64_t t = 0; t < static_cast<int64_t>(16 * kRate); t += kFrames) {
+      if (t / kFrames == 60) link.stop();  // 0.32 s
+      float* ch[2] = {L.data(), R.data()};
+      {
+        RtScope rt;
+        DenormalGuard dg;
+        link.engine().process(engine::AudioBlock{nullptr, 0, ch, 2, kFrames, t});
+      }
+      res.out.insert(res.out.end(), L.begin(), L.end());
+      if (res.asleep < 0 && link.engine().asleep()) res.asleep = t;
+    }
+    CHECK(link.lastError().empty());
+    return res;
+  };
+  const Run whole = play(false), gated = play(true);
+  size_t gap = 0, longest = 0, echoes = 0;
+  bool heard = false;
+  for (const float x : whole.out) {
+    if (std::fabs(x) <= 1e-6f) {  // (−120 dBFS: silence to the gate)
+      ++gap;
+      continue;
+    }
+    if (heard) longest = std::max(longest, gap);
+    if (gap > static_cast<size_t>(0.3 * kRate)) ++echoes;
+    heard = true;
+    gap = 0;
+  }
+  CAPTURE(longest);
+  REQUIRE(echoes >= 4);  // each after more silence than the gate waits for
+  float worst = 0.0f;
+  for (size_t i = 0; i < whole.out.size(); ++i) worst = std::max(worst, std::fabs(whole.out[i] - gated.out[i]));
+  CHECK(worst <= 2e-6f);
+  CHECK(whole.asleep == -1);
+  CHECK(gated.asleep > static_cast<int64_t>(5 * kRate));  // and once they are over, it does sleep
+}

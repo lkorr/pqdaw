@@ -39,6 +39,10 @@ Result<std::unique_ptr<TempoImage>> TempoImage::create(std::span<const TempoPoin
     img->tempo_ = std::move(map.value());
     img->pointTick_.clear();
     img->ramps_.clear();
+    uint64_t key = 0xCBF29CE484222325ull;  // FNV-1a, a word at a time
+    auto add = [&key](uint64_t v) { key = (key ^ v) * 0x100000001B3ull, key ^= key >> 29; };
+    for (const TempoPoint& p : tempo) add(static_cast<uint64_t>(p.tick)), add(std::bit_cast<uint64_t>(p.bpm)), add(static_cast<uint64_t>(p.curve));
+    img->tempoKey_ = key | 1;
     for (size_t i = 0; i < tempo.size(); ++i) {
       img->pointTick_.push_back(tempo[i].tick);
       img->ramps_.push_back(tempo[i].curve == TempoCurve::Linear && i + 1 < tempo.size() &&
@@ -393,7 +397,17 @@ const T* Timeline::acquireImage(std::atomic<T*>& pub, Hazard& h, const T* cur, c
 void Timeline::pickUpImages() noexcept {  // RT-safe
   // Each kind: take the newest published image, swap to it (the swap still reads the old one), then the old one is
   // no longer held (cur) and may be retired.
+  // AQ.21: clips built for a map newer than the playing one wait for it, and it for them (serials grow): both or none.
   const TempoImage* t = acquireImage(pubTempo_, hazard_[2], tempo_, defaultTempo_.get());
+  const AudioSequenceImage* au =
+      acquireImage(pubAudio_, hazard_[3], audio_, static_cast<const AudioSequenceImage*>(nullptr));
+  // T5.4: an audio image is taken only once the voices of the one before have faded out (ClipPlayer::swapping); the
+  // image they read stays protected (hazard 4) until then.
+  bool takeClips = au != audio_ && !clips_->swapping();
+  if (au != nullptr && au != audio_ && au->tempoSerial() > tempo_->serial()) {
+    takeClips = takeClips && t->serial() >= au->tempoSerial();
+    if (!takeClips) t = tempo_;
+  }
   if (t != tempo_) swapTempo(t);
   hazard_[2].cur.store(tempo_, std::memory_order_seq_cst);
   hazard_[2].cand.store(nullptr, std::memory_order_release);
@@ -417,19 +431,13 @@ void Timeline::pickUpImages() noexcept {  // RT-safe
   }
   hazard_[1].cur.store(auto_, std::memory_order_seq_cst);
   hazard_[1].cand.store(nullptr, std::memory_order_release);
-  // T5.4: an audio image is taken only once the voices of the one before have faded out (ClipPlayer::swapping); the
-  // image they read stays protected (hazard 4) until then.
   if (pubStretch_.load(std::memory_order_relaxed) != nullptr)  // T6.x-fix-warp: stretchers for the images to come
     clips_->adoptStretchers(pubStretch_.exchange(nullptr, std::memory_order_acq_rel));
-  if (!clips_->swapping()) {
-    const AudioSequenceImage* au =
-        acquireImage(pubAudio_, hazard_[3], audio_, static_cast<const AudioSequenceImage*>(nullptr));
-    if (au != audio_) {
-      hazard_[4].cur.store(audio_, std::memory_order_seq_cst);  // before cur moves on: never unprotected
-      clips_->setImage(au, pos_, playing_);
-      audio_ = au;
-      ++stats_.audioSwaps;
-    }
+  if (takeClips) {
+    hazard_[4].cur.store(audio_, std::memory_order_seq_cst);  // before cur moves on: never unprotected
+    clips_->setImage(au, pos_, playing_);
+    audio_ = au;
+    ++stats_.audioSwaps;
   }
   hazard_[3].cur.store(audio_, std::memory_order_seq_cst);
   hazard_[3].cand.store(nullptr, std::memory_order_release);
@@ -439,12 +447,15 @@ void Timeline::pickUpImages() noexcept {  // RT-safe
 void Timeline::swapTempo(const TempoImage* next) noexcept {  // RT-safe
   // Keep the musical position: the next tick to play stays, its sample moves.
   const Ticks t = resolveTick();  // under the old map
+  const bool moved = next->tempoKey() != tempo_->tempoKey();  // AQ.21: (a signature edit moves none: the clips play on)
   tempo_ = next;
-  pos_ = next->tempo().ticksToSamples(t, cfg_.sampleRate);
+  if (moved) pos_ = next->tempo().ticksToSamples(t, cfg_.sampleRate);
   minNextDirty_ = true;
   updateLoopSamples();
-  if (playing_) clips_->releaseAll(0);  // T5.4: the clips' sample positions moved with the map
-  clips_->seek(pos_);
+  if (moved) {
+    if (playing_) clips_->releaseAll(0);  // T5.4: the clips' sample positions moved with the map
+    clips_->seek(pos_);
+  }
   snapshotDirty_ = true;
   holdValid_ = false;
   lastTickSample_ = INT64_MIN;
@@ -1518,8 +1529,11 @@ void Timeline::computeSnapshot() noexcept {  // RT-safe
     barStartTick_ = sm.barToTicks(bbt.bar);
     barEndTick_ = sm.barToTicks(bbt.bar + 1);
     beatsPerBar_ = static_cast<double>(barEndTick_ - barStartTick_) / static_cast<double>(kPpq);
+    barSig_ = sm.signatureAt(barStartTick_);
   }
   s.beatsPerBar = beatsPerBar_;
+  s.barNumerator = barSig_.numerator;
+  s.barDenominator = barSig_.denominator;
   s.barStartBeat = static_cast<double>(barStartTick_) / static_cast<double>(kPpq);
   s.songSample = pos_;  // SW.1 (review SW-B-02): frame 0's song sample (locate and loop wraps set pos_)
   s.loopActive = loopOn_;
