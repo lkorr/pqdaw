@@ -1169,6 +1169,92 @@ TEST_CASE("VS.15: lanes behind a latent device wait for the sound, live and froz
   }
 }
 
+TEST_CASE("VS.15: a pad keyed by a late track, and a rack with a latent chain at a track's end: the same sound without the latency, frozen and exported") {
+  const auto edit = [](playback_fixture::Fixture& f, const ops::EditResult& e) {
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(f.store.dispatch(e->command).ok());
+    return *e;
+  };
+  DeviceId late, gain;
+  const auto check = [&](FreezeRig& r, TrackId t) {
+    r.run(test_blocks::setLatency(r.f.store, late, 0.0));
+    const Channels prompt = r.of(t), promptAll = master(*r.link, *r.f.snap(), r.kTo);
+    r.run(test_blocks::setLatency(r.f.store, late, 4800.0));
+    CHECK(r.link->outputLatency() == 4800);
+    const Channels live = r.of(t), all = master(*r.link, *r.f.snap(), r.kTo);
+    const double aligned = nullDb(prompt, live), alignedAll = nullDb(promptAll, all);
+    // The export of it, by a link of its own: the master, and the track's stem.
+    app::ExportRequest q;
+    q.snapshot = r.f.snap();
+    q.from = 0, q.to = r.kTo;
+    q.bits = app::ExportBits::Float32;
+    q.folder = r.dir / "export";
+    fs::create_directories(q.folder);
+    q.jit = false;
+    q.baseName = "Master";
+    const auto written = [&] {
+      const auto rep = app::runExport(q);
+      REQUIRE_MESSAGE(rep.ok(), (rep.ok() ? std::string() : rep.error().message));
+      const auto file = std::find_if(rep->files.begin(), rep->files.end(), [&](const app::ExportedFile& x) { return q.what != app::ExportWhat::Stems || x.track == t; });
+      REQUIRE(file != rep->files.end());
+      auto wav = media::readWav(file->path);
+      REQUIRE(wav.ok());
+      return std::move(wav->channels);
+    };
+    const double exported = nullDb(all, written());
+    q.what = app::ExportWhat::Stems, q.baseName = "Stems";
+    const double stem = nullDb(live, written());
+    MESSAGE("late vs prompt: the track " << aligned << " dB, the master " << alignedAll << " dB; exported vs live: the master " << exported << " dB, the stem " << stem << " dB");
+    CHECK(aligned <= -100.0);
+    CHECK(alignedAll <= -100.0);
+    CHECK(exported <= -100.0);
+    CHECK(stem <= -100.0);
+  };
+  const auto frozen = [](FreezeRig& r, TrackId t) {
+    const Channels own = r.of(t), all = master(*r.link, *r.f.snap(), r.kTo);
+    r.run(SetTrackFrozen{t, true});
+    r.ready(t);
+    const double db = nullDb(own, r.of(t)), dbAll = nullDb(all, master(*r.link, *r.f.snap(), r.kTo));
+    MESSAGE("frozen vs live: its out " << db << " dB, the master " << dbAll << " dB");
+    CHECK(db <= -100.0);
+    CHECK(dbAll <= -100.0);
+    r.run(SetTrackFrozen{t, false});
+  };
+  for (const bool shared : {false, true}) {  // two instruments are never one unit; an audio track that keys the pad is one with it
+    CAPTURE(shared);
+    TrackId key;
+    FreezeRig r(shared ? "late_key_shared" : "late_key", [&](playback_fixture::Fixture& f) {
+      Wire from;
+      from.mixerOut = f.mos;
+      key = shared ? listener(f.store, from) : f.mos;
+      late = test_blocks::appendAfter(f.store, key, "atom:latency");
+      gain = test_blocks::appendAfter(f.store, key, "module:utility");
+      const DeviceId comp = test_blocks::appendAfter(f.store, f.lead, "module:compressor");
+      DeviceId on, sidechain;
+      for (const Device* d : groupMembers(findTrackPtr(*f.snap(), f.lead)->devices, comp))
+        if (d->name == "Sidechain") (isValueDevice(*d) ? on : sidechain) = d->id;
+      REQUIRE(on.valid());
+      REQUIRE(sidechain.valid());
+      REQUIRE(f.store.dispatch(SetDeviceParam{on, std::string(kValueParam), 1.0}).ok());
+      (void)edit(f, ops::connectWire(*f.snap(), f.store.ids(), gain, std::string(kMainPort), sidechain, std::string(kMainPort)));
+    });
+    check(r, r.f.lead);
+    frozen(r, key);
+    r.check(r.f.lead, quieter(*r.f.snap(), gain));
+  }
+  {
+    FreezeRig r("late_chain", [&](playback_fixture::Fixture& f) {
+      const DeviceId rack = edit(f, ops::addRack(*f.snap(), f.store.ids(), f.lead, false)).devices.at(0);
+      (void)edit(f, ops::addChainWithDevice(*f.snap(), f.store.ids(), rack, "atom:latency", DeviceKind::AudioEffect));
+      for (const DevicePtr& d : findTrackPtr(*f.snap(), f.lead)->devices)
+        if (d->patch == "atom:latency") late = d->id;
+      REQUIRE(late.valid());
+    });
+    check(r, r.f.lead);
+    frozen(r, r.f.lead);
+  }
+}
+
 TEST_CASE("FZ.5: a frozen track with a Return X block holds the return's sum: the mixers' sends and the Send X blocks") {
   SUBCASE("a mixer send") {
     FreezeRig r("return_send", [](playback_fixture::Fixture& f) { (void)busBlock(f.store, f.mos, false, f.echo); });
