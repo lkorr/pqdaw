@@ -307,7 +307,7 @@ Result<doc::DeviceId> loadDeviceItem(ViewContext& ctx, std::string_view path, De
   return id;
 }
 
-Status hotSwapDevice(ViewContext& ctx, doc::DeviceId target, std::string_view path) {
+Status hotSwapDevice(ViewContext& ctx, doc::DeviceId target, std::string_view path, std::string* also) {
   if (const doc::Device* cur = ctx.findDevice(target).device; cur != nullptr && doc::isGroupDevice(*cur)) {  // AQ.7: a module
     const std::string item = presetItemOf(ctx, target);
     if (!item.starts_with(doc::kModuleItemPrefix))
@@ -325,7 +325,7 @@ Status hotSwapDevice(ViewContext& ctx, doc::DeviceId target, std::string_view pa
       name = stemOf(path);
     }
     if (with.empty()) return Error{ErrorCode::InvalidArgument, "a preset of another device cannot replace this device", {}};
-    Status s = dispatchEdit(ctx, doc::ops::swapModule(*ctx.doc(), ctx.store().ids(), target, std::move(with)));
+    Status s = dispatchEdit(ctx, doc::ops::swapModule(*ctx.doc(), ctx.store().ids(), target, std::move(with), also));
     if (s) ctx.library().setPresetName(target, std::move(name));
     return s;
   }

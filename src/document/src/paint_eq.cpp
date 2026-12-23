@@ -592,6 +592,15 @@ std::optional<PaintEq> paintEq(const Project& p, const PaintTarget& target) {
   return e != nullptr ? std::optional<PaintEq>(*e) : std::nullopt;
 }
 
+std::optional<PaintEq> paintEqSide(const Project& p, DeviceId eq, uint32_t chain) {
+  const std::optional<EqInfo> e = eqInfo(p, eq);
+  if (!e || chain > 1) return std::nullopt;
+  const DeviceLoc l = findDevice(p, eq);
+  PaintEq out = readEq(Cables(p, *l.track), *l.device, e->chain[chain]);
+  const auto inside = std::count_if(l.track->devices.begin(), l.track->devices.end(), [&](const DevicePtr& d) { return d->group == e->chain[chain]; });
+  return static_cast<size_t>(inside) == out.bands.size() ? std::optional<PaintEq>(std::move(out)) : std::nullopt;
+}
+
 std::string paintRefusal(const Project& p, const PaintTarget& target) {
   const Track* t = findTrackPtr(p, target.track);
   if (t == nullptr) return "This track is gone.";

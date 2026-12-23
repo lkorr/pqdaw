@@ -157,13 +157,13 @@ EditResult resetModule(const Project& p, IdSource& ids, DeviceId group) {
   return carryOut(p, ids, group, *plan, "Reset to Default");
 }
 
-EditResult swapModule(const Project& p, IdSource& ids, DeviceId group, BlockSet with) {
+EditResult swapModule(const Project& p, IdSource& ids, DeviceId group, BlockSet with, std::string* also) {
   const DeviceLoc l = findDevice(p, group);
   if (l.device == nullptr) return notFound("Hot-Swap: device not found");
   if (!isGroupDevice(*l.device) || l.device->module.empty()) return invalid("Hot-Swap: only a module takes a module's preset");
   if (with.empty() || !isGroupDevice(*with.devices.front()) || with.devices.front()->module != l.device->module)
     return invalid("Hot-Swap: this is another device's preset");
-  return withStrokes(p, ids, group, carryOut(p, ids, group, planSwap(l, std::move(with)), "Hot-Swap Preset"));
+  return withStrokes(p, ids, group, carryOut(p, ids, group, planSwap(l, std::move(with)), "Hot-Swap Preset"), also);
 }
 
 namespace {

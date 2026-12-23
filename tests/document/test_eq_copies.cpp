@@ -4,12 +4,14 @@
 //             in another project; several EQs at once, an EQ in a group, a rack's chain; one undo step each; nothing shared with the original
 //   as before the user's own automation of the device stays with the device
 //   presets   the EQ as if nobody had painted on it, also of a group that holds one, also on a frozen track; a band of the brush's that
-//             the user made their own stays, as one of theirs
+//             the user made their own stays, as one of theirs; put in an EQ whose strokes differ between its sides: each stays on its side
 #include <doctest/doctest.h>
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../support/blocks.h"
@@ -304,6 +306,109 @@ TEST_CASE("eq presets: a painted EQ is saved as if nobody had painted on it") {
   CHECK(group->strokes);
   CHECK(group->blocks.lanes.empty());
   CHECK(kind(group->blocks) == kind(*clean) + 1);
+}
+
+TEST_CASE("eq presets: strokes that differ between the sides of an EQ in L/R or M/S stay on theirs, whatever mode the preset is in") {
+  // The preset: 700 Hz +5 dB; in M/S `apart`: its Mid without it.
+  const auto preset = [](EqMode mode, bool apart = false) {
+    Song o;
+    const DeviceId from = test_blocks::addModule(o.store, o.track, "eq");
+    const DeviceId fifth = o.step(ops::addBand(o.doc(), o.store.ids(), from, 0, 4, 700.0, 5.0)).devices.at(0);
+    if (mode != EqMode::Stereo) o.step(ops::setEqMode(o.doc(), o.store.ids(), from, mode));
+    if (apart) o.step(ops::removeBand(o.doc(), o.store.ids(), fifth));
+    return ops::presetBlocks(o.doc(), o.copy(from))->blocks;
+  };
+  // Painted in Stereo, then split; `without`: the side `gone` of whose strokes are deleted (2: neither's).
+  struct Split : Song {
+    DeviceId eq;
+    std::optional<PaintEq> was[2];
+    Split(EqMode mode, uint32_t without, size_t gone = 2) {
+      eq = test_blocks::addModule(store, track, "eq");
+      paint(track, eq, 8.0, 300.0, 900.0, -9.0);
+      paint(track, eq, 8.0, 5000.0, 5000.0, 6.0);  // (a boost: with the same sign too the two would read as one stroke)
+      paint(track, eq, 24.0, 2000.0, 2000.0, 6.0, {-40.0});
+      step(ops::setEqMode(doc(), store.ids(), eq, mode));
+      for (size_t i = 0; without < 2 && i < gone; ++i) {
+        const PaintEq side = *paintEqSide(doc(), eq, without);
+        const auto b = std::find_if(side.bands.begin(), side.bands.end(), [](const PaintBand& x) { return x.strokes; });
+        REQUIRE(b != side.bands.end());
+        step(ops::removeBand(doc(), store.ids(), b->id));
+      }
+      for (uint32_t c = 0; c < 2; ++c) was[c] = paintEqSide(doc(), eq, c);
+    }
+    EqMode mode() const { return static_cast<EqMode>(std::lround(valueBlockUnits(*findDevice(doc(), eqInfo(doc(), eq)->mode).device))); }
+    std::string swap(BlockSet with) {
+      std::string also;
+      const ops::Edit e = step(ops::swapModule(doc(), store.ids(), eq, std::move(with), &also));
+      CHECK(e.batch().label == "Hot-Swap Preset");
+      return also;
+    }
+    // The painted bands of a side, or the others: what they do (PaintEq's ==).
+    static PaintEq only(const PaintEq& e, bool strokes) {
+      PaintEq out;
+      for (const PaintBand& b : e.bands)
+        if (b.strokes == strokes) out.bands.push_back(b);
+      return out;
+    }
+    PaintEq strokes(uint32_t c) const { return only(*paintEqSide(doc(), eq, c), true); }
+    PaintEq own(uint32_t c) const { return only(*paintEqSide(doc(), eq, c), false); }
+  };
+  const auto fifths = [](const PaintEq& e) { return std::count_if(e.bands.begin(), e.bands.end(), [](const PaintBand& b) { return b.gain.at(0.0) > 4.9; }); };
+  for (const EqMode mode : {EqMode::LeftRight, EqMode::MidSide})
+    for (const uint32_t without : {0u, 1u})
+      for (const size_t gone : {size_t{1}, size_t{3}}) {  // (3: that side has none left)
+        CAPTURE(static_cast<int>(mode));
+        CAPTURE(without);
+        CAPTURE(gone);
+        Split s(mode, without, gone);
+        REQUIRE(Split::only(*s.was[without], true).bands.size() == 3 - gone);
+        const std::string also = s.swap(preset(EqMode::Stereo));
+        CHECK(also == std::string("The EQ stays in ") + (mode == EqMode::LeftRight ? "L/R" : "M/S") + ", with the preset on both sides: the painted strokes differ between them.");
+        CHECK(s.mode() == mode);
+        for (uint32_t c = 0; c < 2; ++c) {
+          CHECK(s.strokes(c) == Split::only(*s.was[c], true));
+          CHECK(s.own(c).bands.size() == 5);
+          CHECK(fifths(s.own(c)) == 1);
+        }
+        CHECK(s.own(0) == s.own(1));
+        // Once more, now with one in the EQ's own mode: nothing to say.
+        CHECK(s.swap(preset(mode, true)).empty());
+        CHECK(fifths(s.own(0)) == 0);
+        CHECK(fifths(s.own(1)) == 1);
+        for (uint32_t c = 0; c < 2; ++c) CHECK(s.strokes(c) == Split::only(*s.was[c], true));
+      }
+  // The same on both sides: in Stereo they do the same, once.
+  Split same(EqMode::LeftRight, 2);
+  CHECK(same.swap(preset(EqMode::Stereo)).empty());
+  CHECK(same.mode() == EqMode::Stereo);
+  CHECK(same.strokes(0) == Split::only(*same.was[0], true));
+  CHECK(eqInfo(same.doc(), same.eq)->bands[1].empty());
+  // A preset in Stereo that has bands on its second side, from when it was split: nobody hears them, nor after this.
+  const BlockSet stale = [] {
+    Song o;
+    const DeviceId from = test_blocks::addModule(o.store, o.track, "eq");
+    o.step(ops::setEqMode(o.doc(), o.store.ids(), from, EqMode::LeftRight));
+    o.step(ops::addBand(o.doc(), o.store.ids(), from, 1, 4, 3000.0, 12.0));
+    o.step(ops::setEqMode(o.doc(), o.store.ids(), from, EqMode::Stereo));
+    return ops::presetBlocks(o.doc(), o.copy(from))->blocks;
+  }();
+  Split left(EqMode::LeftRight, 1);
+  CHECK_FALSE(left.swap(stale).empty());
+  CHECK(left.own(0) == left.own(1));
+  CHECK(fifths(left.own(1)) == 0);
+  // In the other split mode: with the same on both sides it is laid as one in Stereo is …
+  Split alike(EqMode::LeftRight, 1);
+  CHECK(alike.swap(preset(EqMode::MidSide)).starts_with("The EQ stays in L/R"));
+  CHECK(alike.mode() == EqMode::LeftRight);
+  for (uint32_t c = 0; c < 2; ++c) CHECK(alike.strokes(c) == Split::only(*alike.was[c], true));
+  // … with sides that differ too no EQ does both: said, with how many are left out.
+  Split lost(EqMode::LeftRight, 0, 2);
+  CHECK(lost.swap(preset(EqMode::MidSide, true)) == "The EQ is in M/S now, its strokes were painted in L/R: those of L act on both sides, 3 of R were left out.");
+  CHECK(lost.mode() == EqMode::MidSide);
+  for (uint32_t c = 0; c < 2; ++c) CHECK(lost.strokes(c) == Split::only(*lost.was[0], true));
+  Split right(EqMode::MidSide, 0, 3);
+  CHECK(right.swap(preset(EqMode::LeftRight, true)) == "The EQ is in L/R now, its strokes were painted in M/S: those of S act on both sides.");
+  for (uint32_t c = 0; c < 2; ++c) CHECK(right.strokes(c) == Split::only(*right.was[1], true));
 }
 
 TEST_CASE("eq presets: a preset put in an EQ leaves its strokes in the song, and its bands to themselves") {

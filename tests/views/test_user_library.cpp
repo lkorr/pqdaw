@@ -9,6 +9,7 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -21,13 +22,18 @@
 #include "pq/document/devices.h"
 #include "pq/document/edit_clips.h"
 #include "pq/document/edit_devices.h"
+#include "pq/document/edit_eq_brush.h"
 #include "pq/document/edit_meta.h"
+#include "pq/document/edit_modules.h"
 #include "pq/document/edit_panels.h"
 #include "pq/document/edit_tracks.h"
+#include "pq/document/eq_brush.h"
 #include "pq/document/library_files.h"
 #include "pq/document/main_path.h"
 #include "pq/document/midi_file.h"
 #include "pq/document/modules.h"
+#include "pq/document/modules_eq.h"
+#include "pq/document/paint_eq.h"
 #include "pq/document/racks.h"
 #include "pq/document/meta.h"
 #include "pq/meta/registry.h"
@@ -407,6 +413,66 @@ TEST_CASE("user library: hot-swap replaces the device's preset in place, keeping
   CHECK(b.hotSwap().kind == HotSwapTarget::Kind::None);
   CHECK(l.history() == h2);
   CHECK(l.position(l.sat) == doctest::Approx(0.3));
+}
+
+TEST_CASE("user library: hot-swap onto an EQ whose painted strokes differ between left and right says what it did, with Undo") {
+  Lib l("hotswap-eq");
+  const auto save = [&](doc::EqMode mode, bool apart) {  // a preset of an EQ on a track of its own
+    const doc::TrackId t = l.run(doc::ops::createTrack(*l.ctx.doc(), l.ctx.store().ids(), doc::TrackKind::Audio, {}, "P")).tracks.at(0);
+    const doc::DeviceId from = test_blocks::addModule(l.ctx.store(), t, "eq");
+    if (mode != doc::EqMode::Stereo) l.run(doc::ops::setEqMode(*l.ctx.doc(), l.ctx.store().ids(), from, mode));
+    if (apart) l.run(doc::ops::removeBand(*l.ctx.doc(), l.ctx.store().ids(), doc::eqInfo(*l.ctx.doc(), from)->bands[0].at(1).group));
+    l.ctx.setSelectedTrack(t);
+    l.d.tree().layoutNow();
+    REQUIRE(l.chain().savePreset(from, false));
+    l.reindex();
+    if (l.browser().list().renaming()) l.browser().list().renameField()->onCancel();
+    l.d.step();  // (its field goes with the next frame)
+  };
+  save(doc::EqMode::Stereo, false);  // EQ.pqpreset
+  save(doc::EqMode::MidSide, true);  // EQ 2.pqpreset
+  const doc::TrackId track = l.run(doc::ops::createTrack(*l.ctx.doc(), l.ctx.store().ids(), doc::TrackKind::Audio, {}, "Painted")).tracks.at(0);
+  const doc::DeviceId eq = test_blocks::addModule(l.ctx.store(), track, "eq");
+  for (const double hz : {400.0, 3000.0}) {
+    constexpr double beat = static_cast<double>(kPpq);
+    doc::BrushMask m(doc::EqBrush{beat, 1.0, 1.0, hz < 1000.0 ? -6.0 : 6.0});
+    for (int k = 0; k <= 8; ++k) m.moveTo((8.0 + k / 2.0) * beat, hz);
+    l.run(doc::ops::paintStroke(*l.ctx.doc(), l.ctx.store().ids(), doc::PaintTarget{track, eq}, doc::fitBrush(m)));
+  }
+  l.run(doc::ops::setEqMode(*l.ctx.doc(), l.ctx.store().ids(), eq, doc::EqMode::LeftRight));
+  const doc::PaintEq right = *doc::paintEqSide(*l.ctx.doc(), eq, 1);
+  const auto stroke = std::find_if(right.bands.begin(), right.bands.end(), [](const doc::PaintBand& b) { return b.strokes; });
+  REQUIRE(stroke != right.bands.end());
+  l.run(doc::ops::removeBand(*l.ctx.doc(), l.ctx.store().ids(), stroke->id));
+  l.ctx.setSelectedTrack(track);
+  l.d.tree().layoutNow();
+  REQUIRE(l.chain().hotSwap(eq));
+  BrowserPanel& b = l.browser();
+  const auto select = [&](const char* file) {
+    const std::vector<std::string> names = l.names();
+    const auto at = std::find(names.begin(), names.end(), file);
+    REQUIRE(at != names.end());
+    b.select(static_cast<int32_t>(at - names.begin()));
+  };
+  const doc::Snapshot before = l.ctx.store().current();
+  const auto says = [&](const char* what) { return l.ctx.status().find(what) != std::string::npos; };
+  select("EQ.pqpreset");
+  CHECK_MESSAGE(says(". The EQ stays in L/R, with the preset on both sides: the painted strokes differ between them."), l.ctx.status());
+  REQUIRE(l.ctx.statusAction());
+  CHECK(l.ctx.statusAction().label == "Undo");
+  l.ctx.runStatusAction();
+  CHECK(*l.ctx.doc() == *before);
+  select("EQ 2.pqpreset");
+  CHECK_MESSAGE(says(". The EQ is in M/S now, its strokes were painted in L/R: those of L act on both sides, 1 of R was left out."), l.ctx.status());
+  REQUIRE(l.ctx.statusAction());
+  // Not what was done after it.
+  l.run(doc::ops::setDevicesActive(*l.ctx.doc(), {&eq, 1}, false));
+  const doc::Snapshot later = l.ctx.store().current();
+  l.ctx.runStatusAction();
+  CHECK(l.ctx.store().current() == later);
+  REQUIRE(l.ctx.undo());
+  REQUIRE(l.ctx.undo());
+  CHECK(*l.ctx.doc() == *before);
 }
 
 TEST_CASE("user library: tunings save to the library and hot-swap onto a track") {

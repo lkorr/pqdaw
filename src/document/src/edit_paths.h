@@ -75,7 +75,11 @@ Status setUnits(Steps& k, DeviceId block, double value);
 Result<DeviceId> copyBand(Steps& k, IdSource& ids, DeviceId band);
 // `e`, which makes EQ `eq` one of its presets, with the bands an EQ brush painted in it again: a preset has none (edit_modules.h
 // presetBlocks), and the strokes belong to the song. Any other module, or an EQ nobody painted on: `e` as it is. edit_eq.cpp.
-EditResult withStrokes(const Project& p, IdSource& ids, DeviceId eq, EditResult e);
+// Strokes that differ between the sides of an EQ in L/R or M/S stay on theirs. A preset that does the same on both sides, as every one in
+// Stereo does, is laid into both, and the EQ keeps its mode: it sounds as the preset does (but for its dynamic bands, each of which hears
+// its own side then). Between L/R and M/S with a preset whose sides differ too there is no such EQ: the strokes of the first side that has
+// some act on both, the others are left out. `also` (when given) says so.
+EditResult withStrokes(const Project& p, IdSource& ids, DeviceId eq, EditResult e, std::string* also);
 // `l` once more, with fresh ids, on the same control of block (or cable) `owner`. edit_blocks.cpp.
 LanePtr laneAgain(const AutomationLane& l, IdSource& ids, uint32_t owner);
 

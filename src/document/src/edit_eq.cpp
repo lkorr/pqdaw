@@ -11,8 +11,10 @@
 #include "pq/core/automation_curve.h"
 #include "pq/document/lanes.h"
 #include "pq/document/edit_devices.h"
+#include "pq/document/edit_eq_brush.h"
 #include "pq/document/edit_modules.h"
 #include "pq/document/modules_eq.h"
+#include "pq/document/paint_eq.h"
 
 namespace pq::doc::ops {
 
@@ -324,7 +326,29 @@ Result<DeviceId> detail::copyBand(Steps& k, IdSource& ids, DeviceId band) {
   return copy;
 }
 
-EditResult detail::withStrokes(const Project& p, IdSource& ids, DeviceId eq, EditResult e) {
+namespace {
+EqMode modeOf(const Project& p, const EqInfo& e) {
+  const Device* mode = findDevice(p, e.mode).device;
+  return mode != nullptr ? static_cast<EqMode>(std::clamp(std::lround(valueBlockUnits(*mode)), 0l, 2l)) : EqMode::Stereo;
+}
+// Both sides of `eq` do the same: the bands an EQ brush painted, or (`all`) all of them. A band that a cable moves, or that was rebuilt
+// inside, is not looked into: no.
+bool sidesAlike(const Project& p, DeviceId eq, bool all) {
+  PaintEq bands[2];
+  for (uint32_t c = 0; c < 2; ++c) {
+    const std::optional<PaintEq> side = paintEqSide(p, eq, c);
+    if (!side) return false;
+    for (const PaintBand& b : side->bands) {
+      if (!all && !b.strokes) continue;
+      if (b.moved) return false;
+      bands[c].bands.push_back(b);
+    }
+  }
+  return bands[0] == bands[1];
+}
+}  // namespace
+
+EditResult detail::withStrokes(const Project& p, IdSource& ids, DeviceId eq, EditResult e, std::string* also) {
   const std::optional<EqInfo> was = eqInfo(p, eq);
   if (!e || !was) return e;
   std::vector<DeviceId> painted[2];
@@ -334,15 +358,41 @@ EditResult detail::withStrokes(const Project& p, IdSource& ids, DeviceId eq, Edi
   if (painted[0].empty() && painted[1].empty()) return e;
   Steps k(p);
   PQ_DOC_TRY(k.add(e));
-  const std::optional<EqInfo> now = eqInfo(k.doc(), eq);
+  std::optional<EqInfo> now = eqInfo(k.doc(), eq);
   if (!now) return e;
-  const auto split = [](const Project& q, const EqInfo& x) {
-    const Device* mode = findDevice(q, x.mode).device;
-    return mode != nullptr && valueBlockUnits(*mode) >= 0.5;
-  };
-  const bool apart = split(p, *was);
-  for (uint32_t c = 0; c < (split(k.doc(), *now) ? 2u : 1u); ++c) {  // (one chain's strokes for both sides, or both chains')
-    const std::vector<DeviceId>& from = painted[apart ? c : 0];
+  constexpr const char* kModes[] = {"Stereo", "L/R", "M/S"};
+  constexpr const char* kSides[][2] = {{"", ""}, {"L", "R"}, {"M", "S"}};
+  const EqMode had = modeOf(p, *was);
+  EqMode has = modeOf(k.doc(), *now);
+  uint32_t of[2] = {0, 0};  // whose strokes each side gets (edit_paths.h)
+  if (had != EqMode::Stereo && !sidesAlike(p, eq, false)) {
+    if (has != had && (has == EqMode::Stereo || sidesAlike(k.doc(), eq, true))) {
+      if (has == EqMode::Stereo)
+        for (const BandInfo& b : now->bands[1]) PQ_DOC_TRY(k.add(removeBand(k.doc(), ids, b.group)));  // (nobody hears them in the preset)
+      PQ_DOC_TRY(k.add(setEqMode(k.doc(), ids, eq, had)));
+      now = eqInfo(k.doc(), eq);
+      has = had;
+      if (also != nullptr) *also = std::string("The EQ stays in ") + kModes[static_cast<size_t>(had)] + ", with the preset on both sides: the painted strokes differ between them.";
+    }
+    if (has == had) {
+      of[1] = 1;
+    } else {
+      const auto strokes = [&](uint32_t c) {
+        const std::optional<PaintEq> side = paintEqSide(p, eq, c);
+        return side ? paintedStrokes(*side).size() : painted[c].size();
+      };
+      const uint32_t first = strokes(0) != 0 ? 0u : 1u;
+      const char* const* sides = kSides[static_cast<size_t>(had)];
+      of[0] = of[1] = first;
+      if (also != nullptr && strokes(first) != 0) {
+        *also = std::string("The EQ is in ") + kModes[static_cast<size_t>(has)] + " now, its strokes were painted in " + kModes[static_cast<size_t>(had)] + ": those of " + sides[first] + " act on both sides";
+        if (const size_t lost = strokes(1 - first); lost != 0) *also += ", " + std::to_string(lost) + " of " + sides[1 - first] + (lost == 1 ? " was left out" : " were left out");
+        *also += ".";
+      }
+    }
+  }
+  for (uint32_t c = 0; c < (has != EqMode::Stereo ? 2u : 1u); ++c) {
+    const std::vector<DeviceId>& from = painted[of[c]];
     if (from.empty()) continue;
     if (now->bands[c].size() + from.size() > kMaxBandsPerChain) return invalid("Hot-Swap: with the painted strokes this EQ would have more than 32 bands");
     std::vector<DeviceId> order = groupsOf(now->bands[c]);

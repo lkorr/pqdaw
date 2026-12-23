@@ -873,8 +873,14 @@ void BrowserPanel::loadInPlace() {
   hotSwapLoaded_ = path;
   const std::string name(index_->stem(rows_[static_cast<size_t>(selected_)].id));
   if (hotSwap_.kind == HotSwapTarget::Kind::Device) {
-    if (Status s = hotSwapDevice(ctx_, hotSwap_.device, path); !s) ctx_.setStatus("Hot-Swap: " + s.error().message);
-    else ctx_.setStatus("Hot-Swap: " + hotSwap_.label + " \xE2\x86\x90 " + name);
+    std::string also;
+    if (Status s = hotSwapDevice(ctx_, hotSwap_.device, path, &also); !s) return ctx_.setStatus("Hot-Swap: " + s.error().message);
+    const std::string done = "Hot-Swap: " + hotSwap_.label + " \xE2\x86\x90 " + name;
+    if (also.empty()) return ctx_.setStatus(done);
+    ctx_.setStatus(done + ". " + also, {"Undo", [c = &ctx_, at = ctx_.store().current()] {
+                                         if (c->store().current() == at) (void)c->undo();  // (that step, not one that came after it)
+                                         else c->setStatus("Something else was done since: undo it first.");
+                                       }});
     return;
   }
   auto r = loadTuningItem(ctx_, path, &hotSwap_.tuning);
