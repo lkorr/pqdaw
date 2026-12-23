@@ -369,6 +369,7 @@ TEST_CASE("settings: the view prefs section (T4.15) round-trips next to the audi
   v.circuitWindowX = 400.0f, v.circuitWindowY = 90.0f, v.circuitWindowW = 760.0f, v.circuitWindowH = 520.0f;
   v.visualizerX = 60.0f, v.visualizerY = 280.0f, v.visualizerW = 1100.0f, v.visualizerH = 480.0f;  // VS.2
   v.visualizerSplit = 180.0f, v.visualizerSpectrogram = false;
+  v.visualizerResponse = {5.0f, 120.0f, 90.0f, -96.0f, -12.0f, 85.0f, false};  // VS.3
   v.theme = "cream-board";  // TH.1: Preferences → Display → Theme
   v.themeParts.palette = "oxblood";  // BR20.E: parts chosen over the preset
   v.themeParts.style[static_cast<size_t>(ui::ThemeStylePart::Knob)] = 1;  // orb
@@ -383,6 +384,12 @@ TEST_CASE("settings: the view prefs section (T4.15) round-trips next to the audi
   CHECK_FALSE(loadViewPrefs(path).circuitShowInactive);  // the wrong type keeps the default
   { std::ofstream(path) << R"({"views": {"recordOffsetMs": 1000}})"; }
   CHECK(loadViewPrefs(path).recordOffsetMs == views::ViewPrefs::kMaxRecordOffsetMs);  // clamped
+  { std::ofstream(path) << R"({"views": {"visualizer": {"response": {"attack": 0, "release": "fast", "ceiling": 12}}}})"; }
+  {
+    views::VisualizerResponse r;  // VS.3
+    r.attackMs = 1.0f, r.ceilDb = 0.0f;
+    CHECK(loadViewPrefs(path).visualizerResponse == r);
+  }
   { std::ofstream(path) << R"({"views": {"themeParts": {"palette": "nope", "knob": "square", "cable": "glow"}}})"; }
   {
     const views::ViewPrefs q = loadViewPrefs(path);  // BR20.E: an unknown palette or value is the preset's

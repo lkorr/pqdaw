@@ -1420,7 +1420,7 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **VS.0 👁 PQ Meter's working tree: constant-speed scrolling, the waterfall on the GPU, slices by time, analysis step cap; frame times before / after**
 - [x] **VS.1 Live taps per track, one analyser per source, the timeline print** (after BR22.F)
 - [x] **VS.2 👁 The window: sources in their colours, stereo image over spectrogram, the source rule, stopped = the start marker's picture**
-- [ ] **VS.3 👁 Highlight a region: share per track; Print Song**
+- [x] **VS.3 👁 Highlight a region: share per track** *(merged 3e3c2146c with accurate widths and the Response card; Print Song dropped by the user 2026-12-22)*
 - [ ] **VS.4 👁 EQ line mode: static bands on a spawned EQ, the picture follows at once**
 - [ ] **VS.5 👁 EQ brush mode: painted area → bells with frequency / gain / Q automation, strokes stay editable**
 - [ ] **VS.6 Multiband Compressor module**
@@ -1431,6 +1431,7 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [ ] **VS.10 👁 One view that turns: spectrogram (flat), waterfall, spectrum (front)**
 - [ ] **VS.11 Dynamic EQ bands: Static | Dynamic per line, threshold, sidechain** (VS.6 - VS.9 wait: user 2026-12-22)
 - [ ] **FZ.5 Freeze misses sound that does not come by a cable** (found 2026-12-22 by the review of Print Song; the first two reproduced in small programs, the third by reading): (a) a Return X block in a frozen track: the return is not rendered with it: silent part, or the render fails ("leaves a channel of a bus it produces unwritten") when it is the only sound; (b) an Audio In that hears another track's mixer output or a record input: silence (`FreezeIndex::sourceOf` / `targetOf` know neither); (c) a Send X block in a frozen track is dropped (`frozenKeep`, lower.cpp), so the return loses it. Moving the source's fader does not make the freeze stale either. Auto-flatten (AF) builds on this.
+- [ ] **TX.smooth-fix2 Moving automation lags and plays too shallow** (found 2026-12-22 by the review of the EQ brush; measured in a small program, cause read in `src/dsp/src/kernels_ramp.cpp` `prepareLane`): a param that changes every block restarts its 20 ms ramp from where it is each time, so it follows as a one-pole of about 20 ms instead of a line. A -12 dB dab of raised-cosine gain reaches -5.4 dB at a radius of 20 ms, -9.0 at 50, -10.6 at 88, -11.2 at 125, -11.7 at 250. All lanes and LFOs over params are concerned, not only painted ones. Idea: ramp over the time since the last change (a block, while it moves), 20 ms only after a rest or a jump; no zipper noise on jumps, at rest no cost; interpreter and JIT alike; then check the EQ brush, sleep (EX.x-fix-settle) and the goldens of rendered sound.
 
 ## CD · Circuit view instead of the Device view (user 2026-12-22: quick reordering first)
 - [x] **CD.1 👁 Drop a block onto another block's half or a cable: it goes into the path there; Tab, paste and duplicate too**

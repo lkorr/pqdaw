@@ -38,6 +38,7 @@
 #include "pq/ui/renderer.h"
 #include "pq/ui/texture_pool.h"
 #include "pq/ui/theme.h"
+#include "stereo_response.h"
 #include "stereo_ribbon.h"
 
 namespace pq::views {
@@ -348,10 +349,7 @@ const Palette kPalettes[] = {
 const Opt kImageOpts[iCount] = {
     {"win", "Analysis window", 12, 10, 14, Opt::Pow2},
     {"pwin", "Tracker window", 11, 9, 13, Opt::Pow2},
-    {"att", "Attack", 60, 1, 400, Opt::LogNumber, nullptr, "%.0f ms"},
-    {"rel", "Release", 400, 20, 3000, Opt::LogNumber, nullptr, "%.0f ms"},
-    {"coh", "Width smoothing", 400, 20, 3000, Opt::LogNumber, nullptr, "%.0f ms"},
-    {"hold", "Hold position", 1, 0, 1, Opt::Toggle, kOnOff},
+    kAttackOpt, kReleaseOpt, kWidthTimeOpt, kHoldOpt,  // (stereo_response.h)
     {"hatt", "Heat attack", 0.05, 0.01, 0.5, Opt::LogNumber, nullptr, "%.2f s"},
     {"hdec", "Heat decay", 0.6, 0.1, 3, Opt::LogNumber, nullptr, "%.2f s"},
     {"scale", "Frequency scale", 0, 0, 2, Opt::Choice, dsp::kFreqScaleNames},
@@ -369,8 +367,7 @@ const Opt kImageOpts[iCount] = {
     {"dot", "Dot size", 4, 2, 10, Opt::Number, nullptr, "%.0f", 1},
     {"gr", "Glow radius", 16, 6, 40, Opt::Number, nullptr, "%.0f", 1},
     {"gs", "Glow strength", 0.6, 0, 1, Opt::Number, nullptr, "%.2f", 0.01},
-    {"floor", "Fade floor", -72, -120, -20, Opt::Number, nullptr, "%.0f dB", 1},
-    {"ceil", "Full opacity", -12, -60, 0, Opt::Number, nullptr, "%.0f dB", 1},
+    kFloorOpt, kCeilOpt,
     {"col", "Colour mode", 1, 0, 3, Opt::Choice, kColourModes},
     {"pal", "Palette", 0, 0, 5, Opt::Choice, kPaletteNames},
     {"x1", "Low / Low-mid", 200, 20, 20000, Opt::LogNumber, nullptr, "%.0f Hz"},
@@ -444,7 +441,7 @@ protected:
     c.coherenceMs = static_cast<float>(opts_[iCoh]);
     c.holdPos = opts_.on(iHold);
     c.floorDb = static_cast<float>(opts_[iFloor]);
-    c.ceilDb = std::max(static_cast<float>(opts_[iCeil]), c.floorDb + 1.0f);
+    c.ceilDb = ceilingOver(c.floorDb, static_cast<float>(opts_[iCeil]));
     const int mode = opts_.choice(iMode);
     c.parts = (mode == 1 ? dsp::kStereoGlow : 0u) | (mode == 2 ? dsp::kStereoParticles : 0u) | (opts_.on(iAfter) ? dsp::kStereoAfterglow : 0u);
     c.widthScale = static_cast<float>(opts_[iWidth]);
@@ -517,14 +514,14 @@ protected:
 
   ui::LevelAxis levelAxis() const noexcept {
     const float lo = static_cast<float>(opts_[iFloor]);
-    return {lo, std::max(static_cast<float>(opts_[iCeil]), lo + 1.0f), static_cast<float>(opts_[iGamma])};
+    return {lo, ceilingOver(lo, static_cast<float>(opts_[iCeil])), static_cast<float>(opts_[iGamma])};
   }
 
   void paintBody(ui::FacePainter& p, const ui::Theme&, bool labels) override {
     using namespace ui::signal_theme;
     const auto& pts = snap_.points;
     const dsp::CrossSpectrumConfig& cc = snap_.config;
-    const float floorDb = static_cast<float>(opts_[iFloor]), ceilDb = std::max(static_cast<float>(opts_[iCeil]), floorDb + 1.0f);
+    const float floorDb = static_cast<float>(opts_[iFloor]), ceilDb = ceilingOver(floorDb, static_cast<float>(opts_[iCeil]));
     const float span = ceilDb - floorDb, fillA = static_cast<float>(opts_[iFill]);
     const bool showLabels = labels && opts_.on(iLabels);
     plotLabels_ = showLabels;

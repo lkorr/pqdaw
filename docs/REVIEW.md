@@ -4874,6 +4874,22 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Check: whether tidying up rewires blocks you only wanted to move (the reach is 10 px: `kNearPx`), and whether the
   highlight is strong enough. Not tried in the live app.
 
+## 2026-12-22 · VS.3 👁 The Visualizer: highlight a place and read who is in it; the stereo image is accurate, and set by you
+- Highlight: draw a loop around something in either picture, or Shift+drag a box. A card beside it lists the tracks in it,
+  loudest first, with their share and how many dB below the loudest each one is. Drag the highlight to move it; Esc or a
+  click takes it away. With a time highlighted in the spectrogram the stopped stereo image shows that stretch.
+- Fixed: a mono sound after a wide one was drawn wide for a third of a second and more, whatever the pause (the same for left
+  and right). Now a sound is where it is and as wide as it is from its first moment on. Quiet mono sounds beside a loud wide
+  one are no longer drawn half as wide. The Stereo Image device had the same fault and has the same fix. Widths printed before
+  this keep their old values until that part is played again.
+- "Response", at the bottom right of the stereo image (or a right click on it): attack, release, width smoothing, the range of
+  levels, contrast (loud brighter and quiet fainter at once), hold position. The card stays open while you work; drag it by
+  its free ground. Kept for you, not in the project. New start values: -82 to -18 dB, contrast 60 %.
+- Pictures: `visualizer_contrast_*.png` (test case "visualizer contrast pictures"). Check on a real mix: contrast and range;
+  whether reverbs and other wide noise move too nervously now (Width smoothing calms them). Not tried in the live app.
+- Changed: while pqdaw is minimised the Visualizer does nothing, as every display since AQ.9, so what plays meanwhile is not
+  printed (hatched, or the old print). It goes on as soon as the window is back.
+
 ## 2026-12-22 · BR23.A / GR.15 👁 Six tickets and the groove window's automation switch
 - Ctrl+E cuts a clip at the place you clicked, also in groove mode and automation mode (17-08-03).
 - Circuit: a drag on the empty background inside any open group draws a selection box over that group's blocks; the header

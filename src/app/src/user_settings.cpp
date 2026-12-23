@@ -280,6 +280,16 @@ views::ViewPrefs loadViewPrefs(const std::string& path) {
     number("split", prefs.visualizerSplit, 16000.0f);
     if (const auto b = f->find("stereo"); b != f->end() && b->is_boolean()) prefs.visualizerStereo = b->get<bool>();
     if (const auto b = f->find("spectrogram"); b != f->end() && b->is_boolean()) prefs.visualizerSpectrogram = b->get<bool>();
+    if (const auto r = f->find("response"); r != f->end() && r->is_object()) {  // VS.3 (the pane keeps them in its options' ranges)
+      views::VisualizerResponse& to = prefs.visualizerResponse;
+      auto value = [&](const char* key, float& v, float lo, float hi) {
+        if (const auto n = r->find(key); n != r->end() && n->is_number()) v = std::clamp(n->get<float>(), lo, hi);
+      };
+      value("attack", to.attackMs, 1.0f, 3000.0f), value("release", to.releaseMs, 1.0f, 3000.0f), value("width", to.widthMs, 1.0f, 3000.0f);
+      value("floor", to.floorDb, -120.0f, 0.0f), value("ceiling", to.ceilDb, -120.0f, 0.0f);
+      value("contrast", to.contrast, 0.0f, 100.0f);
+      if (const auto b = r->find("hold"); b != r->end() && b->is_boolean()) to.hold = b->get<bool>();
+    }
   }
   if (const auto f = it->find("theme"); f != it->end() && f->is_string())  // TH.1 (an unknown id: the default)
     prefs.theme = std::string(ui::themePreset(f->get<std::string>()).id);
@@ -355,7 +365,10 @@ Status saveViewPrefs(const std::string& path, const views::ViewPrefs& prefs) {
     v["circuitWindow"] = json::array({prefs.circuitWindowX, prefs.circuitWindowY, prefs.circuitWindowW, prefs.circuitWindowH});
   if (prefs.visualizerW > 0.0f && prefs.visualizerH > 0.0f)  // VS.2
     v["visualizer"] = json{{"x", prefs.visualizerX}, {"y", prefs.visualizerY}, {"w", prefs.visualizerW}, {"h", prefs.visualizerH},
-                           {"split", prefs.visualizerSplit}, {"stereo", prefs.visualizerStereo}, {"spectrogram", prefs.visualizerSpectrogram}};
+                           {"split", prefs.visualizerSplit}, {"stereo", prefs.visualizerStereo}, {"spectrogram", prefs.visualizerSpectrogram},
+                           {"response", {{"attack", prefs.visualizerResponse.attackMs}, {"release", prefs.visualizerResponse.releaseMs}, {"width", prefs.visualizerResponse.widthMs},
+                                         {"floor", prefs.visualizerResponse.floorDb}, {"ceiling", prefs.visualizerResponse.ceilDb}, {"contrast", prefs.visualizerResponse.contrast},
+                                         {"hold", prefs.visualizerResponse.hold}}}};
   return saveSection(path, "views", std::move(v));
 }
 

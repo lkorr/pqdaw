@@ -10,6 +10,7 @@
 #include <functional>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "pq/core/alloc_trap.h"
@@ -113,7 +114,7 @@ TEST_CASE("stereo: L = −R loses everything summed to mono at every frequency; 
 }
 
 // AQ.6: the Stereo Image analyses every 512 samples (it was 256): what it shows of a sound that rests, moves and stops is the
-// same — a noise source that swings from side to side, its width damped by the speed it moves at, whatever the hop.
+// same — a noise source that swings from side to side.
 TEST_CASE("stereo (AQ.6): half as many analyses show the same positions, widths and levels") {
   pq::DenormalGuard dg;
   CrossSpectrumConfig fine, coarse;
@@ -151,6 +152,71 @@ TEST_CASE("stereo (AQ.6): half as many analyses show the same positions, widths 
   CHECK(worstPos < 0.02);
   CHECK(worstWidth < 0.02);
   CHECK(worstDb < 1.0);
+}
+
+// What the averages remember counts only as much as it still sounds (fadePast): a mono hit after a wide sound is mono, one on
+// the right after one on the left is on the right, from the first analysis it is heard in.
+TEST_CASE("stereo: a sound after a pause is where it is and as wide as it is at once, whatever was before") {
+  pq::DenormalGuard dg;
+  enum class Sound { Wide, Mono, Left, Right };
+  // How far off the place or the width shown is at worst where the second sound is heard: at the points that get louder (at the
+  // others the first is still fading out, where it was).
+  auto worst = [](Sound first, Sound second, double pause, float db) {
+    CrossSpectrumConfig c;
+    c.hop = 512;
+    CrossSpectrum s(c);
+    std::mt19937 a(5);
+    std::normal_distribution<float> n(0.0f, 0.2f);
+    auto sound = [&](Sound k, float gain, float& l, float& r) {
+      l = gain * n(a), r = k == Sound::Wide ? gain * n(a) : l;
+      if (k == Sound::Left) r = 0.0f;
+      if (k == Sound::Right) l = 0.0f;
+    };
+    const auto start = static_cast<int>((0.5 + pause) * kSr);
+    std::vector<float> l(512), r(512), before(s.points().size(), -140.0f);
+    double off = 0.0;
+    for (int at = 0; at < start + 24000; at += 512) {
+      for (int i = 0; i < 512; ++i) {
+        l[i] = r[i] = 0.0f;
+        if (at + i < 24000) sound(first, 1.0f, l[i], r[i]);
+        else if (at + i >= start && (at + i - start) % 5760 < 1440) sound(second, std::pow(10.0f, db / 20.0f), l[i], r[i]);  // 30 ms in 120
+      }
+      s.push(l.data(), r.data(), 512);
+      for (size_t i = 0; i < before.size(); ++i) {
+        const StereoPoint& p = s.points()[i];
+        const bool louder = p.db > std::exchange(before[i], p.db);
+        if (at + 512 <= start || !louder || p.hz < 60.0f || p.hz > 16000.0f || p.db < c.floorDb) continue;
+        off = std::max(off, static_cast<double>(second == Sound::Right ? std::fabs(p.pos - 1.0f) : second == Sound::Wide ? 0.0f : p.width));
+      }
+    }
+    return off;
+  };
+  for (const float db : {0.0f, -20.0f}) {
+    CAPTURE(db);
+    CHECK(worst(Sound::Wide, Sound::Mono, 0.2, db) < 0.02);  // (it was 0.7, and 0.5 after half a second)
+    CHECK(worst(Sound::Left, Sound::Right, 0.2, db) < 0.02);
+    CHECK(worst(Sound::Left, Sound::Mono, 0.2, db) < 0.02);
+  }
+  // Steady noise: as before, 0.87 to 0.94 wide (the estimate's own bias), its place 0.04 to 0.11 off the middle.
+  CrossSpectrumConfig c;
+  c.hop = 512;
+  CrossSpectrum s(c);
+  std::mt19937 a(5);
+  std::normal_distribution<float> n(0.0f, 0.2f);
+  uint64_t t = 0;
+  double width = 0.0, square = 0.0, place = 0.0;
+  int k = 0;
+  feed(s, 2.0, [&](uint64_t, float& l, float& r) { l = n(a), r = n(a); }, t);
+  for (int i = 0; i < 200; ++i) {
+    feed(s, 0.03, [&](uint64_t, float& l, float& r) { l = n(a), r = n(a); }, t);
+    for (const StereoPoint& p : s.points())
+      if (p.hz > 600.0f && p.hz < 2000.0f) width += p.width, square += p.width * p.width, place += p.pos * p.pos, ++k;
+  }
+  width /= k;
+  MESSAGE("steady noise, 0.6 to 2 kHz: width " << width << " +- " << std::sqrt(square / k - width * width) << ", place +- " << std::sqrt(place / k));
+  CHECK(width == doctest::Approx(0.876).epsilon(0.01));
+  CHECK(std::sqrt(square / k - width * width) < 0.04);
+  CHECK(std::sqrt(place / k) < 0.11);
 }
 
 TEST_CASE("stereo: the heat-map tracker follows two tones panned apart; glow deposits at the position; afterglow fades") {
