@@ -36,17 +36,17 @@ std::shared_ptr<const doc::PaintEq> comparable(const std::shared_ptr<const doc::
 }
 }  // namespace
 
-SourceEqs::Shape SourceEqs::shapeOf(std::shared_ptr<const doc::PaintEq> eq, double rate) {
+SourceEqs::Shape SourceEqs::shapeOf(std::shared_ptr<const doc::PaintEq> eq, double rate, const LaneTime& time) {
   Shape out{std::move(eq), nullptr};
   if (!out.eq->tells()) return out;
   auto shape = std::make_shared<const EqShape>(*out.eq, rate);
-  if (!shape->acts().empty()) out.gain = std::move(shape);
+  if (!shape->acts().empty()) out.gain = gainHeard(std::move(shape), time);
   return out;
 }
 
-bool SourceEqs::readNow(const doc::Project& p, doc::TrackId track, double rate, bool again, Entry& e) const {
+bool SourceEqs::readNow(const doc::Project& p, doc::TrackId track, double rate, const LaneTime& time, bool again, Entry& e) const {
   const doc::Track* t = doc::findTrackPtr(p, track);
-  if (e.rate != rate) e = {}, e.rate = rate, again = true;
+  if (e.rate != rate || !(e.time == time)) e = {}, e.rate = rate, e.time = time, again = true;
   if (!again && t == e.track) return false;
   e.track = t;
   Shapes is;
@@ -62,7 +62,7 @@ bool SourceEqs::readNow(const doc::Project& p, doc::TrackId track, double rate, 
     // (back to what it was once, an undo: that one's object)
     const Shape* had = among(e.is);
     if (had == nullptr) had = among(e.known);
-    is.push_back(had != nullptr ? *had : shapeOf(std::make_shared<const doc::PaintEq>(std::move(eq)), rate));
+    is.push_back(had != nullptr ? *had : shapeOf(std::make_shared<const doc::PaintEq>(std::move(eq)), rate, time));
     gains.push_back(is.back().gain);
   }
   if (is.size() == e.is.size() && std::equal(is.begin(), is.end(), e.is.begin(), [](const Shape& a, const Shape& b) { return a.eq == b.eq; })) return false;
@@ -95,7 +95,7 @@ void SourceEqs::readThen(const PaintLog& log, Entry& e) {
       for (const Shapes* list : {&known, &e.known, &e.is})
         for (const Shape& x : *list)
           if (s == nullptr && (x.eq == eq || ((list == &e.is || eq != heard) && same(x.eq, *eq)))) s = &x;
-      const Shape shape = s != nullptr ? *s : shapeOf(eq, e.rate);
+      const Shape shape = s != nullptr ? *s : shapeOf(eq, e.rate, e.time);
       if (shape.gain != nullptr) parts.push_back(shape.gain);
       if (std::none_of(known.begin(), known.end(), [&](const Shape& x) { return x.eq == eq || x.eq == shape.eq; }))
         known.push_back({s != nullptr && eq != heard ? s->eq : eq, shape.gain});
@@ -121,7 +121,7 @@ void SourceEqs::apply(const doc::Snapshot& p, double sampleRate, std::span<const
     if (s.paint == nullptr) continue;
     const auto was = of_.find(s.track.value);
     Entry e = was != of_.end() ? std::move(was->second) : Entry{};
-    const bool others = readNow(*p, s.track, sampleRate, again || was == of_.end(), e);
+    const bool others = readNow(*p, s.track, sampleRate, LaneTime(p->timeline, s.late), again || was == of_.end(), e);
     if (others || e.log != s.paint || e.then == nullptr) readThen(*s.paint, e), e.log = s.paint;
     out[i].now = e.now, out[i].then = e.then;
     next.emplace(s.track.value, std::move(e));
@@ -129,14 +129,23 @@ void SourceEqs::apply(const doc::Snapshot& p, double sampleRate, std::span<const
   of_ = std::move(next);
   if (container != whole_) container_ = {};
   whole_ = container;
-  if (container.valid()) (void)readNow(*p, container, sampleRate, again, container_);
+  containerMoved_ = container.valid() && readNow(*p, container, sampleRate, {}, again, container_);
   doc_ = p;
+}
+
+void SourceEqs::applyThen(std::shared_ptr<const PaintLog> heard) {
+  if (heard == nullptr) {
+    container_.log = nullptr, container_.then = nullptr;
+    return;
+  }
+  if (containerMoved_ || container_.log != heard || container_.then == nullptr) readThen(*heard, container_), container_.log = std::move(heard);
 }
 
 bool SourceEqs::moved(const doc::Project& p, std::span<const doc::ParamRef> overridden) const noexcept {
   if (doc_ == nullptr || (of_.empty() && !whole_.valid())) return false;
   if (!std::equal(overridden.begin(), overridden.end(), overridden_.begin(), overridden_.end())) return true;
   if (doc_->wires != p.wires) return true;
+  if (doc_->timeline != p.timeline && (!container_.time.none() || std::any_of(of_.begin(), of_.end(), [](const auto& x) { return !x.second.time.none(); }))) return true;  // (a tempo)
   if (whole_.valid() && doc::findTrackPtr(p, whole_) != container_.track) return true;
   return std::any_of(of_.begin(), of_.end(), [&](const auto& x) { return doc::findTrackPtr(p, doc::TrackId{x.first}) != x.second.track; });
 }

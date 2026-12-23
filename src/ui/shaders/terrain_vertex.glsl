@@ -32,6 +32,18 @@ float restAt(vec3 s, float row) {
   int a = int(x), b = min(a + 1, cells - 1), y = int(s.x + 0.5);
   return mix(texelFetch(levels, ivec2(base + a, y), 0).r, texelFetch(levels, ivec2(base + b, y), 0).r, x - float(a));
 }
+// The colour the cells after a slot's rows are (ui::terrainColour).
+vec3 colourAt(vec3 s, float row) {
+  int cells = N - int(u.pic0.x), base = int(u.pic0.x), y = int(s.x + 0.5);
+  float x = clamp(row / u.pic0.x * float(cells) - 0.5, 0.0, float(cells - 1));
+  int a = int(x);
+  vec3 c = vec3(0.0);
+  for (int k = 0; k < 2; ++k) {
+    int v = int(texelFetch(levels, ivec2(base + min(a + k, cells - 1), y), 0).r);  // (whole, and above 2^23 a half more is one more)
+    c += (k == 0 ? 1.0 - (x - float(a)) : x - float(a)) * vec3(float(v & 255), float((v >> 8) & 255), float((v >> 16) & 255)) / 255.0;
+  }
+  return c;
+}
 // Lit; the coat: its colour times its strength, its strength.
 void marksAt(vec3 s, float row, out float lit, out vec4 coat) {
   int cells = N - int(u.pic0.x), base = int(u.pic0.x), y = int(s.x + 0.5);

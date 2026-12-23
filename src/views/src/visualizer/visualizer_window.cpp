@@ -36,6 +36,15 @@ Legend::Legend() : Control("legend") {
                      "Soloing tracks shows just those; soloing one group shows what is in it.");
 }
 
+InfoText Legend::info() const {
+  if (hover_ < 0 || static_cast<size_t>(hover_) >= items_.size() || items_[static_cast<size_t>(hover_)].track != kAddedTrack) return Control::info();
+  return {kAddedName,
+          "What the effects on the group or the master track put in themselves: a reverb's tail, echoes, the harmonics of a drive. A volume, an EQ or a slow "
+          "compressor puts in nothing. Click it to see it alone; it is quiet beside the tracks, so alone it is shown louder, and the picture says by how much, or that "
+          "nothing was added. Under long held "
+          "notes most of a reverb is missing here: there it only makes the notes themselves louder or quieter."};
+}
+
 void Legend::set(std::vector<Item> items, std::string back, doc::TrackId only) {
   if (items == items_ && back == back_ && only == only_) return;
   const bool places = items.size() != items_.size() || back != back_ ||
@@ -114,6 +123,7 @@ void Legend::hover(int i) {
   if (i == hover_) return;
   hover_ = i;
   markDirty();
+  infoChanged();  // (Added has its own)
   if (onHover) onHover(i >= 0 ? items_[static_cast<size_t>(i)].track : doc::TrackId{});
 }
 
@@ -194,6 +204,14 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
   };
   legend_->onPick = [this](doc::TrackId t, bool open) {
     picked();
+    if (t == kAddedTrack) {
+      if (pick_.only().valid()) pick_.toggleOnly(pick_.only());
+      addedOnly_ = !addedOnly_;
+      hovered_ = {};
+      refresh();
+      return;
+    }
+    addedOnly_ = false;
     if (open) pick_.split(t);
     else pick_.toggleOnly(t);
     hovered_ = {};
@@ -201,6 +219,7 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
   };
   legend_->onBack = [this] {
     picked();
+    addedOnly_ = false;
     (void)pick_.back();
     refresh();
   };
@@ -227,16 +246,24 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
     doc::TrackId t;
     for (const VisualizerSource& s : port_.sources())
       if (source && s.source == *source) t = s.track;
+    if (source && after_ && *source == chain_.added) t = kAddedTrack;
     legend_->setLit(t);
   };
   readout_ = &add<HighlightReadout>(ctx, port, *stereo_, *print_);  // (the last one: over both)
   readout_->onHover = legend_->onHover;
   readout_->onPick = [this](doc::TrackId t) {
+    if (t == kAddedTrack) {
+      legend_->onPick(t, false);
+      return;
+    }
     if (auto* arr = tree() != nullptr ? dynamic_cast<ArrangementView*>(tree()->find("main/body/top/track-area/arrangement")) : nullptr) arr->selectTrack(t, mod::kNone, false);
     else ctx_.setSelectedTrack(t);
     legend_->onPick(t, false);
   };
-  readout_->onEq = [this](doc::TrackId t) { drawOn(t, {}); };
+  readout_->onEq = [this](doc::TrackId t) {
+    if (t == kAddedTrack) legend_->onPick(t, false);  // (it has none)
+    else drawOn(t, {});
+  };
   turn().setHighlight(&readout_->tool(HighlightReadout::On::Song));
   turn().setMotion(&bands_);
   turn().setMode(ctx.viewPrefs().visualizerTurn, false);
@@ -249,6 +276,7 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
   docSub_ = ctx.subscribe([this](const doc::StoreEvent& e) {
     // (Another project's tracks may have the ids of this one's: what was picked means nothing there.)
     if (e.kind != doc::StoreEventKind::Reset && soloed() == solo_) return;
+    addedOnly_ = false;
     pick_ = {};  // what is soloed is what the user listens to now: it is shown, whatever was picked here before
     picked();
     changedElsewhere();
@@ -321,6 +349,8 @@ void VisualizerWindow::applyViews() {
   tools_->setVisible(printToggle_->on());
   readout_->viewsChanged();
   for (Toggle* t : turns_) t->setVisible(printToggle_->on());
+  for (Toggle* t : sounds_) t->setVisible(printToggle_->on());
+  sounds_[static_cast<size_t>(Sound::Marks)]->setVisible(printToggle_->on() && summing_);
   split_->invalidateArrange();
   invalidateArrange();
 }
@@ -353,15 +383,18 @@ void VisualizerWindow::addTools() {
   lines_->nowDb = [this](doc::DeviceId band) { return bands_.now(band); };
   brush_->thresholdsFor = [this](const doc::PaintTarget& at, const doc::BrushFit& fit) {
     std::vector<double> out;
+    // (measured in a print of its own, or in those of a group's members, which are before its Track Delay)
+    const LaneTime time = at.track != target().track || on_.what == PaintedOn::What::One ? timeOf(at.track) : LaneTime{};
     for (const doc::BrushTrack& t : fit.tracks) {
       double most = 0.0;
       for (const doc::Breakpoint& g : t.gain) most = std::max(most, std::fabs(doc::paintUnits(doc::BandRole::Gain, static_cast<double>(g.value))));
       LevelBand band;
-      band.at = [&t](double tick) {
+      band.at = [&t, &time](double heard) {
+        const double tick = time.lane(heard);
         return std::pair{doc::paintUnits(doc::BandRole::Frequency, static_cast<double>(evalAutomation(std::span<const doc::Breakpoint>(t.frequency), tick))),
                          doc::paintUnits(doc::BandRole::Q, static_cast<double>(evalAutomation(std::span<const doc::Breakpoint>(t.q), tick)))};
       };
-      const std::optional<Loudness> loud = loudAt(at, band, static_cast<double>(fit.from), static_cast<double>(fit.to));
+      const std::optional<Loudness> loud = loudAt(at, band, time.heard(static_cast<double>(fit.from)), time.heard(static_cast<double>(fit.to)));
       out.push_back(loud ? thresholdFor(*loud, most, doc::kBandRatio) : doc::kBandThresholdDb);
     }
     return out;
@@ -388,6 +421,7 @@ void VisualizerWindow::addTools() {
       applyTurn();  // (the one that is on stays on)
     };
   }
+  addSounds();
   tools_->onSettings = [this](ToolStrip::Phase p) {
     if (tools_->mode() == PlotMode::EqLine) lines_->settingsTurned(p);
     if (tools_->mode() == PlotMode::EqBrush) brush_->settingsTurned(p);
@@ -407,6 +441,88 @@ void VisualizerWindow::addTools() {
   handSub_ = ctx_.observe([this](uint32_t bits) {
     if ((bits & view_change::kAutomation) != 0 && listed() && eqs_.moved(*ctx_.doc(), ctx_.automationOverrides())) applySources();
   });
+}
+
+// ---- which sound (VS.12) ---------------------------------------------------------------------------------------------------
+
+namespace {
+constexpr const char* kSummedInfo =
+    "Shows everything as the one sound it is together, as loud as it really is: what two tracks take from each other is not there. The colour is a blend "
+    "of the tracks', by how much each one puts into it; grey is sound of none of them, such as a track that is not shown or was changed since.";
+constexpr const char* kAfterInfo =
+    "Shows the sound behind the effects and the volume of the group, or of the master track at the top level, instead of in front of them. \"Added\" among the "
+    "names is what the effects put in themselves, such as a reverb's tail. What leaves them is only listened to while this is on: play the song for it.";
+constexpr const char* kEstimateInfo =
+    " \xE2\x89\x88 The effects only ever hear the tracks together, so how loud one track is behind them is an estimate: its own sound, times what they do to all of them. "
+    "Summed shows the real sound.";
+constexpr const char* kMarksInfo =
+    "Hatches the places where tracks cancel each other out: clearly more goes in than is left in the sum. It compares them in front of the effects, so an effect, "
+    "a volume or a muted track is never taken for it.";
+}  // namespace
+
+void VisualizerWindow::addSounds() {
+  const ViewPrefs& p = ctx_.viewPrefs();
+  const bool on[3] = {p.visualizerSummed, p.visualizerAfter, p.visualizerCancelled};
+  constexpr const char* kNames[3][2] = {{"summed", "Summed"}, {"after", "After"}, {"cancelled", "\xC3\x98"}};
+  for (size_t i = 0; i < 3; ++i) {
+    sounds_[i] = &add<Toggle>(kNames[i][0], kNames[i][1], ToggleStyle::Accent, on[i]);
+    sounds_[i]->setFocusable(false);
+    sounds_[i]->onToggle = [this, i](bool to) { setSound(static_cast<Sound>(i), to); };
+  }
+  sounds_[static_cast<size_t>(Sound::Marks)]->setInfo("Cancelled", kMarksInfo);
+}
+
+void VisualizerWindow::setSound(Sound s, bool on) {
+  sounds_[static_cast<size_t>(s)]->setOn(on);
+  refresh();
+  remember();
+}
+
+bool VisualizerWindow::goesIn(const VisualizerSource& s) const noexcept {
+  return !container_.valid() || std::find(chain_.members.begin(), chain_.members.end(), s.source) != chain_.members.end();
+}
+
+void VisualizerWindow::readChain() {
+  Toggle &summed = soundToggle(Sound::Summed), &after = soundToggle(Sound::After);
+  const std::span<const VisualizerSource> all = port_.sources();
+  const PaintedOn on = paintedOn(all, shown_, master_);
+  // The group they are all in; at the top level the master.
+  doc::TrackId into;
+  std::string noSum, noAfter;
+  if (shown_.empty()) noSum = noAfter = "There is no track to show.";
+  else {
+    into = all[shown_[0]].parent;
+    if (std::any_of(shown_.begin(), shown_.end(), [&](uint32_t i) { return all[i].parent != into; })) {
+      noAfter = "These tracks are in different groups, so they go through no effects together. Show the tracks of one group, or all of them.";
+      into = {};
+    } else if (!into.valid() && ctx_.doc()->master) into = ctx_.doc()->master->id;
+    if (on.what == PaintedOn::What::Nothing)
+      noSum = "These tracks are no whole group: their sum on its own is not in the song, so it is not analysed. Show the tracks of one group, or all of them.";
+    else if (on.what == PaintedOn::What::One || pick_.only().valid() || addedOnly_) noSum = "Only one sound is shown: it is its own sum.";
+  }
+  const bool wantsSum = summed.on() && noSum.empty(), wantsAfter = after.on() && noAfter.empty();
+  container_ = {};
+  // The sum of what is shown is recorded whether Summed is on or not: who presses it after playing the song has it. What leaves the
+  // chain only while After is on.
+  port_.shows(into, after.on());
+  const VisualizerChain* c = into.valid() ? port_.chain(into, wantsAfter) : nullptr;
+  if (wantsSum || wantsAfter) {
+    const bool there = c != nullptr && std::any_of(shown_.begin(), shown_.end(), [&](uint32_t i) { return std::find(c->members.begin(), c->members.end(), all[i].source) != c->members.end(); });
+    if (there) chain_ = *c, container_ = into;
+    else {
+      const std::string none = std::string("None of these tracks goes into ") + (into == ctx_.doc()->master->id ? "the master track." : "its group.");
+      if (wantsSum) noSum = none;
+      if (wantsAfter) noAfter = none;
+    }
+  }
+  summing_ = wantsSum && container_.valid(), after_ = wantsAfter && container_.valid();
+  if (!after_) addedOnly_ = false;
+  summed.setEnabled(noSum.empty());
+  summed.setInfo("Summed", noSum.empty() ? kSummedInfo : noSum);
+  after.setEnabled(noAfter.empty());
+  after.setText(summing_ ? "After" : "\xE2\x89\x88 After");
+  after.setInfo("After", noAfter.empty() ? std::string(kAfterInfo) + (summing_ ? "" : kEstimateInfo) : noAfter);
+  soundToggle(Sound::Marks).setVisible(printToggle_->on() && summing_);
 }
 
 doc::PaintTarget VisualizerWindow::target() const {
@@ -444,6 +560,8 @@ void VisualizerWindow::applyTool() {
   const bool line = tools_->mode() == PlotMode::EqLine, brush = tools_->mode() == PlotMode::EqBrush;
   lines_->setTarget(line || turned ? t : doc::PaintTarget{});
   brush_->setTarget(brush ? t : doc::PaintTarget{});
+  const LaneTime time = drawnTime();
+  brush_->setTime(time);
   if (line || brush) {
     const std::optional<doc::PaintEq> eq = t.track.valid() ? doc::paintEq(*ctx_.doc(), t) : std::nullopt;
     const bool there = eq && std::any_of(eq->bands.begin(), eq->bands.end(), [](const doc::PaintBand& b) { return b.dynamic; });
@@ -451,7 +569,8 @@ void VisualizerWindow::applyTool() {
   }
   if (turned) {  // (what the pane had in hand stays drawn until it has faded, and nothing reaches it)
     // Whose dynamic bands, and whether they come after what was printed: the EQ of the one source that is shown is in its print.
-    TurnView::Edited edited{t.track.valid() ? lines_.get() : nullptr, BandMotion::kMaster, on_.what != PaintedOn::What::One};
+    // (After: a group's and the master's are in theirs too.)
+    TurnView::Edited edited{t.track.valid() ? lines_.get() : nullptr, BandMotion::kMaster, on_.what != PaintedOn::What::One && !after_, time};
     for (const VisualizerSource& s : port_.sources())
       if (s.track == t.track) edited.source = s.source;
     turn().setEdited(edited);
@@ -502,7 +621,7 @@ std::optional<EqChip::Text> VisualizerWindow::eqText(const doc::PaintTarget& t, 
   if (!refusal.empty()) out.info += " " + refusal;
   if (!e->active) out.info += " It is switched off: nothing of it is heard.";
   if (e->form != doc::EqForm::Plain) return out;
-  const bool container = on_.what != PaintedOn::What::One;  // (what it does is in no print)
+  const bool container = on_.what != PaintedOn::What::One && !after_;  // (what it does is in no print)
   if (e->place == doc::EqPlace::Beside)
     out.info += container ? " Only a part of the sound goes through it, so the picture does not show what it does." : " Only a part of the sound goes through it, so the picture shows an edit only once it is played.";
   else if (e->place == doc::EqPlace::Under)
@@ -581,7 +700,7 @@ std::optional<Loudness> VisualizerWindow::loudAt(const doc::PaintTarget& t, cons
       if (s.track == t.track) own.push_back({s.source, nullptr, nullptr});
   if (track == nullptr || (!shown && own.empty())) return std::nullopt;
   const std::optional<doc::PaintEq> eq = doc::paintEq(*ctx_.doc(), t);
-  return loudUnder(port_.prints(), shown ? levels_ : own, band, from, to, ctx_.sampleRate(), eq && eq->active ? std::make_shared<const EqShape>(*eq, ctx_.sampleRate()) : nullptr,
+  return loudUnder(port_.prints(), shown ? levels_ : own, band, from, to, ctx_.sampleRate(), eq && eq->active ? gainHeard(std::make_shared<const EqShape>(*eq, ctx_.sampleRate()), timeOf(t.track)) : nullptr,
                    static_cast<double>(track->mixer.volumeDb));
 }
 
@@ -638,7 +757,7 @@ void VisualizerWindow::settle() {
   if (!wanted_.valid()) return;
   const bool master = ctx_.doc()->master && ctx_.doc()->master->id == wanted_;
   if (!pick_.reveal(port_.sources(), soloed(), master ? doc::TrackId{} : wanted_)) return;
-  master_ = master, wanted_ = {}, hovered_ = {};
+  master_ = master, addedOnly_ = false, wanted_ = {}, hovered_ = {};
   refresh();
   takeLine();
   if (turn().mode() == TurnMode::Flat && tools_->mode() != PlotMode::EqLine) ctx_.setStatus("EQ Line: " + doc::paintRefusal(*ctx_.doc(), target()));  // (frozen: it was asked for, so it is said)
@@ -660,6 +779,7 @@ void VisualizerWindow::remember() {
   p.visualizerStereo = stereoToggle_->on();
   p.visualizerSpectrogram = printToggle_->on();
   p.visualizerTurn = turn().mode();
+  p.visualizerSummed = soundToggle(Sound::Summed).on(), p.visualizerAfter = soundToggle(Sound::After).on(), p.visualizerCancelled = soundToggle(Sound::Marks).on();
   p.visualizerResponse = stereo_->response();
   if (tools_->mode() != PlotMode::EqBrush)  // (the brush has its own in the strip)
     p.visualizerLineDb = static_cast<float>(tools_->settings().strength), p.visualizerLineWidth = static_cast<float>(tools_->settings().width);
@@ -734,6 +854,7 @@ void VisualizerWindow::refresh() {
       return;
     }
   }
+  readChain();
   std::vector<SourceColours::Source> tracks;
   shownTracks_.clear();
   for (const uint32_t i : shown_) tracks.push_back({all[i].track, all[i].rgb}), shownTracks_.push_back(all[i].track);
@@ -742,16 +863,19 @@ void VisualizerWindow::refresh() {
   bool only = false;
   for (size_t i = 0; i < shown_.size(); ++i) {
     const VisualizerSource& s = all[shown_[i]];
-    items.push_back({s.track, s.name, shownColours_[i], s.group && hasMembers(all, s.track), s.sounds});
+    items.push_back({s.track, s.name, shownColours_[i], s.group && hasMembers(all, s.track), s.sounds && goesIn(s)});
     only = only || s.track == pick_.only();
   }
   if (!only && pick_.only().valid()) pick_.toggleOnly(pick_.only());  // (a return that sounds no more)
+  if (after_) items.push_back({kAddedTrack, kAddedName, kAddedColour});
   std::string back;
   for (const VisualizerSource& s : all)
     if (s.track == pick_.splitGroup() && pick_.splitGroup().valid()) back = s.name;
   // The highlight's numbers are about everything shown, also while one is looked at alone.
   std::vector<HighlightReadout::Source> measured;
-  for (size_t i = 0; i < shown_.size(); ++i) measured.push_back({all[shown_[i]].source, all[shown_[i]].revision, all[shown_[i]].track, all[shown_[i]].name, shownColours_[i]});
+  for (size_t i = 0; i < shown_.size(); ++i)
+    if (goesIn(all[shown_[i]])) measured.push_back({all[shown_[i]].source, all[shown_[i]].revision, all[shown_[i]].track, all[shown_[i]].name, shownColours_[i], all[shown_[i]].still});
+  if (after_) measured.push_back({chain_.added, chain_.afterRevision, kAddedTrack, kAddedName, kAddedColour, chain_.afterStill});
   std::string of = back.empty() ? std::string() : "in " + back;
   if (back.empty() && pick_.everything()) back = "Soloed";  // (the way back to them)
   if (of.empty() && !solo_.empty() && !pick_.everything()) {
@@ -759,11 +883,20 @@ void VisualizerWindow::refresh() {
     for (const VisualizerSource& s : all)
       if (solo_.size() == 1 && s.track == solo_.front() && s.group && hasMembers(all, s.track)) of = "in " + s.name;
   }
-  readout_->setSources(std::move(measured), pick_.only(), std::move(of), cut);
-  legend_->set(std::move(items), std::move(back), pick_.only());
+  const doc::TrackId alone = addedOnly_ ? kAddedTrack : pick_.only();
+  readout_->setSources(std::move(measured), alone, std::move(of), cut);
+  legend_->set(std::move(items), std::move(back), alone);
   applySources();
   invalidateArrange();
 }
+
+LaneTime VisualizerWindow::timeOf(doc::TrackId track) const {
+  for (const VisualizerSource& s : port_.sources())
+    if (s.track == track) return LaneTime(ctx_.doc()->timeline, s.late);
+  return {};
+}
+
+LaneTime VisualizerWindow::drawnTime() const { return on_.what == PaintedOn::What::One ? timeOf(on_.track) : after_ && summing_ ? timeOf(container_) : LaneTime{}; }
 
 void VisualizerWindow::applySources() {
   const std::span<const VisualizerSource> all = port_.sources();
@@ -775,30 +908,61 @@ void VisualizerWindow::applySources() {
   std::vector<PrintPicture::Source> whole(shown_.size());
   for (size_t i = 0; i < shown_.size(); ++i) whole[i].number = all[shown_[i]].source;
   const PaintedOn on = paintedOn(all, shown_, master_);
-  eqs_.apply(ctx_.doc(), ctx_.sampleRate(), ctx_.automationOverrides(), all, shown_, chainOf(on), whole);
-  readout_->setGains(whole, eqs_.of());
-  bool lit = false;
+  eqs_.apply(ctx_.doc(), ctx_.sampleRate(), ctx_.automationOverrides(), all, shown_, after_ ? container_ : chainOf(on), whole);
+  eqs_.applyThen(after_ ? chain_.paint : nullptr);
+  // VS.12: after the chain, what its EQs did is in what was measured of it, and only their edits since come on top.
+  PrintPicture::Chain chain;
+  PrintPicture::Source added;
+  if (after_) {
+    chain.gain = chain_.gain, chain.added = chain_.added, chain.after = chain_.after, chain.revision = chain_.afterRevision;
+    if (chain_.paint != nullptr) chain.now = eqs_.of(), chain.then = eqs_.then();
+    chain.still = chain_.afterStill;
+    if (summing_) chain.late = timeOf(container_);
+    added = {chain_.added, chain_.afterRevision, kAddedColour, false, chain.now, chain.then, chain_.afterStill};
+  }
+  {
+    std::vector<PrintPicture::Source> measured;
+    for (size_t i = 0; i < shown_.size(); ++i)
+      if (goesIn(all[shown_[i]])) measured.push_back(whole[i]);
+    if (after_) measured.push_back(added);
+    readout_->setGains(measured, after_ ? nullptr : eqs_.of(), chain);
+  }
+  if (summing_) {
+    chain.sum = after_ ? chain_.after : chain_.before;
+    if (!after_) chain.revision = chain_.beforeRevision, chain.still = chain_.beforeStill;
+    if (soundToggle(Sound::Marks).on()) chain.in = chain_.before, chain.inRevision = chain_.beforeRevision, chain.inStill = chain_.beforeStill;
+  }
+  bool lit = after_ && hovered_ == kAddedTrack;
   for (const uint32_t i : shown_) lit = lit || (hovered_.valid() && all[i].track == hovered_);
   drawn_.clear();
   std::vector<PrintPicture::Source> out;
-  for (size_t i = 0; i < shown_.size(); ++i) {
+  for (size_t i = 0; i < shown_.size() && !addedOnly_; ++i) {
     const VisualizerSource& s = all[shown_[i]];
     if (only.valid() && s.track != only) continue;
+    if (!only.valid() && !goesIn(s)) continue;
     drawn_.push_back(shown_[i]);
-    out.push_back({s.source, s.revision, shownColours_[i], lit && !only.valid() && s.track != hovered_, whole[i].now, whole[i].then});
+    out.push_back({s.source, s.revision, shownColours_[i], lit && !only.valid() && s.track != hovered_, whole[i].now, whole[i].then, s.still});
   }
   on_ = only.valid() ? paintedOn(all, drawn_) : on;
-  RowGainPtr together = only.valid() ? nullptr : eqs_.of();
+  if (addedOnly_) on_ = {PaintedOn::What::Nothing, {}, "What the effects add has no EQ of its own. Show a track, the tracks of a group, or all of them: click a name."};
+  RowGainPtr together = only.valid() || after_ ? nullptr : eqs_.of();
   levels_.clear();
   for (const PrintPicture::Source& s : out) levels_.push_back({s.number, s.now, s.then});
   applyTool();
   if (PlotTool* t = print_->tool(); t != nullptr)
     if (RowGainPtr p = t->preview()) {
-      RowGainPtr& to = on_.what == PaintedOn::What::One ? out[0].now : together;
-      to = gainProduct({to, std::move(p)});
+      RowGainPtr& to = on_.what == PaintedOn::What::One ? out[0].now : after_ ? chain.now : together;
+      // (after a chain it is with the others' lanes: PrintPicture::Chain::late moves them all)
+      to = gainProduct({to, on_.what == PaintedOn::What::One ? gainHeard(std::move(p), timeOf(on_.track)) : std::move(p)});
     }
-  stereo_->setSources(out);
-  print_->setSources(out, std::move(together));
+  // The stereo image: each by itself; what the chain adds is in none of them.
+  if (addedOnly_) {
+    std::vector<PrintPicture::Source> behind;
+    for (size_t i = 0; i < shown_.size(); ++i) behind.push_back({all[shown_[i]].source, all[shown_[i]].revision, shownColours_[i], true, whole[i].now, whole[i].then, all[shown_[i]].still});
+    stereo_->setSources(behind);
+  } else stereo_->setSources(out);
+  if (after_ && !only.valid()) added.now = chain.now, added.dimmed = lit && !addedOnly_ && hovered_ != kAddedTrack, out.push_back(added);
+  print_->setSources(out, std::move(together), std::move(chain));
 }
 
 bool VisualizerWindow::onKey(const KeyEvent& e) {
@@ -810,6 +974,10 @@ bool VisualizerWindow::onKey(const KeyEvent& e) {
       return true;
     }
     if (closeResponse() || readout_->clear()) return true;
+    if (std::exchange(addedOnly_, false)) {
+      refresh();
+      return true;
+    }
     if (pick_.back()) {
       picked();
       refresh();
@@ -839,7 +1007,22 @@ void VisualizerWindow::arrangeBody(LayoutPass& pass, const IRect& b) {
   const int32_t whole = std::max(0, b.w - 2 * m), beside = std::max(0, whole - pass.px(kTurnsW + 9.0f));
   const bool shows = tools_->visible();
   const bool under = shows && beside < pass.px(kMinW) - 2 * m;
-  const int32_t x = b.x + m - pass.px(kPadX) / 2, w = std::max(0, right - x), h = std::max(legend_->heightFor(w), under ? 2 * row : 0);
+  // [Ø] [Summed] [After] left of the two above: whose names those are, and how they are heard. In a narrow window under them, below the
+  // others there. (By the width alone: a click on a name moves no button.)
+  constexpr float kSoundW[3] = {58.0f, 52.0f, 22.0f};
+  const bool soundsUnder = shows && b.w < pass.px(kSoundsBeside);
+  const int32_t rows = 1 + (under ? 1 : 0) + (soundsUnder ? 1 : 0), soundsY = b.y + top + (soundsUnder ? rows - 1 : 0) * row + (row - pass.px(18.0f)) / 2;
+  if (shows) {
+    int32_t from = soundsUnder ? b.right() - m : right - pass.px(6.0f);
+    for (const Sound s : {Sound::After, Sound::Summed, Sound::Marks}) {
+      const int32_t sw = pass.px(kSoundW[static_cast<size_t>(s)]);
+      from -= sw;
+      pass.place(soundToggle(s), {from, soundsY, sw, pass.px(18.0f)});
+      from -= pass.px(kTurnGap);
+    }
+    if (!soundsUnder) right = from;
+  }
+  const int32_t x = b.x + m - pass.px(kPadX) / 2, w = std::max(0, right - x), h = std::max(legend_->heightFor(w), rows * row);
   pass.place(*legend_, {x, b.y + top, w, h});
   const int32_t toolY = b.y + top + h + gap / 2, wide = shows && !under ? beside : whole;
   const int32_t strip = shows ? tools_->heightFor(wide, pass.scale()) : 0;

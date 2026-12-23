@@ -62,6 +62,7 @@ uint32_t composeColumn(const PrintLayer* layers, uint32_t count, uint32_t* texel
 //            because it cannot be seen: it may be raised.
 //   light    the texels, `all` being the power factor of each row (null: 1)
 // A mixed column lit with null is composeColumn's, to a step or two of rounding.
+inline constexpr float kMixLeastLog2 = -40.0f, kMixSteps = 1023.0f;  // a mixed level: 1 + (log2(power) − kMixLeastLog2) · kMixSteps
 uint32_t mixColumn(const PrintLayer* layers, uint32_t count, uint16_t* levels, uint32_t* colours) noexcept;
 void lightColumn(const uint16_t* levels, const uint32_t* colours, const float* all, uint32_t* texels, uint16_t* heights = nullptr) noexcept;
 

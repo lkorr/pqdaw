@@ -59,6 +59,7 @@ public:
     doc::TrackId track;
     std::string name;
     Oklch colour;
+    std::shared_ptr<const StillRights> still;
     friend bool operator==(const Source&, const Source&) = default;
   };
   enum class On : uint8_t { None, Song, Stereo };
@@ -73,7 +74,8 @@ public:
   // `cut`: there are more than are counted.
   void setSources(std::vector<Source> sources, doc::TrackId only, std::string within, bool cut);
   // After it: what the EQs do to each of them (PrintPicture::Source::now, then) and to `all` together, as the picture shows it.
-  void setGains(std::span<const PrintPicture::Source> sources, RowGainPtr all);
+  // VS.12: `chain` too; then the numbers are about the sound after it.
+  void setGains(std::span<const PrintPicture::Source> sources, RowGainPtr all, const PrintPicture::Chain& chain = {});
   void printsChanged();  // while nothing plays (VisualizerPort::changed)
   // Esc: takes the last highlight away; false: there is none.
   bool clear();

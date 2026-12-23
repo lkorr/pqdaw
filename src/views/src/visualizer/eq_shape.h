@@ -49,6 +49,8 @@ private:
   std::vector<Moving> moving_;
 };
 
+// Where the bands of an EQ in two states do something else (its Output, its Mix and whether it is on are the same).
+TickSpan bandsDiffer(const doc::PaintEq& a, const doc::PaintEq& b) noexcept;
 // Where a band does anything: not while its gain is 0 dB.
 TickSpan bandActs(const doc::PaintBand& b) noexcept;
 // |H|² of a band at `tick` for the middle of every row, multiplied into `rows` (kRows, 32-byte aligned).

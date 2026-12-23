@@ -11,6 +11,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "pq/document/ids.h"
@@ -32,6 +33,25 @@ struct PaintState {
 };
 using PaintLog = std::vector<PaintState>;  // rising
 
+// VS.12: what was printed at one of the revisions [since, until) is as it would sound now, but for the ticks [from, to) (from ≥ to: all
+// of it): the edit was undone, or acts only there.
+struct StillRight {
+  uint32_t since = 0, until = 0;
+  double from = 0.0, to = 0.0;
+  friend bool operator==(const StillRight&, const StillRight&) = default;
+};
+using StillRights = std::vector<StillRight>;  // rising
+// Whether what was printed at `printed` (≥ 1) over the ticks [t0, t1) sounds different now, where `revision` is up to date.
+inline bool outdatedPrint(uint32_t printed, uint32_t revision, const StillRights* still, double t0, double t1) noexcept {
+  if (printed >= revision) return false;
+  if (still != nullptr)
+    for (const StillRight& s : *still)
+      if (printed >= s.since && printed < s.until) return s.from < t1 && s.to > t0 && s.from < s.to;
+  return true;
+}
+// The ticks where an EQ does something else in one state than in another one, as {from, to}; from ≥ to: nowhere.
+std::pair<double, double> paintDiffers(const doc::PaintEq& a, const doc::PaintEq& b) noexcept;
+
 struct VisualizerSource {
   uint32_t source = 0;      // its number in the PrintStore, the same as long as the track lives
   doc::TrackId track;
@@ -44,6 +64,27 @@ struct VisualizerSource {
   uint32_t revision = 1;    // its track's edits: what was printed at a lower one is outdated (what is printed now carries it,
                             // or a higher one: the edits since changed only EQs whose doing is known exactly)
   std::shared_ptr<const PaintLog> paint;  // null: not known, nothing is made of its EQs
+  std::shared_ptr<const StillRights> still;  // of a group or return: older prints that are right all the same; null: none
+  double late = 0.0;        // VS.15: its Track Delay as it plays, seconds: what its lanes do at a place in the song is printed that
+                            // much later (below 0: earlier)
+};
+
+// VS.12: a group or the master: all that goes into its chain as one sound, and what the chain makes of it. All but `after` are prints
+// of their own, analysed from the sum of the real signals, never added up from the tracks' prints: what cancels out is gone in them.
+//   before   what its members put into it, summed, as it enters the chain
+//   after    what leaves it, behind its fader: of a group the print of its own source
+//   gain     what the chain does to everything alike (dsp::ChainFit), |G|² per row, printed kGainDb down
+//   added    what no such gain explains: a reverb's tail, echoes, a drive's harmonics
+// after = before × gain + added; and a member's share of it is its own print × gain.
+// VS.15: `after` lies where it is heard, the others where the members do: before the Track Delay of the group (VisualizerSource::late).
+struct VisualizerChain {
+  static constexpr float kGainDb = -30.0f;
+  doc::TrackId track;
+  uint32_t before = 0, after = 0, gain = 0, added = 0;  // numbers in the PrintStore
+  uint32_t beforeRevision = 1, afterRevision = 1;       // as VisualizerSource::revision; the second for all but `before`
+  std::shared_ptr<const StillRights> beforeStill, afterStill;  // as VisualizerSource::still
+  std::shared_ptr<const PaintLog> paint;                // its own EQs as they were heard in all but `before`
+  std::vector<uint32_t> members;                        // the sources that go into it
 };
 
 class VisualizerPort {
@@ -59,6 +100,17 @@ public:
   virtual dsp::PrintStore& prints() = 0;
   // The newest analysed column of a source, for the stereo image; null: it is silent or not analysed.
   virtual const dsp::SourceColumn* newest(uint32_t source) = 0;
+  // VS.12: a group's chain or the master's. From the first call on it is analysed and printed while somebody looks, `after` and what
+  // comes with it from the first call that asks for it (until then only `before` means anything). Null: there is no such chain.
+  // Valid until the next `changed`.
+  virtual const VisualizerChain* chain(doc::TrackId container, bool after) {
+    (void)container, (void)after;
+    return nullptr;
+  }
+  // What is looked at: the tracks of `container` (the master: the top level; invalid: of no single one), with what leaves the chain or
+  // without. Of the sums, only the master's (always, while look()) and this one's go on being analysed, and only while `after` what
+  // leaves a chain, its gain and what it adds; until the next chain() asks for more. What was printed stays.
+  virtual void shows(doc::TrackId /*container*/, bool /*after*/) {}
   // Set by the window. The app calls it (UI thread, at most once per frame) when sources() changed, a revision included,
   // and when something was printed while the transport stands still (the tail of what just stopped): while it
   // plays the window looks by itself.

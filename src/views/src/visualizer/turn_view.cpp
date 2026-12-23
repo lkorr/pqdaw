@@ -143,6 +143,7 @@ void TurnView::setEdited(const Edited& e) {
     edited_.lines = nullptr;
     return;
   }
+  if (!(e.time == edited_.time)) eq_.reset(), nodes_.clear();  // (read again)
   edited_ = e;
   nowStale_ = true;
   if (e.together && motion_ != nullptr)
@@ -178,6 +179,7 @@ void TurnView::sourcesChanged() {
     for (const PrintPicture::Source& x : now) heldOf_.push_back(x.number);
     held_.fill(0.0f);
     heldEach_.assign(now.size() * kRows, 0.0f);
+    other_.fill(0.0f);
   }
   if (on_) wake(), changed();
 }
@@ -322,7 +324,7 @@ bool TurnView::pushOf(const Moves& m, double tick, float* db, Coat* coat) const 
     const doc::PaintBand* b = band(m.all[i].band);
     if (b == nullptr || std::fabs(m.all[i].db) < 0.05f) continue;
     one.fill(1.0f);
-    timesBand(*b, tick, ctx_.sampleRate() * eq_->oversample, one.data(), static_cast<double>(m.all[i].db));
+    timesBand(*b, edited_.time.lane(tick), ctx_.sampleRate() * eq_->oversample, one.data(), static_cast<double>(m.all[i].db));
     if (coat != nullptr) cover(*coat, static_cast<uint32_t>(b - eq_->bands.data()), one.data());
     for (uint32_t r = 0; r < kRows; ++r) power[r] *= one[r];
     any = true;
@@ -403,6 +405,7 @@ void TurnView::readNow(float dt) {
   std::array<uint16_t, kRows> sum;
   each_.resize(n * kRows);
   heldEach_.resize(n * kRows, 0.0f);
+  const bool summed = picture_.summed();  // (each_: how much of the colour is whose)
   if (playing_) {
     printedTo_ = picture_.front(port_.prints(), now_, kHold * ticksPerSecond(now_), sum_.data(), each_.data());
   } else {
@@ -412,8 +415,11 @@ void TurnView::readNow(float dt) {
     std::fill(each_.begin(), each_.end(), uint16_t{0});
     for (uint32_t i = 0; i < kNowColumns; ++i) {
       if (picture_.front(port_.prints(), now_ + i * kColumn, 0.0, sum.data(), read_.data()) < 0.0) continue;
+      if (summed)  // (of the moment it is the loudest)
+        for (uint32_t r = 0; r < kRows; ++r)
+          for (size_t k = r; k < each_.size() && sum[r] > sum_[r]; k += kRows) each_[k] = read_[k];
       for (uint32_t r = 0; r < kRows; ++r) sum_[r] = std::max(sum_[r], sum[r]);
-      for (size_t k = 0; k < each_.size(); ++k) each_[k] = std::max(each_[k], read_[k]);
+      for (size_t k = 0; k < each_.size() && !summed; ++k) each_[k] = std::max(each_[k], read_[k]);
     }
   }
   const float keep = playing_ && dt > 0.0f ? std::exp(-dt / kFall) : 0.0f;
@@ -421,13 +427,25 @@ void TurnView::readNow(float dt) {
     for (size_t i = 0; i < held.size(); ++i) held[i] = std::max(held[i] * keep, static_cast<float>(now[i]) * (1.0f / 65535.0f));
   };
   fall(held_, sum_);
-  fall(heldEach_, each_);
+  if (summed) {  // (whose it is follows quickly: it pulses as partials beat)
+    const float still = playing_ && dt > 0.0f ? std::exp(-dt / kFollow) : 0.0f;
+    for (size_t i = 0; i < heldEach_.size(); ++i) heldEach_[i] = mix(static_cast<float>(each_[i]) * (1.0f / 65535.0f), heldEach_[i], still);
+    for (uint32_t r = 0; r < kRows; ++r) {
+      uint32_t theirs = 0;
+      for (size_t k = r; k < each_.size(); k += kRows) theirs += each_[k];
+      const float rest = sum_[r] != 0 ? 1.0f - static_cast<float>(theirs) * (1.0f / 65535.0f) : 0.0f;
+      other_[r] = mix(rest > 0.01f ? rest : 0.0f, other_[r], still);
+    }
+  }
+  else fall(heldEach_, each_);
   nowAt_ = now_;
   nowStale_ = false;
 
   // Which sources have a line: the loudest, should there be too many; a single one is what is seen anyway.
+  // Summed: one line, in the blend of their colours.
   curveOf_.clear();
-  if (n > 1) {
+  if (summed) curveOf_.push_back(0);
+  else if (n > 1) {
     std::vector<std::pair<float, uint32_t>> peaks;
     for (uint32_t i = 0; i < n; ++i)
       if (const float p = *std::max_element(heldEach_.begin() + static_cast<std::ptrdiff_t>(i * kRows), heldEach_.begin() + static_cast<std::ptrdiff_t>((i + 1) * kRows)); p > 0.0f) peaks.push_back({p, i});
@@ -450,19 +468,39 @@ void TurnView::readNow(float dt) {
   const float down = pushed_ && edited_.together ? 1.0f : 0.0f;
   batch_.assign((1 + curveOf_.size() + (pushed_ ? 1 : 0)) * kTerrainCols, 0.0f);
   moved(held_, batch_.data(), down);
-  for (size_t k = 0; k < curveOf_.size(); ++k) moved(std::span<const float>(heldEach_).subspan(curveOf_[k] * size_t{kRows}, kRows), batch_.data() + (1 + k) * kTerrainCols, down);
+  if (summed) {
+    const std::span<const PrintPicture::Source> sources = pane_.sources();
+    std::vector<std::array<float, 4>> colours;
+    for (size_t i = 0; i < std::min(n, sources.size()); ++i) {
+      const Rgbf c = rgbOf(shade(rampAt(sources[i].colour, 0.75f), false, sources[i].dimmed));
+      colours.push_back(mixable(c.r, c.g, c.b));
+    }
+    colours.push_back(SumMixer::kUnknown);
+    std::vector<float> weights(colours.size());
+    float* const line = batch_.data() + kTerrainCols;
+    std::copy_n(batch_.data(), kRows, line);
+    for (uint32_t c = 0; c < kMaskCells; ++c) {
+      // (Where its rows are loud, not where they are many.)
+      std::fill(weights.begin(), weights.end(), 0.0f);
+      for (uint32_t r = c * kRows / kMaskCells; r < (c + 1) * kRows / kMaskCells; ++r)
+        for (size_t i = 0; i < weights.size(); ++i) weights[i] += (i + 1 < weights.size() ? heldEach_[i * kRows + r] : other_[r]) * (held_[r] * held_[r] + 1e-6f);
+      const Rgbf x = blended(weights, colours);
+      line[kRows + c] = terrainColour(x.r, x.g, x.b);
+    }
+  }
+  for (size_t k = 0; k < curveOf_.size() && !summed; ++k) moved(std::span<const float>(heldEach_).subspan(curveOf_[k] * size_t{kRows}, kRows), batch_.data() + (1 + k) * kTerrainCols, down);
   // A line steps back where another one is over it: 16 of them stay readable, each where it is the loudest.
   constexpr uint32_t kCell = kRows / kMaskCells;
   std::array<float, kMaskCells> top{};
   std::vector<float>& own = cells_;
   own.assign(curveOf_.size() * kMaskCells, 0.0f);
-  for (size_t k = 0; k < curveOf_.size(); ++k)
+  for (size_t k = 0; k < curveOf_.size() && !summed; ++k)
     for (uint32_t r = 0; r < kRows; ++r) {
       float& cell = own[k * kMaskCells + r / kCell];
       cell = std::max(cell, batch_[(1 + k) * kTerrainCols + r]);
       top[r / kCell] = std::max(top[r / kCell], cell);
     }
-  for (size_t k = 0; k < curveOf_.size(); ++k)
+  for (size_t k = 0; k < curveOf_.size() && !summed; ++k)
     for (uint32_t c = 0; c < kMaskCells; ++c) batch_[(1 + k) * kTerrainCols + kRows + c] = mix(1.0f, kUnder, turn::smooth((top[c] - own[k * kMaskCells + c]) / kUnderBy));
   if (pushed_) {
     moved(held_, without_.data(), edited_.together ? 0.0f : -1.0f);
@@ -522,7 +560,7 @@ void TurnView::readEq() {
   for (uint32_t i = 0; i < eq_->bands.size(); ++i) {
     const doc::PaintBand& b = eq_->bands[i];
     one_.assign(kCurvePoints, 1.0);
-    if (!b.moved) timesBandAt(b, now_, rate, hz_, one_.data());  // (what a cable makes of a band is not known here, nor in the picture)
+    if (!b.moved) timesBandAt(b, edited_.time.lane(now_), rate, hz_, one_.data());  // (what a cable makes of a band is not known here, nor in the picture)
     dynamicH_[i].clear(), bandFull_[i].clear();
     std::vector<float>& db = b.dynamic && b.active ? bandFull_[i] : bandDb_[i];
     db.resize(kCurvePoints);
@@ -556,7 +594,7 @@ void TurnView::readBands() {
     bandNow_[i] = 0.0f;
     for (size_t k = 0; k < moves.n; ++k)
       if (moves.all[k].band == id) bandNow_[i] = moves.all[k].db;
-    const double share = dsp::bandDynamicsShare(std::fabs(static_cast<double>(bandNow_[i])), eq_->bands[i].gain.at(now_));
+    const double share = dsp::bandDynamicsShare(std::fabs(static_cast<double>(bandNow_[i])), eq_->bands[i].gain.at(edited_.time.lane(now_)));
     bandDb_[i].resize(kCurvePoints);
     for (uint32_t k = 0; k < kCurvePoints; ++k) {
       const std::complex<double> h = 1.0 + share * (dynamicH_[i][k] - 1.0);
@@ -777,15 +815,17 @@ bool TurnView::prepare(TexturePool* images) {
       curves_.push_back({static_cast<float>(slot), half * s, glow, under, c.r, c.g, c.b, std::clamp(alpha * k, 0.0f, 1.0f)});
     };
     const std::span<const PrintPicture::Source> sources = pane_.sources();
-    for (size_t i = 0; i < curveOf_.size(); ++i) {
+    if (picture_.summed()) {
+      if (!curveOf_.empty()) line(kTerrainLiveSlot + 1, 0.9f, 0.18f, 0.5f, Rgbf{1.0f, 1.0f, 1.0f}, clear), curves_.back().coat = TerrainCurve::kCells;
+    } else for (size_t i = 0; i < curveOf_.size(); ++i) {
       if (curveOf_[i] >= sources.size()) continue;
       const PrintPicture::Source& x = sources[curveOf_[i]];
       line(kTerrainLiveSlot + 1 + static_cast<uint32_t>(i), 0.75f, 0.16f, fill, rgbOf(rampAt(x.colour, 0.75f)), clear * (x.dimmed ? 0.3f : 0.95f));
     }
     const Rgbf one = sources.size() == 1 ? rgbOf(rampAt(sources[0].colour, 0.9f)) : Rgbf{0.92f, 0.93f, 0.96f};
     if (sources.size() == 1) line(kTerrainLiveSlot, 0.9f, 0.2f, 0.45f, one, 1.0f);
-    else line(kTerrainLiveSlot, 0.6f, 0.0f, 0.0f, one, 0.3f * clear);
-    curves_.back().coat = TerrainCurve::kOwnLit;
+    else if (const bool sum = picture_.summed(); !sum || !shape_.empty()) line(kTerrainLiveSlot, 0.6f, 0.0f, 0.0f, one, 0.3f * clear);  // (the sum's line is the outline)
+    if (curves_.back().slot == static_cast<float>(kTerrainLiveSlot)) curves_.back().coat = TerrainCurve::kOwnLit;
     // What dynamic bands do now: a sheet in their colours from the level without them down (or up) to the one with them, as
     // strong as they work, its lower edge lit.
     if (pushed_) {
@@ -822,6 +862,7 @@ void TurnView::onFrame(double now) {
     readNow(dt);
   } else {
     printed(PrintPicture::Look::All);
+    if (moves && pane_.lift_.on()) pane_.printsChanged();  // (VS.12: something else of it is in view)
   }
   if (pointer_) readPointer();
   if (turns || moves || playing_) changed();
@@ -874,6 +915,8 @@ void TurnView::paint(PaintContext& ctx) {
       dl.fadeSince(from, facingAll);
     }
   }
+  pane_.paintLift(ctx, rect());
+  if (port_.prints().bytes() != 0) pane_.paintHint(ctx, rect());  // (nothing played at all: the floor alone)
   if (pointer_ && !pointed_.empty() && ctx.res.text != nullptr && ctx.res.uiFonts != nullptr)
     paintPointerBox(ctx, pointerBox(*ctx.res.text, *ctx.res.uiFonts, ctx.scale, pointed_, *pointer_, rect()), pointed_);
   dl.popClip();
@@ -1031,21 +1074,37 @@ void TurnView::readPointer() {
       if (h > first.first) second = std::exchange(first, {h, i});
       else if (h > second.first) second = {h, i};
     }
-    const auto dbOf = [&](float h) { return floorDbAt(hz) + h / perDb_[r] - kTiltDb * std::log2(hz / 1000.0f); };
+    const bool summed = picture_.summed();
+    const auto dbOf = [&](float h) { return floorDbAt(hz) + h / perDb_[r] - kTiltDb * std::log2(hz / 1000.0f) - static_cast<float>(pane_.liftDb()); };  // (as loud as it is)
     const auto tell = [&](const std::pair<float, size_t>& x, Rgba ink) {
       PointerLine l;
       const PrintPicture::Source& src = sources[x.second];
-      for (const VisualizerSource& v : port_.sources())
-        if (v.source == src.number) l.text = v.name;
+      l.text = pane_.nameOf(src.number);
       l.swatch = packed(rgbOf(rampAt(src.colour, static_cast<float>(row) / static_cast<float>(kRows))));
       l.ink = ink;
       char buf[24];
       std::snprintf(buf, sizeof buf, "\xE2\x88\x92%.0f dB", static_cast<double>(std::fabs(dbOf(x.first))));
-      l.value = buf;
+      if (!summed) l.value = buf;
       lines.push_back(std::move(l));
     };
+    if (summed) {
+      if (held_[r] <= 0.0f) first.first = second.first = 0.0f;
+      else {
+        char buf[24];
+        std::snprintf(buf, sizeof buf, "\xE2\x88\x92%.0f dB", static_cast<double>(std::fabs(dbOf(held_[r]))));
+        lines.push_back({"Sum", 0, rgba(255, 255, 255, 235), buf});
+      }
+      if (second.first < 0.1f) second.first = 0.0f;  // (a tenth of the colour)
+    }
+    const auto tellOther = [&] {
+      if (held_[r] > 0.0f && other_[r] >= 0.1f) lines.push_back({kOtherName, packed(blended({}, {})), rgba(255, 255, 255, 235), {}});
+    };
+    const bool mostly = summed && other_[r] > first.first;
+    if (mostly) tellOther();
+    if (mostly && first.first < 0.1f) first.first = 0.0f;
     if (first.first > 0.0f) tell(first, rgba(255, 255, 255, 235));
-    if (second.first > 0.0f && dbOf(first.first) - dbOf(second.first) <= PrintPane::kRunnerDb) tell(second, rgba(255, 255, 255, 190));
+    if (second.first > 0.0f && (summed || dbOf(first.first) - dbOf(second.first) <= PrintPane::kRunnerDb)) tell(second, rgba(255, 255, 255, 190));
+    if (summed && !mostly) tellOther();
     char freq[24], note[24], text[64];
     stereo::hzText(hz, freq, sizeof freq);
     stereo::noteText(hz, note, sizeof note);

@@ -18,6 +18,8 @@
 // the start marker and the playhead. Two places: the tool in hand (setTool: an EQ line, a brush) and under it the
 // highlight (setHighlight), which gets what the tool leaves and stays to be seen while the tool works.
 //
+// VS.12: what a chain added, shown alone, is turned up to be seen (print_lift.h); a line at the top says by how much.
+//
 // VS.10: turn() is the same picture seen from anywhere else, over all of this pane; flat, it is not there.
 //
 // UI thread. Frames: none while nothing moves; while playing one per pixel the playhead moves, of the columns that changed.
@@ -26,6 +28,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "../arrangement/internal.h"
@@ -36,6 +39,7 @@
 #include "on_screen.h"
 #include "plot_tool.h"
 #include "pointer_box.h"
+#include "print_lift.h"
 #include "print_picture.h"
 
 namespace pq::views::visualizer {
@@ -59,7 +63,9 @@ public:
   std::function<void(std::optional<uint32_t>)> onPointed;  // another source (its number) is the strongest under the pointer
 
   // `all`: what is done to all of them together (PrintPicture::setAll).
-  void setSources(std::span<const PrintPicture::Source> sources, RowGainPtr all = nullptr);
+  // `chain`: what they go into (setChain).
+  void setSources(std::span<const PrintPicture::Source> sources, RowGainPtr all = nullptr, PrintPicture::Chain chain = {});
+  std::string_view nameOf(uint32_t source) const;  // one of these
   // Everything in view is looked at again at the next frame: something was printed while nothing plays
   // (VisualizerPort::changed).
   void printsChanged();
@@ -92,6 +98,10 @@ public:
   const PrintPicture& picture() const noexcept { return picture_; }
   std::span<const PrintPicture::Source> sources() const noexcept { return sources_; }
   TurnView& turn() const noexcept { return *turn_; }
+  const PrintLift& lift() const noexcept { return lift_; }
+  int liftDb() const noexcept { return lift_.db(); }  // how much louder it is drawn than it is
+  // What the empty picture says, two lines: nothing was printed yet, or never the sum that is asked for (null: nothing to say).
+  std::pair<const char*, const char*> hint() const;
   // Esc: ends what the pointer is in the middle of here, a tool's gesture or the ruler's drag, without an edit.
   bool cancelDrag();
 
@@ -142,6 +152,11 @@ private:
   bool gestureInView() const noexcept;
   void markTimeDirty();
   void readPointer();
+  bool lookLift();                                            // true: lift_ is another one
+  void lifted();                                              // lift_ is another one
+  void paintLift(ui::PaintContext& ctx, const ui::IRect& in);  // its line
+  void paintHint(ui::PaintContext& ctx, const ui::IRect& in);  // hint()
+  const char* said_ = nullptr;  // hint()'s first line at the last follow()
   void hold(PlotTool*& place, PlotTool* tool);
   bool toolPointer(const ui::PointerEvent& e);
   void toolsLeave();
@@ -178,6 +193,9 @@ private:
   bool over_ = false;           // its gesture was cancelled: the rest of the press is nobody's
   bool heldView_ = false;
   std::vector<PrintPicture::Source> sources_;
+  RowGainPtr all_;  // setSources'
+  PrintLift lift_;
+  double liftedAt_ = 0.0;
   std::optional<ui::Vec2> pointer_;      // over the picture, and no tool's
   std::vector<PointerLine> pointed_;
   ui::IRect pointedBox_;

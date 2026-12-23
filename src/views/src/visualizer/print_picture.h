@@ -22,6 +22,13 @@
 //              EQ, over a group's members the group's): setAll(). It is applied once per column, not once per source, and while
 //              there is one the ring keeps every column's mix (mixColumn: 6 bytes a cell, about 9 MB for a wide window), so a
 //              drag of it only lights columns again: as cheap with 16 sources as with one.
+//   a chain (VS.12)   setChain(): the group's or the master's that all shown sources go into.
+//              gain   After: each source (but what the chain added, a source of its own) is drawn times what the chain did to everything
+//                     at that time and frequency, once per column for all of them. It is measured, not calculated: an estimate.
+//              sum    Summed: a cell is as bright as the sum's own print, in a blend of the sources' colours (sum_compose.h). What
+//                     dims a source while another name is hovered dims its colour there, not the sum.
+//              Its own EQs are in both prints: they have its now and then. A column that was never printed after the chain is drawn
+//              as before it and counts as outdated. Without a chain nothing of this exists.
 //   heights (VS.10)   while keepHeights() is on, how high the terrain of the turned view stands at every row of a column
 //              (composeColumn's), kept beside the texture: the same composition, one more number of it. front() makes one moment as
 //              finely as it was printed, all together and each source alone.
@@ -40,9 +47,12 @@
 #include "pq/core/aligned_buffer.h"
 #include "pq/dsp/print_store.h"
 #include "pq/ui/texture_pool.h"
+#include "pq/views/visualizer_port.h"
+#include "lane_time.h"
 #include "print_compose.h"
 #include "row_gain.h"
 #include "source_colours.h"
+#include "sum_compose.h"
 
 namespace pq::views::visualizer {
 
@@ -57,6 +67,8 @@ using PrintedGains = std::vector<PrintedGain>;
 // entry, or what was heard while an edit landed): it is drawn as it was printed.
 bool gainThen(const PrintedGains* log, uint32_t revision, const RowGain*& out) noexcept;
 
+inline constexpr const char* kAddedName = "Added";
+
 class PrintPicture {
 public:
   struct Source {
@@ -66,7 +78,26 @@ public:
     bool dimmed = false;    // another one is hovered
     RowGainPtr now;         // VS.4: what is done to it now
     std::shared_ptr<const PrintedGains> then;  // and what was; null: never anything
+    std::shared_ptr<const StillRights> still;  // VS.12: … but not these (visualizer_port.h)
     friend bool operator==(const Source&, const Source&) = default;
+  };
+  // VS.12: what the sources go into, by the numbers of its prints. (kAddedName: what comes out of it only, in the lists.)
+  struct Chain {
+    static constexpr uint32_t kNone = UINT32_MAX;
+    uint32_t gain = kNone;       // After: what it did to all alike (VisualizerChain::gain)
+    uint32_t sum = kNone;        // Summed: what is drawn
+    uint32_t revision = 1;       // of these two, as Source::revision
+    RowGainPtr now;              // its EQs, if they are in these two
+    std::shared_ptr<const PrintedGains> then;
+    uint32_t added = kNone;      // the source (its number) that comes out of the chain only
+    uint32_t after = kNone;      // all that comes out (After, summed or not)
+    uint32_t in = kNone;         // the sum of what goes in, to mark what cancels out there; kNone: nothing is marked
+    uint32_t inRevision = 1;     // of that one
+    std::shared_ptr<const StillRights> still, inStill;  // of `revision` and `inRevision`
+    LaneTime late;               // VS.15: the group's Track Delay, where `sum` is what comes out behind it. The picture is where that is
+                                 // heard; all the others are from before the delay, and are read that much earlier (now, then: too)
+    bool any() const noexcept { return gain != kNone || sum != kNone || in != kNone; }
+    friend bool operator==(const Chain&, const Chain&) = default;
   };
   // The stretch of the song in view, as the quads place it: tick `from` is at device x `x0`.
   struct Span {
@@ -93,6 +124,9 @@ public:
   void setSources(std::span<const Source> sources);
   // VS.4b: what is done to all of them together, after all that is done to each (null: nothing).
   void setAll(RowGainPtr now);
+  void setChain(Chain chain);
+  const Chain& chain() const noexcept { return chain_; }
+  bool summed() const noexcept { return chain_.sum != Chain::kNone; }
   // Forgets every column (another store, a project that was opened).
   void reset();
   // Brings the picture up to date for `span`. Without a pool (no GPU) everything but the texture.
@@ -122,7 +156,8 @@ public:
   size_t sources() const noexcept { return shown_.size(); }
   // The moment `tick`: the heights of all together in `sum`, and in `each` (kRows a source, in setSources' order) of every one
   // alone. Where nothing of a source is printed yet: its newest column at most `hold` ticks before. Returns the tick up to
-  // which anything is printed (below 0: nothing is, that near).
+  // which anything is printed (below 0: nothing is, that near). summed(): `sum` is the sum's own, and `each` how much of its
+  // colour is the source's (65535: all).
   double front(dsp::PrintStore& store, double tick, double hold, uint16_t* sum, uint16_t* each);
 
   int level() const noexcept { return level_; }
@@ -130,6 +165,11 @@ public:
   bool upToDate(int64_t column) const noexcept { return !ring_.empty() && at(column).node == column && at(column).looks == looks_ && at(column).lit; }
   // How many dB row `row` of `s`, printed at `revision`, is drawn over what was printed there, over the ticks [t0, t1).
   float changeDb(const Source& s, uint32_t revision, double t0, double t1, uint32_t row);
+  // What the chain does to a source there, by its prints in the grid columns [c0, c1), dB; to the sum: its EQ's edits since.
+  float chainDb(const dsp::PrintStore& store, const dsp::PrintStore::View& view, int64_t c0, int64_t c1, uint32_t row);
+  float sumChangeDb(uint32_t revision, double t0, double t1, uint32_t row);
+  // How many columns of `ticks` each the prints of what goes into the sum are read before the place `tick` in the picture.
+  int64_t earlier(double tick, double ticks) const noexcept { return chain_.late.none() ? 0 : std::llround((tick - chain_.late.lane(tick)) / ticks); }
   struct Stats {
     uint64_t columns = 0, cells = 0, uploads = 0, fullLooks = 0;  // composed; what that took (composeColumn); …
     uint64_t lit = 0;  // columns lit again without composing them (setAll)
@@ -159,6 +199,7 @@ private:
   struct Shown {
     Source source;
     alignas(32) std::array<float, 2 * 4 * kRowGroups> colour{};  // PrintLayer::colour, current and outdated
+    alignas(32) std::array<float, 2 * 4 * kRowGroups> blend{};   // the same as SumMixer mixes them
     const float* gain = nullptr;
     int8_t steps = 0;  // of 0.5 dB: what it is
     // VS.4: now / then, one per `then` met.
@@ -192,6 +233,10 @@ private:
     }
   }
   void makeColours(Shown& s) const;
+  // Whether something of column `node` is from before an edit that changed it there; `printed`: the oldest revision in it.
+  bool outdatedIn(const dsp::PrintStore::View& view, uint32_t number, uint32_t printed, uint32_t revision, const StillRights* still, int64_t node) const noexcept;
+  bool mixes() const noexcept { return all_ != nullptr || summed(); }  // columns go through a mix
+  void renewAll(const TickSpan& span) noexcept;
   void renew(size_t source, const TickSpan& span) noexcept;
   // The gain of source `i` over the ticks [t0, t1), printed at `revision`, in `y`; the groups of rows it cannot be told for are added
   // to `lost`. Returns what it took, in cells.
@@ -203,6 +248,26 @@ private:
   uint32_t compose(const dsp::PrintStore& store, const dsp::PrintStore::View& view, int64_t first, uint64_t todo, uint32_t stamp);
   // The texels of a mixed column, at `place` of the tile. Returns what it took, in cells.
   uint32_t light(int64_t node, size_t place);
+  // VS.12: the prints beside the sources': their places after them in levels_ and the like.
+  enum : size_t { kGain, kSum, kIn, kBeside };
+  uint32_t numberOf(size_t i) const noexcept {
+    const size_t k = i - std::min(i, shown_.size());
+    return i < shown_.size() ? shown_[i].source.number : k == kGain ? chain_.gain : k == kSum ? chain_.sum : chain_.in;
+  }
+  // ... of print `i` for the column `node`: the same for all of a tile, and nothing for the sum itself.
+  int64_t earlierOf(size_t i, int64_t node) const noexcept {
+    return i == shown_.size() + kSum ? 0 : earlier(static_cast<double>((node & ~int64_t{kTile - 1}) + kTile / 2) * nodeTicks(), nodeTicks());
+  }
+  // Where in the picture a stretch of theirs is, with room for whole columns.
+  TickSpan drawnAt(const TickSpan& s) const noexcept;
+  // The factor its EQs' edits since `revision` are, kRows of them. False: it was not edited.
+  bool chainRatio(uint32_t revision, double t0, double t1, float* out);
+  // What the chain did to all alike there: a column of its print and the edits since, in chained_. False: it is not known.
+  bool chainGain(const dsp::PrintStore& store, const uint8_t* levels, uint32_t revision, double t0, double t1);
+  uint32_t chainOn(size_t i, PrintLayer& y);
+  uint32_t mixSum(const dsp::PrintStore& store, std::span<const SumMixer::Part> parts, const uint8_t* whole, uint32_t revision, bool chained, double t0, double t1,
+                  uint16_t* levels, uint32_t* colours, float* shares);
+  uint32_t marksOf(const dsp::PrintStore& store, const dsp::PrintStore::View& view, int64_t node, int64_t from);  // (from: the column of the prints)
   void upload(int64_t first, uint64_t todo);
   void drop() noexcept;
 
@@ -226,6 +291,15 @@ private:
   std::vector<PrintLayer> layers_;
   bool high_ = false;
   std::vector<uint16_t> heights_;   // kRows a column of the ring, from the first keepHeights(true) on
+  Chain chain_;
+  SumMixer mixer_;
+  std::vector<SumMixer::Part> sumParts_;
+  AlignedBuffer<float> chained_;       // chainGain's; its ratio; the ratio of the sum
+  AlignedBuffer<uint8_t> marks_;       // of the ring's columns, kRows each (SumMixer::lost), while they are wanted
+  std::array<uint8_t, kRows> lost_{};  // of the coarse column lostAt_, for the columns composed together
+  int64_t lostAt_ = INT64_MIN;
+  std::vector<size_t> sumPlaces_;      // front(): whose the parts are
+  AlignedBuffer<float> shares_;
   std::vector<uint32_t> scratch_;   // texels nobody sees, and a mix (front)
   std::vector<uint16_t> frontMix_;
   AlignedBuffer<uint8_t> parts_;        // per source: the levels partsAt made

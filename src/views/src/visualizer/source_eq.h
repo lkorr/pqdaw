@@ -11,7 +11,7 @@
 //   the same   an EQ that is the same in both is the same object in both, and cancels out: what was printed with the EQs as
 //              they are now is drawn as it was printed, at no cost.
 //   together   of(): what a group's or the master's EQs do to what goes into them. The tracks are tapped before those, so
-//              they are in no print, and there is no `then`.
+//              they are in no print of theirs, and there is no `then`. In what is printed after the chain (VS.12) they are: then().
 //
 // UI thread.
 
@@ -32,9 +32,13 @@ class SourceEqs {
 public:
   // Fills in .now and .then of `out`, whose i-th source is all[which[i]]. Nothing for a port that does not say what was heard.
   // `container`: the group or the master they all go into together, or invalid; of() is about it.
+  // VS.15: a source's gains are where they are heard in its print (VisualizerSource::late), the container's where its lanes are.
   void apply(const doc::Snapshot& p, double sampleRate, std::span<const doc::ParamRef> overridden, std::span<const VisualizerSource> all,
              std::span<const uint32_t> which, doc::TrackId container, std::span<PrintPicture::Source> out);
+  // `heard`: the container's own log, where a print after its chain is shown (VS.12): then() is what its EQs were in that one.
+  void applyThen(std::shared_ptr<const PaintLog> heard);
   const RowGainPtr& of() const noexcept { return container_.now; }
+  const std::shared_ptr<const PrintedGains>& then() const noexcept { return container_.then; }
   // Whether `p` may give one of them other EQs than the document of the last apply() (a few pointers each).
   bool moved(const doc::Project& p, std::span<const doc::ParamRef> overridden) const noexcept;
 
@@ -47,6 +51,7 @@ private:
   struct Entry {
     const doc::Track* track = nullptr;  // doc_ holds it
     double rate = 0.0;
+    LaneTime time;                      // of every gain here
     Shapes is;                          // in the document
     RowGainPtr now;
     std::shared_ptr<const PaintLog> log;
@@ -54,15 +59,16 @@ private:
     std::vector<std::vector<RowGainPtr>> parts;  // of `then`, one each
     std::shared_ptr<const PrintedGains> then;
   };
-  static Shape shapeOf(std::shared_ptr<const doc::PaintEq> eq, double rate);
+  static Shape shapeOf(std::shared_ptr<const doc::PaintEq> eq, double rate, const LaneTime& time);
   // False: its EQs are the ones they were. `again`: also when its track is the same.
-  bool readNow(const doc::Project& p, doc::TrackId track, double rate, bool again, Entry& e) const;
+  bool readNow(const doc::Project& p, doc::TrackId track, double rate, const LaneTime& time, bool again, Entry& e) const;
   static void readThen(const PaintLog& log, Entry& e);
   doc::Snapshot doc_;
   std::vector<doc::ParamRef> overridden_;
   std::unordered_map<uint32_t, Entry> of_;  // by track id
   doc::TrackId whole_;
   Entry container_;
+  bool containerMoved_ = false;
 };
 
 }  // namespace pq::views::visualizer
