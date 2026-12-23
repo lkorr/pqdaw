@@ -87,6 +87,16 @@ BackgroundStats BackgroundCompiler::stats() const {
   return stats_;
 }
 
+BackgroundCompiler::Pending BackgroundCompiler::pending() const {
+  std::lock_guard lock(mutex_);
+  Pending p;
+  for (const BackgroundJob& j : queue_) p.queued.push_back(j.schedule.get());
+  const auto now = std::chrono::steady_clock::now();
+  for (const Running& r : running_)
+    p.running.push_back({r.schedule, r.refine, std::chrono::duration<double>(now - r.since).count()});
+  return p;
+}
+
 void BackgroundCompiler::run() {
   if (cfg_.lowPriority) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
   std::unique_lock lock(mutex_);
@@ -95,7 +105,7 @@ void BackgroundCompiler::run() {
     if (quit_) return;
     BackgroundJob job = std::move(queue_.front());
     queue_.pop_front();
-    running_.push_back(Running{job.schedule.get(), true});
+    running_.push_back(Running{job.schedule.get(), true, job.refine, std::chrono::steady_clock::now()});
     lock.unlock();
     if (cfg_.beforeBuild != nullptr) cfg_.beforeBuild(cfg_.user, job);
     const auto t0 = std::chrono::steady_clock::now();

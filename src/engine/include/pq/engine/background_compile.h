@@ -34,6 +34,7 @@
 // Threads: construction, want(), waitIdle(), stats() and destruction from any non-RT thread (internally locked).
 // Nothing here runs on the audio thread.
 
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -100,12 +101,25 @@ public:
   // The destructor has begun: a deliver that waits should give up.
   bool stopping() const noexcept;
   BackgroundStats stats() const;
+  // BR22.P: what is queued and what runs now (diagnostics; the schedules are identities, not to be read).
+  struct Pending {
+    struct Build {
+      const graph::Schedule* schedule = nullptr;
+      bool refine = false;
+      double seconds = 0.0;
+    };
+    std::vector<const graph::Schedule*> queued;
+    std::vector<Build> running;
+  };
+  Pending pending() const;
   uint32_t threads() const noexcept { return static_cast<uint32_t>(workers_.size()); }
 
 private:
   struct Running {
     const graph::Schedule* schedule = nullptr;
     bool wanted = true;  // no want() since the job started left its schedule out
+    bool refine = false;
+    std::chrono::steady_clock::time_point since{};
   };
   void run();
 

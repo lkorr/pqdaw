@@ -112,6 +112,13 @@ struct alignas(128) ProjectProgram::DelayLine {
   uint32_t delay = 0, from = 0;   // the tap, and the tap it fades from
   uint32_t copyQuota = 0;         // MT.1: frames of history copySrc gives it this block (planCopies)
   uint32_t fadePos = 0, fadeLen = 0;
+  // BR22.N: a tap further back than the history goes reads zeros, then the first frame pushed: in the middle of a sound
+  // a hard edge. `wait` frames until the tap gets there, then `rise` frames of fade-in (0: the tap has its history).
+  struct Fill {
+    uint32_t wait = 0, rise = 0, pos = 0;
+  };
+  Fill fill, fromFill;            // of `delay`, of `from`
+  uint32_t age = 0;               // frames pushed since the ring was empty (saturates at 2^31)
   uint32_t clip;                  // T6.2b: the clip slot (kNoSlot: a bus line)
   uint64_t silentRun = uint64_t{1} << 62;  // trailing frames of the ring known to be zero
   // Where the reader reads channel c of the delayed block (valid after runLine, while not outSilent).
@@ -135,6 +142,11 @@ struct alignas(128) ProjectProgram::DelayLine {
   void setActive(bool v) noexcept {  // RT-safe
     active = v;
     live.store(v, std::memory_order_release);
+  }
+  // The tap `d` of a line with `age` frames of history (`len`: the fade's length). A gap shorter than the fade lies
+  // under the crossfade, which is still near the old tap: the rise is no longer than the gap (no audible dip).
+  Fill fillOf(uint32_t d, uint32_t len) const noexcept {  // RT-safe
+    return d > age ? Fill{d - age, std::min(d - age, len), 0} : Fill{};
   }
   bool sameSource(const DelayLine& o) const noexcept { return bus == o.bus && clip == o.clip; }
   float* chan(uint16_t c) noexcept { return ring.data() + static_cast<size_t>(c) * (size + mirror); }
@@ -1808,6 +1820,7 @@ void ProjectProgram::maybeSwitchCompensation() noexcept {  // RT-safe
           // fade from.
           if (L.prev == nullptr && !L.active && L.delay == 0 && (e.unit->cur == nullptr || stats_.blocks == 0)) {
             L.delay = l.delay;
+            if (stats_.blocks != 0) L.fill = L.fillOf(l.delay, fadeFrames10ms_);  // BR22.N: its source may be sounding
             L.setActive(l.delay != 0);
             continue;
           }
@@ -1823,6 +1836,7 @@ void ProjectProgram::maybeSwitchCompensation() noexcept {  // RT-safe
             }
             P = P->prev;  // never ran (its plan was dropped unused): what it would have replaced
           }
+          L.age = std::min(P->age, P->size);  // (what is copied; pushLine counts on)
           L.write = 0;  // the history ends just before frame 0 of the larger ring (laid out by copyStep)
           if (!P->active || P->silentRun >= P->size) {  // nothing to copy: bypassed, or only zeros (L's ring is zeros)
             adoptLine(L, *P);
@@ -1855,6 +1869,8 @@ void ProjectProgram::adoptLine(DelayLine& L, const DelayLine& P) noexcept {  // 
   L.from = P.from;
   L.fadePos = P.fadePos;
   L.fadeLen = P.fadeLen;
+  L.fill = P.fill;
+  L.fromFill = P.fromFill;
   L.outSilent = P.outSilent;
 }
 
@@ -1894,6 +1910,7 @@ void ProjectProgram::pushLine(DelayLine& L, uint32_t frames) noexcept {  // RT-s
     L.silentRun = 0;
   }
   L.write = rest != 0 || at + frames == L.size ? rest : at + frames;
+  if (L.age < (1u << 31)) L.age += frames;
 }
 
 // M6 review M2: one block of a grown line's history copy. The history (copySrc's ring, oldest first from copyFrom)
@@ -1944,8 +1961,12 @@ void ProjectProgram::runLine(DelayLine& L, uint32_t target, uint32_t frames) noe
     if (!L.active) {
       if (L.silentRun < L.size) std::memset(L.ring.data(), 0, sizeof(float) * L.ring.size());
       L.silentRun = uint64_t{1} << 62;
+      L.age = 0;
+      L.fill = {};
     }
     L.from = L.delay;
+    L.fromFill = L.fill;
+    L.fill = L.fillOf(target, fadeFrames10ms_);
     L.delay = target;
     L.fadePos = 0;
     L.fadeLen = fadeFrames10ms_;
@@ -1960,9 +1981,33 @@ void ProjectProgram::runLine(DelayLine& L, uint32_t target, uint32_t frames) noe
     // Read: the tap is contiguous (the mirror), so the reader reads the ring in place; a fade writes its blend.
     // (taps ≤ size − one block: no wrap below 0 after one add)
     const uint32_t i = at >= L.delay ? at - L.delay : at + L.size - L.delay;
-    if (L.fadeLen == 0) {
+    if (L.fadeLen == 0 && L.fill.rise == 0) {
       L.outBase = L.ring.data() + i;
       L.outStride = static_cast<size_t>(L.size) + L.mirror;
+    } else if (L.fill.rise != 0 || L.fromFill.rise != 0) {  // BR22.N: rare (while the line fills after a change)
+      const uint32_t j = at >= L.from ? at - L.from : at + L.size - L.from;
+      auto gain = [](const DelayLine::Fill& t, uint32_t f) {
+        const uint32_t p = t.pos + f;
+        return t.rise == 0 || p >= t.wait + t.rise ? 1.0f
+               : p < t.wait                        ? 0.0f
+                                                   : static_cast<float>(p - t.wait + 1) / static_cast<float>(t.rise + 1);
+      };
+      for (uint16_t c = 0; c < L.width; ++c) {
+        const float* r = L.chan(c);
+        float* out = L.fade.data() + static_cast<size_t>(c) * stride_;
+        for (uint32_t f = 0; f < frames; ++f) {
+          const float b = r[i + f] * gain(L.fill, f);
+          const uint32_t p = L.fadePos + f + 1;
+          if (p >= L.fadeLen) {
+            out[f] = b;
+          } else {
+            const float a = r[j + f] * gain(L.fromFill, f);
+            out[f] = a + static_cast<float>(p) / static_cast<float>(L.fadeLen) * (b - a);
+          }
+        }
+      }
+      L.outBase = L.fade.data();
+      L.outStride = stride_;
     } else {  // from the old tap to the new one (ProgramHost's linear fade)
       const uint32_t j = at >= L.from ? at - L.from : at + L.size - L.from;
       for (uint16_t c = 0; c < L.width; ++c) {
@@ -1973,10 +2018,14 @@ void ProjectProgram::runLine(DelayLine& L, uint32_t target, uint32_t frames) noe
       L.outStride = stride_;
     }
   }
+  if (L.fill.rise != 0 || L.fromFill.rise != 0)
+    for (DelayLine::Fill* t : {&L.fill, &L.fromFill})
+      if (t->rise != 0 && (t->pos += frames) >= t->wait + t->rise) *t = {};
   if (L.fadeLen != 0) {
     L.fadePos += frames;
     if (L.fadePos >= L.fadeLen) {
       L.fadeLen = 0;
+      L.fromFill = {};
       if (L.delay == 0) L.setActive(false);  // faded out: bypassed from the next block on
     }
   }
