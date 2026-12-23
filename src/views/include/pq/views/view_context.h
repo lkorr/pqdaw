@@ -65,6 +65,7 @@ class PluginEditors;  // VP.6 (pq/views/plugin_editors.h)
 class AudioPrefsPort;  // pq/views/prefs/audio_prefs.h
 class PluginScanPort;  // pq/views/prefs/plugin_prefs.h (VP.7)
 class MacroMode;       // pq/views/macro/macro_mode.h (T8.1)
+class ProjectTabs;     // pq/views/project_tabs.h (TB.5)
 class RenderEditPort;  // pq/views/render_edit_port.h (FZ.4)
 struct RenderEditJob;
 class Waveforms;       // pq/views/waveforms.h (T5.5)
@@ -208,6 +209,8 @@ public:
   virtual void chooseProjectToSave(std::string_view suggestedName, PathCallback done) = 0;
   // Unsaved changes in `projectName`: save them first, discard them, or cancel the operation. Synchronous.
   virtual SaveChoice askSaveChanges(std::string_view projectName) = 0;
+  // TB.5: a question with one way on, the button `yes` (true), or Cancel. Synchronous. The default goes on.
+  virtual bool confirm(std::string_view /*question*/, std::string_view /*yes*/) { return true; }
   // AL.1: an Ableton Live Set (.als) to import as a new project. The default implementation cancels (no dialogs).
   virtual void chooseAbletonSet(PathCallback done) { done(std::string()); }
   // AL.1: a read-only text report (the import's skipped items). The default does nothing (tests, scenes).
@@ -233,6 +236,8 @@ public:
 // dialog with a .pqd filter appends the extension to a new name); anything else is the directory itself. Trailing
 // separators are dropped. Pure string work, '/' and '\\' both accepted.
 std::string projectDirFromPickedPath(std::string_view picked);
+// TB.5: whether two paths name one folder (absolute, case and separators ignored).
+bool sameFolder(std::string_view a, std::string_view b);
 // The display name of a project directory: its last path component ("Untitled" for an empty path).
 std::string projectNameOf(std::string_view dirUtf8);
 
@@ -862,6 +867,19 @@ public:
   // Before quitting: true = go ahead (saved, discarded or nothing to save). With unsaved changes in an untitled
   // project and "Save", the save-as dialog runs and `quitAfterSave` is called once it succeeds; returns false.
   bool confirmQuit(std::function<void()> quitAfterSave);
+  // TB.5: confirmQuit in two steps, for a window with several projects: nothing of any of them is thrown away before the
+  // last one was answered. askToLeave asks about unsaved changes and saves when told to (Stay: cancelled, not saved, or
+  // the save-as dialog is open — `again` runs once that saved; Unsaved: "Don't Save"); leave() then deletes an untitled
+  // project's recordings.
+  enum class Leave : uint8_t { Stay, Saved, Unsaved };
+  Leave askToLeave(std::function<void()> again);
+  void leave();
+  // TB.5: an untitled project nobody has touched (New / Open take its place instead of making another tab).
+  bool untouched() const noexcept { return projectDir_.empty() && !dirty() && !store_.history().canUndo() && !store_.history().canRedo(); }
+  // TB.5: the window's project tabs (null: the one project; tests, scenes). With them New, Open and Import make a tab
+  // (and ask about nothing), and Save As refuses a folder another tab has open.
+  void setProjectTabs(ProjectTabs* tabs) noexcept { tabs_ = tabs; }
+  ProjectTabs* projectTabs() const noexcept { return tabs_; }
 
   // --- undo ---
   bool undo();  // store().undo(); false when there is nothing to undo or a gesture is running
@@ -1333,7 +1351,7 @@ public:
   // Ids of the global actions this context registers (also in docs/HOTKEYS.md).
   static constexpr std::string_view kGlobalActions[] = {
       "transport.playStop", "transport.continue", "transport.record", "transport.captureMidi", "transport.panic", "edit.undo", "edit.redo", "file.new",
-      "file.open",          "file.save",          "file.saveAs", "view.toggleClipDevice", "view.toggleDetail",
+      "file.open",          "file.save",          "file.saveAs", "file.closeTab", "file.nextTab", "file.previousTab", "view.toggleClipDevice", "view.toggleDetail",
       "edit.toggleDrawMode", "grid.narrow",        "grid.widen",  "grid.toggleTriplet", "grid.toggleSnap",
       "grid.toggleFixed",   "view.toggleTunings", "file.collectAllAndSave", "file.relinkSamples",
       "view.toggleBrowser", "macro.toggle", "view.toggleFollow", "mapping.toggleMidiMap", "mapping.cancel"};
@@ -1397,6 +1415,7 @@ private:
   doc::ListenerId storeListener_ = 0;
 
   FileDialogs* dialogs_ = nullptr;
+  ProjectTabs* tabs_ = nullptr;  // TB.5
   AudioPrefsPort* audioPrefs_ = nullptr;
   int audioState_ = -1;  // SW.U4: the AudioStatus::State noteAudioStatus saw last (-1: none yet)
   PluginScanPort* pluginScan_ = nullptr;  // VP.7

@@ -29,7 +29,7 @@ std::string nativePath(std::string_view path) {
 }  // namespace
 
 Library::Library(ViewContext& ctx)
-    : ctx_(ctx), tags_(std::make_unique<library::TagStore>()), usage_(std::make_unique<library::UsageStore>()) {
+    : ctx_(ctx), tags_(std::make_shared<library::TagStore>()), usage_(std::make_shared<library::UsageStore>()) {
   project_ = ctx_.projectDir();
   rebuildPlaces();
   projectSub_ = ctx_.observe([this](uint32_t bits) {
@@ -44,7 +44,11 @@ Library::~Library() = default;
 void Library::rebuildPlaces() {
   std::vector<library::PlaceSpec> p;
   if (!userLibrary_.empty()) p.push_back({userLibrary_, library::PlaceKind::UserLibrary, "User Library"});
-  if (!project_.empty()) p.push_back({nativePath(project_), library::PlaceKind::Project, lastComponent(project_)});
+  if (openProjects_.empty()) {
+    if (!project_.empty()) p.push_back({nativePath(project_), library::PlaceKind::Project, lastComponent(project_)});
+  } else {  // TB.5
+    for (const std::string& d : openProjects_) p.push_back({nativePath(d), library::PlaceKind::Project, lastComponent(d)});
+  }
   for (const std::string& f : folders_) p.push_back({f, library::PlaceKind::Folder, lastComponent(f)});
   // T5.x-samples-folder: the Samples folder second, unless another place already holds it (the default lies in the
   // User Library).
@@ -100,6 +104,32 @@ void Library::setFolders(std::vector<std::string> roots) {
   rebuildPlaces();
 }
 
+void Library::setOpenProjects(std::vector<std::string> dirs) {  // TB.5
+  if (dirs == openProjects_) return;
+  openProjects_ = std::move(dirs);
+  rebuildPlaces();
+}
+
+void Library::follow(const Library& other) {  // TB.5
+  previewSettings_ = other.previewSettings_;
+  const bool tags = tags_ != other.tags_;
+  if (tags) {
+    tags_ = other.tags_;
+    entryTags_.reset();
+  }
+  if (usage_ != other.usage_) {
+    usageSaver_ = other.usageSaver_;  // (this one's writes what it owed)
+    usage_ = other.usage_;
+    usedFor_.reset();
+    usedVersion_ = ~0ull;
+  }
+  userLibrary_ = other.userLibrary_;
+  samplesFolder_ = other.samplesFolder_;
+  folders_ = other.folders_;
+  rebuildPlaces();
+  if (tags) ctx_.libraryChanged();
+}
+
 bool Library::addPlace(std::string_view folder) {
   const std::string n = nativePath(folder);
   const std::string key = placeKey(n);
@@ -144,7 +174,7 @@ void Library::indexChanged() {
 }
 
 Status Library::setTagFile(const std::filesystem::path& file) {
-  tags_ = std::make_unique<library::TagStore>(file);
+  tags_ = std::make_shared<library::TagStore>(file);
   entryTags_.reset();
   Status s = tags_->load();
   ctx_.libraryChanged();
@@ -192,11 +222,11 @@ bool Library::playPreview(const library::Index& idx, uint32_t entry, double from
 
 Status Library::setUsageFile(const std::filesystem::path& file) {
   usageSaver_.reset();  // (writes what the previous file still owed)
-  usage_ = std::make_unique<library::UsageStore>(file);
+  usage_ = std::make_shared<library::UsageStore>(file);
   usedFor_.reset();
   usedVersion_ = ~0ull;
   Status s = usage_->load();
-  if (!usage_->saveBlocked()) usageSaver_ = std::make_unique<library::UsageSaver>(file);
+  if (!usage_->saveBlocked()) usageSaver_ = std::make_shared<library::UsageSaver>(file);
   return s;
 }
 

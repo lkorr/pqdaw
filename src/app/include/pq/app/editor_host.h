@@ -155,6 +155,9 @@ public:
 
   // Main thread: applies the view state's modes, the editors' resize requests, new frames (listeners), the press end.
   void pump();
+  // TB.5: false: its project is open in a tab that is not shown: its Window editors are hidden, the captures of its nodes
+  // pause as for nodes off the screen, nothing new opens. True: all of it comes back.
+  void setFront(bool front);
   // PB.5: whether this thread's active window is a node editor's hidden host (an editor took the activation with the
   // keyboard focus on a forwarded press): the main window's focus loss then cancels no drag (the press goes on).
   bool nodeHostActive() const noexcept;
@@ -291,6 +294,7 @@ private:
   void* msgHook_ = nullptr;  // PB.3: WH_GETMESSAGE (with a main window)
   uint64_t storeSub_ = 0;
   bool modesDirty_ = true;
+  bool front_ = true;  // TB.5
   uint32_t lastPressed_ = 0;  // the device of the last press (a menu it opens is its popup)
   double lastPressAt_ = 0.0;
   Stats stats_;

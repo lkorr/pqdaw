@@ -1,14 +1,20 @@
 #pragma once
 
-// The DAW in the window (T3.7; TB.3): the open project (ProjectTab: document, engine, views) and what the app has once
-// beside it: the audio and MIDI devices, the plugin scan, the browser's index, the SDL file dialogs, the preferences
-// file's writer, file drops, F12, quitting. The window loop (commands.cpp) treats the project's widget tree like any
-// other and calls three hooks:
+// The DAW in the window (T3.7; TB.3): the open projects (ProjectTab: document, engine, views, widget tree), one of them
+// shown (TB.5), and what the app has once beside them: the audio and MIDI devices, the plugin scan, the browser's index,
+// the SDL file dialogs, the preferences file's writer, file drops, F12, quitting. The window loop (commands.cpp) treats the
+// shown project's widget tree like any other and calls three hooks:
 //   handleEvent(e, consumed)  after the tree saw an SDL event: dialog results, quit confirmation, SDL text input on/off
 //                             with text focus; returns true when the loop must not act on the event itself
 //   onFramePresented()        after each presented frame: first-frame timing log, the --idle-check measurement, the
 //                             autosave policy (AS.1: pq/app/autosave.h; a one-shot timer wakes it when no frame comes)
 //   exitCode(rc)              the process exit code (the idle check's verdict)
+//
+// A tab switch (activate; docs/plans/TB.md section 1): the shown project lets go (a drag, held keys, the transport; a
+// recording's take goes into its document); the next one's link is unparked; the audio output fades over to its engine
+// without a driver restart, the MIDI ports and the MTS-ESP master follow; the last one parks (its reverb tail is run off
+// where nobody hears it, then it costs nothing); the window draws the other tree. What asks for a switch, an open or a
+// close (an action, a menu) sits in the tree that goes away: the ProjectTabs functions post it.
 
 #include <SDL3/SDL.h>
 
@@ -39,11 +45,20 @@ class AudioDeviceManager;
 class MidiInputService;
 class MtsEspMaster;
 
-class ShellApp {
+// What the window loop does for the tabs (TB.5).
+struct WindowHost {
+  std::function<std::unique_ptr<ui::UiTree>()> makeTree;  // viewport, resources and clipboard set
+  std::function<void(ui::UiTree*)> showTree;              // frames, input and the cursor are this tree's from now on (null: none)
+  std::function<void()> drawNow;                          // a frame before the call returns (a question comes next)
+  std::function<void(std::string_view, const ui::ThemeParts&)> applyTheme;  // TH.1
+  views::FileDialogs* dialogs = nullptr;                  // tests; null: SDL's
+};
+
+class ShellApp final : public views::ProjectTabs {
 public:
-  // Builds the shell into `tree` (viewport and resources already set) and loads options.project (if any).
-  static Result<std::unique_ptr<ShellApp>> create(ui::UiTree& tree, SDL_Window* window, const CliOptions& options);
-  ~ShellApp();
+  // The first tab, with options.project (if any), shown; then the devices.
+  static Result<std::unique_ptr<ShellApp>> create(WindowHost host, SDL_Window* window, const CliOptions& options);
+  ~ShellApp() override;
   ShellApp(const ShellApp&) = delete;
   ShellApp& operator=(const ShellApp&) = delete;
 
@@ -58,6 +73,25 @@ public:
   // TB.3: the project shown (there is always one).
   ProjectTab& front() noexcept { return *tabs_[front_]; }
   views::ViewContext& context() noexcept { return front().context(); }
+  void invalidateTrees();  // TB.5: the theme changed: every tab's tree lays out and paints again when it is shown
+
+  // ---- views::ProjectTabs (TB.5): posted, but tabs(), tabCount(), projectOpenIn() ----
+  std::vector<Tab> tabs() const override;
+  size_t tabCount() const override { return tabs_.size(); }
+  void showTab(uint32_t id) override;
+  void stepTab(int by) override;
+  void closeTab(uint32_t id) override;
+  void newTab() override;
+  void openTab(std::string dirUtf8) override;
+  void importTab(std::string alsPathUtf8) override;
+  std::string projectOpenIn(std::string_view dirUtf8, const views::ViewContext& asking) const override;
+  // ---- the same, now (not from inside a tree's dispatch) ----
+  static constexpr size_t kNone = ~size_t{0};
+  size_t indexOf(uint32_t id) const noexcept;  // kNone: closed
+  void activate(size_t tab);
+  void openNow(const std::string& dirUtf8);  // "" an untitled project
+  void importNow(const std::string& alsPathUtf8);
+  void closeNow(uint32_t id);
 
   // PX.0: GPU time per frame in `--idle-check` (and the F12 report): the window profiles its frames (timestamp queries,
   // read back a frame or two late, never waited for) when the check runs or PQ_GPU_PROFILE=1, and hands the shell its
@@ -73,7 +107,14 @@ public:
   }
 
 private:
-  explicit ShellApp(SDL_Window* window);
+  ShellApp(WindowHost host, SDL_Window* window);
+  void post(std::function<void()> fn);           // on the UI thread, when the event in hand is over
+  Result<size_t> addTab(const std::string& project);  // made and wired, not shown
+  void destroyTab(size_t tab);                   // not the one shown
+  bool replaceable(ProjectTab& t);               // nothing in it would be missed
+  uint32_t inputsBehind(const ProjectTab* shown) const;  // the input channels the other projects use
+  void syncOpenProjects();                       // the browser's places: every open project's folder
+  bool askAllToLeave();                          // quitting: true when every project may go
   void startDevices(ProjectLink& link, const views::AudioSettings& audio, const CliOptions& o);
   void startIndexer(const views::Library& lib);
   ProjectTab* tabById(uint32_t id) noexcept;  // null: closed
@@ -84,6 +125,7 @@ private:
   ui::DropEffect onOsDrag(const OsDragEvent& e);
   void drainOsDrags();
 
+  WindowHost host_;
   SDL_Window* window_;
   uint32_t userEvent_ = 0;  // the SDL event type of everything posted to the UI thread (shell_events.h)
   // What the app has once (AppServices lends it to the tabs). The destructor takes it apart around the tabs: their users
@@ -91,13 +133,15 @@ private:
   AppServices services_;
   std::unique_ptr<ViewPrefsSaver> prefsSaver_;  // VS.0: the view preferences' writes (destroyed after the tabs, which post)
   std::unique_ptr<SdlFileDialogs> dialogs_;
+  views::AudioSettings startAudio_;  // the settings the first engine was made for (without a device manager: every one)
+  std::pair<std::string, ui::ThemeParts> theme_;  // TB.5: the choice applied last (each tab's context asks for its own)
   std::unique_ptr<PluginScanner> pluginScan_;  // VP.4: the background plugin scan (cache first); VP.7: its prefs port
   // T4.4: the circuit editor's patch preview, added into the device after the engine (declared before audio_: the
   // output stops calling it first).
   std::unique_ptr<PatchPreview> preview_;
   engine::AudioCallback previewCallback_{};
   std::unique_ptr<PluginWatchdog> watchdog_;  // PB.6: a hung editor call can be quit (lives until the tabs are gone)
-  std::vector<std::unique_ptr<ProjectTab>> tabs_;  // TB.3: exactly one until TB.5
+  std::vector<std::unique_ptr<ProjectTab>> tabs_;  // TB.5: in the strip's order; never empty
   size_t front_ = 0;
   uint32_t lastTabId_ = 0;
   std::unique_ptr<AudioDeviceManager> audio_;  // T3.18: the device manager (owns the audio output; Ctrl+, prefs)
@@ -117,6 +161,10 @@ private:
   bool dropPosted_ = false;
   uint64_t quitAskedAt_ = 0;  // SDL ticks (ns) when the user was last asked about unsaved changes on quit
   bool quitAnswer_ = true;
+  // TB.5: one quit's answers: the projects (and the state each was in) that go without a save, whether running work was
+  // asked about. Kept over a Save As dialog, which starts the quit again when it has saved (quitAgain_).
+  std::vector<std::pair<uint32_t, doc::Snapshot>> goUnsaved_;
+  bool stopWork_ = false, quitAgain_ = false;
   bool quitConfirmed_ = false;  // AS.1: confirmQuit let a quit go ahead (a clean quit deletes the autosave)
 
   // First frame + --idle-check.

@@ -214,6 +214,7 @@ void AudioDeviceManager::retarget(ProjectLink& next, uint32_t backgroundInputs) 
   old.setInputUseListener({});
   // The rate or the buffer changed while this project was in the background.
   if (engineRate(next) != engineRate(old) || next.config().blockFrames != old.config().blockFrames) {
+    output_->waitSwapped();  // (its engine goes: a swap away from it is over first)
     if (Status st = next.setEngine(engineRate(old), old.config().blockFrames); !st.ok()) {  // (the output reopens for it)
       lastError_ = st.error().message;
       std::fprintf(stderr, "pqdaw: audio: %s\n", lastError_.c_str());

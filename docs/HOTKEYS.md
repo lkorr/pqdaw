@@ -20,6 +20,9 @@ The "Live 12 manual section" column names the subsection of the Live Reference M
 | `file.open` | `Ctrl+O` | global | Accessing Menus (File) | implemented (T3.7) |
 | `file.save` | `Ctrl+S` | global | Accessing Menus (File) | implemented (T3.7) |
 | `file.saveAs` | `Ctrl+Shift+S` | global | Accessing Menus (File) | implemented (T3.7) |
+| `file.closeTab` | `Ctrl+F4` | global | — (pqdaw) | implemented (TB.5: closes the project shown, asking about unsaved changes; the last one leaves a new untitled project) |
+| `file.nextTab` | `Ctrl+Tab` | global | — (pqdaw) | implemented (TB.5: the next open project; works in a text field too; playback stops) |
+| `file.previousTab` | `Ctrl+Shift+Tab` | global | — (pqdaw) | implemented (TB.5) |
 | `file.collectAllAndSave` | — | global | Accessing Menus (File) | T5.8: File menu only (Live has no chord): copies every used sample from outside the project into `samples/imported/`, then saves |
 | `file.relinkSamples` | — | global | — | T5.8: File menu (enabled while samples are missing): pick a folder, every missing sample found in it (by name; size and hash checked) is relinked |
 | `file.exportAudio` | `Ctrl+Shift+R` | global | Accessing Menus (File) | implemented (EX.2: the Export Audio window; also File > Export Audio…) |
@@ -181,7 +184,7 @@ These keys belong to the focused control and never reach a keymap while it has f
 | Menu | `Up` / `Down` / `Home` / `End` move, `Right` / `Enter` open a submenu, `Left` / `Esc` close one level, `Enter` / `Space` choose | modal while open |
 | Popover | `Esc` | dismiss |
 | any | `Tab` / `Shift+Tab` | focus traversal (T3.1) when no binding takes the chord |
-| any | `Ctrl+Tab` / `Ctrl+Shift+Tab` | SW.U4: focus traversal everywhere, also where a view keeps plain `Tab` for itself (the arrangement's sample picker, the project patch's node menu) and `Shift+Tab` is the Clip / Device toggle |
+| any | `F6` / `Shift+F6` | SW.U4 (TB.5: it was `Ctrl+Tab`, the project tabs' now): focus traversal everywhere, also where a view keeps plain `Tab` for itself (the arrangement's sample picker, the project patch's node menu) and `Shift+Tab` is the Clip / Device toggle |
 | any | `Menu` (the Apps key) / `Shift+F10` | SW.U4: the context menu, as a right-click where the focus says: the arrangement's first selected clip, else its first selected track's title; the project patch's selected block; elsewhere the focused widget's middle. The menu takes the keys at once (`Down` highlights its first entry) |
 | Module panel control (a panel on the project patch, in the Device view, a panel window) | `Tab` / `Shift+Tab` | SW.U4: KEYBOARD FOCUS through the panel's controls in reading order (rows top to bottom, each left to right; an embedded child panel's controls in its place), the focused one ringed in accent.focus. Tab into a Device-view panel lands on its first control (Shift+Tab: its last); past the last control Tab goes on to the next widget. On the project patch it wraps |
 | Keyboard-focused panel control | `Up` / `Down` (`Shift`: fine), `Enter` / a digit, `Delete`, `Space`, `Esc` | step it (a toggle on / off, a menu or tabs one item); type a value (knob, number box) — on a control without a type-in, `Enter` / `Space` press it as a click would (a button fires, a menu opens, a fold folds); reset to the default; press it; give the keys back (the next `Esc` is the view's) |

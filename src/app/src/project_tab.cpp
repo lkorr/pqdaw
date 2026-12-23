@@ -46,17 +46,19 @@
 
 namespace pq::app {
 
-ProjectTab::ProjectTab(const AppServices& app, uint32_t id, ui::UiTree& tree) : app_(app), id_(id), tree_(tree) {}
+ProjectTab::ProjectTab(const AppServices& app, uint32_t id, std::unique_ptr<ui::UiTree> tree)
+    : app_(app), id_(id), tree_(std::move(tree)) {}
 
 std::function<void(std::function<void()>)> ProjectTab::poster() const {
   return [type = app_.userEvent, id = id_](std::function<void()> fn) { postToUi(type, id, std::move(fn)); };
 }
 
-Result<std::unique_ptr<ProjectTab>> ProjectTab::create(const AppServices& app, uint32_t id, ui::UiTree& tree,
-                                                       const CliOptions& o, const views::AudioSettings& audio) {
-  std::unique_ptr<ProjectTab> t(new ProjectTab(app, id, tree));
+Result<std::unique_ptr<ProjectTab>> ProjectTab::create(const AppServices& app, uint32_t id, std::unique_ptr<ui::UiTree> tree,
+                                                       const Open& o, const views::AudioSettings& audio) {
+  std::unique_ptr<ProjectTab> t(new ProjectTab(app, id, std::move(tree)));
+  t->like_ = o.like;
   t->transport_ = std::make_unique<SimulatedTransport>([] { return static_cast<double>(SDL_GetTicksNS()) * 1e-9; });
-  {
+  if (o.playback) {
     // T3.17: playback. The link compiles a default project first (the context's document follows at attach()).
     doc::IdSource ids;
     const double t0 = msSinceMainEntry();
@@ -77,10 +79,13 @@ Result<std::unique_ptr<ProjectTab>> ProjectTab::create(const AppServices& app, u
     }
     if (link) {
       t->link_ = std::move(*link);
-      markStartupPhase("playback engine (default project compiled)");
+      if (o.like == nullptr) markStartupPhase("playback engine (default project compiled)");  // (a later tab is no startup)
       std::printf("pqdaw: playback engine ready in %.1f ms\n", msSinceMainEntry() - t0);
-    } else
+    } else if (o.like != nullptr) {
+      return std::move(link).error();  // TB.5: every tab has an engine, or none has
+    } else {
       std::fprintf(stderr, "pqdaw: playback unavailable: %s\n", link.error().message.c_str());
+    }
   }
   if (t->link_)
     t->ctx_ = std::make_unique<views::ViewContext>(*t->link_);
@@ -88,7 +93,7 @@ Result<std::unique_ptr<ProjectTab>> ProjectTab::create(const AppServices& app, u
     t->ctx_ = std::make_unique<views::ViewContext>(*t->transport_);
   views::ViewContext& ctx = *t->ctx_;
   // T4.15: view preferences (the circuit editor's Inactive toggle), saved whenever they change.
-  ctx.setViewPrefs(loadViewPrefs(userSettingsPath()));
+  ctx.setViewPrefs(o.like != nullptr ? o.like->context().viewPrefs() : loadViewPrefs(userSettingsPath()));
   if (t->link_) t->link_->setRecordOffsetMs(ctx.viewPrefs().recordOffsetMs);  // T6.7b
   ctx.setViewPrefsListener([link = t->link_.get(), saver = app.prefsSaver](const views::ViewPrefs& p) {
     if (link != nullptr) link->setRecordOffsetMs(p.recordOffsetMs);  // T6.7b: Preferences → Record
@@ -104,6 +109,8 @@ Result<std::unique_ptr<ProjectTab>> ProjectTab::create(const AppServices& app, u
   }
   ctx.setExportPort(t->export_.get());
   ctx.setFileDialogs(app.dialogs);
+  ctx.setProjectTabs(app.tabs);  // TB.5
+  if (app.applyTheme) ctx.setThemeApplier(app.applyTheme);
   // T5.8: background work (Collect All and Save's copy) comes back to the UI thread as a user event.
   ctx.setUiPoster(t->poster());
   // FZ.4: Flatten / Bounce to New Track / Consolidate on audio render on the service's worker (results posted back).
@@ -121,29 +128,30 @@ Result<std::unique_ptr<ProjectTab>> ProjectTab::create(const AppServices& app, u
     // and what to do next (ViewContext::openProject), instead of quitting before a window shows. A screenshot of
     // something else would be a wrong picture: an error there.
     if (Status s = ctx.openProject(o.project); !s) {
-      if (o.mode != Mode::Window) return std::move(s).error();
+      if (o.mustLoad) return Error{s.error().code, ctx.status(), {}};
       std::fprintf(stderr, "pqdaw: %s\n", ctx.status().c_str());
     } else {
       ctx.fitTimeWindow();  // BR22.L: the song fills the arrangement's width
-      markStartupPhase("project loaded");
+      if (o.like == nullptr) markStartupPhase("project loaded");
     }
   }
-  auto shell = views::Shell::create(tree, ctx);
+  auto shell = views::Shell::create(*t->tree_, ctx);
   if (!shell) return std::move(shell).error();
   t->shell_ = std::move(*shell);
-  markStartupPhase("views built");
-  if (t->link_) t->attachLink(!o.project.empty(), msSinceMainEntry());
+  if (o.like == nullptr) markStartupPhase("views built");
+  if (app.toggleFullscreen) ctx.setViewAction("view.toggleFullscreen", app.toggleFullscreen);
+  if (t->link_) t->attachLink(!o.project.empty(), o.like == nullptr, msSinceMainEntry());
   return t;
 }
 
 // The link follows the document from here on, and the views read it.
-void ProjectTab::attachLink(bool projectLoaded, double startMs) {
+void ProjectTab::attachLink(bool projectLoaded, bool firstTab, double startMs) {
   ProjectLink* lk = link_.get();
   views::ViewContext* vc = ctx_.get();
   lk->setUiPoster(poster());  // T5.4: a finished sample load republishes the audio sequences on the UI thread
   lk->attach(*vc);
   lk->setInsideShown([vc](std::vector<doc::TrackId>& out) { vc->circuitsShown(out); });  // AF.2
-  markStartupPhase("  link: attach");  // PX.0: the split of the link phase
+  if (firstTab) markStartupPhase("  link: attach");  // PX.0: the split of the link phase
   // KB.3: engine activity after the meters went quiet (a key, MIDI in) re-arms them; posted from the producer's
   // thread (the MIDI callback's too: no allocation here).
   lk->setSignalNotify([](void* self) {
@@ -186,7 +194,8 @@ void ProjectTab::attachLink(bool projectLoaded, double startMs) {
     std::printf("pqdaw: project sequences and params to the engine in %.1f ms (units compile on the worker)\n",
                 msSinceMainEntry() - startMs);
   if (views::MixerView* mixer = views::findMixer(*shell_)) mixer->setMeterSource(lk);
-  (void)views::offerRecordingRecovery(*shell_);  // M6 review L13: takes an earlier (crashed) run left behind
+  // M6 review L13: takes an earlier (crashed) run left behind; TB.5: asked once, at the start.
+  if (firstTab) (void)views::offerRecordingRecovery(*shell_);
   // AS.1: the autosave goes into this project's session folder (the parent of the untitled recordings folders).
   if (const std::string first = lk->unsavedRecordDir(); !first.empty()) {
     const std::filesystem::path session = std::filesystem::path(std::u8string(first.begin(), first.end())).parent_path();
@@ -210,7 +219,7 @@ void ProjectTab::attachLink(bool projectLoaded, double startMs) {
       faceChain_ = chain;
     }
   }
-  markStartupPhase("  link: views wired (faces, meters, recovery)");
+  if (firstTab) markStartupPhase("  link: views wired (faces, meters, recovery)");
 }
 
 void ProjectTab::connect() {
@@ -235,8 +244,8 @@ void ProjectTab::connect() {
     ctx_->setSamplePreloader([link](const std::string& path) { link->preloadSample(path); });
   }
   if (app_.hwnd != nullptr && link_ && link_->pluginPool() != nullptr) makeEditors();
-  setUpLibrary();
-  tree_.setDragOutHandler([this](ui::DragPayload p) { onDragOut(std::move(p)); });  // T5.12
+  setUpLibrary(std::exchange(like_, nullptr));
+  tree_->setDragOutHandler([this](ui::DragPayload p) { onDragOut(std::move(p)); });  // T5.12
   tempoSub_ = ctx_->subscribe([this](const doc::StoreEvent&) { onTempoMaybeChanged(); });
   onTempoMaybeChanged();
   titleSub_ = ctx_->observe([this](uint32_t what) {
@@ -256,7 +265,7 @@ void ProjectTab::makeEditors() {
     return ui::Vec2{static_cast<float>(q.x), static_cast<float>(q.y)};
   };
   ec.wake = [type = app_.userEvent, id = id_] { pushUser(type, kEditorPump, nullptr, tabTag(id)); };
-  ec.appKey = [this](const ui::KeyEvent& k) { (void)tree_.dispatchKey(k); };
+  ec.appKey = [this](const ui::KeyEvent& k) { (void)tree_->dispatchKey(k); };
   // PB.3: the click that takes the activation back from a node editor is a click (SDL eats activation clicks)
   ec.clickThrough = [](bool on) { SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, on ? "1" : "0"); };
   // BR.S: the plugins' "always in a window" flags and "has an editor", from the scanner's memory (the cache file is
@@ -274,10 +283,15 @@ void ProjectTab::makeEditors() {
 }
 
 // T5.10: the browser's places (persisted folders), tags and use counts. The index: setIndexer.
-void ProjectTab::setUpLibrary() {
+void ProjectTab::setUpLibrary(ProjectTab* like) {
   views::Library& lib = ctx_->library();
-  lib.setUserLibrary(userLibraryDir());
-  lib.setFolders(loadLibraryFolders(userSettingsPath()));
+  if (like != nullptr) {
+    lib.follow(like->context().library());  // TB.5
+  } else {
+    lib.setUserLibrary(userLibraryDir());
+    lib.setFolders(loadLibraryFolders(userSettingsPath()));
+    lib.setSamplesFolder(samplesFolderDir());  // T5.x-samples-folder
+  }
   lib.setFoldersListener([](const std::vector<std::string>& folders) {
     if (Status s = saveLibraryFolders(userSettingsPath(), folders); !s)
       std::fprintf(stderr, "pqdaw: %s\n", s.error().message.c_str());
@@ -286,12 +300,11 @@ void ProjectTab::setUpLibrary() {
     if (Status s = saveUserLibrarySetting(userSettingsPath(), root); !s)
       std::fprintf(stderr, "pqdaw: %s\n", s.error().message.c_str());
   });
-  lib.setSamplesFolder(samplesFolderDir());  // T5.x-samples-folder
   lib.setSamplesFolderListener([](const std::string& root) {
     if (Status s = saveSamplesFolderSetting(userSettingsPath(), root); !s)
       std::fprintf(stderr, "pqdaw: %s\n", s.error().message.c_str());
   });
-  if (const std::string data = libraryDataDir(); !data.empty()) {
+  if (const std::string data = libraryDataDir(); like == nullptr && !data.empty()) {
     const std::filesystem::path dir(std::u8string(data.begin(), data.end()));
     if (Status s = lib.setTagFile(dir / "tags.json"); !s)
       std::fprintf(stderr, "pqdaw: tags: %s\n", s.error().message.c_str());
@@ -311,6 +324,16 @@ void ProjectTab::setUpLibrary() {
 
 void ProjectTab::setIndexer(library::Indexer* indexer) { ctx_->library().setIndexer(indexer); }
 
+void ProjectTab::indexChanged() {
+  if (parked_) indexMissed_ = true;
+  else ctx_->library().indexChanged();
+}
+
+bool ProjectTab::working() const {
+  if (renderEdits_ && renderEdits_->busy()) return true;
+  return export_ && export_->status().state == views::ExportStatus::State::Running;
+}
+
 void ProjectTab::closeAutosave(bool clean) {
   if (autosave_ && ctx_ && (clean || (ctx_->doc() == ctx_->savedSnapshot() && !ctx_->pluginStateDirty()))) autosave_->close();
   autosave_.reset();
@@ -319,9 +342,9 @@ void ProjectTab::closeAutosave(bool clean) {
 void ProjectTab::disconnect() {
   connected_ = false;
   closeAutosave(false);
-  tree_.setDragOutHandler(nullptr);  // T5.12
+  tree_->setDragOutHandler(nullptr);  // T5.12
   // The shell's widgets subscribe to the context: destroy them first.
-  tree_.setRoot(std::make_unique<ui::Widget>());
+  tree_->setRoot(std::make_unique<ui::Widget>());
   shell_.reset();
   faceView_ = nullptr;  // (they were the shell's)
   faceChain_ = nullptr;
@@ -424,15 +447,42 @@ void ProjectTab::framePresented() {
   }
 }
 
+void ProjectTab::letGo() {
+  shell_->cancelInteraction();
+  ctx_->computerKeyboard().releaseAll();
+  if (link_) link_->endRecording();
+  if (ctx_->transport().playhead().playing) ctx_->transport().stop();
+  (void)ctx_->settledDoc();  // VS.5: (no frames from now on, and those do the work)
+}
+
+void ProjectTab::follow(ProjectTab& other) {
+  ctx_->setViewPrefs(other.context().viewPrefs());
+  ctx_->library().follow(other.context().library());
+}
+
 void ProjectTab::park(std::function<void()> released) {
-  if (browserPreview_) browserPreview_->stop();
+  parked_ = true;
+  tagsSeen_ = ctx_->library().tags().version();
+  tree_->setPresented(false);  // AQ.9: its displays let go of what they read
+  if (editors_) editors_->setFront(false);
+  if (browserPreview_) {
+    browserPreview_->stop();
+    browserPreview_->setOutput(nullptr);  // (the one cue source is the shown tab's)
+  }
   if (visualizer_ && (visualizerLooked_ = visualizer_->looking())) visualizer_->look(false);
   if (views::devices::AnalysisHub* hub = ctx_->analysisHub()) hub->setPaused(true);
   if (link_) link_->park(std::move(released));
 }
 
 void ProjectTab::unpark() {
+  parked_ = false;
   if (link_) link_->unpark();
+  if (browserPreview_) browserPreview_->setOutput(&app_.audio->output());
+  if (editors_) {
+    editors_->setDisplayScale(SDL_GetWindowDisplayScale(app_.window));
+    editors_->setFront(true);
+  }
+  if (std::exchange(indexMissed_, false) || tagsSeen_ != ctx_->library().tags().version()) ctx_->library().indexChanged();
   if (views::devices::AnalysisHub* hub = ctx_->analysisHub()) hub->setPaused(false);
   if (std::exchange(visualizerLooked_, false) && visualizer_) visualizer_->look(true);
 }
@@ -495,7 +545,7 @@ void ProjectTab::onDragOut(ui::DragPayload p) {
     }
     return all;
   });
-  tree_.damage().addAll();  // the modal loop painted nothing: repaint once (meters and the playhead resume)
+  tree_->damage().addAll();  // the modal loop painted nothing: repaint once (meters and the playhead resume)
   ctx_->setStatus(fx == ui::DropEffect::None ? std::string("Drag out cancelled")
                                              : (refused.empty() ? std::string("Dragged out")
                                                                 : "Dragged out (" + refused + ")"));

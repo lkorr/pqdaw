@@ -1458,7 +1458,7 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] TB.2 AudioOutput::swapEngine: another engine under the running stream
 - [x] TB.3 ShellApp split into the app and one ProjectTab, no change in behaviour
 - [x] TB.4 Several links in one process: a session folder each, park / unpark
-- [ ] TB.5 Open, switch, close; prompts; audio, MIDI, preferences follow the front tab
+- [x] TB.5 Open, switch, close; prompts; audio, MIDI, preferences follow the front tab
 - [ ] TB.6 👁 Tab strip after Help; a dropped project opens in a tab
 - [ ] TB.7 Recovery of several documents
 - [ ] TB.8 One sample memory budget

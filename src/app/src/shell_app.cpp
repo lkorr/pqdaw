@@ -27,6 +27,7 @@
 #include "pq/meta/user_defaults.h"
 #include "pq/ui/code_editor.h"
 #include "pq/views/browser/library.h"
+#include "pq/views/circuit/patch_player.h"
 #include "pq/views/panel/style_schemas.h"
 #include "shell_events.h"
 
@@ -123,6 +124,24 @@ public:
     if (!SDL_ShowMessageBox(&box, &id)) return views::SaveChoice::Cancel;
     return id == 0 ? views::SaveChoice::Save : id == 1 ? views::SaveChoice::Discard : views::SaveChoice::Cancel;
   }
+  bool confirm(std::string_view question, std::string_view yes) override {  // TB.5
+    const std::string msg(question), go(yes);
+    const SDL_MessageBoxButtonData buttons[] = {
+        {0, 0, go.c_str()},
+        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Cancel"},
+    };
+    SDL_MessageBoxData box{};
+    box.flags = SDL_MESSAGEBOX_WARNING;
+    box.window = window_;
+    box.title = "pqdaw";
+    box.message = msg.c_str();
+    box.numbuttons = 2;
+    box.buttons = buttons;
+    int id = 1;
+    return SDL_ShowMessageBox(&box, &id) && id == 0;
+  }
+  // TB.5: a project closed: what a dialog still open would answer to is gone.
+  void forget() noexcept { pending_ = nullptr; }
 
   // UI thread: hands a result to the waiting callback (stale or cancelled requests are dropped).
   void deliver(const SDL_UserEvent& e) {
@@ -157,16 +176,17 @@ std::string firstFrameReport() {
   return buf;
 }
 
-ShellApp::ShellApp(SDL_Window* window) : window_(window) {}
+ShellApp::ShellApp(WindowHost host, SDL_Window* window) : host_(std::move(host)), window_(window) {}
 
-Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window* window, const CliOptions& o) {
-  std::unique_ptr<ShellApp> app(new ShellApp(window));
+Result<std::unique_ptr<ShellApp>> ShellApp::create(WindowHost host, SDL_Window* window, const CliOptions& o) {
+  std::unique_ptr<ShellApp> app(new ShellApp(std::move(host), window));
   app->userEvent_ = SDL_RegisterEvents(1);
   if (app->userEvent_ == 0) return Error{ErrorCode::Device, std::string("SDL_RegisterEvents: ") + SDL_GetError(), {}};
   // T3.18: the audio settings (user settings file + this run's device flags) decide the engine's sample rate.
   std::vector<std::string> settingsWarnings;
   const views::AudioSettings audio = AudioDeviceManager::startupSettings(o, userSettingsPath(), &settingsWarnings);
   for (const std::string& w : settingsWarnings) std::fprintf(stderr, "pqdaw: settings: %s (default used)\n", w.c_str());
+  app->startAudio_ = audio;
   app->prefsSaver_ = std::make_unique<ViewPrefsSaver>(userSettingsPath());
   // VZ.1: the display modules' saved defaults (SAVE DEFAULT on their sheets): new instances start from them.
   loadMetaDefaults(userSettingsPath());
@@ -180,16 +200,34 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window*
   sv.window = window;
   sv.hwnd = SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
   sv.userEvent = app->userEvent_;
-  sv.dialogs = app->dialogs_.get();
+  sv.dialogs = app->host_.dialogs != nullptr ? app->host_.dialogs : app->dialogs_.get();
   sv.prefsSaver = app->prefsSaver_.get();
   sv.titleChanged = [raw](ProjectTab& t) {
     if (&t == &raw->front()) raw->updateTitle();
+    raw->syncOpenProjects();
+  };
+  sv.tabs = raw;
+  // TH.1; TB.5: a tab shown again takes over the choice another tab made (ProjectTab::follow), which is applied already.
+  sv.applyTheme = [raw](std::string_view id, const ui::ThemeParts& parts) {
+    if (raw->theme_.first == id && raw->theme_.second == parts) return;
+    raw->theme_ = {std::string(id), parts};
+    if (raw->host_.applyTheme) raw->host_.applyTheme(id, parts);
+  };
+  // FS.1: F11 / View > Full Screen: SDL's borderless desktop mode (no display mode change, so plugin editor windows
+  // still open above it and Alt+Tab is instant); leaving restores the size, position and maximised state.
+  sv.toggleFullscreen = [raw] {
+    const bool on = (SDL_GetWindowFlags(raw->window_) & SDL_WINDOW_FULLSCREEN) != 0;
+    if (!SDL_SetWindowFullscreen(raw->window_, !on))
+      raw->front().context().setStatus(std::string("Full screen failed: ") + SDL_GetError());
   };
   // TB.3: the project, its views and its engine; then what the app has once, which needs an engine; then the two joined.
-  auto tab = ProjectTab::create(sv, ++app->lastTabId_, tree, o, audio);
+  auto tab = ProjectTab::create(sv, ++app->lastTabId_, app->host_.makeTree(),
+                                {.project = o.project, .mustLoad = o.mode != Mode::Window}, audio);
   if (!tab) return std::move(tab).error();
   app->tabs_.push_back(std::move(*tab));
   ProjectTab& first = app->front();
+  app->host_.showTree(&first.tree());
+  app->theme_ = {first.context().viewPrefs().theme, first.context().viewPrefs().themeParts};
   if (first.link() != nullptr) app->startDevices(*first.link(), audio, o);
   // T5.7: Explorer drops through our own OLE drop target (SDL's reports file names only at the drop and no key state:
   // pq/app/os_drop.h). Turning SDL's drop events off revokes its target; ours takes the window.
@@ -213,6 +251,13 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window*
   cleanDragOutFolder();  // T5.12: the temporary WAV files of earlier sessions' drags go now
   // T5.x-bugreport: F12. Costs nothing until the key: a few stores per input event, an append per status change.
   app->bug_ = std::make_unique<BugReporter>(first.shell(), first.link(), app->audio_.get(), bugReportRoot());
+  app->bug_->setPoster([type = app->userEvent_](std::function<void()> fn) { postToUi(type, 0, std::move(fn)); });
+  app->bug_->describeTabs = [raw] {  // TB.5
+    std::string s;
+    for (const Tab& t : raw->tabs())
+      if (!t.shown) s += (s.empty() ? "- other open projects: \"" : ", \"") + t.name + "\"" + (t.changed ? " (unsaved changes)" : "");
+    return s.empty() ? s : s + "\n";
+  };
   if (const char* script = std::getenv("PQ_BUGREPORT_SCRIPT"); script && *script) {
     std::string_view s(script);
     while (!s.empty()) {
@@ -224,13 +269,6 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window*
     std::reverse(app->bugScript_.begin(), app->bugScript_.end());  // popped from the back
   }
   app->updateTitle();
-  // FS.1: F11 / View > Full Screen: SDL's borderless desktop mode (no display mode change, so plugin editor windows
-  // still open above it and Alt+Tab is instant); leaving restores the size, position and maximised state.
-  first.context().setViewAction("view.toggleFullscreen", [raw] {
-    const bool on = (SDL_GetWindowFlags(raw->window_) & SDL_WINDOW_FULLSCREEN) != 0;
-    if (!SDL_SetWindowFullscreen(raw->window_, !on))
-      raw->front().context().setStatus(std::string("Full screen failed: ") + SDL_GetError());
-  });
   app->idleSeconds_ = o.idleCheckSeconds;
   return app;
 }
@@ -312,13 +350,14 @@ void ShellApp::startIndexer(const views::Library& lib) {
   indexer_ = std::make_unique<library::Indexer>(std::move(ic));
   indexer_->setOnChange([this, type = userEvent_](uint64_t) {
     postToUi(type, 0, [this] {
-      for (const auto& t : tabs_) t->context().library().indexChanged();
+      for (const auto& t : tabs_) t->indexChanged();
     });
   });
   indexer_->start();
 }
 
 ShellApp::~ShellApp() {
+  if (host_.showTree) host_.showTree(nullptr);
   if (watchdog_) watchdog_->setQuitting(true);  // PB.6: a plugin hanging the shutdown ends the process (no question)
   // AS.1: a clean quit (confirmQuit let it go ahead, or nothing differs from the saved file) deletes the autosave; any
   // other exit keeps what was written (the pending write still runs) for the recovery at the next start.
@@ -334,14 +373,248 @@ ShellApp::~ShellApp() {
   if (audio_) audio_->setMtsEsp(static_cast<MtsEspMaster*>(nullptr));  // VP.11: deregistered, the link lets go of it
   mts_.reset();
   midi_.reset();   // T6.4: the ports close (no callback pushes into the link's rings afterwards)
+  for (const auto& t : tabs_)
+    if (t->link() != nullptr) t->link()->unpark();  // TB.5: (its worker may be waiting for the output to let its engine go)
   audio_.reset();  // the device stops calling the engine (and the preview)
   tabs_.clear();   // the links
 }
 
 ProjectTab* ShellApp::tabById(uint32_t id) noexcept {
+  const size_t i = indexOf(id);
+  return i != kNone ? tabs_[i].get() : nullptr;
+}
+
+// ---- Tabs (TB.5) ----------------------------------------------------------------------------------------------------
+
+size_t ShellApp::indexOf(uint32_t id) const noexcept {
+  for (size_t i = 0; i < tabs_.size(); ++i)
+    if (tabs_[i]->id() == id) return i;
+  return kNone;
+}
+
+void ShellApp::post(std::function<void()> fn) { postToUi(userEvent_, 0, std::move(fn)); }
+
+std::vector<views::ProjectTabs::Tab> ShellApp::tabs() const {
+  std::vector<Tab> v;
+  for (size_t i = 0; i < tabs_.size(); ++i) {
+    const views::ViewContext& c = tabs_[i]->context();
+    v.push_back({tabs_[i]->id(), c.projectName(), c.projectDir(), c.dirty(), i == front_});
+  }
+  return v;
+}
+
+std::string ShellApp::projectOpenIn(std::string_view dir, const views::ViewContext& asking) const {
   for (const auto& t : tabs_)
-    if (t->id() == id) return t.get();
-  return nullptr;
+    if (&t->context() != &asking && views::sameFolder(t->context().projectDir(), dir)) return t->context().projectName();
+  return {};
+}
+
+void ShellApp::showTab(uint32_t id) {
+  post([this, id] {
+    if (const size_t i = indexOf(id); i != kNone) activate(i);
+  });
+}
+void ShellApp::stepTab(int by) {
+  post([this, by] {
+    const auto n = static_cast<int64_t>(tabs_.size());
+    activate(static_cast<size_t>(((static_cast<int64_t>(front_) + by) % n + n) % n));
+  });
+}
+void ShellApp::closeTab(uint32_t id) {
+  post([this, id = id != 0 ? id : front().id()] { closeNow(id); });
+}
+void ShellApp::newTab() {
+  post([this] { openNow({}); });
+}
+void ShellApp::openTab(std::string dir) {
+  post([this, dir = std::move(dir)] { openNow(dir); });
+}
+void ShellApp::importTab(std::string als) {
+  post([this, als = std::move(als)] { importNow(als); });
+}
+
+uint32_t ShellApp::inputsBehind(const ProjectTab* shown) const {
+  uint32_t n = 0;
+  for (const auto& t : tabs_)
+    if (t.get() != shown && t->link() != nullptr) n = std::max(n, t->link()->usedAudioInputs());
+  return n;
+}
+
+void ShellApp::syncOpenProjects() {
+  std::vector<std::string> dirs;
+  for (const auto& t : tabs_)
+    if (const std::string& d = t->context().projectDir(); !d.empty()) dirs.push_back(d);
+  for (const auto& t : tabs_) t->context().library().setOpenProjects(dirs);
+}
+
+void ShellApp::invalidateTrees() {
+  for (const auto& t : tabs_) t->tree().invalidateAll();
+}
+
+void ShellApp::activate(size_t i) {
+  if (i >= tabs_.size() || i == front_) return;
+  ProjectTab& old = front();
+  ProjectTab& next = *tabs_[i];
+  old.letGo();
+  if (preview_) preview_->stop();
+  next.follow(old);
+  // The order is AudioOutput::swapEngine's and ProjectLink::park's: a tail run of the next engine ends before the audio
+  // thread takes it; the old one's starts when the audio thread has let go of it.
+  next.unpark();
+  front_ = i;
+  if (audio_ && next.link() != nullptr) {
+    audio_->retarget(*next.link(), inputsBehind(&next));
+    if (midi_) midi_->retarget(*next.link());
+  }
+  old.park(audio_ ? std::function<void()>([out = &audio_->output()] { out->waitSwapped(); }) : std::function<void()>());
+  if (bug_) bug_->retarget(next.shell(), next.link());
+  host_.showTree(&next.tree());
+  next.context().setFullscreen((SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) != 0);
+  syncPreviewRate();
+  updateTitle();
+  syncTextInput();
+}
+
+Result<size_t> ShellApp::addTab(const std::string& project) {
+  const views::AudioSettings audio = audio_ ? audio_->settings() : startAudio_;
+  auto made = ProjectTab::create(services_, ++lastTabId_, host_.makeTree(),
+                                 {.project = project, .mustLoad = true, .playback = front().link() != nullptr, .like = &front()}, audio);
+  if (!made) return std::move(made).error();
+  tabs_.push_back(std::move(*made));
+  ProjectTab& t = *tabs_.back();
+  t.connect();
+  syncOpenProjects();  // (one list for all before the index hears of it)
+  t.setIndexer(indexer_.get());
+  return tabs_.size() - 1;
+}
+
+bool ShellApp::replaceable(ProjectTab& t) {
+  return t.context().untouched() && !t.working() && (t.link() == nullptr || !t.link()->recordingActive());
+}
+
+void ShellApp::openNow(const std::string& dir) {
+  if (!dir.empty()) {
+    for (size_t i = 0; i < tabs_.size(); ++i)
+      if (views::sameFolder(tabs_[i]->context().projectDir(), dir)) {
+        activate(i);
+        front().context().setStatus(front().context().projectName() + " is open already");
+        return;
+      }
+    if (replaceable(front())) {  // as a new window's empty page: nobody wants it kept beside
+      front().letGo();
+      if (front().context().openProject(dir).ok()) front().context().fitTimeWindow();
+      return;
+    }
+  }
+  const Result<size_t> made = addTab(dir);
+  if (!made) {
+    front().context().setStatus(dir.empty() ? "Could not open another project: " + made.error().message : made.error().message);
+    return;
+  }
+  activate(*made);
+  if (dir.empty()) front().context().fitTimeWindow();  // BR22.L: (the default zoom)
+  front().context().setStatus(dir.empty() ? std::string("New project") : front().context().status());
+}
+
+void ShellApp::importNow(const std::string& als) {
+  const bool here = replaceable(front());
+  size_t at = front_;
+  if (!here) {
+    const Result<size_t> made = addTab({});
+    if (!made) {
+      front().context().setStatus("Could not open another project: " + made.error().message);
+      return;
+    }
+    at = *made;
+  }
+  views::ViewContext& c = tabs_[at]->context();
+  if (c.importAbletonSetFile(als, true)) {
+    c.fitTimeWindow();
+    activate(at);
+  } else if (!here) {
+    const std::string why = c.status();
+    destroyTab(at);
+    front().context().setStatus(why);
+  }
+}
+
+void ShellApp::closeNow(uint32_t id) {
+  size_t i = indexOf(id);
+  if (i == kNone) return;
+  ProjectTab& t = *tabs_[i];
+  if (t.link() != nullptr) t.link()->endRecording();  // the take is in the document before anything is asked
+  if (tabs_.size() == 1 && replaceable(t)) return;    // the one empty project: there is nothing to close
+  if (t.working() || t.context().dirty()) {
+    activate(i);
+    if (host_.drawNow) host_.drawNow();  // the question is about what is on the screen
+  }
+  if (t.working() && !services_.dialogs->confirm("\"" + t.context().projectName() +
+                                                     "\" is still rendering audio. Closing it cancels that.",
+                                                 "Close"))
+    return;
+  if (t.context().askToLeave([this, id] { closeTab(id); }) == views::ViewContext::Leave::Stay) return;
+  if (tabs_.size() == 1) {
+    if (const Result<size_t> made = addTab({}); !made) {
+      t.context().setStatus("Could not open another project: " + made.error().message);
+      return;
+    }
+  }
+  if (i == front_) activate(i + 1 < tabs_.size() ? i + 1 : i - 1);
+  t.context().leave();
+  t.closeAutosave(true);
+  destroyTab(i);
+}
+
+void ShellApp::destroyTab(size_t i) {
+  std::unique_ptr<ProjectTab> gone = std::move(tabs_[i]);
+  tabs_.erase(tabs_.begin() + static_cast<std::ptrdiff_t>(i));
+  if (front_ > i) --front_;
+  if (dialogs_) dialogs_->forget();
+  // The audio thread may still be fading its engine out, and a link that goes away does not wait for that itself (its
+  // worker may not have come to it): AudioOutput::swapEngine's rule, an engine outlives the swap away from it.
+  if (audio_) audio_->output().waitSwapped();
+  gone.reset();
+  syncOpenProjects();
+  if (audio_ && front().link() != nullptr) audio_->retarget(*front().link(), inputsBehind(&front()));  // its inputs may close
+}
+
+// Every changed project is shown and asked about in turn, the one shown first. Any Cancel keeps all of them as they are.
+bool ShellApp::askAllToLeave() {
+  if (!std::exchange(quitAgain_, false)) {
+    goUnsaved_.clear();
+    stopWork_ = false;
+  }
+  const auto again = [this] {
+    quitAgain_ = true;
+    pushUser(SDL_EVENT_QUIT, 0);
+  };
+  std::vector<uint32_t> ids{front().id()};
+  for (const auto& t : tabs_)
+    if (t->id() != ids.front()) ids.push_back(t->id());
+  for (const uint32_t id : ids) {
+    ProjectTab& t = *tabById(id);
+    if (t.link() != nullptr) t.link()->endRecording();
+    if (t.working() && !stopWork_) {
+      activate(indexOf(id));
+      if (host_.drawNow) host_.drawNow();
+      stopWork_ = services_.dialogs->confirm("\"" + t.context().projectName() + "\" is still rendering audio. Quitting cancels that.", "Quit");
+      if (!stopWork_) return false;
+    }
+    if (!t.context().dirty()) continue;
+    const auto known = std::find_if(goUnsaved_.begin(), goUnsaved_.end(), [&](const auto& g) { return g.first == id; });
+    if (known != goUnsaved_.end() && known->second == t.context().doc()) continue;  // answered before the Save As dialog
+    if (id != front().id()) {
+      activate(indexOf(id));
+      if (host_.drawNow) host_.drawNow();
+    }
+    switch (t.context().askToLeave(again)) {
+      case views::ViewContext::Leave::Stay: return false;
+      case views::ViewContext::Leave::Unsaved: goUnsaved_.emplace_back(id, t.context().doc()); break;
+      case views::ViewContext::Leave::Saved: break;
+    }
+  }
+  for (const auto& t : tabs_) t->context().leave();  // only now
+  return true;
 }
 
 // T4.4: the project engine was rebuilt at another rate: the preview follows (it stops; the next edit or Play restarts it).
@@ -510,9 +783,10 @@ bool ShellApp::handleEvent(const SDL_Event& e, bool /*consumedByTree*/) {
     case SDL_EVENT_QUIT:
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED: {
       if (idleVerdict_ >= 0) return false;  // the idle check's own quit
-      // Closing the last window queues both events for one click: answer them once.
-      if (e.common.timestamp <= quitAskedAt_) return !quitAnswer_;
-      quitAnswer_ = front().context().confirmQuit([this] { pushUser(SDL_EVENT_QUIT, 0); });
+      // Closing the last window queues both events for one click: answer them once. (TB.5: a quit started again by its
+      // own Save As is no such second event.)
+      if (!quitAgain_ && e.common.timestamp <= quitAskedAt_) return !quitAnswer_;
+      quitAnswer_ = askAllToLeave();
       quitConfirmed_ = quitConfirmed_ || quitAnswer_;
       quitAskedAt_ = SDL_GetTicksNS();
       return !quitAnswer_;
@@ -609,12 +883,17 @@ void ShellApp::onFatalError(const std::string& why) {
     link->stop();
   }
   std::string text = "The graphics driver reported an error, so pqdaw has to close:\n" + why + "\n\n";
-  if (Autosaver* autosave = front().autosave()) {
-    const Result<bool> kept = autosave->saveNow(front().context());
-    if (!kept) text += "The changes since the last save could not be kept: " + kept.error().message;
-    else if (*kept) text += "Your unsaved changes are kept: pqdaw offers them when you start it again.";
-    else text += "There were no unsaved changes.";
-  }
+  bool any = false;  // TB.5: of every open project
+  std::string lost;
+  for (const auto& t : tabs_)
+    if (Autosaver* autosave = t->autosave()) {
+      const Result<bool> kept = autosave->saveNow(t->context());
+      if (!kept) lost += "The changes to " + t->context().projectName() + " since the last save could not be kept: " + kept.error().message + "\n";
+      else any = any || *kept;
+    }
+  text += lost;
+  if (any) text += "Your unsaved changes are kept: pqdaw offers them when you start it again.";
+  else if (lost.empty()) text += "There were no unsaved changes.";
   const char* startupOnly = std::getenv("PQ_STARTUP_EXIT");
   if (idleSeconds_ > 0 || !bugScript_.empty() || (startupOnly != nullptr && *startupOnly)) return;  // nobody is there
   SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "pqdaw", text.c_str(), window_);

@@ -5,8 +5,9 @@
 // the machine or the user (the window, the audio and MIDI devices, the plugin scan, the preferences file, the browser's
 // index) is the ShellApp's and lent through AppServices. UI thread, except where a service posts (shell_events.h).
 //
-// Life:  create()      the link, the context, the project (options.project), the views, the link attached to them
+// Life:  create()      the link, the context, the project (Open::project), the views, the link attached to them
 //        connect()     once the app's services exist: they are handed to the context, and what needs both is built
+//        park()        another tab is shown (TB.5): it stays loaded, and does nothing until unpark()
 //        disconnect()  everything that uses the app's services is gone; the engine may still be driven
 //        ~ProjectTab   no device may drive the engine any more: the link lets go of the context and is destroyed
 
@@ -29,6 +30,7 @@
 #include "pq/library/indexer.h"
 #include "pq/ui/widget.h"
 #include "pq/views/prefs/audio_prefs.h"
+#include "pq/views/project_tabs.h"
 #include "pq/views/shell/shell.h"
 #include "pq/views/view_context.h"
 
@@ -63,14 +65,23 @@ struct AppServices {
   ToneService* tone = nullptr;
   PluginScanner* pluginScan = nullptr;
   std::function<void(ProjectTab&)> titleChanged;  // its project's name or its unsaved mark
+  views::ProjectTabs* tabs = nullptr;             // TB.5
+  std::function<void(std::string_view, const ui::ThemeParts&)> applyTheme;  // TH.1
+  std::function<void()> toggleFullscreen;                                   // FS.1
 };
 
 class ProjectTab {
 public:
-  // Builds the shell into `tree` (viewport and resources already set) and loads options.project (if any). `id` ≥ 1 is
-  // never used again in this run. `app` outlives the tab.
-  static Result<std::unique_ptr<ProjectTab>> create(const AppServices& app, uint32_t id, ui::UiTree& tree,
-                                                    const CliOptions& options, const views::AudioSettings& audio);
+  struct Open {
+    std::string project;       // "" a new untitled one
+    bool mustLoad = false;     // a project that does not open is an error (else: the new untitled one, and the status line)
+    bool playback = true;      // false: the app has no engine (the first tab's could not start)
+    ProjectTab* like = nullptr;  // TB.5: an open tab: preferences, library stores as it has them (null: the first tab)
+  };
+  // Builds the shell into `tree` (viewport and resources already set) and loads the project (if any). `id` ≥ 1 is
+  // never used again in this run. `app` outlives the tab. The engine runs at `audio`'s rate.
+  static Result<std::unique_ptr<ProjectTab>> create(const AppServices& app, uint32_t id, std::unique_ptr<ui::UiTree> tree,
+                                                    const Open& open, const views::AudioSettings& audio);
   ~ProjectTab();
   ProjectTab(const ProjectTab&) = delete;
   ProjectTab& operator=(const ProjectTab&) = delete;
@@ -78,9 +89,10 @@ public:
   void connect();
   void disconnect();
   void setIndexer(library::Indexer* indexer);  // the browser's index, made from the first tab's places
+  void indexChanged();                         // it published (a parked tab looks when it is shown again)
 
   uint32_t id() const noexcept { return id_; }
-  ui::UiTree& tree() noexcept { return tree_; }
+  ui::UiTree& tree() noexcept { return *tree_; }
   views::ViewContext& context() noexcept { return *ctx_; }
   views::Shell& shell() noexcept { return *shell_; }
   ProjectLink* link() noexcept { return link_.get(); }  // null: the playback engine could not start
@@ -89,20 +101,26 @@ public:
 
   void onEvent(int32_t code);  // a (tab) code of shell_events.h but kRunOnUi
   void framePresented();       // after each frame of this tab: the next pending plugin, the autosave policy, the faces
+  // TB.5: another tab is about to be shown: drags, held keys, the transport and a recording (its take goes into this
+  // document) end.
+  void letGo();
+  // TB.5: ... the user's preferences and library stores as `other` has them now.
+  void follow(ProjectTab& other);
   // TB.4: the window shows another tab from now on / this one again (ProjectLink::park, unpark: the order around
-  // AudioOutput::swapEngine is theirs). What looks at the sound stops; the autosave goes on.
+  // AudioOutput::swapEngine is theirs). What looks at the sound stops, its plugin editors go; the autosave goes on.
   void park(std::function<void()> released);
   void unpark();
   void engineRateChanged();    // the engine was rebuilt at another rate: what plays or measures beside it follows
   // The autosave ends: `clean` (the user let it go, or nothing differs from the saved file) deletes what was written;
   // otherwise it stays for the recovery at the next start.
   void closeAutosave(bool clean);
+  bool working() const;  // TB.5: an export or a bounce runs: closing the project would cancel it
 
 private:
-  ProjectTab(const AppServices& app, uint32_t id, ui::UiTree& tree);
-  void attachLink(bool projectLoaded, double startMs);
+  ProjectTab(const AppServices& app, uint32_t id, std::unique_ptr<ui::UiTree> tree);
+  void attachLink(bool projectLoaded, bool firstTab, double startMs);
   void makeEditors();
-  void setUpLibrary();
+  void setUpLibrary(ProjectTab* like);
   void pollAutosave();
   void pumpEditors();
   void pumpPlugins();
@@ -113,7 +131,8 @@ private:
 
   const AppServices& app_;
   const uint32_t id_;
-  ui::UiTree& tree_;
+  std::unique_ptr<ui::UiTree> tree_;  // TB.5: its own, so a switch only changes which one is drawn (destroyed last)
+  ProjectTab* like_ = nullptr;        // Open::like, until connect()
   // T3.17: the transport is the playback link (the engine); the simulated one only if the link cannot start. Declared
   // before ctx_ (the context holds a reference to the port).
   std::unique_ptr<SimulatedTransport> transport_;
@@ -139,6 +158,9 @@ private:
   PluginWake pluginWake_;                // AU.2: at most one kPluginPump event queued
   bool connected_ = false;
   bool visualizerLooked_ = false;        // TB.4: its window was open when the tab was parked
+  bool parked_ = false;
+  bool indexMissed_ = false;             // TB.5: the index published while it was parked
+  uint64_t tagsSeen_ = 0;                // TB.5: the tag store's version when it was parked
 };
 
 }  // namespace pq::app

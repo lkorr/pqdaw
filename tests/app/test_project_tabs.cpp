@@ -1,0 +1,461 @@
+// TB.5: several projects open in one window — the app's own shell (ShellApp) over SDL's dummy video driver (no window on
+// the desktop, no GPU, no audio device, no MIDI, no plugin scan), its events pumped by the test, its dialogs scripted.
+// The audio side of a switch: test_engine_swap.cpp, test_project_parking.cpp, test_audio_manager.cpp "TB.5".
+
+#include <doctest/doctest.h>
+
+#include <SDL3/SDL.h>
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <optional>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "pq/app/audio_manager.h"
+#include "pq/app/user_settings.h"
+#include "pq/document/commands.h"
+#include "pq/document/edit_tracks.h"
+#include "pq/app/sim_transport.h"
+#include "pq/ui/input.h"
+#include "pq/ui/widget.h"
+#include "pq/views/browser/library.h"
+#include "pq/views/export/export_port.h"
+#include "pq/views/project_tabs.h"
+#include "pq/views/view_context.h"
+#include "shell_app.h"
+
+using namespace pq;
+using namespace pq::app;
+namespace fs = std::filesystem;
+namespace mod = pq::ui::mod;
+namespace key = pq::ui::key;
+
+namespace {
+
+std::string utf8(const fs::path& p) {
+  const std::u8string u = p.generic_u8string();
+  return std::string(reinterpret_cast<const char*>(u.data()), u.size());
+}
+
+fs::path freshDir(const char* tag) {
+  std::random_device rd;
+  fs::path d = fs::temp_directory_path() / (std::string(tag) + std::to_string(rd()));
+  fs::create_directories(d);
+  return d;
+}
+
+// Environment variables for one test, put back after it.
+struct Env {
+  std::vector<std::pair<std::string, std::optional<std::string>>> before;
+  void set(const char* name, const std::string& value) {
+    const char* was = std::getenv(name);
+    before.emplace_back(name, was != nullptr ? std::optional<std::string>(was) : std::nullopt);
+    _putenv_s(name, value.c_str());
+  }
+  ~Env() {
+    for (auto it = before.rbegin(); it != before.rend(); ++it) _putenv_s(it->first.c_str(), it->second.value_or("").c_str());
+  }
+};
+
+struct Dialogs final : views::FileDialogs {
+  std::map<std::string, views::SaveChoice> choice;  // by project name (none: Cancel)
+  std::vector<std::string> asked;                   // the projects asked about
+  std::vector<std::string> questions;               // confirm()
+  std::string openPath, alsPath, savePath;
+  bool yes = true;
+  std::function<void()> onAsk;
+  void chooseProjectToOpen(PathCallback done) override { done(openPath); }
+  void chooseProjectToSave(std::string_view, PathCallback done) override { done(savePath); }
+  void chooseAbletonSet(PathCallback done) override { done(alsPath); }
+  views::SaveChoice askSaveChanges(std::string_view name) override {
+    asked.emplace_back(name);
+    if (onAsk) onAsk();
+    const auto it = choice.find(asked.back());
+    return it != choice.end() ? it->second : views::SaveChoice::Cancel;
+  }
+  bool confirm(std::string_view q, std::string_view) override {
+    questions.emplace_back(q);
+    return yes;
+  }
+};
+
+struct App {
+  fs::path home = freshDir("pq_tb5_");
+  Env env;
+  Dialogs dialogs;
+  SDL_Window* window = nullptr;
+  ui::UiTree* shown = nullptr;  // what the window would draw
+  uint32_t themes = 0;          // applyTheme calls
+  bool quit = false;
+  std::unique_ptr<ShellApp> app;
+
+  explicit App(const std::string& project = {}) {
+    env.set("PQ_SETTINGS_DIR", utf8(home / "settings"));
+    env.set("LOCALAPPDATA", (home / "local").string());
+    env.set("PQ_USER_LIBRARY", utf8(home / "library"));
+    env.set("PQ_BUG_REPORTS_DIR", utf8(home / "reports"));
+    env.set("PQ_NO_MIDI", "1");
+    env.set("PQ_NO_AUDIO_DEVICE", "1");
+    env.set("PQ_NO_PLUGIN_SCAN", "1");
+    fs::create_directories(home / "local");
+    SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "dummy", SDL_HINT_OVERRIDE);
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_VIDEO));
+    REQUIRE(std::string(SDL_GetCurrentVideoDriver()) == "dummy");
+    window = SDL_CreateWindow("tabs", 1280, 800, SDL_WINDOW_HIDDEN);
+    REQUIRE(window != nullptr);
+    WindowHost h;
+    h.makeTree = [] {
+      auto t = std::make_unique<ui::UiTree>();
+      t->setViewport(1280, 800, ui::UiScale(1.0f));
+      return t;
+    };
+    h.showTree = [this](ui::UiTree* t) { shown = t; };
+    h.applyTheme = [this](std::string_view, const ui::ThemeParts&) { ++themes; };
+    h.dialogs = &dialogs;
+    CliOptions o;
+    o.scene = "shell";
+    o.project = project;
+    auto made = ShellApp::create(std::move(h), window, o);
+    REQUIRE_MESSAGE(made.ok(), (made.ok() ? std::string() : made.error().message));
+    app = std::move(*made);
+    pump();
+  }
+  ~App() {
+    app.reset();
+    CHECK(shown == nullptr);
+    if (window != nullptr) SDL_DestroyWindow(window);
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+    std::error_code ec;
+    fs::remove_all(home, ec);
+  }
+  // The window loop: every event to the shell (what the tree would get is dispatched by the test itself).
+  void pump() {
+    SDL_Event e;
+    do {  // (SDL ends a round of polling before what the round itself pushed)
+      while (SDL_PollEvent(&e)) {
+        const bool kept = app->handleEvent(e, false);
+        if (!kept && (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)) quit = true;
+      }
+    } while (!quit && SDL_HasEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST));
+    if (shown != nullptr) shown->update(static_cast<double>(SDL_GetTicksNS()) * 1e-9);
+  }
+  ui::KeyResult press(ui::Key k, ui::Mods m = mod::kNone) {
+    ui::KeyEvent e;
+    e.key = k;
+    e.mods = m;
+    const ui::KeyResult r = shown->dispatchKey(e);
+    pump();
+    return r;
+  }
+  bool askQuit() {
+    SDL_Delay(2);  // (a later time than the last answer's)
+    SDL_Event e{};
+    e.type = SDL_EVENT_QUIT;
+    e.common.timestamp = SDL_GetTicksNS();
+    SDL_PushEvent(&e);
+    pump();
+    return quit;
+  }
+  views::ViewContext& ctx() { return app->context(); }
+  ProjectTab& tab(size_t i) {
+    const uint32_t id = app->tabs().at(i).id;
+    const uint32_t was = app->front().id();
+    app->activate(i);
+    ProjectTab& t = app->front();
+    app->activate(app->indexOf(was));
+    REQUIRE(t.id() == id);
+    return t;
+  }
+  void change(views::ViewContext& c, int bars = 6) {
+    REQUIRE(c.store().dispatch(doc::SetLoop{{0, bars * kTicksPerWhole, true}}).ok());
+    REQUIRE(c.dirty());
+  }
+  // A project on disk, "<name>", with one track named after it.
+  std::string saved(const std::string& name) {
+    const std::string dir = utf8(home / "projects" / name);
+    SimulatedTransport t{[] { return 0.0; }};
+    views::ViewContext c(t);
+    auto e = doc::ops::createTrack(*c.doc(), c.store().ids(), doc::TrackKind::Midi, {}, name);
+    REQUIRE(e.ok());
+    REQUIRE(c.store().dispatch(e->command).ok());
+    REQUIRE(c.saveProjectAs(dir).ok());
+    return dir;
+  }
+};
+
+bool hasTrack(const views::ViewContext& c, std::string_view name) {
+  bool found = false;
+  doc::forEachTrack(*c.doc(), [&](const doc::Track& t, const doc::Track*) { found = found || t.name == name; });
+  return found;
+}
+
+}  // namespace
+
+TEST_CASE("TB.5 tabs: open, New and Import make a tab; an untouched project is replaced; a folder is open once; keys switch and close") {
+  App a;
+  const std::string one = a.saved("One"), two = a.saved("Two");
+  REQUIRE(a.app->tabCount() == 1);
+  CHECK(a.shown == &a.app->front().tree());
+  // The untouched empty project gives its place.
+  a.dialogs.openPath = one + "/project.pqd";
+  CHECK(a.press('o', mod::kCtrl) != ui::KeyResult::Unhandled);
+  REQUIRE(a.app->tabCount() == 1);
+  CHECK(a.ctx().projectName() == "One");
+  CHECK(hasTrack(a.ctx(), "One"));
+  // The next one is a tab beside it, and shown; nothing is asked about the first, changed or not.
+  a.change(a.ctx());
+  ui::UiTree* const treeOne = a.shown;
+  a.dialogs.openPath = two;
+  a.press('o', mod::kCtrl);
+  REQUIRE(a.app->tabCount() == 2);
+  CHECK(a.dialogs.asked.empty());
+  CHECK(a.ctx().projectName() == "Two");
+  CHECK(hasTrack(a.ctx(), "Two"));
+  CHECK(a.shown == &a.app->front().tree());
+  CHECK(a.shown != treeOne);
+  CHECK(std::string(SDL_GetWindowTitle(a.window)).find("Two") != std::string::npos);
+  std::vector<views::ProjectTabs::Tab> tabs = a.app->tabs();
+  CHECK(tabs[0].name == "One");
+  CHECK(tabs[0].changed);
+  CHECK_FALSE(tabs[0].shown);
+  CHECK(tabs[1].shown);
+  // Ctrl+Tab, Ctrl+Shift+Tab, round the end; the project behind keeps its document and its undo steps.
+  CHECK(a.press(key::kTab, mod::kCtrl) != ui::KeyResult::Unhandled);
+  CHECK(a.ctx().projectName() == "One");
+  CHECK(a.shown == treeOne);
+  CHECK(a.ctx().store().canUndo());
+  a.press(key::kTab, static_cast<ui::Mods>(mod::kCtrl | mod::kShift));
+  CHECK(a.ctx().projectName() == "Two");
+  CHECK_FALSE(a.ctx().store().canUndo());
+  a.press(key::kTab, mod::kCtrl);
+  CHECK(a.ctx().projectName() == "One");
+  // ... also from a text field (the browser's search).
+  a.press('f', mod::kCtrl);
+  REQUIRE(a.shown->focus() != nullptr);
+  REQUIRE(a.shown->focus()->acceptsTextInput());
+  a.press(key::kTab, mod::kCtrl);
+  CHECK(a.ctx().projectName() == "Two");
+  // One folder, one tab: opening it again (written another way) shows it; Save As into it is refused.
+  std::string again = one;
+  for (char& c : again) c = c == '/' ? '\\' : static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+  a.app->openTab(again + "\\");
+  a.pump();
+  CHECK(a.app->tabCount() == 2);
+  CHECK(a.ctx().projectName() == "One");
+  CHECK_FALSE(a.ctx().saveProjectAs(two).ok());
+  CHECK(a.ctx().status().find("another tab") != std::string::npos);
+  CHECK(a.ctx().projectDir() == one);
+  // Every open project is a place of the browser, the same list in both.
+  const auto places = a.ctx().library().places();
+  CHECK(std::count_if(places.begin(), places.end(), [](const auto& p) { return p.kind == library::PlaceKind::Project; }) == 2);
+  a.app->stepTab(1);
+  a.pump();
+  CHECK(a.ctx().library().places() == places);
+  // New: an untitled one, also from an untouched untitled one.
+  a.press('n', mod::kCtrl);
+  REQUIRE(a.app->tabCount() == 3);
+  CHECK(a.ctx().projectDir().empty());
+  a.press('n', mod::kCtrl);
+  CHECK(a.app->tabCount() == 4);
+  // What does not open leaves everything as it is, and says why.
+  a.change(a.ctx());
+  a.app->openTab(utf8(a.home / "nothing here"));
+  a.pump();
+  CHECK(a.app->tabCount() == 4);
+  CHECK(a.ctx().status().find("Could not open") != std::string::npos);
+  a.app->importTab(utf8(a.home / "nothing.als"));
+  a.pump();
+  CHECK(a.app->tabCount() == 4);
+  CHECK(a.ctx().status().find("Import Ableton Set") != std::string::npos);
+  CHECK(a.ctx().dirty());
+
+  // Closing: a changed project is asked about; Cancel keeps it; the neighbour is shown.
+  const uint32_t last = a.app->front().id();
+  a.press(key::kF1 + 3, mod::kCtrl);  // Ctrl+F4
+  CHECK(a.app->tabCount() == 4);
+  CHECK(a.dialogs.asked.size() == 1);
+  a.dialogs.choice["Untitled"] = views::SaveChoice::Discard;
+  a.press(key::kF1 + 3, mod::kCtrl);
+  CHECK(a.app->tabCount() == 3);
+  CHECK(a.app->indexOf(last) == ShellApp::kNone);
+  a.press(key::kF1 + 3, mod::kCtrl);  // (untouched: nothing asked)
+  CHECK(a.app->tabCount() == 2);
+  CHECK(a.dialogs.asked.size() == 2);
+  // A changed one behind the shown one is brought to the front for the question.
+  a.app->showTab(a.app->tabs()[1].id);
+  a.pump();
+  REQUIRE(a.ctx().projectName() == "Two");
+  a.dialogs.onAsk = [&] { CHECK(a.ctx().projectName() == "One"); };
+  a.dialogs.choice["One"] = views::SaveChoice::Save;
+  a.app->closeTab(a.app->tabs()[0].id);
+  a.pump();
+  CHECK(a.app->tabCount() == 1);
+  CHECK(a.ctx().projectName() == "Two");
+  a.dialogs.onAsk = {};
+  // The last one leaves a new untitled project; closing that does nothing.
+  a.press(key::kF1 + 3, mod::kCtrl);
+  REQUIRE(a.app->tabCount() == 1);
+  CHECK(a.ctx().projectDir().empty());
+  CHECK(a.ctx().untouched());
+  const uint32_t id = a.app->front().id();
+  a.press(key::kF1 + 3, mod::kCtrl);
+  CHECK(a.app->front().id() == id);
+  // (its save is on disk)
+  a.app->openTab(one);
+  a.pump();
+  CHECK(a.ctx().doc()->loop.end == 6 * kTicksPerWhole);
+}
+
+TEST_CASE("TB.5 tabs: quitting asks about every changed project; a Cancel at the last one has thrown nothing away") {
+  App a;
+  const std::string one = a.saved("One");
+  // Two untitled projects with a take each, and a titled one, all changed.
+  std::vector<std::string> takes;
+  auto withTake = [&](views::ViewContext& c, int bars) {
+    REQUIRE(c.projectDir().empty());
+    const fs::path dir(std::u8string(c.unsavedRecordingDir().begin(), c.unsavedRecordingDir().end()));
+    REQUIRE_FALSE(dir.empty());
+    fs::create_directories(dir);
+    std::ofstream(dir / "take.wav", std::ios::binary) << "RIFF";
+    takes.push_back(utf8(dir / "take.wav"));
+    a.change(c, bars);
+  };
+  withTake(a.ctx(), 5);
+  a.app->newTab();
+  a.pump();
+  withTake(a.ctx(), 7);
+  a.app->openTab(one);
+  a.pump();
+  a.change(a.ctx());
+  REQUIRE(a.app->tabCount() == 3);
+  REQUIRE(takes[0] != takes[1]);
+  const auto takesThere = [&] { return static_cast<int>(fs::exists(takes[0])) + static_cast<int>(fs::exists(takes[1])); };
+
+  // "Don't Save" to the first two, Cancel at the third.
+  int n = 0;
+  a.dialogs.choice["One"] = views::SaveChoice::Discard;
+  a.dialogs.choice["Untitled"] = views::SaveChoice::Discard;
+  a.dialogs.onAsk = [&] {
+    if (++n == 3) a.dialogs.choice["Untitled"] = views::SaveChoice::Cancel;
+  };
+  CHECK_FALSE(a.askQuit());
+  CHECK(a.dialogs.asked.size() == 3);
+  CHECK(a.dialogs.asked[0] == "One");  // (the one shown first)
+  CHECK(a.app->tabCount() == 3);
+  CHECK(takesThere() == 2);
+  for (size_t i = 0; i < 3; ++i) CHECK(a.tab(i).context().dirty());
+
+  // Again: all are asked again (the first answers were that quit's). "Save" to the last, through its Save As dialog,
+  // which starts the quit again: the two others are not asked a second time.
+  a.app->activate(2);
+  a.dialogs.asked.clear();
+  n = 0;
+  a.dialogs.choice["Untitled"] = views::SaveChoice::Discard;
+  a.dialogs.savePath = utf8(a.home / "projects" / "Kept");
+  a.dialogs.onAsk = [&] {
+    if (++n == 3) a.dialogs.choice["Untitled"] = views::SaveChoice::Save;
+  };
+  CHECK(a.askQuit());
+  CHECK(a.dialogs.asked == std::vector<std::string>{"One", "Untitled", "Untitled"});
+  CHECK(fs::exists(a.home / "projects" / "Kept" / "project.pqd"));
+  CHECK(takesThere() == 0);  // the discarded project's take went, the other's moved into its folder
+  CHECK(fs::exists(a.home / "projects" / "Kept" / "samples" / "recorded" / "take.wav"));
+}
+
+TEST_CASE("TB.5 tabs: what a closed project's services posted does not run; what an open one's did runs behind another tab") {
+  App a;
+  a.change(a.ctx());
+  a.app->newTab();
+  a.pump();
+  int first = 0, second = 0;
+  const auto postFirst = a.tab(0).context().uiPoster(), postSecond = a.ctx().uiPoster();
+  postFirst([&] { ++first; });
+  postSecond([&] { ++second; });
+  a.pump();
+  CHECK(first == 1);
+  CHECK(second == 1);
+  const uint32_t id = a.app->front().id();
+  postSecond([&] { ++second; });
+  a.app->closeNow(id);
+  REQUIRE(a.app->indexOf(id) == ShellApp::kNone);
+  postSecond([&] { ++second; });
+  postFirst([&] { ++first; });
+  a.pump();
+  CHECK(second == 1);
+  CHECK(first == 2);
+  // Closed the moment it was left: the audio thread may still be fading its engine out (it was freed under it once).
+  for (int i = 0; i < 12; ++i) {
+    a.app->openNow({});
+    a.app->closeNow(a.app->front().id());
+  }
+  CHECK(a.app->tabCount() == 1);
+}
+
+TEST_CASE("TB.5 tabs: preferences, tags and folders are the user's, not a project's") {
+  App a;
+  a.change(a.ctx());
+  a.app->newTab();
+  a.pump();
+  views::ViewPrefs p = a.ctx().viewPrefs();
+  const std::string theme = p.theme;
+  p.theme = theme == "night-etch" ? "cream-board" : "night-etch";
+  p.recordOffsetMs = 12.5f;
+  a.ctx().setViewPrefs(p);
+  CHECK(a.themes == 1);
+  fs::create_directories(a.home / "samples");
+  REQUIRE(a.ctx().library().addPlace(utf8(a.home / "samples")));
+  const auto folders = a.ctx().library().folders();
+  library::TagStore* const tags = &a.ctx().library().tags();
+  a.app->stepTab(1);
+  a.pump();
+  CHECK(a.ctx().viewPrefs() == p);
+  CHECK(a.themes == 1);  // (applied already)
+  CHECK(a.ctx().library().folders() == folders);
+  CHECK(&a.ctx().library().tags() == tags);
+  p.theme = theme;
+  a.ctx().setViewPrefs(p);
+  CHECK(a.themes == 2);
+  a.app->newTab();
+  a.pump();
+  CHECK(a.ctx().viewPrefs() == p);
+  a.app.reset();  // the saver writes what is left
+  CHECK(loadViewPrefs(userSettingsPath()).recordOffsetMs == 12.5f);
+  CHECK(loadViewPrefs(userSettingsPath()).theme == theme);
+  a.app = nullptr;
+}
+
+TEST_CASE("TB.5 tabs: closing or quitting cancels a running export only after a yes") {
+  App a;
+  views::ExportJob job;
+  job.snapshot = a.ctx().doc();
+  job.to = 4000 * kTicksPerWhole;  // far longer than the test runs
+  job.folder = utf8(a.home / "export");
+  job.baseName = "Long";
+  fs::create_directories(a.home / "export");
+  REQUIRE(a.ctx().exportPort()->start(job));
+  REQUIRE(a.app->front().working());
+  const uint32_t id = a.app->front().id();
+  // It goes on behind another project.
+  a.app->newTab();
+  a.pump();
+  REQUIRE(a.app->tabCount() == 2);  // (an exporting project is not an empty page to replace)
+  a.dialogs.yes = false;
+  a.app->closeNow(id);
+  CHECK(a.dialogs.questions.size() == 1);
+  REQUIRE(a.app->indexOf(id) != ShellApp::kNone);
+  CHECK(a.app->front().id() == id);  // shown for the question
+  CHECK(a.app->front().working());
+  CHECK_FALSE(a.askQuit());
+  CHECK(a.dialogs.questions.size() == 2);
+  CHECK(a.app->front().working());
+  a.dialogs.yes = true;
+  a.app->closeNow(id);
+  CHECK(a.app->indexOf(id) == ShellApp::kNone);
+  CHECK(fs::is_empty(a.home / "export"));
+}

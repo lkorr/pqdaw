@@ -1,0 +1,44 @@
+#pragma once
+
+// The window's project tabs as the views see them (TB.5; docs/plans/TB.md): several projects open at once, one shown.
+// The app implements it (ShellApp); a context without one (tests, scenes) has the one project, as before.
+//
+// Every request returns at once and is done when the event in hand is over: showing or closing a tab replaces the widget
+// tree the request came from.
+//
+// UI thread only.
+
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace pq::views {
+
+class ViewContext;
+
+class ProjectTabs {
+public:
+  struct Tab {
+    uint32_t id = 0;   // ≥ 1, never used again in this run
+    std::string name;  // the project's
+    std::string dir;   // its folder ("" untitled)
+    bool changed = false;
+    bool shown = false;
+    bool operator==(const Tab&) const = default;
+  };
+  virtual ~ProjectTabs() = default;
+  virtual std::vector<Tab> tabs() const = 0;  // in the strip's order
+  virtual size_t tabCount() const = 0;
+
+  virtual void showTab(uint32_t id) = 0;
+  virtual void stepTab(int by) = 0;         // the next (1) or the previous (−1) one, round the ends
+  virtual void closeTab(uint32_t id) = 0;   // 0: the one shown; asks about unsaved changes
+  virtual void newTab() = 0;                // an untitled project
+  virtual void openTab(std::string dirUtf8) = 0;          // a project; one that is open already is shown
+  virtual void importTab(std::string alsPathUtf8) = 0;    // an Ableton Live Set as a new project
+  // The name of the open project saved in `dirUtf8`, other than `asking`'s ("" none): two tabs never share a folder.
+  virtual std::string projectOpenIn(std::string_view dirUtf8, const ViewContext& asking) const = 0;
+};
+
+}  // namespace pq::views

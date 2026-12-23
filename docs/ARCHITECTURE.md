@@ -891,9 +891,21 @@ SPEC §15 (2026-10-21, M1 review H6): the compile unit is the track, not the pro
   project, views), the app's services around the first engine, `connect` (the two joined); at the end `disconnect` (all
   that uses the output or the index), the devices, then the tabs with their links. Whatever a tab's services post to
   the UI thread (SDL user events, timers, `postToUi` functions) carries the tab's id, and is dropped once that tab is
-  gone. There is exactly one tab until TB.5.
+  gone.
+- **Several projects open** (TB.5; `pq/views/project_tabs.h`, `ShellApp::activate` / `openNow` / `closeNow` /
+  `askAllToLeave`, tests/app/test_project_tabs.cpp): the views ask through the `ProjectTabs` port (open, new, import,
+  show, step, close); every request is posted, because what asks sits in the tree that goes away. Each tab owns its
+  UiTree; the window loop draws and feeds the shown one (`WindowHost::showTree`). `activate`: the old tab `letGo`s (drags,
+  held keys, transport, a recording's take into its document), the new one `follow`s its preferences and library stores
+  and `unpark`s, `AudioDeviceManager::retarget` (engine swap, MTS-ESP, inputs: the most any open project uses, so a switch
+  does not reopen the driver), `MidiInput::retarget`, then the old one parks. A parked tab's plugin windows are hidden
+  and its node captures pause (`EditorHost::setFront`). **A link is destroyed only after `waitSwapped()`** (`destroyTab`):
+  its worker may not have come to its own wait. Open reuses an untouched untitled tab; a folder is open once (Save As
+  into another tab's folder is refused). Quitting asks about every changed tab and throws away unsaved recordings only
+  after the last answer. The browser's places have every open project's folder, the same list in every tab, so a switch
+  re-lists nothing.
 - **Engine swap** (TB.2, docs/plans/TB.md; `AudioOutput::swapEngine` / `waitSwapped`, tests/app/test_engine_swap.cpp;
-  no caller in the app yet: project tabs, TB.5): another project's engine under the running stream, without a driver
+  caller: `AudioDeviceManager::retarget`, TB.5): another project's engine under the running stream, without a driver
   restart or a pre-roll. The control thread gives the next engine the worker pool, the stream's latencies and the wake
   hook and offers it; the audio thread ramps the output out over 5 ms, takes the engine itself at the start of its next
   callback (at once when the output is silent anyway: a pre-roll, a mute, a rate mismatch), clears the BlockAdapter's

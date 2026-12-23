@@ -1,4 +1,5 @@
 #include "pq/core/file_io.h"
+#include "pq/views/project_tabs.h"
 #include "pq/views/view_context.h"
 
 #include "pq/views/depth_arcs.h"
@@ -600,6 +601,8 @@ bool pathInside(std::string_view p, std::string_view root, bool orEqual) {
 
 }  // namespace
 
+bool sameFolder(std::string_view a, std::string_view b) { return !a.empty() && !b.empty() && pathKey(a) == pathKey(b); }
+
 void ViewContext::setUnsavedRecordings(UnsavedRecordings u) {
   unsaved_ = std::move(u);
   unsavedRecordingDir_ = projectDir_.empty() ? unsaved_.current : std::string();
@@ -886,6 +889,11 @@ Status ViewContext::saveProjectAs(std::string_view dirUtf8) {
     setStatus("Could not save " + std::string(dirUtf8) + ": that folder holds unsaved recordings and may be deleted");
     return Error{ErrorCode::InvalidArgument, "save: a project cannot be saved inside the unsaved recordings folder", {}};
   }
+  if (tabs_ != nullptr && projectDir_ != dirUtf8)  // TB.5: they would overwrite each other's file and plugin states
+    if (const std::string other = tabs_->projectOpenIn(dirUtf8, *this); !other.empty()) {
+      setStatus("Could not save " + std::string(dirUtf8) + ": " + other + " is open from that folder in another tab");
+      return Error{ErrorCode::InvalidArgument, "save: the folder's project is open in another tab", {}};
+    }
   if (projectDir_ != dirUtf8 && !projectDir_.empty()) {
     // T5.8: a project-relative sample stays where it is: saved elsewhere, the project references it by its absolute path
     // (Collect All and Save copies it into the new project).
@@ -1083,6 +1091,10 @@ void ViewContext::guardUnsaved(std::function<void()> proceed) {
 }
 
 void ViewContext::requestNew() {
+  if (tabs_ != nullptr) {  // TB.5
+    tabs_->newTab();
+    return;
+  }
   guardUnsaved([this] {
     newProject();
     fitTimeWindow();  // BR22.L: (the default zoom)
@@ -1094,16 +1106,23 @@ void ViewContext::requestOpen() {
     setStatus("Open: no file dialog available");
     return;
   }
-  guardUnsaved([this] {
+  const auto ask = [this] {
     dialogs_->chooseProjectToOpen([this](std::string picked) {
       if (picked.empty()) return;
+      if (tabs_ != nullptr) {  // TB.5
+        if (isAlsPath(picked)) tabs_->importTab(std::move(picked));
+        else tabs_->openTab(projectDirFromPickedPath(picked));
+        return;
+      }
       if (isAlsPath(picked)) {  // AL.1: a Live Set opens as a new project holding it
         if (importAbletonSetFile(picked, true)) fitTimeWindow();
         return;
       }
       if (openProject(projectDirFromPickedPath(picked)).ok()) fitTimeWindow();  // BR22.L
     });
-  });
+  };
+  if (tabs_ != nullptr) ask();
+  else guardUnsaved(ask);
 }
 
 void ViewContext::requestImportAls() {
@@ -1111,11 +1130,15 @@ void ViewContext::requestImportAls() {
     setStatus("Import Ableton Set: no file dialog available");
     return;
   }
-  guardUnsaved([this] {
+  const auto ask = [this] {
     dialogs_->chooseAbletonSet([this](std::string picked) {
-      if (!picked.empty() && importAbletonSetFile(picked, true)) fitTimeWindow();
+      if (picked.empty()) return;
+      if (tabs_ != nullptr) tabs_->importTab(std::move(picked));  // TB.5
+      else if (importAbletonSetFile(picked, true)) fitTimeWindow();
     });
-  });
+  };
+  if (tabs_ != nullptr) ask();
+  else guardUnsaved(ask);
 }
 
 bool ViewContext::importAbletonSetFile(const std::string& pathUtf8, bool asNewProject, doc::TrackId after) {
@@ -1153,20 +1176,26 @@ void ViewContext::requestSaveAs(std::function<void()> then) {
 }
 
 bool ViewContext::confirmQuit(std::function<void()> quitAfterSave) {
-  auto leave = [this] {  // T6.7b: an untitled project left behind takes its recordings with it
-    if (projectDir_.empty()) discardUnsaved(unsavedRecordingDir_, false);  // the store still holds that document
-    return true;
-  };
-  if (!dirty() || !dialogs_) return leave();
+  if (askToLeave(std::move(quitAfterSave)) == Leave::Stay) return false;
+  leave();
+  return true;
+}
+
+ViewContext::Leave ViewContext::askToLeave(std::function<void()> again) {
+  if (!dirty() || !dialogs_) return Leave::Saved;
   switch (dialogs_->askSaveChanges(projectName())) {
-    case SaveChoice::Cancel: return false;
-    case SaveChoice::Discard: return leave();
+    case SaveChoice::Cancel: return Leave::Stay;
+    case SaveChoice::Discard: return Leave::Unsaved;
     case SaveChoice::Save:
-      if (!projectDir_.empty()) return saveProject().ok();
-      requestSaveAs(std::move(quitAfterSave));
-      return false;
+      if (!projectDir_.empty()) return saveProject().ok() ? Leave::Saved : Leave::Stay;
+      requestSaveAs(std::move(again));
+      return Leave::Stay;
   }
-  return false;
+  return Leave::Stay;
+}
+
+void ViewContext::leave() {  // T6.7b: an untitled project left behind takes its recordings with it
+  if (projectDir_.empty()) discardUnsaved(unsavedRecordingDir_, false);  // the store still holds that document
 }
 
 // --- undo -----------------------------------------------------------------------------------------------
@@ -2186,6 +2215,10 @@ void ViewContext::registerGlobalActions() {
   add("file.open", [this] { requestOpen(); }, [this] { return dialogs_ != nullptr; });
   add("file.save", [this] { requestSave(); }, [this] { return dialogs_ != nullptr || !projectDir_.empty(); });
   add("file.saveAs", [this] { requestSaveAs(); }, [this] { return dialogs_ != nullptr; });
+  // TB.5: the project tabs (disabled without them: the chords fall through).
+  add("file.closeTab", [this] { tabs_->closeTab(0); }, [this] { return tabs_ != nullptr; });
+  add("file.nextTab", [this] { tabs_->stepTab(1); }, [this] { return tabs_ != nullptr && tabs_->tabCount() > 1; });
+  add("file.previousTab", [this] { tabs_->stepTab(-1); }, [this] { return tabs_ != nullptr && tabs_->tabCount() > 1; });
   add("view.toggleClipDevice", [this] { toggleClipDevice(); });
   add("view.toggleDetail", [this] { setDetailVisible(!detailVisible_); });
   add("edit.toggleDrawMode", [this] { setDrawMode(!drawMode_); });

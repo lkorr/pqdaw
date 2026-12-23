@@ -454,10 +454,10 @@ TEST_CASE("SW.U4: Tab into a panel paints the focused control's ring in accent.f
 
 // ---- Tab order ------------------------------------------------------------------------------------------------------
 
-// Ctrl+Tab from nothing focused, in the shell (the arrangement fixture; and with the project patch shown): every stop is a
+// F6 (TB.5: it was Ctrl+Tab) from nothing focused, in the shell (the arrangement fixture; and with the project patch shown): every stop is a
 // shown widget with a rect, a cycle visits each once, and the stops of one region (the control bar, the browser, the
 // track area, the detail view …) come together: Tab never leaves a region and comes back within a cycle.
-TEST_CASE("SW.U4 keyboard audit: Ctrl+Tab order in the shell is a cycle that visits each region's stops together") {
+TEST_CASE("SW.U4 keyboard audit: F6 order in the shell is a cycle that visits each region's stops together") {
   for (const bool patch : {false, true}) {
     CAPTURE(patch);
     FakeTransport port;
@@ -477,7 +477,7 @@ TEST_CASE("SW.U4 keyboard audit: Ctrl+Tab order in the shell is a cycle that vis
     d.tree().setFocus(nullptr);
     std::vector<Widget*> stops;
     for (int k = 0; k < 400; ++k) {
-      d.keyDown(key::kTab, mod::kCtrl);  // (plain Tab is the views' own: the sample picker, the node menu)
+      d.keyDown(key::kF1 + 5);  // (plain Tab is the views' own: the sample picker, the node menu)
       Widget* f = d.tree().focus();
       REQUIRE(f != nullptr);
       if (!stops.empty() && f == stops.front()) break;

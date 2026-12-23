@@ -88,6 +88,11 @@ void addStartupNote(std::string note) {
   gNotes.push_back(std::move(note));
 }
 
+void clearStartupPhases() {
+  std::lock_guard lock(gPhaseMutex);
+  gPhaseCount = 0;
+  gNotes.clear();
+}
 void markStartupPhase(const char* name) noexcept { markStartupPhaseAt(name, msSinceProcessCreation()); }
 
 void markStartupPhaseAt(const char* name, double ms) noexcept {

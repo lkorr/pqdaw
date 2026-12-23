@@ -217,6 +217,7 @@ std::vector<MenuItem> MenuBar::items(int32_t i) const {
       v.push_back(act("New Set", "file.new"));
       v.push_back(act("Open Set\xE2\x80\xA6", "file.open"));
       v.push_back(act("Import Ableton Set\xE2\x80\xA6", "file.importAls"));  // AL.1
+      if (ctx_.projectTabs() != nullptr) v.push_back(act("Close Tab", "file.closeTab"));  // TB.5
       v.push_back(MenuItem::sep());
       v.push_back(act("Save Set", "file.save"));
       v.push_back(act("Save Set As\xE2\x80\xA6", "file.saveAs"));

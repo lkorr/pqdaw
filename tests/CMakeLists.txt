@@ -108,6 +108,7 @@ pq_add_test(pq_tests_app
     app/test_cli.cpp
     app/test_play.cpp
     app/test_shell_app.cpp
+    app/test_project_tabs.cpp  # TB.5: several projects in one window (ShellApp on the dummy video driver): open, switch, close, quit
     app/test_startup.cpp
     app/test_patch_preview.cpp
     app/test_probe_preview.cpp  # T4.5: probes and cost meters through the editor and the preview
@@ -119,9 +120,10 @@ pq_add_test(pq_tests_app
     app/test_meter_ballistics.cpp  # OP.2: peak fall / hold / clip by time (the same at 30 and 60 Hz polls); readoutHz in the settings file
     app/test_plugin_editors.cpp  # VP.6: node editors (capture → texture at 3 zooms, input, popups, size, lifetime) and Window mode
     app/test_plugin_browser_app.cpp  # VP.7: browser Plugins → real instances, the + picker driving the plugin, presets with state, a real scan in Preferences
-  DEPS pq_app pq_ui opengl32)  # (VP.6c: a GL window of the test's own)
+  DEPS pq_app pq_ui SDL3::SDL3-static opengl32)  # (VP.6c: a GL window of the test's own; TB.5: SDL events)
 # VP.6: the test plugins (tests/plugins/test_plugins) for test_plugin_editors.cpp.
 add_dependencies(pq_tests_app pq_test_plugins pq_plugin_scan_child)
+target_include_directories(pq_tests_app PRIVATE ${CMAKE_SOURCE_DIR}/src/app/src)  # TB.5: shell_app.h
 target_compile_definitions(pq_tests_app PRIVATE PQ_TEST_PLUGINS_DIR=pq_build_test_plugins_dir
                            PQ_PLUGIN_SCAN_EXE=pq_build_plugin_scan_exe)
 
