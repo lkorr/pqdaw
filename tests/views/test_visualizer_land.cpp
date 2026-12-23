@@ -1693,9 +1693,16 @@ void takeAway(const TakenAway& c) {
 }  // namespace
 
 TEST_CASE("visualizer marks: an EQ of the master or a group is taken away over bars that were never played") {
-  for (int k = 0; k < 32; ++k) {
+  for (int k = 0; k < 16; ++k) {
     CAPTURE(k);
-    takeAway({(k & 1) != 0, (k & 2) != 0, (k & 4) != 0, (k & 8) != 0, (k & 16) != 0});
+    takeAway({(k & 1) != 0, (k & 2) != 0, false, (k & 4) != 0, (k & 8) != 0});
+  }
+}
+
+TEST_CASE("visualizer marks: … and in 3D" * doctest::test_suite("slow")) {  // (0.6 s each)
+  for (int k = 0; k < 16; ++k) {
+    CAPTURE(k);
+    takeAway({(k & 1) != 0, (k & 2) != 0, true, (k & 4) != 0, (k & 8) != 0});
   }
 }
 
