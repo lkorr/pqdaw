@@ -128,6 +128,15 @@ SourceKernel::SourceKernel(double sampleRate) : sampleRate_(sampleRate > 0.0 ? s
 
 SourceKernel::~SourceKernel() = default;
 
+SourceSpectra& SpectraQueue::push() {
+  if (count_ == ring_.size()) {
+    std::rotate(ring_.begin(), ring_.begin() + static_cast<ptrdiff_t>(first_), ring_.end());
+    first_ = 0;
+    ring_.push_back(std::make_unique<SourceSpectra>());
+  }
+  return *ring_[(first_ + count_++) % ring_.size()];
+}
+
 void SourceKernel::buildChain(Chain& c, uint32_t n, double rate, float hzLo, float hzHi) {
   c.fft = std::make_unique<ComplexFft>(n);
   const double binHz = rate / n;
@@ -186,6 +195,11 @@ void SourceKernel::fir(const float* z, const float* taps, uint32_t n, float* out
 }
 
 void SourceKernel::run(Chain& c, const float* z, const float* weight, float* open, int64_t at) noexcept {
+  transform(c, z);
+  place(c, weight, open, at);
+}
+
+void SourceKernel::transform(Chain& c, const float* z) noexcept {
   c.fft->forward(z, spec_.data());
   // Z = L + iR: P[k] = Z[k] and Q[k] = conj Z[−k] are the spectra of L + iR and L − iR. Bin k is stored at k + kPad − 1;
   // kTimeTerms + 1 bins either side of [k0, k1) are needed (k0 ≥ 1: they start at −kTimeTerms).
@@ -194,28 +208,49 @@ void SourceKernel::run(Chain& c, const float* z, const float* weight, float* ope
   float *pr = pr_.data() + kAt, *pi = pi_.data() + kAt, *qr = qr_.data() + kAt, *qi = qi_.data() + kAt;
   const __m256 sign = _mm256_set1_ps(-0.0f);
   int32_t k = k0 - T - 1;
-  {
-    const float* s = spec_.data();
-    const auto N = static_cast<int32_t>(c.fft->size());
-    for (; k < 1; ++k) {
-      const int32_t a = (k + N) % N, b = (N - k) % N;
-      pr[k] = s[2 * a];
-      pi[k] = s[2 * a + 1];
-      qr[k] = s[2 * b];
-      qi[k] = -s[2 * b + 1];
-    }
-    const __m256i order = _mm256_setr_epi32(0, 1, 4, 5, 2, 3, 6, 7), back = _mm256_setr_epi32(7, 6, 3, 2, 5, 4, 1, 0);
-    for (; k < k1 + T + 1; k += 8) {
-      const __m256 a = _mm256_loadu_ps(s + 2 * k), b = _mm256_loadu_ps(s + 2 * k + 8);
-      _mm256_storeu_ps(pr + k, _mm256_permutevar8x32_ps(_mm256_shuffle_ps(a, b, 0x88), order));
-      _mm256_storeu_ps(pi + k, _mm256_permutevar8x32_ps(_mm256_shuffle_ps(a, b, 0xDD), order));
-      // Z[N − k − 7 … N − k], turned round.
-      const __m256 e = _mm256_loadu_ps(s + 2 * (N - k - 7)), f = _mm256_loadu_ps(s + 2 * (N - k - 3));
-      const __m256 re = _mm256_shuffle_ps(e, f, 0x88), im = _mm256_shuffle_ps(e, f, 0xDD);  // e0 e1 f0 f1 | e2 e3 f2 f3
-      _mm256_storeu_ps(qr + k, _mm256_permutevar8x32_ps(re, back));
-      _mm256_storeu_ps(qi + k, _mm256_xor_ps(_mm256_permutevar8x32_ps(im, back), sign));
-    }
+  const float* s = spec_.data();
+  const auto N = static_cast<int32_t>(c.fft->size());
+  for (; k < 1; ++k) {
+    const int32_t a = (k + N) % N, b = (N - k) % N;
+    pr[k] = s[2 * a];
+    pi[k] = s[2 * a + 1];
+    qr[k] = s[2 * b];
+    qi[k] = -s[2 * b + 1];
   }
+  const __m256i order = _mm256_setr_epi32(0, 1, 4, 5, 2, 3, 6, 7), back = _mm256_setr_epi32(7, 6, 3, 2, 5, 4, 1, 0);
+  for (; k < k1 + T + 1; k += 8) {
+    const __m256 a = _mm256_loadu_ps(s + 2 * k), b = _mm256_loadu_ps(s + 2 * k + 8);
+    _mm256_storeu_ps(pr + k, _mm256_permutevar8x32_ps(_mm256_shuffle_ps(a, b, 0x88), order));
+    _mm256_storeu_ps(pi + k, _mm256_permutevar8x32_ps(_mm256_shuffle_ps(a, b, 0xDD), order));
+    // Z[N − k − 7 … N − k], turned round.
+    const __m256 e = _mm256_loadu_ps(s + 2 * (N - k - 7)), f = _mm256_loadu_ps(s + 2 * (N - k - 3));
+    const __m256 re = _mm256_shuffle_ps(e, f, 0x88), im = _mm256_shuffle_ps(e, f, 0xDD);  // e0 e1 f0 f1 | e2 e3 f2 f3
+    _mm256_storeu_ps(qr + k, _mm256_permutevar8x32_ps(re, back));
+    _mm256_storeu_ps(qi + k, _mm256_xor_ps(_mm256_permutevar8x32_ps(im, back), sign));
+  }
+}
+
+void SourceKernel::saveLanes(const Chain& c, AlignedBuffer<float>& out) const {
+  const uint32_t n = laneFloats(c);
+  if (out.size() != size_t{4} * n) out = AlignedBuffer<float>(size_t{4} * n);
+  const ptrdiff_t from = static_cast<ptrdiff_t>(kPad) - 1 + firstBin(c);
+  uint32_t lane = 0;
+  for (const AlignedBuffer<float>* v : {&pr_, &pi_, &qr_, &qi_}) std::memcpy(out.data() + size_t{n} * lane++, v->data() + from, sizeof(float) * n);
+}
+
+void SourceKernel::loadLanes(const Chain& c, const AlignedBuffer<float>& in) noexcept {
+  const uint32_t n = laneFloats(c);
+  const ptrdiff_t from = static_cast<ptrdiff_t>(kPad) - 1 + firstBin(c);
+  uint32_t lane = 0;
+  for (AlignedBuffer<float>* v : {&pr_, &pi_, &qr_, &qi_}) std::memcpy(v->data() + from, in.data() + size_t{n} * lane++, sizeof(float) * n);
+}
+
+void SourceKernel::place(Chain& c, const float* weight, float* open, int64_t at) noexcept {
+  constexpr int32_t kAt = static_cast<int32_t>(kPad) - 1;
+  const auto k0 = static_cast<int32_t>(c.k0), k1 = static_cast<int32_t>(c.k1), T = static_cast<int32_t>(kTimeTerms);
+  const float *pr = pr_.data() + kAt, *pi = pi_.data() + kAt, *qr = qr_.data() + kAt, *qi = qi_.data() + kAt;
+  const __m256 sign = _mm256_set1_ps(-0.0f);
+  int32_t k = 0;
 
   // The Hann window as a sum over neighbours (× 4), its derivative as their difference: per bin the power of both
   // channels, R − L, the real cross term, the frequency its phase advances at (in bins) and the time its power lies at
@@ -501,24 +536,64 @@ void SourceAnalyzer::analyse() noexcept {
   const bool lowLoud = !idle_ && loud_ > c - static_cast<int64_t>(K.reach_);
   before_ = heard_;
   heard_.fill(0.0f);
+  SourceSpectra* const kept = queue_ != nullptr ? &queue_->push() : nullptr;
+  if (kept != nullptr) kept->centre = origin_ + static_cast<double>(c) * K.factor_, kept->main = mainLoud && lowLoud, kept->low = lowLoud;
   if (lowLoud) {
-    // The columns these windows may reach for the first time (one more: the share of the column after the last).
-    for (int64_t j = std::max(opened_ + 1, frame_ - kReach); j <= frame_ + kReach + 1; ++j) {
-      const auto slot = static_cast<size_t>(j & (SourceKernel::kOpen - 1));
-      std::memset(cells_.data() + slot * SourceKernel::kStride, 0, sizeof(float) * SourceKernel::kStride);
-      width_[slot].fill(0.0f);
-      at_[slot] = j;
-      opened_ = j;
-    }
+    openColumns();
     if (mainLoud) {
       K.run(K.main_, base_.data() + 2 * (c - SourceKernel::kFft / 2 - baseAt_), K.weightMain_.data(), cells_.data(), frame_);
       K.around(heard_.data());
+      if (kept != nullptr) K.saveLanes(K.main_, kept->mainLanes);
       ++ffts_;
     }
     K.run(K.low_, low_.data() + 2 * (c / SourceKernel::kLowFactor - SourceKernel::kLowFft / 2 - lowAt_), K.weightLow_.data(),
           cells_.data(), frame_);
+    if (kept != nullptr) K.saveLanes(K.low_, kept->lowLanes);
     ++ffts_;
   }
+  widths(mainLoud);
+}
+
+void SourceAnalyzer::given(const SourceSpectra& s) noexcept {
+  SourceKernel& K = *k_;
+  if (frame_ == 0) origin_ = s.centre;
+  before_ = heard_;
+  heard_.fill(0.0f);
+  if (s.main || s.low) {
+    idle_ = false;
+    openColumns();
+    if (s.main) {
+      K.loadLanes(K.main_, s.mainLanes);
+      K.place(K.main_, K.weightMain_.data(), cells_.data(), frame_);
+      // (Under the seam the short window's bins are only in the transform: what the cells hold has to do, there.)
+    }
+    if (s.low) {
+      K.loadLanes(K.low_, s.lowLanes);
+      K.place(K.low_, K.weightLow_.data(), cells_.data(), frame_);
+    }
+  } else {
+    if (opened_ < frame_ - kReach) idle_ = true;
+  }
+  if (s.main && open(frame_)) {
+    const float* a = cells_.data() + static_cast<size_t>(frame_ & (SourceKernel::kOpen - 1)) * SourceKernel::kStride;
+    for (uint32_t r = 0; r < SourceKernel::kAroundCells * SourceColumn::kWidthRows; ++r) heard_[r / SourceColumn::kWidthRows] += a[4 * r];
+  }
+  widths(s.main);
+}
+
+void SourceAnalyzer::openColumns() noexcept {
+  // (One more than they reach: the share of the column after the last.)
+  for (int64_t j = std::max(opened_ + 1, frame_ - kReach); j <= frame_ + kReach + 1; ++j) {
+    const auto slot = static_cast<size_t>(j & (SourceKernel::kOpen - 1));
+    std::memset(cells_.data() + slot * SourceKernel::kStride, 0, sizeof(float) * SourceKernel::kStride);
+    width_[slot].fill(0.0f);
+    at_[slot] = j;
+    opened_ = j;
+  }
+}
+
+void SourceAnalyzer::widths(bool mainLoud) noexcept {
+  SourceKernel& K = *k_;
   if (!open(frame_)) return;
   // The width: averages over 4 rows and time, taken while the column is the newest (what is still to come changes its
   // power, not how alike its channels are).

@@ -144,6 +144,11 @@ public:
   std::function<void(bool on)> onToggle;  // user changes only
   bool on() const noexcept { return on_; }
   void setOn(bool on);  // programmatic: no callback
+  void setText(std::string text) {
+    if (text == text_) return;
+    text_ = std::move(text);
+    markDirty();
+  }
 
   void paint(PaintContext& ctx) override;
   bool onPointer(const PointerEvent& e) override;

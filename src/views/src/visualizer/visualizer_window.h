@@ -5,7 +5,8 @@
 //   ┌ Visualizer ───────────────────────────────────────── × ┐
 //   │ ◂ Drums   ■ Kick  ■ Snare  ■ Hats ▸  …                 │   Legend: every shown source by name and colour
 //   │ [Find] [EQ Line] [EQ · Drums ▾] …     [Flat][3D][Front] │   ToolStrip: what the pointer does in the spectrogram, to which EQ;
-//   │                                                         │   from where it is seen (turn_view.h, VS.10)
+//   │                                                         │   from where it is seen (turn_view.h, VS.10); left of those
+//   │                                                         │   [Ø] [Summed] [After]: which sound it is (VS.12)
 //   │ ┌ StereoPane: every source between left and right ────┐ │
 //   │ ├ splitter ───────────────────────────────────────────┤ │
 //   │ │ PrintPane: the spectrogram on the song's time       │ │   either view can be hidden, not both
@@ -14,6 +15,10 @@
 // The big window of the ordinary EQ (VS.4b): the EQ tools draw on the chain of what is shown, a track's, a group's or the
 // master's (paintedOn), on the EQ the window was opened from or that was picked in the strip, else on the one at that chain's
 // end (pq/document/paint_eq.h). Both pictures' sources, and the highlight's numbers, go through the EQs as they are now.
+// Which sound (VS.12): each source's own, or their sum in a blend of their colours; before the chain of the group they are in (the
+// master's at the top level), or after it, where one more name is in the list, what the chain adds. Both switches are for all three
+// ways to see the spectrogram; the stereo image always shows each source by itself, before the chain. What is not there now (the sum
+// of a few soloed tracks, which nobody hears) switches the button off and says why; the switch itself stays as the user left it.
 // Which sources: source_set.h; their colours: source_colours.h. It looks at the sources (VisualizerPort::look) while one
 // of its views has its place in it, also while the application is minimised (on_screen.h).
 // UI thread.
@@ -79,6 +84,7 @@ public:
   bool onPointer(const ui::PointerEvent& e) override;
   void onHoverChanged(bool hovered) override;
   ui::Cursor cursorAt(ui::Vec2 p) const override;
+  ui::InfoText info() const override;
 
 private:
   struct Place {
@@ -96,9 +102,14 @@ private:
   mutable int32_t placedW_ = -1;
 };
 
+// What a chain adds, as one more track in the lists.
+inline constexpr doc::TrackId kAddedTrack{UINT32_MAX};
+inline constexpr Oklch kAddedColour{0.70f, 0.0f, 0.0f};
+
 class VisualizerWindow final : public ui::FloatingWindow, private ui::TreeObserver {
 public:
-  static constexpr float kMinW = 380.0f, kMinH = 230.0f;
+  static constexpr float kMinW = 380.0f, kMinH = 252.0f;
+  static constexpr float kSoundsBeside = 600.0f;  // VS.12: from this width on [Ø] [Summed] [After] are in the top row
   enum class View : uint8_t { Stereo, Spectrogram };
 
   VisualizerWindow(ViewContext& ctx, VisualizerPort& port);
@@ -124,6 +135,10 @@ public:
   EqBrushTool& brush() const noexcept { return *brush_; }
   const BandHistory& bands() const noexcept { return bands_; }
   TurnView& turn() const noexcept { return print_->turn(); }
+  // VS.12: what the user wants, and whether that is what is there (else why()).
+  enum class Sound : uint8_t { Summed, After, Marks };
+  void setSound(Sound s, bool on);
+  ui::Toggle& soundToggle(Sound s) const noexcept { return *sounds_[static_cast<size_t>(s)]; }
   // Shows `track` alone, or everything when it is the master's, with the EQ Line tool in hand and `eq` as the one it draws on
   // (invalid: the track's own choice). A highlight stays. A track that is not in the list yet: as soon as it is.
   void drawOn(doc::TrackId track, doc::DeviceId eq);
@@ -141,10 +156,16 @@ protected:
 private:
   std::vector<doc::TrackId> soloed() const;
   void applySources();
+  LaneTime timeOf(doc::TrackId track) const;  // VS.15: in its own print, and of a group behind its fader; the master's: as it is
+  LaneTime drawnTime() const;                 // … of the EQ that is painted on, in what is drawn
   void applyViews();
   void addTools();
   void applyTool();  // VS.4: what the strip says, and the document, into the pane's hand
   void applyTurn();  // VS.10: the buttons and the tools, as the picture is seen
+  void addSounds();
+  void readChain();  // VS.12: summing_, after_ and chain_ for what is shown
+  // Whether source `i` of the port is in the sound that is shown: all are, but in a sum and after a chain those that do not go into it.
+  bool goesIn(const VisualizerSource& s) const noexcept;
   void takeLine();   // the EQ Line tool in hand, or once the picture is flat again
   void onPointerDown(ui::Vec2 at) override;  // TreeObserver, from the first stroke that waited on
   void choose(const doc::PaintTarget& t);
@@ -194,6 +215,11 @@ private:
   std::vector<doc::PaintTarget> chosen_;   // the EQ that was picked, one a track
   doc::TrackId wanted_;                    // drawOn's, while the port does not list it
   std::vector<doc::TrackId> shownTracks_;  // of shown_
+  ui::Toggle* sounds_[3] = {};
+  VisualizerChain chain_;                  // of what is shown, while the sum or what is after it is wanted
+  doc::TrackId container_;                 // whose that is; invalid: none
+  bool summing_ = false, after_ = false;   // what is drawn
+  bool addedOnly_ = false;                 // its name was clicked
   ViewContext::Subscription eqSub_, handSub_;
 };
 

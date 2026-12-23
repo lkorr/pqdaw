@@ -8,6 +8,7 @@
 #include <functional>
 #include <memory>
 
+#include "lane_time.h"
 #include "pq/dsp/source_analyzer.h"
 #include "pq/ui/input.h"
 #include "pq/ui/widget.h"
@@ -23,9 +24,10 @@ struct PlotMap {
   double ticksPerPx = 1.0;
   double row0 = 0.0, row1 = 1.0;  // at its lower and its upper edge
   float scale = 1.0f;         // device px per logical px
+  LaneTime time;              // VS.15: a tool that works on lanes: its ticks are theirs
 
-  double tickAt(float x) const noexcept { return tick0 + (static_cast<double>(x) - rect.x) * ticksPerPx; }
-  float xOf(double tick) const noexcept { return static_cast<float>(rect.x + (tick - tick0) / ticksPerPx); }
+  double tickAt(float x) const noexcept { return time.lane(tick0 + (static_cast<double>(x) - rect.x) * ticksPerPx); }
+  float xOf(double tick) const noexcept { return static_cast<float>(rect.x + (time.heard(tick) - tick0) / ticksPerPx); }
   double rowAt(float y) const noexcept {
     return row0 + (static_cast<double>(rect.y + rect.h) - static_cast<double>(y)) / std::max(1, rect.h) * (row1 - row0);
   }

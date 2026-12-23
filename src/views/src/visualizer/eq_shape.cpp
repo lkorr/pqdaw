@@ -233,16 +233,19 @@ TickSpan EqShape::differs(const RowGain& other) const noexcept {
   if (o == nullptr) return RowGain::differs(other);
   if (o == this) return {};
   if (rate_ != o->rate_ || eq_.active != o->eq_.active || outputOf(eq_) != outputOf(o->eq_) || mix_ != o->mix_) return acts() | o->acts();
-  if (!eq_.active) return {};
-  // Band by band: the same one in both (its group), else where it does anything.
+  return eq_.active ? bandsDiffer(eq_, o->eq_) : TickSpan{};
+}
+
+// Band by band: the same one in both (its group), else where it does anything.
+TickSpan bandsDiffer(const doc::PaintEq& a, const doc::PaintEq& o) noexcept {
   TickSpan out;
   const auto findBand = [](const doc::PaintEq& e, doc::DeviceId id) -> const doc::PaintBand* {
     for (const doc::PaintBand& b : e.bands)
       if (b.id == id) return &b;
     return nullptr;
   };
-  for (const doc::PaintBand& b : eq_.bands) {
-    const doc::PaintBand* c = findBand(o->eq_, b.id);
+  for (const doc::PaintBand& b : a.bands) {
+    const doc::PaintBand* c = findBand(o, b.id);
     if (c == nullptr) {
       out = out | actsOf(b);
       continue;
@@ -253,8 +256,8 @@ TickSpan EqShape::differs(const RowGain& other) const noexcept {
                       b.q.curve == c->q.curve && b.gain.curve == c->gain.curve;
     out = out | (same ? (laneDiffers(b.frequency, c->frequency) | laneDiffers(b.q, c->q) | laneDiffers(b.gain, c->gain)) & on : on);
   }
-  for (const doc::PaintBand& c : o->eq_.bands)
-    if (findBand(eq_, c.id) == nullptr) out = out | actsOf(c);
+  for (const doc::PaintBand& c : o.bands)
+    if (findBand(a, c.id) == nullptr) out = out | actsOf(c);
   return out;
 }
 
@@ -320,3 +323,22 @@ uint32_t EqShape::over(double tick0, double tick1, float* out) const noexcept {
 }
 
 }  // namespace pq::views::visualizer
+
+namespace pq::views {
+
+std::pair<double, double> paintDiffers(const doc::PaintEq& a, const doc::PaintEq& b) noexcept {
+  using namespace visualizer;
+  const auto acts = [](const doc::PaintEq& e) {
+    TickSpan out;
+    if (!e.active) return out;
+    if (outputOf(e) != 0.0) return TickSpan::all();
+    for (const doc::PaintBand& x : e.bands) out = out | actsOf(x);
+    return out;
+  };
+  TickSpan out;
+  if (a.active != b.active || outputOf(a) != outputOf(b) || mixOf(a) != mixOf(b)) out = acts(a) | acts(b);
+  else if (a.active) out = bandsDiffer(a, b);
+  return {out.from, out.to};
+}
+
+}  // namespace pq::views

@@ -216,6 +216,8 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_visualizer_paint.cpp  # VS.4: the paint EQ through the link (an edit of it outdates nothing, every printed column against the EQ its revision names)
     app/test_recording_link.cpp  # T6.7: recording through the link (audio bit-exact + latency placement, loop takes, punch, Keys / Hz notes, overdub)
     ui/thread_cpu.cpp  # (VS.1 perf: the worker's own CPU time)
+    app/test_visualizer_sums.cpp  # VS.12: the sums of the Visualizer (antiphase, beats, the group and the master before and after their chain, latency, solo, edits)
+    app/test_visualizer_late.cpp  # VS.15: painted over what a Track Delay (and latency) moves, with the real window: that hit gets quieter
     app/test_visualizer_service.cpp  # VS.1: the Visualizer's prints of the playing project (tones per track, latency, loop, jump, tempo, stop, edits, solo, the worker's sleep)
     app/test_audio_in_link.cpp  # RT.2: recording from a track (a device, a mixer out, a source, a rack chain, Resampling; monitor; merged Ext. Ins)
     app/test_capture_link.cpp  # T6.9: Capture MIDI through the link (playing ±1 ms, stopped 97 BPM loop, Keys / Hz identities, Ctrl+Shift+C by key dispatch)
@@ -305,6 +307,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_visualizer.cpp  # VS.2: the Visualizer window (source rule, colours, composing, the picture's upkeep; real dispatch: legend, zoom, scroll, follow, splitter; nothing while closed or still), goldens, pictures, costs
     views/test_visualizer_highlight.cpp  # VS.3: the Visualizer's highlight (shape, shares by known power, both gestures by real dispatch, the card), what the pointer is on, the line over outdated parts; goldens, costs
     views/test_visualizer_response.cpp  # VS.3: how the Visualizer's stereo image follows the sound: the card by real dispatch, rise and fall timed, range, hold, remembered
+    views/test_visualizer_sum.cpp  # VS.12: Summed | After: the blend of the colours by known shares, antiphase, beats, what a chain adds, EQ edits, solo, the switches by real dispatch; pictures, costs
     views/test_visualizer_turn.cpp  # VS.10: the spectrogram that turns: from above the same picture pixel by pixel, never mirrored on the way, slices keep peaks, the EQ in the front edge, dynamic bands, real dispatch, nothing rendered flat or at rest; pictures, costs
     views/test_waterfall_gpu.cpp  # VS.0: the Waterfall's terrain on the GPU (goldens, idle, two instances), the scrolling faces' motion, 1 / 4 playing (perf)
     views/test_stereo_display.cpp  # VZ.5: the feed's cross-spectrum stage, the Stereo Field / Stereo Image / Phase Scope faces, the scene
@@ -712,6 +715,7 @@ pq_add_test(pq_tests_dsp SLOW_SHARDS 10  # TMM.8: the live path's slow alias pro
     dsp/test_transfer.cpp  # TX.spectrum: the transfer-function estimate
     dsp/test_scope.cpp  # TX.scope: the oscilloscope's trigger, pitch lock and beat slots
     dsp/test_spectrogram.cpp  # TX.spectrogram: the reassigned spectrogram's columns (sine, sweep, chord, sub, impulse, sequence)
+    dsp/test_chain_fit.cpp  # VS.12: what a chain of effects did to a sound: a gain (volume, EQ, compressor) and what it added (reverb, echo)
     dsp/test_source_analyzer.cpp  # VS.1: a source of the Visualizer: true power, pan, width per cell, silence for nothing, RtScope
     dsp/test_print_store.cpp  # VS.1: the print: energy at any tempo, loops, revisions, coarse levels, the memory limit, a reader beside the writer; writes print_picture.png
     dsp/test_scroll_servo.cpp  # VS.0: the scrolling displays' motion (even speed for lumpy audio, stops, seeks, resumes)
