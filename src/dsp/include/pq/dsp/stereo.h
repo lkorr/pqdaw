@@ -26,7 +26,9 @@
 // `corrWindowMs`, the decaying trace radius for auto gain, and in band mode three Linkwitz-Riley (LR4) bands with their
 // own correlation, radius and sample rings. The Stereo Field face runs it over the new frames of its feed's raw history.
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -59,6 +61,28 @@ struct CrossSpectrumConfig {
   bool operator==(const CrossSpectrumConfig&) const = default;
 };
 
+// The ballistics of a point: how its level, position and width follow what is analysed, `seconds` on from the last time.
+// The Visualizer's stereo pane (VS.2) moves its sources by the same rule.
+struct StereoEase {
+  float attack = 1.0f, release = 1.0f, coherence = 1.0f, moving = 0.0f;
+  bool hold = true;
+  float floorDb = -72.0f;
+  StereoEase() = default;
+  StereoEase(const CrossSpectrumConfig& c, float seconds) noexcept : hold(c.holdPos), floorDb(c.floorDb) {
+    auto coef = [&](float ms) { return 1.0f - std::exp(-seconds / std::max(1e-4f, ms * 0.001f)); };
+    attack = coef(c.attackMs), release = coef(c.releaseMs), coherence = coef(c.coherenceMs);
+    moving = 0.32f / seconds;  // (60 at 256 samples of 48 kHz: the same speed damps alike at any hop)
+  }
+  void step(float& db, float& pos, float& width, float dbNow, float posNow, float widthNow) const noexcept {
+    db += (dbNow - db) * (dbNow > db ? attack : release);
+    if (!hold || dbNow > floorDb) {
+      const float prev = pos;
+      pos += (posNow - pos) * release;
+      const float damp = 1.0f / (1.0f + std::fabs(pos - prev) * moving);  // moving content keeps its shape
+      width += (widthNow - width) * coherence * damp;
+    }
+  }
+};
 struct StereoPoint {
   float hz = 0.0f, db = -140.0f, pos = 0.0f, width = 0.0f, coherence = 0.0f;
   float monoDb = 0.0f;                                       // kStereoMono

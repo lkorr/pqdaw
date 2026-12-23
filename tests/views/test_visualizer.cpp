@@ -1,13 +1,15 @@
 // VS.2: the Visualizer window (src/views/src/visualizer): which sources it shows and in which colours (pure functions), the
 // composing of a column, the picture's upkeep (only what changed), the window through the real pointer and key dispatch
 // (legend: hover, click, double-click, Esc; time and frequency zoom and scroll; a click places the start marker and never
-// plays; follow; splitter and views), nothing done while it is closed and no frame while it is still; goldens. The case
-// "visualizer pictures" leaves visualizer_*.png in the test's working directory for a person to look at; "visualizer
-// costs" (perf) prints what a frame costs.
+// plays; follow; splitter and views), nothing done while it is closed and no frame while it is still; the stereo image
+// (the newest columns while playing, the print at the start marker while not, the order of ribbons over each other);
+// goldens. The cases "visualizer pictures" and "visualizer stereo pictures" leave visualizer_*.png in the test's working
+// directory for a person to look at; "visualizer costs" and "visualizer stereo costs" (perf) print what a frame costs.
 
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <chrono>
 #include <cmath>
@@ -22,6 +24,7 @@
 #include "../../src/views/src/visualizer/print_pane.h"
 #include "../../src/views/src/visualizer/source_colours.h"
 #include "../../src/views/src/visualizer/source_set.h"
+#include "../../src/views/src/visualizer/stereo_pane.h"
 #include "../../src/views/src/visualizer/visualizer_window.h"
 #include "../ui/golden_check.h"
 #include "../ui/thread_cpu.h"
@@ -55,6 +58,7 @@ struct Stage {
   TestDriver d;
   Widget* from = nullptr;
   OverlayLayer* layer = nullptr;
+  bool stereo = false;  // the window opens with the stereo image; else with the spectrogram alone, as its own tests want it
 
   explicit Stage(uint32_t w = 1280, uint32_t h = 640, float scale = 1.0f) : d(w, h, scale) {
     ctx.newProject();
@@ -139,6 +143,7 @@ struct Stage {
     if (g.w > 0.0f) {
       ViewPrefs p = ctx.viewPrefs();
       p.visualizerX = g.x, p.visualizerY = g.y, p.visualizerW = g.w, p.visualizerH = g.h;
+      p.visualizerStereo = stereo;
       ctx.setViewPrefs(p);
     }
     toggleVisualizer(*from, ctx);
@@ -499,9 +504,9 @@ TEST_CASE("visualizer window: nothing is done while it is closed, no frame is dr
 
 TEST_CASE("visualizer window: it looks while a view is on the screen, moving or not; hidden it follows nothing") {
   Stage s;
+  s.stereo = true;
   s.song();
   VisualizerWindow& w = s.open({0, 0, 1280, 640});
-  w.setStereoPane(std::make_unique<Widget>("image"));
   s.bars(w, 0, 24);
   s.d.setFrameRate(60.0);
   s.d.advance(0.1);
@@ -850,6 +855,7 @@ TEST_CASE("visualizer window: what is printed while it plays appears, only its c
 
 TEST_CASE("visualizer window: two views share it by a splitter, one of them can be hidden") {
   Stage s;
+  s.stereo = true;
   s.song();
   VisualizerWindow& w = s.open({0, 0, 1280, 640});
   using View = VisualizerWindow::View;
@@ -857,14 +863,12 @@ TEST_CASE("visualizer window: two views share it by a splitter, one of them can 
   auto* printToggle = dynamic_cast<Toggle*>(s.d.find("overlay/visualizer/show-spectrogram"));
   REQUIRE(stereoToggle != nullptr);
   REQUIRE(printToggle != nullptr);
-  // Without a stereo image: the spectrogram alone, no switches.
-  CHECK_FALSE(w.shown(View::Stereo));
-  CHECK_FALSE(stereoToggle->visible());
-  const int32_t whole = w.print().rect().h;
-  auto pane = std::make_unique<Widget>("image");
-  Widget* image = pane.get();
-  w.setStereoPane(std::move(pane));
+  w.setShown(View::Stereo, false);
   s.d.tree().layoutNow();
+  const int32_t whole = w.print().rect().h;
+  w.setShown(View::Stereo, true);
+  s.d.tree().layoutNow();
+  Widget* image = &w.stereo();
   CHECK(w.shown(View::Stereo));
   CHECK(image->rect().h == 220);
   CHECK(w.print().rect().h < whole - 200);
@@ -889,11 +893,272 @@ TEST_CASE("visualizer window: two views share it by a splitter, one of them can 
   s.d.click(centre(w.closeButton().rect()));
   s.d.advance(0.1);
   VisualizerWindow& next = s.open();
-  next.setStereoPane(std::make_unique<Widget>("image"));
   CHECK_FALSE(next.shown(View::Stereo));
   next.setShown(View::Stereo, true);
   s.d.tree().layoutNow();
   CHECK(next.splitter().position() == 260.0f);
+}
+
+// ---- the stereo image -------------------------------------------------------------------------------------------------------
+
+namespace {
+
+// A tone's analysed column: all its power in one row.
+dsp::SourceColumn tone(float hz, float db, float pos, float width, double centre = 0.0) {
+  dsp::SourceColumn c;
+  const auto row = static_cast<uint32_t>(dsp::sourceRowOf(hz));
+  c.power[row] = std::pow(10.0f, 0.1f * db);
+  c.side[row] = pos * c.power[row];
+  c.width[row / dsp::SourceColumn::kWidthRows] = width;
+  c.centre = centre, c.frames = 512.0;
+  c.silent = false;
+  return c;
+}
+float levelAt(float hz, float db) { return std::clamp((db + kTiltDb * std::log2(hz / 1000.0f) - kFloorDb) / (kCeilDb - kFloorDb), 0.0f, 1.0f); }
+
+}  // namespace
+
+TEST_CASE("visualizer stereo: pan and frequency to pixels and back") {
+  Stage s(1000, 700, 1.5f);
+  s.stereo = true;
+  s.song();
+  const StereoImagePlot m = s.open({0, 0, 660, 460}).stereo().plot();
+  const IRect r = findVisualizer(*s.from)->stereo().rect();
+  CHECK(m.plot.x0 >= static_cast<float>(r.x));
+  CHECK(m.plot.y1 < static_cast<float>(r.bottom()));
+  CHECK(m.xOf(0.0f) == doctest::Approx(0.5f * (m.plot.x0 + m.plot.x1)));
+  CHECK(m.yOf(20.0f) == doctest::Approx(m.plot.y1));
+  CHECK(m.yOf(20000.0f) == doctest::Approx(m.plot.y0));
+  for (const float pos : {-1.0f, -0.3f, 0.0f, 0.72f, 1.0f}) CHECK(m.posAt(m.xOf(pos)) == doctest::Approx(pos).epsilon(1e-4));
+  for (const float hz : {25.0f, 110.0f, 1000.0f, 15000.0f}) CHECK(m.hzAt(m.yOf(hz)) == doctest::Approx(hz).epsilon(1e-3));
+}
+
+TEST_CASE("visualizer stereo: a sound is at its pan, as wide and as bright as it is; silent, it fades with the module's ballistics") {
+  Stage s;
+  s.stereo = true;
+  (void)s.track("Lead", 0xE0B32A);
+  (void)s.track("Pad", 0x8499F0);
+  VisualizerWindow& w = s.open({0, 0, 1280, 640});
+  const StereoPane& p = w.stereo();
+  s.d.setFrameRate(60.0);
+  s.d.advance(0.5);
+  CHECK(p.empty() == StereoPane::Empty::NotPrinted);
+  CHECK_FALSE(p.moving());
+  CHECK(s.port.asked == 0);  // stopped: what is printed, not what sounds
+  s.port.live[0] = tone(1000.0f, -40.0f, 0.5f, 0.0f);
+  s.port.live[1] = tone(1000.0f, -30.0f, 0.4f, 0.4f);
+  s.ctx.play();
+  CHECK(p.empty() == StereoPane::Empty::No);
+  s.d.advance(3.0);
+  CHECK(p.shown(0, 1000.0f).pos == doctest::Approx(0.5f).epsilon(0.01));
+  CHECK(p.shown(0, 1000.0f).width == doctest::Approx(0.0f).epsilon(0.01));
+  CHECK(p.shown(0, 1000.0f).level == doctest::Approx(levelAt(1000.0f, -40.0f)).epsilon(0.02));
+  CHECK(p.shown(1, 1000.0f).pos == doctest::Approx(0.4f).epsilon(0.01));
+  CHECK(p.shown(1, 1000.0f).width == doctest::Approx(0.4f).epsilon(0.02));
+  CHECK(p.shown(1, 1000.0f).level == doctest::Approx(levelAt(1000.0f, -30.0f)).epsilon(0.02));
+  CHECK(p.shown(1, 4000.0f).level == 0.0f);
+  // The narrow one lies on the wide one: both are found where they are drawn.
+  const StereoImagePlot m = p.plot();
+  const float y = m.yOf(1000.0f);
+  CHECK(p.sourceAt({m.xOf(0.5f), y}) == std::optional<uint32_t>(0));
+  CHECK(p.sourceAt({m.xOf(0.25f), y}) == std::optional<uint32_t>(1));
+  CHECK(p.sourceAt({m.xOf(0.75f), y}) == std::optional<uint32_t>(1));
+  CHECK_FALSE(p.sourceAt({m.xOf(-0.5f), y}).has_value());
+  CHECK_FALSE(p.sourceAt({m.xOf(0.5f), m.yOf(4000.0f)}).has_value());
+  // Asked at the readouts' pace, not at the frames'.
+  const int asked = s.port.asked;
+  s.d.advance(1.0);
+  CHECK(s.port.asked - asked <= 2 * 61);
+  CHECK(s.port.asked - asked >= 2 * 25);
+  // Silent: down by the release (400 ms) from where it was, in dB, and then nothing is drawn any more.
+  s.port.live.erase(0);
+  s.d.advance(0.1);
+  const float db = -140.0f + 100.0f * std::exp(-0.1f / 0.4f);
+  CHECK(p.shown(0, 1000.0f).level == doctest::Approx(levelAt(1000.0f, db)).epsilon(0.12));
+  CHECK(p.shown(0, 1000.0f).pos == doctest::Approx(0.5f).epsilon(0.01));  // it stays where it was
+  s.d.advance(1.5);
+  CHECK(p.shown(0, 1000.0f).level == 0.0f);
+  CHECK(p.shown(1, 1000.0f).level > 0.8f);
+  s.port.live.clear();
+  s.d.advance(2.0);
+  const uint64_t frames = s.d.framesDrawn();
+  s.d.advance(2.0);
+  CHECK(s.d.framesDrawn() == frames);
+  // Asking costs no spinning loop either (AQ.3). (The spectrogram has a pace of its own: it follows the playhead.)
+  w.setShown(VisualizerWindow::View::Spectrogram, false);
+  s.d.advance(0.1);
+  const TestDriver::Loop loop = s.d.runLoop(1.0);
+  CHECK(loop.turns <= 75);
+  CHECK(loop.frames == 0);
+}
+
+TEST_CASE("visualizer stereo: standing still it is the print at the start marker") {
+  Stage s;
+  s.stereo = true;
+  (void)s.track("Lead", 0xE0B32A);
+  (void)s.track("Pad", 0x8499F0);
+  constexpr auto kBeat = static_cast<double>(kPpq);
+  // The Lead moves from the left to the right after a bar, both rest for the third; then nothing was played.
+  s.port.store.write(0, 0.0, 4.0 * kBeat, 1, tone(500.0f, -30.0f, -0.6f, 0.1f));
+  s.port.store.write(0, 4.0 * kBeat, 8.0 * kBeat, 1, tone(500.0f, -36.0f, 0.6f, 0.5f));
+  s.port.store.write(0, 8.0 * kBeat, 12.0 * kBeat, 1, dsp::SourceColumn{});
+  s.port.store.write(1, 0.0, 12.0 * kBeat, 1, dsp::SourceColumn{});
+  s.port.store.flush(0);
+  s.port.store.flush(1);
+  VisualizerWindow& w = s.open({0, 0, 1280, 640});
+  const StereoPane& p = w.stereo();
+  s.bars(w, 0, 6);
+  s.d.advance(1.0);
+  auto is = [&](float pos, float width, float db) {
+    CHECK(p.empty() == StereoPane::Empty::No);
+    CHECK(p.shown(0, 500.0f).pos == doctest::Approx(pos).epsilon(0.02));
+    CHECK(p.shown(0, 500.0f).width == doctest::Approx(width).epsilon(0.03));
+    CHECK(p.shown(0, 500.0f).level == doctest::Approx(levelAt(500.0f, db)).epsilon(0.02));
+    CHECK(p.shown(1, 500.0f).level == 0.0f);
+  };
+  is(-0.6f, 0.1f, -30.0f);
+  CHECK_FALSE(p.moving());
+  CHECK_FALSE(s.d.tree().needsFrame());
+  // A click in the spectrogram: that place, in a moment, and then it stands still.
+  const float y = centre(w.print().plotRect()).y;
+  s.d.click({w.print().xOfTick(4.0 * kBeat), y});
+  REQUIRE(s.ctx.startMarker() == kBar);
+  s.d.advance(1.0);
+  is(0.6f, 0.5f, -36.0f);
+  s.d.leave();
+  s.d.advance(0.1);
+  const uint64_t frames = s.d.framesDrawn();
+  s.port.changed();  // told of nothing new
+  s.d.advance(2.0);
+  CHECK(s.d.framesDrawn() == frames);
+  CHECK_FALSE(p.moving());
+  // The track was edited: the print is older. Printed again (Print Song): it is there at once.
+  s.port.list[0].revision = 2;
+  s.port.changed();
+  s.d.advance(0.5);
+  CHECK(p.shown(0, 500.0f).outdated);
+  is(0.6f, 0.5f, -36.0f);
+  s.port.store.write(0, 4.0 * kBeat, 8.0 * kBeat, 2, tone(500.0f, -24.0f, 0.0f, 0.0f));
+  s.port.store.flush(0);
+  s.port.changed();
+  s.d.advance(1.0);
+  CHECK_FALSE(p.shown(0, 500.0f).outdated);
+  is(0.0f, 0.0f, -24.0f);
+  // Silence, and nothing at all.
+  s.ctx.setStartMarker(2 * kBar);
+  s.d.advance(1.0);
+  CHECK(p.empty() == StereoPane::Empty::Silent);
+  CHECK(p.shown(0, 500.0f).level == 0.0f);
+  s.ctx.setStartMarker(4 * kBar);
+  s.d.advance(0.1);
+  CHECK(p.empty() == StereoPane::Empty::NotPrinted);
+  // Played from the middle and stopped: back at the marker.
+  s.ctx.setStartMarker(0);
+  s.d.advance(1.0);
+  is(-0.6f, 0.1f, -30.0f);
+  s.port.live[0] = tone(500.0f, -30.0f, 0.9f, 0.0f);
+  s.ctx.play();
+  s.d.advance(2.0);
+  is(0.9f, 0.0f, -30.0f);
+  s.ctx.setStartMarker(kBar);  // (while it plays: what is heard goes on)
+  s.d.advance(0.2);
+  is(0.9f, 0.0f, -30.0f);
+  s.ctx.togglePlay();
+  s.d.advance(1.0);
+  is(0.0f, 0.0f, -24.0f);
+}
+
+TEST_CASE("visualizer stereo: closed or hidden nothing runs; the names dim it, one alone is alone") {
+  Stage s;
+  s.stereo = true;
+  (void)s.track("Lead", 0xE0B32A);
+  (void)s.track("Pad", 0x8499F0);
+  s.port.live[0] = tone(1000.0f, -30.0f, 0.5f, 0.0f);
+  s.port.live[1] = tone(1000.0f, -30.0f, -0.5f, 0.0f);
+  VisualizerWindow& w = s.open({0, 0, 1280, 640});
+  StereoPane& p = w.stereo();
+  s.ctx.play();
+  s.d.advance(1.0);
+  // One alone: the other is not asked for; both again: it comes from silence.
+  s.d.click(centre(w.legend().itemRect(0)));
+  int asked = s.port.asked;
+  s.d.advance(1.0);
+  CHECK(s.port.asked - asked <= 61);
+  CHECK(p.shown(0, 1000.0f).level > 0.8f);
+  CHECK(p.shown(1, 1000.0f).level == 0.0f);
+  s.d.press("Escape");
+  s.d.advance(1.0);
+  CHECK(p.shown(1, 1000.0f).level > 0.8f);
+  // Its switch off: the spectrogram goes on, the image asks for nothing. On again: at once.
+  using View = VisualizerWindow::View;
+  w.setShown(View::Stereo, false);
+  s.d.advance(0.1);
+  CHECK_FALSE(p.moving());
+  asked = s.port.asked;
+  s.d.advance(1.0);
+  CHECK(s.port.asked == asked);
+  CHECK(s.port.looking);
+  w.setShown(View::Stereo, true);
+  s.d.advance(0.1);
+  CHECK(s.port.asked > asked);
+  // Alone in the window, the window hidden while it plays: it finds out, nobody looks; and back.
+  w.setShown(View::Spectrogram, false);
+  s.d.advance(0.2);
+  CHECK(s.port.looking);
+  w.setVisible(false);
+  s.d.advance(0.5);
+  CHECK_FALSE(s.port.looking);
+  asked = s.port.asked;
+  s.d.advance(1.0);
+  CHECK(s.port.asked == asked);
+  w.setVisible(true);
+  s.d.advance(0.5);
+  CHECK(s.port.looking);
+  CHECK(s.port.asked > asked);
+  s.d.click(centre(w.closeButton().rect()));
+  s.d.advance(0.1);
+  asked = s.port.asked;
+  s.d.advance(1.0);
+  CHECK(s.port.asked == asked);
+}
+
+TEST_CASE("visualizer stereo: ribbons over each other: at every height the widest first, the vertices of one shared") {
+  constexpr uint32_t n = 33;
+  // A narrow one, given first; one that is wide at the bottom and narrow at the top; a middling one. The last is silent.
+  std::array<std::array<float, n>, 4> half{}, level{};
+  std::array<float, n> pos{};
+  std::array<Rgba, n> red, green, blue;
+  red.fill(rgba(255, 0, 0)), green.fill(rgba(0, 255, 0)), blue.fill(rgba(0, 0, 255));
+  for (uint32_t i = 0; i < n; ++i) {
+    half[0][i] = 0.1f, half[1][i] = 0.9f - 0.028f * static_cast<float>(i), half[2][i] = 0.5f, half[3][i] = 0.3f;
+    level[0][i] = level[1][i] = level[2][i] = 0.5f;
+  }
+  level[0][0] = level[0][1] = level[0][2] = 0.0f;  // the narrow one begins higher
+  const std::array<Rgba, n>* colour[4] = {&red, &green, &blue, &red};
+  std::vector<stereo::RibbonStack::Ribbon> ribbons;
+  for (size_t k = 0; k < 4; ++k) ribbons.push_back({pos.data(), half[k].data(), level[k].data(), colour[k]->data(), colour[k]->data(), 1.0f});
+  StereoImagePlot plot;
+  plot.plot = {0.0f, 0.0f, 400.0f, 320.0f};
+  DrawList dl;
+  dl.reset(400, 320);
+  stereo::RibbonStack stack;
+  stack.draw(dl, plot, ribbons, n, 1.0f);
+  CHECK(stack.quads() == (2 * 32 + 30) * 6);
+  REQUIRE(dl.indices().size() == 6 * stack.quads());
+  CHECK(dl.vertices().size() == (2 * 33 + 31) * 7);
+  // The order of the colours in each strip between two rows.
+  std::vector<std::string> strips;
+  float at = -1.0f;
+  for (size_t q = 0; q < stack.quads(); q += 6) {
+    const Vertex& v = dl.vertices()[dl.indices()[6 * q]];
+    if (v.pos.y != at) strips.emplace_back(), at = v.pos.y;
+    strips.back() += redOf(v.col) != 0 ? 'r' : greenOf(v.col) != 0 ? 'g' : 'b';
+  }
+  REQUIRE(strips.size() == 32);
+  CHECK(strips[0] == "gb");
+  CHECK(strips[5] == "gbr");
+  CHECK(strips[20] == "bgr");
+  CHECK(strips[31] == "brg");
 }
 
 // ---- pictures and costs ----------------------------------------------------------------------------------------------------------
@@ -945,6 +1210,85 @@ TEST_CASE("visualizer goldens") {
     (void)s.open({0, 0, 520, 260});
     check("visualizer-empty", s.picture());
     s.d.tree().setRoot(std::make_unique<Widget>());  // (before its port goes)
+  }
+  {  // The stereo image, playing: a wide pad under everything, kick and bass both in the middle, a panned lead; then with
+     // the Bass pointed at.
+    Stage s(760, 320);
+    s.stereo = true;
+    REQUIRE(s.d.enableGpu().ok());
+    struct {
+      const char* name;
+      uint32_t rgb;
+      size_t column;
+    } const parts[] = {{"Kick", 0xEF7B7B, 6}, {"Bass", 0x4BB416, 12}, {"Pad", 0x8499F0, 60}, {"Lead", 0xE0B32A, 60}};
+    for (const auto& part : parts) {
+      (void)s.track(part.name, part.rgb);
+      s.port.live[s.port.byName(part.name)->source] = vtest::analysed(part.name).columns[part.column];
+    }
+    VisualizerWindow& w = s.open({0, 0, 760, 320});
+    w.setShown(VisualizerWindow::View::Spectrogram, false);
+    s.d.setFrameRate(60.0);
+    s.ctx.play();
+    s.d.advance(3.0);
+    check("visualizer-stereo-playing", s.picture());
+    s.d.move(centre(w.legend().itemRect(1)));
+    s.d.advance(0.1);
+    check("visualizer-stereo-hover", s.picture());
+  }
+  {  // Standing still: what is printed at the start marker (the Lead's older than its last edit), the pointer on it; both
+     // views. And where nothing was printed.
+    Stage s(860, 480);
+    s.stereo = true;
+    REQUIRE(s.d.enableGpu().ok());
+    s.song();
+    VisualizerWindow& w = s.open({0, 0, 860, 480});
+    s.bars(w, 0, 24);
+    s.d.setFrameRate(60.0);
+    s.d.advance(1.0);
+    const StereoImagePlot m = w.stereo().plot();
+    s.d.move({m.xOf(0.0f) + 2.0f, m.yOf(100.0f)});
+    check("visualizer-stereo-marker", s.picture());
+    s.d.leave();
+    s.ctx.setStartMarker(22 * kBar);
+    s.d.advance(1.0);
+    check("visualizer-stereo-empty", s.picture());
+  }
+}
+
+TEST_CASE("visualizer stereo pictures" * doctest::test_suite("slow")) {
+  {
+    Stage s(1400, 760);
+    s.stereo = true;
+    s.song();
+    VisualizerWindow& w = s.open({0, 0, 1400, 760});
+    s.bars(w, 0, 24);
+    auto at = [&](double bar, const std::string& name) {
+      s.ctx.setStartMarker(static_cast<Ticks>(bar * static_cast<double>(kBar)));
+      s.d.advance(1.0);
+      s.save(name);
+    };
+    at(8.0, "stereo_song");
+    at(12.5, "stereo_song_b");
+    at(17.0, "stereo_song_c");
+    s.d.move(centre(w.legend().itemRect(2)));  // Pad
+    s.save("stereo_hover_pad");
+    s.d.move({700.0f, 250.0f});
+    s.save("stereo_pointer");
+    s.d.doubleClick(centre(w.legend().itemRect(0)));
+    s.d.leave();
+    s.d.advance(1.0);
+    s.save("stereo_split");
+    s.d.press("Escape");
+    at(22.0, "stereo_empty");
+  }
+  {
+    Stage s(1400, 760);
+    s.stereo = true;
+    s.many(16);
+    (void)s.open({0, 0, 1400, 760});
+    s.ctx.setStartMarker(kBar);
+    s.d.advance(1.0);
+    s.save("stereo_sixteen");
   }
 }
 
@@ -1145,6 +1489,48 @@ TEST_CASE("visualizer costs (perf)" * doctest::test_suite("perf")) {
     }
     MESSAGE(what << ": everything in view composed anew in " << pct(total, 0.5) << " ms (p50) over " << pct(frames, 0.5) << " frames, the longest frame p50 "
                  << pct(longest, 0.5) << " ms, worst " << pct(longest, 0.99) << " ms");
+  }
+}
+
+// The stereo image's own: everything a frame does in the window with the spectrogram hidden, 16 sources sounding.
+TEST_CASE("visualizer stereo costs (perf)" * doctest::test_suite("perf")) {
+  using Clock = std::chrono::steady_clock;
+  const auto pct = [](std::vector<double> v, double p) {
+    std::sort(v.begin(), v.end());
+    return v.empty() ? 0.0 : v[std::min(v.size() - 1, static_cast<size_t>(p * static_cast<double>(v.size())))];
+  };
+  static constexpr const char* kNames[8] = {"Kick", "Hats", "Bass", "Pad", "Keys", "Lead", "Vocal", "Snare"};
+  for (const bool sounding : {true, false}) {
+    Stage s(2560, 1440);
+    s.stereo = true;
+    REQUIRE(s.d.enableGpu().ok());
+    s.many(16);
+    VisualizerWindow& w = s.open({0, 0, 2560, 1440});
+    w.setShown(VisualizerWindow::View::Spectrogram, false);
+    for (int i = 0; i < 4; ++i) REQUIRE(s.d.render().ok());
+    constexpr double kFrame = 1.0 / 144.0;
+    s.d.setFrameRate(144.0);
+    s.ctx.play();
+    std::vector<double> wall, cpu, still;
+    for (int f = 0; f < 144 * 6; ++f) {
+      if (sounding && f % 2 == 0)  // a new column every 14 ms or so, as the service gives them
+        for (uint32_t i = 0; i < 16; ++i) {
+          const auto& columns = vtest::analysed(kNames[i % 8]).columns;
+          s.port.live[i] = columns[static_cast<size_t>(f / 2) % columns.size()];
+        }
+      s.d.advance(0.0);
+      const uint64_t frames = s.d.framesDrawn();
+      const double c0 = pq::test::threadCpuUs();
+      const auto t0 = Clock::now();
+      s.d.advance(kFrame);
+      const double took = std::chrono::duration<double, std::milli>(Clock::now() - t0).count(), c = (pq::test::threadCpuUs() - c0) / 1000.0;
+      if (s.d.framesDrawn() != frames) wall.push_back(took), cpu.push_back(c);
+      else still.push_back(took);
+      if (f % 16 == 15) REQUIRE(s.d.render().ok());
+    }
+    MESSAGE("stereo image, 16 sources " << (sounding ? "sounding" : "silent") << ", 2560 x 1440, 6 s at 144 Hz: " << wall.size() << " frames drawn; UI thread per frame p50 " << pct(wall, 0.5)
+                                        << " ms, p95 " << pct(wall, 0.95) << " ms, p99 " << pct(wall, 0.99) << " ms (CPU p50 " << pct(cpu, 0.5) << " ms); a turn that draws nothing p50 "
+                                        << pct(still, 0.5) << " ms");
   }
 }
 

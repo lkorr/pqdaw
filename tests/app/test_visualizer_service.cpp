@@ -624,6 +624,44 @@ TEST_CASE("VS.2 service: what the worker comes too late for keeps its old print,
   CHECK(x.revision(a) == revision);
 }
 
+TEST_CASE("VS.2 service: the newest column is what sounds now, silence is none, and what was there before a pause is not new") {
+  Rig x;
+  const TrackId a = x.tone(3, "A");
+  x.start();
+  const uint32_t slot = x.slot(a);
+  CHECK(x.svc->newest(slot) == nullptr);  // nobody looks
+  x.svc->look(true);
+  x.link->play(0);
+  x.beats(0.5);
+  CHECK(x.svc->newest(slot) == nullptr);  // it was not asked for until now
+  auto power = [&](const dsp::SourceColumn& c) {
+    double sum = 0.0;
+    for (const float p : c.power) sum += static_cast<double>(p);
+    return sum / (kAmp * kAmp);
+  };
+  x.beats(0.1);
+  const dsp::SourceColumn* c = x.svc->newest(slot);
+  REQUIRE(c != nullptr);
+  CHECK(power(*c) == doctest::Approx(1.0).epsilon(0.1));
+  const double centre = c->centre;
+  x.beats(0.1);
+  c = x.svc->newest(slot);
+  REQUIRE(c != nullptr);
+  CHECK(c->centre > centre);
+  CHECK(x.svc->newest(slot + 1000) == nullptr);
+  x.level = [](uint32_t, int64_t) { return 0.0; };
+  x.beats(0.5);
+  CHECK(x.svc->newest(slot) == nullptr);
+  x.level = [](uint32_t, int64_t) { return 1.0; };
+  x.beats(0.5);
+  REQUIRE(x.svc->newest(slot) != nullptr);
+  std::this_thread::sleep_for(std::chrono::milliseconds(1050));  // the pane was hidden
+  x.beats(0.5);
+  CHECK(x.svc->newest(slot) == nullptr);
+  x.beats(0.1);
+  CHECK(x.svc->newest(slot) != nullptr);
+}
+
 TEST_CASE("VS.1 service: the worker's thread waits without a timeout while nothing plays") {
   Rig x;
   const TrackId a = x.notes({{0, 2 * kPpq}});

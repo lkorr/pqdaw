@@ -1,0 +1,126 @@
+#pragma once
+
+// VS.2: the Visualizer's stereo image: every shown source as a ribbon of its own colour, at its pan ± its width over the
+// log frequency axis (upwards), its level the opacity: the Stereo Image module's picture (meta/stereo_ribbon.h: the
+// mapping, the frame, the ribbons), one per track in one image.
+//
+//   playing    each source's newest analysed column (VisualizerPort::newest), eased as the module eases (dsp::StereoEase). A
+//              source that falls silent fades out.
+//   stopped    what is printed at the START MARKER, where Play begins: the mean over the first kMarkerColumns. A new place is
+//              eased into in a few frames. Faded: printed before the track's last edit.
+//   analysis   none of its own: a column's 384 rows become kPoints points. The analyser puts a partial into one or two
+//              rows; for a ribbon to hold together each row fades out over its neighbours, kSpreadDb a point; where and how
+//              wide it is is averaged further (kPlaceDb a point), so the edges run and do not comb.
+//   levels     as in the spectrogram under it (print_compose.h: floor, ceiling, tilt), so both are as bright.
+//   pointer    a line at its frequency with Hz, note, pan and the source under it
+//
+// UI thread. Frames: while playing at the readouts' pace (UiTree::requestReadoutTimer) and only while something sounds or fades;
+// while stopped only until a new place is reached. Off the screen (on_screen.h) nothing; while playing it then asks four
+// times a second whether it is back. Hidden by its switch not even that.
+
+#include <array>
+#include <cstdint>
+#include <functional>
+#include <limits>
+#include <optional>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "../meta/faces.h"
+#include "../meta/stereo_ribbon.h"
+#include "pq/dsp/stereo.h"
+#include "pq/ui/controls.h"
+#include "pq/views/view_context.h"
+#include "pq/views/visualizer_port.h"
+#include "on_screen.h"
+#include "print_compose.h"
+#include "print_picture.h"
+
+namespace pq::views::visualizer {
+
+class StereoPane final : public ui::Control {
+public:
+  static constexpr uint32_t kPoints = kRows / 2 + 1;  // each the two rows around it; the ends are the axis' ends
+  static constexpr uint32_t kMarkerColumns = 8;       // 1/24 note: 83 ms at 120 BPM
+  static constexpr float kSpreadDb = 7.0f, kPlaceDb = 2.0f;
+  static constexpr double kAway = 0.25;               // seconds between asking whether it is on the screen again
+  static constexpr float kMinH = 80.0f;               // logical px
+
+  StereoPane(ViewContext& ctx, VisualizerPort& port);
+
+  std::function<void()> onAway;  // while playing: it left the screen, or is back
+
+  void setSources(std::span<const PrintPicture::Source> sources);
+  // Something was printed while nothing plays (VisualizerPort::changed).
+  void printsChanged();
+
+  // Pan (−1 … +1, as power: (R − L) / (R + L)) and Hz ↔ device px, both ways.
+  StereoImagePlot plot() const noexcept;
+
+  // What stands in the pane instead of a picture.
+  enum class Empty : uint8_t { No, NotPrinted, Silent };
+  Empty empty() const noexcept { return empty_; }
+  // The source drawn at p (its number), the uppermost of several.
+  std::optional<uint32_t> sourceAt(ui::Vec2 p) const noexcept;
+  // One source as it is drawn (tests, VS.3).
+  struct Shown {
+    float level = 0.0f, pos = 0.0f, width = 0.0f;  // opacity 0 … 1; −1 … +1; 0 … 1: half of the image's
+    bool outdated = false;
+  };
+  Shown shown(uint32_t source, float hz) const noexcept;
+  bool moving() const noexcept { return timer_ != 0; }
+
+  void arrange(ui::LayoutPass& pass) override;
+  void paint(ui::PaintContext& ctx) override;
+  bool onPointer(const ui::PointerEvent& e) override;
+  void onFrame(double now) override;
+  void onTimer(uint32_t id) override;
+
+protected:
+  void onHoverChanged(bool hovered) override;
+  void onFocusChanged(bool) override {}
+
+private:
+  static constexpr uint32_t kPad = (kPoints + 7) & ~7u;
+  using Curve = std::array<float, kPad>;
+  struct Voice {
+    PrintPicture::Source source;
+    std::array<ui::Rgba, kPoints> colour{}, ridge{};
+    alignas(32) Curve db{}, pos{}, width{}, level{};  // as drawn
+    alignas(32) Curve dbTo{}, posTo{}, widthTo{};     // where it is going
+    double column = std::numeric_limits<double>::quiet_NaN();  // the analysed column that is from (its centre)
+    bool sounds = false;    // it is going to something
+    bool drawn = false;     // some of it can be seen
+    bool outdated = false;  // it shows a print older than the track's last edit
+  };
+  float unit() const noexcept;
+  void makeColours(Voice& v) const;
+  void aim(Voice& v, const float* power, const float* side, const float* width);
+  static void silence(Voice& v) noexcept;
+  // One step of the ballistics. Returns how far it moved, in what is seen of it (level, and place times level).
+  static float move(Voice& v, const dsp::StereoEase& ease) noexcept;
+  void refreshTransport();
+  void readPrint();        // stopped: every source's print at the marker is where it goes
+  void listen();           // playing: the newest columns
+  void settle();           // stopped: a step towards the print
+  double elapsed() noexcept;
+  void paintPointer(ui::PaintContext& ctx, ui::FacePainter& p, const StereoImagePlot& pm);
+
+  ViewContext& ctx_;
+  VisualizerPort& port_;
+  std::vector<Voice> voices_;
+  stereo::RibbonStack stack_;
+  std::vector<stereo::RibbonStack::Ribbon> ribbons_;
+  bool playing_ = false;
+  bool pending_ = true;  // the print is to be read again
+  bool away_ = false;
+  Ticks marker_ = -1;
+  uint32_t timer_ = 0;
+  double last_ = 0.0;
+  Empty empty_ = Empty::No;
+  std::optional<ui::Vec2> pointer_;
+  ViewContext::Subscription viewSub_;
+};
+
+}  // namespace pq::views::visualizer

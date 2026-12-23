@@ -4846,3 +4846,14 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Check: play a real song once through with the window open and look whether tracks stand where their clips are; loop two
   bars and turn a filter; solo a track, play, unsolo; delete a track and undo (its print is gone, on purpose); close and
   open while playing. Not tried in the live app.
+
+## 2026-12-22 · VS.2 part B 👁 The Visualizer's stereo image
+- Above the spectrogram: every track between left and right (bottom: lows, top: highs) in its own colour, over the others:
+  louder is brighter, wide is wide, narrow sounds lie on top of wide ones. Playing: what you hear. Stopped: what was
+  played at the start marker (the first 1/24 note), so a click in the spectrogram shows that place. Two switches in the
+  window hide either view.
+- Point at it: frequency, note, pan and the track. Point at a track's name: the others dim, in both views.
+- Fixed: where the analysis came too late (a stall), the old print is kept; it was overwritten with silence.
+- Pictures from test signals: `build/check/tests/visualizer_stereo_*.png` (test case "visualizer stereo pictures"). Check on
+  a real mix: whether wide sounds are bright enough, whether parts in the middle (kick, bass, vocal) can be told apart,
+  whether 1/24 note at the marker is the right length. Not tried in the live app.

@@ -53,5 +53,7 @@ private:
 
 // The colour at height u (0: 20 Hz … 1: 20 kHz).
 Oklch rampAt(Oklch c, float u) noexcept;
+// Outdated (an older print than its track's last edit): still itself, faded. Dimmed (another source is pointed at): nearly grey.
+Oklch shade(Oklch c, bool outdated, bool dimmed) noexcept;
 
 }  // namespace pq::views::visualizer

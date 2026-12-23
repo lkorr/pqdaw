@@ -29,10 +29,7 @@ const float* gainTable(bool dimmed) {
 void PrintPicture::makeColours(Shown& s) const {
   for (uint32_t set = 0; set < 2; ++set)
     for (uint32_t g = 0; g < kRowGroups; ++g) {
-      Oklch c = rampAt(s.source.colour, (static_cast<float>(g) + 0.5f) / static_cast<float>(kRowGroups));
-      if (set == 1) c.L *= 0.70f, c.C *= 0.6f;          // outdated: still itself, faded
-      if (s.source.dimmed) c.L *= 0.72f, c.C *= 0.35f;  // hovered past: nearly grey
-      const Rgbf v = rgbOf(c);
+      const Rgbf v = rgbOf(shade(rampAt(s.source.colour, (static_cast<float>(g) + 0.5f) / static_cast<float>(kRowGroups)), set == 1, s.source.dimmed));
       float* out = s.colour.data() + 4 * (static_cast<size_t>(set) * kRowGroups + g);
       out[0] = 255.0f * v.r, out[1] = 255.0f * v.g, out[2] = 255.0f * v.b, out[3] = 0.0f;
     }

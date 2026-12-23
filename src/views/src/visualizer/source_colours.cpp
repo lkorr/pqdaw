@@ -83,6 +83,12 @@ Oklch rampAt(Oklch c, float u) noexcept {
   return {c.L + 0.045f * x, c.C, wrap(c.h + 11.0f * x)};
 }
 
+Oklch shade(Oklch c, bool outdated, bool dimmed) noexcept {
+  if (outdated) c.L *= 0.70f, c.C *= 0.6f;
+  if (dimmed) c.L *= 0.72f, c.C *= 0.35f;
+  return c;
+}
+
 std::vector<Oklch> SourceColours::assign(std::span<const Source> shown) {
   std::vector<Oklch> out(shown.size());
   std::vector<uint8_t> done(shown.size(), 0);

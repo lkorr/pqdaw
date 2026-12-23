@@ -21,7 +21,7 @@
 #   include/pq/views/panel/        src/panel/         group panels: elements, the registry, the panel face (GU.3)
 #   include/pq/views/bug_report/   src/bug_report/    the F12 bug report: report.md, writer, recent input, panel (T5.x-bugreport)
 #   include/pq/views/export/       src/export/        the Export Audio window over ExportPort (EX.2)
-#   (visualizer.h, visualizer_port.h) src/visualizer/ the Visualizer window and its spectrogram (VS.2)
+#   (visualizer.h, visualizer_port.h) src/visualizer/ the Visualizer window: stereo image, spectrogram (VS.2)
 #   src/common/                                       private drawing helpers shared by every view
 # A subtree lists its sources in its own src/<subtree>/sources.cmake as
 #   set(PQ_VIEWS_<SUBTREE>_SOURCES src/<subtree>/a.cpp ...)   # paths relative to this directory

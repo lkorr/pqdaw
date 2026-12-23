@@ -29,6 +29,7 @@ constexpr double kStillSeconds = 0.06;     // stopped, and no audio for this lon
 constexpr double kStalledSeconds = 0.5;    // playing, and no audio for this long: the device is gone
 constexpr double kRingSeconds = 0.6;       // what a ring holds at least
 constexpr double kLandSeconds = 3.0;       // how long the worker keeps asking whether an edit has landed
+constexpr double kLookedSeconds = 1.0;     // the newest column is kept for the UI this long after it last asked
 constexpr uint32_t kRead = 1024;
 
 double seconds() noexcept {
@@ -446,7 +447,7 @@ private:
   }
   // The newest column, while the UI looks at it.
   void show(Source& s, double now) {
-    if (s.analyzer == nullptr || now - s.fresh->asked.load(std::memory_order_relaxed) > 1.0) return;
+    if (s.analyzer == nullptr || now - s.fresh->asked.load(std::memory_order_relaxed) > kLookedSeconds) return;
     const uint64_t n = s.analyzer->computed();
     if (n == s.shown) return;
     s.shown = n;
@@ -537,6 +538,7 @@ struct VisualizerService::Row {
   std::shared_ptr<Fresh> fresh = std::make_shared<Fresh>();
   std::unique_ptr<dsp::SourceColumn> column;  // newest(): the UI's copy
   uint64_t serial = 0;
+  uint64_t stale = ~uint64_t{0};  // the one that was there when the UI came back after not looking: old
 };
 
 VisualizerService::VisualizerService(ProjectLink& link, doc::Snapshot p, Options options)
@@ -691,10 +693,13 @@ const dsp::SourceColumn* VisualizerService::newest(uint32_t source) {
   const auto it = std::find_if(rows_.begin(), rows_.end(), [&](const Row& r) { return r.slot == source; });
   if (it == rows_.end() || !looking_) return nullptr;
   Row& r = *it;
-  r.fresh->asked.store(seconds(), std::memory_order_relaxed);
+  const double now = seconds();
+  const bool back = now - r.fresh->asked.exchange(now, std::memory_order_relaxed) > kLookedSeconds;
   worker_->poke(*clock_);
   if (r.column == nullptr) r.column = std::make_unique<dsp::SourceColumn>();
   const std::lock_guard lock(r.fresh->mutex);
+  if (back) r.stale = r.fresh->serial;
+  if (r.fresh->serial == r.stale) return nullptr;
   if (r.fresh->serial != r.serial) {
     r.serial = r.fresh->serial;
     *r.column = r.fresh->column;
