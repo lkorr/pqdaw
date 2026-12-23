@@ -248,6 +248,16 @@ struct CpuLoad {
   double process = -1.0;
 };
 
+// AF.3: heavy tracks nobody touches play a render of themselves meanwhile (Preferences → Audio → CPU).
+struct FlattenPrefs {
+  bool on = false;
+  float trackPercent = 2.0f;     // a track that costs this much of a core
+  float projectPercent = 40.0f;  // the CPU meter's reading from which on more of them go, and sooner
+  float diskGb = 2.0f;           // what the renders may take together (GiB)
+  static constexpr float kTrackMin = 0.5f, kTrackMax = 50.0f, kProjectMin = 5.0f, kProjectMax = 95.0f, kDiskMin = 0.5f, kDiskMax = 100.0f;
+  bool operator==(const FlattenPrefs&) const = default;
+};
+
 class AudioPrefsPort {
 public:
   virtual ~AudioPrefsPort() = default;
@@ -281,6 +291,14 @@ public:
   virtual bool openControlPanel() = 0;
   // MT.1: the Auto thread count and the most threads the chooser offers.
   virtual AudioThreadInfo audioThreads() { return {}; }
+  // AF.3. setFlatten applies and saves at once. flattenBytes: the disk space the renders take (< 0: not known yet; the
+  // first call has it counted). clearFlattened deletes them; a track that plays one goes live first.
+  virtual FlattenPrefs flatten() { return {}; }
+  virtual void setFlatten(const FlattenPrefs& p) { (void)p; }
+  virtual int64_t flattenBytes() { return -1; }
+  virtual void clearFlattened() {}
+  // What cpuLoad().engine would be with every track running live; < 0 while no track plays its render.
+  virtual double liveLoad() { return -1.0; }
   // Called on the UI thread whenever status or device lists changed (null removes it).
   virtual void setListener(std::function<void()> fn) = 0;
   // T6.4: MIDI input ports (connected and remembered); the strip's MIDI From chooser lists them too.
@@ -316,6 +334,10 @@ public:
   MtsEspState mts;                     // VP.11 (setMtsEsp: registered when available and not `mtsRefuse`)
   bool mtsRefuse = false;
   int mtsReinits = 0;
+  FlattenPrefs flat;                   // AF.3
+  int64_t flatBytes = 0;
+  int flatClears = 0, flatSaves = 0;
+  double live = -1.0;                  // liveLoad()
   AudioThreadInfo threads{4, 7};       // MT.1 (an 8-core machine)
   int panels = 0;
   std::function<void()> listener;
@@ -373,6 +395,12 @@ public:
     if (listener) listener();
   }
 
+  FlattenPrefs flatten() override { return flat; }
+  void setFlatten(const FlattenPrefs& p) override { flat = p, ++flatSaves; }
+  int64_t flattenBytes() override { return flatBytes; }
+  void clearFlattened() override { flatBytes = 0, ++flatClears; }
+  double liveLoad() override { return live; }
+
   MtsEspState mtsEsp() override { return mts; }
   void setMtsEsp(bool on) override {
     mts.enabled = on;
@@ -400,7 +428,7 @@ public:
 // BR22.A: a floating window (ui::FloatingWindow): its title moves it, the app under it works, a press outside leaves it open.
 class PreferencesWindow : public ui::FloatingWindow {
 public:
-  static constexpr float kWidth = 640.0f, kHeight = 460.0f;  // logical px: as opened, and the least
+  static constexpr float kWidth = 640.0f, kHeight = 568.0f;  // logical px: as opened, and the least
   // `ctx` null: the Audio tab only (no Library tab).
   explicit PreferencesWindow(AudioPrefsPort& port, ViewContext* ctx = nullptr);
   ~PreferencesWindow() override;
@@ -432,6 +460,13 @@ public:
   ui::DragBox* toneVolume() const noexcept { return toneDb_; }
   ui::DragBox* toneFrequency() const noexcept { return toneHz_; }
   ui::Button* hardwareSetup() const noexcept { return panel_; }
+  // AF.3: Flatten heavy tracks in the background, its two thresholds, the disk space, what is used, Clear.
+  ui::Toggle* flattenToggle() const noexcept { return flatten_; }
+  ui::DragBox* flattenTrack() const noexcept { return flattenTrack_; }
+  ui::DragBox* flattenProject() const noexcept { return flattenProject_; }
+  ui::DragBox* flattenDisk() const noexcept { return flattenDisk_; }
+  ui::Button* flattenClear() const noexcept { return flattenClear_; }
+  const std::string& flattenUsedText() const;
 
   // T5.x-library-prefs: the tabs (0 Audio, 1 Library, 2 MIDI: T6.4) and the Library tab's controls (null without a
   // context).
@@ -511,6 +546,8 @@ private:
   void updateReadouts(bool force);
   void choose(AudioSettings s);
   void sendTone();
+  void sendFlatten();    // AF.3
+  void updateFlatten();
   void buildLibraryTab(ui::Widget& body);
   void updateLibrary();
   void buildPluginsTab(ui::Widget& body);  // VP.7 (plugin_prefs.cpp)
@@ -541,6 +578,10 @@ private:
   ui::Button* panel_ = nullptr;
   ui::Toggle* tone_ = nullptr;
   ui::DragBox *toneDb_ = nullptr, *toneHz_ = nullptr;
+  ui::Toggle* flatten_ = nullptr;  // AF.3
+  ui::DragBox *flattenTrack_ = nullptr, *flattenProject_ = nullptr, *flattenDisk_ = nullptr;
+  ui::Label* flattenUsed_ = nullptr;
+  ui::Button* flattenClear_ = nullptr;
   ViewContext* ctx_ = nullptr;
   Tab tab_ = Tab::Audio;
   ui::Widget *tabs_ = nullptr, *audioPage_ = nullptr, *libraryPage_ = nullptr;

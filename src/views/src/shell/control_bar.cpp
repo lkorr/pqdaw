@@ -323,6 +323,12 @@ ui::InfoText CpuMeter::info() const {  // T6.6: the PDC total, read when hovered
                   "that reading.", processLoad_);
     infoBody_ += buf;
   }
+  if (AudioPrefsPort* port = ctx_.audioPrefs(); port != nullptr)  // AF.3
+    if (const double live = port->liveLoad(); live >= 0.0) {
+      std::snprintf(buf, sizeof buf, " With every track playing live it would read about %.0f%%: heavy tracks you left alone play "
+                    "a recording.", live);
+      infoBody_ += buf;
+    }
   std::snprintf(buf, sizeof buf, " Plugin delay compensation: the output is %.1f ms behind the transport.", ms);
   infoBody_ += buf;
   // M6 review H2: a Complex clip that found every stretcher busy plays as Tones until one frees (the pool is sized from

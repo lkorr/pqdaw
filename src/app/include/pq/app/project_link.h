@@ -229,6 +229,7 @@
 #include "pq/app/freeze_service.h"
 #include "pq/app/note_stage_render.h"
 #include "pq/app/plugin_pool.h"
+#include "pq/app/sleep_policy.h"
 #include "pq/app/meter_ballistics.h"
 #include "pq/app/recording.h"
 #include "pq/media/sample_pool.h"
@@ -373,6 +374,10 @@ struct LinkConfig {
   // FZ.2 ("Frozen tracks" in the file comment): the link renders its frozen tracks (a FreezeService) and plays them from
   // those renders. The app's playback link only: the private links of exports and renders play every track live.
   bool freeze = false;
+  // AF.3: where sleeping tracks' renders go (empty: `cache/sleep` of the project's folder); the app has one folder for all
+  // projects. `policyClock`: the clock setAutoSleep's times are counted by (seconds; null: the steady clock; tests).
+  std::string sleepDir;
+  double (*policyClock)() = nullptr;
   // FZ.2: the tracks whose own contribution is exported as bus "<id>:own" (doc::LowerOptions::captureOwn; the freeze
   // render's private link, makeOfflineLink). Empty: none.
   std::vector<doc::TrackId> captureOwn;
@@ -923,6 +928,7 @@ public:
     TrackSleepState state = TrackSleepState::Live;
     bool asked = false;
     std::string why;            // it was refused, or what woke it
+    SleepEnd end = SleepEnd::Woken;  // ... of which kind
     float progress = 0.0f;      // Rendering
     float differenceDb = 0.0f;  // the last sounding 50 ms both sides ran: difference / level
     SleepRenderStats stats;
@@ -934,6 +940,26 @@ public:
   bool requestSleep(doc::TrackId track);
   void requestWake(doc::TrackId track, bool urgent);
   TrackSleep trackSleep(doc::TrackId track) const;
+  // ---- AF.3 (project_link_autosleep.cpp): heavy tracks fall asleep by themselves (sleep_policy.h says which and when) -----
+  // Off by default. UI thread, once a second with playhead(). None starts while a session records or backgroundHold.
+  struct AutoSleep {
+    bool on = false;
+    float trackPercent = 2.0f;     // a track that costs this much of a core, 2 min after it was last touched
+    float projectPercent = 40.0f;  // the load from which on the dearest go after 15 s, until a quarter less runs
+    uint64_t diskBytes = kSleepDiskBytes;
+    friend bool operator==(const AutoSleep&, const AutoSleep&) = default;
+  };
+  void setAutoSleep(const AutoSleep& a);  // off: what sleeps by itself wakes
+  const AutoSleep& autoSleep() const noexcept { return autoSleep_; }
+  // The CPU meter's reading over the time since the last call (%; < 0: none). Null: no load is known.
+  void setEngineLoad(std::function<double()> fn) { engineLoad_ = std::move(fn); }
+  // What the CPU meter would show with every track awake; < 0 while none sleeps.
+  double awakeLoad() const;
+  void holdBackgroundRenders(bool on);  // an export runs
+  std::string sleepDir();
+  std::optional<uint64_t> sleepDiskBytes() const { return freeze_ != nullptr ? freeze_->sleepBytes() : std::nullopt; }
+  void countSleepRenders();             // for sleepDiskBytes, in the background
+  void clearSleepRenders();             // every render no track plays; what plays one wakes first, then its render goes too
   // The wires as the last lowering placed them (doc::wireStates; UI thread, after a structural change).
   std::span<const doc::WireState> wireStates() const noexcept { return wireStates_; }
   // WI.2 (docs/plans/RB.md D1, ARCHITECTURE "Cut wires"): why wire `w` is cut from the compile — the type error the
@@ -1298,10 +1324,21 @@ private:
   void pumpSleep();                                  // UI thread: playhead()
   void sleepOnChange();                              // before a document change is applied
   void sleepOnTransport(const engine::TransportCommand& c);  // before it is posted
-  void wakeSleeper(Sleeper& s, bool urgent, std::string why);
+  void wakeSleeper(Sleeper& s, bool urgent, std::string why, SleepEnd end = SleepEnd::Failed);
   void leaveSleep(Sleeper& s, bool urgent);
   void giveSleeper(Sleeper& s);
   void clearSleepers();
+  struct AutoState;                                  // AF.3
+  struct AutoStateDeleter {
+    void operator()(AutoState* s) const noexcept;
+  };
+  static AutoState* newAutoState();
+  std::unique_ptr<AutoState, AutoStateDeleter> auto_{newAutoState()};  // UI thread
+  AutoSleep autoSleep_;
+  std::function<double()> engineLoad_;
+  bool backgroundHold_ = false, sleepClearing_ = false;
+  void pumpAutoSleep();                              // UI thread: playhead()
+  void forgetAutoSleep();
   void dropSleepers() noexcept;                      // the destructor's
   bool calmTurn(const Sleeper& s) const;
   uint32_t sleepUnit(doc::TrackId track) const;      // in the running layout

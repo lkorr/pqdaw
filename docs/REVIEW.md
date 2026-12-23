@@ -4951,3 +4951,13 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Stopped: it shows the place at the start marker. A highlight is lit, the rest goes dark.
 - Pictures: `visualizer_turn_*.png` (test case "visualizer turn pictures"). Check on a real mix: whether 3D is calm enough while
   playing, whether Front with many tracks can be read. Not tried in the live app.
+
+## 2026-12-23 · AF.3 👁 Heavy tracks flatten themselves (off until you switch it on)
+- Preferences > Audio has a new section, CPU: "Flatten heavy tracks in the background" (off), what counts as heavy (one track 2 %,
+  the whole song 40 %), how much disk it may use (2 GB, for all songs together), how much is used, Clear. The window is a
+  little taller for it.
+- Switched on: a track you leave alone plays a recording of itself. Muted: after 20 s from 0.5 %. Otherwise after 2 min from
+  2 %. When the CPU meter would go over 40 %, the heaviest go after 15 s until about 30 % is left.
+- Selecting the track or changing anything on it makes it live again. Nothing shows that it sleeps, except the CPU meter's info
+  text: what it would read with every track live.
+- Look at: whether you ever hear or see the change, and whether the wording in Preferences is clear. Not tried in the live app.

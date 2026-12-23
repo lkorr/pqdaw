@@ -233,6 +233,7 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window*
     lc.sampleRate = audio.sampleRate;
     lc.blockFrames = deviceImageBlock(audio.bufferFrames);  // PX.8 (the device manager follows the stream's buffer)
     lc.freeze = true;  // FZ.2: frozen tracks play their renders
+    lc.sleepDir = flattenedDir();  // AF.3
     // BR.S / PB.8: an added plugin's block is painted ("Loading …") before the plugin loads; a project's plugins load
     // after it opened, one per frame.
     lc.deferPluginCreate = true;
@@ -271,6 +272,7 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window*
     ProjectLink* lk = app->link_.get();
     app->export_->setPlugins([lk] { return lk->capturePluginStates(); }, &lk->pluginMainThread());
   }
+  if (app->link_) app->export_->onRunning = [lk = app->link_.get()](bool on) { lk->holdBackgroundRenders(on); };  // AF.3
   app->ctx_->setExportPort(app->export_.get());
   // VZ.1: the display modules' saved defaults (SAVE DEFAULT on their sheets): new instances start from them.
   loadMetaDefaults(userSettingsPath());

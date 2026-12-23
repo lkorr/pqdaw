@@ -463,6 +463,25 @@ bool loadMtsEspMaster(const std::string& path) {  // VP.11
 
 Status saveMtsEspMaster(const std::string& path, bool on) { return saveSection(path, "mtsEsp", json(on), "master"); }
 
+views::FlattenPrefs loadFlattenPrefs(const std::string& path) {  // AF.3
+  views::FlattenPrefs p;
+  using F = views::FlattenPrefs;
+  const json on = sectionField(path, "flatten", "on");
+  if (on.is_boolean()) p.on = on.get<bool>();
+  auto number = [&](const char* key, float& to, float lo, float hi) {
+    const json f = sectionField(path, "flatten", key);
+    if (f.is_number()) to = std::clamp(f.get<float>(), lo, hi);
+  };
+  number("trackPercent", p.trackPercent, F::kTrackMin, F::kTrackMax);
+  number("projectPercent", p.projectPercent, F::kProjectMin, F::kProjectMax);
+  number("diskGb", p.diskGb, F::kDiskMin, F::kDiskMax);
+  return p;
+}
+
+Status saveFlattenPrefs(const std::string& path, const views::FlattenPrefs& p) {
+  return saveSection(path, "flatten", json{{"on", p.on}, {"trackPercent", p.trackPercent}, {"projectPercent", p.projectPercent}, {"diskGb", p.diskGb}});
+}
+
 std::vector<std::string> loadLibraryFolders(const std::string& path) {
   std::vector<std::string> out;
   const json f = libraryField(path, "folders");
@@ -555,6 +574,12 @@ std::string libraryDataDir() {
   const std::string local = envUtf8(L"LOCALAPPDATA");
   if (local.empty()) return {};
   return ensureDir(pathFromUtf8(local) / "pqdaw" / "library");
+}
+
+std::string flattenedDir() {
+  if (std::string s = envUtf8(L"PQ_SETTINGS_DIR"); !s.empty()) return utf8Of(pathFromUtf8(s) / "flattened");
+  const std::string local = envUtf8(L"LOCALAPPDATA");
+  return local.empty() ? std::string() : utf8Of(pathFromUtf8(local) / "pqdaw" / "flattened");
 }
 
 std::string userLibraryDir() {

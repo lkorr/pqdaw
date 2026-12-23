@@ -407,7 +407,8 @@ TEST_CASE("AF.2 sleep: no folder to write into, a render that vanished, an edit 
     REQUIRE(r.a->link->waitForFreeze(60.0));
     r.run(0.1);
     CHECK(r.sleep().state == State::Live);
-    CHECK_FALSE(fs::exists(r.dir / "cache" / "freeze" / (std::to_string(r.f.lead.value) + "-sleep.json")));
+    std::error_code ec;
+    CHECK((!fs::exists(r.dir / "cache" / "sleep") || fs::is_empty(r.dir / "cache" / "sleep", ec)));
   }
   SUBCASE("found again, and its file gone") {
     r.ready(r.f.lead);
@@ -420,7 +421,7 @@ TEST_CASE("AF.2 sleep: no folder to write into, a render that vanished, an edit 
     r.a->link->requestWake(r.f.lead, true);
     r.run(0.3);
     r.a->link->collect();
-    for (const auto& e : fs::directory_iterator(r.dir / "cache" / "freeze"))
+    for (const auto& e : fs::directory_iterator(r.dir / "cache" / "sleep"))
       if (e.path().extension() == ".wav") fs::resize_file(e.path(), 10);  // (a broken file)
     CHECK(r.a->link->requestSleep(r.f.lead));
     REQUIRE(r.a->link->waitForFreeze(60.0));

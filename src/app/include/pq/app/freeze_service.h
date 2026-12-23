@@ -188,6 +188,9 @@ Result<OwnRender> renderTrackOwn(const OwnRenderRequest& rq);
 inline constexpr double kSleepAgreeDb = -60.0;
 inline constexpr uint32_t kSleepLapsMin = 8;
 inline constexpr double kSleepLapSeconds = 120.0;
+// AF.3: the sleeping tracks' folder ("Sleeping tracks' folder" below).
+inline constexpr uint64_t kSleepDiskBytes = 2ull << 30;     // what its renders may take together, unless told otherwise
+inline constexpr uint64_t kSleepLeastFree = 5ull << 30;     // no render that would leave the disk less than this
 struct SleepRenderStats {
   uint32_t laps = 0;           // rendered (loop)
   double differenceDb = -300;  // the last two laps' worst 50 ms (loop)
@@ -224,6 +227,8 @@ public:
     // service (waitIdle, the destructor).
     MainThreadCalls* pluginMainThread = nullptr;
     std::function<PluginStates(const std::vector<doc::DeviceId>&)> capturePlugins;
+    // AF.3: the free bytes of the disk a folder is on (null: the file system's answer; tests).
+    std::function<uint64_t(const std::filesystem::path&)> freeBytes;
   };
   // A render the link publishes: the file of the track's newest finished render (current or stale).
   struct Render {
@@ -255,14 +260,19 @@ public:
   void setRate(double rate);
 
   // AF.2 (UI thread): sleeping tracks' renders (renderTrackAsHeard), beside the frozen tracks' and never touching them:
-  // the same thread (one render at a time, frozen tracks first), folder and key (which also names the range), their own
-  // `<track>-sleep.json`. `document`: freezeDocument's. A new request for a track replaces its last.
+  // the same thread (one render at a time, frozen tracks first) and key (which also names the range). `document`:
+  // freezeDocument's. A new request for a track replaces its last.
+  // AF.3, Sleeping tracks' folder: a folder of their own, one for all projects (`dir`), so nothing in it is ever needed by
+  // a project, its undo history or a frozen track: any file no track plays may go. `<track>-<rate>-<hex>.wav`, named by its
+  // key, and a `.json` of the same name whose write time says when the render was last asked for. Before a render the least
+  // recently used go until it fits into setSleepLimit's bytes; it fails when it cannot fit, or when it would leave the disk
+  // less than kSleepLeastFree.
   struct SleepRequest {
     doc::TrackId track;
     doc::Snapshot document;
     bool loop = false, unheard = false;
     Ticks from = 0, to = 0;  // loop
-    std::string cacheDir, projectDir;
+    std::string dir, projectDir;
   };
   struct SleepResult {
     Render file;             // ok
@@ -278,6 +288,11 @@ public:
   float sleepProgress(doc::TrackId track) const;   // 0 … 1; 0: none runs
   // While held, no sleep render goes on (tracks are waking: the CPU is theirs). Any thread.
   void holdSleepRenders(bool on);
+  void setSleepLimit(uint64_t bytes);
+  // On the service thread: counts the folder's renders, deletes what is over the limit; `clear`: every file no track plays
+  // (one that is still being read is tried again for some seconds).
+  void tidySleepRenders(const std::string& dir, bool clear);
+  std::optional<uint64_t> sleepBytes() const;  // what they take, as last counted (any thread; nullopt: not counted yet)
 
   bool empty() const;                                  // no frozen track (any thread)
   std::vector<Render> renders() const;                 // UI thread: the files to publish
@@ -345,7 +360,10 @@ private:
   void renderJob(const std::shared_ptr<Job>& job);  // service thread, mutex_ not held
   void finish(const std::shared_ptr<Job>& job);     // mutex_ held: the job ends (to results_)
   void deliver(const std::shared_ptr<Job>& job);    // mutex_ held: its result, to who asked for it
-  void sweep(const std::filesystem::path& dir);     // service thread, mutex_ not held (M5)
+  void sweep(const std::filesystem::path& dir, bool shared = false);  // service thread, mutex_ not held (M5)
+  // AF.3, service thread, mutex_ not held.
+  uint64_t trimSleep(const std::filesystem::path& dir, uint64_t limit, bool clear = false, size_t* left = nullptr);
+  Status roomForSleep(const Job& job);
   void bump() noexcept { gen_.fetch_add(1, std::memory_order_acq_rel); }
 
   Options opt_;
@@ -362,6 +380,17 @@ private:
   std::map<uint32_t, SleepEntry> sleeps_;               // AF.2, by track id (under mutex_)
   std::vector<std::shared_ptr<Job>> sleepResults_;
   std::atomic<bool> holdSleep_{false};
+  std::atomic<uint64_t> sleepLimit_{kSleepDiskBytes};
+  static constexpr uint64_t kNotCounted = ~0ull;
+  std::atomic<uint64_t> sleepBytes_{kNotCounted};
+  struct Tidy {  // (under mutex_)
+    std::filesystem::path dir;
+    bool clear = false;
+    double due = 0.0;
+    int tries = 0;
+  };
+  std::optional<Tidy> tidy_;
+  bool tidying_ = false;
   std::vector<std::string> superseded_;
   Stats stats_;
   uint32_t nextClip_ = 0x80000000u;  // render clip ids: above every document id

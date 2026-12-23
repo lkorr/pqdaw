@@ -121,6 +121,18 @@ another history; the two free phases differed by 0 and -13 dB.
 - Many at once (tempo change, undo, loop change): no render runs meanwhile; the edited track goes first, calm ones wait their
   turn when the audio thread would run over.
 
+## What AF.3 decided (2026-12-23)
+- Unit: a track's cost and the CPU meter are both "% of one core", but costs are summed over the threads and the meter is the
+  callback's wall time. Checked on one thread (test "one unit"). With a worker pool the project rule takes the share the meter
+  shows of the sum. The track rules use the cost itself.
+- The project rule decides by the load with every track awake (meter + what the sleepers save): over 40 % on, under 30 %
+  (three quarters) off; while on, tracks go until what still runs is under 30 %. A track woken by hand sleeps again after 15 s.
+- The muted threshold is a quarter of the track threshold (0.5 of 2 %). In a busy project a track under 0.2 % is left alone.
+- Back-off: a failure, or woken within 60 s of falling asleep: 2 min, then double, 32 min at most. An edit forgets it.
+- The renders have one folder for all projects, apart from Freeze's: whether an undo step or another song needs a manual
+  render cannot be told from its file. Named by their keys, so an undo finds the old render again.
+- A mapped knob and an undo are edits; turning an automated knob is a touch too. Faders, mute, solo, colour are not.
+
 ## Tasks
 - AF.0 Findings 1-6 (they also hit the manual Freeze), each with a test.
 - AF.1 Cost per track from the unit costs; the "depends on the song position only" and "who reads it" analyses, with tests per case.
