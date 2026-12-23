@@ -32,6 +32,7 @@
 #include "pq/views/render_edit_port.h"
 #include "pq/views/view_context.h"
 #include "pq/document/edit_clips.h"
+#include "../support/blocks.h"
 #include "pq/document/edit_devices.h"
 #include "pq/document/edit_panels.h"
 #include "pq/document/edit_tracks.h"
@@ -705,4 +706,56 @@ TEST_CASE("BR22.M groove: Consolidate keeps the swing of the slices it renders; 
   const double db = nullDb(before, a.bus(0, to, a.link->trackOutBus(t)));
   MESSAGE("consolidated slices under a groove: " << db << " dB");
   CHECK(db <= -100.0);
+}
+
+TEST_CASE("FZ.5: Flatten keeps what comes or goes without a cable: a Return X's sum, a heard Audio In; with a Send X it says why not") {
+  App a("flatten_uncabled");
+  DocumentStore& st = a.ctx->store();
+  auto bus = [&](TrackId t, bool send) {
+    const DeviceId d = test_blocks::appendAfter(st, t, std::string(send ? kBusSendDevice : kBusReturnDevice));
+    a.dispatch(SetDeviceSetting{d, std::string(kBusSetting), static_cast<double>(a.f.echo.value)});
+    return d;
+  };
+  const DeviceId send = bus(a.f.lead, true);
+  (void)bus(a.f.mos, false);
+  a.dispatch(must(ops::createTrack(a.doc(), st.ids(), TrackKind::Audio, {}, "In")));
+  TrackId in;
+  forEachTrack(a.doc(), [&](const Track& t, const Track*) { in = t.name == "In" ? t.id : in; });
+  REQUIRE(in.valid());
+  Wire w;
+  w.id = st.ids().wire();
+  w.mixerOut = a.f.lead;
+  w.recordInput = in;
+  a.dispatch(AddWire{w});
+  a.dispatch(SetTrackMonitor{in, MonitorMode::In});
+  const Ticks to = 2 * kBar;
+  std::vector<Channels> before;
+  const TrackId tracks[] = {a.f.lead, a.f.mos, in, a.f.echo};
+  for (const TrackId t : tracks) before.push_back(a.bus(0, to, a.link->trackOutBus(t)));
+  for (const TrackId t : {a.f.lead, a.f.mos, in}) {
+    a.dispatch(SetTrackFrozen{t, true});
+    REQUIRE(a.link->waitForFreeze());
+    a.settle();
+    (void)a.bus(0, kPpq / 8);  // (the engine takes what was published)
+    REQUIRE_MESSAGE(a.link->frozenSlot(t) != app::ProjectLink::kNoSlot, a.link->freezeStatus(t).error);
+  }
+  // Lead's notes play into the Send X through its blocks: gone once it is audio, so Flatten says so.
+  const Status can = ops::flattenable(a.doc(), a.f.lead);
+  REQUIRE_FALSE(can.ok());
+  CHECK(can.error().message.find("Send") != std::string::npos);
+  views::RenderEditJob job;
+  job.kind = views::RenderEditJob::Kind::Flatten;
+  job.tracks = {a.f.mos, in};
+  a.run(job);
+  INFO(a.ctx->status());
+  CHECK(a.track(a.f.mos).kind == TrackKind::Audio);
+  CHECK(findDevice(a.doc(), send).track != nullptr);
+  CHECK(a.track(a.f.mos).devices.empty());
+  CHECK(findWire(a.doc(), w.id) == nullptr);
+  for (size_t k = 0; k < before.size(); ++k) {
+    CAPTURE(k);
+    const double db = nullDb(before[k], a.bus(0, to, a.link->trackOutBus(tracks[k])));
+    MESSAGE("flattened vs live: track " << k << " " << db << " dB");
+    CHECK(db <= -100.0);
+  }
 }

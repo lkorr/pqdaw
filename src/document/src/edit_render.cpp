@@ -89,7 +89,7 @@ Result<std::unordered_set<uint32_t>> flattenKeep(const Project& p, const Track& 
     source = source || (w.noteSource == t.id && !w.toMixer() && kept.count(w.to.value) != 0);
   if (source)
     return invalid(std::string("its own ") + (t.kind == TrackKind::Midi ? "notes" : "audio") +
-                   " still play another track (a cable from its source, or through its blocks): disconnect it to flatten");
+                   " still play another track (a cable or a Send block, from its source or through its blocks): disconnect it to flatten");
   return kept;
 }
 
@@ -120,6 +120,8 @@ EditResult flattenTrack(const Project& p, IdSource& ids, TrackId track, const Sa
     if (w.noteSource == track) b.commands.push_back(RemoveWire{w.id});
   for (const Wire& w : wiresOf(p))  // a kept block's cables into its own mixer: that is in the render
     if (w.mixer == track && !w.fromNoteSource() && kept->count(w.from.value) != 0) b.commands.push_back(RemoveWire{w.id});
+  for (const Wire& w : wiresOf(p))  // FZ.5: what its Audio In is heard through is in the render (one only recorded stays)
+    if (w.recordInput == track && monitorGate(t->mixer, true) > 0.0f) b.commands.push_back(RemoveWire{w.id});
   // The blocks that do not keep running: each one whose group stays (or none) — a removed group takes its members, and
   // every removed block its cables.
   for (const DevicePtr& d : t->devices)
