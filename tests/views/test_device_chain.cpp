@@ -568,12 +568,14 @@ TEST_CASE("device view (TB.9, real dispatch): a Sampler copied in one project is
   }
   auto a = std::make_unique<Ui>();
   unsavedIn(a->ctx, "a/unsaved", "1");
+  std::vector<doc::SampleRef> refs;
   std::vector<uint32_t> ids;
   for (const fs::path& f : {home / "files" / "kick.wav", home / "a/unsaved/1/take.wav"}) {
     auto r = doc::makeSampleRef(a->ctx.store().ids(), u8(f), {}, probe);
     REQUIRE(r.ok());
     REQUIRE(a->ctx.store().dispatch(doc::AddSample{*r}).ok());
     ids.push_back(r->id.value);
+    refs.push_back(*r);
   }
   const auto paste = [&](uint32_t sample) {
     doc::SamplerOptions o;
@@ -599,6 +601,16 @@ TEST_CASE("device view (TB.9, real dispatch): a Sampler copied in one project is
   CHECK(b.ctx.status() == "Pasted: 1 sample added to the project");
   CHECK(paste(ids[0]).id == kick.id);
   CHECK(doc::samplesOf(*b.ctx.doc()).size() == table + 1);
+  // In its own project, after what added the sample there was undone: its entry comes back with the blocks.
+  const doc::SampleId kickThere{ids[0]};
+  while (doc::findSample(*a->ctx.doc(), kickThere) != nullptr) REQUIRE(a->ctx.store().undo());
+  a->ctx.setSelectedTrack(a->keys);
+  a->d.tree().layoutNow();
+  REQUIRE(a->view().paste());
+  REQUIRE(doc::findSample(*a->ctx.doc(), kickThere) != nullptr);
+  REQUIRE(a->ctx.store().undo());
+  CHECK(doc::findSample(*a->ctx.doc(), kickThere) == nullptr);
+  if (doc::findSample(*a->ctx.doc(), refs[1].id) == nullptr) REQUIRE(a->ctx.store().dispatch(doc::AddSample{refs[1]}).ok());  // the paste ended the redo
   // A take: this project's own copy, whatever becomes of the other project.
   a->ctx.setBlockClipboard({});
   doc::SamplerOptions o;

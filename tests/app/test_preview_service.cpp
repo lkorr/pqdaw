@@ -147,6 +147,28 @@ TEST_CASE("preview service: with the head loaded on selection, the next device c
   CHECK_FALSE(svc.attached());
 }
 
+TEST_CASE("preview service (TB.5): a tab switched away from while it plays is stopped for good: no cue source, no stream kept, not playing") {
+  Rig r;
+  PreviewService svc(r.link->samplePool(), r.link->engine().config().sampleRate, r.out.get());
+  const std::string a = r.wav("a.wav", 1.0);
+  svc.select(a);
+  for (int i = 0; i < 1000 && !svc.loaded(a); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  views::PreviewRequest req;
+  req.path = a;
+  svc.play(req);
+  (void)r.callback();
+  REQUIRE(svc.playing());
+  svc.stop();  // ProjectTab::park: no callback comes between these
+  svc.setOutput(nullptr);
+  CHECK_FALSE(svc.attached());
+  CHECK_FALSE(svc.playing());
+  svc.setOutput(r.out.get());  // shown again
+  CHECK_FALSE(svc.playing());
+  CHECK(r.callback() == 0.0f);
+  svc.play(req);
+  CHECK(r.callback() != 0.0f);
+}
+
 TEST_CASE("preview service: a cold start (no selection first) and the cue pair") {
   Rig r(4);
   PreviewService svc(r.link->samplePool(), r.link->engine().config().sampleRate, r.out.get());

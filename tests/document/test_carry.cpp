@@ -3,6 +3,8 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -51,14 +53,15 @@ TEST_CASE("carry (TB.9): samples are taken along with the path they have now, an
   CHECK(c[2].ref.path == "E:/moved/snare.wav");
 
   DocumentStore to;
-  for (const SampleRef& r : {sample(1, "D:/other/one.wav", 77), sample(2, "samples/same.wav", 11), sample(3, "E:/MOVED/Snare.wav", 0), sample(4, "D:/x/gone.wav", 33)})
+  for (const SampleRef& r : {sample(1, "D:/stems/fx.wav", 11), sample(2, "samples/Kick.wav", 11), sample(3, "E:/MOVED/Snare.wav", 0), sample(4, "D:/x/gone.wav", 33)})
     REQUIRE(to.dispatch(AddSample{r}).ok());
   to.ids().reserveThrough(4);  // (as loading a project does)
-  const std::vector<SampleResolution> here = {at(1, "D:/other/one.wav"), at(2, "C:/b/samples/same.wav"), at(3, "E:/MOVED/Snare.wav"), at(4, "")};
+  const std::vector<SampleResolution> here = {at(1, "D:/stems/fx.wav"), at(2, "C:/b/samples/Kick.wav"), at(3, "E:/MOVED/Snare.wav"), at(4, "")};
   const Result<AdoptedSamples> a = adoptSamples(*to.current(), to.ids(), c, here, "C:/b", noTake);
   REQUIRE(a.ok());
-  // kick: the same content under another name; snare: the same file (its hash not known here); the missing one: a new
-  // entry (the one here is missing as well, and may be found again elsewhere).
+  // kick: the same name and content, not the stem of the same length that is silent where the hash looks; snare: the same
+  // file (its hash not known here); the missing one: a new entry (the one here is missing as well, and may be found again
+  // elsewhere).
   REQUIRE(a->ids.size() == 3);
   REQUIRE(a->added.size() == 1);
   CHECK(a->ids[0] == std::pair<uint32_t, uint32_t>{3, a->added[0].id.value});
@@ -68,18 +71,30 @@ TEST_CASE("carry (TB.9): samples are taken along with the path they have now, an
   CHECK(a->added[0].path == "D:/x/gone.wav");
 
   // Takes are placed in the target's folder, and only when they are new there.
-  std::vector<CarriedSample> takes = {{sample(5, "C:/clip/take.wav", 55), true}, {sample(6, "C:/clip/known.wav", 77), true}};
+  const std::filesystem::path dir = std::filesystem::temp_directory_path() / "pq_test_carry";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir / "clip");
+  std::filesystem::create_directories(dir / "b");
+  std::ofstream(dir / "clip" / "known.wav") << "a take";
+  std::ofstream(dir / "b" / "Take 1.wav") << "a look";
+  std::filesystem::create_hard_link(dir / "clip" / "known.wav", dir / "b" / "known (2).wav");  // as an earlier paste left it
+  const std::vector<SampleResolution> linked = {at(1, (dir / "b" / "known (2).wav").generic_string()), at(2, (dir / "b" / "Take 1.wav").generic_string())};
+  std::vector<CarriedSample> takes = {{sample(5, "C:/clip/Take 1.wav", 11), true},  // another one of that name, length and hash
+                                      {sample(6, (dir / "clip" / "known.wav").generic_string(), 11), true},
+                                      {sample(7, "C:/clip/take 1.wav", 11), true}};  // (the first again)
   std::vector<std::string> placed;
-  const Result<AdoptedSamples> t = adoptSamples(*to.current(), to.ids(), takes, here, "C:/b", [&](const std::string& p) -> Result<std::string> {
+  const Result<AdoptedSamples> t = adoptSamples(*to.current(), to.ids(), takes, linked, "C:/b", [&](const std::string& p) -> Result<std::string> {
     placed.push_back(p);
     return std::string("C:/b/samples/recorded/take.wav");
   });
   REQUIRE(t.ok());
-  CHECK(placed == std::vector<std::string>{"C:/clip/take.wav"});
+  CHECK(placed == std::vector<std::string>{"C:/clip/Take 1.wav"});
   REQUIRE(t->added.size() == 1);
   CHECK(t->added[0].path == "samples/recorded/take.wav");  // inside the project: relative
   CHECK(t->ids[1] == std::pair<uint32_t, uint32_t>{6, 1});
-  CHECK_FALSE(adoptSamples(*to.current(), to.ids(), takes, here, "C:/b", noTake).ok());
+  CHECK(t->ids[2] == std::pair<uint32_t, uint32_t>{7, t->added[0].id.value});
+  CHECK_FALSE(adoptSamples(*to.current(), to.ids(), takes, linked, "C:/b", noTake).ok());
+  std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("carry (TB.9): blocks for another project: samples replaced, no return track, no saved plugin state; one undo step") {

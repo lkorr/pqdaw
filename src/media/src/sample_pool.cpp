@@ -256,16 +256,19 @@ PooledSample::~PooledSample() {
 SamplePool::SamplePool(PoolConfig config) : config_(std::move(config)), streams_(config_.streamSlots, config_.ringFloats) {
   if (config_.decodedCacheDir.empty()) config_.decodedCacheDir = defaultCacheDir();
   budget_ = config_.budget ? config_.budget : std::make_shared<PoolBudget>(config_.budgetBytes);
-  std::lock_guard lock(budget_->mutex_);
-  budget_->pools_.push_back(this);
+  {
+    std::lock_guard lock(budget_->listMutex_);
+    budget_->pools_.push_back(this);
+  }
   wakeEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
   filledEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 }
 
 SamplePool::~SamplePool() {
   {
-    std::lock_guard lock(budget_->mutex_);  // (another pool making room may be looking through this one)
+    std::unique_lock lock(budget_->listMutex_);
     std::erase(budget_->pools_, this);
+    budget_->idle_.wait(lock, [&] { return busy_ == 0; });  // (another pool making room may be looking through this one)
   }
   stopDiskThread();
   if (wakeEvent_) CloseHandle(wakeEvent_);
@@ -514,26 +517,29 @@ Result<PinRef> SamplePool::pin(const SampleRef& ref, uint32_t mipLevels) {
   if (static_cast<double>(info.frames) > kPinMaxSeconds * static_cast<double>(std::max<uint32_t>(info.sampleRate, 1)))
     return Error{ErrorCode::Unsupported,
                  detail::pathUtf8(s.path_) + " is longer than 10 minutes: a sampler plays at most 10 minutes", {}};
+  bool streamed = false;
   {
     std::lock_guard budget(budget_->mutex_);  // vs demotions (makeRoom): pinned before any can pick it
-    {
+    streamed = s.streamSource_ != 0;
+    std::lock_guard lock(mutex_);
+    ++s.pins_;
+  }
+  if (streamed) {  // promote: decode the whole file into a new residency (TB.8: without the lock, other pools load meanwhile)
+    auto failed = [&](Error e) -> Result<PinRef> {
       std::lock_guard lock(mutex_);
-      ++s.pins_;
-    }
-    if (s.streamSource_ != 0) {  // promote: decode the whole file into a new residency
-      auto failed = [&](Error e) -> Result<PinRef> {
-        std::lock_guard lock(mutex_);
-        --s.pins_;
-        return e;
-      };
-      if (config_.reclaimer == nullptr)
-        return failed(Error{ErrorCode::Unsupported, "pin: a streamed sample needs the pool's reclaimer", {}});
-      auto decoder = Decoder::open(s.path_);
-      if (!decoder) return failed(std::move(decoder).error());
-      auto r = allocResidency(info, static_cast<int64_t>(info.frames));
-      auto got = decodeInto(**decoder, *r, 0, static_cast<int64_t>(info.frames));
-      if (!got) return failed(std::move(got).error());
-      r->view.frames = r->view.residentFrames = *got;
+      --s.pins_;
+      return e;
+    };
+    if (config_.reclaimer == nullptr)
+      return failed(Error{ErrorCode::Unsupported, "pin: a streamed sample needs the pool's reclaimer", {}});
+    auto decoder = Decoder::open(s.path_);
+    if (!decoder) return failed(std::move(decoder).error());
+    auto r = allocResidency(info, static_cast<int64_t>(info.frames));
+    auto got = decodeInto(**decoder, *r, 0, static_cast<int64_t>(info.frames));
+    if (!got) return failed(std::move(got).error());
+    r->view.frames = r->view.residentFrames = *got;
+    std::lock_guard budget(budget_->mutex_);
+    if (s.streamSource_ != 0) {  // (else another pin of it was faster)
       const uint64_t bytes = residencyBytes(*r);
       std::unique_ptr<Residency> retired = std::move(s.owned_);
       s.owned_ = std::move(r);
@@ -711,10 +717,41 @@ void SamplePool::countHeads(int64_t bytes) noexcept {
   budget_->used_.fetch_add(static_cast<uint64_t>(bytes), std::memory_order_relaxed);
 }
 
+SamplePool::Reading::Reading(const SamplePool& pool) : reclaimer_(pool.config_.reclaimer) {
+  if (reclaimer_ == nullptr) return;  // (then nothing is ever replaced)
+  std::optional<EpochReclaimer::ReaderId> id;
+  while (!(id = reclaimer_->registerReader())) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  id_ = *id;
+}
+
+SamplePool::Reading::~Reading() {
+  if (reclaimer_ == nullptr) return;
+  reclaimer_->unregisterReader(id_);
+  if (reclaimer_->pending() != 0) (void)reclaimer_->collect();  // what waited for this reader alone (a parked project has no other)
+}
+
 // Demotes fully resident samples, the least recently used first, until `incoming` more bytes fit: those of the pools
 // behind, then (`own`) this pool's that no image reads. Without `own` this pool keeps all (its caller reads one of them).
 // False: they do not fit.
 bool SamplePool::makeRoom(uint64_t incoming, bool own) {
+  if (fits(incoming)) return true;
+  struct Use {  // these pools stay until this is through: the last thing here to go
+    PoolBudget& b;
+    std::vector<SamplePool*> pools;
+    explicit Use(PoolBudget& budget) : b(budget) {
+      std::lock_guard lock(b.listMutex_);
+      pools = b.pools_;
+      for (SamplePool* p : pools) ++p->busy_;
+    }
+    ~Use() {
+      {
+        std::lock_guard lock(b.listMutex_);
+        for (SamplePool* p : pools) --p->busy_;
+      }
+      b.idle_.notify_all();
+    }
+  } use(*budget_);
+  std::vector<SampleRef> refused;  // a demotion failed (its file is gone, its cache file cannot be written)
   while (!fits(incoming)) {
     SampleRef victim;
     std::vector<SampleRef> alive;  // dropped after the locks: a last reference must not destroy under one
@@ -725,18 +762,22 @@ bool SamplePool::makeRoom(uint64_t incoming, bool own) {
         SampleRef e = w.lock();
         if (!e) continue;
         if (e->streamSource_ == 0 && (imageToo || e->inUse_ != p.useEpoch_) && e->pins_ == 0 &&
-            (!victim || e->lastUse_ < victim->lastUse_))
+            e->owned_->view.frames > p.config_.headFrames &&  // (a head would hold all of it: nothing to gain)
+            (!victim || e->lastUse_ < victim->lastUse_) && std::find(refused.begin(), refused.end(), e) == refused.end())
           victim = e;
         alive.push_back(std::move(e));
       }
     };
-    for (SamplePool* p : budget_->pools_)
+    for (SamplePool* p : use.pools)
       if (p->behind_.load(std::memory_order_relaxed) && (own || p != this)) look(*p, true);
     if (!victim && own && !behind_.load(std::memory_order_relaxed)) look(*this, false);
     alive.clear();
     if (!victim) return false;
     SamplePool& from = *victim->pool_;
-    if (!from.demote(const_cast<PooledSample&>(*victim))) return false;
+    if (!from.demote(const_cast<PooledSample&>(*victim))) {
+      refused.push_back(std::move(victim));
+      continue;
+    }
     // Nothing else may come by there for a long time to free it (its readers are offline, so it goes now).
     if (&from != this) (void)from.config_.reclaimer->collect();
   }

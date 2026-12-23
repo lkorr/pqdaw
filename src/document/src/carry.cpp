@@ -3,7 +3,9 @@
 #include "pq/document/carry.h"
 
 #include <algorithm>
+#include <filesystem>
 #include <memory>
+#include <system_error>
 
 #include "edit_common.h"
 #include "pq/document/commands.h"
@@ -20,6 +22,12 @@ std::string pathKeyOf(std::string_view path) {
   for (char& c : k) c = c == '\\' ? '/' : c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
   return k;
 }
+
+std::string_view nameOf(std::string_view key) {  // of a pathKeyOf
+  const size_t at = key.rfind('/');
+  return at == std::string_view::npos ? key : key.substr(at + 1);
+}
+std::filesystem::path pathOf(std::string_view utf8) { return std::filesystem::path(std::u8string(utf8.begin(), utf8.end())); }
 
 const SampleResolution* resolutionOf(std::span<const SampleResolution> resolved, SampleId id) {
   const auto it = std::find_if(resolved.begin(), resolved.end(), [&](const SampleResolution& r) { return r.id == id; });
@@ -46,17 +54,31 @@ Result<AdoptedSamples> adoptSamples(const Project& target, IdSource& ids, std::s
                                     std::span<const SampleResolution> resolved, std::string_view projectDir,
                                     const std::function<Result<std::string>(const std::string& path)>& placeTake) {
   AdoptedSamples out;
+  std::vector<std::pair<std::string, uint32_t>> adopted;  // the file → its entry here
   for (const CarriedSample& c : carried) {
     const std::string key = pathKeyOf(c.ref.path);
+    if (const auto it = std::find_if(adopted.begin(), adopted.end(), [&](const auto& a) { return a.first == key; }); it != adopted.end()) {
+      out.ids.emplace_back(c.ref.id.value, it->second);
+      continue;
+    }
+    // The hash covers three windows of the file only: stems of one length that are silent there share it, so do takes. A
+    // file must have the same name too (as in search(), samples.cpp); a take must be the very file (the paste before linked
+    // it here): it is the only copy of a recording, never taken for another.
     const auto same = [&](const SampleRef& r) {
       const SampleResolution* at = resolutionOf(resolved, r.id);
       if (at == nullptr) return false;  // (missing here: the carried file is there, or no worse)
-      return (r.contentHash != 0 && r.contentHash == c.ref.contentHash && r.size == c.ref.size) || pathKeyOf(at->path) == key;
+      const std::string here = pathKeyOf(at->path);
+      if (here == key) return true;
+      if (r.contentHash == 0 || r.contentHash != c.ref.contentHash || r.size != c.ref.size) return false;
+      if (!c.take) return nameOf(here) == nameOf(key);
+      std::error_code ec;
+      return std::filesystem::equivalent(pathOf(at->path), pathOf(c.ref.path), ec) && !ec;
     };
     const SampleList& have = samplesOf(target);
     const auto it = std::find_if(have.begin(), have.end(), same);
     if (it != have.end()) {
       out.ids.emplace_back(c.ref.id.value, it->id.value);
+      adopted.emplace_back(key, it->id.value);
       continue;
     }
     SampleRef r = c.ref;
@@ -68,6 +90,7 @@ Result<AdoptedSamples> adoptSamples(const Project& target, IdSource& ids, std::s
     r.id = ids.sample();
     r.path = storedSamplePath(r.path, projectDir);
     out.ids.emplace_back(c.ref.id.value, r.id.value);
+    adopted.emplace_back(key, r.id.value);
     out.added.push_back(std::move(r));
   }
   return out;

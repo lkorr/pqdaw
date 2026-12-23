@@ -108,7 +108,11 @@ public:
   bool testTone() override { return output_->testTone(); }
   bool openControlPanel() override;
   views::AudioThreadInfo audioThreads() override;  // MT.1
-  void setListener(std::function<void()> fn) override { listener_ = std::move(fn); }
+  void setListener(const void* owner, std::function<void()> fn) override {
+    if (!fn && owner != listenerOwner_) return;
+    listenerOwner_ = owner;
+    listener_ = std::move(fn);
+  }
   // T6.4: MIDI input ports (Preferences → MIDI), through the app's MidiInputService (none: no ports). A hardware change
   // re-enumerates them too.
   void setMidi(MidiInputService* midi) noexcept { midi_ = midi; }
@@ -154,6 +158,7 @@ private:
   bool flattenCounted_ = false;
   void applyFlatten();
   std::function<void()> listener_;
+  const void* listenerOwner_ = nullptr;
   // Set on the UI thread while the output's threads may already call onOutput (T3.17-fix1, M3 review L12).
   std::mutex notifyMutex_;
   void (*uiNotify_)(void*) = nullptr;

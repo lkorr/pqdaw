@@ -580,6 +580,10 @@ public:
   // longer holds the discarded document) when the store's current snapshot, its undo / redo history or the last saved
   // snapshot references one.
   bool unsavedFolderInUse(std::string_view dirUtf8, bool includeStore) const;
+  // TB.7: ... or it holds that session until it is saved (heldRecovery). With several projects open the app asks the others:
+  // what one of them needs is neither offered nor deleted by this one (unset: there are no others).
+  bool usesSession(std::string_view dirUtf8) const;
+  void setUsedElsewhere(std::function<bool(const std::string& dir)> f) { usedElsewhere_ = std::move(f); }
   const std::string& projectDir() const noexcept { return projectDir_; }
   std::string projectName() const { return projectNameOf(projectDir_); }
   // The document differs from the last saved/loaded one (pointer comparison: undoing back to it is clean again), or
@@ -1382,6 +1386,9 @@ private:
   // L13 / AS.2: moves `files` into `toDir` (renamed on a name clash; never copied); (old, new) UTF-8 per file moved.
   static std::vector<std::pair<std::string, std::string>> moveStaleTakes(const std::vector<std::string>& files,
                                                                          std::string_view toDir);
+  std::function<bool(const std::string&)> usedElsewhere_;          // TB.7
+  // The moved (from, to) takes no sample of this project names, back where they were; how many.
+  size_t returnUnplacedTakes(const std::vector<std::pair<std::string, std::string>>& moved);
   size_t placeRecoveredTakes(const std::vector<std::string>& files);  // L13: on a new "Recovered" track; takes placed
   void dropStaleSession(const StaleRecordings& s);  // AS.2: its autosave folder, and itself when nothing else is left
 

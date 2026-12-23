@@ -69,6 +69,7 @@ struct AppServices {
   std::shared_ptr<SleepFolderUsers> sleepUsers;   // AF.3: one folder of renders for all tabs
   std::shared_ptr<media::PoolBudget> sampleMemory;  // TB.8: one limit for all tabs
   std::shared_ptr<views::Clipboards> clipboards;    // TB.9: a copy in one tab is pasted in another
+  std::function<bool(uint32_t id, const std::string& dir)> sessionUsed;  // TB.7: a tab but `id` needs that Unsaved folder
   std::function<void(std::string_view, const ui::ThemeParts&)> applyTheme;  // TH.1
   std::function<void()> toggleFullscreen;                                   // FS.1
 };

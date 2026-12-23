@@ -89,6 +89,7 @@ public:
   // ---- the same, now (not from inside a tree's dispatch) ----
   static constexpr size_t kNone = ~size_t{0};
   size_t indexOf(uint32_t id) const noexcept;  // kNone: closed
+  ProjectTab* tabById(uint32_t id) noexcept;  // null: closed
   void activate(size_t tab);
   void openNow(const std::string& dirUtf8);  // "" an untitled project
   void importNow(const std::string& alsPathUtf8);
@@ -120,7 +121,6 @@ private:
   bool askAllToLeave();                          // quitting: true when every project may go
   void startDevices(ProjectLink& link, const views::AudioSettings& audio, const CliOptions& o);
   void startIndexer(const views::Library& lib);
-  ProjectTab* tabById(uint32_t id) noexcept;  // null: closed
   void updateTitle();
   void syncTextInput();
   void syncPreviewRate();

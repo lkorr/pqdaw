@@ -49,6 +49,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -75,7 +76,8 @@ class SamplePool;
 // TB.8: one memory limit for the pools of several open projects (PoolConfig::budget). When a load would pass it, samples
 // of the pools behind (SamplePool::setBehind) are demoted first, also those their last image reads (nothing plays there),
 // then the loading pool's own; a load behind never takes from the pool in front. A decimated copy is worth a sample behind,
-// not one of its own pool. Pinned samples stay. Thread-safe (loader threads of several links).
+// not one of its own pool. Pinned samples stay, and so do those a head holds whole. Thread-safe (loader threads of several
+// links); a pool opens without waiting for another's load, and closes after at most one that makes room.
 class PoolBudget {
 public:
   explicit PoolBudget(uint64_t limitBytes = 2ull << 30) : limit_(limitBytes) {}
@@ -88,7 +90,9 @@ private:
   std::atomic<uint64_t> used_{0};
   std::atomic<uint64_t> tick_{0};    // the use order over all pools
   std::mutex mutex_;                 // serialises making room / demotions (taken before a pool's mutex_, never under it)
-  std::vector<SamplePool*> pools_;   // mutex_
+  std::mutex listMutex_;             // pools_, SamplePool::busy_; held briefly (after mutex_, never under a pool's)
+  std::condition_variable idle_;     // a pool's busy_ is 0 again
+  std::vector<SamplePool*> pools_;
 };
 
 struct PoolConfig {
@@ -213,6 +217,20 @@ public:
   // picks one of them (it demotes the least recently used of the rest; with only these left, the budget is exceeded
   // rather than make a playing sample stream mid-note). Replaces the previous set. Thread-safe.
   void markInUse(std::span<const PooledSample* const> samples);
+  // Held by a thread that is not the audio thread while it reads frames of this pool's samples (view(), mips(), atRate()):
+  // what a demotion, a pin or a new copy replaces meanwhile lives until it goes. (TB.8: the loader of the project in front
+  // demotes the samples of one behind.) A reader of the pool's reclaimer; waits when all its slots are taken. Not RT-safe.
+  class Reading {
+  public:
+    explicit Reading(const SamplePool& pool);
+    ~Reading();
+    Reading(const Reading&) = delete;
+    Reading& operator=(const Reading&) = delete;
+
+  private:
+    EpochReclaimer* reclaimer_;
+    EpochReclaimer::ReaderId id_{};
+  };
   // TB.8: its project is parked behind another one: its samples give way first, the image's too. A demoted one streams
   // when it comes back. Thread-safe.
   void setBehind(bool behind) noexcept { behind_.store(behind, std::memory_order_relaxed); }
@@ -300,6 +318,7 @@ private:
   mutable std::mutex mutex_;  // entries_ and the budget accounting (non-RT threads only)
   std::unordered_map<std::string, std::weak_ptr<const PooledSample>> entries_;  // identity key → entry
   std::shared_ptr<PoolBudget> budget_;  // never null (its own without PoolConfig::budget)
+  uint32_t busy_ = 0;  // budget_->listMutex_: threads making room that may look through this pool
   std::atomic<bool> behind_{false};
   std::mutex sourcesMutex_;  // sources_ (taken by the disk thread briefly; never held across I/O)
   std::unordered_map<uint32_t, std::shared_ptr<Source>> sources_;

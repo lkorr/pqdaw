@@ -468,6 +468,13 @@ TEST_CASE("TB.7 tabs: after a crash with several projects open Recover All opens
   p->recoverAll();
   a.pump();
   REQUIRE(a.app->tabCount() == 3);  // the empty project gave its place
+  for (size_t i = 0; i < 3; ++i) {
+    ProjectTab* t = a.app->tabById(a.app->tabs()[i].id);
+    REQUIRE(t != nullptr);
+    REQUIRE(t->link() != nullptr);
+    CHECK(t->link()->parked() == (i != 0));  // those never shown too
+    CHECK(t->context().staleRecordings().empty());  // each is one tab's until it is saved
+  }
   const auto tabs = a.app->tabs();
   const char* names[3] = {"One", "Untitled", "Two"};
   for (size_t i = 0; i < 3; ++i) {
@@ -548,6 +555,32 @@ TEST_CASE("TB.7 tabs: an edit just before a switch is autosaved too") {
   SDL_Delay(60);
   // The policy has counted from that frame, not from now.
   CHECK(autosave->tick(c, static_cast<double>(SDL_GetTicksNS()) * 1e-9) < AutosavePolicy{}.quietSeconds - 0.03);
+}
+
+TEST_CASE("TB.7 tabs: Autosave switched on is on for the projects behind too; a switch closes Preferences and stops the test tone") {
+  App a;
+  views::ViewPrefs p = a.ctx().viewPrefs();
+  p.autosave = false;
+  a.ctx().setViewPrefs(p);
+  a.change(a.ctx());
+  views::ViewContext& behind = a.ctx();
+  a.press('n', mod::kCtrl);
+  REQUIRE(&a.ctx() != &behind);
+  views::AudioPrefsPort* port = a.ctx().audioPrefs();
+  REQUIRE(port != nullptr);
+  REQUIRE(views::openPreferences(a.app->front().shell().overlay(), *port, &a.ctx()) != nullptr);
+  p.autosave = true;
+  a.ctx().setViewPrefs(p);
+  a.app->onFramePresented();
+  CHECK(behind.viewPrefs().autosave);
+  ui::OverlayLayer& layer = a.app->front().shell().overlay();
+  port->setTestTone(true, -40.0f, 440.0f);
+  CHECK(port->testTone());
+  a.app->stepTab(1);
+  a.pump();
+  REQUIRE(&a.ctx() == &behind);
+  CHECK(views::openPreferencesWindow(layer) == nullptr);
+  CHECK_FALSE(port->testTone());
 }
 
 TEST_CASE("TB.6 tabs: projects dropped on the window open in tabs; a click on the strip switches") {

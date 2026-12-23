@@ -40,7 +40,8 @@ struct AdoptedSamples {
   std::vector<SampleRef> added;  // new entries of the target's table
   SampleMap ids;                 // of every carried one
 };
-// The target's entry for each carried sample: one with the same content (hash and size) or the same file, else a new one.
+// The target's entry for each carried sample: the same file, or one with the same name, size and content hash (a take: only
+// the very same file, SampleRef::contentHash does not see all of it), else a new one.
 // `placeTake` puts a take into the target's own recordings and gives the new path (called only for a new entry).
 // Errors: a take that could not be placed.
 Result<AdoptedSamples> adoptSamples(const Project& target, IdSource& ids, std::span<const CarriedSample> carried,

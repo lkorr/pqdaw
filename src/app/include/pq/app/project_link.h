@@ -1389,7 +1389,7 @@ private:
   std::unique_ptr<CostState, CostStateDeleter> cost_{newCostState()};
   // T5.4: the sample pool and the reclaimer its demotions retire through (the timeline is a reader). Declared before
   // the engine: they outlive every image and voice that reads a sample.
-  EpochReclaimer sampleReclaimer_{4};
+  EpochReclaimer sampleReclaimer_{16};  // the engine(s), and who else reads frames (SamplePool::Reading: loader, renders)
   std::unique_ptr<media::SamplePool> pool_;
   struct LoadedSample {
     media::SampleRef ref;

@@ -51,12 +51,14 @@ void Clipboards::keepTakes(std::vector<doc::CarriedSample>& samples, std::string
   if (folder_.empty() || unsavedRoot.empty()) return;
   for (doc::CarriedSample& s : samples) {
     if (!insideFolder(s.ref.path, unsavedRoot)) continue;
+    std::error_code ec;
+    if (!fs::exists(pathOf(s.ref.path), ec)) continue;  // (pasted as a missing sample)
+    s.take = true;  // also without a link of its own (the drive is full): the paste takes it from there, or refuses
     Result<std::string> to = linkOrCopy(s.ref.path, folder_);
-    if (!to) continue;  // (missing already: pasted as a missing sample)
+    if (!to) continue;
     made_ = true;
     links_.push_back(*to);
     s.ref.path = std::move(*to);
-    s.take = true;
   }
 }
 

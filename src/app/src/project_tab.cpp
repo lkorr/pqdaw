@@ -115,6 +115,7 @@ Result<std::unique_ptr<ProjectTab>> ProjectTab::create(const AppServices& app, u
   ctx.setFileDialogs(app.dialogs);
   ctx.setProjectTabs(app.tabs);  // TB.5
   if (app.clipboards) ctx.setClipboards(app.clipboards);
+  if (app.sessionUsed) ctx.setUsedElsewhere([used = app.sessionUsed, id](const std::string& dir) { return used(id, dir); });
   if (app.applyTheme) ctx.setThemeApplier(app.applyTheme);
   // T5.8: background work (Collect All and Save's copy) comes back to the UI thread as a user event.
   ctx.setUiPoster(t->poster());
@@ -453,6 +454,7 @@ void ProjectTab::framePresented() {
 
 void ProjectTab::letGo() {
   shell_->cancelInteraction();
+  if (views::PreferencesWindow* w = views::openPreferencesWindow(shell_->overlay())) shell_->overlay().close(*w);  // the user's, not a project's
   ctx_->computerKeyboard().releaseAll();
   if (link_) link_->endRecording();
   if (ctx_->transport().playhead().playing) ctx_->transport().stop();

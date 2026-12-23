@@ -368,6 +368,35 @@ TEST_CASE("M6 review L13: a crashed run's takes are offered at start; Open as Pr
   CHECK(offerRecordingRecovery(*f.shell) == nullptr);  // nothing left to offer
 }
 
+TEST_CASE("TB.7: takes that cannot be read go back to the crashed run's folder and are offered again; the others are placed") {
+  Stale f;
+  std::ofstream(f.session / "1" / "cut.wav", std::ios::binary) << "RIFF";  // the crash came while it was written
+  std::vector<ViewContext::StaleRecordings> offered = f.ctx.staleRecordings();
+  REQUIRE(offered.size() == 1);
+  REQUIRE(offered[0].files.size() == 3);
+  CHECK(f.ctx.recoverStaleRecordings(offered[0]));
+  CHECK(fs::exists(f.session / "1" / "cut.wav"));
+  CHECK_FALSE(fs::exists(f.session / "1" / "beat.wav"));
+  CHECK(f.discards == 0);
+  CHECK(f.ctx.status().find("1 could not be read") != std::string::npos);
+  // Nothing readable: the new project stays an empty one, and its folder holds nothing that would go with it.
+  Stale g;
+  for (const char* n : {"beat.wav", "vox.wav"}) std::ofstream(g.session / "1" / n, std::ios::binary | std::ios::trunc) << "RIFF";
+  offered = g.ctx.staleRecordings();
+  REQUIRE(offered.size() == 1);
+  CHECK_FALSE(g.ctx.recoverStaleRecordings(offered[0]));
+  CHECK(g.ctx.untouched());
+  CHECK(fs::exists(g.session / "1" / "beat.wav"));
+  CHECK(fs::exists(g.session / "1" / "vox.wav"));
+  CHECK(g.discards == 0);
+  CHECK(g.ctx.staleRecordings().size() == 1);
+  // Another open project needs the session (it was recovered there and is not saved yet): not offered here, not deleted.
+  g.ctx.setUsedElsewhere([&](const std::string& dir) { return dir == offered[0].dir; });
+  CHECK(g.ctx.staleRecordings().empty());
+  CHECK_FALSE(g.ctx.discardStaleRecordings(offered[0]));
+  CHECK(fs::exists(g.session / "1" / "beat.wav"));
+}
+
 TEST_CASE("M6 review L13: Discard deletes the folder; Later and Esc keep it (offered again)") {
   {
     Stale f;

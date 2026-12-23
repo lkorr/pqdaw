@@ -702,6 +702,50 @@ TEST_CASE("pool: a shared budget: the pools behind give way first, in-use sample
   fs::remove_all(dir, ec);
 }
 
+TEST_CASE("pool: a shared budget: frames another thread reads outlive their demotion; what a head holds whole stays; a file that is gone is passed over") {
+  const fs::path dir = tempDir("pq_media_budget_readers");
+  EpochReclaimer ra(2), rb(2);
+  PoolConfig cfg;
+  cfg.headFrames = 48000;
+  cfg.streamSlots = 8;
+  cfg.budget = std::make_shared<PoolBudget>(4u << 20);
+  cfg.decodedCacheDir = dir / "cache";
+  cfg.reclaimer = &ra;
+  SamplePool front(cfg);
+  cfg.reclaimer = &rb;
+  SamplePool behind(cfg);
+  behind.setBehind(true);
+  uint32_t n = 0;
+  auto load = [&](SamplePool& p, int64_t frames) {
+    const fs::path f = dir / ("f" + std::to_string(n) + ".wav");
+    writePatternWav(f, frames, 2, n++);
+    auto s = p.load(f);
+    REQUIRE(s.ok());
+    return *s;
+  };
+  SampleRef shot = load(behind, 48000);         // the oldest: 0.4 MB, no longer than a head
+  SampleRef gone = load(behind, 48000 * 2);     // then this one, 0.8 MB: its file goes
+  SampleRef read = load(behind, 48000 * 4);     // 1.5 MB
+  fs::remove(gone->path());
+  std::vector<float> before;
+  {
+    const SamplePool::Reading reading(behind);  // the parked project's loader, finding its transients
+    const SampleView& v = read->view();
+    before.assign(v.data[0], v.data[0] + v.frames);
+    SampleRef big = load(front, 48000 * 4);
+    CHECK(read->view().streamed());
+    CHECK_FALSE(gone->view().streamed());
+    CHECK_FALSE(shot->view().streamed());
+    CHECK(front.stats().demotions + behind.stats().demotions == 1);
+    CHECK(rb.pending() == 1);
+    CHECK(std::equal(before.begin(), before.end(), v.data[0]));  // (freed, the tests' allocator would have filled it)
+  }
+  CHECK(rb.pending() == 0);  // nobody else comes by to free it
+  shot.reset(), gone.reset(), read.reset();
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+}
+
 TEST_CASE("pool: a shared budget under loads from two threads, a pool behind closing meanwhile") {
   const fs::path dir = tempDir("pq_media_budget_threads");
   EpochReclaimer ra(1), rb(1);

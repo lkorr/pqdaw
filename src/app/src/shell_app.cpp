@@ -211,6 +211,9 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(WindowHost host, SDL_Window* 
   sv.tabs = raw;
   sv.sleepUsers = std::make_shared<SleepFolderUsers>();
   sv.sampleMemory = std::make_shared<media::PoolBudget>();
+  sv.sessionUsed = [raw](uint32_t id, const std::string& dir) {
+    return std::any_of(raw->tabs_.begin(), raw->tabs_.end(), [&](const auto& t) { return t->id() != id && t->context().usesSession(dir); });
+  };
   sv.clipboards = std::make_shared<views::Clipboards>();
   sv.clipboards->setFolder(clipboardFolder());
   // TH.1; TB.5: a tab shown again takes over the choice another tab made (ProjectTab::follow), which is applied already.
@@ -466,6 +469,7 @@ void ShellApp::activate(size_t i) {
   ProjectTab& next = *tabs_[i];
   old.letGo();
   if (preview_) preview_->stop();
+  if (audio_ && audio_->testTone()) audio_->setTestTone(false, -20.0f, 440.0f);  // a switch stops everything that sounds
   next.follow(old);
   // The order is AudioOutput::swapEngine's and ProjectLink::park's: a tail run of the next engine ends before the audio
   // thread takes it; the old one's starts when the audio thread has let go of it.
@@ -567,6 +571,7 @@ void ShellApp::recoverNow(Sessions sessions, Sessions rest) {
       if (std::find(done.begin(), done.end(), tabs_[at]->id()) == done.end()) {
         activate(at);
         front().letGo();
+        if (host_.drawNow) host_.drawNow();  // the question is about what is on the screen
         front().context().guardUnsaved([this, id = front().id(), s, went] {  // (by value: a Save As would answer later)
           if (const size_t i = indexOf(id); i != kNone) *went = tabs_[i]->context().recoverAutosave(s);
         });
@@ -596,6 +601,7 @@ void ShellApp::recoverNow(Sessions sessions, Sessions rest) {
     if (ok) {
       done.push_back(tabs_[at]->id());
       if (show == 0) show = done.back();
+      if (made) tabs_[at]->park({});  // it was never in front: its engine runs nowhere until it is shown
     } else {  // it stays on disk and is offered at the next start
       failed = tabs_[at]->context().status();
       if (made) destroyTab(at);
@@ -611,6 +617,7 @@ void ShellApp::closeNow(uint32_t id) {
   size_t i = indexOf(id);
   if (i == kNone) return;
   ProjectTab& t = *tabs_[i];
+  t.shell().cancelInteraction();  // (a take waits while a control is held, a preview is not to be saved)
   if (t.link() != nullptr) t.link()->endRecording();  // the take is in the document before anything is asked
   if (tabs_.size() == 1 && replaceable(t)) return;    // the one empty project: there is nothing to close
   if (t.working() || t.context().dirty()) {
@@ -663,6 +670,7 @@ bool ShellApp::askAllToLeave() {
     if (t->id() != ids.front()) ids.push_back(t->id());
   for (const uint32_t id : ids) {
     ProjectTab& t = *tabById(id);
+    t.shell().cancelInteraction();  // as closeNow
     if (t.link() != nullptr) t.link()->endRecording();
     if (t.working() && !stopWork_) {
       activate(indexOf(id));
@@ -996,7 +1004,11 @@ void ShellApp::onFatalError(const std::string& why) {
 void ShellApp::onFramePresented() {
   ++frames_;
   front().framePresented();
-  for (const auto& t : tabs_) t->pollAutosave();
+  const bool autosaves = front().context().viewPrefs().autosave;
+  for (const auto& t : tabs_) {
+    if (t->context().viewPrefs().autosave != autosaves) t->follow(front());  // switched just now, for every open project
+    t->pollAutosave();
+  }
   if (frames_ != 1) return;
   std::printf("pqdaw: %s\n", firstFrameReport().c_str());
   if (startupLogEnabled()) std::printf("%s", startupPhaseReport().c_str());
