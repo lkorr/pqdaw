@@ -18,7 +18,10 @@
 // `target`, project_compile.h), and everything t plays from itself is delayed by S(t) = A_u + T(t):
 //   clip slot k of member t   clipDelays[u] ∋ {k, round(S(t))} (ProjectProgram delays ProcessContext::clipIn[k])
 //   the instrument's notes    eventDelay[u] = round(A_u + eventShift)
-//   automation of t's params  round(arrival[u] + T(t)) (the link: AutomationLaneDesc::shiftFrames)
+//   automation of t's params  round(arrival[u] + max(T(t), P(p))) (the link: AutomationLaneDesc::shiftFrames)
+// VS.15: P(p) (UnitLatency::params) is how late the sound is that param p acts on, inside its unit (graph::soundPlace): behind a
+// latent device of the track a lane waits for the sound that was written at its ticks, as the track's sources wait for what comes
+// into it.
 // (round(A_u): unitLatency, the readouts.) Cost: O(units + bus reads + clip slots).
 
 #include <cstdint>
@@ -30,6 +33,10 @@
 
 namespace pq::engine {
 
+// Below it a lane does not wait: nobody hears a millisecond (a param follows a lane over 20), and a shifted lane is rendered by
+// itself. The converters of an oversampled group are 4 to 6 samples.
+inline constexpr double kLeastParamLatency = 0.001;  // seconds
+
 struct UnitLatency {
   std::vector<std::pair<uint32_t, double>> out;  // (bus, frames) for the buses it produces (missing: 0)
   std::vector<uint32_t> compensated;             // buses it reads through Audio / Sidechain wires
@@ -38,6 +45,8 @@ struct UnitLatency {
   std::vector<std::pair<uint32_t, double>> clips;
   double eventShift = 0.0;
   std::vector<std::pair<uint32_t, double>> trackShift;
+  // VS.15: (project param, frames): how late the sound is that it acts on (P above), from kLeastParamLatency on.
+  std::vector<std::pair<uint32_t, double>> params;
   // VS.11: (SignalTap slot, the latency of the longest path to it) of its display taps. With A_u and the offset before
   // it: how late a sound is there (TapRing::latency), as L(b) is for a bus.
   std::vector<std::pair<uint32_t, double>> taps;

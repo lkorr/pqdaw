@@ -3,8 +3,9 @@
 // loud and soft by turns, and the band cuts it by all of its Gain while it is loud. So the print itself says where in the song the
 // cut has to be.
 //   latency   a block that takes 3000 frames before the EQ, after it, both, on another track (this one is held back), a Track
-//             Delay either way; round a loop's end; with silence between, in which the track sleeps: the same
-//             columns after the print's as without any of it, give or take one (10 ms)
+//             Delay either way (the print has it, the lanes do not: LaneTime); round a loop's end; with silence between, in which the
+//             track sleeps: the same columns after the print's as without any of it, give or take one (10 ms)
+//   lanes     behind a Track Delay the Gain's lane is read where the band acted, on a track and on a group
 //   revisions   a band that is made dynamic outdates its track's print, and so does each edit of it while it is; not while it is static
 //             (src/app/src/visualizer_revisions.h)
 #include <doctest/doctest.h>
@@ -34,6 +35,7 @@ using namespace pq::doc;
 using namespace visualizer_rig;
 using views::visualizer::BandHistory;
 using views::visualizer::BandMove;
+using views::visualizer::LaneTime;
 
 namespace {
 
@@ -47,6 +49,7 @@ struct Heard : Rig {
   TrackId a;
   DeviceId band;
   std::optional<PaintEq> eq;
+  LaneTime lanes;  // a's Track Delay
 
   // Loud for a beat and soft for a beat, by the input's own time.
   explicit Heard(double soft = 0.02) {
@@ -76,7 +79,7 @@ struct Heard : Rig {
     const std::vector<PaintEq> eqs = paintEqs(*store.current(), a);  // (whatever comes after it)
     REQUIRE(eqs.size() == 1);
     eq = eqs.front();
-    h->follow(slot(a), &*eq);
+    h->follow(slot(a), &*eq, lanes);
     REQUIRE(h->following());
   }
   // Plays, and looks as often as a window would.
@@ -89,10 +92,16 @@ struct Heard : Rig {
     std::this_thread::sleep_for(std::chrono::milliseconds(40));
     (void)h->poll();
   }
-  float does(int64_t column) const {
+  // At a tick of its lanes; at a column of the track's print.
+  float doesAt(double lane) const {
     std::array<BandMove, 4> out;
-    const size_t n = h->at(link->sourceSlot(a), (static_cast<double>(column) + 0.5) * static_cast<double>(kCol), out);
+    const size_t n = h->at(link->sourceSlot(a), lane, out);
     return n == 1 ? out[0].db : 0.0f;
+  }
+  float does(int64_t column) const { return doesAt(lanes.lane((static_cast<double>(column) + 0.5) * static_cast<double>(kCol))); }
+  void trackDelay(float ms) {
+    dispatch(SetTrackDelay{a, ms});
+    lanes = LaneTime(store.current()->timeline, static_cast<double>(ms) * 1e-3);
   }
 };
 
@@ -118,7 +127,7 @@ TEST_CASE("VS.11 print: the band did it where the print has the sound that made 
     x.dynamicBand();
     if (k.after > 0.0) x.latency(x.a, k.after);
     if (k.other > 0.0) x.latency(x.tone(0, "B"), k.other);
-    if (k.delayMs != 0.0f) x.dispatch(SetTrackDelay{x.a, k.delayMs});
+    if (k.delayMs != 0.0f) x.trackDelay(k.delayMs);
     x.start();
     if (k.loop) x.link->setLoop({0, 6 * kPpq, true});
     x.svc->look(true);
@@ -161,6 +170,43 @@ TEST_CASE("VS.11 print: the band did it where the print has the sound that made 
     CHECK(least >= 1.0);
     CHECK(most <= 3.0);
   }
+}
+
+TEST_CASE("VS.15 history: behind a Track Delay a dynamic band's Gain lane is read where the band acted, on a track and on a group") {
+  for (const bool group : {false, true})
+    for (const float ms : {0.0f, 500.0f, -500.0f}) {  // a beat
+      CAPTURE(group);
+      CAPTURE(ms);
+      Heard x;
+      if (group) {
+        const auto g = ops::groupTracks(*x.store.current(), x.store.ids(), std::span(&x.a, 1), "G");
+        test_blocks::dispatchEdit(x.store, g);
+        x.a = g->tracks.at(0);  // (its EQ, its delay)
+      }
+      x.dynamicBand();
+      // The band works in beats [3, 4) only: the tone is loud in the odd beats of the song.
+      const std::vector<PaintEq> eqs = paintEqs(*x.store.current(), x.a);
+      REQUIRE(eqs.size() == 1);
+      auto lane = std::make_shared<AutomationLane>();
+      lane->id = x.store.ids().lane();
+      lane->param = ParamRef::device(eqs[0].bands.at(0).gain.block, kValueParam);
+      lane->paramName = std::string(kValueParam);
+      const auto off = static_cast<float>(paintPosition(BandRole::Gain, 0.0)), on = static_cast<float>(paintPosition(BandRole::Gain, -12.0));
+      for (const auto& [at, v] : {std::pair{Ticks{0}, off}, {3 * kPpq, off}, {3 * kPpq, on}, {4 * kPpq, on}, {4 * kPpq, off}}) lane->points.push_back({at, v, 0.0f, x.store.ids().breakpoint()});
+      x.dispatch(AddAutomationLane{x.a, std::move(lane)});
+      if (ms != 0.0f) x.trackDelay(ms);
+      x.start();
+      x.svc->look(true);
+      x.follow();
+      x.beats(1.0);
+      x.link->play(0);
+      x.listen(8.0);
+      x.rest();
+      const auto at = [&](double beat) { return x.doesAt(beat * static_cast<double>(kPpq)); };
+      MESSAGE((group ? "group " : "track ") << ms << " ms: " << at(1.5) << " " << at(2.5) << " " << at(3.5) << " " << at(4.5) << " " << at(5.5) << " dB");
+      CHECK(at(3.5) < -10.0f);
+      for (const double beat : {1.5, 2.5, 4.5, 5.5}) CHECK(std::fabs(at(beat)) < 0.5f);
+    }
 }
 
 TEST_CASE("VS.11 revisions: a print is outdated by what cannot be predicted, and by nothing else") {

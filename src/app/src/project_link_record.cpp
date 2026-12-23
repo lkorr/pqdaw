@@ -362,6 +362,34 @@ void ProjectLink::endRecording() {
   finishRecording();
 }
 
+// The hand's value plays at once, on the sound that is at the control then. A lane is read as much later as that sound is behind the
+// playhead (publishAutomation), so what was recorded belongs that much before the ticks it was recorded at. What would lie before
+// the pass it was recorded in (a loop's start) is held there.
+void ProjectLink::toLanePlaces(doc::ops::RecordedAutomation& a, const doc::Project& p, const RecordingResult& r) const {
+  doc::AutomationLane lane;
+  lane.param = a.param;
+  lane.paramName = a.paramName;
+  uint32_t shift = 0;
+  for (const std::string& key : {doc::paramKey(p, lane), doc::paramKey(lane)}) {  // (a control that has no lane yet: its value's)
+    const uint32_t slot = paramSlotIfAny(paramSlotKey(p, key));
+    std::lock_guard lock(mutex_);
+    if (slot < paramShift_.size()) shift = std::max(shift, paramShift_[slot]);
+  }
+  if (shift == 0) return;
+  const TempoMap& tempo = p.timeline->tempoMap;
+  const auto place = [&](Ticks tick) {
+    const int64_t at = tempo.ticksToSamples(tick, r.sampleRate);
+    int64_t start = std::min(at, r.passes.front().songStart);
+    for (const RecordingPass& x : r.passes)
+      if (x.songStart <= at) start = std::max(start, x.songStart);
+    return static_cast<Ticks>(std::llround(tempo.samplesToTicks(std::max(start, at - int64_t{shift}), r.sampleRate)));
+  };
+  for (doc::ops::RecordedTouch& t : a.touches) {
+    for (doc::Breakpoint& b : t.samples) b.tick = place(b.tick);
+    t.end = place(t.end);
+  }
+}
+
 void ProjectLink::finishRecording() {  // UI thread
   RecordingResult r = recording_->finish();
   if (inputUseFn_) inputUseFn_();  // T6.7b: an input reopen held back during the session may go now
@@ -377,6 +405,7 @@ void ProjectLink::finishRecording() {  // UI thread
     automation = ctx_->takeRecordedAutomation(end);
   }
   if (store == nullptr || r.passes.empty()) return;  // nothing to commit to (the files stay on disk)
+  for (doc::ops::RecordedAutomation& a : automation) toLanePlaces(a, *store->current(), r);
   take.pdc = outputLatency();
   take.noteBack = int64_t{engine_->liveInput().latency()} + engine_->recorder().outputLatency();
   take.result = std::move(r);
