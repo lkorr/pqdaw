@@ -1432,7 +1432,7 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **VS.10 👁 One view that turns: spectrogram (flat), waterfall, spectrum (front)** *(merged 2026-12-23)*
 - [x] **VS.11 Dynamic EQ bands: Static | Dynamic per line, threshold, sidechain** (VS.6 - VS.9 wait: user 2026-12-22) *(merged 2026-12-23)*
 - [x] **VS.12 👁 Separate | Summed: the real sum of a group or the master, coloured by who is in it** *(merged 2026-12-23)*
-- [ ] **VS.13 👁 Line and brush in the 3D view; marks of what was painted, switchable**
+- [x] **VS.13 👁 Line and brush in the 3D view; marks of what was painted, switchable** *(merged 2026-12-23)*
 - [x] **VS.14 Prints of a return fed by a Send X block go out of date**: `visualizer_revisions.cpp` builds its track links from the stored cables, so a change that reaches a return only through a Send X block may be missed (found by reading, BR22 session). Use `doc::busCables(p)` of FZ.5; a test with a Send X. *(merged 2026-12-23)*
 - [ ] **VS.15 👁 Strokes land on the sound they are painted over, with a Track Delay too; automation behind a latent device waits for its sound**: on a track one beat late a stroke on beat 4 acted on beat 5 (in the app since VS.5); behind a lookahead device every lane of the track plays early by its latency (all projects). Drafted, in review. *(first half, strokes with a Track Delay, merged 2026-12-23; the engine half is open)*
 - [ ] **VS.16 👁 The EQ Brush builds up** (user 2026-12-23): Strength is dB for one pass (0.5 - 1 dB is usual), painting over a place again adds more, within a stroke and with new ones, like an eraser of low opacity. Overlapping strokes become one fit in the same bands.
