@@ -207,8 +207,24 @@ Source, READ ONLY: `C:\Users\Luke\Desktop\programming\pq meter` (uncommitted: `g
 - Brush strokes can be dynamic too (user, 2026-12-22): automation of the Gain and Threshold of a dynamic band (VS.4b).
 - Later, as a third setting, perhaps: Spectral (VS.8's engine), hundreds of narrow bands that place themselves.
 
+## VS.12 👁 Summed view: one spectrogram, coloured by who is in it (user, 2026-12-22)
+- A switch Separate | Summed for what is shown, in Flat, 3D and Front. Separate stays exactly as it is and is the default.
+- Summed shows the REAL sum, as heard: the group's own output, with everything shown the master's. Analysed from that signal, never added
+  up from the tracks' levels: two tracks that cancel each other show nothing, two close partials beat.
+- Its colour in every cell is a blend of the tracks' colours by their share there, smooth over frequency and time; blends stay clean (no
+  mud: one that dominates keeps its own colour). If it is cheap: shares with phase, Re(Xi · conj X) / |X|², so that the colour moves with
+  the beating too; else shares by power.
+- Where much more goes in than comes out (cancellation), that can be seen on request.
+- The EQ works on it as on a single source (its EQ lies in the print: ratio, exact at the chain's end). Highlight: shares as before.
+## VS.13 👁 Painting in 3D, and marks of what was painted (user, 2026-12-22)
+- Line and Brush work in 3D as well, like raising and lowering land: the brush lies on the terrain, the terrain moves while one paints. It
+  is less exact than in Flat, on purpose. Turning needs another button then. (Replaces "paints only in Flat" in VS.10.)
+- Marks: where a stroke or line acts, by frequency and time: a brush mark left in Flat, the same mark draped over the terrain in 3D.
+  A switch Marks on | off, for all views.
+- The look of VS.10 stays as it is; these are additions one can switch.
+
 ## Order and lanes
-**2026-12-22 evening: VS.3 with the stereo image's response (merged) → VS.4 with VS.4b → VS.5 → VS.10 → VS.11. The rest waits.**
+**2026-12-22 evening: VS.3 with the stereo image's response (merged) → VS.4 with VS.4b → VS.5 → VS.10 → VS.11 → VS.12 / VS.13. The rest waits.**
 VS.0 alone now. VS.1 once BR22.F's `tap_activity.h` is on main (both change the tap ring, `project_program`, `analysis`). Then VS.2 → VS.3 → VS.4 →
 VS.5 on one lane; VS.6 and VS.8 → VS.7 and VS.9 on the other, after VS.0. The first lane goes
 first whenever only one worker fits the machine; two at most.
