@@ -4,6 +4,8 @@
 
 #include <immintrin.h>
 
+#include <algorithm>
+#include <bit>
 #include <cassert>
 #include <cstring>
 #include <new>
@@ -132,6 +134,7 @@ void PrintStore::clear(uint32_t i) {
     for (std::atomic<Chunk*>& cp : page->chunks)
       if (Chunk* c = cp.load(std::memory_order_relaxed); c != nullptr) {
         retire(c->fine.load(std::memory_order_relaxed), sizeof(Fine));
+        retire(c->mid.load(std::memory_order_relaxed), sizeof(Mid));
         retire(c->coarse.load(std::memory_order_relaxed), sizeof(Coarse));
         retire(c, sizeof(Chunk));
       }
@@ -280,8 +283,7 @@ void PrintStore::store(Chunk& c, uint32_t i, Pen& p) {
                    std::memory_order_release);  // (their revisions)
   }
   const uint32_t look = looks_.load(std::memory_order_relaxed);
-  c.fineSeen.store(look, std::memory_order_relaxed);
-  c.coarseSeen.store(look, std::memory_order_relaxed);
+  for (std::atomic<uint32_t>* seen : {&c.fineSeen, &c.midSeen, &c.coarseSeen}) seen->store(look, std::memory_order_relaxed);
   touch(c, i, p.revision);
 }
 
@@ -307,12 +309,8 @@ void PrintStore::build(Chunk& c, uint32_t n) noexcept {
     const uint32_t r = c.revisions[from + j].load(std::memory_order_relaxed);
     if (r != 0) revision = revision == 0 ? r : std::min(revision, r);
   }
-  Coarse* out = c.coarse.load(std::memory_order_relaxed);
-  if (const Fine* fine = c.fine.load(std::memory_order_relaxed); out != nullptr && (fine != nullptr || level > 1)) {
-    const size_t at = level == 1 ? from : from - kChunkColumns;
-    const uint8_t* l = (level == 1 ? fine->level.data() : out->level.data()) + at * kRows;
-    const int8_t* p = (level == 1 ? fine->pan.data() : out->pan.data()) + at * kRows;
-    const uint8_t* w = (level == 1 ? fine->width.data() : out->width.data()) + at * kWidthCells;
+  // (Without its parts, because they were given up, it stays as it is: then none of them has changed.)
+  if (const auto [l, p, w] = Parts(c).at(level - 1, 4 * i); l != nullptr) {
     alignas(32) float power[kRows], side[kRows], width[kWidthCells];
     alignas(32) float part[4][kRows];
     const Decoder decode{_mm256_load_ps(lo_.data()), _mm256_load_ps(mid_.data()), _mm256_load_ps(hi_.data())};
@@ -339,13 +337,16 @@ void PrintStore::build(Chunk& c, uint32_t n) noexcept {
       }
       width[k] = sum / weight / 127.5f;
     }
-    const size_t to = n;
     alignas(32) uint8_t le[kRows], we[kWidthCells];
     alignas(32) int8_t pe[kRows];
     encode(power, side, width, le, pe, we);
-    std::memcpy(&out->level[to * kRows], le, kRows);
-    std::memcpy(&out->pan[to * kRows], pe, kRows);
-    std::memcpy(&out->width[to * kWidthCells], we, kWidthCells);
+    const auto put = [&](auto& out, size_t to) {
+      std::memcpy(&out.level[to * kRows], le, kRows);
+      std::memcpy(&out.pan[to * kRows], pe, kRows);
+      std::memcpy(&out.width[to * kWidthCells], we, kWidthCells);
+    };
+    if (level == 1) put(*c.mid.load(std::memory_order_relaxed), n);  // (there, as its parts are)
+    else put(*c.coarse.load(std::memory_order_relaxed), size_t{kChunkColumns} + n - kNodeAt[2]);
   }
   touch(c, kChunkColumns + n, revision);
   c.behind.store(c.behind.load(std::memory_order_relaxed) & ~(1u << n), std::memory_order_release);
@@ -375,33 +376,50 @@ PrintStore::Chunk* PrintStore::chunkFor(Source& s, int64_t index) {
 }
 
 bool PrintStore::cellsFor(Chunk& c) {
-  Fine* fine = c.fine.load(std::memory_order_relaxed);
+  if (c.fine.load(std::memory_order_relaxed) != nullptr) return true;
+  Mid* mid = c.mid.load(std::memory_order_relaxed);
   Coarse* coarse = c.coarse.load(std::memory_order_relaxed);
-  if (fine != nullptr) return true;
-  makeRoom(sizeof(Fine) + (coarse == nullptr ? sizeof(Coarse) : 0), &c);
+  makeRoom(sizeof(Fine) + (mid == nullptr ? sizeof(Mid) : 0) + (coarse == nullptr ? sizeof(Coarse) : 0), &c);
+  const uint64_t sound = c.sound.load(std::memory_order_relaxed);
   if (coarse == nullptr) {
     coarse = new (std::nothrow) Coarse();  // zeros
     if (coarse == nullptr) return false;
     bytes_.fetch_add(sizeof(Coarse), std::memory_order_relaxed);
     c.coarse.store(coarse, std::memory_order_seq_cst);
   }
-  fine = new (std::nothrow) Fine();
+  // A part that was given up: what is known of it is the level over it, a mean over all its columns. Only those that sounded get
+  // cells, as much louder as they are fewer: the stretch keeps its energy (a hit in a bar of silence is one again, not a trace).
+  const auto copy = [](auto& to, size_t i, const auto& from, size_t up, double louder) {
+    const auto steps = static_cast<int>(std::lround(10.0 * std::log10(louder) / static_cast<double>(kDbStep)));
+    const uint8_t* const was = &from.level[up * kRows];
+    uint8_t* const is = &to.level[i * kRows];
+    for (uint32_t r = 0; r < kRows; ++r) is[r] = was[r] == 0 ? uint8_t{0} : static_cast<uint8_t>(std::clamp(was[r] + steps, 1, 255));
+    std::memcpy(&to.pan[i * kRows], &from.pan[up * kRows], kRows);
+    std::memcpy(&to.width[i * kWidthCells], &from.width[up * kWidthCells], kWidthCells);
+  };
+  if (mid == nullptr) {
+    mid = new (std::nothrow) Mid();
+    if (mid == nullptr) return false;
+    bytes_.fetch_add(sizeof(Mid), std::memory_order_relaxed);
+    for (size_t i = 0; i < kNodeAt[2] - kNodeAt[1]; ++i)
+      if (const int in = std::popcount(sound >> (4 * i) & 15u); in != 0) copy(*mid, i, *coarse, i / 4, 4.0 * in / std::popcount(sound >> (i / 4 * 16) & 0xFFFFu));
+    c.mid.store(mid, std::memory_order_seq_cst);
+  }
+  Fine* const fine = new (std::nothrow) Fine();
   if (fine == nullptr) return false;
   bytes_.fetch_add(sizeof(Fine), std::memory_order_relaxed);
-  // The fine columns were dropped: what is known of them is the level above.
-  for (uint64_t left = c.sound.load(std::memory_order_relaxed); left != 0; left &= left - 1) {
-    const auto i = static_cast<size_t>(_tzcnt_u64(left)), up = i / 4;
-    std::memcpy(&fine->level[i * kRows], &coarse->level[up * kRows], kRows);
-    std::memcpy(&fine->pan[i * kRows], &coarse->pan[up * kRows], kRows);
-    std::memcpy(&fine->width[i * kWidthCells], &coarse->width[up * kWidthCells], kWidthCells);
+  for (uint64_t left = sound; left != 0; left &= left - 1) {
+    const auto i = static_cast<size_t>(_tzcnt_u64(left));
+    copy(*fine, i, *mid, i / 4, 4.0 / std::popcount(sound >> (i / 4 * 4) & 15u));
   }
   c.fine.store(fine, std::memory_order_seq_cst);
   return true;
 }
 
-void PrintStore::dropFine(Chunk& c) {
-  settle(c, ~0u);  // the coarse columns take over
-  retire(c.fine.exchange(nullptr, std::memory_order_seq_cst), sizeof(Fine));
+template <class T>
+void PrintStore::drop(Chunk& c, std::atomic<T*>& part) {
+  settle(c, ~0u);
+  retire(part.exchange(nullptr, std::memory_order_seq_cst), sizeof(T));
   const uint32_t n = stamp_.load(std::memory_order_relaxed) + 1;
   c.stamp.store(n, std::memory_order_release);
   stamp_.store(n, std::memory_order_release);
@@ -409,6 +427,7 @@ void PrintStore::dropFine(Chunk& c) {
 
 void PrintStore::freeCells(Chunk& c) {
   retire(c.fine.exchange(nullptr, std::memory_order_seq_cst), sizeof(Fine));
+  retire(c.mid.exchange(nullptr, std::memory_order_seq_cst), sizeof(Mid));
   retire(c.coarse.exchange(nullptr, std::memory_order_seq_cst), sizeof(Coarse));
   gate_.collect();
 }
@@ -421,36 +440,62 @@ void PrintStore::forget(Chunk& c) {
 }
 
 void PrintStore::makeRoom(size_t bytes, const Chunk* keep) {
-  while (bytes_.load(std::memory_order_relaxed) + bytes > cfg_.maxBytes) {
-    // One pass over all chunks (a few thousand; once per chunk that gets cells). In this order: fine columns nobody has
-    // looked at lately, whole chunks nobody has, fine columns on screen, whole chunks on screen; the longest unseen (or
-    // unwritten) of a kind first.
+  const auto over = [&](size_t limit) { return bytes_.load(std::memory_order_relaxed) + bytes > limit; };
+  if (!over(cfg_.maxBytes)) {
+    gate_.collect();
+    return;
+  }
+  // A pass goes over all chunks (over ten thousand at the default limit, once most have only their coarse columns left), and
+  // at the limit every chunk that gets cells needs room: so one makes some ahead, for the next few dozen.
+  const size_t most = cfg_.maxBytes - cfg_.maxBytes / 64;
+  struct Victim {
+    uint64_t key;
+    Chunk* chunk;
+    uint32_t part;  // what goes: the finest it has (Parts::finest)
+    bool operator<(const Victim& o) const noexcept { return key < o.key; }
+  };
+  std::array<Victim, 128> next;  // the first to go, as a heap: the last of them on top
+  while (over(most)) {
+    // In this order: fine columns nobody has looked at lately, then those of level 1, the same two of what is on screen; and only
+    // when nobody has any of them left the chunks themselves, so that a song stays known as a whole: those nobody has looked
+    // at, those on screen. The longest unseen (or unwritten) of a kind first. Never what is being written: it would be made again
+    // at its source's next column, out of less, and with it another's given up, column after column.
     const uint32_t now = looks_.load(std::memory_order_relaxed);
-    Chunk* victim = nullptr;
-    uint64_t best = UINT64_MAX;
-    bool whole = false;
-    auto offer = [&](Chunk& c, bool all, uint32_t seen) {
-      const uint32_t kind = (now - seen > 2 ? 0u : 2u) + (all ? 1u : 0u);
-      const uint64_t key = uint64_t{kind} << 62 | uint64_t{seen & 0x3FFFFFFFu} << 32 | c.stamp.load(std::memory_order_relaxed);
-      if (key < best) best = key, victim = &c, whole = all;
+    size_t n = 0;
+    auto offer = [&](Chunk& c) {
+      const uint32_t part = Parts(c).finest(), seen = (part == 0 ? c.fineSeen : part == 1 ? c.midSeen : c.coarseSeen).load(std::memory_order_relaxed);
+      const bool lately = now - seen <= 2;
+      const uint32_t kind = part == 2 ? (lately ? 5u : 4u) : part + (lately ? 2u : 0u);
+      const Victim v{uint64_t{kind} << 61 | uint64_t{seen & 0x1FFFFFFFu} << 32 | c.stamp.load(std::memory_order_relaxed), &c, part};
+      if (n == next.size()) {
+        if (!(v < next[0])) return;
+        std::pop_heap(next.begin(), next.end());
+        --n;
+      }
+      next[n++] = v;
+      std::push_heap(next.begin(), next.begin() + static_cast<ptrdiff_t>(n));
     };
     for (const std::atomic<Source*>& sp : sources_) {
       const Source* s = sp.load(std::memory_order_relaxed);
       if (s == nullptr) continue;
+      const Chunk* const open = s->pen.chunk >= 0 ? s->chunk(s->pen.chunk) : nullptr;
       for (const std::atomic<Page*>& pp : s->pages) {
         Page* page = pp.load(std::memory_order_relaxed);
         if (page == nullptr) continue;
         for (std::atomic<Chunk*>& cp : page->chunks) {
           Chunk* c = cp.load(std::memory_order_relaxed);
-          if (c == nullptr || c == keep || c->coarse.load(std::memory_order_relaxed) == nullptr) continue;
-          if (c->fine.load(std::memory_order_relaxed) != nullptr) offer(*c, false, c->fineSeen.load(std::memory_order_relaxed));
-          else offer(*c, true, c->coarseSeen.load(std::memory_order_relaxed));
+          if (c != nullptr && c != keep && c != open && c->coarse.load(std::memory_order_relaxed) != nullptr) offer(*c);
         }
       }
     }
-    if (victim == nullptr) break;
-    if (whole) forget(*victim);
-    else dropFine(*victim);
+    if (n == 0) break;
+    std::sort_heap(next.begin(), next.begin() + static_cast<ptrdiff_t>(n));
+    for (size_t i = 0; i < n && over(most); ++i) {
+      Chunk& c = *next[i].chunk;
+      if (next[i].part == 0) drop(c, c.fine);
+      else if (next[i].part == 1) drop(c, c.mid);
+      else forget(c);
+    }
   }
   gate_.collect();
 }
@@ -462,26 +507,20 @@ PrintStore::Block PrintStore::block(Chunk& c, int64_t index, uint32_t level) con
   b.column = index << kChunkShift;
   b.stamp = c.stamp.load(std::memory_order_acquire);  // before the cells
   level = std::min(level, kLevels - 1);
-  const Fine* fine = c.fine.load(std::memory_order_seq_cst);
-  const Coarse* coarse = c.coarse.load(std::memory_order_seq_cst);
-  if (level == 0 && fine == nullptr && coarse != nullptr) level = 1;
+  const Parts parts(c);
+  if (parts.coarse != nullptr) level = std::max(level, parts.finest());
   const uint32_t look = looks_.load(std::memory_order_relaxed);
   if (level == 0) c.fineSeen.store(look, std::memory_order_relaxed);
+  if (level <= 1) c.midSeen.store(look, std::memory_order_relaxed);
   c.coarseSeen.store(look, std::memory_order_relaxed);
   b.level = level;
   b.columns = kChunkColumns >> (2 * level);
   b.stamps = &c.stamps[kNodeAt[level]];
   b.revisions = &c.revisions[kNodeAt[level]];
-  if (level == 0 && fine != nullptr) {
-    b.levels = fine->level.data();
-    b.pans = fine->pan.data();
-    b.widths = fine->width.data();
-  } else if (level > 0 && coarse != nullptr) {
-    const size_t at = kNodeAt[level] - kChunkColumns;
-    b.levels = &coarse->level[at * kRows];
-    b.pans = &coarse->pan[at * kRows];
-    b.widths = &coarse->width[at * kWidthCells];
-  }
+  const Node n = parts.at(level, 0);
+  b.levels = n.level;
+  b.pans = n.pan;
+  b.widths = n.width;
   b.cells = b.levels != nullptr;
   return b;
 }
@@ -533,23 +572,22 @@ double PrintStore::rows(const uint8_t* level, const int8_t* pan, const Query& q)
   return sum;
 }
 
-double PrintStore::sum(const Chunk& c, const Fine* fine, const Coarse& coarse, uint32_t level, uint32_t i, double a, double b,
-                       const Query& q) const noexcept {
+double PrintStore::sum(const Chunk& c, const Parts& parts, uint32_t level, uint32_t i, double a, double b, const Query& q) const noexcept {
   const double n = span(level), x0 = i * n, x1 = x0 + n;
   const double over = std::min(b, x1) - std::max(a, x0);
   if (!(over > 0.0)) return 0.0;
   const uint32_t s = span(level);
   const uint64_t under = (s == 64 ? ~uint64_t{0} : (uint64_t{1} << s) - 1) << (i * s);
   if ((c.sound.load(std::memory_order_acquire) & under) == 0) return 0.0;
-  if (level == 0) return over * rows(&fine->level[static_cast<size_t>(i) * kRows], &fine->pan[static_cast<size_t>(i) * kRows], q);
-  const uint32_t node = kNodeAt[level] - kChunkColumns + i;
+  const Node here = parts.at(level, i);
+  const auto all = [&] { return over * rows(here.level, here.pan, q); };
+  if (level <= parts.finest()) return all();
   // A pan range looks at the pans of 4 columns at the coarsest: over longer stretches notes to the left and right of it
   // would average into it.
-  const bool usable = (level == 1 || !q.panned) && ((c.behind.load(std::memory_order_acquire) >> node) & 1u) == 0;
-  if ((usable && over >= n) || (level == 1 && fine == nullptr))
-    return over * rows(&coarse.level[static_cast<size_t>(node) * kRows], &coarse.pan[static_cast<size_t>(node) * kRows], q);
+  const bool usable = here.level != nullptr && (level == 1 || !q.panned) && ((c.behind.load(std::memory_order_acquire) >> (kNodeAt[level] - kChunkColumns + i)) & 1u) == 0;
+  if (usable && over >= n) return all();
   double t = 0.0;
-  for (uint32_t j = 0; j < 4; ++j) t += sum(c, fine, coarse, level - 1, 4 * i + j, a, b, q);
+  for (uint32_t j = 0; j < 4; ++j) t += sum(c, parts, level - 1, 4 * i + j, a, b, q);
   return t;
 }
 
@@ -576,11 +614,10 @@ double PrintStore::View::energy(uint32_t source, std::span<const Region> regions
     for (auto i = static_cast<int64_t>(a) >> kChunkShift; i < end; ++i) {
       const Chunk* c = s->chunk(i);
       if (c == nullptr) continue;
-      const Coarse* coarse = c->coarse.load(std::memory_order_seq_cst);
-      const Fine* fine = c->fine.load(std::memory_order_seq_cst);
-      if (coarse == nullptr) continue;
+      const Parts parts(*c);
+      if (parts.coarse == nullptr) continue;
       const double x = static_cast<double>(i * kChunkColumns);
-      total += store_->sum(*c, fine, *coarse, kLevels - 1, 0, a - x, b - x, q);
+      total += store_->sum(*c, parts, kLevels - 1, 0, a - x, b - x, q);
     }
   }
   return total * kColumn;

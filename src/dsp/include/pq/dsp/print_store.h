@@ -15,9 +15,11 @@
 //             has the same energy as the columns under it. A view draws the level with 0.5 … 2 columns per pixel.
 //   chunks    64 columns (1 1/3 beats) with their three coarser levels. Cells exist only where there is sound: silence is a
 //             revision number per column ("printed, and nothing there"), so an empty track costs 0.7 kB per chunk.
-//   memory    at most Config::maxBytes (256 MB: about 40 source-minutes in full at 120 BPM). Beyond it the fine columns
-//             least recently seen go first, then whole chunks least recently seen, last what is on screen. A chunk without
-//             fine columns still has the coarse ones (a quarter of the size), and draws and sums with them.
+//   memory    at most Config::maxBytes (256 MB: about 40 source-minutes in full at 120 BPM). Beyond it a chunk gives up its
+//             fine columns, then those of level 1 (of 74 KB 19 are left, then 5), and draws and sums with what it has: first what
+//             nobody has seen lately, then what is on screen, never the chunk a source is writing. Only when none has any of these
+//             left whole chunks go, so a long song with many tracks stays known from its first bar to its last. (A chunk's 0.7 kB
+//             of revisions are never freed: 64 prints of an hour at 120 BPM are 256 MB of them.)
 //   revision  each column carries the revision of its track's edit it was printed at (≥ 1, rising; 0: never printed). It is
 //             outdated where that is below the track's current one. A coarse column carries its oldest part's.
 //
@@ -89,6 +91,8 @@ public:
   static constexpr uint32_t span(uint32_t level) noexcept { return 1u << (2 * level); }
 
   struct Config {
+    // 40 prints that sound all the time stay known for 13 minutes at 120 BPM (in steps of 16 columns, 5 KB for every 64 of them,
+    // what a song seen whole is drawn from); what is left holds the finer ones of what was seen or played last.
     size_t maxBytes = size_t{256} << 20;
     // Source numbers are below this; the publisher keeps a track's stable. (The engine's source slots, all of them: a
     // pointer each, a source is allocated by its first print. Over them the sums of the Visualizer's chains, VS.12.)
@@ -129,7 +133,7 @@ public:
   // One level's columns of one chunk. `cells` is false where the columns are silent or not printed: revision tells which.
   struct Block {
     int64_t column = 0;     // the grid column its first column starts at
-    uint32_t level = 0;     // coarser than asked for where the fine columns were dropped
+    uint32_t level = 0;     // coarser than asked for where the finer ones were given up
     uint32_t columns = 0;   // how many, span(level) grid columns each
     bool cells = false;
     const uint8_t* levels = nullptr;  // column i, row r: levels[i · kRows + r]
@@ -194,19 +198,41 @@ private:
     alignas(64) std::array<int8_t, size_t{N} * kRows> pan;
     alignas(64) std::array<uint8_t, size_t{N} * kWidthCells> width;
   };
+  // A chunk's cells in three parts, given up one after the other (makeRoom): 55, 14 and 4 KB.
   using Fine = Cells<kChunkColumns>;
-  using Coarse = Cells<kChunkNodes - kChunkColumns>;
+  using Mid = Cells<kNodeAt[2] - kNodeAt[1]>;        // level 1
+  using Coarse = Cells<kChunkNodes - kNodeAt[2]>;    // levels 2 and 3
   struct Chunk {
-    std::atomic<Fine*> fine{nullptr};      // both null: silent or not printed
-    std::atomic<Coarse*> coarse{nullptr};  // never null while fine is not
+    std::atomic<Fine*> fine{nullptr};      // all null: silent or not printed
+    std::atomic<Mid*> mid{nullptr};        // never null while fine is not
+    std::atomic<Coarse*> coarse{nullptr};  // never null while mid is not
     std::atomic<uint64_t> sound{0};        // bit c: column c has cells over 0
     std::atomic<uint32_t> behind{0};       // bit n: coarse column n does not have its newest parts yet
     std::atomic<uint32_t> stamp{0};
-    std::atomic<uint32_t> fineSeen{0}, coarseSeen{0};  // the look (View) that last showed them
+    std::atomic<uint32_t> fineSeen{0}, midSeen{0}, coarseSeen{0};  // the look (View) that last showed them
     std::array<std::atomic<uint32_t>, kChunkNodes> stamps{}, revisions{};
   };
   struct Page {
     std::array<std::atomic<Chunk*>, kPageChunks> chunks{};
+  };
+  // One column of one level. No cells: null.
+  struct Node {
+    const uint8_t* level = nullptr;
+    const int8_t* pan = nullptr;
+    const uint8_t* width = nullptr;
+  };
+  struct Parts {
+    const Fine* fine = nullptr;
+    const Mid* mid = nullptr;
+    const Coarse* coarse = nullptr;
+    // Read in this order: the writer makes them in the other one, and gives them up in this one.
+    explicit Parts(const Chunk& c) noexcept
+        : fine(c.fine.load(std::memory_order_seq_cst)), mid(c.mid.load(std::memory_order_seq_cst)), coarse(c.coarse.load(std::memory_order_seq_cst)) {}
+    uint32_t finest() const noexcept { return fine != nullptr ? 0 : mid != nullptr ? 1 : 2; }
+    Node at(uint32_t level, uint32_t i) const noexcept {
+      const auto of = [](const auto* p, size_t n) noexcept { return p == nullptr ? Node{} : Node{&p->level[n * kRows], &p->pan[n * kRows], &p->width[n * kWidthCells]}; };
+      return level == 0 ? of(fine, i) : level == 1 ? of(mid, i) : of(coarse, size_t{kNodeAt[level]} - kNodeAt[2] + i);
+    }
   };
   // The grid column being filled (writer only).
   struct Pen {
@@ -241,7 +267,8 @@ private:
   void build(Chunk& c, uint32_t node) noexcept;   // one coarse column from its four parts
   void touch(Chunk& c, uint32_t node, uint32_t revision) noexcept;
   void makeRoom(size_t bytes, const Chunk* keep);
-  void dropFine(Chunk& c);
+  template <class T>
+  void drop(Chunk& c, std::atomic<T*>& part);  // the levels over it take over
   void freeCells(Chunk& c);   // it is silent now: the revisions stay
   void forget(Chunk& c);      // as if never printed
   template <class T>
@@ -255,8 +282,7 @@ private:
   };
   double rows(const uint8_t* level, const int8_t* pan, const Query& q) const noexcept;
   // Σ power × columns of [a, b) (grid columns within the chunk) in column i of `level` and what is under it.
-  double sum(const Chunk& c, const Fine* fine, const Coarse& coarse, uint32_t level, uint32_t i, double a, double b,
-             const Query& q) const noexcept;
+  double sum(const Chunk& c, const Parts& parts, uint32_t level, uint32_t i, double a, double b, const Query& q) const noexcept;
 
   Config cfg_;
   std::vector<std::atomic<Source*>> sources_;

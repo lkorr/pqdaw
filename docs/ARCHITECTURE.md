@@ -1261,7 +1261,8 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   counts only as much as it still sounds, so a sound is where it is and as wide as it is from its first moment on; how much
   sounds now is `SourceColumn::heard`, from the short window also in the lows. `dsp::PrintStore` keeps the columns on the song's grid (`kPpq / 48` ticks, 8-bit level and pan, coarse
   width, a revision per column) as power means, in chunks of 64 columns with three coarser levels, at most 256 MB
-  (fine columns nobody looks at go first); `PrintClock` maps stream frames to song ticks across loops, jumps and tempo.
+  (a chunk gives up its fine columns, then those of the
+  next level, 74 → 19 → 5 KB, first what nobody looks at, never what is being written; chunks themselves go last); `PrintClock` maps stream frames to song ticks across loops, jumps and tempo.
   One writer, one reader, no locks: the reader's `View` is an `EpochReclaimer` reader, cells are plain bytes with a
   stamp stored after them. `View::energy` sums a region per source, mostly from the coarse levels.
   `app::VisualizerService` (the `VisualizerPort`; a `SourceWatch` of the link) connects them to the playing song. *Slots*:
