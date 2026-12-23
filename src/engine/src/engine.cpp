@@ -697,6 +697,26 @@ Result<RenderStats> Engine::renderOffline(uint64_t frames, AudioSink& sink, uint
   return r;
 }
 
+bool Engine::settle(double maxSeconds, const std::atomic<bool>* stop) {  // non-RT
+  if (program_ == nullptr || asleep()) return true;
+  const uint32_t block = cfg_.blockFrames, outs = std::min(cfg_.numOut, kMaxChannels);
+  const uint32_t stride = (block + 15u) & ~15u;
+  AlignedBuffer<float> buf(static_cast<size_t>(stride) * std::max(outs, 1u));
+  float* out[kMaxChannels] = {};
+  for (uint32_t c = 0; c < outs; ++c) out[c] = buf.data() + static_cast<size_t>(stride) * c;
+  audioOnline();
+  {
+    DenormalGuard denormals;
+    RtScope rt;
+    for (double left = maxSeconds * cfg_.sampleRate; left > 0.0 && !asleep(); left -= block) {
+      if (stop != nullptr && stop->load(std::memory_order_acquire)) break;
+      process(AudioBlock{nullptr, 0, out, outs, block, nextTime_});
+    }
+  }
+  audioOffline();
+  return asleep();
+}
+
 // MT.1 / MT.5 (L3): the program's task graph on the offline pool (every core but the reserved ones by default) for a
 // run of renders, the device's pool put back after the outermost.
 void Engine::beginOffline() {  // non-RT

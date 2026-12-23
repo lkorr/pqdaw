@@ -264,6 +264,7 @@ target_compile_definitions(pq_tests_playback PRIVATE PQ_TEST_PLUGINS_DIR=pq_buil
 pq_add_test(pq_tests_audio PERF  # T5.10: the cold preview start (perf)
   SOURCES
     app/test_audio_manager.cpp
+    app/test_engine_swap.cpp  # TB.2: AudioOutput::swapEngine under a running stream (a pumped device), Engine::settle
     app/test_resident_memory.cpp  # PF.9b: the working-set floor (sizing, raise / lower, release, refusal; AudioOutput over a fake)
     app/test_preview_service.cpp  # T5.10: the browser preview through AudioOutput's cue source, Cue Out, library settings
   DEPS pq_app)

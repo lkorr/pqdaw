@@ -15,6 +15,7 @@
 #include "pq/document/edit_devices.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/main_path.h"
+#include "pq/document/modules_instruments.h"
 #include "pq/document/racks.h"
 #include "pq/ui/controls.h"
 #include "pq/ui/gpu.h"
@@ -469,4 +470,63 @@ TEST_CASE("device view (AQ.7): Ctrl+X and Ctrl+V move a module and a rack whole,
   (void)u.d.press("Ctrl+D");
   CHECK(u.history() == h2);
   CHECK(u.chain(u.keys) == names);
+}
+
+// TB.1: the document names a plugin's state as last SAVED; what it is set to now goes with the copy.
+TEST_CASE("device view (TB.1, real dispatch): a pasted plugin starts as the original was at Ctrl+C, a duplicated one as it is now; blocks "
+          "that play samples are not pasted into another project") {
+  Ui u;
+  std::vector<uint8_t> live{1, 2, 3};
+  std::vector<std::pair<doc::DeviceId, std::vector<uint8_t>>> seeded;
+  doc::PluginRef ref;
+  for (const doc::PluginRef& r : demoPluginCatalog())
+    if (r.name == "Tape Echo") ref = r;
+  auto e = doc::ops::addPluginDevice(*u.ctx.doc(), u.ctx.store().ids(), u.keys, ref, false, doc::kAppend);
+  REQUIRE(e.ok());
+  REQUIRE(u.ctx.store().dispatch(e->command).ok());
+  const doc::DeviceId fx = e->devices.at(0);
+  u.ctx.setPluginStateHooks([&](doc::DeviceId d) { return d == fx ? live : std::vector<uint8_t>{}; },
+                            [&](doc::DeviceId d, std::vector<uint8_t> s) {
+                              CHECK(doc::findDevice(*u.ctx.doc(), d).device == nullptr);  // before the edit: it is made with it
+                              seeded.emplace_back(d, std::move(s));
+                            });
+  const auto click = [&](doc::DeviceId id) {
+    const IRect f = u.frame(id);
+    u.d.click({static_cast<float>(f.x + f.w / 2), static_cast<float>(f.y + 18)});
+  };
+  click(fx);
+  CHECK(u.d.press("Ctrl+C") == KeyResult::Action);
+  live = {9};
+  CHECK(u.d.press("Ctrl+V") == KeyResult::Action);
+  REQUIRE(seeded.size() == 1);
+  CHECK(seeded[0].first == u.onPath(u.keys, 2));
+  CHECK(seeded[0].second == std::vector<uint8_t>{1, 2, 3});
+  click(fx);
+  CHECK(u.d.press("Ctrl+D") == KeyResult::Action);
+  REQUIRE(seeded.size() == 2);
+  CHECK(seeded[1].first == u.onPath(u.keys, 2));
+  CHECK(seeded[1].second == std::vector<uint8_t>{9});
+  u.ctx.setPluginStateHooks({}, {});
+
+  // Another project (the same ids): the plugin comes over, a Sampler does not.
+  const auto another = [&] {
+    u.ctx.store().reset(u.ctx.doc());
+    u.ctx.setSelectedTrack(u.keys);
+    u.d.tree().layoutNow();
+  };
+  another();
+  const size_t n = u.chain(u.keys).size();
+  CHECK(u.ctx.blockPasteProblem().empty());
+  CHECK(u.view().paste());
+  CHECK(u.chain(u.keys).size() == n + 1);
+  doc::IdSource local;
+  doc::SamplerOptions o;
+  o.sample = 1;
+  u.ctx.setBlockClipboard(doc::ops::deviceSetOf(doc::samplerBlocks(local, o)));
+  CHECK(u.ctx.blockPasteProblem().empty());
+  another();
+  const doc::Snapshot before = u.ctx.doc();
+  CHECK_FALSE(u.view().paste());
+  CHECK(u.ctx.doc() == before);
+  CHECK(u.ctx.status().find("another project") != std::string::npos);
 }

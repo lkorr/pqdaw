@@ -1,6 +1,7 @@
 #include "pq/document/store.h"
 
 #include <algorithm>
+#include <atomic>
 #include <unordered_map>
 #include <utility>
 
@@ -37,6 +38,11 @@ void History::clear() noexcept {
 }
 
 // ---- DocumentStore ---------------------------------------------------------------------------------------------
+
+uint64_t DocumentStore::nextSerial() noexcept {
+  static std::atomic<uint64_t> last{0};  // (stores are made on any thread)
+  return last.fetch_add(1, std::memory_order_relaxed) + 1;
+}
 
 DocumentStore::DocumentStore() : current_(makeDefaultProject(ids_)) {}
 
@@ -237,6 +243,7 @@ void DocumentStore::reset(Snapshot s) {
   ids_.reserveThrough(maxEntityId(*s));
   Snapshot before = std::move(current_);
   current_ = std::move(s);
+  serial_ = nextSerial();
   notify(StoreEventKind::Reset, before, current_, empty_);
 }
 

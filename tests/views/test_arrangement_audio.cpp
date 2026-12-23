@@ -1335,3 +1335,58 @@ TEST_CASE("arrangement audio (BR23.A, real dispatch): Ctrl+E cuts the clip at th
   f.d.tree().layoutNow();
   cutAt("automation mode");
 }
+
+// TB.1: the clipboard outlives the document. The other project here is the same content opened again: every id is known
+// there, which is the case that used to paste without a word.
+TEST_CASE("arrangement audio (TB.1, real dispatch): audio clips and clips with a tuning of their own are not pasted into another project; "
+          "plain note clips are") {
+  Fixture f;
+  const auto another = [&] {
+    f.ctx.store().reset(f.ctx.doc());
+    f.d.tree().layoutNow();
+    f.d.step();
+  };
+  f.d.click(f.title(f.clip("Drums", 0), kBar / 4));
+  CHECK(f.d.press("Ctrl+C") == KeyResult::Action);
+  another();
+  doc::Snapshot before = f.ctx.doc();
+  f.d.click(f.lane("Vox", 2 * kBar + kBar / 2));
+  (void)f.d.press("Ctrl+V");
+  CHECK(f.ctx.doc() == before);
+  CHECK(f.ctx.status().find("another project") != std::string::npos);
+  // Copied here, it pastes here.
+  f.d.click(f.title(f.clip("Drums", 0), kBar / 4));
+  CHECK(f.d.press("Ctrl+C") == KeyResult::Action);
+  f.d.click(f.lane("Vox", 2 * kBar + kBar / 2));
+  const size_t v0 = f.track("Vox").clips.size();
+  CHECK(f.d.press("Ctrl+V") == KeyResult::Action);
+  CHECK(f.track("Vox").clips.size() == v0 + 1);
+
+  // A note clip names nothing of its project …
+  const doc::TrackId keys = f.track("Keys").id;
+  const doc::ClipRef chords{keys, f.track("Keys").clips.at(0).id};
+  const auto copyChords = [&] {
+    const IRect box = f.arr->clipRect(chords);
+    f.d.click({static_cast<float>(box.x + 20), static_cast<float>(box.y + 7)});
+    CHECK(f.d.press("Ctrl+C") == KeyResult::Action);
+  };
+  const auto pasteLater = [&] {
+    f.d.click(f.lane("Keys", 3 * kBar));
+    (void)f.d.press("Ctrl+V");
+  };
+  copyChords();
+  another();
+  const size_t k0 = f.track("Keys").clips.size();
+  pasteLater();
+  CHECK(f.track("Keys").clips.size() == k0 + 1);
+  REQUIRE(f.ctx.undo());
+  // … unless it has a tuning of its own.
+  REQUIRE(f.ctx.store().dispatch(doc::SetClipTuning{chords, doc::TuningAssignment::mainTuning(f.ctx.doc()->defaultTuning)}).ok());
+  f.d.step();
+  copyChords();
+  another();
+  before = f.ctx.doc();
+  pasteLater();
+  CHECK(f.ctx.doc() == before);
+  CHECK(f.ctx.status().find("tuning") != std::string::npos);
+}

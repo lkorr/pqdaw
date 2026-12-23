@@ -29,6 +29,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 #include "pq/core/result.h"
 #include "pq/document/commands.h"
@@ -50,6 +51,9 @@ struct Edit {
   std::vector<WireId> wires;      // wires created or kept (T4.7)
   std::vector<JiGroupId> jiGroups;  // JI groups created or changed, in `noteClip` (T7.13)
   std::vector<GrooveId> grooves;    // grooves created (GL.5)
+  // TB.1: every device the edit made as a copy of one it was given: (the original's id, the copy's). What the document does
+  // not hold — a plugin's state now — goes from the one to the other by it (ViewContext::seedPluginCopies).
+  std::vector<std::pair<DeviceId, DeviceId>> copies;
 
   bool empty() const noexcept;    // the batch has no commands
   const Batch& batch() const noexcept;

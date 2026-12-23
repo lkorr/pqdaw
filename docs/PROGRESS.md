@@ -3597,3 +3597,15 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified (check): 8405f6b24: default tier of every program, engine, playback and document also slow. With VS.10 (deef11b39): app, ui, views, document, playback, engine default tier. No window tests. Frozen vs live <= -576 dB (Return X, Audio In), <= -100 dB (Send X). A late EQ stroke wakes a sleeping track (test).
 - Perf / CPU-efficiency check: nothing new on the audio thread; only tracks with a Return X or a post-mixer Audio In get the full render-document compare per edit.
 - Notes: Q?-FZ.5-a (solo leaves other tracks' Send X open) is with the user. Not tried in the live app.
+
+## 2026-12-23 04:53 · TB.1, TB.2 · task/TB.1-paste-guard
+- Did: TB.1: a clipboard knows its project (DocumentStore::serial): after New / Open, a paste of blocks or clips that name the old project's samples or tunings is refused with a message (it used to pick whatever had the same id); envelopes, groove links and panel bindings of another project are left out. A pasted plugin has the state it had at Ctrl+C, a duplicated one the state it has now (both had the last saved one). TB.2: AudioOutput::swapEngine / waitSwapped (another engine under the running stream), Engine::settle; no caller in the app yet.
+- Verified (check, rebased on 41864025c): default tier of pq_tests_views, _document, _audio, _engine, the slow tier of the last two; before the rebase also _playback (4/4 parts) and _app (all but two window-capture cases of test_plugin_editors, which fail the same way without this change: the monitor is off). pqdaw links. The swap tests fail without the ramp and without the FIFO reset (tried); 10 repeats beside a build pass.
+- Perf / CPU-efficiency check: a swap costs the audio thread one atomic load per callback when none is wanted; no driver restart and no pre-roll (0.25 s) at a swap. Not measured on a real driver.
+- Notes: not tried in the live app; swapEngine not on a real ASIO driver (a fake one resets during swaps in the tests). test_meta_wavetable's 20 ms limit failed twice under load (33 ms), passes alone.
+
+## 2026-12-23 05:03 · TB.3 · task/TB.3-project-tab
+- Did: ShellApp split: ProjectTab (one open project and what works for it alone) and the app (devices, scan, index, dialogs, F12); exactly one tab. Events, timers and posted functions of a tab carry its id and are dropped when it is gone.
+- Verified (check): pq_tests_app 63/63 without test_plugin_editors.cpp (needs the monitor on). A real window (own copy, own settings, null device): opens a project, plays, F12 report written, quits with 0; --idle-check: 0 frames, pqdaw's threads 0.027 % of a core.
+- Perf / CPU-efficiency check: the same work in the same order, nothing added per frame; first frame 285 ms after main() (check preset).
+- Notes: not tried: a plugin's editor in the split app, MIDI, a real audio device.

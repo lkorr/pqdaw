@@ -597,6 +597,7 @@ EditResult duplicateChain(const Project& p, IdSource& ids, DeviceId chain) {
   PQ_DOC_TRY(regate(k, dup));
   e.devices.push_back(dup);
   e.tracks.push_back(c->track->id);
+  e.copies = std::move(remap);
   batchOf(e).commands = std::move(k.commands);
   return e;
 }

@@ -800,3 +800,60 @@ TEST_CASE("BR.B: a closed group's panel changed under an open knob drag — its 
   CHECK(u.position(u.ids.level) < p0 - 0.2);
   CHECK(u.history() == h0 + 1);
 }
+
+TEST_CASE("circuit (TB.1, real dispatch): a plugin block pasted or duplicated takes the original's state with it") {
+  Ui u;
+  doc::PluginRef ref;
+  ref.format = "vst3";
+  ref.uid = "tb1.test";
+  ref.name = "Test";
+  auto e = doc::ops::addPluginDevice(*u.ctx.doc(), u.ctx.store().ids(), u.ids.keys, ref, false, doc::ops::kOffPath);
+  REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+  REQUIRE(u.ctx.store().dispatch(e->command).ok());
+  const doc::DeviceId fx = e->devices.at(0);
+  u.d.step();
+  std::vector<uint8_t> live{1, 2, 3};
+  std::vector<std::pair<doc::DeviceId, std::vector<uint8_t>>> seeded;
+  u.ctx.setPluginStateHooks([&](doc::DeviceId d) { return d == fx ? live : std::vector<uint8_t>{}; },
+                            [&](doc::DeviceId d, std::vector<uint8_t> s) { seeded.emplace_back(d, std::move(s)); });
+  const auto pick = [&] {
+    u.d.tree().layoutNow();
+    u.view().canvas().select(std::vector<uint32_t>{u.view().scene().sceneNode[u.view().patch().nodeOf(fx)]}, {});
+    u.d.tree().setFocus(&u.view().canvas());
+  };
+  pick();
+  CHECK(u.d.press("Ctrl+C") != KeyResult::Unhandled);
+  live = {9};
+  const ProjectPatch& pp = u.view().patch();
+  const Band& b = pp.bands[pp.bandOf(u.ids.keys)];
+  float right = b.x0;
+  for (const uint32_t k : b.devices) right = std::max(right, pp.nodes[k].x + pp.nodes[k].w);
+  circuit::CircuitCanvas::View v = u.view().canvas().view();
+  v.x = right - 200.0;
+  u.view().canvas().setView(v);
+  u.d.tree().layoutNow();
+  u.d.move(u.view().canvas().toDevice({right + 120.0f, b.y + b.h * 0.5f}));
+  CHECK(u.d.press("Ctrl+V") != KeyResult::Unhandled);
+  u.d.step();
+  REQUIRE(seeded.size() == 1);
+  CHECK(seeded[0].first != fx);
+  CHECK(doc::findDevice(*u.ctx.doc(), seeded[0].first).device != nullptr);
+  CHECK(seeded[0].second == std::vector<uint8_t>{1, 2, 3});
+  pick();
+  CHECK(u.d.press("Ctrl+D") != KeyResult::Unhandled);
+  u.d.step();
+  REQUIRE(seeded.size() == 2);
+  CHECK(doc::findDevice(*u.ctx.doc(), seeded[1].first).device != nullptr);
+  CHECK(seeded[1].second == std::vector<uint8_t>{9});
+  u.ctx.setPluginStateHooks({}, {});
+}
+
+TEST_CASE("groove clipboard (TB.1): a groove copied in another project is not one of this project's, whatever has its id") {
+  Ui u;
+  const doc::GrooveId master = u.ctx.doc()->masterGroove;
+  u.ctx.setGrooveClipboard(master);
+  CHECK(u.ctx.grooveClipboard() == master);
+  u.ctx.store().reset(u.ctx.doc());
+  REQUIRE(doc::findGroove(*u.ctx.doc(), master) != nullptr);
+  CHECK_FALSE(u.ctx.grooveClipboard().valid());
+}

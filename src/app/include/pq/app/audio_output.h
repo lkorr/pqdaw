@@ -30,6 +30,12 @@
 //      (WASAPI device removed / invalidated, an ASIO driver whose reset failed) is reopened once, else the output
 //      falls back to the NullDevice until the hardware changes (DeviceChangeNotifier: an endpoint added, removed or
 //      re-enabled), when the configured device is tried again. No polling for hot-plug: the notifier is an event;
+//   4b. TB.2 (project tabs): swapEngine() = another engine under the running stream, no driver restart, no pre-roll. The
+//      control thread prepares the next engine (worker pool, latencies, offline) and offers it (swapNext_); the audio
+//      thread ramps the output out over kFadeSeconds, takes the engine itself at the top of its next callback (at once
+//      when the output is silent anyway: a pre-roll, a mute, a rate mismatch) and ramps in; then the control thread
+//      lets go of the old one. A driver that does not call back is stopped, given the engine and started again; an
+//      engine of another rate or image block reopens the device. waitSwapped() is what makes destroying the old one safe;
 //   5. ASIO driver requests (reset, buffer-size or sample-rate change) are handled by AsioDevice on its own
 //      control thread; its stream-changed callback (onStreamChanged) re-prepares the BlockAdapter for a new buffer
 //      size, and a new rate that differs from the engine's makes the output play silence (the engine is not run at
@@ -147,6 +153,15 @@ public:
   // Blocking: stops and closes the device; afterwards the engine is not called until the next reconfigure() (a
   // rate change rebuilds the engine in between).
   void close();
+  // TB.2 (4b above): `next` is the engine to drive from now on; the stream keeps running. Any non-audio thread,
+  // returns at once; a newer call replaces one that has not begun. `next` is driven by nobody else and stays alive until
+  // another swap away from it is over (waitSwapped) or the output is gone. Its transport may be told to play right away.
+  void swapEngine(engine::Engine& next);
+  // Blocks until no swap waits or runs: from then on only the engine of the last swapEngine() is used and every other
+  // one is offline, without this output's wake hook and worker pool: it may be destroyed. At most about the fade and
+  // two device buffers, or a driver restart when the driver does not call back. Not on the audio thread.
+  void waitSwapped();
+  uint64_t swaps() const noexcept { return swaps_.load(std::memory_order_acquire); }  // finished ones
   // After close(): the engine to drive from now on. The old one is not touched again (it may already be destroyed).
   void rebind(engine::Engine& engine);
   // The hardware changed (a device arrived or left): retry the configured device if it is not open. Thread-safe.
@@ -198,6 +213,9 @@ public:
 
 private:
   static void onDevice(void* self, const engine::AudioBlock& b) noexcept;  // RT-safe
+  void takeEngine(engine::Engine& next) noexcept;                          // RT-safe (TB.2, audio thread)
+  bool swapNow(engine::Engine& next);  // TB.2, control thread, lock not held; true: reopen the device for `next`
+  uint64_t applyLatency(engine::Engine& eng);  // TB.2: the open stream's latencies; returns status_.streamChanges
   static void onEngine(void* self, const engine::AudioBlock& b) noexcept;  // RT-safe
   static void onWake(void* self);
   static void onHardware(void* self);
@@ -218,7 +236,12 @@ private:
   void addTone(const engine::AudioBlock& b) noexcept;  // RT-safe
   float toneHzNow() const;
 
+  // Stored by the audio thread (takeEngine, only while the control thread waits for it) or by the control thread with no
+  // callback running, under engineMutex_.
   std::atomic<engine::Engine*> engine_;
+  // TB.2: held by whoever else follows engine_ (an ASIO driver's reset, on its control thread); the swap takes it before
+  // it lets go of the old engine. Taken before mutex_, never while waiting for the device.
+  std::mutex engineMutex_;
   DeviceFactory factory_;
   ResidentMemory resident_;  // PF.9b: control thread (state() any)
   // Device (control thread; adapter_ also from AsioDevice's control thread in onStreamChanged, while the driver's
@@ -251,6 +274,8 @@ private:
   std::condition_variable cv_;
   bool quit_ = false, wakeRequest_ = false, hwChanged_ = false, closeRequest_ = false, parked_ = false;
   bool panelRequest_ = false;
+  engine::Engine* swapTo_ = nullptr;  // TB.2: the swap that waits (mutex_)
+  bool swapping_ = false;             // TB.2: one runs (mutex_)
   bool foreground_ = true;
   float toneHz_ = 440.0f;
   std::optional<OutputConfig> pending_;
@@ -282,6 +307,12 @@ private:
   uint64_t fadeDrain_ = 0, fadeSilent_ = 0;  // fadeSilent_: audio thread
   uint32_t fadeInLen_ = 1;   // the ramp in after a pre-roll (written with the pre-roll's targets)
   uint32_t fadeInLeft_ = 0;  // audio thread
+  // TB.2: the swap's handover. The control thread offers swapNext_; the audio thread clears it when it takes the engine
+  // (the control thread when it gives up waiting: whoever's exchange succeeds), then sets swapTaken_.
+  std::atomic<engine::Engine*> swapNext_{nullptr};
+  std::atomic<bool> swapTaken_{false};
+  uint32_t swapPos_ = 0;  // audio thread: frames of the ramp out done (of fadeInLen_)
+  std::atomic<uint64_t> swaps_{0};
   // The trace drain (control thread).
   uint64_t traceCursor_ = 0, traceT0_ = 0;
   engine::TraceFormat traceFmt_;
