@@ -645,6 +645,7 @@ void List::beginTagEdit(int32_t row) {
   rename_->setPlaceholder("New tag");
   rename_->onCommit = [this](const std::string&) { endRename(true); };
   rename_->onCancel = [this] { endRename(false); };
+  rename_->onBlur = [this] { endRename(false); };
   invalidateArrange();
   if (tree()) {
     tree()->layoutNow();
@@ -664,6 +665,7 @@ void List::beginRename(int32_t row) {
   rename_ = &add<TextEdit>("rename", name);
   rename_->onCommit = [this](const std::string&) { endRename(true); };
   rename_->onCancel = [this] { endRename(false); };
+  rename_->onBlur = [this] { endRename(false); };
   invalidateArrange();
   if (tree()) {
     tree()->layoutNow();
@@ -724,11 +726,13 @@ void List::endRename(bool commit) {
       }
     }
   }
-  // The field is inside its own callback now: it is removed on the next timer, not here.
+  // The field is inside its own callback now: it is removed on the next timer, not here. AQ.21: the list gets the focus
+  // back only from the field: a press on the search field left it looking focused while the list took the keys.
+  const bool focused = tree() != nullptr && tree()->focus() == field;
   field->setVisible(false);
   doomed_ = field;
   (void)requestTimer(0.0);
-  if (tree()) tree()->setFocus(this);
+  if (focused) tree()->setFocus(this);
   markDirty();
 }
 
