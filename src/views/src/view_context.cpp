@@ -249,6 +249,16 @@ ViewContext::Subscription ViewContext::observe(std::function<void(uint32_t)> fn)
   });
 }
 
+ViewContext::Subscription ViewContext::addCircuitsShown(std::function<void(std::vector<doc::TrackId>&)> fn) {
+  const uint32_t id = nextObserver_++;
+  circuitsShown_.emplace_back(id, std::move(fn));
+  return Subscription([this, id] { std::erase_if(circuitsShown_, [id](const auto& c) { return c.first == id; }); });
+}
+
+void ViewContext::circuitsShown(std::vector<doc::TrackId>& out) const {
+  for (const auto& c : circuitsShown_) c.second(out);
+}
+
 void ViewContext::notify(uint32_t bits) {
   // Index loop: an observer may subscribe others (appended) or unsubscribe (nulled) while we iterate, or notify
   // again (nested); entries are only removed by the outermost call.
@@ -1462,11 +1472,13 @@ bool ViewContext::removePickedMapping() {
   return true;
 }
 
-void ViewContext::setDetailClip(const doc::ClipRef& clip) {
+void ViewContext::setDetailClip(const doc::ClipRef& clip, std::optional<Ticks> at) {
+  if (at) detailFocus_ = {clip, std::max<Ticks>(0, *at), detailFocus_.serial + 1};
   // PR.1: in Floating mode a note clip goes to the floating editor (also the one already set: a click on it after its
   // window was closed opens it again); the detail view keeps the device chain, and is not popped open for it.
   const bool floats = clipFloats(clip);
   if (clip.track == detailClip_.track && clip.clip == detailClip_.clip) {
+    if (at) notify(view_change::kDetailClip);
     if (floats) (void)openFloatingClip(clip, false);
     return;
   }

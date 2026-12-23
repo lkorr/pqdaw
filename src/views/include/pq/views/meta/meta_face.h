@@ -437,6 +437,10 @@ public:
   // everywhere else.
   // MD.4: `pxPerUnit` (device px per face unit; 0: not known) widens a ring's grab at small zooms (depthArcAt).
   virtual bool altPress(ui::Vec2 /*local*/, float /*pxPerUnit*/ = 0.0f) const { return false; }
+  // BR23.A: whether face-local `local` shows something that has its own meaning for Alt (a plugin's editor): every Alt
+  // press there, any button, is the face's, with its modifiers; the circuit does not pan. Not altPress: that one also
+  // says "a modulation range is here" (CircuitCanvas::faceDepthAt).
+  virtual bool ownsAlt(ui::Vec2 /*local*/) const { return false; }
   virtual bool dragging() const noexcept = 0;
   // TMM.7: a key while this face holds the canvas's key focus (the last press went to it); true: consumed.
   virtual bool onKey(const ui::KeyEvent& /*e*/) { return false; }

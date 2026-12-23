@@ -398,12 +398,14 @@ bool GrooveOverlay::pointer(const PointerEvent& e) {
         next.tracks = p.tracks;
         next.time = p.time;
         next.range = p.range;
+        next.insert = sel.time ? std::optional<Ticks>(sel.time->start) : std::nullopt;  // where Ctrl+E cuts
         view_.setSelection(std::move(next), false);
         return true;
       }
       next.tracks = among ? p.tracks : std::vector<doc::TrackId>{p.track};
       next.time = r->range;
       next.range = true;
+      next.insert = sel.time ? std::optional<Ticks>(sel.time->start) : std::nullopt;
       view_.setSelection(std::move(next), false);
       if (!s_.openFromSelection()) return true;
       (void)s_.focusAt(p.track, p.tick);

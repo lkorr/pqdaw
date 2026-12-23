@@ -182,6 +182,7 @@ void ClipView::onView(uint32_t bits) {
   RollState& s = *state_;
   if (bits & view_change::kDetailClip) {
     (void)s.refresh();
+    s.takeFocus();
     setVisible(s.hasClip());
     invalidateArrange();  // fits the new clip once laid out
     s.markAllDirty();
@@ -266,7 +267,9 @@ void ClipView::setTarget(std::optional<doc::ClipRef> clip) {
   };
   if (same(s.target, clip)) return;
   s.target = std::move(clip);
-  if (s.refresh()) {
+  const bool changed = s.refresh();
+  s.takeFocus();
+  if (changed) {
     setVisible(s.hasClip());
     invalidateArrange();  // fits the new clip once laid out
     s.markAllDirty();

@@ -1294,3 +1294,44 @@ TEST_CASE("arrangement audio (WF.1): the arrangement zooms in to the samples (>=
   CHECK(st.waveApprox == 0);
   CHECK(st.waveDots > 0);
 }
+
+// BR23.A (ticket 2026-12-22_17-08-03): Ctrl+E cuts an audio clip where it was clicked, nothing highlighted, in every
+// mode of the rows: as they are, in groove mode (a click on a groove selects the groove's bars: the cut went to their
+// edges, so nothing was cut) and in automation mode (a click over the clips left no marker at all).
+TEST_CASE("arrangement audio (BR23.A, real dispatch): Ctrl+E cuts the clip at the click: plain, in groove mode, in automation mode") {
+  Fixture f;
+  const doc::ClipRef beat = f.clip("Drums", 0);
+  const Ticks at = f.get(beat).start + kBar / 2;
+  const size_t n0 = f.track("Drums").clips.size();
+  auto cutAt = [&](const char* what) {
+    INFO(what);
+    const size_t h = f.history();
+    f.d.click(f.body(beat, kBar / 2));
+    f.d.step();
+    f.d.tree().layoutNow();
+    CHECK(f.history() == h);
+    CHECK(f.d.press("Ctrl+E") != KeyResult::Unhandled);  // (the groove window hands it on when it has the keys)
+    CHECK(f.history() == h + 1);
+    REQUIRE(f.track("Drums").clips.size() == n0 + 1);
+    CHECK(f.track("Drums").clips[0].end() == at);
+    CHECK(f.track("Drums").clips[1].start() == at);
+    REQUIRE(f.ctx.undo());
+    CHECK(f.track("Drums").clips.size() == n0);
+  };
+  cutAt("plain");
+  const doc::GrooveLayers swung = [] {
+    doc::GrooveLayers l;
+    l.beat = doc::grooveSwing(doc::grooveDivide(kPpq, 2), 0.2);
+    return l;
+  }();
+  (void)groove_test::trackGroove(f.ctx.store(), beat.track, {groove_test::section({0, 2 * kBar}, swung)});
+  f.arr->setGrooveMode(true);
+  f.d.step();
+  cutAt("groove mode, the window opens on the groove");
+  cutAt("groove mode, the window is open on it");
+  f.arr->setGrooveMode(false);
+  f.d.tree().setFocus(f.arr);
+  REQUIRE(f.d.press("A") == KeyResult::Action);
+  f.d.tree().layoutNow();
+  cutAt("automation mode");
+}

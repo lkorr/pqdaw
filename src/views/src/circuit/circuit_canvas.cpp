@@ -3834,6 +3834,16 @@ CircuitCanvas::FacesDone::FacesDone(CircuitCanvas& c, const ui::PointerEvent& e,
 }
 CircuitCanvas::FacesDone::~FacesDone() { c_.impl_->facesDoneFor = prev_; }
 
+void CircuitCanvas::beginBand(const ui::PointerEvent& e) {
+  Impl& m = *impl_;
+  m.tracker.begin(e);
+  m.mode = Impl::DragMode::Band;
+  m.bandAdd = (e.mods & (ui::mod::kShift | ui::mod::kCtrl)) != 0;
+  m.bandBase = m.selection;
+}
+
+bool CircuitCanvas::bandDrawn() const noexcept { return impl_->mode == Impl::DragMode::Band && impl_->tracker.moved; }
+
 bool CircuitCanvas::onPointer(const ui::PointerEvent& e) {
   Impl& m = *impl_;
   const float us = m.uiScale();
@@ -3869,9 +3879,7 @@ bool CircuitCanvas::onPointer(const ui::PointerEvent& e) {
         }
       }
       if (hit.kind == CanvasHit::Kind::None) {
-        m.mode = Impl::DragMode::Band;
-        m.bandAdd = (e.mods & (ui::mod::kShift | ui::mod::kCtrl)) != 0;
-        m.bandBase = m.selection;
+        beginBand(e);
         if (!m.bandAdd) clearSelection();
         return true;
       }
@@ -3915,8 +3923,12 @@ bool CircuitCanvas::onPointer(const ui::PointerEvent& e) {
         const Point2 b = toWorld({static_cast<float>(band.right()), static_cast<float>(band.bottom())});
         Selection s = m.bandAdd ? m.bandBase : Selection{};
         if (m.scene) {
+          const Point2 at = toWorld(m.tracker.press);
+          const double zoom = view().zoom;
           for (uint32_t v = 0; v < m.scene->nodes.size(); ++v) {
             const SceneNode& n = m.scene->nodes[v];
+            if (n.minZoom > 0.0f && zoom < n.minZoom) continue;                                       // a sketch: not editable there
+            if (at.x >= n.x && at.x <= n.x + n.w && at.y >= n.y && at.y <= n.y + n.h) continue;  // the box is inside it
             if (!n.hidden && n.x <= b.x && n.x + n.w >= a.x && n.y <= b.y && n.y + n.h >= a.y) s.nodes.push_back(v);
           }
           for (uint32_t w = 0; w < m.scene->wires.size(); ++w) {
@@ -4709,9 +4721,11 @@ bool CircuitCanvas::facePointer(const ui::PointerEvent& e) {
       bool taken = false;
       Face* fp0 = nullptr;
       // MD.1: an Alt+press a face claims (a knob's depth arc: Alt+click toggles its polarity) is the face's too.
-      const int32_t under = (e.mods & ui::mod::kAlt) && e.button == ui::PointerButton::Left ? m.faceUnder(e.pos) : -1;
+      // BR23.A: and so is any Alt+press on what has its own meaning for Alt (Face::ownsAlt: a plugin's editor).
+      const int32_t under = (e.mods & ui::mod::kAlt) ? m.faceUnder(e.pos) : -1;
       const FacePointer ap = under >= 0 ? m.pointerOf(under, e, K::Down) : FacePointer{};
-      const bool altFace = under >= 0 && m.faces[static_cast<size_t>(under)].face->altPress(ap.local, ap.pxPerUnit);
+      const bool altFace = under >= 0 && (m.faces[static_cast<size_t>(under)].face->ownsAlt(ap.local) ||
+                                          (e.button == ui::PointerButton::Left && m.faces[static_cast<size_t>(under)].face->altPress(ap.local, ap.pxPerUnit)));
       if ((e.button == ui::PointerButton::Left || e.button == ui::PointerButton::Right) && (!(e.mods & ui::mod::kAlt) || altFace)) {
         // TX.cables: a press on a cable's plug is the cable's, not the control's under it.
         // TX.orbit-ports: a floating panel is over the cables too.

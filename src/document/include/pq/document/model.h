@@ -109,13 +109,14 @@ bool operator==(const TuningAssignment& a, const TuningAssignment& b) noexcept;
 // ---- Grooves (GL.5, docs/plans/BR14.md D2 "Grooves work like tunings") ---------------------------------------------
 // A SECTION of a groove: `groove` (its bar and beat layers, pq/document/groove.h "Layers") warps song ticks over
 // `range` (cycles anchored at range.start) on the notes and audio of every track that uses the groove, and their own
-// automation lanes while `warpsAutomation`. Invariants (SetGroove, the loader): layers normalised with at least one
+// automation lanes while `warpsAutomation` (GR.15: off unless asked for; lanes are drawn and edited at their written
+// ticks either way). Invariants (SetGroove, the loader): layers normalised with at least one
 // on (period ≥ 2, ≥ 2 divisions), range.start ≥ 0, range.end − range.start a positive multiple of the section period,
 // sections sorted by start and not overlapping.
 struct GrooveSection {
   TickRange range;
   GrooveLayers groove;
-  bool warpsAutomation = true;
+  bool warpsAutomation = false;
   friend bool operator==(const GrooveSection&, const GrooveSection&) = default;
 };
 // A named project groove, as a TuningSlot is a named tuning. `enabled` false: it plays straight, but its sections and

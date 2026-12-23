@@ -750,11 +750,12 @@ GrooveWindow::GrooveWindow(GrooveStrip& strip, std::shared_ptr<GrooveStrip*> own
   vary_->setFocusable(false);
   vary_->setInfo("Vary Over Time", "Shows a curve that changes swing, hardness or mode across the highlighted bars.");
   vary_->onToggle = [this](bool on) { setVarying(on); };
-  automation_ = &footer_->add<Toggle>("automation", "Move Automation", ToggleStyle::Accent, true);
+  automation_ = &footer_->add<Toggle>("automation", "Move Automation", ToggleStyle::Accent, false);
   automation_->setSize(Length::fixed(108), Length::fixed(20));
   automation_->setFocusable(false);
-  automation_->setInfo("Move Automation", "On: the tracks' automation moves with their notes and audio. Off: only the notes "
-                                                "and audio move.");
+  automation_->setInfo("Move Automation", "On: the tracks' automation plays with the groove, like their notes and audio. Off: it "
+                                                "plays where it is written.");
+  automation_->setTooltip("Automation follows the groove too");
   automation_->onToggle = [this](bool on) {
     (void)s_.setAutomation(on);
     refresh();
@@ -902,12 +903,14 @@ void GrooveWindow::onMode(int32_t mode, groove::GrooveCircle::Gesture g) {
 
 bool GrooveWindow::onKey(const KeyEvent& e) {
   if (e.down && e.key == key::kEscape && (curve_->cancelDrag() || envelope_->cancelDrag())) return true;
-  // The arrangement's groove keys, with the focus here (Ctrl+C, X, V; Delete).
+  // The arrangement's groove keys, with the focus here (Ctrl+C, X, V; Delete), and Ctrl+E (BR23.A: the click that
+  // opened the window placed the marker it cuts at).
   if (e.down) {
     const uint32_t chord = e.mods & mod::kChordMask;
     const char* id = chord == mod::kCtrl && e.key == 'c'   ? "arrangement.copy"
                      : chord == mod::kCtrl && e.key == 'x' ? "arrangement.cut"
                      : chord == mod::kCtrl && e.key == 'v' ? "arrangement.paste"
+                     : chord == mod::kCtrl && e.key == 'e' ? "arrangement.split"
                      : chord == mod::kNone && e.key == key::kDelete ? "arrangement.delete"
                                                                     : nullptr;
     if (id != nullptr) {

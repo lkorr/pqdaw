@@ -318,6 +318,7 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window*
       pushUser(type, kRunOnUi, new std::function<void()>(std::move(fn)));
     });
     app->link_->attach(*app->ctx_);
+    app->link_->setInsideShown([ctx = app->ctx_.get()](std::vector<doc::TrackId>& out) { ctx->circuitsShown(out); });  // AF.2
     markStartupPhase("  link: attach");  // PX.0: the split of the link phase
     // KB.3: engine activity after the meters went quiet (a key, MIDI in) re-arms them; posted from the producer's
     // thread (the MIDI callback's too: no allocation here).

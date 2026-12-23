@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <ostream>
 #include <string>
 
@@ -1357,4 +1358,112 @@ TEST_CASE("arrangement (BR17.C, real dispatch): a click in a clip's body selects
   CHECK(f.d.press("Ctrl+E") == KeyResult::Action);
   REQUIRE(f.track("Bass").clips.size() == n0 + 1);
   CHECK(f.track("Bass").clips[1].start() == at);
+}
+
+// BR23.A (ticket 2026-12-22_18-03-31): tracks are dragged by their headers, between, out of and into groups, as in Live.
+// The fixture: Drums, Bass, Keys [Piano, Pads [Strings]], FX [Riser] (folded).
+TEST_CASE("arrangement (BR23.A, real dispatch): a header drag moves tracks out of and into groups; the drop place shows; one undo step; Esc") {
+  Fixture f(1280, 1400);
+  const auto tree = [&] {  // "Drums Bass Keys(Piano Pads(Strings)) FX(Riser)"
+    std::string s;
+    auto walk = [&](auto& self, const std::vector<doc::TrackPtr>& l) -> void {
+      for (const doc::TrackPtr& t : l) {
+        if (!s.empty() && s.back() != '(') s += ' ';
+        s += t->name;
+        if (t->kind == doc::TrackKind::Group) {
+          s += '(';
+          self(self, t->children);
+          s += ')';
+        }
+      }
+    };
+    walk(walk, std::vector<doc::TrackPtr>(f.ctx.doc()->tracks.begin(), f.ctx.doc()->tracks.end()));
+    return s;
+  };
+  const std::string start = tree();
+  REQUIRE(start == "Drums Bass Keys(Piano Pads(Strings)) FX(Riser)");
+  // A point on `name`'s header, `part` of the way down its row.
+  auto at = [&](std::string_view name, float part) {
+    TrackHeader* h = f.arr->header(f.track(name).id);
+    REQUIRE(h != nullptr);
+    const IRect t = h->titleRect(), r = h->rect();
+    return Vec2{static_cast<float>(t.right() - 30), static_cast<float>(r.y) + part * static_cast<float>(r.h)};
+  };
+  auto grip = [&](std::string_view name) {
+    const IRect t = f.arr->header(f.track(name).id)->titleRect();
+    return Vec2{static_cast<float>(t.x + t.w / 2), static_cast<float>(t.y + t.h / 2)};
+  };
+  auto drag = [&](std::string_view from, Vec2 to, std::string_view expect) {
+    INFO(from << " -> " << expect);
+    const size_t h = f.history();
+    f.d.drag(grip(from), to, 8);
+    f.d.step();
+    f.d.tree().layoutNow();
+    CHECK(tree() == expect);
+    CHECK(f.history() == h + 1);
+    CHECK(f.track(from).id == f.arr->selection().tracks.at(0));  // the moved track stays selected
+    REQUIRE(f.ctx.undo());
+    f.d.step();
+    f.d.tree().layoutNow();
+    CHECK(tree() == start);
+  };
+  // Out of its group: onto the upper half of the group's own header, before another track, under the last track.
+  drag("Piano", at("Keys", 0.3f), "Drums Bass Piano Keys(Pads(Strings)) FX(Riser)");
+  drag("Strings", at("Bass", 0.2f), "Drums Strings Bass Keys(Piano Pads()) FX(Riser)");
+  const IRect last = f.arr->header(f.track("FX").id)->rect();
+  drag("Piano", {static_cast<float>(last.x + 60), static_cast<float>(last.bottom() + 20)}, "Drums Bass Keys(Pads(Strings)) FX(Riser) Piano");
+  // Into a group: first in an open one, between its tracks, onto a folded one.
+  drag("Drums", at("Keys", 0.8f), "Bass Keys(Drums Piano Pads(Strings)) FX(Riser)");
+  drag("Drums", at("Piano", 0.8f), "Bass Keys(Piano Drums Pads(Strings)) FX(Riser)");
+  drag("Drums", at("FX", 0.5f), "Bass Keys(Piano Pads(Strings)) FX(Riser Drums)");
+  // After the last track of nested groups: in the innermost, then the group around it, then the top level.
+  drag("Drums", at("Strings", 0.55f), "Bass Keys(Piano Pads(Strings Drums)) FX(Riser)");
+  drag("Drums", at("Strings", 0.75f), "Bass Keys(Piano Pads(Strings) Drums) FX(Riser)");
+  drag("Drums", at("Strings", 0.95f), "Bass Keys(Piano Pads(Strings)) Drums FX(Riser)");
+  // A whole group goes with its tracks; never into itself.
+  drag("Keys", at("Drums", 0.2f), "Keys(Piano Pads(Strings)) Drums Bass FX(Riser)");
+  const size_t h0 = f.history();
+  f.d.drag(grip("Keys"), at("Strings", 0.55f), 8);
+  CHECK(tree() == start);
+  f.d.drag(grip("Bass"), at("Drums", 0.9f), 8);  // where it is already
+  CHECK(tree() == start);
+  CHECK(f.history() == h0);
+  // Several selected tracks go together; a click on one of them selects it alone.
+  f.d.click(grip("Drums"));
+  f.d.click(grip("Piano"), mod::kCtrl);
+  REQUIRE(f.arr->selection().tracks.size() == 2);
+  f.d.drag(grip("Piano"), at("FX", 0.9f), 8);
+  f.d.step();
+  CHECK(tree() == "Bass Keys(Pads(Strings)) FX(Riser) Drums Piano");
+  CHECK(f.arr->selection().tracks.size() == 2);
+  CHECK(f.history() == h0 + 1);
+  f.d.tree().layoutNow();
+  f.d.click(grip("Drums"));
+  CHECK(f.arr->selection().tracks == std::vector<doc::TrackId>{f.track("Drums").id});
+  REQUIRE(f.ctx.undo());
+  f.d.step();
+  f.d.tree().layoutNow();
+  // The place is drawn while the drag runs; Esc: nothing moved, nothing left on the screen.
+  REQUIRE(f.d.enableGpu().ok());
+  f.d.click(grip("Piano"));
+  f.d.tree().invalidateAll();
+  Result<Image> before = f.d.render();
+  REQUIRE(before.ok());
+  const Vec2 to = at("Bass", 0.05f);
+  const IRect bass = f.arr->header(f.track("Bass").id)->rect();
+  f.d.down(grip("Piano"));
+  f.d.move({to.x, to.y + 20.0f});
+  f.d.move(to);
+  CHECK(f.ctx.status() == "Move Track");
+  Result<Image> during = f.d.render();
+  REQUIRE(during.ok());
+  const uint32_t lx = static_cast<uint32_t>(bass.right() - 20), ly = static_cast<uint32_t>(bass.y);
+  CHECK(std::memcmp(before->pixel(lx, ly), during->pixel(lx, ly), 3) != 0);
+  CHECK(f.d.press("Escape") != KeyResult::Unhandled);
+  f.d.up(to);
+  f.d.step();
+  CHECK(tree() == start);
+  Result<Image> after = f.d.render();
+  REQUIRE(after.ok());
+  CHECK(std::memcmp(before->pixel(lx, ly), after->pixel(lx, ly), 3) == 0);
 }

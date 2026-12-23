@@ -4902,6 +4902,19 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Check: whether the lines are easy to hit and to read over a dense mix, and whether New EQ on the master is what you expect when
   everything is shown. Heard about 50 ms after the click, a dragged line at once. Not tried in the live app.
 
+## 2026-12-22 · BR23.A / GR.15 👁 Six tickets and the groove window's automation switch
+- Ctrl+E cuts a clip at the place you clicked, also in groove mode and automation mode (17-08-03).
+- Circuit: a drag on the empty background inside any open group draws a selection box over that group's blocks; the header
+  moves the group (17-17-46).
+- The tuning menu starts on 12edo, on the line between 5L 7s and 7L 5s; the project's tuning is not touched (17-19-12).
+- A click on a MIDI clip opens the editor around the clicked place, at most four bars of a longer clip (17-23-18). Check
+  whether four bars is the right zoom (`kFocusSpan`).
+- Drag a track by its header, out of a group or into one (18-03-31). A line shows the place, the group it goes into is
+  framed. Under a group's last track: the upper part of the lower half stays in the group, the lower part is outside.
+- Alt+click and Alt+drag in a plugin's editor are the plugin's (19-53-01). Not tried with a real plugin.
+- Groove window: Move Automation is off until you turn it on, also in songs saved before today.
+- None of it was tried in the live app.
+
 ## 2026-12-22 · ZW.1, ZW.2 👁 Sample window: the clip panel, magnified under the clip
 - Turn it on: Preferences > Display > Windows > Sample Editor: Zoom (Docked is the default and changes nothing).
 - Click an audio clip: its panel opens in a window under it, joined to the clip's corners; × closes it, the next press on a

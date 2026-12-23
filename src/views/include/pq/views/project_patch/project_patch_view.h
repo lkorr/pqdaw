@@ -539,6 +539,9 @@ public:
   // and its pins reach no further than kSmallPinReach of its size (its body is not all pins).
   static constexpr float kMinHitPx = 8.0f;
   static constexpr float kSmallPinReach = 0.3f;
+  // BR23.A: the background inside `node` (an opened group under its title strip, a circuit area where it is edited): a
+  // press there draws a selection box; the title strip (the module around the area) is what moves it.
+  bool interiorAt(uint32_t node, ui::Vec2 device) const;
 
   void arrange(ui::LayoutPass& pass) override;  // TL.1: the ruler over the top strip
 
@@ -595,6 +598,7 @@ private:
   // beginCableRoute … endCableRoute; on release ProjectPatchView::routeCables stores what it returns, one undo step).
   CableSegment routeSeg_;
   bool routePress(const ui::PointerEvent& e);
+  bool capsuleTitleAt(const project_patch::Node& n, ui::Vec2 device) const;  // on an opened group's title strip
   bool cablesUnder(uint32_t node, ui::Vec2 device) const;  // MX.18: a press there is the cables' (canvas.cpp)
   ui::Vec2 press_{0, 0}, last_{0, 0};
   PinHit from_{};
@@ -833,6 +837,9 @@ public:
   // morph into the bands (or back) over kMorphSeconds; without, it switches at once (tests, scenes).
   static constexpr double kMorphSeconds = 0.36;
   bool shown() const noexcept;
+  // AF.2: the tracks with an opened circuit (a group's inside, a circuit area large enough to edit; an embedded view: what
+  // it holds) in the part of the canvas that is on screen. A closed block is none: its displays keep its track awake.
+  void circuitsShown(std::vector<doc::TrackId>& out) const;
   void setShown(bool on, bool animate = true);
   void toggle();  // view.togglePatch
   bool morphing() const noexcept { return morph_.active; }
@@ -1659,7 +1666,7 @@ private:
 
   ViewContext& ctx_;
   ViewContext::Subscription docSub_;
-  ViewContext::Subscription viewSub_;
+  ViewContext::Subscription viewSub_, circuitsSub_;
   ProjectCanvas* canvas_ = nullptr;
   MeterSource* meters_ = nullptr;
   doc::Snapshot built_;               // the snapshot the model was built from

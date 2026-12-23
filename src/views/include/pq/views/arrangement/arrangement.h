@@ -295,7 +295,8 @@ public:
   void arrange(ui::LayoutPass& pass) override;
   void paint(ui::PaintContext& ctx) override;
   bool onPointer(const ui::PointerEvent& e) override;
-  void onCaptureLost() override { resizing_ = false; }
+  void onCaptureLost() override;
+  void onInteractionCancelled() override { onCaptureLost(); }
   void onFrame(double now) override;
   // FZ.3: a frozen track's render as the header shows it (ViewContext::freezeStatus): the snowflake badge, the
   // progress bar while rendering, the error (also the tooltip) when it failed. frozen(): the document's flag.
@@ -314,6 +315,8 @@ private:
   ui::TextEdit* rename_ = nullptr;
   bool renameDone_ = false;  // the field is removed at the next frame (not from inside its own callback)
   bool resizing_ = false;
+  ui::Vec2 dragPos_{};       // BR23.A: a track's drag: the pointer, and when the view last scrolled for it (0: not yet)
+  double dragScrolled_ = 0.0;
   float resizeStartY_ = 0.0f;
   float resizeStartH_ = 0.0f;  // logical px
   doc::TrackId id_;
@@ -385,6 +388,9 @@ public:
   // ---- vertical ----------------------------------------------------------------------------------------------
   int32_t scrollY() const noexcept;
   void scrollToY(int32_t devicePx);
+  // A drag at `pos` near the top or bottom edge of the tracks scrolls them (ui::ScrollView::autoScrollDrag's zone and
+  // speed); dt 0: only whether it would.
+  bool scrollTracksForDrag(ui::Vec2 pos, double dt);
   // Keep a tick / a row in view (arrow-key navigation, T3.x-fix-look): scrolls only when it is outside the view.
   void revealTick(Ticks t);
   void revealRow(int32_t row);

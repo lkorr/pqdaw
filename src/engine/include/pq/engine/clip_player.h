@@ -223,6 +223,11 @@ public:
   const float* const* channels() const noexcept { return ptrs_.data(); }  // [slot · kClipChannels + c]
   const uint8_t* active() const noexcept { return active_.data(); }       // per slot: audio this block
   uint32_t numSlots() const noexcept { return cfg_.slots; }
+  // AF.2: how many output frames the slot can still play from what is in memory (the resident head, then what its stream
+  // has read ahead), at the clips' own rate; kNeverDry: it needs no more from the disk. For forward clips without
+  // time-stretch or a sample loop; others count what their stream holds. RT-safe, serial (between two blocks).
+  static constexpr int64_t kNeverDry = INT64_MAX;
+  int64_t framesAhead(uint32_t slot) const noexcept;
   uint32_t liveVoices() const noexcept { return liveCount_.load(std::memory_order_relaxed); }
   // Folded at the end of each block (finishBlock, or an immediate endBlock). MT.6: `scans` counts slots.
   const ClipPlayerStats& stats() const noexcept { return stats_; }

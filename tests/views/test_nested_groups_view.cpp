@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <ostream>
 #include <string>
 #include <vector>
@@ -633,4 +634,67 @@ TEST_CASE("nested groups view (DU.1): Ctrl+D duplicates the selection beside it 
   CHECK(checkAgainstGraph(u.pp(), *u.ctx.doc(), *u.view().lowered()) == "");
   REQUIRE(u.ctx.undo());
   CHECK(u.device(g2) == nullptr);
+}
+
+// BR23.A (ticket 2026-12-22_17-17-46): inside an opened group — an instrument, an effect group, a nested one — a drag that
+// starts on the background draws a selection box over that group's blocks; only the title strip moves the group.
+TEST_CASE("nested groups view (BR23.A, real dispatch): a drag on a group's background selects its blocks, its title strip moves it; a click selects the group") {
+  Ui u;
+  const size_t h0 = u.history();
+  for (const doc::DeviceId g : {u.ids.group, u.ids.osc, u.ids.fx, u.ids.tone}) {
+    CAPTURE(g.value);
+    REQUIRE(u.pp().nodes[u.node(g)].groupOpen);
+    // The group fills the view (its background can be hit clear of the cables).
+    const Node n = u.pp().nodes[u.node(g)];
+    const IRect r = u.view().canvas().rect();
+    circuit::CircuitCanvas::View v;
+    v.zoom = std::min(static_cast<double>(r.w) / (static_cast<double>(n.w) + 80.0), static_cast<double>(r.h) / (static_cast<double>(n.h) + 80.0));
+    v.x = n.x - 40.0, v.y = n.y - 40.0;
+    u.view().canvas().setView(v);
+    u.d.tree().layoutNow();
+    u.d.step();
+    const ProjectCanvas& c = u.view().canvas();
+    const uint32_t at = u.node(g);
+    auto clear = [&](Vec2 p) { return c.nodeAt(p) == at && !c.pinAt(p).valid() && c.edgeAt(p) == kNone && c.interiorAt(at, p); };
+    // Two clear corners: near the top left under the title strip, near the bottom right.
+    std::optional<Vec2> a, b;
+    for (float y = n.y + metrics::kCapsuleTitle + 3.0f; !a && y < n.y + n.h; y += 3.0f)
+      for (float x = n.x + 14.0f; !a && x < n.x + n.w * 0.5f; x += 3.0f)
+        if (clear(u.dev({x, y}))) a = u.dev({x, y});
+    for (float y = n.y + n.h - 3.0f; !b && y > n.y; y -= 3.0f)
+      for (float x = n.x + n.w - 14.0f; !b && x > n.x + n.w * 0.5f; x -= 3.0f)
+        if (clear(u.dev({x, y}))) b = u.dev({x, y});
+    REQUIRE(a.has_value());
+    REQUIRE(b.has_value());
+    // A click: the group.
+    u.d.click(*a);
+    u.d.step();
+    CHECK(u.view().selectedDevices() == std::vector<doc::DeviceId>{g});
+    // A drag: its blocks (a nested opened group's inner ones), never the group itself; nothing moves.
+    u.d.drag(*a, *b, 8);
+    u.d.step();
+    const std::vector<doc::DeviceId> sel = u.view().selectedDevices();
+    CHECK_FALSE(sel.empty());
+    CHECK_FALSE(u.view().selectedGroup().valid());
+    for (const doc::DeviceId s : sel) {
+      uint32_t up = u.pp().nodes[u.node(s)].capsule;
+      while (up != kNone && up != at) up = u.pp().nodes[up].capsule;
+      CHECK(up == at);
+    }
+    CHECK(u.pp().nodes[u.node(g)].x == n.x);
+    CHECK(u.pp().nodes[u.node(g)].y == n.y);
+    CHECK(u.history() == h0);
+    // Its title strip: the group is dragged.
+    const Vec2 t = u.dev({n.x + n.w * 0.5f, n.y + metrics::kCapsuleTitle * 0.5f});
+    REQUIRE(c.nodeAt(t) == at);
+    CHECK_FALSE(c.interiorAt(at, t));
+    u.d.down(t);
+    u.d.move({t.x + 30.0f, t.y + 4.0f});
+    u.d.move({t.x + 60.0f, t.y + 8.0f});
+    CHECK(c.lifted(at));
+    u.d.press("Escape");
+    u.d.up({t.x + 60.0f, t.y + 8.0f});
+    u.d.step();
+    CHECK(u.history() == h0);
+  }
 }

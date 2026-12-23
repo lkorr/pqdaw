@@ -514,7 +514,13 @@ void Editor::setSelection(Selection s, bool showInClipView) {
   damageSelection(old, sel_);
   if (old.tracks != sel_.tracks) view_.syncHeaderSelection();  // T3.10: selected headers are tinted
   view_.setTimeSelection(sel_.time && sel_.time->end > sel_.time->start ? sel_.time : std::nullopt);
-  if (showInClipView && !sel_.clips.empty()) ctx_.setDetailClip(sel_.clips.front());
+  if (showInClipView && !sel_.clips.empty()) {
+    // BR23.A: a clip pressed comes up centred on the press (one on show already: at the release, a drag leaves it be).
+    const doc::ClipRef& c = sel_.clips.front();
+    const doc::ClipRef& shown = ctx_.detailClip();
+    const bool pressed = detailAt_ && c.clip == popupPress_.clip && c.track == popupPress_.track;
+    ctx_.setDetailClip(c, pressed && !(shown.clip == c.clip && shown.track == c.track) ? detailAt_ : std::nullopt);
+  }
   ctx_.setSelectedTrack(sel_.tracks.empty() ? doc::TrackId{} : sel_.tracks.front());
   // SX.6: the clip popup follows the selection (Esc's dismissal lasts until the selected clips change).
   if (!std::equal(old.clips.begin(), old.clips.end(), sel_.clips.begin(), sel_.clips.end(),
@@ -907,6 +913,7 @@ void Editor::press(const PointerEvent& e) {
   const Hit h = hitTest(e.pos);
   drag_.pressRow = h.row;
   const bool toggle = (e.mods & mod::kCtrl) != 0, add = (e.mods & mod::kShift) != 0;
+  detailAt_.reset();
   // SX.6: the clip popup centres on where its clip was pressed (a time in the clip, so it follows the clip).
   if (h.clip) {
     ++zoomSerial_;
@@ -914,6 +921,7 @@ void Editor::press(const PointerEvent& e) {
     popupPress_ = h.ref;
     popupSurface_ = drag_.surface;
     popupPressDt_ = geo().axis(h.row).tick(e.pos.x) - static_cast<double>(h.clip->start());
+    if (h.clip->clip) detailAt_ = std::max<Ticks>(0, static_cast<Ticks>(std::llround(popupPressDt_)));
   }
 
   if (e.button == PointerButton::Right) {
@@ -1382,6 +1390,10 @@ void Editor::release(const PointerEvent& e) {
     drag_ = {};
     if (d.collapseOnClick && !(e.mods & (mod::kShift | mod::kCtrl))) setSelection(selectionOfClips({d.pressed}), true);
     if (d.clickTick) placeStart(*d.clickTick);  // TL.4: a click on a clip's title / edge
+    // BR23.A: a click on the clip the clip view shows: centred on the click.
+    if (const std::optional<Ticks> at = std::exchange(detailAt_, std::nullopt);
+        at && ctx_.detailClip().clip == popupPress_.clip && ctx_.detailClip().track == popupPress_.track)
+      ctx_.setDetailClip(popupPress_, at);
     return;
   }
   if (drag_.kind == DragKind::Range) {
@@ -1761,9 +1773,11 @@ bool Editor::duplicateSelection() {
 bool Editor::splitSelection() {
   if (!sel_.time) return false;
   std::vector<Ticks> at;
-  if (sel_.range && sel_.time->end > sel_.time->start) at = {sel_.time->start, sel_.time->end};
+  // The clicked place first: a click in a clip's body (BR17.C) or on a groove in groove mode (BR23.A) selects a span
+  // around the marker, but the cut goes where the click was. A range drag has no marker: cut at its edges.
+  if (sel_.insert) at = {*sel_.insert};
+  else if (sel_.range && sel_.time->end > sel_.time->start) at = {sel_.time->start, sel_.time->end};
   else if (sel_.time->end == sel_.time->start) at = {sel_.time->start};
-  else if (sel_.insert) at = {*sel_.insert};  // BR17.C: a click in a clip's body: cut there
   else return false;  // whole clips selected: nothing to cut at (Live)
   const doc::Project& p = *ctx_.doc();
   std::vector<doc::ClipRef> clips;

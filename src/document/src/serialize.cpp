@@ -443,7 +443,7 @@ private:
     w_.endObject();
   }
 
-  // GL.5: {"id", "name", "colour", "enabled", "sections": [{"start", "end", "warpsAutomation"? (written when false),
+  // GL.5: {"id", "name", "colour", "enabled", "sections": [{"start", "end", "warpsAutomation"? (written when true),
   // "bar"? / "beat"? (the layers that are on)}]}.
   void grooveSlot(const PathSeg& at, const GrooveSlot& g) {
     w_.beginObject(true);
@@ -466,9 +466,9 @@ private:
       w_.integer(r.range.start);
       w_.key("end");
       w_.integer(r.range.end);
-      if (!r.warpsAutomation) {
+      if (r.warpsAutomation) {
         w_.key("warpsAutomation");
-        w_.boolean(false);
+        w_.boolean(true);
       }
       if (r.groove.bar.period >= 2) {  // GL.1: the layers that are on
         w_.key("bar");
