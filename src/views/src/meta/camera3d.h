@@ -13,7 +13,7 @@
 //             a canonical view (within 5° flat, or pitch past 84°) eases into it (50 ms); a double-click snaps to the
 //             nearest named view (or the 3D view from one); the face's chips snap to each named view.
 //   turnTo    (VS.10) the way to a pose in a given time instead: every angle covers the same share of its way at every moment,
-//             slow at both ends. Limits keep a view that must not be seen from behind or below from being dragged there.
+//             slow at both ends; or the pitch goes ahead or comes after (`lead`). Limits keep a view that must not be seen from behind or below from being dragged there.
 
 #include <algorithm>
 #include <cmath>
@@ -105,8 +105,10 @@ public:
     seconds_ = 0.0f;
     target_ = {yaw, pitch, roll, pose.zoom, pose.panX, pose.panY};
   }
-  void turnTo(const Pose& target, float seconds) noexcept {
+  // `lead`: this share of the time the pitch has for itself, at the beginning (below 0: at the end).
+  void turnTo(const Pose& target, float seconds, float lead = 0.0f) noexcept {
     snap_ = true;
+    lead_ = std::clamp(lead, -0.9f, 0.9f);
     from_ = pose;
     target_ = target;
     way_ = 0.0f;
@@ -169,10 +171,14 @@ public:
     if (!snap_) return false;
     if (seconds_ > 0.0f) {
       way_ = std::min(1.0f, way_ + std::clamp(dt, 0.0f, 0.1f) / seconds_);
-      const float s = way_ * way_ * (3.0f - 2.0f * way_);
-      const auto at = [s](float a, float b) { return a + (b - a) * s; };
-      pose = {at(from_.yaw, target_.yaw),   at(from_.pitch, target_.pitch), at(from_.roll, target_.roll),
-              at(from_.zoom, target_.zoom), at(from_.panX, target_.panX),   at(from_.panY, target_.panY)};
+      const auto share = [this](float before, float after) {
+        const float w = std::clamp((way_ - before) / (1.0f - before - after), 0.0f, 1.0f);
+        return w * w * (3.0f - 2.0f * w);
+      };
+      const float first = std::max(lead_, 0.0f), last = std::max(-lead_, 0.0f), s = share(0.0f, 0.0f), yaw = share(first, last), pitch = share(last, first);
+      const auto at = [](float a, float b, float by) { return a + (b - a) * by; };
+      pose = {at(from_.yaw, target_.yaw, yaw),   at(from_.pitch, target_.pitch, pitch), at(from_.roll, target_.roll, s),
+              at(from_.zoom, target_.zoom, s), at(from_.panX, target_.panX, s),   at(from_.panY, target_.panY, s)};
       if (way_ >= 1.0f) {
         pose = target_;
         stopSnap();
@@ -201,7 +207,7 @@ private:
   bool snap_ = false;
   Pose target_;
   Pose from_;                          // turnTo's way: from here, this far, in this time (0: a snap)
-  float way_ = 0.0f, seconds_ = 0.0f;
+  float way_ = 0.0f, seconds_ = 0.0f, lead_ = 0.0f;
 };
 
 // The view a snap chip names is the one shown (or the one a snap is easing to): its angles within half a degree.

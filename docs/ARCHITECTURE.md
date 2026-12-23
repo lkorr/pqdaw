@@ -1383,8 +1383,14 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   Flat is `PrintPane` alone: `TurnView`, its last child, is hidden and computes nothing. Turned, it covers the pane and draws a
   GPU terrain coloured by `PrintPicture`'s own texture and as high as `PrintPicture::heights` says (the mix's level over the
   floor, taken where a column is composed, kept only while turned), so sources, EQ, preview and dimming are in it without
-  a second composition. `turn_pose.h` is the geometry: Flat is the terrain from straight above, pixel for pixel, both angles fall
-  together, nothing is ever mirrored. A slice is the PEAK of as many of the picture's columns as fit the box into 320 slots, on a grid
+  a second composition. `turn_pose.h` is the geometry: Flat is the terrain from straight above, pixel for pixel, nothing is ever
+  mirrored. Its `Lens` (VS.22) turns the box, sees it with ONE scale and takes perspective from the depth on the floor alone, so what is
+  upright stands upright on the screen at every angle and the floor's axes are those of one rotation; the pane is filled by the box'
+  own lengths instead (`TerrainView::len`: the flat picture's along each axis, then a land's, then the display's), never by stretching
+  what was turned. Where 3D opens (`turn::home`) goes by the pane's shape. The way out of Flat tips back first and then turns
+  (`leadOf`), into Flat the other way round. The hand is the same in every view and with every tool: right drag turns, middle drag
+  moves, the wheel zooms towards the pointer (Flat's scrolls), a middle double-click or 3D again gives the opening view; the left
+  button is the tool's, the highlight's without one. A slice is the PEAK of as many of the picture's columns as fit the box into 320 slots, on a grid
   fixed to the song. Now (`PrintPicture::front`, the finest columns) is a wall in the front edge with a curve per source. The
   EQ of `EqLines` stands in it with its nodes, drawn and grabbed by the code of the EQ's own display (`panel/eq_plot.h`), which
   both share. `BandMotion` (`band_motion.h`) is what VS.11 tells it: how much every dynamic band does at a tick; it shows as a
