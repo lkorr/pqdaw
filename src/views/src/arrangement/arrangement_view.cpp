@@ -547,6 +547,7 @@ void ArrangementView::onDocument(const doc::StoreEvent& e) {
     model_->clear();
     zoomStack_.clear();
     timeSelection_.reset();
+    automation_->documentReset();
   }
   groove_->afterDocumentChange();  // GR.8: closes when its region is gone
   // T3.x-fix-paint (M3 review M12a): a mixer value change (volume, pan, sends, solo: a Param event per frame of a drag)
@@ -558,17 +559,17 @@ void ArrangementView::onDocument(const doc::StoreEvent& e) {
         return r.kind == doc::ParamKind::TrackVolume || r.kind == doc::ParamKind::TrackPan || r.kind == doc::ParamKind::TrackSolo ||
                r.kind == doc::ParamKind::TrackSend;
       })) {
-    automation_->afterDocumentChange(e);
     rebindTrackNodes();
+    automation_->afterDocumentChange();
     return;
   }
-  automation_->afterDocumentChange(e);
   // SW.6 (SW-A-30): a clip-content change (a roll live-drag frame, a trim, a fade or gain drag, a clip added or moved)
   // keeps every row, take lane and automation lane: repoint the edited tracks' rows and repaint the lanes, instead of
   // rebuilding every row and re-syncing every header (O(tracks) and a layout pass per drag frame).
   if (e.kind != doc::StoreEventKind::Reset && e.changes.sequenceOnly() && !e.changes.clips.empty() &&
       e.changes.lanes.empty() && e.changes.tunings.empty() && e.changes.locators.empty() && e.changes.devices.empty() &&
       e.changes.wires.empty() && repointClipRows(*e.before)) {
+    automation_->afterDocumentChange();
     editor_->afterDocumentChange(e);
     comper_->afterDocumentChange();
     return;
@@ -593,6 +594,7 @@ void ArrangementView::onDocument(const doc::StoreEvent& e) {
   // GL.7: breakpoints of a groove's lanes move the warped clips (the groove compile samples them): everything repaints.
   const uint64_t regionGen = model_->regionGeneration();
   rebuildRows(lanesUnchanged);
+  automation_->afterDocumentChange();
   if (automationOnly && model_->regionGeneration() != regionGen) {
     automationOnly = false;
     invalidateArrange();

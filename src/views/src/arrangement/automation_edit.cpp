@@ -1255,19 +1255,28 @@ bool ArrangementAutomation::insertShape(doc::ops::ShapeKind kind) {
 
 void ArrangementAutomation::reenable() { ctx_.reenableAutomation(); }
 
-void ArrangementAutomation::afterDocumentChange(const doc::StoreEvent& e) {
-  if (e.kind == doc::StoreEventKind::Reset) {
-    tracks_.clear();
-    drag_ = {};
-    readoutText_.clear();
-    selPoints_.clear();
-    selIds_.clear();
-    selRange_.reset();
-    return;
-  }
-  if (drag_.kind == DragKind::Points || drag_.kind == DragKind::Curve) {  // the lane changed under the drag
-    drag_ = {};
-    readoutText_.clear();
+void ArrangementAutomation::documentReset() {
+  tracks_.clear();
+  drag_ = {};
+  readoutText_.clear();
+  selPoints_.clear();
+  selIds_.clear();
+  selRange_.reset();
+}
+
+// AQ.21 (audit views-timeline-10, -11): this ran before the rows were renewed. A selected point an undo took away was looked
+// up in the old lane and stayed selected (Delete and the arrows were then refused for all of them), and any change from
+// elsewhere — a mapped knob, a plugin's own window, a take coming in — ended a drag, whose release did nothing.
+void ArrangementAutomation::afterDocumentChange() {
+  if (drag_.kind == DragKind::Points || drag_.kind == DragKind::Curve) {
+    // (lane nodes are shared between snapshots: the same node is the same envelope)
+    const std::optional<AutomationBand> b = band(drag_.band.track, drag_.band.param, drag_.band.overClips);
+    if (b && b->lane == drag_.band.lane) {
+      drag_.band = *b;
+    } else {  // the lane changed under the drag
+      drag_ = {};
+      readoutText_.clear();
+    }
   } else if (drag_.kind == DragKind::Range) {  // AU.2: it selects the points of the lane as it is now
     const LaneLookup l = view_.model().lane(drag_.band.param);
     drag_.band.lane = l.lane;

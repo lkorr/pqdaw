@@ -377,8 +377,11 @@ public:
   void lanesFor(const doc::Project& p, const doc::Track& t, std::vector<doc::ParamRef>& out) const;
   // Paints the lanes' background before the grid, then (paintLanes) their separators and envelopes.
   void paintLaneBackgrounds(ui::PaintContext& ctx, const ui::IRect& canvas);
-  // The rows changed (document, fold, heights): drops a drag whose lane went away.
-  void afterDocumentChange(const doc::StoreEvent& e);
+  // Another document (New, Open): before its rows are built (they ask lanesFor).
+  void documentReset();
+  // The document changed, and the rows and the lane index are the new one's: drops a drag whose lane changed or went
+  // away, and the selected points that are gone.
+  void afterDocumentChange();
   // Damages every band showing the lanes in `lanes` (an Automation-only document change: only they repaint).
   void damageLanes(std::span<const doc::LaneId> lanes);
   // Repaints every band (override state changed, mode toggled).
