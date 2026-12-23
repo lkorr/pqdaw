@@ -790,7 +790,7 @@ TEST_CASE("instrument groups (AQ.6): of nested groups the outermost one fed note
     Project p;
     uint32_t id = 1;
     auto t = std::make_shared<Track>(makeTrack(TrackId{id++}, TrackKind::Midi, "Keys"));
-    auto wires = std::make_shared<WireList>();
+    WireVec wires;
     std::vector<std::pair<uint32_t, uint32_t>> groups;  // id, depth
     for (size_t i = 0, n = 2 + pick(24); i < n; ++i) {
       Device d;
@@ -809,21 +809,21 @@ TEST_CASE("instrument groups (AQ.6): of nested groups the outermost one fed note
           w.id = WireId{1000 + d.id.value};
           w.noteSource = t->id;
           w.to = d.id;
-          wires->push_back(w);
+          wires.push_back(w);
         }
       }
       t->devices.push_back(std::make_shared<const Device>(std::move(d)));
     }
     std::shuffle(t->devices.begin(), t->devices.end(), rng);  // (a member may be listed before its group)
     p.tracks = {t};
-    p.wires = wires;
+    p.wires = std::make_shared<const WireList>(std::move(wires));
     const auto group = [&](const Device& d) -> const Device* {
       const int32_t i = d.group.valid() ? t->deviceIndex(d.group) : -1;
       return i >= 0 ? t->devices[static_cast<size_t>(i)].get() : nullptr;
     };
     const std::function<bool(const Device&)> instrument = [&](const Device& d) {
       if (!isGroupDevice(d) || !d.active) return false;
-      if (std::none_of(wires->begin(), wires->end(), [&](const Wire& w) { return w.to == d.id; })) return false;
+      if (std::none_of(p.wires->begin(), p.wires->end(), [&](const Wire& w) { return w.to == d.id; })) return false;
       for (const Device* g = group(d); g != nullptr; g = group(*g))
         if (!g->active || instrument(*g)) return false;
       return true;

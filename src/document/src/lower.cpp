@@ -141,7 +141,7 @@ struct Cables {
   VoiceContexts contexts;
   // RT.2 (lower.h "Audio In"): the Audio In cables (Wire::recordInput), main ports named, in id order. They are not in
   // `q` (nothing but planWires and the audio tracks' sources read them: an Audio In is no block input, no mixer input).
-  WireList audioIns;
+  WireVec audioIns;
   // FD.2 (pq/document/lanes.h; lower.h "Lane cables"): the wires estimated wider than stereo (by wire id; empty without
   // a pack block).
   LaneWidths lanes;
@@ -231,10 +231,7 @@ Project withGroupsOff(const Project& p, std::span<const DeviceId> whole) {
 std::optional<Project> withoutAudioIns(const Project& p) {
   const WireList& wl = wiresOf(p);
   if (std::none_of(wl.begin(), wl.end(), [](const Wire& w) { return w.toRecordInput(); })) return std::nullopt;
-  WireList rest;
-  rest.reserve(wl.size());
-  for (const Wire& w : wl)
-    if (!w.toRecordInput()) rest.push_back(w);
+  WireList rest = wl.without([](const Wire& w) { return w.toRecordInput(); });
   Project q = p;
   q.wires = rest.empty() ? nullptr : std::make_shared<const WireList>(std::move(rest));
   return q;
@@ -246,13 +243,10 @@ std::optional<Project> withoutAudioIns(const Project& p) {
 // bus sum) into its main input. Each takes the node's id as its wire id (one cable per node; wire and device ids come
 // from one IdSource, so no stored wire has it).
 std::optional<Project> withBusCables(const Project& p) {
-  WireList all = busCables(p);
-  if (all.empty()) return std::nullopt;
+  WireVec made = busCables(p);
+  if (made.empty()) return std::nullopt;
   Project q = p;
-  const WireList& stored = wiresOf(p);
-  all.insert(all.end(), stored.begin(), stored.end());
-  std::sort(all.begin(), all.end(), [](const Wire& a, const Wire& b) { return a.id < b.id; });
-  q.wires = std::make_shared<const WireList>(std::move(all));
+  q.wires = std::make_shared<const WireList>(wiresOf(p).with(std::move(made)));
   return q;
 }
 
@@ -313,7 +307,7 @@ std::shared_ptr<const Cables> cablesOf(const Project& p00, const graph::PatchLib
   const WireList& wires = wiresOf(b);
   if (wires.empty()) return c;
   c->contexts = voiceContexts(b);  // (the original project: its main paths; contexts hold its devices, shared by q)
-  WireList rest;
+  WireVec rest;
   rest.reserve(wires.size());
   // PF.6: every device by id once (findDevice per device walks the whole project).
   std::unordered_map<uint32_t, const Device*> byId;
@@ -2090,7 +2084,7 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
       if (devs[n][k].remote)
         if (const auto it = where.find(devs[n][k].device->id.value); it != where.end())
           wp.remotes.push_back(WirePlan::Remote{it->second.first, it->second.second, n, k});
-  const WireList* audioIns = lib != nullptr && lib->cables != nullptr ? &lib->cables->audioIns : nullptr;  // RT.2
+  const WireVec* audioIns = lib != nullptr && lib->cables != nullptr ? &lib->cables->audioIns : nullptr;  // RT.2
   if (wires.empty() && wp.remotes.empty() && (audioIns == nullptr || audioIns->empty())) return wp;
   auto isInstrumentNode = [&](uint32_t n) { return pl.nodes[n].kind == Kind::Midi && devs[n].voices; };
   // AP.2b: the wires into note devices' runtime params (note_devices.h NoteDissolve::params).
@@ -5330,12 +5324,12 @@ uint32_t tuningNodeIndex(std::span<const TuningId> signals, TuningId t) noexcept
   return 0;
 }
 
-WireList busCables(const Project& p) {
+WireVec busCables(const Project& p) {
   std::unordered_set<uint32_t> returns;
   for (const TrackPtr& r : p.returns)
     if (r->active) returns.insert(r->id.value);
   if (returns.empty()) return {};
-  WireList made;
+  WireVec made;
   forEachTrack(p, [&](const Track& t, const Track*) {
     for (const DevicePtr& d : t.devices) {
       if (!d->active || !isBusDevice(*d)) continue;
@@ -5486,20 +5480,17 @@ std::optional<Project> frozenProject(const Project& p, const LowerOptions& o, Fr
   };
   walk(q.tracks);
   if (q.wires != nullptr) {
-    auto rest = std::make_shared<WireList>();
-    rest->reserve(q.wires->size());
-    for (const Wire& w : *q.wires) {
+    WireList rest = q.wires->without([&](const Wire& w) {
       // Its own mixer cables (from its source, or from a block of it: kept or gone) are the render.
       bool own = false;
       if (w.toMixer())
         if (const auto it = replaced.find(w.mixer.value); it != replaced.end())
           own = w.fromNoteSource() ? w.noteSource == w.mixer : findTrackPtr(p, w.mixer)->deviceIndex(w.from) >= 0;
-      if (own || (w.from.valid() && gone.count(w.from.value) != 0) || (w.to.valid() && gone.count(w.to.value) != 0))
-        fz.dropped.push_back(w.id);
-      else
-        rest->push_back(w);
-    }
-    if (!fz.dropped.empty()) q.wires = rest->empty() ? nullptr : std::shared_ptr<const WireList>(std::move(rest));
+      if (!own && (!w.from.valid() || gone.count(w.from.value) == 0) && (!w.to.valid() || gone.count(w.to.value) == 0)) return false;
+      fz.dropped.push_back(w.id);
+      return true;
+    });
+    if (!fz.dropped.empty()) q.wires = rest.empty() ? nullptr : std::make_shared<const WireList>(std::move(rest));
   }
   std::sort(fz.keep.begin(), fz.keep.end());
   return q;
@@ -5547,12 +5538,9 @@ Result<LoweredProject> lower(const Project& doc, const LowerOptions& o, const Lo
     for (const Wire& w : *doc.wires)
       if (o.cutWires(w.id)) cut.push_back(w.id);
     if (!cut.empty()) {
-      auto rest = std::make_shared<WireList>();
-      rest->reserve(doc.wires->size() - cut.size());
-      for (const Wire& w : *doc.wires)
-        if (!std::binary_search(cut.begin(), cut.end(), w.id)) rest->push_back(w);
+      WireList rest = doc.wires->without([&](const Wire& w) { return std::binary_search(cut.begin(), cut.end(), w.id); });
       uncut.emplace(doc);
-      uncut->wires = rest->empty() ? nullptr : std::shared_ptr<const WireList>(std::move(rest));
+      uncut->wires = rest.empty() ? nullptr : std::make_shared<const WireList>(std::move(rest));
     }
   }
   // FZ.1 (lower.h "Frozen tracks"): the frozen tracks with a render, lowered from it (a copy only when one has).
@@ -5570,11 +5558,9 @@ std::shared_ptr<const Cables> cables = cablesOf(frozenDoc ? *frozenDoc : in, o.l
   if (!cables->lanes.conflicts.empty()) {
     kindCut = cables->lanes.conflicts;
     const Project& had = frozenDoc ? *frozenDoc : in;
-    auto rest = std::make_shared<WireList>();
-    for (const Wire& w : wiresOf(had))
-      if (!std::binary_search(kindCut.begin(), kindCut.end(), w.id)) rest->push_back(w);
+    WireList rest = wiresOf(had).without([&](const Wire& w) { return std::binary_search(kindCut.begin(), kindCut.end(), w.id); });
     agreed.emplace(had);
-    agreed->wires = rest->empty() ? nullptr : std::shared_ptr<const WireList>(std::move(rest));
+    agreed->wires = rest.empty() ? nullptr : std::make_shared<const WireList>(std::move(rest));
     cables = cablesOf(*agreed, o.library, o.devices);
   }
   const Project& p = agreed ? *agreed : frozenDoc ? *frozenDoc : in;

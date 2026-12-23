@@ -218,7 +218,7 @@ EditResult carryOut(const Project& p, IdSource& ids, DeviceId group, const Plan&
     if (inside(w)) had.push_back(&w);
   std::unordered_set<uint32_t> defIds;
   for (const Device* d : plan.blocks) defIds.insert(d->id.value);
-  WireList inner;
+  WireVec inner;
   size_t kept = 0;
   for (const Wire& w : plan.def.wires) {
     if (defIds.count(w.from.value) == 0 || defIds.count(w.to.value) == 0) continue;

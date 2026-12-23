@@ -38,8 +38,8 @@ namespace {
 // The chain links of group `g` in series order: from In, each next one from where the last one went (TX.all-free: a
 // link between two series devices keeps the id of the path link it stands for, so their order in the list is not the
 // series' order).
-WireList alongSeries(const Project& p, DeviceId g) {
-  WireList out;
+WireVec alongSeries(const Project& p, DeviceId g) {
+  WireVec out;
   DeviceId at = g;
   bool more = true;
   while (more) {
@@ -276,7 +276,7 @@ TEST_CASE("groups: a series of effect modules grouped sounds the same, ungrouped
   CHECK(isMemberOf(p, sat, g));
   CHECK(!findDevice(p, u3).device->group.valid());
   CHECK(playback_fixture::onPath(p, u3));
-  const WireList w = alongSeries(p, g);
+  const WireVec w = alongSeries(p, g);
   REQUIRE(w.size() == 3);
   CHECK((w[0].from == g && w[0].port == kGroupInPort && w[0].to == util && w[0].param == "x"));
   CHECK((w[1].from == util && w[1].port == "y" && w[1].to == sat && w[1].param == "x"));
@@ -518,7 +518,7 @@ TEST_CASE("groups-fix1: the user's patch — Wavetable → Wavetable → Envelop
     CHECK(t.devices[i]->group == g);
   }
   // The In terminal carries the notes: its link into the first Wavetable's main input.
-  const WireList w = alongSeries(grouped, g);
+  const WireVec w = alongSeries(grouped, g);
   REQUIRE(w.size() == 4);
   CHECK((w[0].from == g && w[0].port == kGroupInPort && w[0].to == pa && w[0].param == "x" && w[0].chain));
   CHECK((w[3].from == env && w[3].to == g && w[3].param == kGroupOutPort && w[3].chain));

@@ -27,6 +27,7 @@
 #include "pq/core/grid.h"
 #include "pq/core/result.h"
 #include "pq/core/time.h"
+#include "pq/document/chunk_list.h"
 #include "pq/document/groove.h"
 #include "pq/document/ids.h"
 #include "pq/dsp/curve.h"
@@ -1365,7 +1366,10 @@ struct Wire {
   }
   friend bool operator==(const Wire&, const Wire&) = default;
 };
-using WireList = std::vector<Wire>;  // sorted by id
+// AQ.26 (chunk_list.h): what a project holds, sorted by id: immutable, in chunks its versions share (an edit: with(),
+// without()). A wire's address is stable within a version but says nothing about its place: order wires by id.
+using WireList = ChunkList<Wire>;
+using WireVec = std::vector<Wire>;  // a working list: a block set's, one being made (a WireList takes it over)
 // AQ.6: whether two lists hold the same cables between the same ends (their law and kind too), whatever their depths,
 // polarity, reducers and routes: a depth drag makes a new list at every step, and what a view indexes by the ends (which
 // controls are driven, what replaces a normal) stays through it. O(wires) compares.
@@ -1386,7 +1390,7 @@ bool normalOverridden(const Project& p, const Wire& w);
 // its own; ops::remapBlocks is the one place ids are rewritten (panel bindings join it there).
 struct BlockSet {
   std::vector<DevicePtr> devices;  // its top-level blocks first, then what is inside them (each in list order)
-  WireList wires;                  // by id
+  WireVec wires;                   // by id
   bool empty() const noexcept { return devices.empty(); }
 };
 bool operator==(const BlockSet& a, const BlockSet& b) noexcept;

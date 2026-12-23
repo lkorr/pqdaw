@@ -189,8 +189,8 @@ std::vector<WireState> drawn(std::span<const WireState> states, const Project& p
     if (const Wire* w = findWire(p, s.id); w != nullptr && !w->chain && !module_batch::innerWire(p, *w)) out.push_back(s);
   return out;
 }
-WireList drawnWires(const Project& p) {
-  WireList out;
+WireVec drawnWires(const Project& p) {
+  WireVec out;
   for (const Wire& w : playback_fixture::drawnWires(p))
     if (!w.chain && !module_batch::innerWire(p, w)) out.push_back(w);
   return out;

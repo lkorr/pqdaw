@@ -1189,7 +1189,7 @@ const SampleRef* findSample(const Project& p, SampleId id) noexcept {
 }
 
 bool sameWireEnds(const WireList& a, const WireList& b) noexcept {
-  return &a == &b || std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const Wire& x, const Wire& y) {
+  return &a == &b || WireList::equal(a, b, [](const Wire& x, const Wire& y) {
            return x.id == y.id && x.from == y.from && x.to == y.to && x.law == y.law && x.normal == y.normal && x.chain == y.chain &&
                   x.bus == y.bus && x.noteSource == y.noteSource && x.mixer == y.mixer && x.recordInput == y.recordInput &&
                   x.mixerOut == y.mixerOut && x.single == y.single && x.param == y.param && x.port == y.port;
@@ -1208,9 +1208,7 @@ const NoteOutput* findNoteOutput(std::string_view port) noexcept {
 }
 
 const Wire* findWire(const Project& p, WireId id) noexcept {
-  const WireList& w = wiresOf(p);
-  const auto it = std::lower_bound(w.begin(), w.end(), id, [](const Wire& a, WireId b) { return a.id < b; });
-  return it != w.end() && it->id == id ? &*it : nullptr;
+  return wiresOf(p).find(id);
 }
 
 const Track* laneHome(const Project& p, const ParamRef& r) noexcept {
@@ -1241,7 +1239,7 @@ Snapshot makeDefaultProject(IdSource& ids, bool wireMaster) {
     w.id = ids.wire();
     w.noteSource = p->master->id;
     w.mixer = p->master->id;
-    p->wires = std::make_shared<const WireList>(WireList{std::move(w)});
+    p->wires = std::make_shared<const WireList>(WireVec{std::move(w)});
   }
   // GL.5: the Master groove, disabled (straight) until switched on; its fixed id (ids.h kMasterGrooveId).
   p->masterGroove = kMasterGrooveId;

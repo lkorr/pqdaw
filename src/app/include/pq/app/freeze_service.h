@@ -129,7 +129,7 @@ private:
   mutable std::optional<std::vector<uint32_t>> rewired_;
   const doc::Project& p_;
   mutable std::unordered_map<const doc::Track*, std::vector<const doc::Wire*>> into_;
-  mutable doc::WireList bus_;
+  mutable std::vector<doc::Wire> bus_;
   mutable bool wired_ = false;
   mutable std::unordered_map<uint32_t, const doc::Track*> owner_;
 };
