@@ -584,6 +584,97 @@ TEST_CASE("engine: the project param block and the param ring grow while running
   CHECK(std::find(vols2.begin(), vols2.end(), 0.5f) != vols2.end());
 }
 
+// AQ.16: there is one param generation for the whole project; a unit is told "changed" (and its image makes its param pass)
+// only when a param it reads has another value. A moving lane on one track used to cost every unit that pass, per block.
+namespace {
+class ParamPasses final : public eng::ProgramImage {  // counts the blocks whose params may differ from the block before
+public:
+  ParamPasses(std::unique_ptr<eng::ProgramImage> inner, int& passes) : inner_(std::move(inner)), passes_(passes) {}
+  void process(eng::ProcessContext& ctx) noexcept override {
+    if (!ctx.paramsUnchanged) ++passes_;
+    inner_->process(ctx);
+  }
+  const graph::StateLayout& stateLayout() const noexcept override { return inner_->stateLayout(); }
+  const eng::ImageInterface& io() const noexcept override { return inner_->io(); }
+  eng::StateArena stateArena() noexcept override { return inner_->stateArena(); }
+  uint64_t rejectedBlocks() const noexcept override { return inner_->rejectedBlocks(); }
+
+private:
+  std::unique_ptr<eng::ProgramImage> inner_;
+  int& passes_;
+};
+}  // namespace
+
+TEST_CASE("engine (AQ.16): a param that moves costs only the units that read it a param pass") {
+  eng::EngineConfig ec;
+  ec.sampleRate = kSr;
+  ec.blockFrames = kBlock;
+  ec.numOut = 1;
+  ec.maxSlots = 4;
+  ec.sleepAfterMs = 0.0f;
+  ec.idleUnits = false;  // every unit runs in every block
+  ec.numProjectParams = 4;
+  auto engine = eng::Engine::create(ec);
+  REQUIRE(engine.ok());
+  eng::Engine& e = *engine.value();
+  auto proj = makeProject(2, false);
+  eng::ProjectCompileOptions co = compileOptions(true);
+  co.paramLinks = {{0, "vol", 0}, {1, "vol", 1}};
+  eng::ProjectCompiler compiler(co);
+  auto b = compiler.build(proj->graph);
+  REQUIRE(b.ok());
+  auto prog = eng::ProjectProgram::create(e.projectConfig(), b.value().layout);
+  REQUIRE(prog.ok());
+  std::vector<int> passes(b.value().images.size(), 0);
+  for (uint32_t u = 0; u < b.value().images.size(); ++u) {
+    eng::UnitImage image = std::move(b.value().images[u]);
+    image.image = std::make_unique<ParamPasses>(std::move(image.image), passes[u]);
+    REQUIRE(prog.value()->publish(u, std::move(image)).ok());
+  }
+  e.setProgram(std::move(prog.value()));
+  eng::ProjectProgram& program = *e.program();
+  std::vector<float> l(kBlock);
+  float* outs[1] = {l.data()};
+  auto run = [&](int blocks) {
+    for (int i = 0; i < blocks; ++i) {
+      eng::AudioBlock ab;
+      ab.out = outs;
+      ab.numOut = 1;
+      ab.frames = kBlock;
+      pq::RtScope rt;
+      pq::DenormalGuard dg;
+      e.process(ab);
+    }
+  };
+  auto unit = [&](const char* name) {
+    uint32_t u = 0;
+    while (u < program.numUnits() && program.layout().units[u].name != name) ++u;
+    REQUIRE(u < program.numUnits());
+    return u;
+  };
+  const uint32_t t0 = unit("T0"), t1 = unit("T1");
+  CHECK(e.setParam(0, 0.5f));
+  CHECK(e.setParam(1, 0.5f));
+  run(4);
+  CHECK(passes[t0] >= 1);  // a new image reads them all
+  CHECK(passes[t1] >= 1);
+  std::fill(passes.begin(), passes.end(), 0);
+  run(8);
+  for (int n : passes) CHECK(n == 0);
+  for (int k = 0; k < 8; ++k) {
+    CHECK(e.setParam(0, 0.5f + 0.05f * static_cast<float>(k + 1)));
+    run(1);
+  }
+  run(2);
+  for (uint32_t u = 0; u < passes.size(); ++u) CHECK(passes[u] == (u == t0 ? 8 : 0));
+  CHECK(program.params(t0)[0] == doctest::Approx(0.9f));  // (and params() may have been written through: one pass)
+  run(2);
+  CHECK(passes[t0] == 9);
+  CHECK(e.setParam(1, 0.5f));  // the value it has
+  run(2);
+  CHECK(passes[t1] == 0);
+}
+
 // TMM.13-fix1 L4: a timeline that cannot register with the sample reclaimer (every reader slot taken) would read frame
 // tables and sample residencies without QSBR protection: the engine is refused instead of running unprotected.
 TEST_CASE("engine: no reader slot left on the sample reclaimer refuses the engine (TMM.13-fix1 L4)") {

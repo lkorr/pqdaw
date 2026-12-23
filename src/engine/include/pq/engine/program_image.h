@@ -155,8 +155,9 @@ struct ProcessContext {
   uint32_t numClipSlots = 0;
   const float* params = nullptr;        // the parameter block, indexed by ParamSlot (null: defaults)
   uint32_t numParams = 0;
-  // T5.x-perf-audio: the caller knows `params` holds bit for bit the values of this image's previous block (a project
-  // with no param written since): the image may skip reading them. False: it reads them (always correct).
+  // T5.x-perf-audio: the caller knows `params` holds bit for bit the values of this image's previous block (AQ.16: per
+  // unit; a param that moves elsewhere is none of its): the image may skip reading them. False: it reads them (always
+  // correct).
   bool paramsUnchanged = false;
   // VP.4 (pq/engine/plugin_slot.h): the unit runs a second image after this one in this block (a crossfade): its
   // plugin slots keep a copy of their output (pluginCache), and that second image's plugin calls get the copy
