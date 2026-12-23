@@ -73,6 +73,9 @@ public:
   Widget* widgetAt(Vec2 p) noexcept;
 
   // --- pointer (device px) ---
+  // move() delivers a value drag's move at once (Widget::holdsMoves), as if each came with a frame of its own.
+  // setHoldMoves(true): as in the app's window, the newest one waits for step() or the next other event.
+  void setHoldMoves(bool on) noexcept { holdMoves_ = on; }
   bool move(Vec2 p, Mods m = mod::kNone);
   bool down(Vec2 p, PointerButton b = PointerButton::Left, Mods m = mod::kNone, uint8_t clicks = 1);
   bool up(Vec2 p, PointerButton b = PointerButton::Left, Mods m = mod::kNone, uint8_t clicks = 1);
@@ -111,6 +114,7 @@ private:
   double now_ = 0.0;
   double period_ = 1.0 / 144.0;
   uint64_t frames_ = 0;
+  bool holdMoves_ = false;
 };
 
 // The scancode of a key on a US layout, for synthetic events (Unknown when there is no obvious one).

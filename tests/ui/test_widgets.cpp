@@ -913,6 +913,110 @@ TEST_CASE("widgets: UiTree::mods follows modifier keys with the pointer still, s
   CHECK(d.tree().mods() == (mod::kShift | mod::kAlt));
 }
 
+namespace {
+// A widget whose drags set a value (Widget::holdsMoves), or draw when `stroke`.
+class ValueProbe : public Probe {
+public:
+  using Probe::Probe;
+  bool stroke = false;
+  std::vector<std::pair<Vec2, Mods>> got;  // the moves it was handed
+  std::string order;                       // m(ove), k(ey), u(p)
+  bool holdsMoves() const noexcept override { return !stroke; }
+  bool onPointer(const PointerEvent& e) override {
+    if (e.type == PointerType::Move) got.push_back({e.pos, e.mods}), order += 'm';
+    if (e.type == PointerType::Up) order += 'u';
+    return Probe::onPointer(e);
+  }
+  bool onKey(const KeyEvent& e) override {
+    if (e.down) order += 'k';
+    return Probe::onKey(e);
+  }
+};
+}  // namespace
+
+TEST_CASE("widgets: a value drag's moves reach the widget once per frame, the newest one; before the release, a key, another modifier") {
+  TestDriver d(300, 100);
+  d.setHoldMoves(true);
+  Widget& root = d.setRoot<Widget>();
+  auto& p = root.add<ValueProbe>("p");
+  p.setFocusable(true);
+  d.tree().layoutNow();
+  d.step();
+  d.move({10, 10});
+  CHECK(p.got.size() == 1);  // a hover is not a drag: handed over at once
+  p.got.clear();
+  d.down({10, 10});
+  d.step();
+  for (const float x : {20.0f, 30.0f, 40.0f}) CHECK(d.move({x, 10}));
+  CHECK(p.got.empty());
+  CHECK(d.tree().moveHeld());
+  CHECK(d.tree().needsFrame());                 // the loop runs the frame that takes it
+  CHECK(d.tree().pointerPos().x == 40.0f);
+  d.tree().update(d.now(), HeldMove::Keep);     // the loop's update right after a frame
+  CHECK(p.got.empty());
+  CHECK(d.tree().needsFrame());
+  d.step();
+  REQUIRE(p.got.size() == 1);
+  CHECK(p.got[0].first.x == 40.0f);
+  CHECK_FALSE(d.tree().moveHeld());
+  d.step();
+  CHECK(p.got.size() == 1);
+
+  // Another modifier: the way made without it is handed over first.
+  d.move({50, 10});
+  d.move({60, 10}, mod::kShift);
+  REQUIRE(p.got.size() == 2);
+  CHECK(p.got[1].first.x == 50.0f);
+  CHECK(p.got[1].second == mod::kNone);
+  d.step();
+  REQUIRE(p.got.size() == 3);
+  CHECK(p.got[2].second == mod::kShift);
+
+  // A key and the release, without a frame between: they find it delivered.
+  p.order.clear();
+  d.move({70, 10});
+  (void)d.keyDown('q');
+  d.move({80, 10});
+  d.up({80, 10});
+  CHECK(p.order == "mkmu");
+  CHECK_FALSE(d.tree().moveHeld());
+
+  // The window lost the focus: the held move comes first (a widget that keeps its value then keeps the last one), once.
+  d.down({10, 10});
+  p.got.clear();
+  d.move({90, 10});
+  CHECK(p.got.empty());
+  d.tree().cancelInteraction();
+  REQUIRE(p.got.size() == 1);
+  CHECK(p.got[0].first.x == 90.0f);
+  CHECK_FALSE(d.tree().moveHeld());
+  d.step();
+  CHECK(p.got.size() == 1);
+  p.got.clear();
+
+  // The widget goes away under a held move: nothing is left waiting for it.
+  d.down({10, 10});
+  d.move({90, 10});
+  auto gone = root.removeChild(p);
+  CHECK_FALSE(d.tree().moveHeld());
+  d.step();
+  CHECK(p.got.empty());
+}
+
+TEST_CASE("widgets: a stroke's moves all reach the widget at once (Widget::holdsMoves false)") {
+  TestDriver d(300, 100);
+  d.setHoldMoves(true);
+  Widget& root = d.setRoot<Widget>();
+  auto& p = root.add<ValueProbe>("p");
+  p.stroke = true;
+  d.tree().layoutNow();
+  d.down({10, 10});
+  for (const float x : {20.0f, 30.0f, 40.0f}) d.move({x, 10});
+  REQUIRE(p.got.size() == 3);
+  CHECK(p.got[1].first.x == 30.0f);
+  d.up({40, 10});
+}
+
 // TX.resize: a held letter (S over a project patch block) is known to the tree wherever the focus is — pressed until its
 // release, auto-repeat counted once, modifiers never — and forgotten when the window loses focus (cancelInteraction).
 TEST_CASE("widgets: UiTree::keyHeld follows held keys, not modifiers; cancelInteraction forgets them") {

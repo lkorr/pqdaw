@@ -107,6 +107,7 @@ public:
   // --- widget ---
   void paint(ui::PaintContext& ctx) override;
   bool onPointer(const ui::PointerEvent& e) override;
+  bool holdsMoves() const noexcept override { return dragging_ || marker_ >= 0; }
   bool onKey(const ui::KeyEvent& e) override;
   void onCaptureLost() override;
   void onHoverChanged(bool hovered) override;

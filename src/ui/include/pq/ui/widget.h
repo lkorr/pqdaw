@@ -346,6 +346,11 @@ public:
   // Events arrive in device px. Return true when handled: pointer events stop bubbling to ancestors, and a
   // handled Down captures the pointer to this widget until every button is released.
   virtual bool onPointer(const PointerEvent&) { return false; }
+  // AQ (views-timeline-6): asked of the widget holding the pointer: its drag sets a VALUE (a knob, a handle), so only the
+  // newest position counts. The tree then holds the drag's moves back and hands it the newest one once per frame, before
+  // the frame is laid out and painted; whatever else comes first (the release, a key, a wheel, another modifier) finds it
+  // delivered (UiTree::deliverHeldMove). Default false: a drag whose every point counts (a stroke, painted steps).
+  virtual bool holdsMoves() const noexcept { return false; }
   virtual bool onKey(const KeyEvent&) { return false; }
   virtual bool onText(const TextEvent&) { return false; }
   // BR22.A: a key that acts at the pointer, offered to the widget under it and its ancestors before the focused widget
@@ -553,6 +558,9 @@ enum class KeyResult : uint8_t {
   Focus,          // Tab / Shift+Tab moved focus
 };
 
+// What update() does with a held move (Widget::holdsMoves): hand it over, or keep it for the update before the next frame.
+enum class HeldMove : uint8_t { Deliver, Keep };
+
 class UiTree {
 public:
   UiTree();
@@ -578,8 +586,9 @@ public:
   float scale() const noexcept { return scale_.factor; }
 
   // --- frame ---
-  // Runs due timers, frame requests and layout. Call once per loop iteration with the current time (s).
-  void update(double now);
+  // Delivers a held move, runs due timers, frame requests and layout. Call once per loop iteration with the current time
+  // (s). Keep: for an update that no frame follows at once (the window loop's, right after a frame).
+  void update(double now, HeldMove held = HeldMove::Deliver);
   // True when update() left something to draw (damage). Paint then.
   bool needsPaint() const noexcept { return damage_.needsFrame(); }
   // True when the loop must not block: something to draw, a pending frame request or pending layout.
@@ -631,6 +640,11 @@ public:
   // --- input ---
   bool dispatch(const InputEvent& e);
   bool dispatchPointer(const PointerEvent& e);
+  // A value drag's newest move waits for the next frame (Widget::holdsMoves; needsFrame() is true meanwhile). A tree inside
+  // another's widget holds none: the outer one does, asking through the host widget. deliverHeldMove: hands it over now
+  // (nothing without one); dropped when its drag has ended.
+  bool moveHeld() const noexcept { return heldFor_ != nullptr && heldFor_ == captured_; }
+  void deliverHeldMove();
   KeyResult dispatchKey(const KeyEvent& e);
   bool dispatchText(const TextEvent& e);
   // BR.AJ: starts the tree's pan on `w` (Widget::panBegin; the pointer captured to it) — what dispatchPointer does
@@ -678,7 +692,7 @@ public:
   Widget* wheelRun() const noexcept { return wheelRun_; }
   // Ends a capture without a button release (calls onCaptureLost).
   void releaseCapture();
-  // The window lost focus mid-gesture (an alt-tab during a drag): the captured widget's onInteractionCancelled, then
+  // The window lost focus mid-gesture (an alt-tab during a drag): a held move, the captured widget's onInteractionCancelled, then
   // releaseCapture. Its drag ends without an edit (M3 review L19).
   void cancelInteraction();
 
@@ -773,6 +787,7 @@ private:
   void paintWidget(Widget& w, PaintContext& ctx);
   Widget* hitRec(Widget& w, Vec2 p, const Widget* skip = nullptr) const noexcept;  // skip: that subtree is not there
   void updateHover(Vec2 p);
+  bool holdMove(const PointerEvent& e);  // a value drag's move: kept (true), or not its to keep
   bool bubblePointer(Widget* from, const PointerEvent& e, bool only = false);  // only: `from` alone (BR.AJ)
   bool runBinding(ScopeId scope, const KeyEvent& e, KeyResult& result);
   bool focusInForm() const noexcept;       // the focus is in a popup that took it when it opened (a menu, a dialog)
@@ -792,6 +807,8 @@ private:
 
   Widget* hovered_ = nullptr;
   Widget* captured_ = nullptr;
+  const Widget* heldFor_ = nullptr;  // heldMove_ waits for this widget's drag (null: none; compared with captured_ only)
+  PointerEvent heldMove_{};
   bool panning_ = false;  // BR.AJ: captured_ pans (Widget::panBegin)
   Vec2 panLast_{0, 0};
   Widget* focus_ = nullptr;

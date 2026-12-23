@@ -396,6 +396,7 @@ public:
   void paint(ui::PaintContext& ctx) override;
   void arrange(ui::LayoutPass& pass) override;
   bool onPointer(const ui::PointerEvent& e) override;
+  bool holdsMoves() const noexcept override;  // a face's value drag (Face::holdsMoves)
   bool onKey(const ui::KeyEvent& e) override;
   bool onLeftoverKey(const ui::KeyEvent& e) override;  // KB.2: to the focused face
   bool onText(const ui::TextEvent& e) override;  // TX.panel-faces: the focused face's type-in

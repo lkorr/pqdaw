@@ -301,8 +301,9 @@ void UiTree::requestFrame(Widget& w) {
   if (host_) host_->treeNeedsUpdate();  // TX.panel-faces
 }
 
-void UiTree::update(double now) {
+void UiTree::update(double now, HeldMove held) {
   now_ = now;
+  if (held == HeldMove::Deliver) deliverHeldMove();  // first: what it asks for (a frame request, layout) is done below
   if (!timers_.empty()) {
     timerWork_.clear();
     for (size_t i = 0; i < timers_.size();) {
@@ -331,7 +332,7 @@ void UiTree::update(double now) {
 }
 
 bool UiTree::needsFrame() const noexcept {
-  return damage_.needsFrame() || !frameRequests_.empty() || layoutPending_ || (drag_ && drag_->scrolling);
+  return damage_.needsFrame() || moveHeld() || !frameRequests_.empty() || layoutPending_ || (drag_ && drag_->scrolling);
 }
 
 double UiTree::nextWakeTime() const noexcept {
@@ -610,12 +611,34 @@ bool UiTree::dispatch(const InputEvent& e) {
   return false;
 }
 
+bool UiTree::holdMove(const PointerEvent& e) {
+  if (heldFor_ != nullptr && heldMove_.mods != e.mods) deliverHeldMove();  // (Shift: the way so far was not fine)
+  if (host_ != nullptr || captured_ == nullptr || drag_ || panning_ || !captured_->enabled() || !captured_->holdsMoves()) return false;
+  heldFor_ = captured_;
+  heldMove_ = e;
+  pointer_ = e.pos;
+  mods_ = static_cast<Mods>(e.mods & mod::kChordMask);
+  pointerInside_ = true;
+  return true;
+}
+
+void UiTree::deliverHeldMove() {
+  if (heldFor_ == nullptr) return;
+  const Widget* const w = std::exchange(heldFor_, nullptr);
+  const PointerEvent e = heldMove_;
+  layoutNow();
+  if (w != captured_ || drag_ || panning_ || !captured_->enabled() || !captured_->holdsMoves()) return;  // its drag is over
+  captured_->onPointer(e);
+}
+
 bool UiTree::dispatchPointer(const PointerEvent& e) {
   if (e.type == PointerType::Leave) {
     pointerInside_ = false;
     updateHover(pointer_);
     return false;
   }
+  if (e.type == PointerType::Move && holdMove(e)) return true;
+  deliverHeldMove();
   layoutNow();  // hit testing needs current rects
   pointer_ = e.pos;
   mods_ = static_cast<Mods>(e.mods & mod::kChordMask);
@@ -786,6 +809,7 @@ bool UiTree::focusInPopup() const noexcept {
 }
 
 KeyResult UiTree::dispatchKey(const KeyEvent& e) {
+  deliverHeldMove();  // Ctrl+Z, Esc, Space … find the drag where the pointer is
   {
     Mods m = static_cast<Mods>(e.mods & mod::kChordMask);
     Mods bit = 0;
@@ -964,6 +988,7 @@ bool UiTree::keyHeld(Key k) const noexcept {
 }
 
 void UiTree::cancelInteraction() {
+  deliverHeldMove();  // a drag that keeps its value when it is cut off (a radial knob, the MOS chart) keeps the last one
   heldCount_ = 0;  // TX.resize: the releases of held keys may never arrive
   tapKey_ = key::kUnknown;
   if (drag_ && !drag_->payload.external) endDrag(false);

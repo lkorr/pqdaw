@@ -258,6 +258,7 @@ public:
   bool panBegin(ui::Vec2 pos) override;  // BR.AJ
   void panBy(ui::Vec2 delta) override;
   bool onPointer(const ui::PointerEvent& e) override;
+  bool holdsMoves() const noexcept override;  // a face's value drag; a gain or fade handle's in a band's lane
   bool onKey(const ui::KeyEvent& e) override;
   bool onKeyAtPointer(const ui::KeyEvent& e) override;  // BR22.A: Tab
   void onCaptureLost() override;
@@ -998,6 +999,7 @@ public:
   bool laneEditAt(ui::Vec2 device) const { return laneBodyAt(device) != kNone || subLaneAt(device) != kNone; }
   bool lanePointer(const ui::PointerEvent& e);   // a press / drag / release in a window (true: taken)
   bool laneDragging() const noexcept;            // a clip, time-selection, handle or breakpoint drag runs in a window
+  bool laneHoldsMoves() const noexcept;          // ... and it is a gain or fade handle's (ui::Widget::holdsMoves)
   void laneHover(ui::Vec2 device, ui::Mods mods);  // the part a press would grab, highlighted (and laneCursor's)
   void clearLaneHover();
   ui::Cursor laneCursor(ui::Vec2 device, ui::Mods mods) const;

@@ -734,6 +734,8 @@ public:
   // --- paint queries ---
   DragKind dragKind() const noexcept { return drag_.moved ? drag_.kind : DragKind::None; }
   bool dragging() const noexcept { return drag_.kind != DragKind::None; }
+  // A gain or fade handle's drag (it edits the document live): ui::Widget::holdsMoves of the widget it runs on.
+  bool holdsMoves() const noexcept { return drag_.kind == DragKind::Fade || drag_.kind == DragKind::Gain; }
   // A clip whose original is not drawn (it is being moved or resized: its preview is drawn instead).
   bool hiddenWhileDragging(doc::ClipId id) const noexcept {
     return drag_.moved && (drag_.kind == DragKind::Resize || (drag_.kind == DragKind::Move && !drag_.copy)) && selected(id);
@@ -1102,6 +1104,7 @@ public:
   bool autoScrollDrag(ui::Vec2 pos, double dt) override;
   void paint(ui::PaintContext& ctx) override;
   bool onPointer(const ui::PointerEvent& e) override;
+  bool holdsMoves() const noexcept override { return view_.editor().holdsMoves(); }
   void onCaptureLost() override;
   void onFrame(double now) override;
   void onHoverChanged(bool hovered) override;

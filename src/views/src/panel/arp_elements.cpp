@@ -603,6 +603,7 @@ public:
     t.cancel();
   }
   bool dragging() const noexcept override { return ValueElement::dragging() || text_.selecting(); }
+  bool holdsMoves() const noexcept override { return lengthDrag_ || depth_.active(); }  // (steps are painted: every point counts)
   // TI.1: the type-in's caret blink while typing (the host repaints this element only).
   bool update(double now) override { return text_.blink(now, typing_); }
   double nextWake() const noexcept override { return text_.blinkDue(typing_); }

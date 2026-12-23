@@ -425,6 +425,56 @@ TEST_CASE("arrangement audio: fade handles (length, Alt curve, Esc), crossfade p
   CHECK(f.history() == h + 3);
 }
 
+TEST_CASE("arrangement audio: a gain or fade handle's drag edits the clip once per frame; the release keeps the last value, Esc restores; an edit between stays") {
+  Fixture f;
+  const doc::ClipRef beat = f.clip("Drums", 0);
+  f.d.click(f.title(beat, kBar / 4));  // selected: handles shown
+  f.d.step();
+  size_t events = 0;
+  const doc::ListenerId sub = f.ctx.store().subscribe([&](const doc::StoreEvent&) { ++events; });
+  f.d.setHoldMoves(true);
+  const size_t h = f.history();
+  const float g0 = f.get(beat).gainDb;
+  const Vec2 g = f.handle(beat, Handle::Gain);
+  f.d.move(g);
+  f.d.down(g);
+  f.d.step();
+  events = 0;
+  for (const float dy : {10.0f, 20.0f, 30.0f}) f.d.move({g.x, g.y - dy});
+  CHECK(events == 0);
+  f.d.step();
+  CHECK(events == 1);
+  CHECK(f.get(beat).gainDb == doctest::Approx(g0 + 6.0f).epsilon(0.02));
+  // Another edit arrives while a move waits (a controller's): both are in the document.
+  f.d.move({g.x, g.y - 35.0f});
+  const doc::TrackId drums = f.track("Drums").id;
+  REQUIRE(f.ctx.store().dispatch(doc::SetTrackVolume{drums, -12.0f}).ok());
+  f.d.up({g.x, g.y - 35.0f});  // no frame between
+  CHECK(f.get(beat).gainDb == doctest::Approx(g0 + 7.0f).epsilon(0.02));
+  CHECK(f.track("Drums").mixer.volumeDb == doctest::Approx(-12.0f));
+  CHECK(f.history() == h + 1);
+  f.d.step();
+  // A fade: Esc with a move waiting.
+  const doc::Snapshot before = f.ctx.doc();
+  const Vec2 fo = f.handle(beat, Handle::FadeOut);
+  f.d.move(fo);
+  f.d.down(fo);
+  f.d.step();
+  events = 0;
+  for (const float dx : {20.0f, 40.0f, 60.0f}) f.d.move({fo.x - dx, fo.y});
+  CHECK(events == 0);
+  f.d.step();
+  CHECK(events == 1);
+  f.d.move({fo.x - 80.0f, fo.y});
+  CHECK(f.d.press("Escape") != KeyResult::Unhandled);
+  f.d.step();
+  f.d.up({fo.x - 80.0f, fo.y});
+  f.d.step();
+  CHECK(f.ctx.doc() == before);
+  CHECK(f.history() == h + 1);
+  f.ctx.store().unsubscribe(sub);
+}
+
 TEST_CASE("audio clip view: transpose entry, gain, warp (from its shape), reverse, start marker and loop brace drags") {
   Fixture f(1280, 900);
   if (auto* body = dynamic_cast<Splitter*>(f.d.find("main/body"))) body->setPosition(420.0f);
