@@ -421,6 +421,14 @@ public:
     return out;
   }
 
+  // Forward, over resident frames the caller read by itself: the next frame read is `frame`, the stream goes on filling
+  // (it begins where the head ends). False: not from here to there. RT-safe.
+  bool skipInHead(int64_t frame) noexcept {
+    if (sample_ == nullptr || !stream_.valid() || dir_ != Direction::Forward || frame < pos_ || frame > sample_->view().residentFrames) return false;
+    pos_ = frame;
+    return true;
+  }
+
   void stop() noexcept {
     if (pool_ && stream_.valid()) pool_->release(stream_);
     stream_ = {};
