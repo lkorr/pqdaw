@@ -69,7 +69,8 @@ void eachMidi(const std::vector<doc::TrackPtr>& list, doc::TrackPath path, F& f)
 }  // namespace
 
 void ProjectLink::setLivePorts(std::vector<std::string> names, std::vector<float> bendSemitones,
-                               std::vector<engine::LiveMpe> mpe, uint32_t tracks, uint32_t remote) {  // UI thread
+                               std::vector<engine::LiveMpe> mpe, uint32_t tracks, uint32_t remote,
+                               uint32_t tell) {  // UI thread
   livePortTracks_ = tracks;
   livePortRemote_ = remote;
   for (uint32_t i = 0; i < engine::kLivePorts; ++i) {
@@ -78,7 +79,10 @@ void ProjectLink::setLivePorts(std::vector<std::string> names, std::vector<float
     livePortNames_[i] = std::move(name);
     liveBend_[i] = i < bendSemitones.size() ? bendSemitones[i] : 0.0f;
     liveMpe_[i] = i < mpe.size() ? mpe[i] : engine::LiveMpe::Auto;
+    const bool told = std::find(toldPorts_.begin(), toldPorts_.end(), livePortNames_[i]) != toldPorts_.end();
+    if (livePortNames_[i].empty() || told) tell &= ~(1u << i);
   }
+  tellPorts_.store(tell, std::memory_order_relaxed);
   liveRouteKey_.clear();  // the port indices may mean other ports now
   publishLiveRoutes(*current_, true);
 }
@@ -537,12 +541,20 @@ void ProjectLink::feedMidiNote(uint32_t port, const engine::RawMidi& m) noexcept
   // VP.9: controller messages too while MIDI Map mode learns or a mapping is routed (the drain follows the engine's
   // applied positions into the document).
   const bool controls = midiLearn_.load(std::memory_order_acquire) || controlsMapped_.load(std::memory_order_acquire);
-  if (!notes && !controls) return;
   const uint8_t kind = m.status & 0xF0;
+  const bool on = kind == 0x90 && m.d2 != 0;
+  // AQ.15: a note that reaches no track, for the status line (seq_cst: as the feed's messages below).
+  bool tell = false;
+  if (on && ((tellPorts_.load(std::memory_order_relaxed) >> port) & 1u) != 0) {
+    uint32_t none = 0;
+    tell = unplayedNote_.compare_exchange_strong(none, 0x80000000u | port << 16 | (m.status & 0x0Fu) << 8 | m.d1,
+                                                 std::memory_order_seq_cst);
+  }
   const bool note = kind == 0x80 || kind == 0x90 || (kind == 0xB0 && (m.d1 == 120 || m.d1 == 123));
-  const bool control = kind == 0xB0 || kind == 0xD0 || kind == 0xE0 || (kind == 0x90 && m.d2 != 0);
-  if (!(notes && note) && !(controls && control)) return;
-  (void)midiFeed_->push(port, m);  // full: counted; the drain then drops this port's held notes
+  const bool control = kind == 0xB0 || kind == 0xD0 || kind == 0xE0 || on;
+  const bool feed = (notes && note) || (controls && control);
+  if (feed) (void)midiFeed_->push(port, m);  // full: counted; the drain then drops this port's held notes
+  if (!feed && !tell) return;
   // seq_cst with drainMidiNotes' store: a message pushed after a drain began is either drained by it or notifies.
   if (!midiFeedIdle_.load(std::memory_order_seq_cst) || !midiFeedIdle_.exchange(false, std::memory_order_seq_cst)) return;
   if (auto fn = midiNotify_.load(std::memory_order_acquire)) fn(midiNotifyUser_.load(std::memory_order_relaxed));
@@ -572,8 +584,21 @@ void ProjectLink::listenMidiNotes(bool on) {  // UI thread
   }
 }
 
+void ProjectLink::tellUnplayedNote(uint32_t note) {  // UI thread (AQ.15)
+  const uint32_t port = (note >> 16) & 0xFFu, channel = (note >> 8) & 0x0Fu, key = note & 0x7Fu;
+  if (ctx_ == nullptr || port >= engine::kLivePorts || ((tellPorts_.load(std::memory_order_relaxed) >> port) & 1u) == 0) return;
+  for (const engine::LiveControlDesc& c : publishedControls_)
+    if (((c.sources >> port) & 1u) != 0 && (c.channel == 0 || c.channel == channel + 1) &&
+        c.kind == engine::ControlSource::NoteVelocity && c.number == key)
+      return;  // a pad that is mapped did its work
+  tellPorts_.fetch_and(~(1u << port), std::memory_order_relaxed);
+  toldPorts_.push_back(livePortNames_[port]);
+  ctx_->setStatus("\"" + livePortNames_[port] + "\" sent a note that no track plays: \"Track\" is off for this port (Preferences > MIDI)");
+}
+
 void ProjectLink::drainMidiNotes() {  // UI thread
   midiFeedIdle_.store(true, std::memory_order_seq_cst);
+  const bool learning = midiLearn_.load(std::memory_order_relaxed);  // (a learn ends it)
   bool changed = false;
   bool controlMsg = false;
   engine::RawMidi m;
@@ -606,6 +631,7 @@ void ProjectLink::drainMidiNotes() {  // UI thread
     }
   }
   if (changed && ctx_ != nullptr) ctx_->liveMidiNotesChanged();
+  if (const uint32_t n = unplayedNote_.exchange(0, std::memory_order_seq_cst); n != 0 && !learning) tellUnplayedNote(n);
   // VP.9: follow what the mappings applied; the engine may not have taken the last messages yet: look again shortly,
   // until the controller has been still for a while.
   const double now = controlNow();

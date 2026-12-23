@@ -226,18 +226,19 @@ void MidiInputService::publish() {
   std::vector<std::string> names(engine::kLivePorts);
   std::vector<float> bends(engine::kLivePorts, 0.0f);
   std::vector<engine::LiveMpe> mpe(engine::kLivePorts, engine::LiveMpe::Auto);
-  uint32_t tracks = 0, remote = 0;
+  uint32_t tracks = 0, remote = 0, tell = 0;
   for (const Open& o : open_) {
     names[o.index] = o.name;
     const MidiPortSetting& s = settingFor(o.name);
     if (s.track) tracks |= 1u << o.index;
+    if (!s.track && !defaultMidiPort(o.name).track) tell |= 1u << o.index;  // a further port of a device, left as it came
     if (s.remote) remote |= 1u << o.index;
     bends[o.index] = s.bendSemitones;
     mpe[o.index] = s.mpe == views::MidiMpe::Off ? engine::LiveMpe::Off
                    : s.mpe == views::MidiMpe::On ? engine::LiveMpe::On
                                                  : engine::LiveMpe::Auto;
   }
-  link_.setLivePorts(std::move(names), std::move(bends), std::move(mpe), tracks, remote);
+  link_.setLivePorts(std::move(names), std::move(bends), std::move(mpe), tracks, remote, tell);
   const bool any = !open_.empty();
   if (any != anyOpen_) {
     anyOpen_ = any;
