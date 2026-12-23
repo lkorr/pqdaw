@@ -2279,7 +2279,9 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
   // picked input is one wire lowers as that wire: every wire out of it starts at the picked input's source instead (the
   // mux block stays, unread). Each branch keeps its own width (a stereo In and a mono channel, the EQ's matrix), which
   // the optimiser's fold of a typed mux cannot give.
-  std::unordered_map<uint32_t, const Wire*> muxPicked;  // mux block id → the wire into its picked input
+  // ZERO PRODUCT: so does a mul block with one plain wire from an off-at-zero block at 0 into `a` or `b`: as that 0.
+  std::unordered_map<uint32_t, const Wire*> muxPicked;  // mux / mul block id → the wire into its picked input
+  std::unordered_set<uint32_t> zeroMuls;                // (the mul blocks of it)
   {
     struct MuxIns {
       const Wire* at[3] = {nullptr, nullptr, nullptr};  // index, in0, in1
@@ -2293,7 +2295,17 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
     for (const Wire& w : wires) {
       if (w.toMixer() || w.fromNoteSource()) continue;
       const LDev* t = lowered(w.to);
-      if (t == nullptr || t->bypass || !isAtomDevice(*t->device) || atomDeviceName(*t->device) != "mux") continue;
+      if (t == nullptr || t->bypass || !isAtomDevice(*t->device)) continue;
+      const std::string_view atom = atomDeviceName(*t->device);
+      if (atom == "mul" && (w.param == "a" || w.param == "b")) {
+        MuxIns& m = muxes[w.to.value];
+        const int slot = w.param == "a" ? 1 : 2;
+        m.at[slot] = &w;
+        ++m.count[slot];
+        zeroMuls.insert(w.to.value);
+        continue;
+      }
+      if (atom != "mux") continue;
       const int slot = w.param == "index" ? 0 : w.param == "in0" ? 1 : w.param == "in1" ? 2 : -1;
       if (slot < 0) continue;
       MuxIns& m = muxes[w.to.value];
@@ -2301,6 +2313,16 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
       ++m.count[slot];
     }
     for (const auto& [mux, m] : muxes) {
+      if (zeroMuls.count(mux) != 0) {
+        for (int slot = 1; slot <= 2; ++slot) {
+          if (m.count[slot] != 1 || m.at[slot]->depth() || m.at[slot]->port != kValueOutput) continue;
+          const LDev* v = lowered(m.at[slot]->from);
+          if (v == nullptr || v->bypass || !offAtZeroNow(*v->device) || !pl.isLiteral(v->device->id)) continue;
+          muxPicked.emplace(mux, m.at[slot]);
+          break;
+        }
+        continue;
+      }
       if (m.count[0] != 1) continue;
       const LDev* v = lowered(m.at[0]->from);
       if (v == nullptr || v->bypass || !isValueDevice(*v->device) || m.at[0]->port != kValueOutput ||
@@ -2452,6 +2474,7 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
       for (size_t hops = 0; hops <= muxPicked.size(); ++hops) {
         const auto it = muxPicked.find(f.from.value);
         if (it == muxPicked.end() || f.fromNoteSource() || f.port != "out") break;
+        if (f.depth() && zeroMuls.count(f.from.value) != 0) break;  // (a depth cable reads its source's range: the product's)
         f.from = it->second->from;
         f.port = it->second->port;
         f.noteSource = it->second->noteSource;
@@ -5107,6 +5130,10 @@ struct LiteralIndex {
       if (t == nullptr) continue;
       const std::string_view atom = atomDeviceName(*t);
       if (((atom == "mux" || atom == "demux") && w.param == "index") || (atom == "select" && w.param == "cond")) mark(w.from.value);
+      // ZERO PRODUCT (lower.h): an off-at-zero block straight into a product drops what it is multiplied with.
+      if (atom == "mul" && (w.param == "a" || w.param == "b"))
+        if (const auto v = devices.find(w.from.value); v != devices.end() && v->second->setting(kValueOffAtZeroSetting) != nullptr)
+          choosing.insert(w.from.value);
     }
     while (!stack.empty()) {
       const uint32_t at = stack.back();

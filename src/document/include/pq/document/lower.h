@@ -1013,6 +1013,10 @@ double paramValue(const Device& device, std::string_view param, const graph::Par
 //                 choice is made before type inference, so each branch keeps its own width (the EQ's matrix: the
 //                 stereo In in Stereo mode, a mono channel in L/R and M/S).
 // LF.1: an OFF-AT-ZERO block (model.h kValueOffAtZeroSetting), continuous, is such a literal only while it gives 0.
+//   ZERO PRODUCT  such a block wired straight into a mul block's `a` or `b` (one plain wire there) is one too: at 0 the
+//                 product lowers as that 0 (its wires start at the block; a depth cable out of it keeps the product), so
+//                 what is multiplied is not compiled where nothing else reads it (the Wavetable Synth's LFOs at Depth 0,
+//                 the Operator's operators at Level 0).
 bool lowersAsLiteral(const Project& project, const Device& device);
 // The knob curve menus' presets (the "Knob Curve" submenus; the patch language's names): the curves `declared` can
 // switch to, in menu order — Octave (min > 0 and not a dB gain, or a declared exp0 curve, which it keeps), Exponential,

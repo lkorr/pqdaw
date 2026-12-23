@@ -106,6 +106,17 @@ TEST_CASE("GU.8 Wavetable Synth: spawned at a MIDI track's notes, a chord plays 
   const auto phasors = [&] { return dynamics_fixture::atomsOf(s.current())["phasor"]; };
   const int alone = phasors();
   CHECK(alone > 0);
+  // (Only where the Depth is all that input of the product hears: with a second cable there the product is compiled.)
+  {
+    DeviceId product;
+    for (const Wire& w : wiresOf(*s.current()))
+      if (w.from == sweep) product = w.to;
+    REQUIRE(product.valid());
+    run(s, ops::connectWire(*s.current(), s.ids(), vibrato, std::string(kValueOutput), product, "b"));
+    CHECK(phasors() > alone);
+    REQUIRE(s.undo());
+    CHECK(phasors() == alone);
+  }
   run(s, ops::setDeviceParam(*s.current(), sweep, std::string(kValueParam), 0.25));
   const int swept = phasors();
   CHECK(swept > alone);

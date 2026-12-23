@@ -925,19 +925,12 @@ BlockSet wavetableSynthBlocks(IdSource& ids, DeviceId inGroup, WavetableSynthRol
     r.depth[i] = b.value("Depth", dc, kDepth[i] / kDepthMax[i]);
     b.set.devices.back() = withSetting(*b.set.devices.back(), kValueOffAtZeroSetting, 1.0);
     r.mul[i] = b.atom("mul", "× depth");
-    const DeviceId zero = b.value("0", dsp::curvePreset(dsp::CurvePreset::Linear, 0.0, 0.0), 1.0);
-    const DeviceId on = b.atom("gt", "depth > 0"), sweep = b.atom("select", "LFO?");
     for (DevicePtr& d : b.set.devices) out.devices.push_back(std::move(d));
     wire(r.lfo[i].group, kMainPort, r.lfoShape[i].group, kMainPort);
     wire(r.lfoShape[i].group, kMainPort, r.mul[i], "a");
     wire(r.depth[i], kValueOutput, r.mul[i], "b");
-    wire(r.depth[i], kValueOutput, on, "a");
-    wire(zero, kValueOutput, on, "b");
-    wire(on, "out", sweep, "cond");
-    wire(r.mul[i], "out", sweep, "a");
-    wire(zero, kValueOutput, sweep, "b");
-    if (i == 0) wire(sweep, "out", r.wavetable.engine, "position");  // (Raw: adds in the linear curve's units)
-    else wire(sweep, "out", r.osc.pitch, kValueParam);
+    if (i == 0) wire(r.mul[i], "out", r.wavetable.engine, "position");  // (Raw: adds in the linear curve's units)
+    else wire(r.mul[i], "out", r.osc.pitch, kValueParam);
   }
   std::sort(out.wires.begin(), out.wires.end(), [](const Wire& x, const Wire& y) { return x.id < y.id; });
   // The panel: the tabs, the Pitch knob (always shown), each tab's child panels embedded.
@@ -1750,7 +1743,7 @@ BlockSet operatorBlocks(IdSource& ids, const StockModuleOptions& o) {
   std::array<VoiceRoles, 4> roles{};
   for (size_t i = 0; i < 4; ++i) append(out, voiceChain(ids, group, true, 1.0, roles[i], kOps[i], i == 0));
   // A's level is its Envelope's Amount (it is the voice's amplitude). B, C and D have a Level of their own, off at zero
-  // (model.h kValueOffAtZeroSetting): at 0 the choice drops the operator and all that only it hears, and none of it is
+  // (model.h kValueOffAtZeroSetting): at 0 the product is that 0 and the operator, with all that only it hears, is not
   // compiled; moved, automated or modulated off 0 it plays.
   std::array<Binding, 4> level;
   level[0] = controlBinding(roles[0].envelope, "amount");
@@ -1761,10 +1754,7 @@ BlockSet operatorBlocks(IdSource& ids, const StockModuleOptions& o) {
     const Sig v = k.val("Level" + n, linear(0.0, 1.0), 0.0);
     k.setting(v.dev, std::string(kValueOffAtZeroSetting), 1.0);
     level[i] = controlBinding(v.dev, std::string(kValueParam));
-    const Sig pm = k.op("select", "operator" + n + "?",
-                        {{"cond", k.op("gt", "level > 0" + n, {{"a", v}, {"b", k.k(0.0)}})},
-                         {"a", k.op("mul", "x level" + n, {{"a", Sig{roles[i].envelopeGroup, std::string(kMainPort)}}, {"b", v}})},
-                         {"b", k.k(0.0)}});
+    const Sig pm = k.op("mul", "x level" + n, {{"a", Sig{roles[i].envelopeGroup, std::string(kMainPort)}}, {"b", v}});
     k.b.wire(pm.dev, pm.port, roles[i - 1].phase, kValueParam);
   }
   append(out, std::move(k.b.set));

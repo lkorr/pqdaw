@@ -1109,8 +1109,8 @@ inline constexpr std::string_view kValueRangedSetting = "ranged";
 // position).
 bool rangedValueBlock(const Device& d) noexcept;
 // LF.1: an OFF-AT-ZERO value block — the setting kValueOffAtZeroSetting = 1 on a continuous one (the LFO's Jitter and
-// Smooth) — is STRUCTURAL only while its knob gives exactly 0 and it chooses a branch (lower.h "Structural value
-// blocks"): there it lowers as the literal 0, so what it switches on is not compiled; anywhere else it is a runtime param
+// Smooth) — is STRUCTURAL only while its knob gives exactly 0 and it chooses a branch or is a factor of a product (lower.h
+// "Structural value blocks"): there it lowers as the literal 0, so what it switches on is not compiled; anywhere else it is a runtime param
 // (a drag never recompiles, only crossing 0 does).
 inline constexpr std::string_view kValueOffAtZeroSetting = "offAtZero";
 // A STEREO value block — the setting kValueStereoSetting = 1 on it — takes BOTH channels of a stereo cable from its own
