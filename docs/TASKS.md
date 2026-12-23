@@ -1421,13 +1421,13 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **VS.1 Live taps per track, one analyser per source, the timeline print** (after BR22.F)
 - [x] **VS.2 👁 The window: sources in their colours, stereo image over spectrogram, the source rule, stopped = the start marker's picture**
 - [x] **VS.3 👁 Highlight a region: share per track** *(merged 3e3c2146c with accurate widths and the Response card; Print Song dropped by the user 2026-12-22)*
-- [ ] **VS.4 👁 EQ line mode: static bands on a spawned EQ, the picture follows at once**
+- [x] **VS.4 👁 EQ line mode: static bands on a spawned EQ, the picture follows at once** *(merged 2026-12-23)*
 - [ ] **VS.5 👁 EQ brush mode: painted area → bells with frequency / gain / Q automation, strokes stay editable**
 - [ ] **VS.6 Multiband Compressor module**
 - [ ] **VS.7 👁 Threshold planes in the waterfall; compression bands on the spectrogram**
 - [ ] **VS.8 Spectral Compressor: engine and module (experiment, compared with VS.6)**
 - [ ] **VS.9 👁 Its lines drawn over frequency; the threshold sheet and the removed sound in the waterfall**
-- [ ] **VS.4b 👁 One EQ, edited in two places: paint on what is shown (track, group, master), EQ button in the highlight card and on the EQ**
+- [ ] **VS.4b 👁 One EQ, edited in two places: paint on what is shown (track, group, master), EQ button in the highlight card and on the EQ** *(merged 2026-12-23 but for the button on the EQ, which comes with VS.11)*
 - [ ] **VS.10 👁 One view that turns: spectrogram (flat), waterfall, spectrum (front)**
 - [ ] **VS.11 Dynamic EQ bands: Static | Dynamic per line, threshold, sidechain** (VS.6 - VS.9 wait: user 2026-12-22)
 - [ ] **VS.12 👁 Separate | Summed: the real sum of a group or the master, coloured by who is in it**
