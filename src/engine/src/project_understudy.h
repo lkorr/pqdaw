@@ -36,12 +36,17 @@ struct ProjectProgram::Understudy {
   uint32_t matchFrames = 0;
   uint32_t windows = 0, agreed = 0, sounded = 0;  // measured in this phase; the last ones in a row that agree (and sound)
   float lastRho = 1.0f;
+  uint32_t dry = 0;                               // frames for which its clips held less than kSleepAheadSeconds
   // Published.
   std::atomic<uint8_t> pubPhase{0};
   std::atomic<uint32_t> pubWindows{0}, pubAgreed{0}, pubSounded{0};
   std::atomic<float> pubDb{0.0f};                 // the last sounding window: difference / level
   std::atomic<uint32_t> pubEvicted{0};
+  std::atomic<uint8_t> pubStarved{0};             // the audio thread's own Urgent (SleepInfo::starved)
 
+  SleepWant wanted() const noexcept {  // RT-safe
+    return pubStarved.load(std::memory_order_relaxed) != 0 ? SleepWant::Urgent : static_cast<SleepWant>(want.load(std::memory_order_acquire));
+  }
   void enter(SleepPhase p) noexcept {  // RT-safe
     phase = p;
     ran = 0;

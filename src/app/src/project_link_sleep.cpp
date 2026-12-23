@@ -466,6 +466,7 @@ void ProjectLink::pumpSleep() {
       wakeSleeper(s, true, "its mixer changed");
       s.want = again;
     }
+    if (s.info.starved && !s.give) wakeSleeper(s, true, "the disk is too slow");  // (it wakes already: the program saw it first)
     if (s.info.phase == P::Asleep && !s.info.cleared && !s.clearing) {
       s.clearing = true;
       s.serial = ++sleep_->serial;
@@ -615,7 +616,8 @@ std::string ProjectLink::buildUnderstudy(const SleepJob& j, SleepAnswer& a) {
   if (!cut.empty()) lo.cutWires = [&](doc::WireId w) { return cut.count(w.value) != 0; };
   auto lowered = doc::lower(*store.current(), lo, lowered_.get());
   if (!lowered.ok()) return lowered.error().message;
-  const doc::LoweredProject& lp = lowered.value();
+  doc::LoweredProject& lp = lowered.value();
+  lp.graph.tracks[index].shadow = true;  // (its displays are the live circuit's: no taps of its own, AQ.8)
   if (lp.trackIds != lowered_->trackIds) return "the project lowers differently without its circuit";
   for (size_t i = 0; i < lp.patches.size(); ++i)
     if (i != index && lp.patches[i] != lowered_->patches[i]) return "another track reads its circuit";

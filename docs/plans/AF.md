@@ -61,8 +61,8 @@ Code: `graph::songPosition` (rules in song_position.h), `ProjectLink::readTrackA
   follow each other agree to -60 dB, and leaves the track live if they don't within a limit**. One second lap is not
   enough: on that song lap 2 differs from lap 8 by -40 dB.
 - Before the first note or bar line after a start, a phase shows what the last run left: change over after it, not before.
-- AF.2 must wire `ProjectLink::setInsideShown` to the open circuit views (in place, floating, rows, device strip); today only
-  the selected track and the open clip count as shown. The rings that draw modulation ranges on knobs do not count.
+- `ProjectLink::setInsideShown` is wired (AF.2) to the open circuit views (in place, floating, rows, device strip): an opened
+  group on screen counts, a closed block does not (its displays do, through their taps). The rings that draw modulation ranges on knobs do not count.
 
 The survey (rerun 2026-12-22 evening; `fast` build, JIT code optimised, PC in use): 20 songs of bug_reports (40 older states
 of the same songs left out, 5 are silent where their clips are and are not counted), 31 tracks, 45.5 % of a core together.
@@ -104,6 +104,10 @@ another history; the two free phases differed by 0 and -13 dB.
     fade of ~300 ms, or of 20 ms if they agree already. An edit during a calm wait makes it urgent.
   - a live note: arming, monitoring or taking the MIDI target wakes the track beforehand, before any key. A key that comes
     during the wait still plays at once and at full level: the change-over then takes 5 ms.
+- A disk that falls behind: the audio thread sees how much of the render is loaded ahead (a full ring: 4 s at 48 kHz). Under
+  0.75 s for 0.1 s it starts an urgent wake itself, which takes 0.35 s: no gap. A gap is left only where nothing was loaded to
+  begin with: a locate while playing, past the file's first 2.7 s, until the disk's first read (as with any long audio clip).
+  Only renders above 32 MiB (2.9 min of 48 kHz stereo) are streamed at all.
 - The urgent fade must not dip. What both sides share is coherent (equal gain keeps it level), a held note whose oscillators
   stand at other phases is not (equal gain loses 3 dB in the middle). The two were measured while the live side ran hidden, so
   the law follows their correlation r: gains (1-g) and g, divided by sqrt((1-g)^2 + g^2 + 2 r g (1-g)).

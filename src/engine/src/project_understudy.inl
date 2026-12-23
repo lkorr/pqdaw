@@ -146,6 +146,7 @@ SleepInfo ProjectProgram::sleepInfo(uint32_t unit) const {
   i.agreed = us->pubAgreed.load(std::memory_order_relaxed);
   i.sounded = us->pubSounded.load(std::memory_order_relaxed);
   i.differenceDb = us->pubDb.load(std::memory_order_relaxed);
+  i.starved = us->pubStarved.load(std::memory_order_acquire) != 0;
   i.evicted = us->pubEvicted.load(std::memory_order_acquire) != 0;
   return i;
 }
@@ -172,14 +173,26 @@ bool ProjectProgram::clearSleeper(uint32_t unit) {
 
 // The block's first step, before the hook: what was asked becomes phases (a waking unit's notes start again in the
 // hook's timeline, so they are there when its live side runs this very block).
-void ProjectProgram::stepUnderstudies() noexcept {  // RT-safe
+void ProjectProgram::stepUnderstudies(uint32_t n) noexcept {  // RT-safe
   const Topology& t = *topo_;
   for (size_t i = 0; i < t.order.size(); ++i) {
     if (t.alive[i].load(std::memory_order_relaxed) == 0) continue;
     Unit& U = *t.order[i].unit;
     Understudy* us = U.understudy.load(std::memory_order_acquire);
     if (us == nullptr) continue;
-    const auto want = static_cast<SleepWant>(us->want.load(std::memory_order_acquire));
+    if (us->phase == SleepPhase::Live) {
+      const auto asked = static_cast<SleepWant>(us->want.load(std::memory_order_acquire));
+      if (asked == SleepWant::Live || asked == SleepWant::Urgent) us->pubStarved.store(0, std::memory_order_relaxed);
+    } else if (us->phase != SleepPhase::Listening && us->phase != SleepPhase::Waking && cfg_.clipAhead.fn != nullptr &&
+               us->pubStarved.load(std::memory_order_relaxed) == 0 && us->unit.cur != nullptr) {
+      int64_t ahead = INT64_MAX;
+      for (uint32_t k : us->unit.cur->clipSlots) ahead = std::min(ahead, cfg_.clipAhead.fn(cfg_.clipAhead.user, k));
+      us->dry = static_cast<double>(ahead) < kSleepAheadSeconds * cfg_.sampleRate ? us->dry + n : 0;
+      if (static_cast<double>(us->dry) >= kSleepDrySeconds * cfg_.sampleRate) us->pubStarved.store(1, std::memory_order_release);
+    } else {
+      us->dry = 0;
+    }
+    const SleepWant want = us->wanted();
     const bool sleep = want == SleepWant::Sleep || want == SleepWant::SleepUnheard;
     switch (us->phase) {
       case SleepPhase::Live:
@@ -201,6 +214,7 @@ void ProjectProgram::stepUnderstudies() noexcept {  // RT-safe
           us->live.store(Understudy::Rough, std::memory_order_relaxed);  // (this thread's from here on)
           us->enter(SleepPhase::Hidden);
           U.quietBlocks = 0;
+          U.cur->paramsMoved = true;  // (it stood still: whatever moved meanwhile counts as moved now)
           U.dormant = U.tailsDone = false;
           if (cfg_.restartNotes.fn != nullptr && U.cfg.eventSlot != kNoSlot) cfg_.restartNotes.fn(cfg_.restartNotes.user, U.cfg.eventSlot);
         }
@@ -274,7 +288,7 @@ bool ProjectProgram::runUnderstudy(Unit& U, const Slot& s, Understudy& us, uint3
     us.match = {};
     us.matchFrames = 0;
   }
-  const auto want = static_cast<SleepWant>(us.want.load(std::memory_order_relaxed));
+  const SleepWant want = us.wanted();
   auto frames_ = [&](double seconds) noexcept { return static_cast<uint32_t>(seconds * cfg_.sampleRate); };
   // A key played while it wakes sounds at once and at full level: what is left of the wait and the fade takes 5 ms.
   if ((us.phase == SleepPhase::Hidden || us.phase == SleepPhase::Waking) && (U.voices || U.cfg.eventSlot != kNoSlot) &&

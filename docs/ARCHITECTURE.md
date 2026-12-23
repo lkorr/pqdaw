@@ -1148,7 +1148,7 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   live input. Known params (no lane; never the mixer's) prune what cannot pass. A stateful atom without a rule is an
   obstacle, and a test fails until it gets one (`src/graph/src/song_state.h`). `ProjectLink::readTrackAwake()` (UI thread)
   asks that of each MIDI / audio track's `out` bus and the units feeding it, and adds what the document and link know (note
-  chance, armed, monitored, cables out, watched taps, on screen). A unit is walked again only when its patch or a known
+  chance, armed, monitored, cables out, watched taps, on screen; a Send X, a Return X or a heard Audio In, FZ.5). A unit is walked again only when its patch or a known
   value changed. Taps on `out` / `post` / `pre` / `meter` do not count.
 - **Understudies** (AF.2, docs/plans/AF.md "How AF.2 changes over"; `project_program.h` "Understudies", `project_understudy.{h,inl}`):
   a unit may hold a second, voiceless image that writes the same buses (`setUnderstudy`): the track's render, then its live
@@ -1156,7 +1156,8 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   FallingAsleep → Asleep → Hidden → Waking → Live). Only while both sides agree below -60 dB does the unit fall asleep. Asleep
   the live image does not run, takes new images without a fade, and is cleared off the audio thread (`clearSleeper`) before
   it may wake; its held notes start again (`ProjectConfig::restartNotes` → `Timeline::restartNotes`). The bus is filled in
-  every phase, at the same latency. A topology whose buses no longer fit evicts the understudy. Cost without any: one atomic
+  every phase, at the same latency. The audio thread watches what the render's stream holds (`ProjectConfig::clipAhead` →
+  `ClipPlayer::framesAhead`): under 0.75 s for 0.1 s wakes the unit urgently by itself (`SleepInfo::starved`). A topology whose buses no longer fit evicts the understudy. Cost without any: one atomic
   load per block, one pointer compare per unit and block.
 - **Sleeping tracks** (AF.2, docs/plans/AF.md; `project_link.h` `requestSleep` / `requestWake` / `trackSleep`, `project_link_sleep.cpp`):
   a state of the link per track, never of the document: Live, Rendering, Ready (it plays live), Asleep, Waking. Nothing
@@ -1165,9 +1166,11 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
     `<track>-sleep.json`; held while tracks wake). `renderTrackAsHeard` keeps the track's latency in the file. A loop is
     rendered lap by lap until two laps agree to -60 dB in every 50 ms, else an error and the track stays live.
   - *Understudy*: `buildUnderstudy` lowers the project with only this track frozen, in a private store, and compiles that
-    one unit. Refused: a merged or compensated unit, other channel widths, a bus only the circuit fills that has a reader.
+    one unit, as a `shadow` (no display taps of its own). Refused: a merged or compensated unit, other channel widths, a bus only the circuit fills that has a reader.
   - *What wakes it*: the change that touches its freeze document, before it is applied, a loop change, a stop, a locate out
-    of the loop (urgent); arming, monitoring, a view that shows its inside (calm). A touch uses the request up; a loop change
+    of the loop (urgent); arming, monitoring, a view that shows its inside (calm): the
+    selected track, the open clip, a tap a display reads, and `ViewContext::circuitsShown` (every `ProjectPatchView`: the
+    tracks with an opened group on screen; the app hands it to `setInsideShown`). A touch uses the request up; a loop change
     and a stop do not. A calm wake waits until both sides agreed for as long as the circuit remembers (`TrackAwake::settle`,
     1 to 4 s; 4 s with a delay line or a convolution), 10 s at most, then goes the urgent way; calm wakes run together only
     up to 25 % of a core. Live, everything goes back: the stream, the clip slot, the understudy.

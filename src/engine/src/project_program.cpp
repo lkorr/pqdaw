@@ -2360,7 +2360,7 @@ void ProjectProgram::planCopies(uint32_t frames) noexcept {  // RT-safe
 
 // MT.1: the serial part of an image block before the graph runs (see the header's "Parallel units").
 void ProjectProgram::preamble(uint32_t n, int64_t time) noexcept {  // RT-safe
-  if (understudies_.load(std::memory_order_acquire) != 0) stepUnderstudies();  // AF.2
+  if (understudies_.load(std::memory_order_acquire) != 0) stepUnderstudies(n);  // AF.2
   if (cfg_.hook.fn != nullptr) cfg_.hook.fn(cfg_.hook.user, time, n, transport_, std::span<float>(params_, numParams_));
   // L1: this block's param generation (a hook without a counter may have written anything: a new generation).
   const uint64_t hookWrites =

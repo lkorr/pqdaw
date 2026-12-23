@@ -67,6 +67,9 @@
 // 50 ms; a unit falls asleep only after they agreed below -60 dB for half a second of sound, and wakes calmly only once
 // they agree again. An urgent wake does not wait: its fade is levelled by the correlation measured while the live side
 // ran hidden, 1 / sqrt(1 - 2 g (1 - g) (1 - r)): equal gain for what is alike, equal power for what is not.
+// The disk may fall behind the render it plays: once the understudy's clips hold less than kSleepAheadSeconds for
+// kSleepDrySeconds (a stream just claimed is empty for a moment), the unit wakes by itself, urgently, while what they
+// hold still covers the change-over (SleepInfo::starved; it does not sleep again until asked to be live).
 // Asleep, the live side is cleared off the audio thread (clearSleeper); a unit wakes from a cleared state only, its
 // sounding notes started again by ProjectConfig::restartNotes. Its displays read the live image's taps from the first
 // Hidden block on (the understudy's writes are muted). Without an understudy the cost is one load per block and, per
@@ -344,6 +347,12 @@ struct ProjectConfig {
     void (*fn)(void* user, uint32_t slot) noexcept = nullptr;
     void* user = nullptr;
   } restartNotes;
+  // AF.2: how many frames clip slot `slot` can still play without the disk (ClipPlayer::framesAhead). RT-safe, called
+  // serially before the hook, for sleeping units only. Null: a sleeping unit's stream is not watched.
+  struct ClipAhead {
+    int64_t (*fn)(void* user, uint32_t slot) noexcept = nullptr;
+    void* user = nullptr;
+  } clipAhead;
   // MT.1 (MT.0 §5): a block runs on the worker pool (setWorkers) only while the measured work of its graph is at least
   // this (µs) and its critical path at most 60 % of it (0: whenever a pool is set and the graph has more than one task
   // — tests). Tunable. MT.1b: the estimate is only the gate; a block that passes it runs a trial of kTrialBlocks on the
@@ -442,6 +451,7 @@ struct SleepInfo {
   uint32_t agreed = 0;            // ... of them the last in a row that agree ...
   uint32_t sounded = 0;           // ... and sound
   float differenceDb = 0.0f;      // the last window that sounded: the difference's level against the louder side's
+  bool starved = false;           // its render's stream ran short: it wakes by itself, urgently
   bool evicted = false;           // a topology took a bus from it: it went live and never sleeps again (drop it)
 };
 inline constexpr double kSleepWindowSeconds = 0.05;
@@ -453,6 +463,8 @@ inline constexpr uint32_t kSleepCalmWindows = 2;       // before a calm wake, at
 inline constexpr double kSleepFadeSeconds = 0.02;
 inline constexpr double kSleepWarmSeconds = 0.05;
 inline constexpr double kSleepUrgentSeconds = 0.3;
+inline constexpr double kSleepAheadSeconds = 0.75;     // an urgent wake takes 0.35 s; a full ring holds 1 s at 192 kHz
+inline constexpr double kSleepDrySeconds = 0.1;
 inline constexpr double kSleepKeySeconds = 0.005;      // a key played while it wakes
 
 struct CompensationPlan;  // pq/engine/latency_plan.h
@@ -665,7 +677,7 @@ private:
   Status pushGraphLocked(std::unique_ptr<Graph> g);  // to the audio thread (Overflow: the ring is full)
   // RT.
   void install(Unit& u, const Slot& s, Packet* p, bool instant = false) noexcept;
-  void stepUnderstudies() noexcept;  // AF.2
+  void stepUnderstudies(uint32_t frames) noexcept;  // AF.2
   bool installAsleep(Unit& u, const Slot& s, Understudy& us) noexcept;
   void evictUnderstudy(Unit& u) noexcept;
   bool runUnderstudy(Unit& u, const Slot& s, Understudy& us, uint32_t frames, int64_t time, WorkerLocal& w) noexcept;

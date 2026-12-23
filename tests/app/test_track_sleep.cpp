@@ -5,10 +5,12 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -50,7 +52,7 @@ struct Player {  // a link and what an audio device would do
   std::vector<float> l = std::vector<float>(kBlock), r = std::vector<float>(kBlock);
   std::vector<float> bus;  // channel 0 of the track's out
   TrackId track;
-  Player(const Snapshot& s, const fs::path& dir, TrackId t, bool jit, bool threaded = false) : track(t) {
+  Player(const Snapshot& s, const fs::path& dir, TrackId t, bool jit, bool threaded = false, const std::function<void(app::LinkConfig&)>& tune = {}) : track(t) {
     app::LinkConfig c;
     c.compileThread = threaded;
     c.sleepAfterMs = 0.0f;
@@ -58,6 +60,7 @@ struct Player {  // a link and what an audio device would do
     c.freeze = true;
     c.blockFrames = kBlock;
     c.projectDir = dir.string();
+    if (tune) tune(c);
     auto made = app::ProjectLink::create(c, s);
     REQUIRE_MESSAGE(made.ok(), (made.ok() ? std::string() : made.error().message));
     link = std::move(made.value());
@@ -89,11 +92,12 @@ struct Rig {
   fs::path dir;
   std::unique_ptr<Player> a, b;  // a: its tracks sleep; b: never
   ListenerId sub{};
-  explicit Rig(const std::string& name, const std::function<void(playback_fixture::Fixture&)>& prepare = {}, bool jit = false, bool threaded = false) : dir(freshDir(name)) {
+  explicit Rig(const std::string& name, const std::function<void(playback_fixture::Fixture&)>& prepare = {}, bool jit = false, bool threaded = false,
+               const std::function<void(app::LinkConfig&)>& tune = {}) : dir(freshDir(name)) {
     f.store.setDeviceLibrary(&playback_fixture::unitsLibrary());
     if (prepare) prepare(f);
-    a = std::make_unique<Player>(f.snap(), dir, f.lead, jit, threaded);
-    b = std::make_unique<Player>(f.snap(), dir, f.lead, jit, threaded);
+    a = std::make_unique<Player>(f.snap(), dir, f.lead, jit, threaded, tune);
+    b = std::make_unique<Player>(f.snap(), dir, f.lead, jit, threaded, tune);
     sub = f.store.subscribe([this](const StoreEvent& e) {
       a->link->onDocumentChange(e);
       b->link->onDocumentChange(e);
@@ -121,6 +125,30 @@ struct Rig {
       a->block(k % 8 == 7);
       b->block(k % 8 == 7);
     }
+  }
+  // In step with the clock (a streamed render: the disk thread needs its time).
+  void paced(double seconds) {
+    const auto t0 = std::chrono::steady_clock::now();
+    for (uint32_t k = 0, n = static_cast<uint32_t>(seconds * kSr / kBlock) + 1; k < n; ++k) {
+      a->block(k % 8 == 7);
+      b->block(k % 8 == 7);
+      if (k % 8 == 7) std::this_thread::sleep_until(t0 + std::chrono::duration<double>((k + 1) * kBlock / kSr));
+    }
+  }
+  // The deepest hole in `a` against `b` from sample `from` on: the least level of a 10 ms window that sounds in b (dB).
+  double holeDb(size_t from) const {
+    constexpr size_t kW = 480;
+    double worst = 0.0;
+    bool sounded = false;
+    for (size_t i = from; i + kW <= b->bus.size(); i += kW) {
+      double x = 0.0, y = 0.0;
+      for (size_t k = i; k < i + kW; ++k) x += static_cast<double>(a->bus[k]) * a->bus[k], y += static_cast<double>(b->bus[k]) * b->bus[k];
+      if (y < 1e-4 * kW) continue;  // -40 dBFS
+      sounded = true;
+      worst = std::min(worst, 10.0 * std::log10(std::max(x, 1e-30) / y));
+    }
+    REQUIRE(sounded);
+    return worst;
   }
   app::ProjectLink::TrackSleep sleep() const { return a->link->trackSleep(f.lead); }
   // Asks for sleep and renders (the transport stands still meanwhile: wall time is not song time here).
@@ -152,7 +180,7 @@ struct Rig {
 };
 
 // Echoes after the instrument: a Delay Tap whose output comes back at 0.4.
-void echo(playback_fixture::Fixture& f) {
+DeviceId echo(playback_fixture::Fixture& f) {
   const DeviceId tap = test_blocks::addModule(f.store, f.lead, "delay_tap");
   const DeviceId back = test_blocks::addModule(f.store, f.lead, "vca", ops::kOffPath);
   const DeviceId gain = test_blocks::member(*f.snap(), back, kVcaValueName);
@@ -166,6 +194,7 @@ void echo(playback_fixture::Fixture& f) {
   b.to = tap;
   REQUIRE(f.store.dispatch(AddWire{a}).ok());
   REQUIRE(f.store.dispatch(AddWire{b}).ok());
+  return tap;
 }
 
 }  // namespace
@@ -341,6 +370,18 @@ TEST_CASE("AF.2 sleep: arming wakes; a muted track that may not sleep does while
   CHECK(r.a->link->trackSleep(r.f.mos).why == "armed");
 }
 
+TEST_CASE("AF.2 sleep: a muted track with a Send X block does not sleep: its bus still gets the signal") {
+  Rig r("muted_send", [](playback_fixture::Fixture& f) {
+    Device d = *makeDevice(f.store.ids().device(), std::string(kBusSendDevice), DeviceKind::AudioEffect);
+    d.settings.push_back({std::string(kBusSetting), static_cast<double>(f.echo.value)});
+    REQUIRE(f.store.dispatch(AddDevice{f.lead, std::make_shared<const Device>(std::move(d)), kAppend}).ok());
+    REQUIRE(f.store.dispatch(SetTrackMute{f.lead, true}).ok());
+  });
+  r.run(0.1);
+  CHECK_FALSE(r.a->link->requestSleep(r.f.lead));
+  CHECK(r.sleep().why.find(app::toText(app::StayLive::Uncabled)) != std::string::npos);
+}
+
 TEST_CASE("AF.2 sleep: no folder to write into, a render that vanished, an edit during the render: it stays live") {
   Rig r("faults");
   r.both([](app::ProjectLink& l) { l.setLoop({0, 2 * kTicksPerWhole, true}); });
@@ -475,6 +516,232 @@ TEST_CASE("AF.2 sleep: with the compile thread, asleep and awake as without it")
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
   r.until(State::Live, 30.0);
   CHECK(r.nullDb(from) <= -60.0);
+  CHECK(r.a->violations == 0);
+}
+
+namespace {
+struct Gate {  // holds a worker thread where it stands
+  std::mutex m;
+  std::condition_variable cv;
+  bool shut = false;
+  static void wait(void* self) {
+    auto* g = static_cast<Gate*>(self);
+    std::unique_lock lock(g->m);
+    g->cv.wait(lock, [&] { return !g->shut; });
+  }
+  void set(bool on) {
+    {
+      std::lock_guard lock(m);
+      shut = on;
+    }
+    cv.notify_all();
+  }
+};
+// The lap sounds to its end: a note held from 2.5 s over the last beat.
+void held(playback_fixture::Fixture& f) {
+  Note n = playback_fixture::note(f.store.ids(), 5 * kPpq, 3 * kPpq - kPpq / 16, 7);
+  REQUIRE(f.store.dispatch(AddNotes{ClipRef{f.lead, f.leadClip}, {n}}).ok());
+}
+// Renders are played from the disk but for the first 1/12 s, up to 2 s of them (one channel) loaded ahead.
+void fromDisk(app::LinkConfig& c) {
+  c.pool.residentLimitBytes = 0;
+  c.pool.headFrames = 4096;
+  c.pool.ringFloats = 96000;
+}
+struct Reopen {  // (declared after what waits for the thread: a failed test must not wait for ever)
+  Gate& g;
+  ~Reopen() { g.set(false); }
+};
+}  // namespace
+
+TEST_CASE("AF.2 sleep: the disk stops while a streamed render plays: awake before what is loaded ends, nothing missing" * doctest::test_suite("slow")) {
+  // 4 s of loop from the disk but for the first 1/12 s, 2 s of it loaded ahead (its stream begins 0.5 s before the seam).
+  for (const double stallAt : {0.4, 3.45}) {  // s of the lap: in the middle; right before the next lap's stream is claimed
+    CAPTURE(stallAt);
+    Gate disk;
+    Rig r("starved", held, false, false, [&](app::LinkConfig& c) {
+      fromDisk(c);
+      c.pool.beforeDiskPass = &Gate::wait;
+      c.pool.diskUser = &disk;
+    });
+    Reopen reopen{disk};
+    r.both([](app::ProjectLink& l) { l.setLoop({0, 2 * kTicksPerWhole, true}); });
+    r.ready(r.f.lead);
+    REQUIRE(r.sleep().channels == 1);
+    const size_t zero = r.a->bus.size();
+    r.both([](app::ProjectLink& l) { l.play(0); });
+    auto lap = [&] { return std::fmod(static_cast<double>(r.a->bus.size() - zero) / kSr, 4.0); };
+    for (int k = 0; k < 80 && r.sleep().state != State::Asleep; ++k) r.paced(0.1);
+    REQUIRE_MESSAGE(r.sleep().state == State::Asleep, r.sleep().why);
+    // A whole lap from the disk: healthy, it sleeps on.
+    r.paced(4.2);
+    CHECK(r.sleep().state == State::Asleep);
+    REQUIRE(r.a->link->samplePool().stats().diskReads > 0);
+    while (std::fabs(lap() - stallAt) > 0.02) r.paced(0.01);
+    const uint64_t before = r.a->link->diskUnderruns();
+    CHECK(before == 0);
+    const size_t from = r.a->bus.size();
+    disk.set(true);
+    double took = 0.0;
+    for (; took < 6.0 && r.sleep().state != State::Live; took += 0.02) r.paced(0.02);
+    MESSAGE("disk stopped at " << stallAt << " s of the lap: live after " << took << " s, deepest hole " << r.holeDb(from) << " dB");
+    CHECK(r.sleep().state == State::Live);
+    CHECK(r.sleep().why == "the disk is too slow");
+    CHECK(r.a->link->diskUnderruns() == before);
+    CHECK(r.holeDb(from) > -6.0);
+    r.paced(1.0);
+    CHECK(r.a->link->diskUnderruns() == before);
+    disk.set(false);
+    CHECK(r.a->violations == 0);
+  }
+}
+
+// What is left: at a locate while it plays, past the head, nothing is loaded yet; the disk's first read fills it.
+TEST_CASE("AF.2 sleep: a locate into the middle of a streamed render while it plays: it sleeps on after the disk's first read" * doctest::test_suite("slow")) {
+  Rig r("locate_streamed", held, false, false, fromDisk);
+  r.both([](app::ProjectLink& l) { l.setLoop({0, 2 * kTicksPerWhole, true}); });
+  r.ready(r.f.lead);
+  r.both([](app::ProjectLink& l) { l.play(0); });
+  for (int k = 0; k < 80 && r.sleep().state != State::Asleep; ++k) r.paced(0.1);
+  REQUIRE_MESSAGE(r.sleep().state == State::Asleep, r.sleep().why);
+  CHECK(r.a->link->diskUnderruns() == 0);
+  for (const Ticks to : {5 * kPpq, 3 * kPpq, 6 * kPpq}) {
+    const uint64_t before = r.a->link->diskUnderruns();
+    r.both([&](app::ProjectLink& l) { l.locate(to); });
+    r.paced(0.5);
+    const double gap = static_cast<double>((r.a->link->diskUnderruns() - before) * kBlock) / kSr;
+    MESSAGE("silence after the locate: " << gap * 1e3 << " ms");
+    CHECK(gap < 0.1);
+    CHECK(r.sleep().state == State::Asleep);
+  }
+}
+
+TEST_CASE("AF.2 sleep: woken at the loop seam, urgently and calmly: no hole; from the next lap on as if it never slept") {
+  for (const double before : {0.2, 0.02, 0.0}) {  // s before the seam
+    for (const bool urgent : {true, false}) {
+      CAPTURE(before);
+      CAPTURE(urgent);
+      Rig r("seam", held);
+      r.both([](app::ProjectLink& l) { l.setLoop({0, 2 * kTicksPerWhole, true}); });
+      r.ready(r.f.lead);
+      const size_t zero = r.a->bus.size();
+      r.both([](app::ProjectLink& l) { l.play(0); });
+      r.until(State::Asleep, 3.0);
+      const auto target = static_cast<size_t>((4.0 - before) * kSr);
+      while (r.a->bus.size() - zero < target) r.run(0.0);
+      const size_t from = r.a->bus.size();
+      r.a->link->requestWake(r.f.lead, urgent);
+      if (urgent) {
+        r.run(0.5);
+        CHECK(r.sleep().state == State::Live);
+      } else {
+        r.until(State::Live, 8.0);
+      }
+      while (r.a->bus.size() - zero < static_cast<size_t>(8.0 * kSr)) r.run(0.05);
+      const size_t lap = r.a->bus.size();
+      CHECK(r.holeDb(from) > -6.0);
+      r.run(4.0);
+      const double db = r.nullDb(urgent ? lap : from);
+      MESSAGE(before << " s before the seam, " << std::string(urgent ? "urgent" : "calm") << ": " << db << " dB, hole " << r.holeDb(from) << " dB");
+      CHECK(db <= -60.0);
+      CHECK(r.a->violations == 0);
+    }
+  }
+}
+
+// AQ.23 / AQ.25: oversampled regions rest in silence and tell of their tails: the live side, cleared, runs hidden through
+// the gaps of the song with its regions resting, unheard, and must come out of it as the side that never slept.
+TEST_CASE("AF.2 sleep: an oversampled feedback loop, its regions resting while it wakes unheard: null asleep, calmly awake, and a lap after an urgent wake") {
+  Rig r("oversampled", [](playback_fixture::Fixture& f) {
+    const DeviceId tap = echo(f);
+    REQUIRE(f.store.dispatch(SetDeviceSetting{tap, std::string(kGroupOversample), 2.0}).ok());  // 4x
+    // One note at the start of the lap: the rest of it is the echoes and silence.
+    const Track* lead = findTrackPtr(*f.snap(), f.lead);
+    std::vector<NoteKey> keys;
+    for (const Note& n : lead->clips.front().clip->notes)
+      if (n.start != 0) keys.push_back(keyOf(n));
+    REQUIRE(f.store.dispatch(RemoveNotes{ClipRef{f.lead, f.leadClip}, keys}).ok());
+  });
+  r.both([](app::ProjectLink& l) { l.setLoop({0, 2 * kTicksPerWhole, true}); });
+  r.ready(r.f.lead);
+  size_t from = r.a->bus.size();
+  r.both([](app::ProjectLink& l) { l.play(0); });
+  r.until(State::Asleep, 20.0);
+  r.run(4.0);
+  r.a->link->requestWake(r.f.lead, false);
+  r.until(State::Live, 12.0);
+  CHECK(r.sleep().why == "asked to wake");
+  r.run(4.0);
+  CHECK(r.nullDb(from) <= -60.0);
+  r.ready(r.f.lead);
+  r.until(State::Asleep, 20.0);
+  r.run(3.0);
+  r.a->link->requestWake(r.f.lead, true);
+  r.run(0.6);
+  CHECK(r.sleep().state == State::Live);
+  r.run(8.0);
+  from = r.a->bus.size();
+  r.run(4.0);
+  CHECK(r.nullDb(from) <= -60.0);
+  CHECK(r.a->violations == 0);
+}
+
+TEST_CASE("AF.2 sleep: a locate inside the loop: it sleeps on, no hole, and the next lap is the live one's") {
+  Rig r("locate_inside");
+  r.both([](app::ProjectLink& l) { l.setLoop({0, 2 * kTicksPerWhole, true}); });
+  r.ready(r.f.lead);
+  r.both([](app::ProjectLink& l) { l.play(0); });
+  r.until(State::Asleep, 3.0);
+  const size_t from = r.a->bus.size();
+  r.both([](app::ProjectLink& l) { l.locate(kPpq); });  // where a note starts
+  r.run(1.0);
+  CHECK(r.sleep().state == State::Asleep);
+  CHECK(r.holeDb(from) > -6.0);
+  r.run(3.0);
+  const size_t lap = r.a->bus.size();
+  r.run(4.0);
+  CHECK(r.sleep().state == State::Asleep);
+  CHECK(r.nullDb(lap) <= -60.0);
+  CHECK(r.a->violations == 0);
+}
+
+TEST_CASE("AF.2 sleep: an edit wakes it while the edited circuit's compile is still running" * doctest::test_suite("slow")) {
+  Gate jit;
+  Rig r("jit_pending", nullptr, true, true, [&](app::LinkConfig& c) {
+    c.jitBeforeCompile = &Gate::wait;
+    c.jitUser = &jit;
+  });
+  Reopen reopen{jit};
+  REQUIRE(r.a->link->waitForJit(120.0));
+  REQUIRE(r.b->link->waitForJit(120.0));
+  r.both([](app::ProjectLink& l) { l.setLoop({0, 2 * kTicksPerWhole, true}); });
+  r.ready(r.f.lead);
+  r.both([](app::ProjectLink& l) { l.play(0); });
+  r.until(State::Asleep, 20.0);
+  jit.set(true);
+  const uint64_t built = r.a->link->jitStats().built;
+  size_t from = r.a->bus.size();
+  echo(r.f);  // (dispatched past edit(): several commands)
+  r.a->link->flush();
+  r.b->link->flush();
+  for (int k = 0; k < 100 && r.sleep().state != State::Live; ++k) {
+    r.run(0.02);
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));  // (the clear runs on the compile thread)
+  }
+  CHECK(r.sleep().state == State::Live);
+  CHECK(r.sleep().why == "edited");
+  CHECK(r.a->link->jitStats().built == built);  // still held
+  r.run(1.0);
+  CHECK(r.holeDb(from) > -6.0);
+  jit.set(false);
+  REQUIRE(r.a->link->waitForJit(120.0));
+  REQUIRE(r.b->link->waitForJit(120.0));
+  r.run(12.0);  // (the echoes of both fade in the same way)
+  from = r.a->bus.size();
+  r.run(4.0);
+  const double db = r.nullDb(from);
+  MESSAGE("after the compile " << db << " dB");
+  CHECK(db <= -60.0);
   CHECK(r.a->violations == 0);
 }
 
