@@ -488,6 +488,7 @@ ElementTap elementTap(std::string_view kind) noexcept {
       kind == "bandlevels" || kind == "waveform" ||                                   // VZ.6
       kind == "waterfall" || kind == "stereospectrogram" ||                        // VZ.7
       kind == "crossover" ||                                                        // MB.2: the input spectrum
+      kind == "bandgain" ||                                                         // VS.11: the share an EQ band applies
       kind == "plot")                                                               // LF.1: its x and y signals
     return ElementTap::Signal;
   return ElementTap::None;

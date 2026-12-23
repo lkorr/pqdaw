@@ -21,6 +21,11 @@ std::optional<float> drawnDb(const Element& e, float x);
 // bug-mod-ghost: the SILHOUETTE's dB at element x as its last ghost pass drew it (the total at the modulated values;
 // NaN: none drawn), nullopt: not a response.
 std::optional<float> ghostDb(const Element& e, float x);
+// VS.11: a dynamic band's share as if its tap said `share` (false: not a response), and the dB of the total as it is applied now
+// at element x (what is drawn strongly; NaN: no dynamic band; nullopt: not a response). drawnDb stays the full one.
+bool showShare(Element& e, doc::DeviceId band, float share);
+bool showBandShare(Element& e, float share);  // … a "bandgain" element's (band_gain.cpp; false: not one)
+std::optional<float> nowDb(const Element& e, float x);
 // The frequency grid every display evaluates at, and grid point k's x on `e`.
 uint32_t responsePoints() noexcept;
 double responseHz(uint32_t k) noexcept;
@@ -43,7 +48,7 @@ struct ResponseArea {
 std::optional<ResponseArea> area(const Element& e, int32_t a);
 // The display's chips: the magnitude area's analyser / input / dB zoom, the areas' title chips (open / close; a closed
 // area's whole bar), the phase area's WRAP / UNWRAP.
-enum class ResponseChip : int32_t { Spectrum = 0, Input = 1, Zoom = 2, Magnitude = 3, Phase = 4, Wrap = 5, Delay = 6 };
+enum class ResponseChip : int32_t { Spectrum = 0, Input = 1, Zoom = 2, Magnitude = 3, Phase = 4, Wrap = 5, Delay = 6, Open = 7 };  // Open: VS.11
 ui::Vec2 chip(const Element& e, ResponseChip c);
 // The phase area: unwrapped (else wrapped to ±180°), the total's value drawn at element x (degrees; NaN: none), the scale
 // of the last paint, the x of each wrap marker the total drew (wrapped only).

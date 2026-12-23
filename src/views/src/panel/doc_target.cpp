@@ -59,6 +59,7 @@
 #include "pq/views/depth_arcs.h"
 #include "pq/views/sample_drop.h"
 #include "pq/views/view_context.h"
+#include "pq/views/visualizer.h"
 
 namespace pq::views::panel {
 
@@ -692,6 +693,11 @@ public:
   }
   const doc::DeviceLibrary* deviceLibrary() const override { return ctx_.deviceLibrary(); }
 
+  bool hasVisualizer() const override { return ctx_.visualizerPort() != nullptr && menuHost() != nullptr; }  // VS.11
+  void openVisualizer(doc::DeviceId eq) override {
+    const doc::DeviceLoc l = ctx_.doc() ? doc::findDevice(*ctx_.doc(), eq) : doc::DeviceLoc{};
+    if (ui::Widget* host = menuHost(); host != nullptr && l.track != nullptr) views::openVisualizer(*host, ctx_, l.track->id, eq);
+  }
   bool run(const EditBuilder& build) override {
     if (!build || ctx_.doc() == nullptr) return false;
     const doc::ops::EditResult e = build(*ctx_.doc(), ctx_.store().ids());
@@ -1098,6 +1104,17 @@ private:
         r.device->group.valid() && doc::eqInfo(p, r.device->group)) {
       const double v = std::round(dsp::evalCurveUnits(r.info.curve, std::clamp(position, 0.0, 1.0)));
       return doc::ops::setEqMode(p, ctx_.store().ids(), r.device->group, static_cast<doc::EqMode>(std::clamp(v, 0.0, 2.0)));
+    }
+    // VS.11: a band's Type and Dynamic blocks through their ops, once it has a dynamic part: which type it is decides whether
+    // it answers to the sound, and with that what its panels show and what the EQ's input declares.
+    if (r.device != nullptr && doc::isValueDevice(*r.device) && b.name == doc::kValueParam && r.device->group.valid()) {
+      const doc::BandRole role = doc::bandRole(*r.device);
+      if (role == doc::BandRole::Type || role == doc::BandRole::Dynamic)
+        if (const std::optional<doc::BandInfo> band = doc::bandInfo(p, r.device->group); band && band->dynamic.valid()) {
+          const double v = std::round(dsp::evalCurveUnits(r.info.curve, std::clamp(position, 0.0, 1.0)));
+          return role == doc::BandRole::Type ? doc::ops::setBandType(p, band->group, static_cast<uint32_t>(std::clamp(v, 0.0, 7.0)))
+                                             : doc::ops::setBandDynamic(p, ctx_.store().ids(), band->group, v >= 0.5);
+        }
     }
     if (const Mapped* m = mapped(b)) {  // the macro turns (the inverse of its mapping)
       const double span = m->max - m->min;

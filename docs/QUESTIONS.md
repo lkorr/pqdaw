@@ -5861,3 +5861,14 @@ Choice: (a) for now (most reversible; the total CPU is what the rule asks about 
   silently; it now refuses and names the block, as it does for a cable to another track.
 - Options: (a) refuse; (b) when the Send X is at the end of the path, keep it after the new audio clips.
 - Choice: (a).
+
+## Q?-VS.11-a · Choosing a sidechain cuts both tracks off for a moment
+- Context: on main too, with the Compressor as with a dynamic EQ band. SPEC §15 (2026-10-21) joins tracks with a sidechain or
+  modulation cable between them into one unit, unless both are instruments (Q84). The joined unit is a new one, so the moment
+  the cable is made or removed both tracks start from nothing: a click (up to -20 dBFS above 9 kHz in
+  tests/app/test_dynamic_band_play.cpp), reverb and delay tails gone. They also never run on two cores after that.
+- Options: (a) as it is; (b) a sidechain goes through a bus in the same block, as between two instruments today; only loops still
+  join tracks. One line in graph::partitionProject. Tried: no click (under -95 dBFS), nothing starts anew, the same sound; (c) (b)
+  for modulation cables too (not tried).
+- Recommendation: (b), then (c). It changes a decision of the SPEC, so it is not in.
+- Choice: none yet; (a) stands.

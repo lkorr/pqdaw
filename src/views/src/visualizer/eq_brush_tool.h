@@ -9,6 +9,9 @@
 //   wheel            the brush's size; Alt + drag: size (sideways) and softness (upwards)
 //   Ctrl held        the strokes that are there (or setSelecting): click selects one, drag moves it (Shift: only along one
 //                    axis); the strip's strength and Cut | Boost then change that one
+//   Static | Dynamic (VS.11)  what the next stroke is, and turns the selected one. A dynamic stroke's bands act while the sound
+//                    there is over their Threshold: it is set from what is printed under the stroke (thresholdsFor), then in the
+//                    strip. No picture of it before it is played: the paint is a tint alone, its line is dashed
 //   Delete           the selected stroke goes; right click: the one under the pointer
 //   Esc              the stroke or the move in progress: as if it had not begun; else nothing is selected any more
 //
@@ -83,6 +86,10 @@ public:
   bool painting() const noexcept { return state_ == State::Painting; }
   bool holding() const noexcept { return state_ != State::Idle || open_; }  // a gesture is going on
 
+  // Set by the window: the Threshold for each track of a dynamic stroke, from the sound that is printed under it on `t` (something
+  // else may be shown by the time it lands).
+  std::function<std::vector<double>(const doc::PaintTarget& t, const doc::BrushFit& fit)> thresholdsFor;
+
   // Strokes that were let go and are not in the document yet.
   size_t waiting() const noexcept { return waiting_.size(); }
   // Set by the window: turn() is wanted in the next frame.
@@ -134,6 +141,8 @@ private:
   ui::IRect ringRect(ui::Vec2 p, const PlotMap& map) const noexcept;
   void hoverStroke(const doc::PaintedStroke* s);
   void select(const doc::PaintedStroke* s);
+  void selectNear(const doc::PaintedStroke& was, Ticks by, double octaves, bool dynamic);
+  std::vector<double> thresholdsOf(const doc::PaintTarget& t, const doc::BrushFit& fit) const;
   void show(RowGainPtr p);
   bool dispatch(const doc::ops::EditResult& r, const char* label, bool late = false);
   void remove(doc::PaintedStroke s);

@@ -66,6 +66,17 @@ float coefficient(Atom atom, uint32_t i, const pq::dsp::KernelInfo& info, std::m
         case 5: return static_cast<float>(std::uniform_int_distribution<int>(1, 20)(rng));  // 17+: the double states
         default: return coin(rng) ? 1.0f : 0.0f;
       }
+    case Atom::BandDynamics:  // VS.11: likewise (cutoff, q, gain, threshold dB, ratio, attack and release in samples, mode)
+      switch (i) {
+        case 2: return std::uniform_real_distribution<float>(200.0f, 5000.0f)(rng);
+        case 3: return std::uniform_real_distribution<float>(0.5f, 4.0f)(rng);
+        case 4: return std::uniform_real_distribution<float>(0.25f, 4.0f)(rng);
+        case 5: return std::uniform_real_distribution<float>(-60.0f, 0.0f)(rng);
+        case 6: return std::uniform_real_distribution<float>(1.0f, 20.0f)(rng);
+        case 7:
+        case 8: return std::uniform_real_distribution<float>(0.0f, 200.0f)(rng);
+        default: return static_cast<float>(std::uniform_int_distribution<int>(4, 6)(rng));
+      }
     case Atom::OversampleUp:
     case Atom::OversampleDown:
     case Atom::OversampleHold:

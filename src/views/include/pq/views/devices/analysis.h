@@ -251,6 +251,8 @@ public:
   // Called on the WORKER thread when a settled watched feed sees sound again: it must post to the UI thread, which then
   // calls runWakers(). Set before the first acquire.
   void setWakePost(std::function<void()> post) { wakePost_ = std::move(post); }
+  // TB.4: paused (its project is in the background): the worker blocks whatever is shown or watched. UI thread.
+  void setPaused(bool paused);
   // UI thread: wake callbacks (a display requests a frame), by key.
   void addWaker(const void* key, std::function<void()> wake);
   void removeWaker(const void* key);
@@ -384,6 +386,7 @@ private:
   std::atomic<uint32_t> wantBands_{0}, wantWave_{0};  // VZ.6
   std::atomic<uint32_t> wantWf_{0}, wantCloud_{0};  // VZ.7
   std::atomic<bool> watch_{false};
+  bool paused_ = false;  // mutex_
   std::atomic<uint64_t> hops_{0}, wakeups_{0}, posts_{0};
   uint64_t serial_ = 0;
   std::function<void()> wakePost_;
@@ -525,8 +528,12 @@ public:
   void adoptPath(doc::DeviceId device, std::string_view path, std::shared_ptr<TapRing> tap, std::shared_ptr<SpectrumFeed> feed);
   // The project's feeds use this analyser configuration (SPEC §11.1's spectrum; peak hold computed).
   static dsp::SpectrumConfig config(double sampleRate);
+  // TB.4: the project goes to the background (true) or comes back: every feed's worker blocks / goes on; so do feeds
+  // made meanwhile.
+  void setPaused(bool paused);
 
 private:
+  bool paused_ = false;
   struct Entry {
     std::shared_ptr<TapRing> tap;
     std::shared_ptr<SpectrumFeed> feed;

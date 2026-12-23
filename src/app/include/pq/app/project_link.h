@@ -153,7 +153,8 @@
 // id gets the bend added; never re-read from the tuning or the track's mode now: M6 review M4 / M5);
 // RecordSettings::recordQuantize snaps starts. WAV names are unique within a session (M6 review L11).
 // recordDir(): <project>/samples/recorded, or for an untitled project its own folder (M6 review C1): every untitled
-// document — at start, and each New — gets a fresh <base>/<n> (base: %LOCALAPPDATA%/pqdaw/Unsaved/<pid-time>, or
+// document — at start, and each New — gets a fresh <base>/<n> (base: %LOCALAPPDATA%/pqdaw/Unsaved/<pid-time>, one per
+// link of the run (TB.4: with k projects opened, time + k), or
 // LinkConfig::unsavedDir), handed to the attached ViewContext (views::ViewContext::UnsavedRecordings), which moves its
 // files into the project at the first save and asks discardUnsavedRecordings(dir) to delete it when the untitled document
 // is discarded. A take still recording into it when the project became titled (saved during the take) is moved into the
@@ -451,7 +452,8 @@ enum class StayLive : uint8_t {
   Noise, VoiceNoise, FreePhase, HeldState, Feedback, Plugin, LiveInput, Unknown,
   NoReset, NoteChance, NoteModulation, Override, Upstream,
   // it is played, or its inside is read
-  Frozen, Armed, Monitored, Merged, Cable, Sidechain, Watched, Shown,
+  // (Reads: a cable from another track into it. Asleep nobody would read what that track puts out for it: another program.)
+  Frozen, Armed, Monitored, Merged, Cable, Sidechain, Reads, Watched, Shown,
   Count
 };
 inline constexpr uint32_t kSongReasons = (1u << static_cast<uint32_t>(StayLive::Frozen)) - 1u;
@@ -991,7 +993,26 @@ public:
   // into the document (SetDeviceParam, one undo step per gesture). True: something changed. The app calls it on the
   // waker's event and on a 50 ms poll while plugins exist (pluginPollSeconds).
   bool pumpPlugins();
-  double pluginPollSeconds() const noexcept { return plugins_ && plugins_->size() > 0 ? 0.05 : 0.0; }
+  double pluginPollSeconds() const noexcept {  // (TB.4: once a second while parked)
+    if (!plugins_ || plugins_->size() == 0) return 0.0;
+    return background_.load(std::memory_order_relaxed) ? 1.0 : 0.05;
+  }
+
+  // ---- TB.4: a project in the background (docs/plans/TB.md) ----
+  // park(), UI thread: the output plays another project's engine from now on (AudioOutput::swapEngine was called). The
+  // transport stops. The compile worker calls `released`, which returns once no device drives this engine any more
+  // (AudioOutput::waitSwapped), and runs the engine into nothing until its tails are over (Engine::settle, at most
+  // kSettleSeconds of audio): otherwise the rest of a tail would sound at the return. From then on nothing here polls:
+  // compile results that need an audio thread wait for unpark, impulse responses likewise, plugins are pumped once a
+  // second. Compiles, JIT builds and sample loads under way go on to their end.
+  // unpark(), UI thread, BEFORE the output is given this engine again: ends a tail run (within a block) and publishes what
+  // waited. Edits, saves and exports work in both states.
+  static constexpr double kSettleSeconds = 15.0;
+  void park(std::function<void()> released = {});
+  void unpark();
+  bool parked() const noexcept { return background_.load(std::memory_order_relaxed); }
+  bool waitSettled(double timeoutSeconds);  // tests, tools: until the tail run of a park is over; false: timeout
+  uint64_t workerWakeups() const noexcept { return workerWakeups_.load(std::memory_order_relaxed); }  // tests
   // Any thread: called by a plugin's request (HostRequests::Waker); set before the first document.
   void setPluginWaker(plugins::HostRequests::Waker w, void* user) noexcept {
     pluginWaker_ = w;
@@ -1210,6 +1231,7 @@ private:
     std::vector<uint32_t> shift;
     std::vector<std::vector<engine::UnitInput>> inputs;  // T6.7: per unit, its track inputs (RT.2: one per member)
     std::vector<std::pair<uint32_t, uint32_t>> sourceOffsets;  // RT.2: (internal source, capture offset frames)
+    std::vector<std::pair<uint32_t, float>> taps;  // VS.11: (SignalTap slot, TapRing::latency)
   };
   // `lp`: the lowering the compiler just built (its trackIds name the partition's tracks: Track Delay, T6.6).
   LatencyJob planLatency(const doc::LoweredProject& lp);  // compile path (compileMutex_), after the build
@@ -1245,7 +1267,7 @@ private:
   // compileMutex_ held: publishes a JIT image of `schedule` into the unit running it, if there is room now (never waits).
   JitPublish publishJit(const std::shared_ptr<const graph::Schedule>& schedule, bool first, bool refine,
                         std::unique_ptr<engine::ProgramImage>& image);
-  void park(ParkedJit p);  // compileMutex_ held
+  void parkImage(ParkedJit p);  // compileMutex_ held
   void notifyWorker();     // compileMutex_ may be held: wakes the compile worker for deferred / parked work
   // Publishes deferred_ front to back (compileMutex_ held). While the audio thread runs it waits (bounded) for the
   // room a publish needs; when it does not run (Engine::audioStopped), it stops at the first publish that needs it
@@ -1560,6 +1582,7 @@ private:
   std::condition_variable convCv_;
   std::vector<ConvJob> convJobs_;
   bool convQuit_ = false, convBusy_ = false, convHold_ = false;
+  bool convParked_ = false;  // TB.4: parked: no sweeps (a waiting engine waits for the audio thread)
   uint64_t convRuns_ = 0;
   std::thread convThread_;
   std::vector<std::shared_ptr<dsp::SampleSlot>> convWaiting_;
@@ -1817,11 +1840,23 @@ private:
   std::condition_variable cv_;
   std::thread worker_;
   bool quit_ = false, pending_ = false, busy_ = false, flushNow_ = false;
+  // TB.4: park (mutex_, but the atomics).
+  std::atomic<bool> background_{false};    // parked: nothing polls
+  std::atomic<bool> settleStop_{false};    // the tail run ends at the next block
+  bool settleAsked_ = false, settling_ = false;
+  std::function<void()> engineReleased_;   // of the park that waits
+  void settleParked(std::function<void()> released);
+  void stopSettle();                       // UI thread: no tail run waits or runs after it
+  // Deferred work the worker should look at: none while parked (without an audio thread it can never be published).
+  bool deferredDue() const noexcept {
+    return anyDeferred_.load(std::memory_order_acquire) && !background_.load(std::memory_order_acquire);
+  }
   doc::Snapshot pendingSnap_;
   uint64_t pendingSerial_ = 0;  // EQ.4b: its ViewContext::docSerial()
   double pendingSince_ = 0.0;   // seconds (steady clock) of the last structural change
   double pendingFirst_ = 0.0;   // SW.J5: ... and of the first one of the pending batch
   double lastCompileEnd_ = -1e300;  // SW.J5: when the worker's last compile ended
+  std::atomic<uint64_t> workerWakeups_{0};  // TB.4: turns of the compile worker and the impulse worker
   LinkStats stats_;
   mutable std::mutex errorMutex_;
   std::string lastError_;
@@ -1858,6 +1893,7 @@ private:
   void syncSourceSlots(const doc::Project& p, bool reset);
   void viewBuses(engine::ProjectLayout& layout) const;
   void sourceLatenciesLocked(const engine::ProjectLayout& layout, const std::vector<double>& busLatency);
+  void tapLatenciesLocked(const std::vector<std::pair<uint32_t, float>>& taps);  // VS.11: LatencyJob::taps to their rings
   // T1b.5. compileMutex_ serialises the compile path's use of compiler_ / program publishes with JIT deliveries.
   std::mutex compileMutex_;
   std::deque<Deferred> deferred_;                 // compileMutex_; see drainDeferred
@@ -1913,7 +1949,8 @@ public:
   bool recordingOverlay(views::RecordingOverlay& out) override;  // views::TransportPort
 
 private:
-  std::string unsavedBase() const;                                // this run's folder of untitled folders
+  std::string unsavedBase() const;                                // this link's folder of untitled folders
+  mutable std::string session_;                                   // TB.4: its name (made when first asked for; UI thread)
   bool insideUnsaved(const std::filesystem::path& p) const;       // lexically inside unsavedRoot()
   void syncRecordInputs(const doc::Project& p, bool force);       // UI thread
   std::vector<std::vector<engine::UnitInput>> unitInputs(const doc::LoweredProject& lp) const;  // compile path (compileMutex_)

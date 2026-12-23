@@ -626,6 +626,7 @@ Status ProjectLink::setEngine(double rate, uint32_t blockFrames) {
   if (blockFrames == 0 || blockFrames > engine::BlockAdapter::kMaxBlockFrames)
     return linkError(ErrorCode::InvalidArgument, "engine block out of range");
   if (rate == cfg_.sampleRate && blockFrames == cfg_.blockFrames) return Ok{};
+  stopSettle();  // TB.4: nothing runs the old engine
   flush();  // no structural compile pending or running (and none can start: only this thread queues them)
   clearSleepers();  // AF.2: their understudies are the old engine's
   const views::PlayheadSnapshot ph = playhead();
@@ -711,6 +712,7 @@ ProjectLink::~ProjectLink() {
   detach();
   dropSleepers();   // AF.2: their samples go before the pool
   freeze_.reset();  // FZ.2: renders cancelled, its thread joined (it posts to the UI thread only)
+  settleStop_.store(true, std::memory_order_release);  // TB.4
   {
     std::lock_guard lock(mutex_);
     quit_ = true;
@@ -1898,6 +1900,18 @@ void ProjectLink::workerMain() {
   // them a fade later: T3.17-fix1, M3 review L13), and retries deferred publishes while there are any.
   uint32_t collects = 0;
   for (;;) {
+    workerWakeups_.fetch_add(1, std::memory_order_relaxed);
+    if (settleAsked_ && !quit_) {  // TB.4: before a compile (its results need the engine of a stopped output)
+      settleAsked_ = false;
+      settling_ = true;
+      std::function<void()> released = std::exchange(engineReleased_, {});
+      lock.unlock();
+      settleParked(std::move(released));
+      lock.lock();
+      settling_ = false;
+      cv_.notify_all();
+      continue;
+    }
     if (!pending_ && !quit_ && !sleepJobs_.empty()) {  // AF.2
       const std::vector<SleepJob> jobs = std::exchange(sleepJobs_, {});
       lock.unlock();
@@ -1905,7 +1919,7 @@ void ProjectLink::workerMain() {
       lock.lock();
       continue;
     }
-    const bool deferred = anyDeferred_.load(std::memory_order_acquire);
+    const bool deferred = deferredDue();
     if (!pending_ && !quit_ && (deferred || collects > 0)) {
       cv_.wait_for(lock, std::chrono::milliseconds(deferred ? 20 : 100));
       if (quit_) return;
@@ -1914,7 +1928,7 @@ void ProjectLink::workerMain() {
         {
           std::lock_guard compileLock(compileMutex_);
           bool drained = true;
-          if (anyDeferred_.load(std::memory_order_acquire)) (void)drainDeferred(drained);
+          if (deferredDue()) (void)drainDeferred(drained);
           replanLatency();  // T6.6: a Track Delay edit
           if (engine::ProjectProgram* program = engine_->program()) program->collect();
         }
@@ -1924,7 +1938,7 @@ void ProjectLink::workerMain() {
       }
     }
     // M4 review M1: a parked JIT image (or a held topology whose image arrived) wakes the worker too.
-    cv_.wait(lock, [&] { return quit_ || pending_ || anyDeferred_.load(std::memory_order_acquire) || !sleepJobs_.empty(); });
+    cv_.wait(lock, [&] { return quit_ || pending_ || settleAsked_ || deferredDue() || !sleepJobs_.empty(); });
     if (quit_) return;
     if (!pending_) continue;  // deferred work only: the branch above publishes it
     // Debounce: compile once nothing structural happened for debounceMs (flush() skips the wait). SW.J5: an edit after
@@ -1949,9 +1963,65 @@ void ProjectLink::workerMain() {
     lock.lock();
     busy_ = false;
     lastCompileEnd_ = nowSeconds();
-    collects = 20;  // about 2 s of collects
+    collects = parked() ? 1 : 20;  // about 2 s of collects (TB.4: parked: nothing holds the retired images any more)
     cv_.notify_all();
   }
+}
+
+// ---- TB.4: a project in the background -----------------------------------------------------------------------------
+
+void ProjectLink::park(std::function<void()> released) {
+  if (parked()) return;
+  if (playhead().playing) postTransport({engine::TransportCommandKind::Stop, false, 0, 0, 0});  // (the tail run takes it)
+  settleStop_.store(false, std::memory_order_release);
+  {
+    std::lock_guard lock(convMutex_);
+    convParked_ = true;
+  }
+  {
+    std::lock_guard lock(mutex_);
+    background_.store(true, std::memory_order_release);
+    if (cfg_.compileThread) {
+      engineReleased_ = std::move(released);
+      settleAsked_ = true;
+    }
+  }
+  if (cfg_.compileThread) cv_.notify_all();
+  else settleParked(std::move(released));
+}
+
+void ProjectLink::settleParked(std::function<void()> released) {  // the compile worker (the UI thread without one)
+  if (released) released();
+  if (settleStop_.load(std::memory_order_acquire)) return;
+  (void)engine_->settle(kSettleSeconds, &settleStop_);
+}
+
+void ProjectLink::stopSettle() {
+  settleStop_.store(true, std::memory_order_release);
+  std::unique_lock lock(mutex_);
+  settleAsked_ = false;
+  engineReleased_ = {};
+  cv_.wait(lock, [&] { return !settling_; });
+}
+
+void ProjectLink::unpark() {
+  if (!parked()) return;
+  stopSettle();
+  {
+    std::lock_guard lock(mutex_);
+    background_.store(false, std::memory_order_release);
+  }
+  cv_.notify_all();
+  {
+    std::lock_guard lock(convMutex_);
+    convParked_ = false;
+  }
+  convCv_.notify_all();
+}
+
+bool ProjectLink::waitSettled(double timeoutSeconds) {
+  std::unique_lock lock(mutex_);
+  return cv_.wait_for(lock, std::chrono::duration<double>(timeoutSeconds), [&] { return !settleAsked_ && !settling_; });
 }
 
 void ProjectLink::flush() {
@@ -2060,6 +2130,7 @@ Status ProjectLink::drainDeferred(bool& drained) {
     double stoppedSince = -1.0;
     for (const double deadline = nowSeconds() + 5.0; nowSeconds() < deadline;) {
       if (ready()) return true;
+      if (background_.load(std::memory_order_acquire)) return false;  // TB.4: no audio thread comes before unpark
       if (engine_->audioStopped()) {
         const double now = nowSeconds();
         if (stoppedSince < 0.0) stoppedSince = now;
@@ -3008,6 +3079,7 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
       paramShift_ = std::move(job.shift);
       busLatency_ = job.plan.busLatency;  // T6.6
       sourceLatenciesLocked(b.value().layout, busLatency_);  // VS.1
+      tapLatenciesLocked(job.taps);  // VS.11
     }
     {
       std::lock_guard lock(mutex_);
@@ -3227,7 +3299,7 @@ ProjectLink::JitPublish ProjectLink::publishJit(const std::shared_ptr<const grap
   return JitPublish::Published;
 }
 
-void ProjectLink::park(ParkedJit p) {  // compileMutex_ held
+void ProjectLink::parkImage(ParkedJit p) {  // compileMutex_ held
   for (ParkedJit& q : parked_)
     if (q.schedule == p.schedule) {  // a newer image of the same schedule (the refined one) replaces it
       q = std::move(p);
@@ -3355,7 +3427,7 @@ void ProjectLink::deliverJit(void* self, const engine::BackgroundJob& job, Resul
       if (r == JitPublish::Published || r == JitPublish::Failed) return;
       if (r == JitPublish::Stale || link.jitWorker_->stopping()) break;
       if (!link.deferred_.empty() || link.engine_->audioStopped() || nowSeconds() >= deadline) {
-        link.park(ParkedJit{job.schedule, job.first, job.refine, std::move(img.value())});
+        link.parkImage(ParkedJit{job.schedule, job.first, job.refine, std::move(img.value())});
         return;
       }
     }

@@ -28,6 +28,8 @@
 #include "pq/core/denormal_guard.h"
 #include "pq/core/rt_scope.h"
 #include "pq/document/edit_devices.h"
+#include "pq/document/edit_modules.h"
+#include "pq/document/modules_eq.h"
 #include "pq/document/edit_eq_brush.h"
 #include "pq/document/eq_brush.h"
 
@@ -200,6 +202,27 @@ DeviceId echo(playback_fixture::Fixture& f) {
   return tap;
 }
 
+// VS.11: an EQ on Lead whose one band takes away as much as 18 dB when what it hears is loud: Lead itself, or `source`'s last block.
+DeviceId dynamicBand(playback_fixture::Fixture& f, TrackId source = {}) {
+  DocumentStore& s = f.store;
+  const auto run = [&](const ops::EditResult& e) {
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(s.dispatch(e->command).ok());
+    return *e;
+  };
+  const DeviceId eq = test_blocks::addModule(s, f.lead, "eq");
+  const DeviceId band = run(ops::addBand(*s.current(), s.ids(), eq, 0, 4, 300.0, -18.0)).devices.at(0);
+  run(ops::setBandDynamic(*s.current(), s.ids(), band, true, -50.0));
+  if (source.valid()) {
+    const DeviceId in = bandInfo(*s.current(), band)->sidechain;
+    const std::vector<ops::CableSource> all = ops::cableSources(*s.current(), f.lead, in);
+    const auto c = std::find_if(all.begin(), all.end(), [&](const ops::CableSource& x) { return x.track == source; });
+    REQUIRE(c != all.end());
+    run(ops::setCableSource(*s.current(), s.ids(), &playback_fixture::unitsLibrary(), in, std::string(kMainPort), c->ends));
+  }
+  return band;
+}
+
 }  // namespace
 
 TEST_CASE("AF.2 sleep: a looped track falls asleep, plays its render and wakes; its bus never differs (null)") {
@@ -233,6 +256,56 @@ TEST_CASE("AF.2 sleep: a looped track falls asleep, plays its render and wakes; 
     CHECK(r.sleep().frames == 0);  // given back
     CHECK_FALSE(r.sleep().asked);
   }
+}
+
+TEST_CASE("VS.11 sleep: a track with a dynamic band falls asleep and wakes unheard, wherever the song was started") {
+  for (const Ticks start : {Ticks{0}, Ticks{kPpq + kPpq / 7}, Ticks{3 * kPpq + kPpq / 11}}) {
+    CAPTURE(start);
+    DeviceId band;
+    Rig r("dynamic", [&](playback_fixture::Fixture& f) { band = dynamicBand(f); });
+    r.both([](app::ProjectLink& l) { l.setLoop({0, 2 * kTicksPerWhole, true}); });
+    r.run(0.1 + 1e-6 * static_cast<double>(start));
+    r.ready(r.f.lead);
+    const size_t from = r.a->bus.size();
+    r.both([&](app::ProjectLink& l) { l.play(start); });
+    r.until(State::Asleep, 40.0);
+    const double after = static_cast<double>(r.a->bus.size() - from) / kSr;
+    r.run(9.0);  // over two seams
+    CHECK(r.sleep().state == State::Asleep);
+    const double asleep = r.nullDb(from);
+    r.a->link->requestWake(r.f.lead, false);
+    r.until(State::Live, 40.0);
+    r.run(1.0);
+    const double woken = r.nullDb(from);
+    // The band is what is heard: switched off, the same lap is another.
+    r.edit(ops::setBandDynamic(*r.f.snap(), r.f.store.ids(), band, false)->command);
+    r.run(4.0);
+    constexpr size_t kTwoLaps = 2 * 192000;
+    double most = 0.0;
+    for (size_t i = r.b->bus.size() - 96000; i < r.b->bus.size(); ++i) most = std::max(most, std::fabs(static_cast<double>(r.b->bus[i]) - r.b->bus[i - kTwoLaps]));
+    MESSAGE("asleep after " << after << " s; asleep vs live " << asleep << " dB, through the wake " << woken << " dB; switched off it differs by " << most);
+    CHECK(asleep <= -60.0);
+    CHECK(woken <= -60.0);
+    CHECK(most > 0.01);
+    CHECK(r.a->violations == 0);
+  }
+}
+
+// As a cable into any other block: the track that is heard keeps its circuit, and so does the one that hears.
+TEST_CASE("VS.11 sleep: a dynamic band moved by another track: neither of the two sleeps, so it moves with it") {
+  Rig r("dynamic_side", [&](playback_fixture::Fixture& f) { (void)dynamicBand(f, f.mos); });
+  r.both([](app::ProjectLink& l) { l.setLoop({0, 2 * kTicksPerWhole, true}); });
+  r.run(0.1);
+  CHECK_FALSE(r.a->link->requestSleep(r.f.mos));
+  CHECK(r.a->link->trackSleep(r.f.mos).why == "sidechain to another track");
+  if (r.a->link->requestSleep(r.f.lead)) REQUIRE(r.a->link->waitForFreeze(60.0));
+  const size_t from = r.a->bus.size();
+  r.both([](app::ProjectLink& l) { l.play(0); });
+  r.run(6.0);
+  CHECK(r.sleep().state == State::Live);
+  MESSAGE("the one that hears stays live: " << r.sleep().why);
+  CHECK(r.nullDb(from) <= -100.0);
+  CHECK(r.a->violations == 0);
 }
 
 TEST_CASE("AF.2 sleep: the whole song without a loop; stop wakes it, a start is live first, then it sleeps again") {
@@ -387,6 +460,35 @@ TEST_CASE("AF.2 sleep: a muted track with a Send X block does not sleep: its bus
   r.edit(SetTrackSolo{r.f.mos, true});
   r.run(0.5);
   CHECK_FALSE(r.a->link->requestSleep(r.f.lead));
+}
+
+// (AF.4: the one that hears used to be rendered first and refused after it, at every try.)
+TEST_CASE("AF.4 sleep: a track that hears another by a cable, and the one it hears, are refused before anything is rendered") {
+  bool band = false;
+  SUBCASE("into any block") {}
+  SUBCASE("into the sidechain of a dynamic EQ band") { band = true; }
+  Rig r(band ? "reads_band" : "reads", [&](playback_fixture::Fixture& f) {
+    if (band) return (void)dynamicBand(f, f.mos);
+    Wire w;
+    w.from = test_blocks::appendAfter(f.store, f.mos, "atom:tanh");
+    w.to = test_blocks::appendAfter(f.store, f.lead, "atom:sub");
+    w.param = "b";
+    test_blocks::dispatchEdit(f.store, ops::connect(*f.snap(), f.store.ids(), w));
+  });
+  r.run(0.1);
+  auto refused = [&](TrackId t, app::StayLive why) {
+    CHECK_FALSE(r.a->link->requestSleep(t));
+    CHECK(r.a->link->trackSleep(t).why == app::toText(why));
+    REQUIRE(r.a->link->waitForFreeze(60.0));
+    r.run(0.1);
+    CHECK(r.a->link->trackSleep(t).state == State::Live);
+  };
+  refused(r.f.lead, app::StayLive::Reads);
+  refused(r.f.mos, app::StayLive::Sidechain);
+  r.edit(SetTrackMute{r.f.lead, true});  // muted as well
+  r.run(0.1);
+  refused(r.f.lead, app::StayLive::Reads);
+  CHECK(r.a->link->freezeService()->stats().started == 0);
 }
 
 TEST_CASE("AF.2 sleep: no folder to write into, a render that vanished, an edit during the render: it stays live") {

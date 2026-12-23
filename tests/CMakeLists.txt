@@ -193,6 +193,9 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_convolution.cpp  # CV.1: the Convolution Reverb through the link (silence, latency, built-in and sample IRs, prep, JIT, swap fade, sleep, thread oracle)
     app/test_reverb.cpp  # FD.6: the Reverb renders (RT60 at 500 Hz vs Decay per preset, damping, no ringing mode, echo density, mono, silence + sleep, interp vs JIT, 60 s stability)
     app/test_eq_render.cpp  # EQ.3: a band == a plain svf bit for bit per type; the EQ's L/R and M/S == Stereo with equal chains; chain B costs nothing in Stereo
+    app/test_dynamic_band.cpp  # VS.11: a dynamic EQ band in the engine (off: node for node the static one; the law, channels, sidechain, automation, mono lanes, oversampling, switching without a click; the tap)
+    app/test_dynamic_band_print.cpp  # VS.11: what a dynamic band did against a print of its track (a latency before, after and beside it, a Track Delay, a loop); which of its edits outdate a print
+    app/test_dynamic_band_play.cpp  # VS.11: dynamic bands while bass and drums play, with the JIT (every edit: no click, no thump, settles to a fresh link's sound); a resting sidechain track; export == live; the cost per band (perf)
     app/test_compressor_module.cpp  # DY.4: the Compressor (static curve vs the formula, attack / release, lookahead latency, a sidechain ducking a pad; interp == JIT)
     app/test_multiband_split_module.cpp  # MB.1: the Multiband Split (flat sum at every count / slope, interp == JIT, Solo / Mute / Gain, band jacks' crossover points, setMultibandBands keeps named bands and their cables, undo)
     app/test_transient_detector_module.cpp  # TD.1: the Transient Detector (Bang → Envelope Trigger on the aligned audio with Lookahead 0 / 2 / 1 / 5 / 10 ms, latency, interp == JIT, Out = Bang, Amount 0 … 1, defaults)
@@ -264,6 +267,7 @@ pq_add_test(pq_tests_audio PERF  # T5.10: the cold preview start (perf)
   SOURCES
     app/test_audio_manager.cpp
     app/test_engine_swap.cpp  # TB.2: AudioOutput::swapEngine under a running stream (a pumped device), Engine::settle
+    app/test_project_parking.cpp  # TB.4: several links in one process: a recordings folder each, park / unpark (no polling, late publishes, the tail run)
     app/test_resident_memory.cpp  # PF.9b: the working-set floor (sizing, raise / lower, release, refusal; AudioOutput over a fake)
     app/test_preview_service.cpp  # T5.10: the browser preview through AudioOutput's cue source, Cue Out, library settings
   DEPS pq_app)
@@ -289,6 +293,10 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_tuner_display.cpp  # FX.3: the Tuner (tones in 12-EDO / 31-EDO / JI, history, letting go, the module's panel; golden)
     views/test_analyser_zoom.cpp  # BR.P: every analyser face's frame (vertices, uploads, textures) by canvas zoom
     views/test_eq_lines.cpp  # VS.4: the EQ lines in the spectrogram (real dispatch: click, drag, wheel, right click, Esc, undo, the strip), the predicted picture against the filter design and against filtered sound; costs
+    views/test_dynamic_lines.cpp  # VS.11: dynamic lines and strokes in the Visualizer (real dispatch: the strip, the threshold from the sound, what it listens to, the strip's room), the line as strong as what the band does
+    views/test_dynamic_turn.cpp  # VS.11: dynamic bands in the 3D view's front edge (the curves, the levels once, now); pictures with the engine's detector (slow)
+    views/test_band_history.cpp  # VS.11: the kept gains of dynamic bands (latency, loop, tempo, stand still, second pass, watched only while followed)
+    views/test_band_level.cpp  # VS.11: a print's level on a band's detector's scale, and the threshold made of it (against the kernel on every instrument); cost (perf)
     views/test_visualizer_eq.cpp  # VS.4b: whose EQ is drawn on (track, group, master), the strip's menu, the highlight card's EQ button, opened from an EQ, Esc, the narrowest window; what is known of an EQ, overridden lanes, a Mix, rows that were cut away, an EQ over all sources; costs (perf)
     views/test_visualizer_eq_target.cpp  # VS.4b: whose EQ is drawn on when what is shown changes under the hand (a solo let go, one while a line is held, a frozen track)
     views/test_eq_brush_tool.cpp  # VS.5: the EQ brush in the spectrogram (real dispatch: paint, size, Alt + drag, Esc; strokes selected, moved, made stronger, removed), the preview's gain, pictures, costs
@@ -416,6 +424,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_device_affordances.cpp  # T4.16c: Device view keys (arrows, Shift, Ctrl, Home / End, chains), cursors, rename
     views/test_hidden_displays.cpp  # AQ.9: panels, sections and displays nobody sees let go and rest; what stands still is followed again; the hub's sweep
     views/test_eq_displays.cpp  # EQ.4: the response / phase displays and the EQ panel (curve = GroupResponse, real-dispatch gestures, goldens, perf)
+    views/test_dynamic_band_panel.cpp  # VS.11: the switch and the controls in the strip and on a band's own panel, the response display's two curves, the Visualizer button (real dispatch), goldens
     views/test_depth_arcs.cpp  # MD.1: depth arcs by real dispatch at three zooms (focus by cable / source, arc drag = depth, knob drag, Alt+click polarity, the cable menu, undo); goldens depth-arcs-unipolar / -bipolar / -stacked
     views/test_depth_arcs_everywhere.cpp  # MD.2: depth arcs / bands on every control type by real dispatch at three zooms (slider, a native face's control, the VCA dial, an arc control); goldens depth-band-slider / depth-arcs-vca / depth-band-envelope
     views/test_depth_rings_everywhere.cpp  # MD.4: every built-in module's automatable controls: an LFO cable dropped on each by real dispatch, its range ring at zoom 1 / 2 (ring drag = depth, Alt+click = polarity); goldens depth-ring-delay-time / -discrete / -eq-node
@@ -723,6 +732,7 @@ pq_add_test(pq_tests_dsp SLOW_SHARDS 10  # TMM.8: the live path's slow alias pro
     dsp/test_transient.cpp  # TD.1: the transient atom vs the ST4b model (fixtures), the fixed prefilter shape, bangs, silence, RtScope
     dsp/test_svf.cpp  # EQ.1: the svf atom (impulse response == svfResponse, lanes, matched vs analog, stability, splits)
     dsp/test_svf_moving.cpp  # AQ.5: the svf while its inputs move, against a design in double per frame
+    dsp/test_band_dynamics.cpp  # VS.11: the band_dynamics atom (the law, a steady sine, what sounds beside the band, attack and release, lanes, splits, lane moves, silence, RtScope)
     dsp/test_noise_step.cpp  # NZ.1: noise_step (timing, sync, draws, colour design and reference, shaping, lanes, splits)
     dsp/test_dynamics.cpp  # DY.1: follow (step response, rates, lanes) and window (brute force, block sizes, lane moves)
     dsp/test_convolve.cpp  # CV.1: the convolution engine and atom (impulse → IR, direct reference, zero latency, swap fade, silence, prep, RtScope)
@@ -806,7 +816,10 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
     document/test_lane_mask.cpp  # FD.5: the lane mask (LaneWidths::on, setLaneMask, the lowering, no op / state for a masked-out lane, the loop rule, stereo-only modules, the outer blame)
     document/test_apply_runs.cpp  # FD.8: a Batch's runs (blocks appended, cables, blocks removed in one pass) == the steps one by one: the chips' batches, refusals at the same step with the same words, one undo step; perf: Reverb preset / N at 16 lanes
     document/test_paint_eq.cpp  # VS.4b: the EQ that is drawn on (chosen, at the end, before the master's limiter, or made), bands and strokes in one undo step, moved / deleted / full / frozen, what is known of it part by part, the document without it
+    document/test_paint_eq_dynamic.cpp  # VS.11: dynamic bands painted: the switch, Threshold as knob and lane, what is known of them
+    document/test_dynamic_band.cpp  # VS.11: the band's dynamic part (made at the first switch-on, folded away when off, the listening cable, how the input is read, stages, panels, save / load)
     document/test_eq_brush.cpp  # VS.5: a brush stroke as bells (exact cases, a table of shapes against the EQ's real response), strokes in an EQ's lanes: written, read back, moved, scaled, removed, edited by hand
+    document/test_eq_brush_dynamic.cpp  # VS.11: dynamic strokes (bands of their own, thresholds over their stretch, moved, turned static and back)
     document/test_reverb.cpp  # FD.6: the Reverb (its modules per preset and N, the 383-frame loop sub-block also with driven knobs, setReverb one undo step keeping the knobs)
     document/test_eq_modules.cpp  # EQ.3: the band and EQ modules (roles, const inputs), their ops (one undo step, save / load), the EQ's response matrix
     document/test_panels.cpp  # GU.3: group panels (rules, SetGroupPanel + builders, final pass on delete / move out, save / load, paste remap, presets)

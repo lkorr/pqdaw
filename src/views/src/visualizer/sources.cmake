@@ -1,4 +1,6 @@
 set(PQ_VIEWS_VISUALIZER_SOURCES
+  src/visualizer/band_history.cpp
+  src/visualizer/band_level.cpp
   src/visualizer/highlight.cpp
   src/visualizer/highlight_measure.cpp
   src/visualizer/highlight_readout.cpp

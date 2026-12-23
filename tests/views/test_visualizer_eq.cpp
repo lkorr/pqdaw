@@ -61,7 +61,9 @@ struct Lines {
   TestDriver d;
   VisualizerWindow* w = nullptr;
   doc::TrackId a;
-  Lines() : d(1000, 420) {
+  // (The strip's slider is a drag box in a window as narrow as the usual one here: Dynamic is beside it. VS.11.)
+  static constexpr uint32_t kForSlider = 1400;
+  explicit Lines(uint32_t width = 1000) : d(width, 420) {
     ctx.newProject();
     std::vector<doc::TrackId> old;
     for (const doc::TrackPtr& t : ctx.doc()->tracks) old.push_back(t->id);
@@ -81,7 +83,7 @@ struct Lines {
     port.list.push_back(s);
     vtest::print(port.store, 0, 1, "Pad", 0.0, 16.0);
     ViewPrefs p = ctx.viewPrefs();
-    p.visualizerX = p.visualizerY = 0.0f, p.visualizerW = 1000.0f, p.visualizerH = 420.0f, p.visualizerStereo = false;
+    p.visualizerX = p.visualizerY = 0.0f, p.visualizerW = static_cast<float>(width), p.visualizerH = 420.0f, p.visualizerStereo = false;
     ctx.setViewPrefs(p);
     toggleVisualizer(from, ctx);
     w = findVisualizer(from);
@@ -171,7 +173,7 @@ TEST_CASE("VS.4 lines: a band that does nothing is no line: a click beside it dr
 }
 
 TEST_CASE("VS.4 lines: turning one control of the strip leaves the band's other one alone") {
-  Lines s;
+  Lines s(Lines::kForSlider);
   const doc::DeviceId faint = s.band(1000.0, 1.0, 0.3);  // weaker than the strip shows
   s.d.click(s.at(1000.0));
   REQUIRE(s.w->lines().selected() == faint);
@@ -210,7 +212,7 @@ TEST_CASE("VS.4 lines: the wheel goes on from the width there is, also after an 
 TEST_CASE("VS.4 lines: Delete takes the selected line away, also after the strip was turned") {
   for (const char* name : {"strength", "width", "boost"}) {
     CAPTURE(name);
-    Lines s;
+    Lines s(Lines::kForSlider);
     s.d.click(s.at(1000.0));
     s.d.click(s.at(1000.0));  // (picked up: the sides turn it)
     REQUIRE(s.bands().size() == 1);

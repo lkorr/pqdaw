@@ -131,6 +131,9 @@ another history; the two free phases differed by 0 and -13 dB.
 - Back-off: a failure, or woken within 60 s of falling asleep: 2 min, then double, 32 min at most. An edit forgets it.
 - The renders have one folder for all projects, apart from Freeze's: whether an undo step or another song needs a manual
   render cannot be told from its file. Named by their keys, so an undo finds the old render again.
+- A cable from another track into a block keeps BOTH tracks live, and before anything is rendered (StayLive::Reads for the
+  one that hears, also in a dynamic EQ band's sidechain): asleep nobody would read what the other puts out for it, so the
+  other's program would be another one. It used to be found out only after the render, at every try.
 - A mapped knob and an undo are edits; turning an automated knob is a touch too. Faders, mute, solo, colour are not.
 
 ## Tasks

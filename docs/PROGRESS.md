@@ -3615,3 +3615,15 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified (check, 4f3b82cc9): default tier of every test program, engine and playback also slow. The 25 ms JI lowering limit and the indexer's wake-up count failed under load and passed on a rerun. No window tests.
 - Perf / CPU-efficiency check: gain_add instead of add per Send X block in the return's sum (one multiply per sample and channel at rest); a solo stays a param change, no recompile.
 - Notes: a track that plays another track's sound through a Return X block is silent when soloed, as it already was with mixer sends. Not tried in the live app.
+
+## 2026-12-23 06:07 · TB.4 · task/TB.4-parking
+- Did: several links in one process: a session folder of untitled recordings each (they shared one: discarding one project's would have deleted the other's), and ProjectLink::park / unpark for a project in the background (transport stopped, tails run out unheard on the compile worker, nothing polls, late compile results published at the return); analysis feeds and the Visualizer pause with it. No caller in the app yet (TB.5).
+- Verified (check): default tier of pq_tests_audio, _views, _playback (4/4 parts), _app 63/63 without test_plugin_editors.cpp (needs the monitor on). Two faults put in on purpose (a shared folder, polling while parked) fail the new tests.
+- Perf / CPU-efficiency check: five parked projects: 0 % of a core, no wakeup of the compile worker in 1 s. Memory: an empty link 20 MB private, the 5-track fixture with JIT 100 - 124 MB (for TB.8 / TB.11).
+- Notes: parked plugins' own threads and timers go on. Not tried: a parked link with real plugins.
+
+## 2026-12-23 06:55 · VS.11 · task/VS.11-int
+- Did: Bell and shelf bands of the EQ can be Dynamic (Threshold, Ratio, Attack, Release, Sidechain; one stage); dynamic lines and strokes in the Visualizer take their threshold from the sound; what a band does now shows on the EQ, in 3D and Front; a button on the EQ opens the Visualizer. Two reviews. Also: some lane counts that can't be used stopped the song from compiling (older); the peak hold no longer depends on when the circuit started.
+- Verified: check: default and slow tier of all suites with FZ.5 (42 of 44: views' goldens, since recorded; a 20 ms limit in document missed by 0.45 ms under load, passes since). Merged with 3ae0ac9ed: default tier of document, graph, engine, playback; app 63/63 without test_plugin_editors.cpp (needs the monitor on); 7 slow cases for dynamic bands, lanes, sleep; pqdaw links; ship pq_bench_dsp linked before that merge. Real JIT: no clicks while editing (-84 dBFS or less above 9 kHz) but for the choice of a sidechain (Q?-VS.11-a); frozen = live, export within -97.8 dB.
+- Perf / CPU-efficiency check: per track, ns a frame, static to dynamic: 1 band 0 to 6, 4 bands 9 to 22, 8 bands 14 to 37 (0.18 % of a core). Without dynamic bands three user projects render bit-identical.
+- Notes: goldens: 2 new, 15 changed, all looked at. Not tried in the live app, not heard.

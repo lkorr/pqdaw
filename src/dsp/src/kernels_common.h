@@ -275,5 +275,10 @@ KernelFn findCrossoverKernel(Atom a, uint32_t lanes) noexcept;
 void crossoverStateInit(void* state, double sampleRate) noexcept;
 bool crossoverStateSmall(const void* state, float eps) noexcept;
 bool crossoverStateFlush(void* state) noexcept;
+// VS.11 (kernels_band_dynamics.cpp): band_dynamics (1 or 8 lanes); its filter and follower decay under silence.
+KernelFn findBandDynamicsKernel(Atom a, uint32_t lanes) noexcept;
+void bandDynamicsStateInit(void* state, double sampleRate) noexcept;
+bool bandDynamicsStateSmall(const void* state, float eps) noexcept;
+bool bandDynamicsStateFlush(void* state) noexcept;
 
 }  // namespace pq::dsp::detail

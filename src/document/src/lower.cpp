@@ -174,20 +174,22 @@ MainPorts lowerPortsOf(const Device& d, const graph::PatchLibrary* lib, const De
 }
 
 // GU.11: `p` with every block inside a switched-off group switched off too (Device::active: "left out of the graph" —
-// a group's contents are the group), sharing every track that has none; `p` itself when no group is off.
-Project withGroupsOff(const Project& p) {
-  bool any = false;
+// a group's contents are the group), sharing every track that has none; `p` itself when no group is off. VS.11: so are the
+// `channel` blocks in `whole` (LaneWidths::whole, sorted): switched off, a block passes what reaches it.
+Project withGroupsOff(const Project& p, std::span<const DeviceId> whole) {
+  bool any = !whole.empty();
   forEachTrack(p, [&](const Track& t, const Track*) {
     for (const DevicePtr& d : t.devices) any = any || (isGroupDevice(*d) && !d->active);
   });
   if (!any) return p;
   Project q = p;
-  auto fix = [](const TrackPtr& tp) -> TrackPtr {
+  auto passes = [&](DeviceId id) { return std::binary_search(whole.begin(), whole.end(), id); };
+  auto fix = [&](const TrackPtr& tp) -> TrackPtr {
     const Track& t = *tp;
     std::vector<DeviceId> off;
     for (const DevicePtr& d : t.devices)
       if (isGroupDevice(*d) && !d->active) off.push_back(d->id);
-    if (off.empty()) return tp;
+    if (off.empty() && std::none_of(t.devices.begin(), t.devices.end(), [&](const DevicePtr& d) { return passes(d->id); })) return tp;
     // SW.P5: one indexed walk up each device's groups. A walk of the list per level and per switched-off group was
     // quadratic: ~40 ms per call on a 2k-block project, and cablesOf (which calls this) runs twice on the UI thread
     // per load / structural edit (params, wire states) and three times in the compile worker's lowering.
@@ -203,7 +205,7 @@ Project withGroupsOff(const Project& p) {
     };
     auto nt = std::make_shared<Track>(t);
     for (DevicePtr& d : nt->devices) {
-      if (!d->active || !d->group.valid() || !inOffGroup(*d)) continue;
+      if (!d->active || !((d->group.valid() && inOffGroup(*d)) || passes(d->id))) continue;
       auto x = std::make_shared<Device>(*d);
       x->active = false;
       d = std::move(x);
@@ -287,7 +289,8 @@ std::shared_ptr<const Cables> cablesOf(const Project& p00, const graph::PatchLib
   }
   if (!(c->notes.any || plain || c->replicas.any())) c->base = p;  // (AQ.11 reads it later: never left empty)
   const Project& b = c->base;  // AP.2: the project as its note devices leave it
-  c->q = withGroupsOff(b);
+  if (!wiresOf(b).empty()) c->lanes = estimated ? std::move(lanes0) : laneWidths(b, false);  // FD.2 (SL.3: of the instances, when there are any)
+  c->q = withGroupsOff(b, c->lanes.whole);
   const MainLinks mainLinks(b);  // one pass over the wires for every track's path
   forEachTrack(c->q, [&](const Track& t, const Track*) {  // (q's tracks: GU.11 a switched-off group's blocks are off)
     Flow f;
@@ -309,7 +312,6 @@ std::shared_ptr<const Cables> cablesOf(const Project& p00, const graph::PatchLib
     }
   const WireList& wires = wiresOf(b);
   if (wires.empty()) return c;
-  c->lanes = estimated ? std::move(lanes0) : laneWidths(b, false);  // FD.2 (SL.3: of the instances, when there are any)
   c->contexts = voiceContexts(b);  // (the original project: its main paths; contexts hold its devices, shared by q)
   WireList rest;
   rest.reserve(wires.size());
@@ -744,7 +746,7 @@ UserCallees makeCallees(const Project& p, std::shared_ptr<const Cables> cables, 
                         bool combined, const MetaSlotOf* metaSlotOf = nullptr, PluginLower plugins = {}) {
   UserCallees u;
   u.callees.lib = base;
-  u.callees.cables = std::move(cables);
+  u.callees.cables = cables;  // (read again below)
   if (base == nullptr) return u;
   // TMM.3: meta modules — the native engines.
   const WiresTo wiresTo = wiresByTarget(p);  // PF.6

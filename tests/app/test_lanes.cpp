@@ -444,6 +444,25 @@ TEST_CASE("lanes: stereo-only and mismatched consumers refuse a lane cable with 
     CHECK(r.error.empty());
     CHECK(r.cut[0] == "4 lanes into a module set to 8 lanes: set its lane count to 4");
   }
+  // (counts whose bound group no library holds ready: devices.cpp has 2, 4, 8 and 16)
+  SUBCASE("a Merge set to 3 of 5 lanes, one of 5 to 3") {
+    for (const uint32_t n : {5u, 3u}) {
+      const uint32_t set = 8u - n;
+      CAPTURE(n);
+      Song s;
+      IdSource ids;
+      Circuit c(ids);
+      const LaneModuleRoles lanes = c.lanes(LaneModule::Lanes, n, c.impulse());
+      const LaneModuleRoles merge = c.lanes(LaneModule::Merge, set);
+      const WireId in = c.wire(lanes.group, kMainPort, merge.group, kMainPort);
+      c.out(merge.group, kMainPort);
+      s.place(c.set);
+      const Rendered r = render(s, 70, {s.idOf(in)});
+      CAPTURE(r.error);
+      CHECK(r.error.empty());
+      CHECK(r.cut[0] == std::to_string(n) + " lanes into a module set to " + std::to_string(set) + " lanes: set its lane count to " + std::to_string(n));
+    }
+  }
   // BR.Z2 (user 2026-12-07; this subcase asserted FD.2's "4 lanes and a stereo signal meet here: … the second is
   // cut"): a stereo cable joining a lane cable is fanned out as Lanes does — L on the even lanes, R on the odd. Here
   // L = imp, R = 0.5 · imp: Merge's left sums the even lanes (2 × (imp + imp)), its right the odd ones (2 × 1.5 · imp).
