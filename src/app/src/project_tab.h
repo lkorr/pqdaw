@@ -66,6 +66,7 @@ struct AppServices {
   PluginScanner* pluginScan = nullptr;
   std::function<void(ProjectTab&)> titleChanged;  // its project's name or its unsaved mark
   views::ProjectTabs* tabs = nullptr;             // TB.5
+  std::shared_ptr<SleepFolderUsers> sleepUsers;   // AF.3: one folder of renders for all tabs
   std::function<void(std::string_view, const ui::ThemeParts&)> applyTheme;  // TH.1
   std::function<void()> toggleFullscreen;                                   // FS.1
 };

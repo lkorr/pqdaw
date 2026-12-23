@@ -6,6 +6,7 @@
 // display-prefs.
 #include <doctest/doctest.h>
 
+#include <functional>
 #include <limits>
 #include <memory>
 #include <ostream>
@@ -161,6 +162,52 @@ TEST_CASE("prefs (MT.1): Audio Threads offers Auto (the port's count) and 1 … 
   p.pick(w.threadsChooser(), p.itemIndex(w.threadsChooser(), "Auto (4)"));
   REQUIRE(p.port.applied.size() == 2);
   CHECK(p.port.applied[1].audioThreads == 0);
+}
+
+TEST_CASE("prefs (AF.3): flatten heavy tracks: off by default, each control saved once when it is let go; the space used and Clear") {
+  Prefs p;
+  p.port.flatBytes = 412ll << 20;
+  PreferencesWindow& w = p.open();
+  CHECK_FALSE(w.flattenToggle()->on());
+  CHECK(w.flattenTrack()->valueText() == "one track: 2 %");
+  CHECK(w.flattenProject()->valueText() == "whole song: 40 %");
+  CHECK(w.flattenDisk()->valueText() == "at most 2 GB");
+  CHECK(w.flattenUsedText() == "412 MB used");
+  auto click = [&](Widget& x) { p.d.click(Vec2{static_cast<float>(x.rect().x + x.rect().w / 2), static_cast<float>(x.rect().y + x.rect().h / 2)}); };
+  click(*w.flattenToggle());
+  p.d.step();
+  CHECK(p.port.flat.on);
+  CHECK(p.port.flatSaves == 1);
+  // A drag changes the box many times and is saved once.
+  const IRect r = w.flattenTrack()->rect();
+  const Vec2 at{static_cast<float>(r.x + r.w / 2), static_cast<float>(r.y + r.h / 2)};
+  p.d.drag(at, {at.x, at.y - 30.0f}, 10);
+  p.d.step();
+  CHECK(p.port.flatSaves == 2);
+  CHECK(p.port.flat.trackPercent > 2.0f);
+  CHECK(p.port.flat.projectPercent == 40.0f);
+  p.port.flatBytes = 3ll << 29;
+  p.d.advance(0.6);
+  CHECK(w.flattenUsedText() == "1.5 GB used");
+  click(*w.flattenClear());
+  p.d.step();
+  CHECK(p.port.flatClears == 1);
+  CHECK(w.flattenUsedText() == "0 MB used");
+}
+
+TEST_CASE("cpu meter (AF.3): the info text says what the song would cost with every track live, only while one plays its render") {
+  Prefs p;
+  const std::function<Control*(Widget&)> find = [&](Widget& w) -> Control* {
+    if (w.name() == "cpu") return dynamic_cast<Control*>(&w);
+    for (size_t i = 0; i < w.childCount(); ++i)
+      if (Control* c = find(w.child(i))) return c;
+    return nullptr;
+  };
+  Control* meter = find(*p.d.tree().root());
+  REQUIRE(meter != nullptr);
+  CHECK(std::string(meter->info().body).find("every track") == std::string::npos);
+  p.port.live = 43.4;
+  CHECK(std::string(meter->info().body).find("With every track playing live it would read about 43%") != std::string::npos);
 }
 
 TEST_CASE("prefs: a device that is not connected stays visible; device lists refresh on the port's listener") {

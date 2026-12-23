@@ -459,6 +459,78 @@ PreferencesWindow::PreferencesWindow(AudioPrefsPort& port, ViewContext* ctx)
     cpu_->setInfo("CPU Usage", "Time spent in the audio callback per buffer period, averaged over the last half "
                                "second. 0 while the stream is stopped (an idle DAW runs no audio).");
   }
+  // AF.3
+  section(page, "flatten-section", "CPU");
+  {
+    auto& r = row(page, "flatten", "Heavy Tracks");
+    flatten_ = &r.add<Toggle>("toggle", "Flatten heavy tracks in the background");
+    flatten_->setWidth(Length::fixed(252));
+    flatten_->setInfo("Flatten Heavy Tracks", "A track that needs much CPU and that you leave alone is recorded in the background "
+                                              "and plays that recording instead, which costs almost nothing. It sounds the same. "
+                                              "Select the track or change anything on it and it plays live again. Nothing in the "
+                                              "song changes. Tracks with plugins, or with sounds that are different every time, "
+                                              "always play live.");
+    flatten_->onToggle = [this](bool) { sendFlatten(); };
+  }
+  {
+    auto& r = row(page, "flatten-from", "Heavy Means");
+    auto percent = [&](const char* name, const char* words, float lo, float hi, float def, float step, float width) {
+      ValueSpec vs;
+      vs.min = lo;
+      vs.max = hi;
+      vs.def = def;
+      vs.step = step;
+      vs.unit = "%";
+      DragBox& b = r.add<DragBox>(name, vs);
+      b.setWidth(Length::fixed(width));
+      b.formatter = [words = std::string(words)](double v) {
+        char t[48];
+        std::snprintf(t, sizeof t, "%s %g %%", words.c_str(), v);
+        return std::string(t);
+      };
+      b.setSpec(vs);  // (the text anew)
+      b.onGestureEnd = [this] { sendFlatten(); };
+      return &b;
+    };
+    flattenTrack_ = percent("track", "one track:", FlattenPrefs::kTrackMin, FlattenPrefs::kTrackMax, 2.0f, 0.5f, 122.0f);
+    flattenTrack_->setInfo("One Track", "A track that needs this much CPU by itself plays its recording after two minutes "
+                                        "without a change. A muted track needs only a quarter of it, and 20 seconds.");
+    flattenProject_ = percent("project", "whole song:", FlattenPrefs::kProjectMin, FlattenPrefs::kProjectMax, 40.0f, 5.0f, 122.0f);
+    flattenProject_->setInfo("Whole Song", "When the CPU meter would go over this, the heaviest tracks play their recordings after 15 "
+                                           "seconds without a change, one after the other, until there is room again.");
+  }
+  {
+    auto& r = row(page, "flatten-disk", "Disk Space");
+    ValueSpec vs;
+    vs.min = FlattenPrefs::kDiskMin;
+    vs.max = FlattenPrefs::kDiskMax;
+    vs.def = 2.0;
+    vs.step = 0.5;
+    vs.unit = "GB";
+    vs.dragPixels = 600.0;
+    flattenDisk_ = &r.add<DragBox>("limit", vs);
+    flattenDisk_->setWidth(Length::fixed(122));
+    flattenDisk_->formatter = [](double v) {
+      char t[32];
+      std::snprintf(t, sizeof t, "at most %g GB", v);
+      return std::string(t);
+    };
+    flattenDisk_->setSpec(vs);
+    flattenDisk_->setInfo("Disk Space", "The most these recordings may take on your disk, for all songs together. The ones not used "
+                                        "for longest are deleted first. When the disk has less than 5 GB left, no new ones are made.");
+    flattenDisk_->onGestureEnd = [this] { sendFlatten(); };
+    flattenUsed_ = &r.add<Label>("used", "", FontRoleId::Small, TextTone::Primary);
+    flattenUsed_->setWidth(Length::fixed(84));
+    flattenClear_ = &r.add<Button>("clear", "Clear");
+    flattenClear_->setWidth(Length::fixed(56));
+    flattenClear_->setInfo("Clear", "Deletes these recordings. Tracks that play one go live first. Songs and the tracks you froze "
+                                    "yourself are not touched.");
+    flattenClear_->onClick = [this] {
+      port_.clearFlattened();
+      updateFlatten();
+    };
+  }
+  updateFlatten();
   auto& spacer = page.add<Widget>("spacer");
   spacer.setHeight(Length::flex());
   {
@@ -1421,7 +1493,33 @@ void PreferencesWindow::updateReadouts(bool force) {
   if (load.engine < 0.0) std::snprintf(b, sizeof b, "\xE2\x80\x94");  // no stream
   else std::snprintf(b, sizeof b, "%.1f %%", load.engine);
   if (cpu_->text() != b) cpu_->setText(b);
+  updateFlatten();
 }
+
+void PreferencesWindow::sendFlatten() {  // AF.3 (a box: when it is let go: each change is saved)
+  FlattenPrefs p;
+  p.on = flatten_->on();
+  p.trackPercent = static_cast<float>(flattenTrack_->value());
+  p.projectPercent = static_cast<float>(flattenProject_->value());
+  p.diskGb = static_cast<float>(flattenDisk_->value());
+  if (p != port_.flatten()) port_.setFlatten(p);
+}
+
+void PreferencesWindow::updateFlatten() {
+  const FlattenPrefs p = port_.flatten();
+  flatten_->setOn(p.on);
+  const std::pair<DragBox*, float> boxes[] = {{flattenTrack_, p.trackPercent}, {flattenProject_, p.projectPercent}, {flattenDisk_, p.diskGb}};
+  for (const auto& [box, v] : boxes)
+    if (!box->inGesture()) box->setValue(v);
+  const int64_t used = port_.flattenBytes();
+  char t[40];
+  if (used < 0) std::snprintf(t, sizeof t, "\xE2\x80\x94");
+  else if (used < (int64_t{1} << 30)) std::snprintf(t, sizeof t, "%.0f MB used", static_cast<double>(used) / (1 << 20));
+  else std::snprintf(t, sizeof t, "%.1f GB used", static_cast<double>(used) / (1 << 30));
+  if (flattenUsed_->text() != t) flattenUsed_->setText(t);
+}
+
+const std::string& PreferencesWindow::flattenUsedText() const { return flattenUsed_->text(); }
 
 const std::string& PreferencesWindow::statusText() const { return statusLabel_->text(); }
 const std::string& PreferencesWindow::latencyText() const { return latency_->text(); }

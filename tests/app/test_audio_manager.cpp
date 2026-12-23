@@ -670,8 +670,13 @@ TEST_CASE("manager TB.5: another project under the open stream: no reopen, the i
   const int opens0 = hw.openCount();
   a->play(0);
   REQUIRE(advances(*a));
+  m.setFlatten({true, 3.5f, 60.0f, 0.5f});  // AF.3: the user's, so of whatever project is shown
+  CHECK(a->autoSleep().on);
   // To B: the input A uses stays open.
   m.retarget(**b, a->usedAudioInputs());
+  CHECK((*b)->autoSleep() == a->autoSleep());
+  m.setFlatten({});
+  CHECK_FALSE((*b)->autoSleep().on);
   m.output().waitSwapped();
   CHECK(&m.link() == b->get());
   CHECK(a->engine().audioStopped());
@@ -700,6 +705,7 @@ TEST_CASE("manager TB.5: another project under the open stream: no reopen, the i
   m.retarget(*a, (*b)->usedAudioInputs());
   m.output().waitSwapped();
   CHECK(a->engine().config().sampleRate == 96000.0);
+  CHECK_FALSE(a->autoSleep().on);  // changed while it was in the background
   b->reset();  // its tab is closed
   a->play(0);
   CHECK(advances(*a));
@@ -1035,6 +1041,30 @@ TEST_CASE("manager: the stream keeps running while the app is in the foreground;
   link->play(0);
   REQUIRE(waitUntil(m, [&] { return m.status().state == views::AudioStatus::State::Running; }));
   CHECK(advances(*link));
+}
+
+TEST_CASE("manager (AF.3): Flatten heavy tracks is off without a settings file, reaches the link at once, and is there again after a restart") {
+  FakeHardware hw;
+  const fs::path dir = tempDir("flatten");
+  const std::string path = (dir / "settings.json").string();
+  auto link = makeLink(48000.0, 50.0f);
+  {
+    AudioDeviceManager m(*link, AudioSettings{}, hw.hooks(path));
+    CHECK_FALSE(link->autoSleep().on);
+    CHECK(link->autoSleep() == ProjectLink::AutoSleep{});
+    m.setFlatten({true, 3.5f, 60.0f, 0.5f});
+    CHECK(link->autoSleep() == ProjectLink::AutoSleep{true, 3.5f, 60.0f, 512ull << 20});
+    CHECK(m.liveLoad() < 0.0);
+    m.setFlatten({false, 3.5f, 60.0f, 0.5f});
+    CHECK_FALSE(link->autoSleep().on);
+    m.setFlatten({true, 3.5f, 60.0f, 0.5f});
+  }
+  AudioDeviceManager again(*link, AudioSettings{}, hw.hooks(path));
+  CHECK(again.flatten() == views::FlattenPrefs{true, 3.5f, 60.0f, 0.5f});
+  CHECK(link->autoSleep().on);
+  // By hand, out of range.
+  REQUIRE(saveFlattenPrefs(path, {true, 1000.0f, 0.0f, -1.0f}).ok());
+  CHECK(loadFlattenPrefs(path) == views::FlattenPrefs{true, views::FlattenPrefs::kTrackMax, views::FlattenPrefs::kProjectMin, views::FlattenPrefs::kDiskMin});
 }
 
 // KB.3: the user's "after the DAW stops for a few seconds, playing the keyboard shows no audio in the mixer". The views

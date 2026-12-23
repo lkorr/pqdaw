@@ -78,6 +78,8 @@ bool ExportService::start(const views::ExportJob& job) {
   if (capture_) request.plugins.states = std::make_shared<const PluginStates>(capture_());
   request.plugins.mainThread = mainThread_;
   running_.store(true, std::memory_order_release);
+  if (onRunning) onRunning(true);
+  told_ = true;
   worker_ = std::thread([this, request = std::move(request)] {
     auto rep = runExport(request, &progress_, &cancel_);
     views::ExportStatus end;
@@ -111,9 +113,16 @@ std::vector<std::string> ExportService::existingFiles(const views::ExportJob& jo
 }
 
 views::ExportStatus ExportService::status() {
-  std::lock_guard lock(mutex_);
-  views::ExportStatus s = result_;
-  if (s.state == views::ExportStatus::State::Running) s.progress = progress_.load(std::memory_order_relaxed);
+  views::ExportStatus s;
+  {
+    std::lock_guard lock(mutex_);
+    s = result_;
+  }
+  if (s.state == views::ExportStatus::State::Running) {
+    s.progress = progress_.load(std::memory_order_relaxed);
+  } else if (std::exchange(told_, false) && onRunning) {
+    onRunning(false);
+  }
   return s;
 }
 

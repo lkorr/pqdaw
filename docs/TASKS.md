@@ -1413,7 +1413,7 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **AF.0 Freeze: feedback-loop oversampling in renders, no gap at loop wraps, no unread clip renders, costs per frame**
 - [x] **AF.1 Cost per track; analyses: output depends on the song position only, who reads the track**
 - [x] **AF.2 Sleep / wake with a crossfade; muted tracks**
-- [ ] **AF.3 👁 Policy (track cost, project load, disk limit), Preferences, meter tooltip**
+- [x] **AF.3 👁 Policy (track cost, project load, disk limit), Preferences, meter tooltip**
 - [ ] **AF.4 👁 Live check on the user's songs, CPU before / after; then on by default**
 
 ## VS · Visualizer window: every track in one picture, EQ painting, multiband compression in 3D (user 2026-12-22; plan docs/plans/VS.md)
@@ -1427,13 +1427,14 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [ ] **VS.7 👁 Threshold planes in the waterfall; compression bands on the spectrogram**
 - [ ] **VS.8 Spectral Compressor: engine and module (experiment, compared with VS.6)**
 - [ ] **VS.9 👁 Its lines drawn over frequency; the threshold sheet and the removed sound in the waterfall**
-- [ ] **VS.4b 👁 One EQ, edited in two places: paint on what is shown (track, group, master), EQ button in the highlight card and on the EQ** *(merged 2026-12-23 but for the button on the EQ, which comes with VS.11)*
+- [x] **VS.4b 👁 One EQ, edited in two places: paint on what is shown (track, group, master), EQ button in the highlight card and on the EQ** *(merged 2026-12-23 but for the button on the EQ, which comes with VS.11)* *(the button on the EQ came with VS.11)*
 - [ ] **VS.5b EQ bands that rest at 0 dB cost nothing**: 32 brush bands with lanes cost 0.7 - 0.9 % of a core outside their strokes; the EQ kernel should skip a band whose gain rests at 0 dB, without a click when it wakes. After VS.11, which changes the same kernel.
 - [x] **VS.10 👁 One view that turns: spectrogram (flat), waterfall, spectrum (front)** *(merged 2026-12-23)*
-- [ ] **VS.11 Dynamic EQ bands: Static | Dynamic per line, threshold, sidechain** (VS.6 - VS.9 wait: user 2026-12-22)
+- [x] **VS.11 Dynamic EQ bands: Static | Dynamic per line, threshold, sidechain** (VS.6 - VS.9 wait: user 2026-12-22) *(merged 2026-12-23)*
 - [ ] **VS.12 👁 Separate | Summed: the real sum of a group or the master, coloured by who is in it**
 - [ ] **VS.13 👁 Line and brush in the 3D view; marks of what was painted, switchable**
 - [ ] **VS.14 Prints of a return fed by a Send X block go out of date**: `visualizer_revisions.cpp` builds its track links from the stored cables, so a change that reaches a return only through a Send X block may be missed (found by reading, BR22 session). Use `doc::busCables(p)` of FZ.5; a test with a Send X.
+- [ ] **VS.15 👁 Strokes land on the sound they are painted over, with a Track Delay too; automation behind a latent device waits for its sound**: on a track one beat late a stroke on beat 4 acted on beat 5 (in the app since VS.5); behind a lookahead device every lane of the track plays early by its latency (all projects). Drafted, in review.
 - [x] **FZ.5 Freeze misses sound that does not come by a cable** (found 2026-12-22 by the review of Print Song; the first two reproduced in small programs, the third by reading): (a) a Return X block in a frozen track: the return is not rendered with it: silent part, or the render fails ("leaves a channel of a bus it produces unwritten") when it is the only sound; (b) an Audio In that hears another track's mixer output or a record input: silence (`FreezeIndex::sourceOf` / `targetOf` know neither); (c) a Send X block in a frozen track is dropped (`frozenKeep`, lower.cpp), so the return loses it. Moving the source's fader does not make the freeze stale either. Auto-flatten (AF) builds on this.
 - [x] **FZ.6 A solo also closes the other tracks' Send X blocks** (user 2026-12-23, Q?-FZ.5-a (b)); a mute leaves them open
 - [ ] **TX.smooth-fix2 Moving automation lags and plays too shallow** (found 2026-12-22 by the review of the EQ brush; measured in a small program, cause read in `src/dsp/src/kernels_ramp.cpp` `prepareLane`): a param that changes every block restarts its 20 ms ramp from where it is each time, so it follows as a one-pole of about 20 ms instead of a line. A -12 dB dab of raised-cosine gain reaches -5.4 dB at a radius of 20 ms, -9.0 at 50, -10.6 at 88, -11.2 at 125, -11.7 at 250. All lanes and LFOs over params are concerned, not only painted ones. Idea: ramp over the time since the last change (a block, while it moves), 20 ms only after a rest or a jump; no zipper noise on jumps, at rest no cost; interpreter and JIT alike; then check the EQ brush, sleep (EX.x-fix-settle) and the goldens of rendered sound.

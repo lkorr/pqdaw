@@ -21,6 +21,7 @@ struct GrowingStroke {
   explicit GrowingStroke(const doc::EqBrush& b) : mask(b) {}
   doc::BrushMask mask;
   std::vector<TickSpan> painted;  // by each step
+  bool dynamic = false;           // VS.11: it will answer to the sound: what it does cannot be shown before it is played
 };
 
 class BrushGain final : public RowGain {

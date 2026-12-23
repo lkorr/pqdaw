@@ -4951,3 +4951,28 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Stopped: it shows the place at the start marker. A highlight is lit, the rest goes dark.
 - Pictures: `visualizer_turn_*.png` (test case "visualizer turn pictures"). Check on a real mix: whether 3D is calm enough while
   playing, whether Front with many tracks can be read. Not tried in the live app.
+
+## 2026-12-23 · AF.3 👁 Heavy tracks flatten themselves (off until you switch it on)
+- Preferences > Audio has a new section, CPU: "Flatten heavy tracks in the background" (off), what counts as heavy (one track 2 %,
+  the whole song 40 %), how much disk it may use (2 GB, for all songs together), how much is used, Clear. The window is a
+  little taller for it.
+- Switched on: a track you leave alone plays a recording of itself. Muted: after 20 s from 0.5 %. Otherwise after 2 min from
+  2 %. When the CPU meter would go over 40 %, the heaviest go after 15 s until about 30 % is left.
+- Selecting the track or changing anything on it makes it live again. Nothing shows that it sleeps, except the CPU meter's info
+  text: what it would read with every track live.
+- Look at: whether you ever hear or see the change, and whether the wording in Preferences is clear. Not tried in the live app.
+
+## 2026-12-23 · VS.11 👁 EQ bands that answer to the sound
+- On an EQ: every Bell and shelf has a small **Dyn** switch (right-click → Dynamic too). On, the band gets Threshold, Ratio, Attack, Release
+  and a Sidechain, and its Gain is the most it does. The faint curve is that most, the strong one what it does now ("now −3.1 dB"). A dynamic
+  shelf has one stage: switching Dyn on sets it to ×1 (undo brings the old number back), and the box, the menu and Alt + wheel say why it can't go higher.
+- In the Visualizer, with EQ Line or EQ Brush in hand: **Static | Dynamic** for the next one and for the selected one. A dynamic line or stroke
+  sets its Threshold from the sound under it: about half of its Gain at the loud moments, little in between. On a held pad or noise, which has no
+  loud moments, it does about 2 dB all the time. Threshold and "Listens To" (another track) are in the strip while Dynamic is chosen.
+- What a dynamic band will do is not predicted: play it, then the picture is right. On the master (everything shown) the flat picture never
+  shows it, because tracks are printed before the master's EQ; 3D and Front do.
+- The EQ's own display has a button that opens the Visualizer on its track with that EQ in hand.
+- On a lane cable of mono lanes such an EQ works lane by lane, each by its own level. An EQ made before this change has no Dyn chip in its strip
+  until a band is added or removed; the band's menu has Dynamic.
+- Pictures: `visualizer_dynamic_{3,9}_{3d,front}.png` (test case "VS.11 3D view pictures"); goldens `eq-dynamic`, `eq-band-dynamic`. Listen for: is a new
+  dynamic line's effect about right without touching anything, are 10 ms / 100 ms good starts. Not tried in the live app, not heard.

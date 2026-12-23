@@ -313,7 +313,7 @@ bool rackValueSetting(std::string_view name) noexcept {
 bool rackGroupSetting(std::string_view name) noexcept {
   return name == kRoleSetting || name == kChainOnSetting || name == kChainSoloSetting || name == kKeyUnitSetting ||
          name == kDrumRoleSetting || name == kChokeSetting ||                                     // DR.1 (drum_kit.h)
-         name == kBandChainSetting || name == kBandSoloSetting || name == kSoloRestoreSetting ||  // EQ.3 (modules.h)
+         name == kBandChainSetting || name == kBandRoleSetting || name == kBandSoloSetting || name == kSoloRestoreSetting ||  // EQ.3 (modules.h)
          name == kBandStrokesSetting ||                                                            // VS.5 (modules_eq.h)
          name == kMathRoleSetting || name == kMathOrderSetting ||                                 // MX.2, BR17.F (modules.h)
          name == kLaneModuleSetting || name == kLaneCountSetting ||                               // FD.2 (modules.h)

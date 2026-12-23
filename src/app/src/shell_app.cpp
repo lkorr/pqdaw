@@ -207,6 +207,7 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(WindowHost host, SDL_Window* 
     raw->syncOpenProjects();
   };
   sv.tabs = raw;
+  sv.sleepUsers = std::make_shared<SleepFolderUsers>();
   // TH.1; TB.5: a tab shown again takes over the choice another tab made (ProjectTab::follow), which is applied already.
   sv.applyTheme = [raw](std::string_view id, const ui::ThemeParts& parts) {
     if (raw->theme_.first == id && raw->theme_.second == parts) return;

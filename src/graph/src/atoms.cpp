@@ -130,6 +130,18 @@ constexpr PortSpec pFollow[] = {{"x", kR}, {"attack", kR, true, 0.001f}, {"relea
 constexpr PortSpec pWindow[] = {{"x", kR}, {"time", kRConst}, {"op", kRConst, true, 0.0f}};
 // DY.5: the BS.1770 true-peak estimate of x (a group delay of 6 frames it does not report).
 constexpr PortSpec pTruePeak[] = {{"x", kR}};
+// VS.11: band_dynamics (pq/dsp/band_dynamics.h): two signals of which the louder counts, lane by lane, per voice or global; mode
+// the svf's (structural), the times in seconds, the rest any rate (read every 8 frames).
+constexpr PortSpec pBandDynamics[] = {{"x", kRAudio},
+                                      {"xr", kRAudio},
+                                      {"cutoff", kR},
+                                      {"q", kR, true, 0.70710678f},
+                                      {"gain", kR, true, 1.0f},
+                                      {"threshold", kR, true, -24.0f},
+                                      {"ratio", kR, true, 4.0f},
+                                      {"attack", kR, true, 0.01f},
+                                      {"release", kR, true, 0.1f},
+                                      {"mode", kRConst, true, 4.0f}};
 constexpr PortSpec pSampleHold[] = {{"x", kR}, {"trig", kB}};
 constexpr PortSpec pLatch[] = {{"x", kAny}, {"enable", kB}};
 
@@ -542,6 +554,9 @@ const AtomSignature kAtoms[] = {
      "transient detector (ST4b's): out = the transient amount 0 … 1 of the louder channel, bang one sample at Threshold"},
     {"crossover", C::Memory, pCrossover, pCrossoverOut, sizeof(dsp::CrossoverState), kStateful, 0, {},
      "phase-compensated stereo crossover tree: 2 … 5 bands at f1 … f4, 6 | 12 | 24 dB/oct (LR), the bands sum to an allpass"},
+    // VS.11: a gain that follows the sound (nonlinear), no response rule: a band's display holds its share (group_response.cpp).
+    {"band_dynamics", C::Memory, pBandDynamics, pOutRAudio, sizeof(dsp::BandDynamicsState), kStateful, 0, {},
+     "how much of an EQ band's filter is applied (0 … 1), by the level in the band over threshold: ratio, attack, release"},
     {"track.in", C::Io, kNoPorts, pGlobalAudioN, 0, 0, 0, {}, "the track's input (trackInput(0))"},
     {"trackInput", C::Io, pTrackInput, pGlobalAudioN, 0, 0, 0, {},
      "the device input channels bound to input slot `slot` (RT.2: one slot per audio track, its clip slot)"},

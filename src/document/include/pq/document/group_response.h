@@ -20,6 +20,10 @@
 // modulation has it at now), else the knob's. So a band an LFO sweeps keeps its curve at the knob and its ghost's
 // silhouette where the modulation has it, whatever the modulator is.
 //
+// VS.11: a DYNAMIC EQ band (modules_eq.h) answers to the sound and has no one response: how much of its filter is applied is
+// a set port held at 1, so what is given here is the band at its full Gain, the most it does (H). With a share s of it applied
+// it is 1 + s * (H - 1): a display derives that from H, nothing is evaluated again.
+//
 // DY.3: GroupTransfer is the same binding around graph::StaticTransfer (the static curve Out = f(In) of a memoryless
 // group); both share GroupEvaluator (prepare, update, the driven controls).
 //

@@ -486,6 +486,7 @@ Status ProjectLink::init(const doc::Snapshot& initial) {
     fo.rate = cfg_.sampleRate;
     fo.jit = cfg_.jit;
     fo.chanceSeed = cfg_.chanceSeed;
+    fo.sleepUsers = cfg_.sleepUsers;  // TB.5
     fo.notify = [this] {  // the render thread: the results go to the UI thread (or collectIdle / waitForFreeze)
       std::function<void(std::function<void()>)> post;
       {
@@ -3079,6 +3080,7 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
       paramShift_ = std::move(job.shift);
       busLatency_ = job.plan.busLatency;  // T6.6
       sourceLatenciesLocked(b.value().layout, busLatency_);  // VS.1
+      tapLatenciesLocked(job.taps);  // VS.11
     }
     {
       std::lock_guard lock(mutex_);
@@ -3574,6 +3576,7 @@ views::PlayheadSnapshot ProjectLink::playhead() {
   takeLatencyShifts();  // T6.2
   pollRecording();      // T6.7: notes, punch-out, the end of a session (its commit)
   followLiveClips();    // KB.2: the playhead crossed into another clip (two comparisons while it stays)
+  pumpAutoSleep();      // AF.3 (one test while it is off)
   pumpSleep();          // AF.2 (one test while no track was asked to sleep)
   if (sourceWatch_ != nullptr) sourceWatch_->onTurn();  // VS.1
   views::PlayheadSnapshot s;

@@ -172,6 +172,9 @@ TEST_CASE("AF.2 awake: a Send X, a Return X, an Audio In that is heard") {
     MESSAGE((send ? "Send X: " : "Return X: ") << words(r.why(r.f.lead)));
     CHECK(((r.why(r.f.lead) & bit(StayLive::Cable)) != 0) == send);
     CHECK((r.why(r.f.mos) & bit(StayLive::Cable)) == 0);
+    // AF.4: a Return X shares its return's program, so the track never sleeps: its render would hold every track's sends
+    // while a solo closes them (FZ.6).
+    if (!send) CHECK((r.why(r.f.lead) & bit(StayLive::Merged)) != 0);
     r.run(SetTrackMute{r.f.lead, true});
     CHECK(((r.why(r.f.lead) & bit(StayLive::Cable)) != 0) == send);
   }

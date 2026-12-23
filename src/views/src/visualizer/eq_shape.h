@@ -52,7 +52,8 @@ private:
 // Where a band does anything: not while its gain is 0 dB.
 TickSpan bandActs(const doc::PaintBand& b) noexcept;
 // |H|² of a band at `tick` for the middle of every row, multiplied into `rows` (kRows, 32-byte aligned).
-// `db`: with this gain instead of its own (what a dynamic band does at the moment).
+// `db`: of a dynamic band, the gain it applies at that moment: the sound with a share of what the band at its Gain makes of it, as it is
+// heard (pq/dsp/band_dynamics.h; wider than a band that stands at `db`).
 void timesBand(const doc::PaintBand& b, double tick, double sampleRate, float* rows, std::optional<double> db = {}) noexcept;
 // Its response at any frequencies (Hz), h[i] *= H(hz[i]): for a curve, which is finer than the rows, and with a Mix (VS.10).
 void timesBandAt(const doc::PaintBand& b, double tick, double sampleRate, std::span<const double> hz, std::complex<double>* h) noexcept;

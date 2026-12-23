@@ -276,6 +276,10 @@ public:
   // The depth arcs control `b` shows now (a cable of the modulation focus reaches it), the focused ones last; empty:
   // none. Valid until the next call. Default: none.
   virtual std::span<const DepthArc> depthArcs(const doc::Binding& /*b*/) const { return {}; }
+  // ---- VS.11: an EQ's own display opens the Visualizer on it (pq/views/visualizer.h openVisualizer) ----
+  // Whether there is a Visualizer to open (else the button is not offered), and opening it with EQ `eq` in hand.
+  virtual bool hasVisualizer() const { return false; }
+  virtual void openVisualizer(doc::DeviceId /*eq*/) {}
   // The gestures on an arc: DepthGestures (beginDepth … endDepth, togglePolarity, depthHelp).
 
 private:

@@ -121,6 +121,12 @@ public:
   views::MtsEspState mtsEsp() override;
   void setMtsEsp(bool on) override;
   void reinitialiseMtsEsp() override;
+  // AF.3: read from the settings file at the start and given to the link, which reads the CPU meter's figure here.
+  views::FlattenPrefs flatten() override { return flatten_; }
+  void setFlatten(const views::FlattenPrefs& p) override;
+  int64_t flattenBytes() override;
+  void clearFlattened() override { link_->clearSleepRenders(); }
+  double liveLoad() override { return link_->awakeLoad(); }
 
   // T6.7b: the inputs the stream should open now (the link's used count, bounded by the device when it is known), and
   // the device's input channels (0 unknown / none).
@@ -143,6 +149,10 @@ private:
   MidiInputService* midi_ = nullptr;  // T6.4
   MtsEspMaster* mts_ = nullptr;       // VP.11
   bool mtsOn_ = false;
+  views::FlattenPrefs flatten_;       // AF.3
+  views::CpuLoadCursor flattenCursor_;
+  bool flattenCounted_ = false;
+  void applyFlatten();
   std::function<void()> listener_;
   // Set on the UI thread while the output's threads may already call onOutput (T3.17-fix1, M3 review L12).
   std::mutex notifyMutex_;

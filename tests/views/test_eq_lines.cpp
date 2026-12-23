@@ -55,7 +55,7 @@ struct Stage {
   doc::TrackId a, b;
 
   // Two tracks printed for 16 beats, the first shown alone.
-  Stage() : d(1000, 420) {
+  Stage() : d(1400, 420) {  // (VS.11: wide enough for the slider beside what Dynamic adds)
     ctx.newProject();
     std::vector<doc::TrackId> old;
     for (const doc::TrackPtr& t : ctx.doc()->tracks) old.push_back(t->id);
@@ -68,7 +68,7 @@ struct Stage {
     d.tree().layoutNow();
     a = track("Pad", 0x8499F0), b = track("Bass", 0x4BB416);
     ViewPrefs p = ctx.viewPrefs();
-    p.visualizerX = p.visualizerY = 0.0f, p.visualizerW = 1000.0f, p.visualizerH = 420.0f;
+    p.visualizerX = p.visualizerY = 0.0f, p.visualizerW = 1400.0f, p.visualizerH = 420.0f;
     p.visualizerStereo = false;
     ctx.setViewPrefs(p);
     toggleVisualizer(*from, ctx);
