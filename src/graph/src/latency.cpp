@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include "latency_rules.h"
 #include "pq/dsp/oversample.h"
@@ -28,65 +29,60 @@ double latencyFrames(double frames, double timeSeconds, double rate) noexcept {
   return frames + std::round(timeSeconds * rate);
 }
 
-std::vector<double> pathLatency(const TypedPatch& typed) {
-  const Patch& p = typed.patch;
-  const uint32_t n = p.nodeCount();
-  std::vector<double> lat(n, 0.0);
-  if (n == 0) return lat;
-  const Adjacency adj = p.adjacency();
-  std::vector<double> value;
-  std::vector<uint8_t> known;
-  // What node v itself reports (its atom's rule; the inputs that are literals).
-  auto own = [&](NodeIndex v) -> double {
-    const Node& nd = p.node(v);
-    if (nd.kind != NodeKind::Atom) return 0.0;
-    const AtomSignature& sig = atomSignature(nd.atom);
-    if (sig.latency == nullptr) return 0.0;
-    value.assign(nd.numInputs, 0.0);
-    known.assign(nd.numInputs, 0);
-    for (uint32_t i = 0; i < nd.numInputs; ++i) {
-      const WireIndex w = adj.driver[p.flatInput(v, i)];
-      if (w == kNone) continue;
-      const NodeIndex d = p.wire(w).from.node;
-      if (p.node(d).kind != NodeKind::Const) continue;
-      value[i] = p.constant(d).value();
-      known[i] = 1;
-    }
-    LatencyArgs a;
-    a.numInputs = nd.numInputs;
-    a.value = value.data();
-    a.known = known.data();
-    a.factor = v < typed.origin.size() ? typed.factorOf(typed.origin[v].region) : 1u;
-    return std::max(0.0, sig.latency(a));
-  };
-  // The latest of v's drivers (those in `comp` skipped when given).
-  auto arriving = [&](NodeIndex v, const std::vector<uint32_t>* compOf, uint32_t comp) {
-    double in = 0.0;
-    for (uint32_t i = 0; i < p.node(v).numInputs; ++i)
-      if (const WireIndex w = adj.driver[p.flatInput(v, i)]; w != kNone) {
-        const NodeIndex d = p.wire(w).from.node;
-        if (compOf == nullptr || (*compOf)[d] != comp) in = std::max(in, lat[d]);
-      }
-    return in;
-  };
+namespace {
 
-  // The strongly connected components (iterative Tarjan over the driver wires), emitted sinks first: evaluated in
-  // reverse, every component's drivers outside it are known.
-  auto driving = [&](WireIndex w) {
-    const Wire& wr = p.wire(w);
-    return adj.driver[p.flatInput(wr.to.node, wr.to.port)] == w;  // the input's driver (first wins)
-  };
+// What node v itself reports (its atom's rule; the inputs that are literals).
+double reported(const TypedPatch& typed, const Adjacency& adj, NodeIndex v) {
+  const Patch& p = typed.patch;
+  const Node& nd = p.node(v);
+  if (nd.kind != NodeKind::Atom) return 0.0;
+  const AtomSignature& sig = atomSignature(nd.atom);
+  if (sig.latency == nullptr) return 0.0;
+  std::vector<double> value(nd.numInputs, 0.0);
+  std::vector<uint8_t> known(nd.numInputs, 0);
+  for (uint32_t i = 0; i < nd.numInputs; ++i) {
+    const WireIndex w = adj.driver[p.flatInput(v, i)];
+    if (w == kNone) continue;
+    const NodeIndex d = p.wire(w).from.node;
+    if (p.node(d).kind != NodeKind::Const) continue;
+    value[i] = p.constant(d).value();
+    known[i] = 1;
+  }
+  LatencyArgs a;
+  a.numInputs = nd.numInputs;
+  a.value = value.data();
+  a.known = known.data();
+  a.factor = v < typed.origin.size() ? typed.factorOf(typed.origin[v].region) : 1u;
+  return std::max(0.0, sig.latency(a));
+}
+
+bool driving(const Patch& p, const Adjacency& adj, WireIndex w) {
+  const Wire& wr = p.wire(w);
+  return adj.driver[p.flatInput(wr.to.node, wr.to.port)] == w;  // the input's driver (first wins)
+}
+
+// The strongly connected components (iterative Tarjan over the driver wires), sinks first: in reverse every component's
+// drivers outside it are known, forward everything outside it that it drives.
+struct Components {
+  std::vector<NodeIndex> members;
+  std::vector<uint32_t> end;  // members[end[k-1] .. end[k]) is component k
+  std::vector<uint32_t> of;   // per node
+  std::span<const NodeIndex> at(size_t k) const { return std::span(members).subspan(k == 0 ? 0u : end[k - 1], end[k] - (k == 0 ? 0u : end[k - 1])); }
+};
+
+Components components(const Patch& p, const Adjacency& adj) {
+  const uint32_t n = p.nodeCount();
+  Components out;
   constexpr uint32_t kUnseen = 0xFFFFFFFFu;
   std::vector<uint32_t> idx(n, kUnseen), low(n, 0);
   std::vector<uint8_t> onStack(n, 0);
-  std::vector<NodeIndex> stack, members;
-  std::vector<uint32_t> compEnd;  // members[compEnd[k-1] .. compEnd[k]) is component k
+  std::vector<NodeIndex> stack;
   struct Frame {
     NodeIndex v;
     uint32_t edge;
   };
   std::vector<Frame> call;
-  members.reserve(n);
+  out.members.reserve(n);
   uint32_t counter = 0;
   for (NodeIndex root = 0; root < n; ++root) {
     if (idx[root] != kUnseen) continue;
@@ -96,10 +92,10 @@ std::vector<double> pathLatency(const TypedPatch& typed) {
     call.push_back({root, 0});
     while (!call.empty()) {
       const NodeIndex v = call.back().v;
-      const auto out = adj.outgoing(v);
-      if (call.back().edge < out.size()) {
-        const WireIndex w = out[call.back().edge++];
-        if (!driving(w)) continue;
+      const auto wires = adj.outgoing(v);
+      if (call.back().edge < wires.size()) {
+        const WireIndex w = wires[call.back().edge++];
+        if (!driving(p, adj, w)) continue;
         const NodeIndex t = p.wire(w).to.node;
         if (idx[t] == kUnseen) {
           idx[t] = low[t] = counter++;
@@ -119,27 +115,61 @@ std::vector<double> pathLatency(const TypedPatch& typed) {
         m = stack.back();
         stack.pop_back();
         onStack[m] = 0;
-        members.push_back(m);
+        out.members.push_back(m);
       } while (m != v);
-      compEnd.push_back(static_cast<uint32_t>(members.size()));
+      out.end.push_back(static_cast<uint32_t>(out.members.size()));
     }
   }
-  std::vector<uint32_t> compOf(n, 0);
-  for (uint32_t k = 0; k < compEnd.size(); ++k)
-    for (uint32_t i = k == 0 ? 0u : compEnd[k - 1]; i < compEnd[k]; ++i) compOf[members[i]] = k;
-  for (size_t k = compEnd.size(); k-- > 0;) {
-    const uint32_t begin = k == 0 ? 0u : compEnd[k - 1], end = compEnd[k];
-    if (end - begin == 1) {  // a node off any cycle (a self-loop's own value counts as 0)
-      const NodeIndex v = members[begin];
-      lat[v] = arriving(v, &compOf, static_cast<uint32_t>(k)) + own(v);
-      continue;
-    }
-    // A cycle: every member is reachable from every entry, and going round adds nothing.
+  out.of.assign(n, 0);
+  for (uint32_t k = 0; k < out.end.size(); ++k)
+    for (const NodeIndex m : out.at(k)) out.of[m] = k;
+  return out;
+}
+
+}  // namespace
+
+std::vector<double> pathLatency(const TypedPatch& typed) {
+  const Patch& p = typed.patch;
+  std::vector<double> lat(p.nodeCount(), 0.0);
+  if (lat.empty()) return lat;
+  const Adjacency adj = p.adjacency();
+  const Components comps = components(p, adj);
+  // The latest of v's drivers outside its component.
+  const auto arriving = [&](NodeIndex v) {
+    double in = 0.0;
+    for (uint32_t i = 0; i < p.node(v).numInputs; ++i)
+      if (const WireIndex w = adj.driver[p.flatInput(v, i)]; w != kNone)
+        if (const NodeIndex d = p.wire(w).from.node; comps.of[d] != comps.of[v]) in = std::max(in, lat[d]);
+    return in;
+  };
+  for (size_t k = comps.end.size(); k-- > 0;) {
+    // A cycle: every member is reachable from every entry, and going round adds nothing. (Off any cycle: one member; a
+    // self-loop's own value counts as 0.)
     double entry = 0.0;
-    for (uint32_t i = begin; i < end; ++i) entry = std::max(entry, arriving(members[i], &compOf, static_cast<uint32_t>(k)));
-    for (uint32_t i = begin; i < end; ++i) lat[members[i]] = entry + own(members[i]);
+    for (const NodeIndex m : comps.at(k)) entry = std::max(entry, arriving(m));
+    for (const NodeIndex m : comps.at(k)) lat[m] = entry + reported(typed, adj, m);
   }
   return lat;
+}
+
+std::vector<double> soundPlace(const TypedPatch& typed, std::span<const double> latency, std::span<const NodeIndex> outs) {
+  const Patch& p = typed.patch;
+  std::vector<double> place(p.nodeCount(), std::numeric_limits<double>::infinity());
+  if (place.empty()) return place;
+  const Adjacency adj = p.adjacency();
+  const Components comps = components(p, adj);
+  for (const NodeIndex o : outs) place[o] = latency[o];
+  for (size_t k = 0; k < comps.end.size(); ++k) {
+    double in = std::numeric_limits<double>::infinity();
+    for (const NodeIndex m : comps.at(k)) {
+      double after = place[m];
+      for (const WireIndex w : adj.outgoing(m))
+        if (const NodeIndex t = p.wire(w).to.node; comps.of[t] != k && driving(p, adj, w)) after = std::min(after, place[t]);
+      if (std::isfinite(after)) in = std::min(in, after - reported(typed, adj, m));
+    }
+    for (const NodeIndex m : comps.at(k)) place[m] = in;
+  }
+  return place;
 }
 
 double arrivalLatency(const TypedPatch& typed, std::span<const double> latency, NodeIndex node) {

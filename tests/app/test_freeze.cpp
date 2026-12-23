@@ -35,6 +35,7 @@
 #include "pq/media/probe.h"
 #include "pq/media/wav_file.h"
 #include "../support/blocks.h"
+#include "../support/latent_lanes.h"
 #include "pq/document/edit_devices.h"
 #include "pq/document/edit_modules.h"
 #include "pq/document/edit_panels.h"
@@ -1140,6 +1141,33 @@ struct FreezeRig {
 };
 
 }  // namespace
+
+TEST_CASE("VS.15: lanes behind a latent device wait for the sound, live and frozen: the track sounds the same whatever the latency") {
+  for (const bool shown : {false, true}) {  // (a scope of the automated knob)
+    CAPTURE(shown);
+    test_blocks::LatentLanes on;
+    FreezeRig r("latent_lanes", [&](playback_fixture::Fixture& f) { on = test_blocks::latentLanes(f.store, f.lead, 0.0, shown); });
+    const Channels prompt = r.of(r.f.lead);
+    app::FreezeKey was;
+    for (const double frames : {4800.0, 9600.0}) {
+      CAPTURE(frames);
+      r.run(test_blocks::setLatency(r.f.store, on.latent, frames));
+      const auto plan = app::planFreeze(*r.f.snap(), r.f.lead, 48000.0);
+      REQUIRE(plan.ok());
+      CHECK_FALSE(plan->key == was);
+      was = plan->key;
+      const Channels live = r.of(r.f.lead);
+      r.run(SetTrackFrozen{r.f.lead, true});
+      CHECK(r.link->frozenSlot(r.f.lead) == app::ProjectLink::kNoSlot);  // (no render of another latency)
+      r.ready(r.f.lead);
+      const double late = nullDb(prompt, live), frozen = nullDb(live, r.of(r.f.lead));
+      MESSAGE("late vs prompt " << late << " dB, frozen vs live " << frozen << " dB");
+      CHECK(late <= -100.0);
+      CHECK(frozen <= -100.0);
+      r.run(SetTrackFrozen{r.f.lead, false});
+    }
+  }
+}
 
 TEST_CASE("FZ.5: a frozen track with a Return X block holds the return's sum: the mixers' sends and the Send X blocks") {
   SUBCASE("a mixer send") {

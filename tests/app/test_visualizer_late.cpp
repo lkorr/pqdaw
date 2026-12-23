@@ -1,6 +1,6 @@
 // VS.15: the brush of the Visualizer over what a Track Delay moves: the real window over the real service and link. A track hits
 // on every beat; the hit that is printed on beat 4 is painted over, all of it is played again, and that hit is the one that got
-// quieter, on a track and on a group, early and late, with a latent device behind the EQ too. And what the window is told of the
+// quieter, on a track and on a group, early and late, with a latent device behind the EQ and before it. And what the window is told of the
 // delay (VisualizerSource::late) follows an edit of it. VS.13: the mark of a dynamic stroke is on that hit, and what its band did there,
 // read off the engine's own tap, is kept at the stroke, with the stroke's Gain. And with the window drawn while the song goes round a
 // loop (Live): a stroke painted in 3D, or in the smallest window, is heard where the ring was; a dynamic line on the master fills its
@@ -309,6 +309,15 @@ TEST_CASE("VS.15: … with a latent device behind the EQ") {
   x.latency(x.a, 24000.0);
   x.dispatch(SetTrackDelay{x.a, 500.0f});
   CHECK(x.quieterAfterPaintingBeat4(x.a, eq) == std::vector<double>{4.0});
+}
+
+TEST_CASE("VS.15: … with a latent device before it: an EQ there, and one the brush makes at the end of the chain") {
+  for (const bool made : {false, true}) {
+    CAPTURE(made);
+    Hits x;
+    x.latency(x.a, 24000.0);
+    CHECK(x.quieterAfterPaintingBeat4(x.a, made ? DeviceId{} : x.eq(x.a)) == std::vector<double>{4.0});
+  }
 }
 
 // The user's way: the song is played, and only then is Summed pressed.

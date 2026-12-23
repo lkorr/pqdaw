@@ -17,6 +17,7 @@
 
 #include "../support/blocks.h"
 #include "../support/late_edits.h"
+#include "../support/latent_lanes.h"
 #include "../user_projects.h"
 #include "playback_fixture.h"
 #include "pq/app/freeze_service.h"
@@ -287,6 +288,40 @@ TEST_CASE("VS.11 sleep: a track with a dynamic band falls asleep and wakes unhea
     CHECK(asleep <= -60.0);
     CHECK(woken <= -60.0);
     CHECK(most > 0.01);
+    CHECK(r.a->violations == 0);
+  }
+}
+
+TEST_CASE("VS.15 sleep: lanes behind a latent device wait for the sound in the render too; another latency, another render") {
+  for (const bool shown : {false, true}) {  // (a scope of the automated knob)
+    CAPTURE(shown);
+    test_blocks::LatentLanes on;
+    Rig r("latent_lanes", [&](playback_fixture::Fixture& f) { on = test_blocks::latentLanes(f.store, f.lead, 4800.0, shown); });
+    r.both([](app::ProjectLink& l) { l.setLoop({0, 2 * kTicksPerWhole, true}); });
+    r.run(0.1);
+    for (const double frames : {4800.0, 9600.0}) {
+      CAPTURE(frames);
+      if (frames != 4800.0) {
+        r.both([](app::ProjectLink& l) { l.stop(); });
+        r.run(0.5);
+        r.edit(test_blocks::setLatency(r.f.store, on.latent, frames));
+      }
+      r.ready(r.f.lead);
+      CHECK_FALSE(r.sleep().cached);
+      const size_t from = r.a->bus.size();
+      r.both([](app::ProjectLink& l) { l.play(0); });
+      r.until(State::Asleep, 40.0);
+      r.run(9.0);  // over two seams
+      CHECK(r.sleep().state == State::Asleep);
+      const double asleep = r.nullDb(from);
+      r.a->link->requestWake(r.f.lead, false);
+      r.until(State::Live, 40.0);
+      r.run(1.0);
+      const double woken = r.nullDb(from);
+      MESSAGE("asleep vs live " << asleep << " dB, through the wake " << woken << " dB");
+      CHECK(asleep <= -60.0);
+      CHECK(woken <= -60.0);
+    }
     CHECK(r.a->violations == 0);
   }
 }
