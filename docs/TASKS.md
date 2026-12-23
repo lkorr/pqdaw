@@ -1455,7 +1455,7 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 ## TB · Project tabs: several projects open, switching stops playback, copy between them (user 2026-12-22; plan docs/plans/TB.md; after AQ-merge and AF.2)
 - [x] TB.1 Paste guard: from another project only what names its samples or tunings is refused (until TB.9 / TB.10); copied plugins keep their state
 - [x] TB.2 AudioOutput::swapEngine: another engine under the running stream
-- [ ] TB.3 ShellApp split into the app and one ProjectTab, no change in behaviour
+- [x] TB.3 ShellApp split into the app and one ProjectTab, no change in behaviour
 - [ ] TB.4 Several links in one process: a session folder each, park / unpark
 - [ ] TB.5 Open, switch, close; prompts; audio, MIDI, preferences follow the front tab
 - [ ] TB.6 👁 Tab strip after Help; a dropped project opens in a tab
