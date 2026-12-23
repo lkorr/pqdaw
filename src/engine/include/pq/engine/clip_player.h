@@ -52,7 +52,7 @@
 // The pool grows to what the project's Complex clips need (stretchDemand(): the timeline builds the stretchers off the
 // audio thread when it publishes an image, adoptStretchers() takes them; M6 review H2 / L15). A voice that still finds
 // none free plays as Tones (counted: stretchFallbacks) and retries its claim every block; once it gets one, a second
-// voice of the clip primes like a locate's start and takes over with a 2 ms crossfade (stretchRetries).
+// voice of the clip primes like a locate's start and takes over with a 10 ms crossfade (stretchRetries).
 // AC.fix: a swap that changes a playing Complex voice's law (a transpose, a warp edit) hands over the same way: the
 // voice plays on (on the previous image, which the timeline keeps while it is read) until a voice of the new clip,
 // primed like a locate's start, sounds, then they crossfade (handovers); before, the new voice started silent for its
@@ -101,6 +101,22 @@
 // envelope; a gain change ramps over the declick. Any other voice (a moved, re-pitched, reversed or deleted clip)
 // fades out over the declick while the new image's clips under the playhead start with a fade in. The voices of the
 // old image keep it alive until their fades end (the timeline holds it: Timeline's audio hazards).
+//
+// ---- Tempo changes while playing (setImage with a Move) ----------------------------------------------------------------
+// The song's ticks keep their place, their samples move: the playhead goes from Move::from to s. A Complex voice plays on
+// through it with its stretcher: its vocoder clock tA moves along, so the next output frame is the one it was about to
+// play, and every chunk takes its input from the law where that puts it now, so the new tempo is in the first chunk
+// computed after the change (what was computed ahead, up to an output latency and the lead, still has the old one: the
+// chunks after it take that many frames more or fewer). Nothing is primed again and nothing waits, however many
+// steps a drag has. Only a jump down (by more than 20 % in one step) has a second voice primed that takes over as after a retry,
+// before the uneven chunks are heard. A pending or cued Complex voice keeps its priming the same way. Every other voice fades out over the
+// declick and starts again at the playhead.
+//
+// ---- Complex at the source's own tempo and pitch (Clip::plain) ---------------------------------------------------------
+// A voice that starts on such a clip reads the file (Voice::plain), as a Warp Off clip does. When an edit or a tempo
+// change makes the clip stretch, the voice runs on at the file's speed until a stretched voice, primed on its schedule,
+// takes over with the 10 ms crossfade of a retry; more steps meanwhile move both. The other way round a tempo change leaves the
+// stretched voice stretching (to the clip's end, a locate or a wrap), and an edit of the pitch hands over to a plain one.
 
 #include <atomic>
 #include <cstdint>
@@ -183,7 +199,13 @@ public:
   // A voice of the previous image still fades: take no newer image yet.
   bool swapping() const noexcept { return prevUsers_.load(std::memory_order_relaxed) != 0; }
   // The image to play from this block on (null: none). `s` = the song sample at frame 0, `playing` the transport.
-  void setImage(const AudioSequenceImage* next, SampleTime s, bool playing) noexcept;
+  // `move`: the tempo map changed with it while playing ("Tempo changes while playing"): the playhead was at song sample
+  // `from` on the old map, the cue position goes to cueTo (INT64_MIN: drop the cue).
+  struct Move {
+    SampleTime from = 0;
+    SampleTime cueTo = INT64_MIN;
+  };
+  void setImage(const AudioSequenceImage* next, SampleTime s, bool playing, const Move* move = nullptr) noexcept;
   const AudioSequenceImage* image() const noexcept { return img_; }
   // The image voices may still read besides image() (deferred mode: from a swap of this block on, until a block start
   // finds no voice of it left).
@@ -199,6 +221,7 @@ public:
   // drops the old cue. Costs one compare once the cue is primed. `streams` (AF.0, a loop's wrap): the streamed clips of
   // the other warps too (a locate's streams are prefetched off the audio thread: SamplePool::prefetch).
   void cue(SampleTime at, uint32_t frames, bool streams = false) noexcept;
+  SampleTime cuePosition() const noexcept { return cueAt_; }  // INT64_MIN: none
   SampleTime cueLead() const noexcept { return lookahead_; }  // how long before a wrap the loop start is cued
   void endBlock() noexcept;
 
@@ -293,6 +316,7 @@ private:
     uint32_t slot = 0;
     State state = State::Pending;
     bool cue = false;                  // T6.5b: a cue voice (cue()), silent until a seek adopts it
+    bool plain = false;                // a Complex clip's voice that reads the file straight (straight, below)
     uint32_t inPos = 0, inLen = 0;     // a start in the middle of the clip: fade in
     uint32_t relPos = 0, relLen = 0;   // releasing: fade out
     float gainFrom = 1.0f;             // a swap that changed the gain: ramp from gainFrom over rampLen
@@ -316,6 +340,13 @@ private:
     int64_t primeBase = 0;
     SampleTime tA = 0;
     dsp::ComplexStream cx;
+    // plain: song sample t reads pos + (t − at)·step (32.32); natural / whole as the clip's (AQ.19), at `at`.
+    struct Straight {
+      SampleTime at = 0;
+      int64_t pos = 0, step = 0, whole = 0;
+      SampleTime since = 0;  // its clip stretches from here on (a tempo change)
+      bool natural = false;
+    } straight;
   };
   // T6.3 Beats: one pass of one slice (audio_sequence.h "Beats"); entryU / exitU: the forward-time unfolded content
   // bounds of the slice in this pass; next INT64_MAX: none before the clip ends; L +inf: to the clip's end.
@@ -336,10 +367,12 @@ private:
   struct Op {
     OpKind kind = OpKind::Begin;
     bool streams = false;       // Cue: AF.0
-    bool a = false, b = false;  // Seek: a cue was set / the seek is to it. Cue: a new position (drop the old cue) / scan
+    // Seek: a cue was set / the seek is to it. Cue: a new position (drop the old cue) / scan. Image: a Move / keep the cue
+    bool a = false, b = false;
     uint32_t frame = 0, len = 0;
     SampleTime s = 0;
     SampleTime cueFrames = 0;  // Cue: song samples cued at this position before this call (M10's stagger)
+    SampleTime from = 0, cueBy = 0;  // Image, a Move: the playhead before; how far the cue position goes
     const AudioSequenceImage* img = nullptr;   // the image from this step on (Image: the new one)
     const AudioSequenceImage* prev = nullptr;  // Image: the one before
   };
@@ -378,6 +411,9 @@ private:
   void link(uint32_t slot, uint32_t idx) noexcept;
   void unlink(uint32_t idx) noexcept;
   void slotSetImage(uint32_t slot, const Op& op) noexcept;
+  void slotMove(uint32_t slot, const Op& op) noexcept;  // an Image step with a Move
+  bool follow(Voice& v, const AudioSequenceImage::Clip* match, const Op& op) noexcept;  // the voice goes on in the new image
+  void adopt(Voice& v, const AudioSequenceImage::Clip& match, const AudioSequenceImage* next) noexcept;
   void slotReleaseAll(uint32_t slot) noexcept;
   void slotSeek(uint32_t slot, const Op& op) noexcept;
   void slotPlay(uint32_t slot, uint32_t frame, SampleTime s0, uint32_t len) noexcept;
@@ -407,6 +443,7 @@ private:
   // T6.3, the time-stretch modes.
   const float* stretchEnvelope(Voice& v, SampleTime s, uint32_t n) noexcept;  // null: flat (the clip gain)
   void renderStretch(Voice& v, uint32_t frame, SampleTime s, uint32_t n) noexcept;
+  void renderPlain(Voice& v, uint32_t frame, SampleTime s, uint32_t n) noexcept;  // Voice::plain
   Reader& passReader(Voice& v, const SlicePass& p, SampleTime s) noexcept;
   void claimSlice(Voice& v, const media::SampleView& view, const SlicePass& current, SampleTime runEnd) noexcept;
   static SlicePass passFromU(const AudioSequenceImage& img, const AudioSequenceImage::Clip& c, double u) noexcept;
@@ -436,7 +473,8 @@ private:
   void complexEnsure(Voice& v, const media::SampleView& view, int64_t keepFrom, int64_t last) noexcept;
   struct ComplexHost;  // the clip as dsp::ComplexStream's host (its law at (t − tA)·r, its source through source())
   dsp::ComplexIn complexIn(Work& w) noexcept { return {{w.stretchIn.data(), w.stretchIn.data() + stretchInCap_}, stretchInCap_}; }
-  void retryStretch(Voice& v, SampleTime s0) noexcept;      // H2: a fallen-back voice claims again
+  bool canStretch(const ClipSample& cs) const noexcept;     // a voice, a stretcher and (streamed) a buffer are free
+  void retryStretch(Voice& v, SampleTime s0) noexcept;      // H2: a fallen-back (or plain) voice claims a stretcher
   bool handOver(Voice& v, const AudioSequenceImage::Clip* match, SampleTime s) noexcept;  // AC.fix: a swapped law
   SampleTime takeoverAt(Voice& v, SampleTime s1) noexcept;  // where its replacement starts (INT64_MAX: not before s1)
   void unlinkTakeover(Voice& v) noexcept;
@@ -445,6 +483,7 @@ private:
 
   ClipPlayerConfig cfg_;
   uint32_t declick_ = 0;
+  uint32_t takeoverFade_ = 0;  // a second voice of the same clip takes over (slotPlay)
   SampleTime lookahead_ = 0;
   const AudioSequenceImage* img_ = nullptr;   // as of the last recorded step
   const AudioSequenceImage* prev_ = nullptr;

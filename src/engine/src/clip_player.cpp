@@ -32,6 +32,9 @@ namespace {
 constexpr int64_t kOne = dsp::kFixedOne;
 constexpr uint32_t kMaxPieces = 128;  // a run: up to maxBlock / kRePitchGrid + 1 cells, plus loop wraps and segment changes
 constexpr uint32_t kNone = 0xFFFFFFFFu;
+constexpr SampleTime kStreamClaim = 4800;  // song samples a stream claimed in the middle of a clip gets before it is read
+constexpr double kTempoJump = 1.2;  // a Move that slows the law down by more: a fresh Complex voice takes over (slotMove)
+constexpr double kTakeoverFade = 0.01;  // seconds: 2 ms at any phase of a tone clicks (−51 dB above 2.5 kHz, 10 ms: −67 dB)
 constexpr int64_t kSlack = 8;  // history frames kept below what the filter needs (rounding of re-anchored rates)
 
 using dsp::floorDiv;
@@ -61,6 +64,15 @@ bool sameSlices(const AudioSequenceImage& ia, const AudioSequenceImage::Clip& a,
   for (size_t i = 0; i < x.size(); ++i)
     if (x[i] != y[i] || fx[i] != fy[i]) return false;
   return true;
+}
+
+// A warped clip whose content lies on the same ticks (its samples may have moved with the tempo) over the same sample.
+bool sameContent(const AudioSequenceImage& ia, const AudioSequenceImage::Clip& a, const AudioSequenceImage& ib,
+                 const AudioSequenceImage::Clip& b) noexcept {  // RT-safe
+  return a.reverse == b.reverse && a.warpKey == b.warpKey && a.sample != AudioSequenceImage::kNoSample &&
+         b.sample != AudioSequenceImage::kNoSample && ia.sample(a.sample).sameAs(ib.sample(b.sample)) && a.start == b.start &&
+         a.length == b.length && a.contentStart == b.contentStart && a.loop.enabled == b.loop.enabled &&
+         a.loop.start == b.loop.start && a.loop.end == b.loop.end && sameSegments(ia, a, ib, b);
 }
 
 // Same source law (a swap keeps the voice): positions equal at s, same step / content mapping, same sample. Complex
@@ -270,6 +282,7 @@ ClipPlayer::ClipPlayer(const ClipPlayerConfig& config) : cfg_(config) {
   cfg_.historyFrames = std::max(cfg_.historyFrames, 4096u);
   if (!(cfg_.sampleRate >= 1000.0)) cfg_.sampleRate = 48000.0;
   declick_ = static_cast<uint32_t>(std::lround(std::max(cfg_.declickSeconds, 0.0) * cfg_.sampleRate));
+  takeoverFade_ = static_cast<uint32_t>(std::lround(kTakeoverFade * cfg_.sampleRate));
   lookahead_ = static_cast<SampleTime>(std::llround(std::max(cfg_.lookaheadSeconds, 0.0) * cfg_.sampleRate));
   voices_.resize(cfg_.maxVoices);
   freeVoices_.reset(cfg_.maxVoices);
@@ -309,7 +322,7 @@ ClipPlayer::StretchDemand ClipPlayer::stretchDemand(const AudioSequenceImage& im
   for (uint32_t slot = 0; slot < img.numSlots(); ++slot) {
     uint32_t stereo = 0, mono = 0;
     for (const AudioSequenceImage::Clip& c : img.clips(slot)) {
-      if (!dsp::warpComplex(c.warp) || c.sample == AudioSequenceImage::kNoSample) continue;
+      if (!dsp::warpComplex(c.warp) || c.plain || c.sample == AudioSequenceImage::kNoSample) continue;
       ++(img.sample(c.sample).view().channels == 1 ? mono : stereo);
     }
     d.stereo += need(stereo);
@@ -584,7 +597,10 @@ int64_t ClipPlayer::framesAhead(uint32_t slot) const noexcept {  // RT-safe
     const media::SampleView& view = v.img->sample(v.clip->sample).view();
     if (!view.streamed()) continue;
     const media::StreamId id = v.reader.cursor.stream();
-    const bool plain = v.clip->warp == dsp::AudioWarp::Off && v.clip->step > 0;
+    // (The law of a straight read: the clip's, or the voice's own.)
+    const SampleTime at0 = v.plain ? v.straight.at : v.clip->bodyStart;
+    const int64_t pos0 = v.plain ? v.straight.pos : v.clip->anchor, step = v.plain ? v.straight.step : v.clip->step;
+    const bool plain = (v.plain || v.clip->warp == dsp::AudioWarp::Off) && step > 0;
     int64_t have = 0;
     if (v.reader.cursor.streaming()) {
       have = cfg_.streams->buffered(id);
@@ -593,10 +609,10 @@ int64_t ClipPlayer::framesAhead(uint32_t slot) const noexcept {  // RT-safe
       continue;
     }
     if (plain) {
-      const int64_t at = lawAt(v.clip->anchor, v.vs - v.clip->bodyStart, v.clip->step) >> 32;
+      const int64_t at = lawAt(pos0, v.vs - at0, step) >> 32;
       if (at >= view.frames) continue;
       have += std::max<int64_t>(0, view.residentFrames - at);
-      have = static_cast<int64_t>(static_cast<double>(have) * 4294967296.0 / static_cast<double>(v.clip->step));
+      have = static_cast<int64_t>(static_cast<double>(have) * 4294967296.0 / static_cast<double>(step));
     }
     if (v.vs + have >= v.clip->playEnd) continue;
     least = std::min(least, have);
@@ -668,7 +684,10 @@ uint32_t ClipPlayer::startVoice(uint32_t slot, const AudioSequenceImage::Clip& c
   v.cx = {};
   v.cue = false;
   v.countsPrev = false;
-  if (dsp::warpComplex(c.warp)) {  // T6.5: a stretcher, or Tones when none is free (T6.5b: a mono one for a mono source)
+  v.plain = c.plain;
+  if (c.plain) {
+    v.straight = {c.bodyStart, c.anchor, c.step, c.whole, 0, c.natural};
+  } else if (dsp::warpComplex(c.warp)) {  // T6.5: a stretcher, or Tones when none is free (T6.5b: a mono one for a mono source)
     if (stretch_ != nullptr) v.stretch = stretch_->claim(c.seed, img->sample(c.sample).view().channels == 1 ? 1u : 2u);
     if (v.stretch != dsp::StretchPool::kNone) {
       ++w.st.stretchClaims;
@@ -697,7 +716,7 @@ uint32_t ClipPlayer::startVoice(uint32_t slot, const AudioSequenceImage::Clip& c
   const ClipSample& cs = img->sample(c.sample);
   if (cs.pooled != nullptr && cfg_.streams != nullptr && cs.view().streamed()) {
     std::optional<StreamStart> st;
-    if (dsp::warpComplex(c.warp)) {  // where this voice reads first: its stretcher's priming, or the Tones fallback's grains
+    if (dsp::warpComplex(c.warp) && !c.plain) {  // where this voice reads first: its stretcher's priming, or the Tones fallback's grains
       bool fwd = true;
       st = StreamStart{stretchStreamFrame(*img, c, v.vs, &fwd, v.stretch != dsp::StretchPool::kNone),
                        fwd ? media::Direction::Forward : media::Direction::Reverse};
@@ -755,19 +774,25 @@ void ClipPlayer::countPrev(Voice& v) noexcept {  // RT-safe
   prevUsers_.fetch_add(1, std::memory_order_relaxed);
 }
 
+bool ClipPlayer::canStretch(const ClipSample& cs) const noexcept {  // RT-safe
+  return stretch_ != nullptr && !freeVoices_.empty() && stretch_->canClaim(cs.view().channels == 1 ? 1u : 2u) &&
+         !(cs.pooled != nullptr && cfg_.streams != nullptr && cs.view().streamed() && freeBuffers_.empty());
+}
+
 // T6.x-fix-warp (H2). A Complex voice playing as Tones (no stretcher was free at its start): when one is free now,
 // a second voice of the clip starts here like a locate's start (pending, primed on its schedule, late, faded in) and
 // takes over (takeoverAt). Streamed samples also need a free history buffer for it.
+// Also a plain voice whose clip stretches after a tempo change: it may not run on at the file's speed, so without a free
+// stretcher the new voice plays as Tones.
 void ClipPlayer::retryStretch(Voice& v, SampleTime s0) noexcept {  // RT-safe
   const AudioSequenceImage* img = slots_[v.slot].img;
-  if (v.img != img || v.clip->sample == AudioSequenceImage::kNoSample || freeVoices_.empty()) return;
-  const ClipSample& cs = img->sample(v.clip->sample);
-  if (!stretch_->canClaim(cs.view().channels == 1 ? 1u : 2u)) return;
-  if (cs.pooled != nullptr && cfg_.streams != nullptr && cs.view().streamed() && freeBuffers_.empty()) return;
+  if (v.img != img || v.clip->sample == AudioSequenceImage::kNoSample || freeVoices_.empty() ||
+      (!v.plain && !canStretch(img->sample(v.clip->sample))))
+    return;
   const auto self = static_cast<uint32_t>(&v - voices_.data());
   const uint32_t r = startVoice(v.slot, *v.clip, s0);
   if (r == kNone) return;
-  if (voices_[r].stretch == dsp::StretchPool::kNone) {  // (another slot took it since canClaim): retry next block
+  if (voices_[r].stretch == dsp::StretchPool::kNone && !v.plain) {  // (another slot took it since canClaim): retry next block
     endVoice(r);
     return;
   }
@@ -777,18 +802,22 @@ void ClipPlayer::retryStretch(Voice& v, SampleTime s0) noexcept {  // RT-safe
 
 // AC.fix: a playing Complex voice whose clip `match` (in the new image) reads another law plays on until a voice of
 // `match` started here (pending, primed on its schedule) sounds, as a fallen-back voice's takeover does. Only with a
-// stretcher free for it, and the clip still under the playhead; false: the caller fades the voice out.
+// stretcher free for it, and the clip still under the playhead; false: the caller fades the voice out. A clip that now
+// plays plainly needs none: its voice starts at once, or, streamed, when the disk thread has had time for its claim.
 bool ClipPlayer::handOver(Voice& v, const AudioSequenceImage::Clip* match, SampleTime s) noexcept {  // RT-safe
-  if (match == nullptr || v.stretch == dsp::StretchPool::kNone || v.takeover != kNone || !dsp::warpComplex(match->warp) ||
+  if (v.takeover != kNone) endVoice(v.takeover);  // (from a tempo change; primed for a law this swap replaced)
+  if (match == nullptr || (v.stretch == dsp::StretchPool::kNone && !v.plain) || !dsp::warpComplex(match->warp) ||
       match->sample == AudioSequenceImage::kNoSample || match->playStart > s || match->playEnd <= s || freeVoices_.empty())
     return false;
   const ClipSample& cs = slots_[v.slot].img->sample(match->sample);
-  if (!stretch_->canClaim(cs.view().channels == 1 ? 1u : 2u)) return false;
-  if (cs.pooled != nullptr && cfg_.streams != nullptr && cs.view().streamed() && freeBuffers_.empty()) return false;
+  const SampleTime at = match->plain && cs.view().streamed() ? s + std::min(lookahead_, kStreamClaim) : s;
+  if (match->plain ? match->playEnd <= at : !canStretch(cs)) return false;
   const auto self = static_cast<uint32_t>(&v - voices_.data());
-  const uint32_t r = startVoice(v.slot, *match, s);
+  const uint32_t r = startVoice(v.slot, *match, at);
   if (r == kNone) return false;
-  if (voices_[r].stretch == dsp::StretchPool::kNone) {  // (another slot took it since canClaim)
+  if (match->plain) {
+    voices_[r].state = State::Pending;
+  } else if (voices_[r].stretch == dsp::StretchPool::kNone) {  // (another slot took it since canClaim)
     endVoice(r);
     return false;
   }
@@ -803,7 +832,7 @@ SampleTime ClipPlayer::takeoverAt(Voice& v, SampleTime s1) noexcept {  // RT-saf
   Voice& r = voices_[v.takeover];
   if (r.state == State::Playing) return r.soundFrom;
   if (r.state != State::Pending) return INT64_MAX;
-  if (r.vs < s1) gateComplex(r, r.img->sample(r.clip->sample).view());
+  if (r.vs < s1 && r.stretch != dsp::StretchPool::kNone) gateComplex(r, r.img->sample(r.clip->sample).view());
   return r.vs < s1 ? r.vs : INT64_MAX;
 }
 
@@ -945,7 +974,7 @@ void ClipPlayer::slotCue(uint32_t slot, const Op& op) noexcept {  // RT-safe
     for (; i < cl.size() && cl[i].playStart < at + lookahead_; ++i) {
       const AudioSequenceImage::Clip& c = cl[i];
       if (c.sample == AudioSequenceImage::kNoSample || c.playEnd <= at) continue;
-      const bool complex = dsp::warpComplex(c.warp) && stretch_ != nullptr;
+      const bool complex = dsp::warpComplex(c.warp) && !c.plain && stretch_ != nullptr;
       const ClipSample& cs = ss.img->sample(c.sample);
       if (!complex && !(op.streams && cs.pooled != nullptr && cs.view().streamed() && !freeBuffers_.empty())) continue;
       bool cued = false;
@@ -962,13 +991,20 @@ void ClipPlayer::slotCue(uint32_t slot, const Op& op) noexcept {  // RT-safe
   ss.cueFrames = op.cueFrames;
   for (uint32_t i = ss.head; i != kNone; i = voices_[i].nextLive) {
     Voice& v = voices_[i];
-    if (v.cue && dsp::warpComplex(v.clip->warp) && stretch_ != nullptr) advanceComplex(v, v.img->sample(v.clip->sample).view(), at, op.len);
+    if (v.cue && v.stretch != dsp::StretchPool::kNone) advanceComplex(v, v.img->sample(v.clip->sample).view(), at, op.len);
   }
 }
 
-void ClipPlayer::setImage(const AudioSequenceImage* next, SampleTime s, bool /*playing*/) noexcept {  // RT-safe
+void ClipPlayer::setImage(const AudioSequenceImage* next, SampleTime s, bool /*playing*/, const Move* move) noexcept {  // RT-safe
   Op op;
   op.kind = OpKind::Image;
+  if (move != nullptr) {
+    op.a = true;
+    op.from = move->from;
+    op.b = cueAt_ != INT64_MIN && move->cueTo != INT64_MIN;
+    if (op.b) op.cueBy = move->cueTo - cueAt_;
+    cueAt_ = op.b ? move->cueTo : INT64_MIN;
+  }
   op.s = s;
   op.img = next;
   op.prev = img_;
@@ -980,7 +1016,108 @@ void ClipPlayer::setImage(const AudioSequenceImage* next, SampleTime s, bool /*p
   record(op);
 }
 
+namespace {
+const AudioSequenceImage::Clip* clipOf(const AudioSequenceImage* img, uint32_t slot, uint32_t id) noexcept {  // RT-safe
+  if (img != nullptr && slot < img->numSlots())
+    for (const AudioSequenceImage::Clip& c : img->clips(slot))
+      if (c.id == id) return &c;
+  return nullptr;
+}
+}  // namespace
+
+// The voice goes on as a voice of `match` (in the new image): the gain ramps, the stretcher takes the formants.
+void ClipPlayer::adopt(Voice& v, const AudioSequenceImage::Clip& match, const AudioSequenceImage* next) noexcept {  // RT-safe
+  if (match.gain != v.clip->gain) {
+    v.gainFrom = v.rampLen != 0 ? v.gainFrom + (v.clip->gain - v.gainFrom) *
+                                                   std::min(1.0f, static_cast<float>(v.rampPos) / static_cast<float>(v.rampLen))
+                                : v.clip->gain;
+    v.rampPos = 0;
+    v.rampLen = std::max(declick_, 1u);
+  }
+  if (v.stretch != dsp::StretchPool::kNone &&
+      (match.formantFactor != v.clip->formantFactor || match.formantBase != v.clip->formantBase))
+    stretch_->setParams(v.stretch, dsp::StretchParams{1.0, match.formantFactor, false, match.formantBase});
+  v.clip = &match;
+  v.img = next;
+}
+
+// A Move (op.from: the playhead before): a Complex voice whose clip has the same content on the new map goes on where it
+// is, clock and all. False: it cannot (the caller ends or fades it).
+bool ClipPlayer::follow(Voice& v, const AudioSequenceImage::Clip* match, const Op& op) noexcept {  // RT-safe
+  const bool stretched = v.stretch != dsp::StretchPool::kNone;
+  if (match == nullptr || !(stretched || v.plain) || !dsp::warpComplex(match->warp) || !sameContent(*v.img, *v.clip, *op.img, *match))
+    return false;
+  if (v.state == State::Playing && (match->playStart > op.s || match->playEnd <= op.s)) return false;
+  if (v.plain) {
+    // It runs on at the file's speed; a clip that stretches now gets a stretched voice soon (slotPlay).
+    if (v.state != State::Playing) return false;
+    v.straight.at += op.s - op.from;
+    v.straight.since = v.clip->plain ? op.s : v.straight.since + (op.s - op.from);
+  } else {
+    if (match->pitchStep != v.clip->pitchStep || match->seed != v.clip->seed || (v.cue && !op.b)) return false;
+    // How far its first or next output sample goes: with the clip's start, the cue position or the playhead.
+    const bool atStart = v.state == State::Pending && v.vs == v.clip->playStart;
+    const SampleTime by = atStart ? match->playStart - v.vs : v.cue ? op.cueBy : op.s - op.from;
+    v.vs += by;
+    v.tA += by;
+    v.soundFrom += by;
+    if (!atStart) {
+      v.primeFrom += by;
+    } else if (v.cx.primed()) {  // the time left has changed: its schedule goes on from here
+      v.primeFrom = op.s;
+      v.primeBase = v.cx.vHi;
+    } else {
+      v.primeFrom = std::max(op.s, match->playStart - lookahead_);
+    }
+  }
+  adopt(v, *match, op.img);
+  return true;
+}
+
+// The new image came with a new tempo map: the Complex voices follow, the others end as for a locate. After a jump (one
+// step that slows down by more than kTempoJump) no input is due until the song has caught up with what was computed
+// ahead: the vocoder would hold still, up to 20 dB quieter for ≈ 60 ms, an output latency later. A second voice of the
+// clip primes meanwhile and takes over before that is heard. (A jump upwards skips input: its level holds.)
+void ClipPlayer::slotMove(uint32_t slot, const Op& op) noexcept {  // RT-safe
+  const auto speed = [](const Voice& v, SampleTime s) noexcept {
+    return std::abs(v.clip->law.unfoldedFrameAt(v.img->contentAt(*v.clip, s + dsp::kComplexChunk)) -
+                    v.clip->law.unfoldedFrameAt(v.img->contentAt(*v.clip, s)));
+  };
+  for (uint32_t i = slots_[slot].head; i != kNone;) {
+    Voice& v = voices_[i];
+    if (v.img == op.img) {  // a voice this step started
+      i = v.nextLive;
+      continue;
+    }
+    const bool sounds = v.state == State::Playing && v.stretch != dsp::StretchPool::kNone && v.takeover == kNone;
+    const double was = sounds ? speed(v, op.from) : 0.0;
+    if (v.state == State::Releasing) {
+      if (v.img == op.prev) countPrev(v);
+    } else if (follow(v, clipOf(op.img, slot, v.clip->id), op)) {
+      ++slots_[slot].work->st.kept;
+      if (sounds && speed(v, op.s) * kTempoJump < was)
+        (void)handOver(v, v.clip, op.s);
+    } else {
+      if (v.takeover != kNone) endVoice(v.takeover);
+      if (v.state == State::Pending || declick_ == 0) {
+        const uint32_t nx = v.nextLive;
+        endVoice(i);
+        i = nx;
+        continue;
+      }
+      releaseVoice(v);
+      countPrev(v);
+    }
+    i = v.nextLive;
+  }
+  seekCursors(slot, op.s);
+}
+
 void ClipPlayer::slotSetImage(uint32_t slot, const Op& op) noexcept {  // RT-safe
+  if (op.a) {
+    slotMove(slot, op);
+    return;
+  }
   const AudioSequenceImage* prev = op.prev;
   const AudioSequenceImage* next = op.img;
   const SampleTime s = op.s;
@@ -996,30 +1133,12 @@ void ClipPlayer::slotSetImage(uint32_t slot, const Op& op) noexcept {  // RT-saf
       i = v.nextLive;
       continue;
     }
-    const AudioSequenceImage::Clip* match = nullptr;
-    if (next != nullptr && v.slot < next->numSlots())
-      for (const AudioSequenceImage::Clip& c : next->clips(v.slot))
-        if (c.id == v.clip->id) {
-          match = &c;
-          break;
-        }
+    const AudioSequenceImage::Clip* match = clipOf(next, slot, v.clip->id);
     const SampleTime at = v.state == State::Pending ? v.vs : s;
     if (match != nullptr && v.img != nullptr && sameLaw(*v.img, *v.clip, *next, *match, at)) {
-      if (match->gain != v.clip->gain) {
-        const float now = v.rampLen != 0 ? v.gainFrom + (v.clip->gain - v.gainFrom) *
-                                                            std::min(1.0f, static_cast<float>(v.rampPos) / static_cast<float>(v.rampLen))
-                                         : v.clip->gain;
-        v.gainFrom = now;
-        v.rampPos = 0;
-        v.rampLen = std::max(declick_, 1u);
-      }
       // The start may have moved with the law (a trim); a start inside the clip (T6.5b) stays.
       if (v.state == State::Pending) v.vs = v.vs == v.clip->playStart ? match->playStart : std::max(v.vs, match->playStart);
-      if (v.stretch != dsp::StretchPool::kNone &&
-          (match->formantFactor != v.clip->formantFactor || match->formantBase != v.clip->formantBase))
-        stretch_->setParams(v.stretch, dsp::StretchParams{1.0, match->formantFactor, false, match->formantBase});
-      v.clip = match;
-      v.img = next;
+      adopt(v, *match, next);
       ++w.st.kept;
       i = v.nextLive;
       continue;
@@ -1102,19 +1221,23 @@ void ClipPlayer::slotPlay(uint32_t slot, uint32_t frame, SampleTime s0, uint32_t
         if (v.state == State::Pending) v.soundFrom = v.vs;
         v.state = State::Playing;
         // T6.x-fix-warp (H2): a Complex voice playing as Tones claims again; once its replacement sounds, it fades out
-        // there (the replacement fades in: a 2 ms crossfade).
+        // there (the replacement fades in: a crossfade of kTakeoverFade, both play the same clip, at any phase).
         // AC.fix: a handed-over voice (a swap changed its law) does the same with the voice of its new clip.
         SampleTime h = INT64_MAX;
-        if (v.stretch == dsp::StretchPool::kNone && v.takeover == kNone && stretch_ != nullptr && dsp::warpComplex(v.clip->warp))
+        // A plain voice's replacement waits its clip's lead first, so that the seeks of many (≈ 0.4 ms each) spread.
+        if (v.stretch == dsp::StretchPool::kNone && v.takeover == kNone && stretch_ != nullptr && dsp::warpComplex(v.clip->warp) && !v.clip->plain &&
+            (!v.plain || s0 - v.straight.since >= dsp::complexLead(v.clip->seed, stretch_->latency())))
           retryStretch(v, s0);
         if (v.takeover != kNone) h = takeoverAt(v, s1);
         if (h < s1) {
           const auto cut = static_cast<uint32_t>(std::clamp<SampleTime>(h - v.vs, 0, len - off));
+          const uint32_t by = v.takeover;
           alive = cut == 0 || renderVoice(v, frame + off, cut);
           unlinkTakeover(v);
-          if (v.stretch == dsp::StretchPool::kNone) ++ss.work->st.stretchRetries;
+          if (v.stretch == dsp::StretchPool::kNone && !v.plain) ++ss.work->st.stretchRetries;
           if (alive && declick_ != 0) {
             releaseVoice(v);
+            if (voices_[by].clip == v.clip && voices_[by].inPos == 0) voices_[by].inLen = v.relLen = std::max(declick_, takeoverFade_);
             alive = renderVoice(v, frame + off + cut, len - off - cut);
           } else {
             alive = false;
@@ -1186,7 +1309,8 @@ uint32_t ClipPlayer::pieces(Voice& v, SampleTime s, uint32_t n, Piece* out, Samp
 void ClipPlayer::renderRun(Voice& v, uint32_t frame, SampleTime s, uint32_t n) noexcept {  // RT-safe
   const AudioSequenceImage::Clip& c = *v.clip;
   if (dsp::warpStretches(c.warp)) {
-    renderStretch(v, frame, s, n);
+    if (v.plain) renderPlain(v, frame, s, n);
+    else renderStretch(v, frame, s, n);
     return;
   }
   const media::SampleView& view = v.img->sample(c.sample).view();
@@ -1525,7 +1649,7 @@ std::optional<ClipPlayer::StreamStart> ClipPlayer::streamStart(const AudioSequen
                                                               uint32_t blockFrames) noexcept {  // RT-safe
   if (c.sample == AudioSequenceImage::kNoSample || s >= c.playEnd) return std::nullopt;
   const SampleTime vs = std::max(s, c.playStart);
-  if (dsp::warpStretches(c.warp)) {
+  if (dsp::warpStretches(c.warp) && !c.plain) {
     bool fwd = true;
     StreamStart out;
     out.frame = stretchStreamFrame(img, c, vs, &fwd, dsp::warpComplex(c.warp));
@@ -1533,7 +1657,7 @@ std::optional<ClipPlayer::StreamStart> ClipPlayer::streamStart(const AudioSequen
     return out;
   }
   int64_t pos = 0, step = 0;
-  if (c.warp == dsp::AudioWarp::Off) {
+  if (c.warp == dsp::AudioWarp::Off || c.plain) {
     pos = lawAt(c.anchor, vs - c.bodyStart, c.step);
     step = c.step;
   } else {
@@ -1676,6 +1800,26 @@ void ClipPlayer::renderStretch(Voice& v, uint32_t frame, SampleTime s, uint32_t 
     P.channels = view.channels;
     dsp::warpRenderGrains(h, v.grains, P, s, n, out, env, sc);
   }
+}
+
+// A Complex clip at the source's own tempo and pitch (or one that was, until its stretched voice sounds): the read of a
+// Warp Off clip on the voice's own law.
+void ClipPlayer::renderPlain(Voice& v, uint32_t frame, SampleTime s, uint32_t n) noexcept {  // RT-safe
+  const AudioSequenceImage::Clip& c = *v.clip;
+  const media::SampleView& view = v.img->sample(c.sample).view();
+  const float* env = stretchEnvelope(v, s, n);
+  if (view.channels == 0 || view.frames <= 0) return;
+  float* ch0 = touch(v.slot);
+  float* out[2] = {ch0 + frame, ch0 + cfg_.maxBlockFrames + frame};
+  const Voice::Straight& p = v.straight;
+  if (p.natural && p.step != kOne && p.step != -kOne && !view.streamed()) {
+    if (const media::SampleView* at = v.img->sample(c.sample).atRate(cfg_.sampleRate); at != nullptr) {  // AQ.19
+      const int32_t dir = p.step < 0 ? -1 : 1;
+      copyFrames(v, *at, p.whole + dir * (s - p.at), dir, n, out, env, c.gain);
+      return;
+    }
+  }
+  read(v, v.reader, view, Piece{0, n, lawAt(p.pos, s - p.at, p.step), p.step, false}, out, env, c.gain, kSlack);
 }
 
 // ---- Beats (the pass enumeration; rendering: dsp::warpRenderSlices) -----------------------------------------------

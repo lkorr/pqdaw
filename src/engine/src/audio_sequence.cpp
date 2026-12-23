@@ -72,6 +72,31 @@ void insertRateRange(std::set<uint32_t>& qs, double lo, double hi) {
 
 }  // namespace
 
+// Whether Complex clip c, heard over the song ticks [from, to), plays its source straight through: its law stays within
+// half a frame of a read at k frames per sample from its start. The law is linear between its markers and, at a
+// constant tempo, in between: the ends and the markers decide; with tempo changes in the song every beat is looked at.
+bool AudioSequenceImage::playsPlain(const Clip& c, const TempoMap& tempo, double sr, Ticks from, Ticks to, double k) {
+  if (c.warped || c.formantFactor != 1.0) return false;
+  if (c.looped && (c.reverse ? c.contentStart + c.length + (c.start - from) >= c.loop.end : c.contentStart + (to - c.start) > c.loop.end))
+    return false;  // it wraps
+  const auto content = [&](Ticks t) { return static_cast<double>(c.contentStart + (c.reverse ? c.length - (t - c.start) : t - c.start)); };
+  const double s0 = tempo.ticksToSamplesF(c.start, sr), f0 = c.law.frameAt(content(c.start));
+  const double step = c.reverse ? -k : k;
+  const auto straight = [&](Ticks t) {
+    return std::abs(c.law.frameAt(content(t)) - f0 - (tempo.ticksToSamplesF(t, sr) - s0) * step) <= 0.5;
+  };
+  if (!straight(from) || !straight(to)) return false;
+  if (tempo.segmentCount() > 1)
+    for (Ticks t = from; t < to; t += kPpq)
+      if (!straight(t)) return false;
+  for (uint32_t i = 1; i < c.law.count; ++i) {
+    const auto x = static_cast<Ticks>(std::llround(c.law.segs()[i].x0)) - c.contentStart;
+    const Ticks t = c.start + (c.reverse ? c.length - x : x);
+    if (t > from && t < to && !straight(t)) return false;
+  }
+  return true;
+}
+
 // T6.3: a time-stretch clip's read rate, grains / slices (audio_sequence.h "Beats, Tones, Texture").
 void AudioSequenceImage::stretchClip(AudioSequenceImage& img, Clip& c, const AudioClipDesc& d, double sr,
                                      std::set<uint32_t>& qs) {
@@ -314,20 +339,21 @@ Result<std::unique_ptr<AudioSequenceImage>> AudioSequenceImage::build(std::span<
         }
         c.outStart = c.bodyEnd - std::clamp<SampleTime>(f, 0, body);  // a later crossfade out resets it
       }
-      if (d.warp == dsp::AudioWarp::Off) {
-        const double k = d.speed / sr;
+      // The straight read ("Off" in the header) from source frame `startFrame` at the clip's start, `speed` frames per second.
+      const auto readStraight = [&](double startFrame, double speed) {
+        const double k = speed / sr;
         c.step = toFixed(k);
-        int64_t a = toFixed(d.contentStartFrame);
+        int64_t a = toFixed(startFrame);
         if (c.sample != kNoSample) {
           const ClipSample& cs = img->samples_[c.sample];
-          c.natural = static_cast<double>(cs.pooled ? cs.pooled->info().sampleRate : cs.fixed.sampleRate) == d.speed;
+          c.natural = static_cast<double>(cs.pooled ? cs.pooled->info().sampleRate : cs.fixed.sampleRate) == speed;
         }
         if (c.natural) {
           // AQ.19: the instant (unwarped, in samples) the file's first frame plays at, going on from the clip's start (its
           // end when reversed), and the sample it rounds to: by its tick where it has one (a clip's start mostly, also
           // the start its left part had before a cut), so that every part of a clip finds the same one at a tie too.
           const Ticks edge = d.reverse ? d.start + d.length : d.start;
-          const double zero = tempo.ticksToSamplesF(edge, sr) + (d.reverse ? 1.0 : -1.0) * (d.contentStartFrame / k);
+          const double zero = tempo.ticksToSamplesF(edge, sr) + (d.reverse ? 1.0 : -1.0) * (startFrame / k);
           const auto t = static_cast<Ticks>(std::llround(tempo.secondsToTicks(zero / sr)));
           const SampleTime at = std::abs(tempo.ticksToSamplesF(t, sr) - zero) < 1e-4 ? tempo.ticksToSamples(t, sr)
                                                                                     : static_cast<SampleTime>(std::floor(zero + 0.5));
@@ -337,7 +363,7 @@ Result<std::unique_ptr<AudioSequenceImage>> AudioSequenceImage::build(std::span<
           c.whole = d.reverse ? w + (fullEnd - c.bodyStart - 1) : w;
         }
         if (d.reverse) {
-          c.anchor = a + (fullEnd - c.bodyStart - 1) * c.step;  // f(S1 − 1) = contentStartFrame exactly (S1: whole clip)
+          c.anchor = a + (fullEnd - c.bodyStart - 1) * c.step;  // f(S1 − 1) = startFrame exactly (S1: whole clip)
           c.step = -c.step;
         } else {
           c.anchor = a;
@@ -345,6 +371,9 @@ Result<std::unique_ptr<AudioSequenceImage>> AudioSequenceImage::build(std::span<
         c.maxRate = c.peakRate = k;
         qs.insert(dsp::sincStretchQ(k));
         for (uint32_t L = 1; L <= dsp::mipLevelFor(k, dsp::kMaxMipLevels); ++L) qs.insert(dsp::sincStretchQ(std::ldexp(k, -static_cast<int>(L))));
+      };
+      if (d.warp == dsp::AudioWarp::Off) {
+        readStraight(d.contentStartFrame, d.speed);
       } else {
         c.start = d.start;
         c.length = d.length;
@@ -382,6 +411,11 @@ Result<std::unique_ptr<AudioSequenceImage>> AudioSequenceImage::build(std::span<
           insertRateRange(qs, lo, hi);
         } else {
           stretchClip(*img, c, d, sr, qs);
+          if (dsp::warpComplex(d.warp) && c.sample != kNoSample) {
+            const double speed = d.stretch.pitchRatio * static_cast<double>(img->samples_[c.sample].view().sampleRate);
+            c.plain = speed > 0.0 && playsPlain(c, tempo, sr, d.start - (xin ? d.crossfadeIn / 2 : 0), soundEnd + xNext - xNext / 2, speed / sr);
+            if (c.plain) readStraight(c.law.frameAt(static_cast<double>(d.contentStart)), speed);
+          }
         }
       }
       img->clips_.push_back(c);
