@@ -38,57 +38,24 @@
 #include "pq/ui/renderer.h"
 #include "pq/ui/texture_pool.h"
 #include "pq/ui/theme.h"
+#include "stereo_ribbon.h"
 
 namespace pq::views {
 
 namespace {
 
 using namespace analyser;
+using namespace stereo;
 using sheet::kOnOff;
 
-Rgba rgbF(float r, float g, float b, float a = 1.0f) noexcept {
-  auto c = [](float v) { return static_cast<uint8_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
-  return ui::rgba(c(r), c(g), c(b), c(a));
-}
-struct Col {
-  float r = 1, g = 1, b = 1;
-};
-Col mixC(Col a, Col b, float u) noexcept { return {a.r + (b.r - a.r) * u, a.g + (b.g - a.g) * u, a.b + (b.b - a.b) * u}; }
-Col ofRgba(Rgba c) noexcept { return {ui::redOf(c) / 255.0f, ui::greenOf(c) / 255.0f, ui::blueOf(c) / 255.0f}; }
-// Width → brightness (PQ widthGlow): mono content sits at `floor` of its hue, fully wide burns floor + amount, past 1
-// toward white (the hue kept).
-Col widthGlow(Col c, float width, float floor, float amount) noexcept {
-  const float gain = floor + std::clamp(width, 0.0f, 1.0f) * amount;
-  if (gain <= 1.0f) return {c.r * gain, c.g * gain, c.b * gain};
-  const float over = std::clamp(gain - 1.0f, 0.0f, 1.0f);
-  return {c.r + (1.0f - c.r) * over, c.g + (1.0f - c.g) * over, c.b + (1.0f - c.b) * over};
-}
 // VZ.10: colour option o, `def` (exact) while it is the face's own.
 Col colOpt(const sheet::Values& v, uint32_t o, Col def) noexcept {
   const Rgba c = v.colour(o, rgbF(def.r, def.g, def.b));
   return v[o] < 0.0 ? def : ofRgba(c);
 }
-Col lineTint(Col c) noexcept { return {c.r + (1.0f - c.r) * 0.45f, c.g + (1.0f - c.g) * 0.45f, c.b + (1.0f - c.b) * 0.45f}; }
 
 // PQ's band colours (Theme bandLow / bandMid / bandHigh).
 constexpr Col kBandLow{0.95f, 0.36f, 0.25f}, kBandMid{1.00f, 0.79f, 0.24f}, kBandHigh{0.43f, 0.85f, 1.00f};
-
-void hzText(float f, char* buf, size_t n) {
-  if (f >= 1000.0f) std::snprintf(buf, n, "%.2f kHz", f / 1000.0f);
-  else std::snprintf(buf, n, "%.0f Hz", f);
-}
-// The nearest 12-EDO note and its cents (PQ dsp/note_name.h: A4 = 440).
-void noteText(float hz, char* out, size_t n) {
-  if (hz <= 0.0f) {
-    std::snprintf(out, n, "-");
-    return;
-  }
-  static const char* const kNames[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
-  const double semis = 12.0 * std::log2(hz / 440.0);
-  const int r = static_cast<int>(std::lround(semis));
-  const int midi = r + 69;
-  std::snprintf(out, n, "%s%d %+.0f c", kNames[((midi % 12) + 12) % 12], midi / 12 - 1, (semis - r) * 100.0);
-}
 
 // ---- the Stereo Field (PQ stereo_field) ------------------------------------------------------------------------------
 
@@ -622,7 +589,8 @@ protected:
       return pal.stop[2];
     };
     auto byLevel = [&](float db) { return ofRgba(ui::lutAt(*lut, lax.posOf(db))); };
-    auto levelA = [&](float db) { return std::clamp((db - floorDb) / span, 0.0f, 1.0f); };
+    const RibbonLook look{floorDb, ceilDb, static_cast<float>(opts_[iWidth])};
+    auto levelA = [&](float db) { return look.levelOf(db); };
     const bool wglow = opts_.on(iWGlow) && colMode != 2;
     const float wFloor = static_cast<float>(opts_[iWFloor]), wAmt = static_cast<float>(opts_[iWAmount]);
     const int mode = opts_.choice(iMode);
@@ -742,13 +710,12 @@ protected:
       grid(1.0f);
     } else if (n > 1) {
       const float minW = 0.4f / halfW;
-      const float ws = static_cast<float>(opts_[iWidth]);
       if (cc.parts & dsp::kStereoAfterglow) {  // afterglow under the live ribbon
         for (size_t i = 0; i + 1 < n; ++i) {
           const auto& a = pts[i];
           const auto& b = pts[i + 1];
           if (a.glowLevel < 0.004f && b.glowLevel < 0.004f) continue;
-          const float aw = std::max(minW, std::clamp(a.glowWidth * ws, 0.0f, 1.0f)), bw = std::max(minW, std::clamp(b.glowWidth * ws, 0.0f, 1.0f));
+          const float aw = look.halfOf(a.glowWidth, minW), bw = look.halfOf(b.glowWidth, minW);
           const Vec2 q[4] = {{xOf(a.glowPos - aw), yOfT(tOf(i))}, {xOf(a.glowPos + aw), yOfT(tOf(i))}, {xOf(b.glowPos + bw), yOfT(tOf(i + 1))},
                              {xOf(b.glowPos - bw), yOfT(tOf(i + 1))}};
           const float avg = 0.5f * (a.glowLevel + b.glowLevel);
@@ -762,7 +729,7 @@ protected:
         const auto& b = shown_[i + 1];
         const float aA = levelA(a.db), bA = levelA(b.db);
         if (aA < 0.004f && bA < 0.004f) continue;
-        const float aw = std::max(minW, std::clamp(a.width * ws, 0.0f, 1.0f)), bw = std::max(minW, std::clamp(b.width * ws, 0.0f, 1.0f));
+        const float aw = look.halfOf(a.width, minW), bw = look.halfOf(b.width, minW);
         const float ay = yOfT(tOf(i)), by = yOfT(tOf(i + 1));
         const Vec2 q[4] = {{xOf(a.pos - aw), ay}, {xOf(a.pos + aw), ay}, {xOf(b.pos + bw), by}, {xOf(b.pos - bw), by}};
         Col c = colMode == 2 ? byLevel(0.5f * (a.db + b.db)) : fillAt((static_cast<float>(i) + 0.5f) / static_cast<float>(n - 1));
@@ -800,9 +767,7 @@ protected:
     }
     p.drawList().popClip();
     if (!showLabels) return;
-    p.textAligned({plotL + 2.0f, kH - 11.0f}, "LEFT", 5.5f, kGridLabel, 0.0f);
-    p.textAligned({cx, kH - 11.0f}, "0", 5.5f, kGridLabel, 0.5f);
-    p.textAligned({plotR - 2.0f, kH - 11.0f}, "RIGHT", 5.5f, kGridLabel, 1.0f);
+    sideLabels(p, pm, kH - 11.0f);
     if (hover_.x >= plotL && hover_.x <= plotR && hover_.y >= plotT && hover_.y <= plotB) {
       const float f = axis.hz((plotB - hover_.y) / plotH);
       p.line({plotL, hover_.y}, {plotR, hover_.y}, 0.5f, ui::rgba(255, 255, 255, 40));

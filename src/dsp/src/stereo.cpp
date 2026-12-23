@@ -182,9 +182,8 @@ void CrossSpectrum::frame() noexcept {
   ++frames_;
   const float norm = 2.0f / winSum_;
   const float hopSec = static_cast<float>(cfg_.hop / cfg_.sampleRate);
-  auto coef = [&](float ms) { return 1.0f - std::exp(-hopSec / std::max(1e-4f, ms * 0.001f)); };
-  const float aAtk = coef(cfg_.attackMs), aRel = coef(cfg_.releaseMs), aCoh = coef(cfg_.coherenceMs);
-  const float moving = 0.32f / hopSec;  // (60 at 256 samples of 48 kHz: the same speed damps alike at any hop)
+  const StereoEase ease(cfg_, hopSec);
+  const float aCoh = ease.coherence;
   const bool glow = (cfg_.parts & kStereoGlow) != 0, after = (cfg_.parts & kStereoAfterglow) != 0;
   const bool mono = (cfg_.parts & kStereoMono) != 0;
   const float dbSpan = std::max(1.0f, cfg_.ceilDb - cfg_.floorDb);
@@ -219,13 +218,7 @@ void CrossSpectrum::frame() noexcept {
       const double at = a.sL + a.sR;
       s.monoDb = at > 1e-24 ? static_cast<float>(10.0 * std::log10(std::max(at + 2.0 * a.xRe, 1e-12 * at) / at)) : 0.0f;
     }
-    s.db += (db - s.db) * (db > s.db ? aAtk : aRel);
-    if (!cfg_.holdPos || db > cfg_.floorDb) {
-      const float prev = s.pos;
-      s.pos += (pos - s.pos) * aRel;
-      const float damp = 1.0f / (1.0f + std::fabs(s.pos - prev) * moving);  // moving content keeps its shape
-      s.width += (widthNow - s.width) * aCoh * damp;
-    }
+    ease.step(s.db, s.pos, s.width, db, pos, widthNow);
     if (after) {
       const float intensity = std::clamp((db - cfg_.afterglowDb) / std::max(1.0f, cfg_.ceilDb - cfg_.afterglowDb), 0.0f, 1.0f);
       if (intensity > s.glowLevel) {

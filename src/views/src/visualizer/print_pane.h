@@ -23,6 +23,7 @@
 #include "pq/ui/controls.h"
 #include "pq/views/view_context.h"
 #include "pq/views/visualizer_port.h"
+#include "freq_axis.h"
 #include "on_screen.h"
 #include "print_picture.h"
 
@@ -30,7 +31,7 @@ namespace pq::views::visualizer {
 
 class PrintPane final : public ui::Widget {
 public:
-  static constexpr float kAxisW = 40.0f, kMinH = 120.0f;  // logical px
+  static constexpr float kAxisW = kFreqAxisW, kMinH = 120.0f;  // logical px
   static constexpr double kMinRows = 24.0;                // the least of the frequency axis in view: 0.6 octaves
   static constexpr double kFullLook = 0.25;               // seconds between looks at everything in view while playing
   static constexpr double kAway = 0.25;                   // seconds between asking whether it is on the screen again

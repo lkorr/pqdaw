@@ -4,9 +4,9 @@
 //
 //   ┌ Visualizer ───────────────────────────────────────── × ┐
 //   │ ◂ Drums   ■ Kick  ■ Snare  ■ Hats ▸  …                 │   Legend: every shown source by name and colour
-//   │ ┌ stereo image (setStereoPane; none yet) ─────────────┐ │
+//   │ ┌ StereoPane: every source between left and right ────┐ │
 //   │ ├ splitter ───────────────────────────────────────────┤ │
-//   │ │ PrintPane: the spectrogram on the song's time        │ │   either view can be hidden, not both
+//   │ │ PrintPane: the spectrogram on the song's time       │ │   either view can be hidden, not both
 //   └─────────────────────────────────────────────────────────┘
 // Which sources: source_set.h; their colours: source_colours.h. It looks at the sources (VisualizerPort::look) while one
 // of its views is on the screen (on_screen.h).
@@ -24,6 +24,7 @@
 #include "print_pane.h"
 #include "source_colours.h"
 #include "source_set.h"
+#include "stereo_pane.h"
 
 namespace pq::views::visualizer {
 
@@ -79,13 +80,12 @@ public:
 
   VisualizerWindow(ViewContext& ctx, VisualizerPort& port);
   ~VisualizerWindow() override;
-  // The upper view (the stereo image). Until there is one the window is the spectrogram alone, without switches.
-  void setStereoPane(std::unique_ptr<ui::Widget> pane);
   void setShown(View v, bool on);
   bool shown(View v) const noexcept;
   void closed();  // (the layer destroys it a frame later)
 
   Legend& legend() const noexcept { return *legend_; }
+  StereoPane& stereo() const noexcept { return *stereo_; }
   PrintPane& print() const noexcept { return *print_; }
   ui::Splitter& splitter() const noexcept { return *split_; }
   // What is drawn, as indices into VisualizerPort::sources(), and the colours in that order.
@@ -110,9 +110,9 @@ private:
   ui::Toggle* stereoToggle_ = nullptr;
   ui::Toggle* printToggle_ = nullptr;
   ui::Splitter* split_ = nullptr;
-  ui::Widget* stereo_ = nullptr;
+  StereoPane* stereo_ = nullptr;
   PrintPane* print_ = nullptr;
-  bool hasStereo_ = false, open_ = true, looking_ = false;
+  bool open_ = true, looking_ = false;
   SourcePick pick_;
   SourceColours colours_;
   doc::TrackId hovered_;

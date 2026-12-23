@@ -34,7 +34,13 @@ public:
   void look(bool on) override { looking = on, ++looks; }
   std::span<const VisualizerSource> sources() override { return list; }
   dsp::PrintStore& prints() override { return store; }
-  const dsp::SourceColumn* newest(uint32_t) override { return nullptr; }
+  std::map<uint32_t, dsp::SourceColumn> live;  // newest(): what each source sounds like now (none: silent)
+  int asked = 0;  // newest() calls
+  const dsp::SourceColumn* newest(uint32_t source) override {
+    ++asked;
+    const auto it = live.find(source);
+    return it != live.end() && !it->second.silent ? &it->second : nullptr;
+  }
   VisualizerSource* byName(std::string_view n) {
     for (VisualizerSource& s : list)
       if (s.name == n) return &s;

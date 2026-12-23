@@ -5,11 +5,14 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -51,6 +54,8 @@ struct Rig {
   int64_t time = 0;
   std::function<double(uint32_t, int64_t)> level = [](uint32_t, int64_t) { return 1.0; };  // per channel, engine frame
   uint64_t changes = 0;
+  std::function<void(LinkConfig&)> config;  // what a case wants otherwise (before start)
+  std::function<void(VisualizerService::Options&)> options;
   std::vector<float> l = std::vector<float>(kBlock), r = std::vector<float>(kBlock);
 
   Rig() { store.setDeviceLibrary(&playback_fixture::unitsLibrary()); }
@@ -103,11 +108,13 @@ struct Rig {
     c.compileThread = false;
     c.jit = false;
     c.sleepAfterMs = sleepAfterMs;
+    if (config) config(c);
     auto made = ProjectLink::create(c, store.current());
     REQUIRE_MESSAGE(made.ok(), (made.ok() ? std::string() : made.error().message));
     link = std::move(made.value());
     VisualizerService::Options o;
     o.thread = thread;
+    if (options) options(o);
     svc = std::make_unique<VisualizerService>(*link, store.current(), o);
     svc->changed = [this] { ++changes; };
     sub = store.subscribe([this](const StoreEvent& e) { link->onDocumentChange(e); });
@@ -470,6 +477,41 @@ TEST_CASE("VS.1 service: closed and opened while it plays, another sample rate, 
   for (int64_t c = 0; c < 48 * 12; ++c) REQUIRE(v.revision(old, c) == 0);
 }
 
+TEST_CASE("VS.1 service: closed while it plays, what was printed there before stays whole") {
+  Rig x;
+  const TrackId a = x.tone(0, "A");
+  x.start();
+  x.svc->look(true);
+  x.beats(0.5);
+  x.link->play(0);
+  x.beats(4.0);
+  x.link->stop();
+  x.beats(0.5);
+  x.rest();
+  auto whole = [&] {
+    for (Ticks k = kPpq / 4; k < 4 * kPpq - kPpq / 8; k += dsp::PrintStore::kColumnTicks) {
+      CAPTURE(static_cast<double>(k) / kPpq);
+      CHECK(x.at(a, 0, k, k + dsp::PrintStore::kColumnTicks) == doctest::Approx(1.0).epsilon(0.1));
+    }
+  };
+  whole();
+  x.link->play(0);
+  x.beats(2.0);
+  x.block();  // (not read yet: without its thread the worker takes a turn without news for the end)
+  SUBCASE("the window") {
+    x.svc->look(false);
+  }
+  SUBCASE("the window, and opened again at once") {
+    x.svc->look(false);
+    x.svc->look(true);
+  }
+  x.beats(0.01);
+  x.link->stop();
+  x.beats(0.5);
+  x.rest();
+  whole();
+}
+
 TEST_CASE("VS.1 service: solo changes no other print; a mute prints silence") {
   Rig x;
   const TrackId a = x.tone(0, "A"), b = x.tone(1, "B"), c = x.tone(2, "C");
@@ -574,6 +616,94 @@ TEST_CASE("VS.1 service: solo changes no other print; a mute prints silence") {
   }
 }
 
+TEST_CASE("VS.2 service: what the worker comes too late for keeps its old print, and is printed again after it") {
+  Rig x;
+  const TrackId a = x.tone(3, "A");
+  x.start();
+  x.svc->look(true);
+  x.beats(0.5);
+  auto song = [&](bool late) {
+    x.link->play(0);
+    x.beats(2.0);
+    if (late)  // 1.5 s without a turn: more than twice what a ring holds
+      for (uint32_t k = 0; k < static_cast<uint32_t>(3.0 * kBeat / kBlock); ++k) x.block();
+    x.beats(late ? 3.0 : 6.0);
+    x.link->stop();
+    x.beats(1.0);
+    x.rest();
+  };
+  song(false);
+  REQUIRE(x.svc->stats().lost == 0);
+  const uint32_t revision = x.printedAt(a, 3 * kPpq);
+  CHECK(revision == x.revision(a));
+  x.level = [](uint32_t, int64_t) { return 0.5; };  // whatever is printed anew shows
+  x.beats(0.5);
+  song(true);
+  const double lost = static_cast<double>(x.svc->stats().lost) / kBeat;  // beats
+  CHECK(lost > 1.0);
+  CHECK(lost < 2.0);
+  CHECK(x.count(a, 0, 8 * kPpq) == 8 * 48);
+  // Every column is whole: the first pass's or the second's, never one with a part of the gap in it.
+  int64_t kept = 0, first = -1, last = -1;
+  for (int64_t c = 2; c < 8 * 48 - 2; ++c) {
+    CAPTURE(c);
+    const Ticks k = c * dsp::PrintStore::kColumnTicks;
+    const double power = x.at(a, 3, k, k + dsp::PrintStore::kColumnTicks);
+    REQUIRE(x.printedAt(a, k) == revision);
+    if (power < 0.5) {
+      REQUIRE(power == doctest::Approx(0.25).epsilon(0.1));
+      continue;
+    }
+    REQUIRE(power == doctest::Approx(1.0).epsilon(0.1));
+    if (first < 0) first = c;
+    last = c;
+    ++kept;
+  }
+  // One stretch: the lost frames and a window's reach (64 ms: 6 columns) on both sides.
+  CHECK(last - first + 1 == kept);
+  CHECK(std::abs(static_cast<double>(kept) - (lost * 48.0 + 12.4)) < 4.0);
+  CHECK(std::abs(static_cast<double>(first) - (2.0 * 48.0 - 6.2)) < 4.0);
+  CHECK(x.revision(a) == revision);
+}
+
+TEST_CASE("VS.2 service: the newest column is what sounds now, silence is none, and what was there before a pause is not new") {
+  Rig x;
+  const TrackId a = x.tone(3, "A");
+  x.start();
+  const uint32_t slot = x.slot(a);
+  CHECK(x.svc->newest(slot) == nullptr);  // nobody looks
+  x.svc->look(true);
+  x.link->play(0);
+  x.beats(0.5);
+  CHECK(x.svc->newest(slot) == nullptr);  // it was not asked for until now
+  auto power = [&](const dsp::SourceColumn& c) {
+    double sum = 0.0;
+    for (const float p : c.power) sum += static_cast<double>(p);
+    return sum / (kAmp * kAmp);
+  };
+  x.beats(0.1);
+  const dsp::SourceColumn* c = x.svc->newest(slot);
+  REQUIRE(c != nullptr);
+  CHECK(power(*c) == doctest::Approx(1.0).epsilon(0.1));
+  const double centre = c->centre;
+  x.beats(0.1);
+  c = x.svc->newest(slot);
+  REQUIRE(c != nullptr);
+  CHECK(c->centre > centre);
+  CHECK(x.svc->newest(slot + 1000) == nullptr);
+  x.level = [](uint32_t, int64_t) { return 0.0; };
+  x.beats(0.5);
+  CHECK(x.svc->newest(slot) == nullptr);
+  x.level = [](uint32_t, int64_t) { return 1.0; };
+  x.beats(0.5);
+  REQUIRE(x.svc->newest(slot) != nullptr);
+  std::this_thread::sleep_for(std::chrono::milliseconds(1050));  // the pane was hidden
+  x.beats(0.5);
+  CHECK(x.svc->newest(slot) == nullptr);
+  x.beats(0.1);
+  CHECK(x.svc->newest(slot) != nullptr);
+}
+
 TEST_CASE("VS.1 service: the worker's thread waits without a timeout while nothing plays") {
   Rig x;
   const TrackId a = x.notes({{0, 2 * kPpq}});
@@ -599,7 +729,15 @@ TEST_CASE("VS.1 service: the worker's thread waits without a timeout while nothi
   };
   auto still = [&] {
     for (int k = 0; k < 10; ++k) {  // (what the last edit or stop left to do)
-      REQUIRE(until([&] { return x.svc->stats().parked; }));
+      const bool parked = until([&] { return x.svc->stats().parked; });
+      CAPTURE(k);
+      CAPTURE(x.link->editsLanded());
+      CAPTURE(x.link->engine().asleep());
+      CAPTURE(x.link->engine().program()->topologyPending());
+      CAPTURE(x.link->engine().program()->queued(0));
+      CAPTURE(x.svc->stats().wakeups);
+      CAPTURE(x.svc->stats().compared);
+      REQUIRE(parked);
       nap(10);
     }
     const uint64_t w = x.svc->stats().wakeups;
@@ -772,6 +910,183 @@ TEST_CASE("VS.1 service: a column carries the revision of what played, not of wh
   CHECK(x.printedAt(b, 7 * kPpq) == b1);
   // The device's edit was not one of A.
   CHECK(x.revision(a) == r1);
+}
+
+TEST_CASE("VS.1 service: an edit that waits for its JIT image is printed as before until it plays") {
+  struct Gate {  // JIT builds wait here while it is shut
+    std::mutex m;
+    std::condition_variable cv;
+    bool open = true;
+    static void wait(void* self) {
+      Gate& g = *static_cast<Gate*>(self);
+      std::unique_lock lock(g.m);
+      g.cv.wait(lock, [&] { return g.open; });
+    }
+    void set(bool on) {
+      {
+        std::lock_guard lock(m);
+        open = on;
+      }
+      cv.notify_all();
+    }
+  };
+  Gate gate;  // (outlives the link)
+  Rig x;
+  x.config = [&](LinkConfig& c) {
+    c.jit = true;
+    c.interpretBudget = 1e-9f;  // every unit counts as heavy: an edit keeps the old JIT image playing until its own is built
+    c.jitBeforeCompile = &Gate::wait;
+    c.jitUser = &gate;
+  };
+  const TrackId a = x.tone(3, "A");
+  const DeviceId lat = test_blocks::appendAfter(x.store, a, "atom:latency");
+  x.start();
+  x.svc->look(true);
+  REQUIRE(x.link->waitForJit(120.0));
+  x.beats(0.5);
+  const uint32_t r0 = x.revision(a);
+  x.link->play(0);
+  x.beats(1.0);
+  gate.set(false);
+  const uint64_t held = x.link->stats().heldForJit;
+  x.dispatch(SetDeviceSetting{lat, "frames", 480.0});
+  x.flush();
+  const bool waits = x.link->stats().heldForJit > held;
+  x.beats(4.0);  // the sound from before the edit
+  const bool landed = x.link->editsLanded();
+  const uint32_t r1 = x.revision(a);
+  gate.set(true);  // (before a check can end the case: the link waits for its JIT thread)
+  REQUIRE(waits);
+  CHECK_FALSE(landed);
+  CHECK(r1 > r0);
+  REQUIRE(x.link->waitForJit(120.0));
+  x.beats(3.0);
+  CHECK(x.link->editsLanded());
+  x.link->stop();
+  x.beats(0.5);
+  x.rest();
+  CHECK(x.printedAt(a, 2 * kPpq) == r0);
+  CHECK(x.printedAt(a, 4 * kPpq + kPpq / 2) == r0);
+  CHECK(x.printedAt(a, 7 * kPpq) == r1);
+}
+
+TEST_CASE("VS.2 service: an edit whose JIT image takes long lands without another edit, with nothing playing") {
+  struct Gate {
+    std::mutex m;
+    std::condition_variable cv;
+    bool open = true;
+    static void wait(void* self) {
+      Gate& g = *static_cast<Gate*>(self);
+      std::unique_lock lock(g.m);
+      g.cv.wait(lock, [&] { return g.open; });
+    }
+    void set(bool on) {
+      {
+        std::lock_guard lock(m);
+        open = on;
+      }
+      cv.notify_all();
+    }
+  };
+  Gate gate;  // (outlives the link)
+  std::mutex mutex;
+  std::vector<std::function<void()>> posted;  // for this thread, the UI's
+  std::atomic<uint32_t> posts{0};
+  Rig x;
+  x.config = [&](LinkConfig& c) {
+    c.jit = true;
+    c.interpretBudget = 1e-9f;
+    c.jitBeforeCompile = &Gate::wait;
+    c.jitUser = &gate;
+  };
+  x.options = [&](VisualizerService::Options& o) {
+    o.landSeconds = 0.3;
+    o.post = [&](std::function<void()> f) {
+      std::lock_guard lock(mutex);
+      posted.push_back(std::move(f));
+      ++posts;
+    };
+  };
+  const TrackId a = x.notes({{0, kPpq}});
+  const DeviceId lat = test_blocks::appendAfter(x.store, a, "atom:latency");
+  x.start(5.0f, true);
+  // The app's loop for a while: what was posted, and the audio (asleep most of the time). Nobody reads the playhead.
+  auto idle = [&](int ms) {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    while (std::chrono::steady_clock::now() < end) {
+      std::vector<std::function<void()>> now;
+      {
+        std::lock_guard lock(mutex);
+        now.swap(posted);
+      }
+      for (const auto& f : now) f();
+      x.block();
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+  };
+  x.svc->look(true);
+  const bool ready = x.link->waitForJit(120.0);
+  idle(400);
+  gate.set(false);
+  const uint64_t held = x.link->stats().heldForJit;
+  x.dispatch(SetDeviceSetting{lat, "frames", 480.0});
+  x.flush();
+  const bool waits = x.link->stats().heldForJit > held;
+  idle(500);  // past the time it is asked after at every turn
+  const bool early = x.link->editsLanded();
+  const uint32_t before = posts;
+  idle(500);
+  const uint32_t slow = posts - before;
+  gate.set(true);  // (before a check can end the case: the link waits for its JIT thread)
+  REQUIRE(ready);
+  REQUIRE(waits);
+  CHECK_FALSE(early);
+  CHECK(slow >= 3);  // still asked after …
+  CHECK(slow <= 12);  // … ten times a second, not sixty
+  REQUIRE(x.link->waitForJit(120.0));
+  idle(500);
+  CHECK(x.link->engine().asleep());
+  CHECK(x.link->editsLanded());
+  const uint32_t after = posts;
+  idle(500);
+  CHECK(posts == after);  // it landed: nobody asks any more
+}
+
+TEST_CASE("VS.2 service: a live input is not analysed while the song stands still; Play has all of its first sound") {
+  // Stopped for less than the tail in the windows, about as long, and far longer.
+  for (const double rest : {0.2, 0.5, 0.55, 0.7, 8.0}) {
+    CAPTURE(rest);
+    Rig x;
+    const TrackId a = x.tone(1, "A"), late = x.tone(2, "Late"), early = x.tone(3, "Early");
+    x.dispatch(SetTrackDelay{late, 40.0f});
+    x.dispatch(SetTrackDelay{early, -30.0f});
+    x.start();
+    x.svc->look(true);
+    x.beats(1.0);
+    x.link->play(0);
+    x.beats(1.0);
+    x.link->stop();
+    x.beats(rest);
+    if (rest > 1.0) {
+      const uint64_t t = x.svc->stats().transforms;
+      x.beats(4.0);
+      CHECK(x.svc->stats().transforms == t);
+      CHECK(x.svc->stats().lost == 0);
+    }
+    x.link->play(4 * kPpq);
+    x.beats(2.0);
+    x.link->stop();
+    x.beats(1.0);
+    CHECK(x.svc->stats().lost == 0);
+    for (const auto& [t, c] : {std::pair{a, 1u}, std::pair{late, 2u}, std::pair{early, 3u}}) {
+      // The tail of the first stretch, and the second one from its first column on.
+      x.holds(t, c, kPpq / 8, kPpq - kPpq / 8);
+      for (Ticks k = 4 * kPpq; k < 6 * kPpq - kPpq / 8; k += dsp::PrintStore::kColumnTicks) {
+        CAPTURE(static_cast<double>(k) / kPpq);
+        CHECK(x.at(t, c, k, k + dsp::PrintStore::kColumnTicks) == doctest::Approx(1.0).epsilon(0.1));
+      }
+    }
+  }
 }
 
 TEST_CASE("VS.1 perf: what the worker costs per source, playing, silent and closed" * doctest::test_suite("perf")) {

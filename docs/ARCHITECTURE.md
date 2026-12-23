@@ -1179,25 +1179,33 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   stamp stored after them. `View::energy` sums a region per source, mostly from the coarse levels.
   `app::VisualizerService` (the `VisualizerPort`; a `SourceWatch` of the link) connects them to the playing song. *Slots*:
   `ProjectLink::sourceSlot`, given out on the UI thread before an edit is published; a deleted track's is free again only
-  once every edit up to its deletion has landed (`ProjectLink::editsLanded`: no compile, load, image or topology on its
-  way), and its print is cleared. *Where*: a column's song position is its stream frames minus the bus's latency
+  once every edit up to its deletion has landed (`ProjectLink::editsLanded`: no compile, load, held JIT edit, image or
+  topology on its way; an image waiting for a sleeping engine wakes it), and its print is cleared. *Where*: a column's song position is its stream frames minus the bus's latency
   (`sourceLatency`, from the compensation plan). *What state*: per source a list of steps (from this tap frame on:
   revision, printed or not, latency). An edit raises the shown revision at once, but the worker prints the new one only
   from the frame at which it is known to have landed, so old sound is never marked current. *Which edits*:
   `visualizer_revisions.h` — the freeze service's decision for what a track gives its mixer (`FreezeSource`,
   `sameRenderDocument`), plus its mixer; sums are outdated with any contributor. *Solo* is not an edit: while one is on,
   only tracks whose `out` is what it would be without it are printed (`tracksChangedBySolo`), the others keep their
-  prints. *Asleep*: after 60 ms without audio the tail is printed as if silence followed, and the worker parks.
-- **The Visualizer window (VS.2 part A: `pq/views/visualizer_port.h`, `src/views/src/visualizer/`)**: a `FloatingWindow`
+  prints. *Asleep*: after 60 ms without audio the tail is printed as if silence followed, and the worker parks. *Stopped
+  with live inputs*: they are not analysed once the tail is printed. *Closed while playing*: the cut end is not printed.
+- **The Visualizer window (VS.2: `pq/views/visualizer_port.h`, `src/views/src/visualizer/`)**: a `FloatingWindow`
   over `VisualizerPort` (sources with stable numbers and revisions, the PrintStore, the newest column, `look`); View >
   Visualizer, Ctrl+Alt+V (`installVisualizer`). `look(true)` holds while the window is open with a view on the screen,
   playing or not (`on_screen.h`, the one place that decides). `source_set.h`: who is shown (solo state, a split group, one
-  alone); `source_colours.h`: the tracks' hues pushed apart in OKLCH, with memory. `PrintPicture`: the spectrogram as one
+  alone); `source_colours.h`: the tracks' hues pushed apart in OKLCH (up to ten of them also for red-green colour
+  blindness), with memory. `freq_axis.h`: the frequency axis and rules of both panes. `PrintPicture`: the spectrogram as one
   ring texture, a line per song column of the level in view and 384 rows across, so neighbours in the song are neighbours
   in the texture (no tiles, no seams) and zoom / scroll move one quad. `print_compose.h` composes a column: hue by the
-  sources' power shares squared, brightness by the total, a gain per source and row (hover and outdated today, VS.4's EQ
+  sources' powers to the 4th, brightness by the total over a floor that is higher in the lows, a gain per source and row (hover and outdated today, VS.4's EQ
   response later). A column is composed when it comes into view or its stamp changed; a change of looks is spread over
-  frames. While playing it looks only at what the writer can have reached.
+  frames. While playing it looks only at what the writer can have reached. `StereoPane` (above it): every source's ribbon
+  over the others: while playing `newest()`, eased by the Stereo Image module's own rule (`dsp::StereoEase`, which
+  `CrossSpectrum` uses too); while not, the print's mean over the 8 columns at the start marker. `meta/stereo_ribbon.h` is
+  what it shares with the module's face: the mapping, side labels, a level's opacity; `RibbonStack` draws all ribbons as
+  one mesh, at every height the widest first, so a narrow sound is never under a wide one; what takes more than half of
+  the image gets a 1 px edge line instead of a halo. `StereoPane::plot()` maps pan /
+  Hz ↔ px both ways (VS.3). It asks by the readouts' timer, so no frame is drawn for a poll that found nothing.
 - **Widget-owned textures (TX.spectrogram, `pq/ui/texture_pool.h`)**: `Renderer::images()` is a `TexturePool` (`SceneTextures::images`, `PaintResources::images`, `FacePainter::setImages` / `images()`; null without a GPU) through which a widget or face creates an RGBA8 texture, updates rects of it (`Renderer::updateTexture`: staged now, on the GPU before the next frame's draws; a one-texel-wide column is a rect of w = 1 with rowPitch 4) and destroys it, while painting. The renderer detaches the pool when it goes (calls become no-ops), so a face may outlive it (it holds the pool through `share()`). The canvas and the FaceDisplay pass it to the faces' painters.
 
 ### Analytic responses (EQ.2: `pq/graph/response_rule.h`, `pq/graph/response.h`, `pq/graph/control_eval.h`, `pq/document/group_response.h`; docs/plans/EQ.md "Analytic responses"; DY.3 static transfer)

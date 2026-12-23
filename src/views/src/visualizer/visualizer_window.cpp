@@ -190,29 +190,28 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
   };
   const ViewPrefs& p = ctx.viewPrefs();
   stereoToggle_ = &add<Toggle>("show-stereo", "Stereo Image", ToggleStyle::Accent, p.visualizerStereo);
-  printToggle_ = &add<Toggle>("show-spectrogram", "Spectrogram", ToggleStyle::Accent, p.visualizerSpectrogram);
+  printToggle_ = &add<Toggle>("show-spectrogram", "Spectrogram", ToggleStyle::Accent, p.visualizerSpectrogram || !p.visualizerStereo);
   stereoToggle_->setInfo("Stereo Image", "Shows or hides the stereo image: where every track sits between left and right.");
   printToggle_->setInfo("Spectrogram", "Shows or hides the spectrogram of the song.");
-  for (Toggle* t : {stereoToggle_, printToggle_}) {
-    t->setFocusable(false);
-    t->setVisible(false);
-  }
+  for (Toggle* t : {stereoToggle_, printToggle_}) t->setFocusable(false);
   stereoToggle_->onToggle = [this](bool on) { setShown(View::Stereo, on); };
   printToggle_->onToggle = [this](bool on) { setShown(View::Spectrogram, on); };
   split_ = &add<Splitter>("views", Splitter::Axis::Vertical, p.visualizerSplit);
-  split_->setLimits(80, kUnbounded, static_cast<int32_t>(PrintPane::kMinH));
+  split_->setLimits(static_cast<int32_t>(StereoPane::kMinH), kUnbounded, static_cast<int32_t>(PrintPane::kMinH));
   split_->onUserMoved = [this] { remember(); };
-  stereo_ = &split_->add<Widget>("stereo");
-  stereo_->setVisible(false);
+  stereo_ = &split_->add<StereoPane>(ctx, port);
   print_ = &split_->add<PrintPane>(ctx, port);
-  print_->onAway = [this] { updateLooking(); };
-  docSub_ = ctx.subscribe([this](const doc::StoreEvent&) {
-    if (soloed() == solo_) return;
+  stereo_->onAway = print_->onAway = [this] { updateLooking(); };
+  applyViews();
+  docSub_ = ctx.subscribe([this](const doc::StoreEvent& e) {
+    // (Another project's tracks may have the ids of this one's: what was picked means nothing there.)
+    if (e.kind != doc::StoreEventKind::Reset && soloed() == solo_) return;
     pick_ = {};  // what is soloed is what the user listens to now: it is shown, whatever was picked here before
     refresh();
   });
   port_.changed = [this] {
     refresh();
+    stereo_->printsChanged();
     print_->printsChanged();
   };
 }
@@ -231,13 +230,6 @@ void VisualizerWindow::updateLooking() {
   if (std::exchange(looking_, on) != on) port_.look(on);
 }
 
-void VisualizerWindow::setStereoPane(std::unique_ptr<Widget> pane) {
-  hasStereo_ = pane != nullptr;
-  stereo_->clearChildren();
-  if (pane != nullptr) stereo_->addChild(std::move(pane));
-  applyViews();
-}
-
 bool VisualizerWindow::shown(View v) const noexcept { return v == View::Stereo ? stereo_->visible() : print_->visible(); }
 
 void VisualizerWindow::setShown(View v, bool on) {
@@ -251,10 +243,8 @@ void VisualizerWindow::setShown(View v, bool on) {
 }
 
 void VisualizerWindow::applyViews() {
-  stereoToggle_->setVisible(hasStereo_);
-  printToggle_->setVisible(hasStereo_);
-  stereo_->setVisible(hasStereo_ && stereoToggle_->on());
-  print_->setVisible(!hasStereo_ || printToggle_->on());
+  stereo_->setVisible(stereoToggle_->on());
+  print_->setVisible(printToggle_->on());
   split_->invalidateArrange();
   invalidateArrange();
 }
@@ -263,11 +253,9 @@ void VisualizerWindow::remember() {
   ViewPrefs p = ctx_.viewPrefs();
   const Geometry& g = geometry();
   p.visualizerX = g.x, p.visualizerY = g.y, p.visualizerW = g.w, p.visualizerH = g.h;
-  if (hasStereo_) {
-    p.visualizerSplit = split_->position();
-    p.visualizerStereo = stereoToggle_->on();
-    p.visualizerSpectrogram = printToggle_->on();
-  }
+  p.visualizerSplit = split_->position();
+  p.visualizerStereo = stereoToggle_->on();
+  p.visualizerSpectrogram = printToggle_->on();
   ctx_.setViewPrefs(p);
 }
 
@@ -311,6 +299,8 @@ void VisualizerWindow::refresh() {
 
 void VisualizerWindow::applySources() {
   const std::span<const VisualizerSource> all = port_.sources();
+  // Pointed at a name right after an edit: the list may be a newer one already, `changed` (refresh()) is on its way.
+  if (std::any_of(shown_.begin(), shown_.end(), [&](uint32_t i) { return i >= all.size(); })) return;
   const doc::TrackId only = pick_.only();
   bool lit = false;
   for (const uint32_t i : shown_) lit = lit || (hovered_.valid() && all[i].track == hovered_);
@@ -322,6 +312,7 @@ void VisualizerWindow::applySources() {
     drawn_.push_back(shown_[i]);
     out.push_back({s.source, s.revision, shownColours_[i], lit && !only.valid() && s.track != hovered_});
   }
+  stereo_->setSources(out);
   print_->setSources(out);
 }
 
@@ -341,13 +332,12 @@ InfoText VisualizerWindow::info() const {
 void VisualizerWindow::arrangeBody(LayoutPass& pass, const IRect& b) {
   const int32_t m = pass.px(8.0f), top = pass.px(2.0f), gap = pass.px(4.0f), row = pass.px(Legend::kRowH);
   int32_t right = b.right() - m;
-  if (hasStereo_)
-    for (Toggle* t : {printToggle_, stereoToggle_}) {
-      const int32_t w = pass.px(88.0f), h = pass.px(18.0f);
-      right -= w;
-      pass.place(*t, {right, b.y + top + (row - h) / 2, w, h});
-      right -= pass.px(3.0f);
-    }
+  for (Toggle* t : {printToggle_, stereoToggle_}) {
+    const int32_t w = pass.px(88.0f), h = pass.px(18.0f);
+    right -= w;
+    pass.place(*t, {right, b.y + top + (row - h) / 2, w, h});
+    right -= pass.px(3.0f);
+  }
   const int32_t x = b.x + m - pass.px(kPadX) / 2, w = std::max(0, right - x), h = legend_->heightFor(w);
   pass.place(*legend_, {x, b.y + top, w, h});
   const int32_t y = b.y + top + h + gap;
@@ -381,7 +371,7 @@ void toggleVisualizer(Widget& from, ViewContext& ctx) {
   if (g.w <= 0.0f || g.h <= 0.0f) {  // the first time: low over the app, wide, the tracks at the top in view
     const float W = static_cast<float>(layer->rect().w) / tree->scale(), H = static_cast<float>(layer->rect().h) / tree->scale();
     g.w = std::clamp(0.72f * W, visualizer::VisualizerWindow::kMinW, 1400.0f);
-    g.h = std::clamp(0.5f * H, visualizer::VisualizerWindow::kMinH, 620.0f);
+    g.h = std::clamp(0.62f * H, visualizer::VisualizerWindow::kMinH, 760.0f);
     g.x = std::max(0.0f, std::floor(0.5f * (W - g.w)));
     g.y = std::max(0.0f, std::floor(H - g.h - 34.0f));
   }
