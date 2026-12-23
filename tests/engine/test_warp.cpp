@@ -275,6 +275,12 @@ double centroid(const std::vector<float>& y, size_t from, size_t to) {
   return num / den;
 }
 
+double rmsOf(const std::vector<float>& x, size_t from, size_t to) {
+  double e = 0.0;
+  for (size_t i = from; i < to; ++i) e += static_cast<double>(x[i]) * x[i];
+  return std::sqrt(e / static_cast<double>(to - from));
+}
+
 fs::path writeWav(const char* name, int64_t frames, uint32_t channels, const std::function<float(uint32_t, int64_t)>& fn) {
   const fs::path dir = fs::temp_directory_path() / "pq_warp_tests";
   fs::create_directories(dir);
@@ -341,6 +347,14 @@ std::vector<e::AudioClipDesc> everyMode() {
   cp.crossfadeIn = kPpq / 8;
   v.push_back(cp);
   return v;
+}
+
+// A Complex clip at its source's tempo and pitch is read plainly, without a stretcher; a content loop that wraps after
+// the part a test plays (at `end`, which the clip now outlasts) makes it stretch all the same.
+e::AudioClipDesc stretchedAnyway(e::AudioClipDesc c, Ticks end) {
+  c.loop = {true, 0, end};
+  c.length = std::max(c.length, end + kPpq);
+  return c;
 }
 
 constexpr Ticks kEveryModeEnd = kPpq * 23;  // the end of everyMode()
@@ -699,6 +713,367 @@ TEST_CASE("AQ.21: a time signature change while playing leaves every clip as it 
   }
 }
 
+// Tempo changes under playing Complex clips, and Complex clips read plainly.
+namespace {
+
+// As the app publishes a tempo step: the clips built for the new map, then the map.
+void tempoStep(Rig& rig, const std::vector<e::AudioTrackDesc>& slots, const e::ClipSample& s, double bpm) {
+  const pq::TempoPoint p{0, bpm, pq::TempoCurve::Step};
+  rig.map = tempoMap({p});
+  auto t = e::TempoImage::create({&p, 1}, {});
+  REQUIRE(t.ok());
+  e::AudioBuildOptions o;
+  o.sampleRate = kSr;
+  o.tempoSerial = t.value()->serial();
+  auto img = e::AudioSequenceImage::build(slots, {s}, rig.map, o);
+  REQUIRE(img.ok());
+  REQUIRE(rig.tl->publishAudio(std::move(img.value())).ok());
+  REQUIRE(rig.tl->publishTempo(std::move(t.value())).ok());
+}
+
+// A sustained chord: no silence and no attack of its own, so a gap or a click in a render is the player's.
+float chordOf(uint32_t c, int64_t i) {
+  double v = 0.0;
+  for (const double f : {196.0, 247.0, 311.0}) v += 0.2 * std::sin(2.0 * std::numbers::pi * f * static_cast<double>(i) / kSr + c);
+  return static_cast<float>(v);
+}
+
+struct Smooth {
+  double quietest = 1e9;   // the RMS of the quietest 64-frame block
+  double step = 0.0;       // the largest |x[i + 1] − x[i]|
+  double bend = 0.0;       // the largest |x[i + 1] − 2·x[i] + x[i − 1]|: any click or crossfade stands out of a low chord by far
+};
+Smooth smoothness(const std::vector<float>& x, size_t from, size_t to) {
+  Smooth r;
+  for (size_t at = from; at + 64 <= to; at += 64) {
+    double e2 = 0.0;
+    for (size_t i = at; i < at + 64; ++i) e2 += static_cast<double>(x[i]) * x[i];
+    r.quietest = std::min(r.quietest, std::sqrt(e2 / 64.0));
+  }
+  for (size_t i = from + 1; i + 1 < to; ++i) {
+    r.step = std::max(r.step, std::abs(static_cast<double>(x[i + 1]) - x[i]));
+    r.bend = std::max(r.bend, std::abs(static_cast<double>(x[i + 1]) - 2.0 * x[i] + x[i - 1]));
+  }
+  return r;
+}
+
+size_t longestSilence(const std::vector<float>& x, size_t from, size_t to) {
+  size_t run = 0, worst = 0;
+  for (size_t i = from; i < to; ++i) {
+    run = std::abs(x[i]) < 1e-5f ? run + 1 : 0;
+    worst = std::max(worst, run);
+  }
+  return worst;
+}
+
+}  // namespace
+
+TEST_CASE("a tempo drag while playing: a Complex clip plays through all 20 steps with the voice it has, no gap, no click") {
+  const e::ClipSample s = makeSample(48000 * 20, 2, chordOf);
+  struct Case {
+    double from, by, ratio;  // BPM of the first step's start, per step; pitch ratio
+    bool reverse;
+  };
+  // (120: the source's own tempo — the drag starts on a plain read, and the third one crosses it.)
+  for (const pq::dsp::AudioWarp w : {pq::dsp::AudioWarp::Complex, pq::dsp::AudioWarp::ComplexPro})
+  for (const Case k : {Case{100.0, 1.0, 1.0, false}, Case{140.0, -1.0, 1.19, false}, Case{110.0, 1.0, 1.0, false},
+                       Case{120.0, 1.0, 1.0, false}, Case{120.0, -2.0, 1.0, true}}) {
+    CAPTURE(static_cast<int>(w));
+    CAPTURE(k.from);
+    CAPTURE(k.by);
+    CAPTURE(k.ratio);
+    e::AudioClipDesc c = warped(w, 1, 0, kPpq * 32, 120.0);
+    c.stretch.pitchRatio = k.ratio;
+    c.reverse = k.reverse;
+    const std::vector<e::AudioTrackDesc> slots = {{1, {c}}};
+    Rig rig(64);
+    tempoStep(rig, slots, s, k.from);
+    rig.play(kPpq * 2);
+    std::vector<float> out = rig.render(48000);
+    const uint64_t claims = rig.tl->clipPlayer().stats().stretchClaims;
+    const uint64_t swaps = rig.tl->stats().tempoSwaps;
+    for (int i = 1; i <= 20; ++i) {  // every 16 ms, as a mouse drag's frames
+      tempoStep(rig, slots, s, k.from + k.by * i);
+      const std::vector<float> part = rig.render(768);
+      out.insert(out.end(), part.begin(), part.end());
+    }
+    const std::vector<float> rest = rig.render(48000);
+    out.insert(out.end(), rest.begin(), rest.end());
+    const e::ClipPlayerStats& st = rig.tl->clipPlayer().stats();
+    CHECK(rig.tl->stats().tempoSwaps == swaps + 20);  // no step waits
+    const bool fromPlain = k.from == 120.0;
+    CHECK(claims == (fromPlain ? 0u : 1u));
+    CHECK(st.stretchClaims == 1);  // one voice, primed once
+    CHECK(st.kept >= 20);
+    CHECK(st.stretchFallbacks == 0);
+    CHECK_FALSE(rig.tl->clipPlayer().swapping());
+    const Smooth still = smoothness(out, 24000, 48000), drag = smoothness(out, 48000, out.size());
+    MESSAGE("from ", k.from, " by ", k.by, " ratio ", k.ratio, ": quietest block ", still.quietest, " -> ", drag.quietest, ", largest step ", still.step, " -> ", drag.step, ", bend ", still.bend, " -> ", drag.bend);
+    CHECK(still.quietest > 0.005);
+    CHECK(longestSilence(out, 48000, out.size()) < 64);
+    // No 10 ms falls away (the chord's own beats go down to a tenth of it).
+    double lowest = 1e9, lowestStill = 1e9;
+    for (size_t at = 24000; at + 480 <= 48000; at += 480) lowestStill = std::min(lowestStill, rmsOf(out, at, at + 480));
+    for (size_t at = 48000; at + 480 <= out.size(); at += 480) lowest = std::min(lowest, rmsOf(out, at, at + 480));
+    CHECK(lowest > 0.4 * lowestStill);
+    CHECK(drag.step < 1.25 * still.step);
+    if (!fromPlain) CHECK(drag.bend < 1.6 * still.bend);  // (from a plain read: one 2 ms crossfade)
+    // In time afterwards: what a voice that starts under the final tempo plays has the same level.
+    CHECK(rmsOf(out, out.size() - 24000, out.size()) > 0.8 * rmsOf(out, 24000, 48000));
+  }
+}
+
+TEST_CASE("a tempo change while playing: the Complex clip is where the new tempo puts it, also the clip and the wrap ahead") {
+  // Clicks every quarter beat of the source: after a change they come where the new map has them.
+  const e::ClipSample s = makeSample(48000 * 20, 1, [](uint32_t, int64_t i) {
+    const double t = static_cast<double>(i % 24000) / kSr;
+    return static_cast<float>(0.7 * std::exp(-t / 0.01) * std::sin(2.0 * std::numbers::pi * 900.0 * t));
+  });
+  const std::vector<e::AudioTrackDesc> slots = {{1, {warped(pq::dsp::AudioWarp::Complex, 1, 0, kPpq * 4, 120.0),
+                                                    warped(pq::dsp::AudioWarp::Complex, 2, kPpq * 4, kPpq * 12, 120.0)}}};
+  Rig rig(64);
+  tempoStep(rig, slots, s, 100.0);
+  e::TransportCommand loop;
+  loop.kind = e::TransportCommandKind::SetLoop;
+  loop.loopEnabled = true;
+  loop.loopStart = kPpq * 2;
+  loop.loopEnd = kPpq * 8;
+  rig.tl->apply(loop);
+  rig.play(0);
+  (void)rig.render(24000 * 4);  // beat 3.33: clip 2 is primed ahead
+  tempoStep(rig, slots, s, 110.0);
+  // From here to 0.3 beats before the wrap (its cue is running), then another step.
+  const auto at = [&](double beat) { return rig.map.ticksToSamples(static_cast<Ticks>(beat * static_cast<double>(kPpq)), kSr); };
+  const SampleTime p1 = at(96000.0 / 28800.0);
+  const uint64_t n1 = static_cast<uint64_t>(at(7.7) - p1) / 64 * 64;
+  const std::vector<float> a = rig.render(n1);
+  auto beatRms = [&](const std::vector<float>& x, SampleTime from, double beat) {  // the click of `beat`: its 20 ms, and the 20 ms before
+    const auto b = static_cast<size_t>(at(beat) - from);
+    return std::pair(rmsOf(x, b, b + 960), rmsOf(x, b - 1920, b - 960));
+  };
+  for (const double beat : {4.0, 5.0, 6.0, 7.0}) {
+    CAPTURE(beat);
+    const auto [on, before] = beatRms(a, p1, beat);
+    CHECK(on > 0.05);
+    CHECK(on > 4.0 * before);
+  }
+  const double beatNow = 7.7;
+  tempoStep(rig, slots, s, 125.0);
+  const SampleTime p2 = at(beatNow);
+  const std::vector<float> b = rig.render(static_cast<uint64_t>(at(8.0) - p2 + at(5.0) - at(2.0)));
+  const SampleTime wrap = at(8.0) - p2;  // (± a block: the render above ended on one)
+  CHECK(rig.tl->stats().loopWraps == 1);
+  CHECK(rig.tl->clipPlayer().stats().stretchLateStarts <= 1);  // Play only: neither clip 2 nor the wrap
+  // Beat 2 right after the wrap, at once and not faded late; then beat 3.
+  CHECK(rmsOf(b, static_cast<size_t>(wrap + 64), static_cast<size_t>(wrap + 1100)) > 0.05);
+  CHECK(rmsOf(b, static_cast<size_t>(wrap + at(3.0) - at(2.0) - 64), static_cast<size_t>(wrap + at(3.0) - at(2.0) + 1100)) > 0.05);
+}
+
+TEST_CASE("a Complex clip at its own tempo and pitch nulls against Warp Off, without a stretcher (reverse, a tempo change elsewhere)") {
+  const e::ClipSample s = makeSample(48000 * 10, 2, busy);
+  for (const pq::dsp::AudioWarp w : {pq::dsp::AudioWarp::Complex, pq::dsp::AudioWarp::ComplexPro})
+  for (const bool reverse : {false, true})
+  for (const double ratio : {1.0, 1.25}) {  // 1.25: as fast as it is high
+    CAPTURE(static_cast<int>(w));
+    CAPTURE(reverse);
+    CAPTURE(ratio);
+    if (w == pq::dsp::AudioWarp::ComplexPro && ratio != 1.0) continue;  // (it moves the formants)
+    e::AudioClipDesc c = warped(w, 1, kPpq, kPpq * 6, 120.0 / ratio);
+    c.stretch.pitchRatio = ratio;
+    c.contentStart = kPpq / 2;
+    c.reverse = reverse;
+    c.fadeIn = kPpq / 4;
+    c.loop = {true, 0, kPpq * 7};  // it ends before its loop's end
+    c.segments = {{0, 0.0, c.framesPerTick}, {kPpq * 3, 3.0 * kPpq * c.framesPerTick, c.framesPerTick}};
+    e::AudioClipDesc off = c;
+    off.warp = pq::dsp::AudioWarp::Off;
+    off.loop = {};
+    off.segments.clear();
+    off.contentStartFrame = c.framesPerTick * static_cast<double>(c.contentStart);
+    off.speed = kSr * ratio;
+    auto run = [&](const e::AudioClipDesc& d, uint64_t* cells) {
+      Rig rig(256);
+      rig.tempo({{0, 120.0, pq::TempoCurve::Step}, {kPpq * 8, 90.0, pq::TempoCurve::Step}});
+      rig.audio({{1, {d}}}, {s});
+      rig.play(0);
+      std::vector<float> out = rig.render(48000 * 4);
+      *cells = rig.tl->clipPlayer().stats().stretchCells;
+      if (d.warp != pq::dsp::AudioWarp::Off) CHECK(rig.tl->clipPlayer().stretchPool()->size() == 0);
+      return out;
+    };
+    uint64_t cells = 0, none = 0;
+    const std::vector<float> got = run(c, &cells), want = run(off, &none);
+    CHECK(cells == 0);
+    size_t diff = 0;
+    double peak = 0.0;
+    for (size_t i = 0; i < got.size(); ++i) {
+      diff += got[i] != want[i] ? 1u : 0u;
+      peak = std::max(peak, static_cast<double>(std::abs(want[i])));
+    }
+    CHECK(peak > 0.2);
+    CHECK(diff == 0);
+  }
+  // What is not a straight read stretches: a loop that wraps, a marker off the line, a tempo change under it.
+  Rig rig(64);
+  rig.tempo({{0, 120.0, pq::TempoCurve::Step}, {kPpq * 8, 90.0, pq::TempoCurve::Step}});
+  e::AudioClipDesc straight = warped(pq::dsp::AudioWarp::Complex, 1, 0, kPpq * 4, 120.0);
+  e::AudioClipDesc looped = straight, marked = straight, across = straight, moved = straight;
+  looped.loop = {true, 0, kPpq * 2};
+  marked.segments = {{0, 0.0, straight.framesPerTick}, {kPpq, kPpq * straight.framesPerTick, 1.1 * straight.framesPerTick}};
+  across.length = kPpq * 9;
+  moved.start = kPpq * 9;
+  auto plain = [&](const e::AudioClipDesc& d) { return rig.build({{1, {d}}}, {s})->clips(0)[0].plain; };
+  CHECK(plain(straight));
+  CHECK_FALSE(plain(looped));
+  CHECK_FALSE(plain(marked));
+  CHECK_FALSE(plain(across));
+  CHECK_FALSE(plain(moved));
+}
+
+TEST_CASE("a transpose away from and back to a Complex clip's own pitch: no gap and no click between plain and stretched") {
+  const e::ClipSample s = makeSample(48000 * 10, 2, chordOf);
+  auto clipWith = [&](double ratio) {
+    e::AudioClipDesc c = warped(pq::dsp::AudioWarp::Complex, 1, 0, kPpq * 16, 120.0);
+    c.stretch.pitchRatio = ratio;
+    return c;
+  };
+  Rig rig(64);
+  rig.tempo({{0, 120.0, pq::TempoCurve::Step}});
+  rig.audio({{1, {clipWith(1.0)}}}, {s});
+  rig.play(kPpq);
+  std::vector<float> out = rig.render(24000);
+  CHECK(rig.tl->clipPlayer().stats().stretchClaims == 0);
+  for (const double ratio : {std::exp2(1.0 / 12.0), 1.0}) {
+    rig.audio({{1, {clipWith(ratio)}}}, {s});
+    const std::vector<float> part = rig.render(24000);
+    out.insert(out.end(), part.begin(), part.end());
+  }
+  const e::ClipPlayerStats& st = rig.tl->clipPlayer().stats();
+  CHECK(st.handovers == 2);
+  CHECK(st.faded == 0);
+  CHECK(st.stretchClaims == 1);
+  const Smooth still = smoothness(out, 4800, 24000), after = smoothness(out, 24000, out.size());
+  MESSAGE("largest step ", still.step, " -> ", after.step);
+  CHECK(longestSilence(out, 24000, out.size()) < 64);
+  CHECK(after.step < 1.25 * still.step);
+  // Plain again: the source itself.
+  double worst = 0.0;
+  for (size_t i = 60000; i < 72000; ++i) worst = std::max(worst, std::abs(static_cast<double>(out[i]) - chordOf(0, static_cast<int64_t>(i) + 24000)));
+  CHECK(worst < 1e-6);
+}
+
+TEST_CASE("a streamed Complex clip at its own tempo: plain equals the resident render; a tempo step and a transpose back lose no frame") {
+  const fs::path wav = writeWav("warp_plain.wav", 48000 * 8, 2, chordOf);
+  auto renderWith = [&](bool streamed) {
+    pq::media::PoolConfig pc;
+    pc.residentLimitBytes = streamed ? 0 : (1ull << 30);
+    pc.headFrames = 4000;
+    pc.streamSlots = 32;
+    pc.ringFloats = 2 * 16384;
+    pq::media::SamplePool pool(pc);
+    pool.startDiskThread();
+    auto smp = pool.load(wav);
+    REQUIRE(smp.ok());
+    REQUIRE((*smp)->view().streamed() == streamed);
+    std::vector<float> out;
+    {
+      Rig rig(64, &pool.streams());
+      rig.tl->clipPlayer().setStreamFill(&fillWait, &pool);
+      e::ClipSample cs;
+      cs.pooled = *smp;
+      e::AudioClipDesc c = warped(pq::dsp::AudioWarp::Complex, 1, 0, kPpq * 16, 120.0);
+      tempoStep(rig, {{1, {c}}}, cs, 120.0);
+      pool.engage();
+      rig.play(0);
+      auto more = [&](uint64_t frames) {
+        const std::vector<float> part = rig.render(frames);
+        out.insert(out.end(), part.begin(), part.end());
+      };
+      more(48000);
+      CHECK(rig.tl->clipPlayer().stats().stretchClaims == 0);  // read plainly so far
+      tempoStep(rig, {{1, {c}}}, cs, 126.0);
+      more(24000);
+      tempoStep(rig, {{1, {c}}}, cs, 120.0);  // (the voice stretches on)
+      more(24000);
+      c.stretch.pitchRatio = 1.06;
+      tempoStep(rig, {{1, {c}}}, cs, 120.0);
+      more(24000);
+      c.stretch.pitchRatio = 1.0;
+      tempoStep(rig, {{1, {c}}}, cs, 120.0);  // back to a plain read, its stream claimed first
+      more(24000);
+      pool.disengage();
+      const e::ClipPlayerStats& st = rig.tl->clipPlayer().stats();
+      CHECK(st.missingFrames == 0);
+      CHECK(st.faded == 0);
+      CHECK(st.handovers == 2);
+    }
+    pool.stopDiskThread();
+    return out;
+  };
+  const std::vector<float> res = renderWith(false), str = renderWith(true);
+  size_t diff = 0;
+  for (size_t i = 0; i < 48000; ++i) diff += res[i] != str[i] ? 1u : 0u;
+  CHECK(diff == 0);
+  for (const std::vector<float>* x : {&res, &str}) CHECK(longestSilence(*x, 4800, x->size()) < 64);
+  std::error_code ec;
+  fs::remove_all(wav.parent_path(), ec);
+}
+
+TEST_CASE("a tempo that falls at once while playing: a second Complex voice takes over, the catching-up is not heard (no dip)") {
+  const e::ClipSample s = makeSample(48000 * 30, 1, [](uint32_t, int64_t i) {
+    return static_cast<float>(0.4 * std::sin(2.0 * std::numbers::pi * 220.0 * static_cast<double>(i) / kSr));
+  });
+  for (const auto& [from, to] : {std::pair{100.0, 60.0}, std::pair{180.0, 60.0}, std::pair{60.0, 180.0}, std::pair{100.0, 96.0}}) {
+    CAPTURE(from);
+    CAPTURE(to);
+    const std::vector<e::AudioTrackDesc> slots = {{1, {warped(pq::dsp::AudioWarp::Complex, 1, 0, kPpq * 32, 118.0)}}};
+    Rig rig(64);
+    tempoStep(rig, slots, s, from);
+    rig.play(kPpq * 3);
+    const std::vector<float> before = rig.render(48000);
+    tempoStep(rig, slots, s, to);
+    const std::vector<float> after = rig.render(24000);
+    const double level = rmsOf(before, 24000, 48000);
+    double lowest = 1e9;
+    for (size_t at = 0; at + 480 <= after.size(); at += 240) lowest = std::min(lowest, rmsOf(after, at, at + 480));
+    MESSAGE(from, " -> ", to, ": lowest 10 ms ", lowest / level, " of the level");
+    CHECK(lowest > 0.6 * level);  // (without the second voice: 0.08 at a halving; the crossfade meets at any phase)
+    CHECK(rig.tl->clipPlayer().stats().stretchClaims == (to * 1.2 < from ? 2u : 1u));
+  }
+}
+
+TEST_CASE("rt: a tempo drag under Complex clips (plain, stretched, pending, cued) allocates nothing") {
+  REQUIRE(pq::alloc_trap::installed());
+  const e::ClipSample s = makeSample(48000 * 10, 2, busy);
+  std::vector<e::AudioTrackDesc> slots = {{1, {warped(pq::dsp::AudioWarp::Complex, 1, 0, kPpq * 8, 120.0)}},
+                                          {2, {warped(pq::dsp::AudioWarp::ComplexPro, 2, 0, kPpq * 2, 97.0),
+                                               warped(pq::dsp::AudioWarp::Complex, 3, kPpq * 2, kPpq * 6, 97.0)}},
+                                          {3, everyMode()}};
+  for (auto& c : slots[2].clips) c.id += 100;
+  Rig rig(64);
+  tempoStep(rig, slots, s, 120.0);
+  e::TransportCommand loop;
+  loop.kind = e::TransportCommandKind::SetLoop;
+  loop.loopEnabled = true;
+  loop.loopStart = 0;
+  loop.loopEnd = kPpq * 3;
+  rig.tl->apply(loop);
+  rig.play(0);
+  uint64_t violations = 0;
+  for (int k = 0; k < 160; ++k) {
+    tempoStep(rig, slots, s, 120.0 + 20.0 * std::sin(k * 0.2));
+    violations += pq::alloc_trap::countRtViolations([&] {
+      for (int b = 0; b < 12; ++b) {
+        rig.tl->process(rig.time, 64);
+        rig.time += 64;
+      }
+    });
+  }
+  CHECK(violations == 0);
+  CHECK(rig.tl->stats().loopWraps >= 1);
+  CHECK(rig.tl->clipPlayer().stats().kept > 100);
+}
+
 TEST_CASE("AC.fix: a transpose while playing hands a Complex voice over (it plays on until the new one sounds, no gap)") {
   const e::ClipSample s = makeSample(400000, 2, busy);
   for (const pq::dsp::AudioWarp w : {pq::dsp::AudioWarp::Complex, pq::dsp::AudioWarp::ComplexPro}) {
@@ -976,6 +1351,7 @@ TEST_CASE("warp: Complex is sample-aligned (no latency) and keeps a drum loop's 
     rig.tempo({{0, bpm, pq::TempoCurve::Step}});
     // The clip starts at beat 1 (its voice primes before it starts, in step with the song).
     e::AudioClipDesc c = warped(pq::dsp::AudioWarp::Complex, 1, kPpq, kPpq * 8, 120.0);
+    if (bpm == 120.0) c = stretchedAnyway(c, kPpq * 8);
     rig.audio({{1, {c}}}, {loop});
     rig.play(0);
     const SampleTime end = rig.map.ticksToSamples(kPpq * 9, kSr);
@@ -1062,6 +1438,54 @@ TEST_CASE("warp: Complex Pro holds a vowel's formants at +7 st (shift < 5 %); Co
   CHECK(shift[0] - 1.0 > 0.30);
 }
 
+TEST_CASE("a tempo change under more plain Complex clips than there are stretchers: the rest go on in time, as Tones") {
+  const e::ClipSample s = makeSample(48000 * 20, 1, [](uint32_t, int64_t i) {  // a click every beat of the source
+    const double t = static_cast<double>(i % 24000) / kSr;
+    return static_cast<float>(0.7 * std::exp(-t / 0.01) * std::sin(2.0 * std::numbers::pi * 900.0 * t));
+  });
+  auto image = [&](double bpm) {
+    e::AudioBuildOptions o;
+    o.sampleRate = kSr;
+    std::vector<e::AudioTrackDesc> slots;
+    for (uint32_t k = 0; k < 3; ++k) slots.push_back({1 + k, {warped(pq::dsp::AudioWarp::Complex, 1 + k, 0, kPpq * 32, 120.0)}});
+    auto r = e::AudioSequenceImage::build(slots, {s}, tempoMap({{0, bpm, pq::TempoCurve::Step}}), o);
+    REQUIRE(r.ok());
+    return std::move(r.value());
+  };
+  const auto a = image(120.0), b = image(150.0);
+  e::ClipPlayerConfig pc;
+  pc.slots = 3;
+  pc.maxBlockFrames = 240;
+  pc.sampleRate = kSr;
+  pc.stretchVoices = 1;
+  pc.stretchCapacity = 1;
+  e::ClipPlayer p(pc);
+  (void)playDirect(p, *a, 3, 48000, 240);  // beat 2: sample 38400 at 150 BPM
+  CHECK(p.stats().stretchClaims == 0);
+  std::vector<std::vector<float>> out(3);
+  for (SampleTime at = 38400; at < 38400 + 96000; at += 240) {
+    p.beginBlock(240);
+    if (at == 38400) {
+      const e::ClipPlayer::Move m{48000, INT64_MIN};
+      p.setImage(b.get(), at, true, &m);
+    }
+    p.play(0, at, 240);
+    p.endBlock();
+    for (uint32_t k = 0; k < 3; ++k) out[k].insert(out[k].end(), p.channels()[k * e::kClipChannels], p.channels()[k * e::kClipChannels] + 240);
+  }
+  CHECK(p.stats().stretchClaims == 1);
+  CHECK(p.stats().stretchFallbacks >= 2);
+  for (uint32_t k = 0; k < 3; ++k) {
+    CAPTURE(k);
+    for (size_t beat = 1; beat < 5; ++beat) {  // a beat of 150 BPM: 19200 samples
+      CAPTURE(beat);
+      const double on = rmsOf(out[k], beat * 19200, beat * 19200 + 960);
+      CHECK(on > 0.05);
+      CHECK(on > 4.0 * rmsOf(out[k], beat * 19200 - 1920, beat * 19200 - 960));
+    }
+  }
+}
+
 TEST_CASE("warp: an exhausted stretch pool plays Complex as Tones (counted, no click); renders are deterministic") {
   const e::ClipSample s = makeSample(400000, 2, busy);
   auto image = [&](pq::dsp::AudioWarp second) {
@@ -1138,7 +1562,7 @@ std::vector<e::AudioTrackDesc> complexTracks(uint32_t n) {
   for (uint32_t k = 0; k < n; ++k) {
     e::AudioClipDesc c = warped(pq::dsp::AudioWarp::Complex, 1 + k, 0, kPpq * 16, 120.0);
     c.stretch.pitchRatio = k % 2 == 0 ? 1.0 : 1.09;  // copies and sinc reads
-    t.push_back({1 + k, {c}});
+    t.push_back({1 + k, {stretchedAnyway(c, kPpq * 15)}});
   }
   return t;
 }
@@ -1148,12 +1572,6 @@ void command(Rig& rig, e::TransportCommandKind kind, Ticks tick) {
   c.kind = kind;
   c.tick = tick;
   rig.tl->apply(c);
-}
-
-double rmsOf(const std::vector<float>& x, size_t from, size_t to) {
-  double e = 0.0;
-  for (size_t i = from; i < to; ++i) e += static_cast<double>(x[i]) * x[i];
-  return std::sqrt(e / static_cast<double>(to - from));
 }
 
 // The most vocoder chunks one 256-frame block may run per voice: priming at kComplexPrimeRate × the playing rate (pitch
@@ -1346,7 +1764,7 @@ std::vector<float> complexSine(double engineRate, uint32_t block, double ratio, 
   rig.tempo({{0, 120.0, pq::TempoCurve::Step}});
   e::AudioClipDesc c = warped(pq::dsp::AudioWarp::Complex, 1, kPpq, kPpq * 12, 120.0);  // framesPerTick of a 48 kHz file
   c.stretch.pitchRatio = ratio;
-  rig.audio({{1, {c}}}, {s});
+  rig.audio({{1, {stretchedAnyway(c, kPpq * 12)}}}, {s});
   rig.play(0);
   std::vector<float> out = rig.render(static_cast<uint64_t>(engineRate * seconds));
   *stats = rig.tl->clipPlayer().stats();
@@ -1377,6 +1795,7 @@ TEST_CASE("M6 C2: a Complex voice read slower than its resampler's reach per blo
     for (size_t i = 0; i < a.size(); ++i) diff += a[i] != b[i] ? 1u : 0u;
     CHECK(diff == 0);
     CHECK(s64.stretchCells == s1024.stretchCells);
+    CHECK(s64.stretchCells > 500);
     // Playing: pitch rate x 64 frames < one chunk per block; priming (pending, from the look-ahead): at most
     // kComplexPrimeRate x that, rounded up, plus the chunk a block boundary splits.
     CHECK(s64.stretchCellsBlockMax <= 3);
@@ -1409,8 +1828,8 @@ TEST_CASE("M6 H2 / L15: the stretch pool is sized from the project's Complex cli
   rig.tempo({{0, 120.0, pq::TempoCurve::Step}});
   std::vector<e::AudioTrackDesc> t;
   for (uint32_t k = 0; k < kTracks; ++k) {
-    e::AudioClipDesc a = warped(pq::dsp::AudioWarp::Complex, 1 + 2 * k, 0, kPpq * 4, 120.0);
-    e::AudioClipDesc b = warped(pq::dsp::AudioWarp::ComplexPro, 2 + 2 * k, kPpq * 4, kPpq * 4, 120.0);
+    e::AudioClipDesc a = warped(pq::dsp::AudioWarp::Complex, 1 + 2 * k, 0, kPpq * 4, 118.0);
+    e::AudioClipDesc b = warped(pq::dsp::AudioWarp::ComplexPro, 2 + 2 * k, kPpq * 4, kPpq * 4, 118.0);
     a.sample = b.sample = k % 4 == 3 ? 1u : 0u;  // every fourth track mono
     a.crossfadeIn = b.crossfadeIn = 0;
     t.push_back({1 + k, {a, b}});
@@ -1449,7 +1868,7 @@ TEST_CASE("M6 H2: a Complex voice that fell back to Tones takes a stretcher when
   });
   // One stretcher: clip a holds it for 2 beats; clip b (another slot) starts at beat 1 as Tones, and takes the
   // stretcher once a has ended (beat 2 = 1 s at 120 BPM), primed like a locate's start (late, faded in).
-  e::AudioClipDesc a = warped(pq::dsp::AudioWarp::Complex, 1, 0, kPpq * 2, 120.0);
+  e::AudioClipDesc a = warped(pq::dsp::AudioWarp::Complex, 1, 0, kPpq * 2, 118.0);  // (120: read plainly, no stretcher)
   e::AudioClipDesc b = warped(pq::dsp::AudioWarp::Complex, 2, kPpq, kPpq * 8, 120.0);
   b.stretch.pitchRatio = 1.25;
   e::AudioBuildOptions o;

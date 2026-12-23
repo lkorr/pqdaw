@@ -264,6 +264,10 @@ public:
     uint32_t sliceFirst = 0, sliceCount = 0;  // Beats: sliceContent() / sliceFrame()
     dsp::WarpSliceLoop sliceLoop = dsp::WarpSliceLoop::Off;
     float envelope = 100.0f;
+    // Complex / Complex Pro at the source's own tempo and pitch over all it plays (the law within half a frame of a
+    // straight read): a voice that starts on it reads the file as a Warp Off clip does (anchor, step, natural and whole
+    // above are set), without a stretcher.
+    bool plain = false;
     // T6.5 Complex / Complex Pro (the stretcher's settings, pq/dsp/stretch_pool.h StretchParams; the grain fields
     // above are Tones', the fallback when no stretcher is free).
     double formantFactor = 1.0;    // the vocoder's formant shift: pitchRatio^(−formants) (the resampling adds pitchRatio)
@@ -331,6 +335,7 @@ public:
 
 private:
   AudioSequenceImage() = default;
+  static bool playsPlain(const Clip& c, const TempoMap& tempo, double sr, Ticks from, Ticks to, double k);
   static void stretchClip(AudioSequenceImage& img, Clip& c, const AudioClipDesc& d, double sr, std::set<uint32_t>& qs);
   std::vector<Clip> clips_;
   std::vector<uint32_t> slotFirst_;   // numSlots + 1
