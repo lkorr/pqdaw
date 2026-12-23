@@ -15,7 +15,10 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <memory>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #include "../../src/views/src/panel/eq_plot.h"
@@ -28,8 +31,12 @@
 #include "../ui/thread_cpu.h"
 #include "pq/document/commands.h"
 #include "pq/document/paint_eq.h"
+#include "pq/ui/gpu.h"
 #include "pq/ui/image.h"
+#include "pq/ui/offscreen.h"
 #include "pq/ui/overlay.h"
+#include "pq/ui/renderer.h"
+#include "pq/ui/scene_textures.h"
 #include "pq/ui/test_driver.h"
 #include "pq/views/fake_transport.h"
 #include "pq/views/visualizer.h"
@@ -1357,5 +1364,247 @@ TEST_CASE("visualizer turn costs (perf)" * doctest::test_suite("perf")) {
     s.to("front");
     run("Front, playing", 576, play);
     s.ctx.togglePlay();
+  }
+}
+
+// ---- on a screen: the frames of the app's window -------------------------------------------------------------------------------
+
+namespace {
+
+// The stage's tree as the app's window draws it (src/app commands.cpp): frames of what is damaged, over the last one, two in flight,
+// on a device of its own. (The driver's own renderer must not have drawn: textures belong to one.)
+class Screen {
+public:
+  Screen(Turned& stage, bool validation) : s_(stage), now_(stage.d.now()) {
+    GpuOptions o;
+    o.validation = validation;
+    auto g = GpuContext::create(o);
+    REQUIRE(g.ok());
+    gpu = std::move(*g);
+    auto r = Renderer::create(*gpu, OffscreenTarget::kFormat, 2);
+    REQUIRE(r.ok());
+    renderer_ = std::move(*r);
+    auto t = createSceneTextures(*renderer_, s_.d.tree().uiScale());
+    REQUIRE(t.ok());
+    textures_ = std::move(*t);
+    res_ = paintResources(textures_);
+    s_.d.tree().setResources(&res_);
+    resize(s_.d.tree().width(), s_.d.tree().height());
+  }
+  ~Screen() {
+    (void)target_->finish();
+    s_.d.tree().setRoot(std::make_unique<Widget>());  // (its textures go before the device)
+    s_.d.tree().setResources(nullptr);
+  }
+  Screen(const Screen&) = delete;
+  Screen& operator=(const Screen&) = delete;
+
+  void resize(uint32_t w, uint32_t h) {
+    if (target_) REQUIRE(target_->finish().ok());
+    s_.d.tree().setViewport(w, h, s_.d.tree().uiScale());
+    s_.d.tree().damage().addAll();
+    auto t = OffscreenTarget::create(*gpu, w, h, 2);
+    REQUIRE(t.ok());
+    target_ = std::move(*t);
+    REQUIRE(target_->enableProfiling().ok());
+  }
+  struct Cost {
+    double uiMs = 0.0, cpuMs = 0.0;  // the tree's update and paint, the upload and the recording
+    GpuFrameStats gpu;
+    bool full = false;
+  };
+  // One turn of the loop. False: nothing had to be drawn.
+  bool frame(double dt, Cost* cost = nullptr) {
+    using Clock = std::chrono::steady_clock;
+    UiTree& tree = s_.d.tree();
+    const auto t0 = Clock::now();
+    const double c0 = pq::test::threadCpuUs();
+    now_ += dt;
+    tree.update(now_);
+    if (!tree.needsPaint()) return false;
+    if (res_.text) res_.text->beginFrame();
+    if (res_.tiles) res_.tiles->beginFrame();
+    dl_.reset(tree.width(), tree.height());
+    IRect regions[Damage::kMaxRects];
+    ClipRect rects[Damage::kMaxRects];
+    int64_t area = 0;
+    uint32_t n = 0;
+    const bool all = tree.damage().full() || tree.damage().area() * 2 > int64_t{tree.width()} * tree.height();  // (commands.cpp kPartialMaxPercent)
+    if (all) {
+      tree.paint(dl_, res_, now_);
+    } else {
+      n = tree.damageRects(regions, area);
+      for (uint32_t i = 0; i < n; ++i) rects[i] = {regions[i].x, regions[i].y, regions[i].right(), regions[i].bottom()};
+      tree.paint(dl_, res_, now_, std::span<const IRect>(regions, n));
+    }
+    const DrawLayer layer{&dl_, kTransientLayer, 0};
+    FrameDesc f;
+    f.layers = {&layer, 1};
+    f.full = all;
+    f.damage = {rects, n};
+    f.clear = kSceneClearColor;
+    REQUIRE(target_->submit(*renderer_, f).ok());
+    if (cost != nullptr) {
+      cost->uiMs = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+      cost->cpuMs = (pq::test::threadCpuUs() - c0) / 1000.0;
+      cost->full = all;
+      const auto st = target_->lastFrameStats();
+      REQUIRE(st.ok());
+      cost->gpu = *st;
+    }
+    return true;
+  }
+  int run(double seconds) {
+    int drawn = 0;
+    for (int i = 0; i < static_cast<int>(seconds * 144.0); ++i) drawn += frame(1.0 / 144.0) ? 1 : 0;
+    return drawn;
+  }
+  void to(const char* name) {
+    s_.press(name);
+    (void)run(0.8);
+  }
+  // Frames that something else in the application asks for.
+  void idle(int frames) {
+    for (int i = 0; i < frames; ++i) {
+      s_.d.tree().damage().add(Rect{0.0f, 0.0f, 2.0f, 2.0f});
+      REQUIRE(frame(1.0 / 144.0));
+    }
+  }
+  double megabytes() {
+    REQUIRE(target_->finish().ok());
+    return static_cast<double>(gpu->memoryStats().bytes) / 1048576.0;
+  }
+  std::unique_ptr<GpuContext> gpu;
+
+private:
+  Turned& s_;
+  std::unique_ptr<Renderer> renderer_;
+  SceneTextures textures_;
+  PaintResources res_;
+  std::unique_ptr<OffscreenTarget> target_;
+  DrawList dl_;
+  double now_ = 0.0;
+};
+
+// Sixteen tracks in a window as large as the stage.
+void sixteen(Turned& s) {
+  s.many(16);
+  s.w = &s.open({0, 0, static_cast<float>(s.d.tree().width()), static_cast<float>(s.d.tree().height())});
+  s.bars(*s.w, 0, 15);
+  s.ctx.setStartMarker(8 * kBar);
+}
+
+}  // namespace
+
+TEST_CASE("visualizer turn: 3D, Front, another size, minimised and back to Flat on a screen: the validation layer has nothing to say, nothing is drawn at rest") {
+  Turned s(900, 480);
+  s.song();
+  s.w = &s.open({0, 0, 900, 480});
+  s.bars(*s.w, 6, 14);
+  s.ctx.setStartMarker(13 * kBar);
+  Screen v(s, true);
+  if (!v.gpu->validationEnabled()) MESSAGE("the validation layer is not installed: only what is drawn is checked");
+  (void)v.run(0.5);
+  CHECK(v.run(1.0) == 0);
+  const double flat = v.megabytes();
+  double turned = 0.0;
+  for (const char* view : {"turned", "front", "turned"}) {
+    CAPTURE(view);
+    v.to(view);
+    CHECK(v.run(1.0) == 0);
+    s.ctx.play();
+    int drawn = 0;
+    for (int i = 0; i < 60; ++i) {
+      s.transport.setPlayheadTick(static_cast<Ticks>((9.0 + i / 288.0) * static_cast<double>(kBar)));
+      drawn += v.run(1.0 / 143.0);
+    }
+    CHECK(drawn > 50);
+    s.ctx.togglePlay();
+    (void)v.run(0.6);
+    turned = std::max(turned, v.megabytes());
+  }
+  v.resize(1300, 700);
+  (void)v.run(0.5);
+  s.d.tree().setPresented(false);
+  CHECK(v.run(0.3) == 0);
+  s.d.tree().setPresented(true);
+  (void)v.run(0.5);
+  v.resize(700, 420);
+  (void)v.run(0.5);
+  v.to("flat");
+  CHECK(v.run(1.0) == 0);
+  // Its own textures go at once, the target all terrains are drawn in when 600 frames had none (renderer_terrain.cpp kIdleFrames).
+  const double landed = v.megabytes();
+  v.idle(620);
+  MESSAGE("video memory " << flat << " MB flat, " << turned << " MB turned, " << landed << " MB when Flat is reached, " << v.megabytes() << " MB 620 frames later");
+  CHECK(turned > flat + 5.0);
+  CHECK(landed < turned);
+  CHECK(v.megabytes() < flat + 5.0);
+  CHECK(v.gpu->validationErrorCount() == 0);
+}
+
+TEST_CASE("visualizer turn costs on the GPU (perf)" * doctest::test_suite("perf")) {
+  const auto pct = [](std::vector<double> v, double p) {
+    std::sort(v.begin(), v.end());
+    return v.empty() ? 0.0 : v[std::min(v.size() - 1, static_cast<size_t>(p * static_cast<double>(v.size())))];
+  };
+  for (const auto& [wide, high] : {std::pair{1500u, 700u}, std::pair{2560u, 1440u}}) {
+    Turned s(wide, high);
+    sixteen(s);
+    Screen v(s, false);
+    (void)v.run(0.5);
+    const double flat = v.megabytes();
+    // `hz`: 0 one frame after the other (the GPU at its full clock); else as often as that display asks (it may clock down).
+    const auto measure = [&](const std::string& what, double hz, bool playing, auto&& each) {
+      std::vector<double> gpu, ui, cpu;
+      double fragments = 0.0;
+      int whole = 0, drawn = 0;
+      if (playing) s.ctx.play();
+      auto due = std::chrono::steady_clock::now();
+      constexpr int kFrames = 288;
+      for (int f = 0; f < kFrames; ++f) {
+        if (playing) s.transport.setPlayheadTick(static_cast<Ticks>((8.0 + f / 144.0 / 2.0) * static_cast<double>(kBar)));
+        each(f);
+        Screen::Cost c;
+        if (v.frame(1.0 / 144.0, &c)) {
+          gpu.push_back(c.gpu.drawMs), ui.push_back(c.uiMs), cpu.push_back(c.cpuMs);
+          fragments += static_cast<double>(c.gpu.fragments), whole += c.full ? 1 : 0, ++drawn;
+        }
+        if (hz > 0.0) {
+          due += std::chrono::microseconds(static_cast<int64_t>(1e6 / hz));
+          std::this_thread::sleep_until(due);
+        }
+      }
+      if (playing) s.ctx.togglePlay();
+      const double px = static_cast<double>(wide) * high;
+      MESSAGE(wide << " x " << high << ", 16 sources, " << what << std::string(hz > 0.0 ? ", at 144 Hz" : ", back to back") << ": GPU p50 " << pct(gpu, 0.5) << " ms, p95 " << pct(gpu, 0.95) << "; UI thread p50 "
+                   << pct(ui, 0.5) << " ms, p95 " << pct(ui, 0.95) << " (CPU p50 " << pct(cpu, 0.5) << "); " << fragments / std::max(1, drawn) / px << " fragments a pixel; " << drawn << " of " << kFrames
+                   << " frames drawn, " << whole << " in full");
+    };
+    const auto nothing = [](int) {};
+    for (const double hz : {0.0, 144.0}) {
+      measure("Flat, playing", hz, true, nothing);
+      v.to("turned");
+      measure("3D, playing", hz, true, nothing);
+      (void)v.run(0.8);
+      if (hz > 0.0) MESSAGE("video memory " << flat << " MB flat, " << v.megabytes() << " MB in 3D");
+      const Vec2 m = s.middle();
+      s.d.down(m);
+      measure("3D, turned by hand", hz, false, [&](int f) { s.d.move({m.x + 60.0f * std::sin(0.05f * static_cast<float>(f + 1)), m.y + 5.0f}); });
+      s.d.up(m);
+      v.to("turned");
+      measure("3D, at rest", hz, false, nothing);
+      v.to("front");
+      measure("Front, playing", hz, true, nothing);
+      (void)v.run(0.8);
+      if (hz > 0.0) MESSAGE("video memory in Front " << v.megabytes() << " MB");
+      v.to("flat");
+      if (hz > 0.0) {
+        MESSAGE("video memory just after Flat " << v.megabytes() << " MB");
+        measure("Flat again, playing", hz, true, nothing);
+        v.idle(620);
+        MESSAGE("video memory after 620 frames of Flat " << v.megabytes() << " MB");
+      }
+    }
   }
 }
