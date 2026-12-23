@@ -249,6 +249,16 @@ ViewContext::Subscription ViewContext::observe(std::function<void(uint32_t)> fn)
   });
 }
 
+ViewContext::Subscription ViewContext::addCircuitsShown(std::function<void(std::vector<doc::TrackId>&)> fn) {
+  const uint32_t id = nextObserver_++;
+  circuitsShown_.emplace_back(id, std::move(fn));
+  return Subscription([this, id] { std::erase_if(circuitsShown_, [id](const auto& c) { return c.first == id; }); });
+}
+
+void ViewContext::circuitsShown(std::vector<doc::TrackId>& out) const {
+  for (const auto& c : circuitsShown_) c.second(out);
+}
+
 void ViewContext::notify(uint32_t bits) {
   // Index loop: an observer may subscribe others (appended) or unsubscribe (nulled) while we iterate, or notify
   // again (nested); entries are only removed by the outermost call.

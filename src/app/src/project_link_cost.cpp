@@ -15,6 +15,7 @@
 #include <unordered_set>
 
 #include "pq/app/project_link.h"
+#include "pq/app/steady_cost.h"
 #include "pq/engine/inspect.h"
 #include "pq/views/circuit/patch_editor.h"
 #include "pq/views/circuit/probes.h"
@@ -45,6 +46,7 @@ struct ProjectLink::CostState {
   std::unordered_map<uint32_t, float> deviceNs;  // device id → the last reading (UI thread)
   // AF.1 (UI thread): readTrackCosts.
   std::vector<TrackCost> tracks;
+  std::unordered_map<uint32_t, SteadyCost> steady;  // by track id
   engine::ProjectProgram::Costs read;
   uint64_t blocks = 0;
   std::chrono::steady_clock::time_point at{};
@@ -114,9 +116,20 @@ std::span<const ProjectLink::TrackCost> ProjectLink::readTrackCosts() {
       }
     next.push_back({id, c, members});
   }
+  std::vector<float> raw;
+  for (const TrackCost& t : next) raw.push_back(t.percent);
   for (TrackCost& t : next)
     if (const auto it = std::find_if(cs.tracks.begin(), cs.tracks.end(), [&](const TrackCost& o) { return o.track == t.track; }); it != cs.tracks.end())
       t.percent = it->percent + mix * (t.percent - it->percent);
+  std::unordered_map<uint32_t, SteadyCost> steady;
+  for (size_t i = 0; i < next.size(); ++i) {
+    const auto it = cs.steady.find(next[i].track.value);
+    SteadyCost s = it != cs.steady.end() ? it->second : SteadyCost{};
+    s.add(raw[i], dt);
+    next[i].steady = s.value();
+    steady.emplace(next[i].track.value, s);
+  }
+  cs.steady = std::move(steady);
   cs.tracks = std::move(next);
   return cs.tracks;
 }

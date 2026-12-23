@@ -150,6 +150,8 @@ public:
   // wins: a newer one replaces it unpublished — and sweep() swaps it in once the fade is done. convolverPending(): one
   // waits (the caller keeps sweeping). convolverView(): the current one (non-RT: what the link compares).
   void setConvolver(std::unique_ptr<ConvEngine> engine, EpochReclaimer& reclaimer);
+  // Non-RT (AF.2): the engine's history emptied. Only while nothing on the audio thread plays the slot.
+  void resetConvolver();
   bool convolverPending() const;
   const ConvEngine* convolverView() const noexcept { return conv_.load(std::memory_order_acquire); }
   // RT-safe: the engine (null: none), valid until the caller's next quiescent state; only the audio thread runs it.

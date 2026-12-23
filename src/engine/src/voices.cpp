@@ -432,6 +432,15 @@ Status VoiceEngine::prepareLanes(const ImageInterface& io, const VoiceConfig& co
     sp[static_cast<uint32_t>(VoiceSignal::Timbre)] = p + 104;
   }
 
+  clearLanes();
+  return Ok{};
+}
+
+void VoiceEngine::silence() {
+  if (lanes_ != 0) clearLanes();
+}
+
+void VoiceEngine::clearLanes() {
   // Per lane and group state.
   status_.assign(lanes_, LaneStatus::Free);
   noteId_.assign(lanes_, 0);
@@ -517,7 +526,6 @@ Status VoiceEngine::prepareLanes(const ImageInterface& io, const VoiceConfig& co
   opsLastBlock_ = true;  // opBegin_ starts zeroed below anyway
   groupsRun_ = 0;
   stats_ = VoiceStats{};
-  return Ok{};
 }
 
 uint32_t VoiceEngine::laneOf(uint32_t noteId) const noexcept {  // RT-safe

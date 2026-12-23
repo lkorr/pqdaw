@@ -56,6 +56,25 @@
 // dropped at the switch and the buses only they wrote read silence.
 // While a topology is pending (published, not yet switched to), publish() refuses (ErrorCode::Overflow: retry).
 //
+// ---- Understudies (AF.2, docs/plans/AF.md) ----------------------------------------------------------------------
+// A unit can have a second, cheap image that writes the same buses: a player of its own render before the same mixer on
+// the same project params (setUnderstudy). While the unit sleeps, only that image runs: same buses, same latency, so its
+// readers, meters and capture see no difference. The live image stays loaded and keeps taking new images (installed
+// without a fade). askSleep moves it through SleepPhase, at block boundaries, never mid-block:
+//   Live -> Listening -> FallingAsleep -> Asleep -> Hidden -> Waking -> Live
+// While both sides run, the understudy's block is computed first, saved, and combined with the live one's per bus channel
+// (channels the understudy does not write are the live side's). The two are measured against each other in windows of
+// 50 ms; a unit falls asleep only after they agreed below -60 dB for half a second of sound, and wakes calmly only once
+// they agree again. An urgent wake does not wait: its fade is levelled by the correlation measured while the live side
+// ran hidden, 1 / sqrt(1 - 2 g (1 - g) (1 - r)): equal gain for what is alike, equal power for what is not.
+// The disk may fall behind the render it plays: once the understudy's clips hold less than kSleepAheadSeconds for
+// kSleepDrySeconds (a stream just claimed is empty for a moment), the unit wakes by itself, urgently, while what they
+// hold still covers the change-over (SleepInfo::starved; it does not sleep again until asked to be live).
+// Asleep, the live side is cleared off the audio thread (clearSleeper); a unit wakes from a cleared state only, its
+// sounding notes started again by ProjectConfig::restartNotes. Its displays read the live image's taps from the first
+// Hidden block on (the understudy's writes are muted). Without an understudy the cost is one load per block and, per
+// unit, one compare on a line runUnit reads anyway.
+//
 // ---- Idle units (T3.17-fix2, M3 review H1: "silence is free", the unit-level start of T1.x-silence) -------------
 // A unit whose image declares UnitImage::idleAfterBlocks (the compiler proves its outputs are zero when its input
 // buses are silent and no voice sounds, and that its only state is smoothed gains) is not run in a block where every
@@ -321,6 +340,19 @@ struct ProjectConfig {
   // task (units whose sources share a `user` are ordered by run order) and there is no events task. False: one
   // events task gathers every unit's events in run order before the voice units (any EventSource).
   bool slotEvents = false;
+  // AF.2: a waking unit's notes start again: the notes that sound now at event slot `slot` end and begin anew in the
+  // hook's next run (Timeline::restartNotes). RT-safe, called right before the hook. Null: a woken voice unit plays from
+  // its next note on.
+  struct RestartNotes {
+    void (*fn)(void* user, uint32_t slot) noexcept = nullptr;
+    void* user = nullptr;
+  } restartNotes;
+  // AF.2: how many frames clip slot `slot` can still play without the disk (ClipPlayer::framesAhead). RT-safe, called
+  // serially before the hook, for sleeping units only. Null: a sleeping unit's stream is not watched.
+  struct ClipAhead {
+    int64_t (*fn)(void* user, uint32_t slot) noexcept = nullptr;
+    void* user = nullptr;
+  } clipAhead;
   // MT.1 (MT.0 §5): a block runs on the worker pool (setWorkers) only while the measured work of its graph is at least
   // this (µs) and its critical path at most 60 % of it (0: whenever a pool is set and the graph has more than one task
   // — tests). Tunable. MT.1b: the estimate is only the gate; a block that passes it runs a trial of kTrialBlocks on the
@@ -395,6 +427,45 @@ struct TopologyInfo {
   uint32_t reusedBuses = 0, newBuses = 0;
   bool zombiesDropped = false;      // no order kept the removed units feeding their readers (see above)
 };
+
+// AF.2 (see "Understudies").
+enum class SleepPhase : uint8_t {
+  Live,           // the live side alone (the understudy, if there is one, costs nothing)
+  Listening,      // both run, the live side is heard, they are compared
+  FallingAsleep,  // both run, fading to the understudy
+  Asleep,         // the understudy alone
+  Hidden,         // both run, the understudy is heard: the live side warms up
+  Waking,         // both run, fading to the live side
+};
+enum class SleepWant : uint8_t {
+  Live,          // be live, or wake calmly: the fade waits until both sides agree
+  Urgent,        // wake now: kSleepWarmSeconds hidden, then a fade
+  Sleep,         // fall asleep once both sides agreed while they sounded
+  SleepUnheard,  // fall asleep unmeasured: nothing of the unit is heard (a muted track)
+};
+struct SleepInfo {
+  bool understudy = false;
+  SleepPhase phase = SleepPhase::Live;
+  bool cleared = false;           // Asleep: clearSleeper has run, the unit can wake
+  uint32_t windows = 0;           // measured in this phase (kSleepWindowSeconds each) ...
+  uint32_t agreed = 0;            // ... of them the last in a row that agree ...
+  uint32_t sounded = 0;           // ... and sound
+  float differenceDb = 0.0f;      // the last window that sounded: the difference's level against the louder side's
+  bool starved = false;           // its render's stream ran short: it wakes by itself, urgently
+  bool evicted = false;           // a topology took a bus from it: it went live and never sleeps again (drop it)
+};
+inline constexpr double kSleepWindowSeconds = 0.05;
+inline constexpr double kSleepAgreePower = 1e-6;       // -60 dB
+inline constexpr double kSleepFloorPower = 1e-11;      // -110 dBFS: a difference this small agrees whatever the level
+inline constexpr double kSleepQuietPower = 1e-8;       // -80 dBFS: below, a window says nothing about a sound
+inline constexpr uint32_t kSleepSoundingWindows = 10;  // before falling asleep
+inline constexpr uint32_t kSleepCalmWindows = 2;       // before a calm wake, at least (silence agrees too)
+inline constexpr double kSleepFadeSeconds = 0.02;
+inline constexpr double kSleepWarmSeconds = 0.05;
+inline constexpr double kSleepUrgentSeconds = 0.3;
+inline constexpr double kSleepAheadSeconds = 0.75;     // an urgent wake takes 0.35 s; a full ring holds 1 s at 192 kHz
+inline constexpr double kSleepDrySeconds = 0.1;
+inline constexpr double kSleepKeySeconds = 0.005;      // a key played while it wakes
 
 struct CompensationPlan;  // pq/engine/latency_plan.h
 
@@ -488,6 +559,19 @@ public:
   // Non-RT: the sequence of the unit's last reset the audio thread took (0: none yet).
   uint64_t resetsTaken(uint32_t unit) const;
 
+  // AF.2 (see "Understudies"). Non-RT (serialised with publish); `unit` is one of the last published layout.
+  // setUnderstudy: the image's bindings name buses of that layout; every bus it writes is the unit's (it need not write
+  // them all). Errors: as publish(), one it has already, voices. dropUnderstudy: only while the unit is Live and was
+  // asked for nothing else (else Overflow: retry); the image and what it holds are freed.
+  Status setUnderstudy(uint32_t unit, UnitImage image);
+  Status dropUnderstudy(uint32_t unit);
+  // False: no understudy. `calmWindows`: how long both sides must agree in a row before a calm wake is heard; as long as
+  // the unit remembers (between two echoes of a delay they agree although the live side still lacks the next one).
+  bool askSleep(uint32_t unit, SleepWant want, uint32_t calmWindows = kSleepCalmWindows);
+  SleepInfo sleepInfo(uint32_t unit) const;
+  // Once Asleep, before it can wake: clears the live side's state (O(its bytes): milliseconds). True: it is cleared.
+  bool clearSleeper(uint32_t unit);
+
   // One device block (any frame count: split into image blocks of maxBlockFrames). RT-safe; run it with FTZ/DAZ.
   void process(const AudioBlock& block) noexcept;
   AudioCallback callback() noexcept { return {&ProjectProgram::onBlock, this}; }
@@ -569,6 +653,7 @@ private:
   struct Graph;        // MT.1
   struct WorkerLocal;  // MT.1: what each thread of a block has for itself (its ProcessContext, its track inputs)
   struct Reset;        // MX.19
+  struct Understudy;   // AF.2 (project_understudy.inl)
   ProjectProgram(const ProjectConfig& config, ProjectLayout layout);
   static void onBlock(void* self, const AudioBlock& b) noexcept { static_cast<ProjectProgram*>(self)->process(b); }
   // RT.2: its slots' input pointers (in the table of the thread that ran it) back to null. RT-safe
@@ -591,7 +676,11 @@ private:
   bool coveredLocked(const Unit& u, std::span<const BusStore* const> reads, std::span<const uint32_t> clips = {}) const;
   Status pushGraphLocked(std::unique_ptr<Graph> g);  // to the audio thread (Overflow: the ring is full)
   // RT.
-  void install(Unit& u, const Slot& s, Packet* p) noexcept;
+  void install(Unit& u, const Slot& s, Packet* p, bool instant = false) noexcept;
+  void stepUnderstudies(uint32_t frames) noexcept;  // AF.2
+  bool installAsleep(Unit& u, const Slot& s, Understudy& us) noexcept;
+  void evictUnderstudy(Unit& u) noexcept;
+  bool runUnderstudy(Unit& u, const Slot& s, Understudy& us, uint32_t frames, int64_t time, WorkerLocal& w) noexcept;
   void maybeSwitchTopology() noexcept;
   void maybeSwitchCompensation() noexcept;                      // T6.2
   void runLine(DelayLine& l, uint32_t target, uint32_t frames) noexcept;
@@ -687,6 +776,7 @@ private:
   // without a pool (summed and published instead of ranked): two TSC reads per task in a quarter of the blocks.
   static constexpr uint32_t kMeasureEvery = 4;
   static constexpr uint32_t kRankEvery = 16;
+  std::atomic<uint32_t> understudies_{0};           // AF.2: how many units have one (0: a block looks no further)
   bool quiet_ = false;                              // computeQuiet() at the end of the last process()
   float silence_ = 0.0f;
   TransportSnapshot transport_;

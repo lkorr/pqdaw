@@ -389,6 +389,10 @@ public:
   [[nodiscard]] Subscription subscribe(doc::Listener listener);
   // View-state notifications: `fn(bits)` with view_change bits.
   [[nodiscard]] Subscription observe(std::function<void(uint32_t)> fn);
+  // AF.2: whose circuits are open and on screen. A view that can show one adds the tracks when asked (they may repeat);
+  // the playback link asks a few times a second while a track sleeps (such a track wakes). `fn` must not subscribe.
+  [[nodiscard]] Subscription addCircuitsShown(std::function<void(std::vector<doc::TrackId>&)> fn);
+  void circuitsShown(std::vector<doc::TrackId>& out) const;
 
   // --- project I/O (explicit paths) ---
   // New default project; history cleared; the project becomes untitled. Stops the transport.
@@ -1475,6 +1479,7 @@ private:
   std::vector<std::string> scopes_;  // interned in this order (stable ScopeIds across applyKeymap)
 
   uint32_t nextObserver_ = 1;
+  std::vector<std::pair<uint32_t, std::function<void(std::vector<doc::TrackId>&)>>> circuitsShown_;  // AF.2
   int notifyDepth_ = 0;
   std::vector<std::pair<uint32_t, std::function<void(uint32_t)>>> observers_;
 };

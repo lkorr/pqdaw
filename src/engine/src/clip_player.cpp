@@ -575,6 +575,35 @@ void ClipPlayer::slotEnd(uint32_t slot) noexcept {  // RT-safe
     ptrs_[b + c] = on != 0 ? ch0 + static_cast<size_t>(c) * cfg_.maxBlockFrames : zeros_.data();
 }
 
+int64_t ClipPlayer::framesAhead(uint32_t slot) const noexcept {  // RT-safe
+  int64_t least = kNeverDry;
+  if (slot >= cfg_.slots || cfg_.streams == nullptr) return least;
+  for (uint32_t i = slots_[slot].head; i != kNone; i = voices_[i].nextLive) {
+    const Voice& v = voices_[i];
+    if (v.state == State::Releasing || v.clip == nullptr || v.img == nullptr) continue;
+    const media::SampleView& view = v.img->sample(v.clip->sample).view();
+    if (!view.streamed()) continue;
+    const media::StreamId id = v.reader.cursor.stream();
+    const bool plain = v.clip->warp == dsp::AudioWarp::Off && v.clip->step > 0;
+    int64_t have = 0;
+    if (v.reader.cursor.streaming()) {
+      have = cfg_.streams->buffered(id);
+      if (have >= cfg_.streams->remaining(id)) continue;  // the rest of the file is there
+    } else if (!plain) {
+      continue;
+    }
+    if (plain) {
+      const int64_t at = lawAt(v.clip->anchor, v.vs - v.clip->bodyStart, v.clip->step) >> 32;
+      if (at >= view.frames) continue;
+      have += std::max<int64_t>(0, view.residentFrames - at);
+      have = static_cast<int64_t>(static_cast<double>(have) * 4294967296.0 / static_cast<double>(v.clip->step));
+    }
+    if (v.vs + have >= v.clip->playEnd) continue;
+    least = std::min(least, have);
+  }
+  return least;
+}
+
 // ---- voices -----------------------------------------------------------------------------------------------------
 
 void ClipPlayer::link(uint32_t slot, uint32_t idx) noexcept {  // RT-safe
@@ -1389,10 +1418,19 @@ bool ClipPlayer::ensure(Voice& v, Reader& r, const media::SampleView& view, int6
     return true;
   };
   if (forward) {
+    // AF.2: the head was read in place (source()), the reader still stands where it was claimed: its stream, which begins
+    // at the head's end and has been filling since, goes on. (It was claimed anew here: a gap of a disk read, up to 60 ms,
+    // where the head of every streamed file ended.)
+    if (r.started && r.dir == media::Direction::Forward && first > r.hi && r.cursor.skipInHead(first)) {
+      r.off = 0;
+      r.lo = r.hi = first;
+    }
     if (!r.started || r.dir != media::Direction::Forward || first < r.lo || first > r.hi + gap) {
-      if (!adopt(media::Direction::Forward, first >= r.aheadFrame && first - r.aheadFrame <= cap / 2)) {
+      if (!adopt(media::Direction::Forward, first >= r.aheadFrame && (first - r.aheadFrame <= cap / 2 || first <= view.residentFrames))) {
         if (r.started) ++st.streamRestarts;
         r.cursor.start(*cfg_.streams, sample, first, media::Direction::Forward);
+        r.lo = r.hi = first;
+      } else if (first > r.hi && r.cursor.skipInHead(first)) {  // (its first frames were read in the head)
         r.lo = r.hi = first;
       }
       r.dir = media::Direction::Forward;

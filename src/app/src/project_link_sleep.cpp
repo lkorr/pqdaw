@@ -1,0 +1,671 @@
+// AF.2 (docs/plans/AF.md "How AF.2 changes over"): tracks that sleep: they play their render while their circuit rests.
+// A state of the link, not of the document. Nothing starts by itself: requestSleep / requestWake (tests, AF.3's policy).
+//
+//   request    the track must be eligible (readTrackAwake; muted: only what its song reasons say may be ignored), then its
+//              render is made or found (FreezeService::requestSleepRender: one lap of the loop, or the song), loaded into a
+//              clip slot of its own, and the understudy is built on the compile path: the project lowered with this one
+//              track frozen, that one unit compiled, handed to the program (ProjectProgram::setUnderstudy).
+//   asleep     asked while the transport runs inside what was rendered; the program falls asleep once both sides agree.
+//              Then its live side is cleared on the compile path (clearSleeper; its convolvers here).
+//   awake      calm (selected, armed, watched, …) or urgent (an edit that moves the render's key, …): the program's rules.
+//              The request is used up; the understudy, the slot and the stream are given back. A stop wakes too, but keeps
+//              them: a start sounds from nothing (no tails of what lies before), so it begins live and falls asleep again.
+//
+// All but the jobs of the compile path runs on the UI thread. Without a request: one test per tick.
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <map>
+#include <optional>
+#include <unordered_map>
+
+#include "pq/app/project_link.h"
+#include "pq/compile/compile.h"
+#include "pq/document/audibility.h"
+#include "pq/document/store.h"
+#include "pq/dsp/sample_slot.h"
+#include "pq/views/view_context.h"
+
+namespace pq::app {
+
+namespace {
+
+constexpr uint32_t kNone = 0xFFFFFFFFu;
+constexpr uint32_t bit(StayLive s) noexcept { return 1u << static_cast<uint32_t>(s); }
+constexpr uint32_t kCalmReasons = bit(StayLive::Armed) | bit(StayLive::Monitored) | bit(StayLive::Watched) | bit(StayLive::Shown);
+// Also of a muted track: a plugin's render would need its instance, a merged unit is two tracks'.
+constexpr uint32_t kNeverReasons = ~kSongReasons | bit(StayLive::Plugin) | bit(StayLive::LiveInput);
+constexpr double kAwakeEvery = 0.1;            // s: how often the reasons to stay live are asked again
+constexpr double kCalmLimit = 10.0;            // s: a calm wake that finds no agreement becomes an urgent one
+// How long a calm wake must agree: as long as its feedback fades (TrackAwake::settle), 1 s at least, 4 s at most and
+// whenever the circuit has a delay line or a convolution (their echo may come after a gap in which both sides agree).
+constexpr uint32_t kCalmLeast = static_cast<uint32_t>(1.0 / engine::kSleepWindowSeconds + 0.5);
+constexpr uint32_t kCalmMost = 4 * kCalmLeast;
+constexpr double kListenLimit = 60.0;          // s (at least 4 laps): no agreement: it stays live
+constexpr double kLoopSettle = 1.0;            // s: a loop that is being dragged
+constexpr float kCalmTogether = 25.0f;         // % of a core: calm wakes beyond that wait their turn (one always goes)
+
+double nowSeconds() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
+std::string textOf(uint32_t why) {
+  std::string s;
+  for (uint32_t k = 0; k < static_cast<uint32_t>(StayLive::Count); ++k)
+    if ((why >> k & 1u) != 0) s += (s.empty() ? "" : ", ") + std::string(toText(static_cast<StayLive>(k)));
+  return s;
+}
+
+// Nothing of the track is heard whatever plays: it is muted (and no lane moves that), or others are soloed.
+bool unheard(const doc::Project& p, const doc::Track& t) {
+  for (const doc::LanePtr& l : t.lanes)
+    if (l->param.kind == doc::ParamKind::TrackMute) return false;
+  if (t.mixer.mute) return true;
+  const doc::AudibilityMap aud = doc::computeAudibility(p);
+  const doc::TrackAudibility* a = aud.find(t.id);
+  return a != nullptr && !a->output && !a->sends;
+}
+
+// The render document. Arming and monitoring are no edits of it: they wake the track by themselves, calmly.
+std::optional<doc::Project> sleepDocument(const doc::Snapshot& s, doc::TrackId track, const FreezeIndex& ix, FreezeSource& source) {
+  source = {};
+  source.from = s;
+  std::optional<doc::Project> d = freezeDocument(*s, track, ix, &source);
+  const doc::Track* t = d ? doc::findTrackPtr(*d, track) : nullptr;
+  if (t == nullptr || (!t->mixer.arm && t->mixer.monitor == doc::MonitorMode::Auto)) return d;
+  doc::DocumentStore store(std::make_shared<const doc::Project>(std::move(*d)));
+  if (!store.dispatch(doc::SetTrackArm{track, false}).ok() || !store.dispatch(doc::SetTrackMonitor{track, doc::MonitorMode::Auto}).ok()) return std::nullopt;
+  return *store.current();
+}
+
+}  // namespace
+
+struct ProjectLink::Sleeper {
+  enum class Stage : uint8_t { None, Rendering, Loading, Building, Built };
+  doc::TrackId track;
+  bool want = false;
+  Stage stage = Stage::None;
+  std::string why;            // it is live although it was asked to sleep, or why it woke
+  uint64_t serial = 0;        // of the job on the compile path that its answer must name
+  // What it was rendered from.
+  FreezeSource source;
+  doc::Snapshot document;
+  views::TransportLoop loop;
+  bool unheard = false;
+  FreezeService::Render file;
+  SleepRenderStats stats;
+  bool cached = false;
+  double renderSeconds = 0.0, buildMs = 0.0, clearMs = 0.0;
+  media::SampleRef ref;
+  uint32_t slot = kNone;
+  // The understudy.
+  const graph::Schedule* of = nullptr;  // the live unit's schedule when it was built (its mixer is the same while it is)
+  bool asked = false;         // it is to fall asleep / asleep
+  bool waking = false, urgent = false, give = false;  // give: everything back once it is live
+  bool clearing = false;
+  double since = 0.0;         // this phase of the change-over
+  double notBefore = 0.0;     // a render again (a loop being dragged)
+  float cost = 0.0f;          // % of a core, live
+  uint32_t calmWindows = engine::kSleepCalmWindows;  // how long it must agree before a calm wake: what it remembers
+  engine::SleepInfo info;
+};
+
+struct ProjectLink::SleepState {
+  std::map<uint32_t, Sleeper> all;  // by track id
+  double awakeAt = 0.0;
+  uint64_t serial = 0;
+  uint64_t compiles = 0;            // compilesPublished_ when the units were last looked at
+};
+
+void ProjectLink::SleepStateDeleter::operator()(SleepState* s) const noexcept { delete s; }
+ProjectLink::SleepState* ProjectLink::newSleepState() { return new SleepState; }
+
+// ---- What others ask -------------------------------------------------------------------------------------------------
+
+bool ProjectLink::requestSleep(doc::TrackId track) {
+  if (freeze_ == nullptr || !current_ || doc::findTrackPtr(*current_, track) == nullptr) return false;
+  Sleeper& s = sleep_->all[track.value];
+  s.track = track;
+  s.want = true;
+  if (!s.waking) s.why.clear();
+  sleep_->awakeAt = 0.0;
+  pumpSleep();
+  return s.want;
+}
+
+void ProjectLink::requestWake(doc::TrackId track, bool urgent) {
+  const auto it = sleep_->all.find(track.value);
+  if (it == sleep_->all.end()) return;
+  wakeSleeper(it->second, urgent, "asked to wake");
+  pumpSleep();
+}
+
+ProjectLink::TrackSleep ProjectLink::trackSleep(doc::TrackId track) const {
+  TrackSleep r;
+  const auto it = sleep_->all.find(track.value);
+  if (it == sleep_->all.end()) return r;
+  const Sleeper& s = it->second;
+  r.asked = s.want;
+  r.why = s.why;
+  r.stats = s.stats;
+  r.cached = s.cached;
+  r.renderSeconds = s.renderSeconds;
+  r.buildMs = s.buildMs;
+  r.clearMs = s.clearMs;
+  r.frames = s.file.frames;
+  r.channels = s.file.channels;
+  r.differenceDb = s.info.differenceDb;
+  using P = engine::SleepPhase;
+  if (s.stage == Sleeper::Stage::Rendering) {
+    r.state = TrackSleepState::Rendering;
+    r.progress = freeze_ != nullptr ? freeze_->sleepProgress(track) : 0.0f;
+  } else if (s.stage == Sleeper::Stage::Loading || s.stage == Sleeper::Stage::Building) {
+    r.state = TrackSleepState::Rendering;
+    r.progress = 1.0f;
+  } else if (s.stage != Sleeper::Stage::None) {
+    r.state = s.info.phase == P::Asleep || s.info.phase == P::FallingAsleep  ? TrackSleepState::Asleep
+              : s.info.phase == P::Hidden || s.info.phase == P::Waking       ? TrackSleepState::Waking
+                                                                             : TrackSleepState::Ready;
+    if (s.waking && r.state == TrackSleepState::Asleep) r.state = TrackSleepState::Waking;
+  }
+  return r;
+}
+
+// ---- Waking ------------------------------------------------------------------------------------------------------------
+
+uint32_t ProjectLink::sleepUnit(doc::TrackId track) const {
+  const engine::ProjectProgram* program = engine_ ? engine_->program() : nullptr;
+  if (program == nullptr) return kNone;
+  std::lock_guard lock(mutex_);
+  const auto it = meterBus_.find(track.value);
+  return it != meterBus_.end() && it->second < program->layout().busProducer.size() ? program->layout().busProducer[it->second] : kNone;
+}
+
+// The track goes live; what it held is given back (pumpSleep, once it is).
+void ProjectLink::wakeSleeper(Sleeper& s, bool urgent, std::string why) {
+  s.want = false;
+  if (!why.empty()) s.why = std::move(why);
+  if (s.stage != Sleeper::Stage::Built) {
+    giveSleeper(s);
+    return;
+  }
+  s.give = true;
+  leaveSleep(s, urgent);
+}
+
+void ProjectLink::leaveSleep(Sleeper& s, bool urgent) {
+  s.asked = false;
+  if (s.waking && (s.urgent || !urgent)) return;
+  if (!s.waking) s.since = nowSeconds();
+  s.waking = true;
+  s.urgent = urgent;
+  if (urgent || calmTurn(s)) {
+    if (engine::ProjectProgram* program = engine_->program())
+      program->askSleep(sleepUnit(s.track), urgent ? engine::SleepWant::Urgent : engine::SleepWant::Live, s.calmWindows);
+    engine_->wake();
+  }
+  if (freeze_) freeze_->holdSleepRenders(true);
+}
+
+// Whether a calm wake may begin now: those that run are cheap together, or there is none.
+bool ProjectLink::calmTurn(const Sleeper& s) const {
+  float sum = s.cost;
+  bool other = false;
+  for (const auto& [id, x] : sleep_->all)
+    if (&x != &s && x.waking && (x.info.phase == engine::SleepPhase::Hidden || x.info.phase == engine::SleepPhase::Waking)) {
+      sum += x.cost;
+      other = true;
+    }
+  return !other || sum <= kCalmTogether;
+}
+
+// Render, slot, sample: back (nothing plays them any more).
+void ProjectLink::giveSleeper(Sleeper& s) {
+  if (freeze_) freeze_->dropSleepRender(s.track);
+  s.serial = 0;  // (an answer of the compile path comes to nobody)
+  if (!s.file.path.empty()) {
+    std::lock_guard lock(loadMutex_);
+    if (const auto it = loaded_.find(s.file.path); it != loaded_.end() && it->second.done) loaded_.erase(it);
+  }
+  const bool published = s.slot != kNone;
+  s.ref = {};
+  s.file = {};
+  s.slot = kNone;
+  s.of = nullptr;
+  s.stage = Sleeper::Stage::None;
+  s.asked = s.waking = s.urgent = s.give = s.clearing = false;
+  s.info = {};
+  s.source = {};
+  s.document = {};
+  if (published) {
+    if (current_) publishAudio(*current_);
+    std::lock_guard lock(mutex_);
+    releaseFrozenSlot(s.track.value | kSleepSlotKey);
+  }
+}
+
+// publishAudio: the sleep renders, each in its slot (a file that is not loaded yet is asked for).
+void ProjectLink::sleepSlots(const std::function<void(const FrozenPub&, Ticks, Ticks)>& add) {
+  for (auto& [id, s] : sleep_->all) {
+    if (s.slot == kNone || s.file.path.empty()) continue;
+    if (s.ref == nullptr) {
+      requestLoad(s.file.path);  // (a no-op while it loads)
+      std::lock_guard lock(loadMutex_);
+      if (const auto l = loaded_.find(s.file.path); l != loaded_.end() && l->second.done) s.ref = l->second.ref;
+    }
+    if (s.ref == nullptr) continue;
+    FrozenPub f;
+    f.render = s.file;
+    f.ref = s.ref;
+    f.slot = s.slot;
+    add(f, s.loop.enabled ? s.loop.start : 0, s.loop.enabled ? s.loop.end : 0);
+  }
+}
+
+// A Reset (New / Open), another engine: what sleeps is gone with it.
+void ProjectLink::clearSleepers() {
+  if (sleep_->all.empty()) return;
+  auto all = std::exchange(sleep_->all, {});
+  for (auto& [id, s] : all) giveSleeper(s);
+  if (freeze_) freeze_->holdSleepRenders(false);
+}
+
+void ProjectLink::dropSleepers() noexcept { sleep_->all.clear(); }
+
+// Before a document change is applied: a track whose render no longer says what the document does wakes first.
+void ProjectLink::sleepOnChange() {
+  if (sleep_->all.empty() || !current_) return;
+  std::optional<FreezeIndex> ix;
+  sleep_->awakeAt = 0.0;
+  for (auto& [id, s] : sleep_->all) {
+    if (s.stage == Sleeper::Stage::None) continue;
+    const doc::Track* t = doc::findTrackPtr(*current_, s.track);
+    if (t == nullptr) {
+      wakeSleeper(s, true, "deleted");
+      continue;
+    }
+    if (s.unheard && !unheard(*current_, *t)) {
+      wakeSleeper(s, true, "heard again");
+      continue;
+    }
+    if (!ix) ix.emplace(*current_);
+    if (s.source.unchangedIn(current_, *ix)) continue;
+    FreezeSource source;
+    const std::optional<doc::Project> d = sleepDocument(current_, s.track, *ix, source);
+    if (d && s.document && sameRenderDocument(*s.document, *d)) s.source = std::move(source);
+    else wakeSleeper(s, true, "edited");
+  }
+}
+
+// Before a transport command is posted.
+void ProjectLink::sleepOnTransport(const engine::TransportCommand& c) {
+  using K = engine::TransportCommandKind;
+  for (auto& [id, s] : sleep_->all) {
+    if (s.stage == Sleeper::Stage::None) continue;
+    if (c.kind == K::SetLoop) {
+      const bool same = c.loopEnabled == s.loop.enabled && (!c.loopEnabled || (c.loopStart == s.loop.start && c.loopEnd == s.loop.end));
+      if (same) continue;
+      const bool again = s.want;
+      wakeSleeper(s, true, "the loop changed");
+      s.want = again;  // (rendered again once the loop stands still)
+      s.notBefore = nowSeconds() + kLoopSettle;
+    } else if (s.stage == Sleeper::Stage::Built && s.asked &&
+               (c.kind == K::Stop || ((c.kind == K::Locate || c.kind == K::Play) && s.loop.enabled &&
+                                      (c.tick < s.loop.start || c.tick >= s.loop.end)))) {
+      leaveSleep(s, true);
+    }
+  }
+}
+
+// ---- The tick ------------------------------------------------------------------------------------------------------------
+
+void ProjectLink::pumpSleep() {
+  if (sleep_->all.empty() || !current_ || freeze_ == nullptr || engine_->program() == nullptr) return;
+  engine::ProjectProgram& program = *engine_->program();
+  using Stage = Sleeper::Stage;
+  using P = engine::SleepPhase;
+  const double now = nowSeconds();
+  // The renders that ended.
+  for (FreezeService::SleepResult& r : freeze_->takeSleepResults()) {
+    const auto it = sleep_->all.find(r.file.track.value);
+    if (it == sleep_->all.end() || it->second.stage != Stage::Rendering) continue;
+    Sleeper& s = it->second;
+    s.stats = r.stats;
+    s.cached = r.cached;
+    s.renderSeconds = r.renderSeconds;
+    if (!r.ok) {
+      wakeSleeper(s, true, r.error);
+      continue;
+    }
+    s.file = std::move(r.file);
+    s.stage = Stage::Loading;
+    s.slot = slotForTrack(doc::TrackId{s.track.value | kSleepSlotKey | kFrozenSlotKey});
+    if (s.slot == kNone) wakeSleeper(s, true, "no clip slot is free");
+    else publishAudio(*current_);
+  }
+  // What the compile path built or cleared.
+  std::vector<SleepAnswer> answers;
+  {
+    std::lock_guard lock(mutex_);
+    answers.swap(sleepAnswers_);
+  }
+  for (SleepAnswer& a : answers) {
+    const auto it = sleep_->all.find(a.track);
+    if (it == sleep_->all.end() || it->second.serial != a.serial) {
+      if (a.built && a.error.empty()) (void)program.dropUnderstudy(sleepUnit(doc::TrackId{a.track}));  // (asked for nothing yet)
+      continue;
+    }
+    Sleeper& s = it->second;
+    if (!a.built) {
+      s.clearing = false;
+      s.clearMs = a.ms;
+      continue;
+    }
+    s.buildMs = a.ms;
+    if (!a.error.empty()) {
+      wakeSleeper(s, true, a.error);
+      continue;
+    }
+    s.of = a.of;
+    if (a.delays) s.calmWindows = kCalmMost;
+    s.stage = Stage::Built;
+  }
+  // The reasons to stay live.
+  std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> why;  // and how long a calm wake must agree
+  bool looked = false;
+  const bool active = std::any_of(sleep_->all.begin(), sleep_->all.end(), [](const auto& x) { return x.second.want; });
+  if (active && now >= sleep_->awakeAt) {
+    for (const TrackAwake& a : readTrackAwake()) {
+      const double windows = std::ceil(a.settle / engine::kSleepWindowSeconds);
+      why.emplace(a.track.value, std::pair{a.why, a.convolves || !(windows < kCalmMost) ? kCalmMost : std::max(kCalmLeast, static_cast<uint32_t>(windows))});
+      looked = true;
+    }
+    if (looked) sleep_->awakeAt = now + kAwakeEvery;
+  }
+  // The units after a compile (a new mixer: the understudy's is the old one).
+  std::unordered_map<uint32_t, const graph::Schedule*> units;
+  if (const uint64_t n = compilesPublished_.load(std::memory_order_acquire); n != sleep_->compiles) {
+    std::unique_lock lock(compileMutex_, std::try_to_lock);
+    if (lock.owns_lock() && deferred_.empty() && compiler_ && lowered_) {
+      sleep_->compiles = n;
+      const std::vector<uint32_t>& unitOf = compiler_->partition().unitOf;
+      for (size_t i = 0; i < lowered_->trackIds.size() && i < unitOf.size(); ++i)
+        if (unitOf[i] < compiler_->numUnits()) units.emplace(lowered_->trackIds[i].value, sleepDelayed(unitOf[i]) ? nullptr : compiler_->unit(unitOf[i]).schedule.get());
+    }
+  }
+  const bool known = report_.commands >= commandsPosted_;
+  const bool playing = known && report_.playing && !report_.countingIn;
+  bool waking = false;
+  for (auto& [id, s] : sleep_->all) {
+    const doc::Track* t = doc::findTrackPtr(*current_, s.track);
+    if (looked && s.want) {
+      const auto it = why.find(id);
+      const bool silent = t != nullptr && unheard(*current_, *t);
+      const uint32_t w = it == why.end() ? kNone : silent ? it->second.first & kNeverReasons : it->second.first;
+      if (w != 0) wakeSleeper(s, (w & ~kCalmReasons) != 0, it == why.end() ? "not a track that plays" : textOf(w));
+      else if (s.stage == Stage::None && !s.waking && now >= s.notBefore) {
+        s.unheard = silent && it->second.first != 0;
+        s.calmWindows = it->second.second;
+        s.loop = loop_;
+        if (!s.loop.enabled) s.loop = {0, 0, false};
+        FreezeIndex ix(*current_);
+        std::optional<doc::Project> d = sleepDocument(current_, s.track, ix, s.source);
+        if (!d) {
+          wakeSleeper(s, true, "nothing to render");
+          continue;
+        }
+        s.document = std::make_shared<const doc::Project>(std::move(*d));
+        s.why.clear();
+        for (const TrackCost& c : readTrackCosts())
+          if (c.track == s.track) s.cost = c.steady / static_cast<float>(std::max(1u, c.members));
+        FreezeService::SleepRequest rq;
+        rq.track = s.track;
+        rq.document = s.document;
+        rq.loop = s.loop.enabled;
+        rq.unheard = s.unheard;
+        rq.from = s.loop.start;
+        rq.to = s.loop.end;
+        rq.cacheDir = freezeCacheDir();
+        rq.projectDir = ctx_ != nullptr ? ctx_->projectDir() : cfg_.projectDir;
+        s.stage = Stage::Rendering;
+        freeze_->requestSleepRender(std::move(rq));
+      }
+    }
+    if (s.stage == Stage::Loading) {
+      bool done = false;
+      std::string error;
+      {
+        std::lock_guard lock(loadMutex_);
+        if (const auto l = loaded_.find(s.file.path); l != loaded_.end() && l->second.done) {
+          done = true;
+          error = l->second.error;
+        }
+      }
+      if (done && s.ref == nullptr && !error.empty()) wakeSleeper(s, true, error);
+      else if (s.ref != nullptr) {
+        s.stage = Stage::Building;
+        s.serial = ++sleep_->serial;
+        postSleepJob(SleepJob{true, id, s.serial, s.slot, s.file.channels == 1});
+      }
+    }
+    if (s.stage != Stage::Built) continue;
+    const uint32_t unit = sleepUnit(s.track);
+    s.info = program.sleepInfo(unit);
+    if (!s.info.understudy || s.info.evicted) {  // (a topology it does not fit into; a deleted track's went with its unit)
+      (void)program.askSleep(unit, engine::SleepWant::Live);
+      if (s.info.understudy && !program.dropUnderstudy(unit).ok()) {
+        waking = true;
+        continue;
+      }
+      if (s.why.empty()) s.why = "its connections changed";
+      const bool again = s.want;
+      giveSleeper(s);
+      s.want = again && t != nullptr;
+      continue;
+    }
+    if (const auto u = units.find(id); u != units.end() && u->second != s.of && !s.give) {
+      const bool again = s.want;
+      wakeSleeper(s, true, "its mixer changed");
+      s.want = again;
+    }
+    if (s.info.starved && !s.give) wakeSleeper(s, true, "the disk is too slow");  // (it wakes already: the program saw it first)
+    if (s.info.phase == P::Asleep && !s.info.cleared && !s.clearing) {
+      s.clearing = true;
+      s.serial = ++sleep_->serial;
+      postSleepJob(SleepJob{false, id, s.serial, 0, false});
+    }
+    if (s.waking) {
+      if (s.info.phase == P::Asleep) s.since = now;  // (waiting for its turn is no search for agreement)
+      if (!s.urgent && now - s.since > kCalmLimit) leaveSleep(s, true);
+      else if (!s.urgent && s.info.phase == P::Asleep && s.info.cleared && calmTurn(s)) {
+        program.askSleep(unit, engine::SleepWant::Live, s.calmWindows);
+        engine_->wake();
+      }
+      if (s.info.phase != P::Live) {
+        waking = true;
+        continue;
+      }
+      s.waking = s.urgent = false;
+      if (s.give) {
+        if (!program.dropUnderstudy(unit).ok()) {
+          s.waking = waking = true;
+          continue;
+        }
+        const bool again = s.want;
+        giveSleeper(s);
+        s.want = again;
+        continue;
+      }
+    }
+    const bool inside = playing && (!s.loop.enabled || (report_.tick >= s.loop.start && report_.tick < s.loop.end));
+    if (s.want && !s.asked && inside) {
+      s.asked = program.askSleep(unit, s.unheard ? engine::SleepWant::SleepUnheard : engine::SleepWant::Sleep);
+      s.since = now;
+    } else if (s.asked && known && !playing) {  // (it stopped by itself)
+      leaveSleep(s, true);
+      waking = true;
+    } else if (s.asked && s.info.phase == P::Listening) {
+      double limit = kListenLimit;
+      if (s.loop.enabled) limit = std::max(limit, 4.0 * static_cast<double>(s.file.frames) / cfg_.sampleRate);
+      if (static_cast<double>(s.info.windows) * engine::kSleepWindowSeconds > limit) {
+        char db[64];
+        std::snprintf(db, sizeof(db), "it does not play as its render does (%.0f dB)", static_cast<double>(s.info.differenceDb));
+        wakeSleeper(s, true, db);
+      }
+    }
+  }
+  freeze_->holdSleepRenders(waking);
+}
+
+// ---- The compile path ----------------------------------------------------------------------------------------------------
+
+void ProjectLink::postSleepJob(const SleepJob& j) {
+  if (!cfg_.compileThread) {
+    runSleepJob(j);
+    return;
+  }
+  {
+    std::lock_guard lock(mutex_);
+    sleepJobs_.push_back(j);
+  }
+  cv_.notify_all();
+}
+
+void ProjectLink::runSleepJob(const SleepJob& j) {
+  SleepAnswer a;
+  a.track = j.track;
+  a.serial = j.serial;
+  a.built = j.build;
+  std::lock_guard compileLock(compileMutex_);
+  const double t0 = nowSeconds();
+  if (j.build) a.error = buildUnderstudy(j, a);
+  else clearLiveSide(doc::TrackId{j.track});
+  a.ms = (nowSeconds() - t0) * 1e3;
+  std::lock_guard lock(mutex_);
+  sleepAnswers_.push_back(std::move(a));
+}
+
+// compileMutex_ held; the unit sleeps and cannot wake before clearSleeper: its state outside the image first.
+void ProjectLink::clearLiveSide(doc::TrackId track) {
+  std::vector<std::shared_ptr<dsp::SampleSlot>> slots;
+  {
+    std::lock_guard lock(mutex_);
+    if (loweredFrom_)
+      for (const MetaSlot& m : metaSlots_)
+        if (m.live && m.convolve && m.sample)
+          if (const doc::Track* t = doc::findDevice(*loweredFrom_, m.device).track; t != nullptr && t->id == track) slots.push_back(m.sample);
+  }
+  engine::ProjectProgram* program = engine_->program();
+  const uint32_t unit = sleepUnit(track);
+  if (program == nullptr || program->sleepInfo(unit).phase != engine::SleepPhase::Asleep) return;
+  for (const auto& s : slots) s->resetConvolver();
+  (void)program->clearSleeper(unit);
+}
+
+// Whether the compensation plan delays what unit `u` (compiler_'s) reads: its render has no such delay.
+bool ProjectLink::sleepDelayed(uint32_t u) const {  // compileMutex_ held
+  if (!lastPlan_) return false;
+  const engine::CompensationPlan& p = *lastPlan_;
+  return (u < p.delays.size() && !p.delays[u].empty()) || (u < p.clipDelays.size() && !p.clipDelays[u].empty()) ||
+         (u < p.eventDelay.size() && p.eventDelay[u] != 0);
+}
+
+// compileMutex_ held. "" with the live unit's schedule and what it remembers, or why not.
+std::string ProjectLink::buildUnderstudy(const SleepJob& j, SleepAnswer& a) {
+  engine::ProjectProgram* program = engine_->program();
+  if (program == nullptr || !compiler_ || !lowered_ || !loweredFrom_ || !deferred_.empty() || program->topologyPending())
+    return "the project is being compiled";
+  const auto at = std::find(lowered_->trackIds.begin(), lowered_->trackIds.end(), doc::TrackId{j.track});
+  if (at == lowered_->trackIds.end()) return "the track is not played";
+  const auto index = static_cast<uint32_t>(at - lowered_->trackIds.begin());
+  const uint32_t liveUnit = compiler_->partition().unitOf[index];
+  if (compiler_->partition().units[liveUnit].merged()) return std::string(toText(StayLive::Merged));
+  if (sleepDelayed(liveUnit)) return "what it plays is delayed to meet a track with latency";
+  // The project with this track frozen.
+  doc::DocumentStore store(loweredFrom_);
+  if (Status s = store.dispatch(doc::SetTrackFrozen{doc::TrackId{j.track}, true}); !s.ok()) return s.error().message;
+  doc::LowerOptions lo;
+  lo.library = &devices_->library();
+  lo.devices = devices_.get();
+  lo.slotOf = [this](doc::TrackId id) { return slotForTrack(id); };
+  lo.clipSlotOf = lo.slotOf;
+  lo.tuningTableOf = [this](doc::TuningId id, const doc::TuningDef& def) { return tuningTable(id, def); };
+  lo.metaSlotOf = [this](doc::DeviceId d, std::string_view path, uint32_t k) { return metaSlotFor(d, path, k); };
+  lo.curveSlotOf = [this](doc::DeviceId d, std::string_view param) { return curveSlotFor(d, param); };
+  if (plugins_) {
+    lo.pluginSlotOf = [this](doc::DeviceId d) { return plugins_->slotOf(d); };
+    lo.pluginLatencyOf = [this](doc::DeviceId d) { return plugins_->latencyOf(d); };
+  }
+  std::unordered_map<uint32_t, uint32_t> frozen;
+  {
+    std::lock_guard lock(mutex_);
+    frozen = frozenReady_;
+  }
+  frozen[j.track] = j.slot | (j.mono ? kFrozenMonoBit : 0u);
+  lo.frozenSlotOf = [&](doc::TrackId t) {
+    const auto it = frozen.find(t.value);
+    return it != frozen.end() ? it->second & ~kFrozenMonoBit : graph::kNone;
+  };
+  lo.frozenMono = [&](doc::TrackId t) {
+    const auto it = frozen.find(t.value);
+    return it != frozen.end() && (it->second & kFrozenMonoBit) != 0;
+  };
+  CutSet cut;
+  {
+    std::lock_guard lock(cutMutex_);
+    cut = cut_;
+  }
+  if (!cut.empty()) lo.cutWires = [&](doc::WireId w) { return cut.count(w.value) != 0; };
+  auto lowered = doc::lower(*store.current(), lo, lowered_.get());
+  if (!lowered.ok()) return lowered.error().message;
+  doc::LoweredProject& lp = lowered.value();
+  lp.graph.tracks[index].shadow = true;  // (its displays are the live circuit's: no taps of its own, AQ.8)
+  if (lp.trackIds != lowered_->trackIds) return "the project lowers differently without its circuit";
+  for (size_t i = 0; i < lp.patches.size(); ++i)
+    if (i != index && lp.patches[i] != lowered_->patches[i]) return "another track reads its circuit";
+  engine::ProjectCompiler side = *compiler_;  // (its units are shared; `compiler_` stays what the program runs)
+  std::vector<engine::ProjectParamLink> links;
+  for (const doc::LoweredParam& x : lp.params)
+    if (const uint32_t slot = slotForParam(paramSlotKey(*loweredFrom_, x.key)); slot != kNone) links.push_back({x.track, x.name, slot});
+  side.setParamLinks(std::move(links));
+  side.setOnBind({});  // (no probes, no cost meters: those are the live circuit's)
+  const engine::UnitBackend jit = compile::jitUnitBackend(true);
+  const uint32_t dirty[1] = {index};
+  auto tb = side.rebuild(lp.graph, dirty, jit_ != nullptr ? &jit : nullptr);
+  if (!tb.ok()) return tb.error().message;
+  if (tb.value().compiled != 1) return "another track reads its circuit";
+  const uint32_t unit = side.partition().unitOf[index];
+  engine::UnitImage image = std::move(tb.value().units[unit].image);
+  // Its buses, as the running layout numbers them.
+  const engine::ProjectLayout& from = tb.value().layout;
+  uint32_t liveIndex = kNone;
+  {
+    std::lock_guard lock(mutex_);
+    const engine::ProjectLayout& to = program->layout();
+    auto map = [&](engine::BusRef& r) {
+      if (r.bus == engine::kNoBus) return true;
+      const auto it = std::find(to.busKey.begin(), to.busKey.end(), from.busKey[r.bus]);
+      if (it == to.busKey.end() || to.busWidth[static_cast<size_t>(it - to.busKey.begin())] != from.busWidth[r.bus]) return false;
+      r.bus = static_cast<uint32_t>(it - to.busKey.begin());
+      return true;
+    };
+    bool fits = true;
+    for (engine::BusRef& r : image.in) fits = map(r) && fits;
+    for (engine::BusRef& r : image.out) fits = map(r) && fits;
+    if (!fits) return "its render has other channels than its circuit";
+    const auto it = meterBus_.find(j.track);
+    if (it != meterBus_.end()) liveIndex = to.busProducer[it->second];
+  }
+  if (liveIndex == kNone) return "the track has no output";
+  for (const std::string& k : compiler_->unit(liveUnit).writeKeys) {  // a bus only the circuit fills must have no reader
+    const std::vector<std::string>& w = side.unit(unit).writeKeys;
+    if (std::find(w.begin(), w.end(), k) != w.end()) continue;
+    for (uint32_t u = 0; u < compiler_->numUnits(); ++u)
+      if (const std::vector<std::string>& r = compiler_->unit(u).readKeys; u != liveUnit && std::find(r.begin(), r.end(), k) != r.end())
+        return "another track reads its circuit";
+  }
+  if (Status s = program->setUnderstudy(liveIndex, std::move(image)); !s.ok()) return s.error().message;
+  a.of = compiler_->unit(liveUnit).schedule.get();
+  a.delays = std::max(a.of->state.globalBytes, a.of->state.voiceBytes) >= cfg_.sampleRate * sizeof(float);
+  return {};
+}
+
+}  // namespace pq::app

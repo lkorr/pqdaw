@@ -262,14 +262,14 @@ std::shared_ptr<doc::Track> normalTrack(const doc::Track& t, bool content, bool 
 
 std::string keyField(uint64_t v) { return hex64(v); }
 
-fs::path metaPath(const fs::path& dir, doc::TrackId track) {
-  return dir / pathFromUtf8(std::to_string(track.value) + ".json");
+fs::path metaPath(const fs::path& dir, doc::TrackId track, bool sleep) {
+  return dir / pathFromUtf8(std::to_string(track.value) + (sleep ? "-sleep.json" : ".json"));
 }
 
 // The render a cache `.json` describes, if it matches `key` and its WAV exists.
-std::optional<FreezeService::Render> lookupCache(const fs::path& dir, doc::TrackId track, const FreezeKey& key) {
+std::optional<FreezeService::Render> lookupCache(const fs::path& dir, doc::TrackId track, const FreezeKey& key, bool sleep = false) {
   std::error_code ec;
-  const fs::path meta = metaPath(dir, track);
+  const fs::path meta = metaPath(dir, track, sleep);
   if (!fs::is_regular_file(meta, ec)) return std::nullopt;
   std::ifstream in(meta, std::ios::binary);
   std::stringstream ss;
@@ -308,7 +308,7 @@ std::string cacheFileOf(const fs::path& meta) {
 }
 
 Status writeCacheMeta(const fs::path& dir, doc::TrackId track, const FreezeKey& key, const fs::path& wav,
-                      uint64_t frames, uint32_t channels) {
+                      uint64_t frames, uint32_t channels, bool sleep = false) {
   json j;
   j["version"] = 2;
   j["track"] = track.value;
@@ -321,8 +321,9 @@ Status writeCacheMeta(const fs::path& dir, doc::TrackId track, const FreezeKey& 
   j["file"] = utf8Of(wav.filename());
   j["frames"] = frames;
   j["channels"] = channels;
-  const fs::path meta = metaPath(dir, track);
-  const fs::path tmp = dir / pathFromUtf8(std::to_string(track.value) + ".json.part");
+  const fs::path meta = metaPath(dir, track, sleep);
+  fs::path tmp = meta;
+  tmp += ".part";
   {
     std::ofstream o(tmp, std::ios::binary | std::ios::trunc);
     o << j.dump(2);
@@ -841,6 +842,264 @@ Result<OwnRender> renderTrackOwn(const OwnRenderRequest& rq) {
   return out;
 }
 
+// ---- AF.2: a sleeping track's render --------------------------------------------------------------------------------
+
+namespace {
+// One lap after the other into two raw files in turn, each compared with the one before in windows of 50 ms.
+class LapSink final : public engine::AudioSink {
+public:
+  LapSink(const fs::path& a, const fs::path& b, uint64_t lap, uint32_t window) : lap_(lap), window_(window) {
+    path[0] = a;
+    path[1] = b;
+  }
+  Status begin(uint32_t ch, uint32_t, uint64_t) override {
+    channels = ch;
+    return open();
+  }
+  Status write(const float* const* x, uint32_t frames) override {
+    for (uint32_t done = 0; done < frames && !settled;) {
+      const auto n = static_cast<uint32_t>(std::min<uint64_t>(frames - done, std::min<uint64_t>(lap_ - pos_, window_ - inWindow_)));
+      now_.resize(static_cast<size_t>(n) * channels);
+      for (uint32_t f = 0; f < n; ++f)
+        for (uint32_t c = 0; c < channels; ++c) now_[static_cast<size_t>(f) * channels + c] = x[c][done + f];
+      const auto bytes = static_cast<std::streamsize>(now_.size() * sizeof(float));
+      out_.write(reinterpret_cast<const char*>(now_.data()), bytes);
+      if (!out_) return freezeError("cannot write " + utf8Of(path[laps & 1]));
+      if (laps != 0) {
+        before_.resize(now_.size());
+        in_.read(reinterpret_cast<char*>(before_.data()), bytes);
+        if (!in_) return freezeError("cannot read " + utf8Of(path[(laps + 1) & 1]));
+        for (size_t i = 0; i < now_.size(); ++i) {
+          const double a = now_[i], b = before_[i];
+          aa_ += a * a;
+          bb_ += b * b;
+          ee_ += (a - b) * (a - b);
+        }
+      }
+      for (const float v : now_) peak = std::max(peak, std::fabs(v));
+      finite_ = finite_ && std::isfinite(peak);
+      done += n;
+      pos_ += n;
+      inWindow_ += n;
+      if (inWindow_ == window_ || pos_ == lap_) endWindow();
+      if (pos_ == lap_)
+        if (Status s = endLap(); !s) return s;
+    }
+    return Ok{};
+  }
+  Status end() override { return Ok{}; }
+  void close() {
+    out_.close();
+    in_.close();
+  }
+  const fs::path& last() const { return path[(laps + 1) & 1]; }  // the lap finished last
+
+  fs::path path[2];
+  uint32_t channels = 0, laps = 0;  // finished
+  bool settled = false, any = false;  // any: the second lap whatever it is
+  double worstDb = -300.0;          // of the last finished lap against the one before
+  float peak = 0.0f;                // of the running lap (of the last one, once settled)
+
+private:
+  Status open() {
+    close();
+    out_.open(path[laps & 1], std::ios::binary | std::ios::trunc);
+    if (!out_) return freezeError("cannot write " + utf8Of(path[laps & 1]));
+    if (laps != 0) {
+      in_.open(path[(laps + 1) & 1], std::ios::binary);
+      if (!in_) return freezeError("cannot read " + utf8Of(path[(laps + 1) & 1]));
+    }
+    return Ok{};
+  }
+  void endWindow() {
+    // (the floor: -110 dBFS, as the understudy's: below it nothing is left to agree on)
+    const double n = static_cast<double>(inWindow_) * channels;
+    if (ee_ > engine::kSleepFloorPower * n) worst_ = std::max(worst_, ee_ / std::max(aa_, bb_));
+    aa_ = bb_ = ee_ = 0.0;
+    inWindow_ = 0;
+  }
+  Status endLap() {
+    out_.flush();
+    if (!out_) return freezeError("cannot write " + utf8Of(path[laps & 1]));
+    if (laps != 0) {
+      worstDb = 10.0 * std::log10(std::max(worst_, 1e-30));
+      settled = finite_ && (any || worstDb <= kSleepAgreeDb);
+    }
+    ++laps;
+    worst_ = 0.0;
+    pos_ = 0;
+    if (settled) {
+      close();
+      return Ok{};
+    }
+    peak = 0.0f;
+    return open();
+  }
+  std::ofstream out_;
+  std::ifstream in_;
+  uint64_t lap_, pos_ = 0;
+  uint32_t window_, inWindow_ = 0;
+  std::vector<float> now_, before_;
+  double aa_ = 0.0, bb_ = 0.0, ee_ = 0.0, worst_ = 0.0;
+  bool finite_ = true;
+};
+
+// The main sink of a lap render: stops it once the laps agree or it is cancelled, and stands still while it is held.
+class LapGate final : public engine::AudioSink {
+public:
+  LapSink* laps = nullptr;
+  const std::atomic<bool>* cancel = nullptr;
+  const std::atomic<bool>* hold = nullptr;
+  std::atomic<float>* progress = nullptr;
+  uint64_t total = 1, done = 0;
+  bool stopped = false;
+  Status begin(uint32_t, uint32_t, uint64_t) override { return Ok{}; }
+  Status write(const float* const*, uint32_t frames) override {
+    done += frames;
+    if (progress != nullptr) progress->store(static_cast<float>(static_cast<double>(done) / static_cast<double>(total)), std::memory_order_relaxed);
+    waitWhileHeld(hold, cancel);
+    if (cancel != nullptr && cancel->load(std::memory_order_relaxed)) stopped = true;
+    if (stopped || laps->settled) return Error{ErrorCode::Unknown, "lap render stopped", {}};
+    return Ok{};
+  }
+  Status end() override { return Ok{}; }
+  static void waitWhileHeld(const std::atomic<bool>* hold, const std::atomic<bool>* cancel) {
+    while (hold != nullptr && hold->load(std::memory_order_relaxed) && !(cancel != nullptr && cancel->load(std::memory_order_relaxed)))
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+};
+}  // namespace
+
+Result<OwnRender> renderTrackAsHeard(const OwnRenderRequest& rq, bool loop, bool unheard, SleepRenderStats* stats,
+                                     const std::atomic<bool>* hold) {
+  if (!rq.project) return freezeError("no document");
+  if (rq.to <= rq.from) return freezeError("empty range");
+  if (rq.file.empty()) return freezeError("no file");
+  SleepRenderStats st;
+  auto link = makeOfflineLink(rq.project, rq.rate, rq.projectDir, rq.chanceSeed, rq.jit, {rq.track}, {});
+  if (!link) return link.error();
+  const engine::ProjectProgram* program = (*link)->engine().program();
+  const std::string busKey = std::to_string(rq.track.value) + ":own";
+  uint32_t bus = engine::kNoBus;
+  if (program != nullptr)
+    for (uint32_t b = 0; b < program->layout().busKey.size(); ++b)
+      if (program->layout().busKey[b] == busKey) bus = b;
+  if (bus == engine::kNoBus) return freezeError("track " + std::to_string(rq.track.value) + " has no own bus");
+  fs::path part = rq.file;
+  part += ".part";
+  auto rename = [&]() -> Status {
+    std::error_code ec;
+    fs::rename(part, rq.file, ec);
+    if (!ec) return Ok{};
+    removeQuietly(part);
+    return freezeError("cannot write " + utf8Of(rq.file) + ": " + ec.message());
+  };
+  OwnRender out;
+  if (!loop) {
+    OwnSink sink(part);
+    PassSpec spec;
+    spec.from = rq.from;
+    spec.to = rq.to;
+    spec.tailMaxSeconds = rq.tailMaxSeconds;
+    spec.untrimmed = true;
+    spec.targets.push_back(PassTarget{bus, &sink});
+    spec.cancel = rq.cancel;
+    spec.progress = [&](uint64_t done, uint64_t total) {
+      LapGate::waitWhileHeld(hold, rq.cancel);
+      if (rq.progress != nullptr)
+        rq.progress->store(static_cast<float>(static_cast<double>(done) / static_cast<double>(std::max<uint64_t>(total, 1))), std::memory_order_relaxed);
+    };
+    auto r = renderPass(**link, *rq.project, spec);
+    link->reset();
+    if (!r || r->cancelled) {
+      removeQuietly(part);
+      if (!r) return r.error();
+      out.cancelled = true;
+      return out;
+    }
+    if (Status s = rename(); !s) return s.error();
+    out.frames = r->targets.at(0).frames;
+    out.peak = r->targets.at(0).peak;
+    out.channels = sink.channels;
+    st.seconds = static_cast<double>(out.frames) / rq.rate;
+    st.laps = 1;
+    if (stats != nullptr) *stats = st;
+    return out;
+  }
+  const TempoMap& tempo = rq.project->timeline->tempoMap;
+  const int64_t lap = tempo.ticksToSamples(rq.to, rq.rate) - tempo.ticksToSamples(rq.from, rq.rate);
+  if (lap <= 0) return freezeError("empty range");
+  (*link)->setLoop(views::TransportLoop{rq.from, rq.to, true});
+  if (auto s = (*link)->settleOffline(rq.from, kSettleMinSeconds, kSettleMaxSeconds); !s) return s.error();
+  const auto most = std::max<uint64_t>(kSleepLapsMin, static_cast<uint64_t>(kSleepLapSeconds * rq.rate / static_cast<double>(lap)));
+  fs::path a = rq.file, b = rq.file;
+  a += ".a.part";
+  b += ".b.part";
+  LapSink laps(a, b, static_cast<uint64_t>(lap), static_cast<uint32_t>(std::max(1.0, engine::kSleepWindowSeconds * rq.rate)));
+  laps.any = unheard;
+  auto finally = [&] {
+    laps.close();
+    removeQuietly(a);
+    removeQuietly(b);
+  };
+  LapGate gate;
+  gate.laps = &laps;
+  gate.cancel = rq.cancel;
+  gate.hold = hold;
+  gate.progress = rq.progress;
+  gate.total = most * static_cast<uint64_t>(lap);
+  engine::BusCapture capture;
+  capture.buses = {bus};
+  capture.sinks = {&laps};
+  auto r = (*link)->renderOffline(rq.from, gate.total, gate, 0, &capture);
+  link->reset();
+  st.laps = laps.laps;
+  st.differenceDb = laps.worstDb;
+  st.seconds = static_cast<double>(gate.done) / rq.rate;
+  if (stats != nullptr) *stats = st;
+  if (gate.stopped) {
+    finally();
+    out.cancelled = true;
+    return out;
+  }
+  if (!laps.settled) {
+    finally();
+    if (!r) return r.error();
+    char db[32];
+    std::snprintf(db, sizeof(db), "%.0f dB", laps.worstDb);
+    return freezeError("its laps do not settle: after " + std::to_string(laps.laps) + " the last two differ by " + db);
+  }
+  // The settled lap → the WAV.
+  Status written = [&]() -> Status {
+    media::WavWriter w;
+    w.enableRf64(longWavLimit());
+    if (Status s = w.open(part, laps.channels, static_cast<uint32_t>(std::lround(rq.rate))); !s) return s;
+    std::ifstream in(laps.last(), std::ios::binary);
+    constexpr uint32_t kChunk = 16384;
+    std::vector<float> x(static_cast<size_t>(kChunk) * laps.channels), split(x.size());
+    std::vector<const float*> ptr(laps.channels);
+    for (uint32_t c = 0; c < laps.channels; ++c) ptr[c] = split.data() + static_cast<size_t>(c) * kChunk;
+    for (int64_t at = 0; at < lap;) {
+      const auto n = static_cast<uint32_t>(std::min<int64_t>(kChunk, lap - at));
+      in.read(reinterpret_cast<char*>(x.data()), static_cast<std::streamsize>(sizeof(float) * n * laps.channels));
+      if (!in) return freezeError("cannot read " + utf8Of(laps.last()));
+      for (uint32_t f = 0; f < n; ++f)
+        for (uint32_t c = 0; c < laps.channels; ++c) split[static_cast<size_t>(c) * kChunk + f] = x[static_cast<size_t>(f) * laps.channels + c];
+      if (Status s = w.write(ptr.data(), n); !s) return s;
+      at += n;
+    }
+    return w.close();
+  }();
+  finally();
+  if (written) written = rename();
+  else removeQuietly(part);
+  if (!written) return written.error();
+  out.frames = static_cast<uint64_t>(lap);
+  out.channels = laps.channels;
+  out.peak = laps.peak;
+  return out;
+}
+
 // ---- The service -------------------------------------------------------------------------------------------------
 
 FreezeService::FreezeService(Options o) : opt_(std::move(o)) {}
@@ -862,6 +1121,8 @@ FreezeService::~FreezeService() {
 bool FreezeService::fileInUse(const std::string& path) const {  // mutex_ held
   for (const auto& [id, e] : entries_)
     if (e.file && e.file->path == path) return true;
+  for (const auto& [id, e] : sleeps_)  // AF.2
+    if (e.path == path) return true;
   return false;
 }
 
@@ -1024,6 +1285,88 @@ bool FreezeService::takeResults() {
   return changed;
 }
 
+void FreezeService::requestSleepRender(SleepRequest rq) {  // AF.2
+  std::lock_guard lock(mutex_);
+  SleepEntry& e = sleeps_[rq.track.value];
+  if (e.job) {
+    e.job->cancel.store(true, std::memory_order_relaxed);
+    std::erase(jobs_, e.job);
+  }
+  auto job = std::make_shared<Job>();
+  job->sleep = true;
+  job->loop = rq.loop;
+  job->unheard = rq.unheard;
+  job->from = rq.from;
+  job->to = rq.to;
+  job->track = rq.track;
+  job->plan.project = std::move(rq.document);
+  job->rate = static_cast<uint32_t>(std::lround(opt_.rate));
+  job->dir = pathFromUtf8(rq.cacheDir) / "cache" / "freeze";
+  job->projectDir = std::move(rq.projectDir);
+  job->due = nowSeconds();
+  jobs_.push_back(job);
+  e.job = std::move(job);
+  if (!worker_.joinable()) worker_ = std::thread([this] { workerMain(); });
+  cv_.notify_all();
+}
+
+void FreezeService::dropSleepRender(doc::TrackId track) {
+  std::lock_guard lock(mutex_);
+  const auto it = sleeps_.find(track.value);
+  if (it == sleeps_.end()) return;
+  if (it->second.job) {
+    it->second.job->cancel.store(true, std::memory_order_relaxed);
+    std::erase(jobs_, it->second.job);
+    std::erase(sleepResults_, it->second.job);
+  }
+  sleeps_.erase(it);
+  cv_.notify_all();
+}
+
+std::vector<FreezeService::SleepResult> FreezeService::takeSleepResults() {
+  std::lock_guard lock(mutex_);
+  std::vector<SleepResult> out;
+  for (const std::shared_ptr<Job>& job : std::exchange(sleepResults_, {})) {
+    const auto it = sleeps_.find(job->track.value);
+    if (it == sleeps_.end() || it->second.job != job) continue;  // replaced meanwhile (its file is in the cache)
+    it->second.job.reset();
+    SleepResult r;
+    r.ok = job->ok;
+    r.cached = job->cached;
+    r.error = job->error;
+    r.stats = job->sleepStats;
+    r.renderSeconds = job->renderSeconds;
+    r.file.track = job->track;
+    if (job->ok) {
+      r.file.path = job->path;
+      r.file.frames = job->out.frames;
+      r.file.channels = job->out.channels;
+      r.file.rate = job->plan.key.rate;
+      r.file.clipId = nextClip_++;
+      r.file.current = true;
+      it->second.path = job->path;
+    }
+    out.push_back(std::move(r));
+  }
+  return out;
+}
+
+float FreezeService::sleepProgress(doc::TrackId track) const {
+  std::lock_guard lock(mutex_);
+  const auto it = sleeps_.find(track.value);
+  return it != sleeps_.end() && it->second.job ? it->second.job->progress.load(std::memory_order_relaxed) : 0.0f;
+}
+
+void FreezeService::holdSleepRenders(bool on) {
+  if (holdSleep_.exchange(on, std::memory_order_acq_rel) == on) return;
+  std::lock_guard lock(mutex_);
+  cv_.notify_all();
+}
+
+void FreezeService::deliver(const std::shared_ptr<Job>& job) {  // mutex_ held
+  (job->sleep ? sleepResults_ : results_).push_back(job);
+}
+
 void FreezeService::pluginsChanged(const std::vector<doc::DeviceId>& devices) {
   std::lock_guard lock(mutex_);
   for (auto& [id, e] : entries_) {
@@ -1109,7 +1452,7 @@ void FreezeService::finish(const std::shared_ptr<Job>& job) {  // mutex_ held
   job->done = true;
   const auto it = std::find(jobs_.begin(), jobs_.end(), job);
   if (it != jobs_.end()) jobs_.erase(it);
-  results_.push_back(job);
+  deliver(job);
 }
 
 void FreezeService::sweep(const fs::path& dir) {
@@ -1164,6 +1507,11 @@ void FreezeService::planJob(const std::shared_ptr<Job>& job) {
     job->states = std::make_shared<const PluginStates>(std::move(states));
   }
   Result<FreezePlan> planned = planDocument(std::move(project), static_cast<double>(job->rate), job->projectDir);
+  if (planned && job->sleep) {  // AF.2: another file than a frozen track's of the same content, one per loop
+    if (!job->loop) job->from = 0, job->to = planned->to;
+    planned->key.content = fnv("sleep:" + std::to_string((job->loop ? 1 : 0) + (job->unheard ? 2 : 0)) + ":" + std::to_string(job->from) + ":" +
+                               std::to_string(job->to) + ":" + hex64(planned->key.content));
+  }
   sweep(job->dir);
   std::optional<Render> have;  // the track's file now, and the key it was made for
   FreezeKey haveKey;
@@ -1185,7 +1533,7 @@ void FreezeService::planJob(const std::shared_ptr<Job>& job) {
       return;
     }
     job->plan = std::move(*planned);
-    const auto it = entries_.find(job->track.value);
+    const auto it = job->sleep ? entries_.end() : entries_.find(job->track.value);
     if (it != entries_.end() && it->second.job == job && it->second.file) {
       have = it->second.file;
       haveKey = it->second.fileKey;
@@ -1216,7 +1564,7 @@ void FreezeService::planJob(const std::shared_ptr<Job>& job) {
       }
     }
   }
-  if (!found) found = lookupCache(job->dir, job->track, job->plan.key);
+  if (!found) found = lookupCache(job->dir, job->track, job->plan.key, job->sleep);
   bool stale = false;
   {
     std::lock_guard lock(mutex_);
@@ -1246,6 +1594,7 @@ void FreezeService::planJob(const std::shared_ptr<Job>& job) {
     job->path = found->path;
     job->out.frames = found->frames;
     job->out.channels = found->channels;
+    job->cached = true;
     ++stats_.cacheHits;
     finish(job);
   }
@@ -1275,9 +1624,17 @@ void FreezeService::renderJob(const std::shared_ptr<Job>& job) {
     rq.pluginStates = job->states;
     rq.pluginMainThread = opt_.pluginMainThread;
   }
+  const std::string replaced = job->sleep ? cacheFileOf(metaPath(job->dir, job->track, true)) : std::string();
+  const double begun = nowSeconds();
+  if (job->sleep) {
+    rq.from = job->from;
+    rq.to = job->to;
+  }
   Result<OwnRender> r = ec ? Result<OwnRender>(freezeError("cannot create " + utf8Of(job->dir) + ": " + ec.message()))
-                           : renderTrackOwn(rq);
-  bool deliver = false;
+                        : job->sleep ? renderTrackAsHeard(rq, job->loop, job->unheard, &job->sleepStats, &holdSleep_)
+                                     : renderTrackOwn(rq);
+  job->renderSeconds = nowSeconds() - begun;
+  bool ended = false;
   {
     std::lock_guard lock(mutex_);  // (the .json is written under it: a sync's cache lookup sees both files or neither)
     running_.reset();
@@ -1286,14 +1643,16 @@ void FreezeService::renderJob(const std::shared_ptr<Job>& job) {
       r->cancelled = true;
     }
     if (r && !r->cancelled)
-      if (Status st = writeCacheMeta(job->dir, job->track, job->plan.key, wav, r->frames, r->channels); !st) {
+      if (Status st = writeCacheMeta(job->dir, job->track, job->plan.key, wav, r->frames, r->channels, job->sleep); !st) {
         if (!fileInUse(utf8Of(wav))) removeQuietly(wav);
         r = st.error();
+      } else if (!replaced.empty() && replaced != utf8Of(wav.filename()) && !fileInUse(utf8Of(job->dir / pathFromUtf8(replaced)))) {
+        removeQuietly(job->dir / pathFromUtf8(replaced));  // (AF.2: a track keeps one sleep render)
       }
     if (!r) {
       job->error = r.error().message;
       ++stats_.failed;
-      deliver = true;
+      ended = true;
     } else if (r->cancelled) {
       ++stats_.cancelled;
     } else {
@@ -1301,16 +1660,16 @@ void FreezeService::renderJob(const std::shared_ptr<Job>& job) {
       job->path = utf8Of(wav);
       job->out = *r;
       ++stats_.finished;
-      deliver = true;
+      ended = true;
     }
-    if (deliver) {
+    if (ended) {
       job->done = true;
-      results_.push_back(job);
+      deliver(job);
     }
   }
   cv_.notify_all();
   bump();
-  if (deliver && opt_.notify) opt_.notify();
+  if (ended && opt_.notify) opt_.notify();
 }
 
 void FreezeService::workerMain() {
@@ -1340,13 +1699,21 @@ void FreezeService::workerMain() {
         }
         next = std::min(next, j->due);
       }
-      if (!job)
+      bool held = false;
+      for (const bool sleep : {false, true})  // (AF.2: what the user froze first)
         for (const std::shared_ptr<Job>& j : jobs_)
-          if (j->planned) {
+          if (!job && j->planned && j->sleep == sleep) {
+            if (sleep && holdSleep_.load(std::memory_order_relaxed)) {
+              held = true;
+              continue;
+            }
             job = j;
             render = true;
-            break;
           }
+      if (!job && held && next == std::numeric_limits<double>::infinity()) {
+        cv_.wait(lock);
+        continue;
+      }
       if (!job) {
         cv_.wait_for(lock, std::chrono::duration<double>(next - now));
         continue;

@@ -21,10 +21,10 @@ a state of the playback link, NOT of the document: no undo step, no refusal of e
   mixer and fills the same bus. AF.2 guarantees: same `out` bus, same latency (busLatency_), also during the change-over.
 - When (defaults; 1 core = 100 %, the unit the CPU meter uses must be checked first and the same one used):
   muted: 20 s, cost >= 0.5 %. Any track: 2 min untouched, cost >= 2 %. Project over 40 %: dearest first, 15 s untouched, until
-  under 30 % (hysteresis: no flapping). Cost = the track's own measured cost while live, smoothed.
+  under 30 % (hysteresis: no flapping). Cost = the track's own measured cost while live: `TrackCost::steady` (without what preemption adds).
 - Touched = an edit that changes its freeze key, or selecting it / opening its devices, clip or circuit (wakes BEFORE the edit).
-- Change-over both ways in playback: live and render run together, equal-gain crossfade ~20 ms, sample-aligned. Waking: the
-  live side chases held notes and runs hidden first; the render's tail rings out while the live one fades in.
+- Change-over both ways in playback: live and render run together, sample-aligned (see "How AF.2 changes over"). Waking: the
+  live side chases held notes and runs hidden first.
 - Loop: the render must carry the tail over the loop's seam as live playback does (EX.1 second lap).
 - Renders: below-normal threads, at most one at a time while playing, cancelled by an edit; disk stream, never a load on the
   audio thread; float32 at the project rate. Disk limit 2 GB, least recently used goes first; low free disk space: stop.
@@ -61,27 +61,65 @@ Code: `graph::songPosition` (rules in song_position.h), `ProjectLink::readTrackA
   follow each other agree to -60 dB, and leaves the track live if they don't within a limit**. One second lap is not
   enough: on that song lap 2 differs from lap 8 by -40 dB.
 - Before the first note or bar line after a start, a phase shows what the last run left: change over after it, not before.
-- AF.2 must wire `ProjectLink::setInsideShown` to the open circuit views (in place, floating, rows, device strip); today only
-  the selected track and the open clip count as shown. The rings that draw modulation ranges on knobs do not count.
+- `ProjectLink::setInsideShown` is wired (AF.2) to the open circuit views (in place, floating, rows, device strip): an opened
+  group on screen counts, a closed block does not (its displays do, through their taps). The rings that draw modulation ranges on knobs do not count.
 
-The survey: 19 songs of bug_reports (37 older states of the same songs left out; 5 are silent where their clips are and are not
-counted), 28 tracks, 121 % of a core together (unoptimised host code, busy PC: read shares, not absolutes).
-May sleep: 22 tracks, 84 % of the cost (the same with recent songs counted double). One song decides that: 12-16_17-10-24 is
-97 of the 121 %. Without it: 21 tracks, 21 % of the rest.
+The survey (rerun 2026-12-22 evening; `fast` build, JIT code optimised, PC in use): 20 songs of bug_reports (40 older states
+of the same songs left out, 5 are silent where their clips are and are not counted), 31 tracks, 45.5 % of a core together.
+The first run's figures (97 % for one track, 121 % together) were wrong: its loop ran the engine without the DenormalGuard
+every audio thread has, so decaying delays computed subnormals at 4 to 5 times the cost. The reasons did not depend on it.
+May sleep: 24 tracks, 60 % of the cost. One song decides that: 12-16_17-10-24 is 21.1 of the 45.5 %. Without it: 23 tracks,
+26 % of the rest. Only two eligible tracks cost more than 1 % (21.1 and 3.2 %).
 | reason | tracks | share of the cost | only obstacle |
 |---|---|---|---|
-| free phase (global LFO, Phase Accumulator) | 2 | 14.8 % | 1 track, 3.2 % |
-| feedback not proven to fade | 2 | 12.5 % | 1 track, 0.9 % |
-| shares a program with another track | 2 | 0.5 % | 1 track, 0.3 % |
-| sidechain to another track | 1 | 0.3 % | 0 |
-| noise per voice | 1 | 0.0 % | 1 track, 0.0 % |
+| free phase (global LFO, Phase Accumulator) | 3 | 36.5 % | 1 track, 9.6 % |
+| feedback not proven to fade | 3 | 28.7 % | 1 track, 1.8 % |
+| shares a program with another track | 2 | 1.7 % | 1 track, 0.8 % |
+| sidechain to another track | 1 | 0.8 % | 0 |
+| noise per voice | 1 | 0.1 % | 1 track, 0.1 % |
 | plugin, noise, fed by such a track, muted and refused | 0 (a plugin only in a silent song) | 0 | 0 |
 
-Dearest: 97 % 12-16_17-10-24 (Delay Tap network: may sleep), 14 % 12-17_23-52-58 (Reverb: free LFO, and its tank is not
-proven while the LFO moves it), 3.3-3.9 % 12-21_22-47-37 (a free Phase Accumulator), 2.9 % 12-15_17-40-21 (may), 1.0 %
-12-06_12-07-47 (Delay Tap: not proven), 0.8 % 12-20_21-32-26 (may), then all under 0.4 %.
+Dearest: 21.1 % 12-16_17-10-24 (Delay Tap network: may sleep), 9.3 % 12-17_23-52-58 (Reverb: free LFO, and its tank is not
+proven while the LFO moves it), 4.4 % 12-21_22-47-37 (a free Phase Accumulator), 3.2 % 12-15_17-40-21 (may), 3.0 %
+12-22_17-23-18 (free phase, feedback), 0.8 % 12-20_21-32-26 (may), 0.8 % 12-06_12-07-47 (Delay Tap: not proven), then all
+under 0.5 %.
 Checked by rendering: every track that may sleep and sounds there gave the same samples (difference 0) in two runs with
 another history; the two free phases differed by 0 and -13 dB.
+
+## How AF.2 changes over (approved 2026-12-22)
+- The track's program unit gets a second image, the **understudy**: a clip player with the render, then the same mixer on the
+  same params, writing the same buses. Asleep, only it runs. The live image stays loaded (its memory is the price of waking
+  without a compile); its state is cleared off the audio thread once the track sleeps. What waking gives back: the render's
+  stream, its slot, the understudy. The render keeps the track's latency, so no compensation plan changes.
+- **Falling asleep**: both run, the live one is heard, and they are compared at the buses. Only after they agreed below -60 dB
+  for a stretch that sounds does a ~20 ms fade go over. No agreement within a limit: the track stays live, with the reason.
+  Every eligible track is measured like that. Only a muted track that is not eligible skips it (nothing of it is heard).
+- **Waking, changed rule** (was: "the render's tail rings out while the live one fades in"). A tail cannot be taken out of a
+  render, and a live side started from nothing lacks the tails of what sounded before. So the live side runs hidden until it
+  agrees with the render, and only then ~20 ms go over:
+  - calm (selecting, opening a clip, devices or circuit, a display that begins to read): waits for the agreement, up to 10 s.
+    It must last as long as the track remembers (1 to 4 s): between two echoes both sides agree although one is still missing.
+    From the moment the live side runs hidden, the track's displays read IT, so nothing on screen stands still.
+  - urgent (an edit, unmuting a track that is not eligible, leaving the loop the render was made for): ~50 ms hidden, then a
+    fade of ~300 ms, or of 20 ms if they agree already. An edit during a calm wait makes it urgent.
+  - a live note: arming, monitoring or taking the MIDI target wakes the track beforehand, before any key. A key that comes
+    during the wait still plays at once and at full level: the change-over then takes 5 ms.
+- A disk that falls behind: the audio thread sees how much of the render is loaded ahead (a full ring: 4 s at 48 kHz). Under
+  0.75 s for 0.1 s it starts an urgent wake itself, which takes 0.35 s: no gap. A gap is left only where nothing was loaded to
+  begin with: a locate while playing, past the file's first 2.7 s, until the disk's first read (as with any long audio clip).
+  Only renders above 32 MiB (2.9 min of 48 kHz stereo) are streamed at all.
+- The urgent fade must not dip. What both sides share is coherent (equal gain keeps it level), a held note whose oscillators
+  stand at other phases is not (equal gain loses 3 dB in the middle). The two were measured while the live side ran hidden, so
+  the law follows their correlation r: gains (1-g) and g, divided by sqrt((1-g)^2 + g^2 + 2 r g (1-g)).
+- What an urgent wake costs in sound (song 12-16_17-10-24, a delay network that rings for 10 s): the fade itself is level, but
+  the echoes of what was played before the edit are missing: about 6 dB below the live track 1 to 2 s after it, 1 dB from 4 s
+  on, the same to -47 dB after 8 to 12 s, to -98 dB after 12 to 16 s. This is the design (user, 2026-12-22: it is like
+  starting playback in the middle of a song): tracks with long echoes may sleep, no catch-up, no snapshots. What stays
+  required: no click, no gap, a calm wake when the track is selected first, and AF.3 keeps selected and recently edited
+  tracks awake. The fade is started in one place (`project_understudy.inl`, `runUnderstudy`, phase Hidden).
+- AF.4's listening check on that song includes an edit WITHOUT selecting the track first (a mapped knob, an undo).
+- Many at once (tempo change, undo, loop change): no render runs meanwhile; the edited track goes first, calm ones wait their
+  turn when the audio thread would run over.
 
 ## Tasks
 - AF.0 Findings 1-6 (they also hit the manual Freeze), each with a test.

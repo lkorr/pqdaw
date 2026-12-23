@@ -42,6 +42,11 @@ void SampleSlot::setGrainTap(std::shared_ptr<GrainTap> tap, EpochReclaimer& recl
   grainOwner_ = std::move(tap);
 }
 
+void SampleSlot::resetConvolver() {
+  std::lock_guard lock(writeMutex_);
+  if (ConvEngine* e = conv_.load(std::memory_order_acquire)) e->reset();
+}
+
 void SampleSlot::setConvolver(std::unique_ptr<ConvEngine> engine, EpochReclaimer& reclaimer) {
   std::lock_guard lock(writeMutex_);
   ConvEngine* cur = conv_.load(std::memory_order_acquire);
