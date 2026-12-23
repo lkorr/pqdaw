@@ -552,6 +552,20 @@ InlineForm inlineForm(Atom a) noexcept;  // RT-safe
 // nullptr for an unsupported combination. RT-safe (table lookup), though callers normally do it off-thread.
 KernelFn findKernel(Atom a, uint32_t lanes, uint32_t splMask) noexcept;
 
+// Whether a call may choose block or pattern for each of its `ramped` inputs (bits of splMask) by itself: the kernel is
+// one function for every such mask, which it reads per call. Then only the inputs whose param ramp moves in a block are
+// blocks there; for any other kernel one moving ramp makes blocks of them all (pq/graph/schedule.h "Param ramps").
+// Both backends ask here. Off-thread. Only the inputs findKernel specialises on can change the function (a mux with 31
+// ramped data inputs has none), so at most 2^(those) lookups.
+inline bool rampsApart(Atom a, uint32_t lanes, uint32_t splMask, uint32_t ramped) noexcept {
+  if (ramped == 0) return false;
+  const KernelFn fn = findKernel(a, lanes, splMask);
+  const uint32_t spec = ramped & kernelInfo(a).splSpecMask;
+  for (uint32_t blocks = spec; blocks != 0; blocks = (blocks - 1) & spec)
+    if (findKernel(a, lanes, splMask & ~blocks) != fn) return false;
+  return fn != nullptr;
+}
+
 // CP.4 (ticket 2026-12-17_23-52-58): an optional PER-FRAME PAIR for a heavy kernel that a per-sample Loop region (a
 // feedback loop through it, BR.B) calls one frame at a time. The generated code (pq/jit codegen "Per-frame pairs") calls
 // `prepare` at the loop's first frame of each block and every kFramePairPrepareFrames base-rate frames from there, then
@@ -608,6 +622,9 @@ int32_t passThroughInput(Atom a, uint32_t out) noexcept;
 // d = d·r, snapped to 0 below kGainSettled). Idempotent within a block (same g, tau, start). RT-safe.
 inline constexpr float kGainSettled = 3e-8f;  // |residual| below this (≈ −150 dB): settled (exactly the target)
 void gainPrologue(void* state, float g, float tau, float start) noexcept;
+// The same for the 8 lanes of a voice group (g, tau and start: 8-float patterns); its frames: param8 in kernels_gain.cpp,
+// called a frame at a time. RT-safe.
+void gainPrologue8(void* state, const float* g, const float* tau, const float* start) noexcept;
 // TX.smooth: the same for a call whose g is a block (a param ramp, or audio rate): prepare; a first call honours
 // `start` towards g0 (its first frame's g); a started gain keeps its residual (no retarget). RT-safe.
 void gainAudioPrologue(void* state, float g0, float tau, float start) noexcept;
