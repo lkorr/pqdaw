@@ -17,6 +17,7 @@
 
 #include <immintrin.h>
 
+#include <bit>
 #include <cstdint>
 #include <cstring>
 
@@ -190,6 +191,71 @@ void runL8(const FrameTableView& t, FrameReadState& st, const float* phase, cons
   _mm256_store_ps(st.prevDelta, prevDelta);
 }
 
+// AQ.18: a voice group with few occupied lanes (bit l of `lanes`): each of them as a signal of its own, 8 of its frames a
+// step (runL1), where runL8 reads 8 voices a frame, sounding or not. Per lane the same operations, so the same bits. A free
+// lane gives 0 and its state stays (KernelArgs::laneMask: a note-on resets it).
+inline constexpr uint32_t kFewLanes = 4;
+
+// n frames of one lane of a group's buffer (src: its first), contiguous.
+__forceinline void laneOf(const float* src, uint32_t n, float* to) noexcept {
+  const __m256i stride8 = _mm256_setr_epi32(0, 8, 16, 24, 32, 40, 48, 56);
+  uint32_t f = 0;
+  for (; f + 8 <= n; f += 8) _mm256_store_ps(to + f, _mm256_i32gather_ps(src + static_cast<std::size_t>(f) * 8, stride8, 4));
+  for (; f < n; ++f) to[f] = src[static_cast<std::size_t>(f) * 8];
+}
+
+void runFewLanes(const FrameTableView& t, FrameReadState& st, const float* phase, const float* position,
+                 bool positionPerSample, uint32_t frames, float* out, uint32_t lanes) noexcept {  // RT-safe
+  constexpr uint32_t kChunk = 64;  // frames: a lane's buffers and the group's output of a chunk stay in L1
+  struct Lane {
+    FrameReadState st;  // lane 0 = this lane's
+    FramePick spl;
+    uint32_t l;
+  };
+  Lane ls[kFewLanes];
+  uint32_t count = 0;
+  for (uint32_t m = lanes; m != 0 && count < kFewLanes; m &= m - 1, ++count) {
+    const uint32_t l = static_cast<uint32_t>(std::countr_zero(m));
+    ls[count].l = l;
+    ls[count].st.prevPhase[0] = st.prevPhase[l];
+    ls[count].st.prevDelta[0] = st.prevDelta[l];
+    ls[count].spl = pickFrames(t, _mm256_set1_ps(position[l]));
+  }
+  alignas(32) float ph[kChunk], ps[kChunk], o1[kChunk];
+  for (uint32_t f0 = 0; f0 < frames; f0 += kChunk) {
+    const uint32_t n = frames - f0 < kChunk ? frames - f0 : kChunk;
+    const std::size_t o = static_cast<std::size_t>(f0) * 8;
+    float* chunk = out + o;
+    if (count != 1)
+      for (uint32_t f = 0; f < n; ++f) _mm256_storeu_ps(chunk + static_cast<std::size_t>(f) * 8, _mm256_setzero_ps());
+    for (uint32_t k = 0; k < count; ++k) {
+      Lane& L = ls[k];
+      laneOf(phase + o + L.l, n, ph);
+      if (positionPerSample) {
+        laneOf(position + o + L.l, n, ps);
+        runL1<2>(t, L.st, ph, ps, n, o1, L.spl);
+      } else {
+        const float u = position[L.l];
+        if (L.spl.blend) runL1<1>(t, L.st, ph, &u, n, o1, L.spl);
+        else runL1<0>(t, L.st, ph, &u, n, o1, L.spl);
+      }
+      if (count == 1) {  // whole vectors: the voice's value in its lane, 0 elsewhere (no zero fill to overwrite)
+        alignas(32) uint32_t keep[8] = {};
+        keep[L.l] = 0xFFFFFFFFu;
+        const __m256 mask = _mm256_load_ps(reinterpret_cast<const float*>(keep));
+        for (uint32_t f = 0; f < n; ++f)
+          _mm256_storeu_ps(chunk + static_cast<std::size_t>(f) * 8, _mm256_and_ps(_mm256_broadcast_ss(o1 + f), mask));
+      } else {
+        for (uint32_t f = 0; f < n; ++f) chunk[static_cast<std::size_t>(f) * 8 + L.l] = o1[f];
+      }
+    }
+  }
+  for (uint32_t k = 0; k < count; ++k) {
+    st.prevPhase[ls[k].l] = ls[k].st.prevPhase[0];
+    st.prevDelta[ls[k].l] = ls[k].st.prevDelta[0];
+  }
+}
+
 // ---- TMM.12-fix1: the sine path --------------------------------------------------------------------------------
 
 struct SineCoef {
@@ -333,13 +399,15 @@ void readFrameTableL1(const FrameTableView& t, FrameReadState& st, const float* 
 }
 
 void readFrameTableL8(const FrameTableView& t, FrameReadState& st, const float* phase, const float* position,
-                      bool positionPerSample, uint32_t frames, float* out, bool wide) noexcept {  // RT-safe
+                      bool positionPerSample, uint32_t frames, float* out, bool wide, uint32_t lanes) noexcept {  // RT-safe
   if (frames == 0) return;
   if (t.sine != nullptr && (t.frames <= 1 || !positionPerSample)) {
     SineCoef c;
     if (sinePick(t, _mm256_loadu_ps(position), c))
       return wide ? sineL8Wide(st, phase, frames, out, c) : sineL8(st, phase, frames, out, c);
   }
+  if (frames >= 8 && static_cast<uint32_t>(std::popcount(lanes & 0xFFu)) <= kFewLanes)
+    return runFewLanes(t, st, phase, position, positionPerSample, frames, out, lanes & 0xFFu);
   const FramePick spl = pickFrames(t, _mm256_loadu_ps(position));
   if (positionPerSample) runL8<2>(t, st, phase, position, frames, out, spl);
   else if (spl.blend) runL8<1>(t, st, phase, position, frames, out, spl);

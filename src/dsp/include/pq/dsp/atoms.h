@@ -344,7 +344,8 @@
 //                                     fade. Writes the slot's voice tap (the phases read, wrapped to [0, 1), the
 //                                     position and |Δphase| per lane) only while a reader is registered. A Spl phase
 //                                     is expanded in 64-frame chunks. Any split of a block into calls gives the same
-//                                     bits. TMM.12-fix1: a sine table reads as a sine (frame_table.h "Sine tables"); each
+//                                     bits (AQ.18: per occupied lane of a voice group; a free one's output is not
+//                                     defined). TMM.12-fix1: a sine table reads as a sine (frame_table.h "Sine tables"); each
 //                                     call leaves WavetablePosState::sineOn for the JIT's inline frames.
 //   voice_tap (x) → (nothing)         a sink: samples x into the VoiceTap resource (null: nothing) while a reader is
 //                                     registered; the record's increment is x's last difference, position 0.

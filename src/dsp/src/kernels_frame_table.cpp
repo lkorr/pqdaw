@@ -2,7 +2,7 @@
 // generic voice-tap sink. Semantics: pq/dsp/atoms.h; slots: pq/dsp/frame_table_slot.h; taps: pq/core/voice_tap.h.
 //
 // CPU: the steady path is one acquire load (the slot entry), a 64-byte state copy, the TMM.1 reader, and one relaxed
-// load (the tap's reader count). The crossfade (AU.fold: kFrameTableFadeSeconds per swap) is its own loop in chunks of
+// load (the tap's reader count). AQ.18: a voice group's few occupied lanes are read one by one (frame_table.h). The crossfade (AU.fold: kFrameTableFadeSeconds per swap) is its own loop in chunks of
 // 64 frames, so the steady loop carries no fade branch or second read. Tap writes cost frames / stride sample copies, only while a face watches.
 
 #include <immintrin.h>
@@ -27,16 +27,16 @@ static_assert(sizeof(FrameReadState) == offsetof(WavetablePosState, generation))
 
 template <uint32_t L, bool kPosSpl, bool kWide>
 inline void readSpan(const FrameTableView& t, FrameReadState& st, const float* phase, const float* pos, uint32_t n,
-                     float* out) noexcept {  // RT-safe
+                     float* out, uint32_t lanes) noexcept {  // RT-safe
   if constexpr (L == 1) readFrameTableL1(t, st, phase, pos, !kPosSpl, n, out, kWide);
-  else readFrameTableL8(t, st, phase, pos, !kPosSpl, n, out, kWide);
+  else readFrameTableL8(t, st, phase, pos, !kPosSpl, n, out, kWide, lanes);
 }
 
 // n frames, crossfaded while the state's fade runs (AU.fold: from the table it played to the newest, chunk by chunk;
 // a fade that ends inside the call is followed by the next one if a newer table waits).
 template <uint32_t L, bool kPosSpl, bool kWide>
 void readFading(const FrameTableSlot::Entry& newest, WavetablePosState& s, FrameReadState& rs, const float* phase,
-                const float* pos, uint32_t n, float* out) noexcept {  // RT-safe
+                const float* pos, uint32_t n, float* out, uint32_t lanes) noexcept {  // RT-safe
   const uint32_t fadeFrames = frameTableFadeFrames(newest.view.sampleRate);
   uint32_t f0 = 0;
   while (f0 < n) {
@@ -45,15 +45,15 @@ void readFading(const FrameTableSlot::Entry& newest, WavetablePosState& s, Frame
     const float* ps = kPosSpl ? pos : pos + static_cast<size_t>(f0) * L;
     float* o = out + static_cast<size_t>(f0) * L;
     if (fd.from == nullptr) {
-      readSpan<L, kPosSpl, kWide>(fd.to->view, rs, ph, ps, n - f0, o);
+      readSpan<L, kPosSpl, kWide>(fd.to->view, rs, ph, ps, n - f0, o, lanes);
       return;
     }
     uint32_t m = n - f0 < kFadeChunk ? n - f0 : kFadeChunk;
     if (s.fadeLeft < m) m = s.fadeLeft;
     alignas(32) float old[kFadeChunk * L];
     FrameReadState ro = rs;  // the reader state depends only on the phases: both reads see the same history
-    readSpan<L, kPosSpl, kWide>(fd.from->view, ro, ph, ps, m, old);
-    readSpan<L, kPosSpl, kWide>(fd.to->view, rs, ph, ps, m, o);
+    readSpan<L, kPosSpl, kWide>(fd.from->view, ro, ph, ps, m, old, lanes);
+    readSpan<L, kPosSpl, kWide>(fd.to->view, rs, ph, ps, m, o, lanes);
     frameTableFadeMix(o, old, m, L, fadeFrames, s.fadeLeft);
     s.fadeLeft -= m;
     f0 += m;
@@ -79,11 +79,11 @@ void wavetablePosK(const KernelArgs& a) noexcept {  // RT-safe
     for (uint32_t done = 0; done < a.frames;) {
       const uint32_t n = a.frames - done < kChunk ? a.frames - done : kChunk;
       readFading<L, kPosSpl, kWide>(e, s, rs, buf, kPosSpl ? pos : pos + static_cast<size_t>(done) * L, n,
-                             out + static_cast<size_t>(done) * L);
+                             out + static_cast<size_t>(done) * L, a.laneMask);
       done += n;
     }
   } else {
-    readFading<L, kPosSpl, kWide>(e, s, rs, phase, pos, a.frames, out);
+    readFading<L, kPosSpl, kWide>(e, s, rs, phase, pos, a.frames, out, a.laneMask);
   }
   std::memcpy(&s, &rs, sizeof(rs));
   VoiceTap* tap = slot.tap();

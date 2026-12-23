@@ -91,7 +91,8 @@ constexpr KernelInfo kInfo[kAtomCount] = {
     {"gain", 4, 1, false, false, 0, 0, kB0 | kB1, kB2 | kB3, sizeof(GainState), Resource::None, true},
     {"gain_add", 5, 1, false, false, 0, 0, kB0 | kB1 | kB2, kB3 | kB4, sizeof(GainState), Resource::None, true},
     // TMM.2 (kernels_frame_table.cpp): the live frame-table read and the voice-tap sink.
-    {"wavetable_pos", 2, 1, false, false, 0, 0, kB0 | kB1, 0, sizeof(WavetablePosState), Resource::FrameTable, false},
+    {"wavetable_pos", 2, 1, false, false, 0, 0, kB0 | kB1, 0, sizeof(WavetablePosState), Resource::FrameTable, false,
+     true},  // AQ.18: readsLanes (few voices: each occupied lane read on its own)
     {"voice_tap", 1, 0, false, false, 0, 0, kB0, 0, sizeof(VoiceTapState), Resource::VoiceTap, false},
     // TMM.6 (kernels_oversample.cpp): x is a block, the factor a splat; the output has another frame count.
     {"oversample_up", 2, 1, false, false, 0, 0, 0, kB1, sizeof(OversampleState), Resource::None, false, true},  // CP.3: readsLanes (voices in lanes 0 … 3: packed)

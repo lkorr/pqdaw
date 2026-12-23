@@ -5,6 +5,7 @@
 //   frametable/read L8 (blend)          8 voices 10 % apart in pitch from 624 Hz, each at its own fractional
 //                                       position (a Spl pattern); ns per 8-voice frame
 //   frametable/read L8 (single frame)   the same voices, position 0
+//   frametable/read L8 (…, k of 8 voices)  AQ.18: k occupied lanes; (position per frame): a driven Position, a swept table
 //   frametable/build 64 frames          the 64-keyframe drawn fixture → 64 dense frames, no bake; ms per build
 //   frametable/build 64 frames + bake   the same with one baked control (fold 0.5; θ = 6π: 32×); ms per build
 //   frametable/build 64 frames + bake3  Mirror 0.5, fold 0.3 and sync 0.3 together (the builder raises it to 64×)
@@ -32,6 +33,7 @@
 #include <chrono>
 #include <map>
 #include <span>
+#include <bit>
 #include <cmath>
 #include <random>
 #include <string>
@@ -126,13 +128,16 @@ void addFrameTableBenches(pq::bench::Runner& runner) {
   runner.add("frametable/read L1 (blend)", readL1(true));
   runner.add("frametable/read L1 (single frame)", readL1(false));
   runner.add("frametable/read L1 (sine table)", readL1(false, &tables.sine));
-  auto readL8 = [](bool blend, const pq::dsp::FrameTable* table = &tables.morph) {
-    return [blend, table](pq::bench::Context& c) {
+  // voices (AQ.18): the group's occupied lanes; perSample: a position per frame (a driven Position, a swept table).
+  auto readL8 = [](bool blend, const pq::dsp::FrameTable* table = &tables.morph, uint32_t voices = 0xFFu, bool perSample = false) {
+    return [blend, table, voices, perSample](pq::bench::Context& c) {
       // Precomputed phases (a ring of 16 blocks), so the timed call is the read alone.
       constexpr uint32_t kBlocks = 16;
       pq::AlignedBuffer<float> phase(kBlocks * kFrames * 8), out(kFrames * 8);
       alignas(32) float pos[8];
       for (uint32_t l = 0; l < 8; ++l) pos[l] = blend ? 0.13f + 0.097f * l : 0.0f;
+      pq::AlignedBuffer<float> moving(kBlocks * kFrames * 8);
+      for (uint32_t i = 0; i < kBlocks * kFrames * 8; ++i) moving[i] = pos[i & 7u] + 1e-5f * static_cast<float>(i >> 3);
       double acc[8];
       for (uint32_t l = 0; l < 8; ++l) acc[l] = 0.1 * l;
       for (uint32_t n = 0; n < kBlocks * kFrames; ++n)
@@ -145,8 +150,9 @@ void addFrameTableBenches(pq::bench::Runner& runner) {
       uint32_t blk = 0;
       c.measure(
           [&] {
-            pq::dsp::readFrameTableL8(table->view(), st, phase.data() + blk * kFrames * 8, pos, false, kFrames,
-                                      out.data());
+            pq::dsp::readFrameTableL8(table->view(), st, phase.data() + blk * kFrames * 8,
+                                      perSample ? moving.data() + blk * kFrames * 8 : pos, perSample, kFrames, out.data(),
+                                      false, voices);
             blk = (blk + 1) % kBlocks;
             pq::bench::doNotOptimize(out[kFrames * 8 - 1]);
           },
@@ -156,6 +162,13 @@ void addFrameTableBenches(pq::bench::Runner& runner) {
   runner.add("frametable/read L8 (blend)", readL8(true));
   runner.add("frametable/read L8 (single frame)", readL8(false));
   runner.add("frametable/read L8 (sine table)", readL8(false, &tables.sine));
+  runner.add("frametable/read L8 (position per frame)", readL8(true, &tables.morph, 0xFFu, true));
+  for (const uint32_t voices : {0x04u, 0x24u, 0x32u, 0x5Au}) {
+    const std::string n = ", " + std::to_string(std::popcount(voices)) + " of 8 voices)";
+    runner.add("frametable/read L8 (blend" + n, readL8(true, &tables.morph, voices));
+    runner.add("frametable/read L8 (single frame" + n, readL8(false, &tables.morph, voices));
+    runner.add("frametable/read L8 (position per frame" + n, readL8(true, &tables.morph, voices, true));
+  }
 
   auto build = [](int bake) {
     return [bake](pq::bench::Context& c) {

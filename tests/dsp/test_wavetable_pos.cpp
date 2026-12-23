@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -61,10 +62,11 @@ struct Wp {
     si.voiceGroup = group;
     initState(Atom::WavetablePos, state.data(), si);
   }
-  void run(const FrameTableSlot& slot, const float* phase, const float* pos, uint32_t frames, float* out) {
+  void run(const FrameTableSlot& slot, const float* phase, const float* pos, uint32_t frames, float* out,
+           uint32_t voices = 0xFFu) {
     const float* in[2] = {phase, pos};
     float* o[1] = {out};
-    const KernelArgs a{in, o, state.data(), &slot, frames, 2, 1, mask};
+    const KernelArgs a{in, o, state.data(), &slot, frames, 2, 1, mask, voices};
     fn(a);
   }
   WavetablePosState& st() { return *reinterpret_cast<WavetablePosState*>(state.data()); }
@@ -178,6 +180,53 @@ TEST_CASE("wavetable_pos: any split of a block into calls gives the same bits, t
         same = same && bitsEqual(o1, o2);
       }
       CHECK(same);
+    }
+}
+
+// AQ.18: with few voices each occupied lane is read on its own; what it plays and keeps is the group's read bit for bit.
+TEST_CASE("wavetable_pos (AQ.18): an occupied lane gives the same bits however many voices its group has, through a swap") {
+  REQUIRE(kernelInfo(Atom::WavetablePos).readsLanes);
+  const TablePtr a = drawn(), b = sawSquare();
+  for (const uint32_t mask : {0u, 2u, 1u, 3u})
+    for (const uint32_t voices : {0x01u, 0x10u, 0x80u, 0x03u, 0x24u, 0x92u, 0xA3u, 0x1Fu, 0x00u}) {
+      CAPTURE(mask);
+      CAPTURE(voices);
+      pq::EpochReclaimer rec;
+      FrameTableSlot s1(a), s2(a);
+      Wp all(8, mask), few(8, mask);
+      Inputs in(8);
+      std::mt19937 rng(11);
+      constexpr uint32_t kFrames = 256;
+      std::vector<float> phase, pos, o1(kFrames * 8), o2(kFrames * 8);
+      bool same = true;
+      uint32_t oneByOne = 0;  // calls that left the free lanes at 0: the read lane by lane (the group's gives them values)
+      for (uint32_t blk = 0; blk < 10; ++blk) {
+        if (blk == 3 || blk == 6) {
+          s1.publish(blk == 3 ? b : a, rec);
+          s2.publish(blk == 3 ? b : a, rec);
+        }
+        in.repitch();
+        in.fill(phase, pos, kFrames, (mask & 2u) != 0);
+        all.run(s1, phase.data(), pos.data(), kFrames, o1.data());
+        for (uint32_t f = 0; f < kFrames;) {
+          const uint32_t n = std::min<uint32_t>(kFrames - f, 1 + rng() % 100);
+          few.run(s2, (mask & 1u) ? phase.data() : phase.data() + f * 8, (mask & 2u) ? pos.data() : pos.data() + f * 8, n,
+                  o2.data() + f * 8, voices);
+          bool free = true;
+          for (uint32_t i = f * 8; i < (f + n) * 8; ++i) {
+            if (((voices >> (i & 7u)) & 1u) != 0) same = same && std::memcmp(&o1[i], &o2[i], sizeof(float)) == 0;
+            else free = free && o2[i] == 0.0f;
+          }
+          oneByOne += free ? 1u : 0u;
+          f += n;
+        }
+        for (uint32_t l = 0; l < 8; ++l)
+          if (((voices >> l) & 1u) != 0)
+            same = same && all.st().prevPhase[l] == few.st().prevPhase[l] && all.st().prevDelta[l] == few.st().prevDelta[l];
+        same = same && all.st().generation == few.st().generation && all.st().fadeLeft == few.st().fadeLeft;
+      }
+      CHECK(same);
+      CHECK((oneByOne > 0) == (std::popcount(voices) <= 4));
     }
 }
 
