@@ -713,8 +713,9 @@ private:
   double axisLogicalWidth() const noexcept;
   void rebuildRows(bool lanesUnchanged = false);
   void syncHeaders();
-  void rebindTrackNodes();  // a mixer Param change: new track nodes, same rows (T3.x-fix-paint)
-  bool repointClipRows();   // SW.6: a clip-content change: new track nodes, same rows; false when the shape moved
+  // `changed`: receives the indices of the rows whose node is another one.
+  void rebindTrackNodes(std::vector<size_t>* changed = nullptr);  // a mixer Param change: new track nodes, same rows (T3.x-fix-paint)
+  bool repointClipRows(const doc::Project& before);   // SW.6: a clip-content change: new track nodes, same rows; false when the shape moved
   void refreshTransport();
   void schedulePlayhead();
   void readPlayhead();

@@ -90,6 +90,7 @@ struct HostState {
   std::atomic<bool> driverLoaded{false};
   std::atomic<uint32_t> requests{0};
   std::atomic<uint64_t> newRateBits{0};
+  std::atomic<uint32_t> newFrames{0};  // AQ.21: the size a kMsgBufferSizeChange named (0: none since the last reopen)
   std::atomic<uint64_t> resetRequests{0}, bufferSizeChanges{0}, resyncRequests{0}, latencyChanges{0}, rateChanges{0},
       overloads{0};
 };
@@ -423,6 +424,7 @@ struct AsioDevice::Impl {
         return 1;
       case asio::kMsgBufferSizeChange:  // handled as a reset: the stream is recreated at a size the driver accepts
         g_host.bufferSizeChanges.fetch_add(1, std::memory_order_relaxed);
+        if (value > 0) g_host.newFrames.store(static_cast<uint32_t>(value), std::memory_order_relaxed);
         g_host.requests.fetch_or(kReqReset, std::memory_order_release);
         return 1;
       case asio::kMsgResyncRequest: g_host.resyncRequests.fetch_add(1, std::memory_order_relaxed); return 1;
@@ -787,6 +789,18 @@ struct AsioDevice::Impl {
 
   uint64_t reopens = 0, failedReopens = 0;
 
+  // AQ.21 (audit app-io-13): a size chosen in the driver's own panel: named by its message, or its preferred size is no
+  // longer the one of the last open. A driver that offers a range accepts the old size too, and was opened with it.
+  void followBufferSize() {
+    uint32_t want = g_host.newFrames.exchange(0, std::memory_order_relaxed);
+    int32_t mn = 0, mx = 0, pref = 0, gran = 0;
+    if (want == 0 && driver->getBufferSize(&mn, &mx, &pref, &gran) == asio::kOk && pref > 0) {
+      std::lock_guard lock(infoMutex);
+      if (pref != details.preferredBufferFrames) want = static_cast<uint32_t>(pref);
+    }
+    if (want != 0) config.bufferFrames = want;  // setup() takes the nearest one the driver allows
+  }
+
   // Driver reset: stop → disposeBuffers → Release → reload → init → recreate (→ start if it was running).
   void reopen(uint32_t newRate) {
     const bool wasRunning = running.load();
@@ -810,6 +824,7 @@ struct AsioDevice::Impl {
     auto loaded = load(entry);
     if (!loaded) return fail(loaded.error().message);
     driver = *loaded;
+    followBufferSize();
     auto s = setup(config, newRate, false);
     if (!s) return fail(s.error().message);
     if (s->sampleRate != before.sampleRate || s->bufferFrames != before.bufferFrames)

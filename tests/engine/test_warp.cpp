@@ -657,6 +657,48 @@ TEST_CASE("AC.fix: a formant edit while playing keeps the Complex Pro voice (no 
   CHECK(diff > 6000);  // the new formant settings are heard
 }
 
+// AQ.21: any new tempo image faded every clip out and started it again; a Complex clip was silent until it was primed.
+TEST_CASE("AQ.21: a time signature change while playing leaves every clip as it sounds") {
+  const e::ClipSample cs = makeSample(480000, 1, busy);
+  for (const pq::dsp::AudioWarp w : {pq::dsp::AudioWarp::Complex, pq::dsp::AudioWarp::Beats, pq::dsp::AudioWarp::RePitch}) {
+    CAPTURE(static_cast<int>(w));
+    const std::vector<e::AudioTrackDesc> slots = {{1, {warped(w, 1, 0, kPpq * 8, 110.0)}}};
+    auto run = [&](bool change) {
+      Rig rig(64);
+      rig.tempo({{0, 120.0, pq::TempoCurve::Step}});
+      rig.audio(slots, {cs});
+      rig.play(0);
+      std::vector<float> out = rig.render(48000);
+      if (change) {  // as the app publishes it: the same clips, built for the new image, then the image
+        const pq::TempoPoint p{0, 120.0, pq::TempoCurve::Step};
+        const pq::TimeSigChange sig{0, {3, 4}};
+        auto t = e::TempoImage::create({&p, 1}, {&sig, 1});
+        REQUIRE(t.ok());
+        e::AudioBuildOptions o;
+        o.sampleRate = kSr;
+        o.tempoSerial = t.value()->serial();
+        auto img = e::AudioSequenceImage::build(slots, {cs}, rig.map, o);
+        REQUIRE(img.ok());
+        REQUIRE(rig.tl->publishAudio(std::move(img.value())).ok());
+        REQUIRE(rig.tl->publishTempo(std::move(t.value())).ok());
+      }
+      const std::vector<float> rest = rig.render(48000);
+      out.insert(out.end(), rest.begin(), rest.end());
+      if (change) {
+        CHECK(rig.tl->stats().tempoSwaps == 2);
+        CHECK(rig.tl->stats().audioSwaps == 2);
+        CHECK(rig.tl->clipPlayer().stats().faded == 0);
+      }
+      return out;
+    };
+    const std::vector<float> as = run(false), changed = run(true);
+    float peak = 0.0f;
+    for (size_t i = 48000; i < 52800; ++i) peak = std::max(peak, std::abs(as[i]));
+    CHECK(peak > 0.05f);
+    CHECK((as == changed));
+  }
+}
+
 TEST_CASE("AC.fix: a transpose while playing hands a Complex voice over (it plays on until the new one sounds, no gap)") {
   const e::ClipSample s = makeSample(400000, 2, busy);
   for (const pq::dsp::AudioWarp w : {pq::dsp::AudioWarp::Complex, pq::dsp::AudioWarp::ComplexPro}) {

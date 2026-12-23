@@ -634,12 +634,13 @@ TEST_CASE("clip player: a clipPlayer atom reads its slot through ProcessContext:
 
 namespace {
 
-fs::path writeWav(const char* name, int64_t frames, uint32_t channels, const std::function<float(uint32_t, int64_t)>& fn) {
+fs::path writeWav(const char* name, int64_t frames, uint32_t channels, const std::function<float(uint32_t, int64_t)>& fn,
+                  uint32_t rate = 48000) {
   const fs::path dir = fs::temp_directory_path() / "pq_clip_player";
   fs::create_directories(dir);
   const fs::path p = dir / name;
   pq::media::WavWriter w;
-  REQUIRE(w.open(p, channels, 48000).ok());
+  REQUIRE(w.open(p, channels, rate).ok());
   std::vector<std::vector<float>> buf(channels, std::vector<float>(4096));
   for (int64_t at = 0; at < frames; at += 4096) {
     const auto n = static_cast<uint32_t>(std::min<int64_t>(4096, frames - at));
@@ -875,10 +876,201 @@ TEST_CASE("clip player: above rate 2 a resident sample's mips are read (same aud
   fs::remove_all(wav.parent_path(), ec);
 }
 
+// AQ.19: a clip at its file's own speed plays whole frames of the file at the engine's rate. Its cuts, which start at a
+// fraction of a frame at most tempos, go on exactly where the whole clip is, and nothing of a 48 kHz file is resampled.
+TEST_CASE("clip player (AQ.19): the parts of a cut clip at the file's own speed are the whole clip, forwards and reversed") {
+  for (const uint32_t fileRate : {48000u, 44100u})
+    for (const double bpm : {155.0, 128.0, 84.0})
+      for (const bool reverse : {false, true}) {
+        CAPTURE(fileRate);
+        CAPTURE(bpm);
+        CAPTURE(reverse);
+        const double k = fileRate / kSr;
+        auto noise = [](uint32_t c, int64_t i) {  // any wrong frame shows
+          return static_cast<float>(0.5 * std::sin(0.9 * static_cast<double>(i) + c) * std::sin(0.013 * static_cast<double>(i * (i % 977))));
+        };
+        const Ticks start = kPpq / 8 * 3, length = kPpq * 2;  // at 128 BPM the start lies exactly between two samples
+        auto render = [&](const std::vector<Ticks>& cuts, double content, uint64_t* sinc) {
+          Rig rig(64, 0.0);
+          rig.tempo({{0, bpm, pq::TempoCurve::Step}});
+          e::AudioTrackDesc slot{1, {}};
+          std::vector<Ticks> at{start};
+          at.insert(at.end(), cuts.begin(), cuts.end());
+          at.push_back(start + length);
+          auto x = [&](Ticks t) { return rig.map.ticksToSamplesF(t, kSr); };
+          for (size_t i = 0; i + 1 < at.size(); ++i) {  // as doc::audioWithBounds cuts: the content's start moves by the time cut off
+            const double off = reverse ? x(at.back()) - x(at[i + 1]) : x(at[i]) - x(at.front());
+            e::AudioClipDesc c = offClip(static_cast<uint32_t>(i + 1), at[i], at[i + 1] - at[i], fileRate, content + off * k);
+            c.reverse = reverse;
+            slot.clips.push_back(c);
+          }
+          rig.audio({slot}, {makeSample(90000, 1, noise, fileRate)}, false);
+          rig.command(e::TransportCommandKind::Play, 0);
+          const std::vector<float> out = rig.render(static_cast<uint64_t>(rig.map.ticksToSamples(start + length, kSr) + 256));
+          *sinc = rig.tl->clipPlayer().stats().sincFrames;
+          return out;
+        };
+        for (const double content : {0.0, 1000.0, 2619.913}) {
+          CAPTURE(content);
+          uint64_t whole = 0, cut = 0;
+          const std::vector<float> a = render({}, content, &whole);
+          const std::vector<float> b = render({start + kPpq / 4, start + kPpq / 4 * 3, start + kPpq + kPpq / 8}, content, &cut);
+          double worst = 0.0, peak = 0.0;
+          for (size_t i = 0; i < a.size(); ++i) {
+            worst = std::max(worst, std::abs(static_cast<double>(a[i]) - b[i]));
+            peak = std::max(peak, std::abs(static_cast<double>(a[i])));
+          }
+          CHECK(peak > 0.3);
+          if (fileRate == 48000u) {
+            CHECK(worst == 0.0);
+            CHECK(whole == 0);
+            CHECK(cut == 0);
+          } else {
+            CHECK(worst < 1e-5);  // the resampler's 32.32 positions
+          }
+        }
+      }
+}
+
+TEST_CASE("clip player (AQ.19): a sample's copy at the engine's rate plays what the resampler plays, also from mid-clip on") {
+  REQUIRE(pq::alloc_trap::installed());
+  auto fn = [](uint32_t c, int64_t i) {
+    const double t = static_cast<double>(i) / 44100.0;
+    return static_cast<float>(0.4 * std::sin(2.0 * std::numbers::pi * 97.0 * t + c) + 0.3 * std::sin(2.0 * std::numbers::pi * 9013.0 * t));
+  };
+  enum class Copy { Never, First, Later };
+  for (const uint32_t channels : {1u, 2u}) {
+    const fs::path wav = writeWav(channels == 1 ? "rate1.wav" : "rate2.wav", 40000, channels, fn, 44100);
+    for (const bool reverse : {false, true}) {
+      CAPTURE(channels);
+      CAPTURE(reverse);
+      auto render = [&](Copy when, uint32_t block, uint64_t* sinc, uint64_t* copied) {
+        pq::media::SamplePool pool(pq::media::PoolConfig{});
+        auto s = pool.load(wav);
+        REQUIRE(s.ok());
+        if (when == Copy::First) REQUIRE(pool.buildAtRate(**s, 48000));
+        Rig rig(block, 0.002, &pool.streams());
+        rig.tempo({{0, 120.0, pq::TempoCurve::Step}});
+        e::ClipSample cs;
+        cs.pooled = *s;
+        // It goes on past the file's end (reversed: it starts past it).
+        e::AudioClipDesc c = offClip(1, kPpq / 7, kPpq * 2, 44100.0, 1234.567);
+        c.reverse = reverse;
+        rig.audio({{1, {c}}}, {cs});
+        rig.command(e::TransportCommandKind::Play, 0);
+        std::vector<float> out(51200), right;
+        for (size_t at = 0; at < out.size(); at += block) {
+          if (when == Copy::Later && at == 25600) REQUIRE(pool.buildAtRate(**s, 48000));
+          const auto violations = pq::alloc_trap::countRtViolations([&] { rig.tl->process(rig.time, block); });
+          if (at > 0) CHECK(violations == 0);
+          rig.time += block;
+          std::memcpy(out.data() + at, rig.tl->clipPlayer().channels()[channels - 1], block * sizeof(float));
+        }
+        *sinc = rig.tl->clipPlayer().stats().sincFrames;
+        *copied = rig.tl->clipPlayer().stats().copyFrames;
+        return out;
+      };
+      uint64_t sinc = 0, copied = 0;
+      const std::vector<float> want = render(Copy::Never, 64, &sinc, &copied);
+      CHECK(sinc > 40000);
+      CHECK(copied == 0);
+      auto worst = [&](const std::vector<float>& x) {
+        double w = 0.0;
+        for (size_t i = 0; i < x.size(); ++i) w = std::max(w, std::abs(static_cast<double>(x[i]) - want[i]));
+        return w;
+      };
+      const std::vector<float> first = render(Copy::First, 64, &sinc, &copied);
+      CHECK(sinc == 0);
+      CHECK(copied > 40000);
+      MESSAGE("copy against resampled, max |difference| ", worst(first));
+      CHECK(worst(first) < 3e-6);
+      CHECK(render(Copy::First, 256, &sinc, &copied) == first);
+      CHECK(worst(render(Copy::Later, 64, &sinc, &copied)) < 3e-6);  // it goes over in the middle: nothing to hear
+      CHECK(sinc > 10000);
+      CHECK(copied > 10000);
+    }
+    std::error_code ec;
+    fs::remove(wav, ec);
+  }
+}
+
 // T5.x-perf-audio (Q151 item 7): a looped RePitch clip on a streamed sample whose loop lies past the resident head,
 // played in real time (one 64-frame block per 1.33 ms of wall clock, the disk thread polling as in playback): every
 // wrap reads data the disk thread fetched ahead (the voice's second cursor, claimed ~0.5 s before the wrap), so no
 // frame is missing. Before: each wrap claimed a fresh stream at the loop start and underran.
+// AQ.21: the tempo map was published some milliseconds before the clips built for it: a block between the two played the
+// old clips at the new map's positions.
+TEST_CASE("clip player (AQ.21): a new tempo map and the clips built for it are taken in one block") {
+  // Frame k of the sample holds k / 2^20, so what sounds tells the position in it. The clip starts on beat 4.
+  const auto at = [](int64_t k) { return static_cast<float>(static_cast<double>(k) / 1048576.0); };
+  const e::ClipSample ramp = makeSample(960000, 1, [&](uint32_t, int64_t i) { return at(i); });
+  const auto tempoOf = [](double bpm) {
+    const pq::TempoPoint p{0, bpm, pq::TempoCurve::Step};
+    auto r = e::TempoImage::create({&p, 1}, {});
+    REQUIRE(r.ok());
+    return std::move(r.value());
+  };
+  Rig rig(64);
+  const auto publishClips = [&](const pq::TempoMap& map, uint64_t serial, double contentStartFrame) {
+    const std::vector<e::AudioTrackDesc> slots = {{1, {offClip(1, 4 * kPpq, 64 * kPpq, kSr, contentStartFrame)}}};
+    e::AudioBuildOptions o;
+    o.sampleRate = kSr;
+    o.tempoSerial = serial;
+    auto r = e::AudioSequenceImage::build(slots, {ramp}, map, o);
+    REQUIRE(r.ok());
+    REQUIRE(rig.tl->publishAudio(std::move(r.value())).ok());
+  };
+  const auto publishTempo = [&](std::unique_ptr<e::TempoImage> t) { REQUIRE(rig.tl->publishTempo(std::move(t)).ok()); };
+  auto t120 = tempoOf(120.0);
+  const pq::TempoMap map120 = t120->tempo();
+  publishClips(t120->tempo(), t120->serial(), 0.0);
+  publishTempo(std::move(t120));
+  rig.command(e::TransportCommandKind::Play, 6 * kPpq);  // beat 6: one second into the clip, its frame 48000
+  std::vector<float> out = rig.render(6400);
+  for (size_t i = 96; i < out.size(); ++i) REQUIRE(out[i] == at(48000 + static_cast<int64_t>(i)));
+  REQUIRE(rig.tl->stats().tempoSwaps == 1);
+  REQUIRE(rig.tl->stats().audioSwaps == 1);
+
+  // The clips for 60 BPM are there, their map is not yet: the old ones play on.
+  auto t60 = tempoOf(60.0);
+  const pq::TempoMap map60 = t60->tempo();
+  publishClips(t60->tempo(), t60->serial(), 0.0);
+  out = rig.render(640);
+  for (size_t i = 0; i < out.size(); ++i) REQUIRE(out[i] == at(54400 + static_cast<int64_t>(i)));
+  CHECK(rig.tl->stats().audioSwaps == 1);
+  // With the map both swap: the next tick to play stays (Timeline::swapTempo), the first one that falls on the next frame,
+  // 7040 after beat 6. At 60 BPM beat 6 + 7040 / 24000 lies 110080 frames into the clip, that tick up to one before it.
+  const pq::SampleTime nextFrame = map120.ticksToSamples(6 * kPpq, kSr) + 7040;
+  pq::Ticks next = 6 * kPpq + 7040 * 2 * kPpq / 48000;
+  while (map120.ticksToSamples(next - 1, kSr) >= nextFrame) --next;
+  while (map120.ticksToSamples(next, kSr) < nextFrame) ++next;
+  const int64_t there = map60.ticksToSamples(next, kSr) - map60.ticksToSamples(4 * kPpq, kSr);
+  REQUIRE(there >= 110079);
+  REQUIRE(there <= 110080);
+  publishTempo(std::move(t60));
+  out = rig.render(640);
+  CHECK(rig.tl->stats().tempoSwaps == 2);
+  CHECK(rig.tl->stats().audioSwaps == 2);
+  for (size_t i = 0; i < 96; ++i) REQUIRE(out[i] <= at(there + 96));  // (the 2 ms from the one to the other)
+  for (size_t i = 96; i < out.size(); ++i) REQUIRE(out[i] == at(there + static_cast<int64_t>(i)));
+
+  // While a voice of the image before fades out no newer clips are taken: the map waits with them.
+  publishClips(rig.tl->clipPlayer().image()->tempo(), 0, 5000.0);  // (another part of the sample, on the playing map)
+  (void)rig.render(64);
+  REQUIRE(rig.tl->stats().audioSwaps == 3);
+  REQUIRE(rig.tl->clipPlayer().swapping());
+  auto t90 = tempoOf(90.0);
+  publishClips(t90->tempo(), t90->serial(), 5000.0);
+  publishTempo(std::move(t90));
+  int blocks = 0;
+  for (; blocks < 8 && rig.tl->stats().audioSwaps == 3; ++blocks) {
+    (void)rig.render(64);
+    CHECK(rig.tl->stats().tempoSwaps - 2 == rig.tl->stats().audioSwaps - 3);  // in the same block
+  }
+  CHECK(rig.tl->stats().audioSwaps == 4);
+  CHECK(blocks > 1);
+}
+
 TEST_CASE("clip player: a looped RePitch clip on a streamed sample wraps without underruns (real time)") {
   auto fn = [](uint32_t c, int64_t i) { return static_cast<float>(0.5 * std::sin(0.0137 * static_cast<double>(i) + c)); };
   const fs::path wav = writeWav("loopwrap.wav", 400000, 2, fn);

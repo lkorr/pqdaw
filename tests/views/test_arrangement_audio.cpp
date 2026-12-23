@@ -895,6 +895,47 @@ TEST_CASE("arrangement audio (SX.3): the waveform is drawn with the lowered clip
   CHECK(f.arr->audioEnvelopeAt(beat, static_cast<double>(at) - 1e-3) == doctest::Approx(0.5).epsilon(1e-6));
 }
 
+// AQ.21 (audit views-timeline-5): the layout of a clip was kept across tuning changes, and a tuning's drag (a Param change) did
+// not repaint the lanes: a clip at +7 steps went on being drawn at 12-EDO's 1.498 while it played at 31-EDO's 1.169.
+TEST_CASE("arrangement audio (AQ.21): a clip transposed in steps is drawn at the speed its tuning gives it, a dragged one's too") {
+  Fixture f;
+  const doc::ClipRef beat = f.clip("Drums", 0);
+  const auto e = doc::ops::setAudioClipTranspose(*f.ctx.doc(), std::span<const doc::ClipRef>(&beat, 1), doc::AudioTranspose{.unit = doc::TransposeUnit::Steps, .steps = -7});
+  REQUIRE(e.ok());
+  REQUIRE(f.ctx.store().dispatch(e->command).ok());
+  f.d.step();
+  const doc::TuningId tuning = f.ctx.doc()->defaultTuning;
+  const double t = 0.5 * static_cast<double>(kBar);
+  auto played = [&] {
+    const doc::Project& p = *f.ctx.doc();
+    const doc::AudioClip& c = f.get(beat);
+    REQUIRE(c.warp == doc::AudioWarp::Off);
+    const double seconds = p.timeline->tempoMap.ticksToSeconds(kBar / 2) - p.timeline->tempoMap.ticksToSeconds(c.start);
+    return c.contentStartFrame + seconds * doc::findSample(p, c.sample)->rate * doc::audioRateRatio(p, *doc::findTrack(p, beat.track), c);
+  };
+  const double in12 = f.arr->audioDrawnFrameAt(beat, t);
+  CHECK(in12 == doctest::Approx(played()).epsilon(1e-6));
+  doc::TuningDef edo31;
+  edo31.system = tuning::Edo::make(31).value();
+  REQUIRE(f.ctx.store().dispatch(doc::SetTuningDef{tuning, edo31}).ok());
+  CHECK(f.arr->audioDrawnFrameAt(beat, t) == doctest::Approx(played()).epsilon(1e-6));
+  CHECK(f.arr->audioDrawnFrameAt(beat, t) > 1.2 * in12);
+  // A drag, several steps to a frame: every step repaints, and the last is what is drawn.
+  const IRect lanes = f.arr->lanesViewport();
+  for (int frame = 0; frame < 3; ++frame) {
+    f.d.step();
+    for (int step = 0; step < 4; ++step) {
+      f.d.tree().damage().clear();
+      REQUIRE(f.ctx.store().dispatch(doc::SetTuningParam{tuning, doc::ParamKind::TuningEquave, 1190.0 - 10.0 * (4 * frame + step)}).ok());
+      bool repainted = f.d.tree().damage().full();
+      for (const ClipRect& r : f.d.tree().damage().rects())
+        repainted = repainted || (r.x0 <= lanes.x && r.y0 <= lanes.y && r.x1 >= lanes.right() && r.y1 >= lanes.bottom());
+      CHECK(repainted);
+    }
+    CHECK(f.arr->audioDrawnFrameAt(beat, t) == doctest::Approx(played()).epsilon(1e-6));
+  }
+}
+
 TEST_CASE("arrangement audio (SX.3): a warped clip's waveform follows its warp markers, as the clip view maps them") {
   Fixture f;
   const doc::ClipRef beat = f.clip("Drums", 0);

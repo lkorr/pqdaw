@@ -87,10 +87,19 @@ public:
     }
   }
 
+  void bind(PanelTarget& /*t*/, FaceHost* host) override { window_.attach(host); }
+  void setShown(bool shown) override {  // AQ.9: off the screen: the feed goes at once (the next paint takes it again)
+    if (!shown) window_.release();
+  }
+  void stillShown() override { probe_.seen(MetaFace::clockNow()); }
   void paintLive(ui::FacePainter& p, const ElementEnv& env) override {
     const ui::Theme& th = *env.theme;
     if (env.target != nullptr) {
-      if (dotOn()) window_.acquire(*env.target, binding());
+      probe_.seen(MetaFace::clockNow());
+      if (dotOn() && !window_.acquired()) {
+        window_.acquire(*env.target, binding());
+        (void)readLevel(*env.target);
+      }
       refresh(*env.target);
     }
     const Rect r = plot();
@@ -156,7 +165,17 @@ public:
 
   VoiceTapReader* voiceReader(PanelTarget& t) const override { return dotOn() ? window_.reader(t, binding()) : nullptr; }
   bool pollVoices(PanelTarget& t) override {
-    if (!dotOn() || !window_.poll(t, binding())) return false;
+    if (!window_.acquired()) return false;
+    const PaintProbe::Seen seen = probe_.poll(MetaFace::clockNow());
+    if (seen == PaintProbe::Seen::Hidden) {
+      window_.release();
+      return false;
+    }
+    return readLevel(t) || seen == PaintProbe::Seen::Ask;
+  }
+  // The dot's level from the window's newest frames; true: it moved.
+  bool readLevel(PanelTarget& t) {
+    if (!window_.poll(t, binding())) return false;
     float best = -std::numeric_limits<float>::infinity();
     const bool db = unitsDb();
     for (int c = 0; c < 2; ++c)
@@ -251,6 +270,7 @@ private:
   }
 
   SignalWindow window_;
+  PaintProbe probe_;
   std::vector<float> xs_;
   std::vector<double> outDb_;
   std::vector<Vec2> pts_;

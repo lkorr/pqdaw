@@ -80,7 +80,7 @@ void RollState::syncPaths() const {
   const void* tl = snap_ && snap_->timeline ? static_cast<const void*>(snap_->timeline.get()) : nullptr;
   const bool timeline = paths_.timeline != tl;
   const bool tuning = paths_.tuningGen != tuningGen_;
-  if (paths_.clip == clip_.get() && !timeline && !tuning) return;
+  if (paths_.clip == clip_ && !timeline && !tuning) return;
   previewPaths_.clear();  // (built against the old snapshot)
   if (timeline || !clip_ || paths_.notes.size() > (size_t{1} << 16)) {
     paths_.notes.clear();  // every tick moved (a vibrato's period in ticks)
@@ -103,7 +103,7 @@ void RollState::syncPaths() const {
     }
   }
   paths_.curves = clip_ ? clip_->curves : nullptr;
-  paths_.clip = clip_.get();
+  paths_.clip = clip_;
   paths_.timeline = tl;
   paths_.tuningGen = tuningGen_;
   paths_.resolved = false;

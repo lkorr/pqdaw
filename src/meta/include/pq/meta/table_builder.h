@@ -37,6 +37,8 @@
 //     full build. Without a compatible earlier table (the first build, another frame count, rate or mode) the
 //     preview is TMM.9's: the spec with kPreviewFrames dense frames spread over the same positions (a blur of the
 //     keyframes between them).
+//     AQ.11 — a SWEPT table (dsp::FrameSweep) is read all over (a control moves along it), so its preview is the whole
+//     sweep in kPreviewSweepFrames frames, split over the helpers like a full bake, never a focused one.
 // Not RT code.
 
 #include <chrono>
@@ -115,8 +117,10 @@ public:
   static constexpr double kPreviewSettle = 0.05;           // seconds without a newer job before the full build
   static constexpr uint32_t kMaxHelpers = 5;               // WT.1: helper threads at most (hardware threads / 2 − 1)
   static constexpr uint32_t kPreviewFocusFrames = 8;       // TMM.16: frames a focused preview rebuilds at most
+  static constexpr uint32_t kPreviewSweepFrames = 64;      // AQ.11
   // Whether `spec` is first built as a preview.
   static bool wantsPreview(const dsp::FrameTableSpec& spec) noexcept {
+    if (spec.sweep.active()) return spec.denseFrames > kPreviewSweepFrames;
     return spec.denseFrames > kPreviewFrames &&
            ((spec.bake.active() && spec.denseFrames >= kPreviewMinBakedFrames) || spec.denseFrames > kPreviewMaxFullFrames);
   }

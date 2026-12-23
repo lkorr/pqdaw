@@ -129,7 +129,7 @@ Status body(Builder& bld) {
   return Ok{};
 }
 
-std::vector<ResourceRequest> resources(std::span<const double>) { return {ResourceRequest{ResourceKind::VoiceTap, 0}}; }
+std::vector<ResourceRequest> resources(std::span<const double>, std::span<const uint8_t>) { return {ResourceRequest{ResourceKind::VoiceTap, 0}}; }
 
 Type makeType() {
   Type t;

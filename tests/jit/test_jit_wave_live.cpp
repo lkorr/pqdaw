@@ -181,7 +181,7 @@ TEST_CASE("wavetable_live / wavetable_shape in oversample regions: interpreter =
 // the interpreter calls the kernel: bit-identical, Mirror with corrections and Bend without, through a table swap and
 // its crossfade (the step's fallback to the kernel), at odd block sizes; nothing allocates.
 TEST_CASE("wavetable_live in a per-sample feedback loop: the JIT's per-frame pair == the interpreter's kernel (CP.4)") {
-  for (const char* modes : {"1, 1", "0, 0", "2, 1", "0, 1"}) {
+  for (const char* modes : {"1, 1", "0, 0", "2, 1", "0, 1"}) {  // the warp mode, the corrections (after the table)
     CAPTURE(std::string(modes));
     const std::string text = std::string(R"(
 patch L {
@@ -189,7 +189,7 @@ patch L {
   param pos = 0.3 [0..1]
   out y : audio
   oversample(4, phase: ph) {
-    w = wavetable_live(ph, pos, 0.25, 0, 0, z1(w) * 0.6, 0, 0, )") + modes + R"(, 1)
+    w = wavetable_live(ph, pos, 0.25, 0, 0, z1(w) * 0.6, 0, 0, 1, )") + modes + R"()
     y = w
   }
 }
@@ -224,6 +224,7 @@ patch L {
       const float* inP[1] = {in.data()};
       float* outP[1] = {out.data()};
       for (uint32_t t0 = 0, blk = 0; t0 < kN; t0 += kBlock, ++blk) {
+        if (blk == 20) rig.s1->tap()->addReader();  // AQ.2: watched from here on
         if (blk == 40) rig.swap(true);
         std::copy_n(phase.begin() + t0, kBlock, in.begin());
         eng::ProcessContext ctx;
@@ -256,7 +257,8 @@ patch L {
 // per sample from the loop, a param drive (0: off at run time) and bias (on), position / drive / bias moving (ramps), every warp mode with and without
 // corrections — through 1 voice (lane 0), 3 (a sparse group: masked lanes), 8 (all lanes), voices ending (a lane that
 // ran and is free: the step clears it) and a table swap with its crossfade (the step's fallback): interpreter == JIT bit
-// for bit, nothing allocates, and with PQ_JIT_INLINE_WAVETABLE unset the frame is generated.
+// for bit, nothing allocates, and with PQ_JIT_INLINE_WAVETABLE unset the frame is generated. AQ.2: a reader on the tap
+// for 40 of the blocks (an open panel) changes no bit, and gets one sample per 8 base-rate frames from the JIT's loop.
 TEST_CASE("wavetable_live in a per-sample voice loop: the generated frame == the interpreter's kernel (SW.J2)") {
   for (const char* modes : {"0, 0", "0, 1", "1, 0", "1, 1", "2, 0", "2, 1"})
     for (const char* drive : {"0", "0.4"}) {
@@ -270,7 +272,7 @@ patch VL {
   out y : audio voice
   ph = phasor(voice.hz)
   oversample(4, phase: ph) {
-    w = wavetable_live(ph, pos, 0.2 + z1(w) * 0.3, z1(w) * 0.2 + 0.2, 0.1, z1(w) * 0.6, dr, bi, )" + modes + R"()
+    w = wavetable_live(ph, pos, 0.2 + z1(w) * 0.3, z1(w) * 0.2 + 0.2, 0.1, z1(w) * 0.6, dr, bi, 1, )" + modes + R"()
     y = w * gate_to_real(voice.gate)
   }
 }
@@ -301,6 +303,8 @@ patch VL {
         eng::EventBuffer buf(64);
         for (uint32_t b = 0; b < kBlocks; ++b) {
           if (b == 40) rig.swap(true);
+          if (b == 12) rig.s1->tap()->addReader();
+          if (b == 52) rig.s1->tap()->removeReader();
           buf.clear();
           if (b == 0) buf.push(eng::noteOn(0, 1, 110.0f, 0.7f));  // one voice
           if (b == 10)
@@ -325,6 +329,7 @@ patch VL {
           rig.rec.quiescent(rig.reader);
           mix[backend].insert(mix[backend].end(), ve.mix(0), ve.mix(0) + kBlock);
         }
+        if (backend == 1) CHECK(rig.s1->tap()->written(0) == 40u);  // 64 / 8 samples a block: a record each
       }
       CHECK(violations == 0);
       REQUIRE(mix[0].size() == mix[1].size());
@@ -358,7 +363,7 @@ patch VP {
   out y : audio voice
   ph = phasor(voice.hz)
   oversample(4, phase: ph) {
-    w = wavetable_live(ph, pos, 0.2 + z1(w) * 0.3, z1(w) * 0.2 + 0.2, 0.1, z1(w) * 0.6, max(voice.velocity - 0.6, 0) * 2, bi, )") + modes + R"()
+    w = wavetable_live(ph, pos, 0.2 + z1(w) * 0.3, z1(w) * 0.2 + 0.2, 0.1, z1(w) * 0.6, max(voice.velocity - 0.6, 0) * 2, bi, 1, )") + modes + R"()
     y = w * gate_to_real(voice.gate)
   }
 }
@@ -407,6 +412,8 @@ patch VP {
         eng::EventBuffer buf(64);
         for (uint32_t b = 0; b < kBlocks; ++b) {
           if (b == 50) rig.swap(true);
+          if (b == 12) rig.s1->tap()->addReader();  // AQ.2 (both groups of a pair sampled)
+          if (b == 62) rig.s1->tap()->removeReader();
           buf.clear();
           if (b == 0)
             for (uint32_t v = 1; v <= 8; ++v) buf.push(eng::noteOn(0, v, 100.0f + 37.0f * v, 0.5f));  // a full group, drive off

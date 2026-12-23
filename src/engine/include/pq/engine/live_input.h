@@ -432,6 +432,10 @@ public:
   void publish(std::unique_ptr<const LiveRouteImage> image);
   // Frees retired images the audio thread no longer reads (all of them when `audioStopped`).
   void collect(bool audioStopped);
+  // Before `audioStopped` may be said (Engine::audioOffline; the audio thread runs no process()): the held notes end in
+  // their capture rings at `time` and let go of them, for their images may be freed at once from here on. The keys stay
+  // held: their note-offs still arrive.
+  void audioOffline(int64_t time) noexcept { recaptureHeld(nullptr, time); }
   // Frames from a stamp's engine time to when it plays (the app: one device period). Any thread.
   void setLatency(uint32_t frames) noexcept { latency_.store(frames, std::memory_order_relaxed); }
   uint32_t latency() const noexcept { return latency_.load(std::memory_order_relaxed); }

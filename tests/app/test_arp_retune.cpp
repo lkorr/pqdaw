@@ -23,6 +23,7 @@
 
 #include "playback_fixture.h"
 #include "pq/app/project_link.h"
+#include "pq/core/note_stage_status.h"
 #include "pq/document/note_devices.h"
 #include "pq/document/pitch_resolve.h"
 #include "pq/engine/arp.h"
@@ -507,6 +508,37 @@ TEST_CASE("arp retune (AP.8a M9): a project reset never adopts the previous proj
   for (size_t i = at + 2 * kStep; i < out.size(); ++i) after = std::max(after, std::fabs(static_cast<double>(out[i])));
   CHECK(before > 0.0);
   CHECK(after == 0.0);
+}
+
+TEST_CASE("arp (AQ.13): switched off and on, the device keeps the status its panel holds: the played step shows again") {
+  Rig r(Opts{{{"steps", 2.0}}, 16 * kQ});
+  const std::shared_ptr<const NoteStageStatus> held = r.link->noteStageStatus(r.arp);  // (what the panel's element keeps)
+  REQUIRE(held != nullptr);
+  std::vector<float> out;
+  const auto nothing = [](size_t) {};
+  const auto fromStart = [&] {  // the chord's note-ons again
+    REQUIRE(r.link->engine().post(engine::TransportCommand{engine::TransportCommandKind::Stop, false, 0, 0, 0}));
+    r.play(out, 640, nothing);
+    REQUIRE(r.link->engine().post(engine::TransportCommand{engine::TransportCommandKind::Play, false, 0, 0, 0}));
+    r.play(out, 3 * kStep, nothing);
+  };
+  r.play(out, 3 * kStep, nothing);
+  CHECK(held->steps.load() > 0);
+  for (int k = 0; k < 2; ++k) {
+    CAPTURE(k);
+    r.edit(ops::setDevicesActive(r.doc(), std::vector<DeviceId>{r.arp}, false));
+    r.link->flush();
+    fromStart();
+    const uint64_t off = held->steps.load();
+    r.edit(ops::setDevicesActive(r.doc(), std::vector<DeviceId>{r.arp}, true));
+    r.link->flush();
+    fromStart();
+    CHECK(held->steps.load() > off);
+    CHECK(r.link->noteStageStatus(r.arp) == held);
+  }
+  r.edit(ops::deleteDevices(r.doc(), std::vector<DeviceId>{r.arp}));
+  r.link->flush();
+  CHECK(r.link->noteStageStatus(r.arp) == nullptr);
 }
 
 TEST_CASE("arp retune (AP.8a L8): a deleted wire frees its bus value index (1024 cables over a session, not in all)") {

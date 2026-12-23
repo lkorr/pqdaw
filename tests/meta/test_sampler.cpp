@@ -636,7 +636,7 @@ TEST_CASE("sampler warp: Complex / Complex Pro — the stretch resource, Tones o
   for (double mode = 0; mode < 3; ++mode)
     for (double warp = 0; warp < 7; ++warp) {
       const std::vector<double> st = {mode, warp, 1.0, 0.0, 1.0};
-      const auto rq = samplerType().resources(st);
+      const auto rq = samplerType().resources(st, {});
       REQUIRE(rq.size() == 2);
       CHECK(rq[0].kind == ResourceKind::Sample);
       CHECK(rq[0].stretch == (mode != 2.0 && warp >= 5.0));
@@ -721,7 +721,7 @@ TEST_CASE("sampler warp: 10 000 blocks of note-ons, tempo changes and sample swa
 TEST_CASE("sampler: Granular — the granular atom on both backends, at blocks 32 / 64 / 512 / 37; the grain tap resource") {
   // SM.6: only Granular asks for a GrainTap (request 2), and never for stretchers.
   for (double mode = 0; mode < 4; ++mode) {
-    const auto rq = samplerType().resources(std::vector<double>{mode, 5.0, 1.0, 0.0, 1.0, 1.0, 16.0, 0.0, 0.0});
+    const auto rq = samplerType().resources(std::vector<double>{mode, 5.0, 1.0, 0.0, 1.0, 1.0, 16.0, 0.0, 0.0}, {});
     CHECK(rq.size() == (mode == 3.0 ? 3u : 2u));
     CHECK(rq[0].stretch == (mode < 2.0));
     if (mode == 3.0) CHECK(rq[2].kind == ResourceKind::GrainTap);

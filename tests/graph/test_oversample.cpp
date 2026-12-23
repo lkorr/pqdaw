@@ -431,9 +431,11 @@ TEST_CASE("oversample: the schedule runs the region at n× (regions, buffers, st
     if (o.value.kind == Operand::Kind::Buffer) CHECK(sc.buffers[o.value.index].factor == 1);
   CHECK(dump(sc, f.typed).find("oversampled x4") != std::string::npos);
   CHECK(sched_replay::check(f.typed, ScheduleOptions{}) == "");
-  // Never asleep.
-  for (uint32_t r = 0; r < sc.regions.size() && r < sc.sleep.regions.size(); ++r)
-    if (sc.regions[r].factor > 1) CHECK(sc.sleep.regions[r].segment == kNone);
+  // AQ.23: the region sleeps in silence (tanh(0) = 0, the converters' histories decay), with its converters: they are in it.
+  REQUIRE(sc.sleep.regions.size() == sc.regions.size());
+  for (uint32_t r = 0; r < sc.regions.size(); ++r)
+    if (sc.regions[r].factor > 1 && sc.regions[r].numOps > 0 && sc.ops[sc.regions[r].firstOp].kernel != pq::dsp::Atom::ParamRamp)
+      CHECK(sc.sleep.regions[r].segment != kNone);
 }
 
 TEST_CASE("oversample: a setting names the factor (TMM.12) — per instance, round trip, 1 = no region, errors") {
@@ -507,6 +509,24 @@ patch Forward {
 // feedback-loop oversampling there) runs at min(factor, n) when a feedback loop runs through it — the whole region —,
 // n = 1 dissolves it (the loop at the base rate, no converters); without a loop through it, or without `loop:`, the
 // factor is kept; the text form round-trips.
+TEST_CASE("oversample (AQ.13): any number of phase accumulators in a region schedules (45, 58 and 59 were refused)") {
+  // The rewrite of frac(z1 + x) appends nodes to the array it held a reference into: with some counts the array grew in
+  // the middle of one rewrite, the new nodes got a freed node's origin (no region), and the loop "crossed the boundary".
+  for (int n = 2; n < 60; ++n) {
+    CAPTURE(n);
+    std::string body, sum = "0";
+    for (int k = 0; k < n; ++k) {
+      const std::string p = "ph" + std::to_string(k);
+      body += "    " + p + " = frac(z1(" + p + ") + x * 0.00" + std::to_string(1 + k) + ")\n";
+      sum = "(" + sum + " + " + p + ")";
+    }
+    Front f;
+    front(f, "patch P { in x : audio\n  out y : audio\n  oversample(4) {\n" + body + "    s = " + sum + "\n  }\n  y = s\n}\n");
+    auto s = schedule(std::move(f.typed), {});
+    CHECK_MESSAGE(s.ok(), (s.ok() ? std::string() : s.error().message));
+  }
+}
+
 TEST_CASE("oversample (OS.1): the loop factor caps a region a feedback loop runs through") {
   auto loopSrc = [](const std::string& head) {
     return std::string(R"(

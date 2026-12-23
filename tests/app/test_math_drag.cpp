@@ -132,6 +132,8 @@ TEST_CASE("PF.9 (bug 2026-12-08_20-53-17): dragging the Wavetable's Fold knob up
     target->end();
     r.run(64);
     r.link->flush();
+    // (The builder thread runs below normal: on a loaded machine none of the drag's tables was done by its end.)
+    REQUIRE(r.link->waitForMetaTables());
     CHECK(r.link->stats().compiles == compiles0);
     CHECK(r.link->compilesPublished() == published0);
     CHECK(r.link->jitStats().wanted == j0.wanted);

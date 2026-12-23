@@ -6,6 +6,8 @@
 //     the Shadow run (same decisions, every region still running), within the cut residue of a never-sleeping run;
 //   - a param change wakes a sleeping smoother; RtScope clean; the silence reports; AU.dsp (RB-DY M1): a param's ramp
 //     keeps awake only the segments that wake on that param;
+//   - AQ.23: regions of an oversample factor sleep too; a delay line's history is looked at and cleared a bounded number
+//     of frames a block;
 //   - every patch of the corpus (tests/graph/cases, tests/engine/patches, stdlib): Shadow runs never see a region it
 //     would have skipped produce anything but zeros, and sleeping runs equal the Shadow runs.
 #include <doctest/doctest.h>
@@ -283,4 +285,256 @@ patch Echo {
   std::string where;
   CHECK_MESSAGE(sameValues(loudOn, loudShadow, where), where);
   CHECK(firstSleepFrame(loudOn) > 4800 + 24000);  // the echo decays below ε, then the reach passes
+}
+
+TEST_CASE("silence (AQ.8): a filter swept by an LFO and by its input's envelope sleeps with its input, and so does what an "
+          "LFO scales") {
+  const std::vector<uint32_t> blocks{64, 37, 1, 100, 13};
+  for (const SweptPatch& p : kSweptPatches) {
+    CAPTURE(std::string(p.name));
+    const interp_test::Compiled c = interp_test::compileText(p.text);
+    const Run on = run(c, eng::SleepMode::On, burst(), 130000, blocks, interp_test::rigImageBuilder());
+    const Run shadow = run(c, eng::SleepMode::Shadow, burst(), 130000, blocks, interp_test::rigImageBuilder());
+    const Run off = run(c, eng::SleepMode::Off, burst(), 130000, blocks, interp_test::rigImageBuilder());
+    REQUIRE(on.error.empty());
+    REQUIRE(shadow.error.empty());
+    CHECK(on.stats.sleeps >= 2);  // after each burst
+    CHECK(on.stats.wakes >= 1);
+    CHECK(on.stats.asleepBlocks > 500);
+    CHECK(shadow.stats.violations == 0);
+    // (Not bit for bit: a moving filter designs its first frame after a sleep exactly and interpolates from other frames
+    // than one that ran on; never at a cutoff of before the sleep.)
+    CHECK(maxAbsDiff(on, shadow) <= 1e-6);
+    CHECK(on.out[0][kResume + 64] != 0.0f);
+    CHECK(maxAbsDiff(on, off) <= 4e-6);
+    CHECK(on.rtViolations == 0);
+  }
+}
+
+TEST_CASE("silence (AQ.23): an oversampled region sleeps with its converters and wakes with its input") {
+  const std::vector<uint32_t> blocks{64, 37, 1, 100, 13};
+  for (const SweptPatch& p : kOversampledPatches) {
+    CAPTURE(std::string(p.name));
+    const interp_test::Compiled c = interp_test::compileText(p.text);
+    const Run on = run(c, eng::SleepMode::On, burst(), 130000, blocks, interp_test::rigImageBuilder());
+    const Run shadow = run(c, eng::SleepMode::Shadow, burst(), 130000, blocks, interp_test::rigImageBuilder());
+    const Run off = run(c, eng::SleepMode::Off, burst(), 130000, blocks, interp_test::rigImageBuilder());
+    REQUIRE(on.error.empty());
+    REQUIRE(shadow.error.empty());
+    CHECK(on.stats.sleeps >= 2);  // after each burst
+    CHECK(on.stats.wakes >= 1);
+    CHECK(on.stats.asleepBlocks > 500);
+    CHECK(shadow.stats.sleeps == on.stats.sleeps);
+    CHECK(shadow.stats.violations == 0);
+    std::string where;
+    CHECK_MESSAGE(sameValues(on, shadow, where), where);  // what is skipped would have been silence
+    const uint64_t first = firstSleepFrame(on);
+    REQUIRE(first < kResume);
+    for (uint64_t t = 0; t < first; ++t) REQUIRE(on.out[0][t] == off.out[0][t]);
+    float back = 0.0f;  // the second burst, after the loop's delay and the converters'
+    for (uint64_t t = kResume; t < kResume + 2400; ++t) back = std::max(back, std::fabs(on.out[0][t]));
+    CHECK(back > 0.01f);
+    CHECK(maxAbsDiff(on, off) <= 4e-6);
+    CHECK(on.rtViolations == 0);
+  }
+}
+
+TEST_CASE("silence (AQ.23): a long delay line is looked at and cleared over several blocks, never all at once") {
+  // Half a second at 8x: 192003 frames of history. Before, the first look of an image, and the first one after a sound
+  // that lasted as long as the line, scanned all of it in one block of the audio thread, and the flush cleared it in one
+  // (5 s of it: milliseconds).
+  const interp_test::Compiled c = interp_test::compileText(R"(
+patch Echo {
+  in    x : audio
+  out   y : audio
+  oversample(8) {
+    d = delay(x + d * 0.25, 20ms, 500ms)
+  }
+  y = d
+}
+)");
+  REQUIRE(c.sched.sleep.segments.size() == 1);
+  constexpr uint32_t kReach = 192000 + 3, kLook = 8192, kFlush = 32768;
+  REQUIRE(c.sched.sleep.segments[0].tailFrames == kReach);
+  const std::vector<uint32_t> blocks{64};
+  // Silent from the start: asleep once the (empty) history has been looked at.
+  const Input silent = [](const eng::IoSlot&, bool, bool, uint64_t) { return 0.0f; };
+  const Run empty = run(c, eng::SleepMode::On, silent, 8192, blocks, interp_test::rigImageBuilder());
+  REQUIRE(empty.error.empty());
+  CHECK(empty.stats.delayWork > 0);
+  CHECK(empty.stats.delayWork <= kLook + 2 * 64 * 8);
+  CHECK(firstSleepFrame(empty) <= 64 * (kReach / kLook + 2));
+  // Sound for longer than the line, then silence: it rings out, the reach passes, and its residue is cleared in parts.
+  const uint64_t end = 30000;
+  auto until = [end](uint64_t resume) -> Input {
+    return [end, resume](const eng::IoSlot&, bool, bool, uint64_t t) {
+      return t < end || t >= resume ? static_cast<float>(0.7 * std::sin(0.0371 * static_cast<double>(t))) : 0.0f;
+    };
+  };
+  const Run on = run(c, eng::SleepMode::On, until(~uint64_t{0}), 90000, blocks, interp_test::rigImageBuilder());
+  const Run shadow = run(c, eng::SleepMode::Shadow, until(~uint64_t{0}), 90000, blocks, interp_test::rigImageBuilder());
+  REQUIRE(on.error.empty());
+  CHECK(on.stats.delayWork == kFlush);  // (the flush's part of a block)
+  CHECK(on.stats.sleeps == 1);
+  CHECK(on.stats.flushes >= 1);
+  CHECK(shadow.stats.violations == 0);
+  std::string where;
+  CHECK_MESSAGE(sameValues(on, shadow, where), where);
+  const uint64_t asleep = firstSleepFrame(on);
+  CHECK(asleep > end + 24000);  // the line's reach after the last sound > ε
+  CHECK(asleep < end + 24000 + 24000);
+  // Woken while the clearing is still under way: what is left of the residue is ≤ ε.
+  const uint64_t resume = asleep + 3 * 64 + 5;
+  const Run woken = run(c, eng::SleepMode::On, until(resume), asleep + 30000, blocks, interp_test::rigImageBuilder());
+  const Run off = run(c, eng::SleepMode::Off, until(resume), asleep + 30000, blocks, interp_test::rigImageBuilder());
+  REQUIRE(woken.error.empty());
+  CHECK(woken.stats.wakes == 1);
+  CHECK(maxAbsDiff(woken, off) <= 1e-7);
+  CHECK(woken.rtViolations == 0);
+}
+
+TEST_CASE("silence (AQ.23): the work on delay lines is bounded per segment, and gets done at any block and factor") {
+  // Twelve lines of 100 ms at 8x share the bound of a block; a segment that has to run from its flushed state (a follower
+  // on a constant) clears its line while it runs on, here at 16x in blocks of 1024 frames: 16384 ring frames written a block.
+  std::string many = "patch Many {\n  in  x : audio\n  out y : audio\n  oversample(8) {\n";
+  for (int k = 0; k < 12; ++k)
+    many += "    d" + std::to_string(k) + " = delay(x + d" + std::to_string(k) + " * 0.3, " + std::to_string(11 + 7 * k) + "ms, 100ms)\n";
+  many += "  }\n  y = d0";
+  for (int k = 1; k < 12; ++k) many += " + d" + std::to_string(k);
+  many += "\n}\n";
+  const char* settle = R"(
+patch Settle {
+  in    x : audio
+  param level = 0.4 [0..1]
+  out   y : audio
+  oversample(16) {
+    d = delay(x + d * 0.25, 20ms, 60ms)
+  }
+  y = d * follow(level + d, 5ms, 20ms)
+}
+)";
+  const auto ring = [](const eng::IoSlot&, bool, bool, uint64_t t) {
+    return t < 12000 ? static_cast<float>(0.7 * std::sin(0.0371 * static_cast<double>(t))) : 0.0f;
+  };
+  for (const auto& [text, block] : {std::pair{many, 128u}, std::pair{std::string(settle), 1024u}}) {
+    CAPTURE(block);
+    const interp_test::Compiled c = interp_test::compileText(text);
+    REQUIRE(c.sched.sleep.segments.size() >= 1);
+    const Run on = run(c, eng::SleepMode::On, ring, 96 * 1024, {block}, interp_test::rigImageBuilder());
+    const Run shadow = run(c, eng::SleepMode::Shadow, ring, 96 * 1024, {block}, interp_test::rigImageBuilder());
+    REQUIRE(on.error.empty());
+    CHECK(on.stats.sleeps >= 1);
+    CHECK(on.stats.asleepBlocks > 0);
+    CHECK(on.stats.delayWork <= 32768 + 12 * 2 * 1024 * 16);
+    if (block == 128) CHECK(on.stats.delayWork <= 32768);  // (asleep: the bound alone; its looks take less)
+    CHECK(shadow.stats.violations == 0);
+    std::string where;
+    CHECK_MESSAGE(sameValues(on, shadow, where), where);
+    CHECK(on.rtViolations == 0);
+  }
+}
+
+TEST_CASE("silence (AQ.8): an effect of two channels keeps running while one of them sounds") {
+  // The left input falls silent, the right one is a tone that never does. The plan asked only for the left one: the
+  // effect slept, and the right channel with it.
+  for (const char* fx : {"d = widen(x, n, 0.5)\n  y = d.right", "y = transient(x, n, 0.5)",
+                         "d = crossover(x, n, bands: 2, slope: 12, f1: 1000, f2: 2000, f3: 4000, f4: 8000)\n  y = channel(d, 1)"}) {
+    CAPTURE(std::string(fx));
+    const interp_test::Compiled c = interp_test::compileText(std::string("patch Two {\n  in  x : audio\n  out y : audio\n"
+                                                                         "  n = sine(phasor(440Hz))\n  ") + fx + "\n}\n");
+    const Run on = run(c, eng::SleepMode::On, burst(), 60000, {64}, interp_test::rigImageBuilder());
+    const Run off = run(c, eng::SleepMode::Off, burst(), 60000, {64}, interp_test::rigImageBuilder());
+    REQUIRE(on.error.empty());
+    std::string where;
+    CHECK_MESSAGE(sameValues(on, off, where), where);
+  }
+}
+
+namespace {
+// The newest `n` frames of a ring.
+std::vector<float> newest(const pq::TapRing& r, uint32_t n) {
+  std::vector<float> x(n);
+  const uint64_t w = r.written();
+  if (w < n || r.read(0, w - n, n, x.data()) != n) return {};
+  return x;
+}
+}  // namespace
+
+TEST_CASE("silence (AQ.8): a display keeps nothing awake unless somebody looks; looked at, it goes on at what silence gives, "
+          "follows a param, and stays awake while an LFO moves it") {
+  // A driven knob's ring: an offset (a param) and the input's envelope move a cutoff. At rest it is offset / 2.
+  const interp_test::Compiled c = interp_test::compileText(R"(
+patch Knob {
+  in    x : audio
+  param offset = 0.25 [0..1]
+  out   y : audio
+  moved = offset * 0.5 + 0.1 * follow(abs(x), 5ms, 20ms)
+  t = trace_tap(1, moved)
+  y = svf(x, 500 + 1000 * moved, 0.7, 1, mode: 0, stages: 1)
+}
+)");
+  constexpr uint64_t kMove = 60000, kEnd = 70000;
+  constexpr uint32_t kCap = 1u << 17;
+  auto params = [](uint64_t t, std::vector<float>& p) { p[0] = t < kMove ? 0.25f : 0.75f; };
+  auto play = [&](pq::TapRing& ring, uint64_t frames, const Before& before) {
+    std::vector<pq::TapRing*> rings = {nullptr, &ring};
+    eng::Resources res = interp_test::tables().resources;
+    res.signalTaps = rings;
+    const Run r = run(c, eng::SleepMode::On, burst(), frames, {64}, interp_test::rigImageBuilder(), params, 1024, &res, before);
+    REQUIRE(r.error.empty());
+    CHECK(r.rtViolations == 0);
+    return r;
+  };
+  pq::TapRing unseen(1, kCap, 1024), seen(1, kCap, 1024), late(1, kCap, 1024);
+  const Run a = play(unseen, kEnd, {});
+  CHECK(unseen.written() == 0);
+  CHECK(a.stats.sleeps == 1);
+  seen.addReader();
+  const Run b = play(seen, kEnd, {});
+  std::string where;
+  CHECK_MESSAGE(sameValues(a, b, where), where);  // looking changes nothing heard
+  CHECK(seen.written() == kEnd);
+  CHECK(b.stats.sleeps >= 2);  // asleep after the burst and again after the move
+  std::vector<float> all(kEnd);
+  REQUIRE(seen.read(0, 0, kEnd, all.data()) == kEnd);
+  float peak = 0.0f;
+  for (uint32_t t = 0; t < 4800; ++t) peak = std::max(peak, all[t]);
+  CHECK(peak > 0.15f);                                   // the envelope moved it
+  CHECK(all[kMove - 1] == doctest::Approx(0.125));       // silence: the offset alone, not 0
+  CHECK(all[kEnd - 1] == doctest::Approx(0.375));        // the param moved while it slept
+  // Somebody begins to look while all of it sleeps: its segment runs one block, the ring stands at the offset.
+  const Run d = play(late, 50048, [&](uint64_t t) {
+    if (t != 49984) return false;
+    late.addReader();
+    return true;
+  });
+  CHECK(d.stats.asleepBlocks > 0);
+  const std::vector<float> n = newest(late, 32);
+  REQUIRE(n.size() == 32);
+  CHECK(n.back() == doctest::Approx(0.125));
+  // An LFO moves it: while somebody looks the ring shows it in silence too. Alone, it and the ring run outside the filter's
+  // segment, which sleeps either way; with the input's envelope added, the sum is the segment's: awake while somebody
+  // looks, asleep while nobody does.
+  const std::string lfo = "0.5 * sine(phasor(10Hz))";
+  for (const bool envelope : {false, true})
+    for (const bool looked : {false, true}) {
+      CAPTURE(envelope);
+      CAPTURE(looked);
+      const interp_test::Compiled m = interp_test::compileText(
+          "patch Knob {\n  in    x : audio\n  out   y : audio\n  moved = " + lfo +
+          (envelope ? " + 0.1 * follow(abs(x), 5ms, 20ms)" : "") +
+          "\n  t = trace_tap(1, moved)\n  y = svf(x, 1000 + 500 * moved, 0.7, 1, mode: 0, stages: 1)\n}\n");
+      pq::TapRing ring(1, kCap, 1024);
+      if (looked) ring.addReader();
+      std::vector<pq::TapRing*> rings = {nullptr, &ring};
+      eng::Resources res = interp_test::tables().resources;
+      res.signalTaps = rings;
+      const Run r = run(m, eng::SleepMode::On, burst(), kEnd, {64}, interp_test::rigImageBuilder(), {}, 1024, &res);
+      REQUIRE(r.error.empty());
+      CAPTURE(r.stats.asleepBlocks);
+      CHECK((r.stats.asleepBlocks > 500) == !(looked && envelope));
+      const std::vector<float> x = newest(ring, 9600);
+      REQUIRE(x.empty() == !looked);
+      if (looked) CHECK(*std::max_element(x.begin(), x.end()) - *std::min_element(x.begin(), x.end()) > 0.95f);
+    }
 }

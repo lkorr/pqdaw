@@ -118,7 +118,37 @@ struct RecordingOverlay {
     double hz = 0.0;
     float velocity = 0.0f;
   };
-  std::vector<Note> notes;
+  std::vector<Note> notes;           // (added with add)
+  // AQ.21: what the last read changed in them, so a long take costs what is new in it: notes [0, kept) are those of the
+  // read before but for the lengths of `grown` (the held ones, and those let go since), the rest are new. kept 0: all are.
+  struct Grown {
+    uint32_t note = 0;
+    Ticks was = 0;  // its length then
+  };
+  std::vector<Grown> grown;
+  uint32_t kept = 0;
+  struct Range {                     // a track's lowest and highest note: its bars are placed between them
+    uint32_t trackId = 0;
+    double lo = 0.0, hi = 0.0;       // Hz
+    friend constexpr bool operator==(const Range&, const Range&) noexcept = default;
+  };
+  std::vector<Range> ranges;
+  const Range* range(uint32_t trackId) const noexcept {
+    for (const Range& r : ranges)
+      if (r.trackId == trackId) return &r;
+    return nullptr;
+  }
+  void add(const Note& n) {
+    notes.push_back(n);
+    if (!(n.hz > 0.0)) return;
+    for (Range& r : ranges)
+      if (r.trackId == n.trackId) {
+        r.lo = std::min(r.lo, n.hz);
+        r.hi = std::max(r.hi, n.hz);
+        return;
+      }
+    ranges.push_back({n.trackId, n.hz, n.hz});
+  }
 };
 
 // TU.2b: a hardware MIDI-in note held on one listening track (one per track a message reaches).

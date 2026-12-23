@@ -706,7 +706,7 @@ void paintAudioClip(LanePaint& lp, const ArrangementRow& row, const doc::AudioCl
           queueAudioTile(lp, *tiles, t, cc.cx0, cc.vx0, cc.vx1, by0, bodyH, waveCol);
           tiles->touch(t.tile.page);
           ++lp.m.stats.tilesStale;
-          lp.m.approxDrawn = true;
+          lp.m.drewApprox(top, bottom, lp.r);
           deferred = true;
           direct = false;
         }

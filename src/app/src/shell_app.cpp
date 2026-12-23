@@ -997,6 +997,24 @@ void ShellApp::pollAutosave() {
   }
 }
 
+void ShellApp::onFatalError(const std::string& why) {
+  if (shell_) shell_->cancelInteraction();  // as when the window loses the focus: no half-done drag is kept
+  if (link_) {
+    link_->endRecording();
+    link_->stop();
+  }
+  std::string text = "The graphics driver reported an error, so pqdaw has to close:\n" + why + "\n\n";
+  if (autosave_) {
+    const Result<bool> kept = autosave_->saveNow(*ctx_);
+    if (!kept) text += "The changes since the last save could not be kept: " + kept.error().message;
+    else if (*kept) text += "Your unsaved changes are kept: pqdaw offers them when you start it again.";
+    else text += "There were no unsaved changes.";
+  }
+  const char* startupOnly = std::getenv("PQ_STARTUP_EXIT");
+  if (idleSeconds_ > 0 || !bugScript_.empty() || (startupOnly != nullptr && *startupOnly)) return;  // nobody is there
+  SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "pqdaw", text.c_str(), window_);
+}
+
 void ShellApp::onFramePresented() {
   ++frames_;
   if (link_) link_->pluginFramePresented();  // PB.8: the next pending plugin loads after this frame

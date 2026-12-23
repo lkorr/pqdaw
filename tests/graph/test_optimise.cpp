@@ -866,6 +866,52 @@ TEST_CASE("optimise: dead nodes go; outputs, exports, sends, params and inputs s
   CHECK(countAtom(r.after, "mul") == 1);
 }
 
+TEST_CASE("AQ.8 optimise: the display taps of an untapped call are dead, with what only feeds them; the same patch called "
+          "beside it keeps its own") {
+  const char* const src = R"(patch Two {
+  in x : audio
+  out a : audio
+  out b : audio
+  a = Voice(x)
+  b = Voice(x)
+}
+patch Voice {
+  in x : audio
+  out y : audio
+  shown = tanh(x * 3)
+  t = trace_tap(5, shown)
+  u = Meter(x)
+  y = svf(x, 900, 0.7, 1, mode: 0, stages: 1)
+}
+patch Meter {
+  in x : audio
+  out y : audio
+  t = signal_tap(x, x, x, x, 6)
+  s = send(x, bus: 1)
+  y = x
+}
+)";
+  Run both;
+  optimiseText(both, src);
+  CHECK(countAtom(both.after, "trace_tap") == 2);
+  CHECK(countAtom(both.after, "signal_tap") == 2);
+  // The second call's node.
+  std::vector<NodeId> calls;
+  for (NodeIndex n = 0; n < both.parsed.file.patches[0].nodeCount(); ++n)
+    if (both.parsed.file.patches[0].node(n).kind == NodeKind::Subcircuit) calls.push_back(both.parsed.file.patches[0].node(n).id);
+  REQUIRE(calls.size() == 2);
+  OptimiseOptions o = sr48k();
+  o.untapped = std::span<const NodeId>(&calls[1], 1);
+  Run one;
+  optimiseText(one, src, o);
+  checkInvariants(one.before, one.after);
+  CHECK(countAtom(one.after, "trace_tap") == 1);
+  CHECK(countAtom(one.after, "signal_tap") == 1);  // (in a call inside it)
+  CHECK(countAtom(one.after, "fast_tanh") == 1);   // what only fed it
+  CHECK(countAtom(one.after, "send") == 2);        // heard: it stays
+  CHECK(countAtom(one.after, "svf") == 2);
+}
+
 TEST_CASE("optimise: a live solve block is kept whole") {
   Run r;
   optimiseText(r, R"(patch L {

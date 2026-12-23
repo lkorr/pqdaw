@@ -452,19 +452,30 @@ void UiTree::noteOverflow(const Insets& o) noexcept {
   maxOverflow_ = std::max({maxOverflow_, o.left, o.top, o.right, o.bottom});
 }
 
-void UiTree::damageWidget(const Widget& w) noexcept {
-  if (!w.visible()) return;
-  IRect r = paintBounds(w.rect_, w.overflow_, scale_.factor);
+IRect UiTree::shownPart(const Widget& w, IRect r) const noexcept {
+  if (!presented_ || !w.visible()) return {};
   for (const Widget* p = w.parent_; p; p = p->parent_) {
-    if (!p->visible()) return;
+    if (!p->visible()) return {};
     if (p->clipsChildren()) r = intersect(r, p->rect_);
   }
   r = intersect(r, {0, 0, static_cast<int32_t>(width_), static_cast<int32_t>(height_)});
-  if (!r.empty()) {
-    damage_.add(r.toRect());
-    if (host_) host_->treeNeedsUpdate();  // TX.panel-faces
-  }
+  return r.empty() ? IRect{} : r;
 }
+
+void UiTree::damagePart(const Widget& w, const IRect& part) noexcept {
+  const IRect r = shownPart(w, part);
+  if (r.empty()) return;
+  damage_.add(r.toRect());
+  if (host_) host_->treeNeedsUpdate();  // TX.panel-faces
+}
+
+void UiTree::setPresented(bool on) noexcept {
+  if (presented_ == on) return;
+  presented_ = on;
+  if (on) damage_.addAll();
+}
+
+void UiTree::damageWidget(const Widget& w) noexcept { damagePart(w, paintBounds(w.rect_, w.overflow_, scale_.factor)); }
 
 // --- detach / interaction cleanup -----------------------------------------------------------------------
 

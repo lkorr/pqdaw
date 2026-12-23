@@ -485,9 +485,10 @@ public:
   // SW.B3: units whose current schedule plays a quick first JIT image (Q111 C / SW.J7's quick tier) whose final image
   // is not published yet; 0 once every refinement is in. Any thread but the audio thread (takes the compile lock).
   uint32_t quickTierUnits();
-  // BR22.P: what the JIT still owes, in words: its queue, the builds that run, parked images, and each unit not on its
-  // final image with where that image is. For test failures and logs; not the audio thread.
-  std::string jitStateText();
+  // BR22.P: what the JIT still owes, in words: its queue, the builds that run, parked images, held edits (AQ.21), and each
+  // unit not on its final image with where that image is. For test failures, logs and the F12 report, which passes
+  // `wait` = false: a compile that is running (or stuck) is named instead of waited for. Not the audio thread.
+  std::string jitStateText(bool wait = true);
 
   // T3.18: another sample rate (the audio preferences, a driver that changed its clock). Every compiled image has
   // the rate folded in (`sr` constants, durations in samples, the timeline's tick ↔ sample map, the smoothing
@@ -662,6 +663,11 @@ public:
   // (keepAlive). An undriven control has none: its value is written as its param (the curve evaluated here).
   static constexpr uint32_t kCurveSlots = 4096;
   uint32_t curveSlot(doc::DeviceId device, std::string_view param) const;  // 0: none (tests)
+  // AQ.8: a control a CABLE drives (LoweredProject::taps) also has a ring: how far its cables move it, for its knob's live
+  // ring and ghost (readModulation below). It is signal-tap slot kRingSlotBase + the control's curve slot (LowerOptions::
+  // ringSlotBase): made, kept by the images and given up with that. The engine writes it while somebody asks for it
+  // (TapRing::ask).
+  static constexpr uint32_t kRingSlotBase = kMetaSlots;
   // TMM.13-fix1 M12: bumps whenever the meta slots change (a compile's syncMetaSlots, a Reset): what metaSlot /
   // metaVoiceTap / metaFrameTable return can only differ after it moved. Any thread.
   uint64_t metaGeneration() const noexcept { return metaGen_.load(std::memory_order_acquire); }
@@ -793,9 +799,12 @@ public:
   // UI thread: the MIDI service's open ports (index = engine::LivePorts port, at most kLivePorts; "" = unused) and
   // their pitch-bend ranges in semitones (0: 2) and (VP.10) MPE modes (missing: Auto). AQ.15 (bit i: port i): `tracks` the
   // ports whose notes reach the tracks that listen, `remote` those whose controllers move what they are mapped to and can
-  // be learned (Preferences → MIDI "Track", "Remote"). The routes are rebuilt.
+  // be learned (Preferences → MIDI "Track", "Remote"); `tell` those whose next note is told in the status line, because it
+  // reaches no track and nobody chose that (once per port name while the link lives; not a note that MIDI Map learns or
+  // that moves what it is mapped to). The routes are rebuilt.
   void setLivePorts(std::vector<std::string> names, std::vector<float> bendSemitones,
-                    std::vector<engine::LiveMpe> mpe = {}, uint32_t tracks = ~0u, uint32_t remote = ~0u);
+                    std::vector<engine::LiveMpe> mpe = {}, uint32_t tracks = ~0u, uint32_t remote = ~0u,
+                    uint32_t tell = 0);
   // AQ.15: the open ports a project means by a port's name (bit i: port i). The one of that name; if none has it, the one
   // that has it without the number at its end: that number only tells equal devices apart (midi_input.h
   // uniquePortNames), and which of them has which depends on what else is plugged in.
@@ -811,7 +820,7 @@ public:
   // T6.9: track `id`'s capture ring (null: it never listened). UI thread.
   const engine::CaptureRing* captureRing(doc::TrackId id) const;
   // TU.2b: the UI's MIDI-in note feed (see the file comment). feedMidiNote: the MIDI callback (port `port`'s thread);
-  // wait-free, nothing while no view listens. setMidiNoteNotify: called (any thread) on the first message after a
+  // wait-free, nothing while no view listens (but setLivePorts' `tell`: one note at a time). setMidiNoteNotify: called (any thread) on the first message after a
   // drain; must be thread-safe. drainMidiNotes: UI thread.
   void feedMidiNote(uint32_t port, const engine::RawMidi& m) noexcept;  // RT-safe
   void setMidiNoteNotify(void (*fn)(void*), void* user) noexcept {
@@ -857,8 +866,9 @@ public:
   void resetClip(doc::TrackId id) noexcept override;
 
   // ---- views::ModulationSource (UI thread; T4.7) ----
-  // The modulated params' tap buses (doc::LoweredProject::taps: metered on the audio thread like a track's out bus).
-  // Both consumers read the program's meters through one path (readLevels), so neither steals the other's peaks.
+  // How far the cables move the modulated controls asked for (AQ.8: their rings, "Control curves" above): the sweep since
+  // this call's last (readModulation), the newest value (both). Asking keeps a ring written for about a second; the first
+  // ask after a pause gives 0 (what the ring holds is old), the next poll the values.
   bool modulationLive() const noexcept override;
   void readModulation(std::span<const views::ModTarget> targets, std::span<views::ModSweep> out) noexcept override;
   void readModulationNow(std::span<const views::ModTarget> targets, std::span<views::ModSweep> out) noexcept override;
@@ -871,6 +881,7 @@ public:
   void setCostMetering(bool on) override;
   bool costLive() const noexcept override;
   void readDeviceCosts(std::span<const doc::DeviceId> devices, std::span<float> nsPerFrame) override;
+  size_t costMeters();  // tests: the schedules (each with its meter) kept for their images
   // AF.1: what every track costs while it runs, in % of one core (engine::ProjectProgram::readCosts: the CPU meter's
   // unit, summed over the threads), smoothed over kTrackCostSeconds of running engine; always measured. A unit of
   // several tracks (a sidechain, a cable, a loop between them) is told in equal parts, `members` of them. A frozen
@@ -1054,10 +1065,13 @@ private:
   std::string freezeCacheDir();      // the project's folder, or the untitled document's
   void requestCompile();             // a structural compile of current_ (debounced like an edit)
   void releaseFrozenSlot(uint32_t track);  // mutex_ held
-  // T4.7: the program's bus meters for consumer `who` (0: track meters, 1: modulation taps): one program read of
-  // every metered bus, merged into both consumers' pending levels; `out` gets this consumer's since its last read.
-  void readLevels(int who, std::span<const uint32_t> buses, std::span<engine::BusLevel> out);
+  // The tracks' meters: one program read of every metered bus (it restarts all of them), kept per bus; `out` gets what
+  // came since each was last read here.
+  void readLevels(std::span<const uint32_t> buses, std::span<engine::BusLevel> out);
+  // AQ.21: makes the tempo image of a new timeline; publishAudio, which every caller calls after it, builds the clips
+  // for it and hands over both, the clips first: the engine takes the two in one block (Timeline::publishAudio).
   void publishTempo(const doc::Project& p);
+  void handOverTempo();
   void postTransport(const engine::TransportCommand& c);
   // T5.4 (project_link_audio.cpp). UI thread.
   // Publishes the audio sequence image when a description or a sample changed (force: always; a new engine).
@@ -1066,7 +1080,8 @@ private:
   void requestLoad(const std::string& path);
   // T5.x-perf-audio (Q151 item 1): decimated copies for a resident sample some clip reads faster than rate 2, built
   // on the loader thread (the player uses them from the block after they are published; until then it reads the
-  // sample itself, at the stretched kernel's cost).
+  // sample itself, at the stretched kernel's cost). AQ.19: also its copy at the engine's rate, for a clip that plays a
+  // file of another rate at its own speed (the levels word names the job: project_link_audio.cpp).
   void requestMips(const media::SampleRef& s, uint32_t levels);
   void loaderMain();
   void takeLoadedSamples();       // UI thread: republish if loads finished
@@ -1164,7 +1179,6 @@ private:
     engine::TopologyBuild topo;                      // topology
     std::unordered_map<uint32_t, uint32_t> meterMap;  // topology: track id → bus of its `out`
     std::unordered_map<uint32_t, uint32_t> levelMap;  // topology (BR.K): track id → the bus its meter reads
-    std::unordered_map<std::string, uint32_t> tapMap;  // topology (T4.7): "<device id>:<param>" → its tap bus
     std::vector<engine::UnitUpdate> units;           // otherwise: the changed units' images, in order
     // M4 review M3 (topology): schedules of continued heavy units whose JIT image replaces the interpreted one in
     // topo.units before the topology is published; drainDeferred stops at it while any is waited for.
@@ -1332,6 +1346,10 @@ private:
   std::array<engine::LiveMpe, engine::kLiveSources> liveMpe_{};  // VP.10
   std::array<uint32_t, engine::kLiveSources> livePortSerial_{};  // VP.10: bumped when an index gets another port
   uint32_t livePortTracks_ = ~0u, livePortRemote_ = ~0u;         // AQ.15: setLivePorts' `tracks`, `remote`
+  void tellUnplayedNote(uint32_t note);     // UI thread (AQ.15, setLivePorts' `tell`)
+  std::atomic<uint32_t> tellPorts_{0};      // the ports to tell of (bit i: port i), read by their threads
+  std::atomic<uint32_t> unplayedNote_{0};   // a port's note for the drain: 1 << 31 | port << 16 | channel << 8 | key; 0: none
+  std::vector<std::string> toldPorts_;      // UI thread: the names already told
   struct LiveCacheEntry {
     const void* def = nullptr;    // the effective TuningDef (keeps its address: `from` holds it)
     const void* table = nullptr;  // the node table entry its static Hz resolve in (null: none)
@@ -1468,14 +1486,19 @@ private:
   std::unordered_map<uint32_t, uint32_t> meterBus_;    // track id → bus index of its `out` in the published layout
   // BR.K: track id → the bus its meter reads (its `meter` export: before the mute / solo gate; the master's `out`).
   std::unordered_map<uint32_t, uint32_t> levelBus_;
-  std::unordered_map<std::string, uint32_t> tapBus_;  // T4.7: "<device id>:<param>" → its tap bus (published layout)
   uint64_t layoutSerial_ = 0;                         // bumped with every new bus map (readLevels drops its pending)
-  // SW.P1: readModulationNow's last query resolved to buses (at modSerial_): the ghosts ask for the same targets every
-  // frame; a string key built and hashed per target per frame was a sixth of the UI thread's busy time while playing.
-  std::vector<views::ModTarget> modQuery_;
-  std::vector<uint32_t> modBuses_;
-  std::vector<engine::BusLevel> modLevels_;
-  uint64_t modSerial_ = ~0ull;
+  // SW.P1: a consumer's last query (readModulation's, readModulationNow's) resolved to curve slots (0: no ring) at
+  // ringSerial_: the rings and the ghosts ask for the same targets every frame; a string key built and hashed per target
+  // per frame was a sixth of the UI thread's busy time while playing.
+  struct ModQuery {
+    std::vector<views::ModTarget> targets;
+    std::vector<uint32_t> slots;
+    uint64_t serial = 0;
+  };
+  ModQuery modQuery_[2];     // UI thread
+  uint64_t ringSerial_ = 1;  // moves when a control gets a ring or gives it up
+  const std::vector<uint32_t>& ringSlotsLocked(ModQuery& q, std::span<const views::ModTarget> targets) const;
+  views::ModSweep readRingLocked(uint32_t slot, bool sweep, bool asleep);
   uint32_t nextParam_ = 0, nextSlot_ = 0;
   uint32_t paramCapacity_ = 0;  // M4: the engine's param block (grows: reserveProjectParams)
   bool paramsExhausted_ = false;  // kMaxProjectParams reached (the status line says so once)
@@ -1548,9 +1571,11 @@ private:
   // SM.5 (compile path, after syncMetaSlots): the stretchers of the Samplers that play Complex / Complex Pro (their
   // Sample request's `stretch`): a stretcher per voice lane of the instance's track (voiceGroupsFor(its polyphony) ·
   // 8), built before any image of the lowering is built, freed when no request asks; ensureStretch (also after a
-  // sample publish: the channel count follows the sample) builds, keeps or frees one slot's.
+  // sample publish, on the UI thread: the channel count follows the sample) builds, keeps or frees one slot's, one
+  // caller at a time (stretchMutex_: it reads the bank the other could replace and free).
   void syncMetaStretchers(const doc::LoweredProject& lp);
   void ensureStretch(dsp::SampleSlot& slot, uint32_t lanes);
+  std::mutex stretchMutex_;
   std::shared_ptr<const dsp::FrameTable> metaDefaultTable();                            // mutex_ held
   VoiceTapConfig metaTapConfig() const;
   // TMM.5: submits a build for every frame-table slot whose job key changed (metaDoc_; takes mutex_).
@@ -1566,13 +1591,19 @@ private:
   double metaDefaultRate_ = 0;
   std::array<const dsp::FrameTableSlot*, kMetaSlots> frameTableViews_{};
   std::array<VoiceTap*, kMetaSlots> voiceTapViews_{};
-  std::array<TapRing*, kMetaSlots> signalTapViews_{};  // TX.spectrum
+  std::array<TapRing*, kMetaSlots + kCurveSlots> signalTapViews_{};  // TX.spectrum; from kRingSlotBase: the knobs' rings
   std::array<const dsp::SampleSlot*, kMetaSlots> sampleViews_{};  // SM.2
   // GU.1: the control curves' slots (mutex_; see "Control curves").
   struct CurveEntry {
     std::shared_ptr<dsp::CurveSlot> slot;
     bool live = false;
+    // AQ.8: its ring (null until a cable first drives it), whether one does in the newest lowering, and what is read of
+    // it (UI thread): from the frame it was asked for, on from where readModulation stopped.
+    std::shared_ptr<TapRing> ring;
+    bool modulated = false;
+    uint64_t from = 0, at = 0;
   };
+  uint32_t ringFrames() const;  // a ring's frames: more than pass between two polls, at any rate
   std::map<std::pair<uint32_t, std::string>, uint32_t, std::less<>> curveIds_;
   std::vector<CurveEntry> curveSlots_ = std::vector<CurveEntry>(kCurveSlots);
   std::vector<uint32_t> curveTouched_;  // ids this lowering named (compile path)
@@ -1580,7 +1611,7 @@ private:
   uint32_t curveNext_ = 1;
   std::array<const dsp::CurveSlot*, kCurveSlots> curveViews_{};
   uint32_t curveSlotFor(doc::DeviceId device, std::string_view param);           // compile path (allocates)
-  void syncCurveSlots(const std::vector<doc::CurveSite>& sites);                 // compile path, after lower
+  void syncCurveSlots(const doc::LoweredProject& lp);                            // compile path, after lower
   void freeMetaSlots();  // BR22.M: compile path, after the publish: the meta and curve ids its lowering did not name
   void publishCurve(doc::DeviceId device, std::string_view param, const dsp::Curve& curve);  // UI thread
   // GU.1: the device params the last lowering drives ("dev<id>:<name>": their knob position goes to the "@pos" key).
@@ -1606,6 +1637,8 @@ private:
   std::vector<uint64_t> audioWarpKey_;
   WarpPool audioWarps_;
   const void* tempoTimeline_ = nullptr;
+  std::unique_ptr<engine::TempoImage> nextTempo_;  // made, not handed over yet
+  uint64_t tempoSerial_ = 0;                       // the newest one's
   views::ViewContext* ctx_ = nullptr;
   views::ViewContext::Subscription sub_;
   views::ViewContext::Subscription observer_;  // the context's automation overrides (T3.17-fix3, M3 review M4)
@@ -1623,10 +1656,9 @@ private:
     float peak[2] = {0.0f, 0.0f};
     double msTime[2] = {0.0, 0.0};  // Σ mean square × seconds
     double seconds = 0.0;
-    float last[2] = {0.0f, 0.0f};  // bug-mod-ghost: the latest read's (not accumulated)
     uint8_t channels = 0;
   };
-  std::unordered_map<uint32_t, LevelAcc> pendingLevels_[2];  // per consumer, by bus (UI thread)
+  std::unordered_map<uint32_t, LevelAcc> pendingLevels_;  // by bus (UI thread)
   uint64_t levelsSerial_ = 0;
   double lastLevelRead_ = 0.0;
   std::vector<doc::WireState> wireStates_;  // T4.7 (UI thread)
@@ -1767,6 +1799,8 @@ public:
   uint32_t usedAudioInputs() const noexcept { return inputsUsed_; }
   void setInputUseListener(std::function<void()> fn) { inputUseFn_ = std::move(fn); }
   bool recordingActive() const noexcept { return recording_ && recording_->active(); }
+  // AQ.21, UI thread: a running session ends here and its take is in the document on return (the app is closing on an error).
+  void endRecording();
   // T6.7b: the input channels the device has (whatever the stream opened): the strips' input chooser lists them.
   void setAvailableInputs(uint32_t n) noexcept { availableInputs_ = n; }
   uint32_t audioInputChannels() override;                        // views::TransportPort
@@ -1806,6 +1840,20 @@ private:
   uint32_t unsavedSerial_ = 0;
   uint64_t overlayRevision_ = 0;
   int64_t overlaySongEnd_ = 0;
+  struct OverlayNotes {  // AQ.21: the overlay's notes so far, and what they were placed by
+    uint32_t session = 0;
+    size_t passes = 0;
+    int64_t noteBack = 0, latency = 0;
+    std::shared_ptr<const doc::Timeline> timeline;
+    std::vector<uint32_t> midi;  // the armed MIDI tracks
+    size_t read = 0;             // the records of recLive_.notes taken
+    struct Held {
+      uint32_t track = 0;
+      uint8_t port = 0, channel = 0, key = 0;
+      uint32_t note = 0;  // into RecordingOverlay::notes
+    };
+    std::vector<Held> held;
+  } overlayNotes_;
 };
 
 }  // namespace pq::app

@@ -957,6 +957,20 @@ void ProjectPatchView::onDocument(const doc::StoreEvent& e) {
     expandedMixers_.clear();
     seenBlocks_.clear();  // BR.M (another project)
     heldBandH_.clear();   // BR.Z
+    // AQ.21 (audit views-circuit-10): a file's ids start again: what this view keeps by id is the other project's. A group
+    // of the new one could appear opened, and blocks be put, and saved, where the old one's had been.
+    seenGroups_.clear();
+    closedGroups_.clear();
+    pendingPlaces_.clear();
+    layoutCache_.placed.clear();
+    placeSteps_.clear();
+    restored_.clear();
+    rootPath_.clear();
+    selectedGroup_ = {};
+    focus_ = {};
+    focusKey_.clear();
+    focusSet_.clear();
+    autoWire_.reset();
     fitted_ = false;
     stale_ = true;
     if (shown()) sync();  // the loaded project's view state is already installed (doc::openProject, AU.2)
@@ -2239,76 +2253,21 @@ bool ProjectPatchView::moveDevice(doc::DeviceId device, doc::TrackId toTrack, ui
 }
 
 bool ProjectPatchView::moveToTrack(doc::DeviceId device, doc::TrackId toTrack, graph::Point2 at) {
-  // TX.all-free: a block dropped on another band moves to that track off its path (its old path joined where it was),
-  // where it was dropped.
-  const doc::Project& p = *ctx_.doc();
-  const doc::DeviceLoc l = doc::findDevice(p, device);
-  if (l.device == nullptr || l.track->id == toTrack) return false;
-  doc::ops::EditResult off = doc::ops::takeOffPath(p, ctx_.store().ids(), ctx_.deviceLibrary(), std::span<const doc::DeviceId>(&device, 1));
-  if (!off) return apply(off, "Move Device");
-  doc::ChangeSet cs;
-  auto mid = doc::apply(ctx_.doc(), off->command, cs);
-  if (!mid) {
-    ctx_.setStatus("Move Device: " + mid.error().message);
-    return false;
-  }
-  doc::ops::EditResult move = doc::ops::moveDevice(**mid, device, toTrack, doc::kAppend);
-  if (!move) return apply(move, "Move Device");
-  sync();
-  const std::vector<Place> before = places();
-  settleHeld_ = true;  // (AQ.7: placed, then the overlap rule: regroupAt)
-  const bool moved = dispatch(doc::Batch{"Move Device", {off->command, move->command}}, "Move Device");
-  if (moved) {
-    (void)keepPlaces(before);  // the blocks that were there stay where they are (as beside a spawned one)
-    placeAt(device, at);
-  }
-  settleHeld_ = false;
-  if (moved) (void)settleOverlaps();
-  return moved;
+  return moveToTrack(std::span<const doc::DeviceId>(&device, 1), toTrack, std::span<const graph::Point2>(&at, 1));
 }
 
 bool ProjectPatchView::moveToTrack(std::span<const doc::DeviceId> devices, doc::TrackId toTrack, std::span<const graph::Point2> at) {
-  if (devices.size() == 1 && at.size() == 1) return moveToTrack(devices.front(), toTrack, at.front());
-  // TX.block-drag: a selection dropped on another band — those of other tracks off their paths, then each to the track
-  // (each step applied to the scratch snapshot the next one reads); one Batch, one undo step.
-  std::vector<doc::DeviceId> moving;
-  for (const doc::DeviceId d : devices) {
-    const doc::DeviceLoc l = ctx_.findDevice(d);
-    if (l.device != nullptr && l.track->id != toTrack) moving.push_back(d);
-  }
-  if (moving.empty()) return false;
-  std::vector<doc::Command> steps;
-  doc::Snapshot snap = ctx_.doc();
-  doc::ops::EditResult off = doc::ops::takeOffPath(*snap, ctx_.store().ids(), ctx_.deviceLibrary(), moving);
-  if (!off) return apply(off, "Move Devices");
-  doc::ChangeSet cs;
-  if (!off->empty()) {
-    auto mid = doc::apply(snap, off->command, cs);
-    if (!mid) {
-      ctx_.setStatus("Move Devices: " + mid.error().message);
-      return false;
-    }
-    snap = *mid;
-    steps.push_back(off->command);
-  }
-  for (const doc::DeviceId d : moving) {
-    doc::ops::EditResult move = doc::ops::moveDevice(*snap, d, toTrack, doc::kAppend);
-    if (!move) return apply(move, "Move Devices");
-    auto next = doc::apply(snap, move->command, cs);
-    if (!next) {
-      ctx_.setStatus("Move Devices: " + next.error().message);
-      return false;
-    }
-    snap = *next;
-    steps.push_back(move->command);
-  }
+  // TX.all-free / TX.block-drag: blocks dropped on another band go to its track, off their paths, where they were dropped.
+  const doc::ops::EditResult e = doc::ops::moveDevicesToTrack(*ctx_.doc(), ctx_.store().ids(), ctx_.deviceLibrary(), devices, toTrack);
+  const char* what = devices.size() > 1 ? "Move Devices" : "Move Device";
+  if (!e || e->empty()) return apply(e, what);
   sync();
   const std::vector<Place> before = places();
   settleHeld_ = true;  // all placed, then the overlap rule once (AQ.7: the edit's own re-layout held too)
-  const bool moved = dispatch(doc::Batch{"Move Devices", std::move(steps)}, "Move Devices");
-  if (moved) (void)keepPlaces(before);
+  const bool moved = apply(e, what);
+  if (moved) (void)keepPlaces(before);  // the blocks that were there stay where they are (as beside a spawned one)
   for (size_t i = 0; moved && i < devices.size() && i < at.size(); ++i)
-    if (std::find(moving.begin(), moving.end(), devices[i]) != moving.end()) placeAt(devices[i], at[i]);
+    if (std::find(e->devices.begin(), e->devices.end(), devices[i]) != e->devices.end()) placeAt(devices[i], at[i]);
   settleHeld_ = false;
   if (moved) (void)settleOverlaps();
   return moved;

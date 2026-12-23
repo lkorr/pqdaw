@@ -375,6 +375,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_keyboard_audit.cpp  # SW.U4: panels, menu bar, context menus and the project patch reached and operated by keys
     views/test_engine_elements.cpp  # GU.7: the engines' faces as rich elements, the modules' panels, harmonic / envelope drags
     views/test_panel_window.cpp  # GU.5: the panel window (open / move / resize / minimise), send to panel (button, P, drag), the editor and inspector, mod-source cables, link lines, goldens
+    views/test_forwarding_target.cpp  # AQ.13: what an embedded panel and a ghost are told: every PanelTarget function
     views/test_panel_embed.cpp  # GU.6: a child group embedded on its parent's panel (send, play, rename, move out), break apart, any depth, golden
     views/test_panel_folds.cpp  # SM.9: the oval face shape (plate, hit, orbiting ports) and fold sections (fit, view state, re-layout), goldens 1x / 2x
     views/test_arp_panel.cpp  # AP.6: the Arpeggiator's panel (goldens: default, Ratio, Harmonic Walk, Pulse, lanes playing; real-dispatch lane drags, length, unit, folds)
@@ -383,6 +384,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_groups_view.cpp  # TX.groups: Ctrl+G / Ctrl+Shift+G in the circuit, capsules, the Device view group panel, goldens
     views/test_circuit_layout.cpp  # BR22.B: Ctrl+G packs, the group strip, the note jack, the left wall, room before the mixer, cables of folded tracks, sharp panels, face.on
     views/test_parallel_instruments.cpp  # BR22.C: two instruments in one circuit by hand (cables, Ctrl+G / Ctrl+Shift+G, undo), real dispatch
+    views/test_node_menu_samples.cpp  # AQ.13: the Samples tab: found in the library index, rows on demand, Recent, a large library
     views/test_node_menu.cpp  # TX.node-menu: catalog, search, the menu, spawn / insert / Z / splice / dissolve / Ctrl-release / push-apart, golden, perf
     views/test_series_drop.cpp  # CD.1: blocks dropped / pasted / spawned on a block or a cable go into the path
     views/test_spawn_resize.cpp  # bug-spawn-resize: a resize / stretch moves only what it overlaps; spawns at the pointer (nearest free spot), camera-sized on every path (real dispatch)
@@ -398,6 +400,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_racks_view.cpp  # GU.9: racks (parallel groups) in the Device view: chains, mixer, macros, Map, zones (real dispatch), goldens
     views/test_circuit_legibility.cpp  # T4.15: node tooltips, inactive branches, recognised constants, goldens
     views/test_device_affordances.cpp  # T4.16c: Device view keys (arrows, Shift, Ctrl, Home / End, chains), cursors, rename
+    views/test_hidden_displays.cpp  # AQ.9: panels, sections and displays nobody sees let go and rest; what stands still is followed again; the hub's sweep
     views/test_eq_displays.cpp  # EQ.4: the response / phase displays and the EQ panel (curve = GroupResponse, real-dispatch gestures, goldens, perf)
     views/test_depth_arcs.cpp  # MD.1: depth arcs by real dispatch at three zooms (focus by cable / source, arc drag = depth, knob drag, Alt+click polarity, the cable menu, undo); goldens depth-arcs-unipolar / -bipolar / -stacked
     views/test_depth_arcs_everywhere.cpp  # MD.2: depth arcs / bands on every control type by real dispatch at three zooms (slider, a native face's control, the VCA dial, an arc control); goldens depth-band-slider / depth-arcs-vca / depth-band-envelope
@@ -704,6 +707,7 @@ pq_add_test(pq_tests_dsp SLOW_SHARDS 10  # TMM.8: the live path's slow alias pro
     dsp/test_crossover.cpp  # MB.1: the crossover atom (flat sum, crossover points, clamp, audio-rate moves, silence, RtScope)
     dsp/test_transient.cpp  # TD.1: the transient atom vs the ST4b model (fixtures), the fixed prefilter shape, bangs, silence, RtScope
     dsp/test_svf.cpp  # EQ.1: the svf atom (impulse response == svfResponse, lanes, matched vs analog, stability, splits)
+    dsp/test_svf_moving.cpp  # AQ.5: the svf while its inputs move, against a design in double per frame
     dsp/test_noise_step.cpp  # NZ.1: noise_step (timing, sync, draws, colour design and reference, shaping, lanes, splits)
     dsp/test_dynamics.cpp  # DY.1: follow (step response, rates, lanes) and window (brute force, block sizes, lane moves)
     dsp/test_convolve.cpp  # CV.1: the convolution engine and atom (impulse → IR, direct reference, zero latency, swap fade, silence, prep, RtScope)

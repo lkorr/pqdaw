@@ -7,11 +7,15 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <optional>
 #include <vector>
 
 #include "dynamics_fixture.h"
+#include "pq/app/face_voices.h"
 #include "pq/document/edit_devices.h"
 #include "pq/dsp/fft.h"
 #include "pq/document/store.h"
@@ -19,6 +23,80 @@
 using namespace pq;
 using namespace pq::doc;
 using namespace dynamics_fixture;
+
+// AQ.2: the same loop with the Wavetable's panel opened while it plays (app::FaceVoiceHub registers the panel's reader
+// on the voice tap, and keeps it) and closed again (the hub gone): not one sample differs from the render nobody looks
+// at — the loop's frames do not ask for a reader any more, which used to send each of them through the whole kernel for
+// the rest of the session (5 – 12 % of a core) — and the panel sees the voice, whose dots never came before.
+TEST_CASE("AQ.2: a Wavetable in a feedback loop plays the same bits with its panel open, and the panel sees its voice") {
+  NoteRig r("utility", {{0, 8 * kPpq}}, ops::kOffPath);
+  DeviceId wavetable;
+  for (const DevicePtr& d : findTrackPtr(*r.store.current(), r.track)->devices)
+    if (isMetaDevice(*d) && metaDeviceType(*d) == "wavetable") wavetable = d->id;
+  REQUIRE(wavetable.valid());
+  const auto e = ops::connectDepthWire(*r.store.current(), r.store.ids(), wavetable, "", wavetable, "pd", 0.6);
+  REQUIRE(e.ok());
+  REQUIRE(r.store.dispatch(e->command).ok());
+  constexpr uint32_t kBlocks = 300, kOpen = 60, kClose = 220;
+  auto play = [&](bool panel) {
+    app::LinkConfig c;
+    c.compileThread = false;
+    c.sleepAfterMs = 0.0f;
+    c.jit = true;
+    c.sampleRate = kRate;
+    auto l = app::ProjectLink::create(c, r.store.current());
+    REQUIRE(l.ok());
+    app::ProjectLink& link = **l;
+    REQUIRE(link.waitForMetaTables());
+    REQUIRE(link.waitForJit(180.0));
+    link.play(0);
+    std::optional<app::FaceVoiceHub> hub;
+    views::VoiceTapReader* reader = nullptr;
+    std::array<views::FaceVoice, 64> v{};
+    uint32_t reads = 0, seen = 0;
+    std::vector<float> out, L(kBlock), R(kBlock);
+    for (uint32_t b = 0; b < kBlocks; ++b) {
+      if (panel && b == kOpen) {
+        hub.emplace(link);
+        reader = hub->voices(wavetable, "");
+        REQUIRE(reader != nullptr);
+        (void)reader->read(v);
+        REQUIRE(link.metaVoiceTap(wavetable, "", 0)->wanted());
+      }
+      if (panel && b == kClose) {
+        reader = nullptr;
+        hub.reset();
+        REQUIRE_FALSE(link.metaVoiceTap(wavetable, "", 0)->wanted());
+      }
+      float* ch[2] = {L.data(), R.data()};
+      {
+        RtScope rt;
+        DenormalGuard dg;
+        link.engine().process(engine::AudioBlock{nullptr, 0, ch, 2, kBlock, static_cast<int64_t>(b) * kBlock});
+      }
+      out.insert(out.end(), L.begin(), L.end());
+      out.insert(out.end(), R.begin(), R.end());
+      if (reader != nullptr && b % 16 == 15) {
+        ++reads;
+        if (reader->read(v) == 0) continue;
+        ++seen;
+        CHECK(v[0].phase >= 0.0f);
+        CHECK(v[0].phase < 1.0f);
+        CHECK(v[0].sampleCount > 0);
+      }
+    }
+    CHECK(link.lastError().empty());
+    if (panel) CHECK(reads == (kClose - kOpen) / 16);
+    if (panel) CHECK(seen == reads);
+    return out;
+  };
+  const std::vector<float> alone = play(false), watched = play(true);
+  REQUIRE(alone.size() == watched.size());
+  CHECK(std::memcmp(alone.data(), watched.data(), alone.size() * sizeof(float)) == 0);
+  double peak = 0.0;
+  for (const float x : alone) peak = std::max(peak, std::fabs(static_cast<double>(x)));
+  CHECK(peak > 0.01);
+}
 
 TEST_CASE("CP.4: a feedback loop through the Wavetable's region — JIT (per-frame pairs) == interpreter, the loop heard") {
   NoteRig r("utility", {{0, 2 * kPpq}, {3 * kPpq, kPpq}}, ops::kOffPath);

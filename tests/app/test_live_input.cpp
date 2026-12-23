@@ -684,6 +684,58 @@ TEST_CASE("AQ.15 MIDI ports: a device's second port plays no notes at first; Tra
   link->listenMidiNotes(false);
 }
 
+TEST_CASE("AQ.15 MIDI ports: the first note of a device's second port, which no track plays, is told once") {
+  LiveFixture f(Case::Edo12, NoteInputMode::Keys);
+  auto link = makeLink(f.store.current());
+  views::ViewContext ctx(*link);
+  ctx.store().reset(f.store.current());
+  link->attach(ctx);
+  struct Detach {
+    ProjectLink& l;
+    ~Detach() { l.detach(); }  // before the context goes
+  } detach{*link};
+  auto src = std::make_unique<FakeSource>();
+  FakeSource* fake = src.get();
+  const std::string keys = "Osmose", second = "MIDIIN2 (Osmose)";
+  fake->names = {keys, second};
+  app::MidiInputService svc(*link, std::move(src), {}, {});
+  svc.refresh();
+  int wakes = 0;
+  link->setMidiNoteNotify([](void* n) { ++*static_cast<int*>(n); }, &wakes);
+  // The status line after a note-on of `port` (and what the MIDI thread's part cost: whether it woke the UI).
+  auto play = [&](const std::string& port, uint8_t key, int wake) {
+    FakeSource::Port* p = fake->port(port);
+    REQUIRE(p != nullptr);
+    ctx.setStatus("");
+    const int before = wakes;
+    const uint8_t on[3] = {0x90, key, 100}, off[3] = {0x80, key, 0};
+    p->cb(p->user, on, 3);
+    p->cb(p->user, off, 3);
+    CHECK(wakes - before == wake);
+    link->drainMidiNotes();
+    return ctx.status();
+  };
+  CHECK(play(keys, 60, 0).empty());
+  const std::string told = play(second, 60, 1);
+  CHECK(told.find(second) != std::string::npos);
+  CHECK(told.find("Preferences > MIDI") != std::string::npos);
+  CHECK(play(second, 61, 0).empty());
+  // Unplugged and back, switched on and off again: told already.
+  fake->names = {};
+  svc.refresh();
+  fake->names = {second, keys};
+  svc.refresh();
+  CHECK(play(second, 60, 0).empty());
+  svc.setPort({second, true, true});
+  CHECK(play(second, 60, 0).empty());
+  svc.setPort({second, false, true});
+  CHECK(play(second, 60, 0).empty());
+  // A port somebody switched off says nothing.
+  svc.setPort({keys, false, true});
+  CHECK(play(keys, 60, 0).empty());
+  link->setMidiNoteNotify(nullptr, nullptr);
+}
+
 TEST_CASE("AQ.15 MIDI ports: a name says which device, not its place in the system's list") {
   CHECK(app::uniquePortNames({"Osmose", "MIDIIN2 (Osmose)", "Keys"}) == std::vector<std::string>{"Osmose", "MIDIIN2 (Osmose)", "Keys"});
   CHECK(app::uniquePortNames({"Keys", "Osmose", "MIDIIN2 (Osmose)"}) == std::vector<std::string>{"Keys", "Osmose", "MIDIIN2 (Osmose)"});

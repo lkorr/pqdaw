@@ -385,6 +385,44 @@ TEST_CASE("M1: with the output stopped, a topology change and a held edit end on
 
 // M2: a held edit whose JIT compile fails plays its interpreted image (through the deferred queue, the publish
 // checked), instead of the pre-edit image forever.
+// AQ.21 (audit session-growth-4): a held edit publishes nothing until its JIT image is there, and the delay compensation was
+// planned only with what a compile published.
+TEST_CASE("AQ.21: a held edit that adds latency moves the delay compensation when its image plays, built or not") {
+  for (const bool fails : {false, true}) {
+    CAPTURE(fails);
+    playback_fixture::Fixture f;
+    FailingJit backend;
+    LinkConfig c;
+    c.compileThread = true;
+    c.sleepAfterMs = 0.0f;
+    c.jit = true;
+    c.interpretBudget = 1e-9f;
+    c.jitBackend = engine::UnitBackend{&FailingJit::build, &backend, nullptr};
+    auto made = ProjectLink::create(c, f.snap());
+    REQUIRE(made.ok());
+    ProjectLink& l = *made.value();
+    [[maybe_unused]] const ListenerId sub = f.store.subscribe([&](const StoreEvent& e) { l.onDocumentChange(e); });
+    Stepper d{l};
+    const std::map<std::string, Shape> before = reference(f.snap());
+    REQUIRE(d.until([&] { return allOnJit(l, before); }, 60.0));
+    REQUIRE(l.outputLatency() == 0);
+    backend.fail = fails;
+    const uint64_t held0 = l.stats().heldForJit;
+    (void)test_blocks::addModule(f.store, f.lead, "limiter");
+    l.flush();
+    REQUIRE(l.stats().heldForJit == held0 + 1);
+    LinkConfig plain;  // the same document compiled from nothing
+    plain.compileThread = false;
+    plain.jit = false;
+    auto fresh = ProjectLink::create(plain, f.snap());
+    REQUIRE(fresh.ok());
+    Stepper(*fresh.value()).step();
+    REQUIRE(fresh.value()->outputLatency() > 0);
+    CHECK(d.until([&] { return l.outputLatency() == fresh.value()->outputLatency(); }, 60.0));
+    CHECK(l.trackLatencyMs(f.lead.value) == doctest::Approx(fresh.value()->trackLatencyMs(f.lead.value)));
+  }
+}
+
 TEST_CASE("M2: a held edit whose JIT compile fails plays interpreted, not the pre-edit image") {
   playback_fixture::Fixture f;
   FailingJit backend;
@@ -413,6 +451,11 @@ TEST_CASE("M2: a held edit whose JIT compile fails plays interpreted, not the pr
   }, 30.0));
   CHECK(l.jitStats().errors >= 1);
   CHECK(l.stats().compileErrors == 0);
+  CHECK(l.lastError() == "JIT: simulated JIT failure");  // AQ.21: the F12 report says so
+  const std::string jit = l.jitStateText(false);
+  CAPTURE(jit);
+  CHECK(jit.find("held edits 0 (of " + std::to_string(held0 + 1) + " so far)") != std::string::npos);
+  CHECK(jit.find("a compile is running") == std::string::npos);
 }
 
 // M3: a topology rebuild that continues a unit playing a JIT image (the Operator group's `voices` makes a new unit for

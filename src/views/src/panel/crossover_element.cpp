@@ -31,7 +31,6 @@
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cmath>
 #include <complex>
 #include <cstdio>
@@ -286,10 +285,6 @@ void chipText(ui::FacePainter& p, const ui::Theme& th, Vec2 c, float maxX, const
   p.text({(r.x0 + r.x1) * 0.5f, c.y}, s, px, col);
 }
 
-double nowSeconds() {
-  return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-}
-
 // ---- crossover: the filter display ---------------------------------------------------------------------------------
 
 constexpr std::array<std::string_view, 1> kSlots = {"signal"};
@@ -327,6 +322,9 @@ public:
         p.roundedRect({xOf(m_.lo(b)), top, xOf(m_.hi(b)), bot}, 0.0f, ui::mulAlpha(c, m_.heard(b) ? 0.075f : 0.025f));
       }
     // The input spectrum, faint behind.
+    probe_.seen(MetaFace::clockNow());
+    busy_ = true;
+    sync(t);
     if (in_.feed() != nullptr || shownForTest_) {
       devices::SpectrumAxis ax;
       ax.x0 = dev.x0;
@@ -335,6 +333,7 @@ public:
       in_.wake();
       in_.paintSpectrum(dl, {dev.x0, dev.y0 + top * tr.scale, dev.x1, dev.y0 + bot * tr.scale}, ax, tr.scale);
     }
+    busy_ = false;
     paintGrid(p, th);
     if (!ok) {
       p.text({w * 0.5f, h * 0.5f}, "no bands", 6.5f, th.device.displayText);
@@ -502,10 +501,26 @@ public:
     reader_.feed = feedOf(t);
     return reader_.feed != nullptr ? &reader_ : nullptr;
   }
+  // AQ.9: held while it is painted: the paint takes the feed, a poll does not.
   bool pollVoices(PanelTarget& t) override {
+    if (in_.feed() == nullptr) return false;
+    const double now = MetaFace::clockNow();
+    const PaintProbe::Seen seen = probe_.poll(now);
+    if (seen == PaintProbe::Seen::Hidden) {
+      in_.setFeed(nullptr, {});
+      return false;
+    }
+    busy_ = true;
     sync(t);
-    return in_.feed() != nullptr && in_.frame(nowSeconds(), true);
+    const bool changed = in_.frame(now, true);
+    busy_ = false;
+    return changed || seen == PaintProbe::Seen::Ask;
   }
+  void bind(PanelTarget& /*t*/, FaceHost* host) override { host_ = host; }
+  void setShown(bool shown) override {
+    if (!shown) in_.setFeed(nullptr, {});
+  }
+  void stillShown() override { probe_.seen(MetaFace::clockNow()); }
   bool animating() const noexcept override { return in_.feed() != nullptr && in_.feed()->live(); }
 
   // ---- tests ----
@@ -661,7 +676,10 @@ private:
   }
   void sync(PanelTarget& t) {
     style();
-    if (devices::SpectrumFeed* f = feedOf(t); f != in_.feed()) in_.setFeed(f, {});
+    if (devices::SpectrumFeed* f = feedOf(t); f != in_.feed())
+      in_.setFeed(f, [this] {  // sound after silence: the host polls again (a poll or a paint under way goes on by itself)
+        if (!busy_ && host_ != nullptr) host_->wakePoll();
+      });
   }
 
   Bands m_;
@@ -670,7 +688,9 @@ private:
   Hot hover_;
   Drag drag_;
   devices::SpectrumPlot in_;
-  bool styled_ = false, shownForTest_ = false;
+  FaceHost* host_ = nullptr;
+  PaintProbe probe_;
+  bool styled_ = false, shownForTest_ = false, busy_ = false;
   mutable Reader reader_;
 };
 

@@ -24,6 +24,7 @@
 #include "pq/media/hash.h"
 #include "pq/media/sample_pool.h"
 #include "pq/media/stream.h"
+#include "pq/media/wav_file.h"
 #include "pq/media/waveform.h"
 
 using namespace pq;
@@ -707,7 +708,78 @@ TEST_CASE("pool: mips of a resident sample (levels, guards, budget, reclaimer, d
   fs::remove_all(dir, ec);
 }
 
-TEST_CASE("pool: a demotion retires a sample's mips; a streamed sample gets none") {
+TEST_CASE("pool (AQ.19): a sample's copy at another rate is the sample resampled; replaced for another rate; in the books") {
+  const fs::path dir = tempDir("pq_media_at_rate");
+  EpochReclaimer reclaimer(1);
+  auto reader = reclaimer.registerReader();
+  REQUIRE(reader);
+  PoolConfig cfg;
+  cfg.headFrames = 4096;
+  cfg.streamSlots = 8;
+  cfg.residentLimitBytes = 8u << 20;
+  cfg.reclaimer = &reclaimer;
+  cfg.decodedCacheDir = dir / "cache";
+  SamplePool pool(cfg);
+  const fs::path f = dir / "r.wav";
+  constexpr int64_t kFrames = 30001;
+  auto sine = [](uint32_t c, double t) {  // two channels of their own, up to 18 kHz
+    return 0.4 * std::sin(2.0 * 3.14159265358979323846 * (c == 0 ? 997.0 : 18000.0) * t) + 0.3 * std::sin(2.0 * 3.14159265358979323846 * 61.0 * t);
+  };
+  std::vector<std::vector<float>> ch(2, std::vector<float>(kFrames));
+  for (uint32_t c = 0; c < 2; ++c)
+    for (int64_t i = 0; i < kFrames; ++i) ch[c][static_cast<size_t>(i)] = static_cast<float>(sine(c, static_cast<double>(i) / 44100.0));
+  REQUIRE(pq::media::writeWav(f, ch, 44100).ok());
+  auto s = pool.load(f);
+  REQUIRE(s.ok());
+  const PooledSample& smp = **s;
+  const uint64_t base = pool.stats().residentBytes;
+  CHECK(pool.buildAtRate(smp, 44100));  // its own: nothing to make
+  CHECK(smp.atRate() == nullptr);
+  REQUIRE(pool.buildAtRate(smp, 48000));
+  const SampleAtRate* r = smp.atRate();
+  REQUIRE(r != nullptr);
+  CHECK(r->view.sampleRate == 48000);
+  CHECK(r->view.channels == 2);
+  CHECK(r->view.frames == 32655);  // ceil(30001 · 48000 / 44100)
+  const uint64_t bytes = (32655 + 2 * kSampleGuardFrames) * 2 * sizeof(float);
+  CHECK(pool.stats().atRateBytes == bytes);
+  CHECK(pool.stats().residentBytes == base + bytes);
+  for (uint32_t c = 0; c < 2; ++c) {
+    double worst = 0.0;
+    for (int64_t m = 100; m < r->view.frames - 100; ++m)  // away from the file's hard ends
+      worst = std::max(worst, std::fabs(r->view.data[c][m] - sine(c, static_cast<double>(m) / 48000.0)));
+    MESSAGE("44.1 to 48 kHz against the ideal sines, channel ", c, ": max |error| ", worst);
+    CHECK(worst < 3e-5);
+  }
+  CHECK(pool.buildAtRate(smp, 48000));  // already there
+  CHECK(smp.atRate() == r);
+  CHECK(pool.stats().atRateBuilds == 1);
+  REQUIRE(pool.buildAtRate(smp, 96000));  // the engine changed its rate
+  CHECK(smp.atRate()->view.sampleRate == 96000);
+  CHECK(smp.atRate()->view.frames == 65309);
+  CHECK(reclaimer.pending() == 1);  // the audio thread may still read the old one
+  reclaimer.quiescent(*reader);
+  CHECK(reclaimer.collect() == 1);
+  CHECK(pool.stats().atRateBytes == (65309 + 2 * kSampleGuardFrames) * 2 * sizeof(float));
+  {
+    PoolConfig tight = cfg;  // no room in the budget: none
+    tight.budgetBytes = base + bytes / 2;
+    SamplePool small(tight);
+    auto t = small.load(f);
+    REQUIRE(t.ok());
+    CHECK_FALSE(small.buildAtRate(**t, 48000));
+    CHECK((*t)->atRate() == nullptr);
+    CHECK(small.stats().atRateBytes == 0);
+  }
+  s = Error{};
+  CHECK(pool.stats().atRateBytes == 0);
+  CHECK(pool.stats().residentBytes == 0);
+  reclaimer.unregisterReader(*reader);
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+}
+
+TEST_CASE("pool: a demotion retires a sample's mips and its copy at another rate; a streamed sample gets none") {
   const fs::path dir = tempDir("pq_media_mips_demote");
   EpochReclaimer reclaimer(1);
   auto reader = reclaimer.registerReader();
@@ -727,16 +799,21 @@ TEST_CASE("pool: a demotion retires a sample's mips; a streamed sample gets none
   REQUIRE(sa.ok());
   REQUIRE(pool.buildMips(**sa, 1));
   CHECK(pool.stats().mipBytes > 0);
+  REQUIRE(pool.buildAtRate(**sa, 8000));
+  CHECK(pool.stats().atRateBytes > 0);
   auto sb = pool.load(b);  // demotes a (LRU), mips and all
   REQUIRE(sb.ok());
   CHECK((*sa)->view().streamed());
   CHECK((*sa)->mips() == nullptr);
+  CHECK((*sa)->atRate() == nullptr);
   CHECK(pool.stats().mipBytes == 0);
+  CHECK(pool.stats().atRateBytes == 0);
   CHECK(pool.stats().residentBytes + pool.stats().headBytes <= cfg.budgetBytes);
-  CHECK(reclaimer.pending() == 2);  // the residency and the mips
+  CHECK(reclaimer.pending() == 3);  // the residency, the mips and the copy
   reclaimer.quiescent(*reader);
-  CHECK(reclaimer.collect() == 2);
+  CHECK(reclaimer.collect() == 3);
   CHECK_FALSE(pool.buildMips(**sa, 1));  // streamed: no mips
+  CHECK_FALSE(pool.buildAtRate(**sa, 8000));
   CHECK((*sa)->mips() == nullptr);
   sa = Error{};
   sb = Error{};

@@ -149,7 +149,7 @@ uint64_t digest(const doc::LoweredProject& l) {
   for (const doc::TrackId t : l.withoutSlot) num(t.value);
   for (const doc::DeviceId d : l.missingDevices) num(d.value);
   for (const doc::WireState& w : l.wires) num(w.id.value), num(static_cast<double>(w.status)), num(static_cast<double>(w.reason));
-  for (const doc::ModulationTap& t : l.taps) num(t.device.value), mix(t.param), num(t.track), mix(t.port), num(static_cast<double>(t.domain));
+  for (const doc::ModulationTap& t : l.taps) num(t.device.value), mix(t.param), num(t.track), num(t.slot), num(static_cast<double>(t.domain));
   for (const doc::CurveSite& c : l.curves) num(c.track.value), num(c.device.value), mix(c.param), num(c.slot), num(c.value.value), num(c.valuePort);
   for (const auto& e : l.deviceErrors) num(e.device.value), mix(e.message);
   for (const auto& m : l.metaResources) num(m.track.value), num(m.device.value), mix(m.path), mix(m.type), num(m.slot);

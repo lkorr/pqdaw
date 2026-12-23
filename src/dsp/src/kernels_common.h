@@ -228,6 +228,9 @@ KernelFn findFrameTableKernel(Atom a, uint32_t lanes, uint32_t specMask) noexcep
 KernelFn findWaveLiveKernel(Atom a, uint32_t lanes, uint32_t specMask) noexcept;    // TMM.8 (kernels_wave_live.cpp)
 KernelFramePair findWaveLiveFramePair(Atom a, uint32_t lanes) noexcept;               // CP.4 (kernels_wave_live.cpp)
 KernelFramePair findCurveFramePair(Atom a, uint32_t lanes, uint32_t specMask) noexcept;  // CP.4 (kernels_curve.cpp)
+KernelFramePair findSvfFramePair(Atom a, uint32_t lanes, uint32_t specMask) noexcept;    // AQ.5 (kernels_svf.cpp)
+// AQ.5 (kernels_svf.cpp): two 8-lane svf calls run as one with a shared design, or nothing done (svfChain asks it).
+bool svfTwin(const KernelArgs& a, const KernelArgs& b) noexcept;
 KernelFn findRampKernel(Atom a, uint32_t lanes) noexcept;  // TX.smooth: param_ramp (kernels_ramp.cpp)
 KernelFn findSignalTapKernel(Atom a, uint32_t lanes, uint32_t specMask) noexcept;  // TX.spectrum (kernels_signal_tap.cpp)
 KernelFn findCurveKernel(Atom a, uint32_t lanes, uint32_t specMask) noexcept;  // GU.1 (kernels_curve.cpp)
@@ -248,6 +251,9 @@ bool windowStateSmall(const void* state, float eps, bool historySmall) noexcept;
 bool windowStateFlush(void* state) noexcept;
 bool truePeakStateSmall(const void* state, float eps) noexcept;  // DY.5
 bool truePeakStateFlush(void* state) noexcept;
+// AQ.23 (kernels_oversample.cpp): the half-band cascades of oversample_up / _down.
+bool oversampleStateSmall(const void* state, float eps) noexcept;
+bool oversampleStateFlush(void* state) noexcept;
 // CV.1 (kernels_convolve.cpp): convolve (1 lane); its state is "small" once the input has been silent for the engine's
 // tail (the output is then exactly 0: nothing to flush).
 KernelFn findConvolveKernel(Atom a, uint32_t lanes, uint32_t specMask) noexcept;

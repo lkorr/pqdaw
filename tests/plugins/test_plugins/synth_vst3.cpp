@@ -180,6 +180,8 @@ public:
       t.barStartPpq = c->barPositionMusic;
       t.loopStartPpq = c->cycleStartMusic;
       t.loopEndPpq = c->cycleEndMusic;
+      t.sigNumerator = c->timeSigNumerator;
+      t.sigDenominator = c->timeSigDenominator;
       pqtest::logTransport(t);
     }
     std::stable_sort(events_.begin(), events_.end(),

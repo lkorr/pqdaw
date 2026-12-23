@@ -125,6 +125,9 @@ struct OutputSpec {
   // MD.1 (pq/document/wire_depth.h): the output's natural range, what a Depth cable from it normalises by (an
   // envelope 0 … 1, a gate 0 … 1, a wave or audio −1 … 1). A range below 0 is bipolar.
   double lo = -1.0, hi = 1.0;
+  // AQ.11 (pq/document/wire_depth.h carriesControl): it moves as a knob or an envelope does — steps and ramps, nothing at
+  // audio rate — whenever everything that reaches the module does.
+  bool control = false;
 };
 
 // An off-thread resource an expansion reads through a slot id (a frame table, a voice tap; TMM.2 builds them). The
@@ -181,12 +184,19 @@ enum class Form : uint8_t {
 
 // ExpandContext::chainInput: the type's own chain input (Type::chainInput).
 inline constexpr int32_t kTypeChainInput = -2;
+// What ExpandContext::modulated holds per param (0: static).
+enum ParamDrive : uint8_t {
+  kParamStatic = 0,
+  kParamDriven = 1,   // automated, wired or macro-mapped
+  kParamControl = 2,  // AQ.11, only while Type::sweep is asked: driven, by control signals alone
+  kParamSwept = 3,    // AQ.11: driven, and the expansion reads it as the axis of a table (Type::sweep)
+};
 struct ExpandContext {
   Form form = Form::Nested;
   bool voice = true;                      // voice.* exists (the module runs per voice): VoiceGate reads voice.gate
   int32_t chainInput = kTypeChainInput;   // chain forms: the input the chain feeds (−1: none; kTypeChainInput: the type's)
   std::span<const double> settings;    // per SettingSpec; empty: every default; a value is clamped to its range
-  std::span<const uint8_t> modulated;  // per ParamSpec: 1 = automated, wired or macro-mapped (not static)
+  std::span<const uint8_t> modulated;  // per ParamSpec: a ParamDrive (non-zero = automated, wired or macro-mapped)
   // TX.patching (chain forms): per InputSpec, 1 = wires reach it (pq/document/lower.h "Modulation wires"): an `in` of
   // the expansion whatever the form, which reads its default while the call leaves it unconnected; the chain input
   // under ChainNotes reads the note's signal PLUS that `in` (a wire adds to what the chain gives it). Empty: none.
@@ -215,8 +225,8 @@ struct Type {
   // type may sit anywhere in any chain; what arrives there decides the form (Form). A device may plug the chain into
   // another of its inputs, or none (doc::Device::chainInput).
   int32_t chainInput = -1;
-  // The resources an expansion with these (resolved) settings reads; null: none.
-  std::vector<ResourceRequest> (*resources)(std::span<const double> settings) = nullptr;
+  // The resources an expansion with these (resolved) settings and driven params (ParamDrive) reads; null: none.
+  std::vector<ResourceRequest> (*resources)(std::span<const double> settings, std::span<const uint8_t> modulated) = nullptr;
   // The expansion's nodes between the ports (Builder: inputs, params, settings, slots → outputs). Required.
   Status (*body)(Builder& b) = nullptr;
   // The data of a new instance (null: none); its problems for this type ("" = valid; null hook: only a null data is
@@ -244,6 +254,14 @@ struct Type {
   // index | variant << 16), so a change gives the recompiled image a slot of its own, built before the image plays,
   // while the old image keeps reading the table it was made for: baked and live never mix (null: 0).
   uint32_t (*tableVariant)(std::span<const double> settings, std::span<const uint8_t> modulated) = nullptr;
+  // AQ.11 (optional): which driven params this instance's expansion reads as the axis of a table baked over their range
+  // instead of applying them per sample (the Wavetable's fold: a table read in place of an ×8 oversampled fold). The
+  // hook turns their `modulated` entry into kParamSwept; it comes in with kParamControl for the params that only control
+  // signals drive (pq/document/wire_depth.h carriesControl: an audio-rate one needs the per-sample path). `wired`: per
+  // input, whether a cable reaches it. `values`: per param; of a STATIC one the hook may ask only whether it is 0: the
+  // edit that takes one to or from 0 asks again, and recompiles when the answer changes (pq/document/meta.h sweepParams).
+  void (*sweep)(std::span<const double> settings, std::span<const double> values, std::span<const uint8_t> wired,
+                std::span<uint8_t> modulated) = nullptr;
   // TMM.11: the type decides when a voice ends (the Envelope: released and below −80 dB). Its body calls
   // Builder::done(x) with a Bool; the framework then
   //   ChainNotes       uses it for the `done` output (instead of !voice.gate)

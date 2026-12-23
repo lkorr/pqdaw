@@ -413,7 +413,10 @@ void LaneCanvas::onFrame(double /*now*/) {
   const Model& m = view_.model();
   if (repaintWhenBuilt_) {
     repaintWhenBuilt_ = false;
-    if (m.stats.previewBuilds + m.stats.tilesBuilt != latchBuilds_) markDirty();
+    if (UiTree* t = tree(); t != nullptr && m.stats.previewBuilds + m.stats.tilesBuilt != latchBuilds_) {
+      const IRect lv = view_.lanesViewport();
+      t->damagePart(*this, intersect({lv.x, rect().y + repaintTop_, lv.w, repaintBottom_ - repaintTop_}, lv));
+    }
   }
 }
 
@@ -1015,6 +1018,7 @@ void paintClip(LanePaint& lp, const ArrangementRow& row, const doc::ClipPtr& cli
       const IRect box = intersect(IRect{x0, static_cast<int32_t>(top), x1 - x0, static_cast<int32_t>(bottom - top)}, vp);
       if (!box.empty() && intersect(box, lp.c) != box) lp.m.repaintClips.push_back(box);
     }
+    if (lp.m.approxDrawn) lp.m.drewApprox(top, bottom, lp.r);
     lp.m.approxDrawn = lp.m.approxDrawn || approxBefore;
   }
   paintClipBorder(lp, cc, top, bottom, titleB, selected, hover, deferred);
@@ -1107,13 +1111,9 @@ void paintRecording(LanePaint& lp, const ArrangementRow& row, float top, float b
                        withAlpha(arm, 220));
     }
   }
-  double lo = 0.0, hi = 0.0;
-  for (const RecordingOverlay::Note& n : ov.notes)
-    if (n.trackId == row.id.value && n.hz > 0.0) {
-      lo = lo == 0.0 ? n.hz : std::min(lo, n.hz);
-      hi = std::max(hi, n.hz);
-    }
-  if (lo <= 0.0) return;
+  const RecordingOverlay::Range* span = ov.range(row.id.value);
+  if (span == nullptr) return;
+  const double lo = span->lo, hi = span->hi;
   const float nh = std::max(2.0f, std::floor((bottom - top - edge) / 24.0f));
   const double range = hi > lo ? std::log2(hi / lo) : 1.0;
   for (const RecordingOverlay::Note& n : ov.notes) {
@@ -1158,6 +1158,7 @@ void LaneCanvas::paint(PaintContext& ctx) {
   }
   m.tilesMissing = false;
   m.approxDrawn = false;
+  m.approxTop = m.approxBottom = 0;
   m.approxForZoom = false;
   m.fallbackRects = 0;
   m.tileQuads.clear();
@@ -1341,7 +1342,14 @@ void LaneCanvas::paint(PaintContext& ctx) {
   // and repaints the lanes once, if this paint drew a clip approximately.
   m.endPaint();
   if (m.approxDrawn) {
-    if (!repaintWhenBuilt_) latchBuilds_ = m.stats.previewBuilds + m.stats.tilesBuilt;
+    if (!repaintWhenBuilt_) {
+      latchBuilds_ = m.stats.previewBuilds + m.stats.tilesBuilt;
+      repaintTop_ = m.approxTop;
+      repaintBottom_ = m.approxBottom;
+    } else {
+      repaintTop_ = std::min(repaintTop_, m.approxTop);
+      repaintBottom_ = std::max(repaintBottom_, m.approxBottom);
+    }
     if (m.approxForZoom) latchBuilds_ = UINT64_MAX;  // skipped only for the zoom: repaint even if nothing is built
     repaintWhenBuilt_ = true;
   }

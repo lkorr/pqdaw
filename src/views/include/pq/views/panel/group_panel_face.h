@@ -94,6 +94,7 @@ public:
   void setPopupOverFace(bool on) override;
   VoiceTapReader* voices() const noexcept override;
   void setShown(bool shown) override;  // SM.10: passed on to the elements (and remembered for rebuilt ones)
+  void setShownPart(const ui::Rect& part) override { part_ = part; }  // AQ.9: the next poll tells the elements in it
   bool pollVoices() override;
   bool animating() const noexcept override;
   bool frameTick() override;  // DT.1: the elements' frameTick
@@ -306,6 +307,7 @@ private:
   int32_t triggerFoldAt(ui::Vec2 local, int32_t* element = nullptr) const;
   bool round_ = false;                    // GU.5b: the bottom element's outline is the panel's
   int8_t shown_ = -1;                     // SM.10: what setShown said last (−1: nothing)
+  ui::Rect part_{};                       // AQ.9: what setShownPart said since the last poll (empty: nothing)
   float corner_ = kCorner;                // GU.7: the plate's corner (a bottom plate shape's radius)
   struct AnyReader final : VoiceTapReader {  // GU.7: live while any element's reader is
     const GroupPanelFace* face = nullptr;
@@ -474,8 +476,15 @@ public:
   // FaceHost
   ui::Widget* hostWidget() noexcept override { return this; }
   void faceNeedsUpdate(Face& f) noexcept override;
+  void wakePoll() noexcept override;
 
 private:
+  // AQ.9: whether any of the panel is on screen: not in a hidden view (the Device view behind the clip view), not scrolled
+  // out. Tells the face when that changed (Face::setShown).
+  bool onScreen() { return !shownNow().empty(); }
+  ui::IRect shownNow();  // the part of it that is (device px)
+  void sayShown(bool on);
+  int8_t shown_ = -1;  // what the face heard last (−1: nothing)
   FacePointer pointerOf(const ui::PointerEvent& e) const;
   void ghostTick();  // bug-mod-ghost
   void pumpFace();   // BR.U: Face::update at the tree's clock, the next wake armed

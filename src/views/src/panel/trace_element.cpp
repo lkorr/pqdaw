@@ -171,10 +171,10 @@ public:
   // The tap's signals (its channels after the clock).
   size_t slots() const noexcept { return ch_.size(); }
   bool acquired() const noexcept { return users_ > 0; }
-  // MX.5 (bug 2026-12-06_10-03-18): live while the feed's worker still has something to show (scopeEnd's `settled`),
-  // not only while its source says it plays (setSourceLive, which a trace tap's feed never hears): the host keeps
-  // polling the scopes as long as the tap streams. Before, nothing kept the canvas's face poll armed for them — they
-  // moved only while another live face was on screen, so zooming that one out of view froze them blank.
+  // MX.5 (bug 2026-12-06_10-03-18): live while the feed's worker still has something to show, or this window has not read
+  // its last frames (scopeEnd's `settled`): the host keeps polling the scopes as long as the tap streams. Before, nothing
+  // kept the canvas's face poll armed for them — they moved only while another live face was on screen, so zooming that
+  // one out of view froze them blank.
   bool live() const noexcept { return users_ > 0 && (feed_->live() || !settled_); }
   void unsettle() noexcept { settled_ = false; }  // the feed woke (sound again)
   devices::SpectrumFeed& feed() const noexcept { return *feed_; }
@@ -427,15 +427,14 @@ public:
       return;
     }
     painted_ = clock();
-    probe_ = 0.0;
+    probe_.seen(painted_);
     if (!sync(*env.target)) return;
     if (!held_) {
       window_->acquire(traceIndex());
       // MX.5: sound after a settled stretch wakes the scope (the feed's watch posts it): live again, a frame asked for.
       window_->feed().addWaker(this, [this] {
         if (window_) window_->unsettle();
-        if (host_ != nullptr)
-          if (ui::Widget* w = host_->hostWidget()) w->requestFrame();
+        if (host_ != nullptr) host_->wakePoll();
       });
       held_ = true;
       (void)window_->update();  // a scope that just appeared draws its first frame complete
@@ -539,21 +538,18 @@ public:
   bool pollVoices(PanelTarget& t) override {
     if (!held_) return false;
     if (!sync(t)) return true;  // (its feed went: one repaint)
-    const double now = clock();
-    if (now - painted_ > 0.5) {  // not painted lately: hidden — after one unanswered repaint, let go
-      if (probe_ == 0.0) {
-        probe_ = now;
-        return true;
-      }
-      if (painted_ < probe_ && now - probe_ > 0.05) {
-        letGo();
-        probe_ = 0.0;
-        return false;
-      }
+    const PaintProbe::Seen seen = probe_.poll(clock());
+    if (seen == PaintProbe::Seen::Hidden) {
+      letGo();
+      return false;
     }
     const bool fresh = window_->update();
-    return fresh || window_->version() != seen_ || !range_.settled();  // (BR.A: the range still easing)
+    return fresh || seen == PaintProbe::Seen::Ask || window_->version() != seen_ || !range_.settled();  // (BR.A: the range still easing)
   }
+  void setShown(bool shown) override {  // AQ.9: off the screen: the tap goes at once (the next paint takes it again)
+    if (!shown) letGo();
+  }
+  void stillShown() override { probe_.seen(clock()); }
   bool animating() const noexcept override { return held_ && window_ && (window_->live() || !range_.settled()); }
   // (The host polls while a reader exists: one as soon as the target has the tap, so the first paint is followed.)
   VoiceTapReader* voiceReader(PanelTarget& t) const override {
@@ -776,7 +772,8 @@ private:
   std::shared_ptr<TraceWindow> window_;
   FaceHost* host_ = nullptr;
   bool held_ = false;
-  double painted_ = 0.0, probe_ = 0.0;
+  double painted_ = 0.0;
+  PaintProbe probe_;
   uint64_t seen_ = 0, ranged_ = 0;
   RangeTracker range_;  // BR.A: the auto range
   ScrollHistory history_;  // TD.2: the scroll mode's columns
@@ -797,6 +794,7 @@ private:
 struct TraceTail::Impl {
   std::shared_ptr<TraceWindow> window;
   bool held = false;
+  FaceHost* host = nullptr;
   struct Reader final : VoiceTapReader {
     TraceWindow* window = nullptr;
     uint32_t read(std::span<FaceVoice>) override { return 0; }
@@ -813,18 +811,26 @@ struct TraceTail::Impl {
     return true;
   }
   void letGo() {
-    if (held && window) window->release();
+    if (held && window) {
+      window->feed().removeWaker(this);
+      window->release();
+    }
     held = false;
   }
 };
 
 TraceTail::TraceTail() : impl_(std::make_unique<Impl>()) {}
 TraceTail::~TraceTail() { impl_->letGo(); }
+void TraceTail::attach(FaceHost* host) noexcept { impl_->host = host; }
 
 bool TraceTail::hold(PanelTarget& t, const doc::PanelElement& twin) {
   if (!impl_->sync(t, twin)) return false;
   if (!impl_->held) {
     impl_->window->acquire(-1);  // (every slot: the face's strips and its Out scope read them all already)
+    impl_->window->feed().addWaker(impl_.get(), [im = impl_.get()] {  // AQ.9: sound after silence: polled again
+      if (im->window) im->window->unsettle();
+      if (im->host != nullptr) im->host->wakePoll();
+    });
     impl_->held = true;
     (void)impl_->window->update();
   }

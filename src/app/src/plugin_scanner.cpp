@@ -47,7 +47,7 @@ void PluginScanner::begin(std::vector<std::string> retry) {
   }
   if (sc.folders.empty()) {  // nothing to scan (plugins::scan would take the standard folders instead)
     std::lock_guard lock(mu_);
-    catalog_.clear();
+    catalog_ = std::make_shared<const std::vector<doc::PluginRef>>();
     state_.failed.clear();
     state_.plugins.clear();
     ++rev_;
@@ -106,13 +106,13 @@ void PluginScanner::takeResult() {
   for (const plugins::PluginDescriptor& d : found) known_[d.key()] = Known{d.hasEditor, d.windowEditor};
   for (const auto& [key, on] : flagsSet_) known_[key].windowEditor = on;  // (set since: they win)
   scanned_ = true;
-  catalog_ = std::move(cat);
+  catalog_ = std::make_shared<const std::vector<doc::PluginRef>>(std::move(cat));
   state_.failed = std::move(failed);
   state_.plugins = std::move(shown);
   ++rev_;
 }
 
-std::vector<doc::PluginRef> PluginScanner::catalog() const {
+std::shared_ptr<const std::vector<doc::PluginRef>> PluginScanner::catalog() const {
   std::lock_guard lock(mu_);
   return catalog_;
 }

@@ -92,7 +92,23 @@ double pitchCents(const tuning::PitchId& p, const tuning::Tuning* t, double refH
 
 namespace {
 
-const void* timelineOf(const doc::Project* p) noexcept { return p ? static_cast<const void*>(p->timeline.get()) : nullptr; }
+const doc::Timeline* timelineOf(const doc::Project* p) noexcept { return p ? p->timeline.get() : nullptr; }
+
+// AQ.21: the slot `def` is in, for a cache whose key is the def's address.
+doc::TuningSlotPtr slotOf(const doc::Project* p, const doc::TuningDef* def) {
+  if (p != nullptr && p->tunings && def != nullptr)
+    for (const doc::TuningSlotPtr& s : *p->tunings)
+      if (&s->def == def) return s;
+  return nullptr;
+}
+
+// The tuning an audio clip's Steps transpose goes by (doc::audioClipTuning, by the row's); null: it has none.
+const doc::TuningDef* stepsTuning(const doc::Project& p, const ArrangementRow& row, const doc::AudioClip& c) noexcept {
+  if (c.transpose.unit != doc::TransposeUnit::Steps || c.transpose.steps == 0) return nullptr;
+  if (c.tuning.mode == doc::TuningMode::Inherit) return row.tuning;
+  const doc::TuningSlot* s = doc::findTuning(p, c.tuning.main);
+  return s != nullptr ? &s->def : nullptr;
+}
 
 // Whether a clip's notes need the clip resolved (pitch_resolve) to be placed and drawn: a Ratio anchored to another
 // note, a note whose pitch moves (a curve record), a JI group (its warps).
@@ -116,7 +132,7 @@ bool needsResolve(const doc::NoteClip& c) noexcept {
 Preview* Model::cachedPreview(const doc::ClipPtr& clip, const doc::TuningDef* tuningDef, const doc::Project* p) noexcept {
   auto found = previews_.find(clip.get());
   if (found == previews_.end() || found->second.clip != clip || found->second.tuning != tuningDef ||
-      found->second.timeline != timelineOf(p))
+      found->second.timeline.get() != timelineOf(p))
     return nullptr;
   found->second.lastUsed = paintSerial_;
   return &found->second;
@@ -124,7 +140,7 @@ Preview* Model::cachedPreview(const doc::ClipPtr& clip, const doc::TuningDef* tu
 
 Preview* Model::preview(const doc::ClipPtr& clip, const doc::TuningDef* tuningDef, const doc::Project* p, doc::TrackId track) {
   auto found = previews_.find(clip.get());
-  if (found != previews_.end() && found->second.clip == clip && found->second.tuning == tuningDef && found->second.timeline == timelineOf(p)) {
+  if (found != previews_.end() && found->second.clip == clip && found->second.tuning == tuningDef && found->second.timeline.get() == timelineOf(p)) {
     found->second.lastUsed = paintSerial_;
     return &found->second;  // same immutable clip, same tuning: still valid
   }
@@ -142,7 +158,8 @@ Preview* Model::preview(const doc::ClipPtr& clip, const doc::TuningDef* tuningDe
   cachedNotes_ -= previewWeight(pv);  // (the new entries are added once built)
   pv.clip = clip;
   pv.tuning = tuningDef;
-  pv.timeline = timelineOf(p);
+  pv.tuningSlot = slotOf(p != nullptr ? p : shown.get(), tuningDef);
+  pv.timeline = p != nullptr ? p->timeline : nullptr;
   pv.tile = PreviewTile{};  // a reused entry's tile showed another clip
   pv.notes.clear();
   pv.paths.clear();
@@ -253,6 +270,7 @@ AudioLayout makeAudioLayout(const doc::Project& p, doc::TrackId track, const doc
   AudioLayout L;
   L.clip = clip;
   L.tempo = &p.timeline->tempoMap;
+  L.timeline = p.timeline;
   if (const doc::SampleRef* s = doc::findSample(p, clip->sample)) {
     L.rate = s->rate;
     L.frames = std::max<int64_t>(1, s->frames);
@@ -354,13 +372,6 @@ void Model::refreshRegionWarps() {
   ++regionGen_;
 }
 
-AudioLayout* Model::cachedAudioLayout(const doc::AudioClip* clip) noexcept {
-  const auto it = audio_.find(clip);
-  if (it == audio_.end() || it->second.tempo != &shown->timeline->tempoMap) return nullptr;
-  it->second.lastUsed = paintSerial_;
-  return &it->second;
-}
-
 AudioLayout& Model::audioLayout(const ArrangementRow& row, const doc::AudioClipPtr& clip) {
   // GR.13: the clip's warp under its track's groove (none: a straight track, a take lane's clip, an unmoved clip).
   const ClipWarpInfo* wi = nullptr;
@@ -370,9 +381,13 @@ AudioLayout& Model::audioLayout(const ArrangementRow& row, const doc::AudioClipP
   const uint64_t key = wi != nullptr ? wi->key : 0;
   const Ticks ps = wi != nullptr ? wi->playStart : clip->start;
   const Ticks pl = wi != nullptr ? wi->playLength : std::max<Ticks>(clip->length, 1);
+  const doc::TuningDef* const steps = stepsTuning(*shown, row, *clip);
   AudioLayout& L = audio_[clip.get()];
-  if (L.clip != clip || L.tempo != &shown->timeline->tempoMap || L.warpKey != key || L.playStart != ps || L.playLength != pl) {
+  if (L.clip != clip || L.tempo != &shown->timeline->tempoMap || L.tuning != steps || L.warpKey != key || L.playStart != ps ||
+      L.playLength != pl) {
     L = makeAudioLayout(*shown, row.id, clip);  // a reused entry's tile showed another clip: reset with it
+    L.tuning = steps;
+    L.tuningSlot = slotOf(shown.get(), steps);
     L.warpKey = key;
     L.playStart = ps;
     L.playLength = pl;

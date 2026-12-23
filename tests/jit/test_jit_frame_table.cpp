@@ -457,8 +457,12 @@ std::vector<float> renderFeedback(int backend, jit::VoiceCode vc, const Schedule
     if (b == 40) rig.swap(sineMorph());               // many sine frames: still inline
     if (b == 80) rig.swap(tableB());                  // the rows (saw → square): the kernel every frame
     if (b == 81) rig.swap(sineOne());                 // inside that fade: it waits, then fades on; inline again after
-    if (b == 120) rig.slot->tap()->addReader();       // the kernel writes the tap: every frame calls it
-    if (b == 160) rig.slot->tap()->removeReader();
+    if (b == 120) rig.slot->tap()->addReader();       // AQ.2: every 8th frame calls the kernel, which writes the tap
+    if (b == 160) {
+      // Both groups' voices were sampled as the interpreter's, which calls the kernel every frame: every 8th frame.
+      for (uint32_t g = 0; g < kGroups; ++g) CHECK(rig.slot->tap()->written(g) == 40u * kBlock / 8 / pq::kVoiceTapSamples);
+      rig.slot->tap()->removeReader();
+    }
     if (b == 200) rig.swap(sineMorph());
     buf.clear();
     if (b == 0)

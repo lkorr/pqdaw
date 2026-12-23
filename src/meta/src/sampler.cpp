@@ -225,7 +225,7 @@ Status body(Builder& bld) {
   return Ok{};
 }
 
-std::vector<ResourceRequest> resources(std::span<const double> settings) {
+std::vector<ResourceRequest> resources(std::span<const double> settings, std::span<const uint8_t>) {
   // SM.5: Complex / Complex Pro (Classic / One-Shot: Slice plays unwarped) need the stretchers.
   auto at = [&](uint32_t i) { return i < settings.size() ? settings[i] : kSettings[i].def; };
   const auto warp = static_cast<dsp::AudioWarp>(choice(at(kSmpWarp), 7));

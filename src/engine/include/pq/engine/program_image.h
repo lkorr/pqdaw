@@ -65,6 +65,7 @@ struct TransportSnapshot {
   double beatsPerFrame = 0.0;  // 0 while stopped
   double beatsPerBar = 4.0;    // > 0
   double barStartBeat = 0.0;   // a bar line (bar phase 0) at this beat
+  int32_t barNumerator = 4, barDenominator = 4;  // AQ.21: that bar's time signature (hosted plugins; 7/8 is no 4/4)
   bool playing = false;
   // SW.1 (review SW-B-02): the song position in samples at frame 0 — the timeline's (TransportReport::songSample): 0 at
   // the song start, moved by a locate and a loop wrap; not ProcessContext::sampleTime (the engine's running count) —
@@ -155,8 +156,9 @@ struct ProcessContext {
   uint32_t numClipSlots = 0;
   const float* params = nullptr;        // the parameter block, indexed by ParamSlot (null: defaults)
   uint32_t numParams = 0;
-  // T5.x-perf-audio: the caller knows `params` holds bit for bit the values of this image's previous block (a project
-  // with no param written since): the image may skip reading them. False: it reads them (always correct).
+  // T5.x-perf-audio: the caller knows `params` holds bit for bit the values of this image's previous block (AQ.16: per
+  // unit; a param that moves elsewhere is none of its): the image may skip reading them. False: it reads them (always
+  // correct).
   bool paramsUnchanged = false;
   // VP.4 (pq/engine/plugin_slot.h): the unit runs a second image after this one in this block (a crossfade): its
   // plugin slots keep a copy of their output (pluginCache), and that second image's plugin calls get the copy
@@ -207,6 +209,7 @@ struct SleepStats {
   uint64_t loopSubBlocks = 0;
   uint64_t loopBoundQueries = 0;
   uint64_t coneSkips = 0;       // DQ.1a: voice cones found asleep (per voice group and block; ImageHost::decideCones)
+  uint32_t delayWork = 0;       // AQ.23: the most ring frames of a segment's delay lines looked at, or zeroed, in one block
 };
 
 // One slot of the program's interface: a root `in`, `out` or `export` channel.

@@ -230,12 +230,19 @@ TEST_CASE("wires: an LFO on track 1 wired into a gain on track 3 is audible afte
   MESSAGE("10 ms RMS spread over 1 s: unwired " << flat << " dB, wired " << swept << " dB");
   CHECK(flat < 1.0);
   CHECK(swept > 6.0);  // the gain sweeps −30 dB ± 0.6 of the knob travel at 3 Hz: plainly audible
-  // The knob ring's tap sweeps both ways while the LFO runs.
-  views::ModSweep sw;
+  // The knob's ring sweeps both ways while the LFO runs (AQ.8: it holds about 40 ms, read as often as the views read it;
+  // the first read asks for it).
+  views::ModSweep sw, poll;
   const views::ModTarget tgt{f.gain, std::string(kValueParam)};
-  link->readModulation(std::span(&tgt, 1), std::span(&sw, 1));
-  runTo(4.0);
-  link->readModulation(std::span(&tgt, 1), std::span(&sw, 1));
+  link->readModulation(std::span(&tgt, 1), std::span(&poll, 1));
+  CHECK(poll.known);
+  for (int k = 1; k <= 20; ++k) {
+    runTo(3.6 + 0.02 * k);
+    link->readModulation(std::span(&tgt, 1), std::span(&poll, 1));
+    sw.known = poll.known;
+    sw.up = std::max(sw.up, poll.up);
+    sw.down = std::max(sw.down, poll.down);
+  }
   CHECK(sw.known);
   CHECK(sw.up > 0.3f);
   CHECK(sw.down > 0.3f);
@@ -482,8 +489,7 @@ TEST_CASE("wires: deleting a block deletes its wires, in one undo step") {
   CHECK(drawnWires(*store.current()).size() == 1);  // one undo step restores the block and its wire
 }
 
-// bug-mod-ghost: the tap's latest value (ProjectProgram::readLatest: the last sample of the latest block, one relaxed
-// store per tap channel per block) — where the modulation has the param NOW, what the ghosts draw. Read any number of
+// bug-mod-ghost: the ring's newest value — where the modulation has the param NOW, what the ghosts draw. Read any number of
 // times without consuming the rings' sweeps.
 TEST_CASE("wires (bug-mod-ghost): while playing, the tap reports the modulated param's current value, signed; reading it "
           "consumes no sweep") {
@@ -508,21 +514,23 @@ TEST_CASE("wires (bug-mod-ghost): while playing, the tap reports the modulated p
   // 3 Hz, ±0.6 of the travel: sampled every ~23 ms over a second it goes well up and well down, never past 0.6.
   float lo = 0.0f, hi = 0.0f;
   for (int k = 0; k < 40; ++k) {
-    d.run(static_cast<uint32_t>(0.025 * kRate / kBlock));
+    views::ModSweep mid, r;
+    d.run(static_cast<uint32_t>(0.0125 * kRate / kBlock));
+    link->readModulationNow(std::span(&tgt, 1), std::span(&mid, 1));
+    d.run(static_cast<uint32_t>(0.0125 * kRate / kBlock));
     link->readModulationNow(std::span(&tgt, 1), std::span(&now, 1));
     REQUIRE(now.known);
     CHECK(now.up == 0.0f);  // (only the value: no sweep)
     CHECK(std::fabs(now.now) <= 0.6f + 1e-4f);
     lo = std::min(lo, now.now);
     hi = std::max(hi, now.now);
-    // The rings' read sees the same value now (the same block), with its sweep since its last read.
-    if (k % 10 == 9) {
-      views::ModSweep r;
-      link->readModulation(std::span(&tgt, 1), std::span(&r, 1));
-      CHECK(r.now == now.now);
-      CHECK(r.up + r.down > 0.3f);  // (the reads in between consumed nothing)
-      CHECK(r.now <= r.up + 1e-6f);
-      CHECK(-r.now <= r.down + 1e-6f);
+    // The rings' read sees the same value now (the same block), with its sweep since its last read: where it was at the
+    // read in between is in it (that one consumed nothing).
+    link->readModulation(std::span(&tgt, 1), std::span(&r, 1));
+    CHECK(r.now == now.now);
+    for (const float v : {mid.now, now.now}) {
+      CHECK(v <= r.up + 1e-6f);
+      CHECK(-v <= r.down + 1e-6f);
     }
   }
   MESSAGE("tap now over 1 s: " << lo << " … " << hi);

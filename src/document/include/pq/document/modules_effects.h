@@ -66,7 +66,9 @@ struct LfoRoles {
   // same shape, Depth, Offset, Jitter and Smooth in a second group "Wave R". BR22.E: Random, Wander and the Jitter are one
   // draw for both channels at Stereo Phase 0, the right one's moving toward its own as it rises (independent from 1/2 on,
   // and with Spin). Out stays the left channel; outR is read by the module that embeds it (Auto Pan, Auto Filter).
-  DeviceId stereoPhase, spin, waveR, outR;
+  // AQ.14: both are off at zero: with Stereo Phase and Spin at 0 outR is the left channel, and the right one's own circuit
+  // is not lowered. `apart` (a gate, port "out"): whether it is.
+  DeviceId stereoPhase, spin, waveR, outR, apart;
   std::string outRPort;
 };
 // `stereoPhaseDefault`: a stereo LFO's Stereo Phase default (BR21.A: 0 in the sweep effects, Phaser-Flanger and Auto

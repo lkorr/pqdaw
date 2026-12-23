@@ -779,7 +779,7 @@ TEST_CASE("spectrum meta module: pass-through, a signal tap of request 0") {
   const meta::Type& t = meta::spectrumType();
   CHECK(t.chainInput == 0);
   REQUIRE(t.resources != nullptr);
-  const auto req = t.resources({});
+  const auto req = t.resources({}, {});
   REQUIRE(req.size() == 1);
   CHECK(req[0].kind == meta::ResourceKind::SignalTap);
 }

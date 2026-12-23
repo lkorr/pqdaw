@@ -29,10 +29,18 @@
 // parameter change, so the edit controller knows it only through the host. VP.4b: its lifecycle log
 // (pq_test_fx_lifecycle: create / activate / deactivate / destroy / the first process call after each activation, with
 // the calling thread, the rate and the offline mode) and (VST3) param 3 "Tail": frames = round(v · 48000), reported as
-// its tail. pq_test_crash: crashes in its
+// its tail. AQ.13: pq_test_fx_set_mono(PqTestFxMono): the instances made from then on have a one-channel In and Out.
+// pq_test_crash: crashes in its
 // factory (VST3 GetPluginFactory, CLAP clap_entry.init). pq_test_hang (CLAP): never returns from init.
 
 #include <cstdint>
+
+enum PqTestFxMono : uint32_t {
+  kPqFxStereo = 0,
+  kPqFxMonoOnly = 1,     // mono In and Out, any other arrangement refused (VST3)
+  kPqFxMonoAtFirst = 2,  // mono In and Out until it is asked for stereo (VST3; a CLAP stays mono)
+};
+using PqTestFxMonoFn = void (*)(uint32_t);  // pq_test_fx_set_mono
 
 enum PqTestLogKind : uint32_t {
   kPqLogNoteOn = 1,
@@ -138,6 +146,7 @@ struct PqTestTransport {
   int64_t steadyPos = 0;
   double ppq = 0, barStartPpq = 0, loopStartPpq = 0, loopEndPpq = 0;
   int64_t loopStartSample = 0, loopEndSample = 0;  // CLAP loop_*_seconds · rate (VST3: none)
+  int32_t sigNumerator = 0, sigDenominator = 0;    // AQ.21
 };
 extern "C" {
 typedef uint32_t (*PqTestTransportFn)(PqTestTransport* out, uint32_t max);

@@ -748,6 +748,72 @@ TEST_CASE("BR.G device view: at the Shell's default height the EQ's panel shows 
   CHECK(units(u.doc(), bell.gain) > 1.0);
 }
 
+TEST_CASE("AQ.9 device view: behind the clip view the EQ's analyser lets its feeds go and nothing that plays repaints; back "
+          "in front it goes on by itself") {
+  EqUi u;
+  // The panel's signals on feeds the test steps (as the app's hub gives them).
+  struct Tap {
+    doc::DeviceId device;
+    std::string path;
+    std::shared_ptr<TapRing> ring;
+    std::shared_ptr<devices::SpectrumFeed> feed;
+  };
+  std::vector<Tap> taps;
+  u.ctx.setAnalysisSource([](doc::DeviceId) -> std::shared_ptr<TapRing> { return nullptr; }, 48000.0);
+  REQUIRE(u.ctx.analysisHub() != nullptr);
+  u.ctx.analysisHub()->setPathSource([&taps](doc::DeviceId d, std::string_view path) -> std::shared_ptr<TapRing> {
+    for (const Tap& t : taps)
+      if (t.device == d && t.path == path) return t.ring;
+    return nullptr;
+  });
+  for (const doc::PanelTap& t : doc::panelTaps(*dev(u.doc(), u.eq).panel)) {
+    if (t.kind != doc::ElementTap::Signal || !t.traces.empty()) continue;
+    Tap x{t.device, doc::tapPath(doc::ElementTap::Signal, t.port), std::make_shared<TapRing>(4, 1u << 15, 4096), nullptr};
+    x.feed = std::make_shared<devices::SpectrumFeed>(*x.ring, devices::AnalysisHub::config(48000.0), devices::SpectrumFeed::Manual{});
+    u.ctx.analysisHub()->adoptPath(x.device, x.path, x.ring, x.feed);
+    taps.push_back(std::move(x));
+  }
+  REQUIRE_FALSE(taps.empty());
+  const auto held = [&] {
+    uint32_t n = 0;
+    for (const Tap& t : taps) n += t.feed->consumers();
+    return n;
+  };
+  uint64_t at = 0;
+  double clock = 1.0;
+  // `seconds` of a 200 Hz tone whose level moves, 60 frames a second; the frames drawn.
+  const auto play = [&](double seconds) {
+    const uint64_t f0 = u.d.framesDrawn();
+    std::vector<float> x(800);
+    const float* ch[4] = {x.data(), x.data(), x.data(), x.data()};
+    for (long k = 0, n = std::lround(seconds * 60.0); k < n; ++k, at += 800) {
+      for (uint32_t i = 0; i < 800; ++i) {
+        const double t = static_cast<double>(at + i) / 48000.0;
+        x[i] = static_cast<float>((0.1 + 0.4 * std::fabs(std::sin(12.0 * t))) * std::sin(2.0 * 3.14159265358979 * 200.0 * t));
+      }
+      for (Tap& t : taps) {
+        t.ring->write(ch, 4, 800);
+        (void)t.feed->step(clock);
+      }
+      clock += 1.0 / 60.0;
+      u.d.advance(1.0 / 60.0);
+    }
+    return u.d.framesDrawn() - f0;
+  };
+  u.host().notifyChanged();  // (painted with a feed there)
+  u.d.advance(0.05);
+  CHECK(held() >= 1);
+  CHECK(play(1.0) >= 15);
+  u.ctx.setDetailMode(DetailMode::Clip);
+  u.d.advance(0.1);
+  CHECK(held() == 0);
+  CHECK(play(1.0) == 0);
+  u.ctx.setDetailMode(DetailMode::Device);
+  u.d.advance(0.05);
+  CHECK(held() >= 1);
+  CHECK(play(1.0) >= 15);
+}
+
 TEST_CASE("EQ.4 response: wheel → Q (a run = one step), Alt + wheel → Stages, double-click a node → 0 dB") {
   EqUi u;
   doc::BandInfo bell = u.info().bands[0][1];

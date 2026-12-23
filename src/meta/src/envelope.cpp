@@ -29,12 +29,12 @@ constexpr std::array<ParamSpec, kEnvParams> kParams = {{
     {"amount", "Amount", 1.0, 0.0, 1.0, graph::Unit::None, dsp::CurvePreset::Linear, 0.0, false, false},
 }};
 // MD.1: 0 … 1 (its curve times an unplugged In of 1, before its amount): a Depth cable from it is unipolar.
-constexpr std::array<OutputSpec, 1> kOutputs = {{{"out", graph::kWidthInfer, 0.0, 1.0}}};  // BR.K: per channel of `in`
+constexpr std::array<OutputSpec, 1> kOutputs = {{{"out", graph::kWidthInfer, 0.0, 1.0, true}}};  // BR.K: per channel of `in`
 
 // Body node ids. The stateful nodes (whose state keys must survive every re-expansion) have fixed ids; every other
 // node takes the next id from kSeq in build order (the body has no settings, so the order is the same in every
 // expansion of one version).
-enum : uint32_t { kStart0, kLvl, kZAtt, kTap, kHeld, kSeq = 16 };
+enum : uint32_t { kStart0, kLvl, kZAtt, kTap, kHeld, kDecayTime, kSeq = 16 };
 
 // Build helpers: each node a fresh id; values read more than once get a name, so the printed expansion parses back to
 // the same graph (pq/meta/type.h Builder::bind).
@@ -126,13 +126,17 @@ Status body(Builder& bld) {
   // TD.1: Trigger mode — the envelope's own `held` replaces the gate: set by the gate's rising edge, held through the
   // attack and the decay, released once the decay has reached the sustain level (within 1e-4 of the decay's span, −80
   // dB: msenv's own "arrived"; a zero sustain: the decay's end), so the gate's length is ignored. Gate mode builds
-  // none of it (the literal choice of the setting).
+  // none of it (the literal choice of the setting). AQ.13: or once the decay's time has passed: with a slow decay the
+  // float level stops a few ulps short of that (from 0.26 s at sustain 0.6, 48 kHz) and the note droned for good.
   const bool trigger = std::lround(bld.setting(kEnvMode)) == 1;
   P held = gate;
   if (trigger) {
     const P zHeld = bld.atom("z1", {P{graph::kNone, 0}}, kHeld);
     const P arrived = b.op("le", {b.op("sub", {lvl, sus}), b.op("mul", {b.op("sub", {b.k(1.0), sus}), b.k(1e-4)})});
-    const P decayDone = b.op("and", {b.op("not", {zAtt}), arrived});
+    // (off at each start, so a retrigger inside the decay times its own even when its attack takes one sample)
+    const P decaying = b.op("and", {b.op("and", {zHeld, b.op("not", {zAtt})}), b.op("not", {start0})});
+    const P timeLeft = b.named(bld.atom("timer", {decaying, d}, kDecayTime), "decay_time");
+    const P decayDone = b.op("and", {b.op("not", {zAtt}), b.op("or", {arrived, b.op("not", {timeLeft})})});
     held = b.named(b.op("or", {start0, b.op("and", {zHeld, b.op("not", {decayDone})})}), "held");
     bld.patch().connect(held, graph::PortRef{zHeld.node, 0});
   }
@@ -169,7 +173,7 @@ Status body(Builder& bld) {
   return Ok{};
 }
 
-std::vector<ResourceRequest> resources(std::span<const double>) { return {ResourceRequest{ResourceKind::VoiceTap, 0}}; }
+std::vector<ResourceRequest> resources(std::span<const double>, std::span<const uint8_t>) { return {ResourceRequest{ResourceKind::VoiceTap, 0}}; }
 
 Type makeType() {
   Type t;

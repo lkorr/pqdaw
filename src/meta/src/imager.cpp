@@ -47,7 +47,7 @@ Status body(Builder& bld) {
   return Ok{};
 }
 
-std::vector<ResourceRequest> resources(std::span<const double> settings) {
+std::vector<ResourceRequest> resources(std::span<const double> settings, std::span<const uint8_t>) {
   ResourceRequest r{ResourceKind::Sample, 0};
   r.convolve = true;
   r.imager = imagerMode(settings) == dsp::ImagerMode::Minimum ? 2 : 1;

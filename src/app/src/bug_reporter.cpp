@@ -278,6 +278,7 @@ std::string BugReporter::firstShotContext(const BugWindowInfo& info) {
                   static_cast<unsigned long long>(j.published), static_cast<unsigned long long>(j.stale),
                   static_cast<unsigned long long>(j.errors));
     s += b;
+    s += "- JIT state (engine block " + std::to_string(link_->engine().config().blockFrames) + "): " + link_->jitStateText(false) + "\n";  // AQ.21
     s += link_->describeLiveInput();
     if (const std::string e = link_->lastError(); !e.empty()) s += "- engine last error: " + e + "\n";
   }

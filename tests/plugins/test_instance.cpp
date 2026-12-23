@@ -412,6 +412,53 @@ TEST_CASE("plugins: fx sums the sidechain into the gained input") {
   }
 }
 
+TEST_CASE("AQ.13 plugins: a mono input hears both channels, a mono output is heard in both; stereo is asked for") {
+  for (PluginFormat f : {PluginFormat::Vst3, PluginFormat::Clap})
+    for (const uint32_t mode : {uint32_t(kPqFxMonoOnly), uint32_t(kPqFxMonoAtFirst)}) {
+      const std::string fmt = fmtName(f);
+      CAPTURE(fmt);
+      CAPTURE(mode);
+      auto loaded = make(pqt::fxPath(f));  // (the file stays loaded: its mode)
+      auto setMono = pqt::pluginFn<PqTestFxMonoFn>(pqt::fxPath(f), "pq_test_fx_set_mono");
+      REQUIRE(setMono != nullptr);
+      setMono(mode);
+      auto p = make(pqt::fxPath(f));
+      setMono(kPqFxStereo);
+      CHECK(p->descriptor().mainIn == 1);
+      REQUIRE(p->activate(kRate, kBlock).ok());
+      std::vector<float> l(kBlock, 0.0f), r(kBlock, 0.5f), sl(kBlock, 0.0f);
+      const float* ins[2] = {l.data(), r.data()};
+      const float* scs[2] = {sl.data(), sl.data()};
+      Stereo out;
+      ProcessBlock b = block(out);
+      b.in = ins;
+      b.inChannels = 2;
+      b.sidechain = scs;
+      b.sidechainChannels = 2;
+      ProcessStatus status = ProcessStatus::Error;
+      const uint64_t violations = pq::alloc_trap::countRtViolations([&] { status = p->process(b); });
+      CHECK(status == ProcessStatus::Ok);
+      CHECK(violations == 0);
+      const bool stereo = f == PluginFormat::Vst3 && mode == kPqFxMonoAtFirst;
+      CHECK(out.l[100] == doctest::Approx(stereo ? 0.0f : 0.25f));
+      CHECK(out.r[100] == doctest::Approx(stereo ? 0.5f : 0.25f));
+      // The same signal in both keeps its level, in place too.
+      std::vector<float> a(kBlock, 0.5f), c(kBlock, 0.5f);
+      float* io[2] = {a.data(), c.data()};
+      ProcessBlock ip = b;
+      ip.in = io;
+      ip.out = io;
+      REQUIRE(p->process(ip) == ProcessStatus::Ok);
+      CHECK(a[100] == doctest::Approx(0.5f));
+      CHECK(c[100] == doctest::Approx(0.5f));
+      // Off and on again (a new block size): as before.
+      p->deactivate();
+      REQUIRE(p->activate(kRate, kBlock).ok());
+      REQUIRE(p->process(b) == ProcessStatus::Ok);
+      CHECK(out.r[100] == doctest::Approx(stereo ? 0.5f : 0.25f));
+    }
+}
+
 namespace {
 struct HostWindow {
   HWND hwnd = nullptr;

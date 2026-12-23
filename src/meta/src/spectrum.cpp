@@ -30,7 +30,7 @@ Status body(Builder& bld) {
   return Ok{};
 }
 
-std::vector<ResourceRequest> resources(std::span<const double>) { return {ResourceRequest{ResourceKind::SignalTap, 0}}; }
+std::vector<ResourceRequest> resources(std::span<const double>, std::span<const uint8_t>) { return {ResourceRequest{ResourceKind::SignalTap, 0}}; }
 
 // VZ.1: the display options (the face's sheet): a record of numbers (an empty one by default: every field at its
 // default).

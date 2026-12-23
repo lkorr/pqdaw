@@ -59,6 +59,14 @@ Status writeMeta(const fs::path& dir, const AutosaveMeta& m) {
   return Ok{};
 }
 
+AutosaveMeta metaOf(const views::ViewContext& ctx) {
+  AutosaveMeta m;
+  m.originDir = ctx.projectDir();
+  if (m.originDir.empty()) m.recordingsDir = ctx.unsavedRecordingDir();
+  m.name = ctx.projectName();
+  return m;
+}
+
 }  // namespace
 
 int64_t fileUnixTime(const fs::path& file) {
@@ -173,13 +181,19 @@ double Autosaver::tick(views::ViewContext& ctx, double now) {
   if (ctx.store().inGesture()) return -1.0;  // its commit (or cancel) presents a frame, which ticks again
   const double due = std::max(std::min(lastChange_ + policy_.quietSeconds, dirtySince_ + policy_.maxSeconds), retryAt_);
   if (now < due) return due - now;
-  AutosaveMeta m;
-  m.originDir = ctx.projectDir();
-  if (m.originDir.empty()) m.recordingsDir = ctx.unsavedRecordingDir();
-  m.name = ctx.projectName();
   revWritten_ = rev;
-  submit(cur, ctx.store().view(), std::move(m), ctx.capturePluginStates());  // VP.4b: the plugins' states now
+  submit(cur, ctx.store().view(), metaOf(ctx), ctx.capturePluginStates());  // VP.4b: the plugins' states now
   return kOutcomePollSeconds;  // L1: back for its outcome
+}
+
+Result<bool> Autosaver::saveNow(views::ViewContext& ctx) {
+  if (ctx.doc() == ctx.savedSnapshot() && !ctx.pluginStateDirty()) return false;
+  recovery_ = ctx.heldRecovery();
+  revWritten_ = ctx.pluginStateRev();
+  submit(ctx.doc(), ctx.store().view(), metaOf(ctx), ctx.capturePluginStates());
+  flush();
+  if (std::string why = lastError(); !why.empty()) return Error{ErrorCode::Io, std::move(why), {}};
+  return true;
 }
 
 void Autosaver::submit(doc::Snapshot p, doc::ViewState view, AutosaveMeta meta, PluginStates plugins) {

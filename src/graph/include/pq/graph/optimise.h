@@ -103,6 +103,7 @@
 // voice reducers treat them differently), and never raises a rate.
 
 #include <cstdint>
+#include <span>
 #include <vector>
 
 #include "pq/core/result.h"
@@ -128,6 +129,9 @@ struct OptimiseOptions {
   bool approximateTranscendentals = true;
   bool wrapPhases = true;  // JF.2: pass 2d, frac(a + b) of a provably [0, 1) `a` as compare / subtract / blend ("Phase wraps")
   uint32_t maxPasses = 16;      // cap of the sweep fixpoint
+  // AQ.8: call nodes of the root patch (NodeIds) whose instances write no displays (ProjectTrack::shadow): their display
+  // taps (kernel_map.h displayTap) are dead code, and so is what only feeds them.
+  std::span<const NodeId> untapped;
   // T4.5 (out, optional; pq/graph/inspect.h): per flat port of the INPUT patch, the flat output port of the result that
   // carries the same value (kNone: an input port, or the value has no node any more: dead, or fused into another op).
   // Filling it changes nothing about the optimisation.

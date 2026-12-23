@@ -658,11 +658,28 @@ void anyKernel(const KernelArgs& a) noexcept {  // RT-safe
     for (uint32_t l = 0; l < W; ++l) {
       uint32_t m = 0;
       for (uint32_t j = 0; j < n; ++j) m |= x[(static_cast<size_t>(k) * n + j) * W + l];
-      out[static_cast<size_t>(k) * W + l] = m != 0 ? 0xFFFFFFFFu : 0u;  // canonical masks
+      out[static_cast<size_t>(k) * W + l] = (m & 0x7FFFFFFFu) != 0 ? 0xFFFFFFFFu : 0u;  // canonical masks (-0: silence, AQ.23)
     }
 }
 
 }  // namespace
+
+// AQ.23: the half-band cascades' words (every lane; a 1-lane block leaves the others 0), a row of lanes at a time. While
+// sound rings through, the first row ends the look.
+bool oversampleStateSmall(const void* state, float eps) noexcept {  // RT-safe
+  const float* p = static_cast<const float*>(state);
+  const __m256 sign = _mm256_set1_ps(-0.0f), e = _mm256_set1_ps(eps);
+  for (size_t i = 0; i < sizeof(OversampleState) / sizeof(float); i += 8)
+    if (_mm256_movemask_ps(_mm256_cmp_ps(_mm256_andnot_ps(sign, _mm256_load_ps(p + i)), e, _CMP_NLE_UQ)) != 0) return false;  // NaN: false
+  return true;
+}
+bool oversampleStateFlush(void* state) noexcept {  // RT-safe
+  float* p = static_cast<float*>(state);
+  uint32_t any = 0;
+  for (size_t i = 0; i < sizeof(OversampleState) / sizeof(float); ++i) any |= std::bit_cast<uint32_t>(p[i]) & 0x7FFFFFFFu;
+  std::memset(state, 0, sizeof(OversampleState));
+  return any != 0;
+}
 
 KernelFn findOversampleKernel(Atom a, uint32_t lanes) noexcept {
   const bool eight = lanes == 8;

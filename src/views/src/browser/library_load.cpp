@@ -81,8 +81,9 @@ Result<doc::DevicePtr> deviceOfFile(std::string_view path) {
 
 // VP.7: the scanned plugin of a "plugin:<format>:<uid>" patch (the app's catalog), or null.
 std::optional<doc::PluginRef> catalogPlugin(const ViewContext& ctx, std::string_view patch) {
-  for (doc::PluginRef& r : ctx.pluginCatalog())
-    if (doc::pluginDevicePatch(r.format, r.uid) == patch) return std::move(r);
+  const auto catalog = ctx.pluginCatalog();
+  for (const doc::PluginRef& r : *catalog)
+    if (doc::pluginDevicePatch(r.format, r.uid) == patch) return r;
   return std::nullopt;
 }
 

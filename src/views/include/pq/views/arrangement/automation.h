@@ -377,8 +377,11 @@ public:
   void lanesFor(const doc::Project& p, const doc::Track& t, std::vector<doc::ParamRef>& out) const;
   // Paints the lanes' background before the grid, then (paintLanes) their separators and envelopes.
   void paintLaneBackgrounds(ui::PaintContext& ctx, const ui::IRect& canvas);
-  // The rows changed (document, fold, heights): drops a drag whose lane went away.
-  void afterDocumentChange(const doc::StoreEvent& e);
+  // Another document (New, Open): before its rows are built (they ask lanesFor).
+  void documentReset();
+  // The document changed, and the rows and the lane index are the new one's: drops a drag whose lane changed or went
+  // away, and the selected points that are gone.
+  void afterDocumentChange();
   // Damages every band showing the lanes in `lanes` (an Automation-only document change: only they repaint).
   void damageLanes(std::span<const doc::LaneId> lanes);
   // Repaints every band (override state changed, mode toggled).
@@ -394,6 +397,7 @@ public:
     uint32_t envTilesMissing = 0;
     uint64_t envTilesBuilt = 0;
     uint64_t envTileFailures = 0;
+    uint64_t strokeFits = 0;     // AQ.21: times a drawn stroke was made into breakpoints (total)
   };
   const Stats& stats() const noexcept { return stats_; }
 
@@ -444,6 +448,7 @@ private:
     bool steps = false;
     std::vector<doc::Breakpoint> preview;  // the lane's points as drawn now (sorted)
     bool previewValid = false;
+    bool previewDue = false;               // Draw: the stroke went on: the next paint makes the preview (AQ.21)
     // The ticks damaged last frame (and the pads in device px beyond them); t0 > t1: whole bands. damaged: any.
     double damageT0 = 0.0, damageT1 = 0.0;
     int32_t damagePadL = 0, damagePadR = 0;
@@ -469,7 +474,10 @@ private:
   void release();
   void updatePreview();
   // BR.AE: the drawn stroke as breakpoints in parameter units (thinned, or Shift's grid steps); empty: nothing to write.
-  std::vector<doc::Breakpoint> strokePoints() const;
+  std::vector<doc::Breakpoint> strokePoints();
+  bool strokeSteps() const;                // flat steps per grid cell (else freehand)
+  TickRange strokeCell(Ticks t) const;     // the cell a step at `t` fills
+  TickRange strokeRange() const;           // the ticks strokePoints covers (without making them)
   void drawTo(ui::Vec2 pos, bool steps);
   void damageDrag();
   // The columns of ticks [t0, t1] plus padL / padR device px of every band showing `p` on every active surface (each on
@@ -486,7 +494,7 @@ private:
   void setLaneVisible(doc::LaneId lane, bool visible);
   void paintBand(ui::PaintContext& ctx, const AutomationBand& b, const ui::IRect& clip);
   // The line of an automated band over `vis` without tiles: the feathered ribbon, or per-column spans when dense.
-  void paintEnvelopeDirect(ui::PaintContext& ctx, const AutomationBand& b, std::span<const doc::Breakpoint> pts, double fallback,
+  void paintEnvelopeDirect(ui::PaintContext& ctx, const AutomationBand& b, std::span<const doc::Breakpoint> pts,
                            const ui::IRect& vis, bool dense, ui::Rgba lineCol, float lineW);
   // Envelope tiles: a band's line from its chunks' tiles (false: not eligible, draw directly); `offset` = the screen x
   // of timeline px 0 the tiles use (handles follow it).
@@ -516,8 +524,7 @@ private:
   EnvTileKey envTileKey(const AutomationBand& b, int64_t chunk, bool dense, float lineW) const;
   double envTileOffset() const noexcept;
   bool bandDense(const AutomationBand& b, std::span<const doc::Breakpoint> pts) const noexcept;
-  bool rasteriseEnvTile(ui::TileAtlas& tiles, const AutomationBand& b, std::span<const doc::Breakpoint> pts, const EnvTileKey& key,
-                        EnvTile& e);
+  bool rasteriseEnvTile(ui::TileAtlas& tiles, std::span<const doc::Breakpoint> pts, const EnvTileKey& key, EnvTile& e);
   AutomationBand laneBand(size_t laneIndex) const;
   std::optional<AutomationBand> rowBand(int32_t row, bool pinned) const;
   AutomationBand laneBand(const arrangement::EditSurface& s, size_t laneIndex) const;

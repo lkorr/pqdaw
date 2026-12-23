@@ -81,6 +81,13 @@ Status DocumentStore::dispatch(const Command& c) {
   Snapshot before = std::move(current_);
   current_ = std::move(next);
   if (gesture_) {
+    if (Gesture& g = *gesture_; g.replacing && before == g.stepResult) {  // AQ.21: between two replacing steps
+      ChangeSet same;
+      if (Result<Snapshot> under = apply(g.stepBase, c, same); under) {
+        g.stepBase = std::move(under).value();
+        g.stepResult = current_;
+      }
+    }
     if (gesture_->label.empty()) gesture_->label = std::string(label(c));
     gesture_->changes.merge(step_);
     last_ = &step_;

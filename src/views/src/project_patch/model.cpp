@@ -2417,6 +2417,7 @@ struct Builder {
         move(b.source);
         move(b.input);
         move(b.tuning);  // BR.tuning-block
+        move(b.groove);  // AQ.21: it stayed behind
         for (const uint32_t d : b.devices) move(d);
         move(b.mixer);
         move(b.output);

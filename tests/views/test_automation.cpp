@@ -35,10 +35,12 @@
 #include "pq/views/mixer/mixer.h"
 #include "pq/views/shell/shell.h"
 #include "pq/views/view_scenes.h"
+#include "../support/blocks.h"
 #include "../ui/golden_check.h"
 #include "automation_fixture.h"
 #include "views_test_util.h"
 #include "pq/document/edit_automation.h"
+#include "pq/document/edit_tracks.h"
 
 using namespace pq;
 using namespace pq::ui;
@@ -441,6 +443,82 @@ TEST_CASE("automation: dragging a breakpoint moves it (relative snap, value read
   const auto freed = f.points(b.param);
   const Ticks t2 = std::find_if(freed.begin(), freed.end(), [&](const doc::Breakpoint& x) { return x.id == id2; })->tick;
   CHECK(std::abs(static_cast<double>(t2 - 2 * kBar) - 37.0 * static_cast<double>(kBar) / 120.0) <= static_cast<double>(kBar) / 120.0);
+}
+
+// AQ.21 (audit views-timeline-11): a mapped knob, a plugin's window or a take coming in changes the document while a point is
+// held: the drag was dropped, the point jumped back and the release did nothing.
+TEST_CASE("automation (AQ.21): a change made elsewhere does not end a point's drag or a curve's; one of its own lane does") {
+  Fixture f;
+  f.au().showLanes(f.track("Drums").id, true);
+  const AutomationBand b = f.band("Drums", f.vol("Drums"));
+  const auto before = f.points(b.param);
+  const Vec2 p = f.point(b, 4.0);
+  // Another track's volume (the mixer's path), a clip's notes (the clips' path) and a new track above (every row anew).
+  auto elsewhere = [&](int what) {
+    if (what == 0) {
+      REQUIRE(f.ctx.store().dispatch(doc::SetTrackVolume{f.track("Bass").id, -7.0f}).ok());
+    } else if (what == 1) {
+      for (const doc::ClipSlot& c : f.track("Lead").clips)
+        if (c.clip && !c.clip->notes.empty()) {
+          const auto& n = *c.clip->notes.begin();
+          REQUIRE(f.ctx.store().dispatch(doc::ResizeNote{{f.track("Lead").id, c.clip->id}, {n.start, n.id}, n.length + 1}).ok());
+          return;
+        }
+      FAIL("no clip with notes on Lead");
+    } else {
+      test_blocks::dispatchEdit(f.ctx.store(),
+                                doc::ops::createTrack(*f.ctx.doc(), f.ctx.store().ids(), doc::TrackKind::Midi, {}, "New"));
+    }
+  };
+  for (int what = 0; what < 3; ++what) {
+    CAPTURE(what);
+    const auto was = f.points(b.param);
+    const Vec2 at = f.point(f.band("Drums", f.vol("Drums")), static_cast<double>(was[2].tick) / static_cast<double>(kBar));
+    f.d.move(at);
+    f.d.down(at);
+    f.d.move({at.x + 30.0f, at.y});
+    f.d.move({at.x + 60.0f, at.y});
+    REQUIRE(f.au().dragging());
+    elsewhere(what);
+    f.d.step();
+    CHECK(f.au().dragging());
+    f.d.move({at.x + 60.0f, at.y - 5.0f});
+    f.d.up({at.x + 60.0f, at.y - 5.0f});
+    const auto now = f.points(b.param);
+    const auto moved = std::find_if(now.begin(), now.end(), [&](const doc::Breakpoint& q) { return q.id == was[2].id; });
+    REQUIRE(moved != now.end());
+    CHECK(moved->tick != was[2].tick);
+    REQUIRE(f.ctx.undo());  // the point back where it was; the change from elsewhere stays
+  }
+  // Its own lane: the points the drag holds are no longer the lane's.
+  const Vec2 q = f.point(f.band("Drums", f.vol("Drums")), 4.0);
+  f.d.move(q);
+  f.d.down(q);
+  f.d.move({q.x + 60.0f, q.y});
+  REQUIRE(f.au().dragging());
+  const std::vector<doc::BreakpointId> second{before[1].id};
+  test_blocks::dispatchEdit(f.ctx.store(), doc::ops::deleteBreakpoints(*f.ctx.doc(), f.track("Drums").id,
+                                                                       f.lane(f.vol("Drums"))->id, second));
+  CHECK_FALSE(f.au().dragging());
+  f.d.up({q.x + 60.0f, q.y});
+}
+
+// AQ.21 (audit views-timeline-10): the clean-up looked the undone point up in the lane it was still in.
+TEST_CASE("automation (AQ.21): undoing the step that added a selected point leaves the others to Delete and the arrows") {
+  Fixture f;
+  f.au().showLanes(f.track("Drums").id, true);
+  AutomationBand b = f.band("Drums", f.vol("Drums"));
+  const size_t n0 = f.points(b.param).size();
+  f.d.click(f.onLine(b, 1.0));  // a new point
+  REQUIRE(f.points(b.param).size() == n0 + 1);
+  b = f.band("Drums", f.vol("Drums"));
+  f.d.click(f.point(b, 4.0), mod::kShift);
+  REQUIRE(f.au().selectedPoints().size() == 2);
+  REQUIRE(f.ctx.undo());
+  REQUIRE(f.points(b.param).size() == n0);
+  CHECK(f.au().selectedPoints().size() == 1);
+  f.d.press("Delete");
+  CHECK(f.points(b.param).size() == n0 - 1);
 }
 
 TEST_CASE("automation: double-click deletes, Shift-click and a time selection multi-select, Delete removes the selection") {
@@ -1129,6 +1207,53 @@ TEST_CASE("automation (BR.AE, real dispatch): moving back trims the stroke; Shif
 // ---- BR.AI (ticket 2026-12-14_08-31-03: "minimize the number of points … using curved lines … extremely accurate
 // precision to the drawn shape"; "when snap grid is on draw should just be drawing stepwise automation of that grid
 // size") ------------------------------------------------------------------------------------------------------------
+
+// AQ.21 (audit views-timeline-3): the whole stroke was fitted twice per pointer move, so a long one took ms each.
+TEST_CASE("automation (AQ.21, real dispatch): a stroke becomes breakpoints once per frame, however many moves came") {
+  Fixture f;
+  REQUIRE(f.d.enableGpu().ok());  // (the paint makes them)
+  setSnap(f, false);
+  f.au().showLanes(f.track("Bass").id, true);
+  const AutomationBand b = f.band("Bass", f.pan("Bass"));
+  f.ctx.setDrawMode(true);
+  const float mid = 0.5f * (b.top + b.bottom);
+  f.d.move({f.x(2.0), mid});
+  f.d.down({f.x(2.0), mid});
+  f.d.step();
+  const uint64_t fits = f.au().stats().strokeFits;
+  const uint32_t handles = f.au().stats().handles;
+  for (int i = 1; i <= 8; ++i) f.d.move({f.x(2.0 + 0.1 * i), mid - static_cast<float>(i % 3) * 4.0f});
+  CHECK(f.au().stats().strokeFits == fits);
+  f.d.step();
+  CHECK(f.au().stats().strokeFits == fits + 1);
+  CHECK(f.au().stats().handles > handles);  // and shows them while the button is down
+  f.d.step();  // (nothing new)
+  CHECK(f.au().stats().strokeFits == fits + 1);
+  f.d.up({f.x(2.8), mid - 8.0f});
+  CHECK(f.points(b.param).size() >= 2);
+  // A pinned track's band (the master's, in automation mode) the same.
+  f.ctx.setDrawMode(false);
+  f.au().setMode(true);
+  f.d.tree().layoutNow();
+  f.d.step();
+  const doc::TrackId master = f.ctx.doc()->master->id;
+  const doc::ParamRef volume = doc::ParamRef::track(doc::ParamKind::TrackVolume, master);
+  const auto m = f.au().band(master, volume, true);
+  REQUIRE(m.has_value());
+  REQUIRE(m->pinned);
+  f.ctx.setDrawMode(true);
+  const float y = 0.5f * (m->top + m->bottom);
+  f.d.move({f.x(2.0), y});
+  f.d.down({f.x(2.0), y});
+  f.d.step();
+  const uint64_t before = f.au().stats().strokeFits;
+  REQUIRE(f.au().dragging());
+  for (int i = 1; i <= 4; ++i) f.d.move({f.x(2.0 + 0.1 * i), y - static_cast<float>(i % 2) * 3.0f});
+  CHECK(f.au().stats().strokeFits == before);
+  f.d.step();
+  CHECK(f.au().stats().strokeFits == before + 1);
+  f.d.up({f.x(2.4), y});
+}
 
 TEST_CASE("automation (BR.AI, real dispatch): grid off, a freehand half-sine is a few curved points within a pixel; grid on, one step per cell; Shift freehand") {
   Fixture f;
