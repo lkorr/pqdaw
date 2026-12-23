@@ -1127,12 +1127,6 @@ TEST_CASE("node menu (CB.2, real dispatch): Tab over a cable, z5, Enter — the 
   CHECK(std::fabs(nz.y + 0.5f * nz.h - empty.y) < 0.5f * nz.h + 1.0f);
 
   // A lane cable takes it too (the delay goes into the ribbon).
-  {  // (both spots on the canvas: a Tab with the pointer off it places at the last point it was over, on the first block)
-    circuit::CircuitCanvas::View v = u.view().canvas().view();
-    v.y += 300.0;
-    u.view().canvas().setView(v);
-    u.settle();
-  }
   const doc::DeviceId fan = u.place(u.spot(0, 2.6f), "lanes", "Lanes"), merge = u.place(u.spot(2, 3.2f), "merge", "Merge");
   const doc::WireId fm = u.cable(fan, merge);
   const size_t h1 = u.history();

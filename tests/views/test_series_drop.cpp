@@ -573,6 +573,33 @@ TEST_CASE("series drop: Tab and paste put blocks into the path where they land; 
     u.view().sync();
     --h;
   }
+  // The pointer off the canvas: the block goes to the last point it was over, here on b; nobody points there now: loose.
+  {
+    const ui::IRect r = u.canvas().rect();
+    u.select({u.x});
+    u.d.press("Ctrl+C");
+    for (const bool paste : {false, true}) {
+      u.d.move(u.at(u.b, 0.75f));
+      u.d.move({static_cast<float>(r.x) + 0.5f * static_cast<float>(r.w), static_cast<float>(r.y) - 12.0f});
+      REQUIRE_FALSE(r.contains(u.d.tree().pointerPos()));
+      u.d.tree().setFocus(&u.canvas());
+      if (paste) {
+        u.d.press("Ctrl+V");
+        u.d.step();
+        u.view().sync();
+      } else {
+        REQUIRE(u.d.press("Tab") == KeyResult::Widget);
+        u.pick("tanh", "atom:tanh");
+      }
+      CHECK(u.history() == ++h);
+      CHECK(std::fabs(u.middle(u.newest()).x - u.middle(u.b).x) < 200.0f);  // (beside b)
+      CHECK(u.cables(u.newest()) == 0);
+      CHECK(u.path(u.keys) == Ids{u.synth, u.a, u.b, u.c});
+      REQUIRE(u.ctx.undo());
+      u.view().sync();
+      --h;
+    }
+  }
   // Copy x, paste it over the left half of c.
   u.select({u.x});
   u.d.press("Ctrl+C");

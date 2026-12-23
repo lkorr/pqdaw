@@ -2705,7 +2705,7 @@ bool ProjectPatchView::copySelection() {
   return copyBlocks(d);
 }
 
-bool ProjectPatchView::pasteAt(graph::Point2 at) {
+bool ProjectPatchView::pasteAt(graph::Point2 at, bool loose) {
   sync();
   const doc::BlockSet& clip = ctx_.blockClipboard();
   if (clip.empty()) {
@@ -2752,7 +2752,7 @@ bool ProjectPatchView::pasteAt(graph::Point2 at) {
   for (size_t i = 0; i < top.size(); ++i)
     placeAt(top[i], {at.x + 24.0f * static_cast<float>(i), at.y + 24.0f * static_cast<float>(i)}, {}, {});
   settleHeld_ = false;
-  const bool wired = wirePlaced(top, pointed, at, step);
+  const bool wired = !loose && wirePlaced(top, pointed, at, step);
   gesture.commit();
   if (wired) keepPlaceStep(std::move(step));
   else (void)settleOverlaps();

@@ -3378,7 +3378,11 @@ bool ProjectCanvas::onKey(const ui::KeyEvent& e) {
       return CircuitCanvas::onKey(e);
     }
     if (edge != kNone) (void)view_.openInsertMenu(edge, at);
-    else (void)view_.openSpawnMenu(at);
+    else {
+      ProjectPatchView::SpawnLink link;
+      link.loose = !rect().contains(tree()->pointerPos());  // CD.1 (pointer_: the last point it was over the canvas at)
+      (void)view_.openSpawnMenu(at, link);
+    }
     return true;
   }
   // TMM.13-fix2 (MM review M5): an embedded canvas (a group's panel, the free rack) reports these handled only when
@@ -3418,7 +3422,7 @@ bool ProjectCanvas::onKey(const ui::KeyEvent& e) {
   if (e.key == 'v' && mods == ui::mod::kCtrl) {
     Vec2 at = pointer_;
     if (!rect().contains(at)) at = {static_cast<float>(rect().x + rect().w / 2), static_cast<float>(rect().y + rect().h / 2)};
-    return view_.pasteAt(toWorld(at)) || swallow;
+    return view_.pasteAt(toWorld(at), !rect().contains(tree()->pointerPos())) || swallow;
   }
   // DU.1: Ctrl+D duplicates the selected blocks beside them (an embedded canvas with nothing selected leaves it to the
   // Device view around it).

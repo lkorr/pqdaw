@@ -330,7 +330,8 @@ doc::DeviceId ProjectPatchView::spawnNode(const NodeChoice& c, graph::Point2 at,
   const std::vector<Place> before = places();  // bug-spawn-resize
   const std::string label = "Add " + c.name;
   // CD.1: put down on a block, a mixer or a cable, or close to one cable, it goes into the path there.
-  const SeriesDrop pointed = link.kind == SpawnLink::Kind::None ? canvas_->pointedPlace(canvas_->toDevice(at), {}) : SeriesDrop{};
+  const bool intoPath = link.kind == SpawnLink::Kind::None && !link.loose;
+  const SeriesDrop pointed = intoPath ? canvas_->pointedPlace(canvas_->toDevice(at), {}) : SeriesDrop{};
   PlaceStep step = placeStep(std::span<const doc::TrackId>(&track, 1));
   const bool plugin = c.item == circuit::NodeItem::Plugin;
   if (plugin && (choiceIsInstrument(ctx_, c) || (link.kind == SpawnLink::Kind::None && !group.valid()))) {
@@ -420,7 +421,7 @@ doc::DeviceId ProjectPatchView::spawnNode(const NodeChoice& c, graph::Point2 at,
   }
   if (!note.empty()) ctx_.setStatus(note);
   placeSpawn(before, id, at, inAt, outAt);
-  const bool wired = link.kind == SpawnLink::Kind::None && wirePlaced(std::span<const doc::DeviceId>(&id, 1), pointed, at, step);
+  const bool wired = intoPath && wirePlaced(std::span<const doc::DeviceId>(&id, 1), pointed, at, step);
   gesture.commit();
   if (wired) keepPlaceStep(std::move(step));
   focusSpawn(id);

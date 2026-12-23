@@ -104,7 +104,7 @@
 //                               cable would be cut for it (doc::ops::placeInSeries says what goes where), a block already in
 //                               the path beside a cable it was next to when the drag began. Ctrl+drag (Ctrl held at the drop)
 //                               only moves. Shift+drag: the pressed block alone, whatever is selected. A block from Tab, and
-//                               pasted blocks, go in by the same rules where they are put (near: to the pointer, not to a big panel's corner; a duplicate: after its original
+//                               pasted blocks, go in by the same rules where they are put (near: to the pointer, not to a big panel's corner; the pointer off the canvas: loose; a duplicate: after its original
 //                               when that has one output cable).
 //                Delete         (BR21.D) deletes the selected blocks HEALED (dissolveDevices): each goes, and what fed its
 //                               main input is wired to what its main output fed (a chain device: the chain closes up).
@@ -1206,6 +1206,7 @@ public:
     std::string port;      // FromOutput: the output; IntoParam: the param or input
     doc::TrackId notes;    // FromOutput: a note source's track
     std::optional<float> tap;  // TL.1: with `notes`, where the cable leaves its lane (band-local; doc::Wire::tap)
+    bool loose = false;    // CD.1: None: stays unwired wherever it lands (nobody points there: the pointer is off the canvas)
   };
   // Places `c` at world point `at` (see "node menu" above), wired by `link`. The new device (invalid: refused).
   // bug-spawn-resize (every spawn: here, insertOnEdge / insertVca, insertVcaAtPort): the new block is the same size on
@@ -1386,7 +1387,7 @@ public:
   // writes it to the User Library (Groups/<name>.pqpreset); the node menu spawns it like any preset.
   bool copyBlocks(std::span<const doc::DeviceId> devices);
   bool copySelection();
-  bool pasteAt(graph::Point2 at);
+  bool pasteAt(graph::Point2 at, bool loose = false);  // loose: as SpawnLink::loose
   // DU.1: Ctrl+D — a copy of the selected blocks (groups with everything inside them, the wires among them) on the same
   // track and in the same group, each placed as far right of its original as the selection is wide (+ a gap), one undo
   // step, the copies selected (the clipboard untouched).
