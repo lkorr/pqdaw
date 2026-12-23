@@ -84,6 +84,8 @@ public:
   // ready or failed. `print`: PrintWindow instead of WGC (no session; the caller polls).
   // BR.S: the WGC session (item, frame pool, StartCapture) is made on a thread of its own: start returns at once;
   // until ready() nothing is pending and into() gives nothing; failed(): no capture item for the window (error()).
+  // BR22.R: a frame arriving while the capture ends may still call `wake` during the destructor or just after it: it
+  // holds what it uses by value or shared.
   static Result<std::unique_ptr<EditorCapture>> start(CaptureDevice& dev, void* hwnd, std::function<void()> wake, bool print);
   ~EditorCapture();  // the session closed (waits for a start still running)
   EditorCapture(const EditorCapture&) = delete;

@@ -360,16 +360,12 @@ struct HostWindowProc {
           // consume to its parent; while the node held the keys the app sent it straight back (EditorHost::key), the
           // editor posted it again, and the message queue never emptied: the UI stopped, "Responding", unclosable.
           if (k.key != ui::key::kUnknown) {
-            // BR.S (audit finding 23): sent (not posted) from inside a call into an editor, the app's handling would
-            // run inside that call: a Delete would shut the plugin down under its own stack. It waits for the pump.
-            if (plugins::PluginInstance::inEditorCall()) {
-              e->host->queuedKeys_.push_back(k);
-              if (e->host->cfg_.wake) e->host->cfg_.wake();
-              return 0;
-            }
-            ++e->host->keyEcho_;
-            e->host->cfg_.appKey(k);
-            --e->host->keyEcho_;
+            // It waits for the pump, always (BR22.R): the app's handling may close this very editor (Delete, the undo of
+            // adding the plugin), and `e` with it, inside this procedure; and a key SENT by the plugin's own window
+            // procedure (from a call into the editor, BR.S finding 23, or from a message the loop dispatched to it)
+            // would shut the plugin down under its own stack.
+            e->host->queuedKeys_.push_back(k);
+            if (e->host->cfg_.wake) e->host->cfg_.wake();
           }
           return 0;
         }
@@ -595,7 +591,7 @@ void EditorHost::setMode(doc::DeviceId d, doc::PluginEditorMode m) {
   if (v.empty()) all.erase(d.value);
   else all[d.value] = v;
   modesDirty_ = true;
-  pump();
+  update(false);  // (called from the views: keys that wait are the loop's pump's, never handled under a face's event)
 }
 
 void EditorHost::notifyLayout() {
@@ -1023,7 +1019,9 @@ void EditorHost::saveWindowPlace(uint32_t device, Entry& e) {
   v.y = std::clamp<int32_t>(r.top, -doc::kMaxEditorWindowCoord, doc::kMaxEditorWindowCoord);
 }
 
-void EditorHost::pump() {
+void EditorHost::pump() { update(true); }
+
+void EditorHost::update(bool keysToo) {
   // PB.6: not from inside a call into a plugin's editor (its own message loop dispatching ours): later.
   if (plugins::PluginInstance::inEditorCall()) {
     if (cfg_.wake) cfg_.wake();
@@ -1035,8 +1033,8 @@ void EditorHost::pump() {
   }
   if (warm_.valid() && warm_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) takeWarm();
   if (modesDirty_) applyModes();
-  // BR.S (audit finding 23): keys an editor passed back from inside a call into it, handled now that the call is over.
-  if (!queuedKeys_.empty() && cfg_.appKey) {
+  // Keys the editors passed back (HostWindowProc), handled now that no window procedure and no plugin is on the stack.
+  if (keysToo && !queuedKeys_.empty() && cfg_.appKey) {
     std::vector<ui::KeyEvent> keys;
     keys.swap(queuedKeys_);
     ++keyEcho_;
@@ -1278,6 +1276,7 @@ void EditorHost::startCapture(Entry& e) {
     e.wantCapture = !deviceFailed_;
     return;
   }
+  if (e.capture) return;  // BR22.R: deviceReady took the device just now and started the waiting sessions, this one too
   e.wantCapture = false;
   const bool print = cfg_.printWindow || !CaptureDevice::wgcSupported();
   std::shared_ptr<std::atomic<bool>> flag = e.arrived, shown = e.shownFlag;

@@ -2468,3 +2468,137 @@ TEST_CASE("AU.2: plugin wakes queue at most one pump; none from inside the pump 
   w.endPump();
   CHECK(w.request());
 }
+
+// BR22.R (one SIGSEGV of the PB.5 case, 2026-12-22): the lifetimes the audit of it found broken.
+//   arrival   Windows calls FrameArrived on a thread of its own and does not wait for that call when the handler is taken
+//             off: a frame arriving while its capture ended went on in freed memory
+//   session   the capture device ready in the middle of a pump: the waiting editor's session was started twice, the first
+//             one ended right as its first frame came
+//   key       a key the editor passed back closes that editor (the undo of adding the plugin): the host's window
+//             procedure went on with the entry it had just freed
+TEST_CASE("BR22.R capture: a frame arriving while its capture ends finds what it uses alive") {
+  if (!app::CaptureDevice::wgcSupported()) {
+    MESSAGE("no Windows.Graphics.Capture here: skipped");
+    return;
+  }
+  auto dev = app::CaptureDevice::createAsync(nullptr, {}, {}).get();
+  REQUIRE_MESSAGE(dev.ok(), (dev.ok() ? "" : dev.error().message));
+  MainProbe w;  // off the virtual desktop
+  // Layered, as the editors' hosts: off the desktop GDI paints nothing into any other window (editor_capture.h), so no
+  // second frame would ever come.
+  SetWindowLongPtrW(w.hwnd, GWL_EXSTYLE, GetWindowLongPtrW(w.hwnd, GWL_EXSTYLE) | WS_EX_LAYERED);
+  REQUIRE(SetLayeredWindowAttributes(w.hwnd, 0, 1, LWA_ALPHA));
+  struct State {
+    std::atomic<uint64_t> calls{0};
+    std::atomic<bool> armed{false}, inside{false}, ended{false}, left{false}, sawEnd{false}, alive{false};
+  };
+  const auto st = std::make_shared<State>();
+  auto token = std::make_shared<int>(1);  // held by the wake alone: gone with it
+  const std::weak_ptr<int> held = token;
+  auto cap = app::EditorCapture::start(**dev, w.hwnd, [st, held, token = std::move(token)] {
+    const std::shared_ptr<State> s = st;  // (copies: without the fix this closure is destroyed while it runs)
+    const std::weak_ptr<int> h = held;
+    s->calls.fetch_add(1);
+    if (!s->armed.load() || s->inside.exchange(true)) return;
+    for (int i = 0; i < 600 && !s->ended.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    s->sawEnd.store(s->ended.load());
+    s->alive.store(!h.expired());
+    s->left.store(true);
+  }, false);
+  REQUIRE(cap.ok());
+  std::unique_ptr<app::EditorCapture> c = std::move(*cap);
+  // Paints the window in a new colour and pumps, until `pred` or 10 s.
+  auto paintUntil = [&](auto&& pred) {
+    const auto t0 = std::chrono::steady_clock::now();
+    for (int k = 0; !pred() && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(10); ++k) {
+      if (HDC dc = GetDC(w.hwnd)) {
+        const HBRUSH b = CreateSolidBrush(RGB(40 * (k % 6), 255 - 40 * (k % 6), 128));
+        RECT r{};
+        GetClientRect(w.hwnd, &r);
+        FillRect(dc, &r, b);
+        DeleteObject(b);
+        ReleaseDC(w.hwnd, dc);
+      }
+      pumpWin32();
+      app::CapturedFrame f;
+      if (!st->armed.load() || !st->inside.load()) (void)c->into(app::EditorCapture::Path::Cpu, f);  // (buffers for the next)
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return pred();
+  };
+  // The start's own call of `wake` first (its thread is joined by the capture's end: it must not be the one that waits).
+  REQUIRE(paintUntil([&] {
+    const uint64_t calls = st->calls.load();  // (read before the arrivals: every arrival counts itself, then calls)
+    return c->ready() && c->arrived() > 0 && calls >= c->arrived() + 1;
+  }));
+  st->armed.store(true);
+  REQUIRE(paintUntil([&] { return st->inside.load(); }));
+  c.reset();  // while the handler is inside
+  st->ended.store(true);
+  for (int i = 0; i < 1000 && !st->left.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  REQUIRE(st->left.load());
+  CHECK(st->alive.load());
+  if (!st->sawEnd.load()) MESSAGE("the capture's end waited for the handler: this Windows does not have the race");
+}
+
+TEST_CASE("BR22.R editors: the capture device ready in the middle of a pump starts the waiting session once") {
+  const std::thread::id ui = std::this_thread::get_id();
+  auto go = std::make_shared<std::atomic<bool>>(false), made = std::make_shared<std::atomic<bool>>(false);
+  EditorApp a(PluginFormat::Clap, [ui, go, made](app::EditorHost::Config& c) {
+    c.wake = [ui, go, made] {  // the device's thread calls it when it is done: held until the editor opened (10 s at most)
+      if (std::this_thread::get_id() == ui) return;
+      made->store(true);
+      for (int i = 0; i < 2000 && !go->load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    };
+  });
+  const int key = 0;
+  a.host->setLayoutListener(&key, [&a, go, made] {  // the open's own notice, inside the pump that opened it
+    if (go->load() || !a.host->opened(a.dev)) return;
+    for (int i = 0; i < 4000 && !made->load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));  // (a slow device)
+    go->store(true);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));  // the device's future is ready now
+  });
+  a.host->setMode(a.dev, doc::PluginEditorMode::Node);
+  a.host->setShown(a.dev, true);
+  a.host->pump();
+  CHECK(made->load());
+  CHECK(go->load());
+  CHECK(a.host->capturing(a.dev));
+  CHECK(a.host->stats().sessionsStarted == 1);
+  a.host->setLayoutListener(&key, {});
+  go->store(true);
+}
+
+TEST_CASE("BR22.R editors: a key passed back to the app may close that editor; it is handled at the pump") {
+  for (const doc::PluginEditorMode mode : {doc::PluginEditorMode::Node, doc::PluginEditorMode::Off}) {  // Off: by setMode, below
+    CAPTURE(static_cast<int>(mode));
+    auto self = std::make_shared<EditorApp*>(nullptr);
+    auto keys = std::make_shared<int>(0);
+    EditorApp a(PluginFormat::Clap, [self, keys](app::EditorHost::Config& c) {
+      c.appKey = [self, keys](const ui::KeyEvent&) {
+        ++*keys;
+        (void)(*self)->ctx->store().undo();  // the plugin was the last thing added
+      };
+    });
+    *self = &a;
+    a.host->setMode(a.dev, doc::PluginEditorMode::Node);
+    a.frames(3);
+    a.zoomTo(1.0);
+    const HWND h = static_cast<HWND>(a.host->hostWindow(a.dev));
+    REQUIRE(h != nullptr);
+    SendMessageW(h, WM_KEYDOWN, 'Z', 1);  // (as the plugin's own window procedure may: no guarded call around it)
+    CHECK(*keys == 0);                    // not inside the window procedure
+    CHECK(IsWindow(h));
+    if (mode == doc::PluginEditorMode::Off) {
+      a.host->setMode(a.dev, mode);  // (from a face's press: not there either)
+      CHECK(*keys == 0);
+    }
+    a.host->pump();
+    CHECK(*keys == 1);
+    CHECK(a.host->hostWindow(a.dev) == nullptr);
+    CHECK_FALSE(IsWindow(h));
+    CHECK(a.link->pluginPool()->find(a.dev) == nullptr);
+    a.frames(2);
+    *self = nullptr;
+  }
+}
