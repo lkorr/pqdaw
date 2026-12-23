@@ -65,7 +65,13 @@ struct Turned : Stage {
     w->tools().setMode(m);
     settle(0.02);
   }
-  void press(const char* name) { d.click(centre(w->find(name)->rect())); }
+  // A button of the window, or one of the tools' strip.
+  void press(const char* name) {
+    const Widget* b = w->find(name);
+    if (b == nullptr) b = w->tools().find(name);
+    REQUIRE(b != nullptr);
+    d.click(centre(b->rect()));
+  }
   void to(const char* name) {
     press(name);
     settle();
