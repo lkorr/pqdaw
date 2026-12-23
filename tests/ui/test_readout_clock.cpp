@@ -220,6 +220,62 @@ TEST_CASE("readout timers: N readouts at unrelated phases draw at most `rate` fr
   }
 }
 
+// AQ (ui-core-7): a minimised window's timers run on a slow beat, all of them together, and none is lost.
+TEST_CASE("hidden tree: readouts and playhead timers run ten times a second, one-shot timers still come, shown again each runs once") {
+  class Playhead : public Widget {  // (the views' playheads: a timer of 1/144 s at the shortest)
+  public:
+    using Widget::Widget;
+    void onTimer(uint32_t id) override {
+      if (id == once) ++fired;
+      if (id != timer) return;
+      polls.push_back(tree()->now());
+      timer = requestTimer(1.0 / 144.0);
+    }
+    uint32_t timer = 0, once = 0;
+    int fired = 0;
+    std::vector<double> polls;
+  };
+  TestDriver d(100, 100);
+  d.setFrameRate(1000.0);
+  Widget& root = d.setRoot<Widget>();
+  Readout& r = root.add<Readout>("r");
+  Playhead& p = root.add<Playhead>("p");
+  d.step();
+  r.start();
+  p.timer = p.requestTimer(0.0);
+  d.advance(1.0);
+  CHECK(r.polls.size() >= 55);
+  CHECK(p.polls.size() >= 120);
+  d.tree().setPresented(false);
+  d.advance(0.25);  // (the first beat is free: whatever stops when nobody looks finds out in its own time)
+  r.polls.clear(), p.polls.clear();
+  d.advance(2.0);
+  CHECK(r.polls.size() >= 19);
+  CHECK(r.polls.size() <= 21);
+  CHECK(p.polls == r.polls);  // the same turns
+  p.once = p.requestTimer(0.02);
+  CHECK(d.tree().nextWakeTime() <= d.now() + 0.02 + UiTree::kHiddenBeat);
+  d.advance(0.02 + UiTree::kHiddenBeat);
+  CHECK(p.fired == 1);
+  // As the frame loop sleeps: a turn per beat, none in between.
+  const TestDriver::Loop loop = d.runLoop(2.0, 1.0 / 144.0);
+  CHECK(loop.turns >= 18);
+  CHECK(loop.turns <= 22);
+  CHECK(loop.frames == 0);
+  // Shown between two beats: what waited runs at once, one time, and goes on at its own rate.
+  d.advance(std::max(0.0, d.tree().nextWakeTime() - d.now()) + 0.002);
+  d.advance(0.05);
+  r.polls.clear(), p.polls.clear();
+  d.tree().setPresented(true);
+  CHECK(d.tree().nextWakeTime() <= d.now());
+  d.advance(0.001);
+  CHECK(r.polls.size() == 1);
+  CHECK(p.polls.size() == 1);
+  d.advance(1.0);
+  CHECK(r.polls.size() >= 55);
+  CHECK(p.polls.size() >= 120);
+}
+
 TEST_CASE("readout timers: an idle tree has no readout timer, and one that stops asking leaves the tree idle") {
   TestDriver d(100, 100);
   Widget& root = d.setRoot<Widget>();
