@@ -13,6 +13,7 @@
 #include <functional>
 #include <memory>
 #include <numbers>
+#include <numeric>
 #include <optional>
 #include <random>
 #include <string>
@@ -161,6 +162,7 @@ struct Play {
   std::unique_ptr<app::ProjectLink> link;
   std::vector<float> out[2];
   int64_t begin = 0, time = 0;  // engine frames: of out's first, now
+  double us = 0.0;              // what the last block cost this thread
   Play(const Snapshot& doc, bool jit, int64_t from) : begin(from), time(from) {
     (void)pq::test::threadCpuUs();  // (calibrates its clock once: not within an RtScope)
     app::LinkConfig c;
@@ -182,7 +184,9 @@ struct Play {
     {
       RtScope rt;
       DenormalGuard dg;
+      const double t0 = pq::test::threadCpuUs();
       link->engine().process(engine::AudioBlock{ins, 2, outs, 2, kBlock, time});
+      us = pq::test::threadCpuUs() - t0;
     }
     time += kBlock;
     out[0].insert(out[0].end(), l, l + kBlock), out[1].insert(out[1].end(), r, r + kBlock);
@@ -477,31 +481,43 @@ TEST_CASE("VS.11 export: a track with a dynamic band and a sidechain is written 
 }
 
 TEST_CASE("VS.11 play perf: 1, 4 and 8 dynamic bands against static ones" * doctest::test_suite("perf")) {
-  // Two tracks of many, on the audio thread, with the JIT: the cheapest of 60 stretches of 0.1 s, per track and stereo frame.
-  const auto cost = [&](int bands, int dynamicOnes, bool fromOther) {
-    Stage s;
+  // Two tracks, on the audio thread, with the JIT: no band, `n` static, `n` dynamic, `n` dynamic with the bass's moved by the
+  // drums, in turn, 11 blocks each, so that all four meet the same machine. A block of the loop is compared with itself: the
+  // cheapest of 16 times round, then the mean over the loop (loud and quiet moments, awake and at rest), per track and frame.
+  const auto stage = [](int bands, bool moving, bool fromOther) {
+    auto s = std::make_unique<Stage>();
     for (uint32_t t = 0; t < 2; ++t)
       for (int i = 0; i < bands; ++i) {
-        const DeviceId b = addBand(s.store, s.eq[t], 60.0 * std::exp2(i), i % 2 ? 6.0 : -6.0);
-        if (i < dynamicOnes) {
-          dynamic(s.store, b, true, -40.0);
-          if (fromOther && t == 0) sidechain(s.store, s.track[0], b, s.track[1]);
-        }
+        const DeviceId b = addBand(s->store, s->eq[t], 60.0 * std::exp2(i), i % 2 ? 6.0 : -6.0);
+        if (moving) dynamic(s->store, b, true, -40.0);
+        if (fromOther && t == 0) sidechain(s->store, s->track[0], b, s->track[1]);
       }
-    Play p(s.store.current(), true, 0);
-    p.to(1.0);
-    double best = 1e9;
-    for (int i = 0; i < 60; ++i) {
-      const double t0 = pq::test::threadCpuUs();
-      for (int k = 0; k < 38; ++k) p.block();
-      best = std::min(best, pq::test::threadCpuUs() - t0);
-    }
-    return 1000.0 * best / (38.0 * kBlock) / 2.0;
+    return s;
   };
-  const double none = cost(0, 0, false);
   for (const int n : {1, 4, 8}) {
-    const double still = cost(n, 0, false) - none, dyn = cost(n, n, false) - none, side = cost(n, n, true) - none;
-    MESSAGE(n << " bands: static " << still << " ns a frame, dynamic " << dyn << " (" << dyn * kSr * 1e-7 << " % of a core), the bass's from the drums " << side);
-    CHECK(dyn < 12.0 * n + 12.0);
+    const std::unique_ptr<Stage> stages[4] = {stage(0, false, false), stage(n, false, false), stage(n, true, false), stage(n, true, true)};
+    std::unique_ptr<Play> plays[4];
+    constexpr size_t kLoop = 1500;
+    REQUIRE(input(0).size() == kLoop * kBlock);
+    std::vector<double> cheapest[4];
+    for (int k = 0; k < 4; ++k) {
+      plays[k] = std::make_unique<Play>(stages[k]->store.current(), true, 0), cheapest[k].assign(kLoop, 1e9);
+      plays[k]->to(4.0);
+    }
+    while (plays[3]->time < static_cast<int64_t>(17 * kLoop * kBlock))
+      for (int k = 0; k < 4; ++k) {
+        for (int b = 0; b < 11; ++b) {
+          double& c = cheapest[k][static_cast<size_t>(plays[k]->time / kBlock) % kLoop];
+          plays[k]->block();
+          c = std::min(c, plays[k]->us);
+        }
+        plays[k]->out[0].clear(), plays[k]->out[1].clear();
+      }
+    double best[4];
+    for (int k = 0; k < 4; ++k) best[k] = std::accumulate(cheapest[k].begin(), cheapest[k].end(), 0.0) / kLoop;
+    const auto ns = [&](int k) { return 1000.0 * (best[k] - best[0]) / kBlock / 2.0; };
+    MESSAGE(n << " bands: static " << ns(1) << " ns a frame, dynamic " << ns(2) << " (" << ns(2) * kSr * 1e-7 << " % of a core), the bass's from the drums " << ns(3)
+              << "; without a band " << 1000.0 * best[0] / kBlock / 2.0);
+    CHECK(ns(2) < 12.0 * n + 12.0);
   }
 }
