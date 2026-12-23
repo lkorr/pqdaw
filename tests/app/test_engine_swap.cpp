@@ -555,8 +555,10 @@ TEST_CASE("TB.2 settle: a stopped engine's tail runs out unheard; bounded, and i
   t = e.time();
   CHECK_FALSE(e.settle(10.0, &stop));
   CHECK(e.time() == t);
+  link->play(0);
+  REQUIRE(run(0.25) > 0.01f);  // in the middle of a note
   link->stop();
-  CHECK(run(0.02) > 1e-4f);  // the release and the return's tail: what would be heard on coming back
+  CHECK(run(0.004) > 1e-4f);  // its release: what would be heard on coming back
   CHECK(e.settle(30.0));
   CHECK(e.asleep());
   CHECK(e.audioStopped());
