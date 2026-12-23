@@ -12,6 +12,7 @@
 #include <string>
 #include <utility>
 
+#include "../panel/cable_source.h"
 #include "eq_shape.h"
 #include "pq/core/fast_math.h"
 #include "pq/document/commands.h"
@@ -60,6 +61,7 @@ void EqBrushTool::setTarget(const doc::PaintTarget& t) {
     strip_.setSettings(has ? mine_ : lines_);
   }
   if (selected_) select(nullptr);
+  if (has && !had) strip_.setHasGain(true), answer();  // (a line may have been selected: the strip is the brush's now)
   hover_.reset();
   documentChanged();
   showPaint();  // (strokes that wait show on their own track)
@@ -87,7 +89,7 @@ void EqBrushTool::documentChanged() {
   };
   const bool had = selected_.has_value();
   again(selected_);
-  if (had && !selected_) strip_.setAnswers(false, std::nullopt);
+  if (had) answer();
   again(hover_);
   if (!selected_ && (state_ == State::Pressed || state_ == State::Moving)) (void)cancel();
   redraw();
@@ -128,16 +130,29 @@ void EqBrushTool::hoverStroke(const doc::PaintedStroke* s) {
   redraw();
 }
 
+// What the strip says of the stroke that is selected: its threshold can be set, and what its bands listen to is told.
+void EqBrushTool::answer() {
+  if (!selected_ || !selected_->threshold()) return strip_.setAnswers(false);
+  panel::CableSourceText from;
+  if (eq_)
+    for (const doc::PaintBand& b : eq_->bands)  // (all of its bands listen to the same)
+      if (b.id == selected_->parts.front().band) from = panel::cableSourceText(*ctx_.doc(), ctx_.deviceLibrary(), b.sidechain, {});
+  strip_.setAnswers(true, EqChip::Text{from.any ? from.text : std::string(ToolStrip::kNoSidechain),
+                                       from.any ? "The stroke that is selected acts when " + from.text + " is loud there: the sidechain that was picked in the EQ's panel for the band it is in."
+                                                : std::string("The stroke that is selected acts when the sound that comes into the EQ is loud there."),
+                                       false, from.any});
+}
+
 void EqBrushTool::select(const doc::PaintedStroke* s) {
   const std::optional<double> threshold = s != nullptr ? s->threshold() : std::nullopt;
-  strip_.setAnswers(threshold.has_value(), std::nullopt);
   if (s == nullptr) {
-    if (!selected_) return;
-    selected_.reset();
-    redraw();
+    const bool had = std::exchange(selected_, std::nullopt).has_value();
+    answer();
+    if (had) redraw();
     return;
   }
   selected_ = *s;
+  answer();
   PaintSettings to = strip_.settings();
   to.boost = selected_->db() > 0.0;
   to.strength = std::clamp(std::fabs(selected_->db()), PaintSettings::kMinDb, PaintSettings::kMaxDb);
@@ -289,10 +304,12 @@ bool EqBrushTool::start(Waiting& w) {
   if (w.job) return true;
   const doc::BrushMask& mask = w.stroke->mask;
   doc::BrushFitOptions options;
-  const uint32_t room = doc::strokeRoom(doc::paintEq(*ctx_.doc(), w.target), std::max<Ticks>(0, std::llround(mask.from())), std::llround(mask.to()), w.stroke->dynamic);
+  const std::optional<doc::PaintEq> eq = doc::paintEq(*ctx_.doc(), w.target);
+  const Ticks from = std::max<Ticks>(0, std::llround(mask.from())), to = std::llround(mask.to());
+  const uint32_t room = doc::strokeRoom(eq, from, to, w.stroke->dynamic);
   if (room == 0) {
+    ctx_.setStatus("EQ Brush: " + doc::noStrokeRoom(eq, from, to, w.stroke->dynamic));
     waiting_.erase(waiting_.begin());
-    ctx_.setStatus("EQ Brush: " + doc::noStrokeRoom());
     showPaint();
     redraw();
     return false;
@@ -474,8 +491,10 @@ bool EqBrushTool::pointer(const PointerEvent& e, const PlotMap& picture) {
         return true;
       }
       const doc::EqBrush brush = brushAt(map);
-      if (const double at = std::max(0.0, map.tickAt(e.pos.x)); doc::strokeRoom(eq_, std::max<Ticks>(0, std::llround(at - brush.radiusTicks)), std::llround(at + brush.radiusTicks), strip_.settings().dynamic) == 0) {
-        ctx_.setStatus("EQ Brush: " + doc::noStrokeRoom());  // (before anything is painted in vain)
+      const double at = std::max(0.0, map.tickAt(e.pos.x));
+      const Ticks from = std::max<Ticks>(0, std::llround(at - brush.radiusTicks)), to = std::llround(at + brush.radiusTicks);
+      if (const bool dynamic = strip_.settings().dynamic; doc::strokeRoom(eq_, from, to, dynamic) == 0) {
+        ctx_.setStatus("EQ Brush: " + doc::noStrokeRoom(eq_, from, to, dynamic));  // (before anything is painted in vain)
         return true;
       }
       select(nullptr);
@@ -619,6 +638,47 @@ void EqBrushTool::tint(PaintContext& ctx, const PlotMap& map, double from, doubl
   }
 }
 
+// VS.13: over the turned picture: the middle of every stroke, and the brush.
+void EqBrushTool::lines(const PlotMap& picture, const std::function<void(const Line&)>& draw) const {
+  if (picture.rect.empty() || !target_.track.valid()) return;
+  const PlotMap map = inLanes(picture);
+  const float left = static_cast<float>(map.rect.x), right = static_cast<float>(map.rect.right());
+  const bool moving = state_ == State::Moving && will_.has_value();
+  const doc::PaintEq* eq = moving ? &*will_ : eq_ ? &*eq_ : nullptr;
+  const std::vector<doc::PaintedStroke> would = moving ? doc::paintedStrokes(*will_) : std::vector<doc::PaintedStroke>{};
+  std::vector<Vec2> line;
+  if (eq != nullptr)
+    for (const doc::PaintedStroke& s : moving ? would : strokes_) {
+      const float x0 = std::max(left, map.xOf(static_cast<double>(s.from))), x1 = s.endless ? right : std::min(right, map.xOf(static_cast<double>(s.to)));
+      if (!(x1 > x0)) continue;
+      const bool chosen = moving ? s.from == selected_->from + movedBy_ && s.to == selected_->to + movedBy_ : selected_ && selected_->same(s);
+      const bool lit = chosen || (hover_ && hover_->same(s));
+      for (const doc::PaintedStroke::Part& part : s.parts)
+        for (const doc::PaintBand& b : eq->bands) {
+          if (b.id != part.band) continue;
+          line.clear();
+          const float step = b.frequency.lane ? 4.0f * map.scale : x1 - x0;
+          for (float x = x0; x < x1; x += step) line.push_back({x, map.yOfHz(static_cast<float>(b.frequency.at(map.tickAt(x))))});
+          line.push_back({x1, map.yOfHz(static_cast<float>(b.frequency.at(map.tickAt(x1))))});
+          draw({line, withAlpha(colourOf(part.db), lit ? 245 : selecting() ? 190 : 120), (chosen ? 2.0f : 1.25f) * map.scale, lit || selecting()});
+        }
+    }
+  if (!ring_ || (state_ == State::Idle ? selecting() : state_ == State::Pressed || state_ == State::Moving)) return;
+  const PaintSettings& s = strip_.settings();
+  const float r = static_cast<float>(s.size) * map.scale;
+  const auto circle = [&](float radius, uint8_t alpha, float width, bool under) {
+    constexpr int kPoints = 72;
+    line.clear();
+    for (int i = 0; i <= kPoints; ++i) {
+      const float a = 6.2831853f * static_cast<float>(i) / kPoints;
+      line.push_back({ring_->x + radius * std::cos(a), ring_->y + radius * std::sin(a)});
+    }
+    draw({line, withAlpha(colourOf(s.db()), alpha), width * map.scale, under});
+  };
+  circle(r, 235, 1.5f, true);
+  if (s.softness > 0.02) circle(r * (1.0f - 0.5f * static_cast<float>(s.softness)), 110, 1.0f, false);
+}
+
 void EqBrushTool::paint(PaintContext& ctx, const PlotMap& picture) {
   const IRect clip = intersect(picture.rect, ctx.clip);
   if (clip.empty() || !target_.track.valid()) return;
@@ -674,8 +734,8 @@ void EqBrushTool::paint(PaintContext& ctx, const PlotMap& picture) {
     if (!mask.empty()) tint(ctx, map, mask.from(), mask.to(), cell, mask.brush().db, strength, [&](double tick, std::span<float> out) { mask.column(tick, out); });
   };
   for (const Waiting& w : waiting_)
-    if (w.target.track == target_.track) paint(w.stroke->mask, w.cell, breath_);
-  if (stroke_ != nullptr) paint(stroke_->mask, cell_, 1.0f);
+    if (w.target.track == target_.track && (!marked || breath_ < 1.0f)) paint(w.stroke->mask, w.cell, marked ? 1.0f - breath_ : breath_);
+  if (stroke_ != nullptr && !marked) paint(stroke_->mask, cell_, 1.0f);  // (else the picture has their marks)
 
   // The brush: its edge, and where it is half as strong.
   if (ring_ && (state_ == State::Idle ? !selecting() : state_ != State::Pressed && state_ != State::Moving)) {

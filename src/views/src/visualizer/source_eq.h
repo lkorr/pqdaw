@@ -39,6 +39,9 @@ public:
   void applyThen(std::shared_ptr<const PaintLog> heard);
   const RowGainPtr& of() const noexcept { return container_.now; }
   const std::shared_ptr<const PrintedGains>& then() const noexcept { return container_.then; }
+  // VS.13: the EQs themselves of a track of the last apply(), or of its container: also those that make no gain (what a dynamic band
+  // does is not known). For the marks (eq_marks.h).
+  RowGainPtr marked(doc::TrackId track) const noexcept;
   // Whether `p` may give one of them other EQs than the document of the last apply() (a few pointers each).
   bool moved(const doc::Project& p, std::span<const doc::ParamRef> overridden) const noexcept;
 
@@ -46,6 +49,7 @@ private:
   struct Shape {
     std::shared_ptr<const doc::PaintEq> eq;
     RowGainPtr gain;  // null: it does nothing, or it cannot be told
+    RowGainPtr mark;  // of what is in the document: the same whether it can or not
   };
   using Shapes = std::vector<Shape>;
   struct Entry {
@@ -53,7 +57,7 @@ private:
     double rate = 0.0;
     LaneTime time;                      // of every gain here
     Shapes is;                          // in the document
-    RowGainPtr now;
+    RowGainPtr now, marks;
     std::shared_ptr<const PaintLog> log;
     Shapes known;                       // every EQ of `log`, once each
     std::vector<std::vector<RowGainPtr>> parts;  // of `then`, one each

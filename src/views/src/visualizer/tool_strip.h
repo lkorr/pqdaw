@@ -2,9 +2,10 @@
 
 // VS.4 / VS.4b: the strip over the spectrogram that says what the pointer does there, and to which EQ:
 //
-//   [Find] [EQ Line] [EQ Brush]  [EQ · Drums  ≈ ▾]  ( Static | Dynamic )  ( Cut | Boost )  Strength ─●── −12.0 dB  Width 0.50 oct
+//   [Find] [EQ Line] [EQ Brush]  [EQ · Drums  ≈ ▾]                                       (the window's: Marks, Flat | 3D | Front)
+//   ( Static | Dynamic )  ( Cut | Boost )  Strength ─●── −12.0 dB  Width 0.50 oct
 //                                                                                                  Size 40 px  Softness 100 %
-//                                                                                  … when Dynamic:  Threshold −24.0 dB  [Itself ▾]
+//                                                                                  … when Dynamic:  Threshold −24.0 dB  [No sidechain ▾]
 //
 //   Find       the plain pointer and the highlight (VS.3)
 //   EQ Line    a cut or a boost over the whole song (eq_lines.h, VS.4)
@@ -12,14 +13,16 @@
 //   the EQ     whose bands these are: a click lists the others there and a new one (onEq). ≈: what the picture shows of an
 //              edit is an estimate until it is played. Always there, whichever tool is in hand.
 //   Static | Dynamic   for a line and a stroke alike (VS.11). Dynamic: the strength is the most it does, done while the sound there
-//              is over Threshold. That is set from the sound under it when it is drawn; it and what is listened to (itself,
-//              or another track) are the selected line's, and off while there is none.
+//              is over Threshold. That is set from the sound under it when it is drawn; it and the sidechain (another track's
+//              sound that is listened to instead) are the selected line's. While there is none they are off and say what a
+//              new one gets: Auto, No sidechain.
 // Where the picture is a mix that has no chain of its own the EQ tools are off and their info text says why (setRefusal); one
 // that was in hand is put away. Only the controls the tool in hand has are there.
 //
-// Narrow: the controls lose their names, then go into a row under the tools; what Dynamic adds takes their names, then a row of its
-// own. Which of them depends on the width, on what is offered and on Dynamic, never on what is selected else. Find has no
-// controls and no rows for them: in a narrow window the picture under the strip moves by one when an EQ tool is picked up.
+// The controls are beside the tools where all of them fit with their names, else in a row under them, still with their names; what
+// Dynamic adds comes after them, or has a row of its own. Without names, the strength without its slider, only in a window too narrow
+// for that row. Which of them depends on the width, on what is offered and on Dynamic, never on what is selected else. Find has no
+// controls and no rows for them: the picture under the strip moves by one when an EQ tool is picked up, no button does.
 //
 // UI thread.
 
@@ -52,7 +55,7 @@ struct PaintSettings {
   friend bool operator==(const PaintSettings&, const PaintSettings&) = default;
 };
 
-// The EQ in the strip: its name, and a click for the others. The same for what a dynamic line listens to.
+// The EQ in the strip: its name, and a click for the others. The same for the sidechain of a dynamic line.
 class EqChip final : public ui::Control {
 public:
   struct Text {
@@ -79,17 +82,24 @@ class ToolStrip final : public ui::Widget {
 public:
   static constexpr float kH = 22.0f;  // logical px, a row
   ToolStrip();
+  static constexpr float kLeast = 292.0f;  // logical px: the tools and the EQ, in the first row
   // device px. Under another tool than Find as many rows as its controls need, whatever is selected, and one more where Threshold does
   // not fit beside them, once it is needed: Dynamic is chosen, or something dynamic is there to be picked up. Only a button of the
   // strip, or another track, takes that row away again: the picture never moves under a pointer that picks something up in it.
   // Static | Dynamic and what is before them stay where they are.
   int32_t heightFor(int32_t width, float scale) const noexcept;
+  // The right end of its first row, logical px, is somebody else's.
+  void keepFree(float width) noexcept { free_ = width; }
 
   PlotMode mode() const noexcept { return mode_; }
   std::function<void(PlotMode)> onMode;  // also when a refusal puts a tool away
   void setMode(PlotMode m);
   // Why the EQ tools cannot be used ("": they can).
   void setRefusal(std::string why);
+  // The same for one of them alone: it is off, the other one is not.
+  void setRefusal(PlotMode m, std::string why);
+  // VS.13: what is to be known besides, at the end of the EQ tools' info texts ("": nothing).
+  void setHint(std::string hint);
   // A tool that is not there (yet) has no button; nor have Static | Dynamic.
   void setOffered(PlotMode m, bool on);
   void setDynamicOffered(bool on);
@@ -97,9 +107,10 @@ public:
   void setDynamicThere(bool on, bool other);
   // What is selected is of a kind that has no gain (a low cut): Strength and Cut | Boost are off.
   void setHasGain(bool on);
-  // Something dynamic is selected: its Threshold can be set. What it listens to; none: that is not to be chosen (a stroke's: its
-  // band may have others).
-  void setAnswers(bool threshold, std::optional<EqChip::Text> source);
+  // Something dynamic is selected: its Threshold can be set, `sidechain` says what it listens to, and `choose`: that can be picked
+  // here (not a stroke's: its band may have others). Without: nothing is, and both say what the next one gets.
+  void setAnswers(bool threshold, std::optional<EqChip::Text> sidechain = {}, bool choose = false);
+  static constexpr const char* kNoSidechain = "No sidechain";
   std::function<void(ui::Vec2)> onListensTo;  // it was clicked: the menu goes there
   // The EQ that is painted on (none: nothing is named).
   void setEq(std::optional<EqChip::Text> eq);
@@ -117,9 +128,9 @@ public:
 
 private:
   struct Fit {
+    bool wide = true;    // the EQ has room for its name
     bool below = false;  // the controls are under the tools, in a row of their own
-    bool named = true;   // the controls have their names, the strength its slider
-    bool less = false;   // … up to Static | Dynamic: what is after them makes room for Threshold
+    bool named = true;   // they have their names, the strength its slider
     bool own = false;    // Threshold has a row of its own
     int rows() const noexcept { return 1 + below + own; }
   };
@@ -131,9 +142,11 @@ private:
   void turn(Phase p);
   PlotMode mode_ = PlotMode::Find;
   PaintSettings settings_;
-  std::string refusal_;
+  std::string refusal_, own_[3], hint_;
+  const std::string& whyNot(size_t i) const noexcept { return refusal_.empty() ? own_[i] : refusal_; }
   bool offered_[3] = {true, true, true};
   bool dynamicOffered_ = false, dynamicThere_ = false, roomForDynamic_ = false;
+  float free_ = 0.0f;
   bool hasGain_ = true, answers_ = false, listens_ = false;
   ui::Toggle* tools_[3] = {};
   EqChip* eq_ = nullptr;

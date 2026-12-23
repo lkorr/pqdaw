@@ -104,6 +104,10 @@ inline constexpr uint32_t kWantOutput = 1u, kWantInput = 2u, kWantResponse = 4u,
                           kWantStereo = 64u;    // VZ.5
 inline constexpr uint32_t kWantBands = 1u << 8, kWantWave = 1u << 9;  // VZ.6
 inline constexpr uint32_t kWantWaterfall = 1u << 10, kWantCloud = 1u << 11;  // VZ.7
+// With kWantScope: the history goes on while the feed rests. Else the silence a settled feed is given is left out of it, and what
+// came before a rest lies next to what comes after: right for a display, wrong for who looks up another moment of the tap by its
+// distance in frames (visualizer/band_history.h: the beat, a latency back). It costs a copy of what a resting feed looks at anyway.
+inline constexpr uint32_t kWantSteady = 1u << 12;
 
 // VZ.1: the output spectrum's analysis a display may tune (the Spectrum face's ANALYSIS tab; setTuning). The point
 // count, the hop and the sample rate stay the feed's. VZ.2: the axis (scale, fMin, fMax: the points lie evenly on it)
@@ -385,6 +389,7 @@ private:
   std::atomic<uint32_t> consumers_{0}, wantIn_{0}, wantResp_{0}, wantScope_{0}, wantGram_{0}, wantLoud_{0}, wantStereo_{0}, noOutput_{0};
   std::atomic<uint32_t> wantBands_{0}, wantWave_{0};  // VZ.6
   std::atomic<uint32_t> wantWf_{0}, wantCloud_{0};  // VZ.7
+  std::atomic<uint32_t> wantSteady_{0};
   std::atomic<bool> watch_{false};
   bool paused_ = false;  // mutex_
   std::atomic<uint64_t> hops_{0}, wakeups_{0}, posts_{0};

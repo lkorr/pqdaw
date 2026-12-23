@@ -2,11 +2,13 @@
 // dispatch: mouse and keys on the window over a printed song.
 //   a line       Static | Dynamic for the next one and for the selected one; its Threshold comes from the sound under it, also
 //                while it is being placed, and is the user's from then on; one undo step each
-//   listens to   the menu in the strip: another track's sound, and a Threshold that fits it; Itself again
+//   sidechain    the menu in the strip: another track's sound, and a Threshold that fits it; None again. Without anything selected the
+//                strip says what the next one gets, in words that fit at every width
 //   a stroke     static and dynamic ones never share a band; the Threshold of a selected one; turned static and back
 //   a late one   a dynamic stroke that is still worked out: undo takes it back, an edit finishes it, and its Threshold is of the sound it
 //                was painted over, whatever is shown by then
 //   the strip    has room for Threshold only while Dynamic is chosen
+//   the window   however low and narrow it is: the spectrogram keeps 90 px of picture, at the stereo image's cost, then the window's
 //   the picture  nothing is predicted for it; its line is as strong as what the band does now (nowDb), and only then drawn again
 #include <doctest/doctest.h>
 
@@ -86,6 +88,9 @@ struct Song : vtest::Stage {
     return {c.x, c.y + dy};
   }
   size_t steps() { return ctx.store().history().cursor(); }
+  // What the strip says beside Dynamic.
+  std::string threshold() { return dynamic_cast<DragBox&>(control("threshold")).valueText(); }
+  const EqChip& sidechain() { return dynamic_cast<EqChip&>(control("listens-to")); }
   void choose(const std::string& label) {
     auto* m = dynamic_cast<Menu*>(layer->top());
     REQUIRE(m != nullptr);
@@ -105,8 +110,10 @@ TEST_CASE("VS.11 lines: a dynamic line gets its threshold from the sound under i
   s.press("dynamic");
   CHECK(s.w->tools().settings().dynamic);
   CHECK(s.control("threshold").visible());
-  CHECK_FALSE(s.control("threshold").enabled());  // (no line is selected: it is set from the sound)
+  CHECK_FALSE(s.control("threshold").enabled());  // (no line is selected: it is set from the sound, and says so)
+  CHECK(s.threshold() == "Auto");
   CHECK_FALSE(s.control("listens-to").enabled());
+  CHECK(s.sidechain().text().name == "No sidechain");
 
   // In the bass, then drawn on into the empty top: the threshold follows until it is let go.
   const size_t before = s.steps();
@@ -128,6 +135,7 @@ TEST_CASE("VS.11 lines: a dynamic line gets its threshold from the sound under i
   CHECK_FALSE(b.moved);
   CHECK(s.w->tools().settings().threshold == doctest::Approx(b.threshold.at(0.0)).epsilon(0.01));
   CHECK(s.control("threshold").enabled());
+  CHECK(s.threshold().ends_with(" dB"));
   CHECK(s.w->tools().eq().text().info.find("dynamic bands") != std::string::npos);
 
   // Taken hold of again it keeps what it has; the strip's Threshold is that line's, one step.
@@ -240,7 +248,7 @@ TEST_CASE("VS.11 strip: Threshold takes room only while Dynamic is chosen, and t
 }
 
 TEST_CASE("VS.11 strip: the picture stays where it is under a pointer that picks up a dynamic line, or a static one") {
-  for (const float wide : {400.0f, 600.0f, 700.0f, 860.0f, 1000.0f}) {  // (at 400, 600 and 860 Threshold has a row of its own)
+  for (const float wide : {400.0f, 600.0f, 700.0f, 860.0f, 1000.0f}) {  // (at 400, 700 and 860 Threshold has a row of its own)
     CAPTURE(wide);
     Song s;
     s.only("Pad");
@@ -282,6 +290,118 @@ TEST_CASE("VS.11 strip: the picture stays where it is under a pointer that picks
   }
 }
 
+TEST_CASE("VS.13 window: the picture that is painted in never vanishes: the stereo image makes way, then the window gets higher, and both come back") {
+  Song s;
+  s.d.resize(1400, 900);
+  s.w->setShown(VisualizerWindow::View::Stereo, true);
+  int gone = 0, grown = 0, shown = 0;
+  for (const float high : {VisualizerWindow::kMinH, 300.0f, 340.0f, 420.0f, 600.0f})
+    for (float wide = VisualizerWindow::kMinW; wide <= 1400.0f; wide += 20.0f) {
+      CAPTURE(high);
+      CAPTURE(wide);
+      s.w->tools().setMode(PlotMode::Find);
+      s.w->setGeometry({20.0f, 20.0f, wide, high});
+      s.d.tree().layoutNow();
+      const auto whole = [&] {
+        const IRect w = s.w->rect(), p = s.w->print().rect();
+        CHECK(s.w->print().plotRect().h >= 90);
+        CHECK(p.y >= s.w->tools().rect().bottom());
+        CHECK(p.bottom() <= w.bottom());
+        CHECK(w.bottom() <= 900);
+        const bool image = s.w->stereo().visible();
+        CHECK(s.w->splitter().rect().h >= (image ? 214 : 130));
+        CHECK(image == (s.w->splitter().rect().h >= 214));  // (it goes only where it has to)
+        if (image) CHECK(s.w->stereo().rect().h >= 80);
+        else CHECK(s.w->stereo().rect().empty());
+        CHECK(s.w->find("show-stereo") != nullptr);
+        CHECK(static_cast<const Toggle*>(s.w->find("show-stereo"))->on());
+        if (w.h > static_cast<int32_t>(high)) CHECK(s.w->print().plotRect().h == 90);  // (no higher than it has to be)
+        CHECK(s.w->geometry().h == high);
+        return image;
+      };
+      const bool before = whole();
+      const int32_t height = s.w->rect().h;
+      for (const PlotMode m : {PlotMode::EqLine, PlotMode::EqBrush})
+        for (const bool dynamic : {false, true}) {
+          s.w->tools().setMode(m);
+          PaintSettings p = s.w->tools().settings();
+          p.dynamic = dynamic;
+          s.w->tools().setSettings(p);
+          s.d.tree().layoutNow();
+          const bool image = whole();
+          gone += before && !image ? 1 : 0, shown += image ? 1 : 0;
+          grown += s.w->rect().h > height ? 1 : 0;
+        }
+      s.w->tools().setMode(PlotMode::Find);
+      s.d.tree().layoutNow();
+      CHECK(whole() == before);
+      CHECK(s.w->rect().h == height);
+    }
+  MESSAGE("made way " << gone << ", stayed " << shown << ", the window higher " << grown);
+  CHECK(gone > 0);
+  CHECK(grown > 0);
+  CHECK(s.ctx.viewPrefs().visualizerStereo);
+}
+
+TEST_CASE("VS.13 window: there is no room for the stereo image: its button says so, and a window that is pulled higher has it again") {
+  Song s;
+  s.d.resize(1400, 900);
+  s.w->setShown(VisualizerWindow::View::Stereo, true);
+  s.w->setGeometry({20.0f, 20.0f, 420.0f, VisualizerWindow::kMinH});
+  s.d.tree().layoutNow();
+  s.press("eq-line");
+  s.d.tree().layoutNow();
+  s.press("dynamic");
+  s.d.tree().layoutNow();
+  REQUIRE(s.w->tools().settings().dynamic);
+  REQUIRE_FALSE(s.w->stereo().visible());
+  Toggle& button = *static_cast<Toggle*>(s.w->find("show-stereo"));
+  CHECK(button.info().body.find("no room") != std::string::npos);
+  s.d.click(vtest::centre(button.rect()));  // (off)
+  CHECK_FALSE(button.on());
+  CHECK(button.info().body.find("no room") == std::string::npos);
+  s.d.click(vtest::centre(button.rect()));
+  CHECK(button.on());
+  CHECK_FALSE(s.w->stereo().visible());
+  CHECK(s.ctx.status().find("no room") != std::string::npos);
+  CHECK(s.ctx.viewPrefs().visualizerStereo);
+  // Its corner pulled up as far as it goes, and down.
+  const auto pull = [&](float by) {
+    const IRect r = s.w->rect();
+    const Vec2 grip{static_cast<float>(r.right()) - 4.0f, static_cast<float>(r.bottom()) - 4.0f};
+    s.d.drag(grip, {grip.x, grip.y + by});
+    s.d.tree().layoutNow();
+  };
+  pull(-200.0f);
+  CHECK(s.w->print().plotRect().h == 90);
+  CHECK(s.w->print().rect().bottom() <= s.w->rect().bottom());
+  CHECK(s.w->geometry().h == VisualizerWindow::kMinH);  // (it is as low as it goes: what was asked for stays)
+  const int32_t high = s.w->rect().h;
+  CHECK(high > static_cast<int32_t>(VisualizerWindow::kMinH));
+  s.press("find");
+  s.d.tree().layoutNow();
+  CHECK(s.w->rect().h == static_cast<int32_t>(VisualizerWindow::kMinH));
+  s.press("eq-line");
+  s.d.tree().layoutNow();
+  CHECK(s.w->rect().h == high);
+  // Moved while it is higher: it stays as it is seen, as every window (FloatingWindow::geometry).
+  const Vec2 title{static_cast<float>(s.w->rect().x) + 200.0f, static_cast<float>(s.w->rect().y) + 10.0f};
+  s.d.drag(title, {title.x + 30.0f, title.y + 20.0f});
+  s.d.tree().layoutNow();
+  CHECK(s.w->rect().h == high);
+  CHECK(s.w->geometry().h == static_cast<float>(high));
+  s.press("find");
+  s.d.tree().layoutNow();
+  CHECK(s.w->rect().h == high);
+  s.press("eq-line");
+  s.d.tree().layoutNow();
+  pull(200.0f);
+  CHECK(s.w->geometry().h == static_cast<float>(s.w->rect().h));
+  CHECK(s.w->stereo().visible());
+  CHECK(s.w->stereo().rect().h >= 80);
+  CHECK(button.info().body.find("no room") == std::string::npos);
+}
+
 TEST_CASE("VS.11 lines: it can listen to another track, with a threshold that fits that one's sound") {
   Song s;
   s.only("Bass");
@@ -290,9 +410,9 @@ TEST_CASE("VS.11 lines: it can listen to another track, with a threshold that fi
   s.d.click(s.at(60.0));
   const doc::PaintBand own = s.line(s.bass);
   REQUIRE(own.sidechain.valid());
-  auto* chip = dynamic_cast<EqChip*>(&s.control("listens-to"));
-  REQUIRE(chip != nullptr);
-  CHECK(chip->text().name == "Itself");
+  const EqChip* chip = &s.sidechain();
+  CHECK(chip->enabled());
+  CHECK(chip->text().name == "No sidechain");
   const size_t steps = s.steps();
   s.d.click(vtest::centre(chip->rect()));
   s.choose("Kick: Pre FX");
@@ -305,13 +425,87 @@ TEST_CASE("VS.11 lines: it can listen to another track, with a threshold that fi
   CHECK(kick != doctest::Approx(own.threshold.at(0.0)));
   CHECK(s.line(s.bass).dynamic);
   s.d.click(vtest::centre(chip->rect()));
-  s.choose("Itself");
-  CHECK(chip->text().name == "Itself");
+  s.choose("None");
+  CHECK(chip->text().name == "No sidechain");
   CHECK(doc::ops::crossTrackWiresInto(*s.ctx.doc(), s.ctx.deviceLibrary(), own.sidechain, doc::kMainPort).empty());
   CHECK(s.line(s.bass).threshold.at(0.0) == doctest::Approx(own.threshold.at(0.0)).epsilon(0.02));
   REQUIRE(s.ctx.store().undo());
   CHECK(chip->text().name == "Kick: Pre FX");
   CHECK(s.line(s.bass).threshold.at(0.0) == doctest::Approx(kick));
+  // Let go of, and with the other tool in hand: the next one has neither.
+  (void)s.d.press("Escape");
+  CHECK_FALSE(chip->enabled());
+  CHECK(chip->text().name == "No sidechain");
+  CHECK(s.threshold() == "Auto");
+  s.d.click(s.at(60.0));
+  CHECK(chip->text().name == "Kick: Pre FX");
+  s.press("eq-brush");
+  if (!s.w->tools().settings().dynamic) s.press("dynamic");
+  CHECK_FALSE(chip->enabled());
+  CHECK(chip->text().name == "No sidechain");
+  CHECK(s.threshold() == "Auto");
+  // A line taken in the turned view's front edge meanwhile: the strip stays the brush's, and tells of the line once that is in hand.
+  s.d.click(vtest::centre(s.w->find("turned")->rect()));
+  s.w->lines().select(own.id);
+  CHECK(s.threshold() == "Auto");
+  s.press("eq-line");
+  REQUIRE(s.w->lines().selected() == own.id);
+  CHECK(chip->enabled());
+  CHECK(chip->text().name == "Kick: Pre FX");
+  CHECK(s.threshold().ends_with(" dB"));
+  // One without a gain has no Strength; the brush has.
+  doc::ops::PaintBandEdit cut;
+  cut.band = own.id, cut.type = 0;
+  REQUIRE(s.w->lines().edit(cut, "Low Cut"));
+  REQUIRE_FALSE(doc::bandTypeHasGain(s.line(s.bass).type));
+  CHECK_FALSE(s.control("cut").enabled());
+  s.press("eq-brush");
+  CHECK(s.control("cut").enabled());
+}
+
+TEST_CASE("VS.13 strip: what is beside Dynamic is told in whole words, at every width and scale, whatever is selected") {
+  Song s;
+  REQUIRE(s.d.enableGpu().ok());
+  s.only("Bass");
+  for (const float scale : {1.0f, 1.25f, 1.5f, 2.0f}) {
+    CAPTURE(scale);
+    s.d.resize(static_cast<uint32_t>(1400.0f * scale), static_cast<uint32_t>(600.0f * scale), scale);
+    const auto whole = [&] {
+      const PaintResources& res = s.d.resources();
+      const IRect chip = s.sidechain().rect(), box = s.control("threshold").rect();
+      const auto px = [&](float v) { return static_cast<int32_t>(std::lround(v * scale)); };
+      CHECK(res.text->measure(res.uiFonts->small, s.sidechain().text().name) <= chip.w - px(6.0f) - px(16.0f));
+      CHECK(res.text->measure(res.uiFonts->numeric, s.threshold()) <= box.w - 2 * px(4.0f));
+      CHECK(chip.right() <= s.w->tools().rect().right());
+      CHECK(chip.x >= box.right());
+      CHECK(chip.bottom() <= s.w->print().rect().y);
+    };
+    for (const float wide : {static_cast<float>(VisualizerWindow::kMinW), 440.0f, 500.0f, 530.0f, 560.0f, 600.0f, 640.0f, 780.0f, 900.0f, 1100.0f, 1200.0f, 1400.0f}) {
+      CAPTURE(wide);
+      s.w->setGeometry({0.0f, 0.0f, wide, 420.0f});
+      for (const char* tool : {"eq-line", "eq-brush"}) {
+        CAPTURE(std::string(tool));
+        s.w->tools().setMode(tool[3] == 'l' ? PlotMode::EqLine : PlotMode::EqBrush);
+        PaintSettings p = s.w->tools().settings();
+        p.dynamic = true;
+        s.w->tools().setSettings(p);
+        s.d.tree().layoutNow();
+        REQUIRE(s.control("listens-to").visible());
+        CHECK(s.sidechain().text().name == "No sidechain");
+        CHECK(s.threshold() == "Auto");
+        whole();
+      }
+      s.w->tools().setMode(PlotMode::EqLine);
+      s.d.tree().layoutNow();
+      s.d.click(s.at(60.0));
+      s.d.tree().layoutNow();
+      CHECK(s.sidechain().enabled());
+      CHECK(s.sidechain().text().name == "No sidechain");
+      CHECK(s.threshold().ends_with(" dB"));
+      whole();
+      REQUIRE(s.ctx.store().undo());
+    }
+  }
 }
 
 TEST_CASE("VS.11 brush: dynamic strokes have bands of their own, with the threshold of the sound under each; nothing is predicted") {
@@ -354,7 +548,48 @@ TEST_CASE("VS.11 brush: dynamic strokes have bands of their own, with the thresh
   CHECK(s.w->brush().selected()->same(first));
   CHECK(s.w->tools().settings().dynamic);
   CHECK(s.control("threshold").enabled());
+  CHECK(s.threshold().ends_with(" dB"));
   CHECK_FALSE(s.control("listens-to").enabled());
+  CHECK(s.sidechain().text().name == "No sidechain");
+  {  // Its band is given a sidechain in the EQ's own panel: the strip tells that too.
+    const doc::PaintEq was = s.eq(s.pad);
+    const auto band = std::find_if(was.bands.begin(), was.bands.end(), [](const doc::PaintBand& b) { return b.dynamic; });
+    REQUIRE(band != was.bands.end());
+    std::optional<doc::Wire> kick;
+    for (const doc::ops::CableSource& c : doc::ops::cableSources(*s.ctx.doc(), s.pad, band->sidechain))
+      if (c.track == s.kick && !c.post) kick = c.ends;
+    REQUIRE(kick.has_value());
+    const auto cable = doc::ops::setCableSource(*s.ctx.doc(), s.ctx.store().ids(), s.ctx.deviceLibrary(), band->sidechain, std::string(doc::kMainPort), kick);
+    REQUIRE(cable.ok());
+    REQUIRE(s.ctx.store().dispatch(cable->command).ok());
+    s.d.advance(0.05);
+    REQUIRE(s.w->brush().selected() != nullptr);
+    CHECK(s.sidechain().text().name == "Kick: Pre FX");
+    CHECK_FALSE(s.sidechain().enabled());
+    // The next stroke is promised none, and has none: it takes another band. The first one, moved, still hears the kick.
+    (void)s.d.press("Escape");
+    if (s.w->brush().selected() != nullptr) (void)s.d.press("Escape");
+    REQUIRE(s.w->brush().selected() == nullptr);
+    CHECK(s.sidechain().text().name == "No sidechain");
+    const size_t steps2 = s.steps();
+    stroke(1500.0, 6.0, 8.0);
+    CHECK(s.steps() == steps2 + 1);
+    CHECK(s.eq(s.pad).bands.size() == 3);
+    pick(1500.0, 7.0);
+    REQUIRE(s.w->brush().selected() != nullptr);
+    CHECK(s.w->brush().selected()->parts[0].band != band->id);
+    CHECK(s.sidechain().text().name == "No sidechain");
+    s.d.drag(s.at(400.0, 7.0), s.at(700.0, 7.0), 4, mod::kCtrl);
+    CHECK(s.steps() == steps2 + 2);
+    REQUIRE(s.w->brush().selected() != nullptr);
+    CHECK(s.sidechain().text().name == "Kick: Pre FX");
+    for (int i = 0; i < 3; ++i) REQUIRE(s.ctx.store().undo());
+    s.d.advance(0.05);
+    REQUIRE(s.eq(s.pad).bands.size() == 2);
+    pick(400.0, 7.0);
+    REQUIRE(s.w->brush().selected() != nullptr);
+    CHECK(s.sidechain().text().name == "No sidechain");
+  }
   const size_t now = s.steps();
   s.d.drag(vtest::centre(s.control("threshold").rect()), s.over(-40.0f));
   CHECK(s.steps() == now + 1);
@@ -483,6 +718,8 @@ TEST_CASE("VS.11 picture: a dynamic line is as strong as what its band does at t
       std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
   };
+  s.d.click(vtest::centre(s.w->find("marks")->rect()));  // (off: with them the picture says when it did how much, eq_marks.h)
+  s.d.move(s.at(100.0));
   const Vec2 p = s.at(3150.0, 3.0);  // (in the line's band, not on it; nothing sounds there)
   const auto light = [&] {
     const Image i = s.picture();

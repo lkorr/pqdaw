@@ -242,6 +242,63 @@ EditResult removeBand(const Project& p, IdSource& ids, DeviceId band) {
   return out;
 }
 
+Result<DeviceId> detail::copyBand(Steps& k, IdSource& ids, DeviceId band) {
+  const Result<std::pair<EqInfo, uint32_t>> at = bandAt(k.doc(), band);
+  if (!at) return at.error();
+  const auto& [e, c] = *at;
+  if (e.bands[c].size() >= kMaxBandsPerChain) return invalid("A chain holds at most 32 bands");
+  const Track& track = *findDevice(k.doc(), band).track;
+  const TrackId on = track.id;
+  const DeviceId one[] = {band};
+  const Result<BlockSet> set = copyBlocks(k.doc(), one);
+  if (!set) return set.error();
+  std::vector<std::pair<DeviceId, DeviceId>> blocks;
+  BlockSet fresh = remapBlocks(*set, ids, &blocks);
+  const auto copied = [](const auto& all, auto id) {
+    const auto x = std::find_if(all.begin(), all.end(), [&](const auto& m) { return m.first == id; });
+    return x != all.end() ? x->second : decltype(id){};
+  };
+  std::vector<std::pair<WireId, WireId>> cables;
+  for (size_t i = 0; i < fresh.wires.size(); ++i) cables.emplace_back(set->wires[i].id, fresh.wires[i].id);  // (remapBlocks keeps the order)
+  for (const Wire& w : wiresOf(k.doc())) {  // those from outside, but for the series': what it hears, what moves it
+    if (w.toMixer() || w.toRecordInput() || (w.to == band && w.param == kMainPort) || !copied(blocks, w.to).valid() || copied(blocks, w.from).valid()) continue;
+    Wire x = w;
+    x.id = ids.wire();
+    x.to = copied(blocks, w.to);
+    x.tap.reset();
+    x.route.clear();
+    cables.emplace_back(w.id, x.id);
+    fresh.wires.push_back(std::move(x));
+  }
+  const BandInfo own = *bandInfo(k.doc(), band);
+  std::vector<LanePtr> lanes;
+  for (const LanePtr& l : track.lanes) {
+    if (!isDeviceParamKind(l->param.kind) || l->points.empty()) continue;
+    const bool cable = l->param.kind == ParamKind::WireAmount;
+    const DeviceId of = cable ? DeviceId{} : DeviceId{l->param.owner};
+    if (of.valid() && (of == own.frequency || of == own.q || of == own.gain || of == own.threshold)) continue;
+    const uint32_t to = cable ? copied(cables, WireId{l->param.owner}).value : copied(blocks, of).value;
+    if (to == 0) continue;
+    auto lane = std::make_shared<AutomationLane>(*l);
+    lane->id = ids.lane();
+    lane->param.owner = to;
+    for (Breakpoint& b : lane->points) b.id = ids.breakpoint();
+    lanes.push_back(std::move(lane));
+  }
+  auto top = std::make_shared<Device>(*fresh.devices.front());
+  top->group = e.chain[c];
+  if (top->name.starts_with("Band ")) top->name = "Band " + std::to_string(e.bands[0].size() + e.bands[1].size() + 1);  // (addBand's; the user's own stays)
+  const DeviceId copy = top->id;
+  fresh.devices.front() = std::move(top);
+  std::vector<DeviceId> order = groupsOf(e.bands[c]);
+  order.insert(std::find(order.begin(), order.end(), band) + 1, copy);
+  PQ_DOC_TRY(k.addBlocks(on, fresh));
+  for (LanePtr& l : lanes) PQ_DOC_TRY(k.add(AddAutomationLane{on, std::move(l)}));
+  PQ_DOC_TRY(relaySeries(k, ids, e.chain[c], order));
+  PQ_DOC_TRY(relayPanel(k, e.group));
+  return copy;
+}
+
 EditResult setBandType(const Project& p, DeviceId band, uint32_t type) {
   const std::optional<BandInfo> b = bandInfo(p, band);
   if (!b || !b->type.valid()) return invalid("not a band with a Type");

@@ -55,7 +55,7 @@ void marksAt(vec3 s, float row, out float lit, out vec4 coat) {
     int v = int(texelFetch(levels, ivec2(base + min(a + k, cells - 1), y), 0).r + 0.5);
     float share = k == 0 ? 1.0 - (x - float(a)) : x - float(a), strong = float((v >> 1) & 255) / 255.0;
     lit += share * float(v & 1);
-    coat += share * strong * vec4(u.tints[(v >> 9) & 7].rgb, 1.0);
+    coat += share * strong * vec4(u.tints[(v >> 9) & 15].rgb, 1.0);
   }
 }
 vec4 lookOf(int row) { return rows[2 * int(u.pic2.w) + row]; }

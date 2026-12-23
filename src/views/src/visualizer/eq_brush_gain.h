@@ -39,12 +39,15 @@ public:
   bool pairs(const RowGain& o) const noexcept override;  // any paint: one stroke further on, one stroke fewer
   uint32_t over(double tick0, double tick1, float* out) const noexcept override;
 
-private:
+  // A stroke, as far as it was painted when this was made.
   struct Paint {
     std::shared_ptr<const GrowingStroke> stroke;
     size_t steps = 0;
     TickSpan acts() const noexcept { return stroke->mask.empty() ? TickSpan{} : TickSpan{stroke->mask.from(), stroke->mask.to()}; }
   };
+  const std::vector<Paint>& strokes() const noexcept { return paint_; }  // (their marks, eq_marks.h)
+
+private:
   void add(std::shared_ptr<const GrowingStroke> s) {
     const size_t steps = s->painted.size();
     paint_.push_back({std::move(s), steps});
@@ -60,6 +63,8 @@ public:
   TickSpan differs(const RowGain& o) const noexcept override;
   bool pairs(const RowGain& o) const noexcept override;  // over the same EQ
   uint32_t over(double tick0, double tick1, float* out) const noexcept override;
+  const RowGainPtr& will() const noexcept { return will_; }
+  const RowGainPtr& is() const noexcept { return is_; }
 
 private:
   RowGainPtr will_, is_;

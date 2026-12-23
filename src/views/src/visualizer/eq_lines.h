@@ -88,6 +88,7 @@ public:
   bool cancel() override;
   bool key(const ui::KeyEvent& e) override;
   void paint(ui::PaintContext& ctx, const PlotMap& map) override;
+  void lines(const PlotMap& map, const std::function<void(const Line&)>& draw) const override;
   ui::Cursor cursorAt(ui::Vec2 p, const PlotMap& map) const override;
 
 private:

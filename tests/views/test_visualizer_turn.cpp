@@ -1,7 +1,7 @@
 // VS.10 (docs/plans/VS.md): the Visualizer's spectrogram seen from anywhere (src/views/src/visualizer/turn_view.h).
 //   the mapping    from above the terrain is the spectrogram: corner by corner on paper, pixel by pixel on the GPU; along every way
 //                  between the views nothing is mirrored, upside down or rolled
-//   the window     the buttons, Alt + drag, releases near an end, the paint tools put away and back, the choice remembered
+//   the window     the buttons, Alt + drag, releases near an end, the choice remembered (painting in it: test_visualizer_land.cpp)
 //   time           the front edge: the start marker, the playhead; what comes before and after it
 //   the terrain    peaks kept when slices are coarse, wherever the box stands; one upload a slice; nothing rendered flat or at rest
 //   the EQ         its bands taken in the front edge by real dispatch: frequency and gain, one undo step, wheel, menu, Esc
@@ -42,6 +42,7 @@
 #include "pq/views/visualizer.h"
 #include "visualizer_fixture.h"
 #include "visualizer_stage.h"
+#include "visualizer_turned.h"
 
 using namespace pq;
 using namespace pq::ui;
@@ -51,6 +52,8 @@ using pq::dsp::PrintStore;
 using pq::views::vtest::centre;
 using pq::views::vtest::kBar;
 using pq::views::vtest::Stage;
+using pq::views::vtest::Turned;
+using pq::views::vtest::apart;
 
 namespace {
 
@@ -64,93 +67,6 @@ std::vector<cam3d::Pose> way(const cam3d::Pose& a, const cam3d::Pose& b) {
   std::vector<cam3d::Pose> out{a};
   while (o.tick(0.01f)) out.push_back(o.pose);
   return out;
-}
-
-struct Turned : Stage {
-  VisualizerWindow* w = nullptr;
-  explicit Turned(uint32_t wide = 1100, uint32_t high = 560) : Stage(wide, high) {}
-  // The window over all of the stage, `a` … `b` bars in view.
-  void show(double a, double b) {
-    w = &open({0, 0, static_cast<float>(d.tree().width()) / d.tree().scale(), static_cast<float>(d.tree().height()) / d.tree().scale()});
-    bars(*w, a, b);
-    REQUIRE(d.enableGpu().ok());
-    settle();
-  }
-  // Two audio tracks (what is painted on a MIDI track needs an instrument there), 16 bars of them.
-  void two() {
-    for (const auto& [name, rgb] : {std::pair{"Pad", 0x8499F0u}, std::pair{"Bass", 0x4BB416u}}) {
-      (void)track(name, rgb, doc::TrackKind::Audio);
-      port.list.back().paint = std::make_shared<const PaintLog>(PaintLog{PaintState{1, {}}});  // (heard without an EQ)
-      vtest::print(port.store, port.list.back().source, 1, name, 0.0, 64.0);
-    }
-    ctx.setStartMarker(8 * kBar);
-  }
-  TurnView& turn() const { return w->turn(); }
-  void settle(double seconds = 0.7) {
-    d.advance(seconds);
-    for (int i = 0; i < 3; ++i) {
-      REQUIRE(d.render().ok());
-      d.advance(0.02);
-    }
-  }
-  void press(const char* name) { d.click(centre(w->find(name)->rect())); }
-  void to(const char* name) {
-    press(name);
-    settle();
-  }
-  // One track alone, by its name.
-  void alone(const char* name) {
-    for (size_t i = 0; i < w->legend().items().size(); ++i)
-      if (w->legend().items()[i].name == name) {
-        d.click(centre(w->legend().itemRect(i)));
-        settle(0.1);
-        return;
-      }
-    FAIL("no " << name);
-  }
-  size_t steps() { return ctx.store().history().cursor(); }
-  doc::TrackId trackOf(const char* name) { return port.byName(name)->track; }
-  std::vector<doc::PaintBand> bandsOf(const char* name) {
-    const auto e = doc::paintEq(*ctx.doc(), trackOf(name));
-    return e ? e->bands : std::vector<doc::PaintBand>{};
-  }
-  // A bell on a track's paint EQ.
-  doc::DeviceId bell(const char* name, double hz, double db, double q = 1.0) {
-    std::vector<doc::DeviceId> before;
-    for (const doc::PaintBand& b : bandsOf(name)) before.push_back(b.id);
-    doc::ops::PaintBandEdit e;
-    e.hz = hz, e.gainDb = db, e.q = q;
-    const auto r = doc::ops::paintBands(*ctx.doc(), ctx.store().ids(), trackOf(name), std::span(&e, 1), "EQ Line");
-    REQUIRE(r.ok());
-    REQUIRE(ctx.store().dispatch(r->command).ok());
-    for (const doc::PaintBand& b : bandsOf(name))
-      if (std::find(before.begin(), before.end(), b.id) == before.end() && b.gain.at(0.0) != 0.0) return b.id;
-    return {};
-  }
-  // … that answers to the sound, with this Gain (VS.11).
-  void dynamic(doc::TrackId on, doc::DeviceId band, double db) {
-    doc::ops::PaintBandEdit e;
-    e.band = band, e.gainDb = db, e.dynamic = true;
-    const auto r = doc::ops::paintBands(*ctx.doc(), ctx.store().ids(), on, std::span(&e, 1), "EQ Line");
-    REQUIRE(r.ok());
-    REQUIRE(ctx.store().dispatch(r->command).ok());
-    settle(0.1);
-  }
-  Vec2 middle() const { return centre(w->print().rect()); }
-};
-
-// Differences of two pictures over a rect: the largest and the mean, 0 … 255.
-std::pair<int, double> apart(const Image& a, const Image& b, const IRect& r) {
-  int most = 0;
-  double sum = 0.0;
-  for (int32_t y = r.y; y < r.bottom(); ++y)
-    for (int32_t x = r.x; x < r.right(); ++x)
-      for (uint32_t k = 0; k < 3; ++k) {
-        const size_t at = (static_cast<size_t>(y) * a.width + static_cast<size_t>(x)) * 4 + k;
-        const int d = std::abs(int{a.rgba[at]} - int{b.rgba[at]});
-        most = std::max(most, d), sum += d;
-      }
-  return {most, sum / (3.0 * r.w * r.h)};
 }
 
 }  // namespace
@@ -415,61 +331,103 @@ TEST_CASE("visualizer turn: buttons, Alt and drag, letting go near Flat and Fron
   CHECK(s.ctx.startMarker() == s.w->print().snapped(s.w->print().tickAtX(at.x), mod::kNone));
 }
 
-TEST_CASE("visualizer turn: the paint tools are put away while it is turned, say why, and come back") {
+TEST_CASE("visualizer turn: Esc while Alt and drag has just taken the flat picture: it is flat again, to the pixel") {
   Turned s;
-  s.two();
+  s.song();
   s.show(4, 16);
-  s.alone("Pad");
-  ToolStrip& strip = s.w->tools();
-  strip.setMode(PlotMode::EqLine);
-  REQUIRE(s.w->print().tool() == &s.w->lines());
-  s.to("turned");
-  CHECK(strip.mode() == PlotMode::Find);
-  auto* line = dynamic_cast<Toggle*>(strip.find("eq-line"));
-  REQUIRE(line != nullptr);
-  CHECK_FALSE(line->enabled());
-  CHECK(line->info().body.find("flat view") != std::string::npos);
-  // Nothing is drawn by a click in the picture.
-  const size_t steps = s.steps();
-  s.d.click(s.middle());
-  CHECK(s.steps() == steps);
-  s.to("flat");
-  CHECK(strip.mode() == PlotMode::EqLine);
-  CHECK(line->enabled());
-  CHECK(s.w->print().tool() == &s.w->lines());
-  // With a tool in hand Alt belongs to the tool.
-  s.d.drag(s.middle(), {s.middle().x - 60.0f, s.middle().y - 60.0f}, 4, mod::kAlt);
-  CHECK_FALSE(s.turn().on());
+  s.d.leave();
+  s.settle(0.2);
+  const Image before = s.picture();
+  for (const float way : {8.0f, 60.0f}) {  // (near enough to Flat to go there by itself, and further)
+    CAPTURE(way);
+    const Vec2 a = s.middle();
+    s.d.down(a, PointerButton::Left, mod::kAlt);
+    s.d.move({a.x - 0.5f * way, a.y - 0.5f * way}, mod::kAlt);
+    s.d.move({a.x - way, a.y - way}, mod::kAlt);
+    REQUIRE(s.turn().on());
+    s.d.press({key::kEscape, mod::kNone});
+    s.d.move({a.x - way - 20.0f, a.y - way}, mod::kAlt);  // (the rest of the press is nobody's)
+    s.d.up({a.x - way - 20.0f, a.y - way}, PointerButton::Left, mod::kAlt);
+    s.settle();
+    CHECK_FALSE(s.turn().on());
+    CHECK(s.turn().mode() == TurnMode::Flat);
+    s.d.leave();
+    s.settle(0.2);
+    CHECK(apart(before, s.picture(), s.w->print().plotRect()).first == 0);
+  }
 }
 
-TEST_CASE("visualizer turn: its buttons take nothing from the tools, in the narrowest window either") {
-  Turned s;
+TEST_CASE("visualizer window: at every width all is there and apart, and no button moves when one is pressed") {
+  Turned s(1400, 640);
   s.two();
   s.show(4, 12);
-  const float least = static_cast<float>(VisualizerWindow::kMinW);
-  int32_t strip = 0;
-  for (const float wide : {least, 500.0f, 512.0f, 530.0f, 700.0f, 1000.0f}) {
+  s.alone("Pad");
+  constexpr const char* kButtons[] = {"cancelled", "summed", "after", "show-stereo", "show-spectrogram", "marks", "flat", "turned", "front"};
+  for (const float wide : {static_cast<float>(VisualizerWindow::kMinW), 480.0f, 520.0f, 560.0f, 599.0f, 600.0f, 640.0f, 700.0f, 780.0f, 860.0f, 900.0f, 1000.0f, 1100.0f, 1180.0f, 1400.0f}) {
     CAPTURE(wide);
-    FloatingWindow::Geometry g = s.w->geometry();
-    g.w = wide;
-    s.w->setGeometry(g);
+    s.w->setGeometry({0.0f, 0.0f, wide, 420.0f});
+    s.w->setSound(VisualizerWindow::Sound::Summed, true);  // (then all of them are there)
     s.d.tree().layoutNow();
-    const IRect tools = s.w->tools().rect(), print = s.w->print().rect();
-    if (wide == least) strip = tools.w;
-    CHECK(tools.w >= strip);  // (what they need is checked with the strip, at this width)
-    CHECK(tools.bottom() <= print.y);
-    int32_t from = s.w->rect().x;
-    for (const char* name : {"flat", "turned", "front"}) {
-      CAPTURE(std::string(name));
-      const IRect r = s.w->find(name)->rect();
-      CHECK(r.w >= 24);
-      CHECK(r.x >= from);
-      CHECK(r.right() <= s.w->rect().right());
-      CHECK(r.bottom() <= print.y);
-      CHECK(intersect(r, tools).empty());
-      CHECK(intersect(r, s.w->legend().rect()).empty());
-      from = r.right();
+    ToolStrip& strip = s.w->tools();
+    const auto widget = [&](const char* name) -> const Widget& {
+      const Widget* c = s.w->find(name) != nullptr ? s.w->find(name) : strip.find(name);
+      REQUIRE(c != nullptr);
+      return *c;
+    };
+    const auto rects = [&](std::span<const char* const> names) {
+      std::vector<IRect> out;
+      for (const char* n : names) out.push_back(widget(n).rect());
+      return out;
+    };
+    constexpr const char* kStay[] = {"find", "eq-line", "eq-brush", "eq", "cancelled", "summed", "after", "show-stereo", "show-spectrogram", "marks", "flat", "turned", "front"};
+    const std::vector<IRect> stay = rects(kStay);
+    const auto apartAndWhole = [&] {
+      std::vector<IRect> all = vtest::placesOf(strip);
+      for (const char* n : kButtons) all.push_back(widget(n).rect());
+      all.push_back(s.w->legend().rect()), all.push_back(s.w->print().rect());
+      for (size_t i = 0; i < all.size(); ++i) {
+        CHECK(all[i].w >= 14);
+        CHECK(all[i].x >= s.w->rect().x);
+        CHECK(all[i].right() <= s.w->rect().right());
+        for (size_t k = i + 1; k < all.size(); ++k) CHECK(intersect(all[i], all[k]).empty());
+        if (i + 1 < all.size()) CHECK(all[i].bottom() <= s.w->print().rect().y);
+      }
+    };
+    // By their names, the strength with its slider, from 640 px up; without anywhere below.
+    const auto spelled = [&](bool dynamic) {
+      const bool named = wide >= 640.0f;
+      CHECK(strip.find("strength")->rect().empty() == !named);
+      CHECK(strip.find("strength-box")->rect().empty() == named);
+      if (dynamic) CHECK(strip.find("threshold")->rect().w >= 40);
+    };
+    apartAndWhole();
+    for (const char* tool : {"eq-line", "eq-brush"}) {
+      CAPTURE(std::string(tool));
+      s.d.click(centre(widget(tool).rect()));
+      s.d.tree().layoutNow();
+      REQUIRE(strip.mode() != PlotMode::Find);
+      CHECK(rects(kStay) == stay);
+      apartAndWhole(), spelled(false);
+      constexpr const char* kSwitch[] = {"static", "dynamic"};
+      const std::vector<IRect> was = rects(kSwitch);
+      s.d.click(centre(was[1]));
+      s.d.tree().layoutNow();
+      CHECK(strip.settings().dynamic);
+      CHECK(rects(kStay) == stay);
+      CHECK(rects(kSwitch) == was);
+      apartAndWhole(), spelled(true);
+      s.d.click(centre(was[0]));
+      s.d.click(centre(widget("find").rect()));
+      s.d.tree().layoutNow();
+      CHECK(rects(kStay) == stay);
     }
+    // What is off keeps its place too.
+    for (const char* n : {"marks", "turned", "flat", "after", "after"}) {
+      s.d.click(centre(widget(n).rect()));
+      s.d.tree().layoutNow();
+      CHECK(rects(kStay) == stay);
+    }
+    s.d.click(centre(widget("marks").rect()));
   }
 }
 
@@ -911,6 +869,7 @@ TEST_CASE("visualizer turn: the push of a dynamic band is seen among eight sourc
   m.now = 13.0 * static_cast<double>(kBar);
   REQUIRE(m.band.valid());
   s.dynamic(s.ctx.doc()->master->id, m.band, -12.0);
+  s.press("marks");  // (off: they say it too, in a way of their own: test_visualizer_land.cpp)
   s.d.leave();
   s.settle(0.5);
   const IRect plot = s.w->print().rect();
@@ -1048,24 +1007,28 @@ TEST_CASE("visualizer turn: moved or zoomed on its way to a view it is the 3D vi
   s.w->tools().setMode(PlotMode::EqLine);
   const auto on = [&](const char* n) { return dynamic_cast<Toggle*>(s.w->find(n))->on(); };
   for (const char* view : {"flat", "front"})
-    for (const char* how : {"middle", "shift", "wheel"}) {
+    for (const char* how : {"middle", "right", "shift", "wheel"}) {
       CAPTURE(std::string(view));
       CAPTURE(std::string(how));
+      const PlotMode tool = how[0] == 's' ? PlotMode::Find : PlotMode::EqLine;  // (Shift + left moves it only when no tool has the left button)
       s.to("turned");
+      s.w->tools().setMode(tool);
       s.press(view);
       s.d.advance(0.1), s.d.advance(0.05);
       REQUIRE(s.turn().on());
       const Vec2 a = s.middle(), b{a.x + 60.0f, a.y + 10.0f};
       if (how[0] == 'w') s.d.wheel(a, 1.0f, 0.0f, mod::kAlt);
       else if (how[0] == 's') s.d.drag(a, b, 4, mod::kShift);
+      else if (how[0] == 'r') s.d.drag(a, b, 4, mod::kNone, PointerButton::Right);
       else s.d.down(a, PointerButton::Middle), s.d.move(b), s.d.up(b, PointerButton::Middle);
       s.settle();
-      // What stands there and what the window says are the same thing: the lit button, and the tool, which only works flat.
+      // What stands there and what the window says are the same thing. The tool stays in hand (VS.13).
       CHECK(s.turn().on());
       CHECK(s.turn().mode() == TurnMode::Turned);
       CHECK(on("turned"));
       CHECK_FALSE(on(view));
-      CHECK(s.w->tools().mode() == PlotMode::Find);
+      CHECK(s.w->tools().mode() == tool);
+      CHECK(s.bandsOf("Pad").empty());
     }
 }
 
@@ -1150,8 +1113,10 @@ TEST_CASE("visualizer turn: a solo let go while it is turned puts the tool away 
   s.w->tools().setMode(PlotMode::EqLine);
   REQUIRE(s.w->lines().target().track == s.trackOf("Bass"));
   s.to("turned");
+  CHECK(s.w->tools().mode() == PlotMode::EqLine);
   REQUIRE(s.ctx.store().dispatch(doc::SetTrackSolo{s.trackOf("Bass"), false}).ok());
   s.settle(0.1);
+  CHECK(s.w->tools().mode() == PlotMode::Find);
   s.to("flat");
   CHECK(s.w->tools().mode() == PlotMode::Find);
   const size_t steps = s.steps();
@@ -1619,6 +1584,61 @@ TEST_CASE("visualizer turn: 3D, Front, another size, minimised and back to Flat 
   CHECK(v.gpu->validationErrorCount() == 0);
 }
 
+TEST_CASE("visualizer land: painting in 3D, its marks and a dynamic line on a screen: the validation layer has nothing to say") {
+  Turned s(1100, 560);
+  s.two();
+  s.w = &s.open({0, 0, 1100, 560});
+  s.bars(*s.w, 4, 12);
+  s.ctx.setStartMarker(12 * kBar);
+  Screen v(s, true);
+  if (!v.gpu->validationEnabled()) MESSAGE("the validation layer is not installed: only what is painted is checked");
+  (void)v.run(0.3);
+  for (size_t i = 0; i < s.w->legend().items().size(); ++i)
+    if (s.w->legend().items()[i].name == "Pad") {
+      s.d.click(centre(s.w->legend().itemRect(i)));
+      break;
+    }
+  if (!dynamic_cast<Toggle*>(s.w->find("marks"))->on()) s.press("marks");
+  v.to("turned");
+  s.press("eq-brush");
+  s.brushOf(12.0, 26.0, 0.6);
+  (void)v.run(0.3);
+  // Over the land from side to side while the song plays, a cut and a boost; the ring, its line to the ground, the tint, the marks.
+  const IRect r = s.w->print().rect();
+  size_t painted = 0;
+  for (const bool boost : {false, true}) {
+    s.brushOf(12.0, 26.0, 0.6, boost);
+    Vec2 p{static_cast<float>(r.x) + 0.35f * static_cast<float>(r.w), static_cast<float>(r.y) + (boost ? 0.55f : 0.7f) * static_cast<float>(r.h)};
+    REQUIRE(s.turn().spotAt(p).has_value());
+    s.ctx.play();
+    s.d.move(p);
+    (void)v.run(0.05);
+    s.d.down(p);
+    for (int i = 0; i < 72; ++i) {
+      s.transport.setPlayheadTick(static_cast<Ticks>((12.0 + i / 288.0) * static_cast<double>(kBar)));
+      p.x += 3.0f, p.y += 0.4f;
+      s.d.move(p);
+      (void)v.frame(1.0 / 144.0);
+    }
+    s.d.up(p);
+    s.ctx.togglePlay();
+    (void)v.run(0.3);
+    s.brush().finish();
+    CHECK(s.strokesOf("Pad").size() == ++painted);
+    (void)v.run(0.5);
+  }
+  s.press("eq-line");
+  (void)v.run(0.2);
+  s.press("dynamic");
+  s.d.click({static_cast<float>(r.x) + 0.5f * static_cast<float>(r.w), static_cast<float>(r.y) + 0.8f * static_cast<float>(r.h)});
+  (void)v.run(0.5);
+  CHECK(s.bandsOf("Pad").size() >= 3);
+  for (const char* view : {"front", "turned", "flat"}) v.to(view);
+  s.press("marks");
+  v.to("turned");
+  CHECK(v.gpu->validationErrorCount() == 0);
+}
+
 TEST_CASE("visualizer turn costs on the GPU (perf)" * doctest::test_suite("perf")) {
   const auto pct = [](std::vector<double> v, double p) {
     std::sort(v.begin(), v.end());
@@ -1686,6 +1706,28 @@ TEST_CASE("visualizer turn costs on the GPU (perf)" * doctest::test_suite("perf"
         measure("Flat again, playing", hz, true, nothing);
         v.idle(620);
         MESSAGE("video memory after 620 frames of Flat " << v.megabytes() << " MB");
+      }
+    }
+    // VS.13: Marks, of twenty strokes and a line of the master's EQ.
+    s.press("eq-brush");
+    (void)v.run(0.3);
+    for (int i = 0; i < 20; ++i) {
+      s.brushOf(9.0, 30.0, 0.6, i % 2 == 0);
+      const double at = 0.3 + 0.7 * i;
+      s.d.drag(s.flatAt(at * static_cast<double>(kBar), 200.0 * std::exp2(i % 5)), s.flatAt((at + 0.6) * static_cast<double>(kBar), 300.0 * std::exp2(i % 5)), 6);
+      s.brush().finish();
+    }
+    (void)s.bellOf(s.ctx.doc()->master->id, 900.0, -9.0);
+    CHECK(s.brush().strokes().size() >= 20);
+    s.press("find");
+    s.d.leave();
+    for (const char* view : {"flat", "turned", "front"}) {
+      v.to(view);
+      for (const bool on : {false, true, false, true}) {
+        if (dynamic_cast<Toggle*>(s.w->find("marks"))->on() != on) s.press("marks");
+        s.d.leave();
+        (void)v.run(0.6);
+        measure(std::string(view) + ", 20 strokes and a line, Marks " + (on ? "on" : "off") + ", playing", 0.0, true, nothing);
       }
     }
   }

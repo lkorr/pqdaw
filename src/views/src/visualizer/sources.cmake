@@ -17,9 +17,12 @@ set(PQ_VIEWS_VISUALIZER_SOURCES
   src/visualizer/stereo_pane.cpp
   src/visualizer/sum_compose.cpp
   src/visualizer/tool_strip.cpp
+  src/visualizer/turn_land.cpp
   src/visualizer/turn_view.cpp
   src/visualizer/eq_brush_gain.cpp
   src/visualizer/eq_brush_tool.cpp
   src/visualizer/eq_lines.cpp
+  src/visualizer/eq_marks.cpp
+  src/visualizer/eq_outline.cpp
   src/visualizer/eq_shape.cpp
   src/visualizer/visualizer_window.cpp)
