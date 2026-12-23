@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <iterator>
+#include <limits>
 
 #include "../common/paint.h"
 #include "../common/waveform_data.h"
@@ -41,6 +42,7 @@ constexpr float kWarpCardW = 290.0f;  // AC.fix: card widths in a column of thei
 constexpr float kMinDisplayW = 240.0f;  // the waveform keeps at least this when the cards flow into columns
 constexpr float kRulerH = 16.0f;      // the loop strip (start marker, loop brace)
 constexpr float kTimeH = 16.0f;       // AC.look: the time ruler under it
+constexpr double kFitMargin = 0.03, kHighlightMargin = 0.2;  // ZW.1: of the fitted part, shown each side of it
 constexpr float kGrab = 5.0f;          // logical px around the marker / brace ends
 
 std::string_view trim(std::string_view s) {
@@ -301,6 +303,68 @@ public:
     fullAxis(f0, f1);
     a0 = f0 + z0_ * (f1 - f0);
     a1 = f0 + z1_ * (f1 - f0);
+  }
+  // ZW.1: on the display's own axis (warped: content ticks; Off: source frames), the part the clip plays, and the
+  // highlighted part of it (false: none, or it is all of it). A highlight over a loop's wrap: every pass it meets.
+  bool playedRange(double& lo, double& hi) const noexcept {
+    const doc::SampleRef* s = sample();
+    if (!s) return false;
+    const doc::AudioClip& c = *v_.clip_;
+    if (warped()) {
+      lo = static_cast<double>(c.contentStart);
+      hi = static_cast<double>(contentLooped(doc::contentLoop(c)) ? c.loop.end : c.contentStart + c.length);
+    } else {
+      lo = c.contentStartFrame;
+      hi = c.contentStartFrame + c.seconds * s->rate * speedRatio();
+    }
+    return hi > lo;
+  }
+  bool highlightRange(double& lo, double& hi) const noexcept {
+    if (!v_.highlight_ || !sample() || v_.several()) return false;
+    const doc::AudioClip& c = *v_.clip_;
+    Ticks a = std::max(v_.highlight_->start, c.start), b = std::min(v_.highlight_->end, c.start + c.length);
+    if (a >= b || (a == c.start && b == c.start + c.length)) return false;
+    if (warped()) {
+      if (c.reverse) {  // it plays the window backwards
+        const Ticks a0 = a;
+        a = c.start + (c.start + c.length - b);
+        b = c.start + (c.start + c.length - a0);
+      }
+      lo = std::numeric_limits<double>::max(), hi = std::numeric_limits<double>::lowest();
+      forEachClipSegment(c.start, c.length, c.contentStart, doc::contentLoop(c), a, b, [&](const ClipSegment& g) {
+        lo = std::min(lo, static_cast<double>(g.contentFrom));
+        hi = std::max(hi, static_cast<double>(g.contentTo));
+      });
+      return hi > lo;
+    }
+    const TempoMap& tm = v_.snap_->timeline->tempoMap;
+    const double t0 = tm.ticksToSeconds(c.start), k = rate() * speedRatio();
+    double s0 = tm.ticksToSeconds(a) - t0, s1 = std::min(tm.ticksToSeconds(b) - t0, c.seconds);
+    if (c.reverse) {
+      const double s = s0;
+      s0 = c.seconds - s1;
+      s1 = c.seconds - s;
+    }
+    lo = c.contentStartFrame + s0 * k;
+    hi = c.contentStartFrame + s1 * k;
+    return hi > lo;
+  }
+  std::optional<std::pair<float, float>> highlightX() const noexcept {
+    double lo = 0.0, hi = 0.0;
+    if (!highlightRange(lo, hi)) return std::nullopt;
+    return warped() ? std::pair(xOfContent(lo), xOfContent(hi)) : std::pair(xOf(lo), xOf(hi));
+  }
+  // The view on the highlighted part, else on what the clip plays, with a little around it.
+  void fit() {
+    double lo = 0.0, hi = 0.0, a0 = 0.0, a1 = frames();
+    const bool part = highlightRange(lo, hi);
+    if (!part && !playedRange(lo, hi)) return resetView();
+    if (warped()) fullAxis(a0, a1);
+    if (!(a1 > a0)) return resetView();
+    const double m = (part ? kHighlightMargin : kFitMargin) * (hi - lo);
+    const double f0 = std::clamp((lo - m - a0) / (a1 - a0), 0.0, 1.0), f1 = std::clamp((hi + m - a0) / (a1 - a0), 0.0, 1.0);
+    if (f1 > f0) setZoom(f0, f1 - f0);
+    else resetView();
   }
   // WF.1: the view.
   void viewRange(double& z0, double& z1) const noexcept {
@@ -1070,6 +1134,20 @@ void SampleDisplay::paint(PaintContext& ctx) {
     dl.addRectFilled({xa, wy0, xa + 1.0f, wy1}, edge);
     dl.addRectFilled({xb - 1.0f, wy0, xb, wy1}, edge);
   }
+  // ZW.1: a highlighted part: the rest of the display under a veil (the edits are the whole clip's all the same).
+  if (const auto hx = highlightX()) {
+    const float ha = std::clamp(std::round(hx->first), wx0, wx1), hb = std::clamp(std::round(hx->second), wx0, wx1);
+    const float top = static_cast<float>(st.y);
+    const Rgba veil = withAlpha(bg, 165), line = withAlpha(th->text.primary, 130);
+    if (ha > wx0) {
+      dl.addRectFilled({wx0, top, ha, wy1}, veil);
+      dl.addRectFilled({ha - 1.0f, top, ha, wy1}, line);
+    }
+    if (hb < wx1) {
+      dl.addRectFilled({hb, top, wx1, wy1}, veil);
+      dl.addRectFilled({hb, top, hb + 1.0f, wy1}, line);
+    }
+  }
   // Warped: the loop brace in the loop strip (lit when on), its ends as grips.
   if (isWarped) {
     const float la = std::clamp(std::round(xOfContent(static_cast<double>(c.loop.start))), wx0 - 64.0f, wx1 + 64.0f);
@@ -1578,6 +1656,7 @@ AudioClipView::AudioClipView(ViewContext& ctx) : Widget("audio-clip-view"), ctx_
 
   // ---- Clip: Transpose (the big knob), Detune, Gain; Reverse and the fades beside them.
   Section& clipCard = props.add<Section>("clip", "Clip");
+  clipCard_ = &clipCard;
   props.setCardWidth(clipCard, kBoxWidth - 2 * kBoxPadX);
   clipCard.setLayout(LayoutKind::Row);
   clipCard.setGap(4);
@@ -1590,19 +1669,28 @@ AudioClipView::AudioClipView(ViewContext& ctx) : Widget("audio-clip-view"), ctx_
                                    "Down: an octave (12 semitones, whatever the tuning). Type 7 for 7 steps, 386.3c for "
                                    "cents, +7st for semitones, 5/4 for an exact ratio (double-click or start typing). Every "
                                    "warp mode but Re-Pitch (which follows the tempo).");
-  bindGesture(*transpose_, "Transpose", [this](double) { (void)setTranspose(transpose_->pending); });
+  bindGesture(*transpose_, "Transpose", [this](double) { turnTranspose(); });
   const ValueSpec ds = clip_edits::detuneSpec();
   detune_ = &knob(clipCard, "detune", "Detune", ds, 54, kClipKnobH);
   detune_->formatter = clip_edits::formatDetune;
   detune_->setSpec(ds);
   detune_->setInfo("Detune", "Fine pitch in cents (±50). Every warp mode but Re-Pitch.");
-  bindGesture(*detune_, "Clip Detune", [this](double v) { (void)setDetune(static_cast<float>(v)); });
+  bindGesture(*detune_, "Clip Detune", [this](double v) {
+    turn(*detune_, v, "Detune", [](const doc::AudioClip& c) { return static_cast<double>(c.detuneCents); },
+         [this](const doc::Project& p, const doc::ClipRef& r, const doc::AudioClip& c, double x) -> doc::ops::EditResult {
+           if (several() && !clip_edits::transposeApplies(c.warp)) return doc::ops::Edit{};
+           return clip_edits::detuneEdit(p, r, c, static_cast<float>(x));
+         });
+  });
   const ValueSpec gs = clip_edits::gainSpec();
   gain_ = &knob(clipCard, "gain", "Gain", gs, 54, kClipKnobH);
   gain_->formatter = clip_edits::formatGain;
   gain_->setSpec(gs);
   gain_->setInfo("Clip Gain", "The clip's gain (−inf … +24 dB).");
-  bindGesture(*gain_, "Clip Gain", [this](double v) { (void)setGain(static_cast<float>(v)); });
+  bindGesture(*gain_, "Clip Gain", [this](double v) {
+    turn(*gain_, v, "Clip Gain", [](const doc::AudioClip& c) { return static_cast<double>(c.gainDb); },
+         [](const doc::Project& p, const doc::ClipRef& r, const doc::AudioClip& c, double x) { return clip_edits::gainEdit(p, r, c, static_cast<float>(x)); });
+  });
   {
     Widget& side = clipCard.add<Widget>("side");
     side.setLayout(LayoutKind::Column);
@@ -1612,18 +1700,24 @@ AudioClipView::AudioClipView(ViewContext& ctx) : Widget("audio-clip-view"), ctx_
     reverse_ = &chip(side, "reverse", "Reverse");
     reverse_->setInfo("Reverse", "Plays the clip backwards (the file is not changed).");
     reverse_->onPress = [this] {
-      if (clip_) (void)setReverse(!clip_->reverse);
+      (void)setReverse(!reverse_->on());  // (several clips: on until all of them have it)
     };
     const ValueSpec fs = clip_edits::fadeSpec(60000.0);  // refresh: the clip's length
     fadeIn_ = &side.add<FillBox>("fade-in", "Fade In", fs, true);
     fadeIn_->setHeight(Length::fixed(20));
     fadeIn_->setInfo("Fade In", "The fade at the clip start in milliseconds (or drag its handle in the arrangement); the fill "
                                 "is its share of the clip.");
-    bindGesture(*fadeIn_, "Clip Fade", [this](double v) { (void)setFadesMs(v, fadeOut_->value()); });
+    bindGesture(*fadeIn_, "Clip Fade", [this](double v) {
+      turn(*fadeIn_, v, "Clip Fade", [this](const doc::AudioClip& c) { return clip_edits::fadesMs(*ctx_.doc(), c).in; },
+           [](const doc::Project& p, const doc::ClipRef& r, const doc::AudioClip& c, double x) { return clip_edits::fadesEdit(p, r, c, x, std::nullopt); });
+    });
     fadeOut_ = &side.add<FillBox>("fade-out", "Fade Out", fs, true);
     fadeOut_->setHeight(Length::fixed(20));
     fadeOut_->setInfo("Fade Out", "The fade at the clip end in milliseconds; the fill is its share of the clip.");
-    bindGesture(*fadeOut_, "Clip Fade", [this](double v) { (void)setFadesMs(fadeIn_->value(), v); });
+    bindGesture(*fadeOut_, "Clip Fade", [this](double v) {
+      turn(*fadeOut_, v, "Clip Fade", [this](const doc::AudioClip& c) { return clip_edits::fadesMs(*ctx_.doc(), c).out; },
+           [](const doc::Project& p, const doc::ClipRef& r, const doc::AudioClip& c, double x) { return clip_edits::fadesEdit(p, r, c, std::nullopt, x); });
+    });
   }
 
   // ---- Warp: the seven modes (a 4 + 3 grid, Complex Pro two cells wide), the source tempo, the loop.
@@ -1647,7 +1741,7 @@ AudioClipView::AudioClipView(ViewContext& ctx) : Widget("audio-clip-view"), ctx_
                         "grains with randomness, for pads and noise. Complex: a phase vocoder for whole mixes. Complex "
                         "Pro: Complex keeping the formants (voices).");
       c.onPress = [this, i] {
-        if (i == 0) (void)(clip_ && clip_edits::setWarped(ctx_, ref_, !doc::isWarped(clip_->warp)));
+        if (i == 0) (void)(clip_ && clip_edits::setWarped(ctx_, edited(), !warp_[0]->on()));
         else (void)setWarp(static_cast<doc::AudioWarp>(i));
       };
       warp_[i] = &c;
@@ -1660,7 +1754,9 @@ AudioClipView::AudioClipView(ViewContext& ctx) : Widget("audio-clip-view"), ctx_
     bpm_->setInfo("Source Tempo", "The tempo the source plays at its own speed. Warping an unwarped clip sets it so the clip "
                                   "sounds as it did; set it to the file's real tempo to make the clip follow the song. "
                                   "Warp markers override it between them.");
-    bindGesture(*bpm_, "Clip Tempo", [this](double v) { (void)setSourceBpm(v); });
+    bindGesture(*bpm_, "Clip Tempo", [this](double v) {
+      turn(*bpm_, v, "Clip Tempo", [](const doc::AudioClip& c) { return c.sourceBpm; }, clip_edits::sourceBpmEdit);
+    });
     halve_ = &chip(tempo, "halve", ":2");
     halve_->setWidth(Length::flex(0.5f));
     halve_->setInfo("Halve Tempo", "The source tempo ÷ 2 (the clip plays twice as many of its beats per song beat).");
@@ -1673,7 +1769,7 @@ AudioClipView::AudioClipView(ViewContext& ctx) : Widget("audio-clip-view"), ctx_
     loop_->setWidth(Length::flex(1));
     loop_->setInfo("Loop", "Warped clips: repeats the part under the loop brace.");
     loop_->onPress = [this] {
-      if (clip_) (void)setLoopEnabled(!clip_->loop.enabled);
+      (void)setLoopEnabled(!loop_->on());
     };
   }
 
@@ -1682,13 +1778,25 @@ AudioClipView::AudioClipView(ViewContext& ctx) : Widget("audio-clip-view"), ctx_
   mode_->setLayout(LayoutKind::Row);
   mode_->setGap(6);
   mode_->setHeight(Length::fixed(audio_clip::Section::kTitleH + kKnobH + 7));
-  auto paramGesture = [this](ValueControl& b, std::string label, auto set) {
-    bindGesture(b, std::move(label), [this, set](double v) {
-      if (!clip_) return;
-      doc::WarpParams p = clip_->warpParams;
-      set(p, v);
-      (void)setWarpParams(p);
+  auto paramGesture = [this](ValueControl& b, std::string label, float doc::WarpParams::* field) {
+    bindGesture(b, std::move(label), [this, field, &b](double v) {
+      turn(b, v, "Warp Settings", [field](const doc::AudioClip& c) { return static_cast<double>(c.warpParams.*field); },
+           [field](const doc::Project& p, const doc::ClipRef& r, const doc::AudioClip& c, double x) {
+             doc::WarpParams w = c.warpParams;
+             w.*field = static_cast<float>(x);
+             return clip_edits::warpParamsEdit(p, r, c, w);
+           });
     });
+  };
+  // A choice of the mode's settings, in every clip (the clips' other settings stay their own).
+  auto choose = [this](auto set) {
+    if (!clip_) return;
+    (void)clip_edits::editClips(ctx_, edited(), "Warp Settings",
+                                [&set](const doc::Project& p, const doc::ClipRef& r, const doc::AudioClip& c, size_t) {
+                                  doc::WarpParams w = c.warpParams;
+                                  set(w);
+                                  return clip_edits::warpParamsEdit(p, r, c, w);
+                                });
   };
   {
     beatsCol_ = &mode_->add<Widget>("beats");
@@ -1706,12 +1814,7 @@ AudioClipView::AudioClipView(ViewContext& ctx) : Widget("audio-clip-view"), ctx_
       c.setWidth(Length::flex(i == 0 ? 1.3f : 1.0f));
       c.setInfo("Preserve", "Beats: where the sample is cut into slices — at its transients (Trans), or on a grid of its "
                             "beats.");
-      c.onPress = [this, i] {
-        if (!clip_) return;
-        doc::WarpParams p = clip_->warpParams;
-        p.beatsGranulation = clip_edits::kGranulations[i];
-        (void)setWarpParams(p);
-      };
+      c.onPress = [choose, i] { choose([i](doc::WarpParams& w) { w.beatsGranulation = clip_edits::kGranulations[i]; }); };
       preserve_[i] = &c;
     }
     caption(*beatsCol_, "loop-label", "Transient Loop");
@@ -1722,31 +1825,26 @@ AudioClipView::AudioClipView(ViewContext& ctx) : Widget("audio-clip-view"), ctx_
       c.setWidth(Length::flex(1));
       c.setInfo("Transient Loop Mode", "Beats, slowed down: what a slice does when it ends before the next one — play once and stop (→), "
                                        "repeat forward (→→), or loop back and forth (↔).");
-      c.onPress = [this, i] {
-        if (!clip_) return;
-        doc::WarpParams p = clip_->warpParams;
-        p.beatsLoop = static_cast<doc::BeatsLoop>(i);
-        (void)setWarpParams(p);
-      };
+      c.onPress = [choose, i] { choose([i](doc::WarpParams& w) { w.beatsLoop = static_cast<doc::BeatsLoop>(i); }); };
       beatsLoop_[i] = &c;
     }
   }
   beatsEnv_ = &knob(*mode_, "beats-env", "Envelope", clip_edits::beatsEnvelopeSpec(), 64);
   beatsEnv_->setInfo("Transient Envelope", "Beats: gates each slice after its transient (100: the whole gap; 0: only the attack, about 10 ms).");
-  paramGesture(*beatsEnv_, "Warp Settings", [](doc::WarpParams& p, double v) { p.beatsEnvelope = static_cast<float>(v); });
+  paramGesture(*beatsEnv_, "Warp Settings", &doc::WarpParams::beatsEnvelope);
   grain_ = &knob(*mode_, "grain", "Grain Size", clip_edits::grainSpec(), 72);
   grain_->setInfo("Grain Size", "Tones / Texture: the length of the grains (short: tighter timing; long: smoother pitch).");
-  paramGesture(*grain_, "Warp Settings", [](doc::WarpParams& p, double v) { p.grainSizeMs = static_cast<float>(v); });
+  paramGesture(*grain_, "Warp Settings", &doc::WarpParams::grainSizeMs);
   flux_ = &knob(*mode_, "flux", "Flux", clip_edits::fluxSpec(), 72);
   flux_->setInfo("Flux", "Texture: randomness of the grains' positions.");
-  paramGesture(*flux_, "Warp Settings", [](doc::WarpParams& p, double v) { p.flux = static_cast<float>(v); });
+  paramGesture(*flux_, "Warp Settings", &doc::WarpParams::flux);
   formants_ = &knob(*mode_, "formants", "Formants", clip_edits::formantsSpec(), 72);
   formants_->setInfo("Formants", "Complex Pro: how much the formants (a voice's character) stay put when transposed.");
-  paramGesture(*formants_, "Warp Settings", [](doc::WarpParams& p, double v) { p.formants = static_cast<float>(v); });
+  paramGesture(*formants_, "Warp Settings", &doc::WarpParams::formants);
   envOrder_ = &knob(*mode_, "env-order", "Envelope", clip_edits::envelopeOrderSpec(), 72);
   envOrder_->setInfo("Envelope", "Complex Pro: the detail of the spectral envelope the formants follow, in frequency bins "
                                  "(low: smooth).");
-  paramGesture(*envOrder_, "Warp Settings", [](doc::WarpParams& p, double v) { p.envelope = static_cast<float>(v); });
+  paramGesture(*envOrder_, "Warp Settings", &doc::WarpParams::envelope);
 
   display_ = &add<audio_clip::SampleDisplay>(*this);
 
@@ -1763,27 +1861,33 @@ AudioClipView::~AudioClipView() = default;
 void AudioClipView::bindGesture(ValueControl& c, std::string label, std::function<void(double)> apply) {
   c.onGestureBegin = [this, label] {
     if (const Status st = ctx_.store().beginGesture(label); !st) ctx_.setStatus(label + ": " + st.error().message);  // SW-A-03
+    captureBase();
   };
   c.onChange = std::move(apply);
   c.onGestureEnd = [this] {
     if (ctx_.store().inGesture()) (void)ctx_.store().commitGesture();
+    dropBase();
+    refresh();  // (several clips: the control on the first one's value again)
   };
   c.onGestureCancel = [this] {
     if (ctx_.store().inGesture()) (void)ctx_.store().cancelGesture();
+    dropBase();
     refresh();
   };
 }
 
 void AudioClipView::refresh() {
   const doc::Snapshot cur = ctx_.doc();
-  const doc::ClipRef want = ctx_.detailClip();
+  if (!targets_.empty())  // ZW.1: the clips given, less those that went
+    std::erase_if(targets_, [&](const doc::ClipRef& r) { return clip_edits::findAudioClip(*cur, r) == nullptr; });
+  const doc::ClipRef want = targets_.empty() ? (stacked_ ? doc::ClipRef{} : ctx_.detailClip()) : targets_.front();
   doc::AudioClipPtr c;
   if (want.clip.valid())
     if (const doc::Track* t = doc::findTrackPtr(*cur, want.track)) {
       const int32_t i = doc::findClipIndex(*t, want.clip);
       if (i >= 0) c = t->clips[static_cast<size_t>(i)].audio;
     }
-  const bool changed = c != clip_ || cur != snap_ || !(want.clip == ref_.clip && want.track == ref_.track);
+  const bool changed = several() || c != clip_ || cur != snap_ || !(want.clip == ref_.clip && want.track == ref_.track);
   if (!(want.clip == ref_.clip && want.track == ref_.track) && display_ != nullptr) display_->resetView();  // WF.1: another clip: whole
   ref_ = want;
   clip_ = c;
@@ -1873,8 +1977,231 @@ void AudioClipView::refresh() {
     if (!b->inGesture() && b->spec().max != fm.clipMs) b->setSpec(clip_edits::fadeSpec(fm.clipMs));
   if (!fadeIn_->inGesture()) fadeIn_->setValue(fm.in);
   if (!fadeOut_->inGesture()) fadeOut_->setValue(fm.out);
+  refreshSeveral();
   box_->markDirty();
   display_->markDirty();
+}
+
+namespace {
+
+// ZW.2: the values several clips have of one property.
+struct Span {
+  double lo = std::numeric_limits<double>::max(), hi = std::numeric_limits<double>::lowest();
+  void add(double v) noexcept { lo = std::min(lo, v), hi = std::max(hi, v); }
+  bool mixed() const noexcept { return hi - lo > 1e-6; }
+};
+// "-12.0 … 3.5 dB": two readouts as a range, a unit they share said once.
+std::string rangeText(std::string lo, const std::string& hi) {
+  const size_t a = lo.rfind(' '), b = hi.rfind(' ');
+  if (a != std::string::npos && b != std::string::npos && lo.compare(a, std::string::npos, hi, b, std::string::npos) == 0) lo.resize(a);
+  return lo + " \xE2\x80\xA6 " + hi;
+}
+// How many of the clips an option holds for: all (on), some (mixed), none.
+void showCount(audio_clip::Chip& c, size_t have, size_t of) {
+  c.setOn(have == of && of > 0);
+  c.setMixed(have > 0 && have < of);
+}
+
+}  // namespace
+
+// ZW.2: the controls of several clips: which ones apply, the ranges where the clips differ, the options some of them
+// have. One clip: none of that. O(clips) per change.
+void AudioClipView::refreshSeveral() {
+  auto knob = [](audio_clip::ClipKnob& k, const Span& s, auto text) {
+    k.setMixed(s.mixed());
+    k.setReadout(s.mixed() ? rangeText(text(s.lo), text(s.hi)) : std::string());
+  };
+  auto box = [](audio_clip::FillBox& b, const Span& s, auto text) {
+    b.setMixed(s.mixed());
+    b.setReadout(s.mixed() ? rangeText(text(s.lo), text(s.hi)) : std::string());
+  };
+  auto number = [](int decimals, const char* unit) {
+    return [decimals, unit](double v) {
+      char t[48];
+      std::snprintf(t, sizeof t, "%.*f%s%s", decimals, v, *unit ? " " : "", unit);
+      return std::string(t);
+    };
+  };
+  if (!several()) {
+    const Span same;  // (lo > hi: not mixed)
+    for (audio_clip::ClipKnob* k : {detune_, gain_, beatsEnv_, grain_, flux_, formants_, envOrder_}) knob(*k, same, number(0, ""));
+    transpose_->setMixed(false);
+    for (audio_clip::FillBox* b : {fadeIn_, fadeOut_, bpm_}) box(*b, same, number(0, ""));
+    for (audio_clip::Chip* c : warp_) c->setMixed(false);
+    for (audio_clip::Chip* c : preserve_) c->setMixed(false);
+    for (audio_clip::Chip* c : beatsLoop_) c->setMixed(false);
+    reverse_->setMixed(false);
+    loop_->setMixed(false);
+    return;
+  }
+  const doc::Project& p = *snap_;
+  Span gain, detune, cents, steps, bpm, in, out, beatsEnv, grain, flux, formants, order;
+  size_t reversed = 0, looped = 0, modes[7] = {}, preserve[5] = {}, loops[3] = {};
+  double longest = 1.0;
+  bool allSteps = true;
+  // The tunings the Steps transposes resolve in, each built once however many clips share it.
+  std::vector<std::pair<const doc::TuningDef*, std::optional<tuning::Tuning>>> tunings;
+  for (const doc::ClipRef& r : targets_) {
+    const doc::AudioClip& c = *clip_edits::findAudioClip(p, r);  // (refresh dropped those that went)
+    gain.add(c.gainDb);
+    ++modes[static_cast<size_t>(c.warp)];
+    reversed += c.reverse ? 1 : 0;
+    if (clip_edits::transposeApplies(c.warp)) {
+      detune.add(c.detuneCents);
+      const std::optional<tuning::Tuning>* tun = nullptr;
+      if (c.transpose.unit == doc::TransposeUnit::Steps) {
+        steps.add(c.transpose.steps);
+        const std::optional<doc::TrackPath> path = doc::findTrack(p, r.track);
+        const doc::TuningDef* def = path ? doc::audioClipTuning(p, *path, c) : nullptr;
+        auto it = std::find_if(tunings.begin(), tunings.end(), [def](const auto& t) { return t.first == def; });
+        if (it == tunings.end()) it = tunings.insert(tunings.end(), {def, clip_edits::clipTuning(p, r)});
+        tun = &it->second;
+      } else {
+        allSteps = false;
+      }
+      cents.add(clip_edits::transposeCents(tun != nullptr ? *tun : std::nullopt, c.transpose));
+    }
+    if (clip_edits::tempoApplies(c.warp)) {
+      bpm.add(c.sourceBpm);
+      looped += c.loop.enabled ? 1 : 0;
+    }
+    const clip_edits::FadesMs f = clip_edits::fadesMs(p, c);
+    in.add(f.in), out.add(f.out);
+    longest = std::max(longest, f.clipMs);
+    const doc::WarpParams& w = c.warpParams;
+    ++preserve[static_cast<size_t>(clip_edits::granulationIndex(w.beatsGranulation))];
+    ++loops[static_cast<size_t>(w.beatsLoop)];
+    beatsEnv.add(w.beatsEnvelope), grain.add(w.grainSizeMs), flux.add(w.flux), formants.add(w.formants), order.add(w.envelope);
+  }
+  const size_t n = targets_.size(), warped = n - modes[0];
+  const bool transposes = cents.hi >= cents.lo;
+  transpose_->setEnabled(transposes);
+  detune_->setEnabled(transposes);
+  transpose_->setMixed(cents.mixed());
+  if (cents.mixed()) {
+    auto asSteps = [](double v) {
+      doc::AudioTranspose t;
+      t.unit = doc::TransposeUnit::Steps;
+      t.steps = static_cast<int32_t>(v);
+      return transposeReadout(t, 0.0);
+    };
+    auto asCents = [](double v) { return clip_edits::formatDetune(v); };
+    transpose_->setReadout(allSteps ? rangeText(asSteps(steps.lo), asSteps(steps.hi)) : rangeText(asCents(cents.lo), asCents(cents.hi)));
+  }
+  knob(*detune_, detune, clip_edits::formatDetune);
+  knob(*gain_, gain, clip_edits::formatGain);
+  showCount(*reverse_, reversed, n);
+  showCount(*warp_[0], warped, n);
+  for (size_t i = 1; i < std::size(modes); ++i) showCount(*warp_[i], modes[i], n);
+  for (Widget* w : {static_cast<Widget*>(bpm_), static_cast<Widget*>(halve_), static_cast<Widget*>(double_), static_cast<Widget*>(loop_)})
+    w->setEnabled(warped > 0);
+  box(*bpm_, bpm, number(2, ""));
+  showCount(*loop_, looped, warped);
+  for (audio_clip::FillBox* b : {fadeIn_, fadeOut_})
+    if (!b->inGesture() && b->spec().max != longest) {
+      const double v = b->value();
+      b->setSpec(clip_edits::fadeSpec(longest));
+      b->setValue(v);
+    }
+  box(*fadeIn_, in, number(0, "ms"));
+  box(*fadeOut_, out, number(0, "ms"));
+  if (modes[static_cast<size_t>(clip_->warp)] != n) mode_->setVisible(false);  // no mode in common: no settings either
+  for (size_t i = 0; i < std::size(preserve); ++i) showCount(*preserve_[i], preserve[i], n);
+  for (size_t i = 0; i < std::size(loops); ++i) showCount(*beatsLoop_[i], loops[i], n);
+  knob(*beatsEnv_, beatsEnv, number(0, "%"));
+  knob(*grain_, grain, number(0, "ms"));
+  knob(*flux_, flux, number(0, "%"));
+  knob(*formants_, formants, number(0, "%"));
+  knob(*envOrder_, order, number(0, "bins"));
+}
+
+// --- ZW.1: the panel in the sample window ---
+
+void AudioClipView::showClips(std::span<const doc::ClipRef> clips, std::optional<TickRange> highlight) {
+  targets_.assign(clips.begin(), clips.end());
+  highlight_ = highlight;
+  setStacked(true);
+  refresh();
+  if (clip_ && !several()) display_->fit();
+  display_->markDirty();
+}
+
+void AudioClipView::clearClips() {
+  targets_.clear();
+  highlight_.reset();
+  setStacked(false);
+  display_->resetView();
+  refresh();
+}
+
+void AudioClipView::setStacked(bool on) {
+  stacked_ = on;
+  const bool many = several();
+  for (Widget* w : {static_cast<Widget*>(name_), static_cast<Widget*>(file_), static_cast<Widget*>(format_)}) w->setVisible(!on);
+  display_->setVisible(!many);
+  transpose_->setWidth(Length::fixed(many ? 124.0f : 100.0f));
+  detune_->setWidth(Length::fixed(many ? 82.0f : 54.0f));
+  gain_->setWidth(Length::fixed(many ? 92.0f : 54.0f));
+  flow_->setCardWidth(*clipCard_, kBoxWidth - 2 * kBoxPadX + (many ? 124.0f : 0.0f));
+  invalidateArrange();
+}
+
+float AudioClipView::cardsWidth() const {
+  return flow_->plan(kCardsH - kBoxPadBottom, 0.0f) + 2 * kBoxPadX;
+}
+
+std::string AudioClipView::fileLine() const {
+  if (!clip_ || several()) return {};
+  return file_->text() + " \xC2\xB7 " + format_->text();
+}
+
+// --- ZW.2: a control's edit of every clip ---
+
+void AudioClipView::captureBase() {
+  baseDoc_ = ctx_.doc();
+  base_.clear();
+  baseTunings_.clear();
+  for (const doc::ClipRef& r : edited()) base_.push_back(clip_edits::findAudioClip(*baseDoc_, r));
+}
+
+void AudioClipView::dropBase() noexcept {
+  base_.clear();
+  baseTunings_.clear();
+  baseDoc_.reset();
+}
+
+void AudioClipView::turn(const ValueControl& c, double v, std::string_view what, const Read& read, const EditOne& edit) {
+  if (!clip_) return;
+  const std::span<const doc::ClipRef> refs = edited();
+  if (base_.size() != refs.size()) captureBase();
+  if (base_.front() == nullptr) return;
+  const double lo = c.spec().min, hi = c.spec().max;
+  const bool all = refs.size() == 1 || c.exactEdit() || v <= lo || v >= hi;
+  const double by = all ? 0.0 : v - read(*base_.front());
+  (void)clip_edits::editClips(ctx_, refs, what, [&](const doc::Project& p, const doc::ClipRef& r, const doc::AudioClip& a, size_t i) {
+    return edit(p, r, a, all || base_[i] == nullptr ? v : std::clamp(read(*base_[i]) + by, lo, hi));
+  });
+}
+
+void AudioClipView::turnTranspose() {
+  const doc::AudioTranspose to = transpose_->pending;
+  const std::span<const doc::ClipRef> refs = edited();
+  if (refs.size() == 1 || transpose_->exactEdit() || std::abs(transposeCents(to)) >= doc::kMaxTransposeCents - 1e-6) {
+    (void)setTranspose(to);
+    return;
+  }
+  if (base_.size() != refs.size()) captureBase();
+  if (base_.front() == nullptr) return;
+  if (baseTunings_.size() != refs.size()) {
+    baseTunings_.clear();
+    for (const doc::ClipRef& r : refs) baseTunings_.push_back(clip_edits::clipTuning(*baseDoc_, r));
+  }
+  const doc::AudioTranspose from = base_.front()->transpose;
+  (void)clip_edits::editClips(
+      ctx_, refs, "Transpose", [&](const doc::Project& p, const doc::ClipRef& r, const doc::AudioClip& a, size_t i) -> doc::ops::EditResult {
+        if (!clip_edits::transposeApplies(a.warp) || base_[i] == nullptr) return doc::ops::Edit{};
+        return clip_edits::transposeEdit(p, r, a, i == 0 ? to : clip_edits::movedTranspose(baseTunings_[0], from, to, baseTunings_[i], base_[i]->transpose));
+      });
 }
 
 double AudioClipView::transposeCents(const doc::AudioTranspose& t) const { return clip_edits::transposeCents(tuning_, t); }
@@ -1899,19 +2226,19 @@ bool AudioClipView::dispatch(const doc::ops::EditResult& e, std::string_view wha
   return true;
 }
 
-// The edits: the clip menu's too (clip_edits.h), on the clip shown.
-bool AudioClipView::setGain(float db) { return clip_ && clip_edits::setGain(ctx_, ref_, db); }
-bool AudioClipView::setTranspose(std::string_view text) { return clip_ && clip_edits::setTransposeText(ctx_, ref_, text); }
-bool AudioClipView::setTranspose(const doc::AudioTranspose& t) { return clip_ && clip_edits::setTranspose(ctx_, ref_, t); }
-bool AudioClipView::setDetune(float cents) { return clip_ && clip_edits::setDetune(ctx_, ref_, cents); }
-bool AudioClipView::setReverse(bool on) { return clip_ && clip_edits::setReverse(ctx_, ref_, on); }
+// The edits: the clip menu's too (clip_edits.h), on the clip shown (ZW.2: on every clip given).
+bool AudioClipView::setGain(float db) { return clip_ && clip_edits::setGain(ctx_, edited(), db); }
+bool AudioClipView::setTranspose(std::string_view text) { return clip_ && clip_edits::setTransposeText(ctx_, edited(), text); }
+bool AudioClipView::setTranspose(const doc::AudioTranspose& t) { return clip_ && clip_edits::setTranspose(ctx_, edited(), t); }
+bool AudioClipView::setDetune(float cents) { return clip_ && clip_edits::setDetune(ctx_, edited(), cents); }
+bool AudioClipView::setReverse(bool on) { return clip_ && clip_edits::setReverse(ctx_, edited(), on); }
 double AudioClipView::detectedBpm() { return clip_ ? clip_edits::detectedTempo(ctx_, *clip_) : 0.0; }
-bool AudioClipView::setWarp(doc::AudioWarp warp) { return clip_ && clip_edits::setWarp(ctx_, ref_, warp); }
-bool AudioClipView::setSourceBpm(double bpm) { return clip_ && clip_edits::setSourceBpm(ctx_, ref_, bpm); }
-bool AudioClipView::scaleSourceBpm(double factor) { return clip_ && clip_edits::scaleSourceBpm(ctx_, ref_, factor); }
-bool AudioClipView::setLoopEnabled(bool on) { return clip_ && clip_edits::setLoopEnabled(ctx_, ref_, on); }
-bool AudioClipView::setFadesMs(double inMs, double outMs) { return clip_ && clip_edits::setFadesMs(ctx_, ref_, inMs, outMs); }
-bool AudioClipView::setWarpParams(const doc::WarpParams& p) { return clip_ && clip_edits::setWarpParams(ctx_, ref_, p); }
+bool AudioClipView::setWarp(doc::AudioWarp warp) { return clip_ && clip_edits::setWarp(ctx_, edited(), warp); }
+bool AudioClipView::setSourceBpm(double bpm) { return clip_ && clip_edits::setSourceBpm(ctx_, edited(), bpm); }
+bool AudioClipView::scaleSourceBpm(double factor) { return clip_ && clip_edits::scaleSourceBpm(ctx_, edited(), factor); }
+bool AudioClipView::setLoopEnabled(bool on) { return clip_ && clip_edits::setLoopEnabled(ctx_, edited(), on); }
+bool AudioClipView::setFadesMs(double inMs, double outMs) { return clip_ && clip_edits::setFadesMs(ctx_, edited(), inMs, outMs); }
+bool AudioClipView::setWarpParams(const doc::WarpParams& p) { return clip_ && clip_edits::setWarpParams(ctx_, edited(), p); }
 
 bool AudioClipView::warpFromHere(Ticks content) {
   if (!clip_ || !doc::isWarped(clip_->warp)) return false;
@@ -1964,6 +2291,7 @@ float AudioClipView::xOfContent(double content) const noexcept { return display_
 float AudioClipView::warpMarkerX(size_t i) const noexcept { return display_->warpMarkerX(i); }
 int32_t AudioClipView::selectedWarpMarker() const noexcept { return display_->selected(); }
 double AudioClipView::startMarkerFrame() const noexcept { return display_->markerFrame(); }
+std::optional<std::pair<float, float>> AudioClipView::highlightX() const noexcept { return display_->highlightX(); }
 Menu* AudioClipView::openSampleMenu(Vec2 at) { return display_->openMenu(at); }
 
 void AudioClipView::paint(PaintContext& ctx) {
@@ -1972,7 +2300,7 @@ void AudioClipView::paint(PaintContext& ctx) {
   ctx.dl.addRectFilled(rect().toRect(), th->surface.background);
   const IRect b = box_->rect();
   ctx.dl.addRectFilled(b.toRect(), th->surface.panel);
-  if (!clip_) return;
+  if (!clip_ || stacked_) return;  // (ZW.1: the window's title bar has the names)
   // The title strip in the clip colour with its name (as the piano roll's clip box).
   const Rgba colour = hex(clip_->colour.rgb);
   const IRect strip{b.x, b.y, b.w, ctx.scale.px(20.0f)};
@@ -1983,6 +2311,12 @@ void AudioClipView::paint(PaintContext& ctx) {
 
 void AudioClipView::arrange(LayoutPass& pass) {
   const IRect r = rect();
+  if (stacked_) {  // ZW.1: the waveform over one row of cards
+    const int32_t h = std::min(r.h, pass.px(kCardsH));
+    pass.place(*box_, {r.x, r.bottom() - h, r.w, h});
+    if (display_->visible()) pass.place(*display_, {r.x, r.y, r.w, r.h - h});
+    return;
+  }
   // One column of cards: kBoxWidth (at most half the view). AC.fix: when the view is too short for the stack, the
   // cards flow into columns and the box widens to hold them, leaving the waveform at least kMinDisplayW.
   const int32_t single = std::min(pass.px(kBoxWidth), r.w / 2);
@@ -1993,10 +2327,6 @@ void AudioClipView::arrange(LayoutPass& pass) {
   const int32_t boxW = cols <= 1 ? single : std::min(pass.px(want), std::max(single, r.w - gap - pass.px(kMinDisplayW)));
   pass.place(*box_, {r.x, r.y, boxW, r.h});
   pass.place(*display_, {r.x + boxW + gap, r.y, std::max(0, r.w - boxW - gap), r.h});
-}
-
-AudioClipView& installAudioClipView(Shell& shell) {
-  return shell.slot(ShellSlot::ClipDetail).add<AudioClipView>(shell.context());
 }
 
 AudioClipView* findAudioClipView(Shell& shell) {

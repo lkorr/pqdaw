@@ -257,6 +257,12 @@ views::ViewPrefs loadViewPrefs(const std::string& path) {
     for (size_t i = 0; i < 4; ++i) ok = ok && (*f)[i].is_number() && ((g[i] = std::clamp((*f)[i].get<float>(), 0.0f, 16000.0f)), true);
     if (ok) prefs.clipWindowX = g[0], prefs.clipWindowY = g[1], prefs.clipWindowW = g[2], prefs.clipWindowH = g[3];
   }
+  // ZW.1: Preferences → Display → Sample Editor, and the window's size.
+  if (const auto f = it->find("sampleEditor"); f != it->end() && f->is_string()) prefs.sampleWindow = f->get<std::string>() == "zoom";
+  if (const auto f = it->find("sampleWindow"); f != it->end() && f->is_array() && f->size() == 2 && (*f)[0].is_number() && (*f)[1].is_number()) {
+    prefs.sampleWindowW = std::clamp((*f)[0].get<float>(), 0.0f, 16000.0f);
+    prefs.sampleWindowH = std::clamp((*f)[1].get<float>(), 0.0f, 16000.0f);
+  }
   // CW.1: Preferences → Display → Circuit, and the floating window's place.
   if (const auto f = it->find("circuit"); f != it->end() && f->is_string()) {  // CW.1, CI.1
     const std::string id = f->get<std::string>();
@@ -359,6 +365,8 @@ Status saveViewPrefs(const std::string& path, const views::ViewPrefs& prefs) {
   }
   if (prefs.clipWindowW > 0.0f && prefs.clipWindowH > 0.0f)
     v["clipWindow"] = json::array({prefs.clipWindowX, prefs.clipWindowY, prefs.clipWindowW, prefs.clipWindowH});
+  v["sampleEditor"] = prefs.sampleWindow ? "zoom" : "docked";  // ZW.1
+  if (prefs.sampleWindowW > 0.0f && prefs.sampleWindowH > 0.0f) v["sampleWindow"] = json::array({prefs.sampleWindowW, prefs.sampleWindowH});
   v["circuit"] = views::kCircuitModeIds[static_cast<size_t>(prefs.circuitMode)];  // CW.1, CI.1
   v["circuitPinMixers"] = prefs.circuitPinMixers;  // CI.3
   if (prefs.circuitWindowW > 0.0f && prefs.circuitWindowH > 0.0f)

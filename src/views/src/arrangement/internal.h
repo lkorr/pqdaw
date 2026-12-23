@@ -927,11 +927,20 @@ private:
   doc::ClipRef clipMenuRef_{};      // the clip the open popup edits
   const EditSurface* clipMenuSurface_ = nullptr;  // the surface it hugs the clip on
   const EditSurface* popupSurface_ = nullptr;     // the surface the clip was last pressed on (the popup's first choice)
-  EditSurface* popupSurface() const noexcept;
+  EditSurface* popupSurface(doc::TrackId track) const noexcept;
   doc::ClipRef popupPress_{};       // the clip last pressed, and where in it (ticks from its start)
   double popupPressDt_ = 0.0;
   bool popupDismissed_ = false;     // Esc / Ctrl+Space, until the selected clips change
   bool popupDragHidden_ = false;    // popupHiddenByDrag at the last sync
+  // ZW.1: the sample window instead of the popup (ViewContext::sampleZooms): the same syncs drive it.
+  void syncSampleZoom();
+  void hookLayout(ui::UiTree* tr);
+  ui::IRect highlightRect(const EditSurface& s) const;  // the selection's rows × its time, inside the viewport
+  std::vector<doc::ClipRef> zoomClips_;  // the selected audio clips, the one pressed last first
+  bool zoomStale_ = true;                // the selection or the document changed since zoomClips_ was made
+  bool zoomShown_ = false;               // the window was given a target
+  bool zoomPressed_ = false;             // a button was down at the last sync
+  uint64_t zoomSerial_ = 1;              // SampleZoom::Target::serial
   LayoutHook layoutHook_{*this};
   ui::UiTree* hookTree_ = nullptr;  // the tree layoutHook_ observes
 };

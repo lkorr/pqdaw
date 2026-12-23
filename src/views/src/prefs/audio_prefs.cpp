@@ -908,6 +908,25 @@ void PreferencesWindow::buildDisplayTab(Widget& body) {
       updateDisplay();
     };
   }
+  // ZW.1: the audio clip panel docked, or in a window under the clip (pq/views/audio_clip/sample_window.h).
+  auto& se = row(page, "sample-editor", "Sample Editor");
+  se.setGap(0);
+  se.child(0).setWidth(Length::fixed(form::kLabelWidth + 8.0f));
+  for (size_t i = 0; i < 2; ++i) {
+    sampleEditor_[i] = &se.add<Toggle>(i == 0 ? "docked" : "zoom", i == 0 ? "Docked" : "Zoom");
+    sampleEditor_[i]->setWidth(Length::fixed(64));
+    sampleEditor_[i]->setInfo("Sample Editor",
+                              "Docked: a selected audio clip shows in the detail view at the bottom, with a small popup around "
+                              "the clip. Zoom: a window opens under the clip, joined to its corners like a magnifying glass, "
+                              "with the waveform, the warp markers and every setting of the panel. Several clips selected: the "
+                              "settings alone, for all of them at once.");
+    sampleEditor_[i]->onToggle = [this, i](bool) {
+      ViewPrefs p = ctx_->viewPrefs();
+      p.sampleWindow = i == 1;
+      ctx_->setViewPrefs(p);
+      updateDisplay();
+    };
+  }
   // CW.1: the project's circuit over the track area or in a floating window beside the arrangement.
   auto& cr = row(page, "circuit", "Circuit");
   cr.setGap(0);
@@ -937,6 +956,8 @@ void PreferencesWindow::updateDisplay() {
   for (size_t i = 0; i < 2; ++i) readoutRate_[i]->setOn(ctx_->viewPrefs().readoutHz == ViewPrefs::kReadoutRates[i]);
   if (clipEditor_[0])
     for (size_t i = 0; i < 2; ++i) clipEditor_[i]->setOn(ctx_->viewPrefs().floatingClipEditor == (i == 1));
+  if (sampleEditor_[0])
+    for (size_t i = 0; i < 2; ++i) sampleEditor_[i]->setOn(ctx_->viewPrefs().sampleWindow == (i == 1));
   if (circuit_[0])
     for (size_t i = 0; i < kCircuitModes; ++i) circuit_[i]->setOn(ctx_->viewPrefs().circuitMode == static_cast<CircuitMode>(i));
   if (theme_) {

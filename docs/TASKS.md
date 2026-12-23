@@ -1441,3 +1441,22 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [ ] **GR.15 Grooves move automation only when asked** (user 2026-12-22): "Automation Too" stays in the groove window, off by default (GrooveSection::warpsAutomation false; the file says when it is on); automation is drawn and edited at its written place either way
 - [ ] **AQ.26 An edit copies the whole cable list into its undo step** (0.6 - 0.8 MB, 0.15 - 0.3 ms per move of a depth drag): an immutable list in chunks. Project::wires is read as a plain vector in many places; freeze_service.cpp sorts wire pointers by address
 - [ ] **AQ Open findings of the audit** (28, docs/reviews/AQ.md, each with where / effect / fix)
+
+
+## ZW · Sample window: the audio clip panel, magnified under the clip (user 2026-12-22; plan docs/plans/ZW.md)
+- [ ] ZW.1 👁 Sample Editor: Docked | Zoom; the panel in a window under the clip, the lens, part of a clip dimmed
+- [ ] ZW.2 👁 Several clips: the cards alone, ranges, one undo step per change for all
+- [ ] ZW.3 Warp markers of several clips of the same length (only if asked)
+
+## TB · Project tabs: several projects open, switching stops playback, copy between them (user 2026-12-22; plan docs/plans/TB.md; after AQ-merge and AF.2)
+- [ ] TB.1 Paste guard: a clipboard from another project is refused until TB.9 / TB.10; copied plugins keep their state
+- [ ] TB.2 AudioOutput::swapEngine: another engine under the running stream
+- [ ] TB.3 ShellApp split into the app and one ProjectTab, no change in behaviour
+- [ ] TB.4 Several links in one process: a session folder each, park / unpark
+- [ ] TB.5 Open, switch, close; prompts; audio, MIDI, preferences follow the front tab
+- [ ] TB.6 👁 Tab strip after Help; a dropped project opens in a tab
+- [ ] TB.7 Recovery of several documents
+- [ ] TB.8 One sample memory budget
+- [ ] TB.9 Paste blocks, devices and racks across projects
+- [ ] TB.10 Paste clips, notes, grooves and panel elements across projects
+- [ ] TB.11 Measure: switch time, idle CPU, memory per tab

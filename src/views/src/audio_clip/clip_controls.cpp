@@ -126,6 +126,12 @@ void Chip::setOn(bool on) {
   markDirty();
 }
 
+void Chip::setMixed(bool mixed) {
+  if (mixed == mixed_) return;
+  mixed_ = mixed;
+  markDirty();
+}
+
 void Chip::paint(PaintContext& ctx) {
   const Theme* th = ctx.res.theme;
   if (!th) return;
@@ -141,6 +147,10 @@ void Chip::paint(PaintContext& ctx) {
   }
   const IRect r = rect();
   ctx.dl.addRoundedRectFilled(r.toRect(), ctx.scale.exact(3.0f), fill);
+  if (mixed_ && !on_) {
+    ctx.dl.addRoundedRectStroke(r.toRect(), ctx.scale.exact(3.0f), withAlpha(th->face.value, v.disabled ? 90 : 200), std::max(1.0f, ctx.scale.exact(1.0f)));
+    if (!v.disabled) ink = th->face.value;
+  }
   if (const ThemeFonts* f = ctx.res.uiFonts) paint::text(ctx, f->small, r, text_, ink, TextAlign::Center, ctx.scale.px(2.0f), ctx.scale.px(2.0f));
 }
 
@@ -162,6 +172,12 @@ bool Chip::onPointer(const PointerEvent& e) {
 
 FillBox::FillBox(std::string name, std::string label, ValueSpec spec, bool fill)
     : DragBox(std::move(name), std::move(spec), TextAlign::Right), label_(std::move(label)), fill_(fill) {}
+
+void FillBox::setReadout(std::string text) {
+  if (text == readout_) return;
+  readout_ = std::move(text);
+  markDirty();
+}
 
 void FillBox::paint(PaintContext& ctx) {
   if (editing()) {  // the type-in: the field look of every number box while typing
@@ -191,7 +207,7 @@ void FillBox::paint(PaintContext& ctx) {
   int32_t used = 0;
   if (!label_.empty()) used = paint::text(ctx, f->small, r, label_, v.disabled ? withAlpha(th->face.ink, 140) : th->face.ink, TextAlign::Left, pad, pad);
   const Rgba col = v.disabled ? withAlpha(th->face.ink, 160) : v.pressed ? th->face.handle : th->face.value;
-  paint::text(ctx, f->numeric, r, valueText(), col, label_.empty() ? TextAlign::Center : TextAlign::Right,
+  paint::text(ctx, f->numeric, r, readout(), col, label_.empty() ? TextAlign::Center : TextAlign::Right,
               label_.empty() ? pad : pad + used + ctx.scale.px(4.0f), pad);
 }
 

@@ -332,7 +332,7 @@ double ValueControl::keyStep() const noexcept {
 
 void ValueControl::userSet(double v) {
   v = clampQuantise(v);
-  if (v == value_) return;
+  if (v == value_ && !(exact_ && mixed_)) return;
   if (!gesture_) {
     gesture_ = true;
     gestureStart_ = value_;
@@ -342,6 +342,13 @@ void ValueControl::userSet(double v) {
   refreshText();
   markDirty();
   if (onChange) onChange(value_);
+}
+
+void ValueControl::userSetExact(double v) {
+  exact_ = true;
+  userSet(v);
+  exact_ = false;
+  endGesture();
 }
 
 void ValueControl::endGesture() {
@@ -427,8 +434,7 @@ bool ValueControl::onKey(const KeyEvent& e) {
 
 void ValueControl::resetToDefault() {
   finishWheel();
-  userSet(spec_.def);
-  endGesture();
+  userSetExact(spec_.def);
 }
 
 bool ValueControl::handleWheel(const PointerEvent& e) {
@@ -524,10 +530,7 @@ void ValueControl::endTypeIn(bool commit) {
   setAcceptsTextInput(false);
   markDirty();
   if (!commit) return;
-  if (const std::optional<double> v = parse(typeIn_.text())) {  // an unparsable entry reverts (Live)
-    userSet(*v);
-    endGesture();
-  }
+  if (const std::optional<double> v = parse(typeIn_.text())) userSetExact(*v);  // an unparsable entry reverts (Live)
 }
 
 void ValueControl::paintTypeIn(PaintContext& ctx, IRect area) {
@@ -587,10 +590,7 @@ void DragBox::commitEdit() {
   if (!editing_) return;
   const std::optional<double> v = parse(edit_.text());
   endEdit();
-  if (v) {  // an unparsable entry reverts (Live)
-    userSet(*v);
-    endGesture();
-  }
+  if (v) userSetExact(*v);  // an unparsable entry reverts (Live)
 }
 
 void DragBox::cancelEdit() {
