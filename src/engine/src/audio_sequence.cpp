@@ -178,6 +178,11 @@ Result<std::unique_ptr<AudioSequenceImage>> AudioSequenceImage::build(std::span<
   img->warps_ = options.warps;  // GR.13 (not changed after this: the clips' views point into it)
   img->slotFirst_.reserve(slots.size() + 1);
   std::set<uint32_t> qs;  // resampler stretches the clips can need
+  // The clips' laws from `from` on point at their segments where these are now.
+  const auto placeLaws = [&img](size_t from) {
+    for (size_t i = from; i < img->clips_.size(); ++i)
+      if (Clip& c = img->clips_[i]; c.segCount != 0) c.law.seg = img->segments_.data() + c.segFirst;
+  };
   for (const AudioTrackDesc& tr : slots) {
     img->slotFirst_.push_back(static_cast<uint32_t>(img->clips_.size()));
     const size_t first = img->clips_.size();
@@ -351,7 +356,7 @@ Result<std::unique_ptr<AudioSequenceImage>> AudioSequenceImage::build(std::span<
           img->segments_.push_back(dsp::WarpSeg{static_cast<double>(g.content0), g.frame0, g.framesPerTick});
         c.segCount = static_cast<uint32_t>(img->segments_.size()) - c.segFirst;
         c.framesPerTick = img->segments_[c.segFirst].slope;
-        // The law (its segments' address is set again once every clip is in: the vector may still grow).
+        // The law (placeLaws sets its segments' address again: the vector may still grow).
         c.law.seg = img->segments_.data() + c.segFirst;
         c.law.count = c.segCount;
         if (c.looped) c.law.setLoop(static_cast<double>(d.loop.start), static_cast<double>(d.loop.end));
@@ -380,6 +385,7 @@ Result<std::unique_ptr<AudioSequenceImage>> AudioSequenceImage::build(std::span<
       }
       img->clips_.push_back(c);
     }
+    placeLaws(first);  // AQ.22: sourceFrame below reads them (at the address of before the last clip came in, until now)
     // M5 review M7: a crossfade between two clips that read the same sample with one continuous source law (a split
     // crossfaded back together) is equal gain; equal power would add +3 dB to identical material.
     for (size_t i = first + 1; i < img->clips_.size(); ++i) {
@@ -403,8 +409,7 @@ Result<std::unique_ptr<AudioSequenceImage>> AudioSequenceImage::build(std::span<
     }
   }
   img->slotFirst_.push_back(static_cast<uint32_t>(img->clips_.size()));
-  for (Clip& c : img->clips_)
-    if (c.segCount != 0) c.law.seg = img->segments_.data() + c.segFirst;
+  placeLaws(0);
   (void)dsp::prepareSincTable(dsp::ResampleQuality::High, 256);
   for (uint32_t q : qs) (void)dsp::prepareSincTable(dsp::ResampleQuality::High, q);
   return img;
