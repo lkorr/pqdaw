@@ -72,6 +72,8 @@ public:
   void printsChanged();  // while nothing plays (VisualizerPort::changed)
   // Esc: takes the last highlight away; false: there is none.
   bool clear();
+  // A view was hidden or shown: the card is about a highlight that can be seen, if there is one.
+  void viewsChanged();
 
   On on() const noexcept { return on_; }
   const HighlightTool& tool(On which) const noexcept { return which == On::Stereo ? stereoTool_ : songTool_; }
@@ -97,6 +99,10 @@ public:
   void paint(ui::PaintContext& ctx) override;
   bool hitsAt(ui::Vec2 p) const noexcept override { return card_.contains(p); }
   bool onPointer(const ui::PointerEvent& e) override;
+  // The card is in nobody's way: the wheel and a middle drag over it move the spectrogram under it.
+  bool panBegin(ui::Vec2 pos) override;
+  void panBy(ui::Vec2 delta) override { print_.panBy(delta); }
+  void panEnd() override { print_.panEnd(); }
   void onFrame(double now) override;
   void onTimer(uint32_t id) override;
   ui::Cursor cursorAt(ui::Vec2 p) const override;
@@ -107,6 +113,7 @@ protected:
 
 private:
   const HighlightTool& active() const noexcept { return tool(on_); }
+  const ui::Widget& paneOf(On which) const noexcept { return which == On::Stereo ? static_cast<const ui::Widget&>(stereo_) : print_; }
   void touch(On which);
   void wantNumbers(bool sound);
   void shapeChanged(On which);
@@ -139,6 +146,7 @@ private:
   std::vector<std::string> remarks_, lines_;  // lines_: as they are broken
   bool warned_ = false;                       // the first remark is about something missing
   ui::IRect card_;
+  int32_t nameW_ = 0;  // the names' column, device px
   CardSide side_ = CardSide::None;
   int hover_ = -1;
   ViewContext::Subscription viewSub_, docSub_;

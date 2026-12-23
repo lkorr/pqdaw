@@ -36,8 +36,9 @@ public:
   };
 
   explicit HighlightMeasure(VisualizerPort& port) : port_(port) {}
-  // False: they are the same. SourceShare::source is a place in this list.
-  bool setSources(std::vector<Source> sources);
+  // SourceShare::source is a place in this list. False: they are the same. `others`: not only edited since (a revision): what
+  // was measured of them says nothing. Else it stands, and so does a measurement that is going on: the prints did not change.
+  bool setSources(std::vector<Source> sources, bool others);
   // The last finished ones.
   const HighlightShares& shares() const noexcept { return shares_; }
   void forget() { shares_ = {}, next_ = kIdle; }

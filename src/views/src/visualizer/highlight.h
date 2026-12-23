@@ -58,7 +58,7 @@ public:
   std::span<const HighlightPoint> points() const noexcept { return points_; }
   const Bounds& bounds() const noexcept { return bounds_; }
   bool contains(HighlightPoint p) const noexcept;
-  double area() const noexcept;  // of the outline, in x × rows (what is wound in both directions cancels out)
+  double area() const;  // of what is inside, in x × rows: an eight has both of its halves
   friend bool operator==(const HighlightShape& a, const HighlightShape& b) noexcept { return a.box_ == b.box_ && a.points_ == b.points_; }
 
   enum class Cut : uint8_t { X, Rows };

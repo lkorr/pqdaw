@@ -72,8 +72,11 @@ bool HighlightTool::pointer(const PointerEvent& e, const PlotMap& map) {
     }
     const float least = kLeast * map.scale;
     if (was != State::Move && !(shape_.area() / map.ticksPerPx * map.rect.h / (map.row1 - map.row0) >= static_cast<double>(least * least))) {
+      const HighlightShape::Bounds b = shape_.bounds();
+      const double wide = (b.x1 - b.x0) / map.ticksPerPx, high = (b.row1 - b.row0) / (map.row1 - map.row0) * map.rect.h;
       shape_ = before_;  // (a line there and back)
       changed({});
+      if (std::max(wide, high) < static_cast<double>(kShaky * map.scale) && onClick) onClick(press_);
       return true;
     }
     changed({});  // (the line that closes it is a line like the others now)

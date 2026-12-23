@@ -269,6 +269,7 @@ void VisualizerWindow::setShown(View v, bool on) {
 void VisualizerWindow::applyViews() {
   stereo_->setVisible(stereoToggle_->on());
   print_->setVisible(printToggle_->on());
+  readout_->viewsChanged();
   split_->invalidateArrange();
   invalidateArrange();
 }

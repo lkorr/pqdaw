@@ -24,6 +24,7 @@ class HighlightTool final : public PlotTool {
 public:
   static constexpr float kSlop = 4.0f;    // logical px a press moves before it is a drag
   static constexpr float kLeast = 6.0f;   // logical px: a loop or box thinner than this on the whole is none
+  static constexpr float kShaky = 12.0f;  // logical px: … and one that stayed this close to the press was meant as a click
   // The x it may reach: the spectrogram's ticks from 0 on, the stereo image's −1 … +1.
   HighlightTool(double x0, double x1) : x0_(x0), x1_(x1) {}
 

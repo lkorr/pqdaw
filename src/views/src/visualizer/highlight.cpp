@@ -84,13 +84,12 @@ bool HighlightShape::contains(HighlightPoint p) const noexcept {
   return winding != 0;
 }
 
-double HighlightShape::area() const noexcept {
-  double twice = 0.0;
-  for (size_t i = 0; i < points_.size(); ++i) {
-    const HighlightPoint &a = points_[i], &b = points_[i + 1 < points_.size() ? i + 1 : 0];
-    twice += (a.x - bounds_.x0) * (b.row - bounds_.row0) - (b.x - bounds_.x0) * (a.row - bounds_.row0);
-  }
-  return 0.5 * std::fabs(twice);
+double HighlightShape::area() const {
+  std::vector<Stretch> strips;
+  cut(Cut::X, bounds_.x0, (bounds_.x1 - bounds_.x0) / 256.0, bounds_.x0, bounds_.x1, strips);
+  double sum = 0.0;
+  for (const Stretch& s : strips) sum += (s.b - s.a) * (s.hi - s.lo);
+  return sum;
 }
 
 void HighlightShape::cut(Cut along, double from, double h, double lo, double hi, std::vector<Stretch>& out) const {

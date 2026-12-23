@@ -108,6 +108,8 @@ public:
   void onFrame(double now) override;
   void onTimer(uint32_t id) override;
   bool panBegin(ui::Vec2 pos) override;
+  // The wheel's zoom and scroll; also for what lies over the picture and leaves the wheel to it (the highlight's card).
+  void wheel(const ui::PointerEvent& e);
   void panBy(ui::Vec2 delta) override;
   void panEnd() override { panOn_ = false; }
 

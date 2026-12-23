@@ -98,11 +98,7 @@ public:
       return true;
     }
     if (e.type != PointerType::Wheel) return e.type == PointerType::Up && e.button == PointerButton::Left;
-    const float step = 48.0f * (tree() ? tree()->scale() : 1.0f);
-    if ((e.mods & mod::kCtrl) != 0 && (e.mods & mod::kAlt) != 0) p_.zoomRowsAt(e.pos.y, std::pow(1.15, static_cast<double>(e.wheel.y)));
-    else if ((e.mods & mod::kCtrl) != 0) p_.zoomAt(e.pos.x, std::pow(1.25, static_cast<double>(e.wheel.y)));
-    else if ((e.mods & mod::kShift) != 0 || e.wheel.x != 0.0f) p_.scrollByPx(static_cast<double>((e.wheel.x != 0.0f ? e.wheel.x : -e.wheel.y) * step));
-    else p_.scrollRowsByPx(static_cast<double>(e.wheel.y * step));
+    p_.wheel(e);
     return true;
   }
 
@@ -320,6 +316,14 @@ void PrintPane::zoomRowsAt(float y, double factor) {
 void PrintPane::scrollRowsByPx(double px) {
   const double rows = px * (row1_ - row0_) / std::max(1, plot_->rect().h);
   setRows(row0_ + rows, row1_ + rows);
+}
+
+void PrintPane::wheel(const PointerEvent& e) {
+  const float step = 48.0f * (tree() ? tree()->scale() : 1.0f);
+  if ((e.mods & mod::kCtrl) != 0 && (e.mods & mod::kAlt) != 0) zoomRowsAt(e.pos.y, std::pow(1.15, static_cast<double>(e.wheel.y)));
+  else if ((e.mods & mod::kCtrl) != 0) zoomAt(e.pos.x, std::pow(1.25, static_cast<double>(e.wheel.y)));
+  else if ((e.mods & mod::kShift) != 0 || e.wheel.x != 0.0f) scrollByPx(static_cast<double>((e.wheel.x != 0.0f ? e.wheel.x : -e.wheel.y) * step));
+  else scrollRowsByPx(static_cast<double>(e.wheel.y * step));
 }
 
 bool PrintPane::panBegin(Vec2) {

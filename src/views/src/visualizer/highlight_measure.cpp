@@ -12,9 +12,10 @@ namespace {
 constexpr double kColumn = static_cast<double>(PrintStore::kColumnTicks);
 }
 
-bool HighlightMeasure::setSources(std::vector<Source> sources) {
-  if (sources == sources_) return false;
+bool HighlightMeasure::setSources(std::vector<Source> sources, bool others) {
+  if (sources == sources_ && !others) return false;
   sources_ = std::move(sources);
+  if (!others) return true;
   kept_.clear();
   covered_.clear();
   forget();

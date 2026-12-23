@@ -669,6 +669,179 @@ TEST_CASE("visualizer highlight: it says what it does not know") {
   CHECK(says(w, "Very quiet"));
 }
 
+TEST_CASE("visualizer highlight: the card stays while a track is edited, step after step") {
+  // More tracks and bars than one frame measures: a measurement is always going on while a fader is dragged.
+  Stage s;
+  for (int i = 0; i < 40; ++i) {
+    s.track("T" + std::to_string(i), 0x8499F0);
+    print(s, ("T" + std::to_string(i)).c_str(), 0.0, 64.0, column({{500.0f, -20.0f - static_cast<float>(i)}}));
+  }
+  VisualizerWindow& w = s.open({0, 0, 1280, 640});
+  s.bars(w, 0, 16);
+  s.d.step();
+  s.d.drag(at(w, 8.0, 200.0f), at(w, 40.0, 1000.0f), 6, mod::kShift);
+  s.d.advance(0.5);
+  const IRect card = w.readout().card();
+  const std::string rows = rowNames(w);
+  REQUIRE_FALSE(card.empty());
+  s.d.move(centre(w.readout().rowRect(1)));
+  int gone = 0, moved = 0;
+  for (int f = 0; f < 40; ++f) {
+    ++s.port.byName("T3")->revision;
+    s.port.changed();
+    s.d.advance(1.0 / 144.0);
+    gone += w.readout().card().empty();
+    moved += rowNames(w) != rows;
+  }
+  CHECK(gone == 0);
+  CHECK(moved == 0);
+  s.d.advance(0.2);
+  CHECK(says(w, "From before the last edit: T3"));  // (it got there)
+  // Another track there: the row that was pointed at is nobody's, and nothing stays dimmed for it.
+  s.track("New", 0x4BB416);
+  s.port.changed();
+  s.d.advance(0.2);
+  s.d.move(at(w, 60.0, 5000.0f));
+  s.d.advance(0.2);
+  const uint64_t columns = w.print().picture().stats().columns;
+  s.d.move(centre(w.legend().itemRect(1)));
+  s.d.advance(0.2);
+  CHECK(w.print().picture().stats().columns > columns);  // (0 more: the others were dimmed still)
+}
+
+TEST_CASE("visualizer highlight: the wheel and the middle button go through the card") {
+  Stage s;
+  s.track("Tone", 0x4BB416);
+  print(s, "Tone", 0.0, 256.0, column({{500.0f, -30.0f}}));
+  VisualizerWindow& w = s.open({0, 0, 1280, 640});
+  s.bars(w, 20, 36);
+  s.d.step();
+  s.d.drag(at(w, 88.0, 200.0f), at(w, 96.0, 1000.0f), 6, mod::kShift);
+  s.d.advance(0.1);
+  // The song scrolls under a pointer that stands still, and the card with it.
+  const Vec2 p{static_cast<float>(w.readout().card().right()) + 200.0f, centre(w.readout().card()).y};
+  s.d.move(p);
+  int over = 0;
+  for (int i = 0; i < 12; ++i) {
+    const double origin = w.print().originTick();
+    over += w.readout().card().contains(p);
+    s.d.wheel(p, 1.0f, 0.0f, mod::kShift);
+    s.d.step();
+    CHECK(w.print().originTick() < origin);
+  }
+  CHECK(over > 0);
+  s.bars(w, 20, 36);
+  s.d.step();
+  const Vec2 c = centre(w.readout().card());
+  const double scale = w.print().pxPerTick(), origin = w.print().originTick();
+  s.d.drag(c, {c.x - 200.0f, c.y}, 4, mod::kNone, PointerButton::Middle);
+  CHECK(w.print().originTick() - origin == doctest::Approx(200.0 / w.print().devicePxPerTick()).epsilon(0.01));
+  s.d.step();
+  s.d.wheel(centre(w.readout().card()), 1.0f, 0.0f, mod::kCtrl);
+  CHECK(w.print().pxPerTick() > scale);
+  CHECK(w.readout().tool(HighlightReadout::On::Song).has());
+}
+
+TEST_CASE("visualizer highlight: an eight has two halves; a slip of the hand is a click") {
+  Stage s;
+  s.track("Left", 0x4BB416);
+  s.track("Right", 0x8499F0);
+  print(s, "Left", 0.0, 16.0, column({{500.0f, -30.0f}}));
+  print(s, "Left", 16.0, 64.0, dsp::SourceColumn{});
+  print(s, "Right", 0.0, 16.0, dsp::SourceColumn{});
+  print(s, "Right", 16.0, 64.0, column({{500.0f, -30.0f}}));
+  VisualizerWindow& w = s.open({0, 0, 1280, 640});
+  s.bars(w, 0, 16);
+  s.d.step();
+  const HighlightTool& tool = w.readout().tool(HighlightReadout::On::Song);
+  // Its line goes around one half to the left, around the other to the right.
+  const Vec2 a = at(w, 16.0, 500.0f);
+  std::vector<Vec2> way;
+  for (int i = 0; i < 40; ++i) {
+    const double t = 6.283185307179586 * i / 40.0;
+    way.push_back({a.x + 150.0f * static_cast<float>(std::sin(t)), a.y + 60.0f * static_cast<float>(std::sin(2.0 * t))});
+  }
+  loop(s, way);
+  s.d.advance(0.1);
+  REQUIRE(tool.has());
+  CHECK(shares(s, w)["Left"] == doctest::Approx(0.5f).epsilon(0.05));
+  CHECK(shares(s, w)["Right"] == doctest::Approx(0.5f).epsilon(0.05));
+  // A press that slips a little further than a click does: the marker goes there, as with one.
+  const Vec2 p = at(w, 48.0, 500.0f);
+  s.d.down(p);
+  s.d.move({p.x + 5.0f, p.y + 1.0f});
+  s.d.up({p.x + 6.0f, p.y + 1.0f});
+  CHECK(s.ctx.startMarker() == 12 * kBar);
+}
+
+TEST_CASE("visualizer highlight: hiding a view leaves the card to the one that is shown") {
+  Stage s(1280, 800);
+  s.stereo = true;
+  s.track("One", 0x4BB416);
+  print(s, "One", 0.0, 64.0, column({{500.0f, -30.0f}}));
+  VisualizerWindow& w = s.open({0, 0, 1280, 800});
+  s.bars(w, 0, 16);
+  s.d.advance(0.5);
+  using On = HighlightReadout::On;
+  s.d.drag(at(w, 8.0, 200.0f), at(w, 24.0, 1000.0f), 6, mod::kShift);
+  s.d.drag(at(w.stereo(), -0.5f, 200.0f), at(w.stereo(), 0.5f, 1000.0f), 6, mod::kShift);
+  s.d.advance(0.2);
+  REQUIRE(w.readout().on() == On::Stereo);
+  w.setShown(VisualizerWindow::View::Stereo, false);
+  s.d.advance(0.2);
+  CHECK(w.readout().on() == On::Song);
+  REQUIRE_FALSE(w.readout().card().empty());
+  CHECK(w.print().rect().contains(centre(w.readout().card())));
+  // Esc takes what can be seen, and nothing after it.
+  s.d.press("Escape");
+  CHECK_FALSE(w.readout().tool(On::Song).has());
+  CHECK_FALSE(w.readout().clear());
+  w.setShown(VisualizerWindow::View::Stereo, true);
+  s.d.advance(0.2);
+  CHECK(w.readout().tool(On::Stereo).has());  // (it was only hidden)
+  CHECK_FALSE(w.readout().card().empty());
+}
+
+TEST_CASE("visualizer highlight: a card in a small window, long names") {
+  for (const float scale : {1.0f, 2.0f}) {
+    Stage s(static_cast<uint32_t>(620.0f * scale), static_cast<uint32_t>(480.0f * scale), scale);
+    for (int i = 0; i < 12; ++i) {
+      const std::string name = "Track number " + std::to_string(i);
+      s.track(name, 0x8499F0);
+      print(s, name.c_str(), 0.0, i < 6 ? 64.0 : 12.0, column({{500.0f, -20.0f - static_cast<float>(i)}}));
+    }
+    for (size_t i = 3; i < 9; ++i) ++s.port.list[i].revision;
+    VisualizerWindow& w = s.open({100, 100, 380, 230});
+    s.bars(w, 0, 20);
+    s.d.step();
+    s.d.drag(at(w, 8.0, 200.0f), at(w, 70.0, 1000.0f), 6, mod::kShift);
+    s.d.advance(0.3);
+    const IRect card = w.readout().card(), views = w.readout().rect();
+    REQUIRE_FALSE(card.empty());
+    CHECK(intersect(card, views) == card);
+    // The others are more than the loudest one together.
+    REQUIRE(w.readout().rows().size() == 2);
+    CHECK(w.readout().rows()[0].below == "0 dB");
+    CHECK(w.readout().rows()[1].below.front() == '+');
+  }
+  // Names that begin alike get the room to be told apart, and the card is no wider than they need.
+  std::map<std::string, int32_t> wide;
+  for (const char* name : {"Bass", "Lead Vocal Double L"}) {
+    Stage s;
+    s.track(name, 0x4BB416);
+    print(s, name, 0.0, 64.0, column({{500.0f, -30.0f}}));
+    VisualizerWindow& w = s.open({0, 0, 1280, 640});
+    s.bars(w, 0, 16);
+    s.d.step();
+    s.d.drag(at(w, 8.0, 200.0f), at(w, 24.0, 1000.0f), 6, mod::kShift);
+    s.d.advance(0.1);
+    wide[name] = w.readout().card().w;
+  }
+  CHECK(wide["Bass"] == 272);
+  CHECK(wide["Lead Vocal Double L"] > 290);
+  CHECK(wide["Lead Vocal Double L"] <= 272 + 60);
+}
+
 // ---- the pointer, the line over outdated parts -----------------------------------------------------------------------------
 
 TEST_CASE("visualizer spectrogram: the box beside the pointer: who is strongest there, and who else") {
