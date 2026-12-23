@@ -157,7 +157,8 @@
 // loop wrap fade the sounding clips out (2 ms) and start the clips under the new position with a fade in; while
 // stopped only those fades run. publishAudio swaps the AudioSequenceImage like the other images (an image whose voices
 // still fade out after a swap stays held: hazards cur + prev). A tempo swap while playing fades the clips over too
-// (their sample positions moved); a new map and the clips built for it swap in one block (AQ.21). clipPlayer() exposes the slots' audio for ProcessContext::clipIn. Pooled samples:
+// (their sample positions moved); a new map and the clips built for it swap in one block, and a signature edit, which
+// moves no sample, leaves the clips playing (AQ.21). clipPlayer() exposes the slots' audio for ProcessContext::clipIn. Pooled samples:
 // the audio thread reads their residency (media::PooledSample::view) under TimelineConfig::sampleReclaimer, on which it
 // announces a quiescent state at the end of every process() like on its own reclaimer.
 //
@@ -208,10 +209,13 @@ public:
   // AU.1: a number unique to each image made (a copy keeps it: the same maps). Caches key on it, not on the address:
   // a freed image's address can come back for the next one. RT-safe.
   uint64_t serial() const noexcept { return serial_; }
+  // AQ.21: equal keys = equal tempo points (a hash of them): only the signatures differ, no sample moves. RT-safe.
+  uint64_t tempoKey() const noexcept { return tempoKey_; }
 
 private:
   static uint64_t nextSerial() noexcept;  // off the audio thread (where images are made)
   uint64_t serial_ = nextSerial();
+  uint64_t tempoKey_ = 0;  // (the default map's)
   TempoMap tempo_;
   TimeSigMap sig_;
   std::vector<Ticks> pointTick_;   // segment starts

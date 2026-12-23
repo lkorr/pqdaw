@@ -39,6 +39,10 @@ Result<std::unique_ptr<TempoImage>> TempoImage::create(std::span<const TempoPoin
     img->tempo_ = std::move(map.value());
     img->pointTick_.clear();
     img->ramps_.clear();
+    uint64_t key = 0xCBF29CE484222325ull;  // FNV-1a, a word at a time
+    auto add = [&key](uint64_t v) { key = (key ^ v) * 0x100000001B3ull, key ^= key >> 29; };
+    for (const TempoPoint& p : tempo) add(static_cast<uint64_t>(p.tick)), add(std::bit_cast<uint64_t>(p.bpm)), add(static_cast<uint64_t>(p.curve));
+    img->tempoKey_ = key | 1;
     for (size_t i = 0; i < tempo.size(); ++i) {
       img->pointTick_.push_back(tempo[i].tick);
       img->ramps_.push_back(tempo[i].curve == TempoCurve::Linear && i + 1 < tempo.size() &&
@@ -443,12 +447,15 @@ void Timeline::pickUpImages() noexcept {  // RT-safe
 void Timeline::swapTempo(const TempoImage* next) noexcept {  // RT-safe
   // Keep the musical position: the next tick to play stays, its sample moves.
   const Ticks t = resolveTick();  // under the old map
+  const bool moved = next->tempoKey() != tempo_->tempoKey();  // AQ.21: (a signature edit moves none: the clips play on)
   tempo_ = next;
-  pos_ = next->tempo().ticksToSamples(t, cfg_.sampleRate);
+  if (moved) pos_ = next->tempo().ticksToSamples(t, cfg_.sampleRate);
   minNextDirty_ = true;
   updateLoopSamples();
-  if (playing_) clips_->releaseAll(0);  // T5.4: the clips' sample positions moved with the map
-  clips_->seek(pos_);
+  if (moved) {
+    if (playing_) clips_->releaseAll(0);  // T5.4: the clips' sample positions moved with the map
+    clips_->seek(pos_);
+  }
   snapshotDirty_ = true;
   holdValid_ = false;
   lastTickSample_ = INT64_MIN;
