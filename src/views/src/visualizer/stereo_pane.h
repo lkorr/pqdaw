@@ -10,7 +10,10 @@
 //              eased into in a few frames. Faded: printed before the track's last edit.
 //   analysis   none of its own: a column's 384 rows become kPoints points. The analyser puts a partial into one or two
 //              rows; for a ribbon to hold together each row fades out over its neighbours, kSpreadDb a point; where and how
-//              wide it is is averaged further (kPlaceDb a point), so the edges run and do not comb.
+//              wide it is is averaged further (kPlaceDb a point, kPlaceReach to each side), so the edges run and do not comb.
+//              No neighbour counts for more than the sound at the point itself: a quiet mono one stays narrow beside a loud
+//              wide one (12 dB under it, a third of an octave away, it was drawn half as wide).
+//   accuracy   the first column of a sound after a pause puts it where it is, as wide as it is: dsp::fadePast()
 //   levels     as in the spectrogram under it (print_compose.h: floor, ceiling, tilt), so both are as bright.
 //   axis       at the left, the spectrogram's own (freq_axis.h), so the two stand in line; always 20 Hz to 20 kHz
 //   highlight  (VS.3) the same gesture as in the spectrogram, in pan × frequency (setHighlight, highlight_tool.h). What is
@@ -51,7 +54,8 @@ class StereoPane final : public ui::Control {
 public:
   static constexpr uint32_t kPoints = kRows / 2 + 1;  // each the two rows around it; the ends are the axis' ends
   static constexpr uint32_t kMarkerColumns = 8;       // 1/24 note: 83 ms at 120 BPM
-  static constexpr float kSpreadDb = 7.0f, kPlaceDb = 2.0f;
+  static constexpr float kSpreadDb = 7.0f, kPlaceDb = 3.0f;
+  static constexpr uint32_t kPlaceReach = 7;
   static constexpr double kAway = 0.25;               // seconds between asking whether it is on the screen again
   static constexpr float kMinH = 80.0f;               // logical px
   static constexpr uint32_t kRangeColumns = 24;       // a range's mean is read from the finest level with no more than this
@@ -125,6 +129,10 @@ private:
     std::array<ui::Rgba, kPoints> colour{}, ridge{};
     alignas(32) Curve db{}, pos{}, width{}, level{};  // as drawn
     alignas(32) Curve dbTo{}, posTo{}, widthTo{};     // where it is going
+    alignas(32) Curve power{}, heard{};               // while playing: how much that counts (StereoEase::Now)
+    struct Past {
+      alignas(32) Curve heard{}, meanPos{}, meanWidth{}, weightPos{}, weightWidth{};
+    } past;                                           // and what came before it (StereoEase::Past)
     double column = std::numeric_limits<double>::quiet_NaN();  // the analysed column that is from (its centre)
     bool sounds = false;    // it is going to something
     bool drawn = false;     // some of it can be seen
@@ -142,10 +150,14 @@ private:
   void sumPrint(const dsp::PrintStore::View& view, uint32_t source, Columns time, uint32_t level, uint32_t since, Mean& m) const;
   void aimAt(Voice& v, Mean& m, double columns);  // the sums as a mean over that many columns
   void makeColours(Voice& v) const;
-  void aim(Voice& v, const float* power, const float* side, const float* width);
+  // `heard`: a column's (null: a print's, for glide()).
+  void aim(Voice& v, const float* power, const float* side, const float* width, const float* heard);
   static void silence(Voice& v) noexcept;
-  // One step of the ballistics. Returns how far it moved, in what is seen of it (level, and place times level).
-  static float move(Voice& v, const dsp::StereoEase& ease) noexcept;
+  // Playing: one step of the ballistics.
+  static void follow(Voice& v, const dsp::StereoEase& ease) noexcept;
+  // Stopped: that part of the way to the print. Returns how far it moved, in what is seen of it (level, and place times level).
+  static float glide(Voice& v, float part) noexcept;
+  static void relevel(Voice& v) noexcept;  // db → what is seen of it
   void refreshTransport();
   void readPrint();        // stopped: every source's print at the marker is where it goes
   void listen();           // playing: the newest columns

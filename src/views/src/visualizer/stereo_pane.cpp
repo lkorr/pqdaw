@@ -28,13 +28,17 @@ constexpr stereo::RibbonLook kLook{kFloorDb, kCeilDb, 1.0f};
 struct Tables {
   // As bright as the spectrogram under it: a level's distance from the ceiling, stretched where the floor is higher.
   alignas(32) std::array<float, (StereoPane::kPoints + 7) & ~7u> slope{}, tilt{};
-  // Of a point's power in its neighbour: for the level, for the place.
-  float level = std::pow(10.0f, -0.1f * StereoPane::kSpreadDb), place = std::pow(10.0f, -0.1f * StereoPane::kPlaceDb);
+  // The power of a sound at the floor: less than that around a point is silence.
+  alignas(32) std::array<float, (StereoPane::kPoints + 7) & ~7u> least{};
+  float spread = std::pow(10.0f, -0.1f * StereoPane::kSpreadDb);  // of a point's power in its neighbour
+  std::array<float, StereoPane::kPlaceReach + 1> place{};         // what a point so far away counts for the place
   Tables() {
+    for (uint32_t d = 0; d < place.size(); ++d) place[d] = std::pow(10.0f, -0.1f * StereoPane::kPlaceDb * static_cast<float>(d));
     for (uint32_t i = 0; i < tilt.size(); ++i) {
       const float hz = dsp::sourceRowHz(static_cast<float>(2 * i)), k = (kCeilDb - kFloorDb) / (kCeilDb - floorDbAt(hz));
       slope[i] = 3.01029996f * k;
       tilt[i] = kCeilDb + k * (kTiltDb * std::log2(hz / 1000.0f) - kCeilDb);
+      least[i] = std::exp2((kFloorDb - tilt[i]) / slope[i]);
     }
   }
 };
@@ -126,62 +130,95 @@ void StereoPane::silence(Voice& v) noexcept {
   v.sounds = false;
   v.column = std::numeric_limits<double>::quiet_NaN();
   v.dbTo.fill(kSilentDb);
+  v.power.fill(0.0f), v.heard.fill(0.0f);
+  v.past = {};  // (its place is held while it fades; what comes next decides for itself)
 }
 
-// 384 rows → the points: the power for the level; power, power · pan and power · width for the place; each fading into its
-// neighbours.
-void StereoPane::aim(Voice& v, const float* power, const float* side, const float* width) {
+// 384 rows → the points: their power, fading into their neighbours, for the level; for the place the pan and the width of the
+// points around, each by its power, but by no more than there is at the point itself.
+void StereoPane::aim(Voice& v, const float* power, const float* side, const float* width, const float* heard) {
+  static constexpr uint32_t kR = 8;  // (points of nothing on each side: kPlaceReach, to a vector)
+  static_assert(kPlaceReach <= kR);
   const Tables& t = tables();
-  alignas(32) float sums[4 * kPad] = {};  // {power (level), power (place), side, power · width} a point
+  alignas(32) float own[kR + kPad + kR] = {}, pan[kR + kPad + kR] = {}, wide[kR + kPad + kR] = {}, level[kPad] = {};
   for (uint32_t i = 0; i < kPoints; ++i) {
-    __m128 s = _mm_setzero_ps();
+    float p = 0.0f, s = 0.0f, w = 0.0f;
     for (uint32_t r = i > 0 ? 2 * i - 1 : 0; r < std::min(2 * i + 1, kRows); ++r)
-      s = _mm_add_ps(s, _mm_setr_ps(power[r], power[r], side[r], power[r] * std::min(width[r / SourceColumn::kWidthRows], 1.0f)));
-    _mm_store_ps(sums + 4 * i, s);
-  }
-  const __m128 keep = _mm_setr_ps(t.level, t.place, t.place, t.place);
-  __m128 tail = _mm_setzero_ps();
-  for (uint32_t i = 0; i < kPoints; ++i) {  // upwards
-    tail = _mm_fmadd_ps(tail, keep, _mm_load_ps(sums + 4 * i));
-    _mm_store_ps(sums + 4 * i, tail);
-  }
-  // Downwards: y[i] = up[i] + down[i + 1] · keep, the upward sums' own part taken out (x[i] = up[i] − keep · up[i − 1]).
-  tail = _mm_setzero_ps();
-  for (uint32_t i = kPoints; i-- > 0;) {
-    const __m128 up = _mm_load_ps(sums + 4 * i), under = i > 0 ? _mm_load_ps(sums + 4 * i - 4) : _mm_setzero_ps();
-    const __m128 own = _mm_fnmadd_ps(under, keep, up);
-    _mm_store_ps(sums + 4 * i, _mm_fmadd_ps(tail, keep, up));
-    tail = _mm_fmadd_ps(tail, keep, own);
+      p += power[r], s += side[r], w += power[r] * std::min(width[r / SourceColumn::kWidthRows], 1.0f);
+    own[kR + i] = p, pan[kR + i] = s, wide[kR + i] = w;
   }
   const __m256 tiny = _mm256_set1_ps(1e-14f);
+  for (uint32_t i = kR; i < kR + kPad; i += 8) {
+    const __m256 per = _mm256_div_ps(_mm256_set1_ps(1.0f), _mm256_max_ps(_mm256_load_ps(own + i), tiny));
+    _mm256_store_ps(pan + i, _mm256_mul_ps(_mm256_load_ps(pan + i), per));
+    _mm256_store_ps(wide + i, _mm256_mul_ps(_mm256_load_ps(wide + i), per));
+  }
+  float tail = 0.0f;
+  for (uint32_t i = 0; i < kPoints; ++i) level[i] = tail = tail * t.spread + own[kR + i];  // upwards
+  tail = 0.0f;
+  for (uint32_t i = kPoints; i-- > 0;) level[i] += tail * t.spread, tail = tail * t.spread + own[kR + i];  // and downwards
   for (uint32_t i = 0; i < kPad; i += 8) {
-    // Eight points of four → four of eight.
-    const __m256 a = _mm256_insertf128_ps(_mm256_castps128_ps256(_mm_load_ps(sums + 4 * i)), _mm_load_ps(sums + 4 * i + 16), 1);
-    const __m256 b = _mm256_insertf128_ps(_mm256_castps128_ps256(_mm_load_ps(sums + 4 * i + 4)), _mm_load_ps(sums + 4 * i + 20), 1);
-    const __m256 c = _mm256_insertf128_ps(_mm256_castps128_ps256(_mm_load_ps(sums + 4 * i + 8)), _mm_load_ps(sums + 4 * i + 24), 1);
-    const __m256 d = _mm256_insertf128_ps(_mm256_castps128_ps256(_mm_load_ps(sums + 4 * i + 12)), _mm_load_ps(sums + 4 * i + 28), 1);
-    const __m256 ab = _mm256_unpacklo_ps(a, b), cd = _mm256_unpacklo_ps(c, d), ab2 = _mm256_unpackhi_ps(a, b), cd2 = _mm256_unpackhi_ps(c, d);
-    const __m256 p = _mm256_max_ps(_mm256_shuffle_ps(ab, cd, 0x44), tiny), s = _mm256_shuffle_ps(ab2, cd2, 0x44), w = _mm256_shuffle_ps(ab2, cd2, 0xEE);
-    const __m256 per = _mm256_div_ps(_mm256_set1_ps(1.0f), _mm256_max_ps(_mm256_shuffle_ps(ab, cd, 0xEE), tiny));
-    _mm256_store_ps(v.dbTo.data() + i, _mm256_fmadd_ps(fastLog2(p), _mm256_load_ps(t.slope.data() + i), _mm256_load_ps(t.tilt.data() + i)));
+    const __m256 here = _mm256_load_ps(level + i);
+    __m256 p = _mm256_setzero_ps(), s = p, w = p;
+    auto add = [&](uint32_t at, __m256 k) noexcept {
+      const __m256 part = _mm256_mul_ps(k, _mm256_min_ps(_mm256_loadu_ps(own + at), here));
+      p = _mm256_add_ps(p, part);
+      s = _mm256_fmadd_ps(part, _mm256_loadu_ps(pan + at), s);
+      w = _mm256_fmadd_ps(part, _mm256_loadu_ps(wide + at), w);
+    };
+    add(kR + i, _mm256_set1_ps(1.0f));
+    for (uint32_t d = 1; d <= kPlaceReach; ++d) {
+      const __m256 k = _mm256_set1_ps(t.place[d]);
+      add(kR + i - d, k), add(kR + i + d, k);
+    }
+    const __m256 per = _mm256_div_ps(_mm256_set1_ps(1.0f), _mm256_max_ps(p, tiny));
+    _mm256_store_ps(v.dbTo.data() + i, _mm256_fmadd_ps(fastLog2(_mm256_max_ps(here, tiny)), _mm256_load_ps(t.slope.data() + i), _mm256_load_ps(t.tilt.data() + i)));
     _mm256_store_ps(v.posTo.data() + i, _mm256_mul_ps(s, per));
     _mm256_store_ps(v.widthTo.data() + i, _mm256_mul_ps(w, per));
+    _mm256_store_ps(v.power.data() + i, p);
   }
+  if (heard != nullptr)
+    for (uint32_t i = 0; i < kPad; ++i) {
+      const float h = heard[std::min(2 * i / SourceColumn::kWidthRows, SourceColumn::kWidthCells - 1)];
+      v.heard[i] = h > t.least[i] ? h : 0.0f;
+    }
   v.sounds = true;
 }
 
-float StereoPane::move(Voice& v, const dsp::StereoEase& ease) noexcept {
-  if (!v.sounds && !v.drawn) return 0.0f;
-  float most = 0.0f, loudest = 0.0f;
-  for (uint32_t i = 0; i < kPoints; ++i) {
-    const float pos = v.pos[i], width = v.width[i], level = v.level[i];
-    ease.step(v.db[i], v.pos[i], v.width[i], v.dbTo[i], v.posTo[i], v.widthTo[i]);
-    const float now = v.level[i] = kLook.levelOf(v.db[i]);
-    loudest = std::max(loudest, now);
-    most = std::max(most, std::fabs(now - level) + now * (std::fabs(v.pos[i] - pos) + std::fabs(v.width[i] - width)));
+void StereoPane::relevel(Voice& v) noexcept {
+  const __m256 floor = _mm256_set1_ps(kLook.floorDb), per = _mm256_set1_ps(1.0f / (kLook.ceilDb - kLook.floorDb));
+  __m256 loudest = _mm256_setzero_ps();
+  for (uint32_t i = 0; i < kPad; i += 8) {
+    const __m256 x = _mm256_mul_ps(_mm256_sub_ps(_mm256_load_ps(v.db.data() + i), floor), per);
+    const __m256 level = _mm256_min_ps(_mm256_max_ps(x, _mm256_setzero_ps()), _mm256_set1_ps(1.0f));
+    _mm256_store_ps(v.level.data() + i, level);
+    loudest = _mm256_max_ps(loudest, level);
   }
-  v.drawn = loudest > 0.0f;
+  v.drawn = _mm256_movemask_ps(_mm256_cmp_ps(loudest, _mm256_setzero_ps(), _CMP_GT_OQ)) != 0;
   if (!v.drawn && !v.sounds) v.db.fill(kSilentDb);
+}
+
+void StereoPane::follow(Voice& v, const dsp::StereoEase& ease) noexcept {
+  if (!v.sounds && !v.drawn) return;
+  ease.step({v.db.data(), v.pos.data(), v.width.data()},
+            {v.past.heard.data(), v.past.meanPos.data(), v.past.meanWidth.data(), v.past.weightPos.data(), v.past.weightWidth.data()},
+            {v.dbTo.data(), v.posTo.data(), v.widthTo.data(), v.power.data(), v.heard.data()}, kPad);
+  relevel(v);
+}
+
+float StereoPane::glide(Voice& v, float part) noexcept {
+  if (!v.sounds && !v.drawn) return 0.0f;
+  const Curve pos = v.pos, width = v.width, level = v.level;
+  for (uint32_t i = 0; i < kPad; ++i) {
+    v.db[i] += (v.dbTo[i] - v.db[i]) * part;
+    if (v.dbTo[i] <= kLook.floorDb) continue;  // (it fades out where it is)
+    const float way = level[i] > 0.0f ? part : 1.0f;  // (what cannot be seen is there at once)
+    v.pos[i] += (v.posTo[i] - v.pos[i]) * way, v.width[i] += (v.widthTo[i] - v.width[i]) * way;
+  }
+  relevel(v);
+  float most = 0.0f;
+  for (uint32_t i = 0; i < kPoints; ++i)
+    most = std::max(most, std::fabs(v.level[i] - level[i]) + v.level[i] * (std::fabs(v.pos[i] - pos[i]) + std::fabs(v.width[i] - width[i])));
   return most;
 }
 
@@ -297,11 +334,11 @@ void StereoPane::listen() {
     if (n == nullptr || n->silent) {
       if (v.sounds) silence(v);
     } else if (n->centre != v.column) {
-      aim(v, n->power.data(), n->side.data(), n->width.data());
+      aim(v, n->power.data(), n->side.data(), n->width.data(), n->heard.data());
       v.column = n->centre;
     }
     seen = seen || v.drawn;
-    (void)move(v, ease);
+    follow(v, ease);
     seen = seen || v.drawn;
   }
   if (seen) markDirty();
@@ -340,7 +377,7 @@ void StereoPane::aimAt(Voice& v, Mean& m, double columns) {
   const auto per = static_cast<float>(1.0 / columns);
   for (uint32_t r = 0; r < kRows; ++r) m.power[r] *= per, m.side[r] *= per;
   for (uint32_t k = 0; k < SourceColumn::kWidthCells; ++k) m.width[k] = m.weight[k] > 0.0f ? m.width[k] / m.weight[k] : 0.0f;
-  aim(v, m.power.data(), m.side.data(), m.width.data());
+  aim(v, m.power.data(), m.side.data(), m.width.data(), nullptr);
 }
 
 namespace {
@@ -388,20 +425,17 @@ void StereoPane::slice(const PrintStore::View& view, uint32_t source, Columns ti
 }
 
 void StereoPane::settle() {
-  dsp::StereoEase ease;
-  ease.attack = ease.release = ease.coherence = 1.0f - static_cast<float>(std::exp(-elapsed() / kJumpSeconds));
-  ease.floorDb = kFloorDb;
+  const float part = 1.0f - static_cast<float>(std::exp(-elapsed() / kJumpSeconds));
   float most = 0.0f;
-  for (Voice& v : voices_) most = std::max(most, move(v, ease));
+  for (Voice& v : voices_) most = std::max(most, glide(v, part));
   if (most > 0.01f * kStill) markDirty();
   if (pointer_) tellPointed();
   if (most > kStill) {
     timer_ = requestReadoutTimer();
     return;
   }
-  ease.attack = ease.release = ease.coherence = 1.0f;  // the rest of the way: nobody sees it …
-  float rest = 0.0f;
-  for (Voice& v : voices_) rest = std::max(rest, move(v, ease));
+  float rest = 0.0f;  // the rest of the way: nobody sees it …
+  for (Voice& v : voices_) rest = std::max(rest, glide(v, 1.0f));
   if (rest > 0.01f * kStill) markDirty();  // … but for what comes out of silence: its first step stayed under the floor
 }
 

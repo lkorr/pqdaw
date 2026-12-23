@@ -24,6 +24,12 @@
 //   pan    (R − L) / (R + L) in power (as the Stereo Image): exact for a panned mono source at any level
 //   width  1 − Re⟨L·conj R⟩ / sqrt(⟨|L|²⟩⟨|R|²⟩), averaged over 4 rows and kWidthSeconds: 0 mono (panned or not),
 //          1 unrelated channels, 2 the right the inverse of the left. An inverted source is in the centre with width 2.
+//          What is averaged counts only as much as it still sounds (fadePast(), stereo.h): a mono hit after a wide one is
+//          mono from its first column on. Under kSeamHiHz one that begins within half a long window (64 ms) of the wide
+//          one's end has its rest in its first columns.
+//   heard  the power around each width cell in the SHORT window at the column's centre, a tone's about its power: what an
+//          average over the columns goes by (StereoEase). The cells' own power is no guide there: in the lows it comes in
+//          spikes (reassigned in time). Of the newest column only.
 //
 // Delay: a column is computed once the stream is half a long window (64 ms) past it: newest(). It is final, and handed to
 // the sink, another 64 ms later (no later window reaches it any more): delayFrames(), 129 ms.
@@ -53,6 +59,7 @@ struct SourceColumn {
   alignas(32) std::array<float, kRows> power{};       // row 0 = the lowest
   alignas(32) std::array<float, kRows> side{};        // the mean square of R minus that of L
   alignas(32) std::array<float, kWidthCells> width{};  // 0 … 2; cell c = rows [4c, 4c + 4)
+  alignas(32) std::array<float, kWidthCells> heard{};  // newest() only
   double centre = 0.0;  // the stream frame at its middle; it stands for [centre − frames / 2, centre + frames / 2)
   double frames = 0.0;
   bool silent = true;   // every cell is 0
@@ -87,6 +94,7 @@ private:
   friend class SourceAnalyzer;
   static constexpr uint32_t kMaxBoxes = 64, kPad = 16;
   static constexpr uint32_t kTimeTerms = 8;
+  static constexpr uint32_t kNearCells = 48, kNearBins = 40;       // the width cells up to kSeamHiHz; the short window's bins they need
   static constexpr uint32_t kOutside = SourceColumn::kRows + 1;    // the row of what is outside the axis
   static constexpr uint32_t kStride = 4 * (SourceColumn::kRows + 4);  // floats per open column: {S, side, X, 0} a row
   static constexpr uint32_t kOpen = 16;                            // open columns (≥ 2 kReachCols + 2, a power of two)
@@ -105,6 +113,8 @@ private:
   // Adds one window's bins (z: interleaved, 16-byte aligned) to the open columns around column `at` of the ring `open`;
   // weight: its share per row.
   void run(Chain& c, const float* z, const float* weight, float* open, int64_t at) noexcept;
+  // The power around each of the first kNearCells width cells (3 bins to each side) in the short window `run` transformed last.
+  void near(float* out) const noexcept;
   // Σ taps · z from frame z on (interleaved), for the two decimators.
   static void fir(const float* z, const float* taps, uint32_t n, float* out) noexcept;
 
@@ -115,7 +125,9 @@ private:
   AlignedBuffer<float> inTaps_, lowTaps_;  // each tap twice (interleaved L, R)
   uint32_t inTapFloats_ = 0, lowTapFloats_ = 0;
   Chain main_, low_;
-  float widthKeep_ = 0.9f;               // the width's averages, per hop
+  float widthCoef_ = 0.1f;               // the width's averages, per hop
+  std::array<uint8_t, kNearCells> nearBin_{};                 // near(): a cell's first bin,
+  alignas(32) std::array<float, 8 * kNearCells> nearTaps_{};  // and what it takes of eight from there
   AlignedBuffer<float> weightMain_, weightLow_;  // per row (+ padding)
   AlignedBuffer<float> spec_;            // a transform's output
   AlignedBuffer<float> pr_, pi_, qr_, qi_;  // Z[k] and conj Z[−k]
@@ -181,6 +193,7 @@ private:
   void append(uint32_t n) noexcept;   // n base frames were written at the end of base_: the low history follows
   float* room(uint32_t n) noexcept;   // the end of base_, with room for n frames
   void wake() noexcept;               // silence → sound: the histories hold zeros up to here
+  void forget() noexcept;             // the averages' past
   void rest() noexcept;               // sound → silence: nothing audible is left in any window
   void analyse() noexcept;            // the windows at next() into the open columns
   bool open(int64_t c) const noexcept { return c >= 0 && at_[static_cast<size_t>(c) % SourceKernel::kOpen] == c; }
@@ -201,6 +214,7 @@ private:
   std::array<int64_t, SourceKernel::kOpen> at_{};  // which column a slot holds
   int64_t opened_ = -1;               // the newest open column
   alignas(32) std::array<float, SourceColumn::kWidthCells> wl_{}, wr_{}, wx_{};  // the width's averages
+  alignas(32) std::array<float, SourceColumn::kWidthCells> heard_{}, before_{}, mean_{};  // and what they go by: fadePast()
   alignas(32) std::array<std::array<float, SourceColumn::kWidthCells>, SourceKernel::kOpen> width_{};
   uint64_t ffts_ = 0;
   SourceColumn col_, empty_;

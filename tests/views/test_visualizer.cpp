@@ -28,6 +28,7 @@
 #include "../../src/views/src/visualizer/visualizer_window.h"
 #include "../ui/golden_check.h"
 #include "../ui/thread_cpu.h"
+#include "pq/core/denormal_guard.h"
 #include "pq/document/commands.h"
 #include "pq/ui/image.h"
 #include "pq/ui/overlay.h"
@@ -834,7 +835,7 @@ dsp::SourceColumn tone(float hz, float db, float pos, float width, double centre
   c.width[row / dsp::SourceColumn::kWidthRows] = width;
   c.centre = centre, c.frames = 512.0;
   c.silent = false;
-  return c;
+  return vtest::steady(c);
 }
 float levelAt(float hz, float db) { return std::clamp((db + kTiltDb * std::log2(hz / 1000.0f) - floorDbAt(hz)) / (kCeilDb - floorDbAt(hz)), 0.0f, 1.0f); }
 
@@ -912,6 +913,100 @@ TEST_CASE("visualizer stereo: a sound is at its pan, as wide and as bright as it
   const TestDriver::Loop loop = s.d.runLoop(1.0);
   CHECK(loop.turns <= 75);
   CHECK(loop.frames == 0);
+}
+
+// The user's: "when a sound is really wide and then fades to silence, it keeps that width and then smoothly interpolates from
+// that width to mono next time it hears a sound". By the real analyser, a step of it for every frame.
+TEST_CASE("visualizer stereo: after a wide sound, staccato mono is drawn mono from its first frame on; after one on the left, on the right") {
+  pq::DenormalGuard dg;
+  static constexpr double kTones[] = {110.0, 277.0, 700.0, 1500.0, 4000.0, 9000.0};
+  struct Result {
+    double worst = 0.0;    // the farthest off a hit is drawn, where it is seen
+    double settled = 0.0;  // ms from the first hit to the last frame it was over 0.02 off
+    int seen = 0;
+  };
+  // 0.4 s of the first sound, the pause, hits of 30 ms every 80 ms.
+  auto run = [](bool fromLeft, double pauseMs, float hitDb, double lowest) {
+    Stage s;
+    s.stereo = true;
+    (void)s.track("Pluck", 0xE0B32A);
+    VisualizerWindow& w = s.open({0, 0, 1280, 640});
+    s.d.setFrameRate(60.0);
+    s.ctx.play();
+    dsp::SourceKernel kernel(48000.0);
+    dsp::SourceAnalyzer a(kernel);
+    std::mt19937 rng(5);
+    std::normal_distribution<float> noise(0.0f, 0.2f);
+    const double start = 24000.0 + 48.0 * pauseMs;
+    std::vector<float> l(800), r(800);
+    Result out;
+    for (double at = 0.0; at < start + 0.4 * 48000.0; at += 800.0) {
+      for (size_t i = 0; i < l.size(); ++i) {
+        const double t = at + static_cast<double>(i), hit = std::fmod(t - start, 3840.0);
+        float tones = 0.0f;
+        for (const double hz : kTones) tones += static_cast<float>(0.1 * std::sin(vtest::kTau * hz * t / 48000.0));
+        const float fade = static_cast<float>(std::clamp(std::min(hit, 1440.0 - hit) / 96.0, 0.0, 1.0)) * std::pow(10.0f, 0.05f * hitDb);
+        l[i] = r[i] = 0.0f;
+        if (t > 4800.0 && t < 24000.0) l[i] = fromLeft ? tones : noise(rng), r[i] = fromLeft ? 0.0f : noise(rng);
+        else if (t >= start) l[i] = fromLeft ? 0.0f : fade * tones, r[i] = fade * tones;
+      }
+      a.push(l.data(), r.data(), 800, [](const dsp::SourceColumn&) {});
+      dsp::SourceColumn& now = s.port.live[0];
+      a.newest(now);
+      s.d.advance(1.0 / 60.0);
+      const double ms = (now.centre - start) / 48.0;
+      if (now.silent || ms < 0.0) continue;
+      for (const double hz : kTones) {
+        const auto row = static_cast<uint32_t>(dsp::sourceRowOf(static_cast<float>(hz)));
+        const StereoPane::Shown p = w.stereo().shown(0, static_cast<float>(hz));
+        if (hz < lowest || p.level <= 0.0f || now.power[row] + now.power[row + 1] < 1e-7f) continue;
+        const double off = fromLeft ? std::fabs(p.pos - 1.0f) : p.width;
+        out.worst = std::max(out.worst, off), ++out.seen;
+        if (off > 0.02) out.settled = std::max(out.settled, ms);
+      }
+    }
+    return out;
+  };
+  for (const bool left : {false, true})
+    for (const float db : {0.0f, -20.0f}) {
+      CAPTURE(left);
+      CAPTURE(db);
+      const Result longer = run(left, 200.0, db, 50.0), shorter = run(left, 50.0, db, 650.0), lows = run(left, 50.0, db, 50.0), none = run(left, 0.0, db, 50.0);
+      CHECK(longer.seen > 20);
+      CHECK(shorter.seen > 20);
+      CHECK(longer.worst < 0.02);
+      CHECK(shorter.worst < 0.02);
+      MESSAGE(std::string(left ? "left, then right" : "wide, then mono") << " (" << db << " dB): right within 0.02 " << lows.settled << " ms into hits 50 ms later (under 600 Hz; above at once), "
+                                                                             << none.settled << " ms into hits right after it");
+      CHECK(lows.settled < 70.0);   // (the lows' window, 128 ms, still holds the end of the first sound)
+      CHECK(none.settled < 100.0);  // (it was over 360 ms in every one of these)
+    }
+}
+
+TEST_CASE("visualizer stereo: a quiet mono sound beside a loud wide one is not drawn wide") {
+  Stage s;
+  s.stereo = true;
+  (void)s.track("Keys", 0xE0B32A);
+  VisualizerWindow& w = s.open({0, 0, 1280, 640});
+  s.d.setFrameRate(60.0);
+  s.ctx.play();
+  double at = 0.0;
+  for (const float hz : {80.0f, 700.0f, 5000.0f})
+    for (const float under : {12.0f, 24.0f}) {
+      CAPTURE(hz);
+      CAPTURE(under);
+      const float up = hz * std::exp2(1.0f / 3.0f);
+      dsp::SourceColumn c = tone(hz, -20.0f, -0.5f, 1.0f, at += 512.0);
+      const dsp::SourceColumn quiet = tone(up, -20.0f - under, 0.5f, 0.0f);
+      for (uint32_t r = 0; r < dsp::SourceColumn::kRows; ++r) c.power[r] += quiet.power[r], c.side[r] += quiet.side[r];
+      s.port.live[0] = vtest::steady(c);
+      s.d.advance(3.0);
+      CHECK(w.stereo().shown(0, hz).width == doctest::Approx(1.0f).epsilon(0.02));
+      CHECK(w.stereo().shown(0, hz).pos == doctest::Approx(-0.5f).epsilon(0.02));
+      CHECK(w.stereo().shown(0, up).level > 0.0f);
+      CHECK(w.stereo().shown(0, up).width < 0.03f);  // (it was 0.45 wide 12 dB under, 0.93 24 dB under)
+      CHECK(w.stereo().shown(0, up).pos == doctest::Approx(0.5f).epsilon(0.05));
+    }
 }
 
 TEST_CASE("visualizer stereo: standing still it is the print at the start marker") {
@@ -1121,6 +1216,42 @@ TEST_CASE("visualizer stereo: ribbons over each other: at every height the wides
   CHECK(wide[5] == wide[1]);
   CHECK(middling[1] < middling[2]);
   CHECK(narrow[1] < narrow[2]);
+}
+
+TEST_CASE("visualizer stereo: between a sound at the left and the next one up at the right nothing is drawn") {
+  constexpr uint32_t n = 17;
+  std::array<float, n> pos{}, half{}, level{};
+  std::array<Rgba, n> red;
+  red.fill(rgba(255, 0, 0)), half.fill(0.01f), level.fill(0.5f);
+  StereoImagePlot plot;
+  plot.plot = {0.0f, 0.0f, 400.0f, 320.0f};
+  // The most opaque vertex of each row.
+  auto draw = [&] {
+    const std::array<stereo::RibbonStack::Ribbon, 1> one{{{pos.data(), half.data(), level.data(), red.data(), red.data(), 1.0f}}};
+    DrawList dl;
+    dl.reset(400, 320);
+    stereo::RibbonStack().draw(dl, plot, one, n, 1.0f);
+    std::array<uint32_t, n> a{};
+    for (const Vertex& v : dl.vertices()) {
+      uint32_t& most = a[static_cast<size_t>(std::lround((320.0f - v.pos.y) / 20.0f))];
+      most = std::max(most, alphaOf(v.col));
+    }
+    return a;
+  };
+  for (uint32_t i = 0; i < n; ++i) pos[i] = i < 7 ? -0.6f : i > 9 ? 0.6f : -0.6f + 0.3f * static_cast<float>(i - 6);
+  const std::array<uint32_t, n> jump = draw();
+  for (uint32_t i = 0; i < n; ++i) {
+    CAPTURE(i);
+    if (i < 7 || i > 9) CHECK(jump[i] > 100);  // the two sounds, up to their last rows
+    else CHECK(jump[i] < 12);
+  }
+  // One row alone on the other side is a sound; and one that drifts is as bright as one that stands.
+  pos.fill(-0.6f);
+  const uint32_t still = draw()[8];
+  pos[8] = 0.6f;
+  CHECK(draw()[8] == still);
+  for (uint32_t i = 0; i < n; ++i) pos[i] = 0.02f * static_cast<float>(i);
+  CHECK(draw()[8] == still);
 }
 
 // ---- pictures and costs ----------------------------------------------------------------------------------------------------------

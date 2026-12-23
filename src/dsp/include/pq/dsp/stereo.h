@@ -8,10 +8,12 @@
 // freq_axis.h; `points` of them) the auto- and cross-spectra are summed over the point's bins (at least 2: coherence of
 // one bin is 1 by construction) and give
 //   level     dB of the pair (ENBW-normalised), eased with attack / release
-//   pos       (R − L) / (R + L) in power, eased with release (−1 hard left … +1 hard right); held below `holdFloorDb`
+//   pos       (R − L) / (R + L) in power, averaged on release (−1 hard left … +1 hard right); held below floorDb
 //   coherence |avg L·conj(R)| / sqrt(avg|L|² · avg|R|²) — the spectra averaged first (Welch) on `coherenceMs`; a
 //             single frame's ratio is ~1 whatever the input
-//   width     1 − coherence, eased on coherenceMs, damped while the position moves (PQ: moving content keeps its shape)
+//   width     1 − coherence, averaged on coherenceMs
+// What a sound was before counts in all these averages only as much as it still sounds (fadePast()): the first sound after
+// a silence is where it is and as wide as it is at once.
 //   monoDb    10 log10((avg|L|² + avg|R|² + 2 Re avg L·conj(R)) / (avg|L|² + avg|R|²)): what the band gains (+3 dB:
 //             identical channels) or loses (→ −∞: R = −L) summed to mono; not gated by coherence (parts: kStereoMono)
 // and optionally (parts):
@@ -34,6 +36,7 @@
 #include <span>
 #include <vector>
 
+#include "pq/core/aligned_buffer.h"
 #include "pq/dsp/freq_axis.h"
 
 namespace pq::dsp {
@@ -61,27 +64,45 @@ struct CrossSpectrumConfig {
   bool operator==(const CrossSpectrumConfig&) const = default;
 };
 
-// The ballistics of a point: how its level, position and width follow what is analysed, `seconds` on from the last time.
-// The Visualizer's stereo pane (VS.2) moves its sources by the same rule.
+// How much the past counts in averages (VS.3). An average is (Σ past · keep + now · coef); `keep` is 1 − coef while a sound
+// lasts, and less as soon as what it was made of no longer sounds: it never weighs more than kStillSounds times the power that
+// is heard now, and when it gets louder no more than that part of it was there before. So after a pause, however short, the
+// new sound decides alone, and a loud one is not judged by the quiet one under it. (Within 6 dB it is the same sound: the
+// power of steady noise moves that much.)
+//   heard    the power around each place now, before  the last time's
+//   mean     its average with the same coef, kept here (0 at first)
+//   keep     what the past of the caller's sums is to be multiplied by
+// n: a multiple of 8; all aligned to 32.
+inline constexpr float kStillSounds = 4.0f;
+void fadePast(const float* heard, const float* before, float* mean, float* keep, uint32_t n, float coef) noexcept;  // RT-safe
+
+// The ballistics of a stereo image: how the level, position and width of its points follow what is analysed, `seconds` on
+// from the last time. The Visualizer's stereo pane (VS.2) moves its sources by the same rule.
 struct StereoEase {
-  float attack = 1.0f, release = 1.0f, coherence = 1.0f, moving = 0.0f;
+  float attack = 1.0f, release = 1.0f, coherence = 1.0f;
   bool hold = true;
   float floorDb = -72.0f;
   StereoEase() = default;
   StereoEase(const CrossSpectrumConfig& c, float seconds) noexcept : hold(c.holdPos), floorDb(c.floorDb) {
     auto coef = [&](float ms) { return 1.0f - std::exp(-seconds / std::max(1e-4f, ms * 0.001f)); };
     attack = coef(c.attackMs), release = coef(c.releaseMs), coherence = coef(c.coherenceMs);
-    moving = 0.32f / seconds;  // (60 at 256 samples of 48 kHz: the same speed damps alike at any hop)
   }
-  void step(float& db, float& pos, float& width, float dbNow, float posNow, float widthNow) const noexcept {
-    db += (dbNow - db) * (dbNow > db ? attack : release);
-    if (!hold || dbNow > floorDb) {
-      const float prev = pos;
-      pos += (posNow - pos) * release;
-      const float damp = 1.0f / (1.0f + std::fabs(pos - prev) * moving);  // moving content keeps its shape
-      width += (widthNow - width) * coherence * damp;
-    }
-  }
+  // n points (at most kMax, all arrays aligned to 32 and a multiple of 8 long).
+  static constexpr uint32_t kMax = 2048;
+  struct Shown {
+    float *db, *pos, *width;
+  };
+  // What the averages remember; all 0: nothing (the next sound decides alone).
+  struct Past {
+    float *heard, *meanPos, *meanWidth, *weightPos, *weightWidth;
+  };
+  struct Now {
+    const float *db, *pos, *width;
+    const float* power;  // of the point: how much this moment counts
+    const float* heard;  // the power around it, 0: none worth calling a sound; steadier than `power`, for fadePast()
+  };
+  // Under the floor a point's place is held, or (hold off) goes where `now` says at the averages' pace.
+  void step(const Shown& s, const Past& p, const Now& now, uint32_t n) const noexcept;  // RT-safe
 };
 struct StereoPoint {
   float hz = 0.0f, db = -140.0f, pos = 0.0f, width = 0.0f, coherence = 0.0f;
@@ -137,8 +158,14 @@ private:
   struct Accum {
     double sL = 0.0, sR = 0.0, xRe = 0.0, xIm = 0.0;
   };
-  std::vector<Accum> acc_;
+  std::vector<Accum> acc_, now_;  // the averages, and what goes into them
+  static constexpr int32_t kAround = 3;
   std::vector<StereoPoint> pts_;
+  // Per point (rounded up to 8): what is shown, what is analysed, and what the averages remember (StereoEase, fadePast).
+  enum Lane : uint32_t { kDb, kPos, kWidth, kDbNow, kPosNow, kWidthNow, kPower, kSeen, kSeenBefore, kMeanPos, kMeanWidth, kWeightPos, kWeightWidth, kHeard, kHeardBefore, kMeanHeard, kKeep, kLanes };
+  float* lane(Lane l) noexcept { return lanes_.data() + static_cast<size_t>(l) * stride_; }
+  AlignedBuffer<float> lanes_;
+  uint32_t stride_ = 0;
   std::vector<float> heat_;
   std::vector<StereoParticle> parts_;
   struct Peak {

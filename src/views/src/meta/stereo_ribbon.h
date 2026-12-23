@@ -68,6 +68,7 @@ struct RibbonLook {
 //              in the same place. (One mesh whose index list is sorted per row: the vertices of a ribbon are shared.)
 //   opacity    its level; the wider, the more transparent (the same sound over more room), most at its position, so
 //              the ridge down a wide ribbon is where it sits
+//   passing    from one sound at the left to the next one up at the right it goes unseen: nothing sounds in between
 //   glow       a halo beside it, brighter and farther the louder
 //   edge       one that takes more than half of the image is too thin to show where it ends: a line there, 1 px, instead of
 //              the halo
@@ -96,6 +97,7 @@ private:
     float x, half, level;  // device px
     uint32_t vertex;
   };
+  static float passing(const Row* below, const Row& at, const Row* above) noexcept;
   std::vector<Row> rows_;
   uint32_t quads_ = 0;
 };
