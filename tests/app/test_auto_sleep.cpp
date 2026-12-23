@@ -362,8 +362,14 @@ TEST_CASE("TB.5 folder: two open projects share it: neither's Clear or limit tak
     CHECK((x.ok || y.ok));
     for (const auto* r : {&x, &y})
       if (!r->ok) CHECK_MESSAGE(r->error.find("same render") != std::string::npos, r->error);
-    if (!x.ok) ask(*a, f.lead), CHECK(take(*a).cached);
-    if (!y.ok) ask(*b, f.lead), CHECK(take(*b).cached);
+    if (!x.ok) {
+      ask(*a, f.lead);
+      CHECK(take(*a).cached);
+    }
+    if (!y.ok) {
+      ask(*b, f.lead);
+      CHECK(take(*b).cached);
+    }
     CHECK(o.sleepUsers->writing.empty());
   }
   CHECK(o.sleepUsers->services.empty());

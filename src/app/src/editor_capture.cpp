@@ -24,11 +24,13 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <thread>
 
 #include "pq/app/editor_capture.h"
 #include "pq/app/gl_capture.h"
+#include "pq/ui/gpu.h"
 
 namespace pq::app {
 
@@ -97,6 +99,7 @@ std::future<Result<std::unique_ptr<CaptureDevice>>> CaptureDevice::createAsync(c
   std::vector<uint8_t> id;
   if (luid != nullptr) id.assign(luid, luid + 8);
   return std::async(std::launch::async, [id = std::move(id), first = std::move(first), done = std::move(done)]() -> Result<std::unique_ptr<CaptureDevice>> {
+    std::unique_lock driver(ui::gpuDriverStart());  // (never while the app's Vulkan device is being made)
     if (first) first();
     // (the WinRT device made here is used from the UI thread and the capture threads: the process keeps its
     // multi-threaded apartment for good, so this thread's end takes nothing with it)
@@ -108,6 +111,7 @@ std::future<Result<std::unique_ptr<CaptureDevice>>> CaptureDevice::createAsync(c
     } catch (const winrt::hresult_error& e) {
       r = hrError("the capture device", e.code());
     }
+    driver.unlock();
     if (done) done();
     return r;
   });
