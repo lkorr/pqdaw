@@ -1128,7 +1128,7 @@ TEST_CASE("visualizer stereo: standing still it is the print at the start marker
   s.d.advance(2.0);
   CHECK(s.d.framesDrawn() == frames);
   CHECK_FALSE(p.moving());
-  // The track was edited: the print is older. Printed again (Print Song): it is there at once.
+  // The track was edited: the print is older. Printed again: it is there at once.
   s.port.list[0].revision = 2;
   s.port.changed();
   s.d.advance(0.5);

@@ -166,7 +166,7 @@ public:
     }
     // The revision a grid column was printed at (0: never).
     uint32_t revision(uint32_t source, int64_t column) const noexcept;
-    // Whether every column of [from, to) was printed at `revision` or later (Print Song asks what is missing).
+    // Whether every column of [from, to) was printed at `revision` or later.
     bool printed(uint32_t source, Ticks from, Ticks to, uint32_t revision) const noexcept;
     // Σ power × ticks of a source's cells in the regions (which must not overlap): what shares are made of. Whole stretches
     // are read from the coarse levels: 16 sources over 8 bars take 0.05 ms, 0.8 with a pan range or as

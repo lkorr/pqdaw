@@ -60,7 +60,7 @@ public:
   // The newest analysed column of a source, for the stereo image; null: it is silent or not analysed.
   virtual const dsp::SourceColumn* newest(uint32_t source) = 0;
   // Set by the window. The app calls it (UI thread, at most once per frame) when sources() changed, a revision included,
-  // and when something was printed while the transport stands still (the tail of what just stopped, Print Song): while it
+  // and when something was printed while the transport stands still (the tail of what just stopped): while it
   // plays the window looks by itself.
   std::function<void()> changed;
 };
