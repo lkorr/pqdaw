@@ -446,24 +446,29 @@ void PrintPane::readPointer() {
     const uint32_t r0 = rowIn(rowAtY(at.y + reach)), r1 = rowIn(rowAtY(at.y - reach)) + 1;
     struct Heard {
       const PrintPicture::Source* source = nullptr;
-      uint8_t level = 0;
+      float db = -1e9f;  // through the EQs of now, as it is drawn
     } first, second;
+    const uint32_t here = rowIn(rowAtY(at.y));
     const PrintStore::View view = port_.prints().view(false);
     for (const PrintPicture::Source& s : sources_) {
       uint8_t most = 0;
+      uint32_t revision = 0;
       view.blocks(s.number, c0, c1, level, [&](const PrintStore::Block& b) {
         if (!b.cells) return;
         const int64_t each = PrintStore::span(b.level);
         for (int64_t k = std::max<int64_t>(0, (c0 - b.column) / each); k < b.columns && b.column + k * each < c1; ++k)
-          for (uint32_t row = r0; row < r1; ++row) most = std::max(most, b.levels[static_cast<size_t>(k) * kRows + row]);
+          for (uint32_t row = r0; row < r1; ++row)
+            if (const uint8_t v = b.levels[static_cast<size_t>(k) * kRows + row]; v > most) most = v, revision = b.revisions[k].load(std::memory_order_relaxed);
       });
-      if (most > first.level) second = std::exchange(first, {&s, most});
-      else if (most > second.level) second = {&s, most};
+      if (most == 0) continue;
+      const float db = PrintStore::levelDb(most) + picture_.changeDb(s, revision, static_cast<double>(c0) * kColumn, static_cast<double>(c1) * kColumn, here);
+      if (db > first.db) second = std::exchange(first, {&s, db});
+      else if (db > second.db) second = {&s, db};
     }
     const double row = rowAtY(at.y);
     const float hz = dsp::sourceRowHz(static_cast<float>(row));
     // (Under the picture's black there is nothing to see.)
-    if (first.source != nullptr && PrintStore::levelDb(first.level) + kTiltDb * std::log2(hz / 1000.0f) > floorDbAt(hz)) {
+    if (first.source != nullptr && first.db + kTiltDb * std::log2(hz / 1000.0f) > floorDbAt(hz)) {
       strongest = first.source->number;
       auto say = [&](const Heard& h, Rgba ink) {
         PointerLine l;
@@ -472,12 +477,12 @@ void PrintPane::readPointer() {
         l.swatch = packed(rgbOf(rampAt(h.source->colour, static_cast<float>(row) / static_cast<float>(kRows))));
         l.ink = ink;
         char buf[24];
-        std::snprintf(buf, sizeof buf, "\xE2\x88\x92%.0f dB", static_cast<double>(std::fabs(PrintStore::levelDb(h.level))));
+        std::snprintf(buf, sizeof buf, "\xE2\x88\x92%.0f dB", static_cast<double>(std::fabs(h.db)));
         l.value = buf;
         lines.push_back(std::move(l));
       };
       say(first, rgba(255, 255, 255, 235));
-      if (second.source != nullptr && PrintStore::levelDb(first.level) - PrintStore::levelDb(second.level) <= kRunnerDb) say(second, rgba(255, 255, 255, 190));
+      if (second.source != nullptr && first.db - second.db <= kRunnerDb) say(second, rgba(255, 255, 255, 190));
     }
     char freq[24], note[24], bar[kRulerLabelMaxChars], text[128];
     stereo::hzText(hz, freq, sizeof freq);
@@ -522,8 +527,9 @@ PrintPicture::Span PrintPane::span() const noexcept {
   return {origin_, devicePxPerTick(), static_cast<float>(r.x), static_cast<float>(r.right())};
 }
 
-void PrintPane::setSources(std::span<const PrintPicture::Source> sources) {
+void PrintPane::setSources(std::span<const PrintPicture::Source> sources, RowGainPtr all) {
   picture_.setSources(sources);
+  picture_.setAll(std::move(all));
   sources_.assign(sources.begin(), sources.end());
   readPointer();
   printsChanged();
@@ -698,8 +704,9 @@ void PrintPane::onTimer(uint32_t id) {
     if (!away) printsChanged();
     if (onAway) onAway();
   }
-  if (away) playTimer_ = requestTimer(kAway);
-  else readPlayhead();
+  if (!away) readPlayhead();
+  else if (ctx_.transport().playhead().playing) playTimer_ = requestTimer(kAway);  // (where the port hears that something plays)
+  else refreshTransport();
 }
 
 void PrintPane::readPlayhead() {

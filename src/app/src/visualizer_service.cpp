@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <limits>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -16,6 +17,7 @@
 #include "pq/app/project_link.h"
 #include "pq/core/denormal_guard.h"
 #include "pq/document/audibility.h"
+#include "pq/document/paint_eq.h"
 #include "pq/dsp/source_analyzer.h"
 #include "pq/engine/source_taps.h"
 #include "visualizer_revisions.h"
@@ -124,10 +126,11 @@ public:
   // From tap frame `from` on: printed at `revision`, or not at all, `latency` frames late.
   struct State {
     double from = 0.0;
-    uint32_t revision = 1;
+    uint32_t revision = kLooseRevision;  // kLooseRevision: only where nothing is printed at `current` or later
     bool print = false;
     double latency = 0.0;
-    bool sameAs(const State& o) const noexcept { return revision == o.revision && print == o.print && latency == o.latency; }
+    uint32_t current = 0;
+    bool sameAs(const State& o) const noexcept { return revision == o.revision && print == o.print && latency == o.latency && current == o.current; }
   };
   struct Add {
     uint32_t slot = 0;
@@ -202,12 +205,14 @@ public:
     }
     cv_.notify_all();
   }
-  // The tracks the documents compared so far changed; the newest of them. False: nothing new.
-  bool compared(uint64_t& serial, std::vector<uint32_t>& tracks) {
+  // The tracks the documents compared so far changed, and those of which only exact EQs did (a track may be in both);
+  // the newest of the documents. False: nothing new.
+  bool compared(uint64_t& serial, std::vector<uint32_t>& tracks, std::vector<uint32_t>& painted) {
     std::lock_guard lock(mutex_);
     if (compared_ == serial) return false;
     serial = compared_;
     tracks = std::exchange(changedTracks_, {});
+    painted = std::exchange(paintedTracks_, {});
     return true;
   }
   // Until off the UI is notified (it waits for an edit to land): at every turn, after Options::landSeconds six times in as
@@ -463,17 +468,18 @@ private:
     size_t k = s.states.size() - 1;
     while (k > 0 && s.states[k].from > from) --k;
     const State now = s.states[k];
-    bool print = now.print;
+    bool print = now.print, loose = false;
     for (size_t i = 0; i < s.states.size() && print; ++i) {
       const bool ended = i + 1 < s.states.size() && s.states[i + 1].from <= c.centre - reach;
       if (ended || s.states[i].from >= c.centre + reach) continue;
       print = s.states[i].print && s.states[i].latency == now.latency;
+      loose = loose || s.states[i].revision == kLooseRevision;
     }
     while (s.states.size() > 1 && s.states[1].from <= c.centre - reach) s.states.erase(s.states.begin());
     bool any = false;
     if (print)
       print_->spans(from - now.latency, from + c.frames - now.latency, [&](double a, double b) {
-        store_.write(s.slot, a, b, now.revision, c);
+        store_.write(s.slot, a, b, loose ? kLooseRevision : now.revision, c, loose ? s.states.back().current : 0);
         any = true;
       });
     if (!any) {
@@ -522,12 +528,14 @@ private:
     }
     if (p == nullptr) return false;
     const double t0 = seconds();
-    std::vector<uint32_t> tracks = revisions_.changed(p, plugins);
+    std::vector<uint32_t> tracks = revisions_.changed(p, plugins), painted = revisions_.takePaintOnly();
+    std::erase_if(tracks, [&](uint32_t t) { return std::binary_search(painted.begin(), painted.end(), t); });
     compareMs_.store(std::max(compareMs_.load(std::memory_order_relaxed), (seconds() - t0) * 1e3), std::memory_order_relaxed);
     comparisons_.fetch_add(1, std::memory_order_relaxed);
     std::lock_guard lock(mutex_);
     compared_ = serial;
     changedTracks_.insert(changedTracks_.end(), tracks.begin(), tracks.end());
+    paintedTracks_.insert(paintedTracks_.end(), painted.begin(), painted.end());
     return true;
   }
 
@@ -543,7 +551,7 @@ private:
   doc::Snapshot compare_;
   std::vector<doc::DeviceId> comparePlugins_;
   uint64_t compareSerial_ = 0, compared_ = 0;
-  std::vector<uint32_t> changedTracks_;
+  std::vector<uint32_t> changedTracks_, paintedTracks_;
   double remindUntil_ = 0.0;
   std::atomic<bool> remind_{false}, parked_{false}, printedStill_{false};
   std::atomic<uint64_t> frame_{0};  // end_, for poke()
@@ -571,7 +579,12 @@ private:
 struct VisualizerService::Row {
   doc::TrackId track;
   uint32_t slot = engine::kNoSourceSlot;
-  uint32_t revision = 1;     // what its print must carry to be up to date
+  uint32_t revision = kLooseRevision + 1;  // what is printed next carries it
+  uint32_t current = kLooseRevision + 1;   // what its print must carry to be up to date
+  bool painted = false;      // only its exact EQs are others: a new revision with the next label()
+  std::shared_ptr<const views::PaintLog> paint;
+  uint32_t given = 0;        // the last revision something may have been printed at (ended())
+  uint32_t labelled = 0;     // the revision `paint` goes up to
   bool print = true;         // no solo changes what is heard of it
   double delayMs = 0.0;      // its Track Delay
   Worker::State posted;      // what the worker was last told
@@ -580,6 +593,11 @@ struct VisualizerService::Row {
   std::unique_ptr<dsp::SourceColumn> column;  // newest(): the UI's copy
   uint64_t serial = 0;
   uint64_t stale = ~uint64_t{0};  // the one that was there when the UI came back after not looking: old
+  // `posted` holds no longer, having held for `frames`: a column carries a revision only where all its windows see of the
+  // sound was heard in one state (Worker::column), so one that held for less than a long window is on none.
+  void ended(double frames, double rate) noexcept {
+    if (posted.print && frames >= 0.12 * rate) given = std::max(given, posted.revision);
+  }
 };
 
 VisualizerService::VisualizerService(ProjectLink& link, doc::Snapshot p, Options options)
@@ -648,7 +666,8 @@ void VisualizerService::sync(bool reset) {
     s.group = t.kind == doc::TrackKind::Group;
     s.isReturn = t.kind == doc::TrackKind::Return;
     s.sounds = !s.isReturn || std::find(fed.begin(), fed.end(), t.id.value) != fed.end();
-    s.revision = row.revision;
+    s.revision = row.current;
+    s.paint = row.paint;
     next.push_back(std::move(row));
     list.push_back(std::move(s));
   });
@@ -673,7 +692,8 @@ void VisualizerService::addTap(Row& r) {
   const double hold = kRingSeconds * rate + std::max(0.0, r.delayMs) * 1e-3 * rate;
   const uint32_t capacity = std::bit_ceil(std::max(static_cast<uint32_t>(hold), 4 * std::max(block, kRead)));
   r.tap = std::make_shared<engine::SourceTap>(capacity, std::max(block, 1u));
-  r.posted = {0.0, r.revision, false, link_.sourceLatency(r.slot)};  // nothing is printed until land() says what plays
+  r.ended(std::numeric_limits<double>::infinity(), rate);
+  r.posted = {0.0, r.revision, false, link_.sourceLatency(r.slot), r.current};  // nothing is printed until land() says what plays
   worker_->add({r.slot, r.tap, r.fresh, r.posted});
   landing_ = true;
 }
@@ -697,6 +717,11 @@ void VisualizerService::open() {
   worker_->open(clock_, link_.engine().config().sampleRate);
   for (Row& r : rows_) addTap(r);
   solo(0);
+  const std::span<const doc::ParamRef> held = link_.overriddenAutomation();
+  if (!std::equal(held.begin(), held.end(), overridden_.begin(), overridden_.end())) {  // (while nobody looked)
+    overridden_.assign(held.begin(), held.end());
+    for (Row& r : rows_) r.painted = true;  // (label() finds out which are the same)
+  }
   publishTaps();
   ask();
   landing_ = true;
@@ -757,6 +782,7 @@ void VisualizerService::onEdit(const doc::StoreEvent& e) {
     stale_ = dirty_ = true;  // a name, a colour, a Track Delay, a send (does a return sound?): sync() when somebody asks
   if (!looking_) return;
   solo(frame);
+  if (!reset) painted(*e.before, frame);
   ask();
   landing_ = true;
   editedAt_ = seconds();
@@ -775,10 +801,73 @@ void VisualizerService::solo(uint64_t frame) {
   for (Row& r : rows_) {
     r.print = !std::binary_search(altered.begin(), altered.end(), r.track.value);
     if (r.print || !r.posted.print) continue;
+    r.ended(static_cast<double>(frame) - r.posted.from, link_.engine().config().sampleRate);
     r.posted.from = static_cast<double>(frame);
     r.posted.print = false;
     worker_->state(r.slot, r.posted);
   }
+}
+
+void VisualizerService::painted(const doc::Project& before, uint64_t frame) {
+  const std::span<const doc::ParamRef> held = link_.overriddenAutomation();
+  const bool wires = before.wires != doc_->wires, hands = !std::equal(held.begin(), held.end(), overridden_.begin(), overridden_.end());
+  for (Row& r : rows_) {
+    if (!hands && (!r.posted.print || r.posted.revision == kLooseRevision)) continue;
+    const doc::Track *a = doc::findTrackPtr(before, r.track), *b = doc::findTrackPtr(*doc_, r.track);
+    if (a == nullptr || b == nullptr || (a == b && !wires && !hands)) continue;
+    std::vector<doc::PaintEq> was = doc::paintEqs(before, r.track), is = doc::paintEqs(*doc_, r.track);
+    if (hands) {
+      // What an override changes is no difference of the documents.
+      std::vector<doc::PaintEq> then = is;
+      doc::playKnobs(then, overridden_), doc::playKnobs(was, overridden_), doc::playKnobs(is, held);
+      if (!(then == is)) r.painted = landing_ = true;
+    }
+    if (was == is || !r.posted.print || r.posted.revision == kLooseRevision) continue;
+    r.ended(static_cast<double>(frame) - r.posted.from, link_.engine().config().sampleRate);
+    r.posted.from = static_cast<double>(frame);
+    r.posted.revision = kLooseRevision;
+    r.posted.current = r.current;
+    worker_->state(r.slot, r.posted);
+  }
+  overridden_.assign(held.begin(), held.end());
+}
+
+void VisualizerService::label(size_t row) {
+  Row& r = rows_[row];
+  if (std::exchange(r.painted, false)) ++r.revision;
+  if (r.labelled == r.revision) return;
+  r.labelled = r.revision;
+  std::vector<doc::PaintEq> now = doc::paintEqs(*doc_, r.track);
+  doc::playKnobs(now, overridden_);
+  // A state nothing was printed at (a step of a drag: only loosely until land()) says nothing about any column. This one takes
+  // its place, else a drag of a few seconds would push out every state the song was printed at.
+  const bool unused = r.paint != nullptr && r.paint->back().revision > r.given && !(r.posted.print && r.posted.revision >= r.paint->back().revision);
+  const size_t states = r.paint != nullptr ? r.paint->size() - (unused ? 1 : 0) : 0;
+  const std::vector<std::shared_ptr<const doc::PaintEq>>* last = states > 0 ? &(*r.paint)[states - 1].eqs : nullptr;
+  std::vector<std::shared_ptr<const doc::PaintEq>> eqs;
+  bool same = last != nullptr && last->size() == now.size();
+  for (doc::PaintEq& e : now) {
+    std::shared_ptr<const doc::PaintEq> kept;
+    if (last != nullptr)
+      for (const auto& x : *last)
+        if (x->id == e.id && *x == e) kept = x;
+    if (kept == nullptr) kept = std::make_shared<const doc::PaintEq>(std::move(e));
+    same = same && kept == (*last)[eqs.size()];
+    eqs.push_back(std::move(kept));
+  }
+  if (!same || unused) {
+    auto log = std::make_shared<views::PaintLog>();
+    if (states > 0) log->assign(r.paint->begin(), r.paint->begin() + static_cast<std::ptrdiff_t>(states));
+    if (!same && log->size() == kPaintStates) {
+      log->erase(log->begin());
+      r.current = std::max(r.current, log->front().revision);
+    }
+    if (!same) log->push_back({r.revision, std::move(eqs)});
+    r.paint = std::move(log);
+  }
+  list_[row].revision = r.current;
+  list_[row].paint = r.paint;
+  dirty_ = true;
 }
 
 void VisualizerService::onPlugins(std::span<const doc::DeviceId> devices) {
@@ -808,9 +897,11 @@ void VisualizerService::land() {
     }
   if (taps) publishTaps();
   const double from = static_cast<double>(now()) + (asleep ? 0.0 : kSettleSeconds * rate);
+  for (size_t i = 0; i < rows_.size(); ++i) label(i);  // (a row that sync() added)
   for (Row& r : rows_) {
-    const Worker::State next{from, r.revision, r.print, link_.sourceLatency(r.slot)};
+    const Worker::State next{from, r.revision, r.print, link_.sourceLatency(r.slot), r.current};
     if (next.sameAs(r.posted)) continue;
+    r.ended(std::numeric_limits<double>::infinity(), rate);
     r.posted = next;
     worker_->state(r.slot, next);
   }
@@ -820,18 +911,26 @@ void VisualizerService::land() {
 
 void VisualizerService::pump() {
   if (looking_) {
+    if (const auto held = link_.overriddenAutomation(); !std::equal(held.begin(), held.end(), overridden_.begin(), overridden_.end())) {
+      painted(*doc_, now());  // (Re-enable Automation, a touch let go: nothing was edited)
+      worker_->remind(true);
+    }
     if (const uint64_t l = link_.sourceLatencySerial(); l != latencySerial_) {
       latencySerial_ = l;
       landing_ = true;
       worker_->remind(true);
     }
-    std::vector<uint32_t> tracks;
-    if (worker_->compared(answered_, tracks))
-      for (size_t i = 0; i < rows_.size(); ++i)
-        if (std::find(tracks.begin(), tracks.end(), rows_[i].track.value) != tracks.end()) {
-          list_[i].revision = ++rows_[i].revision;
-          dirty_ = true;
-        }
+    std::vector<uint32_t> tracks, repainted;
+    if (worker_->compared(answered_, tracks, repainted))
+      for (size_t i = 0; i < rows_.size(); ++i) {
+        const auto in = [&](const std::vector<uint32_t>& v) { return std::find(v.begin(), v.end(), rows_[i].track.value) != v.end(); };
+        rows_[i].painted = rows_[i].painted || in(repainted);
+        if (!in(tracks)) continue;
+        list_[i].revision = rows_[i].current = ++rows_[i].revision;
+        dirty_ = true;
+      }
+    if (answered_ == asked_)
+      for (size_t i = 0; i < rows_.size(); ++i) label(i);
     land();
     worker_->poke(*clock_);
   }

@@ -54,7 +54,8 @@ public:
   std::function<void()> onAway;  // while playing: it left the screen, or is back
   std::function<void(std::optional<uint32_t>)> onPointed;  // another source (its number) is the strongest under the pointer
 
-  void setSources(std::span<const PrintPicture::Source> sources);
+  // `all`: what is done to all of them together (PrintPicture::setAll).
+  void setSources(std::span<const PrintPicture::Source> sources, RowGainPtr all = nullptr);
   // Everything in view is looked at again at the next frame: something was printed while nothing plays
   // (VisualizerPort::changed).
   void printsChanged();

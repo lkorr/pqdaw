@@ -1,0 +1,795 @@
+// VS.4 / VS.4b / VS.5: painting on an EQ (pq/document/paint_eq.h).
+#include "pq/document/paint_eq.h"
+
+#include <algorithm>
+#include <cmath>
+#include <memory>
+#include <utility>
+
+#include "edit_common.h"
+#include "edit_paths.h"
+#include "pq/document/edit_automation.h"
+#include "pq/document/edit_modules.h"
+#include "pq/document/main_path.h"
+#include "pq/document/modules.h"
+#include "pq/document/note_devices.h"
+#include "pq/meta/registry.h"
+
+namespace pq::doc {
+
+namespace {
+
+const Device* memberOf(const std::vector<DevicePtr>& list, DeviceId id) noexcept {
+  for (const DevicePtr& d : list)
+    if (d->id == id) return d.get();
+  return nullptr;
+}
+
+// How many blocks and cables an EQ as it is made has inside, without Mix blocks: more or fewer, and it was rebuilt or is modulated.
+struct Shape {
+  size_t blocks = 0, wires = 0;          // without its bands (chain A: In → Out)
+  size_t bandBlocks = 0, bandWires = 0;  // in a band
+};
+BlockSet emptyEq(IdSource& ids);
+const Shape& shape() {
+  static const Shape s = [] {  // lint-static-ok: immutable, UI thread and workers, never on the audio thread
+    IdSource ids;
+    const BlockSet eq = emptyEq(ids), band = eqBandBlocks(ids);
+    const auto blocks = [](const BlockSet& set) {
+      return static_cast<size_t>(std::count_if(set.devices.begin() + 1, set.devices.end(), [](const DevicePtr& d) { return !isGroupMixBlock(*d); }));
+    };
+    return Shape{blocks(eq), eq.wires.size(), blocks(band), band.wires.size()};
+  }();
+  return s;
+}
+
+// A new EQ without bands: the default one's four and their wires left out, chain A's In → Out, the strip empty.
+BlockSet emptyEq(IdSource& ids) {
+  BlockSet set = eqBlocks(ids);
+  const DeviceId eq = set.devices.front()->id;
+  DeviceId chain;
+  for (const DevicePtr& d : set.devices)
+    if (d->group == eq && bandChainOf(*d) == 1) chain = d->id;
+  std::vector<DeviceId> gone;
+  for (const DevicePtr& d : set.devices)
+    if (d->group == chain) gone.push_back(d->id);
+  const size_t bands = gone.size();
+  for (const DevicePtr& d : set.devices)
+    if (std::find(gone.begin(), gone.begin() + static_cast<std::ptrdiff_t>(bands), d->group) != gone.begin() + static_cast<std::ptrdiff_t>(bands))
+      gone.push_back(d->id);
+  std::sort(gone.begin(), gone.end());
+  const auto isGone = [&](DeviceId d) { return std::binary_search(gone.begin(), gone.end(), d); };
+  std::erase_if(set.devices, [&](const DevicePtr& d) { return isGone(d->id); });
+  std::erase_if(set.wires, [&](const Wire& w) { return isGone(w.from) || isGone(w.to); });
+  Wire through;
+  through.id = ids.wire();
+  through.from = through.to = chain;
+  through.port = std::string(kGroupInPort);
+  through.param = std::string(kGroupOutPort);
+  through.law = WireLaw::Raw;
+  set.wires.push_back(std::move(through));
+  auto group = std::make_shared<Device>(*set.devices.front());
+  const std::vector<BandInfo> none[2];
+  if (group->panel) group->panel = std::make_shared<const Panel>(layEqStrip(*group->panel, none));
+  set.devices.front() = std::move(group);
+  return set;
+}
+
+// ---- a band's curves --------------------------------------------------------------------------------------------------
+
+struct BandCurves {
+  dsp::Curve frequency, q, gain;
+};
+const BandCurves& bandCurves() {
+  static const BandCurves c = [] {  // lint-static-ok: immutable, never on the audio thread
+    IdSource ids;
+    BandCurves out;
+    for (const DevicePtr& d : eqBandBlocks(ids).devices) {
+      const dsp::Curve* v = d->curve(kValueParam);
+      if (v == nullptr) continue;
+      switch (bandRole(*d)) {
+        case BandRole::Frequency: out.frequency = *v; break;
+        case BandRole::Q: out.q = *v; break;
+        case BandRole::Gain: out.gain = *v; break;
+        default: break;
+      }
+    }
+    return out;
+  }();
+  return c;
+}
+const dsp::Curve* curveOf(BandRole role) {
+  const BandCurves& c = bandCurves();
+  return role == BandRole::Frequency ? &c.frequency : role == BandRole::Q ? &c.q : role == BandRole::Gain ? &c.gain : nullptr;
+}
+
+// ---- reading ------------------------------------------------------------------------------------------------------------
+
+PaintParam paintParam(const Device& block) {
+  PaintParam out;
+  out.block = block.id;
+  if (const dsp::Curve* c = block.curve(kValueParam)) out.curve = *c;
+  if (const DeviceValue* v = block.param(kValueParam)) out.position = v->value;
+  return out;
+}
+
+bool sameLane(const LanePtr& a, const LanePtr& b) noexcept {
+  if (a == b) return true;
+  if (!a || !b || a->points.size() != b->points.size()) return false;
+  return std::equal(a->points.begin(), a->points.end(), b->points.begin(),
+                    [](const Breakpoint& x, const Breakpoint& y) { return x.tick == y.tick && x.value == y.value && x.curve == y.curve; });
+}
+
+bool sameParam(const PaintParam& a, const PaintParam& b) noexcept {
+  return a.curve == b.curve && sameLane(a.lane, b.lane) && (a.lane || a.position == b.position);
+}
+
+// ---- the way to the mixer -----------------------------------------------------------------------------------------------
+
+// The cables of one track: those that start at a block of it, those that end at one or in its mixer. In id order each.
+struct Cables {
+  const Track& track;
+  DeviceIndex blocks;
+  std::vector<const Wire*> from, to, mixer;
+  Cables(const Project& p, const Track& t) : track(t), blocks(t.devices) {
+    for (const Wire& w : wiresOf(p)) {
+      if (w.from.valid() && blocks.has(w.from)) from.push_back(&w);
+      if (w.toMixer()) {
+        if (w.mixer == t.id && w.param.empty()) mixer.push_back(&w);
+      } else if (!w.toRecordInput() && blocks.has(w.to)) {
+        to.push_back(&w);
+      }
+    }
+    std::stable_sort(from.begin(), from.end(), [](const Wire* a, const Wire* b) { return a->from < b->from; });
+    std::stable_sort(to.begin(), to.end(), [](const Wire* a, const Wire* b) { return a->to < b->to; });
+  }
+  std::span<const Wire* const> out(DeviceId d) const noexcept {
+    const auto r = std::equal_range(from.begin(), from.end(), d, Less{true});
+    return {r.first, r.second};
+  }
+  std::span<const Wire* const> into(DeviceId d) const noexcept {
+    const auto r = std::equal_range(to.begin(), to.end(), d, Less{false});
+    return {r.first, r.second};
+  }
+
+private:
+  struct Less {
+    bool source;
+    DeviceId of(const Wire* w) const noexcept { return source ? w->from : w->to; }
+    bool operator()(const Wire* w, DeviceId d) const noexcept { return of(w) < d; }
+    bool operator()(DeviceId d, const Wire* w) const noexcept { return d < of(w); }
+  };
+};
+
+// Whether block `d` (an atom, an analyser) gives, for a sound at its input `port`, that sound times what its other inputs say, or
+// filtered by it, or as it is.
+bool passes(const Device& d, std::string_view port) noexcept {
+  if (isMetaDevice(d)) {
+    const meta::Type* t = meta::findType(metaDeviceType(d));
+    return t != nullptr && t->analyser && t->chainInput >= 0 && (port.empty() || port == t->inputs[static_cast<size_t>(t->chainInput)].name);
+  }
+  const std::string_view name = atomDeviceName(d);  // ("": none)
+  if (name == "svf" || name == "gain" || name == "channel" || name == "neg") return port == "x" || port.empty();
+  if (name == "gain_add") return port == "acc" || port == "x" || port.empty();
+  if (name == "crossover") return port == "x" || port == "xr" || port.empty();
+  if (name == "add" || name == "sub" || name == "mul") return port == "a" || port == "b" || port.empty();
+  if (name == "pack") return port.empty() || port.starts_with("in");
+  return name == "mux" && port.starts_with("in") && port != "index";
+}
+
+// What the Out of group `block` hears of what is in it, after the group itself: a meter beside the signal is not in it.
+std::vector<const Device*> heardOf(const Cables& c, const Device& block) {
+  std::vector<const Device*> heard{&block};
+  for (size_t i = 0; i < heard.size(); ++i)
+    for (const Wire* w : c.into(heard[i]->id)) {
+      if (i == 0 && w->param != kGroupOutPort) continue;
+      const Device* d = w->from.valid() ? c.blocks.find(w->from) : nullptr;
+      if (d != nullptr && std::find(heard.begin(), heard.end(), d) == heard.end()) heard.push_back(d);
+    }
+  return heard;
+}
+
+// Whether a sound comes out of `block` as it went in: a meter, or it is switched off.
+bool onlyShows(const Cables& c, const Device& block) {
+  if (!block.active || isBusSendDevice(block)) return true;
+  if (!isGroupDevice(block)) return isMetaDevice(block) && passes(block, kMainPort);
+  const std::vector<const Device*> heard = heardOf(c, block);
+  return std::all_of(heard.begin() + 1, heard.end(), [](const Device* d) { return isMetaDevice(*d) && passes(*d, kMainPort); });
+}
+
+// Whether what `block`, a block of the chain, does to a sound does not depend on it (EqPlace::Clear): the sound runs through
+// atoms that pass it (passes()) and nothing else, and no cable from beside the block reaches in.
+bool levelBlind(const Cables& c, const Device& block) {
+  if (!block.active || isBusSendDevice(block)) return true;  // (switched off: left out)
+  if (!isGroupDevice(block)) return passes(block, kMainPort) && c.into(block.id).size() == 1;
+  const std::vector<const Device*> heard = heardOf(c, block);
+  // Where the sound goes from the group's In on: a block, and of a group which of its two outputs (an atom's: all of them).
+  std::vector<std::pair<const Device*, std::string_view>> todo{{&block, kGroupInPort}};
+  std::vector<const Device*> products;  // it has reached by one factor
+  for (size_t i = 0; i < todo.size(); ++i) {
+    const auto [at, port] = todo[i];
+    for (const Wire* w : c.out(at->id)) {
+      if (isGroupDevice(*at) && w->port != port) continue;
+      const Device* d = w->toMixer() || w->toRecordInput() ? nullptr : c.blocks.find(w->to);
+      if (d == nullptr || (d != &block && !c.blocks.contains(block.id, *d))) return false;  // (by a side door)
+      if (d == &block || std::find(heard.begin(), heard.end(), d) == heard.end()) continue;  // (and out)
+      std::string_view out = kMainPort;
+      if (isGroupDevice(*d)) {
+        if (w->param == kMainPort) out = d->active ? kGroupInPort : kMainPort;
+        else if (w->param != kGroupOutPort) return false;
+      } else if (d->active && !passes(*d, w->param)) {
+        return false;
+      } else if (atomDeviceName(*d) == "mul") {
+        if (std::find(products.begin(), products.end(), d) != products.end()) return false;  // (the sound times itself)
+        products.push_back(d);
+      }
+      if (const std::pair<const Device*, std::string_view> next{d, out}; std::find(todo.begin(), todo.end(), next) == todo.end()) todo.push_back(next);
+    }
+  }
+  // Nothing from outside but the sound itself.
+  for (const Device* d : heard)
+    for (const Wire* w : c.into(d->id)) {
+      if (d == &block && w->param == kMainPort) continue;
+      const Device* from = w->from.valid() ? c.blocks.find(w->from) : nullptr;
+      if (from == nullptr || (from != &block && !c.blocks.contains(block.id, *from))) return false;
+    }
+  return true;
+}
+
+// Follows the sound out of the EQ to the track's mixer: PaintEq::place, next, and the oversampling of the groups around it.
+void follow(const Cables& c, const Device& eq, PaintEq& out) {
+  const Device* at = &eq;
+  out.place = EqPlace::Beside;
+  bool blind = true;
+  for (size_t hops = 0; hops <= c.blocks.size(); ++hops) {
+    const Wire* on = nullptr;
+    for (const Wire* w : c.out(at->id)) {
+      if (w->port != kMainPort) continue;
+      const bool goes = w->toMixer() ? std::find(c.mixer.begin(), c.mixer.end(), w) != c.mixer.end()
+                        : !w->toRecordInput() && ((w->param == kMainPort && c.blocks.has(w->to)) || (at->group.valid() && w->to == at->group && w->param == kGroupOutPort));
+      if (!goes) continue;
+      if (on != nullptr) return;  // (it parts)
+      on = w;
+    }
+    if (on == nullptr) return;
+    if (on->toMixer()) {
+      if (c.mixer.size() == 1) out.place = blind ? EqPlace::Clear : EqPlace::Under;
+      return;
+    }
+    size_t others = 0;  // what else comes in there
+    for (const Wire* w : c.into(on->to)) others += w->param == on->param && w != on ? 1u : 0u;
+    if (others != 0) return;
+    const Device* d = c.blocks.find(on->to);
+    if (on->param == kGroupOutPort) {  // out of the group it is in
+      if (!d->active) return;
+      for (const DevicePtr& m : c.track.devices)  // (some of what goes in may go by it)
+        if (m->group == d->id && isGroupMixBlock(*m) && (!groupMixFull(*m) || !c.into(m->id).empty())) return;
+      out.oversample = std::max(out.oversample, groupOversampleFactor(*d));
+    } else {
+      if (!out.next.valid()) out.next = d->id;
+      blind = blind && levelBlind(c, *d);
+    }
+    at = d;
+  }
+}
+
+}  // namespace
+
+double PaintParam::positionAt(double tick) const noexcept {
+  return lane ? evalAutomation(std::span<const Breakpoint>(lane->points), tick, position) : position;
+}
+double PaintParam::at(double tick) const noexcept { return dsp::evalCurveUnits(curve, positionAt(tick)); }
+
+bool operator==(const PaintParam& a, const PaintParam& b) noexcept { return a.block == b.block && sameParam(a, b); }
+
+bool PaintEq::told() const noexcept {
+  return known && outputKnown && mixKnown && std::all_of(bands.begin(), bands.end(), [](const PaintBand& b) { return b.known; });
+}
+
+bool operator==(const PaintEq& a, const PaintEq& b) noexcept {
+  if (a.active != b.active || a.known != b.known || a.form != b.form || a.place != b.place) return false;
+  if (a.outputDb != b.outputDb || a.outputKnown != b.outputKnown || a.mix != b.mix || a.mixKnown != b.mixKnown) return false;
+  if (a.oversample != b.oversample || a.bands.size() != b.bands.size()) return false;
+  return std::equal(a.bands.begin(), a.bands.end(), b.bands.begin(), [](const PaintBand& x, const PaintBand& y) {
+    return x.type == y.type && x.stages == y.stages && x.active == y.active && x.known == y.known && sameParam(x.frequency, y.frequency) &&
+           sameParam(x.q, y.q) && sameParam(x.gain, y.gain);
+  });
+}
+
+double paintPosition(BandRole role, double units) noexcept {
+  const dsp::Curve* c = curveOf(role);
+  return c != nullptr ? dsp::curvePosition(*c, dsp::curveOutput(*c, units)) : 0.0;
+}
+double paintUnits(BandRole role, double position) noexcept {
+  const dsp::Curve* c = curveOf(role);
+  return c != nullptr ? dsp::evalCurveUnits(*c, position) : 0.0;
+}
+
+namespace {
+
+// What EQ group `eq` of the track is, its chain A being `chain`.
+PaintEq readEq(const Cables& c, const Device& eq, DeviceId chain) {
+  const Track& t = c.track;
+  PaintEq out;
+  out.id = eq.id;
+  out.name = eq.name;
+  out.nested = eq.group.valid();
+  out.active = eq.active;
+  out.oversample = groupOversampleFactor(eq);
+
+  // The frame, chain A, its bands, what is in them.
+  struct Inside {
+    PaintBand band;
+    size_t blocks = 0, wires = 0;  // in it, without a Mix
+  };
+  std::vector<Inside> bands;
+  std::vector<std::pair<DeviceId, DeviceId>> inside;  // everything in the EQ, and the band it is in or is (invalid: none)
+  std::vector<DeviceId> output, mix;                  // (one each)
+  size_t frame = 0;
+  for (const DevicePtr& d : t.devices) {
+    if (d->group == eq.id) {
+      inside.emplace_back(d->id, DeviceId{});
+      if (isGroupMixBlock(*d)) {
+        mix.push_back(d->id);
+        out.mixKnown = out.mixKnown && d->active;
+        const dsp::Curve* law = d->curve(kValueParam);
+        const DeviceValue* knob = d->param(kValueParam);
+        if (law != nullptr && knob != nullptr) out.mix = std::clamp(static_cast<double>(dsp::evalCurve(*law, knob->value)), 0.0, 1.0);
+        continue;
+      }
+      ++frame;
+      out.known = out.known && d->active;
+      if (eqRole(*d) == EqRole::Mode && valueBlockUnits(*d) != 0.0) out.form = EqForm::Split;
+      else if (eqRole(*d) == EqRole::Output) out.outputDb = valueBlockUnits(*d), output.push_back(d->id);
+    } else if (d->group == chain) {
+      inside.emplace_back(d->id, d->id);
+      if (!isGroupDevice(*d)) {  // (a chain holds bands, nothing else)
+        out.form = EqForm::Rebuilt;
+        continue;
+      }
+      Inside b;
+      b.band.id = d->id;
+      b.band.active = d->active;
+      b.band.known = !d->active || groupOversampleFactor(*d) == 1;
+      bands.push_back(std::move(b));
+    }
+  }
+  for (const DevicePtr& d : t.devices) {
+    if (!d->group.valid()) continue;
+    const auto b = std::find_if(bands.begin(), bands.end(), [&](const Inside& x) { return x.band.id == d->group; });
+    if (b == bands.end()) continue;
+    inside.emplace_back(d->id, b->band.id);
+    b->band.known = b->band.known && d->active && (!isGroupMixBlock(*d) || groupMixFull(*d));
+    if (isGroupMixBlock(*d)) continue;
+    ++b->blocks;
+    if (!isValueDevice(*d)) continue;
+    switch (bandRole(*d)) {
+      case BandRole::Frequency: b->band.frequency = paintParam(*d); break;
+      case BandRole::Q: b->band.q = paintParam(*d); break;
+      case BandRole::Gain: b->band.gain = paintParam(*d); break;
+      case BandRole::Stages: b->band.stages = static_cast<uint32_t>(std::lround(std::clamp(valueBlockUnits(*d), 1.0, 64.0))); break;
+      case BandRole::Type: b->band.type = static_cast<uint32_t>(std::lround(std::clamp(valueBlockUnits(*d), 0.0, 7.0))); break;
+      case BandRole::None: break;
+    }
+  }
+  const Shape& s = shape();
+  out.known = out.known && frame == s.blocks;
+  for (Inside& b : bands) {
+    b.band.known = b.band.known && b.blocks == s.bandBlocks;
+    if (!b.band.frequency.block.valid() || !b.band.q.block.valid() || !b.band.gain.block.valid()) out.form = EqForm::Rebuilt;
+  }
+
+  // The cables that end inside: how many, each where it belongs, and the series. (What drives the Output or the Mix is no part of
+  // the frame; at a band all but the one that comes in, which is the chain's.)
+  std::sort(inside.begin(), inside.end());
+  const auto bandOf = [&](DeviceId d) { return std::find_if(bands.begin(), bands.end(), [&](const Inside& x) { return x.band.id == d; }); };
+  size_t wires = 0;
+  for (const auto& [d, in] : inside)
+    for (const Wire* w : c.into(d)) {
+      if (std::find(output.begin(), output.end(), d) != output.end()) out.outputKnown = false;
+      else if (std::find(mix.begin(), mix.end(), d) != mix.end()) out.mixKnown = false;
+      else if (const auto b = in.valid() ? bandOf(in) : bands.end(); b != bands.end() && !(d == in && w->param == kMainPort)) ++b->wires, b->band.known = b->band.known && w->amount == 1.0;
+      else ++wires, out.known = out.known && w->amount == 1.0;
+    }
+  for (const Wire* w : c.into(eq.id)) wires += w->param == kGroupOutPort ? 1u : 0u;
+  out.known = out.known && wires == s.wires + bands.size();
+  for (Inside& b : bands) b.band.known = b.band.known && b.wires == s.bandWires;
+  for (DeviceId at = chain; out.bands.size() < bands.size();) {
+    const Inside* next = nullptr;
+    for (const Wire* w : c.out(at))
+      if (next == nullptr && w->to.valid() && w->param == kMainPort && w->port == (at == chain ? kGroupInPort : kMainPort))
+        for (const Inside& b : bands)
+          if (b.band.id == w->to && std::none_of(out.bands.begin(), out.bands.end(), [&](const PaintBand& x) { return x.id == w->to; })) next = &b;
+    if (next == nullptr) break;
+    out.bands.push_back(next->band);
+    at = next->band.id;
+  }
+  if (out.bands.size() != bands.size()) out.form = EqForm::Rebuilt;
+  out.known = out.known && out.form == EqForm::Plain;
+
+  for (const LanePtr& l : t.lanes) {
+    if (!isDeviceParamKind(l->param.kind) || l->param.kind == ParamKind::WireAmount || l->points.empty()) continue;  // (a cable: counted)
+    const DeviceId of{l->param.owner};
+    const auto in = std::lower_bound(inside.begin(), inside.end(), std::pair{of, DeviceId{}});
+    if (of != eq.id && (in == inside.end() || in->first != of)) continue;
+    const bool value = l->param == ParamRef::device(of, kValueParam);
+    if (std::find(output.begin(), output.end(), of) != output.end()) {
+      out.outputKnown = false;
+    } else if (std::find(mix.begin(), mix.end(), of) != mix.end()) {
+      out.mixKnown = false;
+    } else if (of == eq.id || !in->second.valid()) {
+      out.known = false;
+    } else {
+      for (PaintBand& b : out.bands) {
+        if (b.id != in->second) continue;
+        PaintParam* q = value ? (b.frequency.block == of ? &b.frequency : b.q.block == of ? &b.q : b.gain.block == of ? &b.gain : nullptr) : nullptr;
+        if (q != nullptr) q->lane = l;
+        else b.known = false;
+      }
+    }
+  }
+  follow(c, eq, out);
+  return out;
+}
+
+// The limiter that ends the chain of `t` (null: none): meters and what is switched off after it do not count. One that is switched
+// off is one too: it may be on again when the song is exported.
+const Device* endLimiter(const Cables& c, const MainPath& path) {
+  if (!path.complete) return nullptr;
+  const Device* off = nullptr;
+  for (size_t i = path.blocks.size(); i-- > 0;) {
+    const Device& d = *path.blocks[i];
+    bool limits = d.module == "limiter";
+    if (!limits && d.plugin != nullptr) {
+      std::string name = d.plugin->name;
+      for (char& ch : name) ch = ch >= 'A' && ch <= 'Z' ? static_cast<char>(ch - 'A' + 'a') : ch;
+      limits = name.find("limit") != std::string::npos || name.find("maximi") != std::string::npos;
+    }
+    if (limits && !d.active) off = &d;
+    if (onlyShows(c, d)) continue;
+    return limits ? &d : off;
+  }
+  return off;
+}
+
+const PaintEq* chosen(const std::vector<PaintEq>& all, const PaintTarget& target) noexcept {
+  const PaintEq* own = nullptr;
+  for (const PaintEq& e : all) {
+    if (target.eq.valid() && e.id == target.eq) return &e;
+    if (!e.nested && e.active && e.known && (e.place == EqPlace::Clear || e.limited)) own = &e;
+  }
+  return target.fresh ? nullptr : own;
+}
+
+}  // namespace
+
+std::vector<PaintEq> paintEqs(const Project& p, TrackId track) {
+  std::vector<PaintEq> out;
+  const Track* t = findTrackPtr(p, track);
+  if (t == nullptr) return out;
+  // An EQ: a group that holds chain A and chain B.
+  std::vector<std::pair<const Device*, DeviceId>> eqs;  // with its chain A
+  for (const DevicePtr& a : t->devices)
+    if (a->group.valid() && bandChainOf(*a) == 1 &&
+        std::any_of(t->devices.begin(), t->devices.end(), [&](const DevicePtr& b) { return b->group == a->group && bandChainOf(*b) == 2; }) &&
+        std::none_of(eqs.begin(), eqs.end(), [&](const auto& e) { return e.first->id == a->group; }))
+      if (const Device* eq = memberOf(t->devices, a->group); eq != nullptr && isGroupDevice(*eq)) eqs.emplace_back(eq, a->id);
+  if (eqs.empty()) return out;
+  const Cables cables(p, *t);
+  const MainPath path = mainPath(p, *t);
+  std::vector<std::pair<int32_t, PaintEq>> placed;
+  for (const auto& [eq, chain] : eqs) {
+    const DeviceId outer = outermostGroup(t->devices, eq->id);
+    const int32_t at = path.indexOf(outer.valid() ? outer : eq->id);
+    placed.emplace_back(at >= 0 ? at : INT32_MAX, readEq(cables, *eq, chain));
+  }
+  std::stable_sort(placed.begin(), placed.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  // The master's that ends just before its limiter.
+  if (const Device* limiter = t->kind == TrackKind::Master ? endLimiter(cables, path) : nullptr)
+    for (int32_t i = path.indexOf(limiter->id) - 1; i >= 0; --i) {
+      const Device& d = *path.blocks[static_cast<size_t>(i)];
+      const auto e = std::find_if(placed.begin(), placed.end(), [&](const auto& x) { return x.second.id == d.id; });
+      if (e != placed.end()) e->second.limited = e->second.place == EqPlace::Under;
+      if (e != placed.end() || !onlyShows(cables, d)) break;
+    }
+  for (auto& [at, e] : placed) out.push_back(std::move(e));
+  return out;
+}
+
+void playKnobs(std::vector<PaintEq>& eqs, std::span<const ParamRef> overridden) {
+  if (overridden.empty()) return;
+  for (PaintEq& e : eqs)
+    for (PaintBand& b : e.bands)
+      for (PaintParam* q : {&b.frequency, &b.q, &b.gain})
+        if (q->lane && std::binary_search(overridden.begin(), overridden.end(), ParamRef::device(q->block, kValueParam))) q->lane = nullptr;
+}
+
+DeviceId paintEqOf(const Project& p, const PaintTarget& target) {
+  const std::vector<PaintEq> all = paintEqs(p, target.track);
+  const PaintEq* e = chosen(all, target);
+  return e != nullptr ? e->id : DeviceId{};
+}
+
+std::optional<PaintEq> paintEq(const Project& p, const PaintTarget& target) {
+  const std::vector<PaintEq> all = paintEqs(p, target.track);
+  const PaintEq* e = chosen(all, target);
+  return e != nullptr ? std::optional<PaintEq>(*e) : std::nullopt;
+}
+
+std::string paintRefusal(const Project& p, const PaintTarget& target) {
+  const Track* t = findTrackPtr(p, target.track);
+  if (t == nullptr) return "This track is gone.";
+  if (t->frozen) return "This track is frozen: unfreeze it to draw on it.";
+  if (const std::optional<PaintEq> e = paintEq(p, target)) {
+    if (e->form == EqForm::Split) return "This EQ works on left and right, or mid and side, apart. Set its Mode to Stereo to draw on it, or choose another one.";
+    if (e->form == EqForm::Rebuilt) return "This EQ was rebuilt inside, so nothing can be drawn into it. Choose another one.";
+    return {};
+  }
+  if (t->kind != TrackKind::Midi) return {};
+  for (const Wire& w : wiresOf(p)) {
+    if (!w.toMixer() || w.mixer != t->id || !w.param.empty() || w.fromNoteSource()) continue;
+    const Device* d = memberOf(t->devices, w.from);
+    if (d != nullptr && !isNoteDevice(*d)) return {};
+  }
+  return "This track has no instrument yet: there is nothing to draw on.";
+}
+
+Project withoutPaintEqs(Project p, TrackId track) {
+  const Track* t = findTrackPtr(p, track);
+  if (t == nullptr) return p;
+  // Whole EQs; of one that is not told, its bands that are (they are in series as the EQs are), its Mix, its Output.
+  std::vector<DeviceId> eqs, gone, rest, neutral;
+  const auto inEq = [&](DeviceId eq, auto&& is) {
+    for (const DevicePtr& d : t->devices)
+      if (d->group == eq && is(*d)) return d->id;
+    return DeviceId{};
+  };
+  for (const PaintEq& e : paintEqs(p, track)) {
+    if (!e.exact()) continue;
+    if (e.told()) {
+      eqs.push_back(e.id);
+      continue;
+    }
+    rest.push_back(inEq(e.id, [](const Device& d) { return bandChainOf(d) == 1; }));
+    neutral.push_back(e.id);
+    for (const PaintBand& b : e.bands)
+      if (b.known) eqs.push_back(b.id);
+    if (e.outputKnown) neutral.push_back(inEq(e.id, [](const Device& d) { return eqRole(d) == EqRole::Output; }));
+    if (const DeviceId m = e.mixKnown ? inEq(e.id, [](const Device& d) { return isGroupMixBlock(d); }) : DeviceId{}; m.valid()) gone.push_back(m);
+  }
+  // (Three levels: an EQ, its chains, their bands.)
+  gone.insert(gone.end(), eqs.begin(), eqs.end());
+  for (size_t before = 0; before != gone.size();) {
+    before = gone.size();
+    for (const DevicePtr& d : t->devices)
+      if (d->group.valid() && std::find(gone.begin(), gone.end(), d->group) != gone.end() && std::find(gone.begin(), gone.end(), d->id) == gone.end())
+        gone.push_back(d->id);
+  }
+  std::sort(gone.begin(), gone.end());
+  const auto isGone = [&](DeviceId d) { return d.valid() && std::binary_search(gone.begin(), gone.end(), d); };
+  // What goes into an EQ from outside, through the EQs before it.
+  std::vector<std::pair<DeviceId, std::vector<Wire>>> feeds;
+  const auto feedsOf = [&](auto&& self, DeviceId eq, size_t depth) -> std::vector<Wire> {
+    for (const auto& [e, f] : feeds)
+      if (e == eq) return f;
+    std::vector<Wire> f;
+    for (const Wire& w : wiresOf(p)) {
+      if (w.toMixer() || w.toRecordInput() || w.to != eq || !w.param.empty()) continue;
+      if (!isGone(w.from)) {
+        f.push_back(w);
+      } else if (w.port.empty() && depth < eqs.size()) {
+        for (const Wire& x : self(self, w.from, depth + 1)) f.push_back(x);
+      }
+    }
+    feeds.emplace_back(eq, f);
+    return f;
+  };
+  auto wires = std::make_shared<WireList>();
+  std::vector<Wire> mixer;
+  const auto numbered = [&](const Wire& w) {
+    if (w.toMixer()) return w.mixer == track && w.param.empty();
+    if (rest.empty() || w.toRecordInput() || !w.from.valid()) return false;
+    const auto at = [&](DeviceId d) {  // a chain of such a rest, or a band in it
+      const Device* x = memberOf(t->devices, d);
+      return x != nullptr && (std::find(rest.begin(), rest.end(), d) != rest.end() || std::find(rest.begin(), rest.end(), x->group) != rest.end());
+    };
+    return at(w.from) && at(w.to);
+  };
+  const auto keep = [&](Wire w) {
+    if (numbered(w)) mixer.push_back(std::move(w));
+    else wires->push_back(std::move(w));
+  };
+  for (const Wire& w : wiresOf(p)) {
+    if (!w.toMixer() && !w.toRecordInput() && isGone(w.to)) continue;
+    if (!isGone(w.from)) {
+      keep(w);
+    } else if (w.port.empty() && std::find(eqs.begin(), eqs.end(), w.from) != eqs.end()) {
+      for (const Wire& f : feedsOf(feedsOf, w.from, 0)) {
+        Wire j = w;
+        j.from = f.from;
+        j.noteSource = f.noteSource;
+        j.mixerOut = f.mixerOut;
+        j.port = f.port;
+        keep(std::move(j));
+      }
+    }
+  }
+  // Numbered by their ends: a new EQ's links have new ids, what they mean is the same.
+  const auto key = [](const Wire& w) { return std::tie(w.mixer, w.to, w.param, w.noteSource, w.from, w.port); };
+  std::sort(mixer.begin(), mixer.end(), [&](const Wire& a, const Wire& b) { return key(a) < key(b); });
+  uint32_t n = UINT32_MAX - static_cast<uint32_t>(mixer.size());
+  for (Wire& w : mixer) {
+    w.id = WireId{n++};
+    w.tap.reset();
+    w.route.clear();
+    wires->push_back(std::move(w));
+  }
+  p.wires = wires->empty() ? nullptr : std::shared_ptr<const WireList>(std::move(wires));
+  if (gone.empty() && neutral.empty()) return p;
+  auto next = std::make_shared<Track>(*t);
+  for (DevicePtr& d : next->devices) {
+    if (std::find(neutral.begin(), neutral.end(), d->id) == neutral.end()) continue;
+    auto bare = std::make_shared<Device>(*d);
+    bare->panel = nullptr;  // (its strip follows its bands)
+    if (eqRole(*bare) == EqRole::Output) bare->params.clear();
+    d = std::move(bare);
+  }
+  std::erase_if(next->devices, [&](const DevicePtr& d) { return isGone(d->id); });
+  std::erase_if(next->lanes, [&](const LanePtr& l) {
+    return isDeviceParamKind(l->param.kind) && l->param.kind != ParamKind::WireAmount && isGone(DeviceId{l->param.owner});
+  });
+  const auto put = [&](auto&& self, std::vector<TrackPtr>& list) -> bool {
+    for (TrackPtr& x : list) {
+      if (x->id == track) {
+        x = next;
+        return true;
+      }
+      if (x->children.empty()) continue;
+      std::vector<TrackPtr> children = x->children;
+      if (!self(self, children)) continue;
+      auto g = std::make_shared<Track>(*x);
+      g->children = std::move(children);
+      x = std::move(g);
+      return true;
+    }
+    return false;
+  };
+  if (!put(put, p.tracks) && !put(put, p.returns) && p.master && p.master->id == track) p.master = next;
+  return p;
+}
+
+namespace ops {
+
+using namespace detail;
+
+namespace {
+
+// The EQ into the track's chain, last, or before the limiter that ends the master's: every main link into the mixer (the
+// limiter) goes into it, it goes there.
+Status placeLast(Steps& k, IdSource& ids, TrackId track, DeviceId eq) {
+  const Track* t = findTrackPtr(k.doc(), track);
+  const Device* before = t->kind == TrackKind::Master ? endLimiter(Cables(k.doc(), *t), mainPath(k.doc(), *t)) : nullptr;
+  const DeviceId limiter = before != nullptr ? before->id : DeviceId{};
+  std::vector<Wire> into;
+  for (const Wire& w : wiresOf(k.doc()))
+    if (limiter.valid() ? !w.toMixer() && !w.toRecordInput() && w.to == limiter && w.param == kMainPort : w.toMixer() && w.mixer == track && w.param.empty()) into.push_back(w);
+  if (into.empty()) return splice(k, ids, track, eq, kAppend);  // (nothing reaches the mixer yet)
+  for (const Wire& w : into) PQ_DOC_TRY(k.add(RemoveWire{w.id}));
+  for (const Wire& w : into) {
+    Wire l = mainLink(ids, endFrom(w), End{eq, {}});
+    l.port = w.port;
+    PQ_DOC_TRY(k.add(AddWire{std::move(l)}));
+  }
+  return k.add(AddWire{mainLink(ids, End{eq, {}}, limiter.valid() ? End{limiter, {}} : End{{}, track})});
+}
+
+// The target's EQ in k.doc(), a new one at the end when it has none.
+Result<DeviceId> ensure(Steps& k, IdSource& ids, const PaintTarget& target) {
+  if (const DeviceId have = paintEqOf(k.doc(), target); have.valid()) return have;
+  const BlockSet set = emptyEq(ids);
+  const DeviceId eq = set.devices.front()->id;
+  PQ_DOC_TRY(k.addBlocks(target.track, set));
+  PQ_DOC_TRY(placeLast(k, ids, target.track, eq));
+  return eq;
+}
+
+// `stretch` into the lane of value block `block`, made when there is none (header: it holds the knob's value outside).
+Status writeLane(Steps& k, IdSource& ids, TrackId track, DeviceId block, std::span<const Breakpoint> stretch) {
+  if (stretch.empty()) return ok();
+  const Track* t = findTrackPtr(k.doc(), track);
+  const ParamRef param = ParamRef::device(block, kValueParam);
+  std::vector<Breakpoint> points(stretch.begin(), stretch.end());
+  for (Breakpoint& b : points) {
+    if (!std::isfinite(b.value)) return invalid("values must be finite");
+    b.value = std::clamp(b.value, 0.0f, 1.0f);
+  }
+  for (const LanePtr& l : t->lanes)
+    if (l->param == param && !l->points.empty()) return k.add(drawAutomation(k.doc(), ids, track, l->id, points));
+  if (points.size() < 2 || points.back().tick <= points.front().tick) return invalid("a stretch needs two points");
+  for (size_t i = 0; i < points.size(); ++i) {
+    PQ_DOC_TRY(checkTick(points[i].tick, "breakpoint"));
+    if (i > 0 && points[i].tick < points[i - 1].tick) return invalid("the stretch goes back in time");
+    points[i].curve = std::isfinite(points[i].curve) ? std::clamp(points[i].curve, -1.0f, 1.0f) : 0.0f;
+  }
+  const Device* d = memberOf(t->devices, block);
+  const DeviceValue* knob = d != nullptr ? d->param(kValueParam) : nullptr;
+  const auto held = static_cast<float>(knob != nullptr ? knob->value : 0.0);
+  points.back().curve = 0.0f;
+  if (points.front().value != held) points.insert(points.begin(), Breakpoint{points.front().tick, held, 0.0f, {}});
+  if (points.back().value != held) points.push_back(Breakpoint{points.back().tick, held, 0.0f, {}});
+  for (Breakpoint& b : points) b.id = ids.breakpoint();  // (in order: points on one tick are ordered by id)
+  for (const LanePtr& l : t->lanes)
+    if (l->param == param) return k.add(AddBreakpoints{track, l->id, std::move(points)});  // (an empty lane the user opened)
+  auto lane = std::make_shared<AutomationLane>();
+  lane->id = ids.lane();
+  lane->param = param;
+  lane->paramName = std::string(kValueParam);
+  lane->points = std::move(points);
+  return k.add(AddAutomationLane{track, std::move(lane)});
+}
+
+}  // namespace
+
+EditResult ensurePaintEq(const Project& p, IdSource& ids, const PaintTarget& target) {
+  if (std::string why = paintRefusal(p, target); !why.empty()) return invalid(std::move(why));
+  Edit out = makeEdit("Add EQ");
+  Steps k(p);
+  const Result<DeviceId> eq = ensure(k, ids, target);
+  if (!eq) return eq.error();
+  out.devices.push_back(*eq);
+  batchOf(out).commands = std::move(k.commands);
+  return out;
+}
+
+EditResult paintBands(const Project& p, IdSource& ids, const PaintTarget& target, std::span<const PaintBandEdit> edits, std::string label) {
+  if (std::string why = paintRefusal(p, target); !why.empty()) return invalid(std::move(why));
+  Edit out = makeEdit(std::move(label));
+  Steps k(p);
+  DeviceId eq = paintEqOf(p, target);
+  if (!eq.valid()) {
+    if (std::any_of(edits.begin(), edits.end(), [](const PaintBandEdit& e) { return e.band.valid(); })) return invalid("not a band of this EQ");
+    if (edits.empty()) return out;
+    const Result<DeviceId> made = ensure(k, ids, target);
+    if (!made) return made.error();
+    eq = *made;
+  }
+  out.devices.push_back(eq);
+  for (const PaintBandEdit& e : edits) {
+    for (const std::optional<double>& v : {e.hz, e.q, e.gainDb})
+      if (v && !std::isfinite(*v)) return invalid("a band's values are finite");
+    DeviceId band = e.band;
+    if (!band.valid()) {
+      if (e.remove) return invalid("no band to remove");
+      if (const std::optional<EqInfo> in = eqInfo(k.doc(), eq))
+        for (const BandInfo& b : in->bands[0])
+          if (const Device* d = findDevice(k.doc(), b.group).device; d != nullptr && d->setting(kBandSoloSetting) != nullptr) PQ_DOC_TRY(k.add(setBandSolo(k.doc(), b.group, false)));
+      const EditResult added = addBand(k.doc(), ids, eq, 0, e.type.value_or(4u), e.hz.value_or(1000.0), e.gainDb.value_or(0.0));
+      PQ_DOC_TRY(k.add(added));
+      band = added->devices.front();
+    } else if (const auto of = eqOfBand(k.doc(), band); !of || of->first.group != eq) {
+      return invalid("not a band of this EQ");
+    }
+    out.devices.push_back(band);
+    if (e.remove) {
+      PQ_DOC_TRY(k.add(removeBand(k.doc(), ids, band)));
+      continue;
+    }
+    const std::optional<BandInfo> b = bandInfo(k.doc(), band);
+    if (e.band.valid()) {
+      if (e.type) PQ_DOC_TRY(k.add(setBandType(k.doc(), band, *e.type)));
+      if (e.hz) PQ_DOC_TRY(setUnits(k, b->frequency, std::clamp(*e.hz, 0.0, kBandMaxHz)));
+      if (e.gainDb && b->gain.valid()) PQ_DOC_TRY(setUnits(k, b->gain, std::clamp(*e.gainDb, -24.0, 24.0)));
+    }
+    if (e.q && b->q.valid()) PQ_DOC_TRY(setUnits(k, b->q, std::clamp(*e.q, 0.1, 40.0)));
+    for (const PaintStretch& s : e.stretches) {
+      PQ_DOC_TRY(writeLane(k, ids, target.track, b->frequency, s.frequency));
+      if (b->q.valid()) PQ_DOC_TRY(writeLane(k, ids, target.track, b->q, s.q));
+      if (b->gain.valid()) PQ_DOC_TRY(writeLane(k, ids, target.track, b->gain, s.gain));
+    }
+  }
+  batchOf(out).commands = std::move(k.commands);
+  return out;
+}
+
+}  // namespace ops
+}  // namespace pq::doc

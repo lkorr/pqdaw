@@ -1,0 +1,68 @@
+#pragma once
+
+// VS.4 / VS.4b: what the EQs of the tracks (pq/document/paint_eq.h) do to the picture's sources: PrintPicture::Source::now from
+// the document, at every edit, and ::then from what each print was heard through (VisualizerSource::paint).
+//   which      every EQ of a track whose doing can be told (PaintEq::tells), not only the one that is painted on. What cannot be
+//              told now, or could not then (a band with a cable into it, an Output with a lane), is left out of both: its part
+//              of the print stays as it was heard, and the others are predicted all the same.
+//   by hand    a lane that is overridden plays the knob (ViewContext::automationOverrides).
+//   exact      where nothing but gains and filters follows an EQ. Before a compressor it is an estimate, and what was printed
+//              before the edit counts as outdated too until it is played.
+//   the same   an EQ that is the same in both is the same object in both, and cancels out: what was printed with the EQs as
+//              they are now is drawn as it was printed, at no cost.
+//   together   of(): what a group's or the master's EQs do to what goes into them. The tracks are tapped before those, so
+//              they are in no print, and there is no `then`.
+//
+// UI thread.
+
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <unordered_map>
+#include <vector>
+
+#include "pq/document/paint_eq.h"
+#include "pq/views/visualizer_port.h"
+#include "print_picture.h"
+#include "row_gain.h"
+
+namespace pq::views::visualizer {
+
+class SourceEqs {
+public:
+  // Fills in .now and .then of `out`, whose i-th source is all[which[i]]. Nothing for a port that does not say what was heard.
+  // `container`: the group or the master they all go into together, or invalid; of() is about it.
+  void apply(const doc::Snapshot& p, double sampleRate, std::span<const doc::ParamRef> overridden, std::span<const VisualizerSource> all,
+             std::span<const uint32_t> which, doc::TrackId container, std::span<PrintPicture::Source> out);
+  const RowGainPtr& of() const noexcept { return container_.now; }
+  // Whether `p` may give one of them other EQs than the document of the last apply() (a few pointers each).
+  bool moved(const doc::Project& p, std::span<const doc::ParamRef> overridden) const noexcept;
+
+private:
+  struct Shape {
+    std::shared_ptr<const doc::PaintEq> eq;
+    RowGainPtr gain;  // null: it does nothing, or it cannot be told
+  };
+  using Shapes = std::vector<Shape>;
+  struct Entry {
+    const doc::Track* track = nullptr;  // doc_ holds it
+    double rate = 0.0;
+    Shapes is;                          // in the document
+    RowGainPtr now;
+    std::shared_ptr<const PaintLog> log;
+    Shapes known;                       // every EQ of `log`, once each
+    std::vector<std::vector<RowGainPtr>> parts;  // of `then`, one each
+    std::shared_ptr<const PrintedGains> then;
+  };
+  static Shape shapeOf(std::shared_ptr<const doc::PaintEq> eq, double rate);
+  // False: its EQs are the ones they were. `again`: also when its track is the same.
+  bool readNow(const doc::Project& p, doc::TrackId track, double rate, bool again, Entry& e) const;
+  static void readThen(const PaintLog& log, Entry& e);
+  doc::Snapshot doc_;
+  std::vector<doc::ParamRef> overridden_;
+  std::unordered_map<uint32_t, Entry> of_;  // by track id
+  doc::TrackId whole_;
+  Entry container_;
+};
+
+}  // namespace pq::views::visualizer
