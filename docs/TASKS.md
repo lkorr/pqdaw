@@ -1413,7 +1413,7 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **AF.0 Freeze: feedback-loop oversampling in renders, no gap at loop wraps, no unread clip renders, costs per frame**
 - [x] **AF.1 Cost per track; analyses: output depends on the song position only, who reads the track**
 - [x] **AF.2 Sleep / wake with a crossfade; muted tracks**
-- [ ] **AF.3 👁 Policy (track cost, project load, disk limit), Preferences, meter tooltip**
+- [x] **AF.3 👁 Policy (track cost, project load, disk limit), Preferences, meter tooltip**
 - [ ] **AF.4 👁 Live check on the user's songs, CPU before / after; then on by default**
 
 ## VS · Visualizer window: every track in one picture, EQ painting, multiband compression in 3D (user 2026-12-22; plan docs/plans/VS.md)
