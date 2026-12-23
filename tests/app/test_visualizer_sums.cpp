@@ -622,14 +622,12 @@ TEST_CASE("VS.12 sums: the sum of one track is that track's print, every column 
   CHECK(most < 1.0);
 }
 
-TEST_CASE("VS.12 sums: a project is opened while the window is there and shows the sum: the new song's is there") {
+TEST_CASE("VS.12 sums: a project is opened while the window is there: the whole song's sum is there without being asked for") {
   Sums x;
   (void)x.Rig::tone(0, "A");
   x.look();
-  (void)x.chain(x.master(), false);
   x.store.reset(playback_fixture::unwiredDefaultProject());
   (void)x.Rig::tone(2, "B");
-  (void)x.chain(x.master(), false);  // (the window asks again: `changed`)
   x.landed();
   x.beats(0.5);
   x.play(4.0);
@@ -749,7 +747,7 @@ TEST_CASE("VS.12 sums: the window is closed and opened, and the chain is turned 
   CHECK(x.gainDb(ch.gain, kHz[0], 6 * kPpq, 7 * kPpq) == doctest::Approx(0.0).epsilon(0.05).scale(1.0));
 }
 
-TEST_CASE("VS.12 sums: while both switches are off nothing of it is analysed, what was printed stays, and on again it goes on") {
+TEST_CASE("VS.12 sums: of all of it only the master's sum is always analysed; a group's while it is shown, what leaves a chain while After is on") {
   Sums x;
   const TrackId a = x.Rig::tone(0, "A"), b = x.Rig::tone(2, "B"), c = x.Rig::tone(4, "C");
   const TrackId g = x.group({a, b});
@@ -766,8 +764,8 @@ TEST_CASE("VS.12 sums: while both switches are off nothing of it is analysed, wh
   const VisualizerChain ch = x.chain(g), all = x.chain(x.master());
   x.beats(1.0);
   const auto on = transforms();  // [3, 4)
-  CHECK(on.first > never.first * 3 / 2);  // (four sources, and: two sums, what leaves the master)
-  x.svc->noChains();
+  CHECK(on.first > never.first * 5 / 4);  // (four sources and a sum, and: another sum, what leaves the master)
+  x.svc->shows(x.master(), false);
   x.beats(1.0);
   const auto off = transforms();  // [5, 6)
   CHECK(off.first == never.first);
@@ -776,18 +774,23 @@ TEST_CASE("VS.12 sums: while both switches are off nothing of it is analysed, wh
   x.dispatch(SetTrackVolume{a, -6.0f});
   x.beats(1.0);
   const uint32_t was = ch.beforeRevision;
+  x.svc->shows(g, true);
   (void)x.chain(g), (void)x.chain(x.master());
   x.beats(3.0);  // [7, 10)
   x.link->stop();
   x.beats(1.0);
   x.rest();
-  for (const uint32_t s : {ch.before, ch.gain, ch.added, all.before, all.after, all.gain, all.added}) {
+  for (const uint32_t s : {ch.before, ch.gain, ch.added, all.after, all.gain, all.added}) {
     CAPTURE(s);
     CHECK(x.printed(s, 0, 2 * kPpq - kPpq / 8) == 0);
     CHECK(x.printed(s, 2 * kPpq + 3 * kPpq / 8, 4 * kPpq - kPpq / 8) == 2 * 48 - 24);
     CHECK(x.printed(s, 4 * kPpq + kPpq / 4, 7 * kPpq - kPpq / 8) == 0);
     CHECK(x.printed(s, 7 * kPpq + 3 * kPpq / 8, 10 * kPpq - kPpq / 8) == 3 * 48 - 24);
   }
+  // The master's from the start, and without a break where After was switched off (at 4); switched on, it begins anew.
+  CHECK(x.printed(all.before, 0, 2 * kPpq - kPpq / 8) == 2 * 48 - 6);
+  CHECK(x.printed(all.before, 2 * kPpq + 3 * kPpq / 8, 7 * kPpq - kPpq / 8) == 5 * 48 - 24);
+  CHECK(x.printed(all.before, 7 * kPpq + 3 * kPpq / 8, 10 * kPpq - kPpq / 8) == 3 * 48 - 24);
   CHECK(x.printed(x.slot(a), 0, 10 * kPpq - kPpq / 8) == 10 * 48 - 6);  // (the tracks go on all the time)
   CHECK(x.printed(x.slot(g), 2 * kPpq + kPpq / 4, 7 * kPpq - kPpq / 8) == 5 * 48 - 18);
   const VisualizerChain& now = x.chain(g);
@@ -796,10 +799,13 @@ TEST_CASE("VS.12 sums: while both switches are off nothing of it is analysed, wh
   CHECK_FALSE(x.svc->prints().view().printed(ch.before, 2 * kPpq + kPpq / 4, 3 * kPpq, now.beforeRevision));
   CHECK(x.tone(ch.before, kHz[0], 8 * kPpq, 9 * kPpq) == doctest::Approx(std::pow(10.0, -0.6)).epsilon(0.05));
   CHECK(x.power(all.added, 8 * kPpq, 9 * kPpq) < 1e-6);
-  // The window closed and open again, and still nobody looks at them.
-  x.svc->noChains();
-  x.svc->look(false), x.svc->look(true);
+  // The window closed: nothing. Open again: as at first.
+  x.svc->shows(x.master(), false);
+  x.svc->look(false);
   x.link->play(0);
+  x.beats(1.0);
+  CHECK(transforms() == std::pair{uint64_t{0}, uint64_t{0}});
+  x.svc->look(true);
   x.beats(1.0);
   CHECK(transforms().first == never.first);
   (void)c;
@@ -1045,7 +1051,8 @@ TEST_CASE("VS.12 perf: what a sum and a whole chain cost the worker, 16 sources"
   Sums x;
   std::vector<TrackId> tracks;
   for (uint16_t k = 0; k < 16; ++k) tracks.push_back(x.Rig::tone(k % kInputs, "T" + std::to_string(k)));
-  const TrackId g = x.group({tracks.begin(), tracks.begin() + 8}), g2 = x.group({tracks.begin() + 8, tracks.end()});
+  const TrackId g = x.group({tracks.begin(), tracks.begin() + 8});
+  (void)x.group({tracks.begin() + 8, tracks.end()});
   x.look();
   x.link->play(0);
   auto cost = [&](const char* what) {
@@ -1066,20 +1073,18 @@ TEST_CASE("VS.12 perf: what a sum and a whole chain cost the worker, 16 sources"
     std::printf("visualizer worker, 16 tracks and two groups, %s: %.3f %% of a core\n", what, percent);
     return percent;
   };
-  const double none = cost("both switches off");
-  (void)x.chain(x.master(), false);
-  const double one = cost("the master's sum");
-  (void)x.chain(g, false);
-  const double two = cost("and the group's");
-  (void)x.chain(x.master());
-  const double three = cost("and the master's chain");
+  const double one = cost("both switches off (the master's sum)");
+  x.svc->shows(g, false), (void)x.chain(g, false);
+  const double two = cost("both off, a group shown (and its sum)");
+  x.svc->shows(x.master(), true), (void)x.chain(x.master());
+  const double three = cost("After, the whole song shown (the master's chain)");
   CHECK(two - one < 0.6);
-  CHECK(three - two < 1.0);
-  (void)x.chain(g), (void)x.chain(g2);
-  const double most = cost("and both groups' chains: everything");
-  CHECK(most < none + 3.0);
-  x.svc->noChains();
-  CHECK(cost("both off again") < none + 0.4);
+  CHECK(three - one < 1.6);
+  x.svc->shows(g, true), (void)x.chain(g);
+  const double most = cost("After, a group shown (its chain too): everything");
+  CHECK(most < one + 3.0);
+  x.svc->shows(x.master(), false);
+  CHECK(cost("both off again") < one + 0.4);
   x.svc->look(false);
   CHECK(cost("the window closed") < 0.02);
 }

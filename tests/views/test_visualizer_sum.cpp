@@ -426,7 +426,7 @@ TEST_CASE("visualizer sum: After is what the chain does to all, once: a volume a
     return out;
   });
   s.show(1, 3);
-  CHECK(s.port.chainsAsked.empty());  // (nothing more is analysed than what is looked at)
+  CHECK_FALSE(s.port.chainsAsked.at(s.ctx.doc()->master->id.value));  // (what leaves the chain is not listened to for nobody)
   const Image before = s.picture();
   s.press("after");
   CHECK(s.port.chainsAsked.at(s.ctx.doc()->master->id.value));
@@ -860,8 +860,10 @@ TEST_CASE("visualizer sum: whose it is: the master's, a group's, nobody's; solo"
   s.press("summed");
   CHECK(drawn() == s.port.chains.at(whole).before);
   CHECK_FALSE(s.port.chainsAsked.contains(g.value));
+  CHECK(s.port.shown.value == whole);
   // The group opened: its own.
   s.w->legend().onPick(g, true);
+  CHECK(s.port.shown == g);
   CHECK(drawn() == s.port.chains.at(g.value).before);
   CHECK_FALSE(s.port.chainsAsked.at(g.value));
   // One alone: it is its own sum. The switch says so and stays where it was.
@@ -1194,16 +1196,24 @@ TEST_CASE("visualizer sum: Separate and Before are the picture they always were"
   const Signal x = Signal(48).add(sine(500.0, 0.2));
   vtest::print(s.port.store, c, x, x);
   s.port.chains[c.track.value] = c;
+  s.w->refresh();
   CHECK(mostApart(s.picture(), never, s.w->print().plotRect()) == 0);
-  CHECK_FALSE(s.port.chained);
-  CHECK(s.port.chainsAsked.empty());
-  s.press("summed"), s.press("after");
-  CHECK(s.port.chained);
+  // (With both off the sum of what is shown is asked for, so that it is recorded; what leaves the chain only with After.)
+  const doc::TrackId master = s.ctx.doc()->master->id;
+  CHECK(s.port.shown == master);
+  CHECK_FALSE(s.port.shownAfter);
+  CHECK(s.port.chainsAsked == std::map<uint32_t, bool>{{master.value, false}});
+  s.press("summed");
+  CHECK_FALSE(s.port.shownAfter);
+  CHECK_FALSE(s.port.chainsAsked[master.value]);
+  s.press("after");
+  CHECK(s.port.shownAfter);
+  CHECK(s.port.chainsAsked[master.value]);
   CHECK(mostApart(s.picture(), never, s.w->print().plotRect()) > 60);
   s.press("after");
-  CHECK(s.port.chained);
+  CHECK_FALSE(s.port.shownAfter);
   s.press("summed");
-  CHECK_FALSE(s.port.chained);  // (nothing is added up for nobody)
+  CHECK(s.port.shown == master);
   (void)s.d.move(Vec2{1.0f, 1.0f});
   CHECK(mostApart(s.picture(), never, s.w->print().plotRect()) == 0);
 }

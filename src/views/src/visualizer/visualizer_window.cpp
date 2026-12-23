@@ -448,11 +448,10 @@ void VisualizerWindow::addTools() {
 namespace {
 constexpr const char* kSummedInfo =
     "Shows everything as the one sound it is together, as loud as it really is: what two tracks take from each other is not there. The colour is a blend "
-    "of the tracks', by how much each one puts into it; grey is sound of none of them, such as a track that is not shown or was changed since. It is added up while the song plays, from the first time you look at it and as long as Summed or "
-    "After is on: play the song for it.";
+    "of the tracks', by how much each one puts into it; grey is sound of none of them, such as a track that is not shown or was changed since.";
 constexpr const char* kAfterInfo =
     "Shows the sound behind the effects and the volume of the group, or of the master track at the top level, instead of in front of them. \"Added\" among the "
-    "names is what the effects put in themselves, such as a reverb's tail. What leaves them is listened to from the first time you switch this on: play the song for it.";
+    "names is what the effects put in themselves, such as a reverb's tail. What leaves them is only listened to while this is on: play the song for it.";
 constexpr const char* kEstimateInfo =
     " \xE2\x89\x88 The effects only ever hear the tracks together, so how loud one track is behind them is an estimate: its own sound, times what they do to all of them. "
     "Summed shows the real sound.";
@@ -503,10 +502,11 @@ void VisualizerWindow::readChain() {
   }
   const bool wantsSum = summed.on() && noSum.empty(), wantsAfter = after.on() && noAfter.empty();
   container_ = {};
-  if (!summed.on() && !after.on()) port_.noChains();
+  // The sum of what is shown is recorded whether Summed is on or not: who presses it after playing the song has it. What leaves the
+  // chain only while After is on.
+  port_.shows(into, after.on());
+  const VisualizerChain* c = into.valid() ? port_.chain(into, wantsAfter) : nullptr;
   if (wantsSum || wantsAfter) {
-    // (It is asked for what is wanted only: from then on it is analysed.)
-    const VisualizerChain* c = port_.chain(into, wantsAfter);
     const bool there = c != nullptr && std::any_of(shown_.begin(), shown_.end(), [&](uint32_t i) { return std::find(c->members.begin(), c->members.end(), all[i].source) != c->members.end(); });
     if (there) chain_ = *c, container_ = into;
     else {

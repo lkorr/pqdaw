@@ -57,11 +57,11 @@ public:
     const auto it = chains.find(container.value);
     if (it == chains.end()) return nullptr;
     chainsAsked[container.value] = chainsAsked[container.value] || after;
-    chained = true;
     return &it->second;
   }
-  bool chained = false;  // somebody looks at one
-  void noChains() override { chained = false; }
+  doc::TrackId shown;  // shows()
+  bool shownAfter = false;
+  void shows(doc::TrackId container, bool after) override { shown = container, shownAfter = after; }
   VisualizerSource* byName(std::string_view n) {
     for (VisualizerSource& s : list)
       if (s.name == n) return &s;

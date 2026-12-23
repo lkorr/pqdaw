@@ -158,6 +158,93 @@ TEST_CASE("VS.15: … with a latent device behind the EQ") {
   CHECK(x.quieterAfterPaintingBeat4(x.a, eq) == std::vector<double>{4.0});
 }
 
+// The user's way: the song is played, and only then is Summed pressed.
+TEST_CASE("VS.12: Summed pressed after the song was played without it: the sum is there, the song's and that of the group that was shown; a closed window records nothing") {
+  Hits x;
+  const TrackId b = x.tone(4, "B"), c = x.tone(6, "C");
+  const TrackId g = x.group({x.a, b}), other = x.group({c});
+  x.level = [](uint32_t, int64_t) { return 1.0; };
+  x.start();
+  x.open();
+  auto& summed = x.w->soundToggle(VisualizerWindow::Sound::Summed);
+  REQUIRE_FALSE(summed.on());
+  REQUIRE_FALSE(x.w->soundToggle(VisualizerWindow::Sound::After).on());
+  const auto press = [&] {
+    const ui::IRect r = summed.rect();
+    x.d->click({static_cast<float>(r.x) + 0.5f * static_cast<float>(r.w), static_cast<float>(r.y) + 0.5f * static_cast<float>(r.h)});
+    x.d->advance(0.2);
+  };
+  const auto columns = [&](uint32_t source) {  // of the 8 beats in view, but for the first moment
+    int64_t n = 0;
+    for (int64_t k = 12; k < 8 * 48; ++k) n += x.svc->prints().view().revision(source, k) != 0 ? 1 : 0;
+    return n;
+  };
+  constexpr int64_t kAll = 8 * 48 - 12;
+  const auto drawn = [&] { return x.w->print().picture().chain().sum; };
+  x.beats(1.0);
+  x.playAll();
+  x.d->advance(0.2);
+  CHECK(drawn() == PrintPicture::Chain::kNone);
+  press();
+  REQUIRE(summed.on());
+  REQUIRE(drawn() != PrintPicture::Chain::kNone);
+  CHECK(columns(drawn()) == kAll);
+  CHECK(x.w->print().hint().first == nullptr);
+  const uint32_t song = drawn();
+  // What leaves the master was not listened to: nobody asked.
+  CHECK(columns(x.slot(x.store.current()->master->id)) == 0);
+
+  // A group that was not shown yet: its sum is not known, and the picture says what to do.
+  press();
+  x.w->legend().onPick(g, true);
+  x.d->advance(0.2);
+  press();
+  const uint32_t group = drawn();
+  REQUIRE(group != PrintPicture::Chain::kNone);
+  CHECK(group != song);
+  CHECK(columns(group) == 0);
+  CHECK(x.w->print().hint().first != nullptr);
+  // Shown while the song plays, with Summed off: it is there afterwards.
+  press();
+  CHECK(drawn() == PrintPicture::Chain::kNone);
+  x.beats(1.0);
+  x.playAll();
+  x.d->advance(0.2);
+  press();
+  CHECK(drawn() == group);
+  CHECK(columns(group) == kAll);
+  CHECK(x.w->print().hint().first == nullptr);
+  press();
+
+  // Another one is shown: the first is not recorded any more, the song's is.
+  x.w->legend().onBack();
+  x.d->advance(0.2);
+  x.w->legend().onPick(other, true);
+  x.d->advance(0.2);
+  const auto transforms = [&](double beats) {
+    const uint64_t was = x.svc->stats().transforms;
+    x.beats(beats);
+    return x.svc->stats().transforms - was;
+  };
+  const uint32_t was = x.svc->prints().view().revision(group, 5 * 48);
+  x.dispatch(SetTrackVolume{b, -6.0f});  // (another revision, to tell what is printed now)
+  x.beats(1.0);
+  x.playAll();
+  CHECK(x.svc->prints().view().revision(group, 5 * 48) == was);
+  CHECK(x.svc->prints().view().revision(song, 5 * 48) > 2);
+
+  // Closed: nothing runs.
+  ui::Widget* const app = x.d->tree().find("app");
+  REQUIRE(app != nullptr);
+  views::toggleVisualizer(*app, x.ctx);
+  x.d->advance(0.3);
+  REQUIRE(findVisualizer(*app) == nullptr);
+  x.link->play(0);
+  x.beats(1.0);
+  CHECK(transforms(2.0) == 0);
+  x.link->stop();
+}
+
 TEST_CASE("VS.15 service: a source says how late it plays, at every edit of the delay, and tells the window") {
   Hits x;
   const TrackId b = x.tone(4, "B");

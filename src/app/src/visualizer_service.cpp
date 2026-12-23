@@ -242,6 +242,10 @@ public:
       chains_.push_back(std::move(c));
     });
   }
+  // What leaves the chain of the sum `before` is not asked for any more; the sum itself goes on without a break.
+  void loosen(uint32_t before) {
+    post([this, before] { unchain(before); });
+  }
   // Nobody listens to it any more; its print stays.
   void stop(uint32_t slot) {
     post([this, slot] {
@@ -954,6 +958,7 @@ struct VisualizerService::Row : Told {
 struct VisualizerService::Sum : Told {
   views::VisualizerChain view;
   uint32_t revision = kLooseRevision + 1;
+  bool on = false;                   // it is analysed (while somebody looks)
   bool after = false;                // what leaves it is wanted too
   bool whole = true;                 // no solo changes what goes into it
   std::vector<Past> past;            // the last one: now
@@ -1052,6 +1057,7 @@ void VisualizerService::sync(bool reset) {
     return true;
   });
   if (!looking_) return;
+  sumMaster();  // (as open(): a project that was opened, a window that is there)
   for (const uint32_t i : added)
     if (listens(rows_[i])) addTap(rows_[i]);
   if (taps || !added.empty()) publishTaps();
@@ -1083,13 +1089,17 @@ VisualizerService::Sum* VisualizerService::sumOf(doc::TrackId t) {
   return sums_.back().get();
 }
 
+// One source more, while somebody looks: whoever presses Summed after playing the song has it.
+void VisualizerService::sumMaster() {
+  if (Sum* s = master_ ? sumOf(rows_.back().track) : nullptr; s != nullptr) s->on = true;
+}
+
 const views::VisualizerChain* VisualizerService::chain(doc::TrackId container, bool after) {
   if (stale_) sync(false);
-  const size_t had = sums_.size();
   Sum* s = sumOf(container);
   if (s == nullptr) return nullptr;
-  const bool begins = !std::exchange(chained_, true), more = after && !std::exchange(s->after, true);
-  if (begins || more || sums_.size() != had) {
+  const bool begins = !std::exchange(s->on, true), more = after && !std::exchange(s->after, true);
+  if (begins || more) {
     if (looking_) {
       if (master_ && listens(rows_.back()) && rows_.back().tap == nullptr) {
         addTap(rows_.back());
@@ -1109,14 +1119,21 @@ const views::VisualizerChain* VisualizerService::chain(doc::TrackId container, b
   return &s->view;
 }
 
-void VisualizerService::noChains() {
-  if (!std::exchange(chained_, false) || !looking_) return;
+void VisualizerService::shows(doc::TrackId container, bool after) {
+  if (stale_) sync(false);
   const double rate = link_.engine().config().sampleRate;
+  const doc::TrackId master = master_ ? rows_.back().track : doc::TrackId{};
   for (const auto& s : sums_) {
-    worker_->stop(s->view.before);
-    s->ended(std::numeric_limits<double>::infinity(), rate), s->asked = {}, s->posted = {};
+    if (s->on && s->view.track != container && s->view.track != master) {
+      s->on = s->after = false;
+      if (looking_) worker_->stop(s->view.before);
+      s->ended(std::numeric_limits<double>::infinity(), rate), s->asked = {}, s->posted = {};
+    }
+    if (after || !std::exchange(s->after, false) || s->asked.after == engine::kNoSourceSlot) continue;
+    if (looking_) worker_->loosen(s->view.before);
+    s->asked.after = engine::kNoSourceSlot, s->asked.shift = 0, s->asked.delay = 0.0;  // (as sums() asks for a sum alone: it is not begun anew)
   }
-  if (master_ && rows_.back().tap != nullptr) {
+  if (master_ && rows_.back().tap != nullptr && !listens(rows_.back())) {
     rows_.back().tap = nullptr;
     publishTaps();
     worker_->stop(rows_.back().slot);
@@ -1125,7 +1142,7 @@ void VisualizerService::noChains() {
 
 bool VisualizerService::listens(const Row& r) const {
   if (!master_ || &r != &rows_.back()) return true;
-  return chained_ && std::any_of(sums_.begin(), sums_.end(), [&](const auto& s) { return s->after && s->view.track == r.track; });
+  return std::any_of(sums_.begin(), sums_.end(), [&](const auto& s) { return s->after && s->view.track == r.track; });
 }
 
 namespace {
@@ -1286,8 +1303,8 @@ void VisualizerService::labelAll() {
 }
 
 void VisualizerService::sums() {
-  if (!chained_) return;
   for (const auto& s : sums_) {
+    if (!s->on) continue;
     Worker::AddSum next;
     next.slot = s->view.before, next.gain = s->view.gain, next.added = s->view.added;
     double latest = s->view.members.empty() ? 0.0 : link_.sourceLatency(s->view.members.front());
@@ -1352,6 +1369,7 @@ void VisualizerService::publishTaps() {
 void VisualizerService::open() {
   clock_ = std::make_shared<engine::SourceClock>();
   worker_->open(clock_, link_.engine().config().sampleRate);
+  sumMaster();
   for (const auto& s : sums_) s->ended(std::numeric_limits<double>::infinity(), link_.engine().config().sampleRate), s->asked = {}, s->posted = {};
   for (Row& r : rows_)
     if (listens(r)) addTap(r);
@@ -1587,7 +1605,7 @@ void VisualizerService::land() {
   sums();
   const bool level = asleep || std::all_of(rows_.begin(), rows_.end(), [&](const Row& r) { return link_.sourceLatency(r.slot) == 0.0; });
   for (const auto& s : sums_) {
-    if (!chained_) break;
+    if (!s->on) continue;
     double late = 0.0;
     for (const Row& r : rows_)
       if (!level && std::find(s->view.members.begin(), s->view.members.end(), r.slot) != s->view.members.end()) late = std::max(late, wake(r.track.value) + s->latest);

@@ -634,7 +634,7 @@ void PrintPane::lifted() {
 std::pair<const char*, const char*> PrintPane::hint() const {
   const dsp::PrintStore& store = port_.prints();
   if (store.bytes() == 0) return {"Play the song: its sound is drawn here as it goes by.", "Colour = the loudest track there, brightness = how loud."};
-  // Nothing is added up while Summed and After are off (VisualizerPort::noChains). (After alone still has the tracks to show, faded.)
+  // A group's sum is known from when it was first shown (VisualizerPort::shows). (After alone still has the tracks to show, faded.)
   if (const uint32_t sum = picture_.chain().sum; sum != PrintPicture::Chain::kNone && !store.any(sum)) return {"Play the song: from now on its tracks are added up as it goes by.", "What was played before is there without Summed."};
   return {nullptr, nullptr};
 }

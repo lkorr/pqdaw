@@ -1347,9 +1347,10 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
 - **The sum, and a chain's two ends (VS.12: `pq/dsp/chain_fit.h`; `VisualizerChain` in `visualizer_port.h`; `sum_compose.h`)**: two
   switches, Separate | Summed and Before | After (the chain of the group, or of the master at the top level). A sum is always analysed
   from the signal, never added up from the tracks' prints: `VisualizerService` reads its members' rings, holds each back as the
-  engine does, adds and prints them as a source of its own; no tap of the engine is new. A sum is analysed from the
-  first time it is asked for (`chain()`) until both switches are off (`noChains()`: nothing of this runs), what leaves the master (behind its fader) and the fit from the
-  first After. While a solo changes what goes in, a sum is not printed; its older prints stay. *After* is `Before × gain + added`:
+  engine does, adds and prints them as a source of its own; no tap of the engine is new. While the window looks, the sum of what is
+  shown is analysed, whether Summed is on or not (whoever presses it after playing the song has it): the master's always, a group's
+  while its tracks are the ones shown (`chain()`, `shows()`); what leaves the master (behind its fader) and the fit only while After
+  is on. While a solo changes what goes in, a sum is not printed; its older prints stay. *After* is `Before × gain + added`:
   `ChainFit` finds the gain that is common to all of the input (one per hop, and a slow one a third of an octave smooth) from the
   spectra of both ends, the chain's latency taken out; the gain and what is left (*Added*: one more source, neutral, only in After)
   are prints too. What may be the fit's own error is not printed (`ChainFit::settle`: it grows where the gain bends over frequency

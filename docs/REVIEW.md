@@ -4995,7 +4995,7 @@ stripes), and the Display tab golden with the new rows. Not checked live.
   makes them right again at once.
 - **Ø** (beside Summed, while that is on): hatches where tracks cancel each other out. A fader, an EQ, a compressor or a mute is never
   hatched.
-- Remembered with the window. A sum is only known from when it was played while you looked at it (Summed or After on); with both off nothing is
-  added up. While something is soloed, the sum is not recorded, and what was recorded before stays.
+- Remembered with the window. The sum is recorded while the window is open, also with Summed off: press it after playing and it is there. A
+  group's is recorded while its tracks are the ones shown; what comes behind the effects only while After is on. While something is soloed, the sum is not recorded, and what was recorded before stays.
 - Pictures: `visualizer_sum_*.png` (test case "visualizer sum pictures"). Check on a real mix: whether the blend can be read where many
   tracks overlap, whether Added is quiet enough, whether you want After to come with Summed. Not tried in the live app.

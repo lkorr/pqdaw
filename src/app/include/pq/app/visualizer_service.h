@@ -30,9 +30,10 @@
 //                  that is tuned while it plays fills up all the same, and the next pass without an edit prints it properly.
 //   sums           (VS.12) what a group's or the master's members put into its chain is summed here, sample by sample, each member as late
 //                  as the engine makes it (latency_plan.h), and analysed as one more source: nothing in the engine is there for it.
-//                  Each from the first time it is asked for (chain()) until nobody looks at any (noChains()). What
+//                  The master's always, while somebody looks, a group's while its tracks are what is shown (chain(), shows()):
+//                  whoever presses Summed after playing the song has it. What
 //                  leaves the chain is the group's own source, or the master's `out` (its chain and fader in it: what the
-//                  device gets), which is tapped only once it is asked for. From then on both are cut into the same windows, the
+//                  device gets), which is tapped only while After is on. As long as it is, both are cut into the same windows, the
 //                  chain's latency apart, and dsp::ChainFit tells what the chain did to everything alike from what it added.
 //                    solo      a sum that misses something a solo silences is not printed: the print of the whole song stays.
 //                    edits     any edit of a member outdates the sum; one of the chain itself only what comes after it. An exact EQ's
@@ -94,7 +95,7 @@ public:
   dsp::PrintStore& prints() override { return store_; }
   const dsp::SourceColumn* newest(uint32_t source) override;
   const views::VisualizerChain* chain(doc::TrackId container, bool after) override;
-  void noChains() override;
+  void shows(doc::TrackId container, bool after) override;
 
   // What waits for the UI thread: edits that landed, the revisions the worker found, `changed`. Posted or called at each
   // playhead read; cheap when there is nothing.
@@ -131,6 +132,7 @@ private:
   void addTap(Row& r);
   Row* rowOf(doc::TrackId t);
   bool listens(const Row& r) const;  // its `out` is tapped: every track's; the master's once what leaves it is asked for
+  void sumMaster();
   Sum* sumOf(doc::TrackId t);       // the one there is, or a new one; null: no such chain, or no number left
   void sums();                      // who goes into each and how late, for the worker (what plays: once an edit has landed)
   void outdateSums();               // those a member of which was edited
@@ -170,7 +172,6 @@ private:
   std::vector<views::VisualizerSource> list_;    // parallel to rows_; the master last, which sources() leaves out
   bool master_ = false;                          // it is there
   std::vector<std::unique_ptr<Sum>> sums_;
-  bool chained_ = false;                         // they are analysed (while somebody looks)
   uint32_t bodies_ = 0;                          // the last Row::body
   bool reheard_ = true;                          // outdateSums() has something to look at
   double editedAt_ = -1e9;                       // seconds (steady): the last edit
