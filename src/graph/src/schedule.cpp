@@ -2783,10 +2783,11 @@ private:
       bool ok = true;
       for (uint32_t i = reg.firstOp; i < reg.firstOp + reg.numOps && ok; ++i) {
         const Op& op = s.ops[i];
-        ok = op.kind == OpKind::Kernel && op.state == kNone && op.resource == kNone;
+        ok = memoOp(op);
         for (const Operand& o : s.inputs(op)) {
           if (!ok) break;
           if (o.kind == Operand::Kind::Param || o.kind == Operand::Kind::Const) continue;
+          if (o.kind == Operand::Kind::External && memoExternal(s.externals[o.index])) continue;  // (in no mask: schedule.h)
           ok = o.kind == Operand::Kind::Buffer && vals_[o.index].def >= reg.firstOp && vals_[o.index].def < i;
         }
         for (const Operand& o : s.outputsOf(op)) ok = ok && o.kind == Operand::Kind::Buffer;
@@ -3628,6 +3629,17 @@ uint32_t Schedule::patternBuffers() const noexcept {
   uint32_t n = 0;
   for (const Buffer& b : buffers) n += b.cls == Buffer::Class::Pattern;
   return n;
+}
+
+bool memoOp(const Op& op) noexcept {
+  return op.kind == OpKind::Kernel && op.state == kNone &&
+         (op.resource == kNone || dsp::kernelInfo(op.kernel).resource == dsp::Resource::Curve);
+}
+
+bool memoExternal(const External& x) noexcept {
+  if (x.source != External::Source::Engine || x.poly != Poly::Global || x.rate == Rate::Audio) return false;
+  const std::string_view n = atomSignature(x.atom).name;
+  return n == "transport.bpm" || n == "transport.playing";
 }
 
 ScheduleResult scheduleDetailed(const TypedPatch& patch, const ScheduleOptions& options) {

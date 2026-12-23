@@ -87,10 +87,10 @@
 //    a loop (Loop region, solve body, or the per-group loop of a voice stage) but defined before it, which lives to
 //    after the loop's last op (the next iteration reads it again). A voice value read in a later voice stage gets a
 //    per-group buffer (Buffer::perGroup). TX.vca-knob2: in a MEMO CANDIDATE (a global Control region without solves
-//    whose ops are stateless kernels without resources reading params, constants and the region's own values) each op
+//    whose ops are memoOps reading params, constants, the tempo (memoExternal) and the region's own values) each op
 //    has a param mask (Schedule::memoMask); a value read by an op with another mask, outside the region, or as an
 //    output / probe gets a buffer of its own for the whole program (never shared, never written in place), so a backend
-//    may skip the ops whose params did not change and still read every value it keeps. tests/graph/sched_replay.h replays a schedule to prove no buffer is
+//    may skip the ops whose params did not change (while no curve and no tempo did: then all run) and still read every value it keeps. tests/graph/sched_replay.h replays a schedule to prove no buffer is
 //    overwritten while live.
 // 6. State layout (StateLayout): one entry per (state key, channel) of every stateful kernel node (and per
 //    unknown without an initial guess: its previous solution). Keys are TypedPatch::stateKey (call-path hashes, stable
@@ -479,7 +479,8 @@ struct StateLayout {
 // (pq/dsp/atoms.h: dsp::silenceInfo, dsp::silenceTail):
 //   - values are classified under the hypothesis H = "the segment's SOURCES are silent this block, the params its
 //     smoothers follow are unchanged since the previous block, and its state is quiescent": Z (exactly ±0 under H, a
-//     greatest fixpoint, so feedback loops through delays qualify), K (computed from params and constants only:
+//     greatest fixpoint, so feedback loops through delays qualify), K (computed from params, constants and `curve`s of
+//     them only, whose publication wakes every segment of an image that reads one:
 //     constant while they are unchanged; a z1 of a K value is K and, settled, equal to its input, so x − z1(x) of a K
 //     x is Z: a de-zippered coefficient's change term), or neither;
 //   - a Block or Loop region of a global stage is sleepable when it has no solve block, its every stateful op keeps
@@ -665,7 +666,8 @@ struct Schedule {
   std::vector<uint32_t> rampExternals;
   // TX.vca-knob2 (see "5. Buffers"): per op (empty when no region is a memo candidate), for the ops of memo candidates,
   // the params the op depends on through the region (bit p mod 64 for param p; 0: constants only); 0 elsewhere. A
-  // backend may run such an op only in a block in which a param of its mask changed (and in the first block): every
+  // backend may run such an op only in a block in which a param of its mask, any curve the image reads or a memoExternal
+  // changed (and in the first block; engine::host::ImageHost::paramsChangedMask has every bit set in those): every
   // value read across a mask boundary has a buffer of its own.
   std::vector<uint64_t> memoMask;
   // TX.uniform-branch (see "Uniform branches" above): the branches (outer first) and, per op (empty when there are
@@ -689,6 +691,13 @@ struct Schedule {
   uint32_t blockBuffers() const noexcept;    // buffers of class Block (the scratch-buffer count)
   uint32_t patternBuffers() const noexcept;
 };
+
+// What a memo candidate may hold: a kernel whose outputs are the same while its inputs are (no state, no resource) — or a
+// `curve`: its slot tells when it changes (dsp::CurveSlot::version; the image host then has everything run).
+bool memoOp(const Op& op) noexcept;
+// An engine value that rarely moves and is one value per block: transport.bpm, transport.playing at param rate. A memo
+// candidate may read it; the image host compares it with the previous block's (ImageHost::takeMemoExts).
+bool memoExternal(const External& x) noexcept;
 
 // Builds `s.sleep` for a complete schedule (schedule() calls it; ScheduleOptions::sleep = false keeps only the voice
 // tail).

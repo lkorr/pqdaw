@@ -1328,6 +1328,14 @@ constexpr SyncRate kLfoSyncRates[] = {
     {"1/1T", 8.0 / 3.0},  {"1/2D", 3.0},         {"1/1", 4.0},         {"1/1D", 6.0},       {"2/1", 8.0},
     {"4/1", 16.0},        {"8/1", 32.0},         {"16/1", 64.0}};
 static_assert(std::size(kLfoSyncRates) == kLfoSyncRateCount);
+// The LFO reads transport.beatMod: each rate must go into its period a whole number of times.
+static_assert([] {
+  for (const SyncRate& s : kLfoSyncRates) {
+    const double cycles = graph::kBeatMod / s.beats, off = cycles - static_cast<double>(static_cast<int64_t>(cycles + 0.5));
+    if (off > 1e-9 || off < -1e-9) return false;
+  }
+  return true;
+}());
 
 // A 0 … 100 % control that is OFF AT ZERO (model.h kValueOffAtZeroSetting): at 0 the circuit it switches in (a branch
 // it chooses) is not lowered — a Jitter or Smooth at 0 costs nothing — and above 0 it is a runtime param (a drag
@@ -1389,11 +1397,15 @@ BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o, LfoRoles* roles, 
   const Sig trig = k.choose(retrig, std::array<Sig, 3>{never, note, bar}, "retrigger");
   // Free: the phasor, reset by the trigger.
   const Sig free = k.op("phasor", "free phase", {{"hz", k.op("mul", "rate x running", {{"a", freeHz}, {"b", running}})}, {"reset", trig}});
-  // Sync: the song's beat (counted from the last trigger) in cycles, held by a latch while Hold is on.
-  const Sig beat = k.op("transport.beat", "beat", {});
-  const Sig sinceNote = k.op("sub", "since note", {{"a", beat}, {"b", k.op("samplehold", "note beat", {{"x", beat}, {"trig", note}})}});
-  const Sig sinceBar = k.op("sub", "since bar", {{"a", beat}, {"b", k.op("samplehold", "bar beat", {{"x", beat}, {"trig", bar}})}});
-  const Sig fromTrig = k.choose(retrig, std::array<Sig, 3>{beat, sinceNote, sinceBar}, "beats from");
+  // Sync: the song's beat (counted from the last trigger) in cycles, held by a latch while Hold is on. transport.beatMod,
+  // not transport.beat: far into a song that moves in steps (a 1/16 sine at bar 1300 was off by -50 dB); its jumps by 192
+  // beats are whole cycles of every rate.
+  auto beatsFrom = [&](const Sig& beat, const std::string& n) {
+    const Sig sinceNote = k.op("sub", "since note" + n, {{"a", beat}, {"b", k.op("samplehold", "note beat" + n, {{"x", beat}, {"trig", note}})}});
+    const Sig sinceBar = k.op("sub", "since bar" + n, {{"a", beat}, {"b", k.op("samplehold", "bar beat" + n, {{"x", beat}, {"trig", bar}})}});
+    return k.choose(retrig, std::array<Sig, 3>{beat, sinceNote, sinceBar}, "beats from" + n);
+  };
+  const Sig fromTrig = beatsFrom(k.op("transport.beatMod", "beat", {}), "");
   const Sig song = k.op("frac", "song phase", {{"x", k.op("mul", "beats x rate", {{"a", fromTrig}, {"b", perBeat}})}});
   // BR21.A (ticket 2026-12-21_08-19-03): while the transport is stopped the synced phase runs on from where it stopped at
   // the rate the sync implies (bpm / 60 / beats, 0 while held), so a stopped LFO plays what it will sound like; a
@@ -1525,7 +1537,9 @@ BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o, LfoRoles* roles, 
     const Sig faster = k.op("add", "1 + spin", {{"a", k.k(1.0)}, {"b", spin}});
     const Sig hzR = k.op("mul", "rate x running x spin", {{"a", k.op("mul", "rate x running R", {{"a", freeHz}, {"b", running}})}, {"b", faster}});
     const Sig freeR = k.op("phasor", "free phase R", {{"hz", hzR}, {"reset", trig}});
-    const Sig songR = k.op("frac", "song phase R", {{"x", k.op("mul", "x spin", {{"a", k.op("mul", "beats x rate R", {{"a", fromTrig}, {"b", perBeat}})}, {"b", faster}})}});
+    // (Spin: 192 beats are no whole cycles at rate x (1 + Spin): the unwrapped beat. Lowered only with Spin above 0.)
+    const Sig fromTrigR = beatsFrom(k.op("transport.beat", "song beat R", {}), " R");
+    const Sig songR = k.op("frac", "song phase R", {{"x", k.op("mul", "x spin", {{"a", k.op("mul", "beats x rate R", {{"a", fromTrigR}, {"b", perBeat}})}, {"b", faster}})}});
     const Sig hzSyncR = k.op("mul", "cycle Hz x spin", {{"a", cycleHz}, {"b", faster}});
     const Sig heldR = k.op("latch", "hold R", {{"x", runOn(songR, hzSyncR, " R")}, {"enable", k.op("lt", "not held R", {{"a", hold}, {"b", k.k(0.5)}})}});
     const Sig spun = k.choose(sync, std::array<Sig, 2>{freeR, heldR}, "sync R?");

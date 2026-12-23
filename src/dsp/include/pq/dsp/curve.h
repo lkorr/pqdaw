@@ -217,6 +217,10 @@ uint64_t curveHash(const Curve& c) noexcept;
 // non-RT thread, serialised internally) swaps in new data and retires the old to the reclaimer (freed after the audio
 // thread's next quiescent state: a kernel that loaded it in the block running now may still read it). acquire() is
 // RT-safe; a kernel never keeps the pointer past its call. The slot must outlive every image that reads it.
+// What is computed from a curve is kept while neither its params nor the curve change (ImageHost: memo regions, sleep).
+// A reader learns of a change by the slot's version(), never by comparing data pointers: retired data is freed, and new
+// data may get its address (another curve behind the pointer remembered). generation() counts the publications of all
+// slots: while it stands still, no slot has to be looked at (one load per image and block).
 class CurveSlot {
 public:
   explicit CurveSlot(const CurveData& initial);
@@ -225,6 +229,9 @@ public:
   CurveSlot& operator=(const CurveSlot&) = delete;
   // Non-RT. Equal data (bitwise) is a no-op (false).
   bool publish(const CurveData& data, EpochReclaimer& reclaimer);
+  // RT-safe. Both move after the new data is in place: who sees a new count (or version) reads that data or newer.
+  uint32_t version() const noexcept { return version_.load(std::memory_order_acquire); }  // from 0, +1 per publication
+  static uint32_t generation() noexcept;                                                  // from 0, of every slot
   // Non-RT: a copy of the current data.
   CurveData data() const;
   const CurveData* acquire() const noexcept { return data_.load(std::memory_order_acquire); }  // RT-safe
@@ -233,6 +240,7 @@ public:
 
 private:
   std::atomic<const CurveData*> data_{nullptr};
+  std::atomic<uint32_t> version_{0};
   mutable std::mutex writeMutex_;
 };
 

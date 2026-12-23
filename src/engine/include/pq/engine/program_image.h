@@ -158,7 +158,7 @@ struct ProcessContext {
   uint32_t numParams = 0;
   // T5.x-perf-audio: the caller knows `params` holds bit for bit the values of this image's previous block (AQ.16: per
   // unit; a param that moves elsewhere is none of its): the image may skip reading them. False: it reads them (always
-  // correct).
+  // correct). (A curve it reads is not a param: the image looks at those itself.)
   bool paramsUnchanged = false;
   // VP.4 (pq/engine/plugin_slot.h): the unit runs a second image after this one in this block (a crossfade): its
   // plugin slots keep a copy of their output (pluginCache), and that second image's plugin calls get the copy
@@ -277,6 +277,8 @@ public:
   virtual bool bindInspect(const InspectBinding& /*binding*/) { return false; }
   // The cost meter bindInspect bound (null: none). For lifetime checks in tests (M4 review H2).
   virtual const CostMeter* boundMeter() const noexcept { return nullptr; }
+  // A curve the image reads (dsp::CurveSlot) was published since its last block: a unit at rest runs. RT-safe.
+  virtual bool curvesMoved() const noexcept { return false; }
 };
 
 }  // namespace pq::engine

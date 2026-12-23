@@ -112,7 +112,7 @@ TEST_CASE("kernel map: the atoms without a kernel are exactly the structural, en
       "voice.key",  // SM.1
       "voice.pressure", "voice.timbre",  // VP.10b
       "tune_voices",  // T2.6: consumed by infer() (rebinds voice.hz / voice.cents)
-      "transport.bpm", "transport.beat", "transport.barPhase", "transport.playing",
+      "transport.bpm", "transport.beat", "transport.beatMod", "transport.barPhase", "transport.playing",
       "voice_sum", "voice_last", "voice_highest", "voice_lowest", "voice_loudest"};
   CHECK(elsewhere == expected);
   CHECK(kernelMapping(*reg.find("sr")).lowering == Lowering::Constant);

@@ -17,6 +17,8 @@
 #include <string>
 #include <vector>
 
+#include "pq/core/epoch_reclaimer.h"
+#include "pq/dsp/curve.h"
 #include "silence_harness.h"
 
 using namespace silence_test;
@@ -141,6 +143,43 @@ TEST_CASE("silence: a param change wakes a sleeping smoother; it sleeps again on
   // then finds it awake, its gain still gliding); asleep again after each glide and after the second burst.
   CHECK(on.stats.wakes == 3);
   CHECK(on.stats.sleeps == 4);
+}
+
+TEST_CASE("silence: a curve published while everything sleeps wakes what reads it, and the next sound has the new gain") {
+  const interp_test::Compiled c = interp_test::compileText(R"(
+patch Out {
+  in    x : audio
+  param vol = 0.5 [0..1]
+  out   y : audio
+  y = gain(x, curve(vol, 1, 1), 2ms)
+}
+)");
+  REQUIRE(c.sched.sleep.segments.size() == 1);
+  auto linear = [](double top) { return pq::dsp::compileCurve(pq::dsp::curvePreset(pq::dsp::CurvePreset::Linear, 0.0, top)); };
+  auto render = [&](eng::SleepMode mode, uint64_t publishAt) {
+    pq::EpochReclaimer rec{1};
+    pq::dsp::CurveSlot slot(linear(1.0));
+    const std::vector<const pq::dsp::CurveSlot*> slots{nullptr, &slot};
+    eng::Resources res = interp_test::tables().resources;
+    res.curves = slots;
+    const Before publish = [&](uint64_t t) {
+      if (t == publishAt) REQUIRE(slot.publish(linear(0.5), rec));
+      return false;
+    };
+    return run(c, mode, burst(), 90048, {64}, interp_test::rigImageBuilder(), {}, 1024, &res, publish);
+  };
+  const Run on = render(eng::SleepMode::On, 64 * 600), off = render(eng::SleepMode::Off, 64 * 600);
+  const Run never = render(eng::SleepMode::On, ~uint64_t{0});
+  REQUIRE(on.error.empty());
+  std::string where;
+  CHECK_MESSAGE(sameValues(on, off, where), where);
+  CHECK(on.stats.wakes == 2);  // the curve, the second burst
+  CHECK(never.stats.wakes == 1);
+  double worst = 0.0;  // half the gain from the second burst's first sample on: it glided while silent
+  for (uint64_t t = kResume; t < kResume + 3000; ++t)
+    worst = std::max(worst, std::fabs(static_cast<double>(on.out[0][t]) - 0.5 * never.out[0][t]));
+  CHECK(worst < 1e-6);
+  CHECK(on.rtViolations == 0);
 }
 
 TEST_CASE("silence: corpus — skipped regions would have produced zeros, sleeping equals Shadow (T1.x-silence)") {

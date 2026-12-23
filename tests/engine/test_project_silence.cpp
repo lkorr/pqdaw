@@ -16,7 +16,9 @@
 
 #include "pq/core/alloc_trap.h"
 #include "pq/core/denormal_guard.h"
+#include "pq/core/epoch_reclaimer.h"
 #include "pq/core/rt_scope.h"
+#include "pq/dsp/curve.h"
 #include "pq/engine/engine.h"
 #include "pq/engine/note_list.h"
 #include "pq/engine/project_compile.h"
@@ -94,7 +96,7 @@ struct Project {
   graph::ProjectGraph graph;
 };
 
-std::unique_ptr<Project> makeProject(uint32_t instruments, bool withReturn = true) {
+std::unique_ptr<Project> makeProject(uint32_t instruments, bool withReturn = true, const char* tracks = kTracks) {
   auto p = std::make_unique<Project>();
   p->devText = kDevices;
   auto d = graph::parseDetailed(p->devText, "devices.pqp");
@@ -104,7 +106,7 @@ std::unique_ptr<Project> makeProject(uint32_t instruments, bool withReturn = tru
   graph::ParseOptions po;
   const auto sigs = graph::signatures(p->devices);
   po.externals = sigs;
-  p->trackText = kTracks;
+  p->trackText = tracks;
   auto t = graph::parseDetailed(p->trackText, "tracks.pqp", po);
   REQUIRE(t.ok());
   p->tracks = std::move(t.file);
@@ -582,6 +584,72 @@ TEST_CASE("engine: the project param block and the param ring grow while running
   CHECK(program.unitStats(t0).idleBlocks == idle0 + 10);  // the write woke it (its param changed)
   const auto vols2 = program.params(t0);
   CHECK(std::find(vols2.begin(), vols2.end(), 0.5f) != vols2.end());
+}
+
+TEST_CASE("engine: a unit at rest runs in the block after a curve it reads was published, and rests again") {
+  eng::EngineConfig ec;
+  ec.sampleRate = kSr;
+  ec.blockFrames = kBlock;
+  ec.numOut = 1;
+  ec.maxSlots = 4;
+  ec.sleepAfterMs = 0.0f;
+  auto engine = eng::Engine::create(ec);
+  REQUIRE(engine.ok());
+  eng::Engine& e = *engine.value();
+  std::string tracks = kTracks;
+  const std::string plain = "gain(e, vol, 2ms)";
+  REQUIRE(tracks.find(plain) != std::string::npos);
+  tracks.replace(tracks.find(plain), plain.size(), "gain(e, curve(vol, 1, 1), 2ms)");
+  auto proj = makeProject(1, false, tracks.c_str());
+  auto linear = [](double top) { return pq::dsp::compileCurve(pq::dsp::curvePreset(pq::dsp::CurvePreset::Linear, 0.0, top)); };
+  pq::EpochReclaimer rec{1};
+  pq::dsp::CurveSlot slot(linear(1.0)), other(linear(1.0));
+  const std::vector<const pq::dsp::CurveSlot*> slots{nullptr, &slot};
+  eng::Resources res;
+  res.curves = slots;
+  eng::ProjectCompileOptions co = compileOptions(true);
+  co.resources = &res;
+  eng::ProjectCompiler compiler(co);
+  auto b = compiler.build(proj->graph);
+  REQUIRE(b.ok());
+  auto prog = eng::ProjectProgram::create(e.projectConfig(), b.value().layout);
+  REQUIRE(prog.ok());
+  for (uint32_t u = 0; u < b.value().images.size(); ++u) REQUIRE(prog.value()->publish(u, std::move(b.value().images[u])).ok());
+  e.setProgram(std::move(prog.value()));
+  eng::ProjectProgram& program = *e.program();
+  std::vector<float> l(kBlock);
+  float* outs[1] = {l.data()};
+  auto run = [&](int blocks) {
+    for (int i = 0; i < blocks; ++i) {
+      eng::AudioBlock ab;
+      ab.out = outs;
+      ab.numOut = 1;
+      ab.frames = kBlock;
+      pq::RtScope rt;
+      pq::DenormalGuard dg;
+      e.process(ab);
+    }
+  };
+  run(2000);
+  uint32_t t0 = 0;
+  while (t0 < program.numUnits() && program.layout().units[t0].name != "T0") ++t0;
+  REQUIRE(t0 < program.numUnits());
+  auto idle = [&] { return program.unitStats(t0).idleBlocks; };
+  uint64_t at = idle();
+  run(10);
+  REQUIRE(idle() == at + 10);  // at rest
+  at = idle();
+  REQUIRE(other.publish(linear(0.25), rec));  // a curve it does not read
+  run(10);
+  CHECK(idle() == at + 10);
+  at = idle();
+  REQUIRE(slot.publish(linear(0.5), rec));
+  run(1);
+  CHECK(idle() == at);
+  run(2000);
+  at = idle();
+  run(10);
+  CHECK(idle() == at + 10);
 }
 
 // AQ.16: there is one param generation for the whole project; a unit is told "changed" (and its image makes its param pass)

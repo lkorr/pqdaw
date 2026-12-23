@@ -401,7 +401,7 @@ TEST_CASE("GU.f4 LFO: only the chosen shape and phase path are compiled") {
   CHECK_FALSE(b.literal("Hold"));
   CHECK(b.count("sine") == 1);  // Sine, free-running
   CHECK(b.count("mux") == 0);
-  CHECK(b.count("transport.beat") == 0);
+  CHECK(b.count("transport.beatMod") == 0);
   CHECK(b.count("phasor") == 1);
   CHECK(b.count("noise_step") == 0);  // Jitter 0
   CHECK(b.count("follow") == 0);      // Smooth 0
@@ -417,7 +417,8 @@ TEST_CASE("GU.f4 LFO: only the chosen shape and phase path are compiled") {
   CHECK(b.count("mux") == 0);
   CHECK(b.count("floor") == 1);
   CHECK(b.count("latch") == 1);
-  CHECK(b.count("transport.beat") == 1);
+  CHECK(b.count("transport.beatMod") == 1);  // (the wrapped beat: exact far into a song)
+  CHECK(b.count("transport.beat") == 0);
   CHECK(b.count("phasor") == 1);
 }
 
