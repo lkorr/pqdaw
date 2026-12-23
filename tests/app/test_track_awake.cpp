@@ -160,18 +160,20 @@ TEST_CASE("AF.1 awake: armed, monitored, frozen by hand, on screen, a watched di
   CHECK((r.why(r.f.muted) & bit(StayLive::Frozen)) != 0);
 }
 
-// FZ.5: sound that comes or goes without a cable: a render of the track alone does not hold it.
-TEST_CASE("AF.2 awake: a Send X, a Return X, an Audio In that is heard: each keeps its track live, muted too") {
+// FZ.5: a Send X feeds another track (muted too: it adds to its bus before the mixer); what a Return X or a heard Audio In
+// brings is in the render, so they say nothing of their own.
+TEST_CASE("AF.2 awake: a Send X, a Return X, an Audio In that is heard") {
   for (const bool send : {true, false}) {
     CAPTURE(send);
     Rig r;
     Device d = *makeDevice(r.f.store.ids().device(), std::string(send ? kBusSendDevice : kBusReturnDevice), DeviceKind::AudioEffect);
     d.settings.push_back({std::string(kBusSetting), static_cast<double>(r.f.echo.value)});
     r.run(AddDevice{r.f.lead, std::make_shared<const Device>(std::move(d)), kAppend});
-    CHECK((r.why(r.f.lead) & bit(StayLive::Uncabled)) != 0);
-    CHECK((r.why(r.f.mos) & bit(StayLive::Uncabled)) == 0);
+    MESSAGE((send ? "Send X: " : "Return X: ") << words(r.why(r.f.lead)));
+    CHECK(((r.why(r.f.lead) & bit(StayLive::Cable)) != 0) == send);
+    CHECK((r.why(r.f.mos) & bit(StayLive::Cable)) == 0);
     r.run(SetTrackMute{r.f.lead, true});
-    CHECK((r.why(r.f.lead) & bit(StayLive::Uncabled)) != 0);
+    CHECK(((r.why(r.f.lead) & bit(StayLive::Cable)) != 0) == send);
   }
   Rig r;
   auto e = ops::createTrack(*r.f.snap(), r.f.store.ids(), TrackKind::Audio, {}, "In");
@@ -183,12 +185,12 @@ TEST_CASE("AF.2 awake: a Send X, a Return X, an Audio In that is heard: each kee
   w.mixerOut = r.f.lead;
   w.recordInput = in;
   r.run(AddWire{w});
-  CHECK((r.why(in) & bit(StayLive::Uncabled)) == 0);  // monitoring Auto, not armed: its clips only
+  CHECK((r.why(in) & bit(StayLive::Monitored)) == 0);  // monitoring Auto, not armed: its clips only
   r.run(SetTrackMonitor{in, MonitorMode::In});
-  CHECK((r.why(in) & bit(StayLive::Uncabled)) != 0);
+  CHECK((r.why(in) & bit(StayLive::Monitored)) != 0);
   r.run(SetTrackMute{in, true});
-  CHECK((r.why(in) & bit(StayLive::Uncabled)) != 0);
-  CHECK((r.why(r.f.lead) & bit(StayLive::Uncabled)) == 0);  // heard at its mixer: asleep that is the same
+  CHECK((r.why(in) & bit(StayLive::Monitored)) != 0);
+  CHECK(r.why(r.f.lead) == 0);  // heard at its mixer: asleep that is the same
 }
 
 TEST_CASE("AF.1 awake: a note that plays by chance") {

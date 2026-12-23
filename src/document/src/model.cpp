@@ -381,7 +381,7 @@ std::string_view busPatchText(bool send) noexcept {
                 "}\n"
               : "patch BusReturn {\n"
                 "  in    x    : audio global\n"
-                "  in    from : audio global\n"
+                "  in    from : audio global = 0\n"
                 "  in    bus  : real const = 0\n"
                 "  out   y    : audio global\n"
                 "  y = from\n"

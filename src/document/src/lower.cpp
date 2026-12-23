@@ -244,35 +244,11 @@ std::optional<Project> withoutAudioIns(const Project& p) {
 // bus sum) into its main input. Each takes the node's id as its wire id (one cable per node; wire and device ids come
 // from one IdSource, so no stored wire has it).
 std::optional<Project> withBusCables(const Project& p) {
-  std::unordered_set<uint32_t> returns;
-  for (const TrackPtr& r : p.returns)
-    if (r->active) returns.insert(r->id.value);
-  if (returns.empty()) return std::nullopt;
-  WireList made;
-  forEachTrack(p, [&](const Track& t, const Track*) {
-    for (const DevicePtr& d : t.devices) {
-      if (!d->active || !isBusDevice(*d)) continue;
-      const TrackId bus = busOf(*d);
-      if (!bus.valid() || !returns.count(bus.value)) continue;
-      Wire w;
-      w.id = WireId{d->id.value};
-      if (isBusSendDevice(*d)) {
-        w.from = d->id;
-        w.mixer = bus;
-        w.param = std::string(kMainPort);
-        w.bus = true;
-      } else {
-        w.noteSource = bus;
-        w.to = d->id;
-        w.param = std::string(kBusReturnInput);
-      }
-      made.push_back(std::move(w));
-    }
-  });
-  if (made.empty()) return std::nullopt;
+  WireList all = busCables(p);
+  if (all.empty()) return std::nullopt;
   Project q = p;
-  WireList all = wiresOf(p);
-  all.insert(all.end(), made.begin(), made.end());
+  const WireList& stored = wiresOf(p);
+  all.insert(all.end(), stored.begin(), stored.end());
   std::sort(all.begin(), all.end(), [](const Wire& a, const Wire& b) { return a.id < b.id; });
   q.wires = std::make_shared<const WireList>(std::move(all));
   return q;
@@ -4904,7 +4880,7 @@ bool paramDriven(const Plan& pl, const TrackDevs& td, uint32_t dev, std::string_
 }
 
 void addParams(const Project& doc, const Plan& pl, uint32_t index, const AudibilityMap& aud,
-               std::vector<LoweredParam>& out, const Callees* lib, const WirePlan& wp, const TrackDevs& td) {
+               std::vector<LoweredParam>& out, const Callees* lib, const WirePlan& wp, const TrackDevs& td, bool sourceOff = false) {
   const Node& n = pl.nodes[index];
   const Track& t = *n.track;
   const std::string id = std::to_string(t.id.value);
@@ -4975,7 +4951,7 @@ void addParams(const Project& doc, const Plan& pl, uint32_t index, const Audibil
     add("sendGate", a == nullptr || a->sends ? 1.0f : 0.0f, std::nullopt);
     add("mute", t.mixer.mute ? 1.0f : 0.0f, ParamRef::track(ParamKind::TrackMute, t.id));
   }
-  if (pl.hearsAudioIn(t))  // T6.1 / RT.2: the monitor gate (its ref: the monitor switch)
+  if (pl.hearsAudioIn(t) && !sourceOff)  // T6.1 / RT.2: the monitor gate (its ref: the monitor switch); FZ.5: none in a render
     add("monitor", monitorGate(t.mixer, pl.audioInOf(t) != nullptr), ParamRef::track(ParamKind::TrackMonitor, t.id));
   if (n.kind == Kind::Return)
     for (const SendLink& l : pl.sends) {
@@ -5322,6 +5298,35 @@ uint32_t tuningNodeIndex(std::span<const TuningId> signals, TuningId t) noexcept
   return 0;
 }
 
+WireList busCables(const Project& p) {
+  std::unordered_set<uint32_t> returns;
+  for (const TrackPtr& r : p.returns)
+    if (r->active) returns.insert(r->id.value);
+  if (returns.empty()) return {};
+  WireList made;
+  forEachTrack(p, [&](const Track& t, const Track*) {
+    for (const DevicePtr& d : t.devices) {
+      if (!d->active || !isBusDevice(*d)) continue;
+      const TrackId bus = busOf(*d);
+      if (!bus.valid() || !returns.count(bus.value)) continue;
+      Wire w;
+      w.id = WireId{d->id.value};
+      if (isBusSendDevice(*d)) {
+        w.from = d->id;
+        w.mixer = bus;
+        w.param = std::string(kMainPort);
+        w.bus = true;
+      } else {
+        w.noteSource = bus;
+        w.to = d->id;
+        w.param = std::string(kBusReturnInput);
+      }
+      made.push_back(std::move(w));
+    }
+  });
+  return made;
+}
+
 FrozenKeep frozenKeep(const Project& p, const Track& t) {
   // Nodes: each block's In side 2k and Out side 2k + 1 (one node for a block that is not a group: 2k), the source 2n.
   // Reverse edges (target -> source) among them; a cable to another track marks its source needed; needed spreads back.
@@ -5357,6 +5362,13 @@ FrozenKeep frozenKeep(const Project& p, const Track& t) {
       work.push_back(from);
     }
   }
+  // FZ.5: a Send X block feeds its return without a stored cable: into another track as well.
+  if (std::any_of(t.devices.begin(), t.devices.end(), [](const DevicePtr& d) { return isBusSendDevice(*d); }))
+    for (const Wire& w : busCables(p))
+      if (const uint32_t from = w.bus ? node(w.from, w.port, false) : kOut; from != kOut && !needed[from]) {
+        needed[from] = 1;
+        work.push_back(from);
+      }
   while (!work.empty()) {
     const uint32_t v = work.back();
     work.pop_back();
@@ -5622,7 +5634,7 @@ out.wires = withLinks(wp.states, *cables, pl);
     if (n.kind == Kind::Audio && !mix.sourceOff && pl.audioInOf(*n.track) != nullptr) recTaps.push_back(i);  // RT.2
     out.graph.tracks.push_back(std::move(pt));
     if (mix.captureOwn) ownTaps.push_back(i);
-    addParams(doc, pl, i, aud, out.params, lib, wp, devs[i]);
+    addParams(doc, pl, i, aud, out.params, lib, wp, devs[i], mix.sourceOff);
   }
   noteDeviceParams(p, out.params);  // AP.2
   out.master = pl.master;

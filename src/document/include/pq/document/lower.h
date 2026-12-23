@@ -1103,11 +1103,15 @@ bool noteDegreeTable(const TuningDef& def, NoteDegreeTable& out);
 // CAPTURE (captureOwn): the mixer sums the track's own contribution first and exports it as `export own` (NodeId
 // fixed), then adds the cables from other tracks; without captureOwn the sum keeps its id order (the playback IR).
 // FZ.2: the export is a bus of the graph (ProjectGraph::taps, "<id>:own"), which the freeze render captures.
+// FZ.5: the cables the bus nodes stand for ("Bus nodes" above): one per Send X / Return X block that is on and names an
+// active return, made as the lowering makes them and never stored. Whoever asks what a track hears or feeds adds these.
+WireList busCables(const Project& p);
 struct FrozenKeep {
   std::vector<DeviceId> blocks;  // the track's blocks that keep running (list order)
   bool source = false;           // its own source (notes, clips, input) still feeds another track
 };
-// What of frozen track `t` keeps running (library-free: cables only). O(wires + its blocks).
+// What of frozen track `t` keeps running (library-free: cables only). O(wires + its blocks); a Send X block that is on
+// and names a live return counts as a cable to another track (FZ.5: O(the project's blocks) when `t` has one).
 FrozenKeep frozenKeep(const Project& p, const Track& t);
 
 // Errors: no master, no library, an entity id too large for nodeIdFor, more setting constants in one track than the

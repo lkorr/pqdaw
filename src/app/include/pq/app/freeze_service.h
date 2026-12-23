@@ -115,8 +115,10 @@ struct FreezeIndex {
   std::vector<const doc::Track*> all;                             // tree order
   std::vector<const doc::LanePtr*> slotLanes;                     // the tunings' and grooves' lanes, wherever they live
   const std::unordered_map<uint32_t, const doc::Track*>& owner() const;  // device id → its track (made when asked)
-  // The cables with their target on a track (its blocks or its mixer), in document order (made when asked).
+  // The cables with their target on a track (its blocks, its mixer or its Audio In), in document order, then the ones its
+  // Send X / Return X blocks stand for (FZ.5: doc::busCables; `stored` false). Made when asked.
   const std::vector<const doc::Wire*>& into(const doc::Track* t) const;
+  bool stored(const doc::Wire* w) const noexcept { return bus_.empty() || w < bus_.data() || w >= bus_.data() + bus_.size(); }
   const doc::Track* sourceOf(const doc::Wire& w) const;  // null: none
   const doc::Track* targetOf(const doc::Wire& w) const;
   // The tracks the cables that differ from project `q`'s end on, in either project (found once per `q`'s cable list;
@@ -127,6 +129,7 @@ private:
   mutable std::optional<std::vector<uint32_t>> rewired_;
   const doc::Project& p_;
   mutable std::unordered_map<const doc::Track*, std::vector<const doc::Wire*>> into_;
+  mutable doc::WireList bus_;
   mutable bool wired_ = false;
   mutable std::unordered_map<uint32_t, const doc::Track*> owner_;
 };
@@ -137,7 +140,7 @@ struct FreezeSource {
   std::vector<const doc::Track*> kept;     // F and what feeds it
   std::vector<const doc::Track*> parents;  // ... their ancestors
   std::vector<const doc::AutomationLane*> lanes;     // every tuning's and groove's lane of the project
-  bool sums = false;                       // it depends on every track's routing: always compared in full
+  bool sums = false;                       // it depends on other tracks' mixers or routing: always compared in full
   // Whether that holds in `s` (then this is made to name `s`'s objects).
   bool unchangedIn(const doc::Snapshot& s, const FreezeIndex& ix);
 };

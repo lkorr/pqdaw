@@ -61,6 +61,14 @@ void removeQuietly(const fs::path& p) {
 bool frozenable(const doc::Track& t) noexcept {
   return t.active && (t.kind == doc::TrackKind::Midi || t.kind == doc::TrackKind::Audio);
 }
+// Whether an audio track's Audio In cable is heard through it (lower.h monitorGate: under Monitor In only).
+bool hearsCable(const doc::Track& t) noexcept {
+  return t.kind == doc::TrackKind::Audio && doc::monitorGate(t.mixer, true) > 0.0f;
+}
+// Whether an audio track plays a live input (Ext. In) now: no render can hold that.
+bool hearsLiveInput(const doc::Track& t) noexcept {
+  return t.kind == doc::TrackKind::Audio && t.active && !t.mixer.audioIn.none() && doc::monitorGate(t.mixer, false) > 0.0f;
+}
 // A track whose source is a sum of other tracks: a block of it may hear any of them.
 bool sumTrack(const doc::Track& t) noexcept {
   return t.kind == doc::TrackKind::Group || t.kind == doc::TrackKind::Return || t.kind == doc::TrackKind::Master;
@@ -395,14 +403,14 @@ const std::unordered_map<uint32_t, const doc::Track*>& FreezeIndex::owner() cons
 }
 
 const doc::Track* FreezeIndex::sourceOf(const doc::Wire& w) const {
-  const auto& m = w.fromNoteSource() ? track : owner();
-  const auto it = m.find(w.fromNoteSource() ? w.noteSource.value : w.from.value);
+  const auto& m = w.fromNoteSource() || w.fromMixerOut() ? track : owner();
+  const auto it = m.find(w.fromNoteSource() ? w.noteSource.value : w.fromMixerOut() ? w.mixerOut.value : w.from.value);
   return it != m.end() ? it->second : nullptr;
 }
 
 const doc::Track* FreezeIndex::targetOf(const doc::Wire& w) const {
-  const auto& m = w.toMixer() ? track : owner();
-  const auto it = m.find(w.toMixer() ? w.mixer.value : w.to.value);
+  const auto& m = w.toMixer() || w.toRecordInput() ? track : owner();
+  const auto it = m.find(w.toMixer() ? w.mixer.value : w.toRecordInput() ? w.recordInput.value : w.to.value);
   return it != m.end() ? it->second : nullptr;
 }
 
@@ -410,6 +418,9 @@ const std::vector<const doc::Wire*>& FreezeIndex::into(const doc::Track* t) cons
   if (!wired_) {
     wired_ = true;
     for (const doc::Wire& w : doc::wiresOf(p_))
+      if (const doc::Track* to = targetOf(w)) into_[to].push_back(&w);
+    bus_ = doc::busCables(p_);
+    for (const doc::Wire& w : bus_)
       if (const doc::Track* to = targetOf(w)) into_[to].push_back(&w);
   }
   static const std::vector<const doc::Wire*> none;
@@ -432,6 +443,7 @@ const std::vector<uint32_t>* FreezeIndex::rewired(const doc::Project& q) const {
       auto add = [&](const doc::Project& p, const doc::WireList& l) {
         for (size_t i = head; i < l.size() - tail; ++i) {
           if (l[i].toMixer()) to.push_back(l[i].mixer.value);
+          else if (l[i].toRecordInput()) to.push_back(l[i].recordInput.value);
           else if (const doc::Track* t = doc::findDevice(p, l[i].to).track) to.push_back(t->id.value);
         }
       };
@@ -532,7 +544,8 @@ std::optional<doc::Project> freezeDocument(const doc::Project& p, doc::TrackId i
     return std::any_of(c.mixer.sends.begin(), c.mixer.sends.end(), [&](const doc::Send& x) { return x.target == s.id; });
   };
   // The tracks whose blocks (or source) feed F's blocks through cables, transitively (`keep`); a sum's source brings its
-  // contributors with their mixers (`full`; H3).
+  // contributors with their mixers (`full`; H3). FZ.5: so does a Return X block (its return's sum), and an Audio In that
+  // hears a track after its mixer brings that track with it.
   std::set<uint32_t> keep{id.value}, full, sums;
   std::vector<const doc::Track*> todo{f};
   auto addSum = [&](const doc::Track& s) {
@@ -541,6 +554,7 @@ std::optional<doc::Project> freezeDocument(const doc::Project& p, doc::TrackId i
       const doc::Track* x = stack.back();
       stack.pop_back();
       if (!sums.insert(x->id.value).second) continue;
+      todo.push_back(x);  // (again: the Send X blocks into it now count)
       for (const doc::Track* c : all) {
         if (c == x || !reaches(*c, *x)) continue;
         keep.insert(c->id.value);
@@ -555,18 +569,19 @@ std::optional<doc::Project> freezeDocument(const doc::Project& p, doc::TrackId i
     const bool mixerCounts = full.count(t->id.value) != 0;  // a contributor's mixer input reaches F
     for (const doc::Wire* wp : ix.into(t)) {
       const doc::Wire& w = *wp;
-      if (w.toMixer() && !mixerCounts) continue;
+      if (w.bus ? sums.count(t->id.value) == 0 : w.toRecordInput() ? !hearsCable(*t) : w.toMixer() && !mixerCounts) continue;
       const doc::Track* s = ix.sourceOf(w);
       if (s == nullptr) continue;
       if (keep.insert(s->id.value).second) todo.push_back(s);
-      if (w.fromNoteSource() && sumTrack(*s)) addSum(*s);
+      if (w.fromMixerOut() && full.insert(s->id.value).second) todo.push_back(s);  // its mixer is heard
+      if ((w.fromNoteSource() || w.fromMixerOut()) && sumTrack(*s)) addSum(*s);
     }
   }
   auto kept = [&](const doc::Track* t) { return t != nullptr && keep.count(t->id.value) != 0; };
   auto keptId = [&](doc::TrackId t) { return keep.count(t.value) != 0; };
   auto isFull = [&](const doc::Track& t) { return full.count(t.id.value) != 0; };
   if (source != nullptr) {
-    source->sums = !sums.empty();
+    source->sums = !sums.empty() || !full.empty();
     source->kept.clear();
     source->parents.clear();
     source->lanes.clear();
@@ -575,6 +590,8 @@ std::optional<doc::Project> freezeDocument(const doc::Project& p, doc::TrackId i
     for (const doc::Track* t : all)
       if (kept(t)) {
         source->kept.push_back(t);
+        // (its return may be off now: nothing else here would tell when it comes on)
+        for (const doc::DevicePtr& d : t->devices) source->sums = source->sums || doc::isBusReturnDevice(*d);
         for (const doc::Track* x = parent.at(t->id.value); x != nullptr && !kept(x) && up.insert(x).second; x = parent.at(x->id.value))
           source->parents.push_back(x);
       }
@@ -633,7 +650,7 @@ std::optional<doc::Project> freezeDocument(const doc::Project& p, doc::TrackId i
   for (const doc::TrackPtr& t : p.returns)
     if (kept(t.get())) q.returns.push_back(copy(*t));
   if (p.master) {
-    auto m = normalTrack(*p.master, kept(p.master.get()), false, keptId);
+    auto m = normalTrack(*p.master, kept(p.master.get()), isFull(*p.master), keptId);
     if (kept(p.master.get())) assign(*m, *p.master);
     // The lanes of the kept tunings and grooves, wherever they live.
     for (const doc::LanePtr* l : ix.slotLanes)
@@ -686,7 +703,8 @@ std::optional<doc::Project> freezeDocument(const doc::Project& p, doc::TrackId i
   // live in playback) unless F is a contributor.
   std::vector<const doc::Wire*> in;
   for (const doc::Track* t : all)
-    if (kept(t)) in.insert(in.end(), ix.into(t).begin(), ix.into(t).end());
+    if (kept(t))  // (the bus blocks' cables are the lowering's to make: the blocks are here)
+      std::copy_if(ix.into(t).begin(), ix.into(t).end(), std::back_inserter(in), [&](const doc::Wire* w) { return ix.stored(w); });
   std::sort(in.begin(), in.end(), std::less<>());  // document order (they lie in one list)
   if (!in.empty()) {
     auto w2 = std::make_shared<doc::WireList>();
@@ -695,7 +713,7 @@ std::optional<doc::Project> freezeDocument(const doc::Project& p, doc::TrackId i
       const doc::Track* s = ix.sourceOf(w);
       const doc::Track* t = ix.targetOf(w);
       if (!kept(s)) continue;
-      if (!w.toMixer() || s == t || isFull(*t)) {
+      if (w.toRecordInput() ? hearsCable(*t) : !w.toMixer() || s == t || isFull(*t)) {
         w2->push_back(w);
         w2->back().tap.reset();  // view only
         w2->back().route.clear();
@@ -729,6 +747,10 @@ Result<FreezePlan> planDocument(doc::Snapshot given, double rate, const std::str
   if (!given) return freezeError("no render document");
   doc::Snapshot q = heardDocument(*given);
   FreezePlan plan;
+  bool live = false;
+  doc::forEachTrack(*q, [&](const doc::Track& t, const doc::Track*) { live = live || hearsLiveInput(t); });
+  if (live)  // FZ.5: it would be rendered as silence
+    return freezeError("it hears a live input (Ext. In, monitored): that cannot be rendered. Set Monitor to Off, or disarm the track");
   // The range: 0 → the last clip a kept track plays (at least a beat).
   Ticks to = kPpq;
   doc::forEachTrack(*q, [&](const doc::Track& t, const doc::Track*) {

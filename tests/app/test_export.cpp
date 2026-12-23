@@ -28,7 +28,9 @@
 #include "pq/app/commands.h"
 #include "pq/app/cli.h"
 #include "pq/app/export_render.h"
+#include "../support/blocks.h"
 #include "pq/document/edit_devices.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/edit_panels.h"
 #include "pq/document/modules_eq.h"
 #include "pq/document/serialize.h"
@@ -470,5 +472,47 @@ TEST_CASE("AU.app L4: exportFiles names runExport's files; a replace refused mid
     CHECK(content(names[i]) != "old");
   }
   CHECK(leftovers() == 0);
+  fs::remove_all(dir);
+}
+
+TEST_CASE("FZ.5: stems hold what comes without a cable (a Return X's sum, a heard Audio In) and still sum to the master") {
+  playback_fixture::Fixture f;
+  f.store.setDeviceLibrary(&playback_fixture::unitsLibrary());
+  auto bus = [&](TrackId t, bool send) {
+    const DeviceId d = test_blocks::appendAfter(f.store, t, std::string(send ? kBusSendDevice : kBusReturnDevice));
+    REQUIRE(f.store.dispatch(SetDeviceSetting{d, std::string(kBusSetting), static_cast<double>(f.echo.value)}).ok());
+  };
+  bus(f.lead, true);
+  bus(f.mos, false);
+  auto made = ops::createTrack(*f.snap(), f.store.ids(), TrackKind::Audio, {}, "In");
+  test_blocks::dispatchEdit(f.store, made);
+  const TrackId in = made->tracks.at(0);
+  Wire w;
+  w.id = f.store.ids().wire();
+  w.mixerOut = f.lead;
+  w.recordInput = in;
+  REQUIRE(f.store.dispatch(AddWire{w}).ok());
+  REQUIRE(f.store.dispatch(SetTrackMonitor{in, MonitorMode::In}).ok());
+  const fs::path dir = freshDir("uncabled");
+  const Channels m = readBack(run(request(f.snap(), kTicksPerWhole, dir)).files.at(0).path).channels;
+  app::ExportRequest r = request(f.snap(), kTicksPerWhole, dir, "Stems");
+  r.what = app::ExportWhat::Stems;
+  const app::ExportReport stems = run(r);
+  std::vector<Channels> top;
+  for (const TrackId t : {f.echo, f.lead, f.grp, f.muted, in}) top.push_back(readBack(fileOf(stems, t)).channels);
+  for (const size_t k : {size_t{0}, size_t{2}, size_t{4}}) CHECK(peakOf(top[k]) > 0.01f);
+  CHECK(20.0 * std::log10(std::max(maxDiff(sum(top), m), 1e-30) / peakOf(m)) <= -120.0);
+  // Through the returns and the master: one solo pass each.
+  app::ExportRequest s = request(f.snap(), kTicksPerWhole, dir / "solo", "");
+  s.what = app::ExportWhat::Tracks;
+  s.tracks = {f.lead, f.mos, in, f.muted};
+  s.includeReturnsMaster = true;
+  const app::ExportReport solo = run(s);
+  std::vector<Channels> parts;
+  for (const TrackId t : s.tracks) {
+    parts.push_back(readBack(fileOf(solo, t)).channels);
+    MESSAGE("solo pass " << t.value << ": peak " << peakOf(parts.back()));
+  }
+  MESSAGE("solo passes summed against the master: " << 20.0 * std::log10(std::max(maxDiff(sum(parts), m), 1e-30) / peakOf(m)) << " dB");
   fs::remove_all(dir);
 }

@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "../support/blocks.h"
+#include "../support/late_edits.h"
 #include "../user_projects.h"
 #include "playback_fixture.h"
 #include "pq/app/freeze_service.h"
@@ -27,6 +28,8 @@
 #include "pq/core/denormal_guard.h"
 #include "pq/core/rt_scope.h"
 #include "pq/document/edit_devices.h"
+#include "pq/document/edit_eq_brush.h"
+#include "pq/document/eq_brush.h"
 
 using namespace pq;
 using namespace pq::doc;
@@ -379,7 +382,7 @@ TEST_CASE("AF.2 sleep: a muted track with a Send X block does not sleep: its bus
   });
   r.run(0.1);
   CHECK_FALSE(r.a->link->requestSleep(r.f.lead));
-  CHECK(r.sleep().why.find(app::toText(app::StayLive::Uncabled)) != std::string::npos);
+  CHECK(r.sleep().why.find(app::toText(app::StayLive::Cable)) != std::string::npos);
 }
 
 TEST_CASE("AF.2 sleep: no folder to write into, a render that vanished, an edit during the render: it stays live") {
@@ -933,4 +936,67 @@ TEST_CASE("AF.2 song: a user's song with every eligible track asleep: null, cost
   b.reset();
   std::error_code ec;
   fs::remove_all(dir, ec);
+}
+
+// A stroke of the Visualizer's EQ brush is in the document only when its fit is found (doc::LateEdits): the track may have fallen
+// asleep since it was painted.
+TEST_CASE("FZ.5 sleep: a late EQ stroke that is finished while its track sleeps wakes it and is heard; its render is a new one") {
+  for (const bool painted : {false, true}) {  // the first stroke of the track (it brings the EQ), one more into the same band
+    CAPTURE(painted);
+    auto stroke = [](playback_fixture::Fixture& f, double beat, double db) {
+      BrushMask m(EqBrush{static_cast<double>(kPpq), 1.0, 1.0, db});
+      m.moveTo(beat * static_cast<double>(kPpq), 400.0);
+      auto e = ops::paintStroke(*f.snap(), f.store.ids(), f.lead, fitBrush(m));
+      REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+      return e->command;
+    };
+    Rig r(painted ? "late_more" : "late_first", [&](playback_fixture::Fixture& f) {
+      if (painted) REQUIRE(f.store.dispatch(stroke(f, 1.5, -12.0)).ok());
+    });
+    r.both([](app::ProjectLink& l) { l.setLoop({0, 2 * kTicksPerWhole, true}); });
+    r.ready(r.f.lead);
+    r.both([](app::ProjectLink& l) { l.play(0); });
+    r.run(0.1);
+    const size_t plain = r.b->bus.size();
+    r.until(State::Asleep, 20.0);
+    r.run(4.5);
+    test_support::FakeLateEdits late(r.f.store);
+    late.add(stroke(r.f, 4.5, 12.0));
+    r.run(0.5);
+    CHECK(r.sleep().state == State::Asleep);  // it is not in the document yet
+    const Snapshot before = r.f.snap();
+    const size_t stroked = r.b->bus.size();
+    (void)r.f.store.settled();
+    REQUIRE(late.finished == 1);
+    REQUIRE(r.f.snap() != before);
+    r.both([](app::ProjectLink& l) { l.flush(); });
+    CHECK(r.sleep().state != State::Asleep);
+    r.run(0.6);
+    CHECK(r.sleep().state == State::Live);
+    CHECK(r.sleep().why == "edited");
+    CHECK_FALSE(r.sleep().asked);
+    r.run(4.0);  // (a lap: what the EQ held is gone)
+    size_t from = r.a->bus.size();
+    r.run(4.5);
+    CHECK(r.nullDb(from) <= -60.0);
+    // Asleep again: the render has the stroke in it.
+    r.ready(r.f.lead);
+    r.until(State::Asleep, 20.0);
+    from = r.a->bus.size();
+    r.run(4.5);
+    CHECK(r.sleep().state == State::Asleep);
+    CHECK(r.nullDb(from) <= -60.0);
+    // ... which is heard: the bus is another than it was at the same places of the loop.
+    constexpr size_t kLap = 4 * 48000;
+    const size_t last = r.b->bus.size() - kLap, first = last - (last - plain) / kLap * kLap;  // (`plain`: 0.1 s in; whole laps before `last`)
+    REQUIRE(first + kLap <= stroked);
+    double diff = 0.0, peak = 0.0;
+    for (size_t i = 0; i < kLap; ++i) {
+      peak = std::max(peak, std::fabs(static_cast<double>(r.b->bus[first + i])));
+      diff = std::max(diff, std::fabs(static_cast<double>(r.b->bus[first + i]) - r.b->bus[last + i]));
+    }
+    MESSAGE("the stroke: " << 20.0 * std::log10(diff / peak) << " dB of what was there");
+    CHECK(diff > 0.05 * peak);
+    CHECK(r.a->violations == 0);
+  }
 }

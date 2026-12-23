@@ -5844,3 +5844,20 @@ Choice: (a) for now (most reversible; the total CPU is what the rule asks about 
 - Recommendation: (c) with (b). It costs nothing until you arm, and the take is what you heard. Built-in devices get their
   own state in the shadow the same way. Arming then rebuilds the graph (a 10 ms crossfade, as any edit).
 - Choice: none yet; nothing changed for this but the reverb / imager note above.
+
+## Q?-FZ.5-a · A solo, and the Send X blocks of the other tracks
+- Context: a solo closes the other tracks' mixer sends, but not their Send X blocks (they feed the return before the
+  mixer). So a soloed track is heard with the other tracks' Send X sound through the return. Stems "through the returns
+  and the master" are solo passes: with a Send X on Lead even a muted track's stem holds Lead's Send X (peak 0.25 in the
+  test project), and a Return X block's stem lacks what other mixers send to that return. Stems without the returns are
+  right (they sum to the master, tested), and so are Freeze and Flatten; their renders know no solo.
+- Options: (a) as is; (b) a solo elsewhere also closes a track's Send X blocks, as its sends: one smoothed gain per block,
+  no recompile; mute keeps leaving them open.
+- Recommendation: (b). A Return X's stem would still lack the other tracks' sends: that is what a solo pass means.
+- Choice: none yet; nothing changed for this.
+
+## Q?-FZ.5-b · Flatten with a Send X block
+- Context: a Send X after the instrument needs the track's notes, which Flatten removes. Flatten used to drop the block
+  silently; it now refuses and names the block, as it does for a cable to another track.
+- Options: (a) refuse; (b) when the Send X is at the end of the path, keep it after the new audio clips.
+- Choice: (a).
