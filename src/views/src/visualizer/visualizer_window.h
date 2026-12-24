@@ -167,9 +167,9 @@ private:
   void openEqMenu(ui::Vec2 at);
   void openMarksMenu(ui::Vec2 at);
   void openViewMenu(ui::Vec2 at);  // kViewBelow
-  // cut_here.h: the sound of `track` at `place` (its moment in ticks of the track's print; `sound`, `moment`: as they are called), a menu of what can
-  // be done about it. `noMoment`: why it has none. From the card: EQ Line too, but not what a click on its name does.
-  void openCutMenu(ui::Vec2 at, const VisualizerSource& of, CutPlace place, bool card, const std::string& sound, const std::string& moment, const std::string& noMoment);
+  // cut_here.h: the sound of `track` at `place` (its section in ticks of the track's print; `sound`, `section`: as they are called), a menu of what can
+  // be done about it. `noSection`: why it has none. From the card: EQ Line too, but not what a click on its name does.
+  void openCutMenu(ui::Vec2 at, const VisualizerSource& of, CutPlace place, bool card, const std::string& sound, const std::string& section, const std::string& noSection);
   void pointedMenu(ui::Vec2 at, const PointedAt& what);
   void cardMenu(ui::Vec2 at, doc::TrackId track);
   void cut(doc::TrackId track, const CutPlace& place, Cut how, const std::string& said);
@@ -181,7 +181,8 @@ private:
   void openSourceMenu(ui::Vec2 at);      // what the selected line listens to
   void listenTo(const doc::PaintBand& b, const std::optional<panel::PickedSource>& source);
   std::optional<Loudness> loudAt(const doc::PaintTarget& t, const LevelBand& band, double from, double to) const;
-  std::optional<Loudness> loudFor(const doc::PaintTarget& t, const std::optional<doc::PaintEq>& eq, const CutPlace& place) const;
+  LaneTime measuredAt(doc::TrackId track) const;  // where in what loudAt() reads the lanes of `track` are heard
+  CutLoudness loudFor(const doc::PaintTarget& t, const std::optional<doc::PaintEq>& eq, const CutPlace& place, Cut how) const;
   // VS.33
   void addFollow();
   void select(doc::TrackId t);              // in the arrangement, and so here; invalid: the master

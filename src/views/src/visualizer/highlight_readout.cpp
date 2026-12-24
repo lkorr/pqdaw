@@ -76,6 +76,14 @@ IRect inCorner(const IRect& g, int32_t w, int32_t h, const IRect& a) noexcept {
 
 }  // namespace
 
+std::string barsOf(const TimeSigMap& sigs, std::span<const HighlightShape::Time> times) {
+  std::string out;
+  for (size_t i = 0; i < std::min<size_t>(times.size(), 2); ++i)
+    out += (i == 0 ? "" : times.size() == 2 ? " and " : ", ") + rulerText(sigs, times[i].x0) + kDash + rulerText(sigs, times[i].x1);
+  if (times.size() > 2) out += " and " + std::to_string(times.size() - 2) + " more";
+  return out;
+}
+
 IRect placeCard(const IRect& g, int32_t w, int32_t h, const IRect& a, int32_t gap, CardSide& side) noexcept {
   auto in = [](int32_t v, int32_t lo, int32_t hi) { return std::clamp(v, lo, std::max(lo, hi)); };
   const int32_t x = in(g.x, a.x, a.right() - w), y = in(g.y, a.y, a.bottom() - h);
@@ -239,19 +247,21 @@ InfoText HighlightReadout::info() const {
             "On, a solo made here is seen too: the pictures and the names show only what you hear, as with a solo made in the mixer, and come back as they were "
             "with its end. Off, only what you hear changes. The rows and their percentages stay about all of them either way."};
   if (part_ == Part::Eq)
-    return {"EQ", "Shows this track alone with the EQ Line tool in hand: a click in the spectrogram cuts or boosts there. The highlight stays where it is."};
+    return {"EQ",
+            "Cuts what is highlighted, on this track: only in these bars or in the whole song, always or only when it gets loud. Each time takes 3 dB more. "
+            "EQ Line shows the track alone, to draw on its EQ. The highlight stays where it is."};
   if (measure_.after())  // VS.12
     return {"Highlight",
             "Which tracks the highlighted sound comes from. The percentage is a track's share of the sound's energy in there, so turning down "
             "the first track helps most; the dB say how far each is below it. Counted after everything on the group or master track; Added is "
             "what the devices there put on top, such as reverb. Point at a row to see that track alone lit; click it to select the track and show "
-            "only it, click again for all. S on a row solos it, EQ draws on that track's EQ. Shift + drag adds to the highlight. Esc, or a click beside "
+            "only it, click again for all. S on a row solos it, EQ cuts the sound on that track. Shift + drag adds to the highlight. Esc, or a click beside "
             "it, takes it away."};
   return {"Highlight",
           "Which tracks the highlighted sound comes from. The percentage is a track's share of the sound's energy in there, so turning down "
           "the first track helps most; the dB say how far each is below it. Counted through the EQs as they are now, but before all else on the "
           "master track. Point at a row to see that track alone lit; click it to select the track and show only it, click again for all. "
-          "S on a row solos it, EQ draws on that track's EQ. Shift + drag adds to the highlight. Esc, or a click beside it, takes it away."};
+          "S on a row solos it, EQ cuts the sound on that track. Shift + drag adds to the highlight. Esc, or a click beside it, takes it away."};
 }
 
 // ---- the highlights --------------------------------------------------------------------------------------------------------
@@ -383,9 +393,30 @@ std::optional<HighlightReadout::Place> HighlightReadout::place() const {
   if (on_ == On::None || !active().has()) return std::nullopt;
   const HighlightShape::Bounds& b = active().shape().bounds();
   const HighlightShape& song = songTool_.shape();
-  Place out{static_cast<double>(dsp::sourceRowHz(static_cast<float>(b.row0))), static_cast<double>(dsp::sourceRowHz(static_cast<float>(b.row1))), std::nullopt};
-  if (barsKnown()) out.ticks = std::pair{song.begins(), song.ends()};  // (over the seam of a loop it ends before it begins)
+  Place out{static_cast<double>(dsp::sourceRowHz(static_cast<float>(b.row0))), static_cast<double>(dsp::sourceRowHz(static_cast<float>(b.row1))), {}};
+  if (!songTool_.has()) return out;
+  const HighlightShape::Time shown = song.time();  // (by the stereo image: rangeOfSong)
+  for (const HighlightShape::Time& t : song.times()) {
+    if (const double middle = 0.5 * (t.x0 + t.x1); on_ != On::Song && (middle < shown.x0 || middle > shown.x1)) continue;
+    Place::Part part{t.x0, t.x1, out.lowHz, out.highHz};
+    if (on_ == On::Song) {
+      double lo = b.row1, hi = b.row0;
+      song.outlines([&](std::span<const HighlightPoint> points) {
+        HighlightShape::Bounds o{t.x1, t.x0, b.row1, b.row0};
+        for (const HighlightPoint& p : points) o = {std::min(o.x0, p.x), std::max(o.x1, p.x), std::min(o.row0, p.row), std::max(o.row1, p.row)};
+        if (std::min(o.x1, t.x1) > std::max(o.x0, t.x0)) lo = std::min(lo, o.row0), hi = std::max(hi, o.row1);
+      });
+      if (hi > lo) part.lowHz = static_cast<double>(dsp::sourceRowHz(static_cast<float>(lo))), part.highHz = static_cast<double>(dsp::sourceRowHz(static_cast<float>(hi)));
+    }
+    out.parts.push_back(part);
+  }
   return out;
+}
+
+std::vector<HighlightShape::Time> HighlightReadout::measured() const {
+  const HighlightShape& song = songTool_.shape();
+  if (on_ != On::Song) return {song.time()};  // (the stereo image shows one stretch, with what lies between two of them: rangeOfSong)
+  return {song.times().begin(), song.times().end()};
 }
 
 void HighlightReadout::write() {
@@ -400,8 +431,7 @@ void HighlightReadout::write() {
   const std::string n0 = noteName(lo), n1 = noteName(hi);
   notes_ = n0 == n1 ? n0 : n0 + kDash + n1;
   const TimeSigMap& sigs = ctx_.doc()->timeline->sigMap;
-  const HighlightShape& song = songTool_.shape();
-  if (barsKnown()) when_ = "Bars " + rulerText(sigs, song.begins()) + kDash + rulerText(sigs, song.ends());
+  if (barsKnown()) when_ = "Bars " + barsOf(sigs, measured());
   else if (stereo_.playing()) when_ = "The last second";
   else when_ = "At the start marker, " + rulerText(sigs, static_cast<double>(ctx_.startMarker()));
   if (on_ == On::Stereo) {

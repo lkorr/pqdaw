@@ -1425,6 +1425,10 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   paint over paint counts once and everything after it (measuring, drawing, undo) has only outlines. `FindSettings` (Brush |
   Region, the size) are the tool strip's; `ViewPrefs::visualizerFindRegion`, `visualizerFindSize` remember them. In 3D the card stands
   beside the box on the screen of what is seen of the highlight (`TurnView::placeOf`, `placeBeside`), on one side for all of a drag.
+  What the card's EQ button and a right click on a sound offer (VS.18, VS.50: `cut_here.h`) takes 3 dB a go off one track: in the section, a stroke of
+  the EQ Brush for every stretch of time the highlight has (one over the loop's end has two), each over its own rows (`HighlightReadout::place()`,
+  `sectionOf`), or in the whole song, a line; always, or when it gets loud, by the prints of just that time. One go is one step
+  (`doc::ops::chainEdits`); the next at the same place deepens the same stroke or line, and a highlight with other edges is another place.
 - **Drawing on an EQ (VS.4 / VS.4b: `pq/document/paint_eq.h`, `tool_strip.h`, `eq_lines.h`, `row_gain.h`, `eq_shape.h`,
   `source_eq.h`)**: the Visualizer is the big window of the ordinary EQ. *Whose* (`paintedOn`): what is shown, a track's, a
   group's when exactly its members are, the master's when everything is. *Which* (`doc::PaintTarget`): the one it was opened

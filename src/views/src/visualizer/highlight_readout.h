@@ -5,7 +5,7 @@
 //   ┌ 180 – 640 Hz ────────── F#3 – D#5 ┐
 //   │ Bars 13.2 – 17                     │   the song's time, or: at the start marker, the last second
 //   │ ■ Pad  ▇▇▇▇▇▇▇  61 %   0 dB  S  EQ │   power shares of every shown source, the loudest first
-//   │ ■ Keys ▇▇▇      31 %  −3 dB  S  EQ │   pointed at: it alone is lit; clicked: selected and shown alone; EQ: to draw on
+//   │ ■ Keys ▇▇▇      31 %  −3 dB  S  EQ │   pointed at: it alone is lit; clicked: selected and shown alone; EQ: cut it (cut_here.h)
 //   │ ■ 3 others       8 %  −9 dB        │   S: soloed (VS.19)
 //   │ ☐ Show only soloed                 │
 //   │ ▲ Older than the last edit: Keys   │   what the numbers do not know
@@ -53,6 +53,9 @@
 
 namespace pq::views::visualizer {
 
+// "9 – 11", "6.3.2 – 7.4.2 and 5.1.1 – 5.1.3": these stretches of the song, of more than two the first two and how many more.
+std::string barsOf(const TimeSigMap& sigs, std::span<const HighlightShape::Time> times);
+
 // Where a card of w × h goes beside `region` in `area`: to its right, left, below, above; the side it had if it still
 // fits there. No room on any side: the corner of the area where it covers least of the region.
 enum class CardSide : uint8_t { None, Right, Left, Below, Above };
@@ -85,12 +88,18 @@ public:
   std::function<void(doc::TrackId)> onHover;  // a row is pointed at; invalid: none
   std::function<void(doc::TrackId)> onPick;   // clicked
   std::function<void(doc::TrackId, ui::Vec2 at)> onEq;  // its EQ button (VS.4b); at: beside it, for a menu
-  // Where the highlight of the card is. ticks: as the picture has them; none: it is in the stereo image alone, which has no bars.
+  // Where the highlight of the card is: all of it, and each stretch of the song (as heard: over a loop's end what is before it comes first) with
+  // what is highlighted there. ticks: as the picture has them. In the stereo image it is in the stretches of the song's highlight too that the image
+  // shows, if there is one, also while the song plays; no stretches: there is none.
   struct Place {
+    struct Part {
+      double from = 0.0, to = 0.0, lowHz = 0.0, highHz = 0.0;
+    };
     double lowHz = 0.0, highHz = 0.0;
-    std::optional<std::pair<double, double>> ticks;
+    std::vector<Part> parts;
   };
   std::optional<Place> place() const;
+  double inPrint(double tick) const noexcept { return measure_.inPrint(tick); }  // where the numbers are read of what is drawn there
   std::function<void()> onSolo;               // VS.19: others are listened to, or "Show only soloed" was switched
 
   // Everything that is shown, also what `only` leaves out of the pictures. `within`: of what they are the parts ("in Drums"; empty: of all).
@@ -160,6 +169,7 @@ private:
   const HighlightTool& active() const noexcept { return tool(on_); }
   const ui::Widget& paneOf(On which) const noexcept { return which == On::Stereo ? static_cast<const ui::Widget&>(stereo_) : print_; }
   void touch(On which);
+  std::vector<HighlightShape::Time> measured() const;  // the stretches of the song the numbers are about (barsKnown)
   void rangeOfSong();  // the stereo image shows the time the highlight in the song is about
   void wantNumbers(bool sound);
   void shapeChanged(On which);

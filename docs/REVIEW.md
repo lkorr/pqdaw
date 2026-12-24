@@ -5358,3 +5358,13 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - **To listen to:** live MIDI on your ASIO device, held chords and fast notes while you use the interface: they are placed by the same clock now. If
   notes ever come early or late in clumps after a click in the sound, please file it.
 - The 3D view takes less CPU than before although it draws more: its EQ curve is worked out only when it changes.
+
+## VS.50 · Cut from the highlight's card: only in the section, or in the whole song
+- Your ticket: over the end of the loop "only this moment" was grey, and "when it gets loud" always made a band for the whole song. Now the EQ button on the
+  card offers **Cut in this section**, **Cut in this section when it gets loud**, **Cut in the whole song**, **Cut in the whole song when it gets loud**.
+  In the section means every highlighted stretch, also both sides of the loop's end, with short ramps at the edges; the rest of the song stays as it was.
+- The bars are the highlighted ones: "Bars 6.3.2 – 7.4.2 and 5.1.1 – 5.1.3" where it read "Bars 6.3.2 – 5.1.3".
+- Again takes 3 dB more at the same place; change the highlight and it is a new cut. One Ctrl+Z takes back one cut, all stretches together.
+- What only acts when it gets loud is seen in the picture once these bars were played again; the menu says so.
+- Try: draw around a sound over the loop's end while it plays in 3D, EQ, Cut in this section; look at the EQ's Gain lane.
+- Not tried in the live app.

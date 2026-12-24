@@ -52,6 +52,8 @@ public:
   // The last finished ones.
   const HighlightShares& shares() const noexcept { return shares_; }
   bool after() const noexcept { return weights_.after(); }  // VS.12: counted after the chain
+  // VS.15: where in the prints of the sources what is drawn at `tick` lies: earlier, in a sum that is heard later.
+  double inPrint(double tick) const noexcept { return weights_.late().lane(tick); }
   void forget() { shares_ = {}, next_ = kIdle; }
 
   // ---- the song ----

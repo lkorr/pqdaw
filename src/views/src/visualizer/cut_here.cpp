@@ -2,40 +2,129 @@
 
 #include <algorithm>
 #include <cmath>
+#include <variant>
 #include <vector>
 
 #include "eq_lines.h"
+#include "pq/document/edit_notes.h"
 #include "tool_strip.h"
 
 namespace pq::views::visualizer {
 
 namespace {
 
-// Two bells that a listener would call the same place: each one's middle well inside the other, neither twice as wide.
-bool alike(double hz, double octaves, double atHz, double atOctaves) noexcept {
-  return std::fabs(std::log2(hz / atHz)) <= 0.5 * std::min(octaves, atOctaves) && octaves <= 2.0 * atOctaves && atOctaves <= 2.0 * octaves;
+// Two bells that a listener would call the same place: each one's middle well inside the other, neither twice as wide. `drawn`: with the same edges.
+bool alike(double hz, double octaves, double atHz, double atOctaves, bool drawn) noexcept {
+  const double off = drawn ? 0.1 : 0.5, wider = drawn ? 1.15 : 2.0;
+  return std::fabs(std::log2(hz / atHz)) <= off * std::min(octaves, atOctaves) && octaves <= wider * atOctaves && atOctaves <= wider * octaves;
 }
 
 double widthIn(double octaves) noexcept { return std::clamp(octaves, PaintSettings::kMinWidth, PaintSettings::kMaxWidth); }
 
 double deeper(double db) noexcept { return std::max(db - kCutStepDb, -kMostCutDb); }
 
-double valueOf(const doc::PaintParam& p, double otherwise) noexcept { return p.block.valid() ? p.at(0.0) : otherwise; }
+double valueOf(const doc::PaintParam& p, double tick, double otherwise) noexcept { return p.block.valid() ? p.at(tick) : otherwise; }
 
-// Where the Threshold of a dynamic line goes when it is to take `db`: as much lower as a new line's would be (what somebody set by hand
+// What is there already, a line or a stroke: its Gain, and of a dynamic one the rest of what it takes by.
+struct Is {
+  double db = 0.0, threshold = doc::kBandThresholdDb, ratio = doc::kBandRatio;
+};
+Is isOf(const doc::PaintBand& line) noexcept { return {line.gain.at(0.0), valueOf(line.threshold, 0.0, doc::kBandThresholdDb), valueOf(line.ratio, 0.0, doc::kBandRatio)}; }
+Is isOf(const doc::PaintEq& eq, const doc::PaintedStroke& s) noexcept {
+  Is out{s.db(), s.threshold().value_or(doc::kBandThresholdDb), doc::kBandRatio};
+  for (const doc::PaintBand& b : eq.bands)
+    if (b.id == s.parts[0].band) out.ratio = valueOf(b.ratio, 0.5 * static_cast<double>(s.from + s.to), doc::kBandRatio);
+  return out;
+}
+
+// Where the Threshold of a dynamic one goes when it is to take `db`: as much lower as a new one's would be (what somebody set by hand
 // stays as far from that as it was).
-double thresholdOf(const doc::PaintBand& b, const Loudness& loud, double db) noexcept {
-  const double ratio = valueOf(b.ratio, doc::kBandRatio), is = valueOf(b.threshold, doc::kBandThresholdDb);
-  return std::clamp(is + std::min(0.0, thresholdFor(loud, db, ratio) - thresholdFor(loud, b.gain.at(0.0), ratio)), doc::kBandThresholdMinDb, 0.0);
+double thresholdOf(const Is& is, const Loudness& loud, double db) noexcept {
+  return std::clamp(is.threshold + std::min(0.0, thresholdFor(loud, db, is.ratio) - thresholdFor(loud, is.db, is.ratio)), doc::kBandThresholdMinDb, 0.0);
 }
 
 // What it takes of the loud moments (pq/dsp/band_dynamics.h).
-double takes(const doc::PaintBand& b, const Loudness& loud, double db, double threshold) noexcept {
-  const double ratio = valueOf(b.ratio, doc::kBandRatio);
-  return std::min(-db, std::max(0.0, loud.loud - threshold) * (1.0 - 1.0 / std::max(1.0, ratio)));
+double takes(const Is& is, const Loudness& loud, double db, double threshold) noexcept {
+  return std::min(-db, std::max(0.0, loud.loud - threshold) * (1.0 - 1.0 / std::max(1.0, is.ratio)));
+}
+
+CutSize sizeOf(const std::optional<Is>& is, const Loudness* loud) {
+  if (!is) return {};
+  if (!(is->db > -kMostCutDb + 0.05)) return {deeper(is->db), CutSize::More::End};
+  const double db = deeper(is->db);
+  if (loud != nullptr && is->db < 0.0 && takes(*is, *loud, db, thresholdOf(*is, *loud, db)) < takes(*is, *loud, is->db, is->threshold) + 0.1) return {is->db, CutSize::More::Steady};
+  return {db};
+}
+
+const Loudness* loudOf(const CutLoudness& loud, size_t i) noexcept {
+  if (i < loud.size() && loud[i]) return &*loud[i];
+  for (const std::optional<Loudness>& l : loud)
+    if (l) return &*l;
+  return nullptr;
+}
+
+// How long it takes to get there before part `i`, and to go after it.
+double fadeBefore(std::span<const CutPart> parts, size_t i) noexcept {
+  const auto fade = static_cast<double>(kCutFade);
+  return i == 0 ? fade : std::min(fade, std::floor(0.5 * (parts[i].from - parts[i - 1].to)));
+}
+double fadeAfter(std::span<const CutPart> parts, size_t i) noexcept { return i + 1 < parts.size() ? fadeBefore(parts, i + 1) : static_cast<double>(kCutFade); }
+
+double hzIn(double hz) noexcept { return std::clamp(hz, doc::BrushMask::kLowHz, doc::BrushMask::kHighHz); }
+
+doc::ops::Edit nothing() {
+  doc::ops::Edit out;
+  out.command = doc::Batch{"Cut Here", {}};
+  return out;
+}
+
+// Part `i`: more of the stroke that is there, or a new one.
+doc::ops::EditResult cutPart(const doc::Project& p, doc::IdSource& ids, const doc::PaintTarget& target, const CutPlace& at, size_t i, bool dynamic, const Loudness* loud) {
+  if (const std::optional<doc::PaintEq> eq = doc::paintEq(p, target); eq && eq->active) {
+    const std::vector<doc::PaintedStroke> strokes = doc::paintedStrokes(*eq);
+    if (const doc::PaintedStroke* s = strokeThere(*eq, strokes, at, i, dynamic)) {
+      const Is is = isOf(*eq, *s);
+      const CutSize size = sizeOf(is, dynamic ? loud : nullptr);
+      if (size.more != CutSize::More::Yes) return nothing();
+      const double threshold = dynamic && loud != nullptr ? thresholdOf(is, *loud, size.db) : is.threshold;
+      const bool lower = threshold < is.threshold - 0.005 && std::fabs(size.db) >= doc::kBrushLeastDb;
+      return doc::ops::chainEdits(p, lower ? 2 : 1, [&](size_t step, const doc::Project& q) {
+        return step == 0 ? doc::ops::setStrokeDb(q, ids, target, *s, size.db) : doc::ops::setStrokeThreshold(q, ids, target, *s, std::span(&threshold, 1));
+      });
+    }
+  }
+  // One bell that stands still: nothing has to be fitted. All of it is there from the part's first tick to its last.
+  const CutPart& part = at.parts[i];
+  const Ticks from = std::max<Ticks>(0, std::llround(part.from)), to = std::max(from + 1, static_cast<Ticks>(std::llround(part.to)));
+  const auto gain = [](double db) { return static_cast<float>(doc::paintPosition(doc::BandRole::Gain, db)); };
+  doc::BrushFit fit;
+  fit.from = std::max<Ticks>(0, from - static_cast<Ticks>(fadeBefore(at.parts, i))), fit.to = to + static_cast<Ticks>(fadeAfter(at.parts, i));
+  doc::BrushTrack t;
+  t.frequency = {{fit.from, static_cast<float>(doc::paintPosition(doc::BandRole::Frequency, hzIn(part.hz))), 0.0f, {}}};
+  t.q = {{fit.from, static_cast<float>(doc::paintPosition(doc::BandRole::Q, qOfWidth(widthIn(part.octaves)))), 0.0f, {}}};
+  t.gain = {{fit.from, doc::kStrokeRest, 0.0f, {}}, {from, gain(-kCutStepDb), 0.0f, {}}, {to, gain(-kCutStepDb), 0.0f, {}}, {fit.to, doc::kStrokeRest, 0.0f, {}}};
+  fit.tracks.push_back(std::move(t));
+  const double threshold = loud != nullptr ? thresholdFor(*loud, kCutStepDb, doc::kBandRatio) : doc::kBandThresholdDb;
+  return doc::ops::paintStroke(p, ids, target, fit, dynamic ? std::span(&threshold, 1) : std::span<const double>{});
 }
 
 }  // namespace
+
+std::vector<CutPart> sectionOf(std::vector<CutPart> parts) {
+  std::erase_if(parts, [](const CutPart& p) { return !(p.to > p.from); });
+  std::sort(parts.begin(), parts.end(), [](const CutPart& a, const CutPart& b) { return a.from < b.from; });
+  std::vector<CutPart> out;
+  for (const CutPart& p : parts) {
+    if (out.empty() || p.from - out.back().to >= static_cast<double>(kCutFade / 4)) {
+      out.push_back(p);
+      continue;
+    }
+    CutPart& o = out.back();
+    const double lo = std::min(std::log2(o.hz) - 0.5 * o.octaves, std::log2(p.hz) - 0.5 * p.octaves), hi = std::max(std::log2(o.hz) + 0.5 * o.octaves, std::log2(p.hz) + 0.5 * p.octaves);
+    o.to = std::max(o.to, p.to), o.hz = std::exp2(0.5 * (lo + hi)), o.octaves = hi - lo;
+  }
+  return out;
+}
 
 const doc::PaintBand* lineThere(const std::optional<doc::PaintEq>& eq, const CutPlace& at, bool dynamic) noexcept {
   const doc::PaintBand* out = nullptr;
@@ -45,72 +134,78 @@ const doc::PaintBand* lineThere(const std::optional<doc::PaintEq>& eq, const Cut
       if (!b.active || !b.still() || b.type != 4 || b.dynamic != dynamic || !b.hears.empty() || b.moved) continue;  // (4: a bell; hears: another sound tells it when)
       if (std::fabs(b.gain.at(0.0)) < PaintSettings::kMinDb) continue;  // (it does nothing: no line to anybody, EqLines::shown)
       const double hz = b.frequency.at(0.0), way = std::fabs(std::log2(hz / at.hz));
-      if (!alike(hz, widthOfQ(b.q.at(0.0)), at.hz, widthIn(at.octaves)) || (out != nullptr && way >= best)) continue;
+      if (!alike(hz, widthOfQ(b.q.at(0.0)), hzIn(at.hz), widthIn(at.octaves), at.drawn) || (out != nullptr && way >= best)) continue;
       out = &b, best = way;
     }
   return out;
 }
 
-const doc::PaintedStroke* strokeThere(std::span<const doc::PaintedStroke> strokes, const CutPlace& at) noexcept {
+const doc::PaintedStroke* strokeThere(const doc::PaintEq& eq, std::span<const doc::PaintedStroke> strokes, const CutPlace& at, size_t i, bool dynamic) noexcept {
+  const CutPart& part = at.parts[i];
+  const double from = std::max(0.0, part.from - fadeBefore(at.parts, i)), to = part.to + fadeAfter(at.parts, i);
   const doc::PaintedStroke* out = nullptr;
-  double best = 0.5;  // of all the time of both, how much they share
+  double best = at.drawn ? 0.95 : 0.5;  // of all the time of both, how much they share
   for (const doc::PaintedStroke& s : strokes) {
-    if (s.endless || s.parts.size() != 1 || s.parts[0].threshold) continue;
-    if (!alike(s.parts[0].hz, widthOfQ(s.parts[0].q), at.hz, widthIn(at.octaves))) continue;
-    const double from = static_cast<double>(s.from), to = static_cast<double>(s.to), fade = static_cast<double>(kCutFade);
-    const double both = std::min(to, at.to + fade) - std::max(from, at.from - fade), either = std::max(to, at.to + fade) - std::min(from, at.from - fade);
+    if (s.endless || s.parts.size() != 1 || s.parts[0].threshold.has_value() != dynamic) continue;
+    if (!alike(s.parts[0].hz, widthOfQ(s.parts[0].q), hzIn(part.hz), widthIn(part.octaves), at.drawn)) continue;
+    const doc::PaintBand* b = nullptr;
+    for (const doc::PaintBand& x : eq.bands)
+      if (x.id == s.parts[0].band) b = &x;
+    if (b == nullptr || b->type != 4 || !b->hears.empty() || b->moved) continue;
+    const double a = static_cast<double>(s.from), z = static_cast<double>(s.to), both = std::min(z, to) - std::max(a, from), either = std::max(z, to) - std::min(a, from);
     if (both > best * either) out = &s, best = both / either;
   }
   return out;
 }
 
-CutSize cutSize(const std::optional<doc::PaintEq>& eq, const CutPlace& at, Cut how, const std::optional<Loudness>& loud) {
-  std::optional<double> is;
-  if (how == Cut::Moment) {
-    if (!eq || !eq->active) return {};
-    const std::vector<doc::PaintedStroke> strokes = doc::paintedStrokes(*eq);
-    if (const doc::PaintedStroke* s = strokeThere(strokes, at)) is = s->db();
-  } else if (const doc::PaintBand* b = lineThere(eq, at, how == Cut::Loud)) {
-    is = b->gain.at(0.0);
-    if (how == Cut::Loud && loud && *is < 0.0 && *is > -kMostCutDb + 0.05) {
-      const double db = deeper(*is);
-      if (takes(*b, *loud, db, thresholdOf(*b, *loud, db)) < takes(*b, *loud, *is, valueOf(b->threshold, doc::kBandThresholdDb)) + 0.1) return {*is, CutSize::More::Steady};
+CutSize cutSize(const std::optional<doc::PaintEq>& eq, const CutPlace& at, Cut how, const CutLoudness& loud) {
+  const bool dynamic = whenLoud(how);
+  if (how == Cut::Song || how == Cut::SongLoud) {
+    const doc::PaintBand* b = lineThere(eq, at, dynamic);
+    return sizeOf(b != nullptr ? std::optional(isOf(*b)) : std::nullopt, dynamic ? loudOf(loud, 0) : nullptr);
+  }
+  if (!eq || !eq->active || at.parts.empty()) return {};
+  const std::vector<doc::PaintedStroke> strokes = doc::paintedStrokes(*eq);
+  std::optional<CutSize> all;
+  for (size_t i = 0; i < at.parts.size(); ++i) {
+    const doc::PaintedStroke* s = strokeThere(*eq, strokes, at, i, dynamic);
+    const CutSize one = sizeOf(s != nullptr ? std::optional(isOf(*eq, *s)) : std::nullopt, dynamic ? loudOf(loud, i) : nullptr);
+    if (!all) all = one;
+    else {
+      all->apart = all->apart || std::fabs(all->db - one.db) > 0.05 || (all->more == CutSize::More::Yes) != (one.more == CutSize::More::Yes);
+      all->db = std::min(all->db, one.db);
+      if (all->more != CutSize::More::Yes && one.more != CutSize::More::End) all->more = one.more;  // (there is more while one of them has more)
     }
   }
-  if (!is) return {};
-  return {deeper(*is), *is > -kMostCutDb + 0.05 ? CutSize::More::Yes : CutSize::More::End};
+  return *all;
 }
 
-doc::ops::EditResult cutHere(const doc::Project& p, doc::IdSource& ids, const doc::PaintTarget& target, const CutPlace& at, Cut how, const std::optional<Loudness>& loud) {
-  const std::optional<doc::PaintEq> eq = doc::paintEq(p, target);
-  const double hz = std::clamp(at.hz, doc::BrushMask::kLowHz, doc::BrushMask::kHighHz), q = qOfWidth(widthIn(at.octaves));
-  if (how != Cut::Moment) {
+doc::ops::EditResult cutHere(const doc::Project& p, doc::IdSource& ids, const doc::PaintTarget& target, const CutPlace& at, Cut how, const CutLoudness& loud) {
+  const bool dynamic = whenLoud(how);
+  if (how == Cut::Song || how == Cut::SongLoud) {
+    const std::optional<doc::PaintEq> eq = doc::paintEq(p, target);
+    const Loudness* l = dynamic ? loudOf(loud, 0) : nullptr;
     doc::ops::PaintBandEdit e;
-    if (const doc::PaintBand* b = lineThere(eq, at, how == Cut::Loud)) {
-      e.band = b->id, e.gainDb = deeper(b->gain.at(0.0));
-      if (how == Cut::Loud && loud) e.thresholdDb = thresholdOf(*b, *loud, *e.gainDb);
+    if (const doc::PaintBand* b = lineThere(eq, at, dynamic)) {
+      const Is is = isOf(*b);
+      e.band = b->id, e.gainDb = deeper(is.db);
+      if (l != nullptr) e.thresholdDb = thresholdOf(is, *l, *e.gainDb);
       if (std::fabs(*e.gainDb) < PaintSettings::kMinDb) e = {}, e.band = b->id, e.remove = true;  // (a boost that is all taken back; a stroke's goes too, setStrokeDb)
     } else {
-      e.hz = hz, e.q = q, e.gainDb = -kCutStepDb;
-      if (how == Cut::Loud) e.dynamic = true, e.thresholdDb = loud ? thresholdFor(*loud, kCutStepDb, doc::kBandRatio) : doc::kBandThresholdDb;
+      e.hz = hzIn(at.hz), e.q = qOfWidth(widthIn(at.octaves)), e.gainDb = -kCutStepDb;
+      if (dynamic) e.dynamic = true, e.thresholdDb = l != nullptr ? thresholdFor(*l, kCutStepDb, doc::kBandRatio) : doc::kBandThresholdDb;
     }
     return doc::ops::paintBands(p, ids, target, std::span(&e, 1), "Cut Here");
   }
-  if (eq && eq->active) {
-    const std::vector<doc::PaintedStroke> strokes = doc::paintedStrokes(*eq);
-    if (const doc::PaintedStroke* s = strokeThere(strokes, at)) return doc::ops::setStrokeDb(p, ids, target, *s, deeper(s->db()));
-  }
-  // One bell that stands still: nothing has to be fitted. All of it is there from the moment's first tick to its last.
-  const Ticks from = std::max<Ticks>(0, std::llround(at.from)), to = std::max(from + 1, static_cast<Ticks>(std::llround(at.to)));
-  const auto gain = [](double db) { return static_cast<float>(doc::paintPosition(doc::BandRole::Gain, db)); };
-  doc::BrushFit fit;
-  fit.from = std::max<Ticks>(0, from - kCutFade), fit.to = to + kCutFade;
-  doc::BrushTrack t;
-  t.frequency = {{fit.from, static_cast<float>(doc::paintPosition(doc::BandRole::Frequency, hz)), 0.0f, {}}};
-  t.q = {{fit.from, static_cast<float>(doc::paintPosition(doc::BandRole::Q, q)), 0.0f, {}}};
-  t.gain = {{fit.from, doc::kStrokeRest, 0.0f, {}}, {from, gain(-kCutStepDb), 0.0f, {}}, {to, gain(-kCutStepDb), 0.0f, {}}, {fit.to, doc::kStrokeRest, 0.0f, {}}};
-  fit.tracks.push_back(std::move(t));
-  return doc::ops::paintStroke(p, ids, target, fit);
+  if (at.parts.empty()) return nothing();
+  doc::PaintTarget to = target;  // (the first stroke may make the EQ: the others go into it)
+  doc::ops::EditResult all = doc::ops::chainEdits(p, at.parts.size(), [&](size_t i, const doc::Project& q) {
+    doc::ops::EditResult one = cutPart(q, ids, to, at, i, dynamic, dynamic ? loudOf(loud, i) : nullptr);
+    if (one.ok() && !one->devices.empty() && one->devices.front().valid()) to = {target.track, one->devices.front()};
+    return one;
+  });
+  if (all.ok() && !all->empty()) std::get<doc::Batch>(all->command.v).label = "Cut Here";
+  return all;
 }
 
 std::optional<std::pair<double, double>> momentOf(dsp::PrintStore& store, uint32_t source, double tick, double row, double least, double most) {

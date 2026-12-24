@@ -1559,6 +1559,73 @@ TEST_CASE("visualizer ahead: a solo in the card of a highlight over the seam las
   }
 }
 
+// VS.50: "Cut in this section" of such a highlight is a stroke at the loop's end and one at its beginning, always or when it gets loud; the rest of the
+// song, in the loop and beside it, sounds as before.
+TEST_CASE("visualizer ahead: a highlight over the seam is cut on both sides of it and nowhere else, in one step") {
+  for (const bool loud : {false, true}) {
+    CAPTURE(loud);
+    Rounds s(1500, 700);
+    s.open(16.0);
+    s.loop(8.0, 12.0);
+    s.press("ahead");
+    s.play(11.0, 4.3);  // at 11.3
+    const HighlightReadout& card = s.w->readout();
+    const HighlightTool& tool = card.tool(HighlightReadout::On::Song);
+    const doc::TrackId pad = s.port.byName("Pad")->track;
+    const double seam = s.turn().window().now + (12.0 - s.at) * kB;
+    std::optional<Vec2> p;
+    for (double f = 300.0; f < 3000.0 && !p; f *= 1.02) p = s.seen(seam - 0.3 * kB, f);
+    REQUIRE(p.has_value());
+    s.d.drag(*p, beside(s, *p, 0.6, 0.15f), 8, mod::kShift);
+    s.frames(10);
+    const std::vector<HighlightShape::Time> times(tool.shape().times().begin(), tool.shape().times().end());
+    REQUIRE(times.size() == 2);
+    CHECK(card.when().starts_with("Bars 12."));  // (the ruler's first bar is 1)
+    CHECK(card.when().find(" \xE2\x80\x93 13 and 9 \xE2\x80\x93 9.") != std::string::npos);
+    const size_t steps = s.steps();
+    const auto choose = [&](const std::string& what) {
+      for (size_t i = 0; i < card.rows().size(); ++i)
+        if (card.rows()[i].name == "Pad") s.d.click(vtest::centre(card.eqRect(i)));
+      auto* menu = dynamic_cast<Menu*>(s.layer->top());
+      REQUIRE(menu != nullptr);
+      CHECK(menu->items()[1].label == card.when());
+      for (size_t i = 0; i < menu->items().size(); ++i)
+        if (menu->items()[i].label == what) {
+          REQUIRE(menu->items()[i].enabled);
+          return s.d.click(vtest::centre(menu->itemRect(static_cast<int32_t>(i))));
+        }
+      FAIL("no item " << what);
+    };
+    const auto strokes = [&] {
+      const auto eq = doc::paintEq(*s.ctx.doc(), pad);
+      return eq ? doc::paintedStrokes(*eq) : std::vector<doc::PaintedStroke>{};
+    };
+    choose(loud ? "Cut in this section when it gets loud" : "Cut in this section");
+    CHECK(s.steps() == steps + 1);
+    const std::vector<doc::PaintedStroke> made = strokes();
+    REQUIRE(made.size() == 2);
+    for (size_t i = 0; i < 2; ++i) {  // (the strokes in the order of the song: the loop's beginning first)
+      const doc::PaintedStroke& k = made[i];
+      CHECK(std::fabs(static_cast<double>(k.from + kPpq / 8) - times[1 - i].x0) <= 1.0);
+      CHECK(std::fabs(static_cast<double>(k.to - kPpq / 8) - times[1 - i].x1) <= 1.0);
+      CHECK(k.threshold().has_value() == loud);
+      CHECK(k.db() == doctest::Approx(-3.0).epsilon(0.01));
+    }
+    const doc::PaintEq eq = *doc::paintEq(*s.ctx.doc(), pad);
+    for (const doc::PaintBand& b : eq.bands) CHECK(b.gain.lane != nullptr);  // no line: nothing that lasts all the song
+    CHECK(s.ctx.status().find(card.when().substr(5)) != std::string::npos);
+    // The other choice, named.
+    choose(loud ? "Cut in the whole song when it gets loud" : "Cut in the whole song");
+    CHECK(s.steps() == steps + 2);
+    CHECK(strokes().size() == 2);
+    CHECK(s.ctx.status().find("in the whole song") != std::string::npos);
+    REQUIRE(s.ctx.store().undo());
+    REQUIRE(s.ctx.store().undo());
+    CHECK(strokes().empty());
+    CHECK(tool.has());
+  }
+}
+
 // A place of the song that is not in the loop's turn (another bar was clicked, the song began again) is a jump: what is under the hand then
 // is another place, and when that is before the song's start nothing is done.
 TEST_CASE("visualizer ahead: the song jumps under a brush that is held on what comes, or behind now") {
