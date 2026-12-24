@@ -5142,3 +5142,9 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - The names in the Visualizer select in the arrangement too; Esc goes up by one. It never changes under a stroke you are painting.
 - Off: what is shown stays, and the names only pick what is seen in there, as before.
 - Tell me: whether it should be on at first, and whether a click on a name should really change the selection in the arrangement.
+
+## VS.31 · 3D in a loop shows what was heard, once
+- Look: 3D, a loop playing. Behind now lies only this pass; right after the jump, the end of the last pass. Older passes are gone, and so
+  is the sound of clips that you moved away meanwhile. Behind the loop's beginning the floor is empty.
+- With Ahead on, what comes lies before now, as in VS.23.
+- Tell me: whether something old still stays in the picture, best with an F12 report right when you see it.
