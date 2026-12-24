@@ -8,6 +8,7 @@
 #include "../common/paint.h"
 #include "../panel/cable_source.h"
 #include "eq_shape.h"
+#include "pq/document/edit_modules.h"
 #include "pq/dsp/svf_design.h"
 
 namespace pq::views::visualizer {
@@ -63,6 +64,10 @@ std::pair<float, float> edges(const doc::PaintBand& b, const PlotMap& map) noexc
   return {top, bottom};
 }
 
+constexpr uint32_t kFilterType[2] = {static_cast<uint32_t>(dsp::SvfMode::Highpass), static_cast<uint32_t>(dsp::SvfMode::Lowpass)};  // [EqLines::End]
+constexpr double kStageDb = 12.0;  // per octave
+constexpr uint8_t kSoftFill = 18;
+
 }  // namespace
 
 double widthOfQ(double q) noexcept { return 2.0 * std::asinh(0.5 / std::max(q, 1e-3)) / std::log(2.0); }
@@ -116,6 +121,7 @@ void EqLines::select(doc::DeviceId id) {
   if (const doc::DeviceId now = b != nullptr ? id : doc::DeviceId{}; std::exchange(selected_, now) != now) redraw(), drawn_ = {};
   const bool gains = b == nullptr || doc::bandTypeHasGain(b->type);
   if (strip_.mode() == PlotMode::EqBrush) return;  // (a band taken in the turned view's front edge: the strip is the brush's)
+  if (b != nullptr && endOf(*b) && !inHand()) return;  // (VS.35: a filter pulled in with another tool: the strip's width is the next line's)
   strip_.setHasGain(gains);
   std::optional<EqChip::Text> source;
   if (b != nullptr && b->dynamic) {
@@ -126,8 +132,15 @@ void EqLines::select(doc::DeviceId id) {
                           false, from.any};
   }
   strip_.setAnswers(source.has_value(), source, source.has_value());
-  if (b == nullptr) return;
   PaintSettings s = strip_.settings();
+  if (b != nullptr && endOf(*b)) {
+    if (!lineWidth_) lineWidth_ = s.width;
+  } else if (const std::optional<double> own = std::exchange(lineWidth_, std::nullopt); own && b == nullptr) {
+    s.width = *own;
+    strip_.setSettings(s);
+    seen_ = strip_.settings();
+  }
+  if (b == nullptr) return;
   if (gains) {
     const double db = b->gain.at(0.0);
     if (std::fabs(db) >= PaintSettings::kMinDb - 0.05) s.boost = db > 0.0, s.strength = std::fabs(db);
@@ -203,6 +216,135 @@ bool EqLines::remove(doc::DeviceId id) {
   return edit(e, "Remove EQ Line");
 }
 
+// ---- the two filters (VS.35) -------------------------------------------------------------------------------------------------
+
+const char* EqLines::nameOf(End e) noexcept { return e == End::Low ? "High-pass" : "Low-pass"; }
+
+std::optional<EqLines::End> EqLines::endOf(const doc::PaintBand& b) noexcept {
+  if (b.type == kFilterType[0]) return End::Low;
+  if (b.type == kFilterType[1]) return End::High;
+  return std::nullopt;
+}
+
+std::string EqLines::filterText(const doc::PaintBand& b) {
+  const std::optional<End> e = endOf(b);
+  char slope[32] = "";
+  if (doc::bandTypeHasStages(b.type)) std::snprintf(slope, sizeof slope, "  %.0f dB/oct", kStageDb * b.stages);
+  return (e ? std::string(nameOf(*e)) + "  " : std::string()) + frequency(b.frequency.at(0.0)) + slope;
+}
+
+const doc::PaintBand* EqLines::filterAt(End e) const noexcept {
+  const doc::PaintBand* out = nullptr;
+  if (eq_ && eq_->form == doc::EqForm::Plain)
+    for (const doc::PaintBand& b : eq_->bands) {
+      if (!b.active || !b.still() || endOf(b) != e) continue;
+      if (out == nullptr || (e == End::High) == (b.frequency.at(0.0) > out->frequency.at(0.0))) out = &b;
+    }
+  return out;
+}
+
+const doc::PaintBand* EqLines::filterUnder(float y, const PlotMap& map, bool* other) const noexcept {
+  if (other != nullptr) *other = false;
+  if (inHand()) {
+    const doc::PaintBand* b = hit(y, map);
+    if (b == nullptr || endOf(*b)) return b;
+    if (other != nullptr) *other = true;
+    return nullptr;
+  }
+  const doc::PaintBand* out = nullptr;
+  float best = kGrab * map.scale;
+  if (eq_ && eq_->form == doc::EqForm::Plain)
+    for (const doc::PaintBand& b : eq_->bands) {
+      if (!endOf(b) || !shown(b)) continue;
+      if (const float d = std::fabs(map.yOfHz(static_cast<float>(b.frequency.at(0.0))) - y); d < best || (d == best && b.id == selected_)) best = d, out = &b;
+    }
+  return out;
+}
+
+void EqLines::setHand(const Hand& h) {
+  if (h == hand_) return;
+  const bool same = h.band == hand_.band && h.named == hand_.named;  // (only along the line: whoever moved it draws that part again)
+  if (h.band != wheeled_) wheelKey_ = 0;
+  hand_ = h;
+  if (!same) redraw();
+}
+
+bool EqLines::pull(End e, doc::DeviceId id) {
+  if (!target_.track.valid() || holding() || ctx_.store().inGesture()) return false;
+  if (const std::string why = doc::paintRefusal(*ctx_.doc(), target_); !why.empty()) {
+    ctx_.setStatus(std::string(nameOf(e)) + ": " + why);
+    return false;
+  }
+  const doc::PaintBand* b = id.valid() ? band(id) : filterAt(e);
+  if (id.valid() && b == nullptr) return false;
+  pulling_ = e, held_ = b != nullptr ? b->id : doc::DeviceId{}, gone_ = false;
+  wheelKey_ = 0;
+  drawn_ = {};
+  select(held_);
+  return true;
+}
+
+void EqLines::pullTo(std::optional<double> hz) {
+  if (!pulling_) return;
+  const char* label = nameOf(*pulling_);
+  if (!hz) {
+    if (std::exchange(gone_, true)) return;
+    end(false);  // (all since the press: one that was made was never there)
+    if (band(held_) == nullptr || !begin(label)) return;
+    doc::ops::PaintBandEdit e;
+    e.band = held_, e.remove = true;
+    (void)edit(e, label);
+    return;
+  }
+  if (std::exchange(gone_, false)) end(false);  // (one that was there is there again)
+  doc::ops::PaintBandEdit e;
+  e.hz = std::clamp(*hz, kMinHz, kMaxHz);
+  const bool there = band(held_) != nullptr;
+  if (there) e.band = held_;
+  else e.type = kFilterType[static_cast<size_t>(*pulling_)];
+  if (!begin(label)) return;
+  if (!edit(e, label)) {
+    if (!there) end(false);
+    return;
+  }
+  if (!there) held_ = selected_;
+  else if (selected_ != held_) select(held_);
+}
+
+void EqLines::letGo() {
+  if (!std::exchange(pulling_, std::nullopt)) return;
+  held_ = {}, gone_ = false;
+  end(true);
+  redraw();
+}
+
+bool EqLines::slope(doc::DeviceId id, double notches) {
+  const doc::PaintBand* b = band(id);
+  if (b == nullptr || !doc::bandTypeHasStages(b->type) || !b->still()) return false;
+  // (A new run also where the stages are not what the last step made of them: an undo, the EQ's own panel.)
+  if (wheelKey_ == 0 || wheeled_ != id || wheelStages_ != b->stages) {
+    wheelKey_ = uint64_t{0x4551} << 32 | ctx_.store().ids().device().value;
+    wheeled_ = id, wheelStages_ = b->stages, notches_ = 0.0;
+  }
+  notches_ += notches;
+  const double whole = std::trunc(notches_);
+  notches_ -= whole;
+  const auto to = static_cast<uint32_t>(std::clamp(static_cast<double>(b->stages) + whole, 1.0, 64.0));
+  if (to == b->stages) return true;
+  if (pulling_ && !begin(nameOf(*pulling_))) return true;
+  const ViewContext::NoTouch still(ctx_);
+  const doc::ops::EditResult r = doc::ops::setBandStages(*ctx_.doc(), id, to);
+  const Status st = !r.ok() ? Status(r.error()) : open_ ? ctx_.store().dispatch(r->command) : ctx_.store().dispatchCoalescing(r->command, wheelKey_);
+  if (!st.ok()) {
+    ctx_.setStatus("Slope: " + st.error().message);
+    return true;
+  }
+  wheelStages_ = to;
+  documentChanged();
+  if (selected_ != id) select(id);
+  return true;
+}
+
 // ---- the strip ---------------------------------------------------------------------------------------------------------------
 
 void EqLines::settingsTurned(ToolStrip::Phase p) {
@@ -267,7 +409,7 @@ bool EqLines::pointer(const PointerEvent& e, const PlotMap& map) {
         const PaintSettings& s = strip_.settings();
         doc::ops::PaintBandEdit add;
         add.hz = std::clamp(static_cast<double>(map.hzAt(e.pos.y)), kMinHz, kMaxHz);
-        add.q = qOfWidth(s.width);
+        add.q = qOfWidth(lineWidth_.value_or(s.width));
         add.gainDb = s.db();
         if (s.dynamic) add.dynamic = true, add.thresholdDb = threshold(nullptr, *add.hz, *add.q, *add.gainDb);
         if (!begin("EQ Line")) return true;
@@ -317,6 +459,7 @@ bool EqLines::pointer(const PointerEvent& e, const PlotMap& map) {
     case PointerType::Wheel: {
       const doc::PaintBand* b = dragged_.valid() ? band(dragged_) : hit(e.pos.y, map);
       if (b == nullptr || e.wheel.y == 0.0f || (e.mods & (mod::kCtrl | mod::kAlt | mod::kShift | mod::kSuper)) != 0) return false;
+      if (endOf(*b)) return slope(b->id, static_cast<double>(e.wheel.y));
       const doc::DeviceId id = b->id;
       // A new run also where the width is not what the last step made of it: an undo, the EQ's own panel.
       if (wheelKey_ == 0 || wheeled_ != id || std::fabs(widthOfQ(b->q.at(0.0)) / wheelWidth_ - 1.0) > 0.01) {
@@ -342,19 +485,20 @@ bool EqLines::pointer(const PointerEvent& e, const PlotMap& map) {
 }
 
 void EqLines::leave() {
-  wheelKey_ = 0;
+  if (!hand_.band.valid()) wheelKey_ = 0;
   if (std::exchange(hover_, {}).valid()) redraw();
 }
 
 bool EqLines::cancel() {
-  const bool any = dragged_.valid() || open_;
+  const bool any = holding();
   dragged_ = {};
+  pulling_.reset(), held_ = {}, gone_ = false;
   end(false);
   return any;
 }
 
 bool EqLines::key(const KeyEvent& e) {
-  if (!e.down || dragged_.valid() || (e.mods & mod::kChordMask) != mod::kNone || (e.key != key::kDelete && e.key != key::kBackspace)) return false;
+  if (!e.down || dragged_.valid() || pulling_ || (e.mods & mod::kChordMask) != mod::kNone || (e.key != key::kDelete && e.key != key::kBackspace)) return false;
   if (band(selected_) == nullptr) return false;
   (void)remove(selected_);
   return true;
@@ -384,48 +528,59 @@ void EqLines::lines(const PlotMap& map, const std::function<void(const Line&)>& 
 void EqLines::paint(PaintContext& ctx, const PlotMap& map) {
   dynamic_.clear();
   if (!eq_ || eq_->form != doc::EqForm::Plain || map.rect.empty()) return;
+  for (const bool front : {false, true})  // the ones that are pointed at or selected over the others
+    for (const doc::PaintBand& b : eq_->bands)
+      if (const bool lit = b.id == hover_ || b.id == selected_ || b.id == hand_.band; shown(b) && lit == front) paintBand(ctx, map, b, lit || marks == MarkLook::Off);  // (else the picture has what it does)
+}
+
+void EqLines::paintFilters(PaintContext& ctx, const PlotMap& map) {
+  if (!eq_ || eq_->form != doc::EqForm::Plain || map.rect.empty()) return;
+  for (const bool front : {false, true})
+    for (const doc::PaintBand& b : eq_->bands)
+      if (const bool lit = b.id == selected_ || b.id == hand_.band; endOf(b) && shown(b) && lit == front) paintBand(ctx, map, b, lit);
+}
+
+void EqLines::paintBand(PaintContext& ctx, const PlotMap& map, const doc::PaintBand& b, bool filled) {
   const float x0 = static_cast<float>(map.rect.x), x1 = static_cast<float>(map.rect.right());
   const float y0 = static_cast<float>(map.rect.y), y1 = static_cast<float>(map.rect.bottom());
   const float px = std::max(1.0f, std::round(map.scale));
   const FontId font = ctx.res.uiFonts != nullptr ? ctx.res.uiFonts->small : kNoFont;
-  for (const bool front : {false, true}) {  // the ones that are pointed at or selected over the others
-    for (const doc::PaintBand& b : eq_->bands) {
-      const bool lit = b.id == hover_ || b.id == selected_;
-      if (!shown(b) || lit != front) continue;
-      const bool gains = doc::bandTypeHasGain(b.type);
-      const double db = gains ? b.gain.at(0.0) : 0.0;
-      const Rgba tint = tintOf(b);
-      const float on = eq_->active && b.active ? 1.0f : 0.35f;
-      auto [top, bottom] = edges(b, map);
-      top = std::clamp(std::round(top), y0, y1), bottom = std::clamp(std::round(bottom), y0, y1);
-      if (bottom > top && (lit || marks == MarkLook::Off)) {  // (else the picture has what it does)
-        const bool soft = marks == MarkLook::Cloud || marks == MarkLook::Contours;  // (no box over what the picture has without one)
-        const uint8_t fill = soft ? uint8_t{0} : fillOf(b.dynamic ? does(b) : db, gains, lit, on);
-        if (fill != 0) ctx.dl.addRectFilled({x0, top, x1, bottom}, withAlpha(tint, fill));
-        if (b.dynamic && !soft) dynamic_.push_back({b.id, {map.rect.x, static_cast<int32_t>(top), map.rect.w, static_cast<int32_t>(bottom - top)}, fill});
-        const auto edge = static_cast<uint8_t>(std::lround(on * (lit ? 110.0f : 60.0f)));
-        if (top > y0) ctx.dl.addRectFilled({x0, top, x1, top + px}, withAlpha(tint, edge));
-        if (bottom < y1) ctx.dl.addRectFilled({x0, bottom - px, x1, bottom}, withAlpha(tint, edge));
-      }
-      const double hz = b.frequency.at(0.0);
-      const float y = std::round(map.yOfHz(static_cast<float>(hz)));
-      if (y < y0 - px || y > y1) continue;
-      const float half = b.id == selected_ ? px : 0.5f * px;
-      const Rgba line = withAlpha(tint, static_cast<uint8_t>(std::lround(on * (lit ? 240.0f : 170.0f))));
-      const float step = b.dynamic ? std::round(9.0f * map.scale) : x1 - x0, dash = b.dynamic ? std::round(5.0f * map.scale) : x1 - x0;
-      for (float x = x0; x < x1; x += std::max(1.0f, step)) ctx.dl.addRectFilled({x, y - std::floor(half), std::min(x + dash, x1), y - std::floor(half) + 2.0f * half}, line);
-      if (!lit || ctx.res.text == nullptr || font == kNoFont) continue;
-      // What it is, over the line at the left, or under it where there is no room.
-      std::string text = frequency(hz);
-      if (gains) text += "  " + decibels(db);
-      if (b.dynamic) text += "  over " + decibels(b.threshold.at(0.0));
-      const int32_t h = ctx.scale.px(15.0f), pad = ctx.scale.px(5.0f), gap = ctx.scale.px(3.0f), w = ctx.res.text->measure(font, text) + 2 * pad;
-      const int32_t at = static_cast<int32_t>(y);
-      const IRect box{map.rect.x + gap, at - gap - h >= map.rect.y ? at - gap - h : at + gap, w, h};
-      ctx.dl.addRoundedRectFilled(box.toRect(), static_cast<float>(ctx.scale.px(3.0f)), rgba(12, 12, 14, 200));
-      (void)paint::text(ctx, font, box, text, tint, TextAlign::Left, pad, 0);
-    }
+  const bool lit = b.id == hover_ || b.id == selected_ || b.id == hand_.band;
+  const bool gains = doc::bandTypeHasGain(b.type);
+  const double db = gains ? b.gain.at(0.0) : 0.0;
+  const Rgba tint = tintOf(b);
+  const float on = eq_->active && b.active ? 1.0f : 0.35f;
+  auto [top, bottom] = edges(b, map);
+  top = std::clamp(std::round(top), y0, y1), bottom = std::clamp(std::round(bottom), y0, y1);
+  if (bottom > top && filled) {
+    const bool soft = marks == MarkLook::Cloud || marks == MarkLook::Contours;  // (no box over what the picture has without one)
+    // (VS.35: what a filter takes away is seen while it is pulled, however the picture shows it.)
+    const uint8_t fill = !soft ? fillOf(b.dynamic ? does(b) : db, gains, lit, on) : lit && endOf(b) ? kSoftFill : uint8_t{0};
+    if (fill != 0) ctx.dl.addRectFilled({x0, top, x1, bottom}, withAlpha(tint, fill));
+    if (b.dynamic && !soft) dynamic_.push_back({b.id, {map.rect.x, static_cast<int32_t>(top), map.rect.w, static_cast<int32_t>(bottom - top)}, fill});
+    const auto edge = static_cast<uint8_t>(std::lround(on * (lit ? 110.0f : 60.0f)));
+    if (top > y0) ctx.dl.addRectFilled({x0, top, x1, top + px}, withAlpha(tint, edge));
+    if (bottom < y1) ctx.dl.addRectFilled({x0, bottom - px, x1, bottom}, withAlpha(tint, edge));
   }
+  const double hz = b.frequency.at(0.0);
+  const float y = std::round(map.yOfHz(static_cast<float>(hz)));
+  if (y < y0 - px || y > y1) return;
+  const float half = b.id == selected_ ? px : 0.5f * px;
+  const Rgba line = withAlpha(tint, static_cast<uint8_t>(std::lround(on * (lit ? 240.0f : inHand() ? 170.0f : 110.0f))));
+  const float step = b.dynamic ? std::round(9.0f * map.scale) : x1 - x0, dash = b.dynamic ? std::round(5.0f * map.scale) : x1 - x0;
+  for (float x = x0; x < x1; x += std::max(1.0f, step)) ctx.dl.addRectFilled({x, y - std::floor(half), std::min(x + dash, x1), y - std::floor(half) + 2.0f * half}, line);
+  const bool pointed = b.id == hand_.band;
+  if (!lit || (pointed && !hand_.named) || ctx.res.text == nullptr || font == kNoFont) return;
+  // What it is, over the line at the left (a filter that is pointed at: beside the pointer), or under it where there is no room.
+  std::string text = endOf(b) ? filterText(b) : frequency(hz);
+  if (gains) text += "  " + decibels(db);
+  if (b.dynamic) text += "  over " + decibels(b.threshold.at(0.0));
+  const int32_t h = ctx.scale.px(15.0f), pad = ctx.scale.px(5.0f), gap = ctx.scale.px(3.0f), w = ctx.res.text->measure(font, text) + 2 * pad;
+  const int32_t at = static_cast<int32_t>(y);
+  const int32_t left = map.rect.x + gap, right = std::max(left, map.rect.right() - gap - w), beside = static_cast<int32_t>(hand_.x) + ctx.scale.px(14.0f);
+  const IRect box{pointed ? std::clamp(beside <= right ? beside : beside - w - ctx.scale.px(28.0f), left, right) : left, at - gap - h >= map.rect.y ? at - gap - h : at + gap, w, h};
+  ctx.dl.addRoundedRectFilled(box.toRect(), static_cast<float>(ctx.scale.px(3.0f)), rgba(12, 12, 14, 200));
+  (void)paint::text(ctx, font, box, text, tint, TextAlign::Left, pad, 0);
 }
 
 }  // namespace pq::views::visualizer

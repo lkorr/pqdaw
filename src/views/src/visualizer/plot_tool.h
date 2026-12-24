@@ -89,6 +89,7 @@ public:
   virtual bool key(const ui::KeyEvent&) { return false; }
   // Over the picture, under the playhead and the start marker; clipped to map.rect.
   virtual void paint(ui::PaintContext& ctx, const PlotMap& map) = 0;
+  // (VS.35: from what PrintPane::setEdges has, Arrow means that nothing of it is there.)
   virtual ui::Cursor cursorAt(ui::Vec2, const PlotMap&) const { return ui::Cursor::Arrow; }
 
   // VS.4: what is painted and not in the document yet, as a gain on the one source shown: the picture shows it at once.

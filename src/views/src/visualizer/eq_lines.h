@@ -26,6 +26,10 @@
 // Other views of the same bands (the turned picture's handles, VS.10) go through select / begin / edit / end / remove: the
 // target, the strip and the undo steps are looked after here.
 //
+// VS.35: a High-pass and a Low-pass come in from an end of the spectrum, with any tool in hand and in every view: pull / pullTo /
+// letGo. There is one of each: the still one that is there already is taken hold of. Back at its end it is gone. The wheel over one is
+// its slope (slope()), not its width. Where the end is in a view and what is written there is the view's (flat: edge_filter.h).
+//
 // UI thread.
 
 #include <cstdint>
@@ -69,7 +73,7 @@ public:
 
   const std::optional<doc::PaintEq>& eq() const noexcept { return eq_; }
   doc::DeviceId selected() const noexcept { return selected_; }
-  bool holding() const noexcept { return dragged_.valid() || open_; }  // a gesture is going on
+  bool holding() const noexcept { return dragged_.valid() || open_ || pulling_; }  // a gesture is going on
   doc::DeviceId hovered() const noexcept { return hover_; }
 
   // ---- editing the target's bands ----
@@ -82,6 +86,42 @@ public:
   bool begin(const char* label);
   void end(bool keep);
   bool remove(doc::DeviceId band);
+
+  // ---- VS.35: the two filters ----
+  // Low: a High-pass, from the lowest frequency up. High: a Low-pass, from the highest one down.
+  enum class End : uint8_t { Low, High };
+  static constexpr double kPulledHz[2] = {40.0, 12000.0};  // [End]: a click without a drag brings it here
+  static const char* nameOf(End e) noexcept;               // "High-pass", "Low-pass"
+  static std::optional<End> endOf(const doc::PaintBand& b) noexcept;  // none: it is another kind
+  static std::string filterText(const doc::PaintBand& b);  // "Low-pass  8.20 kHz  24 dB/oct"
+  // The one that is there: still and switched on; the nearest to that end if there are more. Null: none.
+  const doc::PaintBand* filterAt(End e) const noexcept;
+  // Pressed on: it, or `band`, is taken hold of and selected; nothing is made yet. False: nothing can be drawn there (the status line
+  // says why), or a gesture is going on.
+  bool pull(End e, doc::DeviceId band = {});
+  // Its cutoff now; the first one makes what is not there, the EQ too. Nothing: it is back at its end, and gone; another place brings it back.
+  void pullTo(std::optional<double> hz);
+  // One undo step of all since pull(); none if there is nothing to it. cancel(): as if it had never been touched.
+  void letGo();
+  std::optional<End> pulling() const noexcept { return pulling_; }
+  // The wheel: a stage more or less for each notch, 12 dB per octave; a run is one undo step. False: it is no band with stages.
+  bool slope(doc::DeviceId band, double notches);
+
+  // For the flat picture. In hand: the strip has it, all of the lines are there; else only the filters'.
+  bool inHand() const noexcept { return strip_.mode() == PlotMode::EqLine; }
+  // The filter whose line is the nearest at y; in hand: of all lines (`other`: it is not a filter's).
+  const doc::PaintBand* filterUnder(float y, const PlotMap& map, bool* other = nullptr) const noexcept;
+  // The pointer has this filter, at x; `named`: what it is is written there.
+  struct Hand {
+    doc::DeviceId band;
+    float x = 0.0f;
+    bool named = false;
+    friend bool operator==(const Hand&, const Hand&) noexcept = default;
+  };
+  void setHand(const Hand& h);
+  void paintFilters(ui::PaintContext& ctx, const PlotMap& map);
+  // What is drawn here is another picture, whether it is in hand or not.
+  std::function<void()> onRedraw;
 
   bool pointer(const ui::PointerEvent& e, const PlotMap& map) override;
   void leave() override;
@@ -99,7 +139,11 @@ private:
   double does(const doc::PaintBand& b) const;          // dB: its gain, a dynamic one's now
   std::optional<double> threshold(const doc::PaintBand* b, double hz, double q, double db) const;
   void hoverAt(ui::Vec2 p, const PlotMap& map);
-  void redraw() { if (damage) damage({}); }
+  void paintBand(ui::PaintContext& ctx, const PlotMap& map, const doc::PaintBand& b, bool filled);
+  void redraw() {
+    if (damage) damage({});
+    if (onRedraw) onRedraw();
+  }
 
   ViewContext& ctx_;
   ToolStrip& strip_;
@@ -125,6 +169,14 @@ private:
     uint8_t fill = 0;
   };
   std::vector<Drawn> dynamic_;
+  // VS.35. The one that is pulled: the band as far as there is one, and whether it is gone again.
+  std::optional<End> pulling_;
+  doc::DeviceId held_;
+  bool gone_ = false;
+  double notches_ = 0.0;      // of the wheel, not a whole one yet
+  uint32_t wheelStages_ = 0;  // what its last step made
+  std::optional<double> lineWidth_;  // the strip's, while it shows a filter's: the next line drawn has it again
+  Hand hand_;
 };
 
 // The width in octaves between a bell's half-gain places, and its Q (a bell's do not depend on its gain).

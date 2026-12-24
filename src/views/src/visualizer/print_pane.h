@@ -15,8 +15,9 @@
 // line at the top: printed before its track's last edit; hatched: never printed.
 //
 // Tools (plot_tool.h; VS.3 – VS.5) get the picture's pointer events before the pane does and paint over the picture, under
-// the start marker and the playhead. Two places: the tool in hand (setTool: an EQ line, a brush) and under it the
-// highlight (setHighlight), which gets what the tool leaves and stays to be seen while the tool works.
+// the start marker and the playhead. Three places: what is at the picture's own edges (setEdges, VS.35: edge_filter.h), there whatever
+// is in hand, but only flat; the tool in hand (setTool: an EQ line, a brush); and under it the highlight (setHighlight), which gets
+// what the tool leaves and stays to be seen while the tool works.
 //
 // VS.12: what a chain added, shown alone, is turned up to be seen (print_lift.h); a line at the top says by how much.
 //
@@ -128,6 +129,8 @@ public:
   void setTool(PlotTool* tool) { hold(tool_, tool); }
   PlotTool* tool() const noexcept { return tool_; }
   void setHighlight(PlotTool* tool) { hold(highlight_, tool); }
+  // Before the tool in hand, while the picture is flat. A Move that it takes is over nothing else.
+  void setEdges(PlotTool* tool) { hold(edges_, tool); }
   PlotMap plotMap() const noexcept;
   // VS.13: the marks of what is painted, in this picture however it is turned (eq_marks.h). `lines`: the EQ whose lines have one.
   // What is only being painted has a mark too while it is turned, also with them off: it says where the brush is at work, which the
@@ -198,6 +201,7 @@ private:
   bool cancelGesture();
   void damagePlot(const ui::IRect& part);
   PlotTool* toolAt() const noexcept { return holder_ != nullptr ? holder_ : tool_ != nullptr ? tool_ : highlight_; }
+  ui::Cursor toolCursor(ui::Vec2 at, ui::Cursor none) const;
 
   ViewContext& ctx_;
   VisualizerPort& port_;
@@ -227,7 +231,8 @@ private:
   bool away_ = false;     // it was not on the screen when it last looked
   PlotTool* tool_ = nullptr;
   PlotTool* highlight_ = nullptr;
-  PlotTool* holder_ = nullptr;  // whose press it is (tool_, highlight_)
+  PlotTool* edges_ = nullptr;
+  PlotTool* holder_ = nullptr;  // whose press it is (edges_, tool_, highlight_)
   ui::PointerButton held_ = ui::PointerButton::None;  // and with which button
   ui::PointerEvent heldAt_;     // … where it is
   FrameMoves moves_;            // … PlotTool::placing

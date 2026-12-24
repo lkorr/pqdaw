@@ -314,6 +314,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_band_level.cpp  # VS.11: a print's level on a band's detector's scale, and the threshold made of it (against the kernel on every instrument); cost (perf)
     views/test_visualizer_eq.cpp  # VS.4b: whose EQ is drawn on (track, group, master), the strip's menu, the highlight card's EQ button, opened from an EQ, Esc, the narrowest window; what is known of an EQ, overridden lanes, a Mix, rows that were cut away, an EQ over all sources; costs (perf)
     views/test_visualizer_eq_target.cpp  # VS.4b: whose EQ is drawn on when what is shown changes under the hand (a solo let go, one while a line is held, a frozen track)
+    views/test_edge_filter.cpp  # VS.35: a high-pass and a low-pass dragged in from the spectrogram's edges (real dispatch, every tool in hand: pulled in, a click, back out, taken again, undo, Esc, the slope, where nothing can be drawn)
     views/test_eq_brush_tool.cpp  # VS.5: the EQ brush in the spectrogram (real dispatch: paint, size, Alt + drag, Esc; strokes selected, moved, made stronger, removed), the preview's gain, pictures, costs
     views/test_spectrogram_display.cpp  # TX.spectrogram: the feed's columns, the Spectrogram face, its ring texture, scenes, 4-spectrogram frame
     views/test_view3d_display.cpp  # VZ.7: the 3D camera's projection, the waterfall / cloud stages, the faces, goldens at each view

@@ -70,6 +70,7 @@ public:
             "that they had to be forgotten: play them again. Point at a sound "
             "to read whose it is. Click to set where playback "
             "starts. Draw a loop around a sound, or hold Shift and drag a box, to read which tracks are in it. Ctrl+wheel zooms in time, Ctrl+Alt+wheel in frequency; Shift+wheel and wheel scroll. "
+            "Drag in from the bottom edge for a high-pass filter, from the top edge for a low-pass filter. "
             "Drag with the middle button to move it, with the right one to turn it into the landscape that 3D shows. Z, or a double-click of the middle button, shows the whole song, X goes back.");
   }
   void paint(PaintContext& ctx) override { p_.paintPlot(ctx); }
@@ -88,8 +89,7 @@ public:
   bool onKey(const KeyEvent& e) override { return e.down && e.key == key::kEscape && p_.cancelGesture(); }  // (it holds the pointer)
   Cursor cursorAt(Vec2 at) const override {
     if (p_.turn_->byHand()) return Cursor::Move;
-    const PlotTool* t = p_.toolAt();
-    return t != nullptr ? t->cursorAt(at, p_.plotMap()) : Control::cursorAt(at);
+    return p_.toolCursor(at, Control::cursorAt(at));
   }
   bool onPointer(const PointerEvent& e) override {
     if (e.type == PointerType::Down) p_.wheeledAt_.reset();
@@ -483,7 +483,8 @@ void PrintPane::hold(PlotTool*& place, PlotTool* tool) {
 void PrintPane::setMarks(MarkLook look, doc::DeviceId lines) {
   if (look == marks_ && lines == markedLines_) return;
   marks_ = look, markedLines_ = lines;
-  if (tool_ != nullptr) tool_->marks = look;
+  for (PlotTool* t : {tool_, edges_})
+    if (t != nullptr) t->marks = look;
   mark();
 }
 
@@ -529,8 +530,11 @@ bool PrintPane::toolPointer(const PointerEvent& e, const PlotMap& map, bool turn
     }
     return took || e.type != PointerType::Wheel;  // (a wheel the tool leaves zooms and scrolls under its gesture)
   }
-  for (PlotTool* t : {tool_, highlight_}) {
-    if (t == nullptr || (turned && t == highlight_ && turn_->hand() != t) || !t->pointer(e, map)) continue;
+  for (PlotTool* t : {edges_, tool_, highlight_}) {
+    if (t == nullptr || (turned && (t == edges_ || (t == highlight_ && turn_->hand() != t))) || !t->pointer(e, map)) continue;
+    if (e.type == PointerType::Move && t == edges_)
+      for (PlotTool* o : {tool_, highlight_})
+        if (o != nullptr) o->leave();
     if (e.type == PointerType::Down) {
       holder_ = t;
       held_ = e.button;
@@ -543,8 +547,16 @@ bool PrintPane::toolPointer(const PointerEvent& e, const PlotMap& map, bool turn
   return false;
 }
 
+Cursor PrintPane::toolCursor(Vec2 at, Cursor none) const {
+  const PlotMap map = plotMap();
+  if (edges_ != nullptr && holder_ == nullptr && !turn_->on())
+    if (const Cursor c = edges_->cursorAt(at, map); c != Cursor::Arrow) return c;
+  const PlotTool* t = toolAt();
+  return t != nullptr ? t->cursorAt(at, map) : none;
+}
+
 void PrintPane::toolsLeave() {
-  for (PlotTool* t : {tool_, highlight_})
+  for (PlotTool* t : {edges_, tool_, highlight_})
     if (t != nullptr && t != holder_) t->leave();
 }
 
@@ -672,8 +684,8 @@ void PrintPane::readPointer() {
 bool PrintPane::onKey(const KeyEvent& e) {
   if (e.down && e.key == key::kEscape && cancelDrag()) return true;
   if (turn_->key(e)) return true;
-  for (PlotTool* t : {tool_, highlight_})
-    if (t != nullptr && t->key(e)) return true;
+  for (PlotTool* t : {edges_, tool_, highlight_})
+    if (t != nullptr && !(t == edges_ && turn_->on()) && t->key(e)) return true;
   if (!e.down || (e.mods & mod::kChordMask) != mod::kNone) return false;
   const IRect r = plot_->rect();
   const float marker = xOfTick(static_cast<double>(ctx_.startMarker()));
@@ -917,6 +929,7 @@ void PrintPane::paintMarks(PaintContext& ctx) {
 
   if (highlight_ != nullptr) highlight_->paint(ctx, plotMap());
   if (tool_ != nullptr) tool_->paint(ctx, plotMap());
+  if (edges_ != nullptr && !turn_->on()) edges_->paint(ctx, plotMap());
 
   const float w = static_cast<float>(std::max(1, ctx.scale.px(1.0f)));
   const float marker = std::floor(xOfTick(static_cast<double>(ctx_.startMarker())));

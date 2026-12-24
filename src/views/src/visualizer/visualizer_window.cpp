@@ -10,6 +10,7 @@
 #include "pq/views/arrangement/arrangement.h"
 #include "pq/views/shell/shell.h"
 #include "pq/views/visualizer.h"
+#include "edge_filter.h"
 #include "eq_brush_tool.h"
 #include "eq_lines.h"
 #include "eq_shape.h"
@@ -82,6 +83,7 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
     if (!openResponse() && button) (void)closeResponse();
   };
   print_ = &split_->add<PrintPane>(ctx, port);
+  print_->setEdges(edges_.get());
   stereo_->onAway = print_->onAway = [this] { updateLooking(); };
   stereo_->onPointed = print_->onPointed = [this](std::optional<uint32_t> source) {
     doc::TrackId t;
@@ -150,6 +152,7 @@ void VisualizerWindow::closed() {
   turn().setEdited({});
   turn().setMotion(nullptr);
   print_->setTool(nullptr);
+  print_->setEdges(nullptr);
   lines_->setTarget({});
   brush_->setTarget({});
   brush_->finish();
@@ -273,6 +276,7 @@ void VisualizerWindow::addTools() {
     applyTool();
   };
   brush_ = std::make_unique<EqBrushTool>(ctx_, *tools_);
+  edges_ = std::make_unique<EdgeFilter>(ctx_, *lines_);
   brush_->turnWanted = [this] {
     requestFrame();
     if (observing_ == nullptr && tree() != nullptr) (observing_ = tree())->addObserver(this);
@@ -504,7 +508,8 @@ void VisualizerWindow::applyTool() {
   if (refusal.empty() && !keepTool_) refused_ = PlotMode::Find;  // (it could be taken again, and was not)
   tools_->setHint(turned ? "Here the left button works on the land, the right one turns it, the middle one, or Shift and the right one, moves it, and the wheel zooms." : "");
   const bool line = tools_->mode() == PlotMode::EqLine, brush = tools_->mode() == PlotMode::EqBrush;
-  lines_->setTarget(line || turned ? t : doc::PaintTarget{});
+  lines_->setTarget(t);  // (whatever is in hand: its filters come in from the picture's edges, and turned there is the plane)
+  edges_->setRefusal(refusal);
   brush_->setTarget(brush ? t : doc::PaintTarget{});
   const LaneTime time = drawnTime();
   brush_->setTime(time);
@@ -989,12 +994,9 @@ bool VisualizerWindow::onKey(const KeyEvent& e) {
   // setKeepsFocus on the buttons: with the focus in the arrangement Delete would take a clip away there.
   if (focused() && print_->visible() && print_->onKey(e)) return true;
   if (e.down && e.key == key::kEscape && (e.mods & mod::kChordMask) == mod::kNone) {
-    // A tool in hand first: what is selected, then the tool. (A drag ended before, in the picture.) What is shown stays.
-    if (tools_->mode() != PlotMode::Find) {
-      if (lines_->selected().valid()) lines_->select({});
-      else tools_->setMode(PlotMode::Find);
-      return true;
-    }
+    // What is selected and a tool in hand first, one after the other. (A drag ended before, in the picture.) What is shown stays.
+    if (lines_->selected().valid() && (tools_->mode() != PlotMode::Find || turn().mode() == TurnMode::Flat)) return lines_->select({}), true;
+    if (tools_->mode() != PlotMode::Find) return tools_->setMode(PlotMode::Find), true;
     if (closeResponse() || readout_->clear()) return true;
     ++picks_;
     if (std::exchange(addedOnly_, false)) {

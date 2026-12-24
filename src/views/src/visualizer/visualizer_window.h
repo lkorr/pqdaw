@@ -57,6 +57,7 @@ struct PickedSource;  // panel/cable_source.h
 namespace pq::views::visualizer {
 
 class EqLines;      // eq_lines.h
+class EdgeFilter;   // edge_filter.h
 class EqBrushTool;  // eq_brush_tool.h
 
 class VisualizerWindow final : public ui::FloatingWindow, private ui::TreeObserver, private SteppingView {
@@ -90,6 +91,7 @@ public:
   ToolStrip& tools() const noexcept { return *tools_; }
   EqLines& lines() const noexcept { return *lines_; }
   EqBrushTool& brush() const noexcept { return *brush_; }
+  EdgeFilter& edges() const noexcept { return *edges_; }
   const BandHistory& bands() const noexcept { return bands_; }
   TurnView& turn() const noexcept { return print_->turn(); }
   // VS.12: what the user wants, and whether that is what is there (else why()).
@@ -231,6 +233,7 @@ private:
   std::vector<LevelSource> levels_;        // … and what is heard of the sources that are drawn
   std::unique_ptr<EqLines> lines_;
   std::unique_ptr<EqBrushTool> brush_;
+  std::unique_ptr<EdgeFilter> edges_;
   ui::Toggle* turns_[3] = {};
   ui::Toggle* plane_ = nullptr;      // VS.25
   ui::Toggle* marks_ = nullptr;

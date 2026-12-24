@@ -1377,7 +1377,9 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   from (`openVisualizer`) or that was picked in the strip, else the last plain EQ at the end of that chain, else a new one there
   (on the master before a limiter that ends it). Nothing marks it; a still band is a line, a band with lanes the brush's strokes
   (VS.5). `ops::paintBands` makes or finds the EQ and edits any number of bands in one step, as knobs also while automation is
-  recorded (`ViewContext::NoTouch`). *The picture follows without playing*: a source is drawn as its print × (what its EQs do
+  recorded (`ViewContext::NoTouch`). *Its two filters* (VS.35, `edge_filter.h`): with any tool in hand a high-pass is dragged in from the
+  flat picture's bottom edge and a low-pass from its top edge, one of each (`EqLines::pull` / `pullTo` / `letGo` / `slope`, for every view);
+  `PrintPane::setEdges` asks for them before the tool in hand. *The picture follows without playing*: a source is drawn as its print × (what its EQs do
   now / what they did when it was printed), `PrintPicture::Source::now` / `then`, `RowGain`s: power per row over a stretch of
   ticks, from the engine's own filter design; what is the same in both cancels out (`GainRatio`), and `differs` limits an edit
   to the columns it changes. The tracks are tapped before the group's and the master's devices, so those EQs are in no print:
