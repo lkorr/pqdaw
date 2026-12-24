@@ -286,7 +286,7 @@ void ProjectLink::sleepOnChange() {
       continue;
     }
     if (s.unheard && !trackUnheard(*current_, *t, listening())) {
-      wakeSleeper(s, true, "heard again", SleepEnd::Edited);
+      wakeSleeper(s, true, "heard again", SleepEnd::Heard);
       continue;
     }
     if (!ix) ix.emplace(*current_);

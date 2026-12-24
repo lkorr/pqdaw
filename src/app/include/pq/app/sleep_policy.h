@@ -3,7 +3,8 @@
 // AF.3 (docs/plans/AF.md "Rules"): which track falls asleep next. Pure: the clock, the costs and the project's load come
 // from outside (ProjectLink::pumpAutoSleep, once a second; tests: a clock of their own). UI thread.
 //
-//   muted (nothing of it is heard)  kMutedAfter untouched, a quarter of the track threshold (0.5 %)
+//   muted                           kMutedAfter muted and untouched, a quarter of the track threshold (0.5 %)
+//   not heard: others are soloed    kSoloedAfter, the same (CP.6: a short solo does not render the rest of the song)
 //   any track                       kAfter untouched, the track threshold (2 %)
 //   a busy project                  kBusyAfter untouched, kBusyLeast: from the project threshold (40 %) on, until what
 //                                   still runs costs under kBusyLeave of it (30 %)
@@ -12,7 +13,8 @@
 //
 // Not again and again: a track that failed (its live side and its render disagree, no render, a slow disk), or that was
 // woken within kSoon of falling asleep, waits kRetry, then twice as long each time, kRetryMost at most. An edit forgets
-// that: the track is another one now. So does a sleep that lasted.
+// that: the track is another one now. So does a sleep that lasted. One that is heard again (CP.6) finds its render the next
+// time; when that was not finished, the wait doubles.
 #include <algorithm>
 #include <cstdint>
 #include <map>
@@ -25,12 +27,13 @@ namespace pq::app {
 enum class SleepEnd : uint8_t {
   Woken,   // selected, armed, watched, asked to wake, …
   Edited,  // … by an edit of what it plays
+  Heard,   // CP.6: … because it is heard again, and only an unheard track may sleep as it does (chance, a free LFO)
   Failed,  // it could not sleep
 };
 
 class SleepPolicy {
 public:
-  static constexpr double kMutedAfter = 20.0, kAfter = 120.0, kBusyAfter = 15.0;  // s
+  static constexpr double kMutedAfter = 3.0, kSoloedAfter = 20.0, kAfter = 120.0, kBusyAfter = 15.0;  // s
   static constexpr float kMutedShare = 0.25f, kBusyLeave = 0.75f;
   static constexpr float kBusyLeast = 0.2f;  // % of a core: under it a render saves nothing worth a file
   static constexpr double kSoon = 60.0, kRetry = 120.0, kRetryMost = 1920.0;  // s
@@ -41,6 +44,7 @@ public:
     float saves = 0.0f;    // what of the load goes when it sleeps
     bool may = false;      // nothing else keeps it awake
     bool unheard = false;
+    bool muted = false;    // … by its own Mute
     bool asked = false;    // it sleeps, or is on its way
   };
 
@@ -50,14 +54,22 @@ public:
   void touch(uint32_t id, double now, bool edit) {
     State& s = state(id, now);
     s.touched = now;
-    if (edit) s.tries = 0, s.notBefore = 0.0;
+    if (edit) s.tries = s.unfinished = 0, s.notBefore = 0.0;
   }
-  void slept(uint32_t id, double now) { state(id, now).slept = now; }
+  void slept(uint32_t id, double now) {
+    State& s = state(id, now);
+    s.slept = now, s.unfinished = 0;
+  }
   void ended(uint32_t id, double now, SleepEnd end) {
     State& s = state(id, now);
     const double slept = s.slept;
     s.slept = -1.0;
     if (end == SleepEnd::Edited) return touch(id, now, true);
+    if (end == SleepEnd::Heard) {
+      s.unheard = -1.0;  // (the next mute may come before the next look)
+      if (slept < 0.0) s.notBefore = now + std::min(kRetry, kMutedAfter * static_cast<double>(1u << std::min(s.unfinished++, 8u)));
+      return;
+    }
     if (end == SleepEnd::Woken) s.touched = now;
     if (end == SleepEnd::Failed || (slept >= 0.0 && now - slept < kSoon)) {
       s.notBefore = now + std::min(kRetryMost, kRetry * static_cast<double>(1u << std::min(s.tries, 8u)));
@@ -79,10 +91,12 @@ public:
     const bool more = busy_ && runs > kBusyLeave * projectPercent;
     const Track* best = nullptr;
     for (const Track& t : tracks) {
-      const State& s = state(t.id, now);
+      State& s = state(t.id, now);
+      if (!t.unheard) s.unheard = -1.0;
+      else if (s.unheard < 0.0) s.unheard = now;
       if (t.asked || !t.may || now < s.notBefore || (best != nullptr && t.cost <= best->cost)) continue;
-      const double idle = now - s.touched;
-      if ((t.unheard && idle >= kMutedAfter && t.cost >= kMutedShare * trackPercent) || (idle >= kAfter && t.cost >= trackPercent) ||
+      const double idle = now - s.touched, quiet = std::min(idle, now - s.unheard);
+      if ((t.unheard && quiet >= (t.muted ? kMutedAfter : kSoloedAfter) && t.cost >= kMutedShare * trackPercent) || (idle >= kAfter && t.cost >= trackPercent) ||
           (more && idle >= kBusyAfter && t.cost >= kBusyLeast))
         best = &t;
     }
@@ -95,9 +109,10 @@ private:
   struct State {
     double touched = 0.0, notBefore = 0.0;
     double slept = -1.0;  // since when it sleeps; < 0: it does not
-    uint32_t tries = 0;
+    double unheard = -1.0;  // since when it is not heard; < 0: it is
+    uint32_t tries = 0, unfinished = 0;  // renders in a row that it was heard again before the end of
   };
-  State& state(uint32_t id, double now) { return states_.try_emplace(id, State{now, 0.0, -1.0, 0}).first->second; }
+  State& state(uint32_t id, double now) { return states_.try_emplace(id, State{.touched = now}).first->second; }
   std::map<uint32_t, State> states_;
   bool busy_ = false;
 };

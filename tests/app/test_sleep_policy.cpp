@@ -16,10 +16,10 @@ Track track(uint32_t id, float cost) { return {.id = id, .cost = cost, .saves = 
 std::optional<uint32_t> one(uint32_t id) { return id; }
 }  // namespace
 
-TEST_CASE("AF.3 policy: muted 20 s from 0.5 %, any track 2 min from 2 %") {
+TEST_CASE("AF.3 policy: muted 3 s from 0.5 % (CP.6), any track 2 min from 2 %") {
   SleepPolicy p;
   std::vector<Track> t{track(1, 0.49f), track(2, 1.99f), track(3, 2.0f)};
-  t[0].unheard = true;
+  t[0].unheard = t[0].muted = true;
   CHECK_FALSE(p.next(0.0, -1.0, t));
   CHECK_FALSE(p.next(119.9, -1.0, t));
   CHECK(p.next(120.0, -1.0, t) == one(3));
@@ -27,11 +27,64 @@ TEST_CASE("AF.3 policy: muted 20 s from 0.5 %, any track 2 min from 2 %") {
   CHECK_FALSE(p.next(500.0, -1.0, t));
   t[0].cost = 0.5f;
   CHECK(p.next(500.0, -1.0, t) == one(1));
-  p.touch(1, 500.0, false);
+  p.touch(1, 517.0, false);
   CHECK_FALSE(p.next(519.9, -1.0, t));
   CHECK(p.next(520.0, -1.0, t) == one(1));
   p.trackPercent = 4.0f;  // the muted ones follow it
   CHECK_FALSE(p.next(520.0, -1.0, t));
+}
+
+TEST_CASE("CP.6 policy: the wait begins with the mute, however long the track was left alone; a solo's is 20 s") {
+  SleepPolicy p;
+  std::vector<Track> t{track(1, 1.0f)};
+  for (double at = 0.0; at < 100.0; at += 1.0) CHECK_FALSE(p.next(at, -1.0, t));
+  t[0].unheard = t[0].muted = true;
+  for (const double at : {100.0, 101.0, 102.9}) CHECK_FALSE(p.next(at, -1.0, t));
+  CHECK(p.next(103.0, -1.0, t) == one(1));
+  // Muted for two seconds, again and again: never due.
+  for (double at = 110.0; at < 140.0; at += 1.0) {
+    t[0].unheard = t[0].muted = static_cast<int>(at) % 4 < 2;
+    CHECK_FALSE(p.next(at, -1.0, t));
+  }
+  t[0].unheard = t[0].muted = false;
+  CHECK_FALSE(p.next(200.0, -1.0, t));
+  t[0].unheard = true;  // another track is soloed
+  CHECK_FALSE(p.next(201.0, -1.0, t));
+  CHECK_FALSE(p.next(220.9, -1.0, t));
+  CHECK(p.next(221.0, -1.0, t) == one(1));
+}
+
+TEST_CASE("CP.6 policy: heard again: after a finished render no wait but the mute's; an unfinished one doubles it, 2 min at most") {
+  SleepPolicy p;
+  std::vector<Track> t{track(1, 1.0f)};
+  double now = 0.0;
+  // Mutes the track and says when it is due.
+  auto muted = [&] {
+    t[0].unheard = t[0].muted = false;
+    (void)p.next(now, -1.0, t);
+    t[0].unheard = t[0].muted = true;
+    for (double w = 0.0; w < 5000.0; w += 1.0)
+      if (p.next(now + w, -1.0, t)) return w;
+    return -1.0;
+  };
+  CHECK(muted() == 3.0);
+  for (const double wait : {3.0, 6.0, 12.0, 24.0, 48.0, 96.0, 120.0, 120.0}) {
+    now += 1000.0;
+    p.ended(1, now, SleepEnd::Heard);  // it never slept
+    CHECK(muted() == wait);
+  }
+  now += 1000.0;
+  p.touch(1, now, true);  // an edit forgets that
+  p.ended(1, now, SleepEnd::Heard);
+  CHECK(muted() == 3.0);
+  now += 1000.0;
+  p.slept(1, now);
+  for (int k = 0; k < 5; ++k) {
+    now += 5.0;  // unmuted soon after it fell asleep: no back-off, the render is there
+    p.ended(1, now, SleepEnd::Heard);
+    CHECK(muted() == 3.0);
+    p.slept(1, now + 3.0);
+  }
 }
 
 TEST_CASE("AF.3 policy: a busy project: from 40 %, the dearest first, until under 30 %; no way back and forth") {

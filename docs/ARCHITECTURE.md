@@ -1290,7 +1290,10 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
     track's cost (`readTrackCosts`' `steady`, averaged over 10 s of live playback), the last touch and the load with every
     track awake (the CPU meter's figure plus what the sleeping tracks save) go to `SleepPolicy` (`sleep_policy.h`, pure:
     thresholds, order, back-off), which names one track at most. A touch is an edit that moves the track's freeze document
-    or a calm reason. `awakeLoad()` feeds the CPU meter's info text.
+    or a calm reason. `awakeLoad()` feeds the CPU meter's info text. A muted track is asked for 3 s after its Mute or its last
+    touch (CP.6; one that only a solo silences after 20 s, so a short solo renders nothing). Unmuted, it sleeps on if its
+    render is what it would play; if not (chance, a free LFO: `SleepEnd::Heard`) it wakes, and finds the render again the
+    next time it is muted.
   - *Render*: `FreezeService::requestSleepRender` (the freeze thread, one at a time, frozen tracks first; held while tracks
     wake, a session records or an export runs). AF.3: in a folder of their own for all projects (`LinkConfig::sleepDir`, the app's
     `%LOCALAPPDATA%\pqdaw\flattened`; else the project's `cache/sleep`), WAV and `.json` named by the key, so nothing a
