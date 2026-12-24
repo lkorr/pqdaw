@@ -449,8 +449,8 @@ TEST_CASE("visualizer find: a stroke says whose the sound under it is, and says 
   CHECK(got["High"] == doctest::Approx(1.0f));
   CHECK(got["Low"] == 0.0f);
   CHECK(s.w->readout().rows().size() == 1);
-  const float power = s.w->readout().shares().power;
-  CHECK(static_cast<double>(power) == doctest::Approx(counted(-30.0f)).epsilon(0.02));
+  const double power = s.w->readout().shares().power;
+  CHECK(power == doctest::Approx(counted(-30.0f)).epsilon(0.02));
   // There and back again, four times: no more of it than once. Then as much of the Low is as much.
   s.go({s.at(2.0, 3000.0), s.at(6.0, 3000.0), s.at(2.0, 3000.0), s.at(6.0, 3000.0), s.at(2.0, 3000.0)});
   s.d.advance(0.1);
