@@ -146,7 +146,8 @@ struct Ui {
     view().canvas().select(sn, {});
     d.tree().setFocus(&view().canvas());
   }
-  void floating() {  // the circuit in its own window (the app's default here)
+  void floating() {  // the circuit in its own window (the app's default here), the whole project in it (CV.2)
+    view().setAllTracks(true);
     view().setShown(false, false);
     ViewPrefs p = ctx.viewPrefs();
     p.circuitMode = CircuitMode::Floating;

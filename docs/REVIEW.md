@@ -5104,3 +5104,16 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Check: whether the outline is told from the full S at a glance in the header, the mixer and the circuit's mixer; and by ear, whether going from S
   to S is as smooth as in the mixer (on the bench it is the same samples). Not tried in the live app.
 - Pictures: `build/drafts/solo2/pictures/headers.png`, `mixer.png` in the worktree pqdaw-vs (Drums and Pad listened to; Lead, the user's own solo, waits).
+
+## 2026-12-23 · CV.2 👁 The circuit shows only the tracks you selected
+- Click a track in the arrangement with the circuit open: only that track is there. Ctrl+click more tracks: they are all there, with the cables
+  between them, so a sidechain is dragged from one to the other. In place (without the window) it is what was selected when the circuit opened.
+- My choices, say if one is wrong:
+  - Nothing selected: the whole project.
+  - A selected group: its own strip, and its members folded under it. A member selected alone: only the member.
+  - A cable to a track that is not shown is not drawn. The title strip says so: "cabled with Drums, Bass (not shown)"; a right-click there has
+    "Show Drums, Bass Too".
+  - A right-click also has "Show All Tracks": the whole project whatever is selected, until you switch it off or close the app.
+  - Clicking blocks or clips inside the circuit never changes which tracks it shows.
+- The sum node of a group sits at the start of its strip, right after the input (your ticket of 18:52).
+- Tell me: whether several tracks at once are big enough to cable in, and whether a group's members should be there open instead of folded.

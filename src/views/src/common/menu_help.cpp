@@ -151,6 +151,7 @@ constexpr Line kLines[] = {
     {"Tidy Cables", "Re-routes the cables so they cross and overlap less"},
     {"Tidy Selected Cables", "Re-routes the selected cables so they cross and overlap less"},
     {"Zoom to Band", "Fits this track's band into the view"},
+    {"Show All Tracks", "Shows the whole project here, whatever tracks are selected"},
     {"Zoom to Project", "Fits the whole project into the view"},
     {"Zoom to Fit", "Fits everything into the view"},
     // ---- the project patch: block ----

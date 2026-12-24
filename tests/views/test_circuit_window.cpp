@@ -216,6 +216,7 @@ TEST_CASE("BR22.L circuit (real dispatch): opening it, in place or floating, and
 TEST_CASE("circuit window: the mixer sits in the header column, kept at the right edge only when asked; a header click unfolds") {
   Fx f;
   f.setFloating(true);
+  f.view->setAllTracks(true);  // CV.2: two bands of the whole project
   const doc::TrackId first = f.arr->rows()[0].id;
   f.ctx.setSelectedTrack(first);
   CHECK(f.d.press("Ctrl+W") == KeyResult::Action);
@@ -327,6 +328,7 @@ TEST_CASE("circuit window: the mixer sits in the header column, kept at the righ
 TEST_CASE("circuit window: Floating opens the same view beside the arrangement; move, resize, shared selection, tether, close") {
   Fx f;
   f.setFloating(true);
+  f.view->setAllTracks(true);  // CV.2: every track's blocks are there to click
   CHECK(f.d.press("Ctrl+W") == KeyResult::Action);
   f.d.step();
   CircuitWindow* w = f.window();
@@ -415,6 +417,156 @@ TEST_CASE("circuit window: Floating opens the same view beside the arrangement; 
   f.d.step();
   CHECK(f.window() == nullptr);
   CHECK(f.view->parent() == &f.shell->slot(ShellSlot::Patch));
+}
+
+// CV.2 (the user, 2026-12-23: "if I click on audio track 3, it shouldn't show the entire DAW, it should only show audio
+// track 3. If you control click on multiple tracks … they'll all appear in circuit view").
+TEST_CASE("CV.2 circuit window (real dispatch): only the tracks selected in the arrangement, live; the circuit's own clicks keep them") {
+  Fx f;
+  {  // (the window left of the track headers, which are clicked here)
+    ViewPrefs p = f.ctx.viewPrefs();
+    p.circuitWindowX = 20.0f, p.circuitWindowY = 170.0f, p.circuitWindowW = 900.0f, p.circuitWindowH = 480.0f;
+    f.ctx.setViewPrefs(p);
+  }
+  f.setFloating(true);
+  auto bands = [&] {
+    std::vector<uint32_t> out;
+    for (const Band& b : f.view->patch().bands) out.push_back(b.track.value);
+    return out;
+  };
+  auto header = [&](size_t row, Mods mods = mod::kNone) {
+    TrackHeader* h = f.arr->header(f.arr->rows()[row].id);
+    REQUIRE(h != nullptr);
+    f.d.click({static_cast<float>(h->rect().x) + 30.0f, static_cast<float>(h->rect().y) + 6.0f}, mods);
+    f.d.advance(1.0);  // (no double click)
+  };
+  // Two single tracks (no groups) among the rows.
+  std::vector<size_t> plain;
+  for (size_t i = 0; i < f.arr->rows().size(); ++i)
+    if (doc::findTrackPtr(*f.ctx.doc(), f.arr->rows()[i].id)->kind != doc::TrackKind::Group) plain.push_back(i);
+  REQUIRE(plain.size() >= 2);
+  const doc::TrackId one = f.arr->rows()[plain[0]].id, two = f.arr->rows()[plain[1]].id;
+
+  // Nothing selected: the whole project.
+  CHECK(f.d.press("Ctrl+W") == KeyResult::Action);
+  f.d.step();
+  REQUIRE(f.window() != nullptr);
+  size_t all = 0;
+  doc::forEachTrack(*f.ctx.doc(), [&](const doc::Track&, const doc::Track*) { ++all; });
+  CHECK(f.view->patch().bands.size() == all);
+  CHECK_FALSE(f.view->patch().partial);
+
+  header(plain[0]);
+  CHECK(bands() == std::vector<uint32_t>{one.value});
+  CHECK(f.view->patch().partial);
+  CHECK_FALSE(f.view->bandFolded(one));
+  header(plain[1]);
+  CHECK(bands() == std::vector<uint32_t>{two.value});
+  CHECK_FALSE(f.view->bandFolded(two));
+  header(plain[0], mod::kCtrl);
+  CHECK(bands() == std::vector<uint32_t>{one.value, two.value});
+  CHECK_FALSE(f.view->bandFolded(one));
+  CHECK_FALSE(f.view->bandFolded(two));
+  CHECK(project_patch::checkAgainstGraph(f.view->patch(), *f.ctx.doc(), *f.view->lowered()).empty());
+
+  // A block of the other one clicked in the circuit, then one of the first: the selected track follows, both stay.
+  REQUIRE(f.ctx.selectedTrack() == one);
+  for (const doc::TrackId t : {two, one}) {
+    uint32_t node = kNone;
+    const std::optional<Vec2> at = f.blockPoint(node);
+    CAPTURE(t.value);
+    REQUIRE(at.has_value());
+    f.d.click(*at);
+    f.d.advance(1.0);
+    CHECK(f.ctx.selectedTrack() == t);
+    CHECK(bands() == std::vector<uint32_t>{one.value, two.value});
+    CHECK(f.arr->selection().tracks.size() == 2);
+  }
+
+  // A press in the lane of one of them (the arrangement's editing, in the circuit) selects that track there: both stay.
+  {
+    const ProjectPatch& pp = f.view->patch();
+    const Band& b = pp.bands[pp.bandOf(one)];
+    const Vec2 at = f.view->canvas().toDevice({pp.laneX0 + 0.95f * (pp.laneX1 - pp.laneX0), b.laneY + b.laneH * 0.7f});
+    REQUIRE(f.d.tree().hitTest(at) == &f.view->canvas());
+    f.d.click(at);
+    f.d.advance(1.0);
+    CHECK(f.arr->selection().tracks == std::vector<doc::TrackId>{one});
+    CHECK(bands() == std::vector<uint32_t>{one.value, two.value});
+    header(plain[1], mod::kCtrl);
+    CHECK(f.arr->selection().tracks.size() == 2);
+  }
+
+  // Ctrl+click takes one away again; Show All Tracks brings the rest, and back.
+  header(plain[1], mod::kCtrl);
+  CHECK(bands() == std::vector<uint32_t>{one.value});
+  f.view->setAllTracks(true);
+  CHECK(f.view->patch().bands.size() == all);
+  header(plain[1]);
+  CHECK(f.view->patch().bands.size() == all);
+  f.view->setAllTracks(false);
+  CHECK(bands() == std::vector<uint32_t>{two.value});
+
+  // The selection cleared: the whole project. A track gone (a delete): not an empty circuit.
+  f.arr->clearSelection();
+  f.d.step();
+  CHECK(f.view->patch().bands.size() == all);
+  header(plain[1]);
+  REQUIRE(f.arr->deleteTracks());
+  f.d.step();
+  CHECK_FALSE(f.view->patch().bands.empty());
+  CHECK(f.view->patch().bandOf(two) == kNone);
+  CHECK(f.ctx.undo());
+  f.d.step();
+
+  // In place: what is selected when it opens.
+  CHECK(f.d.press("Ctrl+W") == KeyResult::Action);
+  f.d.step();
+  f.setFloating(false);
+  header(plain[0]);
+  CHECK(f.d.press("Ctrl+W") == KeyResult::Action);
+  f.d.advance(1.0);
+  REQUIRE(f.view->shown());
+  CHECK(bands() == std::vector<uint32_t>{one.value});
+  f.view->focusBand(two, false);  // what is asked for is shown
+  CHECK(bands() == std::vector<uint32_t>{two.value});
+}
+
+TEST_CASE("CV.2 circuit: a selected group shows its members; a member alone is its own; its sum starts the strip (ticket 2026-12-23_18-52-39)") {
+  Fx f;
+  f.setFloating(true);
+  const doc::Track* group = nullptr;
+  doc::forEachTrack(*f.ctx.doc(), [&](const doc::Track& t, const doc::Track*) {
+    if (group == nullptr && t.kind == doc::TrackKind::Group && !t.children.empty()) group = &t;
+  });
+  REQUIRE(group != nullptr);
+  const doc::TrackId g = group->id, child = group->children.front()->id;
+  const size_t members = group->children.size();
+  f.arr->selectTrack(g);
+  CHECK(f.d.press("Ctrl+W") == KeyResult::Action);
+  f.d.step();
+  REQUIRE(f.window() != nullptr);
+  {
+    const ProjectPatch& pp = f.view->patch();
+    REQUIRE(pp.bands.size() >= 1 + members);
+    CHECK(pp.bands[0].track == g);
+    CHECK_FALSE(pp.bands[0].folded);
+    CHECK(pp.bands[pp.bandOf(child)].folded);
+    CHECK(pp.bands[pp.bandOf(child)].parent == 0);
+    // Σ: right after the input socket, left of every block of the group.
+    const Node& sum = pp.nodes[pp.bands[0].source];
+    REQUIRE(sum.kind == NodeKind::Sum);
+    CHECK(sum.x - pp.nodes[pp.bands[0].input].x < 60.0f);
+    CHECK(sum.x > pp.nodes[pp.bands[0].input].x);
+    for (const uint32_t d : pp.bands[0].devices) CHECK(pp.nodes[d].x > sum.x);
+  }
+  // A click on a member in the arrangement: it alone, a band of its own.
+  f.arr->selectTrack(child);
+  f.d.step();
+  REQUIRE(f.view->patch().bands.size() == 1);
+  CHECK(f.view->patch().bands[0].track == child);
+  CHECK(f.view->patch().bands[0].parent == -1);
+  CHECK(f.view->patch().bands[0].depth == 0);
 }
 
 TEST_CASE("circuit window: switching the setting moves an open circuit across; the mixer toggle leaves the window") {

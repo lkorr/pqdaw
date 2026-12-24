@@ -338,6 +338,7 @@ TEST_CASE("BR22.A: floating windows — a new one opens on top, a press anywhere
 
 TEST_CASE("BR22.A: a track clicked beside the floating circuit is shown and unfolded there; the click's own unfolding ends") {
   Fx f;
+  f.view->setAllTracks(true);  // CV.2: the folds of the whole project
   f.clickHeader(f.keys);
   f.openCircuit();
   REQUIRE_FALSE(f.view->bandFolded(f.keys));

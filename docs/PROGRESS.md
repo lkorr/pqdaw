@@ -3710,3 +3710,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: check, with main 0fa4db1d9 merged in: views 2176/2176, document 729/729, app 79/79 without test_plugin_editors.cpp. New cases go through real key presses with two projects side by side; the TB.1 cases that expected a refusal now expect the paste.
 - Perf / CPU-efficiency check: nothing on the audio thread. A copy looks up the clips' tunings and samples once; the notes stay shared.
 - Notes: a tuning's or groove's own automation does not come along. Not tried by hand in the live app.
+
+## 2026-12-23 20:15 · CV.2 · task/CV.2-selected-tracks
+- Did: the circuit shows only the tracks selected in the arrangement, live, in its window and in place; Ctrl+click for several, with the cables between them; a group with its members; nothing selected or Show All Tracks: the whole project. A cable to a hidden track is named in the title strip, and the band's menu shows that track too. A group's Σ sits at the start of its strip (ticket 2026-12-23_18-52-39).
+- Verified: check, pq_tests_views default tier: 2163/2178, the 15 were pictures: looked at, recorded, those cases run again and green. New cases with real clicks: one track, two, one taken away, blocks and lanes clicked in the circuit, a group and its member, a deleted track, in place.
+- Perf / CPU-efficiency check: less is built and drawn: only the shown bands get nodes, cables and a layout. Group layouts are kept for 64 rebuilds, so going back and forth between tracks lays nothing out again.
+- Notes: in place it is the selection at opening (the arrangement is hidden there). Show All Tracks lasts until the app closes. Not tried by hand.
