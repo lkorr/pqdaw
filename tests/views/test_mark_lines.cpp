@@ -53,14 +53,15 @@ struct Painted : Turned {
     }
     landed();
     REQUIRE(strokesOf("Pad").size() == 2);
-    lines[0] = bell("Pad", kLine[0], -12.0, 3.0), lines[1] = bell("Pad", kLine[1], 9.0, 3.0);
+    // (Not 12 dB: the contours have a line of their own around the top of one, and what lies on that is hardly another colour.)
+    lines[0] = bell("Pad", kLine[0], -10.0, 3.0), lines[1] = bell("Pad", kLine[1], 9.0, 3.0);
     hold(PlotMode::Find);
   }
   bool flat() const { return turn().mode() == TurnMode::Flat; }
   IRect pane() const { return w->print().rect(); }
   Image still() {
     d.leave();
-    settle(0.3);
+    settle(flat() ? 0.05 : 0.15);
     return picture();
   }
   // The same without anything that a tool draws.
@@ -214,7 +215,7 @@ TEST_CASE("VS.37 Lines: with every look a line along each and nothing else, with
         for (const size_t i : {size_t{0}, size_t{1}}) {
           CAPTURE(i);
           const double drawn = s.changed(bare, with, s.placesOf(tool, i));
-          MESSAGE(std::string(view) << ", look " << static_cast<int>(look) << ", tool " << static_cast<int>(tool) << ", the " << (i == 0 ? "first" : "second") << ": drawn " << drawn);
+          MESSAGE(std::string(view) << ", look " << static_cast<int>(look) << ", tool " << static_cast<int>(tool) << ", the " << std::string(i == 0 ? "first" : "second") << ": drawn " << drawn);
           CHECK(drawn >= (s.flat() ? 0.9 : 0.6));  // (turned, a ridge may stand before some of it)
         }
         if (s.flat()) CHECK(s.elsewhere(bare, with, s.rects(tool)) == 0);
@@ -294,6 +295,7 @@ TEST_CASE("VS.37 Ctrl over a pointer that lies still shows the stroke it would t
     Painted s;
     s.w->setMarks(MarkLook::Off);
     s.hold(PlotMode::EqBrush);
+    s.brushOf(12.0, 6.0, 0.5);  // (small: turned, the stroke is not much longer than the ring it was painted with)
     s.to(view);
     (void)s.still();
     s.d.tree().setFocus(&s.w->print());
@@ -306,7 +308,8 @@ TEST_CASE("VS.37 Ctrl over a pointer that lies still shows the stroke it would t
     std::vector<Vec2> beside;  // (beyond the ring)
     const Vec2 p = s.handle(PlotMode::EqBrush, 1);
     for (const Vec2 v : s.along(1))
-      if (std::hypot(v.x - p.x, v.y - p.y) > 30.0f) beside.push_back(v);
+      if (std::hypot(v.x - p.x, v.y - p.y) > 12.0f) beside.push_back(v);
+    REQUIRE(beside.size() >= 4);
     CHECK(s.changed(brush, choosing, beside) >= (s.flat() ? 0.9 : 0.5));
     CHECK(s.changed(brush, choosing, s.along(0)) == 0.0);
     s.d.keyUp(key::kLCtrl, mod::kNone);
