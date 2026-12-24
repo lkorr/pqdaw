@@ -463,6 +463,7 @@ TEST_CASE("wiring (audit ux-12): Esc in the middle of a badge's drag puts the de
   REQUIRE(u.ctx.store().dispatch(doc::ops::connectDepthWire(*u.ctx.doc(), u.ctx.store().ids(), u.lfoB, "y", u.control(u.util, "Width"), std::string(doc::kValueParam))->command).ok());
   u.d.step();
   const doc::WireId w = newWires(u, before)[0].id;
+  u.d.advance(1.0);  // (the canvas that was opened has come to rest: the badge stays where it is from here on)
   REQUIRE(u.cable(w) != nullptr);
   const Vec2 b = mid(u.cable(w)->badge);
   const auto depth = [&] { return doc::findWire(*u.ctx.doc(), w)->amount; };
