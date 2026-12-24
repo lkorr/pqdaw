@@ -8,6 +8,8 @@
 #include <limits>
 #include <string>
 
+#include "pq/engine/block_adapter.h"
+
 namespace pq::engine {
 
 namespace {
@@ -1709,6 +1711,37 @@ bool Timeline::subBlocksAhead(uint32_t frames) const noexcept {  // RT-safe
   // GR.5: a warp moves a tick by less than its period (identity at every cycle edge): widen by the longest one.
   const auto reach = static_cast<double>(laneWarpReach_);
   return img->movesIn(tm.samplesToTicks(from, sr) - reach, tm.samplesToTicks(end, sr) + reach);
+}
+
+uint32_t Timeline::cutAhead(uint32_t frames, uint32_t least) const noexcept {  // RT-safe
+  if (!playing_ || countIn_.active) return 0;
+  const SampleTime lap = loopEndSample_ - loopStartSample_;
+  const bool laps = loopOn_ && lap >= static_cast<SampleTime>(kEngineSubBlockFrames);
+  const bool wraps = laps && pos_ < loopEndSample_ && loopEndSample_ - pos_ < static_cast<SampleTime>(frames);
+  const SampleTime room = wraps ? loopEndSample_ - pos_ : static_cast<SampleTime>(frames);  // there the next block begins anyway
+  SampleTime first = room;  // the first step, in frames from here
+  const AutomationImage* img = automation_.image();
+  const TempoMap& tm = tempo_->tempo();
+  const double sr = cfg_.sampleRate;
+  if (img != nullptr)
+    for (const AutomationImage::Steps& g : img->steps()) {
+      if (g.lane >= laneWarp_.size() || !laneWarp_[g.lane].identity()) continue;
+      SampleTime s = pos_ - static_cast<SampleTime>(g.shift);  // what these lanes read at the block's first frame
+      if (g.shift != 0 && loopOn_ && loopWrapsInRun_ != 0 && s < loopStartSample_) {
+        // As renderAutomation: the end of an earlier pass, until the shifted sample enters the next one.
+        const auto back = static_cast<uint64_t>((loopStartSample_ - s + lap - 1) / lap);
+        s += static_cast<SampleTime>(std::min<uint64_t>(back, loopWrapsInRun_)) * lap;
+        if (laps && s >= loopStartSample_) first = std::min(first, loopEndSample_ - s);
+      }
+      if (g.begin == g.end) continue;
+      const Ticks step = img->stepAfter(g, tm.samplesToTicks(s, sr));
+      if (step == AutomationImage::kNoStep) continue;
+      SampleTime at = tm.ticksToSamples(step, sr);  // (the nearest sample: a lane has stepped in the first one that is not before the tick)
+      if (tm.samplesToTicks(at, sr) < static_cast<double>(step)) ++at;
+      first = std::min(first, at - s);
+    }
+  const SampleTime cut = first < room ? std::max(first, static_cast<SampleTime>(least)) : room;
+  return cut < room ? static_cast<uint32_t>(cut) : wraps ? static_cast<uint32_t>(room) : 0u;
 }
 
 void Timeline::writeAutomatedParams(std::span<float> params) noexcept {  // RT-safe

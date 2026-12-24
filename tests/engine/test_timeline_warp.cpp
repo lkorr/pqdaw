@@ -672,6 +672,111 @@ TEST_CASE("GR.5 automation warp: subBlocksAhead sees motion the warp moves into 
   CHECK(tl.automation().buffer(0)[0] == 1.0f);
 }
 
+TEST_CASE("CP.10 cutAhead: the frame of a lane's step or of the loop's wrap, whichever comes first") {
+  std::vector<e::AutomationLaneDesc> lanes(3);
+  lanes[0].points = {{0, 0.0f, 0.0f}, {P / 4, 0.0f, 0.0f}, {P / 4, 1.0f, 0.0f},                      // a step: 6000 samples
+                     {P / 2, 1.0f, 0.0f}, {P / 2 + 1, 0.0f, 0.0f},                                   // steep, but no step
+                     {P, 0.0f, 0.0f}, {P, 0.0f, 0.0f}};                                              // two points alike: none
+  lanes[1].points = {{P / 4, 0.5f, 0.0f}, {P / 4, 0.2f, 0.0f}, {2 * P / 7, 0.2f, 0.0f}, {2 * P / 7, 0.7f, 0.0f}};  // the same; 6857.14
+  lanes[2].points = {{P / 8, 0.0f, 0.0f}, {P / 4, 1.0f, 0.0f}, {P / 3, 1.0f, 0.0f}, {P / 3, 0.0f, 0.0f}};  // 8000, behind a latency: 8032
+  lanes[2].shiftFrames = 32;
+  e::Timeline tl(config());
+  REQUIRE(tl.publishSequence(image({track(1, {}), track(2, {})})));
+  auto ai = e::AutomationImage::build(lanes);
+  REQUIRE(ai);
+  REQUIRE(tl.publishAutomation(std::move(ai.value())));
+  int64_t clock = 0;
+  (void)run(tl, clock, 64, 64);
+  CHECK(tl.cutAhead(512) == 0);  // stopped
+  tl.apply(cmd(e::TransportCommandKind::Play, 0));
+  (void)run(tl, clock, 64, 64);
+  while (tl.songSample() < 5952) {
+    CHECK(tl.cutAhead(64) == 0);
+    (void)run(tl, clock, 64, 64);
+  }
+  REQUIRE(tl.songSample() == 5952);
+  CHECK(tl.cutAhead(64) == 48);
+  CHECK(tl.cutAhead(64, 16) == 48);
+  CHECK(tl.cutAhead(64, 60) == 60);  // it waits for that frame
+  CHECK(tl.cutAhead(48) == 0);       // there the next block begins anyway
+  CHECK(tl.cutAhead(48, 60) == 0);
+  (void)run(tl, clock, 48, 48);
+  CHECK(tl.automation().buffer(0)[47] == 0.0f);
+  CHECK(tl.cutAhead(64) == 0);  // it has stepped at this block's first frame
+  (void)run(tl, clock, 64, 64);
+  CHECK(tl.automation().buffer(0)[0] == 1.0f);
+  // Between two samples: the later one has the new value.
+  while (tl.songSample() + 64 <= 6857) (void)run(tl, clock, 64, 64);
+  const auto n = static_cast<uint32_t>(6858 - tl.songSample());
+  CHECK(tl.cutAhead(64) == n);
+  (void)run(tl, clock, n, n);
+  CHECK(tl.automation().buffer(1)[n - 1] == 0.2f);
+  (void)run(tl, clock, 64, 64);
+  CHECK(tl.automation().buffer(1)[0] == 0.7f);
+  while (tl.songSample() + 64 <= 8032) {
+    CHECK(tl.cutAhead(64) == 0);
+    (void)run(tl, clock, 64, 64);
+  }
+  const auto m = static_cast<uint32_t>(8032 - tl.songSample());
+  REQUIRE(m > 0);
+  CHECK(tl.cutAhead(64) == m);
+  (void)run(tl, clock, m, m);
+  CHECK(tl.automation().buffer(2)[m - 1] == 1.0f);
+  (void)run(tl, clock, 64, 64);
+  CHECK(tl.automation().buffer(2)[0] == 0.0f);
+  // Nothing in the slope of one tick (12000) or where a point stands twice (24000).
+  while (tl.songSample() < 25000) {
+    CHECK(tl.cutAhead(64) == 0);
+    (void)run(tl, clock, 64, 64);
+  }
+  // The loop [0, 6010.8): the step at 6000 comes first, then the wrap; without room for a step the wrap still cuts.
+  e::TransportCommand loop;
+  loop.kind = e::TransportCommandKind::SetLoop;
+  loop.loopEnabled = true;
+  loop.loopEnd = P / 4 + 100;
+  tl.apply(loop);
+  tl.apply(cmd(e::TransportCommandKind::Play, 0));
+  (void)run(tl, clock, 64, 64);
+  while (tl.songSample() < 5952) (void)run(tl, clock, 64, 64);
+  REQUIRE(tl.songSample() == 5952);
+  CHECK(tl.cutAhead(64) == 48);
+  CHECK(tl.cutAhead(64, 60) == 59);
+  (void)run(tl, clock, 48, 48);
+  CHECK(tl.cutAhead(64, 16) == 11);
+  (void)run(tl, clock, 11, 11);
+  CHECK(tl.songSample() == 0);
+  // The lane behind the latency still plays the last lap's end, 32 frames long.
+  CHECK(tl.cutAhead(64) == 32);
+  (void)run(tl, clock, 32, 32);
+  CHECK(tl.automation().buffer(2)[31] > 0.99f);
+  CHECK(tl.cutAhead(64) == 0);
+  (void)run(tl, clock, 64, 64);
+  CHECK(tl.automation().buffer(2)[0] == 0.0f);
+}
+
+TEST_CASE("CP.10 cutAhead: a groove on one track's lanes leaves the steps of the others where they are") {
+  std::vector<e::AutomationLaneDesc> lanes(2);
+  lanes[0].points = {{P / 4, 0.0f, 0.0f}, {P / 4, 1.0f, 0.0f}};
+  lanes[0].warpTrack = 1;
+  lanes[1].points = {{P / 2 + P / 8, 0.0f, 0.0f}, {P / 2 + P / 8, 1.0f, 0.0f}};  // 15000 samples
+  Warps w;
+  const pq::WarpRange sw = w.swing(0, 4 * kBar);
+  e::Timeline tl(config());
+  REQUIRE(tl.publishSequence(image({track(1, {}, {}, sw)}, w.pool)));
+  auto ai = e::AutomationImage::build(lanes);
+  REQUIRE(ai);
+  REQUIRE(tl.publishAutomation(std::move(ai.value())));
+  tl.apply(cmd(e::TransportCommandKind::Play, 0));
+  int64_t clock = 0;
+  std::vector<int64_t> cuts;
+  (void)run(tl, clock, 64, 64);
+  while (tl.songSample() < 24000) {
+    if (const uint32_t c = tl.cutAhead(64); c != 0) cuts.push_back(tl.songSample() + c);
+    (void)run(tl, clock, 64, 64);
+  }
+  CHECK(cuts == std::vector<int64_t>{15000});
+}
+
 TEST_CASE("rt: warped tracks and automation (curves, loops, swaps, locates, tempo) allocate nothing (GR.4 / GR.5)") {
   REQUIRE(pq::alloc_trap::installed());
   Warps w;

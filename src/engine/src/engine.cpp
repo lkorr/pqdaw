@@ -408,19 +408,32 @@ void Engine::process(const AudioBlock& device) noexcept {  // RT-safe
   // load and a branch (pq/core/audio_stack.h).
   ensureAudioStack();
   ++stats_.blocks;
-  if (device.frames <= kEngineSubBlockFrames || program_ == nullptr ||
-      !(timeline_->subBlocksAhead(device.frames) || program_->busValuesNeedSubBlocks(stagesBusy_))) {
+  if (program_ == nullptr) {
+    processBlock(device);
+    return;
+  }
+  const bool large = device.frames > kEngineSubBlockFrames;
+  const bool split = large && (timeline_->subBlocksAhead(device.frames) || program_->busValuesNeedSubBlocks(stagesBusy_));
+  // CP.10: where the loop wraps or a lane steps another block begins (a large block that stays whole has neither).
+  if (!split && (large || timeline_->cutAhead(device.frames) == 0)) {
     processBlock(device);
     return;
   }
   // PX.8: the block as sub-blocks, each run as a device calling with kEngineSubBlockFrames would run it (pointers into
   // the device's buffers: frame offsets that are multiples of 16 keep their alignment).
-  ++stats_.subBlockSplits;
+  if (split) ++stats_.subBlockSplits;
+  uint32_t least = 1;  // CP.10: the next step cuts at this frame of the sub-block or later
   const float* in[kMaxChannels];
   float* out[kMaxChannels];
   const uint32_t numIn = std::min(device.numIn, kMaxChannels), numOut = std::min(device.numOut, kMaxChannels);
   for (uint32_t f = 0; f < device.frames;) {
-    const uint32_t n = std::min(kEngineSubBlockFrames, device.frames - f);
+    uint32_t n = std::min(kEngineSubBlockFrames, device.frames - f);
+    const uint32_t cut = timeline_->cutAhead(n, least);
+    least = cut != 0 ? kCutApart : 1;
+    if (cut != 0) {
+      n = cut;
+      ++stats_.cuts;
+    }
     for (uint32_t c = 0; c < numIn; ++c) in[c] = device.in[c] != nullptr ? device.in[c] + f : nullptr;
     for (uint32_t c = 0; c < numOut; ++c) out[c] = device.out[c] + f;
     AudioBlock sub = device;

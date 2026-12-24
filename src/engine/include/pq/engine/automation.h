@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <span>
 #include <vector>
@@ -92,6 +93,17 @@ public:
   bool movesIn(double t0, double t1) const noexcept;
   bool anyMotion() const noexcept { return !moveBegin_.empty(); }
   uint32_t maxShift() const noexcept { return maxShift_; }  // the largest Lane::shift
+  // CP.10: where lanes step: two values on one tick (the points of a slope are no steps, however steep it is). By the clock
+  // that reads them: the lanes of one shift and one warp together, a shifted clock also when its lanes move without a step.
+  struct Steps {
+    uint32_t shift, warpTrack;
+    uint32_t lane;        // the first of them
+    uint32_t begin, end;  // into the image's ticks
+  };
+  std::span<const Steps> steps() const noexcept { return steps_; }
+  // The first step of `g` after `tick`; kNoStep: none. A binary search. RT-safe.
+  static constexpr Ticks kNoStep = std::numeric_limits<Ticks>::max();
+  Ticks stepAfter(const Steps& g, double tick) const noexcept;
 
 private:
   std::vector<Lane> lanes_;
@@ -99,6 +111,8 @@ private:
   std::vector<uint32_t> shifted_;
   std::vector<Ticks> moveBegin_, moveEnd_;  // PX.8: disjoint closed tick intervals of motion, ascending
   uint32_t maxShift_ = 0;
+  std::vector<Steps> steps_;      // CP.10
+  std::vector<Ticks> stepTicks_;  // per group ascending, each once
 };
 
 // The ticks of a run of consecutive samples: tick(i) = first + step · i under a constant tempo (exact up to

@@ -428,6 +428,13 @@ public:
   // count-in ends in it. False while stopped. Conservative: a split only costs the per-block work three more times.
   // RT-safe.
   bool subBlocksAhead(uint32_t frames) const noexcept;
+  // CP.10: the frame of the next block (from the current song position, as subBlocksAhead) at which another should begin; 0:
+  // none. Params read their lanes at a block's first frame, so a value that steps inside a block is heard up to a block late,
+  // by another amount in every lap of a loop. So: the first frame that is where the loop wraps (not in a loop shorter than
+  // kEngineSubBlockFrames) or where a lane steps (AutomationImage::Steps; behind a latency: where it is heard, and where the
+  // lanes there wrap), a step not before frame `least` (>= 1): an earlier one waits for it. The steps of a lane that a groove
+  // moves are not looked at. RT-safe.
+  uint32_t cutAhead(uint32_t frames, uint32_t least = 1) const noexcept;
 
   // Audio-thread state (tests, inspection). RT-safe.
   bool playing() const noexcept { return playing_; }

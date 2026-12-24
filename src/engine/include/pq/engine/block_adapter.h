@@ -13,6 +13,9 @@ inline constexpr uint32_t kEngineMaxBlockFrames = 256;
 // something evaluated once per block would get coarser at the large one (Engine::process, Timeline::subBlocksAhead:
 // moving automation, a loop wrap, a count-in's end). ≈ 1.3 ms at 48 kHz.
 inline constexpr uint32_t kEngineSubBlockFrames = 64;
+// CP.10: the steps of automation lanes begin blocks (Timeline::cutAhead), but not less than this after such a block's first
+// frame: 0.3 ms late is not heard, and a song full of steps costs at most five blocks where it cost one.
+inline constexpr uint32_t kCutApart = 16;
 
 // PX.8 (user, Q?-PX.0-c): the engine block for a device buffer of `deviceFrames`. Below 256 frames: 64. From 256 on:
 // the buffer's largest divisor in [64, min(maxBlock, 256)] that is a multiple of 16 (whole 64-byte lines per block) —

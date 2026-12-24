@@ -58,7 +58,7 @@ Code: `graph::songPosition` (rules in song_position.h), `ProjectLink::readTrackA
 - State carried over laps. An oscillator that only a note or a bar line resets needs that reset in every lap (`NoReset`
   otherwise). A feedback loop must provably fade. Its tail may still span laps: `TrackAwake::settle` is a safe bound in
   seconds, often far too long (736 s for the network below). Don't use it as a pre-roll: **AF.2 renders laps until two that
-  follow each other agree to -60 dB, and leaves the track live if they don't within a limit**. One second lap is not
+  follow each other agree to -60 dB (CP.10: over the lap, and to -40 dB in every 50 ms), and leaves the track live if they don't within a limit**. One second lap is not
   enough: on that song lap 2 differs from lap 8 by -40 dB. A track nobody hears gets lap 2 where no two agree (CP.6a): only its
   meters play it, and it goes live when it is heard again.
 - Before the first note or bar line after a start, a phase shows what the last run left: change over after it, not before.

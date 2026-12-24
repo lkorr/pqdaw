@@ -4,6 +4,7 @@
 #include <cmath>
 #include <limits>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -77,10 +78,30 @@ Result<std::unique_ptr<AutomationImage>> AutomationImage::build(std::span<const 
   // values on one tick) — as sorted, merged tick intervals (Timeline::subBlocksAhead). Before the first and after the
   // last point a lane holds.
   std::vector<std::pair<Ticks, Ticks>> moving;
-  for (const Lane& lane : img->lanes_) {
+  std::vector<std::tuple<uint32_t, uint32_t, Ticks, uint32_t>> steps;  // CP.10: shift, warp, tick (kNoStep: only that it moves), lane
+  for (uint32_t l = 0; l < img->lanes_.size(); ++l) {
+    const Lane& lane = img->lanes_[l];
     img->maxShift_ = std::max(img->maxShift_, lane.shift);
-    for (uint32_t i = lane.begin; i + 1 < lane.end; ++i)
-      if (img->points_[i].value != img->points_[i + 1].value) moving.emplace_back(img->points_[i].tick, img->points_[i + 1].tick);
+    bool moves = false;
+    for (uint32_t i = lane.begin; i + 1 < lane.end; ++i) {
+      const Ticks a = img->points_[i].tick, b = img->points_[i + 1].tick;
+      if (img->points_[i].value == img->points_[i + 1].value) continue;
+      moving.emplace_back(a, b);
+      moves = true;
+      if (a == b) steps.emplace_back(lane.shift, lane.warpTrack, a, l);
+    }
+    if (moves && lane.shift != 0) steps.emplace_back(lane.shift, lane.warpTrack, kNoStep, l);
+  }
+  std::sort(steps.begin(), steps.end());
+  for (const auto& [shift, warp, tick, lane] : steps) {
+    if (img->steps_.empty() || img->steps_.back().shift != shift || img->steps_.back().warpTrack != warp) {
+      const auto at = static_cast<uint32_t>(img->stepTicks_.size());
+      img->steps_.push_back({shift, warp, lane, at, at});
+    }
+    Steps& g = img->steps_.back();
+    if (tick == kNoStep || (g.end != g.begin && img->stepTicks_.back() == tick)) continue;
+    img->stepTicks_.push_back(tick);
+    ++g.end;
   }
   std::sort(moving.begin(), moving.end());
   for (const auto& [a, b] : moving) {
@@ -100,6 +121,12 @@ bool AutomationImage::movesIn(double t0, double t1) const noexcept {  // RT-safe
                                    [](Ticks a, double t) noexcept { return static_cast<double>(a) < t; });
   if (it == moveBegin_.begin()) return false;
   return static_cast<double>(moveEnd_[static_cast<size_t>(it - moveBegin_.begin()) - 1]) >= t0;
+}
+
+Ticks AutomationImage::stepAfter(const Steps& g, double tick) const noexcept {  // RT-safe
+  const Ticks *b = stepTicks_.data() + g.begin, *e = stepTicks_.data() + g.end;
+  const Ticks* it = std::upper_bound(b, e, tick, [](double t, Ticks a) noexcept { return t < static_cast<double>(a); });
+  return it != e ? *it : kNoStep;
 }
 
 void AutomationRenderer::prepare(uint32_t maxLanes, uint32_t maxBlockFrames) {

@@ -186,9 +186,12 @@ Result<OwnRender> renderTrackOwn(const OwnRenderRequest& rq);
 // AF.2 (docs/plans/AF.md): the render a sleeping track plays. It stands in for the live track at any moment, so it is the
 // own bus untrimmed (its latency stays in it: file frame k = what the bus holds at song sample k, or `from` + k), and
 // without a range [from, to) it is the whole song and its tail. With one it is one lap of that loop, rendered until two
-// laps that follow each other agree below kSleepAgreeDb in every 50 ms. Error (no file) if none do within kSleepLapSeconds of
+// laps that follow each other agree: CP.10: over the whole lap below kSleepAgreeDb, and in no 50 ms above kSleepAgreeWorstDb.
+// Both are levels of the difference against the track's own sound in the same stretch (the lap, those 50 ms), not against
+// the song or full scale: a tail that is wrong in a quiet passage stands out there. Error (no file) if none do within kSleepLapSeconds of
 // laps or kSleepLapsMin laps, whichever is longer. `unheard` (a muted track, only its meters move): lap 2 as it is. The laps go through two temporary files, not through memory.
 inline constexpr double kSleepAgreeDb = -60.0;
+inline constexpr double kSleepAgreeWorstDb = -40.0;
 inline constexpr uint32_t kSleepLapsMin = 8;
 inline constexpr double kSleepLapSeconds = 120.0;
 // AF.3: the sleeping tracks' folder ("Sleeping tracks' folder" below).
@@ -196,7 +199,8 @@ inline constexpr uint64_t kSleepDiskBytes = 2ull << 30;     // what its renders 
 inline constexpr uint64_t kSleepLeastFree = 5ull << 30;     // no render that would leave the disk less than this
 struct SleepRenderStats {
   uint32_t laps = 0;           // rendered (loop)
-  double differenceDb = -300;  // the last two laps' worst 50 ms (loop)
+  double differenceDb = -300;  // the last two laps' worst 50 ms, against the track's sound in them (loop)
+  double lapDb = -300;         // CP.10: the same over the whole lap
   double seconds = 0.0;        // song seconds rendered
   bool unsettled = false;      // CP.6a: it failed because no two laps agreed
 };

@@ -913,7 +913,8 @@ public:
   fs::path path[2];
   uint32_t channels = 0, laps = 0;  // finished
   bool settled = false, any = false;  // any: the second lap whatever it is
-  double worstDb = -300.0;          // of the last finished lap against the one before
+  double worstDb = -300.0;          // of the last finished lap against the one before: its worst window
+  double lapDb = -300.0;            // CP.10: and all of it
   float peak = 0.0f;                // of the running lap (of the last one, once settled)
 
 private:
@@ -930,7 +931,12 @@ private:
   void endWindow() {
     // (the floor: -110 dBFS, as the understudy's: below it nothing is left to agree on)
     const double n = static_cast<double>(inWindow_) * channels;
-    if (ee_ > engine::kSleepFloorPower * n) worst_ = std::max(worst_, ee_ / std::max(aa_, bb_));
+    if (ee_ > engine::kSleepFloorPower * n) {
+      worst_ = std::max(worst_, ee_ / std::max(aa_, bb_));
+      lapE_ += ee_;
+    }
+    lapA_ += aa_;
+    lapB_ += bb_;
     aa_ = bb_ = ee_ = 0.0;
     inWindow_ = 0;
   }
@@ -938,11 +944,13 @@ private:
     out_.flush();
     if (!out_) return freezeError("cannot write " + utf8Of(path[laps & 1]));
     if (laps != 0) {
-      worstDb = 10.0 * std::log10(std::max(worst_, 1e-30));
-      settled = finite_ && (any || worstDb <= kSleepAgreeDb);
+      const auto db = [](double power) { return 10.0 * std::log10(std::max(power, 1e-30)); };
+      worstDb = db(worst_);
+      lapDb = db(lapE_ > 0.0 ? lapE_ / std::max(lapA_, lapB_) : 0.0);
+      settled = finite_ && (any || (lapDb <= kSleepAgreeDb && worstDb <= kSleepAgreeWorstDb));
     }
     ++laps;
-    worst_ = 0.0;
+    worst_ = lapA_ = lapB_ = lapE_ = 0.0;
     pos_ = 0;
     if (settled) {
       close();
@@ -956,7 +964,8 @@ private:
   uint64_t lap_, pos_ = 0;
   uint32_t window_, inWindow_ = 0;
   std::vector<float> now_, before_;
-  double aa_ = 0.0, bb_ = 0.0, ee_ = 0.0, worst_ = 0.0;
+  double aa_ = 0.0, bb_ = 0.0, ee_ = 0.0;                      // of the running window: both laps' energy, their difference's
+  double worst_ = 0.0, lapA_ = 0.0, lapB_ = 0.0, lapE_ = 0.0;  // of the running lap: the worst window's share, the three sums
   bool finite_ = true;
 };
 
@@ -1068,6 +1077,7 @@ Result<OwnRender> renderTrackAsHeard(const OwnRenderRequest& rq, bool loop, bool
   link->reset();
   st.laps = laps.laps;
   st.differenceDb = laps.worstDb;
+  st.lapDb = laps.lapDb;
   st.seconds = static_cast<double>(gate.done) / rq.rate;
   st.unsettled = !laps.settled && !gate.stopped && r.ok();
   if (stats != nullptr) *stats = st;
@@ -1080,7 +1090,7 @@ Result<OwnRender> renderTrackAsHeard(const OwnRenderRequest& rq, bool loop, bool
     finally();
     if (!r) return r.error();
     char db[32];
-    std::snprintf(db, sizeof(db), "%.0f dB", laps.worstDb);
+    std::snprintf(db, sizeof(db), "%.0f dB", laps.worstDb > kSleepAgreeWorstDb ? laps.worstDb : laps.lapDb);
     return freezeError("its loop sounds different every time around (after " + std::to_string(laps.laps) + " rounds the last two still differ by " + db + ")");
   }
   // The settled lap → the WAV.

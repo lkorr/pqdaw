@@ -1517,9 +1517,10 @@ TEST_CASE("SW.1 plugins: VST3 and CLAP get the song position: 0 at the start, re
       CHECK(c[i].samplePos < beat6);
       if (c[i].samplePos < c[i - 1].samplePos) {
         wrapped = true;
-        // frame 0 of the block after the wrap: the loop start plus what the previous block played past the end (PX.8:
-        // the wrap's block runs as 64-frame sub-blocks, so the call before is one of those)
-        CHECK(c[i].samplePos == beat4 + (c[i - 1].samplePos + engine::kEngineSubBlockFrames - beat6));
+        // CP.10: the engine ends a block where the loop does, so a call never plays across the wrap: the one after it starts
+        // at the loop's start (before that it said how far past the end the block before had played).
+        CHECK(c[i].samplePos == beat4);
+        CHECK(c[i - 1].samplePos + engine::kEngineSubBlockFrames >= beat6);
       }
     }
     CHECK(wrapped);

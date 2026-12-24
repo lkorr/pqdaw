@@ -7,7 +7,9 @@
 //     render at 256 as at 64; a block where no lane moves runs whole;
 //   - a song-synced LFO across an arrangement-loop wrap that falls inside a 256-frame block: the transport ramp jumps
 //     at the wrap's frame (TransportSnapshot::jumpFrame), so 256 renders what 16 renders;
-//   - note timing: notes at ticks off every block grid start at the same sample (the voice.* signals carry the onset).
+//   - note timing: notes at ticks off every block grid start at the same sample (the voice.* signals carry the onset);
+//   - CP.10: a block of any size is cut where the loop wraps and where a lane steps (Timeline::cutAhead), so all laps of a
+//     loop are alike, whatever its length.
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -38,12 +40,12 @@ namespace {
 constexpr double kRate = 48000.0;
 constexpr Ticks kBar = kTicksPerWhole;  // 120 BPM 4/4: 2 s
 
-std::unique_ptr<ProjectLink> makeLink(const Snapshot& s) {
+std::unique_ptr<ProjectLink> makeLink(const Snapshot& s, bool jit = false) {
   LinkConfig c;
   c.blockFrames = engine::kEngineMaxBlockFrames;  // the app's images at a device buffer ≥ 256
   c.compileThread = false;
   c.sleepAfterMs = 0.0f;
-  c.jit = false;
+  c.jit = jit;
   auto l = ProjectLink::create(c, s);
   REQUIRE_MESSAGE(l.ok(), (l.ok() ? std::string() : l.error().message));
   REQUIRE(l.value()->config().blockFrames == engine::kEngineMaxBlockFrames);
@@ -114,8 +116,9 @@ struct Song {
 
 // `seconds` from the start at engine blocks of `block` frames (after 0.25 s stopped: the smoothers settle), with the
 // arrangement loop [0, loopEnd) when loopEnd > 0.
-golden::Channels play(Song& s, uint32_t block, double seconds, Ticks loopEnd = 0, uint64_t* splits = nullptr) {
-  auto link = makeLink(s.store.current());
+golden::Channels play(Song& s, uint32_t block, double seconds, Ticks loopEnd = 0, uint64_t* splits = nullptr, uint64_t* cuts = nullptr,
+                      bool jit = false) {
+  auto link = makeLink(s.store.current(), jit);
   std::vector<float> l(block), r(block);
   golden::Channels out(2);
   int64_t time = 0;
@@ -142,6 +145,7 @@ golden::Channels play(Song& s, uint32_t block, double seconds, Ticks loopEnd = 0
   CHECK(alloc_trap::violationCount() == violations0);  // every block (whole or split) under RtScope allocated nothing
   CHECK(link->lastError().empty());
   if (splits != nullptr) *splits = link->engine().stats().subBlockSplits;
+  if (cuts != nullptr) *cuts = link->engine().stats().cuts;
   return out;
 }
 
@@ -338,4 +342,86 @@ TEST_CASE("PX.8 note timing: a note off every block grid starts at the same samp
   // 64 → 256 is the change PX.8 makes; 16 shows what any block does to a note's first frames (param ramps at a note-on).
   MESSAGE("one note at 4 starts: onsets equal; max |256 - 64| " << worst64 << ", max |256 - 16| " << worst16);
   CHECK(worst64 <= 1e-4);
+}
+
+// ---- CP.10 ------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+// Frames [i·lap, (i + 1)·lap) of `x` against the lap before: the difference below the sound itself, over the lap and in its
+// worst 50 ms (each window against its own sound).
+struct Laps {
+  double whole = -300.0, worst = -300.0;
+};
+Laps againstLast(const golden::Channels& x, size_t lap, size_t i) {
+  Laps r;
+  double ee = 0.0, aa = 0.0;
+  for (size_t w = i * lap; w < (i + 1) * lap; w += 2400) {
+    double e = 0.0, a = 0.0;
+    for (const auto& c : x)
+      for (size_t f = w; f < std::min(w + 2400, (i + 1) * lap); ++f) {
+        const double now = c[f], was = c[f - lap];
+        e += (now - was) * (now - was);
+        a += now * now;
+      }
+    REQUIRE(a > 1e-6);  // it sounds in every window
+    r.worst = std::max(r.worst, dB(std::sqrt(e / a)));
+    ee += e;
+    aa += a;
+  }
+  r.whole = dB(std::sqrt(ee / aa));
+  return r;
+}
+
+}  // namespace
+
+TEST_CASE("CP.10 laps of a loop that is no multiple of the block are alike: a lane's step and the wrap's are heard on their own frame") {
+  // The loop ends at 2 1/7 beats (51429 samples: 803 blocks of 64 and 37 frames), the gain falls by 12 dB at 1 1/7 beats and is
+  // back where the loop wraps. Read once a block, both came up to 63 frames late, in every lap by another amount.
+  constexpr size_t kLap = 51429;
+  Song s;
+  const DeviceId g = s.control(s.add("utility"), "Gain");
+  const Ticks at1 = kPpq + kPpq / 7, end = 2 * kPpq + kPpq / 7;
+  s.lane(ParamRef::device(g, std::string(kValueParam)), std::string(kValueParam),
+         {{0, 0.0f, 0.0f, {}}, {at1, 0.0f, 0.0f, {}}, {at1, -12.0f, 0.0f, {}}, {4 * kBar, -12.0f, 0.0f, {}}});
+  for (const bool jit : {false, true})
+    for (const uint32_t block : {64u, 256u}) {
+      CAPTURE(jit);
+      CAPTURE(block);
+      uint64_t splits = 0, cuts = 0;
+      const golden::Channels x = play(s, block, 5.0 * static_cast<double>(kLap) / kRate + 0.01, end, &splits, &cuts, jit);
+      CHECK(cuts == 10);  // a step and a wrap in each of five laps
+      if (block == 64) CHECK(splits == 0);
+      const double loud = rms(x, 2 * kLap + at(0.1), 2 * kLap + at(0.5)), quiet = rms(x, 2 * kLap + at(0.65), 2 * kLap + at(1.0));
+      CHECK(dB(quiet / loud) < -9.0);  // the lane is heard
+      for (size_t i = 2; i < 5; ++i) {
+        const Laps r = againstLast(x, kLap, i);
+        MESSAGE("jit " << jit << ", block " << block << ", lap " << i << " against the one before: " << r.whole << " dB, worst 50 ms " << r.worst << " dB");
+        CHECK(r.whole <= -60.0);
+        CHECK(r.worst <= -60.0);
+      }
+    }
+}
+
+TEST_CASE("CP.10 a lane that steps more often than every kCutApart frames cuts no oftener than that; a slope cuts nothing") {
+  Song s;
+  const DeviceId g = s.control(s.add("utility"), "Gain");
+  std::vector<Breakpoint> p{{0, 0.0f, 0.0f, {}}};
+  for (int k = 0; k < 2000; ++k) {  // from beat 1 on a step about every 5 frames
+    const Ticks t = kPpq + k * 47;
+    p.push_back({t, k % 2 == 0 ? 0.0f : -3.0f, 0.0f, {}});
+    p.push_back({t, k % 2 == 0 ? -3.0f : 0.0f, 0.0f, {}});
+  }
+  for (int k = 0; k < 400; ++k) p.push_back({2 * kPpq + k * 211, k % 2 == 0 ? 0.0f : -6.0f, 0.0f, {}});  // and a zigzag from beat 2 on
+  s.lane(ParamRef::device(g, std::string(kValueParam)), std::string(kValueParam), std::move(p));
+  for (const uint32_t block : {64u, 256u}) {
+    CAPTURE(block);
+    uint64_t cuts = 0;
+    const golden::Channels x = play(s, block, 2.0, 0, nullptr, &cuts);
+    const double stepped = 2000.0 * 47.0 / static_cast<double>(kPpq) * 0.5 * kRate;  // frames
+    MESSAGE("block " << block << ": " << cuts << " cuts in " << stepped << " frames of steps");
+    CHECK(static_cast<double>(cuts) <= stepped / engine::kCutApart + 8.0);
+    CHECK(static_cast<double>(cuts) >= stepped / 64.0);
+    CHECK(rms(x, at(0.55), at(1.9)) > 1e-3);
+  }
 }

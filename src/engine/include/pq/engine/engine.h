@@ -134,6 +134,7 @@ struct EngineStats {
   uint64_t auditionOffs = 0;    // audition note-offs sent
   uint64_t panics = 0;          // M6 review L16: panic() requests taken
   uint64_t subBlockSplits = 0;  // PX.8: blocks run as kEngineSubBlockFrames sub-blocks (Timeline::subBlocksAhead)
+  uint64_t cuts = 0;            // CP.10: sub-blocks begun where the loop wraps or a lane steps (Timeline::cutAhead)
   uint64_t nonFiniteBlocks = 0; // SW.B3: blocks whose output had a NaN / ±inf sample (written as 0 instead)
 };
 
@@ -253,7 +254,10 @@ public:
   // kEngineSubBlockFrames in which the timeline foresees a change that one value per block would make coarser
   // (Timeline::subBlocksAhead), or before which a cable into a note device's param moves or may be read by a busy stage
   // (ProjectProgram::busValuesNeedSubBlocks), runs as consecutive sub-blocks of kEngineSubBlockFrames
-  // (the last one shorter), each exactly as a device calling with that block would run it. RT-safe.
+  // (the last one shorter), each exactly as a device calling with that block would run it. CP.10: a block of any size is cut
+  // where the loop wraps and where a lane steps (Timeline::cutAhead), so that the step is heard on its own frame and all laps
+  // of a loop are alike; the block goes on in kEngineSubBlockFrames from there. A step less than kCutApart frames after a cut
+  // waits for that frame. RT-safe.
   void process(const AudioBlock& block) noexcept;  // RT-safe
   AudioCallback callback() noexcept { return {&Engine::onBlock, this}; }
   const EngineStats& stats() const noexcept { return stats_; }

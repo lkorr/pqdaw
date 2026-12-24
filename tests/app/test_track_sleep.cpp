@@ -75,23 +75,28 @@ struct Player {  // a link and what an audio device would do
     link = std::move(made.value());
   }
   void block(bool tick) {
-    float* out[2] = {l.data(), r.data()};
-    engine::AudioBlock b;
-    b.out = out;
-    b.numOut = 2;
-    b.frames = kBlock;
-    b.frameTime = time;
-    const uint64_t before = alloc_trap::violationCount();
-    {
-      RtScope rt;
-      DenormalGuard dg;
-      link->engine().process(b);
+    for (uint32_t f = 0; f < kBlock;) {
+      // CP.10: where the engine would cut this block it ends here: a bus holds the frames of the last piece only.
+      const uint32_t cut = link->engine().timeline().cutAhead(kBlock - f), n = cut != 0 ? cut : kBlock - f;
+      float* out[2] = {l.data() + f, r.data() + f};
+      engine::AudioBlock b;
+      b.out = out;
+      b.numOut = 2;
+      b.frames = n;
+      b.frameTime = time;
+      const uint64_t before = alloc_trap::violationCount();
+      {
+        RtScope rt;
+        DenormalGuard dg;
+        link->engine().process(b);
+      }
+      violations += alloc_trap::violationCount() - before;
+      time += n;
+      f += n;
+      const engine::ProjectProgram& p = *link->engine().program();
+      const float* x = p.bus(link->trackOutBus(track), 0);
+      bus.insert(bus.end(), x, x + n);
     }
-    violations += alloc_trap::violationCount() - before;
-    time += kBlock;
-    const engine::ProjectProgram& p = *link->engine().program();
-    const float* x = p.bus(link->trackOutBus(track), 0);
-    bus.insert(bus.end(), x, x + kBlock);
     if (tick) (void)link->playhead();
   }
 };
@@ -214,6 +219,31 @@ DeviceId echoes(playback_fixture::Fixture& f, double loud) {
 }
 DeviceId echo(playback_fixture::Fixture& f) { return echoes(f, 0.4); }
 
+// CP.10: how far `a` is from `b`, below b's own sound and by energy (dB): over everything from sample `from` on, and in its worst 50 ms.
+struct Apart {
+  double whole = -300.0, worst = -300.0;
+};
+Apart apart(const Rig& r, size_t from) {
+  const auto db = [](double e, double a) { return 10.0 * std::log10(std::max(e, 1e-30) / a); };
+  constexpr size_t kW = 2400;
+  double ee = 0.0, aa = 0.0;
+  Apart x;
+  for (size_t w = from; w + kW <= r.a->bus.size(); w += kW) {
+    double e = 0.0, a = 0.0;
+    for (size_t i = w; i < w + kW; ++i) {
+      const double live = r.b->bus[i], d = static_cast<double>(r.a->bus[i]) - live;
+      e += d * d;
+      a += live * live;
+    }
+    ee += e;
+    aa += a;
+    if (e > 1e-11 * kW) x.worst = std::max(x.worst, db(e, std::max(a, 1e-11 * kW)));  // (the renders' own floor, -110 dBFS)
+  }
+  REQUIRE(aa > 0.0);
+  x.whole = db(ee, aa);
+  return x;
+}
+
 // VS.11: an EQ on Lead whose one band takes away as much as 18 dB when what it hears is loud: Lead itself, or `source`'s last block.
 DeviceId dynamicBand(playback_fixture::Fixture& f, TrackId source = {}) {
   DocumentStore& s = f.store;
@@ -335,6 +365,48 @@ TEST_CASE("VS.15 sleep: lanes behind a latent device wait for the sound in the r
     }
     CHECK(r.a->violations == 0);
   }
+}
+
+TEST_CASE("CP.10 sleep: a heard track whose gain steps, in a loop that is no multiple of the block, falls asleep unheard, at the wrap too") {
+  // 6 1/7 beats: 147429 samples, 37 frames past a block of 64. The gain falls inside the second note and inside the chord, and
+  // is back at the wrap. Read once a block, its steps came late by another amount in every lap, and no two laps agreed.
+  const Ticks end = 6 * kPpq + kPpq / 7;
+  Rig r("steps", [&](playback_fixture::Fixture& f) {
+    const DeviceId u = test_blocks::appendAfter(f.store, f.lead, std::string(kModuleItemPrefix) + "utility");
+    const DeviceId g = test_blocks::member(*f.snap(), u, "Gain");
+    REQUIRE(g.valid());
+    auto l = std::make_shared<AutomationLane>();
+    l->id = f.store.ids().lane();
+    l->param = ParamRef::device(g, std::string(kValueParam));
+    l->paramName = std::string(kValueParam);
+    const Ticks one = kPpq + kPpq / 5, two = 4 * kPpq + kPpq / 11;
+    for (const auto& [at, value] : {std::pair<Ticks, float>{0, 0.67f}, {one, 0.67f}, {one, 0.6f}, {two, 0.6f}, {two, 0.5f}})
+      l->points.push_back({at, value, 0.0f, f.store.ids().breakpoint()});
+    REQUIRE(f.store.dispatch(AddAutomationLane{f.lead, std::move(l)}).ok());
+  });
+  r.both([&](app::ProjectLink& l) { l.setLoop({0, end, true}); });
+  r.run(0.1);
+  r.ready(r.f.lead);
+  MESSAGE("laps " << r.sleep().stats.laps << ", the last two " << r.sleep().stats.lapDb << " dB apart, " << r.sleep().stats.differenceDb << " dB at worst");
+  CHECK(r.sleep().frames == 147429u);
+  const size_t from = r.a->bus.size();
+  r.both([](app::ProjectLink& l) { l.play(0); });
+  r.until(State::Asleep, 40.0);
+  const double after = static_cast<double>(r.a->bus.size() - from) / kSr;
+  r.run(10.0);  // over three wraps
+  CHECK(r.sleep().state == State::Asleep);
+  const Apart asleep = apart(r, from);
+  r.a->link->requestWake(r.f.lead, false);
+  r.until(State::Live, 40.0);
+  r.run(1.0);
+  const Apart woken = apart(r, from);
+  MESSAGE("asleep after " << after << " s: " << asleep.whole << " dB from live, " << asleep.worst << " dB in its worst 50 ms; through the wake "
+                          << woken.whole << " / " << woken.worst << " dB");
+  for (const Apart& x : {asleep, woken}) {
+    CHECK(x.whole <= app::kSleepAgreeDb);
+    CHECK(x.worst <= app::kSleepAgreeWorstDb);
+  }
+  CHECK(r.a->violations == 0);
 }
 
 // As a cable into any other block: the track that is heard keeps its circuit, and so does the one that hears.
