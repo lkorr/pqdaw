@@ -1976,7 +1976,8 @@ TEST_CASE("visualizer turn: a solo let go while it is turned puts the tool away 
   s.show(4, 12);
   REQUIRE(s.ctx.store().dispatch(doc::SetTrackSolo{s.trackOf("Bass"), true}).ok());
   s.settle(0.1);
-  REQUIRE(s.w->lines().target().track == doc::TrackId{});  // (no tool, no target)
+  REQUIRE(s.w->tools().mode() == PlotMode::Find);
+  REQUIRE(s.w->lines().target().track == s.trackOf("Bass"));  // (VS.35: also without a tool: the filters at the picture's edges are its)
   s.w->tools().setMode(PlotMode::EqLine);
   REQUIRE(s.w->lines().target().track == s.trackOf("Bass"));
   s.to("turned");
