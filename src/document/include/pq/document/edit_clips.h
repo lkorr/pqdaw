@@ -251,7 +251,7 @@ EditResult flattenTrack(const Project& p, IdSource& ids, TrackId track, const Sa
 Status flattenable(const Project& p, TrackId track);
 // Bounce to New Track: a new audio track right after `track` among its siblings ("<name> Bounce", its colour, its
 // mixer — volume, pan, pan law, mute, sends, output, Track Delay; not solo, arm, monitoring or inputs) playing
-// `regions` of the render (file frame 0 = tick `origin`); `track` is deactivated in the same step. Selection: the new
+// `regions` of the render (file frame 0 = tick `origin`); `track` itself is left as it is (TA.1). Selection: the new
 // track and its clips. Errors: `track` is not a MIDI or audio track.
 EditResult bounceToNewTrack(const Project& p, IdSource& ids, TrackId track, const SampleRef& sample, Ticks origin,
                             std::span<const RenderRegion> regions);

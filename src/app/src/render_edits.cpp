@@ -577,7 +577,7 @@ bool RenderEditService::poll() {
   }
   const std::string what = j->items.size() == 1 ? j->items[0].name : std::to_string(j->items.size()) + " tracks";
   ctx_.setStatus(j->req.kind == RenderEditJob::Kind::Flatten  ? "Flattened " + what + ": it plays its render as audio clips"
-                 : j->req.kind == RenderEditJob::Kind::Bounce ? "Bounced " + what + " to a new track (the source is deactivated)"
+                 : j->req.kind == RenderEditJob::Kind::Bounce ? "Bounced " + what + " to a new track"
                                                               : "Consolidated " + what);
   return true;
 }

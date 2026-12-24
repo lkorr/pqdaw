@@ -165,7 +165,6 @@ EditResult bounceToNewTrack(const Project& p, IdSource& ids, TrackId track, cons
   b.commands.push_back(AddWire{mainLink(ids, End{{}, nid}, End{{}, nid})});
   if (*add) b.commands.push_back(AddSample{sample});
   PQ_DOC_TRY(addRegions(p, ids, e, n, nid, sample, origin, regions));
-  b.commands.push_back(SetTrackActive{track, false});
   e.tracks.push_back(nid);
   return e;
 }

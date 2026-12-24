@@ -44,8 +44,8 @@ EditResult toggleTracksActive(const Project& p, std::span<const TrackId> tracks)
 // The track activator (Live's numbered button) = mute. The master has none (refused).
 EditResult setTracksMute(const Project& p, std::span<const TrackId> tracks, bool mute);
 // `0` with tracks selected, or a click on an activator: if any of the tracks is on (active and not muted) all are
-// muted, else all are switched back on: unmuted and, TA.1, activated (Bounce to New Track deactivates its source; that
-// step is structural: one recompile).
+// muted, else all are switched back on: unmuted and, TA.1, activated (older projects hold deactivated tracks: bounce used
+// to leave its source so; that step is structural: one recompile).
 EditResult toggleTracksMute(const Project& p, std::span<const TrackId> tracks);
 // A click on Solo (Live's Exclusive Solo, its default): on an unsoloed track it solos the track and unsolos every
 // other track (main tree and returns); on a soloed track it unsolos just that track. `additive` (Ctrl-click) toggles

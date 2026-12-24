@@ -18,7 +18,7 @@ namespace pq::views {
 struct RenderEditJob {
   enum class Kind : uint8_t {
     Flatten,      // frozen tracks whose render is Ready become audio tracks playing it (ops::flattenTrack)
-    Bounce,       // each track's own contribution onto a new audio track below it; the track deactivated
+    Bounce,       // each track's own contribution onto a new audio track below it; the track stays as it is
     Consolidate,  // each audio track's clips over [from, to) replaced by one clip of what its clip player plays
   };
   Kind kind = Kind::Flatten;
