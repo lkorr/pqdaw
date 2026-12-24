@@ -174,4 +174,20 @@ std::string describeProject(Shell& shell);
 // sentence starts; returns the byte behind it.
 size_t insertSaid(std::string& text, size_t at, std::string_view said);
 
+// DC.2: the words dictated last, to find them again when they come once more, recognised with what was said since.
+struct Said {
+  std::string text;  // as they stand in the text
+  size_t at = 0;     // where they began
+  std::string kept;  // the start of the sentence, once the user has changed it: theirs, no longer looked for
+};
+struct SaidEdit {  // [at, at + removed) of the text becomes `put`
+  size_t at = 0, removed = 0;
+  std::string put;
+  size_t caret = 0;
+};
+// `said` as new words at `caret` (insertSaid), or, with `replacesLast`, in place of `last`: found by its text, the nearest to
+// where it was, as the user may have typed elsewhere. Did the user change those very words, they stay, and only what `said`
+// has behind them goes in, at the caret. The caret stays where it is, and behind the words if it was there. `last` is kept up.
+SaidEdit putSaid(std::string_view text, size_t caret, Said& last, std::string_view said, bool replacesLast);
+
 }  // namespace pq::views::bugreport

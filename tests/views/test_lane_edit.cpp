@@ -109,6 +109,7 @@ struct Ui {
   }
   void show() {
     ctx.setDetailVisible(false);  // the canvas takes the window's height (the windows framed below stay on it)
+    view().setAllTracks(true);  // CV.2
     view().setShown(true, false);
     d.tree().layoutNow();
   }

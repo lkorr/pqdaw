@@ -369,6 +369,8 @@ void ProjectPatchView::paintLaneDrop(ui::PaintContext& ctx) {
 
 // ---- the view's routing -------------------------------------------------------------------------------------------
 
+void LaneEditSurface::tracksSelected() { view_.followSelection(); }  // CV.2
+
 LaneEditSurface* ProjectPatchView::laneEditReady() const {
   if (embedded()) return nullptr;
   ArrangementView* arr = arrangement();

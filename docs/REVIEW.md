@@ -5064,6 +5064,8 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 ## DC.1 · Dictation in the bug report · 2026-12-23
 - F12, then Dictate over the description (or Ctrl+D): red while it listens, with the level beside it. Speak; whenever you pause,
   what you said is written at the caret. Click again to stop; Submit waits for the last words.
+- DC.2: pause in the middle of a sentence and go on within 4 s: the sentence is written anew as a whole, in the place of its first
+  half (so words can still change shortly after they appear). Words you have corrected by hand stay; only the rest is added.
 - English. It runs on this computer (Whisper small, 190 MB in %LOCALAPPDATA%\pqdaw\models); nothing is sent or kept.
 - It listens to Windows' default input, not to the DAW's audio device. Music from speakers is heard too: use headphones or stop it.
 - Check: your own voice (it was only tried with synthetic voices), names of modules it gets wrong, and whether 0.7 s is the right
@@ -5150,3 +5152,16 @@ stripes), and the Display tab golden with the new rows. Not checked live.
   again; that comes next.
 - With Ahead on, what comes lies before now, as in VS.23.
 - Tell me: whether something old still stays in the picture, best with an F12 report right when you see it.
+
+## 2026-12-23 · CV.2 👁 The circuit shows only the tracks you selected
+- Click a track in the arrangement with the circuit open: only that track is there. Ctrl+click more tracks: they are all there, with the cables
+  between them, so a sidechain is dragged from one to the other. In place (without the window) it is what was selected when the circuit opened.
+- My choices, say if one is wrong:
+  - Nothing selected: the whole project.
+  - A selected group: its own strip, and its members folded under it. A member selected alone: only the member.
+  - A cable to a track that is not shown is not drawn. The title strip says so: "cabled with Drums, Bass (not shown)"; a right-click there has
+    "Show Drums, Bass Too".
+  - A right-click also has "Show All Tracks": the whole project whatever is selected, until you switch it off or close the app.
+  - Clicking blocks or clips inside the circuit never changes which tracks it shows.
+- The sum node of a group sits at the start of its strip, right after the input (your ticket of 18:52).
+- Tell me: whether several tracks at once are big enough to cable in, and whether a group's members should be there open instead of folded.

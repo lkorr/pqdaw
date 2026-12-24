@@ -94,6 +94,38 @@ std::string withoutNoises(std::string_view text) {
              : std::string{};
 }
 
+std::string withoutEllipses(std::string_view text) {
+  const auto dotsAt = [&](size_t i) -> size_t {  // how many bytes of them
+    if (text.substr(i, 3) == "\xE2\x80\xA6") return 3;
+    size_t n = 0;
+    while (i + n < text.size() && text[i + n] == '.') ++n;
+    return n >= 3 ? n : 0;
+  };
+  std::string out;
+  out.reserve(text.size());
+  for (size_t i = 0; i < text.size();) {
+    size_t n = dotsAt(i);
+    if (n == 0) {
+      out += text[i++];
+      continue;
+    }
+    for (; i < text.size() && (n > 0 || text[i] == ' '); n = dotsAt(i)) i += n > 0 ? n : 1;
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    if (i == text.size()) break;
+    const std::string_view word = text.substr(i, std::min(text.find(' ', i), text.size()) - i);
+    if (std::string_view(",.;:!?)").find(word[0]) == std::string_view::npos && !out.empty()) out += ' ';
+    std::string_view letters = word;
+    while (letters.size() > 1 && std::string_view(",.;:!?").find(letters.back()) != std::string_view::npos) letters.remove_suffix(1);
+    const bool plain = letters[0] >= 'A' && letters[0] <= 'Z' && (letters[0] != 'I' || (letters.size() > 1 && letters[1] != '\'')) &&
+                       std::all_of(letters.begin() + 1, letters.end(), [](char c) { return (c >= 'a' && c <= 'z') || c == '\''; });
+    if (plain) {
+      out += static_cast<char>(word[0] - 'A' + 'a');
+      ++i;
+    }
+  }
+  return out;
+}
+
 std::unique_ptr<Recogniser> makeWhisperRecogniser(std::filesystem::path model, std::string hints) {
   return std::make_unique<WhisperRecogniser>(std::move(model), std::move(hints));
 }

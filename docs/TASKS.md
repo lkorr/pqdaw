@@ -1452,6 +1452,8 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [ ] **VS.30 👁 A better look of the land in the lows** (user, 2026-12-23_18-26-23): rough, smeared folds below about 300 Hz, grass of spikes above. A sheet of candidates first.
 - [ ] **VS.31 3D in a loop shows what was heard, once** (user, 2026-12-23_18-29-27): no older passes and no sound of clips that were moved away; right after the jump the end of the last pass lies behind now.
 - [ ] **VS.32 Ctrl+Z in the Visualizer takes back its view, too** (user 2026-12-23): with the focus there it undoes the last thing done, camera moves, zoom, highlights and view switches among the edits, in the order they were done; today a Ctrl+Z after a camera move takes back the last edit. View steps are no edits (nothing unsaved, not in the project's history).
+- [ ] **VS.33 👁 The Visualizer follows the track selected in the arrangement** (user 2026-12-23): a track alone, a group as its members, several as those, the Master as everything; a name clicked in the window selects in the arrangement; a "Follow" button, on at first.
+- [ ] **VS.34 👁 The Visualizer's names become a small mixer at the bottom** (user 2026-12-23): the names leave the top; along the bottom a strip per shown track or group, joined to the mixer (volume, meter, pan, mute, solo: the same params, undo and automation). Part 2: a volume change shows in what is printed at once. Plan: VS.md "VS.34".
 - [ ] **TD.gpu One GPU context per test program** (from VS.19): TestDriver makes and destroys a Vulkan device per case; about 1 case run in 20 to 50 of the Visualizer's 3D tests ends with a fault in a driver thread while ~GpuContext runs (never with the overlay programs' layers off, 0 of 45). Not proven whose fault. Keep one context per program, reset between cases; then hunt again.
 - [ ] **PDC.loop A latent device inside a feedback loop, output taken behind it**: the track reports 0 latency, so it plays late by the device's latency and knobs behind the device move early; some loops across two tracks are off too (found 2026-12-23 by the review of VS.15; rare, low priority).
 - [x] **FZ.5 Freeze misses sound that does not come by a cable** (found 2026-12-22 by the review of Print Song; the first two reproduced in small programs, the third by reading): (a) a Return X block in a frozen track: the return is not rendered with it: silent part, or the render fails ("leaves a channel of a bus it produces unwritten") when it is the only sound; (b) an Audio In that hears another track's mixer output or a record input: silence (`FreezeIndex::sourceOf` / `targetOf` know neither); (c) a Send X block in a frozen track is dropped (`frozenKeep`, lower.cpp), so the return loses it. Moving the source's fader does not make the freeze stale either. Auto-flatten (AF) builds on this.
@@ -1460,6 +1462,7 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 
 ## CD · Circuit view instead of the Device view (user 2026-12-22: quick reordering first)
 - [x] **CD.1 👁 Drop a block onto another block's half or a cable: it goes into the path there; Tab, paste and duplicate too**
+- [x] **CV.2 👁 The circuit shows only the selected tracks** (user 2026-12-23): follows the arrangement's selection, Ctrl+click for several, Show All Tracks for the project; a group's Σ at the start of its strip (ticket 2026-12-23_18-52-39)
 
 ## BR23 · Tickets of 2026-12-22 evening, open audit work
 - [x] **BR23.A 👁 Six tickets** (bug_reports/2026-12-22_*): 17-08-03 Ctrl+E splits audio at the click; 17-17-46 a drag on the background inside an instrument group selects, only the header moves the group; 17-19-12 the tuning menu (Ctrl+Shift+W) starts on 12edo, between 5L 7s and 7L 5s; 17-23-18 a clicked MIDI clip opens centred on the clicked place; 18-03-31 tracks can be dragged out of groups as in Live; 19-53-01 Alt+click inside a plugin's editor does not drag the module
@@ -1494,3 +1497,4 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 
 ## DC · Dictation (user 2026-12-23)
 - [x] DC.1 👁 Speak a bug report instead of typing it: Dictate / Ctrl+D in the F12 panel, recognised on this computer (whisper.cpp)
+- [x] DC.2 👁 A pause for thought no longer ends the sentence: it is recognised again as a whole and replaces its first half

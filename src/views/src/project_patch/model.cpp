@@ -1819,6 +1819,24 @@ struct Builder {
     std::unordered_map<uint32_t, uint32_t> bandOfGraph;  // graph track → band
     for (uint32_t i = 0; i < out.bands.size(); ++i)
       if (out.bands[i].graphTrack != kNone) bandOfGraph[out.bands[i].graphTrack] = i;
+    if (out.partial) {  // CV.2: what is cabled with a track that is not shown
+      auto shownOf = [&](uint32_t t) {
+        const auto it = bandOfGraph.find(t);
+        return it == bandOfGraph.end() ? kNone : it->second;
+      };
+      for (const graph::ProjectWire& gw : low.graph.wires) {
+        const uint32_t fb = shownOf(gw.from.track), tb = shownOf(gw.to.track);
+        if ((fb == kNone) == (tb == kNone)) continue;
+        if (gw.kind == graph::WireKind::Audio && (gw.from.port == "pre" || gw.from.port == "post" || gw.to.port == "in")) continue;
+        const uint32_t hidden = fb == kNone ? gw.from.track : gw.to.track;
+        Band& b = out.bands[fb == kNone ? tb : fb];
+        const doc::TrackId id{low.graph.tracks[hidden].id};
+        const auto ti = trackById.find(id.value);
+        if (id == b.track || ti == trackById.end() || std::find(b.linked.begin(), b.linked.end(), id) != b.linked.end()) continue;
+        b.linked.push_back(id);
+        b.linkedNames += (b.linkedNames.empty() ? "" : ", ") + ti->second->name;
+      }
+    }
     std::unordered_set<uint64_t> delayed;
     for (const doc::DelayedSend& d : low.delayedSends) delayed.insert((uint64_t{d.from.value} << 32) | d.to.value);
     for (uint32_t gi = 0; gi < low.graph.wires.size(); ++gi) {
@@ -2237,6 +2255,7 @@ struct Builder {
     b.x0 = m::kLeft + m::kIndent * static_cast<float>(b.depth);
     // BR.patch-io: a recording input's socket at the band's left edge, its cable into the first block: room for both.
     float start = bandWall(b);
+    const float wall = start;
     if (b.kind == doc::TrackKind::Group && b.lastMember != kNone) {
       float membersEnd = start;
       for (uint32_t c = bi + 1; c <= b.lastMember; ++c)
@@ -2245,7 +2264,11 @@ struct Builder {
     } else if (b.kind == doc::TrackKind::Group) {
       start += m::kBusGap - 8.0f;
     }
-    const float end = placeChain(bi, start);
+    // Ticket 2026-12-23_18-52-39 ("the sum node for groups happens way too late … it should be occurring in the very
+    // beginning"): a group's Σ as a return's (BR17.H): just right of its input socket, where its members' buses end. The
+    // band still reaches as far right as when its chain started past its members.
+    const float past = lanes() && b.kind == doc::TrackKind::Group && b.input != kNone ? start - wall : 0.0f;
+    const float end = placeChain(bi, start - past) + past;
     out.bands[bi].x1 = end + 12.0f;
     return end;
   }
@@ -3028,17 +3051,31 @@ struct Builder {
     }
   }
 
+  // CV.2: the band of `t` when it is one of those shown (LayoutOptions::onlyTracks; a group's holds its members'), else
+  // of its members that are.
+  void buildListed(const doc::Track& t, bool parentActive) {
+    if (!out.partial || std::find(opt.onlyTracks.begin(), opt.onlyTracks.end(), t.id) != opt.onlyTracks.end())
+      return buildBand(t, 0, -1, parentActive);
+    if (t.kind == doc::TrackKind::Group)
+      for (const doc::TrackPtr& c : t.children) buildListed(*c, t.active && parentActive);
+  }
+
   void run() {
     ModelCache* mc = opt.layoutCache;
     if (mc != nullptr) ++mc->epoch;
     out.nodes.reserve(derived->nodesHint);
     out.edges.reserve(derived->edgesHint);
     prepare();
-    for (const doc::TrackPtr& t : p.tracks) buildBand(*t, 0, -1, true);
-    for (const doc::TrackPtr& r : p.returns) buildBand(*r, 0, -1, true);
-    if (p.master) buildBand(*p.master, 0, -1, true);
-    if (ModelCache* c = opt.layoutCache)  // PF.2: groups gone or closed lose their layouts
-      std::erase_if(c->entries, [&](const auto& e) { return e.second.used != c->epoch; });
+    for (int all = opt.onlyTracks.empty() ? 1 : 0; all < 2 && out.bands.empty(); ++all) {
+      out.partial = all == 0;  // CV.2
+      for (const doc::TrackPtr& t : p.tracks) buildListed(*t, true);
+      for (const doc::TrackPtr& r : p.returns) buildListed(*r, true);
+      if (p.master) buildListed(*p.master, true);
+    }
+    // PF.2: groups gone or closed lose their layouts. CV.2: with tracks left out, a little later — going back and forth
+    // between tracks lays none out again (an entry is checked by its key).
+    if (ModelCache* c = opt.layoutCache)
+      std::erase_if(c->entries, [&, keep = out.partial ? uint64_t{64} : uint64_t{0}](const auto& e) { return c->epoch - e.second.used > keep; });
     for (uint32_t i = 0; i < out.bands.size(); ++i) outputEdge(i);
     graphEdges();
     layout();
@@ -3361,13 +3398,14 @@ std::string checkAgainstGraph(const ProjectPatch& pp, const doc::Project& projec
     if (g.tracks[b.graphTrack].role != b.role) return "band " + b.name + ": role differs";
   }
   for (uint32_t t = 0; t < ownTracksOf(low) && t < g.tracks.size(); ++t)
-    if (bandOfGraph[t] == kNone) return "graph track " + g.tracks[t].name + " has no band";
+    if (bandOfGraph[t] == kNone && !pp.partial) return "graph track " + g.tracks[t].name + " has no band";  // (CV.2)
   // RT.2: a Resampling shadow (lower.h "Audio In") is drawn as the track it repeats (its band; no blocks of its own).
   for (auto t = static_cast<uint32_t>(ownTracksOf(low)); t < g.tracks.size(); ++t)
     for (uint32_t o = 0; o < ownTracksOf(low); ++o)
       if (low.trackIds[o] == low.trackIds[t]) bandOfGraph[t] = bandOfGraph[o];
   // Devices ↔ calls.
   for (uint32_t t = 0; t < ownTracksOf(low) && t < g.tracks.size(); ++t) {
+    if (bandOfGraph[t] == kNone) continue;  // CV.2: a track left out
     const graph::Patch& tp = *g.tracks[t].patch;
     const Band& b = pp.bands[bandOfGraph[t]];
     // TX.groups: an opened group's members are blocks of the band too (inside its capsule).
@@ -3466,6 +3504,10 @@ std::string checkAgainstGraph(const ProjectPatch& pp, const doc::Project& projec
     const std::string what = "graph wire " + g.tracks[gw.from.track].name + "." + gw.from.port + " → " +
                              g.tracks[gw.to.track].name + "." + gw.to.port;
     if (gw.to.track >= ownTracksOf(low)) continue;  // RT.2: what a Resampling shadow reads (its original's wires, again)
+    if (bandOfGraph[gw.from.track] == kNone || bandOfGraph[gw.to.track] == kNone) {  // CV.2: to or from a track left out
+      if (edgeOfWire[w] != kNone) return what + " is drawn, but one of its tracks is not";
+      continue;
+    }
     if (edgeOfWire[w] == kNone) return what + " is not drawn";
     const Edge& e = joined[edgeOfWire[w]];
     const Node& a = pp.nodes[e.from];

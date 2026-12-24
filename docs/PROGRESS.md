@@ -3710,3 +3710,15 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: check, with main 0fa4db1d9 merged in: views 2176/2176, document 729/729, app 79/79 without test_plugin_editors.cpp. New cases go through real key presses with two projects side by side; the TB.1 cases that expected a refusal now expect the paste.
 - Perf / CPU-efficiency check: nothing on the audio thread. A copy looks up the clips' tunings and samples once; the notes stay shared.
 - Notes: a tuning's or groove's own automation does not come along. Not tried by hand in the live app.
+
+## 2026-12-23 20:15 · CV.2 · task/CV.2-selected-tracks
+- Did: the circuit shows only the tracks selected in the arrangement, live, in its window and in place; Ctrl+click for several, with the cables between them; a group with its members; nothing selected or Show All Tracks: the whole project. A cable to a hidden track is named in the title strip, and the band's menu shows that track too. A group's Σ sits at the start of its strip (ticket 2026-12-23_18-52-39).
+- Verified: check, pq_tests_views default tier: 2163/2178, the 15 were pictures: looked at, recorded, those cases run again and green. New cases with real clicks: one track, two, one taken away, blocks and lanes clicked in the circuit, a group and its member, a deleted track, in place.
+- Perf / CPU-efficiency check: less is built and drawn: only the shown bands get nodes, cables and a layout. Group layouts are kept for 64 rebuilds, so going back and forth between tracks lays nothing out again.
+- Notes: in place it is the selection at opening (the arrangement is hidden there). Show All Tracks lasts until the app closes. Not tried by hand.
+
+## 2026-12-23 20:18 · DC.2 · task/DC.2-joined-sentences
+- Did: a sentence that goes on after a pause under 4 s is recognised again together with its first half (up to 15 s) and replaces that text; a sentence that comes out the same again is done and not touched any more; phrases that wait are taken together. No "..." in mid-sentence. Words the user changed meanwhile stay, only the new ones are added. More of the app's words in the recogniser's hints (81 tokens, at most about 131 of 224 with what was said before).
+- Verified: check, on main with CV.2: pq_tests_speech 17/17, pq_tests_app 81/81 without test_plugin_editors.cpp, the bug report, circuit window and window cases of pq_tests_views 32/32. With the real model and a synthetic voice, 8 of the user's own sentences with pauses of 0.8, 1, 1.5 and 2.5 s (32 files): no dots, no word lost or doubled, one wrong word ("bends" for "bands", 3 files); 20 separate sentences 1 s apart as one recording: all words right, also when the recogniser falls behind (20 phrases in 8 calls).
+- Perf / CPU-efficiency check: as many recogniser calls as phrases (21 for 20), 2.5 s each on average beside builds, 5 s at most (15 s of sound); nothing runs while nobody speaks.
+- Notes: not tried with a real voice. A real pause leaves a comma more than needed here and there ("should move around, the camera view").

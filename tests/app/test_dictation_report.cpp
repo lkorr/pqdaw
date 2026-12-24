@@ -2,6 +2,7 @@
 // go into the open panel, on the end of the draft once it is closed, and Submit waits for the last of them.
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -32,37 +33,42 @@ namespace br = pq::views::bugreport;
 
 namespace {
 
-// A second of "voice", then silence for as long as it is asked; `phrases` more of them, a second apart, when told to.
+struct Words {
+  std::atomic<bool> hold{false};
+  std::atomic<uint32_t> parts{1};  // how often the voice speaks so far
+  std::atomic<size_t> written{0};
+  std::vector<std::string> texts{"The knob sticks."};  // one per time it is asked, then the last again
+};
+
+// A second of "voice" and a second and a half of silence, as many times as Words::parts says; then nothing comes.
 class Voice final : public speech::Microphone {
 public:
-  explicit Voice(std::string error) : error_(std::move(error)) {}
+  Voice(std::string error, Words& w) : error_(std::move(error)), w_(w) {}
   Result<std::string> open() override {
     if (!error_.empty()) return Error{ErrorCode::Device, error_, {}};
     return std::string("Test mic");
   }
   Status read(std::vector<float>& out) override {
-    for (int i = 0; i < 160; ++i, ++at_)
-      out.push_back(at_ < speech::kSampleRate ? 0.1f * std::sin(0.07f * static_cast<float>(at_)) : 0.0f);
+    constexpr uint32_t kPart = speech::kSampleRate * 5 / 2;
+    for (int i = 0; i < 160 && at_ < w_.parts.load() * kPart; ++i, ++at_)
+      out.push_back(at_ % kPart < speech::kSampleRate ? 0.1f * std::sin(0.07f * static_cast<float>(at_)) : 0.0f);
     std::this_thread::sleep_for(std::chrono::microseconds(500));
     return Ok{};
   }
 
 private:
   std::string error_;
+  Words& w_;
   uint32_t at_ = 0;
 };
 
-struct Words {
-  std::atomic<bool> hold{false};
-  std::string text = "The knob sticks.";
-};
 class Writer final : public speech::Recogniser {
 public:
   explicit Writer(Words& w) : w_(w) {}
   Status load() override { return Ok{}; }
   std::string transcribe(std::span<const float>, std::string_view) override {
     while (w_.hold.load() && !cancelled_.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    return cancelled_.load() ? std::string{} : w_.text;
+    return cancelled_.load() ? std::string{} : w_.texts[std::min(w_.written++, w_.texts.size() - 1)];
   }
   void cancel() noexcept override { cancelled_.store(true); }
   void resume() noexcept override { cancelled_.store(false); }
@@ -97,7 +103,7 @@ struct Rig {
       const std::lock_guard lk(m);
       calls.push_back(std::move(f));
     });
-    bug->setDictationParts({[this] { return std::make_unique<Voice>(micError); }, [this] { return std::make_unique<Writer>(words); }});
+    bug->setDictationParts({[this] { return std::make_unique<Voice>(micError, words); }, [this] { return std::make_unique<Writer>(words); }});
     ui::Image shot;
     shot.width = shot.height = 8;
     shot.rgba.assign(8 * 8 * 4, 128);
@@ -197,4 +203,55 @@ TEST_CASE("bug report dictation (DC.1): a microphone that does not open says why
   CHECK(r.bug->panelOpen());
   CHECK(r.bug->lastWritten().empty());
   CHECK(r.bug->panel()->message().find("Not submitted") == 0);
+}
+
+TEST_CASE("bug report dictation (DC.2, real dispatch): a sentence that goes on after a pause takes the place of its first half; what the "
+          "user changed in it stays") {
+  Rig r;
+  r.words.texts = {"If you click on...", "If you click on a spot."};
+  r.d.type("First. ");
+  r.bug->dictate(true);
+  REQUIRE(r.until([&] { return r.bug->draft().text == "First. If you click on"; }));
+  std::string whole = "First. If you click on a spot.";
+  SUBCASE("left alone") {}
+  SUBCASE("typed elsewhere") {
+    (void)r.d.press("Ctrl+Home");
+    r.d.type("Hm. ");
+    whole = "Hm. First. If you click on a spot.";
+  }
+  SUBCASE("typed into it") {
+    for (int i = 0; i < 3; ++i) (void)r.d.press("Backspace");
+    whole = "First. If you click a spot.";
+  }
+  r.words.parts = 2;
+  (void)r.until([&] { return r.bug->draft().text == whole; });
+  CHECK(r.bug->draft().text == whole);
+  CHECK(r.bug->panel()->description().text() == whole);
+}
+
+TEST_CASE("bug report dictation (DC.2): the rest of a sentence finds its first half in the draft of a closed panel, too") {
+  Rig r;
+  r.words.texts = {"If you click on...", "If you click on a spot."};
+  r.bug->dictate(true);
+  REQUIRE(r.until([&] { return r.bug->draft().text == "If you click on"; }));
+  r.words.hold = true;
+  r.words.parts = 2;
+  REQUIRE(r.until([&] { return r.bug->dictation()->status().pending == 1; }));
+  bool submitted = false;
+  SUBCASE("closed") { r.bug->close(); }
+  SUBCASE("submitted") {
+    submitted = true;
+    r.bug->submit();
+  }
+  r.words.hold = false;
+  REQUIRE(r.until([&] { return r.bug->dictation() == nullptr; }));
+  if (submitted) {
+    REQUIRE(r.until([&] { return !r.bug->lastWritten().empty(); }));
+    std::ifstream f(fs::path(r.bug->lastWritten()) / "report.md", std::ios::binary);
+    const std::string report((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    CHECK(report.find("If you click on a spot.") != std::string::npos);
+    CHECK(report.find("If you click on If") == std::string::npos);
+  } else {
+    CHECK(r.bug->draft().text == "If you click on a spot.");
+  }
 }

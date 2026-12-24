@@ -29,7 +29,8 @@
 //
 // Dictation (DC.1): with a `dictate` hook a row over the description has the Dictate button (red while the microphone is
 // on), its level and a line of what is going on. The app runs it (pq/speech/dictation.h) and hands the words to
-// insertDictated, which puts them at the caret.
+// insertDictated, which puts them at the caret; words recognised anew with what followed take the place of the old ones
+// (DC.2, putSaid).
 //
 // Thumbnails: the draft's shots are downscaled once; tickets' first shots are decoded on a loader thread when the app
 // gave a poster (else synchronously: tests, scenes) and drawn from the renderer's tile atlas as three additive colour
@@ -112,7 +113,8 @@ public:
   void focusDescription();
   void showDictation(const DictationView& v);
   const DictationView& dictation() const noexcept { return dictation_; }
-  void insertDictated(std::string_view said);  // at the caret, behind a selection
+  // At the caret, behind a selection, or in the place of the words that came last (`last`, which the app keeps).
+  void insertDictated(std::string_view said, bool replacesLast, Said& last);
   ui::CodeEditor& description() const noexcept { return *description_; }
   ui::Toggle& attachToggle() const noexcept { return *attach_; }
 

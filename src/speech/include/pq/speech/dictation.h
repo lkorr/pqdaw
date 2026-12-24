@@ -6,6 +6,12 @@
 //   worker thread    loads the model at the first start, then writes the phrases down in order
 //   UI thread        every call and every callback of this class (through Hooks::post)
 //
+// Whoever dictates pauses in mid-sentence, and the recogniser ends a sentence where its sound ends. So the worker keeps the
+// sound of the sentence under way (DC.2): a phrase that follows after less than 4 s is recognised together with it, up to
+// 15 s in all, and the text of both REPLACES the one handed out before. A sentence that comes out the same again, full stop
+// and all, is done: only what follows it is recognised from then on. Phrases that wait are taken together, so a slow
+// computer writes less often instead of falling behind.
+//
 // stop() ends the listening; what was said until then still arrives and the state is Finishing until it has. cancel()
 // drops it. Both threads run only between a start and its Off, and neither knows the audio engine: ordinary priority, far
 // below the audio workers'.
@@ -17,12 +23,14 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "pq/speech/microphone.h"
 #include "pq/speech/recogniser.h"
+#include "pq/speech/segmenter.h"
 
 namespace pq::speech {
 
@@ -41,7 +49,8 @@ public:
   };
   struct Hooks {
     std::function<void(std::function<void()>)> post;  // runs a call on the UI thread, in order
-    std::function<void(const std::string& text)> onText;
+    // `replacesLast`: `text` is the text of the call before this one, recognised anew with what was said since.
+    std::function<void(const std::string& text, bool replacesLast)> onText;
     std::function<void(const Status&)> onStatus;
     std::function<std::unique_ptr<Microphone>()> microphone;
     std::unique_ptr<Recogniser> recogniser;
@@ -64,13 +73,22 @@ public:
 private:
   struct Job {
     uint64_t run = 0;
-    std::vector<float> phrase;  // empty: load the model
+    Segmenter::Phrase phrase;  // without samples: load the model
   };
+  struct Sentence {  // the one under way (the worker's)
+    std::vector<float> sound;
+    std::string text;    // as handed out
+    std::string before;  // the end of what was said before it, for the recogniser
+    uint64_t run = 0;
+  };
+  static bool goesOn(size_t samples, const Segmenter::Phrase& next) noexcept;
+  std::vector<Job> take(const Sentence& s);           // waits; none: the end
+  std::string write(Sentence& s, std::span<const Job> phrases, bool& replacesLast);  // the text to hand out ("": nothing new)
   void capture(uint64_t session, uint64_t run);
   void work();
   void toUi(std::function<void(Dictation&)> f);  // from the threads: dropped once this is gone
   void fail(uint64_t run, std::string message);  // from the threads
-  void queue(uint64_t run, std::vector<float> phrase);
+  void queue(uint64_t run, Segmenter::Phrase phrase);
   void settle();  // UI thread: Off once the microphone is closed and nothing is pending
   void tell();
 

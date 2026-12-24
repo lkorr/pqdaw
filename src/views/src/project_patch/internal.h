@@ -254,6 +254,7 @@ public:
   std::span<const AutomationLaneRow> laneRows() const override;
   ui::IRect laneRect(size_t i) const override;
   void damageAll() override;
+  void tracksSelected() override;  // CV.2
   std::vector<ui::MenuItem> menuItems() override;
   // TX.lane-drop: a band's lane (its ruler, clip row and sub-lanes) under the pointer is a drop onto its track (the
   // master's and a return's are refused by the shared rules); elsewhere on the canvas no drop. New tracks show under

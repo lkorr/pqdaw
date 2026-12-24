@@ -67,6 +67,8 @@ public:
   virtual ui::IRect bottomRect() const { return {}; }
   // Repaints everything the surface shows of the editing state (automation mode toggled, a lane chosen).
   virtual void damageAll() = 0;
+  // CV.2: the selected tracks changed (every registered surface is told, shown or not; the one bound: Surfaces::current).
+  virtual void tracksSelected() {}
   // Entries appended to the editor's right-click menu on this surface.
   virtual std::vector<ui::MenuItem> menuItems() { return {}; }
 
