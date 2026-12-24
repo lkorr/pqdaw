@@ -5031,8 +5031,8 @@ stripes), and the Display tab golden with the new rows. Not checked live.
   Ctrl+F4 closes the one shown. Moving the keyboard focus was on Ctrl+Tab and is on F6 / Shift+F6 now.
 - A project's folder or its project.pqd dropped on the window opens it, except on the browser, where a folder becomes a place.
 - With more than fit: the tabs shrink, then the wheel moves them and the arrow lists all.
-- Devices, racks and blocks copied in one project paste into another with their samples and recordings. Clips and notes
-  between projects are not there yet (TB.10). After a crash Recover All opens every project that was open.
+- Devices, racks and blocks copied in one project paste into another with their samples and recordings; clips and notes
+  too (TB.10 below). After a crash Recover All opens every project that was open.
 - Check: a switch on your ASIO device (listen for a click or a gap when the engine changes), a project with plugin windows open
   in two tabs, and whether the strip is quiet enough beside the menus. Not tried on real audio hardware.
 
@@ -5068,6 +5068,15 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - It listens to Windows' default input, not to the DAW's audio device. Music from speakers is heard too: use headphones or stop it.
 - Check: your own voice (it was only tried with synthetic voices), names of modules it gets wrong, and whether 0.7 s is the right
   pause.
+
+## TB.10 · Clips, notes and grooves between open projects · 2026-12-23
+- Ctrl+C on clips in one tab, Ctrl+V on a track in another: they bring their sample and sound in the tuning they had. If that
+  project has no such tuning, it is added under its name; the status line says what was added. One undo takes it all back.
+- The file of a sample is used where it lies, not copied into the project folder.
+- Notes of the clip view paste into any project's clip; there they follow the tuning of the clip they land in.
+- Grooves (G, then Ctrl+C) and groove blocks (Ctrl+C / Ctrl+V) as well.
+- Clips go onto tracks of their kind only, from the clicked track down: a clip that finds none is left out and counted.
+- Automation of the track a clip lay on does not come along to another project.
 
 ## VS.17 · Marks that leave a track its colour, and three looks for them
 - Look: Visualizer with EQ lines and brush strokes, Marks on. Under a cut the sound gets darker, under a boost brighter; blue and amber
