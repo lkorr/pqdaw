@@ -486,7 +486,9 @@ void ViewContext::onStoreEvent(const doc::StoreEvent& e) {
   if (e.before != e.after || e.kind == doc::StoreEventKind::Reset) ++docSerial_;  // EQ.4b
   if (e.kind == doc::StoreEventKind::Reset) selectedTracks_.clear();  // VS.33: they are the other project's (whoever shows them reads them again now)
   if (e.kind == doc::StoreEventKind::Reset) configuring_.clear();  // BR.S (audit finding 17): device ids restart per project
-  if (e.kind == doc::StoreEventKind::Reset || e.changes.structural()) {
+  // (VS.53: a gesture's commit names what all of its steps changed, and changes nothing: the link compiles nothing for it, so a
+  // revision that began there would wait for its lowering until the next structural edit, the response displays with "no curve".)
+  if (e.kind == doc::StoreEventKind::Reset || (e.before != e.after && e.changes.structural())) {
     ++structural_;  // EQ.4
     structuralSerial_ = docSerial_;
     freezeDirty_ = true;  // FZ.3: the frozen tracks may have changed (SetTrackFrozen is structural)

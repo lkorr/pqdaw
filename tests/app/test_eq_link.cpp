@@ -3,8 +3,12 @@
 //   circuit    the drawn total stays the chain's GroupResponse after the EQ is opened and closed in the circuit view
 //   lowering   the displays draw from the link's own lowering: no lowering on the UI thread; after a band is added the
 //              curve is the one it had until the link's compile of the new structure, then includes the band
+//   gestures   VS.53: a gesture that adds something and then turns knobs (an EQ line drawn on the Visualizer and moved, a
+//              group's Mix pulled for the first time): an EQ first looked at after it has its curves, in the Device view and
+//              in the circuit; so it has after the undo, the redo, an Esc
 #include <doctest/doctest.h>
 
+#include <array>
 #include <cmath>
 #include <complex>
 #include <memory>
@@ -12,14 +16,18 @@
 #include <string>
 #include <vector>
 
+#include "../../src/views/src/visualizer/visualizer_window.h"
 #include "../support/blocks.h"
+#include "../views/visualizer_fixture.h"
 #include "pq/app/project_link.h"
+#include "pq/document/edit_devices.h"
 #include "pq/document/edit_modules.h"
 #include "pq/document/edit_panels.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/modules_eq.h"
 #include "pq/document/group_response.h"
 #include "pq/document/lower.h"
+#include "pq/document/paint_eq.h"
 #include "pq/ui/test_driver.h"
 #include "pq/views/device_chain/device_chain.h"
 #include "pq/views/panel/group_panel_face.h"
@@ -28,6 +36,7 @@
 #include "pq/views/project_patch/project_patch_view.h"
 #include "pq/views/shell/shell.h"
 #include "pq/views/view_context.h"
+#include "pq/views/visualizer.h"
 
 using namespace pq;
 using Cx = std::complex<double>;
@@ -40,6 +49,7 @@ void run(doc::DocumentStore& st, const doc::ops::EditResult& e) {
 }
 
 struct EqApp {
+  views::vtest::TestVisualizerPort prints;  // (VS.53: what the Visualizer shows; the context goes before it)
   std::unique_ptr<app::ProjectLink> link;
   std::unique_ptr<views::ViewContext> ctx;
   ui::TestDriver d{2600, 900};
@@ -47,7 +57,8 @@ struct EqApp {
   doc::TrackId track;
   doc::DeviceId eq;
 
-  EqApp() {
+  // `shown`: with an EQ, in the Device view from the start; else an empty track, nothing shown below.
+  explicit EqApp(bool shown = true) {
     app::LinkConfig c;
     c.compileThread = false;
     c.sleepAfterMs = 0.0f;
@@ -63,15 +74,16 @@ struct EqApp {
     REQUIRE(t.ok());
     REQUIRE(st.dispatch(t->command).ok());
     track = t->tracks[0];
-    eq = test_blocks::addModule(st, track, "eq");
+    if (shown) eq = test_blocks::addModule(st, track, "eq");
+    ctx->setVisualizerPort(&prints);
     link->flush();
     auto s = views::Shell::create(d.tree(), *ctx);
     REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
     shell = std::move(*s);
     dynamic_cast<ui::Splitter&>(*d.find("main/body")).setPosition(300.0f);
     ctx->setSelectedTrack(track);
-    ctx->setDetailVisible(true);
-    ctx->setDetailMode(views::DetailMode::Device);
+    ctx->setDetailVisible(shown);
+    if (shown) ctx->setDetailMode(views::DetailMode::Device);
     d.tree().layoutNow();
     REQUIRE(d.enableGpu().ok());
     d.step();
@@ -120,7 +132,9 @@ struct EqApp {
   }
   void checkCurve() {
     frame();
-    views::panel::Element* r = response();
+    checkCurve(response());
+  }
+  void checkCurve(const views::panel::Element* r) {
     REQUIRE(r != nullptr);
     std::vector<double> hz;
     const std::vector<uint32_t> ks = {60, 200, 400, 523, 700};
@@ -132,6 +146,26 @@ struct EqApp {
       REQUIRE(got.has_value());
       CHECK(*got == doctest::Approx(w[i]).epsilon(1e-4).scale(1.0));
     }
+  }
+  // VS.53: the EQ looked at: in the Device view, then in the circuit.
+  void look() {
+    ctx->setSelectedTrack(track);
+    ctx->setDetailVisible(true);
+    ctx->setDetailMode(views::DetailMode::Device);
+    checkCurve();
+    REQUIRE(ctx->openProjectCircuit(track, eq));
+    d.advance(1.0);
+    frame();
+    checkCurve(inCircuit());
+  }
+  const views::panel::Element* inCircuit() {
+    views::project_patch::ProjectPatchView* v = views::findProjectPatch(*shell);
+    REQUIRE(v != nullptr);
+    for (size_t i = 0; i < v->canvas().panelCount(); ++i)
+      if (auto* g = dynamic_cast<views::panel::GroupPanelFace*>(&v->canvas().panelAt(i)); g != nullptr && g->owner() == eq)
+        for (size_t k = 0; k < g->elementCount(); ++k)
+          if (g->element(k).desc().kind == "response") return &g->element(k);
+    return nullptr;
   }
 };
 
@@ -192,4 +226,132 @@ TEST_CASE("EQ.4b app: the response displays draw from the link's lowering (none 
   CHECK_FALSE(gr.waiting());
   CHECK(*views::panel::test::drawnDb(*a.response(), x) > before[0] + 3.0);
   CHECK(gr.lowerings() == n0);
+}
+
+TEST_CASE("VS.53 app: an EQ line drawn on the Visualizer and moved before it is let go: the new EQ's panel has its curve") {
+  EqApp a(false);
+  // The track is on the Visualizer, alone.
+  views::VisualizerSource s;
+  s.source = 0, s.track = a.track, s.name = "Pad", s.rgb = 0x8499F0;
+  s.paint = std::make_shared<const views::PaintLog>(views::PaintLog{{1, {}}});
+  a.prints.list.push_back(s);
+  views::vtest::print(a.prints.store, 0, 1, "Pad", 0.0, 16.0);
+  views::toggleVisualizer(*a.d.tree().root(), *a.ctx);
+  views::visualizer::VisualizerWindow* w = views::visualizer::findVisualizer(*a.d.tree().root());
+  REQUIRE(w != nullptr);
+  a.d.tree().layoutNow();
+  w->print().setTimeView(0.0, w->print().plotRect().w / (16.0 * kPpq));
+  const auto centre = [](const ui::IRect& r) { return ui::Vec2{static_cast<float>(r.x) + 0.5f * static_cast<float>(r.w), static_cast<float>(r.y) + 0.5f * static_cast<float>(r.h)}; };
+  const auto at = [&](double hz) { return ui::Vec2{centre(w->print().plotRect()).x, w->print().yOfRow(dsp::sourceRowOf(static_cast<float>(hz)))}; };
+  if (!w->tools().find("eq-line")->enabled()) a.d.click(centre(w->legend().itemRect(0)));
+  a.d.advance(0.1);
+  a.d.click(centre(w->tools().find("eq-line")->rect()));
+  const size_t steps = a.ctx->store().history().cursor();
+  // Pressed: the EQ and a bell are made. Moved: knobs turn. Let go: one step. The link compiles between them, as it does in the app.
+  a.d.move(at(2000.0));
+  a.d.down(at(2000.0));
+  REQUIRE(a.ctx->store().inGesture());
+  a.link->flush();
+  for (const double hz : {1700.0, 1300.0, 1000.0}) {
+    a.d.move(at(hz));
+    a.d.advance(1.0 / 60.0);
+  }
+  a.d.up(at(1000.0));
+  REQUIRE_FALSE(a.ctx->store().inGesture());
+  CHECK(a.ctx->store().history().cursor() == steps + 1);
+  const std::optional<doc::PaintEq> made = doc::paintEq(*a.ctx->doc(), {a.track});
+  REQUIRE(made.has_value());
+  REQUIRE(made->bands.size() == 1);
+  CHECK(std::fabs(made->bands[0].frequency.at(0.0) / 1000.0 - 1.0) < 0.05);
+  a.eq = made->id;
+  views::toggleVisualizer(*a.d.tree().root(), *a.ctx);
+  // Nothing of it was looked at before: its curves are made now.
+  a.look();
+  CHECK_FALSE(a.ctx->groupResponses().waiting());
+  CHECK(a.ctx->groupResponses().lowerings() == 0);
+}
+
+TEST_CASE("VS.53 app: a group's Mix pulled for the first time (its block, then its knob): an EQ first looked at after it has its curve") {
+  EqApp a(false);
+  doc::DocumentStore& st = a.ctx->store();
+  a.eq = test_blocks::addModule(st, a.track, "eq");
+  setUnits(st, a.info().bands[0][1].gain, 7.5);
+  const auto other = doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Audio, {}, "Other");
+  run(st, other);
+  const doc::DeviceId util = test_blocks::addModule(st, other->tracks.at(0), "utility");
+  const doc::ops::EditResult grouped = doc::ops::groupInCircuit(st.current(), st.ids(), a.link->devices(), std::array{util});
+  run(st, grouped);
+  const doc::DeviceId own = grouped->devices.at(0);  // (a group of the user's own is offered a Mix, its block is made by the first pull)
+  a.link->flush();
+  const auto mixes = [&] {
+    size_t n = 0;
+    const doc::DeviceLoc l = doc::findDevice(*a.ctx->doc(), own);
+    for (const doc::DevicePtr& x : l.list())
+      if (x->group == own && x->setting(doc::kGroupMixSetting) != nullptr) ++n;
+    return n;
+  };
+  REQUIRE(mixes() == 0);
+  {
+    const auto target = views::panel::makeDocPanelTarget(*a.ctx, own, {});
+    doc::Binding mix;
+    mix.kind = doc::BindingKind::Setting;
+    mix.device = own;
+    mix.name = std::string(doc::kGroupMixSetting);
+    target->begin(mix, "Mix");
+    for (const double x : {0.9, 0.7, 0.5}) target->setPosition(mix, x);
+    target->end();
+  }
+  REQUIRE(mixes() == 1);
+  a.look();
+}
+
+TEST_CASE("VS.53 app: a gesture's commit starts no revision; its steps, its cancel, its undo and redo do, and the link compiles there") {
+  EqApp a(false);
+  doc::DocumentStore& st = a.ctx->store();
+  a.eq = test_blocks::addModule(st, a.track, "eq");
+  a.link->flush();
+  const auto current = [&] { return a.ctx->currentLowering() != nullptr; };
+  const auto compiles = [&] { return a.link->stats().compiles; };
+  REQUIRE(current());
+  // A band is added, then its Gain turned.
+  const auto steps = [&] {
+    REQUIRE(st.beginGesture("Band").ok());
+    const uint64_t r0 = a.ctx->structuralRevision(), n0 = compiles();
+    run(st, doc::ops::addBand(*st.current(), st.ids(), a.eq, 0, 4, 5000.0, 9.0));
+    CHECK(a.ctx->structuralRevision() == r0 + 1);
+    CHECK_FALSE(current());  // (it waits for the link)
+    a.link->flush();
+    CHECK(compiles() == n0 + 1);
+    CHECK(current());
+    for (const double db : {6.0, 3.0}) setUnits(st, a.info().bands[0].back().gain, db);
+    CHECK(a.ctx->structuralRevision() == r0 + 1);
+    CHECK(current());
+  };
+  // `act` changes the structure: a revision, and one compile that ends the wait for it.
+  const auto starts = [&](auto&& act) {
+    const uint64_t r0 = a.ctx->structuralRevision(), n0 = compiles();
+    act();
+    CHECK(a.ctx->structuralRevision() == r0 + 1);
+    CHECK_FALSE(current());
+    a.link->flush();
+    CHECK(compiles() == n0 + 1);
+    CHECK(current());
+  };
+  steps();
+  {
+    const uint64_t r0 = a.ctx->structuralRevision(), n0 = compiles();
+    REQUIRE(st.commitGesture().ok());
+    CHECK(a.ctx->structuralRevision() == r0);
+    a.link->flush();
+    CHECK(compiles() == n0);
+    CHECK(current());
+  }
+  a.look();
+  starts([&] { REQUIRE(st.undo()); });
+  a.checkCurve();
+  starts([&] { REQUIRE(st.redo()); });
+  a.checkCurve();
+  steps();
+  starts([&] { REQUIRE(st.cancelGesture().ok()); });
+  a.checkCurve();
 }
