@@ -54,6 +54,7 @@ std::string_view trim(std::string_view s) {
 
 bool parseNumber(std::string_view s, double& out) {
   s = trim(s);
+  if (s.starts_with("+-")) return false;  // (one sign)
   if (!s.empty() && s.front() == '+') s.remove_prefix(1);
   const auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), out);
   return ec == std::errc{} && p == s.data() + s.size();
@@ -94,6 +95,7 @@ std::optional<doc::AudioTranspose> parseTranspose(std::string_view text) {
   }
   int64_t steps = 0;
   std::string_view num = s;
+  if (num.starts_with("+-")) return std::nullopt;
   if (!num.empty() && num.front() == '+') num.remove_prefix(1);
   const auto [p, ec] = std::from_chars(num.data(), num.data() + num.size(), steps);
   if (ec != std::errc{} || p != num.data() + num.size()) return std::nullopt;

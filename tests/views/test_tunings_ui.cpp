@@ -511,6 +511,7 @@ TEST_CASE("roll: row label modes (Auto = ratios for a just Scala scale), ratio n
   CHECK(v.parsePitch("4\\7+1") == tu::PitchId::fromDegree(4, 1));
   CHECK(v.parsePitch("4\\7-2") == tu::PitchId::fromDegree(4, -2));
   CHECK_FALSE(v.parsePitch("4\\12").has_value());  // the clip's scale has 7 degrees
+  CHECK_FALSE(v.parsePitch("4\\7+-1").has_value());  // one sign
   CHECK_FALSE(v.parsePitch("0/4").has_value());
   CHECK_FALSE(v.parsePitch("seven").has_value());
 

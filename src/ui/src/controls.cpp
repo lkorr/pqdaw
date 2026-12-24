@@ -303,9 +303,10 @@ std::string_view trimmed(std::string_view x) noexcept {
 
 std::optional<TypedNumber> readNumber(std::string_view s) noexcept {
   s = trimmed(s);
-  if (!s.empty() && s.front() == '+') s.remove_prefix(1);
+  const bool plus = !s.empty() && s.front() == '+';
+  if (plus) s.remove_prefix(1);
   const auto digit = [&](size_t i) { return i < s.size() && s[i] >= '0' && s[i] <= '9'; };
-  size_t n = !s.empty() && s.front() == '-' ? 1 : 0;
+  size_t n = !plus && !s.empty() && s.front() == '-' ? 1 : 0;  // (one sign)
   if (!digit(n) && !(n < s.size() && (s[n] == '.' || s[n] == ',') && digit(n + 1))) return std::nullopt;  // ("inf", "nan")
   while (digit(n)) ++n;
   const size_t point = n < s.size() && (s[n] == '.' || s[n] == ',') ? n++ : std::string_view::npos;

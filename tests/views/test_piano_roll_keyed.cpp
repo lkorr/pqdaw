@@ -144,6 +144,9 @@ TEST_CASE("keyed roll: Hz -> MIDI shows 128 key rows (C3 = 60, white / black key
   REQUIRE_FALSE(nr.empty());
   CHECK(std::fabs(static_cast<float>(nr.y) + 0.5f * static_cast<float>(nr.h) - y61) <= 1.5f);
 
+  // Typed: a key with a detune, which has one sign.
+  CHECK(r.view->parsePitch("61 +12.5c") == tuning::PitchId::fromKey(61, 12.5f));
+  CHECK_FALSE(r.view->parsePitch("61 +-12.5c").has_value());
   // A vertical drag moves it by keys: 61 → 64 (three rows up), one undo step.
   const Vec2 from = mid(nr);
   r.d.drag(from, {from.x, r.view->yOfKey(64)}, 6);

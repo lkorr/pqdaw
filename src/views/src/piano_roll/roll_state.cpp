@@ -575,6 +575,7 @@ std::optional<tuning::PitchId> RollState::parsePitch(std::string_view t) const {
       if (rest.ends_with("\xC2\xA2")) rest.remove_suffix(2);
       else if (rest.ends_with('c') || rest.ends_with('C')) rest.remove_suffix(1);
       while (!rest.empty() && rest.back() == ' ') rest.remove_suffix(1);
+      if (rest.starts_with("+-")) return std::nullopt;  // (one sign)
       if (!rest.empty() && rest.front() == '+') rest.remove_prefix(1);
       const auto o = std::from_chars(rest.data(), rest.data() + rest.size(), off);
       if (o.ec != std::errc{} || o.ptr != rest.data() + rest.size() || !std::isfinite(off) ||
@@ -590,6 +591,7 @@ std::optional<tuning::PitchId> RollState::parsePitch(std::string_view t) const {
     const size_t sign = rest.find_first_of("+-");
     if (sign != std::string_view::npos) {
       std::string_view es = rest.substr(sign);
+      if (es.starts_with("+-")) return std::nullopt;
       if (es.front() == '+') es.remove_prefix(1);
       if (!integer(es, e)) return std::nullopt;
       rest = rest.substr(0, sign);

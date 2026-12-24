@@ -649,11 +649,13 @@ TEST_CASE("typed numbers (audit ux-1): a decimal comma, a unit behind it, nothin
   CHECK(read(" 1,5 ms ")->value == 1.5);
   CHECK(read(" 1,5 ms ")->rest == "ms");
   CHECK(read("+.5")->value == 0.5);
+  CHECK(read("+1")->value == 1.0);
+  CHECK(read("-1")->value == -1.0);
   CHECK(read("-3.")->value == -3.0);
   CHECK(read("1e3Hz")->value == 1000.0);
   CHECK(read("1e3Hz")->rest == "Hz");
   CHECK(read("2 e")->rest == "e");
-  for (const char* no : {"", " ", "-", ".", ",", "ms", "inf", "nan", "+-1"}) {
+  for (const char* no : {"", " ", "-", ".", ",", "ms", "inf", "nan", "+-1", "++1", "-+1", "--1", "+ -1"}) {
     CAPTURE(no);
     CHECK_FALSE(read(no).has_value());
   }

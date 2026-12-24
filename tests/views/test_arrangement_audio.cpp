@@ -521,6 +521,7 @@ TEST_CASE("audio clip view: transpose entry, gain, warp (from its shape), revers
   CHECK(parseTranspose("3/2")->ratio == tuning::Rational(3, 2));
   CHECK_FALSE(parseTranspose("abc").has_value());
   CHECK_FALSE(parseTranspose("0/2").has_value());
+  for (const char* two : {"+-7", "+-7st", "+-700c"}) CHECK_FALSE(parseTranspose(two).has_value());  // one sign
   CHECK(formatTranspose(*parseTranspose("3/2")) == "3/2");
   // M6 review L19: cents read as semitones when whole ("0 st", not "0c"), else with the cent sign; both parse back.
   CHECK(formatTranspose(doc::AudioTranspose::inCents(0.0)) == "0 st");
