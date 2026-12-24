@@ -76,8 +76,14 @@ void PreviewService::attach(bool on) {
 void PreviewService::request(const std::string& path) {
   {
     std::lock_guard lock(mutex_);
-    for (Loaded& l : loaded_)
-      if (l.path == path) return;  // loaded or loading
+    if (const auto it = std::find_if(loaded_.begin(), loaded_.end(), [&](const Loaded& l) { return l.path == path; }); it != loaded_.end()) {
+      if (!it->done) return;  // loading
+      if (it->sample != nullptr) {
+        const media::FileIdentity& id = it->sample->info().identity;
+        if (fileStamp(pathFromUtf8(path)) == FileStamp{id.size, id.mtime}) return;
+      }
+      loaded_.erase(it);
+    }
     loaded_.push_back({path, nullptr, false});
     // Keep the most recent kKeep finished entries (the pool frees what no one references).
     while (loaded_.size() > kKeep) {
@@ -166,12 +172,12 @@ void PreviewService::start(const views::PreviewRequest& r, media::SampleRef s) {
 }
 
 void PreviewService::play(const views::PreviewRequest& r) {
+  request(r.path);
   if (media::SampleRef s = find(r.path)) {
     pending_.reset();
     start(r, std::move(s));
     return;
   }
-  request(r.path);
   player_->stop();  // what played before stops while the new file loads
   if (post_) {
     pending_ = r;

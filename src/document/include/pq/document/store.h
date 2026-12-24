@@ -300,8 +300,10 @@ public:
   // T5.8: replaces sample table entries (matched by id) in the current snapshot AND every snapshot of the history (and
   // an open gesture's base), so a relink or a Collect All and Save is not an undo step and no undo brings the old
   // path back (samples.h). Entries a snapshot does not hold are skipped there. No history entry; listeners hear
-  // SamplesRelocated. Snapshots shared between entries stay shared.
-  void relocateSamples(std::span<const SampleRef> updated);
+  // SamplesRelocated. Snapshots shared between entries stay shared. `kept`: one more snapshot that may be a state of this
+  // document (what was saved), so that it is still the same one as the current state, a state in the history or the state
+  // before an open gesture when it was.
+  void relocateSamples(std::span<const SampleRef> updated, Snapshot* kept = nullptr);
 
   // VP.13a (review M4): values a plugin changed itself (a preset picked in its own editor, a state it loaded), as the
   // plugin device's params: written into the current document AND into every snapshot of the history (and an open

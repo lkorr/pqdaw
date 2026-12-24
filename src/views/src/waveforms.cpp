@@ -18,6 +18,11 @@ namespace {
 // window), at most kMaxWindowFrames in all.
 constexpr int64_t kWindowMarginFactor = 1;
 constexpr int64_t kMaxWindowFrames = int64_t{1} << 22;
+
+uint64_t hashOf(const ViewContext& ctx, doc::SampleId id) {
+  const doc::SampleRef* s = doc::findSample(*ctx.doc(), id);
+  return s != nullptr ? s->contentHash : 0;
+}
 }  // namespace
 
 // Results coming back from the workers, applied on the UI thread by drain().
@@ -25,6 +30,7 @@ struct Waveforms::Arrival {
   uint32_t id = 0;
   uint64_t generation = 0;
   std::string path;
+  uint64_t hash = 0;
   media::OverviewPtr overview;    // first publish / cache hit
   media::SampleWindowPtr window;  // a read finished
   bool failed = false;
@@ -62,6 +68,7 @@ Waveforms::Entry& Waveforms::entry(doc::SampleId id) {
   if (it == entries_.end()) {
     Entry e;
     e.path = ctx_.samplePath(id);
+    e.hash = hashOf(ctx_, id);
     it = entries_.emplace(id.value, std::move(e)).first;
   }
   return it->second;
@@ -97,7 +104,7 @@ void Waveforms::request(doc::SampleId id, Entry& e) {
   ++requests_;
   media::OverviewRequest r;
   r.path = pathFromUtf8(e.path);
-  if (const doc::SampleRef* s = doc::findSample(*ctx_.doc(), id)) r.contentHash = s->contentHash;
+  r.contentHash = e.hash;
   if (projectCache_ && !ctx_.projectDir().empty()) {
     r.cacheDir = pathFromUtf8(ctx_.projectDir()) / "cache" / "waveforms";
   } else if (!sharedDir_.empty()) {
@@ -119,7 +126,7 @@ void Waveforms::request(doc::SampleId id, Entry& e) {
   }
   std::weak_ptr<Inbox> weak = inbox_;
   const std::atomic<bool>* stop = &builds_->stopping();
-  builds_->post([weak, r, id = id.value, gen = generation_, path = e.path, stop] {
+  builds_->post([weak, r, id = id.value, gen = generation_, path = e.path, stop] {  // (r.contentHash: as the entry's)
     bool first = true;
     Result<media::OverviewPtr> res = media::loadOrBuildOverview(
         r,
@@ -128,6 +135,7 @@ void Waveforms::request(doc::SampleId id, Entry& e) {
           a.id = id;
           a.generation = gen;
           a.path = path;
+          a.hash = r.contentHash;
           if (first) a.overview = o;  // later publishes only repaint (the same object grows)
           first = false;
           deliver(weak, std::move(a));
@@ -138,6 +146,7 @@ void Waveforms::request(doc::SampleId id, Entry& e) {
       a.id = id;
       a.generation = gen;
       a.path = path;
+      a.hash = r.contentHash;
       a.failed = true;
       deliver(weak, std::move(a));
     }
@@ -202,12 +211,13 @@ const media::SampleWindow* Waveforms::window(doc::SampleId id, int64_t frame0, i
   }
   e.pending.emplace_back(a, b);
   std::weak_ptr<Inbox> weak = inbox_;
-  reads_->post([weak, path = e.path, id = id.value, gen = generation_, a, b] {
+  reads_->post([weak, path = e.path, hash = e.hash, id = id.value, gen = generation_, a, b] {
     Result<media::SampleWindowPtr> w = media::readSampleWindow(pathFromUtf8(path), a, b - a);
     Arrival arr;
     arr.id = id;
     arr.generation = gen;
     arr.path = path;
+    arr.hash = hash;
     arr.isWindow = true;
     arr.from = a;
     arr.to = b;
@@ -275,7 +285,7 @@ void Waveforms::drain() {
   for (Arrival& a : got) {
     if (a.generation != generation_) continue;
     auto it = entries_.find(a.id);
-    if (it == entries_.end() || it->second.path != a.path) continue;
+    if (it == entries_.end() || it->second.path != a.path || it->second.hash != a.hash) continue;
     Entry& e = it->second;
     if (a.isWindow) {
       std::erase_if(e.pending, [&](const std::pair<int64_t, int64_t>& p) { return p.first == a.from && p.second == a.to; });
@@ -308,7 +318,8 @@ void Waveforms::put(doc::SampleId id, media::OverviewPtr o) {
 void Waveforms::samplesResolved() {
   bool changed = false;
   for (auto it = entries_.begin(); it != entries_.end();) {
-    if (!it->second.injected && ctx_.samplePath(doc::SampleId{it->first}) != it->second.path) {
+    const doc::SampleId id{it->first};
+    if (!it->second.injected && (ctx_.samplePath(id) != it->second.path || hashOf(ctx_, id) != it->second.hash)) {
       dropWindows(it->second);
       it = entries_.erase(it);
       changed = true;

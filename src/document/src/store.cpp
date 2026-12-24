@@ -261,7 +261,7 @@ void DocumentStore::reset(Snapshot s) {
   notify(StoreEventKind::Reset, before, current_, empty_);
 }
 
-void DocumentStore::relocateSamples(std::span<const SampleRef> updated) {
+void DocumentStore::relocateSamples(std::span<const SampleRef> updated, Snapshot* kept) {
   if (updated.empty()) return;
   // Old snapshot → new one, so entries sharing a snapshot (entry i's after = entry i + 1's before) keep sharing it.
   std::unordered_map<const Project*, Snapshot> done;
@@ -295,6 +295,7 @@ void DocumentStore::relocateSamples(std::span<const SampleRef> updated) {
     gesture_->stepBase = remap(gesture_->stepBase);  // (memoised: the step's result stays current_ when it was)
     gesture_->stepResult = remap(gesture_->stepResult);
   }
+  if (kept != nullptr) *kept = remap(*kept);
   if (current_ == before) return;
   // Its own ChangeSet: a relocation may run inside another notification (a listener resolving a dropped sample), whose
   // event still refers to step_; lastChanges() keeps describing the last dispatch.

@@ -213,6 +213,7 @@ public:
 private:
   struct Entry {
     std::string path;            // the resolved file it was requested for
+    uint64_t hash = 0;           // ... and what was in it (doc::SampleRef::contentHash)
     media::OverviewPtr overview;
     bool requested = false;
     bool failed = false;

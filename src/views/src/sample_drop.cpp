@@ -3,8 +3,8 @@
 #include "pq/views/sample_drop.h"
 
 #include <algorithm>
-#include <chrono>
 
+#include "pq/core/file_io.h"
 #include "pq/document/audio_clip.h"
 #include "pq/document/commands.h"
 #include "pq/views/browser/library.h"
@@ -201,18 +201,12 @@ Result<std::vector<doc::ClipRef>> dropSamples(ViewContext& ctx, const SampleDrop
 }
 
 Result<std::vector<doc::ClipRef>> placeSample(ViewContext& ctx, const std::string& path, const SamplePlace* where) {
-  FileProbes& probes = ctx.fileProbes();
-  const std::string paths[1] = {path};
-  (void)probes.request(paths);
-  if (!probes.wait(paths, std::chrono::seconds(10))) {
-    ctx.setStatus("Could not read " + path + " in time");
-    return Error{ErrorCode::Io, "the file was not read in time", {}};
+  Result<ProbedFile> read = ctx.fileProbes().readNow(path);
+  if (!read) {
+    ctx.setStatus("Could not read " + utf8Of(pathFromUtf8(path).stem()) + ": " + read.error().message);
+    return std::move(read).error();
   }
-  const std::vector<ProbedFile> f = probes.snapshot(paths);
-  if (f[0].state != ProbedFile::State::Ready) {
-    ctx.setStatus("Could not read " + f[0].displayName + ": " + f[0].error);
-    return Error{ErrorCode::Io, f[0].error.empty() ? std::string("unreadable") : f[0].error, {}};
-  }
+  const std::vector<ProbedFile> f = {std::move(*read)};
   const SampleDropTarget t = sampleDropTargetFor(*ctx.doc(), where ? where->track : ctx.selectedTrack());
   auto done = dropSamples(ctx, t.kind == SampleDropTarget::Kind::Refused ? SampleDropTarget{SampleDropTarget::Kind::AtEnd, {}} : t, f,
                           where ? where->at : ctx.startMarker(), false);
@@ -222,18 +216,12 @@ Result<std::vector<doc::ClipRef>> placeSample(ViewContext& ctx, const std::strin
 }
 
 Status withSampleFile(ViewContext& ctx, const std::string& path, const std::string& label, const SampleEditBuilder& build) {
-  FileProbes& probes = ctx.fileProbes();
-  const std::string paths[1] = {path};
-  (void)probes.request(paths);
-  if (!probes.wait(paths, std::chrono::seconds(10))) {
-    ctx.setStatus("Could not read " + path + " in time");
-    return Error{ErrorCode::Io, "the file was not read in time", {}};
+  const Result<ProbedFile> read = ctx.fileProbes().readNow(path);
+  if (!read) {
+    ctx.setStatus("Could not read " + utf8Of(pathFromUtf8(path).stem()) + ": " + read.error().message);
+    return read.error();
   }
-  const ProbedFile f = probes.snapshot(paths)[0];
-  if (f.state != ProbedFile::State::Ready) {
-    ctx.setStatus("Could not read " + f.displayName + ": " + f.error);
-    return Error{ErrorCode::Io, f.error.empty() ? std::string("unreadable") : f.error, {}};
-  }
+  const ProbedFile& f = *read;
   doc::Snapshot snap = ctx.doc();
   doc::Batch batch{label, {}};
   doc::SampleId sid;

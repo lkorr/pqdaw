@@ -29,6 +29,16 @@ Status fail(const char* what, const std::filesystem::path& p, DWORD code) {
 
 }  // namespace
 
+std::optional<FileStamp> fileStamp(const std::filesystem::path& file) noexcept {
+  WIN32_FILE_ATTRIBUTE_DATA a{};
+  if (GetFileAttributesExW(file.c_str(), GetFileExInfoStandard, &a) == 0) return std::nullopt;
+  FileStamp s;
+  s.folder = (a.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+  s.size = (static_cast<uint64_t>(a.nFileSizeHigh) << 32) | a.nFileSizeLow;
+  s.mtime = static_cast<int64_t>((static_cast<uint64_t>(a.ftLastWriteTime.dwHighDateTime) << 32) | a.ftLastWriteTime.dwLowDateTime);
+  return s;
+}
+
 Status writeFileAtomic(const std::filesystem::path& file, const void* bytes, std::size_t size) {
   std::filesystem::path tmp = file;
   tmp += L".tmp";

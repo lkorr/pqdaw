@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <thread>
@@ -17,12 +18,16 @@
 #include "pq/app/project_link.h"
 #include "pq/core/denormal_guard.h"
 #include "pq/core/rt_scope.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_meta.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/samples.h"
 #include "pq/engine/block_adapter.h"
 #include "pq/media/wav_file.h"
+#include "pq/meta/sampler.h"
 #include "pq/ui/test_driver.h"
 #include "pq/views/arrangement/arrangement.h"
+#include "pq/views/sample_drop.h"
 #include "pq/views/shell/shell.h"
 #include "pq/views/view_context.h"
 
@@ -51,10 +56,8 @@ struct Rig {
     std::error_code ec;
     fs::remove_all(dir, ec);
     fs::create_directories(dir);
-    // 0.5 s of a constant 0.5 from the first frame: the clip's first sample is audible.
-    std::vector<std::vector<float>> ch(2, std::vector<float>(24000, 0.5f));
     file = u8(dir / "Hit.wav");
-    REQUIRE(media::writeWav(dir / "Hit.wav", ch, 48000).ok());
+    write(0.5f, 24000);  // 0.5 s of a constant 0.5 from the first frame: the clip's first sample is audible
     app::LinkConfig c;
     c.compileThread = false;
     c.sleepAfterMs = 0.0f;
@@ -85,6 +88,25 @@ struct Rig {
     link.reset();
     std::error_code ec;
     fs::remove_all(dir, ec);
+  }
+  // (Again: once nothing here reads the file any more, else it cannot be written.)
+  void write(float level, size_t frames, size_t channels = 2) {
+    const std::vector<std::vector<float>> ch(channels, std::vector<float>(frames, level));
+    bool written = false;
+    for (int tries = 0; tries < 1000 && !written; ++tries) {
+      written = media::writeWav(dir / "Hit.wav", ch, 48000).ok();
+      if (!written) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    REQUIRE(written);
+  }
+  // The samples the published image plays, clip by clip (null: silence).
+  std::vector<media::SampleRef> playing() const {
+    std::vector<media::SampleRef> out;
+    const engine::AudioSequenceImage* img = link->audioImage();
+    for (uint32_t s = 0; img != nullptr && s < img->numSlots(); ++s)
+      for (const auto& c : img->clips(s))
+        out.push_back(c.sample != engine::AudioSequenceImage::kNoSample ? img->sample(c.sample).pooled : nullptr);
+    return out;
   }
   ui::Vec2 at0() const {
     const ui::IRect r = arr->rowLaneRect(0);
@@ -169,4 +191,158 @@ TEST_CASE("drop playback: without the preloader the drop's first publish is sile
   // Which block exactly depends on when the engine wakes the track (block 2 on an idle machine; later under load,
   // for the baseline too): only "audible within 16 blocks" is load-independent. The load-independent property of the
   // preload is clipPlayable() right after the drop, above.
+}
+
+// ---- BR25: a sample file that has been written again since it was read ----------------------------------------------------
+
+TEST_CASE("BR25 changed file: loaded again, the song plays it as it is now, its clips of before too; the old one until the new one is there") {
+  Rig r("pq_changed_file", true);
+  views::SamplePlace at;
+  at.track = r.track;
+  REQUIRE(views::placeSample(*r.ctx, r.file, &at).ok());
+  REQUIRE(r.link->waitForSamples(10.0));
+  const std::vector<media::SampleRef> old = r.playing();
+  REQUIRE(old.size() == 1);
+  REQUIRE(old[0] != nullptr);
+  CHECK(old[0]->view().frames == 24000);
+  r.write(0.25f, 48000);
+  at.at = 4 * kTicksPerWhole;
+  REQUIRE(views::placeSample(*r.ctx, r.file, &at).ok());
+  CHECK(r.playing().at(0) != nullptr);  // no gap: what is there goes on until the new one is
+  REQUIRE(r.link->waitForSamples(10.0));
+  const std::vector<media::SampleRef> now = r.playing();
+  REQUIRE(now.size() == 2);
+  for (const media::SampleRef& s : now) {
+    REQUIRE(s != nullptr);
+    CHECK(s->view().frames == 48000);
+    CHECK(s->view().data[0][100] == doctest::Approx(0.25f));
+  }
+  // Nobody has written to it since: the same one stays.
+  at.at = 8 * kTicksPerWhole;
+  REQUIRE(views::placeSample(*r.ctx, r.file, &at).ok());
+  REQUIRE(r.link->waitForSamples(10.0));
+  CHECK(r.playing().at(0) == now[0]);
+}
+
+TEST_CASE("BR25 changed file: a Sampler that plays it gets the new one, and so does one that is loaded after it") {
+  Rig r("pq_changed_sampler", true);
+  doc::DocumentStore& st = r.ctx->store();
+  const auto run = [&](const doc::ops::EditResult& e) {
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(st.dispatch(e->command).ok());
+    return *e;
+  };
+  const doc::TrackId keys = run(doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Midi, {}, "Keys")).tracks.at(0);
+  const doc::DeviceId a = run(doc::ops::addMetaDevice(*st.current(), st.ids(), keys, "sampler")).devices.at(0);
+  const doc::DeviceId b = run(doc::ops::addMetaDevice(*st.current(), st.ids(), keys, "sampler")).devices.at(0);
+  const auto load = [&](doc::DeviceId d) {
+    REQUIRE(views::withSampleFile(*r.ctx, r.file, "Load", [&](const doc::Project& p, doc::SampleId id) {
+              return doc::ops::setMetaData(p, d, "", "sampler", meta::samplerData(id.value));
+            }).ok());
+  };
+  const auto length = [&](doc::DeviceId d) {
+    const std::shared_ptr<dsp::SampleSlot> slot = r.link->metaSampleSlot(d, "", 0);
+    REQUIRE(slot != nullptr);
+    return slot->acquire()->level[0].length;
+  };
+  load(a);
+  r.link->flush();
+  REQUIRE(r.link->waitForSamples(10.0));
+  REQUIRE(length(a) == 24000);
+  r.write(0.25f, 48000);
+  load(b);
+  const auto was = length(a);
+  CHECK((was == 24000 || was == 48000));  // never silent: the old one until the new one is there
+  REQUIRE(r.link->waitForSamples(10.0));
+  CHECK(length(a) == 48000);
+  CHECK(length(b) == 48000);
+}
+
+TEST_CASE("BR25 changed file: one that cannot be played any more plays on as it was, and the status line says that") {
+  Rig r("pq_changed_unplayable", true);
+  views::SamplePlace at;
+  at.track = r.track;
+  REQUIRE(views::placeSample(*r.ctx, r.file, &at).ok());
+  REQUIRE(r.link->waitForSamples(10.0));
+  const media::SampleRef old = r.playing().at(0);
+  REQUIRE(old != nullptr);
+  r.write(0.25f, 48000, 9);  // (more channels than the playback takes)
+  at.at = 4 * kTicksPerWhole;
+  REQUIRE(views::placeSample(*r.ctx, r.file, &at).ok());
+  REQUIRE(r.link->waitForSamples(10.0));
+  REQUIRE(r.playing().size() == 2);
+  for (const media::SampleRef& s : r.playing()) CHECK(s == old);
+  CHECK(doc::samplesOf(*r.ctx->doc()).at(0).frames == 48000);  // what is in the file, not what plays
+  CHECK(r.ctx->status().find("Hit.wav has changed on disk but cannot be loaded: the song plays what was in it before") == 0);
+  CHECK(r.link->lastError() == r.ctx->status());
+  r.write(0.25f, 48000);
+  at.at = 8 * kTicksPerWhole;
+  REQUIRE(views::placeSample(*r.ctx, r.file, &at).ok());
+  REQUIRE(r.link->waitForSamples(10.0));
+  REQUIRE(r.playing().at(0) != nullptr);
+  CHECK(r.playing().at(0)->view().frames == 48000);
+  CHECK(r.ctx->status() == "Hit added");  // (the load's own line comes last; nothing says any more that it cannot be loaded)
+}
+
+TEST_CASE("BR25 changed file: one that could not be read when the song was opened is heard everywhere once it is repaired and loaded") {
+  Rig r("pq_repaired_file", true);
+  doc::DocumentStore& st = r.ctx->store();
+  const auto e = doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Midi, {}, "Keys");
+  REQUIRE(e.ok());
+  REQUIRE(st.dispatch(e->command).ok());
+  const auto m = doc::ops::addMetaDevice(*st.current(), st.ids(), e->tracks.at(0), "sampler");
+  REQUIRE(m.ok());
+  REQUIRE(st.dispatch(m->command).ok());
+  const doc::DeviceId d = m->devices.at(0);
+  REQUIRE(views::withSampleFile(*r.ctx, r.file, "Load", [&](const doc::Project& p, doc::SampleId id) {
+            return doc::ops::setMetaData(p, d, "", "sampler", meta::samplerData(id.value));
+          }).ok());
+  const std::string song = u8(r.dir / "Song.pqd");
+  REQUIRE(r.ctx->saveProjectAs(song).ok());
+  std::ofstream(fs::path(r.dir / "Hit.wav"), std::ios::binary) << "nothing to hear";
+  Rig o("pq_repaired_open", true);
+  REQUIRE(o.ctx->openProject(song).ok());
+  o.link->flush();
+  REQUIRE(o.link->waitForSamples(10.0));
+  const std::shared_ptr<dsp::SampleSlot> slot = o.link->metaSampleSlot(d, "", 0);
+  REQUIRE(slot != nullptr);
+  CHECK(slot->acquire()->level[0].length == 0);
+  r.write(0.25f, 48000);
+  views::SamplePlace at;
+  at.track = r.track;
+  REQUIRE(views::placeSample(*o.ctx, r.file, &at).ok());
+  REQUIRE(o.link->waitForSamples(10.0));
+  CHECK(slot->acquire()->level[0].length == 48000);
+  REQUIRE(o.playing().size() == 1);
+  REQUIRE(o.playing()[0] != nullptr);
+  CHECK(o.playing()[0]->view().frames == 48000);
+}
+
+TEST_CASE("BR25 changed file: a song whose file has changed since it was saved opens with the file as it is now, with nothing to save or undo") {
+  for (const bool again : {false, true}) {  // in a new window; in the one that had the song before
+    CAPTURE(again);
+    Rig r(again ? "pq_changed_open_again" : "pq_changed_open", true);
+    views::SamplePlace at;
+    at.track = r.track;
+    REQUIRE(views::placeSample(*r.ctx, r.file, &at).ok());
+    REQUIRE(r.link->waitForSamples(10.0));
+    const std::string song = u8(r.dir / "Song.pqd");
+    REQUIRE(r.ctx->saveProjectAs(song).ok());
+    std::unique_ptr<Rig> other;
+    if (again) r.ctx->newProject();
+    else other = std::make_unique<Rig>("pq_changed_open_new", true);
+    Rig& o = again ? r : *other;
+    r.write(0.25f, 48000);
+    REQUIRE(o.ctx->openProject(song).ok());
+    REQUIRE(o.link->waitForSamples(10.0));
+    REQUIRE(doc::samplesOf(*o.ctx->doc()).size() == 1);
+    CHECK(doc::samplesOf(*o.ctx->doc())[0].frames == 48000);
+    CHECK(doc::samplesOf(*o.ctx->doc())[0].contentHash == doc::fileIdentity(r.file)->hash);
+    REQUIRE(o.playing().size() == 1);
+    REQUIRE(o.playing()[0] != nullptr);
+    CHECK(o.playing()[0]->view().frames == 48000);
+    CHECK_FALSE(o.ctx->dirty());
+    CHECK_FALSE(o.ctx->store().history().canUndo());
+    CHECK(o.ctx->status().find("Hit has changed on disk") == 0);
+  }
 }

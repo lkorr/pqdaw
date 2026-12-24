@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "../support/ui_queue.h"
@@ -22,6 +23,8 @@
 #include "pq/document/modules.h"
 #include "pq/document/input_map.h"
 #include "pq/document/midi_file.h"
+#include "pq/document/samples.h"
+#include "pq/media/transients.h"
 #include "pq/media/wav_file.h"
 #include "pq/ui/test_driver.h"
 #include "pq/views/arrangement/arrangement.h"
@@ -32,6 +35,7 @@
 #include "pq/views/sample_analysis.h"
 #include "pq/views/sample_drop.h"
 #include "pq/views/shell/shell.h"
+#include "pq/views/waveforms.h"
 #include "views_test_util.h"
 
 using namespace pq;
@@ -454,6 +458,7 @@ struct Late {
       REQUIRE(f.dropFiles(files, f.at(f.audio, kBar), mods) == DropEffect::Copy);
       if (f.history() == h) break;  // (else they were all probed within the drop: again)
       REQUIRE(f.ctx.undo());
+      test::touch(files);
     }
     REQUIRE(f.history() == h);
     REQUIRE(f.ctx.fileProbes().wait(files, std::chrono::seconds(30)));
@@ -522,8 +527,9 @@ TEST_CASE("BR25 file drop: files that wait: the track gone by then, they go on n
     CHECK(l.ui.until([&] { return doc::samplesOf(*f.ctx.doc()).size() == files.size(); }, 10.0));
     CHECK(f.track(f.audio).clips.size() == 1);
   }
-  SUBCASE("another drag has cleared the probes") {
-    f.ctx.fileProbes().clear();
+  SUBCASE("another drag has them read again") {
+    test::touch(files);
+    (void)f.ctx.fileProbes().request(files);
     REQUIRE(st.cancelGesture().ok());
     CHECK(l.ui.until([&] { return doc::samplesOf(*f.ctx.doc()).size() == files.size(); }, 10.0));
   }
@@ -537,7 +543,7 @@ TEST_CASE("BR25 file drop: files that wait: the track gone by then, they go on n
   }
 }
 
-TEST_CASE("BR25 file probes: every drop waits for its own files; what is cleared or asked for meanwhile takes none of them away") {
+TEST_CASE("BR25 file probes: every drop waits for its own files; what is written to or asked for meanwhile takes none of them away") {
   Late l("own");
   const std::vector<std::string> many = l.wavs(60);
   const std::vector<std::string> two = {many[59], makeWav(l.f.dir, "Other.wav", 0.5)};
@@ -560,18 +566,20 @@ TEST_CASE("BR25 file probes: every drop waits for its own files; what is cleared
   int heard = 0;
   probes.setListener([&] { ++heard; });
   probes.whenRead(many, land("many", many, 0));
-  probes.clear();  // as a new drag of files does, most of them not begun
+  test::touch(many);
+  (void)probes.request(many);  // as a new drag of files does, most of them not begun
   probes.whenRead(two, land("two", two, 0));
-  probes.clear();
+  test::touch(two);
+  (void)probes.request(two);
   probes.setListener(nullptr);  // the drag has gone
   probes.whenRead(none, land("none", none, 1));  // it is known at once
   CHECK(landed.front() == "none");
   CHECK(l.ui.until([&] { return landed.size() == 3; }));
   CHECK(heard == 0);
-  // Nothing is waited for any more: forgotten like the rest.
-  probes.clear();
-  CHECK_FALSE(probes.ready(many));
-  CHECK_FALSE(probes.ready(two));
+  // Nothing waits any more: read once more, they land nowhere.
+  test::touch(many);
+  (void)probes.request(many);
+  REQUIRE(probes.wait(many, std::chrono::seconds(30)));
   (void)l.ui.pump();
   CHECK(landed.size() == 3);
 }
@@ -662,7 +670,6 @@ TEST_CASE("file drop: 100 files probed and committed within 300 ms" * doctest::t
   Fixture f("hundred_perf");
   double best = 1e9;
   for (int k = 0; k < 3; ++k) {
-    f.ctx.fileProbes().clear();
     best = std::min(best, dropHundred(f));
     REQUIRE(f.ctx.undo());
   }
@@ -821,6 +828,151 @@ struct AlsDialogs final : FileDialogs {
 };
 
 }  // namespace
+
+// ---- BR25: a sample file that has been written again since it was read ---------------------------------------------------
+// The probes kept what a file had been until another drag over a lane, and the song's entry for a file was used as it was,
+// whatever was in the file: a loop bounced again, longer, came in with its old length and its old picture.
+
+namespace {
+
+int64_t framesOf(const Fixture& f, size_t entry = 0) { return doc::samplesOf(*f.ctx.doc()).at(entry).frames; }
+int64_t drawnFrames(Fixture& f, size_t entry = 0) {
+  const media::WaveformOverview* o = f.ctx.waveforms().overview(doc::samplesOf(*f.ctx.doc()).at(entry).id);
+  return o != nullptr ? static_cast<int64_t>(o->frames()) : -1;
+}
+
+// Another program writes the file at `path` again, as `now` is. (A file that is just being read here cannot be.)
+void writeAgain(const std::string& path, const std::string& now) {
+  std::error_code ec;
+  for (int tries = 0; tries < 1000; ++tries) {
+    if (fs::copy_file(pathFromUtf8(now), pathFromUtf8(path), fs::copy_options::overwrite_existing, ec)) return;
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  FAIL("the file could not be written again: " << ec.message());
+}
+
+}  // namespace
+
+TEST_CASE("BR25 changed file: written again since the song has it, it is loaded as it is now, by any way; the song's own entry too") {
+  enum Way { Drop, Browser, Field, LiveSet };
+  for (const Way way : {Drop, Browser, Field, LiveSet}) {
+    CAPTURE(static_cast<int>(way));
+    Fixture f("changed" + std::to_string(way));
+    const std::string als = makeAls(f.dir);
+    const fs::path folder = f.dir / "Set" / "Samples" / "Imported";
+    const std::string tone = u8(folder / "tone.wav");  // 1 s
+    SamplePlace at;
+    at.track = f.audio;
+    REQUIRE(placeSample(f.ctx, tone, &at).ok());
+    REQUIRE(framesOf(f) == 48000);
+    REQUIRE(drawnFrames(f) == 48000);
+    const doc::AudioClip old = *f.track(f.audio).clips.at(0).audio;
+    const size_t h = f.history();
+    writeAgain(tone, makeWav(f.dir, "longer.wav", 2.5));  // bounced again, longer
+    at.at = 4 * kBar;
+    switch (way) {
+      case Drop: CHECK(f.dropFiles({tone}, f.at(f.audio, 3 * kBar)) == DropEffect::Copy); break;
+      case Browser: CHECK(placeSample(f.ctx, tone, &at).ok()); break;
+      case Field:
+        CHECK(withSampleFile(f.ctx, tone, "Use", [&](const doc::Project& p, doc::SampleId id) {
+                return doc::ops::addAudioClips(p, f.ctx.store().ids(), {}, std::vector<doc::ops::NewAudioClip>{{f.audio, 4 * kBar, id, {}}});
+              }).ok());
+        break;
+      case LiveSet: CHECK(f.dropFiles({als}, f.at(f.audio, 0)) == DropEffect::Copy); break;
+    }
+    CHECK(f.history() == h + 1);
+    const doc::Project& p = *f.ctx.doc();
+    REQUIRE(doc::samplesOf(p).size() == (way == LiveSet ? 2u : 1u));  // (a set brings entries of its own)
+    const Result<doc::FileIdentity> now = doc::fileIdentity(tone);
+    REQUIRE(now.ok());
+    for (const doc::SampleRef& s : doc::samplesOf(p)) {
+      CHECK(s.frames == 120000);
+      CHECK(s.contentHash == now->hash);
+      CHECK(s.size == now->size);
+    }
+    if (way != LiveSet) {
+      REQUIRE(f.track(f.audio).clips.size() == 2);
+      CHECK(f.track(f.audio).clips[1].audio->seconds == doctest::Approx(2.5));
+    }
+    CHECK(f.track(f.audio).clips[0].audio->seconds == old.seconds);  // the clip of before is as long as it was ...
+    CHECK(drawnFrames(f) == 120000);                                 // ... and shows what it plays now
+    REQUIRE(f.ctx.undo());  // the load alone: the old file is nowhere any more
+    CHECK(f.track(f.audio).clips.size() == 1);
+    CHECK(framesOf(f) == 120000);
+    REQUIRE(f.ctx.redo());
+    CHECK(framesOf(f) == 120000);
+  }
+}
+
+TEST_CASE("BR25 changed file: an analysis that is asked for while the file is loaded again answers with the new one, once") {
+  pq::test_support::UiQueue ui;  // before the context
+  Fixture f("changed_analysis");
+  f.ctx.setUiPoster(ui.poster());
+  const std::string loop = makeLoopWav(f.dir, "Loop.wav", 120.0, 2.0);
+  SamplePlace at;
+  at.track = f.audio;
+  REQUIRE(placeSample(f.ctx, loop, &at).ok());
+  std::vector<int64_t> answers;
+  f.ctx.sampleAnalysis().whenAnalysed(doc::samplesOf(*f.ctx.doc()).at(0).id, [&](const SampleAnalysisResult* a) {
+    answers.push_back(a != nullptr && a->transients != nullptr ? a->transients->frames : -1);
+  });
+  writeAgain(loop, makeLoopWav(f.dir, "Longer.wav", 120.0, 3.0));
+  at.at = 4 * kBar;
+  REQUIRE(placeSample(f.ctx, loop, &at).ok());
+  CHECK(ui.until([&] { return !answers.empty(); }, 10.0));
+  f.ctx.sampleAnalysis().waitIdle();
+  (void)ui.pump();
+  CHECK(answers == std::vector<int64_t>{144000});
+}
+
+TEST_CASE("BR25 changed file: a song that was saved has still nothing to save, also after Undo and after a drag that was taken back") {
+  Fixture f("changed_clean");
+  const std::string kick = makeWav(f.dir, "Kick.wav", 0.5);
+  SamplePlace at;
+  at.track = f.audio;
+  REQUIRE(placeSample(f.ctx, kick, &at).ok());
+  REQUIRE(f.ctx.saveProjectAs(u8(f.dir / "Song.pqd")).ok());
+  doc::DocumentStore& st = f.ctx.store();
+  double seconds = 0.5;
+  const auto again = [&] {
+    seconds += 0.5;
+    writeAgain(kick, makeWav(f.dir, "longer.wav", seconds));
+    REQUIRE(f.ctx.fileProbes().readNow(kick).ok());
+    CHECK(framesOf(f) == static_cast<int64_t>(seconds * 48000.0));
+  };
+  again();
+  CHECK_FALSE(f.ctx.dirty());
+  REQUIRE(st.dispatch(doc::RenameTrack{f.audio, "Edited"}).ok());
+  again();
+  CHECK(f.ctx.dirty());
+  REQUIRE(f.ctx.undo());
+  CHECK_FALSE(f.ctx.dirty());
+  REQUIRE(st.beginGesture("Drag").ok());
+  REQUIRE(st.dispatch(doc::RenameTrack{f.audio, "Dragged"}).ok());
+  again();
+  CHECK(f.ctx.dirty());
+  REQUIRE(st.cancelGesture().ok());
+  CHECK_FALSE(f.ctx.dirty());
+}
+
+TEST_CASE("BR25 changed file: one that nobody has written to is not read again; one with a new time is, and changes nothing when it is the same") {
+  Fixture f("unchanged");
+  const std::string kick = makeWav(f.dir, "Kick.wav", 0.5), snare = makeWav(f.dir, "Snare.wav", 0.5);
+  FileProbes& probes = f.ctx.fileProbes();
+  SamplePlace at;
+  at.track = f.audio;
+  REQUIRE(placeSample(f.ctx, kick, &at).ok());
+  CHECK(f.dropFiles({kick, snare}, f.at(f.audio, 2 * kBar)) == DropEffect::Copy);
+  CHECK(f.dropFiles({snare, kick}, f.at(f.audio, 4 * kBar)) == DropEffect::Copy);
+  CHECK(probes.filesRead() == 2);
+  CHECK(f.preloaded.size() == 2);  // the playback's loader hears of a file as often as it is read
+  const std::shared_ptr<const doc::SampleList> table = f.ctx.doc()->samples;
+  test::touch(kick);
+  REQUIRE(placeSample(f.ctx, kick, &at).ok());
+  CHECK(probes.filesRead() == 3);
+  CHECK(f.preloaded.size() == 3);
+  CHECK(f.ctx.doc()->samples == table);
+}
 
 TEST_CASE("file drop: an .als on the lanes adds the set's tracks after the project's (its timing only into a project "
           "without clips, as MF.2), one undo step, the report on the status line") {

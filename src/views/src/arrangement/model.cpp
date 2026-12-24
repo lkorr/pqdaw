@@ -271,7 +271,9 @@ AudioLayout makeAudioLayout(const doc::Project& p, doc::TrackId track, const doc
   L.clip = clip;
   L.tempo = &p.timeline->tempoMap;
   L.timeline = p.timeline;
+  L.samples = p.samples;
   if (const doc::SampleRef* s = doc::findSample(p, clip->sample)) {
+    L.content = s->contentHash;
     L.rate = s->rate;
     L.frames = std::max<int64_t>(1, s->frames);
     L.channels = std::max<uint32_t>(1, s->channels);
@@ -383,7 +385,11 @@ AudioLayout& Model::audioLayout(const ArrangementRow& row, const doc::AudioClipP
   const Ticks pl = wi != nullptr ? wi->playLength : std::max<Ticks>(clip->length, 1);
   const doc::TuningDef* const steps = stepsTuning(*shown, row, *clip);
   AudioLayout& L = audio_[clip.get()];
-  if (L.clip != clip || L.tempo != &shown->timeline->tempoMap || L.tuning != steps || L.warpKey != key || L.playStart != ps ||
+  // Another table: is what it says of the clip's sample what the layout was made of?
+  const doc::SampleRef* const ref = L.clip == clip && L.samples != shown->samples ? doc::findSample(*shown, clip->sample) : nullptr;
+  const bool sameFile = ref == nullptr || (ref->contentHash == L.content && ref->frames == L.frames && ref->rate == L.rate && ref->channels == L.channels);
+  if (sameFile) L.samples = shown->samples;
+  if (!sameFile || L.clip != clip || L.tempo != &shown->timeline->tempoMap || L.tuning != steps || L.warpKey != key || L.playStart != ps ||
       L.playLength != pl) {
     L = makeAudioLayout(*shown, row.id, clip);  // a reused entry's tile showed another clip: reset with it
     L.tuning = steps;

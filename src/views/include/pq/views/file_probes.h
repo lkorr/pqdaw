@@ -11,6 +11,11 @@
 // lengths. Without a poster (tests, scenes) the workers still run; callers poll ready() or block in wait().
 // What is dropped goes in through whenRead(): each drop waits for its own files, whatever is dragged or dropped meanwhile.
 //
+// Every way to load a sample file asks here (a drag, a drop, the browser, the sample picker, a device's own field, a Live
+// Set), and here it is decided whether what is known of a file still holds (BR25): request() looks at its size and time
+// (one attribute read, only then: never for something that is only painted) and reads it again when something has written
+// to it since. What it is now goes into the entries the song has for it (ViewContext::sampleFilesRead) and to the preloader.
+//
 // Not RT code. UI thread, except the workers.
 
 #include <chrono>
@@ -26,6 +31,8 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
+
+#include "pq/core/result.h"
 
 namespace pq::views {
 
@@ -53,6 +60,7 @@ struct ProbedFile {
   double rate = 0;
   uint32_t channels = 0;
   uint64_t size = 0;
+  int64_t mtime = 0;  // of the last write when it was read (media::FileIdentity)
   uint64_t contentHash = 0;
   double bpm = 0;  // acid chunk or file name (0: unknown)
   std::string displayName;  // the file name without its extension
@@ -69,7 +77,8 @@ public:
   FileProbes(const FileProbes&) = delete;
   FileProbes& operator=(const FileProbes&) = delete;
 
-  // Starts probing the paths not seen yet (and preloads new audio files); returns a snapshot of each, in order.
+  // Starts probing the paths not seen yet, those that could not be read, and those something has written to since (and
+  // preloads these audio files); returns a snapshot of each, in order.
   std::vector<ProbedFile> request(std::span<const std::string> paths);
   // Snapshots without starting anything (Pending for unknown paths).
   std::vector<ProbedFile> snapshot(std::span<const std::string> paths) const;
@@ -79,15 +88,17 @@ public:
   bool wait(std::span<const std::string> paths, std::chrono::milliseconds timeout) const;
   // Called on the UI thread (through the context's poster) whenever results arrived. One listener: what a drag hovers on.
   void setListener(std::function<void()> fn) { listener_ = std::move(fn); }
-  // Forgets every result (the next request probes again: the files may have changed), but not those a drop waits for.
-  void clear();
   // A drop of these files: `land` gets their probes (Ready or Failed) when every one has been read and no gesture is open
   // (ViewContext::applyFromBackground): as a rule now. Without a UI poster it waits for the files here, at most 30 s. Not called
   // when another project was opened meanwhile (the status line says so).
   using Land = std::function<void(const std::vector<ProbedFile>& files)>;
   void whenRead(std::vector<std::string> paths, Land land);
+  // One file, now: waits for it here, at most 10 s. An error: what is wrong with it.
+  Result<ProbedFile> readNow(const std::string& path);
 
   uint32_t workers() const noexcept { return static_cast<uint32_t>(threads_.size()); }
+  // Audio files queued to be read so far (tests: one that nobody has written to is not read again). UI thread.
+  uint64_t filesRead() const noexcept { return filesRead_; }
 
 private:
   struct Drop {
@@ -111,6 +122,7 @@ private:
   std::function<void()> listener_;
   std::shared_ptr<char> life_ = std::make_shared<char>();
   std::vector<Drop> drops_;  // UI thread: whenRead, in the order they came
+  uint64_t filesRead_ = 0;   // UI thread
 };
 
 }  // namespace pq::views

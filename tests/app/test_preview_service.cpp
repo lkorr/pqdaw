@@ -147,6 +147,26 @@ TEST_CASE("preview service: with the head loaded on selection, the next device c
   CHECK_FALSE(svc.attached());
 }
 
+TEST_CASE("BR25 changed file: a preview plays the file as it is now, also one that was heard before") {
+  Rig r;
+  PreviewService svc(r.link->samplePool(), r.link->engine().config().sampleRate, r.out.get());
+  views::PreviewRequest req;
+  const auto peak = [&] {
+    svc.play(req);
+    float pk = 0.0f;
+    for (int i = 0; i < 4; ++i) pk = std::max(pk, r.callback());
+    svc.stop();
+    for (int i = 0; i < 2; ++i) (void)r.callback();
+    return pk;
+  };
+  req.path = r.wav("again.wav", 1.0, 0.5f);
+  const float loud = peak();
+  CHECK(loud > 0.1f);
+  CHECK(peak() == doctest::Approx(loud));
+  (void)r.wav("again.wav", 1.0, 0.05f);
+  CHECK(peak() == doctest::Approx(0.1f * loud).epsilon(0.01));
+}
+
 TEST_CASE("preview service (TB.5): a tab switched away from while it plays is stopped for good: no cue source, no stream kept, not playing") {
   Rig r;
   PreviewService svc(r.link->samplePool(), r.link->engine().config().sampleRate, r.out.get());

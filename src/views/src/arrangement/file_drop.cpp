@@ -59,7 +59,6 @@ void FileDrop::classify(const DragPayload& p) {
   als_.clear();
   presets_ = others_ = 0;
   FileProbes& probes = view_.context().fileProbes();
-  probes.clear();  // a new session: files may have changed since the last one
   const std::vector<ProbedFile> all = probes.request(paths_);  // starts probing + preloading the audio files
   for (const ProbedFile& f : all) {
     switch (f.kind) {

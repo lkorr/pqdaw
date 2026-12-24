@@ -2,7 +2,6 @@
 
 #include "pq/views/als_import.h"
 
-#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -48,13 +47,9 @@ Result<AlsImported> importAbletonSet(ViewContext& ctx, const std::string& path, 
   opt.projectDir = ctx.projectDir();
   // Samples: the context's probes (the browser's and the drops'), one file at a time.
   opt.probe = [&ctx](std::string_view p) -> Result<doc::SampleProbe> {
-    FileProbes& probes = ctx.fileProbes();
-    const std::string paths[1] = {std::string(p)};
-    (void)probes.request(paths);
-    if (!probes.wait(paths, std::chrono::seconds(10))) return Error{ErrorCode::Io, "not read in time", {}};
-    const ProbedFile f = probes.snapshot(paths)[0];
-    if (f.state != ProbedFile::State::Ready) return Error{ErrorCode::Io, f.error.empty() ? std::string("unreadable") : f.error, {}};
-    return doc::SampleProbe{f.frames, f.rate, f.channels};
+    const Result<ProbedFile> f = ctx.fileProbes().readNow(std::string(p));
+    if (!f) return f.error();
+    return doc::SampleProbe{f->frames, f->rate, f->channels};
   };
   // AL.3: plug-ins by class id among the scanned ones.
   const auto catalog = ctx.pluginCatalog();
@@ -64,7 +59,8 @@ Result<AlsImported> importAbletonSet(ViewContext& ctx, const std::string& path, 
     return std::nullopt;
   };
   doc::ops::AlsImportReport rep;
-  auto e = doc::ops::importAls(*ctx.doc(), ctx.store().ids(), *set, opt, &rep);
+  const doc::Snapshot into = ctx.doc();  // (held: a sample the song has too may change its entry meanwhile)
+  auto e = doc::ops::importAls(*into, ctx.store().ids(), *set, opt, &rep);
   if (!e) return std::move(e).error();
   // The plug-ins' stored states, handed to their instances before the edit creates them (as a device preset's).
   for (auto& [device, blob] : rep.pluginStates) ctx.seedPluginState(device, std::move(blob));

@@ -75,6 +75,7 @@ struct RenderEditJob;
 class Waveforms;       // pq/views/waveforms.h (T5.5)
 class SampleAnalysis;  // pq/views/sample_analysis.h (T6.8)
 class FileProbes;      // pq/views/file_probes.h (T5.7)
+struct ProbedFile;
 class NotePreviews;    // pq/views/note_preview.h (AP.7)
 class Library;         // pq/views/browser/library.h (T5.10)
 class ModulationSource;  // pq/views/device_chain/wiring.h (T4.7)
@@ -1425,8 +1426,13 @@ public:
   // --- drops (T5.7; pq/views/file_probes.h, pq/views/sample_drop.h) ---
   // What dragged files are, probed off the UI thread while they hover.
   FileProbes& fileProbes() noexcept { return *probes_; }
-  // Called with the absolute path (doc::absoluteSamplePath form) of every audio file a drag brings in, the first time
-  // it hovers: the app loads it into the playback link's sample pool so it plays at once after the drop. Null: none.
+  // BR25: these files have been read (the probes; the playback's loader): the song's entries for them say what is in them
+  // now — length, rate, channels, content —, in the whole history and without an undo step, as a relink: what was in them
+  // before is nowhere any more. A song that had nothing to save still has not. Nothing when they say so already.
+  void sampleFilesRead(std::span<const ProbedFile> files);  // (pq/views/file_probes.h)
+  // Called with the absolute path (doc::absoluteSamplePath form) of every audio file the probes read (a drag brings it in,
+  // the first time it hovers; it is loaded in another way; something has written to it since): the app loads it into the
+  // playback link's sample pool so it plays at once after the drop. Null: none.
   using SamplePreloader = std::function<void(const std::string& absPath)>;
   void setSamplePreloader(SamplePreloader fn) { preload_ = std::move(fn); }
   const SamplePreloader& samplePreloader() const noexcept { return preload_; }
@@ -1554,6 +1560,7 @@ private:
   // T5.8: resolve the table, relocate what moved (no undo step; not from inside a store notification), update the
   // missing set.
   void refreshSamples(bool relocate = true);
+  void samplesResolved();  // tells who keeps something by a sample's file
   void finishCollect();   // T5.8: the UI-thread end of a collect (relocate, save, status)
   void registerGlobalActions();
   void declareViewActions(std::span<const std::string_view> ids);

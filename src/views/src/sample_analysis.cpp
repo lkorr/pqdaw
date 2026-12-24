@@ -32,6 +32,10 @@ bool analyse(const media::TransientRequest& r, const std::atomic<bool>* stop, Sa
   out.pitch = (*p)->estimate;
   return true;
 }
+uint64_t hashOf(const ViewContext& ctx, doc::SampleId id) {
+  const doc::SampleRef* s = doc::findSample(*ctx.doc(), id);
+  return s != nullptr ? s->contentHash : 0;
+}
 }  // namespace
 
 struct SampleAnalysis::Inbox {
@@ -57,6 +61,7 @@ SampleAnalysis::Entry& SampleAnalysis::entry(doc::SampleId id) {
   if (it == entries_.end()) {
     Entry e;
     e.path = ctx_.samplePath(id);
+    e.hash = hashOf(ctx_, id);
     it = entries_.emplace(id.value, std::move(e)).first;
   }
   return it->second;
@@ -87,11 +92,12 @@ void SampleAnalysis::request(doc::SampleId id, Entry& e) {
   }
   std::weak_ptr<Inbox> weak = inbox_;
   const std::atomic<bool>* stop = &worker_->stopping();
-  worker_->post([weak, r, id = id.value, gen = generation_, path = e.path, stop] {
+  worker_->post([weak, r, id = id.value, gen = generation_, path = e.path, hash = e.hash, stop] {
     Arrival a;
     a.id = id;
     a.generation = gen;
     a.path = path;
+    a.hash = hash;
     a.failed = !analyse(r, stop, a.result);
     std::shared_ptr<Inbox> in = weak.lock();
     if (!in) return;
@@ -152,7 +158,7 @@ void SampleAnalysis::drain() {
   for (Arrival& a : got) {
     if (a.generation != generation_) continue;
     auto it = entries_.find(a.id);
-    if (it == entries_.end() || it->second.path != a.path) continue;
+    if (it == entries_.end() || it->second.path != a.path || it->second.hash != a.hash) continue;
     Entry& e = it->second;
     e.done = true;
     e.failed = a.failed;
@@ -171,14 +177,25 @@ void SampleAnalysis::drain() {
 }
 
 void SampleAnalysis::samplesResolved() {
+  std::vector<doc::SampleId> again;  // somebody waits for them: the file as it is now is analysed
   for (auto it = entries_.begin(); it != entries_.end();) {
-    if (ctx_.samplePath(doc::SampleId{it->first}) != it->second.path && it->second.waiting.empty()) {
+    const doc::SampleId id{it->first};
+    Entry& e = it->second;
+    const bool samePath = ctx_.samplePath(id) == e.path;
+    const uint64_t hash = hashOf(ctx_, id);
+    if (e.waiting.empty() && (!samePath || hash != e.hash)) {
       it = entries_.erase(it);
       ++revision_;
-    } else {
-      ++it;
+      continue;
     }
+    if (samePath && hash != e.hash) {
+      e.hash = hash;
+      again.push_back(id);
+    }
+    ++it;
   }
+  for (const doc::SampleId id : again)  // (may answer at once, and what is told may ask for others)
+    if (const auto it = entries_.find(id.value); it != entries_.end()) request(id, it->second);
 }
 
 void SampleAnalysis::clear() {

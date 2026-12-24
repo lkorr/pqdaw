@@ -7,8 +7,10 @@
 // (doc::saveProject: the same steps plus failure injection for its tests).
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -29,6 +31,16 @@ inline std::string genericUtf8Of(const std::filesystem::path& p) {  // '/' separ
   const std::u8string u = p.generic_u8string();
   return std::string(reinterpret_cast<const char*>(u.data()), u.size());
 }
+
+// Whether something has written to a file since it was read: its size and the time of the last write (100 ns ticks since
+// 1601, as media::FileIdentity has them). One attribute read, the file is not opened; none: no file there.
+struct FileStamp {
+  uint64_t size = 0;
+  int64_t mtime = 0;
+  bool folder = false;
+  friend bool operator==(const FileStamp&, const FileStamp&) = default;
+};
+std::optional<FileStamp> fileStamp(const std::filesystem::path& file) noexcept;
 
 Status writeFileAtomic(const std::filesystem::path& file, const void* bytes, std::size_t size);
 

@@ -5,7 +5,7 @@
 
 #include <algorithm>
 #include <filesystem>
-#include <unordered_set>
+#include <optional>
 #include <utility>
 
 #include "pq/document/samples.h"
@@ -72,19 +72,23 @@ std::vector<ProbedFile> FileProbes::request(std::span<const std::string> paths) 
     std::lock_guard lock(mutex_);
     for (const std::string& p : paths) {
       auto it = files_.find(p);
-      if (it == files_.end()) {
+      if (it == files_.end() || it->second.state != ProbedFile::State::Pending) {
+        const fs::path fp = pathFromUtf8(p);
+        const std::optional<FileStamp> now = fileStamp(fp);
+        if (it != files_.end() && it->second.kind == ProbedFile::Kind::Audio && it->second.state == ProbedFile::State::Ready && now &&
+            *now == FileStamp{it->second.size, it->second.mtime}) {  // read already, and nothing has written to it since
+          out.push_back(it->second);
+          continue;
+        }
         ProbedFile f;
         f.path = p;
-        std::error_code ec;
-        const fs::path fp = pathFromUtf8(p);
-        const fs::file_status st = fs::status(fp, ec);
         f.absPath = doc::absoluteSamplePath(doc::storedSamplePath(p, ctx_.projectDir()), ctx_.projectDir());
         f.displayName = utf8Of(fp.stem());
-        if (ec || !fs::exists(st)) {
+        if (!now) {
           f.kind = ProbedFile::Kind::Missing;
           f.state = ProbedFile::State::Failed;
           f.error = "not found";
-        } else if (fs::is_directory(st)) {
+        } else if (now->folder) {
           f.kind = ProbedFile::Kind::Folder;
           f.state = ProbedFile::State::Ready;
         } else {
@@ -92,12 +96,13 @@ std::vector<ProbedFile> FileProbes::request(std::span<const std::string> paths) 
           if (f.kind == ProbedFile::Kind::Audio) {
             queue_.push_back(p);
             queued = true;
+            ++filesRead_;
             preload.push_back(f.absPath);
           } else {
             f.state = ProbedFile::State::Ready;
           }
         }
-        it = files_.emplace(p, std::move(f)).first;
+        it = files_.insert_or_assign(p, std::move(f)).first;
       }
       out.push_back(it->second);
     }
@@ -148,20 +153,6 @@ bool FileProbes::wait(std::span<const std::string> paths, std::chrono::milliseco
   });
 }
 
-void FileProbes::clear() {
-  std::unordered_set<std::string_view> kept;
-  for (const Drop& d : drops_) kept.insert(d.paths.begin(), d.paths.end());
-  std::lock_guard lock(mutex_);
-  // M5 review M16: queued (not yet in flight) files are forgotten with their queue entry. They stayed Pending, so a
-  // re-hover's request() never queued them again and a drop waiting for them never committed.
-  std::erase_if(queue_, [&](const std::string& p) {
-    if (kept.contains(p)) return false;
-    files_.erase(p);
-    return true;
-  });
-  std::erase_if(files_, [&](const auto& kv) { return kv.second.state != ProbedFile::State::Pending && !kept.contains(kv.first); });
-}
-
 void FileProbes::whenRead(std::vector<std::string> paths, Land land) {
   (void)request(paths);
   Drop d{std::move(paths), std::move(land), ctx_.store().serial()};
@@ -176,11 +167,25 @@ void FileProbes::whenRead(std::vector<std::string> paths, Land land) {
 }
 
 void FileProbes::finish(Drop drop) {
-  // With the probes as they are now: while the edit waits another drag may clear them.
+  // With the probes as they are now: while the edit waits a file may be read again.
   (void)ctx_.applyFromBackground([&ctx = ctx_, files = snapshot(drop.paths), land = std::move(drop.land), document = drop.document] {
-    if (ctx.store().serial() == document) land(files);
-    else ctx.setStatus("The dropped files were not imported: another project was opened meanwhile");  // (its tracks were the other's)
+    if (ctx.store().serial() == document) {
+      ctx.sampleFilesRead(files);
+      land(files);
+    } else {
+      ctx.setStatus("The dropped files were not imported: another project was opened meanwhile");  // (its tracks were the other's)
+    }
   });
+}
+
+Result<ProbedFile> FileProbes::readNow(const std::string& path) {
+  const std::string paths[1] = {path};
+  (void)request(paths);
+  if (!wait(paths, std::chrono::seconds(10))) return Error{ErrorCode::Io, "it was not read in time", {}};
+  std::vector<ProbedFile> f = snapshot(paths);
+  if (f[0].state != ProbedFile::State::Ready) return Error{ErrorCode::Io, f[0].error.empty() ? std::string("unreadable") : f[0].error, {}};
+  ctx_.sampleFilesRead(f);
+  return std::move(f[0]);
 }
 
 void FileProbes::worker() {
@@ -200,9 +205,7 @@ void FileProbes::worker() {
     bool post = false;
     {
       std::lock_guard lock(mutex_);
-      const auto it = files_.find(path);
-      if (it == files_.end()) continue;  // cleared meanwhile
-      ProbedFile& f = it->second;
+      ProbedFile& f = files_.at(path);
       if (!info) {
         f.state = ProbedFile::State::Failed;
         f.error = info.error().message;
@@ -221,6 +224,7 @@ void FileProbes::worker() {
           std::error_code ec;
           f.size = static_cast<uint64_t>(fs::file_size(fp, ec));
         }
+        f.mtime = info->identity.mtime;
         f.contentHash = *hash;
         f.bpm = info->bpm;
         f.state = ProbedFile::State::Ready;

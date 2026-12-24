@@ -6,6 +6,7 @@
 #include <bit>
 #include <chrono>
 #include <optional>
+#include <utility>
 #include <cmath>
 #include <filesystem>
 #include <mutex>
@@ -25,6 +26,7 @@
 #include "pq/meta/imager.h"
 #include "pq/engine/clip_player.h"
 #include "pq/media/transients.h"
+#include "pq/views/file_probes.h"
 
 namespace pq::app {
 
@@ -190,11 +192,14 @@ std::string ProjectLink::samplePathOf(const doc::Project& p, doc::SampleId id) {
   return {};
 }
 
-void ProjectLink::requestLoad(const std::string& path) {
+void ProjectLink::requestLoad(const std::string& path, bool check) {
   {
     std::lock_guard lock(loadMutex_);
-    if (loaded_.count(path) != 0) return;
-    loaded_.emplace(path, LoadedSample{});
+    const auto [it, fresh] = loaded_.try_emplace(path);
+    if (!fresh) {
+      if (!check || !it->second.done || it->second.again) return;
+      it->second.again = true;
+    }
     loadQueue_.push_back(path);
     ++loadsPending_;
   }
@@ -253,9 +258,11 @@ void ProjectLink::loaderMain() {
         {
           std::lock_guard l2(loadMutex_);
           LoadedSample& e = loaded_[pinPath];
-          e.pinDone = true;
-          if (r.ok()) e.pin = std::move(r.value());
-          else e.pinError = r.error().message;
+          if (e.ref == pinSample) {  // (else loaded again meanwhile: refreshMetaSamples asks for a pin on what is there now)
+            e.pinDone = true;
+            if (r.ok()) e.pin = std::move(r.value());
+            else e.pinError = r.error().message;
+          }
           --loadsPending_;
           post = post_;
         }
@@ -324,17 +331,44 @@ void ProjectLink::loaderMain() {
       loadCv_.notify_all();
       continue;
     }
-    auto r = loaderCall([&] { return pool_->load(pathFromUtf8(path)); });  // probe + decode (or head + stream source): may take a while
+    media::SampleRef have;  // BR25: loaded before; again only when something has written to the file since
+    {
+      std::lock_guard lock(loadMutex_);
+      if (const auto l = loaded_.find(path); l != loaded_.end()) have = l->second.ref;
+    }
+    if (have != nullptr) {
+      const media::FileIdentity& id = have->info().identity;
+      const std::optional<FileStamp> now = fileStamp(pathFromUtf8(path));
+      if (!now || *now != FileStamp{id.size, id.mtime}) have.reset();
+    }
+    auto r = have != nullptr ? Result<media::SampleRef>(have)
+                             : loaderCall([&] { return pool_->load(pathFromUtf8(path)); });  // probe + decode (or head + stream source): may take a while
     std::function<void(std::function<void()>)> post;
+    media::PinRef unpin;  // (outside loadMutex_: it takes the pool's lock)
+    media::SampleRef old;
     {
       std::lock_guard lock(loadMutex_);
       LoadedSample& e = loaded_[path];
       e.done = true;
-      if (r.ok()) e.ref = std::move(r.value());
-      else e.error = r.error().message;
+      e.again = false;
+      if (r.ok() && e.ref != r.value()) {
+        samplesGone_.push_back(path);
+        unpin = std::move(e.pin);
+        e.pin.reset();
+        e.pinAsked = e.pinDone = false;
+        e.pinError.clear();
+        old = std::exchange(e.ref, std::move(r.value()));
+        e.error.clear();
+      } else if (!r.ok() && e.ref == nullptr) {  // (one that cannot be loaded again plays as it was)
+        e.error = r.error().message;
+      }
+      loadsDone_.emplace_back(path, r.ok() ? std::string() : r.error().message);
       --loadsPending_;
       post = post_;
     }
+    have.reset();
+    old.reset();
+    unpin.reset();
     samplesArrived_.store(true, std::memory_order_release);
     loadCv_.notify_all();
     if (post) post([alive = std::weak_ptr<int>(alive_), this] {
@@ -346,15 +380,60 @@ void ProjectLink::loaderMain() {
 void ProjectLink::takeLoadedSamples() {
   if (sampleRefreshDue_.load(std::memory_order_acquire) && current_) refreshMetaSamples();  // SM.2 (a compile's)
   if (!samplesArrived_.exchange(false, std::memory_order_acq_rel) || !current_) return;
+  std::vector<std::pair<std::string, std::string>> done;
+  std::vector<std::string> gone;
   {
     std::lock_guard lock(loadMutex_);
+    done.swap(loadsDone_);
+    gone.swap(samplesGone_);
     for (const auto& [path, e] : loaded_) {
       if (!e.done || e.error.empty()) continue;
       setError("Could not load " + path + ": " + e.error);
     }
   }
+  if (!gone.empty()) {  // BR25: the Samplers that play them: published again
+    std::lock_guard lock(mutex_);
+    for (MetaSlot& m : metaSlots_)
+      if (std::find(gone.begin(), gone.end(), m.samplePath) != gone.end()) m.samplePublished = false;
+  }
+  tellSamplesRead(done);
   publishAudio(*current_);
   refreshMetaSamples();  // SM.2: the loads and pins a Sampler waited for
+}
+
+// BR25: the loader has every file the song plays in its hands: what is in them goes into the song's entries (a file that
+// has changed since the song was saved), with no other read. One that cannot be loaded any more plays as it was, and says so.
+void ProjectLink::tellSamplesRead(std::span<const std::pair<std::string, std::string>> done) {
+  if (ctx_ == nullptr || done.empty()) return;
+  std::vector<views::ProbedFile> files;
+  files.reserve(done.size());
+  std::string failed;
+  {
+    std::lock_guard lock(loadMutex_);
+    for (const auto& [path, why] : done) {
+      const auto l = loaded_.find(path);
+      if (l == loaded_.end() || l->second.ref == nullptr || l->second.again) continue;  // (again: told when it has been looked at)
+      if (!why.empty()) {
+        failed = utf8Of(pathFromUtf8(path).filename()) + " has changed on disk but cannot be loaded: the song plays what was in it before (" + why + ")";
+        continue;
+      }
+      const media::SampleInfo& info = l->second.ref->info();
+      views::ProbedFile f;
+      f.absPath = path;
+      f.kind = views::ProbedFile::Kind::Audio;
+      f.state = views::ProbedFile::State::Ready;
+      f.frames = static_cast<int64_t>(info.frames);
+      f.rate = static_cast<double>(info.sampleRate);
+      f.channels = info.channels;
+      f.size = info.identity.size;
+      f.contentHash = l->second.ref->contentHash();
+      files.push_back(std::move(f));
+    }
+  }
+  ctx_->sampleFilesRead(files);
+  if (failed.empty()) return;
+  ctx_->setStatus(failed);
+  setError(std::move(failed));
 }
 
 void ProjectLink::scheduleSampleRefresh() {

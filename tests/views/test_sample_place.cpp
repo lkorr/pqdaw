@@ -235,7 +235,7 @@ struct Fixture {
       REQUIRE(dropFiles({path}, pos) == DropEffect::Copy);
       if (history() == h) break;  // (else it was read within the drop: again)
       REQUIRE(ctx.undo());
-      ctx.fileProbes().clear();
+      views::test::touch(path);
     }
     REQUIRE(history() == h);
   }
@@ -468,7 +468,7 @@ TEST_CASE("BR25 sample drop: probed during a drag, the Sampler is placed after i
       REQUIRE(f.dropFiles({a}, at) == DropEffect::Copy);
       if (f.history() == h) break;  // (else it was probed within the drop: again)
       REQUIRE(f.ctx.undo());
-      f.ctx.fileProbes().clear();
+      views::test::touch(a);
     }
     REQUIRE(f.history() == h);
     REQUIRE(f.ctx.fileProbes().wait(std::vector<std::string>{a}, std::chrono::seconds(30)));

@@ -184,6 +184,8 @@ struct AudioLayout {
   // file and what a warped one's rendered waveform is; and its slot, held.
   const doc::TuningDef* tuning = nullptr;
   doc::TuningSlotPtr tuningSlot;
+  std::shared_ptr<const doc::SampleList> samples;  // the table that says the next four (BR25: what is in a file can change)
+  uint64_t content = 0;             // the sample's contentHash (with it renderKey changes)
   double rate = 48000.0;            // the sample's rate
   int64_t frames = 1;
   uint32_t channels = 1;

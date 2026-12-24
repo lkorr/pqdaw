@@ -642,8 +642,9 @@ public:
   bool waitForSamples(double timeoutSeconds = 60.0);
   // T5.7: starts loading a file a drag brings in (the views' sample preloader: ViewContext::setSamplePreloader), so it
   // is in the pool when the drop commits and plays at once. `absPath` is in doc::absoluteSamplePath form (the path a
-  // later publish asks for). UI thread.
-  void preloadSample(const std::string& absPath) { requestLoad(absPath); }
+  // later publish asks for). UI thread. BR25: one that is loaded already is loaded again when something has written to the
+  // file since (its size and time, looked at on the loader's thread); what plays it gets the new one when it is there.
+  void preloadSample(const std::string& absPath) { requestLoad(absPath, true); }
   // Whether the load of `absPath` has finished (successfully or not). Any thread (tests).
   bool sampleLoadFinished(const std::string& absPath) const;
   // The audio sequence image the link published last (owned by the engine's timeline; valid until the next publish).
@@ -1192,7 +1193,8 @@ private:
   // Publishes the audio sequence image when a description or a sample changed (force: always; a new engine).
   void publishAudio(const doc::Project& p, bool force = false);
   std::string samplePathOf(const doc::Project& p, doc::SampleId id);  // "" = missing
-  void requestLoad(const std::string& path);
+  void requestLoad(const std::string& path, bool check = false);
+  void tellSamplesRead(std::span<const std::pair<std::string, std::string>> done);  // BR25: the song's entries for them (loadsDone_)
   // T5.x-perf-audio (Q151 item 1): decimated copies for a resident sample some clip reads faster than rate 2, built
   // on the loader thread (the player uses them from the block after they are published; until then it reads the
   // sample itself, at the stretched kernel's cost). AQ.19: also its copy at the engine's rate, for a clip that plays a
@@ -1448,6 +1450,7 @@ private:
   struct LoadedSample {
     media::SampleRef ref;
     bool done = false;
+    bool again = false;  // BR25: queued once more (`ref` plays on meanwhile)
     std::string error;
     // SM.2: a Sampler plays it: pinned resident on the loader (refreshMetaSamples asks; dropped when no Sampler wants
     // the path any more — the published slot entries hold their own references until they are retired).
@@ -1461,6 +1464,9 @@ private:
   std::deque<std::pair<media::SampleRef, uint32_t>> mipQueue_;  // (sample, levels) for the loader (loadMutex_)
   std::deque<std::pair<std::string, media::SampleRef>> pinQueue_;  // SM.2: (path, sample) to pin (loadMutex_)
   std::unordered_map<std::string, LoadedSample> loaded_;  // by absolute path (loadMutex_)
+  std::vector<std::pair<std::string, std::string>> loadsDone_;  // BR25: (path, why it failed) the loader has looked at since takeLoadedSamples (loadMutex_)
+  std::vector<std::string> samplesGone_;    // ... and of these the paths whose sample is another one than before (or none was)
+  bool checkSamples_ = false;               // UI thread: another song: its files may have changed since they were loaded
   uint32_t loadsPending_ = 0;
   bool loaderQuit_ = false;
   std::atomic<bool> samplesArrived_{false};

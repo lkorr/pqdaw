@@ -170,7 +170,6 @@ void ProjectPatchView::loadSampleFiles(std::vector<std::string> audio, graph::Po
   const uint32_t b = patch_.bandOf(track);
   if (b != kNone) at = {at.x - patch_.bands[b].x0, at.y - patch_.bands[b].y};
   ctx_.setStatus("Importing\xE2\x80\xA6");
-  ctx_.fileProbes().clear();  // as a new drag over the lanes: the files may have changed since they were read
   ctx_.fileProbes().whenRead(std::move(audio), [this, alive = std::weak_ptr<int>(alive_), at, track, replace](const std::vector<ProbedFile>& files) {
     if (!alive.expired()) commitSampleDrop(files, at, track, replace);
   });

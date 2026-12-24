@@ -1300,11 +1300,7 @@ void ViewContext::refreshSamples(bool relocate) {
         n.path = *r.relocated;
         moved.push_back(std::move(n));
       }
-  if (relocate && !moved.empty()) {
-    const bool clean = store_.current() == saved_;
-    store_.relocateSamples(moved);  // not an undo step; a project that was clean stays clean
-    if (clean) saved_ = store_.current();
-  }
+  if (relocate && !moved.empty()) store_.relocateSamples(moved, &saved_);  // not an undo step; a project that was clean stays clean
   resolvedFor_ = store_.current()->samples;
   resolvedDir_ = projectDir_;
   const size_t before = missing_.size();
@@ -1317,9 +1313,45 @@ void ViewContext::refreshSamples(bool relocate) {
                            }});
   else if (before != 0)
     setStatus("All samples found");
+  samplesResolved();
+}
+
+void ViewContext::samplesResolved() {
   waveforms_->samplesResolved();  // T5.5: overviews of files that changed are dropped
   sampleAnalysis_->samplesResolved();  // T6.8
   notify(view_change::kSamples);  // T5.4: the playback link follows which samples can play
+}
+
+void ViewContext::sampleFilesRead(std::span<const ProbedFile> files) {
+  std::unordered_map<std::string_view, const ProbedFile*> read;
+  for (const ProbedFile& f : files)
+    if (f.kind == ProbedFile::Kind::Audio && f.state == ProbedFile::State::Ready && f.contentHash != 0) read[f.absPath] = &f;
+  if (read.empty()) return;
+  std::vector<doc::SampleRef> now;
+  std::string name;
+  for (const doc::SampleResolution& r : sampleRes_) {
+    const auto it = read.find(r.path);
+    const doc::SampleRef* old = it != read.end() ? doc::findSample(*store_.current(), r.id) : nullptr;
+    if (old == nullptr) continue;
+    const ProbedFile& f = *it->second;
+    // The same content: nothing to say (what is made of it may differ: a recording's entry has at most two channels).
+    if (f.size == old->size && f.contentHash == old->contentHash) continue;
+    if (old->contentHash == 0 && f.size == old->size && f.frames == old->frames && f.rate == old->rate && f.channels == old->channels) continue;
+    doc::SampleRef n = *old;
+    n.frames = f.frames;
+    n.rate = f.rate;
+    n.channels = f.channels;
+    n.size = f.size;
+    n.contentHash = f.contentHash;
+    if (now.empty()) name = n.displayName;
+    now.push_back(std::move(n));
+  }
+  if (now.empty()) return;
+  store_.relocateSamples(now, &saved_);
+  resolvedFor_ = store_.current()->samples;  // the same files at the same paths: nothing to look for
+  setStatus((now.size() == 1 ? name + " has" : std::to_string(now.size()) + " samples have") + " changed on disk: the song plays " +
+            (now.size() == 1 ? "it as it is now" : "them as they are now"));
+  samplesResolved();
 }
 
 bool ViewContext::sampleAvailable(doc::SampleId id) const noexcept {

@@ -915,6 +915,9 @@ void ProjectLink::attach(views::ViewContext& ctx) {
     if ((what & views::view_change::kAutomation) != 0 && current_) publishAutomation(*current_);
     if ((what & views::view_change::kSamples) != 0 && current_) {  // T5.4: which samples can play changed
       ++resolution_;
+      if (std::exchange(checkSamples_, false))  // BR25: what this link had loaded for the song before
+        for (const doc::SampleResolution& r : ctx_->sampleResolutions())
+          if (sampleLoadFinished(r.path)) requestLoad(r.path, true);
       publishAudio(*current_);
     }
     // KB.2: the clip view's clip (shown / hidden / another) or the start marker may move a track's live clip.
@@ -1737,6 +1740,7 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
   const bool relocated = e.kind == doc::StoreEventKind::SamplesRelocated;  // T5.4: sample paths changed
   const bool structural = reset || c.structural();
   if (reset) {
+    checkSamples_ = true;
     pendingTakes_.clear();  // BR22.M: the old document's (their files stay)
     if (plugins_) plugins_->setTakes({});  // BR22.Q (ids restart per project)
     std::lock_guard lock(mutex_);

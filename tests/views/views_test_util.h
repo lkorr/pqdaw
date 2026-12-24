@@ -5,12 +5,14 @@
 
 #include <doctest/doctest.h>
 
+#include <chrono>
 #include <filesystem>
 #include <process.h>  // _getpid
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "pq/core/file_io.h"
 #include "pq/ui/controls.h"
 
 #include "pq/document/edit_clips.h"
@@ -97,6 +99,15 @@ inline int checkOnOffTexts(const ui::Widget& w) {
   }
   for (size_t i = 0; i < w.childCount(); ++i) n += checkOnOffTexts(w.child(i));
   return n;
+}
+
+// A new time of last writing, the content as it is: what is known of the file is asked for again (FileProbes).
+inline void touch(const std::string& path) {
+  static int step = 0;
+  std::filesystem::last_write_time(pathFromUtf8(path), std::filesystem::file_time_type::clock::now() + std::chrono::seconds(++step));
+}
+inline void touch(const std::vector<std::string>& paths) {
+  for (const std::string& p : paths) touch(p);
 }
 
 // A fresh empty directory under the system temp directory (removed first if it exists).

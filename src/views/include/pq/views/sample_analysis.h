@@ -76,6 +76,7 @@ public:
 private:
   struct Entry {
     std::string path;
+    uint64_t hash = 0;  // what is in it (doc::SampleRef::contentHash)
     bool requested = false, done = false, failed = false;
     SampleAnalysisResult result;
     std::vector<Callback> waiting;
@@ -84,6 +85,7 @@ private:
     uint32_t id = 0;
     uint64_t generation = 0;
     std::string path;
+    uint64_t hash = 0;
     SampleAnalysisResult result;
     bool failed = false;
   };

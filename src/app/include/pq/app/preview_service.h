@@ -68,7 +68,7 @@ private:
     bool done = false;
   };
   void loaderMain();
-  void request(const std::string& path);
+  void request(const std::string& path);  // BR25: again when something has written to the file since
   media::SampleRef find(const std::string& path) const;  // done + ok, else null
   void start(const views::PreviewRequest& r, media::SampleRef s);
   void attach(bool on);

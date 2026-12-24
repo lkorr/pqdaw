@@ -2643,8 +2643,9 @@ void AudioClipView::refresh() {
   const doc::AudioClip& a = *clip_;
   const doc::SampleRef* s = doc::findSample(*cur, a.sample);
   const std::string path = ctx_.samplePath(a.sample);
-  if (path != probedPath_) {  // headers only (≤ a few reads), once per file: bits, container
-    probedPath_ = path;
+  // Headers only (≤ a few reads), once per file and content: bits, container.
+  if (std::string of = path + '|' + std::to_string(s != nullptr ? s->contentHash : 0); of != probedPath_) {
+    probedPath_ = std::move(of);
     bits_ = 0;
     container_.clear();
     if (!path.empty())
