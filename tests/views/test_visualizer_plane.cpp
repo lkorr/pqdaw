@@ -21,6 +21,7 @@
 
 #include "../../src/views/src/visualizer/eq_plane.h"
 #include "../../src/views/src/visualizer/eq_shape.h"
+#include "pq/document/edit_panels.h"
 #include "pq/dsp/band_dynamics.h"
 #include "visualizer_turned.h"
 
@@ -66,7 +67,8 @@ double doneBy(const doc::PaintEq& eq, double tick, double hz, double rate, const
     }
     all *= h;
   }
-  return 20.0 * std::log10(std::abs(all));
+  if (eq.outputKnown) all *= std::pow(10.0, eq.outputDb / 20.0);
+  return 20.0 * std::log10(std::abs(1.0 + (eq.mixKnown ? eq.mix : 1.0) * (all - 1.0)));
 }
 
 double hzOfCell(uint32_t c) { return static_cast<double>(dsp::sourceRowHz((static_cast<float>(c) + 0.5f) * static_cast<float>(kRows) / static_cast<float>(EqPlane::kCells))); }
@@ -148,6 +150,45 @@ TEST_CASE("visualizer plane: at 40 random places it is as high as the EQ's gain,
   CHECK(now[cellOf(12000.0f)] < -5.0f);
   CHECK(now[cellOf(6500.0f)] > -4.0f);
   s.turn().setMotion(nullptr);
+}
+
+// The sound as it came in is added to what all the bands make of it: a dynamic band is worth less where a still one has cut already.
+TEST_CASE("visualizer plane: with a Mix a dynamic band over a still one does what the EQ does") {
+  for (const double mix : {0.5, 0.8, 1.0}) {
+    CAPTURE(mix);
+    Turned s;
+    s.song();
+    s.show(6, 14);
+    s.ctx.setStartMarker(14 * kBar);
+    (void)s.bellOf(masterOf(s), 1000.0, -9.0, 1.0);
+    Pumping m;
+    m.band = s.bellOf(masterOf(s), 1300.0, -12.0, 1.4), m.most = -12.0f;
+    s.dynamic(masterOf(s), m.band, -12.0);
+    const doc::DeviceId id = doc::paintEq(*s.ctx.doc(), masterOf(s))->id;
+    const auto r = doc::ops::setGroupMix(*s.ctx.doc(), s.ctx.store().ids(), id, mix);
+    REQUIRE(r.ok());
+    REQUIRE(s.ctx.store().dispatch(r->command).ok());
+    s.turn().setMotion(&m);
+    s.to("turned");
+    s.settle();
+    const std::optional<doc::PaintEq> eq = doc::paintEq(*s.ctx.doc(), masterOf(s));
+    REQUIRE(eq);
+    REQUIRE(eq->mix == doctest::Approx(mix));
+    const double each = planeOf(s).frame().each, rate = s.ctx.sampleRate() * eq->oversample;
+    double worst = 0.0, deepest = 0.0;
+    for (int64_t n = static_cast<int64_t>(7.0 * kBarTicks / each); static_cast<double>(n) * each < 13.0 * kBarTicks; n += 7) {
+      const std::span<const float> is = planeOf(s).at(n);
+      REQUIRE_FALSE(is.empty());
+      for (uint32_t c = 0; c < EqPlane::kCells; ++c) {
+        const double db = doneBy(*eq, (static_cast<double>(n) + 0.5) * each, hzOfCell(c), rate, &m);
+        worst = std::max(worst, std::fabs(static_cast<double>(is[c]) - db)), deepest = std::min(deepest, db);
+      }
+    }
+    MESSAGE("Mix " << mix << ": down to " << deepest << " dB, at most " << worst << " dB from the EQ");
+    CHECK(deepest < -4.0);
+    CHECK(worst < 0.15);
+    s.turn().setMotion(nullptr);
+  }
 }
 
 TEST_CASE("visualizer plane: the front edge's EQ alone is in it, not another one on the track; it meets its curve there") {

@@ -30,6 +30,7 @@
 #include "pq/document/commands.h"
 #include "pq/document/edit_devices.h"
 #include "pq/document/edit_modules.h"
+#include "pq/document/edit_panels.h"
 #include "pq/document/modules_eq.h"
 #include "pq/document/paint_eq.h"
 #include "pq/document/panel.h"
@@ -116,11 +117,12 @@ struct Turning : vtest::Stage {
     REQUIRE(ctx.store().dispatch(r->command).ok());
   }
   // The terrain at bar 9 and a bit, all that is done to it in it.
-  std::vector<float> levels() {
+  std::vector<float> levels(TurnView::Coat* its = nullptr) {
     settle(0.1);
     std::vector<float> h(dsp::SourceColumn::kRows);
     TurnView::Coat coat;
-    (void)w->turn().slice(static_cast<int64_t>(9.03 * kBarTicks / (w->print().picture().columnTicks() * static_cast<double>(w->turn().sliceColumns()))), h.data(), coat);
+    if (its == nullptr) its = &coat;
+    (void)w->turn().slice(static_cast<int64_t>(9.03 * kBarTicks / (w->print().picture().columnTicks() * static_cast<double>(w->turn().sliceColumns()))), h.data(), *its);
     return h;
   }
 };
@@ -324,6 +326,59 @@ TEST_CASE("VS.11 3D view: what the master's dynamic band does is in the levels o
     MESSAGE(db << " dB: " << looked << " rows, at most " << worst << " dB from the band that is heard");
     CHECK(looked > 100);
     CHECK(worst < 0.2);
+  }
+  // With a Mix of a half and a still band in the same place: as far down as the whole EQ goes from where it is without it, and in the colour that
+  // says so many dB, whatever makes them.
+  std::vector<std::pair<double, float>> colour;  // dB, how strong
+  for (const double mix : {1.0, 0.5}) {
+    CAPTURE(mix);
+    if (mix < 1.0) {
+      doc::ops::PaintBandEdit e;
+      e.hz = 350.0, e.gainDb = -9.0, e.q = 1.0;
+      const auto r = doc::ops::paintBands(*s.ctx.doc(), s.ctx.store().ids(), s.w->lines().target(), std::span(&e, 1), "EQ Line");
+      REQUIRE(r.ok());
+      REQUIRE(s.ctx.store().dispatch(r->command).ok());
+      const auto half = doc::ops::setGroupMix(*s.ctx.doc(), s.ctx.store().ids(), eq.id, mix);
+      REQUIRE(half.ok());
+      REQUIRE(s.ctx.store().dispatch(half->command).ok());
+    }
+    const doc::PaintEq both = s.eq();
+    REQUIRE(both.bands.size() == (mix < 1.0 ? 2 : 1));
+    m.all.clear(), ++m.stamped;
+    s.w->turn().wake();
+    const std::vector<float> without = s.levels();
+    m.all = {{id, -12.0f}}, ++m.stamped;
+    s.w->turn().wake();
+    TurnView::Coat coat;
+    const std::vector<float> with = s.levels(&coat);
+    double worst = 0.0, off = 0.0;
+    int looked = 0;
+    for (uint32_t r = 0; r < dsp::SourceColumn::kRows; ++r) {
+      const double hz = static_cast<double>(dsp::sourceRowHz(static_cast<float>(r) + 0.5f));
+      std::complex<double> still = 1.0, all = 1.0;
+      for (const doc::PaintBand& b : both.bands) {
+        std::complex<double> h = 1.0;
+        timesBandAt(b, 0.0, s.ctx.sampleRate() * both.oversample, std::span(&hz, 1), &h);
+        all *= h;
+        if (!b.dynamic) still *= h;
+      }
+      const double db = 20.0 * std::log10(std::abs(1.0 + mix * (all - 1.0)) / std::abs(1.0 + mix * (still - 1.0)));
+      constexpr uint32_t kCell = dsp::SourceColumn::kRows / TurnView::kMaskCells;
+      if (r % kCell == kCell / 2) {
+        const float strong = coat.strong[r / kCell];
+        if (mix == 1.0) colour.push_back({std::fabs(db), strong});
+        else if (const auto x = std::min_element(colour.begin(), colour.end(), [&](const auto& a, const auto& b) { return std::fabs(a.first - std::fabs(db)) < std::fabs(b.first - std::fabs(db)); });
+                 std::fabs(x->first - std::fabs(db)) < 0.05)
+          off = std::max(off, static_cast<double>(std::fabs(x->second - strong)));
+      }
+      const double want = static_cast<double>(without[r]) + db * perDb(r);
+      if (without[r] <= 0.0f || want < 0.02) continue;
+      ++looked, worst = std::max(worst, std::fabs(static_cast<double>(with[r]) - want) / perDb(r));
+    }
+    MESSAGE("Mix " << mix << ": " << looked << " rows, at most " << worst << " dB from the EQ; its colour at most " << off << " off");
+    CHECK(looked > 100);
+    CHECK(worst < 0.2);
+    CHECK(off < 0.01);
   }
   // Stopped, now is a sixteenth note from the marker on: a band that comes a little after the hit is seen.
   const auto from = [&](double bar) {

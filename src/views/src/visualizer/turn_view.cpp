@@ -468,8 +468,7 @@ bool TurnView::movesNow(Moves& out) const {
 void TurnView::cover(Coat& c, uint32_t i, const float* power) const noexcept {
   constexpr uint32_t kCell = kRows / kMaskCells;
   for (uint32_t k = 0; k < kMaskCells; ++k) {
-    const float with = 1.0f + static_cast<float>(eq_->mix) * (std::sqrt(power[k * kCell + kCell / 2]) - 1.0f);
-    const float s = 1.0f - std::exp(-std::fabs(20.0f * std::log10(std::max(with, 3e-5f))) / kCoatDb);
+    const float s = 1.0f - std::exp(-std::fabs(10.0f * std::log10(std::max(power[k * kCell + kCell / 2], 1e-9f))) / kCoatDb);
     if (s > c.strong[k]) c.strong[k] = s, c.band[k] = static_cast<uint8_t>(i % kCutTint);
   }
 }
@@ -498,25 +497,28 @@ void TurnView::mark(const Coat& c, const bool* lit, float* cells) const noexcept
   for (uint32_t k = 0; k < kMaskCells; ++k) cells[k] = terrainMark(lit == nullptr || lit[k], c.strong[k], c.band[k], c.field[k], c.broken[k] != 0);
 }
 
+// `db`: what all of them do together, over the rows; into `coat` what each of them does by itself. Both to an EQ whose still bands stand as they do.
 bool TurnView::pushOf(const Moves& m, double tick, float* db, Coat* coat) const {
-  alignas(32) std::array<float, kRows> power, one;
-  power.fill(1.0f);
+  const double lane = edited_.time.lane(tick), rate = ctx_.sampleRate() * eq_->oversample;
+  const auto mix = static_cast<float>(eq_->mixKnown ? eq_->mix : 1.0);
+  alignas(32) std::array<float, kRows> power;
+  Through still, all;
   bool any = false;
   for (size_t i = 0; i < m.n; ++i) {
     const doc::PaintBand* b = band(m.all[i].band);
     if (b == nullptr || std::fabs(m.all[i].db) < 0.05f) continue;
-    one.fill(1.0f);
-    timesBand(*b, edited_.time.lane(tick), ctx_.sampleRate() * eq_->oversample, one.data(), static_cast<double>(m.all[i].db));
-    if (coat != nullptr) cover(*coat, static_cast<uint32_t>(b - eq_->bands.data()), one.data());
-    for (uint32_t r = 0; r < kRows; ++r) power[r] *= one[r];
-    any = true;
+    if (!std::exchange(any, true) && mix < 1.0f) still = throughStill(*eq_, lane, rate), all = still;  // (without a Mix it cancels out)
+    const Through one = throughDynamic(*b, lane, rate, static_cast<double>(m.all[i].db));
+    all *= one;
+    if (coat == nullptr) continue;
+    Through alone = still;
+    throughMix(alone *= one, still, mix, power.data());
+    cover(*coat, static_cast<uint32_t>(b - eq_->bands.data()), power.data());
   }
-  if (any)
-    for (uint32_t r = 0; r < kRows; ++r) {
-      const float with = 1.0f + static_cast<float>(eq_->mix) * (std::sqrt(power[r]) - 1.0f);  // (what a Mix leaves of it)
-      db[r] = 20.0f * std::log10(std::max(with, 3e-5f));
-    }
-  return any;
+  if (!any) return false;
+  throughMix(all, still, mix, power.data());
+  for (uint32_t r = 0; r < kRows; ++r) db[r] = 10.0f * std::log10(std::max(power[r], 1e-9f));
+  return true;
 }
 
 uint32_t TurnView::slice(int64_t n, float* out, Coat& coat) const {

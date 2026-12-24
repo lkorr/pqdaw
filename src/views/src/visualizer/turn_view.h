@@ -280,9 +280,9 @@ private:
   void placeNodes();
   bool movesAt(double tick, Moves& out) const;       // the dynamic bands' there; false: none, or none is known
   bool movesNow(Moves& out) const;                   // … in the front edge: stopped, the most each does in the stretch that is shown there
-  // `m` at `tick`: over kRows what they make together, dB; coat: with theirs over it. False: nothing.
+  // `m` at `tick`: over kRows by how much what leaves the EQ is another for them, its Mix with it, dB; coat: with theirs over it. False: nothing.
   bool pushOf(const Moves& m, double tick, float* db, Coat* coat) const;
-  void cover(Coat& c, uint32_t band, const float* power) const noexcept;
+  void cover(Coat& c, uint32_t band, const float* power) const noexcept;  // `power`: by how much it is another for that band (throughMix)
   void coatMarks(Coat& c, double tick0, double tick1) const;  // … where a mark (eq_marks.h) is stronger
   void veil(Coat& c, const float* db, double tick0, double tick1) const;
   void mark(const Coat& c, const bool* lit, float* cells) const noexcept;
