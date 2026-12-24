@@ -326,11 +326,23 @@ TEST_CASE("als: imported as the project (one undo step) — groups nest, mixer a
   REQUIRE(eqs.size() == 2);
   CHECK(eqs[0]->active);
   CHECK_FALSE(eqs[1]->active);
+  // The set's Operator is not ours: no instrument in its place (not a new track's own either), and the report says whose it was.
+  for (const DevicePtr& d : keys.devices)
+    if (!d->group.valid()) CHECK(d->name == "EQ");
+  CHECK(rep.missingInstruments == std::vector<std::string>{"Keys (Operator)"});
+  bool said = false;
+  for (const std::string& l : rep.lines()) said = said || (l.find("Silent") != std::string::npos && l.find("Keys (Operator)") != std::string::npos);
+  CHECK(said);
   // Three bands on (the third was off in Live): HP 12 dB at 80 Hz, a bell at 500 Hz +3 dB Q 2, LP 48 dB at 12 kHz.
   std::vector<const Device*> bands;
   for (const DevicePtr& d : keys.devices)
     if (d->name.rfind("Band", 0) == 0 && isGroupDevice(*d) && groupContains(keys.devices, eqs[0]->id, d->id)) bands.push_back(d.get());
   REQUIRE(bands.size() == 3);
+  const std::optional<EqInfo> eq = eqInfo(p, eqs[0]->id);
+  REQUIRE(eq.has_value());
+  CHECK(eq->bands[0].size() == 3);  // chain A: the one a Stereo EQ plays
+  CHECK(eq->bands[1].empty());
+  CHECK(valueBlockUnits(*findDevice(p, eq->mode).device) == 0.0);
   auto units = [&](const std::vector<DevicePtr>& list, DeviceId in, std::string_view name) {
     for (const DevicePtr& d : list)
       if (d->name == name && groupContains(list, in, d->id)) return valueBlockUnits(*d);
@@ -551,6 +563,167 @@ TEST_CASE("als: an imported EQ keeps the controls that belong to no band (docume
   const size_t want = elements(*f.doc().tracks.front());
   CHECK(want > 3);
   CHECK(got == want);
+}
+
+// ---- what a device becomes: chains, switches, values ---------------------------------------------------------------
+
+namespace {
+
+AlsDevice alsDevice(std::string name, std::map<std::string, double> params = {}, bool on = true) {
+  AlsDevice d;
+  d.name = std::move(name);
+  d.params = std::move(params);
+  d.on = on;
+  return d;
+}
+AlsDevice alsRack(std::string name, std::vector<std::vector<AlsDevice>> chains, bool on = true) {
+  AlsDevice d = alsDevice(std::move(name), {}, on);
+  for (std::vector<AlsDevice>& c : chains) {
+    AlsChain k;
+    k.devices = std::move(c);
+    d.chains.push_back(std::move(k));
+  }
+  return d;
+}
+
+// A set of one track "T" with these devices, imported as the project.
+struct OneTrack {
+  Fixture f;
+  ops::AlsImportReport rep;
+  explicit OneTrack(std::vector<AlsDevice> devices, AlsTrack::Kind kind = AlsTrack::Kind::Audio) {
+    AlsSet set;
+    AlsTrack t;
+    t.kind = kind;
+    t.id = 1;
+    t.name = "T";
+    t.devices = std::move(devices);
+    set.tracks.push_back(std::move(t));
+    ops::AlsImportOptions opt;
+    opt.replaceProject = true;
+    auto e = ops::importAls(f.doc(), f.store.ids(), set, opt, &rep);
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? "" : e.error().message));
+    commit(f.store, e);
+    for (const std::string& n : rep.notes_) MESSAGE(n);
+  }
+  const Track& track() const { return *named(f.doc(), "T"); }
+  std::vector<const Device*> tops() const {
+    std::vector<const Device*> v;
+    for (const DevicePtr& d : track().devices)
+      if (!d->group.valid()) v.push_back(d.get());
+    return v;
+  }
+  // The shallowest value block `name` in `root`.
+  double units(DeviceId root, std::string_view name) const {
+    std::vector<DeviceId> level{root};
+    for (int depth = 0; depth < 10 && !level.empty(); ++depth) {
+      std::vector<DeviceId> next;
+      for (const DevicePtr& d : track().devices)
+        if (std::find(level.begin(), level.end(), d->group) != level.end()) {
+          if (d->name == name && isValueDevice(*d)) return valueBlockUnits(*d);
+          if (isGroupDevice(*d)) next.push_back(d->id);
+        }
+      level = std::move(next);
+    }
+    FAIL_CHECK("no " << std::string(name));
+    return 0.0;
+  }
+};
+
+std::map<std::string, double> eqBand(int band, char side, double mode, double freq, double gain) {
+  const std::string b = "Bands." + std::to_string(band) + "/Parameter" + side + "/";
+  return {{b + "IsOn", 1.0}, {b + "Mode", mode}, {b + "Freq", freq}, {b + "Gain", gain}, {b + "Q", 1.0}};
+}
+
+}  // namespace
+
+TEST_CASE("als: EQ Eight's channels — Stereo has ParameterA's bands in chain A, L/R and M/S ParameterB's in chain B too; Scale "
+          "multiplies the gains") {
+  for (const int mode : {0, 1, 2}) {
+    CAPTURE(mode);
+    std::map<std::string, double> p = eqBand(0, 'A', 3.0, 500.0, 6.0);
+    p.merge(eqBand(1, 'A', 0.0, 40.0, 0.0));
+    p.merge(eqBand(0, 'B', 5.0, 3000.0, -4.0));
+    p["Mode"] = mode;
+    p["Scale"] = 0.5;
+    const OneTrack t({alsDevice("Eq8", p)});
+    REQUIRE(t.tops().size() == 1);
+    const std::optional<EqInfo> eq = eqInfo(t.f.doc(), t.tops()[0]->id);
+    REQUIRE(eq.has_value());
+    CHECK(valueBlockUnits(*findDevice(t.f.doc(), eq->mode).device) == doctest::Approx(mode));
+    REQUIRE(eq->bands[0].size() == 2);
+    CHECK(t.units(eq->bands[0][0].group, "Type") == doctest::Approx(4.0));
+    CHECK(t.units(eq->bands[0][0].group, "Frequency") == doctest::Approx(500.0).epsilon(1e-3));
+    CHECK(t.units(eq->bands[0][0].group, "Gain") == doctest::Approx(3.0).epsilon(1e-3));
+    CHECK(t.units(eq->bands[0][1].group, "Stages") == doctest::Approx(4.0));
+    REQUIRE(eq->bands[1].size() == (mode == 0 ? 0u : 1u));
+    if (mode == 0) continue;
+    CHECK(t.units(eq->bands[1][0].group, "Type") == doctest::Approx(6.0));
+    CHECK(t.units(eq->bands[1][0].group, "Frequency") == doctest::Approx(3000.0).epsilon(1e-3));
+    CHECK(t.units(eq->bands[1][0].group, "Gain") == doctest::Approx(-2.0).epsilon(1e-3));
+  }
+}
+
+TEST_CASE("als: Utility's old gain in dB and its channel mode, Saturator's curve, a synced LFO") {
+  AlsDevice shaper = alsDevice("Saturator", {{"Type", 7.0}});
+  const OneTrack t({alsDevice("StereoGain", {{"LegacyMode", 1.0}, {"LegacyGain", -15.0}, {"Gain", 1.0}, {"ChannelMode", 0.0}}),
+                    alsDevice("StereoGain", {{"LegacyMode", 0.0}, {"LegacyGain", -15.0}, {"Gain", 0.5}, {"ChannelMode", 1.0}}),
+                    alsDevice("Saturator", {{"Type", 5.0}}), shaper,
+                    alsDevice("AutoPan", {{"Lfo/RateType", 1.0}, {"Lfo/BeatRate", 3.0}, {"Lfo/Frequency", 5.0}}),
+                    alsDevice("AutoFilter", {{"Lfo/RateType", 1.0}, {"Lfo/BeatRate", 19.0}})});
+  const std::vector<const Device*> d = t.tops();
+  REQUIRE(d.size() == 6);
+  CHECK(t.units(d[0]->id, "Gain") == doctest::Approx(-15.0).epsilon(1e-3));
+  CHECK(t.units(d[0]->id, "Channel Mode") == doctest::Approx(1.0));  // Left
+  CHECK(t.units(d[1]->id, "Gain") == doctest::Approx(-6.0206).epsilon(1e-3));
+  CHECK(t.units(d[1]->id, "Channel Mode") == 0.0);  // Stereo
+  CHECK(t.units(d[2]->id, "Type") == doctest::Approx(5.0));          // Sinoid Fold
+  CHECK(t.units(d[3]->id, "Type") == 0.0);
+  CHECK(std::any_of(t.rep.notes_.begin(), t.rep.notes_.end(), [](const std::string& n) { return n.find("Waveshaper") != std::string::npos; }));
+  CHECK(t.units(d[4]->id, "Sync") == 1.0);
+  CHECK(lfoSyncRateBeats(static_cast<size_t>(std::lround(t.units(d[4]->id, "Sync Rate")))) == doctest::Approx(1.0 / 6.0));  // 1/24
+  // Three bars are not in our list: their rate in Hz at the set's 120 BPM.
+  CHECK(t.units(d[5]->id, "Sync") == 0.0);
+  CHECK(t.units(d[5]->id, "Rate") == doctest::Approx(2.0 / 12.0).epsilon(1e-3));
+}
+
+TEST_CASE("als: a rack that is switched off is ONE switched-off block on the path, however many chains it has; inside, its chains "
+          "are as they were") {
+  for (const size_t chains : {size_t{1}, size_t{2}, size_t{3}}) {
+    CAPTURE(chains);
+    const std::vector<std::vector<AlsDevice>> in(chains, {alsDevice("Saturator")});
+    const OneTrack t({alsRack("AudioEffectGroupDevice", in, false)});
+    REQUIRE(t.tops().size() == 1);
+    CHECK_FALSE(t.tops()[0]->active);
+    size_t found = 0;
+    for (const RackInfo& r : findRacks(t.f.doc(), t.track()))
+      if (r.chains.size() == chains && !r.chains[0].devices.empty() && r.chains[0].devices[0]->name == "Saturator") {
+        ++found;
+        for (const RackChain& c : r.chains) CHECK(c.group->active == (chains > 1));
+      }
+    CHECK(found == 1);
+  }
+}
+
+TEST_CASE("als: a MIDI track has the instrument of the set or none, never a new track's own; what is silent is named") {
+  CHECK(OneTrack({}, AlsTrack::Kind::Midi).tops().empty());
+  const OneTrack sampler({alsDevice("OriginalSimpler")}, AlsTrack::Kind::Midi);
+  REQUIRE(sampler.tops().size() == 1);
+  CHECK(sampler.tops()[0]->name == "Sampler");
+  CHECK(sampler.rep.missingInstruments.empty());
+  const OneTrack effects({alsDevice("Collision"), alsDevice("StereoGain")}, AlsTrack::Kind::Midi);
+  REQUIRE(effects.tops().size() == 1);
+  CHECK(effects.tops()[0]->name == "Utility");
+  CHECK(effects.rep.missingInstruments == std::vector<std::string>{"T (Collision)"});
+  const OneTrack rack({alsRack("InstrumentGroupDevice", {{alsDevice("OriginalSimpler")}, {alsDevice("Operator")}})}, AlsTrack::Kind::Midi);
+  CHECK(rack.tops().size() == 2);  // its two chains
+  CHECK(rack.rep.missingInstruments == std::vector<std::string>{"T (Operator)"});
+  AlsDevice vst = alsDevice("PluginDevice");
+  vst.pluginFormat = "vst2";
+  vst.pluginName = "Old Synth";
+  vst.pluginInstrument = true;
+  const OneTrack two({vst}, AlsTrack::Kind::Midi);
+  CHECK(two.tops().empty());
+  CHECK(two.rep.missingInstruments == std::vector<std::string>{"T (Old Synth)"});
 }
 
 // ---- AL.3: instruments, racks, plug-ins, device automation (tests/document/fixtures/als/instruments_set.xml) --------
@@ -840,16 +1013,20 @@ TEST_CASE("als: PhaserNew → Phaser-Flanger; Delay → Dry | Wet rack (Delay Ta
   CHECK(im.units(t, ph->id, "Safe Bass") == doctest::Approx(100.0).epsilon(1e-3));
   CHECK(im.units(t, ph->id, "LFO Amount") == doctest::Approx(0.8).epsilon(1e-3));
   CHECK(im.units(t, ph->id, "Rate") == doctest::Approx(0.5).epsilon(1e-3));
-  // The switched-off Delay: a rack of Dry at 0.7 and Wet at 0.3, both off.
+  // The switched-off Delay: a rack of Dry at 0.7 and Wet at 0.3 inside one group that is off (it passes its input on; the
+  // two chains, each switched off, passed it on twice).
   const RackInfo* delay = nullptr;
   const auto racks = findRacks(im.doc(), t);
   for (const RackInfo& r : racks)
-    if (r.chains.size() == 2 && r.chains[0].name == "Dry" && !r.parent.valid()) delay = &r;
+    if (r.chains.size() == 2 && r.chains[0].name == "Dry" && r.parent.valid() && !findDevice(im.doc(), r.parent).device->active) delay = &r;
   REQUIRE(delay != nullptr);
   CHECK(delay->chains[0].volumeDb == doctest::Approx(20.0 * std::log10(0.7)).epsilon(1e-3));
   CHECK(delay->chains[1].volumeDb == doctest::Approx(20.0 * std::log10(0.3)).epsilon(1e-3));
-  CHECK_FALSE(delay->chains[0].group->active);
-  CHECK_FALSE(delay->chains[1].group->active);
+  CHECK(delay->chains[0].group->active);
+  CHECK(delay->chains[1].group->active);
+  const Device* around = findDevice(im.doc(), delay->parent).device;
+  CHECK_FALSE(around->group.valid());
+  CHECK(around->name == "Delay");
   const DeviceId wet = delay->chains[1].id;
   const Device* tap = im.named(t, wet, "Delay Tap");
   REQUIRE(tap != nullptr);
@@ -889,7 +1066,8 @@ TEST_CASE("als: VST3 by class id — the installed one with its state, a missing
   const std::string id = "vst3:" + std::string(kPannerUid);
   std::vector<uint8_t> want{'P', 'Q', 'P', 'S', static_cast<uint8_t>(id.size()), 0, 0, 0};
   want.insert(want.end(), id.begin(), id.end());
-  for (const int b : std::initializer_list<int>{'P', 'Q', 'P', 'S', 4, 0, 0, 0, 0x0A, 0x0B, 0x0C, 0x0D, 1, 0, 0, 0, 0xFF}) want.push_back(static_cast<uint8_t>(b));
+  // (The VST3 part's own magic: this case asked for the host's a second time, which no plug-in's loader takes.)
+  for (const int b : std::initializer_list<int>{'P', 'Q', 'V', '3', 4, 0, 0, 0, 0x0A, 0x0B, 0x0C, 0x0D, 1, 0, 0, 0, 0xFF}) want.push_back(static_cast<uint8_t>(b));
   CHECK(im.rep.pluginStates[0].second == want);
   const std::vector<std::string>& skipped = im.rep.skippedDevices;
   CHECK(std::find(skipped.begin(), skipped.end(), "PluginDevice (Old Two)") != skipped.end());

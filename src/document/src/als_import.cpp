@@ -24,6 +24,7 @@
 #include "pq/document/meta.h"
 #include "pq/document/modules.h"
 #include "pq/document/modules_effects.h"
+#include "pq/document/modules_eq.h"
 #include "pq/document/modules_imager.h"
 #include "pq/document/plugin_devices.h"
 #include "pq/document/racks.h"
@@ -246,6 +247,9 @@ AlsDevice deviceOf(pugi::xml_node n, const Envelopes& envs, int depth) {
   // A Simpler's / Sampler's voices (an index into Live's menu) and playback mode are plain values, not parameters.
   for (const char* f : {"NumVoices", "PlaybackMode"})
     if (const pugi::xml_attribute v = n.child("Globals").child(f).attribute("Value")) d.params[std::string("Globals/") + f] = v.as_double();
+  // So are an EQ Eight's Mode (0 Stereo, 1 L/R, 2 M/S) and whether a Utility's gain is the old one in dB.
+  if (d.name == "Eq8") d.params["Mode"] = val(n, "Mode");
+  if (d.name == "StereoGain") d.params["LegacyMode"] = valBool(n, "LegacyMode") ? 1.0 : 0.0;
   if (depth < 8)  // racks inside racks: eight deep at most
     for (pugi::xml_node b : n.child("Branches").children()) d.chains.push_back(chainOf(b, envs, depth));
   for (pugi::xml_node b : n.child("ReturnBranches").children()) (void)b, ++d.returnChains;
@@ -290,6 +294,7 @@ AlsDevice deviceOf(pugi::xml_node n, const Envelopes& envs, int depth) {
     } else if (const pugi::xml_node v2 = desc.child("VstPluginInfo")) {
       d.pluginFormat = "vst2";
       d.pluginName = valStr(v2, "PlugName");
+      d.pluginInstrument = val(v2, "Category") == 2.0;  // (the VST2 SDK's kPlugCategSynth)
     } else if (const pugi::xml_node au = desc.child("AuPluginInfo")) {
       d.pluginFormat = "au";
       d.pluginName = valStr(au, "Name");
@@ -302,6 +307,17 @@ AlsDevice deviceOf(pugi::xml_node n, const Envelopes& envs, int depth) {
     }
   }
   return d;
+}
+
+// Whether a device of Live's makes sound from notes (a MIDI track's or an Instrument Rack chain's instrument), by its
+// element's name: what is silent without it is named in the report.
+bool playsNotes(const AlsDevice& d) {
+  if (d.name == "PluginDevice" || d.name == "AuPluginDevice") return d.pluginInstrument;
+  static constexpr std::string_view kNames[] = {"Operator",       "InstrumentVector", "Collision",       "UltraAnalog",
+                                                "StringStudio",   "LoungeLizard",     "InstrumentMeld",  "Drift",
+                                                "OriginalSimpler", "MultiSampler",    "DrumGroupDevice", "InstrumentGroupDevice",
+                                                "MxDeviceInstrument"};
+  return std::find(std::begin(kNames), std::end(kNames), d.name) != std::end(kNames);
 }
 
 AlsClip clipOf(pugi::xml_node c, bool audio) {
@@ -549,12 +565,11 @@ std::vector<uint8_t> vst3StateBlob(std::string_view uid, std::span<const uint8_t
   auto u32 = [&](size_t v) {
     for (int i = 0; i < 4; ++i) b.push_back(static_cast<uint8_t>(v >> (8 * i)));
   };
-  auto magic = [&] { b.insert(b.end(), {'P', 'Q', 'P', 'S'}); };
   const std::string id = "vst3:" + std::string(uid);
-  magic();
+  b.insert(b.end(), {'P', 'Q', 'P', 'S'});
   u32(id.size());
   b.insert(b.end(), id.begin(), id.end());
-  magic();
+  b.insert(b.end(), {'P', 'Q', 'V', '3'});
   u32(processor.size());
   b.insert(b.end(), processor.begin(), processor.end());
   u32(controller.size());
@@ -581,6 +596,11 @@ std::vector<std::string> AlsImportReport::lines() const {
   if (!skippedDevices.empty()) {
     std::string s = "Devices not imported (no counterpart): ";
     for (size_t i = 0; i < skippedDevices.size(); ++i) s += (i ? ", " : "") + skippedDevices[i];
+    v.push_back(s);
+  }
+  if (!missingInstruments.empty()) {
+    std::string s = "Silent, the instrument was not imported: ";
+    for (size_t i = 0; i < missingInstruments.size(); ++i) s += (i ? ", " : "") + missingInstruments[i];
     v.push_back(s);
   }
   if (skippedAutomation)
@@ -659,6 +679,7 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
   std::map<int32_t, TrackId> byLiveId;
   std::vector<std::pair<const AlsTrack*, TrackId>> made;
   std::vector<TrackId> returns;
+  std::vector<DeviceId> defaults;  // the instrument each new MIDI track starts with (createTrack)
   TrackId after = opt.replaceProject ? TrackId{} : opt.after;
   std::map<std::string, uint32_t> devices;
   for (const AlsTrack& t : set.tracks) {
@@ -675,6 +696,9 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
                                t.colour >= 0 ? alsColour(t.colour) : freeTrackColour(*sc.snap, nested ? parent->second : after));
     PQ_DOC_TRY(takeAll(c));
     const TrackId id = c->tracks.at(0);
+    if (kind == TrackKind::Midi)
+      for (const DevicePtr& d : findTrackPtr(*sc.snap, id)->devices)
+        if (!d->group.valid()) defaults.push_back(d->id);
     if (nested) PQ_DOC_TRY(take(MoveTrack{id, parent->second, kAppend}));
     else if (kind != TrackKind::Return) after = id;
     byLiveId[t.id] = id;
@@ -853,6 +877,7 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
       TrackId track;
       DeviceId chain;
       bool midi = false;  // the track is a MIDI track (instruments go only there)
+      bool off = false;   // every device put there is switched off (Live's rack around them was, and is not made)
     };
     // The rack whose macros a device's mapped parameters name (Live: the innermost rack holding it): any chain of ours
     // and Live's rack device (its macro values); invalid: none (a mapping is counted as not made).
@@ -1006,10 +1031,34 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
     auto add = [&](const Target& t, const char* key, DeviceId& m) {
       return addTo(t, std::string(kModuleItemPrefix) + key, DeviceKind::AudioEffect, m);
     };
-    // The LFO inside Auto Pan / Auto Filter / Chorus-Ensemble from Live's Lfo record (Hz rates only; a synced one keeps
-    // ours).
+    // The LFO inside Auto Pan / Auto Filter from Live's Lfo record: its rate in Hz, or synced (Live's 22 beat rates, 1/64
+    // … 8 bars, onto our list; 5/16, 3 and 6 bars are not in it: that rate in Hz at the set's tempo, a lane or a macro on
+    // the rate takes the nearest).
     auto lfo = [&](DeviceId m, const Ctx& c) -> Status {
-      if (c.d->param("Lfo/RateType", 0.0) < 0.5) PQ_DOC_TRY(bind(m, "Rate", c, "Lfo/Frequency", 1.0, same));
+      if (c.d->param("Lfo/RateType", 0.0) < 0.5) {
+        PQ_DOC_TRY(bind(m, "Rate", c, "Lfo/Frequency", 1.0, same));
+      } else {
+        const std::string path = "Lfo/BeatRate";
+        auto beatsOf = [&](double x) {
+          return 4.0 * pick(x, {1.0 / 64, 1.0 / 48, 1.0 / 32, 1.0 / 24, 1.0 / 16, 1.0 / 12, 1.0 / 8, 1.0 / 6, 3.0 / 16, 1.0 / 4, 5.0 / 16,
+                                1.0 / 3, 3.0 / 8, 1.0 / 2, 3.0 / 4, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0});
+        };
+        auto nearest = [&](double x) {
+          size_t best = 0;
+          auto off = [&](size_t i) { return std::abs(std::log2(lfoSyncRateBeats(i) / beatsOf(x))); };
+          for (size_t i = 1; i < kLfoSyncRateCount; ++i)
+            if (off(i) < off(best)) best = i;
+          return static_cast<double>(best);
+        };
+        const double beats = beatsOf(c.d->param(path, 9.0));
+        const bool ours = std::abs(lfoSyncRateBeats(static_cast<size_t>(nearest(c.d->param(path, 9.0)))) - beats) < 1e-9;
+        if (ours || c.d->automation.count(path) != 0 || c.d->macroMaps.count(path) != 0) {
+          PQ_DOC_TRY(setUnits(m, "Sync", 1.0));
+          PQ_DOC_TRY(bind(m, "Sync Rate", c, path, 9.0, nearest));
+        } else {
+          PQ_DOC_TRY(setUnits(m, "Rate", std::clamp(set.tempo, kMinBpm, kMaxBpm) / 60.0 / beats));
+        }
+      }
       return bind(m, "Stereo Phase", c, "Lfo/Phase", 180.0, [](double deg) { return std::fmod(deg, 360.0) / 360.0; });
     };
 
@@ -1030,6 +1079,15 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
         PQ_DOC_TRY(takeAll(mv));
       }
       return chain;
+    };
+    // A device of Live's that is switched off and becomes SEVERAL parallel chains: they go into a chain of their own, and
+    // that one is switched off. Each of them switched off would pass the input on, so it came out once per chain.
+    auto offAround = [&](const Target& t, const std::string& name) -> Result<Target> {
+      Result<DeviceId> outer = newRack(t, false);
+      if (!outer) return std::move(outer).error();
+      EditResult rn = renameChain(*sc.snap, *outer, name);
+      PQ_DOC_TRY(takeAll(rn));
+      return Target{t.track, *outer, t.midi};
     };
     auto rackChain = [&](DeviceId first, size_t i) -> Result<DeviceId> {  // chain i of the rack (made after the first)
       if (i == 0) return first;
@@ -1210,12 +1268,18 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
     std::function<Result<bool>(const Target&, const AlsDevice&, const Rack&)> place;
     // `devices` into `t` in their order; a device that does not map (or whose mapping fails: the import goes on
     // without it) is named in the report.
+    // The track has no instrument (a rack's chain or a drum pad on it) in `d`'s place: named in the report.
+    auto silentWithout = [&](const Target& t, const AlsDevice& d) {
+      if (t.midi && playsNotes(d))
+        rep.missingInstruments.push_back(findTrackPtr(*sc.snap, t.track)->name + " (" + (d.pluginName.empty() ? d.name : d.pluginName) + ")");
+    };
     auto placeAll = [&](const Target& t, const std::vector<AlsDevice>& devices, const Rack& rack) -> Status {
       for (const AlsDevice& d : devices) {
         const Snapshot snap0 = sc.snap;
         const size_t done0 = sc.done.size();
         const uint32_t lanes0 = rep.automationLanes, dev0 = rep.deviceAutomation, skipA0 = rep.skippedAutomation,
                        maps0 = rep.macroMappings, skipM0 = rep.skippedMacroMappings;
+        const size_t silent0 = rep.missingInstruments.size();
         const size_t states0 = rep.pluginStates.size(), missing0 = rep.missingPlugins.size(), devices0 = rep.devices,
                      notes0 = rep.notes_.size(), samples0 = rep.missingSamples.size();
         const std::map<std::string, SampleId> table0 = samples;
@@ -1231,9 +1295,12 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
         rep.devices = static_cast<uint32_t>(devices0);
         rep.notes_.resize(notes0);
         rep.missingSamples.resize(samples0);
+        rep.missingInstruments.resize(silent0);
         samples = table0;
+        const std::string label = d.pluginName.empty() ? d.name : d.name + " (" + d.pluginName + ")";
         if (!placed) rep.notes_.push_back(d.name + " was not imported: " + placed.error().message);
-        else ++skipped[d.pluginName.empty() ? d.name : d.name + " (" + d.pluginName + ")"];
+        else ++skipped[label];
+        silentWithout(t, d);
       }
       return ok();
     };
@@ -1241,10 +1308,15 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
     place = [&](const Target& t, const AlsDevice& d, const Rack& rack) -> Result<bool> {
       const std::string& n = d.name;
       const Ctx c{&d, rack};
+      const bool isOn = d.on && !t.off;
       DeviceId m;
       if (n == "StereoGain") {
         PQ_DOC_TRY(add(t, "utility", m));
-        PQ_DOC_TRY(bind(m, "Gain", c, "Gain", 1.0, dbOf));
+        // An old set's Utility (LegacyMode) has its gain in LegacyGain, in dB; Gain, linear, then stays 1.
+        if (d.param("LegacyMode", 0.0) >= 0.5) PQ_DOC_TRY(bind(m, "Gain", c, "LegacyGain", 0.0, same));
+        else PQ_DOC_TRY(bind(m, "Gain", c, "Gain", 1.0, dbOf));
+        // Live: Left, Stereo, Right, Swap; ours: Stereo, Left, Right, Swap.
+        PQ_DOC_TRY(bind(m, "Channel Mode", c, "ChannelMode", 1.0, [&](double x) { return pick(x, {1.0, 0.0, 2.0, 3.0}); }));
         PQ_DOC_TRY(bind(m, "Width", c, "StereoWidth", 1.0, same));
         PQ_DOC_TRY(bind(m, "Balance", c, "Balance", 0.0, same));
         PQ_DOC_TRY(bind(m, "Mono", c, "Mono", 0.0, same));
@@ -1254,7 +1326,8 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
       } else if (n == "Eq8") {
         PQ_DOC_TRY(add(t, "eq", m));
         // Our EQ's default bands go; each band Live has on comes as one of ours (its Mode: the type, a cut's slope the
-        // stages; ParameterA: the stereo / left setting).
+        // stages). Mode, before there are bands (the first switch from Stereo copies chain A into an empty B): Stereo plays
+        // chain A alone; in L/R and M/S ParameterA is the left / mid, our chain A, and ParameterB the right / side, B.
         std::vector<DeviceId> old;
         for (const DevicePtr& x : findDevice(*sc.snap, m).track->devices)
           if (x->name.rfind("Band ", 0) == 0 && groupContains(findDevice(*sc.snap, m).track->devices, m, x->id)) old.push_back(x->id);
@@ -1262,21 +1335,33 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
           EditResult rb = removeBand(*sc.snap, ids, b);
           PQ_DOC_TRY(takeAll(rb));
         }
+        const auto eqMode = static_cast<EqMode>(std::clamp<long>(std::lround(d.param("Mode", 0.0)), 0, 2));
+        if (eqMode != EqMode::Stereo) {
+          EditResult em = setEqMode(*sc.snap, ids, m, eqMode);
+          PQ_DOC_TRY(takeAll(em));
+        }
         struct Mode {
           uint32_t type, stages;
         };
         constexpr Mode kModes[] = {{1, 4}, {1, 1}, {5, 1}, {4, 1}, {3, 1}, {6, 1}, {0, 1}, {0, 4}};
-        for (int i = 0; i < 8; ++i) {
-          const std::string b = "Bands." + std::to_string(i) + "/ParameterA/";
+        // Scale multiplies every band's gain. (Automated or mapped itself, it moves the gains nothing else moves.)
+        const double scale = d.param("Scale", 1.0);
+        for (int i = 0; i < 16; ++i) {
+          const uint32_t chain = static_cast<uint32_t>(i / 8);
+          if (chain == 1 && eqMode == EqMode::Stereo) break;
+          const std::string b = "Bands." + std::to_string(i % 8) + (chain == 0 ? "/ParameterA/" : "/ParameterB/");
           if (d.param(b + "IsOn", 0.0) < 0.5) continue;
           const Mode md = kModes[std::clamp<long>(std::lround(d.param(b + "Mode", 3.0)), 0, 7)];
-          EditResult ab = addBand(*sc.snap, ids, m, 1, md.type, d.param(b + "Freq", 1000.0), d.param(b + "Gain", 0.0));
+          const double gain = d.param(b + "Gain", 0.0);
+          EditResult ab = addBand(*sc.snap, ids, m, chain, md.type, d.param(b + "Freq", 1000.0), gain * scale);
           if (!ab) return std::move(ab).error();
           const DeviceId band = ab->devices.empty() ? DeviceId{} : ab->devices.front();
           PQ_DOC_TRY(takeAll(ab));
           if (!band.valid()) continue;
           PQ_DOC_TRY(bind(band, "Frequency", c, b + "Freq", 1000.0, same));
-          PQ_DOC_TRY(bind(band, "Gain", c, b + "Gain", 0.0, same));
+          const bool moved = d.automation.count(b + "Gain") != 0 || d.macroMaps.count(b + "Gain") != 0;
+          if (moved || gain == 0.0) PQ_DOC_TRY(bind(band, "Gain", c, b + "Gain", 0.0, [scale](double db) { return db * scale; }));
+          else if (bandTypeHasGain(md.type)) PQ_DOC_TRY(bind(band, "Gain", c, "Scale", 1.0, [gain](double by) { return gain * by; }));
           PQ_DOC_TRY(bind(band, "Q", c, b + "Q", 0.7071, same));
           if (md.stages != 1) {
             EditResult st = setBandStages(*sc.snap, band, md.stages);
@@ -1330,6 +1415,9 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
       } else if (n == "Saturator") {
         PQ_DOC_TRY(add(t, "saturator", m));
         PQ_DOC_TRY(bind(m, "Drive", c, "PreDrive", 0.0, same));
+        // Live's curves in our order (its own presets name them); the last, the Waveshaper, is not ours.
+        if (d.param("Type", 0.0) < 6.5) PQ_DOC_TRY(bind(m, "Type", c, "Type", 0.0, same));
+        else rep.notes_.push_back("A Saturator's Waveshaper curve is not ours: Analog Clip in its place");
         PQ_DOC_TRY(bind(m, "Output", c, "PostDrive", 0.0, same));
         PQ_DOC_TRY(bind(m, "Mix", c, "DryWet", 1.0, same));
       } else if (n == "AutoFilter") {
@@ -1402,7 +1490,13 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
         // AL.3: Live's Delay → an Audio Effect Rack: a Dry chain and a Wet one (Delay Tap at the left time, Live's filter
         // as a band-pass EQ band after it, the feedback a Utility from the wet end back into the Delay Tap), the
         // chains' volumes Live's dry / wet. Live's L / R times unlinked, ping-pong, modulation and freeze are not ours.
-        Result<DeviceId> wet = newRack(t, false);
+        Target home = t;
+        if (!isOn) {
+          Result<Target> around = offAround(t, "Delay");
+          if (!around) return std::move(around).error();
+          home = *around;
+        }
+        Result<DeviceId> wet = newRack(home, false);
         if (!wet) return std::move(wet).error();
         EditResult dry = addChain(*sc.snap, ids, *wet, 0, "Dry");
         if (!dry) return std::move(dry).error();
@@ -1463,8 +1557,7 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
         PQ_DOC_TRY(takeAll(dm));
         EditResult wm = setChainMixer(*sc.snap, *wet, gainDb(mix), 0.0f);
         PQ_DOC_TRY(takeAll(wm));
-        if (!d.on)
-          for (const DeviceId ch : {dryChain, *wet}) PQ_DOC_TRY(take(SetDeviceActive{ch, false}));
+        if (!isOn) PQ_DOC_TRY(take(SetDeviceActive{home.chain, false}));
         ++rep.devices;
         return true;
       } else if (n == "OriginalSimpler" || n == "MultiSampler") {
@@ -1491,7 +1584,7 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
             PQ_DOC_TRY(samplerFrom(s, Ctx{&d, rack}, &part, false, false));
             PQ_DOC_TRY(zones(*chain, part.keyMin, part.keyMax, part.keyFadeMin, part.keyFadeMax, part.velMin, part.velMax,
                              part.velFadeMin, part.velFadeMax));
-            if (!d.on) PQ_DOC_TRY(take(SetDeviceActive{*chain, false}));
+            if (!isOn) PQ_DOC_TRY(take(SetDeviceActive{*chain, false}));  // (an instrument switched off passes nothing on)
           }
           ++rep.devices;
           return true;
@@ -1525,7 +1618,9 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
           PQ_DOC_TRY(chainMixer(p0.chain, b));
           // The pad's instrument: its first device, through racks of one chain.
           std::vector<AlsDevice> rest(b.devices.begin(), b.devices.end());
+          bool racksOn = true;
           while (!rest.empty() && rest.front().name == "InstrumentGroupDevice" && rest.front().chains.size() == 1) {
+            racksOn = racksOn && rest.front().on;
             std::vector<AlsDevice> inner = rest.front().chains.front().devices;
             inner.insert(inner.end(), rest.begin() + 1, rest.end());
             rest = std::move(inner);
@@ -1534,18 +1629,19 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
             const AlsDevice& s = rest.front();
             PQ_DOC_TRY(samplerFrom(p0.sampler, Ctx{&s, kitRack}, s.parts.empty() ? nullptr : &s.parts.front(),
                                    s.name == "OriginalSimpler", false));
-            if (!s.on) PQ_DOC_TRY(take(SetDeviceActive{p0.sampler, false}));
+            if (!s.on || !racksOn) PQ_DOC_TRY(take(SetDeviceActive{p0.sampler, false}));
             ++rep.devices;
             rest.erase(rest.begin());
           } else if (!rest.empty() && rest.front().name != "InstrumentGroupDevice") {
             ++skipped[rest.front().name + " (on a drum pad)"];
+            silentWithout(t, rest.front());
             rest.erase(rest.begin());
           }
           PQ_DOC_TRY(placeAll(Target{t.track, p0.chain, true}, rest, kitRack));
         }
         if (d.returnChains) rep.notes_.push_back("A Drum Rack's " + count(d.returnChains, "return chain", "return chains") + " not imported");
         PQ_DOC_TRY(finishRack(kitRack));
-        if (!d.on) PQ_DOC_TRY(take(SetDeviceActive{m, false}));
+        if (!isOn) PQ_DOC_TRY(take(SetDeviceActive{m, false}));
         ++rep.devices;
         return true;
       } else if (n == "InstrumentGroupDevice" || n == "AudioEffectGroupDevice") {
@@ -1553,13 +1649,24 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
         if (instrument && !t.midi) return false;
         if (instrument && t.chain.valid()) {
           // A rack inside an Instrument Rack's chain: its first chain's devices go into that chain (ours nest no
-          // instrument rack there); its macros are not ours.
+          // instrument rack there), switched off if it is; its macros are not ours.
           if (d.chains.size() > 1)
             rep.notes_.push_back("A nested Instrument Rack: only its first of " + std::to_string(d.chains.size()) + " chains");
-          if (!d.chains.empty()) PQ_DOC_TRY(placeAll(t, d.chains.front().devices, Rack{}));
+          Target in = t;
+          in.off = !isOn;
+          if (!d.chains.empty()) PQ_DOC_TRY(placeAll(in, d.chains.front().devices, Rack{}));
           return true;
         }
-        Result<DeviceId> first = newRack(t, instrument);
+        // Switched off: an Audio Effect Rack of several chains passes its input on once (offAround); one chain does so by
+        // itself, and an Instrument Rack's pass nothing on.
+        const bool around = !isOn && !instrument && d.chains.size() > 1;
+        Target home = t;
+        if (around) {
+          Result<Target> o = offAround(t, d.userName.empty() ? std::string("Audio Effect Rack") : d.userName);
+          if (!o) return std::move(o).error();
+          home = *o;
+        }
+        Result<DeviceId> first = newRack(home, instrument);
         if (!first) return std::move(first).error();
         const Rack r{*first, &d};
         // Chain select zones only when Live's ranges differ between the chains (else every chain plays at 0).
@@ -1590,7 +1697,8 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
         }
         if (d.returnChains) rep.notes_.push_back("A rack's " + count(d.returnChains, "return chain", "return chains") + " not imported");
         PQ_DOC_TRY(finishRack(r));
-        if (!d.on)
+        if (around) PQ_DOC_TRY(take(SetDeviceActive{home.chain, false}));
+        else if (!isOn)
           for (const DeviceId ch : made) PQ_DOC_TRY(take(SetDeviceActive{ch, false}));
         ++rep.devices;
         return true;
@@ -1626,12 +1734,20 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
       } else {
         return false;
       }
-      if (!d.on && m.valid()) PQ_DOC_TRY(take(SetDeviceActive{m, false}));
+      if (!isOn && m.valid()) PQ_DOC_TRY(take(SetDeviceActive{m, false}));
       ++rep.devices;
       return true;
     };
     for (const auto& [t, id] : made) PQ_DOC_TRY(placeAll(Target{id, {}, t->kind == AlsTrack::Kind::Midi}, t->devices, Rack{}));
     if (p.master) PQ_DOC_TRY(placeAll(Target{p.master->id, {}, false}, set.master.devices, Rack{}));
+    // A MIDI track that no instrument of the set took over is silent, as it is in Live without one: never our default synth.
+    std::vector<DeviceId> unused;
+    for (const DeviceId d : defaults)
+      if (findDevice(*sc.snap, d).device != nullptr) unused.push_back(d);
+    if (!unused.empty()) {
+      EditResult gone = dissolveDevices(*sc.snap, ids, nullptr, unused);
+      PQ_DOC_TRY(takeAll(gone));
+    }
     for (const auto& [name, n] : skipped) rep.skippedDevices.push_back(n > 1 ? name + " \xC3\x97" + std::to_string(n) : name);
   }
   batchOf(e).commands = std::move(sc.done);

@@ -277,6 +277,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_note_device_playback.cpp  # AP.2: a chord through an Arpeggiator renders stepped notes; a knob drag republishes nothing
     app/test_drum_seq_playback.cpp  # DR.3: Drum Sequencer → Drum Sampler (lowering, played steps under a 3L 5s section, engine == offline, edits reach the running stage, Flatten)
     app/test_arp_retune.cpp  # AP.8a: the arp plays on through every tuning change (drag, definition, clip / track switch), structural edits, tempo, reset
+    app/test_als_playback.cpp  # an imported Live Set as it sounds: EQ bands in their chain, racks switched off pass once, no default synth, a VST3 state the loader takes
     app/test_plugin_link.cpp  # VP.4: plugin devices through the link (chain, rack, PDC, automation, fade / topology, state, CC, missing)
     app/test_link_recovery.cpp  # BR22.M: a unit that gains / loses its voices, slots freed at the publish, Reset and refused publishes continue no unit
     golden/golden_audio.cpp
