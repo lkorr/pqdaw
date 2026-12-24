@@ -1826,8 +1826,8 @@ public:
   bool onKey(const ui::KeyEvent& e, PanelTarget& t) override { return (radial() || keys_) && valueKey(e, t); }
   std::optional<double> selection(const PanelTarget& t) const override {
     if (binding() == nullptr) return std::nullopt;
-    const std::vector<std::string> items = choicesOf(*this, bound(t));
-    return static_cast<double>(itemAt(bound(t), pos(t), std::max<size_t>(items.size(), 2)));
+    const size_t own = itemCount(txt("items", ""));
+    return static_cast<double>(itemAt(bound(t), pos(t), std::max<size_t>(own != 0 ? own : bound(t).choices.size(), 2)));
   }
 
 private:
@@ -2248,7 +2248,7 @@ public:
     return true;
   }
   std::optional<double> selection(const PanelTarget& t) const override {
-    const size_t n = std::max<size_t>(items().size(), 1);
+    const size_t n = std::max<size_t>(itemCount(txt("items", "A|B")), 1);
     if (binding() != nullptr) return static_cast<double>(itemAt(bound(t), pos(t), n, txt("beyond", "last") == "first"));
     return std::min(local_, static_cast<double>(n - 1));
   }

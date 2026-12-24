@@ -157,6 +157,21 @@ struct DeviceChainView::Impl {
   device_chain::FrameBase* frameFor(doc::DeviceId device) const;
   // The panel host showing control `device`.`param` now (null: none) and the control's binding there.
   panel::PanelHost* hostOf(doc::DeviceId device, std::string_view param, doc::Binding* binding = nullptr) const;
+  // hostOf for many controls (the automated ones: a painted EQ has fifty): a frame's controls are visited once, at its first
+  // lookup, and hold as they were then. Conditions make a visit dear (which controls a panel shows).
+  class Hosts {
+  public:
+    explicit Hosts(const Impl& m) : m_(m) {}
+    panel::PanelHost* of(doc::DeviceId device, std::string_view param, const doc::Binding** binding);
+
+  private:
+    struct Control {
+      doc::Binding binding;
+      panel::PanelHost* host = nullptr;
+    };
+    const Impl& m_;
+    std::vector<std::pair<const device_chain::FrameBase*, std::vector<Control>>> frames_;
+  };
   void startDrag(doc::DeviceId id, const ui::PointerEvent& e);
   void moveDrag(const ui::PointerEvent& e);
   void endDrag(bool commit);
@@ -282,6 +297,10 @@ public:
     bool operator==(const Mark&) const = default;
   };
   void setAutomated(std::vector<Mark> marks);
+  const std::vector<Mark>& automated() const noexcept { return automated_; }
+  // Where the panels show the control of each of them now (device px; none: not shown). One visit for all: which controls are
+  // shown takes their conditions, a painted EQ has fifty marks, and they are drawn with every paint of the frame.
+  std::vector<std::optional<ui::IRect>> automatedRects() const;
   // T4.8: a drop for a dragged device at `p` inside this frame (racks: their chain list and shown chain).
   virtual bool dropAt(ui::Vec2 /*p*/, DropTarget& /*out*/) { return false; }
   // The title-bar band a reorder drag starts from.

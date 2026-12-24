@@ -172,6 +172,25 @@ panel::PanelHost* DeviceChainView::Impl::hostOf(doc::DeviceId device, std::strin
   return out;
 }
 
+panel::PanelHost* DeviceChainView::Impl::Hosts::of(doc::DeviceId device, std::string_view param, const doc::Binding** binding) {
+  const FrameBase* f = m_.frameFor(device);
+  if (f == nullptr) return nullptr;
+  auto at = std::find_if(frames_.begin(), frames_.end(), [&](const auto& x) { return x.first == f; });
+  if (at == frames_.end()) {
+    at = frames_.insert(frames_.end(), {f, {}});
+    forEachPanelControl(*f, [&](const PanelControl& c) {
+      at->second.push_back({*c.binding, c.host});
+      return false;
+    });
+  }
+  for (const Control& c : at->second)
+    if (c.binding.device == device && c.binding.name == param) {
+      *binding = &c.binding;
+      return c.host;
+    }
+  return nullptr;
+}
+
 std::vector<ui::MenuItem> DeviceChainView::Impl::deviceMenu(doc::TrackId trackId, doc::ChainId chain, uint32_t index,
                                                             bool instruments) {
   std::vector<ui::MenuItem> items;
@@ -742,15 +761,12 @@ void FrameBase::paintOver(ui::PaintContext& ctx) {
   // T4.18: an automated param's control carries Live's LED in its corner (grey while overridden by hand). GU.13: on any of
   // the frame's panels (a leaf's, a group's: a member's control).
   if (!automated_.empty()) {
-    std::vector<panel::PanelHost*> hs;
-    hosts(hs);
     const auto& at = ctx.res.theme->automation;
     const float size = static_cast<float>(std::max(2, ctx.scale.px(4.0f)));
-    for (const Mark& mk : automated_) {
-      const doc::Binding b = doc::controlBinding(mk.device, mk.param);
-      std::optional<ui::IRect> cr;
-      for (const panel::PanelHost* h : hs)
-        if (!cr) cr = h->controlRect(b);
+    const std::vector<std::optional<ui::IRect>> rects = automatedRects();
+    for (size_t i = 0; i < automated_.size(); ++i) {
+      const Mark& mk = automated_[i];
+      const std::optional<ui::IRect>& cr = rects[i];
       if (!cr) continue;
       const ui::IRect r = ui::intersect(*cr, rect());
       if (r.w < 2 * static_cast<int32_t>(size) || r.h < 2 * static_cast<int32_t>(size)) continue;
@@ -812,6 +828,21 @@ std::optional<std::pair<doc::DeviceId, std::string>> FrameBase::controlAt(ui::Ve
   for (const panel::PanelHost* h : hs)
     if (const doc::Binding* b = h->controlAt(p); b != nullptr && b->meta.empty()) return std::make_pair(b->device, b->name);
   return std::nullopt;
+}
+
+std::vector<std::optional<ui::IRect>> FrameBase::automatedRects() const {
+  std::vector<doc::Binding> want;
+  want.reserve(automated_.size());
+  for (const Mark& mk : automated_) want.push_back(doc::controlBinding(mk.device, mk.param));
+  std::vector<std::optional<ui::IRect>> out(want.size());
+  std::vector<panel::PanelHost*> hs;
+  hosts(hs);
+  for (const panel::PanelHost* h : hs)
+    h->visitControls([&](const doc::Binding& b, const ui::IRect& r) {
+      for (size_t i = 0; i < want.size(); ++i)
+        if (!out[i] && want[i] == b) out[i] = r;
+    });
+  return out;
 }
 
 void FrameBase::setAutomated(std::vector<Mark> marks) {
@@ -2543,10 +2574,11 @@ std::vector<std::pair<std::string, bool>> DeviceChainView::automationMarks(doc::
 void DeviceChainView::refreshAutomation() {
   Impl& m = *impl_;
   // The positions shown for the old targets go (the controls show their own until applyAutomation shows the envelope).
+  Impl::Hosts hosts(m);
   for (const uint32_t i : m.autoShown) {
     const AutomationFollow::Target& a = m.follow.targets()[i];
-    doc::Binding b;
-    if (panel::PanelHost* h = m.hostOf(doc::DeviceId{a.param.owner}, a.name, &b); h != nullptr && h->panelFace()->target().showPosition(b, std::nullopt))
+    const doc::Binding* b = nullptr;
+    if (panel::PanelHost* h = hosts.of(doc::DeviceId{a.param.owner}, a.name, &b); h != nullptr && h->panelFace()->target().showPosition(*b, std::nullopt))
       h->notifyChanged();
   }
   m.follow.clear();
@@ -2579,27 +2611,35 @@ void DeviceChainView::refreshAutomation() {
 void DeviceChainView::applyAutomation() {
   Impl& m = *impl_;
   const PlayheadSnapshot ph = ctx_.transport().playhead();
-  bool live = false;
-  for (const uint32_t i : m.autoShown) {
-    const AutomationFollow::Target& a = m.follow.targets()[i];
-    if (a.mapped) continue;  // left to the macro
-    const doc::DeviceId device{a.param.owner};
-    doc::Binding b;
-    panel::PanelHost* h = m.hostOf(device, a.name, &b);
-    if (h == nullptr) continue;
-    panel::PanelTarget& t = h->panelFace()->target();
-    if (a.overridden) {  // overridden by hand: the knob shows (and plays) its own value until re-enabled
-      if (t.showPosition(b, std::nullopt)) h->notifyChanged();
-      continue;
+  bool live = false, moved = true;
+  // Again when one moved: a control whose place decides which others are shown (a band's Type) may have brought some in.
+  for (int pass = 0; pass < 3 && moved && !m.autoShown.empty(); ++pass) {
+    moved = false;
+    Impl::Hosts hosts(m);
+    const auto show = [&](panel::PanelHost& h, const doc::Binding& b, std::optional<double> pos) {
+      if (!h.panelFace()->target().showPosition(b, pos)) return;
+      h.notifyChanged();  // repaints that control only when its shown position moved
+      moved = true;
+    };
+    for (const uint32_t i : m.autoShown) {
+      const AutomationFollow::Target& a = m.follow.targets()[i];
+      if (a.mapped) continue;  // left to the macro
+      const doc::DeviceId device{a.param.owner};
+      const doc::Binding* b = nullptr;
+      panel::PanelHost* h = hosts.of(device, a.name, &b);
+      if (h == nullptr) continue;
+      if (a.overridden) {  // overridden by hand: the knob shows (and plays) its own value until re-enabled
+        show(*h, *b, std::nullopt);
+        continue;
+      }
+      live = true;
+      // The envelope at the playhead (Live: an automated knob follows its automation, moving while it plays). GU.1: a
+      // device param's lane holds knob positions.
+      const doc::Device* d = ctx_.findDevice(device).device;
+      const devices::ParamInfo* info = m.paramInfo(device, a.name);
+      const double own = d != nullptr && info != nullptr ? devices::storedPosition(*info, *d) : h->panelFace()->target().position(*b);
+      show(*h, *b, AutomationFollow::valueAt(a, static_cast<double>(ph.tick), own));
     }
-    live = true;
-    // The envelope at the playhead (Live: an automated knob follows its automation, moving while it plays). GU.1: a
-    // device param's lane holds knob positions.
-    const doc::Device* d = ctx_.findDevice(device).device;
-    const devices::ParamInfo* info = m.paramInfo(device, a.name);
-    const double own = d != nullptr && info != nullptr ? devices::storedPosition(*info, *d) : t.position(b);
-    const double pos = AutomationFollow::valueAt(a, static_cast<double>(ph.tick), own);
-    if (t.showPosition(b, pos)) h->notifyChanged();  // repaints that control only when its shown position moved
   }
   if (m.chainAuto || live)  // racks: their chains' volume / pan (refreshAutomation also clears them)
     for (auto& [id, f] : m.all)

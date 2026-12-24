@@ -1640,7 +1640,7 @@ public:
     const Rect r{0.5f, 0.5f, desc_.w - 0.5f, desc_.h - 0.5f};
     if (env.hovered) outlineRect(p, r, 3.0f, 1.2f, ui::mulAlpha(th.device.response, 0.6f));
     if (binding() == nullptr) return;
-    const uint32_t type = static_cast<uint32_t>(positionIndex(pos(t), std::max<size_t>(items().size(), 2)));
+    const uint32_t type = static_cast<uint32_t>(positionIndex(pos(t), typeCount()));
     const Rgba col = editable(t) ? bandColour(static_cast<uint32_t>(std::max(0.0, num("band", 0.0)))) : th.face.ink;
     const float cy = (r.y0 + r.y1) * 0.5f, gh = std::min(7.0f, desc_.h - 8.0f);
     typeGlyph(p, {r.x0 + 5.0f, cy - gh * 0.5f, r.x0 + 5.0f + gh * 14.0f / 9.0f, cy + gh * 0.5f}, type, 1.1f, col);
@@ -1666,10 +1666,14 @@ public:
   }
   std::optional<double> selection(const PanelTarget& t) const override {
     if (binding() == nullptr) return std::nullopt;
-    return static_cast<double>(positionIndex(pos(t), std::max<size_t>(items().size(), 2)));
+    return static_cast<double>(positionIndex(pos(t), typeCount()));
   }
 
 private:
+  size_t typeCount() const noexcept {
+    const size_t own = itemCount(txt("items", ""));
+    return std::max<size_t>(own != 0 ? own : itemCount(doc::kBandTypeItems), 2);
+  }
   std::vector<std::string> items() const {
     std::vector<std::string> v = splitItems(txt("items", ""));
     if (v.empty()) v = splitItems(doc::kBandTypeItems);

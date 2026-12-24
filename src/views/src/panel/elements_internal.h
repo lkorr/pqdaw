@@ -2,6 +2,7 @@
 
 // GU.3: what the element kinds share (private to pq_views: elements.cpp, curve_element.cpp).
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <memory>
@@ -69,6 +70,8 @@ private:
 
 // "a|b|c" → {"a", "b", "c"} ("" → none).
 std::vector<std::string> splitItems(std::string_view s);
+// How many that makes: a condition asks a selection for it, on every pass over a panel (VS.27).
+inline size_t itemCount(std::string_view s) noexcept { return s.empty() ? 0 : 1 + static_cast<size_t>(std::count(s.begin(), s.end(), '|')); }
 
 // An element bound to values: their positions, a relative drag measured in device px from the press, one gesture.
 class ValueElement : public Element {
