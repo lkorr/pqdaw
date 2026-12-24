@@ -4,6 +4,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <utility>
@@ -39,12 +40,12 @@ namespace {
 struct Fx {
   FakeTransport port;
   ViewContext ctx{port};
-  TestDriver d{1280, 800};
+  TestDriver d;
   std::unique_ptr<Shell> shell;
   ArrangementView* arr = nullptr;
   TrackRenders::States states;
 
-  Fx() {
+  explicit Fx(uint32_t height = 800) : d{1280, height} {
     REQUIRE(ctx.openProject(views::test::fixtureDir("mixer")).ok());
     auto s = Shell::create(d.tree(), ctx);
     REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
@@ -111,10 +112,17 @@ const std::pair<S, G> kAll[] = {{S::Waiting, G::Waiting}, {S::Rendering, G::Fill
 
 TEST_CASE("render mark: one place in every state, also in a low row and with the lanes toggle; no control moves or is covered") {
   Fx f;
-  for (const float height : {68.0f, 20.0f}) {
+  for (const float height : {68.0f, 60.0f, 20.0f}) {
     CAPTURE(height);
+    if (height < 60.0f) {  // a row with sends is no lower than 60 (ArrangementView::rowHeights): without returns there are none
+      const auto e = doc::ops::deleteTracks(*f.ctx.doc(), std::vector{f.id("A Reverb"), f.id("B Delay")});
+      REQUIRE(e.ok());
+      REQUIRE(f.ctx.store().dispatch(e->command).ok());
+    }
     f.arr->setTrackHeight(f.id("Bass"), height);
     f.settle();
+    REQUIRE(f.arr->trackHeight(f.id("Bass")) == height);
+    REQUIRE(f.header("Bass").rect().h == static_cast<int32_t>(height));
     const auto before = f.places("Bass");
     const IRect at = f.header("Bass").renderMarkRect();
     REQUIRE_FALSE(at.empty());
@@ -402,14 +410,15 @@ TEST_CASE("render mark: drawn in every theme: the full snowflake stands out, the
   }
 }
 
-// Top to bottom: one track per state, a frozen one that waits, one that fills and one that is done, a low row, a group's member.
+// Top to bottom: one track per state, a frozen one that waits, one that fills and one that is done, a group's member.
+// The rows have sends, so they are 60 high at least: the window is as tall as they need.
 TEST_CASE("render: render-marks: every state in the headers matches the golden image") {
-  Fx f;
-  doc::DocumentStore& store = f.ctx.store();
   const std::pair<const char*, TrackRender> rows[] = {
       {"Waiting", {S::Waiting, 0, {}}},   {"Filling 40 %", {S::Rendering, 40, {}}}, {"Turning", {S::Rendering, TrackRender::kUnknown, {}}},
       {"Ready", {S::Ready, 0, {}}},       {"Playing", {S::Playing, 0, {}}},         {"Failed", {S::Failed, 0, "why"}},
-      {"Playing, a long name", {S::Playing, 0, {}}}, {"Frozen waits", {}}, {"Frozen 70 %", {}}, {"Frozen", {}}};
+      {"Playing, a name too long for its title", {S::Playing, 0, {}}}, {"Frozen waits", {}}, {"Frozen 70 %", {}}, {"Frozen", {}}};
+  Fx f(static_cast<uint32_t>(700 + 60 * std::size(rows)));
+  doc::DocumentStore& store = f.ctx.store();
   doc::TrackId after = f.id("Drums");
   std::vector<doc::TrackId> made;
   for (const auto& [name, state] : rows) {
@@ -418,7 +427,7 @@ TEST_CASE("render: render-marks: every state in the headers matches the golden i
     REQUIRE(store.dispatch(e->command).ok());
     made.push_back(after = e->tracks.at(0));
     if (state.state != S::None) f.set(name, state.state, state.percent, state.why);
-    f.arr->setTrackHeight(after, 24.0f);
+    f.arr->setTrackHeight(after, 60.0f);
   }
   f.set("Piano", S::Playing);
   const std::vector<doc::TrackId> frozen(made.end() - 3, made.end());
@@ -433,6 +442,13 @@ TEST_CASE("render: render-marks: every state in the headers matches the golden i
   (void)f.ctx.pollFreeze();
   f.ctx.setStatus({});
   f.d.tree().layoutNow();
+  made.push_back(f.id("Piano"));
+  for (const doc::TrackId t : made) {  // none is cut off, by the window or by the returns below
+    TrackHeader* h = f.arr->header(t);
+    REQUIRE(h != nullptr);
+    CAPTURE(h->rect().bottom());
+    REQUIRE(f.d.tree().shownPart(*h, h->rect()) == h->rect());
+  }
   auto img = f.d.render();
   REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
   auto ref = readPng(std::string(PQ_TEST_DATA_DIR) + "/views/golden/render-marks.png");
