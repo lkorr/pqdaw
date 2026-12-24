@@ -20,7 +20,8 @@ a state of the playback link, NOT of the document: no undo step, no refusal of e
   BUS (after fader, mute, solo: meters, the visualizer window VS.1) does NOT keep it awake: the render goes in before the
   mixer and fills the same bus. AF.2 guarantees: same `out` bus, same latency (busLatency_), also during the change-over.
 - When (defaults; 1 core = 100 %, the unit the CPU meter uses must be checked first and the same one used):
-  muted: 3 s (CP.6; silenced by a solo 20 s), cost >= 0.5 %. Any track: 2 min untouched, cost >= 2 %. Project over 40 %: dearest first, 15 s untouched, until
+  muted: 3 s (CP.6; silenced by a solo 20 s), cost >= 0.15 %. A heard track: cost >= 0.3 %, once it has PLAYED untouched for
+  1.5 times the audio there is to render, 30 s at least (CP.11, below). Project over 40 %: most CPU per MB first, 15 s untouched, until
   under 30 % (hysteresis: no flapping). Cost = the track's own measured cost while live: `TrackCost::steady` (without what preemption adds).
 - Touched = an edit that changes its freeze key, or selecting it / opening its devices, clip or circuit (wakes BEFORE the edit).
 - Change-over both ways in playback: live and render run together, sample-aligned (see "How AF.2 changes over"). Waking: the
@@ -108,7 +109,7 @@ another history; the two free phases differed by 0 and -13 dB.
 - A disk that falls behind: the audio thread sees how much of the render is loaded ahead (a full ring: 4 s at 48 kHz). Under
   0.75 s for 0.1 s it starts an urgent wake itself, which takes 0.35 s: no gap. A gap is left only where nothing was loaded to
   begin with: a locate while playing, past the file's first 2.7 s, until the disk's first read (as with any long audio clip).
-  Only renders above 32 MiB (2.9 min of 48 kHz stereo) are streamed at all.
+  Only renders above 32 MiB (87 s of 48 kHz stereo) are streamed at all.
 - The urgent fade must not dip. What both sides share is coherent (equal gain keeps it level), a held note whose oscillators
   stand at other phases is not (equal gain loses 3 dB in the middle). The two were measured while the live side ran hidden, so
   the law follows their correlation r: gains (1-g) and g, divided by sqrt((1-g)^2 + g^2 + 2 r g (1-g)).
@@ -128,7 +129,7 @@ another history; the two free phases differed by 0 and -13 dB.
   shows of the sum. The track rules use the cost itself.
 - The project rule decides by the load with every track awake (meter + what the sleepers save): over 40 % on, under 30 %
   (three quarters) off; while on, tracks go until what still runs is under 30 %. A track woken by hand sleeps again after 15 s.
-- The muted threshold is a quarter of the track threshold (0.5 of 2 %). In a busy project a track under 0.2 % is left alone.
+- In a busy project a track under 0.2 % is left alone.
 - Back-off: a failure, or woken within 60 s of falling asleep: 2 min, then double, 32 min at most. An edit forgets it.
 - The renders have one folder for all projects, apart from Freeze's: whether an undo step or another song needs a manual
   render cannot be told from its file. Named by their keys, so an undo finds the old render again.
@@ -136,6 +137,29 @@ another history; the two free phases differed by 0 and -13 dB.
   one that hears, also in a dynamic EQ band's sidechain): asleep nobody would read what the other puts out for it, so the
   other's program would be another one. It used to be found out only after the render, at every try.
 - A mapped knob and an undo are edits; turning an automated knob is a touch too. Faders, mute, solo, colour are not.
+
+## CP.11: when a render is worth it (2026-12-24)
+A fixed 2 % after 2 minutes asked the wrong question. A render costs what the track costs, for as long as the audio it renders,
+so it has paid for itself once the track slept for about that long, whether the track costs 0.5 or 5 %. What the percentage has
+to be worth is the memory: the live version stays loaded as well.
+- Time: played (not stopped) untouched for 1.5 times the audio to render, 30 s at least. With a loop that is 3 laps, or as many
+  as the track's last render took; without one the song from its start to the track's last clip. Nothing is to be rendered when
+  the last render still holds (the track was only looked at): 30 s.
+- Cost: from 0.3 % on (muted 0.15 %), and 1 % for every 16 MB the recording keeps in memory. Preferences sets the 0.3 %; the
+  other two follow it.
+- Together: 64 MB of recordings per project, the most CPU per MB first. In a busy project (over 40 %) CPU is what is short: only
+  the sum counts, up to 256 MB.
+- Another loop begins the time anew, also for what slept: it is not rendered at once for a loop nobody has played yet.
+- Working on a track: from the second edit in a row that wakes it before the sleep was worth its render (a minute, or the
+  audio rendered for it), every wait is twice as long as before, 8 times at most. A sleep that was worth it ends that.
+- No gate by load: renders run at low priority, one at a time; pausing them by load would hold up Freeze as well (CP.6).
+
+| Recording (stereo, 48 kHz) | Memory | Cost needed | Asked after |
+|---|---|---|---|
+| a loop of 3.3 s | 1.3 MB | 0.3 % | 30 s |
+| a loop of 30 s | 11.5 MB | 0.7 % | 2:15 min |
+| a loop of 80 s | 31 MB | 1.9 % | 6 min |
+| a song of 4 min (streamed: over 87 s) | 2.6 MB, 92 MB of disk | 0.3 % | 6 min |
 
 ## Tasks
 - AF.0 Findings 1-6 (they also hit the manual Freeze), each with a test.

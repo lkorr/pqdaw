@@ -494,9 +494,11 @@ PreferencesWindow::PreferencesWindow(AudioPrefsPort& port, ViewContext* ctx)
       b.onGestureEnd = [this] { sendFlatten(); };
       return &b;
     };
-    flattenTrack_ = percent("track", "one track:", FlattenPrefs::kTrackMin, FlattenPrefs::kTrackMax, 2.0f, 0.5f, 122.0f);
-    flattenTrack_->setInfo("One Track", "A track that needs this much CPU by itself plays its recording after two minutes "
-                                        "without a change. A muted track needs only a quarter of it, and three seconds.");
+    flattenTrack_ = percent("track", "one track:", FlattenPrefs::kTrackMin, FlattenPrefs::kTrackMax, 0.3f, 0.1f, 122.0f);
+    flattenTrack_->setInfo("One Track", "A track that needs at least this much CPU is recorded once it has played for half a "
+                                        "minute without a change. When there is more to record it takes longer, and a long "
+                                        "recording needs memory, so it is made only for a track that needs more CPU. A muted "
+                                        "track is recorded after three seconds, from half of this CPU on.");
     flattenProject_ = percent("project", "whole song:", FlattenPrefs::kProjectMin, FlattenPrefs::kProjectMax, 40.0f, 5.0f, 122.0f);
     flattenProject_->setInfo("Whole Song", "When the CPU meter would go over this, the heaviest tracks play their recordings after 15 "
                                            "seconds without a change, one after the other, until there is room again.");

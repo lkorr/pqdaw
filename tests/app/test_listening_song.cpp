@@ -310,7 +310,7 @@ TEST_CASE("VS.19 sleep: tracks fall asleep by themselves while others are listen
   h.both([](app::ProjectLink& x) { x.setLoop({0, 2 * kTicksPerWhole, true}), x.play(0); });
   h.listen(Tracks{mos});
   (void)h.run(6.0, true);
-  gSeconds += 40.0;  // a track the project itself silences would be asked after 20 s
+  gSeconds += 16.0;  // a track the project itself silences would be asked after 20 s, one that is heard after 30
   (void)h.run(4.0, true);
   CHECK_FALSE(h.a->trackSleep(lead).asked);
   gSeconds += 100.0;

@@ -327,7 +327,8 @@ TEST_CASE("AF.5 link: a heavy track that can never be flattened says why, in pla
   r.link->play(0);
   r.run(5.0);
   CHECK(r.state() == R::State::None);  // the setting is off
-  r.link->setAutoSleep({.on = true, .trackPercent = 0.001f, .projectPercent = 95.0f});
+  // (Any cost is seven times this one, from where on it is said: the song has ended, the track idles.)
+  r.link->setAutoSleep({.on = true, .trackPercent = 0.0001f, .projectPercent = 95.0f});
   r.run(6.0);
   CHECK(r.state() == R::State::Never);
   CHECK(r.of(r.f.lead).why == "a cable or a sidechain from another track goes into it");
@@ -335,7 +336,7 @@ TEST_CASE("AF.5 link: a heavy track that can never be flattened says why, in pla
   r.link->setAutoSleep({.on = true, .trackPercent = 50.0f, .projectPercent = 95.0f});
   r.run(1.5);
   CHECK(r.state() == R::State::None);  // not heavy
-  r.link->setAutoSleep({.on = true, .trackPercent = 0.001f, .projectPercent = 95.0f});
+  r.link->setAutoSleep({.on = true, .trackPercent = 0.0001f, .projectPercent = 95.0f});
   r.run(1.5);
   CHECK(r.state() == R::State::Never);
   r.link->setAutoSleep({});

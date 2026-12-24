@@ -10,7 +10,9 @@
 //            changed are not counted.
 //   touched  an edit that moves the track's freeze document (looked at once a second, only for tracks dear enough to
 //            matter; a mapped knob is such an edit), or a calm reason: selected, open clip / devices / circuit, armed,
-//            monitored, a watched display; an automated knob turned by hand.
+//            monitored, a watched display; an automated knob turned by hand. Another loop: every track, anew.
+//   render   CP.11: the audio a render takes and the memory it keeps: the loop, lap after lap, or the song from its start to
+//            the track's last clip.
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -27,6 +29,8 @@ constexpr double kEvery = 1.0, kCostsEvery = 0.05;      // s
 constexpr double kCostSeconds = 10.0, kLoadSeconds = 5.0;  // smoothing
 constexpr uint32_t kCostReadings = 3;                   // s of playback before a cost counts
 constexpr uint32_t kTouchReasons = kCalmReasons | bit(StayLive::Override);
+constexpr uint32_t kLaps = 3, kUnheardLaps = 2;         // of a loop, until a render of the track in one says how many it takes (two at least)
+constexpr float kSayFrom = 7.0f;                        // x the track threshold (2 %): from there on a track that can never sleep says why
 float toward(float from, float to, double dt, double seconds) { return from + static_cast<float>(1.0 - std::exp(-dt / seconds)) * (to - from); }
 }  // namespace
 
@@ -38,11 +42,15 @@ struct ProjectLink::AutoState {
     bool sourced = false;    // `source` and `document` hold what it played when last looked at
     FreezeSource source;
     std::optional<doc::Project> document;
+    bool held = false;       // CP.11: it slept as `document` plays in this loop: its render is found again
+    double end = -1.0;       // s of the song a render without a loop takes; < 0: not looked at
   };
   SleepPolicy policy;
   std::map<uint32_t, Watch> tracks;
   doc::Snapshot seen;
   double at = -1.0, costsAt = -1.0;  // the last tick; the last reading of the costs
+  bool played = false;               // the last tick found the song playing
+  views::TransportLoop loop;         // … and this loop
   float load = -1.0f;                // the meter with every track awake (%; < 0: not known)
   float ratio = 1.0f;                // of a summed cost, what the meter shows
   bool steady = false;               // the last tick found playback that nothing disturbs, with `asleep`
@@ -116,10 +124,23 @@ void ProjectLink::pumpAutoSleep() {
     (void)readTrackCosts();
   }
   if (st.at >= 0.0 && now - st.at < kEvery) return;
+  const views::TransportLoop loop = loop_.enabled ? loop_ : views::TransportLoop{};  // (while it is off, where it stands plays no part)
+  if (!(st.loop == loop)) {  // CP.11: how long this one will play nobody knows: the time begins anew, for what slept as well
+    st.loop = loop;
+    std::vector<doc::TrackId> asked;
+    for (auto& [id, w] : st.tracks) {
+      if (w.asked) asked.push_back(doc::TrackId{id});
+      w.asked = w.slept = w.held = false;
+      st.policy.restart(id, now);
+    }
+    for (const doc::TrackId t : asked) requestWake(t, false);
+  }
   const std::span<const TrackAwake> awake = readTrackAwake();
   if (awake.empty()) return;  // (a compile: at the next tick)
   const double dt = st.at >= 0.0 ? now - st.at : kEvery;
   st.at = now;
+  if (playing && st.played) st.policy.play(dt);
+  st.played = playing;
   st.policy.trackPercent = autoSleep_.trackPercent;
   st.policy.projectPercent = autoSleep_.projectPercent;
   const std::span<const TrackCost> costs = readTrackCosts();
@@ -132,6 +153,8 @@ void ProjectLink::pumpAutoSleep() {
   std::map<uint32_t, float> now_;  // what each costs at this moment
   bool rendering = false, waking = false;
   std::optional<FreezeIndex> ix;
+  const TempoMap& tempo = current_->timeline->tempoMap;
+  const double lap = loop_.enabled ? tempo.ticksToSeconds(loop_.end) - tempo.ticksToSeconds(loop_.start) : 0.0;
   for (const TrackAwake& a : awake) {
     const doc::Track* t = doc::findTrackPtr(*current_, a.track);
     if (t == nullptr) continue;
@@ -139,7 +162,7 @@ void ProjectLink::pumpAutoSleep() {
     const TrackSleep s = trackSleep(a.track);
     if (w.asked) {
       if (s.state == TrackSleepState::Asleep && !w.slept) {
-        w.slept = true;
+        w.slept = w.held = true;
         st.policy.slept(a.track.value, now);
       } else if (!s.asked) {
         w.asked = w.slept = false;
@@ -167,23 +190,32 @@ void ProjectLink::pumpAutoSleep() {
         if (w.sourced && !(d && w.document && sameRenderDocument(*w.document, *d))) {
           st.policy.touch(a.track.value, now, true);
           forgetFailure(a.track.value);  // AF.5
+          w.held = false;
         }
         w.source = std::move(source);
         w.document = std::move(d);
         w.sourced = true;
+        w.end = -1.0;
       }
     }
     const Unheard silent = unheard(*t);
     const uint32_t why = silent != Unheard::No ? a.why & kNeverReasons : a.why;
+    // CP.11: what a render takes. (Without `document` it costs too little to be asked.)
+    if (!loop_.enabled && w.end < 0.0 && w.document) w.end = tempo.ticksToSeconds(renderEnd(*w.document));
+    const double file = loop_.enabled ? lap : std::max(0.0, w.end);
+    const uint32_t laps = !loop_.enabled ? 1u : silent != Unheard::No ? kUnheardLaps : s.stats.laps > 1 ? s.stats.laps : kLaps;
+    const uint64_t frames = s.frames > 0 ? s.frames : static_cast<uint64_t>(std::max(0.0, file) * cfg_.sampleRate);
     tracks.push_back({.id = a.track.value,
                       .cost = w.readings >= kCostReadings ? w.cost : 0.0f,
                       .may = why == 0,
                       .unheard = silent != Unheard::No,
                       .muted = silent == Unheard::Muted,
-                      .asked = w.asked});
-    // Dear enough by itself to go (as SleepPolicy), if it could.
+                      .asked = w.asked,
+                      .render = w.held ? 0.0 : laps * file,
+                      .bytes = cfg_.pool.playingBytes(frames, s.channels > 0 ? s.channels : 2u)});
+    // A heavy one, if it could sleep.
     const uint32_t never = why & kLastingReasons;
-    if (never != 0 && !t->frozen && tracks.back().cost >= (silent != Unheard::No ? SleepPolicy::kMutedShare : 1.0f) * autoSleep_.trackPercent)
+    if (never != 0 && !t->frozen && tracks.back().cost >= kSayFrom * (silent != Unheard::No ? SleepPolicy::kMutedShare : 1.0f) * autoSleep_.trackPercent)
       sleepNever_.emplace_back(a.track.value, never);
   }
   std::erase_if(st.tracks, [&](const auto& e) { return std::none_of(tracks.begin(), tracks.end(), [&](const auto& t) { return t.id == e.first; }); });

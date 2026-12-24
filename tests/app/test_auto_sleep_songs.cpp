@@ -171,7 +171,7 @@ TEST_CASE("AF.4 songs: the policy on the user's songs, against the same song liv
   const char* only = std::getenv("PQ_AF_ONLY");
   const bool every = std::getenv("PQ_AF_SONGS") != nullptr;
   const bool looped = number("PQ_AF_LOOP", 1.0f) != 0.0f;
-  const Link::AutoSleep on{.on = true, .trackPercent = number("PQ_AF_TRACK", 2.0f), .projectPercent = number("PQ_AF_PROJECT", 40.0f)};
+  const Link::AutoSleep on{.on = true, .trackPercent = number("PQ_AF_TRACK", 0.3f), .projectPercent = number("PQ_AF_PROJECT", 40.0f)};
   auto folder = [](const std::string& d) { return fs::path(d).filename().string(); };
   std::vector<std::string> dirs = pq::test::userProjectDirs();
   std::stable_sort(dirs.begin(), dirs.end(), [&](const std::string& a, const std::string& b) { return folder(a) > folder(b); });
@@ -253,8 +253,8 @@ TEST_CASE("AF.4 songs: the policy on the user's songs, against the same song liv
     double heavyClock = 0.0, falling = -400.0;
     std::string apart;  // where the two links played something else before anything slept
     // 0.25 s of song and 0.75 s of nothing for every second of the policy: 260 s of it (without the loop 4.75 s: a short song
-    // would be over).
-    for (const double start = gSongClock; gSongClock - start < 260.0;) {
+    // would be over; and 15 min: a song is asked for after one and a half times its length).
+    for (const double start = gSongClock; gSongClock - start < (looped ? 260.0 : 900.0);) {
       s.run(0.25);
       gSongClock += looped ? 0.75 : 4.75;
       heavyClock = gSongClock - start;
@@ -300,7 +300,7 @@ TEST_CASE("AF.4 songs: the policy on the user's songs, against the same song liv
         std::printf("AF4   ASLEEP %5.2f %% %s: after %.0f s; %.1f s of song in %.2f s, %u laps; build %.1f ms, clear %.1f ms; bus %.1f dB (peak %.3f)\n",
                     cost[w.id.value], w.name.c_str(), slept[w.id.value], h.stats.seconds, h.renderSeconds, h.stats.laps, h.buildMs, h.clearMs,
                     w.null.db(), w.null.peak);
-      } else if (cost[w.id.value] >= 0.25f * on.trackPercent) {
+      } else if (cost[w.id.value] >= app::SleepPolicy::kMutedShare * on.trackPercent) {
         std::string t;
         for (uint32_t k = 0; k < static_cast<uint32_t>(app::StayLive::Count); ++k)
           if ((why[w.id.value] >> k & 1u) != 0) t += (t.empty() ? "" : ", ") + std::string(app::toText(static_cast<app::StayLive>(k)));

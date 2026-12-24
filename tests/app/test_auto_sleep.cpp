@@ -161,14 +161,15 @@ TEST_CASE("AF.3 auto sleep: off, nothing sleeps; on, a heavy track nobody touche
   r.run(3.0);
   CHECK(r.state(r.f.lead) == State::Live);
   CHECK(r.a.link->awakeLoad() < 0.0);
-  // Any measured cost is over this threshold; the times are the real ones.
+  // Any measured cost is over this threshold; the times are the real ones: 30 s (three laps of 4 s are paid back after 18).
   r.on(0.001f);
   r.run(6.0);
-  gClock += 100.0;
-  r.run(3.0);  // 109 s
+  gClock += 18.0;
+  r.run(3.0);  // 27 s
   CHECK(r.state(r.f.lead) == State::Live);
+  CHECK_FALSE(r.a.link->trackSleep(r.f.lead).asked);
   const size_t from = r.a.bus.size();
-  gClock += 11.0;
+  gClock += 5.0;
   REQUIRE_MESSAGE(r.until(r.f.lead, State::Asleep, 60.0), r.a.link->trackSleep(r.f.lead).why);
   r.run(5.0);
   CHECK(r.nullDb(from) <= -60.0);
@@ -188,11 +189,12 @@ TEST_CASE("AF.3 auto sleep: off, nothing sleeps; on, a heavy track nobody touche
   const size_t awake = r.a.bus.size();
   r.run(5.0);
   CHECK(r.nullDb(awake) <= -60.0);
-  // It may again, two minutes later and not before.
-  gClock += 100.0;
-  r.run(2.0);
+  // It may again, half a minute later and not before.
+  gClock += 18.0;
+  r.run(2.0);  // 27 s
   CHECK(r.state(r.f.lead) == State::Live);
-  gClock += 20.0;
+  CHECK_FALSE(r.a.link->trackSleep(r.f.lead).asked);
+  gClock += 5.0;
   CHECK(r.until(r.f.lead, State::Asleep, 60.0));
   // An edit while it is live starts the time anew as well.
   r.a.link->setAutoSleep({});
@@ -206,23 +208,25 @@ TEST_CASE("AF.3 auto sleep: an edit of a live track counts as a touch, the fader
   r.on(0.001f);
   for (Player* p : {&r.a, &r.b}) p->link->play(0);
   r.run(6.0);
-  gClock += 100.0;
-  r.run(2.0);
+  gClock += 15.0;
+  r.run(2.0);  // 23 s
   r.edit(SetTempoMap{{TempoPoint{0, 100.0}}});  // (every track's render depends on it)
   r.run(2.0);
   r.edit(SetTrackVolume{r.f.lead, -3.0f});
-  gClock += 30.0;
-  r.run(3.0);
+  gClock += 18.0;
+  r.run(3.0);  // 23 s after the tempo
   CHECK(r.state(r.f.lead) == State::Live);
   CHECK(r.state(r.f.mos) == State::Live);
-  // Shown (its circuit is open somewhere): from the moment it is not any more, two minutes.
+  CHECK_FALSE(r.a.link->trackSleep(r.f.lead).asked);
+  CHECK_FALSE(r.a.link->trackSleep(r.f.mos).asked);
+  // Shown (its circuit is open somewhere): from the moment it is not any more, half a minute.
   bool shown = true;
   r.a.link->setInsideShown([&](std::vector<TrackId>& v) {
     if (shown) v.push_back(r.f.lead);
   });
   r.run(2.0);
   shown = false;
-  gClock += 90.0;
+  gClock += 22.0;
   r.run(3.0);
   CHECK(r.state(r.f.lead) == State::Live);
   CHECK_FALSE(r.a.link->trackSleep(r.f.lead).asked);
@@ -232,6 +236,96 @@ TEST_CASE("AF.3 auto sleep: an edit of a live track counts as a touch, the fader
   CHECK_FALSE(r.a.link->trackSleep(r.f.lead).asked);
   r.a.link->holdBackgroundRenders(false);
   CHECK(r.until(r.f.lead, State::Asleep, 60.0));
+}
+
+TEST_CASE("CP.11 auto sleep: only time that plays counts; another loop begins it anew, for what sleeps too; edits that wake it add up") {
+  Rig r("played");
+  r.a.link->setInsideShown([&](std::vector<TrackId>& v) {  // (the others stay awake)
+    forEachTrack(*r.f.snap(), [&](const Track& t, const Track*) {
+      if (t.id != r.f.lead) v.push_back(t.id);
+    });
+  });
+  r.on(0.001f);
+  const auto asked = [&] { return r.a.link->trackSleep(r.f.lead).asked; };
+  const auto both = [&](auto&& what) {
+    for (Player* p : {&r.a, &r.b}) what(*p->link);
+  };
+  both([](Link& l) { l.play(0); });
+  r.run(6.0);
+  both([](Link& l) { l.stop(); });
+  r.run(2.0);
+  gClock += 500.0;  // stopped
+  r.run(3.0);
+  both([](Link& l) { l.play(0); });
+  r.run(3.0);
+  CHECK_FALSE(asked());
+  gClock += 25.0;
+  REQUIRE_MESSAGE(r.until(r.f.lead, State::Asleep, 30.0), r.a.link->trackSleep(r.f.lead).why);
+  // Half the loop: it plays live at once, and is not rendered before the new one has played for as long.
+  both([](Link& l) { l.setLoop({0, kTicksPerWhole, true}), l.play(0); });
+  r.run(5.0);
+  CHECK(r.state(r.f.lead) == State::Live);
+  CHECK_FALSE(asked());
+  gClock += 18.0;
+  r.run(2.0);  // 25 s
+  CHECK_FALSE(asked());
+  gClock += 6.0;
+  REQUIRE_MESSAGE(r.until(r.f.lead, State::Asleep, 30.0), r.a.link->trackSleep(r.f.lead).why);
+  // Two edits, each soon after it fell asleep: 30 s after the first, 60 after the second.
+  const auto edit = [&](float velocity) {
+    const Track* lead = findTrackPtr(*r.f.snap(), r.f.lead);
+    r.edit(SetNoteProperty{ClipRef{r.f.lead, r.f.leadClip}, {keyOf(*lead->clips.front().clip->notes.begin())}, NoteProperty::Velocity, velocity});
+    r.run(2.0);
+    CHECK(r.state(r.f.lead) == State::Live);
+  };
+  edit(70.0f);
+  gClock += 30.0;
+  REQUIRE_MESSAGE(r.until(r.f.lead, State::Asleep, 30.0), r.a.link->trackSleep(r.f.lead).why);
+  edit(110.0f);
+  gClock += 50.0;
+  r.run(3.0);  // 55 s
+  CHECK_FALSE(asked());
+  gClock += 8.0;
+  CHECK_MESSAGE(r.until(r.f.lead, State::Asleep, 30.0), r.a.link->trackSleep(r.f.lead).why);
+  CHECK(r.a.violations == 0);
+}
+
+TEST_CASE("CP.11 auto sleep: where a loop stands that is off plays no part; one turned on after the whole song counts three laps") {
+  Rig r("loop_off");
+  r.a.link->setInsideShown([&](std::vector<TrackId>& v) {  // (the others stay awake)
+    forEachTrack(*r.f.snap(), [&](const Track& t, const Track*) {
+      if (t.id != r.f.lead) v.push_back(t.id);
+    });
+  });
+  r.on(0.0001f);  // (after its last note the track idles)
+  const auto asked = [&] { return r.a.link->trackSleep(r.f.lead).asked; };
+  const auto loop = [&](Ticks end, bool on, bool start) {
+    for (Player* p : {&r.a, &r.b}) {
+      p->link->setLoop({0, end, on});
+      if (start) p->link->play(0);
+    }
+  };
+  loop(2 * kTicksPerWhole, false, true);
+  r.run(5.0);
+  gClock += 40.0;
+  for (Player* p : {&r.a, &r.b}) p->link->play(0);
+  REQUIRE_MESSAGE(r.until(r.f.lead, State::Asleep, 30.0), r.a.link->trackSleep(r.f.lead).why);
+  // The loop's end is dragged while it is off.
+  loop(3 * kTicksPerWhole, false, false);
+  r.run(3.0);
+  CHECK(r.state(r.f.lead) == State::Asleep);
+  CHECK(asked());
+  // A loop of 16 s: 1.5 x three laps of it are 72 s. (The render of the whole song took one.)
+  loop(8 * kTicksPerWhole, true, true);
+  r.run(5.0);
+  CHECK(r.state(r.f.lead) == State::Live);
+  gClock += 55.0;
+  r.run(3.0);  // 63 s
+  CHECK_FALSE(asked());
+  gClock += 12.0;
+  r.run(3.0);
+  CHECK(asked());
+  CHECK(r.a.violations == 0);
 }
 
 TEST_CASE("CP.6 auto sleep: a muted track sleeps 3 s after its Mute; muted again it takes the render it has") {

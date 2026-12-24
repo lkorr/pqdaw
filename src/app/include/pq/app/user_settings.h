@@ -23,7 +23,7 @@
 //     "midi": { "inputs": [ { "name": "Arturia KeyStep 37", "track": true, "remote": false, "bend": 12, "mpe": "auto" } ] }
 //               (T6.4; AQ.15: only the ports whose settings the user changed; a key left out: the port's default,
 //                midi_input.h defaultMidiPort)
-//     "flatten": { "on": false, "trackPercent": 2, "projectPercent": 40, "diskGb": 2 }   (AF.3: Preferences → Audio → CPU)
+//     "flatten": { "on": false, "fromPercent": 0.3, "projectPercent": 40, "diskGb": 2 }   (AF.3, CP.11: Preferences → Audio → CPU)
 //     "mtsEsp": { "master": true }   (VP.11: Preferences → MIDI → MTS-ESP Master; registered at startup when on)
 //   }
 //

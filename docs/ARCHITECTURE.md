@@ -1316,7 +1316,9 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
     track's cost (`readTrackCosts`' `steady`, averaged over 10 s of live playback), the last touch and the load with every
     track awake (the CPU meter's figure plus what the sleeping tracks save) go to `SleepPolicy` (`sleep_policy.h`, pure:
     thresholds, order, back-off), which names one track at most. A touch is an edit that moves the track's freeze document
-    or a calm reason. `awakeLoad()` feeds the CPU meter's info text. A muted track is asked for 3 s after its Mute or its last
+    or a calm reason. `awakeLoad()` feeds the CPU meter's info text. A heard track is asked for once it has played untouched for
+    1.5 times the audio its render takes (CP.11; another loop begins that anew), and when its cost is worth the recording's
+    memory (`PoolConfig::playingBytes`). A muted track is asked for 3 s after its Mute or its last
     touch (CP.6; one that only a solo silences after 20 s, so a short solo renders nothing); so is one whose every way to the
     master ends at a mute, a muted group's member above all (CP.6b, `whyUnheard`: by its output and open sends; a cable or a
     Send X block out of a group on the way, or a recording of it, counts as heard). Unmuted, it sleeps on if its

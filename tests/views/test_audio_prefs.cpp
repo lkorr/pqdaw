@@ -171,7 +171,7 @@ TEST_CASE("prefs (AF.3): flatten heavy tracks: off by default, each control save
   PreferencesWindow& w = p.open();
   CHECK_FALSE(w.flattenToggle()->on());
   CHECK(w.flattenToggle()->shownText() == "Off");
-  CHECK(w.flattenTrack()->valueText() == "one track: 2 %");
+  CHECK(w.flattenTrack()->valueText() == "one track: 0.3 %");
   CHECK(w.flattenProject()->valueText() == "whole song: 40 %");
   CHECK(w.flattenDisk()->valueText() == "at most 2 GB");
   CHECK(w.flattenUsedText() == "412 MB used");
@@ -187,7 +187,7 @@ TEST_CASE("prefs (AF.3): flatten heavy tracks: off by default, each control save
   p.d.drag(at, {at.x, at.y - 30.0f}, 10);
   p.d.step();
   CHECK(p.port.flatSaves == 2);
-  CHECK(p.port.flat.trackPercent > 2.0f);
+  CHECK(p.port.flat.trackPercent > 0.3f);
   CHECK(p.port.flat.projectPercent == 40.0f);
   p.port.flatBytes = 3ll << 29;
   p.d.advance(0.6);

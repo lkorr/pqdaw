@@ -251,10 +251,10 @@ struct CpuLoad {
 // AF.3: heavy tracks nobody touches play a render of themselves meanwhile (Preferences → Audio → CPU).
 struct FlattenPrefs {
   bool on = false;
-  float trackPercent = 2.0f;     // a track that costs this much of a core
+  float trackPercent = 0.3f;     // a track that costs this much of a core
   float projectPercent = 40.0f;  // the CPU meter's reading from which on more of them go, and sooner
   float diskGb = 2.0f;           // what the renders may take together (GiB)
-  static constexpr float kTrackMin = 0.5f, kTrackMax = 50.0f, kProjectMin = 5.0f, kProjectMax = 95.0f, kDiskMin = 0.5f, kDiskMax = 100.0f;
+  static constexpr float kTrackMin = 0.1f, kTrackMax = 10.0f, kProjectMin = 5.0f, kProjectMax = 95.0f, kDiskMin = 0.5f, kDiskMax = 100.0f;
   bool operator==(const FlattenPrefs&) const = default;
 };
 

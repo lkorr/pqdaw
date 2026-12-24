@@ -963,7 +963,7 @@ public:
   // Off by default. UI thread, once a second with playhead(). None starts while a session records or backgroundHold.
   struct AutoSleep {
     bool on = false;
-    float trackPercent = 2.0f;     // a track that costs this much of a core, 2 min after it was last touched
+    float trackPercent = 0.3f;     // a track that costs this much of a core, once it played long enough (sleep_policy.h)
     float projectPercent = 40.0f;  // the load from which on the dearest go after 15 s, until a quarter less runs
     uint64_t diskBytes = kSleepDiskBytes;
     friend bool operator==(const AutoSleep&, const AutoSleep&) = default;

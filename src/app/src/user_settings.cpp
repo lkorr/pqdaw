@@ -492,14 +492,14 @@ views::FlattenPrefs loadFlattenPrefs(const std::string& path) {  // AF.3
     const json f = sectionField(path, "flatten", key);
     if (f.is_number()) to = std::clamp(f.get<float>(), lo, hi);
   };
-  number("trackPercent", p.trackPercent, F::kTrackMin, F::kTrackMax);
+  number("fromPercent", p.trackPercent, F::kTrackMin, F::kTrackMax);
   number("projectPercent", p.projectPercent, F::kProjectMin, F::kProjectMax);
   number("diskGb", p.diskGb, F::kDiskMin, F::kDiskMax);
   return p;
 }
 
 Status saveFlattenPrefs(const std::string& path, const views::FlattenPrefs& p) {
-  return saveSection(path, "flatten", json{{"on", p.on}, {"trackPercent", p.trackPercent}, {"projectPercent", p.projectPercent}, {"diskGb", p.diskGb}});
+  return saveSection(path, "flatten", json{{"on", p.on}, {"fromPercent", p.trackPercent}, {"projectPercent", p.projectPercent}, {"diskGb", p.diskGb}});
 }
 
 std::vector<std::string> loadLibraryFolders(const std::string& path) {

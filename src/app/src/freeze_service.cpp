@@ -736,6 +736,16 @@ bool sameRenderDocument(const doc::Project& a, const doc::Project& b) {
   return *x == *y;
 }
 
+Ticks renderEnd(const doc::Project& q) {
+  Ticks to = kPpq;
+  const doc::RegionWarps grooves(q);
+  doc::forEachTrack(q, [&](const doc::Track& t, const doc::Track*) {
+    for (const doc::ClipSlot& c : doc::playedClips(t))
+      if (c.active()) to = std::max(to, doc::playedEnd(grooves.noteWarp(t.id), c));
+  });
+  return to;
+}
+
 Result<FreezePlan> planDocument(doc::Snapshot given, double rate, const std::string& projectDir) {
   if (!given) return freezeError("no render document");
   doc::Snapshot q = heardDocument(*given);
@@ -744,14 +754,7 @@ Result<FreezePlan> planDocument(doc::Snapshot given, double rate, const std::str
   doc::forEachTrack(*q, [&](const doc::Track& t, const doc::Track*) { live = live || hearsLiveInput(t); });
   if (live)  // FZ.5: it would be rendered as silence
     return freezeError("it hears a live input (Ext. In, monitored): that cannot be rendered. Set Monitor to Off, or disarm the track");
-  // The range: 0 → the last clip a kept track plays (at least a beat), as its groove plays it.
-  Ticks to = kPpq;
-  const doc::RegionWarps grooves(*q);
-  doc::forEachTrack(*q, [&](const doc::Track& t, const doc::Track*) {
-    for (const doc::ClipSlot& c : doc::playedClips(t))
-      if (c.active()) to = std::max(to, doc::playedEnd(grooves.noteWarp(t.id), c));
-  });
-  plan.to = to;
+  plan.to = renderEnd(*q);
   auto text = doc::serializeProject(*q);
   if (!text) return text.error();
   plan.key.rate = static_cast<uint32_t>(std::lround(rate));

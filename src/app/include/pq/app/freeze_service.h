@@ -152,6 +152,9 @@ std::optional<doc::Project> freezeDocument(const doc::Project& p, doc::TrackId t
 // Whether two render documents freezeDocument made (of any snapshots) are heard the same: equal but for what
 // planDocument clears. Subtrees shared by address are not looked into.
 bool sameRenderDocument(const doc::Project& a, const doc::Project& b);
+// Where the range of a render document's render ends (it begins at 0): after the last clip a kept track plays, as its groove
+// plays it, at least a beat.
+Ticks renderEnd(const doc::Project& renderDocument);
 // The plan of a render document freezeDocument made (its range and key; `projectDir` resolves relative sample paths).
 Result<FreezePlan> planDocument(doc::Snapshot renderDocument, double rate, const std::string& projectDir = {});
 // A render's cache file name: "<track>-<rate>-<16 hex digits>.wav".

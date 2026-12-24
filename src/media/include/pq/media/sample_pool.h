@@ -5,7 +5,7 @@
 // pq/media/stream.h).
 //
 // Residency:
-//   decoded size ≤ residentLimitBytes (32 MiB, ≈ 2.9 min of 48 kHz stereo) → fully resident: planar float32 with
+//   decoded size ≤ residentLimitBytes (32 MiB, ≈ 87 s of 48 kHz stereo) → fully resident: planar float32 with
 //     kSampleGuardFrames zero frames on both sides, decoded once at load;
 //   larger → a resident head (headFrames = 2^17 ≈ 2.7 s) plus streaming. Uncompressed files (WAV/AIFF/RF64/W64 PCM)
 //     stream from the file itself; compressed ones (FLAC/MP3/OGG/ADPCM) are decoded once into
@@ -110,6 +110,12 @@ struct PoolConfig {
   // Test hook (a slow disk): called on the disk thread before each look for reads; may block.
   void (*beforeDiskPass)(void* user) = nullptr;
   void* diskUser = nullptr;
+
+  // CP.11: what a file of that many frames keeps in memory while it plays: all of it, or a head and one stream's ring.
+  uint64_t playingBytes(uint64_t frames, uint32_t channels) const noexcept {
+    const uint64_t whole = frames * channels * sizeof(float);
+    return whole <= residentLimitBytes ? whole : sizeof(float) * (uint64_t{headFrames} * channels + ringFloats);
+  }
 };
 
 // One file's frames as the audio thread sees them; replaced (never mutated) by a demotion.
