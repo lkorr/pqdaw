@@ -111,7 +111,15 @@ TEST_CASE("als playback: a rack or a Delay that is switched off in Live passes i
   CHECK(maxDiff(play({rack({one}, false)}), dry) <= 1e-5);
   CHECK(maxDiff(play({rack({one, one}, false)}), dry) <= 1e-5);
   CHECK(maxDiff(play({rack({one, one, one}, false)}), dry) <= 1e-5);
-  CHECK(maxDiff(play({rack({{rack({one, one}, false)}}, true)}), dry) <= 1e-5);  // inside another's chain
+  // Inside another's chain: as that rack sounds with nothing in it (its own chain volume rises over the render's first 25 ms).
+  const golden::Channels around = play({rack({std::vector<AlsDevice>{}}, true)});
+  CHECK(maxDiff(play({rack({{rack({one, one}, false)}}, true)}), around) <= 1e-5);
+  CHECK(maxDiff(play({rack({{rack({one}, false)}}, true)}), around) <= 1e-5);
+  CHECK(maxDiff(play({rack({{rack({one, one}, true)}}, true)}), around) > 1e-3);  // (switched on it is heard)
+  double late = 0.0;
+  for (size_t c = 0; c < dry.size(); ++c)
+    for (size_t i = 2400; i < dry[c].size(); ++i) late = std::max(late, std::fabs(static_cast<double>(around[c][i]) - dry[c][i]));
+  CHECK(late <= 1e-5);
   CHECK(maxDiff(play({device("Delay", {{"DryWet", 0.5}}, false)}), dry) <= 1e-5);
 }
 

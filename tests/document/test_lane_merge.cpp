@@ -978,11 +978,17 @@ TEST_CASE("BR25.A3 in an oversampled module the lanes are merged for a display w
 // The groups' Mix blocks and what drives them are found in one pass over a track (it was one over its devices and one over the
 // project's cables for each group: a quarter of the lowering of a song of 2,000 groups).
 TEST_CASE("BR21.B lowering: every group finds its own Mix block, nested, full, driven or run per lane, in one pass per track") {
-  const auto fades = [](const Doc& d) {  // each crossfade delays its dry signal by a `latency` of its own
+  // Each crossfade takes its dry signal, through a `latency` of its own, off the wet. (Other latencies align a cable with the
+  // signal beside it, as the one into a Mix block here: they are not counted.)
+  const auto fades = [](const Doc& d) {
     uint32_t n = 0;
-    for (const auto& lp : d.lowered().patches)
-      for (graph::NodeIndex i = 0; i < lp->patch.nodeCount(); ++i)
-        if (lp->patch.node(i).kind == graph::NodeKind::Atom && graph::atomSignature(lp->patch.node(i).atom).name == "latency") ++n;
+    for (const auto& lp : d.lowered().patches) {
+      const auto is = [&](graph::NodeIndex i, std::string_view name) {
+        return lp->patch.node(i).kind == graph::NodeKind::Atom && graph::atomSignature(lp->patch.node(i).atom).name == name;
+      };
+      for (graph::WireIndex x = 0; x < lp->patch.wireCount(); ++x)
+        if (const graph::Wire& w = lp->patch.wire(x); w.to.port == 1 && is(w.from.node, "latency") && is(w.to.node, "sub")) ++n;
+    }
     return n;
   };
   const auto passes = [](const Doc& d) {

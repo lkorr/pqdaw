@@ -436,7 +436,7 @@ public:
 // BR22.A: a floating window (ui::FloatingWindow): its title moves it, the app under it works, a press outside leaves it open.
 class PreferencesWindow : public ui::FloatingWindow {
 public:
-  static constexpr float kWidth = 640.0f, kHeight = 568.0f;  // logical px: as opened, and the least
+  static constexpr float kWidth = 640.0f, kHeight = 595.0f;  // logical px: as opened, and the least
   // `ctx` null: the Audio tab only (no Library tab).
   explicit PreferencesWindow(AudioPrefsPort& port, ViewContext* ctx = nullptr);
   ~PreferencesWindow() override;

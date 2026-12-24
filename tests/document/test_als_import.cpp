@@ -653,10 +653,11 @@ TEST_CASE("als: EQ Eight's channels — Stereo has ParameterA's bands in chain A
     REQUIRE(eq.has_value());
     CHECK(valueBlockUnits(*findDevice(t.f.doc(), eq->mode).device) == doctest::Approx(mode));
     REQUIRE(eq->bands[0].size() == 2);
-    CHECK(t.units(eq->bands[0][0].group, "Type") == doctest::Approx(4.0));
-    CHECK(t.units(eq->bands[0][0].group, "Frequency") == doctest::Approx(500.0).epsilon(1e-3));
-    CHECK(t.units(eq->bands[0][0].group, "Gain") == doctest::Approx(3.0).epsilon(1e-3));
-    CHECK(t.units(eq->bands[0][1].group, "Stages") == doctest::Approx(4.0));
+    // (a chain is sorted by frequency: the cut at 40 Hz is first)
+    CHECK(t.units(eq->bands[0][1].group, "Type") == doctest::Approx(4.0));
+    CHECK(t.units(eq->bands[0][1].group, "Frequency") == doctest::Approx(500.0).epsilon(1e-3));
+    CHECK(t.units(eq->bands[0][1].group, "Gain") == doctest::Approx(3.0).epsilon(1e-3));
+    CHECK(t.units(eq->bands[0][0].group, "Stages") == doctest::Approx(4.0));
     REQUIRE(eq->bands[1].size() == (mode == 0 ? 0u : 1u));
     if (mode == 0) continue;
     CHECK(t.units(eq->bands[1][0].group, "Type") == doctest::Approx(6.0));
@@ -671,7 +672,7 @@ TEST_CASE("als: Utility's old gain in dB and its channel mode, Saturator's curve
                     alsDevice("StereoGain", {{"LegacyMode", 0.0}, {"LegacyGain", -15.0}, {"Gain", 0.5}, {"ChannelMode", 1.0}}),
                     alsDevice("Saturator", {{"Type", 5.0}}), shaper,
                     alsDevice("AutoPan", {{"Lfo/RateType", 1.0}, {"Lfo/BeatRate", 3.0}, {"Lfo/Frequency", 5.0}}),
-                    alsDevice("AutoFilter", {{"Lfo/RateType", 1.0}, {"Lfo/BeatRate", 19.0}})});
+                    alsDevice("AutoFilter", {{"Lfo/RateType", 1.0}, {"Lfo/BeatRate", 18.0}})});
   const std::vector<const Device*> d = t.tops();
   REQUIRE(d.size() == 6);
   CHECK(t.units(d[0]->id, "Gain") == doctest::Approx(-15.0).epsilon(1e-3));
