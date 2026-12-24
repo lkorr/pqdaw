@@ -133,7 +133,8 @@ private:
   Row* rowOf(doc::TrackId t);
   bool listens(const Row& r) const;  // its `out` is tapped: every track's; the master's once what leaves it is asked for
   void sumMaster();
-  Sum* sumOf(doc::TrackId t);       // the one there is, or a new one; null: no such chain, or no number left
+  void clear(const Sum& s);         // its prints: its numbers are free
+  Sum* sumOf(doc::TrackId t);       // the one there is, or a new one (all kMostSums taken: instead of the one longest not shown); null: no such chain
   void sums();                      // who goes into each and how late, for the worker (what plays: once an edit has landed)
   void outdateSums();               // those a member of which was edited
   struct Heard;
@@ -171,7 +172,7 @@ private:
   std::vector<Row> rows_;                        // the project's order
   std::vector<views::VisualizerSource> list_;    // parallel to rows_; the master last, which sources() leaves out
   bool master_ = false;                          // it is there
-  std::vector<std::unique_ptr<Sum>> sums_;
+  std::vector<std::unique_ptr<Sum>> sums_;  // the one shown last is the last one
   uint32_t bodies_ = 0;                          // the last Row::body
   bool reheard_ = true;                          // outdateSums() has something to look at
   double editedAt_ = -1e9;                       // seconds (steady): the last edit

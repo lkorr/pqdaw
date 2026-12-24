@@ -127,16 +127,18 @@ struct SourceShare {
   uint32_t source = 0;     // its place in what was measured
   double power = 0.0;      // its power in the highlight, the mean over the highlight's time
   float share = 0.0f;      // of all of them, 0 … 1
-  float missing = 0.0f;    // the part of the time it was never printed in
+  float missing = 0.0f;    // the part of the time nothing is known of it: it was never printed there …
+  float gaveUp = 0.0f;     // … or (this much of the time) it was, and the store gave it up for its memory
   float outdated = 0.0f;   // … printed in before its track's last edit
 };
 struct HighlightShares {
   std::vector<SourceShare> rows;  // the loudest first
   double power = 0.0;             // of all together
-  float missing = 0.0f;           // the part of the time none of them was ever printed in (the least of theirs)
+  float missing = 0.0f;           // the part of the time nothing is known of any of them (the least of theirs) …
+  float gaveUp = 0.0f;            // … that one's
   void finish();                  // rows' power → the rest, and their order
 };
-// What of the grid columns [c0, c1) a source was never printed in, and what is older than `revision` (but for what is `still` right).
+// What of the grid columns [c0, c1) is not known of a source, and what is older than `revision` (but for what is `still` right).
 void coverage(const dsp::PrintStore::View& view, uint32_t source, uint32_t revision, int64_t c0, int64_t c1, SourceShare& out, const StillRights* still = nullptr);
 
 // Whole numbers that sum to 100 (largest remainders), for parts that sum to 1 (or are all 0). What is under a half stays 0.

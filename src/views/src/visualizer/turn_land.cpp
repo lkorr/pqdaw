@@ -1,6 +1,9 @@
 #include "turn_land.h"
 
+#include <immintrin.h>
+
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <utility>
 
@@ -10,37 +13,61 @@ namespace {
 constexpr float kOn = 1e-4f;       // this near to the surface is on it
 constexpr float kBefore = 0.03f;   // … and by this much it may lie under what is drawn before it and still be seen (its own slope)
 
-// v[i] = the most of v[i … i + kSpan − 1], by doubling. `v` has kSpan − 1 more than the n that are wanted.
+// v[i] = the most of v[i … i + kSpan − 1], by doubling, eight at once (what is read is not written yet). Behind the n that are
+// wanted `v` has kSpan + 7 more, the last eight of them of no effect on `most`.
 template <size_t kSpan, class Most>
 void slide(float* v, size_t n, Most most) noexcept {
+  const auto pass = [&](size_t end, size_t by) noexcept {
+    for (size_t i = 0; i < end; i += 8) _mm256_storeu_ps(v + i, most(_mm256_loadu_ps(v + i), _mm256_loadu_ps(v + i + by)));
+  };
   size_t has = 1;
-  for (; 2 * has <= kSpan; has *= 2)
-    for (size_t i = 0, end = n + kSpan - 2 * has; i < end; ++i) v[i] = most(v[i], v[i + has]);
-  if (const size_t rest = kSpan - has; rest != 0)
-    for (size_t i = 0; i < n; ++i) v[i] = most(v[i], v[i + rest]);
+  for (; 2 * has <= kSpan; has *= 2) pass(n + kSpan - 2 * has, has);
+  if (const size_t rest = kSpan - has; rest != 0) pass(n, rest);
 }
 }  // namespace
 
 void Land::put(uint32_t slot, const float* heights) {
   constexpr size_t kSlots = ui::kTerrainSlots + 1;
   if (cloth_.empty()) cloth_.assign(kSlots * kRows, 0.0f), tops_.assign(kSlots * (kRows / kBlock), 0.0f);
-  float* top = tops_.data() + size_t{slot} * (kRows / kBlock);
-  for (uint32_t r = 0; r < kRows; r += kBlock) *top++ = std::min(1.0f, *std::max_element(heights + r, heights + r + kBlock));
-  top_[slot] = *std::max_element(top - kRows / kBlock, top);
+  static_assert(kBlock == 8 && kRows % 8 == 0);
+  float *top = tops_.data() + size_t{slot} * (kRows / kBlock), highest = 0.0f;
+  for (uint32_t r = 0; r < kRows; r += kBlock) {
+    const __m256 v = _mm256_loadu_ps(heights + r);
+    __m128 h = _mm_max_ps(_mm256_castps256_ps128(v), _mm256_extractf128_ps(v, 1));
+    h = _mm_max_ps(h, _mm_movehl_ps(h, h));
+    *top = std::min(1.0f, _mm_cvtss_f32(_mm_max_ss(h, _mm_movehdup_ps(h))));
+    highest = std::max(highest, *top++);
+  }
+  top_[slot] = highest;
   // The gaps filled: the highest within kGap rows, and of that the lowest within as many.
   constexpr size_t kSpan = 2 * kGap + 1;
-  std::array<float, kRows + 2 * kGap + kSpan> filled;
+  std::array<float, kRows + 2 * kGap + kSpan + 7> filled;
   std::fill(filled.begin(), filled.end(), 0.0f);
   std::copy_n(heights, kRows, filled.begin() + 2 * kGap);  // (as many again before it: those of the row before the first)
-  slide<kSpan>(filled.data(), kRows + 2 * kGap, [](float a, float b) { return a > b ? a : b; });
+  slide<kSpan>(filled.data(), kRows + 2 * kGap, [](__m256 a, __m256 b) noexcept { return _mm256_max_ps(a, b); });
   // (now filled[i]: the highest around row i − kGap; over the ends of the axis there is nothing lower than what is there)
   std::fill_n(filled.begin(), kGap, 2.0f), std::fill(filled.begin() + kGap + kRows, filled.end(), 2.0f);
-  slide<kSpan>(filled.data(), kRows, [](float a, float b) { return a < b ? a : b; });
-  float *const c = cloth_.data() + size_t{slot} * kRows, high = 0.0f;
-  for (uint32_t r = 0; r < kRows; ++r) c[r] = high = std::max(heights[r], high - kFall);
-  high = 0.0f;
-  for (uint32_t r = kRows; r-- > 0;) c[r] = high = std::max(c[r], high - kFall);
-  for (uint32_t r = 0; r < kRows; ++r) c[r] = std::min(c[r], filled[r]);
+  slide<kSpan>(filled.data(), kRows, [](__m256 a, __m256 b) noexcept { return _mm256_min_ps(a, b); });
+  // Down from every height, kFall a row to both sides: by doubling too, 1 / kFall = 50 rows are the furthest that anything reaches.
+  constexpr size_t kReach = 64;
+  static_assert(static_cast<float>(kReach) * kFall > 1.0f);
+  alignas(32) std::array<float, kReach + kRows + kReach> padded;
+  std::fill_n(padded.begin(), kReach, -2.0f), std::fill(padded.begin() + kReach + kRows, padded.end(), -2.0f);
+  float* const v = padded.data() + kReach;
+  std::copy_n(heights, kRows, v);
+  for (size_t d = 1; d < kReach; d *= 2) {  // (from the last row on: what is read is not written yet)
+    const __m256 fall = _mm256_set1_ps(kFall * static_cast<float>(d));
+    for (size_t r = kRows; r != 0;) {
+      r -= 8;
+      _mm256_store_ps(v + r, _mm256_max_ps(_mm256_load_ps(v + r), _mm256_sub_ps(_mm256_loadu_ps(v + r - d), fall)));
+    }
+  }
+  for (size_t d = 1; d < kReach; d *= 2) {
+    const __m256 fall = _mm256_set1_ps(kFall * static_cast<float>(d));
+    for (size_t r = 0; r < kRows; r += 8) _mm256_store_ps(v + r, _mm256_max_ps(_mm256_load_ps(v + r), _mm256_sub_ps(_mm256_loadu_ps(v + r + d), fall)));
+  }
+  float* const cloth = cloth_.data() + size_t{slot} * kRows;
+  for (size_t r = 0; r < kRows; r += 8) _mm256_storeu_ps(cloth + r, _mm256_min_ps(_mm256_load_ps(v + r), _mm256_loadu_ps(filled.data() + r)));
 }
 
 void Land::lay(std::span<const ui::TerrainRow> rows, std::span<const ui::TerrainRowLook> looks, const turn::Lens& view, const turn::Across& across) {

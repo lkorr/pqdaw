@@ -114,13 +114,19 @@ struct Rig {
     a.link->flush();
     b.link->flush();
   }
+  // Whoever's it is: which track is the dearest, so the first, is measured, and the next one waits for its render.
+  bool rendering() const {
+    bool any = false;
+    forEachTrack(*f.snap(), [&](const Track& t, const Track*) { any |= state(t.id) == State::Rendering; });
+    return any;
+  }
   // A render runs in wall time, the song does not: it is waited for.
   void run(double seconds) {
     for (uint32_t k = 0, n = static_cast<uint32_t>(seconds * kSr / kBlock) + 1; k < n; ++k) {
       gClock += kBlock / kSr;
       a.block(k % 8 == 7);
       b.block(k % 8 == 7);
-      if (k % 8 == 7 && a.link->trackSleep(f.lead).state == State::Rendering) REQUIRE(a.link->waitForFreeze(60.0));
+      if (k % 8 == 7 && rendering()) REQUIRE(a.link->waitForFreeze(60.0));
     }
   }
   State state(TrackId t) const { return a.link->trackSleep(t).state; }

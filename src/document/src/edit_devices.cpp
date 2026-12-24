@@ -426,6 +426,7 @@ Status placeSet(Steps& k, IdSource& ids, TrackId track, const DeviceSet& set, co
     }
     steps.push_back(AddWire{std::move(w)});
   }
+  for (LanePtr& l : fresh.lanes) steps.push_back(AddAutomationLane{track, std::move(l)});
   PQ_DOC_TRY(k.addAll(steps));
   for (const DevicePtr& d : fresh.devices)
     if (!d->group.valid() && hasPlace.count(d->id.value) == 0) e.devices.push_back(d->id);

@@ -79,8 +79,10 @@ EditResult resetModule(const Project& p, IdSource& ids, DeviceId group);
 // same module: library_files.h PresetFile::blocks), as resetModule makes it its definition: matched blocks keep their ids,
 // the group its id, name, activation and place, and the cables from outside stay while their inside end does. One undo
 // step "Hot-Swap Preset" (only param writes when only knobs differ). Errors: NotFound, InvalidArgument (not a module,
-// another module's preset).
-EditResult swapModule(const Project& p, IdSource& ids, DeviceId group, BlockSet with);
+// another module's preset). What an EQ brush painted on an EQ stays: its strokes are the song's (edit_eq_brush.h). resetModule takes them
+// away with the bands it adds to an EQ's own. An EQ whose strokes differ between left and right, or mid and side, keeps its mode with a
+// preset in Stereo, which it then has on both sides; `also`: a sentence for the user about that, or about strokes that no side was left for.
+EditResult swapModule(const Project& p, IdSource& ids, DeviceId group, BlockSet with, std::string* also = nullptr);
 // T4.17 (Live: Ctrl+R): the device's own name (Device::name; "" = the patch's default name). One Meta step; an unchanged
 // name is an empty edit.
 EditResult renameDevice(const Project& p, DeviceId device, std::string name);

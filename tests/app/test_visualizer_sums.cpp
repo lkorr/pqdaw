@@ -811,6 +811,44 @@ TEST_CASE("VS.12 sums: of all of it only the master's sum is always analysed; a 
   (void)c;
 }
 
+TEST_CASE("VS.12 sums: more groups were looked at than there are numbers: the one that is longest gone gives its own to the next") {
+  Sums x;
+  const TrackId a = x.Rig::tone(0, "A");
+  const TrackId g = x.group({a});
+  std::vector<TrackId> more;
+  for (uint32_t i = 0; i < VisualizerService::kMostSums + 4; ++i) {
+    Track t = makeTrack(x.store.ids().track(), TrackKind::Group, "G" + std::to_string(i));
+    more.push_back(t.id);
+    x.dispatch(AddTrack{std::make_shared<const Track>(std::move(t)), {}});
+  }
+  x.look();
+  const uint32_t master = x.chain(x.master(), false).before;
+  const auto shown = [&](TrackId t) {
+    const VisualizerChain c = x.chain(t, false);
+    x.svc->shows(t, false);
+    x.beats(0.5);  // (its first column comes about 141 ms after: the service's next turn, kSettleSeconds, half the long window. A quarter beat is 125.)
+    return c;
+  };
+  const uint32_t first = shown(g).before;
+  x.play(3.0);
+  REQUIRE(x.printed(first, 0, kPpq) == 48);
+  bool again = false;
+  for (const TrackId t : more) {
+    const VisualizerChain c = shown(t);  // (never refused)
+    CHECK(c.track == t);
+    CHECK(c.before != master);
+    again = again || c.before == first;
+  }
+  CHECK(again);
+  // The first one is new when it is shown again: nothing of what the others had there, and it is printed as before.
+  const VisualizerChain now = shown(g);
+  CHECK(x.printed(now.before, 0, kPpq) == 0);
+  x.play(3.0);
+  CHECK(x.printed(now.before, 0, kPpq) == 48);
+  CHECK(x.tone(now.before, 200.0, kPpq, 2 * kPpq) == doctest::Approx(1.0).epsilon(0.05));
+  CHECK(x.chain(x.master(), false).before == master);
+}
+
 TEST_CASE("VS.12 live: with the JIT's code two tracks in antiphase vanish in the sum, a wide pad does not") {
   Sums x;
   x.jit = true;

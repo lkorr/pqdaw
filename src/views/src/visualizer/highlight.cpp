@@ -209,27 +209,33 @@ double PanMask::power(const PanSlice& s) const noexcept {
 void HighlightShares::finish() {
   power = 0.0;
   missing = rows.empty() ? 0.0f : 1.0f;
-  for (const SourceShare& r : rows) power += r.power, missing = std::min(missing, r.missing);
+  gaveUp = 0.0f;
+  for (const SourceShare& r : rows) {
+    power += r.power;
+    if (r.missing < missing || (r.missing == missing && r.gaveUp > gaveUp)) missing = r.missing, gaveUp = r.gaveUp;
+  }
   for (SourceShare& r : rows) r.share = power > 0.0 ? static_cast<float>(r.power / power) : 0.0f;
   std::stable_sort(rows.begin(), rows.end(), [](const SourceShare& a, const SourceShare& b) { return a.power > b.power; });
 }
 
 void coverage(const PrintStore::View& view, uint32_t source, uint32_t revision, int64_t c0, int64_t c1, SourceShare& out, const StillRights* still) {
   c0 = std::max<int64_t>(c0, 0);
-  out.missing = out.outdated = 0.0f;
+  out.missing = out.gaveUp = out.outdated = 0.0f;
   if (c1 <= c0) return;
-  int64_t printed = 0, old = 0;
+  int64_t printed = 0, gone = 0, old = 0;
   view.blocks(source, c0, c1, 0, [&](const PrintStore::Block& b) {
     const int64_t from = std::max(c0, b.column), to = std::min(c1, b.column + PrintStore::kChunkColumns);
     for (int64_t c = from; c < to; ++c) {
       // (Its fine columns were dropped: the revisions of the coarse ones do not say what is missing.)
       const uint32_t r = b.level == 0 ? b.revisions[c - b.column].load(std::memory_order_relaxed) : view.revision(source, c);
       printed += r != 0 ? 1 : 0;
+      gone += r == 0 && view.gaveUp(source, c) ? 1 : 0;
       old += r != 0 && outdatedPrint(r, revision, still, static_cast<double>(c * PrintStore::kColumnTicks), static_cast<double>((c + 1) * PrintStore::kColumnTicks)) ? 1 : 0;
     }
   });
   const auto all = static_cast<double>(c1 - c0);
   out.missing = static_cast<float>(static_cast<double>(c1 - c0 - printed) / all);
+  out.gaveUp = static_cast<float>(static_cast<double>(gone) / all);
   out.outdated = static_cast<float>(static_cast<double>(old) / all);
 }
 

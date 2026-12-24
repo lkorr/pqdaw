@@ -104,6 +104,7 @@ struct BandRef {
   BandShare applied;                         // … as polled
   uint32_t index = 0;                        // its place in its chain: its colour and number
   bool off = false, solo = false;
+  bool painted = false;          // its strokes play it (edit_modules.h "A PAINTED band"): hz and db are the target's, where they do the most
   double hz = 1000.0, db = 0.0;  // at the knobs (the node; bug-mod-ghost: the ghost pass draws it where modulation has it)
   uint32_t typeV = 4, stagesV = 1;
   bool hasGain() const noexcept { return gain.bound() && (!type.bound() || doc::bandTypeHasGain(typeV)); }
@@ -225,6 +226,7 @@ struct Shown {
         r.off = gd != nullptr && !gd->active;
         const doc::DeviceValue* solo = gd != nullptr ? gd->setting(doc::kBandSoloSetting) : nullptr;
         r.solo = solo != nullptr && solo->value >= 0.5;
+        r.painted = found[c][i].painted && doc::ops::strokesPosition(*s, r.gain.device).has_value();
         r.hz = units(r.freq.device, 1000.0);
         r.db = units(r.gain.device, 0.0);
         r.typeV = static_cast<uint32_t>(std::clamp<long>(std::lround(units(r.type.device, 4.0)), 0, 7));
@@ -542,7 +544,8 @@ public:
           const BandRef& b = band(n);
           select(n, t);
           if (e.clicks >= 2) {
-            if (b.hasGain()) t.setOnce(b.gain, positionOf(t, b.gain, 0.0), "Reset Band Gain");
+            if (b.painted) t.reset(b.gain);  // (0 dB would be the end of its strokes: the target says so)
+            else if (b.hasGain()) t.setOnce(b.gain, positionOf(t, b.gain, 0.0), "Reset Band Gain");
             return true;
           }
           drag_ = {};
@@ -649,6 +652,9 @@ public:
     if (!shown_.bands[shown_.active].empty())
       body += " Drag a node: frequency and gain (Q for cuts and pass filters; Shift: fine). Wheel: Q, Alt + wheel: stages. "
               "Double-click a node: 0 dB. Right-click: type, stages, bypass, solo, delete.";
+    const auto& bands = shown_.bands[shown_.active];
+    if (std::any_of(bands.begin(), bands.end(), [](const auto& b) { return b->painted; }))
+      body += " A small node is a painted band, shown where it does the most: dragging it changes all of its strokes together.";
     (void)t;
   }
 
@@ -938,16 +944,20 @@ private:
     return {x, yOf(0.0)};
   }
   int32_t nodeAt(Vec2 l, float pxPerUnit) const {
-    const float r = nodeReach(pxPerUnit);
-    int32_t best = -1;
-    float bestD = r * r;
     const auto& v = shown_.bands[shown_.active];
-    for (size_t i = 0; i < v.size(); ++i) {
-      const Vec2 c = nodePos(*v[i]);
-      const float d = (c.x - l.x) * (c.x - l.x) + (c.y - l.y) * (c.y - l.y);
-      if (d <= bestD) best = static_cast<int32_t>(i), bestD = d;
+    for (const bool painted : {false, true}) {  // (the user's own first: painted ones may lie all around it)
+      const float r = nodeReach(pxPerUnit);
+      int32_t best = -1;
+      float bestD = r * r;
+      for (size_t i = 0; i < v.size(); ++i) {
+        if (v[i]->painted != painted) continue;
+        const Vec2 c = nodePos(*v[i]);
+        const float d = (c.x - l.x) * (c.x - l.x) + (c.y - l.y) * (c.y - l.y);
+        if (d <= bestD) best = static_cast<int32_t>(i), bestD = d;
+      }
+      if (best >= 0) return best;
     }
-    return best;
+    return -1;
   }
 
   // ---- the model and the curves ----
@@ -967,6 +977,12 @@ private:
       return;
     }
     shown_.sync(r->doc(), b->device);
+    for (const auto& v : shown_.bands)
+      for (const auto& x : v)
+        if (x->painted) {  // (each time: re-enabling automation changes them, not the document)
+          x->hz = dsp::evalCurveUnits(t.info(x->freq).curve, t.position(x->freq));
+          x->db = dsp::evalCurveUnits(t.info(x->gain).curve, t.position(x->gain));
+        }
     shown_.groups(want_, true);
     r->want(want_);
     const uint16_t lane = laneOf(t);
@@ -1388,12 +1404,21 @@ private:
     if (shown_.split())
       for (const auto& b : shown_.bands[1 - shown_.active]) {
         const Vec2 c = nodePos(*b, 1 - shown_.active);
-        p.disc(c, 3.6f, ui::mulAlpha(th.device.display, 0.6f));
-        p.disc(c, 3.0f, ui::mulAlpha(b->off ? th.device.bandOff : bandColour(b->index), 0.35f));
+        const float r = b->painted ? 2.0f : 3.0f;
+        p.disc(c, r + 0.6f, ui::mulAlpha(th.device.display, 0.6f));
+        p.disc(c, r, ui::mulAlpha(b->off ? th.device.bandOff : bandColour(b->index), 0.35f));
       }
     const auto& v = shown_.bands[shown_.active];
+    for (size_t i = 0; i < v.size(); ++i)  // the painted ones, under the user's own
+      if (const BandRef& b = *v[i]; b.painted) {
+        const Vec2 c = nodePos(b);
+        paintModulation(p, th, t, b, c);
+        paintPaintedNode(p, th, c, b.off ? th.device.bandOff : bandColour(b.index), b.off, b.group == t.selectedGroup(),
+                         static_cast<int32_t>(i) == hover_ || (drag_.on && drag_.band == static_cast<int32_t>(i)));
+      }
     for (size_t i = 0; i < v.size(); ++i) {
       const BandRef& b = *v[i];
+      if (b.painted) continue;
       const Vec2 c = nodePos(b);
       const Rgba col = b.off ? th.device.bandOff : bandColour(b.index);
       const bool sel = b.group == t.selectedGroup(), hot = static_cast<int32_t>(i) == hover_ || (drag_.on && drag_.band == static_cast<int32_t>(i));
@@ -1473,7 +1498,8 @@ private:
     const Rgba col = b.off ? th.device.bandOff : bandColour(b.index);
     paintBandText(p, th, {27.0f, area_[kMag].y0 + 8.0f},
                   {b.hz, b.db, b.hasGain(), b.type.bound(), b.off, b.q.bound() ? t.format(b.q, t.position(b.q)) : std::string(), b.typeV, b.hasStages() ? b.stagesV : 1u,
-                   b.share.bound() ? bandNow(dsp::bandDynamicsGainDb(b.applied.now(), b.db)) : std::string()},
+                   std::string(b.painted ? "painted" : "") + (b.painted && b.share.bound() ? ", " : "") +
+                       (b.share.bound() ? bandNow(dsp::bandDynamicsGainDb(b.applied.now(), b.db)) : std::string())},
                   col);
   }
 

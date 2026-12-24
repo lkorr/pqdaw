@@ -45,9 +45,9 @@ void addVisualizerBenches(pq::bench::Runner& runner) {
     pq::bench::doNotOptimize(n);
     for (const uint32_t size : {2048u, 768u}) {
       ComplexFft f(size);
-      pq::AlignedBuffer<float> in(2 * size), out(2 * size);
+      pq::AlignedBuffer<float> in(2 * size), re(size), im(size);
       for (uint32_t i = 0; i < size; ++i) in[2 * i] = l[i], in[2 * i + 1] = r[i];
-      ctx.measure([&] { f.forward(in.data(), out.data()); }, 1, "ns/fft", size == 2048 ? "fft 2048" : "fft 768");
+      ctx.measure([&] { f.forward(in.data(), re.data(), im.data()); }, 1, "ns/fft", size == 2048 ? "fft 2048" : "fft 768");
     }
   });
   runner.add("visualizer/print", [](pq::bench::Context& ctx) {

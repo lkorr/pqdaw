@@ -1117,13 +1117,15 @@ public:
   // --- automation override (T3.15, SPEC §9.6) ---
   // A parameter with an automation lane that is changed by hand (a mixer drag, a type-in, the activator) is
   // overridden: its automation is off until "Re-enable Automation" (Live). The context marks it from the document's
-  // Param changes; state only until T3.17 lowers it. Cleared by reenableAutomation, newProject and openProject;
+  // Param changes; state only until T3.17 lowers it. A step that writes the lane too is an edit of the automation and
+  // overrides nothing (VS.24). Cleared by reenableAutomation, newProject and openProject;
   // an override whose lane is gone is dropped. Notifies kAutomation.
   bool automationOverridden(const doc::ParamRef& p) const noexcept;
   bool anyAutomationOverridden() const noexcept { return !overrides_.empty(); }
   std::span<const doc::ParamRef> automationOverrides() const noexcept { return overrides_; }
   void overrideAutomation(const doc::ParamRef& p);
   void reenableAutomation();
+  bool reenableAutomation(std::span<const doc::ParamRef> only);  // these alone; true: one of them was overridden
   // --- automation recording (AR.1, docs/plans/TU.md "AR.1") ---
   // While the transport records (TransportPort::recordingTick: not counting in; inside the punch region when punch is
   // on) and the project's Automation Arm is on (RecordSettings::automationArm), every hand-made change of an automatable

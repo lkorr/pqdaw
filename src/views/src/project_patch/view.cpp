@@ -2864,17 +2864,17 @@ bool ProjectPatchView::saveGroupPreset(doc::DeviceId group) {
     return false;
   }
   const doc::DeviceId one[1] = {group};
-  Result<doc::BlockSet> set = doc::ops::copyBlocks(*ctx_.doc(), one);
+  const Result<doc::ops::PresetBlocks> set = doc::ops::presetBlocks(*ctx_.doc(), one);
   if (!set) {
     ctx_.setStatus(set.error().message);
     return false;
   }
-  Result<std::string> path = ctx_.library().saveGroupPreset(*set, l.device->name.empty() ? std::string("Group") : l.device->name);
+  Result<std::string> path = ctx_.library().saveGroupPreset(set->blocks, l.device->name.empty() ? std::string("Group") : l.device->name);
   if (!path) {
     ctx_.setStatus("Save as Group Preset: " + path.error().message);
     return false;
   }
-  ctx_.setStatus("Saved group preset " + *path);
+  ctx_.setStatus("Saved group preset " + *path + (set->strokes ? ". " + std::string(doc::ops::kNoStrokesInPreset) : std::string()));
   return true;
 }
 

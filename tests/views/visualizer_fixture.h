@@ -36,6 +36,8 @@ inline dsp::SourceColumn steady(dsp::SourceColumn c) {
 
 class TestVisualizerPort final : public VisualizerPort {
 public:
+  TestVisualizerPort() = default;
+  explicit TestVisualizerPort(const dsp::PrintStore::Config& c) : store(c) {}
   std::vector<VisualizerSource> list;
   dsp::PrintStore store;
   bool looking = false;

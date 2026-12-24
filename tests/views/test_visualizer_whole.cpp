@@ -278,3 +278,47 @@ TEST_CASE("visualizer whole: a press on a tool takes the keys from the view that
     CHECK(other.keys == 0);
   }
 }
+
+TEST_CASE("visualizer whole: what was played and had to be forgotten is not called not played yet") {
+  vtest::Stage s(1280, 800, 1.0f, 3000000);  // (about 50 beats of one track in full, some 500 in the coarsest columns)
+  s.stereo = true;
+  s.track("One", 0xEF7B7B), s.track("Two", 0x4BB416), s.track("Three", 0x8499F0);
+  constexpr auto kBeat = static_cast<double>(kPpq);
+  dsp::SourceColumn c;
+  c.power.fill(1e-3f);
+  c.frames = 512.0, c.silent = false;
+  const auto print = [&](uint32_t source, double from, double to) { s.port.store.write(source, from * kBeat, to * kBeat, 1, c), s.port.store.flush(source); };
+  print(0, 0.0, 16.0);
+  for (double beat = 100.0; beat < 1800.0; beat += 4.0) print(1, beat, beat + 4.0);
+  REQUIRE(s.port.store.view().revision(0, 100) == 0);
+  VisualizerWindow& w = s.open({0.0f, 0.0f, 1280.0f, 800.0f});
+  s.d.advance(0.5);
+  CHECK(w.stereo().empty() == StereoPane::Empty::GivenUp);
+  s.ctx.setStartMarker(static_cast<Ticks>(40.0 * kBeat));
+  s.d.advance(0.5);
+  CHECK(w.stereo().empty() == StereoPane::Empty::NotPrinted);
+  s.bars(w, 0, 16);
+  s.d.step();
+  const auto box = [&](double from, double to) {
+    s.d.drag({w.print().xOfTick(from * kBeat), w.print().yOfRow(dsp::sourceRowOf(200.0f))}, {w.print().xOfTick(to * kBeat), w.print().yOfRow(dsp::sourceRowOf(5000.0f))}, 6, mod::kShift);
+    s.d.advance(0.2);
+  };
+  const auto says = [&](std::string_view text) {
+    return std::any_of(w.readout().remarks().begin(), w.readout().remarks().end(), [&](const std::string& r) { return r.find(text) != std::string::npos; });
+  };
+  box(2.0, 14.0);
+  REQUIRE(w.readout().shares().missing == 1.0f);
+  CHECK(w.readout().shares().gaveUp == 1.0f);
+  CHECK(says("It was played"));
+  CHECK_FALSE(says("Not played"));
+  box(20.0, 32.0);  // there nothing ever was
+  CHECK(w.readout().shares().gaveUp == 0.0f);
+  CHECK(says("Not played yet"));
+  // With one that is known there: which of the others were heard once, and which were not.
+  print(2, 0.0, 16.0);
+  s.port.changed();
+  box(2.0, 14.0);
+  CHECK(w.readout().shares().missing == 0.0f);
+  CHECK(says("No longer in memory here, so not counted (play it again): One"));
+  CHECK(says("Not heard here yet, so not counted: Two"));
+}

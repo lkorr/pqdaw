@@ -101,6 +101,7 @@ struct BandInfo {
   // VS.11 (invalid: the band never was dynamic). `dynamics`: the atom block whose `out` is the share applied now.
   DeviceId dynamic, threshold, ratio, attack, release, listen, sidechain, dynamics;
   bool isDynamic = false;  // it answers to the sound: Dynamic is on and its type has a gain
+  bool painted = false;    // an EQ brush made it (kBandStrokesSetting)
 };
 struct EqInfo {
   DeviceId group;

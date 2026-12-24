@@ -717,6 +717,40 @@ TEST_CASE("automation: a hand-made change overrides an automated parameter; Re-e
   CHECK_FALSE(f.ctx.anyAutomationOverridden());
 }
 
+TEST_CASE("automation: a step that writes a lane and its control at once overrides nothing (VS.24); the control alone does; one is let on by itself") {
+  Fixture f;
+  const doc::TrackId bass = f.track("Bass").id, drums = f.track("Drums").id;
+  const auto point = [&](Ticks at, float v) { return doc::Breakpoint{at, v, 0.0f, f.ctx.store().ids().breakpoint()}; };
+  // A lane made in the same step as the value it stands on: Bass's volume had none.
+  auto lane = std::make_shared<doc::AutomationLane>();
+  lane->id = f.ctx.store().ids().lane();
+  lane->param = f.vol("Bass");
+  lane->points = {point(0, 0.0f), point(kPpq, -6.0f)};
+  doc::Batch made{"Paint", {}};
+  made.commands.push_back(doc::SetTrackVolume{bass, -3.0f});
+  made.commands.push_back(doc::AddAutomationLane{bass, lane});
+  REQUIRE(f.ctx.store().dispatch(made).ok());
+  CHECK_FALSE(f.ctx.anyAutomationOverridden());
+  // A lane that was there, written with it.
+  doc::LaneId id;
+  for (const doc::LanePtr& l : f.track("Drums").lanes)
+    if (l->param == f.vol("Drums")) id = l->id;
+  REQUIRE(id.valid());
+  doc::Batch drawn{"Paint", {}};
+  drawn.commands.push_back(doc::SetTrackVolume{drums, -7.0f});
+  drawn.commands.push_back(doc::AddBreakpoints{drums, id, {point(3 * kPpq, -7.0f)}});
+  REQUIRE(f.ctx.store().dispatch(drawn).ok());
+  CHECK_FALSE(f.ctx.anyAutomationOverridden());
+  // By hand, both; one of them let on again.
+  REQUIRE(f.ctx.store().dispatch(doc::SetTrackVolume{bass, -4.0f}).ok());
+  REQUIRE(f.ctx.store().dispatch(doc::SetTrackVolume{drums, -8.0f}).ok());
+  CHECK(f.ctx.automationOverrides().size() == 2);
+  CHECK(f.ctx.reenableAutomation(std::vector{f.vol("Bass")}));
+  CHECK_FALSE(f.ctx.automationOverridden(f.vol("Bass")));
+  CHECK(f.ctx.automationOverridden(f.vol("Drums")));
+  CHECK_FALSE(f.ctx.reenableAutomation(std::vector{f.vol("Bass")}));
+}
+
 TEST_CASE("automation: a drag frame damages only the affected columns of the bands showing the parameter") {
   Fixture f;
   f.au().showLanes(f.track("Drums").id, true);

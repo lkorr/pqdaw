@@ -112,7 +112,8 @@ EditResult setDevicesActive(const Project& p, std::span<const DeviceId> devices,
 EditResult toggleDevicesActive(const Project& p, std::span<const DeviceId> devices);
 // AQ.7: THE DEVICE VIEW'S COPIES. A device is copied as what it is made of: a module (a group) with everything inside it,
 // its panel and its cables, a rack as all its chains with its macros and selector (rackBlocks) — never by the group's id
-// alone, which is an empty shell once the original is gone.
+// alone, which is an empty shell once the original is gone. Automation stays behind, but for the strokes of an EQ brush
+// (model.h BlockSet::lanes): these go along, in every copy, to the same places in the song.
 // What Ctrl+C takes: the blocks `devices` of one track as a block set (copyBlocks) and their places: the ones on the
 // main path, those in a rack chain's series, and those off both whose output goes nowhere (parked: they pass a signal on
 // — a group whose In and Out are wired). A block off the series that feeds something (an LFO on a knob) has no place.
@@ -142,7 +143,7 @@ DevicePtr cloneDevice(const Device& d, IdSource& ids, std::vector<std::pair<Devi
 // BlockSet: model.h (a piece of a track's circuit with its wires).
 // The blocks `devices` of ONE track's own list (not inside a rack) with everything inside the groups among them (any
 // depth) and the wires among them; a picked block's group tag is kept only when that group is picked too. Error: a
-// device that is not a track's block, blocks of several tracks.
+// device that is not a track's block, blocks of several tracks. (What a preset is made of: presetBlocks, edit_modules.h.)
 Result<BlockSet> copyBlocks(const Project& p, std::span<const DeviceId> devices);
 // `set` with fresh ids from `ids` (devices, racks' inner devices and chains, wires; group tags, wire ends and mapping
 // targets follow the copies). `remap` (optional) gets every (old, new) device id.

@@ -9,6 +9,7 @@ set(PQ_VIEWS_VISUALIZER_SOURCES
   src/visualizer/print_lift.cpp
   src/visualizer/print_pane.cpp
   src/visualizer/print_picture.cpp
+  src/visualizer/print_weights.cpp
   src/visualizer/row_gain.cpp
   src/visualizer/response_card.cpp
   src/visualizer/source_colours.cpp

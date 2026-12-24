@@ -120,8 +120,8 @@ SourceKernel::SourceKernel(double sampleRate) : sampleRate_(sampleRate > 0.0 ? s
     weightLow_[r] = 1.0f - weightMain_[r];
   }
   const uint32_t bins = kFft / 2 + 4 * kPad;
-  spec_ = AlignedBuffer<float>(2 * kFft);
-  for (AlignedBuffer<float>* v : {&pr_, &pi_, &qr_, &qi_, &pos_, &when_, &frac_, &late_}) *v = AlignedBuffer<float>(bins);
+  for (AlignedBuffer<float>* v : {&pr_, &pi_}) *v = AlignedBuffer<float>(kPad + kFft);  // (a whole transform goes there)
+  for (AlignedBuffer<float>* v : {&qr_, &qi_, &pos_, &when_, &frac_, &late_}) *v = AlignedBuffer<float>(bins);
   for (AlignedBuffer<int32_t>* v : {&row_, &col_, &tonal_}) *v = AlignedBuffer<int32_t>(bins);
   cell_ = AlignedBuffer<float>(static_cast<size_t>(4) * bins);
 }
@@ -200,53 +200,44 @@ void SourceKernel::run(Chain& c, const float* z, const float* weight, float* ope
 }
 
 void SourceKernel::transform(Chain& c, const float* z) noexcept {
-  c.fft->forward(z, spec_.data());
-  // Z = L + iR: P[k] = Z[k] and Q[k] = conj Z[−k] are the spectra of L + iR and L − iR. Bin k is stored at k + kPad − 1;
-  // kTimeTerms + 1 bins either side of [k0, k1) are needed (k0 ≥ 1: they start at −kTimeTerms).
-  constexpr int32_t kAt = static_cast<int32_t>(kPad) - 1;
+  // Z = L + iR: P[k] = Z[k] and Q[k] = conj Z[−k] are the spectra of L + iR and L − iR. Bin k is stored at k + kPad: P's are the
+  // transform as it comes, kTimeTerms + 1 bins either side of [k0, k1) are needed (k0 ≥ 1: they start at −kTimeTerms).
   const auto k0 = static_cast<int32_t>(c.k0), k1 = static_cast<int32_t>(c.k1), T = static_cast<int32_t>(kTimeTerms);
-  float *pr = pr_.data() + kAt, *pi = pi_.data() + kAt, *qr = qr_.data() + kAt, *qi = qi_.data() + kAt;
+  float *pr = pr_.data() + kPad, *pi = pi_.data() + kPad, *qr = qr_.data() + kPad, *qi = qi_.data() + kPad;
+  c.fft->forward(z, pr, pi);
   const __m256 sign = _mm256_set1_ps(-0.0f);
-  int32_t k = k0 - T - 1;
-  const float* s = spec_.data();
+  const __m256i back = _mm256_setr_epi32(7, 6, 5, 4, 3, 2, 1, 0);
   const auto N = static_cast<int32_t>(c.fft->size());
+  int32_t k = k0 - T - 1;
   for (; k < 1; ++k) {
-    const int32_t a = (k + N) % N, b = (N - k) % N;
-    pr[k] = s[2 * a];
-    pi[k] = s[2 * a + 1];
-    qr[k] = s[2 * b];
-    qi[k] = -s[2 * b + 1];
+    const int32_t b = (N - k) % N;
+    if (k < 0) pr[k] = pr[k + N], pi[k] = pi[k + N];
+    qr[k] = pr[b];
+    qi[k] = -pi[b];
   }
-  const __m256i order = _mm256_setr_epi32(0, 1, 4, 5, 2, 3, 6, 7), back = _mm256_setr_epi32(7, 6, 3, 2, 5, 4, 1, 0);
-  for (; k < k1 + T + 1; k += 8) {
-    const __m256 a = _mm256_loadu_ps(s + 2 * k), b = _mm256_loadu_ps(s + 2 * k + 8);
-    _mm256_storeu_ps(pr + k, _mm256_permutevar8x32_ps(_mm256_shuffle_ps(a, b, 0x88), order));
-    _mm256_storeu_ps(pi + k, _mm256_permutevar8x32_ps(_mm256_shuffle_ps(a, b, 0xDD), order));
-    // Z[N − k − 7 … N − k], turned round.
-    const __m256 e = _mm256_loadu_ps(s + 2 * (N - k - 7)), f = _mm256_loadu_ps(s + 2 * (N - k - 3));
-    const __m256 re = _mm256_shuffle_ps(e, f, 0x88), im = _mm256_shuffle_ps(e, f, 0xDD);  // e0 e1 f0 f1 | e2 e3 f2 f3
-    _mm256_storeu_ps(qr + k, _mm256_permutevar8x32_ps(re, back));
-    _mm256_storeu_ps(qi + k, _mm256_xor_ps(_mm256_permutevar8x32_ps(im, back), sign));
+  for (; k < k1 + T + 1; k += 8) {  // Z[N − k − 7 … N − k], turned round
+    _mm256_storeu_ps(qr + k, _mm256_permutevar8x32_ps(_mm256_loadu_ps(pr + (N - k - 7)), back));
+    _mm256_storeu_ps(qi + k, _mm256_xor_ps(_mm256_permutevar8x32_ps(_mm256_loadu_ps(pi + (N - k - 7)), back), sign));
   }
 }
 
 void SourceKernel::saveLanes(const Chain& c, AlignedBuffer<float>& out) const {
   const uint32_t n = laneFloats(c);
   if (out.size() != size_t{4} * n) out = AlignedBuffer<float>(size_t{4} * n);
-  const ptrdiff_t from = static_cast<ptrdiff_t>(kPad) - 1 + firstBin(c);
+  const ptrdiff_t from = static_cast<ptrdiff_t>(kPad) + firstBin(c);
   uint32_t lane = 0;
   for (const AlignedBuffer<float>* v : {&pr_, &pi_, &qr_, &qi_}) std::memcpy(out.data() + size_t{n} * lane++, v->data() + from, sizeof(float) * n);
 }
 
 void SourceKernel::loadLanes(const Chain& c, const AlignedBuffer<float>& in) noexcept {
   const uint32_t n = laneFloats(c);
-  const ptrdiff_t from = static_cast<ptrdiff_t>(kPad) - 1 + firstBin(c);
+  const ptrdiff_t from = static_cast<ptrdiff_t>(kPad) + firstBin(c);
   uint32_t lane = 0;
   for (AlignedBuffer<float>* v : {&pr_, &pi_, &qr_, &qi_}) std::memcpy(v->data() + from, in.data() + size_t{n} * lane++, sizeof(float) * n);
 }
 
 void SourceKernel::place(Chain& c, const float* weight, float* open, int64_t at) noexcept {
-  constexpr int32_t kAt = static_cast<int32_t>(kPad) - 1;
+  constexpr int32_t kAt = static_cast<int32_t>(kPad);
   const auto k0 = static_cast<int32_t>(c.k0), k1 = static_cast<int32_t>(c.k1), T = static_cast<int32_t>(kTimeTerms);
   const float *pr = pr_.data() + kAt, *pi = pi_.data() + kAt, *qr = qr_.data() + kAt, *qi = qi_.data() + kAt;
   const __m256 sign = _mm256_set1_ps(-0.0f);
@@ -394,15 +385,15 @@ void SourceKernel::place(Chain& c, const float* weight, float* open, int64_t at)
 
 void SourceKernel::around(float* out) const noexcept {
   // The Hann-windowed bins (× 4, as in run()) of both signs: the power of both channels.
-  const float* s = spec_.data();
+  const float *const re = pr_.data() + kPad, *const im = pi_.data() + kPad;
   const auto N = static_cast<int32_t>(kFft);
   alignas(32) float power[kAroundBins];
   for (int32_t k = 0; k < static_cast<int32_t>(kAroundBins); ++k) {
     float p = 0.0f;
     for (const int32_t at : {k, N - k}) {
-      const float *const z = s + 2 * (at & (N - 1)), *const a = s + 2 * ((at - 1) & (N - 1)), *const b = s + 2 * ((at + 1) & (N - 1));
-      const float re = 2.0f * z[0] - a[0] - b[0], im = 2.0f * z[1] - a[1] - b[1];
-      p += re * re + im * im;
+      const int32_t z = at & (N - 1), a = (at - 1) & (N - 1), b = (at + 1) & (N - 1);
+      const float x = 2.0f * re[z] - re[a] - re[b], y = 2.0f * im[z] - im[a] - im[b];
+      p += x * x + y * y;
     }
     power[k] = p * main_.scale;
   }

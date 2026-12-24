@@ -86,8 +86,9 @@ bool hasDefaultPreset(const ViewContext& ctx, doc::DeviceId device);
 // AQ.7: the blocks of a new module `m`: its default preset's, else its definition's (doc::moduleBlocks).
 doc::BlockSet newModuleBlocks(ViewContext& ctx, const doc::ModuleInfo& m);
 // Hot-swap: the preset at `path` replaces `target` in place (doc::ops::replaceDevice; wires and macro
-// mappings onto params the new device still has are kept; AQ.7: a module's doc::ops::swapModule).
-Status hotSwapDevice(ViewContext& ctx, doc::DeviceId target, std::string_view path);
+// mappings onto params the new device still has are kept; AQ.7: a module's doc::ops::swapModule). `also`: a sentence for the user about
+// what the preset met there ("": nothing).
+Status hotSwapDevice(ViewContext& ctx, doc::DeviceId target, std::string_view path, std::string* also = nullptr);
 // The params a block has (its library description's).
 std::vector<std::string> deviceParamNames(const ViewContext& ctx, const doc::Device& d);
 
@@ -104,8 +105,9 @@ Result<std::string> loadTuningItem(ViewContext& ctx, std::string_view path, cons
 Result<doc::ClipRef> loadClipItem(ViewContext& ctx, std::string_view path, doc::TrackId track, Ticks start);
 
 // Saves (the Device view's menus): the device as a preset / as its device's default preset (AQ.7: a module, a rack or a
-// group whole; a user's own group as a group preset). Returns the written path.
-Result<std::string> saveDevicePreset(ViewContext& ctx, doc::DeviceId device, bool asDefault);
+// group whole, but for what an EQ brush painted; a user's own group as a group preset). Returns the written path; `also`: a
+// sentence for the user about what was left out ("" as it was: nothing).
+Result<std::string> saveDevicePreset(ViewContext& ctx, doc::DeviceId device, bool asDefault, std::string* also = nullptr);
 // A tuning ("Save to Library": the tunings panel, a tuning chip).
 Result<std::string> saveTuningToLibrary(ViewContext& ctx, const TuningTarget& target);
 

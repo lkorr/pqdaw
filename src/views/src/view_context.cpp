@@ -275,18 +275,30 @@ void ViewContext::notify(uint32_t bits) {
 
 namespace {
 
-// Whether any lane automates `r` (a track parameter's lane lives on its own track).
-bool automated(const doc::Project& p, const doc::ParamRef& r) {
-  if (!doc::isAutomatable(r)) return false;
+// The lane that automates `r`; null: none (a track parameter's lives on its own track).
+const doc::AutomationLane* laneFor(const doc::Project& p, const doc::ParamRef& r) {
+  if (!doc::isAutomatable(r)) return nullptr;
+  const auto on = [&](const doc::Track& t) -> const doc::AutomationLane* {
+    const auto l = std::find_if(t.lanes.begin(), t.lanes.end(), [&](const doc::LanePtr& x) { return x->param == r; });
+    return l != t.lanes.end() ? l->get() : nullptr;
+  };
   if (doc::isTrackParam(r.kind) || doc::isDeviceParamKind(r.kind)) {  // T4.18: a device's lane on its track
     const doc::Track* t = doc::isTrackParam(r.kind) ? doc::findTrackPtr(p, doc::TrackId{r.owner}) : doc::laneHome(p, r);
-    return t && std::any_of(t->lanes.begin(), t->lanes.end(), [&](const doc::LanePtr& l) { return l->param == r; });
+    return t != nullptr ? on(*t) : nullptr;
   }
-  bool found = false;
+  const doc::AutomationLane* found = nullptr;
   doc::forEachTrack(p, [&](const doc::Track& t, const doc::Track*) {
-    for (const doc::LanePtr& l : t.lanes) found = found || l->param == r;
+    if (found == nullptr) found = on(t);
   });
   return found;
+}
+bool automated(const doc::Project& p, const doc::ParamRef& r) { return laneFor(p, r) != nullptr; }
+
+// VS.24: `r` was changed under its automation: the lane was there and the step left it as it is. A step that writes the lane too (the
+// EQ brush: a new band's Q and its lane at once) is an edit of the automation, and that is what is to be heard.
+bool underItsLane(const doc::StoreEvent& e, const doc::ParamRef& r) {
+  const doc::AutomationLane* l = laneFor(*e.after, r);
+  return l != nullptr && l == laneFor(*e.before, r);
 }
 
 }  // namespace
@@ -428,7 +440,7 @@ void ViewContext::onStoreEvent(const doc::StoreEvent& e) {
           continue;
         }
         const auto it = std::lower_bound(overrides_.begin(), overrides_.end(), r);
-        if ((it == overrides_.end() || !(*it == r)) && automated(*e.after, r)) {
+        if ((it == overrides_.end() || !(*it == r)) && underItsLane(e, r)) {
           overrides_.insert(it, r);
           overridesChanged = true;
         }
@@ -2155,6 +2167,12 @@ void ViewContext::reenableAutomation() {
   if (overrides_.empty()) return;
   overrides_.clear();
   notify(view_change::kAutomation);
+}
+
+bool ViewContext::reenableAutomation(std::span<const doc::ParamRef> only) {
+  if (std::erase_if(overrides_, [&](const doc::ParamRef& r) { return std::find(only.begin(), only.end(), r) != only.end(); }) == 0) return false;
+  notify(view_change::kAutomation);
+  return true;
 }
 
 void ViewContext::showAutomation(doc::TrackId track, const doc::ParamRef& p, bool reveal) {

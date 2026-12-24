@@ -110,6 +110,7 @@ public:
   bool on() const noexcept { return on_; }          // not flat, or on the way
   bool covers() const noexcept { return on_ && away_ >= kVeil; }  // nothing of the flat pane is seen any more
   bool turnedByLeft() const noexcept { return turning_ && armedBy_ == ui::PointerButton::Left; }  // … at this moment, by hand
+  bool byHand() const noexcept { return turning_ || shifting_; }  // a drag of the right or the left button turns or moves it, Flat too
   const cam3d::Pose& pose() const noexcept { return orbit_.pose; }
 
   // ---- what stands in the front edge ----
@@ -287,7 +288,8 @@ private:
   ui::Vec2 press_{};
   ui::Vec2 turnFrom_{};               // the drag that turns: where the pointer was last; lifts_: where it began
   bool lifts_ = false;                // … out of Flat
-  std::optional<Land::Place> pivot_;  // … about this, seen at press_
+  std::optional<Land::Place> pivot_;  // … about this, which stays where it was seen:
+  ui::Vec2 pivotAt_{};
   cam3d::Pose home_ = turn::home({});  // where 3D opened last: while nothing was touched it goes with the pane
   cam3d::Pose panPose_, panSet_;      // the drag that moves: the pose it began with, the one it made
   ui::Vec2 panWay_{};
@@ -379,6 +381,7 @@ private:
   double dragQ_ = 0.0;
   uint64_t wheelKey_ = 0;
   doc::DeviceId wheeled_;
+  float aside_ = 0.0f;  // parts of a notch that did not move the song yet
   double wheelQ_ = 0.0;
   std::optional<ui::Vec2> pointer_;
   std::vector<PointerLine> pointed_;
