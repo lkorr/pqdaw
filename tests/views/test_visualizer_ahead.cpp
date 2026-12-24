@@ -408,7 +408,7 @@ static void comparedToTheSong(const std::vector<std::array<double, 2>>& loops, c
       }
       const double room = (w.now - w.t0) / kB, loop = to - from;
       CHECK(behind >= 0.7 * std::min(room, loop) / 0.13);
-      CHECK((bare > 0) == (room > loop + 0.5));
+      CHECK((bare > 0) == (room > loop + 0.25));  // (a box of 8 bars has half a bar of it over a loop of 7.5)
       CHECK((ahead ? before >= 12 : before == 0));
       CHECK(worst < 0.02);
       // Over the seams too there is a land: its rows run from the box' far edge to its near one, one after the other.
