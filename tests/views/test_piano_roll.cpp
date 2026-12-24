@@ -639,6 +639,25 @@ TEST_CASE("clip view: velocity drag over a selection is one undo step; chance la
   CHECK(r.history() == h + 3);
 }
 
+TEST_CASE("clip view (TB.10, real dispatch): notes copied in one project are pasted in another; Ctrl+C on nothing keeps them") {
+  Roll a("pianoroll-31edo"), b("pianoroll-31edo");
+  const auto shared = std::make_shared<Clipboards>();
+  a.ctx.setClipboards(shared);
+  b.ctx.setClipboards(shared);
+  const char* notes = "main/body/bottom/detail/clip/clip-view/notes";
+  a.d.tree().setFocus(a.d.find(notes));
+  (void)a.d.press("Ctrl+A");
+  REQUIRE(a.view->selection().size() == a.clip().notes.size());
+  CHECK(a.d.press("Ctrl+C") == KeyResult::Action);
+  b.d.tree().setFocus(b.d.find(notes));
+  REQUIRE(b.view->selection().empty());
+  (void)b.d.press("Ctrl+C");
+  const size_t n = b.clip().notes.size(), h = b.history();
+  CHECK(b.d.press("Ctrl+V") == KeyResult::Action);
+  CHECK(b.history() == h + 1);
+  CHECK(b.clip().notes.size() == n + a.clip().notes.size());
+}
+
 TEST_CASE("clip view: copy / paste, fold to used notes, keys click selects a row, ruler brace drag") {
   Roll r("pianoroll-31edo");
   // Fold: only the used rows (Degree notes and the nearest rows of the ratio / cents notes).

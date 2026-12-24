@@ -119,8 +119,7 @@ public:
   bool cut();
   bool paste();  // at the selection's start: one copied row onto every selected track, several from the first one down
   bool clearSelected();  // straight over the whole selection (Delete)
-  bool hasClipboard() const noexcept { return !clip_.rows.empty(); }
-  void dropClipboard() noexcept { clip_ = {}; }  // clips were copied since
+  bool hasClipboard() const noexcept;
 
   // ---- the regions edited ----
   // The window is open.
@@ -288,19 +287,7 @@ private:
   doc::ops::EditResult allSwingEdit(double percent) const;
   // `g` in layer `l` of every piece of group `i`.
   doc::ops::EditResult groupEdit(const doc::Project& p, size_t i, doc::GrooveLayer l, const doc::Groove& g, const std::string& label) const;
-  struct Clipboard {
-    struct Curve {
-      doc::ParamKind kind;
-      doc::GrooveLayer layer;
-      std::vector<doc::Breakpoint> points;  // from the item's start
-    };
-    struct Item {
-      doc::GrooveSection section;  // from the copied range's start
-      std::vector<Curve> curves;
-    };
-    std::vector<std::vector<Item>> rows;
-    Ticks length = 0;
-  };
+  using Clipboard = GrooveRangeClipboard;  // TB.10: one for all open projects (pq/views/clipboards.h)
   // GL.4: the set's layer on opening: the first target follows its section (followGrooveLayer), the others take it.
   void adoptLayer();
 
@@ -312,7 +299,6 @@ private:
   std::vector<GrooveGroup> groups_;
   size_t focus_ = 0;
   TickRange span_{};  // the selection from its first beat
-  Clipboard clip_;
   std::optional<TickRange> lastPaste_;
   mutable doc::Groove virtual_;                      // shown(): an off layer's default
   mutable doc::GrooveLayers layersScratch_;          // shownLayers() during a gesture

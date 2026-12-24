@@ -9,6 +9,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <memory>
 #include <numbers>
 #include <optional>
 #include <string>
@@ -22,11 +25,13 @@
 #include "pq/document/audio_clip.h"
 #include "pq/document/audio_sequence.h"
 #include "pq/document/edit_clips.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/ui/image.h"
 #include "pq/ui/test_driver.h"
 #include "pq/ui/tile_atlas.h"
 #include "pq/views/arrangement/arrangement.h"
 #include "pq/views/audio_clip/audio_clip_view.h"
+#include "pq/views/clipboards.h"
 #include "pq/views/fake_transport.h"
 #include "pq/views/piano_roll/clip_view.h"
 #include "pq/views/shell/shell.h"
@@ -1386,57 +1391,170 @@ TEST_CASE("arrangement audio (BR23.A, real dispatch): Ctrl+E cuts the clip at th
   cutAt("automation mode");
 }
 
-// TB.1: the clipboard outlives the document. The other project here is the same content opened again: every id is known
-// there, which is the case that used to paste without a word.
-TEST_CASE("arrangement audio (TB.1, real dispatch): audio clips and clips with a tuning of their own are not pasted into another project; "
-          "plain note clips are") {
-  Fixture f;
-  const auto another = [&] {
-    f.ctx.store().reset(f.ctx.doc());
-    f.d.tree().layoutNow();
-    f.d.step();
-  };
-  f.d.click(f.title(f.clip("Drums", 0), kBar / 4));
-  CHECK(f.d.press("Ctrl+C") == KeyResult::Action);
-  another();
-  doc::Snapshot before = f.ctx.doc();
-  f.d.click(f.lane("Vox", 2 * kBar + kBar / 2));
-  (void)f.d.press("Ctrl+V");
-  CHECK(f.ctx.doc() == before);
-  CHECK(f.ctx.status().find("another project") != std::string::npos);
-  // Copied here, it pastes here.
-  f.d.click(f.title(f.clip("Drums", 0), kBar / 4));
-  CHECK(f.d.press("Ctrl+C") == KeyResult::Action);
-  f.d.click(f.lane("Vox", 2 * kBar + kBar / 2));
-  const size_t v0 = f.track("Vox").clips.size();
-  CHECK(f.d.press("Ctrl+V") == KeyResult::Action);
-  CHECK(f.track("Vox").clips.size() == v0 + 1);
+// TB.10: two projects open side by side share the clipboards, as the app's tabs do. In the second one the ids of the first
+// name other things.
+namespace {
+struct Other : Fixture {
+  explicit Other(const std::shared_ptr<Clipboards>& shared) {
+    ctx.setClipboards(shared);
+    ctx.newProject();
+    for (const auto& [kind, name] : {std::pair{doc::TrackKind::Midi, "Notes"}, std::pair{doc::TrackKind::Audio, "Sound"}}) {
+      const auto e = doc::ops::createTrack(*ctx.doc(), ctx.store().ids(), kind, {}, name);
+      REQUIRE(e.ok());
+      REQUIRE(ctx.store().dispatch(e->command).ok());
+    }
+    for (int i = 0; i < 8; ++i) {
+      doc::SampleRef r;
+      r.id = ctx.store().ids().sample();
+      r.displayName = "other " + std::to_string(i);
+      r.path = "Z:/none/" + r.displayName + ".wav";
+      REQUIRE(ctx.store().dispatch(doc::AddSample{r}).ok());
+    }
+    arr->setTimeView(0.0, 16.0 / static_cast<double>(kBar));  // some 50 bars in view
+    d.tree().layoutNow();
+    d.step();
+  }
+  // Ctrl+V at `at` on a track, one undo step: the clip that came.
+  doc::ClipSlot paste(std::string_view on, Ticks at) {
+    const size_t n = track(on).clips.size(), h = history();
+    d.click(lane(on, at));
+    CHECK(d.press("Ctrl+V") == KeyResult::Action);
+    CHECK(history() == h + 1);
+    REQUIRE(track(on).clips.size() == n + 1);
+    return track(on).clips.back();
+  }
+};
+}  // namespace
 
-  // A note clip names nothing of its project …
-  const doc::TrackId keys = f.track("Keys").id;
-  const doc::ClipRef chords{keys, f.track("Keys").clips.at(0).id};
-  const auto copyChords = [&] {
-    const IRect box = f.arr->clipRect(chords);
-    f.d.click({static_cast<float>(box.x + 20), static_cast<float>(box.y + 7)});
-    CHECK(f.d.press("Ctrl+C") == KeyResult::Action);
+TEST_CASE("arrangement audio (TB.10, real dispatch): a clip copied in one project is pasted in another with its sample and in the tuning "
+          "it was heard in; the first may be closed; a take of an unsaved project comes along") {
+  namespace fs = std::filesystem;
+  const auto shared = std::make_shared<Clipboards>();
+  Other b(shared);
+  auto a = std::make_unique<Fixture>();
+  a->ctx.setClipboards(shared);
+  const auto copy = [&](std::string_view track) {
+    a->d.click(a->lane("Vox", 2 * kBar + kBar / 2));  // (closes the panel of the clip clicked before, which lies over the rows below)
+    a->d.step();
+    const doc::ClipRef r = a->clip(track, 0);
+    const IRect box = a->arr->clipRect(r);
+    a->d.click({static_cast<float>(box.x + 20), static_cast<float>(box.y + 7)});
+    CHECK(a->d.press("Ctrl+C") == KeyResult::Action);
   };
-  const auto pasteLater = [&] {
-    f.d.click(f.lane("Keys", 3 * kBar));
-    (void)f.d.press("Ctrl+V");
+  const size_t samples = doc::samplesOf(*b.ctx.doc()).size(), tunings = b.ctx.doc()->tunings->size();
+
+  // An audio clip: its file is this project's too, once. Nothing in it asks for a tuning.
+  copy("Drums");
+  const doc::AudioClip was = a->get(a->clip("Drums", 0));
+  const doc::AudioClip one = *b.paste("Sound", kBar).audio;
+  CHECK(b.ctx.status() == "Paste: 1 sample added to the project");
+  CHECK(one.tuning == doc::TuningAssignment::inherit());
+  CHECK(one.warp == was.warp);
+  const doc::SampleRef* there = doc::findSample(*a->ctx.doc(), was.sample);
+  const doc::SampleRef* now = doc::findSample(*b.ctx.doc(), one.sample);
+  REQUIRE(there != nullptr);
+  REQUIRE(now != nullptr);
+  CHECK(now->displayName == there->displayName);
+  CHECK(fs::exists(fs::path(std::u8string(now->path.begin(), now->path.end()))));
+  CHECK(b.paste("Sound", 6 * kBar).audio->sample == one.sample);
+  CHECK(doc::samplesOf(*b.ctx.doc()).size() == samples + 1);
+  // Onto a MIDI track: nothing, and no sample is left behind.
+  REQUIRE(b.ctx.undo());
+  REQUIRE(b.ctx.undo());
+  CHECK(doc::samplesOf(*b.ctx.doc()).size() == samples);
+  const doc::Snapshot before = b.ctx.doc();
+  b.d.click(b.lane("Notes", kBar));
+  (void)b.d.press("Ctrl+V");
+  size_t audio = 0;
+  doc::forEachTrack(*b.ctx.doc(), [&](const doc::Track& t, const doc::Track*) { audio += t.kind == doc::TrackKind::Audio ? 1 : 0; });
+  if (audio > 0 && b.ctx.doc() != before) FAIL_CHECK("an audio clip went onto a MIDI track, or a sample was left behind");
+  CHECK(b.ctx.status().find("no track of their kind") != std::string::npos);
+
+  // The first project plays 19-EDO: its clips keep it here, in a tuning added once under its name.
+  doc::TuningDef nineteen;
+  nineteen.system = *tuning::Edo::make(19);
+  const auto add = doc::ops::addMainTuning(*a->ctx.doc(), a->ctx.store().ids(), "Nineteen", nineteen, doc::Colour{0x123456});
+  REQUIRE(add.ok());
+  REQUIRE(a->ctx.store().dispatch(add->command).ok());
+  REQUIRE(a->ctx.store().dispatch(doc::SetDefaultTuning{add->tunings.at(0)}).ok());
+  const doc::TrackPath keys = *doc::findTrack(*a->ctx.doc(), a->track("Keys").id);
+  REQUIRE(doc::effectiveTuning(*a->ctx.doc(), keys)->edo()->n() == 19);
+  copy("Keys");
+  const doc::ClipSlot chords = b.paste("Notes", kBar);
+  CHECK(b.ctx.status() == "Paste: 1 tuning added to the project");
+  REQUIRE(chords.clip->tuning.mode == doc::TuningMode::Main);
+  const doc::TuningSlot* t = doc::findTuning(*b.ctx.doc(), chords.clip->tuning.main);
+  REQUIRE(t != nullptr);
+  CHECK(t->name == "Nineteen");
+  CHECK(t->def == nineteen);
+  CHECK(chords.clip->notes.size() == a->track("Keys").clips.front().clip->notes.size());
+  CHECK(b.paste("Notes", 9 * kBar).clip->tuning.main == t->id);
+  CHECK(b.ctx.doc()->tunings->size() == tunings + 1);
+  // Where the track already plays in it, the clip goes on following its track.
+  REQUIRE(b.ctx.store().dispatch(doc::SetDefaultTuning{t->id}).ok());
+  CHECK(b.paste("Notes", 17 * kBar).clip->tuning == doc::TuningAssignment::inherit());
+  // A tuning of its own stays one; steps of an audio clip ask for theirs.
+  REQUIRE(a->ctx.store().dispatch(doc::SetClipTuning{a->clip("Keys", 0), doc::TuningAssignment::mainTuning(add->tunings.at(0))}).ok());
+  a->d.step();
+  copy("Keys");
+  CHECK(b.paste("Notes", 25 * kBar).clip->tuning == doc::TuningAssignment::mainTuning(t->id));
+  REQUIRE(b.ctx.store().dispatch(doc::SetDefaultTuning{b.ctx.doc()->tunings->front()->id}).ok());
+  REQUIRE(b.ctx.doc()->tunings->front()->id != t->id);
+  doc::AudioClip up = was;
+  up.warp = doc::AudioWarp::Off;
+  up.transpose = {};  // (Steps)
+  up.transpose.steps = 3;
+  ClipClipboard cb;
+  doc::ClipSlot slot;
+  slot.id = up.id;
+  up.start = 0;
+  slot.audio = std::make_shared<const doc::AudioClip>(up);
+  cb.clips.push_back({0, slot, a->track("Drums").id, 0, nullptr});
+  cb.length = up.length;
+  a->ctx.setClipClipboard(cb);
+  const doc::ClipSlot third = b.paste("Sound", kBar);
+  CHECK(third.audio->transpose.steps == 3);
+  CHECK(third.audio->tuning == doc::TuningAssignment::mainTuning(t->id));
+
+  // A take of the first project, never saved; that project is closed and its folder goes.
+  const fs::path home = fs::temp_directory_path() / "pq_test_carry_clips";
+  std::error_code ec;
+  fs::remove_all(home, ec);
+  const auto u8 = [](const fs::path& p) {
+    const std::u8string s = p.generic_u8string();
+    return std::string(s.begin(), s.end());
   };
-  copyChords();
-  another();
-  const size_t k0 = f.track("Keys").clips.size();
-  pasteLater();
-  CHECK(f.track("Keys").clips.size() == k0 + 1);
-  REQUIRE(f.ctx.undo());
-  // … unless it has a tuning of its own.
-  REQUIRE(f.ctx.store().dispatch(doc::SetClipTuning{chords, doc::TuningAssignment::mainTuning(f.ctx.doc()->defaultTuning)}).ok());
-  f.d.step();
-  copyChords();
-  another();
-  before = f.ctx.doc();
-  pasteLater();
-  CHECK(f.ctx.doc() == before);
-  CHECK(f.ctx.status().find("tuning") != std::string::npos);
+  for (const char* d : {"a/1", "b/2"}) fs::create_directories(home / d);
+  std::ofstream(home / "a/1/take.wav", std::ios::binary) << "a take, as bytes";
+  shared->setFolder(u8(home / "clipboard"));
+  const auto unsaved = [&](ViewContext& c, const char* root, const char* dir) {
+    ViewContext::UnsavedRecordings un;
+    un.root = u8(home / root);
+    un.current = u8(home / root / dir);
+    c.setUnsavedRecordings(un);
+  };
+  unsaved(a->ctx, "a", "1");
+  unsaved(b.ctx, "b", "2");
+  doc::SampleRef take;
+  take.id = a->ctx.store().ids().sample();
+  take.displayName = "take";
+  take.path = u8(home / "a/1/take.wav");
+  REQUIRE(a->ctx.store().dispatch(doc::AddSample{take}).ok());
+  up.sample = take.id;
+  up.transpose.steps = 0;
+  slot.audio = std::make_shared<const doc::AudioClip>(up);
+  cb.clips.front().clip = slot;
+  a->ctx.setClipClipboard(cb);
+  a.reset();
+  fs::remove_all(home / "a", ec);
+  const doc::ClipSlot recorded = b.paste("Sound", 40 * kBar);
+  const doc::SampleRef* mine = doc::findSample(*b.ctx.doc(), recorded.audio->sample);
+  REQUIRE(mine != nullptr);
+  CHECK(mine->displayName == "take");
+  CHECK(fs::exists(home / "b/2/take.wav"));
+  CHECK(fs::equivalent(fs::path(std::u8string(mine->path.begin(), mine->path.end())), home / "b/2/take.wav"));
+  CHECK(fs::exists(home / "clipboard"));
+  b.ctx.setClipClipboard({});  // the clipboard's own link goes with the entry
+  CHECK_FALSE(fs::exists(home / "clipboard"));
+  fs::remove_all(home, ec);
 }

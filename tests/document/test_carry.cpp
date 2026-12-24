@@ -146,3 +146,29 @@ TEST_CASE("carry (TB.9): blocks for another project: samples replaced, no return
   REQUIRE(to.undo());
   CHECK(findSample(*to.current(), r.id) == nullptr);
 }
+
+TEST_CASE("carry (TB.10): a tuning of another project is the one with its definition here, else a new one under a name that is free") {
+  DocumentStore to;
+  const TuningSlot& first = *to.current()->tunings->front();
+  TuningSlot t = first;
+  t.id = TuningId{77};
+  t.name = "Elsewhere";
+  AdoptedTuning a = adoptTuning(*to.current(), to.ids(), t);
+  CHECK(a.id == first.id);
+  CHECK_FALSE(a.added);
+  t.def.referenceHz = 250.0;  // the same steps from another reference sound different
+  t.name = first.name;
+  a = adoptTuning(*to.current(), to.ids(), t);
+  REQUIRE(a.added);
+  CHECK(a.id == a.added->id);
+  CHECK(a.added->name == first.name + " (2)");
+  REQUIRE(to.dispatch(AddTuning{*a.added}).ok());
+  CHECK(adoptTuning(*to.current(), to.ids(), t).id == a.id);
+  // Two with the definition: the one of its name.
+  TuningSlot twin = *a.added;
+  twin.id = to.ids().tuning();
+  twin.name = "Twin";
+  REQUIRE(to.dispatch(AddTuning{twin}).ok());
+  t.name = "Twin";
+  CHECK(adoptTuning(*to.current(), to.ids(), t).id == twin.id);
+}

@@ -1355,9 +1355,10 @@ bool GrooveStrip::copy() {
     status("Copy Groove: these bars play straight");
     return false;
   }
-  clip_ = std::move(c);
+  const size_t rows = c.rows.size();
+  view_.context().clipboards().grooveRange = std::move(c);
   lastPaste_.reset();
-  status("Copied " + count(n, "groove") + " from " + count(clip_.rows.size(), "track") + ": select where and press Ctrl+V");
+  status("Copied " + count(n, "groove") + " from " + count(rows, "track") + ": select where and press Ctrl+V");
   return true;
 }
 
@@ -1380,11 +1381,14 @@ bool GrooveStrip::clearSelected() {
   return true;
 }
 
+bool GrooveStrip::hasClipboard() const noexcept { return !view_.context().clipboards().grooveRange.rows.empty(); }
+
 bool GrooveStrip::cut() { return copy() && clearSelected(); }
 
 bool GrooveStrip::paste() {
   const doc::Snapshot& p = view_.context().doc();
-  if (!p || clip_.rows.empty()) return false;
+  const Clipboard& clip = view_.context().clipboards().grooveRange;
+  if (!p || clip.rows.empty()) return false;
   const ArrangementView::Selection& sel = view_.selection();
   if (!sel.time || sel.tracks.empty()) {
     status("Paste Groove: click a track to choose where");
@@ -1399,7 +1403,7 @@ bool GrooveStrip::paste() {
   const std::vector<doc::TrackId> want = selectionTargets();
   for (size_t i = 0; i < all.size(); ++i) {
     const bool in = std::find(want.begin(), want.end(), all[i]) != want.end();
-    if (clip_.rows.size() == 1 ? in : !onto.empty() ? onto.size() < clip_.rows.size() : in) onto.push_back(all[i]);
+    if (clip.rows.size() == 1 ? in : !onto.empty() ? onto.size() < clip.rows.size() : in) onto.push_back(all[i]);
   }
   if (onto.empty()) {
     status("Paste Groove: no track there");
@@ -1407,13 +1411,13 @@ bool GrooveStrip::paste() {
   }
   // Again right after a paste: after it.
   const Ticks at = std::max<Ticks>(0, lastPaste_ && sel.range && *sel.time == *lastPaste_ ? sel.time->end : sel.insert && !sel.range ? *sel.insert : sel.time->start);
-  const TickRange range{at, at + clip_.length};
+  const TickRange range{at, at + clip.length};
   doc::IdSource& ids = view_.context().store().ids();
   const doc::ops::EditResult e = doc::ops::chainEdits(*p, onto.size(), [&](size_t i, const doc::Project& q) -> doc::ops::EditResult {
     const doc::TrackId self[1] = {onto[i]};
     const Result<doc::ops::GrooveSplit> split = doc::ops::splitGrooves(q, ids, self);
     if (!split) return split.error();
-    const std::vector<Clipboard::Item>& row = clip_.rows[clip_.rows.size() == 1 ? 0 : i];
+    const std::vector<Clipboard::Item>& row = clip.rows[clip.rows.size() == 1 ? 0 : i];
     return doc::ops::withGrooveSplit(std::make_shared<const doc::Project>(q), *split, [&](const doc::Project& r) {
       const std::vector<doc::GrooveId>& g = split->grooves;
       return doc::ops::chainEdits(r, 2 + row.size(), [&](size_t k, const doc::Project& s) -> doc::ops::EditResult {

@@ -5,12 +5,15 @@
 // sample entries themselves (Carry), and a paste into another document takes them in (adoptSamples), then rewrites the
 // blocks (rehomeBlocks). Files are referenced where they are, as a file dropped from the Explorer is (samples.h).
 //
+// TB.10: clips carry the tuning they were heard in the same way, by value (adoptTuning), and so does a groove (adoptGroove).
+//
 // Inside one project none of this runs: ids stay as they are.
 //
 // Not RT code (UI thread).
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -53,7 +56,19 @@ Result<AdoptedSamples> adoptSamples(const Project& target, IdSource& ids, std::s
 // a block of the set still finds it. `unbound` (may be null): how many Send / Return blocks lost their track.
 BlockSet rehomeBlocks(const BlockSet& set, const SampleMap& samples, uint32_t* unbound);
 
+// The project tuning that plays as `t`: one with the same definition (one of its name first), else a new entry for the
+// table: `t` under its own name, "<name> (2)", … where that is taken.
+struct AdoptedTuning {
+  TuningId id;
+  std::optional<TuningSlot> added;  // AddTuning it before what uses it
+};
+AdoptedTuning adoptTuning(const Project& target, IdSource& ids, const TuningSlot& t);
+
 namespace ops {
+// `g` of another project assigned to `tracks` here, in ONE step. `link`: the project's groove that plays the same (the same
+// sections, on or off alike), if there is one; else, and without `link`, a new one: `g` under its own name ("<name> (2)", …
+// where that is taken; a Master takes the next free name). Edit::grooves = the new one.
+EditResult adoptGroove(const Project& target, IdSource& ids, const GrooveSlot& g, std::span<const TrackId> tracks, bool link, std::string label);
 // `edit`, built on withSamples(p, added), as an edit of `p`: the new entries first, one undo step.
 Edit withSamplesFirst(Edit edit, std::span<const SampleRef> added);
 }  // namespace ops
