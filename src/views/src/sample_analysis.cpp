@@ -5,6 +5,7 @@
 
 #include <filesystem>
 #include <mutex>
+#include <utility>
 
 #include "pq/media/waveform.h"
 #include "pq/views/view_context.h"
@@ -157,7 +158,11 @@ void SampleAnalysis::drain() {
     e.failed = a.failed;
     e.result = std::move(a.result);
     changed = true;
-    finish(e);
+    if (!e.waiting.empty())  // (with what they are for: the entry may be gone when their turn comes)
+      (void)ctx_.applyFromBackground([waiting = std::exchange(e.waiting, {}),
+                                      r = e.failed ? nullptr : std::make_shared<const SampleAnalysisResult>(e.result)] {
+        for (const Callback& fn : waiting) fn(r.get());
+      });
   }
   if (changed) {
     ++revision_;

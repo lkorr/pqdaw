@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <unordered_set>
+#include <utility>
 
 #include "pq/document/samples.h"
 #include "pq/library/index.h"
@@ -147,12 +149,38 @@ bool FileProbes::wait(std::span<const std::string> paths, std::chrono::milliseco
 }
 
 void FileProbes::clear() {
+  std::unordered_set<std::string_view> kept;
+  for (const Drop& d : drops_) kept.insert(d.paths.begin(), d.paths.end());
   std::lock_guard lock(mutex_);
   // M5 review M16: queued (not yet in flight) files are forgotten with their queue entry. They stayed Pending, so a
   // re-hover's request() never queued them again and a drop waiting for them never committed.
-  for (const std::string& p : queue_) files_.erase(p);
-  queue_.clear();
-  std::erase_if(files_, [](const auto& kv) { return kv.second.state != ProbedFile::State::Pending; });
+  std::erase_if(queue_, [&](const std::string& p) {
+    if (kept.contains(p)) return false;
+    files_.erase(p);
+    return true;
+  });
+  std::erase_if(files_, [&](const auto& kv) { return kv.second.state != ProbedFile::State::Pending && !kept.contains(kv.first); });
+}
+
+void FileProbes::whenRead(std::vector<std::string> paths, Land land) {
+  (void)request(paths);
+  Drop d{std::move(paths), std::move(land), ctx_.store().serial()};
+  if (!ready(d.paths)) {
+    if (ctx_.uiPoster()) {
+      drops_.push_back(std::move(d));
+      return;
+    }
+    (void)wait(d.paths, std::chrono::seconds(30));
+  }
+  finish(std::move(d));
+}
+
+void FileProbes::finish(Drop drop) {
+  // With the probes as they are now: while the edit waits another drag may clear them.
+  (void)ctx_.applyFromBackground([&ctx = ctx_, files = snapshot(drop.paths), land = std::move(drop.land), document = drop.document] {
+    if (ctx.store().serial() == document) land(files);
+    else ctx.setStatus("The dropped files were not imported: another project was opened meanwhile");  // (its tracks were the other's)
+  });
 }
 
 void FileProbes::worker() {
@@ -211,6 +239,13 @@ void FileProbes::worker() {
           postPending_ = false;
         }
         if (listener_) listener_();
+        std::vector<Drop> done;
+        std::erase_if(drops_, [&](Drop& d) {
+          if (!ready(d.paths)) return false;
+          done.push_back(std::move(d));
+          return true;
+        });
+        for (Drop& d : done) finish(std::move(d));
       });
   }
 }

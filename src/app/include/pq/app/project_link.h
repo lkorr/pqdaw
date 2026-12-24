@@ -233,6 +233,7 @@
 #include "pq/engine/sequence.h"
 #include "pq/app/freeze_service.h"
 #include "pq/app/note_stage_render.h"
+#include "pq/app/playhead_clock.h"
 #include "pq/app/plugin_pool.h"
 #include "pq/app/sleep_policy.h"
 #include "pq/app/meter_ballistics.h"
@@ -368,6 +369,7 @@ struct LinkConfig {
   std::shared_ptr<const PluginStates> pluginStates;
   MainThreadCalls* pluginMainThread = nullptr;
   double (*pluginClock)() = nullptr;  // SW.1: the plugin pool's clock (PluginPool::Config::clock; tests)
+  uint64_t (*hostClock)() noexcept = &engine::qpcNow100ns;  // VS.26: the clock the audio callbacks are stamped with (tests)
   // BR.S / PB.8: plugin devices a command adds or a loaded project brings are created at later plugin pumps, one per
   // presented frame, after their block was painted with a "Loading …" placeholder (PluginPool::Config::deferCreate;
   // the app's live link). Off: created inside the dispatch / the load.
@@ -790,6 +792,12 @@ public:
   void locate(Ticks tick) override;
   void setLoop(const views::TransportLoop& loop) override;
   views::PlayheadSnapshot playhead() override;
+  // VS.26 (pq/app/playhead_clock.h): the position at the time of the frame being drawn. Everything playhead() does besides
+  // (reports, takes, sleep) it does too.
+  views::PlayheadSnapshot shownPlayhead() override;
+  // The window loop, before every update: the time its frame is drawn for, seconds from now (ui::FrameClock). What is asked
+  // in that update gets the position then; without one, the position now.
+  void setFrameTime(double fromNow) noexcept;
   void auditionHz(float hz, float velocity, float durationMs) override;
   void auditionKey(uint32_t deviceId, int32_t key, float velocity, float durationMs) override;  // DR.1
   void releaseAuditions() override;
@@ -1847,6 +1855,9 @@ private:
   std::vector<doc::DelayedSend> delayed_;      // doc::delayedSends of current_ (reported when it changes)
   std::string inertReported_;                  // the tuning whose inert lanes the status line last named
   uint64_t commandsPosted_ = 0;
+  PlayheadClock shownClock_;  // VS.26
+  views::PlayheadSnapshot shown_;
+  int64_t frameTime_ = 0;     // on cfg_.hostClock
   engine::TransportReport report_;
   views::PlayheadSnapshot optimistic_;
   views::TransportLoop loop_{};  // the last loop sent (re-sent to a rebuilt engine)

@@ -9,8 +9,6 @@ namespace pq::engine {
 
 namespace {
 constexpr uint32_t kLiveNoteBase = 0xE0000000u;  // live note ids: kLiveNoteBase | n, n < 2^28
-constexpr double kClockGain = 1.0 / 64.0;         // clock filter: the share of a callback's measured error taken
-constexpr double kClockJump = 0.010;              // seconds: a larger error re-anchors (a reopened device, a stall)
 constexpr uint16_t kNullRpn = 0x3FFF;             // RPN 127 / 127: none selected
 constexpr uint16_t kRpnBendRange = 0x0000;        // RPN 0: pitch bend sensitivity
 constexpr uint16_t kRpnMpe = 0x0006;              // RPN 6: MPE Configuration Message (VP.10)
@@ -226,8 +224,7 @@ LiveInput::LiveInput(const LiveInputConfig& config, std::shared_ptr<LivePorts> p
   cfg_.maxPending = std::max(cfg_.maxPending, 1u);
   held_.resize(cfg_.maxHeld);
   pending_.resize(static_cast<size_t>(cfg_.maxPending) + cfg_.maxHeld);
-  ticksPerFrame_ = cfg_.clockHz / cfg_.sampleRate;
-  framesPerTick_ = cfg_.sampleRate / cfg_.clockHz;
+  clock_.prepare(cfg_.clockHz, cfg_.sampleRate);
   bendRamp_ = static_cast<uint32_t>(std::lround(cfg_.bendRampMs * 1e-3 * cfg_.sampleRate));
   staleFrames_ = static_cast<int64_t>(cfg_.staleSeconds * cfg_.sampleRate);
   captureSpacing_ = std::max<int64_t>(1, std::llround(kCapturePointSpacing * cfg_.sampleRate));
@@ -256,27 +253,7 @@ void LiveInput::collect(bool audioStopped) {  // UI thread
 // ---- LiveInput: audio thread ---------------------------------------------------------------------------------------
 
 int64_t LiveInput::engineTimeOf(int64_t stamp) const noexcept {  // RT-safe
-  if (!anchored_) return blockStart_;
-  return anchorTime_ + static_cast<int64_t>(std::llround((static_cast<double>(stamp) - anchorHost_) * framesPerTick_));
-}
-
-void LiveInput::updateClock(const Block& b) noexcept {  // RT-safe
-  if (b.hostTime == 0 || (anchored_ && b.hostTime == lastHost_)) return;  // no stamp / the same device callback
-  lastHost_ = b.hostTime;
-  const int64_t devStart = b.start - b.hostOffset;  // engine time of the callback's first frame
-  const auto host = static_cast<double>(b.hostTime);
-  if (anchored_) {
-    const double predicted = anchorHost_ + static_cast<double>(devStart - anchorTime_) * ticksPerFrame_;
-    const double err = host - predicted;
-    if (std::fabs(err) <= kClockJump * cfg_.clockHz) {
-      anchorTime_ = devStart;
-      anchorHost_ = predicted + err * kClockGain;
-      return;
-    }
-  }
-  anchored_ = true;  // first stamp, or a jump: re-anchor at this callback
-  anchorTime_ = devStart;
-  anchorHost_ = host;
+  return clock_.known() ? clock_.frameAt(stamp) : blockStart_;
 }
 
 bool LiveInput::queue(int64_t time, uint32_t slot, const NoteEvent& e, bool off) noexcept {  // RT-safe
@@ -825,7 +802,7 @@ bool LiveInput::process(const Block& b) noexcept {  // RT-safe
     numPending_ = o;
     numPendingOffs_ = offs;
   }
-  updateClock(b);
+  clock_.update(b.hostTime, b.start - b.hostOffset);  // (the engine time of the callback's first frame)
   bool panicked = false;
   if (const uint32_t pr = panicReq_.load(std::memory_order_acquire); pr != panicSeen_) {  // L16
     panicSeen_ = pr;
@@ -880,7 +857,7 @@ bool LiveInput::process(const Block& b) noexcept {  // RT-safe
       ++stats_.messages;
       int64_t t = b.start;
       bool stale = false;
-      if (anchored_ && m.stamp != 0) {
+      if (clock_.known() && m.stamp != 0) {
         t = engineTimeOf(m.stamp) + latency;
         stale = t < b.start - staleFrames_;
         if (t < b.start) {

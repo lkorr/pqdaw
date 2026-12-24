@@ -175,6 +175,9 @@ public:
   virtual uint64_t modulationSerial() { return 0; }
   // Whether ghosts may show or move now (the host keeps ticking while one of its controls is modulated).
   virtual bool modulationLive() const { return false; }
+  // CP.13a (Element::tellShown): control `b` is on screen; what note device `device` plays now is.
+  virtual void liveControl(const doc::Binding& /*b*/) {}
+  virtual void liveStage(doc::DeviceId /*device*/) {}
   // True only for the target a GHOST PASS paints with (ElementEnv::ghost): its position() is each control's ghost
   // position (the stored one where none), it edits nothing, and its responses() evaluates the driven controls at their
   // ghost positions (the silhouette of a response display).
@@ -445,6 +448,10 @@ public:
   // AQ.9: the element is on screen, said before a poll (Face::setShownPart: the panel knows its folds and conditions). One
   // that reads a feed passes it to its PaintProbe.
   virtual void stillShown() {}
+  // CP.13a (Face::tellShown): `part` of the element (element-local) is on screen: it tells the target what of the playback it
+  // shows there beyond its taps. Default: the controls it shows (visitControls). One that reads a note device's status
+  // adds the device (PanelTarget::liveStage).
+  virtual void tellShown(PanelTarget& t, const ui::Rect& part) const;
   // GU.5b: the face-local rects (element-local) its live layer changes while voices sound (default: its rect).
   virtual void liveRects(std::vector<ui::Rect>& out) const { out.push_back({0.0f, 0.0f, desc_.w, desc_.h}); }
   // PX.4: what the live layer shows when it is shared with other elements (an engine section: its face, polled by each

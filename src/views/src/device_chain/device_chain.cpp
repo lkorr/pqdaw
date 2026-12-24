@@ -2708,7 +2708,7 @@ void DeviceChainView::refreshAutomation() {
 
 void DeviceChainView::applyAutomation() {
   Impl& m = *impl_;
-  const PlayheadSnapshot ph = ctx_.transport().playhead();
+  const PlayheadSnapshot ph = ctx_.transport().shownPlayhead();
   bool live = false;
   for (size_t k = 0; k < m.autoShown.size(); ++k) {
     const AutomationFollow::Target& a = m.follow.targets()[m.autoShown[k]];

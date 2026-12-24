@@ -19,6 +19,7 @@
 #include <thread>
 #include <vector>
 
+#include "../support/ui_queue.h"
 #include "pq/document/commands.h"
 #include "pq/document/note_devices.h"
 #include "pq/document/note_flatten.h"
@@ -251,6 +252,53 @@ TEST_CASE("roll preview (AP.7): Ctrl+Alt+F flattens into the clip (one undo step
   r.d.step();
   CHECK(r.notes() == 3);
   CHECK(r.arpDeviceActive());
+}
+
+TEST_CASE("BR25 roll preview: a Flatten rendered during a drag goes in after it, kept or taken back; into another project never") {
+  enum class Drag { TakenBack, Kept, Project };
+  for (const Drag drag : {Drag::TakenBack, Drag::Kept, Drag::Project}) {
+    CAPTURE(static_cast<int>(drag));
+    pq::test_support::UiQueue ui;  // before the context
+    Rig r;
+    r.settle();
+    r.ctx.setUiPoster(ui.poster());
+    doc::DocumentStore& st = r.ctx.store();
+    const size_t h = st.history().cursor();
+    REQUIRE(flattenTrackNoteDevices(r.ctx, r.ref.track));
+    REQUIRE(r.ctx.notePreviews().waitIdle());
+    REQUIRE(st.beginGesture("Drag").ok());
+    REQUIRE(st.dispatch(doc::RenameTrack{r.ref.track, "Dragged"}).ok());
+    for (int k = 0; k < 4; ++k) {  // the render answers, and the mouse stays down long enough for another
+      (void)ui.pump();
+      REQUIRE(r.ctx.notePreviews().waitIdle());
+    }
+    CHECK(r.notes() == 3);
+    CHECK(r.arpDeviceActive());
+    CHECK(r.ctx.notePreviews().flattening());
+    CHECK_FALSE(flattenTrackNoteDevices(r.ctx, r.ref.track));  // no second one behind it
+    if (drag == Drag::Project) {
+      const int renders = [&] {
+        std::lock_guard lock(r.m);
+        return static_cast<int>(r.flattenThreads.size());
+      }();
+      REQUIRE(r.ctx.openProject(views::test::fixtureDir("empty")).ok());
+      CHECK(ui.until([&] { return !r.ctx.notePreviews().flattening(); }, 10.0));
+      CHECK(r.ctx.status().find("another project") != std::string::npos);
+      CHECK_FALSE(r.ctx.store().history().canUndo());
+      std::lock_guard lock(r.m);
+      CHECK(static_cast<int>(r.flattenThreads.size()) == renders);  // nor rendered again for it
+      continue;
+    }
+    REQUIRE((drag == Drag::TakenBack ? st.cancelGesture() : st.commitGesture()).ok());
+    // (kept, the document is another one: it renders again from that, as after any edit)
+    CHECK(ui.until([&] { return r.notes() == 6; }, 10.0));
+    CHECK_FALSE(r.arpDeviceActive());
+    CHECK_FALSE(r.ctx.notePreviews().flattening());
+    CHECK(st.history().cursor() == h + (drag == Drag::Kept ? 2 : 1));
+    REQUIRE(st.undo());  // the Flatten alone
+    CHECK(r.notes() == 3);
+    CHECK((doc::findTrackPtr(*r.ctx.doc(), r.ref.track)->name == "Dragged") == (drag == Drag::Kept));
+  }
 }
 
 TEST_CASE("roll preview (AP.8b): Flatten refuses while a cable modulates a device param; renders again after an edit") {

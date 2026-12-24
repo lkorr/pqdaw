@@ -236,6 +236,9 @@ public:
   const ui::Terrain& terrain() const noexcept { return *terrain_; }
   const Land& ground() const noexcept { return land_; }
   const EqPlane& eqPlane() const noexcept { return plane_; }
+  std::span<const float> eqCurve() const noexcept { return total_; }  // what the EQ does now, dB at eqHz()
+  std::span<const double> eqHz() const noexcept { return hz_; }
+  uint32_t eqReads() const noexcept { return eqReads_; }  // how often its bands were worked out
   const plane::Stand& stand() const noexcept { return stand_; }
   // Where a line of the tool can be taken hold of (PlotTool::Line::grips), as it was drawn last.
   struct Grip {
@@ -599,15 +602,21 @@ private:
   uint64_t motionStamp_ = 0;
   std::optional<doc::PaintEq> eq_;    // as curve_ has it
   double eqTick_ = 0.0, eqRow0_ = 0.0, eqRow1_ = 0.0;
+  double eqLane_ = 0.0;               // … when that is on the bands' lanes
   bool eqMoves_ = false;              // a band has lanes
+  uint32_t eqReads_ = 0;
   uint64_t eqStamp_ = 0;              // motion_'s, where a band is dynamic
   bool stands_ = false;               // there is an EQ in the front edge, or there can be
   std::vector<double> hz_;
   std::vector<std::complex<double>> whole_, one_;            // of the static bands together; scratch
   std::vector<std::vector<std::complex<double>>> dynamicH_;  // of each dynamic band at its Gain (else empty)
   std::vector<double> curveRow_;
+  std::vector<std::complex<double>> turns_;  // hz_ as the filters take them, at …
+  double turnsAt_ = 0.0;                     // … this sample rate (0: hz_ is new)
+  std::vector<float> curveF_;                // curveRow_ across the box, as it was …
+  turn::Across curveIn_;                     // … bent then
   std::vector<float> total_;          // dB at hz_
-  std::vector<std::vector<float>> bandDb_, bandFull_;  // what each does now; the most a dynamic one does (else empty)
+  std::vector<std::vector<float>> bandDb_, bandFull_;  // what each does now (nothing: empty); the most a dynamic one does (else empty)
   std::vector<float> totalFull_;      // … and all of it with every dynamic one at its Gain (none: empty)
   float high_ = 0.0f;                 // the most of these two, dB over 0
   std::vector<float> bandNow_;        // the gain each applies now, dB
@@ -629,6 +638,7 @@ private:
   ui::Vec2 ringBy_{};                 // … that much further from the pointer (pointerBox)
   std::optional<PointedAt> edge_;     // … and what that is about, where it is the front edge
   std::vector<ui::Vec2> pts_, base_, dev_;
+  std::vector<float> dbs_;  // (paintEq)
   std::vector<ui::Rgba> cols_;
   std::vector<uint32_t> idx_;
 };

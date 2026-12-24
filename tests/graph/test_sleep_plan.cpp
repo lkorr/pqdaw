@@ -288,6 +288,24 @@ patch Lim {
     CHECK(std::count(k.begin(), k.end(), SleepStateKind::Memory) == 1);
     CHECK(c.sched.sleep.dormantCapable);
   }
+  // A knob with a cable on it (GU.1): nothing bounds what its curve and the cable add up to but the clip behind them. Between
+  // bounds with 0 inside, silence stays silence; between others it does not.
+  for (const bool around0 : {true, false}) {
+    CAPTURE(around0);
+    Compiled c;
+    compile(c, std::string(R"(
+patch Lim {
+  in    x : audio
+  param knob = 0.7 [0..1]
+  param cable = 0
+  out   y : audio
+  c  = db_to_gain(clip(curve(knob, 1, 1) + cable, -24, 0))
+  y  = clip(z1(x), )") + (around0 ? "-c" : "c") + R"(, c)
+}
+)");
+    CHECK(c.sched.sleep.dormantCapable == around0);
+    CHECK((sleepingRegions(c.sched) != 0) == around0);
+  }
   {
     Compiled c;  // a ceiling that moves on its own (an LFO): r is neither Z nor constant, the follower never rests
     compile(c, R"(

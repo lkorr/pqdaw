@@ -21,8 +21,8 @@
 // ---- Time ---------------------------------------------------------------------------------------------------------
 // Stamps are host-clock ticks (LiveInputConfig::clockHz; the app: qpcNow100ns, 1e7 Hz). Every device callback stamps
 // its start (AudioBlock::hostTime, CallbackRunner); with AudioBlock::hostOffset that pairs a host time with an engine
-// time. A first-order clock filter smooths the callback jitter (it tracks the device clock's drift; a jump > 10 ms
-// re-anchors). An event plays at engineTime(stamp) + latencyFrames (the app: one device period), so the latency is
+// time. A first-order clock filter smooths the callback jitter (HostClock: it tracks the device clock's drift and starts
+// again after a gap). An event plays at engineTime(stamp) + latencyFrames (the app: one device period), so the latency is
 // constant (no block-size jitter): frame = that − blockStart, clamped into the block (late events at frame 0). Without
 // a host time (offline, tests that do not stamp) events play at the start of the block that drains them.
 //
@@ -119,6 +119,7 @@
 #include "pq/core/result.h"
 #include "pq/core/spsc_ring.h"
 #include "pq/dsp/curve.h"
+#include "pq/engine/host_clock.h"
 #include "pq/engine/note_events.h"
 #include "pq/tuning/pitch_id.h"
 
@@ -484,6 +485,8 @@ public:
   const LiveInputStats& stats() const noexcept { return stats_; }  // audio thread (or after it)
   // Engine time of host time `stamp` (the filter's current map; before any host time: blockStart). Audio thread.
   int64_t engineTimeOf(int64_t stamp) const noexcept;
+  // VS.26: that map itself (Engine: the transport's reports say when their block plays by it). Audio thread.
+  const HostClock& clock() const noexcept { return clock_; }
   // T6.9: the engine time at the end of the last block process() saw (any thread; relaxed).
   int64_t engineNow() const noexcept { return now_.load(std::memory_order_relaxed); }
 
@@ -551,7 +554,6 @@ private:
   void flushCapture(Held& h) noexcept;
   void record(LiveNoteRecord::Kind kind, uint32_t slot, int64_t time, float velocity, const LivePitch* pitch,
               const RawMidi& m, const Block& b, float pressure = 0.0f, float timbre = kDefaultTimbre) noexcept;
-  void updateClock(const Block& b) noexcept;
   void retuneHeld(const LiveRouteImage& img, const Block& b) noexcept;
   void control(ControlSource kind, uint32_t source, uint32_t channel, uint8_t number, float x,
                const LiveRouteImage& img, bool explicitOnly = false) noexcept;
@@ -610,12 +612,7 @@ private:
   const LiveRouteImage* seenRoute_ = nullptr;  // TU.1: the image of the last block (a new one retunes held notes)
   uint64_t seenRouteEpoch_ = 0;  // AU.1: with seenRoute_ (a freed image's address can come back for the next one)
   uint32_t nextNote_ = 0;
-  // Clock filter: engine time anchorTime_ ↔ host time anchorHost_ (double: sub-tick).
-  bool anchored_ = false;
-  int64_t anchorTime_ = 0;
-  double anchorHost_ = 0.0;
-  int64_t lastHost_ = 0;
-  double ticksPerFrame_ = 0.0, framesPerTick_ = 0.0;
+  HostClock clock_;  // engine time ↔ host time
   int64_t blockStart_ = 0;
   int64_t blockFrames_ = 1;     // VP.13b: the current block's length (M10's "same block")
   int64_t captureSpacing_ = 1;  // VP.13b: kCapturePointSpacing in frames

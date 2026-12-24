@@ -337,12 +337,19 @@ struct WindowApp {
   }
 
   // OP.2 (pq/ui/readout_clock.h): the tree's readout grid follows what the frames are paced by: the pacer's passes
-  // (their period and the last one's time), or the display's period alone when the frames are paced by time.
+  // (their period and the last one's time), or the display's period when the frames are paced by time (VS.26: and those
+  // frames' slots, while every refresh has one).
   void alignReadouts() {
     const double passPeriod = pacer.available() ? pacer.period() : 0.0;
-    if (pacedByTime(passPeriod, displayPeriod)) ui->setReadoutRefresh(displayPeriod, -1.0);
+    const bool timed = pacedByTime(passPeriod, displayPeriod);
+    if (timed) ui->setReadoutRefresh(displayPeriod, frameClock.slot(lastFrame, displayPeriod));
     else ui->setReadoutRefresh(passPeriod, lastPass);
+    if (shell) {  // VS.26: the time this update's frame is drawn for
+      const double t = now();
+      shell->setFrameTime(frameClock.at(t, timed ? displayPeriod : passPeriod, timed ? lastFrame : lastPass) - t);
+    }
   }
+  FrameClock frameClock;
   // With only readouts animating, no frame waits for a pass (each comes periods after the last), so the pass time the
   // grid is aligned to grows old. After a frame, when it is older than this, one pass is waited for (at most one
   // refresh period, a kernel wait): the grid stays on the passes however long only meters move.

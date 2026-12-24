@@ -756,6 +756,20 @@ bool GroupPanelFace::modulatedControls() const {
 
 bool GroupPanelFace::ghostsLive() const { return !tiled_ && modulatedControls() && target_->modulationLive(); }
 
+void GroupPanelFace::tellShown(const Rect& part) {
+  if (tiled_) return;
+  const double now = MetaFace::clockNow();
+  if (now >= toldAt_ && now - toldAt_ < kTellSeconds) return;
+  toldAt_ = now;
+  std::vector<int8_t>& memo = freshMemo();
+  for (size_t i = 0; i < elements_.size(); ++i) {
+    if (!shownNow(i, memo)) continue;
+    const Rect e = elements_[i]->rect();
+    const Rect in{std::max(part.x0, e.x0) - e.x0, std::max(part.y0, e.y0) - e.y0, std::min(part.x1, e.x1) - e.x0, std::min(part.y1, e.y1) - e.y0};
+    if (in.x1 > in.x0 && in.y1 > in.y0) elements_[i]->tellShown(*target_, in);
+  }
+}
+
 bool GroupPanelFace::pollGhosts() {
   if (tiled_) return false;  // SW.P3
   if (!modulatedControls()) return false;
@@ -2203,10 +2217,11 @@ void PanelHost::onTimer(uint32_t id) {
   VoiceTapReader* v = face_->voices();
   bool moved = face_->frameTick();  // DT.1: a tempo slider while the transport plays
   ghostTick();                     // bug-mod-ghost
+  const ui::FaceTransform tr = transform();
+  const Vec2 a = tr.unmap({static_cast<float>(on.x), static_cast<float>(on.y)});
+  const Vec2 z = tr.unmap({static_cast<float>(on.right()), static_cast<float>(on.bottom())});
+  face_->tellShown({a.x, a.y, z.x, z.y});  // CP.13a
   if (v != nullptr) {
-    const ui::FaceTransform tr = transform();
-    const Vec2 a = tr.unmap({static_cast<float>(on.x), static_cast<float>(on.y)});
-    const Vec2 z = tr.unmap({static_cast<float>(on.right()), static_cast<float>(on.bottom())});
     face_->setShownPart({a.x, a.y, z.x, z.y});
     moved = face_->pollVoices() || moved;
   }
@@ -2314,7 +2329,10 @@ void PanelHost::damageMoved() {
 }
 
 void PanelHost::paint(ui::PaintContext& ctx) {
+  const bool came = shown_ != 1;
   sayShown(true);
+  // CP.13a: opened while the song plays (nothing tells it so): its displays look whether it does, and with that ask for the polls below.
+  if (came) (void)face_->frameTick();
   if (ctx.res.theme == nullptr) return;
   const ui::FaceTransform tr = transform();
   FaceEnv env;

@@ -176,6 +176,7 @@ struct RenderEditService::Job {
   // Written by the worker before `done` (release).
   bool cancelled = false;
   std::string error;
+  bool held = false;  // UI thread: done, its edit handed to ViewContext::applyFromBackground
   // The worker's wake for waitIdle.
   std::mutex m;
   std::condition_variable cv;
@@ -319,7 +320,9 @@ RenderEditService::~RenderEditService() {
 bool RenderEditService::busy() const { return job_ != nullptr; }
 
 void RenderEditService::cancel() {
-  if (job_) job_->cancel.store(true, std::memory_order_relaxed);
+  if (!job_) return;
+  job_->cancel.store(true, std::memory_order_relaxed);
+  if (job_->done.load(std::memory_order_acquire)) apply();  // rendered already: the worker looks no more
 }
 
 bool RenderEditService::start(const RenderEditJob& req) {
@@ -452,7 +455,24 @@ bool RenderEditService::waitIdle(double timeoutSeconds) {
 }
 
 bool RenderEditService::poll() {
-  if (!job_ || !job_->done.load(std::memory_order_acquire)) return false;
+  if (!job_ || !job_->done.load(std::memory_order_acquire) || job_->held) return false;
+  if (job_->cancel.load(std::memory_order_relaxed) || !job_->error.empty()) {  // no edit comes of it
+    apply();
+    return true;
+  }
+  // While its edit waits for the end of a gesture it stays in job_: no other starts, and Cancel or the end of the service drops it
+  // (then nobody has the job any more, and what waits does nothing).
+  job_->held = true;
+  const std::string label = labelOf(job_->req.kind);
+  const bool now = ctx_.applyFromBackground([this, job = std::weak_ptr<Job>(job_)] {
+    if (const std::shared_ptr<Job> j = job.lock(); j != nullptr && j == job_) apply();
+  });
+  if (!now)
+    ctx_.setStatus(label + ": rendered. It goes in when the edit in progress ends", views::StatusAction{"Cancel", [this] { cancel(); }});
+  return now;
+}
+
+void RenderEditService::apply() {
   if (worker_.joinable()) worker_.join();
   std::shared_ptr<Job> j = std::move(job_);
   job_.reset();
@@ -460,13 +480,14 @@ bool RenderEditService::poll() {
   auto dropFiles = [&] {
     for (const Job::Item& it : j->items) removeQuietly(it.file);
   };
-  if (j->cancelled) {
+  if (j->cancel.load(std::memory_order_relaxed)) {
+    if (!j->cancelled && j->error.empty()) dropFiles();  // after the render was done: the worker left them
     ctx_.setStatus(label + ": cancelled");
-    return true;
+    return;
   }
   if (!j->error.empty()) {
     ctx_.setStatus(label + ": " + j->error);
-    return true;
+    return;
   }
   // The document must still hold what was rendered.
   const doc::Snapshot cur = ctx_.settledDoc();
@@ -500,7 +521,7 @@ bool RenderEditService::poll() {
   if (stale) {
     dropFiles();
     ctx_.setStatus(label + ": cancelled (the track changed while it rendered)");
-    return true;
+    return;
   }
   // L6: the project was saved elsewhere while it rendered (an untitled project's Save As): the files move into the folder
   // the document now belongs to, so its refs are made there, never as absolute paths into a folder that may go. A file
@@ -573,13 +594,12 @@ bool RenderEditService::poll() {
   if (!st) {
     dropFiles();
     ctx_.setStatus(label + ": " + st.error().message);
-    return true;
+    return;
   }
   const std::string what = j->items.size() == 1 ? j->items[0].name : std::to_string(j->items.size()) + " tracks";
   ctx_.setStatus(j->req.kind == RenderEditJob::Kind::Flatten  ? "Flattened " + what + ": it plays its render as audio clips"
                  : j->req.kind == RenderEditJob::Kind::Bounce ? "Bounced " + what + " to a new track"
                                                               : "Consolidated " + what);
-  return true;
 }
 
 }  // namespace pq::app

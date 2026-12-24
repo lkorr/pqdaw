@@ -65,6 +65,7 @@ public:
   bool modulated(size_t param) const override;
   uint64_t modulationSerial() override;
   bool modulationLive() const override;
+  void liveParam(size_t param) override;  // CP.13a
   // MD.2: the focused cables' depth arcs on a chain meta device's params (path ""), their gestures (DepthEditor).
   std::span<const DepthArc> depthArcs(size_t param) const override;
   void beginDepth(doc::WireId) override { depth_.begin(); }

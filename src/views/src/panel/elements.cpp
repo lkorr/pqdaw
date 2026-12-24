@@ -332,6 +332,12 @@ bool Element::ghosted(const PanelTarget& t) const {
   return any;
 }
 
+void Element::tellShown(PanelTarget& t, const Rect& part) const {
+  visitControls([&](const doc::Binding& b, const Rect& r) {
+    if (r.x0 < part.x1 && r.x1 > part.x0 && r.y0 < part.y1 && r.y1 > part.y0) t.liveControl(b);
+  });
+}
+
 void Element::visitControls(const ControlVisitor& fn) const {
   if (const doc::Binding* b = binding(); b != nullptr && b->kind == doc::BindingKind::Control) fn(*b, {0.0f, 0.0f, desc_.w, desc_.h});
 }

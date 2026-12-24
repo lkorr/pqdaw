@@ -976,7 +976,7 @@ TEST_CASE("VS.16 eq brush: what cannot wait is found at once, however much was p
     const Exact::Off off = exact.off(s);
     MESSAGE("at once, " << what << ": " << least << " ms (" << m.slices() << " slices); heard " << off.heard << " dB off, typically " << off.typical << ", beyond " << off.beyond << "; " << f.tracks.size() << " tracks");
 #if PQ_OPTIMIZED
-    CHECK(least < 40.0);
+    CHECK(least < 40.0);  // (a time, for a quiet PC: the slowest is 19 ms there; at idle priority beside two builds it was 40.08)
 #endif
     CHECK(off.beyond < 1.0);
     CHECK(off.typical < 0.5 * std::fabs(m.most()));

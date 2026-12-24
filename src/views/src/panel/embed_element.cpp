@@ -168,6 +168,11 @@ public:
       fn(b, {f.x + r.x0 * f.k, f.y + r.y0 * f.k, f.x + r.x1 * f.k, f.y + r.y1 * f.k});
     });
   }
+  void tellShown(PanelTarget& /*t*/, const Rect& part) const override {  // CP.13a
+    if (face_ == nullptr) return;
+    const Vec2 a = toChild({part.x0, part.y0}), z = toChild({part.x1, part.y1});
+    face_->tellShown({a.x, a.y, z.x, z.y});
+  }
   void endWheel(PanelTarget& /*t*/) override {
     if (face_ != nullptr) face_->endWheel();
   }

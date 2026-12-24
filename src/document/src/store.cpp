@@ -189,7 +189,10 @@ Status DocumentStore::commitGesture() {
   Gesture g = std::move(*gesture_);
   gesture_.reset();
   last_ = &empty_;
-  if (current_ == g.base) return Ok{};  // nothing changed (or changed and changed back to the same pointer)
+  if (current_ == g.base) {  // nothing changed (or changed and changed back to the same pointer)
+    notify(StoreEventKind::GestureCommit, current_, current_, empty_, true);
+    return Ok{};
+  }
   g.changes.normalize();
   record(g.label.empty() ? std::string("Edit") : std::move(g.label), g.base, std::move(g.changes));
   last_ = &history_.entries().back().changes;
@@ -202,7 +205,10 @@ Status DocumentStore::cancelGesture() {
   Gesture g = std::move(*gesture_);
   gesture_.reset();
   last_ = &empty_;
-  if (current_ == g.base) return Ok{};
+  if (current_ == g.base) {
+    notify(StoreEventKind::GestureCancel, current_, current_, empty_, true);
+    return Ok{};
+  }
   g.changes.normalize();
   step_ = std::move(g.changes);
   last_ = &step_;
@@ -342,6 +348,12 @@ ListenerId DocumentStore::subscribe(Listener l) {
   return id;
 }
 
+ListenerId DocumentStore::subscribeToEnds(Listener l) {
+  const ListenerId id = subscribe(std::move(l));
+  listeners_.back().ends = true;
+  return id;
+}
+
 void DocumentStore::unsubscribe(ListenerId id) noexcept {
   for (size_t i = 0; i < listeners_.size(); ++i)
     if (listeners_[i].id == id) {
@@ -356,14 +368,14 @@ void DocumentStore::unsubscribe(ListenerId id) noexcept {
 }
 
 void DocumentStore::notify(StoreEventKind kind, const Snapshot& before, const Snapshot& after,
-                           const ChangeSet& changes) {
+                           const ChangeSet& changes, bool endOnly) {
   if (listeners_.empty()) return;
   const StoreEvent ev{kind, before, after, changes};
   // Index loop over a vector that may grow (a listener subscribing another: it hears this event too, as before) or
   // have entries flagged dead; nothing is erased until the outermost notification ends.
   ++notifyDepth_;
   for (size_t i = 0; i < listeners_.size(); ++i)
-    if (listeners_[i].live) {
+    if (listeners_[i].live && (!endOnly || listeners_[i].ends)) {
       Listener* fn = listeners_[i].fn.get();  // stable while the vector reallocates
       (*fn)(ev);
     }

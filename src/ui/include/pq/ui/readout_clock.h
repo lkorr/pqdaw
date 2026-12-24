@@ -69,4 +69,18 @@ inline double nextReadoutTick(const ReadoutGrid& g, double now) noexcept {
   return g.origin + (k - kReadoutTolerance) * g.period;
 }
 
+// VS.26: a frame's updates (FrameClock) are those from this much of a refresh period before its tick until as much before the
+// next one's: the tick's own, whatever the thread's wake-up, and the one after the pass that follows it.
+inline constexpr double kFrameEarly = 0.2;
+
+// VS.26: the same grid's phase before every pass, for what moves with time and is drawn a pixel at a time (a playhead's
+// line): the tick of the first frame after the one of an update at `now` whose time (FrameClock) is `delay` after this
+// one's. Counted in frames, so an update late in its frame (after the pass) skips none. All of them, and the readouts, are
+// due in the same frames.
+inline double nextFrameTick(const ReadoutGrid& g, double refreshPeriod, double now, double delay) noexcept {
+  const double frame = std::floor((now - g.origin) / refreshPeriod + kFrameEarly);
+  const double k = frame + std::max(1.0, std::ceil(delay / refreshPeriod - 2e-3));
+  return g.origin + (k - kReadoutTolerance) * refreshPeriod;
+}
+
 }  // namespace pq::ui

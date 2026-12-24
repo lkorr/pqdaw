@@ -125,6 +125,7 @@ pq_add_test(pq_tests_app
     app/test_export_service.cpp  # EX.2: the Export Audio port (a tiny export on the worker, cancel, request mapping, settings)
     app/test_clip_midi_export.cpp  # MF.3: MIDI clips dragged out as .mid files (dragOutClips: the mode, free names, refusals)
     app/test_meter_ballistics.cpp  # OP.2: peak fall / hold / clip by time (the same at 30 and 60 Hz polls); readoutHz in the settings file
+    app/test_playhead_clock.cpp  # VS.26: the playhead between two reports against the engine's timeline (jittering callbacks, two at once, gaps; every jump)
     app/test_plugin_editors.cpp  # VP.6: node editors (capture → texture at 3 zooms, input, popups, size, lifetime) and Window mode
     app/test_plugin_browser_app.cpp  # VP.7: browser Plugins → real instances, the + picker driving the plugin, presets with state, a real scan in Preferences
   DEPS pq_speech pq_app pq_ui SDL3::SDL3-static opengl32)  # (VP.6c: a GL window of the test's own; TB.5: SDL events)
@@ -382,6 +383,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_piano_roll_keyed.cpp  # VP.2: the keyed 128-key roll of a MIDI clip (Hz | MIDI switch, draw / move / detune by keys, undo; real dispatch), golden
     views/test_piano_roll_vibrato.cpp  # T7.14: vibrato by dragging (the ~ grip, the envelope's corners; real dispatch), the path cache, golden
     views/test_piano_roll_groove.cpp  # GR.7: the Groove lane (V / C / G selector, the track's section under the clip: draft, node drag, swing, Reset, note drag; real dispatch), golden
+    views/test_playhead_pace.cpp  # VS.26: the playhead's line on its pixel in every frame, looked at and drawn once per pixel (arrangement, roll), loop jumps
     views/test_piano_roll_playhead.cpp  # bug-roll-playhead: the transport's playhead in clip time, the ruler's scrub area, Follow (real dispatch), golden
     views/test_inline_circuit.cpp  # CI.1: a device's circuit in its frame / under its track's row (real dispatch)
     views/test_circuit_window.cpp  # CW.1: the floating circuit window (real dispatch: open, move, resize, shared selection, close)

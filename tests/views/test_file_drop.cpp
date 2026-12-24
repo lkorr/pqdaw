@@ -15,7 +15,9 @@
 #include <string>
 #include <vector>
 
+#include "../support/ui_queue.h"
 #include "pq/document/audio_clip.h"
+#include "pq/document/commands.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/modules.h"
 #include "pq/document/input_map.h"
@@ -27,6 +29,7 @@
 #include "pq/views/browser/library_load.h"
 #include "pq/views/fake_transport.h"
 #include "pq/views/file_probes.h"
+#include "pq/views/sample_analysis.h"
 #include "pq/views/sample_drop.h"
 #include "pq/views/shell/shell.h"
 #include "views_test_util.h"
@@ -432,6 +435,220 @@ TEST_CASE("file drop: leaving and re-entering mid-probe never strands a file; th
   CHECK(f.d.tree().dragDrop(f.at(f.audio, kBar), mod::kCtrl) == DropEffect::Copy);
   CHECK(f.history() == h0 + 1);
   CHECK_FALSE(f.arr->dropHovering());
+}
+
+// ---- BR25: what comes from the background while the mouse holds something ------------------------------------------------
+// In the app the probes and the analysis answer through the UI poster. An answer during a drag was dispatched into the drag:
+// it had no undo step of its own, and Esc on the drag took the files out of the song.
+
+namespace {
+
+struct Late {
+  pq::test_support::UiQueue ui;  // before the context
+  Fixture f;
+  explicit Late(std::string_view name) : f(name) { f.ctx.setUiPoster(ui.poster()); }
+  // Files dropped on the audio track at bar 2, with probes that are still running after the drop.
+  void dropLate(const std::vector<std::string>& files, Mods mods = 0) {
+    const size_t h = f.history();
+    for (int tries = 0; tries < 20; ++tries) {
+      REQUIRE(f.dropFiles(files, f.at(f.audio, kBar), mods) == DropEffect::Copy);
+      if (f.history() == h) break;  // (else they were all probed within the drop: again)
+      REQUIRE(f.ctx.undo());
+    }
+    REQUIRE(f.history() == h);
+    REQUIRE(f.ctx.fileProbes().wait(files, std::chrono::seconds(30)));
+  }
+  std::vector<std::string> wavs(int n) const {
+    std::vector<std::string> out;
+    for (int i = 0; i < n; ++i) out.push_back(makeWav(f.dir, "Hit " + std::to_string(i) + ".wav", 1.0));
+    return out;
+  }
+  double bpm() const { return f.ctx.doc()->timeline->tempo.front().bpm; }
+  Vec2 tempo() { return f.d.center("main/control-bar/tempo"); }
+};
+
+}  // namespace
+
+TEST_CASE("BR25 file drop (real dispatch): files probed while the tempo is dragged go in after the drag, kept or taken back, as a step of their own") {
+  for (const bool esc : {true, false}) {
+    CAPTURE(esc);
+    Late l(esc ? "late_esc" : "late_kept");
+    Fixture& f = l.f;
+    const std::vector<std::string> files = l.wavs(40);
+    const size_t h = f.history();
+    const double bpm = l.bpm();
+    l.dropLate(files, mod::kCtrl);  // on the one track, one after another
+    const Vec2 at = l.tempo();
+    f.d.move(at);
+    f.d.down(at);
+    f.d.move({at.x, at.y - 30.0f});
+    REQUIRE(f.ctx.store().inGesture());
+    REQUIRE(l.bpm() != bpm);
+    (void)l.ui.pump();  // the probes answer
+    CHECK(f.track(f.audio).clips.empty());
+    CHECK(doc::samplesOf(*f.ctx.doc()).empty());
+    if (esc) CHECK(f.d.press("Escape") == KeyResult::Widget);
+    f.d.up({at.x, at.y - 30.0f});
+    REQUIRE_FALSE(f.ctx.store().inGesture());
+    CHECK((l.bpm() == bpm) == esc);
+    CHECK(l.ui.until([&] { return f.track(f.audio).clips.size() == files.size(); }, 10.0));
+    CHECK(f.clip(f.track(f.audio), 0).start == kBar);
+    CHECK(f.history() == h + (esc ? 1 : 2));
+    const double dragged = l.bpm();
+    REQUIRE(f.ctx.undo());  // the files alone
+    CHECK(f.track(f.audio).clips.empty());
+    CHECK(l.bpm() == dragged);
+    CHECK(f.dropFiles({files[0]}, f.at(f.audio, 0)) == DropEffect::Copy);  // and the next drop is taken
+  }
+}
+
+TEST_CASE("BR25 file drop: files that wait: the track gone by then, they go on new ones; another project opened, nowhere; another drag of files changes nothing") {
+  Late l("late_gone");
+  Fixture& f = l.f;
+  const std::vector<std::string> files = l.wavs(40);
+  l.dropLate(files);
+  doc::DocumentStore& st = f.ctx.store();
+  REQUIRE(st.beginGesture("Drag").ok());
+  (void)l.ui.pump();
+  SUBCASE("the track went with the drag") {
+    REQUIRE(st.dispatch(doc::RemoveTrack{f.audio}).ok());
+    REQUIRE(st.commitGesture().ok());
+    CHECK(l.ui.until([&] { return doc::samplesOf(*f.ctx.doc()).size() == files.size(); }, 10.0));
+    CHECK(f.byName("Hit 0").clips.size() == 1);
+  }
+  SUBCASE("it came back with it") {
+    REQUIRE(st.dispatch(doc::RemoveTrack{f.audio}).ok());
+    REQUIRE(st.cancelGesture().ok());
+    CHECK(l.ui.until([&] { return doc::samplesOf(*f.ctx.doc()).size() == files.size(); }, 10.0));
+    CHECK(f.track(f.audio).clips.size() == 1);
+  }
+  SUBCASE("another drag has cleared the probes") {
+    f.ctx.fileProbes().clear();
+    REQUIRE(st.cancelGesture().ok());
+    CHECK(l.ui.until([&] { return doc::samplesOf(*f.ctx.doc()).size() == files.size(); }, 10.0));
+  }
+  SUBCASE("another project") {
+    f.ctx.newProject();
+    const size_t tracks = f.ctx.doc()->tracks.size();
+    CHECK(l.ui.until([&] { return f.ctx.status().find("another project") != std::string::npos; }, 10.0));
+    CHECK(doc::samplesOf(*f.ctx.doc()).empty());
+    CHECK(f.ctx.doc()->tracks.size() == tracks);
+    CHECK_FALSE(f.ctx.store().history().canUndo());
+  }
+}
+
+TEST_CASE("BR25 file probes: every drop waits for its own files; what is cleared or asked for meanwhile takes none of them away") {
+  Late l("own");
+  const std::vector<std::string> many = l.wavs(60);
+  const std::vector<std::string> two = {many[59], makeWav(l.f.dir, "Other.wav", 0.5)};
+  const std::vector<std::string> none = {u8(l.f.dir / "gone.wav")};
+  FileProbes& probes = l.f.ctx.fileProbes();
+  std::vector<std::string> landed;
+  const auto land = [&](const char* name, const std::vector<std::string>& paths, size_t failed) {
+    return [&landed, name, paths, failed](const std::vector<ProbedFile>& files) {
+      landed.push_back(name);
+      REQUIRE(files.size() == paths.size());
+      size_t bad = 0;
+      for (size_t i = 0; i < files.size(); ++i) {
+        CHECK(files[i].path == paths[i]);
+        CHECK(files[i].state != ProbedFile::State::Pending);
+        bad += files[i].state == ProbedFile::State::Failed ? 1u : 0u;
+      }
+      CHECK(bad == failed);
+    };
+  };
+  int heard = 0;
+  probes.setListener([&] { ++heard; });
+  probes.whenRead(many, land("many", many, 0));
+  probes.clear();  // as a new drag of files does, most of them not begun
+  probes.whenRead(two, land("two", two, 0));
+  probes.clear();
+  probes.setListener(nullptr);  // the drag has gone
+  probes.whenRead(none, land("none", none, 1));  // it is known at once
+  CHECK(landed.front() == "none");
+  CHECK(l.ui.until([&] { return landed.size() == 3; }));
+  CHECK(heard == 0);
+  // Nothing is waited for any more: forgotten like the rest.
+  probes.clear();
+  CHECK_FALSE(probes.ready(many));
+  CHECK_FALSE(probes.ready(two));
+  (void)l.ui.pump();
+  CHECK(landed.size() == 3);
+}
+
+TEST_CASE("BR25 file drop: a second drop while the first is still being read: both land, each at its place, a step each") {
+  Late l("two");
+  Fixture& f = l.f;
+  const std::vector<std::string> files = l.wavs(40);
+  const std::string kick = makeWav(f.dir, "Kick.wav", 0.5);
+  const size_t h = f.history();
+  l.dropLate(files);  // at bar 2, a new track each after the first
+  CHECK(f.dropFiles({kick}, f.at(f.audio, 3 * kBar)) == DropEffect::Copy);
+  CHECK(l.ui.until([&] { return doc::samplesOf(*f.ctx.doc()).size() == files.size() + 1; }, 10.0));
+  CHECK(f.history() == h + 2);
+  const doc::Track& t = f.track(f.audio);
+  REQUIRE(t.clips.size() == 2);
+  CHECK(f.clip(t, 0).name == "Hit 0");
+  CHECK(f.clip(t, 0).start == kBar);
+  CHECK(f.clip(t, 1).name == "Kick");
+  CHECK(f.clip(t, 1).start == 3 * kBar);
+}
+
+TEST_CASE("BR25 file drop: files dropped while a preview is open (their probes are there) go in when it is closed, also with Cancel") {
+  Fixture f("late_preview");
+  const std::string kick = makeWav(f.dir, "Kick.wav", 0.5);
+  const size_t h = f.history();
+  doc::DocumentStore& st = f.ctx.store();
+  REQUIRE(st.beginGesture("Transform").ok());
+  REQUIRE(st.dispatch(doc::RenameTrack{f.midi, "Preview"}).ok());
+  CHECK(f.dropFiles({kick}, f.at(f.audio, kBar)) == DropEffect::Copy);
+  CHECK(f.track(f.audio).clips.empty());
+  CHECK(f.ctx.status().find("Importing 1 file") == 0);
+  REQUIRE(st.cancelGesture().ok());
+  f.ctx.applyWaitingEdits();  // (no poster here: what the app's does after the gesture)
+  REQUIRE(f.track(f.audio).clips.size() == 1);
+  CHECK(f.track(f.midi).name == "Keys");
+  CHECK(f.history() == h + 1);
+}
+
+TEST_CASE("BR25 auto-warp: a loop analysed during a drag is warped after it, kept or taken back; moved by it, it is left alone") {
+  enum class Drag { TakenBack, Kept, OfTheClip };
+  for (const Drag drag : {Drag::TakenBack, Drag::Kept, Drag::OfTheClip}) {
+    CAPTURE(static_cast<int>(drag));
+    Late l("late_warp");
+    Fixture& f = l.f;
+    ViewPrefs p = f.ctx.viewPrefs();
+    p.autoWarpLongSamples = true;
+    f.ctx.setViewPrefs(p);
+    const std::string loop = makeLoopWav(f.dir, "Groove.wav", 100.0, 9.6);
+    REQUIRE(f.dropFiles({loop}, f.at(f.audio, 0)) == DropEffect::Copy);
+    // (the analysis answers only when this thread pumps: not before the drag)
+    REQUIRE(l.ui.until([&] { return !f.track(f.audio).clips.empty(); }));
+    const auto warp = [&] { return f.clip(f.track(f.audio), 0).warp; };
+    REQUIRE(warp() == doc::AudioWarp::Off);
+    const size_t h = f.history();
+    doc::DocumentStore& st = f.ctx.store();
+    REQUIRE(st.beginGesture("Drag").ok());
+    REQUIRE(st.dispatch(doc::RenameTrack{f.midi, "Dragged"}).ok());
+    if (drag == Drag::OfTheClip) REQUIRE(st.dispatch(doc::MoveClip{{f.audio, f.clip(f.track(f.audio), 0).id}, f.audio, kBar}).ok());
+    const doc::Snapshot during = f.ctx.doc();
+    f.ctx.sampleAnalysis().waitIdle();  // it answers
+    CHECK(f.ctx.doc() == during);
+    if (drag == Drag::TakenBack) REQUIRE(st.cancelGesture().ok());
+    else REQUIRE(st.commitGesture().ok());
+    if (drag == Drag::OfTheClip) {
+      (void)l.ui.pump();
+      CHECK(warp() == doc::AudioWarp::Off);
+      CHECK(f.history() == h + 1);
+      continue;
+    }
+    CHECK(l.ui.until([&] { return warp() == doc::AudioWarp::Beats; }, 10.0));
+    CHECK(std::abs(f.clip(f.track(f.audio), 0).sourceBpm - 100.0) <= 1.0);
+    CHECK(f.track(f.midi).name == (drag == Drag::Kept ? "Dragged" : "Keys"));
+    CHECK(f.history() == h + (drag == Drag::Kept ? 2 : 1));
+    REQUIRE(f.ctx.undo());  // a step of its own by now
+    CHECK(warp() == doc::AudioWarp::Off);
+  }
 }
 
 TEST_CASE("file drop: 100 files are probed in parallel and committed as one undo step") {

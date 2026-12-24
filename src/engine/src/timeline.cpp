@@ -1632,6 +1632,11 @@ void Timeline::process(int64_t sampleTime, uint32_t frames) noexcept {  // RT-sa
     }
     r.recording = recording_;  // T6.7
     r.recordSession = recordSession_;
+    r.frame = sampleTime;  // VS.26
+    r.hostTime = host_;
+    r.lateFrames = late_;
+    r.playsFrom = countIn_.active ? sampleTime + (countIn_.frames - countIn_.pos) : sampleTime;
+    if (loopOn_) r.loopStart = loopStart_, r.loopEnd = loopEnd_;
     if (!reports_.tryPush(r)) ++stats_.droppedReports;
     reportPending_ = false;
   }

@@ -359,6 +359,70 @@ TEST_CASE("render: arp-panel-pulse (AR.3: Pulse on, nothing held — four nomina
   checkImage("arp-panel-pulse", img);
 }
 
+// CP.13a: while its track sleeps the arpeggiator does not run, and its panel would stand still.
+TEST_CASE("arpeggiator panel (CP.13a): on screen it names its track, folded away or scrolled out it does not") {
+  static double now = 0.0;
+  now = 100.0;
+  MetaFace::setClock([] { return now; });
+  {
+    Standalone s;
+    setValue(s.ctx, s.pr.arp, "pulse", 1.0);
+    s.status = holding({jiNote(200.0f, 4.0f), jiNote(250.0f, 5.0f)}, 0, 0);
+    s.build({"Pulse"});
+    s.host->setVisible(false);  // (only the test tells what is on screen)
+    auto named = [&](const Rect& part) {
+      now += 1.0;
+      for (int i = 0; i < 5; ++i) {
+        now += 0.1;
+        s.face().tellShown(part);
+      }
+      std::vector<doc::TrackId> v;
+      s.ctx.liveTracksShown(v);
+      for (const doc::TrackId t : v) CHECK(t == s.pr.keys);
+      return !v.empty();
+    };
+    const Rect pulse = elementIn(s.face(), "arppulse").rect();
+    CHECK(named(pulse));
+    CHECK_FALSE(named({pulse.x0, pulse.y1 + 5000.0f, pulse.x1, pulse.y1 + 5100.0f}));
+  }
+  MetaFace::setClock(nullptr);
+}
+
+// The song plays already and no note sounds: neither the transport nor a voice tells the new panel to look.
+TEST_CASE("arpeggiator panel (CP.13a): opened while the song plays its own polls name its track; hidden or stopped they do not") {
+  static double now = 0.0;
+  now = 100.0;
+  MetaFace::setClock([] { return now; });
+  {
+    Standalone s;
+    setValue(s.ctx, s.pr.arp, "pulse", 1.0);
+    s.status = std::make_shared<NoteStageStatus>();
+    s.port.play(0);
+    REQUIRE(s.ctx.playing());
+    s.build({"Pulse"});
+    REQUIRE(s.d->enableGpu().ok());
+    s.d->step();
+    auto namedAfterSecond = [&] {
+      for (int i = 0; i < 20; ++i) {
+        now += 0.05;
+        s.d->advance(0.05);
+      }
+      std::vector<doc::TrackId> v;
+      s.ctx.liveTracksShown(v);
+      return !v.empty();
+    };
+    CHECK(namedAfterSecond());
+    s.host->setVisible(false);
+    CHECK_FALSE(namedAfterSecond());
+    s.host->setVisible(true);
+    s.host->markDirty();
+    CHECK(namedAfterSecond());
+    s.port.stop();
+    CHECK_FALSE(namedAfterSecond());
+  }
+  MetaFace::setClock(nullptr);
+}
+
 TEST_CASE("render: arp-panel-pulse-chord (AR.3: a held 8:9:10:12 chord with Auto — rows locked to the harmonics, "
           "coinciding onsets joined, each row's last pulse lit, the playhead)") {
   Standalone s;

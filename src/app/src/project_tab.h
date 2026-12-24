@@ -123,6 +123,9 @@ public:
   void closeAutosave(bool clean);
   // TB.5: what closing the project would cancel, for "is still ...": an export or a bounce, a Collect All and Save. Null: nothing.
   const char* working() const;
+  // Before closing asks: a render that is done (its post may not have run yet: a dialog about another project was open) and the
+  // edits that waited for the drag closing has just ended (ViewContext::applyFromBackground) go into the project.
+  void takeFinished();
 
 private:
   ProjectTab(const AppServices& app, uint32_t id, std::unique_ptr<ui::UiTree> tree);

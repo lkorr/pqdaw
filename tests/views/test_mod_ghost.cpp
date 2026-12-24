@@ -545,6 +545,81 @@ TEST_CASE("bug-mod-ghost (AQ.6): an LFO elsewhere in the song repaints nothing o
   CHECK(g.d.framesDrawn() > f1);
 }
 
+// CP.13a: a track that sleeps plays a recording, and its knobs stand still. So a panel on screen names the tracks whose
+// modulated controls it shows: after a glance, while they move, only from its visible part.
+TEST_CASE("live modulation (CP.13a): a panel names the track of a control that moves on screen; not one that stands still, is hidden, or lies "
+          "outside the visible part") {
+  Ghosts g;
+  int turn = 0;
+  auto play = [&](double seconds, bool moves) {
+    for (int i = 0, n = static_cast<int>(std::lround(seconds / 0.05)); i < n; ++i) {
+      if (moves) g.modulate(0.1f + 0.05f * static_cast<float>(++turn % 3));
+      g.advance(0.05);
+    }
+  };
+  auto named = [&] {
+    std::vector<doc::TrackId> v;
+    g.ctx.liveTracksShown(v);
+    for (const doc::TrackId t : v) CHECK(t == g.ids.keys);
+    return !v.empty();
+  };
+  g.modulate(0.1f);
+  CHECK_FALSE(named());
+  g.host->wake();
+  play(0.15, true);
+  CHECK_FALSE(named());  // it may only be scrolling past
+  play(0.45, true);
+  CHECK(named());
+  // The cables bring one value from here on: a slow square may still come, then it is a picture that stands still.
+  play(8.0, false);
+  CHECK(named());
+  play(4.0, false);
+  CHECK_FALSE(named());
+  play(0.6, true);
+  CHECK(named());
+  g.host->setVisible(false);
+  play(0.7, true);
+  CHECK_FALSE(named());
+  // The part of the panel that is on screen (the host is hidden: only the test tells): the probe, bound to Level; its border.
+  auto tell = [&](const Rect& part) {
+    for (int i = 0; i < 8; ++i) {
+      g.modulate(0.1f + 0.05f * static_cast<float>(++turn % 3));
+      g.read();
+      gNow += 0.1;
+      g.face().tellShown(part);
+    }
+  };
+  tell({0.0f, 0.0f, 1.0f, 1.0f});
+  CHECK_FALSE(named());
+  tell({250.0f, 196.0f, 350.0f, 214.0f});
+  CHECK(named());
+}
+
+// A track that sleeps cannot move its values: what the panel has shown for a while says nothing about a part of it that is scrolled or
+// unfolded into view now.
+TEST_CASE("live modulation (CP.13a): a control that comes into view late counts from then on, though its value stands still") {
+  Ghosts g;
+  g.host->setVisible(false);  // (only the test tells what is on screen)
+  g.modulate(0.1f);
+  auto namedAfter = [&](const Rect& part, double seconds) {
+    for (int i = 0, n = static_cast<int>(std::lround(seconds / 0.12)); i < n; ++i) {
+      g.read();
+      gNow += 0.1;
+      g.face().tellShown(part);
+    }
+    std::vector<doc::TrackId> v;
+    g.ctx.liveTracksShown(v);
+    return !v.empty();
+  };
+  const Rect border{0.0f, 0.0f, 1.0f, 1.0f}, probe{250.0f, 196.0f, 350.0f, 214.0f};
+  CHECK_FALSE(namedAfter(border, 15.0));
+  CHECK(namedAfter(probe, 0.6));
+  CHECK(namedAfter(probe, 8.0));
+  CHECK_FALSE(namedAfter(probe, 4.0));
+  CHECK_FALSE(namedAfter(border, 1.2));
+  CHECK(namedAfter(probe, 0.6));  // out of sight and back
+}
+
 // AQ.8: the engine computes a knob's live value only while it is asked for, for every voice: a panel on screen asks for its
 // own modulated controls, not for the whole song's (it did: one panel open, and every driven knob of 30 tracks was paid for).
 TEST_CASE("live modulation (AQ.8): only what a host on screen shows is read; one that appears is read at once, one that goes no more") {
@@ -722,6 +797,21 @@ TEST_CASE("bug-mod-ghost in the circuit (SW.P2): a moved ghost damages and repai
     v.canvas().markDirty();
     d.step();
     CHECK(face->stats().ghosts > 0);
+    // CP.13a: the canvas's own polls name the panel's track, while the panel is in the picture.
+    auto namedAfterSecond = [&] {
+      for (int i = 0; i < 20; ++i) {
+        src.set(ids.level, vp, sweep(i % 2 == 0 ? 0.1f : 0.2f));
+        gNow += 0.05;
+        d.advance(0.05);
+      }
+      std::vector<doc::TrackId> named;
+      ctx.liveTracksShown(named);
+      return std::find(named.begin(), named.end(), ids.keys) != named.end();
+    };
+    CHECK(namedAfterSecond());
+    cv.x = n.x + 20000.0;
+    v.canvas().setView(cv);
+    CHECK_FALSE(namedAfterSecond());
     d.tree().setRoot(std::make_unique<Widget>());
   }
   ctx.setModulationSource(nullptr);

@@ -6,10 +6,12 @@
 
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <ostream>
 #include <string>
 
 #include "../support/late_edits.h"
+#include "../support/ui_queue.h"
 #include "pq/core/file_io.h"
 #include "pq/document/commands.h"
 #include "pq/document/serialize.h"
@@ -481,6 +483,110 @@ TEST_CASE("view context: layout state and its notifications") {
   sub.reset();
   ctx.toggleClipDevice();
   CHECK(calls == 5);  // unsubscribed
+}
+
+// ---- BR25: ViewContext::applyFromBackground ------------------------------------------------------------------------------
+
+namespace {
+
+// A context with the app's poster, and edits that say when they ran.
+struct Background {
+  pq::test_support::UiQueue ui;
+  FakeTransport port;
+  ViewContext ctx{port};
+  std::string ran;
+  Background() { ctx.setUiPoster(ui.poster()); }
+  doc::DocumentStore& store() { return ctx.store(); }
+  size_t history() { return store().history().cursor(); }
+  float volume() const { return ctx.doc()->master->mixer.volumeDb; }
+  void drag(float db) { REQUIRE(store().dispatch(doc::SetTrackVolume{ctx.doc()->master->id, db}).ok()); }
+  // An edit of its own: the loop's end, in bars.
+  bool apply(char name, int bars) {
+    return ctx.applyFromBackground([this, name, bars] {
+      CHECK_FALSE(store().inGesture());
+      ran += name;
+      REQUIRE(store().dispatch(doc::SetLoop{{0, bars * kTicksPerWhole, true}}).ok());
+    });
+  }
+};
+
+}  // namespace
+
+TEST_CASE("BR25 background edits: at once without a gesture; else after its end, in their order, each a step of its own") {
+  enum class End { Kept, TakenBack, Nothing };
+  for (const End end : {End::Kept, End::TakenBack, End::Nothing}) {
+    CAPTURE(static_cast<int>(end));
+    Background b;
+    CHECK(b.apply('a', 5));
+    CHECK(b.ran == "a");
+    const size_t h = b.history();
+    const float volume = b.volume();
+    REQUIRE(b.store().beginGesture("Drag").ok());
+    CHECK_FALSE(b.apply('b', 6));
+    if (end != End::Nothing)
+      for (int k = 1; k <= 50; ++k) b.drag(-0.1f * static_cast<float>(k));
+    CHECK_FALSE(b.apply('c', 7));
+    CHECK(b.ctx.waitingEdits() == 2);
+    CHECK(b.ui.pump() == 0);  // nothing is posted, nothing looks, while they wait
+    CHECK(b.ran == "a");
+    if (end == End::TakenBack) REQUIRE(b.store().cancelGesture().ok());
+    else REQUIRE(b.store().commitGesture().ok());
+    CHECK(b.ran == "a");         // not inside whoever ended it
+    CHECK_FALSE(b.apply('d', 8));  // not before those that came first
+    CHECK(b.ui.pump() == 1);
+    CHECK(b.ran == "abcd");
+    CHECK(b.ctx.waitingEdits() == 0);
+    CHECK(b.volume() == doctest::Approx(end == End::Kept ? -5.0f : volume));
+    CHECK(b.history() == h + 3 + (end == End::Kept ? 1 : 0));
+    REQUIRE(b.store().undo());
+    CHECK(b.ctx.doc()->loop.end == 7 * kTicksPerWhole);
+    // None waits any more: gestures are nobody's business again.
+    (void)b.ui.pump();
+    REQUIRE(b.store().beginGesture("Drag").ok());
+    REQUIRE(b.store().commitGesture().ok());
+    CHECK(b.ui.pump() == 0);
+    CHECK(b.apply('e', 9));
+  }
+}
+
+TEST_CASE("BR25 background edits: a gesture that begins before they could run holds them back again") {
+  Background b;
+  REQUIRE(b.store().beginGesture("One").ok());
+  CHECK_FALSE(b.apply('a', 5));
+  REQUIRE(b.store().commitGesture().ok());
+  REQUIRE(b.store().beginGesture("Two").ok());
+  CHECK(b.ui.pump() == 1);
+  CHECK(b.ran.empty());
+  b.ctx.applyWaitingEdits();
+  CHECK(b.ran.empty());
+  REQUIRE(b.store().cancelGesture().ok());
+  CHECK(b.ui.pump() == 1);
+  CHECK(b.ran == "a");
+}
+
+TEST_CASE("BR25 background edits: another project opened meanwhile ends the gesture and is seen; a context that goes takes them along") {
+  Background b;
+  const uint64_t was = b.store().serial();
+  uint64_t seen = 0;
+  REQUIRE(b.store().beginGesture("Drag").ok());
+  CHECK_FALSE(b.ctx.applyFromBackground([&] { seen = b.store().serial(); }));
+  b.ctx.newProject();
+  CHECK(seen == 0);
+  CHECK(b.ui.until([&] { return seen != 0; }, 5.0));
+  CHECK(seen != was);
+  CHECK(seen == b.store().serial());
+  // Gone with its context, also when it was posted already.
+  pq::test_support::UiQueue ui;
+  FakeTransport port;
+  auto gone = std::make_unique<ViewContext>(port);
+  gone->setUiPoster(ui.poster());
+  int ran = 0;
+  REQUIRE(gone->store().beginGesture("Drag").ok());
+  CHECK_FALSE(gone->applyFromBackground([&ran] { ++ran; }));
+  REQUIRE(gone->store().commitGesture().ok());
+  gone.reset();
+  CHECK(ui.pump() == 1);
+  CHECK(ran == 0);
 }
 
 TEST_CASE("view context: the default keymap binds every implemented action; scope ids are stable") {

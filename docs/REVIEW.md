@@ -5350,6 +5350,15 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - An instrument cut or deleted and pasted back gets the notes again (it was silent), when nothing else on the track plays them.
 - Not tried in the live app.
 
+## 2026-12-24 · VS.26 👁 The playhead moves in every frame
+- While it plays, the playhead and what follows it (the 3D view, paging, the position text, the automation values shown at it) move with every picture
+  of the monitor, evenly. Before, about a third of the pictures at 144 Hz showed the same place twice.
+- **To look at:** the arrangement zoomed in, the piano roll, the circuit's lanes, the Visualizer in Flat and in 3D; then a loop: the line must jump
+  back exactly at its end, never past it; stop and start again; change the tempo while it plays.
+- **To listen to:** live MIDI on your ASIO device, held chords and fast notes while you use the interface: they are placed by the same clock now. If
+  notes ever come early or late in clumps after a click in the sound, please file it.
+- The 3D view takes less CPU than before although it draws more: its EQ curve is worked out only when it changes.
+
 ## QZ.1 👁 Quantize a sample (2026-12-24)
 - Right-click in the sample display (window or docked): "Quantize" (Ctrl+U) puts the nearest hit on every grid line; "Quantize Settings…" (Ctrl+Shift+U) has the grid (the current one, 1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32) and the Amount, heard and seen before Apply.
 - With a part of the clip highlighted, only that part. Several clips of a track: the pressed one, or every one with All.

@@ -85,6 +85,10 @@ public:
   std::optional<Now> now(doc::DeviceId device, std::string_view param) const;
   // Whether a wire drives (device, param) (a ghost may appear on it).
   bool modulated(doc::DeviceId device, std::string_view param) const;
+  // CP.13a: whether what is on screen of (device, param) would stand still if its cables did: its value changed within
+  // kStillSeconds, or it has not been on screen for that long yet. (Most cables of a patch bring a value that never moves.)
+  // Asked at the ticks of a host, and only for what lies in its visible part: not asked for kShownSeconds, it was out of sight.
+  bool moves(doc::DeviceId device, std::string_view param);
 
   // The ghost of a control at knob position `pos` on curve `curve` (its param's ParamInfo for the DSP domain; null:
   // the curve alone). nullopt: no ghost (not modulated, or within 1e-5 of `pos`).
@@ -102,6 +106,7 @@ public:
   static constexpr double kFrameSeconds = 1.0 / 120.0;
   // AQ.8: how long a target is read after a host that shows it last asked (a host asks at every tick of its own).
   static constexpr double kShownSeconds = 0.5;
+  static constexpr double kStillSeconds = 10.0;  // (as TapActivity::kHoldSeconds: a slow square)
 
 private:
   struct Target {
@@ -125,6 +130,8 @@ private:
   uint64_t valuesFor_ = 0;                // targetsGen_
   // AQ.8: per target, when a host that shows it last asked; the targets read, in order, and the read's query and answer.
   std::vector<double> shownAt_;
+  std::vector<double> changedAt_;         // CP.13a: when its value last changed
+  std::vector<double> askedAt_, inViewAt_;  // … when moves() was last asked for it, and since when it is without a gap
   std::vector<uint32_t> shown_;
   std::vector<ModTarget> query_;
   std::vector<ModSweep> fresh_;

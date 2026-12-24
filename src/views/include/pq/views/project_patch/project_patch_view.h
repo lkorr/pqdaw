@@ -1671,7 +1671,7 @@ private:
   void timeWindowChanged();  // TL.1: the shared window moved: the lanes and the ruler repaint
   void refreshTransport();
   void readPlayhead();
-  void schedulePlayhead();
+  void schedulePlayhead(double jumpsIn);
   void damageLaneColumn(Ticks t);
   // BR.ui: the start marker moved — the rulers that draw it (the top one, every lane's scrub strip) repaint.
   void damageLaneRulers();
@@ -1780,22 +1780,14 @@ private:
   void endTapDrag(bool commit);
   friend class ProjectCanvas;
   void stampTap(doc::Wire& w);
-  // SM.8 (see "audio files dropped on the circuit"): the canvas's drag hooks off the lanes, and a drop waiting for its
-  // files' probes (committed when they arrive).
+  // SM.8 (see "audio files dropped on the circuit"): the canvas's drag hooks off the lanes.
   ui::DropFeedback sampleDragOver(const ui::DragPayload& p, ui::Vec2 pos);
   void setSampleHoverFace(uint32_t node, ui::Vec2 local);  // DR.1
   uint32_t sampleHoverNode_ = kNone;                       // DR.1: the scene node whose face shows the drop place
   void sampleDragLeave();
   ui::DropEffect sampleDropAt(const ui::DragPayload& p, ui::Vec2 pos);
-  void commitSampleDrop();
+  void commitSampleDrop(const std::vector<ProbedFile>& files, graph::Point2 at, doc::TrackId track, doc::DeviceId replace);
   SampleDropHover sampleHover_;
-  struct PendingSampleDrop {
-    std::vector<std::string> audio;
-    graph::Point2 at{0.0f, 0.0f};
-    doc::TrackId track;
-    doc::DeviceId replace;
-  };
-  std::optional<PendingSampleDrop> pendingSampleDrop_;
   uint32_t playheadTimer_ = 0;
   // TX.lane-edit: main view only, made and registered with the arrangement next to the view on first use; laneArr_ is
   // that arrangement while the surface is registered (its Surfaces unregister it when the arrangement goes first).

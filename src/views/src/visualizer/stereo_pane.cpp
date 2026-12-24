@@ -390,7 +390,7 @@ void StereoPane::onTimer(uint32_t id) {
 
 void StereoPane::listen() {
   if (highlight_ != nullptr && tree() != nullptr) {
-    const PlayheadSnapshot at = ctx_.transport().playhead();
+    const PlayheadSnapshot at = ctx_.transport().shownPlayhead();
     const doc::Project& p = *ctx_.doc();
     PlayedLately::Loop loop;
     if (p.loop.enabled) loop = {static_cast<double>(p.loop.start), static_cast<double>(p.loop.end)};
@@ -403,7 +403,7 @@ void StereoPane::listen() {
   const dsp::StereoEase ease(c, static_cast<float>(elapsed()));
   const auto silenced = [&](const Voice& v) { return std::find(silenced_.begin(), silenced_.end(), v.source.number) != silenced_.end(); };
   if (!silenced_.empty()) {
-    const int64_t end = std::max<Ticks>(ctx_.transport().playhead().tick, 0) / PrintStore::kColumnTicks + 1;
+    const int64_t end = std::max<Ticks>(ctx_.transport().shownPlayhead().tick, 0) / PrintStore::kColumnTicks + 1;
     const PrintStore::View view = port_.prints().view(false);
     Mean m;
     for (Voice& v : voices_) {

@@ -312,6 +312,9 @@ public:
   void amendPluginValues(DeviceId device, std::string_view patch, std::span<const DeviceValue> values);
 
   ListenerId subscribe(Listener l);
+  // BR25: the same, and told of every end of a gesture: also of one that changed nothing (GestureCommit / GestureCancel with
+  // before == after and no changes), which the others do not hear.
+  ListenerId subscribeToEnds(Listener l);
   void unsubscribe(ListenerId id) noexcept;
 
 private:
@@ -325,7 +328,7 @@ private:
     ChangeSet stepChanges;
   };
 
-  void notify(StoreEventKind kind, const Snapshot& before, const Snapshot& after, const ChangeSet& changes);
+  void notify(StoreEventKind kind, const Snapshot& before, const Snapshot& after, const ChangeSet& changes, bool endOnly = false);
   void settle();
   void record(std::string label, const Snapshot& before, ChangeSet changes);  // … up to current_, as a new entry
   static uint64_t nextSerial() noexcept;
@@ -351,6 +354,7 @@ private:
     ListenerId id;
     std::unique_ptr<Listener> fn;
     bool live = true;
+    bool ends = false;  // subscribeToEnds
   };
   std::vector<Entry> listeners_;
   ListenerId nextListener_ = 1;

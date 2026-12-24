@@ -540,6 +540,9 @@ void Engine::processBlock(const AudioBlock& device) noexcept {  // RT-safe
       stats_.paramWrites += cw.size();
       activity = true;
     }
+    const HostClock& hc = live_->clock();  // VS.26
+    const bool timed = block.hostTime != 0 && hc.known();
+    timeline_->setHostTime(timed ? hc.hostAt(block.frameTime) : 0.0, hc.lateFrames());
   }
   const uint32_t w = wake_.load(std::memory_order_acquire);
   if (w != seenWake_) {

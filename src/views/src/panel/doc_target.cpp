@@ -639,6 +639,10 @@ public:
     });
   }
   bool modulationLive() const override { return ctx_.liveModulation().live(); }
+  void liveControl(const doc::Binding& b) override {  // CP.13a
+    if (b.kind == doc::BindingKind::Control && b.meta.empty() && ctx_.liveModulation().moves(b.device, b.name)) ctx_.liveShown(b.device);
+  }
+  void liveStage(doc::DeviceId device) override { ctx_.liveShown(device); }
   const doc::Project* project() const override { return ctx_.doc().get(); }  // DY.2
   uint32_t laneTicks(const doc::Binding& b, LaneTick* out, uint32_t cap) const override {  // FD.11 / FD.12
     sync();

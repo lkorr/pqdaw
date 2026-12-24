@@ -499,7 +499,7 @@ std::optional<double> MosWheelPopover::automatedGenerator() const {
   if (!r) return std::nullopt;
   const LaneLookup l = findAutomationLane(*ctx_.doc(), *r);
   if (l.lane == nullptr || l.lane->points.empty()) return std::nullopt;
-  return evalAutomation(std::span<const doc::Breakpoint>(l.lane->points), static_cast<double>(ctx_.transport().playhead().tick),
+  return evalAutomation(std::span<const doc::Breakpoint>(l.lane->points), static_cast<double>(ctx_.transport().shownPlayhead().tick),
                         draft_.mos()->generator);
 }
 

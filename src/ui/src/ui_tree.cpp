@@ -375,6 +375,14 @@ double UiTree::nextReadoutTick() const noexcept {
   return ui::nextReadoutTick(readoutGrid_, now_);
 }
 
+double UiTree::nextFrameTick(double delay) const noexcept {
+  if (host_ != nullptr)
+    if (const Widget* w = host_->hostWidget(); w != nullptr && w->tree() != nullptr && w->tree() != this)
+      return w->tree()->nextFrameTick(delay);
+  if (!(readoutRefresh_ > 0.0)) return now_ + std::max(delay, 1.0 / 144.0);
+  return ui::nextFrameTick(readoutGrid_, readoutRefresh_, now_, delay);
+}
+
 void UiTree::paint(DrawList& dl, const PaintResources& res, double now) {
   paint(dl, res, now, {0, 0, static_cast<int32_t>(width_), static_cast<int32_t>(height_)});
 }

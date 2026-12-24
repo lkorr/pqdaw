@@ -180,7 +180,7 @@ private:
   void refreshTransport();
   void readPlayhead();
   void catchUp();  // shown (again), laid out or only painted: what it missed, and it follows playback at once
-  void schedulePlayhead();
+  void schedulePlayhead(double jumpsIn);
   bool gestureInView() const noexcept;
   void markTimeDirty();
   void glide(double now);
@@ -234,7 +234,7 @@ private:
   std::optional<Ticks> marker_;  // the start marker as drawn
   bool followStart_ = false, followHeld_ = false, paging_ = false;
   uint32_t playTimer_ = 0;
-  double wait_ = 0.0, sinceFull_ = 0.0;
+  double lookedAt_ = 0.0, sinceFull_ = 0.0;
   bool pending_ = false;  // a look at everything is due
   bool away_ = false;     // it was not on the screen when it last looked
   PlotTool* tool_ = nullptr;

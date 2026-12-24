@@ -922,7 +922,7 @@ void ChainRow::set(const doc::RackChain& c, bool shown) {
   uint8_t va = 0, pa = 0;
   // GU.9: their lanes are the Volume / Pan value blocks' (knob positions, through the blocks' curves).
   if (const doc::Track* t = impl_.track()) {
-    const Ticks tick = impl_.ctx().transport().playhead().tick;
+    const Ticks tick = impl_.ctx().transport().shownPlayhead().tick;
     for (const doc::LanePtr& l : t->lanes) {
       if (l->param.kind != doc::ParamKind::DeviceParam || l->points.empty()) continue;
       const bool isVol = c.volumeBlock.valid() && l->param.owner == c.volumeBlock.value;

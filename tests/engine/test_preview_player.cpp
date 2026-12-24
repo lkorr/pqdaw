@@ -272,6 +272,14 @@ TEST_CASE("preview player: play() during the previous preview's first callback n
       std::this_thread::yield();
     }
   });
+  struct Join {  // (a REQUIRE that fails leaves by an exception: the thread ends first, else it takes the whole program with it)
+    std::atomic<bool>& quit;
+    std::thread& thread;
+    ~Join() {
+      quit.store(true, std::memory_order_release);
+      if (thread.joinable()) thread.join();
+    }
+  } const join{quit, audio};
   const auto waitFor = [](auto&& cond) {
     const auto t0 = std::chrono::steady_clock::now();
     while (!cond()) {
@@ -289,7 +297,10 @@ TEST_CASE("preview player: play() during the previous preview's first callback n
     // (it pops the ring at its start, after the push) is the one still running when Y is played.
     const uint64_t call = calls.load(std::memory_order_acquire);
     REQUIRE(p.play(*s, 1.0, {}).ok());  // image X
-    REQUIRE(waitFor([&] { return p.positionSeconds() >= 0.0; }));  // the audio thread applied X's command
+    // The audio thread applied X's command: it is seen playing, or a whole call began and ended since (`call` + 1 may have
+    // begun before the push). X lasts only three of these long calls: a thread that got no time meanwhile, in a run beside
+    // builds, never sees it play. Such a trial counts for nothing; `hits` needs one that saw it.
+    REQUIRE(waitFor([&] { return p.positionSeconds() >= 0.0 || calls.load(std::memory_order_acquire) >= call + 2; }));
     if (calls.load(std::memory_order_acquire) != call) continue;
     const size_t before = p.collect();  // X and whatever the player still fades
     REQUIRE(p.play(*s, 2.0, {}).ok());  // image Y; play() runs collect()

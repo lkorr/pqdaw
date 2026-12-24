@@ -213,6 +213,7 @@ public:
   // ZW.4: the song tick a click at device x picks, unsnapped (nullopt: the clip does not play that part); x of a song tick.
   std::optional<Ticks> songAtX(float x) const noexcept;
   float xOfSong(Ticks t) const noexcept;
+  std::optional<Ticks> playheadTick() const noexcept;  // where its line stands (nullopt: none; ZW.5: of one clip alone)
 
   void paint(ui::PaintContext& ctx) override;
   void arrange(ui::LayoutPass& pass) override;

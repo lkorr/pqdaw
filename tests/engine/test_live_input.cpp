@@ -20,6 +20,7 @@
 #include "pq/core/rt_scope.h"
 #include "pq/engine/block_adapter.h"
 #include "pq/engine/engine.h"
+#include "pq/engine/host_clock.h"
 #include "pq/engine/live_input.h"
 
 namespace {
@@ -224,6 +225,96 @@ TEST_CASE("live input: the clock filter smooths callback jitter (constant latenc
   }
   MESSAGE("worst schedule error after settling: " << worst << " frames (callback jitter ±48)");
   CHECK(worst <= 16.0);
+}
+
+// VS.26: the clock behind it (pq/engine/host_clock.h), which the shown playhead runs on too.
+TEST_CASE("host clock: callbacks that jitter, come in pairs, pause or move on: a steady line, never pulled about") {
+  constexpr double kHz = 1e7, kRate = 48000.0;
+  constexpr int64_t kHost0 = 7'000'000'000, kFrames = 2048;
+  auto ms = [&](double ticks) { return ticks / kHz * 1e3; };
+  std::mt19937 rng(11);
+  e::HostClock c;
+  c.prepare(kHz, kRate);
+  CHECK_FALSE(c.known());
+  const double each = static_cast<double>(kFrames) / kRate * kHz;
+  double t = static_cast<double>(kHost0);
+  int64_t frame = 0;
+  auto call = [&](double late) {
+    c.update(static_cast<int64_t>(t + late), frame);
+    t += each, frame += kFrames;
+  };
+  // Every other callback comes 41 ms late, together with the next one: their mean, evenly.
+  double least = 1e300, most = -1e300;
+  for (int n = 0; n < 2000; ++n) {
+    call((n % 2 == 0 ? 0.95 : 0.0) * each + std::uniform_real_distribution<>(0.0, 5000.0)(rng));
+    if (n < 400) continue;
+    const double off = c.hostAt(frame) - t;
+    least = std::min(least, off), most = std::max(most, off);
+  }
+  CHECK(ms(most - least) < 1.5);
+  CHECK(ms(most) < 24.0);
+  CHECK(ms(least) > 18.0);
+  CHECK(c.lateFrames() > 0.4 * static_cast<double>(kFrames));
+  CHECK(c.frameAt(static_cast<int64_t>(std::llround(c.hostAt(frame)))) == frame);
+
+  // One callback after the other again, up to 0.5 ms late.
+  c.prepare(kHz, kRate);
+  for (int n = 0; n < 500; ++n) call(std::uniform_real_distribution<>(0.0, 5000.0)(rng));
+  CHECK(std::fabs(ms(c.hostAt(frame) - t) - 0.25) < 0.1);
+  t += 0.005 * kHz;  // the stream stood still for 5 ms: no jitter, taken over after a few callbacks
+  for (int n = 0; n < 6; ++n) call(std::uniform_real_distribution<>(0.0, 5000.0)(rng));
+  CHECK(std::fabs(ms(c.hostAt(frame) - t) - 0.25) < 0.3);
+  t += 1.0 * kHz;  // … for a second: at once
+  call(0.0);
+  CHECK(std::fabs(ms(c.hostAt(frame) - t)) < 0.01);
+  const double was = c.hostAt(frame);
+  c.update(0, frame);  // a block without a stamp says nothing
+  CHECK(c.hostAt(frame) == was);
+}
+
+// Notes are placed by this line, so it must not run after what is over in a moment.
+TEST_CASE("host clock: a thread held up for a moment, or woken on another clock's tick, does not pull the notes about") {
+  constexpr double kHz = 1e7, kRate = 48000.0;
+  std::mt19937 rng(17);
+  const auto little = [&] { return std::uniform_real_distribution<>(0.0, 0.0003)(rng); };
+  // The furthest a stamp's frame lies from where it would be on time, in ms, over 40 s; `late`: seconds after its time that
+  // the callback beginning at t (seconds of the stream) comes.
+  const auto worst = [&](uint32_t frames, const auto& late) {
+    e::HostClock c;
+    c.prepare(kHz, kRate);
+    double most = 0.0, before = 0.0;
+    for (int64_t f = 0; f < static_cast<int64_t>(40.0 * kRate); f += frames) {
+      const double t = static_cast<double>(f) / kRate, at = std::max(before, t + late(t) + little());
+      before = at + 1e-5;
+      c.update(static_cast<int64_t>((1000.0 + at) * kHz), f);
+      if (t > 2.0) most = std::max(most, std::fabs(static_cast<double>(c.frameAt(static_cast<int64_t>((1000.0 + t) * kHz)) - f)) / kRate * 1e3);
+    }
+    return most;
+  };
+  for (const uint32_t frames : {64u, 128u, 256u, 512u}) {
+    CAPTURE(frames);
+    CHECK(worst(frames, [](double t) { return t - std::floor(t) < 0.02 ? 0.005 : 0.0; }) < 1.5);  // busy for 20 ms, once a second
+  }
+  // A driver that is woken every 10 ms and asked for 512 frames (10.7 ms): 0 to 10 ms late in turn, 5 ms on average.
+  CHECK(worst(512, [](double t) { return std::ceil(t * 100.0) / 100.0 - t; }) < 7.0);
+  // The stream really stood still, for 7 ms: known once it has lasted for 50 ms.
+  for (const uint32_t frames : {128u, 512u}) {
+    CAPTURE(frames);
+    e::HostClock c;
+    c.prepare(kHz, kRate);
+    double t = 1000.0;
+    int64_t f = 0;
+    const auto run = [&](double seconds) {
+      for (const double end = t + seconds; t < end; f += frames, t += static_cast<double>(frames) / kRate)
+        c.update(static_cast<int64_t>((t + little()) * kHz), f);
+    };
+    run(2.0);
+    t += 0.007;
+    run(0.03);
+    CHECK(t - c.hostAt(f) / kHz > 0.004);
+    run(0.04);
+    CHECK(std::fabs(c.hostAt(f) / kHz - t) < 0.0005);
+  }
 }
 
 TEST_CASE("live input: sustain pedal, retrigger, All Notes Off") {

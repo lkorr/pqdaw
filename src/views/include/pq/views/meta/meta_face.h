@@ -136,6 +136,8 @@ public:
   virtual uint64_t modulationSerial() { return 0; }
   // Whether ghosts may show or move now.
   virtual bool modulationLive() const { return false; }
+  // CP.13a: param i's control is on screen (Face::tellShown).
+  virtual void liveParam(size_t /*param*/) {}
   // ---- MD.2: DEPTH ARCS (pq/views/depth_arcs.h) on the face's own controls ----
   // The depth arcs param i's control shows now (a cable of the modulation focus reaches it), the focused ones last;
   // valid until the next call. Default: none. Their gestures: DepthGestures.
@@ -422,6 +424,11 @@ public:
   // meta face where its ghosts are (MetaFace::ghostParts).
   virtual bool ghostRects(std::vector<ui::Rect>& /*out*/) { return false; }
   virtual bool ghostsLive() const { return false; }
+  // CP.13a: at the host's polls: `part` of the face (face-local) is on screen. The face tells its target what in it shows the
+  // playback as it is now beyond its taps (a control with a ghost, an arpeggiator's step): a track that sleeps wakes for it
+  // (ViewContext::liveShown). A group panel looks through its elements every kTellSeconds at most.
+  virtual void tellShown(const ui::Rect& /*part*/) {}
+  static constexpr double kTellSeconds = 0.1;
   virtual void paintGhosts(ui::FacePainter& /*p*/, const FaceEnv& /*env*/) {}
   // TX.spectrum: where the face finds the analysis of its instance's signal (a Spectrum module's face: asked at every poll
   // and paint, since the tap appears once the unit is compiled; null: none) and how it asks its host to poll it again
@@ -541,6 +548,7 @@ public:
   // ghost painter (FacePainter::setGhost: kGhostOpacity, no text). Only while some param has a ghost.
   bool pollGhosts() override;
   bool ghostsLive() const override;
+  void tellShown(const ui::Rect& part) override;  // CP.13a
   void paintGhosts(ui::FacePainter& p, const FaceEnv& env) override;
   bool hasGhost() const;  // a param has a ghost now
   // AQ.6: where the ghosts of now are painted (face units), appended: all of the face while a param has one, by default. A

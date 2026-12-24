@@ -24,6 +24,7 @@
 #include <string>
 #include <vector>
 
+#include "../../src/views/src/panel/eq_plot.h"
 #include "../../src/views/src/visualizer/eq_plane.h"
 #include "../../src/views/src/visualizer/eq_shape.h"
 #include "pq/document/edit_panels.h"
@@ -166,6 +167,52 @@ TEST_CASE("visualizer plane: at 40 random places it is as high as the EQ's gain,
   CHECK(now[cellOf(12000.0f)] < -5.0f);
   CHECK(now[cellOf(6500.0f)] > -4.0f);
   s.turn().setMotion(nullptr);
+}
+
+// VS.26: it is drawn in every frame, and most frames find nothing of it changed.
+TEST_CASE("visualizer plane: the front edge's curve is what the EQ does at the playhead, worked out again only while a stroke changes") {
+  Turned s;
+  s.song();
+  s.show(6, 14);
+  s.hold(PlotMode::EqBrush);
+  stroke(s, 8.0, 9.0, 420.0, 6.0, false, 1.0);
+  stroke(s, 10.5, 11.5, 2600.0, 4.0, true, -0.7);
+  s.hold(PlotMode::Find);
+  (void)s.bellOf(masterOf(s), 90.0, -5.0, 1.4);
+  s.to("turned");
+  s.settle();
+  const std::optional<doc::PaintEq> eq = doc::paintEq(*s.ctx.doc(), masterOf(s));
+  REQUIRE(eq);
+  const double rate = s.ctx.sampleRate() * eq->oversample;
+  s.ctx.play();
+  int inStrokes = 0, between = 0;
+  bool rested = false;
+  uint32_t reads = 0;
+  // Along the song, and back to where it was before the first stroke.
+  for (int i = 0; i <= 121; ++i) {
+    const auto tick = static_cast<Ticks>((i <= 120 ? 7.0 + 5.0 * i / 120.0 : 7.2) * kBarTicks);
+    s.transport.setPlayheadTick(tick);
+    s.d.advance(1.0 / 144.0);
+    REQUIRE(s.turn().window().now == static_cast<double>(tick));
+    const std::span<const float> db = s.turn().eqCurve();
+    const std::span<const double> hz = s.turn().eqHz();
+    REQUIRE(db.size() == hz.size());
+    REQUIRE(db.size() > 100);
+    double off = 0.0;
+    for (size_t k = 0; k < hz.size(); k += 5) off = std::max(off, std::fabs(static_cast<double>(db[k]) - doneBy(*eq, static_cast<double>(tick), hz[k], rate, nullptr)));
+    CAPTURE(i);
+    CHECK(off < 0.02);
+    const bool rests = std::all_of(eq->bands.begin(), eq->bands.end(), [&](const doc::PaintBand& b) { return b.still() || restsAt(b, static_cast<double>(tick)); });
+    if (rests && rested) {
+      CHECK(s.turn().eqReads() == reads);
+      ++between;
+    }
+    if (!rests) ++inStrokes;
+    rested = rests, reads = s.turn().eqReads();
+  }
+  CHECK(inStrokes > 30);
+  CHECK(between > 30);
+  s.ctx.togglePlay();
 }
 
 // The sound as it came in is added to what all the bands make of it: a dynamic band is worth less where a still one has cut already.
@@ -1362,4 +1409,58 @@ TEST_CASE("eq plane: under many strokes the plumb lines together have no more li
   for (size_t i = plane::kPlumbs; i < deep.size(); ++i) deep[i].db = 3.0f;
   const std::vector<float> of = light(deep);
   for (size_t i = 0; i < deep.size(); ++i) CHECK(of[i] == (i < plane::kPlumbs ? 0.8f : 0.0f));
+}
+
+TEST_CASE("eq plot: a curve's fill crosses 0 dB between two neighbouring points, however few points its line needs") {
+  constexpr size_t kPoints = 512;
+  std::vector<ui::Vec2> at(kPoints), out;
+  std::vector<float> db(kPoints);
+  const auto bell = [](float x, float c, float w, float g) { return g / (1.0f + (x - c) * (x - c) / (w * w)); };
+  for (size_t k = 0; k < kPoints; ++k) {
+    const auto x = static_cast<float>(k);
+    db[k] = bell(x, 90.0f, 30.0f, 12.0f) + bell(x, 200.0f, 9.0f, -24.0f) + bell(x, 330.0f, 14.0f, 9.0f);
+    if (k > 420) db[k] = -12.0f + 0.3f * static_cast<float>(k - 421);  // straight: the line needs its two ends, and it crosses 0 dB
+    at[k] = {3.1f * x, 300.0f - 8.0f * db[k]};
+  }
+  panel::thinCurve(at, db, out);
+  CHECK(out.size() < kPoints / 3);
+  REQUIRE(out.size() > 2);
+  CHECK((out.front().x == at.front().x && out.back().x == at.back().x));
+  size_t from = 0, crossed = 0;
+  for (size_t i = 1; i < out.size(); ++i) {
+    size_t to = from + 1;
+    while (to < kPoints && at[to].x != out[i].x) ++to;
+    REQUIRE(to < kPoints);  // (only points of the curve, in their order)
+    CHECK((to == from + 1 || !panel::fillNeedsPoint(db[from], db[to])));
+    if ((db[from] < 0.0f) != (db[to] < 0.0f)) {
+      CHECK((to == from + 1 || std::fabs(db[to] - db[from]) < 0.22f));  // (that close to 0 dB there is no fill to see)
+      ++crossed;
+    }
+    for (size_t k = from; k <= to; ++k) {  // the line is where it was
+      const float t = (at[k].x - at[from].x) / (at[to].x - at[from].x);
+      CHECK(std::fabs(at[from].y + t * (at[to].y - at[from].y) - at[k].y) <= ui::kPathPxTolerance + 0.01f);
+    }
+    from = to;
+  }
+  CHECK(crossed == 4);  // the boost to the cut, to the next boost, down to the line, and up along it
+}
+
+TEST_CASE("eq plot: a curve that runs to the left, as the front edge does when it is seen from behind, keeps the same points") {
+  constexpr size_t kPoints = 512;
+  std::vector<ui::Vec2> right(kPoints), left(kPoints), out, mirrored;
+  std::vector<float> db(kPoints);
+  for (const float most : {0.0f, 9.0f}) {  // straight, and a bell
+    CAPTURE(most);
+    for (size_t k = 0; k < kPoints; ++k) {
+      const float x = static_cast<float>(k), off = (x - 300.0f) / 40.0f;
+      db[k] = most / (1.0f + off * off);
+      right[k] = {0.3f * x, 300.0f - 8.0f * db[k]}, left[k] = {-right[k].x, right[k].y};
+    }
+    panel::thinCurve(right, db, out);
+    panel::thinCurve(left, db, mirrored);
+    REQUIRE(out.size() >= 2);
+    REQUIRE(mirrored.size() == out.size());
+    for (size_t i = 0; i < out.size(); ++i) CHECK((mirrored[i].x == -out[i].x && mirrored[i].y == out[i].y));
+    CHECK((mirrored.front().x == left.front().x && mirrored.back().x == left.back().x));
+  }
 }

@@ -114,6 +114,7 @@ public:
   // open, the panel is stale (sync would rebuild it) or no keys are known yet.
   bool ghostRects(std::vector<ui::Rect>& out) override;
   bool ghostsLive() const override;
+  void tellShown(const ui::Rect& part) override;  // CP.13a: the shown elements in `part` (Element::tellShown); not on a tile
   bool tickElements();  // DT.1: the elements' frameTick alone (frameTick is it)
 
   // ---- interaction ----
@@ -290,6 +291,7 @@ private:
   mutable bool modulated_ = false;
   bool displayGhost_ = false;
   uint64_t ghostSerial_ = 0;
+  double toldAt_ = -1e300;  // CP.13a
   doc::DeviceId owner_;
   // GU.5: the mod source whose cable is on the pointer (-1: none), the pointer (panel units), the control under it.
   int32_t cable_ = -1, cableTarget_ = -1;

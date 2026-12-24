@@ -254,6 +254,47 @@ TEST_CASE("store: subscribing and unsubscribing during a notification never skip
   CHECK(heard[2] == 4);
 }
 
+TEST_CASE("BR25 store: who subscribes to the ends of gestures hears each of them; the others only of one that changed something") {
+  Fixture f;
+  std::vector<StoreEventKind> all, ends;
+  bool open = false;
+  bool still = true;
+  const ListenerId a = f.store.subscribe([&](const StoreEvent& e) { all.push_back(e.kind); });
+  const ListenerId b = f.store.subscribeToEnds([&](const StoreEvent& e) {
+    ends.push_back(e.kind);
+    open = f.store.inGesture();
+    still = e.before == e.after && e.changes.empty();
+  });
+  using K = StoreEventKind;
+  for (const bool keep : {true, false}) {  // nothing changed
+    CAPTURE(keep);
+    ends.clear();
+    REQUIRE(f.store.beginGesture("Nothing").ok());
+    CHECK(ends.empty());
+    REQUIRE((keep ? f.store.commitGesture() : f.store.cancelGesture()).ok());
+    CHECK(ends == std::vector<K>{keep ? K::GestureCommit : K::GestureCancel});
+    CHECK_FALSE(open);  // it is over when it is told
+    CHECK(still);
+    CHECK(all.empty());
+  }
+  for (const bool keep : {true, false}) {  // both hear the same, once
+    CAPTURE(keep);
+    all.clear();
+    ends.clear();
+    REQUIRE(f.store.beginGesture("Volume").ok());
+    REQUIRE(f.store.dispatch(SetTrackVolume{f.lead, keep ? -2.0f : -3.0f}).ok());
+    REQUIRE((keep ? f.store.commitGesture() : f.store.cancelGesture()).ok());
+    CHECK(all == std::vector<K>{K::Dispatch, keep ? K::GestureCommit : K::GestureCancel});
+    CHECK(ends == all);
+  }
+  f.store.unsubscribe(a);
+  f.store.unsubscribe(b);
+  ends.clear();
+  REQUIRE(f.store.beginGesture("Nothing").ok());
+  REQUIRE(f.store.commitGesture().ok());
+  CHECK(ends.empty());
+}
+
 TEST_CASE("store: reset loads a document, clears history and continues ids after it") {
   Fixture f;
   const Snapshot doc = f.store.current();

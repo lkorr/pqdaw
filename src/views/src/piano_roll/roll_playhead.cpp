@@ -1,12 +1,13 @@
 // bug-roll-playhead: the transport's playhead in the clip view (clip time) and the ruler as its scrub area; Follow.
 // The polling is the arrangement's (ArrangementView::schedulePlayhead): read the port only while playing and shown,
-// wake when the line will have moved a device pixel, damage only its old and new columns.
+// wake in the frame that shows the line on its next device pixel, damage only its old and new columns.
 
 #include "roll_playhead.h"
 
 #include <algorithm>
 #include <cmath>
 
+#include "../common/playhead_pace.h"
 #include "pq/document/clip_time.h"
 #include "pq/ui/theme.h"
 #include "pq/views/piano_roll/clip_view.h"
@@ -87,7 +88,7 @@ void ClipView::refreshPlayhead() {
   const bool on = shownNow() && s.hasClip();
   if (on) {
     ++playheadReads_;
-    ph = ctx_.transport().playhead();
+    ph = ctx_.transport().shownPlayhead();
   }
   if (!on || !ph.playing) {
     // bug-paused-playhead (user 2026-11-15): stopped, the line stays where playback stopped / was placed (where
@@ -100,7 +101,7 @@ void ClipView::refreshPlayhead() {
     return;
   }
   showPlayhead(roll::contentAtSong(*s.clip(), ph.tick));
-  if (!playheadTimer_) schedulePlayhead(ph.tick);
+  if (!playheadTimer_) schedulePlayhead(ph.tick, ph.jumpsIn);
 }
 
 void ClipView::onTimer(uint32_t id) {
@@ -116,7 +117,7 @@ void ClipView::readPlayhead() {
     return;
   }
   ++playheadReads_;
-  const PlayheadSnapshot ph = ctx_.transport().playhead();
+  const PlayheadSnapshot ph = ctx_.transport().shownPlayhead();
   if (!ph.playing) {
     refreshPlayhead();
     return;
@@ -137,19 +138,26 @@ void ClipView::readPlayhead() {
   } else {
     showPlayhead(c);
   }
-  schedulePlayhead(ph.tick);
+  schedulePlayhead(ph.tick, ph.jumpsIn);
 }
 
-// While playing, wake when the line will have moved about one device px (from the tempo there), bounded to one frame at
-// 144 Hz … 100 ms; before the clip, when it reaches the clip's start.
-void ClipView::schedulePlayhead(Ticks song) {
+// While playing, wake in the frame that shows the line on its next device px (from the tempo there), at the latest after
+// 100 ms, and when it jumps: at the clip's start and end, and where the clip's loop goes round.
+void ClipView::schedulePlayhead(Ticks song, double jumpsIn) {
   const RollState& s = *state_;
   const double bpm = ctx_.doc()->timeline->tempoMap.bpmAt(song);
   const double ticksPerSecond = std::max(1e-9, bpm / 60.0 * static_cast<double>(kPpq));
-  double wait = 1.0 / std::max(1e-12, s.pxPerTick() * ticksPerSecond);
-  if (const doc::NoteClip* c = s.clip(); c && song < c->start) wait = static_cast<double>(c->start - song) / ticksPerSecond;
-  else if (c && song >= c->start + c->length) wait = 0.1;
-  playheadTimer_ = requestTimer(std::clamp(wait, 1.0 / 144.0, 0.1));
+  double x = 0.0, pxPerSecond = 0.0;  // (outside the clip there is no line)
+  if (const doc::NoteClip* c = s.clip(); c && song < c->start + c->length) {
+    Ticks jump = song < c->start ? c->start : c->start + c->length;
+    if (const std::optional<Ticks> at = roll::contentAtSong(*c, song)) {
+      x = static_cast<double>(s.xOfPlayed(static_cast<double>(*at)));
+      pxPerSecond = s.pxPerTick() * ticksPerSecond;
+      if (doc::clipLooped(*c) && *at < c->loop.end) jump = std::min(jump, song + (c->loop.end - *at));
+    }
+    jumpsIn = std::min(jumpsIn, static_cast<double>(jump - song) / ticksPerSecond);
+  }
+  playheadTimer_ = requestFrameTimer(playheadWait(x, pxPerSecond, jumpsIn));
 }
 
 void ClipView::showPlayhead(std::optional<Ticks> content) {

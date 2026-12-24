@@ -14,8 +14,9 @@
 //             takes finished results with pump().
 //   flatten   AP.8b (review M7): flatten() queues the whole track's render on the same worker (ahead of previews, not
 //             debounced: a command the user gave); when it is done the UI thread (pump) builds ops::flattenNoteStages
-//             on the document it was computed from and dispatches it — ONE undo step. If the document changed in the
-//             meantime it renders again from the current one (a few times, then gives up with a status).
+//             on the document it was computed from and dispatches it — ONE undo step, after a gesture that is open then
+//             (ViewContext::applyFromBackground). If the document changed in the meantime it renders again from the current one
+//             (a few times, then gives up with a status); if it is another project's, nothing.
 //   config    the render's sample rate and chance seed come from the source's config function, read on the UI thread
 //             with every request (the engine's rate can change: a new audio device), and are part of what a result
 //             was computed for.
@@ -85,7 +86,7 @@ public:
   void request(doc::Snapshot doc, doc::TrackId track, Ticks until);
   // UI thread: Flatten to Clip of `track` from `doc` (see above). False: no source.
   bool flatten(doc::Snapshot doc, doc::TrackId track);
-  bool flattening() const;  // a Flatten is queued or rendering
+  bool flattening() const;  // a Flatten is queued, rendering or waiting for a gesture's end
   // UI thread: the newest result for `track` (null: none yet) and the snapshot it was computed from.
   std::shared_ptr<const NotePreview> latest(doc::TrackId track) const;
   doc::Snapshot latestDoc(doc::TrackId track) const;
@@ -105,6 +106,7 @@ private:
     doc::TrackId track;
     NotePreviewRequest req;
     int retries = 0;  // flatten
+    uint64_t document = 0;  // flatten: DocumentStore::serial
   };
   struct Done {
     doc::Snapshot doc;
@@ -113,6 +115,7 @@ private:
     // flatten: its job and the render's error (if any)
     bool flatten = false;
     int retries = 0;
+    uint64_t document = 0;
     std::optional<std::string> error;
   };
   void run();
@@ -136,6 +139,7 @@ private:
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
   std::thread::id workerId_;
   std::thread worker_;
+  size_t flattensWait_ = 0;  // UI thread: rendered, for the end of a gesture
 };
 
 // Flatten to Clip (the roll's command and Arp row, the device menu): queues the render of what track `track`'s note

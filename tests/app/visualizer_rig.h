@@ -45,6 +45,8 @@ struct Rig {
   std::unique_ptr<VisualizerService> svc;
   ListenerId sub = 0;
   int64_t time = 0;
+  int64_t host = 0;         // when the device's callback with the next blocks started (engine::AudioBlock; 0: unknown)
+  int32_t hostOffset = 0;   // … and the next one's place in it
   std::function<double(uint32_t, int64_t)> level = [](uint32_t, int64_t) { return 1.0; };  // per channel, engine frame
   std::function<double(uint32_t, int64_t)> signal;  // what channel c hears instead of its tone
   uint64_t changes = 0;
@@ -133,7 +135,7 @@ struct Rig {
     {
       RtScope rt;
       DenormalGuard dg;
-      link->engine().process(engine::AudioBlock{ins, kInputs, outs, 2, kBlock, time});
+      link->engine().process(engine::AudioBlock{ins, kInputs, outs, 2, kBlock, time, host, hostOffset});
     }
     time += kBlock;
   }

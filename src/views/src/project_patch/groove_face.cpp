@@ -99,12 +99,12 @@ public:
     circle_ = &add<groove::GrooveCircle>("circle");
     circle_->setHeight(ui::Length::flex(1));
     circle_->playhead = [this]() -> std::optional<Ticks> {
-      const PlayheadSnapshot p = ctx_.transport().playhead();
+      const PlayheadSnapshot p = ctx_.transport().shownPlayhead();
       followCycle(p.tick);
       return p.playing ? std::optional<Ticks>(p.tick) : std::nullopt;
     };
     circle_->stoppedAt = [this] {
-      const Ticks t = ctx_.transport().playhead().tick;
+      const Ticks t = ctx_.transport().shownPlayhead().tick;
       followCycle(t);
       return t;
     };
@@ -156,7 +156,7 @@ public:
     lanes_.clear();
     if (p && sec != nullptr && edit_.grooveId().valid()) lanes_ = doc::grooveLanes(*p, edit_.grooveId());
     if (!lanes_.empty() && !edit_.grooveGestureOpen()) {
-      shownCycle_ = doc::automatedCycleStart(*sec, ctx_.transport().playhead().tick);
+      shownCycle_ = doc::automatedCycleStart(*sec, ctx_.transport().shownPlayhead().tick);
       shown = doc::grooveLayersAt(shown, lanes_, shownCycle_);
     }
     circle_->setGroove(shown, edit_.layer(), at, ticksPerBeat(sig), ticksPerBar(sig), sec != nullptr);

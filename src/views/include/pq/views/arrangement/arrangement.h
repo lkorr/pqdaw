@@ -731,7 +731,7 @@ private:
   void rebindTrackNodes(std::vector<size_t>* changed = nullptr);  // a mixer Param change: new track nodes, same rows (T3.x-fix-paint)
   bool repointClipRows(const doc::Project& before);   // SW.6: a clip-content change: new track nodes, same rows; false when the shape moved
   void refreshTransport();
-  void schedulePlayhead();
+  void schedulePlayhead(double jumpsIn);
   void readPlayhead();
   void damagePlayheadColumn(Ticks t);
   void reportResolvedGrid();
