@@ -1,6 +1,6 @@
 // VS.5: strokes as the engine plays them, against the lanes they were written as: a tone through a track's EQ, its level followed
-// every half millisecond. (The engine takes 20 ms to follow a value, kParamRampSeconds: the level is that much later, and a
-// dab of a tenth of a second or less does not get to its full depth. That is every automation's, not the brush's.)
+// every half millisecond. (The engine is on a lane that moves one call of 64 frames after it, 1.3 ms, and takes 20 ms to a
+// jump: kernels_ramp.cpp, VS.47. That is every automation's, not the brush's.)
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -38,7 +38,7 @@ using namespace pq::doc;
 namespace {
 
 constexpr double kSr = 48000.0, kBeatFrames = 24000.0;  // 120 BPM
-constexpr double kLag = 0.020 * kSr;
+constexpr double kLag = 64.0;  // VS.47: a lane's value is reached when the next one comes, a call later (until then 20 ms: every value began a new ramp of that length)
 constexpr uint32_t kBlock = 256;
 constexpr size_t kHop = 24;
 
@@ -224,7 +224,7 @@ TEST_CASE("VS.42 playback: a drawn filter is heard along its line; before and af
       if (beat < 1.0) continue;
       loudest = std::max(loudest, click[i]);
       if (beat + wide < 2.87 || beat - wide > 7.15) outside = std::max(outside, std::fabs(is[i]));
-      // (Down to 30 dB; beyond that the ramp of 20 ms and the window say more than the filter. From 3.05 on: it is there when the line begins,
+      // (Down to 30 dB; beyond that the window says more than the filter. From 3.05 on: it is there when the line begins,
       // also from 20 kHz down.)
       if (const double should = strokeDb(eq, strokes[0], beat * static_cast<double>(kPpq), x.tone); beat - wide > 3.05 && beat + wide < 6.95 && should > -30.0)
         if (const double off = std::fabs(is[i] - should); off > worst) worst = off, where = beat;
@@ -274,9 +274,9 @@ TEST_CASE("VS.42 playback: a drawn Low Pass is on its line when that begins: pla
       if (std::fabs(is[i] - full - should) > 3.0) late = on * kBeatFrames / kSr * 1000.0;
     }
     MESSAGE(std::string(w.name) << ": " << late << " ms until it is there");
-    // After a jump the cutoff comes from where it was, by the param's ramp of 20 ms, which begins anew with every step of a line that moves on:
-    // the engine's, for all that is automated; no lane can come before a jump.
-    CHECK(late < (w.start == 2.0 ? 10.0 : 130.0));
+    // After a jump the cutoff comes from where it was, by the param's ramp of 20 ms, and is on the line then though that moves on (VS.47; it took
+    // 46 to 113 ms before). The engine's, for all that is automated; no lane can come before a jump.
+    CHECK(late < (w.start == 2.0 ? 5.0 : 25.0));
   }
 }
 
@@ -344,7 +344,7 @@ TEST_CASE("VS.20 playback: a scribble is heard no louder than it was painted") {
     BrushMask mask(brush);
     for (const auto& [beat, at] : way) mask.moveTo(beat * static_cast<double>(kPpq), at);
     std::vector<float> column(400);
-    const auto painted = [&](double beat) {  // … within the 20 ms the engine follows a lane in
+    const auto painted = [&](double beat) {  // … within 20 ms
       double most = 0.0;
       for (const double ms : {-20.0, -10.0, 0.0, 10.0, 20.0}) {
         mask.column((beat + ms * 1e-3 * kSr / kBeatFrames) * static_cast<double>(kPpq), column);
@@ -368,10 +368,10 @@ TEST_CASE("VS.20 playback: a scribble is heard no louder than it was painted") {
     return h;
   };
   // (4.5 dB before the bells had a limit; 0.5 now)
-  CHECK(scribble(48, 12.0, 30.0, 100, 185.0, 21.0).beyond < 2.0);
-  // A thin brush and big jumps: 10 dB before there was one, more than 3 for 59 ms. Its bells pass each other faster than the engine follows
-  // a lane (20 ms), so what the lanes say is not all that is heard: for 10 ms it is still up to 4.
-  CHECK(scribble(3, 4.0, 9.0, 160, 1947.0, 18.0).over < 15.0);
+  CHECK(scribble(48, 12.0, 30.0, 100, 185.0, 21.0).beyond < 1.0);
+  // A thin brush and big jumps: 10 dB before there was one. Its bells pass each other within 20 ms: with ramps of that length up to 3.8 dB came
+  // through that no lane said; since the engine follows a lane from call to call (VS.47) it is 0.9.
+  CHECK(scribble(3, 4.0, 9.0, 160, 1947.0, 18.0).beyond < 1.5);
 }
 
 TEST_CASE("VS.20 playback: strokes on an EQ that is then switched to L/R or M/S are heard on both sides, as they were painted") {
@@ -492,7 +492,7 @@ struct Heard {
 };
 // How far the level is from what the lanes say, dB: at most, where nothing was edited within the last `settle` beats; within them
 // the level has to lie between before and after (`between`: how far it is out of that). A level's window reaches past its beat
-// (by the engine's 20 ms and half its length), so it hears an edit that much before it.
+// (by the call the engine is behind and half its length), so it hears an edit that much before it.
 struct Off {
   double worst = 0.0, between = 0.0, deepest = 0.0;
   double at = 0.0;  // the beat of `worst`
@@ -570,7 +570,7 @@ TEST_CASE("VS.5 playback with the JIT: painted, undone and redone while it plays
   REQUIRE(s.store.redo());
   edited(false);
   p.to(27.0);
-  const Off o = offFrom(s, p, log, 0.12);  // 60 ms: the crossfade, and the engine's 20 ms to a value
+  const Off o = offFrom(s, p, log, 0.12);  // 60 ms: the crossfade, and the engine's 20 ms to a value that jumps
   MESSAGE("at the deepest " << o.deepest << " dB; at most " << o.worst << " dB from what the lanes say (beat " << o.at << "), " << o.between << " dB out of before and after while an edit comes in; above 9 kHz "
                             << before << " dBFS before, at most " << p.high(1.0, 27.0) << " dBFS");
   CHECK(o.deepest < -8.0);

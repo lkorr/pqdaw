@@ -99,6 +99,7 @@ namespace pq {
 class TapRing;  // pq/core/tap_ring.h
 namespace dsp {
 struct GainState;  // pq/dsp/atom_state.h
+struct ParamRampState;
 }
 }
 
@@ -628,7 +629,7 @@ private:
   Table<FillRun> coneFills_{rtHeap()};
   Table<uint8_t> coneFlag_{rtHeap()};         // per cone: asleep for the group being run
   std::vector<ConeRecord> coneRecords_;       // per stage (generated code's decideCones record)
-  Table<const float*> globalRampRem_{rtHeap()};  // TX.smooth: lane 0's frames left of each global param ramp
+  Table<const dsp::ParamRampState*> globalRamps_{rtHeap()};  // TX.smooth: each global param ramp (sleepReports)
   Table<VoiceTap*> voiceTaps_{rtHeap()};     // TMM.2 (tapLayout)
   Table<MemoExt> memoExts_{rtHeap()};        // externals()
   Table<CurveWatch> curves_{rtHeap()};       // specialOps(): every slot once

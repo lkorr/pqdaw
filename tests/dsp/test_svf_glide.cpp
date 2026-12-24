@@ -2,7 +2,7 @@
 // src/dsp/src/svf_glide.h, one design per segment with the coefficients in a line between, and the bands that rest at 0 dB.
 //   painted   an EQ of 27 stereo bells moved the way painted automation moves it, as one svfChain call and as single kernels:
 //             against a design in double per frame run in double, in windows of 10 ms
-//   strokes   the fastest a lane can move a band through its 20 ms ramp (±24 dB, Q 0.3 - 40, octaves a block): the same reference,
+//   strokes   the fastest a lane can move a band through its param ramp (±24 dB, Q 0.3 - 40, octaves a block): the same reference,
 //             finite, no louder than the reference is
 //   rests     a bell and a shelf at 0 dB pass their input bit for bit whatever cutoff and Q do, and come and go without a step
 //   wiring    random runs of calls over a small pool of buffers, the way generated code reuses them: every buffer as after the
@@ -25,6 +25,7 @@
 #include "pq/core/aligned_buffer.h"
 #include "pq/core/alloc_trap.h"
 #include "pq/core/denormal_guard.h"
+#include "pq/dsp/atom_state.h"
 #include "pq/dsp/atoms.h"
 #include "pq/dsp/svf_design.h"
 
@@ -42,24 +43,19 @@ struct Point3 {
 // A band's target at the start of a block, by the frame.
 using Target = std::function<Point3(uint32_t frame)>;
 
-// The param_ramp kernel's law, for one lane.
+// What the engine feeds a filter: the param_ramp kernel (VS.47: itself, how long its ramps are depends on what went before).
 struct Line {
-  float target = 0.0f, inc = 0.0f, rem = 0.0f;
-  bool started = false;
-  bool moves(float v) {
-    if (!started) started = true, target = v;
-    if (v != target) {
-      const float now = rem > 0.0f ? target - inc * rem : target;
-      target = v, inc = (v - now) / static_cast<float>(kRampFrames), rem = static_cast<float>(kRampFrames);
-    }
-    return rem > 0.0f;
-  }
-  void write(float* o, uint32_t n) {
-    for (uint32_t k = 0; k < n; ++k) {
-      const float r = rem - static_cast<float>(k + 1);
-      o[k] = r > 0.0f ? target - inc * r : target;
-    }
-    rem = std::max(0.0f, rem - static_cast<float>(n));
+  ParamRampState st{};
+  float target = 0.0f;
+  // True: it moves, and its n values are in o.
+  bool ramps(float v, float* o, uint32_t n) {
+    const float frames = static_cast<float>(kRampFrames);
+    const float* in[2] = {&v, &frames};
+    KernelArgs a;
+    a.in = in, a.out = &o, a.state = &st, a.frames = n, a.numIn = 2, a.numOut = 1, a.splMask = 3;
+    findKernel(Atom::ParamRamp, 1, 3)(a);
+    target = v;
+    return st.active != 0;
   }
 };
 
@@ -124,8 +120,7 @@ struct Eq {
       const float* from[3];
       for (uint32_t i = 0; i < 3; ++i) {
         Line& l = lines[3 * b + i];
-        if (l.moves(p[i])) {
-          l.write(ctl[3 * b + i].data(), frames);
+        if (l.ramps(p[i], ctl[3 * b + i].data(), frames)) {
           from[i] = ctl[3 * b + i].data();
         } else {
           std::fill_n(pat[3 * b + i].data(), 8, l.target);
@@ -279,8 +274,10 @@ TEST_CASE("svf (VS.40): an EQ of 27 moving bells is a design in double per frame
         CAPTURE(s.name); CAPTURE(block); CAPTURE(speed); CAPTURE(h.worst); CAPTURE(h.worstPeak); CAPTURE(h.pairs);
         CHECK(h.finite);
         // The errors of 27 filters in a row, of any 10 ms, dB of the sound in them. A stroke of an octave in 50 ms (speed 1) stays below what
-        // 15 bits hold; six times as fast, all 27 at once, below -74 dB: as if a band stood 0.002 dB elsewhere for that moment.
-        CHECK(h.worst <= (speed > 1.0 ? -74.0 : -90.0));
+        // 15 bits hold; six times as fast, all 27 at once, below -71 dB: as if a band stood 0.0025 dB elsewhere for that moment. (The saw, -72.0
+        // at 256 frames and -71.6 at 64. It was -74 while the 20 ms ramps rounded strokes this fast off; since VS.47 the filters get them
+        // as they are drawn, which is harder on them.)
+        CHECK(h.worst <= (speed > 1.0 ? -71.0 : -90.0));
         CHECK(h.worstPeak <= (speed > 1.0 ? -72.0 : -86.0));
         MESSAGE(s.name << " block " << block << " speed " << speed << ": " << h.worst << " dB, peak " << h.worstPeak << " dB, chain / kernels " << h.pairs << " dB");
       }

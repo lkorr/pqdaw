@@ -418,12 +418,11 @@ Status ImageHost::build(const g::Schedule& s, const BuildOptions& o) {
   if (!stages(s) || !sleepLayout(s, o.sleep) || !coneLayout(s, o.sleep) || !probeLayout(s)) return err_;
   tapLayout(s);
   // TX.smooth: the image is dormant only once its global param ramps have settled (a moving one changes its state).
-  globalRampRem_.clear();
+  globalRamps_.clear();
   for (const g::Ramp& rp : s.ramps) {
     const g::Op& op = s.ops[rp.op];
     if (op.lanes != 1 || op.state >= s.state.entries.size()) continue;
-    const auto* st = reinterpret_cast<const dsp::ParamRampState*>(statePtr(s.state.entries[op.state], 0));
-    globalRampRem_.push_back(&st->rem[0]);
+    globalRamps_.push_back(reinterpret_cast<const dsp::ParamRampState*>(statePtr(s.state.entries[op.state], 0)));
   }
   // TX.smooth-fix1: the per-stage ramp plan (decideRamps).
   const auto K = static_cast<uint32_t>(s.stages.size());
@@ -2040,7 +2039,12 @@ void ImageHost::sleepReports(ProcessContext& ctx, bool anyVoice, bool outsSilent
   for (const PluginInfo& pi : pluginInfos_) done = done && (pi.slot == nullptr || !pi.slot->ringing());  // BR22.M
   ctx.tailsDone = done;
   bool dormant = done && asleepSegs_ == segs_.size() && outsSilent && !anyVoice && dormantCapable_ && sleepMode_ != SleepMode::Off;
-  for (size_t k = 0; dormant && k < globalRampRem_.size(); ++k) dormant = *globalRampRem_[k] == 0.0f;
+  // VS.47: a ramp of a lane that moves ends with every call; the call after the last change has to see that the lane stands, or its
+  // next change, whenever that is, would go on from this one. (`active` alone stays set after the last call of a 20 ms ramp.)
+  for (size_t k = 0; dormant && k < globalRamps_.size(); ++k) {
+    const dsp::ParamRampState& r = *globalRamps_[k];
+    dormant = r.rem[0] == 0.0f && !(r.active != 0 && r.started[0] > 0.0f);
+  }
   // CP.7: and until the last delay line is cleared: a unit that is skipped would leave the rest of it for the wake.
   for (size_t k = 0; dormant && k < segs_.size(); ++k) dormant = !segs_[k].flushing;
   ctx.dormant = dormant;

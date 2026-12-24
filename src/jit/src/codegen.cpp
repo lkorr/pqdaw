@@ -1796,7 +1796,7 @@ private:
       }
     return out;
   }
-  // i1: some ramp of `ramps` (either half of a pair) is not at rest (each check clears its `active`).
+  // i1: some ramp of `ramps` (either half of a pair) is not at rest (each check clears the `active` of one that is).
   Value* emitRampsMoving(const std::vector<uint32_t>& ramps) {
     const unsigned halves = voice_ && vw_ == 16 ? 2u : 1u;
     Value* any = nullptr;
@@ -1962,7 +1962,8 @@ private:
   // TX.smooth: a param_ramp at rest (every lane started, its input bitwise its target, no frames left) only clears its
   // `active` word; checked inline, so a block in which nothing moves costs no call (kernels_ramp.cpp: the call would
   // do exactly that).
-  // i1: ramp r (half h) at rest; clears its `active` word either way (a ramp that is not at rest gets its kernel).
+  // i1: ramp r (half h) at rest: its `active` word is cleared then. (One that is not gets its kernel, which reads there whether it
+  // ramped in the call before: VS.47, kernels_ramp.cpp.)
   Value* rampAtRest(uint32_t r, unsigned h) {
     const g::Op& op = s_.ops[s_.ramps[r].op];
     const unsigned L = op.lanes == 8 ? 8u : 1u;
@@ -1981,7 +1982,8 @@ private:
     Value* started = B_.CreateFCmpUNE(field(offsetof(dsp::ParamRampState, started), fv), llvm::Constant::getNullValue(fv));
     Value* ok = B_.CreateAnd(B_.CreateAnd(same, rest), started);
     if (L > 1) ok = B_.CreateAndReduce(ok);
-    B_.CreateAlignedStore(c32(0), B_.CreateConstInBoundsGEP1_64(i8, st, offsetof(dsp::ParamRampState, active)), llvm::Align(4));
+    Value* active = B_.CreateConstInBoundsGEP1_64(i8, st, offsetof(dsp::ParamRampState, active));
+    B_.CreateAlignedStore(B_.CreateSelect(ok, c32(0), B_.CreateAlignedLoad(i32_, active, llvm::Align(4))), active, llvm::Align(4));
     return ok;
   }
   void emitRampOp(uint32_t i, Value* t0, Value* n32, unsigned h) {

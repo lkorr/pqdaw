@@ -44,7 +44,7 @@ constexpr uint32_t engineImageBlockFor(uint32_t block) noexcept {
 // engine when the device's block needs other images: ProjectLink::setBlockFrames).
 // Nothing the engine evaluates once per block is coarser at 256 than at 64 (docs/plans/PX.md "X3 inventory"): events,
 // voice signals, transport jumps and kernels are sample-accurate within the block; params step once per block and
-// every audio-rate read of them is ramped over 20 ms (pq/graph/schedule.h "Param ramps"); a block in which automation
+// every audio-rate read of them is ramped, over 20 ms or from call to call (pq/graph/schedule.h "Param ramps"); a block in which automation
 // moves (or the loop wraps, or a count-in ends) runs as 64-frame sub-blocks (Engine::process). Live playback at
 // another block than an offline render is not bit-identical to it.
 //

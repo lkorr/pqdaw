@@ -202,8 +202,9 @@
 //     value, dsp::paramRampHold), otherwise as scheduled. (JF.2: generated inline code reads a resting ramp's
 //     pattern instead of a held block — the same value; ARCHITECTURE "Param ramps" run time.)
 //     A kernel for which dsp::rampsApart holds (any mix of its inputs varies) reads as blocks only the ramps that move.
-//   - The ramp: linear over kParamRampSeconds (20 ms) from where it is to the new value, restarted from where it is
-//     by a later change. Its state is global or per voice group like any state (hot swap by key).
+//   - The ramp: linear from where it is to the new value, over kParamRampSeconds (20 ms) after a rest, within the call
+//     while the value moves on from call to call (kernels_ramp.cpp, VS.47: a steady lane is heard one call late). Its
+//     state is global or per voice group like any state (hot swap by key).
 // ScheduleOptions::paramRamps = false schedules no ramps (references, A/B measurements).
 //
 // ---- Uniform branches (TX.uniform-branch: a select whose condition cannot change within a block) ----------------

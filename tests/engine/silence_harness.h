@@ -5,6 +5,7 @@
 // reports. Voice stages are not driven (no voice table): their reducers read 0.
 
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <string>
 #include <vector>
@@ -34,10 +35,12 @@ struct Run {
   std::string error;
 };
 
+// `skipDormant`: as project_program.cpp runs a unit: not at all after a block in which its image said that it is dormant, while its
+// inputs are silent, no param moves and no display arrives.
 inline Run run(const interp_test::Compiled& c, eng::SleepMode mode, const Input& input, uint64_t frames,
                const std::vector<uint32_t>& blocks, const interp_test::ImageBuilder& build = {},
                const ParamsAt& paramsAt = {}, uint32_t maxBlock = 1024, const eng::Resources* resources = nullptr,
-               const Before& before = {}) {
+               const Before& before = {}, bool skipDormant = false) {
   Run res;
   eng::InterpretOptions io;
   io.maxBlockFrames = maxBlock;
@@ -64,6 +67,7 @@ inline Run run(const interp_test::Compiled& c, eng::SleepMode mode, const Input&
   std::vector<std::vector<float>> trackIn(2, std::vector<float>(maxBlock, 0.0f));
   std::vector<const float*> trackP{trackIn[0].data(), trackIn[1].data()};
   size_t bi = 0;
+  std::vector<float> paramsWere;
   for (uint64_t t0 = 0; t0 < frames;) {
     const uint32_t n = static_cast<uint32_t>(std::min<uint64_t>(blocks[bi++ % blocks.size()], frames - t0));
     for (uint32_t s = 0; s < face.globalIn.size(); ++s) {
@@ -73,6 +77,23 @@ inline Run run(const interp_test::Compiled& c, eng::SleepMode mode, const Input&
       for (uint32_t f = 0; f < n; ++f) gIn[s][f] = input(sl, b, p, t0 + f);
     }
     if (paramsAt) paramsAt(t0, params);
+    const bool viewArrived = before && before(t0);
+    if (skipDormant) {
+      bool quiet = !viewArrived && !res.dormant.empty() && res.dormant.back() != 0 &&
+                   std::memcmp(params.data(), paramsWere.data(), params.size() * sizeof(float)) == 0;
+      for (const auto& b : gIn)
+        for (uint32_t f = 0; f < n; ++f) quiet = quiet && b[f] == 0.0f;
+      paramsWere = params;
+      if (quiet) {
+        img.advanceIdle(n);
+        for (auto& o : res.out) o.insert(o.end(), n, 0.0f);
+        res.tailsDone.push_back(1);
+        res.dormant.push_back(1);
+        res.blockStart.push_back(t0);
+        t0 += n;
+        continue;
+      }
+    }
     eng::ProcessContext ctx;
     ctx.frames = n;
     ctx.sampleRate = c.sched.sampleRate;
@@ -89,7 +110,7 @@ inline Run run(const interp_test::Compiled& c, eng::SleepMode mode, const Input&
     ctx.params = params.data();
     ctx.numParams = static_cast<uint32_t>(params.size());
     ctx.outSilent = outSilent.data();
-    if (before) ctx.viewArrived = before(t0);
+    ctx.viewArrived = viewArrived;
     res.rtViolations += pq::alloc_trap::countRtViolations([&] {
       pq::DenormalGuard dg;
       img.process(ctx);

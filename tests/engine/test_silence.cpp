@@ -774,3 +774,49 @@ patch Dry {
   const Run dry = run(open, eng::SleepMode::On, tones, 64 * 300, {64}, interp_test::rigImageBuilder());
   CHECK(dry.stats.asleepBlocks == 0);
 }
+
+TEST_CASE("silence (VS.47): a lane that stops while nothing sounds is seen to stop before the image is skipped: its next change is one after a rest") {
+  // What only scales the input or sets a coefficient wakes nothing, and a ramp of a lane that moves ends with every call. An image that is
+  // dormant right after the last change is not run in the next block, and the ramp would take the next change, whenever it comes, for the
+  // lane's next point.
+  constexpr uint64_t kMoves = 100, kRests = 200, kAgain = 210, kEnd = 260;  // blocks
+  const auto params = [](uint64_t t, std::vector<float>& p) {
+    const uint64_t b = t / 64;
+    const uint64_t steps = b < kMoves ? 0 : b < kRests ? b - kMoves + 1 : b < kAgain ? kRests - kMoves : b - kAgain + 1 + kRests - kMoves;
+    p[0] = 500.0f + 20.0f * static_cast<float>(steps);
+  };
+  const Input sound = [](const eng::IoSlot&, bool, bool, uint64_t t) {
+    return t < 64 * kAgain ? 0.0f : static_cast<float>(0.7 * std::sin(0.31 * static_cast<double>(t - 64 * kAgain) + 1.0));
+  };
+  const auto once = [](uint64_t t, std::vector<float>& p) { p[0] = t < 1024 * 20 ? 500.0f : 900.0f; };
+  const Input silent = [](const eng::IoSlot&, bool, bool, uint64_t) { return 0.0f; };
+  for (const bool filter : {false, true}) {
+    CAPTURE(filter);
+    const interp_test::Compiled c = interp_test::compileText(std::string(R"(
+patch Swept {
+  in    x : audio
+  param v = 500 [20..20000]
+  out   y : audio
+  y = )") + (filter ? "svf(x, v, 0.7, 1, mode: 0, stages: 1)" : "z1(x * v)") + "\n}\n");
+    REQUIRE(!c.sched.ramps.empty());
+    const Run on = run(c, eng::SleepMode::On, sound, 64 * kEnd, {64}, interp_test::rigImageBuilder(), params, 1024, nullptr, {}, true);
+    const Run off = run(c, eng::SleepMode::Off, sound, 64 * kEnd, {64}, interp_test::rigImageBuilder(), params);
+    REQUIRE(on.error.empty());
+    REQUIRE(off.error.empty());
+    std::string where;
+    const double d = maxAbsDiff(on, off);
+    MESSAGE(std::string(filter ? "filter" : "level") << ": max |skipped - never skipped| " << d);
+    if (!filter) CHECK_MESSAGE(sameValues(on, off, where), where);
+    CHECK(d <= 1e-6);  // (a filter that slept takes up its glide anew: 1.2e-7, also with ramps of 20 ms. With the wrong ramp: 0.035)
+    CHECK(std::fabs(on.out[0][64 * kAgain + 63]) > 0.001f);
+    CHECK(dormantAt(on, 64 * (kMoves - 1)));
+    CHECK_FALSE(dormantAt(on, 64 * (kRests - 1)));  // it waits for one more call,
+    CHECK(dormantAt(on, 64 * (kRests + 1)));        // and no longer
+    CHECK(on.rtViolations == 0);
+    // A block as long as a ramp is the last one in which the ramps run: the image falls asleep all the same.
+    const Run big = run(c, eng::SleepMode::On, silent, 1024 * 40, {1024}, interp_test::rigImageBuilder(), once);
+    REQUIRE(big.error.empty());
+    CHECK(dormantAt(big, 1024 * 19));
+    CHECK(dormantAt(big, 1024 * 22));
+  }
+}

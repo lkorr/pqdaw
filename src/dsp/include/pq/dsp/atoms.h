@@ -381,14 +381,17 @@
 // Param smoothing (TX.smooth; kernels_ramp.cpp; inserted by the compiler, pq/graph/schedule.h "Param ramps"):
 //   param_ramp (x, frames) → out     x a param-rate value (Spl), frames the ramp length (Spl, a const ≥ 1). Per lane:
 //                                     its first call starts at x; when x changes (bitwise) the lane ramps linearly
-//                                     from where it is to x over `frames` samples (a later change restarts the ramp
-//                                     from where it is then); a non-finite x or position jumps. The output (a block)
+//                                     from where it is to x: over `frames` samples after a rest, to this call's end
+//                                     when the call before had a change too (the points of a line, VS.47; no sooner
+//                                     than the running ramp, at most twice as steep as lately: kernels_ramp.cpp); a non-finite x
+//                                     or position jumps. The output (a block)
 //                                     is written ONLY in a call where some lane ramps (ParamRampState::active), with
 //                                     every lane's per-frame value: target − inc·(rem − k − 1) while frames remain,
 //                                     then the target. A call where no lane ramps writes nothing (its consumers read
 //                                     x as the pattern it is); paramRampHold fills the output with the lanes' values
-//                                     (= x) when a consumer needs it as a block anyway. Any split of a block into
-//                                     calls gives the same bits.
+//                                     (= x) when a consumer needs it as a block anyway. While x stands still any
+//                                     split of a block into calls gives the same bits; how long a call is decides
+//                                     when a line's next point is reached.
 // Analysis taps (TX.spectrum; kernels_signal_tap.cpp; the ring pq/core/tap_ring.h, its readers pq/views/devices/
 // analysis.h):
 //   signal_tap (a, b, c, d) → (nothing)   a global sink: copies its four inputs (a device's input L / R and output
@@ -759,8 +762,9 @@ bool rangeOf(Atom a, const ValueRange* in, uint32_t numIn, ValueRange& out) noex
 void initState(Atom a, void* state, const StateInit& init) noexcept;  // RT-safe
 
 // ---- Param smoothing (TX.smooth) ---------------------------------------------------------------------------------
-// How long a param-rate value takes to ramp to a new value at an audio-rate input (pq/graph/schedule.h "Param
-// ramps"; chosen by measurement, bench/RESULTS.md TX.smooth and QUESTIONS Q?-TX.smooth-a): 20 ms, linear.
+// How long a param-rate value that stood still takes to ramp to a new value at an audio-rate input (pq/graph/schedule.h
+// "Param ramps"; chosen by measurement, bench/RESULTS.md TX.smooth and QUESTIONS Q?-TX.smooth-a): 20 ms, linear. One that
+// moves on with every call is followed one call behind (kernels_ramp.cpp, VS.47).
 inline constexpr double kParamRampSeconds = 0.020;
 // The inputs of atom `a` (numIn inputs, for mux the actual count) that the compiler may feed a ramp instead of a
 // param-rate value: every real input that can be audio rate, except the ones whose value is a choice or a count

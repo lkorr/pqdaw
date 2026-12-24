@@ -33,7 +33,7 @@
 //                             those too. They are not lane ops: an expression event never makes a group re-render its
 //                             audio-rate rows (no per-sample work here at all); the values are a closed form of the
 //                             engine clock (from, to, start time, length per lane), so nothing accumulates. Smoothness:
-//                             the schedule's param ramps (pq/graph/schedule.h "Param ramps", 20 ms linear per lane)
+//                             the schedule's param ramps (pq/graph/schedule.h "Param ramps", linear per lane)
 //                             smooth every read by an audio-rate op, as for any param-rate value. The release holds
 //                             the last value (producers send nothing after a note-off; QUESTIONS Q?-VP.10b-a).
 // A free lane reads hz = referenceHz (cents 0: finite, so `1 / voice.hz` stays finite in idle lanes), gate and

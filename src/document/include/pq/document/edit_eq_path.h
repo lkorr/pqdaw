@@ -6,8 +6,8 @@
 //   High Pass, Low Pass   the Frequency lane is the line. Outside, the filter is open: its Frequency stands at the end of the knob where it takes
 //                         nothing away (modules_eq.h bandTypeOpenAt), so there is nothing to switch and the way in and out is a short sweep
 //                         of the cutoff (kPathEdge). It lies before and after the line: all that is drawn is as it is drawn, also from one end of a
-//                         loop to the other. On its way in the cutoff is there within an eighth of it and waits: a param's ramp (20 ms, straight
-//                         in Hz) begins anew whenever its goal moves, so on its way down from 20 kHz it would be 80 ms late for a line that moves on
+//                         loop to the other. On its way in the cutoff is there within an eighth of it and waits: the param's ramp takes
+//                         20 ms down from 20 kHz (kernels_ramp.cpp, VS.47) and is done before the line moves on
 //   Low, High Shelf       the Frequency lane is the line, the Gain 0 dB outside and the strength in it, with the same short way in and out
 //   Band Pass             a High Pass and a Low Pass `width` octaves apart, written from the same tick to the same: read as one stroke. (The
 //                         EQ's own Band Pass has no place where it is open. Two of the EQ's 32 bands.) Its middle stays at 0 dB however near

@@ -2,9 +2,9 @@
 // in images of 64 / 256 frames. What is evaluated once per block must not become coarser at 256 (docs/plans/PX.md "X3
 // inventory"); these cases render the same song in 256-frame images at a 16-frame block (the reference: close to
 // per-sample control) and at 64 and 256, and measure:
-//   - automation (one value per block, then the 20 ms param ramp): a block in which a lane moves runs as 64-frame
-//     sub-blocks (Timeline::subBlocksAhead, Engine::process), so a fast gain zigzag, a fast low-pass sweep and a jump
-//     render at 256 as at 64; a block where no lane moves runs whole;
+//   - automation (one value per block, then the param ramp, which follows a lane that moves one call behind it: VS.47): a
+//     block in which a lane moves runs as 64-frame sub-blocks (Timeline::subBlocksAhead, Engine::process), so a fast gain
+//     zigzag, a fast low-pass sweep and a jump render at 256 as at 64; a block where no lane moves runs whole;
 //   - a song-synced LFO across an arrangement-loop wrap that falls inside a 256-frame block: the transport ramp jumps
 //     at the wrap's frame (TransportSnapshot::jumpFrame), so 256 renders what 16 renders;
 //   - note timing: notes at ticks off every block grid start at the same sample (the voice.* signals carry the onset);
@@ -181,11 +181,18 @@ double dB(double x) { return 20.0 * std::log10(std::max(x, 1e-12)); }
 struct Errors {
   double e64, e256;
 };
-Errors errors(Song& s, double seconds, size_t from, size_t to) {
-  const golden::Channels ref = play(s, 16, seconds), b64 = play(s, 64, seconds), b256 = play(s, 256, seconds);
+Errors errors(const golden::Channels& ref, const golden::Channels& b64, const golden::Channels& b256, size_t from, size_t to) {
   const double sig = rms(ref, from, to);
   REQUIRE(sig > 1e-3);
   return {dB(rmsDiff(b64, ref, from, to) / sig), dB(rmsDiff(b256, ref, from, to) / sig)};
+}
+
+// VS.47: a lane that moves is heard one call behind itself, 16 frames in the reference and 64 (the sub-block) in the others. With the
+// reference's lane that much later the same gain is due at the same sample, and what is left is how closely the calls follow it.
+constexpr Ticks kFrame = kBar / static_cast<Ticks>(2.0 * kRate), kLater = (64 - 16) * kBar / static_cast<Ticks>(2.0 * kRate);
+std::vector<Breakpoint> laterBy(Ticks by, std::vector<Breakpoint> points) {
+  for (Breakpoint& p : points) p.tick += by;
+  return points;
 }
 
 // The gain a render applies against the reference, per sample (out / ref where |ref| is well above rounding: the
@@ -242,33 +249,37 @@ TEST_CASE("PX.8 engineBlockFor: below 256 frames 64; from 256 the largest diviso
 
 TEST_CASE("PX.8 automation at block 256: a fast gain zigzag and a fast low-pass sweep stay as close to per-sample as at 64") {
   SUBCASE("Utility Gain: 0 dB <-> -24 dB every 1/32 note (62.5 ms)") {
-    Song s;
-    const DeviceId g = s.control(s.add("utility"), "Gain");
-    std::vector<Breakpoint> pts;
-    for (int i = 0; i <= 32; ++i) pts.push_back({i * (kBar / 32), (i % 2) != 0 ? -24.0f : 0.0f, 0.0f, {}});
-    s.lane(ParamRef::device(g, std::string(kValueParam)), std::string(kValueParam), std::move(pts));
-    const Errors e = errors(s, 2.0, at(0.1), at(1.9));
+    // (Two frames off the grid: a corner just in the middle of a call has the same value on both sides, which is a rest to the ramp, and
+    // the lane is reached again 20 ms later: test_param_ramp.cpp. On the grid that is every other corner of the reference.)
+    std::vector<Breakpoint> pts{{0, 0.0f, 0.0f, {}}};
+    for (int i = 0; i <= 32; ++i) pts.push_back({i * (kBar / 32) + 2 * kFrame, (i % 2) != 0 ? -24.0f : 0.0f, 0.0f, {}});
+    Song s, later;
+    for (Song* to : {&s, &later}) {
+      const DeviceId g = to->control(to->add("utility"), "Gain");
+      to->lane(ParamRef::device(g, std::string(kValueParam)), std::string(kValueParam), laterBy(to == &later ? kLater : 0, pts));
+    }
+    const golden::Channels ref = play(later, 16, 2.0), b64 = play(s, 64, 2.0), b256 = play(s, 256, 2.0);
+    const Errors e = errors(ref, b64, b256, at(0.1), at(1.9));
     MESSAGE("gain zigzag: error vs 16-frame blocks: @64 " << e.e64 << " dB, @256 " << e.e256 << " dB");
-    const golden::Channels ref = play(s, 16, 2.0), b64 = play(s, 64, 2.0), b256 = play(s, 256, 2.0);
     const GainDev g64 = gainDev(b64, ref, at(0.1), at(1.9)), g256 = gainDev(b256, ref, at(0.1), at(1.9));
     MESSAGE("gain vs 16: @64 max " << g64.maxDb << " dB, zipper " << g64.zipperDb << " dB rms; @256 max " << g256.maxDb
                                    << " dB, zipper " << g256.zipperDb << " dB rms");
-    // An extreme lane (24 dB in 62.5 ms, a 16 Hz triangle): at 256 the gain follows the per-16 one within ≈ 1 dB at
-    // its corners (the 20 ms ramp restarted every 5.3 ms instead of every 1.3: ≈ 3 ms of lag on that slope), and the
-    // part a 5 ms average does not follow (the stepping) stays ≈ 0.02 dB rms: no zipper.
-    // Every block of this lane moves: all of them run as 64-frame sub-blocks, so 256 is what 64 is.
+    // An extreme lane (24 dB in 62.5 ms, a 16 Hz triangle). Every block of it moves: all of them run as 64-frame
+    // sub-blocks, so 256 is what 64 is.
     CHECK(e.e64 < -35.0);
     CHECK(std::fabs(e.e256 - e.e64) < 0.5);
     CHECK(std::fabs(g256.maxDb - g64.maxDb) < 0.05);
     CHECK(g256.zipperDb <= g64.zipperDb + 0.001);
   }
   SUBCASE("a Low Pass band: 200 Hz -> 10 kHz -> 200 Hz in 0.5 s, four times") {
-    Song s;
-    const DeviceId freq = s.lowPass();
     std::vector<Breakpoint> pts;
     for (int i = 0; i <= 8; ++i) pts.push_back({i * (kBar / 8), (i % 2) != 0 ? 10000.0f : 200.0f, 0.0f, {}});
-    s.lane(ParamRef::device(freq, std::string(kValueParam)), std::string(kValueParam), std::move(pts));
-    const Errors e = errors(s, 2.0, at(0.1), at(1.9));
+    Song s, later;
+    for (Song* to : {&s, &later}) {
+      const DeviceId freq = to->lowPass();
+      to->lane(ParamRef::device(freq, std::string(kValueParam)), std::string(kValueParam), laterBy(to == &later ? kLater : 0, pts));
+    }
+    const Errors e = errors(play(later, 16, 2.0), play(s, 64, 2.0), play(s, 256, 2.0), at(0.1), at(1.9));
     MESSAGE("low-pass sweep: error vs 16-frame blocks: @64 " << e.e64 << " dB, @256 " << e.e256 << " dB");
     CHECK(e.e64 < -40.0);
     CHECK(std::fabs(e.e256 - e.e64) < 0.5);

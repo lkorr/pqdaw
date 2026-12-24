@@ -85,7 +85,9 @@ struct alignas(32) GainState {
 // param_ramp (TX.smooth, the compiler's param smoothing; kernels_ramp.cpp): per lane the value it heads for, the
 // step per frame and the frames left of the ramp (the value at frame k of the remaining ramp is target − inc·(rem −
 // k − 1)), whether the lane has run (0 after initState and a voice's lane reset: its first block starts at its
-// input); for the whole block whether this block's call wrote the output (some lane ramps).
+// input; negative when its input stood still in its last call; else how steep it was lately, a step per frame, which counts
+// only where `active` says that call ramped); for the whole block whether this block's call wrote the output (some lane
+// ramps).
 struct alignas(32) ParamRampState {
   float target[8];
   float inc[8];

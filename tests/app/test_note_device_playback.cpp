@@ -736,10 +736,11 @@ TEST_CASE("note device playback (VP.10b): pressure / timbre curves drive voice.p
     REQUIRE(low > 0.0);
     CHECK(high / low == doctest::Approx(4.0).epsilon(1e-3));  // 0.8 / 0.2
     const double K = low / 0.2;
-    // Mid-ramp (1.5 beats): 0.5, behind by at most the param ramp's 20 ms lag (0.6 per beat: ≤ 0.024).
+    // Mid-ramp (1.5 beats): 0.5, behind by the call the param ramp is behind a value that moves on (0.6 per beat, 64 frames: 0.0016).
+    // Until VS.47 that was 20 ms, 0.024.
     const double mid = mean(x, beat + beat / 2 - 48, beat + beat / 2 + 48) / K;
     CHECK(mid <= 0.5 + 1e-3);
-    CHECK(mid >= 0.5 - 0.03);
+    CHECK(mid >= 0.5 - 0.003);
     // The second note: its default.
     CHECK(mean(x, 4 * beat + 4000, 8 * beat - 2000) / K == doctest::Approx(pressure ? 0.0 : 0.5).epsilon(1e-3));
     // No zipper: sample to sample the level moves by at most the ramp's slope (0.6 per beat), never a step.
