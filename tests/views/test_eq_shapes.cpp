@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -74,6 +75,7 @@ struct Stage {
     REQUIRE(ctx.store().dispatch(doc::AddTrack{std::make_shared<const doc::Track>(std::move(t)), {}}).ok());
     VisualizerSource s;
     s.track = a, s.name = "Pad", s.rgb = 0x8499F0;
+    s.paint = std::make_shared<const PaintLog>(PaintLog{PaintState{1, {}}});  // (heard without an EQ: without that there are no marks)
     port.list.push_back(s);
     vtest::print(port.store, 0, 1, "Pad", 0.0, 16.0);
     ViewPrefs p = ctx.viewPrefs();
@@ -555,8 +557,9 @@ TEST_CASE("VS.42 pen: under a still hand the line goes on with the song; over a 
 }
 
 TEST_CASE("VS.42 eq shape pictures") {
-  Stage s(PlotMode::EqBrush);
-  const auto save = [&](const char* name) {
+  // (Some frames go by first: a stroke that has landed has its marks with the next one.)
+  const auto save = [](Stage& s, const char* name) {
+    s.d.advance(0.3);
     Image img;
     for (int i = 0; i < 4; ++i) {
       auto r = s.d.render();
@@ -564,21 +567,42 @@ TEST_CASE("VS.42 eq shape pictures") {
       img = std::move(*r);
     }
     REQUIRE(writePng(std::string("eq_shapes_") + name + ".png", img).ok());
+    return img;
   };
+  {
+    Stage s(PlotMode::EqLine);
+    for (const auto& [shape, name] : {std::pair{"Bell", "line_bell"}, std::pair{"Low Pass", "line_low_pass"}, std::pair{"Band Pass", "line_band_pass"}, std::pair{"High Shelf", "line_high_shelf"}}) {
+      s.pick(shape);
+      s.d.move(s.at(5, 1500));
+      (void)save(s, name);
+    }
+  }
+  Stage s(PlotMode::EqBrush);
   s.d.click(Stage::centre(s.control("shape")->rect()));
-  s.d.advance(0.3);
-  save("menu");
+  (void)save(s, "menu");
   s.d.press("Escape");
   s.pick("Low Pass");
+  const Image before = save(s, "before");
   s.draw({{2, 9000}, {5, 3000}, {8, 350}}, false);
-  save("low_pass_drawing");
+  (void)save(s, "low_pass_drawing");
   s.d.up(s.at(8, 350));
   s.pick("High Shelf");
   s.set([](PaintSettings& p) { p.boost = true, p.strength = 12.0; });
   s.draw({{10, 8000}, {14, 1500}});
   s.pick("Band Pass");
   s.d.move(s.at(12, 900));
-  save("drawn");
+  const Image drawn = save(s, "drawn");
+  // Their marks stay: where the Low Pass takes away, where the shelf boosts; nothing between the two.
+  const auto changed = [&](double beat, double hz) {
+    const Vec2 p = s.at(beat, hz);
+    int most = 0;
+    for (int k = 0; k < 3; ++k)
+      most = std::max(most, std::abs(before.pixel(static_cast<uint32_t>(p.x), static_cast<uint32_t>(p.y))[k] - drawn.pixel(static_cast<uint32_t>(p.x), static_cast<uint32_t>(p.y))[k]));
+    return most;
+  };
+  CHECK(changed(6.5, 5000.0) > 6);
+  CHECK(changed(13.0, 8000.0) > 6);
+  CHECK(changed(9.0, 5000.0) == 0);
   s.turned();
-  save("turned");
+  (void)save(s, "turned");
 }
