@@ -29,6 +29,7 @@
 #include "pq/views/fake_transport.h"
 #include "pq/views/project_patch/project_patch_view.h"
 #include "pq/views/shell/shell.h"
+#include "../ui/thread_cpu.h"
 #include "../user_projects.h"
 #include "views_test_util.h"
 
@@ -101,8 +102,11 @@ public:
   GestureFuzzer(Ui& ui, uint64_t seed) : ui_(ui), rng_{seed}, seed_(seed) {}
   uint32_t edits = 0, escapes = 0;
 
-  void go(uint32_t steps) {
+  // Returns the steps done: fewer than `steps` when they took more than `cpuSeconds` of this thread's time (0: no limit).
+  uint32_t go(uint32_t steps, double cpuSeconds = 0.0) {
+    const double t0 = pq::test::threadCpuUs();
     for (step_ = 0; step_ < steps; ++step_) {
+      if (cpuSeconds > 0.0 && (pq::test::threadCpuUs() - t0) * 1e-6 > cpuSeconds) break;
       what_.clear();
       oneStep();
       ui_.d.advance(0.02);
@@ -112,8 +116,10 @@ public:
       if (trace_.size() > 14) trace_.pop_front();
       if (step_ % 15 == 14) check();
     }
+    const uint32_t done = step_;
     escapeAll();
     check();
+    return done;
   }
 
 private:
@@ -381,7 +387,15 @@ TEST_CASE("SW.B2 gesture fuzz: the shell over some of the user's projects" * doc
   }
   // Each one, opened from a copy (an autosave or a save never touches the
   // user's file).
+  // A song has 400 steps, or as many as fit into its time: this thread's own, so that a busy PC cuts none short. Of 144 songs
+  // the longest took 6.3 s (2026-12-24, on a busy PC); a Live set of 134 tracks and 50,000 devices more than all of them. It is
+  // looked at between two steps: one step that takes minutes is not cut short.
+  constexpr uint32_t kSteps = 400;
+  constexpr double kSongSeconds = 30.0;
   uint32_t fuzzed = 0, unloadable = 0;
+  std::string cut;  // the songs that did not get all their steps, by name
+  double most = 0.0;
+  std::string mostName;
   for (size_t i = 0; i < dirs.size(); ++i) {
     if (const char* only = std::getenv("PQ_FUZZ_ONLY"); only != nullptr && dirs[i].find(only) == std::string::npos) continue;
     INFO("project " << dirs[i]);
@@ -396,8 +410,59 @@ TEST_CASE("SW.B2 gesture fuzz: the shell over some of the user's projects" * doc
     REQUIRE(!ec);
     Ui ui(copy);
     GestureFuzzer f(ui, 200 + i);
-    f.go(400);
+    const double t0 = pq::test::threadCpuUs();
+    const uint32_t done = f.go(kSteps, kSongSeconds);
+    const double took = (pq::test::threadCpuUs() - t0) * 1e-6;
+    const std::string name = std::filesystem::path(dirs[i]).filename().string();
+    if (done < kSteps) cut += "\n  " + name + ": " + std::to_string(done) + " of " + std::to_string(kSteps) + " steps";
+    else if (took > most) most = took, mostName = name;
     ++fuzzed;
   }
-  MESSAGE(fuzzed << " user projects fuzzed, " << unloadable << " not loadable (an older format)");
+  MESSAGE(fuzzed << " user projects fuzzed, " << unloadable << " not loadable (an older format); the longest whole one took " << most
+                 << " s (" << mostName << ")");
+  if (!cut.empty()) MESSAGE("cut short after " << kSongSeconds << " s:" << cut);
+}
+
+// What the node view of a large song costs the UI thread: an edit of a value and a structural one (a device removed), each with its
+// undo and its redo, then the frame after it. PQ_VIEW_PROJECT=<folder with a project.pqd>; it is opened from a copy.
+TEST_CASE("the node view over one song: an edit, its undo and its redo, timed (PQ_VIEW_PROJECT)" * doctest::skip(std::getenv("PQ_VIEW_PROJECT") == nullptr)) {
+  const std::string from = std::getenv("PQ_VIEW_PROJECT"), copy = pq::views::test::tempDir("view_project");
+  std::error_code ec;
+  std::filesystem::copy_file(std::filesystem::path(from) / "project.pqd", std::filesystem::path(copy) / "project.pqd",
+                             std::filesystem::copy_options::overwrite_existing, ec);
+  REQUIRE(!ec);
+  const auto timed = [](const char* what, auto&& f) {
+    const double t0 = pq::test::threadCpuUs();
+    f();
+    std::printf("%-34s %9.1f ms\n", what, (pq::test::threadCpuUs() - t0) * 1e-3);
+    std::fflush(stdout);  // (a step may take minutes: what is done shows)
+  };
+  std::unique_ptr<Ui> ui;
+  timed("open", [&] { ui = std::make_unique<Ui>(copy); });
+  timed("node view", [&] {
+    REQUIRE(ui->d.press("Ctrl+W") == KeyResult::Action);
+    ui->d.advance(1.0);
+  });
+  const doc::Track* track = nullptr;  // the one with the most devices
+  size_t devices = 0;
+  doc::forEachTrack(*ui->ctx.doc(), [&](const doc::Track& t, const doc::Track*) {
+    if (t.devices.size() > devices) devices = t.devices.size(), track = &t;
+  });
+  REQUIRE(track != nullptr);
+  const doc::TrackId id = track->id;
+  const doc::DeviceId device = track->devices.back()->id;
+  const auto edit = [&](const std::string& name, const doc::Command& c) {
+    const doc::Snapshot before = ui->ctx.store().current();
+    timed((name + ": edit").c_str(), [&] { REQUIRE(ui->ctx.store().dispatch(c).ok()); });
+    const doc::Snapshot after = ui->ctx.store().current();
+    timed("  the frame after it", [&] { ui->d.step(); });
+    timed("  undo", [&] { REQUIRE(ui->ctx.undo()); });
+    timed("  the frame after it", [&] { ui->d.step(); });
+    CHECK(*ui->ctx.store().current() == *before);
+    timed("  redo", [&] { REQUIRE(ui->ctx.redo()); });
+    timed("  the frame after it", [&] { ui->d.step(); });
+    CHECK(*ui->ctx.store().current() == *after);
+  };
+  edit("volume", doc::SetTrackVolume{id, -7.5f});
+  edit("a device removed", doc::RemoveDevice{device});
 }
