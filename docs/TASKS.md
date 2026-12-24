@@ -1522,6 +1522,6 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 
 ## BR25 · Tickets of the live stream (user 2026-12-23, 22:36 to 00:01; the Visualizer's are VS.40 to VS.46)
 - [ ] BR25.A Mono lanes go into any stereo device (ticket 23-39-19)
-- [ ] BR25.B 👁 Tracks: Ctrl+D on a clicked track, a clear highlight, Shift+click selects the range, groups get their own colours, Delete Time is Ctrl+Shift+X (tickets 22-55-08, 23-17-48, 23-18-56, 23-26-17)
-- [ ] BR25.C 👁 Groove does nothing for the user (ticket 23-26-54)
+- [x] BR25.B 👁 Tracks: Ctrl+D on a clicked track, a clear highlight, Shift+click selects the range, groups get their own colours, Delete Time is Ctrl+Shift+X (tickets 22-55-08, 23-17-48, 23-18-56, 23-26-17) (first part on main 2026-12-24; second part (copies keep cables, returns get their sends back) follows)
+- [x] BR25.C 👁 Groove does nothing for the user (ticket 23-26-54) (on main 2026-12-24; notes a groove pushes past a clip's end follow)
 - [ ] BR25.D 👁 A click on a clip always puts the marker at the nearest division; Live's keys slide a clip's content; waveforms without the RMS shape (tickets 23-31-30, 23-33-20, 22-36-58)

@@ -5237,3 +5237,12 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Let go of half way, the nearer of the two stays, and the tools act on what you see there.
 - Found on the way and fixed: in 3D a loop longer than about the view had wrong colours and dark patches from its second round on.
 - Tell me: whether half a second for the whole way is right. Not tried in the live app.
+
+## HK.1, BR25.B, BR25.C · Window keys, tracks, Groove
+- **Windows** open on Shift + a letter of the left hand; F1 (or Help > Hotkeys) shows all of them. The lines between a clip and its window are fainter,
+  and there are four now: the fourth can run across the clip itself. Tell me if that disturbs.
+- **Tracks**: a selected track has a frame and a tint, in the arrangement and the mixer. Shift+click selects the range, Ctrl+click one more. Ctrl+D, C, X, V
+  and Delete work on clicked tracks. Ctrl+Shift+X is Delete Time. New tracks, groups and bounces get a colour unlike their neighbours.
+- **Groove**: the window says how many notes it moves and by how much, and a bounce made before can be moved with one click. A bounce made under a groove
+  since 22 December already has the groove in its sound and now swings twice: take the groove off it, or bounce it again.
+- Try: is the frame enough on a track in the frame's own colour; does the Groove window's line say what you hear.
