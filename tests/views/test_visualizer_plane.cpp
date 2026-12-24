@@ -692,10 +692,7 @@ TEST_CASE("visualizer plane: a High Pass and a Low Pass are pulled in from the e
       s.to(mode);
       s.settle();
       const auto pass = [&](EqLines::End e) { return s.w->lines().filterAt(e); };
-      const auto endAt = [&](EqLines::End e) {
-        const TurnView::EndLine l = s.turn().endLine(e);
-        return Vec2{0.5f * (l.top.x + l.foot.x), 0.5f * (l.top.y + l.foot.y)};
-      };
+      const auto endAt = [&](EqLines::End e) { return s.turn().endPlace(e); };
       const auto says = [&](std::string_view what) {
         for (const PointerLine& l : s.turn().pointerLines())
           if (l.text.starts_with(what)) return true;
@@ -718,6 +715,10 @@ TEST_CASE("visualizer plane: a High Pass and a Low Pass are pulled in from the e
         s.settle(0.1);
         CHECK(says(way.name));
         CHECK(s.steps() == steps);
+        // … round its place alone: further down the edge's line is the land's, and a tool's.
+        s.d.move({endAt(way.end).x, endAt(way.end).y + 24.0f});
+        s.settle(0.1);
+        CHECK(!says(way.name));
         // Pulled in: under the pointer, one step.
         s.d.down(endAt(way.end));
         CHECK(pass(way.end) == nullptr);

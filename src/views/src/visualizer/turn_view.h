@@ -234,11 +234,8 @@ public:
   // What the tools are given: the box as a flat picture, its ticks those of the song at `x` (null: at now).
   PlotMap landMap(std::optional<float> x = std::nullopt) const noexcept;
   ui::Vec2 place(double hz, double db) const noexcept;  // in the front edge, device px
-  // VS.35: an end of the front edge, where a filter is pulled in from: from 0 dB, or its curve above that, to as far down as it goes there.
-  struct EndLine {
-    ui::Vec2 top, foot;
-  };
-  EndLine endLine(EqLines::End e) const noexcept;
+  // VS.35: where a filter is pulled in from: the end of the front edge's 0 dB, or of its curve where that is higher; device px.
+  ui::Vec2 endPlace(EqLines::End e) const noexcept;
   uint64_t frames() const noexcept { return frames_; }
 
 private:

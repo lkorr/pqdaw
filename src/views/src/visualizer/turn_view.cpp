@@ -48,7 +48,8 @@ constexpr float kEqReach = 0.92f;          // ± kEqDb, of the box' half height
 constexpr float kFlatPerDb = kEqReach * turn::kHeight / static_cast<float>(TurnView::kEqDb);
 constexpr float kMaskDark = 0.72f;
 constexpr float kPlumb = 10.0f;            // logical px between a pointer and its place that need no line
-constexpr float kEndReach = 10.0f;         // logical px around an end of the front edge that a filter is pulled in from …
+constexpr float kEndReach = 14.0f;         // logical px around an end of the front edge's curve that a filter is pulled in from …
+constexpr float kEndBelow = 4.0f;          // … and so far under it: what is seen there is the land, and a tool's
 constexpr float kEndBack = 4.0f;           // … and as near to it that it is back there, and gone
 constexpr float kNearEdge = 22.0f;         // … between a pointer and the raised EQ's curve that still point at it, where the land is seen behind
 constexpr float kLaidOver = 0.012f;        // a line that lies on the land: over it by this much of the height,
@@ -2257,21 +2258,19 @@ void TurnView::dragNode(const PointerEvent& e) {
 
 // ---- a filter from an end (VS.35) ------------------------------------------------------------------------------------------
 
-TurnView::EndLine TurnView::endLine(EqLines::End e) const noexcept {
-  const float F = e == EqLines::End::Low ? -1.0f : 1.0f, T = std::clamp(depthOf(now_), -1.0f, 1.0f);
+Vec2 TurnView::endPlace(EqLines::End e) const noexcept {
   const float is = total_.empty() ? 0.0f : e == EqLines::End::Low ? total_.front() : total_.back();
-  return {view_(F, stand_.heightOf(std::max(is, 0.0f)), T), view_(F, std::max(stand_.heightOf(stand_.least), -turn::kHeight), T)};
+  return view_(e == EqLines::End::Low ? -1.0f : 1.0f, stand_.heightOf(std::max(is, 0.0f)), std::clamp(depthOf(now_), -1.0f, 1.0f));
 }
 
 std::optional<EqLines::End> TurnView::endAt(Vec2 p) const noexcept {
   if (!editable() || !stands_ || !wall_ || facing() < kFacing || tree() == nullptr) return std::nullopt;
+  const float s = tree()->scale();
   std::optional<EqLines::End> out;
-  float best = kEndReach * tree()->scale();
+  float best = kEndReach * s;
   for (const EqLines::End e : {EqLines::End::Low, EqLines::End::High}) {
-    const EndLine l = endLine(e);
-    const Vec2 way{l.foot.x - l.top.x, l.foot.y - l.top.y};
-    const float s = std::clamp(((p.x - l.top.x) * way.x + (p.y - l.top.y) * way.y) / std::max(way.x * way.x + way.y * way.y, 1e-6f), 0.0f, 1.0f);
-    if (const float d = std::hypot(l.top.x + s * way.x - p.x, l.top.y + s * way.y - p.y); d <= best) best = d, out = e;
+    const Vec2 at = endPlace(e);
+    if (const float d = std::hypot(at.x - p.x, at.y - p.y); d <= best && (p.y <= at.y + kEndBelow * s || !land_.under(p))) best = d, out = e;
   }
   return out;
 }
