@@ -174,12 +174,13 @@ TEST_CASE("visualizer: a source has its track's colour, and moves only a little 
     CHECK(c4[i] == ownColour(four[i].rgb));
     CHECK(distance(c4[i], oklchOf(four[i].rgb)) < 0.05f);
   }
-  CHECK(ownColour(0x102030).L == doctest::Approx(0.66f));
+  CHECK(ownColour(0x101060).L == doctest::Approx(0.66f));
   CHECK(ownColour(0xFFF0F0).L == doctest::Approx(0.86f));
-  // A pale one is pale, and another colour than a vivid one of its hue: neither moves.
+  // A pale one is pale (and light, however dark its track's is), and another colour than a vivid one of its hue: neither moves.
   const std::vector<Oklch> pale = SourceColours().assign(sourcesOf(0, {0xE0B32A, 0x9A8F7A, 0xC4C4C4}));
   CHECK(pale == std::vector<Oklch>{ownColour(0xE0B32A), ownColour(0x9A8F7A), ownColour(0xC4C4C4)});
   CHECK(pale[1].C < 0.08f);
+  for (const uint32_t rgb : {0x9A8F7Au, 0x102030u, 0xFFD8D8u}) CHECK(ownColour(rgb).L > 0.80f);
   // Eight new tracks, in the colours they get. (The gold one, the seventh, was cyan here.) To the red-green blind they are eight, too.
   const std::vector<SourceColours::Source> fresh = sourcesOf(0, {0xEF7B7B, 0x90A815, 0x46A5E8, 0xE68632, 0x16B64C, 0xBB86F0, 0xB39E16, 0x18ADC4});
   const std::vector<SourceColours::Source> usual = sourcesOf(0, {0xEF7B7B, 0xF0A35E, 0x4BB416, 0x8499F0, 0x18ADC4, 0xE0B32A, 0xE86CC4, 0xC4C4C4});
@@ -207,11 +208,11 @@ TEST_CASE("visualizer: a source has its track's colour, and moves only a little 
     std::vector<Oklch> firsts;
     for (size_t i = 0; i < some.size(); ++i) {
       CAPTURE(i);
-      const Oklch own = ownColour(some[i].rgb);
+      const Oklch track = oklchOf(some[i].rgb), own = ownColour(some[i].rgb);
       CHECK(c[i].L >= 0.64f);
       CHECK(c[i].L <= 0.86f);
-      if (std::any_of(firsts.begin(), firsts.end(), [&](Oklch f) { return f.C == 0.0f || own.C == 0.0f ? f.C == own.C : hueApart(f.h, own.h) <= 8.0f && std::fabs(f.C - own.C) < kApart; })) continue;
-      firsts.push_back(own);
+      if (std::any_of(firsts.begin(), firsts.end(), [&](Oklch f) { return f.C < 0.03f || track.C < 0.03f ? f.C < 0.03f && track.C < 0.03f : hueApart(f.h, track.h) <= 8.0f && std::fabs(f.C - track.C) < kApart; })) continue;
+      firsts.push_back(track);
       CHECK(hueApart(c[i].h, own.h) <= kOwnHue + 0.1f);
       CHECK(std::fabs(c[i].L - own.L) <= kOwnLight + 1e-3f);
       CHECK(c[i].C == own.C);
