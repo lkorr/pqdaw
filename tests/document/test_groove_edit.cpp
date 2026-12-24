@@ -638,3 +638,23 @@ TEST_CASE("setGrooveLayerHeard: a section that a new layer makes longer is heard
   for (Ticks t = 0; t < 4 * P; t += P / 2)
     CHECK(static_cast<double>(grooveLayersAt(now.groove, grooveLanes(f.doc(), a), t).bar.swing) == doctest::Approx(0.1).epsilon(1e-4));
 }
+
+TEST_CASE("GU3.1 files: a groove on a MOS at 1:1 comes back as it was, an Even one stays Even; neither moves a track") {
+  Fixture f;
+  const GrooveId a = added(f);
+  GrooveSlot slot = *findGroove(f.doc(), a);
+  slot.sections = {GrooveSection{{0, 4 * P}, beatOf(grooveStart(P, 7))}, GrooveSection{{4 * P, 8 * P}, beatOf(grooveDivide(P, 7))},
+                   GrooveSection{{8 * P, 16 * P}, GrooveLayers{grooveStart(4 * P, 4), grooveStart(P, 3)}}};
+  REQUIRE(f.store.dispatch(SetGroove{slot}).ok());
+  must(f.store, ops::assignGroove(f.doc(), std::vector<TrackId>{f.kick}, GrooveAssignment::mainGroove(a)));
+  const auto text = serializeProject(f.doc());
+  REQUIRE(text.ok());
+  const auto back = parseProject(*text);
+  REQUIRE_MESSAGE(back.ok(), (back.ok() ? std::string() : back.error().message));
+  CHECK(*back->project == f.doc());
+  const GrooveSlot* g = findGroove(*back->project, a);
+  REQUIRE(g != nullptr);
+  CHECK(g->sections[0].groove.beat.mos == GrooveMos{4, 3, 0});
+  CHECK_FALSE(g->sections[1].groove.beat.mos.on());
+  CHECK(RegionWarps(*back->project).noteWarp(f.kick).identity());
+}

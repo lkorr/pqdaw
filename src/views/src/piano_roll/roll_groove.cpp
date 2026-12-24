@@ -99,7 +99,7 @@ doc::Groove RollState::grooveShown() const {
   if (const doc::GrooveSection* s = grooveSection())
     if (const doc::Groove& l = doc::grooveLayer(s->groove, grooveLayer()); l.period >= 2) return l;
   // (no section, or its edited layer is off: the default — the menu's span, its divisions)
-  return doc::grooveDivide(grooveDefaultPeriod(), grooveDivisions());
+  return doc::grooveStart(grooveDefaultPeriod(), grooveDivisions());
 }
 
 std::optional<RollState::GroovePeriod> RollState::groovePeriodChoice() const {

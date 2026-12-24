@@ -541,7 +541,8 @@ TEST_CASE("GC.1 groove block: the divisions stepper — [+] / [−] one undo ste
   u.d.step();
   CHECK(u.history() == h0 + 1);
   CHECK(u.section("Keys")->groove.bar.divisions == 9);
-  CHECK_FALSE(u.section("Keys")->groove.bar.mos.on());  // a new count clears the MOS
+  CHECK(u.section("Keys")->groove.bar.mos == doc::GrooveMos{5, 4, 0});  // GU3.1: a new count starts on its half-and-half MOS
+  CHECK(u.section("Keys")->groove.bar.hardness == doc::grooveHardnessOfRatio(2, 1));  // the hardness as it was
   CHECK(div.value() == 9.0);
   u.d.click(u.centreOf("Keys", down));
   u.d.step();
@@ -549,7 +550,8 @@ TEST_CASE("GC.1 groove block: the divisions stepper — [+] / [−] one undo ste
   u.d.step();
   CHECK(u.history() == h0 + 3);
   CHECK(u.section("Keys")->groove.bar.divisions == 7);
-  CHECK(u.widget<groove::MosPicker>("Keys", "mos-picker").slotLabel(3) == "3L 4s");  // the tiles follow the count
+  CHECK(u.widget<groove::MosPicker>("Keys", "mos-picker").slotLabel(3) == "4L 3s");  // the tiles follow the count
+  CHECK(u.widget<groove::MosPicker>("Keys", "mos-picker").selectedSlot() == 3);
   // A drag sideways: right = more; one undo step for the whole drag.
   const float perUnit = static_cast<float>(div.spec().dragPixels / (div.spec().max - div.spec().min));
   const Vec2 c = u.centreOf("Keys", div);

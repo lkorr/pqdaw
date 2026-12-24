@@ -9,7 +9,7 @@
 //            first one; kept (by its start) while it exists, so an edit that moves nothing else keeps the block on it.
 //   layer    GL.1's two layers: the edited one is the TRACK's (GL.4: ViewContext::grooveLayer, shared with the
 //            arrangement's strip and rows and the piano roll's Groove lane); an off layer shows its default
-//            (groove_layer.h layerDefault: straight, the grid's cells over a bar / a beat) and comes on with the first
+//            (groove_layer.h layerDefault: a MOS at 1:1, the grid's cells over a bar / a beat) and comes on with the first
 //            edit, the section's range then re-snapped to whole section periods (doc::ops::setGrooveLayer).
 //   create   a track without a section: one over the arrangement loop while it is on, else over the whole song (bar 1 to
 //            the last clip's end rounded up to a bar, at least 4 bars), its edited layer at its default.

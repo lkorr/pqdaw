@@ -36,7 +36,7 @@ void trackGridSections(const doc::Project& p, doc::TrackId track, Ticks shift, s
 
 std::string trackGridLabel(const doc::GrooveLayers& l) {
   std::string s = doc::grooveMeterLabel(doc::grooveMeter(l));
-  if (l.bar.period >= 2 && l.bar.mos.on())  // DR.4: the family that sounds
+  if (l.bar.period >= 2 && l.bar.mos.on() && l.bar.hardness != 0.0f)  // DR.4: the family that sounds (at 1:1: the division)
     s += " \xC2\xB7 " + doc::grooveMosLabel(doc::grooveSoundingMos(l.bar));
   return s;
 }

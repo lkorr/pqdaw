@@ -6,7 +6,8 @@
 // holds the rest, once:
 //   Period         the period menu (the strip's header, the roll's lane header): Beat edits the beat layer; Bar,
 //                  2 Bars, 4 Bars the bar layer over that span
-//   layerDefault   an off layer as shown until its first edit, straight. GL.6 (the layers nest: doc groove.h
+//   layerDefault   an off layer as shown until its first edit: doc::grooveStart (GU3.1: a MOS at 1:1, so nothing moves).
+//                  GL.6 (the layers nest: doc groove.h
 //                  "Layers"): the bar layer cut in the signature's beats (its N: the meter as written); the beat
 //                  layer over one beat of the section (doc::grooveBeatPeriod: the bar layer's N-th when that is on,
 //                  else a beat of the signature) cut in as many cells of the editor's grid as it holds (gridDivisions:

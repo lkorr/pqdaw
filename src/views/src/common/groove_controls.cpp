@@ -605,8 +605,8 @@ Controls::Controls(ControlsHost& host, Style style) : host_(host), style_(style)
   ds.decimals = 0;
   static constexpr const char* kDivInfo =  // lint-static-ok: constant text
       "How many equal steps the period has: one node between each two. It is also the grid of this track inside the "
-      "section: the piano roll draws and snaps to these steps there. Changing it clears the MOS and the hand-moved "
-      "nodes.";
+      "section: the piano roll draws and snaps to these steps there. Changing it takes the pattern nearest to "
+      "half large and half small, keeps the hardness and clears the hand-moved nodes.";
 
   ValueSpec as;
   as.min = 0.0;
@@ -714,7 +714,7 @@ Controls::Controls(ControlsHost& host, Style style) : host_(host), style_(style)
     divDown_ = &r1.add<Button>("divisions-down", "\xE2\x88\x92");
     divDown_->setSize(Length::fixed(26), Length::fixed(22));
     divDown_->setFocusable(false);
-    divDown_->setInfo("Fewer Steps", "One step fewer in the period (clears the MOS and the hand-moved nodes). One undo step.");
+    divDown_->setInfo("Fewer Steps", "One step fewer in the period (keeps the hardness, clears the hand-moved nodes). One undo step.");
     divDown_->onClick = [this] { stepDivisions(-1); };
     divisions_ = &r1.add<DivisionBox>("divisions", ds);
     divisions_->setSize(Length::flex(1), Length::fixed(24));
@@ -726,7 +726,7 @@ Controls::Controls(ControlsHost& host, Style style) : host_(host), style_(style)
     divUp_ = &r1.add<Button>("divisions-up", "+");
     divUp_->setSize(Length::fixed(26), Length::fixed(22));
     divUp_->setFocusable(false);
-    divUp_->setInfo("More Steps", "One step more in the period (clears the MOS and the hand-moved nodes). One undo step.");
+    divUp_->setInfo("More Steps", "One step more in the period (keeps the hardness, clears the hand-moved nodes). One undo step.");
     divUp_->onClick = [this] { stepDivisions(+1); };
 
     Widget& r2 = row(18);

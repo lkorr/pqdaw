@@ -256,6 +256,12 @@ Groove grooveDivide(Ticks period, int64_t n) {
   return normalizeGroove(std::move(g));
 }
 
+Groove grooveStart(Ticks period, int64_t n) {
+  Groove g = grooveDivide(period, n);
+  g.mos = grooveStartMos(g.divisions);
+  return g;
+}
+
 Groove grooveSetPeriod(const Groove& in, Ticks period) {
   Groove g = normalizeGroove(in);
   period = std::clamp<Ticks>(period, 0, kMaxGroovePeriod);
@@ -275,10 +281,10 @@ Groove grooveSetPeriod(const Groove& in, Ticks period) {
 
 Groove grooveSetDivisions(const Groove& in, int64_t n) {
   Groove g = normalizeGroove(in);
-  const int32_t d = static_cast<int32_t>(std::clamp<int64_t>(n, 1, kMaxGrooveDivisions));
+  const int32_t d = static_cast<int32_t>(std::clamp<int64_t>(n, 1, std::clamp<Ticks>(g.period, 1, kMaxGrooveDivisions)));
   if (d == g.divisions) return g;
   g.divisions = d;
-  g.mos = {};
+  g.mos = grooveStartMos(d);
   g.offsets.clear();
   return normalizeGroove(std::move(g));
 }

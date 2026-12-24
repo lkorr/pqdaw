@@ -42,6 +42,19 @@ constexpr size_t kMaxRingSteps = 256;   // GL.6: a nested beat ring with more st
 
 double wrap01(double x) noexcept { return x - std::floor(x); }
 
+// Whether the MOS is what the layer sounds as, or is about to: at 1:1 under a swing the swing is (GU3.1).
+bool showsMos(const doc::Groove& g) noexcept { return g.mos.on() && (g.hardness != 0.0f || g.swing == 0.0f); }
+
+// The layer's figure with the letters its ring shows: a MOS at 1:1 has one length class, but its steps have their names.
+doc::GrooveFigure ringFigure(const doc::Groove& g) {
+  doc::GrooveFigure f = doc::grooveFigure(g, g.period);
+  if (g.hardness == 0.0f && showsMos(g)) {
+    const std::string w = doc::grooveWord(g);
+    for (size_t k = 0; k < std::min(w.size(), f.cls.size()); ++k) f.cls[k] = w[k] == 's' ? uint8_t{1} : uint8_t{0};
+  }
+  return f;
+}
+
 }  // namespace
 
 GrooveCircle::GrooveCircle(std::string name) : Widget(std::move(name)) {}
@@ -53,7 +66,7 @@ void GrooveCircle::rebuild(Ring& r, const doc::Groove& in, doc::GrooveLayer l) {
   if (g.period < 2) return;
   r.on = true;
   r.period = g.period;
-  const doc::GrooveFigure f = doc::grooveFigure(g, g.period);
+  const doc::GrooveFigure f = ringFigure(g);
   const double P = static_cast<double>(g.period), a = std::isnan(g.amount) ? 1.0 : static_cast<double>(g.amount);
   for (int32_t k = 0; k < f.n; ++k) {
     const auto i = static_cast<size_t>(k);
@@ -85,7 +98,7 @@ void GrooveCircle::rebuildNested(Ring& r) {
   const WarpCycleId cyc = per >= 2 ? pool.addCycle(per, nodes, 1.0) : kIdentityCycle;
   const WarpPiece piece{cyc, 0, m.period, 0};
   const TimeWarp w = cyc == kIdentityCycle ? TimeWarp{} : pool.view(pool.addWarp(std::span(&piece, 1)));
-  const doc::GrooveFigure bf = doc::grooveFigure(l.beat, l.beat.period);
+  const doc::GrooveFigure bf = ringFigure(l.beat);
   const double P = static_cast<double>(m.period);
   for (int32_t k = 0; k < m.beats; ++k) {
     const Ticks c0 = tupletPosition(0, m.period, m.beats, k), c1 = tupletPosition(0, m.period, m.beats, k + 1);
@@ -130,7 +143,7 @@ const doc::Groove& GrooveCircle::edited() const noexcept { return doc::grooveLay
 std::string GrooveCircle::word() const {
   const doc::Groove& g = edited();
   if (g.period < 2) return {};
-  if (std::string w = doc::grooveWord(g); !w.empty()) return w;
+  if (showsMos(g)) return doc::grooveWord(g);
   // (the layer's own steps, not its ring: a nested beat ring repeats them in every beat)
   const doc::GrooveFigure f = doc::grooveFigure(g, g.period);
   if (std::any_of(f.cls.begin(), f.cls.begin() + f.n, [](uint8_t c) { return c != 0; })) {  // swing: long / short pairs
@@ -147,7 +160,7 @@ std::string GrooveCircle::titleText() const {
   // GL.6: the section's meter first ("7 × 3 · 2+2+3"), then what the edited layer does to it, then the span.
   const doc::GrooveMeter m = doc::grooveMeter(layers_);
   std::string t = doc::grooveMeterLabel(m);
-  if (g.mos.on()) {
+  if (showsMos(g)) {
     t += "  " + doc::grooveMosLabel(doc::grooveSoundingMos(g)) + "  " + doc::grooveHardnessLabel(std::fabs(g.hardness));
   } else if (g.swing != 0.0f) {
     char buf[32];
@@ -245,7 +258,7 @@ void GrooveCircle::paint(PaintContext& ctx) {
 
   // --- title, word ---
   const doc::Groove& eg = edited();
-  const bool mos = present_ && eg.mos.on();
+  const bool mos = present_ && showsMos(eg);
   if (!compact_) tx.centredFit(fStrong, titleText(), C.x, Y(mcc::kTitleY), R.w - s.px(16.0f), T.info);
   if (present_ && !compact_) {
     const int32_t avail = R.w - s.px(24.0f);
@@ -263,7 +276,7 @@ void GrooveCircle::paint(PaintContext& ctx) {
   }
   // Step colours: a palette pair per MOS family (one for a plain division), L : s from the played steps.
   auto colours = [&](const Ring& r, const doc::Groove& g) {
-    const uint32_t family = g.mos.on() ? static_cast<uint32_t>(g.mos.nL * 7 + g.mos.nS * 3) : static_cast<uint32_t>(r.onset.size());
+    const uint32_t family = showsMos(g) ? static_cast<uint32_t>(g.mos.nL * 7 + g.mos.nS * 3) : static_cast<uint32_t>(r.onset.size());
     double lo = 1.0, hi = 0.0;
     for (size_t k = 0; k < r.onset.size(); ++k) {
       const double d = (k + 1 < r.onset.size() ? r.onset[k + 1] : 1.0) - r.onset[k];

@@ -219,9 +219,11 @@ TEST_CASE("groove: hand offsets") {
   CHECK(grooveSwing(d, 0.25).offsets == d.offsets);
   CHECK(grooveSetRotation(d, 3).offsets == d.offsets);
   CHECK(grooveSetHardness(h2, 1.0 / 3.0) == d);
-  // A new division count or MOS clears them; the same key keeps them.
+  // A new division count or MOS clears them; the same key keeps them. GU3.1: the new count starts on its half-and-half MOS
+  // (it was a plain division), the hardness as it was.
   CHECK(grooveSetDivisions(d, 7).offsets.empty());
-  CHECK(grooveSetDivisions(d, 7).mos == GrooveMos{});
+  CHECK(grooveSetDivisions(d, 7).mos == GrooveMos{4, 3, 0});
+  CHECK(grooveSetDivisions(d, 7).hardness == d.hardness);
   CHECK(grooveSetDivisions(d, 8) == d);
   CHECK(grooveSetMos(d, 5, 3).offsets.empty());
   CHECK(grooveSetMos(d, 5, 3).hardness == d.hardness);  // the hardness carries over to the new MOS
@@ -756,4 +758,59 @@ TEST_CASE("GC.1 groove: the MOS list holds one entry per family; a pick keeps th
   CHECK(grooveSetMosPair(left, 4, 4).hardness > 0.0f);
   // Not a pair of the divisions: no MOS.
   CHECK_FALSE(grooveSetMosPair(g, 2, 2).mos.on());
+}
+
+TEST_CASE("GU3.1 groove: a new one and a new step count start on a half-and-half MOS at 1:1, which is the plain division to the ear") {
+  const Ticks bar = 4 * kPpq;
+  for (int32_t n = 2; n <= kMaxGrooveDivisions; ++n) {
+    CAPTURE(n);
+    const Groove g = grooveStart(bar, n), even = grooveDivide(bar, n);
+    CHECK(g.mos == GrooveMos{(n + 1) / 2, n / 2, 0});
+    CHECK(g.hardness == 0.0f);
+    CHECK(grooveIsNormal(g));
+    // The picker has that family for every n.
+    const std::vector<GrooveMos> list = grooveMosList(n);
+    CHECK(std::any_of(list.begin(), list.end(), [&](const GrooveMos& m) { return grooveIsMosFamily(g, m); }));
+    // Nothing moves, and nothing is there to run: no cycle table, as for the plain division.
+    CHECK(grooveNodes(g) == grooveNodes(even));
+    CHECK(grooveIsStraight(g));
+    WarpPool pool;
+    CHECK(addGrooveCycle(pool, g) == kIdentityCycle);
+    CHECK(addGrooveCycle(pool, GrooveLayers{g, grooveStart(bar / n, 3)}) == kIdentityCycle);
+    const GrooveFigure a = grooveFigure(g, bar), b = grooveFigure(even, bar);  // (what the Drum Sequencer reads)
+    CHECK(a.dst == b.dst);
+    CHECK(a.cls == b.cls);
+    // A swing on it is the swing of a plain division.
+    CHECK(grooveNodes(grooveSwing(g, 0.3)) == grooveNodes(grooveSwing(even, 0.3)));
+    // One move of the hardness makes it uneven; with two steps that is swing.
+    CHECK_FALSE(grooveIsStraight(grooveSetHardness(g, 1.0 / 3.0)));
+  }
+  CHECK(dsts(grooveSetHardness(grooveStart(kPpq, 2), 1.0 / 3.0)) == dsts(grooveSwing(grooveDivide(kPpq, 2), 1.0 / 3.0)));
+  CHECK(grooveWord(grooveStart(bar, 8)) == "LsLsLsLs");
+  CHECK(grooveStart(bar, 1) == grooveDivide(bar, 1));  // one step has no MOS
+  CHECK(grooveStart(0, 4) == grooveDivide(0, 4));
+  CHECK(grooveStart(5, 12).mos == GrooveMos{3, 2, 0});  // (a period of five ticks holds five steps)
+}
+
+TEST_CASE("GU3.1 groove: a new step count keeps the hardness, either side, the swing and the amount; from Even it comes to 1:1") {
+  const Ticks bar = 4 * kPpq;
+  for (const double h : {1.0 / 3.0, -0.5, 0.0}) {
+    CAPTURE(h);
+    Groove g = grooveSwing(mos(bar, 3, 5, h, 2), 0.2);
+    g.amount = 0.6f;
+    for (const int32_t n : {2, 7, 9, 12}) {
+      const Groove s = grooveSetDivisions(g, n);
+      CHECK(s.divisions == n);
+      CHECK(s.mos == grooveStartMos(n));
+      CHECK(s.hardness == g.hardness);
+      CHECK(s.swing == g.swing);
+      CHECK(s.amount == g.amount);
+      CHECK(grooveIsNormal(s));
+    }
+    CHECK(grooveSetDivisions(g, 8) == g);  // the same count: nothing
+  }
+  const Groove even = grooveDivide(bar, 8);
+  CHECK(grooveSetDivisions(even, 7) == grooveStart(bar, 7));
+  CHECK(grooveSetDivisions(even, 8) == even);
+  CHECK(grooveSetDivisions(grooveDivide(5, 3), 60) == grooveStart(5, 5));
 }

@@ -34,6 +34,8 @@
 //   offsets       n − 1 hand deltas in ticks added to the generated dst (a node drag writes dragged dst − generated
 //                 dst); empty = none. Hardness / swing / rotation changes keep them, a new division count or MOS
 //                 clears them.
+// Where one starts (GU3.1): on a MOS half large, half small at 1:1 (grooveStart): equal steps, one drag of the hardness
+// from being uneven. The plain division is a pick.
 //   amount        [0, 1] blend toward identity, applied at compile only.
 // grooveNodes = divide → MOS → swing → + offsets → normalise (dst strictly increasing, every step ≥ 1 tick: this is
 // also what clamps the hardness ends). The RT form, its compile step and every warped lookup are pq/core/time_warp.h
@@ -143,9 +145,15 @@ constexpr double grooveSwingOfPercent(double percent) noexcept { return percent 
 // ---- Setters (editor actions; each returns a normal groove) ---------------------------------------------------------
 // n equal divisions of the period, straight; n clamped to [1, min(period, kMaxGrooveDivisions)]; amount 1.
 Groove grooveDivide(Ticks period, int64_t n);
+// GU3.1: the MOS a groove of n steps starts on: ⌈n / 2⌉ large and ⌊n / 2⌋ small in the first mode (7: 4L 3s; 8: 4L 4s,
+// swing). Off for n < 2.
+constexpr GrooveMos grooveStartMos(int32_t n) noexcept { return n >= 2 ? GrooveMos{(n + 1) / 2, n / 2, 0} : GrooveMos{}; }
+// GU3.1: a new groove: grooveDivide on grooveStartMos at hardness 0 (1:1): the same nodes, table and sound.
+Groove grooveStart(Ticks period, int64_t n);
 // The same controls over another period: hand offsets scaled with it (rounded); divisions clamped to the new period.
 Groove grooveSetPeriod(const Groove& g, Ticks period);
-// A new division count: the MOS and the hand offsets go (swing and amount stay).
+// A new division count: on grooveStartMos of it, the hand offsets gone (hardness, swing and amount stay; a plain division
+// comes to 1:1).
 Groove grooveSetDivisions(const Groove& g, int64_t n);
 // The MOS nL L + nS s (nL + nS must be g.divisions, both ≥ 1; anything else: no MOS). The hand offsets go when the
 // key changes; the rotation (mode) is kept (mod the new mode count); a hardness of 0 becomes 1/3 (2:1) so the pick is

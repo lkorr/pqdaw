@@ -43,10 +43,10 @@ Grid referenceGrid(const GridSpec& spec, const TimeSigMap& sigs) noexcept {
 }
 
 doc::Groove layerDefault(doc::GrooveLayer l, TimeSignature sig, Ticks cell, const doc::GrooveLayers* section) {
-  if (l == doc::GrooveLayer::Bar) return doc::grooveDivide(periodTicks(Period::Bar, sig), std::max<int32_t>(2, sig.numerator));
+  if (l == doc::GrooveLayer::Bar) return doc::grooveStart(periodTicks(Period::Bar, sig), std::max<int32_t>(2, sig.numerator));
   const Ticks beat = periodTicks(Period::Beat, sig);
   const Ticks period = section != nullptr ? doc::grooveBeatPeriod(*section, beat) : beat;
-  return doc::grooveDivide(period, gridDivisions(period, cell));
+  return doc::grooveStart(period, gridDivisions(period, cell));
 }
 
 bool storeEdit(ViewContext& ctx, const doc::ops::EditResult& e, std::string_view what) {

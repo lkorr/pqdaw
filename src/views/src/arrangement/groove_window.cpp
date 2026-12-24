@@ -54,10 +54,10 @@ Ticks curveSpan(const GrooveStrip& s) {
   return std::max(cycle, std::min(bar, r->range.end - r->range.start) / cycle * cycle);
 }
 
-// A plain two-step pattern's one node IS its swing: moved by hand it moves the swing fader (and the label says so) rather
+// A two-step pattern's one node, equal steps underneath, IS its swing: moved by hand it moves the swing fader (and the label says so) rather
 // than hiding behind one. Past the fader's range, or off by a rounding, it stays a hand-moved node.
 doc::Groove asSwing(const doc::Groove& g) {
-  if (g.divisions != 2 || g.mos.on() || g.period < 4) return g;
+  if (g.divisions != 2 || (g.mos.on() && g.hardness != 0.0f) || g.period < 4) return g;
   const std::vector<doc::GrooveNode> nodes = doc::grooveNodes(g);
   if (nodes.size() != 1) return g;
   const double half = 0.5 * static_cast<double>(g.period);

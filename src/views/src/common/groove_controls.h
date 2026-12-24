@@ -5,8 +5,8 @@
 // doc::Groove (pq/document/groove.h: generator + offsets) — one LAYER of a track's groove section, the track's edited
 // one (GL.4: ViewContext::grooveLayer) — through its host, which owns the gesture (one undo step per drag:
 // groove_layer.h LayerGesture) and stores through the one write path, doc::ops::setGrooveLayer:
-//   ÷ Divisions   the period in n equal steps — and the grid of the track there (doc::grooveSetDivisions: the MOS and
-//                 the hand offsets go)
+//   ÷ Divisions   the period in n equal steps — and the grid of the track there (doc::grooveSetDivisions: on
+//                 the MOS nearest half and half, the hardness kept, the hand offsets gone)
 //   Amount        how much of the groove plays
 //   MOS           "—" (plain division) then one entry per FAMILY {a, b}, a + b = n (GC.1: doc::grooveMosList; aLbs and
 //                 bLas are one family, the hardness's left half plays the mirror), each shown as it sounds

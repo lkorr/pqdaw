@@ -437,9 +437,11 @@ TEST_CASE("GM.2 groove lane: the MOS list moves the nodes; hardness (snaps, Shif
   CHECK(mos->items()[1] == "1L 7s");
   CHECK(mos->items()[3] == "3L 5s");
   CHECK(mos->items()[4] == "4L 4s");
-  CHECK(mos->index() == 0);
-  CHECK_FALSE(hard->enabled());  // no MOS: no hardness, no rotation
-  CHECK_FALSE(rot->enabled());
+  CHECK(mos->index() == 4);  // GU3.1: a new count starts on its half-and-half MOS, at 1:1
+  CHECK(hard->enabled());
+  CHECK(hard->ratioText() == "1:1");
+  CHECK(rot->enabled());
+  CHECK(doc::grooveIsStraight(r.groove()));
   CHECK_FALSE(reset->enabled());
 
   // Pick 3L 5s through its menu: the section is stored, at 2:1 — the nodes on the bar's /11 grid.

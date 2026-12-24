@@ -289,7 +289,7 @@ TEST_CASE("GU2.1 groove window: the chip opens it on the selection with a draft 
   CHECK(vec(gs.targets()) == std::vector<doc::GrooveId>{f.grooveOf(drums), f.grooveOf(bass)});
   REQUIRE(gs.region() != nullptr);
   CHECK(gs.region()->range == TickRange{kBar, 5 * kBar});
-  CHECK(gs.region()->groove.beat == doc::grooveDivide(kQ, 2));
+  CHECK(gs.region()->groove.beat == doc::grooveStart(kQ, 2));  // GU3.1: 1L 1s at 1:1
   CHECK(gs.trackLabel() == "Drums, Bass");
   CHECK(gs.rangeLabel() == "bars 2 \xE2\x80\x93 5");
   REQUIRE(gs.groups().size() == 1);
@@ -908,7 +908,7 @@ TEST_CASE("groove mode: a range dragged over rows opens the strip on them with a
   CHECK(gs.targets()[1] == f.grooveOf(bass));
   CHECK(gs.region()->range.start == kBar);
   CHECK(gs.region()->range.end == 5 * kBar);
-  CHECK(gs.region()->groove.beat == doc::grooveDivide(kQ, 2));
+  CHECK(gs.region()->groove.beat == doc::grooveStart(kQ, 2));  // GU3.1: 1L 1s at 1:1
   CHECK(f.regions().empty());
   CHECK(f.history() == h0);
   // The draft shows on its rows: Bass's node is there to drag; the first warp stores both sections, one undo step.
@@ -1737,6 +1737,96 @@ TEST_CASE("GL.6 arrangement: inside a track's groove section the snap grid is it
   for (const doc::ClipSlot& c : doc::findTrackPtr(*f.ctx.doc(), drums)->clips)
     if (c.id == ref.clip) now = c.start();
   CHECK(now == start + kBar / 7);
+}
+
+TEST_CASE("GU3.1 groove window (real dispatch): a new groove starts on a half-and-half MOS at 1:1, nothing moving; Steps keeps to it and keeps the hardness") {
+  Fixture f;
+  const doc::TrackId drums = f.trackId("Drums");
+  const doc::Snapshot before = f.ctx.doc();
+  f.create();
+  CHECK(f.ctx.doc() == before);  // opening edits nothing
+  GrooveStrip& gs = f.arr->grooveStrip();
+  auto* tiles = f.get<groove::MosPicker>("mos-picker");
+  auto* hard = f.get<groove::HardnessSlider>("hardness");
+  auto line = [&] { return f.get<Label>("text")->text(); };
+  auto tile = [&] { return tiles->slotLabel(static_cast<size_t>(tiles->selectedSlot())); };
+  auto unmoved = [&] { return doc::RegionWarps(*f.ctx.doc()).noteWarp(drums).identity(); };
+  CHECK(gs.shown() == doc::grooveStart(kQ, 2));
+  CHECK(tile() == "1L 1s");
+  CHECK(tiles->slotLabel(0) == "Even");  // still there to pick
+  CHECK(hard->enabled());
+  CHECK(hard->ratioText() == "1:1");
+  CHECK(line() == "Straight, so nothing moves yet: drag Hardness or Swing");
+  // Steps: 3, 4, 5, 6, 7, each on its own start, straight.
+  const size_t h0 = f.history();
+  for (const auto& [n, name] : {std::pair{3, "2L 1s"}, std::pair{4, "2L 2s"}, std::pair{5, "3L 2s"}, std::pair{6, "3L 3s"}, std::pair{7, "4L 3s"}}) {
+    CAPTURE(n);
+    f.press("divisions-up");
+    CHECK(f.regionOf(drums).groove.beat == doc::grooveStart(kQ, n));
+    CHECK(tile() == std::string(name));
+    CHECK(unmoved());
+  }
+  CHECK(f.history() == h0 + 5);
+  CHECK(line() == "Straight, so nothing moves yet: drag Hardness or Swing");
+  CHECK(gs.spanLabel() == "7 per beat");  // (a division: its MOS is not heard yet)
+  // The circle: seven equal steps with the letters they get.
+  groove::GrooveCircle& c = gs.window()->circle();
+  CHECK(c.word() == doc::grooveWord(doc::grooveStart(kQ, 7)));
+  const auto& ring = c.ring(doc::GrooveLayer::Beat);
+  REQUIRE(ring.cls.size() == 7);
+  CHECK(std::count(ring.cls.begin(), ring.cls.end(), uint8_t{0}) == 4);
+  for (size_t k = 0; k < 7; ++k) CHECK(ring.onset[k] == doctest::Approx(static_cast<double>(k) / 7.0).epsilon(1e-4));
+  // One drag of Hardness, one undo step: uneven.
+  const float y = mid(hard->rect()).y;
+  f.d.drag({hard->xOf(0.0), y}, {hard->xOf(1.0 / 3.0), y}, 6);
+  f.d.step();
+  CHECK(f.history() == h0 + 6);
+  CHECK(f.regionOf(drums).groove.beat.mos == doc::GrooveMos{4, 3, 0});
+  CHECK(f.regionOf(drums).groove.beat.hardness == doc::grooveHardnessOfRatio(2, 1));
+  CHECK_FALSE(unmoved());
+  CHECK(gs.spanLabel() == "7 per beat \xC2\xB7 4L 3s");
+  // Another step count keeps it; left of the middle too.
+  f.press("divisions-down");
+  CHECK(f.regionOf(drums).groove.beat.mos == doc::GrooveMos{3, 3, 0});
+  CHECK(hard->ratioText() == "2:1");
+  f.d.drag({hard->xOf(1.0 / 3.0), y}, {hard->xOf(-0.5), y}, 6);
+  f.d.step();
+  f.press("divisions-down");
+  CHECK(f.regionOf(drums).groove.beat.mos == doc::GrooveMos{3, 2, 0});
+  CHECK(f.regionOf(drums).groove.beat.hardness == -0.5f);
+  // Even is a pick, and stays one until the steps change.
+  f.d.click(mid(tiles->slotRect(0)));
+  f.d.step();
+  CHECK(f.regionOf(drums).groove.beat == doc::grooveDivide(kQ, 5));
+  CHECK(tile() == "Even");
+  CHECK(line() == "Straight, so nothing moves yet: drag Swing or pick a pattern");
+  f.press("divisions-up");
+  CHECK(f.regionOf(drums).groove.beat == doc::grooveStart(kQ, 6));
+}
+
+TEST_CASE("GU3.1 groove window (real dispatch): opening an Even groove leaves it Even; a two-step point is still its swing, and the circle says so") {
+  Fixture f;
+  const doc::TrackId drums = f.trackId("Drums");
+  f.add(drums, kBar, 5 * kBar, doc::grooveDivide(kQ, 3));
+  const doc::Snapshot before = f.ctx.doc();
+  f.selectRow("Drums");
+  f.clickChip();
+  REQUIRE(f.arr->grooveStripOpen());
+  CHECK(f.arr->grooveStrip().shown() == doc::grooveDivide(kQ, 3));
+  CHECK(f.get<groove::MosPicker>("mos-picker")->selectedSlot() == 0);
+  f.arr->grooveStrip().close();
+  f.d.step();
+  CHECK(f.ctx.doc() == before);
+  // A new one with its point dragged: the swing fader, not a hidden hand offset, with the MOS still at 1:1 under it.
+  f.selectRow("Bass");
+  f.clickChip();
+  f.warpInStrip();
+  const doc::Groove& g = f.regionOf(f.trackId("Bass")).groove.beat;
+  CHECK(g.mos == doc::GrooveMos{1, 1, 0});
+  CHECK(g.hardness == 0.0f);
+  CHECK(g.offsets.empty());
+  CHECK(doc::grooveNodes(g)[0].dst == 2 * kQ / 3);
+  CHECK(f.arr->grooveStrip().window()->circle().titleText().find("swing 67%") != std::string::npos);
 }
 
 // BR23.A (ticket 2026-12-22_17-08-03): the click on a groove selects its bars, and Ctrl+E still cuts at the click.

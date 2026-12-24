@@ -400,7 +400,7 @@ void GrooveStrip::regroup(const doc::Project& p, std::span<const doc::GrooveId> 
   groups_.clear();
   span_ = {start, end};
   const Ticks beat = std::max<Ticks>(1, ticksPerBeat(p.timeline->sigMap.signatureAt(start)));
-  doc::GrooveLayers plain;  // the beat layer comes on (straight, the grid's divisions); the bar layer stays off until edited
+  doc::GrooveLayers plain;  // the beat layer comes on (at 1:1, the grid's divisions); the bar layer stays off until edited
   plain.beat = layerDefault(doc::GrooveLayer::Beat, start, &plain);
   for (const doc::GrooveId id : slots) {
     const doc::GrooveSlot& slot = *doc::findGroove(p, id);
@@ -639,7 +639,7 @@ doc::Groove GrooveStrip::layerDefault(doc::GrooveLayer l, Ticks at, const doc::G
     int64_t n = g.divisions;
     while (n > 4 && n % 2 == 0) n /= 2;
     if (steps_ != 0 && n % steps_ == 0) n = std::min(n, steps_);
-    g = doc::grooveDivide(g.period, n);
+    g = doc::grooveStart(g.period, n);
   }
   return g;
 }
@@ -683,7 +683,7 @@ std::string GrooveStrip::spanLabel() const {
   doc::grooveLayer(l, layer()) = g;
   const doc::GrooveMeter m = doc::grooveMeter(doc::normalizeGrooveLayers(l));
   std::string text = doc::grooveMeterLabel(m);
-  if (g.mos.on()) text += " \xC2\xB7 " + doc::grooveMosLabel(doc::grooveSoundingMos(g));
+  if (g.mos.on() && g.hardness != 0.0f) text += " \xC2\xB7 " + doc::grooveMosLabel(doc::grooveSoundingMos(g));  // (at 1:1 it is the division)
   if (m.beats <= 1) return text;  // (a lone beat layer: "4 per beat")
   return text + " over " + spanText(m.period, beat, bar);
 }
@@ -932,7 +932,7 @@ bool GrooveStrip::setPeriod(Period p) {
   const bool on = doc::grooveLayer(cur->groove, layer()).period >= 2;
   if (on && np == old.period) return layer() != was;  // (an off layer comes on: its span is picked)
   doc::Groove g = doc::grooveSetPeriod(old, np);  // the same controls over the new period (hand offsets scaled)
-  if (g.divisions < 2) g = doc::grooveDivide(np, 2);
+  if (g.divisions < 2) g = doc::grooveStart(np, 2);
   return commitLayer(g, "Groove Period", false);
 }
 

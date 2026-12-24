@@ -54,7 +54,8 @@ GrooveStrip::Reach GrooveStrip::reach() const {
     return out;
   }
   if (!r.grooved) {
-    out.text = "Straight, so nothing moves yet: drag Swing or pick a pattern";
+    out.text = shown().mos.on() ? "Straight, so nothing moves yet: drag Hardness or Swing"
+                                : "Straight, so nothing moves yet: drag Swing or pick a pattern";  // (Even: no hardness)
     if (region() != nullptr) {
       out.act = Reach::Act::Swing;
       out.button = "Add Swing";
