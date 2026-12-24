@@ -1092,7 +1092,6 @@ public:
   // time axis.
   void paint(LanePaint& lp, const EditSurface& s);
   bool hovering() const noexcept { return hovering_; }
-  bool committing() const noexcept { return pendingCommit_; }
   const SampleDropPlan& plan() const noexcept { return plan_; }
   // The surface a drop hovers on (null: none, or it is gone) and the spot on it.
   const EditSurface* surface() const noexcept;
@@ -1114,12 +1113,19 @@ private:
   void replan();
   void damageGhosts();
   ui::IRect ghostBounds() const;
-  void commit(const std::vector<ProbedFile>& files);
-  void probesArrived();                  // of a drop that hovers
-  void placeDropped(uint64_t document);  // of the drop: into the document (store serial) it was dropped on
-  // MF.2: the session's MIDI files at the drop spot (pq/views/midi_import.h; `key` ≠ 0: the drop's coalescing run).
+  // What was dropped where, its own while its files are read: the session below is the next drag's by then.
+  struct Dropped {
+    std::vector<std::string> midi;
+    SampleDropTarget target;
+    doc::TrackId track;
+    Ticks at = 0;
+    bool oneTrack = false;
+  };
+  void commit(const Dropped& d, const std::vector<ProbedFile>& files);
+  void probesArrived();
+  // MF.2: the drop's MIDI files at its spot (pq/views/midi_import.h; `key` ≠ 0: the drop's coalescing run).
   // Adds the clips made to `made`; returns the status text.
-  std::string importMidi(uint64_t key, std::vector<doc::ClipRef>& made);
+  std::string importMidi(const Dropped& d, uint64_t key, std::vector<doc::ClipRef>& made);
   EditSurface* live() const noexcept;  // surf_ while it is still one of the arrangement's surfaces
 
   ArrangementView& view_;
@@ -1136,11 +1142,10 @@ private:
   Ticks at_ = 0;
   bool oneTrack_ = false;
   bool hovering_ = false;
-  bool pendingCommit_ = false;       // dropped before every probe finished: commit when they have
   SampleDropPlan plan_;
   ui::IRect painted_{};              // the ghosts' bounds as last damaged
   float autoScrollAcc_ = 0;
-  std::shared_ptr<char> alive_ = std::make_shared<char>();  // a commit that waits (ViewContext::applyFromBackground) checks it
+  std::shared_ptr<char> alive_ = std::make_shared<char>();  // a drop that waits (FileProbes::whenRead) checks it
 };
 
 class LaneCanvas : public ui::Widget {

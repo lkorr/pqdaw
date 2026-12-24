@@ -48,7 +48,7 @@ std::string plural(uint32_t n, const char* one, const char* many) {
 FileDrop::FileDrop(ArrangementView& view) : view_(view) {}
 
 FileDrop::~FileDrop() {
-  if (hovering_ || pendingCommit_) view_.context().fileProbes().setListener(nullptr);
+  if (hovering_) view_.context().fileProbes().setListener(nullptr);
 }
 
 void FileDrop::classify(const DragPayload& p) {
@@ -164,7 +164,7 @@ void FileDrop::damageGhosts() {
 }
 
 DropFeedback FileDrop::over(EditSurface& s, const DragPayload& p, Vec2 pos, Mods mods) {
-  if (!takesFiles(p) || p.paths.empty() || pendingCommit_) return {};
+  if (!takesFiles(p) || p.paths.empty()) return {};
   if (surf_ != &s) {  // the drag moved to another surface: the old one's ghosts go (the session's files stay classified)
     const bool h = hovering_;
     hovering_ = false;
@@ -211,26 +211,13 @@ void FileDrop::leave(const EditSurface& s) {
   hovering_ = false;
   damageGhosts();
   plan_ = {};
-  if (!pendingCommit_) view_.context().fileProbes().setListener(nullptr);
+  view_.context().fileProbes().setListener(nullptr);
 }
 
 void FileDrop::probesArrived() {
   if (!hovering_) return;
   replan();
   damageGhosts();
-}
-
-void FileDrop::placeDropped(uint64_t document) {
-  ViewContext& ctx = view_.context();
-  FileProbes& probes = ctx.fileProbes();
-  probes.setListener(nullptr);
-  // With the probes as they are now: while the edit waits another drag may clear them.
-  (void)ctx.applyFromBackground([this, alive = std::weak_ptr<char>(alive_), document, files = probes.snapshot(audio_)] {
-    if (alive.expired()) return;
-    if (view_.context().store().serial() == document) return commit(files);
-    pendingCommit_ = false;  // (its tracks and its place were the other project's)
-    view_.context().setStatus("The dropped files were not imported: another project was opened meanwhile");
-  });
 }
 
 DropEffect FileDrop::drop(EditSurface& s, const DragPayload& p, Vec2 pos, Mods mods) {
@@ -285,34 +272,23 @@ DropEffect FileDrop::drop(EditSurface& s, const DragPayload& p, Vec2 pos, Mods m
       return DropEffect::Link;
     }
   }
+  ctx.fileProbes().setListener(nullptr);
+  const Dropped d{midi_, target_, spot_.track, at_, oneTrack_};
   if (audio_.empty()) {  // MIDI files only
-    ctx.fileProbes().setListener(nullptr);
     std::vector<doc::ClipRef> made;
-    const std::string msg = importMidi(0, made);
+    const std::string msg = importMidi(d, 0, made);
     if (!made.empty()) view_.selectClips(made, true);
     ctx.setStatus(msg);
     return made.empty() ? DropEffect::None : DropEffect::Copy;
   }
-  // The clips go in when every probe is there and no gesture is open (a Transform preview can be): as a rule now.
-  FileProbes& probes = ctx.fileProbes();
-  const uint64_t document = ctx.store().serial();
-  pendingCommit_ = true;
   ctx.setStatus("Importing " + plural(static_cast<uint32_t>(audio_.size()), "file", "files") + "\xE2\x80\xA6");
-  if (!probes.ready(audio_)) {
-    if (ctx.uiPoster()) {
-      probes.setListener([this, document] {
-        if (view_.context().fileProbes().ready(audio_)) placeDropped(document);
-      });
-      return DropEffect::Copy;
-    }
-    (void)probes.wait(audio_, std::chrono::seconds(30));  // no UI poster (tests, scenes): wait here
-  }
-  placeDropped(document);
+  ctx.fileProbes().whenRead(audio_, [this, alive = std::weak_ptr<char>(alive_), d](const std::vector<ProbedFile>& files) {
+    if (!alive.expired()) commit(d, files);
+  });
   return DropEffect::Copy;
 }
 
-void FileDrop::commit(const std::vector<ProbedFile>& all) {
-  pendingCommit_ = false;
+void FileDrop::commit(const Dropped& d, const std::vector<ProbedFile>& all) {
   ViewContext& ctx = view_.context();
   std::vector<ProbedFile> ok;
   std::string failed;
@@ -324,12 +300,12 @@ void FileDrop::commit(const std::vector<ProbedFile>& all) {
       if (nFailed++ == 0) failed = f.displayName + " (" + (f.error.empty() ? "unreadable" : f.error) + ")";
     }
   }
-  if (target_.kind == SampleDropTarget::Kind::Refused || ok.empty()) {
+  if (d.target.kind == SampleDropTarget::Kind::Refused || ok.empty()) {
     std::string msg;
     if (nFailed) msg = "Could not read " + failed + (nFailed > 1 ? " and " + plural(nFailed - 1, "more file", "more files") : "");
-    if (target_.kind != SampleDropTarget::Kind::Refused && !midi_.empty()) {  // no audio left: the MIDI files still go
+    if (d.target.kind != SampleDropTarget::Kind::Refused && !d.midi.empty()) {  // no audio left: the MIDI files still go
       std::vector<doc::ClipRef> made;
-      const std::string midiMsg = importMidi(0, made);
+      const std::string midiMsg = importMidi(d, 0, made);
       if (!made.empty()) view_.selectClips(made, true);
       msg = midiMsg + (msg.empty() ? "" : "; " + msg);
     }
@@ -337,13 +313,13 @@ void FileDrop::commit(const std::vector<ProbedFile>& all) {
     return;
   }
   // The target may have gone while the probes ran (an undo in between): fall back to new tracks at the end.
-  SampleDropTarget t = target_;
+  SampleDropTarget t = d.target;
   if (t.kind != SampleDropTarget::Kind::AtEnd && !doc::findTrackPtr(*ctx.doc(), t.track)) t = {SampleDropTarget::Kind::AtEnd, {}};
   // MIDI files of the same drop first, in the samples' undo step (one coalescing run).
   const uint64_t key = newDropKey();
   std::vector<doc::ClipRef> made;
-  const std::string midiMsg = midi_.empty() ? std::string() : importMidi(key, made);
-  auto r = dropSamples(ctx, t, ok, at_, oneTrack_, key);
+  const std::string midiMsg = d.midi.empty() ? std::string() : importMidi(d, key, made);
+  auto r = dropSamples(ctx, t, ok, d.at, d.oneTrack, key);
   if (!r) {
     ctx.setStatus("Drop failed: " + r.error().message + (midiMsg.empty() ? "" : "; " + midiMsg));
     if (!made.empty()) view_.selectClips(made, true);
@@ -357,11 +333,11 @@ void FileDrop::commit(const std::vector<ProbedFile>& all) {
   ctx.setStatus(msg);
 }
 
-std::string FileDrop::importMidi(uint64_t key, std::vector<doc::ClipRef>& made) {
+std::string FileDrop::importMidi(const Dropped& d, uint64_t key, std::vector<doc::ClipRef>& made) {
   ViewContext& ctx = view_.context();
-  doc::TrackId t = spot_.track;  // gone since (an undo while the probes ran): new tracks at the end
+  doc::TrackId t = d.track;  // gone since (an undo while the probes ran): new tracks at the end
   if (t.valid() && !doc::findTrackPtr(*ctx.doc(), t)) t = {};
-  auto r = importMidiFiles(ctx, midi_, t, at_, key);
+  auto r = importMidiFiles(ctx, d.midi, t, d.at, key);
   if (!r) return "MIDI import failed: " + r.error().message;
   made.insert(made.end(), r->clips.begin(), r->clips.end());
   return r->status;

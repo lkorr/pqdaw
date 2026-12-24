@@ -102,7 +102,7 @@ ui::DropFeedback ProjectPatchView::sampleDragOver(const ui::DragPayload& p, Vec2
   SampleDropHover h;
   uint32_t hoverNode = kNone;  // DR.1: the scene node whose face lights the place under the pointer
   ui::Vec2 hoverAt{0.0f, 0.0f};
-  if (!audio.empty() && !patch_.scoped && !embedded() && !pendingSampleDrop_ && canvas_->rect().contains(pos)) {
+  if (!audio.empty() && !patch_.scoped && !embedded() && canvas_->rect().contains(pos)) {
     const uint32_t b = canvas_->bandAt(pos);
     const graph::Point2 w = canvas_->toWorld(pos);
     if (b != kNone && patch_.bands[b].track.valid() && !patch_.bands[b].folded &&
@@ -165,39 +165,14 @@ ui::DropEffect ProjectPatchView::sampleDropAt(const ui::DragPayload& p, Vec2 pos
 }
 
 void ProjectPatchView::loadSampleFiles(std::vector<std::string> audio, graph::Point2 at, doc::TrackId track, doc::DeviceId replace) {
-  if (audio.empty() || pendingSampleDrop_) return;  // (one drop at a time: its probes are still running)
-  PendingSampleDrop d;
-  d.audio = std::move(audio);
-  d.at = at;
-  d.track = track;
-  d.replace = replace;
-  // The samplers are placed when every probe is there and no gesture is open: as a rule now.
-  FileProbes& probes = ctx_.fileProbes();
-  const uint64_t document = ctx_.store().serial();
-  (void)probes.request(d.audio);
-  pendingSampleDrop_ = std::move(d);
+  if (audio.empty()) return;
+  // The place is kept from its band's corner: the bands move when a track is folded or others are shown while the files are read.
+  const uint32_t b = patch_.bandOf(track);
+  if (b != kNone) at = {at.x - patch_.bands[b].x0, at.y - patch_.bands[b].y};
   ctx_.setStatus("Importing\xE2\x80\xA6");
-  if (!probes.ready(pendingSampleDrop_->audio)) {
-    if (ctx_.uiPoster()) {
-      probes.setListener([this, document] {
-        if (pendingSampleDrop_ && ctx_.fileProbes().ready(pendingSampleDrop_->audio)) placeSampleDrop(document);
-      });
-      return;
-    }
-    (void)probes.wait(pendingSampleDrop_->audio, std::chrono::seconds(30));  // no UI poster (tests, scenes): wait here
-  }
-  placeSampleDrop(document);
-}
-
-void ProjectPatchView::placeSampleDrop(uint64_t document) {
-  FileProbes& probes = ctx_.fileProbes();
-  probes.setListener(nullptr);
-  // With the probes as they are now: while the edit waits another drag may clear them.
-  (void)ctx_.applyFromBackground([this, alive = std::weak_ptr<int>(alive_), document, files = probes.snapshot(pendingSampleDrop_->audio)] {
-    if (alive.expired() || !pendingSampleDrop_) return;
-    if (ctx_.store().serial() == document) return commitSampleDrop(files);
-    pendingSampleDrop_.reset();  // (its track and its place were the other project's)
-    ctx_.setStatus("The dropped files were not imported: another project was opened meanwhile");
+  ctx_.fileProbes().clear();  // as a new drag over the lanes: the files may have changed since they were read
+  ctx_.fileProbes().whenRead(std::move(audio), [this, alive = std::weak_ptr<int>(alive_), at, track, replace](const std::vector<ProbedFile>& files) {
+    if (!alive.expired()) commitSampleDrop(files, at, track, replace);
   });
 }
 
@@ -229,10 +204,7 @@ SamplePicker* ProjectPatchView::openSamplePickerAt(Vec2 pos) {
   return views::openSamplePicker(*canvas_, pos, ctx_, std::move(o));
 }
 
-void ProjectPatchView::commitSampleDrop(const std::vector<ProbedFile>& files) {
-  if (!pendingSampleDrop_) return;
-  PendingSampleDrop d = std::move(*pendingSampleDrop_);
-  pendingSampleDrop_.reset();
+void ProjectPatchView::commitSampleDrop(const std::vector<ProbedFile>& files, graph::Point2 at, doc::TrackId track, doc::DeviceId replace) {
   std::vector<ProbedFile> ok;
   std::string failed;
   for (const ProbedFile& f : files) {
@@ -244,12 +216,14 @@ void ProjectPatchView::commitSampleDrop(const std::vector<ProbedFile>& files) {
     return;
   }
   // The band or the sampler may have gone while the probes ran (an undo in between).
-  if (d.replace.valid() && !samplerOf(d.replace).valid() && !convolutionOf(*ctx_.doc(), d.replace).valid()) d.replace = {};
-  if (!doc::findTrackPtr(*ctx_.doc(), d.track)) {
+  if (replace.valid() && !samplerOf(replace).valid() && !convolutionOf(*ctx_.doc(), replace).valid()) replace = {};
+  if (!doc::findTrackPtr(*ctx_.doc(), track)) {
     ctx_.setStatus("Drop: the track is gone");
     return;
   }
-  if (!dropSamplers(ok, d.at, d.track, d.replace).empty() && !failed.empty()) ctx_.setStatus("Could not read " + failed);
+  sync();
+  if (const uint32_t b = patch_.bandOf(track); b != kNone) at = {at.x + patch_.bands[b].x0, at.y + patch_.bands[b].y};
+  if (!dropSamplers(ok, at, track, replace).empty() && !failed.empty()) ctx_.setStatus("Could not read " + failed);
 }
 
 // ---- the edit -----------------------------------------------------------------------------------------------------------

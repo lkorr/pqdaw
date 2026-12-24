@@ -175,7 +175,6 @@ void ProjectPatchView::setRackTrack(doc::TrackId track) {
 ProjectPatchView::~ProjectPatchView() {
   if (editorsListening_ != nullptr && editorsListening_ == ctx_.pluginEditors()) editorsListening_->setLayoutListener(this, {});  // VP.6
   laneAbort();  // TX.lane-edit: no drag of the arrangement's editor may outlive the windows' surface
-  if (pendingSampleDrop_) ctx_.fileProbes().setListener(nullptr);  // SM.8: its commit would call this view
   if (valueGesture_ && ctx_.store().inGesture()) (void)ctx_.store().cancelGesture();
   if (embedded()) return;  // TX.groups / TX.free-rack: an embedded view bound no actions of the main one
   ctx_.clearViewAction("view.togglePatch");

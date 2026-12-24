@@ -487,7 +487,6 @@ TEST_CASE("BR25 file drop (real dispatch): files probed while the tempo is dragg
     (void)l.ui.pump();  // the probes answer
     CHECK(f.track(f.audio).clips.empty());
     CHECK(doc::samplesOf(*f.ctx.doc()).empty());
-    CHECK(f.dropFiles({files[0]}, f.at(f.audio, 0)) == DropEffect::None);  // one drop at a time, as while it probes
     if (esc) CHECK(f.d.press("Escape") == KeyResult::Widget);
     f.d.up({at.x, at.y - 30.0f});
     REQUIRE_FALSE(f.ctx.store().inGesture());
@@ -536,6 +535,63 @@ TEST_CASE("BR25 file drop: files that wait: the track gone by then, they go on n
     CHECK(f.ctx.doc()->tracks.size() == tracks);
     CHECK_FALSE(f.ctx.store().history().canUndo());
   }
+}
+
+TEST_CASE("BR25 file probes: every drop waits for its own files; what is cleared or asked for meanwhile takes none of them away") {
+  Late l("own");
+  const std::vector<std::string> many = l.wavs(60);
+  const std::vector<std::string> two = {many[59], makeWav(l.f.dir, "Other.wav", 0.5)};
+  const std::vector<std::string> none = {u8(l.f.dir / "gone.wav")};
+  FileProbes& probes = l.f.ctx.fileProbes();
+  std::vector<std::string> landed;
+  const auto land = [&](const char* name, const std::vector<std::string>& paths, size_t failed) {
+    return [&landed, name, paths, failed](const std::vector<ProbedFile>& files) {
+      landed.push_back(name);
+      REQUIRE(files.size() == paths.size());
+      size_t bad = 0;
+      for (size_t i = 0; i < files.size(); ++i) {
+        CHECK(files[i].path == paths[i]);
+        CHECK(files[i].state != ProbedFile::State::Pending);
+        bad += files[i].state == ProbedFile::State::Failed ? 1u : 0u;
+      }
+      CHECK(bad == failed);
+    };
+  };
+  int heard = 0;
+  probes.setListener([&] { ++heard; });
+  probes.whenRead(many, land("many", many, 0));
+  probes.clear();  // as a new drag of files does, most of them not begun
+  probes.whenRead(two, land("two", two, 0));
+  probes.clear();
+  probes.setListener(nullptr);  // the drag has gone
+  probes.whenRead(none, land("none", none, 1));  // it is known at once
+  CHECK(landed.front() == "none");
+  CHECK(l.ui.until([&] { return landed.size() == 3; }));
+  CHECK(heard == 0);
+  // Nothing is waited for any more: forgotten like the rest.
+  probes.clear();
+  CHECK_FALSE(probes.ready(many));
+  CHECK_FALSE(probes.ready(two));
+  (void)l.ui.pump();
+  CHECK(landed.size() == 3);
+}
+
+TEST_CASE("BR25 file drop: a second drop while the first is still being read: both land, each at its place, a step each") {
+  Late l("two");
+  Fixture& f = l.f;
+  const std::vector<std::string> files = l.wavs(40);
+  const std::string kick = makeWav(f.dir, "Kick.wav", 0.5);
+  const size_t h = f.history();
+  l.dropLate(files);  // at bar 2, a new track each after the first
+  CHECK(f.dropFiles({kick}, f.at(f.audio, 3 * kBar)) == DropEffect::Copy);
+  CHECK(l.ui.until([&] { return doc::samplesOf(*f.ctx.doc()).size() == files.size() + 1; }, 10.0));
+  CHECK(f.history() == h + 2);
+  const doc::Track& t = f.track(f.audio);
+  REQUIRE(t.clips.size() == 2);
+  CHECK(f.clip(t, 0).name == "Hit 0");
+  CHECK(f.clip(t, 0).start == kBar);
+  CHECK(f.clip(t, 1).name == "Kick");
+  CHECK(f.clip(t, 1).start == 3 * kBar);
 }
 
 TEST_CASE("BR25 file drop: files dropped while a preview is open (their probes are there) go in when it is closed, also with Cancel") {
