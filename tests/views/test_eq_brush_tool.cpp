@@ -91,6 +91,7 @@ struct Stage {
     ViewPrefs p = ctx.viewPrefs();
     p.visualizerX = p.visualizerY = 0.0f, p.visualizerW = 1000.0f, p.visualizerH = 420.0f;
     p.visualizerStereo = false;
+    p.visualizerFollow = false;  // the names pick for themselves; with the arrangement: test_visualizer_follow.cpp
     ctx.setViewPrefs(p);
     toggleVisualizer(*from, ctx);
     w = findVisualizer(*from);
