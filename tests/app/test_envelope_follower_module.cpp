@@ -132,8 +132,9 @@ TEST_CASE("EF.1 Attack and Release at 0 ms: Env is the level itself, frame by fr
   Rig r(0.5, {}, true);
   r.set("Attack", 0.0);
   r.set("Release", 0.0);
-  const uint32_t frames = static_cast<uint32_t>(kBeat / 4);
+  const uint32_t frames = 96 * kBlock;  // (render gives whole blocks)
   const std::vector<float> e = render(r.store.current(), frames)[0], j = render(r.store.current(), frames, true)[0];
+  REQUIRE(e.size() == frames);
   // |0.5 sin| of a 1 kHz tone: every half wave (24 frames) from its peak to near 0, and the same again.
   float worst = 0.0f;
   for (size_t i = frames - 480; i + 24 < frames; i += 24) {
