@@ -304,12 +304,12 @@ TEST_CASE("VS.19 solo: another tab is shown and this one again: the highlight, i
   SUBCASE("heard only") {}
   SUBCASE("shown too") { shows = true; }
   Card s;
-  s.mixer("Bass");
+  s.mixer("Bass"), s.mixer("Pad", true);
   s.around(4.0, 8.0, 300.0f, 900.0f);
   if (shows) s.shows();
   s.press("Bass");  // (off)
-  s.press("Pad");
   REQUIRE(s.soloed() == "Pad");
+  REQUIRE(s.ctx.listening() != nullptr);
   const std::string said = s.says(), drawn = s.drawn();
   const size_t steps = s.steps();
   s.d.tree().cancelInteraction();
@@ -324,14 +324,20 @@ TEST_CASE("VS.19 solo: another tab is shown and this one again: the highlight, i
   CHECK(s.card().tool(On::Song).has());
   CHECK_FALSE(s.card().card().empty());
   CHECK(s.soloed() == "Pad");
-  CHECK(s.card().solo().made(s.port.byName("Pad")->track));
+  CHECK(s.card().solo().soloed(s.port.byName("Pad")->track));
+  CHECK_FALSE(s.card().solo().soloed(s.port.byName("Bass")->track));
   CHECK(s.says() == said);
   CHECK(s.drawn() == drawn);
   CHECK(s.steps() == steps);
+  s.press("Bass", mod::kCtrl);  // (and it goes on from there: with him it is what the project has)
+  CHECK(s.ctx.listening() == nullptr);
+  CHECK(s.soloed() == "Bass Pad");
+  s.press("Bass");
+  REQUIRE(s.soloed() == "Pad");
   s.d.press("Escape");
   CHECK_FALSE(s.card().tool(On::Song).has());
   CHECK(s.ctx.listening() == nullptr);
-  CHECK(s.soloed() == "Bass");
+  CHECK(s.soloed() == "Bass Pad");
 }
 
 TEST_CASE("VS.19 solo: a new highlight: it goes on where its track is in there, else it is over") {
