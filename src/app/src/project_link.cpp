@@ -960,6 +960,8 @@ void ProjectLink::detach() {
   if (ctx_ != nullptr) ctx_->setPluginStateCapture({});  // VP.4b
   if (ctx_ != nullptr) ctx_->setPluginStateHooks({}, {});  // VP.7
   if (ctx_ != nullptr) ctx_->setPluginProblem({});       // VP.4b
+  pluginLate_.clear();  // BR25: who was to take them in is that context
+  pluginLateAt_.clear();
   ctx_ = nullptr;
 }
 
@@ -991,40 +993,83 @@ bool ProjectLink::pumpPlugins() {  // UI thread
     for (const doc::DeviceValue& v : d->params)
       if (const auto pid = doc::pluginParamId(v.name)) {
         const double x = std::clamp(h->instance()->getParam(*pid), 0.0, 1.0);
-        if (x != v.value) now.push_back(doc::DeviceValue{v.name, x});
+        // BR25: not the param that is being dragged: the plugin may not have heard its last value yet, and what is written
+        // here Esc and Undo do not take back.
+        if (x != v.value && !store->gestureChanged(doc::ParamRef::device(id, v.name))) now.push_back(doc::DeviceValue{v.name, x});
       }
     if (now.empty()) continue;
     store->amendPluginValues(id, d->patch, now);
     changed = true;
   }
-  for (const PluginPool::Edit& e : r.edits) {
-    switch (e.kind) {
-      case plugins::ParamEdit::Kind::Begin:  // one undo step per gesture (Q?-VP-e)
-        ++pluginGesture_;
-        // PB.7: the last touched param (the track's automation follows it); with Configure on, it joins the strip.
-        pluginOpenGesture_ = {e.device.value, e.param};
-        if (ctx_ != nullptr) ctx_->pluginParamTouched(e.device, e.param);
-        break;
-      case plugins::ParamEdit::Kind::End:
-        ++pluginGesture_;
-        pluginOpenGesture_ = {0, 0};
-        break;
-      case plugins::ParamEdit::Kind::Output: break;  // the processor's own value (the pool told the controller)
-      case plugins::ParamEdit::Kind::Value: {
-        const doc::Device* d = doc::findDevice(*store->current(), e.device).device;
-        if (d == nullptr || !d->plugin || d->plugin->param(e.param) == nullptr) break;
-        // PB.7: a value outside a gesture on it (a plugin that sends none) touches the param too.
-        if (ctx_ != nullptr && pluginOpenGesture_ != std::pair<uint32_t, uint32_t>{e.device.value, e.param})
-          ctx_->pluginParamTouched(e.device, e.param);
-        const Status st = store->dispatchCoalescing(
-            doc::SetDeviceParam{e.device, doc::pluginParamName(e.param), std::clamp(e.value, 0.0, 1.0)},
-            0x5650340000000000ull | (pluginGesture_ & 0xFFFFFFFFFFull));
-        changed |= st.ok();
-        break;
-      }
-    }
+  for (const PluginPool::Edit& r1 : r.edits) {
+    if (r1.kind == plugins::ParamEdit::Kind::Output) continue;  // the processor's own value (the pool told the controller)
+    PluginEdit e{r1.device, r1.param, r1.value, r1.kind, {}};
+    const bool late = ctx_ != nullptr && (store->inGesture() || !pluginLate_.empty()) && !store->gestureChanged(e.device);
+    if (late) keepPluginEdit(std::move(e));
+    else changed |= takePluginEdit(*store, e);
   }
   return changed;
+}
+
+bool ProjectLink::takePluginEdit(doc::DocumentStore& store, const PluginEdit& e) {
+  switch (e.kind) {
+    case plugins::ParamEdit::Kind::Begin:  // one undo step per gesture (Q?-VP-e)
+      ++pluginGesture_;
+      // PB.7: the last touched param (the track's automation follows it); with Configure on, it joins the strip.
+      pluginOpenGesture_ = {e.device.value, e.param};
+      if (ctx_ != nullptr) ctx_->pluginParamTouched(e.device, e.param);
+      return false;
+    case plugins::ParamEdit::Kind::End:
+      ++pluginGesture_;
+      pluginOpenGesture_ = {0, 0};
+      return false;
+    case plugins::ParamEdit::Kind::Output: return false;
+    case plugins::ParamEdit::Kind::Value: break;
+  }
+  const doc::Device* d = doc::findDevice(*store.current(), e.device).device;
+  if (d == nullptr || !d->plugin || d->plugin->param(e.param) == nullptr) return false;
+  // PB.7: a value outside a gesture on it (a plugin that sends none) touches the param too.
+  if (ctx_ != nullptr && pluginOpenGesture_ != std::pair<uint32_t, uint32_t>{e.device.value, e.param})
+    ctx_->pluginParamTouched(e.device, e.param);
+  return store
+      .dispatchCoalescing(doc::SetDeviceParam{e.device, doc::pluginParamName(e.param), std::clamp(e.value, 0.0, 1.0)},
+                          0x5650340000000000ull | (pluginGesture_ & 0xFFFFFFFFFFull))
+      .ok();
+}
+
+namespace {
+std::optional<double> songValue(const doc::Project& p, doc::DeviceId device, uint32_t param) {
+  const doc::Device* d = doc::findDevice(p, device).device;
+  const doc::DeviceValue* v = d != nullptr ? d->param(doc::pluginParamName(param)) : nullptr;
+  return v != nullptr ? std::optional<double>(v->value) : std::nullopt;
+}
+}  // namespace
+
+void ProjectLink::keepPluginEdit(PluginEdit e) {
+  if (e.kind == plugins::ParamEdit::Kind::Value) e.was = songValue(*ctx_->doc(), e.device, e.param);
+  size_t& at = pluginLateAt_[uint64_t{e.device.value} << 32 | e.param].at(static_cast<size_t>(e.kind));
+  if (at != 0) {
+    pluginLate_[at - 1] = std::move(e);
+    return;
+  }
+  const bool first = pluginLate_.empty();
+  pluginLate_.push_back(std::move(e));
+  at = pluginLate_.size();
+  if (first)
+    (void)ctx_->applyFromBackground([alive = std::weak_ptr<int>(alive_), this] {
+      if (!alive.expired()) takeLatePluginEdits();
+    });
+}
+
+void ProjectLink::takeLatePluginEdits() {
+  std::vector<PluginEdit> late = std::exchange(pluginLate_, {});
+  pluginLateAt_.clear();
+  if (ctx_ == nullptr) return;
+  // What the gesture made of a param after the plugin had said its value is newer, and the plugin has been told.
+  std::erase_if(late, [&](const PluginEdit& e) {
+    return e.kind == plugins::ParamEdit::Kind::Value && songValue(*ctx_->doc(), e.device, e.param) != e.was;
+  });
+  for (const PluginEdit& e : late) (void)takePluginEdit(ctx_->store(), e);
 }
 
 Result<std::vector<std::pair<doc::DeviceId, std::string>>> ProjectLink::savePluginStates(const std::string& dir) {
@@ -1741,6 +1786,8 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
   const bool structural = reset || c.structural();
   if (reset) {
     checkSamples_ = true;
+    pluginLate_.clear();  // BR25: the old document's (ids restart per project)
+    pluginLateAt_.clear();
     pendingTakes_.clear();  // BR22.M: the old document's (their files stay)
     if (plugins_) plugins_->setTakes({});  // BR22.Q (ids restart per project)
     std::lock_guard lock(mutex_);

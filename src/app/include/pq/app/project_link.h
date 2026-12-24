@@ -1022,7 +1022,10 @@ public:
   // ---- VP.4: plugins (pq/app/plugin_pool.h; ARCHITECTURE "Plugin hosting") ----
   // UI thread: the plugins' main-thread turn — restarts, latency changes (a compile: a new PDC plan), editor edits
   // into the document (SetDeviceParam, one undo step per gesture). True: something changed. The app calls it on the
-  // waker's event and on a 50 ms poll while plugins exist (pluginPollSeconds).
+  // waker's event and on a 50 ms poll while plugins exist (pluginPollSeconds). BR25: while a gesture is open in the song (a
+  // drag, a Transform preview) what a plugin says of its values (a preset that has finished loading) waits for its end
+  // (ViewContext::applyFromBackground) and is then taken in as if it came then: never a part of the drag. But a plugin whose
+  // own param the drag moves answers it (it rounds the value, or moves a param linked to it): that belongs to the drag.
   bool pumpPlugins();
   double pluginPollSeconds() const noexcept {  // (TB.4: once a second while parked)
     if (!plugins_ || plugins_->size() == 0) return 0.0;
@@ -1627,6 +1630,20 @@ private:
   MainThreadCalls pluginMain_;  // VP.4b
   uint64_t pluginGesture_ = 0;
   std::pair<uint32_t, uint32_t> pluginOpenGesture_{0, 0};  // PB.7: (device, param) of the gesture open now
+  struct PluginEdit {
+    doc::DeviceId device;
+    uint32_t param = 0;
+    double value = 0.0;
+    plugins::ParamEdit::Kind kind = plugins::ParamEdit::Kind::Value;
+    std::optional<double> was;  // the song's value when it came (none: not set)
+  };
+  bool takePluginEdit(doc::DocumentStore& store, const PluginEdit& e);  // true: the song changed
+  void keepPluginEdit(PluginEdit e);                                    // BR25: until the open gesture has ended
+  void takeLatePluginEdits();
+  // BR25: those kept, in order. A param is in it once however often it is turned (one gesture with the last value), so it
+  // never grows past three per param.
+  std::vector<PluginEdit> pluginLate_;
+  std::unordered_map<uint64_t, std::array<size_t, 3>> pluginLateAt_;  // (device << 32 | param) -> 1 + place in pluginLate_, by Kind (0: none)
   std::string pluginDir() const;  // the project's folder (the plugins' saved states)
   std::unique_ptr<engine::Engine> engine_;
   // AP.2: the note chains the engine plays (publishNoteStages) and the event slot each went to. UI thread.

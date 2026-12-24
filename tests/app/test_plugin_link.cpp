@@ -610,6 +610,282 @@ TEST_CASE("PB.7 plugins: a gesture in the plugin (VST3 / CLAP) is the last touch
   }
 }
 
+// ---- BR25: what a plugin says of its values while something is dragged in the song ---------------------------------------
+
+namespace {
+
+// A song with a plugin instrument, shown (a ViewContext) and with the link's plugins pumped by hand.
+struct ShownPlugin {
+  std::unique_ptr<app::ProjectLink> link;
+  std::unique_ptr<views::ViewContext> ctx;
+  TrackId track;
+  DeviceId fx;
+
+  explicit ShownPlugin(PluginFormat f) {
+    app::LinkConfig c;
+    c.compileThread = false;
+    c.sleepAfterMs = 0.0f;
+    c.jit = false;
+    IdSource ids0;
+    auto made = app::ProjectLink::create(c, makeDefaultProject(ids0));
+    REQUIRE(made.ok());
+    link = std::move(*made);
+    ctx = std::make_unique<views::ViewContext>(*link);
+    link->attach(*ctx);
+    ctx->setDeviceLibrary(&link->devices());
+    DocumentStore& st = ctx->store();
+    auto t = ops::createTrack(*st.current(), st.ids(), TrackKind::Midi, {}, "Synth");
+    REQUIRE(t.ok());
+    REQUIRE(st.dispatch(t->command).ok());
+    track = t->tracks.at(0);
+    auto e = ops::addPluginDevice(*st.current(), st.ids(), track, refOf(pqt::synthPath(f)), true, kAppend);
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(st.dispatch(e->command).ok());
+    fx = e->devices.at(0);
+    link->flush();
+    REQUIRE(plugin().instance() != nullptr);
+  }
+  ~ShownPlugin() {
+    link->detach();
+    ctx.reset();
+    link.reset();
+  }
+  DocumentStore& store() { return ctx->store(); }
+  size_t steps() { return store().history().cursor(); }
+  plugins::HostedPlugin& plugin() {
+    plugins::HostedPlugin* h = link->pluginPool()->find(fx);
+    REQUIRE(h != nullptr);
+    return *h;
+  }
+  void says(plugins::ParamEdit::Kind kind, uint32_t param, double v) { REQUIRE(plugin().instance()->requests().pushEdit({kind, param, v})); }
+  void value(uint32_t param, double v) { says(plugins::ParamEdit::Kind::Value, param, v); }
+  // The song's value of the plugin's param; -1: not set.
+  double at(uint32_t param) {
+    const Device* d = findDevice(*store().current(), fx).device;
+    REQUIRE(d != nullptr);
+    const DeviceValue* v = d->param(pluginParamName(param));
+    return v != nullptr ? v->value : -1.0;
+  }
+  float volume() { return findTrackPtr(*store().current(), track)->mixer.volumeDb; }
+};
+
+}  // namespace
+
+TEST_CASE("BR25 plugins: a preset that has finished loading during a drag is no part of it: Esc takes back the drag alone, Undo the preset first") {
+  for (const PluginFormat f : {PluginFormat::Vst3, PluginFormat::Clap})
+    for (const bool esc : {false, true}) {
+      CAPTURE(fmt(f));
+      CAPTURE(esc);
+      ShownPlugin r(f);
+      const size_t before = r.steps();
+      REQUIRE(r.store().beginGesture("Drag").ok());
+      REQUIRE(r.store().dispatch(SetTrackVolume{r.track, -6.0f}).ok());
+      for (const double v : {0.2, 0.7}) r.value(1, v);
+      r.value(2, 0.0);
+      (void)r.link->pumpPlugins();
+      r.value(1, 0.8);
+      (void)r.link->pumpPlugins();
+      CHECK(r.at(1) == -1.0);
+      REQUIRE(r.store().dispatch(SetTrackVolume{r.track, -12.0f}).ok());
+      REQUIRE((esc ? r.store().cancelGesture() : r.store().commitGesture()).ok());
+      r.ctx->applyWaitingEdits();
+      CHECK(r.at(1) == doctest::Approx(0.8));
+      CHECK(r.at(2) == doctest::Approx(0.0));
+      CHECK(r.volume() == (esc ? 0.0f : -12.0f));
+      CHECK(r.steps() == before + (esc ? 1 : 2));  // the preset: one step, as without a drag
+      REQUIRE(r.store().undo());
+      CHECK(r.at(1) == -1.0);
+      CHECK(r.at(2) == -1.0);
+      CHECK(r.volume() == (esc ? 0.0f : -12.0f));
+      if (!esc) {
+        REQUIRE(r.store().undo());
+        CHECK(r.volume() == 0.0f);
+      }
+      CHECK(r.steps() == before);
+    }
+}
+
+TEST_CASE("BR25 plugins: a plugin's value during a preview that replaces its last step is a step of its own, and the preview goes on replacing") {
+  ShownPlugin r(PluginFormat::Vst3);
+  DocumentStore& st = r.store();
+  const size_t tracks = st.current()->tracks.size(), before = r.steps();
+  REQUIRE(st.beginGesture("Preview").ok());
+  const auto step = [&](const char* name) {
+    auto e = ops::createTrack(*st.current(), st.ids(), TrackKind::Midi, {}, name);
+    REQUIRE(e.ok());
+    REQUIRE(st.dispatchReplacing(e->command).ok());
+  };
+  step("One");
+  r.value(1, 0.7);
+  (void)r.link->pumpPlugins();
+  step("Two");
+  CHECK(st.current()->tracks.size() == tracks + 1);
+  REQUIRE(st.commitGesture().ok());
+  r.ctx->applyWaitingEdits();
+  CHECK(r.at(1) == doctest::Approx(0.7));
+  CHECK(r.steps() == before + 2);
+}
+
+TEST_CASE("BR25 plugins: a plugin's answer about the param that is dragged belongs to the drag; one the drag has moved on from is old") {
+  ShownPlugin r(PluginFormat::Vst3);
+  DocumentStore& st = r.store();
+  const std::string p1 = pluginParamName(1);
+  const size_t before = r.steps();
+  SUBCASE("the plugin rounds what it is given") {
+    REQUIRE(st.beginGesture("Drag").ok());
+    REQUIRE(st.dispatch(SetDeviceParam{r.fx, p1, 0.9}).ok());
+    r.value(1, 0.875);
+    (void)r.link->pumpPlugins();
+    CHECK(r.at(1) == doctest::Approx(0.875));
+    CHECK(r.ctx->waitingEdits() == 0);
+    SUBCASE("kept") {
+      REQUIRE(st.commitGesture().ok());
+      CHECK(r.at(1) == doctest::Approx(0.875));
+      CHECK(r.steps() == before + 1);
+    }
+    SUBCASE("taken back") {
+      REQUIRE(st.cancelGesture().ok());
+      r.ctx->applyWaitingEdits();
+      CHECK(r.at(1) == -1.0);
+      CHECK(r.steps() == before);
+    }
+  }
+  SUBCASE("a value from before the drag moved the param") {
+    REQUIRE(st.beginGesture("Drag").ok());
+    r.value(1, 0.3);
+    (void)r.link->pumpPlugins();
+    REQUIRE(st.dispatch(SetDeviceParam{r.fx, p1, 0.9}).ok());
+    SUBCASE("kept: the drag is newer") {
+      REQUIRE(st.commitGesture().ok());
+      r.ctx->applyWaitingEdits();
+      CHECK(r.at(1) == doctest::Approx(0.9));
+      CHECK(r.steps() == before + 1);
+    }
+    SUBCASE("taken back: the plugin's") {
+      REQUIRE(st.cancelGesture().ok());
+      r.ctx->applyWaitingEdits();
+      CHECK(r.at(1) == doctest::Approx(0.3));
+      CHECK(r.steps() == before + 1);
+    }
+  }
+}
+
+TEST_CASE("BR25 plugins: a param the plugin links to the one that is dragged moves with it: one step, Esc and Undo take back both") {
+  using Kind = plugins::ParamEdit::Kind;
+  for (const bool esc : {false, true}) {
+    CAPTURE(esc);
+    ShownPlugin r(PluginFormat::Vst3);
+    DocumentStore& st = r.store();
+    for (const uint32_t p : {1u, 2u}) REQUIRE(st.dispatch(SetDeviceParam{r.fx, pluginParamName(p), 0.25}).ok());
+    const size_t before = r.steps();
+    REQUIRE(st.beginGesture("Drag").ok());
+    for (const double v : {0.5, 0.625, 0.75}) {
+      REQUIRE(st.dispatch(SetDeviceParam{r.fx, pluginParamName(1), v}).ok());
+      r.says(Kind::Begin, 2, 0.0);
+      r.value(2, 1.0 - v);
+      r.says(Kind::End, 2, 0.0);
+      (void)r.link->pumpPlugins();
+      CHECK(r.at(1) == doctest::Approx(v));
+      CHECK(r.at(2) == doctest::Approx(1.0 - v));  // (0.25 at the last one: as before the drag)
+      CHECK(r.ctx->waitingEdits() == 0);
+    }
+    r.value(2, 0.375);
+    (void)r.link->pumpPlugins();
+    REQUIRE((esc ? st.cancelGesture() : st.commitGesture()).ok());
+    r.ctx->applyWaitingEdits();
+    CHECK(r.at(1) == doctest::Approx(esc ? 0.25 : 0.75));
+    CHECK(r.at(2) == doctest::Approx(esc ? 0.25 : 0.375));
+    CHECK(r.steps() == before + (esc ? 0 : 1));
+    if (esc) continue;
+    REQUIRE(st.undo());
+    CHECK(r.at(1) == doctest::Approx(0.25));
+    CHECK(r.at(2) == doctest::Approx(0.25));
+  }
+}
+
+TEST_CASE("BR25 plugins: however often a plugin turns its params while something else is dragged, each is one step after it") {
+  using Kind = plugins::ParamEdit::Kind;
+  ShownPlugin r(PluginFormat::Vst3);
+  DocumentStore& st = r.store();
+  const size_t before = r.steps();
+  REQUIRE(st.beginGesture("Drag").ok());
+  REQUIRE(st.dispatch(SetTrackVolume{r.track, -6.0f}).ok());
+  for (int i = 1; i <= 50; ++i) {
+    for (const uint32_t p : {1u, 2u}) {
+      r.says(Kind::Begin, p, 0.0);
+      r.value(p, 0.01 * i * p);
+      r.says(Kind::End, p, 0.0);
+    }
+    (void)r.link->pumpPlugins();
+  }
+  REQUIRE(st.commitGesture().ok());
+  r.ctx->applyWaitingEdits();
+  CHECK(r.at(1) == doctest::Approx(0.5));
+  CHECK(r.at(2) == doctest::Approx(1.0));
+  CHECK(r.steps() == before + 3);
+  REQUIRE(st.undo());
+  CHECK(r.at(1) == doctest::Approx(0.5));
+  CHECK(r.at(2) == -1.0);
+}
+
+TEST_CASE("BR25 plugins: values a plugin only announces as changed leave the param that is dragged to the drag, and Undo its way back") {
+  for (const PluginFormat f : {PluginFormat::Vst3, PluginFormat::Clap})
+    for (const bool esc : {false, true}) {
+      CAPTURE(fmt(f));
+      CAPTURE(esc);
+      ShownPlugin r(f);
+      DocumentStore& st = r.store();
+      for (const uint32_t p : {1u, 2u}) REQUIRE(st.dispatch(SetDeviceParam{r.fx, pluginParamName(p), 0.25}).ok());
+      const size_t before = r.steps();
+      REQUIRE(st.beginGesture("Drag").ok());
+      REQUIRE(st.dispatch(SetDeviceParam{r.fx, pluginParamName(1), 0.75}).ok());
+      REQUIRE(r.plugin().instance()->getParam(1) != doctest::Approx(0.75));  // (it has not heard it yet)
+      const double own = r.plugin().instance()->getParam(2);
+      REQUIRE(own != 0.25);  // (as after a preset of its own)
+      r.plugin().instance()->requests().raise(plugins::request::kParamsChanged);
+      (void)r.link->pumpPlugins();
+      CHECK(r.at(1) == doctest::Approx(0.75));
+      CHECK(r.at(2) == doctest::Approx(own));
+      REQUIRE((esc ? st.cancelGesture() : st.commitGesture()).ok());
+      if (!esc) REQUIRE(st.undo());
+      CHECK(r.at(1) == doctest::Approx(0.25));
+      CHECK(r.at(2) == doctest::Approx(own));  // the plugin's own state: no step (VP.13a)
+      CHECK(r.steps() == before);
+    }
+}
+
+TEST_CASE("BR25 plugins: two knobs turned in the plugin during a preview are two steps after it, and with Configure on join the strip then") {
+  ShownPlugin r(PluginFormat::Vst3);
+  DocumentStore& st = r.store();
+  r.ctx->setPluginConfiguring(r.fx, true);
+  const size_t before = r.steps();
+  REQUIRE(st.beginGesture("Preview").ok());
+  using Kind = plugins::ParamEdit::Kind;
+  for (const uint32_t p : {1u, 2u}) {
+    r.says(Kind::Begin, p, 0.0);
+    for (const double v : {0.0, 0.01, 0.0}) r.says(Kind::Value, p, v);
+    r.says(Kind::End, p, 0.0);
+  }
+  (void)r.link->pumpPlugins();
+  CHECK(findDevice(*st.current(), r.fx).device->configured.empty());
+  REQUIRE(st.cancelGesture().ok());  // (it changed nothing: that is an end too)
+  r.ctx->applyWaitingEdits();
+  CHECK(findDevice(*st.current(), r.fx).device->configured == std::vector<uint32_t>{1, 2});
+  CHECK(r.at(1) == doctest::Approx(0.0));
+  CHECK(r.at(2) == doctest::Approx(0.0));
+  CHECK(r.steps() == before + 4);  // (each: joins the strip, its values)
+  SUBCASE("another project is opened while one waits: it is not touched") {
+    REQUIRE(st.beginGesture("Drag").ok());
+    r.value(1, 0.6);
+    (void)r.link->pumpPlugins();
+    CHECK(r.ctx->waitingEdits() == 1);
+    r.ctx->newProject();
+    const Snapshot now = st.current();
+    r.ctx->applyWaitingEdits();
+    CHECK(st.current() == now);
+  }
+}
+
 // ---- VP.4b ----------------------------------------------------------------------------------------------------------
 
 TEST_CASE("VP.4b plugins: an offline render and an autosave take the live instance's state, not the last save (Q330)") {

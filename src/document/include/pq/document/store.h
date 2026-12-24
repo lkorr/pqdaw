@@ -275,6 +275,9 @@ public:
   Status commitGesture();
   Status cancelGesture();
   bool inGesture() const noexcept { return gesture_.has_value(); }
+  // Whether the open gesture has changed param `r`, or any param of device `d` (false when none is open).
+  bool gestureChanged(const ParamRef& r) const noexcept;
+  bool gestureChanged(DeviceId d) const noexcept;
   // bug-live-shape: a dispatch inside a gesture that REPLACES the gesture's previous dispatchReplacing step instead of
   // adding to it: `c` is applied to the document as it was before that step (for the first one: as it is now), so a
   // drag that rebuilds its whole edit from the press every frame leaves exactly that edit, whatever its earlier frames

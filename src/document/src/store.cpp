@@ -200,6 +200,15 @@ Status DocumentStore::commitGesture() {
   return Ok{};
 }
 
+bool DocumentStore::gestureChanged(const ParamRef& r) const noexcept {
+  return gesture_ && std::find(gesture_->changes.params.begin(), gesture_->changes.params.end(), r) != gesture_->changes.params.end();
+}
+
+bool DocumentStore::gestureChanged(DeviceId d) const noexcept {
+  return gesture_ && std::any_of(gesture_->changes.params.begin(), gesture_->changes.params.end(),
+                                 [&](const ParamRef& r) { return r.kind == ParamKind::DeviceParam && r.owner == d.value; });
+}
+
 Status DocumentStore::cancelGesture() {
   if (!gesture_) return Error{ErrorCode::InvalidArgument, "no gesture in progress", {}};
   Gesture g = std::move(*gesture_);
