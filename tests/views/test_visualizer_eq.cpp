@@ -439,7 +439,7 @@ TEST_CASE("VS.4 highlight: its shares and the box at the pointer are of the soun
   for (uint32_t i = 0; i < kRows; ++i) c.power[i] = 1e-4f * shape.still()[i];
   s.port.store.write(0, 8.0 * kBeat, 16.0 * kBeat, 2, c);
   s.port.store.flush(0);
-  s.press("find");
+  s.press("find"), s.press("find-region");  // (VS.39: else a drag paints; a box is meant)
   s.port.changed();
   s.d.advance(0.2);
   const auto share = [&] {
