@@ -116,23 +116,24 @@ uint64_t MixerView::foldStamp() const {
 }
 
 void MixerView::onDocument(const doc::StoreEvent& e) {
-  if (e.kind != doc::StoreEventKind::Reset && !stale_ && foldStamp() == folds_ && (shown() || MixerController::rebind(e, {})) && MixerController::rebind(e, strips_)) return;
+  if (!stale_ && foldStamp() == folds_ && (!MixerController::concerns(e) || (shown() && MixerController::rebind(e, strips_)))) return;
   stale_ = true;
   if (shown()) sync();
 }
 
+bool MixerController::concerns(const doc::StoreEvent& e) {
+  const doc::ChangeSet& c = e.changes;
+  if (e.kind == doc::StoreEventKind::Reset) return true;
+  if (c.flags == doc::kChangeSequence || c.flags == doc::kChangeMetaData) return false;
+  return c.flags != doc::kChangeParam || std::any_of(c.params.begin(), c.params.end(), [](const doc::ParamRef& r) { return doc::isTrackParam(r.kind); });
+}
+
 bool MixerController::rebind(const doc::StoreEvent& e, std::span<MixerStrip* const> strips) {
   const doc::ChangeSet& c = e.changes;
-  if (e.kind == doc::StoreEventKind::Reset) return false;
-  if (c.flags == doc::kChangeSequence || c.flags == doc::kChangeMetaData) return true;
-  if (c.flags != doc::kChangeParam) return false;
-  bool all = false, any = false;
-  for (const doc::ParamRef& r : c.params) {
-    if (!doc::isTrackParam(r.kind)) continue;
-    any = true;
-    all = all || (r.kind != doc::ParamKind::TrackVolume && r.kind != doc::ParamKind::TrackPan && r.kind != doc::ParamKind::TrackSend);
-  }
-  if (!any) return true;
+  if (e.kind == doc::StoreEventKind::Reset || c.flags != doc::kChangeParam) return false;
+  const bool all = std::any_of(c.params.begin(), c.params.end(), [](const doc::ParamRef& r) {
+    return doc::isTrackParam(r.kind) && r.kind != doc::ParamKind::TrackVolume && r.kind != doc::ParamKind::TrackPan && r.kind != doc::ParamKind::TrackSend;
+  });
   const doc::Project& p = *e.after;
   for (MixerStrip* s : strips) {
     if (!all && std::none_of(c.params.begin(), c.params.end(), [&](const doc::ParamRef& r) {

@@ -149,7 +149,7 @@ void SourceBar::bindAll() {
 }
 
 void SourceBar::onDocument(const doc::StoreEvent& e) {
-  if (!all_.empty() && !MixerController::rebind(e, all_)) bindAll();
+  if (!all_.empty() && MixerController::concerns(e) && !MixerController::rebind(e, all_)) bindAll();
 }
 
 void SourceBar::setWatched(bool on) {

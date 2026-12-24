@@ -64,8 +64,10 @@ public:
   // Recomputes `rows.latency` from the vertical strips; true when it changed (the strips need a new arrange).
   bool updateLatencyRow();
 
-  // BR.V, VS.34: a document change that leaves the strips as they are: binds those it is about again and is done (true), or
-  // does nothing because it takes more (false: tracks, names, routing, lanes). mixer_view.cpp says which is which.
+  // BR.V, VS.34: whether a strip can look different after a document change at all; and if it leaves the strips as they are,
+  // binds those it is about again and is done (true), or does nothing because it takes more (false: tracks, names, routing,
+  // lanes). mixer_view.cpp says which is which.
+  static bool concerns(const doc::StoreEvent& e);
   static bool rebind(const doc::StoreEvent& e, std::span<MixerStrip* const> strips);
 
   // --- meters ---
