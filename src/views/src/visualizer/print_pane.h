@@ -164,6 +164,10 @@ private:
   void paintLift(ui::PaintContext& ctx, const ui::IRect& in);  // its line
   void paintHint(ui::PaintContext& ctx, const ui::IRect& in);  // hint()
   const char* said_ = nullptr;  // hint()'s first line at the last follow()
+  bool look();                       // at everything in view, if that is due; true: it was
+  void stream(Ticks now);            // … the page, under a hand that holds a tool
+  void carry();                      // it moved under that
+  void lastMove(bool frame);         // what was kept of the pointer's moves
   // What is heard at a place of `map`, as the pointer's lines: the source's number, if there is one to see.
   std::optional<uint32_t> tell(ui::Vec2 at, const PlotMap& map, std::vector<PointerLine>& lines);
   void hold(PlotTool*& place, PlotTool* tool);
@@ -201,6 +205,9 @@ private:
   PlotTool* highlight_ = nullptr;
   PlotTool* holder_ = nullptr;  // whose press it is (tool_, highlight_)
   ui::PointerButton held_ = ui::PointerButton::None;  // and with which button
+  ui::PointerEvent heldAt_;     // … where it is
+  FrameMoves moves_;            // … PlotTool::placing
+  PlotMap movesMap_;
   bool over_ = false;           // its gesture was cancelled: the rest of the press is nobody's
   std::optional<ui::Vec2> wheeledAt_;  // the wheel moved the view there last, with these keys
   ui::Mods wheeledBy_ = ui::mod::kNone;

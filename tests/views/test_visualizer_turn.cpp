@@ -1330,6 +1330,7 @@ TEST_CASE("visualizer turn: the EQ's bands are taken in the front edge") {
     s.d.move(at);
     s.d.down(at);
     s.d.move({0.5f * (at.x + to.x), 0.5f * (at.y + to.y)});
+    s.d.advance(0.01);  // (it follows once a frame: VS.23)
     CHECK(band().gain.at(0.0) > db + 1.0);
     s.d.move(to);
     s.d.up(to);

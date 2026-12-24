@@ -204,7 +204,6 @@ void TurnView::sourcesChanged() {
 double TurnView::ticksPerSecond(double tick) const { return ctx_.doc()->timeline->tempoMap.bpmAt(static_cast<Ticks>(tick)) / 60.0 * static_cast<double>(kPpq); }
 
 bool TurnView::readTime(float dt) {
-  if (timed_ && pane_.holder_ != nullptr && pane_.holder_->timing()) return false;  // (it stands still under a brush)
   const PlayheadSnapshot ph = ctx_.transport().playhead();
   const double shown = pane_.plotRect().w / pane_.devicePxPerTick();
   const double now = static_cast<double>(ph.playing ? ph.tick : ctx_.startMarker());
@@ -219,11 +218,12 @@ bool TurnView::readTime(float dt) {
     const double way = end_ + slip_ * (1.0 - static_cast<double>(turn::smooth(slipWay_))) - end;
     slip_ = std::fabs(way) <= 2.0 * shown ? way : 0.0;
     slipWay_ = 0.0f;
+    ++run_;
   }
   const bool gliding = slip_ != 0.0;
   if (gliding && !jumped) {
     slipWay_ = std::min(1.0f, slipWay_ + dt / kGlideSeconds);
-    if (slipWay_ >= 1.0f) slip_ = 0.0;
+    if (slipWay_ >= 1.0f) slip_ = 0.0, ++run_;  // (a brush put down on the way was put down there: nothing between is its)
   }
   const float after = ph.playing ? 0.0f : 1.0f;
   if (!timed_) after_ = after, slip_ = 0.0;
@@ -915,12 +915,15 @@ void TurnView::onFrame(double now) {
     land();
     return;
   }
+  lastMove(true);
+  pane_.lastMove(true);
   const bool moves = readTime(dt);
   lay();
   // What was printed or edited meanwhile.
   if (playing_) {
+    carry();
     const double reach = kReach * ticksPerSecond(now_);
-    printed(PrintPicture::Look::Near, std::max(0.0, now_ - reach), now_ + kColumn);
+    if (!pane_.look()) printed(PrintPicture::Look::Near, std::max(0.0, now_ - reach), now_ + kColumn);  // (what a hand paints is in this frame)
     readNow(dt);
   } else {
     printed(PrintPicture::Look::All);
@@ -1225,6 +1228,7 @@ bool TurnView::onPointer(const PointerEvent& e) {
           zero.band = b.id, zero.gainDb = 0.0;
           if (n->gains) (void)edited_.lines->edit(zero, "Reset Band Gain");
         } else {
+          (void)moves_.last();
           dragged_ = b.id, resting_ = true, dragPress_ = e.pos, dragFrom_ = n->at;
           dragQ_ = b.q.positionAt(now_);
         }
@@ -1241,7 +1245,8 @@ bool TurnView::onPointer(const PointerEvent& e) {
     }
     case PointerType::Move:
       if (dragged_.valid()) {
-        dragNode(e);
+        wake();
+        if (!moves_.keep(e)) dragNode(e);
         return true;
       }
       if (holds) return give(e), true;
@@ -1257,6 +1262,7 @@ bool TurnView::onPointer(const PointerEvent& e) {
       if (holds) return give(e), true;
       if (dragged_.valid()) {
         if (e.button != PointerButton::Left) return true;
+        lastMove(false);
         dragged_ = {};
         edited_.lines->end(true);
         changed();
@@ -1499,6 +1505,7 @@ PlotMap TurnView::landMap() const noexcept {
   m.ticksPerPx = (window_.t1 - window_.t0) / std::max(1, m.rect.w);
   m.row0 = pane_.row0(), m.row1 = pane_.row1();
   m.scale = tree() ? tree()->scale() : 1.0f;
+  m.run = run_;
   return m;
 }
 
@@ -1540,6 +1547,8 @@ bool TurnView::give(const PointerEvent& e) {
     if (held && e.type == PointerType::Up && e.button == pane_.held_) pane_.over_ = false;  // (cancelled, and then put away)
     return held;
   }
+  // While the box glides to another place of the song, what runs by under a hand that holds a time is not what it is meant for.
+  if (pane_.holder_ != nullptr && e.type == PointerType::Move && slip_ != 0.0 && t->timing()) return true;
   std::optional<Vec2> at = held && sizing_ ? std::optional(Vec2{sizeAt_.x + e.pos.x - sizeFrom_.x, sizeAt_.y + e.pos.y - sizeFrom_.y}) : placeAt(e.pos, held);
   if (!at && held) at = hand_;
   if (!at) {
@@ -1559,10 +1568,27 @@ bool TurnView::give(const PointerEvent& e) {
   }
   const bool took = pane_.toolPointer(there, landMap(), true);
   if (pane_.holder_ != nullptr) pointed_.clear();
-  if (pane_.holder_ == nullptr) sizing_ = false, wake();  // (the time stood still)
+  if (pane_.holder_ == nullptr) sizing_ = false;
   else if (e.type == PointerType::Down) sizing_ = pane_.holder_->sizing(), sizeFrom_ = e.pos, sizeAt_ = *at;
   if (took || e.type == PointerType::Move) changed();
   return took;
+}
+
+void TurnView::lastMove(bool frame) {
+  const std::optional<PointerEvent> e = frame ? moves_.frame() : moves_.last();
+  if (!e || !dragged_.valid()) return;
+  if (frame) wake();
+  dragNode(*e);
+}
+
+// The song ran on under a hand that holds a tool: what it does there goes on, also while the pointer is still.
+void TurnView::carry() {
+  if (!pointer_ || pane_.holder_ == nullptr || !pane_.holder_->timing()) return;
+  PointerEvent e;
+  e.type = PointerType::Move;
+  e.pos = *pointer_;
+  e.mods = mods_;
+  (void)give(e);
 }
 
 void TurnView::aim(Mods mods) {

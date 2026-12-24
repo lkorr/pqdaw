@@ -13,6 +13,8 @@
 //                    there is over their Threshold: it is set from what is printed under the stroke (thresholdsFor), then in the
 //                    strip. No picture of it before it is played: the paint is a tint alone, its line is dashed
 //   Delete           the selected stroke goes; right click: the one under the pointer
+//   while it plays   (VS.23) the picture runs on under the hand: a stroke is painted over what passes there, also while the pointer is
+//                    still. Where the song jumps under it the brush is lifted: nothing is painted between the two places
 //   Esc              the stroke or the move in progress: as if it had not begun; else nothing is selected any more
 //
 // Drawn: a ring as large as the brush and, inside, where it is half as strong; the paint as a tint (also where no sound was
@@ -189,6 +191,7 @@ private:
   std::optional<ui::Vec2> ring_;           // where the ring is drawn
   ui::PointerEvent press_;
   std::shared_ptr<GrowingStroke> stroke_;  // Painting
+  uint32_t run_ = 0;                       // … PlotMap::run
   double cell_ = 8.0;                      // … its tint's cells, device px
   std::vector<Waiting> waiting_;           // in the order they were painted
   double now_ = 0.0, waitsSince_ = 0.0;    // of turn(): the last one, and when the first of waiting_ was begun (0: not since a frame)

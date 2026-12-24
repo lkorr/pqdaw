@@ -86,6 +86,7 @@ public:
   bool pointer(const ui::PointerEvent& e, const PlotMap& map) override;
   void leave() override;
   bool cancel() override;
+  bool placing() const override { return dragged_.valid(); }
   bool key(const ui::KeyEvent& e) override;
   void paint(ui::PaintContext& ctx, const PlotMap& map) override;
   void lines(const PlotMap& map, const std::function<void(const Line&)>& draw) const override;

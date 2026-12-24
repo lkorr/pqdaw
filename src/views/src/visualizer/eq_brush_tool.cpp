@@ -276,6 +276,7 @@ void EqBrushTool::resize(double size, double softness, const PlotMap& map) {
 }
 
 void EqBrushTool::paintTo(const PointerEvent& e, const PlotMap& map) {
+  if (std::exchange(run_, map.run) != map.run) stroke_->mask.lift();
   const float x = std::clamp(e.pos.x, static_cast<float>(map.rect.x), static_cast<float>(map.rect.right()));
   const float y = std::clamp(e.pos.y, static_cast<float>(map.rect.y), static_cast<float>(map.rect.bottom()));
   stroke_->mask.moveTo(std::max(0.0, map.tickAt(x)), static_cast<double>(map.hzAt(y)));
@@ -506,6 +507,7 @@ bool EqBrushTool::pointer(const PointerEvent& e, const PlotMap& picture) {
       select(nullptr);
       stroke_ = std::make_shared<GrowingStroke>(brush);
       stroke_->dynamic = strip_.settings().dynamic;
+      run_ = map.run;
       cell_ = std::clamp(std::round(strip_.settings().size * map.scale / 4.0), 2.0, 10.0);
       state_ = State::Painting;
       paintTo(e, map);
@@ -528,6 +530,7 @@ bool EqBrushTool::pointer(const PointerEvent& e, const PlotMap& picture) {
         case State::Pressed:
           if (std::hypot(e.pos.x - press_.pos.x, e.pos.y - press_.pos.y) < kSlop * map.scale) break;
           state_ = State::Moving;
+          pressTick_ = map.tickAt(press_.pos.x);  // (the picture may have run on since the press: not a way of the hand)
           is_ = shapeOf(eq_, ctx_.sampleRate());
           [[fallthrough]];
         case State::Moving: moveTo(e, map); break;

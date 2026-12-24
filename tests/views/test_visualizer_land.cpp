@@ -517,7 +517,18 @@ struct Playing : Turned {
   }
 };
 
-TEST_CASE("visualizer land: while the song plays, a stroke is where the hand is, not smeared over what runs by") {
+// What the bands of the Pad's EQ do at a moment, dB at `hz`.
+double heardAt(const Playing& s, double bar, double hz) {
+  double db = 0.0;
+  const doc::Snapshot p = s.ctx.doc();
+  const auto e = doc::paintEq(*p, s.w->target());
+  if (!e) return 0.0;
+  for (const doc::PaintBand& b : e->bands) db += doc::bellDb(b.frequency.at(bar * static_cast<double>(kBar)), b.q.at(bar * static_cast<double>(kBar)), b.gain.at(bar * static_cast<double>(kBar)), hz);
+  return db;
+}
+
+// VS.23: the land runs on under a brush: a stroke is where the pointer was over the song at each moment, also while it is still.
+TEST_CASE("visualizer land: while the song plays, the land runs on under a stroke") {
   for (const char* what : {"plays on", "the loop goes round", "is stopped", "up through the frequencies"}) {
     CAPTURE(what);
     const std::string w = what;
@@ -527,29 +538,206 @@ TEST_CASE("visualizer land: while the song plays, a stroke is where the hand is,
     const auto [bar, hz] = s.open();
     REQUIRE(bar > 0.0);
     const Vec2 p = s.turn().onLand(bar * static_cast<double>(kBar), hz), q = w[0] == 'u' ? ledTo(s, p, bar * static_cast<double>(kBar), hz * 1.5) : p;
-    const auto way = [&](int i) {  // (a hand shakes a little)
-      const float k = static_cast<float>(i) / 29.0f;
-      return Vec2{p.x + (q.x - p.x) * k + (i % 2 == 0 ? 0.5f : 0.0f), p.y + (q.y - p.y) * k};
-    };
+    const size_t steps = s.steps();
     s.d.move(p);
     s.d.down(p);
-    for (int i = 0; i < 30; ++i) {
-      s.frames(2);
-      if (i == 15 && w == "the loop goes round") s.at -= 4.0;
-      if (i == 15 && w == "is stopped") s.ctx.togglePlay();
-      s.d.move(way(i));
+    const double pressed = s.turn().window().now;
+    int still = 0;
+    double passed = 0.0;  // bars before the jump
+    for (int i = 0; i < 60; ++i) {
+      if (i == 30 && w == "the loop goes round") s.at -= 4.0;
+      if (i == 30 && w == "is stopped") s.ctx.togglePlay();
+      const double was = s.turn().window().now;
+      s.frames(1);
+      still += s.turn().window().now == was ? 1 : 0;
+      if (i == 29) passed = (s.turn().window().now - pressed) / static_cast<double>(kBar);
+      if (w[0] == 'u') s.d.move({p.x + (q.x - p.x) * static_cast<float>(i) / 59.0f, p.y + (q.y - p.y) * static_cast<float>(i) / 59.0f});
     }
+    CHECK(passed == doctest::Approx(0.25).epsilon(0.03));
     s.d.up(q);
+    CHECK(still <= (w == "is stopped" ? 30 : 0));  // (stopped, it stands where the song will begin)
     s.landed();
-    const std::vector<doc::PaintedStroke> k = s.strokesOf("Pad");
-    REQUIRE(k.size() == 1);
-    const double wide = 2.0 * 20.0 * 8.0 / s.w->print().plotRect().w, from = static_cast<double>(k[0].from) / static_cast<double>(kBar), to = static_cast<double>(k[0].to) / static_cast<double>(kBar);
-    CHECK(from == doctest::Approx(bar - 0.5 * wide).epsilon(0.004)); CHECK(to == doctest::Approx(bar + 0.5 * wide).epsilon(0.004));  // (0.04 bars)
-    // Let go, the box goes to where the song is.
+    REQUIRE(s.strokesOf("Pad").size() >= 1);
+    CHECK(s.steps() == steps + 1);
+    const double wide = 2.0 * 20.0 * 8.0 / s.w->print().plotRect().w;
+    if (w == "plays on" || w[0] == 'u') {
+      const std::vector<doc::PaintedStroke> k = s.strokesOf("Pad");
+      REQUIRE(k.size() == 1);
+      CHECK(static_cast<double>(k[0].from) / static_cast<double>(kBar) == doctest::Approx(bar - 0.5 * wide).epsilon(0.004));
+      CHECK(static_cast<double>(k[0].to) / static_cast<double>(kBar) == doctest::Approx(bar + 0.5 + 0.5 * wide).epsilon(0.004));
+      if (w == "plays on") {
+        for (const double b : {0.0, 0.2, 0.4, 0.5}) CHECK(std::fabs(heardAt(s, bar + b, hz)) > 9.0);
+      } else {
+        CHECK(std::fabs(heardAt(s, bar + 0.02, hz)) > 6.0);
+        CHECK(std::fabs(heardAt(s, bar + 0.02, hz * 1.5)) < 0.6 * std::fabs(heardAt(s, bar + 0.48, hz * 1.5)));
+      }
+    } else {
+      CHECK(std::fabs(heardAt(s, bar + 0.12, hz)) > 9.0);  // what was painted before
+      CHECK(std::fabs(heardAt(s, bar + 0.25 + 0.5 * wide + 0.1, hz)) < 0.3);
+      for (double b = bar - 3.2; b < bar - 0.5 * wide - 0.05; b += 0.1) CHECK(std::fabs(heardAt(s, b, hz)) < 0.3);  // nothing on the way
+      if (w == "the loop goes round") CHECK(std::fabs(heardAt(s, bar - 4.0 + 0.45, hz)) > 6.0);  // where it went on
+    }
     s.settle(1.0);
     CHECK(s.turn().window().now == doctest::Approx(static_cast<double>(s.ctx.playing() ? s.ctx.transport().playhead().tick : s.ctx.startMarker())));
-    CHECK(s.turn().window().t1 >= s.turn().window().now);
+    REQUIRE(s.ctx.store().undo());
+    CHECK(s.strokesOf("Pad").empty());
   }
+}
+
+// The box glides for a third of a second after a stop, a start or a loop's jump. A brush that is put down on the way is put down where the
+// pointer is over the song then, and goes on where the box has arrived: what the box went over between them is nobody's stroke.
+TEST_CASE("visualizer land: a brush that is put down while the box glides leaves nothing on the way") {
+  for (const std::string what : {"stopped", "started", "the loop went round"}) {
+    CAPTURE(what);
+    Playing s;
+    s.start(PlotMode::EqBrush);
+    s.brushOf(12.0, 20.0, 0.5);
+    if (what == "the loop went round") s.at -= 3.0;
+    else s.frames(240), s.ctx.togglePlay();
+    if (what == "started") {
+      s.settle(1.0);
+      s.transport.setPlayheadTick(static_cast<Ticks>(s.at * static_cast<double>(kBar)));
+      s.ctx.play();
+    }
+    if (what == "stopped") s.settle(0.1);
+    else s.frames(6);
+    const IRect r = s.w->print().rect();
+    const Vec2 p{static_cast<float>(r.x) + 0.5f * static_cast<float>(r.w), static_cast<float>(r.y) + 0.45f * static_cast<float>(r.h)};
+    REQUIRE(s.turn().spotAt(p).has_value());  // (on the land)
+    s.d.move(p);
+    s.d.down(p);
+    if (what == "stopped") s.settle(0.6);
+    else s.frames(36);
+    s.d.move({p.x + 1.0f, p.y});
+    s.d.up({p.x + 1.0f, p.y});
+    s.landed();
+    const std::vector<doc::PaintedStroke> k = s.strokesOf("Pad");
+    REQUIRE_FALSE(k.empty());
+    const double wide = 2.0 * 20.0 * 8.0 / s.w->print().plotRect().w;  // bars
+    double a = 1e9, b = 0.0, painted = 0.0;
+    for (const doc::PaintedStroke& o : k) a = std::min(a, static_cast<double>(o.from) / static_cast<double>(kBar)), b = std::max(b, static_cast<double>(o.to) / static_cast<double>(kBar));
+    const double hz = k.front().parts.front().hz;
+    for (double at = a; at < b; at += 0.02) painted += std::fabs(heardAt(s, at, hz)) > 1.0 ? 0.02 : 0.0;
+    CHECK(b - a > 1.0);  // (two places far from each other)
+    CHECK(painted < 2.0 * wide + 0.4);  // … each as long as the brush is wide, and what ran by since the box arrived
+    CHECK(s.steps() > 0);
+    REQUIRE(s.ctx.store().undo());
+    CHECK(s.strokesOf("Pad").empty());
+  }
+}
+
+// VS.23: the flat picture neither stops at its end under a hand that paints nor turns the page away from it: it runs on, and is a page
+// again when the hand lets go.
+TEST_CASE("visualizer: the flat picture runs on under a gesture") {
+  for (const PlotMode tool : {PlotMode::Find, PlotMode::EqLine, PlotMode::EqBrush}) {
+    CAPTURE(static_cast<int>(tool));
+    Playing s;
+    s.start(tool);
+    s.to("flat");
+    s.bars(*s.w, 8, 16);
+    s.brushOf(12.0, 20.0, 0.5);
+    s.at = 13.0;
+    s.frames(20);
+    const IRect r = s.w->print().plotRect();
+    const Vec2 p{static_cast<float>(r.x) + 0.5f * static_cast<float>(r.w), static_cast<float>(r.y) + 0.45f * static_cast<float>(r.h)};
+    const double from = s.w->print().originTick();
+    s.d.move(p);
+    s.d.down(p);
+    s.d.move({p.x + 8.0f, p.y + 6.0f});
+    const double a = s.w->print().plotMap().tickAt(p.x + 8.0f);
+    const double step = static_cast<double>(kBar) / 120.0;
+    double was = from, wasBy = 0.0;
+    int still = 0;
+    for (int i = 0; i < 480; ++i) {
+      s.frames(1);
+      const double now = s.w->print().originTick(), by = now - was;
+      CHECK(by >= 0.0);
+      CHECK(by <= 1.6 * step);                       // no page is turned
+      CHECK(std::fabs(by - wasBy) <= 0.75 * step);   // nor does it start or stop at once
+      const float x = s.w->print().xOfTick(static_cast<double>(*s.w->print().playhead()));
+      CHECK(x < static_cast<float>(r.right()) - 0.01f * static_cast<float>(r.w));
+      still += i >= 420 && by == 0.0 ? 1 : 0;
+      was = now, wasBy = by;
+    }
+    CHECK(still == 0);
+    CHECK(was - from > 1.0 * static_cast<double>(kBar));
+    const double b = a + was - from;
+    s.d.up({p.x + 8.0f, p.y + 6.0f});
+    if (tool == PlotMode::EqBrush) {
+      s.landed();
+      const std::vector<doc::PaintedStroke> k = s.strokesOf("Pad");
+      REQUIRE(k.size() == 1);
+      const double wide = 2.0 * 20.0 * 8.0 / r.w * static_cast<double>(kBar);
+      CHECK(static_cast<double>(k[0].to) == doctest::Approx(b + 0.5 * wide).epsilon(0.004));  // it went on under the pointer, which was still
+    }
+    if (tool == PlotMode::Find) continue;  // (what is highlighted stays in view)
+    s.frames(90);
+    CHECK(s.w->print().originTick() - was > 4.0 * static_cast<double>(kBar));  // the next page
+  }
+}
+
+// Taken hold of while the picture runs on, a highlight goes as far as the pointer does from then on, however long it was only held.
+TEST_CASE("visualizer: a highlight that was held before it is dragged does not leap") {
+  for (const int held : {1, 120}) {
+    CAPTURE(held);
+    Playing s;
+    s.start(PlotMode::Find);
+    s.to("flat");
+    s.bars(*s.w, 8, 16);
+    const IRect r = s.w->print().plotRect();
+    const auto at = [&](float x, float y) { return Vec2{static_cast<float>(r.x) + x * static_cast<float>(r.w), static_cast<float>(r.y) + y * static_cast<float>(r.h)}; };
+    s.d.move(at(0.45f, 0.4f));
+    s.d.down(at(0.45f, 0.4f), PointerButton::Left, 1, mod::kShift);
+    s.d.move(at(0.6f, 0.6f));
+    s.d.up(at(0.6f, 0.6f));
+    s.settle(0.3);
+    const HighlightTool& t = s.w->readout().tool(HighlightReadout::On::Song);
+    REQUIRE(t.has());
+    s.at = 15.0;  // (past three quarters: it streams)
+    s.frames(30);
+    const double origin = s.w->print().originTick();
+    const Vec2 p{s.w->print().xOfTick(0.5 * (t.shape().bounds().x0 + t.shape().bounds().x1)), at(0.5f, 0.5f).y};
+    s.d.move(p);
+    s.d.down(p);
+    s.frames(held);
+    if (held > 100) CHECK(s.w->print().originTick() - origin > 0.5 * static_cast<double>(kBar));
+    const float before = s.w->print().xOfTick(t.shape().bounds().x0);
+    s.d.move({p.x + 10.0f, p.y});
+    CHECK(s.w->print().xOfTick(t.shape().bounds().x0) - before == doctest::Approx(10.0f).epsilon(0.05));
+    s.d.up({p.x + 10.0f, p.y});
+  }
+}
+
+// VS.23: a mouse reports up to a thousand times a second: a line and a point follow it once a frame, and end where it was let go.
+TEST_CASE("visualizer land: a dragged line follows the pointer once a frame") {
+  Playing s;
+  s.start(PlotMode::EqLine);
+  const IRect r = s.w->print().rect();
+  const Vec2 p{static_cast<float>(r.x) + 0.45f * static_cast<float>(r.w), static_cast<float>(r.y) + 0.62f * static_cast<float>(r.h)};
+  s.d.move(p);
+  REQUIRE(s.turn().spotAt(p));
+  const size_t steps = s.steps();
+  s.d.down(p);
+  s.d.move({p.x, p.y + 12.0f});
+  s.frames(2);
+  int edits = 0;
+  const doc::ListenerId id = s.ctx.store().subscribe([&](const doc::StoreEvent&) { ++edits; });
+  const auto hz = [&] { return s.bandsOf("Pad").back().frequency.at(0.0); };
+  for (int i = 0; i < 30; ++i) {
+    for (int k = 0; k < 16; ++k) s.d.move({p.x, p.y + 12.0f + static_cast<float>(i) + static_cast<float>(k) / 16.0f});
+    s.d.advance(1.0 / 144.0);  // (the driver's own frame)
+  }
+  CHECK(edits >= 30);
+  CHECK(edits <= 32);
+  s.ctx.store().unsubscribe(id);
+  const double before = hz();
+  for (int k = 0; k < 16; ++k) s.d.move({p.x, p.y - 2.0f * static_cast<float>(k)});
+  s.d.up({p.x, p.y - 30.0f});
+  const double end = hz();
+  CHECK(end > before * 1.01);  // the last place counts, no frame came in between
+  s.frames(3);
+  CHECK(hz() == end);
+  CHECK(s.steps() == steps + 1);
 }
 
 TEST_CASE("visualizer land: a line that is held still while the song plays keeps its frequency") {
@@ -744,6 +932,7 @@ TEST_CASE("visualizer land: the wheel does not move the view under a line that i
   for (int i = 1; i <= 20; ++i) s.d.move({p.x - 2.0f * static_cast<float>(i), p.y + 0.5f * static_cast<float>(i)});
   const Vec2 at{p.x - 40.0f, p.y + 10.0f};
   const auto hz = [&] { return s.bandsOf("Pad").back().frequency.at(0.0); };
+  s.d.advance(0.01);  // (it follows once a frame)
   const double was = hz();
   const cam3d::Pose pose = s.turn().pose();
   for (const Mods m : {Mods{mod::kNone}, Mods{mod::kAlt}, Mods{mod::kCtrl}, Mods{mod::kCtrl | mod::kAlt}, Mods{mod::kShift}}) {

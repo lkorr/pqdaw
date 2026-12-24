@@ -408,6 +408,7 @@ TEST_CASE("VS.4b lines: a hand that slips moves nothing; past that the line is w
   const PlotMap m = s.w->print().plotMap();
   const auto higher = [&](float px) { return static_cast<double>(m.hzAt(m.yOfHz(1000.0f) - px)); };
   s.d.move({from.x, from.y - 14.0f});
+  s.d.advance(0.02);  // (it follows once a frame: VS.23)
   CHECK(s.of(line).frequency.at(0.0) == doctest::Approx(higher(14.0f)).epsilon(0.01));
   s.d.move({from.x, from.y - 2.0f});  // (it is a drag now: it goes on below kSlip)
   s.d.up({from.x, from.y - 2.0f});
