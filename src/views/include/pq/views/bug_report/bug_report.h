@@ -11,7 +11,9 @@
 //     shot_N.png           the whole window at native resolution, RGB (shotPngOptions: measured, bench/RESULTS.md)
 //     shot_N_cursor.png    a 1:1 crop around the pointer (cursorCrop) with a crosshair, so a tiny glitch stays
 //                          readable when an agent looks at a downscaled full shot
-//     project.pqd          optional: the document as it was at the first shot (unsaved edits included; no media)
+//     project.pqd          optional: the document as it was at the first shot (unsaved edits included), whole or (BR26) only
+//                          the tracks the user was on (pq/views/bug_report/report_project.h)
+//     recordings/          BR26: with it, the recordings of a song that was never saved, which go with that song
 //
 // Size budget (the user's requirement): a typical folder ≤ ~600 KB at 1920×1080, report.md ≤ ~20 KB.
 //
@@ -100,6 +102,24 @@ struct Shot {
   std::string context;  // markdown lines written under the shot's heading
 };
 
+// BR26: a recording that goes into the report with the project that plays it.
+struct Recording {
+  std::string from;    // the file, absolute
+  std::string to;      // its path in the report folder (recordings/...), which project.pqd names
+  uint64_t bytes = 0;
+};
+inline constexpr const char* kRecordingsFolder = "recordings";
+struct ProjectCopy {
+  std::string text;  // project.pqd (empty: none)
+  std::vector<Recording> recordings;
+  bool empty() const noexcept { return text.empty(); }
+  uint64_t recordedBytes() const noexcept {
+    uint64_t n = 0;
+    for (const Recording& r : recordings) n += r.bytes;
+    return n;
+  }
+};
+
 struct Draft {
   std::vector<Shot> shots;
   std::string text;
@@ -109,13 +129,19 @@ struct Draft {
   // Everything after `## Screenshots` in a NEW report (## Context, ## Recent input, ## Recent status messages), captured at
   // the first shot. Unused when appending (the ticket's own stays as it is).
   std::string trailer;
-  std::string project;           // the serialized document at the first shot (empty: none)
+  ProjectCopy project;           // the document at the first shot
+  ProjectCopy tracks;            // BR26: with only the tracks the user was on then (empty: nothing to choose)
+  std::string tracksLabel;       // “4 Audio”, or "3 tracks"
+  std::string tracksCut;         // the tracks left out that those had a cable to or from ("": none)
   bool attachProject = false;
+  bool onlyTracks = false;       // `tracks` instead of `project`
+  const ProjectCopy& attached() const noexcept { return onlyTracks && !tracks.empty() ? tracks : project; }
   bool empty() const noexcept { return shots.empty() && text.empty() && tags.empty(); }
 };
 
 // Projects up to this size are attached by default (above: off, the checkbox shows the size).
-inline constexpr size_t kAttachProjectDefaultLimit = 1u << 20;
+// (BR26: 8 MB. At 1 MB the user's longer songs, 1.2 to 3 MB, went without a project.)
+inline constexpr size_t kAttachProjectDefaultLimit = 8u << 20;
 
 // ---- folders ----------------------------------------------------------------------------------------------------------
 
@@ -124,7 +150,10 @@ std::filesystem::path kindRoot(const std::filesystem::path& root, bool suggestio
 
 struct WriteResult {
   std::filesystem::path dir;
-  uint64_t bytes = 0;            // written by this call
+  uint64_t bytes = 0;            // written by this call, without the recordings (project.pqd: what it takes packed)
+  size_t recordings = 0;         // BR26: kept with the project, and their size
+  uint64_t recordedBytes = 0;
+  std::vector<std::string> notKept;  // "<file>: <why>"; the report says so and is written all the same
   std::vector<int> shotNumbers;  // the N of each shot_N.png written
 };
 // Writes a new report (d.target empty) into kindRoot(root, d.suggestion)/<folderStamp> (a "_2", "_3" ... suffix when

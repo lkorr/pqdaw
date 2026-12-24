@@ -28,6 +28,7 @@
 #include "pq/engine/callback_stats.h"
 #include "pq/engine/stream_trace.h"
 #include "pq/speech/dictation.h"
+#include "pq/views/bug_report/report_project.h"
 #include "pq/views/shell/shell.h"
 
 namespace pq::app {
@@ -337,23 +338,24 @@ void BugReporter::onKey(bool shift, Result<ui::Image> frame, const BugWindowInfo
     const bool first = draft_.shots.empty() && draft_.trailer.empty();
     if (first) {
       draft_.trailer = firstShotContext(info);
-      // The document as it is now (unsaved edits included), samples' relative paths made absolute so the copy opens
-      // from the report folder with every sample where it is.
-      doc::Project copy = *ctx_->settledDoc();
-      if (copy.samples && !copy.samples->empty()) {
-        auto list = std::make_shared<doc::SampleList>(*copy.samples);
-        for (doc::SampleRef& r : *list)
-          if (!doc::isAbsoluteSamplePath(r.path)) r.path = doc::absoluteSamplePath(r.path, ctx_->projectDir());
-        copy.samples = std::move(list);
-      }
-      if (auto text = doc::serializeProject(copy, ctx_->store().view())) {
-        draft_.project = std::move(*text);
-        draft_.attachProject = draft_.project.size() <= br::kAttachProjectDefaultLimit;
-        draft_.trailer.insert(draft_.trailer.find("\n## Recent input"),
-                              "- project copy: `project.pqd` when attached (the document at this shot; sample paths made absolute); "
-                              "reopen with `pqdaw --project <this folder>`\n");
+      // The document as it is now (unsaved edits included), so the copy opens from the report folder with every sample.
+      const doc::Snapshot whole = ctx_->settledDoc();
+      const std::string unsaved = link_ != nullptr ? link_->unsavedRoot() : std::string();
+      const auto copyOf = [&](const doc::Project& p) { return br::copyProject(p, ctx_->store().view(), ctx_->projectDir(), unsaved); };
+      if (auto copy = copyOf(*whole)) {
+        draft_.project = std::move(*copy);
+        draft_.attachProject = draft_.project.text.size() <= br::kAttachProjectDefaultLimit;
+        // BR26: the same with only the tracks the user is on, for the panel's switch.
+        auto part = br::onlyTracks(whole, br::tracksInView(*shell_));
+        if (part && part->project) {
+          if (auto few = copyOf(*part->project)) draft_.tracks = std::move(*few);
+          draft_.tracksLabel = std::move(part->label);
+          for (const std::string& t : part->cut) draft_.tracksCut += (draft_.tracksCut.empty() ? "" : ", ") + t;
+        } else if (!part) {
+          problem = "Only the whole project can be attached: " + part.error().message;
+        }
       } else {
-        problem = "The project could not be serialized: " + text.error().message;
+        problem = "The project could not be serialized: " + copy.error().message;
       }
     }
     inputAtLastShot_ = input_.total();
@@ -529,8 +531,14 @@ void BugReporter::onWritten(Result<br::WriteResult> r) {
     return;
   }
   lastWritten_ = utf8Of(r->dir);
-  char b[64];
-  std::snprintf(b, sizeof b, " (%.0f KB)", static_cast<double>(r->bytes) / 1024.0);
+  char b[160];
+  int n = std::snprintf(b, sizeof b, " (%.0f KB", static_cast<double>(r->bytes) / 1024.0);
+  if (r->recordings > 0)
+    n += std::snprintf(b + n, sizeof b - static_cast<size_t>(n), " + %zu recording%s, %.1f MB", r->recordings, r->recordings == 1 ? "" : "s",
+                       static_cast<double>(r->recordedBytes) / (1024.0 * 1024.0));
+  if (!r->notKept.empty())
+    n += std::snprintf(b + n, sizeof b - static_cast<size_t>(n), "; %zu NOT kept, see report.md", r->notKept.size());
+  std::snprintf(b + n, sizeof b - static_cast<size_t>(n), ")");
   ctx_->setStatus("Bug report written: " + lastWritten_ + b);
   std::printf("pqdaw: bug report written: %s%s\n", lastWritten_.c_str(), b);
 }

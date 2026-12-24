@@ -1537,6 +1537,9 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] BR25.C 👁 Groove does nothing for the user (ticket 23-26-54) (on main 2026-12-24; notes a groove pushes past a clip's end follow)
 - [x] BR25.D 👁 A click on a clip always puts the marker at the nearest division; Live's keys slide a clip's content; waveforms without the RMS shape (tickets 23-31-30, 23-33-20, 22-36-58) *(on main 2026-12-24)*
 
+## BR26 · Bug reports that stay complete (user, 2026-12-24)
+- [x] BR26 👁 An F12 report keeps the recordings of a song never saved (hard links: one copy on the disk for all reports of a session), and "Only …" limits the project to the tracks the user is on; attached by default up to 8 MB (was 1 MB)
+
 ## AU1224 · Follow-ups of the audit of 2026-12-24 (docs/reviews/AU-1224.md)
 - [ ] AU1224.1 Racks, second part: an effect behind a chain's deleted instrument gets the notes and is replaced by the next one; an effect rack of several chains loses all but its first in a chain without an instrument, or when anything in its chain is moved *(written and reviewed, in round C2)*
 - [ ] AU1224.2 A wavetable swap fades in every chunk (thin buzz while a baked control is dragged, a step in feedback loops) *(written and reviewed, in round C2)*
@@ -1545,7 +1548,7 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [ ] AU1224.5 Racks, silent or odd cases, by reading: an instrument dragged out to the left of its rack is silent; an empty Instrument Rack in a chain, dragged out from in front of an effect, leaves it the notes; a group that holds only an instrument passes the notes out as audio once it is deleted; a hand-made group with an Envelope deleted in front of a Math leaves the Math without the notes
 - [ ] AU1224.6 The first save to another drive copies the takes on the UI thread (about 12 s for 10 min of stereo at 20 MB/s, computed): a job like Collect; plan in the set's report
 - [ ] AU1224.7 Automation in parts of 64 frames (jitspeed-1): measure the upper bound first; only from 0.3 % of a core
-- [ ] AU1224.8 F12 reports keep the takes of an unsaved project (hard links beside project.pqd); the recovery window says when another project plays from that folder
+- [ ] AU1224.8 The recovery window says when another project plays from that folder (F12 reports keep an unsaved project's takes since BR26)
 - [ ] AU1224.9 `Library::deleteWavetable` erases for good: use the Recycle Bin like the browser's Delete
 - [ ] AU1224.10 A mapped hardware knob for a groove's Swing, Hardness or Mode is not heard where the lane has points
 - [ ] AU1224.11 Cables inside the cream group of the theme Mandala Tiles are cream on cream (about 1.1 : 1)

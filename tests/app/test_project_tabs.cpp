@@ -803,6 +803,78 @@ TEST_CASE("app-8 tabs: an unchanged untitled project with a take in its folder i
   }
 }
 
+TEST_CASE("BR26 tabs: a report of an untitled song keeps its recordings when the song is closed without saving, and opens with them") {
+  App a;
+  views::ViewContext& c = a.ctx();
+  const fs::path folder(std::u8string(c.unsavedRecordingDir().begin(), c.unsavedRecordingDir().end()));
+  fs::create_directories(folder);
+  const auto recorded = [&](const std::string& name) {
+    auto t = doc::ops::createTrack(*c.doc(), c.store().ids(), doc::TrackKind::Audio, {}, name);
+    REQUIRE(t.ok());
+    REQUIRE(c.store().dispatch(t->command).ok());
+    const fs::path file = folder / (name + ".wav");
+    std::ofstream(file, std::ios::binary) << "RIFF " << name;
+    doc::SampleRef s;
+    s.id = c.store().ids().sample();
+    s.path = utf8(file);
+    s.size = fs::file_size(file);
+    s.frames = 48000;
+    s.displayName = name;
+    REQUIRE(c.store().dispatch(doc::AddSample{s}).ok());
+    const doc::ops::NewAudioClip nc{t->tracks.at(0), 0, s.id, {}};
+    auto clip = doc::ops::addAudioClips(*c.doc(), c.store().ids(), {}, std::span<const doc::ops::NewAudioClip>(&nc, 1));
+    REQUIRE(clip.ok());
+    REQUIRE(c.store().dispatch(clip->command).ok());
+    return t->tracks.at(0);
+  };
+  const doc::TrackId vox = recorded("Vox");
+  (void)recorded("Bass");
+  c.setSelectedTracks({vox});
+  a.pump();
+
+  BugReporter* bug = a.app->bugReporter();
+  REQUIRE(bug != nullptr);
+  const auto report = [&](bool only) {
+    ui::Image shot;
+    shot.width = shot.height = 8;
+    shot.rgba.assign(8 * 8 * 4, 128);
+    bug->onKey(false, std::move(shot), {});
+    REQUIRE(bug->panel() != nullptr);
+    CHECK(bug->draft().attachProject);
+    CHECK(bug->draft().project.recordings.size() == 2);
+    CHECK(bug->draft().tracks.recordings.size() == 1);
+    CHECK(bug->draft().tracksLabel == "\xE2\x80\x9CVox\xE2\x80\x9D");
+    CHECK_FALSE(bug->draft().onlyTracks);
+    bug->draft().onlyTracks = only;
+    bug->submit();
+    bug->waitForWrite();
+    a.pump();
+    REQUIRE(bug->lastError().empty());
+    return bug->lastWritten();
+  };
+  const std::string whole = report(false), one = report(true);
+  REQUIRE(whole != one);
+  CHECK(c.status().find("1 recording, ") != std::string::npos);
+
+  a.dialogs.choice["Untitled"] = views::SaveChoice::Discard;
+  a.press(key::kF1 + 3, mod::kCtrl);  // Ctrl+F4, "Don't Save"
+  REQUIRE(a.dialogs.asked.size() == 1);
+  CHECK_FALSE(fs::exists(folder / "Vox.wav"));
+
+  const auto opened = [&](const std::string& dir) {
+    a.app->openTab(dir);
+    a.pump();
+    REQUIRE(a.ctx().projectDir() == dir);
+    CHECK(a.ctx().missingSamples().empty());
+    return doc::samplesOf(*a.ctx().doc()).size();
+  };
+  CHECK(opened(whole) == 2);
+  CHECK(hasTrack(a.ctx(), "Bass"));
+  CHECK(opened(one) == 1);
+  CHECK(hasTrack(a.ctx(), "Vox"));
+  CHECK_FALSE(hasTrack(a.ctx(), "Bass"));
+}
+
 TEST_CASE("app-8 tabs: when the bin refuses the takes the autosave stays with them") {
   App a;
   a.app->newTab();

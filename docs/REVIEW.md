@@ -5314,3 +5314,9 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Discarded takes go to the Recycle Bin. "Don't save" and "Discard" are still the words to be careful with.
 - Tell me: whether the faint snowflake is clear, and whether typing "5" on a 20 Hz to 20 kHz control should mean 5 kHz (now) or stop at 20 Hz.
 - Not tried in the live app.
+
+## BR26 · Bug reports that stay complete (2026-12-24)
+- F12 on a song you never saved: beside Attach project is "Only <track>" (the track open in the circuit view, else the selected ones), and the size with the recordings.
+- Open a report's folder with Ctrl+O: the recordings play, also after the song was closed with "Don't save".
+- Tell me: whether "Only" should be on by default for songs with many recordings.
+- Not tried in the live app.

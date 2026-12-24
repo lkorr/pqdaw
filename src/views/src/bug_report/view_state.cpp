@@ -14,6 +14,7 @@
 #include "pq/views/audio_clip/audio_clip_view.h"
 #include "pq/views/browser/browser_panel.h"
 #include "pq/views/bug_report/bug_report.h"
+#include "pq/views/bug_report/report_project.h"
 #include "pq/views/circuit/circuit_canvas.h"
 #include "pq/views/circuit/circuit_editor.h"
 #include "pq/views/circuit/circuit_viewer.h"
@@ -118,6 +119,13 @@ std::string widgetChain(const Widget* leaf) {
     s += " " + rectText(w.rect());
   }
   return s.empty() ? "(none)" : s;
+}
+
+std::vector<doc::TrackId> tracksInView(Shell& shell) {
+  if (Widget* root = shell.tree().root())
+    if (const auto* patch = findShown<project_patch::ProjectPatchView>(*root); patch != nullptr && !patch->shownTracks().empty())
+      return {patch->shownTracks().begin(), patch->shownTracks().end()};
+  return shell.context().selectedTracks();
 }
 
 std::string describeShot(Shell& shell, ui::Vec2 pointer, bool pointerInside) {

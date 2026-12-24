@@ -13,12 +13,20 @@
 #include <utility>
 
 #include "pq/core/file_io.h"
+#include "pq/views/bug_report/report_project.h"
+#include "pq/views/clipboards.h"
 
 namespace pq::views::bugreport {
 
 namespace fs = std::filesystem;
 
 namespace {
+
+fs::path pathOfUtf8(std::string_view s) { return fs::path(std::u8string(s.begin(), s.end())); }
+std::string utf8OfPath(const fs::path& p) {
+  const std::u8string s = p.generic_u8string();
+  return std::string(s.begin(), s.end());
+}
 
 constexpr const char* kSuggestDir = "suggestions";
 constexpr const char* kFixedDir = "fixed";
@@ -429,6 +437,51 @@ void removeAll(const std::vector<fs::path>& files) {
   for (const fs::path& p : files) fs::remove(p, ec);
 }
 
+// BR26: the recordings into the report folder. Before the pictures, whose PNGs take a while: the song may be closed right
+// after Submit, and its recordings with it. One that cannot be kept costs neither the others nor the report.
+void keepRecordings(const fs::path& dir, const ProjectCopy& c, WriteResult& r, std::vector<fs::path>& written) {
+  std::vector<fs::path> made;  // in the report folder
+  for (const Recording& rec : c.recordings) {
+    const fs::path in = pathOfUtf8(rec.to), to = dir / in;
+    std::error_code ec;
+    if (!fs::exists(to, ec)) {  // (there: an earlier project of this ticket has it)
+      if (!fs::exists(pathOfUtf8(rec.from), ec)) {
+        r.notKept.push_back(rec.from + ": it was gone when the report was submitted");
+        continue;
+      }
+      if (auto kept = linkOrCopy(rec.from, utf8OfPath(to.parent_path())); !kept) {
+        r.notKept.push_back(rec.from + ": " + kept.error().message);
+        continue;
+      }
+      made.push_back(in);
+    }
+    ++r.recordings;
+    r.recordedBytes += rec.bytes;
+  }
+  for (const fs::path& f : made) written.push_back(dir / f);
+  for (const fs::path& f : made)  // the folders behind their files: removeAll takes those that are empty by then
+    for (fs::path in = f.parent_path(); !in.empty(); in = in.parent_path()) written.push_back(dir / in);
+}
+
+std::string megabytes(uint64_t bytes) {
+  char b[32];
+  std::snprintf(b, sizeof b, "%.1f MB", static_cast<double>(bytes) / (1024.0 * 1024.0));
+  return b;
+}
+
+// The lines under the one that names the project's file: what it holds, and what became of its recordings.
+std::string projectLines(const Draft& d, const WriteResult& r) {
+  std::string s;
+  if (&d.attached() == &d.tracks)
+    s += "- it holds only " + d.tracksLabel + ", with the groups around it, the return tracks and the master" +
+         (d.tracksCut.empty() ? std::string() : "; cables cut, to or from: " + d.tracksCut) + "\n";
+  if (r.recordings > 0)
+    s += "- unsaved recordings: " + std::to_string(r.recordings) + (r.recordings == 1 ? " file, " : " files, ") + megabytes(r.recordedBytes) + " in `" +
+         kRecordingsFolder + "/`, played from there (to go on with the song elsewhere: File > Collect All and Save after Save As)\n";
+  for (const std::string& n : r.notKept) s += "- recording NOT kept: " + n + "\n";
+  return s;
+}
+
 }  // namespace
 
 Result<WriteResult> writeReport(const fs::path& root, const Draft& d, std::string_view folderStamp,
@@ -446,23 +499,26 @@ Result<WriteResult> writeReport(const fs::path& root, const Draft& d, std::strin
     for (fs::directory_iterator it(d.target, ec), end; !ec && it != end; it.increment(ec))
       top = std::max(top, shotIndex(it->path().filename().string()));
     r.dir = d.target;
+    const bool attach = d.attachProject && !d.attached().empty();
+    if (attach) keepRecordings(d.target, d.attached(), r, written);
     std::string sections;
     const std::string added = "- added: " + std::string(humanStamp) + "\n";
     if (Status st = writeShots(d.target, d, top + 1, added, sections, r, written); !st) {
       removeAll(written);
       return std::move(st).error();
     }
-    if (d.attachProject && !d.project.empty()) {
+    if (attach) {
+      const std::string& text = d.attached().text;
       // Never overwrite: a ticket's first project stays; later ones are named after their first shot.
       const bool have = fs::exists(d.target / "project.pqd", ec);
       const std::string name = have ? "project_shot" + std::to_string(top + 1) + ".pqd" : "project.pqd";
-      if (Status st = writeFileAtomic(d.target / name, d.project.data(), d.project.size()); !st) {
+      if (Status st = writeFileAtomic(d.target / name, text.data(), text.size()); !st) {
         removeAll(written);
         return std::move(st).error();
       }
       written.push_back(d.target / name);
-      r.bytes += d.project.size();
-      sections += "- project at shot " + std::to_string(top + 1) + ": `" + name + "`\n\n";
+      r.bytes += packFile(d.target / name);
+      sections += "- project at shot " + std::to_string(top + 1) + ": `" + name + "`\n" + projectLines(d, r) + "\n";
     }
     const std::string out = composeReportMd(*m, d.text, tags, sections);
     if (Status st = writeFileAtomic(d.target / "report.md", out.data(), out.size()); !st) {
@@ -491,15 +547,24 @@ Result<WriteResult> writeReport(const fs::path& root, const Draft& d, std::strin
     fs::remove(dir, e);  // only if empty: the folder this call made
     return std::move(st).error();
   };
+  const bool attach = d.attachProject && !d.attached().empty();
+  if (attach) keepRecordings(dir, d.attached(), r, written);
   if (Status st = writeShots(dir, d, 1, {}, sections, r, written); !st) return fail(std::move(st));
-  if (d.attachProject && !d.project.empty()) {
-    if (Status st = writeFileAtomic(dir / "project.pqd", d.project.data(), d.project.size()); !st) return fail(std::move(st));
+  if (attach) {
+    const std::string& text = d.attached().text;
+    if (Status st = writeFileAtomic(dir / "project.pqd", text.data(), text.size()); !st) return fail(std::move(st));
     written.push_back(dir / "project.pqd");
-    r.bytes += d.project.size();
+    r.bytes += packFile(dir / "project.pqd");
   }
   ReportMd m;
   m.pre = reportTitle(d.suggestion, humanStamp);
   m.tail = d.trailer;
+  if (!d.project.empty()) {
+    const std::string line = attach ? "- project copy: `project.pqd` (the document at the first shot; sample paths made absolute); reopen with "
+                                      "`pqdaw --project <this folder>`\n" + projectLines(d, r)
+                                    : std::string("- project copy: none (Attach project was off)\n");
+    m.tail.insert(std::min(m.tail.find("\n## Recent input"), m.tail.size()), line);
+  }
   const std::string out = composeReportMd(m, d.text, tags, sections);
   if (Status st = writeFileAtomic(dir / "report.md", out.data(), out.size()); !st) return fail(std::move(st));
   r.bytes += out.size();
