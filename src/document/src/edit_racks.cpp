@@ -112,6 +112,8 @@ Status relay(Steps& k, IdSource& ids, DeviceId chain, const std::vector<DeviceId
              bool instrumentFirst, bool voiceChains) {
   const DeviceLoc loc = findDevice(k.doc(), chain);
   if (loc.track == nullptr) return notFound("chain not found");
+  // (Read before the links go: by them a nested rack's chains are one stage.)
+  const std::vector<Stage> user = stagesOf(k.doc(), *loc.track, devices);
   std::vector<Command> steps;
   for (const Wire& w : wiresOf(k.doc()))
     if (seriesLink(*loc.track, chain, w)) steps.push_back(RemoveWire{w.id});
@@ -124,7 +126,6 @@ Status relay(Steps& k, IdSource& ids, DeviceId chain, const std::vector<DeviceId
   };
   const DeviceId keyZ = member(RackRole::KeyZone), velZ = member(RackRole::VelocityZone),
                  selZ = member(RackRole::SelectZone), mixer = member(RackRole::Mixer);
-  std::vector<Stage> user = stagesOf(k.doc(), *findDevice(k.doc(), chain).track, devices);
   std::vector<Stage> stages;
   int32_t voiceEnd = -1;  // the stage whose out wire is single-signal
   bool feed = true;
@@ -668,6 +669,7 @@ EditResult setChainZone(const Project& p, IdSource& ids, DeviceId chain, ZoneKin
   const bool fi = instrumentFirst(p, c->rack, c->chain);
   if (off) {
     if (!zg.valid()) return e;
+    PQ_DOC_TRY(detach(k, ids, nullptr, zg));  // (joined there first: a rack beside it is still one when the chain is laid again)
     PQ_DOC_TRY(k.add(RemoveDevice{zg}));
     PQ_DOC_TRY(relayChain(k, ids, c->rack, c->chain, idsOf(c->chain.devices), fi));
   } else if (zg.valid()) {  // a drag: the four values (param writes)
@@ -712,6 +714,7 @@ EditResult setKeyZoneUnit(const Project& p, IdSource& ids, DeviceId rack, KeyZon
     PQ_DOC_TRY(k.add(SetDeviceSetting{c.id, std::string(kKeyUnitSetting),
                                       unit == KeyZoneUnit::Degree ? std::optional<double>(1.0) : std::nullopt}));
     if (c.keyZone.valid()) {  // a key unit change resets the key zones (T4.8)
+      PQ_DOC_TRY(detach(k, ids, nullptr, c.keyZone));  // (as setChainZone)
       PQ_DOC_TRY(k.add(RemoveDevice{c.keyZone}));
       PQ_DOC_TRY(relayChain(k, ids, r->rack, c, idsOf(c.devices), instrumentFirst(p, r->rack, c)));
     }

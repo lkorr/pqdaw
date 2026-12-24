@@ -317,6 +317,14 @@ EditResult toggleDevicesActive(const Project& p, std::span<const DeviceId> devic
   return setDevicesActive(p, devices, !anyActive);
 }
 
+bool detail::instrumentByContent(const std::vector<DevicePtr>& list, const Device& d) {
+  if (d.kind == DeviceKind::Instrument) return true;
+  if (!isGroupDevice(d)) return false;
+  if (d.module == kDefaultInstrumentKey) return true;
+  if (const ModuleInfo* m = d.module.empty() ? nullptr : findModule(d.module)) return m->instrument;
+  return playsWholeNotes(list, d.id);
+}
+
 // ---- AQ.7: the Device view's copies (edit_devices.h) ---------------------------------------------------------------------
 
 namespace {
@@ -331,16 +339,6 @@ bool passesSignal(const BlockSet& set, const Device& d) {
     out = out || (w.to == d.id && w.param == kGroupOutPort);
   }
   return in && out;
-}
-
-// Whether `d` of `list` is an instrument wherever the notes reach it: a device of that kind, a group by its module, a
-// user's own group when it plays whole notes (the Envelope module follows the gate too, but it is no instrument).
-bool instrumentByContent(const std::vector<DevicePtr>& list, const Device& d) {
-  if (d.kind == DeviceKind::Instrument) return true;
-  if (!isGroupDevice(d)) return false;
-  if (d.module == kDefaultInstrumentKey) return true;
-  if (const ModuleInfo* m = d.module.empty() ? nullptr : findModule(d.module)) return m->instrument;
-  return playsWholeNotes(list, d.id);
 }
 
 // Where a top-level block of a set goes: `group` it sits in (a rack chain: its place is in that chain's series), its

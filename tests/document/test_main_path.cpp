@@ -16,6 +16,7 @@
 #include "pq/document/devices.h"
 #include "pq/document/edit_devices.h"
 #include "pq/document/edit_meta.h"
+#include "pq/document/edit_modules.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/modules.h"
 #include "pq/document/modules_imager.h"
@@ -698,6 +699,50 @@ TEST_CASE("AQ.13: blocks to another track: a member leaves its group first, a gr
   const auto none = ops::moveDevicesToTrack(d.doc(), d.store.ids(), &library(), std::array{d.inst}, bass);
   REQUIRE(none.ok());
   CHECK(none->empty());
+}
+
+// AU.8b: a block on a synth's pitch goes: what is behind it gets the notes of the group's In again, whatever it is.
+TEST_CASE("dissolve (AU.8b): an Envelope deleted from the Basic Synth's pitch: the In feeds what was behind it again") {
+  Doc d;
+  const auto in = [&] {  // what the synth's In feeds (once each)
+    std::vector<uint32_t> out;
+    for (const Wire& w : wiresOf(d.doc()))
+      if (!w.fromNoteSource() && w.from == d.inst && w.port == kGroupInPort && !w.toMixer()) out.push_back(w.to.value);
+    return out;
+  };
+  const auto onPitch = [&](DeviceId block) {  // right behind the In
+    WireId pitch;
+    for (const Wire& w : wiresOf(d.doc()))
+      if (!w.fromNoteSource() && w.from == d.inst && w.port == kGroupInPort && !w.toMixer()) pitch = w.id;
+    d.edit(ops::spliceIntoWire(d.doc(), d.store.ids(), &library(), block, pitch));
+    REQUIRE(findDevice(d.doc(), block).device->group == d.inst);
+    REQUIRE(in() == std::vector<uint32_t>{block.value});
+  };
+  REQUIRE(in().size() == 1);
+  DeviceId behind{in().front()};
+  REQUIRE(findDevice(d.doc(), behind).device->name == "Phase Accumulator");
+  SUBCASE("the oscillator") {}
+  SUBCASE("a Math") {
+    behind = d.add("math", ops::kOffPath);
+    d.edit(ops::setMathEquation(d.doc(), d.store.ids(), behind, "A * 2"));
+    onPitch(behind);
+  }
+  SUBCASE("a multiply atom in a group") {
+    const DeviceId mul = d.edit(ops::addDevice(d.doc(), d.store.ids(), d.keys, "atom:mul", DeviceKind::AudioEffect, ops::kOffPath)).devices.at(0);
+    onPitch(mul);
+    d.edit(ops::groupInCircuit(d.store.current(), d.store.ids(), library(), std::vector<DeviceId>{mul}));
+    behind = findDevice(d.doc(), mul).device->group;
+    REQUIRE(behind != d.inst);
+    REQUIRE(in() == std::vector<uint32_t>{behind.value});
+  }
+  const DeviceId env = d.add("envelope", ops::kOffPath);
+  onPitch(env);
+  d.edit(ops::dissolveDevices(d.doc(), d.store.ids(), &library(), std::vector<DeviceId>{env}));
+  CHECK(in() == std::vector<uint32_t>{behind.value});
+  REQUIRE(d.store.undo());
+  CHECK(in() == std::vector<uint32_t>{env.value});
+  REQUIRE(d.store.redo());
+  CHECK(in() == std::vector<uint32_t>{behind.value});
 }
 
 // BR.L (bug 2026-11-21_12-16-20: "this patch explodes when the delay line is inside the instrument group rather than

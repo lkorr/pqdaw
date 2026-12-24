@@ -657,6 +657,198 @@ TEST_CASE("racks (AU.8b): effects in an Instrument Rack's chain without an instr
   }
 }
 
+namespace {
+// An Instrument Rack with two chains on the MIDI track; what a chain holds and its cables, as raw ids (a failure prints them).
+struct TwoChains : Rig {
+  DeviceId rack, other;
+  TwoChains() {
+    rack = edit(ops::addRack(doc(), store.ids(), midi, true)).devices.at(0);
+    other = edit(ops::addChain(doc(), store.ids(), rack)).devices.at(0);
+  }
+  DeviceId add(DeviceId chain, const char* item, DeviceKind kind = DeviceKind::AudioEffect) {
+    return edit(ops::addToChain(doc(), store.ids(), chain, item, kind)).devices.at(0);
+  }
+  static std::string text(std::initializer_list<DeviceId> ids) {
+    std::string s;
+    for (const DeviceId x : ids) s += std::to_string(x.value) + " ";
+    return s;
+  }
+  std::string in(DeviceId chain) const {
+    const std::optional<RackInfo> k = rackOf(doc(), chain);
+    REQUIRE(k);
+    std::string s;
+    for (const Device* d : k->findChain(chain)->devices) s += std::to_string(d->id.value) + " ";
+    return s;
+  }
+  bool cabled(DeviceId from, std::string_view port, DeviceId to) const {
+    const auto& ws = wiresOf(doc());
+    return std::any_of(ws.begin(), ws.end(), [&](const Wire& w) {
+      return w.from == from && w.port == port && !w.toMixer() && w.to == to && w.param == kMainPort;
+    });
+  }
+  // Nothing in `chain` reads its In (a rack's chain with no instrument).
+  bool waits(DeviceId chain) const {
+    const auto& ws = wiresOf(doc());
+    return std::none_of(ws.begin(), ws.end(), [&](const Wire& w) { return w.from == chain && w.port == kGroupInPort; });
+  }
+};
+}  // namespace
+
+TEST_CASE("racks (AU.8b): the instrument leaves a chain: the effects behind it wait for the next one, without the notes") {
+  TwoChains r;
+  const DeviceId op = r.add(r.rack, "module:operator", DeviceKind::Instrument);
+  const DeviceId util = r.add(r.rack, "module:utility"), sat = r.add(r.rack, "module:saturator");
+  REQUIRE(r.in(r.rack) == r.text({op, util, sat}));
+  REQUIRE(r.cabled(r.rack, kGroupInPort, op));
+  DeviceId first = util;  // of what is left
+  SUBCASE("deleted") { r.edit(ops::dissolveDevices(r.doc(), r.store.ids(), &library(), std::vector<DeviceId>{op})); }
+  SUBCASE("deleted with the effect behind it") {
+    r.edit(ops::dissolveDevices(r.doc(), r.store.ids(), &library(), std::vector<DeviceId>{op, util}));
+    first = sat;
+  }
+  SUBCASE("deleted after the effect behind it") {
+    r.edit(ops::dissolveDevices(r.doc(), r.store.ids(), &library(), std::vector<DeviceId>{util, op}));
+    first = sat;
+  }
+  SUBCASE("deleted, key and velocity zones on the chain") {
+    r.edit(ops::setChainZone(r.doc(), r.store.ids(), r.rack, ZoneKind::Key, Zone{100.0, 100.0, 1000.0, 1000.0}));
+    r.edit(ops::setChainZone(r.doc(), r.store.ids(), r.rack, ZoneKind::Velocity, Zone{0.0, 0.0, 100.0, 110.0}));
+    r.edit(ops::dissolveDevices(r.doc(), r.store.ids(), &library(), std::vector<DeviceId>{op}));
+  }
+  SUBCASE("moved to the other chain") {
+    r.edit(ops::moveIntoChain(r.doc(), r.store.ids(), op, kAppend, r.other));
+    CHECK(r.in(r.other) == r.text({op}));
+  }
+  SUBCASE("moved out to the path") { r.edit(ops::moveOnPath(r.doc(), r.store.ids(), &library(), op, {}, kAppend)); }
+  const std::string left = first == util ? r.text({util, sat}) : r.text({sat});
+  const auto waiting = [&] {
+    CHECK(r.in(r.rack) == left);
+    CHECK(r.waits(r.rack));
+    CHECK_FALSE(rackOf(r.doc(), r.rack)->findChain(r.rack)->fed);
+    CHECK_FALSE(rackOf(r.doc(), r.rack)->voiceChains);
+  };
+  waiting();
+  REQUIRE(r.store.undo());
+  CHECK(r.in(r.rack).starts_with(r.text({op})));
+  CHECK(r.cabled(r.rack, kGroupInPort, op));
+  REQUIRE(r.store.redo());
+  waiting();
+  // The next instrument goes in front of them and replaces nothing.
+  const DeviceId next = r.add(r.rack, "module:operator", DeviceKind::Instrument);
+  CHECK(r.in(r.rack) == r.text({next}) + left);
+  CHECK(r.cabled(r.rack, kGroupInPort, next));
+  CHECK_FALSE(r.cabled(r.rack, kGroupInPort, first));
+  REQUIRE(r.store.undo());
+  waiting();
+}
+
+TEST_CASE("racks (AU.8b): a synth cabled by hand in a chain keeps its pitch when an Envelope before it goes") {
+  TwoChains r;
+  const DeviceId op = r.add(r.rack, "module:operator", DeviceKind::Instrument);
+  const auto first = [&](const char* module) {  // a block right behind the chain's In
+    const DeviceId x = test_blocks::addModule(r.store, r.midi, module, ops::kOffPath);
+    WireId in;
+    for (const Wire& w : wiresOf(r.doc()))
+      if (w.from == r.rack && w.port == kGroupInPort) in = w.id;
+    r.edit(ops::spliceIntoWire(r.doc(), r.store.ids(), &library(), x, in));
+    REQUIRE(r.cabled(r.rack, kGroupInPort, x));
+    return x;
+  };
+  const DeviceId osc = first("phase_acc"), math = first("math"), env = first("envelope");
+  REQUIRE(r.in(r.rack) == r.text({env, math, osc, op}));
+  r.edit(ops::dissolveDevices(r.doc(), r.store.ids(), &library(), std::vector<DeviceId>{env}));
+  CHECK(r.cabled(r.rack, kGroupInPort, math));
+  CHECK(r.in(r.rack) == r.text({math, osc, op}));
+  REQUIRE(r.store.undo());
+  CHECK(r.cabled(r.rack, kGroupInPort, env));
+  REQUIRE(r.store.redo());
+  CHECK(r.cabled(r.rack, kGroupInPort, math));
+}
+
+TEST_CASE("racks (AU.8b): a rack of two chains in a chain stays whole: without an instrument there, and when the chain is laid again") {
+  TwoChains r;
+  const DeviceId a = r.edit(ops::addRack(r.doc(), r.store.ids(), r.midi, false)).devices.at(0);
+  const DeviceId b = r.edit(ops::addChain(r.doc(), r.store.ids(), a)).devices.at(0);
+  const auto whole = [&] {
+    const std::optional<RackInfo> k = rackOf(r.doc(), a);
+    REQUIRE(k);
+    CHECK_FALSE(k->instrument);
+    CHECK(k->chains.size() == 2);
+    CHECK(k->findChain(b) != nullptr);
+    CHECK(k->parent == r.rack);
+  };
+  const auto fedBy = [&](DeviceId from) {
+    CHECK(r.cabled(from, kMainPort, a));
+    CHECK(r.cabled(from, kMainPort, b));
+  };
+  SUBCASE("into a chain without an instrument") {
+    r.edit(ops::moveIntoChain(r.doc(), r.store.ids(), a, kAppend, r.rack));
+    whole();
+    CHECK(r.in(r.rack) == r.text({a}));
+    CHECK(r.waits(r.rack));
+    const DeviceId op = r.add(r.rack, "module:operator", DeviceKind::Instrument);
+    whole();
+    CHECK(r.in(r.rack) == r.text({op, a}));
+    fedBy(op);
+    REQUIRE(r.store.undo());
+    whole();
+    CHECK(r.in(r.rack) == r.text({a}));
+    REQUIRE(r.store.redo());
+    whole();
+    fedBy(op);
+    r.edit(ops::dissolveDevices(r.doc(), r.store.ids(), &library(), std::vector<DeviceId>{op}));  // and it waits again
+    whole();
+    CHECK(r.in(r.rack) == r.text({a}));
+    CHECK(r.waits(r.rack));
+  }
+  SUBCASE("behind an instrument, then an effect after it") {
+    const DeviceId op = r.add(r.rack, "module:operator", DeviceKind::Instrument);
+    r.edit(ops::moveIntoChain(r.doc(), r.store.ids(), a, kAppend, r.rack));
+    whole();
+    fedBy(op);
+    const DeviceId util = r.add(r.rack, "module:utility");
+    whole();
+    CHECK(r.in(r.rack) == r.text({op, a, util}));
+    fedBy(op);
+    CHECK(r.cabled(a, kMainPort, util));
+    CHECK(r.cabled(b, kMainPort, util));
+  }
+  SUBCASE("beside a zone that is taken away again") {
+    const DeviceId op = r.add(r.rack, "module:operator", DeviceKind::Instrument);
+    r.edit(ops::moveIntoChain(r.doc(), r.store.ids(), a, kAppend, r.rack));
+    const auto inPlace = [&] {
+      whole();
+      CHECK(r.in(r.rack) == r.text({op, a}));
+      fedBy(op);
+      const DeviceId mixer = rackOf(r.doc(), r.rack)->findChain(r.rack)->mixer;
+      REQUIRE(mixer.valid());
+      CHECK(r.cabled(a, kMainPort, mixer));
+      CHECK(r.cabled(b, kMainPort, mixer));
+    };
+    inPlace();
+    ZoneKind kind = ZoneKind::Key;
+    Zone zone{100.0, 100.0, 1000.0, 1000.0};
+    bool unit = false;  // taken away by the key unit
+    SUBCASE("key") {}
+    SUBCASE("key, by the unit") { unit = true; }
+    SUBCASE("velocity") { kind = ZoneKind::Velocity, zone = Zone{0.0, 0.0, 100.0, 110.0}; }
+    SUBCASE("select") { kind = ZoneKind::Select, zone = Zone{0.0, 0.0, 10.0, 10.0}; }
+    r.edit(ops::setChainZone(r.doc(), r.store.ids(), r.rack, kind, zone));
+    whole();
+    const DeviceId zg = rackOf(r.doc(), r.rack)->findChain(r.rack)->zoneGroup(kind);
+    REQUIRE(zg.valid());
+    if (unit) r.edit(ops::setKeyZoneUnit(r.doc(), r.store.ids(), r.rack, KeyZoneUnit::Degree));
+    else r.edit(ops::setChainZone(r.doc(), r.store.ids(), r.rack, kind, fullZone(kind, KeyZoneUnit::Hz)));
+    CHECK(findDevice(r.doc(), zg).device == nullptr);
+    inPlace();
+    REQUIRE(r.store.undo());
+    whole();
+    CHECK(findDevice(r.doc(), zg).device != nullptr);
+    REQUIRE(r.store.redo());
+    inPlace();
+  }
+}
+
 TEST_CASE("racks (AU.8b): an Audio Effect Rack passes its In on: on a MIDI track it goes behind the instrument as before") {
   Rig r;
   test_blocks::addModule(r.store, r.midi, "utility");

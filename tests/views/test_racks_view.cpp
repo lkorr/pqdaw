@@ -427,6 +427,47 @@ TEST_CASE("rack view (AU.8, real dispatch): an effect is dropped in front of the
   CHECK(held() == after);
 }
 
+TEST_CASE("rack view (AU.8b, real dispatch): Delete, Ctrl+X or a drag takes a chain's instrument: its effect waits for the next one") {
+  Ui u;
+  u.d.resize(4200, 900);
+  doc::DocumentStore& st = u.ctx.store();
+  u.run(doc::ops::dissolveDevices(*st.current(), st.ids(), &library(), std::vector<doc::DeviceId>{u.util, u.rack}));
+  const doc::DeviceId rack = u.run(doc::ops::addRack(*st.current(), st.ids(), u.keys, true, 0)).devices.at(0);
+  const doc::ChainId other = u.run(doc::ops::addChain(*st.current(), st.ids(), rack)).devices.at(0);
+  const auto add = [&](const char* item, doc::DeviceKind kind) {
+    return u.run(doc::ops::addToChain(*st.current(), st.ids(), rack, item, kind)).devices.at(0);
+  };
+  const doc::DeviceId op = add("module:operator", doc::DeviceKind::Instrument);
+  const doc::DeviceId fx = add("module:utility", doc::DeviceKind::AudioEffect);
+  const auto held = [&] {  // (raw ids: a failure prints them)
+    const doc::RackInfo r = u.rackOf(rack);
+    REQUIRE(r.findChain(rack) != nullptr);
+    std::string s = r.findChain(rack)->fed ? "In: " : "";
+    for (const doc::Device* d : r.findChain(rack)->devices) s += std::to_string(d->id.value) + " ";
+    return s;
+  };
+  const std::string alone = std::to_string(fx.value) + " ", both = "In: " + std::to_string(op.value) + " " + alone;
+  REQUIRE(held() == both);
+  const size_t h = u.history();
+  u.d.click(u.title(op));
+  REQUIRE(u.view().selection().size() == 1);
+  SUBCASE("Delete") { CHECK(u.d.press("Delete") == KeyResult::Action); }
+  SUBCASE("Ctrl+X") { CHECK(u.d.press("Ctrl+X") == KeyResult::Action); }
+  SUBCASE("dragged onto the other chain's row") {
+    Widget* row = u.in(rack, "chains/chain[" + std::to_string(other.value) + "]");
+    REQUIRE(row != nullptr);
+    u.d.drag(u.title(op), mid(row->rect()), 10);
+  }
+  CHECK(u.history() == h + 1);
+  CHECK(held() == alone);
+  REQUIRE(u.ctx.undo());
+  CHECK(held() == both);
+  REQUIRE(u.ctx.redo());
+  CHECK(held() == alone);
+  const doc::DeviceId next = add("module:operator", doc::DeviceKind::Instrument);
+  CHECK(held() == "In: " + std::to_string(next.value) + " " + alone);
+}
+
 TEST_CASE("rack view (AU.8, real dispatch): an effect and a rack whose chains were reordered go into a chain in their order") {
   Ui u;
   u.d.resize(4200, 900);

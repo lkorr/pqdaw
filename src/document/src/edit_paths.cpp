@@ -18,6 +18,11 @@ namespace pq::doc::ops {
 
 using namespace detail;
 
+namespace {
+bool carriesNotes(const Project& p, const Wire& w, uint32_t depth = 0);  // (below, with the other questions about cables)
+bool readsSignal(const Project& p, const DeviceLibrary* lib, const Device& d, std::string_view param);
+}
+
 namespace detail {
 
 Steps::Steps(const Project& p) : snap_(std::make_shared<const Project>(p)), settled_(snap_) {}
@@ -113,15 +118,17 @@ bool notesEndIn(const Project& p, const Track& t, const Device& d) {
     }
   return true;
 }
+// Whether group `g` of `t` is a rack's chain by what it holds: a chain mixer.
+bool holdsChainMixer(const Track& t, DeviceId g) {
+  return std::any_of(t.devices.begin(), t.devices.end(), [&](const DevicePtr& m) { return m->group == g && rackRole(*m) == RackRole::Mixer; });
+}
 // Whether `d` is to get the notes when the block before it goes: it takes them, or it is an Instrument Rack's chain that
 // has no instrument yet (it holds a chain mixer; nothing reads its In, or only member chains of that kind do). Any other
 // group with an unread In makes its sound itself, in a rack too: the notes would turn it into an instrument
 // (instrument_groups.cpp voiceContexts), silent without a note. (Only a member is asked in turn, as above.)
 bool waitsForNotes(const Project& p, const Track& t, const Device& d) {
   if (takesNotes(t, d)) return true;
-  if (std::none_of(t.devices.begin(), t.devices.end(),
-                   [&](const DevicePtr& m) { return m->group == d.id && rackRole(*m) == RackRole::Mixer; }))
-    return false;
+  if (!holdsChainMixer(t, d.id)) return false;
   for (const Wire& w : wiresOf(p))
     if (w.from == d.id && w.port == kGroupInPort) {
       const Device* to = w.toMixer() ? nullptr : findDevice(p, w.to).device;
@@ -291,6 +298,15 @@ Status detach(Steps& k, IdSource& ids, const DeviceLibrary* lib, DeviceId device
         const Device* before = j.fromNoteSource() ? nullptr : findDevice(k.blocks(), j.from).device;
         const bool notes = (src != nullptr && src->kind == TrackKind::Midi) || (before != nullptr && isNoteDevice(*before));
         if (notes && to.device != nullptr && instrument() && !waitsForNotes(k.blocks(), *to.track, *to.device)) continue;
+      }
+      // Nor are the notes an Instrument Rack's chain gives its instrument: what is behind it waits for the next one. Only there
+      // and only when an instrument goes: in a synth's own circuit the block behind may well want the Hz (an oscillator behind
+      // an Envelope or a Math), and a cable too many is heard and seen, a synth without its pitch is silent.
+      if (j.port == kGroupInPort && j.param.empty() && !j.toMixer()) {
+        const DeviceLoc to = findDevice(k.blocks(), j.to), gone = findDevice(k.blocks(), device);
+        if (to.device != nullptr && holdsChainMixer(*to.track, j.from) && instrumentByContent(gone.track->devices, *gone.device) &&
+            carriesNotes(k.blocks(), j) && !waitsForNotes(k.blocks(), *to.track, *to.device) && readsSignal(k.blocks(), lib, *to.device, j.param))
+          continue;
       }
       // GU.9 (racks.h): a parallel branch already joins the two ends (another group fed from the same point and summed
       // into the same one, a rack's other chain): no bypass beside it.
@@ -829,6 +845,10 @@ private:
   const DeviceLibrary* lib_;
   std::vector<DeviceId> seen_;
 };
+// Whether `d` would take a cable into `param` as a signal (an input nothing reads counts as one).
+bool readsSignal(const Project& p, const DeviceLibrary* lib, const Device& d, std::string_view param) {
+  return InputReader(p, lib).of(d, param, true).reads == meta::Reads::Signal;
+}
 InputRead mainRead(const Project& p, const DeviceLibrary* lib, const Device& d) { return InputReader(p, lib).of(d, {}); }
 // What the end of cable `w` reads.
 InputRead endRead(const Project& p, const DeviceLibrary* lib, const Wire& w) {
@@ -842,7 +862,7 @@ bool hasMainOut(const Project& p, const DeviceLibrary* lib, const Device& d) {
 }
 // Whether cable `w` carries whole notes: a MIDI track's own signal, what a note device makes of it, or either through a
 // group's In.
-bool carriesNotes(const Project& p, const Wire& w, uint32_t depth = 0) {
+bool carriesNotes(const Project& p, const Wire& w, uint32_t depth) {
   if (w.fromNoteSource()) {
     const Track* t = findTrackPtr(p, w.noteSource);
     return w.port.empty() && t != nullptr && t->kind == TrackKind::Midi;

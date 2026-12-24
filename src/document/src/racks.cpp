@@ -103,6 +103,19 @@ bool holdsMixer(const TrackIndex& ix, const Device& g) {
   return m != nullptr && isGroupDevice(*m);
 }
 
+// Whether something reads group `group`'s In as its main input (its series begins there).
+bool inFeeds(const TrackIndex& ix, DeviceId group) {
+  const auto& ws = TrackIndex::of(ix.inTerm, group);
+  return std::any_of(ws.begin(), ws.end(), [](const Wire* w) { return !w->toMixer() && w->param == kMainPort; });
+}
+
+// Whether group `g`, which nothing feeds, is a chain all the same: it holds a chain mixer and sits in a chain whose In nothing
+// reads (an Audio Effect Rack behind an instrument that is gone: it waits for the next one with the other effects).
+bool waitsInChain(const TrackIndex& ix, const Device& g) {
+  const Device* parent = g.group.valid() ? ix.dev(g.group) : nullptr;
+  return parent != nullptr && !inFeeds(ix, parent->id) && holdsMixer(ix, g) && holdsMixer(ix, *parent);
+}
+
 // The sets of parallel groups of a track (each sorted by list order), outermost first.
 std::vector<std::vector<const Device*>> parallelSets(const TrackIndex& ix) {
   std::map<SetKey, std::vector<const Device*>> sets;
@@ -110,7 +123,7 @@ std::vector<std::vector<const Device*>> parallelSets(const TrackIndex& ix) {
     if (!isGroupDevice(*d)) continue;
     const auto& in = TrackIndex::of(ix.into, d->id);
     const auto& out = TrackIndex::of(ix.outOf, d->id);
-    if (in.empty() || out.empty()) continue;
+    if (out.empty() || (in.empty() && !waitsInChain(ix, *d))) continue;
     if (std::any_of(in.begin(), in.end(), [&](const Wire* w) { return w->from == d->id; })) continue;  // (fed by itself)
     SetKey key{d->group.value, {}, {}};
     for (const Wire* w : in) std::get<1>(key).push_back(feedKey(*w));
@@ -131,12 +144,6 @@ std::vector<std::vector<const Device*>> parallelSets(const TrackIndex& ix) {
   };
   std::stable_sort(out.begin(), out.end(), [&](const auto& a, const auto& b) { return depth(a[0]) < depth(b[0]); });
   return out;
-}
-
-// Whether something reads group `group`'s In as its main input (its series begins there).
-bool inFeeds(const TrackIndex& ix, DeviceId group) {
-  const auto& ws = TrackIndex::of(ix.inTerm, group);
-  return std::any_of(ws.begin(), ws.end(), [](const Wire* w) { return !w->toMixer() && w->param == kMainPort; });
 }
 
 // The first block of the series into chain `group`'s mixer, followed back along main links, the oldest first: where the
@@ -219,9 +226,10 @@ RackInfo makeInfo(const Project& p, const TrackIndex& ix, const std::vector<cons
   r.id = set.front()->id;
   for (const Device* c : set) r.id = std::min(r.id, c->id);
   {
-    const Wire* feed = TrackIndex::of(ix.into, set.front()->id).front();
+    const auto& feeds = TrackIndex::of(ix.into, set.front()->id);
+    const Wire* feed = feeds.empty() ? nullptr : feeds.front();  // (none: waitsInChain)
     // (Only a MIDI track's source carries notes: an audio track's is its clips' audio.)
-    r.instrument = feed->fromNoteSource() && ix.t.kind == TrackKind::Midi;
+    r.instrument = feed != nullptr && feed->fromNoteSource() && ix.t.kind == TrackKind::Midi;
     if (!r.instrument) {
       if (!voices) voices = voiceContexts(p);
       r.instrument = voices->blockOf(set.front()->id) != nullptr;
@@ -331,9 +339,11 @@ RackInfo makeInfo(const Project& p, const TrackIndex& ix, const std::vector<cons
 }
 
 // Whether `d` can be a chain at all, told without a TrackIndex: most groups asked about are modules in a series, and no
-// rack of the track has to be worked out for them. Never false for a chain: one is fed, and it holds a chain mixer or
+// rack of the track has to be worked out for them. Never false for a chain: it holds a chain mixer, or it is fed and
 // another group beside it has the same feeds (parallelSets).
 bool mayBeChain(const Project& p, const Track& t, const Device& d) {
+  for (const DevicePtr& m : t.devices)
+    if (m->group == d.id && rackRole(*m) == RackRole::Mixer) return true;
   const Wire* feed = nullptr;
   for (const Wire& w : wiresOf(p))
     if (w.to == d.id && !w.toMixer() && w.param == kMainPort) {
@@ -341,8 +351,6 @@ bool mayBeChain(const Project& p, const Track& t, const Device& d) {
       break;
     }
   if (feed == nullptr) return false;
-  for (const DevicePtr& m : t.devices)
-    if (m->group == d.id && rackRole(*m) == RackRole::Mixer) return true;
   for (const Wire& w : wiresOf(p)) {
     if (w.from != feed->from || w.noteSource != feed->noteSource || w.to == d.id || !w.to.valid() || w.toMixer()) continue;
     if (w.param != kMainPort || w.port != feed->port) continue;

@@ -80,6 +80,9 @@ std::vector<size_t> groupsFirst(const std::vector<DevicePtr>& devices, std::vect
 // AQ.7 (edit_racks.cpp): whether `d` (of `t`) is an instrument where it is: a device of that kind, a group fed the notes
 // (instrument_groups.h), or the block an Instrument Rack's chain feeds them to.
 bool playsTheNotes(const Project& p, const Track& t, const Device& d);
+// AQ.7 (edit_devices.cpp): whether `d` of `list` is an instrument wherever the notes reach it: a device of that kind, a group by
+// its module, a user's own group when it plays whole notes (the Envelope module follows the gate too, but it is no instrument).
+bool instrumentByContent(const std::vector<DevicePtr>& list, const Device& d);
 // What belongs to a rack besides its chains: its macros and its selector.
 std::vector<DeviceId> rackControls(const RackInfo& r);
 // Wires `chain` in parallel with `like` (the same feeds and sums): two chains of one rack.
