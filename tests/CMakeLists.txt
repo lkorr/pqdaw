@@ -134,6 +134,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_playback.cpp
     app/test_playback_link.cpp
     app/test_listening_link.cpp  # VS.19: who is only listened to sounds as soloed in the mixer, bit for bit, without a compile; exports and saves know nothing of it
+    app/test_listening_song.cpp  # VS.19: ... through random edits, frozen and sleeping tracks, the autosave, a parked project, another engine
     app/test_eq_brush_playback.cpp  # VS.5: brush strokes through the real engine: the level of what was painted, no clicks
     app/test_playback_ir.cpp
     app/test_playback_semantics.cpp
