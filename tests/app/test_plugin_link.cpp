@@ -536,7 +536,7 @@ TEST_CASE("TB.1 plugins: a pasted plugin plays as the original did at the copy, 
     };
     const ops::EditResult pasted = ops::pasteDevices(*st.current(), st.ids(), t->tracks.at(0), ctx->deviceClipboard());
     REQUIRE(pasted.ok());
-    ctx->seedPastedPlugins(*pasted);
+    ctx->seedPastedPlugins(*pasted, ctx->clipboards().blocks.plugins);
     CHECK(instance(run(pasted))->getParam(1) == doctest::Approx(0.25).epsilon(1e-6));
     const ops::EditResult twice = ops::duplicateDevices(*st.current(), st.ids(), std::vector<DeviceId>{fx});
     REQUIRE(twice.ok());

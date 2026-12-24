@@ -8,6 +8,7 @@
 #include "pq/ui/draw_list.h"
 #include "pq/ui/theme.h"
 #include "pq/ui/ui_scale.h"
+#include "pq/ui/widget.h"
 
 namespace pq::views::selected_track {
 

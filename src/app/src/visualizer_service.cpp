@@ -286,7 +286,7 @@ public:
   };
   void clips(std::vector<Moved> all) {
     post([this, all = std::move(all)] {
-      constexpr Ticks kColumn = dsp::PrintStore::kColumnTicks;
+      static constexpr Ticks kColumn = dsp::PrintStore::kColumnTicks;
       std::vector<uint32_t> printed, never;  // (by what a print has of them, those that left just now)
       for (const Moved& m : all) {
         const ClipStep& s = m.step;
