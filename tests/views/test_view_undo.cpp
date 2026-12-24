@@ -24,6 +24,7 @@
 #include "pq/views/view_context.h"
 #include "pq/views/view_steps.h"
 #include "../../src/views/src/shell/shell_widgets.h"
+#include "../../src/views/src/visualizer/edge_filter.h"
 #include "views_test_util.h"
 #include "visualizer_turned.h"
 
@@ -451,13 +452,14 @@ struct Undo : vtest::Turned {
     std::array<bool, 7> on;
     Ticks start;
     MarkLook marks;
+    bool lines;  // (VS.37: as they are remembered: with the marks off they are not seen)
     std::vector<uint32_t> drawn;      // (none: only what the effects add)
     std::vector<doc::TrackId> names;
     bool operator==(const Look&) const = default;
   };
   Look look() const {
     const PrintPane& p = w->print();
-    Look l{turn().place(), p.originTick(), p.pxPerTick(), p.row0(), p.row1(), w->readout().tool(On::Song).shape(), w->readout().tool(On::Stereo).shape(), {}, ctx.startMarker(), w->print().picture().marks().look};
+    Look l{turn().place(), p.originTick(), p.pxPerTick(), p.row0(), p.row1(), w->readout().tool(On::Song).shape(), w->readout().tool(On::Stereo).shape(), {}, ctx.startMarker(), w->print().picture().marks().look, ctx.viewPrefs().visualizerMarkLines, {}, {}};
     l.on = {w->shown(VisualizerWindow::View::Stereo), w->shown(VisualizerWindow::View::Spectrogram), w->soundToggle(Sound::Summed).on(), w->soundToggle(Sound::After).on(), w->soundToggle(Sound::Marks).on(),
             on("eq-plane"), turn().ahead()};
     l.drawn = w->drawn();
@@ -465,6 +467,14 @@ struct Undo : vtest::Turned {
     return l;
   }
   bool on(const char* name) const { return dynamic_cast<const Toggle&>(*w->find(name)).on(); }
+  void markMenu(const std::string& label) {
+    press("marks-look");
+    auto* menu = dynamic_cast<Menu*>(layer->top());
+    REQUIRE(menu != nullptr);
+    for (int32_t i = 0; i < static_cast<int32_t>(menu->items().size()); ++i)
+      if (menu->items()[static_cast<size_t>(i)].label == label) return d.click(vtest::centre(menu->itemRect(i)));
+    FAIL("no " << label);
+  }
   // `act` is one step of that name; back, and there again. Leaves it done.
   template <class F>
   void step(const std::string& name, F&& act) {
@@ -531,12 +541,13 @@ TEST_CASE("view undo, Visualizer: the switches: each a step, there and back") {
   s.step("Cancelled", [&] { s.press("cancelled"); });
   s.step("Marks", [&] { s.press("marks"); });
   s.step("Marks", [&] { s.press("marks"); });
-  s.step("Marks", [&] {
-    s.press("marks-look");
-    auto* menu = dynamic_cast<Menu*>(s.layer->top());
-    REQUIRE(menu != nullptr);
-    s.d.click(vtest::centre(menu->itemRect(1)));
-  });
+  s.step("Marks", [&] { s.markMenu("Outline"); });
+  s.step("Lines", [&] { s.markMenu("Lines"); });
+  s.step("Lines", [&] { s.markMenu("Lines"); });
+  s.step("Marks", [&] { s.markMenu("Off"); });
+  s.step("Lines", [&] { s.markMenu("Lines"); });  // (it brings the marks with it: one step, back they are off again)
+  CHECK(s.look().marks == MarkLook::Outline);
+  CHECK(s.w->edges().middles);
   s.to("turned");
   s.step("EQ Plane", [&] { s.press("eq-plane"); });
   s.step("Ahead", [&] { s.press("ahead"); });
@@ -864,6 +875,7 @@ TEST_CASE("view undo, Visualizer: random steps: after n undos the view and the d
       CHECK(l.on == k.on);
       CHECK(l.start == k.start);
       CHECK(l.marks == k.marks);
+      CHECK(l.lines == k.lines);
       CHECK(l.drawn == k.drawn);
       CHECK(l.names == k.names);
       CHECK(s.ctx.doc() == was[cursor].doc);
@@ -907,7 +919,11 @@ TEST_CASE("view undo, Visualizer: random steps: after n undos the view and the d
         }
         case 11: s.d.drag(a, b, 5, mod::kShift); break;
         case 12: {
-          const char* name = std::array{"eq-plane", "marks", "ahead", "summed", "after"}[of(5)];
+          const char* name = std::array{"eq-plane", "marks", "ahead", "summed", "after", "Lines"}[of(6)];
+          if (name == std::string("Lines")) {
+            s.markMenu(name);
+            break;
+          }
           if (name != std::string("ahead") || s.turn().mode() == TurnMode::Turned) s.press(name);  // (it is seen there alone)
           break;
         }

@@ -9,7 +9,7 @@
 //                was painted over, whatever is shown by then
 //   the strip    has room for Threshold only while Dynamic is chosen
 //   the window   however low and narrow it is: the spectrogram keeps 90 px of picture, at the stereo image's cost, then the window's
-//   the picture  nothing is predicted for it; its line is as strong as what the band does now (nowDb), and only then drawn again
+//   the picture  nothing is predicted for it; pointed at, it is as strong as what the band does now (nowDb), and only then drawn again
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -719,7 +719,7 @@ TEST_CASE("VS.11 picture: a dynamic line is as strong as what its band does at t
     }
   };
   s.d.click(vtest::centre(s.w->find("marks")->rect()));  // (off: with them the picture says when it did how much, eq_marks.h)
-  s.d.move(s.at(100.0));
+  s.d.move(s.at(3000.0));  // (VS.37: only one that is pointed at or selected is drawn)
   const Vec2 p = s.at(3150.0, 3.0);  // (in the line's band, not on it; nothing sounds there)
   const auto light = [&] {
     const Image i = s.picture();
@@ -735,6 +735,10 @@ TEST_CASE("VS.11 picture: a dynamic line is as strong as what its band does at t
   CHECK(full > rest + 5);
   play(0.0f);
   CHECK(light() == rest);
+  s.d.move(s.at(100.0));
+  const int gone = light();
+  play(1.0f);
+  CHECK(light() == gone);  // (nor is it drawn when nothing points at it, however much it does)
   s.d.click(s.at(3000.0));
   s.press("static");
   CHECK_FALSE(s.w->bands().following());

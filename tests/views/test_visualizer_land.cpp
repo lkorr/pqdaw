@@ -3150,6 +3150,7 @@ TEST_CASE("visualizer land: behind a Track Delay a stroke that is painted in 3D,
         source.late = late;
         ViewPrefs looks = s.ctx.viewPrefs();
         looks.visualizerMarks = MarkLook::Outline;  // (its ends can be measured)
+        looks.visualizerMarkLines = true;           // (VS.37: its line is there without a pointer on it)
         s.ctx.setViewPrefs(looks);
         // One beat of a loud tone where it is heard, and next to nothing before and after it.
         for (int k = 0; k < 64; ++k) {
