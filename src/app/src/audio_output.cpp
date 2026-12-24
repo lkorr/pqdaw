@@ -489,6 +489,10 @@ void AudioOutput::onDevice(void* self, const engine::AudioBlock& b) noexcept {  
       for (uint32_t c = 0; c < b.numOut; ++c) b.out[c][f] *= g;
     }
   }
+  // DO.1: what this buffer plays on outputs 1/2, for the stream copy.
+  if (b.numOut > 0)
+    o.streamCopy_.push(b.out[0], b.out[b.numOut > 1 ? 1 : 0], b.frames,
+                       b.hostTime != 0 ? static_cast<uint64_t>(b.hostTime) : engine::qpcNow100ns());
 }
 
 void AudioOutput::addTone(const engine::AudioBlock& b) noexcept {  // RT-safe

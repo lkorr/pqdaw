@@ -143,6 +143,7 @@ private:
   void open(const views::AudioSettings& s);  // rate change if needed, then reconfigure
   const std::vector<engine::DeviceInfo>& devices(engine::Backend b);
   void save();
+  void applyStreamCopy();  // DO.1: the copy settings_ ask for, at the engine's rate
 
   ProjectLink* link_;  // the project the output plays
   uint32_t backgroundInputs_ = 0;  // TB.5

@@ -291,6 +291,7 @@ target_compile_definitions(pq_tests_playback PRIVATE PQ_TEST_PLUGINS_DIR=pq_buil
 # over scripted devices, test tone, CPU meter). Real devices only with PQ_TEST_AUDIO_DEVICE=1.
 pq_add_test(pq_tests_audio PERF  # T5.10: the cold preview start (perf)
   SOURCES
+    app/test_stream_copy.cpp  # DO.1
     app/test_audio_manager.cpp
     app/test_engine_swap.cpp  # TB.2: AudioOutput::swapEngine under a running stream (a pumped device), Engine::settle
     app/test_project_parking.cpp  # TB.4: several links in one process: a recordings folder each, park / unpark (no polling, late publishes, the tail run)

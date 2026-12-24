@@ -733,6 +733,50 @@ TEST_CASE("manager TB.5: another project under the open stream: no reopen, the i
   store.unsubscribe(sub);
 }
 
+TEST_CASE("manager (DO.1): the stream copy opens beside an ASIO device without reopening it, is saved, follows the rate, is off "
+          "on shared WASAPI, and names a missing output") {
+  FakeHardware hw;
+  const std::string path = (fs::path(tempDir("copy")) / "settings.json").string();
+  auto link = makeLink();
+  AudioSettings s;
+  s.driver = AudioDriverType::Asio;
+  s.outputDevice = s.outputName = "Fake ASIO";
+  AudioDeviceManager m(*link, s, hw.hooks(path));
+  REQUIRE(waitUntil(m, [&] { return runningWith(m, s); }));
+  StreamCopy& copy = m.output().streamCopy();
+  CHECK_FALSE(copy.running());
+  const uint64_t opens = m.output().status().opens;
+  const uint64_t rt = alloc_trap::violationCount();
+  s.streamCopy = "{b}";
+  s.streamCopyName = "Headphones (Fake HDA)";
+  m.apply(s);
+  REQUIRE(waitUntil(m, [&] { return copy.running(); }));
+  CHECK(m.output().status().opens == opens);
+  CHECK(hw.lastConfig().outputEndpointId == "{b}");
+  CHECK(hw.lastConfig().shareMode == engine::ShareMode::Shared);
+  CHECK(hw.lastConfig().inputChannels == 0);
+  CHECK(AudioDeviceManager::startupSettings(CliOptions{}, path) == s);
+  s.sampleRate = 44100;
+  m.apply(s);
+  REQUIRE(waitUntil(m, [&] { return runningWith(m, s) && copy.running(); }));
+  s.driver = AudioDriverType::WasapiShared;
+  s.outputDevice = "{a}";
+  m.apply(s);
+  CHECK_FALSE(copy.running());
+  s.driver = AudioDriverType::WasapiExclusive;  // the endpoint the master has for itself: no copy onto it
+  s.streamCopy = "{a}";
+  m.apply(s);
+  CHECK_FALSE(copy.running());
+  s.streamCopy = "{gone}";
+  m.apply(s);
+  CHECK(waitUntil(m, [&] { return m.status().message.find("Stream Copy: ") != std::string::npos; }));
+  CHECK_FALSE(copy.running());
+  s.streamCopy.clear();
+  m.apply(s);
+  CHECK(m.status().message.empty());
+  CHECK(alloc_trap::violationCount() == rt);
+}
+
 TEST_CASE("manager: the settings persist across restarts") {
   FakeHardware hw;
   const fs::path dir = tempDir("persist");

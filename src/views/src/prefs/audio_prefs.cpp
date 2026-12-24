@@ -368,6 +368,22 @@ PreferencesWindow::PreferencesWindow(AudioPrefsPort& port, ViewContext* ctx)
       choose(std::move(s));
     };
   }
+  {  // DO.1
+    auto& r = row(page, "copy", "Stream Copy");
+    copyRow_ = &r;
+    copy_ = &r.add<Dropdown>("chooser", std::vector<std::string>{}, 0);
+    copy_->setWidth(Length::fixed(kControlWidth));
+    copy_->setInfo("Stream Copy", "Plays the master a second time on a Windows output, so that Discord or OBS hear it when "
+                                  "they share this window. Choose an output you do not listen to. Your own sound keeps "
+                                  "its latency.");
+    copy_->onChange = [this](int32_t i) {
+      if (i < 0 || static_cast<size_t>(i) >= copies_.size()) return;
+      AudioSettings s = shown_;
+      s.streamCopy = copies_[static_cast<size_t>(i)].id;
+      s.streamCopyName = s.streamCopy.empty() ? std::string() : copies_[static_cast<size_t>(i)].name;
+      choose(std::move(s));
+    };
+  }
 
   section(page, "rate-section", "Sample Rate");
   {
@@ -1417,6 +1433,23 @@ void PreferencesWindow::rebuildChoosers() {
     std::vector<std::string> items;
     for (const AudioDeviceEntry& e : inputs_) items.push_back(e.name);
     input_->setItems(std::move(items), std::max(sel, 0));
+  }
+  // DO.1: shared WASAPI needs no copy (those programs hear it), and lists nothing here.
+  copyRow_->setVisible(shown_.driver != AudioDriverType::WasapiShared);
+  copies_.assign(1, AudioDeviceEntry{"", "Off", 0, 0, false});
+  if (shown_.driver != AudioDriverType::WasapiShared) {
+    for (AudioDeviceEntry& e : port_.outputDevices(AudioDriverType::WasapiShared))
+      if (!e.id.empty() && (asio || e.id != shown_.outputDevice)) copies_.push_back(std::move(e));
+    int32_t sel = -1;
+    for (size_t i = 0; i < copies_.size(); ++i)
+      if (copies_[i].id == shown_.streamCopy) sel = static_cast<int32_t>(i);
+    if (sel < 0) {
+      copies_.push_back({shown_.streamCopy, shown_.streamCopyName + " (not connected)", 0, 0, false});
+      sel = static_cast<int32_t>(copies_.size()) - 1;
+    }
+    std::vector<std::string> items;
+    for (const AudioDeviceEntry& e : copies_) items.push_back(e.name);
+    copy_->setItems(std::move(items), sel);
   }
   caps_ = port_.capabilities(shown_);
   panel_->setEnabled(caps_.hasControlPanel);
