@@ -2,6 +2,9 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -58,6 +61,34 @@ TEST_CASE("VS.46 linear atoms: in which input") {
   CHECK(rule("muladd")->sums == 4);
   for (const std::string_view none : {"abs", "min", "max", "shaper", "curve", "follow", "window", "samplehold", "latch", "band_dynamics", "transient", "plugin", "noise", "sample_read_linear", "phasor"})
     CHECK_MESSAGE(rule(none) == nullptr, std::string(none));
+}
+
+TEST_CASE("VS.46 linear path: how late it is, the same on every way") {
+  const double none = std::numeric_limits<double>::quiet_NaN();
+  const AtomSignature& latency = atomSignature(atomId("latency"));
+  CHECK(lateFrames(latency, std::array{none, 480.0, 0.01}) == 960.0);  // frames, and a time in seconds
+  CHECK(std::isnan(lateFrames(latency, std::array{none, none, 0.0})));
+  CHECK(lateFrames(atomSignature(atomId("svf")), std::array{none, none, none}) == 0.0);
+  Patch p("t");
+  const NodeIndex in = p.addInput("in", kReal), sum = p.addAtom(atomId("add")), out = p.addOutput("out", kReal);
+  const auto late = [&](double frames, double time, uint16_t port) {
+    const NodeIndex n = p.addAtom(atomId("latency"));
+    p.connect(in, n, 0);
+    p.connect(p.addConst(Constant::real(frames)), n, 1);
+    p.connect(p.addConst(Constant::real(time)), n, 2);
+    p.connect(n, sum, port);
+  };
+  p.connect(sum, out, 0);
+  late(480.0, 0.0, 0);
+  SUBCASE("as late") {
+    late(0.0, 0.01, 1);
+    CHECK(soundPath(p, in, out).linear);
+    CHECK(soundPath(p, in, out).late == 480.0);
+  }
+  SUBCASE("an echo") {
+    p.connect(in, sum, 1);
+    CHECK_FALSE(soundPath(p, in, out).linear);
+  }
 }
 
 TEST_CASE("VS.46 linear path: a filter in parallel with its input, turned by a param") {

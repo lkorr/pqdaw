@@ -1,6 +1,7 @@
 // VS.46 (pq/document/paint_eq.h "what follows", "one of two"): the EQ that is drawn on is found through what does the same to an EQ's
 // sound before and behind it, and EQs that painting made apart are put into one.
 //   letting pass   an imager, however it is set and automated; not what an oscillator or a sound moves, a reverb, a delay
+//   late           what holds the sound back lets it pass where all of the sound is as late: a rack's chains, a group; not an echo, not a lead
 //   painting       behind an imager it goes on in the EQ before it: no second one; on the master too
 //   together       two of them, from an older song: the next line or stroke makes them one, in its undo step; what stays apart
 //   marks          a stroke that was changed by hand is none "as painted" afterwards, whatever puts them together
@@ -165,8 +166,7 @@ TEST_CASE("VS.46 one EQ: what lets it pass is known by what it is made of and by
     d.set(SetDeviceActive{imager, false});
     CHECK(d.eq(eq).exact());
   }
-  for (const std::string_view key : {"auto_pan", "chorus", "phaser", "reverb", "convolution_reverb", "delay_tap", "compressor", "saturator", "limiter"}) {
-    if (findModule(key) == nullptr) continue;
+  for (const std::string_view key : {"auto_pan", "chorus", "phaser", "reverb", "convolution", "delay_tap", "compressor", "saturator", "limiter"}) {
     CAPTURE(std::string(key));
     Doc d;
     CHECK(d.eq(place(d, key).first).place == EqPlace::Under);
@@ -178,6 +178,129 @@ TEST_CASE("VS.46 one EQ: what lets it pass is known by what it is made of and by
   if (atom.ok()) {
     d.set(atom->command);
     CHECK(d.eq(eq).exact());
+  }
+}
+
+TEST_CASE("VS.46 one EQ: what is late lets it pass where all of the sound is as late") {
+  struct Late : Doc {
+    DeviceId eqId = dab(track, 1.0, 400.0);
+    DeviceId atom(std::string_view name, double frames, uint32_t slot = kAppend) {
+      const DeviceId d = step(ops::addDevice(doc(), store.ids(), track, std::string(kAtomDevicePrefix) + std::string(name), DeviceKind::AudioEffect, slot)).devices.at(0);
+      set(SetDeviceSetting{d, "frames", frames});
+      return d;
+    }
+    DeviceId grouped(std::vector<DeviceId> what) {
+      step(ops::groupDevices(doc(), store.ids(), what));
+      return findDevice(doc(), what.front()).device->group;
+    }
+    void wire(DeviceId from, std::string_view port, DeviceId to, std::string_view param) {
+      Wire w;
+      w.id = store.ids().wire();
+      w.from = from, w.port = std::string(port), w.to = to, w.param = std::string(param);
+      w.law = WireLaw::Raw;
+      set(AddWire{w});
+    }
+    // A group of chains side by side, each a group: as late as its latencies together (none: a Utility).
+    void chains(const std::vector<std::vector<double>>& all) {
+      DeviceId rack;
+      for (const std::vector<double>& c : all) {  // (each made on the main path; the first one is grouped there, the others are moved in beside it)
+        std::vector<DeviceId> row;
+        for (const double frames : c) row.push_back(atom("latency", frames));
+        if (row.empty()) row.push_back(add("utility"));
+        const DeviceId chain = grouped(row);
+        if (!rack.valid()) {
+          rack = grouped({chain});
+          continue;
+        }
+        std::vector<Command> move;
+        for (const Wire& w : wiresOf(doc())) {
+          if (w.to == chain && w.param == kMainPort) move.push_back(RemoveWire{w.id});
+          if (w.from != chain || w.port != kMainPort) continue;
+          Wire end = w;  // (the rack is the end of the path again)
+          end.id = store.ids().wire(), end.from = rack;
+          move.push_back(RemoveWire{w.id}), move.push_back(AddWire{end});
+        }
+        for (const Command& m : move) set(m);
+        set(SetDeviceGroup{chain, rack});
+        wire(rack, kGroupInPort, chain, kMainPort);
+        wire(chain, kMainPort, rack, kGroupOutPort);
+      }
+      CHECK(path() == std::vector<DeviceId>{eqId, rack});
+    }
+    // Whether it is painted through, and an EQ behind it could be put into the one before it.
+    bool passes() {
+      const bool clear = eq(eqId).place == EqPlace::Clear;
+      CHECK(eq(eqId).exact() == clear);
+      CHECK((home(track) == eqId) == clear);
+      const DeviceId behind = add("eq");
+      const EqMerge m = eqMerge(doc(), behind);
+      CHECK(m.into == eqId);
+      CHECK_MESSAGE(m.problem.empty() == clear, m.problem);
+      REQUIRE(store.undo());
+      return clear;
+    }
+  };
+  SUBCASE("on its way") {
+    Late d;
+    (void)d.atom("latency", 4800.0);
+    CHECK(d.passes());
+  }
+  SUBCASE("it only says so") {
+    Late d;
+    (void)d.atom("lead", 4800.0);
+    CHECK_FALSE(d.passes());
+  }
+  SUBCASE("in a group, and with a way round it") {
+    Late d;
+    const DeviceId late = d.atom("latency", 4800.0), g = d.grouped({late});
+    CHECK(d.passes());
+    d.wire(g, kGroupInPort, g, kGroupOutPort);
+    CHECK_FALSE(d.passes());
+    d.set(SetDeviceSetting{late, "frames", 0.0});
+    CHECK(d.passes());
+    d.set(SetDeviceSetting{late, "frames", 4800.0});
+    d.set(SetDeviceActive{late, false});
+    CHECK(d.passes());
+  }
+  SUBCASE("a rack") {
+    for (const auto& [chains, clear] : std::vector<std::pair<std::vector<std::vector<double>>, bool>>{
+             {{{}, {}}, true}, {{{480.0}, {480.0}}, true}, {{{480.0}, {240.0, 240.0}, {480.0}}, true}, {{{480.0}, {}}, false}, {{{480.0}, {479.0}}, false}, {{{}, {}, {480.0}}, false}}) {
+      Late d;
+      d.chains(chains);
+      std::string say;
+      for (const auto& c : chains) {
+        say += " [";
+        for (const double f : c) say += " " + std::to_string(static_cast<int>(f));
+        say += " ]";
+      }
+      CAPTURE(say);
+      CHECK(d.passes() == clear);
+    }
+  }
+  SUBCASE("a rack that is in no group: with one chain; the chains of more part the sound, and an EQ before them is not painted on") {
+    Late d;
+    const DeviceId first = d.step(ops::addRack(d.doc(), d.store.ids(), d.track, false)).devices.at(0);
+    CHECK(d.passes());
+    d.step(ops::addChain(d.doc(), d.store.ids(), first));
+    CHECK(d.eq(d.eqId).place == EqPlace::Beside);
+  }
+  SUBCASE("two imagers side by side, one of them or both with linear phase") {
+    Late d;
+    const DeviceId a = d.add("stereo_imager"), b = d.add("stereo_imager", ops::kOffPath), g = d.grouped({a});
+    d.set(SetDeviceGroup{b, g});
+    d.wire(g, kGroupInPort, b, kMainPort);
+    d.wire(b, kMainPort, g, kGroupOutPort);
+    const auto linear = [&](DeviceId imager, bool on) {
+      for (const Device* x : groupMembersDeep(d.t().devices, imager))
+        if (isMetaDevice(*x) && metaDeviceType(*x) == "imager_eq") return d.set(SetDeviceSetting{x->id, "mode", on ? 0.0 : 1.0});
+      FAIL("no engine");
+    };
+    linear(a, false), linear(b, false);
+    CHECK(d.passes());
+    linear(b, true);
+    CHECK_FALSE(d.passes());
+    linear(a, true);
+    CHECK(d.passes());
   }
 }
 

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <tuple>
 #include <unordered_map>
@@ -210,16 +211,35 @@ private:
   };
 };
 
+std::optional<double> fixedValue(const Cables& c, const Device& d, uint32_t depth = 0);
+
+// How late a sound comes out of atom block `d`, as it reports (graph::lateFrames).
+double atomLate(const Cables& c, const Device& d, const graph::AtomSignature& s) {
+  if (s.latency == nullptr) return 0.0;
+  std::vector<double> at;
+  for (const graph::PortSpec& x : s.inputs) {
+    const DeviceValue* v = d.setting(x.name) != nullptr ? d.setting(x.name) : d.param(x.name);
+    at.push_back(v != nullptr ? v->value : static_cast<double>(x.defaultValue));
+    for (const Wire* w : c.into(d.id))
+      if (w->param == x.name) {
+        const Device* from = w->amount == 1.0 ? c.blocks.find(w->from) : nullptr;
+        at.back() = from != nullptr ? fixedValue(c, *from).value_or(std::numeric_limits<double>::quiet_NaN()) : std::numeric_limits<double>::quiet_NaN();
+      }
+  }
+  return graph::lateFrames(s, at);
+}
+
 // What an atom block or an engine does with a sound at its input `port`: as a gain or a filter does (graph/linear_rule.h), what else
 // comes in being controls; … and that is a product of it with another input.
 struct Takes {
   bool sound = false, factor = false;
+  double late = 0.0;  // how late it comes out, as reported (graph::lateFrames); NaN: not known
 };
 // An engine is asked by what it is made of: the circuit it is expanded into, with all in it driven that can be.
-bool engineTakes(const Device& d, std::string_view port) {
+Takes engineTakes(const Device& d, std::string_view port) {
   const meta::Type* t = meta::findType(metaDeviceType(d));
-  if (t == nullptr || t->chainInput < 0 || !(port.empty() || port == t->inputs[static_cast<size_t>(t->chainInput)].name)) return false;
-  if (t->analyser) return true;
+  if (t == nullptr || t->chainInput < 0 || !(port.empty() || port == t->inputs[static_cast<size_t>(t->chainInput)].name)) return {};
+  if (t->analyser) return {true};
   const std::vector<double> settings = metaSettings(d, "", *t);
   const std::vector<uint8_t> driven(t->params.size(), meta::kParamDriven), wired(t->inputs.size(), 1);
   meta::ExpandContext x;
@@ -227,20 +247,23 @@ bool engineTakes(const Device& d, std::string_view port) {
   x.voice = false;
   x.settings = settings, x.modulated = driven, x.wired = wired;
   const Result<meta::Expansion> e = meta::expand(*t, x, "engine");
-  if (!e) return false;
+  if (!e) return {};
   const std::optional<graph::NodeIndex> in = e->patch.indexOf(graph::NodeId{meta::kInputIdBase + static_cast<uint32_t>(t->chainInput)}),
                                         out = e->patch.indexOf(graph::NodeId{meta::kOutputIdBase});
-  if (!in || !out) return false;
+  if (!in || !out) return {};
   const graph::SoundPath way = graph::soundPath(e->patch, *in, *out);
   // (A Stereo Imager's response lies close around the delay it reports, a room's does not.)
-  return way.linear && (!way.response || std::all_of(e->resources.begin(), e->resources.end(), [](const meta::ResourceRequest& r) { return !r.convolve || r.imager != 0; }));
+  const bool close = !way.response || std::all_of(e->resources.begin(), e->resources.end(), [](const meta::ResourceRequest& r) { return !r.convolve || r.imager != 0; });
+  return {way.linear && close, false, way.late};
 }
-Takes takes(const Device& d, std::string_view port) {
-  if (isMetaDevice(d)) return {engineTakes(d, port)};
+Takes takes(const Cables& c, const Device& d, std::string_view port) {
+  if (isMetaDevice(d)) return engineTakes(d, port);
   const std::optional<graph::AtomId> id = graph::AtomRegistry::builtin().find(atomDeviceName(d));  // ("": none)
   const graph::LinearRule* r = id ? graph::linearRule(*id) : nullptr;
   if (r == nullptr) return {};
   const graph::AtomSignature& s = graph::atomSignature(*id);
+  // (A lookahead's `lead`: it reports a latency and holds nothing back, so what comes out of it is printed too early.)
+  if (s.latency != nullptr && !s.has(graph::atom_flags::kStateful)) return {};
   uint32_t at = 0;
   if (!port.empty()) {
     const auto named = [&](const graph::PortSpec& x) { return port == x.name; };
@@ -249,12 +272,12 @@ Takes takes(const Device& d, std::string_view port) {
     else if (s.has(graph::atom_flags::kVariadicInputs) && port.starts_with(s.inputs.back().name)) at = static_cast<uint32_t>(s.inputs.size()) - 1;  // ("in3")
     else return {};
   }
-  return {r->takes(s, at), at < 32 && (r->product >> at & 1u) != 0};
+  return {r->takes(s, at), at < 32 && (r->product >> at & 1u) != 0, atomLate(c, d, s)};
 }
 
 // What block `d` gives when nothing can move it: a stepped or constant value without a cable and a lane, a difference or a choice
 // of such. The lowering folds these (lower.h "Structural value blocks").
-std::optional<double> fixedValue(const Cables& c, const Device& d, uint32_t depth = 0) {
+std::optional<double> fixedValue(const Cables& c, const Device& d, uint32_t depth) {
   const std::span<const Wire* const> in = c.into(d.id);
   if (isValueDevice(d)) {
     const dsp::Curve* v = d.curve(kValueParam);
@@ -318,17 +341,18 @@ bool onlyShows(const Cables& c, const Device& block) {
 }
 
 // The sound's ways through block `block` of the chain, from where it comes in to where it goes out: whether there is nothing on them
-// but what takes() a sound, no loop, and whether nothing else gets in there but controls.
+// but what takes() a sound, no loop, and whether nothing else gets in there but controls. And whether it is as late on all of them: only at the
+// track's top level are the others held back for the latest (lower.h "Aligned cables"); in a group they make an echo, which plays strokes twice.
 class Ways {
 public:
   Ways(const Cables& cables, const Device& block) : c(cables), top(block) {}
   bool pass() {
-    if (!isGroupDevice(top)) return (!top.active || takes(top, kMainPort).sound) && controlled(top);
+    if (!isGroupDevice(top)) return (!top.active || takes(c, top, kMainPort).sound) && controlled(top);
     for (const Device* d : heardOf(c, top)) heard.insert(d);
-    if (!follow(top, kGroupInPort)) return false;
+    if (!follow(top, kGroupInPort, 0.0)) return false;
     for (const auto& [d, m] : marks)
       if (!controlled(*d)) return false;
-    // (What of a group goes by it: a knob's part, not an LFO's.)
+    // (What of a group goes by it: a knob's part, not an LFO's. It is held back as long as the rest: lower.cpp mixDevice.)
     return std::all_of(c.track.devices.begin(), c.track.devices.end(), [&](const DevicePtr& d) {
       if (!d->group.valid() || !isGroupMixBlock(*d)) return true;
       const Device* of = c.blocks.find(d->group);
@@ -341,12 +365,18 @@ private:
   const Cables& c;
   const Device& top;
   std::unordered_set<const Device*> heard;               // by its Out
-  std::unordered_map<const Device*, uint8_t> marks;      // where the sound has been
+  struct Mark {
+    uint8_t been = 0;
+    double in = 0.0, out = 0.0;  // how late it came there, in frames at 48 kHz: to a group's In, and to its Out or the block
+  };
+  std::unordered_map<const Device*, Mark> marks;         // where the sound has been
+  std::optional<double> cameOut;                         // how late, at the Out of `top`
 
+  static bool sameTime(double a, double b) noexcept { return std::fabs(a - b) < 0.5; }
   bool sound(const Wire& w) const {
     const Device* d = w.from.valid() ? c.blocks.find(w.from) : nullptr;
     const auto m = d != nullptr ? marks.find(d) : marks.end();
-    return m != marks.end() && (m->second & (w.port == kGroupInPort ? kIn : kOut)) != 0;
+    return m != marks.end() && (m->second.been & (w.port == kGroupInPort ? kIn : kOut)) != 0;
   }
   // Everything into `d` but the sound (at the block itself: what comes in at the front is it) is a control.
   bool controlled(const Device& d) const {
@@ -356,34 +386,44 @@ private:
       return (&d == &top && w->param == kMainPort) || (!only.empty() && w->param != only) || sound(*w) || c.control(*w);
     });
   }
-  // From output `port` of `at` on.
-  bool follow(const Device& at, std::string_view port) {
+  // From output `port` of `at` on, where it is `late`.
+  bool follow(const Device& at, std::string_view port, double late) {
     const uint8_t open = port == kGroupInPort ? kIn : kOut, done = port == kGroupInPort ? kInDone : kOutDone;
-    marks[&at] |= open;
+    marks[&at].been |= open;
     for (const Wire* w : c.out(at.id)) {
       if (isGroupDevice(at) && w->port != port) continue;
       const Device* d = w->toMixer() || w->toRecordInput() ? nullptr : c.blocks.find(w->to);
       if (d == nullptr || (d != &top && !c.blocks.contains(top.id, *d))) return false;  // (by a side door)
       if (heard.find(d) == heard.end()) continue;
       if (d == &top) {
-        if (w->param == kGroupOutPort) continue;  // (and out)
-        return false;
+        if (w->param != kGroupOutPort || (cameOut && !sameTime(*cameOut, late))) return false;
+        cameOut = late;
+        continue;
       }
+      if (const std::string_view only = standsAt(c, *d); !only.empty() && w->param != only) continue;  // (not listened to)
+      Mark& m = marks[d];
       std::string_view on = kMainPort;
+      double own = 0.0;
       if (isGroupDevice(*d)) {
         if (w->param == kMainPort) on = d->active ? kGroupInPort : kMainPort;
         else if (w->param != kGroupOutPort) return false;
       } else if (d->active) {
-        const Takes t = takes(*d, w->param);
+        const Takes t = takes(c, *d, w->param);
         if (!t.sound || !mainOutput(at, *w)) return false;
-        if (t.factor && (marks[d] & kFactor) != 0) return false;  // (the sound times itself)
-        if (t.factor) marks[d] |= kFactor;
+        if (t.factor && (m.been & kFactor) != 0) return false;  // (the sound times itself)
+        if (t.factor) m.been |= kFactor;
+        own = std::isnan(t.late) ? 1e9 * d->id.value : t.late;  // (not known: as late as no other)
       }
-      const uint8_t m = marks[d], in = on == kGroupInPort ? kIn : kOut, out = on == kGroupInPort ? kInDone : kOutDone;
-      if ((m & in) != 0 && (m & out) == 0) return false;  // (round and round: that keeps a sound)
-      if ((m & in) == 0 && !follow(*d, on)) return false;
+      const uint8_t in = on == kGroupInPort ? kIn : kOut, out = on == kGroupInPort ? kInDone : kOutDone;
+      double& came = on == kGroupInPort ? m.in : m.out;
+      if ((m.been & in) == 0) {
+        came = late;
+        if (!follow(*d, on, late + own)) return false;
+      } else if ((m.been & out) == 0 || !sameTime(came, late)) {  // (round and round: that keeps a sound; an echo)
+        return false;
+      }
     }
-    marks[&at] |= done;
+    marks[&at].been |= done;
     return true;
   }
   // (Of an engine only its first output is the sound.)

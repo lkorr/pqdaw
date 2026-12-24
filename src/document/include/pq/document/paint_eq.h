@@ -24,6 +24,12 @@
 //                  earlier than behind it, as if they had been moved by 8 ms (-20 dB off in a song full of strokes, 99 of 100 third octaves
 //                  of 50 ms within 1.2 dB; tests/app/test_merge_eq_playback.cpp has the bounds). What keeps a sound for longer would be
 //                  heard to play the strokes late.
+//   a latency      that is reported is none of these: the print has it taken out, so a stroke is printed where its lane has it. But in a group
+//                  all ways have to be equally late: nothing holds one back for the other there, and strokes would be heard twice.
+//   the picture    a changed stroke is seen as old print x EQ of now / EQ of then until it is played again. Against what is played then, 14 dB
+//                  strokes, columns of 10 ms (tests/app/test_visualizer_paint.cpp): nothing behind the EQ, a latency or a Utility: 4.0 dB off
+//                  at most, at the strokes' ends, 5 % of the columns by over 0.8; an imager 5.1 and 0.9; one that widens far 8.0 and 2.1.
+//                  Bands that stand still: none of that. To outdate the print at every stroke instead would be the worse picture.
 //   one of two     VS.46: EQs that painting made and that could change places are put into the first of them by the next line or stroke
 //                  (gatherPaintEqs): the same bands, with their automation and cables, one after the other. One that the user made, or
 //                  gave a name, or asked for as one more (PaintTarget::fresh), never by itself: eqMerge, ops::mergeEqs.

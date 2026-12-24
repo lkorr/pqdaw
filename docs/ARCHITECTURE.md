@@ -1429,7 +1429,8 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   sound runs through atoms that are linear in it and forget it within milliseconds, alone (`pq/graph/linear_rule.h`: a table by
   atom; an engine by the circuit it expands into, `graph::soundPath`), no loop, no product of it with itself, and what else gets in
   moves as a knob does (`carriesControl`): then an EQ that treats all channels alike does the same before it as behind it, still bands to
-  -130 dB; automated ones behind an imager that widens (a side 8 ms late) as if they had moved by those 8 ms. *One of two*:
+  -130 dB; automated ones behind an imager that widens (a side 8 ms late) as if they had moved by those 8 ms. A reported latency behind the
+  EQ changes nothing (prints and lanes both have it taken out), but in a group all ways have to be equally late (`graph::lateFrames`). *One of two*:
   EQs that painting made (`kEqPaintedSetting`, or all bands the brush's; no name; not by "New EQ at the end") with nothing else between
   them are put into the first by the next line or stroke, in its undo step (`ops::gatherPaintEqs`; `paintHome` says so before);
   others by the menu's "Merge into the EQ Before" (`doc::eqMerge` has the reasons why not, `ops::mergeEqs`). A still band is a line, a band with lanes the brush's strokes

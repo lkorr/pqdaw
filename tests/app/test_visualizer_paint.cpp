@@ -22,6 +22,8 @@
 #include "../ui/thread_cpu.h"
 #include "pq/core/denormal_guard.h"
 #include "pq/document/edit_devices.h"
+#include "pq/document/edit_panels.h"
+#include "pq/document/modules_imager.h"
 #include "pq/document/paint_eq.h"
 #include "visualizer_rig.h"
 
@@ -106,6 +108,26 @@ struct Paint : Rig {
     }
     return out;
   }
+  // At the end of `t`: a block that says it is `frames` late.
+  DeviceId late(TrackId t, std::string patch, double frames) {
+    const DeviceId d = test_blocks::appendAfter(store, t, std::move(patch));
+    test_blocks::dispatchEdit(store, ops::setDeviceSetting(*store.current(), d, "frames", frames));
+    return d;
+  }
+  // … in a group, with a way round it: an echo.
+  DeviceId echo(TrackId t, double frames) {
+    const DeviceId d = late(t, "atom:latency", frames), one[] = {d};
+    test_blocks::dispatchEdit(store, ops::groupDevices(*store.current(), store.ids(), one));
+    const DeviceId box = findDevice(*store.current(), d).device->group;
+    REQUIRE(box.valid());
+    Wire by;
+    by.id = store.ids().wire();
+    by.from = by.to = box;
+    by.port = std::string(kGroupInPort), by.param = std::string(kGroupOutPort);
+    by.law = WireLaw::Raw;
+    dispatch(AddWire{by});
+    return box;
+  }
   // What the window multiplies a tone's power by.
   static double gain(const PaintEq& eq, uint32_t ch) {
     const EqShape shape(eq, kSr);
@@ -151,7 +173,8 @@ TEST_CASE("VS.4 revisions: an edit of the paint EQ alone is told apart, on the t
   }
   x.dispatch(RenameTrack{x.a, "Another"});
   CHECK(outdated() == "");
-  // Any other device outdates. After an EQ: what that does goes through it too, and its edits are the track's again.
+  // Any other device outdates when it comes. What the EQ before it does then is still told apart where the device lets it pass
+  // (VS.46: one that is only late does: the case below); where it does not, the EQ's edits are the track's again.
   const DeviceId own = test_blocks::appendAfter(x.store, x.b, "atom:latency");
   CHECK(own.valid());
   CHECK(outdated() == "b g");
@@ -159,11 +182,17 @@ TEST_CASE("VS.4 revisions: an edit of the paint EQ alone is told apart, on the t
   CHECK(after.valid());
   CHECK(outdated() == "a g");
   x.move({x.a, eq}, low, 250.0);
+  CHECK(outdated() == "(a) g");
+  CHECK(test_blocks::addModule(x.store, x.a, "compressor").valid());
   CHECK(outdated() == "a g");
-  // Undone up to where there was no paint EQ.
+  x.move({x.a, eq}, low, 260.0);
+  CHECK(outdated() == "a g");
+  // Undone up to where there was no compressor.
   REQUIRE(x.store.undo());
   REQUIRE(x.store.undo());
   CHECK(outdated() == "a g");
+  x.move({x.a, eq}, low, 270.0);
+  CHECK(outdated() == "(a) g");
 }
 
 TEST_CASE("VS.4b revisions: the user's own EQs, two of them, and one before gains; not one before a compressor; never the master's") {
@@ -207,6 +236,154 @@ TEST_CASE("VS.4b revisions: the user's own EQs, two of them, and one before gain
   REQUIRE(x.store.undo());
   REQUIRE(x.store.undo());
   CHECK(outdated() == "|");
+}
+
+TEST_CASE("VS.46 revisions: behind the EQ: what is late, pans or widens lets its edits be told apart; what echoes or answers to the level does not") {
+  using Build = std::function<void(Paint&)>;
+  const auto module = [](std::string_view key) { return Build([key](Paint& x) { REQUIRE(test_blocks::addModule(x.store, x.a, key).valid()); }); };
+  const std::tuple<std::string, Build, bool> cases[] = {
+      {"late", [](Paint& x) { (void)x.late(x.a, "atom:latency", 4800.0); }, true},
+      {"pan, width, mid/side", module("utility"), true},
+      {"an imager", module("stereo_imager"), true},
+      {"it says it is late, and is not", [](Paint& x) { (void)x.late(x.a, "atom:lead", 4800.0); }, false},
+      {"an echo made of what is late and what is not", [](Paint& x) { (void)x.echo(x.a, 4800.0); }, false},
+      {"a delay line", [](Paint& x) { REQUIRE(test_blocks::appendAfter(x.store, x.a, "atom:delay").valid()); }, false},
+      {"a delay", module("delay_tap"), false},
+      {"a reverb", module("reverb"), false},
+      {"a chorus", module("chorus"), false},
+      {"a compressor", module("compressor"), false},
+  };
+  for (const auto& [name, build, apart] : cases) {
+    CAPTURE(name);
+    Paint x;
+    const DeviceId band = x.line(x.a, 520.0, 1.4, -6.0);
+    const DeviceId eq = paintEqOf(*x.store.current(), x.a);
+    build(x);
+    app::RevisionTracker tracker;
+    CHECK(tracker.changed(x.store.current()).empty());
+    x.move({x.a, eq}, band, 600.0);
+    CHECK(tracker.changed(x.store.current()) == std::vector<uint32_t>{x.a.value, x.g.value});
+    CHECK(tracker.takePaintOnly() == (apart ? std::vector<uint32_t>{x.a.value} : std::vector<uint32_t>{}));
+  }
+}
+
+namespace {
+
+// Three tones, each on a side of its own, through an EQ and what is put behind it. It plays, a stroke and a line of the EQ are changed,
+// and it plays again: how far the first print, times what the window makes of it (the EQ of now over the EQ of then, at each
+// column's own ticks), is from the second. dB, column by column and tone by tone, falling.
+struct Again {
+  std::vector<double> off;
+  double most() const { return off.front(); }
+  double beyond(double share) const { return off[static_cast<size_t>(share * static_cast<double>(off.size()))]; }
+};
+Again playedAgain(const std::function<void(Paint&)>& behind, double readLate = 0.0) {
+  Paint x;
+  x.dispatch(SetTrackPan{x.a, -0.8f}), x.dispatch(SetTrackPan{x.c, 0.6f});
+  const DeviceId still = x.line(x.g, 260.0, 1.0, -9.0), moves = x.line(x.g, 700.0, 0.7, 0.0);
+  const DeviceId eq = paintEqOf(*x.store.current(), x.g);
+  const auto stroke = [&](double beat) {  // half a beat, 14 dB down
+    const auto at = [&](double b) { return static_cast<Ticks>(std::lround(b * static_cast<double>(kPpq))); };
+    const auto none = static_cast<float>(paintPosition(BandRole::Gain, 0.0)), down = static_cast<float>(paintPosition(BandRole::Gain, -14.0));
+    ops::PaintBandEdit e;
+    e.band = moves;
+    ops::PaintStretch s;
+    s.gain = {{0, none, 0.0f, {}}, {at(beat - 0.05), none, 0.0f, {}}, {at(beat), down, 0.0f, {}}, {at(beat + 0.5), down, 0.0f, {}}, {at(beat + 0.55), none, 0.0f, {}}, {at(6.0), none, 0.0f, {}}};
+    e.stretches = {s};
+    (void)x.paint({x.g, eq}, e);
+  };
+  stroke(1.5);
+  behind(x);
+  x.start();
+  x.svc->look(true);
+  x.beats(1.0);
+  const auto play = [&] {
+    x.link->play(0);
+    x.beats(5.0);
+    x.link->stop();
+    x.beats(1.0);
+    x.rest();
+  };
+  constexpr Ticks kFrom = kPpq / 2, kTo = 4 * kPpq;
+  std::vector<double> was;
+  play();
+  for (Ticks k = kFrom; k < kTo; k += kCol)
+    for (const uint32_t ch : kTones) was.push_back(dbOf(x.at(x.g, ch, k, k + kCol)));
+  const PaintEq then = paintEq(*x.store.current(), {x.g, eq}).value();
+  stroke(2.5);
+  x.move({x.g, eq}, still, 420.0);
+  const PaintEq now = paintEq(*x.store.current(), {x.g, eq}).value();
+  x.landed();
+  x.beats(1.0);
+  play();
+  const EqShape a(then, kSr), b(now, kSr);
+  alignas(32) std::array<float, views::visualizer::kRows> ga, gb;
+  Again out;
+  size_t i = 0;
+  for (Ticks k = kFrom; k < kTo; k += kCol) {
+    const double t = static_cast<double>(k) - readLate;
+    (void)a.over(t, t + static_cast<double>(kCol), ga.data());
+    (void)b.over(t, t + static_cast<double>(kCol), gb.data());
+    for (const uint32_t ch : kTones) {
+      const auto row = static_cast<size_t>(dsp::sourceRowOf(static_cast<float>(kHz[ch])));
+      out.off.push_back(std::fabs(was[i++] + dbOf(gb[row]) - dbOf(ga[row]) - dbOf(x.at(x.g, ch, k, k + kCol))));
+    }
+  }
+  std::sort(out.off.begin(), out.off.end(), std::greater<>());
+  return out;
+}
+
+Again say(const std::string& what, Again a) {
+  MESSAGE(what << ": the farthest column " << a.most() << " dB off, 1 % beyond " << a.beyond(0.01) << ", 5 % beyond " << a.beyond(0.05) << ", half beyond " << a.beyond(0.5));
+  return a;
+}
+
+}  // namespace
+
+TEST_CASE("VS.46 service: strokes and lines before what is late or pans: the print of then times the EQ of now is what plays now, as with nothing behind" * doctest::test_suite("slow")) {
+  const Again alone = say("nothing behind", playedAgain([](Paint&) {}));
+  CHECK(alone.most() < 5.0);  // (where a stroke begins and ends: a window of 43 ms hears both sides)
+  CHECK(alone.beyond(0.05) < 1.0);
+  // The print has the latency taken out, and so have the lanes: the EQ's curve at the print's own time.
+  const Again late = say("4800 frames late", playedAgain([](Paint& x) { (void)x.late(x.g, "atom:latency", 4800.0); }));
+  CHECK(late.most() == doctest::Approx(alone.most()).epsilon(0.02));
+  CHECK(late.beyond(0.05) == doctest::Approx(alone.beyond(0.05)).epsilon(0.02));
+  CHECK(say("... with the curve of then, 4800 frames before", playedAgain([](Paint& x) { (void)x.late(x.g, "atom:latency", 4800.0); }, 0.2 * static_cast<double>(kPpq))).most() > 10.0);
+  const Again panned = say("a Utility", playedAgain([](Paint& x) {
+    const DeviceId u = test_blocks::addModule(x.store, x.g, "utility");
+    for (const auto& [name, at] : {std::pair{"Balance", 0.8}, std::pair{"Width", 0.2}}) {
+      const DeviceId d = test_blocks::member(*x.store.current(), u, name);
+      REQUIRE_MESSAGE(d.valid(), std::string(name));
+      x.dispatch(SetDeviceParam{d, std::string(kValueParam), at});
+    }
+  }));
+  CHECK(panned.most() < alone.most() + 0.1);
+  CHECK(panned.beyond(0.05) < alone.beyond(0.05) + 0.1);
+}
+
+// The numbers in pq/document/paint_eq.h "the picture".
+TEST_CASE("VS.46 service: ... before an imager: how far off, and what is outdated for being farther" * doctest::test_suite("slow")) {
+  const auto imager = [](double wide, double mode) {
+    return [wide, mode](Paint& x) {
+      const DeviceId m = test_blocks::addModule(x.store, x.g, "stereo_imager");
+      test_blocks::dispatchEdit(x.store, ops::setImagerPreset(*x.store.current(), m, ImagerPreset::Tilt));
+      x.dispatch(SetDeviceParam{test_blocks::member(*x.store.current(), m, "Wide"), std::string(kValueParam), wide});
+      for (const DevicePtr& d : findTrackPtr(*x.store.current(), x.g)->devices)
+        if (isMetaDevice(*d) && metaDeviceType(*d) == "imager_eq") x.dispatch(SetDeviceSetting{d->id, "mode", mode});
+    };
+  };
+  for (const double mode : {1.0, 0.0}) {  // (0: linear phase, 21 ms late)
+    const Again a = say(mode == 0.0 ? "an imager, linear phase" : "an imager", playedAgain(imager(0.4, mode)));
+    CHECK(a.most() < 6.0);
+    CHECK(a.beyond(0.05) < 1.0);
+  }
+  // Its side comes 8 ms late, the curve does not.
+  const Again wide = say("an imager that widens", playedAgain(imager(0.9, 1.0)));
+  CHECK(wide.most() < 9.0);
+  CHECK(wide.beyond(0.05) < 2.5);
+  CHECK(say("a lead", playedAgain([](Paint& x) { (void)x.late(x.g, "atom:lead", 4800.0); })).most() > 10.0);
+  CHECK(say("an echo", playedAgain([](Paint& x) { (void)x.echo(x.g, 4800.0); })).beyond(0.05) > 3.0);
+  CHECK(say("a Delay", playedAgain([](Paint& x) { REQUIRE(test_blocks::addModule(x.store, x.g, "delay_tap").valid()); })).beyond(0.05) > 10.0);
 }
 
 TEST_CASE("VS.4b service: an edit of the master's EQ while it plays: every column is printed, none is outdated") {

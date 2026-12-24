@@ -10,6 +10,7 @@
 // Not the response rules (response_rule.h): those know a tanh's slope at 0, and an svf's while a sound moves its cutoff.
 
 #include <cstdint>
+#include <span>
 
 #include "pq/graph/atoms.h"
 #include "pq/graph/patch.h"
@@ -25,11 +26,16 @@ struct LinearRule {
 // Null: not one of these. O(1), no lock.
 const LinearRule* linearRule(AtomId atom) noexcept;
 
+// How late a sound comes out of atom `s` by what it reports (AtomSignature::latency), in frames at 48 kHz. `constants`: what its inputs
+// are, NaN where one is no constant: then NaN, if it reports anything.
+double lateFrames(const AtomSignature& s, std::span<const double> constants) noexcept;
+
 // What a sound at input node `in` of `p` meets on its ways to output node `out`.
 struct SoundPath {
   bool linear = false;    // nothing but such atoms, no loop, and what else reaches them is made of the inputs, params and constants
-                          // of `p` alone: no oscillator, no sample, no transport. (No way there at all: false.)
+                          // of `p` alone: no oscillator, no sample, no transport. All ways are equally late. (No way there at all: false.)
   bool response = false;  // … with one of the `response` kind among them
+  double late = 0.0;      // … how late: lateFrames, summed
 };
 SoundPath soundPath(const Patch& p, NodeIndex in, NodeIndex out);
 
