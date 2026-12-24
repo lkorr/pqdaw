@@ -5344,3 +5344,8 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Fixed on the way: after Ctrl+1 to Ctrl+5 the readout kept the old step until the next zoom.
 - Inside a groove section the grid is the groove's own divisions at every zoom, as before.
 - Not tried in the live app.
+
+## CX.1 · Ctrl+X in the circuit view (2026-12-24)
+- Ctrl+X does what Delete does (the cable under the pointer, else the selected blocks, their neighbours joined) and keeps the blocks for Ctrl+V. Also "Cut" in a block's menu.
+- An instrument cut or deleted and pasted back gets the notes again (it was silent), when nothing else on the track plays them.
+- Not tried in the live app.

@@ -1001,6 +1001,12 @@ EditResult intoSeries(const Project& p, IdSource& ids, const DeviceLibrary* lib,
   }
   if (at.kind == SeriesPlace::Kind::Before) r.add.push_back(mainLink(ids, End{ends.out, {}}, block != nullptr ? End{at.block, {}} : End{{}, at.mixer}));
   if (at.kind == SeriesPlace::Kind::After) r.add.push_back(mainLink(ids, End{at.block, {}}, End{ends.in, {}}));
+  // CX.1: an instrument put before a block nothing feeds, on a track whose notes go nowhere (its instrument was deleted or
+  // cut): it takes them, as one added there does (splice).
+  if (at.kind == SeriesPlace::Kind::Before && block != nullptr && cut.empty() && !home.group.valid())
+    if (const Track& now = *findTrackPtr(k.doc(), home.track);
+        now.kind == TrackKind::Midi && notesEndIn(k.doc(), now, first) && mainPath(k.doc(), now).blocks.empty())
+      r.add.push_back(mainLink(ids, End{{}, home.track}, End{ends.in, {}}));
   // AR.1 (wire_types.h): the notes rule on the cables it makes (a note device goes only into a notes cable, and nothing but
   // one into a cable between two notes ports); put there by a gesture, the declared types too.
   for (const Wire& w : r.add)

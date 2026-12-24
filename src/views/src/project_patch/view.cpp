@@ -23,6 +23,7 @@
 #include <unordered_map>
 #include "pq/views/browser/library_load.h"
 #include "pq/document/edit_devices.h"
+#include "pq/document/instrument_groups.h"
 #include "pq/document/edit_lanes.h"
 #include "pq/document/edit_meta.h"
 #include "pq/document/edit_modules.h"
@@ -2772,6 +2773,16 @@ bool ProjectPatchView::pasteGroove(doc::TrackId track, bool independent) {
   return true;
 }
 
+bool ProjectPatchView::cutSelection() {
+  std::vector<doc::DeviceId> d = selectedDevices();
+  if (scope_.valid()) std::erase(d, scope_);
+  const bool copied = !d.empty() && copyBlocks(d);
+  if (!d.empty() && !copied) return false;  // (the status line says why: nothing goes that Ctrl+V could not bring back)
+  if (!deleteSelection(true)) return false;
+  if (copied) ctx_.setStatus("Cut " + std::to_string(d.size()) + (d.size() == 1 ? " block" : " blocks") + " (Ctrl+V pastes at the pointer)");
+  return true;
+}
+
 bool ProjectPatchView::copySelection() {
   std::vector<doc::DeviceId> d = selectedDevices();
   if (selectedGroup_.valid() && std::find(d.begin(), d.end(), selectedGroup_) == d.end()) d.push_back(selectedGroup_);
@@ -2800,7 +2811,14 @@ bool ProjectPatchView::pasteAt(graph::Point2 at, bool loose) {
   }
   std::string note;  // TB.9
   doc::ops::EditResult e = ctx_.pasteBlockClipboard(
-      [&](const doc::Project& p, const doc::DeviceSet& set) { return doc::ops::pasteBlocks(p, ctx_.store().ids(), track, set.blocks, group); }, &note);
+      [&](const doc::Project& p, const doc::DeviceSet& set) {
+        // CX.1: an instrument on a track whose notes go nowhere takes them, as one from the node menu does.
+        const auto tops = std::count_if(set.blocks.devices.begin(), set.blocks.devices.end(), [](const doc::DevicePtr& d) { return !d->group.valid(); });
+        const auto top = std::find_if(set.blocks.devices.begin(), set.blocks.devices.end(), [](const doc::DevicePtr& d) { return !d->group.valid(); });
+        if (!loose && !group.valid() && tops == 1 && doc::isGroupDevice(**top) && doc::playsWholeNotes(set.blocks.devices, (*top)->id))
+          return doc::ops::pasteBlocksAtNotes(p, ctx_.store().ids(), track, set.blocks);
+        return doc::ops::pasteBlocks(p, ctx_.store().ids(), track, set.blocks, group);
+      }, &note);
   if (!e) {
     ctx_.setStatus(e.error().message);
     return false;
@@ -3668,6 +3686,10 @@ ui::Menu* ProjectPatchView::openNodeMenu(uint32_t node, Vec2 at) {
         items.push_back(ui::MenuItem::item("Take Out of Group", [this, d, outer] { (void)setDeviceGroup(d, outer); }));
       }
       // GU.2: copy / paste of blocks with the wires among them; a group saved as a group preset (the node menu spawns it).
+      items.push_back(ui::MenuItem::item("Cut", [this, sel] {
+        if (!copyBlocks(sel)) return;
+        (void)apply(doc::ops::dissolveDevices(*ctx_.doc(), ctx_.store().ids(), ctx_.deviceLibrary(), sel), "Delete");
+      }, "Ctrl+X"));
       items.push_back(ui::MenuItem::item("Copy", [this, sel] { (void)copyBlocks(sel); }, "Ctrl+C"));
       items.push_back(ui::MenuItem::item("Duplicate", [this] { (void)duplicateSelection(); }, "Ctrl+D"));  // DU.1
       if (n.group)

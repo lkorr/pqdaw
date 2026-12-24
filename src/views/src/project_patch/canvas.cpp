@@ -3456,9 +3456,14 @@ bool ProjectCanvas::onKey(const ui::KeyEvent& e) {
     return view_.deleteSelection(false) || swallow;
   // TX.orbit-ports (SPEC §15 2026-11-03): Delete with the pointer on a cable deletes that cable, selected or not (the
   // hover wins over the selection).
-  if (mods == ui::mod::kNone && drag_ == Drag::None && (e.key == ui::key::kDelete || e.key == ui::key::kBackspace) &&
+  // CX.1: Ctrl+X does what Delete does (the cable under the pointer, else the selection healed) and keeps the blocks for
+  // Ctrl+V.
+  const bool cut = mods == ui::mod::kCtrl && e.key == 'x';
+  if (cut && drag_ != Drag::None) return true;
+  if ((cut || (mods == ui::mod::kNone && drag_ == Drag::None && (e.key == ui::key::kDelete || e.key == ui::key::kBackspace))) &&
       hovered().kind == circuit::CanvasHit::Kind::Wire && rect().contains(pointer_))
     if (const uint32_t edge = edgeAt(pointer_); edge != kNone && view_.deleteCable(edge)) return true;
+  if (cut) return view_.cutSelection() || swallow;
   if (mods == ui::mod::kNone && (e.key == ui::key::kDelete || e.key == ui::key::kBackspace)) {
     if (view_.deleteSelection(true)) return true;  // BR21.D: healed (each block's main sources joined to its targets)
     // MX.18: Backspace with nothing to delete: one container out (from inside a circuit area to the one around it).

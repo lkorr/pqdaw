@@ -295,6 +295,7 @@ T4.4-fix1 (SPEC §15 2026-10-26): the editor works on the project's devices — 
 | drag a send pin (A, B …) onto its return | canvas | turn the send on (0 dB) |
 | drag a device block along its band or onto another band | canvas | move it (reorder / to that track); one undo step |
 | `Delete` / `Backspace` | a selection | delete the selected devices; wires: a modulation wire is removed, a send goes to −∞, a route becomes Sends Only (one undo step for all) |
+| `Ctrl+X` | the cable under the pointer, else a selection | CX.1: as `Delete` (the neighbours joined; one undo step), and the blocks stay for `Ctrl+V` |
 | `0` | selected devices | toggle their activators |
 | click M / S on a mixer strip (`Ctrl`: additive solo) | canvas | the track's activator (mute) / solo |
 | drag a mixer strip's volume bar / pan / send bar sideways (`Shift`: fine) | canvas | volume / pan / send level (one undo step per drag; `Esc` cancels) |
