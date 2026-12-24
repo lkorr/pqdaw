@@ -346,6 +346,7 @@ void ProjectLink::pollSleep() {
   sleepPollArmed_ = false;
   if (parked() || ctx_ == nullptr) return;  // (unpark arms it again)
   pumpAutoSleep();
+  takeLoadedSamples();  // (a render's file whose post was lost, or without a poster: else only playhead() would find it)
   pumpSleep();
   tellRenders();
 }

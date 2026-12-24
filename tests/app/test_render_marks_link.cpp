@@ -46,6 +46,7 @@ struct Rig final : views::TrackRenders::Listener {
   bool together = false;  // one was rendered while another waited
   std::vector<float> l = std::vector<float>(kBlock), r = std::vector<float>(kBlock);
 
+  // No UI poster: that a render's file has loaded is found by the link's own poll too, not only by the loader's post.
   explicit Rig(const std::string& name, const std::function<void(playback_fixture::Fixture&)>& setup = {}) : dir(fs::temp_directory_path() / ("pq_test_marks_" + name)) {
     fs::remove_all(dir);
     fs::create_directories(dir);
@@ -329,8 +330,8 @@ TEST_CASE("AF.5 link: a heavy track that can never be flattened says why, in pla
   r.link->setAutoSleep({.on = true, .trackPercent = 0.001f, .projectPercent = 95.0f});
   r.run(6.0);
   CHECK(r.state() == R::State::Never);
-  CHECK(r.of(r.f.lead).why == "a cable from another track goes into it");
-  CHECK(r.of(r.f.mos).why == "a cable goes from it into another track");
+  CHECK(r.of(r.f.lead).why == "a cable or a sidechain from another track goes into it");
+  CHECK(r.of(r.f.mos).why == "a cable or a sidechain goes from it into another track");
   r.link->setAutoSleep({.on = true, .trackPercent = 50.0f, .projectPercent = 95.0f});
   r.run(1.5);
   CHECK(r.state() == R::State::None);  // not heavy

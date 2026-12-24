@@ -74,9 +74,10 @@ std::string_view whyNever(uint32_t why) noexcept {
       {S::Feedback, "it has feedback that may never fade out"},
       {S::NoteModulation, "something moves the knobs of its note devices"},
       {S::Upstream, "it gets sound from another track that has to play live"},
-      {S::Sidechain, "another track uses it as its sidechain"},
-      {S::Cable, "a cable goes from it into another track"},
-      {S::Reads, "a cable from another track goes into it"},
+      // (Sidechain is any cable into a signal input of another track (lower.h "Sidechains"), Cable one into a knob: the same to the user.)
+      {S::Sidechain, "a cable or a sidechain goes from it into another track"},
+      {S::Cable, "a cable or a sidechain goes from it into another track"},
+      {S::Reads, "a cable or a sidechain from another track goes into it"},
       {S::Merged, "it and another track are wired into one"},
       {S::Unknown, "one of its devices may sound different every time"}};
   for (const auto& [reason, words] : kWords)

@@ -23,9 +23,11 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <iterator>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "playback_fixture.h"
@@ -225,15 +227,36 @@ TEST_CASE("AF.5: how far a frozen track's render is moves the generation the vie
   // A minute and more of song: the render takes long enough to be looked at.
   REQUIRE(f.store.dispatch(AddClip{f.lead, playback_fixture::clip(f.store.ids(), 40 * kTicksPerWhole, kTicksPerWhole,
                                                                   {playback_fixture::note(f.store.ids(), 0, kPpq, 0)}, "late")}).ok());
+  std::promise<void> go;
+  std::atomic<bool> held{false};
   auto link = makeLink(f.snap(), freshDir("progress"));
+  struct Release {  // (before the link goes, whose thread waits for it)
+    std::promise<void>* go;
+    void now() {
+      if (go != nullptr) std::exchange(go, nullptr)->set_value();
+    }
+    ~Release() { now(); }
+  } release{&go};
   const ListenerId sub = f.store.subscribe([&](const StoreEvent& e) { link->onDocumentChange(e); });
+  // The one render thread stands in the post of Mos's finished render until it is let go: Lead's is queued behind it for as
+  // long as this test looks, however slow the PC is. (What is posted, waitForFreeze takes by itself.)
+  link->setUiPoster([&held, gone = go.get_future().share(), ui = std::this_thread::get_id()](std::function<void()>) {
+    if (std::this_thread::get_id() == ui) return;
+    held.store(true, std::memory_order_release);
+    gone.wait();
+  });
+  REQUIRE(f.store.dispatch(SetTrackFrozen{f.mos, true}).ok());
+  for (int k = 0; k < 60000 && !held.load(std::memory_order_acquire); ++k) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  REQUIRE(held.load(std::memory_order_acquire));
+  const uint64_t finished = link->freezeService()->stats().finished;
   REQUIRE(f.store.dispatch(SetTrackFrozen{f.lead, true}).ok());
   CHECK(link->freezeStatus(f.lead).state == app::FreezeState::Rendering);
-  CHECK(link->freezeStatus(f.lead).waiting);  // (it waits 0.25 s for the next edit)
+  CHECK(link->freezeStatus(f.lead).waiting);
   uint64_t gen = link->freezeGeneration();
+  release.now();
   float shown = 0.0f;  // as ViewContext::pollFreeze reads it: only when the generation moved
   int steps = 0;
-  for (int k = 0; k < 60000 && link->freezeService()->stats().finished == 0; ++k) {
+  for (int k = 0; k < 60000 && link->freezeService()->stats().finished == finished; ++k) {
     if (const uint64_t g = link->freezeGeneration(); g != gen) {
       gen = g;
       const app::FreezeStatus s = link->freezeStatus(f.lead);
