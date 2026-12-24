@@ -1593,3 +1593,14 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 
 ## QZ · Quantizing audio (user, 2026-12-24; ticket 2026-12-24_10-06-39)
 - [x] QZ.1 👁 Quantize and Quantize Settings… for audio clips, as in Live 12: right-click in the sample display, Ctrl+U / Ctrl+Shift+U; transients placed at the attack of quiet hits over a low tail
+
+## BIGSET · A huge imported Ableton set (user, 2026-12-24; ticket 2026-12-24_12-35-59)
+- [x] BIGSET-1 The circuit of 50,000 devices opens in 9 s instead of more than 50; units too deep for the quick tier are compiled, not interpreted for good; compiled code is linked in one block (LLVM could end the program in a process of several GB); import: plug-in states, EQ Eight's bands, the set's tuning, racks switched off
+- [ ] BIGSET-2 Circuit faces, feeds and plug-in editors only when seen; plug-ins loaded audible first with their name in the status line; a refused plug-in state is kept; import of Operator, Auto Filter 2, sidechains, wet returns, Wavetable, a report of what is lost (drafts in pqdaw-vs/build/drafts/bigset: fix_ui, fix_plugins, fix_import2, fix_jit/sends.patch)
+- [ ] BIGSET-3 Multiband Dynamics (fix_import2/MULTIBAND.md): part of Multiband Split or a module of its own, the user decides
+- [ ] BIGSET-4 Auto-flatten in a large set: it renders the whole length for tracks without devices and during playback; `trackPercent` in the file, `fromPercent` in the code
+- [ ] BIGSET-5 "T1b.4: opening a stock device ..." (test_jit_aot.cpp:169, JIT output == interpreter) fails in about 1 of 10 runs when ten run at once, on main before BIGSET-1 too (14 of 140; with it 15 and 12 of 140): what depends on the time of the swap?
+- [ ] BIGSET-6 A rack's chain volume rises over the first 25 ms of a render, up to 9 % off in the first note's attack: only at a cold start, or at each play?
+
+## DO · Streaming (user, 2026-12-24)
+- [x] DO.1 👁 Stream Copy: the master a second time on a shared Windows device, for Discord and other programs that record pqdaw while it plays on ASIO
