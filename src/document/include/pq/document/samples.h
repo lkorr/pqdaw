@@ -73,6 +73,7 @@ struct SampleResolution {
   SampleId id;
   std::string path;                     // the absolute path that plays; empty = missing
   std::optional<std::string> relocated;  // found elsewhere: the new stored path (DocumentStore::relocateSamples)
+  int64_t mtime = 0;                    // the last write of the file at `path` (core FileStamp::mtime), from the look that found it
 };
 // Every entry of the table, in table order. A stored path resolves when the file exists there (a relative one under
 // projectDir; an absolute one as written); otherwise the project folder and then `folders` are searched recursively

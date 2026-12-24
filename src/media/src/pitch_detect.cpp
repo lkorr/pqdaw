@@ -22,8 +22,6 @@ constexpr double kPercentile = 0.1;      // the centre is the midpoint of the 10
 constexpr uint32_t kMinFrame = 256;
 constexpr uint32_t kMaxFrame = 32768;     // the FFT is 2·W ≤ 65536
 
-uint64_t cacheKey(uint64_t hash, int64_t frames) { return hash ^ (static_cast<uint64_t>(frames) * 0x9E3779B97F4A7C15ull); }
-
 uint32_t pow2AtLeast(double v) {
   uint32_t n = kMinFrame;
   while (n < kMaxFrame && n < v) n <<= 1;
@@ -225,17 +223,19 @@ PitchEstimate detectPitch(const float* const* ch, uint32_t channels, int64_t fra
 
 // ---- cache --------------------------------------------------------------------------------------------------------
 
-PitchPtr PitchCache::find(uint64_t contentHash, int64_t frames) const {
+PitchPtr PitchCache::find(uint64_t contentHash, int64_t frames, int64_t mtime) const {
   std::lock_guard lock(m_);
-  const auto it = map_.find(cacheKey(contentHash, frames));
-  if (it == map_.end() || it->second->contentHash != contentHash || it->second->frames != frames) return nullptr;
+  const auto it = map_.find(analysisKey(contentHash, frames, mtime));
+  if (it == map_.end() || it->second->contentHash != contentHash || it->second->frames != frames ||
+      it->second->mtime != mtime)
+    return nullptr;
   return it->second;
 }
 
 void PitchCache::put(PitchPtr p) {
   if (p == nullptr) return;
   std::lock_guard lock(m_);
-  map_[cacheKey(p->contentHash, p->frames)] = std::move(p);
+  map_[analysisKey(p->contentHash, p->frames, p->mtime)] = std::move(p);
 }
 
 void PitchCache::clear() {
@@ -249,7 +249,7 @@ PitchCache& pitchCache() {
 }
 
 Result<PitchPtr> loadOrDetectPitch(const TransientRequest& r, const std::atomic<bool>* cancel, const PitchOptions& options) {
-  if (PitchPtr p = pitchCache().find(r.contentHash, r.frames)) return p;
+  if (PitchPtr p = pitchCache().find(r.contentHash, r.frames, r.mtime)) return p;
   PitchEstimate est;
   if (r.resident != nullptr && !r.resident->streamed()) {
     const uint32_t ch = std::min<uint32_t>(r.resident->channels, kMaxStreamChannels);
@@ -300,6 +300,7 @@ Result<PitchPtr> loadOrDetectPitch(const TransientRequest& r, const std::atomic<
   auto p = std::make_shared<Pitch>();
   p->contentHash = r.contentHash;
   p->frames = r.frames;
+  p->mtime = r.mtime;
   p->estimate = est;
   PitchPtr out = std::move(p);
   pitchCache().put(out);

@@ -19,7 +19,7 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr uint32_t kMagic = 0x50545150u;  // "PQTP"
-constexpr uint32_t kVersion = 3;  // 2: M6 review H3 (length prior, near-tie confidence); 3: QZ.1 (the onsets, kRangeEdge)
+constexpr uint32_t kVersion = 4;  // 2: M6 review H3 (length prior, near-tie confidence); 3: QZ.1 (the onsets, kRangeEdge); 4: + the file's time
 constexpr double kBinSeconds = 0.001;     // histogram resolution
 constexpr double kSigmaBins = 2.0;        // Gaussian smoothing (2 ms)
 constexpr double kMinLagSeconds = 0.06;   // shorter intervals are flams, not rhythm
@@ -41,8 +41,6 @@ constexpr double kFinerHigh = 0.5;      // ... below which bpm / 2 also fits
 constexpr double kRangeEdge = 1.0;      // BPM: a double this close to the range's end is no rival (QZ.1: a loop at 100)
 constexpr double kTieFrom = 0.6;        // a 2/3 or 3/2 tempo scoring this × the chosen one starts to lower confidence
 constexpr double kTiePenalty = 0.6;     // a full tie scales the confidence by 1 − this
-
-uint64_t cacheKey(uint64_t hash, int64_t frames) { return hash ^ (static_cast<uint64_t>(frames) * 0x9E3779B97F4A7C15ull); }
 
 }  // namespace
 
@@ -289,10 +287,10 @@ TempoEstimate detectTempo(const float* const* ch, uint32_t channels, int64_t fra
 
 // ---- cache -------------------------------------------------------------------------------------------------------
 
-fs::path tempoCacheFile(const fs::path& dir, uint64_t contentHash, int64_t frames) {
-  char name[64];
-  std::snprintf(name, sizeof name, "%016llx-%llx.pqtp", static_cast<unsigned long long>(contentHash),
-                static_cast<unsigned long long>(frames));
+fs::path tempoCacheFile(const fs::path& dir, uint64_t contentHash, int64_t frames, int64_t mtime) {
+  char name[96];
+  std::snprintf(name, sizeof name, "%016llx-%llx-%llx.pqtp", static_cast<unsigned long long>(contentHash),
+                static_cast<unsigned long long>(frames), static_cast<unsigned long long>(mtime));
   return dir / name;
 }
 
@@ -308,6 +306,7 @@ Status saveTempo(const Tempo& t, const fs::path& file) {
     o.write(reinterpret_cast<const char*>(&kVersion), 4);
     o.write(reinterpret_cast<const char*>(&t.contentHash), 8);
     o.write(reinterpret_cast<const char*>(&t.frames), 8);
+    o.write(reinterpret_cast<const char*>(&t.mtime), 8);
     o.write(reinterpret_cast<const char*>(&t.estimate.bpm), 8);
     o.write(reinterpret_cast<const char*>(&t.estimate.confidence), 4);
     if (!o) return Error{ErrorCode::Io, "tempo: write failed " + detail::pathUtf8(part), {}};
@@ -329,6 +328,7 @@ Result<TempoPtr> loadTempo(const fs::path& file) {
   in.read(reinterpret_cast<char*>(&version), 4);
   in.read(reinterpret_cast<char*>(&t->contentHash), 8);
   in.read(reinterpret_cast<char*>(&t->frames), 8);
+  in.read(reinterpret_cast<char*>(&t->mtime), 8);
   in.read(reinterpret_cast<char*>(&t->estimate.bpm), 8);
   in.read(reinterpret_cast<char*>(&t->estimate.confidence), 4);
   if (!in || magic != kMagic || version != kVersion || !std::isfinite(t->estimate.bpm) ||
@@ -337,17 +337,19 @@ Result<TempoPtr> loadTempo(const fs::path& file) {
   return TempoPtr(std::move(t));
 }
 
-TempoPtr TempoCache::find(uint64_t contentHash, int64_t frames) const {
+TempoPtr TempoCache::find(uint64_t contentHash, int64_t frames, int64_t mtime) const {
   std::lock_guard lock(m_);
-  const auto it = map_.find(cacheKey(contentHash, frames));
-  if (it == map_.end() || it->second->contentHash != contentHash || it->second->frames != frames) return nullptr;
+  const auto it = map_.find(analysisKey(contentHash, frames, mtime));
+  if (it == map_.end() || it->second->contentHash != contentHash || it->second->frames != frames ||
+      it->second->mtime != mtime)
+    return nullptr;
   return it->second;
 }
 
 void TempoCache::put(TempoPtr t) {
   if (t == nullptr) return;
   std::lock_guard lock(m_);
-  map_[cacheKey(t->contentHash, t->frames)] = std::move(t);
+  map_[analysisKey(t->contentHash, t->frames, t->mtime)] = std::move(t);
 }
 
 void TempoCache::clear() {
@@ -361,20 +363,20 @@ TempoCache& tempoCache() {
 }
 
 Result<TempoPtr> loadOrDetectTempo(const TransientRequest& r, const std::atomic<bool>* cancel, const TempoOptions& options) {
-  if (TempoPtr t = tempoCache().find(r.contentHash, r.frames)) return t;
-  const fs::path file = r.cacheDir.empty() ? fs::path() : tempoCacheFile(r.cacheDir, r.contentHash, r.frames);
+  if (TempoPtr t = tempoCache().find(r.contentHash, r.frames, r.mtime)) return t;
+  const fs::path file = r.cacheDir.empty() ? fs::path() : tempoCacheFile(r.cacheDir, r.contentHash, r.frames, r.mtime);
   if (!file.empty()) {
     auto l = loadTempo(file);
-    if (l && (*l)->contentHash == r.contentHash && (*l)->frames == r.frames) {
+    if (l && (*l)->contentHash == r.contentHash && (*l)->frames == r.frames && (*l)->mtime == r.mtime) {
       tempoCache().put(*l);
       return *l;
     }
   }
   // The transients when cached already (memory, then disk), else detected in the same pass as the envelope.
-  TransientsPtr tr = transientCache().find(r.contentHash, r.frames);
+  TransientsPtr tr = transientCache().find(r.contentHash, r.frames, r.mtime);
   if (tr == nullptr && !r.cacheDir.empty()) {
-    auto l = loadTransients(transientCacheFile(r.cacheDir, r.contentHash, r.frames));
-    if (l && (*l)->contentHash == r.contentHash && (*l)->frames == r.frames) {
+    auto l = loadTransients(transientCacheFile(r.cacheDir, r.contentHash, r.frames, r.mtime));
+    if (l && (*l)->contentHash == r.contentHash && (*l)->frames == r.frames && (*l)->mtime == r.mtime) {
       tr = *l;
       transientCache().put(tr);
     }
@@ -426,9 +428,10 @@ Result<TempoPtr> loadOrDetectTempo(const TransientRequest& r, const std::atomic<
     auto t = std::make_shared<Transients>();
     t->contentHash = r.contentHash;
     t->frames = r.frames;
+    t->mtime = r.mtime;
     t->onsets = std::move(onsets);
     t->strengths = std::move(strengths);
-    if (!r.cacheDir.empty()) (void)saveTransients(*t, transientCacheFile(r.cacheDir, r.contentHash, r.frames));
+    if (!r.cacheDir.empty()) (void)saveTransients(*t, transientCacheFile(r.cacheDir, r.contentHash, r.frames, r.mtime));
     tr = std::move(t);
     transientCache().put(tr);
   }
@@ -436,6 +439,7 @@ Result<TempoPtr> loadOrDetectTempo(const TransientRequest& r, const std::atomic<
   auto t = std::make_shared<Tempo>();
   t->contentHash = r.contentHash;
   t->frames = r.frames;
+  t->mtime = r.mtime;
   t->estimate = estimateTempo(tr->onsets, onsetStrengths(tr->onsets, e, rate), rate, frames, options);
   if (!file.empty()) (void)saveTempo(*t, file);  // a failed save only costs a later re-analysis
   TempoPtr p = std::move(t);

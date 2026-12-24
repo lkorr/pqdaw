@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "../support/ui_queue.h"
+#include "../../src/views/src/arrangement/internal.h"
 #include "pq/document/audio_clip.h"
 #include "pq/document/commands.h"
 #include "pq/document/edit_tracks.h"
@@ -972,6 +973,125 @@ TEST_CASE("BR25 changed file: one that nobody has written to is not read again; 
   CHECK(probes.filesRead() == 3);
   CHECK(f.preloaded.size() == 3);
   CHECK(f.ctx.doc()->samples == table);
+}
+
+// A loop of 2 s in which one hit lies at `hit`: the content hash (three windows of 64 KB: here the frames below 8000, those
+// from 44000 to 52000 and the last 8000) does not see it in between.
+std::string makeHitWav(const fs::path& dir, const std::string& name, size_t hit) {
+  std::vector<std::vector<float>> ch(2, std::vector<float>(96000, 0.0f));
+  for (const size_t at : {size_t{2000}, hit})
+    for (size_t i = 0; i < 4000; ++i)
+      ch[0][at + i] = ch[1][at + i] = static_cast<float>(0.8 * std::exp(-static_cast<double>(i) / 600.0) * std::sin(0.05 * static_cast<double>(i)));
+  const fs::path p = dir / name;
+  REQUIRE(media::writeWav(p, ch, 48000).ok());
+  return u8(p);
+}
+
+TEST_CASE("BR25 changed file: written again at the same length, where the content hash does not look: picture, onsets and what was rendered of it are made anew") {
+  Fixture f("rewritten");
+  const std::string loop = makeHitWav(f.dir, "Loop.wav", 24000);
+  SamplePlace at;
+  at.track = f.audio;
+  REQUIRE(placeSample(f.ctx, loop, &at).ok());
+  const doc::SampleId id = doc::samplesOf(*f.ctx.doc()).at(0).id;
+  const doc::ClipRef clip{f.audio, f.track(f.audio).clips.at(0).id};
+  const auto warped = doc::ops::setAudioClipWarp(*f.ctx.doc(), std::span<const doc::ClipRef>(&clip, 1), doc::AudioWarp::Beats, 120.0);
+  REQUIRE(warped.ok());
+  REQUIRE(f.ctx.store().dispatch(warped->command).ok());
+  int renders = 0;
+  f.ctx.waveforms().setClipRenderer([&](const doc::Project&, const ClipWaveRequest&) -> Result<std::vector<std::vector<float>>> {
+    ++renders;
+    return std::vector<std::vector<float>>(2, std::vector<float>(96000, 0.1f * static_cast<float>(renders)));
+  });
+  const auto draw = [&] {
+    const doc::AudioClip& c = f.clip(f.track(f.audio), 0);
+    return f.ctx.waveforms().rendered(f.ctx.doc(), clip, c, clipRenderKey(*f.ctx.doc(), f.audio, c));
+  };
+  // How loud the picture is around a frame, and the onsets there.
+  const auto shown = [&](int64_t frame) {
+    const media::WaveformOverview* o = f.ctx.waveforms().overview(id);
+    REQUIRE(o != nullptr);
+    return static_cast<int>(o->minMax(0, 0)[2 * (static_cast<size_t>(frame) / media::kOverviewBucketFrames) + 1]);
+  };
+  const auto onsetAt = [&](int64_t frame) {
+    const SampleAnalysisResult* a = f.ctx.sampleAnalysis().get(id);
+    REQUIRE(a != nullptr);
+    REQUIRE(a->transients != nullptr);
+    return std::ranges::any_of(a->transients->onsets, [&](double o) { return std::abs(o - static_cast<double>(frame)) < 500.0; });
+  };
+  CHECK(shown(24200) > 1000);
+  CHECK(shown(70200) == 0);
+  CHECK(onsetAt(24000));
+  CHECK_FALSE(onsetAt(70000));
+  REQUIRE(draw().wave != nullptr);
+  (void)draw();
+  REQUIRE(renders == 1);
+  const doc::Track& lane = f.track(f.audio);
+  (void)f.arr->model().audioLayout(f.arr->model().rows.at(static_cast<size_t>(f.rowOf(lane.id))), lane.clips.at(0).audio);
+  REQUIRE(f.arr->model().audioLayoutCount() > 0);
+  const doc::Snapshot doc = f.ctx.doc();
+  const size_t h = f.history();
+
+  const std::string bounced = makeHitWav(f.dir, "bounced.wav", 70000);
+  REQUIRE(doc::fileIdentity(bounced)->hash == doc::fileIdentity(loop)->hash);  // (else this shows nothing)
+  writeAgain(loop, bounced);
+  REQUIRE(f.ctx.fileProbes().readNow(loop).ok());
+  CHECK(f.ctx.doc() == doc);  // the song's entry says the same as before: nothing to save, no step
+  CHECK(f.history() == h);
+  CHECK(f.ctx.status().find("Loop was written again on disk: the song plays it as it is now") == 0);
+  CHECK(f.arr->model().audioLayoutCount() == 0);
+  CHECK(shown(24200) == 0);
+  CHECK(shown(70200) > 1000);
+  CHECK_FALSE(onsetAt(24000));
+  CHECK(onsetAt(70000));
+  REQUIRE(draw().wave != nullptr);
+  CHECK(renders == 2);
+  // Nobody has written to it since: all of it stays.
+  const media::WaveformOverview* o = f.ctx.waveforms().overview(id);
+  at.at = 4 * kBar;
+  REQUIRE(placeSample(f.ctx, loop, &at).ok());
+  CHECK(f.ctx.waveforms().overview(id) == o);
+  (void)draw();
+  CHECK(renders == 2);
+  f.ctx.waveforms().setClipRenderer({});
+}
+
+TEST_CASE("BR25 changed file: the time of a sample is the one of what is heard, not of what somebody writes meanwhile") {
+  Fixture f("sample_time");
+  const std::string loop = makeHitWav(f.dir, "Loop.wav", 24000);
+  SamplePlace at;
+  at.track = f.audio;
+  REQUIRE(placeSample(f.ctx, loop, &at).ok());
+  const doc::SampleId id = doc::samplesOf(*f.ctx.doc()).at(0).id;
+  const int64_t was = f.ctx.sampleTime(id);
+  CHECK(was == fileStamp(pathFromUtf8(loop))->mtime);
+  const media::WaveformOverview* o = f.ctx.waveforms().overview(id);
+  writeAgain(loop, makeHitWav(f.dir, "bounced.wav", 70000));
+  // Another file comes in: the table is resolved again, and the loop is what it was, also when it goes and comes back.
+  at.at = 4 * kBar;
+  REQUIRE(placeSample(f.ctx, makeWav(f.dir, "Kick.wav", 0.5), &at).ok());
+  CHECK(f.ctx.sampleTime(id) == was);
+  CHECK(f.ctx.waveforms().overview(id) == o);
+  REQUIRE(f.ctx.undo());
+  REQUIRE(f.ctx.undo());
+  CHECK(f.ctx.sampleTime(id) == 0);
+  REQUIRE(f.ctx.redo());
+  CHECK(f.ctx.sampleTime(id) == was);
+  // Loaded again: now it is the other one. A new project knows nothing of all that.
+  REQUIRE(f.ctx.fileProbes().readNow(loop).ok());
+  CHECK(f.ctx.sampleTime(id) == fileStamp(pathFromUtf8(loop))->mtime);
+  CHECK(f.ctx.sampleTime(id) != was);
+  // Its entry gone when it is written once more: loaded again it is a normal load, with the time of what was read.
+  REQUIRE(f.ctx.undo());
+  REQUIRE(doc::samplesOf(*f.ctx.doc()).empty());
+  writeAgain(loop, makeHitWav(f.dir, "bounced.wav", 30000));
+  const uint64_t rewritten = f.ctx.samplesRewritten();
+  f.ctx.setStatus("");
+  at.at = 0;
+  REQUIRE(placeSample(f.ctx, loop, &at).ok());
+  CHECK(f.ctx.sampleTime(doc::samplesOf(*f.ctx.doc()).at(0).id) == fileStamp(pathFromUtf8(loop))->mtime);
+  CHECK(f.ctx.samplesRewritten() == rewritten);
+  CHECK(f.ctx.status().find("on disk") == std::string::npos);
 }
 
 TEST_CASE("file drop: an .als on the lanes adds the set's tracks after the project's (its timing only into a project "

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <system_error>
 #include <unordered_map>
 
@@ -15,6 +16,7 @@
 #endif
 #include <windows.h>
 
+#include "pq/core/file_io.h"
 #include "pq/document/serialize.h"
 #include "pq/meta/registry.h"
 
@@ -230,7 +232,10 @@ std::vector<SampleResolution> resolveSamples(const Project& p, const SampleSearc
     const bool relative = !isAbsoluteSamplePath(r.path);
     if (!(relative && s.projectDir.empty())) {
       const std::string abs = absoluteSamplePath(r.path, s.projectDir);
-      if (fileExists(pathOf(abs))) res.path = abs;
+      if (const std::optional<FileStamp> f = fileStamp(pathOf(abs)); f && !f->folder) {
+        res.path = abs;
+        res.mtime = f->mtime;
+      }
     }
     if (res.path.empty()) lost.push_back(&r);
     out.push_back(std::move(res));
@@ -245,6 +250,7 @@ std::vector<SampleResolution> resolveSamples(const Project& p, const SampleSearc
     const auto it = found.find(res.id.value);
     if (it == found.end()) continue;
     res.path = utf8Of(it->second);
+    if (const std::optional<FileStamp> f = fileStamp(it->second)) res.mtime = f->mtime;
     res.relocated = storedSamplePath(res.path, s.projectDir);
   }
   return out;

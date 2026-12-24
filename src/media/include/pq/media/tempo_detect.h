@@ -24,7 +24,7 @@
 // Weights (onsetStrengths): the RMS rise over the onset (40 ms after minus 40 ms before, from an energy envelope of
 // kEnvelopeBlock-frame blocks), divided by the largest, floored at 0.05.
 //
-// Cache: per content hash a small file `<dir>/<hash>-<frames>.pqtp` (header + bpm + confidence), written to `.part` and
+// Cache: per content hash and file time (transients.h) a small file `<dir>/<hash>-<frames>-<mtime>.pqtp` (header + bpm + confidence), written to `.part` and
 // renamed, and a process-wide memory cache (tempoCache()). loadOrDetectTempo reads the memory cache, then the file, else
 // analyses: one pass over the audio (in place when resident, else decoded) that builds the energy envelope and, unless
 // the transients are cached already, runs the transient detector too (its result goes into the transient caches). Not
@@ -81,18 +81,19 @@ TempoEstimate detectTempo(const float* const* ch, uint32_t channels, int64_t fra
 struct Tempo {
   uint64_t contentHash = 0;
   int64_t frames = 0;
+  int64_t mtime = 0;
   TempoEstimate estimate;
 };
 using TempoPtr = std::shared_ptr<const Tempo>;
 
-std::filesystem::path tempoCacheFile(const std::filesystem::path& dir, uint64_t contentHash, int64_t frames);
+std::filesystem::path tempoCacheFile(const std::filesystem::path& dir, uint64_t contentHash, int64_t frames, int64_t mtime);
 Status saveTempo(const Tempo& t, const std::filesystem::path& file);
 Result<TempoPtr> loadTempo(const std::filesystem::path& file);
 
 // The process-wide memory cache (thread-safe).
 class TempoCache {
 public:
-  TempoPtr find(uint64_t contentHash, int64_t frames) const;
+  TempoPtr find(uint64_t contentHash, int64_t frames, int64_t mtime) const;
   void put(TempoPtr t);
   void clear();
 

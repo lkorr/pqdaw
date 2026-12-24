@@ -632,6 +632,8 @@ void ArrangementView::onViewChange(uint32_t bits) {
   }
   // T5.6: an overview arrived or grew, or a sample was found / lost (the missing overlay): the audio clips repaint.
   if (bits & (view_change::kWaveforms | view_change::kSamples)) lanes_->markDirty();
+  if ((bits & view_change::kSamples) && std::exchange(samplesRewritten_, ctx_.samplesRewritten()) != ctx_.samplesRewritten())
+    model_->dropAudioLayouts();  // BR25: their tiles are of what was in the file before, and nothing in the song says so
   if (bits & view_change::kKeyboard) syncHeaders();  // KB.1: the auto-armed track's arm button
   if (bits & view_change::kFreeze) {  // FZ.3: a frozen track's render status: its header's badge, progress, error
     syncHeaders();

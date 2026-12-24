@@ -19,10 +19,10 @@ namespace pq::views::arrangement {
 
 namespace {
 
-doc::SampleHits hitsOf(const doc::Project& p) {
-  return [&p](doc::SampleId id) -> std::shared_ptr<const std::vector<double>> {
+doc::SampleHits hitsOf(const ViewContext& ctx, const doc::Project& p) {
+  return [&ctx, &p](doc::SampleId id) -> std::shared_ptr<const std::vector<double>> {
     const doc::SampleRef* s = doc::findSample(p, id);
-    const media::TransientsPtr t = s != nullptr ? media::transientCache().find(s->contentHash, s->frames) : nullptr;
+    const media::TransientsPtr t = s != nullptr ? media::transientCache().find(s->contentHash, s->frames, ctx.sampleTime(id)) : nullptr;
     return t != nullptr ? std::shared_ptr<const std::vector<double>>(t, &t->onsets) : nullptr;
   };
 }
@@ -39,7 +39,7 @@ void GrooveStrip::findSteps(const doc::Project& p, Ticks start) {
   const TimeSigMap& sigs = p.timeline->sigMap;
   const Ticks beat = ticksPerBeat(sigs.signatureAt(start));
   const Ticks cell = groove::gridCell(Grid(view_.context().grid(), sigs, view_.pxPerTick()), start);
-  steps_ = doc::grooveSteps(p, tracks_, {start, want_.end}, beat, groove::gridDivisions(beat, cell), hitsOf(p));
+  steps_ = doc::grooveSteps(p, tracks_, {start, want_.end}, beat, groove::gridDivisions(beat, cell), hitsOf(view_.context(), p));
 }
 
 GrooveStrip::Reach GrooveStrip::reach() const {
@@ -47,7 +47,7 @@ GrooveStrip::Reach GrooveStrip::reach() const {
   const doc::Snapshot& p = view_.context().doc();
   if (!p || tracks_.empty()) return out;
   if (counted_.doc != p || counted_.tracks != tracks_ || !(counted_.range == want_))
-    counted_ = {p, tracks_, want_, doc::grooveReach(*p, tracks_, want_, hitsOf(*p))};
+    counted_ = {p, tracks_, want_, doc::grooveReach(*p, tracks_, want_, hitsOf(view_.context(), *p))};
   const doc::GrooveReach& r = counted_.reach;
   if (r.all() == 0) {
     out.text = "Nothing to move: these bars hold no notes and no audio clips";
@@ -90,7 +90,7 @@ GrooveStrip::Reach GrooveStrip::reach() const {
     const bool beat = region() != nullptr && layer() == doc::GrooveLayer::Beat && groups_.size() == 1;
     out.text = beat ? "Nothing moves: all of it starts on the beat. Pattern Bar moves the beats" : "Nothing moves: all of it starts where this groove stays in time";
     if (beat && g.divisions > 2) {
-      const int64_t n = doc::grooveSteps(*p, tracks_, {start_, want_.end}, g.period, g.divisions, hitsOf(*p));
+      const int64_t n = doc::grooveSteps(*p, tracks_, {start_, want_.end}, g.period, g.divisions, hitsOf(view_.context(), *p));
       if (n < g.divisions) {
         out.act = Reach::Act::Steps;
         out.steps = n;

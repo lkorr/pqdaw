@@ -20,13 +20,16 @@
 #include "pq/core/rt_scope.h"
 #include "pq/document/edit_devices.h"
 #include "pq/document/edit_meta.h"
+#include "pq/document/edit_clips.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/samples.h"
 #include "pq/engine/block_adapter.h"
+#include "pq/media/transients.h"
 #include "pq/media/wav_file.h"
 #include "pq/meta/sampler.h"
 #include "pq/ui/test_driver.h"
 #include "pq/views/arrangement/arrangement.h"
+#include "pq/views/file_probes.h"
 #include "pq/views/sample_drop.h"
 #include "pq/views/shell/shell.h"
 #include "pq/views/view_context.h"
@@ -345,4 +348,80 @@ TEST_CASE("BR25 changed file: a song whose file has changed since it was saved o
     CHECK_FALSE(o.ctx->store().history().canUndo());
     CHECK(o.ctx->status().find("Hit has changed on disk") == 0);
   }
+}
+
+TEST_CASE("BR25 changed file: written again at the same length, where the content hash does not look: a Beats clip is cut at the new hits") {
+  Rig r("pq_changed_beats", true);
+  media::transientCache().clear();
+  // 2 s; a hit at 2000 and one at `hit`, which no window of the hash covers (of 768 KB: the frames below 8000, 44000 to 52000, the last 8000).
+  const auto bounce = [&](size_t hit) {
+    std::vector<std::vector<float>> ch(2, std::vector<float>(96000, 0.0f));
+    for (const size_t at : {size_t{2000}, hit})
+      for (size_t i = 0; i < 4000; ++i)
+        ch[0][at + i] = ch[1][at + i] = static_cast<float>(0.8 * std::exp(-static_cast<double>(i) / 600.0) * std::sin(0.05 * static_cast<double>(i)));
+    bool written = false;
+    for (int tries = 0; tries < 1000 && !written; ++tries) {
+      written = media::writeWav(r.dir / "Hit.wav", ch, 48000).ok();
+      if (!written) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    REQUIRE(written);
+  };
+  const auto slicedAt = [&](double frame) {
+    const engine::AudioSequenceImage* img = r.link->audioImage();
+    REQUIRE(img != nullptr);
+    for (uint32_t s = 0; s < img->numSlots(); ++s)
+      for (const auto& c : img->clips(s))
+        for (const double b : img->sliceFrame(c))
+          if (std::abs(b - frame) < 500.0) return true;
+    return false;
+  };
+  bounce(24000);
+  views::SamplePlace at;
+  at.track = r.track;
+  REQUIRE(views::placeSample(*r.ctx, r.file, &at).ok());
+  const doc::ClipRef clip{r.track, doc::findTrackPtr(*r.ctx->doc(), r.track)->clips.at(0).id};
+  const std::span<const doc::ClipRef> one(&clip, 1);
+  const auto run = [&](const doc::ops::EditResult& e) {
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(r.ctx->store().dispatch(e->command).ok());
+  };
+  run(doc::ops::setAudioClipWarp(*r.ctx->doc(), one, doc::AudioWarp::Beats, 120.0));
+  doc::WarpParams wp;
+  wp.beatsGranulation = 0;  // at the transients
+  run(doc::ops::setAudioClipWarpParams(*r.ctx->doc(), one, wp));
+  REQUIRE(r.link->waitForSamples(10.0));
+  CHECK(slicedAt(24000.0));
+  CHECK_FALSE(slicedAt(70000.0));
+  const uint64_t hash = doc::fileIdentity(r.file)->hash;
+  bounce(70000);
+  REQUIRE(doc::fileIdentity(r.file)->hash == hash);  // (else this shows nothing)
+  REQUIRE(r.ctx->fileProbes().readNow(r.file).ok());
+  REQUIRE(r.link->waitForSamples(10.0));
+  REQUIRE(r.playing().at(0) != nullptr);
+  CHECK(r.playing().at(0)->view().data[0][24031] == 0.0f);
+  CHECK(r.playing().at(0)->view().data[0][70031] != 0.0f);
+  CHECK_FALSE(slicedAt(24000.0));
+  CHECK(slicedAt(70000.0));
+  media::transientCache().clear();
+}
+
+TEST_CASE("BR25 changed file: dropped, undone, written again and dropped again: a normal drop, nothing is said or made twice") {
+  Rig r("pq_changed_undone", true);
+  views::SamplePlace at;
+  at.track = r.track;
+  REQUIRE(views::placeSample(*r.ctx, r.file, &at).ok());
+  REQUIRE(r.link->waitForSamples(10.0));
+  REQUIRE(r.ctx->undo());
+  REQUIRE(doc::samplesOf(*r.ctx->doc()).empty());
+  r.link->flush();
+  r.write(0.25f, 24000);
+  r.ctx->setStatus("");
+  REQUIRE(views::placeSample(*r.ctx, r.file, &at).ok());
+  REQUIRE(r.link->waitForSamples(10.0));
+  REQUIRE(r.playing().size() == 1);
+  REQUIRE(r.playing()[0] != nullptr);
+  CHECK(r.playing()[0]->view().data[0][100] == doctest::Approx(0.25f));
+  CHECK(r.ctx->sampleTime(doc::samplesOf(*r.ctx->doc()).at(0).id) == r.playing()[0]->info().identity.mtime);
+  CHECK(r.ctx->samplesRewritten() == 0);
+  CHECK(r.ctx->status().find("on disk") == std::string::npos);
 }

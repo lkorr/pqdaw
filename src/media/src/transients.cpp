@@ -22,7 +22,7 @@ namespace {
 
 constexpr uint32_t kFineBlock = 16;  // frames per refinement energy block
 constexpr uint32_t kMagic = 0x52545150u;  // "PQTR"
-constexpr uint32_t kVersion = 3;  // SM.12: + the strengths; QZ.1: placed on the clearer of two energies
+constexpr uint32_t kVersion = 4;  // 2: SM.12, + the strengths; 3: QZ.1, placed on the clearer of two energies; 4: + the file's time
 
 uint32_t fftSizeFor(uint32_t sr) {
   uint32_t n = 256;
@@ -298,10 +298,10 @@ Result<std::vector<double>> detectTransients(Decoder& dec, const std::atomic<boo
   return out;
 }
 
-fs::path transientCacheFile(const fs::path& dir, uint64_t contentHash, int64_t frames) {
-  char name[64];
-  std::snprintf(name, sizeof name, "%016llx-%llx.pqtr", static_cast<unsigned long long>(contentHash),
-                static_cast<unsigned long long>(frames));
+fs::path transientCacheFile(const fs::path& dir, uint64_t contentHash, int64_t frames, int64_t mtime) {
+  char name[96];
+  std::snprintf(name, sizeof name, "%016llx-%llx-%llx.pqtr", static_cast<unsigned long long>(contentHash),
+                static_cast<unsigned long long>(frames), static_cast<unsigned long long>(mtime));
   return dir / name;
 }
 
@@ -318,6 +318,7 @@ Status saveTransients(const Transients& t, const fs::path& file) {
     o.write(reinterpret_cast<const char*>(&kVersion), 4);
     o.write(reinterpret_cast<const char*>(&t.contentHash), 8);
     o.write(reinterpret_cast<const char*>(&t.frames), 8);
+    o.write(reinterpret_cast<const char*>(&t.mtime), 8);
     o.write(reinterpret_cast<const char*>(&count), 8);
     o.write(reinterpret_cast<const char*>(t.onsets.data()), static_cast<std::streamsize>(count * sizeof(double)));
     std::vector<float> st = t.strengths;
@@ -343,6 +344,7 @@ Result<TransientsPtr> loadTransients(const fs::path& file) {
   in.read(reinterpret_cast<char*>(&version), 4);
   in.read(reinterpret_cast<char*>(&t->contentHash), 8);
   in.read(reinterpret_cast<char*>(&t->frames), 8);
+  in.read(reinterpret_cast<char*>(&t->mtime), 8);
   in.read(reinterpret_cast<char*>(&count), 8);
   if (!in || magic != kMagic || version != kVersion || count > (uint64_t{1} << 28))
     return Error{ErrorCode::InvalidArgument, "transients: bad file " + detail::pathUtf8(file), {}};
@@ -356,21 +358,19 @@ Result<TransientsPtr> loadTransients(const fs::path& file) {
   return TransientsPtr(std::move(t));
 }
 
-namespace {
-uint64_t cacheKey(uint64_t hash, int64_t frames) { return hash ^ (static_cast<uint64_t>(frames) * 0x9E3779B97F4A7C15ull); }
-}  // namespace
-
-TransientsPtr TransientCache::find(uint64_t contentHash, int64_t frames) const {
+TransientsPtr TransientCache::find(uint64_t contentHash, int64_t frames, int64_t mtime) const {
   std::lock_guard lock(m_);
-  const auto it = map_.find(cacheKey(contentHash, frames));
-  if (it == map_.end() || it->second->contentHash != contentHash || it->second->frames != frames) return nullptr;
+  const auto it = map_.find(analysisKey(contentHash, frames, mtime));
+  if (it == map_.end() || it->second->contentHash != contentHash || it->second->frames != frames ||
+      it->second->mtime != mtime)
+    return nullptr;
   return it->second;
 }
 
 void TransientCache::put(TransientsPtr t) {
   if (t == nullptr) return;
   std::lock_guard lock(m_);
-  map_[cacheKey(t->contentHash, t->frames)] = std::move(t);
+  map_[analysisKey(t->contentHash, t->frames, t->mtime)] = std::move(t);
 }
 
 void TransientCache::clear() {
@@ -384,11 +384,11 @@ TransientCache& transientCache() {
 }
 
 Result<TransientsPtr> loadOrDetectTransients(const TransientRequest& r, const std::atomic<bool>* cancel) {
-  if (TransientsPtr t = transientCache().find(r.contentHash, r.frames)) return t;
-  const fs::path file = r.cacheDir.empty() ? fs::path() : transientCacheFile(r.cacheDir, r.contentHash, r.frames);
+  if (TransientsPtr t = transientCache().find(r.contentHash, r.frames, r.mtime)) return t;
+  const fs::path file = r.cacheDir.empty() ? fs::path() : transientCacheFile(r.cacheDir, r.contentHash, r.frames, r.mtime);
   if (!file.empty()) {
     auto l = loadTransients(file);
-    if (l && (*l)->contentHash == r.contentHash && (*l)->frames == r.frames) {
+    if (l && (*l)->contentHash == r.contentHash && (*l)->frames == r.frames && (*l)->mtime == r.mtime) {
       transientCache().put(*l);
       return *l;
     }
@@ -396,6 +396,7 @@ Result<TransientsPtr> loadOrDetectTransients(const TransientRequest& r, const st
   auto t = std::make_shared<Transients>();
   t->contentHash = r.contentHash;
   t->frames = r.frames;
+  t->mtime = r.mtime;
   if (r.resident != nullptr && !r.resident->streamed()) {
     const uint32_t ch = std::min<uint32_t>(r.resident->channels, kMaxStreamChannels);
     t->onsets = detectTransients(r.resident->data, ch, r.resident->frames, r.resident->sampleRate, {}, &t->strengths);

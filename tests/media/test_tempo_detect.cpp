@@ -267,10 +267,10 @@ TEST_CASE("tempo: the decoder path equals the in-memory one; cached on disk (sec
   REQUIRE(first.ok());
   CHECK((*first)->estimate.bpm == mem.bpm);  // float32 WAV: the same frames
   CHECK((*first)->estimate.confidence == mem.confidence);
-  CHECK(fs::exists(pq::media::tempoCacheFile(r.cacheDir, r.contentHash, r.frames)));
+  CHECK(fs::exists(pq::media::tempoCacheFile(r.cacheDir, r.contentHash, r.frames, r.mtime)));
   // The transients found on the way are cached too (memory and disk).
-  REQUIRE(pq::media::transientCache().find(r.contentHash, r.frames) != nullptr);
-  CHECK(fs::exists(pq::media::transientCacheFile(r.cacheDir, r.contentHash, r.frames)));
+  REQUIRE(pq::media::transientCache().find(r.contentHash, r.frames, r.mtime) != nullptr);
+  CHECK(fs::exists(pq::media::transientCacheFile(r.cacheDir, r.contentHash, r.frames, r.mtime)));
   double best = 1e9;
   for (int i = 0; i < 3; ++i) {
     pq::media::tempoCache().clear();  // from the disk file
@@ -284,10 +284,10 @@ TEST_CASE("tempo: the decoder path equals the in-memory one; cached on disk (sec
   CHECK(best <= 1.0);
   auto mem2 = pq::media::loadOrDetectTempo(r);
   REQUIRE(mem2.ok());
-  CHECK(mem2->get() == pq::media::tempoCache().find(r.contentHash, r.frames).get());
+  CHECK(mem2->get() == pq::media::tempoCache().find(r.contentHash, r.frames, r.mtime).get());
   // With the transients cached, the analysis reuses them (the same estimate).
   pq::media::tempoCache().clear();
-  fs::remove(pq::media::tempoCacheFile(r.cacheDir, r.contentHash, r.frames), ec);
+  fs::remove(pq::media::tempoCacheFile(r.cacheDir, r.contentHash, r.frames, r.mtime), ec);
   auto reuse = pq::media::loadOrDetectTempo(r);
   REQUIRE(reuse.ok());
   CHECK((*reuse)->estimate.bpm == mem.bpm);
@@ -313,7 +313,7 @@ TEST_CASE("BR22.M tempo and transients: a project folder named outside Windows-1
   r.frames = static_cast<int64_t>(l.ch[0].size());
   r.cacheDir = dir / "cache" / "analysis";
   bool cached = true, transients = false, tempo = false;
-  CHECK_NOTHROW(cached = pq::media::loadTransients(pq::media::transientCacheFile(r.cacheDir, r.contentHash, r.frames)).ok());
+  CHECK_NOTHROW(cached = pq::media::loadTransients(pq::media::transientCacheFile(r.cacheDir, r.contentHash, r.frames, r.mtime)).ok());
   CHECK_NOTHROW(transients = pq::media::loadOrDetectTransients(r).ok());
   CHECK_NOTHROW(tempo = pq::media::loadOrDetectTempo(r).ok());
   CHECK_FALSE(cached);

@@ -521,6 +521,7 @@ public:
   // GR.13: the written ticks whose audio clips may be drawn in the played window [from, to) of `track`'s lane.
   std::pair<Ticks, Ticks> writtenWindow(const doc::Track& track, Ticks from, Ticks to);
   size_t audioLayoutCount() const noexcept { return audio_.size(); }
+  void dropAudioLayouts() noexcept { audio_.clear(); }
   // Overlay geometry (fade curves, crossfades, handles) of clips whose waveform is a queued tile: appended to the
   // draw list by flushTiles after the quads. Untextured geometry only.
   ui::DrawList overlay;

@@ -48,6 +48,7 @@
 #include "pq/views/waveforms.h"
 #include "pq/document/edit_clips.h"
 #include "pq/document/edit_tracks.h"
+#include "pq/media/transients.h"
 #include "common/covered_by.h"
 
 namespace pq::views {
@@ -1294,6 +1295,9 @@ void ViewContext::setSampleSearchFolders(std::vector<std::string> folders) {
 void ViewContext::refreshSamples(bool relocate) {
   const doc::Project& p = *store_.current();
   sampleRes_ = doc::resolveSamples(p, doc::SampleSearch{projectDir_, sampleFolders_});
+  if (std::exchange(sampleTimesOf_, store_.serial()) != store_.serial()) sampleTimes_.clear();
+  for (doc::SampleResolution& r : sampleRes_)
+    if (!r.path.empty()) r.mtime = sampleTimes_.try_emplace(r.path, r.mtime).first->second;
   std::vector<doc::SampleRef> moved;
   for (const doc::SampleResolution& r : sampleRes_)
     if (r.relocated)
@@ -1329,30 +1333,43 @@ void ViewContext::sampleFilesRead(std::span<const ProbedFile> files) {
   for (const ProbedFile& f : files)
     if (f.kind == ProbedFile::Kind::Audio && f.state == ProbedFile::State::Ready && f.contentHash != 0) read[f.absPath] = &f;
   if (read.empty()) return;
+  // (Also of a file whose entry an undo took away: loaded again, it comes back as what it is now.)
+  for (const auto& [path, f] : read)
+    if (const auto known = sampleTimes_.find(f->absPath); known != sampleTimes_.end() && f->mtime != 0) known->second = f->mtime;
   std::vector<doc::SampleRef> now;
   std::string name;
-  for (const doc::SampleResolution& r : sampleRes_) {
+  size_t changed = 0;
+  bool rewritten = false;  // with the same hash
+  for (doc::SampleResolution& r : sampleRes_) {
     const auto it = read.find(r.path);
     const doc::SampleRef* old = it != read.end() ? doc::findSample(*store_.current(), r.id) : nullptr;
     if (old == nullptr) continue;
     const ProbedFile& f = *it->second;
-    // The same content: nothing to say (what is made of it may differ: a recording's entry has at most two channels).
-    if (f.size == old->size && f.contentHash == old->contentHash) continue;
-    if (old->contentHash == 0 && f.size == old->size && f.frames == old->frames && f.rate == old->rate && f.channels == old->channels) continue;
+    const bool written = f.mtime != 0 && f.mtime != r.mtime;
+    if (written) r.mtime = f.mtime;
+    // The same content: nothing for the entry (what is made of it may differ: a recording's entry has at most two channels).
+    const bool shape = f.frames == old->frames && f.rate == old->rate && f.channels == old->channels;
+    const bool same = f.size == old->size && (f.contentHash == old->contentHash || (old->contentHash == 0 && shape));
+    if (same && !written) continue;
+    if (changed++ == 0) name = old->displayName;
+    rewritten = rewritten || same;
+    if (same) continue;
     doc::SampleRef n = *old;
     n.frames = f.frames;
     n.rate = f.rate;
     n.channels = f.channels;
     n.size = f.size;
     n.contentHash = f.contentHash;
-    if (now.empty()) name = n.displayName;
     now.push_back(std::move(n));
   }
-  if (now.empty()) return;
+  if (changed == 0) return;
+  if (rewritten) ++samplesRewritten_;
   store_.relocateSamples(now, &saved_);
   resolvedFor_ = store_.current()->samples;  // the same files at the same paths: nothing to look for
-  setStatus((now.size() == 1 ? name + " has" : std::to_string(now.size()) + " samples have") + " changed on disk: the song plays " +
-            (now.size() == 1 ? "it as it is now" : "them as they are now"));
+  // (The same hash: written again; whether it is another content nobody knows without reading the whole file.)
+  setStatus((changed == 1 ? name : std::to_string(changed) + " samples") +
+            (now.empty() ? (changed == 1 ? " was written again" : " were written again") : (changed == 1 ? " has changed" : " have changed")) +
+            " on disk: the song plays " + (changed == 1 ? "it as it is now" : "them as they are now"));
   samplesResolved();
 }
 
@@ -1360,6 +1377,17 @@ bool ViewContext::sampleAvailable(doc::SampleId id) const noexcept {
   for (const doc::SampleResolution& r : sampleRes_)
     if (r.id == id) return !r.path.empty();
   return false;
+}
+
+int64_t ViewContext::sampleTime(doc::SampleId id) const noexcept {
+  for (const doc::SampleResolution& r : sampleRes_)
+    if (r.id == id) return r.mtime;
+  return 0;
+}
+
+uint64_t ViewContext::sampleVersion(doc::SampleId id) const noexcept {
+  const doc::SampleRef* s = doc::findSample(*store_.current(), id);
+  return s != nullptr ? media::analysisKey(s->contentHash, s->frames, sampleTime(id)) : 0;
 }
 
 std::string ViewContext::samplePath(doc::SampleId id) const {

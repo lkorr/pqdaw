@@ -1397,6 +1397,14 @@ public:
   // Whether a sample can play (resolved), and its absolute path ("" when missing or unknown).
   bool sampleAvailable(doc::SampleId id) const noexcept;
   std::string samplePath(doc::SampleId id) const;
+  // BR25: the last write of a sample's file (0: missing) as the song took the file up, or read it last (sampleFilesRead); what
+  // another program writes after that is not in what is heard, so it is not in here either.
+  int64_t sampleTime(doc::SampleId id) const noexcept;
+  // What the pictures and the analysis of a sample are of: its content hash and that time. The hash alone reads three windows
+  // of a file (doc::fileIdentity) and stays what says which file it is: a copy has another time.
+  uint64_t sampleVersion(doc::SampleId id) const noexcept;
+  // How often a file of the song was found written again with the same hash (what is kept by the hash is out of date).
+  uint64_t samplesRewritten() const noexcept { return samplesRewritten_; }
   // Searches `folder` (recursively, by name; size and hash verified) for every missing sample and relinks those found
   // (not an undo step); the folder becomes a search folder. Returns how many were relinked.
   uint32_t relinkMissingSamples(std::string_view folder);
@@ -1741,6 +1749,9 @@ private:
   // T5.8: project samples.
   std::vector<std::string> sampleFolders_;
   std::vector<doc::SampleResolution> sampleRes_;
+  std::unordered_map<std::string, int64_t> sampleTimes_;  // BR25: sampleTime by path (also of one whose entry an undo took away) ...
+  uint64_t sampleTimesOf_ = 0;                            // ... in this document (DocumentStore::serial)
+  uint64_t samplesRewritten_ = 0;
   std::vector<doc::SampleId> missing_;
   std::shared_ptr<const doc::SampleList> resolvedFor_;  // the table sampleRes_ describes
   std::string resolvedDir_;                              // and the project directory it was resolved in

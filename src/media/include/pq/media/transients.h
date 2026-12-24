@@ -14,7 +14,9 @@
 // from the level before to the level after. Both on the signal's energy and on its first difference's; the one that
 // jumps more at the attack places the onset (QZ.1: a quiet hat over a kick's tail). tests/media: the numbers.
 //
-// Cache: per content hash (pq/media/hash.h) a small file `<dir>/<hash>-<frames>.pqtr` (hex; header + float64 onsets),
+// Cache: per content hash (pq/media/hash.h) and time of the file's last write a small file
+// `<dir>/<hash>-<frames>-<mtime>.pqtr` (hex; header + float64 onsets). The time, since the hash reads three windows of a file
+// only: a loop bounced again at the same length with one hit changed has the same one. It is
 // written to `.part` and renamed, and a process-wide memory cache (transientCache()). loadOrDetectTransients reads
 // the memory cache, then the file, else detects (and fills both). Not RT code: detection runs on a worker thread
 // (the playback link's loader); the audio thread only reads the onsets the image builder copied.
@@ -82,32 +84,38 @@ Result<std::vector<double>> detectTransients(Decoder& d, const std::atomic<bool>
 struct Transients {
   uint64_t contentHash = 0;
   int64_t frames = 0;
+  int64_t mtime = 0;           // the file's last write (FileIdentity::mtime)
   std::vector<double> onsets;  // source frames, ascending
   std::vector<float> strengths;  // SM.12: per onset (TransientDetector::strengths; a Sampler's slice sensitivity)
 };
 using TransientsPtr = std::shared_ptr<const Transients>;
 
-std::filesystem::path transientCacheFile(const std::filesystem::path& dir, uint64_t contentHash, int64_t frames);
+std::filesystem::path transientCacheFile(const std::filesystem::path& dir, uint64_t contentHash, int64_t frames, int64_t mtime);
 Status saveTransients(const Transients& t, const std::filesystem::path& file);
 Result<TransientsPtr> loadTransients(const std::filesystem::path& file);
 
 // The process-wide memory cache (thread-safe).
 class TransientCache {
 public:
-  TransientsPtr find(uint64_t contentHash, int64_t frames) const;
+  TransientsPtr find(uint64_t contentHash, int64_t frames, int64_t mtime) const;
   void put(TransientsPtr t);
   void clear();
 
 private:
   mutable std::mutex m_;
-  std::unordered_map<uint64_t, TransientsPtr> map_;  // key: hash ^ frames·φ
+  std::unordered_map<uint64_t, TransientsPtr> map_;  // key: analysisKey
 };
 TransientCache& transientCache();
+// The three caches' key (transients, tempo, pitch); an entry is compared in full.
+constexpr uint64_t analysisKey(uint64_t contentHash, int64_t frames, int64_t mtime) noexcept {
+  return contentHash ^ (static_cast<uint64_t>(frames) * 0x9E3779B97F4A7C15ull) ^ (static_cast<uint64_t>(mtime) * 0xC2B2AE3D27D4EB4Full);
+}
 
 struct TransientRequest {
   std::filesystem::path path;      // the file (decoded when `resident` is null)
   uint64_t contentHash = 0;
   int64_t frames = 0;              // the file's length
+  int64_t mtime = 0;               // its last write (FileIdentity::mtime)
   const SampleView* resident = nullptr;  // a fully resident view of it: analysed in place (no decode)
   std::filesystem::path cacheDir;  // empty: no disk cache
 };

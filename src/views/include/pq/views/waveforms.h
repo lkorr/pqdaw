@@ -213,7 +213,7 @@ public:
 private:
   struct Entry {
     std::string path;            // the resolved file it was requested for
-    uint64_t hash = 0;           // ... and what was in it (doc::SampleRef::contentHash)
+    uint64_t version = 0;        // ... and what was in it (ViewContext::sampleVersion)
     media::OverviewPtr overview;
     bool requested = false;
     bool failed = false;
@@ -245,6 +245,7 @@ private:
   void dropWindows(Entry& e);
 
   ViewContext& ctx_;
+  uint64_t rewritten_ = 0;  // ViewContext::samplesRewritten as the renders have it
   std::filesystem::path sharedDir_;
   uint64_t sharedLimit_ = kSharedCacheLimit;
   bool projectCache_ = false;

@@ -24,7 +24,7 @@
 // few tonal frames among noisy ones). The fundamental need not be present: a tone of harmonics 2 … 5 repeats at the
 // fundamental's period, and that is the key maximum the rule picks.
 //
-// Cache: a process-wide memory cache per content hash (pitchCache()); no disk cache (the scan is bounded, and the
+// Cache: a process-wide memory cache per content hash and file time (pitchCache()); no disk cache (the scan is bounded, and the
 // sampler stores the root it settled on in the document). Not RT code: it runs on the views' SampleAnalysis worker.
 
 #include <atomic>
@@ -72,6 +72,7 @@ PitchEstimate detectPitch(const float* const* ch, uint32_t channels, int64_t fra
 struct Pitch {
   uint64_t contentHash = 0;
   int64_t frames = 0;
+  int64_t mtime = 0;
   PitchEstimate estimate;
 };
 using PitchPtr = std::shared_ptr<const Pitch>;
@@ -79,7 +80,7 @@ using PitchPtr = std::shared_ptr<const Pitch>;
 // The process-wide memory cache (thread-safe).
 class PitchCache {
 public:
-  PitchPtr find(uint64_t contentHash, int64_t frames) const;
+  PitchPtr find(uint64_t contentHash, int64_t frames, int64_t mtime) const;
   void put(PitchPtr p);
   void clear();
 

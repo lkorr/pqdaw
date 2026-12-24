@@ -12,6 +12,8 @@
 #include <vector>
 
 #include "pq/media/decoder.h"
+#include "pq/media/pitch_detect.h"
+#include "pq/media/tempo_detect.h"
 #include "pq/media/transients.h"
 #include "pq/media/wav_file.h"
 
@@ -206,7 +208,7 @@ TEST_CASE("transients: the decoder path equals the in-memory one; cached on disk
   auto first = pq::media::loadOrDetectTransients(r);
   REQUIRE(first.ok());
   CHECK((*first)->onsets == mem);
-  CHECK(fs::exists(pq::media::transientCacheFile(r.cacheDir, r.contentHash, r.frames)));
+  CHECK(fs::exists(pq::media::transientCacheFile(r.cacheDir, r.contentHash, r.frames, r.mtime)));
   double best = 1e9;
   for (int i = 0; i < 3; ++i) {
     pq::media::transientCache().clear();  // from the disk file
@@ -220,11 +222,11 @@ TEST_CASE("transients: the decoder path equals the in-memory one; cached on disk
   CHECK(best <= 1.0);
   auto mem2 = pq::media::loadOrDetectTransients(r);  // memory: the same object
   REQUIRE(mem2.ok());
-  CHECK(mem2->get() == pq::media::transientCache().find(r.contentHash, r.frames).get());
+  CHECK(mem2->get() == pq::media::transientCache().find(r.contentHash, r.frames, r.mtime).get());
   // A corrupt cache file is ignored (re-detected and rewritten).
   pq::media::transientCache().clear();
   {
-    std::FILE* fp = std::fopen(pq::media::transientCacheFile(r.cacheDir, r.contentHash, r.frames).string().c_str(), "wb");
+    std::FILE* fp = std::fopen(pq::media::transientCacheFile(r.cacheDir, r.contentHash, r.frames, r.mtime).string().c_str(), "wb");
     REQUIRE(fp != nullptr);
     std::fputs("junk", fp);
     std::fclose(fp);
@@ -265,11 +267,81 @@ TEST_CASE("transients (SM.12): each onset's strength; a higher threshold keeps e
   t.frames = n;
   t.onsets = all;
   t.strengths = st;
-  const fs::path file = pq::media::transientCacheFile(dir, 7, n);
+  const fs::path file = pq::media::transientCacheFile(dir, 7, n, 0);
   REQUIRE(pq::media::saveTransients(t, file).ok());
   auto back = pq::media::loadTransients(file);
   REQUIRE(back.ok());
   CHECK((*back)->onsets == all);
   CHECK((*back)->strengths == st);
+  fs::remove_all(dir, ec);
+}
+
+// BR25: the content hash reads three windows of a file, so it is the same for a loop that was bounced again at the same length
+// with a hit moved; its time is not.
+TEST_CASE("BR25 changed file: transients, tempo and root note of a file written again at the same length and hash are found anew") {
+  const auto n = static_cast<size_t>(48000 * 4);
+  const auto bounce = [&](size_t every, double hz) {
+    std::vector<std::vector<float>> ch(1, std::vector<float>(n, 0.0f));
+    for (size_t i = 0; i < n; ++i) {
+      const auto t = static_cast<double>(i % every) / 48000.0;
+      ch[0][i] = static_cast<float>(0.8 * std::exp(-t * 12.0) * std::sin(2.0 * 3.14159265358979 * hz * t));
+    }
+    return ch;
+  };
+  const fs::path dir = fs::temp_directory_path() / "pq_analysis_written_again";
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+  fs::create_directories(dir);
+  pq::media::TransientRequest r;
+  r.path = dir / "loop.wav";
+  r.contentHash = 0xB0B0CAFEull;  // (what the hash of both would be)
+  r.frames = static_cast<int64_t>(n);
+  r.cacheDir = dir / "cache" / "analysis";
+  struct Found {
+    size_t onsets = 0;
+    double bpm = 0, hz = 0;
+  };
+  const auto find = [&](int64_t mtime) {
+    r.mtime = mtime;
+    const auto tempo = pq::media::loadOrDetectTempo(r);
+    const auto onsets = pq::media::loadOrDetectTransients(r);
+    const auto pitch = pq::media::loadOrDetectPitch(r);
+    REQUIRE(tempo.ok());
+    REQUIRE(onsets.ok());
+    REQUIRE(pitch.ok());
+    CHECK((*tempo)->mtime == mtime);
+    CHECK((*onsets)->mtime == mtime);
+    CHECK((*pitch)->mtime == mtime);
+    return Found{(*onsets)->onsets.size(), (*tempo)->estimate.bpm, (*pitch)->estimate.hz};
+  };
+  const auto forget = [] {
+    pq::media::transientCache().clear();
+    pq::media::tempoCache().clear();
+    pq::media::pitchCache().clear();
+  };
+  forget();
+  REQUIRE(pq::media::writeWav(r.path, bounce(24000, 220.0), 48000).ok());  // 120 BPM
+  const Found was = find(100);
+  CHECK(was.onsets == 8);
+  CHECK(was.hz == doctest::Approx(220.0).epsilon(0.01));
+  REQUIRE(pq::media::writeWav(r.path, bounce(32000, 330.0), 48000).ok());  // 90 BPM
+  const Found now = find(200);
+  CHECK(now.onsets == 6);
+  CHECK(now.bpm != doctest::Approx(was.bpm).epsilon(0.01));
+  CHECK(now.hz == doctest::Approx(330.0).epsilon(0.01));
+  // Both are kept, in memory and on disk (what is on disk is not looked at again: there is no such file any more).
+  fs::remove(r.path, ec);
+  CHECK(find(100).onsets == 8);
+  forget();
+  for (const int64_t mtime : {int64_t{100}, int64_t{200}}) {
+    r.mtime = mtime;
+    const auto t = pq::media::loadOrDetectTransients(r);
+    const auto b = pq::media::loadOrDetectTempo(r);
+    REQUIRE(t.ok());
+    REQUIRE(b.ok());
+    CHECK((*t)->onsets.size() == (mtime == 100 ? 8u : 6u));
+    CHECK((*b)->estimate.bpm == (mtime == 100 ? was.bpm : now.bpm));
+  }
+  forget();
   fs::remove_all(dir, ec);
 }

@@ -740,6 +740,7 @@ private:
 
   ViewContext& ctx_;
   std::unique_ptr<arrangement::Model> model_;
+  uint64_t samplesRewritten_ = 0;  // ViewContext::samplesRewritten as the model's audio layouts have it
   std::unique_ptr<arrangement::ArrangementSurface> ownSurface_;  // TX.lane-edit
   std::unique_ptr<arrangement::Surfaces> surfaces_;
   std::unique_ptr<arrangement::Editor> editor_;

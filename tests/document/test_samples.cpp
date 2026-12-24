@@ -3,6 +3,7 @@
 #include <doctest/doctest.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -13,6 +14,7 @@
 #include <vector>
 
 #include "edit_helpers.h"
+#include "pq/core/file_io.h"
 #include "pq/document/samples.h"
 #include "pq/document/serialize.h"
 #include "pq/document/edit_clips.h"
@@ -161,7 +163,14 @@ TEST_CASE("samples: paths are referenced (absolute outside the project, relative
   // The library moved into the project folder: found by a search (name + size + hash), with its new stored path.
   fs::create_directories(dir2 / "found");
   fs::rename(ext, dir2 / "found" / "kick.wav");
+  // (a copy: the same file, whenever it was written)
+  const fs::file_time_type copied = fs::last_write_time(dir2 / "found" / "kick.wav") + std::chrono::hours(3);
+  fs::last_write_time(dir2 / "found" / "kick.wav", copied);
+  const int64_t before = res[0].mtime;
+  CHECK(before != 0);
   res = resolveSamples(*l->project, SampleSearch{u8(dir2), {}});
+  CHECK(res[0].mtime == fileStamp(dir2 / "found" / "kick.wav")->mtime);
+  CHECK(res[0].mtime != before);
   REQUIRE(res[0].relocated);
   CHECK(*res[0].relocated == "found/kick.wav");
   CHECK(res[0].path == u8(dir2 / "found" / "kick.wav"));
@@ -170,6 +179,7 @@ TEST_CASE("samples: paths are referenced (absolute outside the project, relative
   writeWav(dir2 / "other" / "kick.wav", 4800, 1, 48000, 99);
   res = resolveSamples(*l->project, SampleSearch{u8(dir2), {}});
   CHECK(res[0].path.empty());
+  CHECK(res[0].mtime == 0);
   CHECK(missingSamples(*l->project, res) == std::vector<SampleId>{p.samples[0]});
 }
 

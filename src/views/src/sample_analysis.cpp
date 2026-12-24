@@ -21,7 +21,7 @@ bool analyse(const media::TransientRequest& r, const std::atomic<bool>* stop, Sa
   Result<media::TempoPtr> t = media::loadOrDetectTempo(r, stop);
   if (!t) return false;
   out.tempo = std::move(*t);
-  out.transients = media::transientCache().find(r.contentHash, r.frames);
+  out.transients = media::transientCache().find(r.contentHash, r.frames, r.mtime);
   if (!out.transients) {  // the tempo came from its cache file but the transients' memory entry is gone
     Result<media::TransientsPtr> tr = media::loadOrDetectTransients(r, stop);
     if (!tr) return false;
@@ -31,10 +31,6 @@ bool analyse(const media::TransientRequest& r, const std::atomic<bool>* stop, Sa
   if (!p) return false;
   out.pitch = (*p)->estimate;
   return true;
-}
-uint64_t hashOf(const ViewContext& ctx, doc::SampleId id) {
-  const doc::SampleRef* s = doc::findSample(*ctx.doc(), id);
-  return s != nullptr ? s->contentHash : 0;
 }
 }  // namespace
 
@@ -61,7 +57,7 @@ SampleAnalysis::Entry& SampleAnalysis::entry(doc::SampleId id) {
   if (it == entries_.end()) {
     Entry e;
     e.path = ctx_.samplePath(id);
-    e.hash = hashOf(ctx_, id);
+    e.version = ctx_.sampleVersion(id);
     it = entries_.emplace(id.value, std::move(e)).first;
   }
   return it->second;
@@ -75,6 +71,7 @@ void SampleAnalysis::request(doc::SampleId id, Entry& e) {
   if (const doc::SampleRef* s = doc::findSample(*ctx_.doc(), id)) {
     r.contentHash = s->contentHash;
     r.frames = s->frames;
+    r.mtime = ctx_.sampleTime(id);
   }
   if (projectCache_ && !ctx_.projectDir().empty()) r.cacheDir = pathFromUtf8(ctx_.projectDir()) / "cache" / "analysis";
   const ViewContext::UiPoster& post = ctx_.uiPoster();
@@ -92,12 +89,12 @@ void SampleAnalysis::request(doc::SampleId id, Entry& e) {
   }
   std::weak_ptr<Inbox> weak = inbox_;
   const std::atomic<bool>* stop = &worker_->stopping();
-  worker_->post([weak, r, id = id.value, gen = generation_, path = e.path, hash = e.hash, stop] {
+  worker_->post([weak, r, id = id.value, gen = generation_, path = e.path, version = e.version, stop] {
     Arrival a;
     a.id = id;
     a.generation = gen;
     a.path = path;
-    a.hash = hash;
+    a.version = version;
     a.failed = !analyse(r, stop, a.result);
     std::shared_ptr<Inbox> in = weak.lock();
     if (!in) return;
@@ -158,7 +155,7 @@ void SampleAnalysis::drain() {
   for (Arrival& a : got) {
     if (a.generation != generation_) continue;
     auto it = entries_.find(a.id);
-    if (it == entries_.end() || it->second.path != a.path || it->second.hash != a.hash) continue;
+    if (it == entries_.end() || it->second.path != a.path || it->second.version != a.version) continue;
     Entry& e = it->second;
     e.done = true;
     e.failed = a.failed;
@@ -182,14 +179,14 @@ void SampleAnalysis::samplesResolved() {
     const doc::SampleId id{it->first};
     Entry& e = it->second;
     const bool samePath = ctx_.samplePath(id) == e.path;
-    const uint64_t hash = hashOf(ctx_, id);
-    if (e.waiting.empty() && (!samePath || hash != e.hash)) {
+    const uint64_t version = ctx_.sampleVersion(id);
+    if (e.waiting.empty() && (!samePath || version != e.version)) {
       it = entries_.erase(it);
       ++revision_;
       continue;
     }
-    if (samePath && hash != e.hash) {
-      e.hash = hash;
+    if (samePath && version != e.version) {
+      e.version = version;
       again.push_back(id);
     }
     ++it;

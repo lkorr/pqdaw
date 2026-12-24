@@ -195,7 +195,7 @@ TEST_CASE("warp link: Beats at transients analyses the sample on the loader (cac
   REQUIRE(t != nullptr);
   REQUIRE(t->onsets.size() == 14);
   for (size_t i = 0; i < t->onsets.size(); ++i) CHECK(std::abs(t->onsets[i] - 7000.0 * static_cast<double>(i)) <= 48.0);
-  CHECK(media::transientCache().find(t->contentHash, t->frames) != nullptr);
+  CHECK(media::transientCache().find(t->contentHash, t->frames, t->mtime) != nullptr);
   // With the onsets the clip slices there: at 120 BPM (the source's tempo) it plays the source unchanged in between.
   // Each click is the source's, from its slice's start (a slice starts on a whole sample: within one frame).
   const std::vector<float> out = render(*link, 48000);

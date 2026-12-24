@@ -103,6 +103,11 @@ std::filesystem::path takeAnalysisDir(uint64_t hash) {
   return d;
 }
 
+// What is known of the onsets of a sample's file as it was loaded (null: not analysed yet).
+media::TransientsPtr knownTransients(const media::PooledSample& s) {
+  return media::transientCache().find(s.contentHash(), s.view().frames, s.info().identity.mtime);
+}
+
 // Beats with granulation 0 slices at the sample's transients.
 bool wantsTransients(const doc::AudioClipDesc& d) {
   return d.warp == doc::AudioWarp::Beats && d.warpParams.beatsGranulation == 0;
@@ -289,6 +294,7 @@ void ProjectLink::loaderMain() {
       tr.path = mipSample->path();
       tr.contentHash = mipSample->contentHash();
       tr.frames = mipSample->view().frames;
+      tr.mtime = mipSample->info().identity.mtime;
       const media::SampleView view = mipSample->view();
       if (!view.streamed()) tr.resident = &view;
       tr.cacheDir = takeAnalysisDir(tr.contentHash);
@@ -296,6 +302,7 @@ void ProjectLink::loaderMain() {
         auto none = std::make_shared<media::Transients>();
         none->contentHash = tr.contentHash;
         none->frames = tr.frames;
+        none->mtime = tr.mtime;
         media::transientCache().put(std::move(none));
       }
       reading.reset();
@@ -426,6 +433,7 @@ void ProjectLink::tellSamplesRead(std::span<const std::pair<std::string, std::st
       f.rate = static_cast<double>(info.sampleRate);
       f.channels = info.channels;
       f.size = info.identity.size;
+      f.mtime = info.identity.mtime;
       f.contentHash = l->second.ref->contentHash();
       files.push_back(std::move(f));
     }
@@ -926,7 +934,7 @@ void ProjectLink::publishAudio(const doc::Project& p, bool force) {
   auto transientsOf = [&](uint32_t si) -> std::span<const double> {
     const media::SampleRef& ref = samples[si].pooled;
     if (ref == nullptr) return {};
-    if (media::TransientsPtr t = media::transientCache().find(ref->contentHash(), ref->view().frames)) {
+    if (media::TransientsPtr t = knownTransients(*ref)) {
       samplesKey.push_back(t.get());  // their arrival changes the image
       transients.push_back(t);
       return t->onsets;
@@ -1381,12 +1389,13 @@ Result<std::vector<std::vector<float>>> renderClipAlone(const doc::Project& p, d
   media::TransientsPtr tr;
   if (wantsTransients(d)) {
     const media::SampleRef& sr = *sample;
-    tr = media::transientCache().find(sr->contentHash(), sr->view().frames);
+    tr = knownTransients(*sr);
     if (tr == nullptr) {
       media::TransientRequest q;
       q.path = sr->path();
       q.contentHash = sr->contentHash();
       q.frames = sr->view().frames;
+      q.mtime = sr->info().identity.mtime;
       const media::SampleView view = sr->view();
       if (!view.streamed()) q.resident = &view;
       if (auto got = media::loadOrDetectTransients(q, cfg.cancel)) tr = std::move(*got);
@@ -1609,7 +1618,7 @@ Status ProjectLink::renderClips(const doc::Project& p, doc::TrackId track, Ticks
       si = ix->second;
       if (wantsTransients(d)) {
         const media::SampleRef& ref = samples[si].pooled;
-        if (media::TransientsPtr t = media::transientCache().find(ref->contentHash(), ref->view().frames)) {
+        if (media::TransientsPtr t = knownTransients(*ref)) {
           transients.push_back(t);
           tr = t->onsets;
         }
