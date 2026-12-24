@@ -117,13 +117,13 @@ struct Painted : Turned {
     for (const Vec2 p : at) n += apart(a, b, {static_cast<int32_t>(p.x) - 2, static_cast<int32_t>(p.y) - above, 5, above + 4}).first > least ? 1 : 0;
     return static_cast<double>(n) / static_cast<double>(at.size());
   }
-  // The largest difference in the pane outside of `lines`.
-  int elsewhere(const Image& a, const Image& b, std::span<const IRect> lines) const {
+  // The largest difference in the pane outside of `theirs`.
+  int elsewhere(const Image& a, const Image& b, std::span<const IRect> theirs) const {
     const IRect r = pane();
     int most = 0;
     for (int32_t y = r.y; y < r.bottom(); ++y)
       for (int32_t x = r.x; x < r.right(); ++x) {
-        if (std::any_of(lines.begin(), lines.end(), [&](const IRect& l) { return x >= l.x && x < l.right() && y >= l.y && y < l.bottom(); })) continue;
+        if (std::any_of(theirs.begin(), theirs.end(), [&](const IRect& l) { return x >= l.x && x < l.right() && y >= l.y && y < l.bottom(); })) continue;
         const uint8_t *p = a.pixel(static_cast<uint32_t>(x), static_cast<uint32_t>(y)), *q = b.pixel(static_cast<uint32_t>(x), static_cast<uint32_t>(y));
         for (int k = 0; k < 3; ++k) most = std::max(most, std::abs(int{p[k]} - int{q[k]}));
       }
