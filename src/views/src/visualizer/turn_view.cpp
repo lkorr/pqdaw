@@ -346,7 +346,7 @@ void TurnView::sourcesChanged() {
 double TurnView::ticksPerSecond(double tick) const { return ctx_.doc()->timeline->tempoMap.bpmAt(static_cast<Ticks>(tick)) / 60.0 * static_cast<double>(kPpq); }
 
 bool TurnView::readTime(float dt) {
-  const PlayheadSnapshot ph = ctx_.transport().playhead();
+  const PlayheadSnapshot ph = ctx_.transport().shownPlayhead();
   const double shown = pane_.plotRect().w / pane_.devicePxPerTick();
   double now = static_cast<double>(ph.playing ? ph.tick : ctx_.startMarker());
   // VS.23: from the loop's end back to its beginning the song goes on without a jump: so does the box, and all that is in it.
@@ -941,7 +941,9 @@ void TurnView::readNow(float dt) {
   Moves moves;
   pushed_ = movesNow(moves) && pushOf(moves, now_, db.data(), &coat);
   const auto moved = [&](std::span<const float> h, float* out, float way) {
-    for (uint32_t r = 0; r < kRows; ++r) out[r] = h[r] > 0.0f && way != 0.0f ? picture_.high().moved(r, h[r], way * db[r]) : h[r];
+    if (way == 0.0f) std::copy_n(h.data(), kRows, out);
+    else
+      for (uint32_t r = 0; r < kRows; ++r) out[r] = h[r] > 0.0f ? picture_.high().moved(r, h[r], way * db[r]) : 0.0f;
   };
   const float down = pushed_ && edited_.together ? 1.0f : 0.0f;
   batch_.assign((1 + curveOf_.size() + (pushed_ ? 1 : 0)) * kTerrainCols, 0.0f);
@@ -973,10 +975,11 @@ void TurnView::readNow(float dt) {
   std::vector<float>& own = cells_;
   own.assign(curveOf_.size() * kMaskCells, 0.0f);
   for (size_t k = 0; k < curveOf_.size() && !summed; ++k)
-    for (uint32_t r = 0; r < kRows; ++r) {
-      float& cell = own[k * kMaskCells + r / kCell];
-      cell = std::max(cell, batch_[(1 + k) * kTerrainCols + r]);
-      top[r / kCell] = std::max(top[r / kCell], cell);
+    for (uint32_t c = 0; c < kMaskCells; ++c) {
+      const float* const h = batch_.data() + (1 + k) * kTerrainCols + c * kCell;
+      float most = h[0];
+      for (uint32_t r = 1; r < kCell; ++r) most = std::max(most, h[r]);
+      own[k * kMaskCells + c] = most, top[c] = std::max(top[c], most);
     }
   for (size_t k = 0; k < curveOf_.size() && !summed; ++k)
     for (uint32_t c = 0; c < kMaskCells; ++c) batch_[(1 + k) * kTerrainCols + kRows + c] = mix(1.0f, kUnder, turn::smooth((top[c] - own[k * kMaskCells + c]) / kUnderBy));
@@ -1010,7 +1013,10 @@ void TurnView::readEq() {
   stands_ = now != nullptr && (!*now || (*now)->form == doc::EqForm::Plain);
   const bool axis = eqRow0_ != across_.row0 || eqRow1_ != across_.row1 || hz_.empty();
   const uint64_t stamp = motion_ != nullptr ? motion_->stamp() : 0;
-  if (stands_ && *now && eq_ && !axis && sameBands(*eq_, **now) && !(eqMoves_ && eqTick_ != now_)) {
+  // (Painted strokes have lanes, and yet nothing of most of them changes from one frame to the next: VS.26.)
+  const double lane = edited_.time.lane(now_);
+  const auto moves = [&] { return std::any_of(eq_->bands.begin(), eq_->bands.end(), [&](const doc::PaintBand& b) { return !b.moved && !sameAt(b, eqLane_, lane); }); };
+  if (stands_ && *now && eq_ && !axis && sameBands(*eq_, **now) && !(eqMoves_ && moves())) {
     if (stamp != eqStamp_ || eqTick_ != now_) {
       eqStamp_ = stamp, eqTick_ = now_;
       if (!totalFull_.empty()) readBands();
@@ -1026,25 +1032,30 @@ void TurnView::readEq() {
       hz_[i] = panel::hzOfT(lo + (hi - lo) * i / (kCurvePoints - 1));
       curveRow_[i] = rowOfHz(hz_[i]);
     }
+    turnsAt_ = 0.0, curveF_.clear();
   }
   if (!stands_ || !*now) {
     eq_.reset(), nodes_.clear(), total_.clear(), bandDb_.clear(), bandFull_.clear(), totalFull_.clear();
     high_ = 0.0f;
     return;
   }
+  ++eqReads_;
   eq_ = **now;
-  eqTick_ = now_, eqStamp_ = stamp;
+  eqTick_ = now_, eqLane_ = lane, eqStamp_ = stamp;
   eqMoves_ = std::any_of(eq_->bands.begin(), eq_->bands.end(), [](const doc::PaintBand& b) { return !b.moved && !b.still(); });
   const double rate = ctx_.sampleRate() * eq_->oversample;
+  if (std::exchange(turnsAt_, rate) != rate) turnsOf(hz_, rate, turns_);
   whole_.assign(kCurvePoints, eq_->active && eq_->outputKnown ? std::pow(10.0, eq_->outputDb / 20.0) : 1.0);
   bandDb_.resize(eq_->bands.size()), bandFull_.resize(eq_->bands.size()), dynamicH_.resize(eq_->bands.size()), bandNow_.assign(eq_->bands.size(), 0.0f);
   nodes_.clear();
   bool dynamic = false;
   for (uint32_t i = 0; i < eq_->bands.size(); ++i) {
     const doc::PaintBand& b = eq_->bands[i];
+    if (b.still()) nodes_.push_back({b.id, i + 1, b.type, panel::bandColour(i), {}, b.moved || !b.active || !eq_->active, doc::bandTypeHasGain(b.type)});
+    dynamicH_[i].clear(), bandFull_[i].clear(), bandDb_[i].clear();
+    if ((b.moved || restsAt(b, lane)) && !(b.dynamic && b.active)) continue;  // (what a cable makes of a band is not known here, nor in the picture)
     one_.assign(kCurvePoints, 1.0);
-    if (!b.moved) timesBandAt(b, edited_.time.lane(now_), rate, hz_, one_.data());  // (what a cable makes of a band is not known here, nor in the picture)
-    dynamicH_[i].clear(), bandFull_[i].clear();
+    if (!b.moved) timesBandAt(b, lane, rate, turns_, one_.data());
     std::vector<float>& db = b.dynamic && b.active ? bandFull_[i] : bandDb_[i];
     db.resize(kCurvePoints);
     for (uint32_t k = 0; k < kCurvePoints; ++k) db[k] = dbOf(one_[k]);
@@ -1054,7 +1065,6 @@ void TurnView::readEq() {
     } else if (eq_->active) {
       for (uint32_t k = 0; k < kCurvePoints; ++k) whole_[k] *= one_[k];
     }
-    if (b.still()) nodes_.push_back({b.id, i + 1, b.type, panel::bandColour(i), {}, b.moved || !b.active || !eq_->active, doc::bandTypeHasGain(b.type)});
   }
   totalFull_.clear();
   if (dynamic) {
@@ -1827,14 +1837,23 @@ void TurnView::paintEq(PaintContext& ctx, float alpha) {
   const auto tNow = static_cast<float>(std::clamp(2.0 * (now_ - window_.t0) / (window_.t1 - window_.t0) - 1.0, -1.0, 1.0));
   const uint32_t from = ctx.dl.vtxCurrentIdx();
   // Its points in the front edge, and those of 0 dB under them.
-  thread_local std::vector<float> F;  // lint-static-ok: UI thread scratch
-  F.resize(kCurvePoints);
-  for (uint32_t k = 0; k < kCurvePoints; ++k) F[k] = across_.at(curveRow_[k]);
+  if (curveF_.empty() || !(curveIn_ == across_)) {
+    curveIn_ = across_, curveF_.resize(kCurvePoints);
+    for (uint32_t k = 0; k < kCurvePoints; ++k) curveF_[k] = across_.at(curveRow_[k]);
+  }
+  const std::span<const float> F = curveF_;
+  // (VS.26: only the points that a line and its fill need, some 80 of 512, once for the fills and the lines that are made of them, in every frame.)
   const auto put = [&](std::span<const float> db, uint32_t a, uint32_t b) {
-    pts_.resize(b - a), base_.resize(b - a);
-    for (uint32_t k = a; k < b; ++k) {
-      const Vec2 at = view_(F[k], heightOfDb(static_cast<double>(db[k])), tNow), zero = view_(F[k], stand_.at, tNow);
-      pts_[k - a] = {at.x / unit, at.y / unit}, base_[k - a] = {zero.x / unit, zero.y / unit};
+    dev_.resize(b - a);
+    for (uint32_t k = a; k < b; ++k) dev_[k - a] = view_(F[k], heightOfDb(static_cast<double>(db[k])), tNow);
+    panel::thinCurve(dev_, db.subspan(a, b - a), pts_);
+    base_.resize(pts_.size()), dbs_.resize(pts_.size());
+    uint32_t k = a;
+    for (size_t i = 0; i < pts_.size(); ++i, ++k) {
+      Vec2& at = pts_[i];
+      while (k + 1 < b && (dev_[k - a].x != at.x || dev_[k - a].y != at.y)) ++k;
+      const Vec2 zero = view_(F[k], stand_.at, tNow);
+      at = {at.x / unit, at.y / unit}, base_[i] = {zero.x / unit, zero.y / unit}, dbs_[i] = db[k];
     }
   };
   const Rgba m = th.device.response;
@@ -1849,7 +1868,7 @@ void TurnView::paintEq(PaintContext& ctx, float alpha) {
     if (front_ <= 0.0f) return;
     total_.assign(kCurvePoints, 0.0f);
     put(total_, 0, kCurvePoints);
-    p.series(base_, 0.9f, withAlpha(m, 110));
+    p.polyline(base_, 0.9f, withAlpha(m, 110));
     if (ctx.res.text != nullptr && ctx.res.uiFonts != nullptr) {
       const Rect all = rect().toRect();  // (where a band's numbers are otherwise)
       ctx.res.text->draw(ctx.dl, ctx.res.uiFonts->small, {std::round(all.x0 + 12.0f * ctx.scale.factor), std::round(all.y0 + 16.0f * ctx.scale.factor)},
@@ -1860,13 +1879,14 @@ void TurnView::paintEq(PaintContext& ctx, float alpha) {
   }
   // Dark under it: it stands clear of whatever the sources do there.
   put(total_, 0, kCurvePoints);
-  p.series(base_, 0.8f, withAlpha(m, 70));
+  const Vec2 ends[2] = {base_.front(), base_.back()};  // (straight in the box, so in the picture)
+  p.polyline(ends, 0.8f, withAlpha(m, 70));
   fillBetween(p, pts_, base_, mulAlpha(kGround, 0.34f), mulAlpha(kGround, 0.10f), dev_, cols_, idx_);
   const doc::DeviceId selected = editable() ? edited_.lines->selected() : doc::DeviceId{};
   if (!totalFull_.empty()) {  // with every dynamic band at its Gain, faint; over it as it is now
     put(totalFull_, 0, kCurvePoints);
-    p.series(pts_, 2.6f, mulAlpha(kGround, 0.35f));
-    p.series(pts_, 1.0f, mulAlpha(m, 0.5f));
+    p.polyline(pts_, 2.6f, mulAlpha(kGround, 0.35f));
+    p.polyline(pts_, 1.0f, mulAlpha(m, 0.5f));
   }
   // Each band by itself. Where more than kEach do something at once they step back, or their lines are a tangle; but for those the hand is at, which
   // are drawn over the others.
@@ -1884,17 +1904,17 @@ void TurnView::paintEq(PaintContext& ctx, float alpha) {
       const Rgba c = panel::bandColour(i);
       if (eq_->bands[i].active && panel::bandSpan(bandFull_[i], a, b)) {  // (none of a band that does not answer to the sound)
         put(bandFull_[i], a, b);
-        panel::paintBandLine(p, pts_, std::span<const float>(bandFull_[i]).subspan(a, b - a), mulAlpha(c, 0.55f * line), sel, dev_, cols_);
+        panel::paintBandLine(p, pts_, dbs_, mulAlpha(c, 0.55f * line), sel, dev_, cols_);
       }
       if (!eq_->bands[i].active || !panel::bandSpan(bandDb_[i], a, b)) continue;
       put(bandDb_[i], a, b);
       fillBetween(p, pts_, base_, mulAlpha(c, fill * panel::bandFill(sel)), mulAlpha(c, fill * panel::kBandFill0), dev_, cols_, idx_);
-      panel::paintBandLine(p, pts_, std::span<const float>(bandDb_[i]).subspan(a, b - a), mulAlpha(c, line), sel, dev_, cols_);
+      panel::paintBandLine(p, pts_, dbs_, mulAlpha(c, line), sel, dev_, cols_);
     }
   put(total_, 0, kCurvePoints);
   fillBetween(p, pts_, base_, mulAlpha(m, panel::kTotalFill), mulAlpha(m, panel::kTotalFill0), dev_, cols_, idx_);
-  p.series(pts_, 4.4f, mulAlpha(kGround, 0.55f));
-  panel::paintTotalLine(p, pts_, eq_->active ? m : th.device.bandOff);
+  p.polyline(pts_, 4.4f, mulAlpha(kGround, 0.55f));
+  panel::paintTotalLine(p, pts_, eq_->active ? m : th.device.bandOff, true);
   for (const Node& n : nodes_) {
     const Vec2 c{n.at.x / unit, n.at.y / unit};
     const Rgba col = n.off ? th.device.bandOff : n.colour;

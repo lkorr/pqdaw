@@ -256,7 +256,7 @@ void ProjectPatchView::refreshAutomation() {
 
 void ProjectPatchView::applyAutomation() {
   if (autoControls_.empty()) return autoFollow_.poll(*this, false);
-  const PlayheadSnapshot ph = ctx_.transport().playhead();
+  const PlayheadSnapshot ph = ctx_.transport().shownPlayhead();
   const double tick = static_cast<double>(ph.tick);
   const std::vector<AutomationFollow::Target>& ts = autoFollow_.targets();
   bool live = false;

@@ -324,3 +324,111 @@ TEST_CASE("meters: a latched clip lamp does not keep the meter poll alive (M4 re
   CHECK_FALSE(lv[0].clip[0]);
   CHECK_FALSE(link->live());
 }
+
+// ---- VS.26: the playhead the views draw (ProjectLink::shownPlayhead) and the one that decides (playhead) -----------------
+
+namespace {
+
+int64_t hostTicks = 0;  // 100 ns
+uint64_t hostNow() noexcept { return static_cast<uint64_t>(hostTicks); }
+
+// A device of 512 frames at 48 kHz on `hostTicks`, asked for its blocks as time goes by.
+struct Clocked {
+  ProjectLink& link;
+  int64_t start = 0, blocks = 0;
+  std::vector<float> l = std::vector<float>(512), r = std::vector<float>(512);
+  explicit Clocked(ProjectLink& pl) : link(pl), start(hostTicks) {}
+  int64_t due() const { return start + blocks * 512 * 10'000'000 / 48'000; }
+  void to(int64_t host) {
+    while (due() <= host) {
+      hostTicks = due();
+      for (uint32_t at = 0; at < 512; at += 64) {
+        float* ch[2] = {l.data() + at, r.data() + at};
+        RtScope rt;
+        DenormalGuard dg;
+        link.engine().process(engine::AudioBlock{nullptr, 0, ch, 2, 64, blocks * 512 + at, hostTicks, static_cast<int32_t>(at)});
+      }
+      ++blocks;
+    }
+    hostTicks = host;
+  }
+  void run(double seconds) { to(hostTicks + static_cast<int64_t>(seconds * 1e7)); }
+};
+
+}  // namespace
+
+TEST_CASE("the shown playhead moves on in every frame, evenly; the one that decides stays the last block's (VS.26)") {
+  playback_fixture::Fixture f;
+  hostTicks = 5'000'000'000;
+  LinkConfig c;
+  c.compileThread = false;
+  c.jit = false;
+  c.hostClock = &hostNow;
+  auto made = ProjectLink::create(c, f.snap());
+  REQUIRE_MESSAGE(made.ok(), (made.ok() ? std::string() : made.error().message));
+  ProjectLink& link = **made;
+  const TempoMap& map = f.snap()->timeline->tempoMap;
+  Clocked d(link);
+  d.run(0.3);
+  link.play(0);
+  CHECK(link.shownPlayhead().tick == 0);
+  CHECK(link.shownPlayhead().playing);
+  d.run(0.3);
+
+  constexpr int64_t kFrame = 69'444;  // 144 Hz
+  auto seconds = [&](Ticks t) { return map.ticksToSeconds(t); };
+  views::PlayheadSnapshot was = link.shownPlayhead();
+  Ticks real = link.playhead().tick;
+  uint32_t stood = 0;
+  for (int i = 0; i < 288; ++i) {
+    d.to(hostTicks + kFrame);
+    hostTicks += 700 * (i % 5);  // the loop updates now sooner, now later after the display's pass …
+    link.setFrameTime(-0.00007 * (i % 5));  // … for the same place in it (ui::FrameClock)
+    const views::PlayheadSnapshot s = link.shownPlayhead(), again = link.shownPlayhead();
+    CHECK(again == s);  // every view of the frame gets the same, and `sequence` says that nothing moved
+    CHECK(s.sequence == was.sequence + 1);
+    CHECK(std::fabs(seconds(s.tick) - seconds(was.tick) - 0.0069444) < 0.0002);
+    CHECK(std::fabs(seconds(s.tick) - seconds(link.playhead().tick)) < 0.0135);  // within a block (and the FrameClock's step) of it
+    stood += link.playhead().tick == real ? 1u : 0u;
+    real = link.playhead().tick;
+    was = s;
+    hostTicks -= 700 * (i % 5);
+  }
+  CHECK(stood > 60);  // (what the views drew before: a third of the frames without a move)
+
+  // Locate, stop, continue: at once, and a stop resumes from the real place.
+  link.locate(4 * kPpq);
+  CHECK(link.shownPlayhead().tick == 4 * kPpq);
+  d.run(0.1);
+  CHECK(link.shownPlayhead().tick > 4 * kPpq);
+  link.stop();
+  views::PlayheadSnapshot s = link.shownPlayhead();
+  CHECK_FALSE(s.playing);
+  d.run(0.1);
+  s = link.shownPlayhead();
+  CHECK_FALSE(s.playing);
+  CHECK(s.tick == link.playhead().tick);
+  const uint64_t rests = s.sequence;
+  d.run(1.0);
+  CHECK(link.shownPlayhead().sequence == rests);
+  link.continuePlayback();
+  CHECK(link.shownPlayhead().tick == s.tick);
+  d.run(0.05);
+  CHECK(link.shownPlayhead().tick > s.tick);
+
+  // A loop: it says when it jumps, and does then.
+  link.setLoop({4 * kPpq, 8 * kPpq, true});
+  link.play(4 * kPpq);
+  d.run(0.2);
+  s = link.shownPlayhead();
+  REQUIRE(s.jumpsIn < 10.0);
+  CHECK(std::fabs(s.jumpsIn - (seconds(8 * kPpq) - seconds(s.tick))) < 1e-3);
+  const int64_t jump = hostTicks + static_cast<int64_t>(s.jumpsIn * 1e7);
+  while (hostTicks < jump - 20'000) {
+    d.to(std::min(hostTicks + kFrame, jump - 20'000));
+    (void)link.shownPlayhead();  // (a view asks in every frame)
+  }
+  CHECK(link.shownPlayhead().tick > 7 * kPpq);
+  d.run(0.004);
+  CHECK(link.shownPlayhead().tick < 5 * kPpq);
+}

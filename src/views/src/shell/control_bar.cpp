@@ -930,30 +930,30 @@ void ControlBar::openMetronomeMenu() {  // T6.6
 }
 
 void ControlBar::refreshTransport() {
-  const PlayheadSnapshot ph = ctx_.transport().playhead();
+  const PlayheadSnapshot ph = ctx_.transport().shownPlayhead();
   play_->setOn(ph.playing && !ph.countingIn);
   record_->setOn(ph.countingIn || ph.recording);  // T6.6; T6.7
   position_->setText(positionText(ph));
-  if (ph.playing && timer_ == 0) schedulePositionTimer(ph.tick);
+  if (ph.playing && timer_ == 0) schedulePositionTimer(ph.tick, ph.jumpsIn);
   if (!ph.playing && timer_ != 0) {
     cancelTimer(timer_);
     timer_ = 0;
   }
 }
 
-// While playing, the position display changes once per sixteenth: wake then (bounded to 4–100 ms so tempo changes
-// and engine report jitter are picked up), never per frame.
-void ControlBar::schedulePositionTimer(Ticks tick) {
+// While playing, the position display changes once per sixteenth and when a loop goes round: wake in the frame that shows
+// that (within 100 ms, so tempo changes are picked up), never per frame.
+void ControlBar::schedulePositionTimer(Ticks tick, double jumpsIn) {
   const TempoMap& tm = ctx_.doc()->timeline->tempoMap;
   const Ticks next = (tick >= 0 ? tick / kSixteenth + 1 : -((-tick) / kSixteenth)) * kSixteenth;
   const double dt = tm.ticksToSeconds(next) - tm.ticksToSeconds(tick);
-  timer_ = requestTimer(std::clamp(dt + 0.0005, 0.004, 0.1));
+  timer_ = requestFrameTimer(std::min({dt, jumpsIn, 0.1}) + 0.0001);
 }
 
 void ControlBar::onTimer(uint32_t id) {
   if (id != timer_) return;
   timer_ = 0;
-  const PlayheadSnapshot ph = ctx_.transport().playhead();
+  const PlayheadSnapshot ph = ctx_.transport().shownPlayhead();
   if (!ph.playing) {
     refreshTransport();
     return;
@@ -961,7 +961,7 @@ void ControlBar::onTimer(uint32_t id) {
   position_->setText(positionText(ph));
   record_->setOn(ph.countingIn || ph.recording);  // T6.6; T6.7
   play_->setOn(!ph.countingIn);
-  schedulePositionTimer(ph.tick);
+  schedulePositionTimer(ph.tick, ph.jumpsIn);
 }
 
 void ControlBar::paint(PaintContext& ctx) {

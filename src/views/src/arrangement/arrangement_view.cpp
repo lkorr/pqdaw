@@ -5,6 +5,7 @@
 #include <cmath>
 
 #include "../common/drag.h"
+#include "../common/playhead_pace.h"
 #include "groove_strip.h"
 #include "groove_window.h"
 #include "internal.h"
@@ -1494,7 +1495,7 @@ void ArrangementView::locateAt(Ticks tick, bool snapToGrid) {
 void ArrangementView::refreshTransport() {
   ruler_->markDirty();  // start marker
   ++model_->stats.playheadReads;
-  const PlayheadSnapshot ph = ctx_.transport().playhead();
+  const PlayheadSnapshot ph = ctx_.transport().shownPlayhead();
   if (ph.recording || recording_.active) readRecording();  // T6.7: a session starting or ending
   // BR.J: the stopped line where the transport rests (read here, on every transport notification: a click placing
   // the start marker locates first), none while playing.
@@ -1511,7 +1512,7 @@ void ArrangementView::refreshTransport() {
       playhead_ = ph.tick;
       damagePlayheadColumn(ph.tick);
     }
-    if (!playheadTimer_) schedulePlayhead();
+    if (!playheadTimer_) schedulePlayhead(ph.jumpsIn);
     return;
   }
   if (playhead_) {
@@ -1533,14 +1534,14 @@ void ArrangementView::refreshTransport() {
   }
 }
 
-// While playing, wake when the playhead will have moved by about one device pixel (from the tempo at the playhead),
-// bounded to one frame at 144 Hz … 100 ms: never faster than the display can show it.
-void ArrangementView::schedulePlayhead() {
+// While playing, wake in the frame that shows the playhead on its next device pixel (from the tempo at the playhead), at
+// the latest after 100 ms: never faster than the display can show it (VS.26: common/playhead_pace.h).
+void ArrangementView::schedulePlayhead(double jumpsIn) {
   const Ticks t = playhead_.value_or(0);
   const double bpm = model_->shown->timeline->tempoMap.bpmAt(t);
   const double ticksPerSecond = bpm / 60.0 * static_cast<double>(kPpq);
-  const double secondsPerPx = 1.0 / (devicePxPerTick() * ticksPerSecond);
-  playheadTimer_ = requestTimer(std::clamp(secondsPerPx, 1.0 / 144.0, 0.1));
+  const double x = static_cast<double>(xOfTick(static_cast<double>(t)));
+  playheadTimer_ = requestFrameTimer(playheadWait(x, devicePxPerTick() * ticksPerSecond, jumpsIn));
 }
 
 void ArrangementView::onTimer(uint32_t id) {
@@ -1627,7 +1628,7 @@ void ArrangementView::readRecording() {
 
 void ArrangementView::readPlayhead() {
   ++model_->stats.playheadReads;
-  const PlayheadSnapshot ph = ctx_.transport().playhead();
+  const PlayheadSnapshot ph = ctx_.transport().shownPlayhead();
   if (ph.recording || recording_.active) readRecording();  // T6.7
   if (!ph.playing) {
     refreshTransport();
@@ -1653,7 +1654,7 @@ void ArrangementView::readPlayhead() {
       followPaging_ = true;
       setTimeView(static_cast<double>(ph.tick), pxPerTick_);
       followPaging_ = false;
-      schedulePlayhead();
+      schedulePlayhead(ph.jumpsIn);
       return;
     }
   }
@@ -1665,7 +1666,7 @@ void ArrangementView::readPlayhead() {
     playhead_ = ph.tick;
     if (moved) damagePlayheadColumn(ph.tick);
   }
-  schedulePlayhead();
+  schedulePlayhead(ph.jumpsIn);
 }
 
 bool ArrangementView::gestureInView() const noexcept {

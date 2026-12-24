@@ -503,10 +503,10 @@ void runMode(GrooveStrip& s, int32_t mode, groove::GrooveCircle::Gesture g) {
 
 void bindPlayhead(groove::GrooveCircle& c, ViewContext& ctx) {
   c.playhead = [&ctx]() -> std::optional<Ticks> {
-    const PlayheadSnapshot p = ctx.transport().playhead();
+    const PlayheadSnapshot p = ctx.transport().shownPlayhead();
     return p.playing ? std::optional<Ticks>(p.tick) : std::nullopt;
   };
-  c.stoppedAt = [&ctx] { return ctx.transport().playhead().tick; };
+  c.stoppedAt = [&ctx] { return ctx.transport().shownPlayhead().tick; };
 }
 
 constexpr float kRowTextW = 176.0f, kRowNameW = 124.0f, kRowValueW = 38.0f;  // logical px

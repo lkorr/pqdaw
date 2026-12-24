@@ -9,6 +9,8 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <random>
+#include <utility>
 #include <vector>
 
 #include "pq/ui/frame_pacer.h"
@@ -249,4 +251,125 @@ TEST_CASE("frame pacer: the pacer reports a plausible refresh period") {
   CHECK(p > 1.0 / 1000.0);
   CHECK(p < 1.0 / 20.0);
   CHECK(pacer.period() == p);  // cached
+}
+
+// VS.26: the interactive loop with a playhead line that wakes per pixel (nextFrameTick), a view drawn in every frame (the
+// 3D picture) and readouts, on jittering passes, wake-ups and draw times. What the display shows in each of its refreshes:
+// the picture last presented before it. (Paced by time nobody knows that display's phase: its refreshes are the loop's slots.)
+namespace {
+
+struct Motion {
+  double hz = 144.0;      // the display
+  bool timed = false;     // paced by time: the pacer follows another display
+  double perFrame = 1.0;  // the line's speed, pixels per refresh
+  bool everyFrame = false, readouts = false;
+  uint32_t seed = 1;
+
+  struct Result {
+    uint32_t refreshes = 0, frames = 0;
+    uint32_t lineOff = 0;       // refreshes that show the line where an even motion is not within a tenth of a refresh
+    double uneven = 0.0;        // the most a step of the view differs from a period (of a period)
+    uint32_t looksWithout = 0;  // looks at the line that found it on the same pixel
+    uint32_t looks = 0;
+  };
+
+  Result run(double seconds) const {
+    const double P = 1.0 / hz, phase = 0.0017;
+    std::mt19937 rng(seed);
+    auto random = [&](double lo, double hi) { return lo + (hi - lo) * std::uniform_real_distribution<double>(0.0, 1.0)(rng); };
+    auto passAfter = [&](double t) { return std::floor((t - phase) / P) + 1.0; };
+    ReadoutGrid grid{};
+    FrameClock clock;
+    double now = 0.011, lastFrame = -1.0, lastPass = -1.0, at = 0.0, slot = 0.0;
+    double lineDue = 0.0, meterDue = readouts ? 0.02 : 1e300;
+    double line = -1.0, view = 0.0;  // the pixel the line is on, the time of the view's picture
+    bool dirty = false;
+    Result r;
+    struct Shown { double pass, line, view; };
+    std::vector<Shown> shown;
+    const double speed = perFrame / P;
+    auto update = [&] {
+      grid = readoutGrid(grid, 60.0, P, timed ? clock.slot(lastFrame, P) : lastPass);
+      at = clock.at(now, P, timed ? lastFrame : lastPass);
+      if (lineDue <= now) {
+        const double x = speed * at, px = std::floor(x);
+        ++r.looks;
+        if (px != line) dirty = true;
+        else ++r.looksWithout;
+        line = px;
+        lineDue = nextFrameTick(grid, P, now, std::min((px + 1.0001 - x) / speed, 0.1));
+      }
+      if (meterDue <= now) dirty = true, meterDue = nextReadoutTick(grid, now);
+      if (everyFrame && at != view) dirty = true, view = at;
+    };
+    while (now < seconds) {
+      const double due = everyFrame ? now : std::min(lineDue, meterDue);
+      if (const double left = due - now; left > 0.0) now += left < 0.002 ? left + random(0.0, 0.0004) : std::ceil(left * 1000.0) / 1000.0;
+      update();
+      if (!dirty) {
+        if (everyFrame) now += 0.0001;
+        continue;
+      }
+      const FrameWait w = timed ? frameWait(now, lastFrame, lastPass, 0.01 * P, P) : frameWait(now, lastFrame, lastPass, P, P);
+      auto pass = [&] { now = passAfter(now) * P + phase + random(0.0001, 0.0009), lastPass = now; };
+      if (w.kind == FrameWait::Kind::Pass) pass();
+      else if (w.kind == FrameWait::Kind::Sleep) now += w.seconds + random(0.0, 0.0006);
+      const double was = lastFrame;
+      lastFrame = frameTime(w, lastFrame, now, P);
+      slot += std::max(1.0, std::round((lastFrame - was) / P));
+      if (w.kind != FrameWait::Kind::None) update();
+      now += random(0.0004, 0.0012);  // updated and drawn
+      dirty = false;
+      ++r.frames;
+      const Shown s{timed ? slot : passAfter(now), line, view};
+      if (!shown.empty() && shown.back().pass == s.pass) shown.back() = s;
+      else shown.push_back(s);
+      update();  // (another frame due: the loop waits for the pass first)
+      if (!timed && (dirty || everyFrame || lastPass < 0.0 || now - lastPass >= 5.0)) pass();  // (or the pass time is old)
+    }
+    // Every refresh from the 20th on, against an even motion as late as this one is most of the time.
+    std::vector<std::pair<double, double>> each;  // a refresh, the line there
+    size_t i = 0;
+    for (double k = shown.front().pass + 20.0; k < shown.back().pass; k += 1.0) {
+      while (i + 1 < shown.size() && shown[i + 1].pass <= k) ++i;
+      each.emplace_back(k, shown[i].line);
+      if (everyFrame && i > 0 && shown[i].pass == k) r.uneven = std::max(r.uneven, std::fabs((shown[i].view - shown[i - 1].view) / P - (shown[i].pass - shown[i - 1].pass)));
+    }
+    r.refreshes = static_cast<uint32_t>(each.size());
+    r.lineOff = r.refreshes;
+    const double about = each.front().first - (each.front().second / speed - phase) / P;
+    for (double lag = about - 2.0 - 1.0 / perFrame; lag < about + 1.0; lag += 0.02) {
+      uint32_t off = 0;
+      for (const auto& [k, px] : each) {
+        const double x = speed * ((k - lag) * P + phase);
+        off += std::max(px - x, x - px - 1.0) > 0.1 * perFrame ? 1u : 0u;
+      }
+      r.lineOff = std::min(r.lineOff, off);
+    }
+    return r;
+  }
+};
+
+}  // namespace
+
+TEST_CASE("frame clock (VS.26): what moves with time is another picture in every refresh, evenly") {
+  uint32_t seed = 1;
+  for (const bool timed : {false, true})
+    for (const double hz : {60.0, 100.0, 144.0})
+      for (const double perFrame : {0.21, 0.66, 1.0, 1.37, 6.3})
+        for (const bool everyFrame : {false, true})
+          for (const bool readouts : {false, true}) {
+            const Motion m{hz, timed, perFrame, everyFrame, readouts, seed++};
+            CAPTURE(timed);
+            CAPTURE(hz);
+            CAPTURE(perFrame);
+            CAPTURE(everyFrame);
+            CAPTURE(readouts);
+            const Motion::Result r = m.run(20.0);
+            CHECK(r.uneven < 0.01);                                   // the view: a period's time further in every refresh
+            CHECK(r.lineOff <= r.refreshes / 50);                     // the line: where it should be (but for a frame drawn too late)
+            CHECK(r.looksWithout <= r.looks / 50 + 2);                // it is looked at when it has moved …
+            CHECK(r.looks <= static_cast<uint32_t>(20.0 * hz * std::min(1.0, perFrame) * 1.03) + 3);
+            if (!everyFrame && !readouts) CHECK(r.frames <= r.looks);  // … and drawn once per pixel, once per refresh at most
+          }
 }

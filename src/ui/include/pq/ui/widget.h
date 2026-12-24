@@ -356,6 +356,10 @@ public:
   // frames, at the readout rate (60 Hz by default, a setting), instead of each at its own period and phase. Not for
   // playheads, gestures or open / hover animations: those keep requestFrame / requestTimer. 0 outside a tree.
   uint32_t requestReadoutTimer();
+  // VS.26: onTimer(id) in the first frame that can show a moment delaySeconds from now (nextFrameTick): for a line that
+  // moves on by itself, at most once per refresh and in the frames of the others. With no refresh period known
+  // (UiTree::setReadoutRefresh) a timer, at 144 a second at most.
+  uint32_t requestFrameTimer(double delaySeconds);
   void cancelTimer(uint32_t id) noexcept;
 
   // --- overridables ---
@@ -637,6 +641,8 @@ public:
   // When a readout asking now is polled next. A tree drawn inside another's widget (TreeHost) uses the outer tree's
   // grid: one phase for everything in the window.
   double nextReadoutTick() const noexcept;
+  // VS.26: when a widget asking now for a frame `delay` seconds ahead is looked at (Widget::requestFrameTimer).
+  double nextFrameTick(double delay) const noexcept;
   // TX.panel-faces: a widget asked for a frame or layout is pending (needsFrame without the damage).
   bool framesRequested() const noexcept { return !frameRequests_.empty() || layoutPending_; }
   // Draws the whole tree into `dl` (already reset to width()×height()) and clears the damage.

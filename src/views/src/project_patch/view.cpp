@@ -14,6 +14,7 @@
 #include "../common/groove_chip.h"
 #include "../common/items_menu.h"
 #include "../common/paint.h"
+#include "../common/playhead_pace.h"
 #include "internal.h"
 #include "pq/document/plugin_devices.h"
 #include "pq/views/depth_arcs.h"
@@ -1351,7 +1352,7 @@ void ProjectPatchView::timeWindowChanged() {
   if (playheadTimer_) {  // the playhead's wake-up follows the zoom
     cancelTimer(playheadTimer_);
     playheadTimer_ = 0;
-    schedulePlayhead();
+    schedulePlayhead(ctx_.transport().shownPlayhead().jumpsIn);
   }
 }
 
@@ -1972,7 +1973,7 @@ void ProjectPatchView::refreshTransport() {
   PlayheadSnapshot ph{};
   if (on) {
     ++stats_.playheadReads;
-    ph = ctx_.transport().playhead();
+    ph = ctx_.transport().shownPlayhead();
   }
   if (on && ph.playing) {
     wakeFaces();  // TMM.5: voices start with the transport (cheap while a face timer already runs: nothing)
@@ -1982,7 +1983,7 @@ void ProjectPatchView::refreshTransport() {
       playhead_ = ph.tick;
       damageLaneColumn(ph.tick);
     }
-    if (!playheadTimer_) schedulePlayhead();
+    if (!playheadTimer_) schedulePlayhead(ph.jumpsIn);
     return;
   }
   if (playhead_) {
@@ -1995,16 +1996,16 @@ void ProjectPatchView::refreshTransport() {
   }
 }
 
-// While playing, wake when the playhead will have moved about one device px in the lanes (from the tempo there),
-// bounded to one frame at 144 Hz … 100 ms.
-void ProjectPatchView::schedulePlayhead() {
+// While playing, wake in the frame that shows the playhead on its next device px in the lanes (from the tempo there), at
+// the latest after 100 ms (VS.26: common/playhead_pace.h).
+void ProjectPatchView::schedulePlayhead(double jumpsIn) {
   const doc::Project& p = *ctx_.doc();
   const ViewContext::TimeWindow tw = ctx_.timeWindow();
-  const double bpm = p.timeline->tempoMap.bpmAt(playhead_.value_or(static_cast<Ticks>(tw.start)));
+  const Ticks t = playhead_.value_or(static_cast<Ticks>(tw.start));
+  const double bpm = p.timeline->tempoMap.bpmAt(t);
   const double ticksPerSecond = bpm / 60.0 * static_cast<double>(kPpq);
   const double pxPerTick = static_cast<double>((patch_.laneX1 - patch_.laneX0) * canvas_->deviceScale()) / std::max(1.0, tw.span);
-  const double secondsPerPx = 1.0 / std::max(1e-12, pxPerTick * ticksPerSecond);
-  playheadTimer_ = requestTimer(std::clamp(secondsPerPx, 1.0 / 144.0, 0.1));
+  playheadTimer_ = requestFrameTimer(playheadWait((static_cast<double>(t) - tw.start) * pxPerTick, pxPerTick * ticksPerSecond, jumpsIn));
 }
 
 void ProjectPatchView::readPlayhead() {
@@ -2013,7 +2014,7 @@ void ProjectPatchView::readPlayhead() {
     return;
   }
   ++stats_.playheadReads;
-  const PlayheadSnapshot ph = ctx_.transport().playhead();
+  const PlayheadSnapshot ph = ctx_.transport().shownPlayhead();
   if (!ph.playing) {
     refreshTransport();
     return;
@@ -2025,7 +2026,7 @@ void ProjectPatchView::readPlayhead() {
     // Follow (as the arrangement's, the same switch): the shared window pages on, the playhead at its left edge.
     playhead_ = ph.tick;
     ctx_.setTimeWindow(at, tw.span);  // the lanes repaint (timeWindowChanged), the arrangement follows
-    if (!playheadTimer_) schedulePlayhead();
+    if (!playheadTimer_) schedulePlayhead(ph.jumpsIn);
     return;
   }
   if (!playhead_ || *playhead_ != ph.tick) {
@@ -2035,7 +2036,7 @@ void ProjectPatchView::readPlayhead() {
     playhead_ = ph.tick;
     if (moved) damageLaneColumn(ph.tick);
   }
-  schedulePlayhead();
+  schedulePlayhead(ph.jumpsIn);
 }
 
 // ---- edits ----------------------------------------------------------------------------------------------------------

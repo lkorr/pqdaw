@@ -295,6 +295,16 @@ struct TransportReport {
   // T6.7: recording (see "Recording"), and the session it belongs to.
   bool recording = false;
   uint32_t recordSession = 0;
+  // VS.26: what tells where the playhead is between two reports (pq/app/playhead_clock.h). `frame`: the engine frame of
+  // the block's frame 0 (it only grows, whatever the transport does); hostTime: when the device takes it by the host's
+  // clock, the callbacks' jitter taken out (HostClock; 0: unknown, as offline); lateFrames: how late a callback comes at
+  // worst, lately. A count-in ends (the transport starts at `tick`) at the frame playsFrom. The loop it goes round in
+  // (equal: none).
+  int64_t frame = 0;
+  double hostTime = 0.0;
+  double lateFrames = 0.0;
+  int64_t playsFrom = 0;
+  Ticks loopStart = 0, loopEnd = 0;
 };
 
 // bug-live-shape (see "Image swap"): how long a kept note glides onto its new pitch / pitch curve after a swap, at
@@ -393,6 +403,8 @@ public:
   // Applies a command now (audio thread, or any thread while process() is not running: tests, offline). It acts at
   // frame 0 of the next block. RT-safe.
   void apply(const TransportCommand& command) noexcept;
+  // VS.26: before process(): when the device takes that block's frame 0 (TransportReport::hostTime, lateFrames). RT-safe.
+  void setHostTime(double host, double lateFrames) noexcept { host_ = host, late_ = lateFrames; }
   BlockHook blockHook() noexcept { return {&Timeline::onBlockHook, this, &paramWrites_}; }
   EventSource eventSource(uint32_t track) noexcept { return {&Timeline::onEventSource, &sources_[track]}; }
   // Lets collect() free images while the audio thread is not running (device stopped). RT-safe. The images the
@@ -706,6 +718,7 @@ private:
   EpochReclaimer::ReaderId sampleReader_{0};
   bool sampleReaderFailed_ = false;  // TMM.13-fix1 L4
   // Transport.
+  double host_ = 0.0, late_ = 0.0;  // VS.26: setHostTime
   bool playing_ = false;
   bool releasePending_ = false;  // release every sounding note at the next block's frame 0 (stop, locate, wrap)
   bool seekPending_ = false;     // re-seek the cursors at nextTick_ before the next block plays

@@ -279,7 +279,7 @@ private:
   bool shownNow() const noexcept;
   void refreshPlayhead();
   void readPlayhead();
-  void schedulePlayhead(Ticks song);
+  void schedulePlayhead(Ticks song, double jumpsIn);
   void showPlayhead(std::optional<Ticks> content);
   void damagePlayhead(Ticks content);
 

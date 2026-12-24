@@ -66,6 +66,10 @@ public:
 
   bool handleEvent(const SDL_Event& e, bool consumedByTree);
   void onFramePresented();
+  // VS.26: before every update of the tree: the time its frame is drawn for, seconds from now (ui::FrameClock).
+  void setFrameTime(double fromNow) noexcept {
+    if (ProjectLink* l = front().link()) l->setFrameTime(fromNow);
+  }
   // AQ.21 (audit ui-core-8): a frame failed for good (the graphics driver was reset, or is out of memory) and the window loop
   // ends. A running take goes into the document, unsaved edits into the autosave (offered back at the next start), and
   // a message says what happened: the window used to vanish with up to a minute of work.

@@ -208,7 +208,22 @@ void throughMix(const Through& with, const Through& without, float mix, float* p
   }
 }
 
-void timesBandAt(const doc::PaintBand& b, double tick, double sampleRate, std::span<const double> hz, std::complex<double>* h) noexcept {
+bool restsAt(const doc::PaintBand& b, double tick) noexcept { return !b.active || rests(b, momentOf(b, tick)); }
+
+bool sameAt(const doc::PaintBand& b, double tick0, double tick1) noexcept {
+  if (!b.active || b.still() || tick0 == tick1) return true;
+  const Moment m0 = momentOf(b, tick0), m1 = momentOf(b, tick1);
+  return m0 == m1 || (rests(b, m0) && rests(b, m1));
+}
+
+namespace {
+std::complex<double> turnOf(double hz, double sampleRate) noexcept {
+  constexpr double kPi = 3.14159265358979323846;
+  return dsp::svfEjwMinus1(std::min(2.0 * kPi * hz / sampleRate, 0.999 * kPi));
+}
+
+template <class Turn>
+void timesAt(const doc::PaintBand& b, double tick, double sampleRate, size_t count, Turn turn, std::complex<double>* h) noexcept {
   if (!b.active) return;
   std::array<dsp::SvfSection, dsp::kSvfMaxStages> sections;
   const dsp::SvfParams p = paramsOf(b, momentOf(b, tick), sampleRate);
@@ -216,9 +231,21 @@ void timesBandAt(const doc::PaintBand& b, double tick, double sampleRate, std::s
   const uint32_t n = dsp::svfDesign(p, sections.data());
   std::array<dsp::SvfSectionPoly, dsp::kSvfMaxStages> polys;
   for (uint32_t s = 0; s < n; ++s) polys[s] = dsp::svfSectionPoly(dsp::svfKernelCoefs(sections[s]));
-  constexpr double kPi = 3.14159265358979323846;
-  for (size_t i = 0; i < hz.size(); ++i)
-    h[i] *= dsp::svfCascadeResponseAt(polys.data(), n, dsp::svfEjwMinus1(std::min(2.0 * kPi * hz[i] / p.sampleRate, 0.999 * kPi)));
+  for (size_t i = 0; i < count; ++i) h[i] *= dsp::svfCascadeResponseAt(polys.data(), n, turn(i));
+}
+}  // namespace
+
+void timesBandAt(const doc::PaintBand& b, double tick, double sampleRate, std::span<const double> hz, std::complex<double>* h) noexcept {
+  timesAt(b, tick, sampleRate, hz.size(), [&](size_t i) { return turnOf(hz[i], sampleRate); }, h);
+}
+
+void timesBandAt(const doc::PaintBand& b, double tick, double sampleRate, std::span<const std::complex<double>> turns, std::complex<double>* h) noexcept {
+  timesAt(b, tick, sampleRate, turns.size(), [&](size_t i) { return turns[i]; }, h);
+}
+
+void turnsOf(std::span<const double> hz, double sampleRate, std::vector<std::complex<double>>& out) {
+  out.resize(hz.size());
+  for (size_t i = 0; i < hz.size(); ++i) out[i] = turnOf(hz[i], sampleRate);
 }
 
 EqShape::EqShape(doc::PaintEq eq, double sampleRate) : eq_(std::move(eq)), rate_(sampleRate * eq_.oversample), mix_(static_cast<float>(mixOf(eq_))), still_(kRows) {

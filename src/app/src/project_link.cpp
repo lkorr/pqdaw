@@ -749,6 +749,7 @@ Status ProjectLink::setEngine(double rate, uint32_t blockFrames) {
   written_.assign(written_.size(), std::numeric_limits<float>::quiet_NaN());
   tempoTimeline_ = nullptr;
   report_ = engine::TransportReport{};
+  shownClock_ = {};  // VS.26: the new engine counts its frames from 0
   commandsPosted_ = 0;
   applyParams(*current_, true);
   const Status compiled = compileNow(current_, ctx_ != nullptr && ctx_->doc() == current_ ? ctx_->docSerial() : 0);
@@ -3722,9 +3723,13 @@ JitStats ProjectLink::jitStats() const {
 
 void ProjectLink::postTransport(const engine::TransportCommand& c) {
   sleepOnTransport(c);  // AF.2
-  engine::TransportReport r;
-  while (engine_->timeline().poll(r)) report_ = r;  // older reports describe the state before this command
-  if (engine_->post(c)) ++commandsPosted_;
+  (void)drainReports();  // older reports describe the state before this command
+  if (engine_->post(c)) {
+    ++commandsPosted_;
+    using enum engine::TransportCommandKind;  // VS.26: which of them move the playhead
+    const bool moves = c.kind == Play || c.kind == Stop || c.kind == Continue || c.kind == Locate || (c.kind == Record && !c.here);
+    shownClock_.posted(commandsPosted_, moves, c.kind == Stop);
+  }
   ++reportSeq_;
 }
 
@@ -3777,6 +3782,7 @@ bool ProjectLink::drainReports() {
   bool fresh = false;
   while (engine_->timeline().poll(r)) {
     report_ = r;
+    shownClock_.report(r);
     fresh = true;
   }
   if (fresh) ++reportSeq_;
@@ -3817,6 +3823,24 @@ views::PlayheadSnapshot ProjectLink::playhead() {
     s.recording = optimistic_.recording;
   }
   s.sequence = reportSeq_;
+  return s;
+}
+
+void ProjectLink::setFrameTime(double fromNow) noexcept {
+  frameTime_ = static_cast<int64_t>(cfg_.hostClock()) + static_cast<int64_t>(std::llround(fromNow * 1e7));
+}
+
+views::PlayheadSnapshot ProjectLink::shownPlayhead() {
+  constexpr int64_t kFrameLasts = 500'000;  // 50 ms: a frame time older than that was another frame's
+  views::PlayheadSnapshot s = playhead();
+  const auto now = static_cast<int64_t>(cfg_.hostClock());
+  const int64_t at = now - frameTime_ < kFrameLasts ? frameTime_ : now;
+  const PlayheadClock::Place p = shownClock_.at(at, {s.tick, s.playing}, current_->timeline->tempoMap, cfg_.sampleRate, cfg_.blockFrames);
+  s.tick = p.tick;
+  s.jumpsIn = p.jumpsIn;
+  s.sequence = shown_.sequence;
+  if (!(s == shown_)) ++s.sequence;  // (it moves on when something else is shown, and only then)
+  shown_ = s;
   return s;
 }
 

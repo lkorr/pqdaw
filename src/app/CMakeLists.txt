@@ -8,6 +8,7 @@ pq_add_module(pq_app
     src/shell_app.cpp
     src/project_tab.cpp  # TB.3: one open project of the window (its link, context, views and services)
     src/sim_transport.cpp
+    src/playhead_clock.cpp  # VS.26: the playhead between two reports
     src/startup.cpp
     src/pipeline_cache.cpp
     src/file_watch.cpp

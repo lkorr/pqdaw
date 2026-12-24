@@ -13,6 +13,7 @@
 #include <span>
 
 #include "../common/paint.h"
+#include "../common/playhead_pace.h"
 #include "../common/waveform_data.h"
 #include "pq/core/automation_curve.h"
 #include "pq/document/audio_clip.h"
@@ -495,6 +496,7 @@ public:
     move(playhead_, playhead);
     move(insert_, insert);
   }
+  std::optional<Ticks> playhead() const noexcept { return playhead_; }
   void damageLine(std::optional<Ticks> t) {
     if (!t || tree() == nullptr) return;
     const IRect r = rect(), d = intersect(r, {static_cast<int32_t>(std::round(xOfSong(*t))) - 1, r.y, tree()->uiScale().px(1.0f) + 3, r.h});
@@ -2337,8 +2339,10 @@ std::optional<Ticks> AudioClipView::songAtX(float x) const noexcept {
 }
 float AudioClipView::xOfSong(Ticks t) const noexcept { return clip_ ? display_->xOfSong(t) : 0.0f; }
 
-// ZW.4: the playhead as the clip view's (roll_playhead.cpp): read on transport changes; while playing and shown, again when it will
-// have moved a pixel. Nothing runs while stopped or hidden.
+std::optional<Ticks> AudioClipView::playheadTick() const noexcept { return display_->playhead(); }
+
+// ZW.4: the playhead as the clip view's (roll_playhead.cpp): read on transport changes; while playing and shown, again in the frame that
+// shows it on its next pixel (VS.26). Nothing runs while stopped or hidden.
 void AudioClipView::refreshPlayhead() {
   bool shown = tree() != nullptr && clip_ != nullptr;
   for (const Widget* w = this; shown && w != nullptr; w = w->parent()) shown = w->visible();
@@ -2346,7 +2350,7 @@ void AudioClipView::refreshPlayhead() {
   playheadTimer_ = 0;
   shown = shown && (group_ || !several());
   if (!shown) return display_->setLines(std::nullopt, std::nullopt);
-  const PlayheadSnapshot ph = ctx_.transport().playhead();
+  const PlayheadSnapshot ph = ctx_.transport().shownPlayhead();
   if (group_) {
     for (audio_clip::SampleDisplay* t : groupView_->tiles()) t->setLines(ph.tick, ctx_.startMarker());
   } else {
@@ -2354,11 +2358,15 @@ void AudioClipView::refreshPlayhead() {
   }
   if (!ph.playing) return;
   const double perSecond = std::max(1e-9, ctx_.doc()->timeline->tempoMap.bpmAt(ph.tick) / 60.0 * static_cast<double>(kPpq));
-  double wait = 1.0 / std::max(1e-12, (group_ ? groupView_->pxPerTick() : display_->pxPerSongTick()) * perSecond);
   const TickRange span = group_ ? *group_ : TickRange{clip_->start, clip_->start + clip_->length};
-  if (ph.tick < span.start) wait = static_cast<double>(span.start - ph.tick) / perSecond;
-  else if (ph.tick >= span.end) wait = 0.1;
-  playheadTimer_ = requestTimer(std::clamp(wait, 1.0 / 144.0, 0.1));
+  double x = 0.0, pxPerSecond = 0.0, jumpsIn = ph.jumpsIn;  // (outside of it there is no line)
+  if (ph.tick < span.start) {
+    jumpsIn = std::min(jumpsIn, static_cast<double>(span.start - ph.tick) / perSecond);
+  } else if (ph.tick < span.end) {
+    x = (group_ ? groupView_->x(static_cast<double>(ph.tick)) : static_cast<double>(display_->xOfSong(ph.tick))) + 0.5;  // (the line is drawn at the nearest pixel)
+    pxPerSecond = (group_ ? groupView_->pxPerTick() : display_->pxPerSongTick()) * perSecond;
+  }
+  playheadTimer_ = requestFrameTimer(playheadWait(x, pxPerSecond, jumpsIn));
 }
 
 void AudioClipView::onTimer(uint32_t id) {

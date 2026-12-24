@@ -22,6 +22,7 @@
 #include "pq/document/modules_eq.h"
 #include "pq/ui/face_painter.h"
 #include "pq/ui/input.h"
+#include "pq/ui/lines.h"
 #include "pq/ui/overlay.h"
 #include "pq/ui/theme.h"
 
@@ -157,6 +158,28 @@ inline bool bandSpan(std::span<const float> db, uint32_t& a, uint32_t& b) noexce
   b = std::min(n, b + 1);
   return true;
 }
+// VS.26: a fill from the curve down to 0 dB needs a point more between `from` and `to` (dB): it is two triangles from one point to the
+// next, and those cross each other where the curve crosses 0 dB, and shade unevenly where one end is much higher.
+inline bool fillNeedsPoint(float from, float to) noexcept {
+  return std::fabs(to - from) > 0.15f + 0.3f * std::max(std::fabs(from), std::fabs(to));
+}
+// Of a curve's points (`at`, device px; `db` there) those that its line and its fill need. The walk goes to the right; a curve that is
+// seen from behind, as the Visualizer's front edge just beside Flat, runs to the left.
+inline void thinCurve(std::span<const Vec2> at, std::span<const float> db, std::vector<Vec2>& out) {
+  ui::PxPolyline line(out);
+  const float way = !at.empty() && at.back().x < at.front().x ? -1.0f : 1.0f;
+  const auto point = [&](size_t k) { return Vec2{way * at[k].x, at[k].y}; };
+  size_t kept = 0;
+  float from = 0.0f;
+  for (size_t k = 0; k < at.size(); ++k) {
+    if (k > 0 && fillNeedsPoint(from, db[k])) line.restart(point(k - 1));
+    line.add(point(k));
+    if (out.size() != kept) kept = out.size(), from = db[k > 0 ? k - 1 : 0];
+  }
+  line.finish();
+  if (way < 0.0f)
+    for (Vec2& p : out) p.x = -p.x;
+}
 // One band's line through `pts` (of `db`): faint, fading out toward 0 dB. `dev`, `cols`: scratch.
 inline void paintBandLine(ui::FacePainter& p, std::span<const Vec2> pts, std::span<const float> db, Rgba c, bool sel, std::vector<Vec2>& dev, std::vector<Rgba>& cols) {
   const ui::FaceTransform& ft = p.transform();
@@ -173,10 +196,12 @@ inline constexpr float bandFill(bool sel) noexcept { return sel ? 0.30f : 0.18f;
 inline constexpr float kBandFill0 = 0.03f, kTotalFill = 0.16f, kTotalFill0 = 0.02f;
 // The total. (WF.2: series — the 768 points are two per device px at 1×: a column per px instead (a third of the vertices
 // of the three ribbons, re-made on every analyser frame), a spline where a wide element spreads them out.)
-inline void paintTotalLine(ui::FacePainter& p, std::span<const Vec2> pts, Rgba m) {
-  p.series(pts, 6.0f, ui::mulAlpha(m, 0.06f));
-  p.series(pts, 3.2f, ui::mulAlpha(m, 0.14f));
-  p.series(pts, 1.5f, m);
+// `thinned` (VS.26): `pts` are only those a line needs, straight in between: no spline is laid through them.
+inline void paintTotalLine(ui::FacePainter& p, std::span<const Vec2> pts, Rgba m, bool thinned = false) {
+  const auto line = [&](float wide, Rgba c) { thinned ? p.polyline(pts, wide, c) : p.series(pts, wide, c); };
+  line(6.0f, ui::mulAlpha(m, 0.06f));
+  line(3.2f, ui::mulAlpha(m, 0.14f));
+  line(1.5f, m);
 }
 
 // ---- the nodes -----------------------------------------------------------------------------------------------------

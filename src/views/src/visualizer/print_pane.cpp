@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "../common/paint.h"
+#include "../common/playhead_pace.h"
 #include "../meta/stereo_ribbon.h"
 #include "pq/core/grid.h"
 #include "pq/ui/face_painter.h"
@@ -1021,7 +1022,7 @@ void PrintPane::refreshTransport() {
   if (!marker_ || *marker_ != marker) damageLine(marker);
   marker_ = marker;
   ruler_->markDirty();
-  const PlayheadSnapshot ph = ctx_.transport().playhead();
+  const PlayheadSnapshot ph = ctx_.transport().shownPlayhead();
   if (ph.playing) {
     if (!playhead_) followStart_ = true;
     if (!playhead_ || *playhead_ != ph.tick) {
@@ -1029,7 +1030,7 @@ void PrintPane::refreshTransport() {
       playhead_ = ph.tick;
       damageLine(ph.tick);
     }
-    if (playTimer_ == 0) schedulePlayhead();
+    if (playTimer_ == 0) schedulePlayhead(ph.jumpsIn);
     return;
   }
   if (playhead_) {
@@ -1042,11 +1043,12 @@ void PrintPane::refreshTransport() {
   playTimer_ = 0;
 }
 
-// The next look: when the playhead will have moved by a pixel, within [a frame at 144 Hz, 100 ms].
-void PrintPane::schedulePlayhead() {
-  const double ticksPerSecond = ctx_.doc()->timeline->tempoMap.bpmAt(playhead_.value_or(0)) / 60.0 * static_cast<double>(kPpq);
-  wait_ = std::clamp(1.0 / (devicePxPerTick() * ticksPerSecond), 1.0 / 144.0, 0.1);
-  playTimer_ = requestTimer(wait_);
+// The next look: in the frame that shows the playhead on its next pixel, within 100 ms (VS.26: common/playhead_pace.h).
+void PrintPane::schedulePlayhead(double jumpsIn) {
+  const Ticks t = playhead_.value_or(0);
+  const double ticksPerSecond = ctx_.doc()->timeline->tempoMap.bpmAt(t) / 60.0 * static_cast<double>(kPpq);
+  lookedAt_ = tree() != nullptr ? tree()->now() : 0.0;
+  playTimer_ = requestFrameTimer(playheadWait(static_cast<double>(xOfTick(static_cast<double>(t))), devicePxPerTick() * ticksPerSecond, jumpsIn));
 }
 
 bool PrintPane::gestureInView() const noexcept {
@@ -1103,7 +1105,7 @@ void PrintPane::carry() {
 }
 
 void PrintPane::readPlayhead() {
-  const PlayheadSnapshot ph = ctx_.transport().playhead();
+  const PlayheadSnapshot ph = ctx_.transport().shownPlayhead();
   if (!ph.playing) {
     refreshTransport();
     return;
@@ -1131,14 +1133,14 @@ void PrintPane::readPlayhead() {
     playhead_ = ph.tick;
     if (moved) damageLine(ph.tick);
   }
-  sinceFull_ += wait_;
+  sinceFull_ += tree()->now() - lookedAt_;
   if (sinceFull_ >= kFullLook) {
     follow(PrintPicture::Look::All);
   } else {
     const double reach = kReach * ctx_.doc()->timeline->tempoMap.bpmAt(ph.tick) / 60.0 * static_cast<double>(kPpq);
     follow(PrintPicture::Look::Near, std::max(0.0, static_cast<double>(ph.tick) - reach), static_cast<double>(ph.tick) + kColumn);
   }
-  schedulePlayhead();
+  schedulePlayhead(ph.jumpsIn);
 }
 
 }  // namespace pq::views::visualizer

@@ -216,7 +216,7 @@ void CircleNotes::stopPlayback() {
 bool CircleNotes::onTimer(uint32_t id, double now) {
   if (id == 0 || id != poll_) return false;
   poll_ = 0;
-  const PlayheadSnapshot ph = ctx_.transport().playhead();
+  const PlayheadSnapshot ph = ctx_.transport().shownPlayhead();
   if (!ph.playing) {
     stopPlayback();
     return true;

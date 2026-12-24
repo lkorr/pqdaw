@@ -34,7 +34,7 @@ const doc::GrooveSection* TrackGroove::section() const {
     for (const doc::GrooveSection& r : g->sections)
       if (r.range.start == *start_) return &r;
   // Not (or no longer) there: the section under the playhead, else the groove's first.
-  const Ticks at = ctx_.transport().playhead().tick;
+  const Ticks at = ctx_.transport().shownPlayhead().tick;
   const doc::GrooveSection* first = nullptr;
   for (const doc::GrooveSection& r : g->sections) {
     if (first == nullptr) first = &r;

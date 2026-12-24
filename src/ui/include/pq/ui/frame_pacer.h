@@ -11,9 +11,12 @@
 // free-running pump, the helper only flushes on request, so an idle UI (no frames) wakes no threads at all.
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <memory>
+
+#include "pq/ui/readout_clock.h"
 
 namespace pq::ui {
 
@@ -99,6 +102,45 @@ constexpr double turnWait(double now, const TurnState& s, double period) noexcep
   }
   return std::max(at - now, 0.0);
 }
+
+// VS.26: the time a frame is drawn for, for what moves with time (the playhead). The clock read when a view happens to be
+// asked is uneven by what ran before it and by the thread's wake-up: steps of 5 and 9 ms at 144 Hz where the display takes
+// a picture every 6.9. This gives every update of one frame the same time, and consecutive frames times exactly a period
+// apart, on a grid that follows the passes (their return jitters by some tenths of a ms) slowly. A frame's updates are the
+// one at the readouts' tick half a period before a pass (kReadoutLead) and the one after that pass, when it was waited for;
+// its time is the tick's, so it never lies ahead of the clock.
+class FrameClock {
+public:
+  static constexpr double kPull = 1.0 / 16.0;    // the share of a pass's distance from the grid taken over
+  // now: the update's time; pass: the last pass's (TIMED: the last frame's time; negative: none), as frameWait's.
+  double at(double now, double period, double pass) noexcept {
+    if (!(period > 0.0) || pass < 0.0 || !(now - pass < kPassMaxAge)) {
+      origin_ = -1.0;
+      return now;
+    }
+    if (origin_ < 0.0) {
+      origin_ = pass;
+    } else if (pass != pass_) {
+      const double off = std::remainder(pass - origin_, period);
+      origin_ = pass - off * (1.0 - kPull);
+    }
+    pass_ = pass;
+    return origin_ + (std::floor((now - origin_) / period + kReadoutLead + kFrameEarly) - kReadoutLead) * period;
+  }
+  // TIMED: what the readouts' ticks are aligned to in place of a pass: the last frame's time while something is drawn in
+  // every refresh (kSteady frames in a row held until their slot: frameTime, exactly a period after the one before), so
+  // that they lie midway between the slots; else -1: the ticks keep their phase. Asked in every update: it sees every frame.
+  static constexpr uint32_t kSteady = 8;
+  double slot(double lastFrame, double period) noexcept {
+    if (lastFrame != frame_) held_ = lastFrame == frame_ + period ? std::min(held_ + 1, kSteady) : 0, frame_ = lastFrame;
+    return held_ == kSteady ? frame_ : -1.0;
+  }
+
+private:
+  double origin_ = -1.0, pass_ = -1.0;  // a time of the grid near the last pass (negative: none), and that pass
+  double frame_ = -1.0;
+  uint32_t held_ = 0;
+};
 
 class FramePacer {
 public:

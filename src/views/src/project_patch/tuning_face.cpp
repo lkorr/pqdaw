@@ -288,7 +288,7 @@ private:
     const LaneLookup l = findAutomationLane(*ctx_.doc(), *r);
     if (l.lane == nullptr || l.lane->points.empty()) return std::nullopt;
     const tu::MosParams* m = draft_.mos();
-    return evalAutomation(std::span<const doc::Breakpoint>(l.lane->points), static_cast<double>(ctx_.transport().playhead().tick),
+    return evalAutomation(std::span<const doc::Breakpoint>(l.lane->points), static_cast<double>(ctx_.transport().shownPlayhead().tick),
                           m->generator);
   }
   // MM.2: the slider's mapping's source ("CC 21"; empty: none).

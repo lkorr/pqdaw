@@ -127,7 +127,7 @@ public:
   void openKeyboardMenu();
 
 private:
-  void schedulePositionTimer(Ticks tick);
+  void schedulePositionTimer(Ticks tick, double jumpsIn);
   void refreshTuningChip();
   void refreshKeyboard();  // KB.1: the button's light, readout and tooltip
   template <class MakeCommand>

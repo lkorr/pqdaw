@@ -253,6 +253,14 @@ uint32_t Widget::requestReadoutTimer() {  // OP.2
   return id;
 }
 
+uint32_t Widget::requestFrameTimer(double delaySeconds) {  // VS.26
+  if (!tree_) return 0;
+  const uint32_t id = tree_->nextTimerId_++;
+  tree_->timers_.push_back({tree_->nextFrameTick(delaySeconds), this, id});
+  if (tree_->host_) tree_->host_->treeNeedsUpdate();
+  return id;
+}
+
 void Widget::cancelTimer(uint32_t id) noexcept {
   std::erase_if(parkedTimers_, [&](const auto& t) { return t.second == id; });
   if (!tree_) return;

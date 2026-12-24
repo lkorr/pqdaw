@@ -17,8 +17,13 @@
 //                       continuePlayback() resumes from.
 //   setLoop(l)          the arrangement loop the transport wraps at while it is enabled (mirrors the document's
 //                       LoopRegion; ViewContext keeps it in sync).
-//   playhead()          the last known transport state. Views read it only while playing (the control bar's
-//                       position display, T3.8's playhead line).
+//   playhead()          the last known transport state. Views read it only while playing. What decides something asks
+//                       it: whether it plays, records or counts in, where a stop resumes, which clip is live.
+//   shownPlayhead()     VS.26: the same state, with the position at the time of the frame that is being drawn: it moves on
+//                       every frame, evenly, whatever the audio's blocks (playhead() stands still between two reports).
+//                       Every view asks it for what it DRAWS at the playhead, and all of one frame get the same answer.
+//                       A jump (play, stop, locate, a loop's end) shows at its moment; while it plays on it never goes
+//                       back. jumpsIn tells when the loop's end is due. Default: playhead().
 //   auditionHz(hz, velocity, durationMs)
 //                       T3.11: preview one pitch on the focused clip's track (a note clicked or drawn in the piano
 //                       roll, a key pressed in its gutter): `hz` resolved from the note's pitch identity, velocity
@@ -94,6 +99,8 @@ struct PlayheadSnapshot {
   bool countingIn = false;
   uint32_t countInBeat = 0, countInBeats = 0, countInBeatsPerBar = 0;
   bool recording = false;  // T6.7: the transport records (Record pressed, until Stop / Record again)
+  // VS.26: seconds until it jumps back to the loop's start (infinite: it runs on, or the port cannot tell).
+  double jumpsIn = std::numeric_limits<double>::infinity();
   friend constexpr bool operator==(const PlayheadSnapshot&, const PlayheadSnapshot&) noexcept = default;
 };
 
@@ -169,6 +176,7 @@ public:
   virtual void locate(Ticks tick) = 0;
   virtual void setLoop(const TransportLoop& loop) = 0;
   virtual PlayheadSnapshot playhead() = 0;
+  virtual PlayheadSnapshot shownPlayhead() { return playhead(); }
   virtual void auditionHz(float hz, float velocity, float durationMs) = 0;
   virtual void releaseAuditions() = 0;
   // DR.1: preview one note of MIDI key `key` (NoteEvent::key: what a drum pad answers; its pitch that key's 12-TET

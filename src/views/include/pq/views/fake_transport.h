@@ -12,7 +12,7 @@
 
 namespace pq::views {
 
-class FakeTransport final : public TransportPort {
+class FakeTransport : public TransportPort {
 public:
   enum class Call : uint8_t { Play, Stop, Continue, Locate, SetLoop, Audition, ReleaseAuditions, LiveKey, Record, CaptureMidi, Panic, ResetState };
   struct Record {

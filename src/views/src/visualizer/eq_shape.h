@@ -76,5 +76,12 @@ Through throughDynamic(const doc::PaintBand& b, double tick, double sampleRate, 
 void throughMix(const Through& with, const Through& without, float mix, float* power) noexcept;
 // Its response at any frequencies (Hz), h[i] *= H(hz[i]): for a curve, which is finer than the rows, and with a Mix (VS.10).
 void timesBandAt(const doc::PaintBand& b, double tick, double sampleRate, std::span<const double> hz, std::complex<double>* h) noexcept;
+// … with what turnsOf() makes of the frequencies, for many bands at the same ones (VS.26: it is most of the work).
+void timesBandAt(const doc::PaintBand& b, double tick, double sampleRate, std::span<const std::complex<double>> turns, std::complex<double>* h) noexcept;
+void turnsOf(std::span<const double> hz, double sampleRate, std::vector<std::complex<double>>& out);
+// Nothing of the sound changes in it at that time (its gain is 0 dB there: before and after what is painted; a cut filter that is open).
+bool restsAt(const doc::PaintBand& b, double tick) noexcept;
+// It does the same at both.
+bool sameAt(const doc::PaintBand& b, double tick0, double tick1) noexcept;
 
 }  // namespace pq::views::visualizer

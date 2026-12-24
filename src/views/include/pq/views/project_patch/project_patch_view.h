@@ -1669,7 +1669,7 @@ private:
   void timeWindowChanged();  // TL.1: the shared window moved: the lanes and the ruler repaint
   void refreshTransport();
   void readPlayhead();
-  void schedulePlayhead();
+  void schedulePlayhead(double jumpsIn);
   void damageLaneColumn(Ticks t);
   // BR.ui: the start marker moved — the rulers that draw it (the top one, every lane's scrub strip) repaint.
   void damageLaneRulers();

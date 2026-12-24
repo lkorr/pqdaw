@@ -37,9 +37,24 @@ namespace {
 
 constexpr uint32_t kTone = 2;
 
+int64_t hostTicks = 0;  // 100 ns
+uint64_t hostNow() noexcept { return static_cast<uint64_t>(hostTicks); }
+
+// The view's transport is made up; where it draws the playhead is what the link says (VS.26), once it has one.
+struct Drawn final : views::FakeTransport {
+  ProjectLink* link = nullptr;
+  views::PlayheadSnapshot shownPlayhead() override {
+    views::PlayheadSnapshot s = playhead();
+    if (link == nullptr || !s.playing) return s;
+    const views::PlayheadSnapshot at = link->shownPlayhead();
+    s.tick = at.tick, s.jumpsIn = at.jumpsIn, s.sequence = at.sequence;
+    return s;
+  }
+};
+
 struct Hits : Rig {
   TrackId a;
-  views::FakeTransport transport;
+  Drawn transport;
   views::ViewContext ctx{transport};
   std::unique_ptr<ui::TestDriver> d;
   VisualizerWindow* w = nullptr;
@@ -139,16 +154,18 @@ struct Hits : Rig {
   }
 };
 
-// The song goes round its first eight beats while the window is drawn, 16 ms of sound a frame; its playhead is the engine's.
+// The song goes round its first eight beats while the window is drawn, a callback of 16 ms of sound a frame, each at another
+// moment of it; its playhead is the engine's, as the views are shown it (VS.26).
 struct Live : Hits {
   static constexpr double kFrame = 768.0 / kBeat;                             // beats
   std::vector<float> out = std::vector<float>(static_cast<size_t>(8 * kBeat));  // the last round, as it left the master
-  uint32_t drawn = 0;
+  uint32_t drawn = 0, between = 0;  // frames; and those that showed another place than the engine's last report
   bool taps = false;  // what the feeds read on their own thread matters
   bool ahead = false;  // turned, with what comes
   void start() {
-    if (jit) config = [](LinkConfig& c) { c.jit = true; };
+    config = [this](LinkConfig& c) { c.jit = jit, c.hostClock = &hostNow; };
     Hits::start();
+    transport.link = link.get();
     if (jit) REQUIRE(link->waitForJit(120.0));
     svc->look(true);
     link->setLoop({0, 8 * kPpq, true});
@@ -168,15 +185,25 @@ struct Live : Hits {
   }
   double beat() { return static_cast<double>(link->playhead().tick) / kPpq; }
   void frame() {
+    host = hostTicks = 1'000'000'000'000 + static_cast<int64_t>(static_cast<double>(time) / kSr * 1e7);
     for (int i = 0; i < 12; ++i) {
       const auto at = static_cast<size_t>(std::llround(beat() * kBeat));
+      hostOffset = i * static_cast<int32_t>(kBlock);
       run(1);
       for (size_t f = 0; f < l.size(); ++f) out[(at + f) % out.size()] = l[f];
     }
     (void)svc->work();
     transport.setPlayheadTick(link->playhead().tick);
     if (taps) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    hostTicks += static_cast<int64_t>(37 * drawn % 160) * 1000;  // 0 … 15.9 ms after the callback
+    link->setFrameTime(0.0);
     d->advance(0.016);
+    if (transport.playhead().playing && w->turn().covers()) {  // the land, and with it all that is done on it, is where it is shown
+      const Ticks shown = link->shownPlayhead().tick;
+      CHECK(w->turn().window().now == static_cast<double>(shown));
+      CHECK(w->print().playhead() == std::optional<Ticks>(shown));
+      between += shown != link->playhead().tick ? 1u : 0u;
+    }
     if (++drawn % 4 == 0) REQUIRE(d->render().ok());  // (the land is laid when it is drawn)
   }
   void frames(double beats) {
@@ -303,6 +330,7 @@ struct Live : Hits {
     CHECK(passed == across);  // (the loop went round under the hand)
     CHECK(ring.drawn > 5);  // (before the jump, at least)
     CHECK(ring.beside < 0.02);
+    if (turned) CHECK(between > drawn / 4);
     d->up(to);
     d->advance(0.05);
     REQUIRE(w->brush().strokes().size() == 1);

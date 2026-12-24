@@ -21,6 +21,7 @@
 #include "../support/fake_bin.h"
 #include "pq/app/audio_manager.h"
 #include "pq/app/autosave.h"
+#include "pq/app/project_link.h"
 #include "pq/app/user_settings.h"
 #include "pq/document/commands.h"
 #include "pq/document/edit_clips.h"
@@ -599,6 +600,68 @@ TEST_CASE("VS.19 tabs: who is listened to in one project is so in no other, and 
   CHECK_FALSE(c.soloHeard(*doc::findTrackPtr(*c.doc(), to[0])));
   a.press(key::kTab, mod::kCtrl);
   CHECK(d.soloHeard(*doc::findTrackPtr(*d.doc(), only(d))));
+}
+
+// VS.26: the playhead a view is shown runs on between the engine's reports by the host's clock.
+TEST_CASE("VS.26 tabs: the shown playhead of a project that is left stands where it stopped, and starts anew from there") {
+  App a;
+  const std::string one = a.saved("One"), two = a.saved("Two");
+  a.app->openTab(one);
+  a.pump();
+  a.app->openTab(two);
+  a.pump();
+  REQUIRE(a.app->tabCount() == 2);
+  a.app->activate(0);
+  a.pump();
+  views::ViewContext& c = a.ctx();
+  ProjectLink& left = *a.app->front().link();
+  // The rig's device: it plays the engine of the tab that is shown, in real time, and its time goes on over the switches.
+  const auto now = [] { return static_cast<double>(engine::qpcNow100ns()) * 1e-7; };
+  const auto wait = [&](double seconds) {
+    for (const double end = now() + seconds; now() < end;) SDL_DelayNS(500'000);
+  };
+  const auto seconds = [&](Ticks t) { return c.doc()->timeline->tempoMap.ticksToSeconds(t); };
+  REQUIRE(left.waitSettled(20.0));
+  wait(0.2);
+  c.play();
+  wait(0.6);
+  views::PlayheadSnapshot s = left.shownPlayhead();
+  CHECK(s.playing);
+  CHECK(seconds(s.tick) > 0.3);
+
+  a.press(key::kTab, mod::kCtrl);  // it plays when its tab is left: that stops it
+  ProjectLink& other = *a.app->front().link();
+  REQUIRE(&other != &left);
+  REQUIRE(left.waitSettled(20.0));
+  const views::PlayheadSnapshot rests = left.shownPlayhead();
+  CHECK_FALSE(rests.playing);
+  CHECK(rests.tick == left.playhead().tick);
+  REQUIRE(other.waitSettled(20.0));
+  a.ctx().play();
+  wait(0.6);
+  CHECK(other.shownPlayhead().playing);
+  CHECK(other.shownPlayhead().tick > 0);
+  s = left.shownPlayhead();
+  CHECK(s == rests);  // (`sequence` too: nothing is drawn anew for it)
+
+  a.press(key::kTab, mod::kCtrl);
+  REQUIRE(a.app->front().link() == &left);
+  s = left.shownPlayhead();
+  CHECK_FALSE(s.playing);
+  CHECK(s.tick == rests.tick);
+  REQUIRE(left.waitSettled(20.0));
+  wait(0.2);
+  const double from = now();
+  c.continuePlayback();
+  Ticks was = rests.tick;
+  for (int i = 0; i < 60; ++i) {
+    wait(0.01);
+    s = left.shownPlayhead();
+    CHECK(s.tick >= was);
+    CHECK(seconds(s.tick) - seconds(rests.tick) < now() - from + 0.02);  // (not on with the time it was away)
+    was = s.tick;
+  }
+  CHECK(seconds(s.tick) - seconds(rests.tick) > 0.3);
 }
 
 TEST_CASE("TB.7 tabs: an edit just before a switch is autosaved too") {
