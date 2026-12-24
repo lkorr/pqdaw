@@ -381,8 +381,9 @@ namespace {
 
 // How the app's words are spelled, for the recogniser.
 constexpr const char* kVoiceHints =
-    "Bug report about a music program: piano roll, wavetable, transport, playhead, spectrum, reverb, metronome, arpeggiator, MIDI "
-    "clip, sampler, EQ, automation lane, groove, knob, plugin, Math module, Ctrl+Z, Ctrl+D.";
+    "Bug report about a music program: piano roll, wavetable, transport, playhead, spectrum, Visualizer, waterfall plot, reverb, "
+    "metronome, arpeggiator, MIDI clip, sampler, sample editor, warp, warp marker, BPM, EQ, automation lane, groove, knob, plugin, "
+    "Math module, middle mouse button, Ctrl+Z, Ctrl+E.";
 
 std::string dictationNote(const speech::Dictation::Status& s) {
   using State = speech::Dictation::State;
@@ -409,9 +410,10 @@ void BugReporter::dictate(bool on) {
   if (!dictation_) {
     speech::Dictation::Hooks h;
     h.post = post;
-    h.onText = [this](const std::string& said) {
-      if (auto* p = panel()) p->insertDictated(said);
-      else br::insertSaid(draft_.text, draft_.text.size(), said);
+    h.onText = [this](const std::string& said, bool replacesLast) {
+      if (auto* p = panel()) return p->insertDictated(said, replacesLast, said_);
+      const br::SaidEdit e = br::putSaid(draft_.text, draft_.text.size(), said_, said, replacesLast);
+      draft_.text.replace(e.at, e.removed, e.put);
     };
     h.onStatus = [this](const speech::Dictation::Status&) { onDictation(); };
     h.microphone = dictationParts_.microphone ? dictationParts_.microphone : [] { return speech::makeWasapiMicrophone(); };

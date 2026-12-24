@@ -31,9 +31,11 @@ void Segmenter::frame(std::span<const float, kFrame> x, std::vector<Phrase>& out
   samples_.insert(samples_.end(), x.begin(), x.end());
   levels_.push_back(levelDb_);
   if (voice) {
+    if (voiced_ == 0) begins_ = now_;
     ++voiced_;
     lastVoice_ = levels_.size();
   }
+  ++now_;
   if (voiced_ == 0) {  // silence: only the pre-roll is kept
     if (levels_.size() > kPreRoll) {
       samples_.erase(samples_.begin(), samples_.begin() + kFrame);
@@ -50,9 +52,17 @@ void Segmenter::frame(std::span<const float, kFrame> x, std::vector<Phrase>& out
   }
 }
 
+float Segmenter::pauseBefore() const noexcept {
+  return ended_ == kNever ? std::numeric_limits<float>::infinity() : static_cast<float>(begins_ - ended_) * static_cast<float>(kFrame) / kSampleRate;
+}
+
 void Segmenter::emit(size_t frames, std::vector<Phrase>& out) {
-  if (frames > 0) out.emplace_back(samples_.begin(), samples_.begin() + static_cast<std::ptrdiff_t>(frames * kFrame));
   const bool paused = levels_.size() - lastVoice_ >= kPause;
+  if (frames > 0) {
+    out.push_back({{samples_.begin(), samples_.begin() + static_cast<std::ptrdiff_t>(frames * kFrame)}, pauseBefore()});
+    ended_ = paused ? now_ - (levels_.size() - lastVoice_) : now_;
+    if (!paused) begins_ = now_;  // what follows a cut goes on at once
+  }
   // After a pause only the pre-roll is left; after a cut everything behind it is the next phrase's start.
   const size_t drop = paused ? std::max(frames, levels_.size() - std::min(levels_.size(), kPreRoll)) : frames;
   samples_.erase(samples_.begin(), samples_.begin() + static_cast<std::ptrdiff_t>(drop * kFrame));
@@ -64,7 +74,7 @@ void Segmenter::emit(size_t frames, std::vector<Phrase>& out) {
 
 void Segmenter::finish(std::vector<Phrase>& out) {
   if (voiced_ > 0 && !pending_.empty()) samples_.insert(samples_.end(), pending_.begin(), pending_.end());
-  if (voiced_ >= kMinVoiced) out.push_back(std::move(samples_));
+  if (voiced_ >= kMinVoiced) out.push_back({std::move(samples_), pauseBefore()});
   *this = Segmenter{};
 }
 

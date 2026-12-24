@@ -363,11 +363,22 @@ TEST_CASE("bug report panel (DC.1, real dispatch): Dictate and Ctrl+D ask for th
   CHECK(asked == std::vector<bool>{true, false});
   // At the caret, behind a selection (nothing is typed over), single spaces.
   p->description().select(0, 4);
-  p->insertDictated("Two.");
+  Said last;
+  p->insertDictated("Two.", false, last);
   CHECK(draft.text == "One. Two. Three.");
   CHECK(p->description().text() == draft.text);
-  p->insertDictated("And a half.");
+  p->insertDictated("And a half", false, last);
+  CHECK(draft.text == "One. Two. And a half Three.");
+  // DC.2: said on: in its place, the caret behind it; a selection elsewhere is left alone.
+  p->insertDictated("And a half of it.", true, last);
+  CHECK(draft.text == "One. Two. And a half of it. Three.");
+  CHECK(p->description().text() == draft.text);
+  CHECK(p->description().caret() == std::string("One. Two. And a half of it.").size());
+  p->description().select(static_cast<uint32_t>(draft.text.size() - 6), static_cast<uint32_t>(draft.text.size()));
+  p->insertDictated("And a half.", true, last);
   CHECK(draft.text == "One. Two. And a half. Three.");
+  CHECK(p->description().selBegin() == draft.text.size() - 6);
+  CHECK(p->description().selEnd() == draft.text.size());
   p->showDictation({});
   d.keyDown('d', ui::mod::kCtrl);
   CHECK(asked == std::vector<bool>{true, false, true});
@@ -401,4 +412,57 @@ TEST_CASE("bug report (DC.1): dictated text joins what is written with single sp
   CHECK(put("One. ", 5, "two.") == "One. Two.|");
   CHECK(put("One.\n", 5, "two.") == "One.\nTwo.|");
   CHECK(put("When I scroll, ", 15, "the grid goes.") == "When I scroll, the grid goes.|");
+}
+
+TEST_CASE("bug report (DC.2): words recognised anew take the place of the old ones, wherever those are by now") {
+  std::string text = "First.";
+  size_t caret = text.size();
+  Said last;
+  const auto say = [&](const char* said, bool replacesLast) {
+    const SaidEdit e = putSaid(text, caret, last, said, replacesLast);
+    text.replace(e.at, e.removed, e.put);
+    caret = e.caret;
+    std::string shown = text;
+    return shown.insert(caret, "|");
+  };
+  CHECK(say("if you click on", false) == "First. If you click on|");
+  CHECK(say("if you click on a spot", true) == "First. If you click on a spot|");
+  // Typed before it, and the caret left there.
+  text = "Well. " + text;
+  caret = 5;
+  CHECK(say("If you click on a spot, it cuts.", true) == "Well.| First. If you click on a spot, it cuts.");
+  // The nearest of several, and words of their own only.
+  text = "It is. Bit is. It is. It is.";
+  caret = text.size();
+  last = {"It is.", 16, {}};
+  CHECK(say("It is so.", true) == "It is. Bit is. It is so. It is.|");
+  text = "Bit is.";
+  caret = text.size();
+  last = {"it is.", 1, {}};
+  CHECK(say("it is so.", true) == "Bit is. So.|");  // (not in "Bit is.": what is new goes to the caret)
+  // The caret inside the words stays in them.
+  text = "One two.";
+  caret = 3;
+  last = {"One two.", 0, {}};
+  CHECK(say("One two three.", true) == "One| two three.");
+}
+
+TEST_CASE("bug report (DC.2): words the user has changed stay; only what is new behind them goes in, also the next time") {
+  std::string text = "Click on a sport";  // was "Click on a spot"
+  size_t caret = text.size();
+  Said last{"Click on a spot", 0, {}};
+  const auto say = [&](const char* said) {
+    const SaidEdit e = putSaid(text, caret, last, said, true);
+    text.replace(e.at, e.removed, e.put);
+    caret = e.caret;
+    return text;
+  };
+  CHECK(say("click on a Spot, in the sample") == "Click on a sport in the sample");
+  CHECK(say("Click on a spot in the sample and cut") == "Click on a sport in the sample and cut");
+  CHECK(say("Click on the spot in the sample and cut it.") == "Click on a sport in the sample and cut it.");
+  // Nothing new, and all of it deleted: nothing comes back.
+  text.clear();
+  caret = 0;
+  CHECK(say("Click on the spot in the sample and cut it.") == "");
+  CHECK(say("Click on the spot in the sample and cut it. Twice.") == "Twice.");
 }
