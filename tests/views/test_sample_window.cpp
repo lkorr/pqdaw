@@ -1619,6 +1619,62 @@ TEST_CASE("sample window (ZW.7, real dispatch): an end trims its clip; Alt copie
   CHECK(static_cast<double>(f.window().view().find("group/tile-2")->rect().x) == doctest::Approx(f.x(b0)).epsilon(0.01));
 }
 
+TEST_CASE("sample window (ZW.7 + QZ.1, real dispatch): the name of one clip clicked, Ctrl+U quantizes that clip alone, one undo step; with All "
+          "it is both") {
+  Timeline f;
+  GridSpec g;
+  g.mode = GridMode::Fixed;
+  g.fixedExp = 3;
+  f.ctx.setGrid(g);
+  const doc::SampleRef* s = doc::findSample(*f.ctx.doc(), f.get(f.b).sample);
+  REQUIRE(s != nullptr);
+  for (const doc::ClipRef& r : {f.a, f.b}) {  // a hit every 1/8, each 60 ms early
+    REQUIRE(f.get(r).sample == s->id);
+    doc::AudioClip c = f.get(r);
+    c.contentStartFrame = 0.06 * s->rate;
+    c.seconds -= 0.06;
+    REQUIRE(f.ctx.store().dispatch(doc::SetAudioClip{r, std::make_shared<const doc::AudioClip>(doc::syncedClip(*f.ctx.doc()->timeline, c))}).ok());
+  }
+  f.settle();
+  f.all();
+  REQUIRE(f.window().view().grouped());
+  f.d.click(f.name(f.b));
+  f.settle();
+  REQUIRE(f.panel->active().has_value());
+  CHECK(f.panel->active()->clip == f.b.clip);
+  const doc::AudioClip a0 = f.get(f.a), b0 = f.get(f.b);
+  const size_t h = f.history();
+  CHECK(f.d.press("Ctrl+U") != KeyResult::Unhandled);
+  f.settle();
+  CHECK(f.history() == h + 1);
+  CHECK(f.get(f.a) == a0);
+  const doc::AudioClip& q = f.get(f.b);
+  CHECK(q.start == b0.start);
+  REQUIRE_FALSE(q.markers.empty());
+  const double near = 0.02 * 2.0 * static_cast<double>(kPpq);  // (a transient is found within a few ms of its hit)
+  for (const double t : {0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75}) {
+    CAPTURE(t);
+    CHECK(std::abs(static_cast<double>(q.start - q.contentStart) + doc::warpContentAt(q, s->rate, t * s->rate) - static_cast<double>(q.start) -
+                   t * 2.0 * static_cast<double>(kPpq)) < near);  // at 120 BPM
+  }
+  CHECK(f.window().view().grouped());
+  CHECK(f.panel->active()->clip == f.b.clip);  // (and it is still the one that is edited)
+  REQUIRE(f.ctx.store().undo());
+  f.settle();
+  CHECK(f.get(f.b) == b0);
+  CHECK(f.get(f.a) == a0);
+  // All: both, still one step.
+  f.press("all");
+  f.settle();
+  REQUIRE_FALSE(f.panel->active().has_value());
+  const size_t h1 = f.history();
+  CHECK(f.d.press("Ctrl+U") != KeyResult::Unhandled);
+  f.settle();
+  CHECK(f.history() == h1 + 1);
+  CHECK_FALSE(f.get(f.a).markers.empty());
+  CHECK_FALSE(f.get(f.b).markers.empty());
+}
+
 TEST_CASE("sample window (ZW.7, real dispatch): a click between the clips places the start marker on the grid, as on the track; a drag there "
           "selects time") {
   Timeline f;
