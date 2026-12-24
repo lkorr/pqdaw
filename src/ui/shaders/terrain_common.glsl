@@ -27,12 +27,12 @@ layout(set = 0, binding = 2, std140) uniform View {
   vec4 above, below;  // its colours
   // VS.25 (ui::TerrainSheet):
   vec4 sheet0;      // the height of 0 dB, of a dB, the most dB, how strong all of it is (0: there is none)
-  vec4 sheet1;      // the surface far from flat, how much more of it where it is seen edge-on, 1 / the dB on the way there
+  vec4 sheet1;      // the surface far from flat, how much more of it where it is seen edge-on, 1 / the dB on the way there; its fade behind the front wall
   vec4 sheet2;      // the lines along time, flat and far from it; those across it
   vec4 sheet3;      // how much there is of the lines across it that lie halfway, the curtains, how dark the ground under it is, a line's px
   vec4 sheet4;      // 1 / the rows from line to line along time, how many across it to a bar, its edges
   vec4 sheetAbove, sheetBelow;  // its colours; w: T of its two ends
-  vec4 sheetFlat;
+  vec4 sheetFlat;   // … ; its fade before the front wall
 } u;
 // How far from flat it looks (0 … 1): a dB or two are told from none, while the height stays even.
 float muchOf(float db) { return 1.0 - exp(-pow(abs(db) * u.sheet1.z, 0.75)); }

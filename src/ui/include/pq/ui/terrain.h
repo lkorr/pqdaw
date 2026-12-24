@@ -162,6 +162,8 @@ struct TerrainSheet {
   float at = 0.0f, perDb = 0.0f;     // H of 0 dB, H a dB
   float most = 24.0f;                // … held at ± this many
   float alpha = 1.0f;                // of all of it
+  // It fades with the rows below it (TerrainRowLook::alpha), to these powers: behind the front wall, and before it.
+  float behind = 1.0f, before = 1.0f;
   // How strong each part of it is where it is flat and where it is far from flat (`fullDb`: 63 % of the way there).
   struct Part {
     float flat = 0.0f, full = 0.0f;

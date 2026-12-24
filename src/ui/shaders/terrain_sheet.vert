@@ -7,7 +7,7 @@
 #include "terrain_vertex.glsl"
 
 layout(location = 0) out vec3 vNormal;
-layout(location = 1) out vec4 vAt;    // dB, the picture's row, the bar, how strong it is there
+layout(location = 1) out vec4 vAt;    // dB, the picture's row, the bar (of a curtain: how much there is of it), how strong the terrain is there
 layout(location = 2) out vec3 vEdge;  // 0 … 1 across, T; of a curtain: 1 at the sheet … 0 at 0 dB
 
 float heightAt(float db) { return u.sheet0.x + clamp(db, -u.sheet0.z, u.sheet0.z) * u.sheet0.y; }
@@ -16,7 +16,7 @@ void main() {
   int c = gl_VertexIndex / 2, side = gl_VertexIndex & 1;
   if (pc.flip != 0) c = N - 1 - c;
   int row = pc.row + gl_InstanceIndex + side;
-  vec4 r0 = pc.mode == 0 ? rows[2 * row] : rows[pc.row], look = pc.mode == 0 ? lookOf(row) : vec4(0.0, 1.0, rows[pc.row + 1].x, 0.0);
+  vec4 r0 = pc.mode == 0 ? rows[2 * row] : rows[pc.row], look = pc.mode == 0 ? lookOf(row) : vec4(0.0, 1.0, rows[pc.row + 1].xy);
   float at = rowAt(float(c)), F = acrossAt(float(c)), db = gainAt(r0.xyz, at), H = heightAt(db);
   vEdge = vec3(float(c) / float(N - 1), r0.w, 1.0);
   vNormal = vec3(0.0, 1.0, 0.0);

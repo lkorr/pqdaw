@@ -18,11 +18,10 @@ vec4 over(vec4 a, vec4 b) { return a + b * (1.0 - a.a); }
 vec4 inked(vec3 c, float a) { return vec4(c * a, a); }
 
 void main() {
-  // (Older than now it fades more slowly than the land; before now it is as faint as the land there.)
-  float db = vAt.x, much = muchOf(db), all = (vEdge.y > u.line2.z ? vAt.w : pow(vAt.w, 0.6)) * u.sheet0.w, px = u.sheet3.w;
+  float db = vAt.x, much = muchOf(db), all = pow(vAt.w, vEdge.y > u.line2.z ? u.sheetFlat.w : u.sheet1.w) * u.sheet0.w, px = u.sheet3.w;
   vec3 of = db < 0.0 ? u.sheetBelow.rgb : u.sheetAbove.rgb, tint = mix(u.sheetFlat.rgb, of, smoothstep(0.0, 0.3, much));
   if (pc.mode == 1) {
-    outColor = inked(of, u.sheet3.y * much * mix(0.25, 1.0, vEdge.z * vEdge.z) * all);
+    outColor = inked(of, u.sheet3.y * much * mix(0.25, 1.0, vEdge.z * vEdge.z) * vAt.z * all);
     return;
   }
   vec3 n = normalize(vNormal);

@@ -70,6 +70,9 @@ namespace {
 constexpr float kAt = 0.86f;       // of the box, whose ground is at −turn::kHeight
 constexpr float kDepth = 0.40f;    // a cut at full depth goes down to where a sound 7 dB below the loudest there can be stands
 constexpr float kLeastDb = 0.45f;  // less has no plumb line
+// The land's own light to these powers. Older, it goes more slowly than the land. What comes is only a guess of the sound, so the land is thin
+// there (a fifth); but the EQ that comes is known, and it is what one looks at while one paints ahead: a little weaker than just played.
+constexpr float kOlder = 0.6f, kComing = 0.2f;
 constexpr int kReach = 6, kDrift = 5;  // cells: nothing higher within; a ridge moves by no more from line to line
 }  // namespace
 
@@ -343,7 +346,7 @@ void EqPlane::lay(const TimeSigMap& sig, std::span<const TerrainRow> rows, std::
       const float T = depth(at);
       const size_t n = rowAt(T);
       TerrainRow r = lineBetween(rows[n], rows[std::min(n + 1, rows.size() - 1)], T);
-      r.refA = looks[n].alpha * strong, r.invDT = static_cast<float>(n);  // (invDT: the row it comes after)
+      r.refA = looks[n].alpha, r.refB = strong, r.invDT = static_cast<float>(n);  // (invDT: the row it comes after)
       ribs_.push_back(r);
     };
     for (int64_t k = barOf(p) / spacing_.bars * spacing_.bars;; k += spacing_.bars) {
@@ -377,7 +380,7 @@ void EqPlane::lay(const TimeSigMap& sig, std::span<const TerrainRow> rows, std::
       for (int64_t n = p.first; n <= p.last; ++n, to += kCells) std::copy_n(db_.data() + size_t{p.slot(n)} * kCells, kCells, to);
     plane::plumbs(plumbDb_, kCells, plumbAt_, static_cast<uint32_t>(0.6 * bar / f.each), plumbs_);
   }
-  // (Before now they are as see-through as all that is still to come.)
+  // (Before now they are as strong as the plane there.)
   const float now = f.playing ? depth(f.now) : 1.0f;
   for (const plane::Plumb& x : plumbs_) {
     int64_t line = x.row;
@@ -385,13 +388,14 @@ void EqPlane::lay(const TimeSigMap& sig, std::span<const TerrainRow> rows, std::
     while (line >= p->lines()) line -= p->lines(), ++p;
     const float T = depth(p->box((static_cast<double>(p->first + line) + 0.5) * f.each));
     row = 0;
-    plumbIs_.push_back({T, (0.45f + 0.55f * (0.5f + 0.5f * T)) * (T > now ? looks[rowAt(T)].alpha : 1.0f)});
+    plumbIs_.push_back({T, (0.45f + 0.55f * (0.5f + 0.5f * T)) * (T > now ? std::pow(looks[rowAt(T)].alpha, plane::kComing) : 1.0f)});
   }
 }
 
 TerrainSheet EqPlane::sheet(const plane::Stand& stand, TextureId heights, float alpha, float scale) const noexcept {
   TerrainSheet s;
   s.heights = heights, s.at = stand.at, s.perDb = stand.perDb, s.alpha = alpha;
+  s.behind = plane::kOlder, s.before = plane::kComing;
   s.most = plane::kMostDb;
   s.above = tint(kMarkBoost), s.below = tint(kMarkCut), s.flat = {0.72f, 0.76f, 0.84f};
   s.fill = 0.32f, s.rim = 0.65f, s.along = {0.05f, 0.34f}, s.across = {0.13f, 0.95f}, s.border = {0.25f, 0.7f};

@@ -460,7 +460,7 @@ TEST_CASE("visualizer ahead: the plane lies over what was played and over what c
     CHECK(compared > 200);
     CHECK(high > 50);
     CHECK((before > 20) == ahead);
-    // A rib on every bar of the song (every half where there is room), wherever that lies; on a seam that of the loop's beginning. Before now they are as faint as the land.
+    // A rib on every bar of the song (every half where there is room), wherever that lies; on a seam that of the loop's beginning.
     std::vector<float> want;
     REQUIRE(plane.spacing().bars == 1);
     const double gap = plane.spacing().halves > 0.0f ? 0.5 * kB : kB;
@@ -472,7 +472,6 @@ TEST_CASE("visualizer ahead: the plane lies over what was played and over what c
     size_t onSeam = 0;
     for (size_t i = 0; i < ribs.size(); ++i) {
       CHECK(ribs[i].T == doctest::Approx(want[i]).epsilon(1e-6).scale(1.0));
-      if (ribs[i].T > s.depth(w.now)) CHECK(ribs[i].refA <= 0.21f);
       for (const EqPlane::Part& p : plane.frame().parts)
         if (p.by != plane.frame().parts.front().by && s.depth(p.from) == ribs[i].T) {
           CHECK(ribs[i].slotA == static_cast<float>(p.slot(p.first)));
@@ -481,6 +480,71 @@ TEST_CASE("visualizer ahead: the plane lies over what was played and over what c
     }
     CHECK(onSeam == seams);
   }
+}
+
+// The sound that comes is only what it was the last time, the EQ that comes is known: its hills and their threads down to the land are nearly as
+// strong as over what was played, so that one can paint there, and a little weaker, so that now can still be told. Where nothing sounds.
+TEST_CASE("visualizer ahead: the plane over what comes is far easier to see than the land there") {
+  Rounds s(1500, 700);
+  s.open(16.0, "Pad");
+  s.to("flat");
+  s.w->tools().setMode(PlotMode::EqBrush);
+  s.brushOf(12.0, 34.0, 0.5, false);
+  s.d.down(s.flatAt(8.4 * kB, 12000.0));
+  for (int i = 1; i <= 16; ++i) s.d.move(s.flatAt((8.4 + 0.9 * i / 16.0) * kB, 12000.0));
+  s.d.up(s.flatAt(9.3 * kB, 12000.0));
+  s.landed();
+  s.w->tools().setMode(PlotMode::Find);
+  s.w->setMarks(MarkLook::Off);
+  s.to("turned");
+  s.loop(8.0, 11.0);
+  s.press("ahead");
+  s.d.leave();
+  s.play(8.0, 6.3);  // (bar 8.3 of the third round: the stroke comes at once, and was there three bars ago)
+  const EqPlane& plane = s.turn().eqPlane();
+  const auto& w = s.turn().window();
+  REQUIRE(plane.waits() == false);
+  const Image img = s.picture();
+  const auto light = [&](Vec2 p) {
+    const uint8_t* px = img.pixel(static_cast<uint32_t>(std::lround(p.x)), static_cast<uint32_t>(std::lround(p.y)));
+    return static_cast<double>(px[0] + px[1] + px[2]) / 3.0;
+  };
+  const plane::Stand& stand = s.turn().stand();
+  const float F = s.turn().across().at(static_cast<double>(dsp::sourceRowOf(12000.0f)));
+  // Over the hill, and halfway down the thread that falls from it: how much lighter than the ground beside it.
+  const auto hill = [&](double box) { return light(s.turn().projector()(F, stand.at - 10.0f * stand.perDb, s.depth(box))); };
+  double sum[2]{}, thread[2]{};
+  int n[2]{}, threads[2]{};
+  const double dark = light(s.turn().projector()(0.98f, 0.3f, 0.95f));
+  for (const EqPlane::Part& p : plane.frame().parts)
+    for (int64_t k = p.first; k <= p.last; ++k) {
+      const double box = p.box((static_cast<double>(k) + 0.5) * plane.frame().each);
+      if (plane.at(k, p.moved).empty() || -plane.at(k, p.moved)[static_cast<size_t>(dsp::sourceRowOf(12000.0f) * EqPlane::kCells / kRows)] < 9.0f) continue;
+      const size_t later = box > w.now ? 1 : 0;
+      sum[later] += hill(box) - dark, ++n[later];
+    }
+  int64_t before = 0;
+  std::vector<std::pair<int64_t, const EqPlane::Part*>> rows;
+  for (const EqPlane::Part& p : plane.frame().parts) rows.push_back({before, &p}), before += p.lines();
+  for (const plane::Plumb& x : plane.plumbs()) {
+    const auto of = std::prev(std::find_if(rows.begin(), rows.end(), [&](const auto& r) { return r.first > x.row; }));
+    const double box = of->second->box((static_cast<double>(of->second->first + x.row - of->first) + 0.5) * plane.frame().each);
+    const float T = s.depth(box), at = s.turn().across().at((x.cell + 0.5) * kRows / EqPlane::kCells);
+    const Vec2 mid = s.turn().projector()(at, 0.5f * (stand.at + x.db * stand.perDb - turn::kHeight), T);
+    double best = 0.0;
+    for (int dx = -1; dx <= 1; ++dx) best = std::max(best, light({mid.x + static_cast<float>(dx), mid.y}) - 0.5 * (light({mid.x - 6.0f, mid.y}) + light({mid.x + 6.0f, mid.y})));
+    const size_t later = box > w.now ? 1 : 0;
+    thread[later] += best, ++threads[later];
+  }
+  REQUIRE(n[0] > 5);
+  REQUIRE(n[1] > 5);
+  REQUIRE(threads[0] > 0);
+  REQUIRE(threads[1] > 0);
+  const double hills = sum[1] / n[1] / (sum[0] / n[0]), lines = thread[1] / threads[1] / (thread[0] / threads[0]);
+  MESSAGE("the hill over what comes is " << hills << " of the one over what was played (" << sum[0] / n[0] << "), its thread " << lines << " (" << thread[0] / threads[0] << ")");
+  CHECK(hills > 0.55);
+  CHECK(hills < 0.95);
+  CHECK(lines > 0.55);
 }
 
 TEST_CASE("visualizer ahead: what a dynamic band has just done is in the plane on either side of a seam, what comes is as it was") {
