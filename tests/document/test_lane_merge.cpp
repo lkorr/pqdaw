@@ -40,6 +40,7 @@
 #include "pq/document/modules.h"
 #include "pq/document/modules_lanes.h"
 #include "pq/document/plugin_devices.h"
+#include "pq/document/scan_count.h"
 #include "pq/document/store.h"
 #include "pq/engine/project_compile.h"
 #include "pq/graph/atoms.h"
@@ -972,4 +973,60 @@ TEST_CASE("BR25.A3 in an oversampled module the lanes are merged for a display w
   CHECK(before(d, "spectrum", &region) == "mul add add ");
   CHECK(region != 0);
   CHECK(compiled(d).error == "");
+}
+
+// The groups' Mix blocks and what drives them are found in one pass over a track (it was one over its devices and one over the
+// project's cables for each group: a quarter of the lowering of a song of 2,000 groups).
+TEST_CASE("BR21.B lowering: every group finds its own Mix block, nested, full, driven or run per lane, in one pass per track") {
+  // Each crossfade takes its dry signal, through a `latency` of its own, off the wet. (Other latencies align a cable with the
+  // signal beside it, as the one into a Mix block here: they are not counted.)
+  const auto fades = [](const Doc& d) {
+    uint32_t n = 0;
+    for (const auto& lp : d.lowered().patches) {
+      const auto is = [&](graph::NodeIndex i, std::string_view name) {
+        return lp->patch.node(i).kind == graph::NodeKind::Atom && graph::atomSignature(lp->patch.node(i).atom).name == name;
+      };
+      for (graph::WireIndex x = 0; x < lp->patch.wireCount(); ++x)
+        if (const graph::Wire& w = lp->patch.wire(x); w.to.port == 1 && is(w.from.node, "latency") && is(w.to.node, "sub")) ++n;
+    }
+    return n;
+  };
+  const auto passes = [](const Doc& d) {
+    const uint64_t from = scans(Scan::GroupMixes);
+    (void)d.lowered();
+    return scans(Scan::GroupMixes) - from;
+  };
+  std::vector<uint64_t> walked;
+  for (const uint32_t groups : {2u, 8u}) {
+    CAPTURE(groups);
+    Doc d;
+    std::vector<DeviceId> mods;
+    for (uint32_t i = 0; i < groups; ++i) mods.push_back(test_blocks::addModule(d.store, d.track, "utility"));
+    CHECK(fades(d) == 0);
+    for (uint32_t i = 0; i < groups; ++i) {
+      d.edit(ops::setGroupMix(d.doc(), d.store.ids(), mods[i], 0.5));
+      CHECK(fades(d) == i + 1);
+    }
+    const DeviceId outer = d.edit(ops::groupDevices(d.doc(), d.store.ids(), std::vector<DeviceId>{mods[0]})).devices.at(0);
+    d.edit(ops::setGroupMix(d.doc(), d.store.ids(), outer, 0.5));  // a group around a group: a Mix each
+    CHECK(fades(d) == groups + 1);
+    d.edit(ops::setGroupMix(d.doc(), d.store.ids(), mods[1], 1.0));  // full: nothing, till a cable goes into it
+    CHECK(fades(d) == groups);
+    const Device* mix = groupMixBlockOf(*findTrackPtr(d.doc(), d.track), mods[1]);
+    REQUIRE(mix != nullptr);
+    const DeviceId mixId = mix->id, source = d.block(kValueDevice);  // (`mix` is the old document's from here)
+    d.edit(ops::connectDepthWire(d.doc(), d.store.ids(), source, std::string(kMainPort), mixId, std::string(kValueParam)));
+    CHECK(fades(d) == groups + 1);
+    walked.push_back(passes(d));
+  }
+  CHECK(walked[0] > 0);
+  CHECK(walked[0] == walked[1]);
+  Doc d;  // a module run once per lane: its Mix block sits in the first lane's instance, the crossfade is the module's
+  const DeviceId pack = d.lanes(LaneModule::Pack, 3), stereo = d.module("utility");
+  const Driven x = driven(d, "utility", "Gain", stereo, pack);
+  REQUIRE(laneWidths(d.doc()).replicatedOf(x.module) == 3);
+  const uint32_t before = fades(d);
+  d.edit(ops::setGroupMix(d.doc(), d.store.ids(), x.module, 0.5));
+  CHECK(fades(d) == before + 1);
+  CHECK(compiled(d).error.empty());
 }

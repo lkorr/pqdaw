@@ -2475,7 +2475,8 @@ void ProjectProgram::preamble(uint32_t n, int64_t time) noexcept {  // RT-safe
     rankIn_ = kRankEvery;
   }
   --rankIn_;
-  // MT.0 §5: parallel only when the work pays for the sync: total ≥ the threshold and a critical path ≤ 60 % of it
+  // MT.0 §5: parallel only when the work pays for the sync: total ≥ the threshold and a critical path ≤ 60 % of it, or the
+  // work outside it over the threshold by itself (ParallelGate::worth: one unit of 65 % leaves 35 % to win)
   // (hysteresis: once parallel, it stays while the total is above half the threshold). Threshold 0: always (tests).
   const Graph& g = *graph_;
   if (parallelMinTicks_ == 0) {
@@ -2485,7 +2486,9 @@ void ProjectProgram::preamble(uint32_t n, int64_t time) noexcept {  // RT-safe
   // The dispatch costs the same whatever a block's length: the threshold is a block's work, spread over the usual length
   // (not this block's: a remainder would close the gate every time).
   const uint64_t least = minCost();
-  gate_ = g.total >= (gate_ ? least / 2 : least) && g.critical * 10 <= g.total * 6 &&
+  trial_.load(g.total, deadline_ ? static_cast<uint64_t>(ticksPerFrame_ * (1u << kCostShift)) : 0u);
+  const uint64_t need = gate_ ? least / 2 : least;
+  gate_ = g.total >= need && ParallelGate::worth(g.total, g.critical, need) &&
           trial_.loaded(g.total, loadCost(cfg_.parallelLoadPercent),
                         loadCost(std::min(cfg_.parallelReleasePercent, cfg_.parallelLoadPercent)));
   // MT.1b: the estimate's costs come from whichever path measured them (cold on the pool), so it is only the gate: the

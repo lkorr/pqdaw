@@ -60,6 +60,7 @@ constexpr float k2pm24 = 5.9604644775390625e-08f;
 constexpr uint32_t kMaxRunCost = 1024;         // a fused run is split before it grows past this
 constexpr uint32_t kInterleaveBudget = 2048;   // chunks interleaved per iteration × run cost
 constexpr size_t kMaxRunInvariants = 16;       // distinct pattern operands (params, constants) per fused run
+constexpr uint32_t kMaxRunGains = 8;           // inline smoothed gains per fused run (two loop registers each: as many as above)
 // T4.12: a voice stage with a chain above this cost gets no pair function. Twice a big chain's live values and staged
 // state overflowed the 4 KiB frame that needs no stack probes (Operator with every section on: chains of 372–740,
 // pair frames of 4.4 KiB; the corpus's chains are ≤ 232); such a stage runs group by group.
@@ -382,8 +383,9 @@ private:
     const uint32_t kA = op.kernel == Atom::GainAdd ? 1u : 0u;
     return ((op.splMask >> (kA + 1)) & 1u) != 0 && ((op.splMask >> (kA + 2)) & 1u) != 0 && op.numIn >= kA + 3;
   }
-  // Input k of op i is read only by an inline gain's prologue (its target, time and start: not in the frame loop, so
-  // not a register the loop holds).
+  // Input k of op i is read only by an inline gain's prologue (its target, time and start: not in the frame loop). What the loop
+  // does hold per gain (the settled form: the target and its is-zero mask; the moving one: target, residual, decay) is
+  // counted per gain, kMaxRunGains.
   bool prologueOnly(uint32_t i, uint32_t k) const {
     if (i >= inline_.size() || !inline_[i] || (s_.ops[i].kernel != Atom::Gain && s_.ops[i].kernel != Atom::GainAdd)) return false;
     return k >= (s_.ops[i].kernel == Atom::GainAdd ? 2u : 1u);
@@ -471,7 +473,7 @@ private:
       const bool pf = perFrame(r);
       const int32_t regionGroup = next++;
       int32_t run = -1;
-      uint32_t runLanes = 0, runSize = 0;
+      uint32_t runLanes = 0, runSize = 0, runGains = 0;
       uint32_t runGuard = g::kNone;  // TX.uniform-branch: a run holds ops of one guard; a branch's select is alone
       std::set<std::pair<int, uint32_t>> runInv;  // the run's distinct pattern operands (hoisted loads)
       for (uint32_t i = r.firstOp; i < r.firstOp + r.numOps; ++i) {
@@ -509,7 +511,12 @@ private:
         // It also ends before it reads more than kMaxRunInvariants distinct params / constants / patterns: they are
         // loaded once before the loop, so each is a register for the whole loop (or, past the register file, a
         // spill: with one constant per op, the review's mux probe spilled 15 KB and needed stack probes).
+        // And before more than kMaxRunGains smoothed gains: each holds its target and mask as such registers and, while it
+        // moves, ~20 instructions in the loop's one basic block (a return's 258 sends: 5637 instructions in one block, 223
+        // masks on the stack, and instruction selection, about quadratic in the block, was half of the unit's compile). The
+        // accumulator crosses the cut through its buffer: the same bits.
         const uint32_t c = opCost(i);
+        const bool gain = op.kernel == Atom::Gain || op.kernel == Atom::GainAdd;  // (in slices only inlineGain's are inline)
         uint32_t newInv = 0;
         const auto opIns = s_.inputs(op);
         for (uint32_t k = 0; k < opIns.size(); ++k) {
@@ -520,15 +527,18 @@ private:
         }
         const bool sel = branchSelect(i);
         if (run < 0 || runLanes != op.lanes || (runSize > 0 && runSize + c > kMaxRunCost) ||
-            (runSize > 0 && runInv.size() + newInv > kMaxRunInvariants) || guardEff_[i] != runGuard || sel ||
+            (runSize > 0 && runInv.size() + newInv > kMaxRunInvariants) || (gain && runGains >= kMaxRunGains) ||
+            guardEff_[i] != runGuard || sel ||
             (i > r.firstOp && branchSelect(i - 1))) {
           run = next++;
           runLanes = op.lanes;
           runSize = 0;
+          runGains = 0;
           runInv.clear();
           runGuard = guardEff_[i];
         }
         runSize += c;
+        runGains += gain ? 1u : 0u;
         for (uint32_t k = 0; k < opIns.size(); ++k)
           if (isPattern(opIns[k]) && opIns[k].kind != g::Operand::Kind::None && !prologueOnly(i, k))
             runInv.insert({static_cast<int>(opIns[k].kind), opIns[k].index});

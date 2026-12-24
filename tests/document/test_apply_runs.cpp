@@ -11,6 +11,7 @@
 //                 and a block put into a group is refused as the check of the whole list refuses it
 //   racks once    grouping and pasting index the track to find its racks as often for 12 devices as for 3; rackOfChain says
 //                 what a search of all the racks says, for every block; steps taken at once are refused as one by one
+//   contexts once the racks of several tracks ask for the voice contexts once; sameRackBlocks tells values from blocks
 //   linear        (perf) the op and its dispatch at 16 lanes cost at most a few times the 8-lane ones, and stay within
 //                 a frame's order of magnitude (they took 6 to 12 s)
 #include <doctest/doctest.h>
@@ -26,6 +27,7 @@
 #include "pq/document/edit_devices.h"
 #include "pq/document/edit_lanes.h"
 #include "pq/document/edit_tracks.h"
+#include "pq/document/instrument_groups.h"
 #include "pq/document/main_path.h"
 #include "pq/document/modules_lanes.h"
 #include "pq/document/modules_reverb.h"
@@ -472,6 +474,56 @@ TEST_CASE("racks: a device put on the path of a frozen track is refused for that
   const auto frozen = ops::insertOnPath(d.doc(), d.store.ids(), c, 1);
   REQUIRE(!frozen.ok());
   CHECK(frozen.error().message == kFrozenRefusal);
+}
+
+TEST_CASE("racks: the racks of several tracks ask for the voice contexts once, and are the same racks") {
+  Doc d;
+  std::vector<TrackId> tracks{d.track};
+  for (const char* name : {"B", "C"}) tracks.push_back(d.edit(ops::createTrack(d.doc(), d.store.ids(), TrackKind::Audio, {}, name)).tracks.at(0));
+  for (const TrackId t : tracks) {
+    const DeviceId u = d.edit(ops::addDevice(d.doc(), d.store.ids(), t, "module:utility", DeviceKind::AudioEffect)).devices.at(0);
+    d.edit(ops::groupDevices(d.doc(), d.store.ids(), std::vector<DeviceId>{u}));
+  }
+  std::optional<VoiceContexts> voices;
+  const uint64_t from = voiceContextWalks();
+  std::vector<std::vector<RackInfo>> got;
+  for (const TrackId t : tracks) got.push_back(findRacks(d.doc(), *findTrackPtr(d.doc(), t), voices));
+  CHECK(voiceContextWalks() - from == 1);
+  for (size_t i = 0; i < tracks.size(); ++i) {
+    const std::vector<RackInfo> want = findRacks(d.doc(), *findTrackPtr(d.doc(), tracks[i]));
+    REQUIRE(want.size() == 1);
+    REQUIRE(got[i].size() == 1);
+    CHECK(got[i][0].id == want[0].id);
+    CHECK(got[i][0].instrument == want[0].instrument);
+    CHECK(got[i][0].chains.at(0).devices == want[0].chains.at(0).devices);
+  }
+}
+
+TEST_CASE("racks: sameRackBlocks tells values from blocks: a knob, a cable's depth and a name are none; a role, a slot, a move are") {
+  Doc d;
+  const DeviceId u = d.module("utility"), other = d.module("utility");
+  const DeviceId rack = d.edit(ops::groupDevices(d.doc(), d.store.ids(), std::vector<DeviceId>{u})).devices.at(0);
+  DeviceId gain;
+  for (const DevicePtr& x : findTrackPtr(d.doc(), d.track)->devices)
+    if (x->name == "Gain" && groupContains(findTrackPtr(d.doc(), d.track)->devices, u, x->id)) gain = x->id;
+  REQUIRE(gain.valid());
+  d.edit(ops::mapMacro(d.doc(), d.store.ids(), rack, 0, gain, std::string(kValueParam)));
+  const RackInfo r = rackOf(d.doc(), rack).value();
+  REQUIRE(r.mappings.size() == 1);
+  const Snapshot was = d.store.current();
+  CHECK(sameRackBlocks(*was, *was));
+  d.edit(ops::setMacroValue(d.doc(), rack, 0, 100.0));
+  d.edit(ops::setWireAmount(d.doc(), r.mappings[0].wire, 0.25));
+  REQUIRE(d.store.dispatch(RenameDevice{other, "Other"}).ok());
+  CHECK(d.store.current() != was);
+  CHECK(sameRackBlocks(*was, d.doc()));
+  const Snapshot same = d.store.current();
+  REQUIRE(d.store.dispatch(SetDeviceSetting{r.macros[0].block, std::string(kMacroSetting), 2.0}).ok());
+  CHECK_FALSE(sameRackBlocks(*same, d.doc()));
+  REQUIRE(d.store.undo());
+  CHECK(sameRackBlocks(*same, d.doc()));
+  d.edit(ops::moveIntoChain(d.doc(), d.store.ids(), other, kAppend, r.chains.at(0).id));
+  CHECK_FALSE(sameRackBlocks(*same, d.doc()));
 }
 
 TEST_CASE("racks: grouping and pasting devices walk the track for its racks as often for 12 as for 3") {

@@ -19,6 +19,7 @@
 #include "pq/document/modules_reverb.h"
 #include "pq/document/plugin_devices.h"
 #include "pq/document/racks.h"
+#include "pq/document/scan_count.h"
 #include "pq/document/serialize.h"
 #include "pq/document/store.h"
 #include "../support/blocks.h"
@@ -617,4 +618,35 @@ TEST_CASE("BR22.Q Resampling: a plugin and a convolution on the master get slots
   CHECK(engines >= 1);
   CHECK(copies == engines);
   CHECK(lowered(&armed).patches[shadow] == armed.patches[shadow]);  // stable: no recompile per edit
+}
+
+TEST_CASE("AudioInCables: one walk of the cables gives every track's Audio In cable and source, as asking for each does") {
+  Doc d;
+  const TrackId more = d.edit(ops::createTrack(d.doc(), d.store.ids(), TrackKind::Audio, {}, "More")).tracks.at(0);
+  const TrackId ext = d.edit(ops::createTrack(d.doc(), d.store.ids(), TrackKind::Audio, {}, "Ext")).tracks.at(0);
+  d.set(AudioFrom::output(mixerOut(d.src)));
+  d.set(AudioFrom::output(device(d.tanh)), more);
+  d.set(AudioFrom::extIn(AudioInput{0, 2}), ext);
+  const auto check = [&] {
+    const uint64_t from = scans(Scan::AudioInCables);
+    const AudioInCables cables(d.doc());
+    std::vector<std::pair<const Wire*, AudioFrom>> got;
+    forEachTrack(d.doc(), [&](const Track& t, const Track*) { got.emplace_back(cables.of(t.id), audioFromOf(d.doc(), t, cables.of(t.id))); });
+    CHECK(scans(Scan::AudioInCables) - from == 1);
+    size_t i = 0;
+    forEachTrack(d.doc(), [&](const Track& t, const Track*) {
+      CAPTURE(t.name);
+      CHECK(got[i].first == audioInWireOf(d.doc(), t.id));
+      CHECK(got[i].second == audioFromOf(d.doc(), t.id));
+      ++i;
+    });
+    CHECK(cables.all().size() == d.audioInWires());
+    CHECK(cables.of(TrackId{}) == nullptr);
+  };
+  check();
+  CHECK(d.audioInWires() == 2);
+  d.set(AudioFrom::none());
+  check();
+  REQUIRE(d.store.undo());
+  check();
 }

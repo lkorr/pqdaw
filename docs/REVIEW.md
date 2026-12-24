@@ -5366,6 +5366,11 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Changed on the way: quiet hits over a kick's tail were detected up to 20 ms early; slices and Beats warping use the same positions. Warp markers already in a song stay where they are.
 - Not tried in the live app, not heard.
 
+## BIGSET-1 👁 Your big Ableton set, and DO.1 Stream Copy (2026-12-24)
+- Open the set and press Ctrl+W: it took about 9 s here instead of more than 50, the second time at once.
+- Import the .als again to hear the import fixes: plug-ins with their own settings, EQ Eight bands that work, the set's tuning. Tracks whose instrument we cannot import yet are silent and named in the report, not a sine.
+- Stream Copy: Preferences (Ctrl+,) > Audio > Stream Copy > a second Windows device that is not your output, for instance "Voicemeeter VAIO3 Input"; in Discord share the pqdaw window with sound. Off by default. Not tried in Discord.
+
 ## VS.50 · Cut from the highlight's card: only in the section, or in the whole song
 - Your ticket: over the end of the loop "only this moment" was grey, and "when it gets loud" always made a band for the whole song. Now the EQ button on the
   card offers **Cut in this section**, **Cut in this section when it gets loud**, **Cut in the whole song**, **Cut in the whole song when it gets loud**.

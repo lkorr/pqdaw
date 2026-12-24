@@ -64,7 +64,8 @@ namespace pq::jit {
 // audio thread has pre-faulted below its engine entry (pq/core/audio_stack.h); the other half is the engine's frames
 // above the call and the dsp kernels' below it. Stack probes (__chkstk: frames over 4 KiB) are allowed: within the
 // pre-faulted region a probe is a load per page, never a fault. A code over the bound is never linked: a quick-tier one
-// is compiled at the session's level instead, a final one fails the compile (and a cache entry with one is rejected).
+// is compiled at the session's level instead (its own frames over the bound: that code; with its callees' over it: the image,
+// CompileStats::stackRetries), a final one fails the compile (and a cache entry with one is rejected).
 inline constexpr uint32_t kMaxStackBytes = static_cast<uint32_t>(pq::kAudioStackBytes / 2);
 
 // How voice stages are generated (T1b.2, src/jit/src/codegen.h). Every choice computes the same bits.
@@ -129,7 +130,9 @@ struct CompileStats {
   bool refine = false;          // CompileOptions::quickFirst gave a first image: compile without it for the final one
   bool quickTier = false;       // SW.J7: … whose new stage codes were compiled at the quick tier (CompileOptions::quickFirst),
   uint32_t quickProbeFallbacks = 0;  // … except these, compiled at the session's level (stack probes without
-                                     // tierProbes, or SW.J8 a frame chain over kMaxStackBytes)
+                                     // tierProbes, or SW.J8 its own frames over kMaxStackBytes)
+  uint32_t stackRetries = 0;      // 1: a first image whose quick codes passed kMaxStackBytes with their callees' frames: this one was
+                                  // compiled at the session's level
   uint32_t slicedLoops = 0;       // per-sample loops that run several frames at once between events; fresh compiles only
 };
 
@@ -158,6 +161,8 @@ struct CompilerConfig {
   static constexpr uint32_t kTierOff = UINT32_MAX;
   static constexpr uint32_t kDefaultTierInstructions = 8000;
   bool tierProbes = true;  // a quick code may keep stack probes (__chkstk) instead of being compiled at this level
+  // The stack bound of this compiler, at most kMaxStackBytes (tests lower it to reach the refusals with a small patch).
+  uint32_t maxStackBytes = kMaxStackBytes;
   // Test hook: called by compile() on its thread right before an LLVM compile (cache misses only), while that compile
   // counts as running (code released meanwhile waits for it); may block (a simulated slow compile).
   void (*beforeCompile)(void* user) = nullptr;
@@ -200,9 +205,11 @@ private:
                                                                CompileStats* stats);
   // compile() without quickFirst. cacheOnly: ErrorCode::NotFound instead of an LLVM compile on a cache miss; store:
   // false keeps a compiled image off the disk cache; tier (SW.J7): big new stage codes may compile at the quick tier
-  // (a first image: CompileStats::refine, never stored).
+  // (a first image: CompileStats::refine, never stored); refusedStack: set to the stack of the code that passed the bound with
+  // its callees, when the compile failed for that.
   Result<std::unique_ptr<engine::ProgramImage>> compileImpl(const graph::Schedule& schedule, const CompileOptions& options,
-                                                            CompileStats* stats, bool cacheOnly, bool store, bool tier);
+                                                            CompileStats* stats, bool cacheOnly, bool store, bool tier,
+                                                            uint64_t* refusedStack = nullptr);
   std::shared_ptr<Session> session_;
 };
 

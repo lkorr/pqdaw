@@ -325,6 +325,77 @@ TEST_CASE("PX.3 parallel gate: the pool engages only when the serial load nears 
   }
 }
 
+// The big set of ticket 2026-12-24_12-35-59: every graph change played 8 blocks serially to measure them, at 150 % of the period.
+namespace {
+struct OverloadSim {
+  eng::ParallelGate g;
+  uint64_t block = 0;
+  static constexpr uint64_t kPeriod = 1000, kEngage = 400, kRelease = 250;
+  // As ProjectProgram's preamble and judgeTrial: `total` is what the tasks cost, `poolTicks` the block's wall time on the pool.
+  uint32_t run(uint32_t blocks, uint64_t total, uint64_t poolTicks, uint64_t deadline = kPeriod) {
+    uint32_t serial = 0;
+    for (uint32_t i = 0; i < blocks; ++i, ++block) {
+      g.load(total, deadline);
+      const bool open = g.loaded(total, kEngage, kRelease);
+      const bool pool = g.decide(block, open);
+      (void)g.judge(block, pool ? poolTicks : total, kPeriod, open, kEngage);
+      serial += pool ? 0u : 1u;
+    }
+    return serial;
+  }
+};
+}  // namespace
+
+TEST_CASE("parallel gate under overload: a graph change plays no serial block, a lost trial does not go serial") {
+  using G = eng::ParallelGate;
+  SUBCASE("150 % of the period, 60 % on the pool: 0 serial blocks after a change and after the period") {
+    OverloadSim s;
+    CHECK(s.run(100, 1500, 600) <= G::kSampleBlocks);  // the start
+    for (const bool topology : {false, true}) {
+      const uint64_t trials = s.g.stats().trials, losses = s.g.stats().losses;
+      s.g.retrial(s.block, topology);
+      CHECK(s.run(100, 1500, 600) == 0);
+      CHECK(s.g.stats().trials == trials + 1);  // judged, against the costs
+      CHECK(s.g.stats().losses == losses);
+    }
+    CHECK(s.run(static_cast<uint32_t>(G::kRetrialEvery) + 100, 1500, 600) == 0);
+  }
+  SUBCASE("a change that makes the song light takes the serial sample after the trial") {
+    OverloadSim s;
+    s.run(100, 1500, 600);
+    s.g.retrial(s.block, true);
+    CHECK(s.run(G::kTrialBlocks, 500, 490) == 0);  // (the change's block still knows the old costs only)
+    CHECK(s.run(G::kSampleBlocks, 500, 490) == G::kSampleBlocks);
+    CHECK(s.run(G::kTrialBlocks, 500, 490) == 0);
+    CHECK(s.g.stats().losses == 1);  // 490 is not 10 % under 500, measured
+    CHECK(s.run(100, 500, 490) == 100);
+  }
+  SUBCASE("over the period a lost trial and late blocks stay on the pool") {
+    OverloadSim s;
+    s.run(100, 1500, 1450);
+    CHECK(s.g.stats().losses >= 1);
+    CHECK(s.run(5000, 1500, 1450) == 0);
+    s.run(100, 1500, 3500);  // late over twice the serial time
+    CHECK(s.run(100, 1500, 3500) == 0);
+  }
+  SUBCASE("under 70 % and on an offline pool nothing changes: a change is measured serially") {
+    OverloadSim s;
+    s.run(100, 600, 300);
+    s.g.retrial(s.block, false);
+    CHECK(s.run(100, 600, 300) == G::kSampleBlocks);
+    OverloadSim o;
+    o.run(100, 1500, 600, 0);
+    o.g.retrial(o.block, false);
+    CHECK(o.run(100, 1500, 600, 0) == G::kSampleBlocks);
+  }
+  SUBCASE("the gate asks what the pool can win, not only the ratio") {
+    CHECK(G::worth(1000, 600, 50));
+    CHECK(G::worth(1000, 630, 50));        // 63 % critical, 370 to win: 7.0 ms serially instead of 4.4 ms
+    CHECK_FALSE(G::worth(1000, 960, 50));  // 40 to win: less than the dispatch
+    CHECK_FALSE(G::worth(1000, 1000, 0));
+  }
+}
+
 TEST_CASE("MT.1 worker pool: every task runs once, after its predecessors, under RtScope and FTZ, at every thread count") {
   std::mt19937 rng(7);
   const uint32_t maxThreads = eng::AudioWorkers::logicalCores();

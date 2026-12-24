@@ -60,6 +60,8 @@ std::string audioSettingsJson(const views::AudioSettings& s) {
   a["outputChannels"] = s.outputChannels;
   a["cueOutput"] = s.cueOutput;  // T5.10
   a["audioThreads"] = s.audioThreads;  // MT.1 (0: Auto)
+  a["streamCopy"] = s.streamCopy;  // DO.1
+  a["streamCopyName"] = s.streamCopyName;
   return a.dump(2, ' ', false, json::error_handler_t::replace);  // never throws on a bad driver-name byte
 }
 
@@ -99,6 +101,8 @@ Result<LoadedAudioSettings> loadAudioSettings(const std::string& path) {
   num("outputChannels", s.outputChannels, 1, 64);
   num("cueOutput", s.cueOutput, 0, 31);  // T5.10
   num("audioThreads", s.audioThreads, 0, 64);  // MT.1
+  str("streamCopy", s.streamCopy);  // DO.1
+  str("streamCopyName", s.streamCopyName);
   return out;
 }
 

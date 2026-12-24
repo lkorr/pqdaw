@@ -1,4 +1,5 @@
 #include "pq/document/model.h"
+#include "pq/document/scan_count.h"
 
 #include <algorithm>
 #include <cmath>
@@ -672,6 +673,7 @@ bool shallowDeviceEq(const Device& a, const Device& b) noexcept {
 bool operator==(const Device& a, const Device& b) noexcept { return shallowDeviceEq(a, b); }
 
 const PluginParamRef* PluginRef::param(uint32_t id) const noexcept {
+  detail::countScan(Scan::PluginParams);
   for (const PluginParamRef& p : params)
     if (p.id == id) return &p;
   return nullptr;

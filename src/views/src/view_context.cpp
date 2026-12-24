@@ -22,6 +22,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "pq/document/audio_in.h"
 #include "pq/document/commands.h"
 #include "pq/document/instrument_groups.h"
 #include "pq/document/lanes.h"
@@ -87,15 +88,35 @@ uint64_t ViewContext::wireEnds() const {
   return wireEnds_;
 }
 
+const doc::Wire* ViewContext::audioInWire(doc::TrackId track) const {
+  const doc::Snapshot& s = doc();
+  if (!s) return nullptr;
+  if (const uint64_t ends = wireEnds(); ends != audioInsOf_) {
+    audioInsOf_ = ends;
+    audioIns_.clear();
+    const doc::AudioInCables cables(*s);
+    for (const auto& [t, w] : cables.all()) audioIns_.emplace_back(t, w->id);
+  }
+  const auto it = std::lower_bound(audioIns_.begin(), audioIns_.end(), track.value, [](const auto& e, uint32_t v) { return e.first < v; });
+  return it != audioIns_.end() && it->first == track.value ? doc::findWire(*s, it->second) : nullptr;
+}
+
 struct ViewContext::Derived {
   doc::Snapshot of;  // (held: what is below points into it)
   std::optional<doc::VoiceContexts> contexts;
   std::unordered_map<uint32_t, std::vector<doc::RackInfo>> racks;  // by track
+  // macroMapping: outlives the document (compared with the next one; ids only).
+  struct Macros {
+    doc::Snapshot of;  // the document compared last (held)
+    uint64_t ends = 0, tables = 0;
+    std::vector<MacroMapping> list;  // sorted by (device, param), then in cable order
+  };
+  Macros macros;
 };
 
 ViewContext::Derived& ViewContext::derived() const {
   if (!derived_) derived_ = std::make_unique<Derived>();
-  if (derived_->of != doc()) *derived_ = Derived{doc(), {}, {}};
+  if (derived_->of != doc()) *derived_ = Derived{doc(), {}, {}, std::move(derived_->macros)};
   return *derived_;
 }
 
@@ -112,7 +133,7 @@ const std::vector<doc::RackInfo>& ViewContext::racks(doc::TrackId track) const {
   Derived& c = derived();
   const auto [it, made] = c.racks.try_emplace(track.value);
   if (made)
-    if (const doc::Track* t = doc::findTrackPtr(*c.of, track)) it->second = doc::findRacks(*c.of, *t);
+    if (const doc::Track* t = doc::findTrackPtr(*c.of, track)) it->second = doc::findRacks(*c.of, *t, c.contexts);
   return it->second;
 }
 
@@ -123,6 +144,49 @@ const doc::RackInfo* ViewContext::rackOfChain(doc::DeviceId d) const {
     if (r.findChain(d) != nullptr) return &r;
   return nullptr;
 }
+
+const ViewContext::MacroMapping* ViewContext::macroMapping(doc::DeviceId device, std::string_view param) const {
+  const doc::Snapshot& s = doc();
+  if (!s) return nullptr;
+  Derived::Macros& t = derived().macros;
+  if (t.of != s) {
+    const uint64_t ends = wireEnds();
+    if (!t.of || t.ends != ends || !doc::sameRackBlocks(*t.of, *s)) {
+      ++t.tables;
+      t.list.clear();
+      // Per track with a macro's cable: the rack each chain, macro and selector is of (the first that has it: doc::rackOf).
+      std::unordered_map<uint32_t, std::unordered_map<uint32_t, const doc::RackInfo*>> rackOf;
+      for (const doc::Wire& w : doc::wiresOf(*s)) {
+        if (w.toMixer() || w.param.empty() || !w.depth() || w.fromNoteSource()) continue;
+        const doc::DeviceLoc l = findDevice(w.from);
+        if (l.device == nullptr || !doc::isValueDevice(*l.device) || l.device->setting(doc::kMacroSetting) == nullptr) continue;
+        const auto [of, made] = rackOf.try_emplace(l.track->id.value);
+        if (made)
+          for (const doc::RackInfo& r : racks(l.track->id)) {
+            for (const doc::RackChain& c : r.chains) of->second.emplace(c.id.value, &r);
+            if (r.selector.valid()) of->second.emplace(r.selector.value, &r);
+            for (const doc::RackMacro& m : r.macros)
+              if (m.block.valid()) of->second.emplace(m.block.value, &r);
+          }
+        const auto r = of->second.find(w.from.value);
+        if (r == of->second.end()) continue;
+        for (const doc::RackMapping& x : r->second->mappings)
+          if (x.wire == w.id) t.list.push_back({w.to, w.param, w.id, r->second->id, w.from, x.macro});
+      }
+      std::stable_sort(t.list.begin(), t.list.end(), [](const MacroMapping& a, const MacroMapping& b) {
+        return a.device != b.device ? a.device < b.device : a.param < b.param;
+      });
+    }
+    t.of = s;
+    t.ends = ends;
+  }
+  const auto it = std::lower_bound(t.list.begin(), t.list.end(), device, [&](const MacroMapping& m, doc::DeviceId d) {
+    return m.device != d ? m.device < d : std::string_view(m.param) < param;
+  });
+  return it != t.list.end() && it->device == device && it->param == param ? &*it : nullptr;
+}
+
+uint64_t ViewContext::macroTables() const noexcept { return derived_ ? derived_->macros.tables : 0; }
 
 bool ViewContext::wireInto(doc::DeviceId device, std::string_view param) const {
   if (const uint64_t ends = wireEnds(); ends != wiresIntoOf_) {

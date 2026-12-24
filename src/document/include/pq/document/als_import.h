@@ -18,10 +18,15 @@
 //                 `replaceProject`: the project's own tracks and returns are removed in the same step and the timing
 //                 always replaced (File → Import Ableton Set, an .als opened). Otherwise the set's tracks follow the
 //                 project's (a drop on the arrangement) and its timing is taken only when the project has no clip.
+//   The set's TUNING (Live 12's tuning system) as a main tuning of the project: the default one of a replaced project, else
+//   that of the imported tracks. Its keys are Live's: every MIDI key plays and records what it does there, and a note's
+//   MIDI key (midi_key.h) is the key it has in the set. A set without one: 12-EDO, as the project has it.
 //   AL.2: each track's DEVICES onto its path in order, Live's stock effects as our modules with their parameters in
-//   our units (importAls's table: Utility, EQ Eight → EQ, EQ Three, Compressor and Glue Compressor → Compressor, Limiter,
+//   our units (importAls's table: Utility, EQ Eight → EQ (Stereo, L/R and M/S), EQ Three, Compressor and Glue Compressor → Compressor, Limiter,
 //   Saturator, Auto Filter, Auto Pan, Chorus-Ensemble, the legacy Flanger → Phaser-Flanger, Reverb); a device switched
-//   off comes in switched off. Everything else is listed in the report, not imported.
+//   off comes in switched off (one that becomes several parallel chains of ours: inside a group that is switched off,
+//   which passes its input once). Everything else is listed in the report, not imported. A MIDI track whose instrument
+//   did not come in has none (never the default one): it is silent, and the report names it.
 //   AL.3: and Simpler / Sampler → our Sampler (its sample found as an audio clip's; root and detune, start / end, loop,
 //   playback mode, warp, transpose, gain, filter, amp envelope, voices and glide; a Sampler of several zones → an
 //   Instrument Rack of one Sampler per zone with its key / velocity zone); Drum Rack → Drum Sampler (a pad per branch
@@ -49,6 +54,7 @@
 #include "pq/core/result.h"
 #include "pq/document/edit_core.h"
 #include "pq/document/samples.h"
+#include "pq/tuning/rational.h"
 
 namespace pq::doc {
 
@@ -135,7 +141,10 @@ struct AlsDevice {
   std::string pluginFormat;  // "vst3"; "vst2" / "au": a format we do not host
   std::string pluginUid;     // VST3: the class id as 32 hex digits (pq/document/model.h PluginRef::uid)
   std::string pluginName;
-  bool pluginInstrument = false;
+  bool pluginInstrument = false;  // (VST3: its DeviceType; VST2: its category)
+  // Live's MpePitchBendUsesTuning: false, the plug-in gets the MIDI keys as they are (a drum plug-in: its keys are not
+  // pitches). Absent (sets from before tuning systems): true.
+  bool pluginUsesTuning = true;
   std::vector<uint8_t> processorState, controllerState;
   std::map<uint32_t, std::vector<AlsPoint>> pluginAutomation;  // by parameter id, values 0 … 1
   double param(std::string_view path, double fallback) const;
@@ -167,6 +176,19 @@ struct AlsTrack {
   uint32_t sessionClips = 0;
   std::vector<AlsDevice> devices;  // the chain's devices in order
 };
+// Live 12's tuning system: the notes of one pseudo-octave in cents, a reference pitch at one of them. Live counts the MIDI
+// keys from its lowest allowed note, which is key 0 (checked against audio Live recorded in 15 equal steps).
+struct AlsTuning {
+  std::string name;
+  std::vector<double> cents;                           // of the notes of an octave, ascending
+  std::vector<std::optional<tuning::Rational>> ratios;  // as many: where Live has the note as a ratio
+  double octaveCents = 1200.0;
+  std::optional<tuning::Rational> octaveRatio;
+  int32_t referenceIndex = 0;  // the note `referenceHz` belongs to
+  double referenceHz = 440.0;
+  int32_t firstKey = 60;  // the MIDI key of note 0 in the reference pitch's octave
+  double keyHz(int32_t key) const noexcept;
+};
 struct AlsSet {
   std::string creator;  // "Ableton Live 12.1"
   double tempo = 120.0;
@@ -177,6 +199,7 @@ struct AlsSet {
     std::string name;
   };
   std::vector<Locator> locators;
+  std::optional<AlsTuning> tuning;  // nullopt: Live's own (12-EDO, A 440)
   bool loopOn = false;
   double loopStart = 0.0, loopLength = 16.0;
   std::vector<AlsTrack> tracks;  // the main list then the returns, in the set's order
@@ -203,8 +226,8 @@ struct AlsImportOptions {
 };
 
 // AL.3: a VST3 plug-in's state as the host's PluginInstance loads it (pq/plugins/instance.h saveState: "PQPS", the
-// length and text of "vst3:<uid>", then the VST3 part — "PQPS", the processor state's length and bytes, the controller
-// state's length and bytes).
+// length and text of "vst3:<uid>", then the VST3 part (vst3_instance.cpp) — "PQV3", the processor state's length and
+// bytes, the controller state's length and bytes). tests/app/test_als_playback.cpp holds the two together.
 std::vector<uint8_t> vst3StateBlob(std::string_view uid, std::span<const uint8_t> processor,
                                    std::span<const uint8_t> controller);
 
@@ -213,10 +236,12 @@ struct AlsImportReport {
   uint32_t midiClips = 0, audioClips = 0, notes = 0;
   uint32_t sessionClips = 0;
   bool timingImported = false;
+  std::string tuning;                          // the set's tuning, as imported ("": it has none)
   uint32_t automationLanes = 0, skippedAutomation = 0;
   std::vector<std::string> missingSamples;     // as the set names them
   uint32_t devices = 0;                        // AL.2: devices mapped onto ours
   std::vector<std::string> skippedDevices;     // "Operator ×2", … (no counterpart: not imported)
+  std::vector<std::string> missingInstruments;  // "Bass (Operator)", …: a track or a rack's chain on it that is silent
   uint32_t deviceAutomation = 0;               // AL.3: device-parameter envelopes imported as lanes
   uint32_t macroMappings = 0, skippedMacroMappings = 0;  // AL.3: macro → parameter mappings made / not made
   std::vector<std::string> missingPlugins;     // AL.3: VST3 plug-ins not installed (imported as placeholders)

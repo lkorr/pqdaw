@@ -455,13 +455,45 @@ std::string RackInfo::macroName(uint32_t k) const {
 uint64_t rackWalks() noexcept { return walks; }
 
 std::vector<RackInfo> findRacks(const Project& p, const Track& t) {
+  std::optional<VoiceContexts> voices;
+  return findRacks(p, t, voices);
+}
+
+std::vector<RackInfo> findRacks(const Project& p, const Track& t, std::optional<VoiceContexts>& voices) {
   const TrackIndex ix(p, t);
   const auto sets = parallelSets(ix);
   std::vector<RackInfo> out;
   out.reserve(sets.size());
-  std::optional<VoiceContexts> voices;
   for (const auto& s : sets) out.push_back(makeInfo(p, ix, s, sets, voices));
   return out;
+}
+
+namespace {
+
+bool sameRackBlock(const Device& a, const Device& b) noexcept {
+  if (a.id != b.id || a.group != b.group || a.patch != b.patch || rackRole(a) != rackRole(b)) return false;
+  const DeviceValue *x = a.setting(kMacroSetting), *y = b.setting(kMacroSetting);
+  return (x == nullptr) == (y == nullptr) && (x == nullptr || x->value == y->value);
+}
+
+bool sameRackTracks(const std::vector<TrackPtr>& a, const std::vector<TrackPtr>& b) noexcept;
+
+bool sameRackTrack(const TrackPtr& a, const TrackPtr& b) noexcept {
+  if (a == b) return true;
+  if (a == nullptr || b == nullptr || a->id != b->id || a->devices.size() != b->devices.size()) return false;
+  for (size_t i = 0; i < a->devices.size(); ++i)
+    if (a->devices[i] != b->devices[i] && !sameRackBlock(*a->devices[i], *b->devices[i])) return false;
+  return sameRackTracks(a->children, b->children);
+}
+
+bool sameRackTracks(const std::vector<TrackPtr>& a, const std::vector<TrackPtr>& b) noexcept {
+  return std::equal(a.begin(), a.end(), b.begin(), b.end(), sameRackTrack);
+}
+
+}  // namespace
+
+bool sameRackBlocks(const Project& a, const Project& b) noexcept {
+  return sameRackTracks(a.tracks, b.tracks) && sameRackTracks(a.returns, b.returns) && sameRackTrack(a.master, b.master);
 }
 
 std::optional<RackInfo> rackOf(const Project& p, DeviceId id) {

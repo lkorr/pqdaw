@@ -35,6 +35,7 @@
 #include "pq/document/meta.h"
 #include "pq/document/panel.h"
 #include "pq/document/racks.h"
+#include "pq/document/scan_count.h"
 #include "pq/dsp/svf_design.h"
 #include "pq/meta/convolver.h"
 #include "pq/meta/imager.h"
@@ -4412,6 +4413,25 @@ bool mainInName(std::string_view param) noexcept { return param == kMainPort || 
 
 }  // namespace
 
+namespace {
+bool latencyAtom(const Device& d) noexcept { return d.patch == "atom:latency" || d.patch == "atom:lead"; }
+// What block `x` reports; `input(x, port)`: a latency atom's input (its cabled value block's units, else its own param).
+template <class Input>
+double ownLatency(const Device& x, Input&& input) {
+  if (!x.active) return 0.0;
+  if (latencyAtom(x)) return std::max(0.0, input(x, "frames") / 48000.0 + input(x, "time"));
+  if (isMetaDevice(x) && metaDeviceType(x) == meta::kImagerType) {
+    const DeviceValue* mode = x.setting(meta::kImagerModeSetting);
+    if (mode != nullptr && mode->value < 0.5) return dsp::kImagerLatencySeconds;
+  }
+  return 0.0;
+}
+double ownParam(const Device& x, std::string_view port) {
+  const DeviceValue* v = x.param(port);
+  return v != nullptr ? v->value : 0.0;
+}
+}  // namespace
+
 double reportedLatencySeconds(const Project& p, DeviceId d) {
   const DeviceLoc loc = findDevice(p, d);
   if (loc.device == nullptr) return 0.0;
@@ -4422,19 +4442,50 @@ double reportedLatencySeconds(const Project& p, DeviceId d) {
     for (const Wire& w : wiresOf(p))
       if (w.to == atom.id && w.param == port && !w.normal)
         if (const Device* src = findDevice(p, w.from).device; src != nullptr && isValueDevice(*src)) return valueBlockUnits(*src);
-    const DeviceValue* v = atom.param(port);
-    return v != nullptr ? v->value : 0.0;
+    return ownParam(atom, port);
   };
-  for (const Device* x : all) {
-    if (!x->active) continue;
-    if (x->patch == "atom:latency" || x->patch == "atom:lead")
-      worst = std::max(worst, input(*x, "frames") / 48000.0 + input(*x, "time"));
-    else if (x->patch == std::string(kMetaDevicePrefix) + std::string(meta::kImagerType)) {
-      const DeviceValue* mode = x->setting(meta::kImagerModeSetting);
-      if (mode != nullptr && mode->value < 0.5) worst = std::max(worst, dsp::kImagerLatencySeconds);
-    }
-  }
+  for (const Device* x : all) worst = std::max(worst, ownLatency(*x, input));
   return worst;
+}
+
+std::vector<ReportedLatency> reportedLatencies(const Project& p) {
+  detail::countScan(Scan::Latencies);
+  std::vector<ReportedLatency> out;
+  std::unordered_set<uint32_t> atoms;
+  forEachDevice(p, [&](const Device& d, const Track& t) {
+    if (!d.active || !(latencyAtom(d) || (isMetaDevice(d) && metaDeviceType(d) == meta::kImagerType))) return;
+    out.push_back({&t, &d, 0.0});
+    if (latencyAtom(d)) atoms.insert(d.id.value);
+  });
+  // The cables into the atoms' two inputs, in cable order, and the value blocks they start at.
+  struct In {
+    uint32_t to = 0;
+    bool time = false;
+    uint32_t from = 0;
+  };
+  std::vector<In> ins;
+  std::unordered_map<uint32_t, const Device*> sources;
+  if (!atoms.empty())
+    for (const Wire& w : wiresOf(p))
+      if (!w.normal && (w.param == "frames" || w.param == "time") && atoms.count(w.to.value) != 0 && w.from.valid()) {
+        ins.push_back({w.to.value, w.param == "time", w.from.value});
+        sources.emplace(w.from.value, nullptr);
+      }
+  if (!sources.empty())
+    forEachDevice(p, [&](const Device& d, const Track&) {
+      if (const auto it = sources.find(d.id.value); it != sources.end() && it->second == nullptr) it->second = &d;
+    });
+  std::unordered_map<uint32_t, const Device*> value[2];  // atom → the first value block into its frames / time
+  for (const In& i : ins)
+    if (const Device* src = sources.at(i.from); src != nullptr && isValueDevice(*src)) value[i.time ? 1 : 0].emplace(i.to, src);
+  auto input = [&](const Device& atom, std::string_view port) {
+    const auto& of = value[port == "time" ? 1 : 0];
+    const auto it = of.find(atom.id.value);
+    return it != of.end() ? valueBlockUnits(*it->second) : ownParam(atom, port);
+  };
+  for (ReportedLatency& r : out) r.seconds = ownLatency(*r.device, input);
+  std::erase_if(out, [](const ReportedLatency& r) { return !(r.seconds > 0.0); });
+  return out;
 }
 
 std::optional<MathInfo> mathInfo(const Project& p, DeviceId group) {

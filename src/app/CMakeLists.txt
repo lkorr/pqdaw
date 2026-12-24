@@ -43,6 +43,7 @@ pq_add_module(pq_app
     src/mts_esp.cpp  # VP.11: the MTS-ESP master (LibMTS loaded dynamically, the push thread)
     src/face_voices.cpp
     src/audio_output.cpp
+    src/stream_copy.cpp
     src/audio_manager.cpp
     src/resident_memory.cpp  # PF.9b: a hard working-set minimum while a stream runs
     src/user_settings.cpp

@@ -60,6 +60,7 @@
 #include <thread>
 
 #include "pq/app/resident_memory.h"
+#include "pq/app/stream_copy.h"
 #include "pq/core/aligned_buffer.h"
 #include "pq/core/result.h"
 #include "pq/dsp/tone_preview.h"
@@ -199,6 +200,8 @@ public:
   // stream is not suspended. hold / release on the UI thread, then tonePreviewChanged() (wakes a suspended stream).
   dsp::TonePreview& tonePreview() noexcept { return tonePreview_; }
   void tonePreviewChanged();
+  // DO.1: the copy of outputs 1/2 for programs that capture Windows audio (configure() on the UI thread).
+  StreamCopy& streamCopy() noexcept { return streamCopy_; }
   uint32_t cuePair() const noexcept { return cuePair_.load(std::memory_order_relaxed); }
   // ASIO: the driver's control panel. Errors when no ASIO stream is open.
   Status controlPanel();
@@ -243,6 +246,7 @@ private:
   // it lets go of the old engine. Taken before mutex_, never while waiting for the device.
   std::mutex engineMutex_;
   DeviceFactory factory_;
+  StreamCopy streamCopy_{factory_.create};  // DO.1
   ResidentMemory resident_;  // PF.9b: control thread (state() any)
   // Device (control thread; adapter_ also from AsioDevice's control thread in onStreamChanged, while the driver's
   // audio thread is stopped).

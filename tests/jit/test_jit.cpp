@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <immintrin.h>
 #include <string>
 #include <thread>
@@ -1344,6 +1345,176 @@ TEST_CASE("jit: stack bound: every stage function call stays within kMaxStackByt
                                               << " codes compiled at the final level), bound " << jit::kMaxStackBytes);
   CHECK(quick >= 30);
   CHECK(fallbacks == 0);
+}
+
+namespace {
+// The tracks' sends into one bus: per send its level's gain and one smoothed gain_add (what document/lower.cpp makes of a return);
+// `levels` false: the params are the gains.
+std::string sendBus(int sends, bool levels = true) {
+  std::string t = "patch Bus {\n  in x : audio\n  out y : audio\n";
+  for (int i = 0; i < sends; ++i) t += "  param s" + std::to_string(i) + (levels ? " = -6 [-70..6]\n" : " = 0.5 [0..1]\n");
+  t += "  a0 = x * 0\n";
+  for (int i = 0; i < sends; ++i) {
+    const std::string n = std::to_string(i), s = "s" + n;
+    t += "  a" + std::to_string(i + 1) + " = gain_add(a" + n + ", x, " + s + (levels ? " <= -70 ? 0 : db_to_gain(" + s + ")" : "") + ", 0.002)\n";
+  }
+  return t + "  y = a" + std::to_string(sends) + "\n}\n";
+}
+
+// The same bits as the interpreter while the params step every few blocks and rest in between.
+void playsAsInterpreted(const Compiled& c, const jit::CompileOptions& jo, jit::Compiler& with) {
+  Setup st(c, 0, 0);
+  st.paramAt = [](uint32_t slot, const ParamSlot& p, uint64_t t0, float base) {
+    const uint64_t step = t0 / 1280 + slot;  // every 20 blocks, each param another step: as it is, half way down, at the bottom
+    const auto bottom = static_cast<float>(p.hasRange ? p.rangeMin : 0.0);
+    return step % 3 == 0 ? base : step % 3 == 1 ? 0.5f * (base + bottom) : bottom;
+  };
+  for (const uint32_t block : {64u, 37u}) {
+    INFO(c.name << " block " << block);
+    const InterpRun interp = runInterp(st, 8000, block, 1024);
+    REQUIRE_MESSAGE(interp.error.empty(), interp.error);
+    const InterpRun run = runInterp(st, 8000, block, 1024, jitBuilder(jo, &with));
+    REQUIRE_MESSAGE(run.error.empty(), run.error);
+    CHECK(run.rtViolations == 0);
+    CHECK(bitDifferences(interp.streams, run.streams) == 0);
+  }
+}
+}  // namespace
+
+namespace {
+// While it lives, the lowest free address space is one gap of 64 KiB with everything within 8 GB of it taken (reserved only).
+struct SpaceInPieces {
+  static constexpr uintptr_t kGap = 64 * 1024, kSpan = uintptr_t{8} << 30;
+  std::vector<void*> taken;
+  bool apart = false;  // the system gives the gap first, then what is past the taken space
+  SpaceInPieces() {
+    taken.reserve(4096);
+    void* const gap = VirtualAlloc(nullptr, kGap, MEM_RESERVE, PAGE_NOACCESS);
+    const uintptr_t at0 = reinterpret_cast<uintptr_t>(gap), limit = at0 + kSpan;
+    for (uintptr_t at = at0 > kSpan ? at0 - kSpan : kGap; at < limit;) {
+      MEMORY_BASIC_INFORMATION m{};
+      if (VirtualQuery(reinterpret_cast<void*>(at), &m, sizeof m) == 0) break;
+      const uintptr_t base = reinterpret_cast<uintptr_t>(m.BaseAddress), end = base + m.RegionSize;
+      const uintptr_t from = (std::max(at, base) + kGap - 1) / kGap * kGap, to = std::min(end, limit);
+      if (m.State == MEM_FREE && to >= from + kGap)
+        if (void* r = VirtualAlloc(reinterpret_cast<void*>(from), (to - from) / kGap * kGap, MEM_RESERVE, PAGE_NOACCESS)) taken.push_back(r);
+      at = end;
+    }
+    VirtualFree(gap, 0, MEM_RELEASE);
+    void* const first = VirtualAlloc(nullptr, kGap, MEM_RESERVE, PAGE_NOACCESS);
+    void* const second = VirtualAlloc(nullptr, kGap, MEM_RESERVE, PAGE_NOACCESS);
+    const uintptr_t x = reinterpret_cast<uintptr_t>(first), y = reinterpret_cast<uintptr_t>(second);
+    apart = x != 0 && y != 0 && (x > y ? x - y : y - x) > (uintptr_t{4} << 30);
+    if (first != nullptr) VirtualFree(first, 0, MEM_RELEASE);
+    if (second != nullptr) VirtualFree(second, 0, MEM_RELEASE);
+  }
+  ~SpaceInPieces() {
+    for (void* r : taken) VirtualFree(r, 0, MEM_RELEASE);
+  }
+};
+}  // namespace
+
+TEST_CASE("jit: code linked where the free address space is in pieces more than 4 GB apart plays, compiled or from the cache") {
+  // An object's unwind records name its code and its unwind info as 32-bit offsets. With a block of memory per section they
+  // could be further apart than that in a process of several GB, and LLVM then ends the process ("relocation requires an
+  // ordered section layout": the fuzz of the song of ticket 2026-12-24_12-35-59).
+  const Compiled c = compileText(mixedChain(40)), other = compileText(mixedChain(5));
+  const std::filesystem::path dir = std::filesystem::temp_directory_path() / ("pq_jit_pieces_" + std::to_string(GetCurrentProcessId()));
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+  jit::CompilerConfig cached;
+  cached.cache.dir = dir;
+  {
+    auto first = jit::Compiler::create(cached);
+    REQUIRE(first.ok());
+    REQUIRE(first.value()->compile(c.sched, {}).ok());  // (into the cache)
+  }
+  for (const bool disk : {false, true}) {
+    CAPTURE(disk);
+    auto open = jit::Compiler::create(disk ? cached : jit::CompilerConfig{});
+    REQUIRE(open.ok());
+    REQUIRE(open.value()->compile(other.sched, {}).ok());  // (its own allocations are made before the space is taken)
+    const uint64_t hits = open.value()->counters().diskHits;
+    bool apart = false;
+    auto img = [&] {
+      const SpaceInPieces pieces;
+      apart = pieces.apart;
+      return open.value()->compile(c.sched, {});
+    }();
+    CHECK(apart);
+    REQUIRE_MESSAGE(img.ok(), (img.ok() ? std::string() : img.error().message));
+    CHECK((open.value()->counters().diskHits > hits) == disk);
+    playsAsInterpreted(c, {}, *open.value());
+  }
+  std::filesystem::remove_all(dir, ec);
+}
+
+TEST_CASE("jit: a first image refused for its stack with its callees is compiled at the final level, not left to the interpreter") {
+  // The unit of ticket 2026-12-24_12-35-59: its quick code kept the bound alone and passed it (131456 of 131072 bytes) with the
+  // part it calls: the compile failed and the unit was interpreted for good. The bound is lowered to one byte under what the
+  // quick image of this chain uses, so its deepest call (a stage function + a part) is refused and neither of them alone is.
+  const Compiled c = compileText(mixedChain(300));
+  jit::CompilerConfig cfg;
+  cfg.tierInstructions = 0;
+  auto open = jit::Compiler::create(cfg);
+  REQUIRE(open.ok());
+  jit::CompileOptions first;
+  first.quickFirst = true;
+  jit::CompileStats quick, full;
+  REQUIRE(open.value()->compile(c.sched, first, &quick).ok());
+  REQUIRE(quick.quickTier);
+  CHECK(quick.stackRetries == 0);
+  REQUIRE(compiler().compile(c.sched, {}, &full).ok());
+  REQUIRE(full.stackBytes < quick.stackBytes);
+  cfg.maxStackBytes = quick.stackBytes - 1;
+  auto tight = jit::Compiler::create(cfg);
+  REQUIRE(tight.ok());
+  jit::CompileStats st;
+  auto img = tight.value()->compile(c.sched, first, &st);
+  REQUIRE_MESSAGE(img.ok(), (img.ok() ? std::string() : img.error().message));
+  CHECK(st.stackRetries == 1);
+  CHECK_FALSE(st.quickTier);
+  CHECK_FALSE(st.refine);  // nothing better to compile later
+  CHECK(st.stackBytes <= cfg.maxStackBytes);
+  playsAsInterpreted(c, first, *tight.value());
+  // Too deep at the final level too: refused, with the reason.
+  cfg.maxStackBytes = 8;
+  auto none = jit::Compiler::create(cfg);
+  REQUIRE(none.ok());
+  auto refused = none.value()->compile(c.sched, first);
+  REQUIRE_FALSE(refused.ok());
+  CHECK(refused.error().message.find("bytes of stack") != std::string::npos);
+}
+
+TEST_CASE("jit: 130 sends into one bus compile at both tiers and play what the interpreter plays") {
+  const Compiled c = compileText(sendBus(130));
+  jit::CompilerConfig cfg;
+  cfg.tierInstructions = 0;
+  auto tiered = jit::Compiler::create(cfg);
+  REQUIRE(tiered.ok());
+  jit::CompileOptions first;
+  first.quickFirst = true;
+  jit::CompileStats quick, full;
+  auto img = tiered.value()->compile(c.sched, first, &quick);
+  REQUIRE_MESSAGE(img.ok(), (img.ok() ? std::string() : img.error().message));
+  REQUIRE(compiler().compile(c.sched, {}, &full).ok());
+  MESSAGE("130 sends: first image " << quick.stackBytes << " B of stack (" << quick.stackRetries << " retries), final "
+                                    << full.stackBytes << " B, " << full.irInstructions << " IR instructions");
+  CHECK(quick.stackBytes <= jit::kMaxStackBytes);
+  CHECK(full.stackBytes <= jit::kMaxStackBytes);
+  playsAsInterpreted(c, {}, compiler());
+  playsAsInterpreted(c, first, *tiered.value());
+}
+
+TEST_CASE("jit: a loop holds at most a few smoothed gains: a bus of 130 sends needs no more stack than one of 16") {
+  // Before, 256 gains were one loop: its stack grew with the sends (22.5 KB for a return of 129 stereo ones).
+  jit::CompileStats few, many;
+  REQUIRE(compiler().compile(withoutRamps(compileText(sendBus(16, false))).sched, {}, &few).ok());
+  REQUIRE(compiler().compile(withoutRamps(compileText(sendBus(130, false))).sched, {}, &many).ok());
+  MESSAGE("16 sends: " << few.stackBytes << " B of stack, " << few.irInstructions << " IR; 130: " << many.stackBytes << " B, "
+                       << many.irInstructions << " IR");
+  CHECK(many.stackBytes <= 2 * few.stackBytes + 1024);
+  playsAsInterpreted(compileText(sendBus(130, false)), {}, compiler());  // the gains moving and resting, with their ramps
 }
 
 namespace {

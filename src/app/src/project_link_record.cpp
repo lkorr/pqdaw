@@ -7,6 +7,7 @@
 #include <ctime>
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -261,9 +262,11 @@ void ProjectLink::syncRecordInputs(const doc::Project& p, bool force) {  // UI t
   std::vector<uint16_t> channels;
   std::vector<uint32_t> sources;
   uint32_t used = 0;  // T6.7b
+  std::optional<doc::AudioInCables> cables;  // (made at the first audio track without an Ext. In: one walk for all of them)
   doc::forEachTrack(p, [&](const doc::Track& t, const doc::Track*) {
     if (t.kind != doc::TrackKind::Audio) return;
-    const bool cable = t.mixer.audioIn.none() && doc::audioInWireOf(p, t.id) != nullptr;
+    if (t.mixer.audioIn.none() && !cables) cables.emplace(p);
+    const bool cable = t.mixer.audioIn.none() && cables->of(t.id) != nullptr;
     if (t.mixer.audioIn.none() && !cable) return;
     if (cable && t.mixer.monitor != doc::MonitorMode::In) {  // BR22.M: not heard: no gate in its patch, only the take
       if (t.mixer.arm && t.active && slotForTrack(t.id) != kNoSlot) sources.push_back(slotForTrack(t.id));
@@ -388,12 +391,13 @@ void ProjectLink::record(Ticks from) {  // UI thread
   const std::filesystem::path dir = pathFromUtf8(recordDir());
   const std::string when = stamp();
   std::vector<std::filesystem::path> taken;  // M6 review L11: two tracks of one session never share a file
+  const doc::AudioInCables cables(*current_);
   doc::forEachTrack(*current_, [&](const doc::Track& t, const doc::Track*) {
     if (!armed(t) || !t.active) return;  // KB.1: the auto-armed MIDI track records too (Live)
     RecordingTrack rt;
     rt.track = t.id;
     // RT.2: recording a cable (an internal source: the track's clip slot), a stereo file named after its source.
-    const doc::Wire* cable = t.kind == doc::TrackKind::Audio && t.mixer.audioIn.none() ? doc::audioInWireOf(*current_, t.id) : nullptr;
+    const doc::Wire* cable = t.kind == doc::TrackKind::Audio && t.mixer.audioIn.none() ? cables.of(t.id) : nullptr;
     const uint32_t source = cable != nullptr ? slotForTrack(t.id) : kNoSlot;
     if (t.kind == doc::TrackKind::Audio && (!t.mixer.audioIn.none() || source != kNoSlot)) {
       rt.audio = true;

@@ -20,6 +20,8 @@
 #include "pq/document/modules.h"
 #include "pq/document/modules_effects.h"
 #include "pq/document/lower.h"
+#include "pq/document/plugin_devices.h"
+#include "pq/document/scan_count.h"
 #include "pq/document/store.h"
 #include "pq/meta/envelope.h"
 #include "pq/graph/parse.h"
@@ -416,4 +418,36 @@ TEST_CASE("devices: the store refuses params, foreign settings and meta state on
   CHECK_FALSE(c.store.dispatch(SetDeviceSetting{c.inst, "zeta", 1.0}).ok());
   CHECK_FALSE(c.store.dispatch(AddMetaInstance{c.inst, "acc1", defaultMetaInstance(pq::meta::envelopeType())}).ok());
   CHECK((c.store.current() == s0));
+}
+
+TEST_CASE("VP.4 a plugin's patch has every param with its own label and default, its list searched for none of them") {
+  PluginRef ref;
+  ref.format = "vst3", ref.uid = "many", ref.name = "Many", ref.mainIn = 2, ref.mainOut = 2;
+  for (uint32_t i = 0; i < 500; ++i) {
+    PluginParamRef p;
+    p.id = (i * 7919u) % 100003u;  // (not in order, as plugins have them)
+    p.name = "Param " + std::to_string(i);
+    p.defaultValue = static_cast<double>(i) / 500.0;
+    ref.params.push_back(std::move(p));
+  }
+  const Device d = makePluginDevice(ref, false);
+  const uint64_t from = scans(Scan::PluginParams);
+  const pq::graph::Patch* patch = library().patchOf(d);
+  CHECK(scans(Scan::PluginParams) == from);
+  REQUIRE(patch != nullptr);
+  size_t k = 0;
+  for (pq::graph::NodeIndex n = 0; n < patch->nodeCount(); ++n) {
+    if (patch->node(n).kind != pq::graph::NodeKind::Param) continue;
+    REQUIRE(k < ref.params.size());
+    CAPTURE(k);
+    CHECK(patch->nodeName(n) == pluginParamName(ref.params[k].id));
+    CHECK((patch->paramDecl(n).defaultValue == pq::graph::Constant::real(ref.params[k].defaultValue)));
+    ++k;
+  }
+  CHECK(k == ref.params.size());
+  const uint32_t two[] = {ref.params[3].id, 99999999u};  // few: looked up one by one; an id it has not: null
+  const pq::graph::Patch some = pluginCalleePatch(d, two, 1, 0);
+  size_t params = 0;
+  for (pq::graph::NodeIndex n = 0; n < some.nodeCount(); ++n) params += some.node(n).kind == pq::graph::NodeKind::Param ? 1u : 0u;
+  CHECK(params == 2);
 }

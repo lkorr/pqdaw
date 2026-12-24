@@ -64,6 +64,8 @@
 namespace pq::doc {
 
 // A chain is a group: its id is the group's DeviceId (the views' name for it).
+struct VoiceContexts;  // pq/document/instrument_groups.h
+
 using ChainId = DeviceId;
 
 inline constexpr uint32_t kMacroCount = 16;
@@ -202,6 +204,14 @@ struct RackInfo {
 
 // The racks of track `t` (outermost first: a rack nested inside a chain comes after it).
 std::vector<RackInfo> findRacks(const Project& p, const Track& t);
+// The same for several tracks of one document: `voices` is `p`'s voiceContexts (instrument_groups.h), a walk of the whole
+// project, made at the first rack that asks and kept by the caller for the next track.
+std::vector<RackInfo> findRacks(const Project& p, const Track& t, std::optional<VoiceContexts>& voices);
+// Whether `a` and `b` have the same blocks as far as racks go: the same tracks, in each the same blocks in the same order,
+// groups, roles and macro slots, whatever their values. With the same cable ends (sameWireEnds) the racks then have the same
+// chains, macros and mappings; their values, and whether notes play them (RackInfo::instrument), are not compared. Told by
+// object identity where the documents share a track or a block, so after an edit it costs a comparison of pointers.
+bool sameRackBlocks(const Project& a, const Project& b) noexcept;
 // The rack that `id` (a chain group, a macro, the selector) belongs to; nullopt: none.
 std::optional<RackInfo> rackOf(const Project& p, DeviceId id);
 // The rack whose chain `d` is (nullopt: `d` is no rack chain; told without indexing the track, so asking about each block of

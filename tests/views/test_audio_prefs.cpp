@@ -149,6 +149,31 @@ TEST_CASE("prefs: each chooser applies exactly its choice, once") {
   CHECK(w.statusText().find("128 samples") != std::string::npos);
 }
 
+TEST_CASE("prefs (DO.1): Stream Copy: off by default, offers the Windows outputs while an ASIO device plays; hidden on shared WASAPI") {
+  Prefs p;
+  PreferencesWindow& w = p.open();
+  Dropdown* copy = w.streamCopyChooser();
+  CHECK(w.find("body/audio/copy")->visible());
+  CHECK(copy->index() == 0);
+  CHECK(copy->items()[0] == "Off");
+  std::vector<AudioDeviceEntry> outs = p.port.outputDevices(AudioDriverType::WasapiShared);
+  std::erase_if(outs, [](const AudioDeviceEntry& e) { return e.id.empty(); });  // ("System default" may be what one listens to)
+  REQUIRE_FALSE(outs.empty());
+  REQUIRE(copy->items().size() == outs.size() + 1);
+  p.pick(copy, 1);
+  REQUIRE(p.port.applied.size() == 1);
+  CHECK(p.port.applied[0].streamCopy == outs[0].id);
+  CHECK(p.port.applied[0].streamCopyName == outs[0].name);
+  CHECK(p.port.applied[0].driver == AudioDriverType::Asio);
+  CHECK(copy->index() == 1);
+  p.pick(copy, 0);
+  REQUIRE(p.port.applied.size() == 2);
+  CHECK(p.port.applied[1].streamCopy.empty());
+  CHECK(p.port.applied[1].streamCopyName.empty());
+  p.pick(w.driverChooser(), p.itemIndex(w.driverChooser(), "WASAPI (shared)"));
+  CHECK_FALSE(w.find("body/audio/copy")->visible());
+}
+
 TEST_CASE("prefs (MT.1): Audio Threads offers Auto (the port's count) and 1 … the most; a choice applies it, once") {
   Prefs p;
   PreferencesWindow& w = p.open();

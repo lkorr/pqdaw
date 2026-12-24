@@ -26,8 +26,10 @@
 
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "pq/core/result.h"
@@ -65,6 +67,19 @@ struct AudioFrom {
 const Wire* audioInWireOf(const Project& p, TrackId track) noexcept;
 // `track`'s Audio In source, read back from the wire (or Mixer::audioIn). None for a track that is not an audio track.
 AudioFrom audioFromOf(const Project& p, TrackId track);
+// The same for track `t` of `p` whose cable is known (audioInWireOf's answer): for one track after another, with AudioInCables.
+AudioFrom audioFromOf(const Project& p, const Track& t, const Wire* cable);
+
+// The cables onto every track's Audio In, found in one walk of the project's cables: audioInWireOf for many tracks. It points
+// into `p`, which must outlive it.
+class AudioInCables {
+public:
+  explicit AudioInCables(const Project& p);
+  const Wire* of(TrackId track) const noexcept;  // null: none
+  std::span<const std::pair<uint32_t, const Wire*>> all() const noexcept { return byTrack_; }  // by track id, one a track
+private:
+  std::vector<std::pair<uint32_t, const Wire*>> byTrack_;
+};
 
 // What audio track `track` may record from — the menus' filter (RT.3: leave refused entries out) and the edits' check.
 // Built once per menu (one pass over tracks and wires); each query is a hash lookup plus, for a device start, its

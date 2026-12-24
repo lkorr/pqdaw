@@ -3602,16 +3602,29 @@ void ProjectLink::deliverJit(void* self, const engine::BackgroundJob& job, Resul
     return d.topology && std::find(d.waiting.begin(), d.waiting.end(), job.schedule) != d.waiting.end() ? &d : nullptr;
   };
   if (!img.ok()) {
-    std::fprintf(stderr, "pqdaw: JIT: %s (the unit stays %s)\n", img.error().message.c_str(),
+    std::string who;  // the unit's name: its tracks' ("" when it was recompiled or removed meanwhile)
+    {
+      std::lock_guard lock(link.compileMutex_);
+      const uint32_t u = link.compiler_->unitOf(job.schedule.get());
+      if (u < link.compiler_->partition().units.size()) who = link.compiler_->partition().units[u].name;
+    }
+    constexpr size_t kMaxName = 60;  // (a merged unit names every member)
+    if (who.size() > kMaxName) {
+      size_t n = kMaxName;
+      while (n > 0 && (static_cast<unsigned char>(who[n]) & 0xC0u) == 0x80u) --n;  // (not inside a UTF-8 character)
+      who = who.substr(0, n) + "...";
+    }
+    const std::string named = who.empty() ? std::string() : " ('" + who + "')";
+    std::fprintf(stderr, "pqdaw: JIT%s: %s (the unit stays %s)\n", named.c_str(), img.error().message.c_str(),
                  job.refine ? "on its first JIT image" : "interpreted");
     count([&](JitStats& st) { ++(job.refine ? st.refineErrors : st.errors); });
-    link.setError("JIT: " + img.error().message);
+    link.setError("JIT" + named + ": " + img.error().message);
     // AQ.21: interpreted is several times the CPU, and only stderr knew. (toUi runs in place without a compile thread:
     // this is the JIT's worker.)
     if (!job.refine && link.cfg_.compileThread)
-      link.toUi([&link, why = img.error().message] {
+      link.toUi([&link, why = img.error().message, track = who.empty() ? std::string("A track") : "'" + who + "'"] {
         if (link.ctx_ != nullptr)
-          link.ctx_->setStatus("A track plays in slow mode and costs more CPU: its compiled code could not be made (" + why +
+          link.ctx_->setStatus(track + " plays in slow mode and costs more CPU: its compiled code could not be made (" + why +
                                "). Starting pqdaw again may help; please report it (F12)");
       });
     std::lock_guard lock(link.compileMutex_);

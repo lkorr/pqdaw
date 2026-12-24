@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <unordered_map>
 
 #include "pq/graph/atoms.h"
 
@@ -154,13 +155,31 @@ uint64_t mix(uint64_t h, uint64_t v) noexcept {
 graph::Patch pluginCalleePatch(const Device& d, std::span<const uint32_t> exposed, uint32_t slot, uint32_t latency) {
   const bool effect = d.kind != DeviceKind::Instrument;
   const bool sidechain = d.plugin != nullptr && d.plugin->sidechainIn > 0 && effect;
+  // Each exposed param's description (null: the plugin has none). A library's entry exposes all of a plugin's thousands of
+  // params: by id then, the first of an id as PluginRef::param finds it.
+  std::vector<const PluginParamRef*> refs(exposed.size(), nullptr);
+  if (d.plugin != nullptr) {
+    constexpr size_t kFew = 8;
+    std::unordered_map<uint32_t, const PluginParamRef*> byId;
+    if (exposed.size() > kFew) {
+      byId.reserve(d.plugin->params.size());
+      for (const PluginParamRef& x : d.plugin->params) byId.emplace(x.id, &x);
+    }
+    for (size_t k = 0; k < exposed.size(); ++k) {
+      if (exposed.size() <= kFew) {
+        refs[k] = d.plugin->param(exposed[k]);
+      } else if (const auto it = byId.find(exposed[k]); it != byId.end()) {
+        refs[k] = it->second;
+      }
+    }
+  }
   uint64_t h = mix(0, slot);
   h = mix(h, latency);
   h = mix(h, effect ? 1u : 2u);
   h = mix(h, sidechain ? 1u : 0u);
-  for (uint32_t id : exposed) {
-    h = mix(h, id);
-    const PluginParamRef* pr = d.plugin ? d.plugin->param(id) : nullptr;
+  for (size_t k = 0; k < exposed.size(); ++k) {
+    h = mix(h, exposed[k]);
+    const PluginParamRef* pr = refs[k];
     h = mix(h, pr != nullptr ? std::hash<double>{}(pr->defaultValue) : 0u);
     h = mix(h, pr != nullptr ? static_cast<uint64_t>(pr->steps) : 0u);
   }
@@ -196,7 +215,7 @@ graph::Patch pluginCalleePatch(const Device& d, std::span<const uint32_t> expose
     konst(static_cast<double>(pid >> 16), in);
     konst(static_cast<double>(pid & 0xFFFFu), static_cast<uint16_t>(in + 1));
     graph::ParamDecl decl;
-    const PluginParamRef* pr = d.plugin ? d.plugin->param(pid) : nullptr;
+    const PluginParamRef* pr = refs[k];
     decl.defaultValue = graph::Constant::real(pr != nullptr ? std::clamp(pr->defaultValue, 0.0, 1.0) : 0.0);
     decl.hasRange = true;
     decl.rangeMin = graph::Constant::real(0.0);

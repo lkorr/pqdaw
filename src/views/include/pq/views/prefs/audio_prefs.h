@@ -178,6 +178,9 @@ struct AudioSettings {
   // MT.1: the engine's audio threads ("Audio Threads"): 0 = Auto (AudioThreadInfo::autoThreads), else 1 … maxThreads.
   // Applied when the stream (re)starts.
   uint32_t audioThreads = 0;
+  // DO.1 ("Stream Copy"): a WASAPI output that gets a copy of the master while an ASIO or exclusive device plays it, for
+  // programs that share the window with its sound (Discord, OBS); "" = off. Its display name.
+  std::string streamCopy, streamCopyName;
   bool operator==(const AudioSettings&) const = default;
 };
 
@@ -433,7 +436,7 @@ public:
 // BR22.A: a floating window (ui::FloatingWindow): its title moves it, the app under it works, a press outside leaves it open.
 class PreferencesWindow : public ui::FloatingWindow {
 public:
-  static constexpr float kWidth = 640.0f, kHeight = 568.0f;  // logical px: as opened, and the least
+  static constexpr float kWidth = 640.0f, kHeight = 595.0f;  // logical px: as opened, and the least
   // `ctx` null: the Audio tab only (no Library tab).
   explicit PreferencesWindow(AudioPrefsPort& port, ViewContext* ctx = nullptr);
   ~PreferencesWindow() override;
@@ -460,6 +463,7 @@ public:
   ui::Dropdown* bufferChooser() const noexcept { return buffer_; }
   ui::Dropdown* outputChannelsChooser() const noexcept { return outChannels_; }
   ui::Dropdown* cueChooser() const noexcept { return cue_; }  // T5.10
+  ui::Dropdown* streamCopyChooser() const noexcept { return copy_; }  // DO.1
   ui::Dropdown* threadsChooser() const noexcept { return threads_; }  // MT.1
   ui::Toggle* toneToggle() const noexcept { return tone_; }
   ui::DragBox* toneVolume() const noexcept { return toneDb_; }
@@ -576,7 +580,10 @@ private:
   std::vector<AudioDeviceEntry> outputs_, inputs_;
   std::vector<uint32_t> rates_, buffers_, outCounts_;
   ui::Dropdown *driver_ = nullptr, *output_ = nullptr, *input_ = nullptr, *rate_ = nullptr, *buffer_ = nullptr,
-               *outChannels_ = nullptr, *cue_ = nullptr, *threads_ = nullptr;
+               *outChannels_ = nullptr, *cue_ = nullptr, *threads_ = nullptr,
+               *copy_ = nullptr;
+  ui::Widget* copyRow_ = nullptr;  // DO.1
+  std::vector<AudioDeviceEntry> copies_;
   ui::Widget *outputRow_ = nullptr, *inputRow_ = nullptr, *panelRow_ = nullptr;
   ui::Label *outputLabel_ = nullptr, *statusLabel_ = nullptr, *latency_ = nullptr, *cpu_ = nullptr;
   CpuLoadCursor cpuCursor_;  // PX.1

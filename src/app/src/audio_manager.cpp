@@ -110,6 +110,7 @@ AudioDeviceManager::AudioDeviceManager(ProjectLink& link, const views::AudioSett
   output_ = std::make_unique<AudioOutput>(link_->engine(), c, hooks_.factory);
   output_->setCuePair(settings_.cueOutput);
   output_->setNotify(&AudioDeviceManager::onOutput, this);
+  applyStreamCopy();
   link_->setInputUseListener([this] { onInputUse(); });  // T6.7b
   if (hooks_.persist) flatten_ = loadFlattenPrefs(hooks_.settingsPath.empty() ? userSettingsPath() : hooks_.settingsPath);
   applyFlatten();
@@ -331,7 +332,15 @@ void AudioDeviceManager::open(const views::AudioSettings& s) {
   c.sampleRate = engineRate(*link_);  // what the engine actually runs at (a failed rebuild kept the old rate)
   settings_.sampleRate = c.sampleRate;
   output_->reconfigure(c);
+  applyStreamCopy();
   opening_ = false;
+}
+
+void AudioDeviceManager::applyStreamCopy() {
+  // Shared WASAPI is heard by those programs already, and an endpoint in exclusive use has no room for a second stream.
+  const bool wanted = settings_.driver == AudioDriverType::Asio ||
+                      (settings_.driver == AudioDriverType::WasapiExclusive && settings_.streamCopy != settings_.outputDevice);
+  output_->streamCopy().configure(wanted ? settings_.streamCopy : std::string(), engineRate(*link_));
 }
 
 void AudioDeviceManager::apply(const views::AudioSettings& in) {
@@ -340,12 +349,15 @@ void AudioDeviceManager::apply(const views::AudioSettings& in) {
   const OutputStatus st = output_->status();
   const bool noDevice = st.state == OutputStatus::State::Fallback || st.state == OutputStatus::State::Closed;
   if (s == settings_ && !noDevice) return;
-  {  // T5.10: only the cue pair changed: no reopen
+  {  // T5.10, DO.1: only the cue pair or the stream copy changed: no reopen
     views::AudioSettings sameCue = s;
     sameCue.cueOutput = settings_.cueOutput;
+    sameCue.streamCopy = settings_.streamCopy;
+    sameCue.streamCopyName = settings_.streamCopyName;
     if (sameCue == settings_ && !noDevice) {
       settings_ = s;
       output_->setCuePair(s.cueOutput);
+      applyStreamCopy();
       save();
       if (listener_) listener_();
       return;
@@ -479,6 +491,7 @@ views::AudioStatus AudioDeviceManager::status() {
   }
   a.deviceName = st.deviceName;
   a.message = st.message.empty() ? lastError_ : st.message;
+  if (const std::string e = output_->streamCopy().error(); !e.empty()) a.message += (a.message.empty() ? "Stream Copy: " : "; Stream Copy: ") + e;  // DO.1
   const engine::StreamInfo& si = st.stream;
   a.sampleRate = si.sampleRate;
   a.bufferFrames = si.bufferFrames;
