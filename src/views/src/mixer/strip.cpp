@@ -925,7 +925,6 @@ void MixerStrip::paint(PaintContext& ctx) {
 void MixerStrip::paintOver(PaintContext& ctx) {
   if (!ctx.res.theme) return;
   const Theme& th = *ctx.res.theme;
-  if (selected_) selected_track::frame(ctx.dl, th, {rect().x, rect().y, rect().w - std::max(1, ctx.scale.px(1.0f)), rect().h}, ctx.scale);
   paintMidiMap(ctx);  // MM.1
   if (!automated_) return;
   const float size = static_cast<float>(std::max(2, ctx.scale.px(4.0f)));

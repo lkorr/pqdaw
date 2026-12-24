@@ -520,9 +520,9 @@ void ProjectCanvas::paintFoldedHeader(ui::PaintContext& ctx, uint32_t bi, bool d
     if (b.folded) dl.addRectFilled(snapRect(deviceRect(pp.laneX0 + dx - shift, br.y0, pp.laneX1 - pp.laneX0, b.h)), th.arrangement.lane);
   }
   const Rect h = snapRect(deviceRect(b.headX0 + dx, br.y0, b.headX1 - b.headX0, br.y1 - br.y0));
-  const bool picked = view_.trackPicked(b.track);  // BR25.B: framed as its header in the arrangement is
-  const auto framed = [&] {
-    if (picked) selected_track::frame(dl, th, toIRect(h), ctx.scale);
+  const bool picked = view_.trackPicked(b.track);  // BR25.B: marked as its header in the arrangement is
+  const auto mark = [&] {
+    if (picked) selected_track::bar(dl, th, toIRect(h), ctx.scale);
   };
   dl.addRectFilled(h, picked ? selected_track::body(th, th.surface.panel) : th.surface.panel);
   const float titleH = std::min(h.y1 - h.y0, std::round(metrics::kTitle * s));
@@ -547,17 +547,17 @@ void ProjectCanvas::paintFoldedHeader(ui::PaintContext& ctx, uint32_t bi, bool d
     const ui::Vec2 pts[3] = {{a.x0 + w * 0.2f, a.y0 + g * 0.72f}, {a.x0 + w * 0.5f, a.y0 + g * 0.32f}, {a.x0 + w * 0.8f, a.y0 + g * 0.55f}};
     ui::smoothPolyline(dl, pts, 3, ink, lw);
   }
-  if (ctx.res.uiFonts == nullptr || ctx.res.text == nullptr) return framed();
+  if (ctx.res.uiFonts == nullptr || ctx.res.text == nullptr) return mark();
   // The name stays readable zoomed out: over the header's whole height once the title row is too thin for it.
   const ui::FontId font = ctx.res.uiFonts->small;
   const auto px = static_cast<float>(ctx.res.text->metrics(font).pixelSize);
   const float x = h.x0 + std::round((toggle ? 36.0f : buttons ? 21.0f : 4.0f) * (buttons ? s : us));
-  if (h.y1 - h.y0 < px + 2.0f || h.x1 - x < 12.0f * us) return framed();
+  if (h.y1 - h.y0 < px + 2.0f || h.x1 - x < 12.0f * us) return mark();
   if (titleH < px + 2.0f) dl.addRectFilled({h.x0, h.y0, h.x1, h.y0 + px + 2.0f}, col);
   std::string label = b.name;
   if (!b.active) label += "  (deactivated)";
   paint::text(ctx, font, toIRect({x, h.y0, h.x1 - 3.0f * us, h.y0 + std::max(titleH, px + 2.0f)}), label, ink, ui::TextAlign::Left);
-  framed();
+  mark();
 }
 
 // CI.2: the header column, over the lanes and (at the canvas's right edge) over the blocks it covers: an unfolded band's
@@ -628,10 +628,12 @@ void ProjectCanvas::paintUnderlay(ui::PaintContext& ctx) {
       continue;
     }
     dl.addRectFilled(r, ui::lerp(th.circuit.background, col, dim ? 0.05f : 0.15f));
-    if (!dim) dl.addRectFilled({r.x0, r.y0, r.x1, std::min(r.y1, std::round(r.y0 + stripH))}, ui::lerp(th.circuit.background, col, 0.30f));
+    const bool picked = !pp.mixerColumn && view_.trackPicked(b.track);  // BR25.B (with the column its header there is marked)
+    const Rect strip{r.x0, r.y0, r.x1, std::min(r.y1, std::round(r.y0 + stripH))};
+    const Rgba ground = ui::lerp(th.circuit.background, col, dim ? 0.05f : 0.30f);
+    if (!dim || picked) dl.addRectFilled(strip, picked ? selected_track::body(th, ground) : ground);
     dl.addRectFilled({r.x0, r.y0, r.x0 + bar, r.y1}, dim ? ui::mulAlpha(col, 0.4f) : col);
-    if (!pp.mixerColumn && view_.trackPicked(b.track))  // BR25.B (with the column its header there is framed)
-      selected_track::frame(dl, th, toIRect({r.x0, r.y0, r.x1, std::min(r.y1, std::round(r.y0 + stripH))}), ctx.scale);
+    if (picked) selected_track::bar(dl, th, toIRect(strip), ctx.scale);
     // The name in the title strip, at every zoom where the strip is readable (the overview's labels).
     if (names) {
       const ui::FontId font = ctx.res.uiFonts->small;

@@ -187,7 +187,7 @@ void TrackHeader::paint(PaintContext& ctx) {
   DrawList& dl = ctx.dl;
   const float x0 = static_cast<float>(r.x), y0 = static_cast<float>(r.y);
   const float x1 = static_cast<float>(r.right()), y1 = static_cast<float>(r.bottom());
-  // Lighter while clips or a time in the track are selected (Live); BR25.B: tinted and framed when the track itself is.
+  // Lighter while clips or a time in the track are selected (Live); BR25.B: tinted when the track itself is.
   dl.addRectFilled({x0, y0, x1, y1 - 1.0f}, alone_      ? selected_track::body(th, th.arrangement.header)
                                             : selected_ ? th.mixer.selected
                                                         : th.arrangement.header);
@@ -215,7 +215,7 @@ void TrackHeader::paint(PaintContext& ctx) {
 
 void TrackHeader::paintOver(PaintContext& ctx) {
   const IRect r = rect();
-  if (alone_ && ctx.res.theme != nullptr) selected_track::frame(ctx.dl, *ctx.res.theme, {r.x, r.y, r.w, r.h - 1}, ctx.scale);
+  if (alone_ && ctx.res.theme != nullptr) selected_track::bar(ctx.dl, *ctx.res.theme, {r.x, r.y, r.w, r.h - 1}, ctx.scale);
 }
 
 IRect TrackHeader::freezeBadgeRect() const noexcept { return frozen_ ? renderMarkRect() : IRect{}; }

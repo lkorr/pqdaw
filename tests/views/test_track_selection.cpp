@@ -323,47 +323,91 @@ TEST_CASE("track selection (BR25.B): the menu of a right-clicked header has Cut,
 
 // ---- how it looks --------------------------------------------------------------------------------------------------------
 
-TEST_CASE("render (BR25.B): a selected track is framed in the focus colour and its lane tinted all along, on dark and pale themes; not one with a clip selected") {
+TEST_CASE("render (BR25.B, LK.1): a selected track is tinted in the focus colour, header, lane and mixer strip, with a narrow bar at the header's left and no frame, on dark and pale themes; not one with a clip selected") {
   TracksFixture f;
   REQUIRE(f.d.enableGpu().ok());
+  const auto at = [](const Image& img, int32_t x, int32_t y) { return img.pixel(static_cast<uint32_t>(x), static_cast<uint32_t>(y)); };
+  const auto far = [](const uint8_t* p, const uint8_t* q) { return std::abs(p[0] - q[0]) + std::abs(p[1] - q[1]) + std::abs(p[2] - q[2]); };
+  const auto is = [](const uint8_t* p, Rgba c) {
+    return std::abs(p[0] - static_cast<int>(redOf(c))) <= 3 && std::abs(p[1] - static_cast<int>(greenOf(c))) <= 3 && std::abs(p[2] - static_cast<int>(blueOf(c))) <= 3;
+  };
+  const auto theme = [](TracksFixture& on, const char* id) {
+    auto t = loadTheme(themePresetPath(id));
+    REQUIRE(t.ok());
+    const Theme copy = *t;
+    REQUIRE(on.d.setTheme(std::make_shared<const Theme>(std::move(*t))).ok());
+    return copy;
+  };
+  const auto shot = [](TracksFixture& on) {
+    on.d.leave();
+    auto img = on.d.render();
+    REQUIRE(img.ok());
+    return std::move(*img);
+  };
+  constexpr float kTint = 0.14f;
   for (const char* id : {"slate", "cream-board", "mandala-tiles"}) {
     CAPTURE(id);
-    auto theme = loadTheme(themePresetPath(id));
-    REQUIRE(theme.ok());
-    const Rgba focus = theme->accent.focus;
-    REQUIRE(f.d.setTheme(std::make_shared<const Theme>(std::move(*theme))).ok());
-    const auto far = [](const uint8_t* p, const uint8_t* q) { return std::abs(p[0] - q[0]) + std::abs(p[1] - q[1]) + std::abs(p[2] - q[2]); };
-    const auto shot = [&] {
-      auto img = f.d.render();
-      REQUIRE(img.ok());
-      return std::move(*img);
-    };
+    const Theme th = theme(f, id);
+    const Rgba focus = th.accent.focus;
     f.click("Drums");
-    f.d.leave();
-    const Image before = shot();
+    const Image before = shot(f);
     f.click("Strings");
-    f.d.leave();
-    const Image after = shot();
+    const Image after = shot(f);
     const IRect h = f.header("Strings").rect();
-    // The frame: its corners and the middle of its right side.
-    for (const auto& [x, y] : {std::pair{h.x, h.y}, std::pair{h.x + h.w - 1, h.y + h.h / 2}, std::pair{h.x + h.w / 2, h.y + h.h - 2}}) {
-      const uint8_t* p = after.pixel(static_cast<uint32_t>(x), static_cast<uint32_t>(y));
-      CHECK(std::abs(static_cast<int>(p[0]) - static_cast<int>(redOf(focus))) <= 6);
-      CHECK(std::abs(static_cast<int>(p[1]) - static_cast<int>(greenOf(focus))) <= 6);
-      CHECK(std::abs(static_cast<int>(p[2]) - static_cast<int>(blueOf(focus))) <= 6);
+    const int32_t mid = h.y + h.h / 2, right = h.x + h.w - 1, low = h.y + h.h - 2;
+    // The bar, 3 px from the top to the bottom, and the dark line beside it, also over the title.
+    for (const int32_t y : {h.y, h.y + 10, mid, low}) {
+      CHECK(is(at(after, h.x, y), focus));
+      CHECK(is(at(after, h.x + 2, y), focus));
+      CHECK(is(at(after, h.x + 3, y), th.arrangement.separator));
     }
+    // The tint in the header; no frame at its right, its bottom, nor over its title.
+    const Rgba ground = lerp(th.arrangement.header, focus, kTint);
+    CHECK(is(at(before, right, mid), th.arrangement.header));
+    CHECK(is(at(after, right, mid), ground));
+    CHECK(is(at(after, right, low), ground));
+    CHECK(is(at(after, h.x + h.w / 2, low), ground));
+    CHECK(far(at(after, h.x + h.w / 2, h.y), at(before, h.x + h.w / 2, h.y)) <= 3);
     // The lane, in a bar of either shade.
-    for (const Ticks at : {kBar / 3, kBar + kBar / 3}) {
-      const Vec2 p = f.lane("Strings", at);
-      CHECK(far(before.pixel(static_cast<uint32_t>(p.x), static_cast<uint32_t>(p.y)), after.pixel(static_cast<uint32_t>(p.x), static_cast<uint32_t>(p.y))) >= 12);
+    for (const Ticks tick : {kBar / 3, kBar + kBar / 3}) {
+      const Vec2 p = f.lane("Strings", tick);
+      CHECK(far(at(before, static_cast<int32_t>(p.x), static_cast<int32_t>(p.y)), at(after, static_cast<int32_t>(p.x), static_cast<int32_t>(p.y))) >= 12);
     }
-    // A clip selected on it: no frame.
+    // A clip selected on it: neither.
     f.d.click(f.lane("Piano", kBar / 2));
     REQUIRE(f.arr->selection().clips.size() == 1);
-    f.d.leave();
     const IRect q = f.header("Piano").rect();
-    const Image clip = shot();
-    const uint8_t* p = clip.pixel(static_cast<uint32_t>(q.x + q.w - 1), static_cast<uint32_t>(q.y + q.h / 2));
-    CHECK(std::abs(static_cast<int>(p[0]) - static_cast<int>(redOf(focus))) + std::abs(static_cast<int>(p[1]) - static_cast<int>(greenOf(focus))) > 20);
+    const Image clip = shot(f);
+    CHECK_FALSE(is(at(clip, q.x, q.y + q.h / 2), focus));
+    CHECK(is(at(clip, q.x + q.w - 1, q.y + q.h / 2), th.mixer.selected));
   }
+  // The lowest row, all title: the bar is what shows it.
+  f.arr->setTrackHeight(f.id("Drums"), 1.0f);
+  f.d.step();
+  f.click("Drums");
+  const Rgba focus = theme(f, "slate").accent.focus;
+  const Image flat = shot(f);
+  const IRect h = f.header("Drums").rect();
+  REQUIRE(h.h <= 24);
+  CHECK(is(at(flat, h.x + 1, h.y + h.h / 2), focus));
+
+  // A strip in the mixer: tinted, and nothing drawn round it.
+  TracksFixture m("mixer", 1400, 900);
+  const Theme th = theme(m, "slate");
+  MixerView* mixer = findMixer(*m.shell);
+  REQUIRE(mixer != nullptr);
+  REQUIRE(m.d.press("Ctrl+Alt+M") == KeyResult::Action);
+  m.d.tree().layoutNow();
+  const IRect s = mixer->strip(m.id("Bass"))->rect();
+  const Vec2 title{static_cast<float>(s.x + s.w / 2), static_cast<float>(s.y + 8)};
+  const Image off = shot(m);
+  m.d.click(title);
+  m.d.step();
+  REQUIRE(mixer->strip(m.id("Bass"))->selected());
+  const Image on = shot(m);
+  for (const auto& [x, y] : {std::pair{s.x, s.y + s.h / 2}, std::pair{s.x + s.w - 3, s.y + s.h / 2}, std::pair{s.x + s.w / 2, s.y + s.h - 1}}) {
+    CHECK(is(at(off, x, y), th.mixer.background));
+    CHECK(is(at(on, x, y), lerp(th.mixer.background, th.accent.focus, kTint)));
+  }
+  CHECK(far(at(off, s.x + s.w / 2, s.y), at(on, s.x + s.w / 2, s.y)) <= 3);
 }
