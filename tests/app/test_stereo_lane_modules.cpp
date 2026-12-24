@@ -487,8 +487,9 @@ TEST_CASE("SL.3 memory: a Convolution Reverb / a Stereo Imager on 8 stereo lanes
   }
 }
 
-// BR22.F: on stereo lanes the one display engine shows the sum of the lanes, after the Mix as on a plain cable.
-TEST_CASE("BR22.F lanes: a Stereo Imager's displays on 4 stereo lanes read the lanes' sum after Mix") {
+// BR22.F: on stereo lanes the one display engine shows the lanes merged, after the Mix as on a plain cable (their level:
+// test_lane_meters.cpp).
+TEST_CASE("BR22.F lanes: a Stereo Imager's displays on 4 stereo lanes read the lanes merged, after Mix") {
   for (const double mix : {1.0, 0.25}) {
     CAPTURE(mix);
     Song s;

@@ -30,6 +30,11 @@ uint32_t LaneReplicas::lanes(uint32_t id) const noexcept {
   return it != members.end() && it->first == o ? it->second : 0u;
 }
 
+uint32_t LaneReplicas::analysedLanes(uint32_t id) const noexcept {
+  const auto it = std::lower_bound(analysers.begin(), analysers.end(), id, [](const auto& a, uint32_t x) { return a.first < x; });
+  return it != analysers.end() && it->first == id ? it->second : 0u;
+}
+
 namespace {
 
 // Ids the lowering makes nodes from stay below (2^32 − kEntityNodeBase) / 48 ≈ 89.4 million (lower.h nodeIdFor).
@@ -62,6 +67,7 @@ struct Group {
   const Device* device = nullptr;
   const Track* track = nullptr;
   uint32_t n = 0;
+  bool oneIn = false;                              // In is one signal for every lane: the lanes are only on the controls
   std::array<DeviceId, kMaxReplicaLanes> inner{};  // the instances' groups
 };
 
@@ -168,11 +174,13 @@ public:
     rep_.dropped = std::move(dropped_);
     std::sort(members_.begin(), members_.end());
     rep_.members = std::move(members_);
+    std::sort(analysers_.begin(), analysers_.end());
+    rep_.analysers = std::move(analysers_);
     return true;
   }
 
 private:
-  std::vector<std::pair<uint32_t, uint32_t>> members_;  // SL.5: LaneReplicas::members
+  std::vector<std::pair<uint32_t, uint32_t>> members_, analysers_;  // SL.5: LaneReplicas::members; analysers
   uint32_t helperId() { return next_ < kIdLimit ? next_++ : next_; }
   uint32_t copyId(uint32_t id, uint32_t k) const noexcept { return k == 0 ? id : base_ * k + id; }
 
@@ -227,7 +235,7 @@ private:
   // every lane): those a control with lanes or a lane cable from outside reaches, and those that make a signal of their own
   // or read one. The others give every lane the same: they are played once. All of them when In brings lanes. What is
   // directly in the group counts as one: a nested group with all it holds.
-  std::unordered_set<uint32_t> laneMembers(const Group& g, const std::vector<const Device*>& members) {
+  std::unordered_set<uint32_t> laneMembers(Group& g, const std::vector<const Device*>& members) {
     const DeviceId gid = g.device->id;
     std::unordered_map<uint32_t, uint32_t> top;  // member → the one directly in the group that holds it (itself)
     std::unordered_map<uint32_t, uint32_t> parent;
@@ -265,6 +273,7 @@ private:
         }
       }
     }
+    g.oneIn = !all;
     std::unordered_set<uint32_t> found;
     for (const auto& [m, t] : top)
       if (all || tops.count(t) != 0) found.insert(m);
@@ -438,7 +447,23 @@ private:
     return found;
   }
 
-  // Cable `w` into a block of the instances of group t.g (or into its Out): one cable per lane, from lane k of what the
+  // Whether analyser `a` hears lanes that differ: some cable into it leaves a block of the instances, or In where that
+  // brings lanes. (Else one signal: In, what is played once, another analyser's output, something from outside.)
+  bool hearsLanes(DeviceId a) {
+    const auto [it, fresh] = hears_.try_emplace(a.value, false);
+    if (!fresh) return it->second;
+    const uint32_t gi = where_.at(a.value);
+    const Group& g = groups_[gi];
+    for (const Wire* w : driversOf(a)) {
+      const End s = sourceEnd(*w);
+      const SK sk = static_cast<SK>(s.kind);
+      if (s.g == gi && (sk == SK::Cloned || (sk == SK::In && !g.oneIn))) it->second = true;
+    }
+    if (it->second) analysers_.emplace_back(a.value, g.n);
+    return it->second;
+  }
+
+  // Cable `w` into a block of the instances of group t.g (its Out, an analyser): one cable per lane, from lane k of what the
   // source side of `src` carries (`src` is `w`, or — behind an analyser, which passes its input on — a cable into it).
   void perLane(const Wire& w, const Wire& src, const End& t, uint32_t depth, uint32_t& paths) {
     const End s = sourceEnd(src);
@@ -466,7 +491,7 @@ private:
         for (uint32_t k = 0; k < g.n; ++k) lane[k] = whole;
       }
     }
-    const bool toOut = static_cast<TK>(t.kind) == TK::Out;
+    const TK tk = static_cast<TK>(t.kind);
     for (uint32_t k = 0; k < g.n; ++k) {
       Wire x = w;
       x.tap.reset();
@@ -478,7 +503,7 @@ private:
         anchors_.push_back(LaneReplicas::Anchor{x.id.value, w.id.value});
       }
       setSrc(x, lane[k]);
-      x.to = toOut ? g.inner[k] : DeviceId{copyId(w.to.value, k)};
+      x.to = tk == TK::Out ? g.inner[k] : tk == TK::Analyser ? w.to : DeviceId{copyId(w.to.value, k)};
       wires_.push_back(std::move(x));
     }
   }
@@ -488,27 +513,18 @@ private:
     const End s = sourceEnd(w);
     const TK tk = static_cast<TK>(t.kind);
     const SK sk = static_cast<SK>(s.kind);
-    if (tk == TK::Out || tk == TK::Cloned) {
+    if (tk == TK::Out || tk == TK::Cloned || (tk == TK::Analyser && hearsLanes(w.to))) {
       uint32_t paths = 0;
       perLane(w, w, t, 0, paths);
       if (paths == 0) dropped_.push_back(w.id);  // (behind an analyser nothing drives)
       return;
     }
-    if (tk == TK::Analyser && s.g == t.g && (sk == SK::In || sk == SK::Cloned)) {
-      // Every lane into the one analyser: cables into one input add (the sum of the lanes).
-      for (uint32_t k = 0; k < groups_[t.g].n; ++k) {
-        Wire x = w;
-        x.id = WireId{copyId(w.id.value, k)};
-        setSrc(x, laneSrc(w, s, k));
-        wires_.push_back(std::move(x));
-      }
-      return;
-    }
-    // Into a control, an analyser from elsewhere, or anything outside the instances: one cable, as it is — from a block
-    // of the instances their lanes packed (N stereo lanes).
+    // Into a control, an analyser that hears one signal, or anything outside the instances: one cable, as it is — from a
+    // block of the instances their lanes packed (N stereo lanes).
     Wire x = w;
     if (sk == SK::Cloned) setSrc(x, gather(w, s.g));
-    else if (tk == TK::Same && sk == SK::In && s.g == t.g) setSrc(x, laneSrc(w, s, 0));  // (every lane's pair is the same)
+    else if ((tk == TK::Same || tk == TK::Analyser) && sk == SK::In && s.g == t.g)
+      setSrc(x, laneSrc(w, s, 0));  // (every lane's pair is the same)
     wires_.push_back(std::move(x));
   }
 
@@ -520,6 +536,7 @@ private:
   std::unordered_map<uint32_t, std::pair<const Device*, const Track*>> byId_;
   std::unordered_map<uint32_t, uint32_t> where_;  // a replicated group or a block inside it → groups_
   std::unordered_map<uint32_t, Role> roles_;
+  std::unordered_map<uint32_t, bool> hears_;      // hearsLanes
   std::unordered_set<uint32_t> hasIn_, sameControls_;
   std::unordered_map<uint32_t, DevicePtr> replaced_;             // document blocks that change (by id)
   std::unordered_map<uint32_t, std::vector<DevicePtr>> tracks_;  // track id → the blocks added to it

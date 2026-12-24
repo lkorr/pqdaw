@@ -273,7 +273,7 @@ struct Type {
   bool voiceEnd = false;
   // SL.3: an ANALYSER — its first output is its chain input, bit for bit (the body: `output(0, input(chainInput))`), and
   // what it adds is taps for a display. Where a group is played once per stereo lane (pq/document/lower.h "Replicated
-  // groups") such an engine is not copied: every lane's signal is wired into the one engine (it shows their sum) and
+  // groups") such an engine is not copied: the lanes are wired into the one engine as a Merge would give them, and
   // what reads its output reads its input's cables.
   bool analyser = false;
   // SM.2: the SampleId values an instance's data names (doc::usedSamples: missing samples, Collect, relink count them;

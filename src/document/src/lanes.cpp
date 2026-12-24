@@ -475,6 +475,7 @@ struct Dev {
   // declared output width (kEngine), anything else (0: it takes any width).
   static constexpr uint16_t kEngine = 0xFFFF;
   uint16_t takes = 0;
+  bool analyser = false;  // BR25.A3: it passes its input on and shows it (meta::Type::analyser)
   DeviceId id;
   bool control = false;  // a value block: the wires into it drive its control (lower.h "Lane cables": the rule below)
   bool atom = false;     // an atom block that joins what reaches it (FD.5: a lane mask applies)
@@ -647,6 +648,7 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
         // inferred: the Wavetable, the Envelope, the analysers run per channel — what reaches it.
         const meta::Type* type = meta::findType(metaDeviceType(d));
         const bool inferred = type != nullptr && !type->outputs.empty() && type->outputs.front().width == graph::kWidthInfer;
+        x.analyser = type != nullptr && type->analyser;
         uint16_t w = 0;
         if (type != nullptr)
           for (const meta::OutputSpec& o : type->outputs) w = std::max(w, o.width);
@@ -749,6 +751,7 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
   // What group k's In takes: 0 = any width, else the channel count its inside reads (memoised; nesting is a tree): every
   // cable out of the In terminal ends on a channel block, a declared-width engine or (FD.4) the main input of a group
   // inside that is itself such a group (the Matrix: its In feeds its first Mix stage, whose In feeds only channel blocks).
+  // An analyser there takes nothing itself: what reads its output counts (BR25.A3: a display changes nothing that is heard).
   std::vector<uint16_t> takesIn(devs.size(), uint16_t{0xFFFE});  // 0xFFFE: not computed yet
   auto groupTakes = [&](auto&& self, uint32_t k, uint32_t depth) -> uint16_t {
     if (takesIn[k] != 0xFFFE) return takesIn[k];
@@ -756,10 +759,19 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
     takesIn[k] = 0;  // (a cycle of groups feeding each other's main input from their In: any width)
     uint16_t n = 0;
     bool all = true, anyOut = false;
-    for (uint32_t j = outBegin[k]; j < outBegin[k + 1]; ++j) {
-      const Wire& w = wires[outOf[j]];
-      if (w.port != kGroupInPort) continue;
-      const uint32_t t = to[outOf[j]];
+    std::vector<uint32_t> reads;  // the cables that carry what the In terminal gives
+    for (uint32_t j = outBegin[k]; j < outBegin[k + 1]; ++j)
+      if (wires[outOf[j]].port == kGroupInPort) reads.push_back(outOf[j]);
+    std::vector<uint32_t> shown;  // the analysers among their ends (each once: they may stand in a loop)
+    for (size_t at = 0; at < reads.size(); ++at) {
+      const Wire& w = wires[reads[at]];
+      const uint32_t t = to[reads[at]];
+      if (t != graph::kNone && devs[t].analyser) {
+        if (std::find(shown.begin(), shown.end(), t) != shown.end()) continue;
+        shown.push_back(t);
+        reads.insert(reads.end(), outOf.begin() + outBegin[t], outOf.begin() + outBegin[t + 1]);
+        continue;
+      }
       uint16_t takes = t != graph::kNone ? devs[t].takes : uint16_t{0};
       if (t != graph::kNone && devs[t].rule == Rule::Group && devs[t].active && w.param == kMainPort && depth < 16)
         takes = self(self, t, depth + 1);

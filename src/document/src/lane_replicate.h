@@ -28,9 +28,11 @@
 //                   and 2k + 1. A control with no lane value and no cable into it is
 //                   read directly (so a literal one still folds: lower.h "Structural value blocks").
 //   analysers       a native engine that passes its input on untouched (meta::Type::analyser: the Stereo Image, the
-//                   Phase Scope, the Spectrum …): every lane's signal is wired into the one engine — cables into one
-//                   input add: it shows the SUM of the lanes — and what read its output reads, per lane, what drives
-//                   its input.
+//                   Phase Scope, the Spectrum …): one engine, and it shows what is HEARD there. Lanes that differ are
+//                   wired into it one by one (cables into one input add) and the lowering gives their sum the gain of a
+//                   Merge of N stereo lanes (LaneReplicas::analysers; BR25.A3): what a mixer behind the module plays. One
+//                   signal for every lane (In when the lanes are only on the controls; what is played once, below) is
+//                   wired once, as it is. What read its output reads, per lane, what drives its input.
 //   what no lane reaches  (BR25.A2) when the lanes are only on the group's controls, In is one signal for every lane: a member that no
 //                   control with lanes and no lane cable reaches, and that neither makes a signal of its own (noise, an
 //                   oscillator) nor reads one that does, gives every lane the same. It is played once, in instance 0, and every
@@ -78,6 +80,9 @@ struct LaneReplicas {
   // 0: none) — what a native engine's lane data is resolved over (lanes.h metaLaneData).
   std::vector<std::pair<uint32_t, uint32_t>> members;  // (document block id, N), ascending id
   uint32_t lanes(uint32_t id) const noexcept;
+  // BR25.A3: the analysers into which the signals of N lanes are wired: the lowering merges them (× laneMergeGain).
+  std::vector<std::pair<uint32_t, uint32_t>> analysers;  // (document block id, N), ascending id
+  uint32_t analysedLanes(uint32_t id) const noexcept;    // 0: it hears one signal
 };
 
 // `out` = `p` with the outermost groups of widths.replicated replicated (widths: laneWidths(p)); `rep` describes the ids

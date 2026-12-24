@@ -16,6 +16,8 @@
 // BR25.A2 (lanes.h "REPLICATED GROUPS"; the end of this file): N lanes on a CONTROL of a module that takes left and right apart run it
 // once per lane (every such module of a list, both kinds, chains, loops, by way of a control inside, its Mix), or are refused
 // with a reason; a Merge, an Unpack or a Matrix nobody has set or used takes the number of lanes of the cable wired into it.
+// BR25.A3 (lane_replicate.h "Shared, not copied"): an analyser of any type put inside a module does not change how the module takes
+// lanes; it reads one signal as it is (no operation for it) and lanes that differ merged.
 #include <doctest/doctest.h>
 
 #include <map>
@@ -42,6 +44,8 @@
 #include "pq/engine/project_compile.h"
 #include "pq/graph/atoms.h"
 #include "pq/graph/schedule.h"
+#include "pq/meta/registry.h"
+#include "pq/meta/type.h"
 
 using namespace pq::doc;
 namespace graph = pq::graph;
@@ -856,4 +860,116 @@ TEST_CASE("BR25.A2 a module that takes its cable's lanes takes the ones after it
   const LaneWidths w = laneWidths(d.doc());
   CHECK(w.shapeOf(in) == kThree);
   CHECK((w.bound.empty() && w.conflicts.empty() && w.refused.empty()));
+}
+
+// ---- BR25.A3: analysers inside a module on lanes (lane_replicate.h "Shared, not copied", lanes.cpp groupTakes) ----------------
+
+namespace {
+
+// Analyser `type` put into `module`: in the cable at its In (`serial`: what read the In reads the analyser), or beside it.
+void display(Doc& d, DeviceId module, const std::string& type, bool serial) {
+  const DeviceId a = d.block(std::string(kMetaDevicePrefix) + type);
+  d.into(a, module);
+  std::vector<Wire> readers;
+  for (const Wire& w : wiresOf(d.doc()))
+    if (w.from == module && w.port == kGroupInPort) readers.push_back(w);
+  REQUIRE(!readers.empty());
+  if (serial)
+    for (Wire w : readers) {
+      REQUIRE(d.store.dispatch(RemoveWire{w.id}).ok());
+      w.from = a, w.port = "out";
+      (void)d.add(std::move(w));
+    }
+  (void)d.wire(module, kGroupInPort, a, "in");
+}
+// What drives the one engine of `type` in the track's patch: the operations (add, mul) right before it, from the last. Each
+// runs at the engine's rate (its oversample region, or none: `region`).
+std::string before(const Doc& d, const std::string& type, uint16_t* region = nullptr) {
+  std::string found;
+  uint32_t engines = 0;
+  const LoweredProject low = d.lowered();
+  for (const auto& lp : low.patches) {
+    const graph::Patch& p = lp->patch;
+    auto sourceOf = [&](graph::NodeIndex n) {
+      for (const graph::Wire& w : p.wires())
+        if (w.to == graph::PortRef{n, 0}) return w.from.node;
+      return graph::NodeIndex{graph::kNone};
+    };
+    for (graph::NodeIndex n = 0; n < p.nodeCount(); ++n) {
+      if (p.node(n).kind != graph::NodeKind::Subcircuit || !p.subcircuit(n).patch.starts_with("meta_" + type + "__")) continue;
+      ++engines;
+      if (region != nullptr) *region = p.node(n).region;
+      for (graph::NodeIndex s = sourceOf(n); s != graph::kNone && p.node(s).kind == graph::NodeKind::Atom; s = sourceOf(s)) {
+        if (p.node(s).atom == graph::atomId("mul")) found += "mul ";
+        else if (p.node(s).atom == graph::atomId("add")) found += "add ";
+        else break;
+        CHECK(p.node(s).region == p.node(n).region);
+      }
+    }
+  }
+  CHECK(engines == 1);
+  return found;
+}
+
+}  // namespace
+
+TEST_CASE("BR25.A3 an analyser of any type at a module's input: the module takes lanes as without it; it reads one signal, or the lanes merged") {
+  uint32_t types = 0;
+  for (const pq::meta::Type* t : pq::meta::types()) {
+    if (!t->analyser) continue;
+    ++types;
+    const std::string type(t->id);
+    CAPTURE(type);
+    for (const char* key : {"utility", "stereo_imager"})
+      for (const bool serial : {false, true}) {
+        if (type != "spectrum" && (serial || std::string_view(key) != "utility")) continue;  // (they are lowered alike)
+        CAPTURE(key);
+        CAPTURE(serial);
+        {  // three lanes on a control: one signal at the input
+          Doc d;
+          const DeviceId pack = d.lanes(LaneModule::Pack, 3), stereo = d.module("utility");
+          const Driven x = driven(d, key, std::string_view(key) == "utility" ? "Gain" : "Wide", stereo, pack);
+          display(d, x.module, type, serial);
+          const LaneWidths w = laneWidths(d.doc());
+          CHECK(w.replicatedOf(x.module) == 3);
+          CHECK(w.shapeOf(x.out) == kThree);
+          CHECK(before(d, type) == "");
+          CHECK(compiled(d).error == "");
+        }
+        {  // three stereo lanes into the module
+          Doc d;
+          const DeviceId pack = d.lanes(LaneModule::Pack, 3, true), m = d.module(key);
+          (void)d.wire(pack, kMainPort, m, kMainPort);
+          display(d, m, type, serial);
+          CHECK(laneWidths(d.doc()).replicatedOf(m) == 3);
+          CHECK(before(d, type) == "mul add add ");
+          CHECK(compiled(d).error == "");
+        }
+        {  // three mono lanes: merged before it
+          Doc d;
+          const DeviceId pack = d.lanes(LaneModule::Pack, 3), m = d.module(key);
+          const WireId in = d.wire(pack, kMainPort, m, kMainPort);
+          display(d, m, type, serial);
+          const LaneWidths w = laneWidths(d.doc());
+          CHECK(w.replicated.empty());
+          CHECK(w.mergeOf(in) == 3);
+          CHECK(before(d, type) == "");
+          CHECK(compiled(d).error == "");
+        }
+      }
+  }
+  CHECK(types >= 6);
+}
+
+TEST_CASE("BR25.A3 in an oversampled module the lanes are merged for a display where it runs: no rate converter for it") {
+  Doc d;
+  const DeviceId pack = d.lanes(LaneModule::Pack, 3, true), m = d.module("utility");
+  (void)d.wire(pack, kMainPort, m, kMainPort);
+  display(d, m, "spectrum", true);
+  REQUIRE(d.store.dispatch(SetDeviceSetting{m, std::string(kGroupOversample), 1.0}).ok());
+  REQUIRE(laneWidths(d.doc()).replicatedOf(m) == 3);
+  uint16_t region = 0;
+  CHECK(before(d, "spectrum", &region) == "mul add add ");
+  CHECK(region != 0);
+  CHECK(compiled(d).error == "");
 }

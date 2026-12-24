@@ -601,7 +601,7 @@ uint32_t nodeIdFor(NodeRole role, uint32_t entity, uint32_t k) noexcept;
 // per lane for it (lanes.h "REPLICATED GROUPS"); of the module itself one instance is played (lane_replicate.h).
 // BR22.F: a pass-through analyser at the group's end (the Stereo Imager's displays; reading what the Out receives) reads
 // the crossfade's output instead: it shows what the module puts out, at Mix 0 % the dry signal. No op is added (a
-// replicated group's: the lanes' sum, as before it).
+// replicated group's: the lanes merged, lane_replicate.h "analysers").
 enum class WireStatus : uint8_t { Lowered, Delayed, Inactive, Invalid, Refused };
 // (TX.all-free-fix1's Cycle — a cable into another track's mixer closing a cycle between tracks — is gone: TX.cross-track
 // lowers that loop with its z⁻¹.)

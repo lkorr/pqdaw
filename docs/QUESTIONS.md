@@ -4334,7 +4334,8 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   knob turn stays one param write. A cable from a block INSIDE the module into one of its own controls is packed per
   lane (lane k's signal modulates lane k).
 - **Analysers** (`meta::Type::analyser`: Stereo Image, Phase Scope, Spectrum, …): ONE engine fed every lane (cables into
-  one input add): the Stereo Imager's two displays show the **sum of the lanes**. Cost: N − 1 adds per channel per
+  one input add): the Stereo Imager's two displays show the **sum of the lanes** (since BR25.A3 at the level a Merge
+  gives it: Q?-BR25.A3-a). Cost: N − 1 adds per channel per
   analyser. A display on a block's signal (the Compressor's GR and Out meters, its transfer dot, the Envelope Follower's
   scope) shows the **first lane** — as every display on a lane cable does today (a tap reads channels 0 / 1); a sum of
   gain reductions would mean nothing. Options: a max over lanes for meters, or the lane page SL.2 selects (needs the
@@ -5891,3 +5892,11 @@ Choice: (a) for now (most reversible; the total CPU is what the rule asks about 
   with a number of its own.
 - N lanes on a control of a module that takes left and right apart (a Utility's Gain) run it once per lane: N stereo lanes come out, which
   a mixer hears at 1/sqrt(N) (BR25.A2). N mono lanes at its input and N on the control: lane k through run k, heard in the middle.
+
+## Q?-BR25.A3-a · What a display inside a module that runs once per lane shows
+- Context: a module with lanes on a knob (a Utility's Gain) or with stereo lanes in its input is played once per lane; a Spectrum, Stereo
+  Image or Phase Scope in it is one for all lanes (Q?-SL.3-b) and showed their plain sum. At the module's input, where every lane gets the
+  same signal, 3 lanes read 9.5 dB too much; elsewhere 4.8 dB more than the mixer plays.
+- Options: (a) what is heard there: one signal as it is, lanes that differ as a Merge gives them (their sum x 1/sqrt(N)); (b) their mean
+  (x 1/N): 3 equal lanes read as one, 4.8 dB less than the mixer plays; (c) the first lane, as the gain reduction meters do.
+- Choice: (a): at every place the display agrees with a display outside, behind a Merge or at the mixer.

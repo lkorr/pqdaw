@@ -3126,6 +3126,7 @@ struct Build {
   };
   std::vector<MixPass> mixPass;
   std::vector<PortRef> laneIndex;  // BR25.A2: the constants 0, 1, 2 … (lanesTwice)
+  std::vector<uint32_t> lanesShown;  // BR25.A3: the analysers (lowered indices) finishMixAnalysers gave the merged lanes
   void wireEnd(WireId w, PortRef from, NodeIndex to, uint32_t entity) {
     if (wireEnds != nullptr && w.valid() && from.node != graph::kNone && to != graph::kNone)
       wireEnds->push_back(WireEnd{w, graphTrack, ir.idOf(from.node).value, ir.idOf(to).value, entity});
@@ -3212,7 +3213,7 @@ void voiceDone(Build& b, PortRef done, uint32_t device) {
 }
 // Device node slots of a voice context's block (NodeRole::Device, k 6 / 7: free slots): its voices summed for a remote
 // placeholder, its `done` in the AND of the track's.
-enum DevK : uint32_t { kDVoiceSum = 6, kDDone = 7, kDRanged = 8, kDAlign = 9, kDMixDry = 10, kDMixSub = 11, kDMixOut = 12 };  // (BR21.B kDMix*: mixDevice)  // (MX.5 kDAlign: alignedChainInput)  // (kDRanged, FD.3: a ranged value block's root param)
+enum DevK : uint32_t { kDVoiceSum = 6, kDDone = 7, kDRanged = 8, kDAlign = 9, kDMixDry = 10, kDMixSub = 11, kDMixOut = 12 };  // (BR21.B kDMix*: mixDevice; BR25.A3 an analyser's: lanesMerged)  // (MX.5 kDAlign: alignedChainInput)  // (kDRanged, FD.3: a ranged value block's root param)
 void finishDones(Build& b) {
   if (!b.multi || !b.allDone || b.dones.empty()) return;
   PortRef d = b.dones.front().first;
@@ -3393,11 +3394,19 @@ void finishMixes(Build& b) {
   }
 }
 
+// BR25.A3: `x`, the signals of `lanes` stereo lanes added up, at the level a Merge of them has: what a mixer behind them plays.
+// Node ids: slots of `analyser`, for which it is (it is no group: the group Mix's are free), so it is in the analyser's
+// oversample region (assignOversampleRegions).
+PortRef lanesMerged(Build& b, PortRef x, uint32_t lanes, DeviceId analyser) {
+  const PortRef gain = b.ir.konst(laneMergeGain(lanes, true), nodeIdFor(NodeRole::Device, analyser.value, kDMixDry));
+  return b.ir.atom("mul", {x, gain}, nodeIdFor(NodeRole::Device, analyser.value, kDMixOut));
+}
+
 // BR22.F (lower.h "Group Mix"; ticket 2026-12-21_21-41-29): the ANALYSERS at a crossfaded group's end — a member that
 // passes its input on (meta::Type::analyser) and reads exactly what the group's Out receives, behind another such or
 // beside them — read the group's OUTPUT, after its Mix: they show what the module puts out (Mix 0 %: the dry signal).
 // What read one's output reads what drove it (the same signal), so nothing closes a loop. In a replicated group the
-// one analyser reads the sum of the lanes, here of the crossfade's pairs.
+// one analyser reads the lanes merged, here the crossfade's pairs.
 void finishMixAnalysers(Build& b) {
   if (b.mixPass.empty()) return;
   graph::Patch& p = b.ir.patch();
@@ -3456,6 +3465,8 @@ void finishMixAnalysers(Build& b) {
     else for (const uint32_t k : inner) addEnd(k);
     if (ends.empty() || (!inner.empty() && ends.size() != inner.size())) continue;
     std::sort(ends.begin(), ends.end(), less);
+    // (BR25.A3: with lanes on the Mix alone every lane ends at what is played once)
+    ends.erase(std::unique(ends.begin(), ends.end()), ends.end());
     std::vector<std::pair<uint32_t, uint16_t>> tail;
     for (const auto& [k, pin] : analysers) {
       const DeviceId in = b.td[k].device->group;
@@ -3480,10 +3491,13 @@ void finishMixAnalysers(Build& b) {
     if (tail.empty()) continue;
     // Around them first (each still knows what drives it), then their inputs.
     for (const auto& [k, pin] : tail) {
-      const PortRef src = sourceOf(PortRef{b.calls[k], pin});
+      PortRef src = sourceOf(PortRef{b.calls[k], pin});
       std::vector<PortRef> readers;
       for (const graph::Wire& w : p.wires())
         if (w.from == PortRef{b.calls[k], 0}) readers.push_back(w.to);
+      if (const uint32_t n = reps != nullptr ? reps->analysedLanes(b.td[k].device->id.value) : 0u; n != 0 && !readers.empty())
+        src = lanesMerged(b, src, n, b.td[k].device->id);
+      b.lanesShown.push_back(k);
       for (const PortRef& to : readers) {
         p.disconnect(wireInto(to));
         p.connect(src, to);
@@ -3497,13 +3511,36 @@ void finishMixAnalysers(Build& b) {
         PortRef& s = sum[c % 2];
         s = s.node == graph::kNone ? x : b.ir.atom("add", {s, x}, b.ir.pooledId());
       }
-      shown = b.ir.atom("pack", {sum[0], sum[1]}, b.ir.pooledId(), 2);
+      const PortRef gain = b.ir.konst(laneMergeGain(static_cast<uint32_t>(inner.size()), true), b.ir.pooledId());
+      shown = b.ir.atom("mul", {b.ir.atom("pack", {sum[0], sum[1]}, b.ir.pooledId(), 2), gain}, b.ir.pooledId());
     }
     for (const auto& [k, pin] : tail) {
       const PortRef in{b.calls[k], pin};
       p.disconnect(wireInto(in));
       p.connect(shown, in);
     }
+  }
+}
+
+// BR25.A3: the other analysers of the replicated groups that hear lanes (lane_replicate.h "analysers"): those merged.
+void finishLaneAnalysers(Build& b) {
+  if (b.lib == nullptr || b.lib->cables == nullptr || b.lib->cables->replicas.analysers.empty()) return;
+  graph::Patch& p = b.ir.patch();
+  for (uint32_t k = 0; k < b.td.size(); ++k) {
+    const LDev& d = b.td[k];
+    const uint32_t n = b.lib->cables->replicas.analysedLanes(d.device->id.value);
+    if (n == 0 || d.callee == nullptr || d.remote || b.calls[k] == graph::kNone) continue;
+    if (std::find(b.lanesShown.begin(), b.lanesShown.end(), k) != b.lanesShown.end()) continue;
+    const uint32_t pin = audioInIndex(*d.callee);
+    if (pin == graph::kNone) continue;
+    const PortRef in{b.calls[k], static_cast<uint16_t>(pin)};
+    for (graph::WireIndex x = 0; x < p.wireCount(); ++x)
+      if (p.wire(x).to == in) {
+        const PortRef sum = p.wire(x).from;
+        p.disconnect(x);
+        p.connect(lanesMerged(b, sum, n, d.device->id), in);
+        break;
+      }
   }
 }
 
@@ -4970,6 +5007,7 @@ Result<graph::Patch> buildPatch(const Plan& pl, uint32_t index, const LowerOptio
   lowerSites(b, index, track, wp, taps, curves);  // T4.7; GU.1
   finishMixes(b);  // BR21.B: the group crossfades' dry (what reaches each group's input) and Mix
   finishMixAnalysers(b);  // BR22.F: the analysers at a crossfaded group's end show its output
+  finishLaneAnalysers(b);  // BR25.A3: those that hear lanes show them merged
   finishMasks(b);  // FD.5: the masked modules' passing lanes
   if (ir.literalOverflow())
     return Error{ErrorCode::Overflow, "lower: track " + std::to_string(n.track->id.value) + ": more than " +

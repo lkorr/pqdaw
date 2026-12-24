@@ -5309,3 +5309,11 @@ stripes), and the Display tab golden with the new rows. Not checked live.
   sample window. Clips that are not warped slide too (in Live only warped ones do); audio stops where its file ends.
 - The clip view and the sample window draw one waveform, without the darker core inside it.
 - Not tried in the live app.
+
+## BR25.A3 👁 Displays inside a module that runs once per lane
+- A Spectrum, Stereo Image or Phase Scope inside a module with lanes on a knob showed the lanes added up: at the module's input 9.5 dB too much
+  with 3 lanes. It shows the input as it is now, and at the output what the mixer plays (3 equal lanes: 4.8 dB over one). The Stereo Imager's
+  own two displays too: with 3 stereo lanes they read 4.8 dB lower than before.
+- A display put on the first cable inside a Utility with lanes changed its sound (left and right mixed up) or stopped the track. It changes nothing now.
+- Try: 3 lanes on a Utility's Gain, a Spectrum inside it at the input; compare it with a Spectrum before the Utility.
+- As before: the gain reduction meters and small scopes show the first lane. Not tried in the live app.
