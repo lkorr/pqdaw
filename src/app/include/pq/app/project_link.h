@@ -665,10 +665,11 @@ public:
   // or (SM.2) a dsp::SampleSlot (silent until refreshMetaSamples publishes the data's pinned sample into it). All
   // are Resources entries (frameTables / voiceTaps), kept alive by every image that reads them
   // (ProjectCompileOptions::keepAlive). Freed ids are reused in the order they were freed (FIFO), before fresh ones
-  // (a freed slot's object keeps its table alive until its id is given out again). A Reset (New / Open) frees every
+  // (what a freed one held goes kFreedSlotSeconds after the compile without it: metaGone_). A Reset (New / Open) frees every
   // id: device ids restart per project, so none of the old project's slots is the new one's (TMM.13-fix1 H2). Taps: one group per voice group of a MIDI
   // track's polyphony, a record per engine block. Any thread (mutex_).
   static constexpr uint32_t kMetaSlots = 4096;
+  static constexpr double kFreedSlotSeconds = 1.0;
   uint32_t metaSlot(doc::DeviceId device, std::string_view path, uint32_t index) const;  // 0: none
   // ---- Control curves (GU.1; pq/document/lower.h "Modulation wires") ----
   // A DRIVEN control's `curve` atom reads a dsp::CurveSlot the link owns: LowerOptions::curveSlotOf gives each (device,
@@ -1659,7 +1660,7 @@ private:
     std::shared_ptr<dsp::FrameTableSlot> table;
     std::shared_ptr<VoiceTap> tap;  // the VoiceTap, or the frame-table slot's own tap
     std::shared_ptr<TapRing> ring;  // TX.spectrum: a SignalTap request's analysis tap
-    bool live = false;              // an instance holds the id (else it is free; the objects wait for its reuse)
+    bool live = false;              // an instance holds the id (else it is free, its objects in metaGone_ or freed)
     // TMM.5: what the slot's table is built from (frame-table slots of a type with Type::frameTable).
     const meta::Type* type = nullptr;
     doc::DeviceId device;
@@ -1728,6 +1729,15 @@ private:
   std::vector<MetaSlot> metaSlots_ = std::vector<MetaSlot>(kMetaSlots);
   std::vector<uint32_t> metaTouched_;  // ids this lowering named (compile path)
   std::deque<uint32_t> metaFree_;
+  std::vector<uint32_t> metaDead_;  // ids freed since a compile last published: their objects go then (freeMetaSlots)
+  // What freed ids held, with the time it was taken out (oldest first). It waits because a JIT worker that builds the
+  // image of a schedule nobody wants any more reads a view array's entry and looks into the slot behind it without a lock
+  // (ImageHost::tapLayout), and no image holds the slot for it (that one is never bound). freeGoneSlots frees it
+  // kFreedSlotSeconds later, once no JIT build runs either: a build begun after it was taken out no longer finds it.
+  static constexpr uint32_t kFreedSlotsPerCollect = 8;  // (freeing a closed project's slots is spread over the collects)
+  std::deque<std::pair<double, MetaSlot>> metaGone_;
+  void retireMetaSlotLocked(MetaSlot& m);  // leaves `m` empty; the caller empties or replaces its view entries
+  void freeGoneSlots();                    // UI thread and the compile worker (takes mutex_)
   uint32_t metaNext_ = 1;
   std::shared_ptr<const dsp::FrameTable> metaDefault_;  // a one-frame sine at metaDefaultRate_
   double metaDefaultRate_ = 0;
@@ -1812,6 +1822,10 @@ private:
   std::unordered_map<uint32_t, uint32_t> frozenReady_;    // track id → slot | kFrozenMonoBit: frozenSlotOf (mutex_)
   std::atomic<uint64_t> frozenReadyGen_{0};               // FZ.3: bumps with every change of frozenReady_
   static constexpr uint32_t kFrozenMonoBit = 0x40000000u;  // the render has one channel (LowerOptions::frozenMono)
+  // CP.6a: how this link lowers a document: every option but cutWires. The compile and the understudies (buildUnderstudy) both
+  // take it from here: an understudy's project must lower every other track to the very patch that plays, or the track is
+  // refused its sleep. `frozen`: the tracks that play a render, as in frozenReady_. compileMutex_ held; locks mutex_.
+  doc::LowerOptions lowerOptions(std::unordered_map<uint32_t, uint32_t> frozen);
   struct FrozenPub {  // a render in the published audio image (UI thread)
     FreezeService::Render render;
     media::SampleRef ref;  // null: still loading

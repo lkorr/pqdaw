@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <memory>
@@ -327,6 +328,112 @@ struct Live : Hits {
     link->stop();
     ctx.togglePlay();
     return p;
+  }
+};
+
+// VS.16: as in the app: a thread asks for the sound as a device does, the compile thread and the JIT work beside it, and this one draws a
+// frame every 16 ms and takes the pointer. The first track hears a tone that goes on; `more` others play notes, hardly heard.
+struct Running : Hits {
+  using Clock = std::chrono::steady_clock;
+  static constexpr double kBars = 8.0;
+  std::vector<float> heard = std::vector<float>(static_cast<size_t>(120.0 * kSr));
+  std::atomic<size_t> frames{0};
+  std::atomic<bool> over{false};
+  std::thread audio;
+  Clock::time_point t0;
+  std::vector<double> drawing;  // ms of every frame
+  double landed = 0.0;          // when the document last changed, seconds
+  ui::Vec2 pressed{};
+  std::optional<Land::Place> place;
+  ListenerId lands = 0;
+
+  explicit Running(int more) {
+    level = [](uint32_t c, int64_t) { return c == kTone ? 1.0 : 0.0; };
+    for (int i = 0; i < more; ++i) {
+      const TrackId t = notes({{0, 4 * kBar}});
+      dispatch(SetTrackVolume{t, -40.0f});
+    }
+    config = [](LinkConfig& c) { c.jit = true, c.compileThread = true; };
+    Hits::start(0.0f, true);  // (the prints on their thread too)
+    REQUIRE(link->waitForJit(120.0));
+    svc->look(true);
+    link->setLoop({0, static_cast<Ticks>(kBars) * kBar, true});
+    open();
+    REQUIRE(d->enableGpu().ok());
+    w->print().setTimeView(0.0, w->print().plotRect().w / (kBars * static_cast<double>(kBar)));
+    lands = ctx.store().subscribe([this](const StoreEvent&) { landed = now(); });
+    t0 = Clock::now();
+    audio = std::thread([this] {
+      while (!over.load(std::memory_order_relaxed)) {
+        const size_t n = frames.load(std::memory_order_relaxed);
+        if (static_cast<double>(n) >= now() * kSr || n + kBlock > heard.size()) {
+          std::this_thread::yield();
+          continue;
+        }
+        block();
+        std::copy(l.begin(), l.end(), heard.begin() + static_cast<std::ptrdiff_t>(n));
+        frames.store(n + kBlock, std::memory_order_release);
+      }
+    });
+  }
+  ~Running() {
+    over = true;
+    audio.join();
+    ctx.store().unsubscribe(lands);
+  }
+  size_t steps() const { return ctx.store().history().cursor(); }
+  double now() const { return std::chrono::duration<double>(Clock::now() - t0).count(); }
+  double beat() { return static_cast<double>(link->playhead().tick) / kPpq; }
+  // Where a press goes for that, and what it takes hold of in 3D: from there on, later and higher, the first place that nothing stands before.
+  ui::Vec2 grip(double& b, double& hz) {
+    if (!w->turn().covers()) return at(b, hz);
+    for (const double begin = b, last = b + 5.0; hz < 12000.0; hz *= 1.03)
+      for (b = begin; b < last; b += 0.05) {
+        const ui::Vec2 p = w->turn().onLand(b * kPpq, hz);
+        const auto met = w->turn().spotAt(p);
+        if (!met || std::fabs(met->tick / kPpq - b) > 0.05 || std::fabs(std::log2(met->hz / hz)) > 0.05) continue;
+        place = w->turn().ground().under(p);
+        if (place) return pressed = p;
+      }
+    FAIL("nothing of it is in sight");
+    return {};
+  }
+  // … and where the hand that did it goes for that, as the land lies now.
+  ui::Vec2 at(double b, double hz) const {
+    if (w->turn().covers()) return pq::views::vtest::ledTo(w->turn(), pressed, *place, b * kPpq, hz);
+    const ui::IRect plot = w->print().plotRect();
+    return {static_cast<float>(plot.x + b / (4.0 * kBars) * plot.w), w->print().yOfRow(dsp::sourceRowOf(static_cast<float>(hz)))};
+  }
+  void frame() {
+    const double from = now();
+    svc->pump();
+    link->collect();
+    transport.setPlayheadTick(link->playhead().tick);
+    d->advance(0.016);
+    REQUIRE(d->render().ok());
+    drawing.push_back(1e3 * (now() - from));
+    while (now() - from < 0.016) std::this_thread::yield();
+  }
+  void run(double seconds) {
+    for (const double to = now() + seconds; now() < to;) frame();
+  }
+  void press(const char* name) {
+    ui::Widget* b = w->find(name);
+    REQUIRE(b != nullptr);
+    const ui::IRect at = b->rect();
+    d->click({static_cast<float>(at.x) + 0.5f * static_cast<float>(at.w), static_cast<float>(at.y) + 0.5f * static_cast<float>(at.h)});
+    d->leave();
+  }
+  // The tone's level around a moment, dB.
+  double toneAt(double seconds) const {
+    constexpr size_t kLong = 960;
+    const auto from = static_cast<size_t>(std::max(0.0, seconds * kSr - 0.5 * kLong));
+    double re = 0.0, im = 0.0;
+    for (size_t i = 0; i < kLong; ++i) {
+      const double hann = 0.5 - 0.5 * std::cos(6.283185307179586 * static_cast<double>(i) / kLong), turn = 6.283185307179586 * kHz[kTone] / kSr * static_cast<double>(from + i);
+      re += hann * heard[from + i] * std::cos(turn), im += hann * heard[from + i] * std::sin(turn);
+    }
+    return 10.0 * std::log10(re * re + im * im + 1e-20);
   }
 };
 
@@ -706,5 +813,66 @@ TEST_CASE("VS.15 service: a source says how late it plays, at every edit of the 
     CHECK(x.source(x.a).late == doctest::Approx(static_cast<double>(ms) * 1e-3));
     CHECK(x.source(b).late == 0.0);
     CHECK(x.changes > told);
+  }
+}
+
+// From letting go until a stroke like any other is heard: a drag of a second and a half along three bars with the playhead in it (3D: five beats). The first makes
+// the EQ, the others go over it. In 3D (the land is what was played: a stroke lies behind the playhead) until it is in the song.
+TEST_CASE("VS.16 live perf: from letting go of an ordinary stroke until it is heard, one source and sixteen" * doctest::test_suite("perf")) {
+  for (const int more : {0, 15}) {
+    Running x(more);
+    if (more == 0) x.w->drawOn(x.a, {});
+    x.w->tools().setMode(PlotMode::EqBrush);
+    PaintSettings p = x.w->tools().settings();
+    p.strength = 3.0, p.size = 40.0, p.softness = 0.5;
+    x.w->tools().setSettings(p);
+    x.link->play(0);
+    x.ctx.play();
+    x.run(5.0);
+    for (const bool turned : {false, true}) {
+      if (turned) x.press("turned"), x.run(2.0);  // (nothing is aimed at while it is on its way)
+      for (int nth = 0; nth < 4; ++nth) {
+        x.link->play((turned ? 10 : 8) * kPpq);
+        x.run(0.6);
+        REQUIRE(x.w->turn().covers() == turned);
+        REQUIRE(x.w->tools().mode() == PlotMode::EqBrush);
+        double from = turned ? 1.0 : 8.0, hz = turned ? 60.0 : 480.0;
+        const double beats = turned ? 5.0 : 12.0;
+        const ui::Vec2 start = x.grip(from, hz);
+        const size_t steps = x.steps();
+        const double begun = x.now();
+        x.d->move(start);
+        x.d->down(start);
+        while (x.now() - begun < 1.5) {
+          const double k = (x.now() - begun) / 1.5;
+          x.d->move(x.at(from + beats * std::min(1.0, k), hz * (1.0 + 0.125 * k)));
+          x.frame();
+        }
+        x.drawing.clear();
+        const double go = x.now();
+        x.d->up(x.at(from + beats, hz * 1.125));
+        const double call = x.now() - go;
+        size_t waited = 0;
+        for (; x.steps() == steps && x.now() < go + 5.0; ++waited) x.frame();
+        x.run(1.2);
+        CAPTURE(nth);
+        CAPTURE(turned);
+        REQUIRE(x.steps() == steps + 1);
+        std::sort(x.drawing.begin(), x.drawing.end());
+        const double in = x.landed - go, was = x.toneAt(go - 0.1), is = x.toneAt(go + 1.1);
+        double first = 1.2, all = 0.0;
+        for (double t = 0.0; t < 1.1; t += 0.0025) {
+          const double db = x.toneAt(go + t);
+          if (first == 1.2 && db < was - 0.5) first = t;
+          if (db > is + 0.5) all = t;
+        }
+        MESSAGE("sources: " << 1 + more << std::string(turned ? ", 3D" : ", Flat") << ", stroke " << nth + 1 << ": in the song " << 1e3 * in << " ms after letting go (" << waited << " frames; the call of letting go "
+                         << 1e3 * call << " ms)" << (turned ? std::string() : "; first heard after " + std::to_string(1e3 * first) + " ms, all of it after " + std::to_string(1e3 * all) + " ms, " + std::to_string(is - was) + " dB")
+                         << "; a frame " << x.drawing[x.drawing.size() / 2] << " ms, the longest " << x.drawing.back());
+        CHECK(in < 0.3);
+        if (!turned) CHECK(is < was - 2.0);
+        if (!turned) CHECK(first < 0.6);
+      }
+    }
   }
 }

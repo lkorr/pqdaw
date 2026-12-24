@@ -5246,3 +5246,62 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - **Groove**: the window says how many notes it moves and by how much, and a bounce made before can be moved with one click. A bounce made under a groove
   since 22 December already has the groove in its sound and now swings twice: take the groove off it, or bounce it again.
 - Try: is the frame enough on a track in the frame's own colour; does the Groove window's line say what you hear.
+
+## BR25.A 👁 Mono lanes into stereo devices
+- Three mono delays into a Stereo Imager play now, and so do lanes into any other device, plugin, Send or mixer that takes a stereo
+  signal. No red cable; it sounds as with a Merge on it: lane 1 left, lane 2 in the middle, lane 3 right.
+- Try: your circuit of the ticket, then the lanes straight into the track's Out. Is the level what you expect after the three delays?
+- Still red: a Merge, Unpack or Matrix set to another number of lanes, two cables with different numbers of lanes at one block.
+- Not tried in the live app.
+
+## 2026-12-23 · VS.16 👁 The EQ Brush builds up
+- Its strength is now **Per pass** (1 dB at first, 0.1 to 24, remembered): what going over a place once gives, however fast or slow, a click too. To
+  and fro in one stroke adds each time; holding still adds nothing. Paint there again later and it adds to what is there: one stroke, in the same
+  bands, as if it had been painted at once. Cut over a boost takes it back; where nothing is left the stroke and its band are gone.
+- While you paint, a small box beside the brush says how much is painted under the pointer now ("−2.5 dB"; a dynamic stroke: "up to −2.5 dB") and
+  goes up with every pass, in Flat and in 3D. Without the button down it says so beside the names ("−2.5 dB painted").
+- In 3D, while a loop goes round: where the brush lies over the seam it paints the loop's end and its beginning, each place once for each pass.
+- All strokes of an EQ together boost at most 24 dB at any place and cut at most 36, Static and Dynamic (at the most it does) counted together.
+  Painting on adds nothing then; a stroke moved onto others becomes weaker there (the status line says so, Ctrl+Z gives it back); the Strength of
+  a selected one stops where there is no more room. A stroke that was turned up by hand stays as it is, and the EQ's other bands do not count.
+- With a stroke selected (Ctrl + click) the strip says **Strength** again: all of that stroke, as before.
+- A stroke is not added to when it is of the other kind (Static | Dynamic) or was changed by hand (another type or slope, a sidechain, a Ratio,
+  Attack or Release of its own, a knob, a point of its lanes): the new one lies on top, and what was set by hand stays as it is. Strokes painted
+  before this version count as changed by hand too. A dynamic stroke keeps the Threshold of its first pass.
+- A copy of a painted EQ (Duplicate, copy and paste) can be painted on too: it adds to the copy's strokes.
+- Try: is 1 dB a good first step, does the slider (most of its way for small steps) feel right, does a hand that trembles stay clean. Not tried in the
+  live app, not heard.
+
+## VS.34 · Volume and mute are seen in the Visualizer at once, for the whole song
+- Turn a track's fader, in the small mixer or anywhere else: its picture gets darker or brighter at once, everywhere it was printed, and it is
+  exact, also behind a compressor or a limiter. Nothing is marked as outdated by it any more. Mute takes the track out of the picture, unmute brings it back.
+- What was printed muted, or more than 28 dB quieter than now, cannot be told: only that stays marked until it is played again.
+- A group's fader and mute dim its tracks in the picture, too: every track is shown as loud as it leaves the groups it is in. The master's fader does
+  not: it is for listening. It is seen in Summed + After. The highlight's dB go with the picture.
+- What hears the track (its group's own sound, the master's: Summed) is estimated at once from the tracks, as with an EQ, and stays marked until it is played.
+- Pan, and a volume that is automated, still have to be played again: those come next.
+- Tell me: whether a group's fader should dim its tracks (one line to turn round), and whether the master's should count as well. Not tried in the live app.
+
+## VS.43, VS.44 👁 Tilt; many boosts on one place in 3D
+- **Tilt**, beside Ahead in 3D and Front: how much the highs are lifted. It starts at 1.5 dB per octave (it was 4.5, fixed), so the highs are clearly
+  lower than before; 0 is the plain spectrum, as Live shows it. Range -3 to 6, remembered, Ctrl+Z takes it back. Flat and the colours stay as they were.
+- Sounds of the same level now stand equally high at every frequency (narrow peaks were cut off, the lows were drawn too low). Front has dB lines for
+  the sound at the left.
+- Many boosts on top of each other no longer end in a flat table top: beyond 24 dB the EQ's plane goes on rising, closer together, with marks at +48
+  and +96. From the front the axis gets wider when a sum needs it.
+- Tell me: whether 1.5 is right for you. Not tried in the live app.
+
+## VS.18 👁 The words of the Visualizer; cut a sound where you point at it
+- Right click on a sound with nothing in hand (Flat, 3D, the front edge), or the EQ button on the highlight's card: **Cut here, whole song**, **only this
+  moment** or **when it gets loud**. It cuts 3 dB on the track you point at; again at the same place takes 3 dB more in the same band. Grey items say why.
+- EQ Line in hand: you see the line before you click, and the box at the pointer says what a click does. Its Strength starts at 6 dB (it was 12).
+- "Ø" is called **Cancelled**, "Marks" is **EQ Marks**, After says after what ("After Drums"), "All" is always the first name. In a narrow window the switches get
+  shorter, and below 560 px they are behind one View button.
+- Tell me: whether 3 dB is a good step. Not tried in the live app.
+
+## BR25.D 👁 Audio clips: clicks, sliding the content, the waveform
+- Quick clicks on a clip were counted as double clicks, which opened it and left the marker where it was. Every click places the marker now.
+- **Ctrl+Shift-drag** on a clip slides its content under its edges, audio and MIDI, all selected clips together; with Alt too it is off the grid. The same in the
+  sample window. Clips that are not warped slide too (in Live only warped ones do); audio stops where its file ends.
+- The clip view and the sample window draw one waveform, without the darker core inside it.
+- Not tried in the live app.

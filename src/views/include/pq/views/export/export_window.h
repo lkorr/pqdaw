@@ -68,8 +68,8 @@ struct ExportSelection {
   std::optional<TickRange> time;     // the time selection (start < end), if any
 };
 
-// The end of the song: the last end of any clip a track plays (0: no clips).
-Ticks exportSongEnd(const doc::Project& p) noexcept;
+// The end of the song: the last end of any clip a track plays, as its groove plays it (0: no clips).
+Ticks exportSongEnd(const doc::Project& p);
 
 class ExportWindow : public ui::Popover {
 public:

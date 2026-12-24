@@ -8,8 +8,8 @@
 //     program-swap crossfade
 //   - a lane cable of 8 delay times into a masked Delay Tap's Time: lane i keeps time i (lanes 4–7 processed)
 //   - a feedback loop around a masked Delay Tap plays (the passing lanes loop through the cable's z⁻¹)
-//   - the refusals: a Compressor, a Limiter and an EQ in L/R mode on a lane cable are cut with the "merge the lanes
-//     first" reason; a 4-lane Spread into the Time of a Delay Tap on 8 lanes is cut on the SPREAD'S cable with its reason
+//   - a Compressor, a Limiter and an EQ in L/R mode on a lane cable play the lanes merged (BR25.A)
+//   - the refusal: a 4-lane Spread into the Time of a Delay Tap on 8 lanes is cut on the SPREAD'S cable with its reason
 //   - the Saturator on a lane cable is a Saturator per lane
 #include <doctest/doctest.h>
 
@@ -325,9 +325,7 @@ TEST_CASE("lane mask: a feedback loop around a masked Delay Tap plays; the passi
   CHECK(peak(r.L) < 1.5);
 }
 
-TEST_CASE("lane mask: stereo-only modules and a mismatched Spread refuse with a reason on the cable the user sees") {
-  // (SL.1: the plan's words for a module bound to a left / right pair on mono lanes)
-  constexpr const char* kMerge = "8 mono lanes into a stereo input: switch the lanes to Stereo, or merge them first";
+TEST_CASE("lane mask: stereo-only modules take the lanes merged; a mismatched Spread refuses with a reason on the cable the user sees") {
   for (const int which : {0, 1, 2}) {
     CAPTURE(which);
     Song s;
@@ -355,7 +353,8 @@ TEST_CASE("lane mask: stereo-only modules and a mismatched Spread refuse with a 
     const Rendered r = render(s, 70, {s.idOf(in)});
     CAPTURE(r.error);
     CHECK(r.error.empty());
-    CHECK(r.cut[0] == kMerge);
+    CHECK(r.cut[0].empty());  // (BR25.A: merged before the module; it was cut)
+    CHECK(peak(r.L) > 0.01);
   }
   // A Spread of 4 into the Time of a Delay Tap on 8 lanes: the Spread's cable is cut (not a cable inside the Tap), the
   // Tap plays at its own time.

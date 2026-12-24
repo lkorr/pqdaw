@@ -61,6 +61,23 @@ enum class ClipEdge : uint8_t { Start, End };
 // Moves one edge of each clip by `delta` (clamped so a clip keeps ≥ 1 tick). Notes keep their absolute time; a grown
 // edge overwrites neighbouring clips.
 EditResult resizeClips(const Project& p, IdSource& ids, std::span<const ClipRef> clips, ClipEdge edge, Ticks delta);
+// BR25.D (Live's Ctrl + Shift-drag on a clip's content): what each clip plays moves `delta` ticks later (negative: earlier)
+// under its bounds. Those stay, and so do the fades; the loop brace and the warp markers belong to the content and go with it:
+// only the start marker changes. A clip playing its loop goes round it; other audio stops where its file ends at the clip's
+// edge; notes go as far as they are taken. One Batch (empty: nothing moved). `from`: a drag that edits as it goes: `delta`
+// counts from the clips as they were there (its press), so there and back is exact.
+EditResult slideClipContents(const Project& p, std::span<const ClipRef> clips, Ticks delta, const Project* from = nullptr);
+// How far one clip's content can go (`lo` ≤ 0 ≤ `hi`; both 0: nowhere, it plays all of its file).
+struct SlideRange {
+  Ticks lo = 0, hi = 0;
+};
+SlideRange clipSlideRange(const Project& p, const ClipRef& clip);
+// A clip as slideClipContents leaves it (a drag's preview): a note clip's start marker, or the audio clip.
+struct ClipSlid {
+  Ticks contentStart = 0;
+  AudioClipPtr audio;
+};
+ClipSlid slidClip(const Project& p, const ClipRef& clip, Ticks delta);
 // Ctrl+E: splits every given clip at every cut point strictly inside it (a time selection passes its two edges).
 // Absolute time and pitch identity of every note are kept: a non-looped clip's notes go to the piece they start in
 // (same ids); a looped clip's later pieces get copies of its loop content (fresh ids), each piece playing exactly

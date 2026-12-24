@@ -13,8 +13,10 @@
 #include <array>
 #include <chrono>
 #include <complex>
+#include <condition_variable>
 #include <cmath>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -475,6 +477,131 @@ TEST_CASE("meta link: the tables a drag replaced are freed after it, without ano
   }
   CHECK(alive() == 2);  // the one that plays and the one it replaced
   CHECK_FALSE(drag.back().expired());
+}
+
+TEST_CASE("meta link: a deleted module's slot and its tables are held for a second, then freed without another edit") {
+  registerWtType();
+  Keys k;
+  auto link = makeLink(k.store.current());
+  [[maybe_unused]] const ListenerId sub = k.store.subscribe([&](const StoreEvent& e) { link->onDocumentChange(e); });
+  Driver d{*link};
+  link->play(0);
+  d.run(20);
+  const DeviceId g = instrumentRun(k.store, k.track, {"tmm2_wt"});
+  DeviceId wt;
+  for (const DevicePtr& x : findTrackPtr(*k.store.current(), k.track)->devices)
+    if (x->group == g) wt = x->id;
+  REQUIRE(wt.valid());
+  link->flush();
+  std::weak_ptr<const dsp::FrameTable> last;
+  for (int i = 0; i < 3; ++i) {
+    auto t = sawTable(48000.0);
+    last = t;
+    REQUIRE(link->publishFrameTable(wt, "", 0, std::move(t)).ok());
+    d.run(1);
+  }
+  const std::weak_ptr<dsp::FrameTableSlot> slot = link->metaFrameTable(wt, "", 0);
+  const std::weak_ptr<VoiceTap> tap = link->metaVoiceTap(wt, "", 1);
+  REQUIRE_FALSE(slot.expired());
+  REQUIRE_FALSE(tap.expired());
+  const auto t0 = std::chrono::steady_clock::now();
+  auto seconds = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
+  k.edit(ops::deleteDevices(*k.store.current(), std::vector<DeviceId>{wt}));
+  link->flush();
+  CHECK(link->lastError().empty());
+  CHECK(link->metaSlotsInUse() == 0);
+  CHECK_FALSE(slot.expired());  // published: still held
+  CHECK_FALSE(tap.expired());
+  CHECK_FALSE(last.expired());
+  // Only blocks and the UI's collect() from here: the image that played it retires after its fade, long before the link
+  // lets go (20 s is a timeout).
+  while (!(slot.expired() && tap.expired()) && seconds() < 20.0) {
+    d.run(1);
+    link->collect();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  CHECK(seconds() >= ProjectLink::kFreedSlotSeconds);
+  CHECK(slot.expired());
+  CHECK(tap.expired());
+  CHECK(last.expired());
+  // Undo makes a new slot.
+  REQUIRE(k.store.undo());
+  link->flush();
+  CHECK(link->lastError().empty());
+  const auto back = link->metaFrameTable(wt, "", 0);
+  REQUIRE(back != nullptr);
+  CHECK(link->publishFrameTable(wt, "", 0, sawTable(48000.0)).ok());
+  d.run(50);
+}
+
+TEST_CASE("meta link: a deleted module's slot is held while a JIT build runs, however long (it may look into it)" *
+          doctest::test_suite("slow")) {
+  struct Gate {  // JIT builds wait here, begun but not done, until it opens
+    std::mutex m;
+    std::condition_variable cv;
+    bool open = false;
+    int waiting = 0;
+    static void wait(void* self) {
+      Gate& g = *static_cast<Gate*>(self);
+      std::unique_lock lock(g.m);
+      ++g.waiting;
+      g.cv.notify_all();
+      g.cv.wait(lock, [&] { return g.open; });
+    }
+    void release() {
+      {
+        std::lock_guard lock(m);
+        open = true;
+      }
+      cv.notify_all();
+    }
+  } gate;
+  registerWtType();
+  Keys k;
+  LinkConfig c;
+  c.compileThread = false;
+  c.sleepAfterMs = 0.0f;
+  c.jit = true;
+  c.jitBeforeCompile = &Gate::wait;
+  c.jitUser = &gate;
+  auto made = ProjectLink::create(c, grouped(k.store.current()));
+  REQUIRE(made.ok());
+  const std::unique_ptr<ProjectLink> link = std::move(made.value());
+  struct Open {  // before the link goes: its destructor waits for the builds
+    Gate& g;
+    ~Open() { g.release(); }
+  } open{gate};
+  [[maybe_unused]] const ListenerId sub = k.store.subscribe([&](const StoreEvent& e) { link->onDocumentChange(e); });
+  Driver d{*link};
+  link->play(0);
+  d.run(20);
+  const DeviceId g = instrumentRun(k.store, k.track, {"tmm2_wt"});
+  DeviceId wt;
+  for (const DevicePtr& x : findTrackPtr(*k.store.current(), k.track)->devices)
+    if (x->group == g) wt = x->id;
+  REQUIRE(wt.valid());
+  link->flush();
+  const std::weak_ptr<dsp::FrameTableSlot> slot = link->metaFrameTable(wt, "", 0);
+  REQUIRE_FALSE(slot.expired());
+  {
+    std::unique_lock lock(gate.m);
+    REQUIRE(gate.cv.wait_for(lock, std::chrono::seconds(30), [&] { return gate.waiting >= 1; }));
+  }
+  k.edit(ops::deleteDevices(*k.store.current(), std::vector<DeviceId>{wt}));
+  link->flush();
+  auto t0 = std::chrono::steady_clock::now();
+  auto seconds = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
+  auto step = [&] {
+    d.run(1);
+    link->collect();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  };
+  while (seconds() < ProjectLink::kFreedSlotSeconds + 0.3) step();
+  CHECK_FALSE(slot.expired());
+  gate.release();
+  t0 = std::chrono::steady_clock::now();
+  while (!slot.expired() && seconds() < 60.0) step();
+  CHECK(slot.expired());
 }
 
 // ---- TMM.10: meta devices in a chain — voice continuity ---------------------------------------------------------------

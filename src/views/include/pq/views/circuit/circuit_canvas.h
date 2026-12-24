@@ -414,6 +414,11 @@ public:
   // hovered node and wire drawn in the hover colour.
   ui::Cursor cursorAt(ui::Vec2 pos) const override;
 
+  struct FaceParamHit {  // (faceParamAt's; public: the project patch view names it)
+    uint32_t node = UINT32_MAX;
+    std::string param;
+  };
+
 protected:
   // TMM.4: a pointer event for the faces (subclasses call it first in onPointer; the canvas's own onPointer does): a
   // press on a face's control and the drag it starts, the hover of controls, a wheel a face uses. True: consumed.
@@ -449,10 +454,6 @@ protected:
   bool faceDepthAt(ui::Vec2 pos) const;
   // TX.patching: the param whose control is under device point `pos` on a face (Face::paramAt: a meta face's control,
   // a panel's knob), with the face's scene node; node UINT32_MAX / param "" when none (a cable drop target).
-  struct FaceParamHit {
-    uint32_t node = UINT32_MAX;
-    std::string param;
-  };
   FaceParamHit faceParamAt(ui::Vec2 pos) const;
   // TX.node-menu-fix1: where a cable onto param `param` of the face on scene node `node` ends now (world units: the
   // control's rim toward `toward`, as a cable's end onto it); nullopt: no such control shown.

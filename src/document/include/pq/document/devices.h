@@ -104,9 +104,12 @@ const graph::Patch& groupNotesPatch();
 const graph::Patch& groupInWidthPatch(uint16_t width, bool voice);
 // Whether `p` is one of the patches a group plays (Group, GroupVoice, GroupNotes, an input-bound variant).
 bool isGroupPatch(const graph::Patch& p) noexcept;
-// FD.2 (lower.h "Lane cables"): `patch StereoOnly { in x : audio stereo; out y = x }` — the bound the lowering puts on a
-// lane cable that reaches a mixer (nothing is computed: the compiler flattens the call; it only refuses the lanes).
-const graph::Patch& stereoOnlyPatch();
+// BR25.A (lower.h "Lane cables" MERGE; lanes.h LaneWidths::merged): `LanesMerge<W>`, in x : audio ch(W), out y : audio
+// stereo — W channels merged to left / right by the circuit of a Merge module of W mono lanes (or W / 2 stereo lanes: the
+// same one), operation for operation. The call is flattened: W − 2 adds and 2 muls a sample (an odd W: one add and one mul
+// more, for its middle lane). Poly as what reaches it. `width` 3 … graph::kMaxWidth (clamped); made on first use, one
+// per width for the process (thread-safe; a fixed address).
+const graph::Patch& laneMergePatch(uint16_t width);
 
 // ---- GU.2: atom blocks and value blocks (model.h "Atom blocks and value blocks") ----------------------------------
 // Which atoms may be a block of their own: not compiler-internal, not a voice source (they need a voice context), no

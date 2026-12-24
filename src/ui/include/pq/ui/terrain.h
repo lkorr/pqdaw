@@ -163,8 +163,8 @@ struct TerrainPicture {
 // each of the picture's rows. It is flat at `at` where they are 0. Drawn after the terrain, which it always lies above.
 struct TerrainSheet {
   TextureId heights = 0;             // 0: none
-  float at = 0.0f, perDb = 0.0f;     // H of 0 dB, H a dB
-  float most = 24.0f, least = -24.0f;  // … held between these
+  // H of 0 dB, H a dB, as far as H `even` from there; what goes further gets closer together, all of it in `over` (up) and `under` (down, > 0).
+  float at = 0.0f, perDb = 0.0f, even = 1.0f, over = 1.0f, under = 1.0f;
   float alpha = 1.0f;                // of all of it
   // It fades with the rows below it (TerrainRowLook::alpha), to these powers: behind the front wall, and before it.
   float behind = 1.0f, before = 1.0f;

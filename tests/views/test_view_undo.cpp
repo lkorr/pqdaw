@@ -455,6 +455,7 @@ struct Undo : vtest::Turned {
     bool lines;  // (VS.37: as they are remembered: with the marks off they are not seen)
     std::vector<uint32_t> drawn;      // (none: only what the effects add)
     std::vector<doc::TrackId> names;
+    float slope = 0.0f;  // (VS.43: Tilt)
     bool operator==(const Look&) const = default;
   };
   Look look() const {
@@ -463,6 +464,7 @@ struct Undo : vtest::Turned {
     l.on = {w->shown(VisualizerWindow::View::Stereo), w->shown(VisualizerWindow::View::Spectrogram), w->soundToggle(Sound::Summed).on(), w->soundToggle(Sound::After).on(), w->soundToggle(Sound::Marks).on(),
             on("eq-plane"), turn().ahead()};
     l.drawn = w->drawn();
+    l.slope = turn().slope();
     for (const auto& i : w->legend().items()) l.names.push_back(i.track);
     return l;
   }
@@ -539,18 +541,32 @@ TEST_CASE("view undo, Visualizer: the switches: each a step, there and back") {
   s.step("Summed", [&] { s.press("summed"); });
   s.step("After", [&] { s.press("after"); });
   s.step("Cancelled", [&] { s.press("cancelled"); });
-  s.step("Marks", [&] { s.press("marks"); });
-  s.step("Marks", [&] { s.press("marks"); });
-  s.step("Marks", [&] { s.markMenu("Outline"); });
+  s.step("Summed", [&] { s.press("summed"); });        // (it takes Cancelled with it,
+  s.step("Cancelled", [&] { s.press("cancelled"); });  // … which brings it: one step each)
+  s.step("EQ Marks", [&] { s.press("marks"); });
+  s.step("EQ Marks", [&] { s.press("marks"); });
+  s.step("EQ Marks", [&] { s.markMenu("Outline"); });
   s.step("Lines", [&] { s.markMenu("Lines"); });
   s.step("Lines", [&] { s.markMenu("Lines"); });
-  s.step("Marks", [&] { s.markMenu("Off"); });
+  s.step("EQ Marks", [&] { s.markMenu("Off"); });
   s.step("Lines", [&] { s.markMenu("Lines"); });  // (it brings the marks with it: one step, back they are off again)
   CHECK(s.look().marks == MarkLook::Outline);
   CHECK(s.w->edges().middles);
   s.to("turned");
   s.step("EQ Plane", [&] { s.press("eq-plane"); });
   s.step("Ahead", [&] { s.press("ahead"); });
+  {  // VS.43: a drag of Tilt is one step, whatever it passes on the way; no edit, and kept for the next window
+    const auto tilt = [&] { return s.turn().slope(); };
+    const float was = tilt();
+    const size_t edits = s.ctx.store().history().cursor();
+    s.step("Tilt", [&] {
+      const Vec2 at = pq::views::vtest::centre(s.turn().find("tilt")->rect());
+      s.d.drag(at, {at.x, at.y - 60.0f}, 6);
+      CHECK(tilt() > was + 0.9f);
+      CHECK(s.ctx.viewPrefs().visualizerTilt == tilt());
+    });
+    CHECK(s.ctx.store().history().cursor() == edits);
+  }
   s.step("Stereo Image", [&] { s.press("show-stereo"); });
   s.step("Stereo Image", [&] { s.press("show-stereo"); });
   s.step("Spectrogram", [&] { s.press("show-spectrogram"); });

@@ -298,3 +298,25 @@ TEST_CASE("BR25.C grooveSteps: no finer than what plays, 4 a beat at most; a Dru
   CHECK(s.reach(e).sequencers == 1);
   CHECK(s.reach(e).moved() == 5);  // four notes and the sequencer
 }
+
+TEST_CASE("BR25.C playedEnd: a pattern over several bars moves a clip's end by bars; one that is early or held ends where it is written") {
+  Song s;
+  // Two steps over 4 bars, the second a bar late: bar 3 plays at bar 4.
+  const auto twoSteps = [](double by) { return GrooveLayers{grooveSwing(grooveDivide(4 * B, 2), by), Groove{}}; };
+  const TrackId notes = s.edit(ops::createTrack(s.doc(), s.store.ids(), TrackKind::Midi, s.bass, "Notes")).tracks.at(0);
+  REQUIRE(s.store.dispatch(AddClip{notes, makeClip(s.store.ids(), 0, 2 * B + P, {makeNote(s.store.ids(), 2 * B, 0, P / 2)})}).ok());
+  const TrackId shot = s.audio({2 * B}, P);
+  const auto end = [&](TrackId t) { return playedEnd(RegionWarps(s.doc()).noteWarp(t), s.track(t).clips.at(0)); };
+  CHECK(end(notes) == 2 * B + P);
+  CHECK(end(shot) == 2 * B + P);
+  for (const TrackId t : {notes, shot}) groove_test::trackGroove(s.store, t, {groove_test::section({0, 4 * B}, twoSteps(0.5))});
+  REQUIRE(RegionWarps(s.doc()).noteWarp(notes).fwd(2 * B) == 3 * B);
+  CHECK(end(notes) == 3 * B + P / 2);
+  CHECK(end(shot) == 3 * B + P);  // Warp off: its start moves, its length stays
+  AudioClip c = s.clip(shot);
+  c.playedTime = true;
+  REQUIRE(s.store.dispatch(SetAudioClip{{shot, c.id}, std::make_shared<const AudioClip>(c)}).ok());
+  CHECK(end(shot) == 2 * B + P);
+  groove_test::trackGroove(s.store, notes, {groove_test::section({0, 4 * B}, twoSteps(-0.5))});
+  CHECK(end(notes) == 2 * B + P);
+}

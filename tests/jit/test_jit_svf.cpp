@@ -180,6 +180,10 @@ void backends(const std::vector<Spec>& specs, uint32_t kN) {
       }
       for (size_t k = 0; k < specs.size(); ++k) {
         const Spec& s = specs[k];
+        if (mode == 0 && s.cutoff >= 20000.0f) {  // (VS.40: a low pass from 20 kHz on is open: its input)
+          CHECK(sameBits(outs[1][k], impulse));
+          continue;
+        }
         const dsp::SvfParams p = dsp::svfParamsFromInputs(s.cutoff, s.q, s.gain, static_cast<float>(mode),
                                                           static_cast<float>(s.stages), static_cast<float>(prewarp), kSr);
         checkResponse(outs[1][k], p, "mode " + std::to_string(mode) + " prewarp " + std::to_string(prewarp) + " " + names[k]);

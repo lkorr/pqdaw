@@ -7,6 +7,8 @@
 //   times      63 % of a step of the action after Attack, 37 % left after Release
 //   channels   the louder of the two counts
 //   splits     any split of the frames gives the same bits; 8 lanes give each lane's own (to 1e-5)
+//   painted    frequency, Q, Gain and Threshold that move every frame (CP.5): the gain of a reference in double precision that
+//              takes them anew at every control step, within 0.01 dB; any split gives the same bits there too
 //   rest       under the knee and at a Gain of 0 dB the share is 0 exactly; silence decays and flushes; NaN does not stay; RtScope
 #include <doctest/doctest.h>
 
@@ -242,6 +244,129 @@ TEST_CASE("VS.11 band_dynamics: the louder channel counts; any split of the fram
   }
 }
 
+namespace {
+// Inputs that move every frame, one lane's: strokes drawn from point to point, 0.05 s apart.
+struct Painted {
+  std::vector<float> l, r, in[4];  // in: cutoff, q, gain, threshold
+  Painted(size_t n, uint32_t seed) : l(n), r(n) {
+    for (auto& v : in) v.resize(n);
+    const auto knot = [&](uint32_t which, size_t k) {  // 0 ... 1
+      const double z = std::sin(12.9898 * static_cast<double>(k + 1) + 78.233 * which + 3.1 * seed) * 43758.5453;
+      return z - std::floor(z);
+    };
+    for (size_t i = 0; i < n; ++i) {
+      const double t = static_cast<double>(i) / kRate, at = t / 0.05, w = at - std::floor(at);
+      double u[4];
+      for (uint32_t k = 0; k < 4; ++k) u[k] = (1.0 - w) * knot(k, static_cast<size_t>(at)) + w * knot(k, static_cast<size_t>(at) + 1);
+      in[0][i] = static_cast<float>(40.0 + 9000.0 * u[0] * u[0] * u[0]);
+      in[1][i] = static_cast<float>(0.3 + 12.0 * u[1] * u[1]);
+      in[2][i] = static_cast<float>(std::pow(10.0, (48.0 * u[2] - 24.0) / 20.0));
+      in[3][i] = static_cast<float>(-50.0 + 30.0 * u[3]);
+      const double burst = std::exp(-9.0 * std::fmod(t + 0.05 * seed, 0.3));
+      l[i] = static_cast<float>(0.6 * burst * std::sin(1382.0 * t) + 0.2 * std::sin(9100.0 * t));
+      r[i] = static_cast<float>(0.5 * burst * std::sin(5520.0 * t + 1.0));
+    }
+  }
+};
+// The header's text in double precision, one lane: the share at the end of every control step.
+std::vector<double> reference(const Painted& p, uint32_t mode, double ratio, double attack, double release) {
+  const BandHears band = bandHears(mode);
+  constexpr uint32_t kStep = kBandDynamicsStep;
+  double g = 0.0, k = 0.0, hold[kBandDynamicsHolds + 1] = {}, holdAt = 0.0, env = 0.0, peak = 0.0, s1[2] = {}, s2[2] = {};
+  const auto design = [&](size_t i) {
+    g = std::tan(std::numbers::pi * std::clamp(static_cast<double>(p.in[0][i]), 1e-3, 0.49 * kRate) / kRate);
+    k = 1.0 / (band == BandHears::Bell ? std::clamp(static_cast<double>(p.in[1][i]), 0.01, 100.0) : std::numbers::sqrt2 / 2.0);
+  };
+  design(0);
+  std::vector<double> out;
+  for (size_t i = 0; i < p.l.size(); ++i) {
+    for (uint32_t c = 0; c < 2; ++c) {
+      const double x = static_cast<double>((c == 0 ? p.l : p.r)[i]);
+      const double hp = (x - (g + k) * s1[c] - s2[c]) / (1.0 + g * (g + k)), bp = g * hp + s1[c], lp = g * bp + s2[c];
+      s1[c] = g * hp + bp, s2[c] = g * bp + lp;
+      const double heard = band == BandHears::Low ? lp : band == BandHears::High ? hp : k * bp;
+      peak = std::max(peak, heard * heard);
+    }
+    if (i % kStep != kStep - 1) continue;
+    design(i);
+    const double steps = std::ceil(bandDynamicsHoldSeconds(band, static_cast<double>(p.in[0][i])) * kRate / (kBandDynamicsHolds * kStep) - 1e-6);
+    double top = *std::max_element(std::begin(hold), std::end(hold));
+    if (peak >= top) std::fill(std::begin(hold) + 1, std::end(hold), 0.0), holdAt = 0.0;
+    hold[0] = std::max(hold[0], peak);
+    top = std::max(top, peak);
+    if (++holdAt >= steps) {
+      for (uint32_t h = kBandDynamicsHolds; h > 0; --h) hold[h] = hold[h - 1];
+      hold[0] = holdAt = 0.0;
+    }
+    peak = 0.0;
+    const double gainDb = 20.0 * std::log10(static_cast<double>(p.in[2][i]));
+    const double want = bandDynamicsActionDb(10.0 * std::log10(std::max(top, 1e-12)), static_cast<double>(p.in[3][i]), ratio, gainDb);
+    env += (want - env) * -std::expm1(-static_cast<double>(kStep) / (want > env ? attack : release));
+    env = std::min(env, std::fabs(gainDb));
+    out.push_back(bandDynamicsShare(env, gainDb));
+  }
+  return out;
+}
+}  // namespace
+
+TEST_CASE("CP.5 band_dynamics: painted inputs: the gain of a reference in double precision within 0.01 dB, in any split; 8 lanes are 8 bands") {
+  constexpr size_t kFrames = 48000;
+  constexpr uint32_t kMoving = 0x3C0u;  // Ratio, Attack, Release and the mode are one value per lane
+  std::vector<Painted> strokes;
+  for (uint32_t v = 0; v < 8; ++v) strokes.emplace_back(kFrames, v);
+  for (const uint32_t mode : {4u, 5u, 6u}) {
+    CAPTURE(mode);
+    const auto run = [&](uint32_t lanes, const std::vector<uint32_t>& blocks) {
+      Settings k;
+      k.mode = mode;
+      Ears e(std::vector<Settings>(lanes, k));
+      const KernelFn fn = findKernel(Atom::BandDynamics, lanes, kMoving);
+      REQUIRE(fn != nullptr);
+      std::array<pq::AlignedBuffer<float>, 6> in;
+      for (size_t i = 0; i < in.size(); ++i) {
+        in[i] = pq::AlignedBuffer<float>(kFrames * lanes);
+        for (uint32_t v = 0; v < lanes; ++v) {
+          const std::vector<float>& from = i == 0 ? strokes[v].l : i == 1 ? strokes[v].r : strokes[v].in[i - 2];
+          for (size_t f = 0; f < kFrames; ++f) in[i][f * lanes + v] = from[f];
+        }
+      }
+      pq::AlignedBuffer<float> o(kFrames * lanes);
+      size_t pos = 0;
+      for (size_t b = 0; pos < kFrames; ++b) {
+        const auto n = static_cast<uint32_t>(std::min<size_t>(blocks[b % blocks.size()], kFrames - pos));
+        const float* ins[10] = {};
+        for (size_t i = 0; i < in.size(); ++i) ins[i] = in[i].data() + pos * lanes;
+        for (size_t i = 0; i < 4; ++i) ins[6 + i] = e.held[4 + i].data();
+        float* outs[1] = {o.data() + pos * lanes};
+        fn(KernelArgs{ins, outs, e.state.data(), nullptr, n, 10, 1, kMoving});
+        pos += n;
+      }
+      return std::vector<float>(o.data(), o.data() + kFrames * lanes);
+    };
+    const std::vector<float> one = run(1, {128}), eight = run(8, {512, 31});
+    CHECK(one == run(1, {1}));
+    CHECK(one == run(1, {37, 8, 500, 3}));
+    CHECK(eight == run(8, {128}));
+    const Settings k;
+    for (uint32_t v = 0; v < 8; ++v) {
+      CAPTURE(v);
+      const std::vector<double> want = reference(strokes[v], mode, k.ratio, k.attack * kRate, k.release * kRate);
+      double most = 0.0, alone = 0.0, moves = 0.0;
+      for (size_t i = 0; i + 1 < want.size(); ++i) {  // (a step's share is reached at the end of the next one)
+        const size_t f = (i + 2) * kBandDynamicsStep - 1;
+        const double gainDb = 20.0 * std::log10(static_cast<double>(strokes[v].in[2][(i + 1) * kBandDynamicsStep - 1]));
+        const double ref = bandDynamicsGainDb(want[i], gainDb);
+        most = std::max(most, std::fabs(bandDynamicsGainDb(static_cast<double>(eight[f * 8 + v]), gainDb) - ref));
+        if (v == 0) alone = std::max(alone, std::fabs(bandDynamicsGainDb(static_cast<double>(one[f]), gainDb) - ref));
+        moves = std::max(moves, std::fabs(ref));
+      }
+      CHECK(moves > 6.0);
+      CHECK(most < 0.01);
+      CHECK(alone < 0.01);
+    }
+  }
+}
+
 TEST_CASE("VS.11 band_dynamics: a sound that is one value per lane is heard as a block of it, on either side or both") {
   for (const uint32_t lanes : {1u, 8u})
     for (const uint32_t mode : {4u, 5u, 6u})
@@ -339,7 +464,7 @@ TEST_CASE("VS.11 band_dynamics: the kernel allocates nothing (RtScope), whatever
       for (size_t i = 0; i < 1024 * static_cast<size_t>(lanes); ++i) x[i] = 0.5f * std::sin(0.05f * static_cast<float>(i));
       CHECK(pq::alloc_trap::countRtViolations([&] {
               for (uint32_t b = 0; b < 40; ++b) {
-                k.hz = 200.0 + 100.0 * b, k.gainDb = -12.0 + 0.5 * b, k.thresholdDb = -40.0 + b, k.attack = 0.001 * b;
+                k.hz = 200.0 + 100.0 * b, k.gainDb = -12.0 + 0.5 * b, k.thresholdDb = -40.0 + b, k.attack = 0.001 * (b / 4);  // (still for some calls: the steps are batched)
                 for (uint32_t v = 0; v < 8; ++v) e.set(v, k);
                 e.call(x.data(), x.data(), o.data(), 1u + (b * 137u) % 1023u);
               }

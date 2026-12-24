@@ -13,7 +13,7 @@
 //   time       no latency, with and without the EQ's oversampling
 //   switching  Dynamic on and off while it plays: no click
 //   mono lanes each lane is an EQ of its own: moved by its own level, bit for bit the EQ alone on it; by the sidechain where it has
-//              one; an EQ in L/R is refused there as before
+//              one; an EQ in L/R takes them merged (BR25.A)
 #include <doctest/doctest.h>
 
 #include <cmath>
@@ -591,7 +591,7 @@ TEST_CASE("VS.11 mono lanes: each is an EQ of its own, moved by its own level") 
   }
 }
 
-TEST_CASE("VS.11 mono lanes: a sidechain moves them all; one of lanes each its own; L/R is refused there as it was") {
+TEST_CASE("VS.11 mono lanes: a sidechain moves them all; one of lanes each its own; L/R takes them merged (BR25.A)") {
   const std::vector<double> levels{-50.0, -50.0, -50.0}, others{-10.0, -40.0, -22.0};
   for (const bool wide : {false, true})
     for (uint32_t lane = 0; lane < 3; ++lane) {
@@ -629,7 +629,8 @@ TEST_CASE("VS.11 mono lanes: a sidechain moves them all; one of lanes each its o
   MonoLanes x(levels, 0u);
   x.dynamic(true);
   run(x.s.store, ops::setEqMode(x.doc(), x.s.store.ids(), x.eq, EqMode::LeftRight));
-  CHECK_FALSE(render(x.s, 4, {x.in}).cut[0].empty());
+  CHECK(render(x.s, 4, {x.in}).cut[0].empty());
+  CHECK(peak(x.play().L) > 1e-3);
   run(x.s.store, ops::setEqMode(x.doc(), x.s.store.ids(), x.eq, EqMode::Stereo));
   CHECK(peak(x.play().L) > 1e-3);
 }

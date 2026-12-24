@@ -155,7 +155,8 @@ private:
   // And what only loosely: the tracks whose EQs do something else in doc_ than in `before`, or since other automation is
   // overridden by hand (those get a new revision: no document says so).
   void painted(const doc::Project& before, uint64_t frame);
-  void label(size_t row);           // its EQs in doc_, for what is printed at its revision (every edit compared)
+  void label(size_t row);           // its EQs and its fader in doc_, for what is printed at its revision (every edit compared)
+  void rights(size_t row);          // which of its prints are right now (Row::current, still)
   void ask();                       // the worker compares doc_ (and pluginsMoved_) for revisions
   void land();                      // the rows' states, once every edit is known to play
   void schedule();                  // a pump() on the UI thread, one at a time

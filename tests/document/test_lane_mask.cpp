@@ -7,8 +7,8 @@
 //   schedule  the compiled unit has ONE delay-line state entry per processed lane, at that lane's own channel index (so
 //             the state transfer keeps it over a mask change), and its op count grows by the same step per lane
 //   loop      a feedback cable around a masked Delay Tap gets its z⁻¹ (the lanes that pass close a delay-free loop)
-//   bound     a Compressor, a Limiter and an EQ in L/R or M/S mode on a lane cable are bound to stereo (refused); an EQ
-//             in Stereo mode and a Saturator are not
+//   stereo    a Compressor, a Limiter and an EQ in L/R or M/S mode take a lane cable merged (BR25.A) and are not on it; an
+//             EQ in Stereo mode and a Saturator are
 //   blame     laneBlameOuter: a 4-lane Spread into the Time of a Delay Tap on 8 lanes is blamed on the Spread's cable,
 //             not the Tap's inner one; laneCountRefusal's words
 #include <doctest/doctest.h>
@@ -310,7 +310,7 @@ TEST_CASE("FD.5 loop: a feedback cable around a masked Delay Tap gets its z^-1 (
   CHECK(status() == WireStatus::Lowered);
 }
 
-TEST_CASE("FD.5 bound: a Compressor, a Limiter and an EQ in L/R or M/S mode take a stereo signal; Stereo EQ and Saturator pass lanes") {
+TEST_CASE("FD.5 a Compressor, a Limiter and an EQ in L/R or M/S mode take a stereo signal (the lanes merged); Stereo EQ and Saturator pass lanes") {
   for (const char* key : {"compressor", "limiter"}) {
     CAPTURE(key);
     Doc d;
@@ -318,12 +318,14 @@ TEST_CASE("FD.5 bound: a Compressor, a Limiter and an EQ in L/R or M/S mode take
     const DeviceId m = d.module(key, 1);
     (void)d.module("merge", 2);
     const LaneWidths lw = laneWidths(d.doc());
-    CHECK(lw.boundOf(m) == 2);
+    CHECK(lw.boundOf(m) == 0);  // (BR25.A: merged before it, not refused)
+    CHECK(lw.merged.size() == 1);
     CHECK(lw.onOf(m) == 0);
-    // On a stereo cable nothing is bound (the IR of every stereo project stays).
+    // On a stereo cable nothing is merged (the IR of every stereo project stays).
     Doc s;
     const DeviceId sm = s.module(key, 0);
     CHECK(laneWidths(s.doc()).boundOf(sm) == 0);
+    CHECK(laneWidths(s.doc()).merged.empty());
   }
   {
     Doc d;
@@ -332,12 +334,16 @@ TEST_CASE("FD.5 bound: a Compressor, a Limiter and an EQ in L/R or M/S mode take
     (void)d.module("merge", 2);
     CHECK(laneWidths(d.doc()).boundOf(eq) == 0);  // Stereo mode: its bands run per lane
     CHECK(laneWidths(d.doc()).onOf(eq) == 8);
-    (void)d.edit(ops::setEqMode(d.doc(), d.store.ids(), eq, EqMode::LeftRight));
-    CHECK(laneWidths(d.doc()).boundOf(eq) == 2);
-    (void)d.edit(ops::setEqMode(d.doc(), d.store.ids(), eq, EqMode::MidSide));
-    CHECK(laneWidths(d.doc()).boundOf(eq) == 2);
+    CHECK(laneWidths(d.doc()).merged.empty());
+    for (const EqMode mode : {EqMode::LeftRight, EqMode::MidSide}) {
+      (void)d.edit(ops::setEqMode(d.doc(), d.store.ids(), eq, mode));
+      CHECK(laneWidths(d.doc()).boundOf(eq) == 0);
+      CHECK(laneWidths(d.doc()).merged.size() == 1);
+      CHECK(laneWidths(d.doc()).onOf(eq) == 0);
+    }
     (void)d.edit(ops::setEqMode(d.doc(), d.store.ids(), eq, EqMode::Stereo));
-    CHECK(laneWidths(d.doc()).boundOf(eq) == 0);
+    CHECK(laneWidths(d.doc()).merged.empty());
+    CHECK(laneWidths(d.doc()).onOf(eq) == 8);
   }
   {
     Doc d;

@@ -14,7 +14,9 @@
 //   - identical specs share one table: a cache by key holds every table still alive (weak references), so two
 //     instances with the same keyframes, or a value dragged back, cost no build;
 //   - the dsp::FrameTableBuilder's arenas are kept between builds (sized once for the largest spec seen); each build
-//     allocates only the new table's storage (tables are immutable and shared by the slots that play them);
+//     allocates only the new table's storage (tables are immutable and shared by the slots that play them). Those of a
+//     bake above 16× (≈ 18 MB per thread) go once the thread has built nothing for kArenaIdle: a drag's steps find them,
+//     and each thread frees its own builder's (nobody else touches them);
 //   - `done` runs on the worker thread, in submission order per target.
 //   - WT.1, PARALLEL BAKES: a bake (the Wavetable's Phase mode with a static fold / warp / sync; WT.5: the full-band
 //     bake, eight frames per transform pair) is split over the worker and kHelpers helper threads
@@ -41,6 +43,7 @@
 //     sweep in kPreviewSweepFrames frames, split over the helpers like a full bake, never a focused one.
 // Not RT code.
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -108,6 +111,7 @@ public:
     uint64_t urgentWaits = 0;  // waitFor calls that had something to wait for (TMM.13-fix1 H4)
     double lastBuildMs = 0, maxBuildMs = 0;
     double lastPreviewMs = 0, maxPreviewMs = 0;
+    uint64_t arenaBytes = 0;  // held now, not a count: the bake arenas of the worker's and the helpers' builders
   };
   // Preview policy (TMM.9; measured in tests/meta/test_wavetable.cpp, bench/RESULTS.md).
   static constexpr uint32_t kPreviewFrames = 8;
@@ -115,6 +119,7 @@ public:
   // WT.1: baked tables of fewer dense frames build in full per step (64 frames ≈ 15 ms over the helpers).
   static constexpr uint32_t kPreviewMinBakedFrames = 96;
   static constexpr double kPreviewSettle = 0.05;           // seconds without a newer job before the full build
+  static constexpr double kArenaIdle = 0.5;                // seconds without a build before a thread's large arenas go
   static constexpr uint32_t kMaxHelpers = 5;               // WT.1: helper threads at most (hardware threads / 2 − 1)
   static constexpr uint32_t kPreviewFocusFrames = 8;       // TMM.16: frames a focused preview rebuilds at most
   static constexpr uint32_t kPreviewSweepFrames = 64;      // AQ.11
@@ -127,7 +132,8 @@ public:
   // target: the caller's id of what the table is for (the link: its slot id); key: the job's key.
   using Done = std::function<void(uint32_t target, uint64_t key, std::shared_ptr<const dsp::FrameTable> table)>;
 
-  explicit TableBuilder(Done done, bool lowPriority = true);
+  // arenaIdleSeconds: kArenaIdle (tests: others).
+  explicit TableBuilder(Done done, bool lowPriority = true, double arenaIdleSeconds = kArenaIdle);
   ~TableBuilder();  // stops the worker (a running build finishes first; queued jobs are dropped)
   TableBuilder(const TableBuilder&) = delete;
   TableBuilder& operator=(const TableBuilder&) = delete;
@@ -175,12 +181,16 @@ private:
   // WT.1: a full build, over the helpers when the spec is a Phase-mode bake of at least 16 frames. Worker thread only.
   Result<dsp::FrameTable> buildFull(const dsp::FrameTableSpec& spec);
   struct Helper;
+  // The builder's own thread, after a build or a release: brings its share of arenaBytes_ (`held`) up to date.
+  void countArenas(const dsp::FrameTableBuilder& builder, std::size_t& held) noexcept;
+  std::atomic<uint64_t> arenaBytes_{0};
   std::vector<std::unique_ptr<Helper>> helpers_;  // fixed after construction
   std::mutex poolMutex_;
   std::condition_variable poolGo_, poolDone_;
   uint32_t poolPending_ = 0;
   Done done_;
   bool lowPriority_;
+  Clock::duration arenaIdle_;
   mutable std::mutex mutex_;
   std::condition_variable wake_, idleCv_;
   std::deque<uint32_t> order_;                       // targets with a queued job, oldest first
@@ -195,7 +205,7 @@ private:
   bool running_ = false, quit_ = false;
   uint32_t waiters_ = 0;  // threads in waitIdle (deferred full builds are not deferred then)
   Stats stats_;
-  dsp::FrameTableBuilder builder_;  // worker only: its arenas stay sized between builds
+  dsp::FrameTableBuilder builder_;  // worker only: its arenas stay sized between builds (the large ones: kArenaIdle)
   std::thread thread_;
 };
 

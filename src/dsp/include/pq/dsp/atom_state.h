@@ -407,9 +407,10 @@ struct alignas(32) SvfState {
   float prev2[3][8];     // and of the one before
   float base[3][8];      // ramp segment: the inputs at its first frame
   float slope[3][8];     // and their step per frame
-  uint32_t len[8];       // its length in frames
+  uint32_t len[8];       // its length in frames (VS.40, 1 lane: [1] is how far a pass is on its way to rest, in frames)
   uint32_t rem[8];       // frames left (0: no segment)
-  uint32_t primed[8];    // prev / prev2 hold inputs (0 after a reset)
+  uint32_t primed[8];    // prev / prev2 hold inputs (0 after a reset); VS.40, 2: the coefficients are the last frame's though
+                         // not `exact` (a line of them ended there); 3: the filter rests, its states are 0
   float sampleRate[8];   // replicated (initState)
   uint32_t precision[8]; // 1: the states are doubles
   uint32_t sections[8];  // replicated: the sections this block holds (initState)

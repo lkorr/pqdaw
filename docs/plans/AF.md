@@ -20,7 +20,7 @@ a state of the playback link, NOT of the document: no undo step, no refusal of e
   BUS (after fader, mute, solo: meters, the visualizer window VS.1) does NOT keep it awake: the render goes in before the
   mixer and fills the same bus. AF.2 guarantees: same `out` bus, same latency (busLatency_), also during the change-over.
 - When (defaults; 1 core = 100 %, the unit the CPU meter uses must be checked first and the same one used):
-  muted: 20 s, cost >= 0.5 %. Any track: 2 min untouched, cost >= 2 %. Project over 40 %: dearest first, 15 s untouched, until
+  muted: 3 s (CP.6; silenced by a solo 20 s), cost >= 0.5 %. Any track: 2 min untouched, cost >= 2 %. Project over 40 %: dearest first, 15 s untouched, until
   under 30 % (hysteresis: no flapping). Cost = the track's own measured cost while live: `TrackCost::steady` (without what preemption adds).
 - Touched = an edit that changes its freeze key, or selecting it / opening its devices, clip or circuit (wakes BEFORE the edit).
 - Change-over both ways in playback: live and render run together, sample-aligned (see "How AF.2 changes over"). Waking: the
@@ -59,7 +59,8 @@ Code: `graph::songPosition` (rules in song_position.h), `ProjectLink::readTrackA
   otherwise). A feedback loop must provably fade. Its tail may still span laps: `TrackAwake::settle` is a safe bound in
   seconds, often far too long (736 s for the network below). Don't use it as a pre-roll: **AF.2 renders laps until two that
   follow each other agree to -60 dB, and leaves the track live if they don't within a limit**. One second lap is not
-  enough: on that song lap 2 differs from lap 8 by -40 dB.
+  enough: on that song lap 2 differs from lap 8 by -40 dB. A track nobody hears gets lap 2 where no two agree (CP.6a): only its
+  meters play it, and it goes live when it is heard again.
 - Before the first note or bar line after a start, a phase shows what the last run left: change over after it, not before.
 - `ProjectLink::setInsideShown` is wired (AF.2) to the open circuit views (in place, floating, rows, device strip): an opened
   group on screen counts, a closed block does not (its displays do, through their taps). The rings that draw modulation ranges on knobs do not count.

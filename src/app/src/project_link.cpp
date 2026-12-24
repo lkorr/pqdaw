@@ -771,6 +771,7 @@ ProjectLink::~ProjectLink() {
   frozenQuiet_.clear();
   retiring_.clear();
   for (MetaSlot& m : metaSlots_) m.sample.reset();  // SM.2: their entries' pins, before the pool
+  metaGone_.clear();                                // (likewise)
   sampleReclaimer_.collect();
   pool_.reset();
 }
@@ -1968,6 +1969,7 @@ void ProjectLink::workerMain() {
           replanLatency();  // T6.6: a Track Delay edit
           if (engine::ProjectProgram* program = engine_->program()) program->collect();
         }
+        freeGoneSlots();  // (also while no UI polls: the collects last longer than kFreedSlotSeconds)
         lock.lock();
         if (collects > 0) --collects;
         continue;
@@ -2126,6 +2128,7 @@ std::string ProjectLink::lastError() const {
 void ProjectLink::collect() {
   engine_->collect();
   trimTables();
+  freeGoneSlots();
   sampleReclaimer_.collect();  // T5.4: residencies a demotion replaced
   for (const PublishedNotes& n : noteChains_)  // AP.8a (review M1): the degree tables / DR.3 drum images the stages retired
     for (const NoteStageBoxes& box : n.boxes) {
@@ -2292,6 +2295,7 @@ void ProjectLink::resetMetaSlotsLocked() {
   for (const auto& [key, id] : metaIds_) {
     metaSlots_[id].live = false;  // the next syncMetaSlots makes a new object for the id (images hold the old one)
     metaFree_.push_back(id);
+    metaDead_.push_back(id);
     if (tables_) tables_->forget(id);  // and drops its queued job (L18): nothing built for A reaches B's instance
   }
   metaIds_.clear();
@@ -2366,7 +2370,7 @@ void ProjectLink::syncMetaSlots(const std::vector<doc::LoweredProject::MetaResou
     const uint32_t tapChannels = r.request.channels != 0 ? r.request.channels : dsp::kSignalTapChannels;
     if (!m.live || m.kind != r.request.kind ||  // a new id, or a reused one: a new object (the old one lives on in the
         (m.kind == meta::ResourceKind::SignalTap && m.ring && m.ring->channels() != tapChannels)) {  // images that hold it)
-      m = MetaSlot{};
+      retireMetaSlotLocked(m);
       m.kind = r.request.kind;
       if (m.kind == meta::ResourceKind::FrameTable) {
         metaFresh_.push_back(r.slot);  // TMM.8-fix: its table is built before the image that reads it is published
@@ -2406,9 +2410,28 @@ void ProjectLink::syncMetaSlots(const std::vector<doc::LoweredProject::MetaResou
     if (m.kind == meta::ResourceKind::Sample) sampleRefreshDue_.store(true, std::memory_order_release);
   }
   // Ids this lowering did not name are free again once it is published (freeMetaSlots; BR22.M: a compile that fails
-  // frees none, so an undo finds the numbers its running images read). Their objects (and view entries) stay until the
-  // id is given out again.
+  // frees none, so an undo finds the numbers its running images read), their objects and view entries with them.
   metaGen_.fetch_add(1, std::memory_order_release);  // TMM.13-fix1 M12: after every change above
+}
+
+void ProjectLink::retireMetaSlotLocked(MetaSlot& m) {
+  if (m.table || m.tap || m.ring || m.sample || m.grainTap) metaGone_.emplace_back(nowSeconds(), std::move(m));
+  m = MetaSlot{};
+}
+
+void ProjectLink::freeGoneSlots() {
+  const double due = nowSeconds() - kFreedSlotSeconds;
+  {
+    std::lock_guard lock(mutex_);
+    if (metaGone_.empty() || metaGone_.front().first > due) return;
+  }
+  if (jit_ != nullptr && !jit_->pending().running.empty()) return;  // the next collect asks again
+  std::vector<MetaSlot> gone;  // destroyed after the lock
+  std::lock_guard lock(mutex_);
+  while (gone.size() < kFreedSlotsPerCollect && !metaGone_.empty() && metaGone_.front().first <= due) {
+    gone.push_back(std::move(metaGone_.front().second));
+    metaGone_.pop_front();
+  }
 }
 
 void ProjectLink::freeMetaSlots() {  // compile path, once the lowering that names them is published
@@ -2429,9 +2452,22 @@ void ProjectLink::freeMetaSlots() {  // compile path, once the lowering that nam
       convIr_.erase(std::get<0>(it->first));
     }
     metaFree_.push_back(it->second);
+    metaDead_.push_back(it->second);
     if (tables_) tables_->forget(it->second);  // TMM.16: a later instance on this id never previews over its table
     it = metaIds_.erase(it);
   }
+  // The link's hold on what they had (a Wavetable's tables: 7 MiB each) ends kFreedSlotSeconds after this (metaGone_),
+  // not when the id is given out again; images that still run hold their own (keepAlive), and nothing published names
+  // these ids any more.
+  for (const uint32_t id : metaDead_) {
+    if (metaSlots_[id].live) continue;  // given out again meanwhile
+    retireMetaSlotLocked(metaSlots_[id]);
+    frameTableViews_[id] = nullptr;
+    voiceTapViews_[id] = nullptr;
+    signalTapViews_[id] = nullptr;
+    sampleViews_[id] = nullptr;
+  }
+  metaDead_.clear();
   std::sort(curveTouched_.begin(), curveTouched_.end());
   for (auto it = curveIds_.begin(); it != curveIds_.end();) {
     if (std::binary_search(curveTouched_.begin(), curveTouched_.end(), it->second) ||
@@ -2775,7 +2811,7 @@ bool ProjectLink::cutBlamed(const doc::Project& p, const doc::LoweredProject& lp
       if (ws.empty() && doc::findWire(p, doc::WireId{entity}) != nullptr) ws.push_back(doc::WireId{entity});
     }
     // FD.2: a lane cable's width error in the document's words ("8 lanes into a stereo input: merge the lanes first").
-    // (SL.1: counted by the cable's kind, and told to a stereo-bound module: lanes.h laneRefusalCable — per wire below.)
+    // (SL.1: counted by the cable's kind, and told which module it enters: lanes.h laneRefusalCable — per wire below.)
     const std::string laneWords = doc::laneRefusal(f.message);
     // FD.5: two lane counts meeting on a cable INSIDE a module are shown on the cable that brought one of them into it
     // (a 4-lane Spread's cable into a Delay Tap on 8 lanes), where the user sees it with the module closed.
@@ -2792,11 +2828,7 @@ bool ProjectLink::cutBlamed(const doc::Project& p, const doc::LoweredProject& lp
       }
       for (const doc::WireId o : outer) {
         const doc::LaneRefusalCable kind = doc::laneRefusalCable(p, *widths, o);
-        // SL.3: the cable enters a module bound to a left / right pair (the clash was found inside it): the words for
-        // that — on mono lanes "switch the lanes to Stereo, or merge them first".
-        std::string words = kind.stereoModule
-                                ? doc::laneRefusal("width mismatch: ch(" + std::to_string(widths->of(o)) + ") into stereo input", kind)
-                                : doc::laneCountRefusal(f.message, widths->of(o), kind.stereoLanes);
+        std::string words = doc::laneCountRefusal(f.message, widths->of(o), kind.stereoLanes);
         targets.emplace_back(o, words.empty() ? doc::laneRefusal(f.message, kind) : std::move(words));
       }
     }
@@ -2882,6 +2914,53 @@ void ProjectLink::compileWorked() {  // compileMutex_ held
   });
 }
 
+doc::LowerOptions ProjectLink::lowerOptions(std::unordered_map<uint32_t, uint32_t> frozen) {
+  doc::LowerOptions lo;
+  lo.library = &devices_->library();
+  lo.devices = devices_.get();  // T4.4-fix1: user devices
+  lo.slotOf = [this](doc::TrackId id) { return slotForTrack(id); };
+  // T5.3: an audio track's clip-player slot shares the event-slot allocator (stable per track, freed with it); T5.4:
+  // publishAudio fills that slot of the engine's audio sequence image.
+  lo.clipSlotOf = lo.slotOf;
+  lo.tuningTableOf = [this](doc::TuningId id, const doc::TuningDef& def) { return tuningTable(id, def); };
+  lo.metaSlotOf = [this](doc::DeviceId d, std::string_view path, uint32_t index) { return metaSlotFor(d, path, index); };
+  lo.curveSlotOf = [this](doc::DeviceId d, std::string_view param) { return curveSlotFor(d, param); };
+  lo.ringSlotBase = kRingSlotBase;  // AQ.8
+  // VP.4: the plugin devices' slots and live latencies (the pool, synced on the UI thread before this compile).
+  if (plugins_) {
+    lo.pluginSlotOf = [this](doc::DeviceId d) { return plugins_->slotOf(d); };
+    lo.pluginLatencyOf = [this](doc::DeviceId d) { return plugins_->latencyOf(d); };
+    lo.shadowPluginSlotOf = [this](doc::DeviceId d, doc::TrackId by) { return plugins_->shadowSlotOf(d, by); };  // BR22.Q
+    lo.shadowPluginLatencyOf = [this](doc::DeviceId d, doc::TrackId by) { return plugins_->shadowLatencyOf(d, by); };
+  }
+  lo.recording = !cfg_.offlinePlugins;  // BR22.Q: an offline render takes no takes
+  {
+    std::lock_guard lock(mutex_);
+    lo.takes = resampleTakes_;
+  }
+  if (!frozen.empty()) {  // FZ.2
+    auto shared = std::make_shared<const std::unordered_map<uint32_t, uint32_t>>(std::move(frozen));
+    lo.frozenSlotOf = [shared](doc::TrackId t) {
+      const auto it = shared->find(t.value);
+      return it != shared->end() ? it->second & ~kFrozenMonoBit : graph::kNone;
+    };
+    lo.frozenMono = [shared](doc::TrackId t) {
+      const auto it = shared->find(t.value);
+      return it != shared->end() && (it->second & kFrozenMonoBit) != 0;
+    };
+  }
+  if (!cfg_.captureOwn.empty())
+    lo.captureOwn = [this](doc::TrackId t) {
+      return std::find(cfg_.captureOwn.begin(), cfg_.captureOwn.end(), t) != cfg_.captureOwn.end();
+    };
+  // Every option there is. One more does not compile until it is named here: set it above, not where the document is lowered
+  // (AQ.8's rings were set in the compile only, and no track beside a modulated knob could sleep).
+  [[maybe_unused]] const auto& [oLibrary, oDevices, oSlotOf, oClipSlotOf, oSmoothingMs, oTuningTableOf, oMetaSlotOf, oCurveSlotOf,
+                                oRingSlotBase, oCutWires, oFrozenSlotOf, oFrozenMono, oCaptureOwn, oPluginSlotOf, oPluginLatencyOf,
+                                oShadowPluginSlotOf, oShadowPluginLatencyOf, oRecording, oTakes] = lo;
+  return lo;
+}
+
 Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
   std::lock_guard compileLock(compileMutex_);  // vs the JIT worker's deliveries (compiler_, program publishes)
   {
@@ -2901,14 +2980,6 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
       link.jobHeld_.clear();
     }
   } endJob{*this};
-  doc::LowerOptions lo;
-  lo.library = &devices_->library();
-  lo.devices = devices_.get();  // T4.4-fix1: user devices
-  lo.slotOf = [this](doc::TrackId id) { return slotForTrack(id); };
-  // T5.3: an audio track's clip-player slot shares the event-slot allocator (stable per track, freed with it); T5.4:
-  // publishAudio fills that slot of the engine's audio sequence image.
-  lo.clipSlotOf = lo.slotOf;
-  lo.tuningTableOf = [this](doc::TuningId id, const doc::TuningDef& def) { return tuningTable(id, def); };
   // TMM.2: the meta-module resource slots (created / kept / released by syncMetaSlots below).
   {
     std::lock_guard lock(mutex_);
@@ -2917,30 +2988,15 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
       continueNone_ = true;  // BR22.M: its slots are new objects, also where a unit's text is the old document's
     }
   }
-  lo.metaSlotOf = [this](doc::DeviceId d, std::string_view path, uint32_t index) { return metaSlotFor(d, path, index); };
-  lo.curveSlotOf = [this](doc::DeviceId d, std::string_view param) { return curveSlotFor(d, param); };
-  lo.ringSlotBase = kRingSlotBase;  // AQ.8
-  // VP.4: the plugin devices' slots and live latencies (the pool, synced on the UI thread before this compile).
-  if (plugins_) {
-    lo.pluginSlotOf = [this](doc::DeviceId d) { return plugins_->slotOf(d); };
-    lo.pluginLatencyOf = [this](doc::DeviceId d) { return plugins_->latencyOf(d); };
-    lo.shadowPluginSlotOf = [this](doc::DeviceId d, doc::TrackId by) { return plugins_->shadowSlotOf(d, by); };  // BR22.Q
-    lo.shadowPluginLatencyOf = [this](doc::DeviceId d, doc::TrackId by) { return plugins_->shadowLatencyOf(d, by); };
-  }
-  lo.recording = !cfg_.offlinePlugins;  // BR22.Q: an offline render takes no takes
-  {
-    std::lock_guard lock(mutex_);
-    lo.takes = resampleTakes_;
-  }
   // FZ.2: the frozen tracks whose current render is in the published audio image play it (one clip player); the freeze
   // render's private link exports its tracks' own contribution.
   const uint64_t compileStart = compileStarts_.fetch_add(1, std::memory_order_acq_rel) + 1;
+  std::unordered_map<uint32_t, uint32_t> frozen;
   {
-    std::unordered_map<uint32_t, uint32_t> frozen;
-    {
-      std::lock_guard lock(mutex_);
-      frozen = frozenReady_;
-    }
+    std::lock_guard lock(mutex_);
+    frozen = frozenReady_;
+  }
+  {
     // Their blocks keep their meta and curve slot ids while they are not lowered (syncMetaSlots / syncCurveSlots), so
     // unfreezing lowers the very IR of before (its JIT images are cache hits).
     frozenDevices_.clear();
@@ -2949,22 +3005,8 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
         for (const doc::DevicePtr& d : t.devices) frozenDevices_.push_back(d->id.value);
     });
     std::sort(frozenDevices_.begin(), frozenDevices_.end());
-    if (!frozen.empty()) {
-      auto shared = std::make_shared<const std::unordered_map<uint32_t, uint32_t>>(std::move(frozen));
-      lo.frozenSlotOf = [shared](doc::TrackId t) {
-        const auto it = shared->find(t.value);
-        return it != shared->end() ? it->second & ~kFrozenMonoBit : graph::kNone;
-      };
-      lo.frozenMono = [shared](doc::TrackId t) {
-        const auto it = shared->find(t.value);
-        return it != shared->end() && (it->second & kFrozenMonoBit) != 0;
-      };
-    }
   }
-  if (!cfg_.captureOwn.empty())
-    lo.captureOwn = [this](doc::TrackId t) {
-      return std::find(cfg_.captureOwn.begin(), cfg_.captureOwn.end(), t) != cfg_.captureOwn.end();
-    };
+  doc::LowerOptions lo = lowerOptions(std::move(frozen));
   auto fail = [&](const Error& e) { return compileFailed(e); };
   if (failNextCompile_.exchange(false, std::memory_order_relaxed))  // SW.1 (tests)
     return fail(linkError(ErrorCode::Unknown, "failNextCompile (a test)"));

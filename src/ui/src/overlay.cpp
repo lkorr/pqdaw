@@ -853,7 +853,7 @@ void Menu::paint(PaintContext& ctx) {
     if ((it.swatch >> 24) != 0) {  // right of the tick, inside the gutter
       const float dot = ctx.scale.exact(3.5f);
       ctx.dl.addCircleFilled({static_cast<float>(ir.x + m.gutter) - ctx.scale.exact(8.5f), static_cast<float>(ir.y) + 0.5f * static_cast<float>(ir.h)},
-                             dot, ok ? it.swatch : th->text.disabled);
+                             dot, ok || (!it.onChoose && it.action.empty() && it.submenu.empty()) ? it.swatch : th->text.disabled);  // (a heading is not a choice that is greyed)
     }
     if (f) {
       const int32_t rightPad = m.right + (it.submenu.empty() ? 0 : m.arrow);

@@ -1762,6 +1762,77 @@ TEST_CASE("visualizer ahead: what the window writes of itself is what its button
   CHECK(static_cast<const Toggle*>(s.turn().find("ahead"))->on() == s.ctx.viewPrefs().visualizerAhead);
 }
 
+// The ring lies over the seam for a while, on both sides of it: each has the pass once, also when the hand goes on over it.
+TEST_CASE("VS.16 visualizer ahead: one slow pass over a loop's seam gives every place under it its dB once, on both sides") {
+  enum { Over, ToAndFro, Held };  // the hand goes over it; there and back in one press; it is held still, and the seam goes by under it
+  for (const int how : {Over, ToAndFro, Held}) {
+    CAPTURE(how);
+    Rounds s(1500, 700);
+    s.open(16.0, "Pad");
+    s.loop(8.0, 10.0);
+    s.press("ahead");
+    s.w->tools().setMode(PlotMode::EqBrush);
+    s.brushOf(1.0, 24.0, 0.5);
+    s.play(9.0, 2.4);  // at 9.4, in the second round
+    const double seam = s.turn().window().now + (10.0 - s.at) * kB, off = -0.45;
+    std::optional<Vec2> p;
+    double hz = 300.0;
+    for (; hz < 3000.0 && !p; hz *= 1.01) p = s.seen(seam + off * kB, hz);
+    REQUIRE(p.has_value());
+    hz /= 1.01;
+    const auto at = [&](double bars) { return beside(s, *p, bars, 0.0f); };
+    const size_t steps = s.steps();
+    s.d.move(*p), s.d.down(*p);
+    if (how == Held) {
+      s.frames(static_cast<int>(std::lround(-2.0 * off / Rounds::kStep)));
+      s.d.up(*p);
+    } else {
+      constexpr int kWay = 60;
+      for (int i = 1; i <= kWay; ++i) s.d.move(at(-2.0 * off * i / kWay));
+      for (int i = kWay - 1; how == ToAndFro && i >= 0; --i) s.d.move(at(-2.0 * off * i / kWay));
+      s.d.up(how == ToAndFro ? *p : at(-2.0 * off));
+    }
+    s.landed(), s.frames(1);
+    CHECK(s.steps() == steps + 1);
+    const double db = how == ToAndFro ? -2.0 : -1.0;
+    for (double b = 9.6; b < 9.999; b += 0.02) CHECK(heardAt(s, b, hz) == doctest::Approx(db).epsilon(0.12));
+    const double turned = how == ToAndFro ? 8.28 : 8.4;  // (where it turned, at 8.45, it never went away: as far as the brush reaches it was there once)
+    for (double b = 8.0; b < turned; b += 0.02) CHECK(heardAt(s, b, hz) == doctest::Approx(db).epsilon(0.12));
+    CHECK(heardAt(s, 8.4, hz) == doctest::Approx(-1.0).epsilon(0.12));
+    for (double b = 7.0; b < 11.0; b += 0.02) CHECK(heardAt(s, b, hz) > 1.15 * db);  // nowhere more
+    for (double b = 8.95; b < 9.05; b += 0.02) CHECK(std::fabs(heardAt(s, b, hz)) < 0.1);
+    REQUIRE(s.ctx.store().undo());
+    CHECK(s.strokesOf("Pad").empty());
+    s.ctx.togglePlay();
+  }
+}
+
+// VS.31: what was heard again nearer to now is empty floor. A brush that comes over it to the land behind it painted nothing in between.
+TEST_CASE("VS.16 visualizer ahead: a brush that goes over a stretch without land paints on both sides of it, and nothing there") {
+  Rounds s(1500, 700);
+  s.open(16.0, "Pad");
+  s.loop(8.0, 10.0);
+  s.w->tools().setMode(PlotMode::EqBrush);
+  s.brushOf(1.0, 24.0, 0.5);
+  s.play(9.0, 2.0);  // at 9 in the second round: of the first there is what comes after 9, and what lies before the loop
+  const double seam = s.turn().window().now - 1.0 * kB;
+  std::optional<Vec2> p;
+  double hz = 300.0;
+  for (; hz < 3000.0 && !p; hz *= 1.01) p = s.seen(seam - 2.6 * kB, hz);
+  REQUIRE(p.has_value());
+  hz /= 1.01;
+  const size_t steps = s.steps();
+  s.d.move(*p), s.d.down(*p);
+  constexpr int kWay = 80;
+  for (int i = 1; i <= kWay; ++i) s.d.move(beside(s, *p, 2.2 * i / kWay, 0.0f));  // from 7.4 to 9.6
+  s.d.up(beside(s, *p, 2.2, 0.0f));
+  s.landed(), s.frames(1);
+  CHECK(s.steps() == steps + 1);
+  for (double b = 7.45; b < 7.8; b += 0.02) CHECK(heardAt(s, b, hz) == doctest::Approx(-1.0).epsilon(0.12));
+  for (double b = 9.2; b < 9.55; b += 0.02) CHECK(heardAt(s, b, hz) == doctest::Approx(-1.0).epsilon(0.12));
+  for (double b = 8.25; b < 8.75; b += 0.02) CHECK(std::fabs(heardAt(s, b, hz)) < 0.05);
+}
+
 TEST_CASE("visualizer ahead pictures" * doctest::test_suite("slow")) {
   Rounds s(1300, 760);
   s.song();

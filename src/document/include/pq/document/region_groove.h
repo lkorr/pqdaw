@@ -98,6 +98,10 @@ private:
 // BR25.C: whether `r` leaves every tick of [a, b] where it is (O(1) where it does not: the first cycle that meets it moves).
 bool straightOver(const TimeWarp& r, Ticks a, Ticks b) noexcept;
 
+// BR25.C: where clip `c` ends as heard, under its track's note warp `r`: its end, or later where the groove moves that (a
+// pattern over several bars moves it by up to bars). A render that stops at the written end loses the notes in between.
+Ticks playedEnd(const TimeWarp& r, const ClipSlot& c) noexcept;
+
 // ---- GL.7: groove automation ----
 inline constexpr int64_t kMaxAutomatedCycles = 2048;  // per section (see the top)
 // Every how many cycles an automated section of `cycles` cycles samples its lanes (1 up to kMaxAutomatedCycles).

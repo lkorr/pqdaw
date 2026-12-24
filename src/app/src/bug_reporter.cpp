@@ -206,7 +206,12 @@ double BugReporter::now() const noexcept {
   return std::chrono::duration<double>(std::chrono::steady_clock::now() - start_).count();
 }
 
-void BugReporter::recordInput(const ui::InputEvent& e) noexcept { input_.record(e, shell_->tree(), now()); }
+void BugReporter::recordInput(const ui::InputEvent& e) noexcept {
+  input_.record(e, shell_->tree(), now());
+  if (dictation_ == nullptr || panelOpen()) return;
+  if (dictation_->idle()) dictation_.reset();
+  else dictation_->stop();  // (nothing listens without a panel; no effect once it is writing the last words down)
+}
 
 views::bugreport::BugReportPanel* BugReporter::panel() const { return br::findBugReportPanel(shell_->overlay()); }
 

@@ -15,15 +15,24 @@ using namespace pq::ui;
 namespace {
 constexpr const char* kNames[3] = {"Find", "EQ Line", "EQ Brush"};
 constexpr const char* kHelp[3] = {
-    "The pointer finds: click to set where playback starts, paint over a sound to read which tracks are in it, or draw around it with Region.",
+    "Point at a sound to read what it is: whose, how loud, which pitch. Paint over it to highlight it, or draw around it with Region: a card says which "
+    "tracks are in it, and how much of each. A click sets where playback starts.",
     ("Click in the spectrogram to cut or boost that frequency over the whole song. Drag a line to move it, turn the wheel over it to make it "
      "wider or narrower, right-click to remove it. The lines are the bands of the EQ that is named beside the tools."),
-    "Paint in the spectrogram to cut or boost a sound where and when it is. The strokes are automation of the EQ that is named beside the tools."};
+    "Paint in the spectrogram to cut or boost a sound where and when it is: every pass over a place adds to it. The strokes are automation of the EQ "
+    "that is named beside the tools."};
+constexpr const char* kPerPass = "Per pass";
+constexpr const char* kPerPassHelp =
+    "What going over a place once gives, a click too. Go to and fro, or paint there again later, and it adds up: small steps, like an eraser that takes "
+    "away a little at a time. While a stroke is selected this is the whole strength of that stroke.";
 ValueSpec spec(double lo, double hi, double def, double step, double px, int decimals, const char* unit) {
   ValueSpec s;
   s.min = lo, s.max = hi, s.def = def, s.step = step, s.dragPixels = px, s.decimals = decimals, s.unit = unit;
   return s;
 }
+// VS.16: the slider of a pass's strength: a tenth of a dB at one end, 24 at the other, as much way from 0.5 to 1 as from 1 to 2.
+double passDb(double at) noexcept { return std::round(10.0 * PaintSettings::kMinDb * std::pow(PaintSettings::kMaxDb / PaintSettings::kMinDb, at)) / 10.0; }
+double passAt(double db) noexcept { return std::log(std::max(db, PaintSettings::kMinDb) / PaintSettings::kMinDb) / std::log(PaintSettings::kMaxDb / PaintSettings::kMinDb); }
 // logical px: the parts of the strip, left to right, with their names and without.
 constexpr float kFind = 44.0f, kLine = 56.0f, kBrush = 62.0f, kBetween = 3.0f;
 struct Wide {
@@ -33,6 +42,7 @@ constexpr float kStrengthName = 50.0f, kSlider = 96.0f, kDb = 54.0f, kWidthName 
 constexpr float kFindBrush = 42.0f, kFindRegion = 48.0f, kFindControls = kFindBrush + 1.0f + kFindRegion + 14.0f + kSizeName + 2.0f + 48.0f;
 constexpr Wide kNamed{14.0f, 150.0f, {46.0f, 58.0f}, {38.0f, 44.0f}, kStrengthName + 2.0f + kSlider + 6.0f + kDb, 58.0f, 48.0f, 48.0f, 54.0f, 58.0f, 96.0f};
 constexpr Wide kBare{6.0f, 118.0f, {42.0f, 54.0f}, {33.0f, 40.0f}, 56.0f, 52.0f, 42.0f, 42.0f, 18.0f, 54.0f, 96.0f};
+float toolsWidth(bool line, bool brush) { return kFind + (line ? kBetween + kLine : 0.0f) + (brush ? kBetween + kBrush : 0.0f); }
 float modes(const Wide& w, bool dynamic) { return dynamic ? w.mode[0] + 1.0f + w.mode[1] + w.gap : 0.0f; }
 float controls(const Wide& w, bool named, bool brush) {
   const float line = (named ? kWidthName + 2.0f : 0.0f) + w.width;
@@ -51,6 +61,15 @@ void EqChip::set(Text t) {
   markDirty();
 }
 
+void paintSwatchEdge(PaintContext& ctx, const IRect& swatch, Rgba colour, Rgba ground) {
+  const Theme* th = ctx.res.theme;
+  if (th != nullptr && contrastRatio(colour, ground) < 3.0) paint::box(ctx.dl, swatch, 0.0f, 0, withAlpha(th->text.primary, 115));
+}
+
+void EqChip::setQuiet(bool on) {
+  if (std::exchange(quiet_, on) != on) markDirty();
+}
+
 void EqChip::paint(PaintContext& ctx) {
   const Theme* th = ctx.res.theme;
   if (th == nullptr || ctx.res.uiFonts == nullptr) return;
@@ -65,7 +84,20 @@ void EqChip::paint(PaintContext& ctx) {
   int32_t right = ctx.scale.px(16.0f);
   const FontId font = ctx.res.uiFonts->small;
   if (text_.estimate) right += paint::text(ctx, font, r, "\xE2\x89\x88", th->text.secondary, TextAlign::Right, 0, right) + ctx.scale.px(4.0f);
-  paint::text(ctx, font, r, text_.name, v.disabled ? th->text.disabled : text_.live ? th->text.primary : th->text.secondary, TextAlign::Left, ctx.scale.px(6.0f), right);
+  const bool dim = v.disabled || (quiet_ && !v.hover);
+  int32_t left = ctx.scale.px(6.0f);
+  if (!text_.track.empty()) {
+    if (text_.colour != 0) {
+      const int32_t q = ctx.scale.px(8.0f);
+      const IRect at{r.x + left, r.y + (r.h - q) / 2, q, q};
+      const Rgba colour = dim ? withAlpha(text_.colour, 128) : text_.colour;
+      ctx.dl.addRectFilled(at.toRect(), colour);
+      paintSwatchEdge(ctx, at, colour, fill);
+      left += q + ctx.scale.px(5.0f);
+    }
+    left += paint::text(ctx, ctx.res.uiFonts->bodyStrong, r, text_.track, dim ? th->text.disabled : text_.live ? th->text.primary : th->text.secondary, TextAlign::Left, left, right) + ctx.scale.px(6.0f);
+  }
+  paint::text(ctx, font, r, text_.name, dim ? th->text.disabled : text_.live && text_.track.empty() ? th->text.primary : th->text.secondary, TextAlign::Left, left, right);
 }
 
 bool EqChip::onPointer(const PointerEvent& e) {
@@ -129,6 +161,13 @@ ToolStrip::ToolStrip() : Widget("tools") {
   for (ValueControl* c : {static_cast<ValueControl*>(strength_), static_cast<ValueControl*>(strengthBox_)})
     c->setInfo("Strength", "How far the sound is taken down or brought up: of the line that is selected, and of what is drawn next. Off while a "
                            "line without a strength is selected, a low cut for example.");
+  pass_ = &add<Fader>("strength-pass", spec(0.0, 1.0, passAt(PaintSettings::kPerPassDb), 0.0, 90.0, 3, ""), Fader::Orientation::Horizontal);
+  pass_->setInfo(kPerPass, kPerPassHelp);
+  pass_->formatter = [](double v) { return formatValue(passDb(v), spec(PaintSettings::kMinDb, PaintSettings::kMaxDb, 1.0, 0.1, 90.0, 1, "dB")); };
+  pass_->parser = [](std::string_view text) -> std::optional<double> {
+    const std::optional<double> db = parseValue(text, spec(PaintSettings::kMinDb, PaintSettings::kMaxDb, 1.0, 0.1, 90.0, 1, "dB"));
+    return db ? std::optional(passAt(std::fabs(*db))) : std::nullopt;
+  };
   strengthText_ = label("strength-text", "");
   widthName_ = label("width-name", "Width");
   width_ = &add<DragBox>("width", spec(PaintSettings::kMinWidth, PaintSettings::kMaxWidth, d.width, 0.01, 300.0, 2, "oct"));
@@ -183,6 +222,19 @@ ToolStrip::ToolStrip() : Widget("tools") {
   wire(*threshold_, &PaintSettings::threshold, 1.0);
   wire(*strength_, &PaintSettings::strength, 1.0);
   wire(*strengthBox_, &PaintSettings::strength, 1.0);
+  wire(*pass_, &PaintSettings::strength, 1.0);
+  const auto turned = [this] {  // (it stands at a place of its way, not at a dB)
+    settings_.strength = passDb(pass_->value());
+    show();
+  };
+  pass_->onChange = [this, turned](double) {
+    turned();
+    turn(Phase::Change);
+  };
+  pass_->onGestureCancel = [this, turned] {
+    turned();
+    turn(Phase::Cancel);
+  };
   wire(*width_, &PaintSettings::width, 1.0);
   wire(*size_, &PaintSettings::size, 1.0);
   wire(*softness_, &PaintSettings::softness, 0.01);
@@ -260,6 +312,13 @@ void ToolStrip::setHasGain(bool on) {
   if (std::exchange(hasGain_, on) != on) show();
 }
 
+void ToolStrip::setPerPass(bool on) {
+  if (std::exchange(perPass_, on) == on) return;
+  strengthName_->setText(on ? kPerPass : "Strength");
+  strengthBox_->setInfo(on ? kPerPass : "Strength", on ? kPerPassHelp : strength_->info().body);
+  show();
+}
+
 void ToolStrip::setAnswers(bool threshold, std::optional<EqChip::Text> sidechain, bool choose) {
   listensTo_->set(sidechain ? std::move(*sidechain)
                             : EqChip::Text{kNoSidechain, "What is drawn next acts when the sound that comes into the EQ is loud there. A line that is selected can listen to another track instead.",
@@ -300,10 +359,12 @@ void ToolStrip::show() {
     tools_[i]->setEnabled(i == 0 || why.empty());
     tools_[i]->setInfo(kNames[i], i != 0 && !why.empty() ? why : i == 0 || hint_.empty() ? std::string(kHelp[i]) : std::string(kHelp[i]) + " " + hint_);
   }
+  eq_->setQuiet(!eq);
   static_->setOn(!settings_.dynamic), dynamic_->setOn(settings_.dynamic);
   static_->setVisible(eq && dynamicOffered_), dynamic_->setVisible(eq && dynamicOffered_);
   cut_->setOn(!settings_.boost), boost_->setOn(settings_.boost);
   strength_->setValue(settings_.strength), strengthBox_->setValue(settings_.strength);
+  if (passDb(pass_->value()) != settings_.strength) pass_->setValue(passAt(settings_.strength));
   width_->setValue(settings_.width);
   size_->setValue(settings_.size);
   softness_->setValue(100.0 * settings_.softness);
@@ -314,7 +375,8 @@ void ToolStrip::show() {
   for (Widget* w : {static_cast<Widget*>(cut_), static_cast<Widget*>(boost_), static_cast<Widget*>(strength_), static_cast<Widget*>(strengthBox_),
                     static_cast<Widget*>(strengthName_), static_cast<Widget*>(strengthText_)})
     w->setVisible(eq);
-  for (Widget* w : {static_cast<Widget*>(cut_), static_cast<Widget*>(boost_), static_cast<Widget*>(strength_), static_cast<Widget*>(strengthBox_), static_cast<Widget*>(static_),
+  strength_->setVisible(eq && !perPass_), pass_->setVisible(eq && perPass_);
+  for (Widget* w : {static_cast<Widget*>(cut_), static_cast<Widget*>(boost_), static_cast<Widget*>(strength_), static_cast<Widget*>(pass_), static_cast<Widget*>(strengthBox_), static_cast<Widget*>(static_),
                     static_cast<Widget*>(dynamic_)})
     w->setEnabled(hasGain_);
   widthName_->setVisible(line), width_->setVisible(line);
@@ -334,7 +396,7 @@ void ToolStrip::show() {
 // Names before rows: numbers alone are only for a window in which the named controls do not even fit under the tools.
 ToolStrip::Fit ToolStrip::fitOf(float width) const noexcept {
   const bool brush = offered_[2];
-  const float first = width - free_, tools = kFind + (offered_[1] ? kBetween + kLine : 0.0f) + (brush ? kBetween + kBrush : 0.0f);
+  const float first = width - free_, tools = toolsWidth(offered_[1], brush);
   const float all = modes(kNamed, dynamicOffered_) + controls(kNamed, true, brush), lead = tools + kNamed.gap + kNamed.chip + kNamed.gap;
   Fit f;
   f.below = lead + all > first;
@@ -347,9 +409,10 @@ ToolStrip::Fit ToolStrip::fitOf(float width) const noexcept {
   return f;
 }
 
+float ToolStrip::least() noexcept { return toolsWidth(true, true) + kBare.gap + kBare.chip; }
+
 bool ToolStrip::findBelow(float width) const noexcept {
-  const float tools = kFind + (offered_[1] ? kBetween + kLine : 0.0f) + (offered_[2] ? kBetween + kBrush : 0.0f);
-  return tools + kNamed.gap + kNamed.chip + kNamed.gap + kFindControls > width - free_;
+  return toolsWidth(offered_[1], offered_[2]) + kNamed.gap + kNamed.chip + kNamed.gap + kFindControls > width - free_;
 }
 
 int32_t ToolStrip::heightFor(int32_t width, float scale) const noexcept {
@@ -392,11 +455,12 @@ void ToolStrip::arrange(LayoutPass& pass) {
   if (fit.named) {
     none(*strengthBox_);
     put(*strengthName_, kStrengthName, 2.0f);
-    put(*strength_, kSlider, 6.0f);
+    put(perPass_ ? *pass_ : *strength_, kSlider, 6.0f);
+    none(perPass_ ? *strength_ : *pass_);
     put(*strengthText_, kDb, w.gap);
     put(*widthName_, kWidthName, 2.0f);
   } else {
-    for (Widget* c : {static_cast<Widget*>(strengthName_), static_cast<Widget*>(strength_), static_cast<Widget*>(strengthText_), static_cast<Widget*>(widthName_),
+    for (Widget* c : {static_cast<Widget*>(strengthName_), static_cast<Widget*>(strength_), static_cast<Widget*>(pass_), static_cast<Widget*>(strengthText_), static_cast<Widget*>(widthName_),
                       static_cast<Widget*>(sizeName_), static_cast<Widget*>(softnessName_)})
       none(*c);
     put(*strengthBox_, w.strength, w.gap);

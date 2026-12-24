@@ -11,7 +11,9 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include "lane_time.h"
 #include "pq/dsp/source_analyzer.h"
@@ -75,6 +77,13 @@ private:
   std::optional<ui::PointerEvent> kept_;
 };
 
+// What is under the pointer, for a menu about it: the loudest track there.
+struct PointedAt {
+  std::optional<uint32_t> source;  // its print's number; none: nothing can be seen there,
+  bool other = false;              // … or only what is of no track that is shown (kOtherName)
+  double hz = 1000.0, tick = 0.0;  // … where its print has it
+};
+
 class PlotTool {
 public:
   virtual ~PlotTool() = default;
@@ -107,6 +116,11 @@ public:
     bool grips = false;  // pointer() takes hold of it: a pointer on it, where it is seen, is on it
   };
   virtual void lines(const PlotMap&, const std::function<void(const Line&)>&) const {}
+  // VS.16: what the tool has done at that place, for the box at the pointer: lines added to `lines`.
+  virtual void told(ui::Vec2, const PlotMap&, std::vector<std::string>&) const {}
+  // … is what one wants to read while a gesture goes on: then the box is there meanwhile and says that alone, beside what lies under the
+  // hand, which reaches this far from the pointer (px of the map). Nothing: no box as long as the button is held.
+  virtual std::optional<float> tells(const PlotMap&) const { return std::nullopt; }
   // VS.17: the strokes that are pointed at or selected, by a band of theirs and their first tick: where the marks have no edge of their own
   // (a cloud, contours) the views draw one around these.
   struct Held {
@@ -115,6 +129,12 @@ public:
     bool chosen = false;
   };
   virtual void held(const std::function<void(const Held&)>&) const {}
+  // What a click there would do, for the box beside the pointer (no text: nothing that would have to be said).
+  struct Word {
+    std::string text;
+    ui::Rgba ink = 0;
+  };
+  virtual Word says(ui::Vec2, const PlotMap&) const { return {}; }
   // The gesture that goes on is about how far the pointer goes on the screen, not about places in the picture.
   virtual bool sizing() const { return false; }
   // … is about a place in time. While the song plays, the picture moves on under a gesture (VS.23: turned always, flat once the playhead

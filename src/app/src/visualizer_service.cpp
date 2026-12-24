@@ -20,6 +20,7 @@
 #include "pq/core/denormal_guard.h"
 #include "pq/document/audibility.h"
 #include "pq/document/paint_eq.h"
+#include "pq/document/paint_mixer.h"
 #include "pq/dsp/chain_fit.h"
 #include "pq/dsp/source_analyzer.h"
 #include "pq/engine/source_taps.h"
@@ -955,6 +956,7 @@ struct VisualizerService::Heard {
   uint32_t track = 0, body = 0;
   By by = By::Straight;
   std::shared_ptr<const Eqs> eqs;  // null: none
+  doc::PaintMixer mixer;           // (what it is heard in answers to its fader in its own way: right again only where that is as it was)
   // Frames that what they do may be heard before and after its place in the song, where the print has it: a lane plays in time,
   // then comes a Track Delay; and what is latent before an EQ hands it a sound the print puts back.
   double early = 0.0, late = 0.0;
@@ -982,13 +984,16 @@ struct VisualizerService::Row : Told {
   doc::TrackId track;
   uint32_t slot = engine::kNoSourceSlot;
   uint32_t revision = kLooseRevision + 1;  // what is printed next carries it
-  uint32_t current = kLooseRevision + 1;   // what its print must carry to be up to date
+  // What its print must carry to be up to date, and which older ones are right all the same: as edits leave it, and (rights()) as it is with the
+  // fader of now: what was printed too low, or muted, cannot be turned up to it.
+  uint32_t edited = kLooseRevision + 1, current = kLooseRevision + 1;
   bool painted = false;      // only its exact EQs are others: a new revision with the next label()
   bool fed = false;          // only those of tracks it hears are: a new one with the next labelAll()
   uint32_t body = 0;         // Heard::body
   std::shared_ptr<const Eqs> eqs;  // its EQs as of the last label()
+  doc::PaintMixer mixer;           // its fader, likewise
   std::vector<Past> past;    // of a track that hears others: since the last edit that was more; the last one: now
-  std::shared_ptr<const views::StillRights> still;
+  std::shared_ptr<const views::StillRights> editedStill, still;
   std::shared_ptr<const views::PaintLog> paint;
   uint32_t labelled = 0;     // the revision `paint` goes up to
   bool print = true;         // no solo changes what is heard of it
@@ -1251,6 +1256,10 @@ std::shared_ptr<const views::StillRights> VisualizerService::renew(std::vector<P
     Ticks2 other{0.0, 0.0};
     if (!std::equal(was.begin(), was.end(), now.begin(), now.end(), [](const Heard& a, const Heard& b) { return a.track == b.track && a.body == b.body && a.by == b.by; })) continue;
     for (size_t i = 0; i < now.size(); ++i) {
+      if (!(was[i].mixer == now[i].mixer)) {
+        other = {-kEver, kEver};
+        break;
+      }
       if (was[i].eqs == now[i].eqs) continue;
       const Ticks2 here = eqsDiffer(was[i].eqs.get(), now[i].eqs.get());
       if (here.first < here.second) other = both(other, {moved(here.first, -now[i].early) - kBeside, now[i].by == Heard::By::Through ? kEver : moved(here.second, now[i].late) + kBeside});
@@ -1269,7 +1278,7 @@ double VisualizerService::delayOf(const Row& r) const {
 
 VisualizerService::Heard VisualizerService::heardFrom(const Row& r) const {
   const double latency = link_.sourceLatency(r.slot);  // (what is latent, less the delay: tracks played by one unit share one)
-  return {r.track.value, 0, Heard::By::Through, r.eqs, std::max(latency, 0.0), std::max({delayOf(r), -latency, 0.0})};
+  return {r.track.value, 0, Heard::By::Through, r.eqs, r.mixer, std::max(latency, 0.0), std::max({delayOf(r), -latency, 0.0})};
 }
 
 std::vector<const VisualizerService::Row*> VisualizerService::rowsIn(uint32_t track) const {
@@ -1323,7 +1332,7 @@ void VisualizerService::outdateSums() {
       heardIn(t.id.value, now);
     });
     const auto same = [](const Heard& a, const Heard& b) {
-      if (a.track != b.track || a.body != b.body || a.by != b.by) return false;
+      if (a.track != b.track || a.body != b.body || a.by != b.by || !(a.mixer == b.mixer)) return false;
       const Ticks2 other = a.eqs == b.eqs ? Ticks2{} : eqsDiffer(a.eqs.get(), b.eqs.get());
       return !(other.first < other.second);
     };
@@ -1355,10 +1364,36 @@ void VisualizerService::labelAll() {
     heardIn(r.track.value, now);
     if (now.empty() && !fed) continue;  // (it hears nobody)
     if (fed && !r.past.empty() && !r.used(r.past.back().revision)) r.past.pop_back();
-    if (fed) r.current = r.revision, dirty_ = true;
-    r.still = renew(r.past, r.revision, std::move(now), r.paint != nullptr ? r.paint->front().revision : 0);
-    list_[i].revision = r.current, list_[i].still = r.still;
+    if (fed) r.edited = r.revision, dirty_ = true;
+    r.editedStill = renew(r.past, r.revision, std::move(now), r.paint != nullptr ? r.paint->front().revision : 0);
+    rights(i);
   }
+}
+
+// VS.34: of what is right since the edits, what can be made the sound of the fader of now.
+void VisualizerService::rights(size_t row) {
+  Row& r = rows_[row];
+  r.current = r.edited, r.still = r.editedStill;
+  if (r.paint != nullptr && std::any_of(r.paint->begin(), r.paint->end(), [&](const views::PaintState& s) { return !s.mixer.tells(r.mixer); })) {
+    constexpr uint32_t kNow = UINT32_MAX;  // (`until` of the last one: what is printed from now on, too)
+    auto still = std::make_shared<views::StillRights>();
+    const auto put = [&](const views::StillRight& s) {
+      if (!still->empty() && still->back().until == s.since && still->back().from == s.from && still->back().to == s.to) still->back().until = s.until;
+      else still->push_back(s);
+    };
+    const auto of = [&](const views::StillRight& s) {
+      for (size_t k = 0; k < r.paint->size(); ++k) {
+        const uint32_t since = std::max(s.since, (*r.paint)[k].revision), until = std::min(s.until, k + 1 < r.paint->size() ? (*r.paint)[k + 1].revision : kNow);
+        if (since < until && (*r.paint)[k].mixer.tells(r.mixer)) put({since, until, s.from, s.to});
+      }
+    };
+    if (r.still != nullptr) std::for_each(r.still->begin(), r.still->end(), of);
+    of({r.current, kNow, 0.0, 0.0});
+    r.current = still->empty() ? r.revision : still->back().since;  // (the last state is that of now)
+    if (!still->empty()) still->pop_back();
+    r.still = still->empty() ? nullptr : std::move(still);
+  }
+  list_[row].revision = r.current, list_[row].still = r.still;
 }
 
 void VisualizerService::sums() {
@@ -1559,13 +1594,14 @@ void VisualizerService::painted(const doc::Project& before, uint64_t frame) {
     const doc::Track *a = doc::findTrackPtr(before, r.track), *b = doc::findTrackPtr(*doc_, r.track);
     if (a == nullptr || b == nullptr || (a == b && !wires && !hands)) continue;
     std::vector<doc::PaintEq> was = doc::paintEqs(before, r.track), is = doc::paintEqs(*doc_, r.track);
+    const doc::PaintMixer fader = doc::paintMixer(*doc_, r.track, held);
     if (hands) {
       // What an override changes is no difference of the documents.
       std::vector<doc::PaintEq> then = is;
       doc::playKnobs(then, overridden_), doc::playKnobs(was, overridden_), doc::playKnobs(is, held);
-      if (!(then == is)) r.painted = landing_ = byHand = true;
+      if (!(then == is) || !(doc::paintMixer(*doc_, r.track, overridden_) == fader)) r.painted = landing_ = byHand = true;
     }
-    if (was == is) continue;
+    if (was == is && doc::paintMixer(before, r.track, overridden_) == fader) continue;
     moved.push_back(r.track.value);
     loosely(r);
   }
@@ -1604,7 +1640,8 @@ void VisualizerService::label(size_t row) {
   const size_t states = r.paint != nullptr ? r.paint->size() - (unused ? 1 : 0) : 0;
   const std::vector<std::shared_ptr<const doc::PaintEq>>* last = states > 0 ? &(*r.paint)[states - 1].eqs : nullptr;
   std::vector<std::shared_ptr<const doc::PaintEq>> eqs;
-  bool same = last != nullptr && last->size() == now.size();
+  r.mixer = doc::paintMixer(*doc_, r.track, overridden_);
+  bool same = last != nullptr && last->size() == now.size() && (*r.paint)[states - 1].mixer == r.mixer;
   for (doc::PaintEq& e : now) {
     std::shared_ptr<const doc::PaintEq> kept;
     if (last != nullptr)
@@ -1619,15 +1656,15 @@ void VisualizerService::label(size_t row) {
     if (states > 0) log->assign(r.paint->begin(), r.paint->begin() + static_cast<std::ptrdiff_t>(states));
     if (!same && log->size() == kPaintStates) {
       log->erase(log->begin());
-      r.current = std::max(r.current, log->front().revision);
-      list_[row].still = r.still = nullptr;
+      r.edited = std::max(r.edited, log->front().revision);
+      r.editedStill = nullptr;
     }
     r.eqs = std::make_shared<const Eqs>(eqs);  // (also when it is what it was before the one that goes: an undo)
     reheard_ = true;
-    if (!same) log->push_back({r.revision, std::move(eqs)});
+    if (!same) log->push_back({r.revision, std::move(eqs), r.mixer});
     r.paint = std::move(log);
   }
-  list_[row].revision = r.current;
+  rights(row);
   list_[row].paint = r.paint;
   dirty_ = true;
 }
@@ -1739,10 +1776,11 @@ void VisualizerService::pump() {
         r.painted = r.painted || in(now.painted);
         r.fed = r.fed || in(now.fed);
         if (!in(now.tracks)) continue;
-        list_[i].revision = r.current = ++r.revision;
+        r.edited = ++r.revision;
         r.body = ++bodies_;
         r.past.clear();
-        list_[i].still = r.still = nullptr;
+        r.editedStill = nullptr;
+        rights(i);
         dirty_ = true;
       }
     }

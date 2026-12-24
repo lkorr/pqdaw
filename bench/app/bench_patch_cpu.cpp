@@ -31,13 +31,19 @@
 // OS.1: --loop-os N plays the project with Project::loopOversample = N (1, 2, 4, 8, 16: the A/B of the feedback-loop
 // oversampling without editing the file); --steps "a b c" holds those degrees instead of the default order;
 // PQ_BENCH_WAV=<file> records another `hold` seconds of the held keys (outside the timing) as a 32-bit float stereo WAV.
+// CP.6: --sleep S (with --play): track sleep is on, as in the app (AF.3: Preferences -> Audio -> CPU). The song first plays S
+// seconds in real time, in which the policy puts tracks to sleep by its own clock; then the phase "playing" is measured, and each
+// track that costs anything is listed: asleep, or why it is not. --sleep-at T,P: the two thresholds (%; default 2,40: the
+// app's); --show ID[,ID …]: these tracks are open in a view (the selected one is, in the app): they stay awake. The renders go
+// to pq_bench_sleep in the temp folder and are found there by the next run.
 // Usage: pq_bench_patch_cpu <project dir> [--notes N] [--block FRAMES] [--hold S] [--release S] [--parallel] [--play S]
-//        [--paced] [--edits N] [--loop-os N] [--steps "a b …"]
+//        [--paced] [--sleep S] [--sleep-at T,P] [--show ID,…] [--edits N] [--loop-os N] [--steps "a b …"]
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -206,7 +212,7 @@ void writeStereoWav(const char* wav, const std::vector<float>& inter, double rat
 
 int main(int argc, char** argv) {
   if (argc < 2) {
-    std::fprintf(stderr, "usage: pq_bench_patch_cpu <project dir> [--notes N] [--block FRAMES] [--hold S] [--release S] [--parallel] [--play S]\n");
+    std::fprintf(stderr, "usage: pq_bench_patch_cpu <project dir> [--notes N] [--block FRAMES] [--hold S] [--release S] [--parallel] [--play S] [--paced] [--sleep S]\n");
     return 2;
   }
   const std::string dir = argv[1];
@@ -214,6 +220,9 @@ int main(int argc, char** argv) {
   uint32_t block = 1024;
   double hold = 4.0, releaseS = 30.0, play = 0.0;
   bool parallel = false, paced = false;
+  double sleep = 0.0;              // CP.6 (0: every track plays live)
+  app::ProjectLink::AutoSleep sleepAt{.on = true};
+  std::vector<doc::TrackId> shown;
   int edits = 0;
   int loopOs = 0;           // OS.1 (0: the project's)
   std::vector<int> steps;  // OS.1 (empty: kSteps)
@@ -226,6 +235,15 @@ int main(int argc, char** argv) {
     else if (a == "--parallel") parallel = true;
     else if (a == "--play" && i + 1 < argc) play = std::atof(argv[++i]);
     else if (a == "--paced") paced = true;
+    else if (a == "--sleep" && i + 1 < argc) sleep = std::atof(argv[++i]);
+    else if (a == "--sleep-at" && i + 1 < argc) {
+      std::istringstream in(argv[++i]);
+      char comma = 0;
+      in >> sleepAt.trackPercent >> comma >> sleepAt.projectPercent;
+    } else if (a == "--show" && i + 1 < argc) {
+      std::istringstream in(argv[++i]);
+      for (std::string id; std::getline(in, id, ',');) shown.push_back(doc::TrackId{static_cast<uint32_t>(std::strtoul(id.c_str(), nullptr, 10))});
+    }
     else if (a == "--edits" && i + 1 < argc) edits = std::atoi(argv[++i]);
     else if (a == "--loop-os" && i + 1 < argc) loopOs = std::atoi(argv[++i]);
     else if (a == "--steps" && i + 1 < argc) {
@@ -260,6 +278,10 @@ int main(int argc, char** argv) {
   const uint32_t engineBlock = app::deviceEngineBlock(block);
   if (!parallel) c.parallelMinMicros = 1000000000u;
   c.voiceCones = std::getenv("PQ_BENCH_NO_CONES") == nullptr;  // DQ.1a: A/B of the voice cones
+  if (sleep > 0.0) {  // CP.6
+    c.freeze = true;
+    c.sleepDir = (std::filesystem::temp_directory_path() / "pq_bench_sleep").string();
+  }
   const auto t0 = std::chrono::steady_clock::now();
   auto made = app::ProjectLink::create(c, loaded->project);
   if (!made.ok()) {
@@ -374,6 +396,8 @@ int main(int argc, char** argv) {
     double worst = 0.0;
     std::vector<std::pair<double, Ticks>> costs;  // per block: seconds, the song tick at its start
     double energy = 0.0;                          // the left channel's, over the phase (what played: a sanity check)
+    double ownSince = 0.0, audioSince = 0.0;      // CP.6: of the blocks since the policy last asked for the load (s)
+    bool pace = paced || sleep > 0.0;
     auto playFor = [&](double seconds) {
       const uint64_t blocks = std::max<uint64_t>(1, static_cast<uint64_t>(seconds * c.sampleRate / block));
       costs.clear();
@@ -383,7 +407,7 @@ int main(int argc, char** argv) {
       double own = 0.0;
       for (uint64_t i = 0; i < blocks; ++i) {
         float* ch[2] = {l.data(), r.data()};
-        if (paced)
+        if (pace)
           std::this_thread::sleep_until(a + std::chrono::duration_cast<std::chrono::steady_clock::duration>(period * static_cast<double>(i)));
         const Ticks at = link->playhead().tick;
         const auto b0 = std::chrono::steady_clock::now();
@@ -391,19 +415,67 @@ int main(int argc, char** argv) {
         const double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - b0).count();
         worst = std::max(worst, dt);
         own += dt;
+        ownSince += dt;
+        audioSince += static_cast<double>(block) / c.sampleRate;
         costs.emplace_back(dt, at);
         for (uint32_t k = 0; k < block; ++k) energy += static_cast<double>(l[k]) * l[k];
         link->collect();
       }
-      const double wall = paced ? own : std::chrono::duration<double>(std::chrono::steady_clock::now() - a).count();
+      const double wall = pace ? own : std::chrono::duration<double>(std::chrono::steady_clock::now() - a).count();
       return 100.0 * wall / (static_cast<double>(blocks * block) / c.sampleRate);
     };
-    if (paced) timeBeginPeriod(1);  // sleep_until to the millisecond (the null device's waitable timer does better)
+    if (pace) timeBeginPeriod(1);  // sleep_until to the millisecond (the null device's waitable timer does better)
     (void)playFor(2.0);  // (the JIT's refined images, the voices of a looping bar in steady state)
     link->collect();
+    using Link = app::ProjectLink;
+    const auto asleep = [&] {
+      size_t n = 0;
+      doc::forEachTrack(*loaded->project, [&](const doc::Track& t, const doc::Track*) { n += link->trackSleep(t.id).state == Link::TrackSleepState::Asleep ? 1u : 0u; });
+      return n;
+    };
+    size_t sleepers = 0;
+    if (sleep > 0.0) {  // CP.6
+      link->setInsideShown([&shown](std::vector<doc::TrackId>& out) { out.insert(out.end(), shown.begin(), shown.end()); });
+      link->setEngineLoad([&] {
+        const double x = audioSince > 0.0 ? 100.0 * ownSince / audioSince : -1.0;
+        ownSince = audioSince = 0.0;
+        return x;
+      });
+      link->setAutoSleep(sleepAt);
+      const double before = playFor(sleep);
+      sleepers = asleep();
+      std::printf("track sleep on for %.0f s (thresholds %.1f / %.1f %%): %.2f %% of one core on the way; %zu tracks asleep\n", sleep,
+                  static_cast<double>(sleepAt.trackPercent), static_cast<double>(sleepAt.projectPercent), before, sleepers);
+      std::vector<Link::TrackAwake> why;  // (empty while a compile runs)
+      for (int k = 0; k < 100 && why.empty(); ++k) {
+        const auto now = link->readTrackAwake();
+        why.assign(now.begin(), now.end());
+        if (why.empty()) (void)playFor(0.05);
+      }
+      std::vector<Link::TrackCost> cost;
+      for (const Link::TrackCost& x : link->readTrackCosts()) cost.push_back(x);
+      std::sort(cost.begin(), cost.end(), [](const auto& x, const auto& y) { return x.percent > y.percent; });
+      for (const Link::TrackCost& x : cost) {
+        const doc::Track* t = doc::findTrackPtr(*loaded->project, x.track);
+        const Link::TrackSleep s = link->trackSleep(x.track);
+        if (t == nullptr || (x.percent < 0.05f && s.state == Link::TrackSleepState::Live)) continue;
+        const bool sleeps = s.state == Link::TrackSleepState::Asleep;
+        std::string text;
+        for (const Link::TrackAwake& w : why)
+          if (w.track == x.track && !sleeps)
+            for (uint32_t k = 0; k < static_cast<uint32_t>(app::StayLive::Count); ++k)
+              if ((w.why >> k & 1u) != 0) text += (text.empty() ? "" : ", ") + std::string(app::toText(static_cast<app::StayLive>(k)));
+        std::printf("  %5.2f %% %s \"%s\" (%u)%s: %s%s%s\n", static_cast<double>(x.percent), sleeps ? "ASLEEP" : "live  ", t->name.c_str(), x.track.value,
+                    t->mixer.mute ? " muted" : "", sleeps ? "now; its render took " : text.empty() ? "nothing keeps it awake" : text.c_str(),
+                    sleeps ? (std::to_string(static_cast<int>(1e3 * s.renderSeconds)) + " ms").c_str() : "",
+                    s.why.empty() ? "" : (" (" + s.why + ")").c_str());
+      }
+      pace = paced;
+    }
     worst = 0.0;
     energy = 0.0;
     const double pct = playFor(play);
+    if (sleep > 0.0 && asleep() != sleepers) std::printf("WARNING: %zu tracks sleep at the end of the measurement, %zu did at its start\n", asleep(), sleepers);
     if (!costs.empty())
       std::printf("bars measured: %lld - %lld\n", barOf(costs.front().second), barOf(costs.back().second));
     if (energy < 1e-8 * static_cast<double>(std::max<size_t>(1, costs.size()) * block))  // RMS under -80 dBFS
@@ -448,7 +520,7 @@ int main(int argc, char** argv) {
       }
       writeStereoWav(wav, inter, c.sampleRate);
     }
-    if (paced) timeEndPeriod(1);
+    if (paced || sleep > 0.0) timeEndPeriod(1);
     return 0;
   }
   if (steps.empty()) steps = {0, 7, 4, 5, 2, 9, 11, 12, 14, 16, 17, 19, 21, 23, 24, 26, 28, 29, 31, 33, 35};

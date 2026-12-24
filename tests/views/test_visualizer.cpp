@@ -291,6 +291,52 @@ TEST_CASE("visualizer: a colour that had to move comes back when the reason is g
   for (const size_t i : {0, 3, 4}) CHECK(cc[i] == c[i]);
 }
 
+TEST_CASE("visualizer: heights: a dB is as high at every frequency, tilted by the slope; a loud low keeps its peak; there and back") {
+  const auto composed = [](const RowHeights& law, double db) {  // … of a level in all rows
+    const std::vector<uint8_t> levels(kRows, 161);
+    REQUIRE(PrintStore::levelDb(161) == doctest::Approx(-30.0));
+    const std::vector<float> gain(kRows, static_cast<float>(std::pow(10.0, 0.1 * (db + 30.0)))), white(4 * kRowGroups, 200.0f);
+    const auto steps = static_cast<int8_t>(std::clamp(std::lround(2.0 * (db + 30.0)), -127L, 127L));
+    const PrintLayer y{levels.data(), gain.data(), white.data(), steps, steps};
+    std::pair<std::vector<uint32_t>, std::vector<uint16_t>> out{std::vector<uint32_t>(kRows), std::vector<uint16_t>(kRows)};
+    (void)composeColumn(&y, 1, out.first.data(), out.second.data(), &law);
+    return out;
+  };
+  const auto rowAt = [](double hz) { return static_cast<uint32_t>(dsp::sourceRowOf(static_cast<float>(hz))); };
+  const auto octaves = [](uint32_t a, uint32_t b) { return std::log2(static_cast<double>(dsp::sourceRowHz(static_cast<float>(b) + 0.5f)) / static_cast<double>(dsp::sourceRowHz(static_cast<float>(a) + 0.5f))); };
+  for (const float slope : {-3.0f, 0.0f, 1.5f, 3.0f, 4.5f, 6.0f}) {
+    CAPTURE(slope);
+    const RowHeights law(slope);
+    std::vector<uint16_t> was(kRows, 0);
+    for (double db = -90.0; db <= 0.01; db += 1.0) {
+      CAPTURE(db);
+      const auto [texels, h] = composed(law, db);
+      for (uint32_t r = 0; r < kRows; r += 7) {
+        CAPTURE(r);
+        const double is = static_cast<double>(h[r]) / 65535.0;
+        CHECK(std::fabs(is - static_cast<double>(law.heightOf(r, static_cast<float>(db)))) < 4e-4);  // (fastLog2)
+        if (h[r] > 40 && h[r] < 65000) CHECK(law.levelDb(r, static_cast<float>(is)) == doctest::Approx(db).epsilon(0.2).scale(1.0));
+        if (was[r] > 40) CHECK(std::fabs(static_cast<double>(law.moved(r, static_cast<float>(was[r]) / 65535.0f, 1.0f)) - is) < 1.5e-3);  // as if it were composed louder
+        CHECK((was[r] == 0 || h[r] > was[r]));  // louder is higher, up to full scale at every slope
+        CHECK(h[r] < 65535);
+        CHECK((h[r] == 0 || (texels[r] >> 24) != 0 || h[r] < 400));  // nothing stands up that is black
+        was[r] = h[r];
+      }
+    }
+    // Well over black and under full scale: the slope less 3, and nothing else.
+    const std::vector<uint16_t> even = composed(law, -30.0).second;
+    const auto tall = [&](uint32_t r) { return static_cast<double>(even[r]) / 65535.0 / static_cast<double>(kHeightPerDb); };
+    for (const auto& [a, b] : {std::pair{60.0, 250.0}, std::pair{250.0, 1000.0}, std::pair{1000.0, 4000.0}}) {
+      const uint32_t from = rowAt(a), to = rowAt(b);
+      if (law.ground[to] < -100.0f || law.ground[to] > -45.0f || law.heightOf(to, -30.0f) > kFullHeight) continue;
+      CHECK(tall(to) - tall(from) == doctest::Approx((static_cast<double>(slope) - 3.0103) * octaves(from, to)).epsilon(0.05).scale(1.0));
+    }
+    // An 808: 3 dB are to be seen up to 0 dBFS.
+    const uint32_t low = rowAt(45.0);
+    for (const float db : {-6.0f, -3.0f}) CHECK(law.heightOf(low, db + 3.0f) - law.heightOf(low, db) > 2.0f * kHeightPerDb);
+  }
+}
+
 TEST_CASE("visualizer: a cell has the hue of its strongest source and the brightness of the total") {
   // Two sources over all rows; a scalar reference of what composeColumn does.
   std::mt19937 rng(3);

@@ -41,6 +41,7 @@ struct LevelSource {
   uint32_t number = 0;                       // in the PrintStore
   RowGainPtr now;                            // as PrintPicture::Source has them
   std::shared_ptr<const PrintedGains> then;
+  float over = 1.0f;
 };
 
 struct LevelBand {

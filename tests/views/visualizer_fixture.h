@@ -141,7 +141,22 @@ inline const Sound& instrument(const std::string& name) {
   };
   static constexpr int kRoots[8] = {33, 33, 29, 31, 33, 36, 29, 31};  // A A F G A C F G
   static constexpr int kChords[8][4] = {{57, 60, 64, 67}, {57, 60, 64, 71}, {53, 57, 60, 64}, {55, 59, 62, 66}, {57, 60, 64, 67}, {55, 60, 64, 67}, {53, 57, 60, 69}, {55, 59, 62, 67}};
-  if (name == "Kick") {
+  if (name == "Tones") {  // three of them, −30 dB each
+    for (size_t i = 0; i < kPhrase; ++i)
+      for (const double hz : {100.0, 1000.0, 10000.0}) {
+        const double v = 0.0316227766 * std::sin(kTau * hz * static_cast<double>(i) / kRate);
+        s.l[i] += static_cast<float>(v), s.r[i] += static_cast<float>(v);
+      }
+  } else if (name == "Pink") {  // the same power in every octave from 20 Hz up (Kellet's filter)
+    double b[6] = {};
+    for (size_t i = 0; i < kPhrase; ++i) {
+      const double x = u(rng);
+      b[0] = 0.99886 * b[0] + 0.0555179 * x, b[1] = 0.99332 * b[1] + 0.0750759 * x, b[2] = 0.96900 * b[2] + 0.1538520 * x;
+      b[3] = 0.86650 * b[3] + 0.3104856 * x, b[4] = 0.55000 * b[4] + 0.5329522 * x, b[5] = -0.7616 * b[5] - 0.0168980 * x;
+      const auto v = static_cast<float>(0.05 * (b[0] + b[1] + b[2] + b[3] + b[4] + b[5] + 0.5362 * x));
+      s.l[i] = s.r[i] = v;
+    }
+  } else if (name == "Kick") {
     for (int b = 0; b < kPhraseBars * 4; ++b) {
       if (b == 31) continue;
       double ph = 0.0;

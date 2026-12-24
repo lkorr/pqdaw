@@ -168,6 +168,7 @@ void ProjectLink::pumpAutoSleep() {
                       .cost = w.readings >= kCostReadings ? w.cost : 0.0f,
                       .may = (unheard ? a.why & kNeverReasons : a.why) == 0,
                       .unheard = unheard,
+                      .muted = unheard && t->mixer.mute,
                       .asked = w.asked});
   }
   std::erase_if(st.tracks, [&](const auto& e) { return std::none_of(tracks.begin(), tracks.end(), [&](const auto& t) { return t.id == e.first; }); });

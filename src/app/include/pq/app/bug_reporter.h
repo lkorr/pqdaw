@@ -95,6 +95,8 @@ public:
   // The key: `frame` is the read-back frame when wantsShot said so (an error otherwise).
   void onKey(bool shift, Result<ui::Image> frame, const BugWindowInfo& info);
   // After the tree dispatched an input event (UI thread).
+  // Also ends what a closed panel left of the dictation: its release is asked for once, when the panel closes or the last
+  // words are written, and would otherwise not be asked for again before the next panel closes.
   void recordInput(const ui::InputEvent& e) noexcept;
 
   bool panelOpen() const;

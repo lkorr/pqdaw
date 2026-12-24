@@ -76,7 +76,7 @@ struct Live : vtest::Stage {
       }
     FAIL("no name " << n);
   }
-  std::string chip() { return w->tools().eq().visible() ? w->tools().eq().text().name : std::string(); }
+  std::string chip() { return w->tools().eq().visible() ? w->tools().eq().text().track + ": " + w->tools().eq().text().name : std::string(); }
   std::string nameOf(doc::TrackId t) const {
     if (ctx.doc()->master && ctx.doc()->master->id == t) return "Master";
     const doc::Track* at = doc::findTrackPtr(*ctx.doc(), t);
@@ -136,7 +136,7 @@ TEST_CASE("VS.4b target: an edit lands on the track the strip names, whatever ha
       for (const doc::TrackId t : edited(before, s.ctx.doc())) {
         CAPTURE(said);
         CHECK(target == s.nameOf(t));
-        CHECK(said.ends_with("\xC2\xB7 " + s.nameOf(t) + (said.ends_with("(off)") ? " (off)" : "")));
+        CHECK(said.starts_with(s.nameOf(t) + ": "));
         ++edits;
         ++on[t == s.master() ? 0 : t == s.drums ? 1 : t == s.kick || t == s.snare ? 2 : 3];
       }
@@ -199,16 +199,16 @@ TEST_CASE("VS.4b target: a solo let go or a deletion puts the tool away where a 
   s.d.click(s.at(200.0));
   REQUIRE(s.eqs(s.bass).size() == 1);
   REQUIRE(s.ctx.store().dispatch(doc::SetTrackSolo{s.bass, true}).ok());
-  CHECK(s.chip() == "EQ \xC2\xB7 Bass");
+  CHECK(s.chip() == "Bass: EQ");
   CHECK(s.w->tools().mode() == PlotMode::EqLine);
   // From one to the other: the tool goes along.
   REQUIRE(s.ctx.store().dispatch(doc::SetTrackSolo{s.pad, true}).ok());
   REQUIRE(s.ctx.store().dispatch(doc::SetTrackSolo{s.bass, false}).ok());
-  CHECK(s.chip() == "New EQ \xC2\xB7 Pad");
+  CHECK(s.chip() == "Pad: new EQ");
   s.tool("eq-line");
   REQUIRE(s.w->tools().mode() == PlotMode::EqLine);
   REQUIRE(s.ctx.store().dispatch(doc::SetTrackSolo{s.pad, false}).ok());
-  CHECK(s.chip() == "New EQ \xC2\xB7 Master");
+  CHECK(s.chip() == "Master: new EQ");
   CHECK(s.w->tools().mode() == PlotMode::Find);
   s.d.click(s.at(200.0));  // (where the line was)
   CHECK(s.eqs(s.master()).empty());
@@ -220,7 +220,7 @@ TEST_CASE("VS.4b target: a solo let go or a deletion puts the tool away where a 
   CHECK(s.w->tools().mode() == PlotMode::Find);
   // A track more in what is drawn on: the tool stays.
   s.tool("eq-line");
-  CHECK(s.chip() == "New EQ \xC2\xB7 Master");
+  CHECK(s.chip() == "Master: new EQ");
   (void)s.add("New", doc::TrackKind::Audio);
   s.port.changed();
   CHECK(s.w->tools().mode() == PlotMode::EqLine);
@@ -237,27 +237,27 @@ TEST_CASE("visualizer target: whatever the user clicks to see more puts the tool
   // Further in, name by name, and from one to another.
   s.tool("eq-line");
   s.name("Drums", true);
-  CHECK((held() && s.chip() == "New EQ \xC2\xB7 Drums"));
+  CHECK((held() && s.chip() == "Drums: new EQ"));
   s.name("Snare");
-  CHECK((held() && s.chip() == "New EQ \xC2\xB7 Snare"));
+  CHECK((held() && s.chip() == "Snare: new EQ"));
   s.name("Kick");
-  CHECK((held() && s.chip() == "New EQ \xC2\xB7 Kick"));
+  CHECK((held() && s.chip() == "Kick: new EQ"));
   // The name again: the group's.
   s.name("Kick");
-  CHECK((!held() && s.chip() == "New EQ \xC2\xB7 Drums"));
+  CHECK((!held() && s.chip() == "Drums: new EQ"));
   nothingCut(s.drums);
   // The way back, from the group to all of them.
   s.tool("eq-line");
   REQUIRE(held());
   back();
-  CHECK((!held() && s.chip() == "New EQ \xC2\xB7 Master"));
+  CHECK((!held() && s.chip() == "Master: new EQ"));
   nothingCut(s.master());
   // The name of a track that is shown alone.
   s.tool("eq-line");
   s.name("Bass");
-  REQUIRE((held() && s.chip() == "New EQ \xC2\xB7 Bass"));
+  REQUIRE((held() && s.chip() == "Bass: new EQ"));
   s.name("Bass");
-  CHECK((!held() && s.chip() == "New EQ \xC2\xB7 Master"));
+  CHECK((!held() && s.chip() == "Master: new EQ"));
   nothingCut(s.master());
   // A row of the highlight's card is such a name.
   s.d.drag({s.w->print().xOfTick(kBeat), s.at(60.0).y}, {s.w->print().xOfTick(6.0 * kBeat), s.at(2000.0).y}, 6, mod::kShift);
@@ -271,9 +271,9 @@ TEST_CASE("visualizer target: whatever the user clicks to see more puts the tool
   };
   s.d.click(row("Bass"));
   s.tool("eq-line");
-  REQUIRE((held() && s.chip() == "New EQ \xC2\xB7 Bass"));
+  REQUIRE((held() && s.chip() == "Bass: new EQ"));
   s.d.click(row("Bass"));
-  CHECK((!held() && s.chip() == "New EQ \xC2\xB7 Master"));
+  CHECK((!held() && s.chip() == "Master: new EQ"));
 }
 
 TEST_CASE("VS.4b target: a solo while a line is held: the tool, the strip and the picture agree on what is shown") {
@@ -288,7 +288,7 @@ TEST_CASE("VS.4b target: a solo while a line is held: the tool, the strip and th
   CHECK_FALSE(s.ctx.store().inGesture());
   s.d.up(s.at(400.0));
   CHECK(s.w->lines().target().track == s.w->target().track);
-  CHECK(s.chip() == (s.w->target().track == s.master() ? "EQ \xC2\xB7 Master" : "New EQ \xC2\xB7 Kick"));
+  CHECK(s.chip() == (s.w->target().track == s.master() ? "Master: EQ" : "Kick: new EQ"));
   CHECK(s.w->drawn().size() == (s.w->target().track == s.master() ? 3u : 1u));  // (the return is silent)
   // The next click is a line.
   const size_t bands = s.eqs(s.master())[0].bands.size();
@@ -310,7 +310,7 @@ TEST_CASE("VS.4b target: on the master a line goes before a limiter that is swit
     REQUIRE(path.blocks.size() == static_cast<size_t>(limiters) + 1);
     CHECK(path.blocks[0]->id == s.w->target().eq);  // (before both)
     CHECK(path.blocks[1]->id == first);
-    CHECK(s.chip() == "EQ \xC2\xB7 Master");
+    CHECK(s.chip() == "Master: EQ");
     s.d.click(s.at(4000.0));  // the next line is on the same one, also once the limiter is on again
     REQUIRE(s.ctx.store().dispatch(doc::SetDeviceActive{last, true}).ok());
     s.d.click(s.at(8000.0));
@@ -376,7 +376,7 @@ TEST_CASE("VS.5 target: a solo let go or a deletion puts the brush away; the str
   Brushed s;
   s.solo(s.bass, true);
   s.tool("eq-brush");
-  CHECK(s.chip() == "New EQ \xC2\xB7 Bass");
+  CHECK(s.chip() == "Bass: new EQ");
   s.brush().turnMs = 0.0;
   s.scribble();
   REQUIRE(s.brush().waiting() == 1);
@@ -463,7 +463,7 @@ TEST_CASE("VS.5 target: a solo while the brush is held: nothing lands, the tool,
       CHECK(s.chip().empty() == !s.w->tools().eq().visible());
       continue;
     }
-    CHECK(s.chip() == (onMaster ? "EQ \xC2\xB7 Master" : "New EQ \xC2\xB7 Kick"));
+    CHECK(s.chip() == (onMaster ? "Master: EQ" : "Kick: new EQ"));
     // The next stroke is where the strip says.
     const size_t kick = s.strokes(s.kick), master = s.strokes(s.master());
     s.d.click(s.on(12, 2000));

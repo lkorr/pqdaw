@@ -33,7 +33,7 @@ struct GridColumns {
 class PrintWeights {
 public:
   explicit PrintWeights(VisualizerPort& port) : port_(port) {}
-  // PrintPicture::Source::now and ::then; the other calls' `i` is a place in this list. False: the same.
+  // PrintPicture::Source::now, ::then and ::over; the other calls' `i` is a place in this list. False: the same.
   bool setSources(std::span<const PrintPicture::Source> sources);
   // PrintPicture::setAll, setChain. False: the same.
   bool setAll(RowGainPtr all, const PrintPicture::Chain& chain);
@@ -85,8 +85,9 @@ private:
   struct Gain {
     RowGainPtr now;
     std::shared_ptr<const PrintedGains> then;
+    float over = 1.0f;
     friend bool operator==(const Gain&, const Gain&) = default;
-    bool any() const noexcept { return now != nullptr || (then != nullptr && std::any_of(then->begin(), then->end(), [](const PrintedGain& g) { return g.gain != nullptr; })); }
+    bool any() const noexcept { return over != 1.0f || now != nullptr || (then != nullptr && std::any_of(then->begin(), then->end(), [](const PrintedGain& g) { return g.gain != nullptr; })); }
   };
   bool goesThrough(uint32_t source) const noexcept { return after() && source != chain_.added; }
   bool moves(size_t i, uint32_t source) const noexcept;

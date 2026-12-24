@@ -117,7 +117,7 @@ public:
   static constexpr float kEnd = 5.0f;                      // degrees: let go of this near to Flat or Front it goes there
   static constexpr float kFall = 0.12f;                    // seconds
   static constexpr float kFollow = 0.05f;                  // … and the colour of a sum follows whose it is
-  static constexpr double kEqDb = 24.0;                    // the EQ's axis: ± this, 0 dB at half height
+  static constexpr double kEqDb = 24.0;                    // the EQ's axis: ± this, 0 dB at half height (more of it for a higher sum: EqPlane::axis); a band's gain ends there
   static constexpr float kEqSize = 1.7f;                   // logical px a unit of the EQ's display takes
   static constexpr float kFacing = 0.3f;                   // from here on (the front edge's cosine to the viewer) its nodes can be taken
   static constexpr uint32_t kMostCurves = 20;              // sources with a line of their own
@@ -149,6 +149,13 @@ public:
   Place place() const noexcept;
   void goTo(const Place& to);  // in a glide, from wherever it is now
   void setAhead(bool on);
+  // VS.43: where a sound of that level is in the front edge, as it is drawn: what the scale at the left of Front goes by.
+  ui::Vec2 placeOfLevel(double hz, double db) const noexcept;
+  static constexpr double kLevels[] = {-10.0, -30.0, -50.0};  // dB, its lines (over where the picture turns black, and off the EQ's own lines at the left)
+  // How much the highs are lifted against the lows, here and in Front (RowHeights).
+  float slope() const noexcept { return picture_.high().slope(); }
+  void setSlope(float slope);
+  std::function<void()> onSlope;  // it is another one
 
   // ---- what stands in the front edge ----
   // The EQ that is edited: `lines` looks after its bands (null: none is shown). `source`: whose moves BandMotion is asked for.
@@ -180,6 +187,7 @@ public:
   void sourcesChanged();
   void printed(PrintPicture::Look look, double from = 0.0, double to = 0.0);  // PrintPane::follow while turned
   bool cancel();                         // Esc: a drag of a node is taken back, one of the picture ends
+  void letGo();                          // … a node's only: its EQ cannot be edited any more
   bool key(const ui::KeyEvent& e);
 
   void paint(ui::PaintContext& ctx) override;
@@ -344,9 +352,11 @@ private:
   void veil(Coat& c, const float* db, double tick0, double tick1) const;
   void mark(const Coat& c, const bool* lit, float* cells) const noexcept;
   float facing() const noexcept { return view_.R[8]; }
+  void paintLevels(ui::PaintContext& ctx, float alpha, bool names);
   void paintLabels(ui::PaintContext& ctx, float alpha);
   void paintEq(ui::PaintContext& ctx, float alpha);
   void readPointer();
+  ui::Vec2 reachAt(ui::Vec2 at, float px) const;  // how far a ring of that radius round a place in landMap() is seen to reach, to the side and up
   const Node* nodeAt(ui::Vec2 p) const noexcept;
   const doc::PaintBand* band(doc::DeviceId id) const noexcept;
   bool wheelNode(const ui::PointerEvent& e);
@@ -369,6 +379,8 @@ private:
   void changed() { markDirty(); }
   void arrange(ui::LayoutPass& pass) override;
   // ---- the tool in hand ----
+  std::optional<PointedAt> pointedAt() const;  // what pointerLines() is about
+  void offer(ui::Vec2 at);                    // PrintPane::onMenu, for a right click nobody took
   std::optional<ui::Vec2> placeAt(ui::Vec2 p, bool held) const;  // in landMap()
   bool overSong(ui::Vec2 p) const;  // a hand that holds a tool: there is something of the song in the box where it is
   // What a pointer that holds nothing is on: a line of the tool, as it is drawn (over the peaks, so not where the land under the
@@ -429,6 +441,7 @@ private:
   Piece at_;                          // of the one now is in: slices, columns, turn
   std::vector<PrintPicture::Piece> parts_;
   std::vector<TickSpan> near_;
+  ui::DragBox* tilt_;                 // "Tilt": slope()
   ui::Toggle* coming_;                // "Ahead": while it plays what comes next is there
   float ahead_ = 0.0f;                // … how much of it
   bool unfolds_ = false;              // … it comes or goes: the box moves
@@ -475,7 +488,6 @@ private:
   bool wall_ = false;                 // now is in the box
   turn::Lens view_;
   turn::Across across_;
-  std::array<float, kRows> perDb_;    // height a dB makes up at each row
 
   EqPlane plane_;                     // VS.25
   std::vector<doc::PaintBand> answers_;  // the dynamic bands in it
@@ -546,6 +558,7 @@ private:
   std::vector<float> total_;          // dB at hz_
   std::vector<std::vector<float>> bandDb_, bandFull_;  // what each does now; the most a dynamic one does (else empty)
   std::vector<float> totalFull_;      // … and all of it with every dynamic one at its Gain (none: empty)
+  float high_ = 0.0f;                 // the most of these two, dB over 0
   std::vector<float> bandNow_;        // the gain each applies now, dB
   std::vector<Node> nodes_;
   std::optional<EqLines::End> pullsAt_;  // the pointer is at it, or pulls from there …
@@ -560,6 +573,8 @@ private:
   double wheelQ_ = 0.0;
   std::optional<ui::Vec2> pointer_;
   std::vector<PointerLine> pointed_;
+  ui::Vec2 ringBy_{};                 // … that much further from the pointer (pointerBox)
+  std::optional<PointedAt> edge_;     // … and what that is about, where it is the front edge
   std::vector<ui::Vec2> pts_, base_, dev_;
   std::vector<ui::Rgba> cols_;
   std::vector<uint32_t> idx_;

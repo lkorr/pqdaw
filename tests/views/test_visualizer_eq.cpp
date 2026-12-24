@@ -31,6 +31,7 @@
 #include "pq/document/edit_eq_brush.h"
 #include "pq/document/edit_modules.h"
 #include "pq/document/edit_panels.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/paint_eq.h"
 #include "pq/ui/image.h"
 #include "pq/ui/overlay.h"
@@ -161,7 +162,7 @@ TEST_CASE("VS.4 lines: a band that does nothing is no line: a click beside it dr
   CHECK(s.of(idle).gain.at(0.0) == doctest::Approx(0.0));
   const doc::DeviceId drawn = s.w->lines().selected();
   CHECK(drawn != idle);
-  CHECK(s.of(drawn).gain.at(0.0) == doctest::Approx(-12.0).epsilon(0.01));
+  CHECK(s.of(drawn).gain.at(0.0) == doctest::Approx(-6.0).epsilon(0.01));  // (what a line begins with)
   // One that is turned down to nothing while it is in hand stays in hand.
   doc::ops::PaintBandEdit e;
   e.band = drawn, e.gainDb = 0.0;
@@ -718,6 +719,184 @@ TEST_CASE("VS.4b eqs: an EQ with its Mix down is the dry sound and the filtered 
   CHECK(worst < 0.01);
 }
 
+TEST_CASE("VS.34 eqs: the fader of now over the fader it was heard at, with the EQs and without") {
+  Told t;
+  const auto at = [&](float db, bool mute = false, bool known = true) { return PaintState{1, {t.logged()}, doc::PaintMixer{db, mute, known}}; };
+  const auto set = [&](const doc::Command& c) { REQUIRE(t.store.dispatch(c).ok()); };
+  const PaintLog plain{at(0.0f)};
+  for (const double hz : {300.0, 3000.0}) CHECK(t.change(plain, 1, hz) == doctest::Approx(0.0));
+  set(doc::SetTrackVolume{t.track, -6.0f});
+  CHECK(t.eqs.moved(*t.store.current(), {}));
+  for (const double hz : {50.0, 300.0, 3000.0}) CHECK(t.change(plain, 1, hz) == doctest::Approx(-6.0));
+  // Up from what was printed low, and what was printed at both.
+  const PaintLog log{at(-30.0f), {2, {t.logged()}, {-6.0f, false, true}}, {3, {}, {0.0f, false, true}}};
+  CHECK(t.change(log, 1, 300.0) == doctest::Approx(24.0).epsilon(0.001));
+  CHECK(t.change(log, 2, 300.0) == doctest::Approx(0.0));
+  CHECK(t.change(log, 3, 300.0) == doctest::Approx(-6.0 - 12.2).epsilon(0.02));  // (heard before there was an EQ)
+  CHECK(t.change(log, 3, 50.0) == doctest::Approx(-6.0).epsilon(0.1));
+  // An EQ edit at the same time: one times the other.
+  t.gain(t.a, -3.0);
+  CHECK(t.change(log, 1, 300.0) == doctest::Approx(24.0 + 9.0).epsilon(0.02));
+  // Muted: nothing, whatever was printed; and what was printed so is left as it is.
+  const PaintLog silent{at(0.0f, true), {2, {t.logged()}, {doc::kMinVolumeDb, false, true}}, {3, {t.logged()}, {}}};
+  CHECK(std::fabs(t.change(silent, 1, 3000.0)) < 0.01);
+  CHECK(std::fabs(t.change(silent, 2, 3000.0)) < 0.01);
+  CHECK(t.change(silent, 3, 3000.0) == doctest::Approx(-6.0).epsilon(0.01));
+  set(doc::SetTrackMute{t.track, true});
+  for (const uint32_t r : {1u, 2u, 3u}) CHECK(t.change(silent, r, 3000.0) < -100.0);
+  CHECK(t.change(log, 1, 3000.0) < -100.0);
+  set(doc::SetTrackMute{t.track, false});
+  // A lane plays the volume: neither then nor now can be told. Overridden it is the knob.
+  auto lane = std::make_shared<doc::AutomationLane>();
+  lane->id = t.store.ids().lane();
+  lane->param = doc::ParamRef::track(doc::ParamKind::TrackVolume, t.track);
+  lane->points = {{0, -20.0f, 0.0f, t.store.ids().breakpoint()}};
+  const PaintLog laned{at(0.0f, false, false)};
+  CHECK(std::fabs(t.change(laned, 1, 3000.0)) < 0.01);
+  set(doc::AddAutomationLane{t.track, lane});
+  const PaintLog here{at(0.0f)};  // (with the EQ as it is by now)
+  CHECK(std::fabs(t.change(here, 1, 3000.0)) < 0.01);
+  const doc::ParamRef by[] = {lane->param};
+  CHECK(t.eqs.moved(*t.store.current(), by));
+  CHECK(t.change(here, 1, 3000.0, by) == doctest::Approx(-6.0).epsilon(0.01));
+}
+
+TEST_CASE("VS.34 eqs: the faders of the groups: of those between in the source, of the one looked at and those above it over all; After has its own in it") {
+  doc::DocumentStore store;
+  const auto run = [&](const doc::ops::EditResult& e) {
+    REQUIRE(e.ok());
+    REQUIRE(store.dispatch(e->command).ok());
+    return e->tracks.at(0);
+  };
+  const auto track = [&] { return run(doc::ops::createTrack(*store.current(), store.ids(), doc::TrackKind::Audio, {}, "T")); };
+  const auto group = [&](std::vector<doc::TrackId> of) { return run(doc::ops::groupTracks(*store.current(), store.ids(), of, "G")); };
+  const doc::TrackId a = track(), b = track(), in = group({a}), out = group({in, b});
+  const auto set = [&](doc::TrackId t, float db) { REQUIRE(store.dispatch(doc::SetTrackVolume{t, db}).ok()); };
+  const auto log = std::make_shared<const PaintLog>(PaintLog{{1, {}}});
+  std::vector<VisualizerSource> all(2);
+  all[0].track = a, all[1].track = b, all[0].paint = all[1].paint = log;
+  const std::array<uint32_t, 2> which{0, 1};
+  SourceEqs eqs;
+  std::vector<PrintPicture::Source> shown(2);
+  const auto apply = [&](doc::TrackId container, bool after = false) {
+    eqs.apply(store.current(), 48000.0, {}, all, which, container, shown);
+    eqs.applyThen(after ? log : nullptr);
+  };
+  const auto outside = [&] { return eqs.outside() != nullptr ? *eqs.outside()->flat() : 1.0f; };
+  apply(out);
+  CHECK(eqs.outside() == nullptr);
+  CHECK(eqs.together() == nullptr);
+  CHECK(shown[0].over == 1.0f);
+  set(in, -10.0f);
+  CHECK(eqs.moved(*store.current(), {}));
+  apply(out);
+  CHECK_FALSE(eqs.moved(*store.current(), {}));
+  CHECK(shown[0].over == doctest::Approx(0.1f).epsilon(0.001));
+  CHECK(shown[1].over == 1.0f);
+  CHECK(eqs.outside() == nullptr);
+  set(out, -20.0f);
+  CHECK(eqs.moved(*store.current(), {}));
+  apply(out);
+  CHECK(shown[0].over == doctest::Approx(0.1f).epsilon(0.001));
+  CHECK(outside() == doctest::Approx(0.01f).epsilon(0.001));
+  CHECK(eqs.together() == eqs.outside());
+  // Nothing happened: the same object, and nobody measures again.
+  const RowGainPtr was = eqs.together();
+  apply(out);
+  CHECK(eqs.together() == was);
+  // After: that one is in the print; what the group goes into itself is not.
+  apply(out, true);
+  CHECK(outside() == 1.0f);
+  apply(in);
+  CHECK(shown[0].over == 1.0f);
+  CHECK(outside() == doctest::Approx(0.001f).epsilon(0.001));
+  apply(in, true);
+  CHECK(outside() == doctest::Approx(0.01f).epsilon(0.001));
+  // All of the song: each has its own; the master's fader is a listening level.
+  set(store.current()->master->id, -30.0f);
+  apply(store.current()->master->id);
+  CHECK(shown[0].over == doctest::Approx(0.001f).epsilon(0.001));
+  CHECK(shown[1].over == doctest::Approx(0.01f).epsilon(0.001));
+  CHECK(outside() == 1.0f);
+}
+
+TEST_CASE("VS.34 picture: what a track's groups are turned down by dims it like its own fader, also where an edit landed, and never raises a sum") {
+  PrintStore store;
+  fill(store, 0, 0, 256, 1, 1e-4f), fill(store, 1, 0, 256, 1, 1e-4f), fill(store, 2, 0, 256, 1, 2e-4f);
+  const PrintPicture::Span span{0.0, 1.0 / static_cast<double>(PrintStore::kColumnTicks), 0.0f, 200.0f};
+  // The heights of one column, its sources turned down so.
+  const auto heights = [&](float over0, float over1, const RowGainPtr& now0, uint32_t printedSince, bool summed) {
+    std::vector<PrintPicture::Source> two(2);
+    two[0].number = 0, two[1].number = 1;
+    two[0].colour = {0.75f, 0.15f, 20.0f}, two[1].colour = {0.75f, 0.15f, 200.0f};
+    two[0].over = over0, two[1].over = over1, two[0].now = now0;
+    two[0].then = std::make_shared<const PrintedGains>(PrintedGains{{printedSince, nullptr}});
+    PrintPicture p;
+    p.keepHeights(true);
+    if (summed) {
+      PrintPicture::Chain c;
+      c.sum = 2;
+      p.setChain(c);
+    }
+    p.setSources(two);
+    while (p.sync(nullptr, store, span, PrintPicture::Look::All).more) {}
+    const uint16_t* h = p.heights(100);
+    REQUIRE(h != nullptr);
+    return std::vector<uint16_t>(h, h + kRows);
+  };
+  const auto worst = [](const std::vector<uint16_t>& x, const std::vector<uint16_t>& y) {
+    int out = 0;
+    for (size_t r = 0; r < x.size(); ++r) out = std::max(out, std::abs(int{x[r]} - int{y[r]}));
+    return out;
+  };
+  constexpr int kNear = 40;  // of 65535
+  const std::vector<uint16_t> full = heights(1.0f, 0.0f, nullptr, 1, false), down = heights(0.1f, 0.0f, nullptr, 1, false);
+  CHECK(worst(full, down) > 2000);
+  CHECK(worst(down, heights(1.0f, 0.0f, gainFlat(0.1f), 1, false)) <= kNear);
+  // Printed while an edit landed (older than all that is known): its own fader cannot be told, the group's is over it all the same.
+  CHECK(worst(full, heights(1.0f, 0.0f, gainFlat(0.1f), 9, false)) <= kNear);
+  CHECK(worst(down, heights(0.1f, 0.0f, gainFlat(0.1f), 9, false)) <= kNear);
+  // The sum was printed behind those faders: they say whose it is, not how loud.
+  const std::vector<uint16_t> sum = heights(1.0f, 1.0f, nullptr, 1, true);
+  CHECK(worst(sum, heights(0.01f, 1.0f, nullptr, 1, true)) <= kNear);
+  // What an edit of the quiet one does to the sum is as little as there is of it in there.
+  CHECK(worst(sum, heights(0.001f, 1.0f, gainFlat(0.01f), 1, true)) <= 100);
+  CHECK(worst(sum, heights(1.0f, 1.0f, gainFlat(0.01f), 1, true)) > 500);
+}
+
+TEST_CASE("VS.34 eqs: a fader leaks nothing: what a cut took away is told from the cut alone") {
+  const auto deep = [] {
+    Told t;
+    doc::ops::PaintBandEdit e;
+    e.band = t.a, e.q = 0.5, e.gainDb = -24.0;
+    (void)t.edit(e);
+    e.band = t.line(300.0, -20.0);
+    return std::make_shared<const EqShape>(*t.logged(), 48000.0);
+  }();
+  AlignedBuffer<float> out(kRows), with(kRows);
+  GainRatio ratio;
+  uint64_t cut = 0, both = 0, fader = 0;
+  (void)ratio.over(nullptr, deep.get(), 0.0, 160.0, out.data(), &cut);
+  REQUIRE(cut != 0);
+  const RowGainPtr low = gainFlat(1e-5f), then = gainProduct({deep, low}), up = gainFlat(2.0f);
+  // Down by 50 dB then and up now: no row is lost to that, and those that were are the same ones.
+  (void)ratio.over(up.get(), low.get(), 0.0, 160.0, with.data(), &fader);
+  CHECK(fader == 0);
+  CHECK(with[10] == doctest::Approx(2e5f));
+  (void)ratio.over(up.get(), then.get(), 0.0, 160.0, with.data(), &both);
+  CHECK(both == cut);
+  for (uint32_t r = 0; r < kRows; ++r) REQUIRE(with[r] == doctest::Approx(2e5f * out[r]).epsilon(1e-4));
+  // Turned down to nothing there is nothing to be lost.
+  const RowGainPtr nothing = gainFlat(0.0f);
+  (void)ratio.over(nothing.get(), then.get(), 0.0, 160.0, with.data(), &both);
+  CHECK(both == 0);
+  CHECK(*std::max_element(with.data(), with.data() + kRows) == 0.0f);
+  CHECK(gainFlat(1.0f) == nullptr);
+  CHECK(ratio.still(up.get(), then.get()));
+  CHECK_FALSE(differs(up.get(), low.get()).empty());
+  CHECK(differs(low.get(), low.get()).empty());
+}
+
 TEST_CASE("VS.4b eqs: rows that were cut away hold nothing the picture could be made of") {
   Told t;
   doc::ops::PaintBandEdit deep;
@@ -861,7 +1040,7 @@ struct Mix : vtest::Stage {
     FAIL("no name " << n);
   }
   Vec2 at(double hz) { return {vtest::centre(w->print().plotRect()).x, w->print().yOfRow(dsp::sourceRowOf(static_cast<float>(hz)))}; }
-  std::string chip() { return w->tools().eq().visible() ? w->tools().eq().text().name : std::string(); }
+  std::string chip() { return w->tools().eq().visible() ? w->tools().eq().text().track + ": " + w->tools().eq().text().name : std::string(); }
   std::vector<doc::PaintEq> eqs(doc::TrackId t) const { return doc::paintEqs(*ctx.doc(), t); }
   doc::TrackId master() const { return ctx.doc()->master->id; }
   Menu& menu() {
@@ -885,20 +1064,20 @@ struct Mix : vtest::Stage {
 
 TEST_CASE("VS.4b window: you draw on what is shown: a track's EQ, a group's, the master's") {
   Mix s;
-  CHECK(s.chip() == "New EQ \xC2\xB7 Master");
+  CHECK(s.chip() == "Master: new EQ");
   s.tool("eq-line");
   s.d.click(s.at(1000.0));
   REQUIRE(s.eqs(s.master()).size() == 1);
   CHECK(s.eqs(s.master())[0].bands.size() == 1);
-  CHECK(s.chip() == "EQ \xC2\xB7 Master");
+  CHECK(s.chip() == "Master: EQ");
   s.name("Bass");
   CHECK(s.w->tools().mode() == PlotMode::EqLine);
-  CHECK(s.chip() == "New EQ \xC2\xB7 Bass");
+  CHECK(s.chip() == "Bass: new EQ");
   s.d.click(s.at(200.0));
   REQUIRE(s.eqs(s.bass).size() == 1);
-  CHECK(s.chip() == "EQ \xC2\xB7 Bass");
+  CHECK(s.chip() == "Bass: EQ");
   s.name("Bass");  // all of them again: the master's EQ, its line still there to be taken
-  CHECK(s.chip() == "EQ \xC2\xB7 Master");
+  CHECK(s.chip() == "Master: EQ");
   CHECK(s.w->tools().mode() == PlotMode::Find);
   s.tool("eq-line");
   s.d.drag(s.at(1000.0), s.at(3000.0));
@@ -907,7 +1086,7 @@ TEST_CASE("VS.4b window: you draw on what is shown: a track's EQ, a group's, the
   // The members of a group: the group's.
   s.name("Drums", true);
   REQUIRE(s.w->drawn().size() == 2);
-  CHECK(s.chip() == "New EQ \xC2\xB7 Drums");
+  CHECK(s.chip() == "Drums: new EQ");
   s.d.click(s.at(500.0));
   CHECK(s.eqs(s.drums).size() == 1);
   CHECK(s.eqs(s.kick).empty());
@@ -922,7 +1101,57 @@ TEST_CASE("VS.4b window: you draw on what is shown: a track's EQ, a group's, the
   // The soloed one alone is itself.
   REQUIRE(s.ctx.store().dispatch(doc::SetTrackSolo{s.bass, false}).ok());
   CHECK(line->enabled());
-  CHECK(s.chip() == "New EQ \xC2\xB7 Kick");
+  CHECK(s.chip() == "Kick: new EQ");
+}
+
+TEST_CASE("visualizer lines: before the click the line is seen as it will be, and the box says how much of whose sound it takes") {
+  Mix s;
+  const auto picture = [&] { return s.picture(); };
+  const auto last = [&] { return s.w->print().pointerLines().empty() ? std::string() : s.w->print().pointerLines().back().text; };
+  const auto changed = [&](const Image& a, const Image& b, double hz) {  // how much, in the row of `hz`, right of the pointer's box
+    const Vec2 p = s.at(hz);
+    const int32_t x = s.w->print().plotRect().right() - 12;
+    int most = 0;
+    for (int k = 0; k < 3; ++k) most = std::max(most, std::abs(a.pixel(static_cast<uint32_t>(x), static_cast<uint32_t>(p.y))[k] - b.pixel(static_cast<uint32_t>(x), static_cast<uint32_t>(p.y))[k]));
+    return most;
+  };
+  const Image before = picture();
+  s.tool("eq-line");
+  CHECK(s.w->tools().settings().strength == 6.0);
+  s.d.leave();
+  const Image without = picture();
+  (void)s.d.move(s.at(1000.0));
+  REQUIRE(s.w->lines().ghost().has_value());
+  CHECK(*s.w->lines().ghost() == doctest::Approx(1000.0).epsilon(0.02));
+  CHECK(last() == "Click: \xE2\x88\x92" "6 dB on Master");
+  const Image with = picture();
+  CHECK(changed(without, with, 1000.0) > 60);  // its middle
+  CHECK(changed(without, with, 1100.0) > 2);   // its colour
+  CHECK(changed(without, with, 5000.0) == 0);
+  s.d.leave();
+  CHECK_FALSE(s.w->lines().ghost().has_value());
+  CHECK(changed(without, picture(), 1000.0) == 0);  // (nothing of it is left behind)
+  // Whose, which way, and that a dynamic one is no more than that.
+  s.d.click(vtest::centre(s.w->tools().find("boost")->rect()));
+  s.name("Bass");
+  (void)s.d.move(s.at(500.0));
+  CHECK(last() == "Click: +6 dB on Bass");
+  s.d.click(vtest::centre(s.w->tools().find("dynamic")->rect()));
+  (void)s.d.move(s.at(500.0));
+  CHECK(last() == "Click: up to +6 dB on Bass");
+  s.d.click(vtest::centre(s.w->tools().find("static")->rect()));
+  // The click does it; over a line there is nothing to be said, a click would take that.
+  s.d.click(s.at(500.0));
+  REQUIRE(s.eqs(s.bass).size() == 1);
+  CHECK(s.eqs(s.bass)[0].bands[0].gain.at(0.0) == doctest::Approx(6.0));
+  CHECK(s.eqs(s.bass)[0].bands[0].frequency.at(0.0) == doctest::Approx(500.0).epsilon(0.02));
+  (void)s.d.move(s.at(500.0));
+  CHECK_FALSE(s.w->lines().ghost().has_value());
+  CHECK_FALSE(last().starts_with("Click"));
+  // Find says nothing of the kind.
+  s.tool("find");
+  (void)s.d.move(s.at(2000.0));
+  CHECK_FALSE(last().starts_with("Click"));
 }
 
 TEST_CASE("VS.4b window: the EQ that is there is used; the menu has the others, and a new one") {
@@ -930,10 +1159,10 @@ TEST_CASE("VS.4b window: the EQ that is there is used; the menu has the others, 
   s.name("Pad");
   const doc::DeviceId first = test_blocks::addModule(s.ctx.store(), s.pad, "eq");
   const doc::DeviceId squeeze = test_blocks::addModule(s.ctx.store(), s.pad, "compressor");
-  CHECK(s.chip() == "New EQ \xC2\xB7 Pad");  // (that one is not at the end)
+  CHECK(s.chip() == "Pad: new EQ");  // (that one is not at the end)
   s.choose("EQ");
   CHECK(s.w->target().eq == first);
-  CHECK(s.chip() == "EQ \xC2\xB7 Pad");
+  CHECK(s.chip() == "Pad: EQ");
   CHECK(s.w->tools().mode() == PlotMode::EqLine);
   CHECK(s.w->tools().eq().text().estimate);
   CHECK(s.w->tools().eq().text().info.find("estimate until it is played") != std::string::npos);
@@ -941,7 +1170,7 @@ TEST_CASE("VS.4b window: the EQ that is there is used; the menu has the others, 
   CHECK(s.eqs(s.pad).size() == 1);
   // A new one: made with the first line, also after that one was thought better of.
   s.choose("New EQ at the end");
-  CHECK(s.chip() == "New EQ \xC2\xB7 Pad");
+  CHECK(s.chip() == "Pad: new EQ");
   CHECK(s.eqs(s.pad).size() == 1);
   s.d.down(s.at(400.0));
   CHECK(s.eqs(s.pad).size() == 2);
@@ -961,9 +1190,9 @@ TEST_CASE("VS.4b window: the EQ that is there is used; the menu has the others, 
   CHECK(s.w->target().eq == made);
   // Switched off: said, and switched on again in the menu.
   REQUIRE(s.ctx.store().dispatch(doc::SetDeviceActive{made, false}).ok());
-  CHECK(s.chip() == "EQ \xC2\xB7 Pad (off)");
+  CHECK(s.chip() == "Pad: EQ (off)");
   s.choose("Switch On");
-  CHECK(s.chip() == "EQ \xC2\xB7 Pad");
+  CHECK(s.chip() == "Pad: EQ");
   // One in M/S is listed, not to be had.
   REQUIRE(s.ctx.store().dispatch(doc::ops::setEqMode(*s.ctx.doc(), s.ctx.store().ids(), first, doc::EqMode::MidSide)->command).ok());
   Menu& m = s.menu();
@@ -991,7 +1220,7 @@ TEST_CASE("VS.4b window: on the master a line goes before the limiter, and the s
   CHECK(s.w->tools().eq().text().info.find("not in the picture") != std::string::npos);
 }
 
-TEST_CASE("VS.4b window: the EQ button of the highlight's card shows that track alone, to be drawn on; the highlight stays") {
+TEST_CASE("VS.4b window: EQ Line, from the menu of the EQ button of the highlight's card, shows that track alone, to be drawn on; the highlight stays") {
   Mix s;
   const auto place = [&](double beat, double hz) { return Vec2{s.w->print().xOfTick(beat * kBeat), s.at(hz).y}; };
   s.d.drag(place(1.0, 60.0), place(6.0, 2000.0), 6, mod::kShift);
@@ -1004,10 +1233,17 @@ TEST_CASE("VS.4b window: the EQ button of the highlight's card shows that track 
   s.d.move(vtest::centre(r.eqRect(row)));
   CHECK(std::string(r.info().title) == "EQ");
   s.d.click(vtest::centre(r.eqRect(row)));
+  auto* menu = dynamic_cast<Menu*>(s.layer->top());
+  REQUIRE(menu != nullptr);
+  for (int32_t i = 0; i < static_cast<int32_t>(menu->items().size()); ++i)
+    if (menu->items()[static_cast<size_t>(i)].label == "EQ Line on Bass") {
+      s.d.click(vtest::centre(menu->itemRect(i)));
+      break;
+    }
   REQUIRE(s.w->drawn().size() == 1);
   CHECK(s.port.list[s.w->drawn()[0]].name == "Bass");
   CHECK(s.w->tools().mode() == PlotMode::EqLine);
-  CHECK(s.chip() == "New EQ \xC2\xB7 Bass");
+  CHECK(s.chip() == "Bass: new EQ");
   CHECK(r.tool(HighlightReadout::On::Song).has());
   CHECK_FALSE(r.rows().empty());
   // The master's EQ counts in the numbers, as in the picture: what it takes away is taken from all of them.
@@ -1109,7 +1345,8 @@ TEST_CASE("VS.4b strip: everything is to be had in the narrowest window, whateve
         CHECK(r.right() <= strip.rect().right());
         CHECK(r.bottom() <= strip.rect().bottom());
       }
-      if (m != PlotMode::Find) CHECK((strip.find("strength")->rect().w > 40 || strip.find("strength-box")->rect().w > 40));
+      const char* strength = m == PlotMode::EqBrush ? "strength-pass" : "strength";  // (VS.16: the brush's is a pass's)
+      if (m != PlotMode::Find) CHECK((strip.find(strength)->rect().w > 40 || strip.find("strength-box")->rect().w > 40));
       CHECK(strip.rect().bottom() <= s.w->print().rect().y);
     }
 }

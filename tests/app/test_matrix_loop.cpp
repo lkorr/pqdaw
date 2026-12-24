@@ -532,12 +532,11 @@ TEST_CASE("BR.Z / BR.Z2: a Merge put into / taken out of a Matrix loop — the s
   REQUIRE(ctx.store().undo());
   CHECK(same("delete undone") == merged);
 
-  // What is still refused is still derived at every cable edit (BR.Z's fix): the Tap's 8 lanes cabled straight to the
-  // case's Out reach the mixer as lanes — that link is cut, with its reason; the cable deleted, nothing stays cut.
+  // The Tap's 8 lanes cabled straight to the case's Out too: a lane cable into the mixer, merged there (BR25.A: it was cut);
+  // the cable deleted, everything is as before.
   run(ops::connectWire(*ctx.doc(), ctx.store().ids(), intoMerge.from, intoMerge.port, m.s.group, std::string(kGroupOutPort)));
   const std::vector<std::string> wide = same("8 lanes to the mixer");
-  REQUIRE(wide.size() == 1);
-  CHECK(wide[0].find("8 lanes into a stereo input: merge the lanes first") != std::string::npos);
+  CHECK(wide.empty());
   WireId extra;
   for (const Wire& w : wiresOf(*ctx.doc()))
     if (w.from == intoMerge.from && w.to == m.s.group && w.param == kGroupOutPort) extra = w.id;

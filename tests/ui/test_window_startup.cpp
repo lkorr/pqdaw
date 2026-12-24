@@ -5,8 +5,10 @@
 
 #include <doctest/doctest.h>
 
+#include <SDL3/SDL_hints.h>
 #include <SDL3/SDL_vulkan.h>
 
+#include <cstdlib>
 #include <memory>
 #include <optional>
 #include <thread>
@@ -42,6 +44,23 @@ TEST_CASE("window: SDL never loads Vulkan; the instance is made beside it and pr
     REQUIRE_MESSAGE(sc.ok(), (sc.ok() ? "" : sc.error().message));
     CHECK(SDL_Vulkan_GetVkGetInstanceProcAddr() == nullptr);
   }
+}
+
+// BR25.D (ticket 2026-12-23_23-31-30): SDL's own rule takes two presses 32 px apart for a double click.
+TEST_CASE("window: two clicks are a double click only as near each other as Windows says, not 32 px apart") {
+  WindowOptions wo;
+  wo.hidden = true;
+  wo.width = 320;
+  wo.height = 200;
+  auto window = Window::create(wo);
+  if (!window) {
+    MESSAGE("no display: " << window.error().message);
+    return;
+  }
+  const char* radius = SDL_GetHint(SDL_HINT_MOUSE_DOUBLE_CLICK_RADIUS);
+  REQUIRE(radius != nullptr);
+  CHECK(std::atoi(radius) >= 4);
+  CHECK(std::atoi(radius) <= 16);
 }
 
 // PX.0: with profiling on, every presented frame's GPU time is summed exactly once as its slot is read back (one or two

@@ -53,6 +53,7 @@ public:
     const float* gain = nullptr;        // what an edit does to them (power factors); null: nothing
     const float* colour = nullptr;      // mixable(), for each group of 8 rows
     bool apart = false;
+    float over = 1.0f;                  // VS.34: how much of it goes in: its groups' faders (PrintPicture::Source::over)
   };
   // `powers`: PrintStore::levelPowers(). `whole`: the sum's levels, times `gain` (null: 1). `chain`: what is done to every part
   // but those apart before it is in the sum (null: nothing). Into `levels` and `colours` what mixColumn() makes (lightColumn() draws
@@ -64,9 +65,17 @@ public:
   // Of a stretch longer than a beat of two partials that merely drift through each other (kLostColumns), or that would be marked.
   static constexpr float kLostDb = 9.0f, kGoneDb = 15.0f;
   static constexpr uint32_t kLostLevel = 2;  // of the PrintStore: 16 grid columns, 1/3 of a beat
-  uint32_t lost(std::span<const Part> parts, const float* powers, const uint8_t* whole, uint8_t* out);
-  // Their sign, a fine hatching, on the texels of column `node`.
-  static void hatch(const uint8_t* lost, int64_t node, uint32_t* texels) noexcept;
+  // `down`: how many dB less comes out of each row (null: not wanted).
+  uint32_t lost(std::span<const Part> parts, const float* powers, const uint8_t* whole, uint8_t* out, float* down = nullptr);
+  // Those places as patches that can be seen: what nearly touches is one, and none is under 2 · kReach + 1 rows high. `now`: lost(), the
+  // most of each row over what the patch lasts at least (a few pixels: the stretch itself and those shortly before it); `before`:
+  // the same of the stretch before this one, where the column is the first of its own (null: it is not): there one begins or ends.
+  enum class Patch : uint8_t { None, Inside, Edge };
+  static constexpr uint32_t kReach = 6;     // rows: 3 px of the usual picture
+  static constexpr uint8_t kPatchFrom = 48;  // of lost(): 10.1 dB
+  static void patches(const uint8_t* now, const uint8_t* before, Patch* out) noexcept;
+  // Drawn on the texels of column `node`: the ground darker, hatched, with a light edge. (No sound looks like that, nor what is not printed.)
+  static void hatch(const Patch* patch, int64_t node, uint32_t* texels) noexcept;
 
 private:
   static constexpr uint32_t kPad = 8, kLine = kRows + 2 * kPad;

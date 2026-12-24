@@ -132,8 +132,7 @@ int32_t waveformLevelFor(const WaveformData& data, double framesPerPx) noexcept;
 // curve.
 float waveformCurveAt(const float* samples, int64_t frame0, int64_t frames, double position) noexcept;
 
-// WF.1: columns a view computed itself (the audio clip view's peak body and RMS core, which are envelopes, not the
-// signal's min / max) drawn with the renderer's geometry: column i (a whole device px at x0 + i) covers lo[i] … hi[i]
+// WF.1: columns a view computed itself (an automation curve, a line of pq/ui/lines.h: not a sample) drawn with the renderer's geometry: column i (a whole device px at x0 + i) covers lo[i] … hi[i]
 // (−1 … 1 about `centre`, `half` px per unit; lo > hi: no column), antialiased as above, clamped to [y0, y1].
 struct WaveformColumns {
   const float* lo = nullptr;

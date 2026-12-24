@@ -633,9 +633,9 @@ struct WireState {
 // group): a Limiter's lookahead stays. VS.15: a track's own ways into its mixer (the path's end and its blocks' cables, a
 // rack's chains at the end of a track) are a set too; another track's cable into the mixer is not.
 // ---- Lane cables (FD.2; docs/plans/FD.md; pq/document/lanes.h) -----------------------------------------------------
-// A LANE CABLE is a cable wider than stereo (N = 4, 8, 16 … channels: `pack` blocks make one — the Lanes and Pack
+// A LANE CABLE is a cable wider than stereo (N = 3, 4, 8, 16 … channels: `pack` blocks make one — the Lanes and Pack
 // modules, modules.h). The compiler runs every block on it once per channel (state per channel), so the lowering has
-// only to let the lanes through and to say no where they cannot go. Widths are the compiler's (graph::infer, after the
+// only to let the lanes through and to merge them where one stereo signal is taken. Widths are the compiler's (graph::infer, after the
 // lowering); the lowering reads the document's estimate (lanes.h laneWidths, kept with the main paths: nothing without
 // a pack block) and differs from the stereo rules above in four places only — a project without lane cables lowers to
 // the IR it always did:
@@ -646,16 +646,23 @@ struct WireState {
 //               kValueStereoSetting, both: the control is per channel in the same way), and across tracks a wire
 //               into a control always does (a control's m<wire> bus is one channel). (graph: a callee `param` bound at
 //               the call takes any width, infer.h.)
-//   ENGINES     no mid: a lane cable into the input of a native engine with a fixed-width output (Noise, the Sampler:
-//               takesMid; the chain's link or a wire) arrives as it is, and that output refuses it, blamed on the cable.
+//   MERGE       (BR25.A; ticket 2026-12-23_23-39-19, reversing FD.2's and FD.5's refusals) a lane cable that ends where
+//               ONE STEREO SIGNAL is taken (lanes.h LaneWidths::merged: a group that takes a left / right pair and does
+//               not run per lane — the Stereo Imager, the Compressor, the Utility … on mono lanes —, its Sidechain input,
+//               a hosted plugin, a native engine of a fixed width — Noise, the Sampler: then its mid, as of any stereo signal —, a Send
+//               node, a mixer, a bus, an Audio In) is merged to left / right as a Merge module on that cable would do
+//               it: a call of `LanesMerge<W>` (devices.h laneMergePatch; flattened), with a WireEnd on it. So the sound
+//               is that of the Merge put there by hand, each lane at the ear its place in the cable gives it, and the
+//               device is computed ONCE, on the sum, not per lane. It is the cable's FIRST step, in its source's patch:
+//               the voices' sum, the bus to another track, a loop's z⁻¹ and an alignment then run on two channels; a
+//               main-path link's is before the block's call. Cost: W − 2 adds and 2 muls per sample.
+//               The dry signal of a group whose Mix is below 100 % and whose lanes are merged inside it (lanes.h
+//               LaneWidths::narrowed) is merged the same way ("Group Mix").
 //               (The Wavetable, the Envelope and the analysers take their width from what they read: per lane.)
-//   MIXERS      a lane cable into a mixer — the main path's last link, a cable from a block, one from another track —
-//               goes through `StereoOnly` (devices.h: `in x : audio stereo; out y = x`; flattened: no op) before the
-//               mixer's sum, with a WireEnd on that call: the compiler's width error names exactly that cable.
-//   GROUPS      a group that reads its In terminal channel by channel, or only through engines (lanes.h
-//               LaneWidths::bound: the Utility, Lanes, a Merge / Unpack of another N, the Noise module), plays Group /
-//               GroupVoice with its main input bound to the width it takes (devices.h groupInWidthPatch) while a cable
-//               of another width reaches it: refused at the group's own input, where the user sees it.
+//   GROUPS      a group that reads its In terminal at a lane count of its own (lanes.h LaneWidths::bound: a Merge, an
+//               Unpack, a Matrix) plays Group / GroupVoice with its main input bound to the width it takes (devices.h
+//               groupInWidthPatch) while a cable of another number of lanes reaches it: refused at the group's own input,
+//               where the user sees it.
 //   FAN         (BR.Z2; user 2026-12-07, reversing FD.9's refusal) a STEREO cable (also from another track) into a signal
 //               input where W > 2 channels are expected (lanes.h LaneWidths::fanned: the main input of a group that
 //               reads its In at W channels and gets nothing wider — a Matrix / Merge / Unpack set to N lanes —, or an
@@ -667,15 +674,15 @@ struct WireState {
 //               ids: its mid slots); a main-path link's is before the block's call (the device's mid slots). A mono
 //               cable needs none (inference broadcasts it). The cable stays a plain stereo cable everywhere else (the
 //               views draw it so; it is not a lane cable for the three rules above). Still refused: lane cables of two
-//               different widths meeting, a lane cable into a stereo-bound group or a mixer.
+//               different widths meeting, a lane cable into a block that computes on one channel (`widen`'s x).
 // Every refusal is the cut-wire path below: the cable is cut, drawn in the error colour, and says why in the document's
-// words (lanes.h laneRefusal: "8 lanes into a stereo input: merge the lanes first (a Merge module)"). Two widths meeting
+// words (lanes.h laneRefusal: "4 lanes into a module set to 8 lanes: set its lane count to 4"). Two widths meeting
 // at one block ("8 lanes and a stereo signal meet here") are blamed by the compiler too (infer.h TypeBlame): the cable
 // that brought the second width is cut.
 // A switched-off block's pass__ patch declares no width either; the chain's width bookkeeping treats what leaves it and
 // a group as "may be stereo", as while they declared it (lower.cpp chainWidthAfter).
-// FD.5: a group that declares its input a left / right pair (lanes.h kStereoInputSetting: the Compressor, the Limiter,
-// an EQ in L/R or M/S mode) is bound to stereo as well (LaneWidths::bound): refused, "merge the lanes first".
+// FD.5: a group may declare its input a left / right pair (lanes.h kStereoInputSetting: the Compressor, the Limiter, an
+// EQ in L/R or M/S mode): MERGE above, or per stereo lane ("Replicated groups").
 // NOT COVERED: Noise is one mono instance (broadcast onto a lane cable it is the same noise on every lane); across
 // tracks a control gets a lane cable's first lane.
 // KINDS (SL.1; docs/plans/SL.md; lanes.h "STEREO LANES"): a lane cable has MONO lanes (lane k = channel k) or STEREO
@@ -691,7 +698,7 @@ struct WireState {
 // kinds to follow and lowers to the IR it always did.
 // ---- Replicated groups (SL.3; docs/plans/SL.md "Every stereo-bound module runs per stereo lane"; lanes.h) ------------
 // A group bound to a LEFT / RIGHT PAIR (FD.5 above: it declares kStereoInputSetting, or a `channel` block reads its In
-// terminal and it is bound at 2) that a cable of N STEREO lanes reaches is not refused: it runs ONCE PER LANE, on that
+// terminal and it takes 2) that a cable of N STEREO lanes reaches does not merge them: it runs ONCE PER LANE, on that
 // lane's pair, and gives N stereo lanes back (LaneWidths::replicated). One mechanism, nothing per module: before
 // anything else is looked at, the project is rewritten (src/lane_replicate.h, kept with the main paths) into the
 // ordinary project "Unpack → N copies of the module → Pack" would be —
@@ -723,10 +730,9 @@ struct WireState {
 //              the inside to 2N channels would (and what N modules cost); widening would only save compile time, and
 //              cannot be general (an engine's body, `convolve`, `widen` have fixed left / right ports).
 // What names a cable or a block after the lowering names the document's (LoweredProject::wires, wireEnds,
-// missingDevices, MetaResource::device). NOT replicated — still bound, refused with a reason: mono lanes ("N mono lanes
-// into a stereo input: switch the lanes to Stereo, or merge them first"); a lane module; a group bound only through an
-// engine or a nested group (the Noise module); a group holding a hosted plugin; and any group when the ids
-// do not fit (ids past ≈ 8 million). A block with runtime params of its own inside a hand-built replicated group (a
+// missingDevices, MetaResource::device). NOT replicated, but given the lanes merged ("Lane cables" MERGE): mono lanes; a
+// lane module and the Reverb; a group holding a hosted plugin; and any group when the ids do not fit (ids past
+// ≈ 8 million). A group that only passes its In on to a group or an engine inside it needs neither: the one inside does. A block with runtime params of its own inside a hand-built replicated group (a
 // native engine's knobs: the stock modules have none — their controls are value blocks) is copied with its params
 // (keys of its copies' ids, written at every compile and full param pass; a knob turn or automation reaches instance
 // 0 between them).
@@ -797,8 +803,8 @@ struct WireState {
 // output the connection reads (the source device's output, the wire's own last node, or the sum several wires into one
 // input share), `to` the node it feeds (the target device's call). `entity`: the NodeRole::Wire entity whose nodes carry
 // the wire's value at its target — its own id, or for a wire into a param the site's (its first wire's id: kWTarget
-// slots), so a blame on a site node maps to every wire of that param. FD.2: a lane cable into a mixer has one on its
-// StereoOnly call ("Lane cables" above).
+// slots), so a blame on a site node maps to every wire of that param. BR25.A: a merged lane cable has one on its
+// merge ("Lane cables" above).
 struct WireEnd {
   WireId wire;
   uint32_t track = 0;          // index into graph.tracks of the patch holding the connection

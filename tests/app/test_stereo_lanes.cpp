@@ -12,7 +12,7 @@
 //   - the JIT renders the Matrix case to the interpreter's bits
 //   - 8 mono lanes into a stereo Matrix of 4 (the same 8 channels) are cut with the kind's reason and the rest plays;
 //     setLaneStereo for the cable heals it
-//   - a Compressor on mono lanes says to switch the lanes to Stereo; on stereo lanes it plays (SL.3: once per lane,
+//   - a Compressor plays on mono lanes (merged before it: BR25.A) and on stereo lanes (SL.3: once per lane,
 //     tests/app/test_stereo_lane_modules.cpp)
 #include <doctest/doctest.h>
 
@@ -557,8 +557,8 @@ TEST_CASE("stereo lanes: mono lanes into a stereo Matrix of the same width are c
   CHECK(r.R[b0.index] == doctest::Approx(1.0 * b0.gain).epsilon(1e-5));
 }
 
-// SL.3: this was "on stereo lanes it is refused plainly" until the module ran per lane; the advice on mono lanes is now true.
-TEST_CASE("stereo lanes: a Compressor on mono lanes says to switch the lanes to Stereo; on stereo lanes it plays") {
+// SL.3: on stereo lanes the module runs per lane; BR25.A: mono lanes are merged before it (they were refused).
+TEST_CASE("stereo lanes: a Compressor plays on mono lanes and on stereo lanes") {
   for (const bool stereo : {false, true}) {
     CAPTURE(stereo);
     Song s;
@@ -576,6 +576,7 @@ TEST_CASE("stereo lanes: a Compressor on mono lanes says to switch the lanes to 
     const Rendered r = render(s, 70, {s.idOf(in)});
     CAPTURE(r.error);
     CHECK(r.error.empty());
-    CHECK(r.cut[0] == (stereo ? "" : "8 mono lanes into a stereo input: switch the lanes to Stereo, or merge them first"));
+    CHECK(r.cut[0].empty());
+    CHECK(peak(r.L) > 1e-3);
   }
 }

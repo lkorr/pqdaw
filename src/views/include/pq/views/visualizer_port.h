@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "pq/document/ids.h"
+#include "pq/document/paint_mixer.h"
 #include "pq/dsp/print_store.h"
 #include "pq/dsp/source_analyzer.h"
 
@@ -27,9 +28,11 @@ namespace pq::views {
 // VS.4: a track's EQs (pq/document/paint_eq.h paintEqs) as they were in what is printed at `revision` and after it, up to the
 // next entry's. The window draws a print × (an EQ as it is now / as it was then), so an edit of one is seen without playing.
 // One that did not change from one entry to the next is the same object in both.
+// VS.34: and its fader, which goes over all of that in the print of its own.
 struct PaintState {
   uint32_t revision = 0;
   std::vector<std::shared_ptr<const doc::PaintEq>> eqs;
+  doc::PaintMixer mixer;
 };
 using PaintLog = std::vector<PaintState>;  // rising
 

@@ -56,6 +56,26 @@ private:
   AlignedBuffer<float> still_;     // none of them moves
 };
 
+class Flat final : public RowGain {
+public:
+  explicit Flat(float power) : power_(power) {}
+  bool pairs(const RowGain& o) const noexcept override { return o.flat() != nullptr; }
+  const float* flat() const noexcept override { return &power_; }
+  // (GainRatio does without: made for who has only this to ask.)
+  const float* still() const noexcept override {
+    if (rows_.empty()) rows_ = AlignedBuffer<float>(kRows), std::fill_n(rows_.data(), kRows, power_);
+    return rows_.data();
+  }
+  uint32_t over(double, double, float* out) const noexcept override {
+    std::fill_n(out, kRows, power_);
+    return 0;
+  }
+
+private:
+  float power_;
+  mutable AlignedBuffer<float> rows_;  // (UI thread)
+};
+
 class Heard final : public RowGain {
 public:
   Heard(RowGainPtr of, LaneTime time) : of_(std::move(of)), time_(std::move(time)) {}
@@ -104,8 +124,10 @@ RowGainPtr gainProduct(std::vector<RowGainPtr> gains) {
   return std::make_shared<const Product>(std::move(parts));
 }
 
+RowGainPtr gainFlat(float power) { return power != 1.0f ? std::make_shared<const Flat>(power) : nullptr; }
+
 RowGainPtr gainHeard(RowGainPtr g, const LaneTime& time) {
-  if (g == nullptr || time.none()) return g;
+  if (g == nullptr || time.none() || g->flat() != nullptr) return g;
   if (g->parts().empty()) return std::make_shared<const Heard>(std::move(g), time);
   std::vector<RowGainPtr> parts;
   for (const RowGainPtr& p : g->parts()) parts.push_back(gainHeard(p, time));
@@ -132,16 +154,19 @@ TickSpan differs(const RowGain* a, const RowGain* b) noexcept {
 }
 
 void GainRatio::split(const RowGain* now, const RowGain* then) noexcept {
-  ups_ = downs_ = 0;
+  ups_ = downs_ = 0, flat_ = 1.0f;
   // (More parts than there is room for: undivided, which is as right.)
-  const auto take = [](const RowGain* g, const RowGain* other, const RowGain** to, size_t& n) {
+  const auto take = [&](const RowGain* g, const RowGain* other, const RowGain** to, size_t& n) {
     if (g == nullptr) return;
     if (g->parts().size() > kMost || (other != nullptr && other->parts().size() > kMost)) {
       to[n++] = g;
       return;
     }
     each(g, [&](const RowGain& p) {
-      if (!has(other, p)) to[n++] = &p;
+      if (has(other, p)) return;
+      if (const float* f = p.flat(); f == nullptr) to[n++] = &p;
+      else if (to == up_) flat_ *= *f;
+      else if (*f > 0.0f) flat_ /= *f;
     });
   };
   if (now == then) return;
@@ -161,7 +186,7 @@ uint32_t GainRatio::over(const RowGain* now, const RowGain* then, double t0, dou
   split(now, then);
   alignas(32) std::array<float, kRows> one, cut;
   uint32_t cells = 0;
-  std::fill_n(out, kRows, 1.0f);
+  std::fill_n(out, kRows, flat_);
   const auto of = [&](const RowGain* g) {
     const float* by = g->still();
     if (by == nullptr) cells += g->over(t0, t1, one.data()), by = one.data();
@@ -172,9 +197,9 @@ uint32_t GainRatio::over(const RowGain* now, const RowGain* then, double t0, dou
   std::fill_n(cut.data(), kRows, 1.0f);
   for (size_t i = 0; i < downs_; ++i) times(cut.data(), of(down_[i]));
   divide(out, cut.data());
-  if (lost == nullptr) return cells;
+  if (lost == nullptr || flat_ <= 0.0f) return cells;
   static const float kLost = std::pow(10.0f, -kLostDb / 10.0f), kBack = std::pow(10.0f, kBackDb / 10.0f);
-  const __m256 least = _mm256_set1_ps(kLost), back = _mm256_set1_ps(kBack);
+  const __m256 least = _mm256_set1_ps(kLost), back = _mm256_set1_ps(kBack * flat_);
   for (uint32_t g = 0; g < kRowGroups; ++g) {
     const __m256 gone = _mm256_and_ps(_mm256_cmp_ps(_mm256_load_ps(cut.data() + 8 * g), least, _CMP_LT_OQ),
                                       _mm256_cmp_ps(_mm256_load_ps(out + 8 * g), back, _CMP_GE_OQ));

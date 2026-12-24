@@ -619,8 +619,8 @@ void paintAudioClip(LanePaint& lp, const ArrangementRow& row, const doc::AudioCl
   // GR.13: the clip is drawn where its track's groove plays it ([Rc(start), Rc(end)): its layout's played span); a drag
   // preview at its own geometry, unwarped.
   AudioLayout& base = lp.m.audioLayout(row, clipPtr);
-  const bool ownContent = g.start == own.start && g.length == own.length;
-  const Ticks gStart = ownContent ? base.playStart : g.start, gLength = ownContent ? base.playLength : g.length;
+  const bool ownBounds = g.start == own.start && g.length == own.length, ownContent = ownBounds && !g.slid;
+  const Ticks gStart = ownBounds ? base.playStart : g.start, gLength = ownBounds ? base.playLength : g.length;
   ClipCols cc;
   if (!clipColumns(lp, gStart, gLength, cc)) return;
   ++lp.m.stats.clipsPainted;
@@ -641,10 +641,17 @@ void paintAudioClip(LanePaint& lp, const ArrangementRow& row, const doc::AudioCl
     return;
   }
 
-  // The clip as drawn: its own geometry, or a drag preview's (moved / trimmed: a temporary copy, drawn directly).
+  // The clip as drawn: its own geometry, or a drag preview's (moved / trimmed / BR25.D its content slid, where the clip is
+  // played as before: a temporary copy, drawn directly).
   AudioLayout tmp;
   const AudioLayout* L = &base;
-  if (!ownContent) {
+  if (ownBounds && g.slid) {
+    tmp = base;
+    tmp.tile = {};
+    tmp.clip = g.slid;
+    if (base.drawn) tmp.drawn = std::make_shared<const doc::AudioClip>(doc::audioMovedTo(*lp.p.timeline, *g.slid, base.playStart));
+    L = &tmp;
+  } else if (!ownContent) {
     const doc::Timeline& tl = *lp.p.timeline;
     doc::AudioClip moved = g.length == own.length ? doc::audioMovedTo(tl, own, g.start)
                                                   : doc::audioWithBounds(tl, own, g.start, g.start + g.length, base.rate, base.ratio);
@@ -664,7 +671,7 @@ void paintAudioClip(LanePaint& lp, const ArrangementRow& row, const doc::AudioCl
   // SX.3: its envelope (a drag preview: its own fades, no crossfade); while a fade or gain handle is dragged no tile is
   // built (the dragged clip and its crossfade partner draw directly, the envelope applied per column; one tile on
   // release).
-  const bool inLane = ownContent && index < lane.size() && lane[index].audio == clipPtr;
+  const bool inLane = ownBounds && index < lane.size() && lane[index].audio == clipPtr;
   const AudioEnvelope env = inLane ? laneAudioEnvelope(lp.m, row, lane, index, *L->tempo)
                                    : playedEnvelope(audioEnvelope(*L->clip, *L, *L->tempo, {}), *L->clip, *L);
   const DragKind dk = lp.arrangementLanes ? lp.view.editor().dragKind() : DragKind::None;

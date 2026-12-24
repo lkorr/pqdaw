@@ -1,7 +1,8 @@
 // VS.5 (docs/plans/VS.md "EQ: brush mode"; pq/document/eq_brush.h, edit_eq_brush.h): brush strokes on the paint EQ.
-//   the brush    strength ↔ dB; Q ↔ height: half of the dB are left where the brush is half as strong, at any gain
+//   the brush    Q ↔ height: half of the dB are left where the brush is half as strong, at any gain
 //   exact cases  one soft dab: one band, frequency and Q one value, the gain a raised cosine 0 → −D → 0; scrubbing to and fro:
-//                the same without wobble; a diagonal: one gliding band; two lobes: two bands; painting twice: nothing more
+//                the same without wobble, all its passes together (VS.16; test_eq_brush_over.cpp); a diagonal: one gliding band; two
+//                lobes: two bands
 //   any shape    the EQ's real response (svf_design at 48 kHz) against what was painted: a table of shapes, ugly ones too, with
 //                the bands each may take (they are scarce), and the error: what one hears of it, the worst place, the typical one
 //   the lanes    one undo step per stroke, undone exactly, saved and loaded; strokes share a band when they do not meet; read
@@ -86,7 +87,7 @@ Way scrub() {  // seven times to and fro around 300 Hz, by hand: never quite the
   for (int i = 0; i < 14; ++i) w.push_back({(i % 2 != 0 ? 3.0 : -3.0) * (1.0 + jitter[13 - i]), 300.0 * std::exp2(jitter[i])});
   return w;
 }
-constexpr EqBrush kSoft{kBeat, 1.0, 1.0, -3.0980391997148633};  // 30 %, one beat and one octave each way
+constexpr EqBrush kSoft{kBeat, 1.0, 1.0, -3.0980391997148633};  // × 0.7, one beat and one octave each way
 
 struct Doc {
   DocumentStore store;
@@ -135,13 +136,7 @@ struct Doc {
 
 }  // namespace
 
-TEST_CASE("VS.5 eq brush: strength and dB, height and Q") {
-  CHECK(brushDb(0.3, false) == doctest::Approx(-3.098).epsilon(1e-3));  // × 0.7
-  CHECK(brushDb(0.3, true) == doctest::Approx(3.098).epsilon(1e-3));    // what takes that back
-  CHECK(brushDb(0.0, false) == 0.0);
-  CHECK(brushDb(1.0, false) == -24.0);
-  CHECK(brushDb(1.0, true) == 24.0);
-  for (double s = 0.05; s < 0.93; s += 0.07) CHECK(brushStrength(brushDb(s, false)) == doctest::Approx(s));
+TEST_CASE("VS.5 eq brush: height and Q") {
   // Half of the dB, where the brush is at half: as painted, and as the EQ plays it, at every gain.
   for (const double octaves : {0.1, 0.5, 1.0, 2.5})
     for (const double db : {-24.0, -3.0, 0.5, 12.0}) {
@@ -191,25 +186,27 @@ TEST_CASE("VS.5 eq brush: one soft dab is one band, its frequency and Q one valu
   }
 }
 
-TEST_CASE("VS.5 eq brush: scrubbing to and fro is one band that does not wobble, and no stronger than going there once") {
-  BrushMask m(kSoft);
+TEST_CASE("VS.5 eq brush: scrubbing to and fro is one band that does not wobble, as strong as all its passes together") {
+  EqBrush b = kSoft;
+  b.db = -1.0;
+  BrushMask m(b);
   along(m, scrub());
   const BrushFit f = fitBrush(m);
   REQUIRE(f.tracks.size() == 1);
   CHECK(f.tracks[0].frequency.size() == 1);
   CHECK(f.tracks[0].q.size() == 1);
   CHECK(paintUnits(BandRole::Frequency, f.tracks[0].frequency[0].value) == doctest::Approx(300.0).epsilon(0.05));
-  for (double beats = -2.5; beats <= 2.5; beats += 0.25) CHECK(paintUnits(BandRole::Gain, onLane(f.tracks[0].gain, kAt + beats * kBeat)) == doctest::Approx(kSoft.db).epsilon(0.12));
+  for (double beats = -1.5; beats <= 1.5; beats += 0.25) CHECK(paintUnits(BandRole::Gain, onLane(f.tracks[0].gain, kAt + beats * kBeat)) == doctest::Approx(-13.0).epsilon(0.12));
   for (double beats = -5.0; beats <= 5.0; beats += 0.1)
-    for (double hz = 20.0; hz < 20000.0; hz *= 1.3) CHECK(m.db(kAt + beats * kBeat, hz) >= kSoft.db - 1e-3);
+    for (double hz = 20.0; hz < 20000.0; hz *= 1.3) CHECK(m.db(kAt + beats * kBeat, hz) >= -13.0 - 1e-3);  // (14 places, 13 ways between them)
 
-  // The same way three times: the same paint.
+  // The same way three times: three times the paint, where the brush was gone in between (a radius and a quarter away: BrushMask).
   BrushMask once(kSoft), thrice(kSoft);
   along(once, {{0.0, 300.0}, {4.0, 500.0}});
   along(thrice, {{0.0, 300.0}, {4.0, 500.0}, {0.0, 300.0}, {4.0, 500.0}});
   double worst = 0.0;
-  for (double beats = -1.0; beats <= 5.0; beats += 0.1)
-    for (double hz = 20.0; hz < 20000.0; hz *= 1.2) worst = std::max(worst, std::fabs(once.db(kAt + beats * kBeat, hz) - thrice.db(kAt + beats * kBeat, hz)));
+  for (double beats = 1.3; beats <= 2.7; beats += 0.1)
+    for (double hz = 20.0; hz < 20000.0; hz *= 1.2) worst = std::max(worst, std::fabs(3.0 * once.db(kAt + beats * kBeat, hz) - thrice.db(kAt + beats * kBeat, hz)));
   CHECK(worst < 0.02);
 }
 
@@ -253,9 +250,9 @@ TEST_CASE("VS.5 eq brush: what the EQ plays is what was painted, whatever the sh
     const char* name;
     EqBrush brush;
     std::function<void(BrushMask&)> paint;
-    double worst, typical;  // of the brush's dB
+    double worst, typical;  // of the most that was painted, dB: where it went over a place again, that is more than the brush's
     size_t bands;
-    double heard = 1.0;     // dB, or a fifth of the brush's: the average over a third of an octave
+    double heard = 1.0;     // dB, or a fifth of that: the average over a third of an octave
   };
   const auto way = [](Way w, int steps = 12) { return [w, steps](BrushMask& m) { along(m, w, steps); }; };
   const auto one = [](double hz) { return [hz](BrushMask& m) { m.moveTo(kAt, hz); }; };
@@ -274,7 +271,7 @@ TEST_CASE("VS.5 eq brush: what the EQ plays is what was painted, whatever the sh
       {"tiny dab", with([](EqBrush& b) { b.radiusOct = 0.1, b.radiusTicks = kBeat / 16, b.db = -12.0; }), one(5000.0), 0.05, 0.02, 1},
       {"at 20 Hz", with([](EqBrush& b) { b.db = 6.0; }), one(20.0), 0.06, 0.03, 1},
       {"at 20 kHz", with([](EqBrush& b) { b.db = -12.0; }), one(20000.0), 0.09, 0.05, 1},  // (the matched bell near Nyquist is not quite the analog one)
-      {"scrub, erased", with([](EqBrush& b) { b.db = -24.0; }), way(scrub()), 0.17, 0.05, 1},
+      {"scrub, erased", with([](EqBrush& b) { b.db = -24.0; }), way(scrub()), 0.17, 0.05, 3},  // (all its passes together stop at 24 dB: flat on top, as no bell is)
       {"rubbed", kSoft, way({{0.0, 370.0}, {0.3, 970.0}, {0.6, 370.0}, {0.9, 970.0}, {1.2, 370.0}, {1.5, 970.0}, {1.8, 370.0}, {2.1, 970.0}}), 0.22, 0.09, 1},
       {"diagonal, erased", with([](EqBrush& b) { b.db = -24.0; }), way({{0.0, 200.0}, {10.0, 4000.0}}), 0.08, 0.03, 1},
       {"steep diagonal", kSoft, way({{0.0, 100.0}, {1.5, 6000.0}}), 0.25, 0.08, 1},
@@ -284,7 +281,7 @@ TEST_CASE("VS.5 eq brush: what the EQ plays is what was painted, whatever the sh
       {"V", kSoft, way({{0.0, 3000.0}, {4.0, 300.0}, {8.0, 3000.0}}), 0.15, 0.04, 1},
       {"C", with([](EqBrush& b) { b.radiusOct = 0.7; }), way({{6.0, 200.0}, {0.0, 220.0}, {0.0, 2800.0}, {6.0, 3000.0}}), 0.38, 0.07, 2},
       {"zigzag", with([](EqBrush& b) { b.radiusOct = 0.6; }), way({{0.0, 300.0}, {3.0, 3000.0}, {6.0, 300.0}, {9.0, 3000.0}, {12.0, 300.0}, {15.0, 3000.0}}), 0.25, 0.08, 1},
-      {"fast scribble", with([](EqBrush& b) { b.radiusOct = 0.6; }), scribble, 0.5, 0.17, 2, 1.5},  // (a third band would take away 0.1 dB of it)
+      {"fast scribble", with([](EqBrush& b) { b.radiusOct = 0.6; }), scribble, 0.15, 0.05, 5},  // (10 dB where it crosses itself)
       {"long and wavy", with([](EqBrush& b) { b.radiusOct = 0.8; }),
        [](BrushMask& m) {
          for (int i = 0; i <= 400; ++i) m.moveTo(kAt + 0.4 * i * kBeat, 500.0 * std::exp2(1.5 * std::sin(i * 0.02) + 0.4 * std::sin(i * 0.13)));
@@ -300,6 +297,7 @@ TEST_CASE("VS.5 eq brush: what the EQ plays is what was painted, whatever the sh
     const auto t1 = std::chrono::steady_clock::now();
     const BrushFit f = fitBrush(m);
     const auto t2 = std::chrono::steady_clock::now();
+    const double most = std::fabs(m.most());
     double worst = 0.0, sum = 0.0, heard = 0.0;
     size_t cells = 0, points = 0;
     for (int i = 0; i < 120; ++i) {
@@ -310,19 +308,19 @@ TEST_CASE("VS.5 eq brush: what the EQ plays is what was painted, whatever the sh
         third += off - std::exchange(last[k % 4], off);
         heard = std::max(heard, std::fabs(third) / 4.0);
         worst = std::max(worst, e);
-        if (std::fabs(want) > 0.1 * std::fabs(s.brush.db)) sum += e * e, ++cells;
+        if (std::fabs(want) > 0.1 * most) sum += e * e, ++cells;
       }
     }
     const double typical = std::sqrt(sum / static_cast<double>(cells));
     for (const BrushTrack& t : f.tracks) points += t.frequency.size() + t.q.size() + t.gain.size();
     const auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
-    MESSAGE(name << ": " << s.brush.db << " dB, heard " << heard << ", worst " << worst << ", typical " << typical << " dB; " << f.tracks.size() << " bands, " << points << " points; painted in "
+    MESSAGE(name << ": " << m.most() << " dB, heard " << heard << ", worst " << worst << ", typical " << typical << " dB; " << f.tracks.size() << " bands, " << points << " points; painted in "
                    << ms(t0, t1) << ", fitted in " << ms(t1, t2) << " ms");
-    CHECK(heard <= std::max(s.heard, 0.2 * std::fabs(s.brush.db)));
-    CHECK(worst <= s.worst * std::fabs(s.brush.db));
-    CHECK(typical <= s.typical * std::fabs(s.brush.db));
+    CHECK(heard <= std::max(s.heard, 0.2 * most));
+    CHECK(worst <= s.worst * most);
+    CHECK(typical <= s.typical * most);
     CHECK(f.tracks.size() <= s.bands);
-    CHECK(brushError(m, f).worstDb <= s.worst * std::fabs(s.brush.db));
+    CHECK(brushError(m, f).worstDb <= s.worst * most);
   }
 }
 
@@ -1001,7 +999,7 @@ TEST_CASE("VS.5 eq brush: a thin brush plays both limbs of a stroke too, at any 
     }
 }
 
-TEST_CASE("VS.5 eq brush: where bells overlap a stroke is never much louder than its brush") {
+TEST_CASE("VS.5 eq brush: where bells overlap a stroke is never much louder than it was painted") {
   std::mt19937 rng(3);
   const auto any = [&](double a, double b) { return std::uniform_real_distribution<double>(a, b)(rng); };
   for (int i = 0; i < 24; ++i) {
@@ -1017,7 +1015,7 @@ TEST_CASE("VS.5 eq brush: where bells overlap a stroke is never much louder than
     double most = 0.0;
     for (int s = 0; s < mask.slices(); ++s)
       for (int o = 0; o < 240; ++o) most = std::max(most, std::copysign(1.0, db) * f.db(mask.sliceTick(s), 20.0 * std::exp2(o * 9.97 / 240.0)));
-    CHECK(most < std::fabs(db) + 2.0);  // (kOver, and what the lanes' curves are off)
+    CHECK(most < std::fabs(mask.most()) + 1.0);  // (a scribble crosses itself: VS.16)
   }
 }
 

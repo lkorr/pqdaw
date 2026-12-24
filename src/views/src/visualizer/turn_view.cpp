@@ -86,14 +86,15 @@ void fillBetween(FacePainter& p, std::span<const Vec2> a, std::span<const Vec2> 
   p.mesh(pts, cols, idx);
 }
 
-// Whether (F, H) in the plane T = t is on the EQ's curve there: between it (`db` at `rows`) and 0 dB, or no more than `reach` px beside them.
+// How high the EQ's curve is at `row`: `db` at `rows`; no EQ yet: 0 dB.
+float curveAt(const plane::Stand& stand, std::span<const double> rows, std::span<const float> db, double row) noexcept {
+  if (rows.size() < 2 || db.size() != rows.size()) return stand.at;
+  const auto k = static_cast<size_t>(std::clamp<std::ptrdiff_t>(std::upper_bound(rows.begin(), rows.end(), row) - rows.begin(), 1, static_cast<std::ptrdiff_t>(rows.size()) - 1));
+  return stand.heightOf(mix(db[k - 1], db[k], static_cast<float>(std::clamp((row - rows[k - 1]) / std::max(rows[k] - rows[k - 1], 1e-9), 0.0, 1.0))));
+}
+// Whether (F, H) in the plane T = t is on it: between the curve and 0 dB, or no more than `reach` px beside them.
 bool onCurve(const turn::Lens& view, const plane::Stand& stand, std::span<const double> rows, std::span<const float> db, double row, float F, float H, float t, float reach) noexcept {
-  float is = 0.0f;  // (no EQ yet: 0 dB)
-  if (rows.size() >= 2 && db.size() == rows.size()) {
-    const auto k = static_cast<size_t>(std::clamp<std::ptrdiff_t>(std::upper_bound(rows.begin(), rows.end(), row) - rows.begin(), 1, static_cast<std::ptrdiff_t>(rows.size()) - 1));
-    is = mix(db[k - 1], db[k], static_cast<float>(std::clamp((row - rows[k - 1]) / std::max(rows[k] - rows[k - 1], 1e-9), 0.0, 1.0)));
-  }
-  const float line = stand.heightOf(is), nearest = std::clamp(H, std::min(line, stand.at), std::max(line, stand.at));
+  const float line = curveAt(stand, rows, db, row), nearest = std::clamp(H, std::min(line, stand.at), std::max(line, stand.at));
   const Vec2 a = view(F, H, t), b = view(F, nearest, t);
   return std::hypot(a.x - b.x, a.y - b.y) <= reach;
 }
@@ -154,7 +155,17 @@ TurnView::TurnView(ViewContext& ctx, VisualizerPort& port, PrintPane& pane, Prin
     wake(), changed();
   };
   coming_->setVisible(false);
-  for (uint32_t r = 0; r < kRows; ++r) perDb_[r] = 1.0f / (kPeakDb - floorDbAt(dsp::sourceRowHz(static_cast<float>(r) + 0.5f)));
+  ValueSpec tilt;
+  tilt.min = kLeastSlope, tilt.max = kMostSlope, tilt.def = kSlope, tilt.step = 0.5, tilt.dragPixels = 180.0, tilt.decimals = 1, tilt.unit = "dB/oct";
+  tilt_ = &add<DragBox>("tilt", tilt);
+  tilt_->setInfo("Tilt", "3 shows pink noise and equally loud tones level; lower numbers let the highs stand lower.");
+  tilt_->formatter = [](double v) {
+    char text[24];
+    return std::string(text, static_cast<size_t>(std::max(0, std::snprintf(text, sizeof text, "Tilt %.1f", v == 0.0 ? 0.0 : v))));
+  };
+  tilt_->setSpec(tilt);  // (its text, by the formatter)
+  tilt_->onChange = [this](double v) { setSlope(static_cast<float>(v)); };
+  tilt_->setVisible(false);
   setVisible(false);
 }
 
@@ -164,6 +175,7 @@ TurnView::~TurnView() = default;
 
 void TurnView::setModeNow(TurnMode m) {
   coming_->setVisible(m == TurnMode::Turned);  // (from the front there is no time to be seen)
+  tilt_->setVisible(m != TurnMode::Flat);
   if (m == TurnMode::Front && pane_.highlight_ != nullptr) pane_.highlight_->leave();  // (it has no hand there)
   if (std::exchange(mode_, m) != m && onMode) onMode();
 }
@@ -171,6 +183,8 @@ void TurnView::setModeNow(TurnMode m) {
 void TurnView::arrange(LayoutPass& pass) {
   const int32_t gap = pass.px(8.0f), w = pass.px(44.0f);
   pass.place(*coming_, {rect().right() - gap - w, rect().y + gap, w, pass.px(18.0f)});
+  const int32_t wide = pass.px(56.0f);
+  pass.place(*tilt_, {rect().right() - gap - w - pass.px(3.0f) - wide, rect().y + gap, wide, pass.px(18.0f)});  // (the same place in Front)
 }
 
 void TurnView::setMode(TurnMode m, bool turning) {
@@ -229,7 +243,7 @@ void TurnView::setEdited(const Edited& e) {
     if (on_ && e.lines != nullptr && (e.lines->eq().has_value() != eq_.has_value() || (eq_ && !sameBands(*eq_, *e.lines->eq())))) wake(), changed();
     return;
   }
-  if (std::exchange(dragged_, {}).valid() && edited_.lines != nullptr) edited_.lines->end(false);  // (a drag of the picture goes on)
+  letGo();  // (a drag of the picture goes on)
   if (pulls() && e.lines != edited_.lines) (void)edited_.lines->cancel();
   hover_ = {};
   if (!pulls()) pullsAt_.reset();  // (the first pull makes the EQ, and comes by here)
@@ -701,7 +715,7 @@ uint32_t TurnView::slice(int64_t n, float* out, Coat& coat) const {
   const bool pushed = movesAt(middle, moves) && pushOf(moves, middle, db.data(), &coat);
   if (pushed && edited_.together)
     for (uint32_t r = 0; r < kRows; ++r)
-      if (out[r] > 0.0f) out[r] = std::clamp(out[r] + db[r] * perDb_[r], 0.0f, 1.0f);
+      if (out[r] > 0.0f) out[r] = picture_.high().moved(r, out[r], db[r]);
   const double half = 0.5 * column_ * static_cast<double>(per_);
   veil(coat, pushed ? db.data() : nullptr, middle - half, middle + half);
   return moves.key();
@@ -848,7 +862,7 @@ void TurnView::readNow(float dt) {
   Moves moves;
   pushed_ = movesNow(moves) && pushOf(moves, now_, db.data(), &coat);
   const auto moved = [&](std::span<const float> h, float* out, float way) {
-    for (uint32_t r = 0; r < kRows; ++r) out[r] = h[r] > 0.0f && way != 0.0f ? std::clamp(h[r] + way * db[r] * perDb_[r], 0.0f, 1.0f) : h[r];
+    for (uint32_t r = 0; r < kRows; ++r) out[r] = h[r] > 0.0f && way != 0.0f ? picture_.high().moved(r, h[r], way * db[r]) : h[r];
   };
   const float down = pushed_ && edited_.together ? 1.0f : 0.0f;
   batch_.assign((1 + curveOf_.size() + (pushed_ ? 1 : 0)) * kTerrainCols, 0.0f);
@@ -936,6 +950,7 @@ void TurnView::readEq() {
   }
   if (!stands_ || !*now) {
     eq_.reset(), nodes_.clear(), total_.clear(), bandDb_.clear(), bandFull_.clear(), totalFull_.clear();
+    high_ = 0.0f;
     return;
   }
   eq_ = **now;
@@ -992,6 +1007,9 @@ void TurnView::readBands() {
     }
   }
   mixed(one_, total_);
+  high_ = 0.0f;
+  for (const std::vector<float>* v : {&total_, &totalFull_})
+    for (const float db : *v) high_ = std::max(high_, db);
 }
 
 void TurnView::mixed(std::span<const std::complex<double>> wet, std::vector<float>& db) const {
@@ -1021,7 +1039,7 @@ void TurnView::placeNodes() {
       const auto k = static_cast<size_t>(std::upper_bound(hz_.begin(), hz_.end(), hz) - hz_.begin());
       const std::vector<float>& v = bandDb_[n.number - 1];
       if (k > 0 && k < v.size()) db = v[k - 1] + (v[k] - v[k - 1]) * (hz - hz_[k - 1]) / (hz_[k] - hz_[k - 1]);
-      db = std::clamp(db, -kEqDb, kEqDb);
+      db = std::max(db, -kEqDb);  // (deep in a stop band it is where it can still be taken)
     }
     n.at = place(hz, db);
     if (hz < hz_.front() * 0.999 || hz > hz_.back() * 1.001) n.at = {-1e6f, -1e6f};  // (scrolled out of the picture)
@@ -1064,6 +1082,7 @@ bool TurnView::held() const {
 
 // True: it stands elsewhere than when this frame began.
 bool TurnView::readPlane(EqPlane::Frame f) {
+  plane_.setFront(high_, playing_);
   if (plane_.idle()) {
     plane_.rest(*terrain_);
     return false;
@@ -1517,8 +1536,9 @@ void TurnView::paint(PaintContext& ctx) {
     const uint32_t from = dl.vtxCurrentIdx();
     panel::paintFreqRules(p, *th, wide, view_(0.0f, turn::kHeight, 1.0f).y / unit, view_(0.0f, -turn::kHeight, 1.0f).y / unit,
                           [&](double hz) { return (view_(across_.at(rowOfHz(hz)), 0.0f, 1.0f).x - left) / unit; });
-    if (stands_) panel::paintDbRules(p, *th, wide, kEqDb, yOfDb);
+    if (stands_) panel::paintDbRules(p, *th, wide, plane_.axis(), yOfDb);
     dl.fadeSince(from, facingAll);
+    paintLevels(ctx, facingAll, false);
   }
   const auto strong = [](float k) { return static_cast<uint32_t>(std::lround(255.0f * k)); };
   if (beside_ == nullptr) {
@@ -1557,16 +1577,53 @@ void TurnView::paint(PaintContext& ctx) {
     if (!alone) front(1.0f);
     if (facingAll > 0.0f && stands_) {
       const uint32_t from = dl.vtxCurrentIdx();
-      panel::paintDbLabels(p, *th, wide, kEqDb, yOfDb);
+      panel::paintDbLabels(p, *th, wide, plane_.axis(), [&](double db) { return yOfDb(db) - (std::fabs(db) < 1e-9 ? 5.0f : 0.0f); });  // (the EQ's line lies on that one)
       dl.fadeSince(from, facingAll);
     }
+    paintLevels(ctx, facingAll, true);
   }
   pane_.paintLift(ctx, rect());
   if (port_.prints().bytes() != 0) pane_.paintHint(ctx, rect());  // (nothing played at all: the floor alone)
   if (pointer_ && !pointed_.empty() && ctx.res.text != nullptr && ctx.res.uiFonts != nullptr)
-    paintPointerBox(ctx, pointerBox(*ctx.res.text, *ctx.res.uiFonts, ctx.scale, pointed_, *pointer_, rect()), pointed_);
+    paintPointerBox(ctx, pointerBox(*ctx.res.text, *ctx.res.uiFonts, ctx.scale, pointed_, *pointer_, rect(), ringBy_), pointed_);
   if (there) tellPlace();
   dl.popClip();
+}
+
+Vec2 TurnView::placeOfLevel(double hz, double db) const noexcept {
+  const double row = rowOfHz(hz);
+  const auto r = static_cast<uint32_t>(std::clamp(row, 0.0, static_cast<double>(kRows - 1)));
+  const float h = picture_.high().heightOf(r, static_cast<float>(db + pane_.liftDb()));
+  return view_(across_.at(row), turn::kHeight * (2.0f * h - 1.0f), 1.0f);
+}
+
+// Seen from the front: how loud the sound is, a few faint lines behind it with their dB at the left. A line is one level as it is drawn at each
+// frequency, so with a tilt it falls or rises; the EQ's own scale is the grid with its numbers at the right.
+void TurnView::paintLevels(PaintContext& ctx, float alpha, bool names) {
+  TextSystem* ts = ctx.res.text;
+  if (alpha <= 0.0f || (names && (ts == nullptr || ctx.res.uiFonts == nullptr))) return;
+  const float s = ctx.scale.factor, top = view_(0.0f, turn::kHeight, 1.0f).y, foot = view_(0.0f, -turn::kHeight, 1.0f).y;
+  constexpr int kParts = 32;
+  FacePainter p(ctx.dl, {{0.0f, 0.0f}, 1.0f});
+  for (const double db : kLevels) {
+    const auto at = [&](int k) { return placeOfLevel(hzOfRow(mix(static_cast<float>(across_.row0), static_cast<float>(across_.row1), static_cast<float>(k) / kParts)), db); };
+    Vec2 a = at(0);
+    if (names) {
+      // (At the left end; where the line begins on the ground, the picture being black there, as soon as it has come up.)
+      int k = 0;
+      while (a.y > foot - 6.0f * s && k < kParts) a = at(++k);
+      if (a.y < top + 8.0f * s || a.y > foot - 6.0f * s) continue;
+      char text[16];
+      const std::string_view name(text, static_cast<size_t>(std::max(0, std::snprintf(text, sizeof text, "\xE2\x88\x92%.0f dB", -db))));
+      ts->draw(ctx.dl, ctx.res.uiFonts->small, {std::round(a.x + 4.0f * s), std::round(a.y - 3.0f * s)}, name, rgba(198, 202, 212, static_cast<uint8_t>(std::lround(110.0f * alpha))));
+      continue;
+    }
+    for (int k = 1; k <= kParts; ++k) {
+      const Vec2 b = at(k);
+      if (std::max(a.y, b.y) < foot && std::min(a.y, b.y) > top) p.line(a, b, 1.0f * s, rgba(198, 202, 212, static_cast<uint8_t>(std::lround(26.0f * alpha))));
+      a = b;
+    }
+  }
 }
 
 // The names of the frequencies along the front edge of the floor, the bars' along the side that is seen.
@@ -1726,11 +1783,31 @@ void TurnView::paintEq(PaintContext& ctx, float alpha) {
 
 // ---- the pointer -----------------------------------------------------------------------------------------------------------
 
+std::optional<PointedAt> TurnView::pointedAt() const {
+  if (edge_) return edge_;
+  if (!hand_ || mode_ == TurnMode::Front || hover_.valid() || pullsAt_) return std::nullopt;
+  return pane_.pointedAt(*hand_, landMap(hand_->x));
+}
+
+void TurnView::offer(Vec2 at) {
+  if (pane_.tool() != nullptr || !pane_.onMenu) return;
+  if (!on_) return pane_.onMenu(at, pane_.pointedAt(at, pane_.plotMap()));
+  readPointer();
+  if (const std::optional<PointedAt> what = pointedAt()) pane_.onMenu(at, *what);
+}
+
 // Over the front edge: which frequency, who is loudest there now, how loud. With a paint tool in 3D: the same of the place on the land
-// where it would act, and when that is, as in Flat; nothing while it paints. Under the EQ's plane most of the land is seen through the raised
-// front edge (VS.25): there the edge is its curve, and the rest is the land.
+// where it would act, and when that is, as in Flat; while it paints, what it has painted there (PlotTool::tells). Under the EQ's plane most of the
+// land is seen through the raised front edge (VS.25): there the edge is its curve, and the rest is the land.
 void TurnView::readPointer() {
   std::vector<PointerLine> lines;
+  ringBy_ = {};
+  if (pointer_ && hand_ && pane_.holder_ != nullptr)
+    if (const PlotMap m = landMap(hand_->x); const std::optional<float> reach = pane_.holder_->tells(m)) {
+      PrintPane::said(*pane_.holder_, *hand_, m, lines);
+      ringBy_ = reachAt(*hand_, *reach);
+    }
+  edge_.reset();
   float F = 0.0f, H = 0.0f;
   const bool free = pointer_ && !turning_ && !pullsAt_ && pane_.holder_ == nullptr;
   if (pullsAt_ && editable() && !turning_) {
@@ -1755,7 +1832,7 @@ void TurnView::readPointer() {
       else if (h > second.first) second = {h, i};
     }
     const bool summed = picture_.summed();
-    const auto dbOf = [&](float h) { return floorDbAt(hz) + h / perDb_[r] - kTiltDb * std::log2(hz / 1000.0f) - static_cast<float>(pane_.liftDb()); };  // (as loud as it is)
+    const auto dbOf = [&](float h) { return picture_.high().levelDb(static_cast<uint32_t>(r), h) - static_cast<float>(pane_.liftDb()); };  // (as loud as it is)
     const auto tell = [&](const std::pair<float, size_t>& x, Rgba ink) {
       PointerLine l;
       const PrintPicture::Source& src = sources[x.second];
@@ -1785,6 +1862,11 @@ void TurnView::readPointer() {
     if (first.first > 0.0f) tell(first, rgba(255, 255, 255, 235));
     if (second.first > 0.0f && (summed || dbOf(first.first) - dbOf(second.first) <= PrintPane::kRunnerDb)) tell(second, rgba(255, 255, 255, 190));
     if (summed && !mostly) tellOther();
+    if (const PlotTool* t = pane_.tool(); t != nullptr && hand_) {  // (what is painted there, at this moment)
+      PrintPane::said(*t, *hand_, landMap(hand_->x), lines);
+    }
+    edge_ = PointedAt{first.first > 0.0f ? std::optional(sources[first.second].number) : std::nullopt, held_[r] > 0.0f && mostly, static_cast<double>(hz),
+                      now_ - static_cast<double>(picture_.earlier(now_, kColumn)) * kColumn};
     char freq[24], note[24], text[64];
     stereo::hzText(hz, freq, sizeof freq);
     stereo::noteText(hz, note, sizeof note);
@@ -1793,6 +1875,20 @@ void TurnView::readPointer() {
   }
   if (lines != pointed_) pointed_ = std::move(lines), changed();
   else if (!pointed_.empty()) changed();
+}
+
+Vec2 TurnView::reachAt(Vec2 at, float px) const {
+  const PlotMap m = landMap();
+  const auto land = [&](float x, float y) { return Vec2{across_.at(m.rowAt(y)), 2.0f * (x - static_cast<float>(m.rect.x)) / static_cast<float>(std::max(1, m.rect.w)) - 1.0f}; };
+  const Vec2 here = land(at.x, at.y);
+  const float H = land_.cloth(here.x, here.y);
+  const auto seen = [&](float x, float y) {
+    const Vec2 p = land(x, y);
+    return view_(p.x, H, p.y);
+  };
+  // (Two radii of it at right angles are seen as those of an ellipse.)
+  const Vec2 a = seen(at.x - px, at.y), b = seen(at.x + px, at.y), c = seen(at.x, at.y - px), d = seen(at.x, at.y + px);
+  return {0.5f * std::hypot(b.x - a.x, d.x - c.x), 0.5f * std::hypot(b.y - a.y, d.y - c.y)};
 }
 
 bool TurnView::onPointer(const PointerEvent& e) {
@@ -1904,6 +2000,7 @@ bool TurnView::onPointer(const PointerEvent& e) {
         PointerEvent press = e;
         press.type = PointerType::Down;
         if (give(press)) (void)give(e);
+        else offer(e.pos);
         return true;
       }
       if (turning_) endTurn();
@@ -2034,7 +2131,11 @@ void TurnView::pull(const PointerEvent& e) {
     }
     PointerEvent press = e;
     press.type = PointerType::Down;
-    if (pane_.toolPointer(press, pane_.plotMap())) (void)pane_.toolPointer(e, pane_.plotMap());
+    if (pane_.toolPointer(press, pane_.plotMap())) {
+      (void)pane_.toolPointer(e, pane_.plotMap());
+    } else {
+      offer(e.pos);
+    }
   }
 }
 
@@ -2089,9 +2190,13 @@ void TurnView::onCaptureLost() {
   pane_.over_ = false;
 }
 
+void TurnView::letGo() {
+  if (std::exchange(dragged_, {}).valid() && edited_.lines != nullptr) edited_.lines->end(false);
+}
+
 bool TurnView::cancel() {
   const bool any = dragged_.valid() || pulls() || turning_ || shifting_, pulled = std::exchange(pulled_, false) && turning_;
-  if (std::exchange(dragged_, {}).valid() && edited_.lines != nullptr) edited_.lines->end(false);
+  letGo();
   if (pulls()) (void)edited_.lines->cancel(), pullsAt_.reset(), wake();
   armed_ = false;
   turning_ = lifts_ = false;
@@ -2250,7 +2355,7 @@ bool TurnView::give(const PointerEvent& e) {
   if (runs) map.tick0 = window_.t0 + heldBy_, map.land = folds_ ? &time_ : &plain_, map.landBy = heldBy_;
   if (runs) heldTick_ = map.tick0 + (static_cast<double>(there.pos.x) - map.rect.x) * map.ticksPerPx;
   const bool took = pane_.toolPointer(there, map, true);
-  if (pane_.holder_ != nullptr) pointed_.clear();
+  if (pane_.holder_ != nullptr) readPointer();
   if (pane_.holder_ == nullptr) sizing_ = false, heldBy_ = 0.0;
   else if (e.type == PointerType::Down) sizing_ = pane_.holder_->sizing(), sizeFrom_ = e.pos, sizeAt_ = *at;
   if (took || e.type == PointerType::Move) changed();
@@ -2615,7 +2720,7 @@ void TurnView::paintEnds(PaintContext& ctx) const {
   for (const EqLines::End e : {EqLines::End::Low, EqLines::End::High}) {
     const bool hot = pullsAt_ == e;
     if (!hot && (edited_.lines->filterAt(e) != nullptr || endAt(endPlace(e)) != e)) continue;  // (its node is there; or the brush is in hand, and the land)
-    const float out = e == EqLines::End::Low ? -1.0f : 1.0f, foot = std::max(stand_.heightOf(stand_.least), -turn::kHeight);
+    const float out = e == EqLines::End::Low ? -1.0f : 1.0f, foot = std::max(stand_.foot(), -turn::kHeight);
     std::array<Vec2, 5> fall;
     for (size_t k = 0; k < fall.size(); ++k) {
       const float x = static_cast<float>(k) / static_cast<float>(fall.size() - 1);
@@ -2652,9 +2757,13 @@ bool TurnView::wheelNode(const PointerEvent& e) {
 bool TurnView::addAt(Vec2 at) {
   float F = 0.0f, H = 0.0f;
   const auto tNow = static_cast<float>(2.0 * (now_ - window_.t0) / (window_.t1 - window_.t0) - 1.0);
-  if (!turn::onPlane(view_, at, tNow, F, H) || std::fabs(F) > 1.0f || std::fabs(H - stand_.at) > stand_.half) return false;
+  if (!turn::onPlane(view_, at, tNow, F, H) || std::fabs(F) > 1.0f) return false;
+  // (A sum can be higher than any band goes: up there its curve alone is the EQ's.)
+  const double row = across_.rowOf(F);
+  const bool curve = onCurve(view_, stand_, curveRow_, total_, row, F, H, tNow, kNearEdge * tree()->scale());
+  if (std::fabs(H - stand_.at) > stand_.half && !(curve && std::fabs(curveAt(stand_, curveRow_, total_, row) - stand_.at) > stand_.half)) return false;
   // (what is seen through the plane's raised edge is the land, as readPointer() says: a double-click there is not about the EQ)
-  if (stand_.there > 0.0f && land_.under(at) && !onCurve(view_, stand_, curveRow_, total_, across_.rowOf(F), F, H, tNow, kNearEdge * tree()->scale())) return false;
+  if (stand_.there > 0.0f && land_.under(at) && !curve) return false;
   doc::ops::PaintBandEdit add;
   add.hz = std::clamp(hzOfRow(across_.rowOf(std::clamp(F, -1.0f, 1.0f))), static_cast<double>(dsp::SourceColumn::kFMin), panel::kTopHz);
   add.gainDb = std::clamp(static_cast<double>((H - stand_.at) / stand_.perDb), -kEqDb, kEqDb);
@@ -2703,6 +2812,16 @@ void TurnView::goTo(const Place& to) {
   about_ = to.about, moved_ = to.moved;
   wake();
   changed();
+}
+
+void TurnView::setSlope(float slope) {
+  slope = std::clamp(slope, kLeastSlope, kMostSlope);
+  if (slope == this->slope()) return;
+  picture_.setSlope(slope);
+  tilt_->setValue(static_cast<double>(slope));
+  if (onSlope) onSlope();
+  pane_.markDirty();
+  wake(), changed();
 }
 
 void TurnView::setAhead(bool on) {

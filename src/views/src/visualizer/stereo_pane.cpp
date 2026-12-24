@@ -180,6 +180,7 @@ void StereoPane::setSources(std::span<const PrintPicture::Source> sources, RowGa
     Voice& v = voices_[i];
     const bool colours = v.source.colour != sources[i].colour || v.source.dimmed != sources[i].dimmed;
     if (v.source.now != sources[i].now || v.source.then != sources[i].then) v.read = false;
+    if (v.source.over != sources[i].over) v.read = false, v.column = std::numeric_limits<double>::quiet_NaN();  // (what sounds now, too)
     look = look || !v.read || v.source.revision != sources[i].revision || v.source.still != sources[i].still;
     v.source = sources[i];
     if (colours) makeColours(v), markDirty();
@@ -408,7 +409,7 @@ void StereoPane::listen() {
     for (Voice& v : voices_) {
       if (!silenced(v)) continue;
       sumPrint(view, v.source.number, {end - int64_t{kSilencedColumns}, end}, 0, 0, m);
-      if (m.cells) aimAt(v, m, m.columns, true), v.column = std::numeric_limits<double>::quiet_NaN();
+      if (m.cells) aimAt(v, m, m.columns, true, v.source.over), v.column = std::numeric_limits<double>::quiet_NaN();
       else if (v.sounds) silence(v);
     }
   }
@@ -421,7 +422,15 @@ void StereoPane::listen() {
     } else if (n == nullptr || n->silent) {
       if (v.sounds) silence(v);
     } else if (n->centre != v.column) {
-      aim(v, n->power.data(), n->side.data(), n->width.data(), n->heard.data());
+      if (const float over = v.source.over; over == 1.0f) {
+        aim(v, n->power.data(), n->side.data(), n->width.data(), n->heard.data());
+      } else {  // VS.34: behind the faders of its groups
+        std::array<float, kRows> power, side;
+        std::array<float, SourceColumn::kWidthCells> around;
+        for (uint32_t r = 0; r < kRows; ++r) power[r] = over * n->power[r], side[r] = over * n->side[r];
+        for (uint32_t k = 0; k < SourceColumn::kWidthCells; ++k) around[k] = over * n->heard[k];
+        aim(v, power.data(), side.data(), n->width.data(), around.data());
+      }
       v.column = n->centre;
     }
     seen = seen || v.drawn;
@@ -470,8 +479,8 @@ void StereoPane::addPrint(const PrintStore::View& view, uint32_t source, Columns
   });
 }
 
-void StereoPane::aimAt(Voice& v, Mean& m, double columns, bool heard) {
-  const auto per = static_cast<float>(1.0 / columns);
+void StereoPane::aimAt(Voice& v, Mean& m, double columns, bool heard, float over) {
+  const float per = over * static_cast<float>(1.0 / columns);
   std::array<float, SourceColumn::kWidthCells> around;  // (as the analyser says it: SourceColumn::heard)
   for (uint32_t k = 0; k < SourceColumn::kWidthCells; ++k)
     around[k] = per * (m.weight[k] + 0.5f * ((k > 0 ? m.weight[k - 1] : 0.0f) + (k + 1 < SourceColumn::kWidthCells ? m.weight[k + 1] : 0.0f)));

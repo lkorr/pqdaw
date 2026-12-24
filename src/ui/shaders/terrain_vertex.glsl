@@ -15,9 +15,15 @@ float acrossAt(float i) {
   float lo = bent(u.pic0.z), hi = bent(u.pic0.w);
   return mix(even, 2.0 * (bent(rowAt(i)) - lo) / (hi - lo) - 1.0, u.pic1.x);
 }
+// Where a row of the picture is between the middles of the rows: 0 the first one's. The points stand closer than the rows, so every middle has one
+// next to it: that one is on it (VS.43). Between them a peak one row wide was cut off by as much as they happened to miss it, up to 38 %.
+float betweenRows(float row) {
+  float x = clamp(row - 0.5, 0.0, u.pic0.x - 1.0), n = floor(x + 0.5);
+  return abs(x - n) < 0.501 * abs(u.pic0.w - u.pic0.z) / float(N - 1) ? n : x;
+}
 // A slot's heights at a row of the picture, between the middles of its two nearest ones.
 float rowLevel(int slot, float row) {
-  float x = clamp(row - 0.5, 0.0, u.pic0.x - 1.0);
+  float x = betweenRows(row);
   int a = int(x), b = min(a + 1, int(u.pic0.x) - 1);
   return mix(texelFetch(levels, ivec2(a, slot), 0).r, texelFetch(levels, ivec2(b, slot), 0).r, x - float(a));
 }

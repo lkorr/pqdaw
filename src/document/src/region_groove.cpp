@@ -255,6 +255,13 @@ bool straightOver(const TimeWarp& r, Ticks a, Ticks b) noexcept {
   return r.fwd(b, c) == b;
 }
 
+Ticks playedEnd(const TimeWarp& r, const ClipSlot& c) noexcept {
+  const Ticks end = c.end();
+  if (r.identity() || (c.audio && c.audio->playedTime)) return end;
+  if (c.audio && c.audio->warp == AudioWarp::Off) return end + std::max<Ticks>(0, r.fwd(c.start()) - c.start());  // (only its start moves)
+  return std::max(end, r.fwd(end));
+}
+
 TrackId laneWarpOwner(const Track& home, const AutomationLane& lane) noexcept {
   return isTrackParam(lane.param.kind) || isDeviceParamKind(lane.param.kind) ? home.id : TrackId{};
 }

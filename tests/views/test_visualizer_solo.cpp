@@ -886,7 +886,14 @@ TEST_CASE("VS.19 solo: shown too: a click on the row of somebody who is not solo
   s.shows();
   CHECK(s.drawn() == "Kick");
   const std::string said = s.says();
-  s.d.click(centre(s.card().eqRect(s.row("Snare"))));  // to draw on his EQ one has to see him
+  s.d.click(centre(s.card().eqRect(s.row("Snare"))));
+  auto* menu = dynamic_cast<Menu*>(s.layer->top());
+  REQUIRE(menu != nullptr);
+  for (int32_t i = 0; i < static_cast<int32_t>(menu->items().size()); ++i)
+    if (menu->items()[static_cast<size_t>(i)].label == "EQ Line on Snare") {  // to draw on his EQ one has to see him
+      s.d.click(centre(menu->itemRect(i)));
+      break;
+    }
   CHECK(s.drawn() == "Snare");
   CHECK(s.w->target().track == s.port.byName("Snare")->track);
   CHECK(s.w->tools().mode() == PlotMode::EqLine);

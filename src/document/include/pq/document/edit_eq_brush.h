@@ -43,6 +43,27 @@
 // kind only. A dynamic one writes the Threshold over its stretch too, as it writes Frequency and Q; each of its parts has its own,
 // since each hears what is at its own frequency.
 //
+// OVER OTHERS (VS.16). Paint adds up: a new stroke over strokes of its kind (static | dynamic) becomes one with them. What they do and the
+// new paint are fitted together (eq_brush.h BrushUnder) from the new stroke's beginning to its end, and up to ten radii of the brush further
+// where one of them ends there. The song outside stays as it is: every point of its lanes (a segment is cut where the fit begins or ends).
+// strokesUnder says which:
+//   it lies over them      somewhere both are at least about a third of their own; what only touches is on top, as two EQs in a row are
+//   they are as painted    AS PAINTED, below
+//   drawing may use them   the first rule above: none with a sidechain, another Ratio, another type, that a cable moves …, none without an
+//                          end; nor with an Attack or a Release of the user's (it may end up in another band)
+//   wholly within that     they are dissolved: their bands are free for what comes out of the fit, and go when nothing comes into them
+//   longer than that       their bands go on in it, with their own Threshold
+//   too many, too fine     BrushFitJob::kMostUnder bells, those with the most in common first; not what the fit can't follow over time
+//   no good fit of it all  another way, with less of it or none (StrokeFitJob): the next stroke there tries again
+// A cut that a boost takes back is gone, and its band with it. Dynamic: it is Gain, the most a band does, that adds up; its Threshold
+// stays: that of the bell that did the most there.
+//
+// AS PAINTED (VS.16). A new fit writes the lanes of what is under it anew, so it must not touch what somebody set by hand. A band has a mark
+// for each of its strokes that is as the brush, or an edit in the strip, left it (kStrokeMarkPrefix): eight digits worked out from its points
+// (Gain, Frequency, Q, Threshold, counted from its beginning). A point moved, a segment bent, the knob turned that a stroke without a
+// lane stands on: the digits are others, and what is painted there from then on goes on top. Undone, they fit again. The marks are in the
+// document as the band's own mark is, and go with a stroke that a clip or an insert of time takes elsewhere as a whole.
+//
 // Every builder makes ONE undo step. Not RT code (UI thread).
 
 #include <optional>
@@ -58,8 +79,10 @@ namespace pq::doc {
 
 inline constexpr Ticks kBrushLead = kPpq / 4;    // at most; half of the gap when that is less
 inline constexpr Ticks kBrushGap = kPpq / 8;     // strokes closer than this (60 ms at 120 BPM) share a band only when there is no other
-inline constexpr double kBrushZeroDb = 0.01;     // a gain this small is 0 dB
+inline constexpr double kBrushZeroDb = 0.00001;  // a gain this small is 0 dB. (Between its ends a stroke is never quite that: 0.02 dB of 24, made as
+                                                  // weak as it may be, are 0.000017, and it is still one stroke.)
 inline constexpr float kStrokeRest = 0.5f;       // … and as a point of a gain lane: where there is no stroke
+inline constexpr double kBrushLeastDb = 0.02;     // one that would be weaker goes
 
 struct PaintedStroke {
   struct Part {
@@ -88,9 +111,54 @@ double strokeDb(const PaintEq& eq, const PaintedStroke& s, double tick, double h
 // (nullptr: none).
 const PaintedStroke* strokeAt(const PaintEq& eq, std::span<const PaintedStroke> strokes, double tick, double hz) noexcept;
 
-// How many bands a new stroke from `from` to `to` can have on that EQ (none yet: `eq` is empty), and what to say when there is none.
-// `dynamic`: a dynamic one (VS.11): it shares bands with its own kind only.
-uint32_t strokeRoom(const std::optional<PaintEq>& eq, Ticks from, Ticks to, bool dynamic = false);
+// What a new stroke of that paint becomes one with.
+struct StrokesUnder {
+  std::vector<BrushUnder> bells;    // what is fitted with it
+  std::vector<PaintedStroke> gone;  // those wholly within it (of each only the bands that are as painted)
+  BrushWindow window;               // where the fit begins and ends (BrushFitOptions::window)
+  std::vector<BrushUnder> there;    // what sounds there, fitted with it or not: a dynamic stroke has its thresholds from it
+};
+// (`eq` as read from `p`.) `whole`: strokes that go on for up to ten radii of the brush are found anew from end to end; not where it has to be
+// quick (BrushFitOptions::quick): then what is a little beyond stays as well as it was.
+StrokesUnder strokesUnder(const Project& p, const PaintEq& eq, const BrushMask& mask, bool dynamic = false, bool whole = true);
+// Its fit, a little at a time as BrushFitJob, into that EQ of `p` (empty: none yet). One fit of it all, as strokesUnder says, is most often
+// good. Many strokes, cuts and boosts, over each other and on beyond the window a few bells cannot always follow; then, whichever is good
+// first or clearly the best: a fit with only those that did not go into the first (what came to lie on top before), or of the new paint by
+// itself, on top. So what is there is not made worse by a stroke, and what lies on top does not pile up (eq_brush.h THE CEILING). A fit that
+// is beyond that (BrushFit::overDb) is not taken when there is any other; if there is none, nothing is painted. The mask outlives this.
+class StrokeFitJob {
+public:
+  // `rest`: what the strokes in the EQ left over (BrushFit::rest). `quick`: BrushFitOptions::quick, and only the first way or on top.
+  StrokeFitJob(const Project& p, const std::optional<PaintEq>& eq, const BrushMask& mask, bool dynamic = false, BrushRest rest = {}, int quick = 0);
+  // False: the EQ has no band for it (noStrokeRoom); there is nothing to do then.
+  bool room() const noexcept { return !ways_.empty(); }
+  bool step(double ms);
+  // When it is done: the result, once, and what ops::paintStroke needs with it.
+  BrushFit take() { return fit_ ? std::move(*fit_) : BrushFit{}; }
+  const StrokesUnder& under() const noexcept { return ways_[best_].under; }
+  size_t way() const noexcept { return best_; }
+
+private:
+  struct Way {
+    StrokesUnder under;
+    uint32_t bands = 0;  // new ones, at most
+    std::vector<BrushBeside> beside;  // the strokes there that it leaves as they are
+  };
+  const BrushMask* mask_;
+  BrushRest rest_;
+  bool dynamic_;
+  int quick_;
+  std::vector<Way> ways_;
+  size_t way_ = 0, best_ = 0;
+  std::optional<BrushFitJob> job_;
+  std::optional<BrushFit> fit_;
+};
+// Whether there are any from `from` to `to` that it could become one with.
+bool strokesToAddTo(const Project& p, const PaintEq& eq, Ticks from, Ticks to, bool dynamic = false);
+
+// How many bands a new stroke from `from` to `to` can have on that EQ (none yet: `eq` is empty) when those of `gone` are not there any
+// more, and what to say when there is none. `dynamic`: a dynamic one (VS.11): it shares bands with its own kind only.
+uint32_t strokeRoom(const std::optional<PaintEq>& eq, Ticks from, Ticks to, bool dynamic = false, std::span<const PaintedStroke> gone = {});
 std::string noStrokeRoom(const std::optional<PaintEq>& eq, Ticks from, Ticks to, bool dynamic = false);
 
 namespace ops {
@@ -98,16 +166,21 @@ namespace ops {
 // `fit` into the EQ of `target` (paintEqOf; made when missing). Each of its tracks takes a band of the brush's whose gain is 0 all
 // the while (one that already stands at its frequency and Q first: no lane to add, nothing to compile), else a new band.
 // Refused: paintRefusal; more bands at once than an EQ has (strokeRoom). Edit::devices: the EQ, then the bands.
-// `thresholds`: a dynamic stroke, dB for each of the fit's tracks (none: a static one).
-EditResult paintStroke(const Project& p, IdSource& ids, const PaintTarget& target, const BrushFit& fit, std::span<const double> thresholds = {});
+// `thresholds`: a dynamic stroke, dB for each of the fit's tracks (none: a static one). Over others: those that count stay.
+// `under`: what it was fitted over (StrokeFitJob::under, of the same `p`; Error: it is not there any more).
+EditResult paintStroke(const Project& p, IdSource& ids, const PaintTarget& target, const BrushFit& fit, std::span<const double> thresholds = {}, const StrokesUnder& under = {});
 // `s` as paintedStrokes read it from the same `p` (Error: it is not there any more).
 // Later by dt (not before the song's start) and higher by `octaves` (its loudest frequencies stay within 20 Hz … 20 kHz): in its
-// own bands where they are free there, else in others that are set like them (MOVING, above). Refused for an endless one.
-EditResult moveStroke(const Project& p, IdSource& ids, const PaintTarget& target, const PaintedStroke& s, Ticks dt, double octaves);
-// Its largest dB becomes `db` (within ±24, the sign too: a cut turned into a boost), every part in proportion.
+// own bands where they are free there, else in others that are set like them (MOVING, above). Refused for an endless one. Where it comes to
+// lie on others and all of them together would be beyond THE CEILING it is weaker from then on: *weaker.
+EditResult moveStroke(const Project& p, IdSource& ids, const PaintTarget& target, const PaintedStroke& s, Ticks dt, double octaves, bool* weaker = nullptr);
+// Its largest dB becomes `db` (within ±24, the sign too: a cut turned into a boost), every part in proportion; less where THE CEILING does
+// not allow it. Of less than kBrushLeastDb nothing is left: deleteStroke.
 EditResult setStrokeDb(const Project& p, IdSource& ids, const PaintTarget& target, const PaintedStroke& s, double db);
 // Dynamic with these thresholds, one for each of its parts; none: static. One that is of that kind already keeps its bands; one that was not
-// is as a new one of its Type: without a sidechain, at the Ratio the strip reckons with. Refused for an endless one.
+// is as a new one of its Type: without a sidechain, at the Ratio the strip reckons with. Refused for an endless one. THE CEILING does not
+// come in: its gains stay as they are. (A cut that is dynamic from now on does not hold down at rest what others boost there: as if it was
+// moved away.)
 EditResult setStrokeThreshold(const Project& p, IdSource& ids, const PaintTarget& target, const PaintedStroke& s, std::span<const double> thresholds);
 // Its gains are 0 dB again; a band of the brush's without any stroke left is removed (it would cost CPU for nothing).
 EditResult deleteStroke(const Project& p, IdSource& ids, const PaintTarget& target, const PaintedStroke& s);

@@ -157,16 +157,18 @@ TEST_CASE("visualizer whole: between two strokes that wait for their bands the p
   s.d.click(s.name("Bass"));
   s.press("eq-brush");
   s.w->brush().turnMs = 0.0;  // (neither is found while this looks)
+  // One pass is 1 dB (VS.16; 0.9945 is measured there): none of the strokes is lost (0), nor do two of them add up (2).
+  const auto onePass = [&](double beat) { return s.mostDb(0, beat) > 0.9 && s.mostDb(0, beat) < 1.1; };
   s.d.drag(s.at(2.0, 400.0), s.at(3.0, 900.0));
-  CHECK(s.mostDb(0, 2.5) > 1.0);
+  CHECK(onePass(2.5));
   CHECK(s.mostDb(0, 8.0) == 0.0);
   s.d.drag(s.at(13.0, 400.0), s.at(14.0, 900.0));
   REQUIRE(s.w->brush().waiting() == 2);
   REQUIRE(s.w->print().sources().size() == 1);
   for (double beat = 5.0; beat < 11.0; beat += 0.5) {
     CAPTURE(beat);
-    CHECK(s.mostDb(0, 2.5) > 1.0);  // (looked at in between, as the picture does)
-    CHECK(s.mostDb(0, 13.5) > 1.0);
+    CHECK(onePass(2.5));  // (looked at in between, as the picture does)
+    CHECK(onePass(13.5));
     CHECK(s.mostDb(0, beat) == 0.0);
   }
 }

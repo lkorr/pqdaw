@@ -304,6 +304,16 @@ std::shared_ptr<const Cables> cablesOf(const Project& p00, const graph::PatchLib
         if (const Device* d = findDevice(b, x.from).device) x.port = lowerPortsOf(*d, lib, devices).out;
       c->audioIns.push_back(std::move(x));
     }
+  // BR25.A: an Audio In records one stereo signal: a lane cable into it is merged as into a mixer (lanes.h
+  // LaneWidths::merged). Its width: the estimate of the project with these cables.
+  if (std::any_of(c->audioIns.begin(), c->audioIns.end(), [](const Wire& w) { return w.from.valid(); })) {
+    Project with = b;
+    with.wires = std::make_shared<const WireList>(wiresOf(b).with(WireVec(c->audioIns)));
+    const LaneWidths lanes = laneWidths(with, false);
+    for (const Wire& w : c->audioIns)
+      if (const uint16_t n = lanes.mergeOf(w.id); n != 0) c->lanes.merged.emplace_back(w.id, n);
+    std::sort(c->lanes.merged.begin(), c->lanes.merged.end());
+  }
   const WireList& wires = wiresOf(b);
   if (wires.empty()) return c;
   c->contexts = voiceContexts(b);  // (the original project: its main paths; contexts hold its devices, shared by q)
@@ -998,8 +1008,8 @@ UserCallees makeCallees(const Project& p, std::shared_ptr<const Cables> cables, 
     if (notes) u.combined->add(groupNotesPatch());
     u.callees.lib = u.combined.get();
   }
-  // FD.2: the input-bound group variants in use (lanes.h LaneWidths::bound) and, with a lane cable in the project, the
-  // mixers' StereoOnly bound, when the base lacks them (a DeviceLibrary holds the usual ones).
+  // FD.2: the input-bound group variants in use (lanes.h LaneWidths::bound) and (BR25.A) the merges of the cables that
+  // have one, when the base lacks them (a DeviceLibrary holds the usual ones).
   if (combined && cables != nullptr && !cables->lanes.empty()) {
     std::vector<const graph::Patch*> want;
     if (groups && !cables->lanes.bound.empty())
@@ -1008,7 +1018,12 @@ UserCallees makeCallees(const Project& p, std::shared_ptr<const Cables> cables, 
         const graph::Patch& c = u.callees.groupCallee(d);
         if (std::find(want.begin(), want.end(), &c) == want.end()) want.push_back(&c);
       });
-    if (!cables->lanes.wide.empty()) want.push_back(&stereoOnlyPatch());
+    auto merge = [&](uint16_t width) {
+      const graph::Patch* c = &laneMergePatch(width);
+      if (std::find(want.begin(), want.end(), c) == want.end()) want.push_back(c);
+    };
+    for (const auto& [w, width] : cables->lanes.merged) merge(width);
+    for (const auto& [g, width] : cables->lanes.narrowed) merge(width);
     for (const graph::Patch* c : want) {
       if ((u.combined ? u.combined.get() : base)->find(c->name()) == c) continue;
       if (!u.combined) {
@@ -1953,6 +1968,7 @@ LaneTabs laneTabsOf(const Callees* lib, const Plan* pl, const LDev& d) {
 // A lowered wire.
 struct LWire {
   const Wire* wire = nullptr;
+  WireId picked;  // BR25.A: a cable out of a folded mux block (planWires): the cable into the input it picks, whose width it has
   uint32_t fromNode = 0, fromDev = 0;  // plan node, index into its lowered devices
   uint32_t toNode = 0, toDev = 0;
   uint16_t fromPort = 0;               // the source callee's output (signature order: outs, then exports)
@@ -2469,6 +2485,7 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
     return unfed;
   };
   for (const Wire* wp0 : order) {
+    WireId picked;
     if (!muxPicked.empty() && !wp0->fromNoteSource() && wp0->port == "out" && muxPicked.count(wp0->from.value) != 0) {
       Wire f = *wp0;
       for (size_t hops = 0; hops <= muxPicked.size(); ++hops) {
@@ -2478,6 +2495,7 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
         f.from = it->second->from;
         f.port = it->second->port;
         f.noteSource = it->second->noteSource;
+        picked = it->second->id;
       }
       wp.folded.push_back(std::move(f));
       wp0 = &wp.folded.back();
@@ -2489,6 +2507,7 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
     if (b != where.end()) tgt = b->second;
     LWire lw;
     lw.wire = &w;
+    lw.picked = picked;
     lw.reducer = w.reducer;
     // BR.AL: wire_depth.h's pitch sources (Cables::ranges: `p` may be the plan's copy without its main-path links).
     if (w.depth() && lib != nullptr && lib->cables != nullptr)
@@ -3086,6 +3105,10 @@ struct Build {
   // FD.2 (lower.h "Lane cables"): whether wire `w` is a lane cable (estimated wider than stereo: pq/document/lanes.h).
   bool laneCable(WireId w) const noexcept;
   uint16_t fanOf(WireId w) const noexcept;  // BR.Z2
+  // BR25.A (lower.h "Lane cables" MERGE): the channels of lane cable `w` where it is merged to stereo (0: not).
+  uint16_t mergeOf(WireId w) const noexcept;
+  uint16_t mergeOf(const LWire& w) const noexcept;
+  bool lanesStay(const LWire& w) const noexcept;  // it brings lanes and is not merged
   // FD.5 (lower.h "Lane mask"): per lowered device, its main output behind its lane mask (kPending: no mask — its
   // call's own output), and the masks' pass-through picks, wired to what reaches the module's main input once every
   // wire is in (finishMasks).
@@ -3105,6 +3128,7 @@ struct Build {
     NodeIndex dry = graph::kNone, out = graph::kNone;  // the dry's `latency`, the muladd
     PortRef frames, wet;
     uint32_t mix = 0;            // the Mix block's lowered index
+    uint16_t lanes = 0;          // BR25.A: the dry is a lane cable of so many channels, the wet is not: merged
   };
   std::vector<MixPass> mixPass;
   void wireEnd(WireId w, PortRef from, NodeIndex to, uint32_t entity) {
@@ -3137,14 +3161,29 @@ PortRef fanOut(Build& b, PortRef x, uint16_t channels, uint32_t idL, uint32_t id
   }
   return b.ir.atom("pack", std::span<const PortRef>(ins), idPack, static_cast<uint16_t>(ins.size()));
 }
-// FD.2 (lower.h "Lane cables"): `x`, what lane cable `w` brings to a mixer, through StereoOnly (node: the wire's kWMid
-// slot, unused there): the compiler refuses the lanes at exactly this edge, so the wire it blames — and the link cuts —
-// is `w`, not whatever the mixer's sum would have named. No op: the call is flattened.
-PortRef stereoOnly(Build& b, PortRef x, WireId w) {
-  const NodeIndex c = b.ir.call(graph::subcircuitSignature(stereoOnlyPatch()), nodeIdFor(NodeRole::Wire, w.value, 13 /* kWMid */));
+uint16_t Build::mergeOf(WireId w) const noexcept {
+  return lib != nullptr && lib->cables != nullptr && !lib->cables->lanes.merged.empty() ? lib->cables->lanes.mergeOf(w) : uint16_t{0};
+}
+uint16_t Build::mergeOf(const LWire& w) const noexcept {
+  const uint16_t n = mergeOf(w.wire->id);
+  return n != 0 && w.picked.valid() ? lib->cables->lanes.of(w.picked) : n;
+}
+bool Build::lanesStay(const LWire& w) const noexcept {
+  return laneCable(w.picked.valid() ? w.picked : w.wire->id) && mergeOf(w) == 0;
+}
+// BR25.A (lower.h "Lane cables" MERGE; lanes.h LaneWidths::merged): `x`, `lanes` channels wide, merged to left / right as a
+// Merge module does it (devices.h laneMergePatch). Node: `id`.
+PortRef mergeLanes(Build& b, PortRef x, uint16_t lanes, uint32_t id) {
+  const NodeIndex c = b.ir.call(graph::subcircuitSignature(laneMergePatch(lanes)), id);
   b.ir.patch().connect(x, PortRef{c, 0});
-  b.wireEnd(w, x, c, w.value);
   return PortRef{c, 0};
+}
+// The same for what lane cable `w` brings (node: the wire's kWNote slot: a note source brings no lanes). A width error
+// here names `w`, the cable the link then cuts.
+PortRef mergeCable(Build& b, PortRef x, WireId w, uint16_t lanes) {
+  const PortRef y = mergeLanes(b, x, lanes, nodeIdFor(NodeRole::Wire, w.value, 8 /* kWNote */));
+  b.wireEnd(w, x, y.node, w.value);
+  return y;
 }
 
 constexpr graph::PortType kVoiceDone = graph::portType(graph::Kind::Bool, graph::Rate::Infer, graph::Poly::Voice, 1);
@@ -3304,6 +3343,7 @@ void mixDevice(Build& b, uint32_t k) {
   m.wet = outOf(b, k, 0);
   m.frames = b.ir.konst(0.0, b.ir.pooledId());
   m.mix = mix;
+  if (b.lib != nullptr && b.lib->cables != nullptr) m.lanes = b.lib->cables->lanes.narrowOf(d.device->id);
   const PortRef dry = b.ir.atom("latency", {kPending, m.frames}, nodeIdFor(NodeRole::Device, id, kDMixDry));
   const PortRef diff = b.ir.atom("sub", {m.wet, dry}, nodeIdFor(NodeRole::Device, id, kDMixSub));
   const PortRef out = b.ir.atom("muladd", {diff, kPending, dry}, nodeIdFor(NodeRole::Device, id, kDMixOut));
@@ -3326,7 +3366,7 @@ void finishMixes(Build& b) {
   }
   for (size_t i = 0; i < b.mixPass.size(); ++i) {
     const Build::MixPass& m = b.mixPass[i];
-    const PortRef in = src[i].node != graph::kNone ? src[i] : b.c0();
+    const PortRef in = src[i].node == graph::kNone ? b.c0() : m.lanes != 0 ? mergeLanes(b, src[i], m.lanes, b.ir.pooledId()) : src[i];
     p.connect(in, PortRef{m.dry, 0});
     p.connect(outOf(b, m.mix, 0), PortRef{m.out, 1});
     graph::AlignSet set;
@@ -3511,20 +3551,15 @@ PortRef effectCall(Build& b, uint32_t k, PortRef x, uint16_t& width) {
     }
   }
   const uint32_t id = d.device->id.value;
-  // FD.2 (lower.h "Lane cables"): the main-path link into this block is a lane cable: no mid (inference refuses the
-  // lanes at the engine's mono output: the cable is cut with its reason, never silently reduced to two lanes).
-  bool lanes = false;
-  if (b.path != nullptr)
-    if (const int32_t i = b.path->indexOf(d.device->id); i >= 0 && static_cast<size_t>(i) < b.path->links.size())
-      lanes = b.laneCable(b.path->links[static_cast<size_t>(i)]);
   if (x.node != graph::kNone && width == graph::kWidthMono && inWidth == graph::kWidthStereo)  // a mono signal into a stereo input
     x = b.ir.atom("pack", {x, x}, nodeIdFor(NodeRole::Device, id, 1), 2);
   // A stereo signal into a chain meta device whose output is declared mono (ChainAudio: its chain input takes any
   // width — a stereo signal would reach a mono `out` inside its expansion, which the compiler refuses: bug report
   // 2026-11-01_12-15-15): the mid, (l + r) / 2. Mono signals pass as before. (BR.K: the Envelope and the Wavetable
   // declare their `out` of the inferred width: a stereo signal passes them per channel; outW is then kWidthInfer.)
+  // (A lane cable was merged to stereo first: chainOf.)
   if (x.node != graph::kNone && haveIn && width == graph::kWidthStereo && inWidth == graph::kWidthInfer && outW == graph::kWidthMono &&
-      isMetaDevice(*d.device) && !lanes) {
+      isMetaDevice(*d.device)) {
     const PortRef l = b.ir.atom("channel", {x, b.c0()}, nodeIdFor(NodeRole::Device, id, 2));
     const PortRef r = b.ir.atom("channel", {x, b.c1()}, nodeIdFor(NodeRole::Device, id, 3));
     x = b.ir.atom("mul", {b.ir.atom("add", {l, r}, nodeIdFor(NodeRole::Device, id, 4)), b.ir.konst(0.5, kCHalf)},
@@ -3609,9 +3644,22 @@ PortRef chainOf(Build& b, std::span<const uint32_t> list, size_t first, PortRef 
     }
     // IG.1-2: a voice context's block (an instrument group): its voices, summed; what reached it in the series is
     // dropped (its input is the notes).
-    if (d.plays) x = playGroup(b, k, width);
-    else if (d.notesIn) x = effectCall(b, k, newestNote(b, k), width);
-    else x = effectCall(b, k, alignedChainInput(b, k, x), width);
+    if (d.plays) {
+      x = playGroup(b, k, width);
+      continue;
+    }
+    if (d.notesIn) {
+      x = effectCall(b, k, newestNote(b, k), width);
+      continue;
+    }
+    // BR25.A (lower.h "Lane cables" MERGE): the main-path link into this block is a lane cable, and it takes one signal.
+    if (const int32_t at = b.path != nullptr ? b.path->indexOf(d.device->id) : -1;
+        x.node != graph::kNone && at >= 0 && static_cast<size_t>(at) < b.path->links.size())
+      if (const WireId link = b.path->links[static_cast<size_t>(at)]; b.mergeOf(link) != 0) {
+        x = mergeCable(b, x, link, b.mergeOf(link));
+        width = graph::kWidthStereo;
+      }
+    x = effectCall(b, k, alignedChainInput(b, k, x), width);
   }
   return x;
 }
@@ -3893,7 +3941,7 @@ enum TargetK : uint32_t {
 static_assert(static_cast<uint32_t>(kWTarget) + static_cast<uint32_t>(kTRing) < kWireNodeSlots, "a wire's nodes fit its NodeRole::Wire slots");
 // FZ.6: the solo gate of a Send node's cable, a param of the return's patch.
 std::string busGateName(const Wire& w) { return "sendGate" + std::to_string(w.id.value); }
-static_assert(kWMid == 13, "stereoOnly (above) names the slot by number");
+static_assert(kWNote == 8, "mergeCable (above) names the slot by number");
 // MD.1: a Depth wire's normalisation (wire_depth.h) — it ends on a param, never an input, so the mid slots (an input's)
 // are free: its scale and offset params, each times its depth (param rate), then one muladd with the source (kWTerm).
 constexpr double kDepthMapLimit = 1.0e9;  // |scale|, |offset| (a source range down to 1e-9 wide)
@@ -3950,15 +3998,20 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
   // (graph::infer would convert it at a real input of this patch anyway; a bus into another unit's real `in` not).
   auto source = [&](const LWire& w) {
     PortRef s;
-    auto from = [&] { return outOf(b, w.fromDev, w.fromPort); };
+    // BR25.A (lower.h "Lane cables" MERGE): into an input that takes one stereo signal, a lane cable is merged first of
+    // all, so that whatever follows (the mid, the voices' sum, a cable to another track, a delay) runs on two channels.
+    const uint16_t merge = w.input ? b.mergeOf(w) : uint16_t{0};
+    auto from = [&] {
+      const PortRef y = outOf(b, w.fromDev, w.fromPort);
+      return merge != 0 ? mergeCable(b, y, w.wire->id, merge) : y;
+    };
     if (w.fromTrack) {  // TX.all-free: the track's own signal (every channel into an input, else its first)
       // (DY.2: into another track only into its mixer or a signal input — a sidechain; a param's `_add` takes the first)
       const bool all = w.input && (w.fromNode == w.toNode || w.toMixer || w.toRecord || w.signalIn);
       s = all ? b.sourceX : ir.atom("channel", {b.sourceX, b.c0()}, wid(w, kWChannel));
       // Into a meta module's input: its mid, as from any wide source (below); a track's silent source (a return no send
       // reaches: the constant 0) is mono already. (Across tracks the target's patch takes the mid: `arriving`.)
-      if (w.input && !w.toMixer && w.fromNode == w.toNode && takesMid(td[w.toDev]) && !(b.sourceX == b.c0()) &&
-          !b.laneCable(w.wire->id)) {
+      if (w.input && !w.toMixer && w.fromNode == w.toNode && takesMid(td[w.toDev]) && !(b.sourceX == b.c0())) {
         const PortRef l = ir.atom("channel", {s, b.c0()}, wid(w, kWMidL));
         const PortRef r = ir.atom("channel", {s, b.c1()}, wid(w, kWMidR));
         s = ir.atom("mul", {ir.atom("add", {l, r}, wid(w, kWMidAdd)), ir.konst(0.5, kCHalf)}, wid(w, kWMid));
@@ -3976,9 +4029,9 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
       // knows: a group's In terminal) as the mid (l + r) / 2 — the chain's rule (effectCall; BR.K: takesMid). On a
       // mono signal the mid is the signal itself, bit for bit (x + x is exact, × 0.5 too).
       // (TX.groups-fix1: not into a switched-off device's pass-through, which passes every channel on.)
-      // FD.2 (lower.h "Lane cables"): not a lane cable — its lanes reach the engine as they are, and inference refuses
-      // them at its fixed-width output (the cable is cut with its reason).
-      if (takesMid(td[w.toDev]) && !b.laneCable(w.wire->id) && declaredOutWidth(*td[w.fromDev].callee, w.fromPort) != graph::kWidthMono) {
+      // FD.2 (lower.h "Lane cables"): not of lanes that are not merged (into a control's added input): they reach the
+      // engine as they are, and inference refuses them at its fixed-width output (the cable is cut with its reason).
+      if (takesMid(td[w.toDev]) && !b.lanesStay(w) && declaredOutWidth(*td[w.fromDev].callee, w.fromPort) != graph::kWidthMono) {
         const PortRef l = ir.atom("channel", {s, b.c0()}, wid(w, kWMidL));
         const PortRef r = ir.atom("channel", {s, b.c1()}, wid(w, kWMidR));
         s = ir.atom("mul", {ir.atom("add", {l, r}, wid(w, kWMidAdd)), ir.konst(0.5, kCHalf)}, wid(w, kWMid));
@@ -3990,7 +4043,7 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
     } else {
       s = ir.atom("channel", {from(), b.c0()}, wid(w, kWChannel));
     }
-    if (!w.fromTrack && w.notes == nullptr && td[w.fromDev].callee != nullptr && boolOutput(*td[w.fromDev].callee, w.fromPort))
+    if (merge == 0 && !w.fromTrack && w.notes == nullptr && td[w.fromDev].callee != nullptr && boolOutput(*td[w.fromDev].callee, w.fromPort))
       s = ir.atom("gate_to_real", {s}, wid(w, kWNoteReal));
     if (w.reduce) {
       // SI.4: summed into a member of its own instrument group that runs once (or that group's Out, a single-signal
@@ -4028,7 +4081,7 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
       src = source(w);
     } else if (crossSidechain(w)) {
       src = ir.input("m" + id, b.c0(), wid(w, kWIn), kRoute);
-      if (takesMid(td[w.toDev]) && !b.laneCable(w.wire->id)) {
+      if (takesMid(td[w.toDev]) && !b.lanesStay(w)) {
         const PortRef l = ir.atom("channel", {src, b.c0()}, wid(w, kWMidL));
         const PortRef r = ir.atom("channel", {src, b.c1()}, wid(w, kWMidR));
         src = ir.atom("mul", {ir.atom("add", {l, r}, wid(w, kWMidAdd)), ir.konst(0.5, kCHalf)}, wid(w, kWMid));
@@ -4839,10 +4892,9 @@ Result<graph::Patch> buildPatch(const Plan& pl, uint32_t index, const LowerOptio
   // track's own signal; through a z1 when it closes a loop). Nothing: silence.
   {
     PortRef y = devs.complete ? x : kPending;
-    // FD.2: the path ends in a lane cable: refused at the mixer (the link into it is cut, with its reason).
-    if (y.node != graph::kNone && mix.frozenSlot == graph::kNone && b.path != nullptr && b.path->complete && !b.path->links.empty() &&
-        b.laneCable(b.path->links.back()))
-      y = stereoOnly(b, y, b.path->links.back());
+    // BR25.A (lower.h "Lane cables" MERGE): the path ends in a lane cable: the mixer takes one stereo signal.
+    if (y.node != graph::kNone && mix.frozenSlot == graph::kNone && b.path != nullptr && b.path->complete && !b.path->links.empty())
+      if (const WireId last = b.path->links.back(); b.mergeOf(last) != 0) y = mergeCable(b, y, last, b.mergeOf(last));
     // FZ.1: a frozen track's own contribution is its render (its own mixer cables were left out with its blocks).
     if (mix.frozenSlot != graph::kNone)
       y = ir.atom("clipPlayer", {ir.konst(static_cast<double>(mix.frozenSlot), kFrozenSlot)}, kFrozenPlayer);
@@ -4872,9 +4924,9 @@ Result<graph::Patch> buildPatch(const Plan& pl, uint32_t index, const LowerOptio
         } else {
           src = w.fromTrack ? b.sourceX : outOf(b, w.fromDev, w.fromPort);
           if (src.node == graph::kNone) continue;
+          if (const uint16_t lanes = b.mergeOf(w); lanes != 0) src = mergeCable(b, src, w.wire->id, lanes);  // BR25.A (another track's: in its patch)
           if (w.reduce) src = ir.atom(reducerAtom(w.reducer), {src}, wid(kWReduce));
         }
-        if (b.laneCable(w.wire->id)) src = stereoOnly(b, src, w.wire->id);  // FD.2: a lane cable into the mixer: refused
         if (w.delayed) src = ir.atom("z1", {src}, wid(kWDelay));
         else if (w.fromNode == index) src = alignedWay(src, wid(kWOwn14));
         y = y.node == graph::kNone ? src : ir.atom("add", {y, src}, wid(kWSum));

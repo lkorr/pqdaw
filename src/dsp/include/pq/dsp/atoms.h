@@ -583,12 +583,15 @@ struct KernelFramePair {
 KernelFramePair findKernelFramePair(Atom a, uint32_t lanes, uint32_t splMask) noexcept;
 
 // SW.2 (SW-B-04): `n` consecutive 1-lane calls of one slice (calls[k] the KernelArgs its kernel would get, the same
-// frames): `svf` calls, and `signal_tap` sinks where bit k of `sinks` is set, with exactly their results. Where every
-// svf call is param rate (cutoff, q and gain Spl) with one float section, they run in one frame loop in their order,
-// two independent neighbours (the later one's x is not the earlier one's output: a stereo node's channels) as the two
-// lanes of one vector, the units skewed by a frame each so that their recursions overlap: the same arithmetic per
-// lane, so the same bits. The sinks then run on the block, which needs no later svf call to write what a sink reads.
-// Otherwise every call runs its kernel, in order.
+// frames): `svf` calls, and `signal_tap` sinks where bit k of `sinks` is set, with their results. Svf calls of one float
+// section at param rate (cutoff, q and gain Spl) run in one frame loop in their order, two independent neighbours (the
+// later one's x is not the earlier one's output: a stereo node's channels) as the two lanes of one vector, the units skewed
+// by a frame each so that their recursions overlap: the same arithmetic per lane, so exactly their bits.
+// VS.40: calls whose cutoff, q and gain are lines (param ramps) join them in rows of up to 16 stereo sections (svf_glide.h),
+// and a filter that does nothing (a bell or a shelf at 0 dB, an open pass) only passes its input's name on. Their results are the kernels' to an ear
+// (below -78 dB apart, 27 racing bands in a row: a row designs its sections at other frames). A buffer that several calls of the run write
+// holds after it what the last of them gives, as after the calls in order.
+// A watched sink and any other svf call run their kernel at their place between such runs.
 // AQ.5: or 8-lane calls of a voice slice (every svf call and tap 8 lanes). Two svf calls with nothing but taps between
 // them, the same modes, Q and gain and a moving cutoff that is the same for both (a stereo filter's channels) run as one:
 // a design per lane and frame instead of two, the same bits. Generated code calls it for such runs (pq/jit codegen

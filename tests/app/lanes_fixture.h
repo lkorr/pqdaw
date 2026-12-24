@@ -160,8 +160,7 @@ struct Song {
     track = t->tracks.at(0);
   }
   // Pastes `set` (fresh ids: `was` → the pasted id through idOf) and puts its group on the track's main path.
-  std::vector<DeviceId> pasted;
-  std::vector<DeviceId> source;
+  std::vector<std::pair<DeviceId, DeviceId>> copies;  // (the set's, the pasted: Edit::devices has them by depth, not in the set's order)
   std::vector<std::pair<WireId, WireId>> wires;  // (the set's, the pasted)
   void place(const BlockSet& set) {
     std::vector<WireId> before;
@@ -171,8 +170,7 @@ struct Song {
     const Status st = store.dispatch(e->command);
     REQUIRE_MESSAGE(st.ok(), (st.ok() ? std::string() : st.error().message));
     group = e->devices.at(0);
-    pasted = e->devices;
-    for (const DevicePtr& d : set.devices) source.push_back(d->id);
+    copies = e->copies;
     // The pasted wires in the set's order (pasteBlocks keeps it: ids ascend alike).
     std::vector<WireId> now;
     for (const Wire& w : wiresOf(*store.current()))
@@ -187,8 +185,8 @@ struct Song {
     REQUIRE(store.dispatch(p->command).ok());
   }
   DeviceId idOf(DeviceId was) const {
-    for (size_t i = 0; i < source.size() && i < pasted.size(); ++i)
-      if (source[i] == was) return pasted[i];
+    for (const auto& [a, b] : copies)
+      if (a == was) return b;
     FAIL("not a pasted block");
     return {};
   }

@@ -24,8 +24,10 @@ namespace pointer_box {
 inline constexpr float kLine = 15.0f, kPad = 6.0f, kSwatch = 8.0f, kGap = 5.0f, kName = 160.0f, kValue = 12.0f;  // logical px
 }
 
-// Its place: beside and above the pointer, on the side with room, inside `in`.
-inline ui::IRect pointerBox(ui::TextSystem& text, const ui::ThemeFonts& fonts, ui::UiScale scale, std::span<const PointerLine> lines, ui::Vec2 at, const ui::IRect& in) {
+// Its place: beside and above the pointer, on the side with room, inside `in`; `clear`: that much further away to each side (what lies
+// under the hand stays free).
+inline ui::IRect pointerBox(ui::TextSystem& text, const ui::ThemeFonts& fonts, ui::UiScale scale, std::span<const PointerLine> lines, ui::Vec2 at, const ui::IRect& in,
+                            ui::Vec2 clear = {}) {
   using namespace pointer_box;
   int32_t wide = 0;
   for (const PointerLine& l : lines) {
@@ -35,9 +37,10 @@ inline ui::IRect pointerBox(ui::TextSystem& text, const ui::ThemeFonts& fonts, u
     wide = std::max(wide, w);
   }
   const int32_t w = 2 * scale.px(kPad) + wide, h = scale.px(kLine) * static_cast<int32_t>(lines.size()) + scale.px(5.0f);
-  int32_t x = static_cast<int32_t>(at.x) + scale.px(12.0f), y = static_cast<int32_t>(at.y) - h - scale.px(5.0f);
-  if (x + w > in.right()) x = static_cast<int32_t>(at.x) - scale.px(12.0f) - w;
-  if (y < in.y) y = static_cast<int32_t>(at.y) + scale.px(6.0f);
+  const auto cx = static_cast<int32_t>(clear.x), cy = static_cast<int32_t>(clear.y);
+  int32_t x = static_cast<int32_t>(at.x) + scale.px(12.0f) + cx, y = static_cast<int32_t>(at.y) - h - scale.px(5.0f) - cy;
+  if (x + w > in.right()) x = static_cast<int32_t>(at.x) - scale.px(12.0f) - cx - w;
+  if (y < in.y) y = static_cast<int32_t>(at.y) + scale.px(6.0f) + cy;
   return {std::max(x, in.x), std::clamp(y, in.y, std::max(in.y, in.bottom() - h)), w, h};
 }
 

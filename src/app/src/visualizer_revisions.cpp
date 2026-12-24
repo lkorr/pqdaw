@@ -6,6 +6,7 @@
 
 #include "pq/document/lower.h"
 #include "pq/document/paint_eq.h"
+#include "pq/document/paint_mixer.h"
 
 namespace pq::app {
 
@@ -228,8 +229,8 @@ std::vector<uint32_t> RevisionTracker::changed(const doc::Snapshot& s, std::span
       if (old == nullptr || !sameRenderDocument(old->local, n.local)) {
         (sum(*t) ? own : out)[id] = 1;
         if (old == nullptr ||
-            !(sum(*t) ? sameRenderDocument(withoutOwnEqs(old->local, t->id), withoutOwnEqs(n.local, t->id))
-                      : n.own && sameRenderDocument(withoutOwnLinks(old->local, *old->track), withoutOwnLinks(n.local, *t))))
+            !(sum(*t) ? sameRenderDocument(doc::withoutPaintMixer(withoutOwnEqs(old->local, t->id), t->id), doc::withoutPaintMixer(withoutOwnEqs(n.local, t->id), t->id))
+                      : n.own && sameRenderDocument(doc::withoutPaintMixer(withoutOwnLinks(old->local, *old->track), t->id), doc::withoutPaintMixer(withoutOwnLinks(n.local, *t), t->id))))
           body[id] = 1;
       }
     }

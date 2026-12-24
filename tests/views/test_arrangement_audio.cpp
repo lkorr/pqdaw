@@ -1178,7 +1178,8 @@ TEST_CASE("audio clip view (WF.1, real dispatch): the wheel zooms about the poin
   AudioClipView::SampleView sv = v.sampleView();
   CHECK(sv.z0 == 0.0);
   CHECK(sv.z1 == 1.0);
-  CHECK(sv.signalMix == 0.0f);  // the whole file: the peak / RMS body
+  CHECK(static_cast<int32_t>(sv.signal.columns) >= w.w / 2);  // the whole file: its columns'
+  CHECK_FALSE(sv.signal.curve);                              // min and max
   const size_t h = f.history();
   const Vec2 p{static_cast<float>(w.x) + 0.3f * static_cast<float>(w.w), static_cast<float>(w.y + w.h / 2)};
   for (int i = 0; i < 70; ++i) (void)f.d.wheel(p, 1.0f);
@@ -1188,7 +1189,6 @@ TEST_CASE("audio clip view (WF.1, real dispatch): the wheel zooms about the poin
   CHECK(pxPerSample >= 32.0);
   CHECK(pxPerSample <= 64.01);
   CHECK(sv.z0 + 0.3 * (sv.z1 - sv.z0) == doctest::Approx(0.3).epsilon(1e-4));  // the frame under the pointer stays
-  CHECK(sv.signalMix == 1.0f);
   CHECK(sv.signal.level == -1);
   CHECK(sv.signal.curve);
   CHECK_FALSE(sv.signal.approx);
@@ -1212,15 +1212,15 @@ TEST_CASE("audio clip view (WF.1, real dispatch): the wheel zooms about the poin
   CHECK(v.sampleView().z0 == 0.0);
   CHECK(v.sampleView().z1 == 1.0);
   CHECK(f.history() == h);
-  // Half way in (12 frames per px: between the body at 16 and the signal at 8) both are drawn, cross-faded.
+  // Half way in (12 frames per px): the samples' columns, not the curve yet.
   for (int i = 0; i < 40 && static_cast<double>(w.w) / ((v.sampleView().z1 - v.sampleView().z0) * frames) < 1.0 / 12.5; ++i) (void)f.d.wheel(p, 1.0f);
   f.d.step();
   sv = v.sampleView();
   const double fpp = (sv.z1 - sv.z0) * frames / w.w;
-  if (fpp > 8.0 && fpp < 16.0) {
-    CHECK(sv.signalMix > 0.0f);
-    CHECK(sv.signalMix < 1.0f);
-  }
+  CHECK(fpp > 2.0);
+  CHECK(sv.signal.level == -1);
+  CHECK_FALSE(sv.signal.curve);
+  CHECK(sv.signal.dots == 0);
 }
 
 // WF.2 (WF.1's leftover): no edge scroll while dragging in the clip view.

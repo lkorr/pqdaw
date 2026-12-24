@@ -195,6 +195,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_matrix.cpp  # FD.4: the Matrix renders (its entries at Mix 0 / 0.3 / 1, energy in = out for every N, stage count and a swept Mix, the feedback loop lossless / decaying / guarded, Soft Clip, the width refusal)
     app/test_lane_tabs.cpp  # FD.10 / FD.11 / FD.12: lane offsets and a live spread render (FD.12: an Even spread on an EQ Band's frequency on 8 lanes == 8 mono bands, All automated moves the range, an end moved while playing: no compile); (All automated or edited while playing moves every lane == mono paths at All + offset; an EQ Band on 8 lanes with 8 frequencies = 8 mono bands bit for bit, four hand-set lanes, a lane cable adds on top, an override edit while playing: no compile, only that lane)
     app/test_stereo_lane_modules.cpp  # SL.3 / SL.5: stereo-bound modules once per stereo lane (Utility, Compressor, Limiter, Envelope Follower, EQ L/R and M/S, Stereo Imager Lin / Min, Convolution Reverb: lane k == the module alone on lane k; a lane value moves lane k only; the lane mask; interpreter == JIT; 8 engines on one prepared IR; mono lanes still refused)
+    app/test_lane_merge.cpp  # BR25.A: N mono lanes into stereo devices (Stereo Imager, Utility, Chorus, Compressor, reverbs), the mixers, a group with a Mix: heard as through a Merge, bit for bit
     app/test_stereo_lanes.cpp  # SL.1: stereo lanes render (hard-left noise through Lanes → Matrix → Merge: right silent, Stages 1 … 4; lane-cable energy kept; a stereo Matrix == the mono Matrix per ear bit for bit; stereo Pack / Unpack jacks; a lane value / mask bit / live spread / Spread on lane k hits channels 2k, 2k + 1; interpreter == JIT; the kind conflict cut and healed; the Compressor's refusal words)
     app/test_lane_mask.cpp  # FD.5: the lane mask renders (two filters on halves of one cable = 8 paths, passing lanes bit for bit, a mask change keeps state, per-lane controls keep their lane, the new refusals, Saturator per lane)
     app/test_loop_bounds.cpp  # FD.1b: loops through the stock Delay Tap run on run-time bounds (the per-sample schedule's bits: Time swept to 0 and back, mode / sync / tempo, an 8-lane FDN with a Spread and a Matrix, a modulator; interpreter and JIT, blocks 1 / 37 / 64 / 1024)
@@ -228,6 +229,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_visualizer_paint.cpp  # VS.4: the paint EQ through the link (an edit of it outdates nothing, every printed column against the EQ its revision names)
     app/test_recording_link.cpp  # T6.7: recording through the link (audio bit-exact + latency placement, loop takes, punch, Keys / Hz notes, overdub)
     ui/thread_cpu.cpp  # (VS.1 perf: the worker's own CPU time)
+    app/test_visualizer_fader.cpp  # VS.34: volume and mute outdate nothing of the track's own print, what was too quiet or muted is not turned up, the group is right again once the fader is back
     app/test_visualizer_clips.cpp  # VS.31: a clip that was moved, cut shorter, switched off or deleted leaves nothing of its print at its old place (of a group where no other one has a clip), and undo brings it back
     app/test_visualizer_sums.cpp  # VS.12: the sums of the Visualizer (antiphase, beats, the group and the master before and after their chain, latency, solo, edits)
     app/test_visualizer_late.cpp  # VS.15: painted over what a Track Delay (and latency) moves, with the real window: that hit gets quieter
@@ -313,6 +315,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_dynamic_turn.cpp  # VS.11: dynamic bands in the 3D view's front edge (the curves, the levels once, now); pictures with the engine's detector (slow)
     views/test_band_history.cpp  # VS.11: the kept gains of dynamic bands (latency, loop, tempo, stand still, second pass, watched only while followed)
     views/test_band_level.cpp  # VS.11: a print's level on a band's detector's scale, and the threshold made of it (against the kernel on every instrument); cost (perf)
+    views/test_visualizer_cut.cpp  # VS.17c: the sound that is pointed at, cut on its own track (real right clicks in Flat, 3D and at the front edge; the highlight card's EQ button)
     views/test_visualizer_eq.cpp  # VS.4b: whose EQ is drawn on (track, group, master), the strip's menu, the highlight card's EQ button, opened from an EQ, Esc, the narrowest window; what is known of an EQ, overridden lanes, a Mix, rows that were cut away, an EQ over all sources; costs (perf)
     views/test_visualizer_eq_target.cpp  # VS.4b: whose EQ is drawn on when what is shown changes under the hand (a solo let go, one while a line is held, a frozen track)
     views/test_mark_lines.cpp  # VS.37: what the EQ tools draw over the spectrogram themselves, as pixels, flat and turned: nothing with the marks off but the one that is pointed at, selected or dragged; a line along each with the Lines switch; the menu
@@ -370,6 +373,8 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_inline_circuit.cpp  # CI.1: a device's circuit in its frame / under its track's row (real dispatch)
     views/test_circuit_window.cpp  # CW.1: the floating circuit window (real dispatch: open, move, resize, shared selection, close)
     views/test_windows_keys.cpp  # BR22.A: S tap solo, held Ctrl+D, Tab at the pointer, window stacking, track click, dropped cable, sends (real dispatch)
+    views/test_clip_slide.cpp  # BR25.D: Ctrl + Shift-drag slides a clip's content (real dispatch: grid, Alt, several clips, Esc, undo; the picture while dragging)
+    views/test_clip_clicks.cpp  # BR25.D: a click anywhere on a clip puts the marker at the nearest division, quick clicks too (real dispatch)
     views/test_sample_window.cpp  # ZW.1 / ZW.2: the sample window (real dispatch: open under the clip, part of a clip, several clips, drags, ×, docked), goldens
     views/test_clip_window.cpp  # PR.1: the floating clip editor (real dispatch: open, edit, move, resize, retarget, pin, close)
     views/test_themes.cpp  # TH.1: theme presets (a golden per preset, switch == built-in-theme, Preferences → Theme by real dispatch)
@@ -767,6 +772,7 @@ pq_add_test(pq_tests_dsp SLOW_SHARDS 10  # TMM.8: the live path's slow alias pro
     dsp/test_transient.cpp  # TD.1: the transient atom vs the ST4b model (fixtures), the fixed prefilter shape, bangs, silence, RtScope
     dsp/test_svf.cpp  # EQ.1: the svf atom (impulse response == svfResponse, lanes, matched vs analog, stability, splits)
     dsp/test_svf_moving.cpp  # AQ.5: the svf while its inputs move, against a design in double per frame
+    dsp/test_svf_glide.cpp  # VS.40: painted EQs (rows of sections whose coefficients glide, bands at rest) against a design in double per frame
     dsp/test_band_dynamics.cpp  # VS.11: the band_dynamics atom (the law, a steady sine, what sounds beside the band, attack and release, lanes, splits, lane moves, silence, RtScope)
     dsp/test_noise_step.cpp  # NZ.1: noise_step (timing, sync, draws, colour design and reference, shaping, lanes, splits)
     dsp/test_dynamics.cpp  # DY.1: follow (step response, rates, lanes) and window (brute force, block sizes, lane moves)
@@ -826,6 +832,7 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
     document/test_note_vibrato.cpp  # T7.14: vibrato as a note property (V1-V3), Is Harmonic N on a member (reanchorJiGroup)
     document/test_devices.cpp  # T4.1: device chains (commands, builders, catalog, lowering)
     document/test_device_sets.cpp  # AQ.7: whole modules and racks through copy, paste, duplicate, preset files, hot-swap
+    document/test_edit_slide.cpp  # BR25.D: what clips play slid under their bounds (each kind of clip, tempo changes, limits)
     document/test_audio.cpp    # T5.3: audio tracks + clips (commands, builders, warp laws, file)
     document/test_recording.cpp  # T6.1: recording model (inputs, monitor gate, input map, take lanes, comping, warp markers, file)
     document/test_samples.cpp  # T5.8: project samples (resolve, relink, collect all and save)
@@ -852,13 +859,16 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
     document/test_spread.cpp  # FD.3: Spread (shapes, Scatter's ratio rule, setSpread one undo step, N on connect, ranged value blocks, a sub-blocked delay loop)
     document/test_matrix.cpp  # FD.4: the Matrix (its chain and atoms per N / stage count, stage times, the Mix reference, setLaneCount / setMatrixStages, the input bound) and the soft clip reference
     document/test_lane_tabs.cpp  # FD.10 / FD.11 / FD.12: lane offsets and the live spread (spreadFraction shared, setLaneSpread / clearLaneSpread, lowering All + lerp(lo, hi, pack(t)), responses); (names, ops + classes + undo, the master page moves every lane, clamp and return, N change, save / load, lowering: no offset = same IR, an offset = a site of All + a pack of offsets, a Spread on top, responses per lane)
+    document/test_lane_merge.cpp  # BR25.A: which lane cables are merged to stereo (LaneWidths::merged / narrowed), laneMergePatch, the lowering, what stays refused
     document/test_stereo_lanes.cpp  # SL.1: stereo lanes (LaneShape, the lane modules / Spread / Matrix built for them, the kind along the cable, conflicts left out of the lowering, setLaneStereo one undo step for the whole cable, mask / offsets / spread packs per lane, the refusal words)
     document/test_lane_mask.cpp  # FD.5: the lane mask (LaneWidths::on, setLaneMask, the lowering, no op / state for a masked-out lane, the loop rule, stereo-only modules, the outer blame)
     document/test_apply_runs.cpp  # FD.8: a Batch's runs (blocks appended, cables, blocks removed in one pass) == the steps one by one: the chips' batches, refusals at the same step with the same words, one undo step; perf: Reverb preset / N at 16 lanes
+    document/test_paint_mixer.cpp  # VS.34: what volume and mute make of a print, what of it can be told, whose groups' faders dim a track
     document/test_paint_eq.cpp  # VS.4b: the EQ that is drawn on (chosen, at the end, before the master's limiter, or made), bands and strokes in one undo step, moved / deleted / full / frozen, what is known of it part by part, the document without it
     document/test_paint_eq_dynamic.cpp  # VS.11: dynamic bands painted: the switch, Threshold as knob and lane, what is known of them
     document/test_dynamic_band.cpp  # VS.11: the band's dynamic part (made at the first switch-on, folded away when off, the listening cable, how the input is read, stages, panels, save / load)
     document/test_eq_brush.cpp  # VS.5: a brush stroke as bells (exact cases, a table of shapes against the EQ's real response), strokes in an EQ's lanes: written, read back, moved, scaled, removed, edited by hand
+    document/test_eq_brush_over.cpp  # VS.16: the brush builds up: passes, strokes over strokes against their exact sum, bands after a hundred, what is never taken over
     document/test_eq_brush_dynamic.cpp  # VS.11: dynamic strokes (bands of their own, thresholds over their stretch, moved, turned static and back)
     document/test_eq_copies.cpp  # copies of a painted EQ take its strokes along (Duplicate, paste, cut, groups, racks, another project), presets leave them out
     document/test_eq_painted.cpp  # a painted band's controls stand for its strokes as a whole (where they are shown, turned, their ends, undo)

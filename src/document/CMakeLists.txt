@@ -27,6 +27,7 @@ pq_add_module(pq_doc
     src/edit_mixer.cpp
     src/edit_tunings.cpp
     src/edit_audio.cpp
+    src/edit_slide.cpp  # BR25.D: what clips play slid under their bounds
     src/edit_takes.cpp
     src/edit_render.cpp  # FZ.4: flatten, bounce to a new track, consolidate audio
     src/edit_devices.cpp
@@ -34,6 +35,7 @@ pq_add_module(pq_doc
     src/edit_racks.cpp
     src/edit_eq.cpp
     src/paint_eq.cpp  # VS.4: the paint EQ (the bands drawn in the Visualizer)
+    src/paint_mixer.cpp  # VS.34: what volume and mute do to a print
     src/eq_brush.cpp  # VS.5: a brush stroke as bells (mask, fit, lanes)
     src/edit_eq_brush.cpp  # VS.5: brush strokes in the paint EQ's lanes
     src/edit_math.cpp

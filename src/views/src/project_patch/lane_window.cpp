@@ -267,10 +267,8 @@ void paintLanes(ui::PaintContext& ctx, const ProjectCanvas& canvas, ProjectPatch
         if (ed->hiddenWhileDragging(slot.id)) continue;  // drawn at its drag target below
         if (j > 0 && ix.start[j] < ix.maxEnd[j - 1]) arrangement::flushTiles(lp);  // overlapping: the earlier one complete
         const int hover = hoverRow && slot.id == hp.ref.clip ? hp.zone : arrangement::kNoHover;
-        if (slot.audio) arrangement::paintAudioClip(lp, arow, slot.audio, {slot.audio->start, slot.audio->length, 0}, top, bottom, trackOn,
-                                                    ed->selected(slot.id), hover, t->clips, j);
-        else arrangement::paintClip(lp, arow, slot.clip, top, bottom, trackOn, {slot.clip->start, slot.clip->length, slot.clip->contentStart},
-                                    ed->selected(slot.id), hover);
+        if (slot.audio) arrangement::paintAudioClip(lp, arow, slot.audio, ed->geomOf(slot), top, bottom, trackOn, ed->selected(slot.id), hover, t->clips, j);
+        else arrangement::paintClip(lp, arow, slot.clip, top, bottom, trackOn, ed->geomOf(slot), ed->selected(slot.id), hover);
       }
       for (size_t j = b; j < t->clips.size() && j < b + 2; ++j)  // a crossfade X reaching back into the painted part
         if (const doc::AudioClipPtr& next = t->clips[j].audio; next && !ed->hiddenWhileDragging(t->clips[j].id))

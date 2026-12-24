@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "../../src/app/src/sleep_reasons.h"
+#include "../document/groove_util.h"
 #include "../support/blocks.h"
 #include "../support/late_edits.h"
 #include "../support/latent_lanes.h"
@@ -194,12 +195,12 @@ struct Rig {
   }
 };
 
-// Echoes after the instrument: a Delay Tap whose output comes back at 0.4.
-DeviceId echo(playback_fixture::Fixture& f) {
+// Echoes after the instrument, every 500 ms: a Delay Tap whose output comes back at `loud`.
+DeviceId echoes(playback_fixture::Fixture& f, double loud) {
   const DeviceId tap = test_blocks::addModule(f.store, f.lead, "delay_tap");
   const DeviceId back = test_blocks::addModule(f.store, f.lead, "vca", ops::kOffPath);
   const DeviceId gain = test_blocks::member(*f.snap(), back, kVcaValueName);
-  REQUIRE(f.store.dispatch(playback_fixture::inUnits(f.store, SetDeviceParam{gain, std::string(kValueParam), 0.4})).ok());
+  REQUIRE(f.store.dispatch(playback_fixture::inUnits(f.store, SetDeviceParam{gain, std::string(kValueParam), loud})).ok());
   Wire a, b;
   a.id = f.store.ids().wire();
   a.from = tap;
@@ -211,6 +212,7 @@ DeviceId echo(playback_fixture::Fixture& f) {
   REQUIRE(f.store.dispatch(AddWire{b}).ok());
   return tap;
 }
+DeviceId echo(playback_fixture::Fixture& f) { return echoes(f, 0.4); }
 
 // VS.11: an EQ on Lead whose one band takes away as much as 18 dB when what it hears is loud: Lead itself, or `source`'s last block.
 DeviceId dynamicBand(playback_fixture::Fixture& f, TrackId source = {}) {
@@ -374,6 +376,41 @@ TEST_CASE("AF.2 sleep: the whole song without a loop; stop wakes it, a start is 
   CHECK(r.nullDb(again) <= -60.0);
 }
 
+// BR25.C: the render went to the last clip's written end and stopped after a second of quiet: a note that the groove plays
+// later than that was missing, asleep, frozen, bounced and exported.
+TEST_CASE("BR25.C sleep: a note that the groove plays a bar late, past its clip's end, sounds on time while its track sleeps") {
+  constexpr Ticks bar = kTicksPerWhole;
+  Rig r("groove_late", [](playback_fixture::Fixture& f) {
+    IdSource& ids = f.store.ids();
+    std::vector<Note> notes;
+    for (int k = 0; k < 4; ++k) notes.push_back(playback_fixture::note(ids, k * kPpq, kPpq, k));
+    notes.push_back(playback_fixture::note(ids, 2 * bar, kPpq / 2, 5));  // bar 3
+    REQUIRE(f.store.dispatch(RemoveClip{{f.lead, f.leadClip}}).ok());
+    REQUIRE(f.store.dispatch(AddClip{f.lead, playback_fixture::clip(ids, 0, 2 * bar + kPpq, notes, "Late")}).ok());
+    GrooveLayers late;  // two steps over 4 bars, the second a bar late: bar 3 plays at bar 4
+    late.bar = grooveSwing(grooveDivide(4 * bar, 2), 0.5);
+    groove_test::trackGroove(f.store, f.lead, {groove_test::section({0, 4 * bar}, late)});
+  });
+  const auto plan = app::planFreeze(*r.f.snap(), r.f.lead, kSr);
+  REQUIRE(plan.ok());
+  CHECK(plan->to == 3 * bar + kPpq / 2);
+  r.ready(r.f.lead);
+  const size_t from = r.a->bus.size();
+  r.both([](app::ProjectLink& l) { l.play(0); });
+  r.until(State::Asleep, 3.5);
+  r.run(7.0 - static_cast<double>(r.a->bus.size() - from) / kSr);  // to 7 s of the song, whenever it fell asleep
+  CHECK(r.sleep().state == State::Asleep);
+  // 120 BPM: the first four end at 3 s, this one sounds at 6 s; the render once stopped at 5.5 s.
+  for (const Player* p : {r.a.get(), r.b.get()}) {
+    CAPTURE(p == r.a.get());
+    size_t at = from + static_cast<size_t>(5.0 * kSr);
+    while (at < p->bus.size() && std::fabs(p->bus[at]) < 1e-3f) ++at;
+    REQUIRE(at < p->bus.size());  // it sounds at all
+    CHECK(static_cast<double>(at - from) / kSr == doctest::Approx(6.0).epsilon(0.005));
+  }
+  CHECK(r.nullDb(from) <= -60.0);
+}
+
 TEST_CASE("AF.2 sleep: an edit wakes the track before it is heard; it follows the edit; the mixer does not wake it") {
   Rig r("edit");
   r.both([](app::ProjectLink& l) { l.setLoop({0, 2 * kTicksPerWhole, true}); });
@@ -488,6 +525,82 @@ TEST_CASE("AF.2 sleep: arming wakes; a muted track that may not sleep does while
   r.run(4.5);
   CHECK(r.a->link->trackSleep(r.f.mos).state == State::Live);
   CHECK(r.a->link->trackSleep(r.f.mos).why == "armed");
+}
+
+// CP.6a: an understudy's project lowers the other tracks with the options the running one was lowered with (ProjectLink::lowerOptions).
+// The ring of a knob that a cable moves (AQ.8) was missing there: that knob's track came out as another one, "another track reads its
+// circuit", and no other track of the song could sleep.
+TEST_CASE("CP.6a sleep: a track falls asleep beside one with a knob that a cable moves") {
+  DeviceId gain;
+  Rig r("neighbour", [&](playback_fixture::Fixture& f) {
+    const DeviceId lfo = test_blocks::addModule(f.store, f.mos, "lfo", ops::kOffPath);
+    const DeviceId utility = test_blocks::appendAfter(f.store, f.mos, std::string(kModuleItemPrefix) + "utility");
+    gain = test_blocks::member(*f.snap(), utility, "Gain");
+    REQUIRE(gain.valid());
+    REQUIRE(f.store.dispatch(AddWire{Wire{f.store.ids().wire(), lfo, "y", gain, std::string(kValueParam), 0.4, WireReducer::Sum, {}, WireLaw::Depth, true}}).ok());
+  });
+  r.both([](app::ProjectLink& l) { l.setLoop({0, 2 * kTicksPerWhole, true}); });
+  r.run(0.1);
+  // The knob has its ring.
+  const views::ModTarget knob{gain, std::string(kValueParam)};
+  views::ModSweep sweep;
+  r.a->link->readModulation(std::span(&knob, 1), std::span(&sweep, 1));
+  r.run(0.3);
+  r.a->link->readModulation(std::span(&knob, 1), std::span(&sweep, 1));
+  CHECK(sweep.known);
+  r.ready(r.f.lead);
+  const size_t from = r.a->bus.size();
+  r.both([](app::ProjectLink& l) { l.play(0); });
+  r.until(State::Asleep, 20.0);
+  r.run(5.0);  // over a seam
+  CHECK(r.sleep().state == State::Asleep);
+  CHECK(r.nullDb(from) <= -60.0);
+  CHECK(r.a->violations == 0);
+}
+
+// CP.6a: what a track that nobody hears plays on two laps is nobody's business. Echoes that come back at 0.995 take minutes to be the
+// same every lap: no full render of it settles.
+TEST_CASE("CP.6a sleep: laps that do not settle keep a track live while it is heard, not while it is muted" * doctest::test_suite("slow")) {
+  bool known = false;
+  SUBCASE("muted from the start") {}
+  SUBCASE("found out while it was heard") { known = true; }
+  Rig r("unsettled", [](playback_fixture::Fixture& f) { echoes(f, 0.995); }, true);
+  r.both([](app::ProjectLink& l) { l.setLoop({0, 2 * kTicksPerWhole, true}); });
+  r.run(0.1);
+  if (known) {
+    REQUIRE_MESSAGE(r.a->link->requestSleep(r.f.lead), r.sleep().why);
+    r.settle();
+    CHECK(r.sleep().state == State::Live);
+    CHECK_FALSE(r.sleep().asked);
+    CHECK_MESSAGE(r.sleep().why.find("do not settle") != std::string::npos, r.sleep().why);
+    CHECK(r.sleep().stats.laps > 8);
+  }
+  r.edit(SetTrackMute{r.f.lead, true});
+  r.run(0.1);
+  r.ready(r.f.lead);
+  CHECK(r.sleep().stats.laps == 2);
+  r.both([](app::ProjectLink& l) { l.play(0); });
+  r.until(State::Asleep, 3.0);
+  // An edit while it is muted: two laps again, no full render first.
+  const uint64_t renders = r.a->link->freezeService()->stats().started;
+  const Track* lead = findTrackPtr(*r.f.snap(), r.f.lead);
+  r.edit(RemoveNotes{ClipRef{r.f.lead, r.f.leadClip}, {keyOf(*lead->clips.front().clip->notes.begin())}});
+  r.run(0.6);
+  CHECK(r.sleep().state == State::Live);
+  CHECK(r.sleep().why == "edited");
+  r.both([](app::ProjectLink& l) { l.stop(); });
+  r.run(0.1);
+  r.ready(r.f.lead);
+  CHECK(r.sleep().stats.laps == 2);
+  CHECK(r.a->link->freezeService()->stats().started == renders + 1);
+  r.both([](app::ProjectLink& l) { l.play(0); });
+  r.until(State::Asleep, 3.0);
+  // Heard again: live at once.
+  r.edit(SetTrackMute{r.f.lead, false});
+  CHECK(r.sleep().why == "heard again");
+  r.run(0.6);
+  CHECK(r.sleep().state == State::Live);
+  CHECK(r.a->violations == 0);
 }
 
 // VS.19: a solo that is only listened to (ViewContext::listen): whom it silences is no more to be put to sleep for that, whom it lets

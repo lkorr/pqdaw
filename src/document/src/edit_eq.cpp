@@ -96,7 +96,7 @@ Status declareInput(Steps& k, DeviceId group, double as) {
   if ((now != nullptr ? now->value : 0.0) == as) return ok();
   return k.add(SetDeviceSetting{group, std::string(kStereoInputSetting), as != 0.0 ? std::optional<double>(as) : std::nullopt});
 }
-// How `eq` reads its input (lanes.h kStereoInputSetting): as a stereo pair in L/R and M/S (FD.5: mono lanes are refused), as one or as
+// How `eq` reads its input (lanes.h kStereoInputSetting): as a stereo pair in L/R and M/S (BR25.A: mono lanes are merged before it), as one or as
 // mono lanes each by itself while a band is dynamic (VS.11). Only the EQ declares it, never a band inside: it runs once per
 // stereo lane as a whole.
 Status declareInput(Steps& k, DeviceId eq) {
@@ -490,7 +490,7 @@ std::optional<StrokesLane> strokesLane(const Project& p, DeviceId block) {
     if (i + 1 < pts.size() && pts[i - 1].tick == pts[i + 1].tick) continue;  // (within a step: nothing of it is heard)
     if (away(pts[i]) > away(pts[most])) most = i;
   }
-  if (away(pts[most]) * 48.0 <= 0.01) return std::nullopt;  // (edit_eq_brush.h kBrushZeroDb: no strokes)
+  if (away(pts[most]) * 48.0 <= 0.01) return std::nullopt;  // (edit_eq_brush.h kBrushLeastDb: no strokes)
   return StrokesLane{l.track->id, own, l.device, role, static_cast<double>(pts[most].tick), most + 1 < pts.size() && pts[most + 1].tick == pts[most].tick};
 }
 }  // namespace

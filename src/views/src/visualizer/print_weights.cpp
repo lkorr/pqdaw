@@ -18,7 +18,7 @@ float* rows(AlignedBuffer<float>& b) {
 bool PrintWeights::setSources(std::span<const PrintPicture::Source> sources) {
   std::vector<Gain> next;
   next.reserve(sources.size());
-  for (const PrintPicture::Source& s : sources) next.push_back({s.now, s.then});
+  for (const PrintPicture::Source& s : sources) next.push_back({s.now, s.then, s.over});
   if (std::none_of(next.begin(), next.end(), [](const Gain& g) { return g.any(); })) next.clear();
   if (next == gains_) return false;
   gains_ = std::move(next);
@@ -108,9 +108,12 @@ const float* PrintWeights::of(const PrintStore::View& view, size_t i, uint32_t s
   const RowGain *now = nullptr, *then = nullptr;
   if (i < gains_.size() && gainThen(gains_[i].then.get(), revision, then)) now = gains_[i].now.get();
   const float* const by = all_ != nullptr || goesThrough(source) ? shared(view, goesThrough(source), time) : nullptr;
-  if (now == then) return by;
+  const float over = i < gains_.size() ? gains_[i].over : 1.0f;
+  if (now == then && over == 1.0f) return by;
   float* const out = rows(own_);
   (void)ratio_.over(now, then, static_cast<double>(time.c0) * kColumn, static_cast<double>(time.c1) * kColumn, out, &lost_);
+  if (over != 1.0f)
+    for (uint32_t r = 0; r < kRows; ++r) out[r] *= over;
   if (by != nullptr)
     for (uint32_t r = 0; r < kRows; ++r) out[r] *= by[r];
   return out;

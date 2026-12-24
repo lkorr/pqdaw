@@ -30,6 +30,7 @@
 #include "pq/document/edit_devices.h"
 #include "pq/document/edit_panels.h"
 #include "pq/document/edit_tracks.h"
+#include "pq/dsp/source_analyzer.h"
 #include "pq/engine/source_taps.h"
 #include "pq/views/view_context.h"
 
@@ -499,14 +500,16 @@ TEST_CASE("VS.1 service: solo changes no other print; a mute prints silence") {
   SUBCASE("a mute is a decision: silence, at a new revision") {
     x.dispatch(SetTrackMute{b, true});
     x.beats(0.5);
-    CHECK(x.revision(b) > revs[1]);
+    const uint32_t muted = x.source(b).paint->back().revision;
+    CHECK(muted > revs[1]);
+    CHECK(x.revision(b) == revs[1]);  // (VS.34: turned down to nothing, what was printed is right)
     CHECK(x.revision(g) > revs[3]);
     CHECK(x.revision(ret) > revs[4]);
     CHECK(x.revision(a) == revs[0]);
     CHECK(x.revision(c) == revs[2]);
     song();
     CHECK(x.all(b, 0, 4 * kPpq) == 0.0);
-    CHECK(x.printedAt(b, 2 * kPpq) == x.revision(b));
+    CHECK(x.printedAt(b, 2 * kPpq) == muted);
     CHECK(x.at(c, 2, kPpq, 3 * kPpq) == doctest::Approx(0.25).epsilon(0.08));
   }
 }
@@ -877,8 +880,9 @@ TEST_CASE("VS.1 service: a column carries the revision of what played, not of wh
   x.beats(2.0);
   x.dispatch(SetTrackVolume{a, -20.0f});
   x.beats(0.5);
-  const uint32_t r1 = x.revision(a);
+  const uint32_t r1 = x.source(a).paint->back().revision;
   CHECK(r1 == r0 + 1);
+  CHECK(x.revision(a) == r0);  // (VS.34: what was printed louder is right all the same, turned down)
   CHECK(x.revision(b) == b0);
   x.beats(1.5);
   // A compile that has not happened yet: B plays as before, printed as before.
@@ -892,27 +896,44 @@ TEST_CASE("VS.1 service: a column carries the revision of what played, not of wh
   x.link->stop();
   x.beats(0.5);
   x.rest();
-  size_t old = 0, now = 0;
+  // VS.34: while the fader glides, what is heard is neither the one nor the other, nor is a column whose window reaches into that: loose,
+  // from a window before the edit to a window after it is known to play (a few turns of the worker, and what a glide may take).
+  const dsp::SourceKernel kernel(kSr);
+  const auto ticks = [](double frames) { return static_cast<Ticks>(std::ceil(frames / kBeat * static_cast<double>(kPpq))); };
+  const double window = kernel.newestDelayFrames() + kernel.hopFrames();
+  const Ticks from = 2 * kPpq - ticks(window), to = 2 * kPpq + ticks(3.0 * 16.0 * kBlock + VisualizerService::kSettleSeconds * kSr + window);
+  size_t old = 0, loose = 0, now = 0;
   for (Ticks k = kPpq / 4; k < 8 * kPpq - kPpq / 8; k += dsp::PrintStore::kColumnTicks) {
     const uint32_t r = x.printedAt(a, k);
     const double p = x.at(a, 3, k, k + dsp::PrintStore::kColumnTicks);
     CAPTURE(static_cast<double>(k) / kPpq);
-    if (k < 2 * kPpq - kPpq / 12) REQUIRE(r == r0);
-    if (r >= r1) {
+    if (r == VisualizerService::kLooseRevision) {
+      REQUIRE(k >= from);
+      REQUIRE(k < to);
+      REQUIRE(now == 0u);
+      ++loose;
+    } else if (r == r0) {
+      REQUIRE(loose + now == 0u);
+      REQUIRE(p > 0.8);  // the sound before the edit, all of it
+      ++old;
+    } else {
+      REQUIRE(r == r1);
       REQUIRE(p < 0.02);  // −20 dB: the edited sound, never the one before
       ++now;
-    } else {
-      REQUIRE(r == r0);
-      ++old;
     }
   }
-  CHECK(old >= 80);
-  CHECK(old <= 48 * 2 + 12);
+  // Of these before the edit: the window reaches 3102 frames (64.6 ms) ahead and a column is half a hop wide on either side, 3358 frames in
+  // all, of which 500 are a grid column here: 6.7. So 6 or 7 of them hold some of the edit, by where the hops lie.
+  const size_t before = 2 * 48 - 12 - old;  // (the first one looked at is number 12; there is none that is neither)
+  MESSAGE(old << " columns from before the edit, " << loose << " loose ones, " << before << " of them before it, " << now << " from after it");
+  CHECK(before >= 6);
+  CHECK(before <= 7);
+  CHECK(loose > 0u);
   CHECK(now > 48 * 5);
   CHECK(x.printedAt(b, 5 * kPpq) == b0);
   CHECK(x.printedAt(b, 7 * kPpq) == b1);
   // The device's edit was not one of A.
-  CHECK(x.revision(a) == r1);
+  CHECK(x.source(a).paint->back().revision == r1);
 }
 
 TEST_CASE("VS.1 service: an edit that waits for its JIT image is printed as before until it plays") {

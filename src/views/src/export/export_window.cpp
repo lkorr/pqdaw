@@ -12,6 +12,7 @@
 #include "../common/paint.h"
 #include "../prefs/form.h"
 #include "../shell/shell_widgets.h"
+#include "pq/document/region_groove.h"
 #include "pq/ui/theme.h"
 #include "pq/views/arrangement/arrangement.h"
 #include "pq/views/browser/library.h"
@@ -89,10 +90,11 @@ std::string summary(const ExportStatus& s) {
 
 }  // namespace
 
-Ticks exportSongEnd(const doc::Project& p) noexcept {
+Ticks exportSongEnd(const doc::Project& p) {
   Ticks end = 0;
+  const doc::RegionWarps grooves(p);
   doc::forEachTrack(p, [&](const doc::Track& t, const doc::Track*) {
-    for (const doc::ClipSlot& c : doc::playedClips(t)) end = std::max(end, c.end());
+    for (const doc::ClipSlot& c : doc::playedClips(t)) end = std::max(end, doc::playedEnd(grooves.noteWarp(t.id), c));
   });
   return end;
 }

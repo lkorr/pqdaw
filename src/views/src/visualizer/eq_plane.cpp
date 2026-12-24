@@ -71,6 +71,10 @@ namespace plane {
 namespace {
 constexpr float kAt = 0.86f;       // of the box, whose ground is at −turn::kHeight
 constexpr float kDepth = 0.40f;    // a cut at full depth goes down to where a sound 7 dB below the loudest there can be stands
+// The room for what goes beyond that. Over it: 36, 48 and 72 dB are 1.3, 1.45 and 1.6 times as high as 24 in a middling pane; so much of the
+// room is used by 96 dB, and the box is no higher: the land would be smaller for nothing. Under it: a filter's stop band, a sum of cuts. (What
+// is that much quieter stands lower itself: it is not reached.)
+constexpr float kRoom = 0.36f, kRoomUsed = 0.8f, kRoomUnder = 0.10f;
 constexpr float kLeastDb = 0.45f;  // less has no plumb line
 // The land's own light to these powers. Older, it goes more slowly than the land. What comes is only a guess of the sound, so the land is thin
 // there (a fifth); but the EQ that comes is known, and it is what one looks at while one paints ahead: a little weaker than just played.
@@ -204,7 +208,7 @@ void EqPlane::rest(Terrain& to) {
 void EqPlane::forget() noexcept {
   lifts_.fill({});
   now_.clear();
-  fresh_ = true;
+  fresh_ = freshAxis_ = true;
 }
 
 // ---- a frame ---------------------------------------------------------------------------------------------------------------
@@ -214,11 +218,15 @@ plane::Stand EqPlane::stand(float away, float front, float perDb, float deeper) 
   plane::Stand s;
   const float depth = plane::kDepth * deeper, at = plane::kAt - plane::kDepth + depth;  // (a full cut goes as far down in any pane)
   s.at = at * up;
-  s.perDb = mix(perDb, depth / scale_.is, up);
+  s.perDb = mix(perDb * (plane::kFronts[0] / axis_.is), depth / scale_.is, up);
   s.there = rise * turn::smooth((away - 0.25f) / 0.6f) * (1.0f - turn::smooth(1.6f * front));
-  s.top = mix(turn::kHeight, at + 1.04f * depth, up);
+  s.top = mix(turn::kHeight, at + mix(1.04f * depth, depth + plane::kRoomUsed * plane::kRoom, room_.is), up);
   s.half = mix(turn::kHeight, 1.04f * depth, up);
-  s.least = std::max(-plane::kMostDb, mix(-plane::kMostDb, -1.04f * std::max(scale_.is, most_), up));  // (most_: a band that is dragged past the scale stays under the hand)
+  // (A band that is dragged past the scale stays under the hand: up to all that a band can do a dB is a dB. From the front the display's axis
+  // leaves a little.)
+  const float whole = perDb * plane::kFronts[0], least = 0.01f;
+  s.even = mix(whole, depth * std::clamp(most_, scale_.is, plane::kScales[2]) / scale_.is, up);
+  s.over = std::max(least, mix(turn::kHeight - whole, plane::kRoom, up)), s.under = std::max(least, mix(turn::kHeight - whole, plane::kRoomUnder * deeper, up));
   return s;
 }
 
@@ -230,6 +238,14 @@ bool EqPlane::Glide::go(float v, float dt, float seconds) noexcept {
   return true;
 }
 
+void EqPlane::setFront(float db, bool playing) noexcept {
+  wantedAxis_ = plane::kFronts[2];
+  for (const float s : {plane::kFronts[1], plane::kFronts[0]})
+    if (db <= plane::kHolds * s) wantedAxis_ = s;
+  if (std::exchange(freshAxis_, false)) axis_.set(wantedAxis_);
+  if (wantedAxis_ >= axis_.to) calm_ = playing ? 0.0f : 10.0f;  // (stopped there is nothing to wait for)
+}
+
 bool EqPlane::tick(float dt, bool held) {
   if (held) {
     rest_ = 0.0f;
@@ -238,29 +254,40 @@ bool EqPlane::tick(float dt, bool held) {
   // (s: a pass is often followed by another one; what comes and goes while the song plays. Up it goes at once: a tool just taken is to find
   // the land where it stays.)
   constexpr float kAfterHand = 0.35f, kLess = 2.0f;
-  rest_ = std::min(rest_ + dt, 10.0f);
+  // (… and what the front edge does on some beats only: it has not all of the box, as the plane has)
+  constexpr float kCalm = 4.0f;
+  rest_ = std::min(rest_ + dt, 10.0f), calm_ = std::min(calm_ + dt, 10.0f);
   bool moved = false;
-  if (there_ || rest_ >= kAfterHand) moved = rise_.go(there_ ? 1.0f : 0.0f, dt, 0.25f);
+  if (axis_.way < 1.0f || (rest_ >= kAfterHand && (wantedAxis_ > axis_.is || calm_ >= kCalm))) moved = axis_.go(wantedAxis_, dt, 0.35f);
+  if (there_ || rest_ >= kAfterHand) moved = rise_.go(there_ ? 1.0f : 0.0f, dt, 0.25f) || moved;
   if (rise_.is == 0.0f) {
     if (scale_.is != wanted_) scale_.set(wanted_);  // (nobody sees it)
-  } else if (scale_.way < 1.0f || rest_ >= (playing_ && wanted_ < scale_.is ? kLess : kAfterHand)) {
+    if (room_.is != wantedRoom()) room_.set(wantedRoom());
+    return moved;
+  }
+  if (room_.way < 1.0f || rest_ >= (playing_ && wantedRoom() < room_.is ? kLess : kAfterHand)) moved = room_.go(wantedRoom(), dt, 0.35f) || moved;
+  if (scale_.way < 1.0f || rest_ >= (playing_ && wanted_ < scale_.is ? kLess : kAfterHand)) {
     moved = scale_.go(wanted_, dt, 0.35f) || moved;
   }
   return moved;
 }
 
-float EqPlane::needOf(std::span<const float> db, double lane0, double lane1) const noexcept {
-  if (cuts_ == nullptr) return mostOf(db);
+EqPlane::Reach EqPlane::needOf(std::span<const float> db, double lane0, double lane1) const noexcept {
+  Reach out;
+  if (cuts_ == nullptr) {
+    for (const float v : db) out.up = std::max(out.up, v), out.down = std::max(out.down, -v);
+    return out;
+  }
   alignas(32) std::array<float, kRows> cut;
   if (const float* still = cuts_->still(); still != nullptr) std::copy_n(still, kRows, cut.begin());
   else (void)cuts_->over(lane0, lane1, cut.data());
   (void)toDb(cut.data());
-  float most = 0.0f;
   for (uint32_t r = 0; r < kRows; ++r) {
     const float v = std::max(db[r], kSilentDb);
-    most = std::max(most, v >= 0.0f ? v : std::min(-v, std::fabs(v - cut[r])));
+    out.up = std::max(out.up, v);
+    if (v < 0.0f) out.down = std::max(out.down, std::min(-v, std::fabs(v - cut[r])));
   }
-  return most;
+  return out;
 }
 
 void EqPlane::lift(const Frame& f, const Moved& moved, Terrain& to) {
@@ -299,7 +326,7 @@ void EqPlane::lift(const Frame& f, const Moved& moved, Terrain& to) {
       else v.fill(0.0f);
       const uint32_t key = moved(t0 + 0.5 * f.each, v.data());
       const bool flat = !(does || key != 0) || mostOf(v) == 0.0f, there = flat && l.flat;
-      l = {n, false, flat, key, flat ? 0.0f : needOf(v, a, b)};
+      l = {n, false, flat, key, flat ? Reach{} : needOf(v, a, b)};
       float* cells = db_.data() + size_t{slot} * kCells;
       if (flat) std::fill_n(cells, kCells, 0.0f);
       else
@@ -329,20 +356,22 @@ bool EqPlane::read(const Frame& f, const Moved& moved, std::span<const float> no
     now_.assign(now.begin(), now.end());
     to.setSheet(kTerrainSlots, now_);
   }
-  const float reach = std::max(scale_.is, most_);
+  const auto linear = [&] { return std::clamp(most_, scale_.is, plane::kScales[2]); };
+  const float was = linear();
   const auto here = std::find_if(parts_.begin(), parts_.end(), [&](const Part& p) { return f.now >= p.from && f.now <= p.to; });
   const double lane = does_.time.lane(f.now + (here != parts_.end() ? here->by : 0.0));
-  most_ = std::max(f.edge, needOf(now_, lane, lane + 1.0));
+  reach_ = needOf(now_, lane, lane + 1.0);
   for (const Part& p : parts_)
-    for (int64_t n = p.first; n <= p.last; ++n) most_ = std::max(most_, lifts_[p.slot(n)].most);
+    for (int64_t n = p.first; n <= p.last; ++n) reach_.add(lifts_[p.slot(n)].reach);
+  most_ = std::max(f.edge, reach_.most());
   const float need = std::max(most_, hand_);
   wanted_ = plane::kScales[2];
   for (const float s : {plane::kScales[1], plane::kScales[0]})
-    if (need <= 1.025f * s) wanted_ = s;
+    if (need <= plane::kHolds * s) wanted_ = s;
   // (A stroke that has not come yet, or has gone by, keeps it there: the land would shrink and grow with every one of them while the song plays.)
   there_ = on_ && (need > 0.05f || (does_.gain != nullptr && !does_.gain->acts().empty()));
-  if (!std::exchange(fresh_, false)) return std::max(scale_.is, most_) != reach;  // (Stand::least)
-  scale_.set(wanted_), rise_.set(there_ ? 1.0f : 0.0f);  // (the first look: there is nothing yet that it could move away from)
+  if (!std::exchange(fresh_, false)) return linear() != was;  // (Stand::even)
+  scale_.set(wanted_), room_.set(wantedRoom()), rise_.set(there_ ? 1.0f : 0.0f);  // (the first look: there is nothing yet that it could move away from)
   return true;
 }
 
@@ -433,7 +462,7 @@ TerrainSheet EqPlane::sheet(const plane::Stand& stand, TextureId heights, float 
   TerrainSheet s;
   s.heights = heights, s.at = stand.at, s.perDb = stand.perDb, s.alpha = alpha;
   s.behind = plane::kOlder, s.before = plane::kComing;
-  s.most = plane::kMostDb, s.least = stand.least;
+  s.even = stand.even, s.over = stand.over, s.under = stand.under;
   s.above = tint(kMarkBoost), s.below = tint(kMarkCut), s.flat = {0.72f, 0.76f, 0.84f};
   s.fill = 0.32f, s.rim = 0.65f, s.along = {0.05f, 0.34f}, s.across = {0.13f, 0.95f}, s.border = {0.25f, 0.7f};
   s.curtain = 0.36f, s.shade = 0.8f;
@@ -475,20 +504,39 @@ void EqPlane::paintRange(PaintContext& ctx, const turn::Lens& view, const plane:
   const float cap = std::round(0.727f * static_cast<float>(ts->metrics(font).pixelSize));
   const Rgba ink = withAlpha(rgba(198, 202, 212), static_cast<uint8_t>(std::lround(170.0f * std::clamp(alpha, 0.0f, 1.0f))));
   FacePainter p(ctx.dl, {{0.0f, 0.0f}, 1.0f});
-  const auto spot = [&](float db) { return view(side, stand.at + db * stand.perDb, t); };
-  p.line(spot(full), spot(-full), 1.0f * s, mulAlpha(ink, 0.5f));
+  const auto spot = [&](float db) { return view(side, stand.heightOf(db), t); };
   char buf[16];
   // (Seen from high above there is no room for three words, then for none.)
   const float apart = std::fabs(spot(full).y - spot(0.0f).y);
   const bool one = apart < 1.5f * cap;
+  // What goes beyond the scale has marks of its own, twice as far each, up to the first that holds it. The last one is named, the others where
+  // there is room.
+  struct Mark {
+    float db, alpha;
+  };
+  std::array<Mark, 3 + 2 * 5> marks{{{0.0f, 1.0f}, {full, 1.0f}, {-full, 1.0f}}};
+  size_t n = 3;
+  for (const float way : {1.0f, -1.0f}) {
+    const float reach = way > 0.0f ? reach_.up : reach_.down, strong = turn::smooth((reach / full - plane::kHolds) / 0.15f);
+    if (strong <= 0.0f) continue;
+    float last = 2.0f * full;
+    for (int k = 0; k < 4 && last < reach; ++k) last *= 2.0f;
+    for (float db = last; db > 1.5f * full; db *= 0.5f) marks[n++] = {way * db, strong};
+    p.line(spot(way * full), spot(way * last), 1.0f * s, mulAlpha(ink, 0.5f * strong));
+  }
+  p.line(spot(full), spot(-full), 1.0f * s, mulAlpha(ink, 0.5f));
   if (apart < 3.0f * s) return;
-  for (const float db : {0.0f, full, -full}) {
+  std::array<float, marks.size()> named{};
+  size_t names = 0;
+  for (size_t i = 0; i < n; ++i) {
+    const auto [db, strong] = marks[i];
     const Vec2 v = spot(db);
-    p.line(v, {v.x + side * 4.0f * s, v.y}, 1.0f * s, ink);
-    if (one && db != 0.0f) continue;
-    const std::string_view name(buf, static_cast<size_t>(std::max(0, one ? std::snprintf(buf, sizeof buf, "\xC2\xB1%ld dB", std::lround(full)) : db == 0.0f ? std::snprintf(buf, sizeof buf, "0 dB") : std::snprintf(buf, sizeof buf, "%s%ld", db > 0.0f ? "+" : "\xE2\x88\x92", std::lround(full)))));
+    p.line(v, {v.x + side * 4.0f * s, v.y}, 1.0f * s, mulAlpha(ink, strong));
+    if (one ? db != 0.0f : std::any_of(named.begin(), named.begin() + static_cast<std::ptrdiff_t>(names), [&](float y) { return std::fabs(y - v.y) < 1.35f * cap; })) continue;
+    named[names++] = v.y;
+    const std::string_view name(buf, static_cast<size_t>(std::max(0, one ? std::snprintf(buf, sizeof buf, "\xC2\xB1%ld dB", std::lround(full)) : db == 0.0f ? std::snprintf(buf, sizeof buf, "0 dB") : std::snprintf(buf, sizeof buf, "%s%ld", db > 0.0f ? "+" : "\xE2\x88\x92", std::lround(std::fabs(db))))));
     const auto w = static_cast<float>(ts->measure(font, name));
-    ts->draw(ctx.dl, font, {std::round(side > 0.0f ? v.x + 6.0f * s : v.x - 6.0f * s - w), std::round(v.y + 0.5f * cap)}, name, ink);
+    ts->draw(ctx.dl, font, {std::round(side > 0.0f ? v.x + 6.0f * s : v.x - 6.0f * s - w), std::round(v.y + 0.5f * cap)}, name, mulAlpha(ink, strong));
   }
 }
 

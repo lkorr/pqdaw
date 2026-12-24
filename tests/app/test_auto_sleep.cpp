@@ -234,6 +234,43 @@ TEST_CASE("AF.3 auto sleep: an edit of a live track counts as a touch, the fader
   CHECK(r.until(r.f.lead, State::Asleep, 60.0));
 }
 
+TEST_CASE("CP.6 auto sleep: a muted track sleeps 3 s after its Mute; muted again it takes the render it has") {
+  Rig r("muted", 6);
+  r.a.link->setInsideShown([&](std::vector<TrackId>& v) {  // (the others are looked at: they stay awake however long this takes)
+    forEachTrack(*r.f.snap(), [&](const Track& t, const Track*) {
+      if (t.id != r.f.lead) v.push_back(t.id);
+    });
+  });
+  // Chance: its render is not what it would play, so it may sleep only while nobody hears it.
+  const Track* lead = findTrackPtr(*r.f.snap(), r.f.lead);
+  r.edit(SetNoteProperty{ClipRef{r.f.lead, r.f.leadClip}, {keyOf(*lead->clips.front().clip->notes.begin())}, NoteProperty::VelocityRange, 20.0f});
+  r.on(0.001f);
+  for (Player* p : {&r.a, &r.b}) p->link->play(0);
+  r.run(6.0);
+  gClock += 30.0;  // left alone for long: that does not count for a mute
+  r.run(2.0);
+  CHECK(r.state(r.f.lead) == State::Live);
+  r.edit(SetTrackMute{r.f.lead, true});
+  r.run(2.0);
+  CHECK_FALSE(r.a.link->trackSleep(r.f.lead).asked);
+  REQUIRE_MESSAGE(r.until(r.f.lead, State::Asleep, 20.0), r.a.link->trackSleep(r.f.lead).why);
+  CHECK_FALSE(r.a.link->trackSleep(r.f.lead).cached);
+  CHECK(r.files() == 1);
+  r.run(1.5);
+  // Heard again, and muted again: the same file.
+  r.edit(SetTrackMute{r.f.lead, false});
+  CHECK(r.a.link->trackSleep(r.f.lead).why == "heard again");
+  r.run(1.5);
+  CHECK(r.state(r.f.lead) == State::Live);
+  r.edit(SetTrackMute{r.f.lead, true});
+  r.run(2.0);
+  CHECK_FALSE(r.a.link->trackSleep(r.f.lead).asked);
+  REQUIRE_MESSAGE(r.until(r.f.lead, State::Asleep, 10.0), r.a.link->trackSleep(r.f.lead).why);
+  CHECK(r.a.link->trackSleep(r.f.lead).cached);
+  CHECK(r.files() == 1);
+  CHECK(r.a.violations == 0);
+}
+
 TEST_CASE("AF.3 auto sleep: a busy song: 15 s, by the CPU meter; the setting off wakes them; Clear wakes them and empties the folder") {
   Rig r("busy", 6);
   r.on(50.0f, 5.0f);  // no track is heavy by itself

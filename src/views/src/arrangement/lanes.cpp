@@ -1268,13 +1268,12 @@ void LaneCanvas::paint(PaintContext& ctx) {
       if (j > 0 && ix.start[j] < ix.maxEnd[j - 1]) flushTiles(lp);
       const int hover = hoverRow && slot.id == hp.ref.clip ? hp.zone : kNoHover;
       if (slot.audio) {  // T5.6: waveform, fades, crossfade, handles
-        paintAudioClip(lp, *it, slot.audio, {slot.audio->start, slot.audio->length, 0}, y0 + 1.0f, y1 - 1.0f, active,
+        paintAudioClip(lp, *it, slot.audio, ed.geomOf(slot), y0 + 1.0f, y1 - 1.0f, active,
                        ed.selected(slot.id), hover, t.clips, j);
         continue;
       }
       const doc::ClipPtr& clip = slot.clip;
-      paintClip(lp, *it, clip, y0 + 1.0f, y1 - 1.0f, active, {clip->start, clip->length, clip->contentStart}, ed.selected(clip->id),
-                hover);
+      paintClip(lp, *it, clip, y0 + 1.0f, y1 - 1.0f, active, ed.geomOf(slot), ed.selected(clip->id), hover);
     }
     // T5.6: a crossfade X reaches into the clip before it: the next clip's X when only that one is in the painted part.
     for (size_t j = b; j < t.clips.size() && j < b + 2; ++j)

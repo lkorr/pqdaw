@@ -3,9 +3,9 @@
 // VS.2: the Visualizer window (pq/views/visualizer.h).
 //
 //   ┌ Visualizer ───────────────────────────────────────── × ┐
-//   │ [Follow] ◂ All        [Mixer] [Summed] [After] [views]  │   the way back
-//   │ [Find][EQ Line][EQ Brush] [EQ · Drums ▾]                │   ToolStrip: what the pointer does in the spectrogram, to which EQ;
-//   │ (its controls)            [Marks] [Flat][3D][Front]     │   what the EQ's lines and strokes leave in it (eq_marks.h, VS.13);
+//   │ [Follow] ◂ All     [Mixer] [which sound it is] [views]  │   the way back
+//   │ [Find][EQ Line][EQ Brush] [■ Drums EQ ▾]                │   ToolStrip: what the pointer does in the spectrogram, to which EQ;
+//   │ (its controls)         [EQ Marks] [Flat][3D][Front]     │   what the EQ's lines and strokes leave in it (eq_marks.h, VS.13);
 //   │                                                         │   from where it is seen (turn_view.h, VS.10)
 //   │ ┌ StereoPane: every source between left and right ────┐ │
 //   │ ├ splitter ───────────────────────────────────────────┤ │
@@ -39,6 +39,7 @@
 #include "pq/views/visualizer_port.h"
 #include "band_history.h"
 #include "band_level.h"
+#include "cut_here.h"
 #include "highlight_readout.h"
 #include "legend.h"
 #include "print_pane.h"
@@ -63,7 +64,8 @@ class EqBrushTool;  // eq_brush_tool.h
 class VisualizerWindow final : public ui::FloatingWindow, private ui::TreeObserver, private SteppingView {
 public:
   static constexpr float kMinW = 380.0f, kMinH = 280.0f;
-  static constexpr float kSoundsBeside = 600.0f;  // VS.12: from this width on [Ø] [Summed] [After] are in the top row
+  // Under this width [Cancelled] [Summed] [After …], [EQ Marks] and [EQ Plane] are the menu of one button, [View]: the picture needs the rows.
+  static constexpr float kViewBelow = 600.0f;
   enum class View : uint8_t { Stereo, Spectrogram };
 
   VisualizerWindow(ViewContext& ctx, VisualizerPort& port);
@@ -76,6 +78,7 @@ public:
   Legend& back() const noexcept { return *back_; }      // the way back, at the top
   SourceBar& bar() const noexcept { return *bar_; }
   ui::Toggle& mixerToggle() const noexcept { return *mixer_; }
+  const std::string& whereAfter() const noexcept { return whereAfter_; }  // what [After …] has in its name
   StereoPane& stereo() const noexcept { return *stereo_; }
   PrintPane& print() const noexcept { return *print_; }
   ui::Splitter& splitter() const noexcept { return *split_; }
@@ -156,14 +159,26 @@ private:
   bool goesIn(const VisualizerSource& s) const noexcept;
   void onPointerDown(ui::Vec2 at) override;  // TreeObserver, from the first stroke that waited on
   void choose(const doc::PaintTarget& t);
+  doc::PaintTarget chosenOn(doc::TrackId track) const;
   std::optional<EqChip::Text> eqText(const doc::PaintTarget& t, const std::string& refusal) const;
   void openEqMenu(ui::Vec2 at);
   void openMarksMenu(ui::Vec2 at);
+  void openViewMenu(ui::Vec2 at);  // kViewBelow
+  // cut_here.h: the sound of `track` at `place` (its moment in ticks of the track's print; `sound`, `moment`: as they are called), a menu of what can
+  // be done about it. `noMoment`: why it has none. From the card: EQ Line too, but not what a click on its name does.
+  void openCutMenu(ui::Vec2 at, const VisualizerSource& of, CutPlace place, bool card, const std::string& sound, const std::string& moment, const std::string& noMoment);
+  void pointedMenu(ui::Vec2 at, const PointedAt& what);
+  void cardMenu(ui::Vec2 at, doc::TrackId track);
+  void cut(doc::TrackId track, const CutPlace& place, Cut how, const std::string& said);
+  doc::PaintTarget cutTarget(doc::TrackId track) const;
+  void selectTrack(doc::TrackId t);
+  std::vector<ui::MenuItem> markLooks();
   // VS.11
   void followBands();                    // the dynamic bands of the EQ that is painted on, while the window is on the screen
   void openSourceMenu(ui::Vec2 at);      // what the selected line listens to
   void listenTo(const doc::PaintBand& b, const std::optional<panel::PickedSource>& source);
   std::optional<Loudness> loudAt(const doc::PaintTarget& t, const LevelBand& band, double from, double to) const;
+  std::optional<Loudness> loudFor(const doc::PaintTarget& t, const std::optional<doc::PaintEq>& eq, const CutPlace& place) const;
   // VS.33
   void addFollow();
   void select(doc::TrackId t);              // in the arrangement, and so here; invalid: the master
@@ -240,6 +255,7 @@ private:
   ui::Toggle* plane_ = nullptr;      // VS.25
   ui::Toggle* marks_ = nullptr;
   EqChip* marksMenu_ = nullptr;      // … and how they look
+  EqChip* view_ = nullptr;           // kViewBelow
   MarkLook look_ = MarkLook::Cloud;  // while they are on
   bool markLines_ = false;
   PlotMode put_ = PlotMode::Find;  // the brush, put away while the picture is seen from the front
@@ -255,6 +271,7 @@ private:
   VisualizerChain chain_;                  // of what is shown, while the sum or what is after it is wanted
   doc::TrackId container_;                 // whose that is; invalid: none
   bool summing_ = false, after_ = false;   // what is drawn
+  std::string whereAfter_;                 // the group, or the master, that After is after; empty: there is none for what is shown
   bool addedOnly_ = false;                 // its name was clicked
   std::unique_ptr<Kept> kept_;             // VS.19; null: the pictures are the user's own, or follow somebody else's solo
   std::vector<uint32_t> silenced_;

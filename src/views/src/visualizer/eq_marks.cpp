@@ -225,7 +225,7 @@ void EqMarks::add(const RowGainPtr& gain, const Layer& of, const What& what, std
       if (p.stroke->mask.empty()) continue;
       Group g;
       g.growing = p.stroke, g.steps = p.steps, g.span = p.acts(), g.source = of.source, g.time = of.time;
-      g.db = static_cast<float>(p.stroke->mask.brush().db), g.dynamic = p.stroke->dynamic;
+      g.db = static_cast<float>(p.stroke->measure), g.dynamic = p.stroke->dynamic;
       out.push_back(std::move(g));
     }
     return;

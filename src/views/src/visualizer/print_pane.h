@@ -61,6 +61,7 @@ public:
   ~PrintPane() override;
 
   std::function<void()> onAway;  // while playing: it left the screen, or is back
+  std::function<void(ui::Vec2 at, const PointedAt&)> onMenu;  // a right click while no tool is in hand
   std::function<void(std::optional<uint32_t>)> onPointed;  // another source (its number) is the strongest under the pointer
 
   // `all`: what is done to all of them together (PrintPicture::setAll).
@@ -124,6 +125,9 @@ public:
   bool cancelDrag();
 
   // ---- tools (plot_tool.h) ----
+  // After what the sound is shown, by its name ("Drums", "Master"), while it is; empty: it is not. For what the picture has to say about it.
+  void setAfter(std::string of);
+  std::string note() const;  // … that (tests)
   // The tool in hand; null: none. Not owned: whoever takes it away or destroys it sets another one (or null) first.
   // One in the middle of a gesture is cancelled, and nothing more of that press reaches anybody.
   void setTool(PlotTool* tool) { hold(tool_, tool); }
@@ -185,7 +189,8 @@ private:
   bool wheelsOn(const ui::PointerEvent& e) const noexcept;
   bool lookLift();                                            // true: lift_ is another one
   void lifted();                                              // lift_ is another one
-  void paintLift(ui::PaintContext& ctx, const ui::IRect& in);  // its line
+  void paintLift(ui::PaintContext& ctx, const ui::IRect& in);  // its line, and note()
+  std::string after_, noted_;                                  // setAfter; note() at the last follow()
   void paintHint(ui::PaintContext& ctx, const ui::IRect& in);  // hint()
   const char* said_ = nullptr;  // hint()'s first line at the last follow()
   bool look();                       // at everything in view, if that is due; true: it was
@@ -194,6 +199,8 @@ private:
   void lastMove(bool frame);         // what was kept of the pointer's moves
   // What is heard at a place of `map`, as the pointer's lines: the source's number, if there is one to see.
   std::optional<uint32_t> tell(ui::Vec2 at, const PlotMap& map, std::vector<PointerLine>& lines);
+  static void said(const PlotTool& t, ui::Vec2 at, const PlotMap& map, std::vector<PointerLine>& lines);  // PlotTool::told
+  PointedAt pointedAt(ui::Vec2 at, const PlotMap& map);
   void hold(PlotTool*& place, PlotTool* tool);
   // `turned`: from the turned view, with its own map; only the tool in hand has it then, not the highlight.
   bool toolPointer(const ui::PointerEvent& e, const PlotMap& map, bool turned = false);
