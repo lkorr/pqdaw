@@ -62,11 +62,11 @@ struct Rubbed : Turned {
     p.erase = true, p.rub = rub, p.size = size, p.softness = 0.6;
     w->tools().setSettings(p);
   }
-  void stroke(double from, double to, double hz, double db, bool dynamic = false, double size = 34.0) {
+  void stroke(double first, double last, double hz, double db, bool dynamic = false, double size = 34.0) {
     PaintSettings p = w->tools().settings();
     p.erase = false, p.dynamic = dynamic, p.strength = std::fabs(db), p.boost = db > 0.0, p.size = size, p.softness = 0.6;
     w->tools().setSettings(p);
-    d.drag(at(from, hz), at(to, hz), 12);
+    d.drag(at(first, hz), at(last, hz), 12);
     landed();
   }
   // What the picture would show of the EQ of "Pad" there, dB, with what is not in the document yet.
@@ -405,7 +405,7 @@ TEST_CASE("VS.41 eraser tool: the picture and the marks of what is being erased 
   const auto eq = doc::paintEq(*s.ctx.doc(), s.trackOf("Pad"));
   REQUIRE(eq);
   REQUIRE(eq->bands.size() >= 5);
-  constexpr double kRate = 48000.0, kShare = 0.6;
+  constexpr double kShare = 0.6;
   const auto shape = std::make_shared<const EqShape>(*eq, kRate);
   const auto stroke = std::make_shared<GrowingStroke>(doc::eraserBrush(0.3 * kBarTicks, 0.4, 0.6));
   stroke->erase(kShare);
