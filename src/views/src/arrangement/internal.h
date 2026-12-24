@@ -626,6 +626,7 @@ enum class DragKind : uint8_t {
   Move,    // the selected clips by (dt, rows); Alt held = Copy (the originals stay)
   Resize,  // one edge of every selected clip by dt
   Range,   // a time selection over rows (selects the clips it touches)
+  Slide,   // BR25.D: what the selected clips play, by dt under their bounds (Ctrl + Shift on a body)
   // T5.6, audio clips (one store gesture each, edited live: the document follows the pointer, one undo step):
   Fade,    // a fade handle: its length (Alt at the press: its curve); past the edge onto an adjacent clip: a crossfade
   Gain,    // the gain handle: vertical, Shift fine
@@ -635,14 +636,16 @@ enum class DragKind : uint8_t {
 struct ClipGeom {
   Ticks start = 0;
   Ticks length = 0;
-  Ticks contentStart = 0;
+  Ticks contentStart = 0;  // (a note clip's)
+  doc::AudioClipPtr slid{};  // BR25.D: an audio clip whose content is being slid, as it plays then (null: as it is)
 };
 
-// A clip of a Move / Resize drag as it was at the press, and the row it was on (T5.6: a note or an audio clip).
+// A clip of a Move / Resize / Slide drag as it was at the press, and the row it was on (T5.6: a note or an audio clip).
 struct DragClip {
   doc::ClipRef ref;
   doc::ClipSlot clip;
   int32_t row = -1;
+  ClipGeom slid{};  // Slide: as it is drawn now
 };
 
 // TB.10: one clipboard for all open projects (pq/views/clipboards.h); a duplicate fills one of its own.
@@ -742,6 +745,8 @@ public:
     return !(drag_.moved && (drag_.kind == DragKind::Resize || (drag_.kind == DragKind::Move && !drag_.copy)));
   }
   const std::vector<DragClip>& dragClips() const noexcept { return drag_.clips; }
+  // BR25.D: where and how a clip of the lanes is drawn: as it is, or with the content a Slide drag gives it.
+  ClipGeom geomOf(const doc::ClipSlot& c) const;
   // Preview of a dragged clip: target row and geometry (false: not drawn).
   bool preview(const DragClip& c, int32_t& row, ClipGeom& g) const noexcept;
 
@@ -886,6 +891,7 @@ private:
     doc::ClipRef ref{};
     const doc::ClipSlot* clip = nullptr;
     int zone = 0;  // −1 left edge, +1 right edge, 0 title strip, 2 body; T5.6 audio: kZoneFadeIn / FadeOut / Gain
+    bool inBody = false;  // under the title strip (an edge or a handle there too)
   };
   Hit hitTest(ui::Vec2 p) const;
   void setHover(HoverPart h);
@@ -908,6 +914,11 @@ private:
   void dragTo(const ui::PointerEvent& e);
   void release(const ui::PointerEvent& e);
   void beginClipDrag(DragKind kind, const Hit& h);
+  void toggleClip(const doc::ClipRef& r);  // in or out of the selection
+  // BR25.D: a Slide drag that goes its first step (false: refused), the content moved to drag_.dt, and those clips repainted.
+  bool beginSlide();
+  void slide();
+  void damageSlide();
   // TL.4: a click on a lane's time (empty space or a clip; not a clip drag) is where Play starts: the start marker
   // there; stopped, the playhead too; playing, the next Play (or Stop, then Play) starts there.
   void placeStart(Ticks t);

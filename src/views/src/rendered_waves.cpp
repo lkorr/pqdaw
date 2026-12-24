@@ -104,7 +104,7 @@ struct Waveforms::RenderJob {
   std::string path;
   ClipWaveConfig config;
   uint64_t key = 0;
-  Ticks start = 0, length = 0;
+  Ticks start = 0, length = 0, content = 0;  // the clip's bounds and start marker
   uint64_t frameLimit = 0;  // a render with more bytes of frames keeps only its overview (half the budget)
   Clock::time_point due{};
   uint64_t generation = 0;
@@ -116,7 +116,7 @@ struct Waveforms::RenderJob {
 struct Waveforms::RenderDone {
   uint64_t key = 0;
   uint32_t clip = 0;
-  Ticks start = 0, length = 0;
+  Ticks start = 0, length = 0, content = 0;  // the clip's bounds and start marker
   uint64_t generation = 0;
   RenderedWave wave;
   const void* doc = nullptr;  // the snapshot it rendered (a failure is retried on another one)
@@ -150,7 +150,7 @@ struct Waveforms::Renders {
   struct Cached {
     RenderedWave w;
     uint32_t clip = 0;
-    Ticks start = 0, length = 0;
+    Ticks start = 0, length = 0, content = 0;  // the clip's bounds and start marker
     uint64_t use = 0;
     const void* doc = nullptr;
     bool failed = false;
@@ -292,6 +292,7 @@ void Waveforms::requestRender(RenderJob j) {
     d.clip = j.ref.clip.value;
     d.start = j.start;
     d.length = j.length;
+    d.content = j.content;
     d.generation = r.generation;
     d.doc = j.doc.get();
     {
@@ -377,6 +378,7 @@ void Waveforms::requestRender(RenderJob j) {
       d.clip = job.ref.clip.value;
       d.start = job.start;
       d.length = job.length;
+      d.content = job.content;
       d.generation = job.generation;
       d.doc = job.doc.get();
       d.run = job.run;
@@ -422,6 +424,7 @@ void Waveforms::requestRender(RenderJob j) {
             pd.clip = job.ref.clip.value;
             pd.start = job.start;
             pd.length = job.length;
+            pd.content = job.content;
             pd.generation = job.generation;
             pd.run = job.run;
             pd.wave.overview = std::move(o);
@@ -503,6 +506,7 @@ void Waveforms::storeRender(RenderDone d) {
   c.clip = d.clip;
   c.start = d.start;
   c.length = d.length;
+  c.content = d.content;
   c.failed = d.failed;
   c.doc = d.doc;
   c.use = ++renderClock_;
@@ -572,6 +576,7 @@ RenderedLookup Waveforms::rendered(const doc::Snapshot& doc, doc::ClipRef ref, c
     j.key = full;
     j.start = c.start;
     j.length = c.length;
+    j.content = c.contentStart;
     j.due = Clock::now() + kRenderDebounce;
     j.progressive = true;
     if (focus != nullptr && doc->timeline) {  // BR.V: the frames of the render the asking view shows
@@ -595,12 +600,13 @@ RenderedLookup Waveforms::rendered(const doc::Snapshot& doc, doc::ClipRef ref, c
     }
     out.rendering = true;
   }
-  // Meanwhile: the clip's last render drawn, if its bounds are the same, under the parts of this one that arrived.
+  // Meanwhile: the clip's last render drawn, if its bounds are the same and (BR25.D) its start marker: slid content would
+  // jump back to where it was until the new render is there. Under the parts of this one that arrived.
   Renders& r = *renders_;
   if (const auto p = r.partial.find(full); p != r.partial.end()) out.partial = &p->second.w;
   if (const auto l = r.latest.find(c.id.value); l != r.latest.end())
     if (const auto it = r.cache.find(l->second); it != r.cache.end() && !it->second.failed && it->second.start == c.start &&
-                                                 it->second.length == c.length) {
+                                                 it->second.length == c.length && it->second.content == c.contentStart) {
       it->second.use = ++renderClock_;
       out.wave = &it->second.w;
       out.stale = true;
@@ -626,6 +632,7 @@ const media::SampleWindow* Waveforms::renderedFrames(const doc::Snapshot& doc, d
   j.key = w.key;
   j.start = c.start;
   j.length = c.length;
+  j.content = c.contentStart;
   j.due = Clock::now();
   if (ctx_.uiPoster()) {
     requestRender(std::move(j));

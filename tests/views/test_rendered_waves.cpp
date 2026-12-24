@@ -312,6 +312,32 @@ TEST_CASE("rendered waves (SX.4): the thread debounces, a newer key cancels the 
   r.ctx->setUiPoster({});
 }
 
+// BR25.D: the older render stood in for any edit within the same bounds: content slid under them jumped back until its render came.
+TEST_CASE("rendered waves (BR25.D): the older render does not stand in for a clip whose start marker moved") {
+  Rig r;
+  QueuePoster qp;
+  r.ctx->setUiPoster(qp.poster());
+  FakeRender fr;
+  Waveforms& wf = r.ctx->waveforms();
+  wf.setClipRenderer(fr.fn());
+  (void)r.look(0);
+  REQUIRE(waitFor([&] { return wf.rendersStarted() == 1; }));
+  REQUIRE(wf.waitRendersIdle());
+  qp.pump();
+  REQUIRE(r.look(0).wave != nullptr);
+  doc::AudioClip c = r.clip(0);
+  c.contentStart += kPpq;
+  REQUIRE(r.ctx->store().dispatch(doc::SetAudioClip{r.drums[0], std::make_shared<const doc::AudioClip>(std::move(c))}).ok());
+  const RenderedLookup l = r.look(0);
+  CHECK(l.rendering);
+  CHECK(l.wave == nullptr);  // the source, mapped, is drawn meanwhile
+  CHECK_FALSE(l.stale);
+  REQUIRE(waitFor([&] { return wf.rendersStarted() == 2; }));
+  REQUIRE(wf.waitRendersIdle());
+  qp.pump();
+  CHECK(r.look(0).wave != nullptr);
+}
+
 TEST_CASE("rendered waves (SX.4): the memory budget drops the least recently drawn frames first; a deep zoom renders again") {
   Rig r;
   FakeRender fr;

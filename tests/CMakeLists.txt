@@ -373,6 +373,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_inline_circuit.cpp  # CI.1: a device's circuit in its frame / under its track's row (real dispatch)
     views/test_circuit_window.cpp  # CW.1: the floating circuit window (real dispatch: open, move, resize, shared selection, close)
     views/test_windows_keys.cpp  # BR22.A: S tap solo, held Ctrl+D, Tab at the pointer, window stacking, track click, dropped cable, sends (real dispatch)
+    views/test_clip_slide.cpp  # BR25.D: Ctrl + Shift-drag slides a clip's content (real dispatch: grid, Alt, several clips, Esc, undo; the picture while dragging)
     views/test_clip_clicks.cpp  # BR25.D: a click anywhere on a clip puts the marker at the nearest division, quick clicks too (real dispatch)
     views/test_sample_window.cpp  # ZW.1 / ZW.2: the sample window (real dispatch: open under the clip, part of a clip, several clips, drags, ×, docked), goldens
     views/test_clip_window.cpp  # PR.1: the floating clip editor (real dispatch: open, edit, move, resize, retarget, pin, close)
@@ -831,6 +832,7 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
     document/test_note_vibrato.cpp  # T7.14: vibrato as a note property (V1-V3), Is Harmonic N on a member (reanchorJiGroup)
     document/test_devices.cpp  # T4.1: device chains (commands, builders, catalog, lowering)
     document/test_device_sets.cpp  # AQ.7: whole modules and racks through copy, paste, duplicate, preset files, hot-swap
+    document/test_edit_slide.cpp  # BR25.D: what clips play slid under their bounds (each kind of clip, tempo changes, limits)
     document/test_audio.cpp    # T5.3: audio tracks + clips (commands, builders, warp laws, file)
     document/test_recording.cpp  # T6.1: recording model (inputs, monitor gate, input map, take lanes, comping, warp markers, file)
     document/test_samples.cpp  # T5.8: project samples (resolve, relink, collect all and save)

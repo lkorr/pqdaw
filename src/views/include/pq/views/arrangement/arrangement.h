@@ -47,6 +47,9 @@
 //               clip's start; across tracks by rows), Alt+drag copies, dragging a clip's edge resizes the selection.
 //               Every gesture is previewed (the moved clips are drawn at their target, nothing is dispatched) and
 //               dispatched once on release: one undo step. Esc cancels. Right-click opens the edit + grid menu.
+//               Ctrl+Shift+drag on a clip's body slides what the selected clips play under their bounds (BR25.D, Live;
+//               by grid steps, with Alt too off the grid): notes, loops and warp markers with it, audio as far as its
+//               file goes. Ctrl+Shift+click toggles the clip in the selection.
 //   edits       Ctrl+C/X/V (in-process clipboard of clips: whole selected clips, or the part of each selected
 //               track's clips inside a time selection), Ctrl+D, Delete, Ctrl+E (at the insert marker or the time
 //               selection's edges), Ctrl+J, Ctrl+L, Ctrl+Shift+M, Ctrl+I, Ctrl+Shift+D, Ctrl+Shift+X (Delete Time), 0

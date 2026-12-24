@@ -503,6 +503,7 @@ Editor::Hit Editor::hitTest(Vec2 p) const {
   const ClipIndex& ix = view_.model().clips(t);
   const float titleB = top + static_cast<float>(g.clipTitleHeight(h.row));
   const bool inTitle = p.y < titleB || bottom - titleB < 4.0f;  // a body under 4 px: the clip is all title
+  h.inBody = !inTitle;
   const float out = inTitle ? static_cast<float>(s.px(kEdgeGrabOutside)) : 0.0f;
   const auto from = static_cast<Ticks>(std::floor(ax.tick(p.x - 1.0f - out)));
   const auto to = static_cast<Ticks>(std::ceil(ax.tick(p.x + 1.0f + out))) + 1;
@@ -678,10 +679,10 @@ void Editor::afterDocumentChange(const doc::StoreEvent& e) {
   }
   // SW-A-21: a clip move / resize survives a change elsewhere (a mapped knob, a recording, another view's edit); it
   // ends, with a word on the status line, only when a dragged clip changed or went, or the rows it indexes changed.
-  if ((drag_.kind == DragKind::Move || drag_.kind == DragKind::Resize) && !clipDragHolds()) {
-    const bool move = drag_.kind == DragKind::Move;
+  if ((drag_.kind == DragKind::Move || drag_.kind == DragKind::Resize || (drag_.kind == DragKind::Slide && drag_.changed)) && !clipDragHolds()) {
+    const char* const what = drag_.kind == DragKind::Move ? "Move" : drag_.kind == DragKind::Resize ? "Resize" : "Slide";
     cancelDrag();
-    ctx_.setStatus(move ? "Move stopped: the clips changed under it" : "Resize stopped: the clips changed under it");
+    ctx_.setStatus(std::string(what) + " stopped: the clips changed under it");
   }
   // T5.6: an audio handle drag edits the document itself (its own gesture); anything else ending the gesture (undo)
   // ends the drag.
@@ -921,7 +922,8 @@ Cursor Editor::cursorAt(Vec2 p) const {
   if (drag_.kind != DragKind::None) {
     switch (drag_.kind) {
       case DragKind::Move: return Cursor::Move;
-      case DragKind::Resize: return Cursor::ResizeEW;
+      case DragKind::Resize:
+      case DragKind::Slide: return Cursor::ResizeEW;
       case DragKind::Fade: return drag_.curve ? Cursor::ResizeNS : Cursor::ResizeEW;
       case DragKind::Gain: return Cursor::ResizeNS;
       default: return Cursor::Arrow;  // a time selection
@@ -1040,6 +1042,15 @@ void Editor::press(const PointerEvent& e) {
     return;
   }
 
+  // BR25.D (Live): Ctrl + Shift and a drag on the body slide what the clip plays under its bounds; a click toggles the clip in the
+  // selection, as with Ctrl alone.
+  if (h.clip && h.inBody && toggle && add) {
+    drag_.kind = DragKind::Slide;
+    drag_.pressed = h.ref;
+    drag_.origin = h.clip->start();
+    return;
+  }
+
   // BR25.D: where a click on the clip puts the marker, whatever part of it is hit: the division nearest the pointer; on the
   // title strip (BR.AD) the clip's start. In the body at the press, on a handle or an edge at the release without a drag.
   std::optional<Ticks> click;
@@ -1073,10 +1084,7 @@ void Editor::press(const PointerEvent& e) {
     const bool open = e.clickCount >= 2 && !toggle && !add;
     const bool was = selected(h.ref.clip);
     if (toggle) {
-      std::vector<doc::ClipRef> clips = sel_.clips;
-      if (was) std::erase_if(clips, [&](const doc::ClipRef& r) { return r.clip == h.ref.clip; });
-      else clips.insert(clips.begin(), h.ref);
-      setSelection(selectionOfClips(std::move(clips)), !was);
+      toggleClip(h.ref);
       if (was) return;  // toggled off: no drag
     } else if (add) {
       if (!was) {
@@ -1204,6 +1212,14 @@ void Editor::clicked(const Drag& d, Mods mods) {
   if (at) placeStart(*at);
 }
 
+void Editor::toggleClip(const doc::ClipRef& ref) {
+  const bool was = selected(ref.clip);
+  std::vector<doc::ClipRef> clips = sel_.clips;
+  if (was) std::erase_if(clips, [&](const doc::ClipRef& r) { return r.clip == ref.clip; });
+  else clips.insert(clips.begin(), ref);
+  setSelection(selectionOfClips(std::move(clips)), !was);
+}
+
 bool Editor::frozenTrack(doc::TrackId id) const {
   const doc::Track* t = doc::findTrackPtr(*ctx_.doc(), id);
   return t != nullptr && t->frozen;
@@ -1260,6 +1276,67 @@ void Editor::beginClipDrag(DragKind kind, const Hit& h) {
     drag_.minDt = 1 - minLen;
     drag_.maxDt = std::max<Ticks>(0, std::min(far - maxEnd, trimRight));
   }
+}
+
+// --- sliding the content (BR25.D) -------------------------------------------------------------------------------
+
+bool Editor::beginSlide() {
+  if (!selected(drag_.pressed.clip)) setSelection(selectionOfClips({drag_.pressed}), true);
+  for (const doc::ClipRef& r : sel_.clips)
+    if (frozenTrack(r.track)) {  // FZ.3
+      ctx_.refuseFrozen(r.track);
+      drag_ = {};
+      return false;
+    }
+  const doc::Project& p = *ctx_.doc();
+  // They stay in time with one another: together as far as each of them goes. A clip that plays all of its file has nothing
+  // to slide in and holds none of the others.
+  bool room = false;
+  for (const doc::ClipRef& r : sel_.clips) {
+    const doc::ClipSlot* c = findClip(p, r);
+    if (c == nullptr) continue;
+    drag_.clips.push_back({r, *c, rowOf(r.track)});
+    const doc::ops::SlideRange s = doc::ops::clipSlideRange(p, r);
+    if (s.lo == 0 && s.hi == 0) continue;
+    drag_.minDt = room ? std::max(drag_.minDt, s.lo) : s.lo;
+    drag_.maxDt = room ? std::min(drag_.maxDt, s.hi) : s.hi;
+    room = true;
+  }
+  if (drag_.clips.empty()) {
+    drag_ = {};
+    return false;
+  }
+  if (!room) ctx_.setStatus(drag_.clips.size() == 1 ? "The clip plays all of its file: there is nothing to slide in" : "The clips play all of their files: there is nothing to slide in");
+  std::sort(drag_.clips.begin(), drag_.clips.end(), [](const DragClip& a, const DragClip& b) { return a.ref.clip.value < b.ref.clip.value; });
+  for (const ArrangementRow& r : geo().rows()) drag_.rowIds.push_back(r.id);
+  return true;
+}
+
+void Editor::slide() {
+  const doc::Project& p = *ctx_.doc();
+  for (DragClip& c : drag_.clips) {
+    const doc::ops::ClipSlid s = doc::ops::slidClip(p, c.ref, drag_.dt);
+    c.slid = {c.clip.start(), c.clip.length(), s.contentStart, s.audio};
+  }
+  damageSlide();
+}
+
+void Editor::damageSlide() {
+  if (drag_.clips.size() <= kMaxPreviewRects) {
+    for (const DragClip& c : drag_.clips) damageClip(c.ref);  // (on every surface that shows it)
+    return;
+  }
+  double t0 = 0, t1 = 0;
+  if (spanOf(sel_, t0, t1)) damageRows(sel_, t0, t1, false);
+}
+
+ClipGeom Editor::geomOf(const doc::ClipSlot& c) const {
+  if (drag_.kind == DragKind::Slide && drag_.dt != 0 && selected(c.id)) {
+    const auto it = std::lower_bound(drag_.clips.begin(), drag_.clips.end(), c.id.value,
+                                     [](const DragClip& a, uint32_t id) { return a.ref.clip.value < id; });
+    if (it != drag_.clips.end() && it->ref.clip == c.id) return it->slid;
+  }
+  return {c.start(), c.length(), c.clip ? c.clip->contentStart : 0};
 }
 
 // Off: the window of source frames may grow until it meets the file's start or end (a reversed clip's left edge shows
@@ -1403,8 +1480,23 @@ void Editor::dragTo(const PointerEvent& e) {
   const TimeAxis ax = geo().axis(drag_.pressRow);
   const Ticks raw = static_cast<Ticks>(std::llround(ax.tick(e.pos.x) - ax.tick(drag_.press.x)));
   const Grid g = grid();
-  // SW.7 (SW-A-12): Shift held = off the grid (read live: it can come and go during the drag).
-  const Ticks dt = std::clamp(g.snapping() && !mod::snapFree(e.mods, e.pos.x - drag_.press.x, scale) ? g.snapDelta(drag_.origin, raw) : raw, drag_.minDt, drag_.maxDt);
+  // SW.7 (SW-A-12): Shift held = off the grid (read live: it can come and go during the drag). BR25.D: Shift is part of the
+  // Slide gesture; there it is Alt, as in Live.
+  const bool free = drag_.kind == DragKind::Slide ? (e.mods & mod::kAlt) != 0 : mod::snapFree(e.mods, e.pos.x - drag_.press.x, scale);
+  const Ticks want = g.snapping() && !free ? g.snapDelta(drag_.origin, raw) : raw;
+  if (drag_.kind == DragKind::Slide) {
+    // Until it goes as far as a step it is a click whose hand slipped: the selection stays, and release() toggles the clip.
+    if (!drag_.changed) {
+      if (want == 0 || !beginSlide()) return;
+      drag_.changed = true;
+    }
+    if (const Ticks to = std::clamp(want, drag_.minDt, drag_.maxDt); to != drag_.dt) {
+      drag_.dt = to;
+      slide();
+    }
+    return;
+  }
+  const Ticks dt = std::clamp(want, drag_.minDt, drag_.maxDt);
   int32_t drow = drag_.drow;
   bool copy = false;
   if (drag_.kind == DragKind::Move) {
@@ -1435,7 +1527,7 @@ void Editor::dragTo(const PointerEvent& e) {
 }
 
 void Editor::modsChanged(Mods m) {
-  if (drag_.kind != DragKind::Move || !drag_.moved) return;
+  if ((drag_.kind != DragKind::Move && drag_.kind != DragKind::Slide) || !drag_.moved) return;
   ui::PointerEvent e;
   e.type = PointerType::Move;
   e.mods = m;
@@ -1531,6 +1623,13 @@ void Editor::release(const PointerEvent& e) {
     if (!d.changed) clicked(d, e.mods);
     return;
   }
+  if (drag_.kind == DragKind::Slide) {
+    if (drag_.changed) return commitDrag();
+    const doc::ClipRef ref = drag_.pressed;  // a click
+    drag_ = {};
+    toggleClip(ref);
+    return;
+  }
   // BR25.D: a press on an edge or a title that slipped past the click slop and moved nothing is a click too.
   if (!drag_.moved || (drag_.kind != DragKind::Range && !drag_.changed)) {
     const Drag d = drag_;
@@ -1566,6 +1665,11 @@ void Editor::cancelDrag() {
   if (drag_.kind == DragKind::Fade || drag_.kind == DragKind::Gain) {  // Esc: back to where the gesture began
     drag_ = {};
     if (ctx_.store().inGesture()) (void)ctx_.store().cancelGesture();
+    return;
+  }
+  if (drag_.kind == DragKind::Slide) {
+    if (drag_.dt != 0) damageSlide();
+    drag_ = {};
     return;
   }
   const bool clipDrag = drag_.moved && drag_.kind != DragKind::Range;
@@ -1611,12 +1715,12 @@ void Editor::commitDrag() {
     (void)apply(doc::ops::moveClips(p, ids, moves, o), d.copy ? "Copy" : "Move", true);
     return;
   }
-  if (d.kind == DragKind::Resize && d.dt != 0) {
-    std::vector<doc::ClipRef> refs;
-    refs.reserve(d.clips.size());
-    for (const DragClip& c : d.clips) refs.push_back(c.ref);
-    (void)apply(doc::ops::resizeClips(p, ids, refs, d.edge, d.dt), "Resize", true);
-  }
+  if (d.dt == 0) return;
+  std::vector<doc::ClipRef> refs;
+  refs.reserve(d.clips.size());
+  for (const DragClip& c : d.clips) refs.push_back(c.ref);
+  if (d.kind == DragKind::Resize) (void)apply(doc::ops::resizeClips(p, ids, refs, d.edge, d.dt), "Resize", true);
+  else if (d.kind == DragKind::Slide) (void)apply(doc::ops::slideClipContents(p, refs, d.dt), "Slide", false);
 }
 
 // --- edits --------------------------------------------------------------------------------------------------

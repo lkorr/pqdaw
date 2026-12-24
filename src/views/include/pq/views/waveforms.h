@@ -30,7 +30,7 @@
 // clip player offline: pq/app/clip_waves.h), installed with setClipRenderer; the views only ask, cache and draw.
 //
 //   rendered(...)   the clip's rendered waveform for its content key (clipRenderKey + the sample's path + the render
-//                   config), or, while it renders, an older render of the same clip with the same bounds (`stale`), or
+//                   config), or, while it renders, an older render of the same clip with the same bounds and start marker (`stale`), or
 //                   nothing (the caller draws the mapped source peaks). The first call for a key queues a render.
 //   debounce        a render starts kRenderDebounce after the clip's key last changed (a knob drag renders once it
 //                   pauses); a newer key of the same clip replaces its queued job and cancels its running one.
@@ -132,7 +132,7 @@ struct PartialWave {
 };
 struct RenderedLookup {
   const RenderedWave* wave = nullptr;  // null: draw the mapped source peaks
-  bool stale = false;                  // `wave` is an older render of the clip (same bounds)
+  bool stale = false;                  // `wave` is an older render of the clip (same bounds, same start marker)
   bool rendering = false;              // this key's render is queued or running
   const PartialWave* partial = nullptr;  // BR.V: the parts of this key's render that arrived (drawn over `wave` / the source)
 };
