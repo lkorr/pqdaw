@@ -546,15 +546,24 @@ PrintPicture::Change PrintPicture::sync(ui::TexturePool* pool, PrintStore& store
   bool more = false;
   uint64_t recoloured = 0;
   // From the tile on that the last look had no time for: while something changes at every frame (a drag), all of the view
-  // gets its turn.
-  size_t turned = 0;
-  if (look != Look::None && resume_ >= 0) {
-    for (size_t i = 0; i < tiles_.size() && turned == 0; ++i)
-      if (tiles_[i].first + pieces[tiles_[i].piece].shift == resume_) turned = i;
+  // gets its turn. Before them, every time, those around the hand.
+  const auto placeOf = [&](const Tile& t) { return t.first + pieces[t.piece].shift; };
+  size_t lead = 0, turned = 0;
+  if (look != Look::None && hand_) {
+    const int64_t at = static_cast<int64_t>(std::floor(hand_->tick / node)) + hand_->shift;
+    const auto near_ = [&](const Tile& t) { return std::abs(placeOf(t) + kTile / 2 - at) < kAroundHand; };
+    const auto a = std::find_if(tiles_.begin(), tiles_.end(), near_), b = std::find_if_not(a, tiles_.end(), near_);
+    lead = static_cast<size_t>(b - a);
+    std::rotate(tiles_.begin(), a, b);
   }
+  if (look != Look::None && resume_ >= 0) {
+    const auto rest = tiles_.begin() + static_cast<std::ptrdiff_t>(lead), on = std::find_if(rest, tiles_.end(), [&](const Tile& t) { return placeOf(t) >= resume_; });
+    if (on != tiles_.end()) turned = static_cast<size_t>(on - rest);
+  }
+  const uint32_t most = hand_ ? kHurriedCells : kFrameCells;
   if (look != Look::None) resume_ = -1;
   for (size_t i = 0; i < tiles_.size(); ++i) {
-    const Tile& tile = tiles_[(i + turned) % tiles_.size()];
+    const Tile& tile = tiles_[i < lead ? i : lead + (i - lead + turned) % (tiles_.size() - lead)];
     const int64_t t = tile.first, a = tile.from, b = tile.to;
     shift_ = pieces[tile.piece].shift;
     uint64_t missing = 0, stale = 0, dull = 0;
@@ -569,7 +578,7 @@ PrintPicture::Change PrintPicture::sync(ui::TexturePool* pool, PrintStore& store
     uint64_t todo = missing;
     if ((stale | dull) == 0 || look == Look::None) {
       dull = 0;
-    } else if (recoloured < kFrameCells) {
+    } else if (i < lead || recoloured < most) {
       todo |= stale;
     } else {
       dull = 0;
@@ -578,9 +587,10 @@ PrintPicture::Change PrintPicture::sync(ui::TexturePool* pool, PrintStore& store
     dull &= ~todo;
     if ((todo | dull) == 0) continue;
     const uint32_t cells = todo != 0 ? compose(store, view, t, todo, stamp) : 0;
-    if ((todo & stale) != 0) recoloured += cells;
+    if ((todo & stale) != 0 && i >= lead) recoloured += cells;
     for (uint64_t m = dull; m != 0; m &= m - 1) {
-      recoloured += light(t + std::countr_zero(m), static_cast<size_t>(std::countr_zero(m)));
+      const uint32_t took = light(t + std::countr_zero(m), static_cast<size_t>(std::countr_zero(m)));
+      if (i >= lead) recoloured += took;
       ++stats_.lit;
     }
     todo |= dull;
@@ -595,7 +605,7 @@ PrintPicture::Change PrintPicture::sync(ui::TexturePool* pool, PrintStore& store
         const uint32_t took = marking_.over(t0, t1, texels_.data() + place, layer_.data() + place, laid);
         if (laid) strokes |= m & ~(m - 1);
         at(n).did = marking_.did(t0, t1);
-        if (((stale | dull) >> std::countr_zero(m) & 1u) != 0) recoloured += took;
+        if (((stale | dull) >> std::countr_zero(m) & 1u) != 0 && i >= lead) recoloured += took;
       }
     }
     if (texture_ != 0) {

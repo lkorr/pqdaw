@@ -116,6 +116,8 @@ public:
   // What is only being painted has a mark too while it is turned, also with them off: it says where the brush is at work, which the
   // land alone does not where nothing sounds. setMarked(): the EQs whose they are, of every source that is seen and of what they go into.
   void setMarks(MarkLook look, doc::DeviceId lines);
+  // VS.23: a point is dragged, and the display wants a frame sooner than all that it changes can be drawn again (PrintPicture::hurry).
+  bool hurries() const;
   void setMarked(std::vector<EqMarks::Layer> eqs) { picture_.setMarked(std::move(eqs)); }
   // What the box beside the pointer says (empty: there is none), and where it is.
   std::span<const PointerLine> pointerLines() const noexcept { return pointed_; }

@@ -12,7 +12,7 @@
 //   composing  a column is composed (print_compose.h) when it comes into view, when one of the shown sources printed it
 //              anew (its stamps), or when what is shown changed (setSources: the set, a colour, a hover, an edit that
 //              outdates it). Only those columns, only then. What merely changed its looks is spread over frames
-//              (kFrameCells a look); what is missing never waits.
+//              (kFrameCells a look; around a hand that drags something on a fast display first, hurry()); what is missing never waits.
 //   the paint EQ (VS.4)   a print holds what was heard, the EQ of that moment included. Source::then says which gain that
 //              was, by the revision a column was printed at, Source::now what it is now; the column is drawn as printed ×
 //              now / then (power, row by row, at the column's ticks). So an edit of the EQ is seen at once, without playing,
@@ -47,6 +47,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -218,8 +219,18 @@ public:
 
   static constexpr uint32_t kFrameCells = 240u << 10;  // cells a look recolours at most (about 3 ms)
 
+  // VS.23: a point is dragged here (a tick of a Piece with this shift) while a frame is short: every look recolours what is around it, and
+  // of the rest, in turn, kHurriedCells. Null: no hurry.
+  struct Hand {
+    double tick = 0.0;
+    int64_t shift = 0;
+  };
+  void hurry(std::optional<Hand> hand) noexcept { hand_ = hand; }
+  static constexpr uint32_t kHurriedCells = 45u << 10;
+
 private:
   static constexpr uint32_t kTile = 64;         // columns composed together
+  static constexpr int64_t kAroundHand = kTile;  // columns from a tile's middle to the hand: its own tile and the nearer one beside it
   static constexpr uint32_t kColumnCells = 60;  // what a column costs beside its cells
   static constexpr uint32_t kRatioCells = 20;   // a gain made for one column, beside what the RowGain says
   static constexpr uint32_t kLightCells = 20;   // lighting a mixed column
@@ -333,6 +344,7 @@ private:
   std::vector<Tile> tiles_;    // sync()
   std::vector<std::pair<int64_t, int64_t>> looked_;
   std::vector<TickSpan> changes_;
+  std::optional<Hand> hand_;   // hurry()
   int64_t resume_ = -1;        // the tile the last look had no more time for, by its place in the ring's row (−1: it was through)
   uint32_t looks_ = 1;         // rises when every column's looks changed
   std::vector<Column> ring_;   // a power of two

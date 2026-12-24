@@ -387,6 +387,13 @@ bool TurnView::read(PrintPicture::Look look, double from, double to) {
     if (look != PrintPicture::Look::Near) continue;
     if (const double a = std::max(from, p.from), b = std::min(to, p.to); b > a) near_.push_back({p.song(a), p.song(b)});
   }
+  std::optional<PrintPicture::Hand> hand;
+  if (hand_ && !pieces_.empty() && pane_.hurries()) {
+    const double box = boxAt(2.0f * (hand_->x - static_cast<float>(pane_.plotRect().x)) / static_cast<float>(std::max(1, pane_.plotRect().w)) - 1.0f);
+    const Piece& p = pieces_[pieceAt(box)];
+    hand = PrintPicture::Hand{p.song(box), p.columns};
+  }
+  picture_.hurry(hand);
   const PrintPicture::Change c = picture_.sync(t->resources()->images, port_.prints(), parts_, pane_.devicePxPerTick(), look, near_);
   if (c.any()) {
     if (per_ > 0) {

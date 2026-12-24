@@ -890,6 +890,47 @@ TEST_CASE("visualizer land: a dragged line follows the pointer once a frame") {
   CHECK(s.steps() == steps + 1);
 }
 
+// VS.23: on a display that wants a frame in less than 10 ms the picture is made again in parts while a line is dragged (PrintPicture::hurry):
+// where the hand is at once. Not with a brush, not on a slow display; let go, all of it is as it is now.
+TEST_CASE("visualizer land: on a fast display a dragged line hurries, and nothing else does") {
+  for (const char* view : {"turned", "flat"})
+    for (const auto& [tool, hz, hurries] : {std::tuple{PlotMode::EqLine, 144.0, true}, {PlotMode::EqLine, 60.0, false}, {PlotMode::EqBrush, 144.0, false}, {PlotMode::Find, 144.0, false}}) {
+      CAPTURE(view); CAPTURE(static_cast<int>(tool)); CAPTURE(hz);
+      Playing s;
+      s.start(tool);
+      s.to(view);
+      s.d.tree().setReadoutRefresh(1.0 / hz, -1.0);
+      const IRect r = s.w->print().rect();
+      const Vec2 p{static_cast<float>(r.x) + 0.45f * static_cast<float>(r.w), static_cast<float>(r.y) + 0.62f * static_cast<float>(r.h)};
+      s.d.move(p);
+      CHECK_FALSE(s.w->print().hurries());
+      const std::optional<Land::Place> from = s.turn().on() ? s.turn().ground().under(p) : std::nullopt;
+      REQUIRE(from.has_value() == s.turn().on());
+      s.d.down(p);
+      const PrintPicture& picture = s.w->print().picture();
+      int wrong = 0;
+      for (int i = 0; i < 24; ++i) {
+        const Vec2 q{p.x, p.y + 12.0f + static_cast<float>(i)};
+        s.d.move(q);
+        s.frames(1);
+        CHECK(s.w->print().hurries() == hurries);
+        if (tool != PlotMode::EqLine) continue;
+        const TurnView::Window& w = s.turn().window();
+        const double at = from ? w.t0 + 0.5 * (static_cast<double>(s.turn().ground().led(q, *from).T) + 1.0) * (w.t1 - w.t0) : s.w->print().tickAtX(q.x);
+        wrong += picture.upToDate(static_cast<int64_t>(at / picture.columnTicks())) ? 0 : 1;
+      }
+      CHECK(wrong == 0);
+      s.d.up({p.x, p.y + 36.0f});
+      CHECK_FALSE(s.w->print().hurries());
+      s.landed();
+      s.frames(8);
+      if (std::string(view) == "flat") continue;
+      const double back = std::max(s.turn().window().t0, 0.0), to = s.turn().window().now - 2.0 * static_cast<double>(kBar) / 4.0;
+      for (double t = back; t < to; t += 7.0 * picture.columnTicks()) wrong += picture.upToDate(static_cast<int64_t>(t / picture.columnTicks())) ? 0 : 1;
+      CHECK(wrong == 0);
+    }
+}
+
 TEST_CASE("visualizer land: a line that is held still while the song plays keeps its frequency") {
   Playing s;
   s.start(PlotMode::EqLine);
