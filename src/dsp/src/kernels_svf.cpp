@@ -10,6 +10,11 @@
 //     design in double per frame on ramps, LFOs and a new cutoff every frame (tests/dsp/test_svf_moving.cpp); the few
 //     points its floats do not reach are designed in double (`patchExact`). The design is not kept: a filter that comes
 //     to rest gets its exact one.
+//   - VS.40: a 1-lane call whose cutoff, q and gain are each ONE LINE from the frame before it to its last frame (a param
+//     ramp: what automation gives a filter): eight designs over up to 256 frames and the coefficients in a line between
+//     them (svf_glide.h). The state keeps the coefficients it ended on (primed = kGliding): the next line goes on there.
+//   - VS.40: a 1-lane filter that does nothing in every frame of a call rests: a bell or a shelf at 0 dB, a low pass from 20 kHz on, a high
+//     pass at 0 Hz: its input copied, its states 0 (Svf::Rest; the passes fade in and out of it).
 //   - any other audio-rate call (shelves, a cascade in double, lanes of different modes), EQ.1b: a lane whose
 //     inputs move ON A LINE (each input's second difference ≤ kSegTol of its value: a param ramp, a linear sweep) runs
 //     a RAMP SEGMENT: designs at the inputs kSegLen / 2 and kSegLen frames ahead on that line, and the six kernel
@@ -60,7 +65,8 @@
 //
 // Any split of a block into calls gives the same bits: designs and segments depend only on each frame's inputs and the
 // ones before it (kept in the state), states are kept exactly between calls, and the per-call guard below only
-// touches non-finite or runaway states.
+// touches non-finite or runaway states. (Except VS.40's: the frames a line is designed at depend on where the call starts and,
+// in svfChain, on the section's place in its row. The sound is the same within svf_glide.h's bound.)
 //
 // Denormals: FTZ / DAZ on the audio threads flush the decaying states to 0; a state that became NaN or ±inf (a NaN
 // input) or exceeds 1e30 is reset to 0 at the end of the call, so one bad sample does not silence the filter forever.
@@ -74,6 +80,7 @@
 #include "kernels_common.h"
 #include "pq/core/tap_ring.h"
 #include "pq/dsp/svf_design.h"
+#include "svf_glide.h"
 #include "svf_moving.h"
 
 namespace pq::dsp::detail {
@@ -1346,6 +1353,338 @@ struct Svf {
     guard<S>(st, k.count);
   }
 
+  // ---- VS.40: one-lane calls whose coefficients glide, side by side (svf_glide.h) ----------------------------------------------
+  // SvfState::primed of a lane whose coefficients are those of its last frame although they are no exact design (what a glide
+  // leaves): the next one goes on from them. Every other path sets 1.
+  static constexpr uint32_t kGliding = 2;
+  // ... and of a lane that rests (Rest): its states are 0 and it has no coefficients.
+  static constexpr uint32_t kResting = 3;
+
+  // What a call of one lane does over its frames.
+  enum class Part : uint8_t {
+    Alone,   // its kernel's business: the row can't run it (a shelf that moves, inputs too fast for designs frames apart, ...)
+    Still,   // its cutoff, Q and gain stand
+    Glides,  // each of them stands or goes in a line, and designs a few frames apart, the coefficients in a line between them,
+             // are the same filter to an ear
+    Rests,   // its output is its input (Rest::Yes)
+  };
+  struct RowCall {
+    MovingCall call;
+    LaneKey key;
+    Part part;
+    float was[3], slope[3];  // Glides: cutoff, Q and gain in the frame before the call, and what they gain per frame
+    uint32_t chunk;          // ... the frames eight designs reach over
+  };
+  static bool isShelf(SvfMode m) noexcept { return m == SvfMode::LowShelf || m == SvfMode::HighShelf; }
+
+  // Whether the frames of a control (`spl`: one value for all) all hold.
+  template <class Holds>
+  static bool always(const float* p, bool spl, uint32_t frames, const Holds& holds) noexcept {
+    if (spl) return holds(_mm256_broadcast_ss(p)) == 0xFF;
+    uint32_t i = 0;
+    for (; i + 8 <= frames; i += 8)
+      if (holds(_mm256_loadu_ps(p + i)) != 0xFF) return false;
+    for (; i < frames; ++i)
+      if (holds(_mm256_broadcast_ss(p + i)) != 0xFF) return false;
+    return true;
+  }
+  // A filter that does nothing rests: a bell or a shelf at exactly 0 dB, and one that is open, a low pass from 20 kHz on or a high pass at
+  // 0 Hz, in every frame of a call. Its output is its input and its states are 0. At 0 dB a bell is its input too, so it comes and goes by
+  // itself; an open pass is not quite (a low pass at 20 kHz takes 1.2 dB off 15 kHz; a high pass keeps the offset it had when its cutoff
+  // reached 0): between its rest and its work it fades for 10 ms, over as many calls as that takes (fadeOf). A feedback loop's filter, one
+  // frame a call, never rests.
+  enum class Rest : uint8_t { No, Yes, Fades };
+  static constexpr float kOpenHz = 19999.0f;  // (20 kHz but for the rounding of the curve that gives it; VS.42's svfOpen says the same)
+  // How far a pass is on its way to rest, in frames: 0 it works, fadeFrames() it rests. (1 lane: a word no other lane needs.)
+  static uint32_t& fadeOf(SvfState& st) noexcept { return st.len[1]; }
+  static uint32_t fadeFrames(const SvfState& st) noexcept { return static_cast<uint32_t>(std::max(64.0f, 0.01f * st.sampleRate[0])); }
+  static bool isOpen(const KernelArgs& a, const LaneKey& k, uint32_t splMask) noexcept {  // (a kernel knows its mask, the args may not)
+    const auto all = [&](uint32_t in, const auto& holds) { return always(a.in[in], splBit(splMask, in), a.frames, holds); };
+    if (k.gainMode) return all(3, [](__m256 v) { return _mm256_movemask_ps(_mm256_cmp_ps(v, _mm256_set1_ps(1.0f), _CMP_EQ_OQ)); });
+    if (k.mode == SvfMode::Lowpass) return all(1, [](__m256 v) { return _mm256_movemask_ps(_mm256_cmp_ps(v, _mm256_set1_ps(kOpenHz), _CMP_GE_OQ)); });
+    return k.mode == SvfMode::Highpass && all(1, [](__m256 v) { return _mm256_movemask_ps(_mm256_cmp_ps(v, _mm256_setzero_ps(), _CMP_LE_OQ)); });
+  }
+  static Rest restOf(const KernelArgs& a, const LaneKey& k, uint32_t splMask) noexcept {
+    const SvfState& st = *static_cast<const SvfState*>(a.state);
+    const bool rested = st.primed[0] == kResting, fading = st.len[1] != 0;
+    if (a.frames < svfglide::kPoints && !rested && !fading) return Rest::No;
+    const bool open = isOpen(a, k, splMask), pass = k.mode == SvfMode::Lowpass || k.mode == SvfMode::Highpass;
+    if (!pass) return open ? Rest::Yes : Rest::No;
+    if (open) return rested || st.primed[0] == 0 ? Rest::Yes : Rest::Fades;
+    return fading ? Rest::Fades : Rest::No;
+  }
+
+  // How many frames of a call eight designs may reach over, 0: a design per frame. Between two designs r apart (relative) the coefficients
+  // are r² / 8 from their curve. For Q and gain that is the error itself; for the cutoff it detunes the filter, which its poles' Q turns into
+  // an error of its sound: the reach falls with √Q, the sections' summed for a cascade, a boosting bell's times √gain (its poles').
+  // The sound stays within -90 dB of a design per frame (tests/dsp/test_svf_glide.cpp).
+  static uint32_t chunkOf(const RowCall& r, uint32_t frames) noexcept {
+    float step[3], high[3];
+    for (uint32_t i = 0; i < 3; ++i) {
+      const float a = std::fabs(r.was[i]), b = std::fabs(r.was[i] + r.slope[i] * static_cast<float>(frames));
+      high[i] = std::max(a, b);
+      step[i] = r.slope[i] == 0.0f ? 0.0f : std::fabs(r.slope[i]) / std::min(a, b);
+    }
+    const float n = static_cast<float>(r.key.count), q = std::min(high[1], 100.0f);
+    const float poles = r.key.mode == SvfMode::Bell ? q * std::sqrt(std::max(high[2], 1.0f))
+                        : uniformMode(r.key.mode)   ? q * n
+                                                    : q * svfmoving::topScale(r.key.count) + 0.7f * (n - 1.0f);
+    const float reach = std::min(svfglide::kStep, svfglide::kDetune / std::sqrt(std::max(poles, 0.5f)));
+    for (uint32_t chunk = svfglide::kChunk; chunk >= svfglide::kLeastChunk; chunk /= 2) {
+      const float apart = static_cast<float>(std::min(frames, chunk)) / static_cast<float>(svfglide::kPoints);
+      if (step[0] * apart <= reach && step[1] * apart <= svfglide::kStep && step[2] * apart <= svfglide::kStep) return chunk;
+    }
+    return 0;
+  }
+
+  // Whether a 1-lane call that neither rests nor stands glides; fills in how.
+  static bool glides(const KernelArgs& a, RowCall& r) noexcept {
+    const SvfState& st = *r.call.st;
+    if (isShelf(r.key.mode) || r.key.count > svfglide::kSlots || a.frames < svfglide::kPoints) return false;
+    for (uint32_t i = 0; i < 3; ++i) {
+      r.slope[i] = 0.0f;
+      if (i == 2 && !r.key.gainMode) {
+        r.was[2] = 1.0f;
+        continue;
+      }
+      const float* const p = r.call.in[1 + i];
+      r.was[i] = st.primed[0] != 0 ? st.prev[i][0] : p[0];
+      if (r.call.by[1 + i] == 0) {
+        if (!same(p[0], r.was[i])) return false;  // (a jump between two blocks)
+        continue;
+      }
+      if (!svfglide::lineOf(p, r.was[i], a.frames, r.slope[i])) return false;
+    }
+    r.chunk = chunkOf(r, a.frames);
+    return r.chunk != 0;
+  }
+
+  // Whether call `a` glides or rests just as r (call b, whose x is a Blk) does: a band's other channel, which reads the same lanes.
+  static bool alsoPart(const KernelArgs& a, const KernelArgs& b, const RowCall& r) noexcept {
+    if ((r.part != Part::Glides && r.part != Part::Rests) || ((a.splMask ^ b.splMask) & 0x7Fu) != 0) return false;
+    for (uint32_t i = 1; i < 7; ++i)
+      if (a.in[i] != b.in[i]) return false;
+    const SvfState &sa = *static_cast<const SvfState*>(a.state), &sb = *r.call.st;
+    if (sa.sections[0] != sb.sections[0] || !same(sa.sampleRate[0], sb.sampleRate[0]) || sa.primed[0] != sb.primed[0] || sa.len[1] != sb.len[1]) return false;
+    return sa.primed[0] == 0 || (same(sa.prev[0][0], sb.prev[0][0]) && same(sa.prev[1][0], sb.prev[1][0]) && same(sa.prev[2][0], sb.prev[2][0]));
+  }
+
+  // What call `a` (its state one lane) does, without changing its state.
+  static void partOf(const KernelArgs& a, RowCall& r) noexcept {
+    const SvfState& st = *static_cast<const SvfState*>(a.state);
+    const uint32_t cap = st.sections[0] < 1 ? 1u : st.sections[0] > kSvfStateSections ? kSvfStateSections : st.sections[0];
+    r.call = movingCall(a, 1, a.splMask);
+    r.key = laneKey(a.in[4][0], a.in[5][0], a.in[6][0], cap);
+    r.part = Part::Alone;
+    const Rest rest = restOf(a, r.key, a.splMask);
+    if (rest != Rest::No) {
+      if (rest == Rest::Yes && r.call.by[0] != 0) r.part = Part::Rests;
+    } else if ((a.splMask & 0xEu) == 0xEu || atRest<S1>(st, a, r.key.gainMode ? 1u : 0u, a.splMask)) {
+      if (r.key.count == 1) r.part = Part::Still;
+    } else if (r.call.by[0] != 0 && glides(a, r)) {
+      r.part = Part::Glides;
+    }
+  }
+
+  // The state of a filter that rests. It starts from silence when it wakes: what a bell or a shelf adds to its input begins at nothing at
+  // 0 dB, so what the states lack fades in with the gain. (Left as they were, they would play the last sound the filter heard.)
+  static void rest(SvfState& st, const LaneKey& k) noexcept {
+    for (uint32_t s = 0; s < k.count; ++s) _mm_storeu_ps(Layout<1>::at(st, s, kIc1, 0), _mm_setzero_ps());  // (both, in either precision)
+    st.exact[0] = st.rem[0] = 0;
+    st.primed[0] = kResting;
+    fadeOf(st) = k.gainMode ? 0u : fadeFrames(st);
+  }
+  // The state after a call that rested. (Before anything is written: the call's output may take the buffer of an input.)
+  static void restState(const MovingCall& c, const LaneKey& k, uint32_t frames) noexcept {
+    if (c.st->key[0] != k.key) takeKey<1>(*c.st, 0, k);
+    remember<S1>(c, frames, k.gainMode);
+    rest(*c.st, k);
+  }
+  // A pass's call between its rest and its work: the filter runs, and its output is blended with its input, along s·s·(3 − 2s): no corner.
+  static __declspec(noinline) void crossfade(const KernelArgs& a, const LaneKey& k, KernelFn filter, uint32_t splMask) noexcept {
+    constexpr uint32_t kPiece = 256;
+    SvfState& st = *static_cast<SvfState*>(a.state);
+    const bool open = isOpen(a, k, splMask), spl = splBit(splMask, 0);
+    if (st.primed[0] == kResting) st.primed[0] = 1;
+    const uint32_t length = fadeFrames(st);
+    const float inv = 1.0f / static_cast<float>(length);
+    alignas(32) float x[kPiece];
+    for (uint32_t t0 = 0; t0 < a.frames; t0 += kPiece) {
+      const uint32_t n = std::min(kPiece, a.frames - t0);
+      const float* in[7];
+      for (uint32_t i = 0; i < 7; ++i) in[i] = a.in[i] + (i > 3 || splBit(splMask, i) ? 0u : t0);  // (mode, stages, prewarp: one for all frames)
+      float* const out[1] = {a.out[0] + t0};
+      KernelArgs piece = a;
+      piece.in = in, piece.out = out, piece.frames = n;
+      for (uint32_t t = 0; t < n; ++t) x[t] = in[0][spl ? 0u : t];
+      filter(piece);
+      uint32_t at = std::min(fadeOf(st), length);
+      for (uint32_t t = 0; t < n; ++t) {
+        at = open ? std::min(at + 1, length) : at - (at != 0 ? 1u : 0u);
+        const float s = static_cast<float>(at) * inv;
+        out[0][t] = at == length ? x[t] : out[0][t] + s * s * (3.0f - 2.0f * s) * (x[t] - out[0][t]);
+      }
+      fadeOf(st) = at;
+    }
+    if (fadeOf(st) == length) rest(st, k);
+  }
+
+  // The coefficients of section s at eight points (cutoffs, Qs, gains).
+  template <SvfMode kMode>
+  static __declspec(noinline) svfmoving::Coefs8 designSection(const SvfState& st, const LaneKey& k, uint32_t s, const __m256 (&v)[3]) noexcept {
+    const MovingDesign<kMode> d(st, k);
+    const auto o = d.own(v[1], v[2]);
+    return d.section(o, d.at(o, v[0], 0xFFu), MovingDesign<kMode>::kRepeats ? 0 : s);
+  }
+  static void designPoints(const SvfState& st, const LaneKey& k, uint32_t s, const __m256 (&v)[3], __m256 (&to)[6]) noexcept {
+    svfmoving::Coefs8 c{};
+    switch (k.mode) {
+      case SvfMode::Lowpass: c = designSection<SvfMode::Lowpass>(st, k, s, v); break;
+      case SvfMode::Highpass: c = designSection<SvfMode::Highpass>(st, k, s, v); break;
+      case SvfMode::Bandpass: c = designSection<SvfMode::Bandpass>(st, k, s, v); break;
+      case SvfMode::Notch: c = designSection<SvfMode::Notch>(st, k, s, v); break;
+      case SvfMode::Bell: c = designSection<SvfMode::Bell>(st, k, s, v); break;
+      case SvfMode::Allpass: c = designSection<SvfMode::Allpass>(st, k, s, v); break;
+      case SvfMode::LowShelf:
+      case SvfMode::HighShelf: break;  // (they do not glide)
+    }
+    to[0] = c.d1, to[1] = c.b1, to[2] = c.b2, to[3] = c.m0, to[4] = c.h1, to[5] = c.h2;
+  }
+
+  // A call's place in a row: its first section and its channel. `mono`: both channels.
+  struct RowPlace {
+    const RowCall* call;
+    uint32_t slot, channel;
+    bool mono;
+  };
+
+  // Whether b's designs are a's: the channels of a band, which read the same lanes.
+  static bool sameDesigns(const RowCall& a, const RowCall& b) noexcept {
+    if (a.part != Part::Glides || b.part != Part::Glides || a.key.key != b.key.key || a.key.count != b.key.count) return false;
+    for (uint32_t i = 0; i < 3; ++i)
+      if (!same(a.was[i], b.was[i]) || !same(a.slope[i], b.slope[i])) return false;
+    return same(a.call.st->sampleRate[0], b.call.st->sampleRate[0]);
+  }
+
+  // The calls of `at` (in the order of their slots, a slot's channels next to each other), each Still or Glides, over the row r, whose
+  // slots, x and taps are set.
+  static void runRow(svfglide::Row& r, const RowPlace* at, uint32_t n, uint32_t frames) noexcept {
+    using Ly = Layout<1>;
+    const uint32_t vecs = r.vecs();
+    for (uint32_t v = 0; v < vecs; ++v) {
+      _mm256_store_ps(r.ic1[v], _mm256_setzero_ps());
+      _mm256_store_ps(r.ic2[v], _mm256_setzero_ps());
+      for (uint32_t f = 0; f < 6; ++f) _mm256_store_ps(r.c[0][v][f], _mm256_setzero_ps());
+    }
+    bool moves = false;
+    uint32_t chunk = svfglide::kChunk;
+    for (uint32_t i = 0; i < n; ++i) {
+      const RowCall& c = *at[i].call;
+      const LaneKey& k = c.key;
+      SvfState& st = *c.call.st;
+      if (st.precision[0] != 0) switchPrecision<1>(st, k.count, false);
+      st.precision[0] = 0;
+      const uint32_t apart = uniformMode(k.mode) ? 0u : 1u;  // (CP.1: a uniform cascade keeps section 0's)
+      bool kept = true;                                      // the state holds the coefficients of the frame before
+      if (c.part == Part::Still) {
+        settle<1>(st, 0, k, {{c.call.in[1][0], c.call.in[2][0], k.gainMode ? c.call.in[3][0] : 1.0f}}, frames, apart != 0 ? k.count : 1u);
+      } else {
+        moves = true, chunk = std::min(chunk, c.chunk);
+        if (st.key[0] != k.key) {
+          takeKey<1>(st, 0, k);
+          kept = false;
+        } else {  // (at exactly 0 dB an exact design is the identity, which has no poles to go on from)
+          kept = st.primed[0] == kGliding || (st.primed[0] != 0 && st.exact[0] != 0 && st.rem[0] == 0 && !(k.gainMode && st.gain[0] == 1.0f));
+        }
+      }
+      for (uint32_t s = 0; s < k.count; ++s) {
+        const uint32_t slot = at[i].slot + s;
+        alignas(32) float d[6][8];
+        if (!kept) {
+          const __m256 v[3] = {_mm256_set1_ps(c.was[0]), _mm256_set1_ps(c.was[1]), _mm256_set1_ps(c.was[2])};
+          __m256 e[6];
+          designPoints(st, k, s, v, e);
+          for (uint32_t f = 0; f < 6; ++f) _mm256_store_ps(d[f], e[f]);
+        }
+        for (uint32_t ch = at[i].channel; ch < (at[i].mono ? 2u : at[i].channel + 1); ++ch) {
+          for (uint32_t f = 0; f < 6; ++f) r.first(slot, ch, f) = kept ? *Ly::at(st, s * apart, kD1 + f, 0) : d[f][0];
+          r.ic1[slot / 4][2 * (slot % 4) + ch] = *Ly::at(st, s, kIc1, 0);
+          r.ic2[slot / 4][2 * (slot % 4) + ch] = *Ly::at(st, s, kIc2, 0);
+        }
+      }
+      if (c.part == Part::Glides) remember<S1>(c.call, frames, k.gainMode);  // (before a call writes where another's inputs were)
+    }
+    if (!moves) {
+      svfglide::run(r, svfglide::Grid(frames, r.slots), 0, false);
+    } else {
+      __m256 p[svfglide::kVecs][4][2][6];
+      for (uint32_t v = 0; v < vecs; ++v)
+        for (auto& s : p[v])
+          for (auto& ch : s)
+            for (__m256& f : ch) f = _mm256_setzero_ps();
+      for (uint32_t t0 = 0; t0 < frames; t0 += chunk) {
+        const svfglide::Grid g(std::min(chunk, frames - t0), r.slots);
+        for (uint32_t i = 0; i < n; ++i) {
+          const RowCall& c = *at[i].call;
+          const uint32_t ch = at[i].channel;
+          if (c.part == Part::Still && t0 != 0) continue;
+          const bool twin = ch == 1 && sameDesigns(*at[i - 1].call, c);
+          for (uint32_t s = 0; s < c.key.count; ++s) {
+            const uint32_t slot = at[i].slot + s;
+            __m256(&to)[2][6] = p[slot / 4][slot % 4];
+            if (c.part == Part::Still) {
+              for (uint32_t f = 0; f < 6; ++f) to[ch][f] = _mm256_set1_ps(r.first(slot, ch, f));
+            } else if (twin) {
+              for (uint32_t f = 0; f < 6; ++f) to[1][f] = to[0][f];
+            } else {
+              __m256 v[3];
+              const __m256 frame = _mm256_cvtepi32_ps(_mm256_add_epi32(g.framesOf(slot), _mm256_set1_epi32(static_cast<int>(t0) + 1)));
+              for (uint32_t in = 0; in < 3; ++in) v[in] = _mm256_fmadd_ps(_mm256_set1_ps(c.slope[in]), frame, _mm256_set1_ps(c.was[in]));
+              designPoints(*c.call.st, c.key, s, v, to[ch]);
+            }
+            if (at[i].mono)
+              for (uint32_t f = 0; f < 6; ++f) to[1][f] = to[0][f];
+          }
+        }
+        if (t0 != 0)
+          for (uint32_t v = 0; v < vecs; ++v)
+            for (uint32_t f = 0; f < 6; ++f) _mm256_store_ps(r.c[0][v][f], _mm256_load_ps(r.c[svfglide::kPoints][v][f]));
+        for (uint32_t v = 0; v < vecs; ++v) r.put(v, p[v]);
+        svfglide::run(r, g, t0, true);
+      }
+    }
+    // What the calls leave: their states (guarded), and of those that glided the coefficients they ended on.
+    const __m256 sign = _mm256_set1_ps(-0.0f), lim = _mm256_set1_ps(1e30f);
+    for (uint32_t v = 0; v < vecs; ++v)
+      for (float* const w : {r.ic1[v], r.ic2[v]}) {
+        const __m256 x = _mm256_load_ps(w);
+        _mm256_store_ps(w, _mm256_and_ps(x, _mm256_cmp_ps(_mm256_andnot_ps(sign, x), lim, _CMP_LE_OQ)));
+      }
+    for (uint32_t i = 0; i < n; ++i) {
+      const RowCall& c = *at[i].call;
+      SvfState& st = *c.call.st;
+      const bool uniform = uniformMode(c.key.mode);
+      for (uint32_t s = 0; s < c.key.count; ++s) {
+        const uint32_t slot = at[i].slot + s, lane = 2 * (slot % 4) + at[i].channel;
+        *Ly::at(st, s, kIc1, 0) = r.ic1[slot / 4][lane];
+        *Ly::at(st, s, kIc2, 0) = r.ic2[slot / 4][lane];
+        if (c.part == Part::Glides && !(uniform && s != 0))
+          for (uint32_t f = 0; f < 6; ++f) *Ly::at(st, s, kD1 + f, 0) = r.c[svfglide::kPoints][slot / 4][f][lane];
+      }
+      if (c.part == Part::Glides) st.primed[0] = kGliding;
+    }
+  }
+  // A call that glides, by itself.
+  static void glideAlone(const RowCall& c, uint32_t frames) noexcept {
+    svfglide::Row r;
+    r.slots = c.key.count;
+    r.x[0] = r.x[1] = c.call.in[0];
+    r.taps[0] = {c.call.out, 2 * (r.slots - 1)};
+    r.numTaps = 1;
+    const RowPlace at{&c, 0, 0, true};
+    runRow(r, &at, 1, frames);
+  }
+
   // Whether `moving` ran the call (it does unless the lanes' keys differ or the mode is a shelf).
   template <class S, uint32_t SM>
   static bool ranMoving(SvfState& st, const KernelArgs& a, const LaneKey* keys, uint32_t active) noexcept {
@@ -1354,6 +1693,16 @@ struct Svf {
     const LaneKey& k = keys[0];
     if (k.mode == SvfMode::LowShelf || k.mode == SvfMode::HighShelf) return false;
     constexpr uint32_t L = S::kW;
+    if constexpr (L == 1) {  // VS.40
+      RowCall r;
+      r.call = movingCall(a, 1, SM);
+      r.key = k;
+      r.part = Part::Glides;
+      if (!splBit(SM, 0) && glides(a, r)) {
+        glideAlone(r, a.frames);
+        return true;
+      }
+    }
     for (uint32_t l = 0; l < L; ++l)
       if (st.key[l] != k.key) takeKey<L>(st, l, k);
     switch (k.mode) {
@@ -1546,6 +1895,26 @@ struct Svf {
 
   template <class S, uint32_t SM>
   static void run(const KernelArgs& a) noexcept {  // RT-safe
+    if constexpr (S::kW == 1) {  // VS.40
+      if (a.frames == 0) return;
+      const SvfState& st = *static_cast<const SvfState*>(a.state);
+      const uint32_t cap = st.sections[0] < 1 ? 1u : st.sections[0] > kSvfStateSections ? kSvfStateSections : st.sections[0];
+      const LaneKey k = laneKey(a.in[4][0], a.in[5][0], a.in[6][0], cap);
+      const Rest r = restOf(a, k, SM);
+      if (r == Rest::Yes) {
+        restState(movingCall(a, 1, SM), k, a.frames);
+        const float* const x = a.in[0];
+        if (splBit(SM, 0)) std::fill_n(a.out[0], a.frames, x[0]);
+        else if (x != a.out[0]) std::memcpy(a.out[0], x, static_cast<size_t>(a.frames) * sizeof(float));
+        return;
+      }
+      if (r == Rest::Fades) return crossfade(a, k, &filter<S, SM>, SM);
+    }
+    filter<S, SM>(a);
+  }
+
+  template <class S, uint32_t SM>
+  static void filter(const KernelArgs& a) noexcept {  // RT-safe
     constexpr uint32_t L = S::kW;
     constexpr bool kXSpl = splBit(SM, 0);
     constexpr bool kCSpl = splBit(SM, 1), kQSpl = splBit(SM, 2), kGSpl = splBit(SM, 3);
@@ -1902,20 +2271,9 @@ constexpr ChainLoopFn kChainLoopsSingles[] = {&chainLoopSingles<1>, &chainLoopSi
                                               &chainLoopSingles<7>, &chainLoopSingles<8>};
 constexpr uint32_t kChainUnitsMax = 8;
 
-// Whether call `a` runs as one float section at param rate (what its kernel's run decides, without changing state).
-bool chainable(const KernelArgs& a, uint32_t frames) noexcept {
-  if (a.frames != frames || (a.splMask & 0xEu) != 0xEu) return false;  // cutoff, q, gain Spl
-  const SvfState& st = *static_cast<const SvfState*>(a.state);
-  if (st.lanes[0] != 1) return false;
-  const uint32_t cap = st.sections[0] < 1 ? 1u : st.sections[0] > kSvfStateSections ? kSvfStateSections : st.sections[0];
-  return laneKey(a.in[4][0], a.in[5][0], a.in[6][0], cap).count <= 1;
-}
-
-// Svf::run's param-rate prologue for one float section (1 lane, cutoff / q / gain Spl): precision, the design.
-void chainPrologue(const KernelArgs& a) noexcept {
+// Svf::run's param-rate prologue for one float section (1 lane, cutoff / q / gain at rest): precision, the design.
+void chainPrologue(const KernelArgs& a, const LaneKey& k) noexcept {
   SvfState& st = *static_cast<SvfState*>(a.state);
-  const uint32_t cap = st.sections[0] < 1 ? 1u : st.sections[0] > kSvfStateSections ? kSvfStateSections : st.sections[0];
-  const LaneKey k = laneKey(a.in[4][0], a.in[5][0], a.in[6][0], cap);
   if (st.precision[0] != 0) Svf::switchPrecision<1>(st, 1, false);
   st.precision[0] = 0;
   Svf::settle<1>(st, 0, k, Svf::inputsAt<true, true, true>(a, k, 0, 0), a.frames, kSvfStateSections);  // (one section)
@@ -1994,15 +2352,28 @@ void voiceChain(const KernelArgs* const* calls, uint32_t n, uint32_t sinks) noex
   }
 }
 
-// Chainable svf calls [0, n) in one frame loop (n ≥ 2): their prologues, the units, the loops, their guards.
-void runChain(const KernelArgs* const* calls, uint32_t n) noexcept {
+// What svfChain holds back to run side by side: calls that stand, glide or rest (Svf::Part).
+struct ChainRun {
+  const KernelArgs* args[kSvfChainMax];
+  detail::Svf::RowCall calls[kSvfChainMax];
+  uint32_t n = 0;
+
+  bool writes(const float* p) const noexcept {
+    for (uint32_t k = 0; k < n; ++k)
+      if (args[k]->out[0] == p) return true;
+    return false;
+  }
+};
+
+// Calls that stand (n ≥ 2) in one frame loop: their prologues, the units, the loops, their guards.
+void runStill(const ChainRun& r) noexcept {
   using namespace detail;
   ChainUnit units[kSvfChainMax];
   uint32_t u = 0;
   bool pairs = true;
-  for (uint32_t k = 0; k < n; ++k) {
-    const KernelArgs& a = *calls[k];
-    chainPrologue(a);
+  for (uint32_t k = 0; k < r.n; ++k) {
+    const KernelArgs& a = *r.args[k];
+    chainPrologue(a, r.calls[k].key);
     const float* x = a.in[0];
     const uint32_t xs = (a.splMask & 1u) != 0 ? 0u : 1u;
     pairs = pairs && xs == 1;
@@ -2016,12 +2387,158 @@ void runChain(const KernelArgs* const* calls, uint32_t n) noexcept {
   }
   bool singles = pairs;  // every x Blk so far
   for (uint32_t i = 0; i < u; ++i) pairs = pairs && units[i].pair, singles = singles && !units[i].pair;
-  const uint32_t frames = calls[0]->frames;
+  const uint32_t frames = r.args[0]->frames;
   for (uint32_t u0 = 0; u0 < u; u0 += kChainUnitsMax) {
     const uint32_t m = u - u0 < kChainUnitsMax ? u - u0 : kChainUnitsMax;
     (pairs ? kChainLoopsPairs : singles ? kChainLoopsSingles : kChainLoops)[m - 1](units + u0, frames);
   }
-  for (uint32_t k = 0; k < n; ++k) Svf::guard<S1>(*static_cast<SvfState*>(calls[k]->state), 1);
+  for (uint32_t k = 0; k < r.n; ++k) Svf::guard<S1>(*static_cast<SvfState*>(r.args[k]->state), 1);
+}
+
+// VS.40: the calls of a run in rows (svf_glide.h): the bands of an EQ one after the other, each with its two channels or its one. What a
+// band gives goes to the next one inside the row; a buffer gets only what stands in it after the row's last call, and a band that
+// rests is no more than another name for its input. A call that does not go on where the one before ended starts a new row.
+class ChainRows {
+ public:
+  explicit ChainRows(uint32_t frames) noexcept : frames_(frames) {}
+
+  void rest(const detail::Svf::RowCall& c) noexcept {
+    float* const out = c.call.out;
+    Source s = sourceOf(c.call.in[0]);
+    // Its input would replace one that is still to be read.
+    if (s.from != kOutside ? lateFrom(out) : s.outside != out && (reads(out) || (designs(out) && writes(s.outside)))) {
+      flush();
+      s = {c.call.in[0], kOutside};
+    }
+    detail::Svf::restState(c.call, c.key, frames_);
+    hold(out, s);
+  }
+  void filter(const detail::Svf::RowCall& c) noexcept {
+    const uint32_t count = c.key.count;
+    if (lateFrom(c.call.out)) flush();
+    Source s = sourceOf(c.call.in[0]);
+    detail::Svf::RowPlace* const last = n_ != 0 ? &at_[n_ - 1] : nullptr;
+    const auto from = [&](uint32_t channel, uint32_t slot) {  // whether x is what the row has before `slot`
+      return slot == 0 ? s.from == kOutside : s.from == 2 * (slot - 1) + channel;
+    };
+    if (last != nullptr && last->mono && (last->slot == 0 || pairs_) && last->call->key.count == count && from(1, last->slot)) {
+      if (last->slot == 0) row_.x[1] = s.outside, pairs_ = true;
+      last->mono = false;
+      at_[n_++] = {&c, last->slot, 1, false};
+      hold(c.call.out, {nullptr, 2 * (last->slot + count - 1) + 1});
+      return;
+    }
+    if (row_.slots + count > detail::svfglide::kSlots || !from(0, row_.slots) || (last != nullptr && last->mono == pairs_)) {
+      flush();
+      s = {c.call.in[0], kOutside};
+    }
+    if (row_.slots == 0) row_.x[0] = row_.x[1] = s.outside, pairs_ = false;
+    at_[n_++] = {&c, row_.slots, 0, true};  // (until its other channel comes)
+    row_.slots += count;
+    hold(c.call.out, {nullptr, 2 * (row_.slots - 1)});
+  }
+  void flush() noexcept {
+    // What a resting band passes on is copied before the row, which may write where it stands; or after it, into a buffer the row's
+    // designs are read from (`rest` and `filter` see to it that no copy needs both).
+    row_.numTaps = 0;
+    const auto copy = [&](const Held& h) { std::memcpy(h.to, h.s.outside, static_cast<size_t>(frames_) * sizeof(float)); };
+    for (uint32_t i = 0; i < held_; ++i) {
+      const Held& h = hold_[i];
+      if (h.s.from != kOutside) row_.taps[row_.numTaps++] = {h.to, h.s.from};
+      else if (h.to != h.s.outside && !designs(h.to)) copy(h);
+    }
+    if (n_ != 0) {
+      detail::Svf::runRow(row_, at_, n_, frames_);
+      for (uint32_t i = 0; i < held_; ++i)
+        if (hold_[i].s.from == kOutside && hold_[i].to != hold_[i].s.outside && designs(hold_[i].to)) copy(hold_[i]);
+    }
+    n_ = held_ = row_.slots = 0;
+    pairs_ = false;
+  }
+
+ private:
+  static constexpr uint32_t kOutside = ~0u;
+  struct Source {  // what a buffer stands for: a block from before the row, or what the row gives at `from` (svfglide::Tap)
+    const float* outside;
+    uint32_t from;
+  };
+  struct Held {
+    float* to;
+    Source s;
+  };
+
+  Source sourceOf(const float* x) const noexcept {
+    for (uint32_t i = 0; i < held_; ++i)
+      if (hold_[i].to == x) return hold_[i].s;
+    return {x, kOutside};
+  }
+  void hold(float* to, Source s) noexcept {  // (what stood there is gone)
+    uint32_t i = 0;
+    while (i < held_ && hold_[i].to != to) ++i;
+    if (i == held_) ++held_;
+    hold_[i] = {to, s};
+  }
+  bool reads(const float* p) const noexcept {
+    if (n_ != 0 && (row_.x[0] == p || row_.x[1] == p)) return true;
+    for (uint32_t i = 0; i < held_; ++i)
+      if (hold_[i].s.from == kOutside && hold_[i].s.outside == p) return true;
+    return false;
+  }
+
+  // Whether the row's designs are read from p; whether it writes p; whether p is copied only after it.
+  bool designs(const float* p) const noexcept {
+    for (uint32_t i = 0; i < n_; ++i)
+      for (uint32_t in = 1; in < 4; ++in)
+        if (at_[i].call->call.in[in] == p) return true;
+    return false;
+  }
+  bool writes(const float* p) const noexcept {
+    for (uint32_t i = 0; i < held_; ++i)
+      if (hold_[i].to == p && hold_[i].s.from != kOutside) return true;
+    return false;
+  }
+  bool lateFrom(const float* p) const noexcept {
+    for (uint32_t i = 0; i < held_; ++i)
+      if (hold_[i].s.from == kOutside && hold_[i].s.outside == p && hold_[i].to != p && designs(hold_[i].to)) return true;
+    return false;
+  }
+
+  uint32_t frames_;
+  bool pairs_ = false;  // the row's calls come in pairs (else each band reads the one before: one channel)
+  uint32_t n_ = 0, held_ = 0;
+  detail::Svf::RowPlace at_[kSvfChainMax];
+  Held hold_[kSvfChainMax];
+  detail::svfglide::Row row_;
+};
+
+// From this many stereo bands on that all stand, a row beats runStill's pairs.
+constexpr uint32_t kStillRow = 6;
+
+// The calls of a run, in the way that suits them; the same results as their kernels in order.
+void runChain(const ChainRun& r) noexcept {
+  using Part = detail::Svf::Part;
+  if (r.n == 0) return;
+  bool still = true;
+  for (uint32_t k = 0; k < r.n; ++k) still = still && r.calls[k].part == Part::Still;
+  if (still) {
+    if (r.n == 1) return chainKernel(false, r.args[0]->splMask)(*r.args[0]);
+    bool row = r.n >= 2 * kStillRow && r.n % 2 == 0 && r.args[1]->in[0] != r.args[0]->out[0];
+    for (uint32_t k = 0; row && k < r.n; ++k)
+      row = (r.args[k]->splMask & 1u) == 0 && (k < 2 || r.args[k]->in[0] == r.args[k - 2]->out[0]);
+    if (!row) return runStill(r);
+  }
+  ChainRows rows(r.args[0]->frames);
+  for (uint32_t k = 0; k < r.n; ++k) {
+    if (r.calls[k].part == Part::Rests) {
+      rows.rest(r.calls[k]);
+    } else if (r.calls[k].call.by[0] != 0) {
+      rows.filter(r.calls[k]);
+    } else {  // (a pattern as x, a call that stands)
+      rows.flush();
+      chainKernel(false, r.args[k]->splMask)(*r.args[k]);
+    }
+  }
+  rows.flush();
 }
 
 }  // namespace
@@ -2035,15 +2552,12 @@ void svfChain(const KernelArgs* const* calls, uint32_t n, uint32_t sinks) noexce
     break;
   }
   const uint32_t frames = calls[0]->frames;
-  // Runs of chainable svf calls go through one frame loop; a watched tap (one that would copy the block) and an svf
-  // call that is not chainable (a ramp, more sections) run where they are, between runs; an unwatched tap does nothing
-  // (its kernel's own test).
-  const KernelArgs* run[kSvfChainMax];
-  uint32_t r = 0;
-  auto flush = [&]() noexcept {
-    if (r == 1) chainKernel(false, run[0]->splMask)(*run[0]);
-    else if (r > 1) runChain(run, r);
-    r = 0;
+  // A watched tap (one that would copy the block) and an svf call the rows can't take (Svf::Part::Alone) run where they are, between
+  // runs; an unwatched tap does nothing (its kernel's own test).
+  ChainRun run;
+  const auto flush = [&]() noexcept {
+    runChain(run);
+    run.n = 0;
   };
   for (uint32_t k = 0; k < n; ++k) {
     const KernelArgs& a = *calls[k];
@@ -2052,12 +2566,32 @@ void svfChain(const KernelArgs* const* calls, uint32_t n, uint32_t sinks) noexce
       if (a.frames == 0 || tap == nullptr || !tap->wanted()) continue;
       flush();
       chainKernel(true, a.splMask)(a);
-    } else if (frames != 0 && chainable(a, frames)) {
-      run[r++] = &a;
-    } else {
+      continue;
+    }
+    if (frames == 0 || a.frames != frames || static_cast<const SvfState*>(a.state)->lanes[0] != 1) {
       flush();
       chainKernel(false, a.splMask)(a);
+      continue;
     }
+    // (A cutoff, Q or gain that a call of the run writes must be there before it is looked at.)
+    for (uint32_t i = 1; i < 4; ++i)
+      if (!splBit(a.splMask, i) && run.writes(a.in[i])) {
+        flush();
+        break;
+      }
+    Svf::RowCall& c = run.calls[run.n];
+    if (run.n != 0 && Svf::alsoPart(a, *run.args[run.n - 1], run.calls[run.n - 1])) {
+      c = run.calls[run.n - 1];
+      c.call.st = static_cast<SvfState*>(a.state), c.call.in[0] = a.in[0], c.call.out = a.out[0];
+    } else {
+      Svf::partOf(a, c);
+    }
+    if (c.part == Svf::Part::Alone) {
+      flush();
+      chainKernel(false, a.splMask)(a);
+      continue;
+    }
+    run.args[run.n++] = &a;
   }
   flush();
 }

@@ -770,6 +770,7 @@ pq_add_test(pq_tests_dsp SLOW_SHARDS 10  # TMM.8: the live path's slow alias pro
     dsp/test_transient.cpp  # TD.1: the transient atom vs the ST4b model (fixtures), the fixed prefilter shape, bangs, silence, RtScope
     dsp/test_svf.cpp  # EQ.1: the svf atom (impulse response == svfResponse, lanes, matched vs analog, stability, splits)
     dsp/test_svf_moving.cpp  # AQ.5: the svf while its inputs move, against a design in double per frame
+    dsp/test_svf_glide.cpp  # VS.40: painted EQs (rows of sections whose coefficients glide, bands at rest) against a design in double per frame
     dsp/test_band_dynamics.cpp  # VS.11: the band_dynamics atom (the law, a steady sine, what sounds beside the band, attack and release, lanes, splits, lane moves, silence, RtScope)
     dsp/test_noise_step.cpp  # NZ.1: noise_step (timing, sync, draws, colour design and reference, shaping, lanes, splits)
     dsp/test_dynamics.cpp  # DY.1: follow (step response, rates, lanes) and window (brute force, block sizes, lane moves)

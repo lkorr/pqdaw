@@ -200,6 +200,12 @@ void sweep(const std::vector<uint32_t>& stagesList, const std::vector<float>& cu
             if ((m == SvfMode::Bell || m == SvfMode::Notch) && stages != stagesList.front()) continue;  // always 1
             const Filt f = filt(mode, stages, prewarp, fc, cut);
             INFO(f.name());
+            if (m == SvfMode::Lowpass && fc >= 20000.0f) {  // (VS.40: a low pass from 20 kHz on is open: its input)
+              const std::vector<double> h = impulse(f, kSr);
+              CHECK(h.front() == 1.0);
+              CHECK(std::all_of(h.begin() + 1, h.end(), [](double v) { return v == 0.0; }));
+              continue;
+            }
             const Err e = measure(f);
             CHECK(e.compared >= 4);
             CHECK(e.db <= 0.01);
@@ -648,8 +654,8 @@ struct Ramp {
 constexpr Ramp kRamps[] = {
     {"fc 100 -> 10k", {100, 0.7071f, 4}, {10000, 0.7071f, 4}},
     {"fc 10k -> 100", {10000, 0.7071f, 4}, {100, 0.7071f, 4}},
-    {"fc 20 -> 20k", {20, 0.7071f, 4}, {20000, 0.7071f, 4}},
-    {"fc 20k -> 20", {20000, 0.7071f, 4}, {20, 0.7071f, 4}},
+    {"fc 20 -> 19.9k", {20, 0.7071f, 4}, {19900, 0.7071f, 4}},  // (VS.40: from 20 kHz on a low pass is open)
+    {"fc 19.9k -> 20", {19900, 0.7071f, 4}, {20, 0.7071f, 4}},
     {"fc 1k -> 1.2k", {1000, 0.7071f, 4}, {1200, 0.7071f, 4}},
     {"q 0.5 -> 10 at 1k", {1000, 0.5f, 4}, {1000, 10, 4}},
     {"gain -18 -> +18 dB at 1k", {1000, 0.7071f, 0.1259f}, {1000, 0.7071f, 7.943f}},
@@ -772,7 +778,7 @@ TEST_CASE("svf (EQ.1b): 20 ms param ramps follow a design per frame within -90 d
   MESSAGE("ramps vs a design per frame: worst " << worstAll << " dB (" << worstWhere << ")");
 }
 
-TEST_CASE("svf (EQ.1b): eight lanes on the same ramp are each the 1-lane filter (one design for the group)") {
+TEST_CASE("svf (EQ.1b): eight lanes on the same ramp are one filter (one design for the group), the 1-lane one within -90 dB") {
   pq::DenormalGuard dg;
   std::mt19937 rng(12);
   std::uniform_real_distribution<float> u(-1.0f, 1.0f);
@@ -787,7 +793,14 @@ TEST_CASE("svf (EQ.1b): eight lanes on the same ramp are each the 1-lane filter 
       INFO(std::string(kModeNames[mode]) << " " << r.name);
       const std::vector<float> one = runRamps(f, {&r}, x)[0];
       const auto eight = runRamps(f, std::vector<const Ramp*>(8, &r), x);
-      for (uint32_t l = 0; l < 8; ++l) CHECK(std::memcmp(one.data(), eight[l].data(), one.size() * 4) == 0);
+      for (uint32_t l = 1; l < 8; ++l) CHECK(std::memcmp(eight[0].data(), eight[l].data(), one.size() * 4) == 0);
+      // VS.40: one lane designs a line a few times and goes between the designs, a group designs every frame.
+      double apart = 0.0, size = 0.0;
+      for (size_t t = 0; t < one.size(); ++t) {
+        const double d = static_cast<double>(one[t]) - eight[0][t];
+        apart += d * d, size += static_cast<double>(one[t]) * one[t];
+      }
+      CHECK(10.0 * std::log10(apart / size + 1e-300) <= -90.0);
     }
   }
 }
