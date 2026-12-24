@@ -509,10 +509,15 @@ TEST_CASE("group panels: detents (TX.detent) — a slider sticks at its curve's 
     CHECK(held <= 19);
     const double len = 1.0 / maxStep;
     CHECK(held == doctest::Approx(2.0 * 6.0 * std::clamp(len / 200.0, 0.75, 1.5)).epsilon(0.15));
-    // Shift: fine, no detent — the same gesture's position follows a tenth of the travel, through 0.5.
+    // Shift: fine, from the position reached (audit ux-5), at a tenth. The groove is 138 px here: 30 px free of the
+    // detent's hold took it to 0.4 + (30 - 2 * 4.5) / 138 = 0.55217; the 31st, with Shift, adds 0.1 / 138: 0.55290.
     u.d.move({c.x + static_cast<float>(px), c.y}, mod::kShift);
-    CHECK(t.position(b) == doctest::Approx(0.4 + 0.1 * px * maxStep).epsilon(0.02));
-    u.d.up({c.x + static_cast<float>(px), c.y}, PointerButton::Left, mod::kShift);
+    CHECK(t.position(b) == doctest::Approx(prev + 0.1 * maxStep).epsilon(1e-5));
+    // No detent: 75 px back from where Shift was pressed (px - 1) are 7.5 steps, through 0.5 without a stop at it.
+    u.d.move({c.x + static_cast<float>(px - 76), c.y}, mod::kShift);
+    CHECK(t.position(b) == doctest::Approx(prev - 7.5 * maxStep).epsilon(1e-5));
+    CHECK(t.position(b) < 0.5);
+    u.d.up({c.x + static_cast<float>(px - 76), c.y}, PointerButton::Left, mod::kShift);
     u.d.step();
     CHECK(u.history() == h0 + 1);
     CHECK(u.structural == s0);
