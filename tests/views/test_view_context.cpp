@@ -411,7 +411,48 @@ TEST_CASE("view context: grid label") {
   CHECK(ctx.gridLabel() == "Off");
   ctx.setGrid(GridSpec{});
   ctx.setResolvedGrid(GridDivision{0, 16, 1});
-  CHECK(ctx.gridLabel() == "1/16");
+  CHECK(ctx.gridLabel() == "1/16 Medium");  // GZ.1: an adaptive grid names its density
+  ctx.setGrid(ctx.grid().narrowed());
+  CHECK(ctx.gridLabel() == "1/16 Narrow");
+  ctx.setGrid(ctx.grid().snapToggled());
+  CHECK(ctx.gridLabel() == "1/16 \xC2\xB7 Snap off");
+}
+
+TEST_CASE("GZ.1: the grid is kept in the view preferences, without Snap and Off") {
+  FakeTransport port;
+  ViewContext ctx(port);
+  int saved = 0, grids = 0;
+  ctx.setViewPrefsListener([&](const ViewPrefs&) { ++saved; });
+  const auto sub = ctx.observe([&](uint32_t what) { grids += (what & view_change::kGrid) != 0 ? 1 : 0; });
+  GridSpec g;
+  g.level = -2;
+  g.tuplet = 3;
+  g.snap = false;
+  g.off = true;
+  ctx.setGrid(g);
+  CHECK(ctx.grid() == g);
+  CHECK(saved == 1);
+  CHECK(grids == 1);
+  GridSpec kept = g;
+  kept.snap = true;
+  kept.off = false;
+  CHECK(ctx.viewPrefs().grid == kept);
+  ctx.setGrid(g.snapToggled());  // nothing new to keep
+  CHECK(saved == 1);
+  // The next start, or another project's tab: it has the grid, and its own Snap.
+  ViewContext next(port);
+  next.setGrid(next.grid().snapToggled());
+  next.setViewPrefs(ctx.viewPrefs());
+  CHECK(next.grid().level == -2);
+  CHECK(next.grid().tuplet == 3);
+  CHECK_FALSE(next.grid().snap);
+  CHECK_FALSE(next.grid().off);
+  // Another preference changed leaves the grid alone.
+  ViewPrefs p = next.viewPrefs();
+  p.browserWidth = 300.0f;
+  const GridSpec before = next.grid();
+  next.setViewPrefs(p);
+  CHECK(next.grid() == before);
 }
 
 TEST_CASE("view context: layout state and its notifications") {

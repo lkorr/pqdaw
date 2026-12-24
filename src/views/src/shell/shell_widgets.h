@@ -56,6 +56,17 @@ private:
   std::string text_;
 };
 
+// GZ.1: the control bar's grid (ViewContext::gridLabel): a press opens the grid menu. The focused
+// editor keeps the focus (setKeepsFocus): its keys go on working after the choice.
+class GridReadout final : public ui::Label {
+public:
+  explicit GridReadout(ViewContext& ctx);
+  bool onPointer(const ui::PointerEvent& e) override;
+
+private:
+  ViewContext& ctx_;
+};
+
 // The control bar's CPU load readout ("CPU 13%", "CPU 0.4%" below 10 %: Live's transport-bar meter; T3.x-fix-look,
 // PX.1). It reads AudioPrefsPort::cpuLoad (the audio engine's share of each buffer period) at 2 Hz while the transport
 // plays or the engine is awake (a computer-keyboard / MIDI note or an audition while stopped), with one last reading
@@ -163,7 +174,7 @@ private:
   std::optional<KeyboardShown> keyboardShown_;
   ui::DragBox* loopStart_ = nullptr;
   ui::DragBox* loopLength_ = nullptr;
-  ui::Label* grid_ = nullptr;
+  GridReadout* grid_ = nullptr;
   CpuMeter* cpu_ = nullptr;
   TransportButton* lockEnvelopes_ = nullptr;  // LK.1 / LK.1b: Project::lockEnvelopes, a padlock left of the keyboard switch (BR17.E)
   ui::Toggle* midiMap_ = nullptr;       // MM.2: MIDI Map mode's switch ("MIDI", lit while on)

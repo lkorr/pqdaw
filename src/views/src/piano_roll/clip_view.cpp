@@ -188,6 +188,7 @@ void ClipView::onView(uint32_t bits) {
     s.markAllDirty();
   }
   if (bits & view_change::kGrid) {
+    s.reportResolvedGrid();  // GZ.1: the control bar has the new step at once, not at the next zoom
     if (s.rulerView) s.rulerView->markDirty();
     s.markNotesDirty();
     if (ctx_.grooveLayerSerial() != grooveLayerSerial_) {  // GL.4: the track's groove layer switched (here or elsewhere)

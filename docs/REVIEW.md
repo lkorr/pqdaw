@@ -5337,6 +5337,14 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Try: 3 lanes on a Utility's Gain, a Spectrum inside it at the input; compare it with a Spectrum before the Utility.
 - As before: the gain reduction meters and small scopes show the first lane. Not tried in the live app.
 
+## GZ.1 👁 The grid menu everywhere (2026-12-24)
+- The grid was adaptive all along, but the control bar did not say so. It reads "1/16 Narrow" now while the step follows the zoom, and "1/16" alone while it is fixed.
+- Try: click that readout, choose Adaptive Grid > Narrow, zoom. The same menu is under a right-click in the piano roll and the sample display (Grid).
+- The density (or the fixed value) and the tuplet are there again at the next start; Snap is always on then.
+- Fixed on the way: after Ctrl+1 to Ctrl+5 the readout kept the old step until the next zoom.
+- Inside a groove section the grid is the groove's own divisions at every zoom, as before.
+- Not tried in the live app.
+
 ## 2026-12-24 · VS.26 👁 The playhead moves in every frame
 - While it plays, the playhead and what follows it (the 3D view, paging, the position text, the automation values shown at it) move with every picture
   of the monitor, evenly. Before, about a third of the pictures at 144 Hz showed the same place twice.

@@ -362,6 +362,7 @@ TEST_CASE("settings: the view prefs section (T4.15) round-trips next to the audi
   v.deviceViewHeight = 410.0f;  // BR.I: the detail height the user dragged
   v.recordOffsetMs = -3.25f;  // T6.7b: Preferences → Record
   v.midiExportMode = doc::MidiExportMode::Degrees;  // MF.3: the clip menu's last Export MIDI mode
+  v.grid = {GridMode::Fixed, int8_t{-1}, int8_t{5}, uint8_t{3}};  // GZ.1: the editing grid
   v.floatingClipEditor = true;  // PR.1: the clip editor Floating, and its window's place
   v.clipWindowX = 120.0f, v.clipWindowY = 300.0f, v.clipWindowW = 880.0f, v.clipWindowH = 410.0f;
   v.sampleWindow = true;                                                          // ZW.1
@@ -394,6 +395,8 @@ TEST_CASE("settings: the view prefs section (T4.15) round-trips next to the audi
   CHECK(loadViewPrefs(path) == v);  // and the views section the audio save
   { std::ofstream(path) << R"({"views": {"circuitShowInactive": "yes"}})"; }
   CHECK_FALSE(loadViewPrefs(path).circuitShowInactive);  // the wrong type keeps the default
+  { std::ofstream(path) << R"({"views": {"grid": {"adaptive": 1, "level": -40, "fixed": 99, "tuplet": 0}}})"; }  // GZ.1
+  CHECK(loadViewPrefs(path).grid == GridSpec{GridMode::Adaptive, int8_t{kGridLevelMin}, int8_t{kGridFixedExpMax}, uint8_t{1}});
   { std::ofstream(path) << R"({"views": {"recordOffsetMs": 1000}})"; }
   CHECK(loadViewPrefs(path).recordOffsetMs == views::ViewPrefs::kMaxRecordOffsetMs);  // clamped
   { std::ofstream(path) << R"({"views": {"visualizer": {"response": {"attack": 0, "release": "fast", "ceiling": 12}}}})"; }

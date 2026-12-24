@@ -372,6 +372,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_clip_menu.cpp  # SX.2: the radial clip menu (button, Ctrl+Space, context entry; controls, parity with the panel; real dispatch), goldens
     views/test_piano_roll.cpp
     views/test_piano_roll_scale.cpp
+    views/test_grid_menu.cpp  # GZ.1: the grid menu in the piano roll and on the control bar (real dispatch), the readout at two zooms
     views/test_piano_roll_ji.cpp  # T7.13: Is Harmonic (JI groups: guides, numbering, members, the active group), curve hit test, copy / paste of curves and groups (real dispatch), goldens
     views/test_piano_roll_pen.cpp  # T7.6 / T7.14: derived bends between notes, Ctrl+G, pen strokes, breakpoints, detune, Clear Bends (real dispatch), goldens
     views/test_piano_roll_groups.cpp  # T7.14: JI groups (Tune to JI switch + chooser, frames, warps, walk, proportion tool, Add Note at Ratio; real dispatch), goldens

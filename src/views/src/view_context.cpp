@@ -1748,6 +1748,11 @@ void ViewContext::setGrid(const GridSpec& g) {
   if (g == grid_) return;
   grid_ = g;
   notify(view_change::kGrid);
+  ViewPrefs p = viewPrefs_;  // GZ.1
+  p.grid = g;
+  p.grid.snap = true;
+  p.grid.off = false;
+  setViewPrefs(p);
 }
 
 void ViewContext::setResolvedGrid(std::optional<GridDivision> d, std::string_view trackGrid, const void* reporter) {
@@ -1794,6 +1799,7 @@ std::string ViewContext::gridLabel() const {
     s = trackGrid_;
   } else if (resolvedGrid_) {
     s.assign(buf, formatGridDivision(*resolvedGrid_, buf));
+    if (grid_.mode == GridMode::Adaptive && grid_.snap) (s += ' ') += adaptiveLevelName(grid_.level);  // GZ.1
   } else if (grid_.mode == GridMode::Fixed) {
     GridDivision d;
     if (grid_.fixedExp >= 0)
@@ -2563,7 +2569,17 @@ void ViewContext::setViewPrefs(const ViewPrefs& p) {
   if (p == viewPrefs_) return;
   const bool preset = p.macroPreset != viewPrefs_.macroPreset;
   const bool theme = p.theme != viewPrefs_.theme || p.themeParts != viewPrefs_.themeParts;
+  const bool grid = p.grid != viewPrefs_.grid;
   viewPrefs_ = p;
+  if (grid) {  // GZ.1: loaded, or set in another project's tab (setGrid's own is in place already)
+    GridSpec g = p.grid;
+    g.snap = grid_.snap;
+    g.off = grid_.off;
+    if (g != grid_) {
+      grid_ = g;
+      notify(view_change::kGrid);
+    }
+  }
   if (preset) (void)macro_->usePreset(viewPrefs_.macroPreset);  // T8.1
   if (theme && themeApplier_) themeApplier_(viewPrefs_.theme, viewPrefs_.themeParts);  // TH.1, BR20.E
   if (viewPrefsListener_) viewPrefsListener_(viewPrefs_);

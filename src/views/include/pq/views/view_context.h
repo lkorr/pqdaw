@@ -307,6 +307,9 @@ struct ViewPrefs {
   ExportPrefs exportAudio;
   // MF.3: the last MIDI export mode chosen in the clip menu (Export MIDI); MIDI clips dragged out use it.
   doc::MidiExportMode midiExportMode = doc::MidiExportMode::Mpe;
+  // GZ.1: the editing grid as it was last set (adaptive density or fixed value, tuplet): the next start has it, and the
+  // other open projects. Snap and Off are not kept: snap is always on here, off never.
+  GridSpec grid{};
   // T8.1 (Preferences → MIDI → Macro mode): the macro-mode key preset, the stem of a file in assets/macro.
   std::string macroPreset = "trainer";
   // OP.2 (Preferences → Display): how often meters, visualiser faces, analysers, modulation rings and cable glow are
@@ -1141,6 +1144,7 @@ public:
   static constexpr int64_t kFitBars = 8;
 
   // --- grid (shared by the arrangement and the piano roll; Ctrl+1–5 and the grid menu edit it, T3.9/T3.11) ---
+  // GZ.1: setGrid keeps the choice in the view preferences (ViewPrefs::grid).
   const GridSpec& grid() const noexcept { return grid_; }
   void setGrid(const GridSpec& g);
   // The focused editor reports the division its adaptive grid resolves to at its zoom (nullopt: no editor).
@@ -1150,8 +1154,9 @@ public:
   void setResolvedGrid(std::optional<GridDivision> d, std::string_view trackGrid = {}, const void* reporter = nullptr);
   const std::optional<GridDivision>& resolvedGrid() const noexcept { return resolvedGrid_; }
   const void* gridReporter() const noexcept { return gridReporter_; }
-  // Control-bar text: the track grid when there is one ("8 · 3L 5s"), else the resolved division ("1/16", "1/8T"), else the spec ("Fixed 1/8", "Adaptive (Medium)"),
-  // "Off" for an off grid; " · Snap off" appended when snapping is off.
+  // Control-bar text: the track grid when there is one ("8 · 3L 5s"), else the division ("1/16", "1/8T"), an adaptive
+  // one with its density ("1/16 Narrow"; GZ.1), or "Adaptive (Medium)" with no editor to resolve it. "Off" for an off
+  // grid; " · Snap off" appended when snapping is off (in the density's place: both do not fit).
   std::string gridLabel() const;
 
   // --- GL.4 / GL.5 (docs/plans/BR14.md "GL.4"): the groove layer edited, per GROOVE ---

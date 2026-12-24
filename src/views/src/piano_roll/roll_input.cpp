@@ -37,6 +37,7 @@
 #include <string_view>
 
 #include "../common/drag.h"
+#include "../common/grid_menu.h"
 #include "roll_help.h"
 #include "pq/tuning/ji.h"
 #include "pq/ui/overlay.h"
@@ -889,10 +890,9 @@ Menu* NoteAreaWidget::openMenu(Vec2 at) {
       warpHere(g);
     }
   }
-  if (!s_.keyed()) {  // VP.2: a keyed roll's rows are always key names
-    items.push_back(MenuItem::sep());
-    items.push_back(rowLabelsMenu(s_));
-  }
+  items.push_back(MenuItem::sep());
+  items.push_back(gridSubmenu(s_.ctx));  // GZ.1
+  if (!s_.keyed()) items.push_back(rowLabelsMenu(s_));  // VP.2: a keyed roll's rows are always key names
   return openContextMenu(*this, at, std::move(items));
 }
 

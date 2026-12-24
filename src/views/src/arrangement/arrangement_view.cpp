@@ -624,6 +624,7 @@ void ArrangementView::onViewChange(uint32_t bits) {
   if (bits & view_change::kTransport) refreshTransport();
   if ((bits & view_change::kPrefs) && editor_) editor_->syncClipPopup();  // ZW.1: the popup or the sample window
   if (bits & view_change::kGrid) {
+    reportResolvedGrid();  // GZ.1: the control bar has the new step at once, not at the next zoom
     lanes_->markDirty();
     ruler_->markDirty();
     if (bottom_->childCount()) bottom_->child(0).markDirty();  // AQ.21: the pinned returns and master show the grid too
@@ -1464,7 +1465,7 @@ void ArrangementView::zoomOut() { zoomAt(keyZoomX(), 0.5); }
 void ArrangementView::reportResolvedGrid() {
   const UiTree* t = tree();
   const bool focusInside = t && t->focus() && (t->focus() == this || isAncestorOf(*t->focus()));
-  if (!focusInside) return;
+  if (!focusInside && ctx_.gridReporter() != this) return;  // GZ.1: (the last to report goes on, as the piano roll)
   const GridSpec& spec = ctx_.grid();
   if (spec.off) {
     ctx_.setResolvedGrid(std::nullopt, {}, this);
