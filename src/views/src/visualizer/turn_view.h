@@ -117,7 +117,7 @@ public:
   static constexpr float kEnd = 5.0f;                      // degrees: let go of this near to Flat or Front it goes there
   static constexpr float kFall = 0.12f;                    // seconds
   static constexpr float kFollow = 0.05f;                  // … and the colour of a sum follows whose it is
-  static constexpr double kEqDb = 24.0;                    // the EQ's axis: ± this, 0 dB at half height
+  static constexpr double kEqDb = 24.0;                    // the EQ's axis: ± this, 0 dB at half height (more of it for a higher sum: EqPlane::axis); a band's gain ends there
   static constexpr float kEqSize = 1.7f;                   // logical px a unit of the EQ's display takes
   static constexpr float kFacing = 0.3f;                   // from here on (the front edge's cosine to the viewer) its nodes can be taken
   static constexpr uint32_t kMostCurves = 20;              // sources with a line of their own
@@ -547,6 +547,7 @@ private:
   std::vector<float> total_;          // dB at hz_
   std::vector<std::vector<float>> bandDb_, bandFull_;  // what each does now; the most a dynamic one does (else empty)
   std::vector<float> totalFull_;      // … and all of it with every dynamic one at its Gain (none: empty)
+  float high_ = 0.0f;                 // the most of these two, dB over 0
   std::vector<float> bandNow_;        // the gain each applies now, dB
   std::vector<Node> nodes_;
   std::optional<EqLines::End> pullsAt_;  // the pointer is at it, or pulls from there …

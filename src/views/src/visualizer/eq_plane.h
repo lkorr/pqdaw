@@ -13,8 +13,13 @@
 //   scale      The plane's full depth is 6, 12 or 24 dB: the least that holds all there is in the box, and what the tool in hand does. It
 //              follows slowly, and not while a hand is at work: a dent that is painted grows, and what is dragged stays under the pointer.
 //              The front edge has the same scale, with its range written beside it.
-//              Only what bands with a gain do counts, and what stands over 0 dB: a High Pass or a Low Pass goes down to the plane's lower
-//              limit and no further (Stand::least), and the dent beside it is as deep as without it.
+//              Bands add up, so there is more than 24 dB, and no end to it. What goes beyond the scale is not cut off: it gets closer
+//              together the further it goes, in some room of its own over the plane and a little under it (Stand::heightOf). So 40 dB are
+//              higher than 30, a peak stays a peak, nothing of it leaves the window, and a curve of 6 dB beside it is as high as ever.
+//              Only what bands with a gain do counts, and what stands over 0 dB: a High Pass or a Low Pass goes down into the room under
+//              the scale, and the dent beside it is as deep as without it.
+//   front      There the curve has the EQ display's axis, ±24 dB. A sum that is higher widens it to ±48 (kFronts), and it is back once
+//              nothing has needed that for a while.
 //   ribs       The EQ's curve again at every bar, twice a bar while there are few of them, filled down (or up) to 0 dB. Between them the
 //              plane is glass, so that what a dynamic band does from beat to beat is not lost.
 //   stands     Over the highest peaks. On the way to Flat it settles onto the picture, on the way to Front its front edge becomes the
@@ -25,6 +30,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -45,14 +51,20 @@ namespace pq::views::visualizer {
 
 namespace plane {
 
-inline constexpr float kScales[] = {6.0f, 12.0f, 24.0f};  // dB: what full depth can be
-inline constexpr float kMostDb = 24.0f / 0.92f;           // no hill is higher, whatever the scale: there the EQ's display ends
+inline constexpr float kScales[] = {6.0f, 12.0f, 24.0f};    // dB: what full depth can be
+inline constexpr float kFronts[] = {24.0f, 48.0f, 96.0f};   // … and half the height from the front
+inline constexpr float kHolds = 1.025f;                     // so much more than a scale it still holds
 
 // H of 0 dB and of a dB, how much of it is there (0: none), how high the box has to be for it, and how far from 0 dB the EQ's display goes.
 struct Stand {
   float at = 0.0f, perDb = 0.0f, there = 0.0f, top = turn::kHeight, half = turn::kHeight;
-  float least = -kMostDb;  // dB: it goes no further down
-  float heightOf(float db) const noexcept { return at + std::clamp(db, least, kMostDb) * perDb; }
+  // H: so far from 0 dB a dB is perDb; and all that goes further gets that much room, up and down (> 0). The same as the shader's heightAt.
+  float even = turn::kHeight, over = 0.01f, under = 0.01f;
+  float heightOf(float db) const noexcept {
+    const float way = std::fabs(db) * perDb, more = std::max(way - even, 0.0f), room = db < 0.0f ? under : over;
+    return at + std::copysign(std::min(way, even) + room * more / (room + more), db);
+  }
+  float foot() const noexcept { return at - even - under; }  // nothing is as low
 };
 
 // The part of `gain` that is this EQ's, and what is only being painted.
@@ -92,6 +104,7 @@ public:
   bool setOn(bool on);
   bool on() const noexcept { return on_; }
   void setHand(double db) noexcept { hand_ = static_cast<float>(db); }  // the most the tool in hand does; 0: there is none
+  void setFront(float db, bool playing) noexcept;  // how high the front edge's curve is, dB: the display's axis holds it
   void answersChanged() noexcept;  // the dynamic bands are others
   void forget() noexcept;         // the terrain is gone; the next look finds the plane where it belongs, at once
   void rest(ui::Terrain& to);     // … instead of a look while idle(): its texture is given back
@@ -133,9 +146,11 @@ public:
 
   // `perDb`: H a dB as the EQ's display has it.
   plane::Stand stand(float away, float front, float perDb, float deeper = 1.0f) const noexcept;
-  // The scale and the way up and down go on by `dt` s; `held`: a hand is at work, they stay. True: something moved.
+  // The scales and the way up and down go on by `dt` s; `held`: a hand is at work, they stay. True: something moved.
   bool tick(float dt, bool held);
-  bool waits() const noexcept { return scale_.is != wanted_ || rise_.is != (there_ ? 1.0f : 0.0f); }
+  bool waits() const noexcept { return scale_.is != wanted_ || rise_.is != (there_ ? 1.0f : 0.0f) || axis_.is != wantedAxis_ || room_.is != wantedRoom(); }
+  // The display's axis in Front goes to ± so many dB: one of kFronts, on the way between two the wider one.
+  double axis() const noexcept { return static_cast<double>(axis_.is <= plane::kFronts[0] ? plane::kFronts[0] : axis_.is <= plane::kFronts[1] ? plane::kFronts[1] : plane::kFronts[2]); }
 
   // ---- tests ----
   float scale() const noexcept { return scale_.is; }
@@ -151,14 +166,20 @@ private:
     void set(float v) noexcept { is = from = to = v, way = 1.0f; }
     bool go(float v, float dt, float seconds) noexcept;  // true: it moved
   };
+  // How far it goes up and down, dB.
+  struct Reach {
+    float up = 0.0f, down = 0.0f;
+    float most() const noexcept { return std::max(up, down); }
+    void add(const Reach& o) noexcept { up = std::max(up, o.up), down = std::max(down, o.down); }
+  };
   struct Lift {
     int64_t slice = std::numeric_limits<int64_t>::min();
     bool stale = true;
     bool flat = false;      // the terrain has zeros there
     uint32_t moved = 0;
-    float most = 0.0f;      // dB
+    Reach reach;
   };
-  float needOf(std::span<const float> db, double lane0, double lane1) const noexcept;  // how much of the scale a line of it (kRows) takes
+  Reach needOf(std::span<const float> db, double lane0, double lane1) const noexcept;  // how much of the scale a line of it (kRows) takes
   void lift(const Frame& f, const Moved& moved, ui::Terrain& to);
 
   EqMarks::Layer does_;
@@ -168,9 +189,14 @@ private:
   std::array<Lift, ui::kTerrainSlots> lifts_;
   uint64_t motion_ = 0, version_ = 0;    // … ; how often something of it was another one
   std::vector<float> batch_, now_, db_;  // a texel a row; … of now; kCells a slot
-  float most_ = 0.0f, wanted_ = plane::kScales[0], rest_ = 0.0f;  // … ; s since a hand was last at work
+  Reach reach_;                          // of all there is in the box …
+  float most_ = 0.0f, wanted_ = plane::kScales[0], rest_ = 0.0f;  // … and with the nodes; … ; s since a hand was last at work
   bool there_ = false, playing_ = false;
   Glide scale_{plane::kScales[0], plane::kScales[0], plane::kScales[0], 1.0f}, rise_;
+  Glide axis_{plane::kFronts[0], plane::kFronts[0], plane::kFronts[0], 1.0f};  // of Front
+  Glide room_{0.0f, 0.0f, 0.0f, 1.0f};  // 1: the box is high enough for what goes beyond the scale; the land is smaller for it, so only while there is any
+  float wantedRoom() const noexcept { return reach_.up > plane::kHolds * plane::kScales[2] ? 1.0f : 0.0f; }
+  float wantedAxis_ = plane::kFronts[0], calm_ = 0.0f;                         // … ; s since the front edge last needed all of it
 
   plane::Ribs spacing_;
   float linesPerBar_ = 1.0f;  // of TerrainRowLook::bar

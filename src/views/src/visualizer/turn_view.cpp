@@ -86,14 +86,15 @@ void fillBetween(FacePainter& p, std::span<const Vec2> a, std::span<const Vec2> 
   p.mesh(pts, cols, idx);
 }
 
-// Whether (F, H) in the plane T = t is on the EQ's curve there: between it (`db` at `rows`) and 0 dB, or no more than `reach` px beside them.
+// How high the EQ's curve is at `row`: `db` at `rows`; no EQ yet: 0 dB.
+float curveAt(const plane::Stand& stand, std::span<const double> rows, std::span<const float> db, double row) noexcept {
+  if (rows.size() < 2 || db.size() != rows.size()) return stand.at;
+  const auto k = static_cast<size_t>(std::clamp<std::ptrdiff_t>(std::upper_bound(rows.begin(), rows.end(), row) - rows.begin(), 1, static_cast<std::ptrdiff_t>(rows.size()) - 1));
+  return stand.heightOf(mix(db[k - 1], db[k], static_cast<float>(std::clamp((row - rows[k - 1]) / std::max(rows[k] - rows[k - 1], 1e-9), 0.0, 1.0))));
+}
+// Whether (F, H) in the plane T = t is on it: between the curve and 0 dB, or no more than `reach` px beside them.
 bool onCurve(const turn::Lens& view, const plane::Stand& stand, std::span<const double> rows, std::span<const float> db, double row, float F, float H, float t, float reach) noexcept {
-  float is = 0.0f;  // (no EQ yet: 0 dB)
-  if (rows.size() >= 2 && db.size() == rows.size()) {
-    const auto k = static_cast<size_t>(std::clamp<std::ptrdiff_t>(std::upper_bound(rows.begin(), rows.end(), row) - rows.begin(), 1, static_cast<std::ptrdiff_t>(rows.size()) - 1));
-    is = mix(db[k - 1], db[k], static_cast<float>(std::clamp((row - rows[k - 1]) / std::max(rows[k] - rows[k - 1], 1e-9), 0.0, 1.0)));
-  }
-  const float line = stand.heightOf(is), nearest = std::clamp(H, std::min(line, stand.at), std::max(line, stand.at));
+  const float line = curveAt(stand, rows, db, row), nearest = std::clamp(H, std::min(line, stand.at), std::max(line, stand.at));
   const Vec2 a = view(F, H, t), b = view(F, nearest, t);
   return std::hypot(a.x - b.x, a.y - b.y) <= reach;
 }
@@ -936,6 +937,7 @@ void TurnView::readEq() {
   }
   if (!stands_ || !*now) {
     eq_.reset(), nodes_.clear(), total_.clear(), bandDb_.clear(), bandFull_.clear(), totalFull_.clear();
+    high_ = 0.0f;
     return;
   }
   eq_ = **now;
@@ -992,6 +994,9 @@ void TurnView::readBands() {
     }
   }
   mixed(one_, total_);
+  high_ = 0.0f;
+  for (const std::vector<float>* v : {&total_, &totalFull_})
+    for (const float db : *v) high_ = std::max(high_, db);
 }
 
 void TurnView::mixed(std::span<const std::complex<double>> wet, std::vector<float>& db) const {
@@ -1021,7 +1026,7 @@ void TurnView::placeNodes() {
       const auto k = static_cast<size_t>(std::upper_bound(hz_.begin(), hz_.end(), hz) - hz_.begin());
       const std::vector<float>& v = bandDb_[n.number - 1];
       if (k > 0 && k < v.size()) db = v[k - 1] + (v[k] - v[k - 1]) * (hz - hz_[k - 1]) / (hz_[k] - hz_[k - 1]);
-      db = std::clamp(db, -kEqDb, kEqDb);
+      db = std::max(db, -kEqDb);  // (deep in a stop band it is where it can still be taken)
     }
     n.at = place(hz, db);
     if (hz < hz_.front() * 0.999 || hz > hz_.back() * 1.001) n.at = {-1e6f, -1e6f};  // (scrolled out of the picture)
@@ -1064,6 +1069,7 @@ bool TurnView::held() const {
 
 // True: it stands elsewhere than when this frame began.
 bool TurnView::readPlane(EqPlane::Frame f) {
+  plane_.setFront(high_, playing_);
   if (plane_.idle()) {
     plane_.rest(*terrain_);
     return false;
@@ -1517,7 +1523,7 @@ void TurnView::paint(PaintContext& ctx) {
     const uint32_t from = dl.vtxCurrentIdx();
     panel::paintFreqRules(p, *th, wide, view_(0.0f, turn::kHeight, 1.0f).y / unit, view_(0.0f, -turn::kHeight, 1.0f).y / unit,
                           [&](double hz) { return (view_(across_.at(rowOfHz(hz)), 0.0f, 1.0f).x - left) / unit; });
-    if (stands_) panel::paintDbRules(p, *th, wide, kEqDb, yOfDb);
+    if (stands_) panel::paintDbRules(p, *th, wide, plane_.axis(), yOfDb);
     dl.fadeSince(from, facingAll);
   }
   const auto strong = [](float k) { return static_cast<uint32_t>(std::lround(255.0f * k)); };
@@ -1557,7 +1563,7 @@ void TurnView::paint(PaintContext& ctx) {
     if (!alone) front(1.0f);
     if (facingAll > 0.0f && stands_) {
       const uint32_t from = dl.vtxCurrentIdx();
-      panel::paintDbLabels(p, *th, wide, kEqDb, yOfDb);
+      panel::paintDbLabels(p, *th, wide, plane_.axis(), yOfDb);
       dl.fadeSince(from, facingAll);
     }
   }
@@ -2638,7 +2644,7 @@ void TurnView::paintEnds(PaintContext& ctx) const {
   for (const EqLines::End e : {EqLines::End::Low, EqLines::End::High}) {
     const bool hot = pullsAt_ == e;
     if (!hot && (edited_.lines->filterAt(e) != nullptr || endAt(endPlace(e)) != e)) continue;  // (its node is there; or the brush is in hand, and the land)
-    const float out = e == EqLines::End::Low ? -1.0f : 1.0f, foot = std::max(stand_.heightOf(stand_.least), -turn::kHeight);
+    const float out = e == EqLines::End::Low ? -1.0f : 1.0f, foot = std::max(stand_.foot(), -turn::kHeight);
     std::array<Vec2, 5> fall;
     for (size_t k = 0; k < fall.size(); ++k) {
       const float x = static_cast<float>(k) / static_cast<float>(fall.size() - 1);
@@ -2675,9 +2681,13 @@ bool TurnView::wheelNode(const PointerEvent& e) {
 bool TurnView::addAt(Vec2 at) {
   float F = 0.0f, H = 0.0f;
   const auto tNow = static_cast<float>(2.0 * (now_ - window_.t0) / (window_.t1 - window_.t0) - 1.0);
-  if (!turn::onPlane(view_, at, tNow, F, H) || std::fabs(F) > 1.0f || std::fabs(H - stand_.at) > stand_.half) return false;
+  if (!turn::onPlane(view_, at, tNow, F, H) || std::fabs(F) > 1.0f) return false;
+  // (A sum can be higher than any band goes: up there its curve alone is the EQ's.)
+  const double row = across_.rowOf(F);
+  const bool curve = onCurve(view_, stand_, curveRow_, total_, row, F, H, tNow, kNearEdge * tree()->scale());
+  if (std::fabs(H - stand_.at) > stand_.half && !(curve && std::fabs(curveAt(stand_, curveRow_, total_, row) - stand_.at) > stand_.half)) return false;
   // (what is seen through the plane's raised edge is the land, as readPointer() says: a double-click there is not about the EQ)
-  if (stand_.there > 0.0f && land_.under(at) && !onCurve(view_, stand_, curveRow_, total_, across_.rowOf(F), F, H, tNow, kNearEdge * tree()->scale())) return false;
+  if (stand_.there > 0.0f && land_.under(at) && !curve) return false;
   doc::ops::PaintBandEdit add;
   add.hz = std::clamp(hzOfRow(across_.rowOf(std::clamp(F, -1.0f, 1.0f))), static_cast<double>(dsp::SourceColumn::kFMin), panel::kTopHz);
   add.gainDb = std::clamp(static_cast<double>((H - stand_.at) / stand_.perDb), -kEqDb, kEqDb);

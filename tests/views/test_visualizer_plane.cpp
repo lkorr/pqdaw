@@ -2,6 +2,7 @@
 //   gain       at random places as high as the EQ's own bands make it: still ones, strokes, dynamic ones; of one EQ of two
 //   drawn      the terrain's shader puts it where the projection says
 //   scale      6, 12 or 24 dB, the least that holds everything; never another one under a hand; every pass is a deeper dent
+//   sums       bands that add up to more than 24 dB are as much higher as there is room, never a flat top, in the pane, in Front too
 //   room       in every pane and at every angle land and plane are in it, and the land stays nearly as large as without
 //   ends       on the way to Flat it settles, on the way to Front it is the display's curve; off it is the picture without it
 //   edge       its nodes are dragged, wheeled when selected, made by a double-click, and have their menu; the pointer reads it; the land
@@ -236,12 +237,17 @@ TEST_CASE("visualizer plane: the front edge's EQ alone is in it, not another one
 }
 
 TEST_CASE("visualizer plane: the terrain draws it where the projection says: a rib goes through its gain") {
+  int many = 1;  // bands on top of each other
+  SUBCASE("within the scale") {}
+  SUBCASE("far beyond it") { many = 3; }
   Turned s(900, 700);
   s.two();
   s.show(4, 12);
   s.ctx.setStartMarker(12 * kBar);
-  (void)s.bellOf(masterOf(s), 700.0, -10.0, 1.2);
-  (void)s.bellOf(masterOf(s), 5000.0, 8.0, 1.2);
+  for (int i = 0; i < many; ++i) {
+    (void)s.bellOf(masterOf(s), 700.0, many == 1 ? -10.0 : -14.0, 1.2);
+    (void)s.bellOf(masterOf(s), 5000.0, many == 1 ? 8.0 : 15.0, 1.2);
+  }
   s.to("turned");
   s.settle();
   s.d.leave();
@@ -274,7 +280,7 @@ TEST_CASE("visualizer plane: the terrain draws it where the projection says: a r
         const double db = doneBy(*eq, bar * kBarTicks, hz, s.ctx.sampleRate() * eq->oversample, nullptr);
         if (std::fabs(db) < least) continue;
         const TurnView::Window& w = s.turn().window();
-        const Vec2 p = s.turn().projector()(s.turn().across().at(static_cast<double>(dsp::sourceRowOf(static_cast<float>(hz)))), at.at + static_cast<float>(times * db) * at.perDb,
+        const Vec2 p = s.turn().projector()(s.turn().across().at(static_cast<double>(dsp::sourceRowOf(static_cast<float>(hz)))), at.at + static_cast<float>(times) * (at.heightOf(static_cast<float>(db)) - at.at),
                                             static_cast<float>(2.0 * (bar * kBarTicks - w.t0) / (w.t1 - w.t0) - 1.0));
         const int x = static_cast<int>(p.x), y = static_cast<int>(p.y);
         int best = 0, off = 0;
@@ -350,8 +356,9 @@ TEST_CASE("visualizer plane: its scale is the least of 6, 12 and 24 dB that hold
     s.settle(1.5);
     CHECK(planeOf(s).scale() == step.scale);
   }
-  // Dragged from 2 to about 14 dB: the scale stays until it is let go, and for a moment after that.
-  const Vec2 at = *s.turn().nodeOf(id), up = s.turn().place(4000.0, 14.0);
+  // Dragged from 2 to about 14 dB: the scale stays until it is let go, and for a moment after that. (Under the hand a dB is as much out there
+  // as it is within the scale.)
+  const Vec2 at = *s.turn().nodeOf(id), zero = s.turn().place(4000.0, 0.0), one = s.turn().place(4000.0, 1.0), up{zero.x, zero.y + 14.0f * (one.y - zero.y)};
   s.d.down(at);
   for (int i = 1; i <= 8; ++i) {
     s.d.move({at.x + (up.x - at.x) * static_cast<float>(i) / 8.0f, at.y + (up.y - at.y) * static_cast<float>(i) / 8.0f});
@@ -656,11 +663,14 @@ TEST_CASE("visualizer plane: a High Pass and a Low Pass fall to its lower limit,
   CHECK(heightAt(1000.0) == doctest::Approx(dent).epsilon(0.08));
   CHECK(heightAt(120.0) == doctest::Approx(-3.0).epsilon(0.1));
   CHECK(heightAt(8000.0) == doctest::Approx(-3.0).epsilon(0.15));
-  // No further than what the scale leaves, and that is above the land and in the pane.
-  const float least = s.turn().stand().least;
-  CHECK(least == doctest::Approx(-1.04 * 6.0));
-  for (const double hz : {25.0, 40.0, 60.0}) CHECK(heightAt(hz) == doctest::Approx(least));
-  CHECK(s.turn().stand().heightOf(-60.0f) > -turn::kHeight);
+  // No further than into the room under the scale, and that is above the land and in the pane; the further it falls the lower it is.
+  const float foot = (s.turn().stand().foot() - s.turn().stand().at) / perDb;
+  CHECK(heightAt(60.0) < -6.0);
+  CHECK(heightAt(40.0) < heightAt(60.0));
+  CHECK(heightAt(25.0) < heightAt(40.0));
+  CHECK(heightAt(25.0) > foot);
+  CHECK(foot > -8.0f);
+  CHECK(s.turn().stand().foot() > 0.5f * turn::kHeight);
   const Rect pane = s.w->print().rect().toRect();
   for (const float F : {-1.0f, 1.0f}) {
     const Vec2 p = s.turn().projector()(F, s.turn().stand().heightOf(-60.0f), 1.0f);
@@ -675,7 +685,78 @@ TEST_CASE("visualizer plane: a High Pass and a Low Pass fall to its lower limit,
   (void)s.bell("Pad", 60.0, -11.0);
   s.settle();
   CHECK(planeOf(s).scale() == 12.0f);
-  CHECK(s.turn().stand().least == doctest::Approx(-1.04 * 12.0));
+  CHECK(s.turn().stand().even == doctest::Approx(12.0f * s.turn().stand().perDb));
+}
+
+TEST_CASE("visualizer plane: bands that add up to more than 24 dB have no flat top: higher is higher, in the pane, and what is there of 6 dB is as high as ever") {
+  Turned s(1100, 640);
+  s.two();
+  s.show(4, 12);
+  s.ctx.setStartMarker(12 * kBar);
+  s.alone("Pad");
+  (void)s.bell("Pad", 150.0, 20.0, 1.4);
+  (void)s.bell("Pad", 6000.0, 6.0, 1.4);
+  s.to("turned");
+  s.settle();
+  REQUIRE(planeOf(s).scale() == 24.0f);
+  const auto high = [&](double hz, double db) { return s.turn().place(hz, 0.0).y - s.turn().place(hz, db).y; };
+  const float of6 = high(6000.0, 6.0), of24 = high(1000.0, 24.0), box = s.turn().stand().top;
+  std::vector<doc::DeviceId> on;
+  float was = 0.0f;
+  for (int i = 1; i <= 6; ++i) {  // to 84 dB
+    on.push_back(s.bell("Pad", 1000.0, 14.0, 1.0));
+    s.settle(1.5);
+    CAPTURE(i);
+    CHECK(planeOf(s).scale() == 24.0f);
+    // The front edge as it is drawn: one peak at 1 kHz, falling on both sides from the first cell on.
+    const std::span<const float> db = planeOf(s).at(planeOf(s).frame().parts.back().last - 1);
+    REQUIRE_FALSE(db.empty());
+    const auto top = static_cast<size_t>(std::lround(dsp::sourceRowOf(1000.0f) * static_cast<double>(EqPlane::kCells) / kRows - 0.5));
+    CHECK(db[top] == doctest::Approx(14.0 * i).epsilon(0.05));
+    const auto px = [&](size_t c) { return high(hzOfCell(static_cast<uint32_t>(c)), static_cast<double>(db[c])); };
+    for (size_t k = 3; k <= 12; k += 3) {
+      CHECK(px(top - k) < px(top - k + 3) - 0.4f);
+      CHECK(px(top + k) < px(top + k - 3) - 0.4f);
+    }
+    // (The box is higher for it, and the land smaller, only while something is up there.)
+    CHECK(s.turn().stand().top == doctest::Approx(box + (i == 1 ? 0.0f : 0.27f)).epsilon(0.01));
+    const float now = high(1000.0, 14.0 * i);
+    CHECK(now > was + (i <= 4 ? 5.0f : 2.0f));
+    was = now;
+    // All of the plane is in the pane, also at the back.
+    const Rect pane = s.turn().rect().toRect();
+    for (const float F : {-1.0f, 1.0f})
+      for (const float T : {-1.0f, 1.0f}) CHECK(s.turn().projector()(F, s.turn().stand().heightOf(static_cast<float>(14 * i)), T).y > pane.y0);
+  }
+  CHECK(was > 1.45f * of24);
+  CHECK(high(6000.0, 6.0) > 0.94f * of6);
+  // Painted on it, the land and all of the plane stay where they are under the hand.
+  s.hold(PlotMode::EqBrush);
+  s.brushOf(8.0, 34.0, 0.7, true);
+  s.settle();
+  const plane::Stand still = s.turn().stand();
+  s.d.down(s.turn().onLand(7.0 * kBarTicks, 1000.0));
+  for (int i = 1; i <= 12; ++i) {
+    s.d.move(s.turn().onLand((7.0 + 3.0 * i / 12.0) * kBarTicks, 1000.0));
+    s.d.advance(0.05);
+    REQUIRE(s.d.render().ok());
+    const plane::Stand& st = s.turn().stand();
+    CHECK((st.at == still.at && st.perDb == still.perDb && st.even == still.even && st.over == still.over && st.top == still.top));
+  }
+  s.d.up(s.turn().onLand(10.0 * kBarTicks, 1000.0));
+  s.landed();
+  s.hold(PlotMode::Find);
+  // From the front its axis widens as far as it has to, and is ±24 dB again without them.
+  s.to("front");
+  s.settle(1.5);
+  CHECK(planeOf(s).axis() == 96.0);
+  const Rect pane = s.turn().rect().toRect();
+  CHECK(s.turn().place(1000.0, 84.0).y > pane.y0);
+  CHECK(high(1000.0, 24.0) == doctest::Approx(high(1000.0, 48.0) / 2.0f).epsilon(0.01));
+  for (const doc::DeviceId id : on) REQUIRE(s.w->lines().remove(id));
+  s.settle(1.5);
+  CHECK(planeOf(s).axis() == 24.0);
+  CHECK(high(1000.0, 24.0) == doctest::Approx(0.92f * 0.5f * (s.turn().projector()(0.0f, -turn::kHeight, 1.0f).y - s.turn().projector()(0.0f, turn::kHeight, 1.0f).y)).epsilon(0.01));
 }
 
 TEST_CASE("visualizer plane: a High Pass and a Low Pass are pulled in from the ends of the front edge, and go when they are back there") {
@@ -1031,7 +1112,7 @@ TEST_CASE("visualizer plane: seen from low down its far part lies behind the rid
       REQUIRE_FALSE(db.empty());
       const float down = db[static_cast<size_t>(std::clamp(s.turn().across().rowOf(F) * EqPlane::kCells / kRows, 0.0, EqPlane::kCells - 1.0))];
       if (down > -5.0f) continue;
-      const Vec2 p = s.turn().projector()(F, s.turn().stand().at + std::max(down, -plane::kMostDb) * s.turn().stand().perDb, T);
+      const Vec2 p = s.turn().projector()(F, s.turn().stand().heightOf(down), T);
       int ridges = 0, ground = 0;
       for (const Vec2 by : {Vec2{0.0f, 0.0f}, Vec2{0.0f, -4.0f}, Vec2{-4.0f, 0.0f}, Vec2{4.0f, 0.0f}, Vec2{0.0f, 4.0f}})
         if (const auto under = s.turn().ground().under({p.x + by.x, p.y + by.y})) ++ground, ridges += under->T > 0.0f && under->H > -0.2f;

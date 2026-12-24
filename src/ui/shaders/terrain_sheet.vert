@@ -10,7 +10,10 @@ layout(location = 0) out vec3 vNormal;
 layout(location = 1) out vec4 vAt;    // dB, the picture's row, the bar (of a curtain: how much there is of it), how strong the terrain is there
 layout(location = 2) out vec3 vEdge;  // 0 … 1 across, T; of a curtain: 1 at the sheet … 0 at 0 dB
 
-float heightAt(float db) { return u.sheet0.x + clamp(db, u.sheet5.x, u.sheet0.z) * u.sheet0.y; }
+float heightAt(float db) {
+  float way = abs(db) * u.sheet0.y, more = max(way - u.sheet0.z, 0.0), room = db < 0.0 ? u.sheet5.y : u.sheet5.x;
+  return u.sheet0.x + sign(db) * (min(way, u.sheet0.z) + room * more / (room + more));
+}
 
 void main() {
   int c = gl_VertexIndex / 2, side = gl_VertexIndex & 1;
