@@ -261,7 +261,8 @@ TEST_CASE("rack view (AU.8, real dispatch): two selected devices go into a new c
   REQUIRE(start == Ids{u.inst, u.util, u.rack, second});
   const auto chain = [&](size_t i) {
     Ids out;
-    for (const doc::Device* d : u.rackOf(u.rack).chains.at(i).devices) out.push_back(d->id);
+    const doc::RackInfo k = u.rackOf(u.rack);  // (a copy: a range-for over a part of the temporary reads it after its end)
+    for (const doc::Device* d : k.chains.at(i).devices) out.push_back(d->id);
     return out;
   };
   const auto both = [&] {
@@ -406,7 +407,8 @@ TEST_CASE("rack view (AU.8, real dispatch): an effect and a rack whose chains we
   REQUIRE(start == Ids{u.inst, u.util, first, u.rack});
   const auto in = [&] {
     Ids out;
-    for (const doc::Device* d : u.rackOf(u.rack).chains.at(0).devices) out.push_back(d->id);
+    const doc::RackInfo k = u.rackOf(u.rack);  // (a copy: a range-for over a part of the temporary reads it after its end)
+    for (const doc::Device* d : k.chains.at(0).devices) out.push_back(d->id);
     return out;
   };
   Widget* row = u.in(u.rack, "chains/chain[" + std::to_string(u.rackOf(u.rack).chains.at(0).id.value) + "]");
