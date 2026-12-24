@@ -197,7 +197,19 @@ public:
   // alone. Where nothing of a source is printed yet: its newest column at most `hold` ticks before. Returns the tick up to
   // which anything is printed (below 0: nothing is, that near). summed(): `sum` is the sum's own, and `each` how much of its
   // colour is the source's (65535: all).
-  double front(dsp::PrintStore& store, double tick, double hold, uint16_t* sum, uint16_t* each);
+  // VS.30: a pass of the song that is being heard. The print of a place it has not come to is an earlier pass's, and so it is, for
+  // the time the analysis takes, right at the playhead (PrintStore::View::head).
+  struct Pass {
+    double from = 0.0, now = 0.0;  // the song's ticks where it began, and now
+    double end = std::numeric_limits<double>::infinity();  // where the song goes back to `from`
+    double beside = 0.0;           // as far as this the writer may be from now
+    bool over = false;             // the song went on elsewhere since: what the writer has left is all there
+  };
+  // With a pass: only what it has printed.
+  double front(dsp::PrintStore& store, double tick, double hold, uint16_t* sum, uint16_t* each, const Pass* pass = nullptr);
+  // Up to which tick a pass has printed all sources that are being printed (one that is `hold` behind the others is not); its `from`: nothing
+  // yet. Below 0: nobody follows what is played (PrintStore::follow).
+  double heard(dsp::PrintStore& store, const Pass& pass, double hold) const;
 
   int level() const noexcept { return level_; }
   // The grid column `column` (at this level) is composed as its source is now (tests).

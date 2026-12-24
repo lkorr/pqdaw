@@ -207,6 +207,12 @@ void PrintStore::write(uint32_t source, double tick0, double tick1, uint32_t rev
   }
 }
 
+void PrintStore::follow(uint32_t i) noexcept {
+  if (i >= sources_.size()) return;
+  Source* s = sources_[i].load(std::memory_order_relaxed);
+  if (s != nullptr) s->head.store(s->pen.column >= 0 ? s->pen.column : static_cast<int64_t>(std::floor((s->pen.end + 1e-6) / kColumn)), std::memory_order_release);
+}
+
 void PrintStore::flush(uint32_t source) {
   if (source >= sources_.size()) return;
   Source* s = sources_[source].load(std::memory_order_relaxed);

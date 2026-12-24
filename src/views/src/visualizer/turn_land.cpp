@@ -82,7 +82,9 @@ void Land::lay(std::span<const ui::TerrainRow> rows, std::span<const ui::Terrain
     for (uint32_t b = 0; b < kBins; ++b) {
       const float T = (2.0f * static_cast<float>(b) + 1.0f) / kBins - 1.0f;
       while (i + 1 < rows_.size() && std::fabs(rows_[i + 1].T - T) <= std::fabs(rows_[i].T - T)) ++i;
-      rowIn_[b] = static_cast<uint16_t>(i);
+      size_t j = i;  // (of several at one place: before it the first)
+      while (j > 0 && rows_[j].T > T && rows_[j - 1].T == rows_[j].T) --j;
+      rowIn_[b] = static_cast<uint16_t>(j);
     }
   }
   view_ = view;

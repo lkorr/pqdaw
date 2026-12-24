@@ -788,7 +788,38 @@ uint32_t PrintPicture::light(int64_t node, size_t place) {
   return cells;
 }
 
-double PrintPicture::front(PrintStore& store, double tick, double hold, uint16_t* sum, uint16_t* each) {
+namespace {
+constexpr int64_t kAllOfIt = std::numeric_limits<int64_t>::max();
+// The first column a pass has not printed; `head`: where the writer is (−1: nobody follows it).
+int64_t untilOf(const PrintPicture::Pass& p, int64_t head) noexcept {
+  if (head < 0) return kAllOfIt;
+  constexpr auto kColumn = static_cast<double>(PrintStore::kColumnTicks);
+  const double at = static_cast<double>(head) * kColumn;
+  const bool in = at + kColumn > p.from && at <= p.now + p.beside;
+  if (!in) return p.over ? head : 0;
+  // (It may have gone back a little before the playhead that is shown.)
+  return p.end - p.now < p.beside && at - p.from < p.beside && p.now - at > p.beside ? kAllOfIt : head;
+}
+}  // namespace
+
+double PrintPicture::heard(PrintStore& store, const Pass& pass, double hold) const {
+  const PrintStore::View view = store.view(false);
+  const auto at = [&](uint32_t number, int64_t later) {
+    const int64_t head = view.head(number), until = untilOf(pass, head >= 0 ? std::max<int64_t>(0, head - later) : -1);
+    return head < 0 ? -1.0 : until == kAllOfIt ? pass.now : std::clamp(static_cast<double>(until) * static_cast<double>(PrintStore::kColumnTicks), pass.from, pass.now);
+  };
+  const auto each = [&](auto&& f) {
+    for (const Shown& s : shown_) f(at(s.source.number, 0));
+    if (summed()) f(at(chain_.sum, earlier(pass.now, static_cast<double>(PrintStore::kColumnTicks))));
+  };
+  double most = -1.0;
+  each([&](double x) { most = std::max(most, x); });
+  double out = most;
+  each([&](double x) { out = x >= most - hold ? std::min(out, x) : out; });
+  return out;
+}
+
+double PrintPicture::front(PrintStore& store, double tick, double hold, uint16_t* sum, uint16_t* each, const Pass* pass) {
   const size_t count = shown_.size();
   std::fill_n(sum, kRows, uint16_t{0});
   std::fill_n(each, count * kRows, uint16_t{0});
@@ -826,9 +857,16 @@ double PrintPicture::front(PrintStore& store, double tick, double hold, uint16_t
   };
   const auto newestOf = [&](uint32_t number, int64_t later = 0) {  // (later: so much behind the others, and told as if it were not)
     Printed out;
-    view.blocks(number, c0 + later, c1 + later + 1, 0, [&](const PrintStore::Block& k) {
+    int64_t a = c0 + later, b = c1 + later;
+    if (const int64_t head = pass != nullptr ? view.head(number) : -1; head >= 0) {
+      const int64_t until = untilOf(*pass, std::max<int64_t>(0, head - later));
+      if (until != kAllOfIt) b = std::min(b, until + later - 1);
+      a = std::max(a, static_cast<int64_t>(std::floor(std::max(pass->from, 0.0) / kColumn)) + later);
+    }
+    if (b < a) return out;
+    view.blocks(number, a, b + 1, 0, [&](const PrintStore::Block& k) {
       const int64_t wide = PrintStore::span(k.level);
-      for (int64_t p = std::min<int64_t>(int64_t{k.columns} - 1, (c1 + later - k.column) / wide); p >= 0 && k.column + (p + 1) * wide > c0 + later; --p) {
+      for (int64_t p = std::min<int64_t>(int64_t{k.columns} - 1, (b - k.column) / wide); p >= 0 && k.column + (p + 1) * wide > a; --p) {
         const uint32_t r = k.revisions[static_cast<size_t>(p)].load(std::memory_order_acquire);
         if (r == 0) continue;
         out = {k.cells ? k.levels + static_cast<size_t>(p) * kRows : nullptr, r, k.column + p * wide - later, k.column + (p + 1) * wide - later};

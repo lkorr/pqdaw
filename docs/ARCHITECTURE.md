@@ -1325,7 +1325,8 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   (a chunk gives up its fine columns, then those of the
   next level, 74 → 19 → 5 KB, first what nobody looks at, never what is being written; chunks themselves go last); `PrintClock` maps stream frames to song ticks across loops, jumps and tempo.
   One writer, one reader, no locks: the reader's `View` is an `EpochReclaimer` reader, cells are plain bytes with a
-  stamp stored after them. `View::energy` sums a region per source, mostly from the coarse levels.
+  stamp stored after them. `View::energy` sums a region per source, mostly from the coarse levels. What is printed as it plays also says
+  how far it is (`follow`, `View::head`, VS.30): from there on the store has what an earlier pass left, about 0.1 s up to the playhead.
   `app::VisualizerService` (the `VisualizerPort`; a `SourceWatch` of the link) connects them to the playing song. *Slots*:
   `ProjectLink::sourceSlot`, given out on the UI thread before an edit is published; a deleted track's is free again only
   once every edit up to its deletion has landed (`ProjectLink::editsLanded`: no compile, load, held JIT edit, image or
@@ -1445,6 +1446,10 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   Threshold of a new line or stroke of it (`thresholdFor`: half the Gain at the loud moments, nothing at a typical one). Strokes: `edit_eq_brush.h` "DYNAMIC"; which band
   one goes into is `suits()` there: drawing never takes over what the strip does not show, moving never changes anything but place (a band just
   like its own, else a copy of it: `PaintBandEdit::like`).
+- **Time in the land (VS.23, VS.30: `LandTime`, `TurnView::Piece`, `hear`)**: behind now lies what was heard, in its order: over a loop's seam the
+  box goes on without a jump. Each place of the song is there once, where it was heard last; its older places are empty floor. Up to now
+  only what this pass has printed is drawn, at the front edge and behind it, so a silent pass shows nothing of the one before it. "Ahead"
+  adds what comes next, as it was printed last.
 - **Painting on the land (VS.13: `turn_land.h`, `TurnView::give`)**: `Land` keeps the heights the terrain was given and says where
   the pointer meets them; that place, as a place of the flat picture, goes to the very same tools (`PrintPane::toolPointer`), so
   a stroke in 3D is the edit it is in Flat. What touches the land (pointer, ring, outlines) touches a cloth over it that spans

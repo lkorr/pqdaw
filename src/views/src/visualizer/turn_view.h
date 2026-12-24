@@ -25,6 +25,9 @@
 //               behind its beginning (VS.23; LandTime: which part of the song lies where. The box' ticks are the song's at now and count on
 //               over a seam; Piece: a stretch without one). A slice and a column of the picture are there once when the loop has room in
 //               their rings, however often it is seen; a longer one goes on beside itself in them (Piece::slices, columns).
+//               Each place of the song is there once, where it was heard last (VS.30, Piece::left): where it was heard before the floor is
+//               empty, so a loop of 4 bars has 4 bars of land behind now. And up to now there is only what this pass has printed: the
+//               analysis is some 0.1 s behind, and there the store has the pass before it (PrintStore::View::head, hear()).
 //   Ahead       (a switch, 3D only) now stands at a third from the front, and before it lies what comes next, in a loop its beginning after
 //               its end: as it was printed last, with the EQ as it is now, lower and see-through, thinnest before now, whose curves
 //               show through it. Nothing is guessed: what was not printed is the floor. The tools work there as behind now: a place is the
@@ -229,7 +232,16 @@ private:
     double begins = 0.0, ends = 0.0;  // where the song jumps, in the box or not (nowhere: without end)
     int64_t slices = 0, columns = 0;  // how far its slices are moved in the terrain's ring, its columns in the picture's
     int64_t turn = 0;                 // how often the song had gone back before it
+    double gone0 = 0.0, gone1 = 0.0;  // VS.30: this part of it was heard again since (gone0 = gone1: none): each place is there once, where it was heard last
     double song(double box) const noexcept { return box + by; }
+    bool gone(double box) const noexcept { return box > gone0 && box < gone1; }
+    // What is left of it, before and after that part: f(from, to).
+    template <class F>
+    void left(F&& f) const {
+      if (gone1 <= gone0) return f(from, to);
+      if (gone0 > from) f(from, gone0);
+      if (gone1 < to) f(gone1, to);
+    }
   };
   struct Slot {
     int64_t slice = std::numeric_limits<int64_t>::min();
@@ -274,6 +286,9 @@ private:
   void slices(const Piece& p, int64_t first, int64_t last);
   uint32_t slotOf(const Piece& p, int64_t slice) const noexcept;
   void readNow(float dt);      // the front edge
+  void hear();                 // how far this pass is printed
+  PrintPicture::Pass passAt(const LandTime::Stretch& s, bool over) const;
+  bool goneAt(double box) const noexcept { return !pieces_.empty() && pieces_[pieceAt(box)].gone(box); }
   void readShape();            // the lit patch
   void readEq();               // curve_, bands_
   void readBands();            // … as its dynamic bands do now, over what readEq made
@@ -373,6 +388,8 @@ private:
   double heldBy_ = 0.0;               // … and Piece::by, as it was there: PlotTool::runsOn()
   double heldTick_ = 0.0;             // … and the tick it got last
   FrameMoves moves_;                  // while a point is dragged
+  double began_ = -std::numeric_limits<double>::infinity();  // … where it began to play or was put (box ticks)
+  double heard_ = -1.0;               // … all that has been printed of what was heard ends here (box ticks); below 0: nobody says so
   double printedTo_ = -1.0;           // while playing nothing new is there after it (box ticks)
 
   // the terrain

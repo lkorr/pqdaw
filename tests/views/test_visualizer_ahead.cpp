@@ -82,6 +82,16 @@ struct Rounds : Turned {
   }
   double songAt(double box) const { return turn().landTime().song(box); }
   float depth(double box) const { return static_cast<float>(2.0 * (box - turn().window().t0) / (turn().window().t1 - turn().window().t0) - 1.0); }
+  // VS.30: nothing of the song stands there: what was there was heard again nearer to now, or it is out of the land.
+  bool bare(double box) const {
+    const float T = depth(box);
+    const auto rows = turn().rows();
+    size_t i = 0;
+    while (i < rows.size() && rows[i].T <= T) ++i;
+    return i == 0 || i == rows.size() || (turn().looks()[i - 1].alpha == 0.0f && turn().looks()[i].alpha == 0.0f);
+  }
+  // Was it heard again since, in this loop?
+  bool again(double box) const { return b > a && box < turn().window().now - (b - a) * kB && turn().landTime().song(box) >= a * kB; }
   double slice() const { return w->print().picture().columnTicks() * static_cast<double>(turn().sliceColumns()); }
   // How high the land is there over its floor, across.
   std::array<float, 48> heights(double box) const {
@@ -376,13 +386,19 @@ static void comparedToTheSong(const std::vector<std::array<double, 2>>& loops, c
       CHECK(s.slice() == plain.slice());
       CHECK(w.now == doctest::Approx(s.at * kB).epsilon(1e-4));
       CHECK((w.t1 - w.now) / (w.t1 - w.t0) == doctest::Approx(ahead ? 1.0 / 3.0 : 0.0));
-      int behind = 0, before = 0;
+      int behind = 0, before = 0, bare = 0;
       double worst = 0.0, thin = 1.0, bright = 0.0;
       for (double box = w.t0 + 0.05 * kB; box < w.t1 - 1.5 * s.slice(); box += 0.13 * kB) {
         const LandTime::Stretch on = s.turn().landTime().at(box);
         // (not over the seams, and not between the last slice that is whole and now)
         if (box - on.from < 1.5 * s.slice() || on.to - box < 1.5 * s.slice() || std::fabs(box - w.now) < 2.5 * s.slice()) continue;
         if (std::isinf(on.from) && on.song(box) < from * kB) continue;  // (before the loop: it began to play there)
+        if (std::fabs(box - w.now + (to - from) * kB) < 1.5 * s.slice()) continue;  // (nor over the far end)
+        CHECK(s.bare(box) == s.again(box));
+        if (s.again(box)) {  // each place is there once, where it was heard last
+          ++bare;
+          continue;
+        }
         const auto is = s.heights(box), was = shape(on.song(box));
         const double rise = box < w.now ? 1.0 : 0.6;
         for (size_t i = 0; i < is.size(); ++i) worst = std::max(worst, std::fabs(static_cast<double>(is[i]) - rise * static_cast<double>(was[i])));
@@ -390,13 +406,15 @@ static void comparedToTheSong(const std::vector<std::array<double, 2>>& loops, c
         CHECK(on.song(box) >= from * kB - 1.0);
         CHECK(on.song(box) < to * kB + 1.0);
       }
-      CHECK(behind >= (ahead ? 20 : 25));
+      const double room = (w.now - w.t0) / kB, loop = to - from;
+      CHECK(behind >= 0.7 * std::min(room, loop) / 0.13);
+      CHECK((bare > 0) == (room > loop + 0.5));
       CHECK((ahead ? before >= 12 : before == 0));
       CHECK(worst < 0.02);
       // Over the seams too there is a land: its rows run from the box' far edge to its near one, one after the other.
       const auto rows = s.turn().rows();
       for (size_t i = 1; i < rows.size(); ++i) CHECK(rows[i].T >= rows[i - 1].T);
-      CHECK(rows.front().T == doctest::Approx(-1.0));
+      CHECK(rows.front().T == doctest::Approx(room > loop && room < 3.4 * loop ? s.depth(w.now - loop * kB) : -1.0));  // (else what lies before the loop is in the box)
       CHECK(rows.back().T == doctest::Approx(1.0));
       // What comes is see-through, all of it.
       for (size_t i = 0; i < rows.size(); ++i)
@@ -435,13 +453,16 @@ TEST_CASE("visualizer ahead: the plane lies over what was played and over what c
     CHECK(s.turn().stand().at == plain.turn().stand().at);
     CHECK(s.turn().stand().perDb == plain.turn().stand().perDb);
     CHECK((w.t1 - w.now) / (w.t1 - w.t0) == doctest::Approx(ahead ? 1.0 / 3.0 : 0.0));
-    double at = w.t0;
+    double at = w.now - 2.0 * kB;  // (what was heard twice is there once: a loop behind now, but for what lies before the loop)
     size_t seams = 0;
     int compared = 0, high = 0, before = 0;
-    for (const EqPlane::Part& p : plane.frame().parts) {
+    const size_t older = plane.frame().parts.front().to < at - kB ? 1 : 0;
+    if (older != 0) CHECK(plane.frame().parts.front().to + plane.frame().parts.front().by == doctest::Approx(8.0 * kB));
+    const auto parts = plane.frame().parts.subspan(older);
+    for (const EqPlane::Part& p : parts) {
       CHECK(p.from == doctest::Approx(at).epsilon(1e-9));
       at = p.to;
-      seams += &p != &plane.frame().parts.front() && p.by != (&p - 1)->by;
+      seams += &p != &parts.front() && p.by != (&p - 1)->by;
       CHECK(p.by == s.turn().landTime().at(0.5 * (p.from + p.to)).by);
       // Up to a slice of it is not whole at either end.
       REQUIRE(p.last > p.first);
@@ -457,24 +478,25 @@ TEST_CASE("visualizer ahead: the plane lies over what was played and over what c
       }
     }
     CHECK(at == doctest::Approx(ahead ? w.t1 : w.now).epsilon(1e-9));
-    CHECK(seams == (ahead ? 3 : 2));
-    CHECK(compared > 200);
-    CHECK(high > 50);
+    CHECK(seams == (ahead ? 2 : 1));
+    CHECK(compared > (ahead ? 160 : 70));  // (all of a loop and of what comes: 38 slices a bar)
+    CHECK(high > (ahead ? 50 : 20));
     CHECK((before > 20) == ahead);
     // A rib on every bar of the song (every half where there is room), wherever that lies; on a seam that of the loop's beginning.
     std::vector<float> want;
     REQUIRE(plane.spacing().bars == 1);
     const double gap = plane.spacing().halves > 0.0f ? 0.5 * kB : kB;
     s.turn().landTime().each(w.t0, ahead ? w.t1 : w.now, [&](const LandTime::Stretch& x) {
-      for (double k = std::ceil(x.song(x.from) / gap) * gap; k < x.song(x.to); k += gap) want.push_back(s.depth(x.box(k)));
+      for (double k = std::ceil(x.song(x.from) / gap) * gap; k < x.song(x.to); k += gap)
+        if (!s.again(x.box(k) + 1.0)) want.push_back(s.depth(x.box(k)));
     });
     const auto ribs = plane.ribs();
     REQUIRE(ribs.size() == want.size());
     size_t onSeam = 0;
     for (size_t i = 0; i < ribs.size(); ++i) {
       CHECK(ribs[i].T == doctest::Approx(want[i]).epsilon(1e-6).scale(1.0));
-      for (const EqPlane::Part& p : plane.frame().parts)
-        if (p.by != plane.frame().parts.front().by && s.depth(p.from) == ribs[i].T) {
+      for (const EqPlane::Part& p : parts)
+        if (p.by != parts.front().by && s.depth(p.from) == ribs[i].T) {
           CHECK(ribs[i].slotA == static_cast<float>(p.slot(p.first)));
           ++onSeam;
         }
@@ -584,6 +606,101 @@ TEST_CASE("visualizer ahead: what a dynamic band has just done is in the plane o
   CHECK(deep(9.98 * kB) < -6.0f);
   CHECK(deep(9.90 * kB) == 0.0f);
   CHECK(deep(9.0 * kB) == 0.0f);
+}
+
+// VS.30: while a pass is played the store has the one before it from the place on that the analysis has come to.
+TEST_CASE("visualizer ahead: a pass that is silent shows nothing of the one before it, at the front edge and behind it") {
+  for (const char* mode : {"turned", "front"})
+    for (const bool ahead : {false, true}) {
+      CAPTURE(mode);
+      CAPTURE(ahead);
+      Rounds s;
+      s.open();  // (both tracks sound, everywhere)
+      s.loop(8.0, 10.0);
+      if (ahead) s.press("ahead");
+      s.to(mode);
+      constexpr double kLate = 0.07;  // bars the analysis takes
+      double done = 8.0;
+      bool silent = false;
+      const auto print = [&](double bar) {
+        for (const VisualizerSource& x : s.port.list) {
+          if (silent) s.port.store.write(x.source, done * kB, bar * kB, 1, dsp::SourceColumn{});
+          else vtest::print(s.port.store, x.source, 1, x.name, 4.0 * done, 4.0 * bar);
+          s.port.store.follow(x.source);
+        }
+        done = bar;
+      };
+      const auto step = [&] {
+        s.frames(1);
+        const double to = s.at - kLate < 8.0 ? s.at - kLate + 2.0 : s.at - kLate;
+        if (to < done - 1.0) print(10.0), done = 8.0;
+        if (to > done) print(to);
+      };
+      const auto edge = [&] { return *std::max_element(s.turn().nowHeights().begin(), s.turn().nowHeights().end()); };
+      s.at = 8.0;
+      s.transport.setPlayheadTick(static_cast<Ticks>(8.0 * kB));
+      s.ctx.play();
+      s.frames(9);
+      done = 8.0;
+      int without = 0;
+      while (s.at < 9.9) {
+        step();
+        if (s.at > 8.2) without += edge() > 0 ? 0 : 1;
+      }
+      CHECK(without == 0);
+      while (s.at > 9.0) step();
+      while (s.at < 8.5) step();
+      silent = true;  // (the clip is switched off)
+      while (s.at < 9.9) step();
+      while (s.at > 9.0) step();
+      int frames = 0, loud = 0, land = 0;
+      while (s.at < 9.95) {
+        step();
+        const double now = s.turn().window().now;
+        ++frames, loud += edge() > 0 ? 1 : 0;
+        if (s.turn().mode() == TurnMode::Front) continue;
+        for (double bar = 8.05; bar < s.at - 0.02; bar += 0.05) {
+          const auto h = s.heights(now - (s.at - bar) * kB);
+          land += *std::max_element(h.begin(), h.end()) > 1e-3f ? 1 : 0;
+        }
+      }
+      CHECK(frames > 150);
+      CHECK(loud == 0);
+      CHECK(land == 0);
+      s.ctx.togglePlay();
+    }
+}
+
+TEST_CASE("visualizer ahead: what is heard again leaves its old place empty, for the hand too") {
+  Rounds s(1500, 700);
+  s.open(16.0, "Pad");
+  s.loop(8.0, 10.0);
+  s.play(8.0, 4.7);  // at 8.7
+  const double now = s.turn().window().now;
+  for (double back = 0.05; back < 4.6; back += 0.1) {
+    CAPTURE(back);
+    CHECK(s.bare(now - back * kB) == (back > 2.0));
+  }
+  CHECK_FALSE(s.bare(now - 5.5 * kB));  // what was there before the loop was heard once
+  // A brush does nothing on the empty floor. (The same bars, nearer to now, take it.)
+  s.hold(PlotMode::EqBrush);
+  s.brushOf(18.0, 24.0, 0.3);
+  const auto stroke = [&](double back) {
+    std::optional<Vec2> at;
+    for (double hz = 300.0; hz < 6000.0 && !at; hz *= 1.02) at = s.seen(now - back * kB, hz);
+    REQUIRE(at.has_value());
+    const Vec2 p = *at;
+    const size_t steps = s.steps();
+    s.d.move(p), s.d.down(p);
+    s.frames(12);
+    s.d.up(p);
+    s.landed();
+    return s.steps() - steps;
+  };
+  CHECK(stroke(3.5) == 0);
+  CHECK(s.strokesOf("Pad").empty());
+  CHECK(stroke(0.4) == 1);
+  s.ctx.togglePlay();
 }
 
 TEST_CASE("visualizer ahead: nothing is guessed: where nothing was printed is the floor; without a loop what an earlier pass has printed is there") {
