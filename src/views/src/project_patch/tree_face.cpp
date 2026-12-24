@@ -117,6 +117,7 @@ bool TreeFace::onPointer(const FacePointer& e) {
       pe.type = ui::PointerType::Wheel;
       pe.pos = toPanel(e.local);
       pe.wheel = e.wheel;
+      tree_.setNow(hostNow());
       (void)tree_.dispatchPointer(pe);
       return true;
     }

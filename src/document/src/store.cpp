@@ -69,9 +69,18 @@ void DocumentStore::settle() {
   late_->finishLate();
 }
 
-Status DocumentStore::dispatchLate(const Command& c) {
+Status DocumentStore::dispatchLate(const Command& c, uint64_t place) {
   const Flag on(bringing_);
-  return dispatch(c);
+  latePlace_ = place;
+  Status s = dispatch(c);
+  latePlace_ = 0;
+  return s;
+}
+
+void DocumentStore::record(std::string label, const Snapshot& before, ChangeSet changes) {
+  const uint64_t at = latePlace_ != 0 ? std::exchange(latePlace_, 0) : nextPlace();
+  made_ = std::max(made_, at);
+  history_.push(History::Entry{std::move(label), before, current_, std::move(changes), at, at});
 }
 
 Status DocumentStore::dispatchCoalescing(const Command& c, uint64_t key) {
@@ -126,7 +135,7 @@ Status DocumentStore::dispatch(const Command& c) {
     last_ = &step_;
     notify(StoreEventKind::Dispatch, before, current_, step_);
   } else {
-    history_.push(History::Entry{std::string(label(c)), before, current_, std::move(step_)});
+    record(std::string(label(c)), before, std::move(step_));
     step_.clear();  // moved-from: make it a valid empty set again
     last_ = &history_.entries().back().changes;
     notify(StoreEventKind::Dispatch, before, current_, *last_);
@@ -182,8 +191,7 @@ Status DocumentStore::commitGesture() {
   last_ = &empty_;
   if (current_ == g.base) return Ok{};  // nothing changed (or changed and changed back to the same pointer)
   g.changes.normalize();
-  history_.push(History::Entry{g.label.empty() ? std::string("Edit") : std::move(g.label), g.base, current_,
-                               std::move(g.changes)});
+  record(g.label.empty() ? std::string("Edit") : std::move(g.label), g.base, std::move(g.changes));
   last_ = &history_.entries().back().changes;
   notify(StoreEventKind::GestureCommit, current_, current_, *last_);
   return Ok{};
@@ -211,7 +219,7 @@ bool DocumentStore::undo() {
     late_->dropLate();
     return true;
   }
-  const History::Entry* e = history_.stepBack();
+  const History::Entry* e = history_.stepBack(nextPlace());
   if (!e) return false;
   Snapshot before = std::move(current_);
   current_ = e->before;
@@ -224,7 +232,7 @@ bool DocumentStore::redo() {
   settle();
   coalesceKey_ = 0;
   if (gesture_) return false;
-  const History::Entry* e = history_.stepForward();
+  const History::Entry* e = history_.stepForward(nextPlace());
   if (!e) return false;
   Snapshot before = std::move(current_);
   current_ = e->after;

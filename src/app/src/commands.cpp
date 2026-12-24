@@ -616,6 +616,7 @@ struct WindowApp {
     if (ui) {
       InputEvent in;
       if (translateEvent(e, window->pixelDensity(), in)) {
+        ui->setNow(now());
         consumed = ui->dispatch(in);
         if (shell) {
           shell->recordInput(in);  // the bug report's recent input: a few stores (pq/views/bug_report/input_log.h)

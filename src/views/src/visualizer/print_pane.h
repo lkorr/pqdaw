@@ -90,6 +90,23 @@ public:
   void scrollRowsByPx(double devicePx);
   float yOfRow(double row) const noexcept;
   double rowAtY(float deviceY) const noexcept;
+  // ---- the way back (VS.32) ----
+  struct Saved {
+    double origin, pxPerTick;
+    friend bool operator==(const Saved&, const Saved&) = default;
+  };
+  // What it shows, or what it is on its way to; `back`: where X goes.
+  struct Place {
+    double origin = 0.0, pxPerTick = 0.0, row0 = 0.0, row1 = 0.0;
+    std::vector<Saved> back;
+    friend bool operator==(const Place&, const Place&) = default;
+  };
+  static constexpr double kGlide = 0.3;  // seconds
+  Place place() const;
+  void goTo(const Place& to);  // in a glide; who moves the view meanwhile has it
+  // How often its time was moved by the user, and by itself, after the playhead.
+  uint32_t moves() const noexcept { return moved_; }
+  uint32_t pages() const noexcept { return paged_; }
 
   // The picture's rect (device px).
   ui::IRect plotRect() const noexcept;
@@ -158,6 +175,7 @@ private:
   void schedulePlayhead();
   bool gestureInView() const noexcept;
   void markTimeDirty();
+  void glide(double now);
   void readPointer();
   // A run of the wheel that moves the view goes on with that: a line or a band that comes by under the pointer is not what it means.
   bool wheelsOn(const ui::PointerEvent& e) const noexcept;
@@ -191,10 +209,14 @@ private:
   double origin_ = 0.0, pxPerTick_ = arrangement_metrics::kDefaultPxPerTick;
   double openSpan_ = 0.0;  // the ticks to show once the first layout gives a width (0: done)
   double row0_ = 0.0, row1_ = kRows;
-  struct Saved {
-    double origin, pxPerTick;
-  };
   std::vector<Saved> zoomStack_;
+  struct Glide {
+    Place from, to;
+    double since = -1.0;  // … the frame it began with
+  };
+  std::optional<Glide> glide_;
+  bool gliding_ = false;  // … moves it right now
+  uint32_t moved_ = 0, paged_ = 0;
   // Playing (as ArrangementView's: BR.E).
   std::optional<Ticks> playhead_;
   std::optional<Ticks> marker_;  // the start marker as drawn

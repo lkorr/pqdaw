@@ -1220,8 +1220,9 @@ TEST_CASE("visualizer window: at every width all is there and apart, and no butt
         CHECK(all[i].x >= s.w->rect().x);
         CHECK(all[i].right() <= s.w->rect().right());
         for (size_t k = i + 1; k < all.size(); ++k) CHECK(intersect(all[i], all[k]).empty());
-        if (i + 1 < all.size()) CHECK(all[i].bottom() <= s.w->print().rect().y);
+        if (i + 2 < all.size()) CHECK(all[i].bottom() <= s.w->print().rect().y);
       }
+      CHECK(s.w->legend().rect().y >= s.w->print().rect().bottom());  // (VS.34: the names are under the picture)
     };
     // By their names, the strength with its slider, from 640 px up; without anywhere below.
     const auto spelled = [&](bool dynamic) {

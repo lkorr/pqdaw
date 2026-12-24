@@ -3,13 +3,15 @@
 // VS.2: the Visualizer window (pq/views/visualizer.h).
 //
 //   ┌ Visualizer ───────────────────────────────────────── × ┐
-//   │ ◂ Drums   ■ Kick  ■ Snare  ■ Hats ▸  …                 │   Legend: every shown source by name and colour
+//   │ [Follow] ◂ All        [Mixer] [Summed] [After] [views]  │   the way back
 //   │ [Find][EQ Line][EQ Brush] [EQ · Drums ▾]                │   ToolStrip: what the pointer does in the spectrogram, to which EQ;
 //   │ (its controls)            [Marks] [Flat][3D][Front]     │   what the EQ's lines and strokes leave in it (eq_marks.h, VS.13);
 //   │                                                         │   from where it is seen (turn_view.h, VS.10)
 //   │ ┌ StereoPane: every source between left and right ────┐ │
 //   │ ├ splitter ───────────────────────────────────────────┤ │
 //   │ │ PrintPane: the spectrogram on the song's time       │ │   either view can be hidden, not both
+//   │ Drums │ ■ Kick │ ■ Snare │ ■ Hats ▸ │ …        │ Master │   SourceBar (VS.34): every shown source by name and colour, each a
+//   │ ┃▌ -3 │ ┃▌ -2  │ ┃▌ -6   │ ┃▌ -9   │          │ ┃▌ -1  │   strip of the mixer; [Mixer] off: the names alone (Legend)
 //   └─────────────────────────────────────────────────────────┘
 // Over both views: HighlightReadout (VS.3), who sounds in what is drawn around in one of them.
 // The big window of the ordinary EQ (VS.4b): the EQ tools draw on the chain of what is shown, a track's, a group's or the
@@ -19,6 +21,7 @@
 // master's at the top level), or after it, where one more name is in the list, what the chain adds. Both switches are for all three
 // ways to see the spectrogram; the stereo image always shows each source by itself, before the chain. What is not there now (the sum
 // of a few soloed tracks, which nobody hears) switches the button off and says why; the switch itself stays as the user left it.
+// Undo (VS.32): while the window has the focus Ctrl+Z takes back what was done last here, a turn or a switch as well as an edit (visualizer_undo.cpp).
 // Which sources: source_set.h; their colours: source_colours.h. It looks at the sources (VisualizerPort::look) while one
 // of its views has its place in it, also while the application is minimised (on_screen.h).
 // UI thread.
@@ -32,11 +35,14 @@
 #include "pq/ui/controls.h"
 #include "pq/ui/overlay.h"
 #include "pq/views/view_context.h"
+#include "pq/views/view_steps.h"
 #include "pq/views/visualizer_port.h"
 #include "band_history.h"
 #include "band_level.h"
 #include "highlight_readout.h"
+#include "legend.h"
 #include "print_pane.h"
+#include "source_bar.h"
 #include "source_colours.h"
 #include "source_set.h"
 #include "stereo_pane.h"
@@ -53,66 +59,9 @@ namespace pq::views::visualizer {
 class EqLines;      // eq_lines.h
 class EqBrushTool;  // eq_brush_tool.h
 
-// The names: a click shows one alone (again: all), a double-click or its arrow opens a group, hovering lights one.
-class Legend final : public ui::Control {
+class VisualizerWindow final : public ui::FloatingWindow, private ui::TreeObserver, private SteppingView {
 public:
-  static constexpr float kRowH = 22.0f;  // logical px
-  static constexpr int kMaxLines = 3;    // more names than fit are cut shorter
-  struct Item {
-    doc::TrackId track;
-    std::string name;
-    Oklch colour;
-    bool group = false, sounds = true;
-    friend bool operator==(const Item&, const Item&) = default;
-  };
-  Legend();
-  // `back`: the group whose members these are (empty: none); `only`: the one shown alone (invalid: all are).
-  void set(std::vector<Item> items, std::string back, doc::TrackId only);
-  std::function<void(doc::TrackId)> onHover;               // invalid: none
-  std::function<void(doc::TrackId, bool open)> onPick;     // open: its members
-  std::function<void()> onBack;
-  // The one the pointer is on in a picture: its name is lit, nothing else happens. Invalid: none.
-  void setLit(doc::TrackId t);
-  doc::TrackId lit() const noexcept { return lit_; }
-
-  int32_t heightFor(int32_t width) const;  // device px
-  void setIndent(int32_t px);              // where the first line begins, device px: something else is there
-  const std::vector<Item>& items() const noexcept { return items_; }
-  ui::IRect itemRect(size_t i) const noexcept;
-  ui::IRect backRect() const noexcept;
-
-  void paint(ui::PaintContext& ctx) override;
-  bool onPointer(const ui::PointerEvent& e) override;
-  void onHoverChanged(bool hovered) override;
-  ui::Cursor cursorAt(ui::Vec2 p) const override;
-  ui::InfoText info() const override;
-
-private:
-  struct Place {
-    int32_t x = 0, y = 0, w = 0;  // from the legend's corner; h: a row
-  };
-  int32_t place(int32_t width, std::vector<Place>& out) const;  // the back chip, then the items; returns the lines
-  void ensurePlaced() const;
-  int hit(ui::Vec2 p) const;  // −2 nothing, −1 back, else the item
-  void hover(int i);
-  std::vector<Item> items_;
-  std::string back_;
-  doc::TrackId only_, lit_;
-  doc::TrackId pressed_;      // the last click was on; invalid: on none of them
-  bool pressedBack_ = false;
-  int hover_ = -2;
-  mutable std::vector<Place> places_;
-  mutable int32_t placedW_ = -1;
-  int32_t indent_ = 0;
-};
-
-// What a chain adds, as one more track in the lists.
-inline constexpr doc::TrackId kAddedTrack{UINT32_MAX};
-inline constexpr Oklch kAddedColour{0.70f, 0.0f, 0.0f};
-
-class VisualizerWindow final : public ui::FloatingWindow, private ui::TreeObserver {
-public:
-  static constexpr float kMinW = 380.0f, kMinH = 252.0f;
+  static constexpr float kMinW = 380.0f, kMinH = 280.0f;
   static constexpr float kSoundsBeside = 600.0f;  // VS.12: from this width on [Ø] [Summed] [After] are in the top row
   enum class View : uint8_t { Stereo, Spectrogram };
 
@@ -122,7 +71,10 @@ public:
   bool shown(View v) const noexcept;
   void closed();  // (the layer destroys it a frame later)
 
-  Legend& legend() const noexcept { return *legend_; }
+  Legend& legend() const noexcept { return *legend_; }  // the names
+  Legend& back() const noexcept { return *back_; }      // the way back, at the top
+  SourceBar& bar() const noexcept { return *bar_; }
+  ui::Toggle& mixerToggle() const noexcept { return *mixer_; }
   StereoPane& stereo() const noexcept { return *stereo_; }
   PrintPane& print() const noexcept { return *print_; }
   ui::Splitter& splitter() const noexcept { return *split_; }
@@ -161,11 +113,23 @@ public:
   ui::Toggle& followToggle() const noexcept { return *follow_; }
   // VS.19: the pictures follow a solo that was made in the highlight's card.
   bool following() const noexcept { return kept_ != nullptr; }
+  // VS.32: what was done here, to take back. watch(): it is in its layer now, the inputs of that tree are looked at.
+  const ViewSteps& steps() const noexcept { return *steps_; }
+  void watch() { steps_->watch(*tree()); }
 
 protected:
   void arrangeBody(ui::LayoutPass& pass, const ui::IRect& body) override;
 
 private:
+  // VS.32 (visualizer_undo.cpp). What a step may change:
+  struct Seen;
+  ViewStatePtr viewState() const override;
+  std::string stepName(const ViewState& from, const ViewState& to, const ui::PointerEvent* by) const override;
+  void goTo(const ViewState& from, const ViewState& to) override;
+  std::string shownName(const Seen& from, const Seen& to) const;  // empty: the same is shown
+  void showAgain(const Seen& from, const Seen& to);
+  bool hasFocus() const override;
+  bool held() const override;
   std::vector<doc::TrackId> soloed() const;  // … as far as the pictures go by it
   void applySources();
   // VS.15: in its own print, and of a group behind its fader; the master's: as it is. `through`: in what a group makes of it.
@@ -181,6 +145,8 @@ private:
   void applyTool();  // VS.4: what the strip says, and the document, into the pane's hand
   void applyTurn();  // VS.10: the buttons and the tools, as the picture is seen
   void addSounds();
+  void addBar();  // VS.34
+  std::vector<uint32_t> inBar() const;  // whose names are there: what is shown, and who is not only because of a solo
   uint32_t numberOf(doc::TrackId track) const noexcept;  // its source's (BandMotion::kMaster: it has none)
   void readChain();  // VS.12: summing_, after_ and chain_ for what is shown
   // Whether source `i` of the port is in the sound that is shown: all are, but in a sum and after a chain those that do not go into it.
@@ -218,6 +184,7 @@ private:
   std::vector<uint32_t> silenced() const;  // the sources that are not heard because of a solo that was made in the card
   // While the pictures follow it: the card, about what they showed before; its list, and what the EQs do to that.
   bool showBeside(doc::TrackId t);  // a row of somebody they do not show: him alone. False: they do
+  std::vector<Oklch> colourAll(std::span<const uint32_t> named);  // shownColours_, and the card's; returns those of `named` (inBar)
   void tellCard();
   void weighCard();
   bool eqsMoved() const;  // of what is drawn, or of what the card is about
@@ -227,19 +194,23 @@ private:
     bool addedOnly = false, master = false;
     PlotMode tool = PlotMode::Find, put = PlotMode::Find;
     PlotMode left = PlotMode::Find;   // what was in hand when the pictures had followed: else the user took something else
-    int32_t namesH = 0, toolsH = 0;   // their room stays, so that nothing moves under the pointer that goes from S to S
+    int32_t barH = 0, toolsH = 0;   // their room stays, so that nothing moves under the pointer that goes from S to S
     // The card's:
     std::string within;
     bool after = false, summing = false;
     doc::TrackId container;
     VisualizerChain chain;            // (nothing is printed of it meanwhile)
     std::vector<uint32_t> shown;
+    std::vector<Oklch> colours;       // of `shown`
+    bool cut = false;                 // there are more
     SourceEqs eqs;
     bool goesIn(const VisualizerSource& s) const noexcept;  // VisualizerWindow::goesIn
   };
   ViewContext& ctx_;
   VisualizerPort& port_;
-  Legend* legend_ = nullptr;
+  SourceBar* bar_ = nullptr;
+  Legend *legend_ = nullptr, *back_ = nullptr;  // the bar's names; the way back
+  ui::Toggle* mixer_ = nullptr;
   ui::Toggle* stereoToggle_ = nullptr;
   ui::Toggle* printToggle_ = nullptr;
   ui::Splitter* split_ = nullptr;
@@ -289,6 +260,8 @@ private:
   PlotMode refused_ = PlotMode::Find;      // the tool that was in hand until something was selected that cannot be drawn on
   bool unsoloed_ = false;                  // soloed(): without the card's
   bool keepTool_ = false;                  // refresh(): what is drawn on may reach further now, the tool stays
+  uint32_t picks_ = 0;                     // VS.32: what is shown was picked in this window so many times
+  std::unique_ptr<ViewSteps> steps_;       // until it is closed
 };
 
 VisualizerWindow* findVisualizer(const ui::Widget& from) noexcept;

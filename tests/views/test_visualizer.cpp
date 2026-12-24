@@ -98,79 +98,162 @@ TEST_CASE("visualizer: which sources are shown (solo state, split, one alone)") 
   CHECK_FALSE(p.splitGroup().valid());
 }
 
-TEST_CASE("visualizer: source colours are tellable apart, keep their track's hue, and stay while others come and go") {
-  auto hueApart = [](float a, float b) { return std::fabs(std::remainder(a - b, 360.0f)); };
-  auto id = [](uint32_t i) { return doc::TrackId{i + 1}; };
-  auto least = [](const std::vector<Oklch>& c) {
-    float d = 1e9f;
-    for (size_t i = 0; i < c.size(); ++i)
-      for (size_t j = 0; j < i; ++j) d = std::min(d, distance(c[i], c[j]));
-    return d;
-  };
-  // Out and back.
+namespace {
+doc::TrackId trackNo(uint32_t i) { return doc::TrackId{i + 1}; }
+std::vector<SourceColours::Source> sourcesOf(uint32_t from, std::initializer_list<uint32_t> rgb) {
+  std::vector<SourceColours::Source> out;
+  for (const uint32_t c : rgb) out.push_back({trackNo(from + static_cast<uint32_t>(out.size())), c});
+  return out;
+}
+float hueApart(float a, float b) { return std::fabs(std::remainder(a - b, 360.0f)); }
+// The nearest two; `light`: what their lightness counts for.
+float least(const std::vector<Oklch>& c, float light = 1.0f) {
+  float d = 1e9f;
+  for (size_t i = 0; i < c.size(); ++i)
+    for (size_t j = 0; j < i; ++j) d = std::min(d, distance({light * c[i].L, c[i].C, c[i].h}, {light * c[j].L, c[j].C, c[j].h}));
+  return d;
+}
+}  // namespace
+
+TEST_CASE("visualizer: source colours: there and back, and along the frequencies") {
   for (const uint32_t rgb : {0xEF7B7Bu, 0x4BB416u, 0x8499F0u, 0x102030u, 0xFFFFFFu, 0x000000u, 0xC4C4C4u}) {
     const Rgbf c = rgbOf(oklchOf(rgb));
     CHECK(std::lround(c.r * 255.0f) == static_cast<long>((rgb >> 16) & 255u));
     CHECK(std::lround(c.g * 255.0f) == static_cast<long>((rgb >> 8) & 255u));
     CHECK(std::lround(c.b * 255.0f) == static_cast<long>(rgb & 255u));
   }
-  // 12 tracks of nearly one colour.
-  std::vector<SourceColours::Source> twelve;
-  for (uint32_t i = 0; i < 12; ++i) twelve.push_back({id(i), 0xE07060u + i * 0x000301u});
-  SourceColours a;
-  const std::vector<Oklch> c12 = a.assign(twelve);
-  CHECK(least(c12) >= kApart - 1e-4f);
-  CHECK(hueApart(c12[0].h, oklchOf(twelve[0].rgb).h) < 0.5f);  // the first keeps its hue
-  for (const Oklch& c : c12) CHECK(std::fabs(c.L - c12[0].L) < 0.12f);
-  // Tracks whose own colours are far apart keep their hues, at one lightness.
-  const std::vector<SourceColours::Source> four{{id(20), 0xEF7B7B}, {id(21), 0x4BB416}, {id(22), 0x8499F0}, {id(23), 0xE0B32A}};
-  SourceColours b;
-  const std::vector<Oklch> c4 = b.assign(four);
-  for (size_t i = 0; i < 4; ++i) {
-    CHECK(hueApart(c4[i].h, oklchOf(four[i].rgb).h) < 0.5f);
-    CHECK(c4[i].L == c4[0].L);
-  }
-  // Others come and go, in any order: nobody's colour moves, and who returns has the one it had.
-  std::vector<SourceColours::Source> some{four[2], twelve[3], four[0], twelve[4], twelve[5]};
-  const std::vector<Oklch> c5 = b.assign(some);
-  CHECK(c5[0] == c4[2]);
-  CHECK(c5[2] == c4[0]);
-  CHECK(least(c5) >= 0.6f * kApart);
-  CHECK(b.assign(std::vector<SourceColours::Source>{twelve[4]})[0] == c5[3]);
-  CHECK(b.assign(four) == c4);
-  // Its track recoloured: a new one.
-  std::vector<SourceColours::Source> changed = four;
-  changed[1].rgb = 0x20B0E0;
-  const std::vector<Oklch> cc = b.assign(changed);
-  CHECK(cc[0] == c4[0]);
-  CHECK(hueApart(cc[1].h, oklchOf(0x20B0E0).h) < 45.0f);
-  CHECK(hueApart(cc[1].h, c4[1].h) > 30.0f);
-  // Nor do two look the same to the red-green blind (orange and yellow at one lightness are one colour to them).
-  std::vector<SourceColours::Source> pairs;
-  static constexpr uint32_t kUsual[8] = {0xEF7B7B, 0xF0A35E, 0x4BB416, 0x8499F0, 0x18ADC4, 0xE0B32A, 0xE86CC4, 0xC4C4C4};
-  for (uint32_t i = 0; i < 8; ++i) pairs.push_back({id(40 + i), kUsual[i]});
-  SourceColours e;
-  const std::vector<Oklch> c8 = e.assign(pairs);
-  CHECK(least(c8) >= kApart - 1e-4f);
-  for (size_t i = 0; i < c8.size(); ++i)
-    for (size_t j = 0; j < i; ++j) {
-      const RedGreenBlind x = redGreenBlind(c8[i]), y = redGreenBlind(c8[j]);
-      CHECK(std::hypot(x.deutan[0] - y.deutan[0], x.deutan[1] - y.deutan[1], x.deutan[2] - y.deutan[2]) > 0.025f);
-      CHECK(std::hypot(x.protan[0] - y.protan[0], x.protan[1] - y.protan[1], x.protan[2] - y.protan[2]) > 0.025f);
-    }
-  // 64 (the most there can be): still all different.
-  std::vector<SourceColours::Source> many;
-  for (uint32_t i = 0; i < 64; ++i) many.push_back({id(100 + i), 0x808080});
-  SourceColours d;
-  CHECK(least(d.assign(many)) > 0.012f);
-  // Along the frequencies: one colour, a little earlier in hue and deeper at the bottom.
-  for (const Oklch& c : c4) {
-    const Oklch lo = rampAt(c, 0.0f), hi = rampAt(c, 1.0f);
+  // One colour, a little earlier in hue and deeper at the bottom.
+  for (const uint32_t rgb : {0xEF7B7Bu, 0x4BB416u, 0x8499F0u, 0xE0B32Au}) {
+    const Oklch c = ownColour(rgb), lo = rampAt(c, 0.0f), hi = rampAt(c, 1.0f);
     CHECK(hueApart(lo.h, hi.h) > 10.0f);
     CHECK(hueApart(lo.h, hi.h) < 30.0f);
     CHECK(hi.L > lo.L);
     CHECK(distance(rampAt(c, 0.5f), c) < 1e-3f);
   }
+}
+
+TEST_CASE("visualizer: a source has its track's colour, and moves only a little for another one") {
+  // Far enough apart: each has his own, as the arrangement has it (what is too dark or too pale to be seen on black, a little better).
+  const std::vector<SourceColours::Source> four = sourcesOf(0, {0xEF7B7B, 0x4BB416, 0x8499F0, 0xE0B32A});
+  const std::vector<Oklch> c4 = SourceColours().assign(four);
+  for (size_t i = 0; i < 4; ++i) {
+    CHECK(c4[i] == ownColour(four[i].rgb));
+    CHECK(distance(c4[i], oklchOf(four[i].rgb)) < 0.05f);
+  }
+  CHECK(ownColour(0x102030).L == doctest::Approx(0.66f));
+  CHECK(ownColour(0xFFF0F0).L == doctest::Approx(0.86f));
+  // A pale one is pale, and another colour than a vivid one of its hue: neither moves.
+  const std::vector<Oklch> pale = SourceColours().assign(sourcesOf(0, {0xE0B32A, 0x9A8F7A, 0xC4C4C4}));
+  CHECK(pale == std::vector<Oklch>{ownColour(0xE0B32A), ownColour(0x9A8F7A), ownColour(0xC4C4C4)});
+  CHECK(pale[1].C < 0.08f);
+  // Eight new tracks, in the colours they get. (The gold one, the seventh, was cyan here.) To the red-green blind they are eight, too.
+  const std::vector<SourceColours::Source> fresh = sourcesOf(0, {0xEF7B7B, 0x90A815, 0x46A5E8, 0xE68632, 0x16B64C, 0xBB86F0, 0xB39E16, 0x18ADC4});
+  const std::vector<SourceColours::Source> usual = sourcesOf(0, {0xEF7B7B, 0xF0A35E, 0x4BB416, 0x8499F0, 0x18ADC4, 0xE0B32A, 0xE86CC4, 0xC4C4C4});
+  for (const auto& eight : {fresh, usual}) {
+    const std::vector<Oklch> c = SourceColours().assign(eight);
+    CHECK(least(c) >= kApart - 1e-4f);
+    for (size_t i = 0; i < 8; ++i) {
+      CAPTURE(i);
+      if (c[i].C > 0.0f) CHECK(hueApart(c[i].h, oklchOf(eight[i].rgb).h) < 10.0f);
+      for (size_t j = 0; j < i; ++j) {
+        const RedGreenBlind x = redGreenBlind(c[i]), y = redGreenBlind(c[j]);
+        CHECK(std::hypot(x.deutan[0] - y.deutan[0], x.deutan[1] - y.deutan[1], x.deutan[2] - y.deutan[2]) > 0.025f);
+        CHECK(std::hypot(x.protan[0] - y.protan[0], x.protan[1] - y.protan[1], x.protan[2] - y.protan[2]) > 0.025f);
+      }
+    }
+  }
+  // Whatever the colours, and however many: who shares his with nobody who is known longer stays near it.
+  std::mt19937 rng(5);
+  for (int n = 0; n < 300; ++n) {
+    CAPTURE(n);
+    std::vector<SourceColours::Source> some;
+    for (uint32_t i = 0; i < 2 + rng() % 14; ++i) some.push_back({trackNo(i), static_cast<uint32_t>(rng() & 0xFFFFFFu)});
+    SourceColours colours;
+    const std::vector<Oklch> c = colours.assign(some);
+    std::vector<Oklch> firsts;
+    for (size_t i = 0; i < some.size(); ++i) {
+      CAPTURE(i);
+      const Oklch own = ownColour(some[i].rgb);
+      CHECK(c[i].L >= 0.64f);
+      CHECK(c[i].L <= 0.86f);
+      if (std::any_of(firsts.begin(), firsts.end(), [&](Oklch f) { return f.C == 0.0f || own.C == 0.0f ? f.C == own.C : hueApart(f.h, own.h) <= 8.0f && std::fabs(f.C - own.C) < kApart; })) continue;
+      firsts.push_back(own);
+      CHECK(hueApart(c[i].h, own.h) <= kOwnHue + 0.1f);
+      CHECK(std::fabs(c[i].L - own.L) <= kOwnLight + 1e-3f);
+      CHECK(c[i].C == own.C);
+    }
+    // … and it is not the order in the list that says whose it is.
+    std::vector<size_t> at(some.size());
+    for (size_t i = 0; i < at.size(); ++i) at[i] = i;
+    std::shuffle(at.begin(), at.end(), rng);
+    std::vector<SourceColours::Source> mixed;
+    for (const size_t i : at) mixed.push_back(some[i]);
+    const std::vector<Oklch> m = colours.assign(mixed);
+    for (size_t i = 0; i < at.size(); ++i) CHECK(m[i] == c[at[i]]);
+  }
+}
+
+TEST_CASE("visualizer: of tracks that share a colour the first keeps it, the others get hues of their own") {
+  // As the tracks of a group have it, and light and dark ones of one hue. Hues, not shades: a shade of it would look like a level.
+  for (const auto& kit : {sourcesOf(0, {0x46A5E8, 0x46A5E8, 0x46A5E8, 0x46A5E8}), sourcesOf(0, {0xEF7B7B, 0xEF7B7B, 0xEF7B7B, 0xEF7B7B}), sourcesOf(0, {0x4BB416, 0x4BB416, 0x2F7A0C, 0x8FDD66})}) {
+    const std::vector<Oklch> c = SourceColours().assign(kit);
+    CHECK(c[0] == ownColour(kit[0].rgb));
+    CHECK(least(c, 0.0f) >= 0.095f);
+  }
+  // Nobody loses his colour to one of them.
+  const std::vector<SourceColours::Source> blues = sourcesOf(0, {0x46A5E8, 0x46A5E8, 0x46A5E8, 0x46A5E8, 0x16B64C, 0xEF7B7B});
+  const std::vector<Oklch> c = SourceColours().assign(blues);
+  CHECK(c[4] == ownColour(0x16B64C));
+  CHECK(c[5] == ownColour(0xEF7B7B));
+  CHECK(least(c) >= kApart - 1e-4f);
+  // Twelve of nearly one colour, and 64 of one (the most there can be): all different.
+  std::vector<SourceColours::Source> many;
+  for (uint32_t i = 0; i < 12; ++i) many.push_back({trackNo(i), 0xE07060u + i * 0x000301u});
+  CHECK(least(SourceColours().assign(many)) >= kApart - 1e-4f);
+  many.clear();
+  for (uint32_t i = 0; i < 64; ++i) many.push_back({trackNo(i), 0x46A5E8});
+  CHECK(least(SourceColours().assign(many)) > 0.012f);
+}
+
+TEST_CASE("visualizer: one grey track is grey, the others of them get free hues") {
+  const std::vector<SourceColours::Source> all = sourcesOf(0, {0xC4C4C4, 0xEF7B7B, 0x808080, 0x46A5E8, 0x303030});
+  const std::vector<Oklch> c = SourceColours().assign(all);
+  CHECK(c[0].C == 0.0f);
+  CHECK(c[0].L >= 0.80f);  // (what is added on the way is a darker grey)
+  CHECK(c[1] == ownColour(0xEF7B7B));
+  CHECK(c[3] == ownColour(0x46A5E8));
+  for (const size_t i : {2, 4}) CHECK(c[i].C > 0.08f);
+  CHECK(least(c, 0.0f) >= 0.095f);
+  std::vector<SourceColours::Source> many;
+  for (uint32_t i = 0; i < 64; ++i) many.push_back({trackNo(i), 0x808080});
+  CHECK(least(SourceColours().assign(many)) > 0.012f);
+}
+
+TEST_CASE("visualizer: a colour that had to move comes back when the reason is gone, and stays until then") {
+  // 0, 1 and 2 are one blue; 3 is a red, 4 one that is too near to it.
+  const std::vector<SourceColours::Source> all = sourcesOf(0, {0x46A5E8, 0x46A5E8, 0x46A5E8, 0xEF7B7B, 0xEA805D});
+  using Some = std::vector<SourceColours::Source>;
+  SourceColours colours;
+  const std::vector<Oklch> c = colours.assign(all);
+  for (const size_t i : {0, 3}) CHECK(c[i] == ownColour(all[i].rgb));
+  for (const size_t i : {1, 2, 4}) CHECK(c[i] != ownColour(all[i].rgb));
+  // Alone each has his own.
+  for (const auto& s : all) CHECK(colours.assign(Some{s})[0] == ownColour(s.rgb));
+  CHECK(colours.assign(Some{all[4], all[0]}) == std::vector<Oklch>{ownColour(all[4].rgb), ownColour(all[0].rgb)});
+  // Together again they are as they were, and with others who come and go.
+  CHECK(colours.assign(all) == c);
+  CHECK(colours.assign(Some{all[2], all[0]}) == std::vector<Oklch>{c[2], c[0]});
+  CHECK(colours.assign(Some{all[2], all[0], {trackNo(9), 0xE86CC4}, all[1]}) == std::vector<Oklch>{c[2], c[0], ownColour(0xE86CC4), c[1]});
+  // The first is not there: now the next one is.
+  const std::vector<Oklch> two = colours.assign(Some{all[1], all[2]});
+  CHECK(two[0] == ownColour(all[1].rgb));
+  CHECK(two[1] == c[2]);
+  // Its track recoloured: that one, whatever it had before.
+  Some changed = all;
+  changed[1].rgb = 0x16B64C;
+  const std::vector<Oklch> cc = colours.assign(changed);
+  CHECK(cc[1] == ownColour(0x16B64C));
+  for (const size_t i : {0, 3, 4}) CHECK(cc[i] == c[i]);
 }
 
 TEST_CASE("visualizer: a cell has the hue of its strongest source and the brightness of the total") {
@@ -628,7 +711,7 @@ TEST_CASE("visualizer window: the names: point, click, double-click, Esc; the so
   CHECK(drawn() == all);
   s.d.click(arrow("Vocals"));
   CHECK(drawn() == "Vocal Double");
-  s.d.click(centre(w.legend().backRect()));
+  s.d.click(centre(w.back().backRect()));
   CHECK(drawn() == all);
   s.d.doubleClick(name("Bass"));  // no group: as a click
   CHECK(drawn() == "Bass");

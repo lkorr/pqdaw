@@ -24,180 +24,6 @@ using namespace pq::ui;
 
 namespace visualizer {
 
-// ---- the legend ----------------------------------------------------------------------------------------------------------
-
-namespace {
-constexpr float kPadX = 6.0f, kSwatch = 10.0f, kArrow = 12.0f, kGap = 2.0f;
-}
-
-Legend::Legend() : Control("legend") {}  // (its info: VisualizerWindow::addFollow)
-
-InfoText Legend::info() const {
-  if (hover_ < 0 || static_cast<size_t>(hover_) >= items_.size() || items_[static_cast<size_t>(hover_)].track != kAddedTrack) return Control::info();
-  return {kAddedName,
-          "What the effects on the group or the master track put in themselves: a reverb's tail, echoes, the harmonics of a drive. A volume, an EQ or a slow "
-          "compressor puts in nothing. Click it to see it alone; it is quiet beside the tracks, so alone it is shown louder, and the picture says by how much, or that "
-          "nothing was added. Under long held "
-          "notes most of a reverb is missing here: there it only makes the notes themselves louder or quieter."};
-}
-
-void Legend::set(std::vector<Item> items, std::string back, doc::TrackId only) {
-  if (items == items_ && back == back_ && only == only_) return;
-  const bool places = items.size() != items_.size() || back != back_ ||
-                      !std::equal(items.begin(), items.end(), items_.begin(), [](const Item& a, const Item& b) { return a.name == b.name && a.group == b.group; });
-  items_ = std::move(items);
-  back_ = std::move(back);
-  only_ = only;
-  if (places) {
-    placedW_ = -1;
-    if (std::exchange(hover_, -2) >= 0 && onHover) onHover({});  // (another name may be under the pointer now, or none: the next move says)
-  }
-  markDirty();
-}
-
-int32_t Legend::place(int32_t width, std::vector<Place>& out) const {
-  const UiTree* t = tree();
-  const float s = t != nullptr ? t->scale() : 1.0f;
-  auto px = [&](float v) { return static_cast<int32_t>(std::lround(v * s)); };
-  const PaintResources* res = t != nullptr ? t->resources() : nullptr;
-  auto textW = [&](const std::string& n) {
-    return res != nullptr && res->text != nullptr && res->uiFonts != nullptr ? res->text->measure(res->uiFonts->small, n)
-                                                                           : px(6.5f * static_cast<float>(n.size()));
-  };
-  std::vector<int32_t> widths;
-  for (const Item& i : items_) widths.push_back(textW(i.name));
-  int32_t lines = 1;
-  for (const float most : {150.0f, 104.0f, 74.0f, 50.0f, 30.0f}) {
-    out.clear();
-    lines = 1;
-    int32_t x = indent_;
-    auto put = [&](int32_t w) {
-      if (x > 0 && x + w > width) x = 0, ++lines;
-      out.push_back({x, (lines - 1) * px(kRowH), w});
-      x += w + px(kGap);
-    };
-    put(back_.empty() ? 0 : px(2.0f * kPadX + kArrow) + std::min(textW(back_), px(most)));
-    if (back_.empty()) x = indent_;
-    for (size_t i = 0; i < items_.size(); ++i)
-      put(px(2.0f * kPadX + kSwatch + 5.0f) + std::min(widths[i], px(most)) + (items_[i].group ? px(kArrow) : 0));
-    if (lines <= kMaxLines) break;
-  }
-  return lines;
-}
-
-void Legend::setIndent(int32_t px) {
-  if (std::exchange(indent_, px) != px) placedW_ = -1;
-}
-
-int32_t Legend::heightFor(int32_t width) const {
-  std::vector<Place> p;
-  return place(width, p) * static_cast<int32_t>(std::lround(kRowH * (tree() != nullptr ? tree()->scale() : 1.0f)));
-}
-
-void Legend::ensurePlaced() const {
-  if (placedW_ == rect().w) return;
-  placedW_ = rect().w;
-  (void)place(placedW_, places_);
-}
-
-IRect Legend::itemRect(size_t i) const noexcept {
-  ensurePlaced();
-  const Place& p = places_[i + 1];
-  return {rect().x + p.x, rect().y + p.y, p.w, static_cast<int32_t>(std::lround(kRowH * (tree() != nullptr ? tree()->scale() : 1.0f)))};
-}
-
-IRect Legend::backRect() const noexcept {
-  ensurePlaced();
-  const Place& p = places_[0];
-  return {rect().x + p.x, rect().y + p.y, p.w, static_cast<int32_t>(std::lround(kRowH * (tree() != nullptr ? tree()->scale() : 1.0f)))};
-}
-
-int Legend::hit(Vec2 p) const {
-  if (!back_.empty() && backRect().contains(p)) return -1;
-  for (size_t i = 0; i < items_.size(); ++i)
-    if (itemRect(i).contains(p)) return static_cast<int>(i);
-  return -2;
-}
-
-void Legend::hover(int i) {
-  if (i == hover_) return;
-  hover_ = i;
-  markDirty();
-  infoChanged();  // (Added has its own)
-  if (onHover) onHover(i >= 0 ? items_[static_cast<size_t>(i)].track : doc::TrackId{});
-}
-
-void Legend::setLit(doc::TrackId t) {
-  if (std::exchange(lit_, t) != t) markDirty();
-}
-
-void Legend::onHoverChanged(bool hovered) {
-  if (!hovered) hover(-2);
-}
-
-Cursor Legend::cursorAt(Vec2 p) const { return hit(p) != -2 ? Cursor::Pointer : Cursor::Arrow; }
-
-bool Legend::onPointer(const PointerEvent& e) {
-  if (e.type == PointerType::Move) {
-    hover(hit(e.pos));
-    return false;
-  }
-  if (e.type != PointerType::Down || e.button != PointerButton::Left) return false;
-  const int i = hit(e.pos);
-  // The names may be others since the first click of a double-click: the second one is no click on what came under the pointer.
-  const doc::TrackId at = i >= 0 ? items_[static_cast<size_t>(i)].track : doc::TrackId{};
-  if (e.clickCount >= 2 && (i != -2) && (at != pressed_ || (i == -1) != pressedBack_)) return true;
-  pressed_ = at, pressedBack_ = i == -1;
-  if (i == -1) {
-    if (onBack) onBack();
-  } else if (i >= 0 && onPick) {
-    const Item& it = items_[static_cast<size_t>(i)];
-    const IRect r = itemRect(static_cast<size_t>(i));
-    const float arrow = kArrow + kPadX;
-    const bool onArrow = it.group && e.pos.x >= static_cast<float>(r.right()) - arrow * (tree() != nullptr ? tree()->scale() : 1.0f);
-    // The second click of a double-click opens a group; on a track it is nothing more than the first one.
-    if (e.clickCount == 2 && !it.group) return true;
-    onPick(it.track, it.group && (onArrow || e.clickCount == 2));
-  }
-  return i != -2;
-}
-
-void Legend::paint(PaintContext& ctx) {
-  const Theme* th = ctx.res.theme;
-  if (th == nullptr) return;
-  const FontId font = ctx.res.uiFonts != nullptr ? ctx.res.uiFonts->small : kNoFont;
-  const auto px = [&](float v) { return ctx.scale.px(v); };
-  const float radius = static_cast<float>(px(3.0f));
-  auto arrow = [&](float cx, float cy, bool left, Rgba col) {
-    const float h = static_cast<float>(px(3.5f)), d = left ? -1.0f : 1.0f;
-    ctx.dl.addTriangleFilled({cx - 0.6f * h * d, cy - h}, {cx + 0.8f * h * d, cy}, {cx - 0.6f * h * d, cy + h}, col);
-  };
-  auto chip = [&](const IRect& r, Rgba fill) {
-    if (alphaOf(fill) != 0) ctx.dl.addRoundedRectFilled(paint::inset(r, px(1.0f)).toRect(), radius, fill);
-  };
-  if (!back_.empty()) {
-    const IRect r = backRect();
-    chip(r, hover_ == -1 ? th->control.fillHover : th->control.fill);
-    arrow(static_cast<float>(r.x + px(kPadX) + px(3.0f)), static_cast<float>(r.y) + 0.5f * static_cast<float>(r.h), true, th->text.primary);
-    paint::text(ctx, font, r, back_, th->text.primary, TextAlign::Left, px(kPadX + kArrow), px(kPadX) - 1);
-  }
-  for (size_t i = 0; i < items_.size(); ++i) {
-    const Item& it = items_[i];
-    const IRect r = itemRect(i);
-    const bool hovered = hover_ == static_cast<int>(i) || (lit_.valid() && lit_ == it.track), alone = only_.valid() && only_ == it.track, off = only_.valid() && !alone;
-    if (alone || hovered) chip(r, alone ? th->control.fill : withAlpha(th->control.fill, 140));
-    // The swatch runs from the colour of the lows to that of the highs.
-    const float k = off ? 0.35f : it.sounds ? 1.0f : 0.5f;
-    const Rgba lo = setAlpha(packed(rgbOf(rampAt(it.colour, 0.1f))), k), hi = setAlpha(packed(rgbOf(rampAt(it.colour, 0.9f))), k);
-    const int32_t h = px(kSwatch), y = r.y + (r.h - h) / 2, x = r.x + px(kPadX);
-    ctx.dl.addRectFilledMultiColor(IRect{x, y, h, h}.toRect(), lo, hi, hi, lo);
-    const Rgba text = off || !it.sounds ? th->text.disabled : th->text.primary;
-    const int32_t right = px(kPadX) - 1 + (it.group ? px(kArrow) : 0);
-    paint::text(ctx, font, r, it.name, hovered ? th->text.primary : text, TextAlign::Left, px(kPadX + kSwatch + 5.0f), right);
-    if (it.group) arrow(static_cast<float>(r.right() - px(kPadX) - px(4.0f)), static_cast<float>(r.y) + 0.5f * static_cast<float>(r.h), false, hovered ? th->text.primary : th->text.secondary);
-  }
-}
-
 // ---- the window ----------------------------------------------------------------------------------------------------------
 
 namespace {
@@ -206,13 +32,14 @@ constexpr const char* kNoRoom = "There is no room for the stereo image: make the
 }  // namespace
 
 VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : FloatingWindow("visualizer", "Visualizer", kMinW, kMinH), ctx_(ctx), port_(port) {
-  legend_ = &add<Legend>();
+  addBar();
   legend_->onHover = [this](doc::TrackId t) {
     hovered_ = t;
     applySources();
   };
   addFollow();
   legend_->onPick = [this](doc::TrackId t, bool open) {
+    ++picks_;
     if (follow_->on() && t != kAddedTrack) return select(!open && !addedOnly_ && pick_.only() == t ? above() : t);
     if (follow_->on() && pick_.only().valid()) select(above());  // (it is of all of them)
     picked();
@@ -229,7 +56,8 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
     hovered_ = {};
     refresh();
   };
-  legend_->onBack = [this] {
+  back_->onBack = [this] {
+    ++picks_;
     if (follow_->on()) return select({});
     picked();
     addedOnly_ = false;
@@ -265,6 +93,7 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
   readout_ = &add<HighlightReadout>(ctx, port, *stereo_, *print_);  // (the last one: over both)
   readout_->onHover = legend_->onHover;
   readout_->onPick = [this](doc::TrackId t) {
+    ++picks_;
     if (t == kAddedTrack || follow_->on()) {
       legend_->onPick(t, false);
       return;
@@ -274,6 +103,7 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
     if (!showBeside(t)) legend_->onPick(t, false);
   };
   readout_->onEq = [this](doc::TrackId t) {
+    ++picks_;
     if (t == kAddedTrack) legend_->onPick(t, false);  // (it has none)
     else drawOn(t, {});
   };
@@ -289,6 +119,7 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
   };
   applyTurn();
   applyViews();
+  steps_ = std::make_unique<ViewSteps>(ctx, static_cast<SteppingView&>(*this));
   docSub_ = ctx.subscribe([this](const doc::StoreEvent& e) {
     // (Another project's tracks may have the ids of this one's: what was picked means nothing there.)
     if (e.kind != doc::StoreEventKind::Reset && followSolo()) return;
@@ -327,11 +158,13 @@ void VisualizerWindow::closed() {
   port_.changed = nullptr;
   updateLooking();
   docSub_ = {};
+  steps_ = nullptr;
 }
 
 void VisualizerWindow::updateLooking() {
   const bool on = open_ && (placed(*stereo_) || placed(*print_));
   if (std::exchange(looking_, on) == on) return;
+  bar_->setWatched(on);
   port_.look(on);
   followBands();
 }
@@ -377,6 +210,53 @@ void VisualizerWindow::applyViews() {
   sounds_[static_cast<size_t>(Sound::Marks)]->setVisible(printToggle_->on() && summing_);
   split_->invalidateArrange();
   invalidateArrange();
+}
+
+// ---- the names, with the mixer (VS.34) ------------------------------------------------------------------------------------
+
+void VisualizerWindow::addBar() {
+  bar_ = &add<SourceBar>(ctx_);
+  legend_ = &bar_->names();
+  back_ = &add<Legend>("back");
+  back_->setInfo("Back", "Shows everything again: what is behind the names below.");
+  mixer_ = &add<Toggle>("mixer", "Mixer", ToggleStyle::Accent, ctx_.viewPrefs().visualizerMixer);
+  mixer_->setInfo("Mixer", "The mixer of what is shown, along the bottom: volume, pan, mute, solo and level of every track, of the group they are in and of the master. It is the "
+                           "same as in the arrangement. Switched off, only the names are there.");
+  mixer_->setFocusable(false);
+  mixer_->onToggle = [this](bool on) {
+    bar_->setMixing(on);
+    refresh();
+    remember();
+  };
+  bar_->setMixing(mixer_->on());
+  // The keys are the picture's again, as after the tools' own controls.
+  bar_->onWorked = [this] {
+    if (tree() != nullptr && print_->visible()) tree()->setFocus(print_);
+  };
+  bar_->group().setUp(true);
+  bar_->group().setInfo("Group", "The group these tracks are in, with its own volume. Click its name to see all of its tracks again, or the way out of it.");
+  bar_->group().onPick = [this](doc::TrackId group, bool) {
+    ++picks_;
+    if (follow_->on()) return select(pick_.only().valid() || addedOnly_ ? group : above());
+    back_->onBack();
+  };
+  bar_->master().setInfo("Master", "The master track. Click its name to see everything there is.");
+  bar_->master().onPick = [this](doc::TrackId, bool) {
+    ++picks_;
+    if (follow_->on()) return select({});
+    picked();
+    addedOnly_ = false;
+    pick_ = {};
+    refresh();
+  };
+}
+
+// With the mixer under the names a solo takes nobody away: from strip to strip is how one goes on listening, and a second one is
+// soloed beside the first. (A group that is soloed shows its members: they are what is listed, under the group's own strip.)
+std::vector<uint32_t> VisualizerWindow::inBar() const {
+  if (!bar_->mixing() || solo_.empty()) return shown_;
+  std::vector<uint32_t> all = shownSources(port_.sources(), {}, pick_);
+  return std::all_of(shown_.begin(), shown_.end(), [&](uint32_t i) { return std::find(all.begin(), all.end(), i) != all.end(); }) ? all : shown_;
 }
 
 // ---- the EQ (VS.4) ---------------------------------------------------------------------------------------------------------
@@ -870,7 +750,7 @@ void VisualizerWindow::remember() {
   p.visualizerTurn = turn().mode();
   p.visualizerSummed = soundToggle(Sound::Summed).on(), p.visualizerAfter = soundToggle(Sound::After).on(), p.visualizerCancelled = soundToggle(Sound::Marks).on();
   p.visualizerMarks = marks_->on() ? look_ : MarkLook::Off, p.visualizerMarkLook = look_;
-  p.visualizerPlane = plane_->on(), p.visualizerAhead = turn().ahead(), p.visualizerFollow = follow_->on();
+  p.visualizerPlane = plane_->on(), p.visualizerAhead = turn().ahead(), p.visualizerFollow = follow_->on(), p.visualizerMixer = mixer_->on();
   p.visualizerResponse = stereo_->response();
   if (tools_->mode() != PlotMode::EqBrush)  // (the brush has its own in the strip)
     p.visualizerLineDb = static_cast<float>(tools_->settings().strength), p.visualizerLineWidth = static_cast<float>(tools_->settings().width);
@@ -958,15 +838,20 @@ void VisualizerWindow::refresh() {
     }
   }
   readChain();
-  std::vector<SourceColours::Source> tracks;
   shownTracks_.clear();
-  for (const uint32_t i : shown_) tracks.push_back({all[i].track, all[i].rgb}), shownTracks_.push_back(all[i].track);
-  shownColours_ = colours_.assign(tracks);
+  for (const uint32_t i : shown_) shownTracks_.push_back(all[i].track);
+  // (Everybody who has a name in the bar gets a colour with the others: they are side by side.)
+  const std::vector<uint32_t> named = inBar();
+  const std::vector<Oklch> colours = colourAll(named);
   std::vector<Legend::Item> items;
-  for (size_t i = 0; i < shown_.size(); ++i) {
-    const VisualizerSource& s = all[shown_[i]];
-    items.push_back({s.track, s.name, shownColours_[i], s.group && hasMembers(all, s.track), s.sounds && goesIn(s)});
+  for (size_t i = 0; i < named.size(); ++i) {
+    const VisualizerSource& s = all[named[i]];
+    const bool out = std::find(shown_.begin(), shown_.end(), named[i]) == shown_.end();
+    items.push_back({s.track, s.name, colours[i], s.group && hasMembers(all, s.track), s.sounds && (out || goesIn(s)), out});
   }
+  std::optional<Legend::Item> group;  // that they are all in
+  if (const doc::TrackId in = named.empty() ? doc::TrackId{} : all[named[0]].parent; in.valid() && std::all_of(named.begin(), named.end(), [&](uint32_t i) { return all[i].parent == in; }))
+    if (const doc::Track* t = doc::findTrackPtr(*ctx_.doc(), in)) group = Legend::Item{in, t->name, oklchOf(t->colour.rgb)};
   if (after_) items.push_back({kAddedTrack, kAddedName, kAddedColour});
   std::string back;
   for (const VisualizerSource& s : all)
@@ -989,7 +874,8 @@ void VisualizerWindow::refresh() {
   const doc::TrackId alone = addedOnly_ ? kAddedTrack : pick_.only();
   if (kept_ != nullptr) tellCard();
   else readout_->setSources(std::move(measured), alone, std::move(of), cut);
-  legend_->set(std::move(items), std::move(back), alone);
+  bar_->set(std::move(items), group, alone);
+  back_->set({}, std::move(back), {});
   applySources();
   putAway();
   invalidateArrange();
@@ -1106,6 +992,7 @@ bool VisualizerWindow::onKey(const KeyEvent& e) {
       return true;
     }
     if (closeResponse() || readout_->clear()) return true;
+    ++picks_;
     if (std::exchange(addedOnly_, false)) {
       refresh();
       return true;
@@ -1126,10 +1013,10 @@ InfoText VisualizerWindow::info() const {
                         "Draw on it to change the EQ of the track, the group or the whole mix that is shown. It listens only while it is open."};
 }
 
-// The buttons are in three groups. What is seen: [Stereo Image] [Spectrogram], in the top row. From where, and with what in it: [Marks]
+// The buttons are in three groups. What is seen: [Stereo Image] [Spectrogram], in the top row, left of them [Mixer], and at its left [Follow] and
+// the way back. From where, and with what in it: [Marks]
 // [EQ Plane] [Flat] [3D] [Front], at the right of the tools. Which sound it is: [Ø] [Summed] [After], left of the first group. In a window too
-// narrow for that the last one, then the second one too, get a line of their own under the first, beside the names, which mostly take
-// more lines there anyway. [EQ Plane] goes into the last line before that, by a shorter name: it takes no line of its own.
+// narrow for that the last one, then the second one too, get a line of their own under the first. [EQ Plane] goes into the last line before that, by a shorter name: it takes no line of its own.
 // All of this goes by the width alone, and the tools' own controls are under the tools: no button moves when one is pressed.
 void VisualizerWindow::fitViews(LayoutPass& pass, int32_t left) {
   const int32_t low = pass.px(StereoPane::kMinH), least = printToggle_->on() ? pass.px(PrintPane::kMinH) : low;
@@ -1153,6 +1040,7 @@ void VisualizerWindow::arrangeBody(LayoutPass& pass, const IRect& b) {
     float width, after = kButtonGap;
   };
   const Button seen[] = {{stereoToggle_, 88.0f}, {printToggle_, 88.0f}};
+  const Button mix{mixer_, 44.0f};
   const Button sounds[] = {{&soundToggle(Sound::Marks), 22.0f}, {&soundToggle(Sound::Summed), 58.0f}, {&soundToggle(Sound::After), 52.0f}};
   const Button all[] = {{marks_, 42.0f, 1.0f}, {marksMenu_, 17.0f, 3.0f}, {plane_, 54.0f, 7.0f}, {turns_[0], 40.0f}, {turns_[1], 32.0f}, {turns_[2], 46.0f}};
   const Button few[] = {{marks_, 42.0f, 1.0f}, {marksMenu_, 17.0f, 7.0f}, {turns_[0], 40.0f}, {turns_[1], 32.0f}, {turns_[2], 46.0f}}, last[] = {{plane_, 36.0f}};
@@ -1181,26 +1069,31 @@ void VisualizerWindow::arrangeBody(LayoutPass& pass, const IRect& b) {
   const float kept = widthOf(from) + kGroupGap;  // of the tools' row
   const bool under = shows && whole < pass.px(ToolStrip::kLeast + kept), soundsUnder = shows && b.w < pass.px(kSoundsBeside);
   const int32_t rows = 1 + (under ? 1 : 0) + (soundsUnder ? 1 : 0);
-  int32_t names = put(seen, right, line);
+  int32_t free = put(seen, right, line);  // where the room at the left of the top row ends
   if (shows) {
     const int32_t end = tight ? put(last, right, line + (rows - 1) * row) - pass.px(kGroupGap) : right;
-    if (soundsUnder) names = std::min(names, put(sounds, end, line + (rows - 1) * row));
-    else names = put(sounds, names - pass.px(kGroupGap), line);
-    if (under) names = std::min(names, put(from, right, line + row));
+    if (soundsUnder) (void)put(sounds, end, line + (rows - 1) * row);
+    else free = put(sounds, free - pass.px(kGroupGap), line);
+    if (under) (void)put(from, right, line + row);
   }
-  const int32_t x = b.x + m - pass.px(kPadX) / 2, beside = b.x + m + pass.px(kFollowW);
+  mixer_->setVisible(bar_->hasMixer());
+  if (mixer_->visible()) free = put(std::span(&mix, 1), free - pass.px(kGroupGap), line);
+  const int32_t beside = b.x + m + pass.px(kFollowW), h = rows * row;
   pass.place(*follow_, {b.x + m, line + (row - high) / 2, beside - b.x - m, high});
-  legend_->setIndent(beside + pass.px(kButtonGap) - x);  // (the other lines have all of the width: a narrow window has little)
-  const int32_t w = std::max(0, names - pass.px(kButtonGap) - x), h = std::max({legend_->heightFor(w), rows * row, kept_ != nullptr ? kept_->namesH : 0});
-  pass.place(*legend_, {x, line, w, h});
+  pass.place(*back_, {beside + pass.px(kButtonGap), line, std::max(0, free - beside - 2 * pass.px(kButtonGap)), row});
   const int32_t toolY = line + h + gap / 2;
   tools_->keepFree(under ? 0.0f : kept);
   const int32_t strip = shows ? std::max(tools_->heightFor(whole, pass.scale()), kept_ != nullptr ? kept_->toolsH : 0) : 0;
   pass.place(*tools_, {b.x + m, toolY, whole, strip});
   if (shows && !under) (void)put(from, right, toolY);
   const int32_t y = line + h + gap + strip;
-  fitViews(pass, b.bottom() - 1 - y);
-  pass.place(*split_, {b.x + 1, y, std::max(0, b.w - 2), std::max(0, b.bottom() - 1 - y)});
+  const int32_t room = b.bottom() - 1 - y - gap - pass.px(3.0f);  // of the pictures and the bar
+  const float pictures = stereoToggle_->on() && printToggle_->on() ? 270.0f : 190.0f;
+  const int32_t wide = b.right() - pass.px(kGrip) - b.x - m;  // (the window's corner, to size it by, is beside the last control, not over it)
+  const int32_t bar = std::max(bar_->heightFor(wide, room, pass.px(pictures), pass.scale()), kept_ != nullptr ? kept_->barH : 0), left = room - bar;
+  fitViews(pass, left);
+  pass.place(*split_, {b.x + 1, y, std::max(0, b.w - 2), std::max(0, left)});
+  pass.place(*bar_, {b.x + m, y + std::max(0, left) + gap, wide, bar});
   pass.place(*readout_, split_->rect());
   updateLooking();
 }
@@ -1245,6 +1138,7 @@ visualizer::VisualizerWindow* open(Widget& from, ViewContext& ctx) {
     raw->readout().endSolo();
   };
   layer->open(std::move(w), std::move(o));
+  raw->watch();
   raw->refresh();
   return raw;
 }

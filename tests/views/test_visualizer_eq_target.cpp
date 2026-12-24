@@ -218,7 +218,7 @@ TEST_CASE("visualizer target: whatever the user clicks to see more puts the tool
     s.d.click(s.at(200.0));
     CHECK(s.eqs(t).empty());
   };
-  const auto back = [&] { s.d.click(vtest::centre(s.w->legend().backRect())); };
+  const auto back = [&] { s.d.click(vtest::centre(s.w->back().backRect())); };
   // Further in, name by name, and from one to another.
   s.tool("eq-line");
   s.name("Drums", true);

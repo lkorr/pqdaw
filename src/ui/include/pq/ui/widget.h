@@ -172,6 +172,18 @@ public:
   virtual void onLayout() {}
 };
 
+// VS.32: what the user does to a tree, seen from outside: around each press, release, turn of the wheel and key it is given, but not
+// around moves of the pointer. onInput: before anybody has it (`pointer`: null for a key; `repeat`: of one that is held down);
+// onInputDone: when everything that it does at once is done. What a run of the wheel left open was ended before (finishWheelRun).
+class InputObserver {
+public:
+  virtual void onInput(const PointerEvent* pointer, bool repeat) = 0;
+  virtual void onInputDone() = 0;
+
+protected:
+  ~InputObserver() = default;
+};
+
 // TX.panel-faces: a tree drawn inside a widget of another tree (the project patch canvas hosts a device's panel in its
 // world space at the canvas's zoom: pq/views/devices/panel_face.h). The inner tree keeps its own scale, layout, hover,
 // capture and focus; the host forwards input to it and draws its paint where it shows it. What the inner tree's widgets
@@ -674,6 +686,7 @@ public:
   // `keyboard`: focus moved by the keyboard (Tab, menu navigation), so controls show a focus ring
   // (focusVisible()); focus from a pointer press does not.
   void setFocus(Widget* w, bool keyboard = false);
+  bool canFocus(const Widget& w) const noexcept;  // focusable, enabled and to be seen
   bool focusVisible() const noexcept { return focusVisible_; }
   // Last pointer position seen by dispatch (device px).
   Vec2 pointerPos() const noexcept { return pointer_; }
@@ -747,6 +760,9 @@ public:
   TreeHost* host() const noexcept { return host_; }
   // The clock passed to the last update() (seconds): hosts that drive inner trees use one time base.
   double now() const noexcept { return now_; }
+  // VS.32: … or the time of the input that is handed on now. (The last update may be long ago while nothing moves: two notches of the
+  // wheel after a pause would be as far apart as the pause.)
+  void setNow(double now) noexcept { now_ = now > now_ ? now : now_; }
   // AQ.9: the part of `r` (device px, of widget `w`) that is on screen: clipped as its painting is, by the ancestors that
   // clip their children and by the window; empty while `w` or an ancestor is hidden, or the window shows nothing
   // (setPresented). What a widget with work of its own (a poll, a clock) asks before it does it: is anybody looking?
@@ -769,6 +785,8 @@ public:
   // Widget::infoChanged: observers' onInfoChanged when `w` is hovered or contains the hovered widget.
   void infoChanged(const Widget* w);
   void removeObserver(TreeObserver* o) noexcept;
+  void addInputObserver(InputObserver* o);
+  void removeInputObserver(InputObserver* o) noexcept;
 
   struct Stats {
     uint64_t framesPainted = 0;
@@ -798,7 +816,6 @@ private:
   bool runBinding(ScopeId scope, const KeyEvent& e, KeyResult& result);
   bool focusInForm() const noexcept;       // the focus is in a popup that took it when it opened (a menu, a dialog)
   bool keyAtPointer(const KeyEvent& e);    // BR22.A: Widget::onKeyAtPointer, from the widget under the pointer up
-  bool canFocus(const Widget& w) const noexcept;
   void requestFrame(Widget& w);
 
   std::unique_ptr<Widget> root_;
@@ -855,6 +872,7 @@ private:
   std::vector<Timer> timerWork_;
   size_t timerCursor_ = 0;  // the timerWork_ entry being dispatched (detachSubtree parks only the ones after it)
   uint32_t nextTimerId_ = 1;
+  uint32_t inputs_ = 0;  // VS.32: InputScopes that are open
   double now_ = 0;
   bool presented_ = true;  // AQ.9
   double hiddenFrom_ = 0.0;                     // while not presented: the first beat
@@ -877,6 +895,8 @@ private:
   KeyListener* keyListener_ = nullptr;  // T6.4
 
   Stats stats_;
+  struct InputScope;
+  std::vector<InputObserver*> inputObservers_;
 };
 
 }  // namespace pq::ui

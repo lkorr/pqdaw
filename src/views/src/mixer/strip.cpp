@@ -282,6 +282,7 @@ bool MixerController::pollMeters() {
   const bool viewShown = view && view->shown();
   auto wanted = [&](const MixerStrip* s) {
     if (!s->meter() || !s->tree()) return false;
+    if (s->layoutKind() == StripLayout::Bar) return s->metered();
     return s->layoutKind() == StripLayout::Vertical ? viewShown : !viewShown;
   };
   ids_.clear();
@@ -317,11 +318,16 @@ bool MixerController::updateLatencyRow() {
 MixerStrip::MixerStrip(std::string name, std::shared_ptr<MixerController> controller, StripLayout layout)
     : Widget(std::move(name)), ctl_(std::move(controller)), layout_(layout) {
   setLayout(LayoutKind::Custom);
-  if (layout_ == StripLayout::Header) setHittable(false);  // RT.4: it covers the header's title (mixer.h)
+  if (layout_ != StripLayout::Vertical) setHittable(false);  // RT.4: it covers the header's title (mixer.h); VS.34: the bar's names
   ctl_->addStrip(this);
 }
 
 MixerStrip::~MixerStrip() { ctl_->removeStrip(this); }
+
+void MixerStrip::change(const doc::Command& c) {
+  turned_ = true;
+  if (live_) ctl_->change(c);
+}
 
 void MixerStrip::build(doc::TrackKind kind) {
   clearChildren();
@@ -339,24 +345,31 @@ void MixerStrip::build(doc::TrackKind kind) {
   chip_ = nullptr;
   meter_ = nullptr;
   MixerController* ctl = ctl_.get();
-  const bool master = kind == doc::TrackKind::Master;
+  const bool master = kind == doc::TrackKind::Master, bar = layout_ == StripLayout::Bar;
   // T4.16a: in the arrangement's headers the wheel scrolls the tracks (it would otherwise change whatever box passes
   // under the pointer); the mixer view's controls take it, as Live's mixer does.
-  const bool wheel = layout_ == StripLayout::Vertical;
-  auto valueHooks = [ctl, wheel](ValueControl& v, const char* label) {
+  const bool wheel = layout_ != StripLayout::Header;
+  auto valueHooks = [this, ctl, wheel](ValueControl& v, const char* label) {
     v.setWheelAdjusts(wheel);
-    v.onGestureBegin = [ctl, label] { ctl->beginGesture(label); };
-    v.onGestureEnd = [ctl] { ctl->endGesture(); };
+    v.onGestureBegin = [this, ctl, label] {
+      turned_ = false;
+      ctl->beginGesture(label);
+    };
+    v.onGestureEnd = [this, ctl] {
+      ctl->endGesture();
+      const Widget* held = tree() != nullptr ? tree()->captured() : nullptr;  // (not by the keys)
+      if (turned_ && onWorked && held != nullptr && isAncestorOf(*held)) onWorked();
+    };
     v.onGestureCancel = [ctl] { ctl->cancelGesture(); };
   };
 
   volume_ = &add<LiveBox>("volume", LiveBox::Kind::Volume);
   valueHooks(*volume_, "Track Volume");
-  volume_->onChange = [this, ctl](double pos) {
-    ctl->change(doc::SetTrackVolume{id_, static_cast<float>(faderToVolume(pos))});
+  volume_->onChange = [this](double pos) {
+    change(doc::SetTrackVolume{id_, static_cast<float>(faderToVolume(pos))});
     if (fader_ && !fader_->inGesture()) fader_->setValue(pos);
   };
-  if (layout_ == StripLayout::Vertical) {
+  if (layout_ != StripLayout::Header) {
     ValueSpec s;
     s.min = 0.0;
     s.max = 1.0;
@@ -366,14 +379,16 @@ void MixerStrip::build(doc::TrackKind kind) {
     fader_->formatter = [](double pos) { return formatVolume(faderToVolume(pos)); };
     fader_->setInfo("Track Volume", "Drag the fader (Shift: fine); Delete for 0 dB.");
     valueHooks(*fader_, "Track Volume");
-    fader_->onChange = [this, ctl](double pos) {
-      ctl->change(doc::SetTrackVolume{id_, static_cast<float>(faderToVolume(pos))});
+    fader_->onChange = [this](double pos) {
+      change(doc::SetTrackVolume{id_, static_cast<float>(faderToVolume(pos))});
       if (volume_ && !volume_->inGesture()) volume_->setValue(pos);
     };
+    // The keys stay with the picture (Delete is the selected EQ line's there); a number is typed into the box.
+    if (bar) fader_->setFocusable(false), fader_->setKeepsFocus(true);
   }
   pan_ = &add<LiveBox>("pan", LiveBox::Kind::Pan);
   valueHooks(*pan_, "Track Panning");
-  pan_->onChange = [this, ctl](double v) { ctl->change(doc::SetTrackPan{id_, static_cast<float>(v)}); };
+  pan_->onChange = [this](double v) { change(doc::SetTrackPan{id_, static_cast<float>(v)}); };
 
   if (!master) {
     activator_ = &add<LiveToggle>("activator", LiveToggle::Kind::Activator);
@@ -387,6 +402,11 @@ void MixerStrip::build(doc::TrackKind kind) {
       (void)ctl->apply(ctl->ctx.pressSolo({&id_, 1}, additive), "Solo");
       resyncToggles();
     };
+  }
+  if (bar)
+    for (Widget* w : {static_cast<Widget*>(activator_), static_cast<Widget*>(solo_)})
+      if (w != nullptr) w->setKeepsFocus(true);
+  if (!master && !bar) {
     if (kind == doc::TrackKind::Midi || kind == doc::TrackKind::Audio) {  // T6.7: audio tracks record too
       arm_ = &add<LiveToggle>("arm", LiveToggle::Kind::Arm);
       arm_->onToggle = [this, ctl](bool) {
@@ -505,6 +525,7 @@ void MixerStrip::resyncToggles() {
 }
 
 void MixerStrip::syncSends(const doc::Project& p, const doc::Track& t) {
+  if (layout_ == StripLayout::Bar) return;
   // Targets: every return but itself (the master has no sends).
   bool same = true;
   size_t n = 0;
@@ -551,6 +572,7 @@ void MixerStrip::syncSends(const doc::Project& p, const doc::Track& t) {
 
 void MixerStrip::bind(const doc::Project& p, const doc::Track& t) {
   id_ = t.id;
+  live_ = true;
   if (!built_ || kind_ != t.kind) {
     kind_ = t.kind;
     built_ = true;
@@ -656,7 +678,59 @@ void put(LayoutPass& pass, Widget* w, const IRect& r, float x, float y, float wi
 
 void MixerStrip::arrange(LayoutPass& pass) {
   if (layout_ == StripLayout::Header) arrangeHeader(pass);
+  else if (layout_ == StripLayout::Bar) arrangeBar(pass);
   else arrangeVertical(pass);
+}
+
+// VS.34: the Visualizer's bar (logical px; the rule at the right is one device px). A channel: the name 0..17; the fader
+// 2..20 and the meter 23..32 from 19 to the bottom; from 35 the volume, the pan and the two buttons in rows of 15. One
+// line, from the right: S, the activator, the volume, the meter; the name has the rest.
+namespace {
+constexpr float kBarS = 16.0f, kBarOn = 18.0f, kBarDb = 44.0f, kBarMeter = 7.0f, kBarPad = 3.0f, kBarGap = 2.0f;
+bool oneLine(const IRect& r, UiScale s) noexcept { return r.h < s.px(0.5f * (mm::kBarLineH + mm::kBarChannelH)); }
+}  // namespace
+
+IRect MixerStrip::nameRect() const noexcept {
+  const IRect r = rect();
+  const UiScale s = tree() != nullptr ? tree()->uiScale() : UiScale{};
+  const int32_t w = std::max(0, r.w - std::max(1, s.px(1.0f)));
+  if (!oneLine(r, s)) return {r.x, r.y, w, std::min(r.h, s.px(mm::kBarNameH))};
+  const float controls = kBarPad + (kind_ == doc::TrackKind::Master ? 0.0f : kBarS + kBarGap + kBarOn + kBarGap) + kBarDb + kBarGap + kBarMeter + kBarGap;
+  return {r.x, r.y, std::max(0, w - s.px(controls)), r.h};
+}
+
+void MixerStrip::arrangeBar(LayoutPass& pass) {
+  const IRect r = rect();
+  const UiScale s(pass.scale());
+  const int32_t right = r.right() - std::max(1, s.px(1.0f));
+  const auto show = [&](Widget* w, IRect at) {
+    if (w == nullptr) return;
+    const bool fits = at.w >= s.px(6.0f) && at.h >= s.px(6.0f) && at.x >= r.x && at.bottom() <= r.bottom();
+    if (w->visible() != fits) w->setVisible(fits);
+    if (fits) pass.place(*w, at);
+  };
+  if (oneLine(r, s)) {
+    const int32_t h = s.px(16.0f), y = r.y + (r.h - h) / 2;
+    int32_t x = right - s.px(kBarPad);
+    const auto next = [&](Widget* w, float width) {
+      if (w == nullptr) return;
+      show(w, {x - s.px(width), y, s.px(width), h});
+      x -= s.px(width) + s.px(kBarGap);
+    };
+    next(solo_, kBarS), next(activator_, kBarOn), next(volume_, kBarDb);
+    show(meter_, {x - s.px(kBarMeter), r.y + s.px(2.0f), s.px(kBarMeter), r.h - 2 * s.px(2.0f)});
+    for (Widget* w : {static_cast<Widget*>(pan_), static_cast<Widget*>(fader_)})
+      if (w->visible()) w->setVisible(false);
+    return;
+  }
+  const int32_t top = r.y + s.px(mm::kBarNameH + 2.0f), low = r.bottom() - std::max(1, s.px(1.0f));
+  show(fader_, {r.x + s.px(2.0f), top, s.px(18.0f), low - top});
+  show(meter_, {r.x + s.px(23.0f), top, s.px(9.0f), low - top});
+  const int32_t x = r.x + s.px(35.0f), w = right - s.px(kBarPad) - x, box = s.px(14.0f), row = s.px(15.0f), half = (w - s.px(kBarGap)) / 2;
+  show(volume_, {x, top, w, box});
+  show(pan_, {x, top + row, w, box});
+  show(activator_, {x, top + 2 * row, w - s.px(kBarGap) - half, box});
+  show(solo_, {x + w - half, top + 2 * row, half, box});
 }
 
 // RT.4 header (logical px; the strip spans the header right of the group stripes, sides as in mixer.h's comment):
@@ -806,6 +880,10 @@ void MixerStrip::paint(PaintContext& ctx) {
   dl.addRectFilled(r.toRect(), m.background);
   const int32_t div = std::max(1, ctx.scale.px(1.0f));
   dl.addRectFilled(IRect{r.right() - div, r.y, div, r.h}.toRect(), m.separator);
+  if (layout_ == StripLayout::Bar) {  // (its name: the bar's)
+    if (meter_ && meter_->visible()) dl.addRectFilled(meter_->rect().toRect(), m.meterWell);
+    return;
+  }
   const IRect title{r.x, r.y, r.w - div, ctx.scale.px(20.0f)};
   const Rgba col = hex(colour_);
   dl.addRectFilled(title.toRect(), col);

@@ -38,7 +38,7 @@ EditScope editScope(const UiTree* tree) {
 
 MenuBar::MenuBar(ViewContext& ctx) : Widget("menu-bar"), ctx_(ctx), alive_(std::make_shared<MenuBar*>(this)) {
   setHeight(Length::fixed(20));
-  setFocusable(false);  // the focused editor keeps the focus, so Edit knows what it acts on
+  setKeepsFocus(true);  // the focused editor keeps the focus, so Edit knows what it acts on
   std::shared_ptr<MenuBar*> alive = alive_;
   ctx_.setViewAction("view.menuBar", [alive] {  // SW.U1: F10
     if (MenuBar* bar = *alive) (void)bar->openFromKeyboard(bar->open_ >= 0 ? bar->open_ : 0);
@@ -155,11 +155,32 @@ bool MenuBar::outside(const PointerEvent& e) {
   return false;
 }
 
+// What is being typed is an edit once the focus leaves it, and Edit names the last one: so that is done before the menu is made. Then the
+// focus is where it was (Edit goes by it), or on what that was in: a field may be gone with its commit.
+void MenuBar::finishTyping() {
+  UiTree* t = tree();
+  if (t == nullptr || t->focus() == nullptr || !t->focus()->acceptsTextInput()) return;
+  std::vector<Widget*> path;  // from it up to the root
+  for (Widget* w = t->focus(); w != nullptr; w = w->parent()) path.push_back(w);
+  t->setFocus(nullptr);
+  Widget* there = t->root();  // (no widget of the path is looked into before it is found in the tree)
+  if (there != path.back()) return;
+  for (size_t k = path.size() - 1; k-- > 0;) {
+    size_t c = 0;
+    while (c < there->childCount() && &there->child(c) != path[k]) ++c;
+    if (c == there->childCount()) break;
+    there = path[k];
+  }
+  while (there != nullptr && !t->canFocus(*there)) there = there->parent();
+  t->setFocus(there);
+}
+
 Menu* MenuBar::open(int32_t i) {
   if (i < 0 || i >= kMenus) return nullptr;
   OverlayLayer* layer = OverlayLayer::of(*this);
   if (!layer) return nullptr;
   close();
+  finishTyping();
   auto menu = std::make_unique<Menu>(items(i), "menu-bar-menu");
   menu->setMinWidthPx(titleRect(i).w);
   Menu* raw = menu.get();
@@ -244,9 +265,8 @@ std::vector<MenuItem> MenuBar::items(int32_t i) const {
       v.push_back(act("Relink Missing Samples\xE2\x80\xA6", "file.relinkSamples"));
       break;
     case 1: {  // Edit
-      const doc::History& h = ctx_.store().history();
-      v.push_back(act(ctx_.store().canUndo() ? "Undo " + std::string(ctx_.store().undoLabel()) : std::string("Undo"), "edit.undo"));
-      v.push_back(act(h.canRedo() ? "Redo " + std::string(h.redoLabel()) : std::string("Redo"), "edit.redo"));
+      v.push_back(act(ctx_.canUndo() ? "Undo " + std::string(ctx_.undoLabel()) : std::string("Undo"), "edit.undo"));
+      v.push_back(act(ctx_.canRedo() ? "Redo " + std::string(ctx_.redoLabel()) : std::string("Redo"), "edit.redo"));
       v.push_back(MenuItem::sep());
       const EditScope scope = editScope(tree());
       if (scope == EditScope::Devices) {  // the selected devices (Live's Edit menu in the Device view)

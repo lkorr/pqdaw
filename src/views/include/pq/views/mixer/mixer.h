@@ -24,6 +24,14 @@
 // Keyboard / No Input), the channel and the note input (Keys / Hz, with the key map), Monitor (In / Auto / Off). RT.3: an
 // audio track's strip starts with Audio From, its channel and Monitor (pq/views/mixer/audio_from.h).
 //
+// Bar layout (VS.34): a strip of the small mixer along the Visualizer's bottom (views/src/visualizer/source_bar.h): volume,
+// pan, activator, solo and the meter. Its name is the bar's own (a click on it chooses what is shown); a click on the strip
+// selects nothing. mixer_metrics::kBar… and MixerStrip::arrangeBar are all there is of its look.
+//   a channel   [ name          ]     in a low window one line   [ name  ▌ [ volume ][ 1 ][ S ] ]
+//               ┃ ▌ [ volume ]
+//               ╪ ▌ [ pan    ]
+//               ┃ ▌ [ 1 ][ S ]        (higher, the fader and the meter are longer)
+//
 // Automation (T3.15): an automated control carries a small red marker in its corner (grey while the automation is
 // overridden by a hand-made change, ViewContext::automationOverridden), as in Live.
 //
@@ -99,6 +107,11 @@ inline constexpr float kLine = 20.0f;               // one header line
 inline constexpr float kBoxTop = 3.0f;              // box offset inside a line
 inline constexpr float kBox = 14.0f;                // box height
 inline constexpr float kStripWidth = 80.0f;         // a mixer-view strip
+// VS.34: a strip of the Visualizer's bar: a channel's height (at first, and at most: the bar's upper edge is dragged) and
+// the widths it has with many strips and with few; the same of the one line.
+inline constexpr float kBarChannelH = 64.0f, kBarChannelMostH = 140.0f, kBarChannelW = 86.0f, kBarChannelMostW = 104.0f;
+inline constexpr float kBarLineH = 22.0f, kBarLineW = 150.0f, kBarLineMostW = 176.0f;
+inline constexpr float kBarNameH = 17.0f;           // a channel's name
 // BR22.A: the header's send boxes, kSendsPerLine to a line of the name column, always show. A row tall enough has them
 // under the input line (tuning chip / Audio From, line 2; a return has none, so from line 2); a lower one has them ON
 // line 2, the input line's controls hidden. Automation mode's parameter chooser (`chooser`) keeps line 2 where a main
@@ -129,7 +142,7 @@ std::optional<double> parsePan(std::string_view text);
 
 // ---- strip ---------------------------------------------------------------------------------------------------------
 
-enum class StripLayout : uint8_t { Header, Vertical };
+enum class StripLayout : uint8_t { Header, Vertical, Bar };
 
 class MixerStrip : public ui::Widget {
 public:
@@ -179,6 +192,14 @@ public:
   // RT.4 (header layout): hides the name column's input line (an audio track's Audio From and channel) while the
   // arrangement's automation-mode parameter chooser takes it (set by installMixer's header decorator).
   void setInputLineHidden(bool hidden);
+  // VS.34 (bar layout). Where the name goes that the bar draws.
+  ui::IRect nameRect() const noexcept;
+  // The meter is read while this is on (the bar is on the screen). The headers' and the mixer view's know by themselves.
+  void setMetered(bool on) noexcept { metered_ = on; }
+  bool metered() const noexcept { return metered_; }
+  // The track is gone, the strip not yet (it may be the one that is held): what is done to it goes nowhere. Until bind().
+  void letGo() noexcept { live_ = false; }
+  std::function<void()> onWorked;  // a value was turned with the pointer and let go (a click, to type one: not that)
 
   void arrange(ui::LayoutPass& pass) override;
   void paint(ui::PaintContext& ctx) override;
@@ -201,6 +222,8 @@ private:
   void resyncToggles();  // after a toggle's edit: the document's state (a refused edit flips the button back)
   void arrangeHeader(ui::LayoutPass& pass);
   void arrangeVertical(ui::LayoutPass& pass);
+  void arrangeBar(ui::LayoutPass& pass);
+  void change(const doc::Command& c);  // volume and pan, while the track is there
   void paintMidiMap(ui::PaintContext& ctx);  // MM.1
 
   std::shared_ptr<MixerController> ctl_;
@@ -231,6 +254,7 @@ private:
   ui::Meter* meter_ = nullptr;
   uint32_t automated_ = 0;   // T3.15
   uint32_t overridden_ = 0;
+  bool metered_ = false, live_ = true, turned_ = false;  // VS.34 (turned_: since the gesture began)
 };
 
 // ---- mixer view ----------------------------------------------------------------------------------------------------
@@ -257,6 +281,7 @@ public:
   // One poll now: a batched read for every strip's meter (benchmarks, tests). True while the source is live.
   bool pollMeters();
   MixerController& controller() const noexcept { return *ctl_; }
+  const std::shared_ptr<MixerController>& sharedController() const noexcept { return ctl_; }  // for strips somewhere else (VS.34)
 
   void arrange(ui::LayoutPass& pass) override;
   void paint(ui::PaintContext& ctx) override;

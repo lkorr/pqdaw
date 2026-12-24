@@ -60,6 +60,11 @@ inline Ends endsOf(const cam3d::Pose& from, const cam3d::Pose& to) noexcept {
   const auto reach = [](float a, float b) { return std::min(a, b) == 0.0f ? std::max({kEnds, a, b}) : kEnds; };
   return {reach(fromFlat(from), fromFlat(to)), reach(fromFront(from), fromFront(to))};
 }
+// … that begins on another one (`now`: its): nothing jumps. What is too long after it is taken back then (TurnView::settle).
+inline Ends endsOf(const cam3d::Pose& from, const cam3d::Pose& to, const Ends& now) noexcept {
+  const Ends e = endsOf(from, to);
+  return {std::max(e.flat, now.flat), std::max(e.front, now.front)};
+}
 
 // How the land stands in a pane, by the pane's height over its width: a low one is looked at from lower down and has low ridges, a tall
 // one has high ones.
@@ -177,6 +182,7 @@ inline Sight sightOf(const Lens& v, ui::Vec2 px) noexcept {
 
 struct Point {
   float F = 0.0f, H = 0.0f, T = 0.0f;  // (the box' middle)
+  bool operator==(const Point&) const = default;
 };
 // The middle of what is seen of the land in `pane`: on the line of sight there, near the ground (its ridges are most often low), or as near to
 // the box' middle as that line comes where it goes along the ground.

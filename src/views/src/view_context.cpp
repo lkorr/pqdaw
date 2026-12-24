@@ -41,6 +41,7 @@
 #include "pq/views/render_edit_port.h"
 #include "pq/views/sample_analysis.h"
 #include "pq/views/sample_drop.h"
+#include "pq/views/view_steps.h"
 #include "pq/views/waveforms.h"
 #include "pq/document/edit_clips.h"
 #include "pq/document/edit_tracks.h"
@@ -415,12 +416,15 @@ doc::ops::EditResult ViewContext::pressSolo(std::span<const doc::TrackId> tracks
   return e;
 }
 
+// BR22.H: "Undo Insert MIDI Clip" names the last step taken back: gone as soon as something new is done.
+void ViewContext::forgetUndoStatus() {
+  if (undoStatus_.empty()) return;
+  if (status_ == undoStatus_) setStatus(std::string());
+  undoStatus_.clear();
+}
+
 void ViewContext::onStoreEvent(const doc::StoreEvent& e) {
-  // BR22.H: "Undo Insert MIDI Clip" names the last step taken back: gone as soon as something new is done.
-  if (!undoStatus_.empty() && (e.kind == doc::StoreEventKind::Dispatch || e.kind == doc::StoreEventKind::Reset)) {
-    if (status_ == undoStatus_) setStatus(std::string());
-    undoStatus_.clear();
-  }
+  if (e.kind == doc::StoreEventKind::Dispatch || e.kind == doc::StoreEventKind::Reset) forgetUndoStatus();
   if (e.before != e.after || e.kind == doc::StoreEventKind::Reset) ++docSerial_;  // EQ.4b
   if (e.kind == doc::StoreEventKind::Reset) selectedTracks_.clear();  // VS.33: they are the other project's (whoever shows them reads them again now)
   if (e.kind == doc::StoreEventKind::Reset) configuring_.clear();  // BR.S (audit finding 17): device ids restart per project
@@ -1390,14 +1394,62 @@ void ViewContext::leave() {  // T6.7b: an untitled project left behind takes its
 
 // --- undo -----------------------------------------------------------------------------------------------
 
+ViewSteps* ViewContext::stepsInFocus() const {
+  const auto at = std::find_if(viewSteps_.begin(), viewSteps_.end(), [](const ViewSteps* s) { return s->view().hasFocus(); });
+  return at != viewSteps_.end() ? *at : nullptr;
+}
+
+bool ViewContext::canUndo() const {
+  const ViewSteps* v = stepsInFocus();
+  return v == nullptr ? store_.canUndo() : !store_.inGesture() && !v->view().held() && (v->undoes() || store_.canUndo());
+}
+
+bool ViewContext::canRedo() const {
+  const ViewSteps* v = stepsInFocus();
+  return !store_.inGesture() && (store_.history().canRedo() || (v != nullptr && v->redoes())) && (v == nullptr || !v->view().held());
+}
+
+std::string_view ViewContext::undoLabel() const {
+  const ViewSteps* v = stepsInFocus();
+  return v != nullptr && v->undoes() ? v->undoName() : store_.undoLabel();
+}
+
+std::string_view ViewContext::redoLabel() const {
+  const ViewSteps* v = stepsInFocus();
+  return v != nullptr && v->redoes() ? v->redoName() : store_.history().redoLabel();
+}
+
 bool ViewContext::undo() {
+  ViewSteps* v = stepsInFocus();
+  if (v == nullptr) return undoEdit();
+  if (!canUndo()) return false;
+  if (!v->undoes()) return undoEdit();
+  const std::string label(v->undoName());
+  v->undo();
+  setStatus(undoStatus_ = "Undo " + label);
+  return true;
+}
+
+bool ViewContext::redo() {
+  ViewSteps* v = stepsInFocus();
+  if (v == nullptr) return redoEdit();
+  (void)settledDoc();  // (what is still being worked out is newer than all that was undone before it)
+  if (!canRedo()) return false;
+  if (!v->redoes()) return redoEdit();
+  const std::string label(v->redoName());
+  v->redo();
+  setStatus(undoStatus_ = "Redo " + label);
+  return true;
+}
+
+bool ViewContext::undoEdit() {
   const std::string label(store_.undoLabel());
   if (!store_.undo()) return false;
   setStatus(undoStatus_ = "Undo " + label);
   return true;
 }
 
-bool ViewContext::redo() {
+bool ViewContext::redoEdit() {
   const std::string label(store_.history().redoLabel());
   if (!store_.redo()) return false;
   setStatus(undoStatus_ = "Redo " + label);
@@ -2405,13 +2457,13 @@ void ViewContext::registerGlobalActions() {
   // Disabled while there is nothing to undo or a gesture is running: the chord then falls through (Q27). A wheel run's
   // gesture is committed by the key press before this runs (SW-A-03: UiTree::finishWheelRun), and a focused text
   // field keeps Ctrl+Z (SW-A-02).
-  add("edit.undo", [this] { (void)undo(); }, [this] { return store_.canUndo(); });
+  add("edit.undo", [this] { (void)undo(); }, [this] { return canUndo(); });
   // VS.5: a command works on what the user sees: late edits are in the document before it reads it (the store alone would bring
   // them in between what the command worked out and its edit).
   actions_.before = [this, undo = actions_.find("edit.undo")](ui::ActionIndex a) {
     if (a != undo) (void)settledDoc();
   };
-  add("edit.redo", [this] { (void)redo(); }, [this] { return store_.history().canRedo() && !store_.inGesture(); });
+  add("edit.redo", [this] { (void)redo(); }, [this] { return canRedo(); });
   add("file.new", [this] { requestNew(); });
   add("file.open", [this] { requestOpen(); }, [this] { return dialogs_ != nullptr; });
   add("file.save", [this] { requestSave(); }, [this] { return dialogs_ != nullptr || !projectDir_.empty(); });

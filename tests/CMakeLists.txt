@@ -291,6 +291,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
   SOURCES
     ui/thread_cpu.cpp  # (SW.P4: perf checks on the UI thread's own CPU time)
     views/test_view_context.cpp
+    views/test_view_undo.cpp  # VS.32: undo steps a view has of its own (by real dispatch: what is one step, the order among edits, late ones and gestures) and the Visualizer's: every kind there and back, the glide, random steps
     views/test_note_preview.cpp  # AP.7: the roll preview (ghosts off the UI thread, debounced, Ghosts switch), Flatten (Ctrl+Alt+F), golden
     views/test_note_device_drop.cpp  # AP.2: the Arpeggiator dragged from the browser onto a notes cable (real dispatch)
     views/test_plugin_browser.cpp  # VP.7: the browser's Plugins, drag / double-click, the + picker, Preferences → Plugins, goldens
@@ -320,6 +321,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_visualizer_highlight.cpp  # VS.3: the Visualizer's highlight (shape, shares by known power, both gestures by real dispatch, the card), what the pointer is on, the line over outdated parts; goldens, costs
     views/test_visualizer_solo.cpp  # VS.19: the S buttons of the highlight's card (real dispatch: alone, the next, Ctrl, off; its end with the highlight; undo; the mixer's solo; heard only and "Show only soloed"; while the song plays; narrow cards); pictures
     views/test_visualizer_follow.cpp  # VS.33: the Visualizer follows the arrangement's selection (the real shell, clicks on headers, clips and names; a hand at work, the tool, the highlight, solos, another project; the button)
+    views/test_visualizer_mixer.cpp  # VS.34: the small mixer along the Visualizer's bottom (the real shell and mixer; drags, clicks and keys on the strips and names; automation, a held fader's track that goes, solos, sizes, the meters), pictures
     views/test_visualizer_response.cpp  # VS.3: how the Visualizer's stereo image follows the sound: the card by real dispatch, rise and fall timed, range, hold, remembered
     views/test_visualizer_sum.cpp  # VS.12: Summed | After: the blend of the colours by known shares, antiphase, beats, what a chain adds, EQ edits, solo, the switches by real dispatch; pictures, costs
     views/test_visualizer_turn.cpp  # VS.10: the spectrogram that turns: from above the same picture pixel by pixel, never mirrored on the way, slices keep peaks, the EQ in the front edge, dynamic bands, real dispatch, nothing rendered flat or at rest; pictures, costs

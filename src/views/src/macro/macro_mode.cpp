@@ -880,7 +880,7 @@ void MacroMode::back() {
 
 void MacroMode::undo() {
   if (ctx_.store().waiting()) {  // VS.5: the newest thing done is not in the document yet (doc::LateEdits)
-    (void)ctx_.undo();
+    (void)ctx_.undoEdit();
     return;
   }
   if (ringPos_ == 0) {
@@ -892,7 +892,7 @@ void MacroMode::undo() {
   if (st.edit) {
     // The step's edit goes with it only while the document is still as the step left it (a Ctrl+Z, an edit in the
     // roll since: the document is not touched, the cursor still goes back).
-    if (ctx_.doc() == st.docAfter && ctx_.store().history().canUndo() && !ctx_.store().inGesture()) (void)ctx_.undo();
+    if (ctx_.doc() == st.docAfter && ctx_.store().history().canUndo() && !ctx_.store().inGesture()) (void)ctx_.undoEdit();
     else ctx_.setStatus("Macro undo: the document changed since that step; only the cursor went back");
   }
   inStep_ = false;
@@ -912,7 +912,7 @@ void MacroMode::redo() {
   const Step st = ring_[ringPos_];
   inStep_ = true;
   if (st.edit) {
-    if (ctx_.settledDoc() == st.docBefore && ctx_.store().history().canRedo() && !ctx_.store().inGesture()) (void)ctx_.redo();
+    if (ctx_.settledDoc() == st.docBefore && ctx_.store().history().canRedo() && !ctx_.store().inGesture()) (void)ctx_.redoEdit();
     else ctx_.setStatus("Macro redo: the document changed since that step; only the cursor moved");
   }
   inStep_ = false;

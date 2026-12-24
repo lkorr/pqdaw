@@ -431,7 +431,7 @@ TEST_CASE("VS.12: Summed pressed after the song was played without it: the sum i
   press();
 
   // Another one is shown: the first is not recorded any more, the song's is.
-  x.w->legend().onBack();
+  x.w->back().onBack();
   x.d->advance(0.2);
   x.w->legend().onPick(other, true);
   x.d->advance(0.2);

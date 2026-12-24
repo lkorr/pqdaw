@@ -81,6 +81,7 @@ class GroupResponses;    // pq/views/panel/group_responses.h (EQ.4)
 class LiveModulation;    // pq/views/live_modulation.h (bug-mod-ghost)
 class TonePort;          // pq/views/tone_port.h (VZ.3)
 class VisualizerPort;    // pq/views/visualizer_port.h (VS.2)
+class ViewSteps;         // pq/views/view_steps.h (VS.32)
 class ClipView;          // pq/views/piano_roll/clip_view.h (PR.1: the clip views the pianoroll actions act on)
 struct TransformMemory;  // pq/views/transform_menu.h (TF.1)
 namespace devices {
@@ -328,6 +329,7 @@ struct ViewPrefs {
   // CI.3 (View > Keep Circuit Mixers in View): the floating circuit's column of track headers and mixers stays at the
   // window's right edge whatever the pan and zoom. Off (the default): it is at the lanes' right end and scrolls with them.
   bool circuitPinMixers = false;
+  bool visualizerMixer = true;  // VS.34: the Visualizer's names are a small mixer
   float circuitWindowX = 0.0f, circuitWindowY = 0.0f, circuitWindowW = 0.0f, circuitWindowH = 0.0f;
   // VS.2: the Visualizer's place (as the circuit window's), the height of its upper view, and which of the two it shows.
   float visualizerX = 0.0f, visualizerY = 0.0f, visualizerW = 0.0f, visualizerH = 0.0f;
@@ -944,8 +946,16 @@ public:
   ProjectTabs* projectTabs() const noexcept { return tabs_; }
 
   // --- undo ---
-  bool undo();  // store().undo(); false when there is nothing to undo or a gesture is running
+  // VS.32: by what has the focus: a view with undo steps of its own (view_steps.h) takes back the last thing done, one of those or an
+  // edit; else they are undoEdit() and redoEdit(). False: there is nothing, a gesture is running, or a drag in that view.
+  bool undo();
   bool redo();
+  bool canUndo() const;
+  bool canRedo() const;
+  std::string_view undoLabel() const;  // of what it would take back
+  std::string_view redoLabel() const;
+  bool undoEdit();  // store().undo(); false when there is nothing to undo or a gesture is running
+  bool redoEdit();
 
   // --- transport ---
   TransportPort& transport() noexcept { return transport_; }
@@ -1614,6 +1624,12 @@ private:
   bool notePreviewOn_ = true;                   // AP.7
   std::optional<LaneTab> laneTab_;              // FD.10
   uint64_t laneTabSerial_ = 0;
+  friend class ViewSteps;                       // VS.32
+  void addSteps(ViewSteps& s) { viewSteps_.push_back(&s); }
+  void removeSteps(ViewSteps& s) noexcept { std::erase(viewSteps_, &s); }
+  void stepMade() { forgetUndoStatus(); }
+  ViewSteps* stepsInFocus() const;              // null: the focus is with nobody who has some
+  void forgetUndoStatus();                      // something was done since: "Undo …" is no news any more
   std::optional<LaneSpreadTool> spreadTool_;    // FD.12
   struct LaneOwners;                            // FD.12: laneOwner's estimate, per snapshot
   mutable std::shared_ptr<LaneOwners> owners_;
@@ -1641,6 +1657,7 @@ private:
   std::vector<std::pair<uint32_t, std::function<void(uint32_t)>>> observers_;
   std::optional<std::vector<doc::TrackId>> listening_;  // VS.19
   std::vector<doc::TrackId> selectedTracks_;            // VS.33
+  std::vector<ViewSteps*> viewSteps_;                   // VS.32
 };
 
 }  // namespace pq::views

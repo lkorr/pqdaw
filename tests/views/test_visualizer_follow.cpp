@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -24,6 +25,7 @@
 #include "pq/views/arrangement/arrangement.h"
 #include "pq/views/fake_transport.h"
 #include "pq/views/shell/shell.h"
+#include "pq/views/view_steps.h"
 #include "pq/views/visualizer.h"
 #include "views_test_util.h"
 #include "visualizer_stage.h"
@@ -73,7 +75,7 @@ struct Both {
       if (t.kind == doc::TrackKind::Master) return;
       VisualizerSource s;
       s.source = static_cast<uint32_t>(port.list.size());
-      s.track = t.id, s.name = t.name, s.rgb = 0x4BB416;
+      s.track = t.id, s.name = t.name, s.rgb = t.colour.rgb;
       if (parent != nullptr) s.parent = parent->id;
       s.group = t.kind == doc::TrackKind::Group, s.isReturn = t.kind == doc::TrackKind::Return;
       port.list.push_back(s);
@@ -156,8 +158,8 @@ struct Both {
     d.advance(0.1);
   }
   void all() {
-    REQUIRE_FALSE(w->legend().backRect().empty());
-    d.click(centre(w->legend().backRect()));
+    REQUIRE_FALSE(w->back().backRect().empty());
+    d.click(centre(w->back().backRect()));
     d.advance(0.1);
   }
   void esc() {
@@ -539,6 +541,157 @@ TEST_CASE("VS.33 follow: the button and the names are apart in every window, and
 }
 
 // Leaves visualizer_follow_*.png in the test's working directory for a person to look at.
+// VS.32: Ctrl+Z in the window. What is seen, and what is selected for it, are one step.
+TEST_CASE("VS.33 follow: a name that is clicked in the window is one step to take back, the selection with it; selecting in the arrangement is none") {
+  Both b;
+  const auto undo = [&] { REQUIRE(b.d.press("Ctrl+Z") == KeyResult::Action); b.d.advance(0.1); };
+  const auto redo = [&] { REQUIRE(b.d.press("Ctrl+Y") == KeyResult::Action); b.d.advance(0.1); };
+  const auto is = [&] { return b.selected() + " | " + b.drawn() + " | " + b.names(); };
+  const doc::Snapshot doc = b.ctx.doc();
+  b.header("Bass");
+  CHECK(b.w->steps().size() == 0);
+  std::vector<std::string> was{is()}, name;
+  const auto step = [&](const char* label, const std::function<void()>& act) {
+    CAPTURE(label);
+    act();
+    CHECK(b.w->steps().cursor() == was.size());
+    CHECK(b.ctx.undoLabel() == label);
+    was.push_back(is());
+    CHECK(was.back() != was[was.size() - 2]);
+    name.push_back(label);
+  };
+  step("Show Drums", [&] { b.pick("Drums"); });
+  step("Open Keys", [&] { b.pick("Keys"); });
+  step("Show Piano", [&] { b.pick("Piano"); });
+  step("Show All", [&] { b.esc(); });
+  step("Leave Keys", [&] { b.esc(); });
+  step("Open Keys", [&] { b.d.doubleClick(centre(b.place("Keys"))), b.d.advance(0.1); });
+  step("Open Pads", [&] { b.pick("Pads"); });
+  step("Leave Pads", [&] { b.all(); });
+  for (int twice = 0; twice < 2; ++twice) {
+    for (size_t i = was.size() - 1; i > 0; --i) {
+      CAPTURE(i);
+      undo();
+      CHECK(is() == was[i - 1]);
+      CHECK(b.ctx.status() == "Undo " + name[i - 1]);
+    }
+    CHECK_FALSE(b.ctx.canUndo());
+    if (twice == 1) break;
+    for (size_t i = 1; i < was.size(); ++i) {
+      CAPTURE(i);
+      redo();
+      CHECK(is() == was[i]);
+    }
+  }
+  CHECK(b.ctx.doc() == doc);
+  // Several tracks, and a clip, that were selected in the arrangement are selected again.
+  b.header("Bass");
+  b.header("Piano", mod::kCtrl);
+  b.pick("Bass");
+  CHECK(b.ctx.undoLabel() == "Show Bass");
+  undo();
+  CHECK(is() == "Bass Piano | Bass Piano | Bass Piano");
+  b.clip("Bass", 1);
+  const doc::ClipRef clip = b.arr->selection().clips.front();
+  b.pick("Drums");
+  REQUIRE(b.arr->selection().clips.empty());
+  undo();
+  REQUIRE(b.arr->selection().clips.size() == 1);
+  CHECK(b.arr->selection().clips.front().clip == clip.clip);
+  CHECK(b.drawn() == "Bass");
+}
+
+TEST_CASE("VS.33 follow: what was selected in the arrangement since stays when another step is taken back; a track that is gone is left out") {
+  Both b;
+  const auto undo = [&] { REQUIRE(b.d.press("Ctrl+Z") == KeyResult::Action); b.d.advance(0.6); };
+  b.pick("Drums");
+  b.d.drag(b.at(4.0, 300.0f), b.at(8.0, 800.0f), 6, mod::kNone, PointerButton::Middle);
+  REQUIRE(b.w->steps().size() == 2);
+  b.header("Bass");
+  b.d.tree().setFocus(&b.w->print());
+  undo();  // (the picture was moved)
+  CHECK(b.drawn() == "Bass");
+  undo();  // (the Drums were shown: before that it was everything)
+  CHECK(b.selected() == "");
+  CHECK(b.drawn() == "Drums Bass Keys FX");
+  // The step is there to be brought again, the track is not.
+  doc::Track t = doc::makeTrack(b.ctx.store().ids().track(), doc::TrackKind::Audio, "New");
+  REQUIRE(b.ctx.store().dispatch(doc::AddTrack{std::make_shared<const doc::Track>(std::move(t)), {}}).ok());
+  b.list();
+  b.port.changed();
+  b.d.advance(0.1);
+  b.pick("New");
+  CHECK(b.drawn() == "New");
+  undo();
+  REQUIRE(b.ctx.store().undo());  // from elsewhere
+  b.list();
+  b.port.changed();
+  b.d.advance(0.1);
+  CHECK(b.ctx.redoLabel() == "Show New");
+  REQUIRE(b.d.press("Ctrl+Y") == KeyResult::Action);
+  b.d.advance(0.1);
+  CHECK(b.selected() == "");
+  CHECK(b.drawn() == "Drums Bass Keys FX");
+}
+
+TEST_CASE("VS.33 follow: a name taken back while the pictures follow a solo of the card is not there again when that ends") {
+  for (const bool follow : {false, true}) {
+    CAPTURE(follow);
+    Both b;
+    ViewPrefs p = b.ctx.viewPrefs();
+    p.visualizerSoloShows = true;
+    b.ctx.setViewPrefs(p);
+    if (!follow) b.d.click(centre(b.w->followToggle().rect())), b.d.advance(0.1);
+    b.around();
+    b.pick("Drums");
+    b.press("Bass");
+    REQUIRE(b.card().solo().on());
+    CHECK(b.drawn() == "Bass");
+    CHECK(b.ctx.undoLabel() == "Show Drums");
+    REQUIRE(b.d.press("Ctrl+Z") == KeyResult::Action);
+    b.d.advance(0.1);
+    if (b.card().solo().on()) {
+      CHECK(b.drawn() == "Bass");
+      b.press("Bass");
+    }
+    CHECK_FALSE(b.card().solo().on());
+    CHECK(b.drawn() == "Drums Bass Keys FX");
+  }
+}
+
+TEST_CASE("VS.33 follow: the button Follow is a step, and so are the names while it is off") {
+  Both b;
+  const auto undo = [&] { REQUIRE(b.d.press("Ctrl+Z") == KeyResult::Action); b.d.advance(0.1); };
+  const auto redo = [&] { REQUIRE(b.d.press("Ctrl+Y") == KeyResult::Action); b.d.advance(0.1); };
+  b.header("Keys");
+  b.d.click(centre(b.w->followToggle().rect()));
+  b.d.advance(0.1);
+  CHECK(b.ctx.undoLabel() == "Follow");
+  b.pick("Piano");
+  CHECK(b.ctx.undoLabel() == "Show Piano");
+  b.all();
+  CHECK(b.ctx.undoLabel() == "Show All");
+  b.all();
+  CHECK(b.ctx.undoLabel() == "Leave Keys");
+  CHECK(b.drawn() == "Drums Bass Keys FX");
+  b.header("Bass");
+  b.d.tree().setFocus(&b.w->print());
+  for (const char* back : {"Piano Pads", "Piano", "Piano Pads"}) {
+    undo();
+    CHECK(b.drawn() == back);
+    CHECK(b.selected() == "Bass");  // (they have not selected anything)
+  }
+  undo();
+  CHECK(b.w->followToggle().on());
+  CHECK(b.ctx.viewPrefs().visualizerFollow);
+  CHECK(b.drawn() == "Bass");  // what is selected now
+  redo();
+  CHECK_FALSE(b.w->followToggle().on());
+  CHECK(b.drawn() == "Piano Pads");
+  redo();
+  CHECK(b.drawn() == "Piano");
+}
+
 TEST_CASE("VS.33 follow pictures" * doctest::test_suite("slow")) {
   Both b;
   REQUIRE(b.d.enableGpu().ok());

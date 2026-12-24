@@ -394,7 +394,7 @@ TEST_CASE("VS.19 solo: the card is about others: a group opened or closed in the
     CHECK_FALSE(c.card().card().empty());  // (the highlight stays)
     c.press("Kick");
     CHECK(c.soloed() == "Kick");
-    c.d.click(centre(c.w->legend().backRect()));
+    c.d.click(centre(c.w->back().backRect()));
     c.d.advance(0.3);
     CHECK(c.drawn() == kAll);
     CHECK(c.ctx.listening() == nullptr);
@@ -409,7 +409,7 @@ TEST_CASE("VS.19 solo: the card is about others: a group opened or closed in the
     c.press("Snare");
     CHECK(c.ctx.listening() == nullptr);
     c.press("Kick");
-    c.d.click(centre(c.w->legend().backRect()));
+    c.d.click(centre(c.w->back().backRect()));
     c.d.advance(0.3);
     CHECK(c.ctx.listening() == nullptr);
   }
@@ -477,6 +477,7 @@ TEST_CASE("VS.19 solo: what somebody else solos meanwhile is theirs") {
   CHECK(s.soloed() == "Drums");
 }
 
+// (The document's undo, wherever the focus is: with it in the window the highlight is a step too, VS.32.)
 TEST_CASE("VS.19 solo: it is no edit: undo never finds it, what is edited meanwhile stays and is what undo takes back") {
   for (const bool shown : {false, true}) {
     CAPTURE(shown);
@@ -496,9 +497,9 @@ TEST_CASE("VS.19 solo: it is no edit: undo never finds it, what is edited meanwh
     turn(-6.0f);
     CHECK(s.steps() == steps + 2);
     // While it is there undo and redo go past it.
-    REQUIRE(s.ctx.undo());
+    REQUIRE(s.ctx.undoEdit());
     CHECK(volume() == -3.0f);
-    REQUIRE(s.ctx.redo());
+    REQUIRE(s.ctx.redoEdit());
     CHECK(volume() == -6.0f);
     CHECK(s.soloed().empty());
     CHECK(s.card().solo().on());
@@ -509,19 +510,19 @@ TEST_CASE("VS.19 solo: it is no edit: undo never finds it, what is edited meanwh
     CHECK(s.steps() == steps + 2);
     // After it: the edits, then the mixer's solo.
     for (const float db : {-3.0f, 0.0f}) {
-      REQUIRE(s.ctx.undo());
+      REQUIRE(s.ctx.undoEdit());
       CHECK(volume() == db);
       CHECK(s.soloed() == "Bass");
     }
-    REQUIRE(s.ctx.undo());
+    REQUIRE(s.ctx.undoEdit());
     CHECK(s.soloed().empty());
     CHECK(s.drawn() == kAll);
     // The mixer's undone under the card's: nothing is left to give back.
-    REQUIRE(s.ctx.redo());
+    REQUIRE(s.ctx.redoEdit());
     s.around(4.0, 8.0, 300.0f, 900.0f);
     s.press("Bass");
     CHECK(s.card().solo().on());
-    REQUIRE(s.ctx.undo());
+    REQUIRE(s.ctx.undoEdit());
     CHECK_FALSE(s.card().solo().on());
     CHECK(s.drawn() == kAll);
     s.d.press("Escape");
@@ -547,7 +548,7 @@ TEST_CASE("VS.19 solo: it is not saved, and leaves nothing to save") {
   CHECK(s.soloed() == "Bass");
   s.d.press("Escape");
   CHECK_FALSE(s.ctx.dirty());
-  REQUIRE(s.ctx.undo());
+  REQUIRE(s.ctx.undoEdit());
   CHECK(s.ctx.doc() == saved);  // the very same
   REQUIRE(s.ctx.openProject(dir).ok());
   CHECK(s.soloed().empty());
@@ -687,8 +688,8 @@ TEST_CASE("VS.19 solo: random steps on the card, in the mixer, undo, deleted tra
         for (const uint32_t k : past[cursor]) CHECK((project.count(k) != 0 || doc::findTrackPtr(*s.ctx.doc(), doc::TrackId{k}) == nullptr));
         sync();
       } else if (what < 17) {
-        if (of(3) == 0) (void)s.ctx.redo();
-        else if (cursor > base) (void)s.ctx.undo();
+        if (of(3) == 0) (void)s.ctx.redoEdit();
+        else if (cursor > base) (void)s.ctx.undoEdit();
         sync();
         project = past[st.history().cursor()];
       } else if (what == 17) {
@@ -765,6 +766,47 @@ TEST_CASE("VS.19 solo: shown too: the pictures and the names follow it, the card
   CHECK(s.names() == kAll);
   s.d.press("Escape");
   CHECK(s.drawn() == kAll);
+}
+
+TEST_CASE("VS.19 solo: shown too: a track has one colour in the names and in the card; nobody beside it: its own") {
+  Card s;
+  // A second track in the Bass's colour, and the Pad.
+  s.track("Sub", 0x4BB416, doc::TrackKind::Audio);
+  s.print("Sub", 0.0, 16.0, column({{500.0f, -25.0f}}));
+  s.port.changed();
+  s.d.advance(0.1);
+  const auto inNames = [&](const std::string& name) {
+    for (const Legend::Item& i : s.w->legend().items())
+      if (i.name == name) return i.colour;
+    FAIL("no name " << name);
+    return Oklch{};
+  };
+  const auto inCard = [&](const std::string& name) {
+    for (const HighlightReadout::Source& i : s.card().sources())
+      if (i.name == name) return i.colour;
+    FAIL("no source " << name);
+    return Oklch{};
+  };
+  const Oklch sub = inNames("Sub"), own = ownColour(0x4BB416);
+  CHECK(inNames("Bass") == own);
+  CHECK(sub != own);
+  s.around(4.0, 8.0, 300.0f, 900.0f);
+  CHECK(inCard("Sub") == sub);
+  s.shows();
+  s.press("Sub");
+  CHECK(s.names() == "Sub");
+  CHECK(inNames("Sub") == sub);  // (the Bass is still in the card)
+  CHECK(inCard("Sub") == sub);
+  CHECK(inCard("Bass") == own);
+  s.press("Sub");
+  s.d.press("Escape");
+  // Soloed in the mixer he is alone in the window.
+  s.mixer("Sub");
+  CHECK(s.names() == "Sub");
+  CHECK(inNames("Sub") == own);
+  s.mixer("Sub");
+  CHECK(inNames("Sub") == sub);
+  CHECK(inNames("Bass") == own);
 }
 
 TEST_CASE("VS.19 solo: the switch acts at once, on and off, and never on a solo of the mixer") {

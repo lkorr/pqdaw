@@ -212,6 +212,7 @@ public:
 private:
   int32_t titleAt(ui::Vec2 p) const;
   bool outside(const ui::PointerEvent& e);
+  void finishTyping();
   std::string shortcut(std::string_view action) const;
   ui::MenuItem act(std::string label, std::string action) const;
 

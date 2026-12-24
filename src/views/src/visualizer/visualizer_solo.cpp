@@ -21,7 +21,7 @@ bool VisualizerWindow::followSolo() {
       kept_ = std::make_unique<Kept>();
       kept_->pick = pick_, kept_->solo = solo_, kept_->addedOnly = addedOnly_, kept_->master = master_;
       kept_->tool = kept_->left = tools_->mode(), kept_->put = put_;
-      kept_->namesH = legend_->rect().h, kept_->toolsH = tools_->rect().h;
+      kept_->barH = bar_->rect().h, kept_->toolsH = tools_->rect().h;
       kept_->within = readout_->within();
       kept_->after = after_, kept_->summing = summing_, kept_->container = container_, kept_->chain = chain_;
     }
@@ -86,25 +86,47 @@ bool VisualizerWindow::showBeside(doc::TrackId t) {
   return true;
 }
 
+std::vector<Oklch> VisualizerWindow::colourAll(std::span<const uint32_t> named) {
+  const std::span<const VisualizerSource> all = port_.sources();
+  // What the card keeps and who has a name in the bar are on the screen with it: a track has one colour in all of them.
+  std::vector<uint32_t> together = shown_;
+  const auto join = [&](uint32_t i) {
+    if (std::find(together.begin(), together.end(), i) == together.end()) together.push_back(i);
+  };
+  if (kept_ != nullptr) {
+    Kept& k = *kept_;
+    k.pick.prune(all);
+    k.shown = shownSources(all, k.solo, k.pick, &k.cut);
+    for (const uint32_t i : k.shown) join(i);
+  }
+  for (const uint32_t i : named) join(i);
+  std::vector<SourceColours::Source> tracks;
+  for (const uint32_t i : together) tracks.push_back({all[i].track, all[i].rgb});
+  shownColours_ = colours_.assign(tracks);
+  const auto of = [&](std::span<const uint32_t> some) {
+    std::vector<Oklch> out;
+    for (const uint32_t i : some) out.push_back(shownColours_[static_cast<size_t>(std::find(together.begin(), together.end(), i) - together.begin())]);
+    return out;
+  };
+  if (kept_ != nullptr) kept_->colours = of(kept_->shown);
+  std::vector<Oklch> theirs = of(named);
+  shownColours_.resize(shown_.size());
+  return theirs;
+}
+
 void VisualizerWindow::tellCard() {
   const std::span<const VisualizerSource> all = port_.sources();
   Kept& k = *kept_;
-  k.pick.prune(all);
   if (const VisualizerChain* c = k.container.valid() ? port_.chain(k.container, k.after) : nullptr; c != nullptr) k.chain = *c;  // (it may have been edited)
-  bool cut = false;
-  k.shown = shownSources(all, k.solo, k.pick, &cut);
-  std::vector<SourceColours::Source> tracks;
-  for (const uint32_t i : k.shown) tracks.push_back({all[i].track, all[i].rgb});
-  const std::vector<Oklch> colours = colours_.assign(tracks);  // (they have theirs)
   std::vector<HighlightReadout::Source> rows;
   for (size_t i = 0; i < k.shown.size(); ++i) {
     const VisualizerSource& s = all[k.shown[i]];
     if (!k.goesIn(s)) continue;
-    rows.push_back({s.source, s.revision, s.track, s.name, colours[i], s.still, std::find(silenced_.begin(), silenced_.end(), s.source) != silenced_.end()});
+    rows.push_back({s.source, s.revision, s.track, s.name, k.colours[i], s.still, std::find(silenced_.begin(), silenced_.end(), s.source) != silenced_.end()});
   }
   if (k.after) rows.push_back({k.chain.added, k.chain.afterRevision, kAddedTrack, kAddedName, kAddedColour, k.chain.afterStill});
   // Lit as the one alone: who was, or whom the user picked since.
-  readout_->setSources(std::move(rows), pick_.only().valid() ? pick_.only() : k.addedOnly ? kAddedTrack : k.pick.only(), k.within, cut);
+  readout_->setSources(std::move(rows), pick_.only().valid() ? pick_.only() : k.addedOnly ? kAddedTrack : k.pick.only(), k.within, k.cut);
 }
 
 void VisualizerWindow::weighCard() {

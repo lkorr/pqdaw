@@ -1103,7 +1103,7 @@ TEST_CASE("visualizer sum: a stroke on a group with a Track Delay: on what goes 
 TEST_CASE("visualizer sum: a stroke that is painted on the land over a group with a Track Delay, its mark and the pointer's box are at the hit in the sum (VS.13, VS.15)") {
   for (const int late : {48, -48}) {  // columns: a beat
     CAPTURE(late);
-    Summing s;
+    Summing s(1000, 549);  // (the names have 29 px under the picture; how light it is goes by its height)
     const Signal hit = Signal(48.0).add([](double t) { return t >= 10.0 && t < 10.5 ? 0.05 * std::sin(vtest::kTau * 500.0 * t) : 0.0; });  // beat 20
     const doc::TrackId g = s.track("Group", kGreen, doc::TrackKind::Group);
     s.signals.push_back(hit);

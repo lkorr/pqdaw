@@ -103,10 +103,7 @@ HighlightReadout::HighlightReadout(ViewContext& ctx, VisualizerPort& port, Stere
   stereoTool_.onShape = [this] { shapeChanged(On::Stereo); };
   songTool_.onDone = [this] {
     fresh_ = true;
-    const HighlightShape::Time t = songTool_.shape().times()[0];  // (over a loop's end: up to there)
-    constexpr double kColumn = static_cast<double>(PrintStore::kColumnTicks);
-    const auto c0 = static_cast<int64_t>(std::floor(t.x0 / kColumn));
-    stereo_.setRange(StereoPane::Columns{c0, std::max(c0 + 1, static_cast<int64_t>(std::ceil(t.x1 / kColumn)))});
+    rangeOfSong();
     ctx_.placeStart(std::max<Ticks>(0, std::llround(songTool_.shape().begins())));
     if (solo_.on()) wantNumbers(false);  // (checkSolo)
   };
@@ -212,6 +209,24 @@ InfoText HighlightReadout::info() const {
 }
 
 // ---- the highlights --------------------------------------------------------------------------------------------------------
+
+void HighlightReadout::rangeOfSong() {
+  const HighlightShape::Time t = songTool_.shape().times()[0];  // (over a loop's end: up to there)
+  constexpr double kColumn = static_cast<double>(PrintStore::kColumnTicks);
+  const auto c0 = static_cast<int64_t>(std::floor(t.x0 / kColumn));
+  stereo_.setRange(StereoPane::Columns{c0, std::max(c0 + 1, static_cast<int64_t>(std::ceil(t.x1 / kColumn)))});
+}
+
+void HighlightReadout::put(const HighlightShape& song, const HighlightShape& stereo, On on) {
+  if (song == songTool_.shape() && stereo == stereoTool_.shape() && on == on_) return;
+  songTool_.put(song);
+  stereoTool_.put(stereo);
+  if (songTool_.has()) rangeOfSong();
+  touch(on != On::None && tool(on).has() ? on : songTool_.has() ? On::Song : stereoTool_.has() ? On::Stereo : On::None);
+  if (on_ == On::None) return;
+  fresh_ = true;
+  if (solo_.on()) wantNumbers(false);  // (checkSolo)
+}
 
 void HighlightReadout::touch(On which) {
   if (std::exchange(on_, which) == which) return;

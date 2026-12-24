@@ -89,6 +89,8 @@ public:
   void printsChanged();  // while nothing plays (VisualizerPort::changed)
   // Esc: takes the last highlight away; false: there is none.
   bool clear();
+  // VS.32: these again (empty: none), and which of them the card is about.
+  void put(const HighlightShape& song, const HighlightShape& stereo, On on);
   // A view was hidden or shown: the card is about a highlight that can be seen, if there is one.
   void viewsChanged();
 
@@ -96,6 +98,7 @@ public:
   void endSolo() { solo_.end(); }  // the window closes
   bool soloLeft() const { return solo_.on() && soloElsewhere(); }  // nobody in the card is heard any more: it is about to end
   const std::string& within() const noexcept { return within_; }
+  const std::vector<Source>& sources() const noexcept { return sources_; }
 
   On on() const noexcept { return on_; }
   const HighlightTool& tool(On which) const noexcept { return which == On::Stereo ? stereoTool_ : songTool_; }
@@ -141,6 +144,7 @@ private:
   const HighlightTool& active() const noexcept { return tool(on_); }
   const ui::Widget& paneOf(On which) const noexcept { return which == On::Stereo ? static_cast<const ui::Widget&>(stereo_) : print_; }
   void touch(On which);
+  void rangeOfSong();  // the stereo image shows the time the highlight in the song is about
   void wantNumbers(bool sound);
   void shapeChanged(On which);
   void live();

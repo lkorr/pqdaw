@@ -964,7 +964,7 @@ void BrowserPanel::loadInPlace() {
     const std::string done = "Hot-Swap: " + hotSwap_.label + " \xE2\x86\x90 " + name;
     if (also.empty()) return ctx_.setStatus(done);
     ctx_.setStatus(done + ". " + also, {"Undo", [c = &ctx_, at = ctx_.store().current()] {
-                                         if (c->store().current() == at) (void)c->undo();  // (that step, not one that came after it)
+                                         if (c->store().current() == at) (void)c->undoEdit();  // (that step, not one that came after it)
                                          else c->setStatus("Something else was done since: undo it first.");
                                        }});
     return;
