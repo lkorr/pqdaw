@@ -1497,3 +1497,4 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 
 ## DC · Dictation (user 2026-12-23)
 - [x] DC.1 👁 Speak a bug report instead of typing it: Dictate / Ctrl+D in the F12 panel, recognised on this computer (whisper.cpp)
+- [x] DC.2 👁 A pause for thought no longer ends the sentence: it is recognised again as a whole and replaces its first half

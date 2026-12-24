@@ -758,11 +758,12 @@ void BugReportPanel::showDictation(const DictationView& v) {
   if (dictationNote_->text() != v.note) dictationNote_->setText(v.note);
 }
 
-void BugReportPanel::insertDictated(std::string_view said) {
-  std::string text = description_->text();
-  const size_t before = text.size(), at = std::min<size_t>(description_->selEnd(), before);
-  const size_t end = insertSaid(text, at, said);
-  description_->replace(static_cast<uint32_t>(at), 0, std::string_view(text).substr(at, text.size() - before), static_cast<uint32_t>(end));
+void BugReportPanel::insertDictated(std::string_view said, bool replacesLast, Said& last) {
+  const SaidEdit e = putSaid(description_->text(), description_->selEnd(), last, said, replacesLast);
+  if (e.removed == 0 && e.put.empty()) return;
+  // Words in place of others leave a selection alone (the editor moves it along); else the caret is where the edit has it.
+  const bool selected = e.removed > 0 && description_->hasSelection();
+  description_->replace(static_cast<uint32_t>(e.at), static_cast<uint32_t>(e.removed), e.put, selected ? UINT32_MAX : static_cast<uint32_t>(e.caret));
   draft_.text = description_->text();
 }
 

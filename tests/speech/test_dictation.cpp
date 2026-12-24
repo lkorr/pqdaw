@@ -6,6 +6,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdlib>
+#include <limits>
 #include <mutex>
 #include <numbers>
 #include <thread>
@@ -34,7 +35,7 @@ void addRoom(std::vector<float>& x, double seconds, float gain = 0.0005f) {
     x.push_back(gain * (static_cast<float>(r >> 8) / 8388608.0f - 1.0f));
   }
 }
-double secondsOf(const Segmenter::Phrase& p) { return static_cast<double>(p.size()) / kSampleRate; }
+double secondsOf(const Segmenter::Phrase& p) { return static_cast<double>(p.samples.size()) / kSampleRate; }
 
 // The UI thread of the tests: posted calls wait until run().
 struct UiQueue {
@@ -68,8 +69,11 @@ struct Script {
   std::vector<float> sound;    // handed out 10 ms at a time, then silence
   std::string openError, readError;  // readError: once the sound is through
   std::string loadError;
-  std::vector<std::string> texts;    // one per phrase
+  std::vector<size_t> waits;         // where the microphone waits: behind the n-th of them until n transcribes are done
+  std::vector<std::string> texts;    // one per transcribe
   std::vector<std::string> befores;  // what transcribe was given
+  std::vector<double> seconds;
+  std::atomic<size_t> done{0};
   std::atomic<bool> slowLoad{false};  // load waits
   std::atomic<bool> slowCancel{false};  // a cancelled transcribe goes on until this is over
   std::atomic<bool> hold{false};     // transcribe waits (or until it is cancelled)
@@ -85,6 +89,13 @@ public:
     return std::string("Test mic");
   }
   pq::Status read(std::vector<float>& out) override {
+    if (waited_ < s_.waits.size() && at_ >= s_.waits[waited_]) {
+      if (s_.done.load() <= waited_) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return Ok{};
+      }
+      ++waited_;
+    }
     const size_t n = std::min<size_t>(160, s_.sound.size() - at_);
     out.insert(out.end(), s_.sound.begin() + static_cast<std::ptrdiff_t>(at_), s_.sound.begin() + static_cast<std::ptrdiff_t>(at_ + n));
     at_ += n;
@@ -98,7 +109,7 @@ public:
 
 private:
   Script& s_;
-  size_t at_ = 0;
+  size_t at_ = 0, waited_ = 0;
 };
 
 class ScriptRecogniser final : public Recogniser {
@@ -110,13 +121,15 @@ public:
     if (!s_.loadError.empty()) return Error{ErrorCode::NotFound, s_.loadError, {}};
     return Ok{};
   }
-  std::string transcribe(std::span<const float>, std::string_view before) override {
+  std::string transcribe(std::span<const float> phrase, std::string_view before) override {
     const int i = s_.phrases++;
     while (s_.hold.load() && !cancelled_.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     while (s_.slowCancel.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     if (cancelled_.load()) return {};
     const std::lock_guard lk(s_.m);
     s_.befores.emplace_back(before);
+    s_.seconds.push_back(static_cast<double>(phrase.size()) / kSampleRate);
+    ++s_.done;
     return static_cast<size_t>(i) < s_.texts.size() ? s_.texts[static_cast<size_t>(i)] : std::string{};
   }
   void cancel() noexcept override { cancelled_.store(true); }
@@ -130,14 +143,19 @@ private:
 struct Rig {
   Script script;
   UiQueue ui;
-  std::vector<std::string> said;
+  std::vector<std::string> said;   // as it stands in the end: a text that replaces the last one does so here too
+  std::vector<std::string> calls;  // every one, "~" in front of one that replaces the last
   std::vector<Dictation::State> states;  // every change
   size_t statuses = 0;
   std::unique_ptr<Dictation> d;
   void open() {
     Dictation::Hooks h;
     h.post = [this](std::function<void()> f) { ui.post(std::move(f)); };
-    h.onText = [this](const std::string& t) { said.push_back(t); };
+    h.onText = [this](const std::string& t, bool replacesLast) {
+      calls.push_back((replacesLast ? "~" : "") + t);
+      if (replacesLast && !said.empty()) said.back() = t;
+      else said.push_back(t);
+    };
     h.onStatus = [this](const Dictation::Status& s) {
       ++statuses;
       if (states.empty() || states.back() != s.state) states.push_back(s.state);
@@ -169,6 +187,8 @@ TEST_CASE("dictation (DC.1): speech is cut into phrases at its pauses, whatever 
     REQUIRE(out.size() == 2);
     CHECK(secondsOf(out[0]) == doctest::Approx(0.3 + 3.4 + 0.24).epsilon(0.03));  // with its pre-roll and tail
     CHECK(secondsOf(out[1]) == doctest::Approx(0.3 + 1.5 + 0.24).epsilon(0.05));
+    CHECK(out[0].pause == std::numeric_limits<float>::infinity());
+    CHECK(out[1].pause == doctest::Approx(1.0).epsilon(0.05));
   }
 }
 
@@ -220,20 +240,21 @@ TEST_CASE("dictation (DC.1): someone who never pauses is cut after 20 s, nothing
   std::vector<float> joined;
   for (const auto& p : out) {
     CHECK(secondsOf(p) <= 20.0);
-    joined.insert(joined.end(), p.begin(), p.end());
+    if (&p != &out.front()) CHECK(p.pause < 0.1f);
+    joined.insert(joined.end(), p.samples.begin(), p.samples.end());
   }
   REQUIRE(joined.size() <= x.size());
   REQUIRE(joined.size() >= x.size() - from);
   CHECK(std::equal(joined.begin(), joined.end(), x.end() - static_cast<std::ptrdiff_t>(joined.size())));
 }
 
-TEST_CASE("dictation (DC.1): the text comes phrase by phrase, the last words after the stop, each phrase given what came before") {
+TEST_CASE("dictation (DC.1): the text comes phrase by phrase, the last words after the stop") {
   Rig r;
   addRoom(r.script.sound, 0.5);
   addVoice(r.script.sound, 1.0);
   addRoom(r.script.sound, 1.0);
   addVoice(r.script.sound, 1.0);
-  r.script.texts = {"The knob flickers.", "Only while it plays."};
+  r.script.texts = {"The knob flickers.", "The knob flickers. Only while it plays."};  // (the second time all of it: DC.2)
   r.open();
   r.d->start();
   CHECK(r.d->status().state == State::Starting);
@@ -248,8 +269,7 @@ TEST_CASE("dictation (DC.1): the text comes phrase by phrase, the last words aft
   CHECK(r.said == std::vector<std::string>{"The knob flickers.", "Only while it plays."});
   CHECK(r.states == std::vector<State>{State::Starting, State::Listening, State::Finishing, State::Off});
   REQUIRE(r.script.befores.size() == 2);
-  CHECK(r.script.befores[0].empty());
-  CHECK(r.script.befores[1] == "The knob flickers.");
+  CHECK(r.calls == r.said);
   CHECK(r.d->status().error.empty());
 }
 
@@ -386,4 +406,127 @@ TEST_CASE("dictation (DC.1): the model's marks for noises are taken out of the t
   CHECK(withoutNoises(" (music playing) The knob  sticks. *click*\n") == "The knob sticks.");
   CHECK(withoutNoises(" ...") == "");
   CHECK(withoutNoises(" f(x") == "f(x");
+}
+
+TEST_CASE("dictation (DC.2): a sentence that goes on behind a pause is recognised again as a whole; one that is done is not") {
+  Rig r;
+  std::vector<float>& x = r.script.sound;
+  for (int i = 0; i < 4; ++i) {
+    addVoice(x, 1.0);
+    addRoom(x, 1.5);
+    r.script.waits.push_back(x.size());
+  }
+  r.script.texts = {"If you click on...", "If you click on a spot in the sample.", "If you click on a spot in the sample. It should cut", "It should cut there."};
+  r.open();
+  r.d->start();
+  REQUIRE(r.ui.until([&] { return r.calls.size() == 4; }));
+  CHECK(r.calls == std::vector<std::string>{"If you click on", "~If you click on a spot in the sample.", "It should cut", "~It should cut there."});
+  CHECK(r.said == std::vector<std::string>{"If you click on a spot in the sample.", "It should cut there."});
+  REQUIRE(r.script.seconds.size() == 4);
+  const double one = 1.0 + 0.3 + 0.24;  // with its pre-roll and tail
+  CHECK(r.script.seconds[1] == doctest::Approx(2 * one).epsilon(0.1));
+  CHECK(r.script.seconds[2] == doctest::Approx(3 * one).epsilon(0.1));
+  CHECK(r.script.seconds[3] == doctest::Approx(2 * one).epsilon(0.1));  // the first sentence is done
+  CHECK(r.script.befores == std::vector<std::string>{"", "", "", "If you click on a spot in the sample."});
+  CHECK(r.d->status().pending == 0);
+}
+
+TEST_CASE("dictation (DC.2): behind a long pause, over 15 s and after a stop it starts anew, without dots in the middle of the sentence") {
+  Rig r;
+  std::vector<float>& x = r.script.sound;
+  double first = 1.0, pause = 1.5;
+  bool stop = false;
+  SUBCASE("a long pause") { pause = 5.0; }
+  SUBCASE("a long sentence") { first = 14.0; }
+  SUBCASE("a stop") { stop = true; }
+  addVoice(x, first);
+  addRoom(x, pause);
+  r.script.waits.push_back(x.size());
+  if (!stop) {
+    addVoice(x, 1.0);
+    addRoom(x, 1.0);
+  }
+  r.script.texts = {"So if you click on...", "...A spot"};
+  r.open();
+  r.d->start();
+  REQUIRE(r.ui.until([&] { return !r.said.empty(); }));
+  if (stop) {
+    r.d->stop();
+    REQUIRE(r.ui.until([&] { return !r.d->active(); }));
+    r.d->start();
+  }
+  REQUIRE(r.ui.until([&] { return r.said.size() == 2; }));
+  CHECK(r.calls == std::vector<std::string>{"So if you click on", "a spot"});
+  CHECK(r.script.befores == std::vector<std::string>{"", "So if you click on"});
+  CHECK(r.script.seconds[1] < 2.0);
+}
+
+TEST_CASE("dictation (DC.2): phrases that wait for the recogniser are taken together") {
+  Rig r;
+  for (int i = 0; i < 3; ++i) {
+    addVoice(r.script.sound, 1.0);
+    addRoom(r.script.sound, 1.0);
+  }
+  r.script.texts = {"One", "One, two, three."};
+  r.script.hold = true;
+  r.open();
+  r.d->start();
+  REQUIRE(r.ui.until([&] { return r.d->status().pending == 3; }));
+  r.script.hold = false;
+  REQUIRE(r.ui.until([&] { return r.d->status().pending == 0; }));
+  // The first alone, or together with those that were there already when the worker came to it.
+  CHECK(r.script.phrases.load() <= 2);
+  CHECK(r.script.seconds.back() == doctest::Approx(3 * 1.54).epsilon(0.1));
+  CHECK(r.said.size() == 1);
+  r.d->stop();
+  REQUIRE(r.ui.until([&] { return r.d->idle(); }));
+}
+
+TEST_CASE("dictation (DC.2): no word is lost when the whole comes out without its first half or without what is new; a noise adds nothing") {
+  Rig r;
+  std::vector<float>& x = r.script.sound;
+  for (int i = 0; i < 3; ++i) {
+    addVoice(x, 1.0);
+    addRoom(x, 1.5);
+  }
+  r.script.waits = {x.size() / 3, x.size() * 2 / 3};
+  SUBCASE("without its first half") {
+    r.script.waits = {x.size() / 3};
+    x.resize(x.size() * 2 / 3);
+    r.script.texts = {"The knob sticks.", "Only while it plays.", "Only while it plays."};
+    r.open();
+    r.d->start();
+    REQUIRE(r.ui.until([&] { return r.said.size() == 2; }));
+    CHECK(r.calls == std::vector<std::string>{"The knob sticks.", "Only while it plays."});
+    CHECK(r.script.befores.back() == "The knob sticks.");
+    CHECK(r.script.seconds.back() < 2.0);
+  }
+  SUBCASE("without what is new") {
+    r.script.waits = {x.size() / 3};
+    x.resize(x.size() * 2 / 3);
+    r.script.texts = {"It sticks.", "It sticks.", "It sticks."};  // said twice
+    r.open();
+    r.d->start();
+    REQUIRE(r.ui.until([&] { return r.said.size() == 2; }));
+    CHECK(r.said == std::vector<std::string>{"It sticks.", "It sticks."});
+  }
+  SUBCASE("a noise") {  // the second of the three
+    r.script.waits = {x.size() / 3, x.size() * 2 / 3};
+    r.script.texts = {"If you click on", "If you click on", "", "If you click on a spot."};
+    r.open();
+    r.d->start();
+    REQUIRE(r.ui.until([&] { return r.calls.size() == 2; }));
+    CHECK(r.calls == std::vector<std::string>{"If you click on", "~If you click on a spot."});
+    CHECK(r.script.seconds.back() == doctest::Approx(2 * 1.54).epsilon(0.1));  // without the noise
+  }
+}
+
+TEST_CASE("dictation (DC.2): the dots of a voice that trails off are taken out, and the sentence goes on in lower case") {
+  CHECK(withoutEllipses("If you click on... A spot in the sample.") == "If you click on a spot in the sample.");
+  CHECK(withoutEllipses("...when it's set up to zoom mode...") == "when it's set up to zoom mode");
+  CHECK(withoutEllipses("The mouse is...has to be precise.") == "The mouse is has to be precise.");
+  CHECK(withoutEllipses("I think... I'm not sure\xE2\x80\xA6 It is, like... MIDI or... Ctrl+E.") == "I think I'm not sure it is, like MIDI or Ctrl+E.");
+  CHECK(withoutEllipses("Is it so...?") == "Is it so?");
+  CHECK(withoutEllipses("It sticks. Version 1.2. Done.") == "It sticks. Version 1.2. Done.");
+  CHECK(withoutEllipses("... ...") == "");
 }

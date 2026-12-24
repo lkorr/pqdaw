@@ -34,4 +34,8 @@ std::unique_ptr<Recogniser> makeWhisperRecogniser(std::filesystem::path model, s
 // What the model writes for noises and silence ("[BLANK_AUDIO]", "(music)", "*click*") taken out, spaces trimmed.
 std::string withoutNoises(std::string_view text);
 
+// The dots the model writes where a voice trails off ("click on... A spot") taken out (DC.2): someone who dictates stopped to
+// think there, and the sentence goes on. So the next word loses its capital, except I, names in capitals and "Ctrl+E".
+std::string withoutEllipses(std::string_view text);
+
 }  // namespace pq::speech
