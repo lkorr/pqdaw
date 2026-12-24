@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstdio>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -623,6 +624,155 @@ TEST_CASE("visualizer land: a brush that is put down while the box glides leaves
     CHECK(s.steps() > 0);
     REQUIRE(s.ctx.store().undo());
     CHECK(s.strokesOf("Pad").empty());
+  }
+}
+
+// The loop goes round, or the song starts again, under a hand that holds something, and then there is no song where the hand is: what it
+// holds stays as it is, and no ring is drawn, until the song is under it again. (It was led to the land's nearest edge, beat 0.)
+TEST_CASE("visualizer land: the box goes to the song's start under a hand that holds a time: nothing is done beside the song") {
+  constexpr double kB = static_cast<double>(kBar);
+  const auto ringAt = [](const Playing& s) {  // its middle, bars
+    const PlotMap m = s.turn().landMap();
+    double lo = 1e9, hi = -1e9;
+    s.brush().lines(m, [&](const PlotTool::Line& line) {
+      if (line.points.size() == 73)
+        for (const Vec2& p : line.points) lo = std::min(lo, static_cast<double>(p.x)), hi = std::max(hi, static_cast<double>(p.x));
+    });
+    const TurnView::Window& w = s.turn().window();
+    return hi > lo ? std::optional((w.t0 + (0.5 * (lo + hi) - m.rect.x) / m.rect.w * (w.t1 - w.t0)) / kB) : std::nullopt;
+  };
+  for (const std::string what : {"painting", "a stroke that is moved", "a highlight", "a line"})
+    for (const bool back : {false, true}) {  // it is held until the song is there again, or let go beside it
+      CAPTURE(what);
+      CAPTURE(back);
+      Playing s;
+      s.start(what == "a highlight" ? PlotMode::Find : what == "a line" ? PlotMode::EqLine : PlotMode::EqBrush);
+      if (s.w->tools().mode() == PlotMode::EqBrush) s.brushOf(12.0, 20.0, 0.5);
+      const auto [bar, hz] = s.open();
+      REQUIRE(bar > 0.0);
+      const Vec2 p = s.turn().onLand(bar * kB, hz);
+      const Mods m = what == "a highlight" ? mod::kShift : what == "a stroke that is moved" ? mod::kCtrl : mod::kNone;
+      if (m == mod::kCtrl) {
+        s.d.move(p), s.d.down(p), s.d.up(p);
+        s.landed();
+        REQUIRE(s.strokesOf("Pad").size() == 1);
+      }
+      const Vec2 on = m == mod::kCtrl ? s.turn().onLand(bar * kB, hz) : p;
+      s.d.move(on, m), s.d.down(on, PointerButton::Left, m);
+      Vec2 q = ledTo(s, on, (bar + 0.15) * kB, hz * 1.2);
+      s.d.move(q, m);
+      s.frames(6);
+      const HighlightTool& highlight = s.w->readout().tool(HighlightReadout::On::Song);
+      const HighlightShape::Bounds was = highlight.shape().bounds();
+      if (what == "a highlight") REQUIRE(highlight.drawing());
+      if (what == "painting") REQUIRE(ringAt(s).has_value());
+      s.at = 0.4;  // now is there, and the hand more than a bar before the song
+      int wrong = 0;
+      for (int i = 0; i < 60; ++i) {
+        s.frames(1);
+        if (i % 3 == 0) q.x += 0.5f, s.d.move(q, m);
+        wrong += ringAt(s).has_value() && what == "painting" ? 1 : 0;
+        if (what == "a highlight") wrong += highlight.shape().bounds() == was ? 0 : 1;
+      }
+      CHECK(wrong == 0);
+      if (what == "a line") {  // (it holds no time: only how high the pointer is)
+        const auto hzNow = [&] { return s.bandsOf("Pad").back().frequency.at(0.0); };
+        REQUIRE_FALSE(s.bandsOf("Pad").empty());
+        const double before = hzNow();
+        s.d.move({q.x + 60.0f, q.y}, m), s.frames(2);
+        CHECK(std::fabs(std::log2(hzNow() / before)) > 0.1);
+      }
+      if (back) {
+        for (int i = 0; i < 400 && s.at < 3.0; ++i) {
+          s.frames(1);
+          if (const auto r = ringAt(s); r && what == "painting") wrong += *r < 0.0 ? 1 : 0;
+        }
+        CHECK(wrong == 0);
+      }
+      s.d.up(q, PointerButton::Left, m);
+      if (what == "painting") {
+        s.landed();
+        CHECK(std::fabs(heardAt(s, bar + 0.05, hz)) > 6.0);
+        if (!back) {
+          for (double b = 0.0; b < bar - 0.4; b += 0.05) CHECK(std::fabs(heardAt(s, b, hz)) + std::fabs(heardAt(s, b, hz * 1.2)) < 0.3);
+        } else {  // from the first beat on, as the song ran on under it
+          CHECK(std::fabs(heardAt(s, 0.1, hz * 1.2)) > 3.0);
+          CHECK(std::fabs(heardAt(s, 0.4, hz * 1.2)) > 3.0);
+        }
+      }
+      if (what == "a stroke that is moved" && !back) {
+        s.landed();
+        const std::vector<doc::PaintedStroke> k = s.strokesOf("Pad");
+        REQUIRE(k.size() == 1);
+        CHECK(0.5 * static_cast<double>(k[0].from + k[0].to) / kB > bar);
+        CHECK(0.5 * static_cast<double>(k[0].from + k[0].to) / kB < bar + 0.4);
+      }
+      if (what == "a highlight") {
+        REQUIRE(highlight.has());
+        if (!back) CHECK(highlight.shape().bounds() == was);
+        else CHECK(highlight.shape().bounds().x0 > 0.3 * kB);  // (the song ran on: its end is where the hand is now)
+      }
+    }
+}
+
+TEST_CASE("visualizer land: after a jump nothing is painted in front of the land's end, and who goes past the song's start himself paints its first beat") {
+  constexpr double kB = static_cast<double>(kBar);
+  const auto rings = [](const Playing& s) {
+    int n = 0;
+    s.brush().lines(s.turn().landMap(), [&](const PlotTool::Line&) { ++n; });
+    return n;
+  };
+  {
+    Playing s;
+    s.start(PlotMode::EqBrush);
+    s.brushOf(12.0, 20.0, 0.5);
+    const auto [bar, hz] = s.open();
+    REQUIRE(bar > 0.0);
+    const Vec2 p = s.turn().onLand(bar * kB, hz);
+    const auto from = s.turn().ground().under(p);
+    REQUIRE(from.has_value());
+    const auto at = [&](float T) { return s.turn().projector()(from->F, from->H, T); };
+    s.d.move(p), s.d.down(p);
+    s.frames(6);
+    CHECK(rings(s) > 0);
+    s.at -= 4.0;
+    s.frames(4);
+    s.d.move(at(1.25f));  // before the end of the land, while the box is on its way
+    s.frames(40);
+    CHECK(rings(s) == 0);
+    const double end = s.at;
+    const Vec2 there = ledTo(s.turn(), p, *from, (end - 2.0) * kB, hz);
+    s.d.move(there);
+    s.frames(2);
+    CHECK(rings(s) > 0);
+    s.d.up(there);
+    s.landed();
+    for (double b = end - 0.6; b < end + 0.2; b += 0.05) CHECK(std::fabs(heardAt(s, b, hz)) < 0.3);
+    CHECK(std::fabs(heardAt(s, end - 2.0, hz)) > 3.0);
+  }
+  {
+    Playing s;
+    s.two();
+    s.show(0, 8);
+    s.ctx.setStartMarker(8 * kBar);
+    s.alone("Pad");
+    s.to("turned");
+    s.w->tools().setMode(PlotMode::EqBrush);
+    s.brushOf(12.0, 20.0, 0.5);
+    s.settle();
+    REQUIRE(s.turn().window().t0 == doctest::Approx(0.0));
+    double bar = 0.0, hz = 0.0;
+    for (double b = 0.3; b < 2.0 && bar == 0.0; b += 0.1)
+      for (double f = 300.0; f < 3000.0 && bar == 0.0; f *= 1.03)
+        if (inSight(s, b * kB, f)) bar = b, hz = f;
+    REQUIRE(bar > 0.0);
+    const Vec2 p = s.turn().onLand(bar * kB, hz);
+    const auto from = s.turn().ground().under(p);
+    REQUIRE(from.has_value());
+    s.d.drag(p, s.turn().projector()(from->F, from->H, -1.2f), 8);
+    s.landed();
+    CHECK(std::fabs(heardAt(s, 0.0, hz)) > 9.0);
+    CHECK(std::fabs(heardAt(s, 0.5 * bar, hz)) > 6.0);
   }
 }
 

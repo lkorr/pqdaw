@@ -219,6 +219,7 @@ bool TurnView::readTime(float dt) {
     slip_ = std::fabs(way) <= 2.0 * shown ? way : 0.0;
     slipWay_ = 0.0f;
     ++run_;
+    left_ = pane_.holder_ != nullptr;
   }
   const bool gliding = slip_ != 0.0;
   if (gliding && !jumped) {
@@ -1526,6 +1527,12 @@ std::optional<Vec2> TurnView::placeAt(Vec2 p, bool held) const {
   return at ? std::optional(put(at->F, at->T)) : std::nullopt;
 }
 
+bool TurnView::overSong(Vec2 p) const {
+  if (mode_ == TurnMode::Front) return true;  // (it is at now)
+  const double tick = window_.t0 + 0.5 * (static_cast<double>(land_.past({p.x + grip_.x, p.y + grip_.y}, from_).T) + 1.0) * (window_.t1 - window_.t0);
+  return tick >= std::max(0.0, window_.t0) && tick <= window_.t1;
+}
+
 std::optional<Land::Place> TurnView::touched(Vec2 p) const {
   float best = EqLines::kGrab * (tree() ? tree()->scale() : 1.0f);
   std::optional<Land::Place> out;
@@ -1547,8 +1554,17 @@ bool TurnView::give(const PointerEvent& e) {
     if (held && e.type == PointerType::Up && e.button == pane_.held_) pane_.over_ = false;  // (cancelled, and then put away)
     return held;
   }
-  // While the box glides to another place of the song, what runs by under a hand that holds a time is not what it is meant for.
-  if (pane_.holder_ != nullptr && e.type == PointerType::Move && slip_ != 0.0 && t->timing()) return true;
+  // The box went to another place of the song under a hand that holds a time. What runs by on the way is not what it is meant for, nor is
+  // what lies nearest when it is beside the song then (before its start, say): nothing is done, and no ring drawn, until it is over the
+  // song again. (A hand that goes over an edge of the land by itself is led along it: placeAt.)
+  if (e.type == PointerType::Down) left_ = slip_ != 0.0;
+  if (left_ && pane_.holder_ != nullptr && e.type == PointerType::Move && t->timing()) {
+    if (slip_ != 0.0 || !overSong(e.pos)) {
+      if (hand_) t->leave(), hand_.reset(), changed();
+      return true;
+    }
+    left_ = false;
+  }
   std::optional<Vec2> at = held && sizing_ ? std::optional(Vec2{sizeAt_.x + e.pos.x - sizeFrom_.x, sizeAt_.y + e.pos.y - sizeFrom_.y}) : placeAt(e.pos, held);
   if (!at && held) at = hand_;
   if (!at) {

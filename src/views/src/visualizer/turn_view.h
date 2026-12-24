@@ -264,6 +264,7 @@ private:
   void changed() { markDirty(); }
   // ---- the tool in hand ----
   std::optional<ui::Vec2> placeAt(ui::Vec2 p, bool held) const;  // in landMap()
+  bool overSong(ui::Vec2 p) const;  // a hand that holds a tool: there is something of the song in the box where it is
   // What a pointer that holds nothing is on: a line of the tool, as it is drawn (over the peaks, so not where the land under the
   // pointer is), or the land.
   std::optional<Land::Place> touched(ui::Vec2 p) const;
@@ -334,6 +335,7 @@ private:
   std::optional<ui::Vec2> hand_;      // where it is, in landMap(); null: beside the land
   Land::Place from_;                  // where its gesture started …
   ui::Vec2 grip_;                     // … and how far from the pointer that is seen (px): on a line it took hold of
+  bool left_ = false;                 // the box has gone to another place of the song since: until it is over the song there (give)
   bool sizing_ = false;               // its gesture is about the way on the screen: from here, there it was
   ui::Vec2 sizeFrom_{}, sizeAt_{};
   std::vector<ui::Vec2> laid_, outline_;

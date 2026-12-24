@@ -51,6 +51,7 @@ public:
   std::optional<Place> under(ui::Vec2 px) const;
   // Where the pointer goes that started at `from`; at the nearest place of the box when that is outside of it.
   Place led(ui::Vec2 px, const Place& from) const;
+  Place past(ui::Vec2 px, const Place& from) const;  // … outside of it
   float cloth(float F, float T) const;  // how high it is there
   // Nothing of the land stands before that place (looked at coarsely: 8 rows at once).
   bool seen(const Place& p) const;

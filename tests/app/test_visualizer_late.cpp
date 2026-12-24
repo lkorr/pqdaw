@@ -3,8 +3,8 @@
 // quieter, on a track and on a group, early and late, with a latent device behind the EQ and before it. And what the window is told of the
 // delay (VisualizerSource::late) follows an edit of it. VS.13: the mark of a dynamic stroke is on that hit, and what its band did there,
 // read off the engine's own tap, is kept at the stroke, with the stroke's Gain. And with the window drawn while the song goes round a
-// loop (Live): a stroke painted in 3D, or in the smallest window, is heard where the ring was; a dynamic line on the master fills its
-// mark on the beats it worked on.
+// loop (Live): a stroke painted in 3D, or in the smallest window, is heard where the ring was, and the ring is where the hand is; a
+// dynamic line on the master fills its mark on the beats it worked on.
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cmath>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -212,9 +213,37 @@ struct Live : Hits {
     REQUIRE(img.ok());
     (void)ui::writePng("visualizer_live_" + name + ".png", *img);
   }
-  // Paints over the hit on beat 4 while the song goes on, and over the end of its loop; the beats that are quieter in what is heard
-  // from then on. The ring lay where that beat's hit is seen.
-  std::vector<double> quieterAfterPaintingBeat4(DeviceId on, bool turned, double size, const std::string& picture) {
+  // What the ring that is drawn has been over, in 1/64 beats, and how far from the hand it was drawn at most (beats).
+  struct Ring {
+    std::array<bool, 8 * 64> over{};
+    double beside = 0.0;
+    int drawn = 0;
+    // Of the hit on that beat (a quarter of it): 0 … 1.
+    double of(size_t beat) const { return static_cast<double>(std::count(over.begin() + static_cast<std::ptrdiff_t>(beat * 64), over.begin() + static_cast<std::ptrdiff_t>(beat * 64 + 16), true)) / 16.0; }
+  };
+  void look(Ring& ring, ui::Vec2 hand, const std::optional<Land::Place>& pressed) const {
+    const TurnView& t = w->turn();
+    const PlotMap m = pressed ? t.landMap() : w->print().plotMap();
+    const TurnView::Window& box = t.window();
+    const double tick0 = pressed ? box.t0 : m.tick0;  // (over the loop's end the land may go on with its beginning: the box' own time)
+    const auto beatAt = [&](float x) { return (tick0 + static_cast<double>(x - static_cast<float>(m.rect.x)) * m.ticksPerPx) / kPpq; };
+    double lo = 1e9, hi = -1e9;
+    w->brush().lines(m, [&](const PlotTool::Line& line) {
+      for (const ui::Vec2& p : line.points) lo = std::min(lo, beatAt(p.x)), hi = std::max(hi, beatAt(p.x));
+    });
+    if (!(hi > lo)) return;
+    ++ring.drawn;
+    const double at = pressed ? (box.t0 + 0.5 * (static_cast<double>(t.ground().past(hand, *pressed).T) + 1.0) * (box.t1 - box.t0)) / kPpq : beatAt(hand.x);
+    ring.beside = std::max(ring.beside, std::fabs(0.5 * (lo + hi) - at));
+    for (int64_t k = std::llround(std::ceil(lo * 64.0 - 0.5)); static_cast<double>(k) + 0.5 < hi * 64.0; ++k) ring.over[static_cast<size_t>((k % 512 + 512) % 512)] = true;
+  }
+  struct Painted {
+    std::vector<double> quieter;  // these beats are, in what is heard from then on
+    std::vector<double> under;    // the ring was over the hit on these beats, as it was drawn
+  };
+  // Paints over the hit on beat 4 while the song goes on, `across` the end of its loop, or lets go before. The ring lay where that
+  // beat's hit is seen. Quieter is what was under it, and nothing else is another by 0.1 dB.
+  Painted paintBeat4(DeviceId on, bool turned, double size, const std::string& picture, bool across = true) {
     w->drawOn(a, on);
     w->tools().setMode(PlotMode::EqBrush);
     PaintSettings s = w->tools().settings();
@@ -224,11 +253,13 @@ struct Live : Hits {
     frames(8.0);
     const std::array<double, 16> was = round();
     for (size_t k = 0; k < was.size(); ++k) CHECK((was[k] > -10.0) == (k % 2 == 0));
-    while (beat() < 7.3) frame();
+    const double begin = across ? 7.85 : 6.0;  // (it is held for long enough after the jump: the box is where it belongs by then)
+    while (beat() < begin || beat() > begin + 0.05) frame();
     REQUIRE(w->tools().mode() == PlotMode::EqBrush);
     CHECK(w->turn().covers() == turned);
     const double hz = kHz[kTone];
     ui::Vec2 from = point(4.04), to = point(4.22);
+    std::optional<Land::Place> place;
     if (turned) {
       TurnView& t = w->turn();
       CAPTURE(t.window().t0 / kPpq);
@@ -240,22 +271,31 @@ struct Live : Hits {
         if (const auto at = t.spotAt(from); at && std::fabs(at->tick / kPpq - b) < 0.02 && std::fabs(std::log2(at->hz / hz)) < 0.03) seen = b;
       }
       REQUIRE(seen != 0.0);
-      const auto place = t.ground().under(from);
+      place = t.ground().under(from);
       REQUIRE(place.has_value());
       to = pq::views::vtest::ledTo(t, from, *place, (seen + 0.12) * kPpq, hz);
     }
     d->move(from);
     d->down(from);
+    Ring ring;
+    look(ring, from, place);
     bool passed = false;
-    for (int i = 0; i < 40; ++i) {
+    ui::Vec2 hand = from;
+    const int steps = across ? 40 : 6;
+    for (int i = 0; i < steps; ++i) {
       const double was1 = beat();
       frame();
+      look(ring, hand, place);
       passed = passed || beat() < was1;
-      const float k = static_cast<float>(i) / 39.0f;
-      d->move({from.x + (to.x - from.x) * k, from.y + (to.y - from.y) * k});
+      const float k = static_cast<float>(i) / static_cast<float>(steps - 1);
+      hand = {from.x + (to.x - from.x) * k, from.y + (to.y - from.y) * k};
+      d->move(hand);
+      look(ring, hand, place);
       if (i == 30) save(picture + "_painting");
     }
-    CHECK(passed);  // (the loop went round under the hand)
+    CHECK(passed == across);  // (the loop went round under the hand)
+    CHECK(ring.drawn > 5);  // (before the jump, at least)
+    CHECK(ring.beside < 0.02);
     d->up(to);
     d->advance(0.05);
     REQUIRE(w->brush().strokes().size() == 1);
@@ -266,15 +306,21 @@ struct Live : Hits {
     CHECK(link->editsLanded());
     const std::array<double, 16> now = round();
     save(picture);
-    std::vector<double> quieter;
+    Painted p;
     for (size_t k = 0; k < now.size(); ++k)
-      if (was[k] > -10.0 && now[k] < was[k] - 3.0) quieter.push_back(0.5 * static_cast<double>(k));
-    MESSAGE(picture << ": beat 3 " << now[6] - was[6] << " dB, beat 4 " << now[8] - was[8] << ", beat 5 " << now[10] - was[10]);
-    for (size_t k = 0; k < now.size(); k += 2)
-      if (k != 8) CHECK(std::fabs(now[k] - was[k]) < 0.1);
+      if (was[k] > -10.0 && now[k] < was[k] - 3.0) p.quieter.push_back(0.5 * static_cast<double>(k));
+    MESSAGE(picture << ": beat 0 " << now[0] - was[0] << " dB, beat 3 " << now[6] - was[6] << ", beat 4 " << now[8] - was[8] << ", beat 5 " << now[10] - was[10] << "; beside the hand at most " << ring.beside);
+    for (size_t k = 0; k < 8; ++k) {
+      CAPTURE(k);
+      const double under = ring.of(k);
+      CHECK((under == 0.0 || under > 0.9));  // (all of a hit or none of it: what is half painted would be neither)
+      if (under > 0.5) p.under.push_back(static_cast<double>(k));
+      else CHECK(std::fabs(now[2 * k] - was[2 * k]) < 0.1);
+    }
+    CHECK(p.quieter == p.under);
     link->stop();
     ctx.togglePlay();
-    return quieter;
+    return p;
   }
 };
 
@@ -507,7 +553,19 @@ TEST_CASE("VS.13: a stroke painted in 3D while the song goes round a loop is hea
   Live x;
   const DeviceId eq = x.eq(x.a);
   x.start();
-  CHECK(x.quieterAfterPaintingBeat4(eq, true, 14.0, "3d") == std::vector<double>{4.0});
+  // (With the loop's end lying behind its beginning the land runs on under the hand, to the next beat; with nothing there it waits.)
+  const Live::Painted p = x.paintBeat4(eq, true, 14.0, "3d");
+  REQUIRE_FALSE(p.under.empty());
+  CHECK(p.under.front() == 4.0);
+  CHECK(p.under == std::vector<double>{4.0});  // (VS.23 without Ahead: nothing of the song is under the hand after the jump. With the land going on over the seam a second beat can be.)
+}
+TEST_CASE("VS.23: a stroke painted in 3D that is let go before the loop's end is on the beat it was painted over, and on no other") {
+  Live x;
+  const DeviceId eq = x.eq(x.a);
+  x.start();
+  const Live::Painted p = x.paintBeat4(eq, true, 14.0, "3d_before", false);
+  CHECK(p.under == std::vector<double>{4.0});
+  CHECK(p.quieter == std::vector<double>{4.0});
 }
 TEST_CASE("VS.13: … behind a Track Delay too, and with the JIT's code" * doctest::test_suite("slow")) {
   for (const bool jit : {false, true}) {
@@ -517,7 +575,10 @@ TEST_CASE("VS.13: … behind a Track Delay too, and with the JIT's code" * docte
     const DeviceId eq = x.eq(x.a);
     if (!jit) x.dispatch(SetTrackDelay{x.a, 500.0f});
     x.start();
-    CHECK(x.quieterAfterPaintingBeat4(eq, true, 14.0, jit ? "3d_jit" : "3d_late") == std::vector<double>{4.0});
+    const Live::Painted p = x.paintBeat4(eq, true, 14.0, jit ? "3d_jit" : "3d_late");
+    REQUIRE_FALSE(p.under.empty());
+    CHECK(p.under.front() == 4.0);
+    CHECK(p.under == std::vector<double>{4.0});  // (without Ahead, as above)
   }
 }
 
@@ -541,7 +602,11 @@ TEST_CASE("VS.13: the smallest window, and the smallest one with both pictures, 
         x.d->advance(0.05);
       }
       if (both && !turned) MESSAGE("both pictures and the brush's controls from " << x.high << " px of height at " << x.wide);
-      CHECK(x.quieterAfterPaintingBeat4(eq, turned, 5.0, std::string(both ? "both" : "small") + (turned ? "_3d" : "_flat")) == std::vector<double>{4.0});
+      const Live::Painted p = x.paintBeat4(eq, turned, 5.0, std::string(both ? "both" : "small") + (turned ? "_3d" : "_flat"));
+      REQUIRE_FALSE(p.under.empty());
+      CHECK(p.under.front() == 4.0);
+      CHECK(p.under == std::vector<double>{4.0});  // (turned: without Ahead, as above)
+      if (!turned) CHECK(p.under.size() == 1);
       CHECK(x.w->stereo().visible() == both);
       CHECK(x.w->print().rect().h >= static_cast<int32_t>(PrintPane::kMinH));
     }
