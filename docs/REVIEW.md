@@ -5061,6 +5061,14 @@ stripes), and the Display tab golden with the new rows. Not checked live.
   "not played yet".
 - Tell me: whether the coarse steps in old bars bother you when you zoom in.
 
+## DC.1 · Dictation in the bug report · 2026-12-23
+- F12, then Dictate over the description (or Ctrl+D): red while it listens, with the level beside it. Speak; whenever you pause,
+  what you said is written at the caret. Click again to stop; Submit waits for the last words.
+- English. It runs on this computer (Whisper small, 190 MB in %LOCALAPPDATA%\pqdaw\models); nothing is sent or kept.
+- It listens to Windows' default input, not to the DAW's audio device. Music from speakers is heard too: use headphones or stop it.
+- Check: your own voice (it was only tried with synthetic voices), names of modules it gets wrong, and whether 0.7 s is the right
+  pause.
+
 ## VS.17 · Marks that leave a track its colour, and three looks for them
 - Look: Visualizer with EQ lines and brush strokes, Marks on. Under a cut the sound gets darker, under a boost brighter; blue and amber
   are only a tint, stronger in Flat than in 3D. A yellow track under a cut should still be yellow.

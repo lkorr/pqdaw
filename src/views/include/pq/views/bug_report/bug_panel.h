@@ -24,8 +24,12 @@
 // removable), the description (focused on open), tag chips (click toggles; a new tag is typed into the field and
 // remembered in bug_reports/tags.txt), "attach project", and the buttons.
 //
-// Keys: Esc closes keeping the draft (F12 / Shift+F12 bring it back), Ctrl+Enter submits. The panel swallows every
-// other key so the DAW's shortcuts do not fire behind it.
+// Keys: Esc closes keeping the draft (F12 / Shift+F12 bring it back), Ctrl+Enter submits, Ctrl+D dictates. The panel
+// swallows every other key so the DAW's shortcuts do not fire behind it.
+//
+// Dictation (DC.1): with a `dictate` hook a row over the description has the Dictate button (red while the microphone is
+// on), its level and a line of what is going on. The app runs it (pq/speech/dictation.h) and hands the words to
+// insertDictated, which puts them at the caret.
 //
 // Thumbnails: the draft's shots are downscaled once; tickets' first shots are decoded on a loader thread when the app
 // gave a poster (else synchronously: tests, scenes) and drawn from the renderer's tile atlas as three additive colour
@@ -36,6 +40,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "pq/core/result.h"
@@ -51,11 +56,20 @@ class CodeEditor;
 
 namespace pq::views::bugreport {
 
+struct DictationView {
+  enum class State : uint8_t { Off, Starting, Listening, Finishing };  // Finishing: the last words are written down
+  State state = State::Off;
+  float levelDb = -120.0f;
+  bool speaking = false;
+  std::string note;  // the microphone, "writing", why it stopped
+};
+
 struct PanelHooks {
   std::function<void()> submit;      // the app validates and writes the draft, then clears and closes
   std::function<void()> addAnother;  // the panel hides; the next F12 adds a shot to this draft
   std::function<void()> discard;     // the draft is dropped
   std::function<void()> close;       // Esc / Close: the panel hides, the draft is kept
+  std::function<void(bool on)> dictate;  // DC.1: the microphone on / off; unset: no Dictate button
   ViewContext::UiPoster post;        // set: tickets' thumbnails decode on a loader thread
   // Defaults: listTickets(root, suggestions), closeTicket(dir) and loadThumbnail(png, w, h).
   std::function<std::vector<Ticket>(bool suggestions)> tickets;
@@ -66,6 +80,7 @@ struct PanelHooks {
 class TicketList;
 class ShotStrip;
 class TagChips;
+class MicLevel;
 
 class BugReportPanel : public ui::Control {
 public:
@@ -95,6 +110,9 @@ public:
   void setMessage(std::string text);
   const std::string& message() const noexcept { return message_; }
   void focusDescription();
+  void showDictation(const DictationView& v);
+  const DictationView& dictation() const noexcept { return dictation_; }
+  void insertDictated(std::string_view said);  // at the caret, behind a selection
   ui::CodeEditor& description() const noexcept { return *description_; }
   ui::Toggle& attachToggle() const noexcept { return *attach_; }
 
@@ -130,6 +148,10 @@ private:
   ui::IRect card_{};
   ui::Label *title_ = nullptr, *target_ = nullptr, *messageLabel_ = nullptr;
   ui::Toggle *bugs_ = nullptr, *suggest_ = nullptr, *attach_ = nullptr;
+  ui::Toggle* dictate_ = nullptr;  // these three only with the hook
+  MicLevel* micLevel_ = nullptr;
+  ui::Label* dictationNote_ = nullptr;
+  DictationView dictation_;
   ui::Button *close_ = nullptr, *discard_ = nullptr, *another_ = nullptr, *submit_ = nullptr;
   ui::Dropdown* filterChooser_ = nullptr;
   ui::TextEdit* tagEntry_ = nullptr;

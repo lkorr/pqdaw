@@ -1486,3 +1486,6 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] TB.9 Paste blocks, devices and racks across projects
 - [ ] TB.10 Paste clips, notes, grooves and panel elements across projects
 - [ ] TB.11 Measure: switch time, idle CPU, memory per tab
+
+## DC · Dictation (user 2026-12-23)
+- [x] DC.1 👁 Speak a bug report instead of typing it: Dictate / Ctrl+D in the F12 panel, recognised on this computer (whisper.cpp)

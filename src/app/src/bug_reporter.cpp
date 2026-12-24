@@ -27,6 +27,7 @@
 #include "pq/document/serialize.h"
 #include "pq/engine/callback_stats.h"
 #include "pq/engine/stream_trace.h"
+#include "pq/speech/dictation.h"
 #include "pq/views/shell/shell.h"
 
 namespace pq::app {
@@ -362,12 +363,91 @@ void BugReporter::openPanel() {
   h.discard = [this] { discard(); };
   h.close = [this] { close(); };
   h.post = poster();
+  if (h.post) h.dictate = [this](bool on) { dictate(on); };
   br::BugReportPanel* p = br::openBugReportPanel(shell_->overlay(), draft_, root_, std::move(h));
   if (p) p->shotsChanged();
 }
 
 void BugReporter::close() {
+  submitAfterDictation_ = false;
+  if (dictation_) dictation_->stop();  // what was said still comes, into the draft
   if (auto* p = panel()) shell_->overlay().close(*p);
+  releaseDictation();
+}
+
+// ---- dictation (DC.1) ---------------------------------------------------------------------------------------------
+
+namespace {
+
+// How the app's words are spelled, for the recogniser.
+constexpr const char* kVoiceHints =
+    "Bug report about a music program: piano roll, wavetable, transport, playhead, spectrum, reverb, metronome, arpeggiator, MIDI "
+    "clip, sampler, EQ, automation lane, groove, knob, plugin, Math module, Ctrl+Z, Ctrl+D.";
+
+std::string dictationNote(const speech::Dictation::Status& s) {
+  using State = speech::Dictation::State;
+  switch (s.state) {
+    case State::Off: return s.error;
+    case State::Starting: return "Opening the microphone…";
+    case State::Finishing: return s.error.empty() ? "Writing down the last words…" : s.error;
+    case State::Listening: break;
+  }
+  if (!s.heard && s.seconds > 4.0) return "No sound from " + s.device + ": is it the right input in Windows' sound settings?";
+  return s.device + (s.pending > 0 ? " · writing…" : "");
+}
+
+}  // namespace
+
+void BugReporter::dictate(bool on) {
+  if (!on) {
+    if (dictation_) dictation_->stop();
+    return;
+  }
+  const views::ViewContext::UiPoster post = poster();
+  if (!post) return;
+  submitAfterDictation_ = false;
+  if (!dictation_) {
+    speech::Dictation::Hooks h;
+    h.post = post;
+    h.onText = [this](const std::string& said) {
+      if (auto* p = panel()) p->insertDictated(said);
+      else br::insertSaid(draft_.text, draft_.text.size(), said);
+    };
+    h.onStatus = [this](const speech::Dictation::Status&) { onDictation(); };
+    h.microphone = dictationParts_.microphone ? dictationParts_.microphone : [] { return speech::makeWasapiMicrophone(); };
+    h.recogniser = dictationParts_.recogniser
+                       ? dictationParts_.recogniser()
+                       : speech::makeWhisperRecogniser(pathOfUtf8(localCacheDir()) / "models" / speech::kVoiceModelFile, kVoiceHints);
+    dictation_ = std::make_unique<speech::Dictation>(std::move(h));
+  }
+  dictation_->start();
+}
+
+void BugReporter::onDictation() {
+  const speech::Dictation::Status& s = dictation_->status();
+  if (auto* p = panel()) {
+    br::DictationView v;
+    v.state = static_cast<br::DictationView::State>(s.state);
+    v.levelDb = s.levelDb;
+    v.speaking = s.speaking;
+    v.note = dictationNote(s);
+    p->showDictation(v);
+  }
+  if (dictation_->active()) return;
+  if (std::exchange(submitAfterDictation_, false)) {
+    if (s.error.empty()) submit();
+    else if (auto* p = panel()) p->setMessage("Not submitted: the last words may be missing. Submit again to send it as it is.");
+  }
+  releaseDictation();
+}
+
+void BugReporter::releaseDictation() {
+  const views::ViewContext::UiPoster post = poster();
+  if (!dictation_ || !post) return;
+  post([alive = std::weak_ptr<BugReporter*>(alive_)] {
+    const auto a = alive.lock();
+    if (a && *a && (*a)->dictation_ && (*a)->dictation_->idle() && !(*a)->panelOpen()) (*a)->dictation_.reset();
+  });
 }
 
 void BugReporter::addAnother() {
@@ -376,6 +456,7 @@ void BugReporter::addAnother() {
 }
 
 void BugReporter::discard() {
+  if (dictation_) dictation_->cancel();
   close();
   draft_ = {};
   firstInput_.clear();
@@ -387,6 +468,12 @@ void BugReporter::waitForWrite() {
 }
 
 void BugReporter::submit() {
+  if (dictation_ && dictation_->active()) {  // DC.1: the last words first (onDictation submits)
+    submitAfterDictation_ = true;
+    if (auto* p = panel()) p->setMessage("Submits as soon as the last words are written down.");
+    dictation_->stop();
+    return;
+  }
   // The writer's own checks, before the panel goes (it then shows why).
   std::string problem;
   if (draft_.target.empty() && draft_.shots.empty() && !draft_.suggestion) problem = "A new bug report needs a picture: Add another, then F12.";
