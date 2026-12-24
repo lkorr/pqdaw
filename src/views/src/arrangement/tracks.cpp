@@ -241,10 +241,12 @@ bool Editor::pasteTracks() {
   doc::ops::TrackCopies made;
   const doc::ops::EditResult e = doc::ops::pasteTracks(*ctx_.doc(), ctx_.store().ids(), c.set, sel_.tracks, &made);
   if (e) ctx_.seedPastedTracks(*e);
-  return adoptTracks(e, made, "Paste Track");
+  if (!adoptTracks(e, made, "Paste Track")) return false;
+  ctx_.tracksPasted(made);
+  return true;
 }
 
-// `e` makes copies of tracks: they come up as their originals look, and selected.
+// `e` makes copies of tracks: they come up as their originals look, and selected. What they had to do without is said.
 bool Editor::adoptTracks(const doc::ops::EditResult& e, const doc::ops::TrackCopies& made, const char* what) {
   doc::ViewState& view = ctx_.store().view();
   if (e) doc::ops::copyTrackViews(view, *e, made);
@@ -253,6 +255,8 @@ bool Editor::adoptTracks(const doc::ops::EditResult& e, const doc::ops::TrackCop
     return false;
   }
   selectTracks(e->tracks);
+  if (const size_t n = made.leftOut.size(); n > 0)
+    ctx_.setStatus(std::string(what) + ": without " + made.leftOut.front() + (n > 1 ? " and " + std::to_string(n - 1) + " more" : std::string()));
   return true;
 }
 

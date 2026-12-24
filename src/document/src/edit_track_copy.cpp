@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "edit_common.h"
 #include "edit_paths.h"
@@ -9,6 +10,9 @@
 #include "pq/document/edit_devices.h"
 #include "pq/document/edit_track_copy.h"
 #include "pq/document/edit_tracks.h"
+#include "pq/document/instrument_groups.h"
+#include "pq/document/main_path.h"
+#include "pq/document/note_devices.h"
 
 namespace pq::doc::ops {
 
@@ -25,6 +29,10 @@ public:
   void number(const Track& t) {
     const TrackId id = ids_.track();
     tracks_.emplace(t.id.value, id);
+    if (t.kind == TrackKind::Midi) notesOut_.emplace(t.id.value, std::string());
+    if (t.mixer.monitor == MonitorMode::In) monitored_.insert(t.id.value);
+    for (const DevicePtr& d : t.devices)
+      if (isNoteDevice(*d)) notesOut_.emplace(d->id.value, mainPortsOf(*d, nullptr).out);
     if (made_ != nullptr) made_->tracks.emplace_back(t.id, id);
     for (const TrackPtr& c : t.children) number(*c);
   }
@@ -88,8 +96,8 @@ public:
     return std::make_shared<const Track>(std::move(n));
   }
 
-  void cables(std::span<const Wire> wires) {
-    for (const Wire& w : wires) {
+  void cables(const TrackSet& set) {
+    for (const Wire& w : set.wires) {
       Wire c = w;
       c.from = device(w.from);
       c.noteSource = of(w.noteSource);
@@ -104,32 +112,130 @@ public:
         const TrackId source = w.fromNoteSource() ? w.noteSource : w.mixerOut;
         if (w.from.valid() ? findDevice(p_, w.from).device == nullptr : findTrackPtr(p_, source) == nullptr) continue;
       }
+      c.id = ids_.wire();
       if (!to) {  // into another track
         c.to = w.to, c.mixer = w.mixer, c.recordInput = w.recordInput;
-        if (w.toMixer() ? findTrackPtr(p_, w.mixer) == nullptr : findWire(p_, w.id) != nullptr) continue;
-        if (w.to.valid() && findDevice(p_, w.to).device == nullptr) continue;
-        if (w.toRecordInput()) {  // (it takes one source)
-          const Track* t = findTrackPtr(p_, w.recordInput);
-          if (t == nullptr || !t->mixer.audioIn.none() || audioInWireOf(p_, t->id) != nullptr) continue;
-        }
+        if (!into(w, c.id, set)) continue;
       }
-      c.id = ids_.wire();
-      if (to) wires_.emplace(w.id.value, c.id);  // (the lane of its depth is on the copied track)
+      wires_.emplace(w.id.value, c.id);
+      if (p_.master && w.mixerOut == p_.master->id && monitored_.count(w.recordInput.value) != 0) resampling_.push_back(batchOf(e_).commands.size());
       batchOf(e_).commands.push_back(AddWire{std::move(c)});
     }
-    for (auto& [track, l] : wireLanes_)
+    for (auto& [track, l] : wireLanes_)  // (of a cable into a copied track: its lane is there)
       if (const auto it = wires_.find(l->param.owner); it != wires_.end()) add(track, *l, it->second.value, 0);
+  }
+
+  // What a cut took from the other tracks: theirs again, onto the track that is back.
+  void others(const TrackSet& set) {
+    const auto back = [&](TrackId t) {
+      const auto there = [&](TrackId x) { return findTrackPtr(p_, x) != nullptr; };
+      const bool here = there(t) || std::any_of(set.pasted.begin(), set.pasted.end(), [&](const auto& x) { return x.first == t && there(x.second); });
+      return here ? TrackId{} : of(t);
+    };
+    for (const auto& [track, s] : set.sends)
+      if (const TrackId to = back(s.target); to.valid() && findTrackPtr(p_, track) != nullptr) {
+        after_.push_back(SetSendLevel{track, to, s.levelDb});
+        if (s.preFader) after_.push_back(SetSendPreFader{track, to, true});
+      }
+    for (const auto& [track, l] : set.lanes)
+      if (l->param.kind == ParamKind::TrackSend && findTrackPtr(p_, track) != nullptr)
+        if (const TrackId to = back(TrackId{l->param.target}); to.valid()) add(track, *l, track.value, to.value);
+    for (const auto& [track, group] : set.outputs)  // (unless it was given another one since)
+      if (const Track* t = findTrackPtr(p_, track); t != nullptr && t->mixer.output.kind == OutputKind::Default)
+        if (const TrackId to = back(group); to.valid()) after_.push_back(SetTrackOutput{track, Output{OutputKind::Track, to}});
+    if (!p_.mtsEspSource.valid() && back(set.mtsEsp).valid()) after_.push_back(SetMtsEspSource{of(set.mtsEsp)});
+    if (std::all_of(set.tracks.begin(), set.tracks.end(), [&](const TrackPtr& t) { return back(t->id).valid(); }))  // the first paste after a cut
+      for (const ControlMapping& was : set.mappings) {
+        ControlMapping m = was;
+        ParamRef& r = m.target;
+        const auto now = [&](uint32_t t) { return of(TrackId{t}).valid() ? of(TrackId{t}).value : findTrackPtr(p_, TrackId{t}) != nullptr ? t : 0; };
+        if (r.kind == ParamKind::WireAmount) {
+          const auto it = wires_.find(r.owner);
+          r.owner = it != wires_.end() ? it->second.value : 0;
+        } else if (isTrackParam(r.kind)) {
+          r.owner = now(r.owner);
+          if (r.kind == ParamKind::TrackSend && (r.target = now(r.target)) == 0) continue;
+        } else {
+          r.owner = device(DeviceId{r.owner}).value;
+        }
+        if (r.owner != 0) after_.push_back(SetControlMapping{std::move(m)});
+      }
+    if (std::none_of(set.tracks.begin(), set.tracks.end(), [&](const TrackPtr& t) { return t->kind == TrackKind::Return && back(t->id).valid(); })) return;
+    forEachTrack(p_, [&](const Track& t, const Track*) {  // the Send and Return blocks that name it by its old id
+      for (const DevicePtr& d : t.devices) {
+        const TrackId to = isBusDevice(*d) ? back(busOf(*d)) : TrackId{};
+        if (!to.valid()) continue;
+        if (t.frozen) leaveOut("the Send or Return block on " + t.name + " (it is frozen)");
+        else after_.push_back(SetDeviceSetting{d->id, std::string(kBusSetting), static_cast<double>(to.value)});
+      }
+    });
   }
 
   void finish() {
     std::vector<Command>& out = batchOf(e_).commands;
     out.insert(out.end(), std::make_move_iterator(after_.begin()), std::make_move_iterator(after_.end()));
+    // Two tracks that monitor the master and are heard in it are refused (audio_in.h "Loops"): then the copy's Audio In is
+    // left empty. Asked of the document as it would be, and only for a copy that monitors Resampling.
+    for (size_t i = resampling_.size(); i-- > 0;) {
+      Steps st(p_);
+      if (!st.addAll(out) || !resamplingLoop(st.doc()) || resamplingLoop(p_)) return;  // (a refusal is the dispatch's to tell)
+      out.erase(out.begin() + static_cast<std::ptrdiff_t>(resampling_[i]));
+      leaveOut("Resampling (another track monitors it)");
+    }
   }
 
 private:
   DeviceId device(DeviceId d) const {
     const auto it = devices_.find(d.value);
     return it != devices_.end() ? it->second : DeviceId{};
+  }
+  void leaveOut(std::string what) {
+    if (made_ != nullptr) made_->leftOut.push_back(std::move(what));
+  }
+
+  // The copy (`id`) of cable `w` goes into another track: whether that takes it. The automation of its depth is there too.
+  bool into(const Wire& w, WireId id, const TrackSet& set) {
+    if (w.toMixer()) return findTrackPtr(p_, w.mixer) != nullptr;
+    if (w.toRecordInput()) {
+      const Track* t = findTrackPtr(p_, w.recordInput);
+      if (t == nullptr) return false;
+      if (t->mixer.audioIn.none() && audioInWireOf(p_, t->id) == nullptr) return true;
+      leaveOut("the cable onto " + t->name + "'s Audio In (it takes one source)");
+      return false;
+    }
+    const DeviceLoc at = findDevice(p_, w.to);
+    if (at.device == nullptr) return false;
+    if (carriesNotes(w) && playsOthers(w, *at.device)) {
+      leaveOut("the notes into " + at.track->name + " (it plays one track's notes)");
+      return false;
+    }
+    const auto l = std::find_if(set.lanes.begin(), set.lanes.end(),
+                                [&](const auto& x) { return x.second->param.kind == ParamKind::WireAmount && x.second->param.owner == w.id.value; });
+    if (l == set.lanes.end()) return true;
+    if (at.track->frozen) {  // (a frozen track takes a cable, but no automation of its own blocks)
+      leaveOut("the cable into " + at.track->name + " (it is frozen)");
+      return false;
+    }
+    add(at.track->id, *l->second, id.value, 0);
+    return true;
+  }
+  // Whether cable `w` out of a copied track carries whole notes: a MIDI track's own, or a note device's.
+  bool carriesNotes(const Wire& w) const {
+    const auto it = notesOut_.find(w.fromNoteSource() ? w.noteSource.value : w.from.value);
+    return it != notesOut_.end() && (w.port.empty() || w.port == it->second);
+  }
+  // Whether another track's notes, or for a note device any, already play the block `d` the notes cable `w` goes into: one
+  // more would do nothing (instrument_groups.h: one source; note_devices.h: the oldest cable).
+  bool playsOthers(const Wire& w, const Device& d) {
+    if (isNoteDevice(d)) {
+      const std::string in = mainPortsOf(d, nullptr).in;
+      const auto feeds = [&](const Wire& x) { return x.to == w.to && (x.param.empty() || x.param == in); };
+      const WireList& ws = wiresOf(p_);
+      return feeds(w) && std::any_of(ws.begin(), ws.end(), feeds);
+    }
+    if (!voices_) voices_ = voiceContexts(p_);
+    const VoiceContext* c = voices_->of(w.to);
+    return c != nullptr && c->source != c->home->id;
   }
   LanePtr again(const AutomationLane& l, uint32_t owner, uint32_t target) {
     auto c = std::make_shared<AutomationLane>(*laneAgain(l, ids_, owner));
@@ -151,6 +257,12 @@ private:
       n.lanes.push_back(again(l, n.id.value, r.target));
     } else if (isDeviceParamKind(r.kind)) {
       if (const DeviceId d = device(DeviceId{r.owner}); d.valid()) n.lanes.push_back(again(l, d.value, r.target));
+    } else if (paramTargetExists(p_, r)) {  // a tuning's or a groove's: once per song, so only if it went with a cut track
+      bool there = false;
+      forEachTrack(p_, [&](const Track& t, const Track*) {
+        there = there || std::any_of(t.lanes.begin(), t.lanes.end(), [&](const LanePtr& x) { return x->param == r; });
+      });
+      if (!there) n.lanes.push_back(again(l, r.owner, r.target));
     }
   }
 
@@ -162,6 +274,10 @@ private:
   std::unordered_map<uint32_t, TrackId> tracks_;
   std::unordered_map<uint32_t, DeviceId> devices_;
   std::unordered_map<uint32_t, WireId> wires_;
+  std::unordered_map<uint32_t, std::string> notesOut_;  // what gives notes among the copied: a MIDI track (""), a note device (its output)
+  std::unordered_set<uint32_t> monitored_;              // the copied tracks with Monitor In
+  std::optional<VoiceContexts> voices_;                 // the document's, once a notes cable asks
+  std::vector<size_t> resampling_;                      // commands: the cable from the master onto the Audio In of a copy that monitors it
   std::vector<std::pair<TrackId, LanePtr>> wireLanes_;
   std::vector<Command> after_;
 };
@@ -189,7 +305,8 @@ EditResult place(const Project& p, IdSource& ids, const TrackSet& set, std::span
     e.tracks.push_back(c->id);
     batchOf(e).commands.push_back(AddTrack{std::move(c), ret ? TrackId{} : parent, next[ret ? 1 : 0]++});
   }
-  k.cables(set.wires);
+  k.cables(set);
+  k.others(set);
   k.finish();
   return e;
 }
@@ -225,6 +342,21 @@ Result<TrackSet> copyTracks(const Project& p, std::span<const TrackId> tracks) {
     if (inside.count(w.from.value) != 0 || inside.count(w.noteSource.value) != 0 || inside.count(w.mixerOut.value) != 0 ||
         inside.count(w.to.value) != 0 || inside.count(w.mixer.value) != 0 || inside.count(w.recordInput.value) != 0)
       out.wires.push_back(w);
+  const auto ours = [&](const ParamRef& r) {
+    return r.kind == ParamKind::WireAmount ? std::any_of(out.wires.begin(), out.wires.end(), [&](const Wire& w) { return w.id.value == r.owner; })
+                                           : r.kind == ParamKind::TrackSend && inside.count(r.target) != 0;
+  };
+  forEachTrack(p, [&](const Track& t, const Track*) {
+    if (inside.count(t.id.value) != 0) return;
+    for (const LanePtr& l : t.lanes)
+      if (ours(l->param)) out.lanes.emplace_back(t.id, l);
+    for (const Send& s : t.mixer.sends)
+      if (inside.count(s.target.value) != 0) out.sends.emplace_back(t.id, s);
+    if (const Output& o = t.mixer.output; o.kind == OutputKind::Track && inside.count(o.track.value) != 0) out.outputs.emplace_back(t.id, o.track);
+  });
+  for (const ControlMapping& m : controlMappingsOf(p))
+    if (ours(m.target) || inside.count(m.target.owner) != 0) out.mappings.push_back(m);  // (one counter gives all these ids)
+  if (inside.count(p.mtsEspSource.value) != 0) out.mtsEsp = p.mtsEspSource;
   return out;
 }
 

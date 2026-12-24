@@ -588,7 +588,10 @@ void Editor::setSelection(Selection s, bool showInClipView) {
   for (doc::TrackId t : sel_.tracks) trackIds_.push_back(t.value);
   std::sort(trackIds_.begin(), trackIds_.end());
   damageSelection(old, sel_);
-  if (old.tracks != sel_.tracks || tracksAlone(old) != tracksAlone(sel_)) view_.syncHeaderSelection();  // T3.10: selected headers are tinted
+  if (old.tracks != sel_.tracks || tracksAlone(old) != tracksAlone(sel_)) {
+    view_.syncHeaderSelection();  // T3.10: selected headers are tinted
+    for (EditSurface* surface : view_.surfaces().all()) surface->headersChanged();
+  }
   view_.setTimeSelection(sel_.time && sel_.time->end > sel_.time->start ? sel_.time : std::nullopt);
   if (showInClipView && !sel_.clips.empty()) {
     // BR23.A: a clip pressed comes up centred on the press (one on show already: at the release, a drag leaves it be).

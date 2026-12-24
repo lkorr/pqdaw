@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cstdlib>
 
+#include "pq/document/audio_in.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/ui/image.h"
 #include "pq/ui/overlay.h"
 #include "pq/ui/theme.h"
@@ -200,6 +202,50 @@ TEST_CASE("track selection (BR25.B): copy, cut, paste and Delete are about the t
   REQUIRE(f.d.press("Ctrl+V") == KeyResult::Action);
   CHECK(f.history() == h + 1);
   CHECK(f.names() == "Drums, Bass, Keys, Piano, Pads, Strings, FX, Riser");
+}
+
+TEST_CASE("track selection (BR25.B): a return cut and pasted has what the tracks send to it again; pasted once more it is a copy without") {
+  TracksFixture f("mixer", 1400, 900);
+  const auto sends = [&](std::string_view to) {
+    std::vector<std::string> v;
+    const doc::TrackId ret = f.id(to);
+    doc::forEachTrack(*f.ctx.doc(), [&](const doc::Track& t, const doc::Track*) {
+      for (const doc::Send& s : t.mixer.sends)
+        if (s.target == ret) v.push_back(t.name + " " + std::to_string(s.levelDb) + (s.preFader ? " pre" : ""));
+    });
+    return TracksFixture::joined(v);
+  };
+  const std::string before = sends("A Reverb");
+  REQUIRE_FALSE(before.empty());
+  f.click("A Reverb");
+  REQUIRE(f.d.press("Ctrl+X") == KeyResult::Action);
+  CHECK(f.names() == "Drums, Bass, Keys, Piano, Pad, Lead, B Delay");
+  const size_t h = f.history();
+  REQUIRE(f.d.press("Ctrl+V") == KeyResult::Action);
+  CHECK(f.history() == h + 1);
+  CHECK(f.names() == "Drums, Bass, Keys, Piano, Pad, Lead, B Delay, A Reverb");
+  CHECK(sends("A Reverb") == before);
+  REQUIRE(f.d.press("Ctrl+V") == KeyResult::Action);
+  CHECK(sends("A Reverb 2").empty());
+  CHECK(sends("A Reverb") == before);
+}
+
+TEST_CASE("track selection (BR25.B): the status line says which cable a copy does without") {
+  TracksFixture f;
+  const auto run = [&](const doc::ops::EditResult& e) {
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(f.ctx.store().dispatch(e->command).ok());
+    return e->tracks;
+  };
+  const doc::TrackId vox = run(doc::ops::createTrack(*f.ctx.doc(), f.ctx.store().ids(), doc::TrackKind::Audio, {}, "Vox")).at(0);
+  doc::Wire from;
+  from.mixerOut = f.id("Bass");
+  run(doc::ops::setAudioFrom(*f.ctx.doc(), f.ctx.store().ids(), vox, doc::AudioFrom::output(from)));
+  f.d.step();
+  f.click("Bass");
+  REQUIRE(f.d.press("Ctrl+D") == KeyResult::Action);
+  CHECK(f.selected() == "Bass 2");
+  CHECK(f.ctx.status() == "Duplicate Track: without the cable onto Vox's Audio In (it takes one source)");
 }
 
 TEST_CASE("track selection (BR25.B): clips and a time range keep their Ctrl+D; a header click after a click in a lane means the track") {

@@ -4,13 +4,18 @@
 // edit_core.h). A copy has the track's clips, take lanes, automation, blocks, mixer, routing, tuning, groove and colour,
 // and a name that is free ("Bass 2", then "Bass 3"; an automatic name: the next free automatic one). It is not armed.
 //
-// Cables: those among the copied tracks are copied with them (and so are sends and outputs from one to another); a cable
-// that comes from any other track feeds the copy too. One that goes from a copied track into another track's blocks is
-// not made again — copying a track changes no other track: an LFO would turn that knob twice — unless the original's
-// is gone (the track was cut: it is put back). One into another track's mixer is an output, and is kept.
-// Not copied: automation of a tuning or a groove (one per song, wherever its lane lies) and MIDI mappings.
+// Cables: those among the copied tracks are copied with them (and so are sends and outputs from one to another). One from
+// or to any other track is there a second time, beside the original's, with the automation of its depth: the copy hears and
+// drives what the original does. Where the other end takes one cable only, or is frozen, the copy does without it and
+// says so (TrackCopies::leftOut).
+// Automation of a tuning or a groove is there once per song, wherever its lane lies: the copy follows it as the original
+// does. A pasted track brings it back if it went with a cut one.
+// What other tracks have to do with a cut track is put back with it: their sends to a return and the sends' automation,
+// their Send blocks, their output into a group. So are the MIDI mappings that went with it. While the original is there
+// they stay with it: a copied return is empty, a knob of the hardware turns one thing.
 
 #include <span>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -23,6 +28,16 @@ namespace pq::doc::ops {
 struct TrackSet {
   std::vector<TrackPtr> tracks;  // the topmost of the selected ones: main tracks in tree order, then returns
   std::vector<Wire> wires;       // by id
+  // What is on the other tracks (first: which one) and is about these: the automation of the depth of a cable from here and
+  // of a send to one of these returns; those sends; the group of these the track plays into.
+  std::vector<std::pair<TrackId, LanePtr>> lanes;
+  std::vector<std::pair<TrackId, Send>> sends;
+  std::vector<std::pair<TrackId, TrackId>> outputs;
+  std::vector<ControlMapping> mappings;  // the MIDI mappings that go when these tracks do: onto them, their cables, sends to them
+  TrackId mtsEsp;  // the one of them that is the project's MTS-ESP source
+  // (the original's id, the copy's) of every paste of this set so far (whoever keeps the set adds TrackCopies::tracks): a
+  // cut track that is back is not put back a second time, a further paste is a copy of it.
+  std::vector<std::pair<TrackId, TrackId>> pasted;
   bool empty() const noexcept { return tracks.empty(); }
 };
 Result<TrackSet> copyTracks(const Project& p, std::span<const TrackId> tracks);  // the master is refused
@@ -31,6 +46,7 @@ Result<TrackSet> copyTracks(const Project& p, std::span<const TrackId> tracks); 
 struct TrackCopies {
   std::vector<std::pair<TrackId, TrackId>> tracks;
   std::vector<std::pair<LaneId, LaneId>> lanes;
+  std::vector<std::string> leftOut;  // what the copies do without, and why: "the cable onto Vox's Audio In (it takes one)"
 };
 
 // The set once more, one undo step: its main tracks right after the last main track of `after` (in the group it is in; none:

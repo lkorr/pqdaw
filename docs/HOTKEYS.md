@@ -227,7 +227,7 @@ Every part shows the cursor of what a press there does (the same hit test the pr
 | Beat ruler: locator flag | ↔ | — | drag moves the locator; click jumps there |
 | Beat ruler: numbers / elsewhere (also the project patch view's compact lane rulers) | ↕ | — | bug-roll-playhead, Live's scrub area: click plays from there and moves the start marker (playing: jumps there; snapped, `Alt` unsnapped); a drag that starts sideways scrubs; one that starts up / down zooms (then sideways scrolls). A click in an empty lane only moves the start marker (TL.4); `Space` plays from it, `Shift+Space` continues where playback stopped |
 | Overview | Move | — | click / drag moves the view |
-| Track header, mixer strip title | Arrow | — | BR25.B: click selects the track, `Shift`+click all from the one clicked before to it, `Ctrl`+click one more or less (the names in the Visualizer too, with Follow on) |
+| Track header, mixer strip title | Arrow | — | BR25.B: click selects the track, `Shift`+click all from the one clicked before to it, `Ctrl`+click one more or less (the names in the Visualizer too, with Follow on; in the circuit a track's header, where a plain click also folds, and its title strip) |
 | Track header / lane header bottom edge | ↕ | — | drag resizes the row / lane |
 | Fold triangle, lanes toggle, parameter choosers, lane + / −, Re-enable Automation | Pointer | (their own) | click |
 | Breakpoint | Move | handle enlarged | drag moves the selected points |

@@ -317,6 +317,26 @@ TEST_CASE("circuit window: the mixer sits in the header column, kept at the righ
   f.d.click(header());
   f.d.step();
   CHECK(band(second).folded);
+  // BR25.B: it selects the track too, by the arrangement's rule; with Ctrl (or Shift) that is all it does.
+  CHECK(f.arr->selection().tracks == std::vector<doc::TrackId>{second});
+  CHECK(f.view->trackPicked(second));
+  f.arr->selectTrack(first, mod::kNone, false);
+  v = c.view();
+  v.y = band(second).y - 100.0f;
+  c.setView(v);
+  f.d.step();
+  f.d.advance(1.0);
+  f.d.click(header(), mod::kCtrl);
+  f.d.step();
+  CHECK(f.arr->selection().tracks == std::vector<doc::TrackId>{first, second});
+  CHECK(f.view->trackPicked(first));
+  CHECK(f.view->trackPicked(second));
+  CHECK(band(second).folded);
+  f.d.down(header(), PointerButton::Left, mod::kCtrl, 2);  // (the second press of a double click: nothing more)
+  f.d.up(header(), PointerButton::Left, mod::kCtrl, 2);
+  f.d.step();
+  CHECK(f.view->trackPicked(second));
+  CHECK(band(second).folded);
   // The other modes keep their own layout.
   f.setFloating(false);
   CHECK(f.d.press("Ctrl+W") == KeyResult::Action);

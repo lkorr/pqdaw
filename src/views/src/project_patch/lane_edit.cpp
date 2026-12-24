@@ -370,6 +370,7 @@ void ProjectPatchView::paintLaneDrop(ui::PaintContext& ctx) {
 // ---- the view's routing -------------------------------------------------------------------------------------------
 
 void LaneEditSurface::tracksSelected() { view_.followSelection(); }  // CV.2
+void LaneEditSurface::headersChanged() { view_.damageHeaders(); }    // BR25.B
 
 LaneEditSurface* ProjectPatchView::laneEditReady() const {
   if (embedded()) return nullptr;
@@ -494,6 +495,37 @@ bool ProjectPatchView::laneKey(const ui::KeyEvent& e) {
   if (e.repeat && !ctx_.actions().repeats(a)) return true;  // a held chord fires once
   arrangement::Surfaces::Bind bind(laneArr_->surfaces(), s);
   return ctx_.actions().invoke(a);  // disabled (nothing to act on): the canvas's own keys get it
+}
+
+void ProjectPatchView::clickTrack(doc::TrackId track, ui::Mods mods) {
+  if (embedded()) return;
+  const LaneEditSurface* s = laneEditReady();
+  selectHere([&] {
+    if (s != nullptr) laneArr_->selectTrack(track, mods, false);
+    else ctx_.setSelectedTrack(track);
+  });
+  if (s == nullptr) return;
+  canvas_->laneFocus_ = true;
+  canvas_->clearSelection();  // one selection at a time, as after a press in a lane
+  selectGroup({});
+}
+
+bool ProjectPatchView::trackPicked(doc::TrackId track) const {
+  if (laneEditReady() == nullptr) return false;
+  const arrangement::Editor& ed = laneArr_->editor();
+  return ed.tracksSelected() && ed.trackSelected(track);
+}
+
+void ProjectPatchView::damageHeaders() {
+  ui::UiTree* tr = tree();
+  if (tr == nullptr || !shown() || patch_.scoped) return;
+  const ui::IRect cr = canvas_->rect();
+  for (const Band& b : patch_.bands) {
+    const Rect r = b.headX1 > b.headX0 ? canvas_->deviceRect(b.headX0 + canvas_->columnShift(), b.y, b.headX1 - b.headX0, b.h)
+                                       : canvas_->deviceRect(b.x0, b.y, b.x1 - b.x0, metrics::kTitle);
+    const ui::IRect d = ui::intersect(toIRect({r.x0 - 1.0f, r.y0 - 1.0f, r.x1 + 1.0f, r.y1 + 1.0f}), cr);
+    if (!d.empty()) tr->damage().add(d.toRect());
+  }
 }
 
 void ProjectPatchView::laneAbort() {

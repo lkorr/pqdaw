@@ -169,6 +169,32 @@ struct Ui {
     p.y = r.y0 + th * 0.5f;
     return p;
   }
+  // BR25.B: a click on band `name`'s title strip, brought into view, right of its name.
+  void pick(std::string_view name, Mods mods = mod::kNone) {
+    const ProjectPatch& pp = view().patch();
+    const LaneRect r = bandTitleRect(pp.bands[pp.bandOf(track(name).id)]);
+    circuit::CircuitCanvas::View v = view().canvas().view();
+    v.zoom = 1.0;
+    v.x = static_cast<double>(r.x0) - 24.0;
+    v.y = static_cast<double>(r.y0) - 200.0;
+    view().canvas().setView(v);
+    d.tree().layoutNow();
+    const Vec2 p = view().canvas().toDevice({r.x0 + 320.0f, r.y0 + 0.5f * project_patch::metrics::kTitle});
+    REQUIRE(view().canvas().nodeAt(p) == kNone);
+    d.advance(1.0);  // (no double click)
+    d.click(p, mods);
+    d.step();
+  }
+  std::string selected() const {  // the tracks
+    std::string out;
+    for (const doc::TrackId t : arrangement().selection().tracks) out += (out.empty() ? "" : ", ") + doc::findTrackPtr(*ctx.doc(), t)->name;
+    return out;
+  }
+  size_t trackCount() const {
+    size_t n = 0;
+    doc::forEachTrack(*ctx.doc(), [&](const doc::Track&, const doc::Track*) { ++n; });
+    return n;
+  }
   Menu* openMenu() const {
     for (size_t i = shell->overlay().childCount(); i-- > 0;)
       if (auto* m = dynamic_cast<Menu*>(&shell->overlay().child(i))) return m;
@@ -1581,6 +1607,58 @@ TEST_CASE("lane edit (BR.ui): a plain click on a sub-lane or a group's lane move
   u.d.step();
   CHECK(u.ctx.startMarker() == want3);
   CHECK(u.port.playhead().tick == want3);
+}
+
+TEST_CASE("lane edit (BR25.B): a click on a track's title strip selects it as its header does: Shift all up to it, Ctrl one more or less") {
+  Ui u;  // Group (Keys, Pad), Mod, the return Space, the master
+  u.show();
+  ProjectPatchView& v = u.view();
+  const size_t bands = v.patch().bands.size(), h = u.history();
+  u.pick("Keys");
+  CHECK(u.selected() == "Keys");
+  CHECK(v.trackPicked(u.track("Keys").id));
+  u.pick("Mod", mod::kShift);
+  CHECK(u.selected() == "Keys, Pad, Mod");
+  u.pick("Pad", mod::kCtrl);
+  CHECK(u.selected() == "Keys, Mod");
+  CHECK(v.trackPicked(u.track("Mod").id));
+  CHECK_FALSE(v.trackPicked(u.track("Pad").id));
+  CHECK(v.patch().bands.size() == bands);  // what it shows stays
+  CHECK(u.history() == h);
+  // Delete: the tracks picked. A clip clicked: the keys and the look are the clip's.
+  u.pick("Mod");
+  CHECK(u.d.press("Delete") == KeyResult::Widget);
+  CHECK(u.trackCount() == bands - 1);
+  u.pick("Pad");
+  u.frame();
+  u.d.advance(1.0);
+  u.d.click(u.title("Pad", 3 * u.bar));
+  CHECK(u.arrangement().selection().clips.size() == 1);
+  CHECK_FALSE(v.trackPicked(u.track("Pad").id));
+}
+
+TEST_CASE("lane edit (BR25.B): Ctrl+D held copies clips on and on, tracks once for each press") {
+  Ui u;
+  u.show();
+  u.frame();
+  const auto held = [&] {
+    CHECK(u.d.keyDown('d', mod::kCtrl) == KeyResult::Widget);
+    for (int i = 0; i < 3; ++i) CHECK(u.d.keyDown('d', mod::kCtrl, true) == KeyResult::Widget);
+    u.d.keyUp('d', mod::kCtrl);
+  };
+  const size_t clips = u.track("Pad").clips.size(), tracks = u.trackCount();
+  u.d.click(u.title("Pad", 3 * u.bar));
+  held();
+  CHECK(u.track("Pad").clips.size() == clips + 4);
+  CHECK(u.trackCount() == tracks);
+  u.pick("Pad");
+  const size_t h = u.history();
+  held();
+  CHECK(u.trackCount() == tracks + 1);
+  CHECK(u.history() == h + 1);
+  CHECK(u.selected() == "Pad 2");
+  held();
+  CHECK(u.trackCount() == tracks + 2);
 }
 
 TEST_CASE("lane edit (TF.2): Ctrl+Q on a window's MIDI clip opens the transform menu over it; a pick previews, Esc reverts") {

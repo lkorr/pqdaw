@@ -69,6 +69,8 @@ public:
   virtual void damageAll() = 0;
   // CV.2: the selected tracks changed (every registered surface is told, shown or not; the one bound: Surfaces::current).
   virtual void tracksSelected() {}
+  // BR25.B: which tracks' headers are drawn as selected changed (also told to every registered surface).
+  virtual void headersChanged() {}
   // Entries appended to the editor's right-click menu on this surface.
   virtual std::vector<ui::MenuItem> menuItems() { return {}; }
 

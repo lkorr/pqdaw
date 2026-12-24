@@ -8,6 +8,7 @@
 
 #include "../common/drag.h"
 #include "../common/paint.h"
+#include "../common/selected_track.h"
 #include "pq/document/audio_in.h"
 #include "pq/document/edit_devices.h"
 #include "pq/document/edit_modules.h"
@@ -519,7 +520,11 @@ void ProjectCanvas::paintFoldedHeader(ui::PaintContext& ctx, uint32_t bi, bool d
     if (b.folded) dl.addRectFilled(snapRect(deviceRect(pp.laneX0 + dx - shift, br.y0, pp.laneX1 - pp.laneX0, b.h)), th.arrangement.lane);
   }
   const Rect h = snapRect(deviceRect(b.headX0 + dx, br.y0, b.headX1 - b.headX0, br.y1 - br.y0));
-  dl.addRectFilled(h, th.surface.panel);
+  const bool picked = view_.trackPicked(b.track);  // BR25.B: framed as its header in the arrangement is
+  const auto framed = [&] {
+    if (picked) selected_track::frame(dl, th, toIRect(h), ctx.scale);
+  };
+  dl.addRectFilled(h, picked ? selected_track::body(th, th.surface.panel) : th.surface.panel);
   const float titleH = std::min(h.y1 - h.y0, std::round(metrics::kTitle * s));
   dl.addRectFilled({h.x0, h.y0, h.x1, h.y0 + titleH}, col);
   dl.addRectStroke(h, th.arrangement.separator, std::max(1.0f, std::round(us)));
@@ -542,16 +547,17 @@ void ProjectCanvas::paintFoldedHeader(ui::PaintContext& ctx, uint32_t bi, bool d
     const ui::Vec2 pts[3] = {{a.x0 + w * 0.2f, a.y0 + g * 0.72f}, {a.x0 + w * 0.5f, a.y0 + g * 0.32f}, {a.x0 + w * 0.8f, a.y0 + g * 0.55f}};
     ui::smoothPolyline(dl, pts, 3, ink, lw);
   }
-  if (ctx.res.uiFonts == nullptr || ctx.res.text == nullptr) return;
+  if (ctx.res.uiFonts == nullptr || ctx.res.text == nullptr) return framed();
   // The name stays readable zoomed out: over the header's whole height once the title row is too thin for it.
   const ui::FontId font = ctx.res.uiFonts->small;
   const auto px = static_cast<float>(ctx.res.text->metrics(font).pixelSize);
   const float x = h.x0 + std::round((toggle ? 36.0f : buttons ? 21.0f : 4.0f) * (buttons ? s : us));
-  if (h.y1 - h.y0 < px + 2.0f || h.x1 - x < 12.0f * us) return;
+  if (h.y1 - h.y0 < px + 2.0f || h.x1 - x < 12.0f * us) return framed();
   if (titleH < px + 2.0f) dl.addRectFilled({h.x0, h.y0, h.x1, h.y0 + px + 2.0f}, col);
   std::string label = b.name;
   if (!b.active) label += "  (deactivated)";
   paint::text(ctx, font, toIRect({x, h.y0, h.x1 - 3.0f * us, h.y0 + std::max(titleH, px + 2.0f)}), label, ink, ui::TextAlign::Left);
+  framed();
 }
 
 // CI.2: the header column, over the lanes and (at the canvas's right edge) over the blocks it covers: an unfolded band's
@@ -624,6 +630,8 @@ void ProjectCanvas::paintUnderlay(ui::PaintContext& ctx) {
     dl.addRectFilled(r, ui::lerp(th.circuit.background, col, dim ? 0.05f : 0.15f));
     if (!dim) dl.addRectFilled({r.x0, r.y0, r.x1, std::min(r.y1, std::round(r.y0 + stripH))}, ui::lerp(th.circuit.background, col, 0.30f));
     dl.addRectFilled({r.x0, r.y0, r.x0 + bar, r.y1}, dim ? ui::mulAlpha(col, 0.4f) : col);
+    if (!pp.mixerColumn && view_.trackPicked(b.track))  // BR25.B (with the column its header there is framed)
+      selected_track::frame(dl, th, toIRect({r.x0, r.y0, r.x1, std::min(r.y1, std::round(r.y0 + stripH))}), ctx.scale);
     // The name in the title strip, at every zoom where the strip is readable (the overview's labels).
     if (names) {
       const ui::FontId font = ctx.res.uiFonts->small;
@@ -2271,6 +2279,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
           if (const LaneRect tr = bandTitleRect(pp.bands[b]); w.y <= tr.y1 && w.x >= tr.x0 && (!pp.bands[b].folded || w.x <= tr.x1)) {
             drag_ = Drag::Nudge;
             headerClick_ = false;
+            headerMods_ = e.mods;
             dragBand_ = b;
             dragNode_ = kNone;
             dragDevices_.clear();  // TX.block-drag: the band's nodes are lifted (buildLift)
@@ -2591,8 +2600,13 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
             v.nudge(ids, dx, dy);
           } else if (moved && dragBand_ != kNone) {
             v.nudge(pp.bands[dragBand_].track.value, dx, dy);
-          } else if (dragNode_ == kNone && dragBand_ < pp.bands.size() && headerClick_) {  // CI.2: a click on its header
-            v.setBandFolded(pp.bands[dragBand_].track, !pp.bands[dragBand_].folded);
+          } else if (dragNode_ == kNone && dragBand_ < pp.bands.size()) {  // a click on a track's header or title strip
+            const doc::TrackId track = pp.bands[dragBand_].track;  // (selecting it may lay the bands out again)
+            const bool folded = pp.bands[dragBand_].folded;
+            const std::optional<ui::Mods> mods = headerMods_;
+            if (mods) v.clickTrack(track, *mods);
+            // CI.2: its header in the column folds / unfolds its band too; with Shift or Ctrl it only selects.
+            if (headerClick_ && mods && (*mods & (ui::mod::kShift | ui::mod::kCtrl)) == 0) v.setBandFolded(track, !folded);
           } else if (dragNode_ != kNone) {  // Ctrl+click: toggle the block's selection
             const uint32_t sn = dragNode_ < v.scene().sceneNode.size() ? v.scene().sceneNode[dragNode_] : kNone;
             if (sn != kNone) {
@@ -5021,7 +5035,8 @@ ui::InfoText ProjectCanvas::info() const {
           "The whole project as one circuit. Drag an export, or a note output from a track's lane (Hz, gate, velocity), onto a "
           "device to wire it into a parameter, a mixer's output onto a group, return "
           "or the master to route it; double-click a band to open it (its devices opened to their atoms); a group opens from its "
-          "menu (Open Group), its title strip's double-click closes it. Every band ends in its track's lane (the arrangement's time: "
+          "menu (Open Group), its title strip's double-click closes it. Click a track's name to select it (Shift: all up to it, "
+          "Ctrl: one more or less). Every band ends in its track's lane (the arrangement's time: "
           "Ctrl+wheel over it zooms, Shift+wheel scrolls; the ruler on top locates); double-click a clip to edit it; a lane "
           "edits its track as the arrangement does (a click: the insert and start marker; drag: a time selection, "
           "Ctrl+Shift+M: a MIDI clip there, a clip's title moves it, Alt copies, its edges trim; A: automation). "
@@ -5287,8 +5302,8 @@ bool ProjectCanvas::laneEdgePointer(const ui::PointerEvent& e) {
       return true;
     }
   }
-  // CI.2: a track's header in the column: a click folds / unfolds its band, a drag moves it (the second press of a double
-  // click only holds it: the first one's click has unfolded it).
+  // CI.2: a track's header in the column: a click selects the track and folds / unfolds its band, a drag moves it (the
+  // second press of a double click only holds it: the first one's click has unfolded it).
   if (const uint32_t cb = columnBandAt(e.pos); cb != kNone) {
     if (nodeAt(e.pos) != kNone || pinAt(e.pos).valid()) return false;  // its mixer
     if (tree()) tree()->setFocus(this);
@@ -5299,6 +5314,7 @@ bool ProjectCanvas::laneEdgePointer(const ui::PointerEvent& e) {
     dragNode_ = kNone;
     dragDevices_.clear();
     headerClick_ = e.clickCount < 2;
+    headerMods_ = headerClick_ ? std::optional<ui::Mods>(e.mods) : std::nullopt;
     return true;
   }
   // TL.5: an automation sub-lane's pin (pins / unpins its parameter).

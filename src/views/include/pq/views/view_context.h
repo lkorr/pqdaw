@@ -708,6 +708,11 @@ public:
   void setTrackClipboard(doc::ops::TrackSet tracks);  // BR25.B
   // The states the plugins of `tracks` had at the copy, for the ones `e` (a paste of them) makes: call it before the dispatch.
   void seedPastedTracks(const doc::ops::Edit& e) const { seedPastedPlugins(e, clipboards_->tracks.plugins); }
+  // They were pasted (TrackSet::pasted: what a cut took from other tracks comes back once).
+  void tracksPasted(const doc::ops::TrackCopies& made) {
+    auto& p = clipboards_->tracks.set.pasted;
+    p.insert(p.end(), made.tracks.begin(), made.tracks.end());
+  }
   // The open document's entries for samples copied in `document` (a DocumentStore::serial): `added` has to go into its table
   // first. Copied here, only what the table has lost since (undone) is added, under its own id, and `ids` stays empty. A take
   // is put into this project's recordings (its new path in `placed`): dropPlaced when the paste does not happen after all.

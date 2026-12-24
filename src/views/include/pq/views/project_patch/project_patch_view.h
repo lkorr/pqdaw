@@ -563,6 +563,7 @@ private:
   void shiftColumnNodes();                       // CI.2: the column's mixers into the shift layers (columnShift)
   float columnDx_ = 0.0f;
   bool headerClick_ = false;  // CI.2: a header was pressed: released in place it folds / unfolds its band
+  std::optional<ui::Mods> headerMods_;  // BR25.B: at the press on a header or title strip (clickTrack); none: a double click's second
   void finishWire(ui::Vec2 pos);
   void finishDeviceMove(ui::Vec2 pos);
   // TX.block-drag: the dragged blocks drawn at the pointer (the lift set built on the first move and after a rebuild);
@@ -669,7 +670,7 @@ private:
   mutable std::string infoTitle_;                  // TMM.10-fix2: a hovered note source's info (info() returns views)
   mutable std::string infoBody_;                   // PB.4: a hovered plugin block's info body
   // TX.lane-edit
-  bool laneFocus_ = false;   // the last press was in a lane
+  bool laneFocus_ = false;   // the last press was in a lane, or a click on a track's header (BR25.B)
   bool laneHover_ = false;   // the pointer rests over a window body (laneCursor_ is what a press there would do)
   ui::Cursor laneCursor_ = ui::Cursor::Arrow;
   bool lanePointer(const ui::PointerEvent& e);  // the lanes' share of onPointer (true: taken)
@@ -1030,6 +1031,12 @@ public:
   void clearLaneHover();
   ui::Cursor laneCursor(ui::Vec2 device, ui::Mods mods) const;
   bool laneKey(const ui::KeyEvent& e);           // an arrangement edit chord on the windows (true: it ran)
+  // BR25.B: a click on a track's header or title strip selects it by the arrangement's rule (Editor::selectTrack: Shift all
+  // up to it, Ctrl one more or less) and leaves the keys with the tracks (Ctrl+D, C, X, V, Delete) until the next press.
+  // What the view shows stays (selectHere).
+  void clickTrack(doc::TrackId track, ui::Mods mods);
+  bool trackPicked(doc::TrackId track) const;    // it is what is selected (no clips, no time): drawn framed
+  void damageHeaders();                          // … and that changed
   void laneAbort();                              // Esc / capture lost: the window's drag ends without an edit
   arrangement::EditSurface* laneSurface() const noexcept;  // null: no arrangement next to the view (tests)
 
