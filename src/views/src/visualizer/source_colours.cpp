@@ -3,19 +3,29 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <utility>
 
 namespace pq::views::visualizer {
 
 namespace {
 
 constexpr float kDeg = 3.14159265358979f / 180.0f;
-// The lightness and chroma a source has, then the two shades for when the hues run out.
+constexpr float kGrey = 0.03f;    // below this chroma a track's colour has no hue of its own
+constexpr float kOneHue = 8.0f;   // two tracks this close in hue share one colour, light or dark (the palette's columns are 10° apart)
+constexpr float kDark = 0.66f, kLight = 0.86f, kGreyDark = 0.80f;  // (a grey one is lighter than what is added on the way, kAddedColour)
+constexpr float kPale = 0.10f, kVividMost = 0.18f;                 // the chroma
+constexpr float kGreyHue = 250.0f;  // where one that may not stay grey looks first: blue, which the red-green blind tell from grey too
+// What a difference in lightness counts for between two sources. In the picture it means level: half where they may only move a
+// little, next to nothing for one that looks for a hue of its own.
+constexpr float kLightNear = 0.5f, kLightFar = 0.25f;
+constexpr int kHueSteps = 6, kLightSteps = 4;  // up to kOwnHue and kOwnLight, each way
+constexpr float kLightCost = 1.6f;             // all of kOwnLight is as far as this much of kOwnHue: it is the hue that names a source
+// A source that shares its track's colour: any hue at the first of these, then at the two others, for when the hues run out.
 struct Shade {
   float L, C;
 };
 constexpr std::array<Shade, 3> kShades{{{0.755f, 0.165f}, {0.85f, 0.09f}, {0.64f, 0.18f}}};
-constexpr float kShadeCost = 55.0f;  // another shade is as far from the track's colour as this many degrees of hue
-constexpr float kGrey = 0.03f;       // below this chroma a track's colour has no hue of its own
+constexpr float kShadeCost = 180.0f;  // (degrees of hue: every hue comes before another shade)
 constexpr int kHues = 72;
 
 float toLinear(float v) noexcept { return v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f); }
@@ -49,7 +59,12 @@ std::array<float, 3> labOf(Linear c) noexcept {
   return {0.2104542553f * l + 0.7936177850f * m - 0.0040720468f * s, 1.9779984951f * l - 2.4285922050f * m + 0.4505937099f * s,
           0.0259040371f * l + 0.7827717662f * m - 0.8086757660f * s};
 }
-float between(const std::array<float, 3>& a, const std::array<float, 3>& b) noexcept { return std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); }
+// Two own colours that are one.
+bool shared(Oklch a, Oklch b) noexcept { return a.C == 0.0f || b.C == 0.0f ? a.C == b.C : hueApart(a.h, b.h) <= kOneHue; }
+float between(const std::array<float, 3>& a, const std::array<float, 3>& b, float light = 1.0f) noexcept {
+  const float l = light * (a[0] - b[0]), x = a[1] - b[1], y = a[2] - b[2];
+  return std::sqrt(l * l + x * x + y * y);
+}
 
 }  // namespace
 
@@ -106,64 +121,106 @@ Oklch shade(Oklch c, bool outdated, bool dimmed) noexcept {
   return c;
 }
 
+Oklch ownColour(uint32_t rgb) noexcept {
+  const Oklch c = oklchOf(rgb);
+  if (c.C < kGrey) return {std::clamp(c.L, kGreyDark, kLight), 0.0f, kGreyHue};
+  return {std::clamp(c.L, kDark, kLight), std::clamp(c.C, kPale, kVividMost), c.h};
+}
+
 std::vector<Oklch> SourceColours::assign(std::span<const Source> shown) {
-  std::vector<Oklch> out(shown.size());
-  std::vector<uint8_t> done(shown.size(), 0);
+  if (std::equal(shown.begin(), shown.end(), last_.begin(), last_.end())) return said_;
+  struct Who {
+    size_t at;
+    Known* known;
+    Oklch own;
+    bool shares;
+  };
+  std::vector<Who> all;
+  for (size_t i = 0; i < shown.size(); ++i) {
+    Known& k = known_[shown[i].track];
+    if (k.since == 0) k.since = ++clock_;
+    if (k.rgb != shown[i].rgb) k.rgb = shown[i].rgb, k.away = false;
+    all.push_back({i, &k, ownColour(k.rgb), false});
+  }
+  std::sort(all.begin(), all.end(), [](const Who& a, const Who& b) { return a.known->since < b.known->since; });
+  std::vector<Oklch> firsts;
+  for (Who& w : all) {
+    w.shares = std::any_of(firsts.begin(), firsts.end(), [&](Oklch f) { return shared(f, w.own); });
+    if (!w.shares) firsts.push_back(w.own);
+  }
+
+  const bool blind = shown.size() <= kBlindMost;
   struct Placed {
-    Oklch colour;
-    RedGreenBlind blind;
+    std::array<float, 3> lab;
+    RedGreenBlind seen;
   };
   std::vector<Placed> placed;
-  auto nearest = [&](Oklch c) {
+  placed.reserve(shown.size());
+  const auto measured = [&](Oklch c) {
+    return Placed{{c.L, c.C * std::cos(c.h * kDeg), c.C * std::sin(c.h * kDeg)}, blind ? redGreenBlind(c) : RedGreenBlind{}};
+  };
+  // How near the nearest other one is.
+  const auto room = [&](Oklch c, float light) {
+    const Placed x = measured(c);
     float d = 1e9f;
-    if (shown.size() > kBlindMost) {
-      for (const Placed& p : placed) d = std::min(d, distance(p.colour, c));
-      return d;
+    for (const Placed& p : placed) {
+      d = std::min(d, between(p.lab, x.lab, light));
+      if (blind) d = std::min({d, kBlindWeight * between(p.seen.deutan, x.seen.deutan), kBlindWeight * between(p.seen.protan, x.seen.protan)});
     }
-    if (placed.empty()) return d;
-    const RedGreenBlind blind = redGreenBlind(c);
-    for (const Placed& p : placed)
-      d = std::min({d, distance(p.colour, c), kBlindWeight * between(p.blind.deutan, blind.deutan), kBlindWeight * between(p.blind.protan, blind.protan)});
     return d;
   };
-  auto place = [&](size_t i, Oklch c) {
-    out[i] = c;
-    done[i] = 1;
-    placed.push_back({c, redGreenBlind(c)});
-  };
-  // Who has a colour keeps it, the oldest first, unless its track was recoloured or an older one is too close to it now
-  // (two that were never shown together). A little closer than kApart is all right: a colour that stays is worth more.
-  std::vector<size_t> old;
-  for (size_t i = 0; i < shown.size(); ++i)
-    if (const auto it = given_.find(shown[i].track); it != given_.end() && it->second.rgb == shown[i].rgb) old.push_back(i);
-  std::sort(old.begin(), old.end(), [&](size_t a, size_t b) { return given_[shown[a].track].since < given_[shown[b].track].since; });
-  for (const size_t i : old)
-    if (const Oklch c = given_[shown[i].track].colour; nearest(c) >= 0.6f * kApart) place(i, c);
-
-  for (size_t i = 0; i < shown.size(); ++i) {
-    if (done[i] != 0) continue;
-    const Oklch own = oklchOf(shown[i].rgb);
-    const bool grey = own.C < kGrey;
-    Oklch best{kShades[0].L, kShades[0].C, own.h};
-    if (grey || nearest(best) < kApart) {
-      // The candidates are the hues around the track's own, then the other shades.
-      float bestCost = 1e9f, widest = -1.0f;
-      for (size_t s = 0; s < kShades.size(); ++s)
-        for (int k = 0; k < kHues; ++k) {
-          const float h = wrap(own.h + 360.0f / kHues * static_cast<float>(k));
-          const Oklch c{kShades[s].L, kShades[s].C, h};
-          // (Grey has no hue to stay near: it takes the one with the most room around it.)
-          const float room = placed.empty() ? kApart : grey && s == 0 ? nearest(c) : std::min(nearest(c), kApart);
-          const float cost = (grey ? 0.0f : hueApart(h, own.h)) + kShadeCost * static_cast<float>(s);
-          if (room > widest + 1e-4f || (room > widest - 1e-4f && cost < bestCost)) best = c, bestCost = cost, widest = std::max(widest, room);
-        }
+  // The nearest place with room, else the one with the most.
+  struct Search {
+    Oklch best;
+    float off = 1e9f, widest = -1.0f;
+    void look(Oklch c, float wide, float away) noexcept {
+      if (wide > widest + 1e-4f || (wide > widest - 1e-4f && away < off)) best = c, off = away, widest = std::max(widest, wide);
     }
-    place(i, best);
-    Given& g = given_[shown[i].track];
-    const bool had = g.since != 0;
-    g = {shown[i].rgb, best, had ? g.since : ++clock_};
-  }
-  return out;
+  };
+  const auto aside = [&](Oklch own) {  // a little
+    Search s{own};
+    for (int i = -kHueSteps; i <= kHueSteps; ++i)
+      for (int k = -kLightSteps; k <= kLightSteps; ++k) {
+        const float hue = static_cast<float>(i) / kHueSteps, light = static_cast<float>(k) / kLightSteps;
+        const Oklch c{std::clamp(own.L + kOwnLight * light, kDark, kLight), own.C, wrap(own.h + kOwnHue * hue)};
+        s.look(c, std::min(room(c, kLightNear), kApart), std::fabs(hue) + kLightCost * std::fabs(light));
+      }
+    return s.best;
+  };
+  const auto elsewhere = [&](Oklch own) {  // as far as it takes
+    Search s{own};
+    const bool grey = own.C == 0.0f;  // (it has no hue to stay near: it takes the one with the most room around it)
+    for (size_t k = 0; k < kShades.size(); ++k)
+      for (int i = 0; i < kHues; ++i) {
+        const float hue = 360.0f / kHues * static_cast<float>(i);
+        const Oklch c{kShades[k].L, kShades[k].C, wrap(own.h + hue)};
+        const float wide = room(c, kLightFar);
+        s.look(c, grey && k == 0 ? wide : std::min(wide, kFarApart), (grey ? 0.0f : hueApart(hue, 0.0f)) + kShadeCost * static_cast<float>(k));
+      }
+    return s.best;
+  };
+
+  // First who has a colour of his own, so that nobody who has none takes it.
+  std::vector<Oklch> out(shown.size());
+  for (const bool shares : {false, true})
+    for (const Who& w : all) {
+      if (w.shares != shares) continue;
+      const float apart = shares ? kFarApart : kApart, light = shares ? kLightFar : kLightNear;
+      const bool stays = !shares && w.own.C == 0.0f;  // (the one that is grey: no colour is that near to it)
+      Oklch c = w.own;
+      if (!stays && room(c, light) < apart) {
+        // Where it was before, a little closer is all right: a colour that stays is worth more. (Not one that is too far from its own now.)
+        const Oklch& m = w.known->moved;
+        const bool there = w.known->away && (shares || (hueApart(m.h, c.h) <= kOwnHue + 0.1f && std::fabs(m.L - c.L) <= kOwnLight + 1e-3f && m.C == c.C));
+        c = there && room(m, light) >= 0.6f * apart ? m : shares ? elsewhere(c) : aside(c);
+        w.known->moved = c, w.known->away = true;
+      }
+      out[w.at] = c;
+      placed.push_back(measured(c));
+    }
+  last_.assign(shown.begin(), shown.end());
+  said_ = std::move(out);
+  return said_;
 }
 
 }  // namespace pq::views::visualizer

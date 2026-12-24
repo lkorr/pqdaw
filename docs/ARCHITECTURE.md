@@ -1353,8 +1353,9 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   playing or not, also while the application is minimised: the print is a recording. Its panes follow playback and draw only
   while they are on the screen (`on_screen.h`, the one place that decides: `placed`, `onScreen` = `UiTree::shownPart`).
   `source_set.h`: who is shown (solo state, a split group, one
-  alone); `source_colours.h`: the tracks' hues pushed apart in OKLCH (up to ten of them also for red-green colour
-  blindness), with memory. `freq_axis.h`: the frequency axis and rules of both panes. `PrintPicture`: the spectrogram as one
+  alone); `source_colours.h`: a track's own colour; where two are too close (OKLCH; up to ten of them also for red-green
+  colour blindness) the later one moves by at most 18° of hue and 0.13 of lightness, and of tracks that share one all but
+  the first get hues of their own; back as soon as the reason is gone. `freq_axis.h`: the frequency axis and rules of both panes. `PrintPicture`: the spectrogram as one
   ring texture, a line per song column of the level in view and 384 rows across, so neighbours in the song are neighbours
   in the texture (no tiles, no seams) and zoom / scroll move one quad. `print_compose.h` composes a column: hue by the
   sources' powers to the 4th, brightness by the total over a floor that is higher in the lows, a gain per source and row (hover and outdated today, VS.4's EQ

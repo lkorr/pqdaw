@@ -75,7 +75,7 @@ struct Both {
       if (t.kind == doc::TrackKind::Master) return;
       VisualizerSource s;
       s.source = static_cast<uint32_t>(port.list.size());
-      s.track = t.id, s.name = t.name, s.rgb = 0x4BB416;
+      s.track = t.id, s.name = t.name, s.rgb = t.colour.rgb;
       if (parent != nullptr) s.parent = parent->id;
       s.group = t.kind == doc::TrackKind::Group, s.isReturn = t.kind == doc::TrackKind::Return;
       port.list.push_back(s);

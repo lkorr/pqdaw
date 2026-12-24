@@ -842,11 +842,7 @@ void VisualizerWindow::refresh() {
   for (const uint32_t i : shown_) shownTracks_.push_back(all[i].track);
   // (Everybody who has a name in the bar gets a colour with the others: they are side by side.)
   const std::vector<uint32_t> named = inBar();
-  std::vector<SourceColours::Source> tracks;
-  for (const uint32_t i : named) tracks.push_back({all[i].track, all[i].rgb});
-  const std::vector<Oklch> colours = colours_.assign(tracks);
-  shownColours_.clear();
-  for (const uint32_t i : shown_) shownColours_.push_back(colours[static_cast<size_t>(std::find(named.begin(), named.end(), i) - named.begin())]);
+  const std::vector<Oklch> colours = colourAll(named);
   std::vector<Legend::Item> items;
   for (size_t i = 0; i < named.size(); ++i) {
     const VisualizerSource& s = all[named[i]];

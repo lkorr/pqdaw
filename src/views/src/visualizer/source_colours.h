@@ -1,10 +1,16 @@
 #pragma once
 
-// VS.2: one colour per source, tellable apart. A source has its track's hue at an even lightness (OKLCH), so no source
-// looks louder than another by its colour; two that are too close move apart, the later one, to the nearest hue (else the
-// nearest paler or deeper shade) that is far enough from all the others. Who has a colour keeps it while others come and
-// go. Along the frequencies a source's colour runs slightly from deeper and earlier in hue (lows) to lighter and later
-// (highs): one recognisable colour, with depth. Pure maths; UI thread.
+// VS.2, VS.34: one colour per source: its track's own, as the arrangement and the mixer have it, and tellable apart in the
+// picture. In OKLCH, for the sources that are shown together, the longest known first:
+//   its own    Its track's colour, the lightness and the chroma only kept within what is seen on black and looks no louder than
+//              the others. Too close to another one it moves, by no more than kOwnHue and kOwnLight: it stays the colour that the
+//              user gave the track.
+//   shared     The tracks of a group often all have the group's. The longest known one keeps it. The others need a hue of their
+//              own, as shades of it would look like a level, and go as far as that takes (kFarApart). The same with several
+//              grey ones: the first stays grey.
+// Who had to move is back as soon as the reason is gone: shown alone, a track has its own colour. Until then it keeps the place
+// it moved to, whoever comes and goes. Along the frequencies a source's colour runs slightly from deeper and earlier in hue
+// (lows) to lighter and later (highs): one recognisable colour, with depth. Pure maths; UI thread.
 
 #include <array>
 #include <cstdint>
@@ -44,25 +50,34 @@ inline constexpr float kBlindWeight = 2.4f;
 // colours: a yellow one came out green).
 inline constexpr size_t kBlindMost = 10;
 
-inline constexpr float kApart = 0.075f;  // what two sources are kept apart by while there is room (about 30° of hue)
+inline constexpr float kApart = 0.075f;    // what two sources are kept apart by while there is room (about 30° of hue) …
+inline constexpr float kFarApart = 0.11f;  // … and one that has to leave its track's colour from all the others (about 40°)
+inline constexpr float kOwnHue = 18.0f;    // how far a source goes from its track's colour while nobody shares that: degrees …
+inline constexpr float kOwnLight = 0.13f;  // … and lightness
+// The colour a source has while nothing is in its way.
+Oklch ownColour(uint32_t rgb) noexcept;
 
 class SourceColours {
 public:
   struct Source {
     doc::TrackId track;
     uint32_t rgb = 0;
+    friend bool operator==(const Source&, const Source&) = default;
   };
-  // The colours of what is shown now, in its order.
+  // The colours of what is shown together now, in its order.
   std::vector<Oklch> assign(std::span<const Source> shown);
 
 private:
-  struct Given {
+  struct Known {
     uint32_t rgb = 0;
-    Oklch colour;
+    bool away = false;  // it had to leave its own colour at some time …
+    Oklch moved;        // … and went there
     uint64_t since = 0;
   };
-  std::map<doc::TrackId, Given> given_;  // every source that ever had one, so it gets it again
+  std::map<doc::TrackId, Known> known_;  // every source there ever was
   uint64_t clock_ = 0;
+  std::vector<Source> last_;  // what assign() was asked, and said: it is asked at every change of the song, mostly about the same
+  std::vector<Oklch> said_;
 };
 
 // The colour at height u (0: 20 Hz … 1: 20 kHz).

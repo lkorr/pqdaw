@@ -98,6 +98,7 @@ public:
   void endSolo() { solo_.end(); }  // the window closes
   bool soloLeft() const { return solo_.on() && soloElsewhere(); }  // nobody in the card is heard any more: it is about to end
   const std::string& within() const noexcept { return within_; }
+  const std::vector<Source>& sources() const noexcept { return sources_; }
 
   On on() const noexcept { return on_; }
   const HighlightTool& tool(On which) const noexcept { return which == On::Stereo ? stereoTool_ : songTool_; }

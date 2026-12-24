@@ -184,6 +184,7 @@ private:
   std::vector<uint32_t> silenced() const;  // the sources that are not heard because of a solo that was made in the card
   // While the pictures follow it: the card, about what they showed before; its list, and what the EQs do to that.
   bool showBeside(doc::TrackId t);  // a row of somebody they do not show: him alone. False: they do
+  std::vector<Oklch> colourAll(std::span<const uint32_t> named);  // shownColours_, and the card's; returns those of `named` (inBar)
   void tellCard();
   void weighCard();
   bool eqsMoved() const;  // of what is drawn, or of what the card is about
@@ -200,6 +201,8 @@ private:
     doc::TrackId container;
     VisualizerChain chain;            // (nothing is printed of it meanwhile)
     std::vector<uint32_t> shown;
+    std::vector<Oklch> colours;       // of `shown`
+    bool cut = false;                 // there are more
     SourceEqs eqs;
     bool goesIn(const VisualizerSource& s) const noexcept;  // VisualizerWindow::goesIn
   };

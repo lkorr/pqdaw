@@ -768,6 +768,47 @@ TEST_CASE("VS.19 solo: shown too: the pictures and the names follow it, the card
   CHECK(s.drawn() == kAll);
 }
 
+TEST_CASE("VS.19 solo: shown too: a track has one colour in the names and in the card; nobody beside it: its own") {
+  Card s;
+  // A second track in the Bass's colour, and the Pad.
+  s.track("Sub", 0x4BB416, doc::TrackKind::Audio);
+  s.print("Sub", 0.0, 16.0, column({{500.0f, -25.0f}}));
+  s.port.changed();
+  s.d.advance(0.1);
+  const auto inNames = [&](const std::string& name) {
+    for (const Legend::Item& i : s.w->legend().items())
+      if (i.name == name) return i.colour;
+    FAIL("no name " << name);
+    return Oklch{};
+  };
+  const auto inCard = [&](const std::string& name) {
+    for (const HighlightReadout::Source& i : s.card().sources())
+      if (i.name == name) return i.colour;
+    FAIL("no source " << name);
+    return Oklch{};
+  };
+  const Oklch sub = inNames("Sub"), own = ownColour(0x4BB416);
+  CHECK(inNames("Bass") == own);
+  CHECK(sub != own);
+  s.around(4.0, 8.0, 300.0f, 900.0f);
+  CHECK(inCard("Sub") == sub);
+  s.shows();
+  s.press("Sub");
+  CHECK(s.names() == "Sub");
+  CHECK(inNames("Sub") == sub);  // (the Bass is still in the card)
+  CHECK(inCard("Sub") == sub);
+  CHECK(inCard("Bass") == own);
+  s.press("Sub");
+  s.d.press("Escape");
+  // Soloed in the mixer he is alone in the window.
+  s.mixer("Sub");
+  CHECK(s.names() == "Sub");
+  CHECK(inNames("Sub") == own);
+  s.mixer("Sub");
+  CHECK(inNames("Sub") == sub);
+  CHECK(inNames("Bass") == own);
+}
+
 TEST_CASE("VS.19 solo: the switch acts at once, on and off, and never on a solo of the mixer") {
   Card s;
   s.name("Drums", true);
