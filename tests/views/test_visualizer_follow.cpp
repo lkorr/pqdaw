@@ -267,6 +267,20 @@ TEST_CASE("VS.33 follow: what is selected in the arrangement is what the Visuali
   b.header("Bass", mod::kCtrl);
   CHECK(b.selected() == "Keys Piano");
   CHECK(b.drawn() == "Piano Pads");
+  // Another one of them is worked on (a block of it clicked in the circuit: CV.2): all of them are still what is seen, and nothing is looked up.
+  b.header("Bass");
+  b.header("Piano", mod::kCtrl);
+  REQUIRE(b.drawn() == "Bass Piano");
+  REQUIRE(b.ctx.selectedTrack() == b.id("Bass"));
+  (void)b.refreshed();
+  b.ctx.setSelectedTracks(b.arr->selection().tracks, b.id("Piano"));
+  b.d.advance(0.1);
+  CHECK(b.ctx.selectedTrack() == b.id("Piano"));
+  CHECK(b.selected() == "Bass Piano");
+  CHECK(b.drawn() == "Bass Piano");
+  CHECK_FALSE(b.refreshed());
+  b.header("Drums", mod::kCtrl);  // selected in the arrangement again: the first one, as ever
+  CHECK(b.ctx.selectedTrack() == b.id("Drums"));
   // It opens on what is selected.
   b.header("Drums");
   b.close();

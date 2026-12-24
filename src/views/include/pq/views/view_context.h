@@ -1218,13 +1218,15 @@ public:
     uint64_t serial = 0;  // counts up with every press; 0: none yet
   };
   const DetailFocus& detailFocus() const noexcept { return detailFocus_; }
-  // The track the arrangement has selected (its first selected track; invalid: none). The control bar shows its tuning.
+  // The track that is worked on of those that are selected (invalid: none): the arrangement's first one, or the one whose block was clicked in
+  // the circuit since. The control bar shows its tuning.
   doc::TrackId selectedTrack() const noexcept { return selectedTrack_; }
   void setSelectedTrack(doc::TrackId t);  // … as the only one
-  // VS.33: every selected track, in the arrangement's order; the first one is selectedTrack(). Empty: none, and after another project
-  // was opened, until something is selected in it. kSelection says when either of them changed.
+  // VS.33: every selected track, in the arrangement's order. Empty: none, and after another project was opened, until something is selected in
+  // it. `one`: which of them (or which track in a group of them) is selectedTrack(); invalid: the first (and with no tracks it is
+  // the only one). kSelection says when either changed.
   const std::vector<doc::TrackId>& selectedTracks() const noexcept { return selectedTracks_; }
-  void setSelectedTracks(std::vector<doc::TrackId> tracks);
+  void setSelectedTracks(std::vector<doc::TrackId> tracks, doc::TrackId one = {});
   // MD.1 (docs/plans/MD.md; pq/views/depth_arcs.h): the MODULATION FOCUS — the cables whose depth arcs every knob they
   // reach shows (the circuit, opened panels, the Device view): the selected cable(s), or every cable out of a selected
   // block. Sorted, unique. Set by the view whose selection changed; notifies kModFocus (and bumps the serial the knobs'

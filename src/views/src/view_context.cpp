@@ -1951,13 +1951,14 @@ void ViewContext::setModulationFocus(std::vector<doc::WireId> wires) {  // MD.1
   notify(view_change::kModFocus);
 }
 
-void ViewContext::setSelectedTrack(doc::TrackId t) { setSelectedTracks(t.valid() ? std::vector{t} : std::vector<doc::TrackId>{}); }
+void ViewContext::setSelectedTrack(doc::TrackId t) { setSelectedTracks({}, t); }
 
-void ViewContext::setSelectedTracks(std::vector<doc::TrackId> tracks) {
-  const doc::TrackId first = tracks.empty() ? doc::TrackId{} : tracks.front();
-  const bool other = first != selectedTrack_;
+void ViewContext::setSelectedTracks(std::vector<doc::TrackId> tracks, doc::TrackId one) {
+  if (tracks.empty() && one.valid()) tracks = {one};
+  if (!one.valid() && !tracks.empty()) one = tracks.front();
+  const bool other = one != selectedTrack_;
   if (!other && tracks == selectedTracks_) return;
-  selectedTrack_ = first;
+  selectedTrack_ = one;
   selectedTracks_ = std::move(tracks);
   notify(view_change::kSelection);
   if (other) syncAutoArm();

@@ -501,6 +501,7 @@ TEST_CASE("CV.2 circuit window (real dispatch): only the tracks selected in the 
     CHECK(f.ctx.selectedTrack() == t);
     CHECK(bands() == std::vector<uint32_t>{one.value, two.value});
     CHECK(f.arr->selection().tracks.size() == 2);
+    CHECK(f.ctx.selectedTracks() == f.arr->selection().tracks);  // (for whoever shows all of them: the Visualizer)
   }
 
   // A press in the lane of one of them (the arrangement's editing, in the circuit) selects that track there: both stay.
