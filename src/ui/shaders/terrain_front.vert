@@ -8,7 +8,7 @@
 #include "terrain_common.glsl"
 #include "terrain_vertex.glsl"
 
-layout(location = 0) out vec2 vAt;             // height (0 the floor .. 1), the picture's row
+layout(location = 0) out vec3 vAt;             // height (0 the floor .. 1), the picture's row; the row its colour is read at (as rowLevel)
 layout(location = 1) out vec2 vHeight;         // of the two rows there
 layout(location = 2) out vec2 vAlpha;          // (may be below 0)
 layout(location = 3) out vec2 vLit;
@@ -48,7 +48,7 @@ void main() {
   vec2 a = up ? vAlpha : vAlpha.yx, h = up ? vHeight : vHeight.yx;  // (the lower row's, the higher one's)
   if (max(a.x, a.y) <= least) foot = top;
   else if (a.x < least) foot = max(foot, mix(h.x, h.y, (least - a.x) / (a.y - a.x)) - px);
-  vAt = vec2((gl_VertexIndex & 1) == 0 ? foot : top, at);
+  vAt = vec3((gl_VertexIndex & 1) == 0 ? foot : top, at, shadeRow(at));
   vec2 to;
   float z, w;
   project(F, heightOf(vAt.x), r1.w, to, z, w);

@@ -50,6 +50,8 @@ constexpr int kLooksUp = 8;                // … and as many places up each
 constexpr float kEqReach = 0.92f;          // ± kEqDb, of the box' half height
 constexpr float kFlatPerDb = kEqReach * turn::kHeight / static_cast<float>(TurnView::kEqDb);
 constexpr float kMaskDark = 0.72f;
+constexpr float kEach = 6.0f;             // so many bands at once have curves of their own in the front edge as strong as ever
+constexpr float kBack = 0.25f;            // from the front what was steps back behind what is (TerrainPicture::back)
 constexpr float kPlumb = 10.0f;            // logical px between a pointer and its place that need no line
 constexpr float kEndReach = 14.0f;         // logical px around an end of the front edge's curve that a filter is pulled in from …
 constexpr float kEndBelow = 4.0f;          // … and so far under it: what is seen there is the land
@@ -466,7 +468,7 @@ void TurnView::layFlat(double from) {
   if (b.pieces.empty() || pieces_.empty() || !(column_ > 0.0)) return;
   // Both are in the picture's ring at once. The flat one's columns are where Flat itself has them, whole rings away or not; the land's make
   // room for them, all together, where they would lie in the same places or too far off.
-  const auto place = [&](const Piece& p) { return std::pair{static_cast<int64_t>(std::floor((p.from + p.by) / column_)) + p.columns - 2, static_cast<int64_t>(std::ceil((p.to + p.by) / column_)) + p.columns + 2}; };
+  const auto place = [&](const Piece& p) { return std::pair{static_cast<int64_t>(std::floor((p.from + p.by) / column_)) + p.columns - 2 - LandEase::reach(per_), static_cast<int64_t>(std::ceil((p.to + p.by) / column_)) + p.columns + 2}; };
   const int64_t room = PrintPicture::roomFor(flatTicks_ / column_), ring = std::max<int64_t>(1, picture_.ring());
   Piece& flat = b.pieces.front();
   const auto fits = [&] {
@@ -608,8 +610,9 @@ bool TurnView::read(PrintPicture::Look look, double from, double to) {
   if (!on_ || !timed_ || t == nullptr || t->resources() == nullptr || rect().empty()) return false;
   // (what is in the box more than once, and in one place in the picture's ring, is asked for once)
   parts_.clear(), near_.clear();
+  const double before = static_cast<double>(LandEase::reach(per_)) * column_;  // (what the slices at the box' far edge look back to: else it is there or not as the box lay before)
   const auto take = [&](const Piece& p) {
-    const PrintPicture::Piece x{p.song(p.from), p.song(p.to), p.columns};
+    const PrintPicture::Piece x{p.song(std::max(p.from - before, p.begins)), p.song(p.to), p.columns};
     const auto had = std::find_if(parts_.begin(), parts_.end(), [&](const PrintPicture::Piece& y) { return y.shift == x.shift && x.from <= y.to && x.to >= y.from; });
     if (had == parts_.end()) parts_.push_back(x);
     else had->from = std::min(had->from, x.from), had->to = std::max(had->to, x.to);
@@ -629,8 +632,12 @@ bool TurnView::read(PrintPicture::Look look, double from, double to) {
   if (c.any()) {
     if (per_ > 0) {
       const double each = column_ * static_cast<double>(per_);
+      const double reach = static_cast<double>(LandEase::reach(per_)) * column_;
       for (const TickSpan& x : picture_.changes()) {
-        const auto change = [&](Slot& s) { s.stale = s.stale || (static_cast<double>(s.slice + 1) * each > x.from && static_cast<double>(s.slice) * each < x.to); };
+        ease_.forget(static_cast<int64_t>(std::floor(x.from / column_)), static_cast<int64_t>(std::ceil(x.to / column_)));
+        const auto change = [&](Slot& s) {
+          s.stale = s.stale || (static_cast<double>(s.slice + 1) * each > x.from && std::max(static_cast<double>(s.slice) * each - reach, static_cast<double>(s.part.first) * column_) < x.to);
+        };
         std::for_each(slots_.begin(), slots_.end(), change);
         if (beside_ != nullptr) std::for_each(beside_->slots.begin(), beside_->slots.end(), change);
       }
@@ -753,15 +760,22 @@ bool TurnView::pushOf(const Moves& m, double tick, float* db, Coat* coat) const 
   return true;
 }
 
-uint32_t TurnView::slice(int64_t n, float* out, Coat& coat) const {
-  alignas(32) std::array<uint16_t, kRows> most;
-  most.fill(0);
-  for (int64_t c = n * per_; c < (n + 1) * per_; ++c)
-    if (const uint16_t* h = picture_.heights(c); h != nullptr)
-      for (uint32_t r = 0; r < kRows; r += 16)
-        _mm256_store_si256(reinterpret_cast<__m256i*>(most.data() + r),
-                           _mm256_max_epu16(_mm256_load_si256(reinterpret_cast<const __m256i*>(most.data() + r)), _mm256_loadu_si256(reinterpret_cast<const __m256i*>(h + r))));
-  for (uint32_t r = 0; r < kRows; ++r) out[r] = static_cast<float>(most[r]) * (1.0f / 65535.0f);
+uint32_t TurnView::slice(int64_t n, float* out, Coat& coat, const LandEase::Part& part) const {
+  if (front_ < 1.0f) ease_.slice(picture_, n, part, out);
+  // From the front all slices stand in one plane, and what they are compared with is a curve of single columns: there they are as high as they
+  // were printed. (Noise at its average would have an outline 5 dB lower there.)
+  if (front_ > 0.0f) {
+    alignas(32) std::array<uint16_t, kRows> most{};
+    for (int64_t c = n * per_; c < (n + 1) * per_; ++c)
+      if (const uint16_t* h = picture_.heights(c); h != nullptr)
+        for (uint32_t r = 0; r < kRows; r += 16)
+          _mm256_store_si256(reinterpret_cast<__m256i*>(most.data() + r),
+                             _mm256_max_epu16(_mm256_load_si256(reinterpret_cast<const __m256i*>(most.data() + r)), _mm256_loadu_si256(reinterpret_cast<const __m256i*>(h + r))));
+    for (uint32_t r = 0; r < kRows; ++r) {
+      const float printed = static_cast<float>(most[r]) * (1.0f / 65535.0f);
+      out[r] = front_ < 1.0f ? mix(out[r], printed, front_) : printed;
+    }
+  }
   const double middle = (static_cast<double>(n) + 0.5) * column_ * static_cast<double>(per_);
   coat = {};
   Moves moves;
@@ -789,9 +803,14 @@ void TurnView::slices(const Piece& p, int64_t first, int64_t last) {
     batch_.clear();
   };
   picture_.lookAt(p.columns);
+  LandEase::Part part, older;  // (what lies over a seam isn't played before it, and what this pass printed not before what is left of the last one)
+  if (std::isfinite(p.begins)) part.first = std::max<int64_t>(0, static_cast<int64_t>(std::ceil(p.song(p.begins) / column_ - 1e-9)));
+  older.first = newest_ < std::numeric_limits<int64_t>::max() ? std::max(part.first, newest_ * per_) : part.first;
   for (int64_t n = first; n <= last; ++n) {
     const uint32_t slot = slotOf(p, n);
     Slot& s = slots_[slot];
+    const LandEase::Part here = LandEase::near(n < newest_ ? part : older, n, per_);
+    if (s.slice == n && (s.part != here || s.front != front_)) s.stale = true;
     if (slot == 0 || (s.slice == n && !s.stale)) flush();
     if (s.slice == n && !s.stale) continue;
     if (batch_.empty()) begin = slot;
@@ -799,8 +818,9 @@ void TurnView::slices(const Piece& p, int64_t first, int64_t last) {
     batch_.resize(base + kTerrainCols, 0.0f);
     float* out = batch_.data() + base;
     Coat coat;
-    s = {n, false, slice(n, out, coat)};
+    s = {n, false, slice(n, out, coat, here), here, front_};
     land_.put(slot, out);
+    for (uint32_t r = 0; r < kRows; ++r) out[r] = terrainSlope(out[r], front_ >= 1.0f ? 0u : ease_.tints()[r]);
     const bool shaped = !shape_.empty();
     std::array<bool, kMaskCells> lit{};
     if (shaped && !std::exchange(cut, true))
@@ -1222,7 +1242,9 @@ bool TurnView::prepare(TexturePool* images) {
     for (Slot& x : slots_) x = {};
     if (beside_ != nullptr)
       for (Slot& x : beside_->slots) x = {};
+    (void)read(PrintPicture::Look::None);  // (they look back over other columns)
   }
+  if (ease_.set(picture_.high(), per_, column_ / ticksPerSecond(now_))) allStale();
   readShape();
   readEq();
   if (motion_ != nullptr)
@@ -1296,6 +1318,8 @@ bool TurnView::layRows(Around& out) {
   };
   const auto first = [&](const Piece& p, double from) { return std::max<int64_t>(0, static_cast<int64_t>(std::floor(p.song(from) / each - 0.5))); };
   const auto last = [&](const Piece& p, double to) { return static_cast<int64_t>(std::floor(p.song(to) / each + 0.5)); };
+  if (const size_t k = pieceAt(now_); k > 0 || (whole && !unseen)) newest_ = static_cast<int64_t>(std::floor(pieces_[k].song(now_) / each));
+  else newest_ = std::numeric_limits<int64_t>::max();
   if (!flat_) sheets_.clear();
   for (const Piece& p : pieces_)
     p.left([&](double from, double to) {
@@ -1466,6 +1490,8 @@ bool TurnView::draw(const Around& of) {
   pic.ground[2] = static_cast<float>(blueOf(kGround)) / 255.0f * lift;
   pic.lift = 0.85f * away_ * (1.0f - 0.5f * front_);
   pic.thin = front_;
+  pic.back = wall_ ? kBack * front_ : 0.0f;
+  pic.risen = std::min(1.0f, 2.0f * away_) * (1.0f - front_);  // (sooner than it turns, or it goes dark on the way)
   pic.lit = kMaskDark * dark * away_;
   const bool bands = motion_ != nullptr && eq_;
   if (bands || picture_.marked()) {  // where dynamic bands work, in their colours; the marks, in theirs
@@ -1837,19 +1863,28 @@ void TurnView::paintEq(PaintContext& ctx, float alpha) {
     p.series(pts_, 2.6f, mulAlpha(kGround, 0.35f));
     p.series(pts_, 1.0f, mulAlpha(m, 0.5f));
   }
+  // Each band by itself. Where more than kEach do something at once they step back, or their lines are a tangle; but for those the hand is at, which
+  // are drawn over the others.
+  size_t there = 0;
+  for (uint32_t i = 0, a = 0, b = 0; i < eq_->bands.size(); ++i) there += eq_->bands[i].active && panel::bandSpan(bandDb_[i], a, b) ? 1u : 0u;
+  const float many = std::min(1.0f, kEach / static_cast<float>(std::max<size_t>(there, 1))), lines = std::max(0.35f, std::sqrt(many));
   if (eq_->active && (eq_->bands.size() > 1 || !totalFull_.empty()))
-    for (uint32_t i = 0; i < eq_->bands.size(); ++i) {
+    for (uint32_t k = 0; k < 2 * eq_->bands.size(); ++k) {
+      const auto i = static_cast<uint32_t>(k % eq_->bands.size());
+      const doc::DeviceId id = eq_->bands[i].id;
       uint32_t a = 0, b = 0;
-      const bool sel = eq_->bands[i].id == selected;
+      const bool sel = id == selected, at = sel || id == hover_ || id == dragged_;
+      if (at != (k >= eq_->bands.size())) continue;
+      const float line = at ? 1.0f : lines, fill = at ? 1.0f : many;
       const Rgba c = panel::bandColour(i);
       if (eq_->bands[i].active && panel::bandSpan(bandFull_[i], a, b)) {  // (none of a band that does not answer to the sound)
         put(bandFull_[i], a, b);
-        panel::paintBandLine(p, pts_, std::span<const float>(bandFull_[i]).subspan(a, b - a), mulAlpha(c, 0.55f), sel, dev_, cols_);
+        panel::paintBandLine(p, pts_, std::span<const float>(bandFull_[i]).subspan(a, b - a), mulAlpha(c, 0.55f * line), sel, dev_, cols_);
       }
       if (!eq_->bands[i].active || !panel::bandSpan(bandDb_[i], a, b)) continue;
       put(bandDb_[i], a, b);
-      fillBetween(p, pts_, base_, mulAlpha(c, panel::bandFill(sel)), mulAlpha(c, panel::kBandFill0), dev_, cols_, idx_);
-      panel::paintBandLine(p, pts_, std::span<const float>(bandDb_[i]).subspan(a, b - a), c, sel, dev_, cols_);
+      fillBetween(p, pts_, base_, mulAlpha(c, fill * panel::bandFill(sel)), mulAlpha(c, fill * panel::kBandFill0), dev_, cols_, idx_);
+      panel::paintBandLine(p, pts_, std::span<const float>(bandDb_[i]).subspan(a, b - a), mulAlpha(c, line), sel, dev_, cols_);
     }
   put(total_, 0, kCurvePoints);
   fillBetween(p, pts_, base_, mulAlpha(m, panel::kTotalFill), mulAlpha(m, panel::kTotalFill0), dev_, cols_, idx_);
@@ -2845,7 +2880,8 @@ void TurnView::paintTool(PaintContext& ctx, float alpha) {
   }
   if (nearest < std::numeric_limits<float>::max()) {
     const Vec2 plumb[2] = {*pointer_, view_(F, H, T)};
-    if (std::hypot(plumb[1].x - plumb[0].x, plumb[1].y - plumb[0].y) > kPlumb * m.scale) {
+    const auto far = [&](Vec2 to) { return std::hypot(to.x - plumb[0].x, to.y - plumb[0].y) > kPlumb * m.scale; };
+    if (far(plumb[1]) && far(view_(F, land_.cloth(F, T), T))) {  // (round a hand on a ridge the ring lies lower, and the hand is on the land)
       strokePolyline(ctx.dl, plumb, rgba(0, 0, 0, 90), 3.0f * m.scale);
       strokePolyline(ctx.dl, plumb, rgba(255, 255, 255, 120), m.scale);
       ctx.dl.addCircleFilled(plumb[1], 2.5f * m.scale, rgba(255, 255, 255, 190));

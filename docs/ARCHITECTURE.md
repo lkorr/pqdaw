@@ -1589,6 +1589,15 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   Threshold of a new line or stroke of it (`thresholdFor`: half the Gain at the loud moments, nothing at a typical one). Strokes: `edit_eq_brush.h` "DYNAMIC"; which band
   one goes into is `suits()` there: drawing never takes over what the strip does not show, moving never changes anything but place (a band just
   like its own, else a copy of it: `PaintBandEdit::like`).
+- **The land's heights (VS.30: `land_ease.h`)** are not the prints' peaks but what the analysis can tell: in the lows a hit has a slope after it
+  as long as its window, in the highs noise is as high as it is on average, and a tone keeps its peak. Nothing gets lower or comes earlier, and a
+  dip of up to 6 dB from slice to slice (`kDip`: a short gap in a note) is as deep as it was printed; near by, under 3 columns a slice, the slope is
+  steeper (`kNear`). A slice looks back 12 columns and two slices,
+  never over a seam or into another pass, and the box asks the picture for those columns too. What is slope and no print has no colour in the picture:
+  it goes with the height (`terrainSlope`: 4 bits a channel in the whole part of a level), that of the cell it comes from, before any mark.
+  Where the picture is darker than the land is high the two are weighed by how bright the picture is there (`sloped`), so what was printed stays as it is.
+  In Front nothing is eased (on the way there less and less, every slice anew in every frame): all slices stand in one plane there, beside a
+  curve of single columns. The light makes nothing brighter than its colour where there is no height: the empty ground stays as dark as it is.
 - **Time in the land (VS.23, VS.31: `LandTime`, `TurnView::Piece`, `hear`)**: behind now lies what was heard, in its order: over a loop's seam the
   box goes on without a jump. Each place of the song is there once, where it was heard last; its older places are empty floor. Up to now
   only what this pass has printed is drawn, at the front edge and behind it, so a silent pass shows nothing of the one before it. "Ahead"
@@ -1627,6 +1636,10 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   the plane has not). Where the land is seen through the raised front edge the pointer is on the land, but for a strip along the curve. A slot of the terrain's ring is one line of 384 gains, worked out and uploaded once until the EQ is
   another one there. Over a loop's seams and over what comes (Ahead) it is laid in the land's own stretches (`EqPlane::Part`), in the same
   slots, and is as see-through before now as the land is there.
+  With 20 or 30 bands it stays readable (VS.30): the plumb lines together have no more light than the 8 strongest would (`plane::thin`), and from the
+  7th band on in the front edge each one's own curve and fill step back, but not those of the selected band and the one the hand is at, which are drawn last.
+- **What was, in Front (VS.30: `TerrainPicture::back`)**: behind the front wall the land is nearer the ground and greyer (`kBack`), so that it
+  doesn't outshine what is; what is marked on it is as bright as ever. Turned out of Front it comes back; without a front wall it is never so.
 - **Tilt (VS.43: `RowHeights`, print_compose.h)**: the heights of 3D and Front (`PrintPicture::high()`) have a law of their own, apart from the
   picture's brightness: a dB is as high in every row, tilted by a slope in an analyzer's dB an octave (3: pink noise is level, and a tone is as
   high at every frequency) about `kPivotHz`, with a soft shoulder over full scale, so a loud low keeps its peak. Where the picture is black

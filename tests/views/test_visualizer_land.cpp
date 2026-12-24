@@ -2520,8 +2520,19 @@ TEST_CASE("visualizer marks: every track keeps its colour in the picture, on the
   for (const char* view : {"flat", "turned"}) {
     s.to(view);
     s.w->setMarks(MarkLook::Off);
-    s.settle(0.3);
+    // The grey and the beige track have the colour that two others blend to where they meet: theirs is only what they have there when they are
+    // shown alone.
+    std::vector<Image> only(who.own.size());
+    for (size_t i = 0; i < only.size(); ++i) {
+      if (Whose::of(who.own[i], 1.0f).C > 0.08f) continue;
+      s.alone(who.names[i].c_str());
+      s.d.leave();
+      s.settle(2.0);
+      only[i] = s.picture();
+      s.alone(who.names[i].c_str());
+    }
     s.d.leave();
+    s.settle(2.0);
     const Image off = s.picture();
     for (const MarkLook look : {MarkLook::Cloud, MarkLook::Outline}) {
       s.w->setMarks(look);
@@ -2538,6 +2549,10 @@ TEST_CASE("visualizer marks: every track keeps its colour in the picture, on the
           const Oklch was = Whose::of(rgba(a[0], a[1], a[2])), is = Whose::of(rgba(b[0], b[1], b[2]));
           const auto [i, away, next] = who.nearest(was);
           if (away > 0.05f || away > 0.33f * next) continue;  // (a blend of two, a rule, a curve: it did not say whose it is before either)
+          if (const Image& o = only[i]; !o.rgba.empty()) {
+            const uint8_t* const c = o.pixel(static_cast<uint32_t>(x), static_cast<uint32_t>(y));
+            if (2 * std::max({c[0], c[1], c[2]}) < std::max({a[0], a[1], a[2]}) || who.nearest(Whose::of(rgba(c[0], c[1], c[2]))).first != i) continue;
+          }
           moved[i].push_back(Whose::turned(was, is));
           kept[i] += who.nearest(is).first == i ? 1 : 0;
         }

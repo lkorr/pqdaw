@@ -81,6 +81,10 @@ struct Plumb {
 // Where the hills and dents of `db` (lines of `cells` dB each) are at their most: one for each; for those that run on over several of the lines
 // `at` (rising), one at each of them. What comes back within `gap` lines is the same one still (a dynamic band's, from beat to beat).
 void plumbs(std::span<const float> db, uint32_t cells, std::span<const uint32_t> at, uint32_t gap, std::vector<Plumb>& out);
+// Under many strokes the lines are no forest: all of them together have no more light than the kPlumbs strongest would, and what is well below the
+// last of those has none. `is`: T and light of each (lay()); `scratch`: room.
+inline constexpr size_t kPlumbs = 8;
+void thin(std::span<const Plumb> of, std::span<std::array<float, 2>> is, std::vector<float>& scratch);
 
 // How many bars lie from one rib to the next, and how much there is of those halfway. `px`: a bar on the screen; `least`: ribs are never closer.
 inline constexpr int64_t kMostApart = 1024;
@@ -206,6 +210,7 @@ private:
   std::vector<plane::Plumb> plumbs_;
   std::vector<int64_t> plumbOf_, plumbKey_;  // version_ and the slices they were found in
   std::vector<std::array<float, 2>> plumbIs_;  // … now: T, how strong
+  std::vector<float> plumbBy_;
   std::vector<Part> parts_;
   Frame of_;  // (its parts: parts_)
 };

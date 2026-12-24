@@ -89,7 +89,8 @@ struct PrintLayer {
 extern const uint8_t kNoLevels[kRows];
 
 // At most 64 layers. Returns how many source × 8-row cells it took (what the work is measured in).
-uint32_t composeColumn(const PrintLayer* layers, uint32_t count, uint32_t* texels, uint16_t* heights = nullptr, const RowHeights* by = nullptr) noexcept;  // (heights: by `by`)
+// `heights`: by `by`. `colours`: the cells' own before brightness and chroma, RGB8 (where nothing counts they stay as they are).
+uint32_t composeColumn(const PrintLayer* layers, uint32_t count, uint32_t* texels, uint16_t* heights = nullptr, const RowHeights* by = nullptr, uint32_t* colours = nullptr) noexcept;
 
 // VS.4b: the same in two steps, for what is done to all sources TOGETHER after they were printed (the master's EQ): it changes
 // how bright a cell is, never its colour, so while it changes only the second step runs again, whatever the number of sources.

@@ -108,6 +108,13 @@ inline float terrainMark(bool lit, float strength, uint32_t tint, float field = 
   const auto s = static_cast<uint32_t>(std::clamp(strength, 0.0f, 1.0f) * 255.0f + 0.5f), f = static_cast<uint32_t>(std::lround(std::clamp(field, -1.0f, 1.0f) * 511.0f)) & 1023u;
   return static_cast<float>((lit ? 1u : 0u) + 2u * (s + 256u * (tint % kTerrainTints + 16u * (f + (broken ? 1024u : 0u)))));  // (whole numbers below 2^24: exact)
 }
+// VS.30: a level of a slot with the colour its slope has (RGB8; 0: none) where its picture is darker than it is high: in the whole part, 4 bits
+// a channel, the level behind the point, to 1 / 4096. (≤ 1: a level alone.)
+inline float terrainSlope(float level, uint32_t rgb) noexcept {
+  const auto four = [&](int shift) { return ((rgb >> shift & 255u) * 15u + 127u) / 255u; };
+  const uint32_t c = four(0) + 16u * (four(8) + 16u * four(16));
+  return c < 2 ? level : static_cast<float>(c) + std::min(level, 4095.0f / 4096.0f);
+}
 // A colour (0 … 1) in such a cell of a curve's slot (TerrainCurve::kCells).
 inline float terrainColour(float r, float g, float b) noexcept {
   const auto byte = [](float v) { return static_cast<uint32_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
@@ -137,6 +144,10 @@ struct TerrainPicture {
   float ground[3] = {0.0f, 0.0f, 0.0f};  // under what is transparent in it
   float lift = 0.0f;              // how much its dark parts are brightened (0: not): the height says how loud it is, the colour whose it is
   float thin = 0.0f;              // how see-through its low parts are: seen along the ground, all rows end at the least there ever was
+  // VS.30: how much what is darker than it is high is filled up with the colour of the cell its height comes from (terrainSlope), and how much
+  // softer its light is.
+  float risen = 0.0f;
+  float back = 0.0f;              // how far it steps back behind the front wall: so much of its colour is the ground's, the rest is greyer; not its coat
   float lit = 0.0f;               // how much darker everything outside the lit patch is (0: there is none)
   float ruleAlpha = 0.0f, barAlpha = 0.0f, wallAlpha = 1.0f;
   float tint = 0.0f;              // how much a coated part takes on its colour (0: not at all)

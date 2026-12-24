@@ -95,6 +95,7 @@
 #include "eq_marks.h"
 #include "eq_plane.h"
 #include "highlight_tool.h"
+#include "land_ease.h"
 #include "land_time.h"
 #include "pointer_box.h"
 #include "pq/ui/controls.h"
@@ -213,9 +214,11 @@ public:
     std::array<float, kMaskCells> field{};     // what the marks' lines are drawn from (EqMarks::OnLand)
     std::array<uint8_t, kMaskCells> broken{};
   };
-  // Slice `n`: its heights, kRows of 0 … 1: its columns' peaks, pushed down; its coat. Returns what the dynamic bands did there
-  // (Moves::key).
-  uint32_t slice(int64_t n, float* heights, Coat& coat) const;
+  // Slice `n`: its heights, kRows of 0 … 1: its columns' peaks, eased (land_ease.h; the less the further it is turned to the front), pushed
+  // down; its coat. Returns what the dynamic bands did there (Moves::key).
+  uint32_t slice(int64_t n, float* heights, Coat& coat, const LandEase::Part& part = {}) const;
+  // Whose colour the slopes in the last one have, RGB8 (LandEase::tints). Not in Front: there are none.
+  const std::array<uint32_t, kRows>& tints() const noexcept { return ease_.tints(); }
 
   // ---- tests ----
   // The song's stretch in the box, and now.
@@ -295,6 +298,8 @@ private:
     int64_t slice = std::numeric_limits<int64_t>::min();
     bool stale = true;
     uint32_t moved = 0;        // what the dynamic bands did there, as a number (Moves::key)
+    LandEase::Part part;       // the columns there are before it
+    float front = 0.0f;        // how far it was turned to the front
   };
   struct Moves {
     std::array<BandMove, doc::kMaxBandsPerChain> all;
@@ -512,6 +517,8 @@ private:
   bool wall_ = false;                 // now is in the box
   turn::Lens view_;
   turn::Across across_;
+  mutable LandEase ease_;             // (what it made is kept)
+  int64_t newest_ = std::numeric_limits<int64_t>::max();  // from this slice of the song on the land has what an earlier pass printed
 
   EqPlane plane_;                     // VS.25
   std::vector<doc::PaintBand> answers_;  // the dynamic bands in it

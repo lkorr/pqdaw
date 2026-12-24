@@ -21,16 +21,36 @@ float betweenRows(float row) {
   float x = clamp(row - 0.5, 0.0, u.pic0.x - 1.0), n = floor(x + 0.5);
   return abs(x - n) < 0.501 * abs(u.pic0.w - u.pic0.z) / float(N - 1) ? n : x;
 }
+// VS.30: … and the row its colour is read at: that of its height, so a crest is as bright as it was printed. As the land leaves Flat (nothing is
+// brightened yet) it is still the picture.
+float shadeRow(float row) { return mix(row, betweenRows(row) + 0.5, min(1.0, 2.4 * u.level.x)); }
+// VS.30 (ui::terrainSlope): a slot's height, and the colour of its slope times how high it is, that.
+float levelIn(float v) { return v > 1.0 ? fract(v) : v; }
+vec4 slopeIn(float v) {
+  if (v < 2.0) return vec4(0.0);
+  int c = int(v);
+  return vec4(vec3(float(c & 15), float((c >> 4) & 15), float(c >> 8)) / 15.0, 1.0) * fract(v);
+}
 // A slot's heights at a row of the picture, between the middles of its two nearest ones.
 float rowLevel(int slot, float row) {
   float x = betweenRows(row);
   int a = int(x), b = min(a + 1, int(u.pic0.x) - 1);
-  return mix(texelFetch(levels, ivec2(a, slot), 0).r, texelFetch(levels, ivec2(b, slot), 0).r, x - float(a));
+  return mix(levelIn(texelFetch(levels, ivec2(a, slot), 0).r), levelIn(texelFetch(levels, ivec2(b, slot), 0).r), x - float(a));
 }
 float rowLevelAt(vec3 s, float row) {
   float v = rowLevel(int(s.x + 0.5), row);
   if (s.z != 0.0) v = mix(v, rowLevel(int(s.y + 0.5), row), s.z);
   return clamp(v, 0.0, 1.0);
+}
+vec4 rowSlope(int slot, float row) {
+  float x = betweenRows(row);  // (as rowLevel)
+  int a = int(x), b = min(a + 1, int(u.pic0.x) - 1);
+  return mix(slopeIn(texelFetch(levels, ivec2(a, slot), 0).r), slopeIn(texelFetch(levels, ivec2(b, slot), 0).r), x - float(a));
+}
+vec3 rowSlopeAt(vec3 s, float row) {
+  vec4 c = rowSlope(int(s.x + 0.5), row);
+  if (s.z != 0.0) c = mix(c, rowSlope(int(s.y + 0.5), row), s.z);
+  return c.rgb / max(c.a, 1e-4);
 }
 // What is left of a slot after its rows, spread over all of them (ui::terrainMark; of a curve's slot: how strong it is there).
 float restAt(vec3 s, float row) {

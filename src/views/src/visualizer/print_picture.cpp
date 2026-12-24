@@ -161,12 +161,19 @@ void PrintPicture::setSlope(float slope) {
   ++looks_;
 }
 
+// The mixes go. Columns that look the same without them are not composed again: they keep whose colour their heights have (colours()).
+void PrintPicture::unmix() {
+  for (size_t i = 0; i < ring_.size(); ++i)
+    if (ring_[i].mixed && ring_[i].high) std::copy_n(mixColours_.data() + i * kRows, kRows, colours_.data() + i * kRows);
+  mixLevels_ = {}, mixColours_ = {};
+}
+
 void PrintPicture::setAll(RowGainPtr now) {
   if (now == all_) return;
   const TickSpan span = differs(all_.get(), now.get());
   all_ = std::move(now);
   if (!mixes()) {
-    mixLevels_ = {}, mixColours_ = {};
+    unmix();
     for (Column& c : ring_) {
       c.mixed = false;
       if (!std::exchange(c.lit, true)) c.looks = 0;  // (a mark went just before: there is nothing left to light it from)
@@ -232,7 +239,7 @@ void PrintPicture::setChain(Chain chain) {
   }
   if (sums != summed())
     for (Shown& s : shown_) makeColours(s);
-  if (!mixes()) mixLevels_ = {}, mixColours_ = {};
+  if (!mixes()) unmix();
   if (chain_.in == Chain::kNone) marks_ = {};
   forgetLost();
   for (Column& c : ring_) c.mixed = false, c.lit = true;
@@ -251,6 +258,7 @@ void PrintPicture::keepHeights(bool on) {
   if (std::exchange(high_, on) == on || !on) return;  // (off: what is there stays for the next time)
   if (heights_.size() != ring_.size() * kRows) {
     heights_.assign(ring_.size() * kRows, 0);
+    colours_ = AlignedBuffer<uint32_t>(ring_.size() * kRows);
     for (Column& c : ring_) c.high = false;
   }
   for (Column& c : ring_) {
@@ -615,7 +623,7 @@ PrintPicture::Change PrintPicture::sync(ui::TexturePool* pool, PrintStore& store
   }
   if (const size_t need = ringFor(high - low); need > ring_.size()) {
     ring_.assign(need, Column{});
-    if (high_) heights_.assign(need * kRows, 0);
+    if (high_) heights_.assign(need * kRows, 0), colours_ = AlignedBuffer<uint32_t>(need * kRows);
   }
   if (pool != nullptr && pool->attached()) {
     if (pool_.get() != pool || texture_ == 0 || textureColumns_ != ring_.size()) {
@@ -871,7 +879,7 @@ uint32_t PrintPicture::compose(const PrintStore& store, const PrintStore::View& 
     }
     if (!mixes()) {
       at(node).high = high_;
-      cells += composeColumn(layers_.data(), sounding, texels_.data() + place * kRows, heightsAt(node), &by_) + kColumnCells;
+      cells += composeColumn(layers_.data(), sounding, texels_.data() + place * kRows, heightsAt(node), &by_, high_ ? colours_.data() + slotOf(node) * kRows : nullptr) + kColumnCells;
       if (chain_.in != Chain::kNone) SumMixer::hatch(marks_.data() + slotOf(node) * kRows, node, texels_.data() + place * kRows);
       continue;
     }

@@ -12,6 +12,7 @@ layout(location = 4) in vec4 vCoat;     // its colour times its strength, its st
 layout(location = 6) in vec2 vField;    // VS.17
 layout(location = 7) in float vOver;    // VS.25
 layout(location = 5) flat in vec3 vNear;  // the only rule that can be near; the picture's lines that are its part's
+layout(location = 8) in vec3 vSlope;    // VS.30
 layout(location = 0) out vec4 outColor;
 
 // A fixed key light, up-left-front in view space; n: the normal there, facing the viewer. A face turned away from the viewer is lit
@@ -20,6 +21,10 @@ layout(location = 0) out vec4 outColor;
 // blend toward full-bright emissive.
 float litBy(vec3 n, bool behind, float level) {
   float lit = (0.35 + 0.75 * max(0.0, dot(n, vec3(-0.38, 0.62, 0.69)))) * (behind ? 1.0 - 0.45 * u.look.x : 1.0);
+  if (pictured()) {  // (VS.30; brighter than its own colour only as it is high: the empty ground stays as dark as it is, a slope's foot gets no paler)
+    float up = 0.30 + 0.82 * max(0.0, dot(n, vec3(-0.50, 0.66, 0.56)) + 0.2);
+    lit = mix(lit, (min(up, 1.0) + max(up - 1.0, 0.0) * min(1.0, 1.25 * level)) * (behind ? 0.7 : 1.0), u.pic3.w);
+  }
   lit = 1.0 + (lit - 1.0) * u.look.x;
   return lit + (u.look.y - lit) * level * level;
 }
@@ -51,14 +56,21 @@ vec4 ofPicture() {
   // (The front wall is a cut through the ground: what sounds there now has curves of its own, and may not be in the picture yet.)
   bool cut = pc.mode == 1 && pc.row == int(u.line2.w);
   float a = max(0.0, vShade.w * (pc.mode == 1 ? u.look.z : 1.0) - taken());
-  vec3 base = cut ? u.ground.rgb : pictureAt(vPicture.xy, fwidth(vPicture.x), vNear.yz), col = base;
+  vec3 base = cut ? u.ground.rgb : pictureAt(vec2(vPicture.x, vShade.x), fwidth(vPicture.x), vNear.yz);
+  vec4 coat = vCoat;
+  if (u.pic3.w > 0.0 && !cut) {  // (VS.30; what was not printed is hardly marked: a coat over so little light would turn it, and it is its track's)
+    float made;
+    base = mix(base, sloped(base, vSlope, vShade.y, made), u.pic3.w);
+    coat *= 1.0 - 0.6 * made * u.pic3.w;
+  }
+  vec3 col = base;
   if (u.look.x > 0.0 || u.look.y != 1.0) {  // (from the front there is no light on it)
     bool behind = vTop == 0 ? vNormal.z < 0.0 : gl_FrontFacing != (vTop > 0);
     vec3 n = behind ? -vNormal : vNormal;
     col = inLight(col, litBy(normalize(vec3(n.xy, max(n.z, 1e-3 * length(n)))), behind, vShade.y));
   }
   if (vTop == 0) col = mix(col, base * 0.10, vShade.z);
-  col = coated(col, vCoat);
+  col = coated(vTop == 0 ? col : steppedBack(col), coat, col);
   if (u.field.x > 0.0 && vTop != 0) col = u.field.y > 0.0 ? veiled(col, vNormal) : withLine(col, vPicture.z);
   if (u.sheet3.z * u.sheet0.w > 0.0 && vTop != 0) {  // VS.25: the shade of what stands over it, with a hint of its colour
     float s = hazeOf(vOver) * u.sheet3.z * u.sheet0.w, most = max(col.r, max(col.g, col.b));

@@ -20,7 +20,7 @@ layout(set = 0, binding = 2, std140) uniform View {
   vec4 pic2;        // how dark outside the lit patch, the rules' alpha, the bar lines', how many rows the terrain has
   vec4 ground;      // under it; w: 1 when there is a picture
   vec4 rules[4];    // the picture's rows with a rule (< 0: none)
-  vec4 pic3;        // how much a coated part takes on its colour; 1 / its rows, 1 / (its lines + 2)
+  vec4 pic3;        // how much a coated part takes on its colour; 1 / its rows, 1 / (its lines + 2); how much of the slopes' colour there is
   vec4 tints[10];   // the coats' colours
   // VS.17 (ui::TerrainPicture::Field): what lies on it:
   vec4 field;       // how strong it is (0: there is none), 1: a veil (else a line at a half), the line's px, its dash (bars)
@@ -33,7 +33,7 @@ layout(set = 0, binding = 2, std140) uniform View {
   vec4 sheet4;      // 1 / the rows from line to line along time, how many across it to a bar, its edges
   vec4 sheetAbove, sheetBelow;  // its colours; w: T of its two ends
   vec4 sheetFlat;   // … ; its fade before the front wall
-  vec4 sheet5;      // the room for what goes further, up, down
+  vec4 sheet5;      // the room for what goes further, up, down; w: how far a picture steps back (TerrainPicture::back)
 } u;
 // How far from flat it looks (0 … 1): a dB or two are told from none, while the height stays even.
 float muchOf(float db) { return 1.0 - exp(-pow(abs(db) * u.sheet1.z, 0.75)); }

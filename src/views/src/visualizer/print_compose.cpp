@@ -135,6 +135,10 @@ __forceinline uint32_t eachRows(const PrintLayer* layers, uint32_t count, Put&& 
   return taken;
 }
 
+__forceinline __m256i rgb8(const Cells& c) noexcept {
+  return _mm256_or_si256(_mm256_cvtps_epi32(c.red), _mm256_or_si256(_mm256_slli_epi32(_mm256_cvtps_epi32(c.green), 8), _mm256_slli_epi32(_mm256_cvtps_epi32(c.blue), 16)));
+}
+
 // The texels of 8 cells from row r on: log2 of their power, and their colour. Their heights too, if asked for.
 __forceinline __m256i lit(const Tables& t, uint32_t r, __m256 level, __m256 red, __m256 green, __m256 blue, uint16_t* heights, const RowHeights* by) noexcept {
   const __m256 zero = _mm256_setzero_ps(), one = _mm256_set1_ps(1.0f), full = _mm256_set1_ps(255.0f);
@@ -181,14 +185,17 @@ RowHeights::RowHeights(float slope) noexcept : slope_(slope) {
   }
 }
 
-uint32_t composeColumn(const PrintLayer* layers, uint32_t count, uint32_t* texels, uint16_t* heights, const RowHeights* by) noexcept {
+uint32_t composeColumn(const PrintLayer* layers, uint32_t count, uint32_t* texels, uint16_t* heights, const RowHeights* by, uint32_t* colours) noexcept {
   assert(heights == nullptr || by != nullptr);
   const Tables& t = tables();
   const __m256 tiny = _mm256_set1_ps(kTiny);
   const auto at = [&](uint32_t r) noexcept { return reinterpret_cast<__m256i*>(texels + r); };
   return eachRows<false>(
       layers, count,
-      [&](uint32_t r, const Cells& c) noexcept { _mm256_storeu_si256(at(r), lit(t, r, fastLog2(_mm256_max_ps(c.power, tiny)), c.red, c.green, c.blue, heights, by)); },
+      [&](uint32_t r, const Cells& c) noexcept {
+        _mm256_storeu_si256(at(r), lit(t, r, fastLog2(_mm256_max_ps(c.power, tiny)), c.red, c.green, c.blue, heights, by));
+        if (colours != nullptr) _mm256_storeu_si256(reinterpret_cast<__m256i*>(colours + r), rgb8(c));
+      },
       [&](uint32_t r) noexcept {
         _mm256_storeu_si256(at(r), _mm256_setzero_si256());
         if (heights != nullptr) _mm_storeu_si128(reinterpret_cast<__m128i*>(heights + r), _mm_setzero_si128());
@@ -205,8 +212,7 @@ uint32_t mixColumn(const PrintLayer* layers, uint32_t count, uint16_t* levels, u
         v = _mm256_and_ps(_mm256_min_ps(_mm256_max_ps(v, one), most), _mm256_cmp_ps(c.power, zero, _CMP_GT_OQ));
         const __m256i n = _mm256_cvtps_epi32(v);
         _mm_storeu_si128(reinterpret_cast<__m128i*>(levels + r), _mm_packus_epi32(_mm256_castsi256_si128(n), _mm256_extracti128_si256(n, 1)));
-        const __m256i rgb = _mm256_or_si256(_mm256_cvtps_epi32(c.red), _mm256_or_si256(_mm256_slli_epi32(_mm256_cvtps_epi32(c.green), 8), _mm256_slli_epi32(_mm256_cvtps_epi32(c.blue), 16)));
-        _mm256_storeu_si256(reinterpret_cast<__m256i*>(colours + r), rgb);
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(colours + r), rgb8(c));
       },
       [&](uint32_t r) noexcept { _mm_storeu_si128(reinterpret_cast<__m128i*>(levels + r), _mm_setzero_si128()); });
 }

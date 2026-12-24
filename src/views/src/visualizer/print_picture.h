@@ -198,6 +198,12 @@ public:
   const uint16_t* heights(int64_t node) const noexcept {
     return !ring_.empty() && at(node).node == node && at(node).high ? heights_.data() + slotOf(node) * kRows : nullptr;
   }
+  // … and whose colour each of them has, before brightness, chroma and marks (RGB8; where the height is 0: anything).
+  const uint32_t* colours(int64_t node) const noexcept {
+    if (heights(node) == nullptr) return nullptr;
+    const AlignedBuffer<uint32_t>& of = at(node).mixed ? mixColours_ : colours_;
+    return of.empty() ? nullptr : of.data() + slotOf(node) * kRows;
+  }
   double columnTicks() const noexcept { return level_ < 0 ? 0.0 : nodeTicks(); }
   ui::TextureId texture() const noexcept { return texture_; }
   uint32_t lines() const noexcept { return static_cast<uint32_t>(ring_.size()); }  // of the texture's ring, without its two spare ones
@@ -321,6 +327,7 @@ private:
   // Whether something of column `node` is from before an edit that changed it there; `printed`: the oldest revision in it.
   bool outdatedIn(const dsp::PrintStore::View& view, uint32_t number, uint32_t printed, uint32_t revision, const StillRights* still, int64_t node) const noexcept;
   bool mixes() const noexcept { return all_ != nullptr || summed(); }  // columns go through a mix
+  void unmix();
   void renewAll(const TickSpan& span) noexcept;
   void renew(size_t source, const TickSpan& span, bool silence = false) noexcept;
   void remark();  // what is marked may be something else
@@ -406,6 +413,7 @@ private:
   std::vector<PrintLayer> layers_;
   bool high_ = false;
   std::vector<uint16_t> heights_;   // kRows a column of the ring, from the first keepHeights(true) on
+  AlignedBuffer<uint32_t> colours_;  // … of those that go through no mix (else mixColours_)
   Chain chain_;
   SumMixer mixer_;
   std::vector<SumMixer::Part> sumParts_;

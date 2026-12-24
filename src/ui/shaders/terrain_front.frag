@@ -4,7 +4,7 @@
 #include "terrain_common.glsl"
 #include "terrain_picture.glsl"
 
-layout(location = 0) in vec2 vAt;
+layout(location = 0) in vec3 vAt;
 layout(location = 1) in vec2 vHeight;
 layout(location = 2) in vec2 vAlpha;
 layout(location = 3) in vec2 vLit;
@@ -20,15 +20,16 @@ void main() {
   vec2 d = vAt.x - vHeight, above = clamp(d * vEdge.xy + 0.5, 0.0, 1.0);
   float rise = vHeight.y - vHeight.x, by = 1.0 / max(abs(rise), vColumn.z), t = clamp((rise < 0.0 ? -d.x : d.x) * by, 0.0, 1.0);
   float x = vColumn.x + vColumn.y * t, span = abs(vColumn.y) * vColumn.z * by;
-  vec3 col;
+  vec3 was;
   if (span > 2.0) {
-    col = pictureAt(vec2(x, vAt.y), span, vColumn.xx + vec2(min(vColumn.y, 0.0) - 0.5, max(vColumn.y, 0.0) + 0.5));  // (between the two rows)
+    was = pictureAt(vec2(x, vAt.z), span, vColumn.xx + vec2(min(vColumn.y, 0.0) - 0.5, max(vColumn.y, 0.0) + 0.5));  // (between the two rows)
   } else {
     x -= x < u.pic0.y ? 0.0 : u.pic0.y;
-    col = lifted(textureLod(palette, vec2(vAt.y * u.pic3.y, (x + 1.0) * u.pic3.z), 0.0));
+    was = lifted(textureLod(palette, vec2(vAt.z * u.pic3.y, (x + 1.0) * u.pic3.z), 0.0));
   }
+  vec3 col = steppedBack(was);
   float line = clamp(1.0 - abs(vAt.y - vEdge.z) * vColumn.w, 0.0, 1.0) * u.pic2.y;
-  if (u.pic3.x > 0.0) col = coated(col, mix(vCoat0, vCoat1, t));
+  if (u.pic3.x > 0.0) col = coated(col, mix(vCoat0, vCoat1, t), was);
   float lit = 1.0, per = 0.0;
   if (u.pic2.x > 0.0) lit = mix(vLit.x, vLit.y, t), per = fwidth(lit);
   col = onSurface(col, line, lit, per);

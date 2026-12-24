@@ -5,6 +5,7 @@
 //   sums       bands that add up to more than 24 dB are as much higher as there is room, never a flat top, in the pane, in Front too
 //   room       in every pane and at every angle land and plane are in it, and the land stays nearly as large as without
 //   ends       on the way to Flat it settles, on the way to Front it is the display's curve; off it is the picture without it
+//   many       of many bands at once each one's curve in the front edge steps back, not that of the one the hand is at; the plumb lines are no forest
 //   edge       its nodes are dragged, wheeled when selected, made by a double-click, and have their menu; the pointer reads it; the land
 //              keeps still under a hand
 //   cuts       a High Pass and a Low Pass go down to its lower limit and leave its scale alone; they are pulled in from the two ends of its
@@ -18,6 +19,7 @@
 #include <array>
 #include <cmath>
 #include <complex>
+#include <numeric>
 #include <random>
 #include <string>
 #include <vector>
@@ -1222,6 +1224,66 @@ TEST_CASE("visualizer plane: at rest nothing is uploaded; while the song plays a
   s.d.up(s.turn().onLand(6.0 * kBarTicks, 700.0));
 }
 
+TEST_CASE("visualizer plane: with many bands at once each one's curve in the front edge steps back, but not that of the band the hand is at") {
+  for (const char* view : {"turned", "front"}) {
+    CAPTURE(view);
+    Turned s(900, 700);
+    s.two();
+    s.show(4, 12);
+    s.ctx.setStartMarker(12 * kBar);
+    s.alone("Pad");
+    const doc::DeviceId one = s.bell("Pad", 300.0, 5.0);
+    (void)s.bell("Pad", 300.0, 8.0);
+    s.to(view);
+    // (Tilted, the tops of the lows stand right behind the curve and count as its ink. So: 0.65 of it is left among twenty, in both views; where
+    // it does not step back 0.98 in 3D and all of it in Front.)
+    s.turn().setSlope(0.0f);
+    // How much its line stands out beside its node, where the other band keeps the whole EQ's curve away from it.
+    const auto ink = [&] {
+      const std::optional<doc::PaintEq> eq = doc::paintEq(*s.ctx.doc(), s.trackOf("Pad"));
+      REQUIRE(eq);
+      doc::PaintEq alone = *eq;
+      std::erase_if(alone.bands, [&](const doc::PaintBand& b) { return b.id != one; });
+      const Image img = s.picture();
+      double sum = 0.0;
+      for (const double hz : {210.0, 220.0, 230.0, 400.0, 415.0, 430.0}) {
+        const Vec2 p = s.turn().place(hz, doneBy(alone, 12.0 * kBarTicks, hz, s.ctx.sampleRate() * eq->oversample, nullptr));
+        const auto at = [&](int dy) {
+          const uint8_t* v = img.pixel(static_cast<uint32_t>(p.x), static_cast<uint32_t>(static_cast<int>(p.y) + dy));
+          return std::array<int, 3>{v[0], v[1], v[2]};
+        };
+        const std::array<int, 3> over = at(-5), under = at(5);
+        int best = 0;
+        for (int dy = -1; dy <= 1; ++dy) {
+          int off = 0;
+          for (size_t k = 0; k < 3; ++k) off += std::abs(2 * at(dy)[k] - over[k] - under[k]);
+          best = std::max(best, off);
+        }
+        sum += best;
+      }
+      return sum;
+    };
+    s.d.leave();
+    s.settle();
+    const double few = ink();
+    REQUIRE(few > 200.0);
+    s.d.move(*s.turn().nodeOf(one));
+    s.settle();
+    const double pointed = ink();
+    s.d.leave();
+    for (int i = 0; i < 18; ++i) (void)s.bell("Pad", 2500.0 * std::exp2(i / 7.0), i % 2 == 0 ? 4.0 : -4.0, 6.0);
+    s.settle();
+    const double many = ink();
+    s.d.move(*s.turn().nodeOf(one));
+    s.settle();
+    const double held = ink();
+    MESSAGE(view << ": one of 2 bands " << few << ", of 20 " << many << "; pointed at " << pointed << ", " << held);
+    CHECK(many < 0.75 * few);
+    CHECK(many > 0.25 * few);  // (still there)
+    CHECK(held > 0.85 * pointed);
+  }
+}
+
 TEST_CASE("eq plane: ribs stand on the bars, two a bar while there are few, and never too close") {
   constexpr float kLeast = 10.0f;
   CHECK(plane::ribsFor(4.0, 60.0f, kLeast).bars == 1);
@@ -1271,4 +1333,33 @@ TEST_CASE("eq plane: a hill and a dent have one plumb line each, what runs on on
       CHECK(p.db == doctest::Approx(3.0));
     }
   }
+}
+
+TEST_CASE("eq plane: under many strokes the plumb lines together have no more light than the eight strongest, and up to eight are as they are") {
+  const auto light = [](const std::vector<plane::Plumb>& of) {
+    std::vector<std::array<float, 2>> is;
+    std::vector<float> scratch;
+    for (size_t i = 0; i < of.size(); ++i) is.push_back({-0.9f + 0.07f * static_cast<float>(i), 0.8f});
+    plane::thin(of, is, scratch);
+    std::vector<float> out;
+    for (const auto& x : is) out.push_back(x[1]);
+    return out;
+  };
+  const auto sum = [](const std::vector<float>& v) { return std::accumulate(v.begin(), v.end(), 0.0f); };
+  const auto alike = [](size_t n) {  // strokes of one brush
+    std::vector<plane::Plumb> v;
+    for (size_t i = 0; i < n; ++i) v.push_back({static_cast<uint32_t>(4 * i), static_cast<uint32_t>(5 * i), i % 2 == 0 ? -9.0f : 9.0f});
+    return v;
+  };
+  for (const size_t n : {size_t{5}, plane::kPlumbs}) CHECK(light(alike(n)) == std::vector<float>(n, 0.8f));
+  CHECK(sum(light(alike(25))) == doctest::Approx(0.8f * plane::kPlumbs));
+  // One more changes them by as little as it is itself strong.
+  std::vector<plane::Plumb> more = alike(plane::kPlumbs);
+  more.push_back({90, 60, 5.6f});
+  for (size_t i = 0; i < plane::kPlumbs; ++i) CHECK(light(more)[i] > 0.79f);
+  // The deep ones keep theirs, those that are far less have none.
+  std::vector<plane::Plumb> deep = alike(25);
+  for (size_t i = plane::kPlumbs; i < deep.size(); ++i) deep[i].db = 3.0f;
+  const std::vector<float> of = light(deep);
+  for (size_t i = 0; i < deep.size(); ++i) CHECK(of[i] == (i < plane::kPlumbs ? 0.8f : 0.0f));
 }

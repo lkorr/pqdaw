@@ -20,6 +20,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <random>
 #include <string>
@@ -2231,6 +2232,48 @@ TEST_CASE("visualizer turn: what was printed while the application was minimised
   s.d.tree().setPresented(true);
   s.settle();
   CHECK(s.turn().nowHeights()[r] < was / 2);
+}
+
+TEST_CASE("visualizer turn: from the front what was is fainter than what is, what a band did to it is not") {
+  // One track in red that ended half a bar ago: nothing of now is in the picture.
+  Turned s(1100, 560);
+  (void)s.track("Pad", 0xF04848u, doc::TrackKind::Audio);
+  s.port.list.back().paint = std::make_shared<const PaintLog>(PaintLog{PaintState{1, {}}});
+  vtest::print(s.port.store, s.port.list.back().source, 1, "Pad", 0.0, 30.0);
+  vtest::print(s.port.store, s.port.list.back().source, 1, "Pad", 30.0, 48.0, false);
+  s.show(0, 8);
+  s.ctx.setStartMarker(8 * kBar);
+  s.alone("Pad");
+  s.to("front");
+  // The 200th strongest pixel: how much more it has of one channel than of the other two.
+  const auto most = [&](size_t channel) {
+    s.d.leave();
+    s.settle();
+    const Image img = s.picture();
+    const IRect r = s.w->print().rect();
+    std::vector<int> v;
+    for (int32_t y = r.y; y < r.bottom(); ++y)
+      for (int32_t x = r.x; x < r.right(); ++x) {
+        const uint8_t* p = img.pixel(static_cast<uint32_t>(x), static_cast<uint32_t>(y));
+        v.push_back((3 * int{p[channel]} - int{p[0]} - int{p[1]} - int{p[2]}) / 2);
+      }
+    std::nth_element(v.begin(), v.begin() + 200, v.end(), std::greater<>{});
+    return v[200];
+  };
+  const int past = most(0);
+  // A dynamic band that pushed it down: blue.
+  s.d.doubleClick(s.turn().place(500.0, 0.0));
+  s.settle();
+  Pumping m;
+  m.band = s.w->lines().selected(), m.now = 8.0 * static_cast<double>(kBar), m.most = -14.0f, ++m.stamped;
+  REQUIRE(m.band.valid());
+  s.turn().setMotion(&m);
+  const int pushed = most(2);
+  MESSAGE("what was " << past << ", what was pushed down " << pushed);
+  s.turn().setMotion(nullptr);
+  CHECK(past > 20);  // (still there)
+  CHECK(past < 40);  // (48 if it did not step back)
+  CHECK(pushed > 8);
 }
 
 TEST_CASE("visualizer turn: from the front it is drawn in a way of its own, and looks as it does a hair beside it") {

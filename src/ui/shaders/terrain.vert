@@ -9,13 +9,14 @@
 #include "terrain_vertex.glsl"
 
 layout(location = 0) out vec3 vNormal;
-layout(location = 1) out vec4 vShade;  // frequency 0..1, level 0..1, foot (1 at the floor), fade
+layout(location = 1) out vec4 vShade;  // frequency 0..1 (a picture's: the row its colour is read at), level 0..1, foot (1 at the floor), fade
 layout(location = 2) flat out int vTop;  // the winding of a triangle whose top is seen: 1 front, -1 back; 0: a wall
 layout(location = 3) out vec4 vPicture;  // VS.10: the picture's column and row, the bar, lit
 layout(location = 4) out vec4 vCoat;     // its colour times its strength, its strength
 layout(location = 6) out vec2 vField;    // VS.17
 layout(location = 7) out float vOver;    // VS.25: dB of the sheet above it
 layout(location = 5) flat out vec3 vNear;  // the rule nearest to it, the picture's row (of a triangle, which spans about one row); the lines of its part
+layout(location = 8) out vec3 vSlope;    // VS.30: the colour of the cell its height comes from
 
 void main() {
   int cols = pc.mode == 0 ? N + 4 : N;
@@ -34,6 +35,7 @@ void main() {
   vCoat = vec4(0.0);
   vOver = pic && u.sheet0.w * u.sheet3.z > 0.0 ? gainAt(r0.xyz, at) : 0.0;
   vField = vec2(0.0);
+  vSlope = pic && u.pic3.w > 0.0 ? rowSlopeAt(r0.xyz, at) : vec3(0.0);
   if (pic && u.pic2.x + u.pic3.x + u.field.x > 0.0) marksAt(r0.xyz, at, lit, vCoat, vField);
   vPicture = pic ? vec4(look.x, at, look.w, lit) : vec4(0.0);
   vNear = vec3(pic && pc.mode == 0 && u.pic2.y > 0.0 ? nearestRule(at) : -1e6, pic ? partOf(row) : vec2(0.0));
@@ -49,6 +51,16 @@ void main() {
     float per = float(N - 1) / (u.pic0.w - u.pic0.z), by = max(1.0, per), i0 = max(float(i) - by, 0.0), i1 = min(float(i) + by, float(N - 1));
     float dF = (heightOf(rowLevelAt(r0.xyz, rowAt(i1)) * look.y) - heightOf(rowLevelAt(r0.xyz, rowAt(i0)) * look.y)) / (acrossAt(i1) - acrossAt(i0));
     float dT = (H - heightOf(rowLevelAt(r1.xyz, at) * look.y)) * r1.w;
+    if (u.pic3.w > 0.0) {  // VS.30: the slope to both sides; and the steeper it is the less the light makes of it
+      int next = row + 1;
+      vec4 n0 = next < int(u.pic2.w) ? rows[2 * next] : vec4(0.0), n1 = next < int(u.pic2.w) ? rows[2 * next + 1] : vec4(0.0);
+      if (n1.w > 0.0) {
+        float dN = (heightOf(rowLevelAt(n0.xyz, at) * look.y) - H) * n1.w;
+        dT = r1.w > 0.0 ? mix(dT, 0.5 * (dT + dN), u.pic3.w) : mix(dT, dN, u.pic3.w);
+      }
+      float softer = 1.0 / (1.0 + 0.35 * u.pic3.w * length(vec2(dF, dT)));
+      dF *= softer, dT *= softer;
+    }
     vNormal = vec3(-dF, 1.0, -dT);
     vTop = pc.flip == 0 ? 1 : -1;  // (its rows always run oldest to newest)
   } else {
@@ -60,7 +72,7 @@ void main() {
     vTop = (rows[2 * first + 2].w > rows[2 * first].w) == (pc.flip == 0) ? 1 : -1;
   }
   if (pic) vNormal = vec3(dot(u.R0.xyz, vNormal), dot(u.R1.xyz, vNormal), dot(u.R2.xyz, vNormal));
-  vShade = vec4(f, level, foot, pic ? look.z * (pc.mode == 0 ? seen(level) : 1.0) : fadeOf(ageOf(T)));
+  vShade = vec4(pic ? shadeRow(at) : f, level, foot, pic ? look.z * (pc.mode == 0 ? seen(level) : 1.0) : fadeOf(ageOf(T)));
   vec2 px;
   float z, w;
   project(F, H, T, px, z, w);

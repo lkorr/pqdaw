@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <utility>
 
 #include "eq_brush_gain.h"
@@ -160,6 +161,23 @@ void plumbs(std::span<const float> db, uint32_t cells, std::span<const uint32_t>
     });
   }
   for (const Ridge& r : open) close(r);
+}
+
+void thin(std::span<const Plumb> of, std::span<std::array<float, 2>> is, std::vector<float>& scratch) {
+  if (is.size() <= kPlumbs) return;
+  const auto strong = [&](size_t i) { return std::fabs(of[i].db) * is[i][1]; };
+  scratch.resize(is.size());
+  for (size_t i = 0; i < is.size(); ++i) scratch[i] = strong(i);
+  std::nth_element(scratch.begin(), scratch.begin() + kPlumbs - 1, scratch.end(), std::greater<>{});
+  const float last = scratch[kPlumbs - 1];
+  if (last <= 0.0f) return;
+  float all = 0.0f;
+  for (size_t i = 0; i < is.size(); ++i) {
+    const float t = std::clamp((strong(i) / last - 0.6f) / 0.4f, 0.0f, 1.0f);
+    all += scratch[i] = t * t * (3.0f - 2.0f * t);
+  }
+  const float share = std::min(1.0f, static_cast<float>(kPlumbs) / all);
+  for (size_t i = 0; i < is.size(); ++i) is[i][1] *= scratch[i] * share;
 }
 
 float deeperIn(const Rect& turned) noexcept { return std::clamp(std::pow(0.25f / turn::standIn(turned).high, 0.45f), 1.0f, 1.4f); }
@@ -462,6 +480,7 @@ void EqPlane::lay(const TimeSigMap& sig, std::span<const TerrainRow> rows, std::
     row = 0;
     plumbIs_.push_back({T, (0.45f + 0.55f * (0.5f + 0.5f * T)) * (T > now ? std::pow(looks[rowAt(T)].alpha, plane::kComing) : 1.0f)});
   }
+  plane::thin(plumbs_, plumbIs_, plumbBy_);
 }
 
 TerrainSheet EqPlane::sheet(const plane::Stand& stand, TextureId heights, float alpha, float scale) const noexcept {
@@ -487,6 +506,7 @@ void EqPlane::paintPlumbs(PaintContext& ctx, const turn::Lens& view, const turn:
   for (size_t i = 0; i < plumbIs_.size(); ++i) {
     const plane::Plumb& x = plumbs_[i];
     const auto [T, light] = plumbIs_[i];
+    if (light < 0.03f) continue;  // (thin)
     const float F = across.at((x.cell + 0.5) * kRows / kCells);
     if (std::fabs(F) > 1.0f || std::fabs(T) > 1.0f) continue;
     const float ground = land.cloth(F, T);

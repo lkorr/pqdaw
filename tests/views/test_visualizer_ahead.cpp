@@ -533,7 +533,8 @@ static void roundASeam(bool ahead, double from, double to, bool plane = false) {
   MESSAGE(std::string(ahead ? "Ahead, " : "") << to - from << " bars: a frame differs from the one before by up to " << usual << ", at the seam by " << there << "; at most " << uploads << " slices and " << sheets << " of the plane's lines a frame");
   CHECK(there > 0.0);
   CHECK(there <= 1.25 * usual);
-  CHECK(uploads <= 12.0);  // (the wall's three, those that came and those that passed)
+  // (the wall's three, those that came and those that passed; and those with something of what now came to in their past, LandEase)
+  CHECK(uploads <= 12.0 + static_cast<double>(LandEase::kSlices + (LandEase::kReach + s.turn().sliceColumns() - 1) / s.turn().sliceColumns()));
   CHECK(sheets <= 4.0);    // (its front edge, and what is new)
   // Where the song jumps without a loop it is seen to go somewhere else.
   s.loop(0.0, 0.0);
@@ -613,10 +614,12 @@ static void comparedToTheSong(const std::vector<std::array<double, 2>>& loops, c
       double worst = 0.0, thin = 1.0, bright = 0.0;
       for (double box = w.t0 + 0.05 * kB; box < w.t1 - 1.5 * s.slice(); box += 0.13 * kB) {
         const LandTime::Stretch on = s.turn().landTime().at(box);
-        // (not over the seams, and not between the last slice that is whole and now)
-        if (box - on.from < 1.5 * s.slice() || on.to - box < 1.5 * s.slice() || std::fabs(box - w.now) < 2.5 * s.slice()) continue;
+        // (not over the seams, and not between the last slice that is whole and now; a slice's heights have a past, LandEase, which is another
+        // one here where the song has just come back, and where it is now, each time it is in the box: an earlier pass begins there)
+        const double past = LandEase::kReach * s.w->print().picture().columnTicks() + (1.5 + static_cast<double>(LandEase::kSlices)) * s.slice();
+        if (box - on.from < past || on.to - box < 1.5 * s.slice() || std::fabs(box - w.now) < 2.5 * s.slice()) continue;
         if (std::isinf(on.from) && on.song(box) < from * kB) continue;  // (before the loop: it began to play there)
-        if (std::fabs(box - w.now + (to - from) * kB) < 1.5 * s.slice()) continue;  // (nor over the far end)
+        if (const double by = on.song(box) - s.at * kB; by > -1.5 * s.slice() && by < past) continue;
         CHECK(s.bare(box) == s.again(box));
         if (s.again(box)) {  // each place is there once, where it was heard last
           ++bare;
@@ -651,6 +654,48 @@ static void comparedToTheSong(const std::vector<std::array<double, 2>>& loops, c
 TEST_CASE("visualizer ahead: the land is what was played and what comes") { comparedToTheSong({{8.0, 11.0}}, {true}); }
 TEST_CASE("visualizer ahead: the land is what was played and what comes, in other loops and without it" * doctest::test_suite("slow")) {
   comparedToTheSong({{8.0, 11.0}, {7.0, 9.0}, {6.25, 13.75}}, {false, true});
+}
+
+TEST_CASE("visualizer ahead: at the far edge of a loop a slope begins there: this pass, printed next to it in the song, has no say in it") {
+  for (const bool ahead : {false, true}) {
+    CAPTURE(ahead);
+    Rounds s;
+    s.open();
+    s.loop(8.0, 11.0);
+    if (ahead) s.press("ahead");
+    s.play(10.5, 4.6);
+    int other = 0, looked = 0;
+    for (int k = 0; k < 12; ++k) {  // (over a bar: what sounds just before now, and by how much it would be seen, is another thing at each)
+      s.frames(10);
+      const int64_t per = s.turn().sliceColumns();
+      const double each = s.slice(), song = s.turn().landTime().song(s.turn().window().now);
+      const auto newest = static_cast<int64_t>(std::floor(song / each));
+      for (int64_t n = newest + 1; n < newest + 5; ++n) {
+        std::array<float, kRows> own, all;
+        TurnView::Coat coat;
+        (void)s.turn().slice(n, own.data(), coat, {newest * per}), (void)s.turn().slice(n, all.data(), coat);
+        const double box = (static_cast<double>(n) + 0.5) * each - song + s.turn().window().now - 3.0 * kB;
+        REQUIRE_FALSE(s.bare(box));
+        for (uint32_t r = 0; r < kRows; ++r) {
+          other += std::fabs(own[r] - all[r]) > 0.02f ? 1 : 0;
+          // (what the land answers with is a cloth over the heights, turn_land.h: it lies on the peaks that no other one keeps it off)
+          bool peak = own[r] > 0.05f;
+          for (uint32_t q = 0; peak && q < kRows; ++q) peak = own[q] <= own[r] + 0.02f * std::max(std::fabs(static_cast<float>(q) - static_cast<float>(r)) - 24.0f, 0.0f);
+          if (!peak) continue;
+          const float is = s.turn().ground().cloth(s.turn().across().at(static_cast<double>(r) + 0.5), s.depth(box)) + turn::kHeight;
+          CHECK(is == doctest::Approx(2.0f * turn::kHeight * own[r]).epsilon(0.02));
+          ++looked;
+        }
+      }
+    }
+    CHECK(looked > 48);
+    CHECK(other > 0);  // (it would have been another one)
+    // Nothing is made again for it while nothing moves.
+    const uint64_t sent = s.turn().terrain().slicesUploaded();
+    s.turn().wake();
+    REQUIRE(s.d.render().ok());
+    CHECK(s.turn().terrain().slicesUploaded() == sent);
+  }
 }
 
 // VS.25: the plane is what it is there without a loop, slice by slice; no part of the box is without one.
@@ -1782,7 +1827,7 @@ TEST_CASE("visualizer ahead: a brush whose ring lies over the seam paints both s
 
 TEST_CASE("visualizer ahead: what is printed late at the end of a loop from the song's first bar is there at once") {
   Rounds s;
-  s.open(3.9);
+  s.open(3.6);  // (the slope after it is over long before the seam)
   s.loop(0.0, 4.0);
   s.press("ahead");
   s.play(3.0, 1.05);  // just over the seam
@@ -1791,7 +1836,7 @@ TEST_CASE("visualizer ahead: what is printed late at the end of a loop from the 
     return *std::max_element(h.begin(), h.end());
   };
   CHECK(high() < 0.01f);
-  for (const VisualizerSource& x : s.port.list) vtest::print(s.port.store, x.source, 1, x.name, 15.6, 16.0);
+  for (const VisualizerSource& x : s.port.list) vtest::print(s.port.store, x.source, 1, x.name, 14.4, 16.0);
   s.frames(3);
   CHECK(high() > 0.2f);
   s.ctx.togglePlay();
