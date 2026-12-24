@@ -119,6 +119,7 @@ public:
   // ---- which view ----
   TurnMode mode() const noexcept { return mode_; }  // that it has, or is turning to (Turned: any angle between)
   void setMode(TurnMode m, bool turning = true);
+  bool ahead() const noexcept { return coming_->on(); }  // VS.23: what comes next is shown while it plays
   std::function<void()> onMode;                     // mode() is another one
   bool on() const noexcept { return on_; }          // not flat, or on the way
   bool covers() const noexcept { return on_ && away_ >= kVeil; }  // nothing of the flat pane is seen any more

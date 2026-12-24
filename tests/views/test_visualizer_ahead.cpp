@@ -1294,6 +1294,34 @@ TEST_CASE("visualizer ahead: a brush whose ring lies over the seam paints both s
   }
 }
 
+TEST_CASE("visualizer ahead: what is printed late at the end of a loop from the song's first bar is there at once") {
+  Rounds s;
+  s.open(3.9);
+  s.loop(0.0, 4.0);
+  s.press("ahead");
+  s.play(3.0, 1.05);  // just over the seam
+  const auto high = [&] {
+    const auto h = s.heights(s.turn().landTime().at(s.turn().window().now).from - 0.05 * kB);
+    return *std::max_element(h.begin(), h.end());
+  };
+  CHECK(high() < 0.01f);
+  for (const VisualizerSource& x : s.port.list) vtest::print(s.port.store, x.source, 1, x.name, 15.6, 16.0);
+  s.frames(3);
+  CHECK(high() > 0.2f);
+  s.ctx.togglePlay();
+}
+
+TEST_CASE("visualizer ahead: what the window writes of itself is what its button shows") {
+  Rounds s;
+  s.open();
+  s.press("ahead");
+  ViewPrefs p = s.ctx.viewPrefs();
+  p.visualizerAhead = false;  // (another project's window, whose settings come over with the tab)
+  s.ctx.setViewPrefs(p);
+  s.press("summed");
+  CHECK(static_cast<const Toggle*>(s.turn().find("ahead"))->on() == s.ctx.viewPrefs().visualizerAhead);
+}
+
 TEST_CASE("visualizer ahead pictures" * doctest::test_suite("slow")) {
   Rounds s(1300, 760);
   s.song();

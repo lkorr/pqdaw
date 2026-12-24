@@ -1224,7 +1224,7 @@ void TurnView::onFrame(double now) {
   if (playing_) {
     carry();
     const double reach = kReach * ticksPerSecond(now_);
-    if (!pane_.look()) printed(PrintPicture::Look::Near, std::max(0.0, now_ - reach), now_ + kColumn);  // (what a hand paints is in this frame)
+    if (!pane_.look()) printed(PrintPicture::Look::Near, now_ - reach, now_ + kColumn);  // (what a hand paints is in this frame; box ticks: in a loop from bar 1 below 0, too)
     readNow(dt);
   } else {
     printed(PrintPicture::Look::All);
