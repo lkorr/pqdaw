@@ -381,7 +381,21 @@ TEST_CASE("rack view (AU.8, real dispatch): two instruments are not dropped into
   u.d.click(u.title(op));
   u.d.click(u.title(behind), mod::kCtrl);
   REQUIRE(u.view().selection().size() == 2);
-  u.d.drag(u.title(behind), row(), 10);
+  const Vec2 target = row();
+  u.d.drag(u.title(behind), target, 10);
+  std::string where = "op " + std::to_string(op.value) + ", behind " + std::to_string(behind.value) + ", chain " +
+                      std::to_string(chain.value) + ", other " + std::to_string(other.value) + ", dropped at " +
+                      std::to_string(target.x) + " " + std::to_string(target.y);
+  const doc::RackInfo after = u.rackOf(rack);
+  for (const doc::RackChain& c : after.chains) {
+    where += "; chain " + std::to_string(c.id.value) + ":";
+    for (const doc::Device* d : c.devices) where += " " + std::to_string(d->id.value);
+    if (const Widget* w = u.in(rack, "chains/chain[" + std::to_string(c.id.value) + "]"); w != nullptr)
+      where += " (row " + std::to_string(w->rect().x) + " " + std::to_string(w->rect().y) + " " + std::to_string(w->rect().w) + "x" +
+               std::to_string(w->rect().h) + ")";
+  }
+  CAPTURE(where);
+  CAPTURE(u.ctx.status());
   CHECK(u.history() == h + 1);
   CHECK(in() == Ids{op, behind});
   CHECK(held(other).empty());
