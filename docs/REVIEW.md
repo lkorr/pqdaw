@@ -5178,3 +5178,25 @@ stripes), and the Display tab golden with the new rows. Not checked live.
   - Clicking blocks or clips inside the circuit never changes which tracks it shows.
 - The sum node of a group sits at the start of its strip, right after the input (your ticket of 18:52).
 - Tell me: whether several tracks at once are big enough to cable in, and whether a group's members should be there open instead of folded.
+
+## VS.34 · A small mixer along the bottom of the Visualizer
+- Look: the names have left the top. Along the bottom each track or group that is shown has its name with volume, meter, pan, on / off
+  and solo under it; at the left the group they are in, at the right the master. More than fit scroll (Shift + wheel, or the wheel over
+  the names).
+- They are the mixer's own controls: same undo, same automation, same MIDI mappings. In a low window they take one line.
+- Working a control does not change what is shown; a click on a name does. The button Mixer leaves the names alone.
+- Not yet: a volume change does not show in what is already printed until it is played again.
+- Tell me: whether the strips are large enough to work with, and what you miss from the mixer.
+
+## VS.32 · Ctrl+Z in the Visualizer takes back what you did to the view
+- With the Visualizer in hand (click or drag in it once) Ctrl+Z takes back the last thing you did there, whatever it was: a turn, a
+  move, a zoom, Flat | 3D | Front, a highlight, a switch, a stroke or a line, in the order you did them. Ctrl+Y brings it back.
+- A click on a name is one step too: what is shown goes back, and with Follow on the selection in the arrangement with it. Selecting in the
+  arrangement itself is none, as before.
+- The camera glides back; press Ctrl+Z again on the way and it goes on from there. The status line says "Undo Turn View", and so does
+  the Edit menu.
+- None of it is an edit: the project is not unsaved after a turn, and what could be redone still can.
+- With the arrangement or another view in hand Ctrl+Z is the project's alone, as before.
+- Not a step: the solo in the highlight's card, the tools and their settings, the page that follows the playhead.
+- Tell me: whether the glide back (a third of a second) is right, and whether the wheel alone, without a click in the window first,
+  should count as having it in hand. Not tried in the live app.
