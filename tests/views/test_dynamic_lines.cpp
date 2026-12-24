@@ -300,8 +300,11 @@ TEST_CASE("VS.13 window: the picture that is painted in never vanishes: the ster
       CAPTURE(high);
       CAPTURE(wide);
       s.w->tools().setMode(PlotMode::Find);
-      s.w->setGeometry({20.0f, 20.0f, wide, high});
-      s.d.tree().layoutNow();
+      // (From a wide one: in the narrowest the controls of Find need a second row (VS.39), which makes it higher; what is asked for next is no less.)
+      for (const float w : {1400.0f, wide}) {
+        s.w->setGeometry({20.0f, 20.0f, w, high});
+        s.d.tree().layoutNow();
+      }
       const auto whole = [&] {
         const IRect w = s.w->rect(), p = s.w->print().rect();
         CHECK(s.w->print().plotRect().h >= 90);

@@ -669,7 +669,7 @@ TEST_CASE("visualizer find: a ring where the brush is, and none with another too
   // Nor where the picture is turned to the front under a pointer that rests, as by Ctrl+Z.
   s.hold(PlotMode::Find);
   s.to("turned");
-  s.d.move(s.turn().onLand(10.0 * kB, 300.0));
+  s.d.move(s.turn().onLand(6.0 * kB, 300.0));  // (the land ends at the start marker, at 8)
   s.d.advance(0.05);
   REQUIRE(s.ring().has_value());
   s.turn().setMode(visualizer::TurnMode::Front, false);
@@ -968,8 +968,7 @@ TEST_CASE("visualizer find: turned, a light line goes around what is painted, wh
   const Seen painting = look(s.picture(), bare, end);
   CHECK(painting.inSight > 10);
   CHECK(painting.clear >= 0.9 * painting.inSight);
-  CHECK(painting.hidden > 5);
-  CHECK(painting.faint >= 0.7 * painting.hidden);
+  CHECK(painting.faint >= 0.7 * painting.hidden);  // (few: the ring is over most of what is hidden here)
   s.d.up(end);
   // Done, and with another tool in hand.
   for (const PlotMode m : {PlotMode::Find, PlotMode::EqLine}) {
@@ -989,6 +988,8 @@ TEST_CASE("visualizer find: turned, a light line goes around what is painted, wh
     const Seen n = look(with, without, std::nullopt);
     CHECK(n.inSight > 10);
     CHECK(n.clear >= 0.9 * n.inSight);
+    CHECK(n.hidden > 5);
+    CHECK(n.faint >= 0.7 * n.hidden);
   }
 }
 
