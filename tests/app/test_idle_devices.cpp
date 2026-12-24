@@ -4,6 +4,8 @@
 // longer belongs in the list fails as well as a new one that stays awake.
 //   Found with it: whatever remembers its input behind a VCA (0 x Value counted as a value, not as silence), everything with an
 //   LFO (Reverb, Chorus, Phaser, Auto Pan: its phase moves), the Convolution (it waited out the tail of a sound that never came).
+// A module that runs once per lane (BR25.A2, SL.3), with displays inside it: the same, and a display shows, frame for frame, what it
+// would show had nothing ever rested: at rest silence, also one that is opened then after it was closed in the middle of a sound.
 // Behind an instrument: the modules with an LFO rest between two notes and play the second one as if they had run on.
 // A Return whose sends are all down is skipped while the tracks sound. The reference is the same render with no unit ever
 // skipped, bit for bit: a send that opens (by hand, by undo, by its lane) is heard from the very same sample; a tail rings out
@@ -19,10 +21,14 @@
 
 #include "../support/blocks.h"
 #include "dynamics_fixture.h"
+#include "lanes_fixture.h"
 #include "pq/app/project_link.h"
 #include "pq/document/commands.h"
 #include "pq/document/edit_tracks.h"
+#include "pq/document/lanes.h"
 #include "pq/document/modules.h"
+#include "pq/document/modules_imager.h"
+#include "pq/document/modules_lanes.h"
 #include "pq/dsp/curve.h"
 
 using namespace pq;
@@ -39,13 +45,7 @@ constexpr Awake kGenerators[] = {
     {"wavetable", "an oscillator: its wave at phase 0 need not be 0"},
     {"lfo", "its output moves"},
     {"noise", "it sounds"},
-};
-// Pairs of which each half sleeps alone.
-struct AwakePair {
-  std::string_view first, second, why;
-};
-constexpr AwakePair kPairs[] = {
-    {"spread", "merge", "the lanes' values, which are not 0, summed to one"},
+    {"spread", "its lanes' values, which are not 0: the mixer gets them merged (BR25.A; it refused the cable before)"},
 };
 
 bool generates(std::string_view key) {
@@ -159,6 +159,151 @@ size_t apart(const Played& a, const Played& b) {
   return first;
 }
 
+// ---- modules that run once per lane ----
+constexpr uint32_t kLanes = 3;
+// A track with one group: module `kind` with an analyser (Stereo Image) before and one behind everything inside it, which gets the
+// track's signal as kLanes stereo lanes, or (`knob` not empty) as it is, with a Spread's lanes on that knob. `song`: behind an
+// instrument that plays it.
+struct LaneRig {
+  DocumentStore store;
+  DeviceId mod;
+  std::vector<DeviceId> displays;
+  LaneRig(ModuleKind kind, std::string_view knob, const std::vector<std::pair<Ticks, Ticks>>& song) {
+    store.setDeviceLibrary(&dyn::library());
+    auto e = ops::createTrack(*store.current(), store.ids(), song.empty() ? TrackKind::Audio : TrackKind::Midi);
+    REQUIRE(e.ok());
+    REQUIRE(store.dispatch(e->command).ok());
+    const TrackId track = e->tracks.at(0);
+    std::vector<Note> notes;
+    for (const auto& [start, length] : song) notes.push_back(playback_fixture::note(store.ids(), start, length, 0));
+    if (!song.empty())
+      REQUIRE(store.dispatch(AddClip{track, playback_fixture::clip(store.ids(), 0, song.back().first + 4 * kPpq, notes, "Notes")}).ok());
+    IdSource ids;
+    BlockSet m = moduleBlocks(kind);  // (its ids count from 1: the rest of the set starts behind them)
+    for (const DevicePtr& d : m.devices)
+      while (ids.device().value < d->id.value) {}
+    for (const Wire& w : m.wires)
+      while (ids.wire().value < w.id.value) {}
+    lanes_fixture::Circuit c(ids);
+    const DeviceId g = m.devices.front()->id;
+    auto top = std::make_shared<Device>(*m.devices.front());
+    top->group = c.group;
+    m.devices.front() = top;
+    DeviceId control;
+    for (const DevicePtr& d : m.devices)
+      if (isValueDevice(*d) && d->name == knob && !control.valid()) control = d->id;
+    auto analyser = [&] {
+      auto d = std::make_shared<Device>(*makeDevice(ids.device(), std::string(kMetaDevicePrefix) + "stereo_image", DeviceKind::AudioEffect));
+      d->group = g;
+      c.set.devices.push_back(d);
+      return d->id;
+    };
+    const DeviceId in = analyser(), out = analyser();
+    bool reads = false, writes = false;  // (a module may have no input, or no output)
+    for (Wire& w : m.wires) {
+      if (w.from == g && w.port == kGroupInPort) w.from = in, w.port = "out", reads = true;
+      if (w.to == g && w.param == kGroupOutPort) w.to = out, w.param = "in", writes = true;
+    }
+    if (reads) c.wire(g, kGroupInPort, in, "in");
+    if (writes) c.wire(out, "out", g, kGroupOutPort);
+    c.take(std::move(m));
+    if (knob.empty()) {
+      LaneModuleOptions o;
+      o.inGroup = c.group;
+      o.lanes = kLanes;
+      o.stereo = true;
+      LaneModuleRoles r;
+      c.take(laneModuleBlocks(ids, LaneModule::Lanes, o, &r));
+      c.wire(c.group, kGroupInPort, r.group, kMainPort);
+      c.wire(r.group, kMainPort, g, kMainPort);
+    } else {
+      REQUIRE(control.valid());
+      SpreadOptions o;
+      o.inGroup = c.group;
+      o.lanes = kLanes;
+      o.max = 0.1;
+      SpreadRoles r;
+      c.take(spreadBlocks(ids, o, &r));
+      c.wire(r.group, "y", control, kValueParam);
+      c.wire(c.group, kGroupInPort, g, kMainPort);
+    }
+    c.out(g, kMainPort);
+    auto p = ops::pasteBlocks(*store.current(), store.ids(), track, c.set);
+    REQUIRE_MESSAGE(p.ok(), (p.ok() ? std::string() : p.error().message));
+    REQUIRE(store.dispatch(p->command).ok());
+    for (const auto& [was, now] : p->copies) {
+      if (was == g) mod = now;
+      if ((was == in && reads) || (was == out && writes)) displays.push_back(now);
+    }
+    auto q = ops::insertOnPath(*store.current(), store.ids(), p->devices.at(0), song.empty() ? 0 : 1);
+    REQUIRE_MESSAGE(q.ok(), (q.ok() ? std::string() : q.error().message));
+    REQUIRE(store.dispatch(q->command).ok());
+  }
+  bool perLane() const { return laneWidths(*store.current()).replicatedOf(mod) == kLanes; }
+};
+
+struct Watched {
+  golden::Channels out;
+  std::vector<uint8_t> idle;               // per block: every unit was skipped
+  std::vector<std::vector<float>> frames;  // per display: what it got while it was open, block by block, left then right
+};
+// `shut` … `opened`: the blocks in which no display is open.
+Watched watch(const LaneRig& rig, uint32_t blocks, bool idleUnits, uint32_t shut, uint32_t opened) {
+  app::LinkConfig c;
+  c.compileThread = false;
+  c.sleepAfterMs = 0.0f;
+  c.jit = false;
+  c.idleUnits = idleUnits;
+  c.sampleRate = dyn::kRate;
+  auto l = app::ProjectLink::create(c, rig.store.current());
+  REQUIRE_MESSAGE(l.ok(), (l.ok() ? std::string() : l.error().message));
+  app::ProjectLink& link = **l;
+  REQUIRE(link.waitForMetaTables());
+  std::vector<std::shared_ptr<TapRing>> rings;
+  for (const DeviceId d : rig.displays) {
+    rings.push_back(link.deviceAnalysisTap(d));
+    REQUIRE(rings.back() != nullptr);
+    rings.back()->addReader();
+  }
+  link.play(0);
+  Watched r;
+  r.out.assign(2, {});
+  r.frames.resize(rings.size());
+  std::vector<float> L(dyn::kBlock), R(dyn::kBlock);
+  const engine::ProjectProgram& prog = *link.engine().program();
+  std::vector<uint64_t> before(prog.numUnits(), 0);
+  for (uint32_t b = 0; b < blocks; ++b) {
+    for (const auto& ring : rings) {
+      if (b == shut) ring->removeReader();
+      if (b == opened) ring->addReader();
+    }
+    float* ch[2] = {L.data(), R.data()};
+    {
+      RtScope rt;
+      DenormalGuard dg;
+      link.engine().process(engine::AudioBlock{nullptr, 0, ch, 2, dyn::kBlock, int64_t{b} * dyn::kBlock});
+    }
+    r.out[0].insert(r.out[0].end(), L.begin(), L.end());
+    r.out[1].insert(r.out[1].end(), R.begin(), R.end());
+    bool all = true;
+    for (uint32_t u = 0; u < prog.numUnits(); ++u) {
+      const uint64_t now = prog.unitStats(u).idleBlocks;
+      all = all && now == before[u] + 1;
+      before[u] = now;
+    }
+    r.idle.push_back(all ? 1 : 0);
+    if (b >= shut && b < opened) continue;
+    for (size_t i = 0; i < rings.size(); ++i)
+      for (uint32_t side = 0; side < 2; ++side) {
+        REQUIRE(rings[i]->read(side, rings[i]->written() - dyn::kBlock, dyn::kBlock, L.data()) == dyn::kBlock);
+        r.frames[i].insert(r.frames[i].end(), L.begin(), L.end());
+      }
+  }
+  for (const auto& ring : rings) ring->removeReader();
+  CHECK(link.lastError().empty());
+  return r;
+}
+
 }  // namespace
 
 TEST_CASE("CP.7 idle devices: every stock module sleeps within a second of silence, but for those that make a signal") {
@@ -177,14 +322,89 @@ TEST_CASE("CP.7 idle devices: every pair of stock modules sleeps within a second
   for (const std::string_view a : keys)
     for (const std::string_view b : keys) {
       if (generates(a) || generates(b)) continue;  // (what follows a generator runs; one that follows something still generates)
-      bool listed = false;
-      for (const AwakePair& p : kPairs) listed = listed || (p.first == a && p.second == b);
       CAPTURE(std::string(a));
       CAPTURE(std::string(b));
-      CHECK(sleeps({a, b}, 1.0) == !listed);
+      CHECK(sleeps({a, b}, 1.0));
       ++pairs;
     }
   MESSAGE(pairs << " pairs");
+}
+
+TEST_CASE("CP.7 idle devices: a module that runs once per lane rests, and its displays show what they would had it never rested" *
+          doctest::test_suite("slow")) {
+  struct Case {
+    ModuleKind kind;
+    std::string_view knob;  // where the lanes go ("": into its input)
+  };
+  constexpr uint32_t kSecond = static_cast<uint32_t>(8 * dyn::kBeat) / dyn::kBlock, kBlocks = kSecond + 200;
+  constexpr uint32_t kInNote = 40, kAtRest = kSecond - 600;  // 53 ms, in the first note; 0.8 s before the second
+  for (const Case& k : {Case{ModuleKind::Utility, "Gain"}, Case{ModuleKind::Utility, ""}, Case{ModuleKind::StereoImager, "Wide"},
+                        Case{ModuleKind::StereoImager, ""}}) {
+    CAPTURE(static_cast<int>(k.kind));
+    CAPTURE(std::string(k.knob));
+    const LaneRig rig(k.kind, k.knob, {{0, kPpq / 4}, {8 * kPpq, kPpq / 4}});
+    REQUIRE(rig.perLane());
+    REQUIRE(rig.displays.size() == 2);
+    for (const bool closed : {false, true}) {  // the displays open all the time; closed in the note, open again at rest
+      CAPTURE(closed);
+      const uint32_t shut = closed ? kInNote : kBlocks, opened = closed ? kAtRest : kBlocks;
+      const Watched rested = watch(rig, kBlocks, true, shut, opened), ran = watch(rig, kBlocks, false, shut, opened);
+      CHECK(std::all_of(rested.idle.begin() + kSecond - 900, rested.idle.begin() + kAtRest, [](uint8_t x) { return x != 0; }));
+      // (A display that opens has its source run on once; then all rests again.)
+      CHECK(std::all_of(rested.idle.begin() + kAtRest + 100, rested.idle.begin() + kSecond - 1, [](uint8_t x) { return x != 0; }));
+      CHECK(rested.idle.back() == 0);
+      CHECK(rested.out == ran.out);
+      for (size_t i = 0; i < rig.displays.size(); ++i) {
+        const std::vector<float>&a = rested.frames[i], &b = ran.frames[i];
+        CHECK(a == b);
+        const size_t perBlock = size_t{2} * dyn::kBlock, rest = (closed ? kInNote : kAtRest) * perBlock;  // where kAtRest is in it
+        CHECK(dyn::peakOf(a, 0, kInNote * perBlock) > 1e-3);
+        CHECK(dyn::peakOf(a, rest, rest + 590 * perBlock) == 0.0);
+        CHECK(dyn::peakOf(a, rest + 600 * perBlock, a.size()) > 1e-3);
+      }
+    }
+  }
+}
+
+TEST_CASE("CP.7 idle devices: every stock module with stereo lanes in its input, displays inside and open, sleeps within a second of silence" *
+          doctest::test_suite("slow")) {
+  uint32_t perLane = 0;
+  for (const ModuleInfo& m : moduleInfos()) {
+    if (m.instrument || generates(m.key)) continue;
+    CAPTURE(std::string(m.key));
+    const LaneRig rig(m.kind, "", {});
+    constexpr uint32_t kBlocks = static_cast<uint32_t>(dyn::kRate) / dyn::kBlock;
+    app::LinkConfig c;
+    c.compileThread = false;
+    c.sleepAfterMs = 0.0f;
+    c.jit = false;
+    c.sampleRate = dyn::kRate;
+    auto l = app::ProjectLink::create(c, rig.store.current());
+    REQUIRE_MESSAGE(l.ok(), (l.ok() ? std::string() : l.error().message));
+    app::ProjectLink& link = **l;
+    REQUIRE(link.waitForMetaTables());
+    for (const DeviceId d : rig.displays) {
+      const std::shared_ptr<TapRing> ring = link.deviceAnalysisTap(d);
+      REQUIRE(ring != nullptr);
+      ring->addReader();
+    }
+    link.play(0);
+    const engine::ProjectProgram& prog = *link.engine().program();
+    std::vector<float> L(dyn::kBlock), R(dyn::kBlock);
+    std::vector<uint64_t> before(prog.numUnits(), 0);
+    for (uint32_t b = 0; b < kBlocks; ++b) {
+      if (b == kBlocks - 100)
+        for (uint32_t u = 0; u < prog.numUnits(); ++u) before[u] = prog.unitStats(u).idleBlocks;
+      float* ch[2] = {L.data(), R.data()};
+      RtScope rt;
+      DenormalGuard dg;
+      link.engine().process(engine::AudioBlock{nullptr, 0, ch, 2, dyn::kBlock, int64_t{b} * dyn::kBlock});
+    }
+    for (uint32_t u = 0; u < prog.numUnits(); ++u) CHECK(prog.unitStats(u).idleBlocks == before[u] + 100);
+    perLane += rig.perLane() ? 1u : 0u;
+  }
+  CHECK(perLane >= 8);
+  MESSAGE(perLane << " modules run once per lane");
 }
 
 TEST_CASE("CP.7 idle devices: a module with an LFO rests between two notes, and the second one sounds as if it had run on") {
