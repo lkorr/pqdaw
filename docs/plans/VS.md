@@ -228,6 +228,21 @@ Source, READ ONLY: `C:\Users\Luke\Desktop\programming\pq meter` (uncommitted: `g
   A switch Marks on | off, for all views.
 - The look of VS.10 stays as it is; these are additions one can switch.
 
+## VS.34 👁 The names are a small mixer at the bottom (user, 2026-12-23)
+The user: "how all of the different groups and tracks are shown at the top, let's put them at the bottom instead and give them a little mixer ...
+directly connected to the mixer. So this visualizer mode is essentially going to also have full mixing capabilities."
+- Along the window's bottom, under every view (Stereo Image, Spectrogram, 3D, Front): one strip per shown source, in the order and with the
+  colour of the picture. The top keeps Follow, the way back, Summed, After and the views; the names' lines there go.
+- A strip: colour + name (click, double-click, arrow, hover and light as the names today), volume (fader + dB box), meter, pan, mute, solo.
+  At the left the group whose members are shown, at the right the Master, both always in sight; the rest scrolls sideways.
+- It IS the mixer: a third layout of `MixerStrip` with the same `MixerController` (commands, one drag = one undo step, automation marks,
+  MIDI mapping), no second implementation. Meters come with the mixer's one batched read, only while the window is on screen.
+- Working a control selects nothing and changes nothing that is shown; only the name does. Solo is the solo there is (VS.19 / VS.23's modes hold).
+- Height: about 64 px, less in low windows (then name, volume box, mute and solo on one line); a "Mixer" button folds it to the names alone, saved.
+- Part 2: the print is taken after the fader, so a changed volume outdates it today. A fixed volume is an exact gain like an exact EQ
+  (`takePaintOnly`): the printed columns are shown louder or quieter at once, along the whole song. Pan likewise in the Stereo Image if it is as
+  exact; automated volumes and a group with a chain that is not linear are played again as today.
+
 ## Order and lanes
 **2026-12-22 evening: VS.3 with the stereo image's response (merged) → VS.4 with VS.4b → VS.5 → VS.10 → VS.11 → VS.12 / VS.13. The rest waits.**
 VS.0 alone now. VS.1 once BR22.F's `tap_activity.h` is on main (both change the tap ring, `project_program`, `analysis`). Then VS.2 → VS.3 → VS.4 →
