@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <iterator>
 #include <limits>
+#include <span>
 
 #include "../common/paint.h"
 #include "../common/waveform_data.h"
@@ -238,7 +239,7 @@ public:
     requestFrame();
   }
   bool edgeScrolling() const noexcept {
-    if (tile_ || drag_ == Drag::None || drag_ == Drag::View || drag_ == Drag::WarpNew || drag_ == Drag::Slide || (drag_ == Drag::Select && !selecting_) || z1_ - z0_ >= 1.0) return false;
+    if (tile_ || drag_ == Drag::None || drag_ == Drag::View || drag_ == Drag::Slide || !begun() || z1_ - z0_ >= 1.0) return false;
     const IRect w = wave();
     return lastDrag_.pos.x < static_cast<float>(w.x) || lastDrag_.pos.x > static_cast<float>(w.right());
   }
@@ -444,13 +445,21 @@ public:
     if (const Grid g = contentGrid(*v_.snap_); !free && onset < 0.0 && g.snapping()) t = g.snap(std::max<Ticks>(0, t));
     return std::clamp<Ticks>(t, c.start, c.start + c.length);
   }
+  // The transients drawn from px x0 to x1, a pixel more on both sides: found by search (the onsets ascend, and so does the
+  // frame along the display, or it falls: a reversed clip's tile).
+  std::span<const double> onsetsIn(const std::vector<double>& onsets, float x0, float x1) const noexcept {
+    double a = frameAt(x0 - 1.0f), b = frameAt(x1 + 1.0f);
+    if (b < a) std::swap(a, b);
+    const auto lo = std::lower_bound(onsets.begin(), onsets.end(), a);
+    return {lo, std::upper_bound(lo, onsets.end(), b)};
+  }
   // The transient's frame nearest x within `reach` grab widths (−1: none).
   double transientNear(float x, float reach) const {
     const SampleAnalysisResult* an = clip_ ? v_.ctx_.sampleAnalysis().get(clip_->sample) : nullptr;
     if (an == nullptr || !an->transients) return -1.0;
     double best = -1.0;
     float bd = reach * grab() + 0.5f;
-    for (const double f : an->transients->onsets)
+    for (const double f : onsetsIn(an->transients->onsets, x - bd, x + bd))
       if (const float d = std::abs(xOf(f) - x); d < bd) bd = d, best = f;
     return best;
   }
@@ -531,6 +540,7 @@ public:
   }
   // What the last paint drew of the waveform (tests).
   const WaveformStats& signalStats() const noexcept { return signalStats_; }
+  uint32_t onsetsSeen() const noexcept { return onsetsSeen_; }
   float xOfContent(double t) const noexcept {
     const IRect w = wave();
     double a0 = 0, a1 = 1;
@@ -635,6 +645,8 @@ private:
     if (!tile_ && std::abs(p.x - startX()) <= g && !warped()) return {Drag::Marker};
     return {};
   }
+  // The drag went its first step: until then the press is a click, whatever it is on.
+  bool begun() const noexcept { return gestureOpen_ || selecting_; }
   void dragTo(const PointerEvent& e);
   void slideTo(const PointerEvent& e);
   void doubleClick(Vec2 p);
@@ -656,6 +668,7 @@ private:
   Vec2 pressPos_{0.0f, 0.0f};
   double pressZ0_ = 0.0, pressZ1_ = 1.0;
   WaveformStats signalStats_;
+  uint32_t onsetsSeen_ = 0;  // the transients the last paint went through
   std::vector<double> cuts_;  // (scratch: the ends of the painted view's linear pieces)
   Drag drag_ = Drag::None;
   float pressX_ = 0.0f;
@@ -885,6 +898,7 @@ void SampleDisplay::paintStretch(PaintContext& ctx) {
   const double fpt = doc::framesPerContentTick(rate(), c.sourceBpm);
   if (!(fpt > 0.0)) return;
   const FontId font = ctx.res.uiFonts ? ctx.res.uiFonts->small : kNoFont;
+  const bool backwards = tile_ && tile_->pos1 < tile_->pos0;  // a reversed clip's tile: later markers lie further left
   char buf[24];
   for (size_t i = 0; i + 1 < c.markers.size(); ++i) {
     const doc::WarpMarker &m0 = c.markers[i], &m1 = c.markers[i + 1];
@@ -893,9 +907,12 @@ void SampleDisplay::paintStretch(PaintContext& ctx) {
     const double speed = (m1.sourceFrame - m0.sourceFrame) / dc / fpt;
     if (!(speed > 0.0)) continue;
     const double oct = std::abs(std::log2(speed));
-    float x0 = std::round(warpMarkerX(i)), x1 = std::round(warpMarkerX(i + 1));
-    if (i == 0) x0 = wx0;                          // before the first marker: this segment's slope
-    if (i + 2 == c.markers.size()) x1 = wx1;       // after the last: the last segment's
+    float mx0 = std::round(warpMarkerX(i)), mx1 = std::round(warpMarkerX(i + 1));
+    const bool first = i == 0, last = i + 2 == c.markers.size();
+    if (backwards) std::swap(mx0, mx1);
+    float x0 = mx0, x1 = mx1;
+    if (backwards ? last : first) x0 = wx0;  // before the first marker: this segment's slope; after the last: the last one's
+    if (backwards ? first : last) x1 = wx1;
     x0 = std::clamp(x0, wx0, wx1);
     x1 = std::clamp(x1, wx0, wx1);
     if (!(x1 > x0)) continue;
@@ -906,7 +923,6 @@ void SampleDisplay::paintStretch(PaintContext& ctx) {
       dl.addRectFilled({x0, static_cast<float>(st.y), x1, static_cast<float>(w.bottom())}, withAlpha(hue, a));
     }
     // The speed, centred between the two markers.
-    const float mx0 = std::round(warpMarkerX(i)), mx1 = std::round(warpMarkerX(i + 1));
     if (font != kNoFont && st.h > 0 && mx1 - mx0 >= static_cast<float>(ctx.scale.px(52.0f))) {
       std::snprintf(buf, sizeof buf, "%.2f\xC3\x97", speed);
       paint::text(ctx, font, {static_cast<int32_t>(mx0), st.y, static_cast<int32_t>(mx1 - mx0), st.h}, buf,
@@ -1043,7 +1059,9 @@ void SampleDisplay::paint(PaintContext& ctx) {
   if (const SampleAnalysisResult* an = v_.ctx_.sampleAnalysis().get(c.sample); an && an->transients) {
     const Rgba tc = withAlpha(th->face.handle, 26), tick = withAlpha(th->face.handle, 70);
     float last = -1e9f;
-    for (const double f : an->transients->onsets) {
+    const std::span<const double> onsets = onsetsIn(an->transients->onsets, wx0, wx1);
+    onsetsSeen_ = static_cast<uint32_t>(onsets.size());
+    for (const double f : onsets) {
       const float x = std::round(xOf(f));
       if (x < wx0 || x >= wx1 || x == last) continue;
       last = x;
@@ -1440,8 +1458,8 @@ void SampleDisplay::dragTo(const PointerEvent& e) {
   const doc::AudioClip& c0 = *pressClip_;
   const doc::SampleRef* s = sample();
   if (!s) return;
-  if ((drag_ == Drag::Select && !selecting_) || drag_ == Drag::WarpNew)  // a click with a shaking hand is a click
-    if (std::abs(e.pos.x - pressX_) < 0.6f * grab()) return;
+  // A click with a shaking hand is a click: a warp marker, the start marker or the loop off the grid would jump to it.
+  if (!begun() && std::abs(e.pos.x - pressX_) < 0.6f * grab()) return;
   if (drag_ == Drag::Select) {  // ZW.4: time, from the place pressed
     selecting_ = true;
     const std::optional<Ticks> t = pickAt(e.pos.x, e.mods, true);
@@ -2803,6 +2821,7 @@ AudioClipView::SampleView AudioClipView::sampleView() const noexcept {
   SampleView v;
   display_->viewRange(v.z0, v.z1);
   v.signal = display_->signalStats();
+  v.onsets = display_->onsetsSeen();
   return v;
 }
 float AudioClipView::xOfContent(double content) const noexcept { return display_->xOfContent(content); }

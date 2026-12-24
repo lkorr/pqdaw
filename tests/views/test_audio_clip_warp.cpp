@@ -720,6 +720,144 @@ TEST_CASE("audio clip warp: markers through real dispatch — add at a transient
   CHECK(f.clip().markers.size() == 2);
 }
 
+TEST_CASE("audio clip warp (audit views-2, real dispatch): a click on a warp marker, the start marker or the loop whose hand shakes "
+          "moves nothing and records nothing; from 3 px on it is a drag") {
+  Fixture f;
+  f.pick("Beats");
+  AudioClipView& v = f.view();
+  GridSpec g;
+  g.mode = GridMode::Fixed;
+  g.fixedExp = 1;  // 1/2 note: everything below lies off it
+  f.ctx.setGrid(g);
+  const doc::SampleRef* s = doc::findSample(*f.ctx.doc(), f.clip().sample);
+  REQUIRE(s != nullptr);
+  const auto put = [&](const doc::AudioClip& c) {
+    REQUIRE(f.ctx.store().dispatch(doc::SetAudioClip{f.beat, std::make_shared<const doc::AudioClip>(c)}).ok());
+    f.d.tree().layoutNow();
+    f.d.step();
+  };
+  doc::AudioClip c0 = f.clip();
+  c0.contentStart = kPpq / 3;
+  c0.loop = {true, 2 * kPpq / 3, 8 * kPpq / 3};
+  const Ticks one = 6 * kPpq / 5;
+  c0.markers = {{doc::warpFrameAt(c0, s->rate, static_cast<double>(one)), one}};  // (alone: its drag pins both ends too)
+  put(c0);
+  REQUIRE(f.clip() == c0);
+  const size_t h = f.history();
+  const auto shaken = [&](Vec2 p, Mods m = mod::kNone) {
+    for (const float by : {1.0f, -1.0f, 2.0f, -2.5f}) {
+      CAPTURE(by);
+      f.d.move(p, m);
+      f.d.down(p, PointerButton::Left, m);
+      f.d.move({p.x + by, p.y}, m);
+      f.d.advance(0.05);
+      CHECK(f.clip() == c0);
+      f.d.up({p.x + by, p.y}, PointerButton::Left, m);
+      f.d.step();
+      CHECK(f.clip() == c0);
+      CHECK(f.history() == h);
+      CHECK_FALSE(f.ctx.store().inGesture());
+    }
+  };
+  const IRect ru = v.rulerRect();
+  const auto ruler = [&](Ticks t) { return Vec2{v.xOfContent(static_cast<double>(t)), static_cast<float>(ru.y) + 0.5f * static_cast<float>(ru.h)}; };
+  shaken(f.stripAt(v.warpMarkerX(0)));
+  CHECK(v.selectedWarpMarker() == 0);  // the click it was
+  shaken(f.wave(static_cast<double>(one)));
+  shaken(f.stripAt(v.warpMarkerX(0)), mod::kCtrl);
+  shaken(ruler(c0.contentStart));
+  shaken(ruler(c0.loop.start));
+  shaken(ruler(c0.loop.end));
+  shaken(ruler(3 * kPpq / 2));  // the loop as a whole
+  // Two markers more: then only the one dragged would move.
+  c0.markers = {{0.1 * s->rate, kPpq / 5}, c0.markers[0], {1.7 * s->rate, 17 * kPpq / 5}};
+  put(c0);
+  const size_t h3 = f.history();
+  const Vec2 p = f.stripAt(v.warpMarkerX(1));
+  f.d.move(p);
+  f.d.down(p);
+  f.d.move({p.x + 2.0f, p.y});
+  CHECK(f.clip() == c0);
+  f.d.move({p.x + 40.0f, p.y});  // a drag, measured from the press
+  CHECK(f.clip().markers.size() == 3);
+  CHECK(f.clip().markers[1].content % (2 * kPpq) == 0);
+  f.d.up({p.x + 40.0f, p.y});
+  CHECK(f.history() == h3 + 1);
+}
+
+TEST_CASE("audio clip warp (audit views-2, real dispatch): a shaken click on a marker at the display's side does not scroll the view") {
+  Fixture f;
+  f.pick("Beats");
+  AudioClipView& v = f.view();
+  const doc::SampleRef* s = doc::findSample(*f.ctx.doc(), f.clip().sample);
+  REQUIRE(s != nullptr);
+  const IRect w = v.sampleRect();
+  // A marker a pixel inside the right side, zoomed in about it: there is more of the file past the side.
+  doc::AudioClip c0 = f.clip();
+  const double a = static_cast<double>(v.xOfContent(0.0)), perPx = 4.0 * kPpq / (static_cast<double>(v.xOfContent(4.0 * kPpq)) - a);
+  const auto at = static_cast<Ticks>(std::llround((static_cast<double>(w.right()) - 1.0 - a) * perPx));
+  c0.markers = {{doc::warpFrameAt(c0, s->rate, static_cast<double>(at)), at}};
+  REQUIRE(f.ctx.store().dispatch(doc::SetAudioClip{f.beat, std::make_shared<const doc::AudioClip>(c0)}).ok());
+  f.d.tree().layoutNow();
+  f.d.step();
+  const float y = static_cast<float>(w.y) + 0.5f * static_cast<float>(w.h);
+  for (int i = 0; i < 10; ++i) (void)f.d.wheel({v.warpMarkerX(0), y}, 1.0f);
+  f.d.step();
+  const Vec2 p = f.stripAt(v.warpMarkerX(0));
+  REQUIRE(p.x > static_cast<float>(w.right()) - 2.0f);
+  REQUIRE(p.x < static_cast<float>(w.right()));
+  const double z0 = v.sampleView().z0;
+  REQUIRE(v.sampleView().z1 < 1.0);
+  const size_t h = f.history();
+  f.d.move(p);
+  f.d.down(p);
+  f.d.move({p.x + 2.5f, p.y});
+  f.d.advance(0.1);
+  CHECK(v.sampleView().z0 == z0);
+  CHECK(f.clip() == c0);
+  f.d.up({p.x + 2.5f, p.y});
+  CHECK(f.history() == h);
+}
+
+TEST_CASE("audio clip view (audit views-4): a zoomed-in paint goes through the transients in view alone, warp Off and warped") {
+  Fixture f;
+  REQUIRE(f.d.enableGpu().ok());
+  AudioClipView& v = f.view();
+  const SampleAnalysisResult* an = f.ctx.sampleAnalysis().get(f.clip().sample);
+  REQUIRE(an != nullptr);
+  REQUIRE(an->transients != nullptr);
+  const std::vector<double>& onsets = an->transients->onsets;
+  REQUIRE(onsets.size() >= 4);
+  const auto painted = [&] {
+    f.d.tree().invalidateAll();
+    f.d.step();
+    auto img = f.d.render();
+    REQUIRE(img.ok());
+    return v.sampleView().onsets;
+  };
+  for (const bool warped : {false, true}) {
+    CAPTURE(warped);
+    if (warped) f.pick("Beats");
+    CHECK(painted() == onsets.size());  // all of the file
+    const IRect w = v.sampleRect();
+    const double hit = onsets[onsets.size() / 2];
+    const Vec2 p{v.xOfFrame(hit), static_cast<float>(w.y) + 0.5f * static_cast<float>(w.h)};
+    for (int i = 0; i < 12; ++i) (void)f.d.wheel(p, 1.0f);
+    const uint32_t seen = painted();
+    uint32_t inView = 0, near = 0;  // in the display; within two pixels of it
+    for (const double o : onsets) {
+      const float x = v.xOfFrame(o);
+      if (x >= static_cast<float>(w.x) && x < static_cast<float>(w.right())) ++inView;
+      if (x >= static_cast<float>(w.x) - 2.0f && x < static_cast<float>(w.right()) + 2.0f) ++near;
+    }
+    CHECK(inView >= 1);
+    CHECK(seen >= inView);
+    CHECK(seen <= near);
+    CHECK(seen < onsets.size());
+    for (int i = 0; i < 20; ++i) (void)f.d.wheel(p, -1.0f);
+  }
+}
+
 TEST_CASE("audio clip warp (SW.7 SW-A-12, real dispatch): a warp marker drag snaps to the user's grid (not a fixed 1/16); "
           "Shift held mid-drag moves it off the grid") {
   Fixture f;

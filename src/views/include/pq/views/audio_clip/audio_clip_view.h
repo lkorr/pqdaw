@@ -188,11 +188,13 @@ public:
   std::optional<std::pair<float, float>> highlightX() const noexcept;
   // WF.1: the time ruler under the strip (a drag on it scrolls and zooms the view, a double-click shows everything), and
   // the view: the fractions z0 … z1 of the whole sample (a warped clip: of its content axis) the display shows, and
-  // the stats of the last paint's waveform (the level or the samples, the curve, the dots).
+  // the stats of the last paint: its waveform's (the level or the samples, the curve, the dots), the transients it went
+  // through (those in view).
   ui::IRect timeRulerRect() const noexcept;
   struct SampleView {
     double z0 = 0.0, z1 = 1.0;
     ui::WaveformStats signal;
+    uint32_t onsets = 0;
   };
   SampleView sampleView() const noexcept;
   double startMarkerFrame() const noexcept;  // where the start marker is drawn
