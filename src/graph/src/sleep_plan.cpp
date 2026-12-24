@@ -167,6 +167,7 @@ private:
     ins_.clear();
     std::vector<uint32_t> lastWriter(s_.buffers.size(), kNone);
     writes_.assign(s_.buffers.size(), 0);
+    writeStage_.assign(s_.buffers.size(), kNone);
     std::vector<uint32_t> solveAt(n_ + 1, kNone);  // first solve block starting at op i (blocks are in op order)
     for (uint32_t b = 0; b < s_.solves.size(); ++b)
       if (s_.solves[b].firstOp < n_ && solveAt[s_.solves[b].firstOp] == kNone) solveAt[s_.solves[b].firstOp] = b;
@@ -196,6 +197,7 @@ private:
           if (s_.unknowns[u].value.kind == Operand::Kind::Buffer && s_.unknowns[u].value.index < lastWriter.size()) {
             lastWriter[s_.unknowns[u].value.index] = kSolveWrite;
             ++writes_[s_.unknowns[u].value.index];
+            writeStage_[s_.unknowns[u].value.index] = kSeveral;
           }
         if (sb.numOps == 0) equationsRead(sb);
       }
@@ -242,7 +244,7 @@ private:
         const Operand& o = s_.operands[op.firstOperand + op.numIn + k];
         if (o.kind != Operand::Kind::Buffer || o.index >= lastWriter.size()) continue;
         lastWriter[o.index] = valBase_[i] + k;
-        ++writes_[o.index];
+        writeStage_[o.index] = writes_[o.index]++ == 0 || writeStage_[o.index] == stageOf_[i] ? stageOf_[i] : kSeveral;
       }
       for (uint32_t b : solveEndsAt[i]) equationsRead(s_.solves[b]);
     }
@@ -258,6 +260,7 @@ private:
       const uint32_t w = lastWriter[pr.value.index];
       if (w != kNone && w != kSolveWrite) probed_[w] = 1;
     }
+    lastValue_ = std::move(lastWriter);
     // The memory write half of each state entry (split z1 / delay pairs share their state).
     writerOf_.assign(s_.state.entries.size(), kNone);
     for (uint32_t i = 0; i < n_; ++i) {
@@ -600,8 +603,15 @@ private:
     if (!isPhase(i) || op.lanes != 1 || op.numIn < 2 || op.state == kNone || !global(i) || watchOf(i) != 0) return false;
     if (!inK(in(i, 0)) || !inZ(in(i, 1))) return false;
     const Operand& hz = s_.operands[op.firstOperand];
-    if (hz.kind == Operand::Kind::Buffer) return s_.buffers[hz.index].cls == Buffer::Class::Pattern && writes_[hz.index] == 1;
+    if (hz.kind == Operand::Kind::Buffer) return s_.buffers[hz.index].cls == Buffer::Class::Pattern && staysIn(hz.index, in(i, 0).value);
     return hz.kind == Operand::Kind::Param || hz.kind == Operand::Kind::Const;
+  }
+  // Whether value v is what stands in buffer b whenever the host looks (at the start of a stage): nothing else is ever written
+  // there; or what is (buffers are reused) is written before it, in its own stage, and its region runs in every block.
+  bool staysIn(uint32_t b, uint32_t v) const noexcept {
+    if (writes_[b] == 1) return true;
+    return v != kNone && lastValue_[b] == v && writeStage_[b] == stageOf_[valOp_[v]] &&
+           s_.regions[regionOf_[valOp_[v]]].kind == RegionKind::Control;
   }
   // How op i's state behaves under H, or false when it does not keep it (the region cannot sleep).
   bool stateKind(uint32_t i, SleepStateKind& kind) const noexcept {
@@ -1039,6 +1049,8 @@ private:
   std::vector<std::vector<uint32_t>> readers_;
   std::vector<uint8_t> outputRead_, probed_;
   std::vector<uint32_t> writes_;    // per buffer: how many ops write it
+  static constexpr uint32_t kSeveral = kNone - 1;
+  std::vector<uint32_t> writeStage_, lastValue_;  // per buffer: the one stage that writes it (or kSeveral); the value written last
   std::vector<uint32_t> inBase_;
   std::vector<In> ins_;
   std::vector<uint32_t> writerOf_;  // per state entry: its write-half op

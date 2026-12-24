@@ -46,10 +46,6 @@ struct AwakePair {
 };
 constexpr AwakePair kPairs[] = {
     {"spread", "merge", "the lanes' values, which are not 0, summed to one"},
-    // Not a reason, a gap: two LFOs of which one also draws Auto Filter's display. Each half sleeps alone.
-    {"auto_filter", "chorus", "open"}, {"chorus", "auto_filter", "open"},
-    {"auto_filter", "phaser", "open"}, {"phaser", "auto_filter", "open"},
-    {"auto_filter", "auto_pan", "open"}, {"auto_pan", "auto_filter", "open"},
 };
 
 bool generates(std::string_view key) {

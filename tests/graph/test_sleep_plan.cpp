@@ -608,6 +608,38 @@ patch Two {
     CHECK(filters == 2);
     CHECK(g->readBy == bits);
   }
+  {
+    // Three rates computed from a knob, beside a face's trace_tap: with one among them the control ops share buffers (without:
+    // schedule.h "5. Buffers", each such value has its own), and each phase is still known. Auto Filter's face beside a Chorus.
+    Compiled c;
+    compile(c, R"(
+patch Three {
+  in    x : audio
+  param rate = 5 [0.1..20]
+  out   y : audio
+  a = sine_hz(2 + tanh(0.3 * rate))
+  b = sine_hz(1 + tanh(0.7 * rate + 1))
+  d = sine_hz(3 * tanh(0.9 * rate - 2) + 4)
+  t = trace_tap(1, 0.5 * rate)
+  y = x * a * b * d
+}
+)");
+    std::vector<uint32_t> writes(c.sched.buffers.size(), 0);
+    for (const Op& op : c.sched.ops)
+      for (const Operand& o : c.sched.outputsOf(op))
+        if (o.kind == Operand::Kind::Buffer) ++writes[o.index];
+    uint32_t phases = 0, reused = 0;
+    for (const SleepState& st : c.sched.sleep.states) {
+      if (st.kind != SleepStateKind::Phase) continue;
+      ++phases;
+      const Operand& hz = c.sched.operands[c.sched.ops[st.op].firstOperand];
+      REQUIRE(hz.kind == Operand::Kind::Buffer);
+      reused += writes[hz.index] > 1 ? 1u : 0u;
+    }
+    CHECK(phases == 3);
+    REQUIRE(reused > 0);  // (else this case shows nothing: find another text)
+    CHECK(c.sched.sleep.dormantCapable);
+  }
   // What it is not: a phase that its input resets or whose rate moves is no longer known without running it, and one that is
   // heard, or that something with memory of its own follows, runs.
   for (const char* y : {"x * sine(phasor(5Hz, x > 0.5))", "x * sine(phasor(5 + follow(abs(x), 5ms, 20ms)))", "x + 0.1 * sine(phasor(5Hz))",

@@ -626,6 +626,43 @@ patch Trem {
   CHECK_FALSE(dormantAt(on, kResume + 100));
 }
 
+TEST_CASE("silence (CP.7): LFOs whose computed rates lie in reused buffers go on in silence as if they ran") {
+  const interp_test::Compiled c = interp_test::compileText(R"(
+patch Three {
+  in    x : audio
+  param rate = 5 [0.1..20]
+  out   y : audio
+  a = sine_hz(2 + tanh(0.3 * rate))
+  b = sine_hz(1 + tanh(0.7 * rate + 1))
+  d = sine_hz(3 * tanh(0.9 * rate - 2) + 4)
+  t = trace_tap(1, 0.5 * rate)
+  y = x * (1 + 0.3 * a + 0.2 * b + 0.1 * d)
+}
+)");
+  bool reused = false;  // (the tap makes the control ops share buffers: tests/graph/test_sleep_plan.cpp)
+  for (const auto& st : c.sched.sleep.states) {
+    if (st.kind != pq::graph::SleepStateKind::Phase) continue;
+    const auto& hz = c.sched.operands[c.sched.ops[st.op].firstOperand];
+    uint32_t writes = 0;
+    for (const auto& op : c.sched.ops)
+      for (const auto& o : c.sched.outputsOf(op)) writes += o.kind == hz.kind && o.index == hz.index ? 1u : 0u;
+    reused = reused || writes > 1;
+  }
+  REQUIRE(reused);
+  pq::TapRing ring(1, 4096, 1024);  // (nobody looks)
+  std::vector<pq::TapRing*> rings = {nullptr, &ring};
+  eng::Resources res = interp_test::tables().resources;
+  res.signalTaps = rings;
+  auto params = [](uint64_t t, std::vector<float>& p) { p[0] = t < 30000 ? 0.5f : t < 50000 ? 1.5f : 2.5f; };
+  const Run on = run(c, eng::SleepMode::On, burst(), 130000, {64, 37, 1, 100}, interp_test::rigImageBuilder(), params, 1024, &res);
+  const Run off = run(c, eng::SleepMode::Off, burst(), 130000, {64, 37, 1, 100}, interp_test::rigImageBuilder(), params, 1024, &res);
+  REQUIRE(on.error.empty());
+  std::string where;
+  CHECK_MESSAGE(sameValues(on, off, where), where);
+  CHECK(on.rtViolations == 0);
+  for (const uint64_t t : {uint64_t{20000}, uint64_t{40000}, uint64_t{70000}, uint64_t{129000}}) CHECK(dormantAt(on, t));
+}
+
 TEST_CASE("silence (CP.7): two effects that share an LFO sleep each on its own; it runs while one of them does") {
   const interp_test::Compiled c = interp_test::compileText(R"(
 patch Two {
