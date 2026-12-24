@@ -5144,7 +5144,9 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Tell me: whether it should be on at first, and whether a click on a name should really change the selection in the arrangement.
 
 ## VS.31 · 3D in a loop shows what was heard, once
-- Look: 3D, a loop playing. Behind now lies only this pass; right after the jump, the end of the last pass. Older passes are gone, and so
-  is the sound of clips that you moved away meanwhile. Behind the loop's beginning the floor is empty.
+- Look: 3D, a loop playing. Behind now lies only this pass; right after the jump, the end of the last pass. Older passes are gone. Behind
+  the loop's beginning the floor is empty.
+- A clip that you move or switch off still shows at its old place in Flat, with Ahead on and when stopped, until that place is played
+  again; that comes next.
 - With Ahead on, what comes lies before now, as in VS.23.
 - Tell me: whether something old still stays in the picture, best with an F12 report right when you see it.
