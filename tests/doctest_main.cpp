@@ -94,6 +94,9 @@ int main(int argc, char** argv) {
       2u, delay != nullptr && *delay != '\0' ? static_cast<uint32_t>(std::strtoul(delay, nullptr, 10)) : static_cast<uint32_t>(PQ_TEST_CHAOS_DELAY_US)};
   pq::setParallelTestDefault(&kParallel);
   const std::filesystem::path tempDir = isolateTempDir();
+  // The pictures of one process share a Vulkan device (pq/ui/gpu.h, GpuContext::create). PQ_VK_SHARE_DEVICE=0 in the
+  // environment gives each its own again, as in the app.
+  if (std::getenv("PQ_VK_SHARE_DEVICE") == nullptr) _putenv_s("PQ_VK_SHARE_DEVICE", "1");
   keepShard(argc, argv);
   doctest::Context context;
   // File names without directories in reports: with the shared compiler cache (cmake/PqCompilerCache.cmake)

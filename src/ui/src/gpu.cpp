@@ -79,6 +79,64 @@ std::mutex& gpuDriverStart() noexcept {
 
 Result<std::unique_ptr<GpuContext>> GpuContext::create(const GpuOptions& options) {
   std::lock_guard driver(gpuDriverStart());
+  const char* env = std::getenv("PQ_VK_VALIDATION");
+  const bool wantValidation = options.validation || (env && env[0] == '1');
+  const bool validation = wantValidation && hasLayer("VK_LAYER_KHRONOS_validation");
+  const char* share = std::getenv("PQ_VK_SHARE_DEVICE");
+  if (!share || share[0] != '1' || options.swapchain || !options.instanceExtensions.empty()) {
+    auto ctx = open(options, validation);
+    if (!ctx) return ctx;
+    if (Status s = (*ctx)->finish(); !s) return std::move(s).error();
+    return ctx;
+  }
+
+  // Who holds the shared device: a context that is never used and never destroyed (the process's end takes it).
+  static GpuContext* holders[2] = {};
+  GpuContext*& holder = holders[validation ? 1 : 0];
+  if (!holder) {
+    auto opened = open(options, validation);
+    if (!opened) return opened;
+    holder = opened->release();
+    holder->unlisten();  // (else every message came twice)
+  }
+  std::unique_ptr<GpuContext> ctx(new GpuContext());
+  ctx->shared_ = true;
+  ctx->instance_ = holder->instance_, ctx->physical_ = holder->physical_, ctx->device_ = holder->device_;
+  ctx->queue_ = holder->queue_, ctx->queueFamily_ = holder->queueFamily_;
+  ctx->deviceName_ = holder->deviceName_;
+  ctx->validationErrors_ = holder->validationErrors_;  // (one while it was made is everybody's)
+  ctx->pipelineStatistics_ = holder->pipelineStatistics_, ctx->timestampPeriodNs_ = holder->timestampPeriodNs_;
+  ctx->win32Interop_ = holder->win32Interop_, ctx->luidValid_ = holder->luidValid_;
+  std::memcpy(ctx->luid_, holder->luid_, sizeof ctx->luid_);
+  if (validation) ctx->listen();
+  if (Status s = ctx->finish(); !s) return std::move(s).error();
+  return ctx;
+}
+
+VkDebugUtilsMessengerCreateInfoEXT GpuContext::messenger() noexcept {
+  VkDebugUtilsMessengerCreateInfoEXT dbg{VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
+  dbg.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+  dbg.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
+                    VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
+  dbg.pfnUserCallback = &GpuContext::debugCallback;
+  dbg.pUserData = this;
+  return dbg;
+}
+
+void GpuContext::listen() {
+  const VkDebugUtilsMessengerCreateInfoEXT dbg = messenger();
+  auto make = reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(vkGetInstanceProcAddr(instance_, "vkCreateDebugUtilsMessengerEXT"));
+  if (make) make(instance_, &dbg, nullptr, &debugMessenger_);
+}
+
+void GpuContext::unlisten() noexcept {
+  if (!debugMessenger_) return;
+  auto destroy = reinterpret_cast<PFN_vkDestroyDebugUtilsMessengerEXT>(vkGetInstanceProcAddr(instance_, "vkDestroyDebugUtilsMessengerEXT"));
+  if (destroy) destroy(instance_, debugMessenger_, nullptr);
+  debugMessenger_ = VK_NULL_HANDLE;
+}
+
+Result<std::unique_ptr<GpuContext>> GpuContext::open(const GpuOptions& options, bool validation) {
   std::unique_ptr<GpuContext> ctx(new GpuContext());
   using Clock = std::chrono::steady_clock;
   auto lap = [t = Clock::now()]() mutable {
@@ -92,10 +150,6 @@ Result<std::unique_ptr<GpuContext>> GpuContext::create(const GpuOptions& options
   if (vkEnumerateInstanceVersion(&loaderVersion) != VK_SUCCESS || loaderVersion < VK_API_VERSION_1_3)
     return Error{ErrorCode::Unsupported, "Vulkan 1.3 loader not available", {}};
 
-  const char* env = std::getenv("PQ_VK_VALIDATION");
-  const bool wantValidation = options.validation || (env && env[0] == '1');
-  const bool validation = wantValidation && hasLayer("VK_LAYER_KHRONOS_validation");
-
   std::vector<const char*> exts;
   for (const auto& e : options.instanceExtensions) exts.push_back(e.c_str());
   if (validation) exts.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
@@ -106,13 +160,7 @@ Result<std::unique_ptr<GpuContext>> GpuContext::create(const GpuOptions& options
   app.pEngineName = "pqdaw";
   app.apiVersion = VK_API_VERSION_1_3;
 
-  VkDebugUtilsMessengerCreateInfoEXT dbg{VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
-  dbg.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
-  dbg.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
-                    VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
-  dbg.pfnUserCallback = &GpuContext::debugCallback;
-  dbg.pUserData = ctx.get();
-
+  const VkDebugUtilsMessengerCreateInfoEXT dbg = ctx->messenger();
   VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
   ici.pApplicationInfo = &app;
   ici.enabledExtensionCount = static_cast<uint32_t>(exts.size());
@@ -125,11 +173,7 @@ Result<std::unique_ptr<GpuContext>> GpuContext::create(const GpuOptions& options
   if (VkResult r = vkCreateInstance(&ici, nullptr, &ctx->instance_); r != VK_SUCCESS) return vkError("vkCreateInstance", r);
   ctx->createTimes_.instance = lap();
 
-  if (validation) {
-    auto createMessenger = reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(
-        vkGetInstanceProcAddr(ctx->instance_, "vkCreateDebugUtilsMessengerEXT"));
-    if (createMessenger) createMessenger(ctx->instance_, &dbg, nullptr, &ctx->debugMessenger_);
-  }
+  if (validation) ctx->listen();
 
   // Pick a device: Vulkan 1.3 + dynamic rendering + sync2 + a graphics queue (+ swapchain if asked).
   // Discrete GPUs win over integrated ones.
@@ -217,23 +261,26 @@ Result<std::unique_ptr<GpuContext>> GpuContext::create(const GpuOptions& options
   if (VkResult r = vkCreateDevice(ctx->physical_, &dci, nullptr, &ctx->device_); r != VK_SUCCESS) return vkError("vkCreateDevice", r);
   ctx->createTimes_.device = lap();
   vkGetDeviceQueue(ctx->device_, ctx->queueFamily_, 0, &ctx->queue_);
+  return ctx;
+}
 
+Status GpuContext::finish() {
+  const auto began = std::chrono::steady_clock::now();
   VmaAllocatorCreateInfo aci{};
   aci.vulkanApiVersion = VK_API_VERSION_1_3;
-  aci.instance = ctx->instance_;
-  aci.physicalDevice = ctx->physical_;
-  aci.device = ctx->device_;
-  if (VkResult r = vmaCreateAllocator(&aci, &ctx->allocator_); r != VK_SUCCESS) return vkError("vmaCreateAllocator", r);
+  aci.instance = instance_;
+  aci.physicalDevice = physical_;
+  aci.device = device_;
+  if (VkResult r = vmaCreateAllocator(&aci, &allocator_); r != VK_SUCCESS) return vkError("vmaCreateAllocator", r);
 
   VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
   pci.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT | VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-  pci.queueFamilyIndex = ctx->queueFamily_;
-  if (VkResult r = vkCreateCommandPool(ctx->device_, &pci, nullptr, &ctx->oneShotPool_); r != VK_SUCCESS)
-    return vkError("vkCreateCommandPool", r);
+  pci.queueFamilyIndex = queueFamily_;
+  if (VkResult r = vkCreateCommandPool(device_, &pci, nullptr, &oneShotPool_); r != VK_SUCCESS) return vkError("vkCreateCommandPool", r);
   VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-  if (VkResult r = vkCreateFence(ctx->device_, &fci, nullptr, &ctx->oneShotFence_); r != VK_SUCCESS) return vkError("vkCreateFence", r);
-  ctx->createTimes_.rest = lap();
-  return ctx;
+  if (VkResult r = vkCreateFence(device_, &fci, nullptr, &oneShotFence_); r != VK_SUCCESS) return vkError("vkCreateFence", r);
+  createTimes_.rest = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
+  return Ok{};
 }
 
 GpuContext::~GpuContext() {
@@ -242,14 +289,10 @@ GpuContext::~GpuContext() {
     if (oneShotFence_) vkDestroyFence(device_, oneShotFence_, nullptr);
     if (oneShotPool_) vkDestroyCommandPool(device_, oneShotPool_, nullptr);
     if (allocator_) vmaDestroyAllocator(allocator_);
-    vkDestroyDevice(device_, nullptr);
+    if (!shared_) vkDestroyDevice(device_, nullptr);
   }
-  if (debugMessenger_) {
-    auto destroy = reinterpret_cast<PFN_vkDestroyDebugUtilsMessengerEXT>(
-        vkGetInstanceProcAddr(instance_, "vkDestroyDebugUtilsMessengerEXT"));
-    if (destroy) destroy(instance_, debugMessenger_, nullptr);
-  }
-  if (instance_) vkDestroyInstance(instance_, nullptr);
+  unlisten();
+  if (instance_ && !shared_) vkDestroyInstance(instance_, nullptr);
 }
 
 GpuContext::MemoryStats GpuContext::memoryStats() const noexcept {

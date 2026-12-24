@@ -4,7 +4,9 @@
 
 #include <doctest/doctest.h>
 
+#include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <vector>
 
 #include "pq/ui/draw_list.h"
@@ -13,6 +15,75 @@
 #include "pq/ui/renderer.h"
 
 using namespace pq::ui;
+
+namespace {
+
+// A context with its renderer, and a picture from it: a ground, a ring and a triangle with soft edges, `other` for another one.
+struct Own {
+  std::unique_ptr<GpuContext> ctx;
+  std::unique_ptr<Renderer> renderer;
+  Own() {
+    GpuOptions o;
+    o.validation = true;
+    auto g = GpuContext::create(o);
+    REQUIRE_MESSAGE(g.ok(), (g.ok() ? "" : g.error().message));
+    ctx = std::move(*g);
+    auto r = Renderer::create(*ctx, OffscreenTarget::kFormat, 1);
+    REQUIRE(r.ok());
+    renderer = std::move(*r);
+  }
+  Image picture(bool other = false) {
+    auto target = OffscreenTarget::create(*ctx, 64, 64);
+    REQUIRE(target.ok());
+    DrawList dl;
+    dl.reset(64, 64);
+    dl.addRectFilled({0, 0, 64, 64}, other ? rgba(200, 40, 10) : rgba(10, 200, 30));
+    dl.addCircleStroke({other ? 20.0f : 40.0f, 30.0f}, 17.3f, rgba(255, 255, 255, 180), 3.0f);
+    dl.addTriangleFilled({4, 4}, {30, 9}, {other ? 50.0f : 11.0f, 58}, rgba(20, 60, 220, 140));
+    REQUIRE((*target)->draw(*renderer, dl, rgba(0, 0, 0)).ok());
+    auto img = (*target)->read();
+    REQUIRE(img.ok());
+    return std::move(*img);
+  }
+};
+
+}  // namespace
+
+TEST_CASE("gpu: a test program's contexts share one device and nothing else, and it outlives them: no picture depends on the ones before it") {
+  const char* share = std::getenv("PQ_VK_SHARE_DEVICE");
+  REQUIRE(share != nullptr);  // (tests/doctest_main.cpp)
+  if (share[0] != '1') {
+    MESSAGE("PQ_VK_SHARE_DEVICE is off: each context has a device of its own");
+    return;
+  }
+  auto first = std::make_unique<Own>();
+  const VkDevice device = first->ctx->device();
+  const VkInstance instance = first->ctx->instance();
+  const Image was = first->picture();
+  {
+    Own second;
+    CHECK(second.ctx->device() == device);
+    CHECK(second.ctx->instance() == instance);
+    CHECK(second.ctx->queue() == first->ctx->queue());
+    CHECK(second.ctx->deviceName() == first->ctx->deviceName());
+    CHECK(second.ctx->validationEnabled() == first->ctx->validationEnabled());
+    CHECK(second.ctx->allocator() != first->ctx->allocator());
+    // What the one has allocated and waited for is not the other's.
+    const GpuContext::MemoryStats mine = first->ctx->memoryStats();
+    const uint64_t waited = first->ctx->blockingSubmits();
+    CHECK(second.picture(true).rgba != was.rgba);
+    CHECK(first->ctx->memoryStats().allocations == mine.allocations);
+    CHECK(first->ctx->blockingSubmits() == waited);
+  }
+  // One that goes leaves the device to the others, and the next one draws the same picture.
+  CHECK(first->picture().rgba == was.rgba);
+  CHECK(first->ctx->validationErrorCount() == 0);
+  first.reset();
+  Own third;
+  CHECK(third.ctx->device() == device);
+  CHECK(third.picture().rgba == was.rgba);
+  CHECK(third.ctx->validationErrorCount() == 0);
+}
 
 TEST_CASE("render: the pipeline cache is reused on the same device and ignored when foreign or corrupt") {
   GpuOptions o;

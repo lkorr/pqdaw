@@ -33,6 +33,11 @@ std::mutex& gpuDriverStart() noexcept;
 
 class GpuContext {
 public:
+  // With the environment's PQ_VK_SHARE_DEVICE=1 (the test programs, tests/doctest_main.cpp) the contexts without a swapchain
+  // have one VkInstance and VkDevice between them, made by the first and kept until the process ends (one with the validation
+  // layer, one without): a test program makes hundreds of contexts, and NVIDIA's own threads crashed now and then among so
+  // many devices that come and go. All else is each context's own: allocator, command pool, fence, the count of errors (of two
+  // that live at once each counts those of both). They have one queue: use them from one thread.
   static Result<std::unique_ptr<GpuContext>> create(const GpuOptions& options);
   ~GpuContext();
   GpuContext(const GpuContext&) = delete;
@@ -86,6 +91,12 @@ public:
 
 private:
   GpuContext() = default;
+  // The two halves of create(): instance, physical device and device; then what is each context's own.
+  static Result<std::unique_ptr<GpuContext>> open(const GpuOptions& options, bool validation);
+  Status finish();
+  VkDebugUtilsMessengerCreateInfoEXT messenger() noexcept;
+  void listen();  // the validation layer's messages come to this context
+  void unlisten() noexcept;
   Status submitAndWaitImpl(void (*fn)(VkCommandBuffer, void*), void* user);
   static VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
                                                       VkDebugUtilsMessageTypeFlagsEXT types,
@@ -95,6 +106,7 @@ private:
   VkDebugUtilsMessengerEXT debugMessenger_ = VK_NULL_HANDLE;
   VkPhysicalDevice physical_ = VK_NULL_HANDLE;
   VkDevice device_ = VK_NULL_HANDLE;
+  bool shared_ = false;  // instance_ and device_ are the process's (create()): they outlive this context
   VkQueue queue_ = VK_NULL_HANDLE;
   uint32_t queueFamily_ = 0;
   VmaAllocator_T* allocator_ = nullptr;
