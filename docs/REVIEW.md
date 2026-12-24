@@ -5122,3 +5122,23 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - It is the plane of the one EQ that is named beside the tools, not of all of them, and it is away while that EQ does nothing. An EQ in
   L/R or M/S has none.
 - Tell me: whether the land is still seen well enough under it, and whether it should be on at first.
+
+## VS.28 · Turning the 3D land is only a turn
+- Look: 3D, drag with the right button. The land keeps its size, its proportions and its middle; only the angle changes. Zoomed in or
+  panned, it turns about the middle of what you see, no longer about the place under the pointer.
+- So it is no longer made to fit: from high up it can be taller than a low window. The wheel makes it smaller.
+- Only in the last degrees before Flat and Front does it take on their proportions.
+- Tell me: whether it now feels like a turn and nothing else, and whether you miss turning about the pointer.
+
+## VS.29 · The EQ panel moves with what was painted
+- Look: paint something in the Visualizer, open that EQ in the Device view and play. The painted bands' nodes, the curve and the numbers
+  move with the song, as other automated controls do. Where a stroke does nothing its node lies faint on the 0 dB line.
+- Dragging such a node still changes all of its strokes together, by the same factor.
+- Tell me: whether many moving nodes at once are helpful or too restless.
+
+## VS.33 · Follow: the Visualizer shows what is selected in the arrangement
+- Look: the button Follow, left of the names (on at first). Select a track and it is shown alone, a group and its tracks are shown one by
+  one, several tracks and they are shown together, the master track or nothing and everything is shown.
+- The names in the Visualizer select in the arrangement too; Esc goes up by one. It never changes under a stroke you are painting.
+- Off: what is shown stays, and the names only pick what is seen in there, as before.
+- Tell me: whether it should be on at first, and whether a click on a name should really change the selection in the arrangement.
