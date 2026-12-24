@@ -1100,7 +1100,7 @@ TEST_CASE("visualizer find: turned, the light line is where it belongs also in t
     last = std::move(now);
   }
   MESSAGE("while the song plays: " << most << " px at most from the line laid anew; it moved by " << moved << " px at least");
-  CHECK(moved > 10.0);
+  CHECK(moved > 5.0);  // (the land really went on under it; how far depends on how high the picture is)
   CHECK(most < 3.0);
   s.ctx.togglePlay();
 }

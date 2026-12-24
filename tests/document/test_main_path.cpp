@@ -731,8 +731,8 @@ TEST_CASE("dissolve (AU.8b): an Envelope deleted from the Basic Synth's pitch: t
     const DeviceId mul = d.edit(ops::addDevice(d.doc(), d.store.ids(), d.keys, "atom:mul", DeviceKind::AudioEffect, ops::kOffPath)).devices.at(0);
     onPitch(mul);
     d.edit(ops::groupInCircuit(d.store.current(), d.store.ids(), library(), std::vector<DeviceId>{mul}));
-    behind = findDevice(d.doc(), mul).device->group;
-    REQUIRE(behind != d.inst);
+    REQUIRE(findDevice(d.doc(), mul).device->group != d.inst);
+    behind = mul;  // (a group takes cables as they are: the In goes on feeding the block in it)
     REQUIRE(in() == std::vector<uint32_t>{behind.value});
   }
   const DeviceId env = d.add("envelope", ops::kOffPath);

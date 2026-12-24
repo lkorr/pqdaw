@@ -462,9 +462,9 @@ TEST_CASE("VS.11 lines: it can listen to another track, with a threshold that fi
   cut.band = own.id, cut.type = 0;
   REQUIRE(s.w->lines().edit(cut, "Low Cut"));
   REQUIRE_FALSE(doc::bandTypeHasGain(s.line(s.bass).type));
-  CHECK_FALSE(s.control("cut").enabled());
+  CHECK_FALSE(s.control("cut").visible());  // (gone, not grey: the slope is in its place, VS.42)
   s.press("eq-brush");
-  CHECK(s.control("cut").enabled());
+  CHECK((s.control("cut").visible() && s.control("cut").enabled()));
 }
 
 TEST_CASE("VS.13 strip: what is beside Dynamic is told in whole words, at every width and scale, whatever is selected") {
