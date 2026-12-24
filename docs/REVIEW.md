@@ -5104,3 +5104,16 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Check: whether the outline is told from the full S at a glance in the header, the mixer and the circuit's mixer; and by ear, whether going from S
   to S is as smooth as in the mixer (on the bench it is the same samples). Not tried in the live app.
 - Pictures: `build/drafts/solo2/pictures/headers.png`, `mixer.png` in the worktree pqdaw-vs (Drums and Pad listened to; Lead, the user's own solo, waits).
+
+## 2026-12-23 · ZW.4, ZW.5 · the clip editors' window 👁
+- The piano roll's window (Clip Editor: Floating) is joined to its clip by the same lens as the sample window; the cable is only left for a clip
+  that is out of view. The two windows are one place: open a sample while the notes are open (or the other way round) and it takes over right there.
+- Drag the window anywhere, over the sample too: it stays there and opens there from then on, for both. Double-click its title: by the clip again.
+- Highlight several clips of one track: they are shown side by side. Click one: it alone is edited (and selected). All, at the right of the ruler, or
+  the name again: every one. Double-click a name: that clip by itself. Clips on several tracks: the settings alone, applied to all.
+- In the sample: a click puts the marker there (Space plays from it, Ctrl+E cuts there and both pieces stay in view), a drag selects time, the
+  middle button scrolls, the wheel zooms.
+- Warp: with Warp on, a pale marker shows over a transient in the strip above the sample; drag it to warp. Double-click the BPM to type it.
+- Clip edges in the arrangement can be grabbed from further away.
+- Check: whether the edge grip is now wide enough or gets in the way of moving short clips; whether the change from clip to clip feels continuous.
+- Pictures: `tests/views/golden/clip-window.png`, `sample-window-group.png`. Not tried in the live app.
