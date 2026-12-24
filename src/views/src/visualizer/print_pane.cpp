@@ -260,6 +260,7 @@ Ticks PrintPane::snapped(double tick, Mods mods) const {
 
 void PrintPane::setTimeView(double origin, double pxPerTick) {
   if (!std::isfinite(origin) || !std::isfinite(pxPerTick) || !(pxPerTick > 0.0)) return;
+  if (!gliding_) glide_.reset();
   const double scale = tree() ? static_cast<double>(tree()->scale()) : 1.0;
   const double lo = kMinNodePx / (kColumn * PrintStore::span(PrintStore::kLevels - 1)) / scale, hi = kMaxColumnPx / kColumn / scale;
   const double zoom = std::clamp(pxPerTick, lo, hi);
@@ -275,6 +276,7 @@ void PrintPane::setTimeView(double origin, double pxPerTick) {
   if (origin == origin_ && zoom == pxPerTick_) return;
   origin_ = origin;
   pxPerTick_ = zoom;
+  if (!gliding_) ++(paging_ ? paged_ : moved_);
   if (!paging_) followStart_ = followHeld_ = false;  // the user's view wins (BR.E)
   markTimeDirty();
 }
@@ -325,6 +327,7 @@ bool PrintPane::zoomBack() {
 
 void PrintPane::setRows(double a, double b) {
   if (!std::isfinite(a) || !std::isfinite(b)) return;
+  if (!gliding_) glide_.reset();
   const double seen = std::clamp(b - a, kMinRows, double{kRows});
   a = std::clamp(a, 0.0, double{kRows} - seen);
   if (a == row0_ && a + seen == row1_) return;
@@ -335,6 +338,39 @@ void PrintPane::setRows(double a, double b) {
   readPointer();
   axis_->markDirty();
   if (onMapped) onMapped();
+}
+
+// ---- the way back (VS.32) --------------------------------------------------------------------------------------------------
+
+PrintPane::Place PrintPane::place() const { return glide_ ? glide_->to : Place{origin_, pxPerTick_, row0_, row1_, zoomStack_}; }
+
+void PrintPane::goTo(const Place& to) {
+  if (to == place()) return;
+  glide_ = Glide{{origin_, pxPerTick_, row0_, row1_, {}}, to};
+  zoomStack_ = to.back;
+  if (onScreen(*this)) requestFrame();
+  else glide(HUGE_VAL);
+}
+
+void PrintPane::glide(double now) {
+  if (glide_->since < 0.0) glide_->since = now;
+  const Place &a = glide_->from, &b = glide_->to;
+  const double way = std::isinf(now) ? 1.0 : std::clamp((now - glide_->since) / kGlide, 0.0, 1.0), s = way * way * (3.0 - 2.0 * way);
+  const auto at = [s](double from, double to) { return from + (to - from) * s; };
+  gliding_ = true;
+  if (way >= 1.0) {
+    setTimeView(b.origin, b.pxPerTick);
+    setRows(b.row0, b.row1);
+    glide_.reset();
+  } else {
+    // About the place that stays where it is; without a zoom there is none.
+    const double by = std::log(b.pxPerTick / a.pxPerTick), zoom = a.pxPerTick * std::exp(by * s);
+    const double stays = std::fabs(by) > 1e-3 ? (a.origin * a.pxPerTick - b.origin * b.pxPerTick) / (a.pxPerTick - b.pxPerTick) : 0.0;
+    setTimeView(std::fabs(by) > 1e-3 ? stays - (stays - a.origin) * a.pxPerTick / zoom : at(a.origin, b.origin), zoom);
+    setRows(at(a.row0, b.row0), at(a.row1, b.row1));
+    requestFrame();
+  }
+  gliding_ = false;
 }
 
 void PrintPane::zoomRowsAt(float y, double factor) {
@@ -730,6 +766,7 @@ void PrintPane::printsChanged() {
 }
 
 void PrintPane::onFrame(double now) {
+  if (glide_) glide(now);
   if (lift_.moving() && onScreen(*this)) {
     if (lift_.move(now - std::exchange(liftedAt_, now))) lifted();
     if (lift_.moving()) requestFrame();

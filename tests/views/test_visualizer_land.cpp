@@ -3057,7 +3057,7 @@ void takeAway(const TakenAway& c) {
   REQUIRE((w.turn().mode() == TurnMode::Turned) == c.turned);
   s.port.changed();
   s.d.advance(0.3);
-  if (c.undo) REQUIRE(s.ctx.undo());
+  if (c.undo) REQUIRE(s.ctx.undoEdit());
   else s.d.press("Delete");
   const auto left = doc::paintEqs(*s.ctx.doc(), on);
   REQUIRE((left.empty() || left[0].bands.empty()));

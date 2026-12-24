@@ -8,6 +8,7 @@
 // neighbours is not duplicated: entry i's `after` is entry i+1's `before`).
 
 #include <cstddef>
+#include <cstdint>
 #include <deque>
 #include <functional>
 #include <string>
@@ -26,6 +27,9 @@ public:
     Snapshot before;
     Snapshot after;
     ChangeSet changes;
+    // VS.32: its places in the order of all that was done (DocumentStore::nextPlace): when it was made, and when it was
+    // last done, undone or done again.
+    uint64_t made = 0, at = 0;
   };
 
   // Appends an entry after the cursor, discarding everything that could have been redone.
@@ -33,10 +37,10 @@ public:
 
   bool canUndo() const noexcept { return cursor_ > 0; }
   bool canRedo() const noexcept { return cursor_ < entries_.size(); }
-  // Moves the cursor back and returns the entry being undone (restore its `before`), or nullptr.
-  const Entry* stepBack() noexcept { return canUndo() ? &entries_[--cursor_] : nullptr; }
+  // Moves the cursor back and returns the entry being undone (restore its `before`), or nullptr. `at`: Entry::at.
+  const Entry* stepBack(uint64_t at) noexcept { return canUndo() ? place(entries_[--cursor_], at) : nullptr; }
   // Moves the cursor forward and returns the entry being redone (restore its `after`), or nullptr.
-  const Entry* stepForward() noexcept { return canRedo() ? &entries_[cursor_++] : nullptr; }
+  const Entry* stepForward(uint64_t at) noexcept { return canRedo() ? place(entries_[cursor_++], at) : nullptr; }
 
   // For the undo panel: entries [0, cursor()) are applied, [cursor(), size) can be redone.
   const std::deque<Entry>& entries() const noexcept { return entries_; }
@@ -52,6 +56,10 @@ public:
   void amendLast(Snapshot after, const ChangeSet& more);
 
 private:
+  static const Entry* place(Entry& e, uint64_t at) noexcept {
+    e.at = at;
+    return &e;
+  }
   // A deque, not a vector: a push never relocates existing entries, so a commit costs the same at entry 10 and
   // entry 10^5 (a vector's reallocation moved every entry: measured 0.5 ms / ~1 MB spikes at 10k entries).
   std::deque<Entry> entries_;

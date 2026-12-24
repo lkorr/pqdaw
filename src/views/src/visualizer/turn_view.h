@@ -129,6 +129,18 @@ public:
   bool turnedByLeft() const noexcept { return turning_ && armedBy_ == ui::PointerButton::Left; }  // … at this moment, by hand
   bool byHand() const noexcept { return turning_ || shifting_; }  // a drag of the right or the left button turns or moves it, Flat too
   const cam3d::Pose& pose() const noexcept { return orbit_.pose; }
+  // VS.32: how it is seen, or will be once it is there.
+  struct Place {
+    TurnMode mode = TurnMode::Flat;
+    cam3d::Pose pose, home;  // home: where 3D opened in a pane of that size
+    bool atHome = false;     // … and it is there
+    std::optional<turn::Point> about;  // what the next drag turns it about (about_, moved_)
+    bool moved = false;
+    friend bool operator==(const Place&, const Place&) = default;
+  };
+  Place place() const noexcept;
+  void goTo(const Place& to);  // in a glide, from wherever it is now
+  void setAhead(bool on);
 
   // ---- what stands in the front edge ----
   // The EQ that is edited: `lines` looks after its bands (null: none is shown). `source`: whose moves BandMotion is asked for.

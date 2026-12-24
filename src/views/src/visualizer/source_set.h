@@ -36,6 +36,7 @@ public:
   const std::vector<doc::TrackId>& several() const noexcept { return several_; }  // just these; empty: no such pick
   bool everything() const noexcept { return everything_; }  // in spite of what is soloed
   bool narrows() const noexcept { return only_.valid() || !split_.empty() || !several_.empty(); }
+  friend bool operator==(const SourcePick&, const SourcePick&) noexcept = default;
   // Drops what is gone from `all` (a deleted track, a group without members).
   void prune(std::span<const VisualizerSource> all);
 

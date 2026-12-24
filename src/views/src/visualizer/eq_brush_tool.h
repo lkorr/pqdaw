@@ -135,6 +135,7 @@ private:
     doc::PaintTarget target;
     std::optional<doc::BrushFitJob> job;   // none yet: those before it are not in the document, and take bands too
     bool found = false;
+    uint64_t place = 0;                    // VS.32: DocumentStore::nextPlace, when it was let go
   };
   PlotMap inLanes(const PlotMap& map) const {
     PlotMap out = map;
@@ -162,12 +163,13 @@ private:
   void selectNear(const doc::PaintedStroke& was, Ticks by, double octaves, bool dynamic);
   std::vector<double> thresholdsOf(const doc::PaintTarget& t, const doc::BrushFit& fit) const;
   void show(RowGainPtr p);
-  bool dispatch(const doc::ops::EditResult& r, const char* label, bool late = false);
+  bool dispatch(const doc::ops::EditResult& r, const char* label, uint64_t late = 0);  // `late`: a stroke's place
   void remove(doc::PaintedStroke s);
   // doc::LateEdits: the strokes that wait
   static constexpr const char* kLabel = "EQ Brush";
   size_t late() const noexcept override { return waiting_.size(); }
   std::string_view lateLabel() const noexcept override { return kLabel; }
+  uint64_t latePlace() const noexcept override { return waiting_.back().place; }
   void finishLate() override { finish(); }
   void dropLate() override;
   void letStrokesOn(const doc::PaintTarget& t);

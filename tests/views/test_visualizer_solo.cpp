@@ -477,6 +477,7 @@ TEST_CASE("VS.19 solo: what somebody else solos meanwhile is theirs") {
   CHECK(s.soloed() == "Drums");
 }
 
+// (The document's undo, wherever the focus is: with it in the window the highlight is a step too, VS.32.)
 TEST_CASE("VS.19 solo: it is no edit: undo never finds it, what is edited meanwhile stays and is what undo takes back") {
   for (const bool shown : {false, true}) {
     CAPTURE(shown);
@@ -496,9 +497,9 @@ TEST_CASE("VS.19 solo: it is no edit: undo never finds it, what is edited meanwh
     turn(-6.0f);
     CHECK(s.steps() == steps + 2);
     // While it is there undo and redo go past it.
-    REQUIRE(s.ctx.undo());
+    REQUIRE(s.ctx.undoEdit());
     CHECK(volume() == -3.0f);
-    REQUIRE(s.ctx.redo());
+    REQUIRE(s.ctx.redoEdit());
     CHECK(volume() == -6.0f);
     CHECK(s.soloed().empty());
     CHECK(s.card().solo().on());
@@ -509,19 +510,19 @@ TEST_CASE("VS.19 solo: it is no edit: undo never finds it, what is edited meanwh
     CHECK(s.steps() == steps + 2);
     // After it: the edits, then the mixer's solo.
     for (const float db : {-3.0f, 0.0f}) {
-      REQUIRE(s.ctx.undo());
+      REQUIRE(s.ctx.undoEdit());
       CHECK(volume() == db);
       CHECK(s.soloed() == "Bass");
     }
-    REQUIRE(s.ctx.undo());
+    REQUIRE(s.ctx.undoEdit());
     CHECK(s.soloed().empty());
     CHECK(s.drawn() == kAll);
     // The mixer's undone under the card's: nothing is left to give back.
-    REQUIRE(s.ctx.redo());
+    REQUIRE(s.ctx.redoEdit());
     s.around(4.0, 8.0, 300.0f, 900.0f);
     s.press("Bass");
     CHECK(s.card().solo().on());
-    REQUIRE(s.ctx.undo());
+    REQUIRE(s.ctx.undoEdit());
     CHECK_FALSE(s.card().solo().on());
     CHECK(s.drawn() == kAll);
     s.d.press("Escape");
@@ -547,7 +548,7 @@ TEST_CASE("VS.19 solo: it is not saved, and leaves nothing to save") {
   CHECK(s.soloed() == "Bass");
   s.d.press("Escape");
   CHECK_FALSE(s.ctx.dirty());
-  REQUIRE(s.ctx.undo());
+  REQUIRE(s.ctx.undoEdit());
   CHECK(s.ctx.doc() == saved);  // the very same
   REQUIRE(s.ctx.openProject(dir).ok());
   CHECK(s.soloed().empty());
@@ -687,8 +688,8 @@ TEST_CASE("VS.19 solo: random steps on the card, in the mixer, undo, deleted tra
         for (const uint32_t k : past[cursor]) CHECK((project.count(k) != 0 || doc::findTrackPtr(*s.ctx.doc(), doc::TrackId{k}) == nullptr));
         sync();
       } else if (what < 17) {
-        if (of(3) == 0) (void)s.ctx.redo();
-        else if (cursor > base) (void)s.ctx.undo();
+        if (of(3) == 0) (void)s.ctx.redoEdit();
+        else if (cursor > base) (void)s.ctx.undoEdit();
         sync();
         project = past[st.history().cursor()];
       } else if (what == 17) {

@@ -39,6 +39,7 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
   };
   addFollow();
   legend_->onPick = [this](doc::TrackId t, bool open) {
+    ++picks_;
     if (follow_->on() && t != kAddedTrack) return select(!open && !addedOnly_ && pick_.only() == t ? above() : t);
     if (follow_->on() && pick_.only().valid()) select(above());  // (it is of all of them)
     picked();
@@ -56,6 +57,7 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
     refresh();
   };
   back_->onBack = [this] {
+    ++picks_;
     if (follow_->on()) return select({});
     picked();
     addedOnly_ = false;
@@ -91,6 +93,7 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
   readout_ = &add<HighlightReadout>(ctx, port, *stereo_, *print_);  // (the last one: over both)
   readout_->onHover = legend_->onHover;
   readout_->onPick = [this](doc::TrackId t) {
+    ++picks_;
     if (t == kAddedTrack || follow_->on()) {
       legend_->onPick(t, false);
       return;
@@ -100,6 +103,7 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
     if (!showBeside(t)) legend_->onPick(t, false);
   };
   readout_->onEq = [this](doc::TrackId t) {
+    ++picks_;
     if (t == kAddedTrack) legend_->onPick(t, false);  // (it has none)
     else drawOn(t, {});
   };
@@ -115,6 +119,7 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
   };
   applyTurn();
   applyViews();
+  steps_ = std::make_unique<ViewSteps>(ctx, static_cast<SteppingView&>(*this));
   docSub_ = ctx.subscribe([this](const doc::StoreEvent& e) {
     // (Another project's tracks may have the ids of this one's: what was picked means nothing there.)
     if (e.kind != doc::StoreEventKind::Reset && followSolo()) return;
@@ -153,6 +158,7 @@ void VisualizerWindow::closed() {
   port_.changed = nullptr;
   updateLooking();
   docSub_ = {};
+  steps_ = nullptr;
 }
 
 void VisualizerWindow::updateLooking() {
@@ -230,11 +236,13 @@ void VisualizerWindow::addBar() {
   bar_->group().setUp(true);
   bar_->group().setInfo("Group", "The group these tracks are in, with its own volume. Click its name to see all of its tracks again, or the way out of it.");
   bar_->group().onPick = [this](doc::TrackId group, bool) {
+    ++picks_;
     if (follow_->on()) return select(pick_.only().valid() || addedOnly_ ? group : above());
     back_->onBack();
   };
   bar_->master().setInfo("Master", "The master track. Click its name to see everything there is.");
   bar_->master().onPick = [this](doc::TrackId, bool) {
+    ++picks_;
     if (follow_->on()) return select({});
     picked();
     addedOnly_ = false;
@@ -988,6 +996,7 @@ bool VisualizerWindow::onKey(const KeyEvent& e) {
       return true;
     }
     if (closeResponse() || readout_->clear()) return true;
+    ++picks_;
     if (std::exchange(addedOnly_, false)) {
       refresh();
       return true;
@@ -1133,6 +1142,7 @@ visualizer::VisualizerWindow* open(Widget& from, ViewContext& ctx) {
     raw->readout().endSolo();
   };
   layer->open(std::move(w), std::move(o));
+  raw->watch();
   raw->refresh();
   return raw;
 }

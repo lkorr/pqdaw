@@ -16,6 +16,7 @@
 
 #include <functional>
 #include <limits>
+#include <memory>
 #include <vector>
 
 #include "highlight.h"
@@ -40,6 +41,10 @@ public:
   bool has() const noexcept { return !shape_.empty(); }
   bool drawing() const noexcept { return state_ >= State::Loop; }
   void clear();
+  // VS.32: this one again, or none; a drag that is on its way ends.
+  void put(const HighlightShape& s);
+  // The highlight, or what it was before the drag that is on its way. The same object as long as it is the same.
+  const std::shared_ptr<const HighlightShape>& settled() const;
 
   bool pointer(const ui::PointerEvent& e, const PlotMap& map) override;
   bool cancel() override;
@@ -57,6 +62,7 @@ private:
   void lay(const PlotMap& map);
   double x0_, x1_;
   HighlightShape shape_, before_;
+  mutable std::shared_ptr<const HighlightShape> settled_;
   bool runs_ = false;     // it was begun with a PlotMap::land:
   HighlightShape drawn_;  // … shape_ in the ticks of the gesture, which count on where the song jumps
   bool round_ = false;    // … where it is to go round

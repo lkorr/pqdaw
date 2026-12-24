@@ -150,7 +150,7 @@ void TurnView::setMode(TurnMode m, bool turning) {
   setModeNow(m);
   about_.reset(), moved_ = false;
   if (turning) {
-    ends_ = turn::endsOf(orbit_.pose, to);
+    ends_ = turn::endsOf(orbit_.pose, to, ends_);
     orbit_.turnTo(to, kTurnSeconds, turn::leadOf(orbit_.pose, to));
   } else {
     orbit_.stopSnap();
@@ -2264,6 +2264,35 @@ void TurnView::openMenu(const Node& n, Vec2 at) {
                                         [this, id = b.id] {
                                           if (editable()) (void)edited_.lines->remove(id);
                                         }));
+}
+
+// ---- the way back (VS.32) --------------------------------------------------------------------------------------------------
+
+TurnView::Place TurnView::place() const noexcept {
+  const cam3d::Pose at = orbit_.snapping() ? orbit_.target() : orbit_.pose;
+  return {mode_, at, home(), mode_ == TurnMode::Turned && at == home_, about_, moved_};
+}
+
+void TurnView::goTo(const Place& to) {
+  (void)cancel();
+  if (to.mode == TurnMode::Flat && !on_) return;
+  pane_.wheeledAt_.reset();
+  cam3d::Pose at = to.atHome ? home() : to.pose;
+  if (!to.atHome && to.mode != TurnMode::Flat && !(to.home == home())) turn::keepIn(at, turn::outlineOf(turn::projector(at, pane_.plotRect().toRect(), turnedRect(), turnedTop()), turnedTop()), turnedRect());  // (the pane has another size since)
+  if (to.mode == TurnMode::Turned) home_ = home();
+  if (to.mode != TurnMode::Flat) leave();
+  setModeNow(to.mode);
+  if (at == orbit_.pose) orbit_.stopSnap();
+  else ends_ = turn::endsOf(orbit_.pose, at, ends_), orbit_.turnTo(at, kGlideSeconds, turn::leadOf(orbit_.pose, at));
+  about_ = to.about, moved_ = to.moved;
+  wake();
+  changed();
+}
+
+void TurnView::setAhead(bool on) {
+  if (on == coming_->on()) return;
+  coming_->setOn(on);
+  coming_->onToggle(on);
 }
 
 }  // namespace pq::views::visualizer

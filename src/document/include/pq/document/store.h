@@ -204,6 +204,7 @@ public:
   virtual ~LateEdits() = default;
   virtual size_t late() const noexcept = 0;                  // how many
   virtual std::string_view lateLabel() const noexcept = 0;   // the newest one's, as its step in the history will be called
+  virtual uint64_t latePlace() const noexcept = 0;           // VS.32: … and the place it took when it was made (DocumentStore::nextPlace)
   virtual void finishLate() = 0;                             // all of them, in their order, each through DocumentStore::dispatchLate
   virtual void dropLate() = 0;                               // the newest one
 };
@@ -234,8 +235,21 @@ public:
   LateEdits* lateEdits() const noexcept { return late_; }
   // Some wait (not: they are being brought in right now).
   bool waiting() const noexcept { return late_ != nullptr && !bringing_ && late_->late() > 0; }
-  // An edit that was late: dispatch() without finishing the others first.
-  Status dispatchLate(const Command& c);
+  // An edit that was late: dispatch() without finishing the others first. `place`: the one it took when it was made.
+  Status dispatchLate(const Command& c, uint64_t place);
+  // VS.32: the order of what the user does, for views that have undo steps of their own (pq/views/view_steps.h). Every
+  // entry of the history has its place in it (History::Entry::made, at), a late edit has it from when it was made. This
+  // takes the next one, for something that is no edit; no later edit joins an entry from before it (dispatchCoalescing).
+  uint64_t nextPlace() noexcept {
+    coalesceKey_ = 0;
+    return ++place_;
+  }
+  uint64_t lastPlace() const noexcept { return place_; }
+  // The latest that a new entry took: whatever was undone before it cannot be done again.
+  uint64_t newestEdit() const noexcept { return waiting() ? std::max(made_, late_->latePlace()) : made_; }
+  // Of what undo() and redo() would take; 0: there is nothing, or a gesture is open.
+  uint64_t undoPlace() const noexcept { return !canUndo() ? 0 : waiting() ? late_->latePlace() : history_.entries()[history_.cursor() - 1].at; }
+  uint64_t redoPlace() const noexcept { return gesture_ || waiting() || !history_.canRedo() ? 0 : history_.entries()[history_.cursor()].at; }
   IdSource& ids() noexcept { return ids_; }
   // GU.1: the device library edits made in units resolve their params' curves with (ops::setDeviceParamValue: project
   // builders, scripts; the views set it: ViewContext::setDeviceLibrary). Null: none (the store never reads it itself).
@@ -313,6 +327,7 @@ private:
 
   void notify(StoreEventKind kind, const Snapshot& before, const Snapshot& after, const ChangeSet& changes);
   void settle();
+  void record(std::string label, const Snapshot& before, ChangeSet changes);  // … up to current_, as a new entry
   static uint64_t nextSerial() noexcept;
 
   uint64_t serial_ = nextSerial();
@@ -341,6 +356,8 @@ private:
   ListenerId nextListener_ = 1;
   uint32_t notifyDepth_ = 0;
   bool removedWhileNotifying_ = false;
+  uint64_t place_ = 0, made_ = 0;  // VS.32: the last place taken; newestEdit()
+  uint64_t latePlace_ = 0;        // … dispatchLate's (0: it is none)
 };
 
 }  // namespace pq::doc

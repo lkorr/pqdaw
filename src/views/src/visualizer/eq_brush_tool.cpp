@@ -97,7 +97,7 @@ void EqBrushTool::documentChanged() {
   redraw();
 }
 
-bool EqBrushTool::dispatch(const doc::ops::EditResult& r, const char* label, bool late) {
+bool EqBrushTool::dispatch(const doc::ops::EditResult& r, const char* label, uint64_t late) {
   const auto refuse = [&](const std::string& why) {
     ctx_.setStatus(std::string(label) + ": " + why);
     return false;
@@ -105,7 +105,7 @@ bool EqBrushTool::dispatch(const doc::ops::EditResult& r, const char* label, boo
   if (!r.ok()) return refuse(r.error().message);
   if (r->empty()) return true;
   const ViewContext::NoTouch still(ctx_);  // (a new band's knobs, while automation is recorded: no lanes but the stroke's)
-  if (const Status st = late ? ctx_.store().dispatchLate(r->command) : ctx_.store().dispatch(r->command); !st.ok()) return refuse(st.error().message);
+  if (const Status st = late != 0 ? ctx_.store().dispatchLate(r->command, late) : ctx_.store().dispatch(r->command); !st.ok()) return refuse(st.error().message);
   documentChanged();  // (the window tells it too; not everybody has a window)
   return true;
 }
@@ -335,7 +335,7 @@ void EqBrushTool::showPaint() {
 }
 
 void EqBrushTool::finishPaint() {
-  waiting_.push_back({std::exchange(stroke_, nullptr), cell_, target_, std::nullopt, false});
+  waiting_.push_back({std::exchange(stroke_, nullptr), cell_, target_, std::nullopt, false, ctx_.store().nextPlace()});
   if (waiting_.size() == 1) waitsSince_ = 0.0;
   turn();  // (the clock starts with the next frame)
 }
@@ -398,7 +398,7 @@ void EqBrushTool::land() {
   breath_ = 1.0f;
   const doc::BrushFit fit = w.job->take();
   const doc::ops::EditResult r = doc::ops::paintStroke(*ctx_.doc(), ctx_.store().ids(), w.target, fit, w.stroke->dynamic ? thresholdsOf(w.target, fit) : std::vector<double>{});
-  if (dispatch(r, kLabel, true)) {
+  if (dispatch(r, kLabel, w.place)) {
     if (!r->devices.empty() && r->devices.front().valid() && r->devices.front() != w.target.eq) {
       const doc::PaintTarget was = std::exchange(w.target, doc::PaintTarget{w.target.track, r->devices.front(), w.target.fresh});
       made(w.target);

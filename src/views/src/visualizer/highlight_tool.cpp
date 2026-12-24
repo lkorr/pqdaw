@@ -39,6 +39,18 @@ void HighlightTool::clear() {
   changed({});
 }
 
+void HighlightTool::put(const HighlightShape& s) {
+  (void)cancel();
+  if (s == shape_) return;
+  shape_ = s;
+  changed({});
+}
+
+const std::shared_ptr<const HighlightShape>& HighlightTool::settled() const {
+  if (const HighlightShape& is = drawing() ? before_ : shape_; settled_ == nullptr || !(*settled_ == is)) settled_ = std::make_shared<const HighlightShape>(is);
+  return settled_;
+}
+
 HighlightPoint HighlightTool::at(Vec2 p, const PlotMap& m) const noexcept {
   const float x = std::clamp(p.x, static_cast<float>(m.rect.x), static_cast<float>(m.rect.right())), y = std::clamp(p.y, static_cast<float>(m.rect.y), static_cast<float>(m.rect.bottom()));
   return {std::clamp(m.tickAt(x), beginning(m, x0_), x1_), std::clamp(m.rowAt(y), 0.0, static_cast<double>(kRows))};

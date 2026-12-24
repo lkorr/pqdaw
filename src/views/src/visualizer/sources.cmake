@@ -32,4 +32,5 @@ set(PQ_VIEWS_VISUALIZER_SOURCES
   src/visualizer/eq_shape.cpp
   src/visualizer/visualizer_follow.cpp
   src/visualizer/visualizer_solo.cpp
+  src/visualizer/visualizer_undo.cpp
   src/visualizer/visualizer_window.cpp)

@@ -137,3 +137,48 @@ TEST_CASE("late edits: an edit that fails leaves them in the document; another p
   CHECK(f.store.settled() == other);
   CHECK_FALSE(f.store.canUndo());
 }
+
+// VS.32: DocumentStore::nextPlace, the order that views with undo steps of their own go by.
+TEST_CASE("late edits: every edit has its place in the order it was made, a late one from when it was made") {
+  Late f;
+  DocumentStore& s = f.store;
+  CHECK(s.undoPlace() == s.lastPlace());
+  const uint64_t a = s.nextPlace();
+  CHECK(a > s.undoPlace());
+  f.late.add(SetTrackVolume{f.lead, -3.0f});
+  const uint64_t b = s.lastPlace();
+  CHECK(b == a + 1);
+  CHECK(s.undoPlace() == b);  // (undo would take that one)
+  CHECK(s.newestEdit() == b);
+  CHECK(s.redoPlace() == 0);
+  const uint64_t c = s.nextPlace();
+  REQUIRE(f.late.land());
+  CHECK(s.lastPlace() == c);  // (it has one)
+  CHECK(s.undoPlace() == b);
+  CHECK(s.history().entries().back().made == b);
+  // An edit after late ones: theirs, then its own.
+  f.late.add(SetTrackVolume{f.lead, -6.0f});
+  const uint64_t d = s.lastPlace();
+  REQUIRE(s.dispatch(SetTrackPan{f.lead, 0.5f}).ok());
+  const auto& e = s.history().entries();
+  CHECK(e[e.size() - 2].made == d);
+  CHECK(e.back().made > d);
+  CHECK(s.newestEdit() == e.back().made);
+  // Undone and redone: it was the last thing done, each time; when it was made stays.
+  const uint64_t made = e.back().made;
+  REQUIRE(s.undo());
+  CHECK(s.redoPlace() == s.lastPlace());
+  CHECK(s.redoPlace() > made);
+  CHECK(s.undoPlace() == d);
+  CHECK(s.newestEdit() == made);
+  REQUIRE(s.redo());
+  CHECK(s.undoPlace() == s.lastPlace());
+  CHECK(s.history().entries().back().made == made);
+  // While a gesture is open there is nothing to take back; it is as old as its end.
+  REQUIRE(s.beginGesture("Turn").ok());
+  REQUIRE(s.dispatch(SetTrackPan{f.lead, 0.1f}).ok());
+  CHECK(s.undoPlace() == 0);
+  const uint64_t g = s.nextPlace();
+  REQUIRE(s.commitGesture().ok());
+  CHECK(s.undoPlace() > g);
+}

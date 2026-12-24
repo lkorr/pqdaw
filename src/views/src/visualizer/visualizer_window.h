@@ -21,6 +21,7 @@
 // master's at the top level), or after it, where one more name is in the list, what the chain adds. Both switches are for all three
 // ways to see the spectrogram; the stereo image always shows each source by itself, before the chain. What is not there now (the sum
 // of a few soloed tracks, which nobody hears) switches the button off and says why; the switch itself stays as the user left it.
+// Undo (VS.32): while the window has the focus Ctrl+Z takes back what was done last here, a turn or a switch as well as an edit (visualizer_undo.cpp).
 // Which sources: source_set.h; their colours: source_colours.h. It looks at the sources (VisualizerPort::look) while one
 // of its views has its place in it, also while the application is minimised (on_screen.h).
 // UI thread.
@@ -34,6 +35,7 @@
 #include "pq/ui/controls.h"
 #include "pq/ui/overlay.h"
 #include "pq/views/view_context.h"
+#include "pq/views/view_steps.h"
 #include "pq/views/visualizer_port.h"
 #include "band_history.h"
 #include "band_level.h"
@@ -57,7 +59,7 @@ namespace pq::views::visualizer {
 class EqLines;      // eq_lines.h
 class EqBrushTool;  // eq_brush_tool.h
 
-class VisualizerWindow final : public ui::FloatingWindow, private ui::TreeObserver {
+class VisualizerWindow final : public ui::FloatingWindow, private ui::TreeObserver, private SteppingView {
 public:
   static constexpr float kMinW = 380.0f, kMinH = 280.0f;
   static constexpr float kSoundsBeside = 600.0f;  // VS.12: from this width on [Ø] [Summed] [After] are in the top row
@@ -111,11 +113,23 @@ public:
   ui::Toggle& followToggle() const noexcept { return *follow_; }
   // VS.19: the pictures follow a solo that was made in the highlight's card.
   bool following() const noexcept { return kept_ != nullptr; }
+  // VS.32: what was done here, to take back. watch(): it is in its layer now, the inputs of that tree are looked at.
+  const ViewSteps& steps() const noexcept { return *steps_; }
+  void watch() { steps_->watch(*tree()); }
 
 protected:
   void arrangeBody(ui::LayoutPass& pass, const ui::IRect& body) override;
 
 private:
+  // VS.32 (visualizer_undo.cpp). What a step may change:
+  struct Seen;
+  ViewStatePtr viewState() const override;
+  std::string stepName(const ViewState& from, const ViewState& to, const ui::PointerEvent* by) const override;
+  void goTo(const ViewState& from, const ViewState& to) override;
+  std::string shownName(const Seen& from, const Seen& to) const;  // empty: the same is shown
+  void showAgain(const Seen& from, const Seen& to);
+  bool hasFocus() const override;
+  bool held() const override;
   std::vector<doc::TrackId> soloed() const;  // … as far as the pictures go by it
   void applySources();
   // VS.15: in its own print, and of a group behind its fader; the master's: as it is. `through`: in what a group makes of it.
@@ -243,6 +257,8 @@ private:
   PlotMode refused_ = PlotMode::Find;      // the tool that was in hand until something was selected that cannot be drawn on
   bool unsoloed_ = false;                  // soloed(): without the card's
   bool keepTool_ = false;                  // refresh(): what is drawn on may reach further now, the tool stays
+  uint32_t picks_ = 0;                     // VS.32: what is shown was picked in this window so many times
+  std::unique_ptr<ViewSteps> steps_;       // until it is closed
 };
 
 VisualizerWindow* findVisualizer(const ui::Widget& from) noexcept;

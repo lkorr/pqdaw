@@ -291,6 +291,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
   SOURCES
     ui/thread_cpu.cpp  # (SW.P4: perf checks on the UI thread's own CPU time)
     views/test_view_context.cpp
+    views/test_view_undo.cpp  # VS.32: undo steps a view has of its own (by real dispatch: what is one step, the order among edits, late ones and gestures) and the Visualizer's: every kind there and back, the glide, random steps
     views/test_note_preview.cpp  # AP.7: the roll preview (ghosts off the UI thread, debounced, Ghosts switch), Flatten (Ctrl+Alt+F), golden
     views/test_note_device_drop.cpp  # AP.2: the Arpeggiator dragged from the browser onto a notes cable (real dispatch)
     views/test_plugin_browser.cpp  # VP.7: the browser's Plugins, drag / double-click, the + picker, Preferences → Plugins, goldens

@@ -639,6 +639,22 @@ void UiTree::deliverHeldMove() {
   captured_->onPointer(e);
 }
 
+// (Handlers may open or close a window that listens: by index. An input that a handler makes itself is a part of its own.)
+struct UiTree::InputScope {
+  UiTree& t;
+  bool on;
+  InputScope(UiTree& tree, const PointerEvent* pointer, bool repeat) : t(tree), on(!t.inputObservers_.empty() && (pointer == nullptr || pointer->type != PointerType::Move)) {
+    if (!on || ++t.inputs_ > 1) return;
+    for (size_t i = 0; i < t.inputObservers_.size(); ++i) t.inputObservers_[i]->onInput(pointer, repeat);
+  }
+  ~InputScope() {
+    if (!on || --t.inputs_ > 0) return;
+    for (size_t i = 0; i < t.inputObservers_.size(); ++i) t.inputObservers_[i]->onInputDone();
+  }
+  InputScope(const InputScope&) = delete;
+  InputScope& operator=(const InputScope&) = delete;
+};
+
 bool UiTree::dispatchPointer(const PointerEvent& e) {
   if (e.type == PointerType::Leave) {
     pointerInside_ = false;
@@ -658,6 +674,7 @@ bool UiTree::dispatchPointer(const PointerEvent& e) {
     for (TreeObserver* o : observers_) o->onPointerDown(e.pos);
   }
   if (e.type == PointerType::Up) buttonsHeld_ &= static_cast<uint8_t>(~buttonBit(e.button));
+  const InputScope input(*this, &e, false);
 
   // T5.7: an internal drag owns the pointer: moves retarget it, the last release drops it (the source then loses the
   // capture). The wheel still scrolls whatever is under the pointer.
@@ -830,6 +847,7 @@ KeyResult UiTree::dispatchKey(const KeyEvent& e) {
   }
   // SW-A-03: Ctrl+Z (any key but Esc, which cancels a run on the focused control) sees the wheel's step committed.
   if (e.down && !isModifierKey(e.key) && e.key != key::kEscape) finishWheelRun();
+  const InputScope input(*this, nullptr, e.repeat);
   if (!isModifierKey(e.key) && e.key != key::kUnknown) {  // TX.resize: keyHeld()
     uint32_t i = 0;
     while (i < heldCount_ && held_[i] != e.key) ++i;
@@ -987,6 +1005,12 @@ void UiTree::addObserver(TreeObserver* o) {
 void UiTree::removeObserver(TreeObserver* o) noexcept {
   observers_.erase(std::remove(observers_.begin(), observers_.end(), o), observers_.end());
 }
+
+void UiTree::addInputObserver(InputObserver* o) {
+  if (o && std::find(inputObservers_.begin(), inputObservers_.end(), o) == inputObservers_.end()) inputObservers_.push_back(o);
+}
+
+void UiTree::removeInputObserver(InputObserver* o) noexcept { std::erase(inputObservers_, o); }
 
 bool UiTree::keyHeld(Key k) const noexcept {
   for (uint32_t i = 0; i < heldCount_; ++i)
