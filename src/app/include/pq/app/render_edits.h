@@ -5,7 +5,9 @@
 // normal priority; one job at a time); the status line shows its progress with a Cancel button. When the render is
 // done the result comes back to the UI thread (ViewContext::uiPoster; without one, poll()), the edit is built on the
 // document as it is THEN and dispatched as ONE undo step — unless the document changed what was rendered meanwhile:
-// then the job is dropped, its files deleted, and the status line says why.
+// then the job is dropped, its files deleted, and the status line says why. While a gesture is open (a drag, a Transform
+// preview) the result waits for its end, kept or taken back (at most ~100 ms after it), and only then is looked at: it
+// is never part of the gesture. The status line says that it waits; its Cancel button, or closing the project, drops it.
 //   Flatten      each frozen track's current render (ProjectLink::frozenRender: Ready) is copied (the cache copy stays,
 //                so an undo plays it again without a render) to `samples/frozen/<track name>.wav` and scanned for its
 //                regions (below); ops::flattenTrack per track. Dropped when a track's render changed (another file) or
@@ -68,9 +70,10 @@ public:
 
   bool start(const views::RenderEditJob& job) override;
   bool busy() const override;
-  void cancel() override;
+  void cancel() override;  // UI thread; also a result that waits (header)
 
-  // UI thread: applies a finished job (the posted result does it; tests call it after waitIdle). True when it ran one.
+  // UI thread: applies a finished job (the posted result does it; tests call it after waitIdle). True when it took one,
+  // false also when that waits for an open gesture.
   bool poll();
   // Waits until the worker has finished (true), at most `timeoutSeconds`. Tests.
   bool waitIdle(double timeoutSeconds = 120.0);

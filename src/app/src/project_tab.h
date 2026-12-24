@@ -123,6 +123,8 @@ public:
   void closeAutosave(bool clean);
   // TB.5: what closing the project would cancel, for "is still ...": an export or a bounce, a Collect All and Save. Null: nothing.
   const char* working() const;
+  // Before closing asks: a finished bounce that waited for the drag closing has just ended goes into the project.
+  void takeRender();
 
 private:
   ProjectTab(const AppServices& app, uint32_t id, std::unique_ptr<ui::UiTree> tree);

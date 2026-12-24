@@ -9,6 +9,7 @@
 //   consolidate  an audio track's clips (gain, a crossfade) over a selection become one clip of its clip player's
 //                render: the track's out bus nulls against the original clips'
 //   stale        an edit of the track while it renders drops the result (no edit, no file)
+//   held         done while a gesture is open: it waits for the end, then is a step of its own (BR25)
 // FZ.x-fix: render clips have no edge declick (flatten / bounce null from frame 0, a selection's hard edges included);
 // Flatten keeps the blocks that feed another track (Lead's LFO into Mos: Mos's out bus unchanged).
 #include <doctest/doctest.h>
@@ -17,7 +18,10 @@
 #include <cmath>
 #include <chrono>
 #include <filesystem>
+#include <functional>
+#include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -540,6 +544,199 @@ TEST_CASE("FZ.4: an edit of the track while it renders drops the result: no edit
   REQUIRE(a.svc->poll());
   CHECK(a.ctx->status().find("cancelled") != std::string::npos);
   CHECK_FALSE(fs::exists(a.dir / "samples" / "bounced" / "Lead Bounce.wav"));
+}
+
+// ---- BR25: a render that is done while a drag (any gesture) is open ----------------------------------------------------
+// It was dispatched into the gesture: it had no undo step of its own, and Esc on the drag took it out of the song for good.
+
+namespace {
+
+views::RenderEditJob bounceLead(const App& a) {
+  views::RenderEditJob job;
+  job.kind = views::RenderEditJob::Kind::Bounce;
+  job.tracks = {a.f.lead};
+  job.range = true;  // (short: what is rendered does not matter here)
+  job.from = 0;
+  job.to = kPpq;
+  return job;
+}
+
+const Track* named(const App& a, std::string_view name) {
+  const Track* found = nullptr;
+  forEachTrack(a.doc(), [&](const Track& t, const Track*) { found = t.name == name ? &t : found; });
+  return found;
+}
+
+fs::path bouncedFile(const App& a) { return a.dir / "samples" / "bounced" / "Lead Bounce.wav"; }
+
+}  // namespace
+
+TEST_CASE("BR25 render edits: a Bounce that is done during a drag waits for its end, kept or taken back, and is a step of its own") {
+  for (const bool cancel : {true, false}) {
+    CAPTURE(cancel);
+    App a(cancel ? "held_esc" : "held_kept");
+    DocumentStore& st = a.ctx->store();
+    const size_t h = a.history();
+    const std::string mos = a.track(a.f.mos).name;
+    REQUIRE(a.svc->start(bounceLead(a)));
+    REQUIRE(st.beginGesture("Drag").ok());
+    a.dispatch(RenameTrack{a.f.mos, "Dragged"});
+    REQUIRE(a.svc->waitIdle());
+    const Snapshot during = a.ctx->doc();
+    CHECK_FALSE(a.svc->poll());
+    CHECK(a.ctx->doc() == during);  // nothing of it is in the drag
+    CHECK(a.svc->busy());
+    CHECK(fs::exists(bouncedFile(a)));
+    // The status line says that it waits (not a percentage for ever), once: what the drag says there itself stays.
+    CHECK_MESSAGE(a.ctx->status().find("rendered") != std::string::npos, a.ctx->status());
+    CHECK(a.ctx->statusAction().label == "Cancel");
+    a.ctx->setStatus("+3.0 dB");
+    CHECK_FALSE(a.svc->poll());
+    CHECK(a.ctx->status() == "+3.0 dB");
+    CHECK_FALSE(a.svc->start(bounceLead(a)));  // still one at a time: no second result can wait behind it
+    if (cancel) REQUIRE(st.cancelGesture().ok());
+    else REQUIRE(st.commitGesture().ok());
+    CHECK(a.svc->poll());
+    CHECK_FALSE(a.svc->busy());
+    INFO(a.ctx->status());
+    REQUIRE(named(a, "Lead Bounce") != nullptr);
+    CHECK(a.track(a.f.mos).name == (cancel ? mos : "Dragged"));
+    CHECK(a.history() == h + (cancel ? 1 : 2));
+    REQUIRE(st.undo());  // the bounce alone
+    CHECK(named(a, "Lead Bounce") == nullptr);
+    CHECK(a.track(a.f.mos).name == (cancel ? mos : "Dragged"));
+  }
+}
+
+TEST_CASE("BR25 render edits: what waits is dropped when the drag changed or removed what was rendered; taken back, it is not") {
+  enum class Drag { Clip, Track };
+  for (const Drag drag : {Drag::Clip, Drag::Track})
+    for (const bool cancel : {true, false}) {
+      CAPTURE(static_cast<int>(drag));
+      CAPTURE(cancel);
+      App a("held_stale");
+      DocumentStore& st = a.ctx->store();
+      REQUIRE(a.svc->start(bounceLead(a)));
+      REQUIRE(a.svc->waitIdle());
+      REQUIRE(st.beginGesture("Drag").ok());
+      if (drag == Drag::Clip) a.dispatch(RemoveClip{{a.f.lead, a.f.leadClip}});
+      else a.dispatch(RemoveTrack{a.f.lead});
+      CHECK_FALSE(a.svc->poll());
+      CHECK(fs::exists(bouncedFile(a)));  // not judged by a document that may be taken back
+      if (cancel) REQUIRE(st.cancelGesture().ok());
+      else REQUIRE(st.commitGesture().ok());
+      REQUIRE(a.svc->poll());
+      INFO(a.ctx->status());
+      CHECK((named(a, "Lead Bounce") != nullptr) == cancel);
+      CHECK(fs::exists(bouncedFile(a)) == cancel);
+      if (!cancel) CHECK(a.ctx->status().find("changed") != std::string::npos);
+    }
+}
+
+TEST_CASE("BR25 render edits: a Flatten waits too; a tempo drag that is taken back does not make its render stale") {
+  App a("held_flatten");
+  DocumentStore& st = a.ctx->store();
+  a.dispatch(SetTrackFrozen{a.f.lead, true});
+  REQUIRE(a.link->waitForFreeze());
+  REQUIRE(a.link->freezeStatus(a.f.lead).state == app::FreezeState::Ready);
+  const size_t h = a.history();
+  views::RenderEditJob job;
+  job.kind = views::RenderEditJob::Kind::Flatten;
+  job.tracks = {a.f.lead};
+  REQUIRE(a.svc->start(job));
+  REQUIRE(a.svc->waitIdle());
+  REQUIRE(st.beginGesture("Tempo").ok());
+  a.dispatch(SetTempoMap{{TempoPoint{0, 90.0}}});
+  CHECK_FALSE(a.link->frozenRender(a.f.lead).has_value());  // at this tempo it has none
+  CHECK_FALSE(a.svc->poll());
+  CHECK(a.track(a.f.lead).frozen);
+  REQUIRE(st.cancelGesture().ok());
+  REQUIRE(a.svc->poll());
+  INFO(a.ctx->status());
+  CHECK(a.track(a.f.lead).kind == TrackKind::Audio);
+  CHECK_FALSE(a.track(a.f.lead).frozen);
+  CHECK(a.history() == h + 1);
+}
+
+TEST_CASE("BR25 render edits: Cancel, or the end of the project, while a result waits leaves no edit and no file") {
+  App a("held_dropped");
+  DocumentStore& st = a.ctx->store();
+  auto wait = [&] {  // a result that waits in an open drag
+    REQUIRE(a.svc->start(bounceLead(a)));
+    REQUIRE(a.svc->waitIdle());
+    REQUIRE(st.beginGesture("Drag").ok());
+    a.dispatch(RenameTrack{a.f.mos, "Dragged"});
+    REQUIRE_FALSE(a.svc->poll());
+    REQUIRE(fs::exists(bouncedFile(a)));
+  };
+  const Snapshot before = a.ctx->doc();
+  wait();
+  a.ctx->runStatusAction();  // Cancel
+  CHECK_FALSE(a.svc->busy());
+  CHECK_FALSE(fs::exists(bouncedFile(a)));
+  CHECK(a.ctx->status().find("cancelled") != std::string::npos);
+  CHECK(st.inGesture());  // the drag goes on
+  CHECK(a.track(a.f.mos).name == "Dragged");
+  REQUIRE(st.cancelGesture().ok());
+  CHECK_FALSE(a.svc->poll());
+  CHECK(a.ctx->doc() == before);
+  wait();
+  a.svc = std::make_unique<app::RenderEditService>(*a.link, *a.ctx, false);  // the old one goes, as with its tab
+  CHECK_FALSE(fs::exists(bouncedFile(a)));
+  REQUIRE(st.cancelGesture().ok());
+  CHECK(a.ctx->doc() == before);
+}
+
+// In the app nobody calls poll(): the worker's thread asks for it until the result is taken. A drag that changed nothing
+// ends without a word from the store, so its end is no event to wait for.
+TEST_CASE("BR25 render edits: a result that waits goes in by itself soon after the drag, also after one that changed nothing") {
+  App a("held_alone");
+  DocumentStore& st = a.ctx->store();
+  std::mutex m;
+  std::vector<std::function<void()>> posted;
+  a.ctx->setUiPoster([&](std::function<void()> fn) {
+    std::lock_guard lock(m);
+    posted.push_back(std::move(fn));
+  });
+  size_t ran = 0;
+  auto pump = [&] {
+    std::vector<std::function<void()>> now;
+    {
+      std::lock_guard lock(m);
+      now.swap(posted);
+    }
+    for (const auto& fn : now) fn();
+    ran += now.size();
+  };
+  auto until = [&](const auto& done, double seconds) {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
+    while (!done() && std::chrono::steady_clock::now() < end) {
+      pump();
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return done();
+  };
+  auto never = [] { return false; };
+  REQUIRE(a.svc->start(bounceLead(a)));
+  REQUIRE(st.beginGesture("Drag").ok());
+  REQUIRE(until([&] { return a.ctx->status().find("rendered") != std::string::npos; }, 30.0));
+  pump();
+  ran = 0;
+  const auto from = std::chrono::steady_clock::now();
+  (void)until(never, 0.5);
+  const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count();
+  CHECK(named(a, "Lead Bounce") == nullptr);
+  CHECK(ran >= 1);
+  CHECK(static_cast<double>(ran) <= 2.0 + seconds * 11.0);  // about ten looks a second, no more
+  REQUIRE(st.commitGesture().ok());
+  CHECK(until([&] { return named(a, "Lead Bounce") != nullptr; }, 5.0));
+  CHECK_FALSE(a.svc->busy());
+  pump();
+  ran = 0;
+  (void)until(never, 0.3);
+  CHECK(ran == 0);  // taken: nobody asks any more
+  a.svc.reset();
+  a.ctx->setUiPoster({});
 }
 
 // AU.app L6 (docs/reviews/RB-DY.md): the project is saved elsewhere while a Bounce renders: the result lands in the

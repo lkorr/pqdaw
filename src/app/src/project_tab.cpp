@@ -345,6 +345,10 @@ const char* ProjectTab::working() const {
   return ctx_ && ctx_->collecting() ? "collecting its samples" : nullptr;
 }
 
+void ProjectTab::takeRender() {
+  if (renderEdits_) (void)renderEdits_->poll();
+}
+
 void ProjectTab::closeAutosave(bool clean) {
   if (autosave_ && ctx_ && link_ && clean && ctx_->projectDir().empty()) {
     (void)autosave_->saveNow(*ctx_);

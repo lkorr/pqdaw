@@ -629,6 +629,7 @@ void ShellApp::closeNow(uint32_t id) {
   ProjectTab& t = *tabs_[i];
   t.shell().cancelInteraction();  // (a take waits while a control is held, a preview is not to be saved)
   if (t.link() != nullptr) t.link()->endRecording();  // the take is in the document before anything is asked
+  t.takeRender();
   if (tabs_.size() == 1 && replaceable(t)) return;    // the one empty project: there is nothing to close
   if (t.working() || t.context().asksToLeave()) {
     activate(i);
@@ -681,6 +682,7 @@ bool ShellApp::askAllToLeave() {
     ProjectTab& t = *tabById(id);
     t.shell().cancelInteraction();  // as closeNow
     if (t.link() != nullptr) t.link()->endRecording();
+    t.takeRender();
     if (const char* what = t.working(); what != nullptr && !stopWork_) {
       activate(indexOf(id));
       if (host_.drawNow) host_.drawNow();

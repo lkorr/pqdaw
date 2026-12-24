@@ -35,6 +35,7 @@
 #include "pq/views/browser/library.h"
 #include "pq/views/export/export_port.h"
 #include "pq/views/project_tabs.h"
+#include "pq/views/render_edit_port.h"
 #include "pq/views/shell/recover_recordings.h"
 #include "pq/views/view_context.h"
 #include "shell_app.h"
@@ -808,6 +809,41 @@ TEST_CASE("TB.5 tabs: closing or quitting cancels a running export only after a 
   a.app->closeNow(id);
   CHECK(a.app->indexOf(id) == ShellApp::kNone);
   CHECK(fs::is_empty(a.home / "export"));
+}
+
+// BR25: a Bounce that is done during a drag waits for its end. Closing ends the drag, so what waited goes in before
+// anything is asked, as a recorded take does: it is not "still rendering", and the question to save is about it.
+TEST_CASE("BR25 tabs: closing or quitting during a drag takes the Bounce that waited for it into the project") {
+  App a;
+  a.app->openNow(a.saved("Song"));
+  a.pump();
+  views::ViewContext& c = a.ctx();
+  REQUIRE(hasTrack(c, "Song"));
+  views::RenderEditJob job;
+  job.kind = views::RenderEditJob::Kind::Bounce;
+  doc::forEachTrack(*c.doc(), [&](const doc::Track& t, const doc::Track*) {
+    if (t.name == "Song") job.tracks = {t.id};
+  });
+  job.range = true;
+  job.to = kPpq;
+  REQUIRE(c.renderEditPort()->start(job));
+  REQUIRE(c.store().beginGesture("Drag").ok());
+  for (int k = 0; k < 20000 && c.status().find("rendered") == std::string::npos; ++k) {
+    a.pump();
+    SDL_Delay(1);
+  }
+  REQUIRE_MESSAGE(c.status().find("rendered") != std::string::npos, c.status());
+  CHECK_FALSE(hasTrack(c, "Song Bounce"));
+  const uint32_t id = a.app->front().id();
+  SUBCASE("closed") { a.app->closeNow(id); }
+  SUBCASE("quit") { CHECK_FALSE(a.askQuit()); }
+  CHECK(a.dialogs.questions.empty());
+  CHECK(a.dialogs.asked == std::vector<std::string>{"Song"});  // changed: Cancel
+  REQUIRE(a.app->indexOf(id) != ShellApp::kNone);
+  CHECK(hasTrack(a.ctx(), "Song Bounce"));
+  CHECK(a.app->front().working() == nullptr);
+  REQUIRE(a.ctx().store().undo());
+  CHECK_FALSE(hasTrack(a.ctx(), "Song Bounce"));
 }
 
 TEST_CASE("app-8 tabs: an unchanged untitled project with a take in its folder is asked about, once; its take goes to the Recycle Bin") {
