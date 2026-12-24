@@ -3698,3 +3698,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: check: pq_tests_speech 12/12 (8 runs at once), app 78/78 without test_plugin_editors.cpp, views 2126/2126. The whole chain with the real model and a synthetic voice as the microphone: three sentences without a wrong word, the last one 2 s after Stop; 166 of 168 words over all samples. The panel looked at in three states.
 - Perf / CPU-efficiency check: nothing runs until Dictate: no thread, no model in memory. While on: about 2 s of 4 threads per phrase (up to 6 s beside builds), about 390 MB, given back when the report closes. Exe about 2 MB larger.
 - Notes: not tried with a real voice or a real microphone stream (REVIEW). English only. Closing the app while a phrase is written waits up to about 1.2 s.
+
+## 2026-12-23 18:42 · VS.17, VS.19, VS.23 A · task/VS.17-int
+- Did: looks for the EQ marks (Cloud, Outline, Contours, Off; a cut darkens the sound, a boost brightens it, every track keeps its colour); an S per track in the highlight's card, heard only or also shown (no edit: nothing to undo, exports are the whole song); nothing in the Visualizer pauses under a gesture, and after a loop's jump a held brush does nothing beside the song.
+- Verified: check, at 91b3c969c on main with the project tabs: _views 2171/2172 (the one was a new case's own set-up; corrected, its file 21/21), _document 728/728, _app 75/75 without test_plugin_editors.cpp, _media 67/67, live input 169/169, playback 171/171, slow cases 14/14 and 9/9. With DC.1 merged in (2e1a40ca8): _views 2174/2174, _app 79/79.
+- Perf / CPU-efficiency check: a mouse move on a highlight 0.25 to 0.44 ms, 0.7 at most (busy PC); marks are blended only into columns whose marks changed.
+- Notes: ten goldens recorded again. Not tried by hand or by ear. The first look at the tabs' merged state (5cfda9dd1): nothing about tabs, freezing or sleep failed.
