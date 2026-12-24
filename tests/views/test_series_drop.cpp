@@ -655,6 +655,159 @@ TEST_CASE("series drop: Tab and paste put blocks into the path where they land; 
   }
 }
 
+TEST_CASE("cut (CX.1): Ctrl+X takes the selected block out as Delete does and Ctrl+V brings it back; a cable under the pointer goes") {
+  Ui u;
+  uint64_t h = u.history();
+  const Ids before = u.path(u.keys);
+  REQUIRE(before == Ids{u.synth, u.a, u.b, u.c});
+  u.d.move(u.dev({u.middle(u.x).x, u.middle(u.x).y + 2000.0f}));  // (no cable under the pointer)
+  // What Delete leaves.
+  u.select({u.b});
+  u.d.press("Delete");
+  u.d.step();
+  u.view().sync();
+  const Ids deleted = u.path(u.keys);
+  CHECK(deleted == Ids{u.synth, u.a, u.c});
+  REQUIRE(u.ctx.undo());
+  u.view().sync();
+  h = u.history();
+  // Ctrl+X: the same, one step; then the block comes back over c's left half.
+  u.select({u.b});
+  u.d.press("Ctrl+X");
+  u.d.step();
+  u.view().sync();
+  CHECK(u.path(u.keys) == deleted);
+  CHECK(u.history() == ++h);
+  u.d.move(u.at(u.c, 0.25f));
+  u.d.press("Ctrl+V");
+  u.d.step();
+  u.view().sync();
+  CHECK(u.path(u.keys) == Ids{u.synth, u.a, u.newest(), u.c});
+  CHECK(u.history() == ++h);
+  u.checkSound();
+  // A cable under the pointer: it goes, the selected block stays.
+  u.select({u.a});
+  const uint32_t e = u.edge(u.a, u.newest());
+  const auto& pts = u.pp().edges[e].points;
+  REQUIRE(pts.size() >= 2);
+  const size_t cables = doc::wiresOf(*u.ctx.doc()).size();
+  u.d.move(u.dev({0.5f * (pts.front().x + pts.back().x), 0.5f * (pts.front().y + pts.back().y)}));
+  u.d.step();
+  if (u.canvas().hovered().kind == circuit::CanvasHit::Kind::Wire) {
+    u.d.press("Ctrl+X");
+    u.d.step();
+    u.view().sync();
+    CHECK(doc::wiresOf(*u.ctx.doc()).size() == cables - 1);
+    CHECK(doc::findDevice(*u.ctx.doc(), u.a).device != nullptr);
+  } else {
+    FAIL_CHECK("the pointer is not on the cable");
+  }
+  // Nothing selected: nothing happens, and nothing behind the circuit is cut.
+  u.select({});
+  u.d.move(u.dev({u.middle(u.x).x, u.middle(u.x).y + 2000.0f}));
+  h = u.history();
+  u.d.press("Ctrl+X");
+  CHECK(u.history() == h);
+}
+
+TEST_CASE("cut (CX.1): an instrument cut from in front of its effects leaves them without the notes, as Delete does; pasted, it is in front again") {
+  Ui u;
+  const auto into = [&](doc::DeviceId id) {
+    const doc::WireList& ws = doc::wiresOf(u.now());
+    return std::count_if(ws.begin(), ws.end(), [&](const doc::Wire& w) { return w.to == id && w.param.empty(); });  // (into its main input)
+  };
+  const auto selectSynth = [&] {  // (an opened group is selected by its frame: a click there does this)
+    u.canvas().clearSelection();
+    u.view().selectGroup(u.synth);
+    u.d.tree().setFocus(&u.canvas());
+    REQUIRE(u.view().selectedDevices() == Ids{u.synth});
+  };
+  REQUIRE(into(u.a) == 1);
+  u.d.move(u.dev({u.middle(u.x).x, u.middle(u.x).y + 2000.0f}));  // (no cable under the pointer)
+  selectSynth();
+  u.d.press("Delete");
+  u.d.step();
+  u.view().sync();
+  REQUIRE(doc::findDevice(u.now(), u.synth).device == nullptr);
+  const Ids deleted = u.path(u.keys);
+  const auto left = into(u.a);
+  CHECK(left == 0);
+  REQUIRE(u.ctx.undo());
+  u.view().sync();
+  const uint64_t h = u.history();
+  selectSynth();
+  u.d.press("Ctrl+X");
+  u.d.step();
+  u.view().sync();
+  CHECK(u.history() == h + 1);
+  CHECK(doc::findDevice(u.now(), u.synth).device == nullptr);
+  CHECK(u.path(u.keys) == deleted);
+  CHECK(into(u.a) == left);
+  u.checkSound();
+  u.d.move(u.at(u.a, 0.25f));
+  u.d.press("Ctrl+V");
+  u.d.step();
+  u.view().sync();
+  CHECK(u.path(u.keys) == Ids{u.newest(), u.a, u.b, u.c});
+  CHECK(u.complete(u.keys));
+  CHECK(into(u.a) == 1);
+  u.checkSound();
+  // Pasted once more, on empty canvas: the notes stay with the one that plays them, no second cable.
+  const auto noteCables = [&] {
+    const doc::WireList& ws = doc::wiresOf(u.now());
+    return std::count_if(ws.begin(), ws.end(), [](const doc::Wire& w) { return !w.from.valid() && w.mainLink() && !w.toMixer(); });
+  };
+  const doc::DeviceId playing = u.newest();
+  const auto fed = noteCables();
+  CHECK(into(playing) == 1);
+  const Vec2 beside = u.dev({u.node(u.x).x + u.node(u.x).w + 120.0f, u.middle(u.x).y});
+  REQUIRE(u.pp().bands[u.canvas().bandAt(beside)].track == u.keys);
+  u.d.move(beside);
+  u.d.press("Ctrl+V");
+  u.d.step();
+  u.view().sync();
+  REQUIRE(u.newest() != playing);
+  CHECK(into(u.newest()) == 0);
+  CHECK(noteCables() == fed);
+  CHECK(u.path(u.keys) == Ids{playing, u.a, u.b, u.c});
+  REQUIRE(u.ctx.undo());
+  u.view().sync();
+  // One undo takes the paste and its notes cable back.
+  REQUIRE(u.ctx.undo());
+  u.view().sync();
+  CHECK(doc::findDevice(u.now(), playing).device == nullptr);
+  CHECK(noteCables() == fed - 1);
+  CHECK(into(u.a) == 0);
+  // Pasted on empty canvas instead: in front as well (nothing else plays the notes).
+  const Vec2 empty = u.dev({u.node(u.x).x + u.node(u.x).w + 120.0f, u.middle(u.x).y});
+  REQUIRE(u.canvas().rect().contains(empty));
+  REQUIRE(u.canvas().nodeAt(empty) == kNone);
+  REQUIRE(u.pp().bands[u.canvas().bandAt(empty)].track == u.keys);
+  u.d.move(empty);
+  u.d.press("Ctrl+V");
+  u.d.step();
+  u.view().sync();
+  CHECK(u.path(u.keys) == Ids{u.newest(), u.a, u.b, u.c});
+  CHECK(u.complete(u.keys));
+  // Off the path and dragged back onto the first effect's left half: the notes again.
+  const doc::DeviceId again = u.newest();
+  std::vector<doc::WireId> mine;
+  for (const doc::Wire& w : doc::wiresOf(u.now()))
+    if (w.mainLink() && (w.to == again || (w.from == again && w.to == u.a))) mine.push_back(w.id);
+  REQUIRE(mine.size() == 2);
+  u.run(doc::ops::deleteWires(u.now(), mine));
+  u.view().sync();
+  CHECK(into(u.a) == 0);
+  doc::ops::SeriesPlace before;
+  before.kind = doc::ops::SeriesPlace::Kind::Before;
+  before.block = u.a;
+  const doc::DeviceId one[1] = {again};
+  u.run(doc::ops::placeInSeries(u.now(), u.ctx.store().ids(), u.ctx.deviceLibrary(), one, before));
+  u.view().sync();
+  CHECK(u.path(u.keys) == Ids{again, u.a, u.b, u.c});
+  CHECK(u.complete(u.keys));
+}
+
 TEST_CASE("series drop: the blocks glide to their places when the view animates") {
   Ui u;
   u.view().setPushAnimated(true);

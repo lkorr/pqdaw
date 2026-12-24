@@ -49,7 +49,8 @@ void keepShard(int argc, char** argv) {
 // removed afterwards: many tests use fixed names under the temp directory, and CTest runs the shards of one
 // executable (and other worktrees' suites) at the same time.
 // With it %LOCALAPPDATA% and %APPDATA%: the user's folders of unsaved songs, caches and settings are not the tests' to
-// read, write or sweep (2026-12-24: playback tests left sessions in the user's pqdaw/Unsaved).
+// read, write or sweep (2026-12-24: playback tests left sessions in the user's pqdaw/Unsaved). Empty: it failed, and main
+// runs no test.
 std::filesystem::path isolateTempDir() {
   wchar_t base[MAX_PATH + 1];
   const DWORD len = GetTempPathW(MAX_PATH + 1, base);
@@ -64,7 +65,8 @@ std::filesystem::path isolateTempDir() {
   _wputenv_s(L"TEMP", dir.c_str());
   for (const wchar_t* name : {L"LOCALAPPDATA", L"APPDATA"}) {
     const std::filesystem::path own = dir / L"appdata" / name;
-    std::filesystem::create_directories(own, ec);  // (if it fails: a folder that is missing, still not the user's)
+    std::filesystem::create_directories(own, ec);
+    if (ec) return {};
     SetEnvironmentVariableW(name, own.c_str());
     _wputenv_s(name, own.c_str());
   }
@@ -112,6 +114,10 @@ int main(int argc, char** argv) {
       2u, delay != nullptr && *delay != '\0' ? static_cast<uint32_t>(std::strtoul(delay, nullptr, 10)) : static_cast<uint32_t>(PQ_TEST_CHAOS_DELAY_US)};
   pq::setParallelTestDefault(&kParallel);
   const std::filesystem::path tempDir = isolateTempDir();
+  if (tempDir.empty()) {
+    std::fprintf(stderr, "no temporary folder for this test process: nothing was run (the tests would use the user's app data)\n");
+    return 1;
+  }
   // The pictures of one process share a Vulkan device (pq/ui/gpu.h, GpuContext::create). PQ_VK_SHARE_DEVICE=0 in the
   // environment gives each its own again, as in the app.
   if (std::getenv("PQ_VK_SHARE_DEVICE") == nullptr) _putenv_s("PQ_VK_SHARE_DEVICE", "1");
@@ -122,9 +128,7 @@ int main(int argc, char** argv) {
   context.setOption("no-path-filenames", true);
   context.applyCommandLine(argc, argv);
   const int result = context.run();
-  if (!tempDir.empty()) {
-    std::error_code ec;
-    std::filesystem::remove_all(tempDir, ec);
-  }
+  std::error_code ec;
+  std::filesystem::remove_all(tempDir, ec);
   return result;
 }

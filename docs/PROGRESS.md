@@ -3811,3 +3811,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: check. pq_tests_views, whole default tier in three shards: 171 red cases of 2583, 170 of them pictures and one a thread priority check that is red in a program run at idle priority; the 171 again after recording, at below normal priority: 171/171. pq_tests_app 87/88 without test_plugin_editors.cpp, its one picture green after recording. Slow tiers not run.
 - Perf / CPU-efficiency check: nothing per frame or block; a grid change resolves one division more and writes the preferences on their own thread.
 - Notes: 194 goldens recorded, compared by pixels: all differ in the readout only, pianoroll-note-menu also by its Grid entry; three groove pictures showed the stale 1/4 for a grid of 1/8. A groove section's own divisions still do not follow the zoom. Not tried in the live app.
+
+## 2026-12-24 11:12 · CX.1 · main
+- Did: Ctrl+X in the circuit view (and "Cut" in a block's menu): as Delete, and the blocks stay for Ctrl+V. An instrument pasted, or put before the effects, on a MIDI track whose notes go nowhere gets the notes (since C2's Delete it was wired to the effects but silent). A test program that cannot make its temp folder stops with exit code 1 instead of using the user's app data.
+- Verified: check: pq_tests_document default tier 888/888, pq_tests_views default tier 2585/2585; three CX.1 cases through real key presses. Slow tiers and playback not run (cables only).
+- Perf / CPU-efficiency check: edit-time code only.
+- Notes: not tried in the live app.

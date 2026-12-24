@@ -1429,6 +1429,8 @@ public:
   // free on the band under it — one undo step, the pasted blocks selected. "Save as Group Preset" (a group's block menu)
   // writes it to the User Library (Groups/<name>.pqpreset); the node menu spawns it like any preset.
   bool copyBlocks(std::span<const doc::DeviceId> devices);
+  // CX.1, Ctrl+X: copyBlocks of the selected blocks, then deleteSelection(true). False: nothing selected, or not copied.
+  bool cutSelection();
   bool copySelection();
   bool pasteAt(graph::Point2 at, bool loose = false);  // loose: as SpawnLink::loose
   // DU.1: Ctrl+D — a copy of the selected blocks (groups with everything inside them, the wires among them) on the same
