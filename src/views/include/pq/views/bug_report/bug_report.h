@@ -170,4 +170,8 @@ std::string describeShot(Shell& shell, ui::Vec2 pointer, bool pointerInside);
 // selected track's tuning.
 std::string describeProject(Shell& shell);
 
+// DC.1: puts `said` into `text` at byte `at`, with a space on either side where words would touch and a capital where a
+// sentence starts; returns the byte behind it.
+size_t insertSaid(std::string& text, size_t at, std::string_view said);
+
 }  // namespace pq::views::bugreport

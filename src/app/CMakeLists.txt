@@ -60,7 +60,7 @@ pq_add_module(pq_app
     src/bug_reporter.cpp
     src/build_info.cpp
   DEPS pq_core pq_ui pq_ui_scenes pq_views pq_doc pq_engine pq_compile pq_plugins nlohmann_json::nlohmann_json
-  PRIVATE_DEPS SDL3::SDL3-static ole32 shell32 pq_rtmidi d3d11 dxgi windowsapp)
+  PRIVATE_DEPS pq_speech SDL3::SDL3-static ole32 shell32 pq_rtmidi d3d11 dxgi windowsapp)
 target_compile_options(pq_app PRIVATE /external:W0)
 # VP.6: C++/WinRT and the D3D11 headers are the SDK's (angle brackets): no /W4 /WX for them.
 set_source_files_properties(src/editor_capture.cpp PROPERTIES COMPILE_OPTIONS "/external:anglebrackets;/external:W0")

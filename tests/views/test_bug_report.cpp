@@ -326,3 +326,79 @@ TEST_CASE("bug report panel (BR.AD, real dispatch): the description word-wraps a
   layer.closeAll();
   fs::remove_all(root, ec);
 }
+
+// DC.1: the Dictate button and Ctrl+D ask the app for the microphone, what it reports is shown, and the words go in at
+// the caret. Without the hook there is no button.
+TEST_CASE("bug report panel (DC.1, real dispatch): Dictate and Ctrl+D ask for the microphone; words come at the caret") {
+  const fs::path root = fs::temp_directory_path() / "pq_bug_dictate_panel_test";
+  std::error_code ec;
+  fs::remove_all(root, ec);
+  ui::TestDriver d(1280, 800);
+  ui::Widget& r = d.setRoot<ui::Widget>();
+  auto& layer = r.add<ui::OverlayLayer>("overlay");
+  d.tree().layoutNow();
+  Draft draft;
+  draft.text = "One. Three.";
+  std::vector<bool> asked;
+  PanelHooks hooks;
+  hooks.dictate = [&](bool on) { asked.push_back(on); };
+  BugReportPanel* p = openBugReportPanel(layer, draft, root, std::move(hooks));
+  REQUIRE(p != nullptr);
+  d.tree().layoutNow();
+  const ui::IRect button = d.rect("overlay/bug-report/dictate"), box = d.rect("overlay/bug-report/description");
+  REQUIRE_FALSE(button.empty());
+  CHECK(button.bottom() <= box.y);
+  CHECK(box.h >= 100);
+  d.click(d.center("overlay/bug-report/dictate"));
+  CHECK(asked == std::vector<bool>{true});
+  DictationView v;
+  v.state = DictationView::State::Listening;
+  v.note = "Test mic";
+  v.levelDb = -20.0f;
+  v.speaking = true;
+  p->showDictation(v);
+  p->focusDescription();
+  d.keyDown('d', ui::mod::kCtrl);
+  d.keyDown('d', ui::mod::kCtrl, true);  // held: once
+  CHECK(asked == std::vector<bool>{true, false});
+  // At the caret, behind a selection (nothing is typed over), single spaces.
+  p->description().select(0, 4);
+  p->insertDictated("Two.");
+  CHECK(draft.text == "One. Two. Three.");
+  CHECK(p->description().text() == draft.text);
+  p->insertDictated("And a half.");
+  CHECK(draft.text == "One. Two. And a half. Three.");
+  p->showDictation({});
+  d.keyDown('d', ui::mod::kCtrl);
+  CHECK(asked == std::vector<bool>{true, false, true});
+  CHECK(layer.isOpen(*p));
+  layer.closeAll();
+
+  Draft plain;
+  p = openBugReportPanel(layer, plain, root, {});
+  d.tree().layoutNow();
+  CHECK(d.find("overlay/bug-report/dictate") == nullptr);
+  d.keyDown('d', ui::mod::kCtrl);
+  CHECK(asked.size() == 3);
+  layer.closeAll();
+  fs::remove_all(root, ec);
+}
+
+TEST_CASE("bug report (DC.1): dictated text joins what is written with single spaces") {
+  const auto put = [](std::string text, size_t at, const char* said) {
+    const size_t end = insertSaid(text, at, said);
+    return text.insert(end, "|");
+  };
+  CHECK(put("", 0, "One.") == "One.|");
+  CHECK(put("One.", 4, "Two.") == "One. Two.|");
+  CHECK(put("One. ", 5, "Two.") == "One. Two.|");
+  CHECK(put("One.\n", 5, "Two.") == "One.\nTwo.|");
+  CHECK(put("One. Three.", 4, "Two.") == "One. Two.| Three.");
+  CHECK(put("Three.", 0, "Two.") == "Two.| Three.");
+  CHECK(put("One", 99, "two") == "One two|");
+  // The recogniser starts a sentence in lower case now and then.
+  CHECK(put("", 0, "the knob sticks.") == "The knob sticks.|");
+  CHECK(put("One. ", 5, "two.") == "One. Two.|");
+  CHECK(put("One.\n", 5, "two.") == "One.\nTwo.|");
+  CHECK(put("When I scroll, ", 15, "the grid goes.") == "When I scroll, the grid goes.|");
+}

@@ -391,6 +391,42 @@ target_include_directories(pq_pffft SYSTEM PUBLIC ${pffft_SOURCE_DIR}/include)
 target_compile_definitions(pq_pffft PUBLIC PFFFT_STATIC_DEFINE PRIVATE _USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS)
 target_compile_options(pq_pffft PRIVATE /W0 /arch:AVX2)
 
+# --- whisper.cpp (MIT): the dictation's speech recogniser, pq_speech (DC.1) -------------------------------------------
+# ggml-org/whisper.cpp v1.9.6 (2026-11-23), the tag archive, SHA-256 pinned. Populated only: its CMake project builds the
+# backends as libraries of their own, detects the CPU of the machine it builds on and wants install rules. pqdaw compiles
+# the library, ggml and its CPU backend as the static `pq_whisper`: AVX2 + FMA + F16C + BMI2 (what the app requires
+# anyway), no OpenMP, no GPU, warnings off, no /GL (nothing to gain, and 30 s of LTCG). whisper-aneforge.cpp is an empty
+# stub outside macOS that whisper.cpp calls. The model is no part of the build: scripts/get-voice-model.ps1.
+pq_fetch_declare(whisper
+  URL      https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v1.9.6.tar.gz
+  URL_HASH SHA256=7ab15dc88022d2425ad94dcffd8abbf1b6d7018089b4e48d6b40780738e0b445
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+  SOURCE_SUBDIR  pq-no-cmake
+  EXCLUDE_FROM_ALL)
+FetchContent_MakeAvailable(whisper)
+set(_ggml ${whisper_SOURCE_DIR}/ggml/src)
+add_library(pq_whisper STATIC
+  ${whisper_SOURCE_DIR}/src/whisper.cpp ${whisper_SOURCE_DIR}/src/aneforge/whisper-aneforge.cpp
+  ${_ggml}/ggml.c ${_ggml}/ggml.cpp ${_ggml}/ggml-alloc.c ${_ggml}/ggml-backend.cpp ${_ggml}/ggml-backend-meta.cpp
+  ${_ggml}/ggml-backend-dl.cpp ${_ggml}/ggml-backend-reg.cpp ${_ggml}/ggml-opt.cpp ${_ggml}/ggml-threading.cpp
+  ${_ggml}/ggml-quants.c ${_ggml}/gguf.cpp
+  ${_ggml}/ggml-cpu/ggml-cpu.c ${_ggml}/ggml-cpu/ggml-cpu.cpp ${_ggml}/ggml-cpu/repack.cpp ${_ggml}/ggml-cpu/hbm.cpp
+  ${_ggml}/ggml-cpu/quants.c ${_ggml}/ggml-cpu/traits.cpp ${_ggml}/ggml-cpu/amx/amx.cpp ${_ggml}/ggml-cpu/amx/mmq.cpp
+  ${_ggml}/ggml-cpu/tiled/tiled.cpp ${_ggml}/ggml-cpu/tiled/tiled-kernel.cpp ${_ggml}/ggml-cpu/binary-ops.cpp
+  ${_ggml}/ggml-cpu/unary-ops.cpp ${_ggml}/ggml-cpu/vec.cpp ${_ggml}/ggml-cpu/ops.cpp
+  ${_ggml}/ggml-cpu/arch/x86/quants.c ${_ggml}/ggml-cpu/arch/x86/repack.cpp)
+set(GGML_VERSION 1.0.0)
+set(GGML_BUILD_COMMIT v1.9.6)
+configure_file(${_ggml}/ggml-version.h.in ${CMAKE_BINARY_DIR}/_deps/whisper-gen/ggml-version.h @ONLY)
+target_include_directories(pq_whisper
+  PRIVATE ${_ggml} ${_ggml}/ggml-cpu ${whisper_SOURCE_DIR}/src ${CMAKE_BINARY_DIR}/_deps/whisper-gen
+          ${whisper_SOURCE_DIR}/include ${whisper_SOURCE_DIR}/ggml/include)
+target_include_directories(pq_whisper SYSTEM INTERFACE ${whisper_SOURCE_DIR}/include ${whisper_SOURCE_DIR}/ggml/include)
+target_compile_definitions(pq_whisper PRIVATE GGML_USE_CPU GGML_USE_CPU_REPACK GGML_AVX2 GGML_FMA GGML_F16C GGML_BMI2 __BMI2__
+  _CRT_SECURE_NO_WARNINGS NOMINMAX WHISPER_VERSION="1.9.6")
+target_compile_options(pq_whisper PRIVATE /W0 /utf-8 /arch:AVX2 /GL-)
+target_link_libraries(pq_whisper PRIVATE advapi32)
+
 # --- VST3 SDK (MIT since 3.8.0) + CLAP (MIT): plugin hosting for pq_plugins (VP.3) ----------------------------------
 # VST3: the SDK repository is a set of git submodules, so its tag archive is empty; the three submodules we need are
 # pinned one by one, as GitHub tag archives of v3.8.1_build_84 (2026-08-11), SHA-256 pinned, each extracted into one
