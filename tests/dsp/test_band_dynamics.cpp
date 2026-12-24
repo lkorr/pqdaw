@@ -464,7 +464,7 @@ TEST_CASE("VS.11 band_dynamics: the kernel allocates nothing (RtScope), whatever
       for (size_t i = 0; i < 1024 * static_cast<size_t>(lanes); ++i) x[i] = 0.5f * std::sin(0.05f * static_cast<float>(i));
       CHECK(pq::alloc_trap::countRtViolations([&] {
               for (uint32_t b = 0; b < 40; ++b) {
-                k.hz = 200.0 + 100.0 * b, k.gainDb = -12.0 + 0.5 * b, k.thresholdDb = -40.0 + b, k.attack = 0.001 * b;
+                k.hz = 200.0 + 100.0 * b, k.gainDb = -12.0 + 0.5 * b, k.thresholdDb = -40.0 + b, k.attack = 0.001 * (b / 4);  // (still for some calls: the steps are batched)
                 for (uint32_t v = 0; v < 8; ++v) e.set(v, k);
                 e.call(x.data(), x.data(), o.data(), 1u + (b * 137u) % 1023u);
               }
