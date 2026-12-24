@@ -1389,7 +1389,7 @@ TEST_CASE("VS.16 brush tool: the strip's strength is one pass's, a selected stro
   CHECK(s.strokes()[0].db() == doctest::Approx(-2.5).epsilon(0.04));
   // Another tool has its own; the window opened again has this one's.
   strip.setMode(PlotMode::EqLine);
-  CHECK(strip.settings().strength == 12.0);
+  CHECK(strip.settings().strength == 6.0);
   CHECK(whole->visible());
   strip.setMode(PlotMode::EqBrush);
   CHECK(strip.settings().strength == 0.5);
@@ -1398,7 +1398,7 @@ TEST_CASE("VS.16 brush tool: the strip's strength is one pass's, a selected stro
   toggleVisualizer(*s.from, s.ctx);
   s.d.advance(0.1);
   CHECK(static_cast<double>(s.ctx.viewPrefs().visualizerBrushDb) == 0.5);
-  CHECK(static_cast<double>(s.ctx.viewPrefs().visualizerLineDb) == 12.0);
+  CHECK(static_cast<double>(s.ctx.viewPrefs().visualizerLineDb) == 6.0);
   toggleVisualizer(*s.from, s.ctx);
   VisualizerWindow* again = findVisualizer(*s.from);
   REQUIRE(again != nullptr);

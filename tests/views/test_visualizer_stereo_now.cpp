@@ -382,6 +382,9 @@ TEST_CASE("visualizer stereo now: the card counts what the image shows, in both 
   };
   Stage s(1280, 800);
   s.stereo = true;
+  ViewPrefs strong = s.ctx.viewPrefs();
+  strong.visualizerLineDb = 12.0f;  // (the EQ Line starts at 6)
+  s.ctx.setViewPrefs(strong);
   const doc::TrackId one = s.track("One", 0xEF7B7B, doc::TrackKind::Audio);
   s.track("Two", 0x4BB416, doc::TrackKind::Audio);
   for (VisualizerSource& v : s.port.list) v.paint = std::make_shared<const PaintLog>(PaintLog{{1, {}}});
