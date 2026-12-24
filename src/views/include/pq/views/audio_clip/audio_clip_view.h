@@ -56,6 +56,12 @@
 //              reach, else on the grid; Shift: exactly there. Ctrl+E cuts there, and Ctrl+J, L, D, C, X, V are the arrangement's.
 // ZW.5: several clips of one track (every audio clip it has in the highlighted stretch) are shown side by side at their song
 //              times: a click on one edits that one alone, its name again or All: all of them; a cut stays in the window.
+//   ZW.7: they are a piece of their track, larger: the song's grid runs behind and through them, the playhead and the insert
+//              marker over the gaps too, and their names, their ends and the gaps between them do what they do in the
+//              arrangement, with its own editing code (src/audio_clip/group_lane.h): move, trim, Alt: copy, Shift / Ctrl-click:
+//              several, a click in a gap: the insert marker, a drag there: time, right-click: the edit menu, Delete, Ctrl+D ...
+//              The stretch on show stays while a drag runs and is what its clips span after it. What is selected is what
+//              the controls edit (several of them: those).
 //   BR25.D: Ctrl+Shift-drag on the waveform slides the audio under the clip, which stays where it is (Live, as in the
 //              arrangement): by grid steps, Alt too: off the grid; live, one undo step    ops::slideClipContents
 //   middle drag   scrolls the view. The playhead is drawn, and the insert marker (paler) while it is elsewhere.
@@ -135,14 +141,18 @@ public:
   // ZW.1: shows `clips` (audio clips, the first one leads; those that went are passed over) with `highlight` (song ticks;
   // one clip) instead of the detail clip, stacked, the view fitted; clearClips goes back to the detail clip, docked.
   // ZW.5: `group`: they are the audio clips one track has in that stretch of the song: shown side by side, magnified (it stays
-  // on the stretch as clips there are cut or go).
-  void showClips(std::span<const doc::ClipRef> clips, std::optional<TickRange> highlight, std::optional<TickRange> group = std::nullopt);
+  // on the stretch as clips there are cut or go). ZW.7: `stays`: the stretch it shows already, as its clips lie now: the view
+  // stays zoomed as it is, and so does what is edited.
+  void showClips(std::span<const doc::ClipRef> clips, std::optional<TickRange> highlight, std::optional<TickRange> group = std::nullopt, bool stays = false);
   void setHighlight(std::optional<TickRange> h);
   bool grouped() const noexcept { return group_.has_value(); }
   std::span<const doc::ClipRef> groupClips() const noexcept { return groupClips_; }
   // The group's clip that is edited alone (null: all of them), and choosing it.
   const std::optional<doc::ClipRef>& active() const noexcept { return active_; }
   void activate(std::optional<doc::ClipRef> clip);
+  // ZW.7: the ones edited when it is several but not all (else empty), and taking what the arrangement has selected of them.
+  std::span<const doc::ClipRef> chosen() const noexcept { return chosen_; }
+  void followSelection();
   // ZW.4: the selection is changing because of a press in the panel itself.
   bool picking() const noexcept { return picking_; }
   void clearClips();
@@ -242,6 +252,7 @@ private:
   void refreshPlayhead();
   void panGroup(float dx);
   bool wheelGroup(const ui::PointerEvent& e);
+  void paintGroupGrid(ui::PaintContext& ctx, const ui::IRect& over) const;
   void openAlone(const doc::ClipRef& clip);
   bool cutAtInsert(ui::ActionIndex split);
 
@@ -255,6 +266,8 @@ private:
   doc::TrackId groupTrack_{};
   std::vector<doc::ClipRef> groupClips_;
   std::optional<doc::ClipRef> active_;
+  std::vector<doc::ClipRef> chosen_;  // ZW.7
+  bool staying_ = false;              // (in showClips)
   GroupDisplay* groupView_ = nullptr;
   bool picking_ = false;        // ZW.4: the selection changes because of a pick in the display: its view stays
   uint32_t playheadTimer_ = 0;  // ZW.4: while playing and shown

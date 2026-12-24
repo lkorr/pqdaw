@@ -39,8 +39,11 @@ struct LanePaint {
 
 // The lanes' background over [y0, y1) of the painted columns: the alternate-bar shading (grid cells of several bars
 // when that coarse) and the dashed grid lines (bars, beats, the user's grid), at lp.k. TL.4: the band lanes paint theirs
-// with it too (the same look).
-void paintGrid(LanePaint& lp, float y0, float y1);
+// with it too (the same look). ZW.7: with `ink` the lines alone, in these colours (over the dark of a clip magnified).
+struct GridInk {
+  ui::Rgba bar = 0, beat = 0, sub = 0;
+};
+void paintGrid(LanePaint& lp, float y0, float y1, const GridInk* ink = nullptr);
 // Solid rects in one reservation.
 void emitRects(ui::DrawList& dl, std::span<const Model::RectOut> rs);
 // bug-curve-render: the moving notes of a note clip's preview (Preview::paths) as anti-aliased strokes (pq/ui/lines.h)

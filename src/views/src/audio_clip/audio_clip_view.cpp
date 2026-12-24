@@ -30,6 +30,8 @@
 #include "pq/views/sample_analysis.h"
 #include "pq/views/waveforms.h"
 #include "pq/document/edit_clips.h"
+#include "../common/drag.h"
+#include "group_lane.h"
 
 namespace pq::views {
 
@@ -206,6 +208,14 @@ public:
   bool onPointer(const PointerEvent& e) override;
   bool onKey(const KeyEvent& e) override;
   void onCaptureLost() override { cancel(); }
+  // ZW.7: the ends of a tile's clip trim it, as in the arrangement: they are the group's (its lane). Not in the strip: a warp
+  // marker there may stand on the clip's end.
+  bool hitsAt(Vec2 p) const noexcept override {
+    if (!tile_ || drag_ != Drag::None || p.y < static_cast<float>(wave().y)) return true;
+    const float e = std::min(static_cast<float>(tree() ? tree()->uiScale().px(arrangement::kEdgeGrabBody) : static_cast<int32_t>(arrangement::kEdgeGrabBody)),
+                             std::floor((tile_->x1 - tile_->x0) / 4.0f));
+    return e < 1.0f || (p.x >= tile_->x0 + e && p.x < tile_->x1 - e);
+  }
   // The clip it shows (the view's; a tile's: one of the group's).
   void setClip(const doc::ClipRef& ref, doc::AudioClipPtr clip) {
     if (!(ref.clip == ref_.clip && ref.track == ref_.track)) {
@@ -220,10 +230,12 @@ public:
   }
   // ZW.5: a tile of the group (GroupDisplay): it shows one unbroken stretch of the clip where the song plays it, song0 … song1
   // over its width, from pos0 to pos1 on the clip's own axis (pos0 > pos1: a reversed clip). No strips but the warp
-  // markers'; the view is the group's.
+  // markers'; the view, the grid and the lines are the group's.
   struct Tile {
     Ticks song0 = 0, song1 = 1;
     double pos0 = 0.0, pos1 = 1.0;
+    Ticks clip0 = 0, clip1 = 1;   // the whole clip, where the song plays it, and the x of its ends (they may lie outside)
+    float x0 = 0.0f, x1 = 1.0f;
   };
   void setTile(const Tile& t) noexcept { tile_ = t; }
   bool panBegin(Vec2) override { return clip_ && sample() && drag_ == Drag::None; }  // ZW.4: a middle drag (BR.AJ)
@@ -427,7 +439,6 @@ public:
     return static_cast<double>(c.start) + (c.reverse ? len - o : o);
   }
   double posOfSong(Ticks t) const noexcept {
-    if (tile_) return tile_->pos0 + (tile_->pos1 - tile_->pos0) * static_cast<double>(t - tile_->song0) / static_cast<double>(std::max<Ticks>(1, tile_->song1 - tile_->song0));
     const doc::AudioClip& c = *clip_;
     const Ticks o = std::clamp<Ticks>(t - c.start, 0, c.length), w = c.reverse ? c.length - o : o;
     if (warped()) return static_cast<double>(clipContentAt(c.contentStart, doc::contentLoop(c), w));
@@ -448,6 +459,7 @@ public:
     const doc::AudioClip& c = *clip_;
     auto t = static_cast<Ticks>(std::llround(*song));
     if (const Grid g = contentGrid(*v_.snap_); !free && onset < 0.0 && g.snapping()) t = g.snap(std::max<Ticks>(0, t));
+    if (tile_) return std::clamp(t, tile_->clip0, tile_->clip1);
     return std::clamp<Ticks>(t, c.start, c.start + c.length);
   }
   // The transients drawn from px x0 to x1, a pixel more on both sides: found by search (the onsets ascend, and so does the
@@ -483,8 +495,7 @@ public:
   void setLines(std::optional<Ticks> playhead, std::optional<Ticks> insert) {
     auto inside = [this](std::optional<Ticks> t) -> std::optional<Ticks> {
       if (!t || !clip_ || !sample() || rect().w <= 0) return std::nullopt;
-      const Ticks a = tile_ ? tile_->song0 : clip_->start, b = tile_ ? tile_->song1 : clip_->start + clip_->length;
-      return *t > a && *t < b ? t : std::nullopt;
+      return *t > clip_->start && *t < clip_->start + clip_->length ? t : std::nullopt;
     };
     playhead = inside(playhead), insert = inside(insert);
     auto move = [this](std::optional<Ticks>& at, std::optional<Ticks> to) {
@@ -950,7 +961,7 @@ void SampleDisplay::paintFades(PaintContext& ctx, float xa, float xb) {
   // A fade's width in px from the region's start (in) or end (out).
   auto width = [&](Ticks len, bool atStart) -> float {
     if (len <= 0) return 0.0f;
-    if (tile_) return xOfSong(c.start + len) - xOfSong(c.start);
+    if (tile_) return static_cast<float>(static_cast<double>(len) * (tile_->x1 - tile_->x0) / static_cast<double>(std::max<Ticks>(1, c.length)));
     if (warped()) {
       const double s = static_cast<double>(c.contentStart);
       const double e = static_cast<double>(c.contentStart + c.length);
@@ -1036,7 +1047,7 @@ void SampleDisplay::paint(PaintContext& ctx) {
     xa = xOf(c.contentStartFrame);
     xb = xOf(c.contentStartFrame + c.seconds * s->rate * speedRatio());
   }
-  if (tile_) xa = xOfSong(c.start), xb = xOfSong(c.start + c.length);  // (the fades hang there)
+  if (tile_) xa = tile_->x0, xb = tile_->x1;  // (the fades hang there)
   // WF.1: zoomed in, the region's ends may lie far outside the display: the fades hang on the ends themselves.
   const float fxa = std::clamp(std::round(xa), wx0 - 1.0e6f, wx1 + 1.0e6f), fxb = std::clamp(std::round(xb), wx0 - 1.0e6f, wx1 + 1.0e6f);
   xa = tile_ ? wx0 : std::clamp(std::round(xa), wx0, wx1);
@@ -1046,8 +1057,10 @@ void SampleDisplay::paint(PaintContext& ctx) {
     if (st.h > 0) dl.addRectFilled({xa, static_cast<float>(st.y), xb, static_cast<float>(st.bottom())}, withAlpha(colour, 18));
   }
   if (isWarped) paintStretch(ctx);
-  // Warped: the content's beat grid (bars brighter), where beats are at least 6 px apart.
-  if (isWarped) {
+  // Warped: the content's beat grid (bars brighter), where beats are at least 6 px apart. ZW.7: a tile has the song's.
+  if (tile_) {
+    v_.paintGroupGrid(ctx, r);
+  } else if (isWarped) {
     double a0 = 0, a1 = 1;
     axis(a0, a1);
     if (a1 < a0) std::swap(a0, a1);
@@ -1172,7 +1185,7 @@ bool SampleDisplay::onKey(const KeyEvent& e) {
     (void)v_.removeWarpMarker(i);
     return true;
   }
-  return drag_ == Drag::None && forwardKey(e);
+  return drag_ == Drag::None && !tile_ && forwardKey(e);  // (a tile's: GroupDisplay::onKey)
 }
 
 // ZW.4: the clip's keys in the arrangement, which has this clip and the place picked here selected.
@@ -1752,39 +1765,53 @@ private:
 class GroupDisplay final : public Widget {
   using Chip = audio_clip::Chip;
   using SampleDisplay = audio_clip::SampleDisplay;
+  using GroupLane = audio_clip::GroupLane;
 
 public:
   static constexpr float kTitles = 18.0f, kAllW = 40.0f;  // logical px
   static constexpr size_t kMaxTiles = 256;
-  explicit GroupDisplay(AudioClipView& v) : Widget("group"), v_(v) {
+  explicit GroupDisplay(AudioClipView& v)
+      : Widget("group"), v_(v), lane_(v.ctx_, *this, [this] { return place(); }, [this](Ticks t) { reveal(t); }) {
     setLayout(LayoutKind::Custom);
     setVisible(false);
+    setFocusable(true);  // (the lane's keys)
     all_ = &add<Chip>("all", "All");
     all_->setInfo("All Clips", "The controls edit every clip shown. Click a clip to edit that one alone.");
     all_->onPress = [this] { v_.activate(std::nullopt); };
   }
   InfoText info() const override {
-    return {"Clips", "The highlighted clips, magnified. Click one to edit it alone (its name again, or All: all of them); "
-                     "Ctrl+E cuts it where you clicked. Double-click a name to open that clip by itself. The wheel zooms, a "
+    return {"Clips", "The highlighted piece of the track, magnified. Click a clip to edit it alone (its name again, or All: all "
+                     "of them); double-click a name to open that clip by itself. As in the arrangement, drag a name to move the "
+                     "clip (Alt: copy it, Shift: off the grid), an end to trim it; Shift- or Ctrl-click names to choose several; "
+                     "click between the clips to place the start marker. Ctrl+E cuts where you clicked. The wheel zooms, a "
                      "middle drag scrolls."};
   }
-  // The clips, or something in them, changed.
+  // The clips, or something in them, changed. ZW.7: while a drag moves or trims them, they are shown as its release would leave
+  // them (the arrangement's own edit: what they cover is cut).
   void rebuild() {
-    const TickRange span = *v_.group_;
-    if (span != span_) {
-      span_ = span;
-      t0_ = static_cast<double>(span.start);
-      t1_ = static_cast<double>(span.end);
-    }
+    settle();
+    step_ = lane_.step();
+    const std::optional<GroupLane::Result> r = step_.runs ? lane_.result() : std::nullopt;
+    const doc::Project& p = r ? *r->doc : *v_.snap_;
+    shown_.clear();
     pieces_.clear();
-    for (size_t i = 0; i < v_.groupClips_.size(); ++i) cut(i);
+    const TimeWarp groove = lane_.groove();
+    if (const doc::Track* t = doc::findTrackPtr(p, v_.groupTrack_))
+      for (const doc::ClipSlot& c : t->clips) {
+        if (!c.isAudio() || c.start() >= span_.end || c.end() <= span_.start) continue;
+        const Ticks p0 = groove.fwd(c.start()), p1 = std::max(p0 + 1, groove.fwd(c.end()));
+        const doc::ClipRef ref{v_.groupTrack_, c.id};
+        const bool held = r && std::any_of(r->clips.begin(), r->clips.end(), [&](const doc::ClipRef& d) { return d.clip == c.id; });
+        shown_.push_back({ref, c.audio, p0, p1, held || lit(ref)});
+        cut(p, groove, shown_.size() - 1);
+      }
     while (made_.size() < pieces_.size()) made_.push_back(&add<SampleDisplay>(v_, "tile-" + std::to_string(made_.size() + 1)));
     // BR25.D: a loop slid round is cut into more or fewer pieces: the tile under the hand stays its clip's.
     SampleDisplay* const held = dragged();
     tiles_ = made_;
     if (held != nullptr) {
       const auto at = static_cast<size_t>(std::find(tiles_.begin(), tiles_.end(), held) - tiles_.begin());
-      const auto its = [&](size_t i) { return i < pieces_.size() && v_.groupClips_[pieces_[i].clip].clip == held->clipRef().clip; };
+      const auto its = [&](size_t i) { return i < pieces_.size() && shown_[pieces_[i].clip].ref.clip == held->clipRef().clip; };
       for (size_t i = 0; !its(at) && i < pieces_.size(); ++i)
         if (its(i)) {
           std::swap(tiles_[at], tiles_[i]);
@@ -1792,18 +1819,21 @@ public:
         }
     }
     for (size_t i = 0; i < tiles_.size(); ++i) {
-      if (i < pieces_.size()) tiles_[i]->setClip(v_.groupClips_[pieces_[i].clip], pieces_[i].audio);
+      if (i < pieces_.size()) tiles_[i]->setClip(shown_[pieces_[i].clip].ref, shown_[pieces_[i].clip].audio);
       tiles_[i]->setVisible(i < pieces_.size());
     }
-    all_->setOn(!v_.active_);
+    all_->setOn(!v_.active_ && v_.chosen_.empty());
     invalidateArrange();
     markDirty();
   }
-  std::span<SampleDisplay* const> tiles() const noexcept { return {tiles_.data(), pieces_.size()}; }
   SampleDisplay* dragged() const noexcept {
     for (SampleDisplay* t : tiles_)
       if (t->dragging()) return t;
     return nullptr;
+  }
+  bool selected(const doc::ClipRef& r) const { return lane_.selected(r.clip); }
+  bool allSelected() const {
+    return std::all_of(v_.groupClips_.begin(), v_.groupClips_.end(), [this](const doc::ClipRef& r) { return selected(r); });
   }
   double pxPerTick() const noexcept { return rect().w / std::max(1.0, t1_ - t0_); }
   double x(double t) const noexcept { return rect().x + (t - t0_) * pxPerTick(); }
@@ -1844,161 +1874,318 @@ public:
         pass.place(*tiles_[i], {r.x, top, 0, 0});
         continue;
       }
+      const Shown& c = shown_[p.clip];
       const double k = (p.p1 - p.p0) / static_cast<double>(p.s1 - p.s0);
       const auto s0 = static_cast<Ticks>(std::llround(a)), s1 = std::max(s0 + 1, static_cast<Ticks>(std::llround(b)));
-      tiles_[i]->setTile({s0, s1, p.p0 + k * static_cast<double>(s0 - p.s0), p.p0 + k * static_cast<double>(s1 - p.s0)});
+      tiles_[i]->setTile({s0, s1, p.p0 + k * static_cast<double>(s0 - p.s0), p.p0 + k * static_cast<double>(s1 - p.s0), c.p0, c.p1,
+                          static_cast<float>(std::round(x(static_cast<double>(c.p0)))), static_cast<float>(std::round(x(static_cast<double>(c.p1))))});
       pass.place(*tiles_[i], {x0, top, x1 - x0, std::max(0, r.bottom() - top)});
     }
   }
+
+  void paintClipGrid(PaintContext& ctx, const IRect& over) const { lane_.paintGrid(ctx, over, true); }
 
   void paint(PaintContext& ctx) override {
     const Theme* th = ctx.res.theme;
     if (!th || !v_.snap_) return;
     DrawList& dl = ctx.dl;
-    const IRect r = rect();
+    const IRect lane = laneRect();
     const Rgba bg = th->face.body;
-    dl.addRectFilled(r.toRect(), lerp(bg, th->face.track, 0.25f));
-    dl.addRectFilled({static_cast<float>(r.x), static_cast<float>(r.y), static_cast<float>(r.right()), static_cast<float>(r.y + ctx.scale.px(kTimeH))},
-                     lerp(bg, th->face.track, 0.75f));
+    dl.addRectFilled(lane.toRect(), th->arrangement.lane);
+    lane_.paintGrid(ctx, lane, false);
     const FontId font = ctx.res.uiFonts ? ctx.res.uiFonts->small : kNoFont;
-    if (font == kNoFont) return;
-    // The ruler: song bars, and beats where they are wide enough.
-    const TimeSigMap& sigs = v_.snap_->timeline->sigMap;
-    const double ppt = pxPerTick();
-    const float y1 = static_cast<float>(r.y + ctx.scale.px(kTimeH));
-    const int32_t labelsEnd = r.right() - ctx.scale.px(kAllW + 4.0f);
-    char buf[kRulerLabelMaxChars];
-    int64_t every = 1;
-    while (static_cast<double>(every * kTicksPerWhole) * ppt < ctx.scale.px(44.0f) && every < (int64_t{1} << 30)) every *= 2;
-    const bool beats = every == 1 && static_cast<double>(kPpq) * ppt >= ctx.scale.px(44.0f);
-    int64_t bar = sigs.ticksToBarBeat(static_cast<Ticks>(t0_)).bar;
-    bar -= ((bar % every) + every) % every;
-    auto label = [&](Ticks t, bool strong) {
-      const auto px = static_cast<int32_t>(std::lround(x(static_cast<double>(t))));
-      if (px < r.x || px >= labelsEnd) return;
-      dl.addRectFilled({static_cast<float>(px), y1 - ctx.scale.px(strong ? 6.0f : 4.0f), static_cast<float>(px + 1), y1}, th->face.tick);
-      const std::string_view s{buf, formatRulerPosition(rulerPosition(sigs, t), buf)};
-      paint::text(ctx, font, {px, r.y, labelsEnd - px, ctx.scale.px(kTimeH - 2.0f)}, s, strong ? th->text.secondary : th->face.ink, TextAlign::Left,
-                  ctx.scale.px(3.0f), 0);
-    };
-    for (int n = 0; n < 2000; ++n, bar += every) {
-      const Ticks at = sigs.barToTicks(bar), next = sigs.barToTicks(bar + 1);
-      if (static_cast<double>(at) > t1_) break;
-      label(at, true);
-      if (beats)
-        for (Ticks t = at + kPpq; t < next; t += kPpq) label(t, false);
-    }
+    if (ctx.clip.y < lane.y) paintRuler(ctx, *th, font);
+    if (font == kNoFont || ctx.clip.y >= lane.y + ctx.scale.px(kTitles)) return;
     // The names, each over its clip.
-    for (size_t i = 0; i < v_.groupClips_.size(); ++i) {
-      const IRect t = titleRect(i);
-      const doc::AudioClip* c = clip_edits::findAudioClip(*v_.snap_, v_.groupClips_[i]);
-      if (t.w <= 1 || c == nullptr) continue;
-      const Rgba fill = lit(i) ? hex(c->colour.rgb) : lerp(hex(c->colour.rgb), bg, 0.55f);
-      dl.addRectFilled({static_cast<float>(t.x), static_cast<float>(t.y), static_cast<float>(t.right() - 1), static_cast<float>(t.bottom())}, fill);
-      paint::text(ctx, font, {t.x, t.y, t.w - 1, t.h}, c->name, textOn(*th, fill), TextAlign::Left, ctx.scale.px(5.0f), ctx.scale.px(3.0f));
-    }
+    const ArrangementView::ClipHover on = lane_.dragging() ? ArrangementView::ClipHover{} : lane_.hovered();
+    forShown(ctx.clip, [&](const Shown& c) {
+      const IRect t = titleRect(c);
+      if (t.w <= 1) return;
+      const Rgba fill = c.lit ? hex(c.audio->colour.rgb) : lerp(hex(c.audio->colour.rgb), bg, 0.55f);
+      const Rect bar{static_cast<float>(t.x), static_cast<float>(t.y), static_cast<float>(t.right() - 1), static_cast<float>(t.bottom())};
+      dl.addRectFilled(bar, fill);
+      if (on.zone == 0 && on.clip.clip == c.ref.clip) dl.addRectFilled(bar, withAlpha(th->text.primary, 56));  // (as in the lanes)
+      paint::text(ctx, font, {t.x, t.y, t.w - 1, t.h}, c.audio->name, textOn(*th, fill), TextAlign::Left, ctx.scale.px(5.0f), ctx.scale.px(3.0f));
+    });
   }
 
   void paintOver(PaintContext& ctx) override {
     const Theme* th = ctx.res.theme;
     if (!th) return;
     DrawList& dl = ctx.dl;
-    const IRect r = rect();
+    const IRect r = rect(), lane = laneRect();
     const Rgba veil = withAlpha(th->face.body, 150);
     const float wide = std::max(1.0f, ctx.scale.exact(1.0f));
-    for (size_t i = 0; i < v_.groupClips_.size(); ++i) {
-      const IRect t = titleRect(i);
-      if (t.w <= 0) continue;
+    const ArrangementView::ClipHover on = lane_.dragging() ? ArrangementView::ClipHover{} : lane_.hovered();
+    forShown(ctx.clip, [&](const Shown& c) {
+      const IRect t = titleRect(c);
+      if (t.w <= 0) return;
       const Rect body{static_cast<float>(t.x), static_cast<float>(t.bottom()), static_cast<float>(t.right()), static_cast<float>(r.bottom())};
-      if (!lit(i)) dl.addRectFilled(body, veil);
+      if (!c.lit) dl.addRectFilled(body, veil);
       dl.addRectFilled({body.x1 - 1.0f, static_cast<float>(t.y), body.x1, body.y1}, th->face.track);  // the cut
-      if (v_.active_ && lit(i)) dl.addRectStroke({body.x0, static_cast<float>(t.y), body.x1, body.y1}, withAlpha(th->text.primary, 170), wide);
-    }
-    if (v_.highlight_ && *v_.highlight_ != span_) {  // time picked in it: the rest dimmed
-      const float top = static_cast<float>(r.y + ctx.scale.px(kTimeH + kTitles)), y1 = static_cast<float>(r.bottom());
+      if (c.lit && (v_.active_ || !v_.chosen_.empty()))
+        dl.addRectStroke({body.x0, static_cast<float>(t.y), body.x1, body.y1}, withAlpha(th->text.primary, 170), wide);
+      if (on.zone != 0 && on.clip.clip == c.ref.clip) {  // the end a drag trims, as in the lanes
+        const float w = std::min(static_cast<float>(std::max(2, ctx.scale.px(3.0f))), std::floor(0.5f * (body.x1 - body.x0)));
+        const float at = static_cast<float>(std::round(x(static_cast<double>(on.zone < 0 ? c.p0 : c.p1)))) - (on.zone < 0 ? 0.0f : w);
+        if (at >= static_cast<float>(r.x) && at < static_cast<float>(r.right())) dl.addRectFilled({at, static_cast<float>(t.y), at + w, body.y1}, th->text.primary);
+      }
+    });
+    if (const std::optional<TickRange> h = highlight(); h && *h != span_) {  // time picked in it: the rest dimmed
+      const float top = static_cast<float>(lane.y + ctx.scale.px(kTitles)), y1 = static_cast<float>(r.bottom());
       const auto at = [&](Ticks t) { return std::clamp(static_cast<float>(std::round(x(static_cast<double>(t)))), static_cast<float>(r.x), static_cast<float>(r.right())); };
-      const float a = at(v_.highlight_->start), b = at(v_.highlight_->end);
+      const float a = at(h->start), b = at(h->end);
       if (a > static_cast<float>(r.x)) dl.addRectFilled({static_cast<float>(r.x), top, a, y1}, veil);
       if (b < static_cast<float>(r.right())) dl.addRectFilled({b, top, static_cast<float>(r.right()), y1}, veil);
     }
+    // ZW.7: the playhead, and the insert marker where it is elsewhere: over the clips and the gaps alike.
+    const auto line = [&](std::optional<Ticks> t, Rgba col) {
+      if (const std::optional<int32_t> at = lineX(t))
+        dl.addRectFilled({static_cast<float>(*at), static_cast<float>(lane.y), static_cast<float>(*at + std::max(1, ctx.scale.px(1.0f))), static_cast<float>(lane.bottom())}, col);
+    };
+    if (insert_ != playhead_) line(insert_, withAlpha(th->arrangement.playhead, 110));
+    line(playhead_, th->arrangement.playhead);
+  }
+  // Only their columns are repainted.
+  void setLines(Ticks playhead, Ticks insert) {
+    const auto move = [this](std::optional<Ticks>& at, Ticks to) {
+      const std::optional<int32_t> was = lineX(at), now = lineX(to);
+      at = to;
+      if (was == now) return;
+      damageLine(was);
+      damageLine(now);
+    };
+    move(playhead_, playhead);
+    move(insert_, insert);
   }
 
   bool onPointer(const PointerEvent& e) override {
     if (e.type == PointerType::Wheel) return wheel(e);
-    if (e.type == PointerType::Down && e.button == PointerButton::Left) {
-      const float s = tree() ? tree()->scale() : 1.0f;
-      if (e.pos.y < static_cast<float>(rect().y) + kTimeH * s) {
+    if (e.type == PointerType::Down) {
+      again_ = false;
+      press_ = e.pos;
+      if (e.pos.y < static_cast<float>(laneRect().y)) {
+        if (e.button != PointerButton::Left) return false;
         ruler_ = true;
-        press_ = e.pos;
         pressTick_ = tickAt(e.pos.x);
         pressSpan_ = t1_ - t0_;
         if (e.clickCount >= 2) setView(static_cast<double>(span_.start), static_cast<double>(span_.end - span_.start));
         return true;
       }
-      for (size_t i = 0; i < v_.groupClips_.size(); ++i) {
-        const IRect t = titleRect(i);
-        if (!(e.pos.x >= static_cast<float>(t.x) && e.pos.x < static_cast<float>(t.right()) && e.pos.y < static_cast<float>(t.bottom()))) continue;
-        const doc::ClipRef c = v_.groupClips_[i];
-        if (e.clickCount >= 2) v_.openAlone(c);
-        else v_.activate(v_.active_ && lit(i) ? std::nullopt : std::optional<doc::ClipRef>(c));
+      if (e.button == PointerButton::Left)
+        for (const Shown& c : shown_) {
+          const IRect t = titleRect(c);
+          if (!(e.pos.x >= static_cast<float>(t.x) && e.pos.x < static_cast<float>(t.right()) && e.pos.y < static_cast<float>(t.bottom()))) continue;
+          if (e.clickCount >= 2) {
+            v_.openAlone(doc::ClipRef(c.ref));
+            return true;
+          }
+          again_ = v_.active_ && c.lit && (e.mods & mod::kChordMask) == mod::kNone;  // a click on the name of the one edited: all again
+          break;
+        }
+      const bool took = lane_.pointer(e);
+      if (took) v_.followSelection();
+      return took;
+    }
+    if (e.type == PointerType::Move) {
+      if (ruler_) {  // sideways scrolls, up / down zooms (as the single view's ruler)
+        const double us = tree() ? static_cast<double>(tree()->uiScale().factor) : 1.0;
+        zoomAt(e.pos.x, pressTick_, pressSpan_ * std::exp(-static_cast<double>(e.pos.y - press_.y) / (90.0 * std::max(0.1, us))));
         return true;
       }
+      if (!lane_.dragging()) {
+        if (!captured()) lane_.hover(e.pos);
+        return false;
+      }
+      if (drag::beyondSlop(e.pos, press_, tree() ? tree()->scale() : 1.0f)) again_ = false;
+      (void)lane_.pointer(e);
+      dragStepped();
+      return true;
+    }
+    if (e.type == PointerType::Up) {
+      if (std::exchange(ruler_, false)) return true;
+      const bool ours = lane_.dragging() && lane_.pointer(e);
+      dragStepped();
+      if (ours) v_.followSelection();
+      if (std::exchange(again_, false)) v_.activate(std::nullopt);
+      return ours;
+    }
+    return false;
+  }
+  void onCaptureLost() override {
+    ruler_ = again_ = false;
+    if (lane_.abort()) dragStepped();
+  }
+  void onHoverChanged(bool hovered) override {
+    if (!hovered) lane_.clearHover();
+  }
+  Cursor cursorAt(Vec2 p) const override {
+    if (ruler_ || (!lane_.dragging() && p.y < static_cast<float>(laneRect().y))) return Cursor::Inherit;
+    return lane_.cursor(p);
+  }
+  // The lane's keys, whichever clip or gap was clicked (the tiles leave them to it).
+  bool onKey(const KeyEvent& e) override {
+    if (isModifierKey(e.key)) {
+      lane_.modsChanged(drag::modsAfterKey(e));
+      dragStepped();
+      return false;
+    }
+    if (!e.down || dragged() != nullptr) return false;
+    if (e.key == key::kEscape && lane_.dragging()) {
+      if (tree() && tree()->captured()) tree()->releaseCapture();
+      (void)lane_.abort();
+      again_ = false;
+      dragStepped();
+      v_.followSelection();
+      return true;
+    }
+    const std::string_view id = lane_.action(e);
+    if (id.empty()) return false;
+    if (id == "arrangement.selectAll") {
       v_.activate(std::nullopt);
       return true;
     }
-    if (e.type == PointerType::Move && ruler_) {  // sideways scrolls, up / down zooms (as the single view's ruler)
-      const double us = tree() ? static_cast<double>(tree()->uiScale().factor) : 1.0;
-      zoomAt(e.pos.x, pressTick_, pressSpan_ * std::exp(-static_cast<double>(e.pos.y - press_.y) / (90.0 * std::max(0.1, us))));
-      return true;
+    if (id == "arrangement.split") {
+      if (e.repeat) return true;
+      return lane_.run([this](ActionIndex split) { (void)v_.cutAtInsert(split); }, id);
     }
-    if (e.type == PointerType::Up) return std::exchange(ruler_, false);
-    return false;
+    if (!lane_.invoke(id, e.repeat)) return false;
+    v_.followSelection();
+    return true;
   }
-  void onCaptureLost() override { ruler_ = false; }
 
 private:
-  struct Piece {
-    size_t clip = 0;  // in groupClips_
+  // A clip shown: where the song plays it (its track's groove), and whether the controls edit it (or the hand holds it).
+  struct Shown {
+    doc::ClipRef ref;
     doc::AudioClipPtr audio;
+    Ticks p0 = 0, p1 = 0;
+    bool lit = true;
+  };
+  struct Piece {
+    size_t clip = 0;  // in shown_
     Ticks s0 = 0, s1 = 0;
     double p0 = 0.0, p1 = 0.0;
   };
+  // Under the ruler: the names and the clips.
+  IRect laneRect() const noexcept {
+    const IRect r = rect();
+    const int32_t h = std::min(r.h, tree() ? tree()->uiScale().px(kTimeH) : static_cast<int32_t>(kTimeH));
+    return {r.x, r.y + h, r.w, r.h - h};
+  }
+  GroupLane::Place place() const {
+    if (!v_.group_ || rect().w <= 0) return {};
+    return {v_.groupTrack_, laneRect(), tree() ? tree()->uiScale().px(kTitles) : static_cast<int32_t>(kTitles), t0_, pxPerTick()};
+  }
+  void reveal(Ticks t) {
+    const auto at = static_cast<double>(t);
+    if (at < t0_ || at >= t1_) setView(at - 0.25 * (t1_ - t0_), t1_ - t0_);
+  }
+  // The stretch shown changed: all of it, but one zoomed in stays where it is when it is the same clips, moved.
+  void settle() {
+    const TickRange span = *v_.group_;
+    if (span == span_) return;
+    const bool whole = !v_.staying_ || (t0_ <= static_cast<double>(span_.start) && t1_ >= static_cast<double>(span_.end));
+    span_ = span;
+    const double lo = static_cast<double>(span.start), hi = static_cast<double>(span.end), w = whole ? hi - lo : std::min(hi - lo, t1_ - t0_);
+    t0_ = std::clamp(t0_, lo, hi - w);
+    t1_ = t0_ + w;
+  }
+  // After an event of a drag: the clips as it has them now, the time it selects.
+  void dragStepped() {
+    if (lane_.step() != step_) rebuild();
+    if (const std::optional<TickRange> h = highlight(); h != dimmed_) {
+      dimmed_ = h;
+      markDirty();
+    }
+  }
+  std::optional<TickRange> highlight() const { return lane_.dragging() ? lane_.range() : v_.highlight_; }
   // The view `span` ticks wide with `tick` under px.
   void zoomAt(float px, double tick, double span) {
     const double most = static_cast<double>(span_.end - span_.start);
     span = std::clamp(span, std::min(most, static_cast<double>(kPpq) / 64.0), most);
     setView(tick - (static_cast<double>(px) - rect().x) / std::max(1, rect().w) * span, span);
   }
-  bool lit(size_t i) const noexcept { return !v_.active_ || v_.active_->clip == v_.groupClips_[i].clip; }
-  IRect titleRect(size_t i) const noexcept {
-    const IRect r = rect();
-    const doc::AudioClip* c = v_.snap_ ? clip_edits::findAudioClip(*v_.snap_, v_.groupClips_[i]) : nullptr;
-    if (c == nullptr) return {};
-    const double lo = r.x, hi = r.right();
-    const auto x0 = static_cast<int32_t>(std::lround(std::clamp(x(static_cast<double>(std::max(c->start, span_.start))), lo, hi)));
-    const auto x1 = static_cast<int32_t>(std::lround(std::clamp(x(static_cast<double>(std::min(c->start + c->length, span_.end))), lo, hi)));
-    const auto s = tree() ? tree()->uiScale() : UiScale{};
-    return {x0, r.y + s.px(kTimeH), std::max(0, x1 - x0), s.px(kTitles)};
+  bool lit(const doc::ClipRef& r) const noexcept {
+    if (v_.active_) return v_.active_->clip == r.clip;
+    return v_.chosen_.empty() || std::any_of(v_.chosen_.begin(), v_.chosen_.end(), [&](const doc::ClipRef& c) { return c.clip == r.clip; });
   }
-  // Clip i's stretches inside the span.
-  void cut(size_t i) {
-    const doc::Track* tr = doc::findTrackPtr(*v_.snap_, v_.groupClips_[i].track);
-    const int32_t at = tr ? doc::findClipIndex(*tr, v_.groupClips_[i].clip) : -1;
-    if (at < 0 || !tr->clips[static_cast<size_t>(at)].audio) return;
-    const doc::AudioClipPtr a = tr->clips[static_cast<size_t>(at)].audio;
-    const doc::AudioClip& c = *a;
-    const Ticks end = c.start + c.length, s0 = std::max(c.start, span_.start), s1 = std::min(end, span_.end);
+  IRect titleRect(const Shown& c) const noexcept {
+    const IRect r = laneRect();
+    const double lo = r.x, hi = r.right();
+    const auto x0 = static_cast<int32_t>(std::lround(std::clamp(x(static_cast<double>(c.p0)), lo, hi)));
+    const auto x1 = static_cast<int32_t>(std::lround(std::clamp(x(static_cast<double>(c.p1)), lo, hi)));
+    return {x0, r.y, std::max(0, x1 - x0), tree() ? tree()->uiScale().px(kTitles) : static_cast<int32_t>(kTitles)};
+  }
+  // The clips that reach into the columns of `over`: found by search (they lie one after the other).
+  template <class F>
+  void forShown(const IRect& over, F&& f) const {
+    const double a = tickAt(static_cast<float>(over.x - 4)), b = tickAt(static_cast<float>(over.right() + 4));
+    auto it = std::partition_point(shown_.begin(), shown_.end(), [a](const Shown& c) { return static_cast<double>(c.p1) < a; });
+    for (; it != shown_.end() && static_cast<double>(it->p0) <= b; ++it) f(*it);
+  }
+  std::optional<int32_t> lineX(std::optional<Ticks> t) const noexcept {
+    if (!t || rect().w <= 0) return std::nullopt;
+    const double at = std::round(x(static_cast<double>(*t)));
+    return at >= rect().x && at < rect().right() ? std::optional<int32_t>(static_cast<int32_t>(at)) : std::nullopt;
+  }
+  void damageLine(std::optional<int32_t> at) {
+    if (!at || tree() == nullptr) return;
+    const IRect l = laneRect();
+    tree()->damage().add(intersect(l, {*at - 1, l.y, tree()->uiScale().px(1.0f) + 3, l.h}).toRect());
+  }
+  // Song bars, and beats where they are wide enough: those whose text reaches into the painted columns.
+  void paintRuler(PaintContext& ctx, const Theme& th, FontId font) const {
+    DrawList& dl = ctx.dl;
+    const IRect r = rect();
+    const float y1 = static_cast<float>(laneRect().y);
+    dl.addRectFilled({static_cast<float>(r.x), static_cast<float>(r.y), static_cast<float>(r.right()), y1}, lerp(th.face.body, th.face.track, 0.75f));
+    if (font == kNoFont) return;
+    const TimeSigMap& sigs = v_.snap_->timeline->sigMap;
+    const double ppt = pxPerTick();
+    const int32_t labelsEnd = r.right() - ctx.scale.px(kAllW + 4.0f), from = std::max(r.x, ctx.clip.x - ctx.scale.px(96.0f)), to = std::min(labelsEnd, ctx.clip.right());
+    char buf[kRulerLabelMaxChars];
+    int64_t every = 1;
+    while (static_cast<double>(every * kTicksPerWhole) * ppt < ctx.scale.px(44.0f) && every < (int64_t{1} << 30)) every *= 2;
+    const bool beats = every == 1 && static_cast<double>(kPpq) * ppt >= ctx.scale.px(44.0f);
+    const double last = tickAt(static_cast<float>(to));
+    int64_t bar = sigs.ticksToBarBeat(static_cast<Ticks>(std::max(0.0, tickAt(static_cast<float>(from))))).bar;
+    bar -= ((bar % every) + every) % every;
+    auto label = [&](Ticks t, bool strong) {
+      const auto px = static_cast<int32_t>(std::lround(x(static_cast<double>(t))));
+      if (px < from || px >= to) return;
+      dl.addRectFilled({static_cast<float>(px), y1 - ctx.scale.px(strong ? 6.0f : 4.0f), static_cast<float>(px + 1), y1}, th.face.tick);
+      const std::string_view s{buf, formatRulerPosition(rulerPosition(sigs, t), buf)};
+      paint::text(ctx, font, {px, r.y, labelsEnd - px, ctx.scale.px(kTimeH - 2.0f)}, s, strong ? th.text.secondary : th.face.ink, TextAlign::Left,
+                  ctx.scale.px(3.0f), 0);
+    };
+    for (int n = 0; n < 2000; ++n, bar += every) {
+      const Ticks at = sigs.barToTicks(bar), next = sigs.barToTicks(bar + 1);
+      if (static_cast<double>(at) > last) break;
+      label(at, true);
+      if (beats)
+        for (Ticks t = at + kPpq; t < next; t += kPpq) label(t, false);
+    }
+  }
+  // The stretches of shown_[i] inside the span, each where the song plays its ends.
+  void cut(const doc::Project& project, const TimeWarp& groove, size_t i) {
+    const doc::AudioClip& c = *shown_[i].audio;
+    const Ticks end = c.start + c.length, s0 = std::max(c.start, groove.inv(span_.start)), s1 = std::min(end, groove.inv(span_.end));
     if (s1 <= s0 || pieces_.size() >= kMaxTiles) return;
+    const auto add = [&](Ticks a, Ticks b, double pa, double pb) {
+      const Ticks p0 = groove.fwd(a);
+      pieces_.push_back({i, p0, std::max(p0 + 1, groove.fwd(b)), pa, pb});
+    };
     if (!doc::isWarped(c.warp)) {
-      const std::optional<doc::TrackPath> path = doc::findTrack(*v_.snap_, v_.groupClips_[i].track);
-      const doc::SampleRef* s = doc::findSample(*v_.snap_, c.sample);
-      const double k = (s ? s->rate : 48000.0) * (path ? doc::audioRateRatio(*v_.snap_, *path, c) : 1.0);
-      const TempoMap& tm = v_.snap_->timeline->tempoMap;
+      const std::optional<doc::TrackPath> path = doc::findTrack(project, v_.groupTrack_);
+      const doc::SampleRef* s = doc::findSample(project, c.sample);
+      const double k = (s ? s->rate : 48000.0) * (path ? doc::audioRateRatio(project, *path, c) : 1.0);
+      const TempoMap& tm = project.timeline->tempoMap;
       const auto pos = [&](Ticks t) {
         const double sec = std::min(tm.ticksToSeconds(t) - tm.ticksToSeconds(c.start), c.seconds);
         return c.contentStartFrame + (c.reverse ? c.seconds - sec : sec) * k;
       };
-      pieces_.push_back({i, a, s0, s1, pos(s0), pos(s1)});
+      add(s0, s1, pos(s0), pos(s1));
       return;
     }
     // A reversed clip plays its window backwards: the stretches of the mirrored part, mirrored.
@@ -2007,8 +2194,8 @@ private:
       if (pieces_.size() >= kMaxTiles) return;
       const Ticks len = g.contentTo - g.contentFrom;
       const auto lo = static_cast<double>(g.contentFrom), hi = static_cast<double>(g.contentTo);
-      if (c.reverse) pieces_.push_back({i, a, c.start + end - g.at - len, c.start + end - g.at, hi, lo});
-      else pieces_.push_back({i, a, g.at, g.at + len, lo, hi});
+      if (c.reverse) add(c.start + end - g.at - len, c.start + end - g.at, hi, lo);
+      else add(g.at, g.at + len, lo, hi);
     });
   }
 
@@ -2016,12 +2203,17 @@ private:
   Chip* all_ = nullptr;
   std::vector<SampleDisplay*> made_;   // in the order made
   std::vector<SampleDisplay*> tiles_;  // one per piece (more: hidden): made_, but for a tile held in a drag
+  std::vector<Shown> shown_;           // in song order
   std::vector<Piece> pieces_;
   TickRange span_{};
   double t0_ = 0.0, t1_ = 1.0;
-  bool ruler_ = false;
+  bool ruler_ = false, again_ = false;
   Vec2 press_{0.0f, 0.0f};
   double pressTick_ = 0.0, pressSpan_ = 1.0;
+  std::optional<Ticks> playhead_, insert_;
+  GroupLane::Step step_;             // the drag shown
+  std::optional<TickRange> dimmed_;  // ... and the time
+  GroupLane lane_;
 };
 
 bool AudioClipView::dragging() const noexcept {
@@ -2030,10 +2222,30 @@ bool AudioClipView::dragging() const noexcept {
 
 void AudioClipView::panGroup(float dx) { groupView_->pan(dx); }
 bool AudioClipView::wheelGroup(const PointerEvent& e) { return groupView_->wheel(e); }
+void AudioClipView::paintGroupGrid(PaintContext& ctx, const IRect& over) const { groupView_->paintClipGrid(ctx, over); }
+
+// ZW.7: what is selected in the lane is what the controls edit: one clip, some, or (all of them, or none) every one.
+void AudioClipView::followSelection() {
+  if (!group_) return;
+  std::vector<doc::ClipRef> some;
+  for (const doc::ClipRef& r : groupClips_)
+    if (groupView_->selected(r)) some.push_back(r);
+  std::optional<doc::ClipRef> one;
+  if (some.size() == groupClips_.size()) some.clear();
+  else if (some.size() == 1) one = some.front(), some.clear();
+  const auto same = [](const doc::ClipRef& a, const doc::ClipRef& b) { return a.clip == b.clip; };
+  if (one.has_value() == active_.has_value() && (!one || same(*one, *active_)) && std::equal(some.begin(), some.end(), chosen_.begin(), chosen_.end(), same)) return;
+  active_ = one;
+  chosen_ = std::move(some);
+  snap_.reset();
+  refresh();
+  invalidateArrange();  // (the window's title says which)
+}
 
 void AudioClipView::activate(std::optional<doc::ClipRef> clip) {
-  if (!group_ || (clip ? active_ && active_->clip == clip->clip : !active_)) return;
+  if (!group_ || (clip ? active_ && active_->clip == clip->clip : !active_ && chosen_.empty() && groupView_->allSelected())) return;
   active_ = clip;
+  chosen_.clear();
   snap_.reset();  // (the cards again, though the document is the same)
   refresh();
   invalidateArrange();  // (the window's title says which)
@@ -2354,7 +2566,7 @@ void AudioClipView::refreshPlayhead() {
   if (!shown) return display_->setLines(std::nullopt, std::nullopt);
   const PlayheadSnapshot ph = ctx_.transport().shownPlayhead();
   if (group_) {
-    for (audio_clip::SampleDisplay* t : groupView_->tiles()) t->setLines(ph.tick, ctx_.startMarker());
+    groupView_->setLines(ph.tick, ctx_.startMarker());
   } else {
     display_->setLines(ph.tick, ctx_.startMarker());
   }
@@ -2404,8 +2616,10 @@ void AudioClipView::refresh() {
       for (const doc::ClipSlot& c : t->clips)
         if (c.isAudio() && c.start() < group_->end && c.end() > group_->start) groupClips_.push_back({groupTrack_, c.id});
     if (active_ && std::none_of(groupClips_.begin(), groupClips_.end(), [&](const doc::ClipRef& r) { return r.clip == active_->clip; })) active_.reset();
+    std::erase_if(chosen_, [&](const doc::ClipRef& c) { return std::none_of(groupClips_.begin(), groupClips_.end(), [&](const doc::ClipRef& r) { return r.clip == c.clip; }); });
+    if (chosen_.size() < 2 || chosen_.size() == groupClips_.size()) chosen_.clear();
     if (active_) targets_.assign(1, *active_);
-    else targets_ = groupClips_;
+    else targets_ = chosen_.empty() ? groupClips_ : chosen_;
     if (several() != many) setStacked(true);
   } else if (!targets_.empty())  // ZW.1: the clips given, less those that went
     std::erase_if(targets_, [&](const doc::ClipRef& r) { return clip_edits::findAudioClip(*cur, r) == nullptr; });
@@ -2649,17 +2863,23 @@ void AudioClipView::refreshSeveral() {
 
 // --- ZW.1: the panel in the sample window ---
 
-void AudioClipView::showClips(std::span<const doc::ClipRef> clips, std::optional<TickRange> highlight, std::optional<TickRange> group) {
+void AudioClipView::showClips(std::span<const doc::ClipRef> clips, std::optional<TickRange> highlight, std::optional<TickRange> group, bool stays) {
   // ZW.4: a place or time picked in the display itself: what it shows stays where it is under the pointer.
   const bool stay = picking_ && clips.size() == 1 && targets_.size() == 1 && clips[0].clip == ref_.clip && clips[0].track == ref_.track;
-  if (!group || !group_ || *group != *group_ || clips.empty() || clips[0].track != groupTrack_) active_.reset();
+  if (!group || !group_ || (*group != *group_ && !stays) || clips.empty() || clips[0].track != groupTrack_) {
+    active_.reset();
+    chosen_.clear();
+    stays = false;
+  }
   group_ = clips.empty() ? std::nullopt : group;
   groupTrack_ = clips.empty() ? doc::TrackId{} : clips[0].track;
   snap_.reset();
   targets_.assign(clips.begin(), clips.end());
   highlight_ = highlight;
   setStacked(true);
+  staying_ = stays;
   refresh();
+  staying_ = false;
   if (clip_ && !several() && !stay) display_->fit();
   display_->markDirty();
   refreshPlayhead();
@@ -2674,6 +2894,7 @@ void AudioClipView::setHighlight(std::optional<TickRange> h) {
 void AudioClipView::clearClips() {
   group_.reset();
   active_.reset();
+  chosen_.clear();
   groupClips_.clear();
   targets_.clear();
   highlight_.reset();

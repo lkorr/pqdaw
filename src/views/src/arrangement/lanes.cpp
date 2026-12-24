@@ -638,7 +638,7 @@ Cursor LaneCanvas::cursorAt(Vec2 p) const {
   return ed.cursorAt(p);
 }
 
-void paintGrid(LanePaint& lp, float y0, float y1) {
+void paintGrid(LanePaint& lp, float y0, float y1, const GridInk* ink) {
   DrawList& dl = lp.ctx.dl;
   const TimeSigMap& sigs = lp.p.timeline->sigMap;
   const Ticks from = std::max<Ticks>(0, lp.from);
@@ -657,7 +657,7 @@ void paintGrid(LanePaint& lp, float y0, float y1) {
   while (static_cast<double>(cellBars) * barPx < 6.0 && cellBars < (int64_t{1} << 20)) cellBars *= 2;
   int64_t bar = sigs.ticksToBarBeat(from).bar;
   bar -= bar % cellBars;
-  for (Ticks t0 = sigs.barToTicks(bar); t0 < lp.to; bar += cellBars) {
+  for (Ticks t0 = sigs.barToTicks(bar); ink == nullptr && t0 < lp.to; bar += cellBars) {
     const Ticks t1 = sigs.barToTicks(bar + cellBars);
     if ((bar / cellBars) & 1) {
       const float x0 = std::max(std::round(lp.X(static_cast<double>(t0))), static_cast<float>(lp.c.x));
@@ -676,9 +676,9 @@ void paintGrid(LanePaint& lp, float y0, float y1) {
   const float dash = std::max(1.0f, std::round(3.0f * scale));
   const float period = 2.0f * dash;
   const float dy0 = std::floor(y0 / period) * period;
-  const Rgba barCol = lp.th.arrangement.gridLine;
-  const Rgba beatCol = withAlpha(barCol, 150);
-  const Rgba subCol = withAlpha(barCol, 80);
+  const Rgba barCol = ink != nullptr ? ink->bar : lp.th.arrangement.gridLine;
+  const Rgba beatCol = ink != nullptr ? ink->beat : withAlpha(barCol, 150);
+  const Rgba subCol = ink != nullptr ? ink->sub : withAlpha(barCol, 80);
   float lastX = -1e9f;
   for (const GridLine& g : lines.lines(from, lp.to)) {
     const float x = std::floor(lp.X(static_cast<double>(g.tick)));
@@ -1351,11 +1351,15 @@ void LaneCanvas::paint(PaintContext& ctx) {
           dl.addRectFilled({mx, static_cast<float>(r.y + it->y), x1, static_cast<float>(r.y + it->y + it->h - 1)},
                            withAlpha(th.clip.selectedBorder, 200));
   }
-  // TX.lane-edit: previews of a drag on another surface (a lane window) are drawn there.
-  for (const DragClip& dc : ed.dragSurface() == &view_.surfaces().own() ? std::span<const DragClip>(ed.dragClips()) : std::span<const DragClip>{}) {
+  // TX.lane-edit: previews of a drag on another surface (a lane window) are drawn there; ZW.7: of one in the sample window, which
+  // is over these lanes, here too (on the clip's own row).
+  const EditSurface* const on = ed.dragSurface();
+  const bool magnified = on != nullptr && on->magnifies();
+  for (const DragClip& dc : magnified || on == &view_.surfaces().own() ? std::span<const DragClip>(ed.dragClips()) : std::span<const DragClip>{}) {
     int32_t ri = 0;
     ClipGeom g;
     if (!ed.preview(dc, ri, g)) continue;
+    if (magnified && (ri = view_.surfaces().own().rowOf(dc.ref.track)) < 0) continue;
     const ArrangementRow& row = rows[static_cast<size_t>(ri)];
     const float y0 = static_cast<float>(r.y + row.y), y1 = static_cast<float>(r.y + row.y + row.h);
     if (y1 <= static_cast<float>(c.y) || y0 >= static_cast<float>(c.bottom())) continue;

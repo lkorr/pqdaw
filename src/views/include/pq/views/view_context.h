@@ -390,6 +390,7 @@ public:
     ui::IRect lanes{};     // their surface's viewport: the window keeps to its width when that is enough
     float pressX = 0.0f;   // where it was pressed (device px; NaN: nowhere, the region's centre)
     std::optional<TickRange> group;  // ZW.5: the clips are all the audio clips of one track in this stretch
+    bool stays = false;    // ZW.7: ... the stretch on show already, as its clips lie now: the window and what it shows stay
     uint64_t serial = 0;   // a new one for every press in the lanes: a window closed by its × opens again
     // The button is still down, a drag runs in the arrangement: a window on show goes on with what it shows (the editor sends
     // the new selection at the end, ZW.6), one that is not waits.

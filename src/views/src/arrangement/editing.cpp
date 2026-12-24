@@ -45,7 +45,7 @@ namespace {
 // Logical px at each clip end that resize instead of move (ticket 2026-12-23_18-21-43: 4 px was too fine a target). On
 // the title strip wide, and reaching a little past the clip's end; in the body narrower: a time selection from the clip's
 // very start begins there.
-constexpr float kEdgeGrabTitle = 12.0f, kEdgeGrabBody = 6.0f, kEdgeGrabOutside = 5.0f;
+constexpr float kEdgeGrabTitle = 12.0f, kEdgeGrabOutside = 5.0f;  // (kEdgeGrabBody: edit_surface.h)
 constexpr size_t kMaxPreviewRects = 24;  // more dragged clips than this: their bounding box is damaged
 
 Ticks floorMod(Ticks a, Ticks m) noexcept {
@@ -245,7 +245,7 @@ void Editor::toggleClipPopup() {
 EditSurface* Editor::popupSurface(doc::TrackId track) const noexcept {
   EditSurface* first = nullptr;
   for (EditSurface* s : view_.surfaces().all()) {
-    if (!s->active() || s->widget().tree() == nullptr || s->rowOf(track) < 0) continue;
+    if (s->magnifies() || !s->active() || s->widget().tree() == nullptr || s->rowOf(track) < 0) continue;
     if (s == popupSurface_) return s;
     if (first == nullptr) first = s;
   }
@@ -302,6 +302,19 @@ std::optional<TickRange> Editor::groupOf(std::span<const doc::ClipRef> clips) co
   return TickRange{lo, hi};
 }
 
+TickRange Editor::settled(const doc::Track& t, TickRange was) const {
+  TickRange r{std::numeric_limits<Ticks>::max(), std::numeric_limits<Ticks>::min()};
+  for (const doc::ClipSlot& c : t.clips) {
+    if (!c.isAudio()) continue;
+    TickRange at{c.start(), c.end()};
+    const auto it = std::lower_bound(zoomLaid_.begin(), zoomLaid_.end(), c.id.value, [](const auto& a, uint32_t id) { return a.first < id; });
+    const bool had = it != zoomLaid_.end() && it->first == c.id.value;
+    if (had ? it->second == at : !selected(c.id)) at = {std::max(at.start, was.start), std::min(at.end, was.end)};
+    if (at.start < at.end) r = {std::min(r.start, at.start), std::max(r.end, at.end)};
+  }
+  return r.start < r.end ? r : was;
+}
+
 void Editor::syncSampleZoom() {
   SampleZoom& zoom = *ctx_.sampleZoom();
   popupDragHidden_ = popupHiddenByDrag();
@@ -329,12 +342,22 @@ void Editor::syncSampleZoom() {
     } else {
       zoomSel_ = sel_;
     }
+    zoomStays_ = group && (keptGroup_ || zoomKept_);
+    std::vector<std::pair<uint32_t, TickRange>> laid;
     if (group) {  // in song order, whichever was pressed
       clips.clear();
-      if (const doc::Track* t = doc::findTrackPtr(*ctx_.doc(), track))
+      if (const doc::Track* t = doc::findTrackPtr(*ctx_.doc(), track)) {
+        if (zoomStays_) group = settled(*t, *group);
         for (const doc::ClipSlot& c : t->clips)
-          if (c.isAudio() && c.start() < group->end && c.end() > group->start) clips.push_back({track, c.id});
+          if (c.isAudio() && c.start() < group->end && c.end() > group->start) {
+            clips.push_back({track, c.id});
+            laid.emplace_back(c.id.value, TickRange{c.start(), c.end()});
+          }
+      }
+      std::sort(laid.begin(), laid.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+      if (keptGroup_) keptGroup_ = group;
     }
+    zoomLaid_ = std::move(laid);
     zoomClips_ = std::move(clips);
     zoomGroup_ = group;
     const auto it = group ? zoomClips_.end() : std::find_if(zoomClips_.begin(), zoomClips_.end(),
@@ -349,6 +372,7 @@ void Editor::syncSampleZoom() {
   t.hidden = popupDragHidden_;
   t.kept = zoomKept_;
   t.group = zoomGroup_;
+  t.stays = zoomStays_;
   t.pressX = std::numeric_limits<float>::quiet_NaN();
   if (zoomClips_.empty()) return zoom.show(t);
   const doc::ClipRef lead = zoomClips_.front();
@@ -528,7 +552,7 @@ Editor::Hit Editor::hitTest(Vec2 p) const {
     h.ref = {t.id, t.clips[j].id};
     const float edge = std::min(static_cast<float>(s.px(inTitle ? kEdgeGrabTitle : kEdgeGrabBody)), std::floor((x1 - x0) / 4.0f));
     // T5.6: an audio clip's handles (fades, gain) at the top of its body take the press before the edges.
-    if (const doc::AudioClipPtr& ac = t.clips[j].audio; ac && p.y >= titleB && ctx_.sampleAvailable(ac->sample)) {
+    if (const doc::AudioClipPtr& ac = t.clips[j].audio; ac && p.y >= titleB && !g.magnifies() && ctx_.sampleAvailable(ac->sample)) {
       const AudioHandleRects hr = audioHandles(*ac, x0, x1, titleB, bottom - 1.0f, ax.k, s.factor);
       const float slop = std::max(1.0f, std::round(2.0f * s.factor));
       auto in = [&](const Rect& r) { return p.x >= r.x0 - slop && p.x < r.x1 + slop && p.y >= r.y0 - slop && p.y < r.y1 + slop; };
@@ -582,6 +606,7 @@ void Editor::setSelection(Selection s, bool showInClipView) {
   sel_ = std::move(s);
   zoomStale_ = true;
   keptGroup_ = std::exchange(nextGroup_, std::nullopt);
+  keepStretch();
   ids_.clear();
   for (const doc::ClipRef& r : sel_.clips) ids_.push_back(r.clip.value);
   std::sort(ids_.begin(), ids_.end());
@@ -610,6 +635,21 @@ void Editor::setSelection(Selection s, bool showInClipView) {
     popupDismissed_ = false;
   syncClipPopup();
   view_.grooveStrip().selectionChanged();  // GU2.1: an open groove window follows
+}
+
+// ZW.7: what is selected in the sample window leaves the stretch it shows on show.
+void Editor::keepStretch() {
+  const EditSurface& s = geo();
+  if (keptGroup_ || !zoomGroup_ || !s.magnifies() || s.rows().empty()) return;
+  keptGroup_ = zoomGroup_;
+  keptTrack_ = s.rows().front().id;
+}
+
+// ZW.7: what an edit made of the clips selected in the sample window stays in it, whatever gave the edit (a key, its menu, an
+// undo). Not a selection made by hand in the lanes: the window then shows that one.
+Selection Editor::keepMade(Selection s) {
+  if (!s.clips.empty() && std::all_of(s.clips.begin(), s.clips.end(), [&](const doc::ClipRef& r) { return r.track == keptTrack_; })) nextGroup_ = keptGroup_;
+  return s;
 }
 
 void Editor::selectResult(Selection s, bool showInClipView) {
@@ -734,7 +774,7 @@ void Editor::afterDocumentChange(const doc::StoreEvent& e) {
     if (s.clips.empty() && s.tracks.empty()) s.time.reset();
     setSelection(std::move(s), false);
   }
-  if (follow && !sel_.clips.empty() && (elsewhere || was != span(find))) selectResult(selectionOfClips(sel_.clips), false);
+  if (follow && !sel_.clips.empty() && (elsewhere || was != span(find))) selectResult(keepMade(selectionOfClips(sel_.clips)), false);
   syncClipPopup();  // SX.6: the clip moved, resized or went (and its popup with it)
 }
 
@@ -1057,6 +1097,7 @@ void Editor::press(const PointerEvent& e) {
   pressStart_ = ctx_.startMarker();
   drag_ = {};
   drag_.surface = &view_.surfaces().current();  // TX.lane-edit: the gesture stays on this surface
+  keepStretch();
   drag_.press = e.pos;
   const Hit h = hitTest(e.pos);
   drag_.pressRow = h.row;
@@ -1068,7 +1109,7 @@ void Editor::press(const PointerEvent& e) {
     if (h.clip->audio) ++zoomSerial_;
     zoomStale_ = true;  // (the clip pressed leads)
     popupPress_ = h.ref;
-    popupSurface_ = drag_.surface;
+    if (!drag_.surface->magnifies()) popupSurface_ = drag_.surface;
     popupPressDt_ = geo().axis(h.row).tick(e.pos.x) - static_cast<double>(h.clip->start());
     if (h.clip->clip) detailAt_ = std::max<Ticks>(0, static_cast<Ticks>(std::llround(popupPressDt_)));
   }
@@ -1547,7 +1588,7 @@ void Editor::dragTo(const PointerEvent& e) {
   }
   // T5.12: clips dragged out of the arrangement (onto the browser, or out of the window to Explorer) become a Clips
   // drag session: the move is abandoned and the tree routes the payload to drop targets from here on.
-  if (drag_.kind == DragKind::Move && !geo().widget().rect().contains(e.pos) && dragClipsOut()) return;
+  if (drag_.kind == DragKind::Move && !geo().magnifies() && !geo().widget().rect().contains(e.pos) && dragClipsOut()) return;
   const TimeAxis ax = geo().axis(drag_.pressRow);
   const Ticks raw = static_cast<Ticks>(std::llround(ax.tick(e.pos.x) - ax.tick(drag_.press.x)));
   const Grid g = grid();
@@ -1656,6 +1697,7 @@ void Editor::damageDragPreview() {
   for (const IRect& r : now)
     if (const IRect v = intersect(r, lv); !v.empty()) tr->damage().add(v.toRect());
   drag_.damage = std::move(now);
+  if (geo().magnifies()) damageRows(sel_, 0, 0, true);  // ZW.7: the lanes it magnifies draw them too
 }
 
 void Editor::updateRange(Vec2 p) {
@@ -1747,6 +1789,7 @@ void Editor::cancelDrag() {
   const bool clipDrag = drag_.moved && drag_.kind != DragKind::Range;
   std::vector<IRect> rects = std::move(drag_.damage);
   const IRect lv = geo().viewport();  // the drag's surface
+  if (geo().magnifies()) damageRows(sel_, 0, 0, true);
   drag_ = {};
   if (!clipDrag) return;
   if (UiTree* tr = view_.tree()) {
@@ -1765,14 +1808,10 @@ void Editor::abortDrag() {
   if (ctx_.startMarker() != pressStart_) placeStart(pressStart_);  // SW-A-22: the press's marker move goes too
 }
 
-void Editor::commitDrag() {
-  const Drag d = drag_;
-  cancelDrag();  // the preview goes; the document change (if any) repaints the lanes
+doc::ops::EditResult Editor::dragEdit(const Drag& d, doc::IdSource& ids) const {
   const doc::Project& p = *ctx_.doc();
-  doc::IdSource& ids = ctx_.store().ids();
   const auto rows = (d.surface ? *d.surface : geo()).rows();
   if (d.kind == DragKind::Move) {
-    if (d.dt == 0 && d.drow == 0) return;  // also for a copy: a copy onto itself would overwrite the original
     std::vector<doc::ops::ClipMove> moves;
     moves.reserve(d.clips.size());
     for (const DragClip& c : d.clips) {
@@ -1784,15 +1823,33 @@ void Editor::commitDrag() {
     }
     doc::ops::MoveClipsOptions o = followOptions(p);  // LK.1: the envelopes follow unless locked
     o.copy = d.copy;
-    (void)apply(doc::ops::moveClips(p, ids, moves, o), d.copy ? "Copy" : "Move", true);
-    return;
+    return doc::ops::moveClips(p, ids, moves, o);
   }
-  if (d.dt == 0) return;
   std::vector<doc::ClipRef> refs;
   refs.reserve(d.clips.size());
   for (const DragClip& c : d.clips) refs.push_back(c.ref);
-  if (d.kind == DragKind::Resize) (void)apply(doc::ops::resizeClips(p, ids, refs, d.edge, d.dt), "Resize", true);
-  else if (d.kind == DragKind::Slide) (void)apply(doc::ops::slideClipContents(p, refs, d.dt), "Slide", false);
+  if (d.kind == DragKind::Resize) return doc::ops::resizeClips(p, ids, refs, d.edge, d.dt);
+  return doc::ops::slideClipContents(p, refs, d.dt);
+}
+
+std::optional<Editor::DragResult> Editor::dragResult() const {
+  const DragKind kind = dragKind();
+  if ((kind != DragKind::Move && kind != DragKind::Resize && kind != DragKind::Slide) || (drag_.dt == 0 && drag_.drow == 0)) return std::nullopt;
+  doc::IdSource ids = ctx_.store().ids();  // (a copy: the release hands out the same ones)
+  const doc::ops::EditResult e = dragEdit(drag_, ids);
+  if (!e || e->empty()) return std::nullopt;
+  doc::ChangeSet scratch;
+  Result<doc::Snapshot> r = doc::apply(ctx_.doc(), e->command, scratch);
+  if (!r) return std::nullopt;
+  return DragResult{std::move(*r), e->clips};
+}
+
+void Editor::commitDrag() {
+  const Drag d = drag_;
+  cancelDrag();  // the preview goes; the document change (if any) repaints the lanes
+  if (d.dt == 0 && d.drow == 0) return;  // also for a copy: a copy onto itself would overwrite the original
+  const char* const what = d.kind == DragKind::Resize ? "Resize" : d.kind == DragKind::Slide ? "Slide" : d.copy ? "Copy" : "Move";
+  (void)apply(dragEdit(d, ctx_.store().ids()), what, d.kind != DragKind::Slide);
 }
 
 // --- edits --------------------------------------------------------------------------------------------------
@@ -1812,11 +1869,14 @@ bool Editor::apply(const doc::ops::EditResult& e, std::string_view what, bool ad
     return false;
   }
   if (e->empty()) return false;
-  if (Status s = ctx_.store().dispatch(e->command); !s) {
+  const bool was = std::exchange(zoomPress_, zoomPress_ || adoptClips);  // ZW.7: the window follows once, with the clips made selected
+  const Status s = ctx_.store().dispatch(e->command);
+  zoomPress_ = was;
+  if (!s) {
     ctx_.setStatus(std::string(what) + ": " + s.error().message);
     return false;
   }
-  if (adoptClips) selectResult(selectionOfClips(e->clips), true);
+  if (adoptClips) selectResult(keepMade(selectionOfClips(e->clips)), true);
   return true;
 }
 
@@ -2067,7 +2127,10 @@ bool Editor::pasteAt(const Clipboard& cb, Ticks at, int32_t firstTrack, std::str
     note += (note.empty() ? "" : "; ") + std::to_string(n) + (n == 1 ? " clip" : " clips") + " in a folded group";
   if (const size_t n = covered.size(); n > 0) note += ", over " + std::to_string(n) + (n == 1 ? " clip" : " clips") + " that lay there";
   if (!note.empty()) ctx_.setStatus(std::string(what) + ": " + note);
-  if (!dispatch(std::move(ch.batch), what)) {
+  const bool was = std::exchange(zoomPress_, true);  // ZW.7 (as in apply)
+  const bool done = dispatch(std::move(ch.batch), what);
+  zoomPress_ = was;
+  if (!done) {
     ViewContext::dropPlaced(placed);
     return false;
   }
@@ -2080,10 +2143,10 @@ bool Editor::pasteAt(const Clipboard& cb, Ticks at, int32_t firstTrack, std::str
   if (selectRange) {  // a duplicated time selection: the same tracks, the range after it
     s.range = cb.length > 0;
     s.tracks = sel_.tracks;
-    selectResult(std::move(s), true);
+    selectResult(keepMade(std::move(s)), true);
     return true;
   }
-  setSelection(std::move(s), true);
+  setSelection(keepMade(std::move(s)), true);
   return true;
 }
 
@@ -2204,7 +2267,7 @@ bool Editor::splitSelection() {
     if (!after.empty()) {
       Selection n = selectionOfClips(std::move(after));
       n.insert = at.front();
-      setSelection(std::move(n), true);
+      setSelection(keepMade(std::move(n)), true);
       return true;
     }
   }

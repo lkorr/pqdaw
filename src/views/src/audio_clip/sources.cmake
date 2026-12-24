@@ -4,4 +4,5 @@ set(PQ_VIEWS_AUDIO_CLIP_SOURCES
   src/audio_clip/clip_controls.cpp
   src/audio_clip/clip_edits.cpp
   src/audio_clip/clip_menu.cpp
+  src/audio_clip/group_lane.cpp
   src/audio_clip/sample_window.cpp)

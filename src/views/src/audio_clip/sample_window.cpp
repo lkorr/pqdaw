@@ -330,11 +330,13 @@ void SampleWindows::show(const Target& t) {
   const bool same = sameClips(t.clips, clips_) && t.highlight == highlight_ && t.group == group_;
   const bool pressed = t.serial != serial_;
   serial_ = t.serial;
-  if (!same && win_ != nullptr && placed_ && !t.clips.empty() && win_->view().picking()) {  // pressed in the window itself: it stays as it is
+  const bool stays = t.stays && t.group && group_;  // ZW.7: edited in the window, or undone
+  if (!same && win_ != nullptr && placed_ && !t.clips.empty() && (win_->view().picking() || stays)) {  // pressed in the window itself: it stays as it is
     clips_.assign(t.clips.begin(), t.clips.end());
     highlight_ = t.highlight;
     group_ = t.group;
-    win_->view().showClips(clips_, highlight_, group_);
+    win_->view().showClips(clips_, highlight_, group_, stays);
+    if (!win_->view().picking() && !t.kept) win_->view().followSelection();
   } else if (!same) {
     glide_ = up();  // on show: it changes over
     clips_.assign(t.clips.begin(), t.clips.end());
@@ -428,6 +430,9 @@ void SampleWindows::retitle() {
     if (const doc::AudioClip* c = v.active() ? clip_edits::findAudioClip(*ctx_.doc(), *v.active()) : nullptr) {
       win_->setTitle(track + " \xC2\xB7 " + (c->name.empty() ? std::string("Clip") : c->name));
       win_->setNote("Edits this clip \xC2\xB7 All: every clip shown");
+    } else if (const size_t n = v.chosen().size(); n > 0) {  // ZW.7
+      win_->setTitle(track + " \xC2\xB7 " + std::to_string(n) + " of " + std::to_string(v.groupClips().size()) + " clips");
+      win_->setNote("Edits these " + std::to_string(n) + " \xC2\xB7 All: every clip shown");
     } else {
       win_->setTitle(track + " \xC2\xB7 " + std::to_string(v.groupClips().size()) + " clips");
       win_->setNote("Every change applies to all of them \xC2\xB7 click one to edit it alone");

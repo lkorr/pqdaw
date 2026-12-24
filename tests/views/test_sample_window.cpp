@@ -1196,6 +1196,411 @@ TEST_CASE("sample window (BR25.D, real dispatch): in the group the clip pressed 
   CHECK(f.get(b) == b0);
 }
 
+// ZW.7 (report 2026-12-24_09-44-15): the clips side by side are a piece of their track, larger: its grid, the playhead and the
+// start marker over the gaps too, and the clips moved, trimmed and copied there as in the lanes.
+namespace {
+constexpr Ticks kBeat = kPpq;
+
+// Two clips of Drums a bar apart, side by side in the window, the grid at a beat.
+struct Timeline : Fixture {
+  doc::ClipRef a, b;
+  Ticks t0 = 0, t1 = 0;  // the stretch shown
+  Timeline() : a(clip("Drums", 0)), b(clip("Drums", 1)) {
+    const doc::ClipRef rest = clip("Drums", 2);
+    run(doc::ops::deleteClips(*ctx.doc(), std::vector<doc::ClipRef>{rest}));
+    run(doc::ops::moveClipsBy(*ctx.doc(), ctx.store().ids(), std::vector<doc::ClipRef>{b}, end(a) + kBar - get(b).start));
+    GridSpec g;
+    g.mode = GridMode::Fixed;
+    g.fixedExp = 2;
+    ctx.setGrid(g);
+    park();  // (the lanes stay in reach)
+    select({a, b});
+    REQUIRE(window().view().grouped());
+    all();
+  }
+  void run(const doc::ops::EditResult& e) {
+    REQUIRE(e.ok());
+    REQUIRE(ctx.store().dispatch(e->command).ok());
+  }
+  Ticks end(const doc::ClipRef& r) const { return get(r).start + get(r).length; }
+  void all() { t0 = get(a).start, t1 = end(b); }
+  IRect group() {
+    const Widget* g = window().view().find("group");
+    REQUIRE(g != nullptr);
+    return g->rect();
+  }
+  int32_t top() { return group().y + 16; }        // under the ruler: the names
+  float nameY() { return static_cast<float>(top() + 9); }
+  float bodyY() { return static_cast<float>(group().bottom() - 20); }
+  double k() { return static_cast<double>(group().w) / static_cast<double>(t1 - t0); }
+  float x(Ticks t) { return static_cast<float>(static_cast<double>(group().x) + static_cast<double>(t - t0) * k()); }
+  Vec2 name(const doc::ClipRef& r, Ticks dt = kBeat) { return {x(get(r).start + dt) + 0.5f, nameY()}; }
+  // A drag of `dx` px, held.
+  void hold(Vec2 p, float dx, Mods m = mod::kNone) {
+    d.move(p, m);
+    REQUIRE(d.down(p, PointerButton::Left, m));
+    for (const float u : {0.4f, 0.8f, 1.0f}) d.move({p.x + u * dx, p.y}, m);
+  }
+  void drag(Vec2 p, float dx, Mods m = mod::kNone) {
+    hold(p, dx, m);
+    d.up({p.x + dx, p.y}, PointerButton::Left, m);
+    settle();
+  }
+  float px(Ticks dt) { return static_cast<float>(static_cast<double>(dt) * k()); }
+  size_t clips() const { return doc::findTrackPtr(*ctx.doc(), a.track)->clips.size(); }
+};
+
+int far(const uint8_t* px, Rgba c) {
+  return std::abs(int(px[0]) - int(redOf(c))) + std::abs(int(px[1]) - int(greenOf(c))) + std::abs(int(px[2]) - int(blueOf(c)));
+}
+}  // namespace
+
+TEST_CASE("sample window (ZW.7): the playhead and the start marker are drawn over the gap between two clips too, also when a loop jumps "
+          "back in it; only their columns are painted again") {
+  Timeline f;
+  REQUIRE(f.d.enableGpu().ok());
+  const Ticks gap = f.end(f.a);
+  f.ctx.setStartMarker(gap + kBeat);
+  CHECK(f.d.press("Space") == KeyResult::Action);
+  const Rgba line = f.d.resources().theme->arrangement.playhead;
+  const IRect g = f.group();
+  // The line's columns at a tick: how many of the lane's pixels there are the playhead's.
+  const auto drawn = [&](const Image& img, Ticks t) {
+    int n = 0;
+    const auto x = static_cast<uint32_t>(std::lround(f.x(t)));
+    for (int32_t y = f.top(); y < g.bottom(); ++y) n += far(img.pixel(x, static_cast<uint32_t>(y)), line) < 12 ? 1 : 0;
+    return n;
+  };
+  for (const Ticks t : {gap + 2 * kBeat, gap + 3 * kBeat, gap + kBeat + 60, f.get(f.b).start + kBeat, gap + kBeat / 2}) {  // (the last ones: back, as a loop's end takes it)
+    CAPTURE(t);
+    f.port.setPlayheadTick(t);
+    f.d.advance(0.2);
+    f.d.tree().damage().clear();
+    auto img = f.d.render();
+    REQUIRE(img.ok());
+    CHECK(drawn(*img, t) == g.bottom() - f.top());
+    const auto mx = static_cast<uint32_t>(std::lround(f.x(gap + kBeat)));  // the marker, paler, stays
+    CHECK(far(img->pixel(mx, static_cast<uint32_t>(f.bodyY())), f.d.resources().theme->arrangement.lane) > 40);
+  }
+  // A line moved: its two columns, no more.
+  f.d.advance(0.2);
+  f.d.tree().damage().clear();
+  f.ctx.setStartMarker(gap + 2 * kBeat);
+  REQUIRE_FALSE(f.d.tree().damage().full());
+  int some = 0;
+  for (const ClipRect& r : f.d.tree().damage().rects())
+    if (r.y1 > f.top() && r.y0 >= g.y && r.x1 > g.x && r.x0 < g.right()) {
+      ++some;
+      CHECK(r.x1 - r.x0 <= 12);
+    }
+  CHECK(some == 2);
+}
+
+TEST_CASE("sample window (ZW.7): the arrangement's grid lies behind the gaps and through the clips: a line at every beat, thinned out as there") {
+  Timeline f;
+  REQUIRE(f.d.enableGpu().ok());
+  const Ticks gap = f.end(f.a);
+  f.ctx.setStartMarker(f.t1 + 8 * kBar);  // (out of the picture)
+  f.settle();
+  // The columns of the gap that carry a dashed line (a pixel wide), as ticks.
+  const auto lines = [&] {
+    auto img = f.d.render();
+    REQUIRE(img.ok());
+    std::vector<double> at;
+    const auto x0 = static_cast<int32_t>(f.x(gap)) + 3, x1 = static_cast<int32_t>(f.x(f.get(f.b).start)) - 3;
+    const auto y0 = static_cast<uint32_t>(f.bodyY()) - 60;
+    for (int32_t x = x0; x < x1; ++x) {
+      int n = 0;
+      const auto lum = [&](int32_t col, uint32_t y) { return far(img->pixel(static_cast<uint32_t>(col), y), rgba(0, 0, 0)); };
+      for (uint32_t y = y0; y < y0 + 60; ++y) n += lum(x, y) != lum(x - 1, y) && lum(x, y) != lum(x + 1, y) ? 1 : 0;
+      if (n >= 20) at.push_back(static_cast<double>(f.t0) + (x - f.group().x) / f.k());
+    }
+    return at;
+  };
+  const std::vector<double> beats = lines();
+  for (Ticks t = gap + kBeat; t < gap + kBar; t += kBeat) {
+    CAPTURE(t);
+    CHECK(std::any_of(beats.begin(), beats.end(), [&](double x) { return std::abs(x - static_cast<double>(t)) * f.k() < 1.5; }));
+  }
+  CHECK(beats.size() == 3);
+  GridSpec g = f.ctx.grid();
+  g.fixedExp = 3;  // eighths
+  f.ctx.setGrid(g);
+  f.settle();
+  CHECK(lines().size() == 7);
+  g.fixedExp = 6;  // sixty-fourth triplets: closer than the arrangement draws them, so what its rule makes of it
+  g.tuplet = 3;
+  f.ctx.setGrid(g);
+  f.settle();
+  const double scale = static_cast<double>(f.d.tree().scale());
+  REQUIRE(f.k() / scale * static_cast<double>(kTicksPerWhole / 96) < 4.0);
+  size_t want = 0;
+  for (const GridLine& l : Grid::adaptive(6.0, f.ctx.doc()->timeline->sigMap, f.k() / scale).lines(gap + 1, f.get(f.b).start)) want += l.tick > gap ? 1 : 0;
+  CHECK(want > 7);
+  CHECK(lines().size() == want);
+}
+
+TEST_CASE("sample window (ZW.7, real dispatch): a name dragged by a beat moves the clip by one, one undo step takes it back; meanwhile the "
+          "stretch shown, the window and the lens stay, after it the stretch is what the clips span") {
+  Timeline f;
+  const Ticks a0 = f.get(f.a).start, b0 = f.get(f.b).start;
+  f.d.click(f.name(f.b));  // the second alone
+  f.settle();
+  REQUIRE(f.panel->active().has_value());
+  CHECK(f.panel->active()->clip == f.b.clip);
+  CHECK(f.ctx.startMarker() == b0);  // (as on its title in the lanes)
+  const size_t h = f.history();
+  const IRect win = f.window().rect(), g = f.group();
+  auto* lens = dynamic_cast<SampleLens*>(f.shell->slot(ShellSlot::Cables).find("sample-lens"));
+  REQUIRE(lens != nullptr);
+  const IRect from = lens->from();
+  const Widget* t2 = f.window().view().find("group/tile-2");
+  REQUIRE(t2 != nullptr);
+  const int32_t left = t2->rect().x;
+  const Vec2 p = f.name(f.b);
+  f.hold(p, f.px(kBeat) + 4.0f);  // to the right: past the end of the stretch
+  f.d.step();
+  CHECK(f.history() == h);
+  CHECK(f.get(f.b).start == b0);
+  CHECK(static_cast<double>(t2->rect().x - left) == doctest::Approx(f.px(kBeat)).epsilon(0.02));
+  CHECK(t2->rect().right() == g.right());  // (the rest is out of the stretch)
+  CHECK(lens->from() == from);
+  CHECK(f.window().rect() == win);
+  f.d.up({p.x + f.px(kBeat) + 4.0f, p.y});
+  f.settle();
+  CHECK(f.history() == h + 1);
+  CHECK(f.get(f.b).start == b0 + kBeat);
+  CHECK(f.get(f.a).start == a0);
+  CHECK(f.ctx.startMarker() == b0 + kBeat);  // (SEL.1: with what was moved, as in the lanes)
+  REQUIRE(f.window().view().grouped());
+  CHECK(f.window().rect() == win);
+  CHECK(f.panel->groupClips().size() == 2);
+  CHECK(f.panel->active()->clip == f.b.clip);
+  CHECK(t2->rect().right() == g.right());
+  f.all();
+  CHECK(static_cast<double>(t2->rect().x) == doctest::Approx(f.x(f.get(f.b).start)).epsilon(0.01));
+  CHECK(lens->from().w > from.w);
+  REQUIRE(f.ctx.store().undo());
+  f.settle();
+  CHECK(f.get(f.b).start == b0);
+  CHECK(f.ctx.startMarker() == b0);
+  CHECK(f.window().view().grouped());
+  CHECK(t2->rect().x == left);
+  CHECK(lens->from() == from);
+  // Shift: off the grid. Esc: nothing.
+  f.all();
+  f.drag(f.name(f.b), f.px(kBeat / 3), mod::kNone);
+  CHECK(f.get(f.b).start == b0);
+  f.d.move(f.name(f.b));
+  f.d.down(f.name(f.b));
+  const Vec2 q = f.name(f.b);
+  f.d.move({q.x + 20.0f, q.y}, mod::kShift);
+  f.d.move({q.x + 40.0f, q.y}, mod::kShift);
+  f.d.up({q.x + 40.0f, q.y}, PointerButton::Left, mod::kShift);
+  f.settle();
+  const Ticks free = f.get(f.b).start - b0;
+  CHECK(static_cast<double>(free) == doctest::Approx(40.0 / f.k()).epsilon(0.05));
+  CHECK(free % kBeat != 0);
+  REQUIRE(f.ctx.store().undo());
+  f.settle();
+  f.all();
+  const size_t h1 = f.history();
+  f.hold(f.name(f.b), f.px(-kBeat));
+  CHECK(t2->rect().x < left);
+  (void)f.d.press("Escape");
+  f.d.up({10.0f, 10.0f});
+  f.settle();
+  CHECK(f.history() == h1);
+  CHECK(f.get(f.b).start == b0);
+  CHECK(t2->rect().x == left);
+}
+
+TEST_CASE("sample window (ZW.7, real dispatch): several names chosen are edited and dragged together; a click on a body, its name again "
+          "and All do what they did") {
+  Timeline f;
+  // A third one after the second, so that two are some and not all.
+  f.run(doc::ops::duplicateClips(*f.ctx.doc(), f.ctx.store().ids(), std::vector<doc::ClipRef>{f.b}, true));
+  const doc::ClipRef c = f.clip("Drums", 2);
+  f.select({f.a, f.b, c});
+  f.t1 = f.end(c);
+  REQUIRE(f.panel->groupClips().size() == 3);
+  CHECK_FALSE(f.panel->active().has_value());
+  f.d.click(f.name(f.a));
+  f.settle();
+  CHECK(f.panel->active()->clip == f.a.clip);
+  f.d.click(f.name(f.b), mod::kCtrl);
+  f.settle();
+  CHECK_FALSE(f.panel->active().has_value());
+  REQUIRE(f.panel->chosen().size() == 2);
+  CHECK(f.panel->clips().size() == 2);
+  CHECK(f.window().title() == "Drums \xC2\xB7 2 of 3 clips");
+  const float gc = f.get(c).gainDb, ga = f.get(f.a).gainDb;
+  f.turn("gain", 20.0f);
+  CHECK(f.get(f.a).gainDb > ga);
+  CHECK(f.get(c).gainDb == gc);
+  const Ticks a0 = f.get(f.a).start, b0 = f.get(f.b).start, c0 = f.get(c).start, len = f.get(c).length;
+  const size_t h = f.history();
+  f.drag(f.name(f.a), f.px(kBeat));
+  CHECK(f.history() == h + 1);
+  CHECK(f.get(f.a).start == a0 + kBeat);
+  CHECK(f.get(f.b).start == b0 + kBeat);
+  // The third one is covered by a beat: cut, as in the arrangement.
+  CHECK(f.get(c).start == c0 + kBeat);
+  CHECK(f.get(c).length == len - kBeat);
+  REQUIRE(f.ctx.store().undo());
+  f.settle();
+  CHECK(f.get(f.a).start == a0);
+  CHECK(f.get(f.b).start == b0);
+  CHECK(f.get(c).length == len);
+  CHECK(f.panel->chosen().size() == 2);
+  // A body: that one alone, the marker there.
+  f.d.click({f.x(b0 + kBar / 2), f.bodyY()});
+  f.settle();
+  REQUIRE(f.panel->active().has_value());
+  CHECK(f.panel->active()->clip == f.b.clip);
+  CHECK(f.ctx.startMarker() > b0);
+  f.d.click(f.name(f.b));  // its name again: all
+  f.settle();
+  CHECK_FALSE(f.panel->active().has_value());
+  CHECK(f.panel->chosen().empty());
+  CHECK(f.arr->selection().clips.size() == 3);
+  // Clips taken out of the choice by hand in the lanes: the window shows what is highlighted there, as for any selection made there.
+  f.d.click(f.name(f.a));
+  f.d.click(f.name(f.b), mod::kCtrl);
+  f.settle();
+  REQUIRE(f.panel->groupClips().size() == 3);
+  f.d.click(f.title(f.a, kBar / 4), mod::kCtrl);
+  f.settle();
+  CHECK_FALSE(f.window().view().grouped());
+  CHECK(f.panel->clipRef().clip == f.b.clip);
+  f.select({f.a, f.b, c});
+  REQUIRE(f.panel->groupClips().size() == 3);
+  f.d.click(f.name(f.a));
+  f.press("all");
+  f.settle();
+  CHECK_FALSE(f.panel->active().has_value());
+  CHECK(f.arr->selection().clips.size() == 3);
+  f.drag(f.name(f.a), f.px(kBeat));  // while it is All: every one of them, as every one is selected in the lanes
+  CHECK(f.get(f.a).start == a0 + kBeat);
+  CHECK(f.get(f.b).start == b0 + kBeat);
+  CHECK(f.get(c).start == c0 + kBeat);
+  CHECK(f.get(c).length == len);
+  CHECK(f.panel->groupClips().size() == 3);
+  CHECK_FALSE(f.panel->active().has_value());
+  REQUIRE(f.ctx.store().undo());
+  f.settle();
+  f.d.doubleClick(f.name(f.a));  // that one by itself
+  f.settle();
+  CHECK_FALSE(f.window().view().grouped());
+  CHECK(f.panel->clipRef().clip == f.a.clip);
+}
+
+TEST_CASE("sample window (ZW.7, real dispatch): an end trims its clip; Alt copies; Ctrl+D and Delete; one step each, and the window stays") {
+  Timeline f;
+  f.d.click(f.name(f.b));
+  f.settle();
+  const Ticks a0 = f.get(f.a).start, len = f.get(f.a).length, b0 = f.get(f.b).start;
+  // The end of the first one, on its body: under the tile's pointer it is the lane's.
+  const Vec2 end{f.x(a0 + len) - 3.0f, f.bodyY()};
+  f.d.move(end);
+  CHECK(f.d.tree().cursor() == Cursor::ResizeEW);
+  // The same end under the pointer in the lanes: lit there, not in the window (which would not be told when it goes).
+  REQUIRE(f.d.enableGpu().ok());
+  const auto lit = [&] {
+    f.d.step();
+    auto img = f.d.render();
+    REQUIRE(img.ok());
+    return far(img->pixel(static_cast<uint32_t>(std::lround(f.x(a0 + len))) - 2, static_cast<uint32_t>(f.nameY())), f.d.resources().theme->text.primary) < 12;
+  };
+  CHECK(lit());
+  f.d.move(f.title(f.a, len - 1));
+  CHECK(f.arr->clipHover().zone == 1);
+  CHECK_FALSE(lit());
+  size_t h = f.history();
+  f.drag(end, f.px(-kBeat));
+  CHECK(f.history() == ++h);
+  CHECK(f.get(f.a).start == a0);
+  CHECK(f.get(f.a).length == len - kBeat);
+  CHECK(f.panel->active()->clip == f.a.clip);  // (the one trimmed is the one selected)
+  REQUIRE(f.ctx.store().undo());
+  f.settle();
+  --h;
+  // Alt + a drag into the gap: a copy, on show and the one edited.
+  const Ticks gap = b0 - (a0 + len);
+  REQUIRE(gap >= kBar);
+  const size_t n = f.clips();
+  f.hold(f.name(f.b), f.px(-kBeat), mod::kAlt);
+  f.d.step();
+  CHECK(f.clips() == n);
+  CHECK(f.window().view().find("group/tile-3") != nullptr);  // (what the copy leaves of the second one)
+  f.d.up({f.name(f.b).x + f.px(-kBeat), f.nameY()}, PointerButton::Left, mod::kAlt);
+  f.settle();
+  CHECK(f.history() == ++h);
+  CHECK(f.clips() == n + 1);
+  REQUIRE(f.panel->groupClips().size() == 3);
+  REQUIRE(f.panel->active().has_value());
+  CHECK(f.panel->active()->clip != f.a.clip);
+  CHECK(f.panel->active()->clip != f.b.clip);
+  CHECK(f.get(*f.panel->active()).start == b0 - kBeat);
+  REQUIRE(f.ctx.store().undo());
+  f.settle();
+  --h;
+  REQUIRE(f.panel->groupClips().size() == 2);
+  f.all();
+  // Ctrl+D: after the last one: the stretch grows to it.
+  f.d.click(f.name(f.b));
+  f.settle();
+  if (!f.panel->active()) f.d.click(f.name(f.b));
+  (void)f.d.press("Ctrl+D");
+  f.settle();
+  CHECK(f.history() == ++h);
+  REQUIRE(f.panel->groupClips().size() == 3);
+  REQUIRE(f.window().view().grouped());
+  const doc::ClipRef copy = f.panel->groupClips()[2];
+  CHECK(f.get(copy).start == f.end(f.b));
+  CHECK(f.panel->active()->clip == copy.clip);
+  f.t1 = f.end(copy);
+  // Delete, after a click in its body: that one goes, the stretch is the other two's again.
+  f.d.click({f.x(f.get(copy).start + f.get(copy).length / 2), f.bodyY()});
+  f.settle();
+  (void)f.d.press("Delete");
+  f.settle();
+  CHECK(f.history() == ++h);
+  CHECK(f.clips() == n);
+  REQUIRE(f.window().view().grouped());
+  CHECK(f.panel->groupClips().size() == 2);
+  f.all();
+  CHECK(static_cast<double>(f.window().view().find("group/tile-2")->rect().x) == doctest::Approx(f.x(b0)).epsilon(0.01));
+}
+
+TEST_CASE("sample window (ZW.7, real dispatch): a click between the clips places the start marker on the grid, as on the track; a drag there "
+          "selects time") {
+  Timeline f;
+  const Ticks gap = f.end(f.a);
+  const size_t h = f.history();
+  f.d.click(f.name(f.b));
+  f.settle();
+  f.d.click({f.x(gap + kBeat) + f.px(kBeat) * 0.3f, f.bodyY()});
+  f.settle();
+  CHECK(f.ctx.startMarker() == gap + kBeat);
+  CHECK(f.arr->selection().clips.empty());
+  REQUIRE(f.arr->selection().time.has_value());
+  CHECK(f.arr->selection().time->start == gap + kBeat);
+  REQUIRE(f.window().view().grouped());
+  CHECK(f.panel->groupClips().size() == 2);
+  CHECK_FALSE(f.panel->active().has_value());  // (all of them are edited)
+  f.drag({f.x(gap + kBeat), f.bodyY()}, f.px(2 * kBeat));
+  REQUIRE(f.arr->selection().range);
+  CHECK(f.arr->selection().time->start == gap + kBeat);
+  CHECK(f.arr->selection().time->end == gap + 3 * kBeat);
+  CHECK(f.ctx.startMarker() == gap + kBeat);
+  f.drag({f.x(gap + 3 * kBeat), f.bodyY()}, f.px(-kBeat));  // to the left: the marker at the time's start all the same
+  CHECK(f.arr->selection().time->start == gap + 2 * kBeat);
+  CHECK(f.ctx.startMarker() == gap + 2 * kBeat);
+  CHECK(f.window().view().grouped());
+  CHECK(f.history() == h);
+}
+
 TEST_CASE("render: sample-window (one clip, joined by the lens) matches the golden image") { checkGolden("sample-window"); }
 TEST_CASE("render: sample-window-part (part of a clip: the rest dimmed) matches the golden image") { checkGolden("sample-window-part"); }
 TEST_CASE("render: sample-window-group (two clips of a track, the second one edited) matches the golden image") { checkGolden("sample-window-group"); }

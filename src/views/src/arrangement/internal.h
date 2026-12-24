@@ -755,6 +755,22 @@ public:
   ClipGeom geomOf(const doc::ClipSlot& c) const;
   // Preview of a dragged clip: target row and geometry (false: not drawn).
   bool preview(const DragClip& c, int32_t& row, ClipGeom& g) const noexcept;
+  // ZW.7: the document as the release would leave it now, and the clips the drag has there (a copy's: new ones). nullopt: no
+  // clip drag, or one that changes nothing yet. It makes the edit: once per change of dragStep, not per paint.
+  struct DragResult {
+    doc::Snapshot doc;
+    std::vector<doc::ClipRef> clips;
+  };
+  std::optional<DragResult> dragResult() const;
+  // Differs whenever dragResult() may.
+  struct DragStep {
+    DragKind kind = DragKind::None;
+    Ticks dt = 0;
+    int32_t drow = 0;
+    bool copy = false;
+    bool operator==(const DragStep&) const noexcept = default;
+  };
+  DragStep dragStep() const noexcept { return {dragKind(), drag_.dt, drag_.drow, drag_.copy}; }
 
   // --- edits ---
   bool deleteSelection();
@@ -937,6 +953,7 @@ private:
   // Trim limits of an audio clip (warp Off / unlooped RePitch: the file's ends), as deltas of its start / end edge.
   void audioTrimLimits(const doc::AudioClip& c, Ticks& minStartDt, Ticks& maxEndDt) const;
   void updateRange(ui::Vec2 p);
+  doc::ops::EditResult dragEdit(const Drag& d, doc::IdSource& ids) const;  // what a Move, Resize or Slide drag comes to
   void commitDrag();
   void damageDragPreview();
   void damageSelection(const ArrangementView::Selection& a, const ArrangementView::Selection& b);
@@ -1017,11 +1034,18 @@ private:
   bool zoomStale_ = true;                // the selection or the document changed since zoomClips_ was made
   bool zoomShown_ = false;               // the window was given a target
   bool zoomPressed_ = false;             // a button was down at the last sync
+  bool zoomStays_ = false;               // ZW.7: zoomGroup_ is the stretch it showed before (SampleZoom::Target::stays)
   // ZW.5: the stretch of one track the sample window shows as a group: the one a press in it kept (until the selection
   // changes otherwise), else what the selection makes (groupOf). nullopt: none.
   std::optional<TickRange> zoomGroup_, keptGroup_, nextGroup_;
   doc::TrackId keptTrack_{};
   std::optional<TickRange> groupOf(std::span<const doc::ClipRef> clips) const;
+  // ZW.7: where the group's clips lay when it was last made (by id). `settled`: the stretch `was` as they lie now: what it still
+  // shows of them, all of one that has moved or been trimmed since, and all of a selected one it did not have (a copy).
+  std::vector<std::pair<uint32_t, TickRange>> zoomLaid_;
+  TickRange settled(const doc::Track& t, TickRange was) const;
+  void keepStretch();
+  ArrangementView::Selection keepMade(ArrangementView::Selection s);
   uint64_t zoomSerial_ = 1;              // SampleZoom::Target::serial
   LayoutHook layoutHook_{*this};
   ui::UiTree* hookTree_ = nullptr;  // the tree layoutHook_ observes

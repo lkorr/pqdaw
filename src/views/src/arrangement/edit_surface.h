@@ -31,6 +31,9 @@ struct TimeAxis {
   double tick(float x) const noexcept { return t0 + (static_cast<double>(x) - x0) / k; }
 };
 
+// Logical px at each end of a clip that trim it, in its body (its title strip: more, editing.cpp).
+inline constexpr float kEdgeGrabBody = 6.0f;
+
 class Surfaces;
 
 class EditSurface {
@@ -57,6 +60,10 @@ public:
   // Preview / envelope tiles (the arrangement's TileAtlas tiles are keyed by its zoom; a window draws directly).
   virtual bool tiles() const { return false; }
   virtual bool zooming() const { return false; }
+  // ZW.7: it shows a stretch of a lane another surface has too, larger (the sample window's clips side by side): the clip popup
+  // and the window's lens hug the clip on the other one, the stretch stays on show through what is done here, a drag does not leave
+  // it as files, and the clips have no fade and gain handles.
+  virtual bool magnifies() const { return false; }
   // The arrangement's extras (empty elsewhere).
   virtual void revealTick(Ticks) {}
   virtual void revealRow(int32_t) {}
