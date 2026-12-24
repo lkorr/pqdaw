@@ -5214,3 +5214,12 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - In 3D and from the front they are pulled in from the two ends of the EQ plane's front edge; back at the end they are gone. The plane goes down
   to its lower limit for them and no further. In 3D only with Find in hand: with EQ Line or EQ Brush a click there is the tool's, on the land behind.
 - Tell me: whether the 8 pixels at the edge get in the way of a loop you want to begin there, and whether the thin lines disturb with Find. Not tried in the live app.
+
+## 2026-12-23 · ZW.6 👁 The clip editors' window stays up; Ctrl+Alt+E opens and closes it
+- Open, the sample window is there all the time: while you highlight, drag, click empty space or select something else. It changes to the
+  new sample when you let the button go. Nothing audio selected: it keeps the last sample.
+- Ctrl+Alt+E (View > Clip Editor Window) or × closes it, and it stays closed whatever you click, also after a restart. Ctrl+Alt+E
+  again, or a double-click on a clip, opens it. The floating piano roll's window has the same key and the same rule.
+- New: × used to last only until the next click on a clip.
+- A window you never dragged anywhere still steps aside when it would cover what you highlighted, after you let go.
+- Picture: `tests/views/golden/sample-window-empty.png`. Not tried in the live app.

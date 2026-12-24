@@ -220,8 +220,9 @@ bool Editor::clipPopupShown() const noexcept {
 }
 
 void Editor::dragStateChanged() {
-  const bool released = ctx_.sampleZooms() && (drag_.kind != DragKind::None) != zoomPressed_;  // ZW.1
-  if (popupHiddenByDrag() != popupDragHidden_ || released) syncClipPopup();
+  const bool pressed = drag_.kind != DragKind::None, hidden = popupHiddenByDrag();
+  const bool zoom = ctx_.sampleZooms() && (pressed != zoomPressed_ || (zoomStale_ && !pressed && !hidden));  // ZW.1, ZW.6
+  if (hidden != popupDragHidden_ || zoom) syncClipPopup();
 }
 
 bool Editor::dismissClipPopup() {
@@ -262,17 +263,17 @@ void Editor::hookLayout(UiTree* tr) {
   if (tr) tr->addObserver(&layoutHook_);
 }
 
-IRect Editor::highlightRect(const EditSurface& s) const {
-  if (!sel_.time || sel_.time->end <= sel_.time->start) return {};
+IRect Editor::highlightRect(const EditSurface& s, const Selection& sel) {
+  if (!sel.time || sel.time->end <= sel.time->start) return {};
   const IRect v = s.viewport();
   IRect u{};
-  for (const doc::TrackId t : sel_.tracks) {
+  for (const doc::TrackId t : sel.tracks) {
     const int32_t row = s.rowOf(t);
     if (row < 0) continue;
     const IRect lane = s.rowLaneRect(row);
     const TimeAxis ax = s.axis(row);
-    const float x0 = std::clamp(ax.x(static_cast<double>(sel_.time->start)), static_cast<float>(v.x), static_cast<float>(v.right()));
-    const float x1 = std::clamp(ax.x(static_cast<double>(sel_.time->end)), static_cast<float>(v.x), static_cast<float>(v.right()));
+    const float x0 = std::clamp(ax.x(static_cast<double>(sel.time->start)), static_cast<float>(v.x), static_cast<float>(v.right()));
+    const float x1 = std::clamp(ax.x(static_cast<double>(sel.time->end)), static_cast<float>(v.x), static_cast<float>(v.right()));
     const auto a = static_cast<int32_t>(std::floor(x0)), b = static_cast<int32_t>(std::ceil(x1));
     const IRect r = intersect(IRect{a, lane.y, b - a, lane.h}, v);
     if (!r.empty()) u = u.empty() ? r : unite(u, r);
@@ -301,48 +302,67 @@ std::optional<TickRange> Editor::groupOf(std::span<const doc::ClipRef> clips) co
 
 void Editor::syncSampleZoom() {
   SampleZoom& zoom = *ctx_.sampleZoom();
-  if (zoomStale_) {
+  popupDragHidden_ = popupHiddenByDrag();
+  zoomPressed_ = zoomPress_ || drag_.kind != DragKind::None;
+  if (zoomStale_ && !zoomPressed_ && !popupDragHidden_) {
     zoomStale_ = false;
-    zoomClips_.clear();
-    zoomGroup_ = keptGroup_;
     ClipFinder find{*ctx_.doc(), {}};
-    if (!keptGroup_)
-    for (const doc::ClipRef& r : sel_.clips)
-      if (const doc::ClipSlot* c = find(r); c != nullptr && c->isAudio()) zoomClips_.push_back(r);
-    if (!keptGroup_) zoomGroup_ = groupOf(zoomClips_);
-    if (zoomGroup_) {  // in song order, whichever was pressed
-      const doc::TrackId track = keptGroup_ ? keptTrack_ : zoomClips_.front().track;
-      zoomClips_.clear();
+    std::vector<doc::ClipRef> clips;
+    std::optional<TickRange> group = keptGroup_;
+    doc::TrackId track = keptTrack_;
+    if (!group) {
+      for (const doc::ClipRef& r : sel_.clips)
+        if (const doc::ClipSlot* c = find(r); c != nullptr && c->isAudio()) clips.push_back(r);
+      group = groupOf(clips);
+      if (group) track = clips.front().track;
+    }
+    zoomKept_ = !group && clips.empty();
+    if (zoomKept_) {  // what it had, less what went
+      clips = std::move(zoomClips_);
+      std::erase_if(clips, [&](const doc::ClipRef& r) {
+        const doc::ClipSlot* c = find(r);
+        return c == nullptr || !c->isAudio();
+      });
+      if (!clips.empty() && zoomGroup_) group = zoomGroup_, track = clips.front().track;
+    } else {
+      zoomSel_ = sel_;
+    }
+    if (group) {  // in song order, whichever was pressed
+      clips.clear();
       if (const doc::Track* t = doc::findTrackPtr(*ctx_.doc(), track))
         for (const doc::ClipSlot& c : t->clips)
-          if (c.isAudio() && c.start() < zoomGroup_->end && c.end() > zoomGroup_->start) zoomClips_.push_back({track, c.id});
+          if (c.isAudio() && c.start() < group->end && c.end() > group->start) clips.push_back({track, c.id});
     }
-    const auto it = zoomGroup_ ? zoomClips_.end() : std::find_if(zoomClips_.begin(), zoomClips_.end(),
-                                 [&](const doc::ClipRef& r) { return r.clip == popupPress_.clip && r.track == popupPress_.track; });
+    zoomClips_ = std::move(clips);
+    zoomGroup_ = group;
+    const auto it = group ? zoomClips_.end() : std::find_if(zoomClips_.begin(), zoomClips_.end(),
+                            [&](const doc::ClipRef& r) { return r.clip == popupPress_.clip && r.track == popupPress_.track; });
     if (it != zoomClips_.end()) std::rotate(zoomClips_.begin(), it, it + 1);
   }
-  EditSurface* sp = zoomClips_.empty() ? nullptr : popupSurface(zoomClips_.front().track);
-  UiTree* tr = sp != nullptr ? sp->widget().tree() : nullptr;
-  popupDragHidden_ = popupHiddenByDrag();
-  zoomPressed_ = drag_.kind != DragKind::None;
-  if (tr == nullptr) {
-    if (std::exchange(zoomShown_, false)) zoom.hide();
-    return;
-  }
   zoomShown_ = true;
-  hookLayout(tr);
-  EditSurface& s = *sp;
   SampleZoom::Target t;
   t.clips = zoomClips_;
   t.serial = zoomSerial_;
   t.pressed = zoomPressed_;
   t.hidden = popupDragHidden_;
-  t.pressX = std::numeric_limits<float>::quiet_NaN();
-  const doc::ClipRef& lead = zoomClips_.front();
-  const doc::ClipSlot* c = findClip(*ctx_.doc(), lead);
-  const int32_t row = s.rowOf(lead.track);
-  const IRect all = highlightRect(s);
+  t.kept = zoomKept_;
   t.group = zoomGroup_;
+  t.pressX = std::numeric_limits<float>::quiet_NaN();
+  if (zoomClips_.empty()) return zoom.show(t);
+  const doc::ClipRef lead = zoomClips_.front();
+  const doc::ClipSlot* c = findClip(*ctx_.doc(), lead);
+  const bool ranged = zoomSel_.range && zoomSel_.time.has_value();
+  if (zoomGroup_) {
+    if (ranged && *zoomSel_.time != *zoomGroup_) t.highlight = zoomSel_.time;
+  } else if (zoomClips_.size() == 1 && c != nullptr && ranged && (zoomSel_.time->start > c->start() || zoomSel_.time->end < c->end())) {
+    t.highlight = zoomSel_.time;  // part of it
+  }
+  EditSurface* sp = popupSurface(lead.track);
+  if (sp == nullptr) return zoom.show(t);  // drawn nowhere (the mixer over the lanes)
+  hookLayout(sp->widget().tree());
+  EditSurface& s = *sp;
+  const int32_t row = s.rowOf(lead.track);
+  const IRect all = highlightRect(s, zoomSel_);
   if (zoomGroup_) {
     if (row >= 0) {
       const IRect v = s.viewport(), lane = s.rowLaneRect(row);
@@ -351,19 +371,16 @@ void Editor::syncSampleZoom() {
       const auto a = static_cast<int32_t>(std::floor(at(zoomGroup_->start))), b = static_cast<int32_t>(std::ceil(at(zoomGroup_->end)));
       t.region = intersect(IRect{a, lane.y, b - a, lane.h}, v);
     }
-    if (sel_.range && sel_.time && *sel_.time != *zoomGroup_) t.highlight = sel_.time;
   } else if (zoomClips_.size() == 1 && c != nullptr) {
     if (row >= 0) t.region = intersect(playedClipBox(s, row, *c), s.viewport());
-    if (sel_.range && sel_.time && (sel_.time->start > c->start() || sel_.time->end < c->end())) {  // part of it
-      t.highlight = sel_.time;
-      const IRect part = intersect(t.region, all);
-      t.region = part;
-    }
+    if (t.highlight) t.region = intersect(t.region, all);
   } else {
     t.region = all;
   }
   t.lanes = s.viewport();
   t.clear = all.empty() ? t.region : t.region.empty() ? all : unite(t.region, all);
+  if (zoomKept_)  // (what is highlighted now stays in view too)
+    if (const IRect now = highlightRect(s, sel_); !now.empty()) t.clear = t.clear.empty() ? now : unite(t.clear, now);
   if (c != nullptr && row >= 0 && popupPress_.clip == lead.clip && popupPress_.track == lead.track && !t.clear.empty())
     t.pressX = std::clamp(static_cast<float>(s.axis(row).x(static_cast<double>(c->start()) + popupPressDt_)), static_cast<float>(t.clear.x),
                           static_cast<float>(t.clear.right()));
@@ -946,7 +963,10 @@ bool Editor::pointer(const PointerEvent& e) {
   switch (e.type) {
     case PointerType::Down:
       if (e.button != PointerButton::Left && e.button != PointerButton::Right) return false;
+      zoomPress_ = true;
       press(e);
+      zoomPress_ = false;
+      if (ctx_.sampleZooms()) dragStateChanged();
       return true;
     case PointerType::Move:
       if (drag_.kind == DragKind::None) return false;
@@ -955,6 +975,7 @@ bool Editor::pointer(const PointerEvent& e) {
     case PointerType::Up:
       if (e.button != PointerButton::Left) return true;
       release(e);
+      if (ctx_.sampleZooms()) dragStateChanged();
       return true;
     default: return false;
   }
@@ -975,7 +996,7 @@ void Editor::press(const PointerEvent& e) {
   detailAt_.reset();
   // SX.6: the clip popup centres on where its clip was pressed (a time in the clip, so it follows the clip).
   if (h.clip) {
-    ++zoomSerial_;
+    if (h.clip->audio) ++zoomSerial_;
     zoomStale_ = true;  // (the clip pressed leads)
     popupPress_ = h.ref;
     popupSurface_ = drag_.surface;

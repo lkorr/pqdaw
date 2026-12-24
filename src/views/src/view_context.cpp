@@ -1927,12 +1927,35 @@ void ViewContext::setSampleDocked(bool on) {
 
 bool ViewContext::openFloatingClip(const doc::ClipRef& clip, bool focus) {
   if (!clipFloats(clip)) return false;
+  if (focus) setClipWindowOpen(true);  // ZW.6: a double-click asks for it
   const doc::Track* t = doc::findTrackPtr(*doc(), clip.track);
   if (t->clips[static_cast<size_t>(doc::findClipIndex(*t, clip.clip))].isAudio()) {  // ZW.1: the selection opens its window
     if (focus) sampleZoom_->focus();
     return true;
   }
   return clipEditorOpener_ && clipEditorOpener_(clip, focus);
+}
+
+bool ViewContext::clipWindowShown() const {
+  return std::any_of(std::begin(editorShown_), std::end(editorShown_), [](const std::function<bool()>& f) { return f && f(); });
+}
+
+void ViewContext::setClipWindowOpen(bool on) {
+  ViewPrefs p = viewPrefs_;
+  p.clipWindowOpen = on;
+  setViewPrefs(p);
+}
+
+void ViewContext::toggleClipWindow() {
+  if (clipWindowShown()) return setClipWindowOpen(false);
+  setClipWindowOpen(true);
+  const doc::Track* t = doc::findTrackPtr(*doc(), detailClip_.track);
+  const int32_t i = t ? doc::findClipIndex(*t, detailClip_.clip) : -1;
+  const bool notes = i >= 0 && !t->clips[static_cast<size_t>(i)].isAudio();
+  if (notes && viewPrefs_.floatingClipEditor) return void(openFloatingClip(detailClip_, false));
+  if (!sampleZooms()) return setStatus("Click a MIDI clip to open its editor");
+  sampleZoom_->want();
+  if (sampleSync_) sampleSync_();
 }
 
 void ViewContext::addClipView(ClipView* v) {
@@ -2473,6 +2496,7 @@ void ViewContext::registerGlobalActions() {
   add("file.nextTab", [this] { tabs_->stepTab(1); }, [this] { return tabs_ != nullptr && tabs_->tabCount() > 1; });
   add("file.previousTab", [this] { tabs_->stepTab(-1); }, [this] { return tabs_ != nullptr && tabs_->tabCount() > 1; });
   add("view.toggleClipDevice", [this] { toggleClipDevice(); });
+  add("view.toggleClipWindow", [this] { toggleClipWindow(); }, [this] { return clipWindowFloats(); });  // ZW.6
   add("view.toggleDetail", [this] { setDetailVisible(!detailVisible_); });
   add("edit.toggleDrawMode", [this] { setDrawMode(!drawMode_); });
   // Ctrl+1–5 edit the one grid both editors share (T3.3 GridSpec commands; Q33).

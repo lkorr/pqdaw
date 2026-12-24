@@ -2001,8 +2001,8 @@ Status setupClipMenu(Shell& shell, bool beats) {
 }
 
 // ZW.1 / ZW.2: the sample window (the preference Zoom) under the first Drums clip (Beats); `Part`: a drag over the
-// middle half of its bar; `Several`: that clip, the one after it and Vox; `Group` (ZW.5): Drums' two, the second one edited. The scene's frames run the lens out.
-enum class SampleWindowScene : uint8_t { One, Part, Several, Group };
+// middle half of its bar; `Several`: that clip, the one after it and Vox; `Group` (ZW.5): Drums' two, the second one edited; `Empty` (ZW.6): opened by its key with nothing selected. The scene's frames run the lens out.
+enum class SampleWindowScene : uint8_t { One, Part, Several, Group, Empty };
 Status setupSampleWindow(Shell& shell, SampleWindowScene what) {
   ArrangementView* a = arrangementOf(shell);
   if (!a) return Error{ErrorCode::NotFound, "arrangement view not installed", {}};
@@ -2011,6 +2011,11 @@ Status setupSampleWindow(Shell& shell, SampleWindowScene what) {
   p.sampleWindow = true;
   ctx.setViewPrefs(p);
   a->setTimeView(-0.1 * static_cast<double>(kTicksPerWhole), 210.0 / static_cast<double>(kTicksPerWhole));
+  if (what == SampleWindowScene::Empty) {
+    ctx.toggleClipWindow();
+    shell.tree().layoutNow();
+    return Ok{};
+  }
   std::vector<doc::ClipRef> refs;
   doc::forEachTrack(*ctx.doc(), [&](const doc::Track& t, const doc::Track*) {
     for (size_t i = 0; i < t.clips.size() && i < 2; ++i)
@@ -5505,6 +5510,7 @@ constexpr SceneEntry kScenes[] = {
     {"sample-window-part", 1280, 1000, [](Shell& s) { return setupSampleWindow(s, SampleWindowScene::Part); }},  // ZW.1
     {"sample-window-several", 1280, 1000, [](Shell& s) { return setupSampleWindow(s, SampleWindowScene::Several); }},  // ZW.2
     {"sample-window-group", 1280, 1000, [](Shell& s) { return setupSampleWindow(s, SampleWindowScene::Group); }},  // ZW.5
+    {"sample-window-empty", 1280, 1000, [](Shell& s) { return setupSampleWindow(s, SampleWindowScene::Empty); }},  // ZW.6
     {"arrangement-audio-rendered", 1280, 800, setupArrangementAudioRendered},  // SX.4: the same --project (+ the clip renderer)
     {"arrangement-takes", 1280, 800, [](Shell& s) { return setupArrangementTakes(s, false); }},  // T6.10: the same --project
     {"arrangement-comp", 1280, 800, [](Shell& s) { return setupArrangementTakes(s, true); }},    // T6.10

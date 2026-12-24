@@ -18,6 +18,7 @@
     {"scope": "global", "keys": "Ctrl+Shift+Tab", "action": "file.previousTab", "status": "implemented", "task": "TB.5"},
     {"scope": "global", "keys": "Ctrl+Shift+R", "action": "file.exportAudio", "status": "implemented", "task": "EX.2"},
     {"scope": "global", "keys": "Shift+Tab", "action": "view.toggleClipDevice", "status": "implemented", "task": "T3.7"},
+    {"scope": "global", "keys": "Ctrl+Alt+E", "action": "view.toggleClipWindow", "status": "implemented", "task": "ZW.6"},
     {"scope": "global", "keys": "Ctrl+Alt+L", "action": "view.toggleDetail", "status": "implemented", "task": "T3.7"},
     {"scope": "global", "keys": "Ctrl+Alt+B", "action": "view.toggleBrowser", "status": "implemented", "task": "T5.10"},
     {"scope": "global", "keys": "Ctrl+F", "action": "browser.search", "status": "implemented", "task": "T5.10"},
