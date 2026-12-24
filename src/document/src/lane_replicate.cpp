@@ -12,6 +12,7 @@
 #include <unordered_set>
 
 #include "pq/document/model.h"
+#include "pq/graph/atoms.h"
 #include "pq/meta/registry.h"
 #include "pq/meta/type.h"
 
@@ -36,13 +37,25 @@ constexpr uint32_t kIdLimit = 88'000'000;
 constexpr uint32_t kMinBase = 4096;
 
 // What a member of a replicated group is (lane_replicate.h): copied per lane, or one for all lanes.
-enum class Role : uint8_t { Cloned, Control, Analyser };
+enum class Role : uint8_t { Cloned, Control, Analyser, Same };
 
 // The analyser `d` is (a pass-through engine: meta::Type::analyser), or null.
 const meta::Type* analyserType(const Device& d) {
   if (!isMetaDevice(d)) return nullptr;
   const meta::Type* t = meta::findType(metaDeviceType(d));
   return t != nullptr && t->analyser && t->chainInput >= 0 && !t->outputs.empty() ? t : nullptr;
+}
+
+// Whether `d` makes a signal of its own (noise, an oscillator, a source engine): N of them are not one N times.
+bool generates(const Device& d) {
+  if (isGroupDevice(d) || isValueDevice(d)) return false;
+  if (isMetaDevice(d)) {
+    const meta::Type* t = meta::findType(metaDeviceType(d));
+    return t == nullptr || t->chainInput < 0;
+  }
+  if (!isAtomDevice(d)) return true;
+  const auto atom = graph::AtomRegistry::builtin().find(atomDeviceName(d));
+  return !atom || graph::atomSignature(*atom).category == graph::AtomCategory::Generator;
 }
 
 struct Group {
@@ -66,8 +79,8 @@ void setSrc(Wire& w, const Src& s) {
   w.mixerOut = s.mixerOut;
 }
 
-enum class SK : uint8_t { Outside, In, Cloned, Control, Analyser };
-enum class TK : uint8_t { Outside, Out, Cloned, Control, Analyser };
+enum class SK : uint8_t { Outside, In, Cloned, Control, Analyser, Same };
+enum class TK : uint8_t { Outside, Out, Cloned, Control, Analyser, Same };
 struct End {
   uint8_t kind = 0;
   uint32_t g = graph_none;
@@ -210,6 +223,56 @@ private:
     return leaves.front();
   }
 
+  // BR25.A2: the members of `g` that differ from lane to lane, when the lanes are only on its controls (In is one signal for
+  // every lane): those a control with lanes or a lane cable from outside reaches, and those that make a signal of their own
+  // or read one. The others give every lane the same: they are played once. All of them when In brings lanes. What is
+  // directly in the group counts as one: a nested group with all it holds.
+  std::unordered_set<uint32_t> laneMembers(const Group& g, const std::vector<const Device*>& members) {
+    const DeviceId gid = g.device->id;
+    std::unordered_map<uint32_t, uint32_t> top;  // member → the one directly in the group that holds it (itself)
+    std::unordered_map<uint32_t, uint32_t> parent;
+    for (const Device* m : members) parent.emplace(m->id.value, m->group.value);
+    for (const Device* m : members) {
+      uint32_t t = m->id.value;
+      for (uint32_t depth = 0; parent.at(t) != gid.value && depth <= kMaxGroupDepth; ++depth) t = parent.at(t);
+      top.emplace(m->id.value, t);
+    }
+    std::unordered_set<uint32_t> tops, controls;  // what differs: of `top`; the controls (each by itself)
+    bool all = false;
+    for (const Device* m : members) {
+      const MetaInstance* data = isMetaDevice(*m) ? m->metaAt("") : nullptr;
+      if (generates(*m) || (data != nullptr && data->hasLanes()) || (isValueDevice(*m) && (laneOffsetMask(*m) != 0 || laneSpread(*m).on)))
+        tops.insert(top.at(m->id.value));
+      if (isValueDevice(*m) && (laneOffsetMask(*m) != 0 || laneSpread(*m).on)) controls.insert(m->id.value);
+    }
+    for (bool grew = true; grew && !all;) {
+      grew = false;
+      for (const Wire& w : wiresOf(p_)) {
+        if (w.toMixer() || w.toRecordInput() || !w.to.valid()) continue;
+        const bool lanes = widths_.of(w.id) != 0;
+        if (w.to == gid) {
+          all = all || (lanes && w.param != kGroupOutPort);
+          continue;
+        }
+        const auto to = top.find(w.to.value);
+        if (to == top.end() || (tops.count(to->second) != 0 && (controls.count(w.to.value) != 0 || !isValueDevice(*byId_.at(w.to.value).first)))) continue;
+        const bool in = w.from == gid && w.port == kGroupInPort;
+        const auto from = w.fromNoteSource() || w.fromMixerOut() ? top.end() : top.find(w.from.value);
+        // (behind an analyser, which hears every lane, a block reads what drives it: per lane)
+        if (from != top.end() ? tops.count(from->second) != 0 || analyserType(*byId_.at(w.from.value).first) != nullptr : lanes && !in) {
+          grew = tops.insert(to->second).second || grew;
+          if (isValueDevice(*byId_.at(w.to.value).first)) grew = controls.insert(w.to.value).second || grew;
+        }
+      }
+    }
+    std::unordered_set<uint32_t> found;
+    for (const auto& [m, t] : top)
+      if (all || tops.count(t) != 0) found.insert(m);
+    for (const Device* m : members)
+      if (!all && isValueDevice(*m) && controls.count(m->id.value) == 0) sameControls_.insert(m->id.value);
+    return found;
+  }
+
   void makeGroup(uint32_t gi) {
     Group& g = groups_[gi];
     const Device& gd = *g.device;
@@ -237,9 +300,13 @@ private:
     // The members: instance 0 is the document's blocks (those directly in the group move into its instance group),
     // instance k a copy of every block that is not shared.
     const std::vector<const Device*> members = groupMembersDeep(g.track->devices, gd.id);
+    const std::unordered_set<uint32_t> laned = laneMembers(g, members);
     for (const Device* m : members) {
       where_.emplace(m->id.value, gi);
-      roles_.emplace(m->id.value, isValueDevice(*m) ? Role::Control : analyserType(*m) != nullptr ? Role::Analyser : Role::Cloned);
+      roles_.emplace(m->id.value, isValueDevice(*m)                    ? Role::Control
+                                  : analyserType(*m) != nullptr        ? Role::Analyser
+                                  : laned.count(m->id.value) != 0      ? Role::Cloned
+                                                                       : Role::Same);
     }
     for (const Device* m : members) {
       if (m->group == gd.id) {
@@ -282,6 +349,7 @@ private:
         const bool main = w.port.empty() || (t != nullptr && w.port == t->outputs.front().name);
         return main ? End{static_cast<uint8_t>(SK::Analyser), it->second} : End{static_cast<uint8_t>(SK::Outside)};
       }
+      case Role::Same: return End{static_cast<uint8_t>(SK::Same), it->second};
       case Role::Cloned: break;
     }
     return End{static_cast<uint8_t>(SK::Cloned), it->second};
@@ -296,13 +364,15 @@ private:
     switch (roles_.at(w.to.value)) {
       case Role::Control: return End{static_cast<uint8_t>(TK::Control), it->second};
       case Role::Analyser: return End{static_cast<uint8_t>(TK::Analyser), it->second};
+      case Role::Same: return End{static_cast<uint8_t>(TK::Same), it->second};
       case Role::Cloned: break;
     }
     return End{static_cast<uint8_t>(TK::Cloned), it->second};
   }
 
-  // A control that is one value for every lane: no lane value, no cable into it.
+  // A control that is one value for every lane: no lane value, no cable into it (or none that differs: laneMembers).
   bool plain(const Device& v) const {
+    if (sameControls_.count(v.id.value) != 0) return true;
     return hasIn_.count(v.id.value) == 0 && laneOffsetMask(v) == 0 && !laneSpread(v).on;
   }
   // Lane k of the source side of `s`, a cable from inside group `e.g` (not an analyser's).
@@ -327,6 +397,7 @@ private:
           }
         return out(it->second[k]);
       }
+      case SK::Same:
       case SK::Outside:
       case SK::Analyser: break;
     }
@@ -437,6 +508,7 @@ private:
     // of the instances their lanes packed (N stereo lanes).
     Wire x = w;
     if (sk == SK::Cloned) setSrc(x, gather(w, s.g));
+    else if (tk == TK::Same && sk == SK::In && s.g == t.g) setSrc(x, laneSrc(w, s, 0));  // (every lane's pair is the same)
     wires_.push_back(std::move(x));
   }
 
@@ -448,7 +520,7 @@ private:
   std::unordered_map<uint32_t, std::pair<const Device*, const Track*>> byId_;
   std::unordered_map<uint32_t, uint32_t> where_;  // a replicated group or a block inside it → groups_
   std::unordered_map<uint32_t, Role> roles_;
-  std::unordered_set<uint32_t> hasIn_;
+  std::unordered_set<uint32_t> hasIn_, sameControls_;
   std::unordered_map<uint32_t, DevicePtr> replaced_;             // document blocks that change (by id)
   std::unordered_map<uint32_t, std::vector<DevicePtr>> tracks_;  // track id → the blocks added to it
   std::vector<Wire> wires_;

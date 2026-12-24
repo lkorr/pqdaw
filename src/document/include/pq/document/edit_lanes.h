@@ -26,6 +26,12 @@ namespace pq::doc::ops {
 // SL.1: the cable's KIND stays (`module`'s kLaneStereoSetting; every module set takes it with the N): on a cable of
 // stereo lanes N is 2, 4 or 8 — 16 is refused ("a cable of stereo lanes has 2, 4 or 8 lanes (16 channels)").
 EditResult setLaneCount(const Project& p, IdSource& ids, DeviceId module, uint32_t lanes);
+// BR25.A2: lane cable `cable` (in `p` already) goes into a Merge, an Unpack or a Matrix whose lanes were NEVER SET (still the 8 mono
+// lanes every one is made with, no other cable into it): that module, and every one like it further on its cable, takes the N and the
+// kind the cable has. Refused, so that the caller leaves everything as it is, when something would go or stop working for it: a
+// cable on a lane that goes, a lane offset, spread, lane data or automation of one; another module there with an N of its own (set by
+// hand, or a Lanes / Pack / Spread, which MAKES its lanes); a cable or a module refused after it that was not before.
+EditResult takeLaneShape(const Project& p, IdSource& ids, WireId cable);
 // SL.1 (docs/plans/SL.md; pq/document/lanes.h "STEREO LANES"): the KIND of the lane cable of `module` (a Lanes, Merge,
 // Unpack, Pack, Matrix or Spread group) — stereo lanes (lane k = the channel pair 2k, 2k + 1) or mono lanes — set for
 // EVERY module with an N on that cable (lanes.h laneCableModules) in one undo step, as setLaneCount sets N: each

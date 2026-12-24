@@ -272,10 +272,10 @@ std::shared_ptr<const Cables> cablesOf(const Project& p00, const graph::PatchLib
       estimated = true;
       if (!lanes0.replicated.empty()) {
         Project made;
-        if (lanes0.conflicts.empty() && replicateLanes(b0, lanes0, made, c->replicas)) {
+        if (lanes0.conflicts.empty() && lanes0.refused.empty() && replicateLanes(b0, lanes0, made, c->replicas)) {
           c->base = std::move(made);
           estimated = false;  // (the estimate of the project as lowered: below)
-        } else if (lanes0.conflicts.empty()) {
+        } else if (lanes0.conflicts.empty() && lanes0.refused.empty()) {
           lanes0 = laneWidths(b0, false);
         }
       }
@@ -3122,8 +3122,10 @@ struct Build {
     PortRef frames, wet;
     uint32_t mix = 0;            // the Mix block's lowered index
     uint16_t lanes = 0;          // BR25.A: the dry is a lane cable of so many channels, the wet is not: merged
+    uint16_t fan = 0;            // BR25.A2: the wet is one, the dry is stereo: given to the lanes
   };
   std::vector<MixPass> mixPass;
+  std::vector<PortRef> laneIndex;  // BR25.A2: the constants 0, 1, 2 … (lanesTwice)
   void wireEnd(WireId w, PortRef from, NodeIndex to, uint32_t entity) {
     if (wireEnds != nullptr && w.valid() && from.node != graph::kNone && to != graph::kNone)
       wireEnds->push_back(WireEnd{w, graphTrack, ir.idOf(from.node).value, ir.idOf(to).value, entity});
@@ -3153,6 +3155,24 @@ PortRef fanOut(Build& b, PortRef x, uint16_t channels, uint32_t idL, uint32_t id
     ins.push_back(ear == LaneEar::Left ? l : ear == LaneEar::Right ? r : mid);
   }
   return b.ir.atom("pack", std::span<const PortRef>(ins), idPack, static_cast<uint16_t>(ins.size()));
+}
+// BR25.A2 (lanes.h LaneWidths::fanned): the same with ids from the pool of stateless nodes; and `x`, the N mono lanes of cable
+// `w`, as N stereo lanes: lane k on 2k and 2k + 1 (aliases).
+PortRef fanOut(Build& b, PortRef x, uint16_t channels) {
+  const uint32_t l = b.ir.pooledId(), r = b.ir.pooledId(), mid = b.ir.pooledId(), all = b.ir.pooledId();
+  return fanOut(b, x, channels, l, r, mid, all);
+}
+PortRef lanesTwice(Build& b, PortRef x, WireId w) {
+  std::vector<PortRef> both;
+  const uint32_t n = b.lib->cables->lanes.of(w);
+  both.reserve(2 * n);
+  for (uint32_t k = 0; k < n; ++k) {
+    if (b.laneIndex.size() == k) b.laneIndex.push_back(k == 0 ? b.c0() : k == 1 ? b.c1() : b.ir.literal(static_cast<double>(k)));
+    const PortRef lane = b.ir.atom("channel", {x, b.laneIndex[k]}, b.ir.pooledId());
+    both.push_back(lane);
+    both.push_back(lane);
+  }
+  return b.ir.atom("pack", std::span<const PortRef>(both), b.ir.pooledId(), static_cast<uint16_t>(both.size()));
 }
 uint16_t Build::mergeOf(WireId w) const noexcept {
   return lib != nullptr && lib->cables != nullptr && !lib->cables->lanes.merged.empty() ? lib->cables->lanes.mergeOf(w) : uint16_t{0};
@@ -3336,7 +3356,10 @@ void mixDevice(Build& b, uint32_t k) {
   m.wet = outOf(b, k, 0);
   m.frames = b.ir.konst(0.0, b.ir.pooledId());
   m.mix = mix;
-  if (b.lib != nullptr && b.lib->cables != nullptr) m.lanes = b.lib->cables->lanes.narrowOf(d.device->id);
+  if (b.lib != nullptr && b.lib->cables != nullptr) {
+    m.lanes = b.lib->cables->lanes.narrowOf(d.device->id);
+    m.fan = b.lib->cables->lanes.widenOf(d.device->id);
+  }
   const PortRef dry = b.ir.atom("latency", {kPending, m.frames}, nodeIdFor(NodeRole::Device, id, kDMixDry));
   const PortRef diff = b.ir.atom("sub", {m.wet, dry}, nodeIdFor(NodeRole::Device, id, kDMixSub));
   const PortRef out = b.ir.atom("muladd", {diff, kPending, dry}, nodeIdFor(NodeRole::Device, id, kDMixOut));
@@ -3359,7 +3382,8 @@ void finishMixes(Build& b) {
   }
   for (size_t i = 0; i < b.mixPass.size(); ++i) {
     const Build::MixPass& m = b.mixPass[i];
-    const PortRef in = src[i].node == graph::kNone ? b.c0() : m.lanes != 0 ? mergeLanes(b, src[i], m.lanes, b.ir.pooledId()) : src[i];
+    PortRef in = src[i].node == graph::kNone ? b.c0() : m.lanes != 0 ? mergeLanes(b, src[i], m.lanes, b.ir.pooledId()) : src[i];
+    if (src[i].node != graph::kNone && m.fan != 0) in = fanOut(b, in, m.fan);
     p.connect(in, PortRef{m.dry, 0});
     p.connect(outOf(b, m.mix, 0), PortRef{m.out, 1});
     graph::AlignSet set;
@@ -3564,9 +3588,10 @@ PortRef effectCall(Build& b, uint32_t k, PortRef x, uint16_t& width) {
   // takes a mid has a fixed width and is never fanned into.)
   if (x.node != graph::kNone && haveIn && b.path != nullptr)
     if (const int32_t i = b.path->indexOf(d.device->id); i >= 0 && static_cast<size_t>(i) < b.path->links.size())
-      if (const uint16_t fan = b.fanOf(b.path->links[static_cast<size_t>(i)]); fan != 0)
-        x = fanOut(b, x, fan, nodeIdFor(NodeRole::Device, id, 2), nodeIdFor(NodeRole::Device, id, 3), nodeIdFor(NodeRole::Device, id, 4),
-                   nodeIdFor(NodeRole::Device, id, 5));
+      if (const WireId link = b.path->links[static_cast<size_t>(i)]; b.fanOf(link) != 0)
+        x = b.laneCable(link) ? lanesTwice(b, x, link)
+                              : fanOut(b, x, b.fanOf(link), nodeIdFor(NodeRole::Device, id, 2), nodeIdFor(NodeRole::Device, id, 3),
+                                       nodeIdFor(NodeRole::Device, id, 4), nodeIdFor(NodeRole::Device, id, 5));
   const graph::NodeIndex c = callDevice(b.ir, d, b.wp);
   b.calls[k] = c;
   // TMM.10-fix1: a device without an audio `in` (an unplugged chain meta device) takes nothing: the signal so far ends
@@ -4033,6 +4058,8 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
       // FD.2 (lower.h "Lane cables"): a lane cable into a control on its own track: every lane (the control is per lane;
       // across tracks the wire carries its first lane, as a stereo one its left); a stereo one into a stereo control.
       s = from();
+      if (const uint16_t fan = b.fanOf(w.wire->id); fan != 0)  // BR25.A2 (pooled ids: a depth cable has its scale in the mid slots)
+        s = b.laneCable(w.wire->id) ? lanesTwice(b, s, w.wire->id) : fanOut(b, s, fan);
     } else {
       s = ir.atom("channel", {from(), b.c0()}, wid(w, kWChannel));
     }
@@ -4101,7 +4128,9 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
     // BR.Z2 (lower.h "Lane cables" FAN): a stereo cable into an input where lanes are expected: fanned out, last (its
     // z⁻¹ and its alignment run on two channels). The mid slots are free: a block that takes a mid is never fanned into.
     if (w.input && !w.toMixer && !w.toRecord && src.node != graph::kNone)
-      if (const uint16_t fan = b.fanOf(w.wire->id); fan != 0) src = fanOut(b, src, fan, wid(w, kWMidL), wid(w, kWMidR), wid(w, kWMidAdd), wid(w, kWMid));
+      if (const uint16_t fan = b.fanOf(w.wire->id); fan != 0)
+        src = b.laneCable(w.wire->id) ? lanesTwice(b, src, w.wire->id)
+                                      : fanOut(b, src, fan, wid(w, kWMidL), wid(w, kWMidR), wid(w, kWMidAdd), wid(w, kWMid));
     return src;
   };
   // TX.patching: wires into INPUTS (model.h "Modulation wires", the Add law): the input reads what it read before (the
@@ -5762,10 +5791,13 @@ std::shared_ptr<const Cables> cables = cablesOf(frozenDoc ? *frozenDoc : in, o.l
   // project whose lane cables agree pays nothing).
   std::vector<WireId> kindCut;
   std::optional<Project> agreed;
-  if (!cables->lanes.conflicts.empty()) {
-    kindCut = cables->lanes.conflicts;
+  std::vector<WireId> controlCut;  // BR25.A2: LaneWidths::refused, in the same way
+  if (!cables->lanes.conflicts.empty() || !cables->lanes.refused.empty()) {
+    controlCut = cables->lanes.refused;
+    for (const WireId w : cables->lanes.conflicts)
+      if (!std::binary_search(controlCut.begin(), controlCut.end(), w)) kindCut.push_back(w);
     const Project& had = frozenDoc ? *frozenDoc : in;
-    WireList rest = wiresOf(had).without([&](const Wire& w) { return std::binary_search(kindCut.begin(), kindCut.end(), w.id); });
+    WireList rest = wiresOf(had).without([&](const Wire& w) { return std::binary_search(kindCut.begin(), kindCut.end(), w.id) || std::binary_search(controlCut.begin(), controlCut.end(), w.id); });
     agreed.emplace(had);
     agreed->wires = rest.empty() ? nullptr : std::make_shared<const WireList>(std::move(rest));
     cables = cablesOf(*agreed, o.library, o.devices);
@@ -5790,10 +5822,11 @@ PortDeps deps(lib->lib);
 const WirePlan wp = planWires(q, pl, devs, deps, lib);  // T4.7
 const OsRegions os = oversampledGroups(q);  // TX.group-oversample
 out.wires = withLinks(wp.states, *cables, pl);
-  if (!cut.empty() || !fz.dropped.empty() || !kindCut.empty()) {  // WI.2: the cut wires, Refused / Type; FZ.1: the frozen ones, Inactive
+  if (!cut.empty() || !fz.dropped.empty() || !kindCut.empty() || !controlCut.empty()) {  // WI.2: the cut wires, Refused / Type; FZ.1: the frozen ones, Inactive
     for (const WireId w : cut) out.wires.push_back(WireState{w, WireStatus::Refused, WireRefusal::Type});
     for (const WireId w : fz.dropped) out.wires.push_back(WireState{w, WireStatus::Inactive});
     for (const WireId w : kindCut) out.wires.push_back(WireState{w, WireStatus::Refused, WireRefusal::LaneKind});  // SL.1
+    for (const WireId w : controlCut) out.wires.push_back(WireState{w, WireStatus::Refused, WireRefusal::LaneControl});  // BR25.A2
     std::sort(out.wires.begin(), out.wires.end(), [](const WireState& a, const WireState& b) { return a.id < b.id; });
   }
   out.frozenKeep = std::move(fz.keep);

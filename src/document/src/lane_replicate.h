@@ -31,6 +31,10 @@
 //                   Phase Scope, the Spectrum …): every lane's signal is wired into the one engine — cables into one
 //                   input add: it shows the SUM of the lanes — and what read its output reads, per lane, what drives
 //                   its input.
+//   what no lane reaches  (BR25.A2) when the lanes are only on the group's controls, In is one signal for every lane: a member that no
+//                   control with lanes and no lane cable reaches, and that neither makes a signal of its own (noise, an
+//                   oscillator) nor reads one that does, gives every lane the same. It is played once, in instance 0, and every
+//                   instance reads it: a Convolution Reverb with eight lanes on Low Cut has one convolution and eight cuts.
 // CABLES ACROSS THE GROUP'S EDGE:
 //   into a block of the instances   a cable of the SAME N stereo lanes from the group's own track is split like In (lane k
 //                                   to instance k: a lane cable as a sidechain); any other cable goes to every instance

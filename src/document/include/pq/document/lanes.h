@@ -144,6 +144,11 @@ struct LaneWidths {
   // cables' sources in device and wire order). The lowering leaves these out — Refused / LaneKind (lower.h "Lane
   // cables") — and the kinds here are those of the project without them.
   std::vector<WireId> conflicts;
+  // BR25.A2: the lane cables into a CONTROL (sorted by wire id) of a module that would have to run once per lane for them
+  // (`replicated` below) and cannot: it holds a hosted plugin, there are more than 8 lanes, its lane cables have different
+  // numbers of lanes, or the lanes are made inside it. Left out by the lowering like `conflicts` (Refused / LaneControl);
+  // the widths here are those of the project without them.
+  std::vector<WireId> refused;
   // BOUND GROUPS (sorted by device id): the groups whose main input gets a cable their inside cannot take, with the
   // width N that input takes — the lowering has such a group play its input-bound variant (model.h
   // groupInWidthPatchText), so the compiler refuses the cable where the user sees it (the group's own input) instead of
@@ -190,6 +195,10 @@ struct LaneWidths {
   // are merged inside it): the dry signal of their Mix is merged as well (lower.h "Group Mix").
   std::vector<std::pair<DeviceId, uint16_t>> narrowed;
   uint16_t narrowOf(DeviceId group) const noexcept;  // W, or 0
+  // BR25.A2: the other way round: the switched-on groups with a Mix (sorted) whose main input is one stereo signal while their
+  // output has W channels (lanes on a Saturator's Drive): the dry signal of the Mix is given to the lanes as in `fanned`.
+  std::vector<std::pair<DeviceId, uint16_t>> widened;
+  uint16_t widenOf(DeviceId group) const noexcept;  // W, or 0
   // BR.Z2 (user 2026-12-07 "it should just auto convert … depending on the topology"; reverses FD.9's refusal): FANNED
   // cables (sorted by wire id) with the width W in channels they are fanned out to — a STEREO cable (estimated 2
   // channels; from its own track or another) into a signal input where W > 2 channels are expected (BR22.E: any W, and a lane module of 1 lane):
@@ -202,8 +211,12 @@ struct LaneWidths {
   // makes of a stereo signal (mono lanes: by laneEar; stereo lanes: the pair on every lane); a
   // MONO cable needs nothing (the compiler broadcasts it). No op is scheduled for it (`pack` / `channel` are aliases).
   // The cable itself stays a plain one (not in `wide`). Not fanned: a cable into a control (its first channel, as
-  // before), into a `pack` input or a fixed-width engine. Two lane cables of different widths meeting are refused as
+  // before; BR25.A2: but into one that takes left and right, kValueStereoSetting, beside lanes: an Auto Filter's stereo LFO on the
+  // Frequency with lanes), into a `pack` input or a fixed-width engine. Two lane cables of different widths meeting are refused as
   // before.
+  // BR25.A2: also (and those are in `wide`) cables of N MONO lanes given to N STEREO lanes, W = 2N, lane k on both channels of
+  // lane k: into a control of a module that runs on N stereo lanes (lane k's value: no conflict of kinds), and into the main input of
+  // one that runs once per lane for the N lanes on its controls (`replicated`).
   std::vector<std::pair<WireId, uint16_t>> fanned;
   uint16_t fanOf(WireId w) const noexcept;  // W, or 0: not fanned
   // SL.3 (docs/plans/SL.md "Every stereo-bound module runs per stereo lane"; lower.h "Replicated groups"): REPLICATED
@@ -214,6 +227,14 @@ struct LaneWidths {
   // as wide as what reaches it and of the same kind (it is ON the lane cable: `on`, lane mask, lane tabs), and the
   // estimate of the cables INSIDE it is the lane cable's wherever In's signal is passed on (2N channels: N instances of
   // a stereo signal). A group inside a replicated group may be listed too (the lowering replicates the outermost).
+  // BR25.A2 (ticket 2026-12-23_23-39-19): LANES ON A CONTROL do the same to such a module when they reach the place where it
+  // takes left and right apart: a `pack` inside it that puts the two sides together again (a Utility's Gain: N lefts,
+  // then N rights would come out, which is no order of lanes) or a `channel` pick (one lane of the N would be heard). It then
+  // runs once per lane, run k with lane k's value (a cable of N mono or N stereo lanes), and gives N stereo lanes. Its main
+  // input: a stereo signal goes to every run, N mono lanes to run k as its signal (both in `fanned`: 2N). A module
+  // whose lanes meet no such place (the Compressor, the Saturator) runs once, on N channels.
+  // Lanes on a group's own Mix (lower.h "Group Mix") do it too, in any group whose output is one stereo signal: dry and wet are
+  // the same for every lane, only their share is not.
   std::vector<std::pair<DeviceId, uint16_t>> replicated;
   uint16_t replicatedOf(DeviceId group) const noexcept;  // N, or 0: not replicated
   // FD.5 (lane mask, below): the modules ON A LANE CABLE (sorted by device id) with its lane count N — a switched-on
@@ -452,6 +473,10 @@ LaneRefusalCable laneRefusalCable(const Project& p, const LaneWidths& widths, Wi
 // SL.1: the reason on a cable of LaneWidths::conflicts.
 inline constexpr std::string_view kLaneKindRefusal =
     "Mono lanes meet stereo lanes here: give the whole lane cable one kind (Stereo | Mono on a Matrix)";
+// BR25.A2: the reason on a cable of LaneWidths::refused.
+inline constexpr std::string_view kLaneControlRefusal =
+    "This module works on left and right, so lanes on its knobs run it once per lane: that takes at most 8 lanes, the same "
+    "number on all its lane cables, lanes from outside the module, and no plugin or lanes of its own inside it";
 // BR20.B: the status when a cable carrying a note's Hz (wire_depth.h carriesNoteHz) goes into a Matrix.
 inline constexpr std::string_view kMatrixPitchHint =
     "A Matrix mixes lanes (an orthogonal mix with a \xC2\xB1" "1 guard): it does not split a note's pitch. For unison use Lanes "

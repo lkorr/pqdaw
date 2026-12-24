@@ -13,6 +13,9 @@
 //   compiled    the compiler, which refused these cables, takes each of them, straight into the mixer too; a sample costs as
 //               many operations as with the Merge put there by hand
 //   refused     a lane module set to another number, two counts at one block, a block that computes on one channel
+// BR25.A2 (lanes.h "REPLICATED GROUPS"; the end of this file): N lanes on a CONTROL of a module that takes left and right apart run it
+// once per lane (every such module of a list, both kinds, chains, loops, by way of a control inside, its Mix), or are refused
+// with a reason; a Merge, an Unpack or a Matrix nobody has set or used takes the number of lanes of the cable wired into it.
 #include <doctest/doctest.h>
 
 #include <map>
@@ -441,4 +444,416 @@ TEST_CASE("BR25.A what stays refused: a lane module set to another number, two c
   CHECK(laneRefusal("width mismatch: ch(3) into stereo input 'x' of 'd3'", c) == "3 lanes into a module set to 2 lanes: set its lane count to 3");
   CHECK(laneRefusal("width mismatch: ch(3) into mono input 'x' of 'd3' (atom widen, #5)", {}) ==
         "3 lanes into a mono input: take one of them first (an Unpack module)");
+}
+
+// ---- BR25.A2: lanes on a CONTROL of a module that takes left and right apart (lanes.h LaneWidths::replicated, refused) ------
+
+namespace {
+
+// `in` (invalid: nothing) → the module `key`; `lanes` → its control `knob`; the module → its track's mixer.
+struct Driven {
+  DeviceId module, control;
+  WireId in, lanes, out;
+};
+Driven driven(Doc& d, std::string_view key, std::string_view knob, DeviceId in, DeviceId lanes) {
+  Driven x;
+  x.module = d.module(key);
+  x.control = test_blocks::member(d.doc(), x.module, std::string(knob));
+  REQUIRE(x.control.valid());
+  if (in.valid()) x.in = d.wire(in, kMainPort, x.module, kMainPort);
+  x.lanes = d.wire(lanes, kMainPort, x.control, kValueParam);
+  Wire end;
+  end.from = x.module, end.mixer = d.track;
+  x.out = d.add(std::move(end));
+  return x;
+}
+WireRefusal refusalOf(const LoweredProject& low, WireId w) {
+  for (const WireState& s : low.wires)
+    if (s.id == w && s.status == WireStatus::Refused) return s.reason;
+  return WireRefusal::None;
+}
+constexpr LaneShape kThree{3, true};
+
+}  // namespace
+
+TEST_CASE("BR25.A2 lanes on a control: a module that takes left and right apart runs once per lane") {
+  for (const auto& [key, knob] : {std::pair{"utility", "Gain"}, {"utility", "Balance"}, {"stereo_imager", "Wide"}, {"convolution", "Low Cut"}, {"auto_pan", "Amount"}}) {
+    CAPTURE(key);
+    CAPTURE(knob);
+    Doc d;
+    const DeviceId pack = d.lanes(LaneModule::Pack, 3), stereo = d.module("utility");
+    const Driven x = driven(d, key, knob, stereo, pack);
+    const LaneWidths w = laneWidths(d.doc());
+    CHECK(w.replicatedOf(x.module) == 3);
+    CHECK(w.onShape(x.module) == kThree);
+    CHECK(w.shapeOf(x.lanes) == LaneShape{3, false});  // (the cable is what it was)
+    CHECK(w.fanOf(x.lanes) == 6);
+    CHECK(w.fanOf(x.in) == 6);
+    CHECK(w.shapeOf(x.out) == kThree);
+    CHECK(w.mergeOf(x.out) == 6);
+    CHECK(w.conflicts.empty());
+    CHECK(w.refused.empty());
+    CHECK(refusalOf(d.lowered(), x.lanes) == WireRefusal::None);
+    const Compiled c = compiled(d);
+    CHECK_MESSAGE(c.error.empty(), c.error);
+  }
+  // Modules that do not: once, on three channels, as before.
+  for (const auto& [key, knob] : {std::pair{"saturator", "Drive"}, {"compressor", "Threshold"}}) {
+    CAPTURE(key);
+    Doc d;
+    const DeviceId pack = d.lanes(LaneModule::Pack, 3), stereo = d.module("utility");
+    const Driven x = driven(d, key, knob, stereo, pack);
+    const LaneWidths w = laneWidths(d.doc());
+    CHECK(w.replicated.empty());
+    CHECK(w.shapeOf(x.out) == LaneShape{3, false});
+    CHECK(w.fanOf(x.lanes) == 0);
+    CHECK(compiled(d).error.empty());
+  }
+}
+
+TEST_CASE("BR25.A2 what the main input gets: nothing, as many mono or stereo lanes, another number; lanes of either kind on the control") {
+  for (const bool kind : {false, true})
+    for (const int in : {0, 1, 2}) {
+      CAPTURE(kind);
+      CAPTURE(in);
+      Doc d;
+      const DeviceId lanes = d.lanes(LaneModule::Pack, 3, kind);
+      const DeviceId from = in == 0 ? DeviceId{} : d.lanes(LaneModule::Pack, 3, in == 2);
+      const Driven x = driven(d, "utility", "Gain", from, lanes);
+      const LaneWidths w = laneWidths(d.doc());
+      CHECK(w.replicatedOf(x.module) == 3);
+      CHECK(w.shapeOf(x.out) == kThree);
+      if (in != 0) CHECK(w.mergeOf(x.in) == 0);
+      if (in != 0) CHECK(w.fanOf(x.in) == (in == 1 ? 6 : 0));  // mono lane k: run k's signal
+      CHECK(w.conflicts.empty());
+      CHECK(w.refused.empty());
+      const Compiled c = compiled(d);
+      CHECK_MESSAGE(c.error.empty(), c.error);
+    }
+  {  // four lanes at the input, three on the control: the control's cable is refused, the input is merged as without it
+    Doc d;
+    const DeviceId lanes = d.lanes(LaneModule::Pack, 3), four = d.lanes(LaneModule::Pack, 4);
+    const Driven x = driven(d, "utility", "Gain", four, lanes);
+    const LaneWidths w = laneWidths(d.doc());
+    CHECK(w.refused == std::vector<WireId>{x.lanes});
+    CHECK(w.replicated.empty());
+    CHECK(w.mergeOf(x.in) == 4);
+    CHECK(w.of(x.out) == 0);
+    CHECK(refusalOf(d.lowered(), x.lanes) == WireRefusal::LaneControl);
+    CHECK(compiled(d).error.empty());
+  }
+}
+
+TEST_CASE("BR25.A2 the lanes go on: the next module runs per lane; the same mono lanes on its control are no conflict; a loop settles") {
+  for (const auto& [key, knob] : {std::pair{"saturator", "Drive"}, {"utility", "Gain"}, {"stereo_imager", "Wide"}, {"compressor", "Threshold"}})
+    for (const bool also : {false, true}) {
+      CAPTURE(key);
+      CAPTURE(also);
+      Doc d;  // (no module of the project is set to stereo lanes: the kind starts at the first Utility)
+      const DeviceId lanes = d.lanes(LaneModule::Pack, 3), stereo = d.module("utility"), next = d.module(key);
+      const Driven x = driven(d, "utility", "Gain", stereo, lanes);
+      const WireId mid = d.wire(x.module, kMainPort, next, kMainPort);
+      const WireId control = also ? d.wire(lanes, kMainPort, test_blocks::member(d.doc(), next, knob), kValueParam) : WireId{};
+      Wire end;
+      end.from = next, end.mixer = d.track;
+      const WireId out = d.add(std::move(end));
+      const LaneWidths w = laneWidths(d.doc());
+      CHECK(w.shapeOf(mid) == kThree);
+      CHECK(w.shapeOf(out) == kThree);
+      CHECK(w.onShape(next) == kThree);
+      CHECK(w.replicatedOf(next) == (std::string_view(key) == "saturator" ? 0 : 3));
+      if (also) CHECK(w.fanOf(control) == 6);
+      CHECK(w.conflicts.empty());
+      CHECK(w.refused.empty());
+      const Compiled c = compiled(d);
+      CHECK_MESSAGE(c.error.empty(), c.error);
+    }
+  for (const bool through : {false, true}) {  // its own output on the same Gain, straight or through a Saturator
+    CAPTURE(through);
+    Doc d;
+    const DeviceId lanes = d.lanes(LaneModule::Pack, 3), stereo = d.module("utility"), sat = d.module("saturator");
+    const Driven x = driven(d, "utility", "Gain", stereo, lanes);
+    if (through) d.wire(x.module, kMainPort, sat, kMainPort);
+    const WireId back = d.wire(through ? sat : x.module, kMainPort, x.control, kValueParam);
+    const LaneWidths w = laneWidths(d.doc());
+    CHECK(w.replicatedOf(x.module) == 3);
+    CHECK(w.shapeOf(x.out) == kThree);
+    CHECK(w.shapeOf(back) == kThree);
+    CHECK(w.refused.empty());
+    const Compiled c = compiled(d);
+    CHECK_MESSAGE(c.error.empty(), c.error);
+  }
+}
+
+TEST_CASE("BR25.A2 the lanes come by way of another control or of a module inside; a stereo cable beside them on a control for both sides") {
+  {  // a control of the module drives its Gain (a macro inside it): the lanes on the first are the reason
+    Doc d;
+    const DeviceId pack = d.lanes(LaneModule::Pack, 3), stereo = d.module("utility");
+    const Driven x = driven(d, "utility", "Balance", stereo, pack);
+    (void)d.wire(x.control, kValueOutput, test_blocks::member(d.doc(), x.module, "Gain"), kValueParam);
+    const LaneWidths w = laneWidths(d.doc());
+    CHECK(w.replicatedOf(x.module) == 3);
+    CHECK(w.refused.empty());
+    CHECK(compiled(d).error.empty());
+  }
+  // the Auto Filter: lanes on its Envelope Follower's EQ switch (which runs per lane first) reach the cutoffs of its two sides
+  for (const char* knob : {"EQ On", "Sidechain", "Attack"}) {
+    CAPTURE(knob);
+    Doc d;
+    const DeviceId pack = d.lanes(LaneModule::Pack, 3), stereo = d.module("utility");
+    const Driven x = driven(d, "auto_filter", knob, stereo, pack);
+    const LaneWidths w = laneWidths(d.doc());
+    CHECK(w.replicatedOf(x.module) == 3);
+    CHECK(w.shapeOf(x.out) == kThree);
+    const Compiled c = compiled(d);
+    CHECK_MESSAGE(c.error.empty(), c.error);
+  }
+  {  // Its Frequency takes the LFO's two sides: given to the lanes, as Q does it once, on three channels
+    Doc d;
+    const DeviceId pack = d.lanes(LaneModule::Pack, 3), stereo = d.module("utility");
+    const Driven x = driven(d, "auto_filter", "Frequency", stereo, pack);
+    const LaneWidths w = laneWidths(d.doc());
+    CHECK(w.replicated.empty());
+    CHECK(w.shapeOf(x.out) == LaneShape{3, false});
+    const Compiled c = compiled(d);
+    CHECK_MESSAGE(c.error.empty(), c.error);
+  }
+}
+
+TEST_CASE("BR25.A2 lanes on the Mix: a stereo module runs per lane, a stereo dry signal is given to the lanes of the wet") {
+  auto mixOf = [](const Doc& d, DeviceId m) { return test_blocks::member(d.doc(), m, "Mix"); };
+  for (const char* key : {"utility", "stereo_imager"}) {  // stereo dry and wet
+    CAPTURE(key);
+    Doc d;
+    const DeviceId pack = d.lanes(LaneModule::Pack, 3), stereo = d.module("utility");
+    const Driven x = driven(d, key, "Mix", stereo, pack);
+    const LaneWidths w = laneWidths(d.doc());
+    CHECK(w.replicatedOf(x.module) == 3);
+    CHECK(w.shapeOf(x.out) == kThree);
+    CHECK(w.refused.empty());
+    CHECK(compiled(d).error.empty());
+  }
+  {  // three lanes come out of the module already: its Mix gives each its share, the stereo dry signal goes to them
+    Doc d;
+    const DeviceId pack = d.lanes(LaneModule::Pack, 3), stereo = d.module("utility");
+    const Driven x = driven(d, "saturator", "Drive", stereo, pack);
+    (void)d.edit(ops::setGroupMix(d.doc(), d.store.ids(), x.module, 0.5));
+    const LaneWidths w = laneWidths(d.doc());
+    CHECK(w.replicated.empty());
+    CHECK(w.widenOf(x.module) == 3);
+    CHECK(compiled(d).error.empty());
+    REQUIRE(mixOf(d, x.module).valid());
+    (void)d.wire(pack, kMainPort, mixOf(d, x.module), kValueParam);
+    CHECK(laneWidths(d.doc()).replicated.empty());
+    CHECK(compiled(d).error.empty());
+  }
+  {  // another number of lanes than the module's: refused at the Mix, the rest plays
+    Doc d;
+    const DeviceId pack = d.lanes(LaneModule::Pack, 3), stereo = d.module("utility");
+    const Driven x = driven(d, "saturator", "Drive", stereo, pack);
+    (void)d.edit(ops::setGroupMix(d.doc(), d.store.ids(), x.module, 0.5));
+    const WireId odd = d.wire(d.lanes(LaneModule::Pack, 4), kMainPort, mixOf(d, x.module), kValueParam);
+    CHECK(refusalOf(d.lowered(), odd) == WireRefusal::LaneControl);
+    CHECK(refusalOf(d.lowered(), x.lanes) == WireRefusal::None);
+    CHECK(compiled(d).error.empty());
+  }
+}
+
+TEST_CASE("BR25.A2 refused with a reason where the module cannot run per lane: too many lanes, two numbers, a plugin inside") {
+  {
+    Doc d;
+    const Driven x = driven(d, "utility", "Gain", d.module("utility"), d.lanes(LaneModule::Pack, 9));
+    CHECK(laneWidths(d.doc()).refused == std::vector<WireId>{x.lanes});
+    CHECK(refusalOf(d.lowered(), x.lanes) == WireRefusal::LaneControl);
+    CHECK(compiled(d).error.empty());
+  }
+  {  // three lanes on Gain, four on Width: one of them plays
+    Doc d;
+    const Driven x = driven(d, "utility", "Gain", d.module("utility"), d.lanes(LaneModule::Pack, 3));
+    const WireId other = d.wire(d.lanes(LaneModule::Pack, 4), kMainPort, test_blocks::member(d.doc(), x.module, "Width"), kValueParam);
+    const LaneWidths w = laneWidths(d.doc());
+    REQUIRE(w.refused.size() == 1);
+    CHECK((w.refused[0] == x.lanes || w.refused[0] == other));
+    CHECK(w.replicatedOf(x.module) == (w.refused[0] == x.lanes ? 4 : 3));
+    CHECK(refusalOf(d.lowered(), w.refused[0]) == WireRefusal::LaneControl);
+    CHECK(compiled(d).error.empty());
+  }
+  {
+    Doc d;
+    const Driven x = driven(d, "utility", "Gain", d.module("utility"), d.lanes(LaneModule::Pack, 3));
+    PluginRef ref;
+    ref.format = "vst3", ref.uid = "test", ref.name = "Test";
+    d.into(d.edit(ops::addPluginDevice(d.doc(), d.store.ids(), d.track, ref, false, ops::kOffPath)).devices.at(0), x.module);
+    CHECK(laneWidths(d.doc()).refused == std::vector<WireId>{x.lanes});
+    CHECK(refusalOf(d.lowered(), x.lanes) == WireRefusal::LaneControl);
+  }
+}
+
+TEST_CASE("BR25.A2 switched off: the lanes on its control do nothing, the module passes its input as it is (CP.8)") {
+  for (const bool wide : {false, true}) {  // a stereo signal, three stereo lanes at its input
+    CAPTURE(wide);
+    Doc d;
+    const DeviceId lanes = d.lanes(LaneModule::Pack, 3), from = wide ? d.lanes(LaneModule::Pack, 3, true) : d.module("utility");
+    const Driven x = driven(d, "utility", "Gain", from, lanes);
+    REQUIRE(d.store.dispatch(SetDeviceActive{x.module, false}).ok());
+    LaneWidths w = laneWidths(d.doc());
+    CHECK(w.replicated.empty());
+    CHECK(w.refused.empty());
+    CHECK(w.shapeOf(x.out) == (wide ? kThree : LaneShape{}));
+    Compiled c = compiled(d);
+    CHECK_MESSAGE(c.error.empty(), c.error);
+    REQUIRE(d.store.dispatch(SetDeviceActive{x.module, true}).ok());  // on again: once per lane
+    w = laneWidths(d.doc());
+    CHECK(w.replicatedOf(x.module) == 3);
+    c = compiled(d);
+    CHECK_MESSAGE(c.error.empty(), c.error);
+  }
+}
+
+TEST_CASE("BR25.A2 the lanes pulled out and put back: the module's own blocks keep their nodes (their state)") {
+  Doc d;
+  const Driven x = driven(d, "utility", "Gain", d.module("utility"), d.lanes(LaneModule::Pack, 3));
+  auto nodes = [&] {
+    std::map<uint32_t, std::string> found;  // node id → callee: every block of the document
+    for (const auto& lp : d.lowered().patches)
+      for (graph::NodeIndex i = 0; i < lp->patch.nodeCount(); ++i)
+        if (lp->patch.node(i).kind == graph::NodeKind::Subcircuit) found[lp->patch.node(i).id.value] = lp->patch.subcircuit(i).patch;
+    return found;
+  };
+  const auto with = nodes();
+  const Wire cable = *findWire(d.doc(), x.lanes);
+  REQUIRE(d.store.dispatch(RemoveWire{x.lanes}).ok());
+  CHECK(laneWidths(d.doc()).replicated.empty());
+  const auto without = nodes();
+  size_t kept = 0;
+  for (const auto& [id, callee] : without)
+    if (const auto it = with.find(id); it != with.end() && it->second == callee) ++kept;
+  CHECK(kept == without.size());
+  REQUIRE(d.store.dispatch(AddWire{cable}).ok());
+  CHECK(nodes() == with);
+}
+
+TEST_CASE("BR25.A2 a Merge, an Unpack or a Matrix at the number of lanes it was made with takes its cable's, in the same step") {
+  auto shapeOf = [](const Doc& d, DeviceId m) {
+    const Device* x = findDevice(d.doc(), m).device;
+    return LaneShape{static_cast<uint16_t>(x->setting(kLaneCountSetting)->value), laneStereoOf(*x)};
+  };
+  for (const char* key : {"merge", "unpack", "matrix"})
+    for (const LaneShape shape : {LaneShape{3, false}, LaneShape{4, true}, LaneShape{8, false}}) {
+      CAPTURE(key);
+      CAPTURE(shape.lanes);
+      Doc d;
+      const DeviceId pack = d.lanes(LaneModule::Pack, shape.lanes, shape.stereo), m = d.module(key);
+      REQUIRE(shapeOf(d, m) == LaneShape{8, false});
+      Wire w;
+      w.from = pack, w.port = std::string(kMainPort), w.to = m, w.param = std::string(kMainPort);
+      const WireId in = d.edit(ops::connect(d.doc(), d.store.ids(), w)).wires.at(0);
+      CHECK(shapeOf(d, m) == shape);
+      CHECK(shapeOf(d, pack) == shape);
+      CHECK(laneWidths(d.doc()).bound.empty());
+      CHECK(laneWidths(d.doc()).conflicts.empty());
+      CHECK(findWire(d.doc(), in) != nullptr);
+      REQUIRE(d.store.undo());
+      CHECK(shapeOf(d, m) == LaneShape{8, false});
+      CHECK(findWire(d.doc(), in) == nullptr);
+    }
+  Doc d;  // set by hand: it keeps its number, the cable is refused as before
+  const DeviceId pack = d.lanes(LaneModule::Pack, 3), merge = d.lanes(LaneModule::Merge, 4);
+  Wire w;
+  w.from = pack, w.port = std::string(kMainPort), w.to = merge, w.param = std::string(kMainPort);
+  d.edit(ops::connect(d.doc(), d.store.ids(), w));
+  CHECK(shapeOf(d, merge) == LaneShape{4, false});
+  CHECK(laneWidths(d.doc()).boundOf(merge) == 4);
+  // In use already: an Unpack whose seventh lane is wired keeps its eight (and that cable), a Merge with a cable in it as well.
+  const DeviceId unpack = d.module("unpack"), used = d.module("merge");
+  const DeviceId seventh = laneModuleInfo(d.doc(), unpack)->roles.lane.at(6);
+  const WireId out = d.wire(seventh, "out", d.module("utility"), kMainPort);
+  (void)d.wire(d.lanes(LaneModule::Pack, 8), kMainPort, used, kMainPort);
+  for (const DeviceId m : {unpack, used}) {
+    w.to = m;
+    d.edit(ops::connect(d.doc(), d.store.ids(), w));
+    CHECK(shapeOf(d, m) == LaneShape{8, false});
+  }
+  CHECK(findWire(d.doc(), out) != nullptr);
+}
+
+TEST_CASE("BR25.A2 a module that takes its cable's lanes takes the ones after it along, and nothing that is in use goes for it") {
+  auto shapeOf = [](const Doc& d, DeviceId m) {
+    const Device* x = findDevice(d.doc(), m).device;
+    return LaneShape{static_cast<uint16_t>(x->setting(kLaneCountSetting)->value), laneStereoOf(*x)};
+  };
+  auto connect = [](Doc& d, DeviceId from, DeviceId to) {
+    Wire w;
+    w.from = from, w.port = std::string(kMainPort), w.to = to, w.param = std::string(kMainPort);
+    return d.edit(ops::connect(d.doc(), d.store.ids(), w)).wires.at(0);
+  };
+  constexpr LaneShape kUnset{8, false}, kMono{3, false};
+  // A Matrix into an Unpack, neither ever set; `lane`: the Unpack's lane with a cable (kNoLane: none).
+  constexpr size_t kNoLane = 99;
+  for (const size_t lane : {kNoLane, size_t{1}, size_t{6}})
+    for (const bool stereo : {false, true}) {
+      CAPTURE(lane);
+      CAPTURE(stereo);
+      Doc d;
+      const DeviceId pack = d.lanes(LaneModule::Pack, 3, stereo), matrix = d.module("matrix"), unpack = d.module("unpack");
+      const WireId between = d.wire(matrix, kMainPort, unpack, kMainPort);
+      const WireId out = lane == kNoLane ? WireId{} : d.wire(laneModuleInfo(d.doc(), unpack)->roles.lane.at(lane), "out", d.module("utility"), kMainPort);
+      const size_t cables = wiresOf(d.doc()).size();
+      const WireId in = connect(d, pack, matrix);
+      const bool all = lane == kNoLane || (lane == 1 && !stereo);  // (another kind of lane is another jack: its cable would be made again)
+      CHECK(shapeOf(d, matrix) == (all ? LaneShape{3, stereo} : kUnset));
+      CHECK(shapeOf(d, unpack) == (all ? LaneShape{3, stereo} : kUnset));
+      CHECK(findWire(d.doc(), in) != nullptr);
+      CHECK(findWire(d.doc(), between) != nullptr);
+      if (out.valid()) CHECK(findWire(d.doc(), out) != nullptr);
+      CHECK(laneWidths(d.doc()).boundOf(matrix) == (all ? 0 : 8));  // (refused, as without this)
+      REQUIRE(d.store.undo());
+      CHECK(shapeOf(d, matrix) == kUnset);
+      CHECK(shapeOf(d, unpack) == kUnset);
+      CHECK(wiresOf(d.doc()).size() == cables);
+      if (out.valid()) CHECK(findWire(d.doc(), out) != nullptr);
+    }
+  // A lane offset on a control between them: of a lane that stays it is no hindrance, of one that would go it is.
+  for (const uint32_t lane : {1u, 6u}) {
+    CAPTURE(lane);
+    Doc d;
+    const DeviceId pack = d.lanes(LaneModule::Pack, 3), matrix = d.module("matrix"), sat = d.module("saturator"), merge = d.module("merge");
+    (void)d.wire(matrix, kMainPort, sat, kMainPort);
+    (void)d.wire(sat, kMainPort, merge, kMainPort);
+    const DeviceId drive = test_blocks::member(d.doc(), sat, "Drive");
+    d.edit(ops::setLaneParam(d.doc(), drive, lane, 0.9));
+    const uint32_t offsets = laneOffsetMask(*findDevice(d.doc(), drive).device);
+    REQUIRE(offsets == 1u << lane);
+    (void)connect(d, pack, matrix);
+    for (const DeviceId m : {matrix, merge}) CHECK(shapeOf(d, m) == (lane == 1 ? kMono : kUnset));
+    CHECK(laneOffsetMask(*findDevice(d.doc(), drive).device) == offsets);
+  }
+  // Modules that MAKE lanes on the same cable (a Lanes of eight that plays, a Pack) or one set by hand keep theirs: with another
+  // number coming in, and with eight of the other kind.
+  for (const auto& [other, count] : {std::pair{"lanes", 4u}, {"lanes", 8u}, {"lane_pack", 4u}, {"by hand", 4u}}) {
+    CAPTURE(other);
+    CAPTURE(count);
+    Doc d;
+    const bool byHand = std::string_view(other) == "by hand";
+    const DeviceId pack = d.lanes(LaneModule::Pack, count, true), matrix = d.module("matrix"), sat = d.module("saturator");
+    const DeviceId x = byHand ? d.lanes(LaneModule::Merge, 5) : d.module(other), merge = d.module("merge");
+    (void)d.wire(matrix, kMainPort, sat, kMainPort);
+    (void)d.wire(sat, kMainPort, merge, kMainPort);
+    if (byHand) (void)d.wire(sat, kMainPort, x, kMainPort);
+    else (void)d.wire(x, kMainPort, sat, kMainPort);
+    (void)connect(d, pack, matrix);
+    CHECK(shapeOf(d, matrix) == kUnset);
+    CHECK(shapeOf(d, merge) == kUnset);
+    CHECK(shapeOf(d, x) == (byHand ? LaneShape{5, false} : kUnset));
+  }
+  // Three mono lanes on a Utility's Gain come out as stereo lanes: a Merge takes those, the Pack stays what it is.
+  Doc d;
+  const DeviceId pack = d.lanes(LaneModule::Pack, 3), merge = d.module("merge");
+  const Driven x = driven(d, "utility", "Gain", d.module("utility"), pack);
+  const WireId in = connect(d, x.module, merge);
+  CHECK(shapeOf(d, merge) == kThree);
+  CHECK(shapeOf(d, pack) == kMono);
+  const LaneWidths w = laneWidths(d.doc());
+  CHECK(w.shapeOf(in) == kThree);
+  CHECK((w.bound.empty() && w.conflicts.empty() && w.refused.empty()));
 }

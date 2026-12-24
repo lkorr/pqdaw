@@ -743,11 +743,59 @@ EditResult setOneLaneShape(const Project& p, IdSource& ids, DeviceId module, uin
   return out;
 }
 
+// BR25.A2: whether `d` is a module that takes a lane cable at its main input (a Merge, an Unpack, a Matrix) with the number and
+// kind of lanes every one is made with (the document does not know whether an 8 was chosen by hand).
+bool lanesNotSet(const Device& d) {
+  if (!isGroupDevice(d) || laneStereoOf(d)) return false;
+  const DeviceValue *count = d.setting(kLaneCountSetting), *is = d.setting(kLaneModuleSetting);
+  if (count == nullptr || count->value != static_cast<double>(kDefaultLaneCount)) return false;
+  const LaneModule kind = is != nullptr ? static_cast<LaneModule>(static_cast<uint8_t>(is->value)) : LaneModule::None;
+  return kind == LaneModule::Merge || kind == LaneModule::Unpack || d.setting(kMatrixStagesSetting) != nullptr;
+}
+
+// BR25.A2: whether `after` (`before` with another shape for `modules`, their insides rebuilt) still has all that was made there:
+// every cable but those inside one of the modules, the lane offsets, spreads and lane data of controls and engines, the automation.
+bool keepsLanesInUse(const Project& before, const Project& after, const std::vector<DeviceId>& modules) {
+  const auto moduleOf = [&](DeviceId x) {  // the one of `modules` that x is or is in
+    for (const Device* d = findDevice(before, x).device; d != nullptr; d = d->group.valid() ? findDevice(before, d->group).device : nullptr)
+      if (std::find(modules.begin(), modules.end(), d->id) != modules.end()) return d->id;
+    return DeviceId{};
+  };
+  for (const Wire& w : wiresOf(before)) {
+    if (findWire(after, w.id) != nullptr) continue;
+    const DeviceId from = moduleOf(w.from), to = moduleOf(w.to);
+    if (!from.valid() || from != to || (w.from == from && w.port != kGroupInPort) || (w.to == to && w.param != kGroupOutPort)) return false;
+  }
+  bool kept = true;
+  size_t automated = 0, still = 0;
+  forEachTrack(after, [&](const Track& t, const Track*) { still += t.lanes.size(); });
+  forEachTrack(before, [&](const Track& t, const Track*) {
+    automated += t.lanes.size();
+    for (const DevicePtr& d : t.devices) {
+      const MetaInstance* data = isMetaDevice(*d) ? d->metaAt("") : nullptr;
+      const uint32_t offsets = isValueDevice(*d) ? laneOffsetMask(*d) : 0u;
+      const bool spread = isValueDevice(*d) && laneSpread(*d).on;
+      if (!kept || (offsets == 0 && !spread && (data == nullptr || !data->hasLanes()))) continue;
+      const Device* now = findDevice(after, d->id).device;
+      if (now == nullptr) {
+        kept = false;
+      } else if (data != nullptr) {
+        const MetaInstance* left = now->metaAt("");
+        kept = left != nullptr && left->laneValues.size() == data->laneValues.size() && left->laneData.size() == data->laneData.size();
+      } else {
+        kept = laneOffsetMask(*now) == offsets && laneSpread(*now).on == spread;
+      }
+    }
+  });
+  return kept && still == automated;
+}
+
 // FD.9 / SL.1: N and the kind are the CABLE's — every module with an N on the lane cable of `module` given (lanes,
 // stereo) in one step: `module` itself always (the same shape again restores a hand-edited inside), the others when
-// theirs differs; then the lane offsets of the lanes that are gone dropped.
-EditResult setCableShape(const Project& p, IdSource& ids, DeviceId module, uint32_t lanes, bool stereo, const char* label) {
-  std::vector<DeviceId> cable = laneCableModules(p, module);
+// theirs differs; then the lane offsets of the lanes that are gone dropped. `cable`: those modules (laneCableModules;
+// takeLaneShape: the ones that take the lanes).
+EditResult setCableShape(const Project& p, IdSource& ids, DeviceId module, uint32_t lanes, bool stereo, const char* label,
+                         const std::vector<DeviceId>& cable) {
   if (cable.empty()) return setOneLaneShape(p, ids, module, lanes, stereo, label);  // (not a lane module: its refusal)
   Edit out = makeEdit(label);
   Steps k(p);
@@ -824,7 +872,41 @@ EditResult setLaneCount(const Project& p, IdSource& ids, DeviceId module, uint32
   }
   // SL.1: the kind stays what `module` has (and the whole cable takes it with the N).
   const Device* m = findDevice(p, module).device;
-  return setCableShape(p, ids, module, lanes, m != nullptr && laneStereoOf(*m), "Lane Count");
+  return setCableShape(p, ids, module, lanes, m != nullptr && laneStereoOf(*m), "Lane Count", laneCableModules(p, module));
+}
+
+EditResult takeLaneShape(const Project& p, IdSource& ids, WireId cable) {
+  const Wire* in = findWire(p, cable);
+  const Device* target = in != nullptr && !in->toMixer() ? findDevice(p, in->to).device : nullptr;
+  if (target == nullptr || !lanesNotSet(*target)) return invalid("not a module whose lanes were never set");
+  for (const Wire& w : wiresOf(p))
+    if (w.id != cable && !w.toMixer() && w.to == in->to && w.param != kGroupOutPort) return invalid("another cable goes into the module");
+  const LaneWidths before = laneWidths(p);
+  const LaneShape shape = before.shapeOf(cable);
+  if (!laneShapeValid(shape.lanes, shape.stereo) || shape == LaneShape{kDefaultLaneCount, false}) return invalid("no other lanes to take");
+  // Who takes them: `target` and every module like it on its cable. One with another N of its own stays, and so does the cable.
+  std::vector<DeviceId> takers;
+  for (const DeviceId id : laneCableModules(p, in->to)) {
+    const Device& d = *findDevice(p, id).device;
+    if (lanesNotSet(d)) takers.push_back(id);
+    else if (const DeviceValue* n = d.setting(kLaneCountSetting); n == nullptr || n->value != static_cast<double>(shape.lanes))
+      return invalid("another module on the cable has its own number of lanes");
+  }
+  EditResult set = setCableShape(p, ids, in->to, shape.lanes, shape.stereo, "Lane Count", takers);
+  if (!set) return set;
+  Steps k(p);
+  PQ_DOC_TRY(k.add(set));
+  if (!keepsLanesInUse(p, k.doc(), takers)) return invalid("lanes that would go are in use");
+  // Nothing on the way may be refused for it: a kind that meets the other one, a module bound to another N, a control.
+  const LaneWidths after = laneWidths(k.doc());
+  const auto has = [](const std::vector<WireId>& list, WireId w) { return std::find(list.begin(), list.end(), w) != list.end(); };
+  for (const WireId w : after.conflicts)
+    if (!has(before.conflicts, w)) return invalid("mono and stereo lanes would meet");
+  for (const WireId w : after.refused)
+    if (!has(before.refused, w)) return invalid("a control would refuse its lanes");
+  for (const auto& [id, n] : after.bound)
+    if (before.boundOf(id) == 0 || std::find(takers.begin(), takers.end(), id) != takers.end()) return invalid("a module would refuse its lanes");
+  return set;
 }
 
 EditResult setLaneStereo(const Project& p, IdSource& ids, DeviceId module, bool stereo) {
@@ -836,7 +918,7 @@ EditResult setLaneStereo(const Project& p, IdSource& ids, DeviceId module, bool 
   if (!laneCountValid(lanes)) lanes = kDefaultLaneCount;
   // N stays; 16 lanes become 8 stereo lanes (16 channels is the widest lane cable: QUESTIONS Q?-SL.1-b).
   if (stereo && lanes > kMaxStereoLaneCount) lanes = kMaxStereoLaneCount;
-  return setCableShape(p, ids, module, lanes, stereo, stereo ? "Stereo Lanes" : "Mono Lanes");
+  return setCableShape(p, ids, module, lanes, stereo, stereo ? "Stereo Lanes" : "Mono Lanes", laneCableModules(p, module));
 }
 
 EditResult wrapInLanes(const Project& p, IdSource& ids, DeviceId module) {

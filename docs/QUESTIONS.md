@@ -5884,6 +5884,10 @@ Choice: (a) for now (most reversible; the total CPU is what the rule asks about 
 - Choice: (a), for every such input (devices and their Sidechain, engines, plugins, Send, mixers, Audio In). It is the reverse of what a stereo cable does
   at an input of N lanes (BR.Z2), costs N - 2 adds and 2 multiplies a sample, and the pan a Matrix or a Spread gave the lanes stays. Lanes
   that should each have their own Compressor: switch the cable to Stereo lanes, as before.
-- Open: a Merge or a Matrix set to another number of lanes than its cable still refuses it. It could take the cable's number by itself.
-- Open: N lanes into the Gain of a Utility make N lefts and then N rights on one cable. A Merge, put there by hand or by itself, takes them in
-  turn, so left and right mix. It needs an order of the lanes that a cable can tell (or one stereo lane per value).
+- A Merge, an Unpack or a Matrix takes the number and kind of lanes of the cable wired into it while it is at the number it was made with
+  (8 mono lanes; BR25.A2). Set to any other number, it keeps it and refuses the cable. The document does not know whether an 8 was chosen by hand:
+  an 8 is taken as not chosen, unless a cable already goes into it. Modules like it further on the same cable take the lanes along. None
+  of them does where something would be lost or refused for it: a cable, offset or automation of a lane that goes, another module there
+  with a number of its own.
+- N lanes on a control of a module that takes left and right apart (a Utility's Gain) run it once per lane: N stereo lanes come out, which
+  a mixer hears at 1/sqrt(N) (BR25.A2). N mono lanes at its input and N on the control: lane k through run k, heard in the middle.

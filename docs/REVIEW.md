@@ -5252,6 +5252,10 @@ stripes), and the Display tab golden with the new rows. Not checked live.
   signal. No red cable; it sounds as with a Merge on it: lane 1 left, lane 2 in the middle, lane 3 right.
 - Try: your circuit of the ticket, then the lanes straight into the track's Out. Is the level what you expect after the three delays?
 - Still red: a Merge, Unpack or Matrix set to another number of lanes, two cables with different numbers of lanes at one block.
+- Lanes on a knob of such a device (a Spread on a Utility's Gain, on an Imager's Wide) make it run once per lane, up to 8, each lane with its own left and
+  right. They come out as stereo lanes; into the track's Out three equal ones are 4.8 dB louder than one, as with a Merge.
+- A Merge, an Unpack or a Matrix you have not set takes the number of lanes of the cable you plug in.
+- Tell me: with mono lanes going in as well, lane 1 goes through the first knob value and is heard in the middle, not on the left. Is that what you expect?
 - Not tried in the live app.
 
 ## 2026-12-23 · VS.16 👁 The EQ Brush builds up

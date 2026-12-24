@@ -738,8 +738,22 @@ EditResult addWire(const Project& p, IdSource& ids, Wire w, double amount) {
       const LaneShape n = laneShapeAhead(p, w.to, w.param);
       if (laneShapeValid(n.lanes, n.stereo) && (n.lanes != spread->lanes || n.stereo != spread->stereo)) adopt = n;
     }
+  // BR25.A2 (QUESTIONS Q?-BR25.A-a): the other way round, a lane cable into a Merge, an Unpack or a Matrix whose lanes were
+  // never set: that takes the cable's (below, once the cable is in).
   const DeviceId source = w.from;
+  const bool takes = to != nullptr && isGroupDevice(*to) && to->setting(kLaneCountSetting) != nullptr && !w.depth() && !notesPort &&
+                     (w.param == kMainPort || w.param.empty());
   batchOf(e).commands.push_back(AddWire{std::move(w)});
+  if (takes) {
+    Steps k(p);
+    PQ_DOC_TRY(k.add(batchOf(e).commands.front()));
+    const EditResult taken = takeLaneShape(k.doc(), ids, added);
+    if (taken) {  // (else the cable alone: where the lanes differ it is refused at the module, with the words that say what to do)
+      PQ_DOC_TRY(k.add(taken));
+      batchOf(e).commands = std::move(k.commands);
+      return e;
+    }
+  }
   if (adopt) {
     Steps k(p);
     PQ_DOC_TRY(k.add(batchOf(e).commands.front()));

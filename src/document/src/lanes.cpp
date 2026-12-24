@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 
 #include "pq/document/devices.h"
 #include "pq/document/main_path.h"
@@ -56,6 +57,10 @@ uint16_t LaneWidths::fanOf(WireId w) const noexcept {
 uint16_t LaneWidths::mergeOf(WireId w) const noexcept {
   const auto it = std::lower_bound(merged.begin(), merged.end(), w, [](const auto& a, WireId b) { return a.first < b; });
   return it != merged.end() && it->first == w ? it->second : uint16_t{0};
+}
+uint16_t LaneWidths::widenOf(DeviceId group) const noexcept {
+  const auto it = std::lower_bound(widened.begin(), widened.end(), group, [](const auto& a, DeviceId b) { return a.first < b; });
+  return it != widened.end() && it->first == group ? it->second : uint16_t{0};
 }
 uint16_t LaneWidths::narrowOf(DeviceId group) const noexcept {
   const auto it = std::lower_bound(narrowed.begin(), narrowed.end(), group, [](const auto& a, DeviceId b) { return a.first < b; });
@@ -493,6 +498,12 @@ struct Dev {
   // output is then as wide as its input); `replica` — the lowering's own copy of such a group (kLaneReplicaSetting).
   bool pair = false, fixed = false, rep = false, replica = false;
   uint16_t out0 = 1;  // `out` before any wire is looked at (a fixed block's width)
+  // BR25.A2 (lanes.h "REPLICATED GROUPS"): N when the group runs once per lane for the lanes on its CONTROLS (found by the
+  // rounds below), and N of the lowering's own copy (`replica`): its main input and its output are N stereo lanes.
+  uint16_t perLane = 0;
+  // BR25.A2 (lower.h "Group Mix"): of a group its Mix block (devs index, switched on): dry + Mix * (wet - dry) is what leaves it.
+  uint32_t mix = graph::kNone;
+  bool isMix = false;
   // BR25.A (lanes.h "MERGED cables"): a group whose main input is a left / right pair and that does not run per lane:
   // the lanes of each cable into it are merged before it.
   bool merges = false;
@@ -599,7 +610,11 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
       if (isGroupDevice(d)) {
         x.rule = Rule::Group;
         if (const DeviceValue* v = d.setting(kStereoInputSetting)) x.stereoIn = v->value >= 0.5, x.monoLanes = v->value == kPairOrMonoLanes;
-        x.replica = d.setting(kLaneReplicaSetting) != nullptr;
+        if (const DeviceValue* v = d.setting(kLaneReplicaSetting)) {
+          x.replica = true;
+          x.perLane = static_cast<uint16_t>(v->value);
+          anyStereoLanes = true;
+        }
         if (d.setting(kLaneCountSetting) != nullptr) {  // SL.1: a module with an N: its kind is its setting
           x.module = true;
           x.moduleStereo = laneStereoOf(d);
@@ -626,6 +641,7 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
         x.rule = Rule::Join;
         x.control = true;
         x.both = stereoValueBlock(d);
+        x.isMix = d.active && isGroupMixBlock(d);
       } else if (isMetaDevice(d)) {
         // A native engine: its first output's declared width (the lowering's takesMid rule: Noise, the Sampler), or —
         // inferred: the Wavetable, the Envelope, the analysers run per channel — what reaches it.
@@ -658,6 +674,10 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
     for (size_t k = first; k < devs.size(); ++k)
       if (const DeviceId g = t.devices[k - first]->group; g.valid())
         if (const auto it = indexOf.find(g.value); it != indexOf.end()) devs[k].parent = it->second;
+    for (size_t k = first; k < devs.size(); ++k)  // (in the lowering's copies the Mix is the replicated group's, not an instance's)
+      if (const uint32_t g = devs[k].parent; devs[k].isMix && g != graph::kNone && devs[g].mix == graph::kNone && !devs[g].replica &&
+                                             (devs[g].parent == graph::kNone || !devs[devs[g].parent].replica))
+        devs[g].mix = static_cast<uint32_t>(k);
     // CP.8: what the switched-off blocks among them pass (lower.cpp: withGroupsOff, the main path, makeCallees' `bypass`).
     std::optional<MainPath> path;
     for (size_t k = first; k < devs.size(); ++k) {
@@ -781,13 +801,31 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
     const Dev& d = devs[from[i]];
     return d.rule == Rule::Group && w.port == kGroupInPort ? d.in : d.out;
   };
+  // The innermost group around device k that runs once per lane (none: kNone); whether device k is inside group g (or is it).
+  auto perLaneAround = [&](uint32_t k) {
+    uint32_t g = devs[k].parent;
+    for (uint32_t depth = 0; g != graph::kNone && !devs[g].rep && depth <= kMaxGroupDepth; ++depth) g = devs[g].parent;
+    return g != graph::kNone && devs[g].rep ? g : graph::kNone;
+  };
+  auto insideOf = [&](uint32_t k, uint32_t g) {
+    for (uint32_t depth = 0; k != graph::kNone && depth <= kMaxGroupDepth + 1; k = devs[k].parent, ++depth)
+      if (k == g) return true;
+    return false;
+  };
+  // BR25.A2: cables of N mono lanes into a control of a module that runs on N stereo lanes: they come as N stereo lanes, lane k's
+  // value on both its channels (`fanned`). Found by the rounds below.
+  std::vector<uint8_t> twice(nw, 0);
+  auto twoOf = [](uint16_t lanes) { return static_cast<uint16_t>(2 * lanes); };
+  std::vector<uint8_t> refused(nw, 0);  // BR25.A2: cables into a control that are left out (LaneWidths::refused)
   // What wire i brings to device `d`. Into a CONTROL (a value block's) the lowering gives a lane cable's every lane, but
   // of a mono or stereo signal the first channel, and across tracks always the first (lower.h "Lane cables"): so a
   // stereo signal fed back into a control of the block that made it (a Utility's output into its Gain) stays what it is.
   auto arriving = [&](uint32_t i, const Dev& d) -> uint16_t {
+    if (refused[i] != 0) return graph::kWidthMono;
     const uint16_t w = carried(i);
     if (!d.control) return w;
     const bool cross = from[i] != graph::kNone && devs[from[i]].track != d.track;
+    if (twice[i] != 0) return twoOf(w);
     return (w > graph::kWidthStereo || d.both) && !cross ? w : graph::kWidthMono;
   };
   auto cap = [](uint32_t w) { return static_cast<uint16_t>(std::min<uint32_t>(w, graph::kMaxWidth)); };
@@ -818,12 +856,15 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
           if (wires[i].param != kGroupOutPort) raw = std::max(raw, mergedInto(i, d) ? std::min(carried(i), graph::kWidthStereo) : carried(i));
           else if (d.active && !d.rep) out = std::max(out, carried(i));  // (SL.3: run per lane, its output is its input's lanes)
         }
+        if (d.mix != graph::kNone && d.active && !d.rep && devs[d.mix].out > graph::kWidthStereo) out = std::max(out, devs[d.mix].out);  // BR25.A2
         d.inRaw = raw;
         in = raw;
         // BR.Z2 (lanes.h LaneWidths::fanned): nothing wider than stereo reaches a group that reads its In at N
         // channels (more than 2, or a lane module's one): the stereo signal is fanned out to them, and its In terminal carries N.
         if (raw == graph::kWidthStereo && d.active && !d.rep && !d.replica)
           if (const uint16_t n = groupTakes(groupTakes, static_cast<uint32_t>(&d - devs.data()), 0); n != 0) in = n;
+        // BR25.A2: once per lane: N stereo lanes in (a stereo signal, or N mono lanes, given to every lane: `fanned`) and out.
+        if (d.perLane != 0 && d.active) in = std::max(in, twoOf(d.perLane)), out = std::max(out, twoOf(d.perLane));
         if (in != d.in) grewIn = true;
         if (!d.active || d.rep) out = std::max(out, in);  // switched off: what reaches it passes on
         break;
@@ -876,6 +917,7 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
       } else if (owner != kNoKind) {
         d.kindIn = d.kindOut = owner;
       }
+      if (d.perLane != 0) d.kindIn = d.kindOut = kStereoLanes;  // BR25.A2
       if (d.kindIn != kNoKind || d.kindOut != kNoKind) walk.push_back(k);
     }
     for (size_t at = 0; at < walk.size(); ++at) {
@@ -883,14 +925,20 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
       // A switched-off group passes what reaches it; so does one that runs per lane (SL.3: its lanes are its input's).
       if (devs[k].rule == Rule::Group && (!devs[k].active || devs[k].rep || devs[k].replica) && devs[k].kindOut == kNoKind)
         devs[k].kindOut = devs[k].kindIn;
+      if (const uint32_t g = devs[k].parent; devs[k].isMix && g != graph::kNone && devs[g].mix == k && devs[g].kindOut == kNoKind &&
+                                             devs[k].out > graph::kWidthStereo) {
+        devs[g].kindOut = devs[k].kindOut;
+        walk.push_back(g);
+      }
       for (uint32_t j = outBegin[k]; j < outBegin[k + 1]; ++j) {
         const uint32_t i = outOf[j], t = to[i];
         if (t == graph::kNone) continue;
         const Dev& f = devs[k];
-        const uint8_t kind = f.rule == Rule::Group && wires[i].port == kGroupInPort ? f.kindIn : f.kindOut;
+        uint8_t kind = f.rule == Rule::Group && wires[i].port == kGroupInPort ? f.kindIn : f.kindOut;
         Dev& d = devs[t];
+        if (twice[i] != 0) kind = kStereoLanes;
         if (kind == kNoKind || d.rule == Rule::Fixed || d.rule == Rule::Pack || arriving(i, d) <= graph::kWidthStereo || !passedOn(i, d)) continue;
-        if (d.rule == Rule::Group && wires[i].param != kGroupOutPort && mergedInto(i, d)) continue;  // (either kind)
+        if (d.rule == Rule::Group && wires[i].param != kGroupOutPort && (mergedInto(i, d) || d.perLane != 0)) continue;  // (either kind)
         uint8_t& here = d.rule == Rule::Group && wires[i].param != kGroupOutPort ? d.kindIn : d.kindOut;
         if (here == kNoKind) {
           here = kind;
@@ -922,8 +970,151 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
     return n == graph::kWidthStereo ? g.pair || g.stereoIn : n == 0 && g.stereoIn && !(g.monoLanes && g.kindIn != kStereoLanes);
   };
   // Those that merge whatever reaches them: every one in a project without stereo lanes (one round then).
-  for (uint32_t k = 0; k < devs.size(); ++k)
-    if ((!anyStereoLanes || !replicate || devs[k].module || devs[k].fixed) && takesPair(k)) devs[k].merges = true;
+  auto mergeAhead = [&] {
+    for (uint32_t k = 0; k < devs.size(); ++k)
+      devs[k].merges = devs[k].perLane == 0 && (!anyStereoLanes || !replicate || devs[k].module || devs[k].fixed) && takesPair(k);
+  };
+  mergeAhead();
+  // BR25.A2 (lanes.h "REPLICATED GROUPS"): a module that takes its signal apart into left and right and gets N lanes on a
+  // CONTROL, which reach the place where it does so: a `pack` that puts its two sides together again (N lefts, then N
+  // rights: no order of lanes) or a `channel` pick (one lane of the N). One lane at a time both are what they are meant to
+  // be, so it runs once per lane. True: a round found something (one module, or a cable that has to be refused).
+  std::vector<uint32_t> walked, walkMark(devs.size() * 2, 0);
+  uint32_t walkNow = 0;
+  // Back from cable i along the cables wider than stereo: the cables into controls that bring its lanes (into `found`), or,
+  // with `through`, on through the controls. Returns whether device `own`'s output is met on the way (not walked past).
+  auto lanesBehind = [&](uint32_t i, uint32_t own, bool through, std::vector<uint32_t>& found) {
+    ++walkNow;
+    walked.assign(1, i);
+    bool met = false;
+    for (size_t at = 0; at < walked.size(); ++at) {
+      const uint32_t s = from[walked[at]];
+      if (s == graph::kNone) continue;
+      const Dev& d = devs[s];
+      const bool atIn = d.rule == Rule::Group && wires[walked[at]].port == kGroupInPort;
+      if (s == own && !atIn) {
+        met = true;
+        continue;
+      }
+      if (std::exchange(walkMark[s * 2 + (atIn ? 1 : 0)], walkNow) == walkNow) continue;
+      if (d.perLane != 0 && !d.replica && !atIn)  // a module that runs per lane already: its lanes are those of its controls
+        for (uint32_t w = 0; w < nw; ++w)
+          if (to[w] != graph::kNone && devs[to[w]].control && arriving(w, devs[to[w]]) > graph::kWidthStereo && insideOf(to[w], s) && !insideOf(from[w], s)) {
+            if (through) walked.push_back(w);
+            else found.push_back(w);
+          }
+      for (uint32_t j = 0; j < d.wireCount; ++j) {
+        const uint32_t w = into[d.firstWire + j];
+        if (arriving(w, d) <= graph::kWidthStereo) continue;
+        if (d.rule == Rule::Group && d.active && (wires[w].param == kGroupOutPort) == atIn) continue;  // (its other side)
+        if (d.control && !through) found.push_back(w);
+        else walked.push_back(w);
+      }
+    }
+    return met;
+  };
+  auto lanesOf = [&](uint32_t i) -> uint32_t {
+    const Dev& f = devs[from[i]];
+    const bool stereo = (f.rule == Rule::Group && wires[i].port == kGroupInPort ? f.kindIn : f.kindOut) == kStereoLanes;
+    return LaneShape::ofWidth(carried(i), stereo).lanes;
+  };
+  // A group's Mix with lanes (lower.h "Group Mix"): what reaches its Out terminal, and whether the lanes meet as many (or one
+  // signal without a side, which every lane takes) there and in the dry signal. A stereo dry beside N lanes is fanned (`widened`).
+  auto wetOf = [&](uint32_t g) {
+    uint16_t wet = graph::kWidthMono;
+    for (uint32_t j = 0; j < devs[g].wireCount; ++j)
+      if (const uint32_t i = into[devs[g].firstWire + j]; wires[i].param == kGroupOutPort) wet = std::max(wet, carried(i));
+    return wet;
+  };
+  auto mixFits = [&](uint32_t k) {
+    const uint32_t g = devs[k].parent;
+    if (devs[g].mix != k || !devs[g].active || devs[g].rep) return true;  // (another Mix block is the group's; per lane already)
+    const uint16_t n = devs[k].out, wet = wetOf(g), dry = devs[g].in;
+    if (perLaneAround(k) != graph::kNone) return false;  // (the group is copied per lane, its Mix is one block for all)
+    return wet == n ? dry == n || dry <= graph::kWidthStereo : wet == graph::kWidthMono && (dry == n || dry == graph::kWidthMono);
+  };
+  auto lanesOnControls = [&] {
+    std::vector<uint32_t> out, none;  // `out`: the cables of the first module that cannot run per lane
+    for (uint32_t k = 0; k < devs.size(); ++k) {
+      const Dev& x = devs[k];
+      const bool pick = x.rule == Rule::Fixed && x.takes != 0 && x.takes <= graph::kWidthStereo;
+      const bool mix = x.isMix && x.parent != graph::kNone && x.out > graph::kWidthStereo;
+      if (mix && mixFits(k)) continue;
+      if (!x.active || (x.rule != Rule::Pack && !pick && !mix)) continue;
+      const auto reads = std::span(into).subspan(x.firstWire, x.wireCount);
+      if (std::none_of(reads.begin(), reads.end(), [&](uint32_t i) { return carried(i) > graph::kWidthStereo; })) continue;
+      if (!mix && perLaneAround(k) != graph::kNone) continue;
+      // The module it is part of: the innermost group around it that takes a pair. Not across a module with lanes of its own.
+      auto ends = [&](uint32_t g) { return !devs[g].active || devs[g].module || devs[g].replica; };
+      uint32_t g = x.parent;
+      for (uint32_t depth = 0; !mix && g != graph::kNone && !ends(g) && !takesPair(g) && depth <= kMaxGroupDepth; ++depth) g = devs[g].parent;
+      if (!mix && (g == graph::kNone || ends(g) || !takesPair(g))) continue;
+      std::vector<uint32_t> on;
+      for (const uint32_t i : reads) {
+        if (carried(i) <= graph::kWidthStereo) continue;
+        if (mix) on.push_back(i);
+        else lanesBehind(i, graph::kNone, false, on);
+      }
+      // (A cable from one of its controls to another: on to what drives the first. Lanes made inside it lead nowhere: kept.)
+      std::vector<uint32_t> gone;
+      for (size_t at = 0; at < on.size();) {
+        std::vector<uint32_t> more;
+        if (insideOf(from[on[at]], g)) lanesBehind(on[at], graph::kNone, false, more);
+        if (more.empty()) {
+          ++at;
+          continue;
+        }
+        gone.push_back(on[at]);
+        on.erase(on.begin() + static_cast<std::ptrdiff_t>(at));
+        for (const uint32_t i : more)
+          if (std::find(on.begin(), on.end(), i) == on.end() && std::find(gone.begin(), gone.end(), i) == gone.end()) on.push_back(i);
+      }
+      // (What the module itself puts out comes back as lanes once it runs per lane: a loop decides nothing here.)
+      std::erase_if(on, [&](uint32_t i) { return lanesBehind(i, g, true, none); });
+      if (on.empty()) continue;
+      const uint32_t n = lanesOf(on.front());
+      bool fits = replicate && !devs[g].fixed && n >= 2 && n <= kMaxStereoLaneCount;
+      if (mix) fits = fits && !ends(g) && perLaneAround(k) == graph::kNone && wetOf(g) <= graph::kWidthStereo;
+      for (const uint32_t i : on) fits = fits && !insideOf(from[i], g);
+      for (uint32_t j = 0; j < devs[g].wireCount && fits; ++j)  // what its main input gets: stereo, or as many lanes
+        if (const uint32_t i = into[devs[g].firstWire + j]; wires[i].param != kGroupOutPort && carried(i) > graph::kWidthStereo)
+          fits = (from[i] != graph::kNone && lanesOf(i) == n) || lanesBehind(i, g, true, none);
+      std::vector<uint32_t> odd;  // lane cables into its controls with another number of lanes: those are refused
+      for (uint32_t i = 0; i < nw && fits; ++i)
+        if (to[i] != graph::kNone && from[i] != graph::kNone && devs[to[i]].control && arriving(i, devs[to[i]]) > graph::kWidthStereo &&
+            insideOf(to[i], g) && !insideOf(from[i], g) && lanesOf(i) != n && !lanesBehind(i, g, true, none))
+          odd.push_back(i);
+      if (fits && odd.empty()) {
+        for (uint32_t in = 0; in < devs.size(); ++in)  // (one inside it that was found first runs with it)
+          if (!devs[in].replica && devs[in].perLane != 0 && insideOf(in, g)) devs[in].perLane = 0;
+        devs[g].perLane = static_cast<uint16_t>(n);
+        devs[g].merges = false;
+        if (!std::exchange(anyStereoLanes, true)) mergeAhead();
+        return true;
+      }
+      if (out.empty()) out = fits ? std::move(odd) : std::move(on);
+    }
+    for (const uint32_t i : out) refused[i] = 1;
+    return !out.empty();
+  };
+  // The cables of N mono lanes into the controls of a module on N stereo lanes that are not found yet.
+  auto mark = [&] {
+    bool found = false;
+    for (uint32_t i = 0; i < nw && anyStereoLanes; ++i) {
+      if (twice[i] != 0 || to[i] == graph::kNone || from[i] == graph::kNone || !devs[to[i]].control) continue;
+      const uint16_t w = arriving(i, devs[to[i]]);
+      if (w <= graph::kWidthStereo || lanesOf(i) != w) continue;
+      uint32_t g = devs[to[i]].parent;
+      for (uint32_t depth = 0; g != graph::kNone && depth <= kMaxGroupDepth && !devs[g].module && !insideOf(from[i], g); ++depth) {
+        if (devs[g].kindIn == kStereoLanes && devs[g].in == 2 * w) {
+          twice[i] = 1, found = true;
+          break;
+        }
+        g = devs[g].parent;
+      }
+    }
+    return found;
+  };
   // The widths, then the kinds; again from the start whenever that finds another group that runs per lane (its output
   // then carries its input's lanes: what follows it sees a lane cable), and, once there is none, whenever a lane cable
   // reaches a group that takes a pair and does not run per lane (mono lanes: merged before it, so what follows it is
@@ -945,6 +1136,10 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
       todo.pop_back();
       queued[k] = 0;
       if (!update(devs[k])) continue;
+      if (const uint32_t next = devs[k].parent; devs[k].isMix && next != graph::kNone && queued[next] == 0) {
+        queued[next] = 1;
+        todo.push_back(next);
+      }
       if (devs[k].rule == Rule::Group)
         for (const uint32_t next : wholes)  // (they compare with its input: passed)
           if (devs[next].parent == k && queued[next] == 0) {
@@ -966,8 +1161,10 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
     if (anyStereoLanes)
       for (uint32_t k = 0; k < devs.size(); ++k)
         if (!devs[k].merges && !devs[k].rep && devs[k].in > graph::kWidthStereo && takesPair(k)) devs[k].merges = found = true;
-    if (!found) break;
-    for (Dev& d : devs) d.rep = false;
+    if (!found && mark()) continue;
+    if (!found && !lanesOnControls()) break;
+    for (Dev& d : devs) d.rep = !d.replica && d.perLane != 0;
+    std::fill(twice.begin(), twice.end(), uint8_t{0});
   }
   LaneShape aheadShape;
   if (ahead != nullptr) {
@@ -1029,12 +1226,14 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
     }
   }
   result.conflicts = std::move(conflicts);
+  for (uint32_t i = 0; i < nw; ++i)
+    if (refused[i] != 0) result.refused.push_back(wires[i].id);
   // (the wire list is sorted by id)
   // The bound groups (groupTakes above): what reaches the main input is neither mono nor as wide as the inside reads.
   // SL.3: not a group that runs once per stereo lane — listed in `replicated` with its lane count instead.
   for (uint32_t k = 0; k < devs.size(); ++k) {
     const Dev& g = devs[k];
-    if (g.rule != Rule::Group || !g.active || g.inRaw <= graph::kWidthMono) continue;
+    if (g.rule != Rule::Group || !g.active || (g.inRaw <= graph::kWidthMono && g.perLane == 0)) continue;
     if (g.rep) {
       if (g.in > graph::kWidthStereo && g.in % 2 == 0 && g.kindIn == kStereoLanes && g.out == g.in)
         result.replicated.emplace_back(g.id, static_cast<uint16_t>(g.in / 2));
@@ -1046,6 +1245,9 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
   for (const Dev& d : devs)  // BR25.A
     if (d.rule == Rule::Group && d.active && d.in > graph::kWidthStereo && d.out <= graph::kWidthStereo) result.narrowed.emplace_back(d.id, d.in);
   std::sort(result.narrowed.begin(), result.narrowed.end());
+  for (const Dev& d : devs)  // BR25.A2
+    if (d.mix != graph::kNone && d.active && !d.rep && d.in == graph::kWidthStereo && d.out > graph::kWidthStereo) result.widened.emplace_back(d.id, d.out);
+  std::sort(result.widened.begin(), result.widened.end());
   for (const Dev& d : devs)
     if (d.whole && d.active && passed(d) > graph::kWidthStereo && d.kindOut != kStereoLanes) result.whole.push_back(d.id);
   std::sort(result.whole.begin(), result.whole.end());
@@ -1054,9 +1256,16 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
   // BR.Z2 (lanes.h LaneWidths::fanned): the stereo cables into an input where more channels are expected. (wires is
   // sorted by id: so is the list.)
   for (uint32_t i = 0; i < nw; ++i) {
-    if (to[i] == graph::kNone || wires[i].fromMixerOut() || carried(i) != graph::kWidthStereo) continue;
+    if (to[i] == graph::kNone) continue;
     const Dev& d = devs[to[i]];
-    if (d.control || (d.rule != Rule::Group && d.rule != Rule::Join)) continue;  // (CP.8: a switched-off block passes the lanes on)
+    if (twice[i] != 0 || (d.active && d.perLane != 0 && carried(i) == d.perLane && carried(i) > graph::kWidthStereo && wires[i].param != kGroupOutPort)) {
+      result.fanned.emplace_back(wires[i].id, twoOf(carried(i)));  // BR25.A2: N mono lanes to N stereo lanes
+      continue;
+    }
+    if (wires[i].fromMixerOut() || carried(i) != graph::kWidthStereo) continue;
+    // (BR25.A2: a control that takes left and right, with lanes on it: a stereo cable goes to them as into any block)
+    if (d.control && (!d.both || d.out <= graph::kWidthStereo || from[i] == graph::kNone || devs[from[i]].track != d.track)) continue;
+    if (d.rule != Rule::Group && d.rule != Rule::Join) continue;  // (CP.8: a switched-off block passes the lanes on)
     const uint16_t want = d.rule == Rule::Group && wires[i].param != kGroupOutPort ? d.in : d.out;
     if (want == graph::kWidthStereo || (want == graph::kWidthMono && !d.oneLane)) continue;
     if (d.rule == Rule::Group && result.boundOf(d.id) != 0) continue;  // (refused as a whole)

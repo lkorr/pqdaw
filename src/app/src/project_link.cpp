@@ -3160,7 +3160,8 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
   // join the cut set with that reason (shown like every cut cable; tried again once an edit touches their tracks). No
   // new round: this lowering is already the project without them.
   for (const doc::WireState& st : lp.wires) {
-    if (st.status != doc::WireStatus::Refused || st.reason != doc::WireRefusal::LaneKind || cut.count(st.id.value) != 0) continue;
+    const bool control = st.reason == doc::WireRefusal::LaneControl;  // BR25.A2 (lanes.h LaneWidths::refused)
+    if (st.status != doc::WireStatus::Refused || (!control && st.reason != doc::WireRefusal::LaneKind) || cut.count(st.id.value) != 0) continue;
     const doc::Wire* x = doc::findWire(*s, st.id);
     if (x == nullptr) continue;
     auto trackOf = [&](doc::DeviceId d) {
@@ -3168,7 +3169,7 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
       return l.track != nullptr ? l.track->id : doc::TrackId{};
     };
     CutWire c;
-    c.message = std::string(doc::kLaneKindRefusal);
+    c.message = std::string(control ? doc::kLaneControlRefusal : doc::kLaneKindRefusal);
     c.from = x->fromNoteSource() ? x->noteSource : trackOf(x->from);
     c.to = x->toMixer() ? x->mixer : trackOf(x->to);
     cut.emplace(st.id.value, std::move(c));

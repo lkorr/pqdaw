@@ -597,6 +597,8 @@ uint32_t nodeIdFor(NodeRole role, uint32_t entity, uint32_t k) noexcept;
 // with it; the outermost oversampled group's at its edge, base rate). At 100 % undriven nothing is made: the Mix block is
 // an unread value block and the optimiser drops it — a module at the strip's defaults (Mix 100 %, OS 1×) costs what it
 // did without the strip. An instrument group (notes in) has none.
+// BR25.A2: N lanes on the Mix: one signal through the module gives N, each with its own share of dry and wet. A stereo one runs
+// per lane for it (lanes.h "REPLICATED GROUPS"); of the module itself one instance is played (lane_replicate.h).
 // BR22.F: a pass-through analyser at the group's end (the Stereo Imager's displays; reading what the Out receives) reads
 // the crossfade's output instead: it shows what the module puts out, at Mix 0 % the dry signal. No op is added (a
 // replicated group's: the lanes' sum, as before it).
@@ -609,9 +611,11 @@ enum class WireStatus : uint8_t { Lowered, Delayed, Inactive, Invalid, Refused }
 // WI.2: Type is a wire LowerOptions::cutWires named (see "Cut wires" below).
 // SL.1: LaneKind is a cable on which mono lanes meet stereo lanes ("Lane cables" KINDS below; lanes.h
 // LaneWidths::conflicts), left out by the lowering itself.
+// BR25.A2: LaneControl is a lane cable into a control of a module that cannot run once per lane for it (lanes.h
+// LaneWidths::refused), left out in the same way.
 // BR20.A: Notes is an INACTIVE cable from a group's In that carries no note signal to what it reaches (the In-terminal
 // rules: "Notes" above; MD.5): not refused, but marked, so it is never silent (kNotesRefusal).
-enum class WireRefusal : uint8_t { None, VoiceLoop, Type, LaneKind, Notes };  // why a Refused wire is (see above)
+enum class WireRefusal : uint8_t { None, VoiceLoop, Type, LaneKind, Notes, LaneControl };  // why a Refused wire is (see above)
 inline constexpr std::string_view kNotesRefusal =
     "An instrument's In gives the note's Hz (or phase) only to an input that reads a frequency or a phase (an "
     "oscillator, a Phase Accumulator, a knob, or a Math or other module passing it on to one); this input reads "
@@ -715,6 +719,11 @@ struct WireState {
 //              live spread, a lane cable into it, a cable from a block of the instances — lane k's signal on lane k);
 //              instance k reads channel 2k of it (of a stereo control, model.h kValueStereoSetting, 2k and 2k + 1). A control with no lane value and no cable into it is read directly
 //              (a literal one still folds: "Structural value blocks").
+//              BR25.A2: the same happens for LANES ON A CONTROL, whatever reaches the main input, when they come to a
+//              `pack` or a `channel` pick inside the module (lanes.h LaneWidths::replicated): a Utility with three lanes on
+//              Gain is three Utilities. In then carries 2N channels all the same: a stereo cable is fanned out to every lane, N
+//              mono lanes are lane k's signal on both its channels; N mono lanes into the control likewise (lanes.h
+//              LaneWidths::fanned: aliases, no op).
 //   ANALYSERS  a native engine that passes its input on (meta::Type::analyser) is not copied either: every lane is
 //              wired into it (cables into one input add: its display shows the SUM of the lanes) and its readers read
 //              its input's cables per lane. A display on a block's signal (a meter, a scope: panel taps) shows
