@@ -5223,3 +5223,9 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - New: × used to last only until the next click on a clip.
 - A window you never dragged anywhere still steps aside when it would cover what you highlighted, after you let go.
 - Picture: `tests/views/golden/sample-window-empty.png`. Not tried in the live app.
+
+## VS.37 · Marks off hides the EQ lines; Lines
+- **Marks** off: only the EQ line or stroke you point at, have selected or are dragging is drawn, in Flat, 3D and Front. (Before, the EQ tools drew a
+  line along every one however the marks were set.) The last EQ Line you drew stays selected: Esc lets go of it.
+- In the menu beside Marks: **Lines**, a line along the middle of each, with Cloud, Outline and Contours alike. Off at first, remembered, Ctrl+Z takes it back.
+- Try: is Contours without lines enough to see where a stroke runs; is anything hard to find again with Marks off.
