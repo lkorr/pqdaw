@@ -233,25 +233,38 @@ TEST_CASE("drag scroll (AU.6, real dispatch): a breakpoint goes on past the visi
   CHECK(points().empty());
   REQUIRE(f.ctx.redo());
   REQUIRE(points().size() == 1);
-  // The tracks scroll under a drag of it: its value stays the pointer's.
+  // The tracks scroll under a drag of it: its value stays the pointer's. (First into view: the grid is whole 3/4 bars there,
+  // so it snapped to a line past the right edge, under the track headers.)
+  f.arr->setTimeView(static_cast<double>(points()[0].tick - 5 * kBar), f.arr->pxPerTick());
+  f.d.step();
   band = au.band(bass, volume, false);
   REQUIRE(band.has_value());
+  const double value = points()[0].value;
   const Vec2 at{f.x(points()[0].tick), au.yOfValue(*band, points()[0].value)};
-  const Vec2 low{at.x, at.y + 8.0f};
+  const Vec2 up{at.x, at.y - 8.0f};
   const int32_t y0 = f.arr->scrollY();
+  REQUIRE(f.arr->lanesViewport().contains(at));
   h = f.history();
   f.grab(at);
-  f.go(at, low);
-  REQUIRE(f.d.wheel(low, -0.25f));  // 12 px
+  REQUIRE(au.dragging());
+  f.go(at, up);
+  REQUIRE(f.d.wheel(up, -0.25f));  // 12 px
   f.d.step();
   const int32_t moved = f.arr->scrollY() - y0;
   REQUIRE(moved > 0);
-  f.d.up(low);
+  f.d.up(up);
   CHECK(f.history() == h + 1);
   band = au.band(bass, volume, false);
   REQUIRE(band.has_value());
   REQUIRE(points().size() == 1);
-  CHECK(std::fabs(au.yOfValue(*band, points()[0].value) - low.y) < 1.5f);
+  CHECK(std::fabs(au.yOfValue(*band, points()[0].value) - up.y) < 1.5f);
+  const double dragged = points()[0].value;
+  REQUIRE(f.ctx.undo());
+  REQUIRE(points().size() == 1);
+  CHECK(points()[0].value == value);
+  REQUIRE(f.ctx.redo());
+  REQUIRE(points().size() == 1);
+  CHECK(points()[0].value == dragged);
 }
 
 TEST_CASE("drag scroll (AU.6, real dispatch): notes and a selection band go on past the visible part of the piano roll, in time and through the rows") {
