@@ -290,6 +290,7 @@ void VisualizerWindow::addTools() {
     applyTool();
   };
   brush_ = std::make_unique<EqBrushTool>(ctx_, *tools_);
+  lines_->lost = brush_->lost = [this] { takeBack(); };
   brush_->setPerPass(static_cast<double>(ctx_.viewPrefs().visualizerBrushDb));
   edges_ = std::make_unique<EdgeFilter>(ctx_, *lines_);
   brush_->turnWanted = [this] {
@@ -401,7 +402,7 @@ void VisualizerWindow::addTools() {
     if (p == ToolStrip::Phase::End) turned();
   };
   eqSub_ = ctx_.subscribe([this](const doc::StoreEvent& e) {
-    if (e.kind == doc::StoreEventKind::Reset) chosen_.clear(), bands_.clear();
+    if (e.kind == doc::StoreEventKind::Reset) takeBack(), chosen_.clear(), bands_.clear();  // (the new project's tracks may have the old one's numbers)
     lines_->documentChanged();
     brush_->documentChanged();
     applyTool();  // (frozen, a first instrument, another EQ at the end)
@@ -537,15 +538,30 @@ uint32_t VisualizerWindow::numberOf(doc::TrackId track) const noexcept {
   return BandMotion::kMaster;
 }
 
+// The edit that is being made here goes back, whoever has it in hand: a tool, an edge of the flat picture, a node or an end of the EQ on the
+// land, a control of the strip. For whatever takes away what is edited while a button is held: its track is frozen or gone, another one is
+// drawn on, its EQ or the edit before was taken away (EqLines::lost, EqBrushTool::lost), another project is opened.
+void VisualizerWindow::takeBack() {
+  turn().takeBack();
+  if (!lines_->holding() && !brush_->holding()) return;
+  if (lines_->holding()) (void)lines_->cancel();
+  if (brush_->holding()) (void)brush_->cancel();
+  // (The rest of a drag in the strip would change what is there now.)
+  if (UiTree* t = tree(); t != nullptr && t->captured() != nullptr && t->captured()->parent() == tools_) t->releaseCapture();
+}
+
 void VisualizerWindow::applyTool() {
   const uint32_t mine = ++applied_;
   const doc::PaintTarget t = target();
   const std::string refusal = t.track.valid() ? doc::paintRefusal(*ctx_.doc(), t) : on_.refusal;
+  if (!refusal.empty()) {
+    takeBack();  // (first: a control of the strip that is put away under the hand keeps what it was turned to)
+    if (mine != applied_) return applyTool();  // (what is refused here went back with it: a freeze in the hand's own gesture)
+  }
   tools_->setEq(eqText(t, refusal));
   followBands();
   const bool turned = turn().mode() != TurnMode::Flat;
   tools_->setRefusal(refusal);
-  if (!refusal.empty()) turn().letGo();  // (its track went, or its render is done, while a node of it was dragged)
   tools_->setRefusal(PlotMode::EqBrush, turn().mode() == TurnMode::Front ? "Seen from the front there is no time to paint in. Press 3D or Flat for the brush; EQ Line works here too." : "");
   if (refusal.empty() && !keepTool_) refused_ = PlotMode::Find;  // (it could be taken again, and was not)
   tools_->setHint(turned ? "Here the left button works on the land, the right one turns it, the middle one, or Shift and the right one, moves it, and the wheel zooms." : "");
@@ -1083,8 +1099,7 @@ void VisualizerWindow::refresh() {
     const PaintedOn now = paintedOn(all, drawn, master_ && !pick_.only().valid());
     const doc::TrackId track = now.what == PaintedOn::What::Master ? (ctx_.doc()->master ? ctx_.doc()->master->id : doc::TrackId{}) : now.track;
     if (track != (lines_->holding() ? lines_->target() : brush_->target()).track) {
-      (void)lines_->cancel();
-      (void)brush_->cancel();
+      takeBack();
       refresh();
       putAway();
       return;

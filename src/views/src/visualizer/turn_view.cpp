@@ -285,6 +285,7 @@ void TurnView::land() {
 void TurnView::setEdited(const Edited& e) {
   if (e == edited_) {
     // (the EQ itself may be another one: every edit comes by here)
+    if (dragged_.valid() && e.lines != nullptr && e.lines->band(dragged_) == nullptr) letGo();  // (undone, or taken away elsewhere)
     if (on_ && e.lines != nullptr && (e.lines->eq().has_value() != eq_.has_value() || (eq_ && !sameBands(*eq_, *e.lines->eq())))) wake(), changed();
     return;
   }
@@ -1662,10 +1663,12 @@ void TurnView::paintLevels(PaintContext& ctx, float alpha, bool names) {
     const auto at = [&](int k) { return placeOfLevel(hzOfRow(mix(static_cast<float>(across_.row0), static_cast<float>(across_.row1), static_cast<float>(k) / kParts)), db); };
     Vec2 a = at(0);
     if (names) {
-      // (At the left end; where the line begins on the ground, the picture being black there, as soon as it has come up.)
+      // (At the left end; where the line begins on the ground, the picture being black there, as soon as it has come up. At the pane's own foot
+      // the frequencies stand, when the floor's is below it.)
+      const float lowest = std::min(foot - 6.0f * s, static_cast<float>(rect().bottom()) - 14.0f * s);
       int k = 0;
-      while (a.y > foot - 6.0f * s && k < kParts) a = at(++k);
-      if (a.y < top + 8.0f * s || a.y > foot - 6.0f * s) continue;
+      while (a.y > lowest && k < kParts) a = at(++k);
+      if (a.y < top + 8.0f * s || a.y > lowest) continue;
       char text[16];
       const std::string_view name(text, static_cast<size_t>(std::max(0, std::snprintf(text, sizeof text, "\xE2\x88\x92%.0f dB", -db))));
       ts->draw(ctx.dl, ctx.res.uiFonts->small, {std::round(a.x + 4.0f * s), std::round(a.y - 3.0f * s)}, name, rgba(198, 202, 212, static_cast<uint8_t>(std::lround(110.0f * alpha))));
@@ -2072,6 +2075,7 @@ bool TurnView::onPointer(const PointerEvent& e) {
       if (pulls()) {
         if (e.button != PointerButton::Left) return true;
         lastMove(false);
+        if (!pulls()) return true;  // (taken back on the way)
         const EqLines::End at = *pullsAt_;
         if (resting_ && edited_.lines->filterAt(at) == nullptr) edited_.lines->pullTo(EqLines::kPulledHz[static_cast<size_t>(at)]);  // a click
         edited_.lines->letGo();
@@ -2288,10 +2292,14 @@ void TurnView::letGo() {
   if (std::exchange(dragged_, {}).valid() && edited_.lines != nullptr) edited_.lines->end(false);
 }
 
+void TurnView::takeBack() {
+  letGo();
+  if (pulls()) (void)edited_.lines->cancel(), pullsAt_.reset(), wake(), changed();
+}
+
 bool TurnView::cancel() {
   const bool any = dragged_.valid() || pulls() || turning_ || shifting_, pulled = std::exchange(pulled_, false) && turning_;
-  letGo();
-  if (pulls()) (void)edited_.lines->cancel(), pullsAt_.reset(), wake();
+  takeBack();
   armed_ = false;
   turning_ = lifts_ = false;
   if (std::exchange(shifting_, false)) pane_.panEnd();

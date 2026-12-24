@@ -73,9 +73,12 @@ public:
   // What a dynamic band does now, dB; moved(): it may be another number.
   std::function<float(doc::DeviceId band)> nowDb;
   void moved();
+  const doc::PaintBand* band(doc::DeviceId id) const noexcept;  // nullptr: not in it (any more)
   const doc::PaintBand* selectedBand() const noexcept { return band(selected_); }
-  // After every edit of the document.
+  // After every edit of the document. lost(): what is held is not in the EQ any more, and all that is done with it goes back, also where
+  // another hand has it (the turned view's nodes and ends).
   void documentChanged();
+  std::function<void()> lost;
   // The strip's controls were turned (ToolStrip::onSettings, while this tool is in hand).
   void settingsTurned(ToolStrip::Phase p);
   // … another shape was picked (ToolStrip::onShape).
@@ -146,7 +149,6 @@ public:
   std::optional<double> ghost() const noexcept { return ghost_; }  // where a click would put one, Hz
 
 private:
-  const doc::PaintBand* band(doc::DeviceId id) const noexcept;
   const doc::PaintBand* hit(float y, const PlotMap& map) const noexcept;
   bool shown(const doc::PaintBand& b) const noexcept;  // drawn, and there to be taken
   double does(const doc::PaintBand& b) const;          // dB: its gain, a dynamic one's now
@@ -177,6 +179,7 @@ private:
   bool resting_ = false;      // it has not left the press yet (kSlip)
   double row_ = 0.0;          // where the drag has it
   bool open_ = false;         // the store's gesture is this tool's
+  bool own_ = false;          // … and edit() is at it: it may put the EQ into another one, and says so only afterwards (target_)
   uint64_t wheelKey_ = 0;     // the run of the wheel: over this line, and nothing else since
   doc::DeviceId wheeled_;
   double wheelWidth_ = 0.0;

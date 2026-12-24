@@ -149,6 +149,7 @@ private:
   // with: FloatingWindow::geometry.)
   void fitViews(ui::LayoutPass& pass, int32_t left);
   void addTools();
+  void takeBack();   // the edit that is being made here, in whatever hand
   void applyTool();  // VS.4: what the strip says, and the document, into the pane's hand
   void applyTurn();  // VS.10: the buttons and the tools, as the picture is seen
   void addSounds();

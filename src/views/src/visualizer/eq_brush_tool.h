@@ -106,8 +106,9 @@ public:
   // A stroke made or took this EQ: from now on it is the one of that track, whatever comes after it in the chain later. (Not
   // always target(): something else may be shown by the time a stroke lands.)
   std::function<void(const doc::PaintTarget&)> onEq;
-  // After every edit of the document.
+  // After every edit of the document. lost(): the EQ with the stroke that the strip is changing is gone (as EqLines::lost).
   void documentChanged();
+  std::function<void()> lost;
   // The strip's controls were turned (ToolStrip::onSettings, while this tool is in hand).
   void settingsTurned(ToolStrip::Phase p);
   // … another shape was picked (ToolStrip::onShape): what is drawn next, so nothing is selected any more.
@@ -314,6 +315,7 @@ private:
   std::optional<doc::PaintEq> will_;       // … and as it would be
   RowGainPtr preview_;
   bool open_ = false;                      // the store's gesture is this tool's (the strip's strength)
+  bool own_ = false;                       // dispatch() is at it (as EqLines has it)
 };
 
 }  // namespace pq::views::visualizer

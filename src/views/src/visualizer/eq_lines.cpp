@@ -107,6 +107,14 @@ void EqLines::documentChanged() {
   std::optional<doc::PaintEq> now = target_.track.valid() ? doc::paintEq(*ctx_.doc(), target_) : std::nullopt;
   const auto ids = [](const std::optional<doc::PaintEq>& e) { return e ? e->id : doc::DeviceId{}; };
   if (now == eq_ && ids(now) == ids(eq_)) return;
+  // What is held is gone, undone or taken away elsewhere: a line, a filter (not one that the hand itself has pulled out), what the strip changes.
+  // Before anything here is made of it: a control of the strip that is put away under the hand keeps what it was turned to.
+  if (const doc::DeviceId held = dragged_.valid() ? dragged_ : pulling_ ? (gone_ ? doc::DeviceId{} : held_) : open_ ? selected_ : doc::DeviceId{};
+      !own_ && held.valid() && (!now || std::none_of(now->bands.begin(), now->bands.end(), [&](const doc::PaintBand& b) { return b.id == held; }))) {
+    if (lost) lost();
+    (void)cancel();
+    return documentChanged();
+  }
   eq_ = std::move(now);
   if (band(hover_) == nullptr) hover_ = {};
   if (selected_.valid()) select(selected_);  // (its values may be others; or it is gone)
@@ -196,7 +204,9 @@ bool EqLines::edit(std::span<const doc::ops::PaintBandEdit> edits, const char* l
     return false;
   }
   if (!r->empty()) {
+    own_ = true;
     const Status st = key != 0 ? ctx_.store().dispatchCoalescing(r->command, key) : ctx_.store().dispatch(r->command);
+    own_ = false;
     if (!st.ok()) {
       ctx_.setStatus(std::string(label) + ": " + st.error().message);
       return false;
@@ -219,8 +229,8 @@ bool EqLines::begin(const char* label) {
 
 void EqLines::end(bool keep) {
   if (!std::exchange(open_, false)) return;
-  const Status st = keep ? ctx_.store().commitGesture() : ctx_.store().cancelGesture();
-  if (!st.ok()) ctx_.setStatus(st.error().message);
+  if (ctx_.store().inGesture())  // (else another project was opened: it went with the old one)
+    if (const Status st = keep ? ctx_.store().commitGesture() : ctx_.store().cancelGesture(); !st.ok()) ctx_.setStatus(st.error().message);
   documentChanged();
 }
 
@@ -305,7 +315,8 @@ void EqLines::pullTo(std::optional<double> hz) {
   if (!hz) {
     if (std::exchange(gone_, true)) return;
     end(false);  // (all since the press: one that was made was never there)
-    if (band(held_) == nullptr || !begin(label)) return;
+    if (band(held_) == nullptr) held_ = {};
+    if (!held_.valid() || !begin(label)) return;
     doc::ops::PaintBandEdit e;
     e.band = held_, e.remove = true;
     (void)edit(e, label);

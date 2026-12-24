@@ -84,6 +84,11 @@ void EqBrushTool::documentChanged() {
   if (now == eq_ && (!now || (now->id == eq_->id && std::equal(now->bands.begin(), now->bands.end(), eq_->bands.begin(), eq_->bands.end(),
                                                                [](const doc::PaintBand& a, const doc::PaintBand& b) { return a.id == b.id && a.strokes == b.strokes; }))))
     return;
+  if (open_ && !own_ && eq_ && (!now || now->id != eq_->id)) {  // the EQ is gone with the stroke that the strip is changing (as EqLines has it)
+    if (lost) lost();
+    (void)cancel();
+    return documentChanged();
+  }
   eq_ = std::move(now);
   strokes_ = eq_ ? doc::paintedStrokes(*eq_) : std::vector<doc::PaintedStroke>{};
   // The same strokes as before, with the values they have now; gone: none.
@@ -99,6 +104,7 @@ void EqBrushTool::documentChanged() {
   again(hover_);
   if (state_ == State::Drawing) is_ = shapeOf(eq_, ctx_.sampleRate()), showPath();
   if (!selected_ && (state_ == State::Pressed || state_ == State::Moving)) (void)cancel();
+  if (stroke_ != nullptr && stroke_->erases > 0.0 && !eq_) (void)cancel();  // (nothing is left to erase)
   overLine_ = {};
   if (eraser() != nullptr) {  // (somebody else's edit, under it)
     erased_ = eq_ ? std::make_shared<const EqShape>(*eq_, ctx_.sampleRate()) : nullptr;
@@ -116,14 +122,18 @@ bool EqBrushTool::dispatch(const doc::ops::EditResult& r, const char* label, uin
   if (r->empty()) return true;
   const bool had = target_.eq.valid() && doc::findDevice(*ctx_.doc(), target_.eq).device != nullptr;
   const ViewContext::NoTouch still(ctx_);  // (a new band's knobs, while automation is recorded: no lanes but the stroke's)
-  if (const Status st = late != 0 ? ctx_.store().dispatchLate(r->command, late) : ctx_.store().dispatch(r->command); !st.ok()) return refuse(st.error().message);
-  // VS.46: what is in hand was put into the EQ before it.
-  if (had && !r->devices.empty() && doc::findDevice(*ctx_.doc(), target_.eq).device == nullptr) {
-    target_ = {target_.track, r->devices.front(), target_.fresh};
-    if (onEq) onEq(target_);
+  own_ = true;
+  const Status st = late != 0 ? ctx_.store().dispatchLate(r->command, late) : ctx_.store().dispatch(r->command);
+  if (st.ok()) {
+    // VS.46: what is in hand was put into the EQ before it.
+    if (had && !r->devices.empty() && doc::findDevice(*ctx_.doc(), target_.eq).device == nullptr) {
+      target_ = {target_.track, r->devices.front(), target_.fresh};
+      if (onEq) onEq(target_);
+    }
+    documentChanged();  // (the window tells it too; not everybody has a window)
   }
-  documentChanged();  // (the window tells it too; not everybody has a window)
-  return true;
+  own_ = false;
+  return st.ok() || refuse(st.error().message);
 }
 
 // VS.24: who paints a stroke, or moves or changes one, is to hear it: where a control of a painted band was moved by hand (in the circuit,
@@ -239,8 +249,8 @@ void EqBrushTool::show(RowGainPtr p) {
 
 void EqBrushTool::end(bool keep) {
   if (!std::exchange(open_, false)) return;
-  const Status st = keep ? ctx_.store().commitGesture() : ctx_.store().cancelGesture();
-  if (!st.ok()) ctx_.setStatus(st.error().message);
+  if (ctx_.store().inGesture())  // (else another project was opened: it went with the old one)
+    if (const Status st = keep ? ctx_.store().commitGesture() : ctx_.store().cancelGesture(); !st.ok()) ctx_.setStatus(st.error().message);
   documentChanged();
 }
 

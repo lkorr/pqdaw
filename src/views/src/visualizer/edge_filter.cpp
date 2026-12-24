@@ -84,6 +84,7 @@ void EdgeFilter::drag(const PointerEvent& e, const PlotMap& map) {
 }
 
 bool EdgeFilter::pointer(const PointerEvent& e, const PlotMap& map) {
+  if (press_ && !lines_.pulling()) press_.reset();  // (it was taken back under the hand: undone, the track frozen or gone)
   if (e.type == PointerType::Move) {
     if (!press_) return hover(e.pos, map);
     drag(e, map);

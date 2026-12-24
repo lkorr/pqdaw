@@ -189,7 +189,8 @@ public:
   void sourcesChanged();
   void printed(PrintPicture::Look look, double from = 0.0, double to = 0.0);  // PrintPane::follow while turned
   bool cancel();                         // Esc: a drag of a node is taken back, one of the picture ends
-  void letGo();                          // … a node's only: its EQ cannot be edited any more
+  void letGo();                          // … a node's only: its EQ is another one now
+  void takeBack();                       // … a node's, and a filter that is pulled in: nothing can be edited here any more
   bool key(const ui::KeyEvent& e);
 
   void paint(ui::PaintContext& ctx) override;
