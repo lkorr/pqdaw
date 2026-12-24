@@ -385,17 +385,18 @@ doc::DeviceId ProjectPatchView::spawnNode(const NodeChoice& c, graph::Point2 at,
     }
   }
   Composer& k = *composed;
-  const doc::Device* made = doc::findDevice(k.doc(), id).device;
-  if (made != nullptr && group.valid() && !k.add(doc::SetDeviceGroup{id, group})) {
+  if (group.valid() && doc::findDevice(k.doc(), id).device != nullptr && !k.add(doc::SetDeviceGroup{id, group})) {
     ctx_.setStatus(label + ": " + k.why);
     return {};
   }
+  // (Taken after the step above: every step makes a new document, and a block of the one before may be gone with it.)
+  const doc::Device* made = doc::findDevice(k.doc(), id).device;
   // Wired from the cable it was dropped from: into its main input, or its main output into the param (TX.all-free: by
   // kMainPort, so a cable from a main output joins the paths the way it was drawn).
   std::string note, inAt, outAt;
   const doc::DeviceLibrary* lib = ctx_.deviceLibrary();
   if (link.kind != SpawnLink::Kind::None && made != nullptr) {
-    const circuit::MainPorts mp = doc::mainPortsOf(*doc::findDevice(k.doc(), id).device, lib);
+    const circuit::MainPorts mp = doc::mainPortsOf(*made, lib);
     const bool takesNotes = made->kind == doc::DeviceKind::Instrument && !doc::isMetaDevice(*made);
     if (link.kind == SpawnLink::Kind::FromOutput) {
       if (mp.in.empty() && !takesNotes) note = c.name + " has no input: placed unwired";

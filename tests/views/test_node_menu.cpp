@@ -27,6 +27,7 @@
 #include "pq/document/edit_tracks.h"
 #include "pq/document/modules.h"
 #include "pq/document/modules_imager.h"  // moduleBlocks
+#include "pq/document/modules_math.h"
 #include "pq/document/lanes.h"
 #include "pq/document/main_path.h"
 #include "pq/document/meta.h"
@@ -2879,6 +2880,41 @@ TEST_CASE("BR.B: a cable dropped on empty space inside an opened instrument grou
   CHECK(u.history() == h0 + 1);
   REQUIRE(u.ctx.undo());
   CHECK(u.device(vca) == nullptr);
+}
+
+TEST_CASE("BR.B / CB.2: `z5` typed into the menu of a cable dropped inside an opened group: the Math module is in that "
+          "group with its equation, wired from the cable, one undo step — real dispatch") {
+  Ui u;
+  const doc::DeviceId env = tabInside(u, "enve", "module:envelope");
+  const std::string envOut = u.view().mainPorts(env).out;
+  frameCapsule(u);
+  const Vec2 from = u.dev(u.view().canvas().portWorld(u.node(env), 0, false));
+  REQUIRE(u.view().canvas().rect().contains(from));
+  const doc::Snapshot start = u.ctx.doc();
+  const size_t h0 = u.history();
+  dragCable(u, from, {1.0f, 0.0f}, u.dev(insideCapsule(u)));
+  REQUIRE_MESSAGE(u.menu() != nullptr, "status: " << u.ctx.status());
+  u.d.type("z5");
+  REQUIRE(u.menu()->typedOffer() != nullptr);
+  CHECK(u.menu()->highlighted() == 0);
+  CHECK(u.history() == h0);
+  u.d.press("Return");
+  u.d.step();
+  u.view().sync();
+  CHECK(u.menu() == nullptr);
+  REQUIRE_MESSAGE(u.history() == h0 + 1, "status: " << u.ctx.status());
+  // The newest block directly inside the group.
+  doc::DeviceId math;
+  for (const doc::DevicePtr& x : u.track(u.keys).devices)
+    if (x->group == u.synth && x->id.value > math.value) math = x->id;
+  REQUIRE(math != env);
+  REQUIRE(u.device(math) != nullptr);
+  CHECK(u.device(math)->kind == doc::DeviceKind::AudioEffect);
+  CHECK(doc::mathCircuitEquation(*u.ctx.doc(), math).value_or("none") == "A[-5]");
+  CHECK(u.wired(env, envOut, math, u.view().mainPorts(math).in));
+  CHECK(checkAgainstGraph(u.pp(), *u.ctx.doc(), *u.view().lowered()) == "");
+  REQUIRE(u.ctx.undo());
+  CHECK(u.ctx.doc() == start);
 }
 
 TEST_CASE("BR.B: connecting blocks inside an opened instrument group moves none of them (the group is not laid out "
