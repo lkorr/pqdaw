@@ -26,7 +26,12 @@
 #include "pq/engine/null_device.h"
 #include "pq/media/wav_file.h"
 #include "pq/ui/image.h"
+#include "pq/ui/test_driver.h"
+#include "pq/ui/theme.h"
+#include "pq/views/arrangement/arrangement.h"
+#include "pq/views/audio_clip/audio_clip_view.h"
 #include "pq/views/fake_transport.h"
+#include "pq/views/shell/shell.h"
 #include "pq/views/view_context.h"
 #include "pq/views/view_scenes.h"
 #include "pq/views/waveforms.h"
@@ -176,6 +181,127 @@ TEST_CASE("clip waves (SX.4): the render without the envelope is the clip player
   CHECK(views::clipRenderKey(*r.ctx.doc(), r.track, r.audio()) == key);
   CHECK(r.ctx.waveforms().rendered(r.ctx.doc(), r.clip, r.audio(), key).wave == l.wave);
   r.ctx.waveforms().setClipRenderer({});  // before the link goes
+}
+
+// BR25.D: the clip view draws a file's samples through its warp markers. Heard: the clip through the engine's clip player
+// (Re-Pitch: every source position is exact). Drawn: the ink in the picture.
+TEST_CASE("clip waves (BR25.D): a click stretched between two warp markers is drawn in the column where it is heard, whole and "
+          "zoomed in") {
+  Rig r("pq_clip_clicks", 0.1);
+  constexpr int64_t kClicks[] = {9001, 27001, 35003, 44007, 60013};
+  std::vector<std::vector<float>> ch(1, std::vector<float>(96'000));
+  for (const int64_t at : kClicks) ch[0][static_cast<size_t>(at)] = 0.9f;
+  const fs::path wav = r.dir / "clicks.wav";
+  REQUIRE(media::writeWav(wav, ch, 48000).ok());
+  SampleRef s;
+  s.id = r.ctx.store().ids().sample();
+  s.path = utf8(wav);
+  s.size = fs::file_size(wav);
+  s.frames = 96'000;
+  s.rate = 48000.0;
+  s.channels = 1;
+  s.displayName = "clicks";
+  REQUIRE(r.ctx.store().dispatch(AddSample{s}).ok());
+  // Half a second pulled to three quarters: the second to the fourth click lie between the markers.
+  AudioClip c = r.audio();
+  c.sample = s.id;
+  c.warp = AudioWarp::RePitch;
+  c.sourceBpm = 120.0;
+  c.markers = {{24'000.0, kPpq}, {48'000.0, 5 * kPpq / 2}};
+  c.contentStart = 0;
+  c.loop.enabled = false;
+  c.length = 6 * kPpq;
+  c.colour = Colour{0xD050E0};  // (none of the display's lines has it)
+  REQUIRE(r.ctx.store().dispatch(SetAudioClip{r.clip, std::make_shared<const AudioClip>(c)}).ok());
+  auto link = makeLink(r.ctx.doc());
+  const auto out = link->renderClip(*r.ctx.doc(), r.clip, ProjectLink::ClipRenderOptions{false, nullptr});
+  REQUIRE_MESSAGE(out.ok(), (out.ok() ? std::string() : out.error().message));
+  std::vector<double> heard;  // content ticks (120 BPM)
+  const std::vector<float>& a = (*out)[0];
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (!(a[i] > 0.3f)) continue;
+    // (Its peak: between two samples it is as high in both.)
+    const auto from = a.begin() + static_cast<std::ptrdiff_t>(i), to = a.begin() + static_cast<std::ptrdiff_t>(std::min(a.size(), i + 200));
+    const auto peak = static_cast<double>(std::max_element(from, to) - a.begin());
+    heard.push_back(peak / link->sampleRate() * 2.0 * static_cast<double>(kPpq));
+    i += 200;
+  }
+  REQUIRE(heard.size() == std::size(kClicks));
+
+  struct Screen {
+    ui::TestDriver d{1280, 900};
+    std::unique_ptr<views::Shell> shell;
+    ~Screen() { d.tree().setRoot(std::make_unique<ui::Widget>()); }
+  } screen;
+  ui::TestDriver& d = screen.d;
+  auto made = views::Shell::create(d.tree(), r.ctx);
+  REQUIRE_MESSAGE(made.ok(), (made.ok() ? std::string() : made.error().message));
+  screen.shell = std::move(*made);
+  if (auto* body = dynamic_cast<ui::Splitter*>(d.find("main/body"))) body->setPosition(420.0f);
+  r.ctx.setDetailVisible(true);
+  r.ctx.setDetailClip(r.clip);
+  d.tree().layoutNow();
+  d.step();
+  REQUIRE(d.enableGpu().ok());
+  const views::AudioClipView* v = views::findAudioClipView(*screen.shell);
+  REQUIRE(v != nullptr);
+  const ui::Rgba ink = ui::lerp(ui::hex(c.colour.rgb), ui::rgba(255, 255, 255), 0.16f);
+  // The clicks in the picture: runs of columns with ink well above the zero line, each one's middle.
+  const auto drawn = [&] {
+    d.tree().invalidateAll();
+    d.step();
+    auto img = d.render();
+    REQUIRE(img.ok());
+    const ui::IRect w = v->sampleRect();
+    REQUIRE(w.w > 300);
+    REQUIRE(w.h > 60);
+    std::vector<double> xs;
+    double sum = 0.0, at = 0.0;
+    for (int32_t x = w.x; x <= w.right(); ++x) {
+      int n = 0;
+      for (int32_t y = w.y; x < w.right() && y < w.y + w.h / 2 - 3; ++y) {
+        const uint8_t* px = img->pixel(static_cast<uint32_t>(x), static_cast<uint32_t>(y));
+        n += std::abs(int(px[0]) - int(ui::redOf(ink))) + std::abs(int(px[1]) - int(ui::greenOf(ink))) + std::abs(int(px[2]) - int(ui::blueOf(ink))) < 90 ? 1 : 0;
+      }
+      if (n > w.h / 16) {
+        sum += n;
+        at += n * (static_cast<double>(x) + 0.5);
+      } else if (sum > 0.0) {
+        xs.push_back(at / sum);
+        sum = at = 0.0;
+      }
+    }
+    return xs;
+  };
+  const auto compare = [&](const char* what, size_t atLeast) {
+    CAPTURE(what);
+    const std::vector<double> xs = drawn();
+    const ui::IRect w = v->sampleRect();
+    size_t in = 0;
+    double worst = 0.0;
+    for (const double t : heard) {
+      const double x = static_cast<double>(v->xOfContent(t));
+      if (x < w.x + 2.0 || x > w.right() - 2.0) continue;
+      ++in;
+      double off = 1e9;
+      for (const double at : xs) off = std::min(off, std::abs(at - x));
+      CAPTURE(x);
+      CHECK(off <= 1.0);
+      worst = std::max(worst, off);
+    }
+    MESSAGE(what, ": ", in, " clicks in view, ", xs.size(), " drawn, at most ", worst, " px from where they are heard");
+    CHECK(in >= atLeast);
+  };
+  compare("whole", std::size(kClicks));
+  CHECK(std::abs(v->xOfContent(heard[2]) - v->xOfContent(static_cast<double>(kClicks[2]) / 24'000.0 * static_cast<double>(kPpq))) > 10.0f);  // (stretched, that is)
+  for (const size_t i : {size_t{1}, size_t{2}, size_t{4}}) {
+    const ui::IRect w = v->sampleRect();
+    const ui::Vec2 p{v->xOfContent(heard[i]), static_cast<float>(w.y) + 0.3f * static_cast<float>(w.h)};
+    for (int k = 0; k < 10; ++k) (void)d.wheel(p, 1.0f);
+    CHECK(v->sampleView().z1 - v->sampleView().z0 < 0.2);
+    compare("zoomed in", 1);
+    for (int k = 0; k < 30; ++k) (void)d.wheel(p, -1.0f);
+  }
 }
 
 TEST_CASE("clip waves (SX.4): golden arrangement-audio-rendered — a Beats clip +7 st drawn from its render beside its Off copy") {

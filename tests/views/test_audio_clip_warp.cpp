@@ -564,10 +564,18 @@ TEST_CASE("audio clip view: the waveform is the sample's own values in one ink, 
     };
     const doc::AudioClip& c = f.clip();
     const auto width = static_cast<double>(w.w);
+    float xa = 0.0f, xb = 0.0f;  // the part the clip plays; the rest of the file is drawn in a paler ink
+    std::vector<float> lines;    // what stands over the waveform: the start marker, the part's ends, the warp markers
     if (c.warp == doc::AudioWarp::Off) {
       const AudioClipView::SampleView z = v.sampleView();
+      xa = v.xOfFrame(c.contentStartFrame);
+      xb = v.xOfFrame(c.contentStartFrame + c.seconds * rate);
       piece(z.z0 * static_cast<double>(file.frames), z.z1 * static_cast<double>(file.frames), 0.0, width);
     } else {
+      REQUIRE_FALSE(c.loop.enabled);
+      xa = v.xOfContent(static_cast<double>(c.contentStart));
+      xb = v.xOfContent(static_cast<double>(c.contentStart + c.length));
+      for (size_t i = 0; i < c.markers.size(); ++i) lines.push_back(std::round(v.warpMarkerX(i)));
       const double x0 = static_cast<double>(v.xOfContent(0.0)) - w.x, x1 = static_cast<double>(v.xOfContent(static_cast<double>(c.length))) - w.x;
       const double perPx = static_cast<double>(c.length) / (x1 - x0);
       std::vector<double> cuts{-x0 * perPx};
@@ -576,11 +584,16 @@ TEST_CASE("audio clip view: the waveform is the sample's own values in one ink, 
       for (size_t i = 0; i + 1 < cuts.size(); ++i)
         piece(doc::warpFrameAt(c, rate, cuts[i]), doc::warpFrameAt(c, rate, cuts[i + 1]), x0 + cuts[i] / perPx, x0 + cuts[i + 1] / perPx);
     }
+    xa = std::round(xa), xb = std::round(xb);
+    lines.push_back(xa);
+    lines.push_back(xa + 1.0f);
+    lines.push_back(xb - 1.0f);
     // What it is: how far each pixel is from the field (0) towards the ink (1).
     const Rgba field = f.d.resources().theme->face.body, ink = lerp(hex(c.colour.rgb), rgba(255, 255, 255), 0.16f);
+    const Rgba rest = lerp(field, hex(c.colour.rgb), 0.3f);
     const float r0 = static_cast<float>(redOf(field)), g0 = static_cast<float>(greenOf(field)), b0 = static_cast<float>(blueOf(field));
     const float dr = static_cast<float>(redOf(ink)) - r0, dg = static_cast<float>(greenOf(ink)) - g0, db = static_cast<float>(blueOf(ink)) - b0;
-    int solid = 0, solidOk = 0, dark = 0, darkOk = 0;
+    int solid = 0, solidOk = 0, pale = 0, paleOk = 0, dark = 0, darkOk = 0;
     for (int32_t y = 0; y < w.h; ++y) {
       const float lane = 0.5f * static_cast<float>(w.h), fromZero = std::fmod(static_cast<float>(y) + 0.5f, lane) - 0.5f * lane;
       if (std::abs(fromZero) < 2.0f || std::abs(fromZero) > 0.5f * lane - 2.0f) continue;  // the zero lines, the lanes' separator
@@ -589,29 +602,40 @@ TEST_CASE("audio clip view: the waveform is the sample's own values in one ink, 
         const float at = ((static_cast<float>(p[0]) - r0) * dr + (static_cast<float>(p[1]) - g0) * dg + (static_cast<float>(p[2]) - b0) * db) /
                          (dr * dr + dg * dg + db * db);
         const uint8_t cov = want[static_cast<size_t>(y) * static_cast<size_t>(w.w) + static_cast<size_t>(x)];
-        if (cov >= 250) {
+        const auto dx = static_cast<float>(w.x + x);
+        if (cov >= 250 && std::find(lines.begin(), lines.end(), dx) != lines.end()) continue;
+        if (cov >= 250 && dx >= xa && dx < xb) {
           ++solid;
           solidOk += at > 0.93f ? 1 : 0;
+        } else if (cov >= 250) {
+          ++pale;
+          paleOk += std::abs(int(p[0]) - int(redOf(rest))) <= 8 && std::abs(int(p[1]) - int(greenOf(rest))) <= 8 &&
+                            std::abs(int(p[2]) - int(blueOf(rest))) <= 8
+                        ? 1
+                        : 0;
         } else if (cov == 0) {
           ++dark;
           darkOk += at < 0.35f ? 1 : 0;  // (the field's tint, the grid's and the transients' lines are fainter than this)
         }
       }
     }
-    MESSAGE(what, ": ", solidOk, " of ", solid, " px solid, ", darkOk, " of ", dark, " px dark");
+    MESSAGE(what, ": ", solidOk, " of ", solid, " px solid, ", paleOk, " of ", pale, " px of the part not played pale, ", darkOk, " of ", dark, " px dark");
     CHECK(solid > 500);
     CHECK(dark > 5000);
     CHECK(static_cast<double>(solidOk) > 0.97 * solid);
+    CHECK(static_cast<double>(paleOk) >= 0.97 * pale);
     CHECK(static_cast<double>(darkOk) > 0.98 * dark);
+    return pale;
   };
-  check("warp Off, whole");
+  CHECK(check("warp Off, whole") == 0);  // (it plays all of the file)
   const IRect w = f.view().sampleRect();
   const Vec2 p{f.view().xOfFrame(0.27 * static_cast<double>(s->frames)), static_cast<float>(w.y) + 0.3f * static_cast<float>(w.h)};
   for (int i = 0; i < 6; ++i) (void)f.d.wheel(p, 1.0f);
   CHECK(f.view().sampleView().z1 - f.view().sampleView().z0 < 0.8);
-  check("warp Off, zoomed in");
+  CHECK(check("warp Off, zoomed in") == 0);
   for (int i = 0; i < 40; ++i) (void)f.d.wheel(p, -1.0f);
-  // Two markers on kicks, the second one dragged: the stretch between them at another speed.
+  // Two markers on kicks, the second one dragged: the stretch between them at another speed, and so the file before and
+  // after them: its ends lie outside what the clip plays.
   f.pick("Beats");
   f.d.doubleClick(f.wave(doc::warpContentAt(f.clip(), rate, 0.5 * rate)));
   f.d.doubleClick(f.wave(doc::warpContentAt(f.clip(), rate, rate)));
@@ -620,7 +644,7 @@ TEST_CASE("audio clip view: the waveform is the sample's own values in one ink, 
   f.d.drag(f.stripAt(mx), f.stripAt(mx + 90.0f), 6);
   REQUIRE(f.clip().markers.size() == 2);
   f.d.move({4.0f, 4.0f});
-  check("stretched between markers");
+  CHECK(check("stretched between markers") > 300);
 }
 
 TEST_CASE("audio clip warp: markers through real dispatch — add at a transient, drag, Ctrl-drag, Esc, Delete, "
@@ -1121,12 +1145,13 @@ TEST_CASE("audio clip view: one stretch between markers that is finer than the o
     REQUIRE(fpp > 512.0);  // on average the overview is fine enough
     auto img = f.d.render();
     REQUIRE(img.ok());
-    return f.view().sampleView().signal;  // (of the widest piece)
+    return f.view().sampleView().signal;  // (of the widest part: a piece, cut where the clip's four beats end)
   };
   // At one speed all along: 40 beats of 24000 frames.
   CHECK(show({{0.0, 0}, {960'000.0, 40 * kPpq}}).level >= 0);
-  // The second beat pulled over 40, the others as they were: 24000 frames over half of the view.
-  const WaveformStats st = show({{0.0, 0}, {24'000.0, kPpq}, {48'000.0, 41 * kPpq}, {960'000.0, 79 * kPpq}});
+  // The second beat pulled over 60, the others as they were: 24000 frames over more than half of the view. (Over 40 its
+  // part past the four beats was a little narrower than the 38 beats behind it, which rightly come from the overview.)
+  const WaveformStats st = show({{0.0, 0}, {24'000.0, kPpq}, {48'000.0, 61 * kPpq}, {960'000.0, 99 * kPpq}});
   CHECK(st.columns > 200);
   CHECK(st.level == -1);
 }
