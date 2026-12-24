@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "../ui/golden_check.h"
+#include "pq/document/audio_clip.h"
 #include "pq/document/edit_clips.h"
 #include "pq/ui/image.h"
 #include "pq/ui/overlay.h"
@@ -899,6 +900,195 @@ TEST_CASE("sample window (ZW.4, real dispatch): a click in the sample puts the m
   (void)f.d.press("Return");
   f.d.step();
   CHECK(f.get(beat).sourceBpm == doctest::Approx(97.0));
+}
+
+// BR25.D (ticket 2026-12-23_23-33-20: the user tried it here too, and it highlighted a part): Ctrl + Shift-drag on the waveform.
+namespace {
+constexpr Mods kSlideMods = mod::kCtrl | mod::kShift;
+void slideBy(Fixture& f, Vec2 p, float dx, Mods m, bool letGo = true, uint8_t clicks = 1) {
+  f.d.move(p, m);
+  f.d.down(p, PointerButton::Left, m, clicks);
+  f.d.move({p.x + 0.5f * dx, p.y}, m);
+  f.d.move({p.x + dx, p.y}, m);
+  if (letGo) f.d.up({p.x + dx, p.y}, PointerButton::Left, m, clicks);
+}
+}  // namespace
+
+TEST_CASE("sample window (BR25.D, real dispatch): Ctrl + Shift-drag slides the audio under the clip with the hand, live, one undo step; "
+          "Esc puts it back; a click is the click it was") {
+  Fixture f;
+  f.park();
+  const doc::ClipRef rev = f.clip("Drums", 2);  // Off, backwards, 1 s of 2 s: the room is after what it plays
+  f.click(rev, kBar / 4);
+  const doc::AudioClip c0 = f.get(rev);
+  REQUIRE(c0.contentStartFrame == 0.0);
+  const AudioClipView& v = f.window().view();
+  const IRect w = v.sampleRect();
+  const Vec2 p{std::round(static_cast<float>(w.x) + 0.5f * static_cast<float>(w.w)) + 0.5f, static_cast<float>(w.y) + 0.6f * static_cast<float>(w.h)};
+  const double perPx = 40000.0 / static_cast<double>(v.xOfFrame(40000.0) - v.xOfFrame(0.0));
+  const float edge = v.xOfFrame(c0.contentStartFrame);
+  const size_t h = f.history();
+  slideBy(f, p, -40.0f, kSlideMods | mod::kAlt, false);
+  CHECK(f.get(rev).contentStartFrame == doctest::Approx(40.0 * perPx).epsilon(2e-3));  // live
+  CHECK(std::abs(v.xOfFrame(f.get(rev).contentStartFrame) - edge) < 1.5f);  // what it plays stays in place, the waveform went
+  f.d.up({p.x - 40.0f, p.y}, PointerButton::Left, kSlideMods | mod::kAlt);
+  CHECK(f.history() == h + 1);
+  CHECK(f.get(rev).start == c0.start);
+  CHECK(f.get(rev).length == c0.length);
+  CHECK(f.get(rev).seconds == c0.seconds);
+  REQUIRE(f.ctx.undo());
+  CHECK(f.get(rev) == c0);
+  // On the grid: whole cells of the song.
+  slideBy(f, p, -100.0f, kSlideMods);
+  const double sec = f.get(rev).contentStartFrame / (44100.0 * std::exp2(700.0 / 1200.0));
+  const double cells = f.ctx.doc()->timeline->tempoMap.secondsToTicks(sec) / (static_cast<double>(kPpq) / 32.0);
+  CHECK(cells > 0.5);
+  CHECK(std::abs(cells - std::round(cells)) < 1e-3);
+  REQUIRE(f.ctx.undo());
+  // Esc; and the other way, where the file ends: nothing, and no step.
+  slideBy(f, p, -60.0f, kSlideMods, false);
+  CHECK_FALSE(f.get(rev) == c0);
+  (void)f.d.press("Escape");
+  f.d.up({p.x - 60.0f, p.y}, PointerButton::Left, kSlideMods);
+  CHECK(f.get(rev) == c0);
+  CHECK(f.history() == h);
+  slideBy(f, p, 60.0f, kSlideMods);
+  CHECK(f.get(rev) == c0);
+  CHECK(f.history() == h);
+  slideBy(f, p, -60.0f, kSlideMods, false);  // there and back
+  f.d.move(p, kSlideMods);
+  f.d.up(p, PointerButton::Left, kSlideMods);
+  CHECK(f.get(rev) == c0);
+  CHECK(f.history() == h);
+  // No drag: the marker, exactly there; nothing slides.
+  f.ctx.setStartMarker(0);
+  slideBy(f, p, 1.0f, kSlideMods);
+  CHECK(f.ctx.startMarker() > c0.start);
+  CHECK(f.ctx.startMarker() < c0.start + c0.length);
+  CHECK(f.get(rev) == c0);
+  // All of its file in the clip: it says why nothing moves.
+  f.click(f.clip("Drums", 0));
+  slideBy(f, p, 80.0f, kSlideMods);
+  CHECK(f.history() == h);
+  CHECK(f.ctx.status().find("nothing to slide") != std::string::npos);
+}
+
+TEST_CASE("sample window (BR25.D, real dispatch): a loop slides round, also on the second of two quick drags; on a warp marker Ctrl still "
+          "slides the audio under the marker alone") {
+  Fixture f;
+  f.park();
+  const doc::ClipRef vox = f.clip("Vox", 0);
+  f.click(vox, kBar);
+  const doc::AudioClip c0 = f.get(vox);
+  REQUIRE(c0.loop.enabled);
+  const Ticks len = c0.loop.end - c0.loop.start;
+  REQUIRE(c0.contentStart == c0.loop.start);
+  const AudioClipView& v = f.window().view();
+  const IRect w = v.sampleRect();
+  const Vec2 p{std::round(static_cast<float>(w.x) + 0.4f * static_cast<float>(w.w)) + 0.5f, static_cast<float>(w.y) + 0.6f * static_cast<float>(w.h)};
+  const double perPx = static_cast<double>(len) / static_cast<double>(v.xOfContent(static_cast<double>(len)) - v.xOfContent(0.0));
+  slideBy(f, p, 30.0f, kSlideMods | mod::kAlt);
+  CHECK(static_cast<double>(c0.loop.end - f.get(vox).contentStart) == doctest::Approx(30.0 * perPx).epsilon(2e-3));
+  CHECK(f.get(vox).loop == c0.loop);
+  slideBy(f, p, 30.0f, kSlideMods | mod::kAlt, true, 2);
+  CHECK(static_cast<double>(c0.loop.end - f.get(vox).contentStart) == doctest::Approx(60.0 * perPx).epsilon(2e-3));
+  CHECK(f.get(vox).markers == c0.markers);  // (no double click, which would set one)
+  // A marker under the pointer.
+  REQUIRE(f.ctx.store().dispatch(doc::ops::addWarpMarker(*f.ctx.doc(), vox, len / 2)->command).ok());
+  f.settle();
+  const doc::AudioClip c1 = f.get(vox);
+  REQUIRE(c1.markers.size() == 1);
+  slideBy(f, {v.xOfContent(static_cast<double>(len / 2)), p.y}, 30.0f, kSlideMods);
+  CHECK(f.get(vox).contentStart == c1.contentStart);
+  REQUIRE(f.get(vox).markers.size() == 1);
+  CHECK(f.get(vox).markers[0].content == c1.markers[0].content);
+  CHECK(f.get(vox).markers[0].sourceFrame < c1.markers[0].sourceFrame);
+  // A click beside the selected marker lets go of it, as any click there does (Delete is the clip's again).
+  REQUIRE(v.selectedWarpMarker() == 0);
+  slideBy(f, {v.xOfContent(static_cast<double>(len / 2)) + 60.0f, p.y}, 0.0f, kSlideMods);
+  CHECK(v.selectedWarpMarker() == -1);
+}
+
+TEST_CASE("sample window (BR25.D, real dispatch): a warped clip that reaches past its file slides at the same zoom, what it plays in place") {
+  Fixture f;
+  f.park();
+  const doc::ClipRef vox = f.clip("Vox", 0);
+  doc::AudioClip c = f.get(vox);
+  const doc::SampleRef* s = doc::findSample(*f.ctx.doc(), c.sample);
+  REQUIRE(s != nullptr);
+  const double file = doc::warpContentAt(c, s->rate, static_cast<double>(s->frames));
+  c.loop.enabled = false;
+  c.contentStart = static_cast<Ticks>(0.75 * file);
+  REQUIRE(static_cast<double>(c.contentStart + c.length) > 1.2 * file);
+  REQUIRE(f.ctx.store().dispatch(doc::SetAudioClip{vox, std::make_shared<const doc::AudioClip>(c)}).ok());
+  f.click(vox, kBar);
+  const AudioClipView& v = f.window().view();
+  const IRect w = v.sampleRect();
+  const auto start = [&] { return v.xOfContent(static_cast<double>(f.get(vox).contentStart)); };
+  const auto pxPerTick = [&] { return static_cast<double>(v.xOfContent(file) - v.xOfContent(0.0)) / file; };
+  // Zoomed in about the start marker, so neither end of the view stops it.
+  const float y = static_cast<float>(w.y) + 0.6f * static_cast<float>(w.h);
+  const double wide = pxPerTick();
+  for (int i = 0; i < 40 && pxPerTick() < 3.0 * wide; ++i) f.d.wheel({start(), y}, 1.0f);
+  f.settle();
+  const double scale = pxPerTick();
+  REQUIRE(scale >= 3.0 * wide);
+  const float at = start();
+  const Vec2 p{std::round(static_cast<float>(w.x) + 0.5f * static_cast<float>(w.w)) + 0.5f, y};
+  for (const float dx : {40.0f, 90.0f}) {
+    CAPTURE(dx);
+    slideBy(f, p, dx, kSlideMods | mod::kAlt, false);
+    CHECK(static_cast<double>(c.contentStart - f.get(vox).contentStart) == doctest::Approx(static_cast<double>(dx) / scale).epsilon(2e-3));
+    CHECK(std::abs(start() - at) < 1.5f);
+    CHECK(pxPerTick() == doctest::Approx(scale).epsilon(1e-3));
+    (void)f.d.press("Escape");
+    f.d.up({p.x + dx, p.y}, PointerButton::Left, kSlideMods | mod::kAlt);
+    CHECK(f.get(vox) == c);
+    CHECK(pxPerTick() == doctest::Approx(scale).epsilon(1e-6));
+  }
+}
+
+TEST_CASE("sample window (BR25.D, real dispatch): in the group the clip pressed slides, and goes on when its loop is cut into fewer tiles under "
+          "the hand") {
+  Fixture f;
+  f.park();
+  const doc::ClipRef vox = f.clip("Vox", 0);
+  const Ticks half = f.get(vox).start + kBar;
+  REQUIRE(f.ctx.store().dispatch(doc::ops::splitClips(*f.ctx.doc(), f.ctx.store().ids(), std::span<const doc::ClipRef>(&vox, 1),
+                                                      std::span<const Ticks>(&half, 1))->command).ok());
+  const doc::ClipRef a = f.clip("Vox", 0), b = f.clip("Vox", 1);
+  f.select({a, b});
+  AudioClipView& v = f.window().view();
+  REQUIRE(v.grouped());
+  const auto tile = [&](const char* name) {
+    Widget* t = v.find(std::string("group/") + name);
+    REQUIRE(t != nullptr);
+    REQUIRE(t->visible());
+    return f.centre(*t);
+  };
+  // Two rounds of the loop each. One grid step later: the first clip begins in the loop's last cell, in three pieces.
+  const doc::AudioClip b0 = f.get(b);
+  const Ticks end = f.get(a).loop.end;
+  REQUIRE(f.get(a).contentStart == 0);
+  float dx = 0.0f;
+  for (float d = 12.0f; d < 120.0f && f.get(a).contentStart == 0; d += 4.0f) slideBy(f, tile("tile-1"), dx = d, kSlideMods);
+  const Ticks cell = end - f.get(a).contentStart;
+  REQUIRE(cell > 0);
+  REQUIRE(cell < end / 2);
+  REQUIRE(f.panel->active().has_value());
+  CHECK(f.panel->active()->clip == a.clip);
+  CHECK(f.get(b) == b0);
+  // Back by that step on its third tile: two pieces again, and the third place is the other clip's. The drag goes on.
+  f.settle();
+  const Vec2 p = tile("tile-3");
+  slideBy(f, p, -dx, kSlideMods, false);
+  CHECK(f.get(a).contentStart == 0);
+  f.d.step();
+  const auto px = static_cast<float>(static_cast<double>(cell) * static_cast<double>(v.find("group")->rect().w) / static_cast<double>(2 * kBar));
+  f.d.move({p.x - 2.0f * px, p.y}, kSlideMods);
+  CHECK(f.get(a).contentStart == cell);  // (two cells from the press, which was one short of the loop's end)
+  f.d.up({p.x - 2.0f * px, p.y}, PointerButton::Left, kSlideMods);
+  CHECK(f.get(b) == b0);
 }
 
 TEST_CASE("render: sample-window (one clip, joined by the lens) matches the golden image") { checkGolden("sample-window"); }

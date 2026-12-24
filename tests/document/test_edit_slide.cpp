@@ -160,6 +160,27 @@ TEST_CASE("slide: every source frame plays `delta` later (every warp law, loops,
     }
 }
 
+TEST_CASE("slide: a drag that edits as it goes counts from the clip at its press: there and back is exact, other edits stay") {
+  for (const Kind& k : kKinds) {
+    CAPTURE(std::string(k.name));
+    SlideProject f;
+    const std::vector<ClipRef> r{f.add(kBar + 5, 2 * kPpq, k.edit)};
+    const Snapshot press = f.store.current();
+    const AudioClip c0 = f.clip(r[0]);
+    for (const Ticks d : {kPpq / 3, kPpq, -kPpq / 7, -kPpq, kPpq / 2 + 1}) {
+      f.done(ops::slideClipContents(f.doc(), r, d, press.get()));
+      CHECK(f.clip(r[0]) == *ops::slidClip(*press, r[0], d).audio);
+    }
+    AudioClip louder = f.clip(r[0]);
+    louder.gainDb = 3.0f;
+    REQUIRE(f.store.dispatch(SetAudioClip{r[0], std::make_shared<const AudioClip>(louder)}).ok());
+    f.done(ops::slideClipContents(f.doc(), r, 0, press.get()));
+    CHECK(f.clip(r[0]).gainDb == 3.0f);
+    CHECK(f.clip(r[0]).contentStart == c0.contentStart);
+    CHECK(f.clip(r[0]).contentStartFrame == c0.contentStartFrame);
+  }
+}
+
 TEST_CASE("slide: audio that does not loop stops where its file ends at the clip's edge; one that plays all of its file stays") {
   const Ticks far = 100 * kBar;
   for (const bool reverse : {false, true}) {

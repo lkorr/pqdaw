@@ -194,7 +194,8 @@ public:
                       "the audio under it, double-click or Delete removes it; right-click for Warp From Here and Warp "
                       "as Loop. Each edit is one undo step. The wheel zooms about the pointer, down to single samples "
                       "(Shift: scroll), a middle drag moves it; drag the time ruler to scroll and zoom. Click to place the "
-                      "playhead, drag to select time; Ctrl+E cuts the clip there.");
+                      "playhead, drag to select time; Ctrl+E cuts the clip there. Ctrl+Shift-drag slides the audio under "
+                      "the clip, which stays where it is (Alt too: off the grid).");
   }
   void paint(PaintContext& ctx) override;
   bool onPointer(const PointerEvent& e) override;
@@ -237,7 +238,7 @@ public:
     requestFrame();
   }
   bool edgeScrolling() const noexcept {
-    if (tile_ || drag_ == Drag::None || drag_ == Drag::View || drag_ == Drag::WarpNew || (drag_ == Drag::Select && !selecting_) || z1_ - z0_ >= 1.0) return false;
+    if (tile_ || drag_ == Drag::None || drag_ == Drag::View || drag_ == Drag::WarpNew || drag_ == Drag::Slide || (drag_ == Drag::Select && !selecting_) || z1_ - z0_ >= 1.0) return false;
     const IRect w = wave();
     return lastDrag_.pos.x < static_cast<float>(w.x) || lastDrag_.pos.x > static_cast<float>(w.right());
   }
@@ -255,14 +256,16 @@ public:
     }
   }
   bool dragging() const noexcept { return drag_ != Drag::None; }
+  const doc::ClipRef& clipRef() const noexcept { return ref_; }
   bool cancel() {
     if (drag_ == Drag::None) return false;
-    if (drag_ == Drag::View) {  // WF.1: the view as it was
+    if (drag_ == Drag::View || drag_ == Drag::Slide) {  // WF.1: the view as it was
       z0_ = pressZ0_;
       z1_ = pressZ1_;
     }
     drag_ = Drag::None;
     frozen_ = selecting_ = false;
+    pressDoc_.reset();
     if (gestureOpen_ && v_.ctx_.store().inGesture()) (void)v_.ctx_.store().cancelGesture();
     gestureOpen_ = false;
     markDirty();
@@ -592,7 +595,7 @@ public:
   Menu* openMenu(Vec2 at);
 
 private:
-  enum class Drag : uint8_t { None, Marker, LoopStart, LoopEnd, Brace, WarpMove, WarpSlide, View, Select, WarpNew };
+  enum class Drag : uint8_t { None, Marker, LoopStart, LoopEnd, Brace, WarpMove, WarpSlide, View, Select, WarpNew, Slide };
   struct Hit {
     Drag drag = Drag::None;
     int32_t marker = -1;
@@ -633,6 +636,7 @@ private:
     return {};
   }
   void dragTo(const PointerEvent& e);
+  void slideTo(const PointerEvent& e);
   void doubleClick(Vec2 p);
   void pick(TickRange r);
   void pinAround(double content);
@@ -662,6 +666,12 @@ private:
   double edgeAt_ = -1.0;
   void edgeStep(double now);
   doc::AudioClipPtr pressClip_;
+  // BR25.D: a Slide drag: the document at its press, song ticks per px (a tile, a warped clip) or source frames per px (Off),
+  // the room the clip has, how far it slid. `selecting_`: it went its first step, so it is no click.
+  doc::Snapshot pressDoc_;
+  double slidePerPx_ = 0.0;
+  doc::ops::SlideRange slideRoom_{};
+  Ticks slideDt_ = 0;
   int32_t marker_ = -1;    // the warp marker being dragged
   int32_t selected_ = -1;  // the selected warp marker (Delete)
   // ZW.4: a Select drag: the tick pressed and whether it has moved; the ghost marker's frame (−1: none); the lines drawn.
@@ -1230,11 +1240,34 @@ bool SampleDisplay::onPointer(const PointerEvent& e) {
         pressZ1_ = z1_;
         return true;
       }
+      const Hit h = hit(e.pos);
+      // BR25.D: Ctrl + Shift on the waveform, as on the clip in the arrangement: a drag slides the audio under the clip (a warp
+      // marker keeps its own Ctrl-drag). Several in a row are no double click. Without a drag it is the click it was.
+      if ((e.mods & mod::kCtrl) != 0 && (e.mods & mod::kShift) != 0 && clip_ && sample() && e.pos.y >= static_cast<float>(wave().y) &&
+          (h.drag == Drag::None || h.drag == Drag::Marker)) {
+        drag_ = Drag::Slide;
+        selecting_ = gestureOpen_ = false;
+        pressX_ = e.pos.x;
+        pressClip_ = clip_;
+        pressDoc_ = v_.ctx_.doc();
+        pressZ0_ = z0_;
+        pressZ1_ = z1_;
+        slideDt_ = 0;
+        double a0 = 0.0, a1 = 1.0;
+        if (warped()) axis(a0, a1);
+        else frameAxis(a0, a1);
+        axis0_ = a0;  // (not frozen_: the view goes with the audio)
+        axis1_ = a1;
+        const double w = std::max(1, wave().w);
+        slidePerPx_ = tile_ ? static_cast<double>(tile_->song1 - tile_->song0) / w : (a1 - a0) / w;
+        lastDrag_ = e;
+        markDirty();
+        return true;
+      }
       if (e.clickCount >= 2) {
         doubleClick(e.pos);
         return true;
       }
-      const Hit h = hit(e.pos);
       if (h.drag == Drag::None) {
         if (selected_ >= 0) {
           selected_ = -1;
@@ -1303,8 +1336,14 @@ bool SampleDisplay::onPointer(const PointerEvent& e) {
       if (drag_ == Drag::None) return e.button == PointerButton::Right;
       if (drag_ == Drag::WarpNew)  // not dragged: a click on a transient
         if (const std::optional<Ticks> t = pickAt(xOf(ghost_), e.mods & ~mod::kShift, false)) pick({*t, *t});
+      if (drag_ == Drag::Slide && !selecting_ && clip_) {  // not dragged: a click, exactly there (Shift)
+        selected_ = -1;
+        if (const std::optional<Ticks> t = pickAt(pressX_, mod::kShift, false)) pick({*t, *t});
+      }
+      if (drag_ == Drag::Slide && slideDt_ == 0) return cancel();  // there and back: no step
       drag_ = Drag::None;
       frozen_ = selecting_ = false;
+      pressDoc_.reset();
       if (gestureOpen_ && v_.ctx_.store().inGesture()) (void)v_.ctx_.store().commitGesture();
       gestureOpen_ = false;
       markDirty();
@@ -1346,8 +1385,58 @@ void SampleDisplay::edgeStep(double now) {
   setZoom(z0_ + std::clamp(over / w.w, -0.1, 0.1) * span * dt * 60.0, span);
 }
 
+// BR25.D (ticket 2026-12-23_23-33-20): the audio goes with the hand under a clip that stays, by grid steps of the song (Alt too:
+// off the grid), as far as the file goes, live and heard. The view goes with it where it is zoomed in, so what the clip plays
+// stays in place and the waveform moves; with the whole file in view what it plays moves the other way.
+void SampleDisplay::slideTo(const PointerEvent& e) {
+  if (!pressDoc_ || !clip_) return;
+  const doc::AudioClip& c0 = *pressClip_;
+  const double dx = static_cast<double>(e.pos.x) - pressX_;
+  if (!selecting_ && std::abs(dx) < 0.6 * grab()) return;
+  // Song ticks under the hand's way: a tile's axis is the song; on the file's a reversed clip runs the other way.
+  const TempoMap& tm = pressDoc_->timeline->tempoMap;
+  double way = dx * slidePerPx_;
+  if (!tile_ && !doc::isWarped(c0.warp)) {
+    const double sec = std::abs(way) / std::max(1e-9, rate() * speedRatio());
+    way = std::copysign(tm.secondsToTicks(tm.ticksToSeconds(c0.start) + sec) - static_cast<double>(c0.start), way);
+  }
+  if (!tile_ && c0.reverse) way = -way;
+  const auto raw = static_cast<Ticks>(std::llround(std::clamp(way, -1e15, 1e15)));
+  const double scale = tree() ? static_cast<double>(tree()->scale()) : 1.0;
+  const Grid g(v_.ctx_.grid(), pressDoc_->timeline->sigMap, raw != 0 ? std::abs(dx / static_cast<double>(raw)) / scale : 0.0);
+  const Ticks want = g.snapping() && (e.mods & mod::kAlt) == 0 ? g.snapDelta(c0.start, raw) : raw;
+  if (!selecting_) {  // its first step
+    if (want == 0) return;
+    if (const doc::Track* t = doc::findTrackPtr(*pressDoc_, ref_.track); t != nullptr && t->frozen) {  // FZ.3
+      v_.ctx_.refuseFrozen(ref_.track);
+      (void)cancel();
+      return;
+    }
+    selecting_ = true;
+    slideRoom_ = doc::ops::clipSlideRange(*pressDoc_, ref_);
+    if (slideRoom_.lo == 0 && slideRoom_.hi == 0) {
+      v_.ctx_.setStatus("The clip plays all of its file: there is nothing to slide in");
+    } else {
+      if (const Status st = v_.ctx_.store().beginGesture("Slide Clip Content"); !st) v_.ctx_.setStatus("Slide: " + st.error().message);
+      gestureOpen_ = true;
+    }
+  }
+  const Ticks dt = std::clamp(want, slideRoom_.lo, slideRoom_.hi);
+  if (dt == slideDt_) return;
+  slideDt_ = dt;
+  (void)v_.dispatch(doc::ops::slideClipContents(*v_.ctx_.doc(), std::span<const doc::ClipRef>(&ref_, 1), dt, pressDoc_.get()), "Slide");
+  if (tile_ || !clip_ || contentLooped(doc::contentLoop(c0))) return;  // (a loop goes round: its brace stays in view)
+  double f0 = 0.0, f1 = frames();
+  if (warped()) fullAxis(f0, f1);
+  if (!(f1 > f0)) return;
+  const double by = warped() ? static_cast<double>(clip_->contentStart - c0.contentStart) : clip_->contentStartFrame - c0.contentStartFrame;
+  // From the axis at the press: a warped clip that reaches past its file has another one with every step.
+  setZoom((axis0_ + by - f0) / (f1 - f0), (axis1_ - axis0_) / (f1 - f0));
+}
+
 void SampleDisplay::dragTo(const PointerEvent& e) {
   if (!pressClip_ || !v_.snap_) return;
+  if (drag_ == Drag::Slide) return slideTo(e);
   const doc::AudioClip& c0 = *pressClip_;
   const doc::SampleRef* s = sample();
   if (!s) return;
@@ -1664,7 +1753,19 @@ public:
     }
     pieces_.clear();
     for (size_t i = 0; i < v_.groupClips_.size(); ++i) cut(i);
-    while (tiles_.size() < pieces_.size()) tiles_.push_back(&add<SampleDisplay>(v_, "tile-" + std::to_string(tiles_.size() + 1)));
+    while (made_.size() < pieces_.size()) made_.push_back(&add<SampleDisplay>(v_, "tile-" + std::to_string(made_.size() + 1)));
+    // BR25.D: a loop slid round is cut into more or fewer pieces: the tile under the hand stays its clip's.
+    SampleDisplay* const held = dragged();
+    tiles_ = made_;
+    if (held != nullptr) {
+      const auto at = static_cast<size_t>(std::find(tiles_.begin(), tiles_.end(), held) - tiles_.begin());
+      const auto its = [&](size_t i) { return i < pieces_.size() && v_.groupClips_[pieces_[i].clip].clip == held->clipRef().clip; };
+      for (size_t i = 0; !its(at) && i < pieces_.size(); ++i)
+        if (its(i)) {
+          std::swap(tiles_[at], tiles_[i]);
+          break;
+        }
+    }
     for (size_t i = 0; i < tiles_.size(); ++i) {
       if (i < pieces_.size()) tiles_[i]->setClip(v_.groupClips_[pieces_[i].clip], pieces_[i].audio);
       tiles_[i]->setVisible(i < pieces_.size());
@@ -1888,7 +1989,8 @@ private:
 
   AudioClipView& v_;
   Chip* all_ = nullptr;
-  std::vector<SampleDisplay*> tiles_;  // one per piece (more: hidden)
+  std::vector<SampleDisplay*> made_;   // in the order made
+  std::vector<SampleDisplay*> tiles_;  // one per piece (more: hidden): made_, but for a tile held in a drag
   std::vector<Piece> pieces_;
   TickRange span_{};
   double t0_ = 0.0, t1_ = 1.0;

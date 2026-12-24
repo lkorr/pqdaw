@@ -56,6 +56,8 @@
 //              reach, else on the grid; Shift: exactly there. Ctrl+E cuts there, and Ctrl+J, L, D, C, X, V are the arrangement's.
 // ZW.5: several clips of one track (every audio clip it has in the highlighted stretch) are shown side by side at their song
 //              times: a click on one edits that one alone, its name again or All: all of them; a cut stays in the window.
+//   BR25.D: Ctrl+Shift-drag on the waveform slides the audio under the clip, which stays where it is (Live, as in the
+//              arrangement): by grid steps, Alt too: off the grid; live, one undo step    ops::slideClipContents
 //   middle drag   scrolls the view. The playhead is drawn, and the insert marker (paler) while it is elsewhere.
 //   right-click   Warp From Here (at the marker or point: markers after it go, the source reads at the detected tempo
 //              from there), Warp as N-Bar Loop (N the power of two nearest the detected tempo, else 120 BPM), Delete

@@ -113,7 +113,7 @@ ClipSlid slidClip(const Project& p, const ClipRef& clip, Ticks delta) {
   return f ? slid(p, *f, delta) : ClipSlid{};
 }
 
-EditResult slideClipContents(const Project& p, std::span<const ClipRef> clips, Ticks delta) {
+EditResult slideClipContents(const Project& p, std::span<const ClipRef> clips, Ticks delta, const Project* from) {
   Edit e = makeEdit(clips.size() == 1 ? "Slide Clip Content" : "Slide Clip Contents");
   std::vector<ClipId> done;
   for (const ClipRef& r : clips) {
@@ -122,7 +122,15 @@ EditResult slideClipContents(const Project& p, std::span<const ClipRef> clips, T
     if (std::find(done.begin(), done.end(), r.clip) != done.end()) continue;
     done.push_back(r.clip);
     e.clips.push_back(r);
-    ClipSlid n = slid(p, *f, delta);
+    const Result<ClipFound> was = from ? findAnyClip(*from, r) : f;
+    if (!was || (was->audio == nullptr) != (f->audio == nullptr)) return invalid("the clip changed under the drag");
+    ClipSlid n = slid(from ? *from : p, *was, delta);
+    if (n.audio && from) {  // (what else was edited meanwhile stays)
+      AudioClip now = *f->audio;
+      now.contentStart = n.audio->contentStart;
+      now.contentStartFrame = n.audio->contentStartFrame;
+      n.audio = std::make_shared<const AudioClip>(std::move(now));
+    }
     if (n.audio) {
       if (!(*n.audio == *f->audio)) batchOf(e).commands.push_back(SetAudioClip{r, std::move(n.audio)});
     } else if (n.contentStart != f->clip->contentStart) {

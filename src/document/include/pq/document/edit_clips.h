@@ -64,8 +64,9 @@ EditResult resizeClips(const Project& p, IdSource& ids, std::span<const ClipRef>
 // BR25.D (Live's Ctrl + Shift-drag on a clip's content): what each clip plays moves `delta` ticks later (negative: earlier)
 // under its bounds. Those stay, and so do the fades; the loop brace and the warp markers belong to the content and go with it:
 // only the start marker changes. A clip playing its loop goes round it; other audio stops where its file ends at the clip's
-// edge; notes go as far as they are taken. One Batch (empty: nothing moved).
-EditResult slideClipContents(const Project& p, std::span<const ClipRef> clips, Ticks delta);
+// edge; notes go as far as they are taken. One Batch (empty: nothing moved). `from`: a drag that edits as it goes: `delta`
+// counts from the clips as they were there (its press), so there and back is exact.
+EditResult slideClipContents(const Project& p, std::span<const ClipRef> clips, Ticks delta, const Project* from = nullptr);
 // How far one clip's content can go (`lo` ≤ 0 ≤ `hi`; both 0: nowhere, it plays all of its file).
 struct SlideRange {
   Ticks lo = 0, hi = 0;
