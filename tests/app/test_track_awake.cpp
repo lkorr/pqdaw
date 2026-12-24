@@ -312,7 +312,7 @@ double repeatDb(const std::string& dir, const Snapshot& snap, Ticks at, const ap
 // song offline over bars with notes; per track its cost, every reason, and whether what may sleep really repeats. The
 // tickets hold many states of the same song: the newest of each counts (two are the same song when half of their clips
 // are); one that plays nothing is left out. As a test the 3 newest songs run; PQ_AF_SURVEY=1 runs every song,
-// PQ_AF_ONLY=<substring> the folders that hold it.
+// PQ_AF_ONLY=<substring> the folders that hold it; PQ_AF_TRACK=<name> only the tracks of that name.
 TEST_CASE("AF.1 survey: which tracks of the user's projects may sleep, by cost and reason" * doctest::test_suite("slow")) {
   const std::vector<std::string> dirs = pq::test::userProjectDirs();
   if (dirs.empty()) {
@@ -322,6 +322,7 @@ TEST_CASE("AF.1 survey: which tracks of the user's projects may sleep, by cost a
   auto made = jit::Compiler::create({});
   REQUIRE(made.ok());
   const char* only = std::getenv("PQ_AF_ONLY");
+  const char* onlyTrack = std::getenv("PQ_AF_TRACK");
   const bool every = std::getenv("PQ_AF_SURVEY") != nullptr || only != nullptr;
   auto folder = [](const std::string& d) { return std::filesystem::path(d).filename().string(); };
   std::vector<std::string> newest = dirs;
@@ -417,6 +418,7 @@ TEST_CASE("AF.1 survey: which tracks of the user's projects may sleep, by cost a
     for (const auto& t : link.readTrackCosts()) cost[t.track.value] = t.percent, all += t.percent;
     for (const auto& t : tracks) {
       const Track* d = findTrackPtr(p, t.track);
+      if (onlyTrack != nullptr && (d == nullptr || d->name != onlyTrack)) continue;
       total += cost[t.track.value];
       // The folders are named by date: the user's songs of the last week count double in the weighted column.
       const double weight = name >= "2026-12-16" ? 2.0 : 1.0;

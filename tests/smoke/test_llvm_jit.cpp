@@ -9,8 +9,17 @@
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/TargetParser/Host.h>
 
+#include <cstdlib>
 #include <memory>
 #include <string>
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 
 // Proves the prebuilt LLVM links into an MSVC /MT binary and that ORC can JIT and run native code.
 TEST_CASE("llvm: ORC LLJIT compiles and runs float a*a+b") {
@@ -46,4 +55,17 @@ TEST_CASE("llvm: ORC LLJIT compiles and runs float a*a+b") {
   auto* fp = symOrErr->toPtr<float (*)(float, float)>();
   CHECK(fp(3.0f, 1.0f) == 10.0f);
   CHECK(fp(-2.0f, 0.5f) == 4.5f);
+}
+
+// MA.1 (cmake/PqLLVM.cmake): the prebuilt LLVMSupport.lib brings an allocator of its own, which must not become malloc.
+TEST_CASE("llvm: malloc and new take their memory from the process heap, not from LLVM's allocator") {
+  for (const size_t bytes : {size_t{24}, size_t{3000}, size_t{200'000}, size_t{5'000'000}}) {
+    CAPTURE(bytes);
+    void* p = std::malloc(bytes);
+    REQUIRE(p != nullptr);
+    CHECK(HeapValidate(GetProcessHeap(), 0, p));
+    std::free(p);
+    const auto q = std::make_unique<char[]>(bytes);
+    CHECK(HeapValidate(GetProcessHeap(), 0, q.get()));
+  }
 }
