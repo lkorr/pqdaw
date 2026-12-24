@@ -867,11 +867,15 @@ private:
     int32_t anchorRow = -1;
     bool additive = false;
     std::vector<doc::ClipRef> base;
+    doc::ClipRef pressed{};  // the clip pressed (none: empty lane space)
     // A press on a clip of a multiple selection: on release without a move, select just it (Live).
-    doc::ClipRef pressed{};
     bool collapseOnClick = false;
-    // TL.4: a plain click on a clip's title / edge (no move) places the start marker here on release.
+    // TL.4: a plain click on a clip's title / edge / handle places the start marker here on release. BR25.D: so does a
+    // press that moved but never changed anything (`changed`); clickInserts: off the title strip it leaves the insert
+    // marker there too (Selection::insert), as a click in the body does.
     std::optional<Ticks> clickTick;
+    bool clickInserts = false;
+    bool changed = false;
     // T5.6 Fade / Gain: the clip, its state at the press, which handle, and how (Alt: the curve).
     doc::AudioClipPtr audio;
     int zone = 0;
@@ -907,6 +911,7 @@ private:
   // TL.4: a click on a lane's time (empty space or a clip; not a clip drag) is where Play starts: the start marker
   // there; stopped, the playhead too; playing, the next Play (or Stop, then Play) starts there.
   void placeStart(Ticks t);
+  void clicked(const Drag& d, ui::Mods mods);  // a press on a clip that turned out to be a click
   // T5.6: the audio handles (one store gesture per drag).
   void beginAudioDrag(const Hit& h, ui::Mods mods);
   void audioDragTo(const ui::PointerEvent& e);

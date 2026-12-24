@@ -25,6 +25,10 @@ namespace pq::ui {
 Result<std::unique_ptr<Window>> Window::create(const WindowOptions& options) {
   if (!SDL_InitSubSystem(SDL_INIT_VIDEO))
     return Error{ErrorCode::Unsupported, std::string("no display: SDL video init failed: ") + SDL_GetError(), {}};
+  // BR25.D (ticket 2026-12-23_23-31-30): SDL counts presses up to 32 px apart as a double click ("about right for touch
+  // interfaces"), so quick clicks from place to place, 5 to 20 px on each time, were nearly all double clicks. As far
+  // as Windows lets two clicks be apart (4 px unless the user has set more).
+  SDL_SetHint(SDL_HINT_MOUSE_DOUBLE_CLICK_RADIUS, std::to_string(std::max(4, GetSystemMetrics(SM_CXDOUBLECLK))).c_str());
   std::unique_ptr<Window> w(new Window());
   // SW.8: no SDL_WINDOW_VULKAN. With it SDL_CreateWindow loads the Vulkan loader and enumerates the instance
   // extensions, i.e. runs every implicit layer, on this thread while openWindowApp's worker is in vkCreateInstance;

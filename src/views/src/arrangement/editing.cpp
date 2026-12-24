@@ -1040,15 +1040,27 @@ void Editor::press(const PointerEvent& e) {
     return;
   }
 
+  // BR25.D: where a click on the clip puts the marker, whatever part of it is hit: the division nearest the pointer; on the
+  // title strip (BR.AD) the clip's start. In the body at the press, on a handle or an edge at the release without a drag.
+  std::optional<Ticks> click;
+  if (h.clip && !toggle && !add)
+    click = std::max<Ticks>(0, h.zone == 0 ? h.clip->start() : snapTick(tickAt(h.row, e.pos.x)));
+
   // T5.6: an audio clip's handles: a drag edits the fade / gain (double-click on the gain handle: 0 dB).
   if (h.clip && h.clip->audio && h.zone >= kZoneFadeIn && e.button == PointerButton::Left) {
     if (!selected(h.ref.clip)) setSelection(selectionOfClips({h.ref}), true);
+    drag_.pressed = h.ref;
+    drag_.collapseOnClick = click.has_value() && sel_.clips.size() > 1;
+    drag_.clickTick = click;
+    drag_.clickInserts = true;
     if (frozenTrack(h.ref.track)) {  // FZ.3: no fade / gain edit of a frozen track's clip
       ctx_.refuseFrozen(h.ref.track);
+      clicked(drag_, e.mods);
       return;
     }
     if (h.zone == kZoneGain && e.clickCount >= 2) {
       (void)apply(doc::ops::setAudioClipGain(*ctx_.doc(), std::span<const doc::ClipRef>(&h.ref, 1), 0.0f), "Clip Gain", false);
+      clicked(drag_, e.mods);
       return;
     }
     beginAudioDrag(h, e.mods);
@@ -1056,12 +1068,9 @@ void Editor::press(const PointerEvent& e) {
   }
 
   if (h.clip) {
-    if (e.clickCount >= 2 && !toggle && !add) {
-      // Double-click: select it and open it in the detail view (Live).
-      setSelection(selectionOfClips({h.ref}), true);
-      if (view_.onOpenClip) view_.onOpenClip();
-      return;
-    }
+    // A double click opens the clip in the detail view (Live). BR25.D: it is a click all the same: it returned here before
+    // the marker was put anywhere, so of several quick clicks only the first one moved it.
+    const bool open = e.clickCount >= 2 && !toggle && !add;
     const bool was = selected(h.ref.clip);
     if (toggle) {
       std::vector<doc::ClipRef> clips = sel_.clips;
@@ -1103,25 +1112,29 @@ void Editor::press(const PointerEvent& e) {
       drag_.kind = DragKind::Range;
       drag_.origin = m;
       drag_.anchorRow = h.row;
+      drag_.pressed = h.ref;
       // TL.4: the click is where Play starts, as on empty lane space (TL.1 missed it: a click into a MIDI clip left
       // Play behind at the old start marker).
       if (e.button == PointerButton::Left) placeStart(m);
+      if (open && view_.onOpenClip) view_.onOpenClip();
       return;
-    } else if (!was) {
+    } else if (!was || open) {
       setSelection(selectionOfClips({h.ref}), true);
     } else {
       ctx_.setDetailClip(h.ref);
       drag_.collapseOnClick = sel_.clips.size() > 1;
-      drag_.pressed = h.ref;
     }
     if (h.zone == 2) return;  // Shift / Ctrl on a body: selection only
-    // BR.AD: a click on the title strip starts Play at the clip's start (MIDI and audio alike); an edge at the click.
-    const std::optional<Ticks> click =
-        toggle || add ? std::nullopt
-                      : std::optional<Ticks>(h.zone == 0 ? std::max<Ticks>(0, h.clip->start())
-                                                         : std::max<Ticks>(0, snapTick(tickAt(h.row, e.pos.x))));
-    beginClipDrag(h.zone == 0 ? DragKind::Move : DragKind::Resize, h);
+    drag_.pressed = h.ref;
     drag_.clickTick = click;  // TL.4: released without a move, the click places the start marker
+    drag_.clickInserts = h.zone != 0;
+    if (open) {
+      clicked(drag_, e.mods);
+      if (view_.onOpenClip) view_.onOpenClip();
+      return;
+    }
+    beginClipDrag(h.zone == 0 ? DragKind::Move : DragKind::Resize, h);
+    if (drag_.kind == DragKind::None) clicked(drag_, e.mods);  // a frozen track's clip: no drag, a click all the same
     return;
   }
 
@@ -1176,6 +1189,19 @@ void Editor::pressLane(const PointerEvent& e, int32_t row) {
 
 void Editor::placeStart(Ticks t) {
   ctx_.placeStart(t);
+}
+
+void Editor::clicked(const Drag& d, Mods mods) {
+  const std::optional<Ticks> at = d.clickTick;  // (d may be drag_)
+  const bool alone = d.collapseOnClick && !d.moved && !(mods & (mod::kShift | mod::kCtrl));
+  if (at && d.clickInserts) {
+    Selection s = alone || sel_.range ? selectionOfClips({d.pressed}) : sel_;
+    s.insert = at;
+    setSelection(std::move(s), alone);
+  } else if (alone) {
+    setSelection(selectionOfClips({d.pressed}), true);
+  }
+  if (at) placeStart(*at);
 }
 
 bool Editor::frozenTrack(doc::TrackId id) const {
@@ -1362,7 +1388,9 @@ void Editor::dragTo(const PointerEvent& e) {
   const bool first = !drag_.moved;
   drag_.moved = true;
   if (drag_.kind == DragKind::Fade || drag_.kind == DragKind::Gain) {
+    const doc::Snapshot was = ctx_.doc();
     audioDragTo(e);
+    drag_.changed = drag_.changed || ctx_.doc() != was;
     return;
   }
   if (drag_.kind == DragKind::Range) {
@@ -1399,6 +1427,7 @@ void Editor::dragTo(const PointerEvent& e) {
     if (spanOf(sel_, t0, t1)) damageRows(sel_, t0, t1, false);
   }
   if (!first && dt == drag_.dt && drow == drag_.drow && copy == drag_.copy) return;
+  drag_.changed = drag_.changed || dt != 0 || drow != 0;
   drag_.dt = dt;
   drag_.drow = drow;
   drag_.copy = copy;
@@ -1479,27 +1508,34 @@ void Editor::updateRange(Vec2 p) {
   sel.range = e > s;
   for (int32_t i = r0; i <= r1; ++i) sel.tracks.push_back(rows[static_cast<size_t>(i)].id);
   sel.clips = clipsMeeting(r0, r1, false, s, e, drag_.additive ? drag_.base : std::vector<doc::ClipRef>{});
+  // BR25.D: no further than the division of the press (a click whose hand slipped): still the click on the clip.
+  if (!sel.range && r0 == r1 && drag_.pressed.clip.valid()) {
+    sel = selectionOfClips({drag_.pressed});
+    sel.insert = drag_.origin;
+  }
   if (drag_.additive)
     for (const doc::ClipRef& c : drag_.base)
       if (std::find(sel.tracks.begin(), sel.tracks.end(), c.track) == sel.tracks.end()) sel.tracks.push_back(c.track);
   const bool sameClips = std::equal(sel.clips.begin(), sel.clips.end(), sel_.clips.begin(), sel_.clips.end(),
                                     [](const doc::ClipRef& a, const doc::ClipRef& b) { return a.clip == b.clip && a.track == b.track; });
-  if (sameClips && sel.tracks == sel_.tracks && sel.time == sel_.time && sel.range == sel_.range) return;
+  if (sameClips && sel.tracks == sel_.tracks && sel.time == sel_.time && sel.range == sel_.range && sel.insert == sel_.insert) return;
   setSelection(std::move(sel), false);
 }
 
 void Editor::release(const PointerEvent& e) {
   if (drag_.kind == DragKind::None) return;
   if (drag_.kind == DragKind::Fade || drag_.kind == DragKind::Gain) {
-    drag_ = {};
-    if (ctx_.store().inGesture()) (void)ctx_.store().commitGesture();
-    return;
-  }
-  if (!drag_.moved) {
     const Drag d = std::move(drag_);
     drag_ = {};
-    if (d.collapseOnClick && !(e.mods & (mod::kShift | mod::kCtrl))) setSelection(selectionOfClips({d.pressed}), true);
-    if (d.clickTick) placeStart(*d.clickTick);  // TL.4: a click on a clip's title / edge
+    if (ctx_.store().inGesture()) (void)ctx_.store().commitGesture();
+    if (!d.changed) clicked(d, e.mods);
+    return;
+  }
+  // BR25.D: a press on an edge or a title that slipped past the click slop and moved nothing is a click too.
+  if (!drag_.moved || (drag_.kind != DragKind::Range && !drag_.changed)) {
+    const Drag d = drag_;
+    cancelDrag();
+    clicked(d, e.mods);
     // BR23.A: a click on the clip the clip view shows: centred on the click.
     if (const std::optional<Ticks> at = std::exchange(detailAt_, std::nullopt);
         at && ctx_.detailClip().clip == popupPress_.clip && ctx_.detailClip().track == popupPress_.track)

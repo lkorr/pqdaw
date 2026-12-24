@@ -373,6 +373,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_inline_circuit.cpp  # CI.1: a device's circuit in its frame / under its track's row (real dispatch)
     views/test_circuit_window.cpp  # CW.1: the floating circuit window (real dispatch: open, move, resize, shared selection, close)
     views/test_windows_keys.cpp  # BR22.A: S tap solo, held Ctrl+D, Tab at the pointer, window stacking, track click, dropped cable, sends (real dispatch)
+    views/test_clip_clicks.cpp  # BR25.D: a click anywhere on a clip puts the marker at the nearest division, quick clicks too (real dispatch)
     views/test_sample_window.cpp  # ZW.1 / ZW.2: the sample window (real dispatch: open under the clip, part of a clip, several clips, drags, ×, docked), goldens
     views/test_clip_window.cpp  # PR.1: the floating clip editor (real dispatch: open, edit, move, resize, retarget, pin, close)
     views/test_themes.cpp  # TH.1: theme presets (a golden per preset, switch == built-in-theme, Preferences → Theme by real dispatch)
