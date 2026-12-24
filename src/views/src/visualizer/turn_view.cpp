@@ -48,6 +48,8 @@ constexpr float kEqReach = 0.92f;          // ± kEqDb, of the box' half height
 constexpr float kFlatPerDb = kEqReach * turn::kHeight / static_cast<float>(TurnView::kEqDb);
 constexpr float kMaskDark = 0.72f;
 constexpr float kPlumb = 10.0f;            // logical px between a pointer and its place that need no line
+constexpr float kEndReach = 10.0f;         // logical px around an end of the front edge that a filter is pulled in from …
+constexpr float kEndBack = 4.0f;           // … and as near to it that it is back there, and gone
 constexpr float kNearEdge = 22.0f;         // … between a pointer and the raised EQ's curve that still point at it, where the land is seen behind
 constexpr float kLaidOver = 0.012f;        // a line that lies on the land: over it by this much of the height,
 constexpr std::ptrdiff_t kRopeReach = 5;   // … as high as the highest within this many steps (of 5 px) of it, evened out over as many
@@ -87,7 +89,7 @@ bool onCurve(const turn::Lens& view, const plane::Stand& stand, std::span<const 
     const auto k = static_cast<size_t>(std::clamp<std::ptrdiff_t>(std::upper_bound(rows.begin(), rows.end(), row) - rows.begin(), 1, static_cast<std::ptrdiff_t>(rows.size()) - 1));
     is = mix(db[k - 1], db[k], static_cast<float>(std::clamp((row - rows[k - 1]) / std::max(rows[k] - rows[k - 1], 1e-9), 0.0, 1.0)));
   }
-  const float line = stand.at + std::clamp(is, -plane::kMostDb, plane::kMostDb) * stand.perDb, nearest = std::clamp(H, std::min(line, stand.at), std::max(line, stand.at));
+  const float line = stand.heightOf(is), nearest = std::clamp(H, std::min(line, stand.at), std::max(line, stand.at));
   const Vec2 a = view(F, H, t), b = view(F, nearest, t);
   return std::hypot(a.x - b.x, a.y - b.y) <= reach;
 }
@@ -106,7 +108,8 @@ TurnView::TurnView(ViewContext& ctx, VisualizerPort& port, PrintPane& pane, Prin
           "middle one to move it, wheel to zoom; a double-click of the middle button goes back to how it was. The left button draws: a loop around a sound to "
           "read whose it is, or the EQ Line or EQ Brush in hand. Ctrl+wheel shows more or less time, Ctrl+Alt+wheel and Alt+wheel zoom and scroll in "
           "frequency, Shift+wheel goes through the song. The EQ that is painted on stands in the front edge: drag its bands, wheel over the "
-          "selected one for Q, double-click for a new one, right-click for more.");
+          "selected one for Q, double-click for a new one, right-click for more. Pull a high-pass or a low-pass in from an end of the front edge; back "
+          "there it is gone.");
   orbit_.pose = turn::kFlat;
   orbit_.limits = turn::kLimits;
   setLayout(LayoutKind::Custom);  // (arrange())
@@ -177,7 +180,7 @@ void TurnView::leave() {
 void TurnView::land() {
   if (!std::exchange(on_, false)) return;
   picture_.keepHeights(false);
-  hover_ = {}, pointer_.reset(), pointed_.clear();
+  hover_ = {}, pullsAt_.reset(), pointer_.reset(), pointed_.clear();
   hand_.reset(), land_.clear(), plane_.forget();
   away_ = 0.0f, front_ = 0.0f, ends_ = {};
   edited_ = {};
@@ -195,7 +198,9 @@ void TurnView::setEdited(const Edited& e) {
     return;
   }
   if (std::exchange(dragged_, {}).valid() && edited_.lines != nullptr) edited_.lines->end(false);  // (a drag of the picture goes on)
+  if (pulls() && e.lines != edited_.lines) (void)edited_.lines->cancel();
   hover_ = {};
+  if (!pulls()) pullsAt_.reset();  // (the first pull makes the EQ, and comes by here)
   if (on_ && mode_ == TurnMode::Flat && e.lines == nullptr) {  // on the way back: it stays, in nobody's hands, and fades with all the rest
     edited_.lines = nullptr;
     return;
@@ -857,7 +862,7 @@ float TurnView::turnedTop() const noexcept { return plane_.stand(1.0f, 0.0f, kFl
 turn::Lens TurnView::lensAt(const cam3d::Pose& p) const noexcept { return turn::projector(p, pane_.plotRect().toRect(), turnedRect(), turnedTop(), ends_); }
 
 float TurnView::heightOfDb(double db) const noexcept {
-  return stand_.at + std::clamp(static_cast<float>(db), -plane::kMostDb, plane::kMostDb) * stand_.perDb;
+  return stand_.heightOf(static_cast<float>(db));
 }
 
 Vec2 TurnView::place(double hz, double db) const noexcept {
@@ -912,7 +917,7 @@ void TurnView::setPlaneOn(bool on) {
 // A hand that moves something of the EQ, here or in a control: a scale that changed now would change under it.
 bool TurnView::held() const {
   const UiTree* t = tree();
-  return dragged_.valid() || pane_.holder_ != nullptr || (t != nullptr && t->captured() != nullptr && t->captured() != this);
+  return dragged_.valid() || pulls() || pane_.holder_ != nullptr || (t != nullptr && t->captured() != nullptr && t->captured() != this);
 }
 
 // True: it stands elsewhere than when this frame began.
@@ -1431,6 +1436,7 @@ void TurnView::paintEq(PaintContext& ctx, float alpha) {
     }
   };
   const Rgba m = th.device.response;
+  paintEnds(ctx);
   // In between, two posts: they say that it stands in the front edge, and how high 0 dB is over the ground.
   if (eq_ && front_ < 1.0f)
     for (const float f : {-1.0f, 1.0f}) {
@@ -1487,7 +1493,8 @@ void TurnView::paintEq(PaintContext& ctx, float alpha) {
     panel::paintNode(p, th, c, col, n.number, n.off, sel, hot);
   }
   // The band that is held, pointed at or selected, in words, where the display has them.
-  const doc::DeviceId about = dragged_.valid() ? dragged_ : hover_.valid() ? hover_ : selected;
+  const doc::PaintBand* const pulled = pulls() ? edited_.lines->filterAt(*edited_.lines->pulling()) : nullptr;
+  const doc::DeviceId about = dragged_.valid() ? dragged_ : pulled != nullptr ? pulled->id : hover_.valid() ? hover_ : selected;
   for (const Node& n : nodes_)
     if (n.band == about) {
       const doc::PaintBand& b = *band(about);
@@ -1508,7 +1515,11 @@ void TurnView::paintEq(PaintContext& ctx, float alpha) {
 void TurnView::readPointer() {
   std::vector<PointerLine> lines;
   float F = 0.0f, H = 0.0f;
-  const bool free = pointer_ && !turning_ && pane_.holder_ == nullptr;
+  const bool free = pointer_ && !turning_ && !pullsAt_ && pane_.holder_ == nullptr;
+  if (pullsAt_ && editable() && !turning_) {
+    const doc::PaintBand* const there = edited_.lines->filterAt(*pullsAt_);
+    lines.push_back({there != nullptr ? EqLines::filterText(*there) : EqLines::nameOf(*pullsAt_), 0, rgba(255, 255, 255, 235), {}});
+  }
   const auto tNow = static_cast<float>(2.0 * (now_ - window_.t0) / (window_.t1 - window_.t0) - 1.0);
   const bool edge = free && !dragged_.valid() && !hover_.valid() && wall_ && facing() >= kFacing && turn::onPlane(view_, *pointer_, tNow, F, H) && std::fabs(F) <= 1.0f &&
                     H >= -turn::kHeight && H <= stand_.top &&
@@ -1575,9 +1586,10 @@ bool TurnView::onPointer(const PointerEvent& e) {
   if (e.type != PointerType::Wheel) pointer_ = e.pos;
   mods_ = e.mods;
   const bool holds = pane_.holder_ != nullptr || pane_.over_;  // a tool has the press
+  const std::optional<EqLines::End> end = n != nullptr || holds || armed_ || dragged_.valid() ? std::nullopt : pulls() ? pullsAt_ : endAt(e.pos);
   switch (e.type) {
     case PointerType::Down: {
-      if (dragged_.valid() || armed_ || holds) return true;  // (another button)
+      if (dragged_.valid() || pulls() || armed_ || holds) return true;  // (another button)
       wheelKey_ = 0, aside_ = 0.0f;
       pane_.wheeledAt_.reset();
       t->setFocus(&pane_);
@@ -1606,6 +1618,12 @@ bool TurnView::onPointer(const PointerEvent& e) {
         changed();
         return true;
       }
+      if (end && edited_.lines->pull(*end)) {
+        (void)moves_.last();
+        pullsAt_ = end, endLeft_ = false, resting_ = true, dragPress_ = e.pos;
+        changed();
+        return true;
+      }
       if (e.clickCount >= 2 && facing() >= kFacing && stands_ && editable() && pane_.tool() == nullptr && addAt(e.pos)) return true;
       if (give(e)) return true;
       if (hand() != nullptr && orbit_.snapping()) return true;  // (pressed Flat and at once began to paint: that turn is not to be stopped)
@@ -1619,12 +1637,18 @@ bool TurnView::onPointer(const PointerEvent& e) {
         if (!moves_.keep(e)) dragNode(e);
         return true;
       }
+      if (pulls()) {
+        wake();
+        if (!moves_.keep(e)) pullTo(e);
+        return true;
+      }
       if (holds) return give(e), true;
       if (armed_) {
         dragged(e, false);
         return true;
       }
       if (const doc::DeviceId id = n != nullptr ? n->band : doc::DeviceId{}; std::exchange(hover_, id) != id) wheelKey_ = 0, changed();
+      if (std::exchange(pullsAt_, end) != end) changed();
       aim(e.mods);
       readPointer();
       return true;
@@ -1636,6 +1660,16 @@ bool TurnView::onPointer(const PointerEvent& e) {
         dragged_ = {};
         edited_.lines->end(true);
         changed();
+        return true;
+      }
+      if (pulls()) {
+        if (e.button != PointerButton::Left) return true;
+        lastMove(false);
+        const EqLines::End at = *pullsAt_;
+        if (resting_ && edited_.lines->filterAt(at) == nullptr) edited_.lines->pullTo(EqLines::kPulledHz[static_cast<size_t>(at)]);  // a click
+        edited_.lines->letGo();
+        pullsAt_.reset();
+        wake(), changed();
         return true;
       }
       if (!armed_ || e.button != armedBy_) return true;
@@ -1660,9 +1694,10 @@ bool TurnView::onPointer(const PointerEvent& e) {
     }
     case PointerType::Wheel: {
       if (holds) return (void)give(e), true;  // (the view stays as it is under a hand that holds a line)
-      if (dragged_.valid() || (armed_ && !shifting_)) return true;
+      if (dragged_.valid() || pulls() || (armed_ && !shifting_)) return true;
       if (orbit_.snapping() && (e.mods & mod::kChordMask) == 0 && e.wheel.x == 0.0f) return true;  // (on its way to a view it gets there: a notch too early is none)
       const bool goesOn = pane_.wheelsOn(e);
+      if (const doc::PaintBand* there = !goesOn && end ? edited_.lines->filterAt(*end) : nullptr; there != nullptr && edited_.lines->slope(there->id, static_cast<double>(e.wheel.y))) return wake(), readPointer(), true;
       if (!goesOn && n != nullptr && edited_.lines->selected() == n->band && wheelNode(e)) return true;  // (one that is only passed is not to be changed by a zoom)
       if (!goesOn && edited_.lines != nullptr && edited_.lines == pane_.tool() && edited_.lines->selected().valid() && edited_.lines->hovered() == edited_.lines->selected() && give(e)) return true;
       pane_.wheeledAt_ = e.pos, pane_.wheeledBy_ = e.mods;
@@ -1823,11 +1858,11 @@ void TurnView::panBy(Vec2 d) {
 }
 
 void TurnView::onHoverChanged(bool hovered) {
-  if (hovered || dragged_.valid() || turning_ || shifting_) return;
+  if (hovered || dragged_.valid() || pulls() || turning_ || shifting_) return;
   pane_.toolsLeave();
   hand_.reset();
   pointer_.reset(), pointed_.clear();
-  hover_ = {}, wheelKey_ = 0;
+  hover_ = {}, pullsAt_.reset(), wheelKey_ = 0;
   changed();
 }
 
@@ -1838,8 +1873,9 @@ void TurnView::onCaptureLost() {
 }
 
 bool TurnView::cancel() {
-  const bool any = dragged_.valid() || turning_ || shifting_, pulled = std::exchange(pulled_, false) && turning_;
+  const bool any = dragged_.valid() || pulls() || turning_ || shifting_, pulled = std::exchange(pulled_, false) && turning_;
   if (std::exchange(dragged_, {}).valid() && edited_.lines != nullptr) edited_.lines->end(false);
+  if (pulls()) (void)edited_.lines->cancel(), pullsAt_.reset(), wake();
   armed_ = false;
   turning_ = lifts_ = false;
   if (std::exchange(shifting_, false)) pane_.panEnd();
@@ -1852,7 +1888,7 @@ bool TurnView::key(const KeyEvent& e) {
   if (e.key == key::kLCtrl || e.key == key::kRCtrl) mods_ = static_cast<Mods>(e.down ? mods_ | mod::kCtrl : mods_ & ~mod::kCtrl);  // (aim() goes on with it)
   if (!on_ || !e.down || edited_.lines == nullptr || (e.mods & mod::kChordMask) != mod::kNone || (e.key != key::kDelete && e.key != key::kBackspace)) return false;
   const doc::DeviceId id = edited_.lines->selected();
-  if (dragged_.valid() || band(id) == nullptr) return false;
+  if (dragged_.valid() || pulls() || band(id) == nullptr) return false;
   (void)edited_.lines->remove(id);
   changed();
   return true;
@@ -1860,7 +1896,7 @@ bool TurnView::key(const KeyEvent& e) {
 
 Cursor TurnView::cursorAt(Vec2 p) const {
   if (byHand()) return Cursor::Move;
-  if (nodeAt(p) != nullptr || dragged_.valid()) return Cursor::Pointer;
+  if (nodeAt(p) != nullptr || dragged_.valid() || pulls() || (pane_.holder_ == nullptr && endAt(p))) return Cursor::Pointer;
   const PlotTool* t = pane_.holder_ != nullptr ? pane_.holder_ : hand();
   if (t == nullptr) return Cursor::Arrow;
   const std::optional<Vec2> at = placeAt(p, pane_.holder_ != nullptr);
@@ -2006,9 +2042,10 @@ bool TurnView::give(const PointerEvent& e) {
 
 void TurnView::lastMove(bool frame) {
   const std::optional<PointerEvent> e = frame ? moves_.frame() : moves_.last();
-  if (!e || !dragged_.valid()) return;
+  if (!e || !(dragged_.valid() || pulls())) return;
   if (frame) wake();
-  dragNode(*e);
+  if (pulls()) pullTo(*e);
+  else dragNode(*e);
 }
 
 // The song ran on under a hand that holds a tool: what it does there goes on, also while the pointer is still.
@@ -2022,12 +2059,12 @@ void TurnView::carry() {
 }
 
 void TurnView::aim(Mods mods) {
-  if (!pointer_ || hand() == nullptr || pane_.holder_ != nullptr || dragged_.valid() || turning_) return;
+  if (!pointer_ || hand() == nullptr || pane_.holder_ != nullptr || dragged_.valid() || pulls() || turning_) return;
   PointerEvent e;
   e.type = PointerType::Move;
   e.pos = *pointer_;
   e.mods = mods;
-  if (nodeAt(*pointer_) == nullptr) {
+  if (nodeAt(*pointer_) == nullptr && !endAt(*pointer_)) {
     (void)give(e);
   } else if (hand_) {
     hand()->leave(), hand_.reset(), changed();
@@ -2199,6 +2236,13 @@ void TurnView::dragNode(const PointerEvent& e) {
   const Vec2 to = panel::draggedTo(from, dragPress_, e.pos, e.mods, unit);
   float F = 0.0f, H = 0.0f;
   if (!turn::onPlane(view_, {to.x * unit, to.y * unit}, static_cast<float>(2.0 * (now_ - window_.t0) / (window_.t1 - window_.t0) - 1.0), F, H)) return;
+  if (const std::optional<EqLines::End> end = EqLines::endOf(*b); end && b->still() && atEnd(*end, F) <= kEndBack * s) {  // a filter goes where it came from: the rest is a pull
+    edited_.lines->end(false);
+    if (const doc::DeviceId id = std::exchange(dragged_, {}); !edited_.lines->pull(*end, id)) return;
+    pullsAt_ = end, endLeft_ = true;
+    edited_.lines->pullTo(std::nullopt);
+    return wake(), changed();
+  }
   doc::ops::PaintBandEdit m;
   m.band = b->id;
   m.hz = std::clamp(hzOfRow(across_.rowOf(std::clamp(F, -1.0f, 1.0f))), static_cast<double>(dsp::SourceColumn::kFMin), panel::kTopHz);
@@ -2211,10 +2255,72 @@ void TurnView::dragNode(const PointerEvent& e) {
   if (edited_.lines->begin("Move Band") && edited_.lines->edit(m, "Move Band")) wake(), changed();
 }
 
+// ---- a filter from an end (VS.35) ------------------------------------------------------------------------------------------
+
+TurnView::EndLine TurnView::endLine(EqLines::End e) const noexcept {
+  const float F = e == EqLines::End::Low ? -1.0f : 1.0f, T = std::clamp(depthOf(now_), -1.0f, 1.0f);
+  const float is = total_.empty() ? 0.0f : e == EqLines::End::Low ? total_.front() : total_.back();
+  return {view_(F, stand_.heightOf(std::max(is, 0.0f)), T), view_(F, std::max(stand_.heightOf(stand_.least), -turn::kHeight), T)};
+}
+
+std::optional<EqLines::End> TurnView::endAt(Vec2 p) const noexcept {
+  if (!editable() || !stands_ || !wall_ || facing() < kFacing || tree() == nullptr) return std::nullopt;
+  std::optional<EqLines::End> out;
+  float best = kEndReach * tree()->scale();
+  for (const EqLines::End e : {EqLines::End::Low, EqLines::End::High}) {
+    const EndLine l = endLine(e);
+    const Vec2 way{l.foot.x - l.top.x, l.foot.y - l.top.y};
+    const float s = std::clamp(((p.x - l.top.x) * way.x + (p.y - l.top.y) * way.y) / std::max(way.x * way.x + way.y * way.y, 1e-6f), 0.0f, 1.0f);
+    if (const float d = std::hypot(l.top.x + s * way.x - p.x, l.top.y + s * way.y - p.y); d <= best) best = d, out = e;
+  }
+  return out;
+}
+
+// How far the place F of the front edge is from that end of it, px: 0 past it.
+float TurnView::atEnd(EqLines::End e, float F) const noexcept {
+  const float out = e == EqLines::End::Low ? -1.0f : 1.0f, T = std::clamp(depthOf(now_), -1.0f, 1.0f);
+  const Vec2 is = view_(F, stand_.at, T), at = view_(out, stand_.at, T);
+  return F * out >= 1.0f ? 0.0f : std::hypot(is.x - at.x, is.y - at.y);
+}
+
+void TurnView::pullTo(const PointerEvent& e) {
+  const float s = tree()->scale(), T = std::clamp(depthOf(now_), -1.0f, 1.0f);
+  if (resting_ && std::max(std::fabs(e.pos.x - dragPress_.x), std::fabs(e.pos.y - dragPress_.y)) < kSlop * s) return;
+  resting_ = false;
+  float F = 0.0f, H = 0.0f;
+  if (!turn::onPlane(view_, e.pos, T, F, H)) return;
+  const float away = atEnd(*pullsAt_, F);
+  const bool back = away <= kEndBack * s;
+  if (away > kEndReach * s) endLeft_ = true;
+  // (Only once it has been away: a click that is not quite still takes nothing away.)
+  if (back && endLeft_) edited_.lines->pullTo(std::nullopt);
+  else edited_.lines->pullTo(hzOfRow(across_.rowOf(std::clamp(F, -1.0f, 1.0f))));
+  changed();
+}
+
+// At either end the fall of the filter that comes from there: faint while the pointer is somewhere else in the view.
+void TurnView::paintEnds(PaintContext& ctx) const {
+  if (!editable() || !pointer_ || !wall_ || facing() < kFacing || turning_ || pulls() || pane_.holder_ != nullptr) return;
+  const float s = ctx.scale.factor, T = std::clamp(depthOf(now_), -1.0f, 1.0f);
+  for (const EqLines::End e : {EqLines::End::Low, EqLines::End::High}) {
+    const bool hot = pullsAt_ == e;
+    if (!hot && edited_.lines->filterAt(e) != nullptr) continue;  // (its node is there)
+    const float out = e == EqLines::End::Low ? -1.0f : 1.0f, foot = std::max(stand_.heightOf(stand_.least), -turn::kHeight);
+    std::array<Vec2, 5> fall;
+    for (size_t k = 0; k < fall.size(); ++k) {
+      const float x = static_cast<float>(k) / static_cast<float>(fall.size() - 1);
+      fall[k] = view_(out * (0.88f + 0.12f * x), mix(stand_.at, foot, x * x), T);
+    }
+    strokePolyline(ctx.dl, fall, rgba(0, 0, 0, hot ? 150 : 90), (hot ? 5.0f : 3.5f) * s);
+    strokePolyline(ctx.dl, fall, withAlpha(ctx.res.theme->device.response, hot ? 255 : 130), (hot ? 2.4f : 1.5f) * s);
+  }
+}
+
 bool TurnView::wheelNode(const PointerEvent& e) {
   const Node* n = nodeAt(e.pos);
   if (n == nullptr || dragged_.valid() || e.wheel.y == 0.0f || (e.mods & mod::kCtrl) != 0) return false;
   const doc::PaintBand& b = *band(n->band);
+  if ((e.mods & mod::kAlt) == 0 && EqLines::endOf(b) && edited_.lines->slope(b.id, static_cast<double>(e.wheel.y))) return wake(), changed(), true;  // (its slope, as in Flat)
   if ((e.mods & mod::kAlt) != 0) {
     const auto s = static_cast<uint32_t>(std::clamp<int64_t>(static_cast<int64_t>(b.stages) + (e.wheel.y > 0.0f ? 1 : -1), 1, 64));
     if (doc::bandTypeHasStages(b.type) && s != b.stages) run(doc::ops::setBandStages(*ctx_.doc(), b.id, s), "Band Stages");

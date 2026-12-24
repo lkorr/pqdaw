@@ -13,6 +13,8 @@
 //   scale      The plane's full depth is 6, 12 or 24 dB: the least that holds all there is in the box, and what the tool in hand does. It
 //              follows slowly, and not while a hand is at work: a dent that is painted grows, and what is dragged stays under the pointer.
 //              The front edge has the same scale, with its range written beside it.
+//              Only what bands with a gain do counts, and what stands over 0 dB: a High Pass or a Low Pass goes down to the plane's lower
+//              limit and no further (Stand::least), and the dent beside it is as deep as without it.
 //   ribs       The EQ's curve again at every bar, twice a bar while there are few of them, filled down (or up) to 0 dB. Between them the
 //              plane is glass, so that what a dynamic band does from beat to beat is not lost.
 //   stands     Over the highest peaks. On the way to Flat it settles onto the picture, on the way to Front its front edge becomes the
@@ -21,6 +23,7 @@
 // UI thread. Costs: only what is another one is worked out and uploaded, a line for each slot of the terrain's ring; nothing while it is off.
 // tests/views/test_visualizer_turn.cpp "visualizer turn costs (perf)", "… on the GPU (perf)".
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -48,10 +51,15 @@ inline constexpr float kMostDb = 24.0f / 0.92f;           // no hill is higher, 
 // H of 0 dB and of a dB, how much of it is there (0: none), how high the box has to be for it, and how far from 0 dB the EQ's display goes.
 struct Stand {
   float at = 0.0f, perDb = 0.0f, there = 0.0f, top = turn::kHeight, half = turn::kHeight;
+  float least = -kMostDb;  // dB: it goes no further down
+  float heightOf(float db) const noexcept { return at + std::clamp(db, least, kMostDb) * perDb; }
 };
 
 // The part of `gain` that is this EQ's, and what is only being painted.
 RowGainPtr gainOf(const RowGainPtr& gain, doc::DeviceId eq);
+
+// What its bands without a gain do, the High and Low Passes and the like; null: it has none that does anything.
+RowGainPtr cutsOf(const RowGainPtr& gain);
 
 // A place from which a plumb line falls.
 struct Plumb {
@@ -131,7 +139,7 @@ public:
 
   // ---- tests ----
   float scale() const noexcept { return scale_.is; }
-  float most() const noexcept { return most_; }              // dB, of all there is in the box
+  float most() const noexcept { return most_; }              // dB, of all there is in the box (plane::cutsOf only over 0 dB)
   std::span<const float> at(int64_t slice, int64_t moved = 0) const noexcept;  // kCells of dB; empty: not there
   const Frame& frame() const noexcept { return of_; }
   std::span<const plane::Plumb> plumbs() const noexcept { return plumbs_; }
@@ -150,9 +158,11 @@ private:
     uint32_t moved = 0;
     float most = 0.0f;      // dB
   };
+  float needOf(std::span<const float> db, double lane0, double lane1) const noexcept;  // how much of the scale a line of it (kRows) takes
   void lift(const Frame& f, const Moved& moved, ui::Terrain& to);
 
   EqMarks::Layer does_;
+  RowGainPtr cuts_;  // … what of it does not count (plane::cutsOf)
   bool on_ = false, fresh_ = true;  // (fresh: not seen since it was put away)
   float hand_ = 0.0f;
   std::array<Lift, ui::kTerrainSlots> lifts_;

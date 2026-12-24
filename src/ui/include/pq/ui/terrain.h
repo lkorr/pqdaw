@@ -160,7 +160,7 @@ struct TerrainPicture {
 struct TerrainSheet {
   TextureId heights = 0;             // 0: none
   float at = 0.0f, perDb = 0.0f;     // H of 0 dB, H a dB
-  float most = 24.0f;                // … held at ± this many
+  float most = 24.0f, least = -24.0f;  // … held between these
   float alpha = 1.0f;                // of all of it
   // It fades with the rows below it (TerrainRowLook::alpha), to these powers: behind the front wall, and before it.
   float behind = 1.0f, before = 1.0f;

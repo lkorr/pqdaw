@@ -11,6 +11,7 @@
 #include "eq_shape.h"
 #include "pq/core/aligned_buffer.h"
 #include "pq/core/fast_math.h"
+#include "pq/document/modules_eq.h"
 #include "pq/ui/color.h"
 #include "pq/ui/face_painter.h"
 #include "pq/ui/theme.h"
@@ -46,6 +47,7 @@ float mostOf(std::span<const float> v) noexcept {
   for (const float x : v) most = std::max(most, std::fabs(x));
   return most;
 }
+constexpr float kSilentDb = -60.0f;  // (toDb goes no further down)
 // The sheet's line at `T` between two of its rows: they are made of two slots at most, as neighbours share one.
 TerrainRow lineBetween(const TerrainRow& a, const TerrainRow& b, float T) noexcept {
   const float u = b.T > a.T ? std::clamp((T - a.T) / (b.T - a.T), 0.0f, 1.0f) : 0.0f;
@@ -88,6 +90,24 @@ RowGainPtr gainOf(const RowGainPtr& gain, doc::DeviceId eq) {
   std::vector<RowGainPtr> out;
   std::copy_if(parts.begin(), parts.end(), std::back_inserter(out), its);
   return gainProduct(std::move(out));
+}
+
+RowGainPtr cutsOf(const RowGainPtr& gain) {
+  if (gain == nullptr) return nullptr;
+  std::vector<RowGainPtr> out;
+  const auto take = [&](const RowGainPtr& p) {
+    const auto* e = dynamic_cast<const EqShape*>(p.get());
+    if (e == nullptr || !e->eq().active) return;
+    doc::PaintEq cuts = e->eq();
+    std::erase_if(cuts.bands, [](const doc::PaintBand& b) { return !b.active || doc::bandTypeHasGain(b.type); });
+    if (cuts.bands.empty()) return;
+    cuts.outputDb = 0.0;
+    out.push_back(std::make_shared<const EqShape>(std::move(cuts), e->sampleRate() / e->eq().oversample));
+  };
+  const std::span<const RowGainPtr> parts = gain->parts();
+  if (parts.empty()) take(gain);
+  else std::for_each(parts.begin(), parts.end(), take);
+  return out.empty() ? nullptr : out.size() == 1 ? out.front() : gainProduct(std::move(out));
 }
 
 void plumbs(std::span<const float> db, uint32_t cells, std::span<const uint32_t> at, uint32_t gap, std::vector<Plumb>& out) {
@@ -152,12 +172,12 @@ Ribs ribsFor(double barsInBox, float px, float least) noexcept {
 bool EqPlane::set(EqMarks::Layer does) {
   if (does == does_) return false;
   if (idle()) {  // (nothing is known of it: turned on it begins anew)
-    does_ = std::move(does);
+    does_ = std::move(does), cuts_ = plane::cutsOf(does_.gain);
     return false;
   }
   const TickSpan span = does.time == does_.time ? differs(does.gain.get(), does_.gain.get()) : TickSpan::all();
   const bool other = does.source != does_.source;
-  does_ = std::move(does);
+  does_ = std::move(does), cuts_ = plane::cutsOf(does_.gain);
   if (!other && span.empty()) return false;
   for (Lift& l : lifts_)
     if (other || span.overlaps(does_.time.lane(static_cast<double>(l.slice) * of_.each), does_.time.lane(static_cast<double>(l.slice + 1) * of_.each))) l.stale = true;
@@ -198,6 +218,7 @@ plane::Stand EqPlane::stand(float away, float front, float perDb, float deeper) 
   s.there = rise * turn::smooth((away - 0.25f) / 0.6f) * (1.0f - turn::smooth(1.6f * front));
   s.top = mix(turn::kHeight, at + 1.04f * depth, up);
   s.half = mix(turn::kHeight, 1.04f * depth, up);
+  s.least = std::max(-plane::kMostDb, mix(-plane::kMostDb, -1.04f * std::max(scale_.is, most_), up));  // (most_: a band that is dragged past the scale stays under the hand)
   return s;
 }
 
@@ -226,6 +247,20 @@ bool EqPlane::tick(float dt, bool held) {
     moved = scale_.go(wanted_, dt, 0.35f) || moved;
   }
   return moved;
+}
+
+float EqPlane::needOf(std::span<const float> db, double lane0, double lane1) const noexcept {
+  if (cuts_ == nullptr) return mostOf(db);
+  alignas(32) std::array<float, kRows> cut;
+  if (const float* still = cuts_->still(); still != nullptr) std::copy_n(still, kRows, cut.begin());
+  else (void)cuts_->over(lane0, lane1, cut.data());
+  (void)toDb(cut.data());
+  float most = 0.0f;
+  for (uint32_t r = 0; r < kRows; ++r) {
+    const float v = std::max(db[r], kSilentDb);
+    most = std::max(most, v >= 0.0f ? v : std::min(-v, std::fabs(v - cut[r])));
+  }
+  return most;
 }
 
 void EqPlane::lift(const Frame& f, const Moved& moved, Terrain& to) {
@@ -263,9 +298,8 @@ void EqPlane::lift(const Frame& f, const Moved& moved, Terrain& to) {
       if (does) (void)does_.gain->over(a, b, v.data()), (void)toDb(v.data());
       else v.fill(0.0f);
       const uint32_t key = moved(t0 + 0.5 * f.each, v.data());
-      const float most = does || key != 0 ? mostOf(v) : 0.0f;
-      const bool flat = most == 0.0f, there = flat && l.flat;
-      l = {n, false, flat, key, most};
+      const bool flat = !(does || key != 0) || mostOf(v) == 0.0f, there = flat && l.flat;
+      l = {n, false, flat, key, flat ? 0.0f : needOf(v, a, b)};
       float* cells = db_.data() + size_t{slot} * kCells;
       if (flat) std::fill_n(cells, kCells, 0.0f);
       else
@@ -295,7 +329,10 @@ bool EqPlane::read(const Frame& f, const Moved& moved, std::span<const float> no
     now_.assign(now.begin(), now.end());
     to.setSheet(kTerrainSlots, now_);
   }
-  most_ = std::max(f.edge, mostOf(now_));
+  const float reach = std::max(scale_.is, most_);
+  const auto here = std::find_if(parts_.begin(), parts_.end(), [&](const Part& p) { return f.now >= p.from && f.now <= p.to; });
+  const double lane = does_.time.lane(f.now + (here != parts_.end() ? here->by : 0.0));
+  most_ = std::max(f.edge, needOf(now_, lane, lane + 1.0));
   for (const Part& p : parts_)
     for (int64_t n = p.first; n <= p.last; ++n) most_ = std::max(most_, lifts_[p.slot(n)].most);
   const float need = std::max(most_, hand_);
@@ -304,7 +341,7 @@ bool EqPlane::read(const Frame& f, const Moved& moved, std::span<const float> no
     if (need <= 1.025f * s) wanted_ = s;
   // (A stroke that has not come yet, or has gone by, keeps it there: the land would shrink and grow with every one of them while the song plays.)
   there_ = on_ && (need > 0.05f || (does_.gain != nullptr && !does_.gain->acts().empty()));
-  if (!std::exchange(fresh_, false)) return false;
+  if (!std::exchange(fresh_, false)) return std::max(scale_.is, most_) != reach;  // (Stand::least)
   scale_.set(wanted_), rise_.set(there_ ? 1.0f : 0.0f);  // (the first look: there is nothing yet that it could move away from)
   return true;
 }
@@ -396,7 +433,7 @@ TerrainSheet EqPlane::sheet(const plane::Stand& stand, TextureId heights, float 
   TerrainSheet s;
   s.heights = heights, s.at = stand.at, s.perDb = stand.perDb, s.alpha = alpha;
   s.behind = plane::kOlder, s.before = plane::kComing;
-  s.most = plane::kMostDb;
+  s.most = plane::kMostDb, s.least = stand.least;
   s.above = tint(kMarkBoost), s.below = tint(kMarkCut), s.flat = {0.72f, 0.76f, 0.84f};
   s.fill = 0.32f, s.rim = 0.65f, s.along = {0.05f, 0.34f}, s.across = {0.13f, 0.95f}, s.border = {0.25f, 0.7f};
   s.curtain = 0.36f, s.shade = 0.8f;
@@ -418,7 +455,7 @@ void EqPlane::paintPlumbs(PaintContext& ctx, const turn::Lens& view, const turn:
     const float F = across.at((x.cell + 0.5) * kRows / kCells);
     if (std::fabs(F) > 1.0f || std::fabs(T) > 1.0f) continue;
     const float ground = land.cloth(F, T);
-    const Vec2 top = view(F, stand.at + std::clamp(x.db, -plane::kMostDb, plane::kMostDb) * stand.perDb, T), foot = view(F, ground, T);
+    const Vec2 top = view(F, stand.heightOf(x.db), T), foot = view(F, ground, T);
     const float strong = alpha * (0.35f + 0.65f * (1.0f - std::exp(-std::fabs(x.db) / 3.0f))) * light * (land.seen({F, ground, T}) ? 1.0f : 0.45f);
     const Rgba c = x.db < 0.0f ? kMarkCut : kMarkBoost;
     const auto ink = [&](float k) { return withAlpha(c, static_cast<uint8_t>(std::lround(255.0f * std::clamp(k * strong, 0.0f, 1.0f)))); };

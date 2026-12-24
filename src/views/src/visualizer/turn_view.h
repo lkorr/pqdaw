@@ -39,7 +39,8 @@
 //               its colour. While playing it rises at once and falls in kFall.
 //   EQ          of the EQ that is painted on (EqLines: one for all that is shown), its response and its bands' nodes stand in the
 //               front edge, drawn and grabbed as in the EQ's own display (panel/eq_plot.h), dark-rimmed over the sources; what it
-//               does to them is in the picture already.
+//               does to them is in the picture already. A High Pass and a Low Pass are pulled in from its two ends (VS.35), as from
+//               the edges of the flat picture; back there they are gone.
 //   painting    (VS.13) with the EQ line or the brush in hand the left button works on the land, at the first surface under the
 //               pointer (turn_land.h): the tool gets the same events in the same picture as in Flat, only the place comes from the
 //               land, so strokes, fits, undo and preview are the very same, and the brush has the same ticks and octaves. That is
@@ -233,6 +234,11 @@ public:
   // What the tools are given: the box as a flat picture, its ticks those of the song at `x` (null: at now).
   PlotMap landMap(std::optional<float> x = std::nullopt) const noexcept;
   ui::Vec2 place(double hz, double db) const noexcept;  // in the front edge, device px
+  // VS.35: an end of the front edge, where a filter is pulled in from: from 0 dB, or its curve above that, to as far down as it goes there.
+  struct EndLine {
+    ui::Vec2 top, foot;
+  };
+  EndLine endLine(EqLines::End e) const noexcept;
   uint64_t frames() const noexcept { return frames_; }
 
 private:
@@ -322,6 +328,12 @@ private:
   const doc::PaintBand* band(doc::DeviceId id) const noexcept;
   bool wheelNode(const ui::PointerEvent& e);
   void dragNode(const ui::PointerEvent& e);
+  // VS.35: a High Pass and a Low Pass are pulled in from the two ends of the front edge, as from the edges of the flat picture (EqLines::pull).
+  std::optional<EqLines::End> endAt(ui::Vec2 p) const noexcept;
+  float atEnd(EqLines::End e, float F) const noexcept;
+  bool pulls() const noexcept { return edited_.lines != nullptr && edited_.lines->pulling().has_value(); }
+  void pullTo(const ui::PointerEvent& e);
+  void paintEnds(ui::PaintContext& ctx) const;
   float turnedTop() const noexcept;                          // how high what stands in the box is, once it is turned
   turn::Lens lensAt(const cam3d::Pose& p) const noexcept;    // the view from there
   bool settle(float dt);                                     // ends_ after a button's way that was broken off; true: they are others
@@ -479,6 +491,8 @@ private:
   std::vector<float> totalFull_;      // … and all of it with every dynamic one at its Gain (none: empty)
   std::vector<float> bandNow_;        // the gain each applies now, dB
   std::vector<Node> nodes_;
+  std::optional<EqLines::End> pullsAt_;  // the pointer is at it, or pulls from there …
+  bool endLeft_ = false;             // … and has been away from it: back there the filter is gone
   doc::DeviceId hover_, dragged_;
   ui::Vec2 dragFrom_{}, dragPress_{};
   bool resting_ = false;  // it has not left the press yet (EqLines::kSlip)

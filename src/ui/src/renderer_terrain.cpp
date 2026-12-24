@@ -50,7 +50,7 @@ constexpr uint64_t kIdleFrames = 600;         // a target no pass used for this 
 struct ViewBlock {
   float R0[4], R1[4], R2[4], xf[4], size[4], level[4], look[4], line[4], glow[4], line2[4];
   float pic0[4], pic1[4], pic2[4], ground[4], rules[kTerrainRules], pic3[4], tints[kTerrainTints][4], field[4], above[4], below[4];
-  float sheet0[4], sheet1[4], sheet2[4], sheet3[4], sheet4[4], sheetAbove[4], sheetBelow[4], sheetFlat[4];
+  float sheet0[4], sheet1[4], sheet2[4], sheet3[4], sheet4[4], sheetAbove[4], sheetBelow[4], sheetFlat[4], sheet5[4];
 };
 struct Push {
   int32_t mode, flip, row;
@@ -391,7 +391,8 @@ Status Renderer::TerrainGpu::bind(uint32_t slot) {
                          {1.0f / std::max(p.d.sheet.rowsPerLine, 1e-3f), p.d.sheet.linesPerBar, p.d.sheet.border.flat, p.d.sheet.border.full},
                          {p.d.sheet.above.r, p.d.sheet.above.g, p.d.sheet.above.b, p.rows.front().T},
                          {p.d.sheet.below.r, p.d.sheet.below.g, p.d.sheet.below.b, p.rows.back().T},
-                         {p.d.sheet.flat.r, p.d.sheet.flat.g, p.d.sheet.flat.b, p.d.sheet.before}};
+                         {p.d.sheet.flat.r, p.d.sheet.flat.g, p.d.sheet.flat.b, p.d.sheet.before},
+                         {p.d.sheet.least, 0.0f, 0.0f, 0.0f}};
     std::copy(std::begin(c.rules), std::end(c.rules), b.rules);
     for (uint32_t i = 0; i < kTerrainTints; ++i) std::copy_n(&c.tints[i].r, 3, b.tints[i]);
     if (c.texture != 0) {
