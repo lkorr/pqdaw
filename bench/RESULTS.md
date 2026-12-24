@@ -2338,6 +2338,20 @@ The target was 50 ms a switch, and more tabs cost no idle CPU, so nothing asks f
 | 2026-12-24 | its 21 compiles, sum of their times, median of 5 cold loads | 5.07 s | 5.41 s |
 | 2026-12-24 | the longest of them | 715 ms | 734 ms |
 
+**What a session leaves behind** (after MA.1, check at 678f345c5, `--windows`, `--song`; the same song, its five lost takes replaced by
+audio of the same length). Private MB from 480 loaded:
+
+| Date | Step | MB |
+|---|---|---|
+| 2026-12-24 | 100 rounds of `--edits` (without the takes: 437 loaded; rpmalloc 805 -> 984) | 426 |
+| 2026-12-24 | circuit, clip, Tunings, Mixer, hotkey windows, each toggled twelve times | 480 -> 507 |
+| 2026-12-24 | the circuit of all 22 tracks, one after the other; once more | +142; +8, kept |
+| 2026-12-24 | the Visualizer; in 3D; 20 s played in it | +10; +38; -3 |
+| 2026-12-24 | ten EQ brush strokes; the window closed | +53; -48 |
+| 2026-12-24 | a 16 s warped clip transposed 20 times; undone; 20 times more | +121; 0; 0 |
+| 2026-12-24 | a groove's swing dragged twice | 0 |
+| 2026-12-24 | a track of 742 devices duplicated five times, undone, twice | +36 |
+
 The CRT's malloc on the default heap: 433 MB, 5.67 s against 4.87 s of rpmalloc in the same rounds. The user's session of 97 minutes
 that ended at 5475 MB was not repeated: what the change does to it is not measured. A second part of it is known: a wavetable's
 replaced tables stay after a drag (`--wavetables`: +174 and +115 MB for two of eight).
