@@ -176,8 +176,8 @@ TEST_CASE("BR25.A where they are heard: lane 1 left, lane 2 in the middle, lane 
   CHECK(both.error.empty());
   CHECK(both.cut[0].empty());
   const size_t from = both.L.size() / 2;
-  CHECK(level(both.L, kHz[0], from) == doctest::Approx(2.0 * g).epsilon(0.02));
-  CHECK(level(both.R, kHz[2], from) == doctest::Approx(2.0 * g).epsilon(0.02));
+  CHECK(level(both.L, kHz[0], from) == doctest::Approx(2.0 * g).epsilon(0.01).scale(g));
+  CHECK(level(both.R, kHz[2], from) == doctest::Approx(2.0 * g).epsilon(0.01).scale(g));
 }
 
 TEST_CASE("BR25.A a user's group round a stereo device: the lanes go in; with a Mix the dry signal is merged as the wet one") {
