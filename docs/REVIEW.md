@@ -5095,3 +5095,21 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Check: whether the outline is told from the full S at a glance in the header, the mixer and the circuit's mixer; and by ear, whether going from S
   to S is as smooth as in the mixer (on the bench it is the same samples). Not tried in the live app.
 - Pictures: `build/drafts/solo2/pictures/headers.png`, `mixer.png` in the worktree pqdaw-vs (Drums and Pad listened to; Lead, the user's own solo, waits).
+
+## VS.23 · Ahead: the 3D view shows what comes too
+- Look: Visualizer, 3D, the button Ahead at the top right of the picture (off at first). While the song plays, what comes next lies in
+  front of now, lower and darker, and runs towards it. In a loop its beginning follows its end; nothing jumps there any more, with Ahead
+  or without.
+- Paint on what comes: it is seen at once and heard when the song gets there. A brush goes on over the loop's end; an EQ line stays on
+  the side where you began.
+- A highlight can be drawn there too, also over the loop's end: it is lit on every round, and in Flat it is two parts.
+- Where nothing was played yet the floor stays empty.
+- Tell me: whether you leave Ahead on, and whether what comes is bright enough to paint on.
+
+## VS.25 · EQ Plane: the EQ as a pane of glass over the 3D land
+- Look: 3D, the button EQ Plane beside Flat (on at first). A boost is a hill, a cut a dent, over the sound it acts on; the ribs stand on
+  the bars. The front edge is the EQ's curve: drag its nodes up there, double-click for a new band.
+- Its full height is 6, 12 or 24 dB, whichever holds what is there; the range is written beside the front edge.
+- It is the plane of the one EQ that is named beside the tools, not of all of them, and it is away while that EQ does nothing. An EQ in
+  L/R or M/S has none.
+- Tell me: whether the land is still seen well enough under it, and whether it should be on at first.
