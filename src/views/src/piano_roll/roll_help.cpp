@@ -165,8 +165,8 @@ public:
     std::vector<Entry> entries;
   };
 
-  explicit HelpContent(const Keymap& keymap) : Widget("content") {
-    for (const HelpSection& s : rollHelpSections()) {
+  HelpContent(const Keymap& keymap, std::span<const HelpSection> table) : Widget("content") {
+    for (const HelpSection& s : table) {
       Section sec{s.title, s.intro, {}};
       sec.entries.reserve(s.entries.size());
       for (const HelpEntry& e : s.entries) sec.entries.push_back({parseHelpGesture(e.gesture, keymap), e.title, e.text});
@@ -455,13 +455,24 @@ private:
 
 // --- the window -----------------------------------------------------------------------------------------
 
-RollHelpWindow::RollHelpWindow(const Keymap& keymap)
-    : FloatingWindow("roll-help", "Piano Roll Help: pitch, bends and just intonation", kMinW, kMinH) {
+const HelpDoc& rollHelpDoc() noexcept {
+  static const HelpDoc kDoc{"roll-help", "Piano Roll Help: pitch, bends and just intonation", "Close the help (? or Esc in it closes it too)",
+                            "Every control and command for pitch work in the note editor; the roll works as usual while "
+                            "it is open. Click a section on the left to jump to it; the mouse wheel scrolls (and, after a "
+                            "click in the window, the arrow keys and Page Up / Down). Drag the title to move the window, "
+                            "an edge or corner to resize it. Keys are shown as they are bound in the current keymap. "
+                            "\xC3\x97, ? or Esc (in the window) closes.",
+                            rollHelpSections()};
+  return kDoc;
+}
+
+RollHelpWindow::RollHelpWindow(const Keymap& keymap, const HelpDoc& doc)
+    : FloatingWindow(std::string(doc.id), std::string(doc.title), kMinW, kMinH), doc_(doc) {
   scroll_ = &add<ScrollView>("scroll", false, true);
-  content_ = &scroll_->add<HelpContent>(keymap);
+  content_ = &scroll_->add<HelpContent>(keymap, doc.sections);
   rail_ = &add<HelpRail>(*this, *scroll_, *content_);
   bar_ = &add<Scrollbar>("vscroll", *scroll_, Scrollbar::Axis::Vertical);
-  closeButton().setTooltip("Close the help (? or Esc in it closes it too)");
+  closeButton().setTooltip(std::string(doc.closeTip));
 }
 
 size_t RollHelpWindow::sectionCount() const noexcept { return content_->sections().size(); }
@@ -540,32 +551,30 @@ bool RollHelpWindow::onKey(const KeyEvent& e) {
   return true;
 }
 
-InfoText RollHelpWindow::info() const {
-  return {"Piano Roll Help", "Every control and command for pitch work in the note editor; the roll works as usual while "
-                             "it is open. Click a section on the left to jump to it; the mouse wheel scrolls (and, after a "
-                             "click in the window, the arrow keys and Page Up / Down). Drag the title to move the window, "
-                             "an edge or corner to resize it. Keys are shown as they are bound in the current keymap. "
-                             "\xC3\x97, ? or Esc (in the window) closes."};
-}
+InfoText RollHelpWindow::info() const { return {&doc_ == &rollHelpDoc() ? "Piano Roll Help" : std::string(doc_.title), std::string(doc_.info)}; }
 
-RollHelpWindow* openRollHelpWindow(const Widget& from) {
+RollHelpWindow* openRollHelpWindow(const Widget& from, const HelpDoc& doc) {
   OverlayLayer* layer = OverlayLayer::of(from);
   if (!layer) return nullptr;
   for (size_t i = layer->childCount(); i-- > 0;)  // (menus opened later sit above it)
-    if (auto* w = dynamic_cast<RollHelpWindow*>(&layer->child(i)); w && layer->isOpen(*w)) return w;
+    if (auto* w = dynamic_cast<RollHelpWindow*>(&layer->child(i)); w && &w->doc() == &doc && layer->isOpen(*w)) return w;
   return nullptr;
 }
 
 RollHelpWindow* toggleRollHelp(Widget& from, ViewContext& ctx, const IRect& over, std::function<void()> onClosed) {
+  return toggleRollHelp(from, ctx, over, std::move(onClosed), rollHelpDoc(), ctx.rollHelpView());
+}
+
+RollHelpWindow* toggleRollHelp(Widget& from, ViewContext& ctx, const IRect& over, std::function<void()> onClosed, const HelpDoc& doc,
+                               RollHelpView& view) {
   OverlayLayer* layer = OverlayLayer::of(from);
   if (!layer) return nullptr;
-  if (RollHelpWindow* open = openRollHelpWindow(from)) {
+  if (RollHelpWindow* open = openRollHelpWindow(from, doc)) {
     layer->close(*open);
     return nullptr;
   }
   UiTree* tree = layer->tree();
   const float sc = tree ? tree->scale() : 1.0f;
-  RollHelpView& view = ctx.rollHelpView();
   FloatingWindow::Geometry g{view.x, view.y, view.w, view.h};
   if (g.w <= 0.0f || g.h <= 0.0f) {
     // The first time: its bottom-left corner on the note area's, growing upwards over the roll (and the panels above
@@ -580,22 +589,20 @@ RollHelpWindow* toggleRollHelp(Widget& from, ViewContext& ctx, const IRect& over
     g.x = std::max(0.0f, std::min(left, static_cast<float>(body.right()) / sc - g.w));
     g.y = std::max(static_cast<float>(body.y) / sc + margin, std::min(static_cast<float>(a.bottom()) / sc, static_cast<float>(body.bottom()) / sc) - g.h);
   }
-  auto win = std::make_unique<RollHelpWindow>(ctx.keymap());
+  auto win = std::make_unique<RollHelpWindow>(ctx.keymap(), doc);
   RollHelpWindow* raw = win.get();
   raw->setGeometry(g);
   raw->showSection(std::min<size_t>(view.section, raw->sectionCount() - 1));
-  // The session keeps where the user left it and the section it showed (ViewContext::rollHelpView).
-  ViewContext* c = &ctx;
-  raw->onGeometry = [c](FloatingWindow& w) {
+  // The session keeps where the user left it and the section it showed (`view`).
+  RollHelpView* kept = &view;
+  raw->onGeometry = [kept](FloatingWindow& w) {
     const FloatingWindow::Geometry& now = w.geometry();
-    RollHelpView& v = c->rollHelpView();
-    v.x = now.x, v.y = now.y, v.w = now.w, v.h = now.h;
+    kept->x = now.x, kept->y = now.y, kept->w = now.w, kept->h = now.h;
   };
   OverlayOptions o = FloatingWindow::floatingOptions(g, sc);
-  o.onClosed = [c, raw, onClosed = std::move(onClosed)] {
-    RollHelpView& v = c->rollHelpView();
-    v.open = false;
-    v.section = static_cast<uint32_t>(raw->currentSection());  // (raw is destroyed at the next frame, not before)
+  o.onClosed = [kept, raw, onClosed = std::move(onClosed)] {
+    kept->open = false;
+    kept->section = static_cast<uint32_t>(raw->currentSection());  // (raw is destroyed at the next frame, not before)
     if (onClosed) onClosed();
   };
   layer->open(std::move(win), std::move(o));

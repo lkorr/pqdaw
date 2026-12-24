@@ -289,6 +289,16 @@ TEST_CASE("browser: Ctrl+F shows the browser and focuses its search field; Ctrl+
   CHECK_FALSE(f.ctx.browserVisible());
   CHECK(f.d.press("Ctrl+Alt+B") == KeyResult::Action);
   CHECK(f.ctx.browserVisible());
+  // HK.1: Shift+B too, also with the focus in the browser itself (a letter alone goes to the search field).
+  f.d.tree().layoutNow();
+  f.d.click(f.rowCentre(0));
+  REQUIRE(f.d.tree().focus() != nullptr);
+  REQUIRE(f.b->isAncestorOf(*f.d.tree().focus()));
+  REQUIRE(f.d.tree().focus() != &f.b->searchField());
+  CHECK(f.d.press("Shift+B") == KeyResult::Action);
+  CHECK_FALSE(f.ctx.browserVisible());
+  CHECK(f.d.press("Shift+B") == KeyResult::Action);
+  CHECK(f.ctx.browserVisible());
 }
 
 TEST_CASE("browser preview strip: scrub on click, Sync, volume") {

@@ -690,6 +690,7 @@ public:
   // KB.help2: the piano roll's help window, per session (RollHelpView).
   RollHelpView& rollHelpView() noexcept { return rollHelp_; }
   const RollHelpView& rollHelpView() const noexcept { return rollHelp_; }
+  RollHelpView& hotkeySheetView() noexcept { return hotkeySheet_; }  // HK.1: the hotkey sheet's, the same way
   // TF.1: the transform menu's settings and last transform, per session (pq/views/transform_menu.h transformMemory).
   std::shared_ptr<TransformMemory>& transformMemorySlot() noexcept { return transformMemory_; }
   // T4.7: where the modulated knobs' live rings read their sweeps (the playback link; null: no rings move). Must
@@ -1433,6 +1434,8 @@ public:
   static constexpr std::string_view kPrefsActions[] = {"app.preferences"};
   // SW.U1: F10 opens the menu bar's File menu from the keyboard (the shell's MenuBar sets the handler).
   static constexpr std::string_view kMenuBarActions[] = {"view.menuBar"};
+  // HK.1: Help > Hotkeys (F1): the hotkey sheet (installHotkeySheet sets the handler).
+  static constexpr std::string_view kHelpActions[] = {"view.hotkeys"};
   // FS.1: View > Full Screen (F11, as in Live): the app's window sets the handler (disabled without a window).
   static constexpr std::string_view kWindowActions[] = {"view.toggleFullscreen"};
   // VS.1: View > Visualizer (Ctrl+Alt+V), forwarded the same way (installVisualizer sets the handler; disabled without
@@ -1540,6 +1543,7 @@ private:
   std::shared_ptr<Clipboards> clipboards_ = std::make_shared<Clipboards>();  // GU.2, AQ.7, TB.9
   Result<std::string> placeTake(const std::string& path) const;  // TB.9: a carried recording into this project's own
   RollHelpView rollHelp_;         // KB.help2
+  RollHelpView hotkeySheet_;      // HK.1
   ClipEditorOpener clipEditorOpener_;    // PR.1
   ClipTimePicker clipTimePicker_;        // ZW.4
   EditorYield editorYield_[2];           // ZW.4

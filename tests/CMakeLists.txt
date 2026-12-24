@@ -371,6 +371,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_clip_window.cpp  # PR.1: the floating clip editor (real dispatch: open, edit, move, resize, retarget, pin, close)
     views/test_themes.cpp  # TH.1: theme presets (a golden per preset, switch == built-in-theme, Preferences → Theme by real dispatch)
     views/test_piano_roll_help.cpp  # KB.help: the ? button and the help panel (real dispatch: open / close, keys, scroll, keys from the loaded keymap), goldens
+    views/test_hotkey_sheet.cpp  # HK.1: Shift + letter opens the windows, the hotkey sheet (real dispatch), its table against the default keymap
     views/test_macro_mode.cpp  # T8.1: macro mode (real dispatch: toggle chord, layers, the just-from-a-JI-note rule, pointer anchor, lock, undo ring, presets, the trainer's BFS fixture), goldens
     views/test_mos_chart.cpp
     views/test_mixer.cpp

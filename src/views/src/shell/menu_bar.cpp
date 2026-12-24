@@ -395,6 +395,8 @@ std::vector<MenuItem> MenuBar::items(int32_t i) const {
       v.push_back(MenuItem::sub("Developer", {act("Open Patch File in Circuit View\xE2\x80\xA6", "view.openPatch")}));  // T4.2
       break;
     case 5: {  // Help
+      v.push_back(act("Hotkeys", "view.hotkeys"));  // HK.1
+      v.push_back(MenuItem::sep());
       ViewContext* c = &ctx_;
       v.push_back(MenuItem::item("About pqdaw", [c] {
         c->setStatus("pqdaw \xC2\xB7 a performance-first microtonal DAW (development build)");

@@ -102,10 +102,7 @@ SampleLens::Join SampleLens::joinOf(const Rect& a, const Rect& b) noexcept {
   if (b.x1 > a.x1) j.faces |= 2;
   if (b.y1 > a.y1) j.faces |= 4;
   if (b.x0 < a.x0) j.faces |= 8;
-  // Corner i lies between faces i − 1 and i (top-left: left and top). Its line enters `from` only when both of its
-  // sides move inwards, that is when neither face shows.
-  for (uint32_t i = 0; i < 4; ++i)
-    if (j.faces & ((1u << i) | (1u << ((i + 3) % 4)))) j.corners |= static_cast<uint8_t>(1u << i);
+  if (j.faces != 0) j.corners = 15;
   return j;
 }
 
@@ -194,21 +191,23 @@ void SampleLens::paint(PaintContext& ctx) {
   const Join j = joinOf(a, b);
   const Vec2 A[4] = {{a.x0, a.y0}, {a.x1, a.y0}, {a.x1, a.y1}, {a.x0, a.y1}}, B[4] = {{b.x0, b.y0}, {b.x1, b.y0}, {b.x1, b.y1}, {b.x0, b.y1}};
   // The faces, strongest at the clip and thinning towards the window; the sides a shade darker than the ones above and
-  // below, which gives them their depth.
+  // below, which gives them their depth. Faint: what lies behind them is worked on (user, 2026-12-24).
   for (uint32_t i = 0; i < 4; ++i) {
     if (!(j.faces & (1u << i))) continue;
     const uint32_t k = (i + 1) % 4;
     const Rgba c = i % 2 == 0 ? colour_ : lerp(colour_, th->surface.background, 0.35f);
     const Vec2 pts[4] = {A[i], A[k], B[k], B[i]};
-    const Rgba cols[4] = {withAlpha(c, 96), withAlpha(c, 96), withAlpha(c, 34), withAlpha(c, 34)};
+    const Rgba cols[4] = {withAlpha(c, 29), withAlpha(c, 29), withAlpha(c, 10), withAlpha(c, 10)};
     ctx.dl.addConvexPolyFilled(pts, cols);
   }
   const Rgba line = withAlpha(lerp(colour_, th->text.primary, 0.35f), 200);
+  // Nearer the text's colour than the clip's: a line over a face or over the clip itself would vanish in its own colour.
+  const Rgba corner = withAlpha(lerp(colour_, th->text.primary, 0.65f), 170);
   const float w = std::max(1.0f, ctx.scale.exact(1.0f));
   for (uint32_t i = 0; i < 4; ++i)
     if (j.corners & (1u << i)) {
       const Vec2 seg[2] = {A[i], B[i]};
-      smoothPolyline(ctx.dl, seg, 2, line, w);
+      smoothPolyline(ctx.dl, seg, 2, corner, w);
     }
   ctx.dl.addRectStroke(a, line, w);
   if (growing()) ctx.dl.addRectStroke(b, line, w);
@@ -217,7 +216,7 @@ void SampleLens::paint(PaintContext& ctx) {
 // --- SampleWindow ----------------------------------------------------------------------------------------------------
 
 SampleWindow::SampleWindow(std::string name, std::unique_ptr<AudioClipView> view) : FloatingWindow(std::move(name), "Sample", kMinW, kMinH) {
-  closeButton().setTooltip("Close: it stays closed until Ctrl+Alt+E or a double-click on a clip opens it");
+  closeButton().setTooltip("Close: it stays closed until Shift+E or a double-click on a clip opens it");
   view_ = &static_cast<AudioClipView&>(addChild(std::move(view)));
 }
 
@@ -257,7 +256,7 @@ InfoText SampleWindow::info() const {
   return {"Sample Editor", "The selected audio clip, magnified: transpose, warp, fades, loop and warp markers. Drag the title "
                            "to move it: it then always opens there (double-click the title: under the clip again). Drag an "
                            "edge to resize it. Several clips selected: the settings of all of them at once. It stays "
-                           "open until you close it: \xC3\x97 or Ctrl+Alt+E, which opens it again too. "
+                           "open until you close it: \xC3\x97 or Shift+E, which opens it again too. "
                            "Preferences \xE2\x86\x92 Display \xE2\x86\x92 Sample Editor: Docked puts it back at the bottom."};
 }
 

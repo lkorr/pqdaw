@@ -27,13 +27,19 @@ The "Live 12 manual section" column names the subsection of the Live Reference M
 | `file.relinkSamples` | — | global | — | T5.8: File menu (enabled while samples are missing): pick a folder, every missing sample found in it (by name; size and hash checked) is relinked |
 | `file.exportAudio` | `Ctrl+Shift+R` | global | Accessing Menus (File) | implemented (EX.2: the Export Audio window; also File > Export Audio…) |
 | `view.toggleClipDevice` | `Shift+Tab` | global | Showing and Hiding Views | implemented (T3.7) |
+| `view.toggleClipWindow` | `Shift+E` | global | — (pqdaw) | implemented (HK.1: one hand; the menus show this one, `Ctrl+Alt+E` works too) |
 | `view.toggleClipWindow` | `Ctrl+Alt+E` | global | — (pqdaw; ZW.6) | implemented (ZW.6: closes the clip editors' window, the sample window or the floating piano roll, and keeps it closed; again: opens it for the clip selected last. Open, it stays up whatever is selected or dragged; also View > Clip Editor Window, a double-click on a clip opens it. Disabled while both editors are Docked) |
+| `view.toggleDetail` | `Shift+D` | global | — (pqdaw) | implemented (HK.1: one hand; the menus show this one, `Ctrl+Alt+L` works too) |
 | `view.toggleDetail` | `Ctrl+Alt+L` | global | Showing and Hiding Views | implemented (T3.7) |
+| `view.toggleBrowser` | `Shift+B` | global | — (pqdaw) | implemented (HK.1: one hand; the menus show this one, `Ctrl+Alt+B` works too) |
 | `view.toggleBrowser` | `Ctrl+Alt+B` | global | Showing and Hiding Views | implemented (T5.10; also View > Browser) |
 | `browser.search` | `Ctrl+F` | global | Browser | implemented (T5.10; shows the browser and puts the cursor in its search field) |
+| `view.toggleMixer` | `Shift+X` | global | — (pqdaw) | implemented (HK.1: one hand; the menus show this one, `Ctrl+Alt+M` works too) |
 | `view.toggleMixer` | `Ctrl+Alt+M` | global | Showing and Hiding Views | implemented (T3.10; the mixer view takes the track area while shown, Q89) |
 | `view.togglePatch` | `Ctrl+W` | global | — (pqdaw; SPEC §15 2026-10-24) | implemented (T4.13; the project patch view takes the track area while shown, morphing from the arrangement and back; View > Circuit; CI.1: where it shows is View > Circuit Opens: In place / Floating / In device / In track) |
+| `view.trackCircuit` | `Shift+C` | global | — (pqdaw) | implemented (HK.1: one hand; the menus show this one, `Ctrl+Alt+C` works too) |
 | `view.trackCircuit` | `Ctrl+Alt+C` | global | — (pqdaw) | implemented (T5.x-circuit-chain; T5.x-one-circuit: the project patch view with the selected track's band opened; View > Track Circuit, the track header's menu) |
+| `view.toggleVisualizer` | `Shift+V` | global | — (pqdaw) | implemented (HK.1: one hand; the menus show this one, `Ctrl+Alt+V` works too) |
 | `view.toggleVisualizer` | `Ctrl+Alt+V` | global | — (pqdaw; VS.1) | implemented (VS.1; the Visualizer: every track's sound in its colour, printed along the song as it plays; again: closes it; View > Visualizer) |
 | `view.toggleFollow` | `Ctrl+Shift+F` | global | Arrangement View Commands | implemented (T3.8; bug-roll-playhead: the context's switch (`ViewContext::follow`, default on, View > Follow shows it checked): the arrangement, the project patch view's lanes and the piano roll page when the playhead leaves them — the roll not while a gesture runs or after you scrolled away from the playhead) |
 | `grid.narrow` | `Ctrl+1` | global | Arrangement View Commands; MIDI Note Editor | implemented (T3.11) |
@@ -46,8 +52,11 @@ The "Live 12 manual section" column names the subsection of the Live Reference M
 | `track.newAudio` | `Ctrl+T` | global | Commands for Tracks | implemented (T5.3; after the last selected track, empty chain; also in the track context menu and Create menu) |
 | `track.newReturn` | `Ctrl+Alt+T` | global | Commands for Tracks | implemented (T3.10) |
 | `track.solo` | `S` | global | Commands for Tracks | implemented (BR22.A; tapped: solos the selected tracks, unsoloing the others; all of them soloed: unsolos them. From any view. It runs at the key's release, and not when S was held for a drag: `S` + drag resizes a block in the circuit. With the computer MIDI keyboard on, S plays its note) |
+| `tuning.openMosWheel` | `Shift+W` | global | — (pqdaw) | implemented (HK.1: one hand; the menus show this one, `Ctrl+Shift+W` works too) |
 | `tuning.openMosWheel` | `Ctrl+Shift+W` | global | — (pqdaw; Q15 provisional) | implemented (T3.14; the MOS wheel for the clip in the clip view, else the project's default tuning (TU.3: it edits the named tuning the clip resolves to); pressed again: closes it, keeping the change) |
 | `view.toggleFullscreen` | `F11` | global | Showing and Hiding Views | implemented (FS.1: the window covers its display without a border, View > Full Screen; again to leave) |
+| `view.toggleTunings` | `Shift+T` | global | — (pqdaw) | implemented (HK.1; the Tunings panel, View > Tunings) |
+| `view.hotkeys` | `F1` | global | — (pqdaw) | implemented (HK.1: the hotkey sheet, every key as it is bound now; again: closes it; Help > Hotkeys) |
 | `view.menuBar` | `F10` | global | Accessing Menus | implemented (SW.U1: opens File with its first item highlighted; in a menu Left / Right open the neighbouring menu, wrapping; Up / Down / Enter / Esc as in any menu) |
 | `app.preferences` | `Ctrl+,` | global | Accessing Menus (Options → Preferences) | implemented (T3.18; the preferences window: Audio tab, and the Library tab (T5.x-library-prefs); pressed again: closes it) |
 | `macro.toggle` | `Ctrl+CapsLock` | global | — (pqdaw; SPEC §6.2) | implemented (T8.1: macro mode, also the control bar's MACRO lamp; Caps Lock pressed with Ctrl / Alt / Super is a chord key, alone it is not) |

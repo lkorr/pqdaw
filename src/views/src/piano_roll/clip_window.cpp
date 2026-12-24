@@ -42,7 +42,7 @@ public:
 
 ClipWindow::ClipWindow(std::string name, ClipWindows& owner, std::unique_ptr<ClipView> view, bool docked)
     : FloatingWindow(std::move(name), "Clip", kMinW, kMinH), owner_(owner), docked_(docked) {
-  closeButton().setTooltip("Close: it stays closed until Ctrl+Alt+E or a double-click on a clip opens it");
+  closeButton().setTooltip("Close: it stays closed until Shift+E or a double-click on a clip opens it");
   closeButton().onClick = [this] { owner_.dismiss(*this); };  // ZW.6
   pin_ = &add<Toggle>("pin", "Pin", ToggleStyle::Accent);
   pin_->setFocusable(false);
@@ -77,7 +77,7 @@ bool ClipWindow::onKey(const KeyEvent& e) {
 InfoText ClipWindow::info() const {
   return {"Clip Editor", "The MIDI clip's note editor in a window (Preferences \xE2\x86\x92 Display \xE2\x86\x92 Clip Editor: "
                          "Floating); it works as the docked one. Drag the title to move it, an edge or corner to resize "
-                         "it. Pin keeps it on its clip; \xC3\x97 or Ctrl+Alt+E closes it, Ctrl+Alt+E opens it again."};
+                         "it. Pin keeps it on its clip; \xC3\x97 or Shift+E closes it, Shift+E opens it again."};
 }
 
 void ClipWindow::setColour(Rgba c) {

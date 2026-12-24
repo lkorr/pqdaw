@@ -90,6 +90,7 @@ constexpr Line kLines[] = {
     // ---- Help ----
     {"Developer", "Tools for working on pqdaw itself"},
     {"Open Patch File in Circuit View\xE2\x80\xA6", "Opens a patch file (.pqp) in the circuit editor"},
+    {"Hotkeys", "Lists the app's keys in a window you can keep open"},
     {"About pqdaw", "Shows which build of pqdaw this is"},
     // ---- the grid menu (arrangement lanes, clips, the editors) ----
     {"Adaptive Grid", "A grid whose step follows the zoom: pick how dense its lines are"},

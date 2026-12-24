@@ -14,6 +14,7 @@
 //   T4.13 installProjectPatch(shell);  → ShellSlot::Patch (the project patch view), view.togglePatch
 //   T5.10 installBrowser(shell);       → ShellSlot::Browser (the browser panel), browser.search
 //   VS.1  installVisualizer(shell);    → shell.overlay() (the Visualizer window), view.toggleVisualizer
+//   HK.1  installHotkeySheet(shell);   → shell.overlay() (the hotkey sheet), view.hotkeys
 // Until a view is installed its slot shows a placeholder: a background and, for the detail view, an empty-state line.
 
 #include "pq/views/arrangement/arrangement.h"
@@ -35,6 +36,8 @@
 
 namespace pq::views {
 
+void installHotkeySheet(Shell& shell);  // hotkey_sheet.cpp
+
 void installDefaultContent(Shell& shell) {
   installArrangement(shell);
   installMixer(shell);
@@ -52,6 +55,7 @@ void installDefaultContent(Shell& shell) {
   installBrowser(shell);
   installMidiMapList(shell);  // MM.1
   installVisualizer(shell);   // VS.1
+  installHotkeySheet(shell);  // HK.1
 }
 
 }  // namespace pq::views
