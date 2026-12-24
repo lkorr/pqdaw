@@ -7,8 +7,17 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <memory>
+#include <random>
+#include <span>
 #include <string>
+#include <vector>
 
+#include "pq/document/carry.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_tracks.h"
+#include "pq/document/samples.h"
+#include "pq/document/store.h"
 #include "pq/ui/code_editor.h"
 #include "pq/ui/input.h"
 #include "pq/ui/overlay.h"
@@ -17,6 +26,7 @@
 #include "pq/views/bug_report/bug_panel.h"
 #include "pq/views/bug_report/bug_report.h"
 #include "pq/views/bug_report/input_log.h"
+#include "pq/views/bug_report/report_project.h"
 
 using namespace pq;
 using namespace pq::views::bugreport;
@@ -91,7 +101,7 @@ TEST_CASE("bug report: the writer's folder, files and size budget") {
   s.context = "- pointer: (1900, 10)\n";
   d.shots.push_back(std::move(s));
   d.trailer = "## Context (at the first shot)\n\n- build: test\n";
-  d.project = "{\"schemaVersion\": 8}";
+  d.project.text = "{\"schemaVersion\": 8}";
   d.attachProject = true;
   auto r = writeReport(root, d, "2026-10-31_12-00-00", "2026-10-31 12:00:00");
   REQUIRE_MESSAGE(r.ok(), (r.ok() ? "" : r.error().message));
@@ -113,6 +123,296 @@ TEST_CASE("bug report: the writer's folder, files and size budget") {
   empty.text = "x";
   CHECK_FALSE(writeReport(root, empty, "s", "h").ok());
   fs::remove_all(root, ec);
+}
+
+namespace {
+
+// BR26: an unsaved song in a folder of its own: two audio tracks in a group, a third beside it, each with a recording, a
+// return, a cable from the third into the first, and the tuning's curve on the third.
+struct Song {
+  fs::path dir = fs::temp_directory_path() / ("pq_bug_song_" + std::to_string(std::random_device{}()));
+  fs::path unsaved = dir / "Unsaved";
+  doc::DocumentStore store;
+  doc::TrackId vox, bass, kick, group;
+  Song() {
+    vox = track("Vox");
+    bass = track("Bass");
+    kick = track("Kick");
+    edit(doc::ops::createTrack(p(), store.ids(), doc::TrackKind::Return, {}, "Room"));
+    const std::vector<doc::TrackId> two{vox, bass};
+    group = edit(doc::ops::groupTracks(p(), store.ids(), two, "Band")).tracks.at(0);
+    record(vox, "1-1000/1/Vox.wav", 3000);
+    record(bass, "1-1000/1/Bass.wav", 5000);
+    record(kick, "1-1000/1/Kick.wav", 7000);
+    doc::Wire w;
+    w.id = store.ids().wire();
+    w.noteSource = kick;
+    w.port = std::string(doc::kMainPort);
+    w.mixer = vox;
+    w.param = std::string(doc::kMainPort);
+    run(doc::AddWire{w});
+    auto l = std::make_shared<doc::AutomationLane>();
+    l->id = store.ids().lane();
+    l->param = doc::ParamRef::tuning(doc::ParamKind::TuningReference, p().defaultTuning);
+    l->points = {{0, 440.0f, 0.0f, store.ids().breakpoint()}, {kTicksPerWhole, 220.0f, 0.0f, store.ids().breakpoint()}};
+    run(doc::AddAutomationLane{kick, l});
+  }
+  ~Song() {
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+  }
+  const doc::Project& p() const { return *store.current(); }
+  void run(const doc::Command& c) {
+    const Status st = store.dispatch(c);
+    REQUIRE_MESSAGE(st.ok(), (st.ok() ? std::string() : st.error().message));
+  }
+  doc::ops::Edit edit(const Result<doc::ops::Edit>& e) {
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    run(e->command);
+    return *e;
+  }
+  doc::TrackId track(const char* name) {
+    return edit(doc::ops::createTrack(p(), store.ids(), doc::TrackKind::Audio, {}, name)).tracks.at(0);
+  }
+  void record(doc::TrackId t, const char* file, size_t bytes) {
+    const fs::path at = unsaved / file;
+    fs::create_directories(at.parent_path());
+    std::ofstream(at, std::ios::binary) << std::string(bytes, at.stem().string()[0]);
+    doc::SampleRef s;
+    s.id = store.ids().sample();
+    s.path = at.generic_string();
+    s.size = bytes;
+    s.frames = 48000;
+    s.displayName = at.stem().string();
+    run(doc::AddSample{s});
+    const doc::ops::NewAudioClip nc{t, 0, s.id, {}};
+    edit(doc::ops::addAudioClips(p(), store.ids(), {}, std::span<const doc::ops::NewAudioClip>(&nc, 1)));
+  }
+  ProjectCopy copy(const doc::Project& q) {
+    auto c = copyProject(q, {}, "", unsaved.generic_string());
+    REQUIRE_MESSAGE(c.ok(), (c.ok() ? std::string() : c.error().message));
+    return std::move(*c);
+  }
+};
+
+Draft shotDraft(const std::string& text) {
+  Draft d;
+  d.text = text;
+  Shot s;
+  s.image = uiLike(64, 48);
+  d.shots.push_back(std::move(s));
+  d.trailer = "## Context (at the first shot)\n\n- build: test\n\n## Recent input\n\n- (none)\n";
+  d.attachProject = true;
+  return d;
+}
+
+// The project of a report as it opens: the names of its samples whose file is there.
+std::vector<std::string> playable(const fs::path& report) {
+  auto l = doc::loadProject(report.generic_string());
+  REQUIRE_MESSAGE(l.ok(), (l.ok() ? std::string() : l.error().message));
+  std::vector<std::string> out;
+  for (const doc::SampleResolution& r : doc::resolveSamples(*l->project, {report.generic_string(), {}}))
+    if (!r.path.empty()) out.push_back(doc::findSample(*l->project, r.id)->displayName);
+  return out;
+}
+using Names = std::vector<std::string>;
+
+}  // namespace
+
+TEST_CASE("bug report (BR26): an unsaved song's recordings stay with the report when the song's own go") {
+  Song song;
+  const fs::path root = song.dir / "reports";
+  Draft d = shotDraft("Clicks.");
+  d.project = song.copy(song.p());
+  REQUIRE(d.project.recordings.size() == 3);
+  CHECK(d.project.recordedBytes() == 15000);
+  CHECK(d.project.recordings[0].to == "recordings/1-1000/1/Vox.wav");
+  auto r = writeReport(root, d, "a", "a");
+  REQUIRE_MESSAGE(r.ok(), (r.ok() ? "" : r.error().message));
+  CHECK(r->recordings == 3);
+  CHECK(r->recordedBytes == 15000);
+  CHECK(r->notKept.empty());
+  // Two more reports of the session hold the same bytes, not three copies.
+  REQUIRE(writeReport(root, d, "b", "b").ok());
+  CHECK(fs::hard_link_count(song.unsaved / "1-1000/1/Kick.wav") == 3);
+  // One more shot on the first ticket: its recordings are there already.
+  Draft more = shotDraft("Clicks.");
+  more.project = d.project;
+  more.target = r->dir;
+  auto r2 = writeReport(root, more, "c", "c");
+  REQUIRE(r2.ok());
+  CHECK(r2->recordings == 3);
+  CHECK(fs::exists(r->dir / "project_shot2.pqd"));
+  CHECK(fs::hard_link_count(song.unsaved / "1-1000/1/Kick.wav") == 3);
+
+  std::error_code ec;
+  fs::remove_all(song.unsaved, ec);  // the song is closed without saving
+  CHECK(playable(r->dir) == Names{"Vox", "Bass", "Kick"});
+  CHECK(readAll(r->dir / "recordings/1-1000/1/Kick.wav") == std::string(7000, 'K'));
+  const std::string md = readAll(r->dir / "report.md");
+  CHECK(md.find("- unsaved recordings: 3 files, 0.0 MB in `recordings/`") < md.find("## Recent input"));
+  CHECK(md.find("holds only") == std::string::npos);
+
+  // Submitted after that: the report is written and says what it lacks.
+  auto late = writeReport(root, d, "late", "late");
+  REQUIRE(late.ok());
+  CHECK(late->recordings == 0);
+  CHECK(late->notKept.size() == 3);
+  CHECK(readAll(late->dir / "report.md").find("- recording NOT kept: ") != std::string::npos);
+  CHECK(playable(late->dir).empty());
+
+  // What cannot be written leaves nothing behind, and the song's own files alone: a folder has the project's name.
+  Song again;
+  Draft bad = shotDraft("x");
+  bad.project.text = "{}";
+  auto t = writeReport(root, bad, "bad", "bad");
+  REQUIRE(t.ok());
+  fs::create_directories(t->dir / "project_shot2.pqd" / "in the way");
+  bad.project = again.copy(again.p());
+  bad.target = t->dir;
+  CHECK_FALSE(writeReport(root, bad, "bad", "bad").ok());
+  CHECK_FALSE(fs::exists(t->dir / "recordings"));
+  CHECK_FALSE(fs::exists(t->dir / "shot_2.png"));
+  CHECK(fs::exists(t->dir / "shot_1.png"));
+  CHECK(fs::hard_link_count(again.unsaved / "1-1000/1/Kick.wav") == 1);
+
+  // Without the project: no recordings either.
+  d.attachProject = false;
+  auto none = writeReport(root, d, "none", "none");
+  REQUIRE(none.ok());
+  CHECK_FALSE(fs::exists(none->dir / "recordings"));
+  CHECK(readAll(none->dir / "report.md").find("- project copy: none") != std::string::npos);
+}
+
+TEST_CASE("bug report (BR26): the project's file is kept packed by Windows and reads as before") {
+  const fs::path root = fs::temp_directory_path() / ("pq_bug_pack_" + std::to_string(std::random_device{}()));
+  Draft d = shotDraft("x");
+  while (d.project.text.size() < 400'000) d.project.text += "{\"id\": " + std::to_string(d.project.text.size()) + ", \"kind\": \"gain\"},\n";
+  auto r = writeReport(root, d, "a", "a");
+  REQUIRE(r.ok());
+  const fs::path file = r->dir / "project.pqd";
+  CHECK(readAll(file) == d.project.text);
+  CHECK(fs::file_size(file) == d.project.text.size());
+  const uint64_t onDisk = packFile(file);  // again: nothing changes
+  MESSAGE(d.project.text.size() << " bytes take " << onDisk);
+  CHECK(onDisk > 0);
+  CHECK(onDisk < d.project.text.size() / 3);
+  CHECK(r->bytes < d.project.text.size());
+  CHECK(readAll(file) == d.project.text);
+  // Written to again (a project opened from the report and saved there): an ordinary file.
+  std::ofstream(file, std::ios::binary | std::ios::app) << "more";
+  CHECK(readAll(file) == d.project.text + "more");
+  CHECK(packFile(root / "none") == 0);
+  std::error_code ec;
+  fs::remove_all(root, ec);
+}
+
+TEST_CASE("bug report (BR26): other samples stay where they are, by absolute path") {
+  Song song;
+  doc::Project p = song.p();
+  auto list = std::make_shared<doc::SampleList>(*p.samples);
+  (*list)[0].path = "samples/imported/hat.wav";
+  (*list)[1].path = "D:/library/snare.wav";
+  (*list)[2].path = (song.unsaved / "1-1000/1/gone.wav").generic_string();
+  p.samples = list;
+  auto c = copyProject(p, {}, "C:/songs/one", song.unsaved.generic_string());
+  REQUIRE(c.ok());
+  CHECK(c->recordings.empty());
+  auto l = doc::parseProject(c->text);
+  REQUIRE(l.ok());
+  CHECK(doc::samplesOf(*l->project)[0].path == "C:/songs/one/samples/imported/hat.wav");
+  CHECK(doc::samplesOf(*l->project)[1].path == "D:/library/snare.wav");
+  CHECK(doc::samplesOf(*l->project)[2].path == (song.unsaved / "1-1000/1/gone.wav").generic_string());
+  // No Unsaved folder known: none is taken for a recording.
+  c = copyProject(song.p(), {}, "", "");
+  REQUIRE(c.ok());
+  CHECK(c->recordings.empty());
+}
+
+TEST_CASE("bug report (BR26): only the tracks the user is on, with what is around them, and only their recordings") {
+  Song song;
+  const auto only = [&](std::vector<doc::TrackId> t) {
+    auto r = onlyTracks(song.store.current(), t);
+    REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
+    return std::move(*r);
+  };
+  const auto names = [](const doc::Project& p) {
+    Names out;
+    doc::forEachTrack(p, [&](const doc::Track& t, const doc::Track*) { out.push_back(t.name); });
+    return out;
+  };
+  const OnlyTracks vox = only({song.vox});
+  REQUIRE(vox.project);
+  CHECK(names(*vox.project) == Names{"Band", "Vox", "Room", "Master"});
+  CHECK(vox.label == "\xE2\x80\x9CVox\xE2\x80\x9D");
+  CHECK(vox.cut == Names{"Kick"});
+  CHECK(doc::curvesOf(*vox.project, song.p().defaultTuning).size() == 1);  // it lay on Kick
+  const ProjectCopy c = song.copy(*vox.project);
+  REQUIRE(c.recordings.size() == 1);
+  CHECK(c.recordedBytes() == 3000);
+  // It is a project like any other: it opens, nothing repaired, and plays its recording.
+  Draft d = shotDraft("Only the voice.");
+  d.project = song.copy(song.p());
+  d.tracks = c;
+  d.tracksLabel = vox.label;
+  d.tracksCut = "Kick";
+  d.onlyTracks = true;
+  auto r = writeReport(song.dir / "reports", d, "a", "a");
+  REQUIRE(r.ok());
+  CHECK(playable(r->dir) == Names{"Vox"});
+  CHECK_FALSE(fs::exists(r->dir / "recordings/1-1000/1/Kick.wav"));
+  const std::string md = readAll(r->dir / "report.md");
+  CHECK(md.find("- it holds only \xE2\x80\x9CVox\xE2\x80\x9D") != std::string::npos);
+  CHECK(md.find("cables cut, to or from: Kick") != std::string::npos);
+
+  CHECK(names(*only({song.group}).project) == Names{"Band", "Vox", "Bass", "Room", "Master"});
+  const OnlyTracks two = only({song.bass, song.kick});
+  CHECK(names(*two.project) == Names{"Band", "Bass", "Kick", "Room", "Master"});
+  CHECK(two.label == "2 tracks");
+  // Nothing to choose: no track, every track, the master.
+  CHECK_FALSE(only({}).project);
+  CHECK_FALSE(only({song.group, song.kick}).project);
+  CHECK_FALSE(only({song.p().master->id}).project);
+}
+
+TEST_CASE("bug report panel (BR26, real dispatch): Only leaves the other tracks out, and the size follows") {
+  ui::TestDriver d(1280, 800);
+  ui::Widget& r = d.setRoot<ui::Widget>();
+  auto& layer = r.add<ui::OverlayLayer>("overlay");
+  Draft draft = shotDraft("x");
+  draft.project = {std::string(2000, 'x'), {{"C:/a.wav", "recordings/a.wav", 3u << 20}, {"C:/b.wav", "recordings/b.wav", 1u << 20}}};
+  draft.tracks = {std::string(1000, 'x'), {{"C:/a.wav", "recordings/a.wav", 3u << 20}}};
+  draft.tracksLabel = "\xE2\x80\x9CVox\xE2\x80\x9D";
+  const fs::path root = fs::temp_directory_path() / "pq_bug_only_panel_test";
+  BugReportPanel* p = openBugReportPanel(layer, draft, root, {});
+  REQUIRE(p != nullptr);
+  d.tree().layoutNow();
+  d.step();
+  const auto press = [&](const char* name) {
+    const ui::IRect at = d.rect(std::string("overlay/bug-report/") + name);
+    REQUIRE_FALSE(at.empty());
+    d.click({static_cast<float>(at.x + at.w / 2), static_cast<float>(at.y + at.h / 2)});
+    d.step();
+  };
+  CHECK(p->onlyToggle().visible());
+  CHECK_FALSE(p->onlyToggle().on());
+  CHECK(p->attachedText() == "2 KB + 2 recordings, 4.0 MB");
+  press("only-tracks");
+  CHECK(draft.onlyTracks);
+  CHECK(&draft.attached() == &draft.tracks);
+  CHECK(p->attachedText() == "1000 B + 1 recording, 3.0 MB");
+  press("attach");  // no project: nothing to choose from
+  CHECK_FALSE(draft.attachProject);
+  CHECK(p->attachedText().empty());
+  press("only-tracks");
+  CHECK(draft.onlyTracks);
+  press("attach");
+  CHECK(p->onlyToggle().on());
+  press("only-tracks");
+  CHECK(&draft.attached() == &draft.project);
+  // The two rows of buttons don't touch.
+  CHECK(d.rect("overlay/bug-report/only-tracks").bottom() < d.rect("overlay/bug-report/submit").y);
+  CHECK(d.rect("overlay/bug-report/message").bottom() < d.rect("overlay/bug-report/attach").y);
 }
 
 TEST_CASE("bug report: the pointer crop is clamped inside the window") {

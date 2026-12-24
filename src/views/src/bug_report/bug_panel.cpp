@@ -581,8 +581,19 @@ BugReportPanel::BugReportPanel(Draft& draft, fs::path root, PanelHooks hooks)
   };
   attach_ = &add<Toggle>("attach", "Attach project", ToggleStyle::Accent, draft_.attachProject);
   attach_->setInfo("Attach project", "Writes the document as it was at the first shot (unsaved edits included) as project.pqd "
-                                     "in the report folder: no samples, caches or waveforms.");
-  attach_->onToggle = [this](bool on) { draft_.attachProject = on; };
+                                     "in the report folder, with the recordings of a song that was never saved. Other samples, caches and "
+                                     "waveforms stay out.");
+  attach_->onToggle = [this](bool on) {
+    draft_.attachProject = on;
+    updateLabels();
+  };
+  only_ = &add<Toggle>("only-tracks", "Only", ToggleStyle::Accent, draft_.onlyTracks);
+  only_->setInfo("Only these tracks", "The attached project keeps only the tracks you were on at the first shot, with the groups around "
+                                      "them, the returns and the master. The other tracks and their recordings stay out.");
+  only_->onToggle = [this](bool on) {
+    draft_.onlyTracks = on;
+    updateLabels();
+  };
   messageLabel_ = &add<Label>("message", "", FontRoleId::Small, TextTone::Secondary);
   discard_ = &add<Button>("discard", "Discard");
   discard_->setInfo("Discard", "Drops this draft (its shots and text). Nothing on disk is touched.");
@@ -791,9 +802,13 @@ void BugReportPanel::updateLabels() {
   t += " \xC2\xB7 " + std::to_string(n) + (n == 1 ? " new shot" : " new shots");
   target_->setText(t);
   title_->setText(draft_.suggestion ? "Suggestion" : "Bug report");
-  // The project's size is painted next to the toggle (paint()).
+  // The size of what goes with the report is painted next to the toggles (paint()).
   attach_->setEnabled(!draft_.project.empty());
   attach_->setOn(draft_.attachProject && !draft_.project.empty());
+  only_->setVisible(!draft_.tracks.empty());
+  only_->setText("Only " + draft_.tracksLabel);
+  only_->setEnabled(attach_->on());
+  only_->setOn(draft_.onlyTracks && !draft_.tracks.empty());
   markDirty();
 }
 
@@ -838,8 +853,10 @@ void BugReportPanel::arrange(LayoutPass& pass) {
   pass.place(*submit_, {c.right() - bw, by, bw, bh});
   pass.place(*another_, {c.right() - 2 * bw - gap, by, bw, bh});
   pass.place(*discard_, {c.right() - 3 * bw - 2 * gap, by, bw, bh});
-  pass.place(*attach_, {x, by, pass.px(130.0f), bh});
-  const int32_t my = by - gap - pass.px(18.0f);
+  const int32_t ay = by - gap - bh, attachW = pass.px(130.0f);
+  pass.place(*attach_, {x, ay, attachW, bh});
+  pass.place(*only_, {x + attachW + gap, ay, pass.px(200.0f), bh});
+  const int32_t my = ay - gap - pass.px(18.0f);
   pass.place(*messageLabel_, {x, my, w, pass.px(18.0f)});
   const int32_t entryH = pass.px(22.0f);
   const int32_t ey = my - gap / 2 - entryH;
@@ -855,12 +872,20 @@ void BugReportPanel::paint(PaintContext& ctx) {
   ctx.dl.addRectFilled(rect().toRect(), rgba(0, 0, 0, 120));  // the window behind, dimmed
   if (!th) return;
   paint::box(ctx.dl, card_, ctx.scale.exact(th->radius.panel), th->surface.panel, th->menu.border);
-  if (ctx.res.uiFonts && !draft_.project.empty()) {  // the project's size next to its toggle
-    const IRect a = attach_->rect();
-    paint::text(ctx, ctx.res.uiFonts->small, {a.right() + ctx.scale.px(6.0f), a.y, ctx.scale.px(120.0f), a.h},
-                sizeText(draft_.project.size()) + (draft_.project.size() > kAttachProjectDefaultLimit ? " (large)" : ""),
-                th->text.secondary, TextAlign::Left);
+  if (const std::string size = attachedText(); ctx.res.uiFonts && !size.empty()) {
+    const IRect a = only_->visible() ? only_->rect() : attach_->rect();
+    paint::text(ctx, ctx.res.uiFonts->small, {a.right() + ctx.scale.px(8.0f), a.y, std::max(0, submit_->rect().right() - a.right() - ctx.scale.px(8.0f)), a.h},
+                size, th->text.secondary, TextAlign::Left);
   }
+}
+
+std::string BugReportPanel::attachedText() const {
+  const ProjectCopy& c = draft_.attached();
+  if (!draft_.attachProject || c.empty()) return {};
+  std::string s = sizeText(c.text.size());
+  if (const size_t n = c.recordings.size(); n > 0)
+    s += " + " + std::to_string(n) + (n == 1 ? " recording, " : " recordings, ") + sizeText(static_cast<size_t>(c.recordedBytes()));
+  return s;
 }
 
 bool BugReportPanel::onPointer(const PointerEvent& e) {

@@ -12,7 +12,7 @@
 //   │                       │ │                                                       │  │
 //   │                       │ └───────────────────────────────────────────────────────┘  │
 //   │                       │ (ui)(arrangement)(piano-roll)…  [new tag      ]            │
-//   │                       │ [Attach project · 12 KB]                                   │
+//   │                       │ [Attach project] [Only “4 Audio”] 3.0 MB + 5 recordings    │
 //   │                       │                          [Discard] [Add another] [Submit]  │
 //   └────────────────────────────────────────────────────────────────────────────────────┘
 //
@@ -22,7 +22,8 @@
 // on a hovered ticket closes it (bug_report.h closeTicket: the folder moves to closed/, nothing is deleted).
 // Right: the shots of this report (each removable with its ×; a picked ticket's own shots shown first, dimmed, never
 // removable), the description (focused on open), tag chips (click toggles; a new tag is typed into the field and
-// remembered in bug_reports/tags.txt), "attach project", and the buttons.
+// remembered in bug_reports/tags.txt), "attach project", beside it (BR26) the switch that leaves out all but the tracks the
+// user was on, with the size of what goes into the report, and the buttons.
 //
 // Keys: Esc closes keeping the draft (F12 / Shift+F12 bring it back), Ctrl+Enter submits, Ctrl+D dictates. The panel
 // swallows every other key so the DAW's shortcuts do not fire behind it.
@@ -117,6 +118,8 @@ public:
   void insertDictated(std::string_view said, bool replacesLast, Said& last);
   ui::CodeEditor& description() const noexcept { return *description_; }
   ui::Toggle& attachToggle() const noexcept { return *attach_; }
+  ui::Toggle& onlyToggle() const noexcept { return *only_; }  // BR26 (hidden: the draft has nothing to choose)
+  std::string attachedText() const;  // "3.0 MB + 5 recordings, 58.0 MB"; "": no project goes with the report
 
   // The thumbnail of a ticket's picture (null while loading or when it failed).
   const ui::Image* ticketThumb(const std::filesystem::path& png);
@@ -149,7 +152,7 @@ private:
   std::string message_;
   ui::IRect card_{};
   ui::Label *title_ = nullptr, *target_ = nullptr, *messageLabel_ = nullptr;
-  ui::Toggle *bugs_ = nullptr, *suggest_ = nullptr, *attach_ = nullptr;
+  ui::Toggle *bugs_ = nullptr, *suggest_ = nullptr, *attach_ = nullptr, *only_ = nullptr;
   ui::Toggle* dictate_ = nullptr;  // these three only with the hook
   MicLevel* micLevel_ = nullptr;
   ui::Label* dictationNote_ = nullptr;

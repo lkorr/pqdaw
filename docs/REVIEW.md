@@ -5310,6 +5310,21 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - The clip view and the sample window draw one waveform, without the darker core inside it.
 - Not tried in the live app.
 
+## AU.1224 👁 An icon on each track for its background render, and the audit's visible changes
+- **Track icon** (arrangement and mixer; needs Preferences > Audio > Heavy Tracks > Flatten Heavy Tracks): dots = waiting its turn, ring = being rendered, bold
+  snowflake = the render plays, faint snowflake = rendered but playing live now, "!" = failed. Hover it for the words, also for why a heavy track can't be flattened.
+- Attack, Decay and Release go down to 0 ms on new devices; devices already in a project keep their old range.
+- Shift in the middle of a drag goes on finely from where the value is. A bare number typed into a control takes the unit it shows.
+- Discarded takes go to the Recycle Bin. "Don't save" and "Discard" are still the words to be careful with.
+- Tell me: whether the faint snowflake is clear, and whether typing "5" on a 20 Hz to 20 kHz control should mean 5 kHz (now) or stop at 20 Hz.
+- Not tried in the live app.
+
+## BR26 · Bug reports that stay complete (2026-12-24)
+- F12 on a song you never saved: beside Attach project is "Only <track>" (the track open in the circuit view, else the selected ones), and the size with the recordings.
+- Open a report's folder with Ctrl+O: the recordings play, also after the song was closed with "Don't save".
+- Tell me: whether "Only" should be on by default for songs with many recordings.
+- Not tried in the live app.
+
 ## BR25.A3 👁 Displays inside a module that runs once per lane
 - A Spectrum, Stereo Image or Phase Scope inside a module with lanes on a knob showed the lanes added up: at the module's input 9.5 dB too much
   with 3 lanes. It shows the input as it is now, and at the output what the mixer plays (3 equal lanes: 4.8 dB over one). The Stereo Imager's
