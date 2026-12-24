@@ -452,6 +452,35 @@ TEST_CASE("VS.34 mixer: soloing from strip to strip: the picture shows who is so
   CHECK(k.names() == "Drums Bass Keys");
 }
 
+TEST_CASE("VS.34 mixer: a solo changes nobody's colour, not of tracks that share one either: who is out of the picture has a name beside the others") {
+  Desk k;
+  k.few();
+  k.track("Bass 2", 0x4BB416), k.track("Bass 3", 0x4BB416);
+  k.open();
+  const auto colour = [&](const std::string& name) {
+    for (const Legend::Item& i : k.w->legend().items())
+      if (i.name == name) return i.colour;
+    FAIL("no name " << name);
+    return Oklch{};
+  };
+  const std::vector<std::string> all = {"Drums", "Bass", "Keys", "Bass 2", "Bass 3"};
+  std::vector<Oklch> was;
+  for (const std::string& n : all) was.push_back(colour(n));
+  CHECK_FALSE(was[1] == was[3]);
+  for (const std::string& n : all) {
+    CAPTURE(n);
+    k.d.click(centre(k.strip(n).solo()->rect()));
+    k.d.advance(0.1);
+    if (n == "Drums") {  // (a group: its tracks are listed)
+      k.d.click(centre(k.strip(n).solo()->rect()));
+      k.d.advance(0.1);
+      continue;
+    }
+    REQUIRE(k.drawn() == n);
+    for (size_t i = 0; i < all.size(); ++i) CHECK(colour(all[i]) == was[i]);
+  }
+}
+
 TEST_CASE("VS.34 mixer: the button Mixer leaves the names alone, and is remembered") {
   Desk k;
   k.few();
@@ -610,8 +639,23 @@ TEST_CASE("VS.34 mixer pictures" * doctest::test_suite("slow")) {
   k.d.doubleClick(centre(k.place("Drums")));
   k.d.advance(0.1);
   k.save("group");
+  k.d.click(centre(k.strip("Snare").solo()->rect()));
+  k.d.advance(0.1);
+  k.save("solo");
+  k.d.click(centre(k.strip("Snare").solo()->rect()));
+  k.pick("Master");
+  k.d.click(centre(k.w->mixerToggle().rect()));
+  k.d.advance(0.1);
+  k.save("names");
+  k.d.click(centre(k.w->mixerToggle().rect()));
   k.size(1240.0f, 300.0f);
   k.save("low");
   k.size(420.0f, 460.0f);
   k.save("narrow");
+  k.d.resize(1400, 1100, 1.5f);
+  k.w->setGeometry({0.0f, 240.0f, 800.0f, 440.0f});
+  k.w->parent()->invalidateArrange();
+  k.d.tree().layoutNow();
+  k.d.advance(0.1);
+  k.save("scale");
 }
