@@ -13,7 +13,7 @@ constexpr float kDeg = 3.14159265358979f / 180.0f;
 constexpr float kGrey = 0.03f;    // below this chroma a track's colour has no hue of its own
 constexpr float kOneHue = 8.0f;   // two tracks this close in hue share one colour, light or dark (the palette's columns are 10° apart)
 constexpr float kDark = 0.66f, kLight = 0.86f, kGreyDark = 0.80f;  // (a grey one is lighter than what is added on the way, kAddedColour)
-constexpr float kPale = 0.10f, kVividMost = 0.18f;                 // the chroma
+constexpr float kPale = 0.10f, kVividMost = 0.18f;                 // the chroma: a pale colour gets up to twice what it has
 constexpr float kGreyHue = 250.0f;  // where one that may not stay grey looks first: blue, which the red-green blind tell from grey too
 // What a difference in lightness counts for between two sources. In the picture it means level: half where they may only move a
 // little, next to nothing for one that looks for a hue of its own.
@@ -59,8 +59,11 @@ std::array<float, 3> labOf(Linear c) noexcept {
   return {0.2104542553f * l + 0.7936177850f * m - 0.0040720468f * s, 1.9779984951f * l - 2.4285922050f * m + 0.4505937099f * s,
           0.0259040371f * l + 0.7827717662f * m - 0.8086757660f * s};
 }
-// Two own colours that are one.
-bool shared(Oklch a, Oklch b) noexcept { return a.C == 0.0f || b.C == 0.0f ? a.C == b.C : hueApart(a.h, b.h) <= kOneHue; }
+// Two own colours that are one, or light and dark of it. (A pale one beside a vivid one is another colour.)
+bool shared(Oklch a, Oklch b) noexcept {
+  if (a.C == 0.0f || b.C == 0.0f) return a.C == b.C;
+  return hueApart(a.h, b.h) <= kOneHue && std::fabs(a.C - b.C) < kApart;
+}
 float between(const std::array<float, 3>& a, const std::array<float, 3>& b, float light = 1.0f) noexcept {
   const float l = light * (a[0] - b[0]), x = a[1] - b[1], y = a[2] - b[2];
   return std::sqrt(l * l + x * x + y * y);
@@ -124,7 +127,7 @@ Oklch shade(Oklch c, bool outdated, bool dimmed) noexcept {
 Oklch ownColour(uint32_t rgb) noexcept {
   const Oklch c = oklchOf(rgb);
   if (c.C < kGrey) return {std::clamp(c.L, kGreyDark, kLight), 0.0f, kGreyHue};
-  return {std::clamp(c.L, kDark, kLight), std::clamp(c.C, kPale, kVividMost), c.h};
+  return {std::clamp(c.L, kDark, kLight), std::clamp(c.C, std::min(kPale, 2.0f * c.C), kVividMost), c.h};
 }
 
 std::vector<Oklch> SourceColours::assign(std::span<const Source> shown) {

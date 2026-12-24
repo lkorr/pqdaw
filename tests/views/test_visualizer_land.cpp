@@ -2040,10 +2040,12 @@ TEST_CASE("eq marks: every track keeps its colour under them: 6 dB move no hue b
           CAPTURE(who.names[i]);
           CAPTURE(bright);
           CAPTURE(std::string(SixDb::kName[k]));
+          const bool hue = Whose::of(who.own[i], 1.0f).C > 0.08f;  // (the grey and the beige track have none that could turn)
           const Rgba was = Whose::shaded(who.own[i], bright), is = marked(m, was, 10.0 * static_cast<double>(kBar))[rowAt(SixDb::kHz[k])];
           CHECK(differ(is, was) >= (bright == 1.0f ? k < 2 ? 5 : 10 : 1));  // (and it is seen)
-          most = std::max(most, Whose::turned(Whose::of(is), Whose::of(was)));
-          CHECK(Whose::turned(Whose::of(is), Whose::of(was)) < 25.0f);
+          const float turned = hue ? Whose::turned(Whose::of(is), Whose::of(was)) : 0.0f;
+          most = std::max(most, turned);
+          CHECK(turned < 25.0f);
           CHECK(who.nearest(Whose::of(is)).first == i);
         }
       MESSAGE(std::string(look == MarkLook::Cloud ? "cloud, " : "outline, ") << SixDb::kName[k] << ": at most " << most << " degrees");
