@@ -89,6 +89,7 @@ public:
   virtual bool key(const ui::KeyEvent&) { return false; }
   // Over the picture, under the playhead and the start marker; clipped to map.rect.
   virtual void paint(ui::PaintContext& ctx, const PlotMap& map) = 0;
+  // (VS.35: from what PrintPane::setEdges has, Arrow means that nothing of it is there.)
   virtual ui::Cursor cursorAt(ui::Vec2, const PlotMap&) const { return ui::Cursor::Arrow; }
 
   // VS.4: what is painted and not in the document yet, as a gain on the one source shown: the picture shows it at once.
@@ -126,8 +127,11 @@ public:
   virtual bool runsOn() const { return false; }
   // … is about where the pointer is, whatever way it came: FrameMoves.
   virtual bool placing() const { return false; }
-  // Set by the pane: how the picture shows what the lines and strokes leave in it (eq_marks.h). Off: paint() has to say where they are.
+  // Set by the pane: how the picture shows what the lines and strokes leave in it (eq_marks.h). Off: only the one that is pointed at,
+  // selected or held is seen, and that paint() shows.
   MarkLook marks = MarkLook::Off;
+  // Set by the pane: a line along the middle of every one too (VS.37). Never while they are off.
+  bool middles = false;
 
   // Set by the pane: this part of the picture is to be drawn again (device px; empty: all of it).
   std::function<void(const ui::IRect&)> damage;

@@ -745,7 +745,9 @@ TEST_CASE("view undo, Visualizer: the Edit menu says what it would take back, an
     CAPTURE(all);
     for (int32_t i = 0; i < 2; ++i)
       if (m->items()[static_cast<size_t>(i)].label == label) {
+        CHECK(m->items()[static_cast<size_t>(i)].enabled);
         d.click(vtest::centre(m->itemRect(i)));
+        CHECK_FALSE((*shell)->overlay().isOpen(*m));  // (one that cannot be chosen leaves it open)
         d.advance(0.6);
         return;
       }
@@ -753,9 +755,12 @@ TEST_CASE("view undo, Visualizer: the Edit menu says what it would take back, an
   };
   // (it opens beside whoever has the focus: with that elsewhere it is the document's)
   const Vec2 at = vtest::centre(w->print().plotRect());
-  d.drag(at, {at.x + 60.0f, at.y - 60.0f}, 6, mod::kNone, PointerButton::Right);
-  d.advance(0.6);
-  REQUIRE(w->turn().mode() == TurnMode::Turned);
+  const auto turnIt = [&] {
+    d.drag(at, {at.x + 60.0f, at.y - 60.0f}, 6, mod::kNone, PointerButton::Right);
+    d.advance(0.6);
+    REQUIRE(w->turn().mode() == TurnMode::Turned);
+  };
+  turnIt();
   choose("Undo Turn View");
   CHECK(w->turn().mode() == TurnMode::Flat);
   CHECK(ctx.status() == "Undo Turn View");
@@ -765,6 +770,11 @@ TEST_CASE("view undo, Visualizer: the Edit menu says what it would take back, an
   choose("Undo Turn View");
   choose("Undo Set Volume");
   CHECK(ctx.doc()->master->mixer.volumeDb == 0.0f);
+  // Neither is greyed because the document has nothing to give: the first Redo above had none of its, and here is no Undo.
+  REQUIRE_FALSE(ctx.store().canUndo());
+  turnIt();
+  choose("Undo Turn View");
+  CHECK(w->turn().mode() == TurnMode::Flat);
   d.tree().setRoot(std::make_unique<Widget>());
 }
 

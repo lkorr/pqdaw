@@ -33,6 +33,7 @@ layout(set = 0, binding = 2, std140) uniform View {
   vec4 sheet4;      // 1 / the rows from line to line along time, how many across it to a bar, its edges
   vec4 sheetAbove, sheetBelow;  // its colours; w: T of its two ends
   vec4 sheetFlat;   // … ; its fade before the front wall
+  vec4 sheet5;      // the least dB
 } u;
 // How far from flat it looks (0 … 1): a dB or two are told from none, while the height stays even.
 float muchOf(float db) { return 1.0 - exp(-pow(abs(db) * u.sheet1.z, 0.75)); }

@@ -99,13 +99,14 @@ void VisualizerWindow::takeInSolo() {
 
 void VisualizerWindow::takeSelection() {
   if (!follow_->on() || kept_ != nullptr) return;
-  if (whole_) {
+  if (whole_ && master_) {
     pick_ = {};
     (void)pick_.reveal(port_.sources(), solo_, {});
     master_ = true;
     return;
   }
   pick_ = SourcePick::selected(port_.sources(), solo_, taken_);
+  if (whole_ && !pick_.only().valid()) pick_.inSpiteOfSolo();  // (a group's EQ was asked for)
   const doc::TrackId master = masterTrack();
   master_ = master.valid() && taken_.size() == 1 && taken_.front() == master;
 }

@@ -1377,7 +1377,9 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   from (`openVisualizer`) or that was picked in the strip, else the last plain EQ at the end of that chain, else a new one there
   (on the master before a limiter that ends it). Nothing marks it; a still band is a line, a band with lanes the brush's strokes
   (VS.5). `ops::paintBands` makes or finds the EQ and edits any number of bands in one step, as knobs also while automation is
-  recorded (`ViewContext::NoTouch`). *The picture follows without playing*: a source is drawn as its print × (what its EQs do
+  recorded (`ViewContext::NoTouch`). *Its two filters* (VS.35, `edge_filter.h`): with any tool in hand a high-pass is dragged in from the
+  flat picture's bottom edge and a low-pass from its top edge, one of each (`EqLines::pull` / `pullTo` / `letGo` / `slope`, for every view);
+  `PrintPane::setEdges` asks for them before the tool in hand. *The picture follows without playing*: a source is drawn as its print × (what its EQs do
   now / what they did when it was printed), `PrintPicture::Source::now` / `then`, `RowGain`s: power per row over a stretch of
   ticks, from the engine's own filter design; what is the same in both cancels out (`GainRatio`), and `differs` limits an edit
   to the columns it changes. The tracks are tapped before the group's and the master's devices, so those EQs are in no print:
@@ -1478,7 +1480,8 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   they did). Its front edge is the EQ's curve with its nodes (`plane::Stand`: where 0 dB is, how much H a dB), so `place`, `onPlane` and a
   drag go by the same numbers as the surface. The scale is the least of ±6, 12, 24 dB that holds what is in the window; no hand sees it, nor
   the room the plane takes from the land (`projector`'s `top`), change under it; in a low pane, whose ridges are low, it is deeper
-  (`plane::deeperIn`). The plane is there while its EQ does something anywhere in the song or a paint tool is in hand; towards Flat it settles
+  (`plane::deeperIn`). Only bands with a gain count for it: a High Pass or a Low Pass (`plane::cutsOf`) goes down to the plane's lower limit
+  (`Stand::least`) and no further. The plane is there while its EQ does something anywhere in the song or a paint tool is in hand; towards Flat it settles
   onto the land, in Front it is the curve. Marks lie on the land under it as they do without it (they are also those of the other EQs, which
   the plane has not). Where the land is seen through the raised front edge the pointer is on the land, but for a strip along the curve. A slot of the terrain's ring is one line of 384 gains, worked out and uploaded once until the EQ is
   another one there. Over a loop's seams and over what comes (Ahead) it is laid in the land's own stretches (`EqPlane::Part`), in the same

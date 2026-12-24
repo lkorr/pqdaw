@@ -265,8 +265,17 @@ std::vector<MenuItem> MenuBar::items(int32_t i) const {
       v.push_back(act("Relink Missing Samples\xE2\x80\xA6", "file.relinkSamples"));
       break;
     case 1: {  // Edit
-      v.push_back(act(ctx_.canUndo() ? "Undo " + std::string(ctx_.undoLabel()) : std::string("Undo"), "edit.undo"));
-      v.push_back(act(ctx_.canRedo() ? "Redo " + std::string(ctx_.redoLabel()) : std::string("Redo"), "edit.redo"));
+      // What these two take goes by the focus (the Visualizer has steps of its own), and while a menu is open the focus is in the menu:
+      // an item with an action would be asked for it there, and be the document's. So whether there is something is settled here,
+      // before it opens, and the action is asked again when the item was chosen: the focus is back then.
+      const auto step = [this](std::string label, const char* action) {
+        MenuItem m = act(std::move(label), action);
+        m.action.clear();
+        m.onChoose = [&ctx = ctx_, action] { (void)ctx.actions().invoke(ctx.actions().find(action)); };
+        return m;
+      };
+      v.push_back(step(ctx_.canUndo() ? "Undo " + std::string(ctx_.undoLabel()) : std::string("Undo"), "edit.undo"));
+      v.push_back(step(ctx_.canRedo() ? "Redo " + std::string(ctx_.redoLabel()) : std::string("Redo"), "edit.redo"));
       v.push_back(MenuItem::sep());
       const EditScope scope = editScope(tree());
       if (scope == EditScope::Devices) {  // the selected devices (Live's Edit menu in the Device view)

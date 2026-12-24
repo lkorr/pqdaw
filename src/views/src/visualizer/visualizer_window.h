@@ -57,6 +57,7 @@ struct PickedSource;  // panel/cable_source.h
 namespace pq::views::visualizer {
 
 class EqLines;      // eq_lines.h
+class EdgeFilter;   // edge_filter.h
 class EqBrushTool;  // eq_brush_tool.h
 
 class VisualizerWindow final : public ui::FloatingWindow, private ui::TreeObserver, private SteppingView {
@@ -90,12 +91,14 @@ public:
   ToolStrip& tools() const noexcept { return *tools_; }
   EqLines& lines() const noexcept { return *lines_; }
   EqBrushTool& brush() const noexcept { return *brush_; }
+  EdgeFilter& edges() const noexcept { return *edges_; }
   const BandHistory& bands() const noexcept { return bands_; }
   TurnView& turn() const noexcept { return print_->turn(); }
   // VS.12: what the user wants, and whether that is what is there (else why()).
   enum class Sound : uint8_t { Summed, After, Marks };
   void setSound(Sound s, bool on);
   void setMarks(MarkLook look);  // VS.17
+  void setMarkLines(bool on);    // VS.37: … and a line along each; on: the marks are on too
   ui::Toggle& soundToggle(Sound s) const noexcept { return *sounds_[static_cast<size_t>(s)]; }
   // Shows `track` alone, or everything when it is the master's, with the EQ Line tool in hand and `eq` as the one it draws on
   // (invalid: the track's own choice). A highlight stays. A track that is not in the list yet: as soon as it is.
@@ -231,11 +234,13 @@ private:
   std::vector<LevelSource> levels_;        // … and what is heard of the sources that are drawn
   std::unique_ptr<EqLines> lines_;
   std::unique_ptr<EqBrushTool> brush_;
+  std::unique_ptr<EdgeFilter> edges_;
   ui::Toggle* turns_[3] = {};
   ui::Toggle* plane_ = nullptr;      // VS.25
   ui::Toggle* marks_ = nullptr;
   EqChip* marksMenu_ = nullptr;      // … and how they look
   MarkLook look_ = MarkLook::Cloud;  // while they are on
+  bool markLines_ = false;
   PlotMode put_ = PlotMode::Find;  // the brush, put away while the picture is seen from the front
   doc::TrackId roomOf_;            // whose EQ the strip has room for (ToolStrip::setDynamicThere)
   ui::UiTree* observing_ = nullptr;
@@ -256,8 +261,9 @@ private:
   ui::Toggle* follow_ = nullptr;           // VS.33
   std::vector<doc::TrackId> taken_;        // the selection that is shown
   bool waits_ = false;                     // there is a newer one, and a hand at work
-  bool whole_ = false;                     // everything was asked for in spite of a solo (drawOn on the master); until the next selection
+  bool whole_ = false;                     // all of the song or of a group was asked for in spite of a solo (drawOn); until the next selection
   PlotMode refused_ = PlotMode::Find;      // the tool that was in hand until something was selected that cannot be drawn on
+  uint32_t applied_ = 0;                   // how often applyTool() was called
   bool unsoloed_ = false;                  // soloed(): without the card's
   bool keepTool_ = false;                  // refresh(): what is drawn on may reach further now, the tool stays
   uint32_t picks_ = 0;                     // VS.32: what is shown was picked in this window so many times

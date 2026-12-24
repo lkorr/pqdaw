@@ -86,13 +86,14 @@ struct Live : vtest::Stage {
   doc::TrackId master() const { return ctx.doc()->master->id; }
 };
 
-// The tracks whose blocks or lanes differ.
+// The tracks whose blocks or lanes differ. (One that was not there is none: no input makes a track, but a gesture that ends without an
+// edit brings back what was deleted elsewhere since the press.)
 std::vector<doc::TrackId> edited(const doc::Snapshot& a, const doc::Snapshot& b) {
   std::vector<doc::TrackId> out;
   if (a == b) return out;
   doc::forEachTrack(*b, [&](const doc::Track& t, const doc::Track*) {
     const doc::Track* was = doc::findTrackPtr(*a, t.id);
-    if (was == nullptr || was->devices != t.devices || was->lanes != t.lanes) out.push_back(t.id);
+    if (was != nullptr && (was->devices != t.devices || was->lanes != t.lanes)) out.push_back(t.id);
   });
   return out;
 }
@@ -142,9 +143,8 @@ TEST_CASE("VS.4b target: an edit lands on the track the strip names, whatever ha
     };
     for (int step = 0; step < 60; ++step) {
       CAPTURE(step);
-      if (!visualizerOpen(*s.from)) break;  // (Esc, with nothing left to let go of)
       const Vec2 p = s.at(80.0 * std::exp2(0.1 * pick(70)));
-      switch (pick(12)) {
+      switch (pick(14)) {
         case 0: if (const auto& items = s.w->legend().items(); !items.empty()) s.d.click(vtest::centre(s.w->legend().itemRect(static_cast<size_t>(pick(static_cast<int>(items.size())))))); break;
         case 1: if (const auto& items = s.w->legend().items(); !items.empty()) s.d.doubleClick(vtest::centre(s.w->legend().itemRect(static_cast<size_t>(pick(static_cast<int>(items.size())))))); break;
         case 2:
@@ -153,6 +153,21 @@ TEST_CASE("VS.4b target: an edit lands on the track the strip names, whatever ha
         case 5: { const auto all = tracks(); s.w->drawOn(all[static_cast<size_t>(pick(static_cast<int>(all.size())))], {}); break; }
         case 6: input([&] { s.d.press("Delete"); }); break;
         case 7: input([&] { s.d.wheel(p, 1.0f); }); break;
+        case 8:
+        case 9: {  // VS.35: a filter from an edge of the picture, whatever is in hand
+          const IRect r = s.w->print().plotRect();
+          const Vec2 edge{p.x, pick(2) == 0 ? static_cast<float>(r.y) + 2.0f : static_cast<float>(r.bottom()) - 2.0f};
+          input([&] { s.d.down(edge); });
+          for (int k = pick(4); k > 0; --k) {
+            if (pick(3) == 0) elsewhere();
+            input([&] { s.d.move(k == 2 ? edge : Vec2{p.x, p.y + static_cast<float>(12 * k)}); });
+          }
+          if (pick(4) == 0) elsewhere();
+          input([&] { s.d.up(pick(3) == 0 ? edge : p); });
+          CHECK_FALSE(s.ctx.store().inGesture());
+          CHECK_FALSE(s.w->lines().holding());
+          break;
+        }
         default:
           if (s.w->tools().mode() == PlotMode::Find) s.tool("eq-line");
           input([&] { s.d.down(p); });
@@ -165,12 +180,12 @@ TEST_CASE("VS.4b target: an edit lands on the track the strip names, whatever ha
           CHECK_FALSE(s.ctx.store().inGesture());
           break;
       }
+      if (!visualizerOpen(*s.from)) break;  // (Esc, with nothing left to let go of)
       if (!s.w->tools().eq().visible()) continue;
-      const bool line = s.w->tools().mode() == PlotMode::EqLine;
+      // (VS.35: also while another tool is in hand: the filters at the picture's edges are its.)
       const std::string tool = s.nameOf(s.w->lines().target().track), window = s.nameOf(s.w->target().track), strip = s.chip();
       CAPTURE(strip);
-      CAPTURE(line);
-      CHECK(tool == (line ? window : std::string("gone")));
+      CHECK(tool == window);
     }
   }
   MESSAGE(edits << " edits: master " << on[0] << ", group " << on[1] << ", members " << on[2] << ", others " << on[3]);

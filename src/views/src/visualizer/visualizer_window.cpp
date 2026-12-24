@@ -10,6 +10,7 @@
 #include "pq/views/arrangement/arrangement.h"
 #include "pq/views/shell/shell.h"
 #include "pq/views/visualizer.h"
+#include "edge_filter.h"
 #include "eq_brush_tool.h"
 #include "eq_lines.h"
 #include "eq_shape.h"
@@ -82,6 +83,7 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
     if (!openResponse() && button) (void)closeResponse();
   };
   print_ = &split_->add<PrintPane>(ctx, port);
+  print_->setEdges(edges_.get());
   stereo_->onAway = print_->onAway = [this] { updateLooking(); };
   stereo_->onPointed = print_->onPointed = [this](std::optional<uint32_t> source) {
     doc::TrackId t;
@@ -125,8 +127,9 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
     if (e.kind != doc::StoreEventKind::Reset && followSolo()) return;
     kept_ = nullptr;
     addedOnly_ = whole_ = false;
-    if (e.kind == doc::StoreEventKind::Reset) taken_ = ctx_.selectedTracks();
-    pick_ = {};  // what is soloed is what the user listens to now: it is shown, whatever was picked here before (but for what is selected: refresh())
+    if (e.kind == doc::StoreEventKind::Reset) taken_ = ctx_.selectedTracks(), pick_ = {};
+    // What is soloed is what the user listens to now: it is shown, whatever was picked here before (but for what is selected: refresh()).
+    pick_.resolo(port_.sources(), solo_, soloed());
     picked();
     refresh();
   });
@@ -149,6 +152,7 @@ void VisualizerWindow::closed() {
   turn().setEdited({});
   turn().setMotion(nullptr);
   print_->setTool(nullptr);
+  print_->setEdges(nullptr);
   lines_->setTarget({});
   brush_->setTarget({});
   brush_->finish();
@@ -272,6 +276,7 @@ void VisualizerWindow::addTools() {
     applyTool();
   };
   brush_ = std::make_unique<EqBrushTool>(ctx_, *tools_);
+  edges_ = std::make_unique<EdgeFilter>(ctx_, *lines_);
   brush_->turnWanted = [this] {
     requestFrame();
     if (observing_ == nullptr && tree() != nullptr) (observing_ = tree())->addObserver(this);
@@ -336,13 +341,15 @@ void VisualizerWindow::addTools() {
   marks_ = &add<Toggle>("marks", "Marks", ToggleStyle::Accent, ctx_.viewPrefs().visualizerMarks != MarkLook::Off);
   marks_->setInfo("Marks",
                   "Shows where the EQ acts: every EQ line and brush stroke leaves a mark in the spectrogram, however it is turned, blue for a cut and amber "
-                  "for a boost. A dynamic one is hatched and fills up as far as it works. The arrow beside it has other looks.");
+                  "for a boost. A dynamic one is hatched and fills up as far as it works. Off: only the one you point at or have selected is seen. The arrow "
+                  "beside it has other looks, and a line along each.");
   marks_->setFocusable(false);
   marks_->onToggle = [this](bool) {
     applyTool();
     remember();
   };
   look_ = ctx_.viewPrefs().visualizerMarks != MarkLook::Off ? ctx_.viewPrefs().visualizerMarks : ctx_.viewPrefs().visualizerMarkLook;
+  markLines_ = ctx_.viewPrefs().visualizerMarkLines;
   marksMenu_ = &add<EqChip>("marks-look", "Marks");
   marksMenu_->set({{}, "How the marks of the EQ lines and strokes look: as a cloud, with an outline, or as lines of equal gain.", false, true});
   marksMenu_->onOpen = [this](Vec2 at) { openMarksMenu(at); };
@@ -493,6 +500,7 @@ uint32_t VisualizerWindow::numberOf(doc::TrackId track) const noexcept {
 }
 
 void VisualizerWindow::applyTool() {
+  const uint32_t mine = ++applied_;
   const doc::PaintTarget t = target();
   const std::string refusal = t.track.valid() ? doc::paintRefusal(*ctx_.doc(), t) : on_.refusal;
   tools_->setEq(eqText(t, refusal));
@@ -503,8 +511,12 @@ void VisualizerWindow::applyTool() {
   if (refusal.empty() && !keepTool_) refused_ = PlotMode::Find;  // (it could be taken again, and was not)
   tools_->setHint(turned ? "Here the left button works on the land, the right one turns it, the middle one, or Shift and the right one, moves it, and the wheel zooms." : "");
   const bool line = tools_->mode() == PlotMode::EqLine, brush = tools_->mode() == PlotMode::EqBrush;
-  lines_->setTarget(line || turned ? t : doc::PaintTarget{});
+  lines_->setTarget(t);  // (whatever is in hand: its filters come in from the picture's edges, and turned there is the plane)
+  edges_->setRefusal(refusal);
   brush_->setTarget(brush ? t : doc::PaintTarget{});
+  // A gesture that was going on ended there, and what else went back with it (a solo, a new track) has changed whose EQ it is: this was
+  // called on the way, and what is known here is older. Once more: nothing is held now.
+  if (mine != applied_) return applyTool();
   const LaneTime time = drawnTime();
   brush_->setTime(time);
   const std::optional<doc::PaintEq> eq = t.track.valid() ? doc::paintEq(*ctx_.doc(), t) : std::nullopt;
@@ -515,7 +527,7 @@ void VisualizerWindow::applyTool() {
   // Whose dynamic bands, and whether they come after what was printed: the EQ of the one source that is shown is in its print.
   // (After: a group's and the master's are in theirs too.)
   turn().setEdited(turned ? TurnView::Edited{t.track.valid() ? lines_.get() : nullptr, numberOf(t.track), on_.what != PaintedOn::What::One && !after_, time} : TurnView::Edited{});
-  print_->setMarks(marks_->on() ? look_ : MarkLook::Off, eq ? eq->id : doc::DeviceId{});
+  print_->setMarks(marks_->on() ? look_ : MarkLook::Off, eq ? eq->id : doc::DeviceId{}, markLines_);
   PlotTool* tool = line ? static_cast<PlotTool*>(lines_.get()) : brush ? brush_.get() : nullptr;
   if (tool != nullptr) tool->previewChanged = [this] { applySources(); };
   print_->setTool(tool);
@@ -688,7 +700,7 @@ void VisualizerWindow::openMarksMenu(Vec2 at) {
       {"Cloud", "As much colour as the EQ changes there: it fades to its edges as the band does."},
       {"Outline", "A tint and a line around each, where half of its dB are left."},
       {"Contours", "Lines of equal gain, as the height lines of a map: every dB up to 6, then every 3. In 3D they are the cloud: its peaks would tear the lines."},
-      {"Off", "Only the sound itself."}};
+      {"Off", "Only the sound itself, and the line or stroke you point at or have selected."}};
   const MarkLook now = marks_->on() ? look_ : MarkLook::Off;
   std::vector<MenuItem> items;
   for (size_t i = 0; i < std::size(kLooks); ++i) {
@@ -698,12 +710,24 @@ void VisualizerWindow::openMarksMenu(Vec2 at) {
     m.checked = look == now, m.info = kLooks[i][1];
     items.push_back(std::move(m));
   }
+  const bool lines = markLines_ && marks_->on();
+  items.push_back(MenuItem::sep());
+  MenuItem m = MenuItem::item("Lines", [this, lines] { setMarkLines(!lines); });
+  m.checked = lines, m.info = "A line along the middle of every EQ line and brush stroke too. Without them only the one you point at or have selected has its line.";
+  items.push_back(std::move(m));
   (void)openContextMenu(*this, at, std::move(items));
 }
 
 void VisualizerWindow::setMarks(MarkLook look) {
   if (look != MarkLook::Off) look_ = look;
   marks_->setOn(look != MarkLook::Off);
+  applyTool();
+  remember();
+}
+
+void VisualizerWindow::setMarkLines(bool on) {
+  markLines_ = on;
+  if (on) marks_->setOn(true);  // (they are part of the marks)
   applyTool();
   remember();
 }
@@ -724,7 +748,7 @@ void VisualizerWindow::settle() {
   if (follow_->on() && kept_ == nullptr) {  // (it is selected: refresh() shows it)
     const std::span<const VisualizerSource> all = port_.sources();
     if (!master && std::none_of(all.begin(), all.end(), [&](const VisualizerSource& s) { return s.track == wanted_; })) return;
-    whole_ = master;
+    whole_ = master || hasMembers(all, wanted_);
   } else if (!pick_.reveal(port_.sources(), soloed(), master ? doc::TrackId{} : wanted_)) return;
   master_ = master, addedOnly_ = false, wanted_ = {}, hovered_ = {};
   refresh();
@@ -749,7 +773,7 @@ void VisualizerWindow::remember() {
   p.visualizerSpectrogram = printToggle_->on();
   p.visualizerTurn = turn().mode();
   p.visualizerSummed = soundToggle(Sound::Summed).on(), p.visualizerAfter = soundToggle(Sound::After).on(), p.visualizerCancelled = soundToggle(Sound::Marks).on();
-  p.visualizerMarks = marks_->on() ? look_ : MarkLook::Off, p.visualizerMarkLook = look_;
+  p.visualizerMarks = marks_->on() ? look_ : MarkLook::Off, p.visualizerMarkLook = look_, p.visualizerMarkLines = markLines_;
   p.visualizerPlane = plane_->on(), p.visualizerAhead = turn().ahead(), p.visualizerFollow = follow_->on(), p.visualizerMixer = mixer_->on();
   p.visualizerResponse = stereo_->response();
   if (tools_->mode() != PlotMode::EqBrush)  // (the brush has its own in the strip)
@@ -821,7 +845,10 @@ void VisualizerWindow::refresh() {
   bool cut = false;
   shown_ = shownSources(all, solo_, pick_, &cut);
   // (What was shown alone is in none of them any more: it went into a group, a return sounds no more. All is shown, for all below.)
-  if (pick_.only().valid() && std::none_of(shown_.begin(), shown_.end(), [&](uint32_t i) { return all[i].track == pick_.only(); })) pick_.toggleOnly(pick_.only());
+  if (pick_.only().valid() && std::none_of(shown_.begin(), shown_.end(), [&](uint32_t i) { return all[i].track == pick_.only(); })) {
+    pick_.toggleOnly(pick_.only());
+    shown_ = shownSources(all, solo_, pick_, &cut);
+  }
   if (lines_->holding() || brush_->holding()) {
     // Something else is drawn on under a line or a stroke that is held: its gesture ends before anything here is made of the new state.
     // That is an edit itself, and what was done elsewhere since the press goes with it (a solo): what is shown is read again.
@@ -866,7 +893,7 @@ void VisualizerWindow::refresh() {
   std::string of = !back.empty() ? "in " + back : !pick_.several().empty() ? "selected only" : std::string();
   if (follow_->on() && (pick_.narrows() || pick_.everything())) back = solo_.empty() ? "All" : "Soloed";  // (what the master shows)
   else if (back.empty()) back = pick_.everything() ? "Soloed" : !pick_.several().empty() ? "All" : "";  // (the way back to them)
-  if (of.empty() && !solo_.empty() && !pick_.everything()) {
+  if (!solo_.empty() && !pick_.everything() && (of.empty() || shown_ != shownSources(all, {}, pick_))) {
     of = "soloed only";
     for (const VisualizerSource& s : all)
       if (solo_.size() == 1 && s.track == solo_.front() && s.group && hasMembers(all, s.track)) of = "in " + s.name;
@@ -985,12 +1012,9 @@ bool VisualizerWindow::onKey(const KeyEvent& e) {
   // setKeepsFocus on the buttons: with the focus in the arrangement Delete would take a clip away there.
   if (focused() && print_->visible() && print_->onKey(e)) return true;
   if (e.down && e.key == key::kEscape && (e.mods & mod::kChordMask) == mod::kNone) {
-    // A tool in hand first: what is selected, then the tool. (A drag ended before, in the picture.) What is shown stays.
-    if (tools_->mode() != PlotMode::Find) {
-      if (lines_->selected().valid()) lines_->select({});
-      else tools_->setMode(PlotMode::Find);
-      return true;
-    }
+    // What is selected and a tool in hand first, one after the other. (A drag ended before, in the picture.) What is shown stays.
+    if (lines_->selected().valid() && (tools_->mode() != PlotMode::Find || turn().mode() == TurnMode::Flat)) return lines_->select({}), true;
+    if (tools_->mode() != PlotMode::Find) return tools_->setMode(PlotMode::Find), true;
     if (closeResponse() || readout_->clear()) return true;
     ++picks_;
     if (std::exchange(addedOnly_, false)) {
@@ -998,7 +1022,7 @@ bool VisualizerWindow::onKey(const KeyEvent& e) {
       return true;
     }
     if (follow_->on()) {
-      if (whole_ || pick_.narrows()) return select(whole_ ? doc::TrackId{} : above()), true;
+      if (whole_ || pick_.narrows()) return select(whole_ && master_ ? doc::TrackId{} : above()), true;
     } else if (pick_.back()) {
       picked();
       refresh();

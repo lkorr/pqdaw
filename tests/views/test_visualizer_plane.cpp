@@ -6,6 +6,8 @@
 //   ends       on the way to Flat it settles, on the way to Front it is the display's curve; off it is the picture without it
 //   edge       its nodes are dragged, wheeled when selected, made by a double-click, and have their menu; the pointer reads it; the land
 //              keeps still under a hand
+//   cuts       a High Pass and a Low Pass go down to its lower limit and leave its scale alone; they are pulled in from the two ends of its
+//              front edge
 //   seen through  what lies behind the raised edge is the land's: Marks, the pointer, a double-click; the land keeps its size past a stroke
 //   at rest    nothing is worked out, uploaded or drawn; while the song plays one line a slice; a stroke only what is under it
 //   (what it costs: test_visualizer_turn.cpp "visualizer turn costs (perf)" and "… on the GPU (perf)")
@@ -23,6 +25,7 @@
 #include "../../src/views/src/visualizer/eq_shape.h"
 #include "pq/document/edit_panels.h"
 #include "pq/dsp/band_dynamics.h"
+#include "pq/dsp/svf_design.h"
 #include "visualizer_turned.h"
 
 using namespace pq;
@@ -50,6 +53,16 @@ struct Pumping final : BandMotion {
   }
   uint64_t stamp() const noexcept override { return stamped; }
 };
+
+// A High Pass or a Low Pass in a track's paint EQ.
+doc::DeviceId filterOf(Turned& s, const char* name, dsp::SvfMode type, double hz) {
+  doc::ops::PaintBandEdit e;
+  e.type = static_cast<uint32_t>(type), e.hz = hz;
+  const auto r = doc::ops::paintBands(*s.ctx.doc(), s.ctx.store().ids(), s.trackOf(name), std::span(&e, 1), "EQ Line");
+  REQUIRE(r.ok());
+  REQUIRE(s.ctx.store().dispatch(r->command).ok());
+  return r->devices.at(1);
+}
 
 // What an EQ does at one moment to one frequency, band by band; not the way the plane has it (rows, power, means).
 double doneBy(const doc::PaintEq& eq, double tick, double hz, double rate, const BandMotion* motion) {
@@ -617,6 +630,191 @@ TEST_CASE("visualizer plane: its front edge is the EQ: nodes are dragged up ther
   REQUIRE(menu != nullptr);
   CHECK(menu->items().front().label == "Type");
   s.d.press("Escape");
+}
+
+TEST_CASE("visualizer plane: a High Pass and a Low Pass fall to its lower limit, and what bands with a gain do is as high as without them") {
+  Turned s;
+  s.two();
+  s.show(4, 12);
+  s.alone("Pad");
+  (void)s.bell("Pad", 1000.0, -4.0);
+  s.to("turned");
+  s.settle();
+  const auto heightAt = [&](double hz) {  // of the front edge's curve, dB as it is drawn
+    const plane::Stand& st = s.turn().stand();
+    const auto cell = static_cast<size_t>(std::lround(dsp::sourceRowOf(static_cast<float>(hz)) * static_cast<double>(EqPlane::kCells) / kRows - 0.5));
+    return (st.heightOf(planeOf(s).at(planeOf(s).frame().parts.back().last - 1)[cell]) - st.at) / st.perDb;
+  };
+  REQUIRE(planeOf(s).scale() == 6.0f);
+  const float dent = heightAt(1000.0), most = planeOf(s).most(), perDb = s.turn().stand().perDb;
+  CHECK(dent == doctest::Approx(-4.0).epsilon(0.03));
+  const doc::DeviceId high = filterOf(s, "Pad", dsp::SvfMode::Highpass, 120.0), low = filterOf(s, "Pad", dsp::SvfMode::Lowpass, 8000.0);
+  s.settle();
+  CHECK(planeOf(s).scale() == 6.0f);
+  CHECK(planeOf(s).most() == doctest::Approx(most).epsilon(0.05));
+  CHECK(s.turn().stand().perDb == perDb);
+  CHECK(heightAt(1000.0) == doctest::Approx(dent).epsilon(0.08));
+  CHECK(heightAt(120.0) == doctest::Approx(-3.0).epsilon(0.1));
+  CHECK(heightAt(8000.0) == doctest::Approx(-3.0).epsilon(0.15));
+  // No further than what the scale leaves, and that is above the land and in the pane.
+  const float least = s.turn().stand().least;
+  CHECK(least == doctest::Approx(-1.04 * 6.0));
+  for (const double hz : {25.0, 40.0, 60.0}) CHECK(heightAt(hz) == doctest::Approx(least));
+  CHECK(s.turn().stand().heightOf(-60.0f) > -turn::kHeight);
+  const Rect pane = s.w->print().rect().toRect();
+  for (const float F : {-1.0f, 1.0f}) {
+    const Vec2 p = s.turn().projector()(F, s.turn().stand().heightOf(-60.0f), 1.0f);
+    CHECK((p.x > pane.x0 && p.x < pane.x1 && p.y > pane.y0 && p.y < pane.y1));
+  }
+  // Their nodes stand on it.
+  for (const doc::DeviceId id : {high, low}) {
+    const Vec2 at = *s.turn().nodeOf(id), on = s.turn().place(id == high ? 120.0 : 8000.0, -3.0);
+    CHECK(std::hypot(at.x - on.x, at.y - on.y) < 6.0f);
+  }
+  // A deep one beside a filter needs the scale it needs: a filter takes nothing from it.
+  (void)s.bell("Pad", 60.0, -11.0);
+  s.settle();
+  CHECK(planeOf(s).scale() == 12.0f);
+  CHECK(s.turn().stand().least == doctest::Approx(-1.04 * 12.0));
+}
+
+TEST_CASE("visualizer plane: a High Pass and a Low Pass are pulled in from the ends of the front edge, and go when they are back there") {
+  for (const bool plane : {true, false}) {
+    for (const char* mode : {"turned", "front"}) {
+      if (!plane && std::string_view(mode) == "front") continue;
+      CAPTURE(plane);
+      CAPTURE(mode);
+      Turned s;
+      s.two();
+      s.show(4, 12);
+      s.alone("Pad");
+      s.turn().setPlaneOn(plane);
+      s.to(mode);
+      s.settle();
+      const auto pass = [&](EqLines::End e) { return s.w->lines().filterAt(e); };
+      const auto endAt = [&](EqLines::End e) {
+        const TurnView::EndLine l = s.turn().endLine(e);
+        return Vec2{0.5f * (l.top.x + l.foot.x), 0.5f * (l.top.y + l.foot.y)};
+      };
+      const auto says = [&](std::string_view what) {
+        for (const PointerLine& l : s.turn().pointerLines())
+          if (l.text.starts_with(what)) return true;
+        return false;
+      };
+      struct Way {
+        EqLines::End end;
+        double to, then;
+        const char* name;
+      };
+      REQUIRE(s.bandsOf("Pad").empty());
+      for (const Way& way : {Way{EqLines::End::Low, 150.0, 90.0, "High-pass"}, Way{EqLines::End::High, 5000.0, 9000.0, "Low-pass"}}) {
+        CAPTURE(way.name);
+        const size_t many = s.bandsOf("Pad").size(), steps = s.steps();
+        // Pointed at: its name, and nothing is made.
+        s.d.move(s.turn().place(1000.0, 0.0));
+        s.settle(0.1);
+        CHECK(!says(way.name));
+        s.d.move(endAt(way.end));
+        s.settle(0.1);
+        CHECK(says(way.name));
+        CHECK(s.steps() == steps);
+        // Pulled in: under the pointer, one step.
+        s.d.down(endAt(way.end));
+        CHECK(pass(way.end) == nullptr);
+        s.d.move(s.turn().place(way.end == EqLines::End::Low ? 60.0 : 12000.0, 0.0));
+        s.d.advance(0.05);
+        REQUIRE(pass(way.end) != nullptr);
+        for (int i = 1; i <= 8; ++i) s.d.move(s.turn().place(way.to, 0.0)), s.d.advance(0.02);
+        CHECK(pass(way.end)->frequency.at(0.0) == doctest::Approx(way.to).epsilon(0.03));
+        s.d.up(s.turn().place(way.to, 0.0));
+        s.settle();
+        CHECK(s.steps() == steps + 1);
+        CHECK(s.bandsOf("Pad").size() == many + 1);
+        REQUIRE(pass(way.end) != nullptr);
+        const doc::DeviceId id = pass(way.end)->id;
+        CHECK(s.w->lines().selected() == id);
+        // From the end again: the same one, not a second.
+        s.d.down(endAt(way.end));
+        s.d.move(s.turn().place(way.then, 0.0));
+        s.d.advance(0.05);
+        s.d.up(s.turn().place(way.then, 0.0));
+        s.settle();
+        CHECK(s.steps() == steps + 2);
+        CHECK(s.bandsOf("Pad").size() == many + 1);
+        REQUIRE(pass(way.end) != nullptr);
+        CHECK(pass(way.end)->id == id);
+        CHECK(pass(way.end)->frequency.at(0.0) == doctest::Approx(way.then).epsilon(0.03));
+        // Its node: dragged as any, the wheel is its slope, a right click its menu.
+        REQUIRE(s.turn().nodeOf(id).has_value());
+        const Vec2 node = *s.turn().nodeOf(id);
+        s.d.down(node);
+        const Vec2 on = s.turn().place(way.to, 0.0), was = s.turn().place(way.then, 0.0);
+        s.d.move({node.x + on.x - was.x, node.y + on.y - was.y});
+        s.d.up({node.x + on.x - was.x, node.y + on.y - was.y});
+        s.settle();
+        CHECK(pass(way.end)->frequency.at(0.0) == doctest::Approx(way.to).epsilon(0.1));
+        CHECK(s.steps() == steps + 3);
+        const uint32_t stages = pass(way.end)->stages;
+        const double q = pass(way.end)->q.at(0.0);
+        s.d.move(*s.turn().nodeOf(id));
+        s.d.wheel(*s.turn().nodeOf(id), 1.0f);
+        s.settle(0.1);
+        CHECK(pass(way.end)->stages == stages + 1);
+        CHECK(pass(way.end)->q.at(0.0) == q);
+        s.d.click(*s.turn().nodeOf(id), mod::kNone, PointerButton::Right);
+        s.d.advance(0.1);
+        const auto* menu = dynamic_cast<Menu*>(s.layer->top());
+        REQUIRE(menu != nullptr);
+        CHECK(menu->items().front().label == "Type");
+        s.d.press({key::kEscape, mod::kNone});
+        s.settle();
+        // Esc while it is pulled: as it was.
+        const size_t before = s.steps();
+        s.d.down(endAt(way.end));
+        s.d.move(s.turn().place(700.0, 0.0));
+        s.d.advance(0.05);
+        CHECK(pass(way.end)->frequency.at(0.0) == doctest::Approx(700.0).epsilon(0.03));
+        s.d.press({key::kEscape, mod::kNone});
+        s.d.up(s.turn().place(700.0, 0.0));
+        s.settle(0.1);
+        CHECK(s.steps() == before);
+        CHECK(pass(way.end)->frequency.at(0.0) == doctest::Approx(way.to).epsilon(0.1));
+        // A click on the end of one that is there does nothing to it, a shaky one neither.
+        s.d.down(endAt(way.end));
+        s.d.move({endAt(way.end).x + 1.0f, endAt(way.end).y});
+        s.d.up({endAt(way.end).x + 1.0f, endAt(way.end).y});
+        s.settle(0.1);
+        CHECK(s.steps() == before);
+        REQUIRE(pass(way.end) != nullptr);
+        // Its node dragged back to the end: gone, one step; in again in the same press: there.
+        const Vec2 grip = *s.turn().nodeOf(id);
+        s.d.down(grip);
+        s.d.move({0.5f * (grip.x + endAt(way.end).x), 0.5f * (grip.y + endAt(way.end).y)});
+        s.d.advance(0.05);
+        CHECK(pass(way.end) != nullptr);
+        s.d.move(endAt(way.end));
+        s.d.advance(0.05);
+        CHECK(pass(way.end) == nullptr);
+        s.d.move(s.turn().place(way.to, 0.0));
+        s.d.advance(0.05);
+        CHECK(pass(way.end) != nullptr);
+        s.d.move(endAt(way.end));
+        s.d.advance(0.05);
+        s.d.up(endAt(way.end));
+        s.settle();
+        CHECK(pass(way.end) == nullptr);
+        CHECK(s.steps() == before + 1);
+        CHECK(s.bandsOf("Pad").size() == many);
+        // A click: where a filter is of use at once. It stays for the other end's turn.
+        s.d.click(endAt(way.end));
+        s.settle();
+        REQUIRE(pass(way.end) != nullptr);
+        CHECK(pass(way.end)->frequency.at(0.0) == doctest::Approx(EqLines::kPulledHz[static_cast<size_t>(way.end)]).epsilon(0.001));
+        CHECK(s.steps() == before + 2);
+      }
+      CHECK(s.bandsOf("Pad").size() == 2);
+    }
+  }
 }
 
 TEST_CASE("visualizer plane: under it Marks does what it does without it, also for the EQs that are not the plane's") {

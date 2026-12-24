@@ -1168,7 +1168,7 @@ TEST_CASE("visualizer sum: a stroke that is painted on the land over a group wit
     s.d.advance(0.3);
     const Image without = s.picture();
     CHECK(s.light(without, heard, 500.0) > 60);
-    CHECK(s.light(with, heard, 500.0) < s.light(without, heard, 500.0) - 40);
+    CHECK(4 * s.light(without, heard, 500.0) > 5 * s.light(with, heard, 500.0));  // (by a fifth at least, however light its colour is)
     CHECK(std::abs(s.light(with, lane, 500.0) - s.light(without, lane, 500.0)) <= 1);
   }
 }
