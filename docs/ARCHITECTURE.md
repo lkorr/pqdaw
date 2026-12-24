@@ -1517,7 +1517,9 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   (`BrushFitOptions::erase`), with one band more at the most and if what is gained is worth the points. `ops::eraseStrokes` writes all of it as one step, removes bands without strokes and the
   frequency, Q and threshold points that lie far from any stroke. The EQ's lines and filters are not touched; a click, not a drag, removes
   the one line or stroke that is lit under it: what was not lit at the press (a page was turned under a pointer that stands still) is
-  only dabbed at. Before it is in the document the picture and the marks show it (`ErasedGain`, `ErasedAt`).
+  only dabbed at. Before it is in the document the picture and the marks show it (`ErasedGain`, `ErasedAt`): the bands are looked at at every
+  second slice of its mask at the closest and are a line in between (`erasedGrid`, 0.04 dB), a mask with nothing left to take does not grow
+  (`BrushMask::limit`), and an outline is looked for again only if the eraser got into its bell (`EqMarks::reached`).
 - **Behind a Track Delay (VS.15: `src/views/src/visualizer/lane_time.h`)**: the prints are where a track is *heard*, its lanes are
   at the ticks of its sound, and its Track Delay lies between them (`VisualizerSource::late`, seconds, from
   `ProjectLink::sourceDelay`). `LaneTime` goes there and back (`lane`, `heard`) through the tempo map. What the pointer paints,

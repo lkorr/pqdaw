@@ -4,12 +4,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <utility>
 
 #include "eq_brush_gain.h"
 #include "eq_shape.h"
 #include "pq/core/fast_math.h"
 #include "pq/document/edit_eq_brush.h"
+#include "pq/document/eq_eraser.h"
 #include "pq/dsp/svf_design.h"
 
 namespace pq::views::visualizer {
@@ -17,7 +19,7 @@ namespace pq::views::visualizer {
 namespace {
 
 constexpr uint32_t kReadCells = 30, kColumnCells = 60;  // a group's rows at a tick; a column's texels
-constexpr uint32_t kErasedColumnCells = 40;              // what an eraser leaves at a tick
+constexpr uint32_t kErasedColumnCells = 40, kErasedReadCells = 90;  // what an eraser leaves at a tick; of a band
 constexpr double kFlatDb = 0.05;                        // (EqShape's)
 constexpr double kCutDb = doc::kCutStrokeDb;            // what a kind without a gain counts as: a low cut, a notch
 constexpr float kLeast = 0.02f;                         // of its dB: less leaves no mark
@@ -82,34 +84,6 @@ void lineLevels(float most, std::vector<float>& out) {
 }
 bool faintLine(float level) noexcept { return std::fabs(level) < 0.6f; }
 bool indexLine(float level) noexcept { return !faintLine(level) && std::fmod(std::fabs(level) + 0.15f, 6.0f) < 0.1f; }
-
-// What a growing stroke makes of a sound's power, ≥ 1, at every row: BrushMask::column without its two logarithms a row (a stroke is
-// asked at all of its length at every move).
-void powerOf(const doc::BrushMask& mask, double tick, float* rows) noexcept {
-  const double s = mask.empty() ? -2.0 : (tick - mask.sliceTick(0)) / mask.step(), at = std::floor(s);
-  if (at < -1.0 || at >= mask.slices()) {
-    std::fill_n(rows, kRows, 1.0f);
-    return;
-  }
-  const float* a = at >= 0.0 ? mask.slice(static_cast<int>(at)).data() : nullptr;
-  const float* b = at + 1.0 < mask.slices() ? mask.slice(static_cast<int>(at) + 1).data() : nullptr;
-  const float per = static_cast<float>(mask.rows() - 1) / static_cast<float>(kRows);
-  const __m256 one = _mm256_set1_ps(1.0f), wide = _mm256_set1_ps(per), share = _mm256_set1_ps(static_cast<float>(s - at));
-  const __m256i last = _mm256_set1_epi32(mask.rows() - 2);
-  __m256 row = _mm256_setr_ps(0.5f, 1.5f, 2.5f, 3.5f, 4.5f, 5.5f, 6.5f, 7.5f);
-  for (uint32_t r = 0; r < kRows; r += 8, row = _mm256_add_ps(row, _mm256_set1_ps(8.0f))) {
-    const __m256 x = _mm256_mul_ps(row, wide);
-    const __m256i i = _mm256_min_epi32(_mm256_cvttps_epi32(x), last);
-    const __m256 v = _mm256_sub_ps(x, _mm256_cvtepi32_ps(i));
-    const auto of = [&](const float* p) {
-      if (p == nullptr) return one;
-      const __m256 lo = _mm256_i32gather_ps(p, i, 4);
-      return _mm256_fmadd_ps(_mm256_sub_ps(_mm256_i32gather_ps(p + 1, i, 4), lo), v, lo);
-    };
-    const __m256 pa = of(a);
-    _mm256_store_ps(rows + r, _mm256_fmadd_ps(_mm256_sub_ps(of(b), pa), share, pa));
-  }
-}
 
 // How far a dynamic one is filled: from its middle outwards, to its outline (where half of its dB are left) when it did all it can.
 struct Fill {
@@ -250,7 +224,8 @@ void EqMarks::add(const RowGainPtr& gain, const Layer& of, const What& what, con
         if (eq.bands[i].id == part.band) g.bands.push_back(i), g.most.push_back(static_cast<float>(part.db)), g.dynamic = eq.bands[i].dynamic;
     g.span = {static_cast<double>(s.from), s.endless ? TickSpan::all().to : static_cast<double>(s.to)};
     g.db = static_cast<float>(s.db());
-    if (erased != nullptr && erased->acts().overlaps(g.span.from, g.span.to)) g.erased = erased->eraser().stroke, g.steps = erased->eraser().steps;
+    // (A pass has no gain to take from: the eraser leaves it as it is.)
+    if (erased != nullptr && erased->acts().overlaps(g.span.from, g.span.to) && std::any_of(g.bands.begin(), g.bands.end(), [&](uint32_t i) { return doc::bandTypeHasGain(eq.bands[i].type); })) g.erased = erased->eraser().stroke, g.steps = erased->eraser().steps;
     if (std::fabs(g.db) >= kFlatDb) out.push_back(std::move(g));
   }
   if (!what.lines.valid() || eq.id != what.lines) return;
@@ -293,6 +268,9 @@ TickSpan EqMarks::set(std::vector<Layer> layers, const What& what) {
   }
   // What is in both is not made again; of a stroke that grew only what was painted since.
   TickSpan out;
+  std::vector<ErasedAt> looks;  // the eraser all along what it painted since, for reached()
+  const GrowingStroke* looksOf = nullptr;
+  size_t looksFrom = 0;
   std::vector<bool> kept(groups_.size(), false);
   std::vector<int> as(now.size(), -1);
   for (Group& g : now) {
@@ -300,7 +278,7 @@ TickSpan EqMarks::set(std::vector<Layer> layers, const What& what) {
     while (i < groups_.size() && (kept[i] || !same(groups_[i], g))) ++i;
     if (i < groups_.size()) {
       kept[i] = true, as[static_cast<size_t>(&g - now.data())] = static_cast<int>(i);
-      std::swap(g.rows, groups_[i].rows), g.edge = groups_[i].edge;
+      std::swap(g.rows, groups_[i].rows), g.edge = groups_[i].edge, g.edgeSteps = groups_[i].edgeSteps, g.edgeMost = groups_[i].edgeMost;
       std::swap(g.outline, groups_[i].outline), g.traced = groups_[i].traced;
       continue;
     }
@@ -318,7 +296,17 @@ TickSpan EqMarks::set(std::vector<Layer> layers, const What& what) {
       kept[static_cast<size_t>(was - groups_.begin())] = true;
       const Group& e = g.erased != nullptr ? g : *was;
       const size_t a = was->erased != nullptr ? was->steps : 0, b = g.erased != nullptr ? g.steps : 0;
-      for (size_t s = std::min(a, b); s < std::max(a, b); ++s) out = out | heard(g, e.erased->painted[s] & g.span);
+      TickSpan there;
+      for (size_t s = std::min(a, b); s < std::max(a, b); ++s) there = there | (e.erased->painted[s] & g.span);
+      if (!there.empty()) out = out | heard(g, there);
+      if (was->traced && !there.empty() && g.erased != nullptr && (looksOf != g.erased.get() || looksFrom != a)) {
+        looks.clear(), looksOf = g.erased.get(), looksFrom = a;
+        TickSpan all;
+        for (size_t s = std::min(a, b); s < std::max(a, b); ++s) all = all | g.erased->painted[s];
+        const double step = std::max(2.0 * g.erased->mask.step(), (all.to - all.from) / 64.0);
+        for (double t = all.from; t < all.to + step; t += step) looks.emplace_back(*g.erased, t);
+      }
+      if (was->traced && (there.empty() || (g.erased != nullptr && !reached(g, looks)))) std::swap(g.outline, was->outline), g.traced = true;
       continue;
     }
     out = out | heard(g, g.span);
@@ -421,7 +409,7 @@ uint32_t EqMarks::read(const Group& g, double tick, float* rows, float most) con
   const __m256 zero = _mm256_setzero_ps(), one = _mm256_set1_ps(most);
   uint32_t cells = 0;
   if (g.erased != nullptr)
-    if (const ErasedAt& at = erasedAt(*g.erased, tick, cells); at.any()) {
+    if (const ErasedAt& at = erasedAt(*g.erased, tick, cells); std::any_of(g.bands.begin(), g.bands.end(), [&](uint32_t b) { return at.touches(g.eq->eq().bands[b]); })) {
       alignas(32) std::array<float, kRows> is, left;
       std::fill_n(rows, kRows, 0.0f);
       const __m256 share = _mm256_set1_ps(1.0f / g.db);
@@ -430,7 +418,7 @@ uint32_t EqMarks::read(const Group& g, double tick, float* rows, float most) con
         for (uint32_t r = 0; r < kRows; r += 8) _mm256_store_ps(rows + r, _mm256_fmadd_ps(share, _mm256_load_ps(left.data() + r), _mm256_load_ps(rows + r)));
       }
       for (uint32_t r = 0; r < kRows; r += 8) _mm256_store_ps(rows + r, _mm256_min_ps(one, _mm256_max_ps(zero, _mm256_load_ps(rows + r))));
-      return cells + 5 * kReadCells * static_cast<uint32_t>(g.bands.size());
+      return cells + kErasedReadCells * static_cast<uint32_t>(g.bands.size());
     }
   if (g.growing != nullptr) powerOf(g.growing->mask, tick, rows);
   else {
@@ -451,6 +439,50 @@ const ErasedAt& EqMarks::erasedAt(const GrowingStroke& eraser, double tick, uint
   erasedLast_ ^= 1;
   return erasedAt_[erasedLast_].emplace(eraser, tick);
 }
+
+bool EqMarks::between(Group& g, double from, double to, Between& out, uint32_t& cells) const {
+  if (g.erased == nullptr || from < g.span.from || to > g.span.to || g.span.to - g.span.from < 3.0 * (to - from)) return false;
+  const double grid = erasedGrid(*g.erased, to - from);
+  if (grid == 0.0) return false;
+  if (g.looks.empty()) g.looks = AlignedBuffer<float>(2 * size_t{kRows});
+  if (g.looksSteps != g.erased->painted.size()) g.looksAt = {-1.0, -1.0}, g.looksSteps = g.erased->painted.size();
+  const double at = 0.5 * (from + to) / grid, first = std::floor(at) * grid;
+  const auto rowsAt = [&](double t, double other) {
+    size_t i = g.looksAt[0] == t ? 0 : 1;
+    if (g.looksAt[i] != t) {
+      i = g.looksAt[0] == other ? 1 : 0;
+      cells += read(g, std::clamp(t, g.span.from, g.span.to), g.looks.data() + i * kRows, std::numeric_limits<float>::max());
+      g.looksAt[i] = t;
+    }
+    return g.looks.data() + i * kRows;
+  };
+  out.a = rowsAt(first, first + grid), out.b = rowsAt(first + grid, first), out.share = static_cast<float>(at - std::floor(at));
+  return true;
+}
+
+// (An outline is where half of its dB are left: what is taken off a bell's skirts does not move it, doc::eraseBell.)
+bool EqMarks::reached(const Group& g, const std::vector<ErasedAt>& looks) noexcept {
+  if (looks.empty()) return true;
+  const double apart = looks.size() > 1 ? looks[1].tick() - looks[0].tick() : 0.0;
+  return std::any_of(looks.begin(), looks.end(), [&](const ErasedAt& at) {
+    return at.any() && at.tick() > g.span.from - apart && at.tick() < g.span.to + apart && std::any_of(g.bands.begin(), g.bands.end(), [&](uint32_t b) {
+      const doc::PaintBand& band = g.eq->eq().bands[b];
+      return at.touches(band, 0.5 * doc::kErasedCore * std::fabs(band.gain.at(at.tick())));
+    });
+  });
+}
+
+// g.rows: as they are at `tick`, where a column begins. The one before it ended there, most often.
+uint32_t EqMarks::edgeAt(Group& g, double tick, float most) const {
+  if (g.rows.empty()) g.rows = AlignedBuffer<float>(kRows), g.edge = -1.0;
+  if (g.edge == tick && g.edgeMost == most && g.edgeSteps == paintedOf(g)) return 0;
+  return read(g, tick, g.rows.data(), most);
+}
+void EqMarks::leaveEdge(Group& g, double tick, float most, const float* rows) const {
+  std::copy_n(rows, kRows, g.rows.data());
+  g.edge = tick, g.edgeMost = most, g.edgeSteps = paintedOf(g);
+}
+size_t EqMarks::paintedOf(const Group& g) noexcept { return g.growing != nullptr ? g.growing->painted.size() : g.erased != nullptr ? g.erased->painted.size() : 0; }
 
 uint32_t EqMarks::readStill() {
   if (stillRead_) return 0;
@@ -485,16 +517,22 @@ uint32_t EqMarks::cloud(double tick0, double tick1, uint32_t* texels, uint32_t* 
     if (!g.span.overlaps(from, to)) continue;
     any = true, laid = laid || !g.still;
     const float did = g.dynamic ? worked(g, from, to) : 1.0f;
-    cells += read(g, from, a, kOverdone);
-    if (!g.still) cells += read(g, to, b, kOverdone);
+    const float* first = a;
+    Between looks;
+    const bool two = between(g, from, to, looks, cells);
+    if (two) first = looks.a;
+    else if (g.still) cells += read(g, from, a, kOverdone);
+    else cells += edgeAt(g, from, kOverdone), cells += read(g, to, b, kOverdone), first = g.rows.data();
     const bool brief = !g.still && g.span.to - g.span.from < 3.0 * (to - from);
     if (brief) cells += read(g, 0.5 * (std::max(g.span.from, from) + std::min(g.span.to, to)), mid, kOverdone);
+    const __m256 way = _mm256_set1_ps(looks.share), top = _mm256_set1_ps(kOverdone);
     const __m256 half = _mm256_set1_ps(0.5f), most = _mm256_set1_ps(g.db), one = _mm256_set1_ps(1.0f), is = _mm256_set1_ps(did), isNot = _mm256_set1_ps(1.0f - did);
     const bool pass = !g.still && g.growing == nullptr && !g.bands.empty() && !doc::bandTypeHasGain(g.eq->eq().bands[g.bands.front()].type);
     const __m256 gone = _mm256_set1_ps(kGone), perGone = _mm256_set1_ps(1.0f / (kGone - 1.0f)), goneLeft = _mm256_set1_ps(kGoneLeft);
     for (uint32_t r = 0; r < kRows; r += 8) {
-      __m256 s = _mm256_load_ps(a + r);
-      if (!g.still) s = _mm256_mul_ps(half, _mm256_add_ps(s, _mm256_load_ps(b + r)));
+      __m256 s = _mm256_load_ps(first + r);
+      if (two) s = _mm256_min_ps(top, _mm256_fmadd_ps(_mm256_sub_ps(_mm256_load_ps(looks.b + r), s), way, s));
+      else if (!g.still) s = _mm256_mul_ps(half, _mm256_add_ps(s, _mm256_load_ps(b + r)));
       if (brief) s = _mm256_max_ps(s, _mm256_load_ps(mid + r));
       const __m256 full = _mm256_mul_ps(s, most);
       __m256 part = _mm256_min_ps(s, one);
@@ -513,6 +551,7 @@ uint32_t EqMarks::cloud(double tick0, double tick1, uint32_t* texels, uint32_t* 
       }
     }
     grain = grain || did < 1.0f;
+    if (!g.still && !two) leaveEdge(g, to, kOverdone, b);
   }
   if (!any) return cells + 1;
 
@@ -569,12 +608,15 @@ uint32_t EqMarks::over(double tick0, double tick1, uint32_t* texels, uint32_t* l
   float *const tint = sheet_.data(), *const next = tint + kRows, *const mid = next + kRows, *const inks = mid + kRows;
 
   // A group's rows at the column's two ends (a, b) into a column of tints, a stroke's into `inks` too. `fill`: of a dynamic one.
-  const auto lay = [&](const Group& g, const float* a, const float* b, const float* more, float* to, const Fill* fill) {
+  // `share` of the way from a to b, held to 1: they are the looks beside the column (between()).
+  const auto lay = [&](const Group& g, const float* a, const float* b, const float* more, float* to, const Fill* fill, const float* share = nullptr) {
+    const __m256 way = _mm256_set1_ps(share != nullptr ? *share : 0.0f), full = _mm256_set1_ps(1.0f);
     const __m256 sign = _mm256_set1_ps(g.db < 0.0f ? -0.0f : 0.0f), half = _mm256_set1_ps(0.5f), least = _mm256_set1_ps(kLeast);
     const float deep = std::sqrt(std::min(1.0f, std::fabs(g.db) / 24.0f));
     const __m256 strong = _mm256_set1_ps(kTint0 + (kTint1 - kTint0) * deep), strongInk = _mm256_set1_ps(kInk0 + (kInk1 - kInk0) * deep);
     for (uint32_t r = 0; r < kRows; r += 8) {
-      __m256 s = _mm256_mul_ps(half, _mm256_add_ps(_mm256_load_ps(a + r), _mm256_load_ps(b + r)));
+      const __m256 x = _mm256_load_ps(a + r), y = _mm256_load_ps(b + r);
+      __m256 s = share != nullptr ? _mm256_min_ps(full, _mm256_fmadd_ps(_mm256_sub_ps(y, x), way, x)) : _mm256_mul_ps(half, _mm256_add_ps(x, y));
       if (more != nullptr) s = _mm256_max_ps(s, _mm256_load_ps(more + r));
       s = _mm256_and_ps(s, _mm256_cmp_ps(s, least, _CMP_GT_OQ));
       if (fill != nullptr) s = _mm256_mul_ps(s, (*fill)(s));
@@ -606,15 +648,18 @@ uint32_t EqMarks::over(double tick0, double tick1, uint32_t* texels, uint32_t* l
       lay(g, g.rows.data(), g.rows.data(), nullptr, tint, fill);
       continue;
     }
-    if (g.rows.empty()) g.rows = AlignedBuffer<float>(kRows), g.edge = -1.0;
-    if (g.edge != from || g.growing != nullptr || g.erased != nullptr) cells += read(g, from, g.rows.data());
-    cells += read(g, to, next);
     if (!std::exchange(laid, true)) std::fill_n(inks, kRows, 0.0f);
+    if (Between looks; between(g, from, to, looks, cells)) {
+      lay(g, looks.a, looks.b, nullptr, tint, fill, &looks.share);
+      continue;
+    }
+    cells += edgeAt(g, from, 1.0f);
+    cells += read(g, to, next);
     // Shorter than a column or two: what it does between its ends.
     const bool brief = g.span.to - g.span.from < 3.0 * (to - from);
     if (brief) cells += read(g, 0.5 * (std::max(g.span.from, from) + std::min(g.span.to, to)), mid);
     lay(g, g.rows.data(), next, brief ? mid : nullptr, tint, fill);
-    std::copy_n(next, kRows, g.rows.data()), g.edge = to;
+    leaveEdge(g, to, 1.0f, next);
   }
   if (!any) return cells + 1;
 
@@ -711,10 +756,12 @@ std::vector<double> EqMarks::looks(const Group& g, double& from, double& to) con
     if (std::isinf(from)) from = std::max(0.0, std::min(first, last));  // (before its first point it is as at that)
     if (std::isinf(to)) to = std::max(from + kColumn, last);
   }
+  if (g.erased != nullptr)  // (where the eraser is, as often as its mask has something to say)
+    for (double t = std::max(from, g.erased->mask.from()), n = std::max(4.0 * g.erased->mask.step(), 0.5 * kColumn), end = std::min(to, g.erased->mask.to()); t < end; t += n) at.push_back(t);
   at.push_back(from), at.push_back(to);
   std::sort(at.begin(), at.end());
   at.erase(std::unique(at.begin(), at.end(), [](double a, double b) { return b - a < 1.0; }), at.end());
-  const double step = std::max(0.5 * kColumn, (to - from) / (g.growing != nullptr || g.erased != nullptr ? kGrowingLooks : kLooks));
+  const double step = std::max(0.5 * kColumn, (to - from) / (g.growing != nullptr ? kGrowingLooks : kLooks));
   std::vector<double> all;
   for (size_t i = 0; i < at.size(); ++i) {
     if (i > 0)

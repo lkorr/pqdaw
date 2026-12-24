@@ -113,6 +113,8 @@ public:
     double from = 0.0, to = 0.0;
   };
   Range takeChanged() noexcept;
+  // No more paint than this, dB, lies anywhere from now on: over it nothing changes. (An eraser: once nothing is left.) At first as much as a band has.
+  void limit(double db) noexcept;
 
   // The grid: slice i at sliceTick(i), row r at rowOct(r) octaves above kLowHz.
   int slices() const noexcept { return count_; }
@@ -154,6 +156,7 @@ private:
   std::array<Pen, kPens> pens_;
   double lo_ = 0.0, hi_ = 0.0;  // where they were
   Range changed_;
+  double limit_;  // of a cell
 };
 
 // VS.16: a bell that is there and that a new stroke adds to: its three controls as they are (where there is no lane the knob's position).

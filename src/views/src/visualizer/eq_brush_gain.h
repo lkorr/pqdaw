@@ -36,11 +36,15 @@ struct GrowingStroke {
   std::vector<TickSpan> painted;  // by each step: what is to be drawn again
   double measure;                 // dB: what its tint and its marks are shares of: the most it gives, a little rounded up
   bool dynamic = false;           // VS.11: it will answer to the sound: what it does cannot be shown before it is played
-  // VS.41: an eraser (doc::eraserBrush), which takes `share` with each pass.
+  // VS.41: an eraser (doc::eraserBrush), which takes `share` with each pass. Before anything is painted.
   void erase(double share) noexcept;
   double erases = 0.0;            // … that; 0: it paints
   std::array<float, 26> leaves{};  // … doc::eraserLeaves of 0, 1, 2 … passes
 };
+
+// What a growing stroke makes of a sound's power, ≥ 1, at every row (kRows, 32-byte aligned): BrushMask::column without its two logarithms a row
+// (a stroke is asked at all of its length at every move).
+void powerOf(const doc::BrushMask& mask, double tick, float* rows) noexcept;
 
 class BrushGain final : public RowGain {
 public:
@@ -88,13 +92,21 @@ private:
   RowGainPtr will_, is_;
 };
 
+// VS.41: how far apart, in ticks, one looks at what is being erased where columns of `width` ticks are drawn: at whole multiples of it, and between two of
+// them it is a line. The eraser's own mask is one between its slices; this is at most two of them, and four columns: 0.1 dB, for as long as the hand
+// is down. 0: at every column.
+double erasedGrid(const GrowingStroke& eraser, double width) noexcept;
+
 // VS.41: what an eraser leaves of the strokes at a tick of their lanes (pq/document/eq_eraser.h).
 class ErasedAt {
 public:
   ErasedAt(const GrowingStroke& eraser, double tick) noexcept;
   bool any() const noexcept { return any_; }  // it was there at all
+  double tick() const noexcept { return tick_; }
   // It is that one, as far as it is painted now, there. (While `eraser` lives.)
   bool is(const GrowingStroke& eraser, double tick) const noexcept { return eraser_ == &eraser && steps_ == eraser.painted.size() && tick_ == tick; }
+  // It was where that band does more than `seen` dB, there. (A small brush over many strokes is over few of them.)
+  bool touches(const doc::PaintBand& b, double seen = 0.05) const noexcept;
   // A band there over the kRows rows (32-byte aligned), dB, as it is and erased.
   void of(const doc::PaintBand& b, double sampleRate, float* is, float* erased) const noexcept;
 
@@ -103,6 +115,7 @@ private:
   size_t steps_;
   double tick_;
   bool any_ = false;
+  double low_ = 0.0, high_ = 0.0;  // Hz: between them it was
   alignas(32) std::array<float, kRows> leaves_;
 };
 
@@ -117,8 +130,17 @@ public:
   const std::shared_ptr<const EqShape>& is() const noexcept { return is_; }
 
 private:
+  // By how many dB all of them together change at a tick, over the rows.
+  struct Look {
+    double tick = -1.0;
+    size_t steps = 0;
+    bool any = false;
+    alignas(32) std::array<float, kRows> db;
+  };
+  uint32_t look(double tick, Look& out) const noexcept;  // cells
   BrushGain::Paint eraser_;
   std::shared_ptr<const EqShape> is_;
+  mutable std::array<Look, 2> looks_;  // erasedGrid()'s last two: the columns between them ask for the same
 };
 
 }  // namespace pq::views::visualizer

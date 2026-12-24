@@ -1307,6 +1307,7 @@ BrushMask::BrushMask(const EqBrush& brush) : brush_(brush) {
   rows_ = static_cast<int>(std::ceil(octaves() / std::clamp(brush_.area ? brush_.radiusOct * brush_.ramp() / 4.0 : brush_.halfWidthOct() / 4.0, 1.0 / 64.0, 0.1))) + 1;
   rowStep_ = octaves() / (rows_ - 1);
   q2_ = brush_.q() * brush_.q();
+  limit(kMaxDb);
   pad_ = (rows_ + 7) & ~7;
   y_.resize(2 * static_cast<size_t>(pad_));
 }
@@ -1384,7 +1385,7 @@ void BrushMask::dab(double tick, double oct, Pen& pen) {
     }
   }
   const auto all = [](double v) { return _mm256_set1_ps(static_cast<float>(v)); };
-  const __m256 limit = all(std::exp(2.0 * kPeakPerDb * kMaxDb)), kMore = _mm256_set1_ps(1.0001f);  // (kMore: 0.0004 dB)
+  const __m256 limit = all(limit_), kMore = _mm256_set1_ps(1.0001f);  // (kMore: 0.0004 dB)
   __m256 top = _mm256_set1_ps(peak_);
   int64_t rose0 = last + 1, rose1 = first - 1;  // where there is more paint than before
   for (int64_t n = near0; n <= near1; ++n) {
@@ -1508,6 +1509,8 @@ void BrushMask::column(double tick, std::span<float> out) const noexcept {
 }
 
 BrushMask::Range BrushMask::takeChanged() noexcept { return std::exchange(changed_, Range{}); }
+
+void BrushMask::limit(double db) noexcept { limit_ = std::exp(2.0 * kPeakPerDb * std::clamp(db, 0.0, kMaxDb)); }
 
 // ---- what fits left over ---------------------------------------------------------------------------------------------------------
 

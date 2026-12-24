@@ -9,18 +9,23 @@
 //   waiting     a stroke that waits is finished before it is erased, and an erasure before the next stroke
 //   the strip   Cut | Boost | Erase; the brush's own strength is there again after it; no line tool erases; after a stroke was selected the next
 //               drag erases again
+//   the picture what is left out, as it is not under the eraser or is known from the column before, changes nothing
 //   costs       (perf) a move with 32 bands under it
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../../src/views/src/visualizer/eq_brush_gain.h"
 #include "../../src/views/src/visualizer/eq_brush_tool.h"
+#include "../../src/views/src/visualizer/eq_marks.h"
 #include "../../src/views/src/visualizer/tool_strip.h"
 #include "../../src/views/src/visualizer/visualizer_window.h"
 #include "pq/core/aligned_buffer.h"
@@ -390,6 +395,106 @@ TEST_CASE("VS.41 eraser tool: in 3D as in Flat") {
   CHECK(s.shown(10.8, 600.0) < -5.0);
   REQUIRE(s.ctx.undoEdit());
   CHECK(*s.ctx.doc() == *painted);
+}
+
+TEST_CASE("VS.41 eraser tool: the picture and the marks of what is being erased are what is wanted, in whatever order their columns are asked for") {
+  Rubbed s;
+  // (Each from another bar on: cuts of the same time would be one stroke.)
+  double bar0 = 5.9;
+  for (const auto& [hz, db] : {std::pair{90.0, -6.0}, {420.0, -9.0}, {700.0, 5.0}, {2500.0, -12.0}, {9000.0, -4.0}}) s.stroke(bar0, bar0 + 4.0, hz, db), bar0 += 0.15;
+  const auto eq = doc::paintEq(*s.ctx.doc(), s.trackOf("Pad"));
+  REQUIRE(eq);
+  REQUIRE(eq->bands.size() >= 5);
+  constexpr double kRate = 48000.0, kShare = 0.6;
+  const auto shape = std::make_shared<const EqShape>(*eq, kRate);
+  const auto stroke = std::make_shared<GrowingStroke>(doc::eraserBrush(0.3 * kBarTicks, 0.4, 0.6));
+  stroke->erase(kShare);
+  EqMarks marks[2];
+  double done = 6.5;
+  for (const double upTo : {7.5, 8.5}) {
+    for (; done < upTo; done += 0.05) stroke->mask.moveTo(done * kBarTicks, 500.0);
+    if (const auto r = stroke->mask.takeChanged(); r.to > r.from) (void)stroke->step(r);
+    const auto gain = std::make_shared<const ErasedGain>(stroke, shape);
+    // The picture: a bell at a time, all of them.
+    AlignedBuffer<float> rows(kRows);
+    // (In columns as narrow as the picture has them it is looked at now and then, and is a line in between: erasedGrid().)
+    constexpr auto kColumn = static_cast<double>(dsp::PrintStore::kColumnTicks);
+    CHECK(erasedGrid(*stroke, kColumn) == 2.0 * kColumn);
+    AlignedBuffer<float> between(kRows);
+    double off = 0.0, most = 0.0, bent = 0.0;
+    for (double bar = 5.9; bar < 9.5; bar += 0.013) {
+      const double tick = bar * kBarTicks;
+      (void)gain->over(tick - 1.0, tick + 1.0, rows.data());
+      (void)gain->over(tick - 0.5 * kColumn, tick + 0.5 * kColumn, between.data());
+      for (uint32_t r = 0; r < kRows; ++r) bent = std::max(bent, std::fabs(10.0 * std::log10(static_cast<double>(between[r]) / static_cast<double>(rows[r]))));
+      std::vector<float> leaves(kRows), bell(kRows);
+      std::vector<double> wanted(kRows, 0.0);
+      const auto hzOf = [](uint32_t r) { return static_cast<double>(dsp::sourceRowHz(static_cast<float>(r) + 0.5f)); };
+      for (uint32_t r = 0; r < kRows; ++r) leaves[r] = static_cast<float>(doc::eraserLeaves(stroke->mask.db(tick, hzOf(r)), kShare));
+      for (const doc::PaintBand& b : eq->bands) {
+        for (uint32_t r = 0; r < kRows; ++r) bell[r] = static_cast<float>(doc::bellDb(b.frequency.at(tick), b.q.at(tick), b.gain.at(tick), hzOf(r))), wanted[r] -= static_cast<double>(bell[r]);
+        (void)doc::eraseBell(bell, leaves);
+        for (uint32_t r = 0; r < kRows; ++r) wanted[r] += static_cast<double>(bell[r]);
+      }
+      for (uint32_t r = 0; r < kRows; ++r)
+        if (hzOf(r) < 6000.0) off = std::max(off, std::fabs(10.0 * std::log10(static_cast<double>(rows[r])) - wanted[r])), most = std::max(most, std::fabs(wanted[r]));  // (above that a digital bell is narrower)
+    }
+    MESSAGE("off by " << off << " dB of " << most << ", between two looks " << bent);
+    CHECK(most > 3.0);
+    CHECK(off < 0.1);
+    CHECK(bent < 0.3);
+    // The marks: column after column, and each one by itself.
+    for (const MarkLook look : {MarkLook::Cloud, MarkLook::Outline}) {
+      EqMarks& one = marks[look == MarkLook::Cloud ? 0 : 1];
+      const std::vector<EqMarks::Layer> layers{{gainProduct({shape, gain}), BandMotion::kMaster, {}}};
+      (void)one.set(layers, {look, true, {}});
+      std::array<AlignedBuffer<uint32_t>, 2> texels{AlignedBuffer<uint32_t>(kRows), AlignedBuffer<uint32_t>(kRows)}, layer{AlignedBuffer<uint32_t>(kRows), AlignedBuffer<uint32_t>(kRows)};
+      const auto same = [](const std::array<AlignedBuffer<uint32_t>, 2>& v) { return std::equal(v[0].data(), v[0].data() + kRows, v[1].data()); };
+      size_t others = 0;
+      for (int i = 0; i < 600; ++i) {
+        const double wide = i < 200 ? 0.02 * kBarTicks : kColumn, at = i < 200 ? 5.8 * kBarTicks + i * wide : 6.6 * kBarTicks + (i - 200) * wide;
+        const double from = at, to = at + wide;
+        EqMarks alone;
+        (void)alone.set(layers, {look, true, {}});
+        bool laid[2] = {false, false};
+        (void)one.over(from, to, texels[0].data(), layer[0].data(), laid[0]);
+        (void)alone.over(from, to, texels[1].data(), layer[1].data(), laid[1]);
+        others += !same(texels) || laid[0] != laid[1] || (laid[0] && !same(layer)) ? 1 : 0;
+      }
+      CHECK(others == 0);
+    }
+    // The outlines: one that the eraser did not get into is not looked for again, and is where it would be found.
+    std::vector<std::array<double, 5>> box[2];  // where it begins and ends, in both ways, and its area
+    EqMarks alone;
+    (void)alone.set({{gainProduct({shape, gain}), BandMotion::kMaster, {}}}, {MarkLook::Outline, true, {}});
+    for (EqMarks* m : {&marks[1], &alone})
+      m->outlines(5.0 * kBarTicks, 11.0 * kBarTicks, [&](const EqMarks::Outline& o) {
+        std::array<double, 5>& b = box[m == &alone ? 1 : 0].emplace_back(std::array{1e300, -1e300, 1e300, -1e300, 0.0});
+        OutlinePoint last = o.points.back();
+        for (const OutlinePoint& p : o.points) {
+          b = {std::min(b[0], p.tick), std::max(b[1], p.tick), std::min(b[2], static_cast<double>(p.row)), std::max(b[3], static_cast<double>(p.row)), b[4] + 0.5 * (p.tick - last.tick) * static_cast<double>(p.row + last.row)};
+          last = p;
+        }
+      });
+    REQUIRE(box[0].size() == box[1].size());
+    CHECK(box[0].size() >= 5);
+    for (size_t i = 0; i < box[0].size(); ++i)
+      for (size_t k = 0; k < 5; ++k) CHECK(std::fabs(box[0][i][k] - box[1][i][k]) < (k < 2 ? kColumn : k < 4 ? 0.5 : 0.01 * std::fabs(box[1][i][4])));
+  }
+}
+
+TEST_CASE("VS.41 eraser tool: rubbing on changes something only as long as something is left, the brush's soft rim too") {
+  GrowingStroke all(doc::eraserBrush(0.3 * kBarTicks, 0.4, 0.6)), some(doc::eraserBrush(0.3 * kBarTicks, 0.4, 0.6));
+  all.erase(1.0), some.erase(0.3);
+  for (GrowingStroke* s : {&all, &some})
+    for (const double bar : {6.0, 8.0}) s->mask.moveTo(bar * kBarTicks, 500.0);
+  CHECK(doc::eraserLeaves(all.mask.db(7.0 * kBarTicks, 500.0), 1.0) == 0.0);
+  CHECK(doc::eraserLeaves(some.mask.db(7.0 * kBarTicks, 500.0), 0.3) == doctest::Approx(0.69).epsilon(0.02));
+  for (GrowingStroke* s : {&all, &some}) (void)s->mask.takeChanged(), s->mask.moveTo(6.0 * kBarTicks, 500.0);
+  CHECK(doc::eraserLeaves(some.mask.db(7.0 * kBarTicks, 500.0), 0.3) == doctest::Approx(0.48).epsilon(0.03));
+  int ways = 2;  // (at the rim a way takes a part only; one that takes less than 0.0004 of a pass counts as nothing)
+  for (doc::BrushMask::Range r = all.mask.takeChanged(); r.to > r.from && ways < 2500; r = all.mask.takeChanged(), ++ways) all.mask.moveTo((ways % 2 == 0 ? 8.0 : 6.0) * kBarTicks, 500.0);
+  CHECK(ways < 2500);
 }
 
 TEST_CASE("VS.41 eraser tool perf" * doctest::test_suite("perf")) {

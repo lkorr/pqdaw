@@ -135,6 +135,11 @@ private:
     // Over the rows, 0 … 1 of `db`: at the tick `edge` (a still one: at any).
     AlignedBuffer<float> rows;
     double edge = -1.0;
+    size_t edgeSteps = 0;                 // … with so much painted, as far as `most` of read()
+    float edgeMost = 0.0f;
+    AlignedBuffer<float> looks;           // VS.41: one that is being erased, at erasedGrid()'s last two ticks: twice kRows, not held to the most there is
+    std::array<double, 2> looksAt{-1.0, -1.0};
+    size_t looksSteps = 0;
     std::vector<OutlinePath> outline;     // … of one that is not still
     bool traced = false;
   };
@@ -151,6 +156,16 @@ private:
   void add(const RowGainPtr& gain, const Layer& of, const What& what, const ErasedGain* erased, std::vector<Group>& out) const;
   uint32_t read(const Group& g, double tick, float* rows, float most = 1.0f) const;  // cells
   const ErasedAt& erasedAt(const GrowingStroke& eraser, double tick, uint32_t& cells) const;
+  // One that is being erased, in a column: `share` of the way from the rows `a` to the rows `b`, not held to the most there is. False: read() it.
+  struct Between {
+    const float *a = nullptr, *b = nullptr;
+    float share = 0.0f;
+  };
+  bool between(Group& g, double from, double to, Between& out, uint32_t& cells) const;
+  static bool reached(const Group& g, const std::vector<ErasedAt>& looks) noexcept;  // … was it, there, so far in that its outline is another
+  uint32_t edgeAt(Group& g, double tick, float most) const;  // cells
+  void leaveEdge(Group& g, double tick, float most, const float* rows) const;
+  static size_t paintedOf(const Group& g) noexcept;
   uint32_t readStill();                                     // still_ …
   MarkLook lookOf(const Group& g) const noexcept { return what_.look == MarkLook::Off && g.growing != nullptr ? MarkLook::Cloud : what_.look; }
   uint32_t cloud(double tick0, double tick1, uint32_t* texels, uint32_t* layer, bool& laid);
