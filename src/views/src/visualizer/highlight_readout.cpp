@@ -647,15 +647,21 @@ IRect HighlightReadout::rowRect(size_t i) const noexcept {
   return {card_.x + 1, card_.y + px(kPad) - px(1.0f) + px(kTitleH) + px(kLineH) + px(kGapY) + static_cast<int32_t>(i) * px(kRowH), card_.w - 2, px(kRowH)};
 }
 
-IRect HighlightReadout::eqRect(size_t i) const noexcept {
+bool HighlightReadout::isTrack(size_t i) const noexcept {
+  return rows_[i].source >= 0 && doc::findTrackPtr(*ctx_.doc(), sources_[static_cast<size_t>(rows_[i].source)].track) != nullptr;
+}
+
+IRect HighlightReadout::eqRect(size_t i) const noexcept { return isTrack(i) ? lastButton(i) : IRect{}; }
+
+IRect HighlightReadout::lastButton(size_t i) const noexcept {
   const IRect r = rowRect(i);
   const int32_t h = std::min(r.h, px(15.0f));
   return {card_.right() - px(kPad) - px(kEqW - 6.0f), r.y + (r.h - h) / 2, px(kEqW - 6.0f), h};
 }
 
 IRect HighlightReadout::soloRect(size_t i) const noexcept {
-  if (rows_[i].source < 0 || doc::findTrackPtr(*ctx_.doc(), sources_[static_cast<size_t>(rows_[i].source)].track) == nullptr) return {};  // (the others; what the effects add)
-  const IRect eq = eqRect(i);
+  if (!isTrack(i)) return {};
+  const IRect eq = lastButton(i);
   return {eq.x - px(kSoloW), eq.y, px(kSoloW - 4.0f), eq.h};
 }
 
@@ -754,10 +760,11 @@ void HighlightReadout::paint(PaintContext& ctx) {
     if (s != nullptr) dl.addRectFilled(IRect{x, at.y + (at.h - q) / 2, q, q}.toRect(), inkOf(false));
     const int32_t nameX = x + px(kNameX), percentR = right - px(kEqW) - px(kSoloW) - px(kBelowW), barX = nameX + nameW_, barR = percentR - px(kPercentW);
     if (s != nullptr) {
-      const IRect eq = eqRect(i);
-      const bool on = hovered && part_ == Part::Eq;
-      paint::box(dl, eq, static_cast<float>(px(3.0f)), rgba(255, 255, 255, on ? 60 : hovered ? 34 : 16), rgba(255, 255, 255, on ? 90 : 36));
-      paint::text(ctx, f.small, eq, "EQ", on ? kInk : kSoft, TextAlign::Center);
+      if (const IRect eq = eqRect(i); !eq.empty()) {
+        const bool on = hovered && part_ == Part::Eq;
+        paint::box(dl, eq, static_cast<float>(px(3.0f)), rgba(255, 255, 255, on ? 60 : hovered ? 34 : 16), rgba(255, 255, 255, on ? 90 : 36));
+        paint::text(ctx, f.small, eq, "EQ", on ? kInk : kSoft, TextAlign::Center);
+      }
       if (const IRect solo = soloRect(i); !solo.empty()) {  // lit as the mixer's
         const bool lit = solo_.soloed(s->track), over = hovered && part_ == Part::Solo;
         const Rgba fill = ctx.res.theme->mixer.soloOn;

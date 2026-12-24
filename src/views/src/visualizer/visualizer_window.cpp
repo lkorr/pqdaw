@@ -109,10 +109,7 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
     selectTrack(t);
     if (!showBeside(t)) legend_->onPick(t, false);
   };
-  readout_->onEq = [this](doc::TrackId t, Vec2 at) {
-    if (t == kAddedTrack) legend_->onPick(t, false);  // (it has none)
-    else cardMenu(at, t);
-  };
+  readout_->onEq = [this](doc::TrackId t, Vec2 at) { cardMenu(at, t); };
   print_->onMenu = [this](Vec2 at, const PointedAt& what) { pointedMenu(at, what); };
   readout_->onSolo = [this] { (void)followSolo(); };
   readout_->setFind(tools_->finding());
@@ -776,8 +773,9 @@ void VisualizerWindow::openCutMenu(Vec2 at, const VisualizerSource& of, CutPlace
     if (card && s.track == of.track) head.swatch = packed(rgbOf(rampAt(s.colour, 0.5f)));
   if (card && has) (void)heading("Bars " + section);
   items.push_back(MenuItem::sep());
+  const char* pans = card && readout_->on() == HighlightReadout::On::Stereo ? " At every pan position: an EQ of a track does not tell left from right." : "";
   const std::string where = " at " + (card ? sound.substr(of.name.size() + 2) : hzOf(place.hz));
-  const auto offer = [&](Cut how, const std::string& label, const std::string& said, std::string info) {
+  const auto offer = [&](Cut how, const std::string& label, const std::string& said, const std::string& info) {
     const bool loud = whenLoud(how), song = how == Cut::Song || how == Cut::SongLoud;
     const CutLoudness known = loud && refusal.empty() && (song || has) ? loudFor(to, eq, place, how) : CutLoudness{};
     const std::string why = !refusal.empty() ? refusal : !song && !has ? noSection
@@ -789,7 +787,7 @@ void VisualizerWindow::openCutMenu(Vec2 at, const VisualizerSource& of, CutPlace
     MenuItem i = MenuItem::item(label, [this, track = of.track, place, how, text = of.name + ": " + by + where + said] { cut(track, place, how, text); }, by);
     i.enabled = why.empty() && size.more == CutSize::More::Yes;
     i.info = !why.empty() ? why : size.more == CutSize::More::End ? "It is cut by 24 dB there already: that is all a band of an EQ does."
-             : size.more == CutSize::More::Steady ? "It takes all it can of the loud moments there: the sound is about as loud all the time. To cut it more, cut it always." : std::move(info);
+             : size.more == CutSize::More::Steady ? "It takes all it can of the loud moments there: the sound is about as loud all the time. To cut it more, cut it always." : info + pans;
     items.push_back(std::move(i));
   };
   const std::string on = " on " + of.name, seen = " The picture shows it once it is played.";

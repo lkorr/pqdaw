@@ -772,6 +772,7 @@ TEST_CASE("cut here: from a highlight in the stereo image: only the whole song, 
   CHECK_FALSE(item(*m, "Cut in this section").enabled);
   CHECK(item(*m, "Cut in this section").info.find("highlight the sound in the spectrogram") != std::string::npos);
   CHECK(item(*m, "Cut in the whole song").enabled);
+  CHECK(item(*m, "Cut in the whole song").info.find("At every pan position") != std::string::npos);
   s.d.press("Escape");
   // Two stretches of the song: the image shows all from the first to the last, and the card says so; cut are the two.
   s.d.drag(s.flatAt(20.0 * kBeat, 500.0), s.flatAt(24.0 * kBeat, 2000.0), 6, mod::kShift);

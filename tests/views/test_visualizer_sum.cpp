@@ -936,10 +936,12 @@ TEST_CASE("visualizer sum: the highlight counts what is after the chain, and wha
   CHECK(shareOf("One") == doctest::Approx(4.0 / 9.0).epsilon(0.06));
   CHECK(shareOf("Other") == doctest::Approx(1.0 / 9.0).epsilon(0.08));
   CHECK(shareOf("Added") == doctest::Approx(4.0 / 9.0).epsilon(0.06));
-  // Its row shows it alone, as its name does; so does what is the EQ's place on the others (it has none).
+  // Its row shows it alone, as its name does. It has no EQ, so no button for one.
   for (size_t i = 0; i < card.rows().size(); ++i)
     if (card.rows()[i].name == "Added") {
-      s.d.click(centre(card.eqRect(i)));
+      CHECK(card.eqRect(i).empty());
+      CHECK_FALSE(card.eqRect(i == 0 ? 1 : 0).empty());
+      s.d.click(centre(card.rowRect(i)));
       break;
     }
   CHECK(s.w->drawn().empty());

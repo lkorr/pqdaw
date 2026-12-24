@@ -1063,8 +1063,13 @@ TEST_CASE("VS.19 solo: in a narrow window the names give way, never the buttons;
       REQUIRE_FALSE(in.empty());
       CHECK(intersect(in, card.rect()) == in);
       for (size_t i = 0; i < card.rows().size(); ++i) {
+        CHECK(intersect(card.rowRect(i), in) == card.rowRect(i));
+        if (card.rows()[i].source < 0) {
+          CHECK(card.eqRect(i).empty());  // (the others are no track)
+          continue;
+        }
+        CHECK_FALSE(card.eqRect(i).empty());
         CHECK(intersect(card.eqRect(i), in) == card.eqRect(i));
-        if (card.rows()[i].source < 0) continue;
         const IRect solo = card.soloRect(i);
         CHECK(intersect(solo, in) == solo);
         CHECK(solo.right() < card.eqRect(i).x);

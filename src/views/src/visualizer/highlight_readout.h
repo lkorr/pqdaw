@@ -144,7 +144,7 @@ public:
   const std::vector<std::string>& remarks() const noexcept { return remarks_; }
   ui::IRect card() const noexcept { return card_; }  // empty: not to be seen
   ui::IRect rowRect(size_t i) const noexcept;
-  ui::IRect eqRect(size_t i) const noexcept;    // its EQ button
+  ui::IRect eqRect(size_t i) const noexcept;    // its EQ button; empty: it is no track
   ui::IRect soloRect(size_t i) const noexcept;  // its S; empty: it is no track
   ui::IRect showsRect() const noexcept;         // "Show only soloed"; empty: there is nothing to solo
 
@@ -169,6 +169,8 @@ private:
   const HighlightTool& active() const noexcept { return tool(on_); }
   const ui::Widget& paneOf(On which) const noexcept { return which == On::Stereo ? static_cast<const ui::Widget&>(stereo_) : print_; }
   void touch(On which);
+  bool isTrack(size_t row) const noexcept;             // not: the others, what the effects add
+  ui::IRect lastButton(size_t row) const noexcept;     // where a track has its EQ button
   std::vector<HighlightShape::Time> measured() const;  // the stretches of the song the numbers are about (barsKnown)
   void rangeOfSong();  // the stereo image shows the time the highlight in the song is about
   void wantNumbers(bool sound);
