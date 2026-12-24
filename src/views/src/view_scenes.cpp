@@ -34,7 +34,7 @@
 #include "pq/document/modules.h"
 #include "pq/document/modules_eq.h"
 #include "pq/views/arrangement/arrangement.h"
-#include "pq/views/audio_clip/audio_clip_view.h"
+#include "pq/views/audio_clip/sample_window.h"
 #include "pq/views/browser/browser_panel.h"
 #include "pq/views/browser/demo_index.h"
 #include "pq/views/browser/library.h"
@@ -2036,7 +2036,8 @@ Status setupSampleWindow(Shell& shell, SampleWindowScene what) {
   }
   shell.tree().layoutNow();
   if (what == SampleWindowScene::Group) {
-    AudioClipView* v = findAudioClipView(shell);
+    const SampleWindows* sw = sampleWindows(shell);
+    AudioClipView* v = sw != nullptr && sw->window() != nullptr ? &sw->window()->view() : nullptr;
     if (v == nullptr || !v->grouped()) return Error{ErrorCode::NotFound, "sample-window-group: the clips did not open as a group", {}};
     v->activate(refs[1]);
     shell.tree().layoutNow();
