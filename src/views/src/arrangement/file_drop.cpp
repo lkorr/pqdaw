@@ -245,7 +245,7 @@ DropEffect FileDrop::drop(EditSurface& s, const DragPayload& p, Vec2 pos, Mods m
       else (void)store.cancelGesture();
     }
     if (added > 0) {
-      ctx.setSelectedTrack(spot_.track);
+      ctx.workOnTrack(spot_.track);  // CV.2: one of several selected tracks: these stay selected
       if (status.empty()) status = (p.paths.size() == 1 && !p.label.empty() ? p.label : plural(added, "device", "devices")) + " added";
     }
     ctx.setStatus(status);

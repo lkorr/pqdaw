@@ -314,6 +314,53 @@ TEST_CASE("VP.7 browser: a plugin dragged onto the Device view's chain or onto t
   CHECK(u.pluginNamed("Tape Echo")->plugin->format == "vst3");
 }
 
+TEST_CASE("CV.2 browser: a plugin dragged onto one of several selected tracks leaves them selected; onto another track selects that one") {
+  Ui u;
+  std::vector<doc::TrackId> more;
+  for (const char* name : {"Pad", "Bass"}) {
+    auto e = doc::ops::createTrack(*u.ctx.store().current(), u.ctx.store().ids(), doc::TrackKind::Midi, {}, name);
+    REQUIRE(e.ok());
+    REQUIRE(u.ctx.store().dispatch(e->command).ok());
+    more.push_back(e->tracks.at(0));
+  }
+  const doc::TrackId pad = more[0], bass = more[1];
+  const std::vector<doc::TrackId> both{u.keys, pad};
+  u.ctx.setSelectedTracks(both, u.keys);
+  u.d.tree().layoutNow();
+  u.d.step();
+  const auto devices = [&](doc::TrackId t) { return doc::findTrackPtr(*u.ctx.doc(), t)->devices.size(); };
+  const auto dragOnto = [&](doc::TrackId t) {  // the browser's row, by the pointer, onto the track's lane
+    const Vec2 from = u.rowPoint(u.rowOf("Tape Echo"));
+    ArrangementView& a = u.arrangement();
+    int32_t row = -1;
+    for (size_t i = 0; i < a.rows().size(); ++i)
+      if (a.rows()[i].id == t) row = static_cast<int32_t>(i);
+    REQUIRE(row >= 0);
+    const IRect lane = a.rowLaneRect(row);
+    const Vec2 to{static_cast<float>(lane.x + 120), static_cast<float>(lane.y + lane.h / 2)};
+    u.d.move(from);
+    u.d.down(from);
+    u.d.move({from.x + 20, from.y});
+    REQUIRE(u.d.tree().dragging());
+    u.d.move(to);
+    CHECK(u.d.tree().dropFeedback().effect == DropEffect::Copy);
+    u.d.up(to);
+  };
+
+  const size_t inPad = devices(pad), inKeys = devices(u.keys);
+  dragOnto(pad);
+  CHECK(devices(pad) > inPad);
+  CHECK(devices(u.keys) == inKeys);              // the track it was dropped on, not all the selected ones
+  CHECK(u.ctx.selectedTrack() == pad);           // its chain is shown
+  CHECK(u.ctx.selectedTracks() == both);
+
+  const size_t inBass = devices(bass);
+  dragOnto(bass);
+  CHECK(devices(bass) > inBass);
+  CHECK(u.ctx.selectedTrack() == bass);
+  CHECK(u.ctx.selectedTracks() == std::vector<doc::TrackId>{bass});
+}
+
 TEST_CASE("VP.7 Device view: the + picker exposes a plugin param as a knob; again removes it; a reset keeps it") {
   Ui u;
   u.d.doubleClick(u.rowPoint(u.rowOf("pq_test_fx")));
