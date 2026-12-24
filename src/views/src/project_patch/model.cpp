@@ -1747,7 +1747,7 @@ struct Builder {
             return doc::isMetaDevice(*d) || doc::isGroupDevice(*d) || doc::isNoteDevice(*d);
           }))
         td.stages = doc::trackStages(p, t, td.path);
-      td.racks = doc::findRacks(p, t);
+      td.racks = doc::findRacks(p, t, derived->contexts);
     }
     const doc::MainPath& path = td.path;
     bandStages = &td.stages;

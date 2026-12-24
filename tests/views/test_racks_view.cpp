@@ -1025,3 +1025,27 @@ TEST_CASE("rack view: the circuit, opened, looks for racks as often with six cab
   CHECK(racks[0] == racks[1]);
   CHECK(contexts[0] == contexts[1]);
 }
+
+// VS.27: whether a rack or a group is an instrument is asked of one answer for the whole project (doc::voiceContexts), made once per
+// build; the racks of each track made their own (a song of 50,000 blocks: a fifth of the circuit's opening).
+TEST_CASE("rack view: the circuit, built, works out the voice contexts once, however many tracks have racks") {
+  Ui u;
+  std::vector<doc::DeviceId> racks{u.rack};
+  for (int tracks = 1; tracks <= 3; ++tracks) {
+    CAPTURE(tracks);
+    // (An audio track: no cable of its own says whether its rack is fed notes, so the voice contexts are asked.)
+    const doc::TrackId t = u.run(doc::ops::createTrack(*u.ctx.doc(), u.ctx.store().ids(), doc::TrackKind::Audio, {}, "Audio")).tracks.at(0);
+    const doc::DeviceId util = test_blocks::addModule(u.ctx.store(), t, "utility");
+    racks.push_back(u.run(doc::ops::groupDevices(*u.ctx.doc(), u.ctx.store().ids(), std::vector<doc::DeviceId>{util})).devices.at(0));
+    const auto low = doc::lower(*u.ctx.doc(), doc::LowerOptions{&library().library(), &library()});
+    REQUIRE(low.ok());
+    const uint64_t from = doc::voiceContextWalks();
+    const project_patch::ProjectPatch pp = project_patch::buildProjectPatch(*u.ctx.doc(), *low, &library());
+    CHECK(doc::voiceContextWalks() - from == 1);
+    for (const doc::DeviceId r : racks) {
+      const uint32_t n = pp.nodeOf(r);
+      REQUIRE(n != project_patch::kNone);
+      CHECK(pp.nodes[n].rack);
+    }
+  }
+}
