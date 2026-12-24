@@ -20,6 +20,18 @@ std::vector<uint32_t> topLevel(std::span<const VisualizerSource> all, doc::Track
     if (!all[i].parent.valid() && (!all[i].isReturn || all[i].sounds || all[i].track == also)) out.push_back(i);
   return out;
 }
+// Those of them that are in none of the others: what is in a group is heard as a part of it.
+std::vector<uint32_t> outermost(std::span<const VisualizerSource> all, std::span<const doc::TrackId> tracks) {
+  const auto one = [&](doc::TrackId t) { return std::find(tracks.begin(), tracks.end(), t) != tracks.end(); };
+  std::vector<uint32_t> out;
+  for (uint32_t i = 0; i < all.size(); ++i) {
+    if (!one(all[i].track)) continue;
+    bool inside = false;
+    for (const VisualizerSource* p = find(all, all[i].parent); p != nullptr && !inside; p = find(all, p->parent)) inside = one(p->track);
+    if (!inside) out.push_back(i);
+  }
+  return out;
+}
 std::vector<uint32_t> membersOf(std::span<const VisualizerSource> all, doc::TrackId group) {
   std::vector<uint32_t> out;
   for (uint32_t i = 0; i < all.size(); ++i)
@@ -49,10 +61,23 @@ bool SourcePick::reveal(std::span<const VisualizerSource> all, std::span<const d
     for (const uint32_t i : shownSources(all, soloed, *this))
       if (all[i].track == t) return true;
   }
-  split_.clear();
+  split_.clear(), several_.clear();
   if (s != nullptr && s->parent.valid()) split_.push_back(s->parent);
   everything_ = split_.empty() && !soloed.empty();
   return true;
+}
+
+SourcePick SourcePick::selected(std::span<const VisualizerSource> all, std::span<const doc::TrackId> soloed, std::span<const doc::TrackId> tracks) {
+  SourcePick out;
+  const std::vector<uint32_t> found = outermost(all, tracks);
+  if (found.size() == 1) {
+    const VisualizerSource& s = all[found[0]];
+    if (hasMembers(all, s.track)) out.split_.push_back(s.track);
+    else (void)out.reveal(all, soloed, s.track);
+  } else {
+    for (const uint32_t i : found) out.several_.push_back(all[i].track);
+  }
+  return out;
 }
 
 bool SourcePick::back() {
@@ -64,26 +89,27 @@ bool SourcePick::back() {
     split_.pop_back();
     return true;
   }
+  if (!several_.empty()) {
+    several_.clear();
+    return true;
+  }
   return std::exchange(everything_, false);
 }
 
 void SourcePick::prune(std::span<const VisualizerSource> all) {
   if (only_.valid() && find(all, only_) == nullptr) only_ = {};
   std::erase_if(split_, [&](doc::TrackId g) { return !hasMembers(all, g); });
+  std::erase_if(several_, [&](doc::TrackId t) { return find(all, t) == nullptr; });
 }
 
 std::vector<uint32_t> shownSources(std::span<const VisualizerSource> all, std::span<const doc::TrackId> soloed, const SourcePick& pick, bool* cut) {
   std::vector<uint32_t> out;
   if (const doc::TrackId g = pick.splitGroup(); hasMembers(all, g)) {
     out = membersOf(all, g);
+  } else if (!pick.several().empty()) {
+    out = outermost(all, pick.several());
   } else if (!pick.everything()) {
-    auto isSoloed = [&](doc::TrackId t) { return std::find(soloed.begin(), soloed.end(), t) != soloed.end(); };
-    for (uint32_t i = 0; i < all.size(); ++i) {
-      if (!isSoloed(all[i].track)) continue;
-      bool inside = false;  // in a soloed group: heard as a part of it
-      for (const VisualizerSource* p = find(all, all[i].parent); p != nullptr && !inside; p = find(all, p->parent)) inside = isSoloed(p->track);
-      if (!inside) out.push_back(i);
-    }
+    out = outermost(all, soloed);
     if (out.size() == 1 && all[out[0]].group && hasMembers(all, all[out[0]].track)) out = membersOf(all, all[out[0]].track);
   }
   if (out.empty()) out = topLevel(all, pick.only());

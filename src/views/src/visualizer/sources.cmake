@@ -28,5 +28,6 @@ set(PQ_VIEWS_VISUALIZER_SOURCES
   src/visualizer/eq_outline.cpp
   src/visualizer/eq_plane.cpp
   src/visualizer/eq_shape.cpp
+  src/visualizer/visualizer_follow.cpp
   src/visualizer/visualizer_solo.cpp
   src/visualizer/visualizer_window.cpp)

@@ -338,6 +338,7 @@ struct ViewPrefs {
   MarkLook visualizerMarkLook = MarkLook::Cloud;         // … and when they are switched on again (never Off)
   bool visualizerSoloShows = false;                      // VS.19: a solo made in the highlight's card is seen too, not only heard
   bool visualizerPlane = true;                           // VS.25: the EQ as a plane over the land
+  bool visualizerFollow = true;                          // VS.33: it shows what is selected in the arrangement
   float visualizerLineDb = 12.0f, visualizerLineWidth = 0.5f;  // VS.4: its EQ tools' strength and width (octaves)
   VisualizerResponse visualizerResponse;  // VS.3
   // TH.1 (Preferences → Display → Look → Theme): the chrome theme's preset id (pq/ui/theme.h themePresets; "slate" is
@@ -1119,7 +1120,11 @@ public:
   const DetailFocus& detailFocus() const noexcept { return detailFocus_; }
   // The track the arrangement has selected (its first selected track; invalid: none). The control bar shows its tuning.
   doc::TrackId selectedTrack() const noexcept { return selectedTrack_; }
-  void setSelectedTrack(doc::TrackId t);
+  void setSelectedTrack(doc::TrackId t);  // … as the only one
+  // VS.33: every selected track, in the arrangement's order; the first one is selectedTrack(). Empty: none, and after another project
+  // was opened, until something is selected in it. kSelection says when either of them changed.
+  const std::vector<doc::TrackId>& selectedTracks() const noexcept { return selectedTracks_; }
+  void setSelectedTracks(std::vector<doc::TrackId> tracks);
   // MD.1 (docs/plans/MD.md; pq/views/depth_arcs.h): the MODULATION FOCUS — the cables whose depth arcs every knob they
   // reach shows (the circuit, opened panels, the Device view): the selected cable(s), or every cable out of a selected
   // block. Sorted, unique. Set by the view whose selection changed; notifies kModFocus (and bumps the serial the knobs'
@@ -1606,6 +1611,7 @@ private:
   int notifyDepth_ = 0;
   std::vector<std::pair<uint32_t, std::function<void(uint32_t)>>> observers_;
   std::optional<std::vector<doc::TrackId>> listening_;  // VS.19
+  std::vector<doc::TrackId> selectedTracks_;            // VS.33
 };
 
 }  // namespace pq::views

@@ -76,6 +76,7 @@ public:
   doc::TrackId lit() const noexcept { return lit_; }
 
   int32_t heightFor(int32_t width) const;  // device px
+  void setIndent(int32_t px);              // where the first line begins, device px: something else is there
   const std::vector<Item>& items() const noexcept { return items_; }
   ui::IRect itemRect(size_t i) const noexcept;
   ui::IRect backRect() const noexcept;
@@ -97,9 +98,12 @@ private:
   std::vector<Item> items_;
   std::string back_;
   doc::TrackId only_, lit_;
+  doc::TrackId pressed_;      // the last click was on; invalid: on none of them
+  bool pressedBack_ = false;
   int hover_ = -2;
   mutable std::vector<Place> places_;
   mutable int32_t placedW_ = -1;
+  int32_t indent_ = 0;
 };
 
 // What a chain adds, as one more track in the lists.
@@ -151,6 +155,10 @@ public:
   void onTimer(uint32_t id) override;
   bool onKey(const ui::KeyEvent& e) override;
   ui::InfoText info() const override;
+  // VS.33 (visualizer_follow.cpp): shows what is selected in the arrangement, while the button Follow is on. `own`: it was selected with this
+  // window's own list; else it waits while a hand is at work in here.
+  void follow(bool own = false);
+  ui::Toggle& followToggle() const noexcept { return *follow_; }
   // VS.19: the pictures follow a solo that was made in the highlight's card.
   bool following() const noexcept { return kept_ != nullptr; }
 
@@ -187,6 +195,15 @@ private:
   void openSourceMenu(ui::Vec2 at);      // what the selected line listens to
   void listenTo(const doc::PaintBand& b, const std::optional<panel::PickedSource>& source);
   std::optional<Loudness> loudAt(const doc::PaintTarget& t, const LevelBand& band, double from, double to) const;
+  // VS.33
+  void addFollow();
+  void select(doc::TrackId t);              // in the arrangement, and so here; invalid: the master
+  doc::TrackId above() const;               // what the names that are shown are of: a group, else the master (invalid)
+  bool handAtWork() const;                  // in this window
+  doc::TrackId masterTrack() const;
+  void take();                              // what is selected now is what is shown
+  void takeInSolo();                        // … while the pictures follow a solo of the card
+  void takeSelection();                     // the pick, of what was selected when follow() last took it
   void settle();     // drawOn's track, once it is in the list
   void picked();     // the legend: something else is to be shown
   bool reachesFurther(doc::TrackId was) const;
@@ -264,7 +281,14 @@ private:
   bool addedOnly_ = false;                 // its name was clicked
   std::unique_ptr<Kept> kept_;             // VS.19; null: the pictures are the user's own, or follow somebody else's solo
   std::vector<uint32_t> silenced_;
-  ViewContext::Subscription eqSub_, handSub_;
+  ViewContext::Subscription eqSub_, handSub_, selectionSub_;
+  ui::Toggle* follow_ = nullptr;           // VS.33
+  std::vector<doc::TrackId> taken_;        // the selection that is shown
+  bool waits_ = false;                     // there is a newer one, and a hand at work
+  bool whole_ = false;                     // everything was asked for in spite of a solo (drawOn on the master); until the next selection
+  PlotMode refused_ = PlotMode::Find;      // the tool that was in hand until something was selected that cannot be drawn on
+  bool unsoloed_ = false;                  // soloed(): without the card's
+  bool keepTool_ = false;                  // refresh(): what is drawn on may reach further now, the tool stays
 };
 
 VisualizerWindow* findVisualizer(const ui::Widget& from) noexcept;

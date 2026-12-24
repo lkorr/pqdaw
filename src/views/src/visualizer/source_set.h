@@ -6,6 +6,7 @@
 //   else                    the soloed tracks (the outermost: what is in a soloed group is in the group's sound)
 // A double-click on a group's name splits it (its members instead, without soloing), a click on a name shows only that
 // source, Esc or the way back undoes the last of these; a change of the solo state ends them.
+// VS.33: selected() is the pick that shows what is selected in the arrangement, by the same rule as a solo; several tracks stay just those.
 // VS.4b: reveal() shows a track alone, or everything, wherever the picture was and whatever is soloed. paintedOn(): whose EQ
 // the EQ tools draw on: you paint on what you look at.
 
@@ -25,16 +26,22 @@ public:
   void split(doc::TrackId group);
   // This one alone (invalid: everything there is). False: it is not in `all`, nothing changes.
   bool reveal(std::span<const VisualizerSource> all, std::span<const doc::TrackId> soloed, doc::TrackId t);
+  // What `tracks` (the selection) say is to be shown, whatever was picked before: one track alone, a group's members, several tracks
+  // just those (the outermost), and none, or none that is in `all` (the master, a track without a sound): as if nothing was picked.
+  static SourcePick selected(std::span<const VisualizerSource> all, std::span<const doc::TrackId> soloed, std::span<const doc::TrackId> tracks);
   // Undoes the last pick; false: there is none.
   bool back();
   doc::TrackId only() const noexcept { return only_; }
   doc::TrackId splitGroup() const noexcept { return split_.empty() ? doc::TrackId{} : split_.back(); }
+  const std::vector<doc::TrackId>& several() const noexcept { return several_; }  // just these; empty: no such pick
   bool everything() const noexcept { return everything_; }  // in spite of what is soloed
+  bool narrows() const noexcept { return only_.valid() || !split_.empty() || !several_.empty(); }
   // Drops what is gone from `all` (a deleted track, a group without members).
   void prune(std::span<const VisualizerSource> all);
 
 private:
   std::vector<doc::TrackId> split_;  // outermost first
+  std::vector<doc::TrackId> several_;
   doc::TrackId only_;
   bool everything_ = false;
 };

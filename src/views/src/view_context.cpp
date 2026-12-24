@@ -422,6 +422,7 @@ void ViewContext::onStoreEvent(const doc::StoreEvent& e) {
     undoStatus_.clear();
   }
   if (e.before != e.after || e.kind == doc::StoreEventKind::Reset) ++docSerial_;  // EQ.4b
+  if (e.kind == doc::StoreEventKind::Reset) selectedTracks_.clear();  // VS.33: they are the other project's (whoever shows them reads them again now)
   if (e.kind == doc::StoreEventKind::Reset) configuring_.clear();  // BR.S (audit finding 17): device ids restart per project
   if (e.kind == doc::StoreEventKind::Reset || e.changes.structural()) {
     ++structural_;  // EQ.4
@@ -1769,11 +1770,16 @@ void ViewContext::setModulationFocus(std::vector<doc::WireId> wires) {  // MD.1
   notify(view_change::kModFocus);
 }
 
-void ViewContext::setSelectedTrack(doc::TrackId t) {
-  if (t == selectedTrack_) return;
-  selectedTrack_ = t;
+void ViewContext::setSelectedTrack(doc::TrackId t) { setSelectedTracks(t.valid() ? std::vector{t} : std::vector<doc::TrackId>{}); }
+
+void ViewContext::setSelectedTracks(std::vector<doc::TrackId> tracks) {
+  const doc::TrackId first = tracks.empty() ? doc::TrackId{} : tracks.front();
+  const bool other = first != selectedTrack_;
+  if (!other && tracks == selectedTracks_) return;
+  selectedTrack_ = first;
+  selectedTracks_ = std::move(tracks);
   notify(view_change::kSelection);
-  syncAutoArm();
+  if (other) syncAutoArm();
 }
 
 // --- KB.1: the computer keyboard's track, layout and Live's arm on select ---------------------------------

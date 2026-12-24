@@ -94,6 +94,7 @@ public:
 
   const CardSolo& solo() const noexcept { return solo_; }
   void endSolo() { solo_.end(); }  // the window closes
+  bool soloLeft() const { return solo_.on() && soloElsewhere(); }  // nobody in the card is heard any more: it is about to end
   const std::string& within() const noexcept { return within_; }
 
   On on() const noexcept { return on_; }

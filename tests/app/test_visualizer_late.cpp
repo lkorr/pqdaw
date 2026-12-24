@@ -78,6 +78,7 @@ struct Hits : Rig {
     d->tree().layoutNow();
     views::ViewPrefs p = ctx.viewPrefs();
     p.visualizerX = p.visualizerY = 0.0f, p.visualizerW = wide, p.visualizerH = high, p.visualizerStereo = stereo;
+    p.visualizerFollow = false;  // (the names pick for themselves)
     ctx.setViewPrefs(p);
     views::toggleVisualizer(*from, ctx);
     w = findVisualizer(*from);

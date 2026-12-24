@@ -3,6 +3,7 @@
 #include "pq/views/project_patch/circuit_window.h"
 
 #include <algorithm>
+#include <utility>
 
 #include "pq/views/arrangement/arrangement.h"
 #include "pq/views/project_patch/project_patch_view.h"
@@ -85,7 +86,11 @@ CircuitWindows::CircuitWindows(Shell& shell, ProjectPatchView& view)
     if (prev) prev();
     if (const auto a = life.lock(); a && *a) selectionChanged();
   };
-  viewSub_ = ctx_.observe([this](uint32_t bits) { onView(bits); });
+  viewSub_ = ctx_.observe([this, track = ctx_.selectedTrack()](uint32_t bits) mutable {
+    // VS.33: also told when more tracks are selected beside the first: that frames nothing again.
+    if ((bits & view_change::kSelection) != 0 && std::exchange(track, ctx_.selectedTrack()) == ctx_.selectedTrack()) bits &= ~view_change::kSelection;
+    onView(bits);
+  });
   // The tether: from the window to the selected track's lane in the arrangement.
   TetherLayer& layer = tetherLayer(shell);
   layer.addSource([this, life = std::weak_ptr<bool>(alive_)](std::vector<TetherLayer::Spec>& out) {
