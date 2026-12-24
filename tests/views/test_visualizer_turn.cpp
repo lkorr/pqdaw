@@ -1330,6 +1330,7 @@ TEST_CASE("visualizer turn: the EQ's bands are taken in the front edge") {
     s.d.move(at);
     s.d.down(at);
     s.d.move({0.5f * (at.x + to.x), 0.5f * (at.y + to.y)});
+    s.d.advance(0.01);  // (it follows once a frame: VS.23)
     CHECK(band().gain.at(0.0) > db + 1.0);
     s.d.move(to);
     s.d.up(to);
@@ -1617,7 +1618,7 @@ TEST_CASE("visualizer turn: the push of a dynamic band is seen among eight sourc
     (void)s.turn().slice(static_cast<int64_t>(bar * static_cast<double>(kBar) / each), h.data(), c);
     return *std::max_element(c.strong.begin(), c.strong.end());
   };
-  CHECK(coat(9.04) > 0.6f);
+  CHECK(coat(9.04) > 0.6f * 0.25f);  // (of that much a quarter is on the land: a hint, the tracks keep their colours)
   CHECK(coat(9.2) < 0.7f * coat(9.04));
   s.turn().setMotion(nullptr);
 }

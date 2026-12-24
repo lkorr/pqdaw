@@ -101,7 +101,7 @@ ProjectPatchView::ProjectPatchView(ViewContext& ctx) : Widget("project-patch"), 
   viewSub_ = ctx_.observe([this](uint32_t bits) {
     if ((bits & view_change::kProject) && stale_ && shown()) sync();  // a project opened: laid out with its view state
     if (bits & view_change::kTransport) refreshTransport();
-    if (bits & view_change::kMidiMap) canvas_->markDirty();  // MM.1: the map tints, labels, the pick
+    if (bits & (view_change::kMidiMap | view_change::kKeyboard)) canvas_->markDirty();  // MM.1: the map tints, labels, the pick; VS.19: the S lamps
     if (bits & view_change::kAutomation) refreshAutomation();  // TL.6: overridden / re-enabled
     else if ((bits & view_change::kTransport) && !autoControls_.empty()) applyAutomation();  // TL.6: played, located
     if (bits & view_change::kTimeWindow) timeWindowChanged();  // TL.1: zoomed / scrolled here or in the arrangement
@@ -2905,7 +2905,7 @@ bool ProjectPatchView::toggleMute(doc::TrackId track) {
 }
 
 bool ProjectPatchView::solo(doc::TrackId track, bool additive) {
-  return apply(doc::ops::soloTrack(*ctx_.doc(), track, additive), "Solo");
+  return apply(ctx_.pressSolo({&track, 1}, additive), "Solo");
 }
 
 void ProjectPatchView::beginValueGesture(const char* label) {

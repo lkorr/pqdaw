@@ -5068,3 +5068,30 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - It listens to Windows' default input, not to the DAW's audio device. Music from speakers is heard too: use headphones or stop it.
 - Check: your own voice (it was only tried with synthetic voices), names of modules it gets wrong, and whether 0.7 s is the right
   pause.
+
+## VS.17 · Marks that leave a track its colour, and three looks for them
+- Look: Visualizer with EQ lines and brush strokes, Marks on. Under a cut the sound gets darker, under a boost brighter; blue and amber
+  are only a tint, stronger in Flat than in 3D. A yellow track under a cut should still be yellow.
+- The arrow beside Marks opens the looks: Cloud, Outline (a tint and a line around each) and Contours (lines of equal gain, as on a map;
+  in 3D they are the cloud). Off is there too, and the look you chose comes back when Marks is switched on again.
+- A dynamic stroke that has not acted yet shows wide stripes with some colour between them.
+- Tell me: whether a stroke of 0.5 to 1 dB is seen well enough in Flat, and which look you leave on.
+
+## VS.23 · The 3D view never pauses
+- Try, while the song plays, in 3D: hold the brush still on the land. The land runs on under it, and the stroke gets as long as you hold.
+  In Flat the page isn't turned under a brush: near its right end the picture begins to run instead, and is a page again when you let go.
+- Where a loop jumps back under the brush, the stroke ends and goes on at the new place; nothing is painted between the two.
+- Tell me: whether painting on a moving land feels right, or whether you miss that it stood still.
+
+## 2026-12-23 · VS.19 👁 Solo in the highlight's card
+- Draw a highlight in the Visualizer: every track in its card has an S. Click: that one alone; the next one: that one instead; Ctrl: together;
+  the lit one: off. Group rows have it too; "others" and Added have none.
+- It is a way of listening and no edit: nothing to undo, nothing unsaved, and an export or a freeze meanwhile is the whole song. Your own solos
+  come back when the highlight goes (Esc, a click beside it), when the window closes, and when the last track you listen to is deleted.
+- The mixer and the track headers show what is heard now. Full blue S: soloed in the project, as ever. Only an outline: soloed in the card,
+  just to listen. Dimmed blue without an outline: your own solo, which waits. Pressing an outlined S puts that one out; any other S is a solo of
+  yours and ends the listening, as undoing one does.
+- "Show only soloed" below the rows: off, only the sound changes; on, the pictures and names follow and come back at the end. It is remembered.
+- Check: whether the outline is told from the full S at a glance in the header, the mixer and the circuit's mixer; and by ear, whether going from S
+  to S is as smooth as in the mixer (on the bench it is the same samples). Not tried in the live app.
+- Pictures: `build/drafts/solo2/pictures/headers.png`, `mixer.png` in the worktree pqdaw-vs (Drums and Pad listened to; Lead, the user's own solo, waits).

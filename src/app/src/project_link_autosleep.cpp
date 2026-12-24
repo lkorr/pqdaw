@@ -163,7 +163,7 @@ void ProjectLink::pumpAutoSleep() {
         w.sourced = true;
       }
     }
-    const bool unheard = trackUnheard(*current_, *t);
+    const bool unheard = trackUnheard(*current_, *t, listening());
     tracks.push_back({.id = a.track.value,
                       .cost = w.readings >= kCostReadings ? w.cost : 0.0f,
                       .may = (unheard ? a.why & kNeverReasons : a.why) == 0,

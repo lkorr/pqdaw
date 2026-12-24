@@ -13,6 +13,7 @@ layout(location = 1) out vec4 vShade;  // frequency 0..1, level 0..1, foot (1 at
 layout(location = 2) flat out int vTop;  // the winding of a triangle whose top is seen: 1 front, -1 back; 0: a wall
 layout(location = 3) out vec4 vPicture;  // VS.10: the picture's column and row, the bar, lit
 layout(location = 4) out vec4 vCoat;     // its colour times its strength, its strength
+layout(location = 6) out vec2 vField;    // VS.17
 layout(location = 5) flat out float vRule;  // the rule nearest to it, the picture's row (of a triangle, which spans about one row)
 
 void main() {
@@ -30,7 +31,8 @@ void main() {
   float level = pic ? rowLevelAt(r0.xyz, at) : levelAt(r0.xyz, i), H = heightOf(level * look.y), foot = 0.0;
   float lit = 1.0;
   vCoat = vec4(0.0);
-  if (pic && u.pic2.x + u.pic3.x > 0.0) marksAt(r0.xyz, at, lit, vCoat);
+  vField = vec2(0.0);
+  if (pic && u.pic2.x + u.pic3.x + u.field.x > 0.0) marksAt(r0.xyz, at, lit, vCoat, vField);
   vPicture = pic ? vec4(look.x, at, look.w, lit) : vec4(0.0);
   vRule = pic && pc.mode == 0 && u.pic2.y > 0.0 ? nearestRule(at) : -1e6;
   vTop = 0;

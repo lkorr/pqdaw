@@ -380,6 +380,41 @@ std::shared_ptr<const doc::LoweredProject> ViewContext::currentLowering(doc::Sna
   return lowering_;
 }
 
+// VS.19: the project has soloed somebody, or nobody any more (a track that comes back soloed, too), or all who are listened to are gone.
+static bool stopsListening(const doc::Project& was, const doc::Project& is, const std::vector<doc::TrackId>& to) {
+  const auto in = [](const std::vector<doc::TrackId>& v, doc::TrackId t) { return std::find(v.begin(), v.end(), t) != v.end(); };
+  std::vector<doc::TrackId> had;
+  doc::forEachTrack(was, [&](const doc::Track& t, const doc::Track*) { if (t.mixer.solo) had.push_back(t.id); });
+  bool moved = false, left = to.empty();
+  doc::forEachTrack(is, [&](const doc::Track& t, const doc::Track*) {
+    moved = moved || t.mixer.solo != in(had, t.id);
+    left = left || in(to, t.id);
+  });
+  return moved || !left;
+}
+
+void ViewContext::listen(std::optional<std::vector<doc::TrackId>> tracks) {
+  if (tracks == listening_) return;
+  listening_ = std::move(tracks);
+  notify(view_change::kKeyboard);
+}
+
+doc::ops::EditResult ViewContext::pressSolo(std::span<const doc::TrackId> tracks, bool additive) {
+  const doc::Project& p = *doc();
+  const auto own = [&](doc::TrackId x) { const doc::Track* t = doc::findTrackPtr(p, x); return t == nullptr || t->mixer.solo; };
+  std::vector<doc::TrackId> rest = listening_.value_or(std::vector<doc::TrackId>{});
+  if (!tracks.empty() && std::all_of(tracks.begin(), tracks.end(), [&](doc::TrackId t) { return !own(t) && std::erase(rest, t) != 0; })) {
+    if (std::all_of(rest.begin(), rest.end(), own)) listen(std::nullopt);
+    else listen(std::move(rest));
+    doc::ops::Edit none;
+    none.command = doc::Batch{};
+    return none;
+  }
+  doc::ops::EditResult e = doc::ops::toggleTracksSolo(p, tracks, additive, listening());
+  if (e && e->empty()) listen(std::nullopt);  // (as the project has it)
+  return e;
+}
+
 void ViewContext::onStoreEvent(const doc::StoreEvent& e) {
   // BR22.H: "Undo Insert MIDI Clip" names the last step taken back: gone as soon as something new is done.
   if (!undoStatus_.empty() && (e.kind == doc::StoreEventKind::Dispatch || e.kind == doc::StoreEventKind::Reset)) {
@@ -452,6 +487,7 @@ void ViewContext::onStoreEvent(const doc::StoreEvent& e) {
     }
   }
   if (overridesChanged) notify(view_change::kAutomation);
+  if (listening_ && (e.kind == doc::StoreEventKind::Reset || stopsListening(*e.before, *e.after, *listening_))) listen(std::nullopt);
   syncAutoArm();  // KB.1: a track armed or disarmed by hand, the selected track deleted or another kind
   const bool d = dirty();
   if (d != lastDirty_) {

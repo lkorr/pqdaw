@@ -4,6 +4,7 @@
 #include <doctest/doctest.h>
 
 #include <map>
+#include <random>
 #include <set>
 #include <sstream>
 #include <string>
@@ -11,7 +12,9 @@
 
 #include "pq/document/audibility.h"
 #include "pq/document/edit_tracks.h"
+#include "pq/document/lower.h"
 #include "pq/document/store.h"
+#include "project_gen.h"
 
 using namespace pq::doc;
 
@@ -235,4 +238,63 @@ TEST_CASE("mixer ops: activator, exclusive / additive solo and arm, a return's P
   CHECK_FALSE(ops::returnSendsPreFader(*s.current(), t.id["R1"]));
   CHECK(trk("A").mixer.sends.empty());  // back to the implicit default: nothing stored
   CHECK_FALSE(ops::setReturnSendsPreFader(*s.current(), t.id["A"], true).ok());
+}
+
+TEST_CASE("VS.19 solo by a list (AudibilityOptions::soloed): gates and lowered params as if the project had soloed just those") {
+  doctest_fixture::RichProject r;  // (groups in a group, a return, somebody muted, somebody not active, Bass soloed)
+  const Snapshot p = r.store.current();
+  std::vector<TrackId> all;
+  forEachTrack(*p, [&](const Track& t, const Track*) { if (t.kind != TrackKind::Master) all.push_back(t.id); });
+  std::mt19937 rng(19);
+  for (int round = 0; round < 60; ++round) {
+    CAPTURE(round);
+    std::vector<TrackId> to;
+    for (const TrackId t : all)
+      if (round > 0 && rng() % 3 == 0) to.push_back(t);
+    Batch b{"solo", {}};
+    for (const TrackId t : all) b.commands.push_back(SetTrackSolo{t, std::find(to.begin(), to.end(), t) != to.end()});
+    ChangeSet cs;
+    const Snapshot q = apply(p, b, cs).value();
+    for (const bool ignoreMute : {false, true}) {
+      const AudibilityMap a = computeAudibility(*p, {.ignoreMute = ignoreMute, .soloed = &to}), c = computeAudibility(*q, {.ignoreMute = ignoreMute});
+      CHECK(std::equal(a.tracks().begin(), a.tracks().end(), c.tracks().begin(), c.tracks().end()));
+      CHECK(a.anyMainSolo() == c.anyMainSolo());
+      CHECK(a.anyReturnSolo() == c.anyReturnSolo());
+    }
+    if (round % 6 != 0) continue;
+    const auto& lib = doctest_fixture::deviceLibrary();
+    const std::vector<LoweredParam> a = lowerParams(*p, true, lib, &to), c = lowerParams(*q, true, lib);
+    REQUIRE(a.size() == c.size());
+    for (size_t i = 0; i < a.size(); ++i) {
+      INFO(a[i].key);
+      CHECK(a[i].key == c[i].key);
+      CHECK(a[i].value == c[i].value);
+    }
+  }
+}
+
+TEST_CASE("VS.19 toggleTracksSolo by a list: the button of what is heard, the step only what the project has not") {
+  Tree t;
+  t.apply("A:s D:s");
+  const Project& p = *t.store.current();
+  const std::vector<TrackId> to{t.id["A"], t.id["B"]};
+  const auto after = [&](std::vector<TrackId> tracks, bool additive, size_t commands) {
+    const ops::EditResult e = ops::toggleTracksSolo(p, tracks, additive, &to);
+    REQUIRE(e.ok());
+    const Batch* b = std::get_if<Batch>(&e->command.v);
+    REQUIRE(b != nullptr);
+    CHECK(b->commands.size() == commands);
+    ChangeSet cs;
+    std::string out;
+    forEachTrack(*apply(t.store.current(), e->command, cs).value(), [&](const Track& x, const Track*) { if (x.mixer.solo) out += x.name; });
+    return out;
+  };
+  CHECK(after({t.id["C"]}, false, 3) == "C");
+  CHECK(after({t.id["C"]}, true, 3) == "ABC");  // D, who is not heard, goes
+  CHECK(after({t.id["D"]}, false, 1) == "D");
+  CHECK(after({t.id["D"]}, true, 1) == "ABD");
+  CHECK(after({t.id["A"]}, false, 3) == "B");
+  CHECK(after({t.id["B"]}, false, 1) == "A");
+  CHECK(after({t.id["B"], t.id["A"]}, false, 2).empty());
+  CHECK(after({t.id["B"], t.id["C"]}, false, 4) == "BC");
 }

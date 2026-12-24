@@ -13,12 +13,14 @@
 #include <utility>
 
 #include "../panel/cable_source.h"
+#include "eq_marks.h"
 #include "eq_shape.h"
 #include "pq/core/fast_math.h"
 #include "pq/document/commands.h"
 #include "pq/document/edit_eq_brush.h"
 #include "pq/document/modules_eq.h"
 #include "pq/ui/draw_list.h"
+#include "pq/ui/face_painter.h"
 #include "pq/ui/lines.h"
 
 namespace pq::views::visualizer {
@@ -274,6 +276,7 @@ void EqBrushTool::resize(double size, double softness, const PlotMap& map) {
 }
 
 void EqBrushTool::paintTo(const PointerEvent& e, const PlotMap& map) {
+  if (std::exchange(run_, map.run) != map.run) stroke_->mask.lift();
   const float x = std::clamp(e.pos.x, static_cast<float>(map.rect.x), static_cast<float>(map.rect.right()));
   const float y = std::clamp(e.pos.y, static_cast<float>(map.rect.y), static_cast<float>(map.rect.bottom()));
   stroke_->mask.moveTo(std::max(0.0, map.tickAt(x)), static_cast<double>(map.hzAt(y)));
@@ -504,6 +507,7 @@ bool EqBrushTool::pointer(const PointerEvent& e, const PlotMap& picture) {
       select(nullptr);
       stroke_ = std::make_shared<GrowingStroke>(brush);
       stroke_->dynamic = strip_.settings().dynamic;
+      run_ = map.run;
       cell_ = std::clamp(std::round(strip_.settings().size * map.scale / 4.0), 2.0, 10.0);
       state_ = State::Painting;
       paintTo(e, map);
@@ -526,6 +530,7 @@ bool EqBrushTool::pointer(const PointerEvent& e, const PlotMap& picture) {
         case State::Pressed:
           if (std::hypot(e.pos.x - press_.pos.x, e.pos.y - press_.pos.y) < kSlop * map.scale) break;
           state_ = State::Moving;
+          pressTick_ = map.tickAt(press_.pos.x);  // (the picture may have run on since the press: not a way of the hand)
           is_ = shapeOf(eq_, ctx_.sampleRate());
           [[fallthrough]];
         case State::Moving: moveTo(e, map); break;
@@ -657,6 +662,7 @@ void EqBrushTool::lines(const PlotMap& picture, const std::function<void(const L
       if (!(x1 > x0)) continue;
       const bool chosen = moving ? s.from == selected_->from + movedBy_ && s.to == selected_->to + movedBy_ : selected_ && selected_->same(s);
       const bool lit = chosen || (hover_ && hover_->same(s));
+      if (!middles()) continue;
       for (const doc::PaintedStroke::Part& part : s.parts)
         for (const doc::PaintBand& b : eq->bands) {
           if (b.id != part.band) continue;
@@ -680,7 +686,48 @@ void EqBrushTool::lines(const PlotMap& picture, const std::function<void(const L
     draw({line, withAlpha(colourOf(s.db()), alpha), width * map.scale, under});
   };
   circle(r, 235, 1.5f, true);
-  if (s.softness > 0.02) circle(r * (1.0f - 0.5f * static_cast<float>(s.softness)), 110, 1.0f, false);
+  if (s.softness > 0.02 && middles()) circle(r * (1.0f - 0.5f * static_cast<float>(s.softness)), 110, 1.0f, false);
+}
+
+void EqBrushTool::held(const std::function<void(const Held&)>& f) const {
+  if (!target_.track.valid() || !eq_) return;
+  if (state_ == State::Moving && will_.has_value() && selected_) {
+    for (const doc::PaintedStroke& s : doc::paintedStrokes(*will_))
+      if (s.from == selected_->from + movedBy_ && s.to == selected_->to + movedBy_) f({s.parts.front().band, static_cast<double>(s.from), true});
+    return;
+  }
+  for (const doc::PaintedStroke& s : strokes_)
+    if (const bool chosen = selected_ && selected_->same(s); chosen || (hover_ && hover_->same(s))) f({s.parts.front().band, static_cast<double>(s.from), chosen});
+}
+
+// What a click would leave there, as the marks show it: the brush's own fall-off, over time and over frequency.
+void EqBrushTool::paintDisc(PaintContext& ctx, const PlotMap& map) const {
+  constexpr int kRings = 14, kSpokes = 48;
+  const doc::EqBrush b = brushAt(map);
+  if (!(b.radiusTicks > 0.0) || !(b.radiusOct > 0.0) || b.db == 0.0) return;
+  doc::BrushMask dab(b);
+  constexpr double kHz = 640.0;
+  dab.moveTo(0.0, kHz);
+  std::array<Vec2, 1 + kRings * kSpokes> at;
+  std::array<Rgba, 1 + kRings * kSpokes> ink;
+  std::array<uint32_t, 3 * kSpokes + 6 * (kRings - 1) * kSpokes> tri;
+  const Rgba colour = colourOf(b.db);
+  const float r = static_cast<float>(strip_.settings().size) * map.scale;
+  const auto alpha = [&](double x, double y) {
+    const double share = std::clamp(dab.db(x * b.radiusTicks, kHz * std::exp2(-y * b.radiusOct)) / b.db, 0.0, 1.0);
+    return withAlpha(colour, static_cast<uint8_t>(std::lround(255.0 * 0.55 * cloudOf(share, std::fabs(b.db)))));
+  };
+  at[0] = *ring_, ink[0] = alpha(0.0, 0.0);
+  size_t n = 1, t = 0;
+  for (int j = 1; j <= kRings; ++j)
+    for (int k = 0; k < kSpokes; ++k, ++n) {
+      const double a = 6.283185307 * k / kSpokes, d = static_cast<double>(j) / kRings, x = d * std::cos(a), y = d * std::sin(a);
+      at[n] = {ring_->x + r * static_cast<float>(x), ring_->y + r * static_cast<float>(y)}, ink[n] = alpha(x, y);
+      const auto me = static_cast<uint32_t>(n), next = static_cast<uint32_t>(k + 1 < kSpokes ? n + 1 : n + 1 - kSpokes);
+      if (j == 1) tri[t++] = 0, tri[t++] = me, tri[t++] = next;
+      else for (const uint32_t v : {me - kSpokes, me, next, me - kSpokes, next, next - kSpokes}) tri[t++] = v;
+    }
+  FacePainter(ctx.dl, {{0.0f, 0.0f}, 1.0f}).mesh(at, ink, tri);
 }
 
 void EqBrushTool::paint(PaintContext& ctx, const PlotMap& picture) {
@@ -702,6 +749,7 @@ void EqBrushTool::paint(PaintContext& ctx, const PlotMap& picture) {
       const bool chosen = moving ? s.from == selected_->from + movedBy_ && s.to == selected_->to + movedBy_ : selected_ && selected_->same(s);
       const bool lit = chosen || (hover_ && hover_->same(s));
       const double from = static_cast<double>(s.from), to = s.endless ? tick1 : static_cast<double>(s.to), db = s.db();
+      if (!middles()) continue;  // (held())
       if (lit)
         tint(ctx, map, from, to, std::max(4.0, std::round(8.0 * map.scale)), db, chosen ? 1.0f : 0.6f, [&](double tick, std::span<float> out) {
           std::fill(out.begin(), out.end(), 0.0f);
@@ -734,6 +782,7 @@ void EqBrushTool::paint(PaintContext& ctx, const PlotMap& picture) {
     }
 
   // What is painted and not in the document yet.
+  const bool marked = marks != MarkLook::Off;
   const auto paint = [&](const doc::BrushMask& mask, double cell, float strength) {
     if (!mask.empty()) tint(ctx, map, mask.from(), mask.to(), cell, mask.brush().db, strength, [&](double tick, std::span<float> out) { mask.column(tick, out); });
   };
@@ -746,9 +795,10 @@ void EqBrushTool::paint(PaintContext& ctx, const PlotMap& picture) {
     const PaintSettings& s = strip_.settings();
     const float r = static_cast<float>(s.size) * map.scale, inner = r * (1.0f - 0.5f * static_cast<float>(s.softness)), w = std::max(1.0f, map.scale);
     const Rgba colour = colourOf(s.db());
+    if (!middles() && stroke_ == nullptr) paintDisc(ctx, map);  // (painting, the picture shows it)
     dl.addCircleStroke(*ring_, r, kHalo, 3.0f * w);
-    dl.addCircleStroke(*ring_, r, withAlpha(colour, 235), 1.25f * w);
-    if (s.softness > 0.02) dl.addCircleStroke(*ring_, inner, withAlpha(colour, 110), w);
+    dl.addCircleStroke(*ring_, r, withAlpha(colour, middles() ? 235 : 190), (middles() ? 1.25f : 1.0f) * w);
+    if (s.softness > 0.02 && middles()) dl.addCircleStroke(*ring_, inner, withAlpha(colour, 110), w);
   }
   dl.popClip();
 }

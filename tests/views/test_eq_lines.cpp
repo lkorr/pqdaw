@@ -490,13 +490,14 @@ TEST_CASE("VS.4 lines: click, drag, wheel, right click: one undo step each, hear
   CHECK_FALSE(s.eq(s.b).has_value());
   CHECK(s.ctx.startMarker() == marker);
   CHECK(s.w->lines().selected() == s.bands()[0].id);
-  // A drag of it: every step is in the document at once, one undo step in all.
+  // A drag of it: every frame is in the document at once, one undo step in all.
   s.d.move(s.at(1000.0));
   CHECK(s.w->lines().hovered() == s.bands()[0].id);
   s.d.down(s.at(1000.0));
   std::vector<double> way;
   for (const double hz : {1200.0, 2000.0, 3000.0}) {
     s.d.move(s.at(hz));
+    s.d.advance(1.0 / 60.0);  // (it follows once a frame)
     way.push_back(s.hz(0));
   }
   CHECK(std::fabs(way[1] / 2000.0 - 1.0) < 0.05);

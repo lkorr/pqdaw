@@ -139,6 +139,7 @@ public:
   // VS.12: what the user wants, and whether that is what is there (else why()).
   enum class Sound : uint8_t { Summed, After, Marks };
   void setSound(Sound s, bool on);
+  void setMarks(MarkLook look);  // VS.17
   ui::Toggle& soundToggle(Sound s) const noexcept { return *sounds_[static_cast<size_t>(s)]; }
   // Shows `track` alone, or everything when it is the master's, with the EQ Line tool in hand and `eq` as the one it draws on
   // (invalid: the track's own choice). A highlight stays. A track that is not in the list yet: as soon as it is.
@@ -150,12 +151,14 @@ public:
   void onTimer(uint32_t id) override;
   bool onKey(const ui::KeyEvent& e) override;
   ui::InfoText info() const override;
+  // VS.19: the pictures follow a solo that was made in the highlight's card.
+  bool following() const noexcept { return kept_ != nullptr; }
 
 protected:
   void arrangeBody(ui::LayoutPass& pass, const ui::IRect& body) override;
 
 private:
-  std::vector<doc::TrackId> soloed() const;
+  std::vector<doc::TrackId> soloed() const;  // … as far as the pictures go by it
   void applySources();
   // VS.15: in its own print, and of a group behind its fader; the master's: as it is. `through`: in what a group makes of it.
   LaneTime timeOf(doc::TrackId track, doc::TrackId through = {}) const;
@@ -178,6 +181,7 @@ private:
   void choose(const doc::PaintTarget& t);
   std::optional<EqChip::Text> eqText(const doc::PaintTarget& t, const std::string& refusal) const;
   void openEqMenu(ui::Vec2 at);
+  void openMarksMenu(ui::Vec2 at);
   // VS.11
   void followBands();                    // the dynamic bands of the EQ that is painted on, while the window is on the screen
   void openSourceMenu(ui::Vec2 at);      // what the selected line listens to
@@ -189,6 +193,33 @@ private:
   bool listed() const;
   void updateLooking();
   void remember();
+  doc::TrackId chainOf(const PaintedOn& on) const;  // the group's or the master's; invalid: that is none
+  // What the chain `c` does, as the pictures and the numbers take it; `added`: what it adds, as one more source.
+  static PrintPicture::Chain through(const VisualizerChain& c, const SourceEqs& eqs, LaneTime late, PrintPicture::Source& added);
+  // VS.19 (visualizer_solo.cpp). What is soloed may be another one. False: by somebody else, the pictures are to follow as ever.
+  bool followSolo();
+  std::vector<uint32_t> silenced() const;  // the sources that are not heard because of a solo that was made in the card
+  // While the pictures follow it: the card, about what they showed before; its list, and what the EQs do to that.
+  bool showBeside(doc::TrackId t);  // a row of somebody they do not show: him alone. False: they do
+  void tellCard();
+  void weighCard();
+  bool eqsMoved() const;  // of what is drawn, or of what the card is about
+  struct Kept {                       // all of that is as it was before
+    SourcePick pick;
+    std::vector<doc::TrackId> solo;
+    bool addedOnly = false, master = false;
+    PlotMode tool = PlotMode::Find, put = PlotMode::Find;
+    PlotMode left = PlotMode::Find;   // what was in hand when the pictures had followed: else the user took something else
+    int32_t namesH = 0, toolsH = 0;   // their room stays, so that nothing moves under the pointer that goes from S to S
+    // The card's:
+    std::string within;
+    bool after = false, summing = false;
+    doc::TrackId container;
+    VisualizerChain chain;            // (nothing is printed of it meanwhile)
+    std::vector<uint32_t> shown;
+    SourceEqs eqs;
+    bool goesIn(const VisualizerSource& s) const noexcept;  // VisualizerWindow::goesIn
+  };
   ViewContext& ctx_;
   VisualizerPort& port_;
   Legend* legend_ = nullptr;
@@ -214,6 +245,8 @@ private:
   std::unique_ptr<EqBrushTool> brush_;
   ui::Toggle* turns_[3] = {};
   ui::Toggle* marks_ = nullptr;
+  EqChip* marksMenu_ = nullptr;      // … and how they look
+  MarkLook look_ = MarkLook::Cloud;  // while they are on
   PlotMode put_ = PlotMode::Find;  // the brush, put away while the picture is seen from the front
   doc::TrackId roomOf_;            // whose EQ the strip has room for (ToolStrip::setDynamicThere)
   ui::UiTree* observing_ = nullptr;
@@ -228,6 +261,8 @@ private:
   doc::TrackId container_;                 // whose that is; invalid: none
   bool summing_ = false, after_ = false;   // what is drawn
   bool addedOnly_ = false;                 // its name was clicked
+  std::unique_ptr<Kept> kept_;             // VS.19; null: the pictures are the user's own, or follow somebody else's solo
+  std::vector<uint32_t> silenced_;
   ViewContext::Subscription eqSub_, handSub_;
 };
 

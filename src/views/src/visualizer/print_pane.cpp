@@ -438,20 +438,22 @@ void PrintPane::hold(PlotTool*& place, PlotTool* tool) {
     place->damage = nullptr;
   }
   place = tool;
-  if (tool != nullptr) tool->damage = [this](const IRect& part) { damagePlot(part); }, tool->marked = marked_;
+  if (tool != nullptr) tool->damage = [this](const IRect& part) { damagePlot(part); }, tool->marks = marks_;
   plot_->markDirty();
   if (turn_->on()) turn_->markDirty();
 }
 
-void PrintPane::setMarks(bool on, doc::DeviceId lines) {
-  if (on == marked_ && lines == markedLines_) return;
-  marked_ = on, markedLines_ = lines;
-  if (tool_ != nullptr) tool_->marked = on;
+void PrintPane::setMarks(MarkLook look, doc::DeviceId lines) {
+  if (look == marks_ && lines == markedLines_) return;
+  marks_ = look, markedLines_ = lines;
+  if (tool_ != nullptr) tool_->marks = look;
   mark();
 }
 
 void PrintPane::mark() {
-  const EqMarks::What to{marked_, marked_ || turn_->on(), markedLines_};
+  // (Turned, the steep land would tear a map's lines: it has the cloud instead.)
+  const bool turned = turn_->on();
+  const EqMarks::What to{turned && marks_ == MarkLook::Contours ? MarkLook::Cloud : marks_, marks_ != MarkLook::Off || turned, markedLines_};
   if (to == picture_.marks()) return;
   picture_.setMarks(to);
   plot_->markDirty();
@@ -473,7 +475,17 @@ void PrintPane::damagePlot(const IRect& part) {
 // Every event over the picture, and of a press that began there. True: a tool's.
 bool PrintPane::toolPointer(const PointerEvent& e, const PlotMap& map, bool turned) {
   if (over_ || holder_ != nullptr) {
+    if (holder_ != nullptr && e.type == PointerType::Move && holder_->placing()) {
+      turned ? turn_->wake() : requestFrame();
+      if (moves_.keep(e)) {
+        movesMap_ = map;
+        return true;
+      }
+    } else {
+      lastMove(false);
+    }
     const bool took = holder_ != nullptr && holder_->pointer(e, map);
+    if (e.type != PointerType::Wheel) heldAt_ = e;
     if (e.type == PointerType::Up && e.button == held_) {
       holder_ = nullptr;
       over_ = false;
@@ -485,6 +497,8 @@ bool PrintPane::toolPointer(const PointerEvent& e, const PlotMap& map, bool turn
     if (e.type == PointerType::Down) {
       holder_ = t;
       held_ = e.button;
+      heldAt_ = e;
+      (void)moves_.last();
       if (UiTree* u = tree()) u->setFocus(this);
     }
     return true;
@@ -501,8 +515,8 @@ bool PrintPane::cancelGesture() {
   if (holder_ == nullptr) return false;
   PlotTool* t = std::exchange(holder_, nullptr);
   over_ = true;
+  (void)moves_.last();
   (void)t->cancel();
-  turn_->wake();  // (time stood still under it)
   return true;
 }
 
@@ -719,9 +733,15 @@ void PrintPane::onFrame(double now) {
     if (lift_.move(now - std::exchange(liftedAt_, now))) lifted();
     if (lift_.moving()) requestFrame();
   }
-  if (!pending_ || !onScreen(*this)) return;
+  if (!turn_->on()) lastMove(true);
+  (void)look();
+}
+
+bool PrintPane::look() {
+  if (!pending_ || !onScreen(*this)) return false;
   pending_ = false;
   follow(PrintPicture::Look::All);
+  return true;
 }
 
 void PrintPane::follow(PrintPicture::Look look, double from, double to) {
@@ -786,9 +806,20 @@ void PrintPane::paintPlot(PaintContext& ctx) {
   picture_.outlines(std::floor(tickAtX(static_cast<float>(c.x) - 8.0f) / dash) * dash, tickAtX(static_cast<float>(c.right()) + 8.0f), [&](const EqMarks::Outline& o) {
     outline_.clear();
     for (const OutlinePoint& q : o.points) outline_.push_back({m.xOf(q.tick), m.yOf(static_cast<double>(q.row))});
-    if (o.dynamic) p.dashed(outline_, kMarkWidth * m.scale, kMarkDash * m.scale, kMarkGap * m.scale, o.colour);
-    else strokePolyline(ctx.dl, outline_, o.colour, kMarkWidth * m.scale);
+    if (o.dynamic) p.dashed(outline_, o.width * m.scale, kMarkDash * m.scale, kMarkGap * m.scale, o.colour);
+    else strokePolyline(ctx.dl, outline_, o.colour, o.width * m.scale);
   });
+  if (tool_ != nullptr && (marks_ == MarkLook::Cloud || marks_ == MarkLook::Contours))
+    tool_->held([&](const PlotTool::Held& h) {
+      picture_.outlineOf(h.band, h.from, std::floor(tickAtX(static_cast<float>(c.x) - 8.0f) / dash) * dash, tickAtX(static_cast<float>(c.right()) + 8.0f), [&](const EqMarks::Outline& o) {
+        outline_.clear();
+        for (const OutlinePoint& q : o.points) outline_.push_back({m.xOf(q.tick), m.yOf(static_cast<double>(q.row))});
+        strokePolyline(ctx.dl, outline_, rgba(0, 0, 0, h.chosen ? 130 : 80), (h.chosen ? 3.5f : 3.0f) * m.scale);
+        const Rgba ink = withAlpha(o.colour, h.chosen ? 235 : 160);
+        if (o.dynamic) p.dashed(outline_, kMarkWidth * m.scale, kMarkDash * m.scale, kMarkGap * m.scale, ink);
+        else strokePolyline(ctx.dl, outline_, ink, (h.chosen ? 1.5f : 1.0f) * m.scale);
+      });
+    });
   ctx.dl.popClip();
   paintMarks(ctx);
 }
@@ -913,12 +944,45 @@ void PrintPane::onTimer(uint32_t id) {
   else refreshTransport();
 }
 
+// VS.23: a page that is turned under a hand would tear away what it is drawing on, one that waits for it stands still for as long as it
+// draws. So it moves on with the song instead: from where the playhead is kStreamFrom of the way through it slower and slower, until it
+// stays at kStreamAt and all of the picture runs. Let go, it is a page again.
+void PrintPane::stream(Ticks now) {
+  constexpr double kStreamFrom = 0.75, kStreamAt = 0.94, kMost = 0.985;
+  if (holder_ == nullptr || turn_->on() || !ctx_.follow() || !playhead_ || now <= *playhead_) return;
+  const double wide = static_cast<double>(plot_->rect().w) / devicePxPerTick(), step = static_cast<double>(now - *playhead_), was = (static_cast<double>(*playhead_) - origin_) / wide;
+  if (!(wide > 0.0) || was < 0.0 || was >= 1.0 || step > 0.25 * wide) return;  // (it was not in view, or jumped)
+  const double at = (static_cast<double>(now) - origin_) / wide, share = std::clamp((at - kStreamFrom) / (kStreamAt - kStreamFrom), 0.0, 1.0);
+  const double to = std::max(origin_ + share * step, static_cast<double>(now) - kMost * wide);
+  if (!(to > origin_)) return;
+  paging_ = true;
+  setTimeView(to, pxPerTick_);
+  paging_ = false;
+  carry();
+}
+
+void PrintPane::lastMove(bool frame) {
+  const std::optional<PointerEvent> e = frame ? moves_.frame() : moves_.last();
+  if (!e || holder_ == nullptr) return;
+  if (frame) turn_->on() ? turn_->wake() : requestFrame();
+  (void)holder_->pointer(*e, movesMap_);
+}
+
+// The picture moved under a hand that holds a tool: what it does there goes on, also while the pointer is still.
+void PrintPane::carry() {
+  if (holder_ == nullptr || !holder_->timing()) return;
+  PointerEvent e = heldAt_;
+  e.type = PointerType::Move;
+  (void)toolPointer(e, plotMap());
+}
+
 void PrintPane::readPlayhead() {
   const PlayheadSnapshot ph = ctx_.transport().playhead();
   if (!ph.playing) {
     refreshTransport();
     return;
   }
+  stream(ph.tick);
   const IRect r = plot_->rect();
   auto inView = [&](Ticks t) {
     const float x = xOfTick(static_cast<double>(t));

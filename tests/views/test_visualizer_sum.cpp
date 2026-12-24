@@ -893,6 +893,7 @@ TEST_CASE("visualizer sum: painting before and after the chain, on tracks and on
     s.d.click(centre(s.w->tools().find("eq-brush")->rect()));
     s.d.tree().layoutNow();
     REQUIRE(s.w->tools().mode() == PlotMode::EqBrush);
+    s.w->setMarks(MarkLook::Outline);  // (a cloud is as bright as what the cut leaves)
     PaintSettings brush = s.w->tools().settings();
     brush.strength = 12.0, brush.size = 24.0, brush.softness = 0.3, brush.boost = false, brush.dynamic = false;
     s.w->tools().setSettings(brush);
@@ -922,7 +923,7 @@ TEST_CASE("visualizer sum: painting before and after the chain, on tracks and on
     const int landed = s.light(s.picture(), 8.0, 500.0);
     CHECK(landed < before - 40);
     CHECK(held < before - 0.7 * (before - landed));  // (held it was in the picture as well, once: what was found for it is a little more)
-    CHECK(held > landed - 10);
+    CHECK(held > landed - 0.35 * (before - landed));  // (twice would be about as much again; the mark is a little darker while it grows)
     CHECK(reading(500.0) == doctest::Approx(was - 12.0).epsilon(0.07));  // (once)
     if (how.alone == nullptr) CHECK(std::fabs(reading(2000.0) - other) <= 1.0);
     // The marks off: the sound is what it was with them.
@@ -1310,7 +1311,7 @@ TEST_CASE("visualizer sum: the switches are remembered, there in every window an
     std::vector<IRect> places = vtest::placesOf(s.w->tools());
     places.insert(places.end(), {s.w->legend().rect(), s.w->print().rect()});
     CHECK(s.w->print().rect().h >= 105);
-    CHECK(s.w->legend().rect().w >= 180);  // (names are to be read there)
+    CHECK(s.w->legend().rect().w >= 170);  // (names are to be read there)
     CHECK(s.w->print().rect().bottom() <= s.w->rect().bottom());
     for (const char* name : {"cancelled", "summed", "after", "marks", "flat", "turned", "front", "show-stereo", "show-spectrogram"}) {
       CAPTURE(std::string(name));

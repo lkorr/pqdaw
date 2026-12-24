@@ -9,6 +9,7 @@ layout(location = 1) in vec4 vShade;
 layout(location = 2) flat in int vTop;
 layout(location = 3) in vec4 vPicture;  // VS.10: the picture's column and row, the bar, lit
 layout(location = 4) in vec4 vCoat;     // its colour times its strength, its strength
+layout(location = 6) in vec2 vField;    // VS.17
 layout(location = 5) flat in float vRule;  // the only rule that can be near
 layout(location = 0) out vec4 outColor;
 
@@ -22,6 +23,26 @@ float litBy(vec3 n, bool behind, float level) {
   return lit + (u.look.y - lit) * level * level;
 }
 vec3 inLight(vec3 base, float lit) { return lit >= 1.0 ? mix(base, vec3(1.0), min(1.0, lit - 1.0)) : base * lit; }
+
+// VS.17: the line where the field passes a half, and the dark along it, over `col`.
+vec3 withLine(vec3 col, float bar) {
+  float per = fwidth(vField.x);
+  if (per <= 1e-6 || (vField.y > 0.5 && fract(bar / u.field.w) > 0.6)) return col;
+  float d = abs(abs(vField.x) - 0.5) / per, line = clamp(0.5 * u.field.z + 0.5 - d, 0.0, 1.0), dark = clamp(0.5 * u.field.z + 1.8 - d, 0.0, 1.0);
+  col *= 1.0 - 0.35 * dark * u.field.x;
+  return mix(col, vField.x < 0.0 ? u.below.rgb : u.above.rgb, line * u.field.x);
+}
+// … or its veil: the ground darker below 0 and brighter above it, with a hint of the colour: whose it is is seen as before. The more the more
+// it faces the viewer.
+vec3 veiled(vec3 col, vec3 n) {
+  float a = abs(vField.x) * u.field.x * mix(0.45, 1.0, smoothstep(0.15, 0.85, abs(n.z) / max(length(n), 1e-6))), most = max(col.r, max(col.g, col.b));
+  if (vField.x < 0.0) {
+    col *= 1.0 - 0.25 * a;
+    return mix(col, u.below.rgb * (most * (1.0 - 0.25 * a)), 0.05 * a);
+  }
+  float up = min(1.0 + 0.3 * a, 1.0 / max(most, 1e-3));
+  return mix(col * up, u.above.rgb * (most * up), 0.05 * a);
+}
 
 // VS.10: a terrain coloured from a picture. Its strips are see-through and lie over each other, near the front by the dozen: what a
 // pixel costs here it costs dozens of times, so nothing is worked out that is not asked for. (vNormal is in view space already.)
@@ -37,6 +58,7 @@ vec4 ofPicture() {
   }
   if (vTop == 0) col = mix(col, base * 0.10, vShade.z);
   col = coated(col, vCoat);
+  if (u.field.x > 0.0 && vTop != 0) col = u.field.y > 0.0 ? veiled(col, vNormal) : withLine(col, vPicture.z);
   if (vTop != 0) {
     float line = lineAt(vPicture.y - vRule, fwidth(vPicture.y)) * u.pic2.y;
     if (u.pic2.z > 0.0) {

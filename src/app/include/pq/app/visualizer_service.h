@@ -69,7 +69,7 @@ class ProjectLink;
 
 // The tracks (ids, sorted) whose `out` a solo changes: silenced by it, or a sum that misses something it silences (a group
 // of which only some members sound, a return, what hears one of those by a cable). Empty: nothing is soloed.
-std::vector<uint32_t> tracksChangedBySolo(const doc::Project& p);
+std::vector<uint32_t> tracksChangedBySolo(const doc::Project& p, const std::vector<doc::TrackId>* soloed = nullptr);
 
 class VisualizerService final : public views::VisualizerPort, private SourceWatch {
 public:
@@ -121,6 +121,7 @@ private:
   struct Row;
   struct Sum;
   void onEdit(const doc::StoreEvent& e) override;
+  void onListen() override { onEdit({doc::StoreEventKind::Dispatch, doc_, doc_, doc::ChangeSet{}}); }
   void onEngine() override;
   void onPlugins(std::span<const doc::DeviceId> devices) override;
   void onTurn() override { pump(); }

@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "edit_common.h"
+#include "pq/document/audibility.h"
 #include "pq/document/edit_tracks.h"
 
 namespace pq::doc::ops {
@@ -51,22 +52,10 @@ EditResult toggleTracksMute(const Project& p, std::span<const TrackId> tracks) {
   return setTracksMute(p, sel, anyOn);
 }
 
-EditResult soloTrack(const Project& p, TrackId track, bool additive) {
-  const Track* t = findTrackPtr(p, track);
-  if (!t) return notFound("track not found");
-  if (t->kind == TrackKind::Master) return invalid("the master track has no solo");
-  const bool on = !t->mixer.solo;
-  Edit e = makeEdit(on ? "Solo" : "Unsolo");
-  e.tracks.push_back(track);
-  batchOf(e).commands.push_back(SetTrackSolo{track, on});
-  if (on && !additive)
-    forEachTrack(p, [&](const Track& o, const Track*) {
-      if (o.id != track && o.mixer.solo) batchOf(e).commands.push_back(SetTrackSolo{o.id, false});
-    });
-  return e;
-}
+EditResult soloTrack(const Project& p, TrackId track, bool additive) { return toggleTracksSolo(p, {&track, 1}, additive); }
 
-EditResult toggleTracksSolo(const Project& p, std::span<const TrackId> tracks) {
+EditResult toggleTracksSolo(const Project& p, std::span<const TrackId> tracks, bool additive, const std::vector<TrackId>* soloed) {
+  const AudibilityOptions now{.soloed = soloed};
   std::vector<TrackId> sel;
   bool allOn = true;
   for (TrackId id : tracks) {
@@ -74,14 +63,14 @@ EditResult toggleTracksSolo(const Project& p, std::span<const TrackId> tracks) {
     if (!t) return notFound("track not found");
     if (t->kind == TrackKind::Master) continue;
     sel.push_back(id);
-    allOn = allOn && t->mixer.solo;
+    allOn = allOn && now.solo(*t);
   }
   if (sel.empty()) return invalid("the master track has no solo");
   Edit e = makeEdit(allOn ? "Unsolo" : "Solo");
   e.tracks = sel;
   forEachTrack(p, [&](const Track& o, const Track*) {
     const bool selected = std::find(sel.begin(), sel.end(), o.id) != sel.end();
-    const bool on = allOn ? o.mixer.solo && !selected : selected;
+    const bool on = selected ? !allOn : now.solo(o) && (allOn || additive);
     if (o.mixer.solo != on) batchOf(e).commands.push_back(SetTrackSolo{o.id, on});
   });
   return e;

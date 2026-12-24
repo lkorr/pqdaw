@@ -65,13 +65,16 @@ std::optional<doc::Project> sleepDocument(const doc::Snapshot& s, doc::TrackId t
 
 }  // namespace
 
-bool trackUnheard(const doc::Project& p, const doc::Track& t) {
+bool trackUnheard(const doc::Project& p, const doc::Track& t, const std::vector<doc::TrackId>* listening) {
   for (const doc::LanePtr& l : t.lanes)
     if (l->param.kind == doc::ParamKind::TrackMute) return false;
   if (t.mixer.mute) return true;
-  const doc::AudibilityMap aud = doc::computeAudibility(p);
-  const doc::TrackAudibility* a = aud.find(t.id);
-  return a != nullptr && !a->output && !a->sends;
+  const auto shut = [&](const std::vector<doc::TrackId>* soloed) {
+    const doc::AudibilityMap aud = doc::computeAudibility(p, {.soloed = soloed});
+    const doc::TrackAudibility* a = aud.find(t.id);
+    return a != nullptr && !a->output && !a->sends;
+  };
+  return shut(nullptr) && (listening == nullptr || shut(listening));
 }
 
 struct ProjectLink::Sleeper {
@@ -282,7 +285,7 @@ void ProjectLink::sleepOnChange() {
       wakeSleeper(s, true, "deleted", SleepEnd::Woken);
       continue;
     }
-    if (s.unheard && !trackUnheard(*current_, *t)) {
+    if (s.unheard && !trackUnheard(*current_, *t, listening())) {
       wakeSleeper(s, true, "heard again", SleepEnd::Edited);
       continue;
     }
@@ -398,7 +401,7 @@ void ProjectLink::pumpSleep() {
     const doc::Track* t = doc::findTrackPtr(*current_, s.track);
     if (looked && s.want) {
       const auto it = why.find(id);
-      const bool silent = t != nullptr && trackUnheard(*current_, *t);
+      const bool silent = t != nullptr && trackUnheard(*current_, *t, listening());
       const uint32_t w = it == why.end() ? kNone : silent ? it->second.first & kNeverReasons : it->second.first;
       if (w != 0) wakeSleeper(s, (w & ~kCalmReasons) != 0, it == why.end() ? "not a track that plays" : textOf(w), SleepEnd::Woken);
       else if (s.stage == Stage::None && !s.waking && now >= s.notBefore) {

@@ -1081,8 +1081,9 @@ void BrushMask::moveTo(double tick, double hz) {
   const double oct = octOf(hz);
   if (!down_) {
     down_ = true;
-    origin_ = lo_ = hi_ = tick_ = tick;
-    oct_ = oct;
+    if (count_ == 0) origin_ = lo_ = hi_ = tick;
+    tick_ = tick, oct_ = oct;
+    lo_ = std::min(lo_, tick), hi_ = std::max(hi_, tick);
     dab(tick, oct);
     return;
   }
