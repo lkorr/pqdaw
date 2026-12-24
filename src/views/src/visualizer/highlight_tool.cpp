@@ -13,8 +13,12 @@ using namespace pq::ui;
 
 namespace {
 
-constexpr Rgba kVeil = rgba(4, 5, 9, 118), kLine = rgba(255, 255, 255, 235), kHalo = rgba(0, 0, 0, 120), kChord = rgba(255, 255, 255, 110);
+constexpr Rgba kVeil = rgba(4, 5, 9, 118), kLine = rgba(255, 255, 255, 235), kHalo = rgba(0, 0, 0, 120), kChord = rgba(255, 255, 255, 110), kRing = rgba(255, 255, 255, 190);
 constexpr float kLineW = 1.5f, kHaloW = 4.0f;
+constexpr float kRingW = 1.25f;
+constexpr double kCell = 2.0;     // device px, at most: a stroke's outline (highlight_brush.h) …
+constexpr double kCells = 8.0;    // … and so many of them to the brush's radius
+constexpr double kInside = 0.05;  // device px a stroke stays inside what is seen
 constexpr double kStripPx = 2.0;  // device px of a strip of the darkened part: the line covers its steps
 
 IRect around(float x0, float y0, float x1, float y1, float margin) noexcept {
@@ -30,6 +34,32 @@ double beginning(const PlotMap& m, double x0) noexcept { return m.land != nullpt
 void HighlightTool::changed(const IRect& part) {
   if (damage) damage(part);
   if (onShape) onShape();
+}
+
+void HighlightTool::setFind(const FindSettings& f) {
+  if (f == find_) return;
+  find_ = f;
+  if (ring_ && damage) damage({});
+  if (find_.region) ring_.reset();
+}
+
+IRect HighlightTool::ringRect(Vec2 p, const PlotMap& m) const noexcept {
+  const float r = static_cast<float>(find_.size) * m.scale;
+  return around(p.x - r, p.y - r, p.x + r, p.y + r, 3.0f * m.scale);
+}
+
+void HighlightTool::ringTo(std::optional<Vec2> p, const PlotMap& m) {
+  if (find_.region) p.reset();
+  if (ring_.has_value() == p.has_value() && (!p || (ring_->x == p->x && ring_->y == p->y))) return;
+  if (damage) {
+    if (ring_) damage(ringRect(*ring_, m));
+    if (p) damage(ringRect(*p, m));
+  }
+  ring_ = p;
+}
+
+void HighlightTool::leave() {
+  if (std::exchange(ring_, std::nullopt) && damage) damage({});
 }
 
 void HighlightTool::clear() {
@@ -67,21 +97,46 @@ void HighlightTool::lay(const PlotMap& m) {
 
 bool HighlightTool::pointer(const PointerEvent& e, const PlotMap& map) {
   if (state_ == State::Idle) {
+    if (e.type == PointerType::Move) ringTo(e.pos, map);
     if (e.type != PointerType::Down || e.button != PointerButton::Left) return false;
     press_ = e;
     from_ = at(e.pos, map);
-    state_ = State::Pressed;
+    ringTo(e.pos, map);
+    const bool size = !find_.region && (e.mods & mod::kAlt) != 0;
+    state_ = size ? State::Size : State::Pressed;
+    if (size) sizeWas_ = find_.size;
+    return true;
+  }
+  if (state_ == State::Size) {  // (the ring stays where it was taken hold of)
+    if (e.type == PointerType::Wheel || (e.type == PointerType::Up && e.button != PointerButton::Left)) return true;
+    const bool done = e.type == PointerType::Up;
+    if (done || e.type == PointerType::Move) {
+      const IRect was = ring_ ? ringRect(*ring_, map) : IRect{};
+      find_.size = std::clamp(std::round(sizeWas_ + static_cast<double>(e.pos.x - press_.pos.x) / static_cast<double>(map.scale)), PaintSettings::kMinSize, PaintSettings::kMaxSize);
+      if (damage && ring_) damage(was), damage(ringRect(*ring_, map));
+      if (done) state_ = State::Idle, ringTo(e.pos, map);
+      if (onFind) onFind(find_, done);
+    }
     return true;
   }
   if (e.type == PointerType::Move) {
+    ringTo(e.pos, map);
     if (state_ == State::Pressed) {
       if (std::hypot(e.pos.x - press_.pos.x, e.pos.y - press_.pos.y) < kSlop * map.scale) return true;
       before_ = shape_;
-      const bool box = (press_.mods & mod::kShift) != 0;
-      state_ = box ? State::Box : has() && shape_.contains(from_) ? State::Move : State::Loop;
+      const bool shift = (press_.mods & mod::kShift) != 0, box = shift && find_.region;
+      state_ = !find_.region ? State::Paint : box ? State::Box : has() && shape_.contains(from_) ? State::Move : State::Loop;
+      adds_ = shift && has();
       if (onStart) onStart();
       runs_ = round_ = map.land != nullptr;
-      if (state_ == State::Move) {
+      if (state_ == State::Paint) {
+        radius_ = find_.size * static_cast<double>(map.scale);
+        perX_ = 1.0 / map.ticksPerPx, perRow_ = map.rect.h / (map.row1 - map.row0);
+        stroke_.begin(std::min(kCell * static_cast<double>(map.scale), radius_ / kCells), perX_, perRow_);
+        if (adds_) stroke_.add(before_);
+        run_ = map.run;
+        paintTo(from_, map);
+      } else if (state_ == State::Move) {
         if (runs_) {
           const LandTime::Stretch on = map.land->at(from_.x - map.landBy);
           round_ = shape_.goesRound() || (shape_.bounds().x0 >= on.from + map.landBy && shape_.bounds().x1 <= on.to + map.landBy);
@@ -102,12 +157,13 @@ bool HighlightTool::pointer(const PointerEvent& e, const PlotMap& map) {
   }
   if (e.type == PointerType::Up && e.button == PointerButton::Left) {
     const State was = std::exchange(state_, State::Idle);
+    ringTo(e.pos, map);
     if (was == State::Pressed) {
       if (onClick) onClick(press_, from_);
       return true;
     }
     const float least = kLeast * map.scale;
-    if (was != State::Move && !(shape_.area() / map.ticksPerPx * map.rect.h / (map.row1 - map.row0) >= static_cast<double>(least * least))) {
+    if (was != State::Move && was != State::Paint && !(shape_.area() / map.ticksPerPx * map.rect.h / (map.row1 - map.row0) >= static_cast<double>(least * least))) {
       const HighlightShape::Bounds b = (runs_ ? drawn_ : shape_).bounds();
       const double wide = (b.x1 - b.x0) / map.ticksPerPx, high = (b.row1 - b.row0) / (map.row1 - map.row0) * map.rect.h;
       shape_ = before_;  // (a line there and back)
@@ -119,11 +175,44 @@ bool HighlightTool::pointer(const PointerEvent& e, const PlotMap& map) {
     if (onDone) onDone();
     return true;
   }
-  return e.type != PointerType::Wheel;
+  return e.type != PointerType::Wheel || state_ == State::Paint;  // (a stroke has one brush, and one place)
+}
+
+// On to p with the brush; from the last place to there too, unless the song jumped between the two.
+void HighlightTool::paintTo(HighlightPoint p, const PlotMap& map) {
+  // What is seen, and no further than there is something.
+  BrushOutline::Limits in;
+  in.x0 = std::max(map.tickAt(static_cast<float>(map.rect.x)), beginning(map, x0_)) * perX_;
+  in.x1 = std::min(map.tickAt(static_cast<float>(map.rect.right())), x1_) * perX_ - kInside;
+  in.y0 = std::max(map.row0, 0.0) * perRow_, in.y1 = std::min(map.row1, static_cast<double>(kRows)) * perRow_;
+  const HighlightPoint a = std::exchange(run_, map.run) == map.run ? from_ : p;
+  from_ = p;
+  if (adds_ && runs_) {  // into what is there, which has the song's ticks: every pass of the loop that is gone over by itself
+    const double r = radius_ / perX_ + map.ticksPerPx;
+    map.land->each(std::min(a.x, p.x) - r - map.landBy, std::max(a.x, p.x) + r - map.landBy, [&](const LandTime::Stretch& s) {
+      const LandTime::Stretch whole = map.land->at(s.from);
+      const double by = s.by - map.landBy;
+      BrushOutline::Limits part = in;
+      part.x0 = std::max(in.x0 + by * perX_, whole.song(whole.from) * perX_), part.x1 = std::min(in.x1 + by * perX_, whole.song(whole.to) * perX_);
+      stroke_.add({a.x + by, a.row}, {p.x + by, p.row}, radius_, part);
+    });
+  } else {
+    stroke_.add(a, p, radius_, in);
+  }
+  const std::optional<BrushOutline::Box> part = stroke_.changed();
+  const bool lies = runs_ && !adds_;  // … in the ticks of the gesture
+  stroke_.outlines(lies ? drawn_ : shape_);
+  if (lies) lay(map);
+  if (runs_ || !part) return changed({});
+  changed(around(map.xOf(part->x0 / perX_), map.yOf(part->y1 / perRow_), map.xOf(part->x1 / perX_), map.yOf(part->y0 / perRow_), kHaloW * map.scale));
 }
 
 void HighlightTool::drag(const PointerEvent& e, const PlotMap& map) {
   const HighlightPoint p = at(e.pos, map);
+  if (state_ == State::Paint) {
+    if (p != from_) paintTo(p, map);
+    return;
+  }
   auto px = [&](const HighlightPoint& h) { return Vec2{map.xOf(h.x), map.yOf(h.row)}; };
   const float margin = kHaloW * map.scale;
   if (runs_) {  // (all of the turned picture is drawn again)
@@ -180,6 +269,13 @@ void HighlightTool::drag(const PointerEvent& e, const PlotMap& map) {
 
 bool HighlightTool::cancel() {
   if (state_ == State::Idle) return false;
+  if (state_ == State::Size) {
+    state_ = State::Idle;
+    find_.size = sizeWas_;
+    if (damage) damage({});
+    if (onFind) onFind(find_, true);
+    return true;
+  }
   if (std::exchange(state_, State::Idle) != State::Pressed) {
     shape_ = before_;
     changed({});
@@ -188,13 +284,22 @@ bool HighlightTool::cancel() {
 }
 
 Cursor HighlightTool::cursorAt(Vec2 p, const PlotMap& map) const {
-  if (state_ == State::Loop || state_ == State::Box) return Cursor::Crosshair;
+  if (state_ == State::Loop || state_ == State::Box || !find_.region) return Cursor::Crosshair;
   return state_ == State::Move || (has() && shape_.contains({map.tickAt(p.x), map.rowAt(p.y)})) ? Cursor::Move : Cursor::Arrow;
 }
 
 void HighlightTool::lines(const PlotMap& map, const std::function<void(const Line&)>& line) const {
-  if (!drawing() || shape_.points().size() < 2) return;
   std::vector<Vec2> way;
+  if (ringed()) {
+    constexpr int kPoints = 72;
+    const float r = static_cast<float>(find_.size) * map.scale;
+    for (int i = 0; i <= kPoints; ++i) {
+      const float a = 6.2831853f * static_cast<float>(i) / kPoints;
+      way.push_back({ring_->x + r * std::cos(a), ring_->y + r * std::sin(a)});
+    }
+    line({way, kRing, kRingW * map.scale, true});
+  }
+  if (!drawing() || state_ == State::Paint || shape_.points().size() < 2) return;  // (edge())
   // (In a loop each time as it was drawn: the picture cuts it off where the loop ends, and has the rest where it begins.)
   shape_.rounds([&](double earlier) {
     way.clear();
@@ -209,9 +314,46 @@ void HighlightTool::lines(const PlotMap& map, const std::function<void(const Lin
   });
 }
 
+void HighlightTool::edge(const PlotMap& map, const std::function<void(const Line&)>& line) const {
+  if (!shows()) return;
+  std::vector<Vec2> way;
+  shape_.rounds([&](double earlier) {
+    shape_.drawn([&](std::span<const HighlightPoint> points) {
+      const size_t n = points.size();
+      if (n < 3) return;
+      // One that was added to over a seam lies on both sides of it, cut off there: next to each other there is no edge between the two.
+      const auto onSeam = [&](size_t i) {
+        const double a = points[i].x - earlier, b = points[(i + 1) % n].x - earlier, close = 0.5 * map.ticksPerPx;
+        return (std::fabs(a - map.begins) < close && std::fabs(b - map.begins) < close) || (std::fabs(a - map.ends) < close && std::fabs(b - map.ends) < close);
+      };
+      size_t from = 0;
+      while (from < n && !onSeam(from)) ++from;
+      from = from == n ? 0 : from + 1;
+      way.clear();
+      for (size_t k = 0; k <= n; ++k) {
+        const size_t i = (from + k) % n;
+        way.push_back({map.xOf(points[i].x - earlier), map.yOf(points[i].row)});
+        if (k < n && !onSeam(i)) continue;
+        if (way.size() > 1) line({way, kLine, kLineW * map.scale, true});
+        way.clear();
+      }
+    });
+  });
+}
+
 void HighlightTool::paint(PaintContext& ctx, const PlotMap& map) {
   const IRect c = intersect(map.rect, ctx.clip);
-  if (c.empty() || shape_.points().empty()) return;
+  if (c.empty()) return;
+  if (!shape_.points().empty()) paintShape(ctx, map, c);
+  if (!ringed()) return;
+  const float r = static_cast<float>(find_.size) * map.scale, w = std::max(1.0f, map.scale);
+  ctx.dl.pushClip(c.toRect());
+  ctx.dl.addCircleStroke(*ring_, r, kHalo, 3.0f * w);
+  ctx.dl.addCircleStroke(*ring_, r, kRing, kRingW * w);
+  ctx.dl.popClip();
+}
+
+void HighlightTool::paintShape(PaintContext& ctx, const PlotMap& map, const IRect& c) {
   DrawList& dl = ctx.dl;
   dl.pushClip(c.toRect());
   const Rect f = c.toRect();
@@ -244,18 +386,21 @@ void HighlightTool::paint(PaintContext& ctx, const PlotMap& map) {
     dark(done, f.y0, f.x1, f.y1);
   }
   shape_.outlines([&](std::span<const HighlightPoint> points) {
+    if (points.size() < 2) return;
     line_.clear();
-    for (const HighlightPoint& p : points) line_.push_back({map.xOf(p.x), map.yOf(p.row)});
-    if (line_.size() < 2) return;
+    const Vec2 first{map.xOf(points.front().x), map.yOf(points.front().row)}, last{map.xOf(points.back().x), map.yOf(points.back().row)}, middle{0.5f * (first.x + last.x), 0.5f * (first.y + last.y)};
     const bool open = state_ == State::Loop && !shape_.goesRound();
-    if (open) {
-      const Vec2 close[2] = {line_.back(), line_.front()};
-      if (close[0].x != close[1].x || close[0].y != close[1].y) strokePolyline(dl, close, kChord, std::max(1.0f, map.scale));
-    } else {
-      line_.push_back(line_.front());
+    // (Closed, it begins in the middle of a side: at a point the join would be missing, and where an outline begins is another point with
+    // every piece that is painted.)
+    if (!open) line_.push_back(middle);
+    for (const HighlightPoint& p : points) line_.push_back({map.xOf(p.x), map.yOf(p.row)});
+    if (!open) line_.push_back(middle);
+    if (const Vec2 close[2] = {last, first}; open && (last.x != first.x || last.y != first.y)) strokePolyline(dl, close, kChord, std::max(1.0f, map.scale));
+    // (Not strokePolyline: how that joins all of a line changes with its first sharp corner, and only what is near the new piece is drawn again.)
+    for (const auto& [colour, wide] : {std::pair{kHalo, kHaloW}, std::pair{kLine, kLineW}}) {
+      colours_.assign(line_.size(), colour);
+      smoothPolylineCols(dl, line_.data(), colours_.data(), static_cast<uint32_t>(line_.size()), wide * map.scale);
     }
-    strokePolyline(dl, line_, kHalo, kHaloW * map.scale);
-    strokePolyline(dl, line_, kLine, kLineW * map.scale);
   });
   dl.popClip();
 }

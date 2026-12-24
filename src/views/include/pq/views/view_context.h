@@ -348,6 +348,8 @@ struct ViewPrefs {
   bool visualizerSoloShows = false;                      // VS.19: a solo made in the highlight's card is seen too, not only heard
   bool visualizerPlane = true;                           // VS.25: the EQ as a plane over the land
   bool visualizerFollow = true;                          // VS.33: it shows what is selected in the arrangement
+  bool visualizerFindRegion = false;                     // VS.39: Find draws a loop or a box; else it has a brush
+  uint8_t visualizerFindSize = 24;                       // … of this radius, px
   float visualizerLineDb = 12.0f, visualizerLineWidth = 0.5f;  // VS.4: its EQ tools' strength and width (octaves)
   VisualizerResponse visualizerResponse;  // VS.3
   // TH.1 (Preferences → Display → Look → Theme): the chrome theme's preset id (pq/ui/theme.h themePresets; "slate" is

@@ -32,7 +32,7 @@ void side(std::span<const HighlightPoint> in, double edge, bool before, std::vec
 // ---- the shape -----------------------------------------------------------------------------------------------------------
 
 void HighlightShape::clear() {
-  points_.clear();
+  points_.clear(), apart_.clear();
   box_ = false;
   start_ = end_ = 0.0;
   measure();
@@ -42,7 +42,7 @@ void HighlightShape::box(HighlightPoint a, HighlightPoint b) {
   box_ = true;
   start_ = end_ = 0.0;
   const double x0 = std::min(a.x, b.x), x1 = std::max(a.x, b.x), r0 = std::min(a.row, b.row), r1 = std::max(a.row, b.row);
-  points_.assign({{x0, r0}, {x1, r0}, {x1, r1}, {x0, r1}});
+  points_.assign({{x0, r0}, {x1, r0}, {x1, r1}, {x0, r1}}), apart_.clear();
   measure();
 }
 
@@ -50,7 +50,14 @@ void HighlightShape::begin(HighlightPoint p) {
   box_ = false;
   start_ = end_ = 0.0;
   step_ = kStepPx;
-  points_.assign(1, p);
+  points_.assign(1, p), apart_.clear();
+  measure();
+}
+
+void HighlightShape::set(std::span<const HighlightPoint> points, std::span<const size_t> ends) {
+  box_ = false;
+  start_ = end_ = 0.0;
+  points_.assign(points.begin(), points.end()), apart_.assign(ends.begin(), ends.end());
   measure();
 }
 
@@ -93,10 +100,10 @@ void HighlightShape::unroll(HighlightPoint at) {
 }
 
 void HighlightShape::measure() {
-  parts_.clear(), ends_.clear();
-  twice_ = false, rounds_ = 0;
+  parts_.clear(), ends_.clear(), times_.clear();
+  rounds_ = 0;
   if (points_.empty()) {
-    bounds_ = {}, times_ = {};
+    bounds_ = {}, times_.push_back({});
     begins_ = finishes_ = 0.0;
     return;
   }
@@ -106,9 +113,22 @@ void HighlightShape::measure() {
     bounds_.row0 = std::min(bounds_.row0, p.row), bounds_.row1 = std::max(bounds_.row1, p.row);
   }
   begins_ = bounds_.x0, finishes_ = bounds_.x1;
-  times_[0] = {bounds_.x0, bounds_.x1};
+  // The stretches of time of all the outlines there are, those that touch each other as one.
+  const auto together = [&] {
+    outlines([&](std::span<const HighlightPoint> points) {
+      if (points.empty()) return;
+      const auto [a, b] = std::minmax_element(points.begin(), points.end(), [](const HighlightPoint& p, const HighlightPoint& q) { return p.x < q.x; });
+      times_.push_back({a->x, b->x});
+    });
+    std::sort(times_.begin(), times_.end(), [](const Time& a, const Time& b) { return a.x0 < b.x0; });
+    size_t n = 0;
+    for (const Time& t : times_)
+      if (n > 0 && t.x0 <= times_[n - 1].x1) times_[n - 1].x1 = std::max(times_[n - 1].x1, t.x1);
+      else times_[n++] = t;
+    times_.resize(n);
+  };
   const double length = end_ - start_, over = bounds_.x1 - end_;
-  if (!(length > 0.0) || !(over > 0.0)) return;
+  if (!(length > 0.0) || !(over > 0.0)) return together();
   // The song as it was drawn, one round after the other: up to the end, then the loop as often as it was gone round.
   std::vector<HighlightPoint> after, round;
   const auto put = [&](const std::vector<HighlightPoint>& part, double back) {
@@ -116,23 +136,30 @@ void HighlightShape::measure() {
     for (const HighlightPoint& p : part) parts_.push_back({p.x - back, p.row});
     ends_.push_back(parts_.size());
   };
-  side(points_, end_, true, round);
-  put(round, 0.0);
-  side(points_, end_, false, after);
   rounds_ = static_cast<int>(std::min(static_cast<double>(kMostRounds), std::ceil(over / length)));
-  for (int k = 1; k <= rounds_; ++k) {
-    side(after, end_ + k * length, true, round);
-    put(round, k * length);
-    if (k == rounds_) break;
-    round.swap(after);
-    side(round, end_ + k * length, false, after);
-  }
-  if (ends_.empty()) ends_.push_back(0);  // (a line, or a point: nothing is in it yet)
+  drawn([&](std::span<const HighlightPoint> points) {
+    side(points, end_, true, round);
+    put(round, 0.0);
+    side(points, end_, false, after);
+    for (int k = 1; k <= rounds_; ++k) {
+      side(after, end_ + k * length, true, round);
+      put(round, k * length);
+      if (k == rounds_) break;
+      round.swap(after);
+      side(round, end_ + k * length, false, after);
+    }
+  });
   finishes_ = end_ + over - rounds_ * length;
-  const double to = start_ + std::min(over, length);
-  twice_ = bounds_.x0 > to;
-  bounds_.x0 = std::min(bounds_.x0, start_), bounds_.x1 = end_;
-  times_ = {Time{twice_ ? begins_ : bounds_.x0, end_}, Time{start_, to}};
+  if (ends_.empty()) {  // (a line, or a point: nothing is in it yet)
+    ends_.push_back(0);
+    times_ = {Time{begins_, end_}, Time{start_, start_ + std::min(over, length)}};
+  } else {
+    together();
+  }
+  bounds_.x0 = times_.front().x0, bounds_.x1 = times_.front().x1;
+  for (const Time& t : times_) bounds_.x0 = std::min(bounds_.x0, t.x0), bounds_.x1 = std::max(bounds_.x1, t.x1);
+  // (As it was drawn: from where it begins on, then from the loop's beginning.)
+  std::rotate(times_.begin(), std::find_if(times_.begin(), times_.end(), [&](const Time& t) { return t.x1 >= begins_; }), times_.end());
 }
 
 bool HighlightShape::contains(HighlightPoint p) const noexcept {
@@ -158,19 +185,14 @@ double HighlightShape::area() const {
   return sum;
 }
 
-void HighlightShape::cut(Cut along, double from, double h, double lo, double hi, std::vector<Stretch>& out) const {
-  out.clear();
-  if (empty() || !(h > 0.0)) return;
+// What is inside along the lines at(k), one for each strip of width `h` from k0 on, in [u0, u1]: put(k, lo, hi), ordered. at(k) is in its strip.
+template <class At, class Put>
+void HighlightShape::across(Cut along, double from, double h, double u0, double u1, At&& at, Put&& put) const {
   const bool x = along == Cut::X;
-  const double u0 = std::max(lo, x ? bounds_.x0 : bounds_.row0), u1 = std::min(hi, x ? bounds_.x1 : bounds_.row1);
-  if (!(u1 > u0)) return;
   const double k0 = std::floor((u0 - from) / h);
   const auto n = static_cast<int64_t>(std::ceil((u1 - from) / h) - k0);
   if (n <= 0 || n > (int64_t{1} << 20)) return;
-  auto start = [&](int64_t k) { return std::max(u0, from + (k0 + static_cast<double>(k)) * h); };
-  auto end = [&](int64_t k) { return std::min(u1, from + (k0 + static_cast<double>(k) + 1.0) * h); };
-  auto middle = [&](int64_t k) { return 0.5 * (start(k) + end(k)); };
-  // Every edge with the middle lines it crosses, twice: counted, then put into their strips' places.
+  // Every edge with the lines it crosses, twice: counted, then put into their places.
   auto edges = [&](auto&& f) {
     outlines([&](std::span<const HighlightPoint> points) {
       for (size_t i = 0; i < points.size(); ++i) {
@@ -182,7 +204,7 @@ void HighlightShape::cut(Cut along, double from, double h, double lo, double hi,
         const auto last = std::clamp<int64_t>(static_cast<int64_t>(std::floor((b - from) / h) - k0), 0, n - 1);
         const double slope = (qv - pv) / (qu - pu);
         for (int64_t k = first; k <= last; ++k)
-          if (const double m = middle(k); m >= a && m < b) f(static_cast<size_t>(k), pv + (m - pu) * slope, qu > pu ? 1 : -1);
+          if (const double m = at(k0 + static_cast<double>(k)); m >= a && m < b) f(static_cast<size_t>(k), pv + (m - pu) * slope, qu > pu ? 1 : -1);
       }
     });
   };
@@ -200,12 +222,57 @@ void HighlightShape::cut(Cut along, double from, double h, double lo, double hi,
     for (const Crossing& i : c) {
       if (winding == 0) open = i.at;
       winding += i.way;
-      if (winding == 0 && i.at > open) out.push_back({static_cast<int64_t>(k0) + k, start(k), end(k), open, i.at});
+      if (winding == 0 && i.at > open) put(k0 + static_cast<double>(k), open, i.at);
     }
   }
 }
 
+void HighlightShape::cut(Cut along, double from, double h, double lo, double hi, std::vector<Stretch>& out) const {
+  out.clear();
+  if (empty() || !(h > 0.0)) return;
+  const bool x = along == Cut::X;
+  const double u0 = std::max(lo, x ? bounds_.x0 : bounds_.row0), u1 = std::min(hi, x ? bounds_.x1 : bounds_.row1);
+  if (!(u1 > u0)) return;
+  const auto start = [&](double k) { return std::max(u0, from + k * h); };
+  const auto end = [&](double k) { return std::min(u1, from + (k + 1.0) * h); };
+  across(along, from, h, u0, u1, [&](double k) { return 0.5 * (start(k) + end(k)); }, [&](double k, double a, double b) { out.push_back({static_cast<int64_t>(k), start(k), end(k), a, b}); });
+}
+
+void HighlightShape::lines(Cut along, double h, std::vector<Stretch>& out) const {
+  out.clear();
+  if (empty() || !(h > 0.0)) return;
+  const bool x = along == Cut::X;
+  across(along, -0.5 * h, h, x ? bounds_.x0 : bounds_.row0, x ? bounds_.x1 : bounds_.row1, [&](double k) { return k * h; }, [&](double k, double a, double b) { out.push_back({static_cast<int64_t>(k), k * h, k * h, a, b}); });
+}
+
 // ---- the spectrogram -----------------------------------------------------------------------------------------------------
+
+namespace {
+
+// The strips [first, first + n) in `s`, joined where each of them has as many stretches as the others: as high as they are on average.
+template <class Put>
+void joined(std::span<const HighlightShape::Stretch> s, int64_t first, int64_t n, const Put& put) {
+  if (s.empty()) return;
+  const auto strips = static_cast<size_t>(n);
+  const size_t each = s.size() / strips;
+  bool even = each > 0 && s.size() == each * strips;
+  for (size_t i = 0; even && i < s.size(); ++i) even = s[i].strip == first + static_cast<int64_t>(i / each);
+  if (even || n == 1) {
+    const size_t rows = even ? each : s.size();
+    for (size_t k = 0; k < rows; ++k) {
+      double lo = 0.0, hi = 0.0;
+      for (size_t i = k; i < s.size(); i += rows) lo += s[i].lo, hi += s[i].hi;
+      const double count = static_cast<double>(s.size() / rows);
+      put(s.front().a, s.back().b, lo / count, hi / count);
+    }
+    return;
+  }
+  const auto half = static_cast<size_t>(std::partition_point(s.begin(), s.end(), [&](const HighlightShape::Stretch& i) { return i.strip < first + n / 2; }) - s.begin());
+  joined(s.first(half), first, n / 2, put);
+  joined(s.subspan(half), first + n / 2, n / 2, put);
+}
+
+}  // namespace
 
 void regions(const HighlightShape& shape, std::vector<PrintStore::Region>& out, std::vector<HighlightShape::Stretch>& scratch) {
   out.clear();
@@ -217,16 +284,22 @@ void regions(const HighlightShape& shape, std::vector<PrintStore::Region>& out, 
     r.fLo = dsp::sourceRowHz(static_cast<float>(row0)), r.fHi = dsp::sourceRowHz(static_cast<float>(row1));
     if (r.to > r.from && r.fHi > r.fLo) out.push_back(r);
   };
-  double all = 0.0, columns = 1.0;
-  for (const HighlightShape::Time& t : shape.times()) all += t.x1 - t.x0;
-  while (all / (columns * kColumn) > kStrips) columns *= 2.0;
+  double time = 0.0, columns = 1.0;
+  for (const HighlightShape::Time& t : shape.times()) time += t.x1 - t.x0;
+  while (time / (columns * kColumn) > kStrips) columns *= 2.0;
   for (const HighlightShape::Time& t : shape.times()) {
     if (shape.isBox()) {
       put(t.x0, t.x1, b.row0, b.row1);
       continue;
     }
-    shape.cut(HighlightShape::Cut::X, 0.0, columns * kColumn, t.x0, t.x1, scratch);
-    for (const HighlightShape::Stretch& s : scratch) put(s.a, s.b, s.lo, s.hi);
+    const auto finer = std::min(static_cast<int64_t>(columns), kFiner);
+    shape.cut(HighlightShape::Cut::X, 0.0, columns / static_cast<double>(finer) * kColumn, t.x0, t.x1, scratch);
+    const std::span<const HighlightShape::Stretch> all = scratch;
+    for (size_t i = 0, end = 0; i < all.size(); i = end) {
+      const int64_t first = all[i].strip - ((all[i].strip % finer) + finer) % finer;
+      while (end < all.size() && all[end].strip < first + finer) ++end;
+      joined(all.subspan(i, end - i), first, finer, put);
+    }
   }
 }
 

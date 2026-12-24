@@ -15,7 +15,7 @@ using namespace pq::ui;
 namespace {
 constexpr const char* kNames[3] = {"Find", "EQ Line", "EQ Brush"};
 constexpr const char* kHelp[3] = {
-    "The pointer finds: click to set where playback starts, draw a loop around a sound to read which tracks are in it.",
+    "The pointer finds: click to set where playback starts, paint over a sound to read which tracks are in it, or draw around it with Region.",
     ("Click in the spectrogram to cut or boost that frequency over the whole song. Drag a line to move it, turn the wheel over it to make it "
      "wider or narrower, right-click to remove it. The lines are the bands of the EQ that is named beside the tools."),
     "Paint in the spectrogram to cut or boost a sound where and when it is. The strokes are automation of the EQ that is named beside the tools."};
@@ -30,6 +30,7 @@ struct Wide {
   float gap, chip, mode[2], side[2], strength, width, size, softness, thresholdName, threshold, listensTo;
 };
 constexpr float kStrengthName = 50.0f, kSlider = 96.0f, kDb = 54.0f, kWidthName = 34.0f, kSizeName = 26.0f, kSoftnessName = 48.0f;
+constexpr float kFindBrush = 42.0f, kFindRegion = 48.0f, kFindControls = kFindBrush + 1.0f + kFindRegion + 14.0f + kSizeName + 2.0f + 48.0f;
 constexpr Wide kNamed{14.0f, 150.0f, {46.0f, 58.0f}, {38.0f, 44.0f}, kStrengthName + 2.0f + kSlider + 6.0f + kDb, 58.0f, 48.0f, 48.0f, 54.0f, 58.0f, 96.0f};
 constexpr Wide kBare{6.0f, 118.0f, {42.0f, 54.0f}, {33.0f, 40.0f}, 56.0f, 52.0f, 42.0f, 42.0f, 18.0f, 54.0f, 96.0f};
 float modes(const Wide& w, bool dynamic) { return dynamic ? w.mode[0] + 1.0f + w.mode[1] + w.gap : 0.0f; }
@@ -147,6 +148,38 @@ ToolStrip::ToolStrip() : Widget("tools") {
   listensTo_->onOpen = [this](Vec2 at) {
     if (listens_ && onListensTo) onListensTo(at);
   };
+  // Find's own.
+  auto way = [&](const char* name, const char* text, bool region, const char* help) {
+    Toggle& t = add<Toggle>(name, text, ToggleStyle::Accent, find_.region == region);
+    t.setFocusable(false);
+    t.setInfo(text, help);
+    t.onToggle = [this, region](bool) {
+      const bool other = std::exchange(find_.region, region) != region;
+      show();
+      if (other && onFind) onFind(Phase::Change), onFind(Phase::End);
+    };
+    return &t;
+  };
+  findBrush_ = way("find-brush", "Brush", false,
+                   "Paint over a sound to read which tracks are in it. Every drag paints anew; hold Shift to add to what is there. Alt + drag changes the brush's size.");
+  findRegion_ = way("find-region", "Region", true, "Draw a loop around a sound to read which tracks are in it, or hold Shift and drag a box. A drag inside it moves it.");
+  findSizeName_ = label("find-size-name", "Size");
+  findSize_ = &add<DragBox>("find-size", spec(PaintSettings::kMinSize, PaintSettings::kMaxSize, find_.size, 1.0, 200.0, 0, "px"));
+  findSize_->setInfo("Size", "The radius of the brush that finds, on the screen. Alt + drag in the picture changes it too.");
+  findSize_->onGestureBegin = [this] {
+    if (onFind) onFind(Phase::Begin);
+  };
+  findSize_->onChange = [this](double v) {
+    find_.size = std::round(v);
+    if (onFind) onFind(Phase::Change);
+  };
+  findSize_->onGestureEnd = [this] {
+    if (onFind) onFind(Phase::End);
+  };
+  findSize_->onGestureCancel = [this] {
+    find_.size = std::round(findSize_->value());
+    if (onFind) onFind(Phase::Cancel);
+  };
   wire(*threshold_, &PaintSettings::threshold, 1.0);
   wire(*strength_, &PaintSettings::strength, 1.0);
   wire(*strengthBox_, &PaintSettings::strength, 1.0);
@@ -250,6 +283,14 @@ void ToolStrip::setSettings(const PaintSettings& s) {
   show();
 }
 
+void ToolStrip::setFind(const FindSettings& f) {
+  FindSettings to = f;
+  to.size = std::clamp(std::round(f.size), PaintSettings::kMinSize, PaintSettings::kMaxSize);
+  if (to == find_) return;
+  find_ = to;
+  show();
+}
+
 void ToolStrip::show() {
   const bool line = mode_ == PlotMode::EqLine, brush = mode_ == PlotMode::EqBrush, eq = line || brush;
   for (size_t i = 0; i < 3; ++i) {
@@ -282,6 +323,10 @@ void ToolStrip::show() {
   const bool listening = eq && dynamicOffered_ && settings_.dynamic && hasGain_;
   for (Widget* w : {static_cast<Widget*>(thresholdName_), static_cast<Widget*>(thresholdShort_), static_cast<Widget*>(threshold_), static_cast<Widget*>(listensTo_)}) w->setVisible(listening);
   threshold_->setEnabled(answers_), listensTo_->setEnabled(listens_);
+  findBrush_->setOn(!find_.region), findRegion_->setOn(find_.region);
+  findSize_->setValue(find_.size);
+  findBrush_->setVisible(!eq), findRegion_->setVisible(!eq);
+  findSizeName_->setVisible(!eq && !find_.region), findSize_->setVisible(!eq && !find_.region);
   if (!roomForDynamic_) fitRoom();  // (it can take a row more)
   invalidateArrange();
 }
@@ -302,8 +347,14 @@ ToolStrip::Fit ToolStrip::fitOf(float width) const noexcept {
   return f;
 }
 
+bool ToolStrip::findBelow(float width) const noexcept {
+  const float tools = kFind + (offered_[1] ? kBetween + kLine : 0.0f) + (offered_[2] ? kBetween + kBrush : 0.0f);
+  return tools + kNamed.gap + kNamed.chip + kNamed.gap + kFindControls > width - free_;
+}
+
 int32_t ToolStrip::heightFor(int32_t width, float scale) const noexcept {
-  const int rows = mode_ == PlotMode::Find ? 1 : fitOf(static_cast<float>(width) / scale).rows();
+  const float wide = static_cast<float>(width) / scale;
+  const int rows = mode_ == PlotMode::Find ? 1 + findBelow(wide) : fitOf(wide).rows();
   return rows * static_cast<int32_t>(std::lround(kH * scale));
 }
 
@@ -329,7 +380,11 @@ void ToolStrip::arrange(LayoutPass& pass) {
   x += lead.gap - kBetween;
   put(*eq_, lead.chip, lead.gap);
   if (!eq_->visible()) x += lead.chip + lead.gap;  // (its place in the row is kept also while there is none)
-  if (fit.below) x = 0.0f, y += row;
+  if (mode_ == PlotMode::Find ? findBelow(static_cast<float>(r.w) / pass.scale()) : fit.below) x = 0.0f, y += row;
+  put(*findBrush_, kFindBrush, 1.0f);
+  put(*findRegion_, kFindRegion, kNamed.gap);
+  put(*findSizeName_, kSizeName, 2.0f);
+  put(*findSize_, 48.0f, 0.0f);
   put(*static_, w.mode[0], 1.0f);
   put(*dynamic_, w.mode[1], w.gap);
   put(*cut_, w.side[0], 1.0f);

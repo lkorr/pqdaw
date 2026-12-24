@@ -380,7 +380,8 @@ TEST_CASE("VS.13 window: there is no room for the stereo image: its button says 
   CHECK(high > static_cast<int32_t>(VisualizerWindow::kMinH));
   s.press("find");
   s.d.tree().layoutNow();
-  CHECK(s.w->rect().h == static_cast<int32_t>(VisualizerWindow::kMinH));
+  // (It was the least height there is. VS.39: Find has controls of its own, in so narrow a window in a second row; a dynamic line has three.)
+  CHECK(s.w->rect().h == std::max(static_cast<int32_t>(VisualizerWindow::kMinH), high - static_cast<int32_t>(visualizer::ToolStrip::kH)));
   s.press("eq-line");
   s.d.tree().layoutNow();
   CHECK(s.w->rect().h == high);

@@ -58,7 +58,7 @@ void HighlightMeasure::begin(const HighlightShape& shape) {
   }
   ticks_ = std::max(1.0, ticks_);
   // VS.15: what goes into a sum that is heard later lies that much earlier.
-  if (const double middle = 0.5 * (shape.times()[0].x0 + shape.times()[0].x1); !weights_.late().none()) {
+  if (const double middle = 0.5 * (shape.time().x0 + shape.time().x1); !weights_.late().none()) {
     const int64_t early = std::llround((middle - weights_.late().lane(middle)) / kColumn);
     for (GridColumns& span : spans_) span = {std::max<int64_t>(0, span.c0 - early), std::max<int64_t>(0, span.c1 - early)};
     for (PrintStore::Region& r : regions_) r.from -= early * PrintStore::kColumnTicks, r.to -= early * PrintStore::kColumnTicks;
@@ -79,13 +79,13 @@ bool HighlightMeasure::step() {
     SourceShare s;
     s.source = static_cast<uint32_t>(next_);
     s.power = energy(view, next_) / ticks_;
-    float missing = 0.0f, outdated = 0.0f;
+    float missing = 0.0f, gaveUp = 0.0f, outdated = 0.0f;
     for (const GridColumns& span : spans_) {
       coverage(view, sources_[next_].source, sources_[next_].revision, span.c0, span.c1, s, sources_[next_].still.get());
       const float part = columns_ > 0 ? static_cast<float>(static_cast<double>(span.c1 - span.c0) / static_cast<double>(columns_)) : 0.0f;
-      missing += part * s.missing, outdated += part * s.outdated;
+      missing += part * s.missing, gaveUp += part * s.gaveUp, outdated += part * s.outdated;
     }
-    s.missing = missing, s.outdated = outdated;
+    s.missing = missing, s.gaveUp = gaveUp, s.outdated = outdated;
     building_.rows.push_back(s);
   }
   if (next_ < sources_.size()) return false;

@@ -69,7 +69,7 @@ public:
             "Faded parts under a yellow line are older than the track's last edit, hatched parts have not been played yet, or so much was played since "
             "that they had to be forgotten: play them again. Point at a sound "
             "to read whose it is. Click to set where playback "
-            "starts. Draw a loop around a sound, or hold Shift and drag a box, to read which tracks are in it. Ctrl+wheel zooms in time, Ctrl+Alt+wheel in frequency; Shift+wheel and wheel scroll. "
+            "starts. Paint over a sound to read which tracks are in it: Shift adds, Alt + drag changes the brush's size, Region draws around it. Ctrl+wheel zooms in time, Ctrl+Alt+wheel in frequency; Shift+wheel and wheel scroll. "
             "Drag in from the bottom edge for a high-pass filter, from the top edge for a low-pass filter. "
             "Drag with the middle button to move it, with the right one to turn it into the landscape that 3D shows. Z, or a double-click of the middle button, shows the whole song, X goes back.");
   }
@@ -451,6 +451,7 @@ void PrintPane::turned(bool on) {
   axis_->markDirty();
   ruler_->markDirty();
   if (!on) printsChanged();  // (what changed since was only looked at where the box was)
+  if (!on && onMapped) onMapped();
 }
 
 // ---- the tools -----------------------------------------------------------------------------------------------------------
@@ -475,6 +476,7 @@ void PrintPane::hold(PlotTool*& place, PlotTool* tool) {
     place->damage = nullptr;
   }
   place = tool;
+  if (&place == &tool_ && tool != nullptr && highlight_ != nullptr) highlight_->leave();  // (its ring: another one is in hand)
   if (tool != nullptr) tool->damage = [this](const IRect& part) { damagePlot(part); }, tool->marks = marks_, tool->middles = middles_;
   plot_->markDirty();
   if (turn_->on()) turn_->markDirty();
@@ -534,7 +536,7 @@ bool PrintPane::toolPointer(const PointerEvent& e, const PlotMap& map, bool turn
     return took || e.type != PointerType::Wheel;  // (a wheel the tool leaves zooms and scrolls under its gesture)
   }
   for (PlotTool* t : {edges_, tool_, highlight_}) {
-    if (t == nullptr || (turned && (t == edges_ || (t == highlight_ && turn_->hand() != t))) || !t->pointer(e, map)) continue;
+    if (t == nullptr || (turned && t == edges_) || (t == highlight_ && (turned ? turn_->hand() != t : tool_ != nullptr)) || !t->pointer(e, map)) continue;
     if (e.type == PointerType::Move && t == edges_)
       for (PlotTool* o : {tool_, highlight_})
         if (o != nullptr) o->leave();

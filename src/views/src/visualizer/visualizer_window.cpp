@@ -110,6 +110,11 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
     else drawOn(t, {});
   };
   readout_->onSolo = [this] { (void)followSolo(); };
+  readout_->setFind(tools_->finding());
+  readout_->onFind = [this](const FindSettings& f, bool done) {
+    tools_->setFind(f);
+    if (done) remember();
+  };
   turn().setHighlight(&readout_->tool(HighlightReadout::On::Song));
   turn().setMotion(&bands_);
   turn().setPlaneOn(plane_->on());
@@ -270,6 +275,7 @@ void VisualizerWindow::addTools() {
   PaintSettings last;  // (the tool in hand is not remembered: a window opens finding)
   last.strength = static_cast<double>(ctx_.viewPrefs().visualizerLineDb), last.width = static_cast<double>(ctx_.viewPrefs().visualizerLineWidth);
   tools_->setSettings(last);
+  tools_->setFind({ctx_.viewPrefs().visualizerFindRegion, static_cast<double>(ctx_.viewPrefs().visualizerFindSize)});
   lines_ = std::make_unique<EqLines>(ctx_, *tools_);
   lines_->onEq = [this](doc::DeviceId) {
     choose(lines_->target());
@@ -359,17 +365,23 @@ void VisualizerWindow::addTools() {
     turn().setPlaneOn(on);
     remember();
   };
-  tools_->onSettings = [this](ToolStrip::Phase p) {
+  // Turned with the mouse: the keys are the spectrogram's again (Delete takes the selected line away; in the control it would set its
+  // default). A click alone leaves them with the control, to type a value.
+  const auto turned = [this] {
+    remember();
+    if (const Widget* c = tree() != nullptr ? tree()->captured() : nullptr; c != nullptr && c->parent() == tools_) tree()->setFocus(print_);
+  };
+  tools_->onFind = [this, turned](ToolStrip::Phase p) {
+    readout_->setFind(tools_->finding());
+    if (p == ToolStrip::Phase::End) turned();
+  };
+  tools_->onSettings = [this, turned](ToolStrip::Phase p) {
     if (turn().on()) turn().markDirty();
     // Let go: whichever has the document's gesture ends it, also if the tool was put away under the hand (the track was frozen).
     const bool over = p == ToolStrip::Phase::End || p == ToolStrip::Phase::Cancel;
     if (over || tools_->mode() == PlotMode::EqLine) lines_->settingsTurned(p);
     if (over || tools_->mode() == PlotMode::EqBrush) brush_->settingsTurned(p);
-    if (p != ToolStrip::Phase::End) return;
-    remember();
-    // Turned with the mouse: the keys are the spectrogram's again (Delete takes the selected line away; in the control it
-    // would set its default). A click alone leaves them with the control, to type a value.
-    if (const Widget* c = tree() != nullptr ? tree()->captured() : nullptr; c != nullptr && c->parent() == tools_) tree()->setFocus(print_);
+    if (p == ToolStrip::Phase::End) turned();
   };
   eqSub_ = ctx_.subscribe([this](const doc::StoreEvent& e) {
     if (e.kind == doc::StoreEventKind::Reset) chosen_.clear(), bands_.clear();
@@ -776,6 +788,7 @@ void VisualizerWindow::remember() {
   p.visualizerMarks = marks_->on() ? look_ : MarkLook::Off, p.visualizerMarkLook = look_, p.visualizerMarkLines = markLines_;
   p.visualizerPlane = plane_->on(), p.visualizerAhead = turn().ahead(), p.visualizerFollow = follow_->on(), p.visualizerMixer = mixer_->on();
   p.visualizerResponse = stereo_->response();
+  p.visualizerFindRegion = tools_->finding().region, p.visualizerFindSize = static_cast<uint8_t>(tools_->finding().size);
   if (tools_->mode() != PlotMode::EqBrush)  // (the brush has its own in the strip)
     p.visualizerLineDb = static_cast<float>(tools_->settings().strength), p.visualizerLineWidth = static_cast<float>(tools_->settings().width);
   ctx_.setViewPrefs(p);

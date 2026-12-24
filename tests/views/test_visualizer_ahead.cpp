@@ -1247,6 +1247,68 @@ TEST_CASE("visualizer ahead: a highlight goes over the seam and lies at the loop
   }
 }
 
+// VS.39: with the brush. A stroke over the seam is in both; one that is added to it as well, and what it was added to stays.
+TEST_CASE("visualizer ahead: a highlight is painted over the seam, and added to there") {
+  Rounds s(1500, 700);
+  s.open(16.0);
+  s.loop(8.0, 12.0);
+  s.press("find-brush");
+  s.press("ahead");
+  s.play(11.5, 3.1 + 4.0);  // at 10.6: both seams are in the box
+  const HighlightTool& tool = s.w->readout().tool(HighlightReadout::On::Song);
+  s.w->readout().setVisible(false);  // (its card may lie where one paints)
+  const auto paint = [&](double seam, double off, double bars, float up, ui::Mods m) {
+    std::optional<Vec2> p;
+    for (double f = 300.0; f < 3000.0 && !p; f *= 1.02) p = s.seen(seam + off * kB, f);
+    REQUIRE(p.has_value());
+    s.d.move(*p, m), s.d.down(*p, PointerButton::Left, m);
+    Vec2 q = *p;
+    for (int i = 1; i <= 24; ++i) {
+      q = beside(s, *p, bars * i / 24.0, up * static_cast<float>(i) / 24.0f);
+      s.d.move(q, m);
+    }
+    CHECK(tool.drawing());
+    CHECK(tool.shows());
+    s.d.up(q, PointerButton::Left, m);
+  };
+  for (const bool behind : {false, true})
+    for (const bool back : {false, true}) {
+      CAPTURE(behind); CAPTURE(back);
+      const double seam = s.turn().window().now + (behind ? 8.0 - s.at : 12.0 - s.at) * kB;
+      paint(seam, back ? 0.3 : -0.3, back ? -0.6 : 0.6, 0.0f, mod::kNone);
+      REQUIRE(tool.has());
+      const HighlightShape one = tool.shape();
+      REQUIRE(one.goesRound());
+      REQUIRE(one.times().size() == 2);
+      const double wide = 24.0 * s.turn().landMap().ticksPerPx / kB;  // (the brush, in bars)
+      CHECK(one.times()[0].x0 / kB == doctest::Approx(11.7 - wide).epsilon(0.004));
+      CHECK(one.times()[0].x1 / kB == doctest::Approx(12.0));
+      CHECK(one.times()[1].x0 / kB == doctest::Approx(8.0));
+      CHECK(one.times()[1].x1 / kB == doctest::Approx(8.3 + wide).epsilon(0.004));
+      // Added to: at the loop's beginning, and over the seam a second time.
+      paint(seam, 0.4, 0.3, 0.0f, mod::kShift);
+      REQUIRE(tool.has());
+      CHECK(tool.shape().ends() / kB > 8.65);
+      CHECK(tool.shape().area() > one.area());
+      int lost = 0;
+      const HighlightShape::Bounds& b = one.bounds();
+      for (int i = 0; i < 40; ++i)
+        for (int k = 0; k < 20; ++k)
+          for (const HighlightShape::Time& t : one.times()) {
+            const HighlightPoint at{t.x0 + (t.x1 - t.x0) * (i + 0.5) / 40.0, b.row0 + (b.row1 - b.row0) * (k + 0.5) / 20.0};
+            // (well inside: an edge may move by a part of a px)
+            bool in = true;
+            for (const double e : {-1.0, 1.0}) in = in && one.contains({at.x + e * 2.0 * s.turn().landMap().ticksPerPx, at.row}) && one.contains({at.x, at.row + e});
+            lost += in && !tool.shape().contains(at) ? 1 : 0;
+          }
+      CHECK(lost == 0);
+      const double area = tool.shape().area();
+      paint(seam, -0.2, 0.3, 0.0f, mod::kShift);
+      CHECK(tool.shape().area() < area + one.area());
+      CHECK(s.w->readout().clear());
+    }
+}
+
 TEST_CASE("visualizer ahead: a highlight that is held while the seam comes and goes by under it") {
   Rounds s(1500, 700);
   s.open(16.0);

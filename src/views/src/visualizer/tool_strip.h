@@ -6,8 +6,10 @@
 //   ( Static | Dynamic )  ( Cut | Boost )  Strength ─●── −12.0 dB  Width 0.50 oct
 //                                                                                                  Size 40 px  Softness 100 %
 //                                                                                  … when Dynamic:  Threshold −24.0 dB  [No sidechain ▾]
+//   … or, with Find in hand:  ( Brush | Region )  Size 24 px
 //
-//   Find       the plain pointer and the highlight (VS.3)
+//   Find       the plain pointer and the highlight (VS.3), drawn with a brush of its own size or as a region (VS.39). In the stereo image
+//              it is that whatever is in hand here.
 //   EQ Line    a cut or a boost over the whole song (eq_lines.h, VS.4)
 //   EQ Brush   painted where and when it is wanted (VS.5)
 //   the EQ     whose bands these are: a click lists the others there and a new one (onEq). ≈: what the picture shows of an
@@ -21,8 +23,9 @@
 //
 // The controls are beside the tools where all of them fit with their names, else in a row under them, still with their names; what
 // Dynamic adds comes after them, or has a row of its own. Without names, the strength without its slider, only in a window too narrow
-// for that row. Which of them depends on the width, on what is offered and on Dynamic, never on what is selected else. Find has no
-// controls and no rows for them: the picture under the strip moves by one when an EQ tool is picked up, no button does.
+// for that row. Which of them depends on the width, on what is offered and on Dynamic, never on what is selected else. Find's take a
+// row of their own only where they do not fit either: the picture under the strip can move by one when an EQ tool is picked up, no
+// button does.
 //
 // UI thread.
 
@@ -55,6 +58,13 @@ struct PaintSettings {
   friend bool operator==(const PaintSettings&, const PaintSettings&) = default;
 };
 
+// How Find draws a highlight (highlight_tool.h). Its own, whatever the EQ brush's size is.
+struct FindSettings {
+  bool region = false;  // a loop, or a box with Shift; else a brush
+  double size = 24.0;   // its radius, logical px, whole ones: PaintSettings::kMinSize … kMaxSize
+  friend bool operator==(const FindSettings&, const FindSettings&) = default;
+};
+
 // The EQ in the strip: its name, and a click for the others. The same for the sidechain of a dynamic line.
 class EqChip final : public ui::Control {
 public:
@@ -83,7 +93,7 @@ public:
   static constexpr float kH = 22.0f;  // logical px, a row
   ToolStrip();
   static constexpr float kLeast = 292.0f;  // logical px: the tools and the EQ, in the first row
-  // device px. Under another tool than Find as many rows as its controls need, whatever is selected, and one more where Threshold does
+  // device px. As many rows as the tool's controls need, whatever is selected, and one more where an EQ tool's Threshold does
   // not fit beside them, once it is needed: Dynamic is chosen, or something dynamic is there to be picked up. Only a button of the
   // strip, or another track, takes that row away again: the picture never moves under a pointer that picks something up in it.
   // Static | Dynamic and what is before them stay where they are.
@@ -124,6 +134,10 @@ public:
   enum class Phase : uint8_t { Begin, Change, End, Cancel };
   std::function<void(Phase)> onSettings;
 
+  const FindSettings& finding() const noexcept { return find_; }
+  void setFind(const FindSettings& f);  // no callback
+  std::function<void(Phase)> onFind;    // the same for Find's controls
+
   void arrange(ui::LayoutPass& pass) override;
 
 private:
@@ -134,7 +148,8 @@ private:
     bool own = false;    // Threshold has a row of its own
     int rows() const noexcept { return 1 + below + own; }
   };
-  Fit fitOf(float width) const noexcept;  // logical px
+  Fit fitOf(float width) const noexcept;  // logical px; an EQ tool's
+  bool findBelow(float width) const noexcept;
   void show();
   void fitRoom();  // the row for Threshold as it is needed now, also away
   bool needsRoom() const noexcept { return dynamicOffered_ && (settings_.dynamic || dynamicThere_); }
@@ -160,6 +175,10 @@ private:
   ui::Label *thresholdName_ = nullptr, *thresholdShort_ = nullptr;
   ui::DragBox* threshold_ = nullptr;
   EqChip* listensTo_ = nullptr;
+  FindSettings find_;
+  ui::Toggle *findBrush_ = nullptr, *findRegion_ = nullptr;
+  ui::Label* findSizeName_ = nullptr;
+  ui::DragBox* findSize_ = nullptr;
 };
 
 }  // namespace pq::views::visualizer

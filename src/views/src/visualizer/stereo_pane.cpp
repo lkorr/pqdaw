@@ -56,7 +56,7 @@ StereoPane::StereoPane(ViewContext& ctx, VisualizerPort& port) : Control("stereo
           "Where every track sits between left and right, from the lows at the bottom to the highs at the top, each in its own colour. The "
           "louder, the brighter; a wide sound is a wide band. While the song plays it shows what the tracks send out just then. Otherwise it is "
           "the sound at the start marker, with every EQ as it is now, the same as in the spectrogram. Point at it for the frequency, the "
-          "note, the pan and the track. Draw a loop around a sound, or hold Shift and drag a box, to read which tracks are in it. "
+          "note, the pan and the track. Paint over a sound to read which tracks are in it: Shift adds, Alt + drag changes the brush's size. "
           "Right-click for how quickly it follows the sound and how bright it is.");
   button_ = &add<Button>("response", "Response");
   button_->setFocusable(false);
@@ -774,7 +774,7 @@ bool StereoPane::onPointer(const PointerEvent& e) {
   }
   if (highlight_ == nullptr) return false;
   const PlotMap m = plotMap();
-  if (!held_ && !m.rect.contains(e.pos)) return false;
+  if (!held_ && !m.rect.contains(e.pos)) return highlight_->leave(), false;
   const bool took = highlight_->pointer(e, m);
   if (took && e.type == PointerType::Down) held_ = true, markDirty();  // (without the pointer's line)
   if (e.type == PointerType::Up && e.button == PointerButton::Left && std::exchange(held_, false)) markDirty();
@@ -782,6 +782,7 @@ bool StereoPane::onPointer(const PointerEvent& e) {
 }
 
 void StereoPane::onHoverChanged(bool hovered) {
+  if (!hovered && highlight_ != nullptr) highlight_->leave();
   if (hovered || !std::exchange(pointer_, std::nullopt)) return;
   markDirty();
   tellPointed();

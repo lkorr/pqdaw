@@ -1369,8 +1369,12 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   Hz ↔ px both ways (VS.3). It asks by the readouts' timer, so no frame is drawn for a poll that found nothing.
   `StereoPane::setResponse` (VS.3; `VisualizerResponse` in `ViewPrefs`, set in `response_card.h`, a card that takes no focus
   and no press outside it): times, range and contrast, the stereo image's own. The highlight (VS.3): `HighlightTool` (the
-  gesture, one per pane), `HighlightShape` (a loop or a box in x × rows), `HighlightMeasure` (each source's share, spread
-  over frames), `HighlightReadout` (the card, over both panes).
+  gesture, one per pane), `HighlightShape` (outlines in x × rows: what a brush painted, a loop, a box), `HighlightMeasure`
+  (each source's share, spread over frames), `HighlightReadout` (the card, over both panes). Find's brush (VS.39):
+  `BrushOutline` (`highlight_brush.h`) keeps the paint as distances to its edge on a grid and makes clean outlines of them, so
+  paint over paint counts once and everything after it (measuring, drawing, undo) has only outlines. `FindSettings` (Brush |
+  Region, the size) are the tool strip's; `ViewPrefs::visualizerFindRegion`, `visualizerFindSize` remember them. In 3D the card stands
+  beside the box on the screen of what is seen of the highlight (`TurnView::placeOf`, `placeBeside`), on one side for all of a drag.
 - **Drawing on an EQ (VS.4 / VS.4b: `pq/document/paint_eq.h`, `tool_strip.h`, `eq_lines.h`, `row_gain.h`, `eq_shape.h`,
   `source_eq.h`)**: the Visualizer is the big window of the ordinary EQ. *Whose* (`paintedOn`): what is shown, a track's, a
   group's when exactly its members are, the master's when everything is. *Which* (`doc::PaintTarget`): the one it was opened

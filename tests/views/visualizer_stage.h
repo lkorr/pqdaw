@@ -54,6 +54,7 @@ struct Stage {
     ctx.setVisualizerPort(&port);
     ViewPrefs p = ctx.viewPrefs();
     p.visualizerFollow = false;  // the names pick for themselves; with the arrangement: test_visualizer_follow.cpp
+    p.visualizerFindRegion = true;  // a drag draws a loop, with Shift a box, as these tests want it; the brush: test_visualizer_find.cpp
     ctx.setViewPrefs(p);
     auto& root = d.setRoot<Widget>("root");
     root.setLayout(LayoutKind::Stack);

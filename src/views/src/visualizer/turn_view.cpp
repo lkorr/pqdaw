@@ -44,6 +44,9 @@ constexpr float kComingNear = 0.5f;        // … and where it reaches now it is
 constexpr double kLeastLoop = 1.0 / 64.0;  // of what the box shows: a shorter one is not laid out
 constexpr size_t kMostPieces = (kTerrainMoreRows - 4) / 3;
 constexpr size_t kMostLaid = 8;            // pieces a tool draws in: those nearest to now
+constexpr float kBeyond = 30.0f;           // logical px of an outline that are laid out beyond its piece: the line is evened out over as many
+constexpr size_t kLooks = 24, kLeastLooks = 6;  // strips of a highlight that are looked at for where it is on the screen, of all pieces, of one
+constexpr int kLooksUp = 8;                // … and as many places up each
 constexpr float kEqReach = 0.92f;          // ± kEqDb, of the box' half height
 constexpr float kFlatPerDb = kEqReach * turn::kHeight / static_cast<float>(TurnView::kEqDb);
 constexpr float kMaskDark = 0.72f;
@@ -100,14 +103,39 @@ bool sameBands(const doc::PaintEq& a, const doc::PaintEq& b) noexcept {
   return a.id == b.id && a == b && std::equal(a.bands.begin(), a.bands.end(), b.bands.begin(), b.bands.end(), [](const doc::PaintBand& x, const doc::PaintBand& y) { return x.id == y.id; });
 }
 
+// What of a line lies between x0 and x1, cut off there: f(points), for each part. A closed one that is cut begins where it comes in.
+template <class F>
+void partsWithin(std::span<const Vec2> line, float x0, float x1, std::vector<Vec2>& part, F&& f) {
+  const size_t n = line.size();
+  const auto side = [&](Vec2 p) { return p.x < x0 ? -1 : p.x > x1 ? 1 : 0; };
+  size_t out = 0;
+  while (out < n && side(line[out]) == 0) ++out;
+  if (out == n) return f(line);
+  const bool closed = n > 2 && line.front().x == line.back().x && line.front().y == line.back().y;
+  const auto cut = [&](Vec2 p, Vec2 q) {  // p lies outside
+    const float x = p.x < x0 ? x0 : x1;
+    return Vec2{x, p.y + (q.y - p.y) * (x - p.x) / (q.x - p.x)};
+  };
+  part.clear();
+  for (size_t k = 0; k + 1 < n; ++k) {
+    const size_t i = closed ? (out + k) % (n - 1) : k;
+    const Vec2 a = line[i], b = line[i + 1];
+    if (side(a) != 0 && side(a) == side(b)) continue;
+    if (part.empty()) part.push_back(side(a) == 0 ? a : cut(a, b));
+    part.push_back(side(b) == 0 ? b : cut(b, a));
+    if (side(b) != 0) f(std::span<const Vec2>(part)), part.clear();
+  }
+  if (part.size() > 1) f(std::span<const Vec2>(part));
+}
+
 }  // namespace
 
 TurnView::TurnView(ViewContext& ctx, VisualizerPort& port, PrintPane& pane, PrintPicture& picture)
     : Control("turned"), ctx_(ctx), port_(port), pane_(pane), picture_(picture) {
   setInfo("Spectrogram",
           "The spectrogram, turned: its front edge is what sounds now, what came before runs away from it. Drag with the right button to turn it, with the "
-          "middle one to move it, wheel to zoom; a double-click of the middle button goes back to how it was. The left button draws: a loop around a sound to "
-          "read whose it is, or the EQ Line or EQ Brush in hand. Ctrl+wheel shows more or less time, Ctrl+Alt+wheel and Alt+wheel zoom and scroll in "
+          "middle one to move it, wheel to zoom; a double-click of the middle button goes back to how it was. The left button paints over a sound to read "
+          "whose it is, or draws with the EQ Line or EQ Brush in hand. Ctrl+wheel shows more or less time, Ctrl+Alt+wheel and Alt+wheel zoom and scroll in "
           "frequency, Shift+wheel goes through the song. The EQ that is painted on stands in the front edge: drag its bands, wheel over the "
           "selected one for Q, double-click for a new one, right-click for more. Pull a high-pass or a low-pass in from an end of the front edge; back "
           "there it is gone.");
@@ -136,6 +164,7 @@ TurnView::~TurnView() = default;
 
 void TurnView::setModeNow(TurnMode m) {
   coming_->setVisible(m == TurnMode::Turned);  // (from the front there is no time to be seen)
+  if (m == TurnMode::Front && pane_.highlight_ != nullptr) pane_.highlight_->leave();  // (it has no hand there)
   if (std::exchange(mode_, m) != m && onMode) onMode();
 }
 
@@ -174,6 +203,7 @@ void TurnView::leave() {
   timed_ = false;
   nowStale_ = true;
   last_ = 0.0;
+  rows_.clear(), toldFrom_.reset();
   setVisible(true);
   pane_.turned(true);
 }
@@ -284,9 +314,15 @@ bool TurnView::readTime(float dt) {
   }
   unfolds_ = ahead_ != comes && front_ < 1.0f;
   double end = ph.playing ? now + kComing * shown * static_cast<double>(turn::smooth(ahead_) * (1.0f - front_)) : now >= shown ? now : shown;
-  if (!ph.playing && highlight_ != nullptr && highlight_->has())
-    for (const HighlightShape::Time& h : highlight_->shape().times())
+  if (!ph.playing && highlight_ != nullptr && highlight_->has()) {
+    const HighlightShape& lies = highlight_->shape();
+    for (const HighlightShape::Time& h : lies.times())
       if (h.x1 > now && h.x0 < now + shown) end = std::max(end, std::min(h.x1 + 0.03 * shown, now + 0.9 * shown));
+    // VS.39: under the hand that draws it the land lies still, and for the next stroke as well: where the highlight itself has put the start
+    // marker, the box goes no further than it must to have both in it.
+    const bool drawn = highlight_->drawing(), its = now == static_cast<double>(std::llround(lies.begins()));
+    if (timed_ && !playing_ && shown == flatTicks_ && (drawn || its)) end = drawn && now == now_ ? end_ : std::max(end, std::min(end_, now + 0.9 * shown));
+  }
   const double second = ticksPerSecond(now);
   const bool jumped = timed_ && (ph.playing != playing_ || (ph.playing ? now < now_ || now - now_ > kJump * second : now != now_ || (end != end_ && shown == flatTicks_)));
   bool moved = !timed_ || now != now_ || end != end_ || shown != flatTicks_;
@@ -541,12 +577,22 @@ bool TurnView::read(PrintPicture::Look look, double from, double to) {
 }
 
 void TurnView::readShape() {
-  const bool has = highlight_ != nullptr && highlight_->has() && !highlight_->drawing();  // (its line alone while it is drawn: paintTool)
+  const bool has = highlight_ != nullptr && highlight_->shows();  // (a loop is its line alone while it is drawn: paintTool)
   if (has ? shape_ == highlight_->shape() : shape_.empty()) return;
+  // Only the slices in which another part is lit than before.
+  const double each = column_ * static_cast<double>(per_);
+  shape_.cut(HighlightShape::Cut::X, 0.0, each, -HUGE_VAL, HUGE_VAL, lit_[0]);
   if (has) shape_ = highlight_->shape();
   else shape_.clear();
+  shape_.cut(HighlightShape::Cut::X, 0.0, each, -HUGE_VAL, HUGE_VAL, lit_[1]);
   nowStale_ = true;
-  allStale();
+  const auto change = [&](Slot& s) {
+    const auto [a, a1] = std::ranges::equal_range(lit_[0], s.slice, {}, &HighlightShape::Stretch::strip);
+    const auto [b, b1] = std::ranges::equal_range(lit_[1], s.slice, {}, &HighlightShape::Stretch::strip);
+    s.stale = s.stale || !std::equal(a, a1, b, b1, [](const HighlightShape::Stretch& x, const HighlightShape::Stretch& y) { return x.lo == y.lo && x.hi == y.hi; });
+  };
+  std::for_each(slots_.begin(), slots_.end(), change);
+  if (beside_ != nullptr) std::for_each(beside_->slots.begin(), beside_->slots.end(), change);
 }
 
 uint32_t TurnView::Moves::key() const noexcept {
@@ -1407,6 +1453,7 @@ void TurnView::onFrame(double now) {
   last_ = now;
   if (!on_) return;
   ++frames_;
+  if (std::exchange(tells_, false) && pane_.onMapped) pane_.onMapped();
   const bool rests = rest(dt), turns = orbit_.tick(dt) || settle(dt) || rests;
   if (orbit_.pose == turn::kFlat && !orbit_.snapping() && !turning_) {
     last_ = 0.0;
@@ -1509,6 +1556,7 @@ void TurnView::paint(PaintContext& ctx) {
   if (port_.prints().bytes() != 0) pane_.paintHint(ctx, rect());  // (nothing played at all: the floor alone)
   if (pointer_ && !pointed_.empty() && ctx.res.text != nullptr && ctx.res.uiFonts != nullptr)
     paintPointerBox(ctx, pointerBox(*ctx.res.text, *ctx.res.uiFonts, ctx.scale, pointed_, *pointer_, rect()), pointed_);
+  if (there) tellPlace();
   dl.popClip();
 }
 
@@ -2240,6 +2288,56 @@ Vec2 TurnView::onLand(double tick, double hz) const {
   return view_(F, land_.cloth(F, T), T);
 }
 
+// Looked at in strips of time, over the peaks there and down to the floor: what is lit goes down to it between them.
+std::optional<IRect> TurnView::placeOf(const HighlightShape& s) const {
+  if (!laidOut() || s.empty()) return std::nullopt;
+  if (pieces_.empty()) return std::nullopt;
+  const size_t about = pieceAt(now_), first = about > kMostLaid / 2 ? about - kMostLaid / 2 : 0;
+  const std::span<const Piece> passes = std::span(pieces_).subspan(first, std::min(kMostLaid, pieces_.size() - first));  // (as paintTool)
+  const size_t strips = std::max(kLeastLooks, kLooks / passes.size());
+  const double each = std::min(s.bounds().x1 - s.bounds().x0, window_.t1 - window_.t0) / static_cast<double>(strips);
+  const double back = boxAt(rows_.front().T), front = boxAt(rows_.back().T);
+  Rect box{1e6f, 1e6f, -1e6f, -1e6f};
+  for (const Piece& p : passes) {
+    s.cut(HighlightShape::Cut::X, 0.0, each, p.song(std::max(p.from, back)), p.song(std::min(p.to, front)), cuts_);
+    for (const HighlightShape::Stretch& c : cuts_) {
+      const double lo = std::max(c.lo, across_.row0), hi = std::min(c.hi, across_.row1);
+      if (hi < lo) continue;
+      for (const double tick : {c.a, c.b}) {
+        if (p.gone(tick - p.by)) continue;
+        const float T = depthOf(tick - p.by);
+        for (int k = 0; k <= kLooksUp; ++k) {
+          const float F = across_.at(lo + (hi - lo) * k / kLooksUp);
+          for (const float H : {-turn::kHeight, land_.cloth(F, T)}) {
+            const Vec2 at = view_(F, H, T);
+            box = {std::min(box.x0, at.x), std::min(box.y0, at.y), std::max(box.x1, at.x), std::max(box.y1, at.y)};
+          }
+        }
+      }
+    }
+  }
+  if (box.x1 < box.x0) return std::nullopt;
+  const auto px = [](float v) { return static_cast<int32_t>(std::floor(std::clamp(v, -1e6f, 1e6f))); };
+  const IRect out = intersect(IRect{px(box.x0), px(box.y0), px(box.x1) - px(box.x0) + 1, px(box.y1) - px(box.y0) + 1}, rect());
+  if (out.empty()) return std::nullopt;
+  return out;
+}
+
+// The highlight's card stands beside it (HighlightReadout::reposition). Where that is comes out while the land is drawn, so the next frame
+// says it. Not because a song that plays takes the highlight along: the card would never lie still under a pointer. A hand that draws one says
+// so itself.
+void TurnView::tellPlace() {
+  if (highlight_ == nullptr || !highlight_->has() || highlight_->drawing()) return;
+  const Seen seen{orbit_.pose, rect(), across_.row0, across_.row1, flatTicks_};
+  const bool first = !toldFrom_;
+  if (playing_ && toldFrom_ == seen) return;
+  toldFrom_ = seen;
+  const std::optional<IRect> lies = placeOf(highlight_->shape());
+  if (!first && lies == told_) return;
+  told_ = lies, tells_ = true;
+  requestFrame();
+}
+
 std::optional<TurnView::Spot> TurnView::spotAt(Vec2 p) const {
   const std::optional<Vec2> at = placeAt(p, false);
   if (!at) return std::nullopt;
@@ -2327,9 +2425,22 @@ void TurnView::layOver(DrawList& dl, const PlotMap& m, const Piece& on, std::spa
   end();
 }
 
+// The light line around the highlight, which the flat picture has as well (HighlightTool::paint). From the front there is no time to be seen,
+// and a line around some of it would be a scribble.
+void TurnView::layEdge(DrawList& dl, const PlotMap& m, const Piece& on) {
+  if (highlight_ == nullptr || !highlight_->shows() || front_ >= 1.0f) return;
+  const uint32_t from = dl.vtxCurrentIdx();
+  const float x0 = m.xOf(on.song(on.from)) - kBeyond * m.scale, x1 = m.xOf(on.song(on.to)) + kBeyond * m.scale;
+  highlight_->edge(m, [&](const PlotTool::Line& line) {
+    partsWithin(line.points, x0, x1, part_, [&](std::span<const Vec2> way) { layOver(dl, m, on, way, {line.colour, line.width, line.under}); });
+  });
+  if (front_ > 0.0f) dl.fadeSince(from, 1.0f - front_);
+}
+
 // The tool in hand: its lines, the brush's ring; and a thin line from the pointer that holds it to where it is, when that is elsewhere.
 void TurnView::paintTool(PaintContext& ctx, float alpha) {
   const PlotTool* t = pane_.holder_ != nullptr ? pane_.holder_ : hand();
+  if (t == nullptr) t = highlight_;  // (on the way to the front it has no hand any more, and its light line goes)
   grips_.clear();
   if (t == nullptr || alpha <= 0.0f || rows_.empty()) return;
   const PlotMap m = landMap();
@@ -2343,6 +2454,7 @@ void TurnView::paintTool(PaintContext& ctx, float alpha) {
   const auto on = [&](const Piece& p, float strong) {
     const uint32_t from = ctx.dl.vtxCurrentIdx();
     const PlotMap map = mapOf(p);
+    layEdge(ctx.dl, map, p);
     if (const MarkLook look = picture_.marks().look; look == MarkLook::Cloud || look == MarkLook::Contours)
       t->held([&](const PlotTool::Held& h) {
         picture_.outlineOf(h.band, h.from, p.song(p.from), p.song(p.to), [&](const EqMarks::Outline& o) {

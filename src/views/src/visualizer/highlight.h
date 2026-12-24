@@ -3,13 +3,14 @@
 // VS.3: a highlight: what somebody drew around in one of the Visualizer's pictures, and who sounds in it. Pure (no widgets):
 // the gesture is highlight_tool.h, the card with the numbers highlight_readout.h.
 //
-//   shape         a freehand loop or a box. x: song ticks (the spectrogram) or pan −1 … +1 (the stereo image); y: rows of the
-//                 PrintStore. In it is what the line goes around, whichever way and however often it winds (a circle drawn
-//                 twice has no hole). One that was drawn over the end of a loop, where a picture goes on with its beginning
-//                 (VS.23, land_time.h), is two stretches of the song: goRound().
-//   spectrogram   time × frequency → regions() → PrintStore::View::energy(). A box is one region; a loop is cut into at
-//                 most kStrips strips of the song, on multiples of a power of two of grid columns (so each is read from
-//                 one coarse column or few), each as high as the loop is at its middle.
+//   shape         a freehand loop, a box, or what a brush went over (VS.39, highlight_brush.h: any number of outlines, holes among them).
+//                 x: song ticks (the spectrogram) or pan −1 … +1 (the stereo image); y: rows of the PrintStore. In it is what the
+//                 line goes around, whichever way and however often it winds (a circle drawn twice has no hole). One that was drawn
+//                 over the end of a loop, where a picture goes on with its beginning (VS.23, land_time.h), is two stretches of the
+//                 song: goRound().
+//   spectrogram   time × frequency → regions() → PrintStore::View::energy(). A box is one region; anything else is cut into at
+//                 most kStrips strips of the song, on multiples of a power of two of grid columns (so each is read from one coarse
+//                 column or few), each as high as the shape is on the whole there; finer only where it begins, ends or divides within one.
 //   stereo image  pan × frequency, over the time the picture shows → PanMask. NOT by the pan of the cells alone: a wide
 //                 sound is drawn as a wide ribbon, but its cells have ONE pan (a pad with a voice left and one right: 0).
 //                 Drawn around its left end, it has to be there. So a sound's power lies evenly over the ribbon that is
@@ -58,35 +59,46 @@ public:
   void goRound(double start, double end);
   // In one piece again, as it was drawn, and so that `at`, a place in one of its stretches, is in it.
   void unroll(HighlightPoint at);
+  // What a brush painted: outlines one after the other, `ends`: where each ends. They do not cross; what is inside lies to the left of each.
+  void set(std::span<const HighlightPoint> points, std::span<const size_t> ends);
   bool goesRound() const noexcept { return !ends_.empty(); }
 
   bool empty() const noexcept { return points_.size() < 3; }
   bool isBox() const noexcept { return box_; }
-  // The outline as it was drawn, closed from the last to the first; the last is where the pointer is.
+  // The outline as it was drawn, closed from the last to the first; the last is where the pointer is. (A brush's: all of them.)
   std::span<const HighlightPoint> points() const noexcept { return points_; }
   // … and how much earlier it lies in the song: f(0), then once for each time it goes round.
   template <class F>
   void rounds(F&& f) const {
     for (int k = 0; k <= rounds_; ++k) f(k * (end_ - start_));
   }
+  // Each outline as it was drawn, closed the same way: f(points).
+  template <class F>
+  void drawn(F&& f) const {
+    if (apart_.empty()) return f(points());
+    for (size_t i = 0; i < apart_.size(); ++i) f(points().subspan(i == 0 ? 0 : apart_[i - 1], apart_[i] - (i == 0 ? 0 : apart_[i - 1])));
+  }
   // What is inside lies in these, closed the same way: f(points).
   template <class F>
   void outlines(F&& f) const {
-    if (ends_.empty()) return f(points());
+    if (ends_.empty()) return drawn(f);
     for (size_t i = 0; i < ends_.size(); ++i) f(std::span(parts_).subspan(i == 0 ? 0 : ends_[i - 1], ends_[i] - (i == 0 ? 0 : ends_[i - 1])));
   }
   const Bounds& bounds() const noexcept { return bounds_; }
-  // The stretches of x it has something in, apart from each other, as it was drawn; where that begins, and where it ends.
+  // The stretches of x it has something in, apart from each other, as it was drawn (at least one, an empty one's is nothing); where that
+  // begins, and where it ends.
   struct Time {
     double x0 = 0.0, x1 = 0.0;
   };
-  std::span<const Time> times() const noexcept { return {times_.data(), twice_ ? size_t{2} : size_t{1}}; }
+  std::span<const Time> times() const noexcept { return times_; }
+  // … as one stretch of the song: all of it, of one that goes round what is before the loop's end.
+  Time time() const noexcept { return goesRound() ? times_.front() : Time{bounds_.x0, bounds_.x1}; }
   double begins() const noexcept { return begins_; }
   double ends() const noexcept { return finishes_; }
   bool contains(HighlightPoint p) const noexcept;
   double area() const;  // of what is inside, in x × rows: an eight has both of its halves
   friend bool operator==(const HighlightShape& a, const HighlightShape& b) noexcept {
-    return a.box_ == b.box_ && a.start_ == b.start_ && a.end_ == b.end_ && a.points_ == b.points_;
+    return a.box_ == b.box_ && a.start_ == b.start_ && a.end_ == b.end_ && a.points_ == b.points_ && a.apart_ == b.apart_;
   }
 
   enum class Cut : uint8_t { X, Rows };
@@ -98,15 +110,19 @@ public:
   // The shape in strips of width `h` (strip k: [from + k·h, from + (k + 1)·h)), of which those that touch [lo, hi): what
   // is inside along the middle of each. Ordered; no two overlap. Replaces `out`.
   void cut(Cut along, double from, double h, double lo, double hi, std::vector<Stretch>& out) const;
+  // … and what of the lines k·h is (a = b: where the line is).
+  void lines(Cut along, double h, std::vector<Stretch>& out) const;
 
 private:
+  template <class At, class Put>
+  void across(Cut along, double from, double h, double u0, double u1, At&& at, Put&& put) const;
   void measure();
   std::vector<HighlightPoint> points_;
+  std::vector<size_t> apart_;           // set(): where each outline ends in them (none: it is one)
   double start_ = 0.0, end_ = 0.0;      // goRound() (0, 0: it does not)
   std::vector<HighlightPoint> parts_;   // … and past the end: its outlines, one after the other,
   std::vector<size_t> ends_;            // … where each ends
-  std::array<Time, 2> times_{};
-  bool twice_ = false;
+  std::vector<Time> times_{Time{}};
   int rounds_ = 0;
   double begins_ = 0.0, finishes_ = 0.0;
   Bounds bounds_;
@@ -123,6 +139,7 @@ private:
 // ---- the spectrogram -------------------------------------------------------------------------------------------------------
 
 inline constexpr uint32_t kStrips = 96;
+inline constexpr int64_t kFiner = 8;  // one of them is cut into that many at most
 // The shape as regions that do not overlap. Replaces `out`; `scratch` keeps its memory.
 void regions(const HighlightShape& shape, std::vector<dsp::PrintStore::Region>& out, std::vector<HighlightShape::Stretch>& scratch);
 

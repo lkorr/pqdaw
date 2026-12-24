@@ -56,6 +56,8 @@
 //               and the brush's circle are laid over the land, faint where a ridge stands before them; a held pointer that is not
 //               where its place is has a thin line to there. From the front there is no time to paint in: a line's frequency is read
 //               off the front edge there, and the window refuses the brush. Marks: eq_marks.h, they are in the picture.
+//   highlight   (VS.3, VS.39) what is in it is lit, all else dark, and the flat picture's light line goes around it, laid over the land as a
+//               tool's lines are, whatever is in hand. placeOf() is where on the screen it lies: its card stands beside that.
 //   dynamic     bands (VS.11, BandMotion): the front edge as it is heard, pushed down: a sheet in the band's colour hangs from the
 //               level without it to the lit edge it is pushed to, the stronger the more it does, nothing at 0 dB. The dents run
 //               back with the history, in a coat of the same colour, as far as is known what the band did; where it is not, the
@@ -160,6 +162,10 @@ public:
   };
   void setEdited(const Edited& e);
   void setHighlight(const HighlightTool* t);  // its shape is lit
+  // The box on the screen of all that is seen of a highlight, as the land was drawn last (laidOut(): it was, since it was turned); null: nothing.
+  // PrintPane::onMapped says when that is another one, but for a song that plays and takes it along.
+  std::optional<ui::IRect> placeOf(const HighlightShape& s) const;
+  bool laidOut() const noexcept { return on_ && timed_ && !rows_.empty(); }
   // VS.25: the plane above the land; what the EQ in the front edge does, in the ticks of its lanes (Layer::time).
   void setPlane(EqMarks::Layer does);
   std::function<double()> handDb;  // the most the tool in hand does (0: there is none): the plane has room for it
@@ -382,6 +388,8 @@ private:
   // (as far as they lie in `on`: where the song jumps they go on in the next piece, by its own map)
   void layOver(ui::DrawList& dl, const PlotMap& m, const Piece& on, std::span<const ui::Vec2> points, const Laid& how);
   void paintTool(ui::PaintContext& ctx, float alpha);
+  void layEdge(ui::DrawList& dl, const PlotMap& m, const Piece& on);  // the highlight's
+  void tellPlace();
 
   ViewContext& ctx_;
   VisualizerPort& port_;
@@ -483,7 +491,7 @@ private:
   bool jumped_ = false;               // … by a jump: until its side of a loop's seam is found again
   bool sizing_ = false;               // its gesture is about the way on the screen: from here, there it was
   ui::Vec2 sizeFrom_{}, sizeAt_{};
-  std::vector<ui::Vec2> laid_, outline_;
+  std::vector<ui::Vec2> laid_, outline_, part_;
   struct Rope {
     float F, T, H, way;
     bool in = false, seen = true;
@@ -510,6 +518,17 @@ private:
   // the lit patch
   const HighlightTool* highlight_ = nullptr;
   HighlightShape shape_;
+  std::array<std::vector<HighlightShape::Stretch>, 2> lit_;  // readShape: what of each slice was in it, and is
+  mutable std::vector<HighlightShape::Stretch> cuts_;        // placeOf()
+  struct Seen {
+    cam3d::Pose pose;
+    ui::IRect in;
+    double row0 = 0.0, row1 = 0.0, ticks = 0.0;
+    bool operator==(const Seen&) const = default;
+  };
+  std::optional<Seen> toldFrom_;     // tellPlace(): seen like this …
+  std::optional<ui::IRect> told_;    // … it was there
+  bool tells_ = false;               // … which the next frame says
 
   // the EQ
   Edited edited_;

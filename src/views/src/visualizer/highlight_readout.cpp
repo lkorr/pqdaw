@@ -61,6 +61,19 @@ std::string list(const std::vector<std::string_view>& names) {
   return out;
 }
 
+// The corner where a card covers least.
+IRect inCorner(const IRect& g, int32_t w, int32_t h, const IRect& a) noexcept {
+  IRect best{a.x, a.y, w, h};
+  int64_t least = -1;
+  for (const int32_t cx : {std::max(a.x, a.right() - w), a.x})
+    for (const int32_t cy : {a.y, std::max(a.y, a.bottom() - h)}) {
+      const IRect r{cx, cy, w, h}, over = intersect(r, g);
+      const int64_t covers = over.empty() ? 0 : int64_t{over.w} * over.h;
+      if (least < 0 || covers < least) least = covers, best = r;
+    }
+  return best;
+}
+
 }  // namespace
 
 IRect placeCard(const IRect& g, int32_t w, int32_t h, const IRect& a, int32_t gap, CardSide& side) noexcept {
@@ -82,15 +95,41 @@ IRect placeCard(const IRect& g, int32_t w, int32_t h, const IRect& a, int32_t ga
       return at(s);
     }
   side = CardSide::None;
-  IRect best{a.x, a.y, w, h};
-  int64_t least = -1;
-  for (const int32_t cx : {std::max(a.x, a.right() - w), a.x})
-    for (const int32_t cy : {a.y, std::max(a.y, a.bottom() - h)}) {
-      const IRect r{cx, cy, w, h}, over = intersect(r, g);
-      const int64_t covers = over.empty() ? 0 : int64_t{over.w} * over.h;
-      if (least < 0 || covers < least) least = covers, best = r;
+  return inCorner(g, w, h, a);
+}
+
+IRect placeBeside(const IRect& g, int32_t w, int32_t h, const IRect& a, int32_t gap, const IRect& card, bool drags, CardSide& side) noexcept {
+  const auto in = [&](int32_t x, int32_t y) { return IRect{std::clamp(x, a.x, std::max(a.x, a.right() - w)), std::clamp(y, a.y, std::max(a.y, a.bottom() - h)), w, h}; };
+  const auto room = [&](CardSide s) {  // that is left there beside the card
+    switch (s) {
+      case CardSide::Right: return a.right() - g.right() - w;
+      case CardSide::Left: return g.x - a.x - w;
+      case CardSide::Below: return a.bottom() - g.bottom() - h;
+      case CardSide::Above: return g.y - a.y - h;
+      default: return -1;
     }
-  return best;
+  };
+  if (side == CardSide::None && drags && !card.empty()) return in(card.x, card.y);
+  if (side == CardSide::None || (room(side) < 0 && !drags)) {
+    side = CardSide::None;
+    int32_t most = -1;
+    for (const CardSide s : {CardSide::Right, CardSide::Left, CardSide::Below, CardSide::Above})
+      if (room(s) > most) most = room(s), side = s;
+  }
+  if (side == CardSide::None) return inCorner(g, w, h, a);
+  // Away from it by `by` to `by` + loose; along it, some of the two is side by side.
+  const int32_t by = std::clamp(room(side), 0, gap), loose = 4 * gap;
+  const auto along = [&](int32_t was, int32_t size, int32_t from, int32_t length) {
+    const int32_t least = std::min({size, length, loose});
+    return card.empty() ? from : std::clamp(was, from + least - size, from + length - least);
+  };
+  const auto off = [&](int32_t was, int32_t next, int32_t last) { return card.empty() ? next : std::clamp(was, std::min(next, last), std::max(next, last)); };
+  switch (side) {
+    case CardSide::Right: return in(off(card.x, g.right() + by, g.right() + by + loose), along(card.y, h, g.y, g.h));
+    case CardSide::Left: return in(off(card.x, g.x - by - w, g.x - by - w - loose), along(card.y, h, g.y, g.h));
+    case CardSide::Below: return in(along(card.x, w, g.x, g.w), off(card.y, g.bottom() + by, g.bottom() + by + loose));
+    default: return in(along(card.x, w, g.x, g.w), off(card.y, g.y - by - h, g.y - by - h - loose));
+  }
 }
 
 HighlightReadout::HighlightReadout(ViewContext& ctx, VisualizerPort& port, StereoPane& stereo, PrintPane& print)
@@ -121,6 +160,11 @@ HighlightReadout::HighlightReadout(ViewContext& ctx, VisualizerPort& port, Stere
     fresh_ = true;
     if (solo_.on()) wantNumbers(false);
   };
+  for (HighlightTool* t : {&songTool_, &stereoTool_})
+    t->onFind = [this](const FindSettings& f, bool done) {
+      setFind(f);
+      if (onFind) onFind(f, done);
+    };
   print_.setHighlight(&songTool_);
   stereo_.setHighlight(&stereoTool_);
   print_.onMapped = stereo_.onMapped = [this] {
@@ -150,6 +194,8 @@ HighlightReadout::HighlightReadout(ViewContext& ctx, VisualizerPort& port, Stere
     }
   });
 }
+
+void HighlightReadout::setFind(const FindSettings& f) { songTool_.setFind(f), stereoTool_.setFind(f); }
 
 int32_t HighlightReadout::px(float v) const noexcept { return static_cast<int32_t>(std::lround(v * (tree() != nullptr ? tree()->scale() : 1.0f))); }
 
@@ -199,19 +245,19 @@ InfoText HighlightReadout::info() const {
             "Which tracks the highlighted sound comes from. The percentage is a track's share of the sound's energy in there, so turning down "
             "the first track helps most; the dB say how far each is below it. Counted after everything on the group or master track; Added is "
             "what the devices there put on top, such as reverb. Point at a row to see that track alone lit; click it to select the track and show "
-            "only it, click again for all. S on a row solos it, EQ draws on that track's EQ. Drag inside the highlight to move it. Esc, or a click beside "
+            "only it, click again for all. S on a row solos it, EQ draws on that track's EQ. Shift + drag adds to the highlight. Esc, or a click beside "
             "it, takes it away."};
   return {"Highlight",
           "Which tracks the highlighted sound comes from. The percentage is a track's share of the sound's energy in there, so turning down "
           "the first track helps most; the dB say how far each is below it. Counted through the EQs as they are now, but before all else on the "
           "master track. Point at a row to see that track alone lit; click it to select the track and show only it, click again for all. "
-          "S on a row solos it, EQ draws on that track's EQ. Drag inside the highlight to move it. Esc, or a click beside it, takes it away."};
+          "S on a row solos it, EQ draws on that track's EQ. Shift + drag adds to the highlight. Esc, or a click beside it, takes it away."};
 }
 
 // ---- the highlights --------------------------------------------------------------------------------------------------------
 
 void HighlightReadout::rangeOfSong() {
-  const HighlightShape::Time t = songTool_.shape().times()[0];  // (over a loop's end: up to there)
+  const HighlightShape::Time t = songTool_.shape().time();  // (over a loop's end: up to there)
   constexpr double kColumn = static_cast<double>(PrintStore::kColumnTicks);
   const auto c0 = static_cast<int64_t>(std::floor(t.x0 / kColumn));
   stereo_.setRange(StereoPane::Columns{c0, std::max(c0 + 1, static_cast<int64_t>(std::ceil(t.x1 / kColumn)))});
@@ -357,7 +403,7 @@ void HighlightReadout::write() {
   writeRows(shares());
   writeRemarks(shares());
   damageCard();  // (the texts, if it stays where it is)
-  reposition();
+  reposition(true);
 }
 
 void HighlightReadout::writeRows(const HighlightShares& s) {
@@ -489,20 +535,31 @@ void HighlightReadout::damageCard() {
   if (UiTree* t = tree(); t != nullptr && !card_.empty() && visible()) t->damage().add(card_.toRect());
 }
 
-void HighlightReadout::reposition() {
+void HighlightReadout::reposition(bool numbers) {
   IRect now;
-  const bool stereo = on_ == On::Stereo;
+  const bool stereo = on_ == On::Stereo, drags = on_ != On::None && active().drawing(), begins = !std::exchange(drags_, drags) && drags;
+  const TurnView* const land = !stereo && print_.turn().on() ? &print_.turn() : nullptr;
+  const bool another = land != nullptr && begins && active().anew();
+  if (another) side_ = CardSide::None;
   const bool there = on_ != On::None && active().has() && (stereo ? stereo_.visible() : print_.visible()) && (!rows_.empty() || !remarks_.empty()) && !rect().empty();
+  if (there && land != nullptr && !land->laidOut()) return;  // (it says when it is)
   if (there) {
     const PlotMap m = stereo ? stereo_.plotMap() : print_.plotMap();
     const HighlightShape::Bounds& b = active().shape().bounds();
-    const HighlightShape::Time t = active().shape().times()[0];
+    const HighlightShape::Time t = active().shape().time();
     const auto x0 = static_cast<int32_t>(std::clamp(m.xOf(t.x0), -1e6f, 1e6f)), x1 = static_cast<int32_t>(std::clamp(m.xOf(t.x1), -1e6f, 1e6f));
     const auto y0 = static_cast<int32_t>(std::clamp(m.yOf(b.row1), -1e6f, 1e6f)), y1 = static_cast<int32_t>(std::clamp(m.yOf(b.row0), -1e6f, 1e6f));
     IRect region = intersect({x0, y0, x1 - x0 + 1, y1 - y0 + 1}, m.rect);
     if (region.empty() && solo_.on() && !m.rect.empty())  // VS.19: scrolled out of sight, but what it solos is heard: the card waits at that edge
       region = {std::clamp(x0, m.rect.x, m.rect.right() - 1), std::clamp(y0, m.rect.y, m.rect.bottom() - 1), 1, 1};
-    if (!region.empty()) {
+    bool stays = false;
+    if (land != nullptr) {
+      const std::optional<IRect> lies = land->placeOf(active().shape());
+      const bool plays = ctx_.transport().playhead().playing;
+      stays = !card_.empty() && !drags && (lies ? plays && numbers : plays || solo_.on());
+      region = lies.value_or(solo_.on() ? IRect{print_.rect().right() - 1, print_.rect().y, 1, 1} : IRect{});
+    }
+    if (!region.empty() || stays) {
       const IRect area = paint::inset(rect(), px(4.0f));
       const PaintResources* res = tree() != nullptr ? tree()->resources() : nullptr;
       auto measure = [&](std::string_view s) {
@@ -534,7 +591,10 @@ void HighlightReadout::reposition() {
                (lines_.empty() ? 0 : px(kGapY) + static_cast<int32_t>(lines_.size()) * px(kLineH));
       };
       while (!lines_.empty() && high() > area.h) lines_.pop_back();  // a small window: never out of it
-      now = placeCard(region, w, std::min(high(), area.h), area, px(kBeside), side_);
+      const int32_t h = std::min(high(), area.h);
+      if (stays) now = {std::clamp(card_.x, area.x, area.right() - w), std::clamp(side_ == CardSide::Above ? card_.bottom() - h : card_.y, area.y, area.bottom() - h), w, h};
+      else if (land != nullptr) now = placeBeside(region, w, h, area, px(kBeside), another ? IRect{} : card_, drags, side_);
+      else now = placeCard(region, w, h, area, px(kBeside), side_);
     }
   }
   if (now == card_) return;

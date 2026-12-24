@@ -29,6 +29,10 @@
 // (VisualizerWindow::followSolo). The card stays about everything there was either way, and a track that is soloed keeps
 // its row, however quiet: its lit S is there to end it.
 //
+// Where: beside the highlight, never over it while there is room anywhere else. Turned (VS.39), beside the box on the screen of what is seen of it on
+// the land (TurnView::placeOf). It has its side from the beginning of a drag to the end, and then another one if it is in the way there. A song
+// that plays carries the highlight off, or under it, and it stays where it is: one reads it, and clicks in it, meanwhile.
+//
 // Measured at most once a frame, and only when something changed; while playing again kLive times a second if something was
 // printed in it. UI thread.
 
@@ -53,6 +57,9 @@ namespace pq::views::visualizer {
 // fits there. No room on any side: the corner of the area where it covers least of the region.
 enum class CardSide : uint8_t { None, Right, Left, Below, Above };
 ui::IRect placeCard(const ui::IRect& region, int32_t w, int32_t h, const ui::IRect& area, int32_t gap, CardSide& side) noexcept;
+// … beside what lies on the land (VS.39), where a region moves and grows in leaps of a peak's height: on the side with the most room, for as long as
+// it has room there, and in a drag (`drags`) whatever comes. From where it is (`card`; empty: nowhere yet) it goes no further than it must.
+ui::IRect placeBeside(const ui::IRect& region, int32_t w, int32_t h, const ui::IRect& area, int32_t gap, const ui::IRect& card, bool drags, CardSide& side) noexcept;
 
 class HighlightReadout final : public ui::Control {
 public:
@@ -86,6 +93,9 @@ public:
   // After it: what the EQs do to each of them (PrintPicture::Source::now, then) and to `all` together, as the picture shows it.
   // VS.12: `chain` too; then the numbers are about the sound after it.
   void setGains(std::span<const PrintPicture::Source> sources, RowGainPtr all, const PrintPicture::Chain& chain = {});
+  // VS.39: how both are drawn. onFind: the brush's size was turned in a picture (`done`: let go of).
+  void setFind(const FindSettings& f);
+  std::function<void(const FindSettings&, bool done)> onFind;
   void printsChanged();  // while nothing plays (VisualizerPort::changed)
   // Esc: takes the last highlight away; false: there is none.
   bool clear();
@@ -151,7 +161,7 @@ private:
   void write();  // the numbers → the card's texts
   void writeRows(const HighlightShares& s);
   void writeRemarks(const HighlightShares& s);
-  void reposition();
+  void reposition(bool numbers = false);  // `numbers`: only what the card says is another thing
   void damageCard();
   int hit(ui::Vec2 p) const noexcept;
   enum class Part : uint8_t { Row, Solo, Eq, Shows };  // of the card
@@ -182,6 +192,7 @@ private:
   ui::IRect card_;
   int32_t nameW_ = 0;  // the names' column, device px
   CardSide side_ = CardSide::None;
+  bool drags_ = false;  // the highlight was being drawn when it was placed last
   int hover_ = -1;
   Part part_ = Part::Row;  // … on this of it (Shows: on no row)
   CardSolo solo_;
