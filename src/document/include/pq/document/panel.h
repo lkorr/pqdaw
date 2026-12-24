@@ -177,6 +177,9 @@ inline constexpr std::string_view kStripField = "strip";
 inline constexpr std::string_view kFoldKind = "fold";
 inline constexpr std::string_view kFoldParentField = "parent";
 inline constexpr std::string_view kFoldSectionField = "section";
+// VS.45: a fold that keeps the user's choice on the panel itself (item_strip.h; ops::setPanelFold): 1 open, 0 folded. Where it is set
+// it counts before "open".
+inline constexpr std::string_view kFoldChosenField = "chosen";
 bool foldOpenByDefault(const PanelElement& e) noexcept;
 // BR21.E: GREYED. An element's number field "greyBy" (an element id of the same panel): while that element's selection is
 // not 0 it is drawn greyed — it does nothing now (the Utility's Width while Mono is on) — but stays a live control.
@@ -184,7 +187,9 @@ inline constexpr std::string_view kGreyByField = "greyBy";
 struct FoldLayout {
   bool folds = false;           // the panel has a fold element (else y / h / hidden are empty and height = p.height)
   float height = 0.0f;          // the shown height
-  float width = 0.0f;           // SM.11: the shown width (fit: the shown elements' right edge; else p.width)
+  float width = 0.0f;           // SM.11: the shown width (fit: the shown elements' right edge; else p.width); VS.45: less what a
+                                // strip of items (item_strip.h) does not show, with or without a fold
+  float cut = 0.0f;             // VS.45: … which is this much (already in `width`)
   std::vector<float> y, h;      // per element (paint order): its shown top and height
   std::vector<uint8_t> hidden;  // per element: in a folded section
 };

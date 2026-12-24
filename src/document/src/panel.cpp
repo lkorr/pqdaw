@@ -1,5 +1,6 @@
 // GU.3: group panels (pq/document/panel.h).
 #include "pq/document/panel.h"
+#include "pq/document/item_strip.h"
 #include "pq/document/racks.h"
 
 #include <algorithm>
@@ -105,13 +106,17 @@ uint32_t Panel::nextId() const noexcept {
   return m + 1;
 }
 
-bool foldOpenByDefault(const PanelElement& e) noexcept { return e.number("open", 1.0) >= 0.5; }
+bool foldOpenByDefault(const PanelElement& e) noexcept { return e.number(kFoldChosenField, e.number("open", 1.0)) >= 0.5; }
 
 FoldLayout foldLayout(const Panel& p, const std::function<bool(const PanelElement&)>& open,
                       const std::function<bool(const PanelElement&)>& shown) {
   FoldLayout out;
   out.height = p.height;
   out.width = p.width;
+  if (const ItemStrip s = itemStrip(p); s.any()) {
+    out.cut = s.w - s.shown(open(p.elements[static_cast<size_t>(s.fold)]));
+    out.width = std::max(1.0f, p.width - out.cut);
+  }
   std::vector<size_t> folds;
   float stripTop = p.height;  // BR21.B: the last section ends at the strip
   for (size_t i = 0; i < p.elements.size(); ++i) {
@@ -194,7 +199,7 @@ FoldLayout foldLayout(const Panel& p, const std::function<bool(const PanelElemen
   }
   out.height = std::max(1.0f, p.height - taken(p.height));
   // Fit: only what hidden elements alone reach is taken off the right (the panel's own margin kept).
-  if (p.fit && right < all - 0.5f) out.width = std::clamp(p.width - (all - right), 1.0f, std::max(1.0f, p.width));
+  if (p.fit && right < all - 0.5f) out.width = std::clamp(out.width - (all - right), 1.0f, std::max(1.0f, out.width));
   return out;
 }
 

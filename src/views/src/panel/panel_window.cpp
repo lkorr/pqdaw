@@ -14,6 +14,7 @@
 #include "pq/document/devices.h"
 #include "pq/document/edit_panels.h"
 #include "pq/document/instrument_groups.h"
+#include "pq/document/item_strip.h"
 #include "pq/graph/patch_file.h"
 #include "pq/ui/controls.h"
 #include "pq/ui/face_painter.h"
@@ -1188,6 +1189,7 @@ void PanelWindow::setState(const doc::PanelWindowView& s) {
   const bool layout = s.edit != state_.edit || s.minimised != state_.minimised;
   state_ = s;
   static_cast<ui::Toggle*>(modeButton_)->setOn(s.edit);
+  face().showWhole(s.edit);
   if (layout) layoutChildren();
   setVisible(s.open);
 }
@@ -1211,6 +1213,7 @@ void PanelWindow::setEditMode(bool on) {
   if (state_.w > 0.0f) state_.w = std::max(kMinW, state_.w + dw);
   state_.edit = on;
   static_cast<ui::Toggle*>(modeButton_)->setOn(on);
+  face().showWhole(on);  // VS.45: the editor works on every column
   if (!on) selection_.clear();
   layoutChildren();
   if (parent() != nullptr) parent()->invalidateArrange();
@@ -1616,7 +1619,7 @@ bool PanelWindow::embedPanel(doc::DeviceId child, Vec2 at) {
   e.kind = std::string(doc::kEmbedKind);
   e.x = std::max(0.0f, at.x);
   e.y = std::max(0.0f, at.y);
-  e.w = d->panel->width;
+  e.w = doc::shownWidth(*d->panel);
   e.h = d->panel->height;
   e.bindings.push_back(doc::panelBinding(child));
   const doc::PanelPtr base = docPanel();

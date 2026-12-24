@@ -30,6 +30,19 @@ EditResult addPanelElements(const Project& p, DeviceId group, std::vector<PanelE
                             std::vector<uint32_t>* added = nullptr);
 // Element `element.id` replaced (its rect, style, bindings, condition).
 EditResult setPanelElement(const Project& p, DeviceId group, PanelElement element);
+// VS.45: fold `fold` (an element's id) of `group`'s panel open or folded as the user wants it, kept on the panel (panel.h
+// kFoldChosenField). One step, "Show ..." / "Fold ..." with the fold's title.
+EditResult setPanelFold(const Project& p, DeviceId group, uint32_t fold, bool open);
+// VS.45: the strips of items (item_strip.h: an EQ's bands) on the panels of `groups` folded or open, all in one step "Fold ..." /
+// "Show ...". An EQ whose panel is from before its bands were a strip (a song saved then) gets the strip with it; what has none, or
+// one item only, stays as it is. Nothing changes: an empty edit.
+EditResult foldItems(const Project& p, std::span<const DeviceId> groups, bool open);
+// What foldItems would fold on `group`'s panel: its title ("Bands") and whether it is open now. nullopt: nothing.
+struct ItemsFold {
+  std::string title;
+  bool open = true;
+};
+std::optional<ItemsFold> itemsFold(const Project& p, DeviceId group);
 // The elements removed (unknown ids ignored); conditions naming them dropped. The last one gone: no panel.
 EditResult removePanelElements(const Project& p, DeviceId group, std::span<const uint32_t> elements);
 // GU.6: BREAK APART — each of `elements` that embeds a child group's panel (panel.h kEmbedKind, a Panel binding) is

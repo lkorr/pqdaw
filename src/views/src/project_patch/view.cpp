@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "../common/groove_chip.h"
+#include "../common/items_menu.h"
 #include "../common/paint.h"
 #include "internal.h"
 #include "pq/document/plugin_devices.h"
@@ -3721,6 +3722,12 @@ ui::Menu* ProjectPatchView::openNodeMenu(uint32_t node, Vec2 at) {
     items.push_back(ui::MenuItem::item("Reset State", [this, d] {
       if (!ctx_.transport().resetDeviceState(d.value)) ctx_.setStatus("Reset State: nothing plays this block now.");
     }));
+    {  // VS.45: the bands of the selected EQs folded away, or shown.
+      std::vector<doc::DeviceId> blocks = selectedDevices();
+      if (std::find(blocks.begin(), blocks.end(), d) == blocks.end()) blocks.assign(1, d);
+      if (std::optional<ui::MenuItem> strip = foldItemsItem(ctx_, blocks, [this](const doc::ops::EditResult& e) { (void)apply(e, "Fold"); }))
+        items.push_back(std::move(*strip));
+    }
     // BR21.D: Delete heals the path through the block (Dissolve's old job); Delete and Unwire leaves its neighbours apart.
     items.push_back(ui::MenuItem::item("Delete", [this, d] { (void)dissolve(d); }, "Delete"));
     items.push_back(ui::MenuItem::item("Delete and Unwire", [this, d] {

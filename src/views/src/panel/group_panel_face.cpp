@@ -138,13 +138,106 @@ GroupPanelFace::GroupPanelFace(Source source, std::unique_ptr<PanelTarget> targe
 GroupPanelFace::~GroupPanelFace() = default;
 
 bool GroupPanelFace::sync() {
+  if (lettingGo_) return false;  // (letGo: the sync that asked for it goes on after it)
   doc::PanelPtr p = source_ ? source_() : nullptr;
-  bool rebuilt = false;
-  if (p != panel_) {
-    rebuild(p);
-    rebuilt = true;
+  const bool fresh = p != whole_;
+  if (fresh) {
+    whole_ = std::move(p);
+    strip_.strip = whole_ ? doc::itemStrip(*whole_) : doc::ItemStrip{};
   }
+  bool rebuilt = false;
+  if (doc::PanelPtr now = strip_.strip.any() ? shownPanel(fresh) : whole_; now != panel_) {
+    const std::vector<int32_t> went = kept(now, !fresh);
+    letGo(went, !fresh);
+    rebuild(now, !fresh, went);
+    rebuilt = true;
+    if ((source_ ? source_() : nullptr) != whole_) {  // (a drag that was taken back had changed the panel itself)
+      (void)sync();
+      return true;
+    }
+  }
+  if (strip_.strip.any()) settleRow();
   return syncFolds() || rebuilt;
+}
+
+// ---- VS.45: the strip of items ----------------------------------------------------------------------------------------
+
+doc::PanelPtr GroupPanelFace::shownPanel(bool fresh) {
+  const doc::PanelElement& f = whole_->elements[static_cast<size_t>(strip_.strip.fold)];
+  const bool open = showWhole_ || target_->foldOpen(f.id).value_or(doc::foldOpenByDefault(f));
+  if (showWhole_) strip_.strip.widest = 0.0f;
+  if (!strip_.settle(open, target_->selectedGroup(), fresh)) return panel_;
+  if (strip_.width >= strip_.strip.w) return whole_;
+  return std::make_shared<const doc::Panel>(doc::itemsPanel(*whole_, strip_.strip, strip_.width, strip_.from));
+}
+
+// Which elements stay when the face shows `p` instead: per element its place in `p`, -1: it goes. Another window of the same panel keeps
+// what both list, in one order; another panel nothing.
+std::vector<int32_t> GroupPanelFace::kept(const doc::PanelPtr& p, bool window) const {
+  std::vector<int32_t> went(elements_.size(), -1);
+  if (!window || !p || !panel_) return went;
+  for (size_t i = 0, k = 0; i < p->elements.size() && k < elements_.size(); ++i) {
+    size_t j = k;
+    while (j < elements_.size() && panel_->elements[j].id != p->elements[i].id) ++j;
+    if (j == elements_.size()) continue;
+    k = j + 1;
+    if (panel_->elements[j] == p->elements[i]) went[j] = static_cast<int32_t>(i);
+  }
+  return went;
+}
+
+// What goes ends what it has under way while every element is still in its place: a drag is taken back, a wheel run is its undo step
+// (left open, the store's gesture would take in every later edit), what was typed is entered. The store tells its listeners at once
+// and they sync this face: not now.
+void GroupPanelFace::letGo(const std::vector<int32_t>& went, bool window) {
+  const auto goes = [&](int32_t i) { return i >= 0 && static_cast<size_t>(i) < went.size() && went[static_cast<size_t>(i)] < 0; };
+  lettingGo_ = true;
+  if (goes(capture_)) elements_[static_cast<size_t>(capture_)]->cancelDrag(*target_);
+  if (window) {
+    for (size_t i = 0; i < went.size(); ++i)
+      if (went[i] < 0) elements_[i]->endWheel(*target_);
+    if (goes(focus_)) elements_[static_cast<size_t>(focus_)]->focusLost(*target_);
+  }
+  lettingGo_ = false;
+}
+
+void GroupPanelFace::showWhole(bool on) {
+  if (on == showWhole_) return;
+  showWhole_ = on;
+  whole_ = nullptr;  // (read again: the most the strip shows)
+  (void)sync();
+}
+
+void GroupPanelFace::settleRow() {
+  std::vector<int8_t>& memo = freshMemo();
+  uint32_t r = 0;
+  while (r < rowProbe_.size() && (rowProbe_[r] < 0 || !conditionHolds(static_cast<size_t>(rowProbe_[r]), memo))) ++r;
+  strip_.row = r;
+}
+
+// Where a cable into a control of a column that is not shown ends: at what stands for the column's item on the face (the band's
+// node on the response display), else at its mark on the bar; the columns of a row that is not on show, only when asked for a place
+// at all (`shownOnly` false): at the fold.
+std::optional<ControlAnchor> GroupPanelFace::columnAnchor(const doc::Binding& want, bool shownOnly) const {
+  if (!whole_ || panel_ == whole_ || !strip_.strip.any()) return std::nullopt;
+  const auto has = [&](const doc::PanelElement& e) { return std::find(e.bindings.begin(), e.bindings.end(), want) != e.bindings.end(); };
+  const auto e = std::find_if(whole_->elements.begin(), whole_->elements.end(), has);
+  if (e == whole_->elements.end() ||
+      e->number(doc::kFoldSectionField, 0.0) != static_cast<double>(whole_->elements[static_cast<size_t>(strip_.strip.fold)].id))
+    return std::nullopt;
+  const double id = e->number(doc::kItemField, 0.0);
+  for (const doc::ItemStrip::Item& i : strip_.strip.items) {
+    if (static_cast<double>(i.item) != id) continue;
+    if (strip_.inWindow(i) || (shownOnly && i.row != strip_.row)) return std::nullopt;
+    for (const auto& [part, k] : stripParts_)
+      if (std::optional<ControlAnchor> a = part->itemAnchor(i.group)) {
+        const Rect r = elements_[k]->rect();
+        a->at = {a->at.x + r.x0, a->at.y + r.y0};
+        return a;
+      }
+    return std::nullopt;
+  }
+  return std::nullopt;
 }
 
 bool GroupPanelFace::syncFolds() {
@@ -204,6 +297,7 @@ bool GroupPanelFace::syncFolds() {
   for (const doc::PanelElement& e : panel_->elements) hasFolds = hasFolds || e.kind == doc::kFoldKind;
   if (!hasFolds) {  // no folds: as the document has it (DS.1: but for a growing embed)
     folds_ = {};
+    folds_.width = panel_->width;
     folds_.height = panel_->height;
     for (size_t i = 0; i < elements_.size(); ++i) {  // (an embed that grew before: its own size again)
       const doc::PanelElement& d = panel_->elements[i];
@@ -228,6 +322,8 @@ bool GroupPanelFace::syncFolds() {
           }
         return true;
       });
+  folds_.width += folds_.cut;  // VS.45: what is not shown of a strip of items is not on this panel to begin with
+  folds_.cut = 0.0f;
   (void)growEmbeds(*panel_, folds_, fold, list, &grown_);
   place();
   updateShape();
@@ -294,7 +390,7 @@ DepthLive GroupPanelFace::liveOf(const doc::Binding& b) const {
   return m != nullptr && m->active ? DepthLive{m->liveLo, m->liveHi} : DepthLive{};
 }
 
-void GroupPanelFace::rebuild(const doc::PanelPtr& p) {
+void GroupPanelFace::rebuild(const doc::PanelPtr& p, bool window, const std::vector<int32_t>& went) {
   liveKeys_.clear();
   recs_.clear();  // SW.P7 (and layoutGen_ moves below)
   layerSeen_.clear();
@@ -306,10 +402,17 @@ void GroupPanelFace::rebuild(const doc::PanelPtr& p) {
   for (const std::unique_ptr<Element>& e : elements_)
     if (e->binding() == nullptr)
       if (const std::optional<double> s = e->selection(*target_)) keep.emplace_back(e->id(), *s);
-  if (capture_ >= 0 && static_cast<size_t>(capture_) < elements_.size()) elements_[static_cast<size_t>(capture_)]->cancelDrag(*target_);
-  capture_ = focus_ = -1;
-  cable_ = cableTarget_ = -1;
-  hovered_ = kNone;
+  // VS.45: the elements that stay (both panels list what they share in one order), and where they are now.
+  std::vector<std::unique_ptr<Element>> stay(window && p ? p->elements.size() : size_t{0});
+  for (size_t j = 0; j < went.size(); ++j)
+    if (went[j] >= 0) stay[static_cast<size_t>(went[j])] = std::move(elements_[j]);
+  const auto now = [&](int32_t i) { return i >= 0 && static_cast<size_t>(i) < went.size() ? went[static_cast<size_t>(i)] : -1; };
+  capture_ = now(capture_);
+  focus_ = now(focus_);
+  cable_ = now(cable_);
+  cableTarget_ = now(cableTarget_);
+  if (hovered_ >= 0) hovered_ = now(hovered_);
+  if (!window) hovered_ = kNone;
   panel_ = p;
   elements_.clear();
   whenSource_.clear();
@@ -319,6 +422,10 @@ void GroupPanelFace::rebuild(const doc::PanelPtr& p) {
   if (!p) return;
   elements_.reserve(p->elements.size());
   for (const doc::PanelElement& d : p->elements) {
+    if (elements_.size() < stay.size() && stay[elements_.size()]) {
+      elements_.push_back(std::move(stay[elements_.size()]));
+      continue;
+    }
     elements_.push_back(makeElement(d));
     elements_.back()->bind(*target_, host_);  // GU.6: an embedded panel reads its child through the target
     if (shown_ >= 0) elements_.back()->setShown(shown_ == 1);  // SM.10
@@ -336,6 +443,21 @@ void GroupPanelFace::rebuild(const doc::PanelPtr& p) {
     greySource_.push_back(by >= 1.0 ? indexOf(static_cast<uint32_t>(by)) : -1);
   }
   for (const std::unique_ptr<Element>& e : elements_) e->linkPeers(elements_);  // PU.1
+  stripParts_.clear();  // VS.45
+  rowProbe_.clear();
+  if (strip_.strip.any()) {
+    for (const bool button : {false, true})  // (the fold last: only where nothing else stands for an item)
+      for (size_t i = 0; i < elements_.size(); ++i)
+        if ((p->elements[i].kind == doc::kItemsKind) == button)
+          if (auto* part = dynamic_cast<StripPart*>(elements_[i].get())) {
+            part->setStrip(&strip_);
+            stripParts_.emplace_back(part, static_cast<uint32_t>(i));
+          }
+    rowProbe_.assign(strip_.strip.rows(), -1);
+    for (size_t i = elements_.size(); i-- > 0;)
+      if (const double r = p->elements[i].number(doc::kItemRowField, 0.0); p->elements[i].number(doc::kItemField, 0.0) >= 1.0 && r >= 0.0 && r < static_cast<double>(rowProbe_.size()))
+        rowProbe_[static_cast<size_t>(r)] = static_cast<int32_t>(i);
+  }
   foldsLaid_ = false;
   foldOpen_.clear();
   grown_.clear();
@@ -434,8 +556,8 @@ bool growEmbeds(const doc::Panel& panel, doc::FoldLayout& f, const FoldState& fo
         if (d->id == b.device && d->panel) child = d->panel.get();
       if (child == nullptr) continue;
       const doc::FoldLayout c = settledFoldLayout(*child, [&](uint32_t id) { return fold(doc::embedFoldId(e.id, id)); }, list);
-      size.x = std::max(size.x, c.folds ? c.width : child->width);
-      size.y = std::max(size.y, c.folds ? c.height : child->height);
+      size.x = std::max(size.x, c.width);
+      size.y = std::max(size.y, c.height);
     }
     const float y0 = f.folds ? f.y[i] : e.y, h0 = f.folds ? f.h[i] : e.h;
     if (size.x <= e.w + 0.01f && size.y <= h0 + 0.01f) continue;
@@ -448,8 +570,6 @@ bool growEmbeds(const doc::Panel& panel, doc::FoldLayout& f, const FoldState& fo
         f.h.push_back(x.h);
       }
       f.hidden.assign(panel.elements.size(), 0);
-      f.width = panel.width;
-      f.height = panel.height;
     }
     const float w = std::max(e.w, size.x), h = std::max(h0, size.y), dy = h - h0, bottom = y0 + h0;
     if (dy > 0.0f) {
@@ -483,7 +603,7 @@ std::optional<FaceShape> panelShape(const doc::Panel& panel, const std::vector<d
       if (d->id == child && d->hasPanel()) {
         std::optional<FaceShape> o = panelShape(*d->panel, list);  // (groups nest as a tree: this ends)
         if (!o) return o;
-        const doc::EmbedFit f = doc::embedFit(bottom.w, bottom.h, std::max(1.0f, d->panel->width), std::max(1.0f, d->panel->height));
+        const doc::EmbedFit f = doc::embedFit(bottom.w, bottom.h, std::max(1.0f, doc::shownWidth(*d->panel)), std::max(1.0f, d->panel->height));
         o->centre = {bottom.x + f.x + o->centre.x * f.k, bottom.y + f.y + o->centre.y * f.k};
         o->radius *= f.k;
         o->ry *= f.k;
@@ -646,7 +766,7 @@ bool GroupPanelFace::pollGhosts() {
 }
 
 bool GroupPanelFace::ghostRects(std::vector<Rect>& out) {
-  if (popupRect() || (source_ && source_() != panel_)) return false;
+  if (popupRect() || (source_ && source_() != whole_)) return false;
   const size_t first = out.size();
   if (changedRects(out, Change::Live)) return true;
   out.resize(first);
@@ -1304,7 +1424,7 @@ std::optional<ControlAnchor> GroupPanelFace::bindingAnchor(const doc::Binding& w
       return a;
     }
   }
-  return std::nullopt;
+  return columnAnchor(want, shownOnly);  // VS.45
 }
 
 std::optional<ControlAnchor> GroupPanelFace::controlAnchor(std::string_view param) const {
@@ -1425,6 +1545,7 @@ int32_t GroupPanelFace::hitTest(Vec2 l, float pxPerUnit) const noexcept {
 bool GroupPanelFace::onPointer(const FacePointer& e) {
   invalidateRecordings();  // SW.P7: what an element shows may change with any input
   const bool used = pointerImpl(e);
+  if (used && strip_.strip.any()) (void)sync();  // VS.45: another band selected, the bar moved: other columns, and the press goes on
   if (used && e.kind == FacePointer::Kind::Down) wakeFocused();  // TI.1: a press opened (or clicked in) a type-in
   return used;
 }
@@ -1502,7 +1623,11 @@ bool GroupPanelFace::pointerImpl(const FacePointer& e) {
       const int32_t fold = triggerFoldAt(e.local, &trigger);
       if (i < 0 && fold < 0) return false;
       // (an edit made by the element may rebuild the host's scene; this face and its elements stay)
+      const Element* const pressed = i >= 0 ? elements_[static_cast<size_t>(i)].get() : nullptr;
       const bool used = i >= 0 && elements_[static_cast<size_t>(i)]->onPointer(local(i), *target_);
+      // VS.45: a band it selected may have brought other columns already: the pressed element has another place among them.
+      if (const auto at = std::find_if(elements_.begin(), elements_.end(), [&](const auto& x) { return x.get() == pressed; }); i >= 0 && at != elements_.end())
+        i = static_cast<int32_t>(at - elements_.begin());
       if (!used && fold >= 0 && (i < 0 || i == trigger)) {  // SM.11: a double-click on the fold's trigger toggles it
         if (e.clicks < 2 || e.button != ui::PointerButton::Left) return false;
         const doc::PanelElement& f = elements_[static_cast<size_t>(fold)]->desc();
@@ -1625,6 +1750,7 @@ bool GroupPanelFace::onKey(const ui::KeyEvent& e) {
   invalidateRecordings();  // SW.P7: what an element shows may change with any input
   const bool used =
       focus_ >= 0 && static_cast<size_t>(focus_) < elements_.size() && elements_[static_cast<size_t>(focus_)]->onKey(e, *target_);
+  if (used && strip_.strip.any()) (void)sync();  // VS.45
   if (used) wakeFocused();
   if (used || !keyFocusShown_ || !e.down) return used;
   // SW.U4: the keyboard focus's own keys, after the element's.
@@ -1835,7 +1961,7 @@ bool GroupPanelFace::setHoveredPart(int32_t part) noexcept {
 // ---- DT.3: horizontal stretch ---------------------------------------------------------------------------------------
 
 std::optional<Face::StretchRange> GroupPanelFace::stretchX() const {
-  if (!panel_ || elements_.size() != panel_->elements.size()) return std::nullopt;
+  if (!panel_ || elements_.size() != panel_->elements.size() || panel_ != whole_) return std::nullopt;  // (VS.45: not with columns left out)
   float slack = -1.0f;  // how far the panel can narrow: the least any stretching element can give
   for (const std::unique_ptr<Element>& e : elements_)
     if (const float mw = e->stretchMinWidth(); mw > 0.0f) slack = slack < 0.0f ? std::max(0.0f, e->desc().w - mw) : std::min(slack, std::max(0.0f, e->desc().w - mw));
@@ -1997,6 +2123,7 @@ doc::Panel inspectorPanel(doc::DeviceId group, float width) {
 PanelHost::PanelHost(std::string name, std::unique_ptr<Face> face) : Widget(std::move(name)), face_(std::move(face)) {
   setFocusable(true);
   face_->attach(this);
+  if (const GroupPanelFace* g = panelFace()) laid_ = g->layoutCount();
 }
 
 PanelHost::~PanelHost() {
@@ -2154,6 +2281,7 @@ void PanelHost::notifyModulated() { damageChanged(GroupPanelFace::Change::Live);
 void PanelHost::damageChanged(GroupPanelFace::Change what) {
   if (GroupPanelFace* g = panelFace(); g != nullptr && tree() != nullptr) {
     const bool rebuilt = g->sync();  // (hidden too: the layout asks the face its size)
+    sayControls();
     if (!onScreen()) return;         // AQ.9: all of it is painted when it is shown
     // GU.13: only the elements whose shown values changed are repainted (the rest of the panel is not damaged).
     movedRects_.clear();
@@ -2295,13 +2423,22 @@ bool PanelHost::onPointer(const ui::PointerEvent& e) {
   if (e.type == ui::PointerType::Down) captured_ = used && face_->dragging();
   if (e.type == ui::PointerType::Up) captured_ = false;
   if (used) markDirty();
+  if (used) sayControls();
   setAcceptsTextInput(face_->wantsText());
   return used;
+}
+
+void PanelHost::sayControls() {
+  const GroupPanelFace* g = panelFace();
+  if (g == nullptr || g->layoutCount() == laid_) return;
+  laid_ = g->layoutCount();
+  if (onControls) onControls();
 }
 
 bool PanelHost::onKey(const ui::KeyEvent& e) {
   const bool used = face_->onKey(e);
   if (used) markDirty();
+  if (used) sayControls();
   setAcceptsTextInput(face_->wantsText());
   return used;
 }

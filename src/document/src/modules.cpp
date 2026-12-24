@@ -9,6 +9,7 @@
 #include "pq/document/modules_lanes.h"
 #include "pq/document/modules_math.h"
 #include "pq/document/modules_reverb.h"
+#include "pq/document/item_strip.h"
 #include "pq/dsp/crossover.h"
 #include "pq/dsp/transient.h"
 #include "pq/document/math_plot.h"
@@ -1831,7 +1832,7 @@ double settingOf(const Device& d, std::string_view name) noexcept {
 
 // The panel's tags (a style text "eq"): what layEqStrip finds or replaces.
 constexpr const char* kEqTag = "eq";
-constexpr std::string_view kTagStrip = "strip", kTagChains = "chains", kTagDisplay = "display";
+constexpr std::string_view kTagStrip = "strip", kTagChains = "chains", kTagDisplay = "display", kTagBands = "bands";
 constexpr std::string_view kTagDynamic = "dynamic";  // VS.11: a band's own panel: the part only a dynamic one has
 constexpr float kBandDynamicH = 98.0f;               // its height
 
@@ -1862,6 +1863,9 @@ constexpr float kStripTop = 12.0f, kEqHeight = kStripTop + 164.0f;  // a column'
 constexpr float kResponseX = 88.0f, kResponseY = 8.0f, kResponseW = 456.0f, kResponseH = kEqHeight - 16.0f;
 constexpr float kStripX = kResponseX + kResponseW + 10.0f, kColumnStep = 60.0f, kColumnW = 56.0f;
 constexpr uint32_t kMinColumns = 6;
+// VS.45 (item_strip.h): the strip shows itself open while it is no wider than kOpenColumns, folded to the selected band beyond;
+// opened, it shows kShownColumns at most.
+constexpr uint32_t kOpenColumns = 8, kShownColumns = 8;
 
 void addRole(Kit& k, const Sig& v, std::string_view setting, double role) { k.setting(v.dev, std::string(setting), role); }
 
@@ -2129,9 +2133,13 @@ Panel layEqStrip(const Panel& panel, const std::vector<BandInfo> (&bands)[2]) {
   Panel p;
   p.height = panel.height;
   uint32_t chains = 0;  // the chain tabs every column follows (0: none)
+  uint32_t fold = 0;    // the strip's fold (its user's choice stays with it)
+  DeviceId eq;
   for (const PanelElement& e : panel.elements) {
     if (e.text(kEqTag, "") == kTagStrip) continue;
     if (e.text(kEqTag, "") == kTagChains) chains = e.id;
+    if (e.text(kEqTag, "") == kTagBands) fold = e.id;
+    if (e.text(kEqTag, "") == kTagDisplay && e.binding() != nullptr) eq = e.binding()->device;
     p.elements.push_back(e);
   }
   // (VS.11: a dynamic band takes two columns, a static one exactly its one)
@@ -2141,9 +2149,22 @@ Panel layEqStrip(const Panel& panel, const std::vector<BandInfo> (&bands)[2]) {
   const size_t columns = std::max<size_t>({kMinColumns, columnsOf(bands[0]), columnsOf(bands[1])});
   p.width = kStripX + kColumnStep * static_cast<float>(columns) + 4.0f;
   uint32_t id = panel.nextId();
+  if (fold == 0) {
+    fold = id++;
+    PanelElement f = element(fold, kItemsKind.data(), 8, kStripTop + 130, 72, 20, dataBinding(eq));
+    f.setField(styleText("title", "Bands"));
+    f.setField(styleNumber(std::string(kItemsWidestField), static_cast<double>(kColumnStep * kShownColumns)));
+    if (!eq.valid()) f.bindings.clear();  // (its display is gone: the fold is view state)
+    p.elements.push_back(tagged(std::move(f), kTagBands));
+  }
+  p.elements[static_cast<size_t>(p.indexOf(fold))].setField(styleNumber("open", columns <= kOpenColumns ? 1.0 : 0.0));
+  const size_t firstColumn = p.elements.size();
+  uint32_t item = 0;
   for (uint32_t c = 0; c < 2; ++c) {
     size_t column = 0;
     for (size_t i = 0; i < bands[c].size(); ++i) {
+      const size_t firstOfBand = p.elements.size();
+      ++item;
       const BandInfo& b = bands[c][i];
       const float x = kStripX + kColumnStep * static_cast<float>(column);
       column += b.isDynamic ? 2 : 1;
@@ -2219,8 +2240,16 @@ Panel layEqStrip(const Panel& panel, const std::vector<BandInfo> (&bands)[2]) {
         p.elements.push_back(follow(sidechainPicker(id++, x2, kStripTop + 87, kColumnW, b), {4, 5, 6}));
         p.elements.push_back(follow(gainNow(id++, x2, kStripTop + 122, kColumnW, 30, b), {4, 5, 6}));
       }
+      for (size_t k = firstOfBand; k < p.elements.size(); ++k) {
+        p.elements[k].setField(styleNumber(std::string(kItemField), item));
+        p.elements[k].setField(styleNumber(std::string(kItemRowField), c));
+      }
     }
   }
+  PanelElement bar = element(id++, kItemBarKind.data(), kStripX - 2.0f, kStripTop + 157.0f, kColumnStep * static_cast<float>(columns), 6, {});
+  bar.bindings.clear();
+  p.elements.push_back(tagged(std::move(bar), kTagStrip));
+  for (size_t k = firstColumn; k < p.elements.size(); ++k) p.elements[k].setField(styleNumber(std::string(kFoldSectionField), fold));
   for (PanelElement& e : p.elements) {
     if (e.number("plate", 0.0) != 0.0) {
       e.w = p.width;

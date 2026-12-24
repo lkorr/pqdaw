@@ -2477,6 +2477,7 @@ void registerGeneric() {
     registerEmbedElement(reg);  // GU.6
     registerEngineElements(reg);  // GU.7
     registerResponseElements(reg);  // EQ.4
+    registerItemStripElements(reg);  // VS.45
     registerTempoSlider(reg);  // DT.1
     registerCableSource(reg);  // DY.2
     registerTransferElement(reg);  // DY.3

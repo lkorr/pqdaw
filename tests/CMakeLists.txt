@@ -442,6 +442,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_forwarding_target.cpp  # AQ.13: what an embedded panel and a ghost are told: every PanelTarget function
     views/test_panel_embed.cpp  # GU.6: a child group embedded on its parent's panel (send, play, rename, move out), break apart, any depth, golden
     views/test_panel_folds.cpp  # SM.9: the oval face shape (plate, hit, orbiting ports) and fold sections (fit, view state, re-layout), goldens 1x / 2x
+    views/test_item_strip.cpp  # VS.45: a strip of columns that folds (the EQ's bands): a node brings its column, the fold's click, the bar, cables into hidden columns
     views/test_arp_panel.cpp  # AP.6: the Arpeggiator's panel (goldens: default, Ratio, Harmonic Walk, Pulse, lanes playing; real-dispatch lane drags, length, unit, folds)
     views/test_drum_seq_panel.cpp  # DR.4: the Drum Sequencer panel (goldens; the bar = the stage offline; knob drag / Feel menu / bar chip through real dispatch; the Drum Machine preset)
     views/test_wavetable_synth_panel.cpp  # GU.8: the Wavetable Synth panel on each tab (goldens), a tab click in the patch view
@@ -878,6 +879,7 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
     document/test_eq_painted.cpp  # a painted band's controls stand for its strokes as a whole (where they are shown, turned, their ends, undo)
     document/test_reverb.cpp  # FD.6: the Reverb (its modules per preset and N, the 383-frame loop sub-block also with driven knobs, setReverb one undo step keeping the knobs)
     document/test_eq_modules.cpp  # EQ.3: the band and EQ modules (roles, const inputs), their ops (one undo step, save / load), the EQ's response matrix
+    document/test_item_strip.cpp  # VS.45: a strip of items on a panel (its window, its width folded and open), the user's choice kept on it
     document/test_panels.cpp  # GU.3: group panels (rules, SetGroupPanel + builders, final pass on delete / move out, save / load, paste remap, presets)
     document/test_cut_wires.cpp  # WI.2: a cut wire lowers as the project without it (Refused / Type), a cut main link breaks the path, wire ends
     document/test_fuzz_roundtrip.cpp  # SW.B2: seeded fuzz of edit -> undo -> redo -> save -> load (empty project; the user projects, slow, skipped when absent)

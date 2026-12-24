@@ -13,6 +13,7 @@
 
 #include "pq/document/audio_in.h"
 #include "pq/document/instrument_groups.h"
+#include "pq/document/item_strip.h"
 #include "pq/document/main_path.h"
 #include "pq/document/meta.h"
 #include "pq/document/modules_eq.h"
@@ -591,8 +592,17 @@ struct Builder {
         for (Port& q : *ports)
           if (const int32_t e = q.jack ? pnl.indexOf(q.jackElement) : -1; e >= 0 && static_cast<size_t>(e) < folds.y.size())
             q.jy = folds.y[static_cast<size_t>(e)] + folds.h[static_cast<size_t>(e)] * 0.5f;
+    if (folds.cut > 0.0f) {  // VS.45: … and with what it stands beside: a strip of items that does not show all of its columns
+      const doc::ItemStrip strip = doc::itemStrip(pnl);
+      for (std::vector<Port>* ports : {&c.inputs, &c.outputs})
+        for (Port& q : *ports)
+          if (const doc::PanelElement* e = q.jack ? pnl.find(q.jackElement) : nullptr; e != nullptr) {
+            const doc::ItemStrip::Span at = strip.beside(e->x, e->w, strip.w - folds.cut);
+            q.jx = at.x + at.w * 0.5f;
+          }
+    }
     const size_t rows = pinRows(c);
-    c.w = roundUp4(std::max(folds.folds ? folds.width : pnl.width, 24.0f));  // SM.11: a fit panel's shown width
+    c.w = roundUp4(std::max(folds.width, 24.0f));  // SM.11: a fit panel's shown width; VS.45: a strip of items'
     c.h = roundUp4(std::max(folds.height, m::kPinTop + m::kPinPitch * static_cast<float>(rows - 1) + 16.0f));
   }
 

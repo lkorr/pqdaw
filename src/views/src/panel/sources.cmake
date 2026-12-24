@@ -8,6 +8,7 @@ set(PQ_VIEWS_PANEL_SOURCES
   src/panel/embed_element.cpp  # GU.6: an embedded child panel
   src/panel/engine_elements.cpp  # GU.7: the native engines' faces as elements, the meter
   src/panel/response_elements.cpp  # EQ.4: the response and phase displays, the band type chooser
+  src/panel/item_strip.cpp  # VS.45: a strip of items (the EQ's bands): its window on a face, its fold and its bar
   src/panel/band_gain.cpp  # VS.11: a dynamic EQ band's switch and the gain it applies now
   src/panel/transfer_element.cpp  # DY.3: the static transfer curve display
   src/panel/plot_element.cpp  # LF.1: the shape plot (a group's curve over its In, a live dot)

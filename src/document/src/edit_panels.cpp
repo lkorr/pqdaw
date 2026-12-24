@@ -5,6 +5,8 @@
 
 #include "edit_common.h"
 #include "pq/document/edit_panels.h"
+#include "pq/document/item_strip.h"
+#include "pq/document/modules_eq.h"
 
 namespace pq::doc::ops {
 
@@ -20,9 +22,9 @@ Result<const Device*> findGroup(const Project& p, DeviceId group) {
 }
 
 // One SetGroupPanel step, checked as the command checks it (so a refused edit says why before it is dispatched).
-EditResult panelEdit(const Project& p, DeviceId group, Panel panel) {
+EditResult panelEdit(const Project& p, DeviceId group, Panel panel, std::string label = "Edit Panel") {
   const DeviceLoc l = findDevice(p, group);
-  Edit e = makeEdit("Edit Panel");
+  Edit e = makeEdit(std::move(label));
   PanelPtr next;
   if (!panel.empty()) {
     PQ_DOC_TRY(checkPanel(panel));
@@ -80,6 +82,61 @@ EditResult setPanelElement(const Project& p, DeviceId group, PanelElement elemen
   return panelEdit(p, group, std::move(panel));
 }
 
+EditResult setPanelFold(const Project& p, DeviceId group, uint32_t fold, bool open) {
+  Result<const Device*> g = findGroup(p, group);
+  if (!g) return std::move(g).error();
+  const int32_t i = (*g)->panel ? (*g)->panel->indexOf(fold) : -1;
+  if (i < 0) return notFound("Edit Panel: no element " + std::to_string(fold));
+  Panel panel = *(*g)->panel;
+  PanelElement& e = panel.elements[static_cast<size_t>(i)];
+  e.setField(styleNumber(std::string(kFoldChosenField), open ? 1.0 : 0.0));
+  std::string label = (open ? "Show " : "Fold ") + std::string(e.text("title", "Section"));
+  return panelEdit(p, group, std::move(panel), std::move(label));
+}
+
+namespace {
+
+// `group`'s panel with its strip of items: as it is, or an EQ's from before its bands were one (a saved song's), laid out as the
+// next edit of a band would lay it out. nullopt: no strip, or nothing to choose from on it.
+std::optional<Panel> panelWithStrip(const Project& p, DeviceId group) {
+  const Device* d = findDevice(p, group).device;
+  if (d == nullptr || !d->hasPanel()) return std::nullopt;
+  Panel q = *d->panel;
+  if (!itemStrip(q).any())
+    if (const std::optional<EqInfo> e = eqInfo(p, group)) q = layEqStrip(q, e->bands);
+  if (const ItemStrip s = itemStrip(q); !s.any() || s.items.size() < 2) return std::nullopt;
+  return q;
+}
+
+}  // namespace
+
+std::optional<ItemsFold> itemsFold(const Project& p, DeviceId group) {
+  const std::optional<Panel> q = panelWithStrip(p, group);
+  if (!q) return std::nullopt;
+  const PanelElement& f = q->elements[static_cast<size_t>(itemStrip(*q).fold)];
+  const Panel& now = *findDevice(p, group).device->panel;
+  return ItemsFold{std::string(f.text("title", "Items")), !itemStrip(now).any() || foldOpenByDefault(f)};
+}
+
+EditResult foldItems(const Project& p, std::span<const DeviceId> groups, bool open) {
+  std::string title = "Items";
+  Edit out = makeEdit({});
+  for (const DeviceId g : groups) {
+    std::optional<Panel> q = panelWithStrip(p, g);
+    if (!q) continue;
+    PanelElement& f = q->elements[static_cast<size_t>(itemStrip(*q).fold)];
+    f.setField(styleNumber(std::string(kFoldChosenField), open ? 1.0 : 0.0));
+    if (out.devices.empty()) title = std::string(f.text("title", "Items"));
+    EditResult one = panelEdit(p, g, std::move(*q));
+    if (!one) return one;
+    if (one->empty()) continue;
+    for (Command& c : batchOf(*one).commands) batchOf(out).commands.push_back(std::move(c));
+    out.devices.push_back(g);
+  }
+  batchOf(out).label = (open ? "Show " : "Fold ") + title;
+  return out;
+}
+
 EditResult removePanelElements(const Project& p, DeviceId group, std::span<const uint32_t> elements) {
   Result<const Device*> g = findGroup(p, group);
   if (!g) return std::move(g).error();
@@ -102,8 +159,16 @@ EditResult breakApartPanelElements(const Project& p, DeviceId group, std::span<c
   Panel out;
   out.width = base.width;
   out.height = base.height;
-  uint32_t next = base.nextId();
+  const uint32_t fresh = base.nextId();
+  uint32_t next = fresh;
   bool any = false;
+  // VS.45: the strips of items that came out and do not show all of their columns, as they lie on this panel.
+  struct Came {
+    size_t first, last;  // the elements it came with
+    ItemStrip strip;
+    float shown;
+  };
+  std::vector<Came> came;
   for (const PanelElement& e : base.elements) {
     const DeviceId child = embeddedGroup(e);
     if (!child.valid() || want.count(e.id) == 0) {
@@ -116,7 +181,7 @@ EditResult breakApartPanelElements(const Project& p, DeviceId group, std::span<c
       if (d->id == child) cd = d.get();
     if (cd == nullptr || !cd->hasPanel()) continue;
     const Panel& cp = *cd->panel;
-    const EmbedFit f = embedFit(e.w, e.h, cp.width, cp.height);
+    const EmbedFit f = embedFit(e.w, e.h, shownWidth(cp), cp.height);  // (VS.45: as large as it was; a strip's other columns to the right)
     std::vector<std::pair<uint32_t, uint32_t>> ids;  // child id → new id
     const size_t first = out.elements.size();
     for (const PanelElement& c : cp.elements) {
@@ -128,21 +193,48 @@ EditResult breakApartPanelElements(const Project& p, DeviceId group, std::span<c
       x.h = c.h * f.k;
       ids.emplace_back(c.id, x.id);
       if (added != nullptr) added->push_back(x.id);
-      out.width = std::max(out.width, std::ceil(x.x + x.w));
       out.height = std::max(out.height, std::ceil(x.y + x.h));
       out.elements.push_back(std::move(x));
     }
     for (size_t i = first; i < out.elements.size(); ++i) {
       PanelElement& x = out.elements[i];
-      if (!x.when) continue;
-      if (!remapVisibility(*x.when, [&](uint32_t id) {
-            const auto it = std::find_if(ids.begin(), ids.end(), [&](const auto& m) { return m.first == id; });
-            return it == ids.end() ? 0u : it->second;
-          }))
-        x.when.reset();
+      const auto now = [&](uint32_t id) {
+        const auto it = std::find_if(ids.begin(), ids.end(), [&](const auto& m) { return m.first == id; });
+        return it == ids.end() ? 0u : it->second;
+      };
+      // VS.45: … and so do the folds' sections (they are this panel's now, an item strip's kept choice too).
+      for (const std::string_view field : {kFoldSectionField, kFoldParentField})
+        if (const double id = x.number(field, 0.0); id >= 1.0) x.setField(styleNumber(std::string(field), now(static_cast<uint32_t>(id))));
+      if (x.kind == kItemsKind) {
+        x.setField(styleNumber(std::string(kItemsWidestField), x.number(kItemsWidestField, 0.0) * f.k));
+        if (!x.bindings.empty() && x.bindings[0].kind == BindingKind::Data) x.bindings[0].device = group;
+      }
+      if (x.when && !remapVisibility(*x.when, now)) x.when.reset();
+    }
+    if (ItemStrip s = itemStrip(cp); s.any()) {
+      const float shown = s.shown(foldOpenByDefault(cp.elements[static_cast<size_t>(s.fold)]));
+      s.x = e.x + f.x + s.x * f.k;
+      s.w *= f.k;
+      if (shown * f.k < s.w) came.push_back({first, out.elements.size(), std::move(s), shown * f.k});
     }
   }
   if (!any) return makeEdit("Edit Panel");
+  // VS.45: its other columns get their room: what stands beside it makes way by as much as a face takes off again (itemsPanel), so
+  // that nothing of this panel's own moves on the screen.
+  for (const Came& c : came) out.width += c.strip.w - c.shown;
+  for (size_t i = 0; i < out.elements.size(); ++i) {
+    PanelElement& x = out.elements[i];
+    float dx = 0.0f, dw = 0.0f;
+    for (const Came& c : came) {
+      if (i >= c.first && i < c.last) continue;
+      const ItemStrip::Span at = c.strip.aside(x.x, x.w, c.shown);
+      dx += at.x - x.x;
+      dw += at.w - x.w;
+    }
+    x.x += dx;
+    x.w += dw;
+    if (x.id >= fresh) out.width = std::max(out.width, std::ceil(x.x + x.w));  // (what came out of an embed)
+  }
   // A condition naming a broken-apart embed is dropped (an embed has no selection: it never held).
   for (PanelElement& e : out.elements)
     if (e.when && !remapVisibility(*e.when, [&](uint32_t id) { return out.indexOf(id) < 0 ? 0u : id; })) e.when.reset();

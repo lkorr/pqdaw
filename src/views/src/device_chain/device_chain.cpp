@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "../common/paint.h"
+#include "../common/items_menu.h"
 #include "internal.h"
 #include "pq/views/arrangement/automation.h"
 #include "pq/views/browser/library.h"
@@ -1074,6 +1075,10 @@ bool FrameBase::onPointer(const ui::PointerEvent& e) {
           (void)im->run(doc::ops::resetModule(*c->doc(), c->store().ids(), id), false);
         }));
       }
+      // VS.45: the bands of the selected EQs folded away, or shown.
+      if (std::optional<ui::MenuItem> strip = foldItemsItem(ctx_, {view.selection().begin(), view.selection().end()},
+                                                            [im = &impl_](const doc::ops::EditResult& r) { (void)im->run(r, false); }))
+        items.push_back(std::move(*strip));
       items.push_back(ui::MenuItem::item(on ? "Deactivate" : "Activate", [v] { v->toggleSelectedActive(); }, "0"));
       items.push_back(ui::MenuItem::sep());
       items.push_back(ui::MenuItem::item("Cut", [v] { v->cutSelected(); }, "Ctrl+X"));
@@ -2502,8 +2507,15 @@ void DeviceChainView::refreshRings() {
   if (!shownNow(*this)) m.panelsLate = 1;
   std::vector<panel::PanelHost*> hs;
   for (const auto& [id, f] : m.all) f->hosts(hs);
-  for (const panel::PanelHost* h : hs)
+  for (panel::PanelHost* h : hs) {
     if (h->rect().empty()) m.panelsLate = 1;
+    if (!h->onControls)
+      h->onControls = [this] {  // VS.45: a section unfolded, another band's column: its controls have no ring yet
+        if (impl_->ringByDevice.empty() && impl_->mappedByDevice.empty()) return;
+        impl_->panelsLate = 2;
+        requestFrame();
+      };
+  }
 }
 
 void DeviceChainView::applyRings() {

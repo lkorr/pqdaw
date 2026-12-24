@@ -210,6 +210,10 @@ void registerEngineElements(void (*reg)(std::string_view kind, std::string_view 
 void registerResponseElements(void (*reg)(std::string_view kind, std::string_view label, std::span<const StyleSpec> style,
                                           std::span<const std::string_view> slots, float w, float h, ElementFactory f));
 
+// VS.45: a strip of items' fold and its bar (item_strip.cpp, kinds doc::kItemsKind, doc::kItemBarKind).
+void registerItemStripElements(void (*reg)(std::string_view kind, std::string_view label, std::span<const StyleSpec> style,
+                                           std::span<const std::string_view> slots, float w, float h, ElementFactory f));
+
 // DT.1: the tempo slider (tempo_slider.cpp, kind "temposlider").
 void registerTempoSlider(void (*reg)(std::string_view kind, std::string_view label, std::span<const StyleSpec> style,
                                      std::span<const std::string_view> slots, float w, float h, ElementFactory f));

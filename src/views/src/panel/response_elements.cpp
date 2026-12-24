@@ -72,6 +72,7 @@
 #include "pq/ui/overlay.h"
 #include "pq/views/devices/spectrum_plot.h"
 #include "pq/views/panel/group_responses.h"
+#include "pq/views/panel/item_strip.h"
 #include "pq/views/panel/response_display.h"
 
 namespace pq::views::panel {
@@ -394,7 +395,7 @@ constexpr std::array<std::string_view, 2> kResponseSlots = {"signal", "input"};
 constexpr std::array<std::string_view, 1> kValueSlot = {"value"};
 constexpr double kZooms[] = {6.0, 12.0, 24.0, 48.0};
 
-class ResponseDisplay final : public Element {
+class ResponseDisplay final : public Element, public StripPart {
 public:
   using Element::Element;
 
@@ -617,6 +618,10 @@ public:
         if ((ref->freq.bound() && ref->freq == want) || (ref->hasGain() && ref->gain == want))
           return ControlAnchor{nodePos(*ref), kNodeHalf, 0.0f};
     return Element::anchorFor(want, shownOnly);
+  }
+  std::optional<ControlAnchor> itemAnchor(doc::DeviceId band) const override {  // VS.45: the node of a band whose column is not shown
+    const std::optional<Vec2> c = area_[kMag].open && band.valid() ? nodeOf(band) : std::nullopt;
+    return c ? std::optional<ControlAnchor>(ControlAnchor{*c, kNodeHalf, 0.0f}) : std::nullopt;
   }
   std::optional<DepthTrack> depthTrackFor(const doc::Binding& b, const Rect& r) const override {
     for (const auto& ref : shown_.bands[shown_.active])

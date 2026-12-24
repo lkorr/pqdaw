@@ -43,6 +43,7 @@
 #include "pq/ui/widget.h"
 #include "pq/views/meta/meta_face.h"
 #include "pq/views/panel/element.h"
+#include "pq/views/panel/item_strip.h"
 
 namespace pq::views {
 class ViewContext;
@@ -205,6 +206,14 @@ public:
   // SM.9: the fold layout of the last sync (folds false: the panel has none).
   const doc::FoldLayout& folds() const noexcept { return folds_; }
   bool shown(size_t i) const;                   // its visibility condition holds now
+  // VS.45 (item_strip.h): the panel's strip of items as this face shows it (strip.any(): it has one). panel(): what is laid out, the
+  // source's panel or, while columns are left out, one without them; the elements are its.
+  const StripView& strip() const noexcept { return strip_; }
+  const doc::PanelPtr& panel() const noexcept { return panel_; }
+  // Counts what the panel lays out: another number, other controls (a section unfolded, other columns of the strip).
+  uint64_t layoutCount() const noexcept { return layoutGen_; }
+  // Every column in its place, whatever the fold says: the panel's editor works on the document's panel.
+  void showWhole(bool on);
   // The element under `local` that takes presses (topmost, shown), −1: none.
   int32_t elementAt(ui::Vec2 local) const;
   // Stats of the last paint (the bench, tests): elements drawn, static layers from tiles / drawn directly.
@@ -218,7 +227,14 @@ public:
   const Stats& stats() const noexcept { return stats_; }
 
 private:
-  void rebuild(const doc::PanelPtr& p);
+  // `window`: another window of the same panel's strip: an element that is the same in both stays the object it is (and what it
+  // holds: a band's node picked on the display selects its column while its drag begins). `went`: kept(p, window).
+  void rebuild(const doc::PanelPtr& p, bool window, const std::vector<int32_t>& went);
+  std::vector<int32_t> kept(const doc::PanelPtr& p, bool window) const;
+  void letGo(const std::vector<int32_t>& went, bool window);  // what does not stay ends its drag, its wheel run, its type-in
+  doc::PanelPtr shownPanel(bool fresh);  // whole_ as the strip's window has it (whole_ or panel_ itself when nothing is new)
+  void settleRow();                      // strip_.row: the row whose items' condition holds
+  std::optional<ControlAnchor> columnAnchor(const doc::Binding& want, bool shownOnly) const;  // a control in a column left out
   bool syncFolds();      // SM.9: the elements placed by the fold layout when the open states changed (true)
   void updateShape();    // the outline from the bottom element (as placed)
   bool shownNow(size_t i, std::vector<int8_t>& memo) const;
@@ -377,6 +393,14 @@ private:
   const void* recText_ = nullptr;
   uint64_t recEvictions_ = 0, recRevision_ = ~0ull, recLayout_ = 0;
   void checkRecordings(const ui::Theme& th, float uiScale, const ui::FacePainter& p);
+  // VS.45: the source's panel (panel_: what of it is shown), its strip, the elements that know the strip (the fold last), an element of
+  // each row.
+  doc::PanelPtr whole_;
+  StripView strip_;
+  bool showWhole_ = false;
+  bool lettingGo_ = false;  // letGo is under way: sync waits for it
+  std::vector<std::pair<StripPart*, uint32_t>> stripParts_;
+  std::vector<int32_t> rowProbe_;
 };
 
 // GU.5b: the outline a panel takes from its bottom element (Element::outline, in panel units), nullopt: a rounded rect.
@@ -461,6 +485,9 @@ public:
   static constexpr double kWheelRunSeconds = 0.4;  // ui::ValueControl::kWheelGestureSeconds
   // GU.5: the face part under the pointer changed (a panel window's link line follows the hovered element).
   std::function<void()> onHoverPart;
+  // VS.45: the panel has other controls than before (GroupPanelFace::layoutCount): who sets something on every control there is (the
+  // Device view its modulation rings) does so again.
+  std::function<void()> onControls;
   int32_t hoveredPart() const noexcept { return hover_; }
 
   void paint(ui::PaintContext& ctx) override;
@@ -503,6 +530,8 @@ private:
   uint32_t updateTimer_ = 0;                   // BR.U: the face's next wake (Face::nextWake)
   void endWheel();
   mutable std::string title_, body_;
+  void sayControls();  // onControls when the face lays out other controls
+  uint64_t laid_ = 0;
 };
 
 }  // namespace pq::views::panel

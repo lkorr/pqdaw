@@ -52,6 +52,7 @@ pq_add_module(pq_doc
     src/module_help.cpp
     src/edit_panels.cpp
     src/panel.cpp
+    src/item_strip.cpp  # VS.45: a strip of items on a panel (the EQ's bands), folded to one or a window of them
     src/edit_paths.cpp
     src/edit_library.cpp
     src/edit_meta.cpp

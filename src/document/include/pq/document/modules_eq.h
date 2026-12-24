@@ -147,6 +147,8 @@ Panel layBandPanel(const Panel& panel, const BandInfo& band);
 BlockSet eqBlocks(IdSource& ids, const StockModuleOptions& o = {});
 // `panel` with its band strip laid out again for `bands` (A, B): the elements tagged as strip columns replaced, the
 // panel's width (and its plate) following the longest chain. Element ids: fresh ones past the panel's.
+// VS.45: the strip is a STRIP OF ITEMS (item_strip.h), one item a band, a row per chain: a face shows eight columns at most, and
+// with more than that it is folded to the band that is selected, unless the user chose (the fold, "Bands", keeps that: it stays).
 Panel layEqStrip(const Panel& panel, const std::vector<BandInfo> (&bands)[2]);
 
 // ---- MB.1: the Multiband Split (docs/plans/TD.md "MB.1"; pq/dsp/crossover.h) -----------------------------------------

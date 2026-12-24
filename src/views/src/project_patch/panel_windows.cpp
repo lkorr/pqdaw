@@ -12,6 +12,7 @@
 #include "internal.h"
 #include "pq/document/devices.h"
 #include "pq/document/edit_panels.h"
+#include "pq/document/item_strip.h"
 #include "pq/graph/patch_file.h"
 #include "pq/ui/face_painter.h"
 #include "pq/views/devices/device_model.h"
@@ -83,7 +84,7 @@ bool ProjectPatchView::setPanelWindowOpen(doc::DeviceId group, bool open) {
       // top right, a step down from any other open window.
       const float us = tree() != nullptr ? tree()->scale() : 1.0f;
       const float vw = static_cast<float>(rect().w) / us, vh = static_cast<float>(rect().h) / us;
-      const float pw = g->hasPanel() ? g->panel->width : panel::kNewPanelW, ph = g->hasPanel() ? g->panel->height : panel::kNewPanelH;
+      const float pw = g->hasPanel() ? doc::shownWidth(*g->panel) : panel::kNewPanelW, ph = g->hasPanel() ? g->panel->height : panel::kNewPanelH;
       s.edit = !g->hasPanel();
       s.w = std::round(pw + 2.0f * panel::PanelWindow::kPad + 2.0f + (s.edit ? panel::PanelWindow::kInspectorW : 0.0f));
       s.h = std::round(ph + panel::PanelWindow::kTitleH + 2.0f * panel::PanelWindow::kPad + panel::PanelWindow::kGripPx);
@@ -250,7 +251,7 @@ bool ProjectPatchView::sendToPanel(doc::DeviceId group, std::span<const doc::Bin
     if (!info.valid) continue;
     panel::ElementChoice c = panel::defaultElement(b, info);
     if (b.kind == doc::BindingKind::Panel)  // GU.6: an embedded child panel at its own size
-      if (const doc::PanelPtr cp = target->childPanel(b)) c.w = std::max(1.0f, cp->width), c.h = std::max(1.0f, cp->height);
+      if (const doc::PanelPtr cp = target->childPanel(b)) c.w = std::max(1.0f, doc::shownWidth(*cp)), c.h = std::max(1.0f, cp->height);
     doc::PanelElement e;
     e.kind = c.kind;
     e.w = c.w;
