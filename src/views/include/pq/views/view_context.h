@@ -340,6 +340,7 @@ struct ViewPrefs {
   bool visualizerAhead = false;                          // VS.23: the land shows what comes next
   MarkLook visualizerMarks = MarkLook::Cloud;            // VS.13, VS.17: what the EQ's lines and strokes leave in the picture
   MarkLook visualizerMarkLook = MarkLook::Cloud;         // … and when they are switched on again (never Off)
+  bool visualizerMarkLines = false;                      // VS.37: a line along the middle of each too
   bool visualizerSoloShows = false;                      // VS.19: a solo made in the highlight's card is seen too, not only heard
   bool visualizerPlane = true;                           // VS.25: the EQ as a plane over the land
   bool visualizerFollow = true;                          // VS.33: it shows what is selected in the arrangement

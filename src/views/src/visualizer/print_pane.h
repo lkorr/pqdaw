@@ -135,7 +135,8 @@ public:
   // VS.13: the marks of what is painted, in this picture however it is turned (eq_marks.h). `lines`: the EQ whose lines have one.
   // What is only being painted has a mark too while it is turned, also with them off: it says where the brush is at work, which the
   // land alone does not where nothing sounds. setMarked(): the EQs whose they are, of every source that is seen and of what they go into.
-  void setMarks(MarkLook look, doc::DeviceId lines);
+  // `middles` (VS.37): the tools draw a line along each too; never with the marks off.
+  void setMarks(MarkLook look, doc::DeviceId lines, bool middles);
   // VS.23: a point is dragged, and the display wants a frame sooner than all that it changes can be drawn again (PrintPicture::hurry).
   bool hurries() const;
   void setMarked(std::vector<EqMarks::Layer> eqs) { picture_.setMarked(std::move(eqs)); }
@@ -242,6 +243,7 @@ private:
   ui::Mods wheeledBy_ = ui::mod::kNone;
   bool heldView_ = false;
   MarkLook marks_ = MarkLook::Off;  // setMarks
+  bool middles_ = false;
   std::vector<ui::Vec2> outline_;
   doc::DeviceId markedLines_;
   std::vector<PrintPicture::Source> sources_;
