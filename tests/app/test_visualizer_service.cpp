@@ -30,6 +30,7 @@
 #include "pq/document/edit_devices.h"
 #include "pq/document/edit_panels.h"
 #include "pq/document/edit_tracks.h"
+#include "pq/dsp/source_analyzer.h"
 #include "pq/engine/source_taps.h"
 #include "pq/views/view_context.h"
 
@@ -895,22 +896,34 @@ TEST_CASE("VS.1 service: a column carries the revision of what played, not of wh
   x.link->stop();
   x.beats(0.5);
   x.rest();
-  size_t old = 0, now = 0;
+  // VS.34: while the fader glides, what is heard is neither the one nor the other, nor is a column whose window reaches into that: loose,
+  // from a window before the edit to a window after it is known to play (a few turns of the worker, and what a glide may take).
+  const dsp::SourceKernel kernel(kSr);
+  const auto ticks = [](double frames) { return static_cast<Ticks>(std::ceil(frames / kBeat * static_cast<double>(kPpq))); };
+  const double window = kernel.newestDelayFrames() + kernel.hopFrames();
+  const Ticks from = 2 * kPpq - ticks(window), to = 2 * kPpq + ticks(3.0 * 16.0 * kBlock + VisualizerService::kSettleSeconds * kSr + window);
+  size_t old = 0, loose = 0, now = 0;
   for (Ticks k = kPpq / 4; k < 8 * kPpq - kPpq / 8; k += dsp::PrintStore::kColumnTicks) {
     const uint32_t r = x.printedAt(a, k);
     const double p = x.at(a, 3, k, k + dsp::PrintStore::kColumnTicks);
     CAPTURE(static_cast<double>(k) / kPpq);
-    if (k < 2 * kPpq - kPpq / 12) REQUIRE(r == r0);
-    if (r >= r1) {
+    if (r == VisualizerService::kLooseRevision) {
+      REQUIRE(k >= from);
+      REQUIRE(k < to);
+      REQUIRE(now == 0u);
+      ++loose;
+    } else if (r == r0) {
+      REQUIRE(loose + now == 0u);
+      REQUIRE(p > 0.8);  // the sound before the edit, all of it
+      ++old;
+    } else {
+      REQUIRE(r == r1);
       REQUIRE(p < 0.02);  // −20 dB: the edited sound, never the one before
       ++now;
-    } else {
-      REQUIRE(r == r0);
-      ++old;
     }
   }
-  CHECK(old >= 80);
-  CHECK(old <= 48 * 2 + 12);
+  MESSAGE(old << " columns from before the edit, " << loose << " loose ones, " << now << " from after it");
+  CHECK(loose > 0u);
   CHECK(now > 48 * 5);
   CHECK(x.printedAt(b, 5 * kPpq) == b0);
   CHECK(x.printedAt(b, 7 * kPpq) == b1);
