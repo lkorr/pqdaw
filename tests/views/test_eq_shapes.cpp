@@ -9,6 +9,7 @@
 //   "eq shape pictures" leaves eq_shapes_*.png in the working directory for a person to look at
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
@@ -217,6 +218,36 @@ TEST_CASE("VS.42 lines: a click draws the shape that is picked, one undo step ea
   CHECK(s.steps() == before + 1);
   CHECK(s.bands().size() == 3);
   CHECK(close(s.cutoff(kHigh, 0.0), 300.0));
+}
+
+TEST_CASE("VS.42 lines: before the click the picture shows the shape that is picked, and the box at the pointer names it") {
+  Stage s(PlotMode::EqLine);
+  s.set([](PaintSettings& p) { p.strength = 6.0, p.range = 2.0, p.slope = 24.0; });
+  const auto at = [&](const char* shape) {
+    s.pick(shape);
+    s.d.move(s.at(3, 1100));
+    s.d.move(s.at(3, 1000));
+    std::string out;
+    for (const PointerLine& l : s.w->print().pointerLines())
+      if (l.text.find("Click") != std::string::npos) out += l.text;
+    return out;
+  };
+  // Where its lines are, Hz (PlotTool::lines: what 3D draws of it, too).
+  const auto lines = [&] {
+    std::vector<double> out;
+    const PlotMap m = s.w->print().plotMap();
+    s.w->lines().lines(m, [&](const PlotTool::Line& l) { out.push_back(static_cast<double>(m.hzAt(l.points[0].y))); });
+    std::sort(out.begin(), out.end());
+    return out;
+  };
+  CHECK(at("Low Pass") == "Click: Low Pass on Pad");
+  CHECK((lines().size() == 1 && close(lines()[0], 1000.0)));
+  CHECK(at("Band Pass") == "Click: Band Pass on Pad");
+  CHECK((lines().size() == 2 && close(lines()[0], 500.0) && close(lines()[1], 2000.0)));
+  CHECK(at("High Shelf") == "Click: High Shelf \xE2\x88\x92" "6 dB on Pad");
+  CHECK((lines().size() == 1 && close(lines()[0], 1000.0)));
+  CHECK(at("Bell") == "Click: \xE2\x88\x92" "6 dB on Pad");
+  CHECK((lines().size() == 1 && close(lines()[0], 1000.0)));
 }
 
 TEST_CASE("VS.42 lines: a line that is picked up is turned into another shape; one just drawn is let go") {

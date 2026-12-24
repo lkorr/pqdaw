@@ -9,6 +9,7 @@
 #include "../panel/cable_source.h"
 #include "eq_marks.h"
 #include "eq_shape.h"
+#include "pq/document/edit_eq_path.h"
 #include "pq/document/edit_modules.h"
 #include "pq/document/modules_eq.h"
 #include "pq/dsp/svf_design.h"
@@ -571,7 +572,29 @@ void EqLines::leave() {
 
 // ---- the line before the click -------------------------------------------------------------------------------------------------
 
+constexpr float kGhostReach = 34.0f;  // logical px, as at the EQ Brush's pointer (eq_path.cpp)
+
+EqLines::Sides EqLines::ghostSides(const PlotMap& map) const noexcept {
+  const PaintSettings& s = strip_.settings();
+  doc::EqPath as;
+  as.type = s.shape, as.width = std::min(s.range, widestPass(stagesOf(s.shape, s.slope)));
+  const doc::PathSides sides = doc::pathSides(as, ghost_.value_or(1000.0));
+  Sides out;
+  for (; out.count < sides.count; ++out.count)
+    out.y[out.count] = map.yOfHz(static_cast<float>(sides.hz[out.count])), out.way[out.count] = reachOf(sides.type[out.count]) == Reach::Above ? -1.0f : 1.0f;
+  return out;
+}
+
 std::pair<float, float> EqLines::ghostEdges(const PlotMap& map) const noexcept {
+  if (strip_.settings().shape != kBell) {
+    const Sides s = ghostSides(map);
+    std::pair<float, float> out{s.y[0], s.y[0]};
+    for (uint32_t i = 0; i < s.count; ++i) {
+      const float to = s.y[i] + s.way[i] * kGhostReach * map.scale;
+      out = {std::min({out.first, s.y[i], to}), std::max({out.second, s.y[i], to})};
+    }
+    return out;
+  }
   const double hz = ghost_.value_or(1000.0), half = std::exp2(0.5 * strip_.settings().width);
   return {map.yOfHz(static_cast<float>(hz * half)), map.yOfHz(static_cast<float>(hz / half))};
 }
@@ -596,9 +619,14 @@ void EqLines::setGhost(std::optional<double> hz, const PlotMap& map) {
 PlotTool::Word EqLines::says(Vec2 p, const PlotMap& map) const {
   if (!target_.track.valid() || dragged_.valid() || hit(p.y, map) != nullptr) return {};
   const PaintSettings& s = strip_.settings();
-  char db[24];
-  std::snprintf(db, sizeof db, "%s%.3g dB", s.boost ? "+" : "\xE2\x88\x92", s.strength);
-  return {std::string(s.dynamic ? "Click: up to " : "Click: ") + db + " on " + paintedName(*ctx_.doc(), target_.track), s.boost ? kMarkBoost : kMarkCut};
+  const bool gains = doc::bandTypeHasGain(s.shape);
+  std::string what = s.shape == kBell ? std::string() : shapeName(s.shape);
+  if (gains) {
+    char db[24];
+    std::snprintf(db, sizeof db, "%s%.3g dB", s.boost ? "+" : "\xE2\x88\x92", s.strength);
+    what += std::string(what.empty() ? "" : " ") + (s.dynamic ? "up to " : "") + db;
+  }
+  return {"Click: " + what + " on " + paintedName(*ctx_.doc(), target_.track), gains && s.boost ? kMarkBoost : kMarkCut};
 }
 
 // Its edges are where half of its dB are left, as a line's are; between them as much colour as the marks will show there, but weaker.
@@ -608,6 +636,24 @@ void EqLines::paintGhost(PaintContext& ctx, const PlotMap& map) const {
   const float x0 = static_cast<float>(map.rect.x), x1 = static_cast<float>(map.rect.right());
   const float y0 = static_cast<float>(map.rect.y), y1 = static_cast<float>(map.rect.bottom());
   const float px = std::max(1.0f, std::round(map.scale));
+  const auto dashed = [&](float at) {
+    const float step = std::max(2.0f, std::round(9.0f * map.scale)), dash = std::round(5.0f * map.scale), y = std::round(at - 0.5f * px);
+    if (y < y0 || y + px > y1) return;
+    for (float x = x0; x < x1; x += step) ctx.dl.addRectFilled({x, y, std::min(x + dash, x1), y + px}, rgba(255, 255, 255, 170));
+  };
+  if (const PaintSettings& now = strip_.settings(); now.shape != kBell) {
+    // Its line, or a Band Pass's two, and from there on what goes (comes, of a boost).
+    const Rgba ink = doc::bandTypeHasGain(now.shape) && now.boost ? kMarkBoost : kMarkCut;
+    const Sides s = ghostSides(map);
+    const float reach = kGhostReach * map.scale;
+    for (uint32_t i = 0; i < s.count; ++i) {
+      const float to = s.y[i] + s.way[i] * reach, a = std::clamp(std::min(s.y[i], to), y0, y1), z = std::clamp(std::max(s.y[i], to), y0, y1);
+      const auto inkAt = [&](float y) { return withAlpha(ink, static_cast<uint8_t>(std::lround(105.0f * std::clamp(1.0f - std::fabs(y - s.y[i]) / reach, 0.0f, 1.0f)))); };
+      if (z > a) ctx.dl.addRectFilledMultiColor({x0, a, x1, z}, inkAt(a), inkAt(a), inkAt(z), inkAt(z));
+      dashed(s.y[i]);
+    }
+    return;
+  }
   auto [top, bottom] = ghostEdges(map);
   const float middle = map.yOfHz(static_cast<float>(*ghost_)), half = std::max(1.0f, 0.5f * (bottom - top));
   constexpr int kSteps = 10;  // each way, to twice its width
@@ -619,12 +665,11 @@ void EqLines::paintGhost(PaintContext& ctx, const PlotMap& map) const {
     const float a = std::clamp(middle + 2.0f * half * static_cast<float>(i) / kSteps, y0, y1), z = std::clamp(middle + 2.0f * half * static_cast<float>(i + 1) / kSteps, y0, y1);
     if (z > a) ctx.dl.addRectFilledMultiColor({x0, a, x1, z}, inkAt(i), inkAt(i), inkAt(i + 1), inkAt(i + 1));
   }
-  constexpr Rgba kEdge = rgba(255, 255, 255, 120), kMiddle = rgba(255, 255, 255, 170);
+  constexpr Rgba kEdge = rgba(255, 255, 255, 120);
   top = std::round(top), bottom = std::round(bottom);
   if (top > y0 && top < y1) ctx.dl.addRectFilled({x0, top, x1, top + px}, kEdge);
   if (bottom < y1 && bottom > y0) ctx.dl.addRectFilled({x0, bottom - px, x1, bottom}, kEdge);
-  const float step = std::max(2.0f, std::round(9.0f * map.scale)), dash = std::round(5.0f * map.scale), y = std::round(middle - 0.5f * px);
-  for (float x = x0; x < x1; x += step) ctx.dl.addRectFilled({x, y, std::min(x + dash, x1), y + px}, kMiddle);
+  dashed(middle);
 }
 
 bool EqLines::cancel() {
@@ -653,9 +698,14 @@ Cursor EqLines::cursorAt(Vec2 p, const PlotMap& map) const {
 void EqLines::lines(const PlotMap& map, const std::function<void(const Line&)>& draw) const {
   if (map.rect.empty()) return;
   if (ghost_) {
-    const float y = map.yOfHz(static_cast<float>(*ghost_));
-    const Vec2 ends[2] = {{static_cast<float>(map.rect.x), y}, {static_cast<float>(map.rect.right()), y}};
-    draw({ends, rgba(255, 255, 255, 170), map.scale, true, true, false});
+    Sides s;
+    if (strip_.settings().shape != kBell) s = ghostSides(map);
+    else s.count = 1, s.y[0] = map.yOfHz(static_cast<float>(*ghost_));
+    for (uint32_t i = 0; i < s.count; ++i) {
+      if (s.y[i] < static_cast<float>(map.rect.y) || s.y[i] > static_cast<float>(map.rect.bottom())) continue;
+      const Vec2 ends[2] = {{static_cast<float>(map.rect.x), s.y[i]}, {static_cast<float>(map.rect.right()), s.y[i]}};
+      draw({ends, rgba(255, 255, 255, 170), map.scale, true, true, false});
+    }
   }
   if (!eq_ || eq_->form != doc::EqForm::Plain) return;
   for (const doc::PaintBand& b : eq_->bands) {

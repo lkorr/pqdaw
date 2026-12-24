@@ -159,7 +159,13 @@ private:
     if (damage) damage({});
     if (onRedraw) onRedraw();
   }
-  std::pair<float, float> ghostEdges(const PlotMap& map) const noexcept;  // where half of its dB are left, device px
+  // The line before the click: where half of a Bell's dB are left, device px; of another shape how far what it shows goes.
+  std::pair<float, float> ghostEdges(const PlotMap& map) const noexcept;
+  struct Sides {  // … of another shape: its lines, and where from each something goes: up on the screen (-1) or down
+    uint32_t count = 0;
+    float y[2] = {}, way[2] = {};
+  };
+  Sides ghostSides(const PlotMap& map) const noexcept;
   ui::IRect ghostRect(const PlotMap& map) const noexcept;   // device px, with its edges
   void setGhost(std::optional<double> hz, const PlotMap& map);
   void paintGhost(ui::PaintContext& ctx, const PlotMap& map) const;
