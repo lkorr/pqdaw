@@ -922,7 +922,12 @@ TEST_CASE("VS.1 service: a column carries the revision of what played, not of wh
       ++now;
     }
   }
-  MESSAGE(old << " columns from before the edit, " << loose << " loose ones, " << now << " from after it");
+  // Of these before the edit: the window reaches 3102 frames (64.6 ms) ahead and a column is half a hop wide on either side, 3358 frames in
+  // all, of which 500 are a grid column here: 6.7. So 6 or 7 of them hold some of the edit, by where the hops lie.
+  const size_t before = 2 * 48 - 12 - old;  // (the first one looked at is number 12; there is none that is neither)
+  MESSAGE(old << " columns from before the edit, " << loose << " loose ones, " << before << " of them before it, " << now << " from after it");
+  CHECK(before >= 6);
+  CHECK(before <= 7);
   CHECK(loose > 0u);
   CHECK(now > 48 * 5);
   CHECK(x.printedAt(b, 5 * kPpq) == b0);
