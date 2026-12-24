@@ -57,10 +57,10 @@ struct Rounds : Turned {
     if (alone_ != nullptr) alone(alone_);
     to("turned");
   }
-  void loop(double from, double to) {
-    a = from, b = to;
+  void loop(double bar0, double bar1) {
+    a = bar0, b = bar1;
     doc::LoopRegion l;
-    if (to > from) l.start = static_cast<Ticks>(from * kB), l.end = static_cast<Ticks>(to * kB), l.enabled = true;
+    if (bar1 > bar0) l.start = static_cast<Ticks>(bar0 * kB), l.end = static_cast<Ticks>(bar1 * kB), l.enabled = true;
     REQUIRE(ctx.store().dispatch(doc::SetLoop{l}).ok());
   }
   void frames(int n) {
@@ -73,8 +73,8 @@ struct Rounds : Turned {
     }
     REQUIRE(d.render().ok());
   }
-  void play(double from, double bars) {
-    at = from;
+  void play(double bar0, double bars) {
+    at = bar0;
     transport.setPlayheadTick(static_cast<Ticks>(at * kB));
     ctx.play();
     frames(static_cast<int>(std::lround(bars / kStep)));
@@ -647,7 +647,7 @@ TEST_CASE("visualizer ahead: painted on what comes it is seen at once, and heard
     const EqPlane& plane = s.turn().eqPlane();
     const auto n = static_cast<int64_t>(std::floor((bar + 0.1) * kB / plane.frame().each));
     for (const EqPlane::Part& p : plane.frame().parts)
-      if (p.from >= s.turn().window().now && n >= p.first && n <= p.last) return plane.at(n, p.moved)[dsp::sourceRowOf(static_cast<float>(hz)) * EqPlane::kCells / dsp::SourceColumn::kRows];
+      if (p.from >= s.turn().window().now && n >= p.first && n <= p.last) return plane.at(n, p.moved)[static_cast<size_t>(dsp::sourceRowOf(static_cast<float>(hz)) * EqPlane::kCells / dsp::SourceColumn::kRows)];
     return 0.0f;
   };
   CHECK(dent() < -6.0f);
