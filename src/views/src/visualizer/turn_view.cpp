@@ -244,6 +244,7 @@ void TurnView::setEdited(const Edited& e) {
     return;
   }
   letGo();  // (a drag of the picture goes on)
+  if (pulls() && e.lines != edited_.lines) (void)edited_.lines->cancel();
   hover_ = {};
   if (!pulls()) pullsAt_.reset();  // (the first pull makes the EQ, and comes by here)
   if (on_ && mode_ == TurnMode::Flat && e.lines == nullptr) {  // on the way back: it stays, in nobody's hands, and fades with all the rest
@@ -2196,6 +2197,7 @@ void TurnView::letGo() {
 bool TurnView::cancel() {
   const bool any = dragged_.valid() || pulls() || turning_ || shifting_, pulled = std::exchange(pulled_, false) && turning_;
   letGo();
+  if (pulls()) (void)edited_.lines->cancel(), pullsAt_.reset(), wake();
   armed_ = false;
   turning_ = lifts_ = false;
   if (std::exchange(shifting_, false)) pane_.panEnd();
