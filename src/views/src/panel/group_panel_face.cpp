@@ -2107,10 +2107,12 @@ bool shownInTree(const ui::Widget& w) noexcept {
 }
 }  // namespace
 
+bool PanelHost::inView() const noexcept { return !rect().empty() && shownInTree(*this); }
+
 void PanelHost::visitControls(const ControlFn& fn) const {
   const GroupPanelFace* g = panelFace();
   const ui::IRect hr = rect();
-  if (g == nullptr || hr.empty() || !shownInTree(*this)) return;
+  if (g == nullptr || !inView()) return;
   const ui::FaceTransform t = transform();
   g->visitControls([&](const doc::Binding& b, const Rect& r) {
     const Vec2 a = t.map({r.x0, r.y0}), z = t.map({r.x1, r.y1});

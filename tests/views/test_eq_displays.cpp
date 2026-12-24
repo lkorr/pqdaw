@@ -890,6 +890,32 @@ TEST_CASE("EQ panel: a stroke that is still being worked out turns with the othe
   CHECK(last(4) == doctest::Approx(-1.5).epsilon(0.03));
 }
 
+TEST_CASE("EQ panel: a control that is hidden follows its lane, and has its own value again when the lane goes") {
+  EqUi u;
+  const doc::BandInfo b = u.info().bands[0][1];
+  const doc::Binding gain = doc::controlBinding(b.gain, std::string(doc::kValueParam));
+  const double own = u.target().position(gain);
+  auto l = std::make_shared<doc::AutomationLane>();
+  l->id = u.st().ids().lane(), l->param = doc::ParamRef::device(b.gain, std::string(doc::kValueParam)), l->paramName = std::string(doc::kValueParam);
+  l->points.push_back({0, 0.75f, 0.0f, u.st().ids().breakpoint()});
+  REQUIRE(u.st().dispatch(doc::AddAutomationLane{u.track, l}).ok());
+  u.d.step();
+  CHECK(u.target().position(gain) == doctest::Approx(0.75));
+  const auto shows = [&] {
+    bool is = false;
+    u.host().visitControls([&](const doc::Binding& x, const IRect&) { is = is || x == gain; });
+    return is;
+  };
+  REQUIRE(shows());
+  run(u.st(), doc::ops::setBandType(u.doc(), b.group, 0));  // (a pass filter has no gain)
+  u.d.step();
+  REQUIRE_FALSE(shows());
+  CHECK(u.target().position(gain) == doctest::Approx(0.75));  // … but its curve may read it
+  REQUIRE(u.st().dispatch(doc::RemoveAutomationLane{u.track, l->id}).ok());
+  u.d.step();
+  CHECK(u.target().position(gain) == doctest::Approx(own));
+}
+
 // VS.27: the Device view finds the automated controls of a frame in one visit, and a painted EQ has fifty. Which controls a panel has,
 // and which it shows, turns on what the edits below change: whatever they do, after the next frame every shown control with a
 // lane stands on it, every other one at its own value, and every mark is where a fresh lookup of its control finds it.

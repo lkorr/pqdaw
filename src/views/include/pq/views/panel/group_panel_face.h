@@ -440,6 +440,7 @@ public:
   // a control and the top centre of its anchor (where a cable ends on it).
   using ControlFn = std::function<void(const doc::Binding& b, const ui::IRect& r)>;
   void visitControls(const ControlFn& fn) const;
+  bool inView() const noexcept;  // whether it names any: not hidden, and it has a place
   const doc::Binding* controlAt(ui::Vec2 p) const;
   std::optional<ui::IRect> controlRect(const doc::Binding& b) const;
   std::optional<ui::Vec2> controlPoint(const doc::Binding& b) const;
