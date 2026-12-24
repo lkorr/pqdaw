@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "../../src/app/src/sleep_reasons.h"
+#include "../document/groove_util.h"
 #include "../support/blocks.h"
 #include "../support/late_edits.h"
 #include "../support/latent_lanes.h"
@@ -372,6 +373,41 @@ TEST_CASE("AF.2 sleep: the whole song without a loop; stop wakes it, a start is 
   // Beyond the end of what was rendered both are silent.
   r.run(4.0);
   CHECK(r.nullDb(again) <= -60.0);
+}
+
+// BR25.C: the render went to the last clip's written end and stopped after a second of quiet: a note that the groove plays
+// later than that was missing, asleep, frozen, bounced and exported.
+TEST_CASE("BR25.C sleep: a note that the groove plays a bar late, past its clip's end, sounds on time while its track sleeps") {
+  constexpr Ticks bar = kTicksPerWhole;
+  Rig r("groove_late", [](playback_fixture::Fixture& f) {
+    IdSource& ids = f.store.ids();
+    std::vector<Note> notes;
+    for (int k = 0; k < 4; ++k) notes.push_back(playback_fixture::note(ids, k * kPpq, kPpq, k));
+    notes.push_back(playback_fixture::note(ids, 2 * bar, kPpq / 2, 5));  // bar 3
+    REQUIRE(f.store.dispatch(RemoveClip{{f.lead, f.leadClip}}).ok());
+    REQUIRE(f.store.dispatch(AddClip{f.lead, playback_fixture::clip(ids, 0, 2 * bar + kPpq, notes, "Late")}).ok());
+    GrooveLayers late;  // two steps over 4 bars, the second a bar late: bar 3 plays at bar 4
+    late.bar = grooveSwing(grooveDivide(4 * bar, 2), 0.5);
+    groove_test::trackGroove(f.store, f.lead, {groove_test::section({0, 4 * bar}, late)});
+  });
+  const auto plan = app::planFreeze(*r.f.snap(), r.f.lead, kSr);
+  REQUIRE(plan.ok());
+  CHECK(plan->to == 3 * bar + kPpq / 2);
+  r.ready(r.f.lead);
+  const size_t from = r.a->bus.size();
+  r.both([](app::ProjectLink& l) { l.play(0); });
+  r.until(State::Asleep, 3.5);
+  r.run(7.0 - static_cast<double>(r.a->bus.size() - from) / kSr);  // to 7 s of the song, whenever it fell asleep
+  CHECK(r.sleep().state == State::Asleep);
+  // 120 BPM: the first four end at 3 s, this one sounds at 6 s; the render once stopped at 5.5 s.
+  for (const Player* p : {r.a.get(), r.b.get()}) {
+    CAPTURE(p == r.a.get());
+    size_t at = from + static_cast<size_t>(5.0 * kSr);
+    while (at < p->bus.size() && std::fabs(p->bus[at]) < 1e-3f) ++at;
+    REQUIRE(at < p->bus.size());  // it sounds at all
+    CHECK(static_cast<double>(at - from) / kSr == doctest::Approx(6.0).epsilon(0.005));
+  }
+  CHECK(r.nullDb(from) <= -60.0);
 }
 
 TEST_CASE("AF.2 sleep: an edit wakes the track before it is heard; it follows the edit; the mixer does not wake it") {

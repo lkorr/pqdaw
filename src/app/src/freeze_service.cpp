@@ -27,6 +27,7 @@
 
 #include "pq/app/export_render.h"
 #include "pq/document/plugin_devices.h"
+#include "pq/document/region_groove.h"
 #include "pq/document/samples.h"
 #include "pq/document/serialize.h"
 #include "pq/jit/compiler.h"
@@ -752,11 +753,12 @@ Result<FreezePlan> planDocument(doc::Snapshot given, double rate, const std::str
   doc::forEachTrack(*q, [&](const doc::Track& t, const doc::Track*) { live = live || hearsLiveInput(t); });
   if (live)  // FZ.5: it would be rendered as silence
     return freezeError("it hears a live input (Ext. In, monitored): that cannot be rendered. Set Monitor to Off, or disarm the track");
-  // The range: 0 → the last clip a kept track plays (at least a beat).
+  // The range: 0 → the last clip a kept track plays (at least a beat), as its groove plays it.
   Ticks to = kPpq;
+  const doc::RegionWarps grooves(*q);
   doc::forEachTrack(*q, [&](const doc::Track& t, const doc::Track*) {
     for (const doc::ClipSlot& c : doc::playedClips(t))
-      if (c.active()) to = std::max(to, c.end());
+      if (c.active()) to = std::max(to, doc::playedEnd(grooves.noteWarp(t.id), c));
   });
   plan.to = to;
   auto text = doc::serializeProject(*q);

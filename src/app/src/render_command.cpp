@@ -12,6 +12,7 @@
 #include "pq/app/export_render.h"
 #include "pq/app/project_link.h"
 #include "pq/document/clip_time.h"
+#include "pq/document/region_groove.h"
 #include "pq/document/serialize.h"
 #include "pq/engine/wav_file.h"
 
@@ -37,8 +38,9 @@ constexpr double kMaxDefaultRenderSeconds = 4.0 * 3600.0;
 
 double defaultRenderSeconds(const doc::Project& p) {
   Ticks end = 0;
+  const doc::RegionWarps grooves(p);
   doc::forEachTrack(p, [&](const doc::Track& t, const doc::Track*) {
-    for (const doc::ClipSlot& c : t.clips) end = std::max(end, c.end());
+    for (const doc::ClipSlot& c : t.clips) end = std::max(end, doc::playedEnd(grooves.noteWarp(t.id), c));
   });
   const double s = p.timeline->tempoMap.ticksToSeconds(end) + 2.0;  // + release tails
   return std::max(s, 2.0);

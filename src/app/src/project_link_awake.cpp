@@ -16,6 +16,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "note_starts.h"
 #include "pq/app/project_link.h"
 #include "pq/graph/song_position.h"
 #include "pq/views/view_context.h"
@@ -38,28 +39,6 @@ StayLive reasonOf(const graph::SongObstacle& o) noexcept {
     case K::LiveInput: return StayLive::LiveInput;
     default: return StayLive::Unknown;
   }
-}
-
-// Whether a note that always plays starts in [lo, hi) (arrangement ticks). A groove may move a note: by up to an eighth.
-bool noteStarts(const engine::TrackSequenceDesc& d, Ticks lo, Ticks hi) {
-  if (d.noteWarp.count != 0) lo += kPpq / 2, hi -= kPpq / 2;
-  for (const engine::ClipDesc& c : d.clips) {
-    if (!c.active) continue;
-    const Ticks from = std::max(lo, c.start), to = std::min(hi, c.start + c.length);
-    if (from >= to) continue;
-    const bool loops = c.loopEnabled && c.loopEnd > c.loopStart;
-    const Ticks len = c.loopEnd - c.loopStart;
-    for (const engine::NoteDesc& n : c.notes) {
-      if (!n.enabled || n.chance < 1.0f) continue;
-      Ticks at = c.start + (n.start - c.contentStart);
-      if (n.start >= c.contentStart && (!loops || n.start < c.loopEnd) && at >= from && at < to) return true;
-      if (!loops || n.start < c.loopStart || n.start >= c.loopEnd) continue;
-      at = c.start + (c.loopEnd - c.contentStart) + (n.start - c.loopStart);  // the second pass; then every `len`
-      if (at < from) at += (from - at + len - 1) / len * len;
-      if (at < to && at >= from) return true;
-    }
-  }
-  return false;
 }
 
 // Whether the bar phase wraps in every lap of [lo, hi).
@@ -241,7 +220,7 @@ std::span<const ProjectLink::TrackAwake> ProjectLink::readTrackAwake() {
         if (note)
           note = std::any_of(members.begin(), members.end(), [&](uint32_t m) {
             const auto n = notesOf.find(idOf(m));
-            return n != notesOf.end() && noteStarts(*n->second, lo, hi);
+            return n != notesOf.end() && noteStarts(*n->second, regionWarps_.noteWarp(doc::TrackId{idOf(m)}), lo, hi);
           });
         // (a note device may drop or move what the clips hold)
         for (const uint32_t m : members)

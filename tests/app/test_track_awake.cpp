@@ -17,6 +17,7 @@
 #include <thread>
 #include <vector>
 
+#include "../../src/app/src/note_starts.h"
 #include "../support/blocks.h"
 #include "../user_projects.h"
 #include "playback_fixture.h"
@@ -207,6 +208,26 @@ TEST_CASE("AF.1 awake: a note that plays by chance") {
   CHECK(r.why(r.f.lead) == 0u);
   r.run(SetNoteProperty{clip, {key}, NoteProperty::VelocityRange, 20.0f});
   CHECK(r.why(r.f.lead) == bit(StayLive::NoteChance));
+}
+
+// BR25.C: what resets a track's state in every lap is a note HEARD in it.
+TEST_CASE("BR25.C awake: a note resets the lap it is heard in, however far the groove moves it") {
+  constexpr Ticks bar = kTicksPerWhole;
+  engine::TrackSequenceDesc d;
+  engine::ClipDesc c;
+  c.length = 4 * bar;
+  engine::NoteDesc n;
+  n.start = 2 * bar;  // bar 3
+  c.notes = {n};
+  d.clips = {c};
+  CHECK(app::noteStarts(d, TimeWarp(), 2 * bar, 3 * bar));  // on the lap's first tick
+  CHECK_FALSE(app::noteStarts(d, TimeWarp(), 3 * bar, 4 * bar));
+  WarpPool pool;
+  const WarpNode late[] = {{2 * bar, 3 * bar}};  // bar 3 plays at bar 4
+  const WarpPiece piece{pool.addCycle(4 * bar, late), 0, 4 * bar, 0};
+  const WarpRange r = pool.addWarp(std::span<const WarpPiece>(&piece, 1));
+  CHECK_FALSE(app::noteStarts(d, pool.view(r), 2 * bar, 3 * bar));
+  CHECK(app::noteStarts(d, pool.view(r), 3 * bar, 4 * bar));
 }
 
 TEST_CASE("AF.1 awake: an edit walks the changed track's unit only") {
