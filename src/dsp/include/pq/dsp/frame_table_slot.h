@@ -79,8 +79,9 @@ public:
   FrameTableSlot& operator=(const FrameTableSlot&) = delete;
 
   // Non-RT. Makes `table` (not null) current; unlinks and retires to `reclaimer` the entries that are old enough
-  // ("Publication").
-  void publish(std::shared_ptr<const FrameTable> table, EpochReclaimer& reclaimer);
+  // ("Publication"). `now`: as trim's (a test's own clock; one slot takes one clock).
+  void publish(std::shared_ptr<const FrameTable> table, EpochReclaimer& reclaimer,
+               std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
   // Non-RT, any thread: what publish() would cut `now`, without a new table (the newest entry and the one it replaced
   // always stay). Retires at most `maxRetired` entries, the oldest first, so that freeing a drag's tables is spread over
   // several calls. True when nothing is left to cut before the next publish.

@@ -31,10 +31,10 @@ FrameTableSlot::~FrameTableSlot() {
   }
 }
 
-void FrameTableSlot::publish(std::shared_ptr<const FrameTable> table, EpochReclaimer& reclaimer) {
+void FrameTableSlot::publish(std::shared_ptr<const FrameTable> table, EpochReclaimer& reclaimer,
+                             std::chrono::steady_clock::time_point now) {
   assert(table != nullptr);
   std::lock_guard lock(writeMutex_);
-  const auto now = std::chrono::steady_clock::now();
   auto* cur = const_cast<Entry*>(entry_.load(std::memory_order_relaxed));
   auto* e = new Entry;
   e->view = table->view();

@@ -1,17 +1,21 @@
 // Random feedback loops through live Wavetables, smoothed gains and curves: the JIT (with and without loop slices,
 // codegen.cpp "Loop slices") and the interpreter give the same bits. Every patch is its seed, so a failure names it.
 // PQ_FUZZ_FIRST / PQ_FUZZ_COUNT: other seeds; PQ_FUZZ_HASH=1 prints one hash per seed (to compare two
-// builds); PQ_FUZZ_DUMP=<file>: the patch's text and the interpreter's samples.
+// builds); PQ_FUZZ_DUMP=<file>: the patch's text and the interpreter's samples; PQ_FUZZ_STALL=<block>: the first JIT
+// render sleeps 0.6 s before that block (does the output depend on the wall clock?).
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "../dsp/frame_table_fixtures.h"
@@ -177,9 +181,51 @@ struct Tally {
   uint32_t patches = 0, sliced = 0, notFinite = 0, silent = 0;
 };
 
+uint32_t fromEnv(const char* name, uint32_t otherwise) {
+  const char* e = std::getenv(name);
+  return e != nullptr && *e != '\0' ? static_cast<uint32_t>(std::strtoul(e, nullptr, 10)) : otherwise;
+}
+
+// What a render did in each block, for the message of a failure (`ms`: wall time since its first block).
+struct BlockNote {
+  size_t at = 0;
+  uint32_t frames = 0;
+  double ms = 0.0;
+  std::string what;
+};
+using Notes = std::vector<BlockNote>;
+
+// The first difference at sample `at`: its size, the values around it, its block and what was published up to it.
+std::string describe(const std::vector<float>& want, const std::vector<float>& got, size_t at, const Notes& a, const Notes& b) {
+  if (at >= want.size()) return {};
+  char line[200];
+  double peak = 0.0, worst = 0.0;
+  size_t worstAt = at;
+  for (size_t i = 0; i < want.size(); ++i) {
+    peak = std::max(peak, std::fabs(static_cast<double>(want[i])));
+    if (const double d = std::fabs(static_cast<double>(got[i]) - want[i]); d > worst) worst = d, worstAt = i;
+  }
+  const auto db = [](double x) { return 20.0 * std::log10(std::max(x, 1e-30)); };
+  std::snprintf(line, sizeof line, "\n  first difference %.1f dBFS, largest %.1f dBFS at %zu, peak of the render %.1f dBFS\n",
+                db(std::fabs(static_cast<double>(got[at]) - want[at])), db(worst), worstAt, db(peak));
+  std::string s = line;
+  for (size_t i = at < 4 ? 0 : at - 4; i < std::min(at + 8, want.size()); ++i) {
+    std::snprintf(line, sizeof line, "  %zu: interpreter %.9g, JIT %.9g\n", i, static_cast<double>(want[i]), static_cast<double>(got[i]));
+    s += line;
+  }
+  for (size_t k = 0; k < a.size() && a[k].at <= at; ++k) {
+    const bool here = at < a[k].at + a[k].frames;
+    if (!here && a[k].what.find("publish") == std::string::npos) continue;
+    std::snprintf(line, sizeof line, "  block %zu: samples %zu + %u, %.1f ms into the interpreter's render, %.1f ms into the JIT's:", k,
+                  a[k].at, a[k].frames, a[k].ms, b[k].ms);
+    s += line + (a[k].what.empty() ? std::string(" nothing") : a[k].what) + (here ? "  <- the difference\n" : "\n");
+  }
+  return s;
+}
+
 // The patch of `seed` on backend 0 (interpreter), 1 (JIT), 2 (JIT, frame by frame): notes that start, stop, are stolen
 // and move between groups, params that jump, tables and curves published, blocks of any length.
-std::vector<float> render(const Compiled& c, uint32_t seed, int backend, [[maybe_unused]] Tally& tally) {
+std::vector<float> render(const Compiled& c, uint32_t seed, int backend, [[maybe_unused]] Tally& tally, Notes& notes) {
   Rng r(seed * 7919u + 13u);
   constexpr uint32_t kGroups = 3;
   Slots slots(seed);
@@ -214,13 +260,21 @@ std::vector<float> render(const Compiled& c, uint32_t seed, int backend, [[maybe
   float params[3] = {0.3f, 0.6f, 0.0f};
   uint32_t id = 0;
   int64_t time = 0;
+  notes.clear();
+  const uint32_t stall = backend == 1 ? fromEnv("PQ_FUZZ_STALL", ~0u) : ~0u;
+  const auto begin = std::chrono::steady_clock::now();
   for (uint32_t b = 0; b < 70; ++b) {
+    if (b == stall) std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    BlockNote note;
+    note.at = out.size();
+    note.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
     buf.clear();
     const uint32_t frames = upTo(r, 3) != 0 ? 64 : 1 + upTo(r, 64);
     uint32_t at = 0;
     auto start = [&] {
       const float hz = 40.0f * std::pow(2.0f, static_cast<float>(upTo(r, 700)) / 100.0f);
       buf.push(eng::noteOn(at, ++id, hz, 0.2f + 0.1f * static_cast<float>(upTo(r, 8))));
+      note.what += " on@" + std::to_string(at);
     };
     if (b == 0) start();
     if (b > 12 && upTo(r, 5) == 0) {
@@ -233,11 +287,24 @@ std::vector<float> render(const Compiled& c, uint32_t seed, int backend, [[maybe
       for (uint32_t k = 1 + upTo(r, 5); k != 0; --k) {
         at = std::min(at + upTo(r, 9), frames - 1);
         buf.push(eng::noteOff(at, 1 + upTo(r, id)));
+        note.what += " off@" + std::to_string(at);
       }
     }
     if (upTo(r, 9) == 0) params[upTo(r, 3)] = static_cast<float>(upTo(r, 3)) * 0.45f;
-    if (upTo(r, 12) == 0) slots.wave.publish(upTo(r, 2) ? tables().a : tables().b, slots.rec);
-    if (upTo(r, 15) == 0) slots.curve.publish(*std::make_unique<dsp::CurveData>(dsp::compileCurve(curveForm(upTo(r, 12)))), slots.rec);
+    if (upTo(r, 12) == 0) {
+      const bool a = upTo(r, 2) != 0;
+      // (The song's own clock: how long an old table stays is wall time, and a render held up for half a second lost the
+      // one it was still fading from.)
+      slots.wave.publish(a ? tables().a : tables().b, slots.rec,
+                         std::chrono::steady_clock::time_point(std::chrono::microseconds(time * 1000000 / 48000)));
+      note.what += a ? " publish table a" : " publish table b";
+    }
+    if (upTo(r, 15) == 0) {
+      slots.curve.publish(*std::make_unique<dsp::CurveData>(dsp::compileCurve(curveForm(upTo(r, 12)))), slots.rec);
+      note.what += " publish curve";
+    }
+    note.frames = frames;
+    notes.push_back(std::move(note));
     eng::ProcessContext ctx;
     ctx.frames = frames;
     ctx.sampleRate = 48000.0;
@@ -256,12 +323,101 @@ std::vector<float> render(const Compiled& c, uint32_t seed, int backend, [[maybe
   return out;
 }
 
-uint32_t fromEnv(const char* name, uint32_t otherwise) {
-  const char* e = std::getenv(name);
-  return e != nullptr && *e != '\0' ? static_cast<uint32_t>(std::strtoul(e, nullptr, 10)) : otherwise;
+// Freed table entries, kept until the end and made unusable: rows of NaN, a chain that never ends, no generation.
+std::vector<dsp::FrameTableSlot::Entry*> gFreed;
+std::vector<float> gNan;
+void poisonEntry(void* p) noexcept {
+  auto* e = static_cast<dsp::FrameTableSlot::Entry*>(p);
+  e->view.data = gNan.data();
+  e->prev.store(e);
+  e->generation = ~uint64_t{0};
+  gFreed.push_back(e);
+}
+
+// One note over table a; b published at block 4, a again at block 10, 384 frames into the fade of 1200: `later` after b.
+std::vector<float> renderSwaps(const Compiled& c, int backend, std::chrono::milliseconds later, size_t& freed) {
+  for (const TablePtr& t : {tables().a, tables().b})
+    gNan.resize(std::max(gNan.size(), static_cast<size_t>(t->view().frames) * t->view().frameStride + 8), std::numeric_limits<float>::quiet_NaN());
+  std::vector<float> out;
+  {
+    Slots slots(0);
+    slots.wave.setEntryDeleter(&poisonEntry);
+    pq::Result<std::unique_ptr<eng::ProgramImage>> img = [&]() -> pq::Result<std::unique_ptr<eng::ProgramImage>> {
+      if (backend == 0) {
+        eng::InterpretOptions io;
+        io.maxBlockFrames = 64;
+        io.maxVoiceGroups = 1;
+        io.resources = &slots.res;
+        return eng::buildInterpreted(c.sched, io);
+      }
+      jit::CompileOptions o;
+      o.maxBlockFrames = 64;
+      o.maxVoiceGroups = 1;
+      o.resources = &slots.res;
+      _putenv_s("PQ_JIT_LOOP_SLICES", backend == 2 ? "0" : "");
+      auto made = compiler(backend - 1).compile(c.sched, o);
+      _putenv_s("PQ_JIT_LOOP_SLICES", "");
+      return made;
+    }();
+    REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
+    eng::VoiceEngine ve;
+    eng::VoiceConfig cfg;
+    cfg.maxVoices = 1;
+    REQUIRE(ve.prepare(img->get(), cfg).ok());
+    eng::EventBuffer buf(4);
+    const float params[1] = {0.0f};
+    const std::chrono::steady_clock::time_point start{std::chrono::seconds(1)};
+    for (uint32_t b = 0; b < 60; ++b) {
+      buf.clear();
+      if (b == 0) buf.push(eng::noteOn(0, 1, 440.0f, 0.8f));
+      if (b == 4) slots.wave.publish(tables().b, slots.rec, start);
+      if (b == 10) slots.wave.publish(tables().a, slots.rec, start + later);
+      eng::ProcessContext ctx;
+      ctx.frames = 64;
+      ctx.sampleRate = 48000.0;
+      ctx.sampleTime = static_cast<int64_t>(b) * 64;
+      ctx.events = &buf.list();
+      ctx.params = params;
+      {
+        pq::DenormalGuard dg;
+        ve.process(ctx);
+      }
+      slots.rec.quiescent(slots.reader);
+      slots.rec.collect();
+      out.insert(out.end(), ve.mix(0), ve.mix(0) + 64);
+    }
+    freed = gFreed.size();
+  }
+  for (dsp::FrameTableSlot::Entry* e : gFreed) delete e;
+  gFreed.clear();
+  return out;
 }
 
 }  // namespace
+
+TEST_CASE("jit: a table that expires while it still fades out is dropped, never read again; the JIT == the interpreter") {
+  for (const char* hz : {"voice.hz * (1 + z1(v0) * 0.2)", "voice.hz"}) {  // in a feedback loop (a frame a call), and by the block
+    CAPTURE(hz);
+    const Compiled c = compileText(std::string("patch FE {\n  out y : audio voice\n    ph = phasor(") + hz +
+                                   ")\n    v0 = wavetable_live(ph, 0.3, 0.4, 0, 0, 0, 0, 0, 1, 0, 1)\n"
+                                   "    y = v0 * gate_to_real(voice.gate)\n}\n");
+    size_t freed = 0;
+    const std::vector<float> kept = renderSwaps(c, 0, std::chrono::milliseconds(8), freed);
+    CHECK(freed == 0);
+    const std::vector<float> want = renderSwaps(c, 0, std::chrono::milliseconds(1000), freed);
+    CHECK(freed == 1);
+    CHECK(std::all_of(want.begin(), want.end(), [](float v) { return std::isfinite(v); }));
+    CHECK(std::memcmp(want.data(), kept.data(), 640 * sizeof(float)) == 0);
+    CHECK(std::memcmp(want.data(), kept.data(), want.size() * sizeof(float)) != 0);  // (it was still fading)
+    for (int backend = 1; backend < 3; ++backend) {
+      CAPTURE(backend);
+      const std::vector<float> got = renderSwaps(c, backend, std::chrono::milliseconds(1000), freed);
+      CHECK(freed == 1);
+      REQUIRE(got.size() == want.size());
+      CHECK(std::memcmp(want.data(), got.data(), want.size() * sizeof(float)) == 0);
+    }
+  }
+}
 
 TEST_CASE("jit: random feedback loops through live Wavetables, gains and curves == the interpreter" * doctest::test_suite("slow")) {
   const uint32_t first = fromEnv("PQ_FUZZ_FIRST", 1), count = fromEnv("PQ_FUZZ_COUNT", 60);
@@ -273,7 +429,8 @@ TEST_CASE("jit: random feedback loops through live Wavetables, gains and curves 
     const std::string text = patchText(r);
     CAPTURE(text);
     const Compiled c = compileText(text);
-    const std::vector<float> want = render(c, seed, 0, tally);
+    Notes wantNotes, gotNotes;
+    const std::vector<float> want = render(c, seed, 0, tally, wantNotes);
     ++tally.patches;
     double peak = 0.0;
     bool finite = true;
@@ -290,11 +447,13 @@ TEST_CASE("jit: random feedback loops through live Wavetables, gains and curves 
 #endif
     for (int backend = 1; backend < kBackends; ++backend) {
       CAPTURE(backend);
-      const std::vector<float> got = render(c, seed, backend, tally);
+      const std::vector<float> got = render(c, seed, backend, tally, gotNotes);
       REQUIRE(got.size() == want.size());
       size_t at = 0;  // the first difference (a NaN is a NaN)
       while (at < want.size() && (std::memcmp(&want[at], &got[at], sizeof(float)) == 0 || (std::isnan(want[at]) && std::isnan(got[at])))) ++at;
       CAPTURE(at);
+      const std::string how = describe(want, got, at, wantNotes, gotNotes);
+      CAPTURE(how);
       CHECK(at == want.size());
     }
     if (const char* to = std::getenv("PQ_FUZZ_DUMP"); to != nullptr && *to != '\0') {
