@@ -1247,6 +1247,49 @@ TEST_CASE("wavetable_live (WV.1): a fast position, tables published without a pa
   for (const auto& w : st.wait) CHECK(w[0] == 0.0f);
 }
 
+TEST_CASE("wavetable_live: with corrections a swap is the crossfade of the two tables' outputs at any call length") {
+  const TablePtr a = build({ftfix::basic(BasicCycle::Saw)}, kSr), b = build({ftfix::basic(BasicCycle::Square)}, kSr);
+  constexpr uint32_t kBefore = 256, kFrames = 1600;
+  const uint32_t fade = frameTableFadeFrames(kSr);
+  REQUIRE(fade + 64 < kFrames);
+  alignas(32) float zero[8] = {}, warp[8], corr[8];
+  std::fill(warp, warp + 8, 0.4f);
+  std::fill(corr, corr + 8, 1.0f);
+  std::vector<float> ph(kBefore + kFrames);
+  for (uint32_t f = 0; f < kBefore + kFrames; ++f) ph[f] = static_cast<float>(std::fmod(440.0 / kSr * f, 1.0));
+  constexpr uint32_t kSpl = 0x3FEu;  // all but the phase
+  auto run = [&](State& s, const FrameTableSlot& slot, uint32_t from, uint32_t n, uint32_t call, float* out) {
+    for (uint32_t f = 0; f < n; f += call) {
+      const float* in[10] = {ph.data() + from + f, zero, warp, zero, zero, zero, zero, zero, zero, corr};
+      float* outs[1] = {out + f};
+      KernelArgs k{in, outs, s.mem.data(), &slot, std::min(call, n - f), 10, 1, kSpl};
+      findKernel(Atom::WavetableLive, 1, kSpl)(k);
+    }
+  };
+  for (const uint32_t call : {1u, 4u, 7u, 64u, 100u, kFrames}) {
+    CAPTURE(call);
+    pq::EpochReclaimer rec;
+    FrameTableSlot slot(a), onlyA(a), onlyB(b);  // (all three at generation 1: a copied state goes on without a fade)
+    State s(Atom::WavetableLive, 1, kSr), sa(Atom::WavetableLive, 1, kSr), sb(Atom::WavetableLive, 1, kSr);
+    std::vector<float> head(kBefore), y(kFrames), ya(kFrames), yb(kFrames);
+    run(s, slot, 0, kBefore, call, head.data());
+    std::memcpy(sa.mem.data(), s.mem.data(), sizeof(WavetableLiveState));
+    std::memcpy(sb.mem.data(), s.mem.data(), sizeof(WavetableLiveState));
+    slot.publish(b, rec);
+    run(s, slot, kBefore, kFrames, call, y.data());
+    run(sa, onlyA, kBefore, kFrames, call, ya.data());
+    run(sb, onlyB, kBefore, kFrames, call, yb.data());
+    double worst = 0, apart = 0;
+    for (uint32_t f = 0; f < kFrames; ++f) {
+      const double g = std::min(1.0, static_cast<double>(f + 1) / fade);
+      worst = std::max(worst, std::fabs(ya[f] + g * (static_cast<double>(yb[f]) - ya[f]) - y[f]));
+      apart = std::max(apart, std::fabs(static_cast<double>(yb[f]) - ya[f]));
+    }
+    CHECK(apart > 0.5);
+    CHECK(worst < 1e-4);
+  }
+}
+
 TEST_CASE("wavetable_live / wavetable_shape: swaps crossfade, taps are written, no kernel call allocates") {
   REQUIRE(pq::alloc_trap::installed());
   const TablePtr a = build({ftfix::basic(BasicCycle::Saw)}, kSr, {}, true);

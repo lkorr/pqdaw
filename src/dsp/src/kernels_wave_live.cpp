@@ -1395,7 +1395,7 @@ void liveSpan(const FrameTableSlot::Entry& newest, WavetableLiveState& s, const 
     uint32_t m = n - f0 < kFadeChunk ? n - f0 : kFadeChunk;
     if (s.fadeLeft < m) m = s.fadeLeft;
     alignas(32) float old[kFadeChunk * 8];
-    WavetableLiveState so = s;  // the old table's run on a copy (its corrections and history are discarded)
+    WavetableLiveState so = s;  // the old table's run on a copy (its history is discarded, its held-back outputs are not)
     LiveArgs ao = a;
     ao.last = false;
     a.last = a0.last && f0 + m == n;
@@ -1403,6 +1403,14 @@ void liveSpan(const FrameTableSlot::Entry& newest, WavetableLiveState& s, const 
     runOne(fd.to->view, s, a, m, o);
     frameTableFadeMix(o, old, m, W, fadeFrames, s.fadeLeft);
     s.fadeLeft -= m;
+    // What the corrections hold back leaves the ring in later frames, each at that frame's weight: without the old
+    // table's part there the first kD frames of every chunk were the new table alone, and in a feedback loop (one frame
+    // a call) all of them: a table swap was a step.
+    if constexpr (kCorr)
+      for (uint32_t j = 0; j < kRing && j < s.fadeLeft; ++j) {
+        const uint32_t r = (s.ringPos + kD + j) & (kRing - 1);  // (both runs moved the position alike)
+        frameTableFadeMix(s.ring[r], so.ring[r], 1, W, fadeFrames, s.fadeLeft - j);
+      }
     f0 += m;
   }
 }
