@@ -699,7 +699,7 @@ void EqBrushTool::lines(const PlotMap& picture, const std::function<void(const L
       if (!(x1 > x0)) continue;
       const bool chosen = moving ? s.from == selected_->from + movedBy_ && s.to == selected_->to + movedBy_ : selected_ && selected_->same(s);
       const bool lit = chosen || (hover_ && hover_->same(s));
-      if (!middles()) continue;
+      if (!lined(lit)) continue;
       for (const doc::PaintedStroke::Part& part : s.parts)
         for (const doc::PaintBand& b : eq->bands) {
           if (b.id != part.band) continue;
@@ -723,7 +723,7 @@ void EqBrushTool::lines(const PlotMap& picture, const std::function<void(const L
     draw({line, withAlpha(colourOf(s.db()), alpha), width * map.scale, under});
   };
   circle(r, 235, 1.5f, true);
-  if (s.softness > 0.02 && middles()) circle(r * (1.0f - 0.5f * static_cast<float>(s.softness)), 110, 1.0f, false);
+  if (s.softness > 0.02 && !soft()) circle(r * (1.0f - 0.5f * static_cast<float>(s.softness)), 110, 1.0f, false);
 }
 
 void EqBrushTool::held(const std::function<void(const Held&)>& f) const {
@@ -786,8 +786,8 @@ void EqBrushTool::paint(PaintContext& ctx, const PlotMap& picture) {
       const bool chosen = moving ? s.from == selected_->from + movedBy_ && s.to == selected_->to + movedBy_ : selected_ && selected_->same(s);
       const bool lit = chosen || (hover_ && hover_->same(s));
       const double from = static_cast<double>(s.from), to = s.endless ? tick1 : static_cast<double>(s.to), db = s.db();
-      if (!middles()) continue;  // (held())
-      if (lit)
+      if (!lined(lit)) continue;  // (held())
+      if (lit && !soft())
         tint(ctx, map, from, to, std::max(4.0, std::round(8.0 * map.scale)), db, chosen ? 1.0f : 0.6f, [&](double tick, std::span<float> out) {
           std::fill(out.begin(), out.end(), 0.0f);
           if (!s.covers(tick)) return;
@@ -832,10 +832,10 @@ void EqBrushTool::paint(PaintContext& ctx, const PlotMap& picture) {
     const PaintSettings& s = strip_.settings();
     const float r = static_cast<float>(s.size) * map.scale, inner = r * (1.0f - 0.5f * static_cast<float>(s.softness)), w = std::max(1.0f, map.scale);
     const Rgba colour = colourOf(s.db());
-    if (!middles() && stroke_ == nullptr) paintDisc(ctx, map);  // (painting, the picture shows it)
+    if (soft() && stroke_ == nullptr) paintDisc(ctx, map);  // (painting, the picture shows it)
     dl.addCircleStroke(*ring_, r, kHalo, 3.0f * w);
-    dl.addCircleStroke(*ring_, r, withAlpha(colour, middles() ? 235 : 190), (middles() ? 1.25f : 1.0f) * w);
-    if (s.softness > 0.02 && middles()) dl.addCircleStroke(*ring_, inner, withAlpha(colour, 110), w);
+    dl.addCircleStroke(*ring_, r, withAlpha(colour, soft() ? 190 : 235), (soft() ? 1.0f : 1.25f) * w);
+    if (s.softness > 0.02 && !soft()) dl.addCircleStroke(*ring_, inner, withAlpha(colour, 110), w);
   }
   dl.popClip();
 }

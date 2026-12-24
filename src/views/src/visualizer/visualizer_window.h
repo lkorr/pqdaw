@@ -98,6 +98,7 @@ public:
   enum class Sound : uint8_t { Summed, After, Marks };
   void setSound(Sound s, bool on);
   void setMarks(MarkLook look);  // VS.17
+  void setMarkLines(bool on);    // VS.37: … and a line along each; on: the marks are on too
   ui::Toggle& soundToggle(Sound s) const noexcept { return *sounds_[static_cast<size_t>(s)]; }
   // Shows `track` alone, or everything when it is the master's, with the EQ Line tool in hand and `eq` as the one it draws on
   // (invalid: the track's own choice). A highlight stays. A track that is not in the list yet: as soon as it is.
@@ -239,6 +240,7 @@ private:
   ui::Toggle* marks_ = nullptr;
   EqChip* marksMenu_ = nullptr;      // … and how they look
   MarkLook look_ = MarkLook::Cloud;  // while they are on
+  bool markLines_ = false;
   PlotMode put_ = PlotMode::Find;  // the brush, put away while the picture is seen from the front
   doc::TrackId roomOf_;            // whose EQ the strip has room for (ToolStrip::setDynamicThere)
   ui::UiTree* observing_ = nullptr;

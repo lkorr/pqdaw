@@ -341,13 +341,15 @@ void VisualizerWindow::addTools() {
   marks_ = &add<Toggle>("marks", "Marks", ToggleStyle::Accent, ctx_.viewPrefs().visualizerMarks != MarkLook::Off);
   marks_->setInfo("Marks",
                   "Shows where the EQ acts: every EQ line and brush stroke leaves a mark in the spectrogram, however it is turned, blue for a cut and amber "
-                  "for a boost. A dynamic one is hatched and fills up as far as it works. The arrow beside it has other looks.");
+                  "for a boost. A dynamic one is hatched and fills up as far as it works. Off: only the one you point at or have selected is seen. The arrow "
+                  "beside it has other looks, and a line along each.");
   marks_->setFocusable(false);
   marks_->onToggle = [this](bool) {
     applyTool();
     remember();
   };
   look_ = ctx_.viewPrefs().visualizerMarks != MarkLook::Off ? ctx_.viewPrefs().visualizerMarks : ctx_.viewPrefs().visualizerMarkLook;
+  markLines_ = ctx_.viewPrefs().visualizerMarkLines;
   marksMenu_ = &add<EqChip>("marks-look", "Marks");
   marksMenu_->set({{}, "How the marks of the EQ lines and strokes look: as a cloud, with an outline, or as lines of equal gain.", false, true});
   marksMenu_->onOpen = [this](Vec2 at) { openMarksMenu(at); };
@@ -525,7 +527,7 @@ void VisualizerWindow::applyTool() {
   // Whose dynamic bands, and whether they come after what was printed: the EQ of the one source that is shown is in its print.
   // (After: a group's and the master's are in theirs too.)
   turn().setEdited(turned ? TurnView::Edited{t.track.valid() ? lines_.get() : nullptr, numberOf(t.track), on_.what != PaintedOn::What::One && !after_, time} : TurnView::Edited{});
-  print_->setMarks(marks_->on() ? look_ : MarkLook::Off, eq ? eq->id : doc::DeviceId{});
+  print_->setMarks(marks_->on() ? look_ : MarkLook::Off, eq ? eq->id : doc::DeviceId{}, markLines_);
   PlotTool* tool = line ? static_cast<PlotTool*>(lines_.get()) : brush ? brush_.get() : nullptr;
   if (tool != nullptr) tool->previewChanged = [this] { applySources(); };
   print_->setTool(tool);
@@ -698,7 +700,7 @@ void VisualizerWindow::openMarksMenu(Vec2 at) {
       {"Cloud", "As much colour as the EQ changes there: it fades to its edges as the band does."},
       {"Outline", "A tint and a line around each, where half of its dB are left."},
       {"Contours", "Lines of equal gain, as the height lines of a map: every dB up to 6, then every 3. In 3D they are the cloud: its peaks would tear the lines."},
-      {"Off", "Only the sound itself."}};
+      {"Off", "Only the sound itself, and the line or stroke you point at or have selected."}};
   const MarkLook now = marks_->on() ? look_ : MarkLook::Off;
   std::vector<MenuItem> items;
   for (size_t i = 0; i < std::size(kLooks); ++i) {
@@ -708,12 +710,24 @@ void VisualizerWindow::openMarksMenu(Vec2 at) {
     m.checked = look == now, m.info = kLooks[i][1];
     items.push_back(std::move(m));
   }
+  const bool lines = markLines_ && marks_->on();
+  items.push_back(MenuItem::sep());
+  MenuItem m = MenuItem::item("Lines", [this, lines] { setMarkLines(!lines); });
+  m.checked = lines, m.info = "A line along the middle of every EQ line and brush stroke too. Without them only the one you point at or have selected has its line.";
+  items.push_back(std::move(m));
   (void)openContextMenu(*this, at, std::move(items));
 }
 
 void VisualizerWindow::setMarks(MarkLook look) {
   if (look != MarkLook::Off) look_ = look;
   marks_->setOn(look != MarkLook::Off);
+  applyTool();
+  remember();
+}
+
+void VisualizerWindow::setMarkLines(bool on) {
+  markLines_ = on;
+  if (on) marks_->setOn(true);  // (they are part of the marks)
   applyTool();
   remember();
 }
@@ -759,7 +773,7 @@ void VisualizerWindow::remember() {
   p.visualizerSpectrogram = printToggle_->on();
   p.visualizerTurn = turn().mode();
   p.visualizerSummed = soundToggle(Sound::Summed).on(), p.visualizerAfter = soundToggle(Sound::After).on(), p.visualizerCancelled = soundToggle(Sound::Marks).on();
-  p.visualizerMarks = marks_->on() ? look_ : MarkLook::Off, p.visualizerMarkLook = look_;
+  p.visualizerMarks = marks_->on() ? look_ : MarkLook::Off, p.visualizerMarkLook = look_, p.visualizerMarkLines = markLines_;
   p.visualizerPlane = plane_->on(), p.visualizerAhead = turn().ahead(), p.visualizerFollow = follow_->on(), p.visualizerMixer = mixer_->on();
   p.visualizerResponse = stereo_->response();
   if (tools_->mode() != PlotMode::EqBrush)  // (the brush has its own in the strip)

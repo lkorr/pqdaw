@@ -148,7 +148,7 @@ Cursor EdgeFilter::cursorAt(Vec2 p, const PlotMap& map) const {
 }
 
 void EdgeFilter::paint(PaintContext& ctx, const PlotMap& map) {
-  if (!lines_.inHand()) lines_.marks = marks, lines_.paintFilters(ctx, map);
+  if (!lines_.inHand()) lines_.marks = marks, lines_.middles = middles, lines_.paintFilters(ctx, map);
   if (!edge_ || map.rect.empty()) return;
   const bool top = *edge_ == End::High;
   const float x0 = static_cast<float>(map.rect.x), x1 = static_cast<float>(map.rect.right()), h = std::max(2.0f, std::round(3.0f * map.scale));

@@ -475,16 +475,19 @@ void PrintPane::hold(PlotTool*& place, PlotTool* tool) {
     place->damage = nullptr;
   }
   place = tool;
-  if (tool != nullptr) tool->damage = [this](const IRect& part) { damagePlot(part); }, tool->marks = marks_;
+  if (tool != nullptr) tool->damage = [this](const IRect& part) { damagePlot(part); }, tool->marks = marks_, tool->middles = middles_;
   plot_->markDirty();
   if (turn_->on()) turn_->markDirty();
 }
 
-void PrintPane::setMarks(MarkLook look, doc::DeviceId lines) {
-  if (look == marks_ && lines == markedLines_) return;
-  marks_ = look, markedLines_ = lines;
+void PrintPane::setMarks(MarkLook look, doc::DeviceId lines, bool middles) {
+  middles = middles && look != MarkLook::Off;
+  if (look == marks_ && lines == markedLines_ && middles == middles_) return;
+  const bool drawn = look != marks_ || middles != middles_;
+  marks_ = look, markedLines_ = lines, middles_ = middles;
   for (PlotTool* t : {tool_, edges_})
-    if (t != nullptr) t->marks = look;
+    if (t != nullptr) t->marks = look, t->middles = middles;
+  if (drawn) plot_->markDirty(), turn_->markDirty();  // (what the tools draw themselves is not in the picture)
   mark();
 }
 

@@ -176,7 +176,9 @@ private:
   void end(bool keep);
   void redraw() { if (damage) damage({}); }
   void paintDisc(ui::PaintContext& ctx, const PlotMap& map) const;
-  bool middles() const noexcept { return marks == MarkLook::Outline || marks == MarkLook::Off; }  // a line along every stroke's middle
+  // The picture has its strokes as clouds: the views draw an edge round the one that is pointed at or selected (held()), else it is tinted here.
+  bool soft() const noexcept { return marks == MarkLook::Cloud || marks == MarkLook::Contours; }
+  bool lined(bool lit) const noexcept { return middles || (lit && !soft()); }  // a line along a stroke's middle
   template <class Db>
   void tint(ui::PaintContext& ctx, const PlotMap& map, double from, double to, double cellPx, double fullDb, float strength, Db&& column) const;
 

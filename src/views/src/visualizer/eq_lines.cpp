@@ -521,7 +521,9 @@ void EqLines::lines(const PlotMap& map, const std::function<void(const Line&)>& 
     const bool lit = b.id == hover_ || b.id == selected_;
     const float on = eq_->active && b.active ? 1.0f : 0.35f;
     const Vec2 ends[2] = {{static_cast<float>(map.rect.x), y}, {static_cast<float>(map.rect.right()), y}};
-    draw({ends, withAlpha(tintOf(b), static_cast<uint8_t>(std::lround(on * (lit ? 240.0f : 150.0f)))), (b.id == selected_ ? 2.0f : 1.25f) * map.scale, true, b.dynamic, true});
+    // (VS.37: one that is not seen has its grips all the same: the pointer finds it there, and then it is.)
+    const float strong = lit ? 240.0f : middles ? 150.0f : 0.0f;
+    draw({ends, withAlpha(tintOf(b), static_cast<uint8_t>(std::lround(on * strong))), (b.id == selected_ ? 2.0f : 1.25f) * map.scale, strong > 0.0f, b.dynamic, true});
   }
 }
 
@@ -530,14 +532,14 @@ void EqLines::paint(PaintContext& ctx, const PlotMap& map) {
   if (!eq_ || eq_->form != doc::EqForm::Plain || map.rect.empty()) return;
   for (const bool front : {false, true})  // the ones that are pointed at or selected over the others
     for (const doc::PaintBand& b : eq_->bands)
-      if (const bool lit = b.id == hover_ || b.id == selected_ || b.id == hand_.band; shown(b) && lit == front) paintBand(ctx, map, b, lit || marks == MarkLook::Off);  // (else the picture has what it does)
+      if (const bool lit = b.id == hover_ || b.id == selected_ || b.id == hand_.band; shown(b) && lit == front && (lit || middles)) paintBand(ctx, map, b, lit);  // (what the others do the picture has)
 }
 
 void EqLines::paintFilters(PaintContext& ctx, const PlotMap& map) {
   if (!eq_ || eq_->form != doc::EqForm::Plain || map.rect.empty()) return;
   for (const bool front : {false, true})
     for (const doc::PaintBand& b : eq_->bands)
-      if (const bool lit = b.id == selected_ || b.id == hand_.band; endOf(b) && shown(b) && lit == front) paintBand(ctx, map, b, lit);
+      if (const bool lit = b.id == selected_ || b.id == hand_.band; endOf(b) && shown(b) && lit == front && (lit || middles)) paintBand(ctx, map, b, lit);
 }
 
 void EqLines::paintBand(PaintContext& ctx, const PlotMap& map, const doc::PaintBand& b, bool filled) {
