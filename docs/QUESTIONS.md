@@ -2188,7 +2188,7 @@ keys then act on that clip); (b) focus the audio clip view (as the project patch
 audio clip view (no clip keys there). Also open, not added (each a new binding = a design choice): Live's Crop Clip
 (Ctrl+Shift+J — taken by pianoroll.tuneToJi), Create Fades (Ctrl+Alt+F), Quantize audio (Ctrl+U on warp markers),
 a warp on/off key, and transpose / gain nudges from the keyboard (today: the clip view's knobs, typed values and the
-lane's gain handle). Status: open.
+lane's gain handle). Status: open (Ctrl+U on audio is there since QZ.1, 2026-12-24, in the audio clip view).
 
 ## Q?-MX.4-a · 2026-11-19 · MX.4 · Math B's reset value and jack visibility
 Context: (a) a value block's reset (double-click / TX.reset-default) goes to its `defaultPosition`, set when the module

@@ -22,7 +22,7 @@ namespace {
 
 constexpr uint32_t kFineBlock = 16;  // frames per refinement energy block
 constexpr uint32_t kMagic = 0x52545150u;  // "PQTR"
-constexpr uint32_t kVersion = 2;  // SM.12: + the strengths
+constexpr uint32_t kVersion = 3;  // SM.12: + the strengths; QZ.1: placed on the clearer of two energies
 
 uint32_t fftSizeFor(uint32_t sr) {
   uint32_t n = 256;
@@ -89,10 +89,14 @@ void TransientDetector::push(const float* const* ch, uint32_t channels, uint32_t
     for (uint32_t c = 0; c < channels; ++c) s += ch[c][i];
     s *= inv;
     buf_[at + i] = s;
+    const float d = s - last_;
+    last_ = s;
     fineAcc_ += static_cast<double>(s) * s;
+    edgeAcc_ += static_cast<double>(d) * d;
     if (++fineFill_ == kFineBlock) {
       fine_.push_back(static_cast<float>(fineAcc_));
-      fineAcc_ = 0.0;
+      edge_.push_back(static_cast<float>(edgeAcc_));
+      fineAcc_ = edgeAcc_ = 0.0;
       fineFill_ = 0;
     }
   }
@@ -114,14 +118,19 @@ std::vector<double> TransientDetector::finish() {
     const float* p = z.data();
     const size_t keepBlocks = fine_.size();
     const uint32_t keepFill = fineFill_;
-    const double keepAcc = fineAcc_;
+    const double keepAcc = fineAcc_, keepEdge = edgeAcc_;
     push(&p, 1, n_);
     total_ = frames;
     fine_.resize(keepBlocks);  // the silence is not part of the file's energy blocks
+    edge_.resize(keepBlocks);
     fineFill_ = keepFill;
     fineAcc_ = keepAcc;
+    edgeAcc_ = keepEdge;
   }
-  if (fineFill_ != 0) fine_.push_back(static_cast<float>(fineAcc_ * kFineBlock / fineFill_));
+  if (fineFill_ != 0) {
+    fine_.push_back(static_cast<float>(fineAcc_ * kFineBlock / fineFill_));
+    edge_.push_back(static_cast<float>(edgeAcc_ * kFineBlock / fineFill_));
+  }
   std::vector<double> out;
   strengths_.clear();
   const auto T = static_cast<int64_t>(flux_.size());
@@ -144,8 +153,12 @@ std::vector<double> TransientDetector::finish() {
   };
   std::vector<Cand> picks;
   const auto E = static_cast<int64_t>(fine_.size());
-  std::vector<double> cum(static_cast<size_t>(E) + 1, 0.0);  // cumulative block energy at block boundaries
-  for (int64_t k = 0; k < E; ++k) cum[static_cast<size_t>(k) + 1] = cum[static_cast<size_t>(k)] + fine_[static_cast<size_t>(k)];
+  const auto cumulate = [E](const std::vector<float>& e) {  // cumulative block energy at block boundaries
+    std::vector<double> c(static_cast<size_t>(E) + 1, 0.0);
+    for (int64_t k = 0; k < E; ++k) c[static_cast<size_t>(k) + 1] = c[static_cast<size_t>(k)] + e[static_cast<size_t>(k)];
+    return c;
+  };
+  const std::vector<double> cumFine = cumulate(fine_), cumEdge = cumulate(edge_);
   const auto blk = static_cast<int64_t>(kFineBlock);
   for (int64_t t = 1; t < T; ++t) {
     const float f = flux_[static_cast<size_t>(t)];
@@ -172,55 +185,67 @@ std::vector<double> TransientDetector::finish() {
     const int64_t w0 = std::max<int64_t>(0, (a - 2 * hop_) / blk);
     const int64_t w1 = std::min<int64_t>(E, (a + n_) / blk + 1);
     if (w1 - w0 < 6) continue;
-    const double base = cum[static_cast<size_t>(w0)];
-    auto fit = [&](int64_t lo, int64_t hi, double* slope, double* icept) {  // least squares over boundaries lo … hi
-      double sx = 0, sy = 0, sxx = 0, sxy = 0, syy = 0;
-      const auto n = static_cast<double>(hi - lo + 1);
-      for (int64_t k = lo; k <= hi; ++k) {
-        const auto x = static_cast<double>(k - w0);
-        const double y = cum[static_cast<size_t>(k)] - base;
-        sx += x, sy += y, sxx += x * x, sxy += x * y, syy += y * y;
-      }
-      const double vxx = sxx - sx * sx / n, vxy = sxy - sx * sy / n, vyy = syy - sy * sy / n;
-      const double b = vxx > 0.0 ? vxy / vxx : 0.0;
-      if (slope != nullptr) *slope = b;
-      if (icept != nullptr) *icept = (sy - b * sx) / n;
-      return std::max(0.0, vyy - b * vxy);
+    struct Place {
+      double at = 0.0, jump = 0.0;
     };
-    int64_t m = w0 + 2;
-    double bestErr = 1e300;
-    for (int64_t k = w0 + 2; k <= w1 - 2; ++k) {
-      const double err = fit(w0, k, nullptr, nullptr) + fit(k, w1, nullptr, nullptr);
-      if (err < bestErr) {
-        bestErr = err;
-        m = k;
+    const auto place = [&](const std::vector<float>& energy, const std::vector<double>& cum) {
+      const double base = cum[static_cast<size_t>(w0)];
+      auto fit = [&](int64_t lo, int64_t hi, double* slope, double* icept) {  // least squares over boundaries lo … hi
+        double sx = 0, sy = 0, sxx = 0, sxy = 0, syy = 0;
+        const auto n = static_cast<double>(hi - lo + 1);
+        for (int64_t k = lo; k <= hi; ++k) {
+          const auto x = static_cast<double>(k - w0);
+          const double y = cum[static_cast<size_t>(k)] - base;
+          sx += x, sy += y, sxx += x * x, sxy += x * y, syy += y * y;
+        }
+        const double vxx = sxx - sx * sx / n, vxy = sxy - sx * sy / n, vyy = syy - sy * sy / n;
+        const double b = vxx > 0.0 ? vxy / vxx : 0.0;
+        if (slope != nullptr) *slope = b;
+        if (icept != nullptr) *icept = (sy - b * sx) / n;
+        return std::max(0.0, vyy - b * vxy);
+      };
+      int64_t m = w0 + 2;
+      double bestErr = 1e300;
+      for (int64_t k = w0 + 2; k <= w1 - 2; ++k) {
+        const double err = fit(w0, k, nullptr, nullptr) + fit(k, w1, nullptr, nullptr);
+        if (err < bestErr) {
+          bestErr = err;
+          m = k;
+        }
       }
-    }
-    double b1 = 0, c1 = 0, b2 = 0, c2 = 0;
-    (void)fit(w0, m, &b1, &c1);
-    (void)fit(m, w1, &b2, &c2);
-    double knee = static_cast<double>(m - w0);
-    if (b2 > b1) knee = std::clamp((c1 - c2) / (b2 - b1), knee - 1.0, knee + 1.0);
-    // Then the attack itself near the knee: the first block within ±3 ms whose energy passes 20 % of the way from
-    // the loudest block of the 3 ms before that span to the loudest of the 3 ms after the knee.
-    const auto kb = static_cast<int64_t>(std::llround(static_cast<double>(w0) + knee));
-    const auto r3 = static_cast<int64_t>(std::ceil(0.003 * static_cast<double>(sr_) / static_cast<double>(blk)));
-    double pre = 0.0, post = 0.0;
-    for (int64_t k = kb - 2 * r3; k < kb - r3; ++k) pre = std::max(pre, k >= 0 && k < E ? static_cast<double>(fine_[static_cast<size_t>(k)]) : 0.0);
-    for (int64_t k = kb; k < kb + r3; ++k) post = std::max(post, k >= 0 && k < E ? static_cast<double>(fine_[static_cast<size_t>(k)]) : 0.0);
-    double at = static_cast<double>(blk) * (static_cast<double>(w0) + knee);
-    if (post > 2.0 * pre) {
-      const double thr = pre + 0.2 * (post - pre);
-      for (int64_t k = std::max<int64_t>(0, kb - r3); k < std::min(E, kb + r3); ++k) {
-        const double ek = fine_[static_cast<size_t>(k)];
-        if (ek <= thr) continue;
-        // The fraction of the block the new energy fills (a constant level after the onset).
-        const double nx = k + 1 < E ? std::max(ek, static_cast<double>(fine_[static_cast<size_t>(k + 1)])) : ek;
-        const double frac = std::clamp((ek - pre) / std::max(nx - pre, 1e-30), 0.0, 1.0);
-        at = static_cast<double>(blk) * (static_cast<double>(k + 1) - frac);
-        break;
+      double b1 = 0, c1 = 0, b2 = 0, c2 = 0;
+      (void)fit(w0, m, &b1, &c1);
+      (void)fit(m, w1, &b2, &c2);
+      double knee = static_cast<double>(m - w0);
+      if (b2 > b1) knee = std::clamp((c1 - c2) / (b2 - b1), knee - 1.0, knee + 1.0);
+      // Then the attack itself near the knee: the first block within ±3 ms whose energy passes 20 % of the way from
+      // the loudest block of the 3 ms before that span to the loudest of the 3 ms after the knee.
+      const auto kb = static_cast<int64_t>(std::llround(static_cast<double>(w0) + knee));
+      const auto r3 = static_cast<int64_t>(std::ceil(0.003 * static_cast<double>(sr_) / static_cast<double>(blk)));
+      Place p;
+      double pre = 0.0, post = 0.0;
+      for (int64_t k = kb - 2 * r3; k < kb - r3; ++k) pre = std::max(pre, k >= 0 && k < E ? static_cast<double>(energy[static_cast<size_t>(k)]) : 0.0);
+      for (int64_t k = kb; k < kb + r3; ++k) post = std::max(post, k >= 0 && k < E ? static_cast<double>(energy[static_cast<size_t>(k)]) : 0.0);
+      p.at = static_cast<double>(blk) * (static_cast<double>(w0) + knee);
+      if (post > 2.0 * pre) {
+        const double thr = pre + 0.2 * (post - pre);
+        for (int64_t k = std::max<int64_t>(0, kb - r3); k < std::min(E, kb + r3); ++k) {
+          const double ek = energy[static_cast<size_t>(k)];
+          if (ek <= thr) continue;
+          // The fraction of the block the new energy fills (a constant level after the onset).
+          const double nx = k + 1 < E ? std::max(ek, static_cast<double>(energy[static_cast<size_t>(k + 1)])) : ek;
+          const double frac = std::clamp((ek - pre) / std::max(nx - pre, 1e-30), 0.0, 1.0);
+          p.at = static_cast<double>(blk) * (static_cast<double>(k + 1) - frac);
+          break;
+        }
       }
-    }
+      p.jump = post / std::max({pre, 1e-4 * post, 1e-30});
+      return p;
+    };
+    // QZ.1: on the signal's energy or on its first difference's, whichever jumps more. A quiet hat over a kick's tail
+    // hardly moves the first (it stood up to 20 ms early); a low note over a pad has little in the second.
+    const Place low = place(fine_, cumFine), high = place(edge_, cumEdge);
+    double at = high.jump > low.jump ? high.at : low.at;
     at = std::clamp(at, 0.0, static_cast<double>(std::max<int64_t>(frames - 1, 0)));
     if (!picks.empty() && at - picks.back().at < static_cast<double>(minGap)) {
       if (f > picks.back().strength) picks.back() = {at, f, static_cast<float>((f - mean) / unit)};

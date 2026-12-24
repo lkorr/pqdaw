@@ -241,6 +241,12 @@ views::ViewPrefs loadViewPrefs(const std::string& path) {
     for (uint8_t w = 1; w <= static_cast<uint8_t>(doc::kLastAudioWarp); ++w)
       if (m == kWarpNames[w]) prefs.defaultWarpMode = static_cast<doc::AudioWarp>(w);
   }
+  // QZ.1: Quantize Settings (a division that is not offered keeps the default).
+  if (const auto f = it->find("audioQuantizeDivision"); f != it->end() && f->is_number_integer())
+    for (const int32_t n : views::ViewPrefs::kAudioQuantizeDivisions)
+      if (f->get<int64_t>() == n) prefs.audioQuantizeDivision = n;
+  if (const auto f = it->find("audioQuantizeAmount"); f != it->end() && f->is_number_integer())
+    prefs.audioQuantizeAmount = static_cast<int32_t>(std::clamp<int64_t>(f->get<int64_t>(), 0, 100));
   // T6.7b: Preferences → Record.
   if (const auto f = it->find("recordOffsetMs"); f != it->end() && f->is_number())
     prefs.recordOffsetMs = std::clamp(f->get<float>(), -views::ViewPrefs::kMaxRecordOffsetMs, views::ViewPrefs::kMaxRecordOffsetMs);
@@ -372,6 +378,8 @@ Status saveViewPrefs(const std::string& path, const views::ViewPrefs& prefs) {
   v["deviceViewHeight"] = prefs.deviceViewHeight;
   v["autoWarpLongSamples"] = prefs.autoWarpLongSamples;  // T6.8
   v["defaultWarpMode"] = kWarpNames[static_cast<size_t>(prefs.defaultWarpMode)];
+  v["audioQuantizeDivision"] = prefs.audioQuantizeDivision;  // QZ.1
+  v["audioQuantizeAmount"] = prefs.audioQuantizeAmount;
   v["recordOffsetMs"] = prefs.recordOffsetMs;  // T6.7b
   v["autosave"] = prefs.autosave;              // AS.1
   v["export"] = exportPrefsJson(prefs.exportAudio);  // EX.2

@@ -5359,6 +5359,13 @@ stripes), and the Display tab golden with the new rows. Not checked live.
   notes ever come early or late in clumps after a click in the sound, please file it.
 - The 3D view takes less CPU than before although it draws more: its EQ curve is worked out only when it changes.
 
+## QZ.1 👁 Quantize a sample (2026-12-24)
+- Right-click in the sample display (window or docked): "Quantize" (Ctrl+U) puts the nearest hit on every grid line; "Quantize Settings…" (Ctrl+Shift+U) has the grid (the current one, 1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32) and the Amount, heard and seen before Apply.
+- With a part of the clip highlighted, only that part. Several clips of a track: the pressed one, or every one with All.
+- Try: a drum loop with quiet hats, 1/16 at 100 %, then 50 %. The hats should be on the lines, not late.
+- Changed on the way: quiet hits over a kick's tail were detected up to 20 ms early; slices and Beats warping use the same positions. Warp markers already in a song stay where they are.
+- Not tried in the live app, not heard.
+
 ## VS.50 · Cut from the highlight's card: only in the section, or in the whole song
 - Your ticket: over the end of the loop "only this moment" was grey, and "when it gets loud" always made a band for the whole song. Now the EQ button on the
   card offers **Cut in this section**, **Cut in this section when it gets loud**, **Cut in the whole song**, **Cut in the whole song when it gets loud**.

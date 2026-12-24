@@ -141,6 +141,46 @@ TEST_CASE("transients: F ≥ 0.9 at ±10 ms on a labelled fixture; sharp attacks
   CHECK(pq::media::detectTransients(&tn, 1, 96000, 48000).size() <= 1);  // its start, at most
 }
 
+// QZ.1: quantizing puts the onsets on the grid, so one that is early makes its hit late. On the signal's energy alone hats
+// this quiet stood up to 20 ms early.
+TEST_CASE("transients: quiet hats over a kick's long tail are placed at their attacks, and so are the kicks and snares") {
+  constexpr double sr = 44100.0;
+  for (const double level : {0.12, 0.05}) {
+    CAPTURE(level);
+    std::vector<float> x(static_cast<size_t>(sr * 16.0), 0.0f);
+    uint32_t rng = 777u;
+    auto noise = [&]() {
+      rng = rng * 1664525u + 1013904223u;
+      return static_cast<double>(rng >> 8) / 8388608.0 - 1.0;
+    };
+    std::vector<double> at;
+    for (int i = 0; i < 62; ++i) {
+      const auto s0 = static_cast<size_t>((0.05 + 0.25 * i + 0.02 * noise()) * sr);
+      double was = 0.0;
+      for (size_t k = s0; k < std::min(x.size(), s0 + static_cast<size_t>(0.6 * sr)); ++k) {
+        const double t = static_cast<double>(k - s0) / sr, n = noise();
+        double v = 0.0;
+        if (i % 4 == 0) v = 0.8 * std::sin(2.0 * std::numbers::pi * (50.0 * t + 1.8 * (1.0 - std::exp(-t / 0.03)))) * std::exp(-t / 0.22);
+        else if (i % 4 == 2) v = 0.6 * n * std::exp(-t / 0.07) + 0.3 * std::sin(2.0 * std::numbers::pi * 190.0 * t) * std::exp(-t / 0.09);
+        else v = 1.7 * level * (n - was) * std::exp(-t / 0.02);
+        was = n;
+        x[k] += static_cast<float>(v);
+      }
+      at.push_back(static_cast<double>(s0));
+    }
+    const float* ch = x.data();
+    const std::vector<double> got = pq::media::detectTransients(&ch, 1, static_cast<int64_t>(x.size()), 44100);
+    double worst = 0.0;
+    for (const double a : at) {
+      double best = 1e9;
+      for (const double g : got) best = std::min(best, std::abs(g - a));
+      worst = std::max(worst, best);
+    }
+    MESSAGE("hats at ", level, ": ", got.size(), " onsets for ", at.size(), " hits, the worst ", 1000.0 * worst / sr, " ms off");
+    CHECK(worst <= 0.002 * sr);
+  }
+}
+
 TEST_CASE("transients: the decoder path equals the in-memory one; cached on disk (second run ≤ 1 ms) and in memory") {
   const Fixture f = makeFixture();
   const fs::path dir = fs::temp_directory_path() / "pq_transients_test";

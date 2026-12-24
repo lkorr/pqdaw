@@ -13,6 +13,7 @@
 #include <span>
 
 #include "../common/grid_menu.h"
+#include "pq/views/audio_clip/clip_quantize.h"
 #include "../common/paint.h"
 #include "../common/playhead_pace.h"
 #include "../common/waveform_data.h"
@@ -1608,6 +1609,9 @@ Menu* SampleDisplay::openMenu(Vec2 at) {
   const int32_t bars = loopBarsFor((b - a) / rate(), v_.detectedBpm(), v_.beatsPerBarAtClip());
   items.push_back(MenuItem::item("Warp as " + std::to_string(bars) + "-Bar Loop", [this] { (void)v_.warpAsLoop(); }));
   items.push_back(MenuItem::sep());
+  items.push_back(MenuItem::item("Quantize", [this] { v_.quantize(false); }, "Ctrl+U"));  // QZ.1
+  items.push_back(MenuItem::item("Quantize Settings\xE2\x80\xA6", [this] { v_.quantize(true); }, "Ctrl+Shift+U"));
+  items.push_back(MenuItem::sep());
   if (tile_) {
     items.push_back(MenuItem::item("Open This Clip Alone", [this] { v_.openAlone(ref_); }));
   } else {
@@ -2287,7 +2291,28 @@ bool AudioClipView::onKey(const KeyEvent& e) {
     if (tree() && tree()->captured()) tree()->releaseCapture();
     return true;
   }
+  if (e.down && e.key == 'u' && !e.repeat && !dragging() && (e.mods & mod::kChordMask & ~mod::kShift) == mod::kCtrl) {  // QZ.1
+    quantize((e.mods & mod::kShift) != 0);
+    return true;
+  }
   return false;
+}
+
+// QZ.1: the clips the panel edits, onto the grid as the display's zoom has it: the highlighted part, or all of them.
+void AudioClipView::quantize(bool settings) {
+  if (!clip_ || !snap_ || !tree()) return;
+  if (!group_ && !display_->visible()) return ctx_.setStatus("Quantize: one clip, or clips of one track, with their waveform shown");
+  ClipQuantize q;
+  q.clips.assign(edited().begin(), edited().end());
+  if (highlight_ && highlight_->end > highlight_->start && std::any_of(q.clips.begin(), q.clips.end(), [&](const doc::ClipRef& r) {
+        const doc::AudioClip* c = clip_edits::findAudioClip(*ctx_.doc(), r);
+        return c != nullptr && highlight_->start < c->start + c->length && highlight_->end > c->start;
+      }))
+    q.part = *highlight_;
+  q.pxPerTick = (group_ ? groupView_->pxPerTick() : display_->pxPerSongTick()) / static_cast<double>(tree()->scale());
+  if (!settings) return void(quantizeClips(ctx_, q));
+  const IRect r = group_ ? groupView_->rect() : display_->rect();
+  (void)openQuantizeSettings(ctx_, *this, r, static_cast<float>(r.x) + 0.5f * static_cast<float>(r.w), std::move(q));
 }
 
 namespace {
