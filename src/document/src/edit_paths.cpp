@@ -122,12 +122,13 @@ bool notesEndIn(const Project& p, const Track& t, const Device& d) {
 bool holdsChainMixer(const Track& t, DeviceId g) {
   return std::any_of(t.devices.begin(), t.devices.end(), [&](const DevicePtr& m) { return m->group == g && rackRole(*m) == RackRole::Mixer; });
 }
-// Whether `d` is to get the notes when the block before it goes: it takes them, or it is an Instrument Rack's chain that
-// has no instrument yet (it holds a chain mixer; nothing reads its In, or only member chains of that kind do). Any other
-// group with an unread In makes its sound itself, in a rack too: the notes would turn it into an instrument
-// (instrument_groups.cpp voiceContexts), silent without a note. (Only a member is asked in turn, as above.)
+// Whether `d` is to get the notes when the instrument before it goes: a note device, a lone engine, another instrument (by the
+// rule of a switched-off one: instrument_groups.h playsBehind — not an Envelope module, which would play its 0 … 1 as audio),
+// or an Instrument Rack's chain that has no instrument yet (it holds a chain mixer; nothing reads its In, or only member chains
+// of that kind do). Any other group with an unread In makes its sound itself, in a rack too: the notes would turn it into an
+// instrument (instrument_groups.cpp voiceContexts), silent without a note. (Only a member is asked in turn, as above.)
 bool waitsForNotes(const Project& p, const Track& t, const Device& d) {
-  if (takesNotes(t, d)) return true;
+  if (isNoteDevice(d) || isMetaDevice(d) || playsBehind(p, t, d)) return true;
   if (!holdsChainMixer(t, d.id)) return false;
   for (const Wire& w : wiresOf(p))
     if (w.from == d.id && w.port == kGroupInPort) {

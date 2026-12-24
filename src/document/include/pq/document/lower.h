@@ -43,7 +43,8 @@
 // LowerOptions::metaSlotOf and are listed with the instance's data in LoweredProject::metaResources.
 // VOICE CONTEXTS (IG.1-2; SPEC §15 2026-11-04 "instrument groups", 2026-11-06 "single-signal cables"; docs/plans/IG.md;
 // pq/document/instrument_groups.h). What runs per note is decided by structure alone: a block inside an INSTRUMENT
-// GROUP (a group whose main input is fed notes: it heads a MIDI track's path, or a notes cable enters it) runs per note
+// GROUP (a group whose main input is fed notes: it heads a MIDI track's path, or a notes cable enters it; behind a
+// switched-off instrument only what is one itself: instrument_groups.h) runs per note
 // of that group's notes source (GU.f7: the lone stock instruments that were contexts of their own are gone). Everything
 // else is single-signal. (The TMM.10 voice runs — meta modules continuing the notes along a
 // path, the ChainNotes / ChainVoice forms on a track, "a stock device ends the voices" — are gone: a meta module on a
@@ -355,12 +356,18 @@ enum class NodeRole : uint8_t {
   // never a tuning, track or device id: a wire's nodes take the k slots of all three role spaces (k / 16 picks it).
   // k 0–15: the wire's own nodes; k 16–47: the nodes of the param it modulates (keyed by its lowest wire id).
   Wire = 3,
+  // entity: a device id; k: a node of a panel's tap on it, where the node that has this place by the older rule (TuningNode k,
+  // SendInput k − 16) is one of the device's own: a group that plays the notes (its release ramp), a module that reads them,
+  // a value block's lane spread. A range of its own: nothing else can meet it.
+  Tap = 4,
 };
 inline constexpr uint32_t kEntityNodeBase = 1024;
 inline constexpr uint32_t kEntityNodeSlots = 16;  // k < 16 per (role, entity)
 inline constexpr uint32_t kWireNodeSlots = 48;    // NodeRole::Wire: k < 48
-// The NodeId (raw) of node k of `entity` in `role`, or 0 when it does not fit 32 bits (entity ids above
-// ≈ 89 million: lower() then fails with an error).
+inline constexpr uint32_t kTapNodeBase = 0xC1000000u;  // NodeRole::Tap: from here up, no other role
+inline constexpr uint32_t kTapNodeSlots = 32;
+// The NodeId (raw) of node k of `entity` in `role`, or 0 when it does not fit its range (entity ids above ≈ 67 million:
+// lower() then fails with an error).
 uint32_t nodeIdFor(NodeRole role, uint32_t entity, uint32_t k) noexcept;
 
 // ---- Modulation wires (T4.7; model.h "Modulation wires") ----------------------------------------------------------
@@ -826,6 +833,11 @@ struct WireEnd {
 // NodeRole::Wire k, for a device 32 + k); false for the fixed nodes below kEntityNodeBase.
 inline bool nodeEntity(uint32_t id, uint32_t& entity, uint32_t& slot) noexcept {
   if (id < kEntityNodeBase) return false;
+  if (id >= kTapNodeBase) {  // (NodeRole::Tap: the slots it stands in for)
+    entity = (id - kTapNodeBase) / kTapNodeSlots;
+    slot = (id - kTapNodeBase) % kTapNodeSlots;
+    return true;
+  }
   entity = (id - kEntityNodeBase) / kWireNodeSlots;
   slot = (id - kEntityNodeBase) % kWireNodeSlots;
   return true;

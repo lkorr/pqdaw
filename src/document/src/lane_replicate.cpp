@@ -37,8 +37,8 @@ uint32_t LaneReplicas::analysedLanes(uint32_t id) const noexcept {
 
 namespace {
 
-// Ids the lowering makes nodes from stay below (2^32 − kEntityNodeBase) / 48 ≈ 89.4 million (lower.h nodeIdFor).
-constexpr uint32_t kIdLimit = 88'000'000;
+// Ids the lowering makes nodes from stay below (kTapNodeBase − kEntityNodeBase) / 48 ≈ 67.4 million (lower.h nodeIdFor).
+constexpr uint32_t kIdLimit = 67'400'000;
 constexpr uint32_t kMinBase = 4096;
 
 // What a member of a replicated group is (lane_replicate.h): copied per lane, or one for all lanes.

@@ -2,13 +2,17 @@
 #include "pq/document/instrument_groups.h"
 
 #include <algorithm>
+#include <functional>
 #include <string>
 #include <unordered_set>
 
 #include "pq/document/commands.h"
+#include "pq/document/devices.h"
 #include "pq/document/main_path.h"
 #include "pq/document/meta.h"
+#include "pq/document/modules_effects.h"
 #include "pq/document/note_devices.h"
+#include "pq/document/racks.h"
 #include "pq/meta/registry.h"
 #include "pq/document/edit_core.h"
 
@@ -50,6 +54,125 @@ bool playsWholeNotes(const std::vector<DevicePtr>& list, DeviceId g) {
   return false;
 }
 
+bool instrumentByContent(const std::vector<DevicePtr>& list, const Device& d) {
+  if (d.kind == DeviceKind::Instrument) return true;
+  if (!isGroupDevice(d)) return false;
+  if (d.module == kDefaultInstrumentKey) return true;
+  if (const ModuleInfo* m = d.module.empty() ? nullptr : findModule(d.module)) return m->instrument;
+  return playsWholeNotes(list, d.id);
+}
+
+namespace {
+// What the circuit of group `g` makes of its In: read as a pitch, a phase or a gate; read as a signal (it gets through to
+// the Out, or into an input that takes one). Followed through nested groups and atom blocks (sums and products on the way
+// to an oscillator); a cable into a knob says neither.
+struct InReads {
+  bool notes = false, signal = false;
+};
+InReads inReads(const Project& p, const Track& t, DeviceId g) {
+  InReads out;
+  std::vector<std::pair<DeviceId, bool>> seen{{g, true}};  // (block, its In terminal: else its outputs)
+  const auto follow = [&](DeviceId d, bool in) {
+    if (std::find(seen.begin(), seen.end(), std::pair{d, in}) == seen.end()) seen.emplace_back(d, in);
+  };
+  for (size_t k = 0; k < seen.size(); ++k) {
+    const auto [from, in] = seen[k];
+    for (const Wire& w : wiresOf(p)) {
+      if (w.fromNoteSource() || w.from != from || (w.port == kGroupInPort) != in) continue;
+      const int32_t i = w.toMixer() ? -1 : t.deviceIndex(w.to);
+      const Device* to = i >= 0 ? t.devices[static_cast<size_t>(i)].get() : nullptr;
+      if (to == nullptr || (w.param == kGroupOutPort && to->id == g)) {
+        out.signal = true;
+      } else if (w.param == kGroupOutPort) {
+        follow(to->id, false);
+      } else if (isGroupDevice(*to)) {
+        if (w.param.empty() || w.param == "x") follow(to->id, true);
+      } else if (const meta::Type* ty = isMetaDevice(*to) ? meta::findType(metaDeviceType(*to)) : nullptr) {
+        const int32_t input = w.param.empty() ? metaChainInput(*to, *ty) : ty->inputIndex(w.param);
+        if (input >= 0) (ty->inputs[static_cast<size_t>(input)].reads == meta::Reads::Signal ? out.signal : out.notes) = true;
+      } else if (to->kind == DeviceKind::Instrument || to->patch == "atom:phasor") {
+        out.notes = true;
+      } else if (isAtomDevice(*to)) {
+        follow(to->id, false);
+      }
+    }
+  }
+  return out;
+}
+}  // namespace
+
+bool playsBehind(const Project& p, const Track& t, const Device& d) {
+  if (!instrumentByContent(t.devices, d)) return false;
+  if (!isGroupDevice(d) || !d.module.empty()) return true;
+  const InReads r = inReads(p, t, d.id);
+  return r.notes || !r.signal;
+}
+
+bool keepsNotes(const Project& p, const Track& t, const Device& d) {
+  if (instrumentByContent(t.devices, d)) return true;
+  // An Instrument Rack's chain that waits for its instrument: it holds a chain mixer, and nothing reads its In (an Audio
+  // Effect Rack's reads it).
+  if (!isGroupDevice(d) || std::none_of(t.devices.begin(), t.devices.end(), [&](const DevicePtr& m) {
+        return m->group == d.id && rackRole(*m) == RackRole::Mixer;
+      }))
+    return false;
+  const WireList& ws = wiresOf(p);
+  return std::none_of(ws.begin(), ws.end(), [&](const Wire& w) { return w.from == d.id && w.port == kGroupInPort; });
+}
+
+std::vector<Wire> notesPastOff(const Project& p, const WireList& cables) {
+  std::vector<Wire> out;
+  std::vector<std::pair<uint32_t, const Device*>> off;  // the switched-off blocks, by id
+  forEachDevice(p, [&](const Device& d, const Track&) {
+    if (!d.active && !isNoteDevice(d)) off.emplace_back(d.id.value, &d);
+  });
+  if (off.empty()) return out;
+  std::sort(off.begin(), off.end());
+  const auto offBlock = [&](DeviceId id) -> const Device* {
+    const auto it = std::lower_bound(off.begin(), off.end(), std::pair<uint32_t, const Device*>{id.value, nullptr});
+    return it != off.end() && it->first == id.value ? it->second : nullptr;
+  };
+  const auto intoMain = [](const Wire& w) { return !w.toMixer() && (w.param.empty() || w.param == "x"); };
+  const auto outOfMain = [](const Wire& w) { return !w.fromNoteSource() && (w.port.empty() || w.port == "y"); };
+  // The cable that brings whole notes into `d`: from a MIDI track, from the In of a group they reach, or into the switched-off
+  // block before it.
+  std::vector<DeviceId> asked;  // the blocks this search has been to: none gave notes (each once: loops, and ways that meet again)
+  std::function<const Wire*(DeviceId)> notesInto = [&](DeviceId d) -> const Wire* {
+    if (std::find(asked.begin(), asked.end(), d) != asked.end()) return nullptr;
+    asked.push_back(d);
+    for (const Wire& w : cables) {
+      if (w.to != d || !intoMain(w)) continue;
+      if (w.fromNoteSource()) {
+        if (w.port.empty() && midiTrack(p, w.noteSource)) return &w;
+      } else if (w.port == kGroupInPort) {
+        if (notesInto(w.from) != nullptr) return &w;
+      } else if (outOfMain(w) && offBlock(w.from) != nullptr) {
+        if (const Wire* x = notesInto(w.from)) return x;
+      }
+    }
+    return nullptr;
+  };
+  for (const Wire& w : cables) {
+    if (!outOfMain(w) || !intoMain(w) || offBlock(w.from) == nullptr) continue;
+    const DeviceLoc to = findDevice(p, w.to);
+    if (to.device == nullptr || !to.device->active || !playsBehind(p, *to.track, *to.device)) continue;
+    asked.clear();
+    const Wire* notes = notesInto(w.from);
+    if (notes == nullptr) continue;
+    Wire x = w;
+    x.from = notes->from;
+    x.noteSource = notes->noteSource;
+    x.port = notes->port;
+    out.push_back(std::move(x));
+  }
+  return out;
+}
+
+const Wire& pastOff(const std::vector<Wire>& past, const Wire& w) noexcept {
+  const auto it = std::lower_bound(past.begin(), past.end(), w.id, [](const Wire& a, WireId id) { return a.id < id; });
+  return it != past.end() && it->id == w.id ? *it : w;
+}
+
 const VoiceContext* VoiceContexts::blockOf(DeviceId d) const noexcept {
   const auto it = byBlock.find(d.value);
   return it != byBlock.end() ? &list[it->second] : nullptr;
@@ -75,8 +198,9 @@ VoiceContexts voiceContexts(const Project& p) {
   const NoteDissolve notes = dissolveNoteDevices(p);
   static const WireList kNone;
   const WireList& cables = !notes.any ? wiresOf(p) : notes.wires != nullptr ? *notes.wires : kNone;
-  for (const Wire& w : cables)
-    if (w.fromNoteSource() && w.port.empty() && !w.toMixer() && w.to.valid()) feeds[w.to.value].push_back(&w);
+  const std::vector<Wire> past = notesPastOff(p, cables);  // (what a switched-off block lets through to an instrument)
+  for (const Wire& c : cables)
+    if (const Wire& w = pastOff(past, c); w.fromNoteSource() && w.port.empty() && !w.toMixer() && w.to.valid()) feeds[w.to.value].push_back(&w);
   const MainLinks links(p);
   std::unordered_set<uint32_t> signalFed;  // blocks another block's cable reaches at their main input
   std::unordered_set<uint32_t> inRead;     // groups whose In something inside reads
@@ -84,8 +208,8 @@ VoiceContexts voiceContexts(const Project& p) {
     for (const Wire& w : cables)
       if (w.from.valid() && !w.fromNoteSource() && w.port == kGroupInPort) inRead.insert(w.from.value);
   if (!feeds.empty())
-    for (const Wire& w : cables)
-      if (!w.fromNoteSource() && w.to.valid() && !w.toMixer() && (w.param.empty() || w.param == "x")) signalFed.insert(w.to.value);
+    for (const Wire& c : cables)
+      if (const Wire& w = pastOff(past, c); !w.fromNoteSource() && w.to.valid() && !w.toMixer() && (w.param.empty() || w.param == "x")) signalFed.insert(w.to.value);
   // AQ.6: a track's devices by index: each one's group, and each group's members in list order (it was a walk over the
   // whole track per device and level: 5 million steps a call on a track of 2,500 devices, several calls a Device view sync).
   std::unordered_map<uint32_t, int32_t> indexOf;
@@ -167,12 +291,17 @@ VoiceContexts voiceContexts(const Project& p) {
   forEachTrack(p, [&](const Track& t, const Track*) {
     const MainPath path = mainPath(t, links);
     const Device* head = nullptr;
-    if (t.kind == TrackKind::Midi)
-      for (const Device* b : path.blocks)
-        if (b->active && !isNoteDevice(*b)) {  // AP.2: the notes link's stages pass the notes on
-          head = b;
+    if (t.kind == TrackKind::Midi) {
+      bool kept = false;  // a switched-off instrument came first: the notes go on to another instrument only
+      for (const Device* b : path.blocks) {
+        if (isNoteDevice(*b)) continue;  // AP.2: the notes link's stages pass the notes on
+        if (b->active) {
+          if (!kept || playsBehind(p, t, *b)) head = b;
           break;
         }
+        kept = kept || keepsNotes(p, t, *b);
+      }
+    }
     // GU.2 (docs/plans/GU.md "Nesting and instrument
     // groups"): only the OUTERMOST group fed notes is an instrument — a group inside one is a plain member that runs
     // per note because its parent does (it never voices again); a group fed notes inside a plain group is one. Outer

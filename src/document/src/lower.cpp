@@ -317,6 +317,7 @@ std::shared_ptr<const Cables> cablesOf(const Project& p00, const graph::PatchLib
   const WireList& wires = wiresOf(b);
   if (wires.empty()) return c;
   c->contexts = voiceContexts(b);  // (the original project: its main paths; contexts hold its devices, shared by q)
+  const std::vector<Wire> past = notesPastOff(b, wires);  // (as the contexts saw them)
   WireVec rest;
   rest.reserve(wires.size());
   // PF.6: every device by id once (findDevice per device walks the whole project).
@@ -337,7 +338,7 @@ std::shared_ptr<const Cables> cablesOf(const Project& p00, const graph::PatchLib
     if (std::binary_search(c->links.begin(), c->links.end(), std::pair<WireId, TrackId>{w.id, TrackId{}},
                            [](const auto& a, const auto& b) { return a.first < b.first; }))
       continue;
-    Wire x = w;
+    Wire x = pastOff(past, w);
     if (x.port.empty() && !x.fromNoteSource()) x.port = portsOf(x.from).out;
     if (x.param.empty() && !x.toMixer()) x.param = portsOf(x.to).in;
     // BR22.C: a notes cable straight into a group inside an instrument group (across its edge: the track's jack into a
@@ -540,7 +541,7 @@ std::unordered_map<uint32_t, ChainStage> metaStages(const Project& p, const Cabl
     while (!work.empty()) {
       const Work w = work.back();
       work.pop_back();
-      for (const ChainStage& s : chainStages(*w.list, w.notes, w.voices, w.path))
+      for (const ChainStage& s : chainStages(p, *w.list, w.notes, w.voices, w.path))
         if (isMetaDevice(*s.device) || isGroupDevice(*s.device)) out.emplace(s.device->id.value, s);  // TX.groups-fix1
     }
   });
@@ -885,6 +886,14 @@ UserCallees makeCallees(const Project& p, std::shared_ptr<const Cables> cables, 
     forEachDevice(p, [&](const Device& d, const Track& t) {
       // (GU.11: a switched-off GROUP too — its x → y, what reaches it passes on, as a switched-off device's did.)
       if (d.active || !u.callees.isOffPath(d)) return;
+      // An instrument that notes reach (a rack's second chain) takes them with it: their Hz is no signal for what is behind
+      // it (instrument_groups.h "BEHIND A SWITCHED-OFF INSTRUMENT"; another instrument there has its own notes cable).
+      const WireList& ws = wiresOf(p);
+      if (keepsNotes(p, t, d) && std::any_of(ws.begin(), ws.end(), [&](const Wire& w) {
+            const Track* from = w.fromNoteSource() && w.port.empty() && w.to == d.id && (w.param.empty() || w.param == "x") ? findTrackPtr(p, w.noteSource) : nullptr;
+            return from != nullptr && from->kind == TrackKind::Midi;
+          }))
+        return;
       // BP.1: a block inside a switched-off group is left out with it (withGroupsOff), never a pass of its own: the
       // group's other outputs (a Multiband Split's band jacks) give the inactive default.
       {
@@ -1281,6 +1290,15 @@ public:
     }
     return nextLiteral_++;
   }
+  // The ids given so far to nodes of `entities` (sorted) in their TuningNode and SendInput places, sorted.
+  std::vector<uint32_t> takenBy(std::span<const uint32_t> entities) const {
+    std::vector<uint32_t> out;
+    uint32_t entity = 0, slot = 0;
+    for (const uint32_t id : ids_)
+      if (nodeEntity(id, entity, slot) && slot < 2 * kEntityNodeSlots && std::binary_search(entities.begin(), entities.end(), entity)) out.push_back(id);
+    std::sort(out.begin(), out.end());
+    return out;
+  }
   // FD.10: a lane override's root param, its id from the literal pool (stateless: unique in the patch is enough).
   PortRef pooledParam(const std::string& name, graph::ParamDecl decl) {
     const NodeIndex n = p_.addParam(name, std::move(decl));
@@ -1302,16 +1320,38 @@ public:
   NodeIndex call(graph::SubcircuitRef ref, uint32_t id) { return take(p_.addSubcircuit(std::move(ref)), id); }
   // The document-derived id node `n` gets at finish() (TX.mod-bands: CurveSite::value).
   graph::NodeId idOf(NodeIndex n) const noexcept { return graph::NodeId{n < ids_.size() ? ids_[n] : 0u}; }
-  // Gives every node its document-derived id. False: two nodes asked for one id, or an id did not fit (a bug, or an
-  // entity id beyond nodeIdFor's range).
-  bool finish() {
+  // Gives every node its document-derived id. Empty: done; else what is wrong: an entity id beyond nodeIdFor's range, or
+  // two nodes that asked for one id (a bug here: the text names them and the entity's slot they share).
+  std::string finish() {
+    if (failed_) return "a document id too large for a stable node id (nodeIdFor)";
     std::vector<graph::NodeId> ids;
     ids.reserve(ids_.size());
     for (uint32_t v : ids_) ids.push_back(graph::NodeId{v});
-    return !failed_ && p_.setNodeIds(ids);
+    if (p_.setNodeIds(ids)) return {};
+    std::unordered_map<uint32_t, NodeIndex> first;
+    for (NodeIndex n = 0; n < ids_.size(); ++n) {
+      const auto [it, own] = first.emplace(ids_[n], n);
+      if (own) continue;
+      std::string where = "node " + std::to_string(ids_[n]) + " of the track's own";
+      uint32_t entity = 0, slot = 0;
+      if (nodeEntity(ids_[n], entity, slot)) where = "place " + std::to_string(slot) + " of document id " + std::to_string(entity);
+      return "two nodes ask for one id: " + nameOf(it->second) + " and " + nameOf(n) + " (" + where + ")";
+    }
+    return "its node ids do not fit the patch";
   }
 
 private:
+  std::string nameOf(NodeIndex n) const {
+    const graph::Node& nd = p_.node(n);
+    switch (nd.kind) {
+      case graph::NodeKind::Atom: return "atom '" + std::string(graph::atomSignature(nd.atom).name) + "'";
+      case graph::NodeKind::Const: return "a constant";
+      case graph::NodeKind::Subcircuit: return "a call";
+      case graph::NodeKind::Param: return "a param";
+      case graph::NodeKind::Input: return "an input";
+      default: return "an output";
+    }
+  }
   NodeIndex take(NodeIndex n, uint32_t id) {
     if (id == 0) failed_ = true;
     ids_.push_back(id);
@@ -4502,8 +4542,9 @@ void contextPolyphony(const TrackDevs& devs, const Callees* lib, uint32_t& polyp
 
 // GU.7 (panel.h "Displays tapped by the lowering"): the taps of the displays placed on this patch's groups' panels, on
 // the outputs they show. Node ids: the tapped device's TuningNode / SendInput spaces (a device id is never a tuning or
-// track id; a rack, which uses them, is never tapped): a signal tap of output p < 2 takes TuningNode k = 6p … 6p + 5,
-// a voice tap of output p < 16 SendInput k = p. Without metaSlotOf (tools, tests) or a slot: none.
+// track id): a signal tap of output p < 2 takes TuningNode k = 6p … 6p + 5, a voice tap of output p < 16 SendInput k = p. A
+// block that plays or reads the notes (playGroup, newestNote) and a value block with a lane spread use some of these
+// places themselves: a tap's node whose place is taken gets the same place in NodeRole::Tap. Without metaSlotOf (tools, tests) or a slot: none.
 void panelTapsOf(Build& b) {
   if (b.resources == nullptr || !b.o.metaSlotOf) return;
   std::vector<PanelTap> want;
@@ -4530,12 +4571,27 @@ void panelTapsOf(Build& b) {
     if (port == graph::kNone || port >= 2) return PortRef{graph::kNone, 0};
     return outOf(b, k, static_cast<uint16_t>(port));
   };
+  // The id of a tap's node on device `id`, place k (0–15 TuningNode, 16–31 SendInput): the older one, unless a node of the
+  // device itself stands there.
+  std::vector<uint32_t> tapped;
+  for (const PanelTap& t : want) {
+    tapped.push_back(t.device.value);
+    for (const auto& tr : t.traces) tapped.push_back(tr.first.value);
+  }
+  std::sort(tapped.begin(), tapped.end());
+  const std::vector<uint32_t> taken = b.ir.takenBy(tapped);
+  auto tapId = [&](NodeRole role, uint32_t id, uint32_t k) {
+    const uint32_t own = nodeIdFor(role, id, k);
+    if (!std::binary_search(taken.begin(), taken.end(), own)) return own;
+    const uint32_t apart = nodeIdFor(NodeRole::Tap, id, role == NodeRole::SendInput ? kEntityNodeSlots + k : k);
+    return apart != 0 ? apart : b.ir.pooledId();  // (a device id past its range)
+  };
   // Channel 0 of a tapped output: one node per (device, output), shared by its single tap and every trace tap of it.
   std::unordered_map<uint64_t, PortRef> left;
   auto channel0 = [&](uint32_t id, uint32_t port, const PortRef& x) {
     const uint64_t key = (static_cast<uint64_t>(id) << 1) | port;
     if (const auto it = left.find(key); it != left.end()) return it->second;
-    const PortRef l = b.ir.atom("channel", {x, b.c0()}, nodeIdFor(NodeRole::TuningNode, id, 6 * port));
+    const PortRef l = b.ir.atom("channel", {x, b.c0()}, tapId(NodeRole::TuningNode, id, 6 * port));
     left.emplace(key, l);
     return l;
   };
@@ -4575,16 +4631,16 @@ void panelTapsOf(Build& b) {
       traced.insert(first);
       // Its own nodes: TuningNode k 12 + 2·p0 (the beat) and 13 + 2·p0 (the tap) of the first signal's device (a single
       // tap of output p takes 6p … 6p + 5 < 12).
-      const PortRef beat = b.ir.atom("transport.beat", {}, nodeIdFor(NodeRole::TuningNode, id, 12 + 2 * p0));
+      const PortRef beat = b.ir.atom("transport.beat", {}, tapId(NodeRole::TuningNode, id, 12 + 2 * p0));
       const PortRef sl = b.ir.literal(static_cast<double>(slot));
       if (ch.size() <= 3) {  // the 4-channel ring: signal_tap(beat, s0[0], s1[0], s2[0]) (s1 again when there are two)
         b.ir.atom("signal_tap", {beat, ch[0], ch[1], ch.size() == 2 ? ch[1] : ch[2], sl},
-                  nodeIdFor(NodeRole::TuningNode, id, 13 + 2 * p0));
+                  tapId(NodeRole::TuningNode, id, 13 + 2 * p0));
         record(t, path, slot);
       } else {  // MX.7a: trace_tap(slot, beat, s0[0], …): a ring of 1 + n channels
         std::vector<PortRef> ins{sl, beat};
         ins.insert(ins.end(), ch.begin(), ch.end());
-        b.ir.atom("trace_tap", std::span<const PortRef>(ins), nodeIdFor(NodeRole::TuningNode, id, 13 + 2 * p0),
+        b.ir.atom("trace_tap", std::span<const PortRef>(ins), tapId(NodeRole::TuningNode, id, 13 + 2 * p0),
                   static_cast<uint16_t>(ins.size() - 1));
         record(t, path, slot, static_cast<uint32_t>(ins.size() - 1));
       }
@@ -4608,9 +4664,9 @@ void panelTapsOf(Build& b) {
     const uint32_t id = t.device.value;
     const PortRef sl = b.ir.literal(static_cast<double>(slot));
     if (t.kind == ElementTap::Voice) {
-      b.ir.atom("voice_tap", {x, sl}, nodeIdFor(NodeRole::SendInput, id, port));
+      b.ir.atom("voice_tap", {x, sl}, tapId(NodeRole::SendInput, id, port));
     } else {
-      auto nid = [&](uint32_t j) { return nodeIdFor(NodeRole::TuningNode, id, 6 * port + j); };
+      auto nid = [&](uint32_t j) { return tapId(NodeRole::TuningNode, id, 6 * port + j); };
       const PortRef l = channel0(id, port, x), r = b.ir.atom("channel", {x, b.c1()}, nid(1));
       const PortRef beat = b.ir.atom("transport.beat", {}, nid(2));
       // The note-locked timebase: the lowest sounding voice's pitch where the signal runs per voice.
@@ -5012,9 +5068,8 @@ Result<graph::Patch> buildPatch(const Plan& pl, uint32_t index, const LowerOptio
   if (ir.literalOverflow())
     return Error{ErrorCode::Overflow, "lower: track " + std::to_string(n.track->id.value) + ": more than " +
                                           std::to_string(kEntityNodeBase - kLiteralPool) + " device settings", {}};
-  if (!ir.finish())
-    return Error{ErrorCode::Overflow, "lower: track " + std::to_string(n.track->id.value) +
-                                          ": a document id too large for a stable node id (nodeIdFor)", {}};
+  if (const std::string wrong = ir.finish(); !wrong.empty())
+    return Error{ErrorCode::Overflow, "lower: track " + std::to_string(n.track->id.value) + ": " + wrong, {}};
   if (os != nullptr) assignOversampleRegions(ir.patch(), devs, wp, *os, lib);  // TX.group-oversample
   if (align != nullptr) *align = std::move(b.align);  // MX.5
   return std::move(ir.patch());
@@ -5178,6 +5233,10 @@ struct Hasher {
 }  // namespace
 
 uint32_t nodeIdFor(NodeRole role, uint32_t entity, uint32_t k) noexcept {
+  if (role == NodeRole::Tap) {
+    const uint64_t id = kTapNodeBase + static_cast<uint64_t>(entity) * kTapNodeSlots + k;
+    return id <= 0xFFFFFFFFull && k < kTapNodeSlots ? static_cast<uint32_t>(id) : 0u;
+  }
   uint32_t r = static_cast<uint32_t>(role);
   if (role == NodeRole::Wire) {  // a wire id is no other entity's id: its slots span the three role spaces
     if (k >= kWireNodeSlots) return 0u;
@@ -5185,7 +5244,7 @@ uint32_t nodeIdFor(NodeRole role, uint32_t entity, uint32_t k) noexcept {
     k %= kEntityNodeSlots;
   }
   const uint64_t id = kEntityNodeBase + (static_cast<uint64_t>(entity) * 3 + r) * kEntityNodeSlots + k;
-  return id <= 0xFFFFFFFFull && k < kEntityNodeSlots ? static_cast<uint32_t>(id) : 0u;
+  return id < kTapNodeBase && k < kEntityNodeSlots ? static_cast<uint32_t>(id) : 0u;
 }
 
 dsp::Curve controlCurve(const Device& device, std::string_view param, const graph::ParamDecl& decl) noexcept {
@@ -6262,7 +6321,7 @@ std::vector<LoweredNoteChain> lowerNoteChains(const Project& p) {
     const MainPath path = mainPath(t, links);
     LoweredNoteChain c;
     c.track = t.id;
-    for (const ChainStage& st : chainStages(flowOrder(t, path), true, true, &path)) {
+    for (const ChainStage& st : chainStages(p, flowOrder(t, path), true, true, &path)) {
       const NoteDeviceType* type = noteDeviceTypeOf(*st.device);
       if (type == nullptr || st.offPath || st.in != type->in) continue;
       LoweredNoteStage s;

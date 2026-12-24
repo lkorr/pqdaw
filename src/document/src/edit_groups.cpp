@@ -298,11 +298,11 @@ EditResult groupInCircuit(const Snapshot& snap, IdSource& ids, const DeviceLibra
   std::vector<DevicePtr> pathList = flowOrder(*track, path);
   pathList.resize(path.blocks.size());
   const ChainSignal reaching =
-      series.empty() ? ChainSignal::Audio : chainSignalAt(pathList, midi, static_cast<uint32_t>(seriesAt.front()));
+      series.empty() ? ChainSignal::Audio : chainSignalAt(p, pathList, midi, static_cast<uint32_t>(seriesAt.front()), series.front());
   const bool voiced = reaching == ChainSignal::Notes || reaching == ChainSignal::Voices;
   bool throughModules = false;  // BR22.C: a module (a group) in the run: per note inside the group, summed before it
   if (voiced) {
-    const std::vector<ChainStage> stages = chainStages(pathList, midi);
+    const std::vector<ChainStage> stages = chainStages(p, pathList, midi);
     auto stageOf = [&](const Device* d) -> const ChainStage* {
       for (const ChainStage& s : stages)
         if (s.device == d) return &s;

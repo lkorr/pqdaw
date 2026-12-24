@@ -204,7 +204,7 @@ TEST_CASE("note devices: chainStages passes the notes on (Notes -> Notes)") {
   const DeviceId a = c.arp();
   const Track& t = c.track(c.keys);
   const MainPath path = mainPath(c.doc(), t);
-  const std::vector<ChainStage> st = chainStages(flowOrder(t, path), true, true, &path);
+  const std::vector<ChainStage> st = chainStages(c.doc(), flowOrder(t, path), true, true, &path);
   REQUIRE(st.size() >= 2);
   CHECK(st[0].device->id == a);
   CHECK(st[0].in == ChainSignal::Notes);
@@ -212,12 +212,12 @@ TEST_CASE("note devices: chainStages passes the notes on (Notes -> Notes)") {
   CHECK(st[1].device->id == c.inst);
   CHECK(st[1].in == ChainSignal::Notes);  // the instrument still takes the notes
   // Fed audio (an audio list) it passes on what reaches it.
-  const std::vector<ChainStage> au = chainStages(flowOrder(t, path), false);
+  const std::vector<ChainStage> au = chainStages(c.doc(), flowOrder(t, path), false);
   CHECK(au[0].in == ChainSignal::Audio);
   CHECK(au[0].out == ChainSignal::Audio);
   // The instrument group after it is still the track's voice context.
   CHECK(voiceContexts(c.doc()).blockOf(c.inst) != nullptr);
-  CHECK(chainSignalAt(flowOrder(t, path), true, 1) == ChainSignal::Notes);
+  CHECK(chainSignalAt(c.doc(), flowOrder(t, path), true, 1) == ChainSignal::Notes);
 }
 
 TEST_CASE("note devices: the lowering dissolves them (the same IR), params as position slots, wire states") {

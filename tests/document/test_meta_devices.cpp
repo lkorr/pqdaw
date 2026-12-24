@@ -167,8 +167,8 @@ TEST_CASE("meta devices: what reaches each main input along the path decides its
   CHECK(inOf(c.doc(), c.tr(), c.wt) == ChainSignal::Voices);    // the Envelope's per-voice signal
   CHECK(inOf(c.doc(), c.tr(), c.filter) == ChainSignal::Voices);  // a module group: summed at its (global) input
   CHECK(stagesOf(c.doc(), c.tr()).back().out == ChainSignal::Audio);
-  CHECK(chainSignalAt(pathList(c.doc(), c.tr()), true, 2) == ChainSignal::Voices);
-  CHECK(chainSignalAt(pathList(c.doc(), c.tr()), true, 3) == ChainSignal::Audio);
+  CHECK(chainSignalAt(c.doc(), pathList(c.doc(), c.tr()), true, 2) == ChainSignal::Voices);
+  CHECK(chainSignalAt(c.doc(), pathList(c.doc(), c.tr()), true, 3) == ChainSignal::Audio);
   // TX.all-free: on a track a meta block's kind means nothing (its cables decide): an audio effect, any slot.
   CHECK(*ops::metaDeviceKindAt(c.doc(), meta::wavetableType(), c.track, 2) == DeviceKind::AudioEffect);
   CHECK(*ops::metaDeviceKindAt(c.doc(), meta::envelopeType(), c.track, 0) == DeviceKind::AudioEffect);

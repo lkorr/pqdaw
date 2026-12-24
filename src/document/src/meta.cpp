@@ -1,5 +1,6 @@
 // Meta modules in the document (TMM.3): pq/document/meta.h.
 #include "pq/document/meta.h"
+#include "pq/document/instrument_groups.h"
 #include "pq/document/note_devices.h"
 
 #include <algorithm>
@@ -123,17 +124,25 @@ int32_t metaChainInput(const Device& d, const meta::Type& t) {
   return t.chainInput >= 0 && static_cast<size_t>(t.chainInput) < t.inputs.size() ? t.chainInput : -1;
 }
 
-std::vector<ChainStage> chainStages(const std::vector<DevicePtr>& list, bool notes, bool voices, const MainPath* path) {
+std::vector<ChainStage> chainStages(const Project& p, const std::vector<DevicePtr>& list, bool notes, bool voices, const MainPath* path) {
   std::vector<ChainStage> out;
   out.reserve(list.size());
   ChainSignal s = notes ? ChainSignal::Notes : ChainSignal::Audio;
+  bool kept = false;  // a switched-off instrument came first: the notes go on to another instrument only
+  const auto onPath = [&](const Device& d) { return path == nullptr || path->contains(d.id); };
   for (const DevicePtr& dp : list) {
     const Device& d = *dp;
-    if (!d.active) continue;
+    if (!d.active) {
+      if (s == ChainSignal::Notes && !kept && !isNoteDevice(d) && onPath(d))
+        if (const Track* t = findDevice(p, d.id).track) kept = keepsNotes(p, *t, d);
+      continue;
+    }
+    if (kept && s == ChainSignal::Notes && !isNoteDevice(d) && onPath(d))
+      if (const Track* t = findDevice(p, d.id).track; t == nullptr || !playsBehind(p, *t, d)) s = ChainSignal::Audio;
     ChainStage st;
     st.device = &d;
     const meta::Type* t = isMetaDevice(d) ? meta::findType(metaDeviceType(d)) : nullptr;
-    if (path != nullptr && !path->contains(d.id)) {  // TX.all-free: off the main path: nothing reaches it from the flow
+    if (!onPath(d)) {  // TX.all-free: off the main path: nothing reaches it from the flow
       st.offPath = true;
       st.in = ChainSignal::None;
       st.out = ChainSignal::Audio;
@@ -209,14 +218,14 @@ std::vector<DevicePtr> groupSeries(const Project& p, const Track& t, DeviceId g)
 }  // namespace
 
 std::vector<ChainStage> trackStages(const Project& p, const Track& t, const MainPath& path) {
-  std::vector<ChainStage> out = chainStages(flowOrder(t, path), t.kind == TrackKind::Midi, true, &path);
+  std::vector<ChainStage> out = chainStages(p, flowOrder(t, path), t.kind == TrackKind::Midi, true, &path);
   // IG.1-2: a group on the path passes what reaches it to its series (an instrument group: the notes, per note); its
   // members follow, by its series (the others: off it).
   for (size_t i = 0, n = out.size(); i < n; ++i) {
     const ChainStage st = out[i];
     if (st.offPath || !isGroupDevice(*st.device)) continue;
     const std::vector<DevicePtr> series = groupSeries(p, t, st.device->id);
-    for (ChainStage m : chainStages(series, st.in == ChainSignal::Notes || st.in == ChainSignal::Voices)) out.push_back(m);
+    for (ChainStage m : chainStages(p, series, st.in == ChainSignal::Notes || st.in == ChainSignal::Voices)) out.push_back(m);
     for (const DevicePtr& d : t.devices)
       if (d->group == st.device->id && d->active && std::find(series.begin(), series.end(), d) == series.end()) {
         ChainStage m;
@@ -229,11 +238,15 @@ std::vector<ChainStage> trackStages(const Project& p, const Track& t, const Main
   return out;
 }
 
-ChainSignal chainSignalAt(const std::vector<DevicePtr>& list, bool notes, uint32_t index) {
+ChainSignal chainSignalAt(const Project& p, const std::vector<DevicePtr>& list, bool notes, uint32_t index, const Device* there) {
   const size_t at = std::min<size_t>(index, list.size());
   const std::vector<DevicePtr> before(list.begin(), list.begin() + static_cast<std::ptrdiff_t>(at));
   ChainSignal s = notes ? ChainSignal::Notes : ChainSignal::Audio;
-  for (const ChainStage& st : chainStages(before, notes)) s = st.out;
+  for (const ChainStage& st : chainStages(p, before, notes)) s = st.out;
+  if (s != ChainSignal::Notes || (there != nullptr && isNoteDevice(*there))) return s;
+  for (const DevicePtr& d : before)
+    if (const Track* t = d->active || isNoteDevice(*d) ? nullptr : findDevice(p, d->id).track; t != nullptr && keepsNotes(p, *t, *d))
+      return there != nullptr && playsBehind(p, *t, *there) ? s : ChainSignal::Audio;
   return s;
 }
 

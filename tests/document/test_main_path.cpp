@@ -891,3 +891,100 @@ TEST_CASE("instrument groups (AQ.6): of nested groups the outermost one fed note
   CHECK(nested > 50);
   CHECK(members > 500);
 }
+
+// BR25-C2: a panel's tap on a block that plays the notes asked for an id one of the block's own nodes had: the song stopped
+// compiling.
+TEST_CASE("node ids: a tap's stand-in has a range of its own, above every other node's; an id that does not fit is 0") {
+  uint32_t entity = 0, slot = 0;
+  for (const uint32_t e : {1u, 4711u, 18335u, 33'000'000u})
+    for (const uint32_t k : {0u, 6u, 15u, 16u, 31u}) {
+      const uint32_t id = nodeIdFor(NodeRole::Tap, e, k);
+      CHECK(id >= kTapNodeBase);
+      REQUIRE(nodeEntity(id, entity, slot));
+      CHECK(entity == e);
+      CHECK(slot == k);  // (as the place it stands in for)
+      const uint32_t old = nodeIdFor(k < 16 ? NodeRole::TuningNode : NodeRole::SendInput, e, k % 16);
+      REQUIRE(nodeEntity(old, entity, slot));
+      CHECK(entity == e);
+      CHECK(slot == k);
+    }
+  CHECK(nodeIdFor(NodeRole::Tap, 1, kTapNodeSlots - 1) < nodeIdFor(NodeRole::Tap, 2, 0));
+  CHECK(nodeIdFor(NodeRole::Tap, 34'000'000, 0) == 0);
+  for (const NodeRole r : {NodeRole::TuningNode, NodeRole::SendInput, NodeRole::Device}) {
+    const uint32_t last = nodeIdFor(r, 67'400'000, kEntityNodeSlots - 1);
+    CHECK(last > 0);
+    CHECK(last < kTapNodeBase);
+    CHECK(nodeIdFor(r, 67'500'000, 0) == 0);
+  }
+}
+
+TEST_CASE("instrument groups: behind a switched-off instrument only an instrument is fed notes; what is none lets them pass") {
+  const auto heads = [](const Doc& d) {
+    std::vector<DeviceId> v;
+    for (const VoiceContext& c : voiceContexts(d.doc()).list) v.push_back(c.block->id);
+    return v;
+  };
+  const auto off = [](Doc& d, DeviceId x, bool on = false) { d.edit(ops::setDevicesActive(d.doc(), std::vector<DeviceId>{x}, on)); };
+  const auto second = [](Doc& d, const char* module, uint32_t slot) {  // (an instrument added to the path takes the first one's place)
+    const DeviceId x = d.add(module, ops::kOffPath);
+    d.edit(ops::insertOnPath(d.doc(), d.store.ids(), x, slot));
+    return x;
+  };
+  Doc d;
+  const DeviceId util = second(d, "utility", 1);
+  CHECK(heads(d) == std::vector<DeviceId>{d.inst});
+  off(d, d.inst);
+  CHECK(heads(d).empty());
+  const DeviceId op = second(d, "operator", 2);
+  CHECK(heads(d).empty());  // (the Utility's signal reaches it, not the notes)
+  off(d, util);
+  CHECK(heads(d) == std::vector<DeviceId>{op});
+  off(d, op);
+  CHECK(heads(d).empty());
+  off(d, util, true);
+  CHECK(heads(d).empty());
+  off(d, d.inst, true);
+  CHECK(heads(d) == std::vector<DeviceId>{d.inst});
+  // No instrument on the track at all: the first block that plays takes the notes, past what is switched off.
+  Doc e;
+  const DeviceId first = second(e, "utility", 1), eq = second(e, "eq", 2);
+  e.edit(ops::dissolveDevices(e.doc(), e.store.ids(), &library(), std::vector<DeviceId>{e.inst}));
+  CHECK(heads(e).empty());  // (deleted: its notes go with it)
+  Wire w;
+  w.id = e.store.ids().wire();
+  w.noteSource = e.keys;
+  w.to = first;
+  REQUIRE(e.store.dispatch(AddWire{w}).ok());  // drawn by hand
+  CHECK(heads(e) == std::vector<DeviceId>{first});
+  off(e, first);
+  CHECK(heads(e) == std::vector<DeviceId>{eq});
+}
+
+TEST_CASE("instrument groups: switched-off blocks that all hear each other before an instrument are asked once each") {
+  // (Asked anew on every way through the loops, eight of them never came to an end.)
+  Doc d;
+  std::vector<DeviceId> net;
+  for (size_t k = 0; k < 8; ++k) net.push_back(d.add("utility", ops::kOffPath));
+  const DeviceId op = d.add("operator", ops::kOffPath);
+  const auto cable = [&](DeviceId from, TrackId notes, DeviceId to) {
+    Wire w;
+    w.id = d.store.ids().wire();
+    w.from = from;
+    w.noteSource = notes;
+    w.to = to;
+    REQUIRE(d.store.dispatch(AddWire{w}).ok());
+    return w.id;
+  };
+  for (const DeviceId a : net)
+    for (const DeviceId b : net)
+      if (a != b) cable(a, {}, b);
+  cable(net.front(), {}, op);
+  d.edit(ops::setDevicesActive(d.doc(), net, false));
+  CHECK(voiceContexts(d.doc()).blockOf(op) == nullptr);  // no notes reach the net
+  const WireId notes = cable({}, d.keys, net.back());
+  const VoiceContexts vc = voiceContexts(d.doc());
+  REQUIRE(vc.blockOf(op) != nullptr);
+  CHECK(vc.blockOf(op)->source == d.keys);
+  REQUIRE(d.store.dispatch(RemoveWire{notes}).ok());
+  CHECK(voiceContexts(d.doc()).blockOf(op) == nullptr);
+}

@@ -19,6 +19,12 @@
 // on a path past its head). The inner block alone is not an instrument then — unless it plays whole notes itself
 // (playsWholeNotes: something in it follows the gate — an Envelope, a sampler, an instrument plugin): that is an
 // instrument inside a plain group, as above.
+// BEHIND A SWITCHED-OFF INSTRUMENT (instrumentByContent; or an Instrument Rack's chain with no instrument in it) the notes
+// go on only to a block that is an instrument by its content (playsBehind): another synth there plays them, as if the first
+// were not there. Anything else — an effect — is no voice context and hears silence: its main input would take the note's Hz as
+// audio, a constant hundreds of times full scale. The same along a rack chain's or a group's series and beside the path
+// (notesPastOff), and for a switched-off group with an instrument in it. A block that is no instrument keeps its place:
+// the notes pass a switched-off Math or note device, and a Math alone on a MIDI track takes the note's Hz (BR20.A).
 // Its NOTES SOURCE: a notes cable from ANOTHER MIDI track (the lowest wire id) wins over the block's own track (its main
 // path's head, a notes cable from its own source) — an explicit cable is the user's choice; any other notes into it are
 // not played (one source per context: to layer, use another group). The context is lowered in its source's track patch
@@ -61,6 +67,25 @@ VoiceContexts voiceContexts(const Project& p);
 // Whether what group `g` (of the device list `list`) holds, at any depth, follows the notes' gate: it plays whole notes on
 // its own (an instrument), not only their pitch (an oscillator's phase: a part of one).
 bool playsWholeNotes(const std::vector<DevicePtr>& list, DeviceId g);
+
+// Whether `d` is an instrument by what it is, not by where it stands: a device of that kind, a group by its module, a
+// user's own group when it plays whole notes (the Envelope module follows the gate too, but it is no instrument).
+bool instrumentByContent(const std::vector<DevicePtr>& list, const Device& d);
+
+// Whether `d` plays the notes behind a switched-off instrument: an instrument by its content; a user's own group only when
+// its In is for them (something in it reads it as a pitch, a phase or a gate, or nothing reads it) — a filter with an
+// Envelope on its cutoff follows the gate too, and takes a signal.
+bool playsBehind(const Project& p, const Track& t, const Device& d);
+
+// Whether block `d` of `t`, switched off, keeps the notes that reach it from the effects behind it (above).
+bool keepsNotes(const Project& p, const Track& t, const Device& d);
+
+// The cables among `cables` (`p`'s, its note devices dissolved) that go from a switched-off block's main output into the main
+// input of an instrument by its content, where notes reach the switched-off block: each as the notes cable it then is —
+// its id and its end, the start of the cable that brings the notes there. In id order; none: nearly always.
+std::vector<Wire> notesPastOff(const Project& p, const WireList& cables);
+// `w`, or what notesPastOff made of it.
+const Wire& pastOff(const std::vector<Wire>& past, const Wire& w) noexcept;
 
 // Whether device `d` is an instrument group (a group fed notes: THE RULE).
 bool isInstrumentGroup(const Project& p, DeviceId d);

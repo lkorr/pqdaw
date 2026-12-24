@@ -71,7 +71,7 @@ struct ChainStage {
   // the wires into them).
   bool offPath = false;
 };
-// The ACTIVE devices of `list`, in order, with what flows between them. `notes`: the list starts at the note source (a
+// The ACTIVE devices of `list` (blocks of `p`), in order, with what flows between them. `notes`: the list starts at the note source (a
 // MIDI track's main path, an Instrument Rack chain); else at audio. A meta device (of a known type): Notes in → Voices
 // out (meta::Form::ChainNotes), Voices → Voices (ChainVoice), Audio → Audio (ChainAudio), unplugged → Audio
 // (ChainAudio with nothing in: it runs once, freely). `voices` false (a rack chain, whose devices after its first the
@@ -79,9 +79,10 @@ struct ChainStage {
 // what reaches it to its series (IG.1-2: an instrument group sums its voices at Out — Audio out). AP.2: a device with
 // DECLARED main signals (a note device, note_devices.h: Notes → Notes) gives its `out` where its `in` reaches it and
 // passes on anything else (so the notes reach the next stage: the instrument after an arpeggiator). Any other device
-// gives Audio. TX.all-free: with `path`, the devices of `list` not on it are listed (ChainStage::offPath) but take no
+// gives Audio. Behind a switched-off instrument the notes go on only to another one (instrument_groups.h "BEHIND A SWITCHED-OFF
+// INSTRUMENT"): anything else there gets Audio (silence). TX.all-free: with `path`, the devices of `list` not on it are listed (ChainStage::offPath) but take no
 // part in the flow (a track: pass flowOrder(t, path), the path first).
-std::vector<ChainStage> chainStages(const std::vector<DevicePtr>& list, bool notes, bool voices = true,
+std::vector<ChainStage> chainStages(const Project& p, const std::vector<DevicePtr>& list, bool notes, bool voices = true,
                                     const MainPath* path = nullptr);
 // TX.all-free: the stages of a track's blocks (its main path's flow, then the blocks off it). IG.1-2: then, for each
 // group on the path, its members along its series (In → member → … → Out, each starting at what reaches the group: an
@@ -91,8 +92,10 @@ std::vector<ChainStage> trackStages(const Project& p, const Track& t, const Main
 // The input `d`'s chain feeds: its type's meta::Type::chainInput (GU.11: a native engine's main input is always its
 // type's); −1: none.
 int32_t metaChainInput(const Device& d, const meta::Type& t);
-// What would reach the main input of a device inserted at `index` of `list` (kAppend: the end; a rack chain, or a
-// track's main path as its blocks in signal order).
-ChainSignal chainSignalAt(const std::vector<DevicePtr>& list, bool notes, uint32_t index);
+// What would reach the main input of a device inserted at `index` of `list` (blocks of `p`) (kAppend: the end; a rack chain, or a
+// track's main path as its blocks in signal order). `there`: the device it is asked for, one of `p` (none: a new one that is
+// no instrument); behind a switched-off instrument the notes reach another instrument only.
+ChainSignal chainSignalAt(const Project& p, const std::vector<DevicePtr>& list, bool notes, uint32_t index,
+                          const Device* there = nullptr);
 
 }  // namespace pq::doc

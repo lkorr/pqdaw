@@ -247,7 +247,7 @@ EditResult addMetaDevice(const Project& p, IdSource& ids, TrackId track, std::st
   // TMM.8 (docs/plans/MM.md): a Wavetable that receives audio starts in Shape mode (a waveshaper); one that receives the
   // note's phase or a voice signal (after a Phase accumulator: TMM.10) reads it as a phase in Phase mode. (Off the path:
   // as at its start.)
-  if (chainSignalAt(before, l->instrumentAllowed, at) == ChainSignal::Audio && t->id == "wavetable" &&
+  if (chainSignalAt(p, before, l->instrumentAllowed, at) == ChainSignal::Audio && t->id == "wavetable" &&
       t->settingIndex("mode") >= 0)
     d->settings.push_back(DeviceValue{"mode", 1.0});
   const DeviceId id = d->id;
@@ -315,14 +315,6 @@ EditResult toggleDevicesActive(const Project& p, std::span<const DeviceId> devic
     anyActive = anyActive || d.device->active;
   }
   return setDevicesActive(p, devices, !anyActive);
-}
-
-bool detail::instrumentByContent(const std::vector<DevicePtr>& list, const Device& d) {
-  if (d.kind == DeviceKind::Instrument) return true;
-  if (!isGroupDevice(d)) return false;
-  if (d.module == kDefaultInstrumentKey) return true;
-  if (const ModuleInfo* m = d.module.empty() ? nullptr : findModule(d.module)) return m->instrument;
-  return playsWholeNotes(list, d.id);
 }
 
 // ---- AQ.7: the Device view's copies (edit_devices.h) ---------------------------------------------------------------------

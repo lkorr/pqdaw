@@ -19,6 +19,8 @@
 #include "pq/core/denormal_guard.h"
 #include "pq/core/parallel_test.h"
 #include "pq/core/rt_scope.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/main_path.h"
 
 using namespace pq;
 using namespace pq::doc;
@@ -382,6 +384,52 @@ TEST_CASE("CP.6b auto sleep: 3 s after its group's Mute a member sleeps") {
   r.run(4.0);  // (a second at most until it is noticed, and until the policy looks)
   CHECK(r.a.link->trackSleep(r.f.mos).asked);
   CHECK_MESSAGE(r.until(r.f.mos, State::Asleep, 12.0), r.a.link->trackSleep(r.f.mos).why);
+  CHECK(r.a.violations == 0);
+}
+
+// BR25-C2 (instrument_groups.h "BEHIND A SWITCHED-OFF INSTRUMENT"): what sleeps is what is heard.
+TEST_CASE("auto sleep: a track whose first instrument is off sleeps with the sound of the second; changed over it wakes") {
+  Rig r("behind_off");
+  const auto make = [&](const ops::EditResult& e) {
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(r.f.store.dispatch(e->command).ok());  // (made as the app makes it: not r.edit, whose values are in units)
+    for (Player* q : {&r.a, &r.b}) q->link->flush();
+    r.run(0.05);  // (a second change of the track's program waits until the first is taken)
+    return e->devices;
+  };
+  const auto path = [&] { return mainPath(*r.f.snap(), *findTrackPtr(*r.f.snap(), r.f.lead)).blocks; };
+  const DeviceId synth = path().at(0)->id;
+  const DeviceId op = make(ops::addDevice(*r.f.snap(), r.f.store.ids(), r.f.lead, std::string(kModuleItemPrefix) + "operator", DeviceKind::Instrument, ops::kOffPath)).at(0);
+  make(ops::insertOnPath(*r.f.snap(), r.f.store.ids(), op, 1));
+  const auto active = [&](DeviceId d, bool on) { make(ops::setDevicesActive(*r.f.snap(), std::vector<DeviceId>{d}, on)); };
+  active(synth, false);
+  REQUIRE(path().size() == 2);
+  r.on(0.001f);
+  for (Player* p : {&r.a, &r.b}) p->link->play(0);
+  r.run(6.0);
+  gClock += 30.0;
+  const size_t from = r.a.bus.size();
+  REQUIRE_MESSAGE(r.until(r.f.lead, State::Asleep, 60.0), r.a.link->trackSleep(r.f.lead).why);
+  r.run(5.0);
+  CHECK(r.nullDb(from) <= -60.0);
+  // The other way round, while the track sleeps: awake, with the first one's sound, as if it had never slept.
+  active(op, false);
+  CHECK(r.state(r.f.lead) != State::Asleep);
+  active(synth, true);
+  r.run(4.0);
+  CHECK(r.state(r.f.lead) == State::Live);
+  size_t awake = r.a.bus.size();
+  r.run(4.0);
+  CHECK(r.nullDb(awake) <= -60.0);
+  // Both off: nothing plays, awake or not.
+  active(synth, false);
+  r.run(1.0);
+  awake = r.a.bus.size();
+  gClock += 40.0;
+  r.run(4.0);
+  double peak = 0.0;
+  for (size_t i = awake; i < r.a.bus.size(); ++i) peak = std::max({peak, std::fabs(static_cast<double>(r.a.bus[i])), std::fabs(static_cast<double>(r.b.bus[i]))});
+  CHECK(peak < 1e-5);
   CHECK(r.a.violations == 0);
 }
 
