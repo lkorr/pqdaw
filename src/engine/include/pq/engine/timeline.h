@@ -432,8 +432,8 @@ public:
   // none. Params read their lanes at a block's first frame, so a value that steps inside a block is heard up to a block late,
   // by another amount in every lap of a loop. So: the first frame that is where the loop wraps (not in a loop shorter than
   // kEngineSubBlockFrames) or where a lane steps (AutomationImage::Steps; behind a latency: where it is heard, and where the
-  // lanes there wrap), a step not before frame `least` (>= 1): an earlier one waits for it. The steps of a lane that a groove
-  // moves are not looked at. RT-safe.
+  // lanes there wrap; in a groove: where it moves the step), a step not before frame `least` (>= 1): an earlier one waits for
+  // it. RT-safe.
   uint32_t cutAhead(uint32_t frames, uint32_t least = 1) const noexcept;
 
   // Audio-thread state (tests, inspection). RT-safe.
@@ -582,6 +582,8 @@ private:
   void renderSeparateLane(uint32_t l, SampleTime s, uint32_t n, uint32_t frame, bool wholeBlock) noexcept;
   // Every lane held at the playhead's value (stopped; GR.5: warped lanes at their own tick).
   void holdAutomation(uint32_t frame, uint32_t len, bool wholeBlock) noexcept;
+  // CP.10: the lane tick that is read at song tick `y` under `w`, as renderSeparateLane maps it.
+  static double laneTick(const TimeWarp& w, double y, WarpCursor& cur) noexcept;
   // GR.5: each lane's warp from the current sequence image (on a sequence or automation swap).
   void resolveLaneWarps() noexcept;
   // The ticks of song samples [s0, s0 + len) (tA, tB: those of s0 and s0 + len) for the automation renderer.

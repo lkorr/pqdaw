@@ -1713,6 +1713,13 @@ bool Timeline::subBlocksAhead(uint32_t frames) const noexcept {  // RT-safe
   return img->movesIn(tm.samplesToTicks(from, sr) - reach, tm.samplesToTicks(end, sr) + reach);
 }
 
+double Timeline::laneTick(const TimeWarp& w, double y, WarpCursor& cur) noexcept {  // RT-safe
+  if (w.identity()) return y;
+  const pq::WarpSegment g = w.segmentAtY(static_cast<Ticks>(std::floor(y)), cur);
+  if (g.identity()) return y;
+  return static_cast<double>(g.x0) + (y - static_cast<double>(g.y0)) * (static_cast<double>(g.dx) / static_cast<double>(g.dy));
+}
+
 uint32_t Timeline::cutAhead(uint32_t frames, uint32_t least) const noexcept {  // RT-safe
   if (!playing_ || countIn_.active) return 0;
   const SampleTime lap = loopEndSample_ - loopStartSample_;
@@ -1725,7 +1732,9 @@ uint32_t Timeline::cutAhead(uint32_t frames, uint32_t least) const noexcept {  /
   const double sr = cfg_.sampleRate;
   if (img != nullptr)
     for (const AutomationImage::Steps& g : img->steps()) {
-      if (g.lane >= laneWarp_.size() || !laneWarp_[g.lane].identity()) continue;
+      if (g.lane >= laneWarp_.size()) continue;
+      const TimeWarp& w = laneWarp_[g.lane];
+      WarpCursor cur;
       SampleTime s = pos_ - static_cast<SampleTime>(g.shift);  // what these lanes read at the block's first frame
       if (g.shift != 0 && loopOn_ && loopWrapsInRun_ != 0 && s < loopStartSample_) {
         // As renderAutomation: the end of an earlier pass, until the shifted sample enters the next one.
@@ -1734,10 +1743,14 @@ uint32_t Timeline::cutAhead(uint32_t frames, uint32_t least) const noexcept {  /
         if (laps && s >= loopStartSample_) first = std::min(first, loopEndSample_ - s);
       }
       if (g.begin == g.end) continue;
-      const Ticks step = img->stepAfter(g, tm.samplesToTicks(s, sr));
+      const Ticks step = img->stepAfter(g, laneTick(w, tm.samplesToTicks(s, sr), cur));
       if (step == AutomationImage::kNoStep) continue;
-      SampleTime at = tm.ticksToSamples(step, sr);  // (the nearest sample: a lane has stepped in the first one that is not before the tick)
-      if (tm.samplesToTicks(at, sr) < static_cast<double>(step)) ++at;
+      // The nearest sample: a lane has stepped in the first one that is not before the tick. fwd() rounds a groove's tick down,
+      // by less than a tick: by one frame at most.
+      const Ticks heard = w.identity() ? step : w.fwd(step, cur);
+      SampleTime at = tm.ticksToSamples(heard, sr);
+      if (tm.samplesToTicks(at, sr) < static_cast<double>(heard)) ++at;
+      if (!w.identity() && laneTick(w, tm.samplesToTicks(at, sr), cur) < static_cast<double>(step)) ++at;
       first = std::min(first, at - s);
     }
   const SampleTime cut = first < room ? std::max(first, static_cast<SampleTime>(least)) : room;

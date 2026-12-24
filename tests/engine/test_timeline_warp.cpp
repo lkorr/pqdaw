@@ -754,9 +754,15 @@ TEST_CASE("CP.10 cutAhead: the frame of a lane's step or of the loop's wrap, whi
   CHECK(tl.automation().buffer(2)[0] == 0.0f);
 }
 
-TEST_CASE("CP.10 cutAhead: a groove on one track's lanes leaves the steps of the others where they are") {
+TEST_CASE("CP.10 cutAhead: a step that a groove moves cuts where it is heard, the others where they are") {
+  // Lane 0 steps at every 1/7 of an eighth, so on every slope of the swing and at ticks it rounds; lane 1 is straight.
   std::vector<e::AutomationLaneDesc> lanes(2);
-  lanes[0].points = {{P / 4, 0.0f, 0.0f}, {P / 4, 1.0f, 0.0f}};
+  constexpr int kSteps = 26;
+  for (int k = 1; k <= kSteps; ++k) {
+    const Ticks t = k * (P / 2) / 7;
+    lanes[0].points.push_back({t, static_cast<float>(k - 1), 0.0f});
+    lanes[0].points.push_back({t, static_cast<float>(k), 0.0f});
+  }
   lanes[0].warpTrack = 1;
   lanes[1].points = {{P / 2 + P / 8, 0.0f, 0.0f}, {P / 2 + P / 8, 1.0f, 0.0f}};  // 15000 samples
   Warps w;
@@ -768,13 +774,29 @@ TEST_CASE("CP.10 cutAhead: a groove on one track's lanes leaves the steps of the
   REQUIRE(tl.publishAutomation(std::move(ai.value())));
   tl.apply(cmd(e::TransportCommandKind::Play, 0));
   int64_t clock = 0;
-  std::vector<int64_t> cuts;
   (void)run(tl, clock, 64, 64);
-  while (tl.songSample() < 24000) {
-    if (const uint32_t c = tl.cutAhead(64); c != 0) cuts.push_back(tl.songSample() + c);
-    (void)run(tl, clock, 64, 64);
+  int moved = 0, straight = 0;
+  float last = tl.automation().buffer(0)[63], last1 = tl.automation().buffer(1)[63];
+  while (tl.songSample() < 48000) {
+    const uint32_t c = tl.cutAhead(64), n = c != 0 ? c : 64u;
+    CAPTURE(tl.songSample());
+    CAPTURE(c);
+    (void)run(tl, clock, n, n);
+    const float *a = tl.automation().buffer(0), *b = tl.automation().buffer(1);
+    // A lane changes in the first frame of a piece, never inside one, and a piece ends early only for that.
+    for (uint32_t f = 1; f < n; ++f) {
+      REQUIRE(a[f] == a[0]);
+      REQUIRE(b[f] == b[0]);
+    }
+    if (a[0] != last) ++moved;
+    if (b[0] != last1) {
+      ++straight;
+      CHECK(tl.songSample() - n == 15000);
+    }
+    last = a[0], last1 = b[0];
   }
-  CHECK(cuts == std::vector<int64_t>{15000});
+  CHECK(moved == kSteps);
+  CHECK(straight == 1);
 }
 
 TEST_CASE("rt: warped tracks and automation (curves, loops, swaps, locates, tempo) allocate nothing (GR.4 / GR.5)") {
