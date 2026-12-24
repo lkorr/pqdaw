@@ -70,6 +70,7 @@ constexpr HelpEntry kClips[] = {
     {"{arrangement.insertMidiClip}", "Insert MIDI clip", ""},
     {"{arrangement.loopSelection}", "Loop the selection", ""},
     {"{arrangement.reverse}", "Reverse", "The selected audio clips."},
+    {"Ctrl+U / Ctrl+Shift+U", "Quantize audio / its settings", "In the sample window, after a click on the waveform."},
     {"{arrangement.toggleActive}", "Activate / deactivate", "The selected clips or tracks."},
     {"{arrangement.nudgeFineLeft} / {arrangement.nudgeFineRight}", "Nudge finely", ""},
     {"{arrangement.insertTime}", "Insert time", ""},

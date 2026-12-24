@@ -5349,3 +5349,10 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Ctrl+X does what Delete does (the cable under the pointer, else the selected blocks, their neighbours joined) and keeps the blocks for Ctrl+V. Also "Cut" in a block's menu.
 - An instrument cut or deleted and pasted back gets the notes again (it was silent), when nothing else on the track plays them.
 - Not tried in the live app.
+
+## QZ.1 👁 Quantize a sample (2026-12-24)
+- Right-click in the sample display (window or docked): "Quantize" (Ctrl+U) puts the nearest hit on every grid line; "Quantize Settings…" (Ctrl+Shift+U) has the grid (the current one, 1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32) and the Amount, heard and seen before Apply.
+- With a part of the clip highlighted, only that part. Several clips of a track: the pressed one, or every one with All.
+- Try: a drum loop with quiet hats, 1/16 at 100 %, then 50 %. The hats should be on the lines, not late.
+- Changed on the way: quiet hits over a kick's tail were detected up to 20 ms early; slices and Beats warping use the same positions. Warp markers already in a song stay where they are.
+- Not tried in the live app, not heard.

@@ -295,6 +295,11 @@ struct ViewPrefs {
   // auto-warp or a warp command (never Off or Re-Pitch-less: any warped mode).
   bool autoWarpLongSamples = false;
   doc::AudioWarp defaultWarpMode = doc::AudioWarp::Beats;
+  // QZ.1: Quantize Settings of audio clips (pq/views/audio_clip/clip_quantize.h): the lines per beat (0: the grid as it is
+  // shown; kAudioQuantizeDivisions) and how far a hit goes, %.
+  int32_t audioQuantizeDivision = 0;
+  int32_t audioQuantizeAmount = 100;
+  static constexpr int32_t kAudioQuantizeDivisions[] = {0, 1, 2, 3, 4, 6, 8};  // Grid, 1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32
   // T6.7b (Preferences → Record): the manual record offset, ms, signed, within ±kMaxRecordOffsetMs. Added to the record
   // latency (engine::Recorder::setManualOffset, in frames at the engine's rate): positive = recorded audio moves earlier.
   float recordOffsetMs = 0.0f;

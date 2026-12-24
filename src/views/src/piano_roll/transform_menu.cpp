@@ -1,6 +1,7 @@
 // TF.1: the note transform menu and popover — see pq/views/transform_menu.h.
 
 #include "pq/views/transform_menu.h"
+#include "../common/transport_keys.h"
 #include "pq/document/edit_devices.h"
 
 #include <algorithm>
@@ -95,16 +96,6 @@ std::string whyNothing(TransformKind k) {
     case TransformKind::Recombine: return "Nothing to exchange: this needs at least two notes";
     default: return "Nothing to change with these settings";
   }
-}
-
-// BR17.A2 (ticket 2026-12-17_22-03-02): Space / Shift+Space play and stop while the ring or a popover is open (the
-// preview is applied: it is what plays).
-std::function<bool(const ui::KeyEvent&)> transportKeys(ViewContext& ctx) {
-  return [&ctx](const ui::KeyEvent& e) {
-    if (e.key != ui::key::kSpace || e.repeat || (e.mods & (ui::mod::kCtrl | ui::mod::kAlt | ui::mod::kSuper)) != 0) return false;
-    const ui::ActionIndex a = ctx.actions().find((e.mods & ui::mod::kShift) ? "transport.continue" : "transport.playStop");
-    return a != ui::kNoAction && ctx.actions().invoke(a);
-  };
 }
 
 std::vector<doc::ops::TransformTarget> targetsOf(const TransformHost& h) {

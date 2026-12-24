@@ -58,6 +58,8 @@
 //              times: a click on one edits that one alone, its name again or All: all of them; a cut stays in the window.
 //   BR25.D: Ctrl+Shift-drag on the waveform slides the audio under the clip, which stays where it is (Live, as in the
 //              arrangement): by grid steps, Alt too: off the grid; live, one undo step    ops::slideClipContents
+//   QZ.1: Ctrl+U  Quantize: the transients nearest to the grid's lines onto them (the highlighted part, or the whole clip; an Off
+//              clip is warped first); Ctrl+Shift+U: Quantize Settings (audio_clip/clip_quantize.h). Both in the right-click menu.
 //   middle drag   scrolls the view. The playhead is drawn, and the insert marker (paler) while it is elsewhere.
 //   right-click   Warp From Here (at the marker or point: markers after it go, the source reads at the detected tempo
 //              from there), Warp as N-Bar Loop (N the power of two nearest the detected tempo, else 120 BPM), Delete
@@ -177,6 +179,7 @@ public:
   bool warpAsLoop();
   double beatsPerBarAtClip() const;  // quarter notes per bar at the clip's start (M11)
   bool removeWarpMarker(size_t index);
+  void quantize(bool settings);  // QZ.1: Ctrl+U; `settings`: Ctrl+Shift+U
   // The tempo the warp commands use: the sample's detected tempo when confident (>= 0.6), else 0.
   double detectedBpm();
 

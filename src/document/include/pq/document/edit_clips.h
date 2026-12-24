@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "pq/core/grid.h"
 #include "pq/document/edit_core.h"
 
 namespace pq::doc::ops {
@@ -179,6 +180,25 @@ EditResult warpAsLoop(const Project& p, ClipRef clip, int32_t bars, AudioWarp of
 // to `warp` at source tempo `bpm`, its length re-derived so it still plays to the file's end (short of the next clip).
 // Warped clips are left alone. One step.
 EditResult autoWarpClips(const Project& p, std::span<const ClipRef> clips, AudioWarp warp, double bpm);
+// QZ.1: quantize audio, as Live does (manual, "Quantizing Audio"): onto every line of `grid` the hit nearest to it is moved,
+// `amountPercent` of the way, by a warp marker; the audio between stretches. The hits are the sample's transients (`onsets`:
+// source frames, ascending) and the clip's own warp markers; a transient has a line before a marker that is on none. Hits
+// that get no line (a flam's second) go along with the audio around them, but one that has a marker keeps its place. One
+// undo step for all the clips.
+//   What moves   the hits the clip plays whose line is in `part` (song ticks; none: the whole clip; a clip it does not meet
+//                stays). Everything else stays where it is, what the clip does not play included: markers hold it at both
+//                ends (at the next transient where a hit takes the end itself). A hit whose line is before the clip's start
+//                or at its end stays too: it would no longer be heard.
+//   The lines    the song's: in a clip whose beats lie beside them (its start trimmed off the grid) the content's origin
+//                moves by less than a cell, which nothing hears, so its own grid is the song's from then on.
+//   An Off clip  is warped first (`offMode`), from the shape it has, as setWarpMode does.
+// InvalidArgument: the grid is off, no clip has a hit to move, too many markers.
+struct AudioQuantizeTarget {
+  ClipRef clip;
+  std::span<const double> onsets;
+};
+EditResult quantizeAudioClips(const Project& p, std::span<const AudioQuantizeTarget> targets, const Grid& grid, int amountPercent = 100,
+                              std::optional<TickRange> part = std::nullopt, AudioWarp offMode = AudioWarp::Beats);
 
 // ---- Take lanes and comping (T6.1; model.h "Take lanes") ------------------------------------------------------------
 // One undo step each. Take lanes live on MIDI and audio tracks.

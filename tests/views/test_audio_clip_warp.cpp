@@ -24,6 +24,7 @@
 #include "pq/tuning/edo.h"
 #include "pq/ui/image.h"
 #include "pq/ui/overlay.h"
+#include "pq/ui/radial_menu.h"
 #include "pq/ui/test_driver.h"
 #include "pq/ui/theme.h"
 #include "pq/ui/waveform.h"
@@ -974,6 +975,150 @@ TEST_CASE("audio clip warp: right-click — Warp From Here, Warp as N-Bar Loop (
   f.chooseMenu(m, "Delete Warp Marker");
   CHECK(f.clip().markers.size() == n - 1);
   CHECK(f.history() == h + 1);
+}
+
+// QZ.1: beat.wav (kicks and hats every 0.25 s at 120 BPM, the song's tempo) read from 60 ms in: every hit is 60 ms early.
+struct EarlyBeat : Fixture {
+  std::vector<double> onsets;
+  double rate = 48000.0;
+  EarlyBeat() {
+    doc::AudioClip c = clip();
+    rate = doc::findSample(*ctx.doc(), c.sample)->rate;
+    c.contentStartFrame = 0.06 * rate;
+    c.seconds -= 0.06;
+    REQUIRE(ctx.store().dispatch(doc::SetAudioClip{beat, std::make_shared<const doc::AudioClip>(doc::syncedClip(*ctx.doc()->timeline, c))}).ok());
+    const SampleAnalysisResult* an = ctx.sampleAnalysis().get(c.sample);
+    REQUIRE(an != nullptr);
+    REQUIRE(an->transients != nullptr);
+    onsets = an->transients->onsets;
+    GridSpec g;
+    g.mode = GridMode::Fixed;
+    g.fixedExp = 3;  // 1/8: 0.25 s
+    ctx.setGrid(g);
+    d.tree().layoutNow();
+    d.step();
+  }
+  double songAt(double frame) const { return static_cast<double>(clip().start - clip().contentStart) + doc::warpContentAt(clip(), rate, frame); }
+  // How far the hits the clip plays from `from` to `to` (song ticks) lie from the lines `cell` apart: the farthest one.
+  double farthest(double cell, double from = 0.0, double to = 1e18) const {
+    double worst = 0.0;
+    int n = 0;
+    for (const double o : onsets) {
+      const double t = songAt(o);
+      if (t < static_cast<double>(clip().start) + 0.1 * cell || t >= static_cast<double>(clip().start + clip().length) - 0.5 * cell || t < from || t >= to) continue;
+      worst = std::max(worst, std::abs(t - std::round(t / cell) * cell));
+      ++n;
+    }
+    CHECK(n >= 2);
+    return worst;
+  }
+  RadialMenu* popover() {
+    d.advance(0.3);
+    d.step();
+    return dynamic_cast<RadialMenu*>(shell->overlay().openCount() ? shell->overlay().top() : nullptr);
+  }
+  void press(std::string_view item) {
+    RadialMenu* m = popover();
+    REQUIRE(m != nullptr);
+    const int32_t i = m->find(item);
+    REQUIRE_MESSAGE(i >= 0, "no item " << item);
+    d.click(m->centreOf(i));
+    d.step();
+  }
+};
+
+TEST_CASE("audio clip quantize (QZ.1, real dispatch): right-click, Quantize: an Off clip's transients onto the grid, one undo "
+          "step; Ctrl+U the same; no grid: nothing, and why") {
+  EarlyBeat f;
+  AudioClipView& v = f.view();
+  constexpr double kCell = static_cast<double>(kPpq) / 2.0;
+  const doc::Snapshot before = f.ctx.store().current();
+  size_t h = f.history();
+  const IRect w = v.sampleRect();
+  const Vec2 at{static_cast<float>(w.x + w.w / 3), static_cast<float>(w.y + w.h / 2)};
+  Menu* m = f.rightClick(at);
+  REQUIRE(m != nullptr);
+  f.chooseMenu(m, "Quantize");  // (the last item that begins so: Quantize Settings)
+  REQUIRE(f.popover() != nullptr);
+  CHECK(f.d.press("Escape") != KeyResult::Unhandled);
+  f.d.step();
+  CHECK(f.ctx.store().current() == before);
+  CHECK(f.history() == h);
+  // Quantize itself.
+  m = f.rightClick(at);
+  REQUIRE(m != nullptr);
+  int32_t item = -1;
+  for (size_t i = 0; i < m->items().size(); ++i)
+    if (m->items()[i].label == "Quantize") item = static_cast<int32_t>(i);
+  REQUIRE(item >= 0);
+  CHECK(m->items()[static_cast<size_t>(item)].enabled);
+  f.d.click(mid(m->itemRect(item)));
+  f.d.step();
+  CHECK(f.clip().warp == doc::AudioWarp::Beats);
+  CHECK(f.farthest(kCell) < 2.0);
+  CHECK((f.clip().start - f.clip().contentStart) % (kPpq / 2) == 0);
+  CHECK(f.history() == h + 1);
+  const std::vector<doc::WarpMarker> markers = f.clip().markers;
+  REQUIRE(f.ctx.undo());
+  CHECK(f.clip().warp == doc::AudioWarp::Off);
+  // Ctrl+U with the waveform in focus (a click on it).
+  f.d.click(at);
+  f.d.step();
+  h = f.history();
+  CHECK(f.d.press("Ctrl+U") == KeyResult::Widget);
+  CHECK(f.clip().markers == markers);
+  CHECK(f.history() == h + 1);
+  CHECK(f.d.press("Ctrl+U") == KeyResult::Widget);  // on their lines already
+  CHECK(f.history() == h + 1);
+  REQUIRE(f.ctx.undo());
+  GridSpec off = f.ctx.grid();
+  off.off = true;
+  f.ctx.setGrid(off);
+  h = f.history();
+  f.d.press("Ctrl+U");
+  CHECK(f.history() == h);
+  CHECK(f.ctx.status().find("grid is off") != std::string::npos);
+}
+
+TEST_CASE("audio clip quantize (QZ.1, real dispatch): Quantize Settings: heard at once, each change from the clip as it was; "
+          "Cancel brings clip and settings back; Apply is one undo step and Quantize's settings from then on") {
+  EarlyBeat f;
+  AudioClipView& v = f.view();
+  const doc::Snapshot before = f.ctx.store().current();
+  const size_t h = f.history();
+  const IRect w = v.sampleRect();
+  f.d.click({static_cast<float>(w.x + w.w / 3), static_cast<float>(w.y + w.h / 2)});
+  f.d.step();
+  REQUIRE(f.d.press("Ctrl+Shift+U") == KeyResult::Widget);
+  RadialMenu* m = f.popover();
+  REQUIRE(m != nullptr);
+  CHECK(m->bands());
+  CHECK(f.ctx.store().inGesture());
+  CHECK(f.farthest(static_cast<double>(kPpq) / 2.0) < 2.0);
+  f.press("grid/1/16T");
+  const std::vector<doc::WarpMarker> triplets = f.clip().markers;
+  CHECK(f.farthest(static_cast<double>(kPpq) / 6.0) < 2.0);
+  f.press("grid/1/8");
+  CHECK(f.clip().markers != triplets);
+  CHECK(f.farthest(static_cast<double>(kPpq) / 2.0) < 2.0);  // (from the clip as it was)
+  f.press("cancel");
+  CHECK_FALSE(f.ctx.store().inGesture());
+  CHECK(f.ctx.store().current() == before);
+  CHECK(f.history() == h);
+  CHECK(f.ctx.viewPrefs().audioQuantizeDivision == 0);
+  // Applied.
+  REQUIRE(f.d.press("Ctrl+Shift+U") == KeyResult::Widget);
+  f.press("grid/1/16T");
+  f.press("apply");
+  CHECK_FALSE(f.ctx.store().inGesture());
+  CHECK(f.clip().markers == triplets);
+  CHECK(f.history() == h + 1);
+  CHECK(f.ctx.viewPrefs().audioQuantizeDivision == 6);
+  CHECK(f.ctx.viewPrefs().audioQuantizeAmount == 100);
+  REQUIRE(f.ctx.undo());
+  CHECK(f.ctx.store().current() == before);
+  CHECK(f.d.press("Ctrl+U") == KeyResult::Widget);
+  CHECK(f.clip().markers == triplets);
 }
 
 TEST_CASE("audio clip warp: the Warp preferences tab sets ViewPrefs through its controls") {

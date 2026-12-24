@@ -314,6 +314,52 @@ TEST_CASE("sample window (real dispatch): a drag over part of a clip shows that 
   CHECK(f.get(beat).length == length);  // not split
 }
 
+TEST_CASE("sample window (QZ.1, real dispatch): right-click, Quantize on a highlighted part moves the hits in it alone") {
+  Fixture f;
+  const doc::ClipRef beat = f.clip("Drums", 0);  // one bar at 120 BPM, a hit every 1/8
+  const doc::SampleRef* s = doc::findSample(*f.ctx.doc(), f.get(beat).sample);
+  REQUIRE(s != nullptr);
+  const double rate = s->rate;
+  doc::AudioClip c = f.get(beat);
+  c.contentStartFrame = 0.06 * rate;  // every hit 60 ms early
+  c.seconds -= 0.06;
+  REQUIRE(f.ctx.store().dispatch(doc::SetAudioClip{beat, std::make_shared<const doc::AudioClip>(doc::syncedClip(*f.ctx.doc()->timeline, c))}).ok());
+  GridSpec g;
+  g.mode = GridMode::Fixed;
+  g.fixedExp = 3;
+  f.ctx.setGrid(g);
+  const Vec2 a = f.body(beat, kBar / 4), b = f.body(beat, kBar / 2);
+  CHECK(f.d.down(a));
+  for (int i = 1; i <= 4; ++i) f.d.move({a.x + (b.x - a.x) * 0.25f * static_cast<float>(i), a.y});
+  f.d.up(b);
+  f.settle();
+  REQUIRE(f.window().view().highlightX().has_value());
+  const IRect w = f.window().view().sampleRect();
+  f.d.click({static_cast<float>(w.x + w.w / 2), static_cast<float>(w.y + w.h / 2)}, mod::kNone, PointerButton::Right);
+  f.d.step();
+  auto* m = dynamic_cast<Menu*>(f.shell->overlay().top());
+  REQUIRE(m != nullptr);
+  int32_t item = -1;
+  for (size_t i = 0; i < m->items().size(); ++i)
+    if (m->items()[i].label == "Quantize") item = static_cast<int32_t>(i);
+  REQUIRE(item >= 0);
+  const IRect r = m->itemRect(item);
+  const size_t h = f.history();
+  f.d.click({static_cast<float>(r.x + r.w / 2), static_cast<float>(r.y + r.h / 2)});
+  f.settle();
+  CHECK(f.history() == h + 1);
+  const doc::AudioClip& q = f.get(beat);
+  const auto songAt = [&](double seconds) { return static_cast<double>(q.start - q.contentStart) + doc::warpContentAt(q, rate, seconds * rate); };
+  const auto wasAt = [&](double seconds) { return static_cast<double>(q.start) + (seconds - 0.06) * 2.0 * static_cast<double>(kPpq); };
+  const double near = 0.02 * 2.0 * static_cast<double>(kPpq);  // (a transient is found within a few ms of its hit)
+  CHECK(std::abs(songAt(0.50) - 1.0 * static_cast<double>(kPpq)) < near);  // the part's two lines: 1.2 and 1.2.3
+  CHECK(std::abs(songAt(0.75) - 1.5 * static_cast<double>(kPpq)) < near);
+  for (const double t : {0.06, 0.25, 1.25, 1.5, 1.75}) {
+    CAPTURE(t);
+    CHECK(std::abs(songAt(t) - wasAt(t)) < near);
+  }
+}
+
 TEST_CASE("sample window (real dispatch): several clips: the cards alone; a turned knob shifts each, its end, a typed value "
           "and a reset make them equal, one undo step each") {
   Fixture f;
@@ -1201,3 +1247,25 @@ TEST_CASE("render: sample-window-part (part of a clip: the rest dimmed) matches 
 TEST_CASE("render: sample-window-group (two clips of a track, the second one edited) matches the golden image") { checkGolden("sample-window-group"); }
 TEST_CASE("render: sample-window-empty (open with nothing selected) matches the golden image") { checkGolden("sample-window-empty"); }
 TEST_CASE("render: sample-window-several (the cards of three clips) matches the golden image") { checkGolden("sample-window-several"); }
+TEST_CASE("render: sample-window-quantize (QZ.1: Quantize Settings over the waveform, previewing on 1/16) matches the golden image") {
+  Fixture f;
+  REQUIRE(f.d.enableGpu().ok());
+  f.click(f.clip("Drums", 0));
+  f.window().view().quantize(true);
+  f.settle();
+  auto* m = dynamic_cast<RadialMenu*>(f.shell->overlay().top());
+  REQUIRE(m != nullptr);
+  const int32_t i = m->find("grid/1/16");
+  REQUIRE(i >= 0);
+  f.d.click(m->centreOf(i));
+  f.d.move({4.0f, 990.0f});
+  f.settle();
+  f.d.tree().invalidateAll();
+  f.d.step();
+  const auto img = f.d.render();
+  REQUIRE(img.ok());
+  auto ref = readPng(std::string(PQ_TEST_DATA_DIR) + "/views/golden/sample-window-quantize.png");
+  if (!ref) (void)writePng("sample-window-quantize.actual.png", *img);
+  REQUIRE_MESSAGE(ref.ok(), (ref.ok() ? "" : ref.error().message));
+  CHECK(pq::ui::test::matchesGolden("sample-window-quantize", *img, *ref));
+}

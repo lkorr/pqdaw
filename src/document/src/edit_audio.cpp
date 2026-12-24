@@ -272,6 +272,178 @@ Ticks lengthBeforeNext(const Track& t, const AudioClip& c, Ticks want) {
 }
 }  // namespace
 
+// ---- QZ.1: quantize ------------------------------------------------------------------------------------------------
+
+namespace {
+
+// A line of the content's grid: it starts at tick 0, mirrored before it (as a marker's drag has it).
+Ticks contentLine(const Grid& g, Ticks t) noexcept { return t >= 0 ? g.nearestLine(t) : -g.nearestLine(-t); }
+
+// The content ticks the clip plays inside the song's [from, to), as one range (a loop: every pass it meets).
+std::optional<TickRange> contentOfSong(const AudioClip& c, Ticks from, Ticks to) {
+  from = std::max(from, c.start), to = std::min(to, c.start + c.length);
+  if (from >= to) return std::nullopt;
+  if (c.reverse) {  // it plays its window backwards
+    const Ticks mirror = 2 * c.start + c.length, a = from;
+    from = mirror - to, to = mirror - a;
+  }
+  TickRange r{std::numeric_limits<Ticks>::max(), std::numeric_limits<Ticks>::min()};
+  forEachClipSegment(c.start, c.length, c.contentStart, contentLoop(c), from, to, [&](const ClipSegment& g) {
+    r.start = std::min(r.start, g.contentFrom);
+    r.end = std::max(r.end, g.contentTo);
+  });
+  return r;
+}
+
+// How far the content's ticks go so that its grid lies on the song's (0: it does; a tick is a tuplet's rounding).
+Ticks gridShift(const AudioClip& c, const Grid& g) noexcept {
+  const Ticks end = c.start + c.length;
+  const Ticks onLine = c.reverse ? c.contentStart + (end - g.lineAtOrBefore(end)) : c.contentStart + (g.lineAtOrAfter(c.start) - c.start);
+  const Ticks shift = contentLine(g, onLine) - onLine;
+  return std::abs(shift) <= 1 ? 0 : shift;
+}
+
+struct QuantizeHit {
+  double frame = 0.0;  // of the source
+  double at = 0.0;     // the content tick it plays at
+  Ticks line = 0;      // the one nearest to it
+  bool onset = false;  // a transient (else a marker that is on none)
+};
+
+// Warped clip `c` quantized (above); false: it has no hit to move. O(onsets · log markers).
+bool quantizeClip(AudioClip& c, double rate, double frames, std::span<const double> onsets, const Grid& grid, int amount,
+                  std::optional<TickRange> part) {
+  const std::optional<TickRange> plays = contentOfSong(c, c.start, c.start + c.length);
+  const std::optional<TickRange> range = part ? contentOfSong(c, part->start, part->end) : plays;
+  if (!plays || !range) return false;
+  const Ticks shift = gridShift(c, grid);
+  const auto lineOf = [&](double t) { return contentLine(grid, static_cast<Ticks>(std::llround(t)) + shift) - shift; };
+  const auto placeOf = [&](double frame) { return warpContentAt(c, rate, frame); };
+  const auto held = [&](Ticks t) { return WarpMarker{warpFrameAt(c, rate, static_cast<double>(t)), t}; };  // where it plays now
+  const double near = 0.001 * rate;  // a marker this close to a transient is that transient's
+
+  // The hits, in order. A marker at an end (of the file, of what moves) only holds it: none.
+  std::vector<QuantizeHit> hits;
+  std::vector<bool> onOnset(c.markers.size(), false);
+  const double f0 = warpFrameAt(c, rate, static_cast<double>(plays->start)), f1 = warpFrameAt(c, rate, static_cast<double>(plays->end));
+  for (auto o = std::lower_bound(onsets.begin(), onsets.end(), f0 - near); o != onsets.end() && *o < f1; ++o) {
+    QuantizeHit h{*o, placeOf(*o), 0, true};
+    auto m = std::lower_bound(c.markers.begin(), c.markers.end(), *o - near, [](const WarpMarker& a, double f) { return a.sourceFrame < f; });
+    if (m != c.markers.end() && m->sourceFrame <= *o + near && m->content < plays->end) {
+      const auto i = static_cast<size_t>(m - c.markers.begin());
+      if (onOnset[i]) continue;  // (two transients on one marker)
+      onOnset[i] = true;
+      h.frame = m->sourceFrame, h.at = static_cast<double>(m->content);
+    }
+    if (h.at >= static_cast<double>(plays->start) && h.at < static_cast<double>(plays->end)) hits.push_back(h);
+  }
+  for (size_t i = 0; i < c.markers.size(); ++i) {
+    const WarpMarker& m = c.markers[i];
+    if (onOnset[i] || m.content <= plays->start || m.content >= plays->end || m.content == range->start) continue;
+    if (m.sourceFrame <= near || m.sourceFrame >= frames - near) continue;
+    hits.push_back({m.sourceFrame, static_cast<double>(m.content), 0, false});
+  }
+  std::sort(hits.begin(), hits.end(), [](const QuantizeHit& a, const QuantizeHit& b) { return a.frame < b.frame; });
+
+  // Each line in reach gets the nearest one.
+  const auto off = [](const QuantizeHit& h) { return std::abs(h.at - static_cast<double>(h.line)); };
+  std::vector<QuantizeHit> won;
+  for (QuantizeHit& h : hits) {
+    h.line = lineOf(h.at);
+    if (std::abs(h.line - range->start) <= 1) h.line = range->start;  // (a tuplet's rounding)
+    if (h.line < range->start || h.line >= range->end - 1) continue;
+    if (won.empty() || won.back().line != h.line) won.push_back(h);
+    else if (h.onset != won.back().onset ? h.onset : off(h) < off(won.back())) won.back() = h;
+  }
+  std::vector<WarpMarker> moved;
+  moved.reserve(won.size());
+  for (const QuantizeHit& h : won) {
+    const WarpMarker m{h.frame, static_cast<Ticks>(std::llround(h.at + (static_cast<double>(h.line) - h.at) * amount / 100.0))};
+    if (moved.empty() || (moved.back().sourceFrame < m.sourceFrame && moved.back().content < m.content)) moved.push_back(m);
+  }
+  if (moved.empty()) return false;
+
+  // What stays: the markers outside what moves and those on transients; the audio on both sides of what moved, held.
+  std::vector<WarpMarker> stay;
+  for (size_t i = 0; i < c.markers.size(); ++i)
+    if (onOnset[i] || c.markers[i].content < range->start || c.markers[i].content >= range->end) stay.push_back(c.markers[i]);
+  const auto hold = [&](const WarpMarker& m) {  // (one that stays there holds it already)
+    if (std::none_of(stay.begin(), stay.end(), [&](const WarpMarker& k) { return std::abs(k.sourceFrame - m.sourceFrame) <= near; })) stay.push_back(m);
+  };
+  const auto holdOnset = [&](double frame) { hold(held(static_cast<Ticks>(std::llround(placeOf(frame))))); };
+  // (a hair: the place of a marker on a file's end, worked back, is its tick)
+  const auto fileStart = static_cast<Ticks>(std::ceil(placeOf(0.0) - 0.01)), fileEnd = static_cast<Ticks>(std::floor(placeOf(frames) + 0.01));
+  const WarpMarker first = moved.front(), last = moved.back();
+  const WarpMarker before = held(std::max(range->start, fileStart)), after = held(std::min(range->end, fileEnd));
+  // The ends of what moves; where a hit takes one, the transient beside it. And the file's end behind it: past the outermost
+  // markers the source goes on at the speed between the last two, which is a new one there (where a hit was the outermost
+  // marker already, nothing held it).
+  if (before.content < first.content && before.sourceFrame < first.sourceFrame - near) {
+    hold(before);
+  } else if (const auto o = std::lower_bound(onsets.begin(), onsets.end(), first.sourceFrame - near); o != onsets.begin()) {
+    holdOnset(*(o - 1));
+  }
+  if (last.content < after.content && last.sourceFrame < after.sourceFrame - near) {
+    hold(after);
+  } else if (const auto o = std::upper_bound(onsets.begin(), onsets.end(), last.sourceFrame + near); o != onsets.end()) {
+    holdOnset(*o);
+  }
+  if (c.markers.empty() || c.markers.front().sourceFrame < first.sourceFrame - near) hold(held(fileStart));
+  if (c.markers.empty() || c.markers.back().sourceFrame > last.sourceFrame + near) hold(held(fileEnd));
+  std::sort(stay.begin(), stay.end(), [](const WarpMarker& x, const WarpMarker& y) { return x.content < y.content; });
+
+  std::vector<WarpMarker> all;
+  all.reserve(moved.size() + stay.size());
+  size_t s = 0;
+  const auto fill = [&](const WarpMarker* next) {  // those of `stay` that fit before `next`
+    for (; s < stay.size() && (next == nullptr || stay[s].content < next->content); ++s) {
+      const WarpMarker& m = stay[s];
+      if (!all.empty() && !(all.back().content < m.content && all.back().sourceFrame < m.sourceFrame)) continue;
+      if (next == nullptr || m.sourceFrame < next->sourceFrame) all.push_back(m);
+    }
+  };
+  for (const WarpMarker& m : moved) {
+    fill(&m);
+    all.push_back(m);
+  }
+  fill(nullptr);
+
+  c.markers = std::move(all);
+  if (shift != 0) {
+    for (WarpMarker& m : c.markers) m.content += shift;
+    c.contentStart += shift, c.loop.start += shift, c.loop.end += shift;
+  }
+  return true;
+}
+
+}  // namespace
+
+EditResult quantizeAudioClips(const Project& p, std::span<const AudioQuantizeTarget> targets, const Grid& grid, int amountPercent,
+                              std::optional<TickRange> part, AudioWarp offMode) {
+  if (!grid.enabled()) return invalid("the grid is off");
+  if (!isWarped(offMode)) return invalid("not a warped mode");
+  std::vector<ClipRef> clips;
+  clips.reserve(targets.size());
+  for (const AudioQuantizeTarget& t : targets) clips.push_back(t.clip);
+  bool any = false;
+  EditResult e = editAudioClips(p, clips, "Quantize", [&](const ClipFound& f, AudioClip& c) -> Status {
+    const auto t = std::find_if(targets.begin(), targets.end(), [&](const AudioQuantizeTarget& x) { return x.clip.clip == c.id; });
+    const SampleRef* s = findSample(p, c.sample);
+    if (t == targets.end() || s == nullptr) return ok();
+    AudioClip q = c;
+    if (!isWarped(q.warp)) warpTo(p, f, q, offMode);
+    if (!quantizeClip(q, s->rate, static_cast<double>(s->frames), t->onsets, grid, std::clamp(amountPercent, 0, 100), part)) return ok();
+    PQ_DOC_TRY(checkWarpMarkers(q.markers));
+    PQ_DOC_TRY(checkTick(q.contentStart, "clip content start"));
+    PQ_DOC_TRY(checkLoop(q.loop));
+    any = true;
+    c = std::move(q);
+    return ok();
+  });
+  if (e && !any) return invalid("no transients to move here");
+  return e;
+}
+
 EditResult slideWarpMarker(const Project& p, ClipRef clip, size_t index, double sourceFrame) {
   if (!std::isfinite(sourceFrame)) return invalid("warp marker frame must be finite");
   return editAudioClips(p, std::span<const ClipRef>(&clip, 1), "Slide Warp Marker", [&](const ClipFound&, AudioClip& c) -> Status {

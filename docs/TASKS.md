@@ -1568,3 +1568,6 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 
 ## GZ · The editing grid (user, 2026-12-24)
 - [x] GZ.1 👁 The adaptive grid can be found: the grid menu in the piano roll, the sample display and on the control bar's readout (a click); the readout names an adaptive grid's density ("1/16 Narrow"); density, fixed value and tuplet are kept between starts and across project tabs
+
+## QZ · Quantizing audio (user, 2026-12-24; ticket 2026-12-24_10-06-39)
+- [x] QZ.1 👁 Quantize and Quantize Settings… for audio clips, as in Live 12: right-click in the sample display, Ctrl+U / Ctrl+Shift+U; transients placed at the attack of quiet hits over a low tail
