@@ -552,14 +552,17 @@ TEST_CASE("module faces: the Phase Accumulator's Amplitude arc (TX.detent) — x
     if (px >= -4 && px <= 4) CHECK(p == 0.5);
     prev = p;
   }
-  // Shift: a tenth, no detent (3 px from the press: 0.002 below the centre).
+  // Shift, pressed at -15 px: from the position reached there, a tenth of the way from there (12 px back), no detent
+  // (pq/ui/fine_drag.h). It does not leap to where a tenth of the whole way from the press would be (0.498).
+  const double reached = 0.5 - (15.0 - 4.5) / 150.0, fine = reached + 0.1 * 12.0 / 150.0;
+  CHECK(prev == doctest::Approx(reached));
   u.d.move({h.x - 3.0f, h.y}, mod::kShift);
-  CHECK(f->target().position(b) == doctest::Approx(0.5 - 0.1 * 3.0 / 150.0));
+  CHECK(f->target().position(b) == doctest::Approx(fine));
   u.d.up({h.x - 3.0f, h.y}, PointerButton::Left, mod::kShift);
   u.d.step();
   CHECK(u.history() == h0 + 1);
   CHECK(u.structural == 0);
-  CHECK(dsp::evalCurve(u.curve(amp), u.position(amp)) == doctest::Approx(1.0 - 2.0 * 0.002));  // (0 … 1 over the first half: 2 per travel)
+  CHECK(dsp::evalCurve(u.curve(amp), u.position(amp)) == doctest::Approx(2.0 * fine));  // (0 … 1 over the first half: 2 per travel)
 }
 
 TEST_CASE("module faces: a double-click does not open a module; its menu's Open Group opens it into its circuit (atoms "
