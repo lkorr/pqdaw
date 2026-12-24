@@ -699,9 +699,10 @@ namespace pq::jit {
 // every audio thread has pq::kAudioStackBytes (256 KiB) pre-faulted below its engine entry ("2. Threads" → "Audio-thread
 // stacks"). What is bounded is one stage function call's stack: jit::kMaxStackBytes (128 KiB) = its stage code's frames
 // (summed over the code's functions, from the object's .pdata/.xdata unwind info: every JIT function gets a uwtable)
-// + the deepest callee code's (StageCode::stackBytes, CompileStats::stackBytes). A quick code over it is compiled at the
-// session's level instead (quickProbeFallbacks; also every probe-calling quick code with tierProbes off,
-// PQ_JIT_TIERED=1); a final one fails the compile; a cache entry with one does not link (rejected). Measured: corpus
+// + the deepest callee code's (StageCode::stackBytes, CompileStats::stackBytes). A quick code whose own frames
+// pass it is compiled at the session's level instead (quickProbeFallbacks; also every probe-calling quick code with tierProbes
+// off, PQ_JIT_TIERED=1); one that passes it only with its callees' frames (known at linking) sends the whole image to the
+// session's level (stackRetries); a final one fails the compile; a cache entry with one does not link (rejected). Measured: corpus
 // final <= 7.5 KB, quick <= 13.4 KB; ticket quick <= 29 KB, final 12 KB.
 namespace pq::jit {
   struct CacheConfig { path dir; vector<path> readOnly; uint64_t maxBytes = 512 MiB; bool verify = false; };

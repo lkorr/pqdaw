@@ -219,6 +219,7 @@ struct Compiler::Session {
   uint32_t codeGenLevel = CompilerConfig::kDefaultCodeGenLevel;
   uint32_t tierInstructions = CompilerConfig::kTierOff;
   bool tierProbes = false;
+  uint32_t maxStackBytes = kMaxStackBytes;  // CompilerConfig::maxStackBytes
   bool baseline = false;
   void (*beforeCompile)(void*) = nullptr;  // CompilerConfig's test hook
   void* beforeCompileUser = nullptr;
@@ -541,6 +542,7 @@ Result<std::unique_ptr<Compiler>> Compiler::create(const CompilerConfig& config)
   session->codeGenLevel = config.codeGenLevel;
   session->tierInstructions = config.tierInstructions;
   session->tierProbes = config.tierProbes;
+  session->maxStackBytes = std::min(config.maxStackBytes, kMaxStackBytes);
   // SW.J7 A/B: PQ_JIT_TIERED=0 never tiers; 1 tiers at the default threshold (unless the config sets one); "probes" also
   // lets quick codes keep stack probes.
   if (const char* e = std::getenv("PQ_JIT_TIERED"); e != nullptr && *e != '\0') {
@@ -784,17 +786,29 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileGuarded(const gra
   // SW.J7: a first image may compile its new stage codes at the quick tier (kQuickCodeGenLevel; compileImpl decides by
   // their size and sets CompileStats::refine).
   const bool tier = session_->tierInstructions != CompilerConfig::kTierOff && session_->codeGenLevel > kQuickCodeGenLevel;
+  // A quick code whose OWN frames pass the stack bound is compiled at the session's level inside compileImpl; one that passes it
+  // only with its callees' frames is known when it is linked, its callees compiled. Then the image is made again without the quick
+  // tier (it spills every value: several times the final code's stack), so that only a unit the final level cannot hold either is
+  // refused. Before, such a unit was refused at once and stayed interpreted for good.
+  auto firstImage = [&](const CompileOptions& op, bool store) {
+    uint64_t tooDeep = 0;
+    auto r = compileImpl(schedule, op, stats, false, store, tier, &tooDeep);
+    if (r.ok() || !tier || tooDeep == 0) return r;
+    r = compileImpl(schedule, op, stats, false, store, false);
+    if (r.ok() && stats != nullptr) stats->stackRetries = 1;
+    return r;
+  };
   const VoiceCode vc = resolveVoiceCode(o.voiceCode, session_->features.find("+avx512f") != std::string::npos);
-  if (vc != VoiceCode::Pairs256 && vc != VoiceCode::Pairs512) return compileImpl(schedule, o, stats, false, true, tier);
+  if (vc != VoiceCode::Pairs256 && vc != VoiceCode::Pairs512) return firstImage(o, true);
   // Q111 C: the final image if the cache has it (memory, disk, AOT seed: about a millisecond) …
   auto cached = compileImpl(schedule, o, stats, true, true, false);
   if (cached.ok() || cached.error().code != ErrorCode::NotFound) return cached;
   // … else voice groups only, when the paired stages are most of the unit (SW-B-08: else the first image costs about
   // what the final one does, and the final one would come twice as late: a small instrument before a big Reverb).
-  if (pairedOpShare(schedule, o) <= 0.5) return compileImpl(schedule, o, stats, false, true, tier);
+  if (pairedOpShare(schedule, o) <= 0.5) return firstImage(o, true);
   CompileOptions q = o;
   q.voiceCode = VoiceCode::Groups;
-  auto first = compileImpl(schedule, q, stats, false, false, tier);
+  auto first = firstImage(q, false);
   if (first.ok() && stats != nullptr) stats->refine = true;
   return first;
 }
@@ -819,7 +833,7 @@ double Compiler::pairedOpShare(const graph::Schedule& schedule, const CompileOpt
 
 Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph::Schedule& schedule, const CompileOptions& options,
                                                                     CompileStats* stats, bool cacheOnly, bool storeEntry,
-                                                                    bool tier) {
+                                                                    bool tier, uint64_t* refusedStack) {
   using clock = std::chrono::steady_clock;
   using Source = CompileStats::Source;
   const auto t0 = clock::now();
@@ -893,7 +907,7 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
     uint64_t deepest = 0;
     for (const std::shared_ptr<StageCode>& d : deps) deepest = std::max<uint64_t>(deepest, d->stackBytes);
     const uint64_t stack = static_cast<uint64_t>(c->frameBytes) + deepest;
-    if (stack > kMaxStackBytes) {
+    if (stack > s.maxStackBytes) {
       tooDeep = std::max<uint64_t>(tooDeep, stack);
       return nullptr;
     }
@@ -1002,7 +1016,7 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
                      kSource[static_cast<int>(source)], st.totalMs, st.hostMs, st.codegenMs, st.keyMs, st.optimiseMs,
                      st.machineCodeMs, st.cacheMs, st.stagesCompiled, st.stagesShared, image->layout_.solveOff / 256u, st.keyFallbacks,
                      st.quickTier ? " quick tier" : "", st.stackProbes ? " stack probes" : "");
-        std::fprintf(f, "  stack %u B (bound %u)\n", st.stackBytes, kMaxStackBytes);
+        std::fprintf(f, "  stack %u B (bound %u)\n", st.stackBytes, s.maxStackBytes);
         if (st.quickProbeFallbacks > 0) std::fprintf(f, "  (%u quick codes compiled at the final level: stack probes)\n", st.quickProbeFallbacks);
         std::fclose(f);
       }
@@ -1532,7 +1546,7 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
         // session's level does not need for most codes: tests/jit) is compiled at the session's level instead (it keeps
         // its quick key: its callers name it so; still a first-tier code, never stored).
         // SW.J8: so is a quick code whose own frames pass kMaxStackBytes (its callees' are added at linking).
-        if (gr.quick && ((!s.tierProbes && objectCallsChkstk(gr.object)) || objectFrameBytes(gr.object) > kMaxStackBytes)) {
+        if (gr.quick && ((!s.tierProbes && objectCallsChkstk(gr.object)) || objectFrameBytes(gr.object) > s.maxStackBytes)) {
           if (!finalMachine) {
             auto l = s.leaseTm(s.codeGenLevel);
             if (!l) {
@@ -1600,10 +1614,11 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
     std::vector<std::shared_ptr<StageCode>> deps;
     for (const uint32_t c : gr.callees) deps.push_back(groups[origin(c)].code);
     gr.code = linkStage(gr.key, gr.object, gr.irInstructions, deps, gr.quick);
+    if (!gr.code && tooDeep != 0 && refusedStack != nullptr) *refusedStack = tooDeep;
     if (!gr.code && tooDeep != 0)
       return Error{ErrorCode::Unsupported,
                    "jit: a stage function would use " + std::to_string(tooDeep) + " bytes of stack, more than the " +
-                       std::to_string(kMaxStackBytes) + " the audio threads keep for it (too many values live at once in "
+                       std::to_string(s.maxStackBytes) + " the audio threads keep for it (too many values live at once in "
                        "one stage: split the patch)", {}};
     if (!gr.code) return Error{ErrorCode::Unknown, "jit: linking a stage object failed", {}};
   }
