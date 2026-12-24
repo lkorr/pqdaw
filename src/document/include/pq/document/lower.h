@@ -511,8 +511,10 @@ uint32_t nodeIdFor(NodeRole role, uint32_t entity, uint32_t k) noexcept;
 // (main_path.h mainInputPasses, one rule keyed on declarations): a meta module's chain input a real Reads::Signal (not a
 // gate, phase or frequency: an oscillator or envelope switched off gives its default, silence); a group's In terminal
 // feeding only such inputs (nested groups followed; an In feeding nothing: no main input); any other block's first `in`
-// and `out` of one kind and width (CP.8: not a `channel` block's: any width in, mono out). A block inside a switched-off group is left out with it (no pass of its own), so the group's
-// other outputs (a Multiband Split's band jacks) are Inactive. A bypassed block reports no latency (nothing of it runs).
+// and `out` of one kind and width (CP.8: not a `channel` block's: any width in, mono out; but one in LaneWidths::whole
+// passes its lane cable: the lowering itself switched it off for that, withGroupsOff). A block inside a switched-off group
+// is left out with it (no pass of its own), so the group's other outputs (a Multiband Split's band jacks) are Inactive. A
+// bypassed block reports no latency (nothing of it runs).
 // NESTED GROUPS (GU.2; docs/plans/GU.md "Nesting and instrument groups"): only the OUTERMOST group fed notes is an
 // instrument group (instrument_groups.h); every device inside it at any depth is its member, a nested group too. A
 // nested group that runs per note (Callees::perNote, the same fixpoint as any member) plays groupVoicePatch() (its
