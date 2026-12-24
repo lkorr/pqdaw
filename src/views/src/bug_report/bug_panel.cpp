@@ -501,6 +501,35 @@ private:
   BugReportPanel& panel_;
 };
 
+// ---- the microphone's level (DC.1) --------------------------------------------------------------------------------
+
+class MicLevel final : public Control {
+public:
+  MicLevel() : Control("mic-level") {}
+  void show(bool on, bool speaking, float db) {
+    const float v = on ? std::clamp((db + 60.0f) / 60.0f, 0.0f, 1.0f) : 0.0f;
+    if (on == on_ && speaking == speaking_ && v == value_) return;
+    on_ = on;
+    speaking_ = speaking;
+    value_ = v;
+    markDirty();
+  }
+  void paint(PaintContext& ctx) override {
+    const Theme* th = ctx.res.theme;
+    if (!th || !on_) return;
+    const IRect r = rect();
+    const int32_t h = ctx.scale.px(6.0f);
+    const IRect bar{r.x, r.y + (r.h - h) / 2, r.w, h};
+    ctx.dl.addRectFilled(bar.toRect(), th->control.track);
+    const auto w = static_cast<int32_t>(static_cast<float>(bar.w) * value_);
+    if (w > 0) ctx.dl.addRectFilled(IRect{bar.x, bar.y, w, bar.h}.toRect(), speaking_ ? th->accent.arm : th->control.value);
+  }
+
+private:
+  bool on_ = false, speaking_ = false;
+  float value_ = 0.0f;
+};
+
 // ---- the panel --------------------------------------------------------------------------------------------------
 
 BugReportPanel::BugReportPanel(Draft& draft, fs::path root, PanelHooks hooks)
@@ -533,6 +562,14 @@ BugReportPanel::BugReportPanel(Draft& draft, fs::path root, PanelHooks hooks)
   description_ = &desc;
   desc.setText(draft_.text, static_cast<uint32_t>(draft_.text.size()));
   desc.onEdit = [this](uint32_t, uint32_t, std::string_view, bool) { draft_.text = description_->text(); };
+  if (hooks_.dictate) {
+    dictate_ = &add<Toggle>("dictate", "Dictate", ToggleStyle::Arm, false);
+    dictate_->setInfo("Dictate", "Speak instead of typing (Ctrl+D): the words come at the caret whenever you pause. English; "
+                                 "recognised on this computer, nothing is sent or kept. Listens to Windows' default input.");
+    dictate_->onToggle = [this](bool on) { hooks_.dictate(on); };
+    micLevel_ = &add<MicLevel>();
+    dictationNote_ = &add<Label>("dictation-note", "", FontRoleId::Small, TextTone::Secondary);
+  }
   chips_ = &add<TagChips>(*this);
   tagEntry_ = &add<TextEdit>("new-tag");
   tagEntry_->setPlaceholder("new tag, Enter");
@@ -712,6 +749,23 @@ void BugReportPanel::focusDescription() {
   if (tree()) tree()->setFocus(description_, true);
 }
 
+void BugReportPanel::showDictation(const DictationView& v) {
+  if (dictate_ == nullptr) return;
+  dictation_ = v;
+  const bool on = v.state == DictationView::State::Starting || v.state == DictationView::State::Listening;
+  dictate_->setOn(on);
+  micLevel_->show(on, v.speaking, v.levelDb);
+  if (dictationNote_->text() != v.note) dictationNote_->setText(v.note);
+}
+
+void BugReportPanel::insertDictated(std::string_view said) {
+  std::string text = description_->text();
+  const size_t before = text.size(), at = std::min<size_t>(description_->selEnd(), before);
+  const size_t end = insertSaid(text, at, said);
+  description_->replace(static_cast<uint32_t>(at), 0, std::string_view(text).substr(at, text.size() - before), static_cast<uint32_t>(end));
+  draft_.text = description_->text();
+}
+
 const Image* BugReportPanel::ticketThumb(const fs::path& png) {
   if (!loader_) {
     const UiScale s = tree() ? tree()->uiScale() : UiScale{};
@@ -769,6 +823,14 @@ void BugReportPanel::arrange(LayoutPass& pass) {
   const int32_t stripH = pass.px(kThumbH + 20.0f);
   pass.place(*strip_, {x, y, w, stripH});
   y += stripH + gap;
+  if (dictate_ != nullptr) {  // over the description it writes into
+    const int32_t dw = pass.px(84.0f), lw = pass.px(96.0f), dh = pass.px(22.0f);
+    pass.place(*dictate_, {x, y, dw, dh});
+    pass.place(*micLevel_, {x + dw + gap, y, lw, dh});
+    const int32_t nx = x + dw + lw + 2 * gap;
+    pass.place(*dictationNote_, {nx, y, std::max(0, c.right() - nx), dh});
+    y += dh + gap / 2;
+  }
   // Bottom up: buttons, message, attach, tag entry + chips.
   const int32_t bw = pass.px(104.0f), bh = pass.px(26.0f);
   const int32_t by = c.bottom() - bh;
@@ -814,6 +876,10 @@ bool BugReportPanel::onKey(const KeyEvent& e) {
   }
   if (e.key == key::kReturn && m == mod::kCtrl) {
     if (hooks_.submit) hooks_.submit();
+    return true;
+  }
+  if (e.key == 'd' && m == mod::kCtrl && dictate_ != nullptr) {
+    if (!e.repeat) hooks_.dictate(!dictate_->on());
     return true;
   }
   if (e.key == key::kTab) return false;  // focus moves between the panel's controls

@@ -436,6 +436,7 @@ interval keys that reach each row from the anchor (the JI trainer's breadth-firs
 |---|---|
 | `F12` | photographs the window as presented and opens the bug report panel (panel open: hides it, the draft is kept) |
 | `Shift+F12` | after Add another / Esc: back to the panel without a new shot (otherwise as F12) |
+| `Ctrl+D` (in the panel) | dictation on / off: speak, the words come at the caret |
 | `Esc` / `Ctrl+Enter` in the panel | hide it keeping the draft / submit |
 
 ## Not bound yet

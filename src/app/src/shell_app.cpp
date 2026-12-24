@@ -1167,6 +1167,8 @@ void ShellApp::runBugScriptStep() {
     panel->addTag(value("tag:"));
   } else if (step.rfind("ticket:", 0) == 0 && panel) {
     panel->selectTicket(std::atoi(value("ticket:").c_str()));
+  } else if (step == "dictate" && panel) {
+    bug_->dictate(panel->dictation().state == views::bugreport::DictationView::State::Off);
   } else if (step == "suggestions" && panel) {
     panel->setSuggestions(true);
   } else if (step == "bugs" && panel) {

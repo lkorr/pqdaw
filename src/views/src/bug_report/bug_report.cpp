@@ -507,4 +507,20 @@ Result<WriteResult> writeReport(const fs::path& root, const Draft& d, std::strin
   return r;
 }
 
+size_t insertSaid(std::string& text, size_t at, std::string_view said) {
+  at = std::min(at, text.size());
+  const auto blank = [](char c) { return c == ' ' || c == '\n' || c == '\t' || c == '\r'; };
+  std::string s;
+  if (at > 0 && !blank(text[at - 1])) s += ' ';
+  const size_t first = s.size();
+  s += said;
+  const size_t last = text.find_last_not_of(" \t\r", at == 0 ? std::string::npos : at - 1);
+  const bool starts = at == 0 || last == std::string::npos || std::string_view(".!?\n").find(text[last]) != std::string_view::npos;
+  if (starts && first < s.size() && s[first] >= 'a' && s[first] <= 'z') s[first] = static_cast<char>(s[first] - 'a' + 'A');
+  const size_t end = at + s.size();
+  if (at < text.size() && !blank(text[at])) s += ' ';
+  text.insert(at, s);
+  return end;
+}
+
 }  // namespace pq::views::bugreport

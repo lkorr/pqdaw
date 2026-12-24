@@ -21,7 +21,7 @@
 // for the pointer and wheel steps that follow),
 // (PF.9:) `keydown:name` / `keyup:name` (a key held over the steps between), `every:seconds` (the time between the
 // steps from here on: a drag at 100 Hz is `every:0.01`),
-// `suggestions`, `bugs`, `add`, `close`, `submit`, `discard`, `quit`.
+// `dictate` (DC.1: on / off), `suggestions`, `bugs`, `add`, `close`, `submit`, `discard`, `quit`.
 
 #include <chrono>
 #include <deque>
@@ -42,6 +42,12 @@
 namespace pq::views {
 class Shell;
 }
+
+namespace pq::speech {
+class Dictation;
+class Microphone;
+class Recogniser;
+}  // namespace pq::speech
 
 namespace pq::app {
 
@@ -97,6 +103,17 @@ public:
   views::bugreport::BugReportPanel* panel() const;
   const std::filesystem::path& root() const noexcept { return root_; }
 
+  // DC.1: speaking instead of typing. The words go into the open panel's description, or on the end of the draft once it
+  // is closed; Submit waits for the last of them. The recogniser and its model live from the first use until the panel is
+  // closed. Parts unset: Windows' microphone and the voice model in %LOCALAPPDATA%\\pqdaw\\models.
+  struct DictationParts {
+    std::function<std::unique_ptr<speech::Microphone>()> microphone;
+    std::function<std::unique_ptr<speech::Recogniser>()> recogniser;
+  };
+  void setDictationParts(DictationParts parts) { dictationParts_ = std::move(parts); }
+  void dictate(bool on);
+  const speech::Dictation* dictation() const noexcept { return dictation_.get(); }  // null: not used since the panel opened
+
   // The panel's buttons (also the script's steps).
   void submit();
   void addAnother();
@@ -140,6 +157,11 @@ private:
   bool written_ = false;
   std::string lastWritten_, lastError_;
   std::shared_ptr<BugReporter*> alive_;
+  void onDictation();
+  void releaseDictation();  // posted: never inside one of its callbacks
+  DictationParts dictationParts_;
+  bool submitAfterDictation_ = false;
+  std::unique_ptr<speech::Dictation> dictation_;  // last: its threads end first
 };
 
 }  // namespace pq::app
