@@ -913,7 +913,11 @@ UserCallees makeCallees(const Project& p, std::shared_ptr<const Cables> cables, 
       }
       if (in.empty() || out.empty()) return;
       // BP.1: only where its main input takes what its main output gives (an oscillator, an envelope: their default).
-      if (!mainInputPasses(p, d, isMetaDevice(d) ? nullptr : u.callees.find(d))) return;
+      // (VS.11: a `channel` pick that gives its whole lane cable was switched off for exactly that: withGroupsOff.)
+      const std::vector<DeviceId>& whole = u.callees.cables->lanes.whole;
+      if (!std::binary_search(whole.begin(), whole.end(), d.id) &&
+          !mainInputPasses(p, d, isMetaDevice(d) ? nullptr : u.callees.find(d)))
+        return;
       const bool read = std::any_of(wiresOf(p).begin(), wiresOf(p).end(),
                                     [&](const Wire& w) { return w.from == d.id && w.port == out && !w.fromNoteSource(); });
       if (!read) return;
