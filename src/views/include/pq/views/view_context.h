@@ -346,6 +346,7 @@ struct ViewPrefs {
   MarkLook visualizerMarkLook = MarkLook::Cloud;         // … and when they are switched on again (never Off)
   bool visualizerMarkLines = false;                      // VS.37: a line along the middle of each too
   bool visualizerSoloShows = false;                      // VS.19: a solo made in the highlight's card is seen too, not only heard
+  float visualizerTilt = 1.5f;                           // VS.43: the tilt of its heights, dB an octave (visualizer/print_compose.h kSlope)
   bool visualizerPlane = true;                           // VS.25: the EQ as a plane over the land
   bool visualizerFollow = true;                          // VS.33: it shows what is selected in the arrangement
   bool visualizerFindRegion = false;                     // VS.39: Find draws a loop or a box; else it has a brush

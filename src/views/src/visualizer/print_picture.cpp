@@ -146,6 +146,12 @@ void PrintPicture::setSources(std::span<const Source> sources) {
   ++looks_;
 }
 
+void PrintPicture::setSlope(float slope) {
+  if (slope == by_.slope()) return;
+  by_ = RowHeights(slope);
+  ++looks_;
+}
+
 void PrintPicture::setAll(RowGainPtr now) {
   if (now == all_) return;
   const TickSpan span = differs(all_.get(), now.get());
@@ -746,7 +752,7 @@ uint32_t PrintPicture::compose(const PrintStore& store, const PrintStore::View& 
     }
     if (!mixes()) {
       at(node).high = high_;
-      cells += composeColumn(layers_.data(), sounding, texels_.data() + place * kRows, heightsAt(node)) + kColumnCells;
+      cells += composeColumn(layers_.data(), sounding, texels_.data() + place * kRows, heightsAt(node), &by_) + kColumnCells;
       if (chain_.in != Chain::kNone) SumMixer::hatch(marks_.data() + slotOf(node) * kRows, node, texels_.data() + place * kRows);
       continue;
     }
@@ -783,7 +789,7 @@ uint32_t PrintPicture::light(int64_t node, size_t place) {
     gain = moved;
   }
   const size_t line = slotOf(node) * kRows;
-  lightColumn(mixLevels_.data() + line, mixColours_.data() + line, gain, texels_.data() + place * kRows, heightsAt(node));
+  lightColumn(mixLevels_.data() + line, mixColours_.data() + line, gain, texels_.data() + place * kRows, heightsAt(node), &by_);
   if (chain_.in != Chain::kNone) SumMixer::hatch(marks_.data() + line, node, texels_.data() + place * kRows);
   return cells;
 }
@@ -840,11 +846,11 @@ double PrintPicture::front(PrintStore& store, double tick, double hold, uint16_t
   }
   const auto high = [&](const PrintLayer* layers, uint32_t n, uint16_t* heights) {
     if (all == nullptr) {
-      (void)composeColumn(layers, n, scratch_.data(), heights);
+      (void)composeColumn(layers, n, scratch_.data(), heights, &by_);
       return;
     }
     (void)mixColumn(layers, n, frontMix_.data(), scratch_.data() + kRows);
-    lightColumn(frontMix_.data(), scratch_.data() + kRows, all, scratch_.data(), heights);
+    lightColumn(frontMix_.data(), scratch_.data() + kRows, all, scratch_.data(), heights, &by_);
   };
   const PrintStore::View view = store.view(false);
   uint32_t sounding = 0;
@@ -905,7 +911,7 @@ double PrintPicture::front(PrintStore& store, double tick, double hold, uint16_t
     if (whole.levels == nullptr) return whole.revision == 0 ? -1.0 : tickOf(whole.end + early);
     if (shares_.size() < count * kRows) shares_ = AlignedBuffer<float>(count * kRows);
     (void)mixSum(store, sumParts_, whole.levels, whole.revision, chained, tickOf(whole.column), tickOf(whole.column + 1), frontMix_.data(), scratch_.data() + kRows, shares_.data());
-    lightColumn(frontMix_.data(), scratch_.data() + kRows, all, scratch_.data(), sum);
+    lightColumn(frontMix_.data(), scratch_.data() + kRows, all, scratch_.data(), sum, &by_);
     for (size_t k = 0; k < places.size(); ++k)
       for (uint32_t r = 0; r < kRows; ++r) each[places[k] * kRows + r] = static_cast<uint16_t>(65535.0f * shares_.data()[k * kRows + r] + 0.5f);
     return tickOf(whole.end + early);

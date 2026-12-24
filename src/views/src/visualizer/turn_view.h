@@ -149,6 +149,13 @@ public:
   Place place() const noexcept;
   void goTo(const Place& to);  // in a glide, from wherever it is now
   void setAhead(bool on);
+  // VS.43: where a sound of that level is in the front edge, as it is drawn: what the scale at the left of Front goes by.
+  ui::Vec2 placeOfLevel(double hz, double db) const noexcept;
+  static constexpr double kLevels[] = {-10.0, -30.0, -50.0};  // dB, its lines (over where the picture turns black, and off the EQ's own lines at the left)
+  // How much the highs are lifted against the lows, here and in Front (RowHeights).
+  float slope() const noexcept { return picture_.high().slope(); }
+  void setSlope(float slope);
+  std::function<void()> onSlope;  // it is another one
 
   // ---- what stands in the front edge ----
   // The EQ that is edited: `lines` looks after its bands (null: none is shown). `source`: whose moves BandMotion is asked for.
@@ -344,6 +351,7 @@ private:
   void veil(Coat& c, const float* db, double tick0, double tick1) const;
   void mark(const Coat& c, const bool* lit, float* cells) const noexcept;
   float facing() const noexcept { return view_.R[8]; }
+  void paintLevels(ui::PaintContext& ctx, float alpha, bool names);
   void paintLabels(ui::PaintContext& ctx, float alpha);
   void paintEq(ui::PaintContext& ctx, float alpha);
   void readPointer();
@@ -430,6 +438,7 @@ private:
   Piece at_;                          // of the one now is in: slices, columns, turn
   std::vector<PrintPicture::Piece> parts_;
   std::vector<TickSpan> near_;
+  ui::DragBox* tilt_;                 // "Tilt": slope()
   ui::Toggle* coming_;                // "Ahead": while it plays what comes next is there
   float ahead_ = 0.0f;                // … how much of it
   bool unfolds_ = false;              // … it comes or goes: the box moves
@@ -476,7 +485,6 @@ private:
   bool wall_ = false;                 // now is in the box
   turn::Lens view_;
   turn::Across across_;
-  std::array<float, kRows> perDb_;    // height a dB makes up at each row
 
   EqPlane plane_;                     // VS.25
   std::vector<doc::PaintBand> answers_;  // the dynamic bands in it

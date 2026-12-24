@@ -127,8 +127,12 @@ struct Turning : vtest::Stage {
   }
 };
 
-// How much of the scale's height a dB is at a row.
-double perDb(uint32_t r) { return 1.0 / static_cast<double>(kPeakDb - floorDbAt(dsp::sourceRowHz(static_cast<float>(r) + 0.5f))); }
+// Where a height is with so many dB more, and how many dB of height two are apart.
+double movedBy(uint32_t r, float height, double db) {
+  static const RowHeights kLaw;
+  return static_cast<double>(kLaw.moved(r, height, static_cast<float>(db)));
+}
+double apartDb(double a, double b) { return std::fabs(a - b) / static_cast<double>(kHeightPerDb); }
 
 // The song's sound in bars [a, b) as visualizer_stage.h song() places its instruments (its tracks, not its groups).
 vtest::Sound mixOf(int a, int b) {
@@ -318,10 +322,11 @@ TEST_CASE("VS.11 3D view: what the master's dynamic band does is in the levels o
       const double hz = static_cast<double>(dsp::sourceRowHz(static_cast<float>(r) + 0.5f));
       std::complex<double> h = 1.0;
       timesBandAt(eq.bands[0], 0.0, s.ctx.sampleRate() * eq.oversample, std::span(&hz, 1), &h);
-      const double want = static_cast<double>(before[r]) + 20.0 * std::log10(std::abs(1.0 + share * (h - 1.0))) * perDb(r);
-      if (before[r] <= 0.0f || want < 0.02) continue;
+      if (before[r] <= 0.0f) continue;
+      const double want = movedBy(r, before[r], 20.0 * std::log10(std::abs(1.0 + share * (h - 1.0))));
+      if (want < 0.02) continue;
       ++looked;
-      worst = std::max(worst, std::fabs(static_cast<double>(after[r]) - want) / perDb(r));
+      worst = std::max(worst, apartDb(static_cast<double>(after[r]), want));
     }
     MESSAGE(db << " dB: " << looked << " rows, at most " << worst << " dB from the band that is heard");
     CHECK(looked > 100);
@@ -371,9 +376,10 @@ TEST_CASE("VS.11 3D view: what the master's dynamic band does is in the levels o
                  std::fabs(x->first - std::fabs(db)) < 0.05)
           off = std::max(off, static_cast<double>(std::fabs(x->second - strong)));
       }
-      const double want = static_cast<double>(without[r]) + db * perDb(r);
-      if (without[r] <= 0.0f || want < 0.02) continue;
-      ++looked, worst = std::max(worst, std::fabs(static_cast<double>(with[r]) - want) / perDb(r));
+      if (without[r] <= 0.0f) continue;
+      const double want = movedBy(r, without[r], db);
+      if (want < 0.02) continue;
+      ++looked, worst = std::max(worst, apartDb(static_cast<double>(with[r]), want));
     }
     MESSAGE("Mix " << mix << ": " << looked << " rows, at most " << worst << " dB from the EQ; its colour at most " << off << " off");
     CHECK(looked > 100);

@@ -1087,6 +1087,7 @@ TEST_CASE("visualizer plane: seen from low down its far part lies behind the rid
   s.ctx.setStartMarker(12 * kBar);
   s.alone("Pad");
   s.hold(PlotMode::EqBrush);
+  s.turn().setSlope(4.5f);
   for (const double hz : {160.0, 500.0}) stroke(s, 8.2, 11.8, hz, 23.0, true);  // (the land in front as high as it gets)
   s.hold(PlotMode::EqBrush);
   s.to("turned");

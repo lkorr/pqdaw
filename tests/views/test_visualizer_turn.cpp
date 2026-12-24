@@ -1568,19 +1568,23 @@ TEST_CASE("visualizer turn: a cut is a valley, a boost a ridge, in the terrain a
   s.show(4, 12);
   s.alone("Pad");
   s.to("turned");
-  const auto r = static_cast<size_t>(dsp::sourceRowOf(1000.0f));
-  const uint16_t before = s.turn().nowHeights()[r];
-  REQUIRE(before > 8000);
-  REQUIRE(s.bell("Pad", 1000.0, -12.0).valid());
+  // The loudest row around 1 kHz: with 12 dB less there is still sound in it.
+  const auto h = s.turn().nowHeights();
+  const auto of = [](float hz) { return static_cast<std::ptrdiff_t>(dsp::sourceRowOf(hz)); };
+  const auto r = static_cast<uint32_t>(std::max_element(h.begin() + of(700.0f), h.begin() + of(1400.0f)) - h.begin());
+  const double hz = static_cast<double>(dsp::sourceRowHz(static_cast<float>(r) + 0.5f));
+  const uint16_t before = h[r];
+  const RowHeights law(s.turn().slope());
+  REQUIRE(law.moved(r, static_cast<float>(before) / 65535.0f, -12.0f) > 0.02f);
+  REQUIRE(s.bell("Pad", hz, -12.0).valid());
   s.settle(0.1);
   const uint16_t cut = s.turn().nowHeights()[r];
   CHECK(cut < before);
   // As far down as 12 dB are, on the scale the heights have.
-  const float hz = dsp::sourceRowHz(static_cast<float>(r) + 0.5f);
-  CHECK(static_cast<double>(before - cut) / 65535.0 == doctest::Approx(12.0 / static_cast<double>(kPeakDb - floorDbAt(hz))).epsilon(0.1));
+  CHECK(static_cast<double>(cut) / 65535.0 == doctest::Approx(static_cast<double>(law.moved(r, static_cast<float>(before) / 65535.0f, -12.0f))).epsilon(0.02).scale(1.0));
   s.ctx.setStartMarker(9 * kBar);
   s.settle();
-  REQUIRE(s.bell("Pad", 1000.0, 18.0).valid());
+  REQUIRE(s.bell("Pad", hz, 18.0).valid());
   s.settle(0.1);
   CHECK(s.turn().nowHeights()[r] > 0);
 }
@@ -1609,15 +1613,62 @@ TEST_CASE("visualizer turn: with everything shown it is the master's EQ, once fo
   power.fill(1.0f);
   timesBand(eq->bands[0], 0.0, s.ctx.sampleRate() * eq->oversample, power.data());
   int looked = 0;
+  const RowHeights law(s.turn().slope());
   for (uint32_t r = 0; r < kRows; ++r) {
-    const double db = 10.0 * std::log10(static_cast<double>(power[r])), per = static_cast<double>(kPeakDb - floorDbAt(dsp::sourceRowHz(static_cast<float>(r) + 0.5f)));
-    const double want = static_cast<double>(before[r]) / 65535.0 + db / per;
-    if (before[r] == 0 || want < 0.02) continue;
+    if (before[r] == 0) continue;
+    const double want = static_cast<double>(law.moved(r, static_cast<float>(before[r]) / 65535.0f, 10.0f * std::log10(power[r])));
+    if (want < 0.02) continue;
     ++looked;
     CAPTURE(r);
     CHECK(static_cast<double>(after[r]) / 65535.0 == doctest::Approx(want).epsilon(0.02).scale(1.0));
   }
   CHECK(looked > 30);
+}
+
+TEST_CASE("visualizer turn: from the front a sound stands where the dB scale says, at every frequency and tilt") {
+  Turned s;
+  (void)s.track("Tones", 0x8499F0u, doc::TrackKind::Audio);
+  vtest::print(s.port.store, s.port.list.back().source, 1, "Tones", 0.0, 64.0);
+  s.ctx.setStartMarker(8 * kBar);
+  s.show(4, 12);
+  s.to("front");
+  s.settle();
+  const auto rowAt = [](double hz) { return static_cast<uint32_t>(dsp::sourceRowOf(static_cast<float>(hz))); };
+  const auto* box = dynamic_cast<const DragBox*>(s.turn().find("tilt"));
+  REQUIRE(box != nullptr);
+  CHECK(box->valueText() == "Tilt 1.5");
+  for (const float slope : {0.0f, 1.5f, 3.0f, 4.5f}) {
+    CAPTURE(slope);
+    s.turn().setSlope(slope);
+    s.settle(1.0);
+    const Image img = s.picture();
+    const IRect pane = s.turn().rect();
+    const RowHeights& law = s.w->print().picture().high();
+    for (const double hz : {100.0, 1000.0, 10000.0}) {
+      CAPTURE(hz);
+      // The tone is a row or two wide: its power is what these hold.
+      double power = 0.0;
+      uint32_t top = rowAt(hz) - 3;
+      for (uint32_t r = rowAt(hz) - 3; r <= rowAt(hz) + 3; ++r) {
+        const uint16_t h = s.turn().nowHeights()[r];
+        if (h > s.turn().nowHeights()[top]) top = r;
+        if (h != 0) power += std::pow(10.0, 0.1 * static_cast<double>(law.levelDb(r, static_cast<float>(h) / 65535.0f)));
+      }
+      CHECK(10.0 * std::log10(power) == doctest::Approx(-30.0).epsilon(0.03));
+      // The scale's line for that level passes through the curve's tip.
+      const double tip = static_cast<double>(law.levelDb(top, static_cast<float>(s.turn().nowHeights()[top]) / 65535.0f));
+      const float at = s.turn().placeOfLevel(static_cast<double>(dsp::sourceRowHz(static_cast<float>(top) + 0.5f)), tip).y;
+      const float want = s.turn().projector()(0.0f, turn::kHeight * (2.0f * static_cast<float>(s.turn().nowHeights()[top]) / 65535.0f - 1.0f), 1.0f).y;
+      CHECK(std::fabs(at - want) < 0.6f);
+      // … and so does what is drawn, however narrow the tone is and wherever the curve's points lie.
+      const auto x = static_cast<uint32_t>(std::lround(s.turn().projector()(s.turn().across().at(static_cast<double>(top) + 0.5), 0.0f, 1.0f).x));
+      int32_t drawn = pane.bottom();
+      for (int32_t y = pane.y; y < pane.bottom() && drawn == pane.bottom(); ++y)
+        for (uint32_t c = x - 3; c <= x + 3; ++c)
+          if (img.pixel(c, static_cast<uint32_t>(y))[2] > 200) drawn = y;
+      CHECK(std::fabs(static_cast<float>(drawn) - want) < 3.0f);
+    }
+  }
 }
 
 TEST_CASE("visualizer turn: what is highlighted is lit, the rest is dark") {
@@ -2073,7 +2124,8 @@ TEST_CASE("visualizer turn: what was printed while the application was minimised
   s.alone("Pad");
   s.to("front");
   const auto r = static_cast<size_t>(dsp::sourceRowOf(1000.0f));
-  REQUIRE(s.turn().nowHeights()[r] > 8000);
+  const uint16_t was = s.turn().nowHeights()[r];
+  REQUIRE(was > 4000);
   s.d.tree().setPresented(false);
   s.d.advance(0.1);
   dsp::SourceColumn none;
@@ -2086,7 +2138,7 @@ TEST_CASE("visualizer turn: what was printed while the application was minimised
   s.d.advance(0.5);
   s.d.tree().setPresented(true);
   s.settle();
-  CHECK(s.turn().nowHeights()[r] < 4000);
+  CHECK(s.turn().nowHeights()[r] < was / 2);
 }
 
 TEST_CASE("visualizer turn: from the front it is drawn in a way of its own, and looks as it does a hair beside it") {

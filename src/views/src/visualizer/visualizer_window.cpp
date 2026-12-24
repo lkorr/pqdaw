@@ -119,6 +119,8 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
   turn().setHighlight(&readout_->tool(HighlightReadout::On::Song));
   turn().setMotion(&bands_);
   turn().setPlaneOn(plane_->on());
+  turn().setSlope(ctx.viewPrefs().visualizerTilt);
+  turn().onSlope = [this] { remember(); };
   turn().handDb = [this] { return print_->tool() != nullptr ? tools_->settings().strength : 0.0; };
   turn().setMode(ctx.viewPrefs().visualizerTurn, false);
   turn().onMode = [this] {
@@ -788,7 +790,7 @@ void VisualizerWindow::remember() {
   p.visualizerTurn = turn().mode();
   p.visualizerSummed = soundToggle(Sound::Summed).on(), p.visualizerAfter = soundToggle(Sound::After).on(), p.visualizerCancelled = soundToggle(Sound::Marks).on();
   p.visualizerMarks = marks_->on() ? look_ : MarkLook::Off, p.visualizerMarkLook = look_, p.visualizerMarkLines = markLines_;
-  p.visualizerPlane = plane_->on(), p.visualizerAhead = turn().ahead(), p.visualizerFollow = follow_->on(), p.visualizerMixer = mixer_->on();
+  p.visualizerPlane = plane_->on(), p.visualizerAhead = turn().ahead(), p.visualizerTilt = turn().slope(), p.visualizerFollow = follow_->on(), p.visualizerMixer = mixer_->on();
   p.visualizerResponse = stereo_->response();
   p.visualizerFindRegion = tools_->finding().region, p.visualizerFindSize = static_cast<uint8_t>(tools_->finding().size);
   if (tools_->mode() != PlotMode::EqBrush)  // (the brush has its own in the strip)

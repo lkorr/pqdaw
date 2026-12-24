@@ -187,6 +187,9 @@ public:
   // ---- VS.10: the turned view ----
   // From now on heights() of what is composed. What was composed without them is composed again as after an edit.
   void keepHeights(bool on);
+  // VS.43: another tilt of them. The columns' heights are made again as after an edit, spread over frames; nothing is analysed or read anew.
+  void setSlope(float slope);
+  const RowHeights& high() const noexcept { return by_; }
   // Of column `node` (columnTicks() each), kRows of them, 0 … 65535; null: not composed yet.
   const uint16_t* heights(int64_t node) const noexcept {
     return !ring_.empty() && at(node).node == node && at(node).high ? heights_.data() + slotOf(node) * kRows : nullptr;
@@ -384,6 +387,7 @@ private:
   SumMixer mixer_;
   std::vector<SumMixer::Part> sumParts_;
   AlignedBuffer<float> chained_;       // chainGain's; its ratio; the ratio of the sum
+  RowHeights by_;
   AlignedBuffer<uint8_t> marks_;       // of the ring's columns, kRows each (SumMixer::lost), while they are wanted
   std::array<uint8_t, kRows> lost_{};  // of the coarse column lostAt_, for the columns composed together
   int64_t lostAt_ = INT64_MIN;

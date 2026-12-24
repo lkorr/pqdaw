@@ -1547,6 +1547,13 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   the plane has not). Where the land is seen through the raised front edge the pointer is on the land, but for a strip along the curve. A slot of the terrain's ring is one line of 384 gains, worked out and uploaded once until the EQ is
   another one there. Over a loop's seams and over what comes (Ahead) it is laid in the land's own stretches (`EqPlane::Part`), in the same
   slots, and is as see-through before now as the land is there.
+- **Tilt (VS.43: `RowHeights`, print_compose.h)**: the heights of 3D and Front (`PrintPicture::high()`) have a law of their own, apart from the
+  picture's brightness: a dB is as high in every row, tilted by a slope in an analyzer's dB an octave (3: pink noise is level, and a tone is as
+  high at every frequency) about `kPivotHz`, with a soft shoulder over full scale, so a loud low keeps its peak. Where the picture is black
+  there is no height. Flat, the stereo image and the land's colours don't know it. What moves a height (an edit, dynamics) goes there and back
+  by the same law (`moved`), readouts have the sound's own level (`levelDb`), and Front's scale at the left is `placeOfLevel`. A view setting
+  (`ViewPrefs::visualizerTilt`), one of the view's undo steps. A new one is 3 KB of tables and the columns composed again, spread over frames as
+  for a colour; nothing is analysed again.
 - **The window's buttons (`VisualizerWindow::arrangeBody`, `ToolStrip::fitOf`)** go by the width alone, never by the tool in hand:
   what is seen, and which sound, in the top row; Marks, EQ Plane and Flat | 3D | Front at the right end of the tools' row, which the strip
   leaves free (`keepFree`); too narrow for all of these, EQ Plane goes to the sounds. The tools' controls are beside them where all fit

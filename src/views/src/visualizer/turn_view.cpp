@@ -155,7 +155,17 @@ TurnView::TurnView(ViewContext& ctx, VisualizerPort& port, PrintPane& pane, Prin
     wake(), changed();
   };
   coming_->setVisible(false);
-  for (uint32_t r = 0; r < kRows; ++r) perDb_[r] = 1.0f / (kPeakDb - floorDbAt(dsp::sourceRowHz(static_cast<float>(r) + 0.5f)));
+  ValueSpec tilt;
+  tilt.min = kLeastSlope, tilt.max = kMostSlope, tilt.def = kSlope, tilt.step = 0.5, tilt.dragPixels = 180.0, tilt.decimals = 1, tilt.unit = "dB/oct";
+  tilt_ = &add<DragBox>("tilt", tilt);
+  tilt_->setInfo("Tilt", "3 shows pink noise and equally loud tones level; lower numbers let the highs stand lower.");
+  tilt_->formatter = [](double v) {
+    char text[24];
+    return std::string(text, static_cast<size_t>(std::max(0, std::snprintf(text, sizeof text, "Tilt %.1f", v == 0.0 ? 0.0 : v))));
+  };
+  tilt_->setSpec(tilt);  // (its text, by the formatter)
+  tilt_->onChange = [this](double v) { setSlope(static_cast<float>(v)); };
+  tilt_->setVisible(false);
   setVisible(false);
 }
 
@@ -165,6 +175,7 @@ TurnView::~TurnView() = default;
 
 void TurnView::setModeNow(TurnMode m) {
   coming_->setVisible(m == TurnMode::Turned);  // (from the front there is no time to be seen)
+  tilt_->setVisible(m != TurnMode::Flat);
   if (m == TurnMode::Front && pane_.highlight_ != nullptr) pane_.highlight_->leave();  // (it has no hand there)
   if (std::exchange(mode_, m) != m && onMode) onMode();
 }
@@ -172,6 +183,8 @@ void TurnView::setModeNow(TurnMode m) {
 void TurnView::arrange(LayoutPass& pass) {
   const int32_t gap = pass.px(8.0f), w = pass.px(44.0f);
   pass.place(*coming_, {rect().right() - gap - w, rect().y + gap, w, pass.px(18.0f)});
+  const int32_t wide = pass.px(56.0f);
+  pass.place(*tilt_, {rect().right() - gap - w - pass.px(3.0f) - wide, rect().y + gap, wide, pass.px(18.0f)});  // (the same place in Front)
 }
 
 void TurnView::setMode(TurnMode m, bool turning) {
@@ -702,7 +715,7 @@ uint32_t TurnView::slice(int64_t n, float* out, Coat& coat) const {
   const bool pushed = movesAt(middle, moves) && pushOf(moves, middle, db.data(), &coat);
   if (pushed && edited_.together)
     for (uint32_t r = 0; r < kRows; ++r)
-      if (out[r] > 0.0f) out[r] = std::clamp(out[r] + db[r] * perDb_[r], 0.0f, 1.0f);
+      if (out[r] > 0.0f) out[r] = picture_.high().moved(r, out[r], db[r]);
   const double half = 0.5 * column_ * static_cast<double>(per_);
   veil(coat, pushed ? db.data() : nullptr, middle - half, middle + half);
   return moves.key();
@@ -849,7 +862,7 @@ void TurnView::readNow(float dt) {
   Moves moves;
   pushed_ = movesNow(moves) && pushOf(moves, now_, db.data(), &coat);
   const auto moved = [&](std::span<const float> h, float* out, float way) {
-    for (uint32_t r = 0; r < kRows; ++r) out[r] = h[r] > 0.0f && way != 0.0f ? std::clamp(h[r] + way * db[r] * perDb_[r], 0.0f, 1.0f) : h[r];
+    for (uint32_t r = 0; r < kRows; ++r) out[r] = h[r] > 0.0f && way != 0.0f ? picture_.high().moved(r, h[r], way * db[r]) : h[r];
   };
   const float down = pushed_ && edited_.together ? 1.0f : 0.0f;
   batch_.assign((1 + curveOf_.size() + (pushed_ ? 1 : 0)) * kTerrainCols, 0.0f);
@@ -1525,6 +1538,7 @@ void TurnView::paint(PaintContext& ctx) {
                           [&](double hz) { return (view_(across_.at(rowOfHz(hz)), 0.0f, 1.0f).x - left) / unit; });
     if (stands_) panel::paintDbRules(p, *th, wide, plane_.axis(), yOfDb);
     dl.fadeSince(from, facingAll);
+    paintLevels(ctx, facingAll, false);
   }
   const auto strong = [](float k) { return static_cast<uint32_t>(std::lround(255.0f * k)); };
   if (beside_ == nullptr) {
@@ -1566,6 +1580,7 @@ void TurnView::paint(PaintContext& ctx) {
       panel::paintDbLabels(p, *th, wide, plane_.axis(), yOfDb);
       dl.fadeSince(from, facingAll);
     }
+    paintLevels(ctx, facingAll, true);
   }
   pane_.paintLift(ctx, rect());
   if (port_.prints().bytes() != 0) pane_.paintHint(ctx, rect());  // (nothing played at all: the floor alone)
@@ -1573,6 +1588,42 @@ void TurnView::paint(PaintContext& ctx) {
     paintPointerBox(ctx, pointerBox(*ctx.res.text, *ctx.res.uiFonts, ctx.scale, pointed_, *pointer_, rect(), ringBy_), pointed_);
   if (there) tellPlace();
   dl.popClip();
+}
+
+Vec2 TurnView::placeOfLevel(double hz, double db) const noexcept {
+  const double row = rowOfHz(hz);
+  const auto r = static_cast<uint32_t>(std::clamp(row, 0.0, static_cast<double>(kRows - 1)));
+  const float h = picture_.high().heightOf(r, static_cast<float>(db + pane_.liftDb()));
+  return view_(across_.at(row), turn::kHeight * (2.0f * h - 1.0f), 1.0f);
+}
+
+// Seen from the front: how loud the sound is, a few faint lines behind it with their dB at the left. A line is one level as it is drawn at each
+// frequency, so with a tilt it falls or rises; the EQ's own scale is the grid with its numbers at the right.
+void TurnView::paintLevels(PaintContext& ctx, float alpha, bool names) {
+  TextSystem* ts = ctx.res.text;
+  if (alpha <= 0.0f || (names && (ts == nullptr || ctx.res.uiFonts == nullptr))) return;
+  const float s = ctx.scale.factor, top = view_(0.0f, turn::kHeight, 1.0f).y, foot = view_(0.0f, -turn::kHeight, 1.0f).y;
+  constexpr int kParts = 32;
+  FacePainter p(ctx.dl, {{0.0f, 0.0f}, 1.0f});
+  for (const double db : kLevels) {
+    const auto at = [&](int k) { return placeOfLevel(hzOfRow(mix(static_cast<float>(across_.row0), static_cast<float>(across_.row1), static_cast<float>(k) / kParts)), db); };
+    Vec2 a = at(0);
+    if (names) {
+      // (At the left end; where the line begins on the ground, the picture being black there, as soon as it has come up.)
+      int k = 0;
+      while (a.y > foot - 6.0f * s && k < kParts) a = at(++k);
+      if (a.y < top + 8.0f * s || a.y > foot - 6.0f * s) continue;
+      char text[16];
+      const std::string_view name(text, static_cast<size_t>(std::max(0, std::snprintf(text, sizeof text, "\xE2\x88\x92%.0f dB", -db))));
+      ts->draw(ctx.dl, ctx.res.uiFonts->small, {std::round(a.x + 4.0f * s), std::round(a.y - 3.0f * s)}, name, rgba(198, 202, 212, static_cast<uint8_t>(std::lround(110.0f * alpha))));
+      continue;
+    }
+    for (int k = 1; k <= kParts; ++k) {
+      const Vec2 b = at(k);
+      if (std::max(a.y, b.y) < foot && std::min(a.y, b.y) > top) p.line(a, b, 1.0f * s, rgba(198, 202, 212, static_cast<uint8_t>(std::lround(26.0f * alpha))));
+      a = b;
+    }
+  }
 }
 
 // The names of the frequencies along the front edge of the floor, the bars' along the side that is seen.
@@ -1767,7 +1818,7 @@ void TurnView::readPointer() {
       else if (h > second.first) second = {h, i};
     }
     const bool summed = picture_.summed();
-    const auto dbOf = [&](float h) { return floorDbAt(hz) + h / perDb_[r] - kTiltDb * std::log2(hz / 1000.0f) - static_cast<float>(pane_.liftDb()); };  // (as loud as it is)
+    const auto dbOf = [&](float h) { return picture_.high().levelDb(static_cast<uint32_t>(r), h) - static_cast<float>(pane_.liftDb()); };  // (as loud as it is)
     const auto tell = [&](const std::pair<float, size_t>& x, Rgba ink) {
       PointerLine l;
       const PrintPicture::Source& src = sources[x.second];
@@ -2736,6 +2787,16 @@ void TurnView::goTo(const Place& to) {
   about_ = to.about, moved_ = to.moved;
   wake();
   changed();
+}
+
+void TurnView::setSlope(float slope) {
+  slope = std::clamp(slope, kLeastSlope, kMostSlope);
+  if (slope == this->slope()) return;
+  picture_.setSlope(slope);
+  tilt_->setValue(static_cast<double>(slope));
+  if (onSlope) onSlope();
+  pane_.markDirty();
+  wake(), changed();
 }
 
 void TurnView::setAhead(bool on) {
