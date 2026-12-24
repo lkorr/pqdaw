@@ -463,6 +463,19 @@ public:
   bool isInstrumentGroup(doc::DeviceId d) const;
   const std::vector<doc::RackInfo>& racks(doc::TrackId track) const;
   const doc::RackInfo* rackOfChain(doc::DeviceId d) const;
+  // The control (`device`, `param`) as a rack's macro drives it (null: none does): the mapping's cable, the rack and the macro.
+  // One table for all panels, found by device and param. It holds ids only (no pointer into a document) and is made again when
+  // a cable is plugged elsewhere (wireEnds) or a rack's blocks change (doc::sameRackBlocks), not at each step of a drag; the
+  // range is read from the document (the control's own position, plus the cable's amount). Valid until the document changes.
+  struct MacroMapping {
+    doc::DeviceId device;
+    std::string param;
+    doc::WireId wire;
+    doc::DeviceId rack, block;  // the rack's id, the macro's value block
+    uint32_t macro = 0;         // its slot, from 0
+  };
+  const MacroMapping* macroMapping(doc::DeviceId device, std::string_view param) const;
+  uint64_t macroTables() const noexcept;  // how often it was made (tests)
 
   // Document change notifications (StoreEvent: Dispatch / Undo / Redo / Gesture* / Reset). The context's own
   // listener runs first, so dirty() and the transport loop are current when views are called.

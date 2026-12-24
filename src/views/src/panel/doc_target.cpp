@@ -15,7 +15,7 @@
 //   curve     ops::setParamCurve inside the gesture (no compile within the curve's class).
 //   macro     (GU.13, the old device panel's T4.8) a control a rack's macro drives (a Travel wire from the macro's value
 //             block) shows where the macro puts it and, edited, turns the macro (the inverse of the mapping); the mapped
-//             controls are indexed once per snapshot (a scan of the wires; racks resolved for macro wires only).
+//             controls are found in the context's one table (ViewContext::macroMapping), whatever number of panels asks.
 //   shown     (GU.13) the host's per-control overrides: a live modulation ring, a position shown instead of the stored
 //             one (an automated control at the playhead).
 //   strokes   a painted EQ band's controls show what its strokes do at the playhead (shown, above; what they are where the band
@@ -169,7 +169,7 @@ public:
         // FD.11 / FD.12: on a lane's page the lane's own position (All + its spread + its offset, clamped: lanes.h
         // "Lane tabs").
         if (lane_ && lanes(b, d)) return doc::lanePosition(d, *lane_, devices::storedPosition(r.param, d), spreadLanes(d));
-        if (const Mapped* m = mapped(b)) return std::clamp(m->min + (m->max - m->min) * played(*ctx_.doc(), m->block, 0), 0.0, 1.0);
+        if (const std::optional<Mapped> m = mapped(b)) return std::clamp(m->min + (m->max - m->min) * played(m->block, 0), 0.0, 1.0);
         return devices::storedPosition(r.param, d);
       case How::MetaParam:  // SW.P2: of the device object it was resolved from (immutable: a new value is a new object)
         if (!r.metaPosValid) r.metaPos = doc::metaParamPosition(d, b.meta, *r.type, r.index), r.metaPosValid = true;
@@ -788,47 +788,40 @@ private:
     doc::Binding b;
     double position = 0.0;
   };
-  // A control a rack's macro drives: the mapping's range and the macro's value block. Indexed once per wire list (a
-  // persistent document: the same object until a wire changes; a macro's value is read when asked).
+  // A control a rack's macro drives: the mapping's range as the document has it now, the rack and the macro's value block.
   struct Mapped {
-    doc::DeviceId device;
-    std::string param;
     doc::DeviceId rack, block;
     uint32_t macro = 0;
     double min = 0.0, max = 1.0;
   };
-  const Mapped* mapped(const doc::Binding& b) const {
-    if (b.kind != doc::BindingKind::Control || !b.meta.empty()) return nullptr;
-    const doc::Snapshot& s = ctx_.doc();
-    if (!s) return nullptr;
-    if (const doc::WireList* wl = &doc::wiresOf(*s); wl != mappedOf_) {
-      mappedOf_ = wl;
-      mappedSnap_ = s;  // (holds the wire list)
-      mapped_.clear();
-      for (const doc::Wire& w : *wl) {
-        if (w.toMixer() || w.param.empty() || !w.depth() || w.fromNoteSource()) continue;
-        const doc::Device* m = doc::findDevice(*s, w.from).device;
-        if (m == nullptr || !doc::isValueDevice(*m) || m->setting(doc::kMacroSetting) == nullptr) continue;
-        const std::optional<doc::RackInfo> r = doc::rackOf(*s, w.from);
-        if (!r) continue;
-        for (const doc::RackMapping& x : r->mappings)
-          if (x.wire == w.id) mapped_.push_back({w.to, w.param, r->id, w.from, x.macro, x.min, x.max});
-      }
-    }
-    for (const Mapped& m : mapped_)
-      if (m.device == b.device && m.param == b.name) return &m;
-    return nullptr;
+  const ViewContext::MacroMapping* mapping(const doc::Binding& b) const {
+    return b.kind == doc::BindingKind::Control && b.meta.empty() ? ctx_.macroMapping(b.device, b.name) : nullptr;
+  }
+  std::optional<Mapped> mapped(const doc::Binding& b) const {
+    const ViewContext::MacroMapping* m = mapping(b);
+    if (m == nullptr) return std::nullopt;
+    const doc::Device* d = blockAt(m->device);
+    const doc::DeviceValue* own = d != nullptr ? d->param(m->param) : nullptr;
+    const doc::Wire* w = doc::findWire(*ctx_.doc(), m->wire);
+    const double min = own != nullptr ? own->value : 0.0;  // (racks.h "macros": a RackMapping's min and max)
+    return Mapped{m->rack, m->block, m->macro, min, min + (w != nullptr ? w->amount : 0.0)};
+  }
+  // Block `id` of the current document: one of the panel's track, else any.
+  const doc::Device* blockAt(doc::DeviceId id) const {
+    sync();
+    const doc::Device* d = device(id);
+    return d != nullptr ? d : ctx_.findDevice(id).device;
   }
   // A value block's knob position as played: its own plus what Depth wires (an outer rack's macro) add.
-  static double played(const doc::Project& p, doc::DeviceId block, uint32_t depth) {
-    const doc::Device* d = doc::findDevice(p, block).device;
+  double played(doc::DeviceId block, uint32_t depth) const {
+    const doc::Device* d = blockAt(block);
     if (d == nullptr) return 0.0;
     const doc::DeviceValue* v = d->param(doc::kValueParam);
     double pos = v != nullptr ? v->value : 0.0;
-    if (depth < 16)
-      for (const doc::Wire& w : doc::wiresOf(p))
+    if (depth < 16 && ctx_.wireInto(block, doc::kValueParam))  // (most macros have no cable: no walk then)
+      for (const doc::Wire& w : doc::wiresOf(*ctx_.doc()))
         if (!w.toMixer() && w.to == block && w.param == doc::kValueParam && w.depth() && !w.fromNoteSource()) {
-          const double x = played(p, w.from, depth + 1);  // (a value block's 0 … 1: MD.1's normalisation)
+          const double x = played(w.from, depth + 1);  // (a value block's 0 … 1: MD.1's normalisation)
           pos += w.amount * (w.bipolar ? 2.0 * x - 1.0 : x);
         }
     return std::clamp(pos, 0.0, 1.0);
@@ -846,7 +839,7 @@ private:
       seen_ = s;
       devs_.clear();
       list_ = nullptr;
-      const doc::DeviceLoc l = s ? doc::findDevice(*s, group_) : doc::DeviceLoc{};
+      const doc::DeviceLoc l = ctx_.findDevice(group_);  // (indexed: a circuit asks for thousands of panels)
       if (l.track != nullptr) {
         list_ = &l.track->devices;  // (the snapshot is held: seen_)
         for (const doc::DevicePtr& d : l.track->devices) devs_.emplace(d->id.value, &d);
@@ -886,7 +879,7 @@ private:
   std::optional<LaneControl> laneControl(const doc::Binding& b, const Resolved& r) const {
     if (r.device == nullptr) return std::nullopt;
     const doc::Device& d = *r.device;
-    if (r.how == How::Param && lanes(b, d) && mapped(b) == nullptr)
+    if (r.how == How::Param && lanes(b, d) && mapping(b) == nullptr)
       return LaneControl{d.params, doc::kValueParam, devices::storedPosition(r.param, d), false};
     if (r.how == How::MetaData && b.meta.empty() && doc::isMetaDevice(d)) {
       const doc::MetaInstance* m = d.metaAt("");
@@ -1215,7 +1208,7 @@ private:
                                              : doc::ops::setBandDynamic(p, ctx_.store().ids(), band->group, v >= 0.5);
         }
     }
-    if (const Mapped* m = mapped(b)) {  // the macro turns (the inverse of its mapping)
+    if (const std::optional<Mapped> m = mapped(b)) {  // the macro turns (the inverse of its mapping)
       const double span = m->max - m->min;
       const double x = std::abs(span) < 1e-9 ? 0.0 : std::clamp((position - m->min) / span, 0.0, 1.0);
       return doc::ops::setMacroValue(p, m->rack, m->macro, x * doc::kMacroMax);
@@ -1304,9 +1297,6 @@ private:
   DepthEditor depth_{ctx_};                                           // MD.1: the depth gestures (MD.2: shared)
   bool usedResponses_ = false;                                        // bug-mod-ghost (release at the end)
   std::vector<std::pair<doc::Binding, double>> shown_;                // GU.13: positions shown instead of the stored
-  mutable const doc::WireList* mappedOf_ = nullptr;
-  mutable doc::Snapshot mappedSnap_;
-  mutable std::vector<Mapped> mapped_;
 
   FaceHost* faceHost_ = nullptr;  // the panel's (engineFace); it owns the panel and with it this target
   std::function<void()> wakeOf(Face* f) {

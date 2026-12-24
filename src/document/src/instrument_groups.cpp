@@ -186,7 +186,14 @@ const VoiceContext* VoiceContexts::of(DeviceId d) const noexcept {
   return blockOf(d);
 }
 
+namespace {
+thread_local uint64_t contextWalks = 0;  // voiceContextWalks()
+}  // namespace
+
+uint64_t voiceContextWalks() noexcept { return contextWalks; }
+
 VoiceContexts voiceContexts(const Project& p) {
+  ++contextWalks;
   VoiceContexts out;
   bool any = false;
   forEachTrack(p, [&](const Track& t, const Track*) {

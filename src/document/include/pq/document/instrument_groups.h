@@ -63,6 +63,8 @@ struct VoiceContexts {
 // Every voice context of `p` (active blocks of active... every track; a block of a deactivated track is listed too: the
 // lowering leaves its track out anyway). In track order (forEachTrack), each track's blocks in list order.
 VoiceContexts voiceContexts(const Project& p);
+// How often this thread has worked them out (voiceContexts; a walk of the whole project): tests count it.
+uint64_t voiceContextWalks() noexcept;
 
 // Whether what group `g` (of the device list `list`) holds, at any depth, follows the notes' gate: it plays whole notes on
 // its own (an instrument), not only their pitch (an oscillator's phase: a part of one).

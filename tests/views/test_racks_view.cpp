@@ -4,7 +4,8 @@
 // (a row, the empty list: a new chain), Ctrl+G, macro map mode (macro, then knob: one undo step; again: unmapped), a
 // macro drag (one step of Param changes on the macro's value block), a chain volume drag (its Mixer's Volume block), a
 // zone drag (a zone group made), the circuit showing the chains as parallel group capsules. Goldens: audio-rack,
-// instrument-rack.
+// instrument-rack. The macros' mappings are one table for all panels: asked by many of them, over drags and rack edits, and
+// by the circuit as it opens.
 
 #include <doctest/doctest.h>
 
@@ -16,6 +17,7 @@
 
 #include "../support/blocks.h"
 #include "pq/document/edit_devices.h"
+#include "pq/document/instrument_groups.h"
 #include "pq/document/edit_panels.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/main_path.h"
@@ -34,6 +36,7 @@
 #include "pq/views/circuit/circuit_viewer.h"
 #include "pq/views/device_chain/device_chain.h"
 #include "pq/views/panel/block_frame.h"
+#include "pq/views/panel/group_panel_face.h"
 #include "pq/views/fake_transport.h"
 #include "../../src/views/src/shell/shell_widgets.h"
 #include "pq/views/shell/shell.h"
@@ -937,4 +940,88 @@ TEST_CASE("rack view (AQ.6): a mapping's range changed by its cable's depth show
   CHECK(std::fabs(less - whole) > 0.1);
   REQUIRE(u.ctx.store().undo());
   CHECK(check() == doctest::Approx(whole));
+}
+
+// The macros' mappings are one table of the context: a panel made its own, with a walk for the racks per macro cable (a
+// song's circuit asks for thousands of panels: most of a minute).
+TEST_CASE("rack view: every panel finds a macro's control in one table, made again for cables and racks, not for a drag") {
+  Ui u;
+  const std::string value(doc::kValueParam);
+  u.run(doc::ops::mapMacro(*u.ctx.doc(), u.ctx.store().ids(), u.rack, 0, u.drive, value, 0.0));
+  const doc::Binding drive = doc::controlBinding(u.drive, value);
+  const auto shows = [&] {  // what a new panel shows, and what the rack says it is
+    const doc::RackInfo r = u.rackOf(u.rack);
+    REQUIRE(r.mappings.size() == 1);
+    const doc::RackMapping& m = r.mappings[0];
+    const double want = std::clamp(m.min + (m.max - m.min) * r.macros[m.macro].value / doc::kMacroMax, 0.0, 1.0);
+    const std::unique_ptr<panel::PanelTarget> t = panel::makeDocPanelTarget(u.ctx, u.sat, {});
+    CHECK(t->position(drive) == doctest::Approx(want).epsilon(1e-9));
+    return want;
+  };
+  const double low = shows();
+  const uint64_t tables = u.ctx.macroTables(), racks = doc::rackWalks(), contexts = doc::voiceContextWalks();
+  std::vector<std::unique_ptr<panel::PanelTarget>> panels;
+  for (int i = 0; i < 24; ++i) {
+    panels.push_back(panel::makeDocPanelTarget(u.ctx, i % 2 == 0 ? u.sat : u.util, {}));
+    (void)panels.back()->position(i % 2 == 0 ? drive : doc::controlBinding(test_blocks::member(*u.ctx.doc(), u.util, "Width"), value));
+  }
+  CHECK(u.ctx.macroTables() == tables);
+  CHECK(doc::rackWalks() == racks);
+  CHECK(doc::voiceContextWalks() == contexts);
+  // A macro's drag and a cable's depth: new documents, the same table, the new positions (panels made before them too).
+  for (const double x : {0.25, 0.5, 1.0}) {
+    u.run(doc::ops::setMacroValue(*u.ctx.doc(), u.rack, 0, x * doc::kMacroMax));
+    CHECK(panels[0]->position(drive) == doctest::Approx(shows()).epsilon(1e-9));
+  }
+  const double high = shows();
+  CHECK(high > low + 0.1);
+  u.run(doc::ops::setWireAmount(*u.ctx.doc(), u.rackOf(u.rack).mappings[0].wire, 0.25));
+  CHECK(shows() < high - 0.1);
+  CHECK(u.ctx.macroTables() == tables);
+  // Unmapped: its own knob again; undone: the macro's. Each a new table.
+  const doc::WireId mapping = u.rackOf(u.rack).mappings[0].wire;
+  u.run(doc::ops::unmapMacro(*u.ctx.doc(), mapping));
+  (void)panels[0]->position(drive);
+  CHECK(u.ctx.macroMapping(u.drive, value) == nullptr);
+  CHECK(u.ctx.macroTables() == tables + 1);
+  REQUIRE(u.ctx.store().undo());
+  (void)shows();
+  REQUIRE(u.ctx.macroMapping(u.drive, value) != nullptr);
+  CHECK(u.ctx.macroMapping(u.drive, value)->wire == mapping);
+  CHECK(u.ctx.macroTables() == tables + 2);
+  // A rack changed without a cable changed: the macro's slot.
+  REQUIRE(u.ctx.store().dispatch(doc::SetDeviceSetting{u.rackOf(u.rack).macros[0].block, std::string(doc::kMacroSetting), 3.0}).ok());
+  (void)shows();
+  REQUIRE(u.ctx.macroMapping(u.drive, value) != nullptr);
+  CHECK(u.ctx.macroMapping(u.drive, value)->macro == 2);
+  CHECK(u.ctx.macroTables() == tables + 3);
+}
+
+TEST_CASE("rack view: the circuit, opened, looks for racks as often with six cables into panels as with one") {
+  std::vector<uint64_t> racks, contexts;
+  for (const int cables : {1, 6}) {
+    CAPTURE(cables);
+    Ui u;
+    u.run(doc::ops::mapMacro(*u.ctx.doc(), u.ctx.store().ids(), u.rack, 0, u.drive, std::string(doc::kValueParam)));
+    const doc::DeviceId lfo = test_blocks::addModule(u.ctx.store(), u.keys, "lfo", doc::ops::kOffPath);
+    for (int i = 0; i < 6; ++i) {  // (Width is shown while Mid/Side is off: its place asks for that control's position)
+      const doc::DeviceId util = test_blocks::addModule(u.ctx.store(), u.keys, "utility");
+      const doc::DeviceId width = test_blocks::member(*u.ctx.doc(), util, "Width");
+      REQUIRE(width.valid());
+      if (i < cables)
+        u.run(doc::ops::connectDepthWire(*u.ctx.doc(), u.ctx.store().ids(), lfo, std::string(doc::kMainPort), width, std::string(doc::kValueParam)));
+    }
+    u.d.tree().layoutNow();
+    project_patch::ProjectPatchView* v = findProjectPatch(*u.shell);
+    REQUIRE(v != nullptr);
+    REQUIRE_FALSE(v->shown());
+    const uint64_t r = doc::rackWalks(), c = doc::voiceContextWalks();
+    v->setShown(true, false);
+    u.d.tree().layoutNow();
+    racks.push_back(doc::rackWalks() - r);
+    contexts.push_back(doc::voiceContextWalks() - c);
+    CHECK(v->patch().nodeOf(lfo) != project_patch::kNone);
+  }
+  CHECK(racks[0] == racks[1]);
+  CHECK(contexts[0] == contexts[1]);
 }
