@@ -244,6 +244,7 @@ private:
   std::unique_ptr<EqLines> lines_;
   std::unique_ptr<EqBrushTool> brush_;
   ui::Toggle* turns_[3] = {};
+  ui::Toggle* plane_ = nullptr;      // VS.25
   ui::Toggle* marks_ = nullptr;
   EqChip* marksMenu_ = nullptr;      // … and how they look
   MarkLook look_ = MarkLook::Cloud;  // while they are on

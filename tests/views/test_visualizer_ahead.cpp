@@ -3,6 +3,7 @@
 //   the picture   several pieces of the song in one ring: each column as it is in a picture of its own, only what changed is made again
 //   a seam        no frame there differs more from the one before it than any other, with Ahead and without, in short loops and long ones
 //   what is where the land behind and before now, checked against the same bars played without a loop; empty where nothing was printed
+//   the plane     (eq_plane.h) goes along with all of that: it is what it is without a loop, ribs over the seams too, no jump there
 //   the hand      by real dispatch: a stroke and a highlight on what comes and over the seam, a line that stays on its side
 //   a highlight   that goes over the seam lies at the loop's end and at its beginning, and is measured there
 //   the switch    remembered; only in 3D; off: nothing before now
@@ -95,6 +96,29 @@ struct Rounds : Turned {
     return under && std::fabs(under->T - T) < 0.01f && std::fabs(under->F - F) < 0.01f ? std::optional(p) : std::nullopt;
   }
 };
+
+// An EQ that is another one at the end of bars 8 … 10 than at their beginning. `meets`: only between them, so that it is the same at both.
+void paintedOn(Rounds& s, bool meets = false) {
+  s.to("flat");
+  s.w->tools().setMode(PlotMode::EqBrush);
+  const auto stroke = [&](double from, double to, double hz, double db, bool boost) {
+    s.brushOf(db, 34.0, 0.5, boost);
+    s.d.down(s.flatAt(from * kB, hz));
+    for (int i = 1; i <= 16; ++i) s.d.move(s.flatAt((from + (to - from) * i / 16.0) * kB, hz));
+    s.d.up(s.flatAt(to * kB, hz));
+    s.landed();
+  };
+  if (meets) {
+    stroke(8.4, 8.9, 500.0, 9.0, true);
+    stroke(9.1, 9.6, 500.0, 12.0, false);
+  } else {
+    stroke(8.0, 8.7, 500.0, 9.0, true);
+    stroke(9.2, 10.0, 500.0, 12.0, false);
+    stroke(9.6, 10.5, 3000.0, 6.0, true);
+  }
+  s.w->tools().setMode(PlotMode::Find);
+  s.to("turned");
+}
 
 // Where the pointer has to go to take what was pressed at `p` so many bars on and so far across (Land::led).
 Vec2 beside(const Rounds& s, Vec2 p, double bars, float up) {
@@ -234,11 +258,13 @@ TEST_CASE("visualizer ahead: several pieces of the song in one ring are what eac
 
 // ---- a seam ----------------------------------------------------------------------------------------------------------------------
 
-static void roundASeam(bool ahead, double from, double to) {
+static void roundASeam(bool ahead, double from, double to, bool plane = false) {
   CAPTURE(ahead);
+  CAPTURE(plane);
   CAPTURE(to - from);
   Rounds s(700, 420);
-  s.open();
+  s.open(16.0, plane ? "Pad" : nullptr);
+  if (plane) paintedOn(s, true);  // (else the EQ is heard to jump there, and its curve does)
   s.loop(from, to);
   if (ahead) s.press("ahead");
   s.play(to - 1.0, 1.5 + (to - from < 4.0 ? 2.0 * (to - from) : 0.0));
@@ -247,11 +273,12 @@ static void roundASeam(bool ahead, double from, double to) {
   const auto across = [&] {
     Image was = *s.d.render();
     double usual = 0.0, there = 0.0;
-    uint64_t most = 0;
+    uint64_t most = 0, lines = 0;
+    CHECK(s.turn().stand().there == (plane ? 1.0f : 0.0f));
     const double room = s.turn().window().t1 - s.turn().window().now;
     for (int i = 0; i < 147; ++i) {
       const double song = s.at;
-      const uint64_t up = s.turn().terrain().slicesUploaded();
+      const uint64_t up = s.turn().terrain().slicesUploaded(), sheets = s.turn().terrain().sheetsUploaded();
       s.at += Rounds::kStep;
       const bool now = s.at >= to;
       if (now) s.at -= to - from;
@@ -263,15 +290,17 @@ static void roundASeam(bool ahead, double from, double to) {
       CHECK((s.at < song) == now);
       CHECK(s.turn().window().t1 - s.turn().window().now == doctest::Approx(room));
       most = std::max(most, s.turn().terrain().slicesUploaded() - up);
+      lines = std::max(lines, s.turn().terrain().sheetsUploaded() - sheets);
       was = std::move(is);
     }
-    return std::array{usual, there, static_cast<double>(most)};
+    return std::array{usual, there, static_cast<double>(most), static_cast<double>(lines)};
   };
-  const auto [usual, there, uploads] = across();
-  MESSAGE(std::string(ahead ? "Ahead, " : "") << to - from << " bars: a frame differs from the one before by up to " << usual << ", at the seam by " << there << "; at most " << uploads << " slices a frame");
+  const auto [usual, there, uploads, sheets] = across();
+  MESSAGE(std::string(ahead ? "Ahead, " : "") << to - from << " bars: a frame differs from the one before by up to " << usual << ", at the seam by " << there << "; at most " << uploads << " slices and " << sheets << " of the plane's lines a frame");
   CHECK(there > 0.0);
   CHECK(there <= 1.25 * usual);
   CHECK(uploads <= 12.0);  // (the wall's three, those that came and those that passed)
+  CHECK(sheets <= 4.0);    // (its front edge, and what is new)
   // Where the song jumps without a loop it is seen to go somewhere else.
   s.loop(0.0, 0.0);
   s.at = from + 0.25;
@@ -289,6 +318,12 @@ TEST_CASE("visualizer ahead: nothing in the land jumps where a loop goes round")
 TEST_CASE("visualizer ahead: nothing in the land jumps where a loop goes round, without it, and in a long one" * doctest::test_suite("slow")) {
   roundASeam(false, 8.0, 10.0);
   for (const bool ahead : {false, true}) roundASeam(ahead, 2.0, 13.0);
+}
+
+TEST_CASE("visualizer ahead: nor in the plane over it") { roundASeam(true, 8.0, 10.0, true); }
+TEST_CASE("visualizer ahead: nor in the plane over it, without it, and in a long one" * doctest::test_suite("slow")) {
+  roundASeam(false, 8.0, 10.0, true);
+  for (const bool ahead : {false, true}) roundASeam(ahead, 2.0, 13.0, true);
 }
 
 TEST_CASE("visualizer ahead: a playhead that is told a little late or a little early goes round as well") {
@@ -376,6 +411,116 @@ TEST_CASE("visualizer ahead: the land is what was played and what comes, in othe
   comparedToTheSong({{8.0, 11.0}, {7.0, 9.0}, {6.25, 13.75}}, {false, true});
 }
 
+// VS.25: the plane is what it is there without a loop, slice by slice; no part of the box is without one.
+TEST_CASE("visualizer ahead: the plane lies over what was played and over what comes, and goes on over the seams") {
+  Rounds plain;
+  plain.open(16.0, "Pad");
+  paintedOn(plain);
+  plain.play(13.0, 0.5);
+  const EqPlane& there = plain.turn().eqPlane();
+  for (const bool ahead : {true, false}) {
+    CAPTURE(ahead);
+    Rounds s;
+    s.open(16.0, "Pad");
+    paintedOn(s);
+    s.loop(8.0, 10.0);
+    if (ahead) s.press("ahead");
+    s.play(9.5, 0.5 + 2.0 + 1.3);
+    const EqPlane& plane = s.turn().eqPlane();
+    const TurnView::Window& w = s.turn().window();
+    const double each = plane.frame().each;
+    REQUIRE(each == there.frame().each);
+    REQUIRE(s.turn().stand().there == 1.0f);
+    CHECK(s.turn().stand().at == plain.turn().stand().at);
+    CHECK(s.turn().stand().perDb == plain.turn().stand().perDb);
+    CHECK((w.t1 - w.now) / (w.t1 - w.t0) == doctest::Approx(ahead ? 1.0 / 3.0 : 0.0));
+    double at = w.t0;
+    size_t seams = 0;
+    int compared = 0, high = 0, before = 0;
+    for (const EqPlane::Part& p : plane.frame().parts) {
+      CHECK(p.from == doctest::Approx(at).epsilon(1e-9));
+      at = p.to;
+      seams += &p != &plane.frame().parts.front() && p.by != (&p - 1)->by;
+      CHECK(p.by == s.turn().landTime().at(0.5 * (p.from + p.to)).by);
+      // Up to a slice of it is not whole at either end.
+      REQUIRE(p.last > p.first);
+      CHECK(p.box(static_cast<double>(p.first) * each) - p.from <= each * 1.001);
+      CHECK(p.to - p.box(static_cast<double>(p.last + 1) * each) <= each * 2.001);  // (before now: what has just been printed, too)
+      for (int64_t n = p.first; n <= p.last; ++n) {
+        const std::span<const float> is = plane.at(n, p.moved), was = there.at(n);
+        REQUIRE(!is.empty());
+        if (was.empty()) continue;  // (out of the box there)
+        CHECK(std::equal(is.begin(), is.end(), was.begin()));
+        ++compared;
+        if (std::any_of(is.begin(), is.end(), [](float db) { return std::fabs(db) > 5.0f; })) ++high, before += p.from >= w.now;
+      }
+    }
+    CHECK(at == doctest::Approx(ahead ? w.t1 : w.now).epsilon(1e-9));
+    CHECK(seams == (ahead ? 3 : 2));
+    CHECK(compared > 200);
+    CHECK(high > 50);
+    CHECK((before > 20) == ahead);
+    // A rib on every bar of the song (every half where there is room), wherever that lies; on a seam that of the loop's beginning. Before now they are as faint as the land.
+    std::vector<float> want;
+    REQUIRE(plane.spacing().bars == 1);
+    const double gap = plane.spacing().halves > 0.0f ? 0.5 * kB : kB;
+    s.turn().landTime().each(w.t0, ahead ? w.t1 : w.now, [&](const LandTime::Stretch& x) {
+      for (double k = std::ceil(x.song(x.from) / gap) * gap; k < x.song(x.to); k += gap) want.push_back(s.depth(x.box(k)));
+    });
+    const auto ribs = plane.ribs();
+    REQUIRE(ribs.size() == want.size());
+    size_t onSeam = 0;
+    for (size_t i = 0; i < ribs.size(); ++i) {
+      CHECK(ribs[i].T == doctest::Approx(want[i]).epsilon(1e-6).scale(1.0));
+      if (ribs[i].T > s.depth(w.now)) CHECK(ribs[i].refA <= 0.21f);
+      for (const EqPlane::Part& p : plane.frame().parts)
+        if (p.by != plane.frame().parts.front().by && s.depth(p.from) == ribs[i].T) {
+          CHECK(ribs[i].slotA == static_cast<float>(p.slot(p.first)));
+          ++onSeam;
+        }
+    }
+    CHECK(onSeam == seams);
+  }
+}
+
+TEST_CASE("visualizer ahead: what a dynamic band has just done is in the plane on either side of a seam, what comes is as it was") {
+  struct Pumping final : BandMotion {
+    uint64_t stamped = 1;
+    doc::DeviceId band;
+    double from = 0.0, to = 0.0;  // the song's ticks where it did it
+    size_t at(uint32_t, double tick, std::span<BandMove> out) const override {
+      out[0] = {band, tick >= from && tick < to ? -9.0f : 0.0f};
+      return band.valid() ? 1 : 0;
+    }
+    uint64_t stamp() const noexcept override { return stamped; }
+  } m;
+  Rounds s;
+  s.open(16.0, "Pad");
+  m.band = s.bell("Pad", 1000.0, -9.0, 1.5);
+  s.dynamic(s.w->target().track, m.band, -9.0);
+  s.turn().setMotion(&m);
+  s.loop(8.0, 10.0);
+  s.press("ahead");
+  s.play(9.5, 0.5 + 0.03);
+  const EqPlane& plane = s.turn().eqPlane();
+  const double each = plane.frame().each;
+  const auto deep = [&](double song) {  // in all the places where it lies: the least
+    float least = 0.0f;
+    int n = 0;
+    for (const EqPlane::Part& p : plane.frame().parts)
+      if (const auto k = static_cast<int64_t>(std::floor(song / each)); k >= p.first && k <= p.last)
+        if (const auto db = plane.at(k, p.moved); !db.empty()) least = std::min(least, *std::min_element(db.begin(), db.end())), ++n;
+    REQUIRE(n > 0);
+    return least;
+  };
+  CHECK(deep(9.98 * kB) == 0.0f);
+  m.from = 9.96 * kB, m.to = 10.0 * kB, ++m.stamped;  // it worked at the loop's end; that is told a little later
+  s.frames(1);
+  CHECK(deep(9.98 * kB) < -6.0f);
+  CHECK(deep(9.90 * kB) == 0.0f);
+  CHECK(deep(9.0 * kB) == 0.0f);
+}
+
 TEST_CASE("visualizer ahead: nothing is guessed: where nothing was printed is the floor; without a loop what an earlier pass has printed is there") {
   for (const bool loops : {true, false}) {
     CAPTURE(loops);
@@ -434,6 +579,14 @@ TEST_CASE("visualizer ahead: painted on what comes it is seen at once, and heard
   s.d.move(p), s.d.down(p);
   s.frames(24);
   const float under = high(bar + 0.1);  // (held)
+  const auto dent = [&] {  // of the plane there
+    const EqPlane& plane = s.turn().eqPlane();
+    const auto n = static_cast<int64_t>(std::floor((bar + 0.1) * kB / plane.frame().each));
+    for (const EqPlane::Part& p : plane.frame().parts)
+      if (p.from >= s.turn().window().now && n >= p.first && n <= p.last) return plane.at(n, p.moved)[dsp::sourceRowOf(static_cast<float>(hz)) * EqPlane::kCells / dsp::SourceColumn::kRows];
+    return 0.0f;
+  };
+  CHECK(dent() < -6.0f);
   s.d.up(p);
   s.landed();
   s.frames(1);

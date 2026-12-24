@@ -1451,9 +1451,20 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   of the dB, lines that each view draws itself. Found from `PaintEq` alone (`SourceEqs::marked`, of every source that is seen and of the
   group or master it goes into, whether what they do is known or not); nothing is stored. The land wears them as a coat too. A dynamic
   band is hollow and filled from its middle outwards as far as `BandMotion::heard` says it worked as it is now: to its outline when it did all of its Gain.
+- **The EQ's plane (VS.25: `eq_plane.h`)**: in 3D the EQ of the front edge as a second surface over the land, in the land's box: as high as
+  its gain in dB at each frequency and time (`plane::gainOf`: that one EQ of the track's; dynamic bands as far as `BandMotion` knows what
+  they did). Its front edge is the EQ's curve with its nodes (`plane::Stand`: where 0 dB is, how much H a dB), so `place`, `onPlane` and a
+  drag go by the same numbers as the surface. The scale is the least of ±6, 12, 24 dB that holds what is in the window; no hand sees it, nor
+  the room the plane takes from the land (`projector`'s `top`), change under it; in a low pane, whose ridges are low, it is deeper
+  (`plane::deeperIn`). The plane is there while its EQ does something anywhere in the song or a paint tool is in hand; towards Flat it settles
+  onto the land, in Front it is the curve. Marks lie on the land under it as they do without it (they are also those of the other EQs, which
+  the plane has not). Where the land is seen through the raised front edge the pointer is on the land, but for a strip along the curve. A slot of the terrain's ring is one line of 384 gains, worked out and uploaded once until the EQ is
+  another one there. Over a loop's seams and over what comes (Ahead) it is laid in the land's own stretches (`EqPlane::Part`), in the same
+  slots, and is as see-through before now as the land is there.
 - **The window's buttons (`VisualizerWindow::arrangeBody`, `ToolStrip::fitOf`)** go by the width alone, never by the tool in hand:
-  what is seen, and which sound, in the top row; Marks and Flat | 3D | Front at the right end of the tools' row, which the strip
-  leaves free (`keepFree`). The tools' controls are beside them where all fit with their names, else in rows under them.
+  what is seen, and which sound, in the top row; Marks, EQ Plane and Flat | 3D | Front at the right end of the tools' row, which the strip
+  leaves free (`keepFree`); too narrow for all of these, EQ Plane goes to the sounds. The tools' controls are beside them where all fit
+  with their names, else in rows under them.
   The spectrogram never gets lower than `PrintPane::kMinH`: the stereo image makes way first, then the window gets higher (`fitViews`).
 - **Widget-owned textures (TX.spectrogram, `pq/ui/texture_pool.h`)**: `Renderer::images()` is a `TexturePool` (`SceneTextures::images`, `PaintResources::images`, `FacePainter::setImages` / `images()`; null without a GPU) through which a widget or face creates an RGBA8 texture, updates rects of it (`Renderer::updateTexture`: staged now, on the GPU before the next frame's draws; a one-texel-wide column is a rect of w = 1 with rowPitch 4) and destroys it, while painting. The renderer detaches the pool when it goes (calls become no-ops), so a face may outlive it (it holds the pool through `share()`). The canvas and the FaceDisplay pass it to the faces' painters.
 
@@ -1515,7 +1526,9 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   the vertex shader: instanced strips between neighbouring rows, end faces and side walls by instance count, no vertex
   buffer; colour, light and glow per pixel; curves (the leading edge, the wireframe) as antialiased strokes. Painter's
   order, depth compare ALWAYS with writes: a later draw in the same pass can be depth-tested against the surface (VS.7's
-  planes: further members of `TerrainPass`, a one-row height texture at binding 4, `project()` in terrain_common.glsl shared).
+  planes: further members of `TerrainPass`, `project()` in terrain_common.glsl shared). `TerrainPass::sheet` (VS.25) is such a surface:
+  signed dB per slot of the same ring and row of the picture (`attachSheet`, `setSheet`; binding 4), drawn see-through in the same pass
+  after the land, with `ribs`, rows of it as lines, and its shade on the land (terrain_sheet.*). No sheet: no texture, no draw.
   It works where a widget paints with a `TexturePool` (window, canvas, panels, offscreen, any number at once); a paint
   without one (no GPU) shows the overlay alone: there is no CPU path.
   With a `TerrainPicture` (VS.10) the terrain is coloured by somebody else's texture instead of the palette, a ring of columns

@@ -79,8 +79,8 @@ struct Lens {
 };
 
 // … at `p`, its angles alone: all of the box is in the rect, the highest peak there can be included, and fills it in one direction. `flat`: the rect at Flat, `turned`: once turned.
-// `outline`: where it is seen.
-inline Lens fitted(const cam3d::Pose& p, const ui::Rect& flat, const ui::Rect& turned, ui::Rect& outline) noexcept {
+// `outline`: where it is seen. `top`: as high as what stands in the box (VS.25: the EQ's plane is over the land).
+inline Lens fitted(const cam3d::Pose& p, const ui::Rect& flat, const ui::Rect& turned, ui::Rect& outline, float top = kHeight) noexcept {
   const float k = awayOf(p), front = frontOf(p);
   const auto mix = [k](float a, float b) { return a + (b - a) * k; };
   const ui::Rect r{mix(flat.x0, turned.x0), mix(flat.y0, turned.y0), mix(flat.x1, turned.x1), mix(flat.y1, turned.y1)};
@@ -98,7 +98,7 @@ inline Lens fitted(const cam3d::Pose& p, const ui::Rect& flat, const ui::Rect& t
   out.perspK = kPerspective * k * (1.0f - front);
   float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
   for (const float f : {-1.0f, 1.0f})
-    for (const float high : {-kHeight, kHeight})
+    for (const float high : {-kHeight, top})
       for (const float t : {-1.0f, 1.0f}) {
         const ui::Vec2 c = out(f, high, t);  // (scale 1, no offset yet)
         x0 = std::min(x0, c.x), x1 = std::max(x1, c.x), y0 = std::min(y0, c.y), y1 = std::max(y1, c.y);
@@ -110,9 +110,9 @@ inline Lens fitted(const cam3d::Pose& p, const ui::Rect& flat, const ui::Rect& t
 }
 
 // … zoomed about the middle of `turned`, then moved (panX, panY: in halves of `turned`, right and up).
-inline Lens projector(const cam3d::Pose& p, const ui::Rect& flat, const ui::Rect& turned) noexcept {
+inline Lens projector(const cam3d::Pose& p, const ui::Rect& flat, const ui::Rect& turned, float top = kHeight) noexcept {
   ui::Rect outline;
-  Lens out = fitted(p, flat, turned, outline);
+  Lens out = fitted(p, flat, turned, outline, top);
   if (p.zoom == 1.0f && p.panX == 0.0f && p.panY == 0.0f) return out;
   const float mx = 0.5f * (turned.x0 + turned.x1), my = 0.5f * (turned.y0 + turned.y1);
   out.cx = mx + (out.cx - mx) * p.zoom + p.panX * 0.5f * (turned.x1 - turned.x0);
@@ -140,9 +140,9 @@ inline void zoomAt(cam3d::Pose& p, float times, ui::Vec2 at, const ui::Rect& tur
   p.zoom = std::fabs(to - 1.0f) < 1e-3f ? 1.0f : to;
 }
 // The land stays in the pane: at least a third of it, or a third of the pane where that is less.
-inline void keepIn(cam3d::Pose& p, const ui::Rect& flat, const ui::Rect& turned) noexcept {
+inline void keepIn(cam3d::Pose& p, const ui::Rect& flat, const ui::Rect& turned, float top = kHeight) noexcept {
   ui::Rect o;
-  (void)fitted(p, flat, turned, o);
+  (void)fitted(p, flat, turned, o, top);
   const auto keep = [zoom = p.zoom](float& pan, float o0, float o1, float r0, float r1) {
     const float half = 0.5f * std::max(1.0f, r1 - r0), mid = 0.5f * (r0 + r1), lo = (o0 - mid) * zoom, hi = (o1 - mid) * zoom;
     const float least = std::min(hi - lo, 2.0f * half) / 3.0f;

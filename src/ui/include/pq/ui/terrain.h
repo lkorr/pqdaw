@@ -49,6 +49,8 @@ inline constexpr uint32_t kTerrainCols = 512;                 // points a slice
 inline constexpr uint32_t kTerrainSlots = 320;                // the ring of slices
 inline constexpr uint32_t kTerrainLiveSlot = kTerrainSlots;   // one more: the live leading edge
 inline constexpr uint32_t kTerrainMaxRows = kTerrainSlots + 4;
+// The slot of the n-th of a row of lines without end.
+constexpr uint32_t terrainSlotOf(int64_t n) noexcept { return static_cast<uint32_t>((n % kTerrainSlots + kTerrainSlots) % kTerrainSlots); }
 inline constexpr uint32_t kTerrainMoreRows = 192;            // … and these where the rows' time jumps: three at the same T for each jump
 inline constexpr uint32_t kTerrainMaxCurves = 24;             // VS.10: curves in the front wall
 inline constexpr uint32_t kTerrainRules = 16;
@@ -153,6 +155,32 @@ struct TerrainPicture {
   bool operator==(const TerrainPicture&) const = default;
 };
 
+// VS.25: a second, see-through surface over a picture's terrain, on the same rows: `heights` holds dB, a line for each slot, a texel for
+// each of the picture's rows. It is flat at `at` where they are 0. Drawn after the terrain, which it always lies above.
+struct TerrainSheet {
+  TextureId heights = 0;             // 0: none
+  float at = 0.0f, perDb = 0.0f;     // H of 0 dB, H a dB
+  float most = 24.0f;                // … held at ± this many
+  float alpha = 1.0f;                // of all of it
+  // How strong each part of it is where it is flat and where it is far from flat (`fullDb`: 63 % of the way there).
+  struct Part {
+    float flat = 0.0f, full = 0.0f;
+    bool operator==(const Part&) const = default;
+  };
+  float fullDb = 4.0f;
+  Part along, across, border;  // lines along time, across it, its edges
+  float fill = 0.0f;           // the surface, far from flat; from 2 dB down there is less of it, and none where it is flat: a haze over all that
+  float rim = 0.0f;            // … ; more of it where it is seen edge-on
+  float curtain = 0.0f;        // under the lines across it, down (or up) to 0 dB
+  float shade = 0.0f;          // how dark the ground is under the surface
+  float widthPx = 1.0f;
+  float rowsPerLine = 19.2f;   // between two lines along time
+  // The lines across it, by TerrainRowLook::bar: how many to one of it; how much there is of those halfway.
+  float linesPerBar = 1.0f, halves = 0.0f;
+  TerrainPicture::Tint above, below, flat;
+  bool operator==(const TerrainSheet&) const = default;
+};
+
 // What Renderer::queueTerrain draws: `rows` of `levels` (kTerrainCols wide) in `palette`'s colours into the top-left w × h
 // texels of `out`. (VS.7's planes and VS.9's second row set are further members here and further draws in the pass.)
 struct TerrainPass {
@@ -162,6 +190,8 @@ struct TerrainPass {
   TerrainView view;
   TerrainLine line;
   TerrainPicture picture{};
+  TerrainSheet sheet{};                     // with a picture
+  std::span<const TerrainRow> ribs{};       // its curtains, back to front; TerrainRow::invDT: the number of the row each comes after
   std::span<const TerrainRowLook> looks{};  // with a picture: one a row
   std::span<const TerrainCurve> curves{};   // ≤ kTerrainMaxCurves
 };
@@ -187,7 +217,11 @@ public:
   bool render(uint32_t w, uint32_t h, std::span<const TerrainRow> rows, const TerrainView& view, const TerrainLine& line);
   // VS.10: coloured from `picture`, which somebody else owns; `looks`: one a row. After it changed inside: pictureChanged().
   bool render(uint32_t w, uint32_t h, std::span<const TerrainRow> rows, const TerrainView& view, const TerrainPicture& picture,
-              std::span<const TerrainRowLook> looks, std::span<const TerrainCurve> curves);
+              std::span<const TerrainRowLook> looks, std::span<const TerrainCurve> curves, const TerrainSheet& sheet = {}, std::span<const TerrainRow> ribs = {});
+  // VS.25: the texture a sheet's heights are in, `cols` a line (0: it is given back). True: it is new, and flat.
+  bool attachSheet(uint32_t cols);
+  TextureId sheet() const noexcept { return sheet_; }
+  void setSheet(uint32_t slot, std::span<const float> db);
   void pictureChanged() noexcept { dirty_ = true; }
   // Places the last render with its top-left corner at (x, y) device px, texel for pixel, its alpha times `alpha`.
   void draw(DrawList& dl, float x, float y, uint32_t alpha = 255) const;
@@ -195,12 +229,14 @@ public:
   // Tests: passes asked for so far, slices uploaded.
   uint64_t renders() const noexcept { return renders_; }
   uint64_t slicesUploaded() const noexcept { return slices_; }
+  uint64_t sheetsUploaded() const noexcept { return sheets_; }  // lines of the sheet
 
 private:
   bool renderPass(uint32_t w, uint32_t h, const TerrainPass& scene);
   std::shared_ptr<TexturePool> pool_;
   uint32_t slots_ = 0;
-  TextureId levels_ = 0, palette_ = 0, out_ = 0;
+  TextureId levels_ = 0, palette_ = 0, out_ = 0, sheet_ = 0;
+  uint32_t sheetCols_ = 0;
   uint32_t outW_ = 0, outH_ = 0, w_ = 0, h_ = 0;
   bool dirty_ = true;
   std::vector<TerrainRow> rows_;
@@ -209,7 +245,9 @@ private:
   TerrainPicture picture_;
   std::vector<TerrainRowLook> looks_;
   std::vector<TerrainCurve> curves_;
-  uint64_t renders_ = 0, slices_ = 0;
+  TerrainSheet sheetLook_;
+  std::vector<TerrainRow> ribs_;
+  uint64_t renders_ = 0, slices_ = 0, sheets_ = 0;
 };
 
 }  // namespace pq::ui

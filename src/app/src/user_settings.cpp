@@ -288,7 +288,7 @@ views::ViewPrefs loadViewPrefs(const std::string& path) {
     if (const auto b = f->find("stereo"); b != f->end() && b->is_boolean()) prefs.visualizerStereo = b->get<bool>();
     if (const auto b = f->find("spectrogram"); b != f->end() && b->is_boolean()) prefs.visualizerSpectrogram = b->get<bool>();
     for (const auto& [key, to] : {std::pair{"summed", &prefs.visualizerSummed}, std::pair{"after", &prefs.visualizerAfter}, std::pair{"cancelled", &prefs.visualizerCancelled},
-                                 std::pair{"ahead", &prefs.visualizerAhead}})  // VS.12, VS.23
+                                 std::pair{"ahead", &prefs.visualizerAhead}, std::pair{"plane", &prefs.visualizerPlane}})  // VS.12, VS.23, VS.25
       if (const auto b = f->find(key); b != f->end() && b->is_boolean()) *to = b->get<bool>();
     if (const auto t = f->find("marks"); t != f->end() && t->is_string())  // VS.17
       for (size_t i = 0; i < std::size(views::kMarkLookIds); ++i)
@@ -391,7 +391,7 @@ Status saveViewPrefs(const std::string& path, const views::ViewPrefs& prefs) {
     v["visualizer"] = json{{"x", prefs.visualizerX}, {"y", prefs.visualizerY}, {"w", prefs.visualizerW}, {"h", prefs.visualizerH},
                            {"split", prefs.visualizerSplit}, {"stereo", prefs.visualizerStereo}, {"spectrogram", prefs.visualizerSpectrogram},
                            {"turn", views::kVisualizerTurnIds[static_cast<size_t>(prefs.visualizerTurn)]}, {"marks", views::kMarkLookIds[static_cast<size_t>(prefs.visualizerMarks)]}, {"markLook", views::kMarkLookIds[static_cast<size_t>(prefs.visualizerMarkLook)]}, {"soloShows", prefs.visualizerSoloShows},
-                           {"summed", prefs.visualizerSummed}, {"after", prefs.visualizerAfter}, {"cancelled", prefs.visualizerCancelled}, {"ahead", prefs.visualizerAhead},
+                           {"summed", prefs.visualizerSummed}, {"after", prefs.visualizerAfter}, {"cancelled", prefs.visualizerCancelled}, {"ahead", prefs.visualizerAhead}, {"plane", prefs.visualizerPlane},
                            {"response", {{"attack", prefs.visualizerResponse.attackMs}, {"release", prefs.visualizerResponse.releaseMs}, {"width", prefs.visualizerResponse.widthMs},
                                          {"floor", prefs.visualizerResponse.floorDb}, {"ceiling", prefs.visualizerResponse.ceilDb}, {"contrast", prefs.visualizerResponse.contrast},
                                          {"hold", prefs.visualizerResponse.hold}}},

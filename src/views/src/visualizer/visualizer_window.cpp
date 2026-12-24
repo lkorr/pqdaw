@@ -272,6 +272,8 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
   readout_->onSolo = [this] { (void)followSolo(); };
   turn().setHighlight(&readout_->tool(HighlightReadout::On::Song));
   turn().setMotion(&bands_);
+  turn().setPlaneOn(plane_->on());
+  turn().handDb = [this] { return print_->tool() != nullptr ? tools_->settings().strength : 0.0; };
   turn().setMode(ctx.viewPrefs().visualizerTurn, false);
   turn().onMode = [this] {
     applyTurn();
@@ -303,6 +305,7 @@ void VisualizerWindow::closed() {
   if (!std::exchange(open_, false)) return;
   eqSub_ = {}, handSub_ = {};
   turn().onMode = nullptr;
+  turn().handDb = nullptr;
   turn().setEdited({});
   turn().setMotion(nullptr);
   print_->setTool(nullptr);
@@ -358,7 +361,7 @@ void VisualizerWindow::applyViews() {
   print_->setVisible(printToggle_->on());
   tools_->setVisible(printToggle_->on());
   readout_->viewsChanged();
-  for (Toggle* t : {marks_, turns_[0], turns_[1], turns_[2]}) t->setVisible(printToggle_->on());
+  for (Toggle* t : {marks_, plane_, turns_[0], turns_[1], turns_[2]}) t->setVisible(printToggle_->on());
   marksMenu_->setVisible(printToggle_->on());
   for (Toggle* t : sounds_) t->setVisible(printToggle_->on());
   sounds_[static_cast<size_t>(Sound::Marks)]->setVisible(printToggle_->on() && summing_);
@@ -453,7 +456,14 @@ void VisualizerWindow::addTools() {
   marksMenu_ = &add<EqChip>("marks-look", "Marks");
   marksMenu_->set({{}, "How the marks of the EQ lines and strokes look: as a cloud, with an outline, or as lines of equal gain.", false, true});
   marksMenu_->onOpen = [this](Vec2 at) { openMarksMenu(at); };
+  plane_ = &add<Toggle>("eq-plane", "EQ Plane", ToggleStyle::Accent, ctx_.viewPrefs().visualizerPlane);
+  plane_->setFocusable(false);
+  plane_->onToggle = [this](bool on) {
+    turn().setPlaneOn(on);
+    remember();
+  };
   tools_->onSettings = [this](ToolStrip::Phase p) {
+    if (turn().on()) turn().markDirty();
     // Let go: whichever has the document's gesture ends it, also if the tool was put away under the hand (the track was frozen).
     const bool over = p == ToolStrip::Phase::End || p == ToolStrip::Phase::Cancel;
     if (over || tools_->mode() == PlotMode::EqLine) lines_->settingsTurned(p);
@@ -573,6 +583,11 @@ void VisualizerWindow::choose(const doc::PaintTarget& t) {
 void VisualizerWindow::applyTurn() {
   for (size_t i = 0; i < 3; ++i) turns_[i]->setOn(static_cast<size_t>(turn().mode()) == i);
   const bool front = turn().mode() == TurnMode::Front;
+  plane_->setEnabled(turn().mode() == TurnMode::Turned);
+  plane_->setInfo("EQ Plane", turn().mode() == TurnMode::Flat ? "Seen from above there is no height to show the EQ in. Press 3D for its plane over the land."
+                              : front                         ? "Seen from the front the plane is the EQ's curve itself. Press 3D to see it run back through the song."
+                                                              : "Shows the EQ over the land: a hill where it boosts, a dent where it cuts, as deep as its dB, over the sound it acts on. Its front "
+                                                                "edge is the EQ's curve: drag its bands there. It is away while the EQ does nothing in the whole song.");
   if (front && tools_->mode() == PlotMode::EqBrush) put_ = PlotMode::EqBrush;
   applyTool();
   if (front || put_ == PlotMode::Find) return;
@@ -613,6 +628,7 @@ void VisualizerWindow::applyTool() {
   PlotTool* tool = line ? static_cast<PlotTool*>(lines_.get()) : brush ? brush_.get() : nullptr;
   if (tool != nullptr) tool->previewChanged = [this] { applySources(); };
   print_->setTool(tool);
+  if (turn().on()) turn().markDirty();  // (the plane has room for what it does)
 }
 
 namespace {
@@ -838,6 +854,7 @@ void VisualizerWindow::remember() {
   p.visualizerTurn = turn().mode();
   p.visualizerSummed = soundToggle(Sound::Summed).on(), p.visualizerAfter = soundToggle(Sound::After).on(), p.visualizerCancelled = soundToggle(Sound::Marks).on();
   p.visualizerMarks = marks_->on() ? look_ : MarkLook::Off, p.visualizerMarkLook = look_;
+  p.visualizerPlane = plane_->on();
   p.visualizerResponse = stereo_->response();
   if (tools_->mode() != PlotMode::EqBrush)  // (the brush has its own in the strip)
     p.visualizerLineDb = static_cast<float>(tools_->settings().strength), p.visualizerLineWidth = static_cast<float>(tools_->settings().width);
@@ -1043,6 +1060,11 @@ void VisualizerWindow::applySources() {
       to = gainProduct({to, one ? gainHeard(p, timeOf(on_.track)) : p});
       if (EqMarks::Layer* own = marked.empty() ? nullptr : one ? &marked.front() : through.valid() ? &marked.back() : nullptr; own != nullptr) own->gain = gainProduct({own->gain, std::move(p)});  // (in the lanes' ticks: Layer::time)
     }
+  // VS.25: the plane is of the EQ in the front edge alone.
+  EqMarks::Layer its = marked.empty() ? EqMarks::Layer{} : on_.what == PaintedOn::What::One ? marked.front() : through.valid() ? marked.back() : EqMarks::Layer{};
+  const std::optional<doc::PaintEq> eq = its.gain != nullptr ? doc::paintEq(*ctx_.doc(), target()) : std::nullopt;
+  its.gain = plane::gainOf(its.gain, eq ? eq->id : doc::DeviceId{});
+  turn().setPlane(std::move(its));
   print_->setMarked(std::move(marked));
   // The stereo image: each by itself, through what the spectrogram draws it through; what the chain adds is in none of them.
   if (addedOnly_) {
@@ -1085,9 +1107,9 @@ InfoText VisualizerWindow::info() const {
 }
 
 // The buttons are in three groups. What is seen: [Stereo Image] [Spectrogram], in the top row. From where, and with what in it: [Marks]
-// [Flat] [3D] [Front], at the right of the tools. Which sound it is: [Ø] [Summed] [After], left of the first group. In a window too
+// [EQ Plane] [Flat] [3D] [Front], at the right of the tools. Which sound it is: [Ø] [Summed] [After], left of the first group. In a window too
 // narrow for that the last one, then the second one too, get a line of their own under the first, beside the names, which mostly take
-// more lines there anyway.
+// more lines there anyway. [EQ Plane] goes into the last line before that, by a shorter name: it takes no line of its own.
 // All of this goes by the width alone, and the tools' own controls are under the tools: no button moves when one is pressed.
 void VisualizerWindow::fitViews(LayoutPass& pass, int32_t left) {
   const int32_t low = pass.px(StereoPane::kMinH), least = printToggle_->on() ? pass.px(PrintPane::kMinH) : low;
@@ -1112,7 +1134,8 @@ void VisualizerWindow::arrangeBody(LayoutPass& pass, const IRect& b) {
   };
   const Button seen[] = {{stereoToggle_, 88.0f}, {printToggle_, 88.0f}};
   const Button sounds[] = {{&soundToggle(Sound::Marks), 22.0f}, {&soundToggle(Sound::Summed), 58.0f}, {&soundToggle(Sound::After), 52.0f}};
-  const Button from[] = {{marks_, 42.0f, 1.0f}, {marksMenu_, 17.0f, 7.0f}, {turns_[0], 40.0f}, {turns_[1], 32.0f}, {turns_[2], 46.0f}};
+  const Button all[] = {{marks_, 42.0f, 1.0f}, {marksMenu_, 17.0f, 3.0f}, {plane_, 54.0f, 7.0f}, {turns_[0], 40.0f}, {turns_[1], 32.0f}, {turns_[2], 46.0f}};
+  const Button few[] = {{marks_, 42.0f, 1.0f}, {marksMenu_, 17.0f, 7.0f}, {turns_[0], 40.0f}, {turns_[1], 32.0f}, {turns_[2], 46.0f}}, last[] = {{plane_, 36.0f}};
   const auto widthOf = [](std::span<const Button> group) {
     float w = 0.0f;
     for (const Button& x : group) w += x.width + (&x != &group.back() ? x.after : 0.0f);
@@ -1132,12 +1155,16 @@ void VisualizerWindow::arrangeBody(LayoutPass& pass, const IRect& b) {
   };
   const bool shows = tools_->visible();
   const int32_t right = b.right() - m, whole = std::max(0, b.w - 2 * m), line = b.y + top;
+  const bool tight = whole < pass.px(ToolStrip::kLeast + widthOf(all) + kGroupGap);
+  const std::span<const Button> from = tight ? std::span<const Button>(few) : std::span<const Button>(all);
+  plane_->setText(tight ? "Plane" : "EQ Plane");
   const float kept = widthOf(from) + kGroupGap;  // of the tools' row
   const bool under = shows && whole < pass.px(ToolStrip::kLeast + kept), soundsUnder = shows && b.w < pass.px(kSoundsBeside);
   const int32_t rows = 1 + (under ? 1 : 0) + (soundsUnder ? 1 : 0);
   int32_t names = put(seen, right, line);
   if (shows) {
-    if (soundsUnder) names = std::min(names, put(sounds, right, line + (rows - 1) * row));
+    const int32_t end = tight ? put(last, right, line + (rows - 1) * row) - pass.px(kGroupGap) : right;
+    if (soundsUnder) names = std::min(names, put(sounds, end, line + (rows - 1) * row));
     else names = put(sounds, names - pass.px(kGroupGap), line);
     if (under) names = std::min(names, put(from, right, line + row));
   }

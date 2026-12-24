@@ -25,7 +25,19 @@ layout(set = 0, binding = 2, std140) uniform View {
   // VS.17 (ui::TerrainPicture::Field): what lies on it:
   vec4 field;       // how strong it is (0: there is none), 1: a veil (else a line at a half), the line's px, its dash (bars)
   vec4 above, below;  // its colours
+  // VS.25 (ui::TerrainSheet):
+  vec4 sheet0;      // the height of 0 dB, of a dB, the most dB, how strong all of it is (0: there is none)
+  vec4 sheet1;      // the surface far from flat, how much more of it where it is seen edge-on, 1 / the dB on the way there
+  vec4 sheet2;      // the lines along time, flat and far from it; those across it
+  vec4 sheet3;      // how much there is of the lines across it that lie halfway, the curtains, how dark the ground under it is, a line's px
+  vec4 sheet4;      // 1 / the rows from line to line along time, how many across it to a bar, its edges
+  vec4 sheetAbove, sheetBelow;  // its colours; w: T of its two ends
+  vec4 sheetFlat;
 } u;
+// How far from flat it looks (0 … 1): a dB or two are told from none, while the height stays even.
+float muchOf(float db) { return 1.0 - exp(-pow(abs(db) * u.sheet1.z, 0.75)); }
+// … of what covers a surface, whatever that way is: under 1 dB next to nothing, there the lines alone say it.
+float hazeOf(float db) { return muchOf(db) * smoothstep(0.3, 2.2, abs(db)); }
 bool pictured() { return u.ground.w != 0.0; }
 // VS.10: how strong a point of a pictured strip is by its level: low parts are see-through; and how much is taken off that (hundreds
 // of rows less than 3 of 255 strong: their rounding would add up to a tint).

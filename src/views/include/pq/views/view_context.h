@@ -337,6 +337,7 @@ struct ViewPrefs {
   MarkLook visualizerMarks = MarkLook::Cloud;            // VS.13, VS.17: what the EQ's lines and strokes leave in the picture
   MarkLook visualizerMarkLook = MarkLook::Cloud;         // … and when they are switched on again (never Off)
   bool visualizerSoloShows = false;                      // VS.19: a solo made in the highlight's card is seen too, not only heard
+  bool visualizerPlane = true;                           // VS.25: the EQ as a plane over the land
   float visualizerLineDb = 12.0f, visualizerLineWidth = 0.5f;  // VS.4: its EQ tools' strength and width (octaves)
   VisualizerResponse visualizerResponse;  // VS.3
   // TH.1 (Preferences → Display → Look → Theme): the chrome theme's preset id (pq/ui/theme.h themePresets; "slate" is

@@ -1563,6 +1563,7 @@ TEST_CASE("visualizer turn: the push of a dynamic band is seen among eight sourc
   REQUIRE(m.band.valid());
   s.dynamic(s.ctx.doc()->master->id, m.band, -12.0);
   s.press("marks");  // (off: they say it too, in a way of their own: test_visualizer_land.cpp)
+  s.turn().setPlaneOn(false);  // (VS.25: it says it instead of the land's colours: test_visualizer_plane.cpp)
   s.d.leave();
   s.settle(0.5);
   const IRect plot = s.w->print().rect();
@@ -2464,5 +2465,29 @@ TEST_CASE("visualizer turn costs on the GPU (perf)" * doctest::test_suite("perf"
         measure(std::string(view) + ", 20 strokes and a line, Marks " + (on ? "on" : "off") + ", playing", 0.0, true, nothing);
       }
     }
+    // VS.25: the EQ's plane over the land, with a dynamic band too; while the song plays, and while a stroke is painted on the land.
+    Pumping pump;
+    pump.band = s.bellOf(s.ctx.doc()->master->id, 6500.0, -9.0);
+    pump.now = 7.0 * static_cast<double>(kBar), pump.most = -9.0f;
+    s.dynamic(s.ctx.doc()->master->id, pump.band, -9.0);
+    s.turn().setMotion(&pump);
+    v.to("turned");
+    for (const bool on : {false, true, false, true}) {
+      const std::string with = std::string("3D, 20 strokes, a line and a dynamic band, EQ Plane ") + (on ? "on" : "off");
+      if (dynamic_cast<Toggle*>(s.w->find("eq-plane"))->on() != on) s.press("eq-plane");
+      s.d.leave();
+      (void)v.run(1.0);
+      measure(with + ", playing", 0.0, true, [&](int) { ++pump.stamped; });
+      s.press("eq-brush");
+      (void)v.run(0.6);
+      const auto along = [&](int f) { return s.turn().onLand((6.0 + f / 144.0) * static_cast<double>(kBar), 500.0); };
+      s.d.down(along(0));
+      measure(with + ", a stroke of two bars painted", 0.0, false, [&](int f) { s.d.move(along(f)); });
+      s.d.press("Escape");
+      s.d.up(along(0));
+      s.press("find");
+      s.d.leave();
+    }
+    s.turn().setMotion(nullptr);
   }
 }

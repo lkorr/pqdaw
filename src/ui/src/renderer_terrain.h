@@ -38,6 +38,7 @@ struct Renderer::TerrainGpu {
     std::vector<TerrainRow> rows;
     std::vector<TerrainRowLook> looks;
     std::vector<TerrainCurve> curves;
+    std::vector<TerrainRow> ribs;
     uint32_t which = 0;  // the target, or kDirect
   };
   struct Slot {
@@ -47,7 +48,7 @@ struct Renderer::TerrainGpu {
     std::vector<VkDescriptorSet> sets;
     uint32_t count = 0;
   };
-  enum Kind : uint32_t { Surface, Line, Front, kKinds };
+  enum Kind : uint32_t { Surface, Line, Sheet, Front, kKinds };
 
   VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
   VkPipelineLayout layout = VK_NULL_HANDLE;

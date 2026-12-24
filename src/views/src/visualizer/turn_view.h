@@ -80,6 +80,8 @@
 
 #include "band_motion.h"
 #include "eq_lines.h"
+#include "eq_marks.h"
+#include "eq_plane.h"
 #include "highlight_tool.h"
 #include "land_time.h"
 #include "pointer_box.h"
@@ -136,6 +138,10 @@ public:
   };
   void setEdited(const Edited& e);
   void setHighlight(const HighlightTool* t);  // its shape is lit
+  // VS.25: the plane above the land; what the EQ in the front edge does, in the ticks of its lanes (Layer::time).
+  void setPlane(EqMarks::Layer does);
+  std::function<double()> handDb;  // the most the tool in hand does (0: there is none): the plane has room for it
+  void setPlaneOn(bool on);
   void setMotion(const BandMotion* m);        // VS.11; the picture's marks ask it too, also while it is flat
 
   // ---- from the pane ----
@@ -183,6 +189,8 @@ public:
   const turn::Across& across() const noexcept { return across_; }
   const ui::Terrain& terrain() const noexcept { return terrain_; }
   const Land& ground() const noexcept { return land_; }
+  const EqPlane& eqPlane() const noexcept { return plane_; }
+  const plane::Stand& stand() const noexcept { return stand_; }
   // Where a line of the tool can be taken hold of (PlotTool::Line::grips), as it was drawn last.
   struct Grip {
     ui::Vec2 px;
@@ -286,6 +294,10 @@ private:
   const doc::PaintBand* band(doc::DeviceId id) const noexcept;
   bool wheelNode(const ui::PointerEvent& e);
   void dragNode(const ui::PointerEvent& e);
+  float topAt(const cam3d::Pose& p) const noexcept;  // how high what stands in the box is, seen from there
+  float heightOfDb(double db) const noexcept;  // of the EQ's curve, wherever it stands
+  bool readPlane(EqPlane::Frame f);
+  bool held() const;
   bool addAt(ui::Vec2 p);  // false: that is not on the front edge
   void openMenu(const Node& n, ui::Vec2 at);
   void run(const doc::ops::EditResult& r, const char* label);
@@ -344,6 +356,7 @@ private:
   LandTime time_, plain_;             // plain_: the song as it is, on the way to Flat
   bool folds_ = true;                 // time_ is what is in the box
   std::vector<Piece> pieces_;         // … from the back to the front; before the song's beginning there is none
+  std::vector<EqPlane::Part> sheets_;  // … for the plane: what is known of them, before now and after it
   Piece at_;                          // of the one now is in: slices, columns, turn
   std::vector<PrintPicture::Piece> parts_;
   std::vector<TickSpan> near_;
@@ -368,6 +381,10 @@ private:
   turn::Lens view_;
   turn::Across across_;
   std::array<float, kRows> perDb_;    // height a dB makes up at each row
+
+  EqPlane plane_;                     // VS.25
+  std::vector<doc::PaintBand> answers_;  // the dynamic bands in it
+  plane::Stand stand_;                // … and where the EQ stands: up there, or in the front wall
 
   // the tool in hand
   Land land_;
