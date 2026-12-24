@@ -2113,12 +2113,23 @@ TEST_CASE("eq marks: in Flat a stroke of half a dB is seen over every track's co
             const Rgba was = Whose::shaded(who.own[i], bright);
             const uint32_t row = rowAt(SixDb::kHz[k]), is = marked(m, was, at, &layer)[row];
             const double d = seen(was, laid(layer[row], is));
-            // A loss: a cut is blue, and so is the Pad since the tracks keep their own colours. VS.36 brings the 3 back there.
-            const bool blueOnBlue = k == 2 && who.names[i] == "Pad" && bright < 0.4f;
-            CHECK(d >= (blueOnBlue ? 2.5 : 3.0));
+            CHECK(d >= 3.0);
             least = std::min(least, d), onLand = std::min(onLand, seen(was, is));
           }
         MESSAGE(std::string(look == MarkLook::Cloud ? "cloud, " : "outline, ") << std::string(SixDb::kName[k]) << ", " << db << " dB: at least " << least << " in Flat, " << onLand << " without the layer");
+        // Whatever colour a track has: also that of the ink itself, blue and gold.
+        double worst = 1e9;
+        int worstHue = 0;
+        for (int hue = 0; hue < 360; hue += 15)
+          for (const float L : {0.66f, 0.76f, 0.86f})
+            for (const float C : {0.10f, 0.15f})
+              for (const float bright : {1.0f, 0.7f, 0.5f, 0.3f}) {
+                const Rgba was = Whose::shaded(rgbOf({L, C, static_cast<float>(hue)}), bright);
+                const uint32_t row = rowAt(SixDb::kHz[k]), is = marked(m, was, at, &layer)[row];
+                if (const double d = seen(was, laid(layer[row], is)); d < worst) worst = d, worstHue = hue;
+              }
+        MESSAGE("over any colour at least " << worst << ", at hue " << worstHue);
+        CHECK(worst >= 2.0);
       }
       (void)marked(m, kQuiet, at, &layer), (void)marked(bare, kQuiet, at, &alone);
       for (const size_t k : {2u, 3u}) {

@@ -47,6 +47,11 @@ constexpr float kInkMost = 0.55f, kInkDb = 1.02f, kInkPower = 0.89f, kInkGround 
 // The ink alone is not seen on a track that has its colour: from half a dB on the sound under it is this much darker or brighter as well. And
 // as long as there is little of it, a cut's makes no sound brighter that is over this: that and the darker one would meet at no change.
 constexpr float kInkDarker = 0.22f, kInkBrighter = 0.17f, kInkFull = 0.17f, kInkFaint = 0.3f, kInkLittle = 0.28f, kInkMuch = 0.46f;
+// Over a sound of nearly its own colour (a cut over a blue track, a boost over a gold one) all that would show nothing, however many dB
+// there are: there the ink is a pale one, and a cut makes the sound darker by this much more and brightens only what is fainter still.
+// How near they are: the parts of the two colours, each as bright as it can be, are this far from each other in sum (from … on; all of it).
+constexpr ui::Rgba kInkOnBlue = ui::rgba(217, 230, 255), kInkOnGold = ui::rgba(255, 255, 255);
+constexpr float kInkOwnDarker = 0.32f, kInkOwnFaint = 0.15f, kInkUnlike = 0.60f, kInkAlike = 0.25f;
 // A dynamic one that did nothing there (yet) has it in stripes too, but between them there is some as well: it has to be seen where it was painted.
 constexpr float kInkGap = 0.45f;
 // … Outline: at 0 and at 24 dB (it has its line).
@@ -156,15 +161,24 @@ public:
   __m256i over(__m256i was, __m256i now, __m256 amount, __m256 sign) const noexcept {
     const auto all = [](float x) { return _mm256_set1_ps(x); };
     const __m256 bright = _mm256_mul_ps(all(1.0f / 255.0f), _mm256_max_ps(channel(was, 0), _mm256_max_ps(channel(was, 8), channel(was, 16)))), dark = _mm256_sub_ps(one_, bright), little = _mm256_min_ps(one_, _mm256_mul_ps(amount, all(1.0f / kInkFull)));
+    const __m256 full = _mm256_div_ps(all(1.0f / 255.0f), _mm256_max_ps(bright, all(1.0f / 255.0f)));
+    __m256 colour[3], unlike = none_;
+    for (int k = 0; k < 3; ++k) {
+      colour[k] = _mm256_blendv_ps(boost_[static_cast<size_t>(k)], cut_[static_cast<size_t>(k)], sign);
+      unlike = _mm256_add_ps(unlike, _mm256_andnot_ps(all(-0.0f), _mm256_fmsub_ps(channel(was, 8 * k), full, colour[k])));
+    }
+    const __m256 own = _mm256_min_ps(one_, _mm256_max_ps(none_, _mm256_mul_ps(_mm256_sub_ps(all(kInkUnlike), unlike), all(1.0f / (kInkUnlike - kInkAlike)))));
     const __m256 light = _mm256_blendv_ps(_mm256_min_ps(_mm256_fmadd_ps(all(kInkBrighter), little, one_), _mm256_div_ps(one_, _mm256_max_ps(bright, all(1.0f / 255.0f)))),
-                                          _mm256_fnmadd_ps(all(kInkDarker), little, one_), sign);
+                                          _mm256_fnmadd_ps(_mm256_fmadd_ps(all(kInkOwnDarker), own, all(kInkDarker)), little, one_), sign);
     const __m256 much = _mm256_min_ps(one_, _mm256_max_ps(none_, _mm256_mul_ps(_mm256_sub_ps(amount, all(kInkLittle)), all(1.0f / (kInkMuch - kInkLittle)))));
-    const __m256 faint = _mm256_max_ps(none_, _mm256_fnmadd_ps(all(1.0f / kInkFaint), bright, one_)), haze = _mm256_blendv_ps(dark, _mm256_fmadd_ps(_mm256_sub_ps(dark, faint), much, faint), sign);
-    const __m256 left = _mm256_sub_ps(one_, amount), ink = _mm256_mul_ps(_mm256_mul_ps(amount, byte_), _mm256_fmadd_ps(all(kInkGround), haze, bright));
+    const __m256 faint = _mm256_max_ps(none_, _mm256_sub_ps(one_, _mm256_div_ps(bright, _mm256_fnmadd_ps(all(kInkFaint - kInkOwnFaint), own, all(kInkFaint))))), haze = _mm256_blendv_ps(dark, _mm256_fmadd_ps(_mm256_sub_ps(dark, faint), much, faint), sign);
+    const __m256 left = _mm256_sub_ps(one_, amount), most = _mm256_mul_ps(amount, byte_), ink = _mm256_mul_ps(most, _mm256_fmadd_ps(all(kInkGround), haze, bright));
+    const __m256 pale = _mm256_mul_ps(_mm256_mul_ps(most, bright), own);
     __m256i out = _mm256_slli_epi32(_mm256_cvtps_epi32(_mm256_mul_ps(byte_, amount)), 24);
     for (int k = 0; k < 3; ++k) {
-      const auto i = static_cast<size_t>(k);
-      const __m256 more = _mm256_fmadd_ps(ink, _mm256_blendv_ps(boost_[i], cut_[i], sign), _mm256_mul_ps(left, _mm256_fmsub_ps(channel(was, 8 * k), light, channel(now, 8 * k))));
+      const __m256 instead = _mm256_blendv_ps(onGold_[static_cast<size_t>(k)], onBlue_[static_cast<size_t>(k)], sign);
+      const __m256 of = _mm256_fmadd_ps(ink, colour[k], _mm256_mul_ps(pale, _mm256_sub_ps(instead, colour[k])));
+      const __m256 more = _mm256_fmadd_ps(left, _mm256_fmsub_ps(channel(was, 8 * k), light, channel(now, 8 * k)), of);
       out = _mm256_or_si256(out, _mm256_slli_epi32(_mm256_cvtps_epi32(_mm256_min_ps(byte_, _mm256_max_ps(none_, more))), 8 * k));
     }
     return out;
@@ -176,7 +190,7 @@ private:
     const auto part = [](uint32_t v) { return _mm256_set1_ps(static_cast<float>(v) / 255.0f); };
     return {part(ui::redOf(c)), part(ui::greenOf(c)), part(ui::blueOf(c))};
   }
-  const std::array<__m256, 3> cut_ = parts(kMarkCut), boost_ = parts(kMarkBoost);
+  const std::array<__m256, 3> cut_ = parts(kMarkCut), boost_ = parts(kMarkBoost), onBlue_ = parts(kInkOnBlue), onGold_ = parts(kInkOnGold);
   const __m256 none_ = _mm256_setzero_ps(), one_ = _mm256_set1_ps(1.0f), byte_ = _mm256_set1_ps(255.0f);
   const __m256 darker_ = _mm256_set1_ps(kDarker), brighter_ = _mm256_set1_ps(kBrighter), paler_ = _mm256_set1_ps(kPaler), hintCut_ = _mm256_set1_ps(kHintCut), hintBoost_ = _mm256_set1_ps(kHintBoost);
   const __m256 nothing_ = _mm256_set1_ps(255.0f * kOverNothing), perNothing_ = _mm256_set1_ps(kOverNothing / kNothing), perDark_ = _mm256_set1_ps(1.0f / (255.0f * kAllDark)), perBrighter_ = _mm256_set1_ps(1.0f / kBrighter);
