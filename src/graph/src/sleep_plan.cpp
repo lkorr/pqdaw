@@ -505,8 +505,9 @@ private:
     dsp::ValueRange r[kMaxRangeIn];
     for (uint32_t k = 0; k < op.numIn; ++k)
       if (!inRange(in(i, k), r[k])) {
-        // A choice's index (select's condition, mux's index) may be any value: only the data inputs bound it.
-        if (k != 0 || (op.kernel != Atom::Select && op.kernel != Atom::Mux)) return;
+        // A choice's index (select's condition, mux's index) may be any value: only the data inputs bound it. So may what a
+        // clip limits (a knob behind its curve with a cable on it): its bounds hold (min(max(x, lo), hi): lo for a NaN).
+        if (k != 0 || (op.kernel != Atom::Select && op.kernel != Atom::Mux && op.kernel != Atom::Clip)) return;
         r[k] = {-inf, inf};
       }
     dsp::ValueRange o;
