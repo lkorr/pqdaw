@@ -3751,3 +3751,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Did: Bounce to New Track leaves its source as it is (it was deactivated, and nothing in the UI brought it back); the activator and `0` also activate tracks older bounces left deactivated, and show them as off.
 - Verified: NOTHING built or run: merged unbuilt at the user's word. The next build of main must run pq_tests_document, pq_tests_views and pq_tests_app `FZ.4: Bounce*`, `BR22.M groove: Bounce*`.
 - Perf / CPU-efficiency check: no hot path touched; a bounced track's source now keeps playing (and costing CPU) until muted.
+
+## 2026-12-24 01:18 · VS.36, VS.38, VS.39 (and the first run of TA.1's tests) · task/VS.38-int
+- Did: Flat and 3D turn into each other without a dark moment (what the views do not share fades across, the stretch around now only moves); in 3D a loop longer than the view has its right colours in every round; Find paints its highlight with a brush (size of its own, Shift adds, Alt + drag sizes), Region is the old loop, in 3D with a light edge and the card beside it; EQ cuts show as well over blue tracks as over others; a test program's pictures share one Vulkan device.
+- Verified: check. pq_tests_views, whole default tier, 2335 of 2340 on ccce2b1f8 (with TA.1's cases), the five red ones corrected (four tests, 8 goldens) and green; slow Visualizer cases 22/22; pq_tests_app 81/81 without test_plugin_editors.cpp; TA.1's bounce cases green in pq_tests_playback; pq_tests_document 729/730 on TA.1 (known timing case, passes alone); no driver crash.
+- Perf / CPU-efficiency check: on the way between the views the GPU takes 2.2 ms a frame with a loop on (1.1 before) for half a second, at rest no difference; UI thread 0.5 to 0.6 ms. A find stroke 0.24 ms a mouse move, a loop 0.18 ms.
+- Notes: nine goldens recorded, looked at. The 18 load rounds that would show whether the driver crashes are gone wait for a quiet PC. Not tried by hand.
