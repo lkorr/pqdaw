@@ -131,7 +131,7 @@ Fixture generators from the JS references run with Node; commit the script under
 ## Bug reports (F12)
 The user files bugs from the app with F12 into `bug_reports/<YYYY-MM-DD_HH-MM-SS>/` (git-ignored): `report.md`
 (title, `tags:`, description, `### Shot N` sections, `## Context`, `## Recent input`), `shot_N.png`,
-`shot_N_cursor.png` (1:1 crop around the pointer), optionally `project.pqd` (`pqdaw --project <folder>`). Ideas go to
+`shot_N_cursor.png` (1:1 crop around the pointer), `shot_N_clean.png` (only when the user drew on shot N: without the drawing), optionally `project.pqd` (`pqdaw --project <folder>`). Ideas go to
 `bug_reports/suggestions/`. Find by tag: `grep -l "^tags:.*\bui\b" bug_reports/*/report.md`. When you work on one,
 append `## Progress` (date, commit, what changed, what's open); never edit the user's sections. Once fixed on main,
 move the folder to `bug_reports/fixed/`; never delete a ticket.

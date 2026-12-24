@@ -1539,6 +1539,7 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 
 ## BR26 · Bug reports that stay complete (user, 2026-12-24)
 - [x] BR26 👁 An F12 report keeps the recordings of a song never saved (hard links: one copy on the disk for all reports of a session), and "Only …" limits the project to the tracks the user is on; attached by default up to 8 MB (was 1 MB)
+- [x] SD.1 👁 Draw on F12 screenshots (pen, arrow, line, box, circle, eraser); every test program its own app-data folder
 
 ## AU1224 · Follow-ups of the audit of 2026-12-24 (docs/reviews/AU-1224.md)
 - [ ] AU1224.1 Racks, second part: an effect behind a chain's deleted instrument gets the notes and is replaced by the next one; an effect rack of several chains loses all but its first in a chain without an instrument, or when anything in its chain is moved *(written and reviewed, in round C2)*

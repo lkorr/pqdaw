@@ -5320,3 +5320,7 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Open a report's folder with Ctrl+O: the recordings play, also after the song was closed with "Don't save".
 - Tell me: whether "Only" should be on by default for songs with many recordings.
 - Not tried in the live app.
+
+## SD.1 · Drawing on F12 screenshots (2026-12-24)
+- F12, then click the screenshot: it fills the window with a tool bar. P pen, A arrow, L line, B box, C circle, E eraser, 1 to 8 colours; Shift makes circles and squares even; Ctrl+Z / Ctrl+Y; Esc or Enter goes back to the report.
+- Not tried in the live app.

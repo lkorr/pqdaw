@@ -48,6 +48,8 @@ void keepShard(int argc, char** argv) {
 // One temporary directory per test process (%TEMP%\pq_test_<pid>), set as TMP/TEMP before any test runs and
 // removed afterwards: many tests use fixed names under the temp directory, and CTest runs the shards of one
 // executable (and other worktrees' suites) at the same time.
+// With it %LOCALAPPDATA% and %APPDATA%: the user's folders of unsaved songs, caches and settings are not the tests' to
+// read, write or sweep (2026-12-24: playback tests left sessions in the user's pqdaw/Unsaved).
 std::filesystem::path isolateTempDir() {
   wchar_t base[MAX_PATH + 1];
   const DWORD len = GetTempPathW(MAX_PATH + 1, base);
@@ -60,11 +62,27 @@ std::filesystem::path isolateTempDir() {
   SetEnvironmentVariableW(L"TEMP", dir.c_str());
   _wputenv_s(L"TMP", dir.c_str());
   _wputenv_s(L"TEMP", dir.c_str());
+  for (const wchar_t* name : {L"LOCALAPPDATA", L"APPDATA"}) {
+    const std::filesystem::path own = dir / L"appdata" / name;
+    std::filesystem::create_directories(own, ec);  // (if it fails: a folder that is missing, still not the user's)
+    SetEnvironmentVariableW(name, own.c_str());
+    _wputenv_s(name, own.c_str());
+  }
   return dir;
 }
 
-
 }  // namespace
+
+TEST_CASE("the user's app data is out of reach of this test executable") {
+  const std::filesystem::path temp = std::filesystem::temp_directory_path();
+  for (const wchar_t* name : {L"LOCALAPPDATA", L"APPDATA"}) {
+    wchar_t dir[MAX_PATH] = {};
+    REQUIRE(GetEnvironmentVariableW(name, dir, MAX_PATH) > 0);
+    const std::filesystem::path in = std::filesystem::path(dir).lexically_relative(temp);
+    CHECK_FALSE(in.empty());
+    CHECK(in.begin()->native() != L"..");
+  }
+}
 
 TEST_CASE("alloc trap is linked into this test executable") {
   CHECK(pq::alloc_trap::installed());

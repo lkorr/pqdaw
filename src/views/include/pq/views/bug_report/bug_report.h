@@ -11,6 +11,7 @@
 //     shot_N.png           the whole window at native resolution, RGB (shotPngOptions: measured, bench/RESULTS.md)
 //     shot_N_cursor.png    a 1:1 crop around the pointer (cursorCrop) with a crosshair, so a tiny glitch stays
 //                          readable when an agent looks at a downscaled full shot
+//     shot_N_clean.png     only of a shot the user drew on (SD.1, shot_marks.h): the picture without the drawing
 //     project.pqd          optional: the document as it was at the first shot (unsaved edits included), whole or (BR26) only
 //                          the tracks the user was on (pq/views/bug_report/report_project.h)
 //     recordings/          BR26: with it, the recordings of a song that was never saved, which go with that song
@@ -40,6 +41,7 @@
 #include "pq/core/result.h"
 #include "pq/ui/image.h"
 #include "pq/ui/widget.h"
+#include "pq/views/bug_report/shot_marks.h"
 
 namespace pq::views {
 class Shell;
@@ -100,7 +102,11 @@ struct Shot {
   ui::Image crop;       // around the pointer; empty when the pointer was outside the window
   ui::Image thumb;      // the panel's
   std::string context;  // markdown lines written under the shot's heading
+  std::vector<Mark> marks;  // SD.1: what the user drew on it
 };
+
+// The shot with what was drawn on it.
+ui::Image drawnImage(const Shot& s);
 
 // BR26: a recording that goes into the report with the project that plays it.
 struct Recording {
@@ -134,6 +140,7 @@ struct Draft {
   std::string tracksLabel;       // “4 Audio”, or "3 tracks"
   std::string tracksCut;         // the tracks left out that those had a cable to or from ("": none)
   bool attachProject = false;
+  MarkStyle markStyle;  // SD.1: the drawing tool in hand
   bool onlyTracks = false;       // `tracks` instead of `project`
   const ProjectCopy& attached() const noexcept { return onlyTracks && !tracks.empty() ? tracks : project; }
   bool empty() const noexcept { return shots.empty() && text.empty() && tags.empty(); }
