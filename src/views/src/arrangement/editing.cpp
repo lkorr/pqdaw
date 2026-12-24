@@ -579,6 +579,8 @@ void Editor::setSelection(Selection s, bool showInClipView) {
     ctx_.setDetailClip(c, pressed && !(shown.clip == c.clip && shown.track == c.track) ? detailAt_ : std::nullopt);
   }
   ctx_.setSelectedTrack(sel_.tracks.empty() ? doc::TrackId{} : sel_.tracks.front());
+  if (old.tracks != sel_.tracks)  // CV.2 (a second track selected leaves the first the selected one)
+    for (EditSurface* surface : view_.surfaces().all()) surface->tracksSelected();
   // SX.6: the clip popup follows the selection (Esc's dismissal lasts until the selected clips change).
   if (!std::equal(old.clips.begin(), old.clips.end(), sel_.clips.begin(), sel_.clips.end(),
                   [](const doc::ClipRef& a, const doc::ClipRef& b) { return a.clip == b.clip && a.track == b.track; }))

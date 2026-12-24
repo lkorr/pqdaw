@@ -91,6 +91,12 @@ void setDetailHeight(Shell& shell, float logicalPx) {
   shell.context().setViewPrefs(prefs);
 }
 
+// The project patch view on the whole project (CV.2: it shows the selected tracks alone otherwise).
+void showProject(project_patch::ProjectPatchView& v) {
+  v.setAllTracks(true);
+  v.setShown(true, false);
+}
+
 // GU.4: the scenes show each built-in module (a Phase Accumulator, a VCA: a group preset, open by default in the view)
 // closed — one block drawn as its panel, where the old meta faces were.
 void closeModules(project_patch::ProjectPatchView& v) {
@@ -2376,7 +2382,7 @@ Status setupPluginNodeEditor(Shell& shell) {
   project_patch::ProjectPatchView* v = findProjectPatch(shell);
   if (v == nullptr) return Error{ErrorCode::NotFound, "plugin-node-editor: the view is not installed", {}};
   shell.tree().layoutNow();
-  v->setShown(true, false);
+  showProject(*v);
   shell.tree().layoutNow();
   v->focusBand(keys->id, false);
   shell.tree().layoutNow();
@@ -2986,7 +2992,7 @@ Status setupProjectPatch(Shell& shell, bool band) {
   project_patch::ProjectPatchView* v = findProjectPatch(shell);
   if (v == nullptr) return Error{ErrorCode::NotFound, "project-patch: the view is not installed", {}};
   shell.tree().layoutNow();
-  v->setShown(true, false);
+  showProject(*v);
   closeModules(*v);
   shell.tree().layoutNow();
   if (band) {
@@ -3010,7 +3016,7 @@ Status setupProjectPatchFar(Shell& shell) {
   project_patch::ProjectPatchView* v = findProjectPatch(shell);
   if (v == nullptr) return Error{ErrorCode::NotFound, "project-patch-far: the view is not installed", {}};
   shell.tree().layoutNow();
-  v->setShown(true, false);
+  showProject(*v);
   shell.tree().layoutNow();
   v->fitAll(false);
   shell.tree().layoutNow();
@@ -3210,7 +3216,7 @@ Status setupProjectPatchZoom(Shell& shell) {
   project_patch::ProjectPatchView* v = findProjectPatch(shell);
   if (v == nullptr) return Error{ErrorCode::NotFound, "project-patch-zoom: the view is not installed", {}};
   shell.tree().layoutNow();
-  v->setShown(true, false);
+  showProject(*v);
   closeModules(*v);
   shell.tree().layoutNow();
   const doc::Track* keys = namedTrack(*ctx.doc(), "Keys");
@@ -3285,7 +3291,7 @@ Status setupProjectPatchLanes(Shell& shell) {
   project_patch::ProjectPatchView* v = findProjectPatch(shell);
   if (v == nullptr) return Error{ErrorCode::NotFound, "project-patch-lanes: the view is not installed", {}};
   shell.tree().layoutNow();
-  v->setShown(true, false);
+  showProject(*v);
   closeModules(*v);
   shell.tree().layoutNow();
   v->setLaneTime(0.0, static_cast<double>(ctx.doc()->timeline->sigMap.barToTicks(8)));  // TL.1: 8 bars on the lanes
@@ -3332,7 +3338,7 @@ Status setupProjectPatchAudioIn(Shell& shell) {
   project_patch::ProjectPatchView* v = findProjectPatch(shell);
   if (v == nullptr) return Error{ErrorCode::NotFound, "project-patch-audio-in: the view is not installed", {}};
   shell.tree().layoutNow();
-  v->setShown(true, false);
+  showProject(*v);
   closeModules(*v);
   shell.tree().layoutNow();
   v->setLaneTime(0.0, static_cast<double>(ctx.doc()->timeline->sigMap.barToTicks(8)));
@@ -3395,7 +3401,7 @@ Status setupProjectPatchLaneEdit(Shell& shell) {
   const doc::BreakpointId picked = lane->points[1].id;
   if (!store.dispatch(doc::AddAutomationLane{padId, lane}).ok()) return Error{ErrorCode::Unknown, "project-patch-lane-edit: lane", {}};
   shell.tree().layoutNow();
-  v->setShown(true, false);
+  showProject(*v);
   closeModules(*v);
   shell.tree().layoutNow();
   v->setLaneTime(0.0, 8.0 * static_cast<double>(bar));  // TL.1: 8 bars on the lanes
@@ -3443,7 +3449,7 @@ Status setupProjectPatchAutoWire(Shell& shell) {
   if (keys == nullptr) return Error{ErrorCode::NotFound, "project-patch-auto-wire: no Keys", {}};
   const doc::TrackId keysId = keys->id;
   shell.tree().layoutNow();
-  v->setShown(true, false);
+  showProject(*v);
   closeModules(*v);
   shell.tree().layoutNow();
   const Ticks bar = ticksPerBar(ctx.doc()->timeline->sigMap.signatureAt(0));
@@ -3740,7 +3746,7 @@ Status setupProjectMetaFaces(Shell& shell) {
     return d == leadDev ? &leadVoices : (d == bellDev ? &bellVoices : nullptr);
   };
   shell.tree().layoutNow();
-  v->setShown(true, false);
+  showProject(*v);
   closeModules(*v);
   shell.tree().layoutNow();
   v->rebindFaces();
@@ -3783,7 +3789,7 @@ Status setupProjectMetaWavetable(Shell& shell) {
     return nullptr;
   };
   shell.tree().layoutNow();
-  v->setShown(true, false);
+  showProject(*v);
   closeModules(*v);
   shell.tree().layoutNow();
   v->setDeviceExpanded(pair, true);
@@ -3853,7 +3859,7 @@ Status setupProjectMetaChain(Shell& shell) {
     return d == acc ? &accVoices : (d == wt ? &wtVoices : nullptr);
   };
   shell.tree().layoutNow();
-  v->setShown(true, false);
+  showProject(*v);
   closeModules(*v);
   shell.tree().layoutNow();
   v->rebindFaces();
@@ -3892,7 +3898,7 @@ Status setupProjectPatchFree(Shell& shell) {
   if (Status s = run(doc::ops::connectWire(*ctx.doc(), ctx.store().ids(), lfo, "", ids.wt, "position")); !s) return s;
   if (Status s = run(doc::ops::connectWire(*ctx.doc(), ctx.store().ids(), ids.acc, "", util, "x")); !s) return s;
   shell.tree().layoutNow();
-  v->setShown(true, false);
+  showProject(*v);
   closeModules(*v);
   shell.tree().layoutNow();
   v->rebindFaces();
@@ -4053,7 +4059,7 @@ Status setupProjectPatchPanels(Shell& shell) {
   project_patch::ProjectPatchView* v = findProjectPatch(shell);
   if (v == nullptr) return Error{ErrorCode::NotFound, "project-patch-panels: the view is not installed", {}};
   shell.tree().layoutNow();
-  v->setShown(true, false);
+  showProject(*v);
   closeModules(*v);
   shell.tree().layoutNow();
   v->focusBand(keys, false);
@@ -4103,7 +4109,7 @@ Status setupProjectPatchNotes(Shell& shell) {
     return d == acc ? &accVoices : (d == wt ? &wtVoices : nullptr);
   };
   shell.tree().layoutNow();
-  v->setShown(true, false);
+  showProject(*v);
   closeModules(*v);
   shell.tree().layoutNow();
   v->rebindFaces();
@@ -4145,7 +4151,7 @@ Status setupProjectPatchResize(Shell& shell) {
     return d == acc ? &accVoices : (d == wt ? &wtVoices : nullptr);
   };
   shell.tree().layoutNow();
-  v->setShown(true, false);
+  showProject(*v);
   closeModules(*v);
   shell.tree().layoutNow();
   (void)v->setBlockScale(ids.wt, 1.5f);
@@ -4223,7 +4229,7 @@ Status setupProjectPatchGroup(Shell& shell) {
   if (Status s = buildGroupScene(shell, ids, v); !s) return s;
   const doc::Track* bass = doc::findTrackPtr(*shell.context().doc(), ids.bass);
   shell.tree().layoutNow();
-  v->setShown(true, false);
+  showProject(*v);
   closeModules(*v);
   shell.tree().layoutNow();
   for (const doc::DevicePtr& d : bass->devices)
@@ -4245,7 +4251,7 @@ Status setupProjectPatchNested(Shell& shell) {
   project_patch::ProjectPatchView* v = findProjectPatch(shell);
   if (v == nullptr) return Error{ErrorCode::NotFound, "nested groups: the view is not installed", {}};
   shell.tree().layoutNow();
-  v->setShown(true, false);
+  showProject(*v);
   closeModules(*v);
   shell.tree().layoutNow();
   v->setGroupOpen(ids.level, false);
@@ -4265,7 +4271,7 @@ Status setupProjectPatchGroupPanel(Shell& shell) {
   project_patch::ProjectPatchView* v = findProjectPatch(shell);
   if (v == nullptr) return Error{ErrorCode::NotFound, "group panel: the view is not installed", {}};
   shell.tree().layoutNow();
-  v->setShown(true, false);
+  showProject(*v);
   closeModules(*v);
   shell.tree().layoutNow();
   v->setGroupOpen(ids.group, false);
@@ -4443,7 +4449,7 @@ Status setupProjectMetaEnvelope(Shell& shell) {
     return nullptr;
   };
   shell.tree().layoutNow();
-  v->setShown(true, false);
+  showProject(*v);
   closeModules(*v);
   shell.tree().layoutNow();
   v->setDeviceExpanded(inst, true);
@@ -4541,7 +4547,7 @@ Status setupProjectMetaSpectrum(Shell& shell) {
   project_patch::ProjectPatchView* v = findProjectPatch(shell);
   if (v == nullptr) return Error{ErrorCode::NotFound, "project-meta-spectrum: the view is not installed", {}};
   shell.tree().layoutNow();
-  v->setShown(true, false);
+  showProject(*v);
   closeModules(*v);
   shell.tree().layoutNow();
   v->rebindFaces();
@@ -4704,7 +4710,7 @@ Status setupProjectCablesAt(Shell& shell, double zoom, bool glow) {
     ctx.setModulationSource(&sweeps);
   }
   shell.tree().layoutNow();
-  v->setShown(true, false);
+  showProject(*v);
   closeModules(*v);
   shell.tree().layoutNow();
   v->rebindFaces();
@@ -4781,7 +4787,7 @@ Status setupProjectMetaScope(Shell& shell) {
   project_patch::ProjectPatchView* v = findProjectPatch(shell);
   if (v == nullptr) return Error{ErrorCode::NotFound, "project-meta-scope: the view is not installed", {}};
   shell.tree().layoutNow();
-  v->setShown(true, false);
+  showProject(*v);
   closeModules(*v);
   shell.tree().layoutNow();
   v->rebindFaces();
@@ -4948,7 +4954,7 @@ Status setupProjectMetaSpectrogram(Shell& shell) {
   project_patch::ProjectPatchView* v = findProjectPatch(shell);
   if (v == nullptr) return Error{ErrorCode::NotFound, "project-meta-spectrogram: the view is not installed", {}};
   shell.tree().layoutNow();
-  v->setShown(true, false);
+  showProject(*v);
   closeModules(*v);
   shell.tree().layoutNow();
   v->rebindFaces();
@@ -5073,7 +5079,7 @@ Status setupProjectMetaLoudness(Shell& shell) {
   project_patch::ProjectPatchView* v = findProjectPatch(shell);
   if (v == nullptr) return Error{ErrorCode::NotFound, "project-meta-loudness: the view is not installed", {}};
   shell.tree().layoutNow();
-  v->setShown(true, false);
+  showProject(*v);
   closeModules(*v);
   shell.tree().layoutNow();
   v->rebindFaces();
@@ -5294,7 +5300,7 @@ Status setupProjectMetaBandWave(Shell& shell) {
   project_patch::ProjectPatchView* v = findProjectPatch(shell);
   if (v == nullptr) return Error{ErrorCode::NotFound, "project-meta-bandwave: the view is not installed", {}};
   shell.tree().layoutNow();
-  v->setShown(true, false);
+  showProject(*v);
   closeModules(*v);
   shell.tree().layoutNow();
   v->rebindFaces();
@@ -5321,7 +5327,7 @@ Status setupProjectMetaVca(Shell& shell) {
     return d == inst && path == "wt1" ? &wtVoices : nullptr;
   };
   shell.tree().layoutNow();
-  v->setShown(true, false);
+  showProject(*v);
   closeModules(*v);
   shell.tree().layoutNow();
   v->setDeviceExpanded(inst, true);

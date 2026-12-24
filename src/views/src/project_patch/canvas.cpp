@@ -638,7 +638,13 @@ void ProjectCanvas::paintUnderlay(ui::PaintContext& ctx) {
                             static_cast<int32_t>(std::min(r.x1 - r.x0 - bar - 10.0f - fold, 360.0f * us)), static_cast<int32_t>(h)};
         std::string label = b.name;
         if (!b.active) label += "  (deactivated)";
-        const int32_t adv = paint::text(ctx, font, box, label, dim ? th.text.disabled : th.text.primary, ui::TextAlign::Left);
+        int32_t adv = paint::text(ctx, font, box, label, dim ? th.text.disabled : th.text.primary, ui::TextAlign::Left);
+        if (!b.linkedNames.empty()) {  // CV.2: what its cables reach that is not shown (the band's menu shows them)
+          const auto gap = static_cast<int32_t>(std::round(14.0f * us));
+          const ui::IRect more{box.x + adv + gap, box.y, static_cast<int32_t>(r.x1 - 10.0f * us) - box.x - adv - gap, box.h};
+          if (more.w > static_cast<int32_t>(40.0f * us))
+            adv += gap + paint::text(ctx, font, more, "cabled with " + b.linkedNames + " (not shown)", th.text.disabled, ui::TextAlign::Left);
+        }
         // SW.U3 (TH.3 leftover, trim Hazard: the mock C's band headers): a hazard block after the track's name.
         if (hazardTrim && adv > 0 && stripH >= 8.0f) {
           const float x0 = static_cast<float>(box.x + adv) + std::round(10.0f * us), w = std::round(56.0f * s);
@@ -2085,6 +2091,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
           (void)v.openBandMenu(b, e.pos);
           return true;
         }
+        if (!v.embedded()) (void)v.openSpaceMenu(e.pos);  // CV.2
         return true;
       }
       if (e.button != ui::PointerButton::Left || (e.mods & ui::mod::kAlt)) return CircuitCanvas::onPointer(e);

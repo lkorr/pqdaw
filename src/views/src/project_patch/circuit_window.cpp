@@ -56,9 +56,10 @@ bool CircuitWindow::onKey(const KeyEvent& e) {
 }
 
 InfoText CircuitWindow::info() const {
-  return {"Circuit Window", "The project's circuit in a window beside the arrangement (Preferences \xE2\x86\x92 Display \xE2\x86\x92 "
-                            "Circuit: Floating); it works as the circuit view in place. Selecting a track in the "
-                            "arrangement frames its band here, selecting a block here selects its track there. Drag the "
+  return {"Circuit Window", "The circuit of the selected tracks in a window beside the arrangement (Preferences \xE2\x86\x92 Display \xE2\x86\x92 "
+                            "Circuit: Floating); it works as the circuit view in place. Select a track in the "
+                            "arrangement to see it here, Ctrl+click for several; with none selected the whole project is here. "
+                            "Drag the "
                             "title to move it, an edge or corner to resize it; \xC3\x97 closes it."};
 }
 
@@ -174,10 +175,10 @@ void CircuitWindows::onView(uint32_t bits) {
     }
     view_.canvas().updateColumn();  // CI.3: circuitPinMixers
   }
-  // Shared selection: a track selected in the arrangement shows its band in the window, framed and unfolded.
-  if ((bits & view_change::kSelection) && window_ != nullptr && !syncing_ && ctx_.selectedTrack().valid()) {
+  // Shared selection: the tracks selected in the arrangement are what the window shows (CV.2), framed and unfolded.
+  if ((bits & view_change::kSelection) && window_ != nullptr && !syncing_) {
     syncing_ = true;
-    view_.showTrack(ctx_.selectedTrack());
+    view_.followSelection();
     syncing_ = false;
   }
 }
@@ -192,12 +193,15 @@ void CircuitWindows::selectionChanged() {
   const doc::TrackId t = pp.bands[pp.nodes[n].band].track;
   if (!t.valid() || t == ctx_.selectedTrack()) return;
   syncing_ = true;
-  if (ArrangementView* arr = arrangement()) {
+  view_.selectHere([&] {
+    ArrangementView* arr = arrangement();
+    if (arr == nullptr || view_.selectsTrack(t)) {  // CV.2: one of several selected tracks: they stay selected
+      ctx_.setSelectedTrack(t);
+      return;
+    }
     arr->selectTrack(t, 0, false);  // BR22.C: the keys stay with the circuit (Ctrl+G, Delete act on its selection)
     if (const int32_t row = rowOf(*arr, t); row >= 0) arr->revealRow(row);
-  } else {
-    ctx_.setSelectedTrack(t);
-  }
+  });
   syncing_ = false;
 }
 

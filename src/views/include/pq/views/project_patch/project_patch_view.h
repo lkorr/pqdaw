@@ -933,11 +933,36 @@ public:
   bool copyGroove(doc::TrackId track);
   bool pasteGroove(doc::TrackId track, bool independent);
   void setAllFolded(bool folded);
-  void foldAllBut(doc::TrackId track);  // CI.1: every band folded but `track`'s, which is unfolded (as showTrack opens it)
+  // CI.1: every band shown folded but those of `tracks`, which are unfolded (as showTracks opens them).
+  void foldAllBut(std::span<const doc::TrackId> tracks);
   // BR22.A: a track clicked in the arrangement beside the floating circuit: its band framed, unfolded if it was folded.
   // A band unfolded only so folds again when the next track is shown; one the user unfolds (or folds: setBandFolded) is
   // theirs and stays. View state: no undo step.
-  void showTrack(doc::TrackId track);
+  // CV.2 (the user, 2026-12-23: "if I click on audio track 3, it shouldn't show the entire DAW, it should only show audio
+  // track 3 … if you control click on multiple tracks … they'll all appear in circuit view"): only their bands are there (a
+  // group's with its members'), one framed, several (or none: the whole project) fitted. With allTracks the whole project
+  // stays, the selected track's band framed.
+  void showTracks(std::vector<doc::TrackId> tracks);
+  void showTrack(doc::TrackId track) { showTracks({track}); }
+  // The tracks shown (a group: with its members); empty: every track. Selecting tracks in the arrangement sets them, live
+  // (followSelection), and showing the view does. A selection made in the circuit itself (selectHere, a gesture in a band's
+  // lane), of tracks it shows, changes nothing about what it shows.
+  std::span<const doc::TrackId> shownTracks() const noexcept { return shownTracks_; }
+  bool showsTrack(doc::TrackId track) const;
+  void followSelection();
+  template <class F>
+  void selectHere(F&& select) {
+    ownSelection_ = true;
+    select();
+    ownSelection_ = false;
+  }
+  // The arrangement's selected tracks (the selected track where it selects none of them, or another).
+  std::vector<doc::TrackId> selectedTracks() const;
+  bool selectsTrack(doc::TrackId track) const;  // it is one of them, or inside a group that is
+  // "Show All Tracks" (a band's menu, the canvas's; for as long as the app runs): the whole project whatever is selected.
+  bool allTracks() const noexcept { return allTracks_; }
+  void setAllTracks(bool on);
+  ui::Menu* openSpaceMenu(ui::Vec2 at);  // a right-click between and around the bands
   // A lane cable's tap: where it leaves its lane's top edge (world x; nullopt: back to the default, the lane's left end). One undo
   // step (doc::SetWireTap).
   bool setCableTap(doc::WireId wire, std::optional<float> worldX);
@@ -1732,7 +1757,13 @@ private:
     float x = 0.0f;
   };
   std::optional<PendingTap> pendingTap_;
-  doc::TrackId shownBand_{};  // BR22.A: the band only showTrack / foldAllBut unfolded (invalid: none)
+  std::vector<doc::TrackId> openedBands_;  // BR22.A: the bands only showTracks / foldAllBut unfolded
+  std::vector<doc::TrackId> shownTracks_;  // CV.2: LayoutOptions::onlyTracks
+  bool allTracks_ = false;
+  bool ownSelection_ = false;  // CV.2: selectHere
+  bool setShownTracks(std::vector<doc::TrackId> tracks);  // whether they changed (the model: stale)
+  bool openBands(std::span<const doc::TrackId> tracks);   // their folds as showTracks says; whether any changed
+  void frameTracks(std::span<const doc::TrackId> tracks);
   bool tapOnly_ = false;   // TL.1: the change being dispatched moves cable taps only (the lowering is kept)
   bool tapGesture_ = false;  // TL.1: a cable's lane end being slid (one store gesture: one undo step)
   void beginTapDrag();
