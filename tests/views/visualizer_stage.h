@@ -45,7 +45,8 @@ struct Stage {
   OverlayLayer* layer = nullptr;
   bool stereo = false;  // the window opens with the stereo image; else with the spectrogram alone, as its own tests want it
 
-  explicit Stage(uint32_t w = 1280, uint32_t h = 640, float scale = 1.0f) : d(w, h, scale) {
+  // `prints`: the memory there is for them.
+  explicit Stage(uint32_t w = 1280, uint32_t h = 640, float scale = 1.0f, size_t prints = dsp::PrintStore::Config{}.maxBytes) : port(dsp::PrintStore::Config{.maxBytes = prints}), d(w, h, scale) {
     ctx.newProject();
     std::vector<doc::TrackId> old;
     for (const doc::TrackPtr& t : ctx.doc()->tracks) old.push_back(t->id);

@@ -169,6 +169,13 @@ struct Rig {
     const auto s = a->link->trackSleep(t);
     REQUIRE_MESSAGE(s.state == State::Ready, s.why);
   }
+  // Until a render that was asked for is there, loaded and built, or failed: each is wall time, and the next one begins at a tick.
+  void settle() {
+    for (int k = 0; k < 200 && sleep().state == State::Rendering; ++k) {
+      REQUIRE(a->link->waitForFreeze(60.0));  // (and for the loads)
+      run(0.02);
+    }
+  }
   void until(State s, double seconds) {
     for (double at = 0.0; at < seconds && sleep().state != s; at += 0.05) run(0.05);
     REQUIRE_MESSAGE(sleep().state == s, "state " << static_cast<int>(sleep().state) << " " << sleep().why << ", " << sleep().differenceDb << " dB");
@@ -565,8 +572,7 @@ TEST_CASE("AF.2 sleep: no folder to write into, a render that vanished, an edit 
     for (const auto& e : fs::directory_iterator(r.dir / "cache" / "sleep"))
       if (e.path().extension() == ".wav") fs::resize_file(e.path(), 10);  // (a broken file)
     CHECK(r.a->link->requestSleep(r.f.lead));
-    REQUIRE(r.a->link->waitForFreeze(60.0));
-    r.run(0.1);
+    r.settle();
     CHECK(r.sleep().state == State::Live);
     CHECK_FALSE(r.sleep().why.empty());
   }

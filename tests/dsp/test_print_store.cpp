@@ -418,11 +418,208 @@ TEST_CASE("print store: the memory limit drops fine columns nobody looks at firs
   CHECK(std::fabs(db(mean(s, 1, 650, 652) / 384.0) - db(0.1)) < 0.5);
   CHECK(std::fabs(db(mean(s, 1, 653, 700) / 384.0) - db(0.01)) < 0.8);
   // Far more than fits even coarsely: the longest unseen are forgotten, and say so.
-  for (int c = 100; c < 400; ++c) s.write(1, c * 64 * kCol, (c + 1) * 64 * kCol, 1, flat(0.01f, 0.3f));
+  for (int c = 100; c < 1200; ++c) s.write(1, c * 64 * kCol, (c + 1) * 64 * kCol, 1, flat(0.01f, 0.3f));  // (5 KB each)
   CHECK(s.bytes() <= cfg.maxBytes);
   const auto v = s.view();
   CHECK(v.revision(1, 700) == 0);
-  CHECK(v.revision(1, 399 * 64) == 1);
+  CHECK(v.revision(1, 1199 * 64) == 1);
+}
+
+TEST_CASE("print store: at the limit it is full to within a few chunks, the oldest go first, and what is left is what was printed") {
+  PrintStore::Config cfg;
+  cfg.maxBytes = size_t{8} << 20;  // about 110 chunks in full
+  PrintStore s(cfg), all;
+  std::mt19937 rng(9);
+  std::uniform_int_distribution<int> level(0, 60);
+  constexpr uint32_t kSources = 3;
+  constexpr int kChunks = 90;
+  size_t least = cfg.maxBytes;
+  bool full = false;
+  for (int c = 0; c < kChunks * 64; ++c) {
+    for (uint32_t k = 0; k < kSources; ++k) {
+      const SourceColumn x = flat(std::pow(10.0f, -0.1f * static_cast<float>(level(rng))), 0.3f, 10 * k, 300);
+      s.write(k, c * kCol, (c + 1) * kCol, 1, x);
+      all.write(k, c * kCol, (c + 1) * kCol, 1, x);
+      REQUIRE(s.bytes() <= cfg.maxBytes);
+    }
+    if (c % 32 == 0) (void)s.view();  // (somebody looks, at nothing: what is old is unseen)
+    full = full || s.bytes() + 100000 > cfg.maxBytes;
+    if (full) least = std::min(least, s.bytes());
+  }
+  REQUIRE(full);
+  // A 64th is free at most, and what one chunk is made of.
+  CHECK(least + cfg.maxBytes / 64 + 300000 > cfg.maxBytes);
+  const auto v = s.view(), w = all.view();
+  for (uint32_t k = 0; k < kSources; ++k) {
+    std::vector<uint32_t> levels;
+    v.blocks(k, 0, kChunks * 64, 0, [&](const PrintStore::Block& b) {
+      REQUIRE(b.cells);
+      levels.push_back(b.level);
+      w.blocks(k, b.column, b.column + 64, b.level, [&](const PrintStore::Block& q) {
+        REQUIRE(q.level == b.level);
+        CHECK(std::memcmp(q.levels, b.levels, size_t{b.columns} * PrintStore::kRows) == 0);
+        CHECK(std::memcmp(q.pans, b.pans, size_t{b.columns} * PrintStore::kRows) == 0);
+        CHECK(std::memcmp(q.widths, b.widths, size_t{b.columns} * PrintStore::kWidthCells) == 0);
+      });
+    });
+    REQUIRE(levels.size() == kChunks);
+    CHECK(levels.front() == 1);
+    CHECK(levels.back() == 0);
+    CHECK(std::is_sorted(levels.rbegin(), levels.rend()));
+  }
+}
+
+TEST_CASE("print store: a song that is far over the limit in fine columns is still known as a whole, as it was printed") {
+  PrintStore::Config cfg;
+  cfg.maxBytes = size_t{4} << 20;  // 4 prints of 90 chunks: 27 MB, 6.8 without the fine columns, 1.9 as a whole
+  PrintStore s(cfg), all;
+  std::mt19937 rng(11);
+  std::uniform_int_distribution<int> level(0, 60);
+  constexpr uint32_t kSources = 4;
+  constexpr int kChunks = 90, kColumns = kChunks * 64;
+  for (int c = 0; c < kColumns; ++c) {
+    for (uint32_t k = 0; k < kSources; ++k) {
+      const SourceColumn x = c / 100 % 5 == 4 ? kSilent : flat(std::pow(10.0f, -0.1f * static_cast<float>(level(rng))), 0.3f, 10 * k, 300);
+      s.write(k, c * kCol, (c + 1) * kCol, 1, x);
+      all.write(k, c * kCol, (c + 1) * kCol, 1, x);
+    }
+    REQUIRE(s.bytes() <= cfg.maxBytes);
+    if (c % 32 != 31) continue;
+    // What is on screen (the newest columns, as they are printed) stays fine.
+    const auto v = s.view();
+    for (uint32_t k = 0; k < kSources; ++k)
+      v.blocks(k, c - 127, c + 1, 0, [&](const PrintStore::Block& b) { CHECK((b.level == 0 || !b.cells)); });
+  }
+  const auto same = [&](const PrintStore::View& v, const PrintStore::View& w, uint32_t k, uint32_t asked) {
+    int blocks = 0;
+    v.blocks(k, 0, kColumns, asked, [&](const PrintStore::Block& b) {
+      ++blocks;
+      CHECK(b.level <= std::max(asked, 2u));
+      w.blocks(k, b.column, b.column + 64, b.level, [&](const PrintStore::Block& q) {
+        REQUIRE(q.cells == b.cells);
+        for (uint32_t i = 0; i < b.columns; ++i) REQUIRE(q.revisions[i].load() == b.revisions[i].load());
+        if (!b.cells) return;
+        CHECK(std::memcmp(q.levels, b.levels, size_t{b.columns} * PrintStore::kRows) == 0);
+        CHECK(std::memcmp(q.pans, b.pans, size_t{b.columns} * PrintStore::kRows) == 0);
+        CHECK(std::memcmp(q.widths, b.widths, size_t{b.columns} * PrintStore::kWidthCells) == 0);
+      });
+    });
+    CHECK(blocks == kChunks);
+  };
+  {
+    const auto v = s.view(), w = all.view();
+    for (uint32_t k = 0; k < kSources; ++k) {
+      for (const uint32_t asked : {0u, 1u, 2u, 3u}) same(v, w, k, asked);
+      CHECK(v.printed(k, 0, kColumns * PrintStore::kColumnTicks, 1));
+      const PrintStore::Region song{0, kColumns * PrintStore::kColumnTicks}, part{100 * PrintStore::kColumnTicks, 1500 * PrintStore::kColumnTicks, 100.0f, 2000.0f};
+      CHECK(v.energy(k, {&song, 1}) == w.energy(k, {&song, 1}));
+      CHECK(std::fabs(db(v.energy(k, {&part, 1})) - db(w.energy(k, {&part, 1}))) < 0.2);
+    }
+  }
+  // Played again there: what is new is fine, what is not stays as it was known.
+  const PrintStore::Region rest{16 * PrintStore::kColumnTicks, 64 * PrintStore::kColumnTicks};
+  const double was = s.view().energy(0, {&rest, 1});
+  s.write(0, 2 * kCol, 5 * kCol, 2, flat(0.5f, -0.5f));
+  s.flush(0);
+  CHECK(std::fabs(db(mean(s, 0, 2, 5) / 384.0) - db(0.5)) < 0.5);
+  CHECK(std::fabs(db(s.view().energy(0, {&rest, 1})) - db(was)) < 0.05);
+  CHECK(s.view().revision(0, 3) == 2);
+  CHECK(s.view().revision(0, 20) == 1);
+}
+
+TEST_CASE("print store: a bar known only in steps keeps the energy of its hits when a part of it is played again") {
+  for (const int others : {60, 420}) {  // so many chunks after it: known in steps of 4, of 16
+    CAPTURE(others);
+    PrintStore::Config cfg;
+    cfg.maxBytes = size_t{3} << 20;
+    PrintStore s(cfg);
+    // One column in 16 sounds, and at the end two in four.
+    for (int c = 0; c < 64; ++c) s.write(0, c * kCol, (c + 1) * kCol, 1, c % 16 == 5 || c >= 60 ? (c == 61 || c == 62 ? kSilent : flat(0.1f, 0.3f)) : kSilent);
+    s.flush(0);
+    s.write(1, 0, others * 64 * kCol, 1, flat(0.01f, 0.0f));
+    for (int i = 0; i < 4; ++i) (void)s.view();
+    s.write(1, others * 64 * kCol, (others + 20) * 64 * kCol, 1, flat(0.01f, 0.0f));
+    uint32_t level = 9;
+    s.view().blocks(0, 0, 64, 0, [&](const PrintStore::Block& b) { level = b.level; });
+    REQUIRE(level == (others == 60 ? 1u : 2u));
+    const PrintStore::Region rest{16 * PrintStore::kColumnTicks, 64 * PrintStore::kColumnTicks};
+    const double was = s.view().energy(0, {&rest, 1});
+    CHECK(std::fabs(db(was) - db(5 * 384 * 0.1 * kCol)) < 0.5);
+    s.write(0, 2 * kCol, 3 * kCol, 2, flat(0.5f, 0.0f));
+    s.flush(0);
+    s.view().blocks(0, 0, 64, 0, [&](const PrintStore::Block& b) { level = b.level; });
+    REQUIRE(level == 0);
+    const PrintStore::Region whole{0, 64 * PrintStore::kColumnTicks};
+    CHECK(std::fabs(db(s.view().energy(0, {&rest, 1})) - db(was)) < 0.6);  // (two roundings)
+    CHECK(std::fabs(db(s.view().energy(0, {&whole, 1})) - db((5 * 0.1 + 0.1 + 0.5) * 384 * kCol)) < 0.6);
+    s.view().blocks(0, 0, 64, 0, [&](const PrintStore::Block& b) {  // column by column: hits, and nothing beside them
+      for (const uint32_t c : {5u, 21u, 37u, 53u, 60u, 63u}) CHECK(std::fabs(static_cast<double>(PrintStore::levelDb(b.levels[size_t{c} * PrintStore::kRows + 7])) + 10.0) < 1.1);
+      for (const uint32_t c : {0u, 6u, 20u, 22u, 61u}) CHECK(b.levels[size_t{c} * PrintStore::kRows + 7] == 0);
+    });
+    CHECK(s.view().revision(0, 21) == 1);
+  }
+}
+
+TEST_CASE("print store: what is being written is not given up for another source's, also when nobody looks") {
+  PrintStore::Config cfg;
+  cfg.maxBytes = size_t{8} << 20;
+  PrintStore s(cfg);
+  constexpr uint32_t kSources = 12;
+  int coarse = 0, other = 0;
+  for (int c = 0; c < 64 * 64; ++c) {
+    for (uint32_t k = 0; k < kSources; ++k) s.write(k, c * kCol, (c + 1) * kCol, 1, flat((c + static_cast<int>(k)) % 2 == 0 ? 0.1f : 0.001f, 0.0f));
+    if (c % 64 != 63) continue;
+    REQUIRE(s.bytes() <= cfg.maxBytes);
+    const auto v = s.view(false);
+    for (uint32_t k = 0; k < kSources; ++k)
+      v.blocks(k, c - 63, c + 1, 0, [&](const PrintStore::Block& b) {
+        if (b.level != 0) {
+          ++coarse;
+          return;
+        }
+        for (uint32_t i = 0; i < 64; ++i)
+          if (std::fabs(static_cast<double>(PrintStore::levelDb(b.levels[size_t{i} * PrintStore::kRows])) - ((i + k) % 2 == 0 ? -10.0 : -30.0)) > 0.3) ++other;
+      });
+  }
+  CHECK(coarse == 0);
+  CHECK(other == 0);
+}
+
+TEST_CASE("print store: what was given up for the memory is told from what was never printed") {
+  PrintStore::Config cfg;
+  cfg.maxBytes = 3000000;
+  PrintStore s(cfg);
+  s.write(1, 10 * kCol, 50 * kCol, 1, flat(0.01f, 0.3f));  // a part of the first chunk
+  s.flush(1);
+  for (int64_t c = 0; c < 64; ++c) CHECK_FALSE(s.view().gaveUp(1, c));
+  // Enough of another source that all of it goes, its coarsest columns too. (A look now and then, as the window has them: what nobody
+  // sees goes first.)
+  for (int c = 0; c < 1200; ++c) {
+    s.write(2, c * 64 * kCol, (c + 1) * 64 * kCol, 1, flat(0.01f, 0.3f));
+    s.view().blocks(2, c * 64, (c + 1) * 64, 0, [](const PrintStore::Block&) {});
+  }
+  s.flush(2);
+  {
+    const auto v = s.view();
+    REQUIRE(v.revision(1, 20) == 0);
+    for (int64_t c = 0; c < 64; ++c) {
+      CAPTURE(c);
+      CHECK(v.gaveUp(1, c) == (c >= 10 && c < 50));
+    }
+    CHECK_FALSE(v.gaveUp(1, 64));     // a chunk that never was
+    CHECK_FALSE(v.gaveUp(1, -1));
+    CHECK_FALSE(v.gaveUp(7, 20));     // a source that never was
+    CHECK_FALSE(v.gaveUp(2, 1199 * 64));  // known
+    CHECK_FALSE(v.gaveUp(2, 1200 * 64));  // never printed
+  }
+  // Played again it is known again, silence too; and a number that is used again starts as if there had been nothing.
+  s.write(1, 20 * kCol, 30 * kCol, 2, kSilent);
+  s.flush(1);
+  CHECK_FALSE(s.view().gaveUp(1, 25));
+  CHECK(s.view().revision(1, 25) == 2);
+  CHECK(s.view().gaveUp(1, 15));
+  s.clear(1);
+  CHECK_FALSE(s.view().gaveUp(1, 15));
 }
 
 TEST_CASE("print store: a reader beside the writer sees only valid cells, and what is dropped stays readable") {

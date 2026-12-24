@@ -1053,7 +1053,7 @@ void VisualizerService::sync(bool reset) {
   dirty_ = reheard_ = true;
   std::erase_if(sums_, [&](const std::unique_ptr<Sum>& s) {
     if (!reset && rowOf(s->view.track) != nullptr) return false;
-    for (const uint32_t n : {s->view.before, s->view.before + 1, s->view.before + 2}) worker_->clear(n);
+    clear(*s);
     return true;
   });
   if (!looking_) return;
@@ -1070,12 +1070,23 @@ VisualizerService::Row* VisualizerService::rowOf(doc::TrackId t) {
 
 // ---- VS.12: the chains ----
 
+void VisualizerService::clear(const Sum& s) {
+  for (const uint32_t n : {s.view.before, s.view.gain, s.view.added}) worker_->clear(n);
+}
+
 VisualizerService::Sum* VisualizerService::sumOf(doc::TrackId t) {
   for (const auto& s : sums_)
     if (s->view.track == t) return s.get();
   const Row* r = rowOf(t);
   const doc::Track* track = t.valid() ? doc::findTrackPtr(*doc_, t) : nullptr;
   if (r == nullptr || track == nullptr || (track->kind != doc::TrackKind::Group && track->kind != doc::TrackKind::Master)) return nullptr;
+  if (sums_.size() >= kMostSums) {
+    // What was printed of the group that was not shown for the longest is let go of: it is printed again when it is shown and played.
+    const auto it = std::find_if(sums_.begin(), sums_.end(), [](const auto& s) { return !s->on; });
+    if (it == sums_.end()) return nullptr;
+    clear(**it);
+    sums_.erase(it);
+  }
   uint32_t first = engine::kMaxSourceSlots;
   while (std::any_of(sums_.begin(), sums_.end(), [&](const auto& s) { return s->view.before == first; })) first += 3;
   if (first >= engine::kMaxSourceSlots + 3 * kMostSums || first + 2 >= opt_.store.maxSources) return nullptr;
@@ -1099,6 +1110,7 @@ const views::VisualizerChain* VisualizerService::chain(doc::TrackId container, b
   Sum* s = sumOf(container);
   if (s == nullptr) return nullptr;
   const bool begins = !std::exchange(s->on, true), more = after && !std::exchange(s->after, true);
+  if (begins) std::rotate(std::find_if(sums_.begin(), sums_.end(), [&](const auto& x) { return x.get() == s; }), sums_.end() - 1, sums_.end());
   if (begins || more) {
     if (looking_) {
       if (master_ && listens(rows_.back()) && rows_.back().tap == nullptr) {

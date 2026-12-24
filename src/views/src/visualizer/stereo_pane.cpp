@@ -50,13 +50,14 @@ const Tables& tables() {
 
 }  // namespace
 
-StereoPane::StereoPane(ViewContext& ctx, VisualizerPort& port) : Control("stereo"), ctx_(ctx), port_(port) {
+StereoPane::StereoPane(ViewContext& ctx, VisualizerPort& port) : Control("stereo"), ctx_(ctx), port_(port), weights_(port) {
   setLayout(LayoutKind::Custom);  // (arrange())
   setInfo("Stereo Image",
           "Where every track sits between left and right, from the lows at the bottom to the highs at the top, each in its own colour. The "
-          "louder, the brighter; a wide sound is a wide band. While the song plays it shows what you hear, otherwise the sound at the "
-          "start marker. An EQ line drawn below shows here once it is played. Point at it for the frequency, the note, the pan and the track. Draw a loop around a sound, or hold Shift and drag a "
-          "box, to read which tracks are in it. Right-click for how quickly it follows the sound and how bright it is.");
+          "louder, the brighter; a wide sound is a wide band. While the song plays it shows what the tracks send out just then. Otherwise it is "
+          "the sound at the start marker, with every EQ as it is now, the same as in the spectrogram. Point at it for the frequency, the "
+          "note, the pan and the track. Draw a loop around a sound, or hold Shift and drag a box, to read which tracks are in it. "
+          "Right-click for how quickly it follows the sound and how bright it is.");
   button_ = &add<Button>("response", "Response");
   button_->setFocusable(false);
   button_->setInfo("Response", "Opens the settings of the stereo image: how quickly tracks light up, fade and move, which levels show, and with how much "
@@ -132,22 +133,28 @@ StereoImagePlot StereoPane::plot() const noexcept {
 void StereoPane::makeColours(Voice& v) const {
   constexpr uint32_t kKnot = 8;
   static_assert((kPoints - 1) % kKnot == 0);
-  auto at = [&](uint32_t i) { return rgbOf(shade(rampAt(v.source.colour, static_cast<float>(i) / static_cast<float>(kPoints - 1)), v.outdated, v.source.dimmed)); };
-  Rgbf a = at(0);
-  for (uint32_t k = 0; k + 1 < kPoints; k += kKnot) {
-    const Rgbf b = at(k + kKnot);
-    for (uint32_t i = 0; i <= kKnot; ++i) {
-      const stereo::Col c = stereo::mixC({a.r, a.g, a.b}, {b.r, b.g, b.b}, static_cast<float>(i) / kKnot);
-      const stereo::Col light = stereo::mixC(c, stereo::lineTint(c), 0.6f);
-      v.colour[k + i] = stereo::rgbF(c.r, c.g, c.b);
-      v.ridge[k + i] = stereo::rgbF(light.r, light.g, light.b);
+  for (const bool faded : {false, true}) {
+    if (v.outdated ? !faded : faded && v.lost == 0) continue;
+    auto at = [&](uint32_t i) { return rgbOf(shade(rampAt(v.source.colour, static_cast<float>(i) / static_cast<float>(kPoints - 1)), faded, v.source.dimmed)); };
+    Rgbf a = at(0);
+    for (uint32_t k = 0; k + 1 < kPoints; k += kKnot) {
+      const Rgbf b = at(k + kKnot);
+      for (uint32_t i = 0; i <= kKnot; ++i) {
+        if (faded && !v.fadedAt(k + i)) continue;
+        const stereo::Col c = stereo::mixC({a.r, a.g, a.b}, {b.r, b.g, b.b}, static_cast<float>(i) / kKnot);
+        const stereo::Col light = stereo::mixC(c, stereo::lineTint(c), 0.6f);
+        v.colour[k + i] = stereo::rgbF(c.r, c.g, c.b);
+        v.ridge[k + i] = stereo::rgbF(light.r, light.g, light.b);
+      }
+      a = b;
     }
-    a = b;
   }
 }
 
-void StereoPane::setSources(std::span<const PrintPicture::Source> sources) {
+void StereoPane::setSources(std::span<const PrintPicture::Source> sources, RowGainPtr all, const PrintPicture::Chain& chain) {
   sources = sources.first(std::min<size_t>(sources.size(), stereo::RibbonStack::kMax));
+  (void)weights_.setSources(sources);
+  if (weights_.setAll(std::move(all), chain)) readTime_.reset(), printsChanged();
   if (std::equal(sources.begin(), sources.end(), voices_.begin(), voices_.end(), [](const PrintPicture::Source& s, const Voice& v) { return s == v.source; })) return;
   bool look = false;  // the prints are to be read again
   if (sources.size() != voices_.size() || !std::equal(sources.begin(), sources.end(), voices_.begin(), [](const PrintPicture::Source& s, const Voice& v) { return s.number == v.source.number; })) {
@@ -172,7 +179,8 @@ void StereoPane::setSources(std::span<const PrintPicture::Source> sources) {
   for (size_t i = 0; i < sources.size(); ++i) {
     Voice& v = voices_[i];
     const bool colours = v.source.colour != sources[i].colour || v.source.dimmed != sources[i].dimmed;
-    look = look || v.source.revision != sources[i].revision || v.source.still != sources[i].still;
+    if (v.source.now != sources[i].now || v.source.then != sources[i].then) v.read = false;
+    look = look || !v.read || v.source.revision != sources[i].revision || v.source.still != sources[i].still;
     v.source = sources[i];
     if (colours) makeColours(v), markDirty();
   }
@@ -296,7 +304,7 @@ void StereoPane::refreshTransport() {
     if (empty_ != Empty::No) empty_ = Empty::No, markDirty();
     for (Voice& v : voices_) {
       silence(v);
-      if (std::exchange(v.outdated, false)) makeColours(v), markDirty();
+      if (const bool lost = std::exchange(v.lost, 0) != 0; std::exchange(v.outdated, false) || lost) makeColours(v), markDirty();
     }
     (void)elapsed();
     if (timer_ != 0) cancelTimer(timer_);
@@ -410,9 +418,8 @@ void StereoPane::listen() {
 }
 
 // Adds up what is printed of a source in a stretch of the song. `since`: only what was printed after that stamp.
-void StereoPane::sumPrint(const PrintStore::View& view, uint32_t source, Columns time, uint32_t level, uint32_t since, Mean& m) const {
+void StereoPane::addPrint(const PrintStore::View& view, uint32_t source, Columns time, uint32_t level, uint32_t since, const float* weight, Mean& m) const {
   static_assert(SourceColumn::kWidthRows == 4 && kRows % 8 == 0);
-  m = {};
   const float* const powers = port_.prints().levelPowers();
   view.blocks(source, time.c0, time.c1, level, [&](const PrintStore::Block& b) {
     const int64_t span = PrintStore::span(b.level);
@@ -431,7 +438,8 @@ void StereoPane::sumPrint(const PrintStore::View& view, uint32_t source, Columns
       for (uint32_t r = 0; r < kRows; r += 8) {  // two width cells
         const __m128i eight = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(cell + r));
         if (_mm_testz_si128(eight, eight) != 0) continue;
-        const __m256 p = _mm256_mul_ps(times, _mm256_i32gather_ps(powers, _mm256_cvtepu8_epi32(eight), 4));  // (0: 0)
+        __m256 p = _mm256_mul_ps(times, _mm256_i32gather_ps(powers, _mm256_cvtepu8_epi32(eight), 4));  // (0: 0)
+        if (weight != nullptr) p = _mm256_mul_ps(p, _mm256_loadu_ps(weight + r));
         const __m256 at8 = _mm256_mul_ps(perPan, _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(pan + r)))));
         _mm256_store_ps(m.power.data() + r, _mm256_add_ps(_mm256_load_ps(m.power.data() + r), p));
         _mm256_store_ps(m.side.data() + r, _mm256_fmadd_ps(p, at8, _mm256_load_ps(m.side.data() + r)));
@@ -462,55 +470,99 @@ uint32_t levelFor(int64_t columns) noexcept {
 }
 }  // namespace
 
+void StereoPane::sumNow(const PrintStore::View& view, uint32_t source, Columns time, PrintWeights& weights, size_t i, Mean& m) const {
+  const uint32_t level = levelFor(time.c1 - time.c0);
+  if (!weights.any(i, source)) {
+    sumPrint(view, source, time, level, 0, m);
+    return;
+  }
+  m = {};
+  const int64_t span = PrintStore::span(level), most = (time.c1 - time.c0 + kRangePieces - 1) / kRangePieces;
+  weights.pieces(view, i, source, time, std::max<int64_t>(1, (most + span - 1) / span) * span, [&](Columns t, const float* weight) {
+    // (Where another EQ begins inside a column of that level: from the finer ones that have one of the two in them.)
+    uint32_t from = level;
+    const auto whole = [&](int64_t c) { return c == time.c0 || c == time.c1 || c % PrintStore::span(from) == 0; };
+    while (from > 0 && !(whole(t.c0) && whole(t.c1))) --from;
+    addPrint(view, source, t, from, 0, weight, m);
+    m.lost |= weights.lost();
+  });
+}
+
 void StereoPane::readPrint() {
   pending_ = false;
   Mean m;
-  const Columns time = shownTime();
-  const uint32_t level = levelFor(time.c1 - time.c0), stamp = port_.prints().stamp();
+  const Columns time = weights_.under(shownTime());
+  const uint32_t stamp = port_.prints().stamp();
   const PrintStore::View view = port_.prints().view(false);
-  auto age = [&](Voice& v) {
+  const SourceShare chain = weights_.chainAge(view, time);  // (After: not known what it does there, or as it was before an edit)
+  auto age = [&](Voice& v, uint64_t lost) {
     if (v.oldest == 0) return;
     bool old = v.oldest < v.source.revision;
-    if (old && v.source.still != nullptr) {  // (the oldest may be right again, and what was printed since not)
+    if ((old && v.source.still != nullptr) || weights_.after()) {  // (the oldest may be right again, and what was printed since not)
       SourceShare share;
       coverage(view, v.source.number, v.source.revision, time.c0, time.c1, share, v.source.still.get());
-      old = share.outdated > 0.0f;
+      old = share.outdated > 0.0f || chain.outdated > 0.0f || chain.missing > share.missing;
     }
-    if (std::exchange(v.outdated, old) != old) makeColours(v), markDirty();
+    if (old == v.outdated && lost == v.lost) return;
+    v.outdated = old, v.lost = lost;
+    makeColours(v), markDirty();
   };
-  if (readTime_ == time && readStamp_ == stamp) {  // a track was edited, nothing was printed: a fader that is dragged does it every frame
-    for (Voice& v : voices_) age(v);
+  const bool same = readTime_ == time && readStamp_ == stamp;
+  if (same && std::all_of(voices_.begin(), voices_.end(), [](const Voice& v) { return v.read; })) {
+    for (Voice& v : voices_) age(v, v.lost);  // a track was edited, nothing was printed: a fader that is dragged does it every frame
     return;
   }
+  if (!same)
+    for (Voice& v : voices_) v.read = false;
   readTime_ = time, readStamp_ = stamp, ++reads_;
+  weights_.begin();
   bool printed = false, sounds = false;
-  for (Voice& v : voices_) {
-    sumPrint(view, v.source.number, time, level, 0, m);
-    printed = printed || m.columns > 0.0;
-    sounds = sounds || m.cells;
-    v.oldest = m.cells ? m.revision : 0;
-    if (m.cells) {
-      aimAt(v, m, m.columns);
-      age(v);
+  for (size_t i = 0; i < voices_.size(); ++i) {
+    Voice& v = voices_[i];
+    if (!std::exchange(v.read, true)) {
+      sumNow(view, v.source.number, time, weights_, i, m);
+      v.printed = m.columns > 0.0;
+      v.oldest = m.cells ? m.revision : 0;
+      if (m.cells) aimAt(v, m, m.columns);
+      else silence(v);
+      age(v, m.lost);
     } else {
-      silence(v);
+      age(v, v.lost);
     }
+    printed = printed || v.printed;
+    sounds = sounds || v.sounds;
   }
-  const Empty empty = !printed ? Empty::NotPrinted : !sounds ? Empty::Silent : Empty::No;
+  const auto gaveUp = [&] {
+    for (const Voice& v : voices_)
+      for (int64_t c = time.c0; c < time.c1; ++c)
+        if (view.gaveUp(v.source.number, c)) return true;
+    return false;
+  };
+  const Empty empty = !printed ? (gaveUp() ? Empty::GivenUp : Empty::NotPrinted) : !sounds ? Empty::Silent : Empty::No;
   if (std::exchange(empty_, empty) != empty) markDirty();
   (void)elapsed();
   settle();
 }
 
-void StereoPane::slice(const PrintStore::View& view, uint32_t source, Columns time, uint32_t since, const float* weight, PanSlice& out) {
-  Mean m;
-  sumPrint(view, source, time, since != 0 ? 0 : levelFor(time.c1 - time.c0), since, m);
+void StereoPane::give(Mean& m, Columns time, const float* weight, PanSlice& out) {
   out.sounds = m.cells && time.c1 > time.c0;
   if (!out.sounds) return;
   aimAt(probe_, m, static_cast<double>(time.c1 - time.c0));
   out.power = {};
   for (uint32_t r = 0; r < kRows; ++r) out.power[(r + 1) / 2] += weight != nullptr ? m.power[r] * weight[r] : m.power[r];
   out.pos = probe_.posTo, out.width = probe_.widthTo;
+}
+
+void StereoPane::slice(const PrintStore::View& view, uint32_t source, Columns time, uint32_t since, const float* weight, PanSlice& out) {
+  Mean m;
+  sumPrint(view, source, time, since != 0 ? 0 : levelFor(time.c1 - time.c0), since, m);
+  give(m, time, weight, out);
+}
+
+void StereoPane::slice(const PrintStore::View& view, uint32_t source, Columns time, PrintWeights& weights, size_t i, PanSlice& out) {
+  Mean m;
+  sumNow(view, source, time, weights, i, m);
+  give(m, time, nullptr, out);
 }
 
 void StereoPane::settle() {
@@ -615,8 +667,9 @@ void StereoPane::paint(PaintContext& ctx) {
                 "The highlighted time", rgba(255, 255, 255, 130), TextAlign::Left, ctx.scale.px(6.0f), 0);
   }
   if (empty_ != Empty::No && ctx.res.uiFonts != nullptr) {
-    const std::string_view s = range_ ? (empty_ == Empty::Silent ? "Silence in the highlighted time." : "Nothing played yet in the highlighted time.")
-                                      : (empty_ == Empty::Silent ? "Silence at the start marker." : "Nothing played yet at the start marker.");
+    const std::string_view s = empty_ == Empty::GivenUp ? "The memory was full, and this was given up. Play it again."
+                               : range_ ? (empty_ == Empty::Silent ? "Silence in the highlighted time." : "Nothing played yet in the highlighted time.")
+                                        : (empty_ == Empty::Silent ? "Silence at the start marker." : "Nothing played yet at the start marker.");
     const FontId font = ctx.res.uiFonts->body;
     const Rect& f = pm.plot;
     const IRect at{static_cast<int32_t>(f.x0), static_cast<int32_t>(f.y0), static_cast<int32_t>(f.width()), static_cast<int32_t>(f.height())};
@@ -635,7 +688,7 @@ StereoPane::Shown StereoPane::shown(uint32_t source, float hz) const noexcept {
   for (const Voice& v : voices_)
     if (v.source.number == source) {
       const auto i = static_cast<size_t>(std::clamp(std::lround(0.5f * dsp::sourceRowOf(hz)), 0l, static_cast<long>(kPoints - 1)));
-      return {v.level[i], v.pos[i], v.width[i], v.outdated};
+      return {v.level[i], v.pos[i], v.width[i], v.fadedAt(static_cast<uint32_t>(i))};
     }
   return {};
 }

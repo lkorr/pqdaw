@@ -1107,3 +1107,52 @@ TEST_CASE("VS.1 perf: what the worker costs per source, playing, silent and clos
   std::printf("  revisions: %llu documents compared, the longest %.2f ms\n", static_cast<unsigned long long>(x.svc->stats().compared),
               x.svc->stats().compareMs);
 }
+
+TEST_CASE("VS.21 perf: what the worker costs with 40 tracks, the print store empty and full" * doctest::test_suite("perf")) {
+  constexpr uint32_t kTracks = 40;
+  constexpr double kSong = 720.0;  // beats: six minutes
+  const auto steadyMs = [] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+  Rig x;
+  std::vector<TrackId> tracks;
+  for (uint32_t k = 0; k < kTracks; ++k) tracks.push_back(x.tone(static_cast<uint16_t>(k % kInputs), "T" + std::to_string(k)));
+  x.start();
+  x.svc->look(true);
+  x.beats(1.0);
+  dsp::PrintStore& store = x.svc->prints();
+  auto cost = [&](const char* what, double from) {
+    x.link->play(static_cast<Ticks>(from * kPpq));
+    x.beats(1.0);
+    double us = 0.0, most = 0.0;
+    constexpr uint32_t kTurns = 600;  // of 1/62.5 s
+    for (uint32_t k = 0; k < kTurns; ++k) {
+      for (int b = 0; b < 12; ++b) x.block();
+      const double t0 = test::threadCpuUs(), w0 = steadyMs();
+      (void)x.svc->work();
+      us += test::threadCpuUs() - t0;
+      most = std::max(most, steadyMs() - w0);
+    }
+    x.link->stop();
+    x.beats(1.0);
+    const double percent = us / (kTurns * 12.0 * kBlock / kSr * 1e6) * 100.0;
+    std::printf("visualizer worker, %u tracks, %s: %.2f %% of a core, the longest turn %.1f ms; the prints %.0f MB\n", kTracks, what, percent, most,
+                static_cast<double>(store.bytes()) / 1e6);
+    return percent;
+  };
+  const double empty = cost("the store empty", 0.0);
+  // As a song of six minutes leaves it: every track sounds in every column. (This thread is the worker.)
+  dsp::SourceColumn c;
+  for (uint32_t r = 0; r < dsp::SourceColumn::kRows; ++r) c.power[r] = 1e-3f / static_cast<float>(1 + r % 7);
+  c.frames = 512.0, c.silent = false;
+  const double t0 = steadyMs();
+  for (double beat = 40.0; beat < kSong; beat += 1.0)
+    for (const TrackId t : tracks) store.write(x.slot(t), beat * kPpq, (beat + 1.0) * kPpq, 1, c);
+  for (const TrackId t : tracks) store.flush(x.slot(t));
+  int64_t known = 0;
+  for (const TrackId t : tracks)
+    for (int64_t k = 40 * 48; k < static_cast<int64_t>(kSong) * 48; k += 48) known += store.view().revision(x.slot(t), k) != 0 ? 1 : 0;
+  std::printf("  the song filled in within %.0f ms; %.0f %% of it is known\n", steadyMs() - t0, 100.0 * static_cast<double>(known) / (kTracks * (kSong - 40.0)));
+  const double on = cost("the store full, on past the song's end", kSong + 4.0);
+  const double again = cost("the store full, its first bars again", 40.0);
+  CHECK(on < empty + 1.0);
+  CHECK(again < empty + 1.5);
+}

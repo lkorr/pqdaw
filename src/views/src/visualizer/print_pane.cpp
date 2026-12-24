@@ -65,7 +65,8 @@ public:
   explicit Plot(PrintPane& p) : Control("picture"), p_(p) {
     setInfo("Spectrogram",
             "Every track's sound over the song, each in its own colour: the brighter, the louder. It fills in as the song plays. "
-            "Faded parts under a yellow line are older than the track's last edit, hatched parts have not been played yet. Point at a sound "
+            "Faded parts under a yellow line are older than the track's last edit, hatched parts have not been played yet, or so much was played since "
+            "that they had to be forgotten: play them again. Point at a sound "
             "to read whose it is. Click to set where playback "
             "starts. Draw a loop around a sound, or hold Shift and drag a box, to read which tracks are in it. Ctrl+wheel zooms in time, Ctrl+Alt+wheel in frequency; Shift+wheel and wheel scroll. "
             "Drag with the middle button to move it, with the right one to turn it into the landscape that 3D shows. Z, or a double-click of the middle button, shows the whole song, X goes back.");

@@ -184,6 +184,47 @@ TEST_CASE("eq marks: an outline follows its shape, splits and meets again, and e
 
 // ---- the land ---------------------------------------------------------------------------------------------------------------
 
+TEST_CASE("visualizer land: the cloth over a slice falls by kFall a row from what stands out and spans the gaps") {
+  constexpr int kGap = 12;           // (Land::kGap, kFall)
+  constexpr float kFall = 0.02f;
+  // Lines with nothing between them, noise, both ends of the axis.
+  Land land;
+  std::vector<TerrainRow> rows(2);
+  rows[0].T = -1.0f, rows[1].T = 1.0f;
+  const std::vector<TerrainRowLook> looks(2);
+  const turn::Across across;
+  uint32_t z = 1;
+  for (int kind = 0; kind < 6; ++kind) {
+    CAPTURE(kind);
+    std::array<float, kRows> h{}, want{};
+    for (uint32_t r = 0; r < kRows; ++r) {
+      z ^= z << 13, z ^= z >> 17, z ^= z << 5;
+      const float noise = static_cast<float>(z % 1000) / 1000.0f;
+      h[r] = kind == 0 ? (r % 40 == 5 ? 0.9f : 0.0f) : kind == 1 ? noise : kind == 2 ? (r == 0 || r == kRows - 1 ? 1.0f : 0.0f) : kind == 3 ? (z % 23 == 0 ? noise : 0.0f) : kind == 4 ? 0.0f : 1.0f;
+    }
+    // By its definition, row by row.
+    const auto around = [&](int r) {
+      float most = 0.0f;
+      for (int q = std::max(0, r - kGap); q <= std::min(static_cast<int>(kRows) - 1, r + kGap); ++q) most = std::max(most, h[static_cast<size_t>(q)]);
+      return most;
+    };
+    for (int r = 0; r < static_cast<int>(kRows); ++r) {
+      float gap = 2.0f, fall = 0.0f;
+      for (int q = std::max(0, r - kGap); q <= std::min(static_cast<int>(kRows) - 1, r + kGap); ++q) gap = std::min(gap, around(q));
+      for (int q = 0; q < static_cast<int>(kRows); ++q) fall = std::max(fall, h[static_cast<size_t>(q)] - kFall * static_cast<float>(std::abs(q - r)));
+      want[static_cast<size_t>(r)] = std::min(fall, gap);
+    }
+    land.put(0, h.data());
+    land.lay(rows, looks, turn::projector(kHome, kFlatPane, kTurnedPane), across);
+    for (float F = -0.99f; F < 0.995f; F += 0.004f) {
+      const double row = std::clamp(across.rowOf(F) - 0.5, 0.0, static_cast<double>(kRows) - 1.001);
+      const auto r = static_cast<size_t>(row);
+      const float is = 0.5f * (land.cloth(F, 0.0f) / turn::kHeight + 1.0f), mix = static_cast<float>(row) - static_cast<float>(r);
+      CHECK(is == doctest::Approx(want[r] + mix * (want[r + 1] - want[r])).epsilon(0.002).scale(1.0));
+    }
+  }
+}
+
 TEST_CASE("visualizer land: the pointer meets the first surface, at every angle") {
   for (const float bend : {0.0f, 0.6f, 1.0f})
     for (const cam3d::Pose& p : {kHome, cam3d::Pose{60.0f, 55.0f}, cam3d::Pose{-35.0f, 25.0f}, cam3d::Pose{88.0f, 88.0f}, cam3d::Pose{12.0f, 12.0f, 0.0f, 1.8f, 0.1f, -0.2f}}) {

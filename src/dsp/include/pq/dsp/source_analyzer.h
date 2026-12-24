@@ -163,8 +163,7 @@ private:
   std::array<uint8_t, kAroundCells> aroundBin_{};                 // around(): a cell's first bin,
   alignas(32) std::array<float, 8 * kAroundCells> aroundTaps_{};  // and what it takes of eight from there
   AlignedBuffer<float> weightMain_, weightLow_;  // per row (+ padding)
-  AlignedBuffer<float> spec_;            // a transform's output
-  AlignedBuffer<float> pr_, pi_, qr_, qi_;  // Z[k] and conj Z[−k]
+  AlignedBuffer<float> pr_, pi_, qr_, qi_;  // Z[k], all of the last transform, and conj Z[−k]
   AlignedBuffer<float> cell_, pos_, when_;  // per bin: {S, side, X, 0}, its frequency (bins), its time (columns)
   AlignedBuffer<float> frac_, late_;     // the share of the row above, of the column after
   AlignedBuffer<int32_t> row_, col_, tonal_;
