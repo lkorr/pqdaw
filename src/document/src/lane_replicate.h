@@ -79,7 +79,7 @@ struct LaneReplicas {
 // `out` = `p` with the outermost groups of widths.replicated replicated (widths: laneWidths(p)); `rep` describes the ids
 // made. False (and nothing written): nothing to replicate, or it cannot be done — a group of more than
 // kMaxReplicaLanes lanes, or the ids do not fit the lowering's node ids (a project whose ids passed ≈ 8 million):
-// the caller then lowers `p` with those groups bound (laneWidths(p, false): refused).
+// the caller then lowers `p` with the lanes merged before those groups (laneWidths(p, false); BR25.A).
 bool replicateLanes(const Project& p, const LaneWidths& widths, Project& out, LaneReplicas& rep);
 
 }  // namespace pq::doc

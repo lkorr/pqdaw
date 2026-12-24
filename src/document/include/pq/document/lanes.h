@@ -148,14 +148,37 @@ struct LaneWidths {
   // also passes In on, or whose engine runs per channel — the Wavetable's and the Envelope's modules —, has none: lanes
   // pass.) FD.5: a group that DECLARES its input a stereo pair (the group setting kStereoInputSetting: the Compressor
   // and the Limiter, whose detector links left and right, and an EQ while its mode is L/R or M/S — ops::setEqMode keeps
-  // it) takes 2 as well, and is bound while a lane cable reaches it: its left / right logic would read the first two
-  // lanes and ignore the rest. (Not derived from the cables: the detector reads In through a sidechain mux, and an EQ in
-  // Stereo mode still holds its unused L/R blocks.)
-  // SL.3: bound while a MONO-lane cable (or a plain lane cable without a kind) reaches it; on stereo lanes such a group
-  // runs once per lane (`replicated` below) unless it cannot (a lane module, a group bound through an engine or a nested
-  // group only — the Noise module —, a group holding a hosted plugin).
+  // it) takes 2 as well: its left / right logic would read the first two lanes of a lane cable and ignore the rest. (Not
+  // derived from the cables: the detector reads In through a sidechain mux, and an EQ in Stereo mode still holds its
+  // unused L/R blocks.)
+  // BR25.A: a group that takes 2 is bound only when that 2 is a lane count of its own (a Merge, an Unpack or a Matrix of
+  // 2 mono lanes or 1 stereo lane): anywhere else the pair is LEFT and RIGHT, and lanes are never refused there — they
+  // run through it one by one (stereo lanes: `replicated`) or are merged before it (`merged`).
   std::vector<std::pair<DeviceId, uint16_t>> bound;
   uint16_t boundOf(DeviceId group) const noexcept;  // N, or 0: not bound
+  // BR25.A (ticket 2026-12-23_23-39-19 "this shouldn't be refused"): MERGED cables (sorted by wire id) with their width W
+  // in channels — the lane cables that end where ONE STEREO SIGNAL is taken, whatever takes it:
+  //   - the main input of a group that takes a left / right pair (2 by the rule of `bound`, a `channel` block of its own
+  //     or its declaration behind it) and does not run per lane: every such group on mono lanes (the Stereo Imager, the
+  //     Convolution Reverb, the Compressor, the Utility, a Lanes module), and on stereo lanes one that cannot be run per
+  //     lane (`replicated` below: a lane module, the Reverb, a group holding a plugin). A group that only passes its In
+  //     on, to a group or an engine inside it, is not one: the lanes go in and are merged where they are read;
+  //   - the main input of a group inside a module that declares such a pair, when the cable comes from outside that module and
+  //     the module runs once: its Sidechain input (the Compressor, the Envelope Follower, the Auto Filter ...);
+  //   - a signal input of a block whose output has a fixed width (a hosted plugin, Noise, the Sampler, a Send node);
+  //   - a mixer (the end of a track's path or any other cable into it, its own track's or another's), a return's bus,
+  //     an Audio In.
+  // The lowering merges the cable's lanes to left / right before it, the circuit of a Merge module of N lanes put on that
+  // cable (laneEar, modules.h laneMergeGain; devices.h laneMergePatch): the inverse of `fanned` below, and the same signal
+  // as if the user had put the Merge there. A lane keeps the ear a Matrix or a Spread gave it. The device then runs once,
+  // on the sum. A cable into a control is never merged (one value per lane). Not merged, and refused: a cable of N lanes
+  // into a lane module set to another number, two lane counts meeting at one block, a block that takes one channel.
+  std::vector<std::pair<WireId, uint16_t>> merged;
+  uint16_t mergeOf(WireId w) const noexcept;  // W, or 0: not merged
+  // BR25.A: the switched-on groups (sorted) whose main input carries lanes (W channels) and whose output does not (they
+  // are merged inside it): the dry signal of their Mix is merged as well (lower.h "Group Mix").
+  std::vector<std::pair<DeviceId, uint16_t>> narrowed;
+  uint16_t narrowOf(DeviceId group) const noexcept;  // W, or 0
   // BR.Z2 (user 2026-12-07 "it should just auto convert … depending on the topology"; reverses FD.9's refusal): FANNED
   // cables (sorted by wire id) with the width W in channels they are fanned out to — a STEREO cable (estimated 2
   // channels; from its own track or another) into a signal input where W > 2 channels are expected (BR22.E: any W, and a lane module of 1 lane):
@@ -196,10 +219,10 @@ struct LaneWidths {
   // VS.11 (kChannelWholeSetting): the `channel` blocks (sorted) that read a cable of MONO lanes and give all of it: a detector that
   // reads its input as a left / right pair reads each mono lane as both of them, so it runs once per lane.
   std::vector<DeviceId> whole;
-  bool empty() const noexcept { return wide.empty() && bound.empty() && fanned.empty(); }
+  bool empty() const noexcept { return wide.empty() && bound.empty() && fanned.empty() && merged.empty(); }
   friend bool operator==(const LaneWidths&, const LaneWidths&) = default;
 };
-// `replicate` false: no group runs per lane (LaneWidths::replicated empty: such groups are bound) — what the lowering
+// `replicate` false: no group runs per lane (LaneWidths::replicated empty: the lanes are merged before them) — what the lowering
 // falls back to when it cannot make the instances (lower.h "Replicated groups").
 LaneWidths laneWidths(const Project& p, bool replicate = true);
 
@@ -240,9 +263,9 @@ struct LaneCableEdges {
 };
 LaneCableEdges laneCableEdges(const Project& p, DeviceId module);
 
-// FD.5: a group whose main input is a left / right pair by nature (1: yes): bound to stereo on a lane cable (above).
-// SL.3: on a cable of stereo lanes it runs once per lane (LaneWidths::replicated).
-// VS.11: 2 (kPairOrMonoLanes), a pair, or mono lanes each by itself: such a group is bound to nothing on mono lanes (the picks of
+// FD.5: a group whose main input is a left / right pair by nature (1: yes): mono lanes are merged before it (BR25.A:
+// LaneWidths::merged). SL.3: on a cable of stereo lanes it runs once per lane (LaneWidths::replicated).
+// VS.11: 2 (kPairOrMonoLanes), a pair, or mono lanes each by itself: such a group takes mono lanes as they are (the picks of
 // its detector carry kChannelWholeSetting); on stereo lanes as with 1.
 inline constexpr std::string_view kStereoInputSetting = "stereo_in";
 inline constexpr double kPairOrMonoLanes = 2.0;
@@ -396,8 +419,10 @@ std::string laneCountRefusal(std::string_view message, uint32_t cable, bool ster
 // The reason shown on a cable the compiler cut for its width (lower.h "Cut wires"), in the document's words, from the
 // compiler's diagnostic `message` (graph/infer.cpp: "width mismatch: ch(8) into stereo input 'x' of …", "… ch(4) into
 // ch(8) …", "… ch(8) and stereo meet at …"); "" when `message` is no width error (the caller keeps the diagnostic).
-//   N lanes into a stereo input   "8 lanes into a stereo input: merge the lanes first (a Merge module)"
-//   N lanes into a mono input     "8 lanes into a mono input: merge the lanes first (Merge), or take one lane (Unpack)"
+//   N lanes into a mono input     "8 lanes into a mono input: take one of them first (an Unpack module)" (stereo lanes:
+//                                  "(a channel block)"): a block that computes on one channel (widen's x)
+//   N lanes into a stereo input   "8 lanes into a stereo input: merge the lanes first (a Merge module)" (BR25.A: the
+//                                  lowering merges them itself, LaneWidths::merged: only where the estimate missed them)
 //   into a module set to M lanes  "4 lanes into a module set to 8 lanes: set its lane count to 4"
 //   stereo into such a module     "A stereo signal into a module set to 8 lanes: add a Lanes module before it and a Merge
 //                                  after it (its menu: Wrap in Lanes / Merge), or set its lane count to 2"  (FD.9)
@@ -405,17 +430,13 @@ std::string laneCountRefusal(std::string_view message, uint32_t cable, bool ster
 // SL.1: `cable` — the refused cable's kind and what it runs into (the widths in `message` are channels; lanes are
 // counted by the kind):
 //   stereoLanes   the cable (or the lane module it enters) has stereo lanes: "4 stereo lanes into …", counts halved
-//   stereoModule  it enters a module bound to a left / right pair (LaneWidths::bound at 2 that is no lane module: the
-//                 Compressor, the Limiter, an EQ in L/R or M/S mode, the Utility …):
-//                   mono lanes    "8 mono lanes into a stereo input: switch the lanes to Stereo, or merge them first"
-//                   stereo lanes  (SL.3: not refused — the module runs per lane, LaneWidths::replicated; only one that
-//                                 cannot, a group holding a plugin:) "4 stereo lanes into a stereo input: merge the
-//                                 lanes first (a Merge module)"
+//   laneModule    it enters a bound lane module (LaneWidths::bound): a mono or stereo input is that module's own N
+//                 ("8 lanes into a module set to 2 lanes: set its lane count to 8")
 struct LaneRefusalCable {
-  bool stereoLanes = false, stereoModule = false;
+  bool stereoLanes = false, laneModule = false;
 };
 std::string laneRefusal(std::string_view message, LaneRefusalCable cable = {});
-// What laneRefusal is told about wire `w` of `p` (its kind by `widths`; whether its target is a stereo-bound module).
+// What laneRefusal is told about wire `w` of `p` (its kind by `widths`; whether its target is a bound lane module).
 LaneRefusalCable laneRefusalCable(const Project& p, const LaneWidths& widths, WireId w);
 // SL.1: the reason on a cable of LaneWidths::conflicts.
 inline constexpr std::string_view kLaneKindRefusal =

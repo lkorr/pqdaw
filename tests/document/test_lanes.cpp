@@ -9,8 +9,8 @@
 //   N           setLaneCount is one undo step that round-trips save / load, keeps the lane blocks (and cables) of the
 //               lanes that stay and the module's own cables, rebuilds the rest; refusals
 //   lowering    a lane cable into a control keeps every lane (no channel pick), a stereo one its first; a lane cable at
-//               the mixer goes through StereoOnly; a bound group plays its input-bound variant; a project without lane
-//               cables has neither
+//               the mixer or a module that takes a stereo signal is merged (BR25.A: tests/document/test_lane_merge.cpp);
+//               a bound group plays its input-bound variant; a project without lane cables has neither
 //   reasons     laneRefusal's words for the compiler's width errors
 #include <bit>
 #include <doctest/doctest.h>
@@ -374,8 +374,8 @@ TEST_CASE("FD.2 laneWidths: nothing without a pack block; lanes pass atoms, grou
     CHECK(lw.of(fromNoise) == 0);
     CHECK(lw.of(fromScope) == 8);
     CHECK(lw.of(fromEnv) == 8);
-    // The Noise module's In ends on its engine alone: a lane cable into it binds it to stereo.
-    CHECK(lw.boundOf(noise) == 2);
+    // The Noise module's In ends on its engine alone: the lanes go in and are merged at the engine (BR25.A; it was bound).
+    CHECK(lw.boundOf(noise) == 0);
     CHECK(lw.boundOf(env) == 0);
     CHECK(lw.boundOf(scope) == 0);
     CHECK(lw.boundOf(vca) == 0);
@@ -408,20 +408,20 @@ TEST_CASE("FD.2 laneWidths: a feedback loop converges; a stereo loop through a p
     CHECK(lw.empty());
     (void)d.lowered();
   }
-  {  // bound groups: a lane cable into a Utility (it reads L and R), into Lanes, into a Merge / Unpack of another N
+  {  // bound groups: a lane cable into a Merge / Unpack of another N; into a Utility (it reads L and R), into Lanes: merged
     Doc d;
     const DeviceId fan4 = d.lanes(LaneModule::Lanes, 4);
     const DeviceId util = d.module("utility"), fan8 = d.lanes(LaneModule::Lanes, 8), merge8 = d.lanes(LaneModule::Merge, 8);
     const DeviceId un8 = d.lanes(LaneModule::Unpack, 8), merge4 = d.lanes(LaneModule::Merge, 4), eq = d.module("eq"), comp = d.module("compressor");
     for (const DeviceId to : {util, fan8, merge8, un8, merge4, eq, comp}) d.wire(fan4, kMainPort, to, kMainPort);
     const LaneWidths lw = laneWidths(d.doc());
-    CHECK(lw.boundOf(util) == 2);
-    CHECK(lw.boundOf(fan8) == 2);
+    CHECK(lw.boundOf(util) == 0);    // (BR25.A: it takes the merged lanes; it was 2, refused)
+    CHECK(lw.boundOf(fan8) == 0);    // (the same)
     CHECK(lw.boundOf(merge8) == 8);
     CHECK(lw.boundOf(un8) == 8);
     CHECK(lw.boundOf(merge4) == 0);  // its own N
     CHECK(lw.boundOf(eq) == 0);      // it also passes In on (Stereo mode): lanes pass
-    CHECK(lw.boundOf(comp) == 2);    // FD.5: its detector links left and right (kStereoInputSetting): refused (it was 0: Q?-FD.2-b)
+    CHECK(lw.boundOf(comp) == 0);    // FD.5: its detector links left and right (kStereoInputSetting): merged (BR25.A)
     CHECK(lw.boundOf(fan4) == 0);    // nothing reaches it
   }
   {  // BR.Z2 (was FD.9: "bound too"): a stereo cable into an Unpack 8 with no pack block upstream is FANNED OUT to its
@@ -584,7 +584,7 @@ TEST_CASE("FD.2 setLaneCount: one undo step, save / load; the lanes that stay ke
   CHECK_FALSE(ops::setLaneCount(d.doc(), d.store.ids(), vca, 8).ok());
 }
 
-TEST_CASE("FD.2 lowering: a lane cable keeps its lanes into a control; the mixer's bound; a bound group's variant; "
+TEST_CASE("FD.2 lowering: a lane cable keeps its lanes into a control; merged at the mixer or before a Utility; "
           "nothing of it without lane cables") {
   // Without lane cables: Utility -> VCA on the path, a stereo cable into the VCA's control.
   Doc plain;
@@ -595,12 +595,11 @@ TEST_CASE("FD.2 lowering: a lane cable keeps its lanes into a control; the mixer
   }
   const LoweredProject lowPlain = plain.lowered();
   const std::map<std::string, uint32_t> callsPlain = callsOf(lowPlain);
-  CHECK(callsPlain.count("StereoOnly") == 0);
-  for (const auto& [name, n] : callsPlain) CHECK_FALSE(name.starts_with("GroupIn"));
+  for (const auto& [name, n] : callsPlain) CHECK_FALSE((name.starts_with("GroupIn") || name.starts_with("LanesMerge")));
   CHECK(channelAtoms(lowPlain) == 1);  // the stereo cable's first channel into the control
 
   // The same with Lanes 8 between them: the cable into the control keeps every lane (no channel pick), the path's end
-  // is a lane cable (through StereoOnly: the compiler will refuse it there), the Utility after it would be bound.
+  // is a lane cable (merged there: BR25.A), the Utility after it takes it merged.
   Doc d;
   const DeviceId fan = test_blocks::addModule(d.store, d.track, "lanes", 0);
   const DeviceId vca = test_blocks::addModule(d.store, d.track, "vca", 1);
@@ -609,8 +608,8 @@ TEST_CASE("FD.2 lowering: a lane cable keeps its lanes into a control; the mixer
   {
     const LoweredProject low = d.lowered();
     const std::map<std::string, uint32_t> calls = callsOf(low);
-    REQUIRE(calls.count("StereoOnly") == 1);
-    CHECK(calls.at("StereoOnly") == 1);
+    REQUIRE(calls.count("LanesMerge8") == 1);
+    CHECK(calls.at("LanesMerge8") == 1);
     // No channel pick on the cable (its NodeRole::Wire slot 3, kWChannel) nor anywhere else; the control's ring (AQ.8:
     // only with a ring slot) shows the first lane, its one pick.
     bool picked = false;
@@ -621,21 +620,21 @@ TEST_CASE("FD.2 lowering: a lane cable keeps its lanes into a control; the mixer
   }
   const DeviceId util = test_blocks::addModule(d.store, d.track, "utility", 2);
   {
-    CHECK(laneWidths(d.doc()).boundOf(util) == 2);
+    CHECK(laneWidths(d.doc()).boundOf(util) == 0);
     const LoweredProject low = d.lowered();
     const std::map<std::string, uint32_t> calls = callsOf(low);
-    CHECK(calls.count("GroupIn2") == 1);
-    CHECK(calls.count("StereoOnly") == 0);  // the Utility's output is stereo again
+    CHECK(calls.count("GroupIn2") == 0);
+    REQUIRE(calls.count("LanesMerge8") == 1);
+    CHECK(calls.at("LanesMerge8") == 1);  // before the Utility: its output is stereo again
   }
-  // Merged before the mixer: neither.
+  // Merged by hand before the mixer: neither.
   REQUIRE(d.store.undo());
   const DeviceId merge = test_blocks::addModule(d.store, d.track, "merge", 2);
   (void)merge;
   {
     const LoweredProject low = d.lowered();
     const std::map<std::string, uint32_t> calls = callsOf(low);
-    CHECK(calls.count("StereoOnly") == 0);
-    for (const auto& [name, n] : calls) CHECK_FALSE(name.starts_with("GroupIn"));
+    for (const auto& [name, n] : calls) CHECK_FALSE((name.starts_with("GroupIn") || name.starts_with("LanesMerge")));
   }
 }
 
@@ -643,7 +642,7 @@ TEST_CASE("FD.2 laneRefusal: the compiler's width errors in the document's words
   CHECK(laneRefusal("patch 'pqUnit': width mismatch: ch(8) into stereo input 'x' of 'd24' (subcircuit GroupIn2, #32), from (atom pack, #3)") ==
         "8 lanes into a stereo input: merge the lanes first (a Merge module)");
   CHECK(laneRefusal("width mismatch: ch(4) into mono 'out' (out, #9)") ==
-        "4 lanes into a mono input: merge the lanes first (Merge), or take one lane (Unpack)");
+        "4 lanes into a mono input: take one of them first (an Unpack module)");
   CHECK(laneRefusal("width mismatch: ch(4) into ch(8) input 'x' of 'd3'") == "4 lanes into a module set to 8 lanes: set its lane count to 4");
   CHECK(laneRefusal("width mismatch: stereo into ch(8) input 'x' of 'd3'") ==
         "A stereo signal into a module set to 8 lanes: add a Lanes module before it and a Merge after it (its menu: Wrap in Lanes / Merge), or set its lane count to 2");

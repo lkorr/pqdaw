@@ -96,7 +96,7 @@ Status declareInput(Steps& k, DeviceId group, double as) {
   if ((now != nullptr ? now->value : 0.0) == as) return ok();
   return k.add(SetDeviceSetting{group, std::string(kStereoInputSetting), as != 0.0 ? std::optional<double>(as) : std::nullopt});
 }
-// How `eq` reads its input (lanes.h kStereoInputSetting): as a stereo pair in L/R and M/S (FD.5: mono lanes are refused), as one or as
+// How `eq` reads its input (lanes.h kStereoInputSetting): as a stereo pair in L/R and M/S (BR25.A: mono lanes are merged before it), as one or as
 // mono lanes each by itself while a band is dynamic (VS.11). Only the EQ declares it, never a band inside: it runs once per
 // stereo lane as a whole.
 Status declareInput(Steps& k, DeviceId eq) {

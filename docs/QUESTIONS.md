@@ -5874,3 +5874,16 @@ Choice: (a) for now (most reversible; the total CPU is what the rule asks about 
   for modulation cables too (not tried).
 - Recommendation: (b), then (c). It changes a decision of the SPEC, so it is not in.
 - Choice: none yet; (a) stands.
+
+## Q?-BR25.A-a · Mono lanes into a device that takes a stereo signal
+- Context: refused since FD.5 / SL.3 ("switch the lanes to Stereo, or merge them first"); ticket 2026-12-23_23-39-19 asks that they
+  are not. A Stereo Imager, a Compressor or a plugin has one left and one right.
+- Options: (a) merge the lanes before it, as a Merge module on that cable: lanes in turn left and right, the middle one of an odd
+  number in both, x 1/sqrt(N/2); the device runs once; (b) one device per lane, each lane in both of its channels: N times the CPU, and
+  no way back to mono lanes from an Imager's stereo output; (c) lanes 1 and 2 only.
+- Choice: (a), for every such input (devices and their Sidechain, engines, plugins, Send, mixers, Audio In). It is the reverse of what a stereo cable does
+  at an input of N lanes (BR.Z2), costs N - 2 adds and 2 multiplies a sample, and the pan a Matrix or a Spread gave the lanes stays. Lanes
+  that should each have their own Compressor: switch the cable to Stereo lanes, as before.
+- Open: a Merge or a Matrix set to another number of lanes than its cable still refuses it. It could take the cable's number by itself.
+- Open: N lanes into the Gain of a Utility make N lefts and then N rights on one cable. A Merge, put there by hand or by itself, takes them in
+  turn, so left and right mix. It needs an order of the lanes that a cable can tell (or one stereo lane per value).

@@ -8,6 +8,8 @@
 #include <string_view>
 #include <unordered_map>
 
+#include "pq/document/devices.h"
+#include "pq/document/main_path.h"
 #include "pq/document/model.h"
 #include "pq/document/modules_lanes.h"
 #include "pq/document/plugin_devices.h"
@@ -51,6 +53,14 @@ uint16_t LaneWidths::fanOf(WireId w) const noexcept {
   const auto it = std::lower_bound(fanned.begin(), fanned.end(), w, [](const auto& a, WireId b) { return a.first < b; });
   return it != fanned.end() && it->first == w ? it->second : uint16_t{0};
 }
+uint16_t LaneWidths::mergeOf(WireId w) const noexcept {
+  const auto it = std::lower_bound(merged.begin(), merged.end(), w, [](const auto& a, WireId b) { return a.first < b; });
+  return it != merged.end() && it->first == w ? it->second : uint16_t{0};
+}
+uint16_t LaneWidths::narrowOf(DeviceId group) const noexcept {
+  const auto it = std::lower_bound(narrowed.begin(), narrowed.end(), group, [](const auto& a, DeviceId b) { return a.first < b; });
+  return it != narrowed.end() && it->first == group ? it->second : uint16_t{0};
+}
 uint16_t LaneWidths::boundOf(DeviceId group) const noexcept {
   const auto it = std::lower_bound(bound.begin(), bound.end(), group, [](const auto& a, DeviceId b) { return a.first < b; });
   return it != bound.end() && it->first == group ? it->second : uint16_t{0};
@@ -71,10 +81,10 @@ uint32_t parseWidth(std::string_view s, size_t& used) {
   used = i + 1;
   return n;
 }
-// The lanes of a cable `w` channels wide (> 2), counted by its kind: "8 lanes", "4 stereo lanes".
+// The lanes of `w` channels, counted by their kind: "8 lanes", "4 stereo lanes", "1 lane".
 std::string lanesText(uint32_t w, bool stereoLanes) {
   const LaneShape s = LaneShape::ofWidth(w, stereoLanes);
-  return std::to_string(s.lanes) + (s.stereo ? " stereo lanes" : " lanes");
+  return std::to_string(s.lanes) + (s.stereo ? " stereo lane" : " lane") + (s.lanes == 1 ? "" : "s");
 }
 // "8 lanes", "a stereo signal", "a mono signal".
 std::string cableText(uint32_t w, bool stereoLanes = false) {
@@ -90,18 +100,9 @@ LaneRefusalCable laneRefusalCable(const Project& p, const LaneWidths& widths, Wi
   if (x == nullptr || x->toMixer() || !x->to.valid()) return c;
   const Device* to = findDevice(p, x->to).device;
   if (to == nullptr || !isGroupDevice(*to) || x->param == kGroupOutPort) return c;
-  const bool laneModule = to->setting(kLaneCountSetting) != nullptr;
-  if (laneModule) c.stereoLanes = c.stereoLanes || laneStereoOf(*to);
-  else if (widths.boundOf(to->id) == graph::kWidthStereo) {
-    // Bound to a PAIR: by declaration (kStereoInputSetting), or its In read by channel picks (the Utility) — not a
-    // group bound by a fixed-width engine (the Noise module: nothing to run per lane).
-    c.stereoModule = to->setting(kStereoInputSetting) != nullptr && to->setting(kStereoInputSetting)->value >= 0.5;
-    for (const Wire& o : wiresOf(p)) {
-      if (c.stereoModule) break;
-      if (o.from != to->id || o.port != kGroupInPort || o.fromNoteSource() || o.fromMixerOut() || o.toMixer()) continue;
-      const Device* reader = findDevice(p, o.to).device;
-      c.stereoModule = reader != nullptr && isAtomDevice(*reader) && atomDeviceName(*reader) == "channel";
-    }
+  if (to->setting(kLaneCountSetting) != nullptr && widths.boundOf(to->id) != 0) {
+    c.laneModule = true;
+    c.stereoLanes = c.stereoLanes || laneStereoOf(*to);
   }
   return c;
 }
@@ -126,14 +127,8 @@ std::string laneRefusal(std::string_view message, LaneRefusalCable cable) {
            " meet here: only a mono signal joins a lane cable (fan the other out with Lanes, or merge the lanes first)";
   }
   const std::string head = a > 2 ? cableText(a, st) : std::string(a == 2 ? "A stereo signal" : "A mono signal");
-  if (b == 2) {
-    // SL.1 (docs/plans/SL.md): a module bound to a left / right pair takes stereo lanes one by one (SL.3) — mono lanes
-    // are told so.
-    if (cable.stereoModule && !st && a > 2)
-      return std::to_string(a) + " mono lanes into a stereo input: switch the lanes to Stereo, or merge them first";
-    return head + " into a stereo input: merge the lanes first (a Merge module)";
-  }
-  if (b == 1) return head + " into a mono input: merge the lanes first (Merge), or take one lane (Unpack)";
+  if (!cable.laneModule && b == 2) return head + " into a stereo input: merge the lanes first (a Merge module)";
+  if (!cable.laneModule && b == 1) return head + " into a mono input: take one of them first (" + (st ? "a channel block)" : "an Unpack module)");
   const LaneShape set = LaneShape::ofWidth(b, st), had = LaneShape::ofWidth(a, st);
   return head + " into a module set to " + lanesText(b, st) + ": " +
          (a > 2 ? "set its lane count to " + std::to_string(had.lanes)
@@ -498,8 +493,33 @@ struct Dev {
   // output is then as wide as its input); `replica` — the lowering's own copy of such a group (kLaneReplicaSetting).
   bool pair = false, fixed = false, rep = false, replica = false;
   uint16_t out0 = 1;  // `out` before any wire is looked at (a fixed block's width)
+  // BR25.A (lanes.h "MERGED cables"): a group whose main input is a left / right pair and that does not run per lane:
+  // the lanes of each cable into it are merged before it.
+  bool merges = false;
+  // A block (no group) that is switched off passes what reaches its main input, at any width: that input's name.
+  bool passes = false;
+  std::string passIn;
+  const Device* device = nullptr;
 };
 constexpr uint8_t kNoKind = 0, kMonoLanes = 1, kStereoLanes = 2;
+
+// The main input of block `d` by its patch's name (a cable into it names it so, or kMainPort).
+std::string mainInputName(const Device& d) {
+  if (isMetaDevice(d) || isPluginDevice(d)) return mainPortsOf(d, nullptr).in;
+  if (const graph::Patch* patch = builtinBlockPatch(d))
+    for (graph::NodeIndex v = 0; v < patch->nodeCount(); ++v)
+      if (patch->node(v).kind == graph::NodeKind::Input && patch->outputType(v, 0).rate != graph::Rate::Const) return patch->nodeName(v);
+  return {};
+}
+// Whether `param` of a block of fixed width (a native engine, a plugin, a Send node) is a signal input, not a control.
+bool signalInputOf(const Device& d, std::string_view param) {
+  if (param == kMainPort) return true;
+  if (isMetaDevice(d)) {
+    const meta::Type* type = meta::findType(metaDeviceType(d));
+    return type != nullptr && type->inputIndex(param) >= 0;
+  }
+  return isPluginDevice(d) ? param == "x" || param == "sc" : param == mainInputName(d);
+}
 
 // The widths (laneWidths) and, with `ahead`, the lane count a signal into `aheadTo`.`aheadParam` meets (laneWidthAhead).
 // FD.9: with `all`, every wire's estimated width (wiresOf order; also without any pack block).
@@ -537,6 +557,7 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
       x.active = d.active;
       x.id = d.id;
       x.track = t.id.value;
+      x.device = &d;
       if (isGroupDevice(d)) {
         x.rule = Rule::Group;
         if (const DeviceValue* v = d.setting(kStereoInputSetting)) x.stereoIn = v->value >= 0.5, x.monoLanes = v->value == kPairOrMonoLanes;
@@ -584,6 +605,13 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
         x.rule = Rule::Fixed;
         x.out = graph::kWidthStereo;
         x.fixed = isPluginDevice(d);  // (one hosted instance: nothing to run per lane)
+      }
+      if (!d.active && x.rule != Rule::Group && !x.control) {
+        x.rule = Rule::Join;
+        x.passes = true;
+        x.passIn = mainInputName(d);
+        x.out = 1, x.takes = 0;
+        x.atom = x.whole = false;
       }
       x.out0 = x.out;
       indexOf.emplace(d.id.value, static_cast<uint32_t>(devs.size()));
@@ -653,6 +681,25 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
     }
     return takesIn[k] = all && anyOut && n >= graph::kWidthStereo ? n : uint16_t{0};
   };
+  // BR25.A (lanes.h "MERGED cables"): the module that takes a left / right pair whose wall wire i goes through, into the main
+  // input of a group inside it (a Sidechain input: the detector hears one pair as well). Not a module with a number of
+  // lanes of its own: its inside runs on lanes.
+  std::vector<uint32_t> wall(nw, graph::kNone);
+  for (uint32_t i = 0; i < nw; ++i) {
+    if (to[i] == graph::kNone || from[i] == graph::kNone || devs[to[i]].rule != Rule::Group || wires[i].param == kGroupOutPort) continue;
+    for (uint32_t g = devs[to[i]].parent, depth = 0; g != graph::kNone && depth <= kMaxGroupDepth; g = devs[g].parent, ++depth) {
+      uint32_t f = from[i];
+      for (uint32_t up = 0; f != graph::kNone && f != g && up <= kMaxGroupDepth; ++up) f = devs[f].parent;
+      if (f == g) break;  // (the wire is inside g)
+      const Dev& m = devs[g];
+      if (m.active && m.stereoIn && !m.monoLanes && !m.module && !m.replica) {
+        wall[i] = g;
+        break;
+      }
+    }
+  }
+  // Whether the lanes of wire i into the main input of group `d` are merged before it.
+  auto mergedInto = [&](uint32_t i, const Dev& d) { return d.merges || (wall[i] != graph::kNone && !devs[wall[i]].rep); };
   // What wire i carries now.
   auto carried = [&](uint32_t i) -> uint16_t {
     const Wire& w = wires[i];
@@ -682,6 +729,8 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
     for (uint32_t k = 0; k < d.wireCount; ++k) w = std::max(w, arriving(into[d.firstWire + k], d));
     return w > graph::kWidthStereo && d.parent != graph::kNone && w == devs[d.parent].in ? w : graph::kWidthMono;
   };
+  // Whether wire i into switched-off block `d` is what it passes on.
+  auto passedOn = [&](uint32_t i, const Dev& d) { return !d.passes || wires[i].param == kMainPort || wires[i].param == d.passIn; };
   // One device's widths from the wires into it; true when one grew.
   auto update = [&](Dev& d) {
     uint16_t in = d.in, out = d.out;
@@ -690,15 +739,15 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
       case Rule::Fixed: return false;
       case Rule::Join:
         for (uint32_t k = 0; k < d.wireCount; ++k)
-          if (!d.whole) out = std::max(out, arriving(into[d.firstWire + k], d));
+          if (!d.whole && passedOn(into[d.firstWire + k], d)) out = std::max(out, arriving(into[d.firstWire + k], d));
         if (d.whole) out = std::max(out, passed(d));
         break;
       case Rule::Group: {
         uint16_t raw = d.inRaw;
         for (uint32_t k = 0; k < d.wireCount; ++k) {
           const uint32_t i = into[d.firstWire + k];
-          if (wires[i].param != kGroupOutPort) raw = std::max(raw, carried(i));
-          else if (!d.rep) out = std::max(out, carried(i));  // (SL.3: run per lane, its output is its input's lanes)
+          if (wires[i].param != kGroupOutPort) raw = std::max(raw, mergedInto(i, d) ? std::min(carried(i), graph::kWidthStereo) : carried(i));
+          else if (d.active && !d.rep) out = std::max(out, carried(i));  // (SL.3: run per lane, its output is its input's lanes)
         }
         d.inRaw = raw;
         in = raw;
@@ -771,7 +820,8 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
         const Dev& f = devs[k];
         const uint8_t kind = f.rule == Rule::Group && wires[i].port == kGroupInPort ? f.kindIn : f.kindOut;
         Dev& d = devs[t];
-        if (kind == kNoKind || d.rule == Rule::Fixed || d.rule == Rule::Pack || arriving(i, d) <= graph::kWidthStereo) continue;
+        if (kind == kNoKind || d.rule == Rule::Fixed || d.rule == Rule::Pack || arriving(i, d) <= graph::kWidthStereo || !passedOn(i, d)) continue;
+        if (d.rule == Rule::Group && wires[i].param != kGroupOutPort && mergedInto(i, d)) continue;  // (either kind)
         uint8_t& here = d.rule == Rule::Group && wires[i].param != kGroupOutPort ? d.kindIn : d.kindOut;
         if (here == kNoKind) {
           here = kind;
@@ -792,11 +842,26 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
     const uint16_t n = groupTakes(groupTakes, k, 0);
     return (n == graph::kWidthStereo && (devs[k].pair || g.stereoIn)) || (n == 0 && g.stereoIn);
   };
+  // BR25.A (lanes.h "MERGED cables"): whether group k's main input takes one left / right pair (its own `channel` blocks
+  // read it, or it says so): the groups of runsPerLane and those that cannot run per lane. Not a Merge, an Unpack or a
+  // Matrix: they take their own N. One that only passes In on (to a group or an engine inside it) takes any width: the
+  // lanes are merged where they are read.
+  auto takesPair = [&](uint32_t k) {
+    if (devs[k].rule != Rule::Group || !devs[k].active || devs[k].laneIn || devs[k].replica) return false;
+    const uint16_t n = groupTakes(groupTakes, k, 0);
+    const Dev& g = devs[k];
+    return n == graph::kWidthStereo ? g.pair || g.stereoIn : n == 0 && g.stereoIn && !(g.monoLanes && g.kindIn != kStereoLanes);
+  };
+  // Those that merge whatever reaches them: every one in a project without stereo lanes (one round then).
+  for (uint32_t k = 0; k < devs.size(); ++k)
+    if ((!anyStereoLanes || !replicate || devs[k].module || devs[k].fixed) && takesPair(k)) devs[k].merges = true;
   // The widths, then the kinds; again from the start whenever that finds another group that runs per lane (its output
-  // then carries its input's lanes: what follows it sees a lane cable). Groups are only ever added: at most one round
-  // per group, two in practice; none without a stereo-lane module.
-  for (size_t round = 0; round <= devs.size(); ++round) {
-    if (round != 0)
+  // then carries its input's lanes: what follows it sees a lane cable), and, once there is none, whenever a lane cable
+  // reaches a group that takes a pair and does not run per lane (mono lanes: merged before it, so what follows it is
+  // stereo and the groups that run per lane are found anew). Groups are only ever added to either: two or three rounds in
+  // practice; one without a stereo-lane module.
+  for (bool first = true;; first = false) {
+    if (!first)
       for (Dev& d : devs) {
         d.in = d.inRaw = 1, d.out = d.out0;
         d.kindIn = d.kindOut = kNoKind;
@@ -828,7 +893,12 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
     if (anyStereoLanes)
       for (uint32_t k = 0; k < devs.size(); ++k)
         if (!devs[k].rep && runsPerLane(k)) devs[k].rep = found = true;
+    if (found) continue;
+    if (anyStereoLanes)
+      for (uint32_t k = 0; k < devs.size(); ++k)
+        if (!devs[k].merges && !devs[k].rep && devs[k].in > graph::kWidthStereo && takesPair(k)) devs[k].merges = found = true;
     if (!found) break;
+    for (Dev& d : devs) d.rep = false;
   }
   LaneShape aheadShape;
   if (ahead != nullptr) {
@@ -869,11 +939,20 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
     }
     *ahead = clash ? LaneShape{} : aheadShape;
   }
+  // BR25.A (lanes.h "MERGED cables"): whether lane cable i ends where one stereo signal is taken.
+  auto intoStereo = [&](uint32_t i) {
+    if (wires[i].toMixer() || wires[i].toRecordInput()) return true;
+    if (to[i] == graph::kNone) return false;
+    const Dev& d = devs[to[i]];
+    if (d.rule == Rule::Group) return wires[i].param != kGroupOutPort && mergedInto(i, d);
+    return d.rule == Rule::Fixed && (d.takes == 0 || d.takes == Dev::kEngine) && signalInputOf(*d.device, wires[i].param);
+  };
   for (uint32_t i = 0; i < nw; ++i) {
     const uint16_t w = carried(i);
     if (all != nullptr) (*all)[i] = w;
     if (w <= graph::kWidthStereo) continue;
     result.wide.emplace_back(wires[i].id, w);
+    if (intoStereo(i)) result.merged.emplace_back(wires[i].id, w);
     if (from[i] != graph::kNone && w % 2 == 0) {  // SL.1: its kind is its source's
       const Dev& f = devs[from[i]];
       if ((f.rule == Rule::Group && wires[i].port == kGroupInPort ? f.kindIn : f.kindOut) == kStereoLanes)
@@ -892,11 +971,12 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
         result.replicated.emplace_back(g.id, static_cast<uint16_t>(g.in / 2));
       continue;
     }
-    const uint16_t n = groupTakes(groupTakes, k, 0);
-    if (n != 0 && g.in != n) result.bound.emplace_back(g.id, n);
-    // FD.5: its input is a left / right pair by declaration: stereo only.
-    else if (n == 0 && g.stereoIn && g.in > graph::kWidthStereo && !(g.monoLanes && g.kindIn != kStereoLanes)) result.bound.emplace_back(g.id, graph::kWidthStereo);
+    if (const uint16_t n = groupTakes(groupTakes, k, 0); n != 0 && g.in != n && (n != graph::kWidthStereo || g.laneIn))
+      result.bound.emplace_back(g.id, n);
   }
+  for (const Dev& d : devs)  // BR25.A
+    if (d.rule == Rule::Group && d.active && d.in > graph::kWidthStereo && d.out <= graph::kWidthStereo) result.narrowed.emplace_back(d.id, d.in);
+  std::sort(result.narrowed.begin(), result.narrowed.end());
   for (const Dev& d : devs)
     if (d.whole && d.active && passed(d) > graph::kWidthStereo && d.kindOut != kStereoLanes) result.whole.push_back(d.id);
   std::sort(result.whole.begin(), result.whole.end());

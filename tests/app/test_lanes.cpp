@@ -9,9 +9,9 @@
 //   - VCA, EQ Band, EQ, Math and a Delay Tap on a lane cable are those modules per lane: Lanes 4 → … → Merge 4 of a
 //     stereo signal is √2 × the stereo chain
 //   - a switched-off block on a lane cable passes every lane
-//   - the refusals: a lane cable into the mixer, into a module that is stereo by nature (Utility), into a fixed-width
-//     native engine's input (Noise) and a Merge whose N is not the cable's are CUT with a readable reason; the rest of
-//     the project plays
+//   - a lane cable into the mixer, into a module that is stereo by nature (Utility), into a fixed-width native engine's
+//     input (Noise) is merged there (BR25.A: tests/app/test_lane_merge.cpp); one into a Merge whose N is not the cable's is
+//     CUT with a readable reason, and the rest of the project plays
 //   - the Envelope (an engine that runs per channel) on a lane cable is an envelope per lane
 //   - a stereo signal into a control still gives its left channel (the rule before lanes); the JIT renders the 8-lane
 //     path as the interpreter does
@@ -91,7 +91,8 @@ TEST_CASE("lanes: 8 impulses through one Delay Tap with 8 per-lane times land at
   CHECK(diff < 1e-6);
 }
 
-TEST_CASE("lanes: a lane cable into the mixer is cut with a reason that says to merge; the project still plays") {
+TEST_CASE("lanes: a lane cable into the mixer plays, merged (BR25.A; it was cut)") {
+  const Base b0 = base();
   Song s;
   IdSource ids;
   Circuit c(ids);
@@ -101,10 +102,10 @@ TEST_CASE("lanes: a lane cable into the mixer is cut with a reason that says to 
   CHECK(laneWidths(*s.store.current()).of(s.mixerLink()) == 8);
   const Rendered r = render(s, 80, {s.mixerLink()});
   CHECK(r.error.empty());
-  CHECK(r.cut[0].find("merge") != std::string::npos);
-  CHECK(r.cut[0].find("8 lanes") != std::string::npos);
-  CHECK(peak(r.L) == 0.0);
-  CHECK(peak(r.R) == 0.0);
+  CHECK(r.cut[0].empty());
+  const double g = 4.0 * laneMergeGain(8) * b0.gain;  // four lanes an ear, as a Merge
+  CHECK(r.L[b0.index] == doctest::Approx(g).epsilon(1e-5));
+  CHECK(r.R[b0.index] == doctest::Approx(g).epsilon(1e-5));
 }
 
 TEST_CASE("lanes: a lane cable into a control makes it per lane in every wire mode; a stereo cable still gives its left") {
@@ -368,7 +369,7 @@ TEST_CASE("lanes: a switched-off module on a lane cable passes every lane") {
   CHECK(r.R[b0.index] == doctest::Approx(-0.5 * g).epsilon(1e-5));
 }
 
-TEST_CASE("lanes: stereo-only and mismatched consumers refuse a lane cable with a readable reason") {
+TEST_CASE("lanes: a consumer that takes a stereo signal gets a lane cable merged; a mismatched one refuses it with a readable reason") {
   const Base b0 = base();
   SUBCASE("a module that is stereo by nature (Utility)") {
     Song s;
@@ -386,9 +387,8 @@ TEST_CASE("lanes: stereo-only and mismatched consumers refuse a lane cable with 
     const Rendered r = render(s, 70, {s.idOf(in)});
     CAPTURE(r.error);
     CHECK(r.error.empty());
-    // (SL.1: the plan's words for a module bound to a left / right pair on mono lanes)
-    CHECK(r.cut[0] == "8 mono lanes into a stereo input: switch the lanes to Stereo, or merge them first");
-    CHECK(peak(r.L) == 0.0);
+    CHECK(r.cut[0].empty());  // (BR25.A: it was cut)
+    CHECK(r.L[b0.index] == doctest::Approx(4.0 * laneMergeGain(8) * b0.gain).epsilon(1e-5));
   }
   SUBCASE("a fixed-width native engine's module (Noise: mono)") {
     Song s;
@@ -405,7 +405,7 @@ TEST_CASE("lanes: stereo-only and mismatched consumers refuse a lane cable with 
     const Rendered r = render(s, 70, {s.idOf(in)});
     CAPTURE(r.error);
     CHECK(r.error.empty());
-    CHECK(r.cut[0] == "4 lanes into a stereo input: merge the lanes first (a Merge module)");
+    CHECK(r.cut[0].empty());  // (BR25.A: merged, then the engine's mid; it was cut)
   }
   SUBCASE("a bare fixed-width engine block's input") {
     Song s;
@@ -424,7 +424,7 @@ TEST_CASE("lanes: stereo-only and mismatched consumers refuse a lane cable with 
     const Rendered r = render(s, 70, {s.idOf(in)});
     CAPTURE(r.error);
     CHECK(r.error.empty());
-    CHECK(r.cut[0].find("4 lanes into a mono input") != std::string::npos);
+    CHECK(r.cut[0].empty());  // (the same)
   }
   SUBCASE("a Merge set to another lane count") {
     Song s;
@@ -503,7 +503,7 @@ TEST_CASE("lanes: stereo-only and mismatched consumers refuse a lane cable with 
   }
 }
 
-TEST_CASE("lanes: a lane cable into another track's mixer is cut there; both tracks play") {
+TEST_CASE("lanes: a lane cable into another track's mixer is merged on its way (BR25.A; it was cut there)") {
   const Base b0 = base();
   Song s;
   IdSource ids;
@@ -524,8 +524,8 @@ TEST_CASE("lanes: a lane cable into another track's mixer is cut there; both tra
   const Rendered r = render(s, 70, {w.id});
   CAPTURE(r.error);
   CHECK(r.error.empty());
-  CHECK(r.cut[0] == "8 lanes into a stereo input: merge the lanes first (a Merge module)");
-  CHECK(r.L[b0.index] == doctest::Approx(4.0 * laneMergeGain(8) * b0.gain).epsilon(1e-5));  // the first track's own path
+  CHECK(r.cut[0].empty());
+  CHECK(r.L[b0.index] == doctest::Approx(2.0 * 4.0 * laneMergeGain(8) * b0.gain).epsilon(1e-5));  // the first track's own path and the cable
 }
 
 // BR22.E (bug report 2026-12-21 23-09-57): any lane count. A stereo impulse (left 1, right ½) → Lanes N → a Delay Tap

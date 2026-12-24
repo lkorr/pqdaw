@@ -2775,7 +2775,7 @@ bool ProjectLink::cutBlamed(const doc::Project& p, const doc::LoweredProject& lp
       if (ws.empty() && doc::findWire(p, doc::WireId{entity}) != nullptr) ws.push_back(doc::WireId{entity});
     }
     // FD.2: a lane cable's width error in the document's words ("8 lanes into a stereo input: merge the lanes first").
-    // (SL.1: counted by the cable's kind, and told to a stereo-bound module: lanes.h laneRefusalCable — per wire below.)
+    // (SL.1: counted by the cable's kind, and told which module it enters: lanes.h laneRefusalCable — per wire below.)
     const std::string laneWords = doc::laneRefusal(f.message);
     // FD.5: two lane counts meeting on a cable INSIDE a module are shown on the cable that brought one of them into it
     // (a 4-lane Spread's cable into a Delay Tap on 8 lanes), where the user sees it with the module closed.
@@ -2792,11 +2792,7 @@ bool ProjectLink::cutBlamed(const doc::Project& p, const doc::LoweredProject& lp
       }
       for (const doc::WireId o : outer) {
         const doc::LaneRefusalCable kind = doc::laneRefusalCable(p, *widths, o);
-        // SL.3: the cable enters a module bound to a left / right pair (the clash was found inside it): the words for
-        // that — on mono lanes "switch the lanes to Stereo, or merge them first".
-        std::string words = kind.stereoModule
-                                ? doc::laneRefusal("width mismatch: ch(" + std::to_string(widths->of(o)) + ") into stereo input", kind)
-                                : doc::laneCountRefusal(f.message, widths->of(o), kind.stereoLanes);
+        std::string words = doc::laneCountRefusal(f.message, widths->of(o), kind.stereoLanes);
         targets.emplace_back(o, words.empty() ? doc::laneRefusal(f.message, kind) : std::move(words));
       }
     }

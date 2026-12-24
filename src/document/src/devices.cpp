@@ -4,12 +4,16 @@
 #include "pq/graph/param_curve.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cstdlib>
 #include <mutex>
+#include <numbers>
 #include <optional>
 #include <unordered_map>
 
+#include "pq/document/lanes.h"
 #include "pq/document/lower.h"
+#include "pq/document/modules_lanes.h"
 #include "pq/document/note_devices.h"
 #include "pq/graph/parse.h"
 #include "pq/graph/patch_file.h"
@@ -201,7 +205,7 @@ Result<std::unique_ptr<DeviceLibrary>> loadDeviceLibrary(std::string_view stdlib
   lib->library_.add(groupNotesPatch());
   for (const uint16_t w : {uint16_t{2}, uint16_t{4}, uint16_t{8}, uint16_t{16}})  // FD.2: the usual input-bound variants (others join a lowering's own library)
     for (const bool voice : {false, true}) lib->library_.add(groupInWidthPatch(w, voice));
-  lib->library_.add(stereoOnlyPatch());
+  for (uint16_t w = 3; w <= 16; ++w) lib->library_.add(laneMergePatch(w));  // BR25.A: every N a lane module makes
   // GU.2: the value block and every atom block (built once per process; a lowering then needs no library of its own).
   lib->library_.add(valuePatch());
   for (const bool send : {false, true})  // BR17.K
@@ -300,14 +304,33 @@ const graph::Patch& groupInWidthPatch(uint16_t width, bool voice) {
   return groupVariant(*it->second, groupInWidthPatchName(width, voice));
 }
 
-const graph::Patch& stereoOnlyPatch() {
-  static const graph::PatchFile f = parseGroupVariant("patch StereoOnly {\n"
-                                                      "  in    x : audio stereo\n"
-                                                      "  out   y : audio\n"
-                                                      "  y = x\n"
-                                                      "}\n");
-  static const graph::Patch& p = groupVariant(f, "StereoOnly");
-  return p;
+const graph::Patch& laneMergePatch(uint16_t width) {
+  width = std::clamp<uint16_t>(width, 3, graph::kMaxWidth);
+  static std::mutex m;
+  static std::unordered_map<uint16_t, std::unique_ptr<graph::PatchFile>> made;
+  const std::string name = "LanesMerge" + std::to_string(width);
+  std::lock_guard lock(m);
+  auto it = made.find(width);
+  if (it == made.end()) {
+    // The Merge module's circuit (modules.cpp laneModuleBlocks): each ear's lanes added in lane order.
+    auto real = [](double v) {
+      char buf[40];
+      return std::string(buf, std::to_chars(buf, buf + sizeof buf, v).ptr);
+    };
+    std::string body, ear[2];
+    for (uint32_t c = 0; c < width; ++c) {
+      const std::string x = "x[" + std::to_string(c) + "]";
+      const LaneEar to = laneEar(width, c);
+      if (to == LaneEar::Both) body += "  m = " + x + " * " + real(std::numbers::sqrt2 / 2.0) + "\n";
+      for (const uint32_t e : {0u, 1u})
+        if (to == LaneEar::Both || static_cast<uint32_t>(to) == e) ear[e] += (ear[e].empty() ? "" : " + ") + (to == LaneEar::Both ? "m" : x);
+    }
+    const std::string gain = real(laneMergeGain(width, false));
+    const std::string text = "patch " + name + " {\n  in    x : audio ch(" + std::to_string(width) + ")\n  out   y : audio stereo\n" + body +
+                             "  y = ((" + ear[0] + ") * " + gain + ", (" + ear[1] + ") * " + gain + ")\n}\n";
+    it = made.emplace(width, std::make_unique<graph::PatchFile>(parseGroupVariant(text))).first;
+  }
+  return groupVariant(*it->second, name);
 }
 
 bool isGroupPatch(const graph::Patch& p) noexcept {

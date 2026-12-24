@@ -12,8 +12,8 @@
 //   lowering    a lane mask / a lane offset / a live spread on N stereo lanes: packs over 2N channels, params per lane
 //   reasons     the refusal words by kind
 // SL.3 (docs/plans/SL.md "SL.3"; lanes.h "REPLICATED GROUPS"):
-//   estimate    a module bound to a left / right pair on stereo lanes is replicated (not bound), on the cable; bound on
-//               mono lanes; a lane module and the Reverb are not replicated
+//   estimate    a module that takes a left / right pair is replicated on stereo lanes, on the cable; mono lanes are merged
+//               before it (BR25.A: tests/document/test_lane_merge.cpp); a lane module and the Reverb are not replicated
 //   lowering    the lowered project names the document's cables and blocks only; an engine's resource is asked once per
 //               lane (index | lane << 8: a slot each); a control stays one runtime param, a lane value one more
 #include <doctest/doctest.h>
@@ -552,8 +552,13 @@ TEST_CASE("SL.1 Spread: N on connect takes the cable's kind") {
 TEST_CASE("SL.1 laneRefusal: the words by kind") {
   const std::string stereoIn = "width mismatch: ch(8) into stereo input 'x' of Compressor";
   CHECK(laneRefusal(stereoIn) == "8 lanes into a stereo input: merge the lanes first (a Merge module)");
-  CHECK(laneRefusal(stereoIn, {false, true}) == "8 mono lanes into a stereo input: switch the lanes to Stereo, or merge them first");
-  CHECK(laneRefusal(stereoIn, {true, true}) == "4 stereo lanes into a stereo input: merge the lanes first (a Merge module)");
+  // (BR25.A: a lane module set to 2 lanes, or to 1; every other stereo input takes the lanes merged)
+  CHECK(laneRefusal(stereoIn, {false, true}) == "8 lanes into a module set to 2 lanes: set its lane count to 8");
+  CHECK(laneRefusal(stereoIn, {true, true}) == "4 stereo lanes into a module set to 1 stereo lane: set its lane count to 4");
+  CHECK(laneRefusal("width mismatch: ch(8) into mono input 'x' of Merge", {false, true}) ==
+        "8 lanes into a module set to 1 lane: set its lane count to 8");
+  CHECK(laneRefusal("width mismatch: ch(8) into mono input 'x' of 'd3'", {true, false}) ==
+        "4 stereo lanes into a mono input: take one of them first (a channel block)");
   CHECK(laneRefusal(stereoIn, {true, false}) == "4 stereo lanes into a stereo input: merge the lanes first (a Merge module)");
   CHECK(laneRefusal("width mismatch: ch(8) into ch(16) input 'x' of g", {true, false}) ==
         "4 stereo lanes into a module set to 8 stereo lanes: set its lane count to 4");
@@ -567,55 +572,60 @@ TEST_CASE("SL.1 laneRefusal: the words by kind") {
   const WireId b = d.wire(st, kMainPort, compB, kMainPort);
   const WireId c = d.wire(mono, kMainPort, merge, kMainPort);
   const LaneWidths w = laneWidths(d.doc());
-  CHECK(w.boundOf(compA) == 2);
-  CHECK(w.boundOf(compB) == 0);  // (SL.3: on stereo lanes it runs per lane — it was bound, refused, in SL.1)
+  CHECK(w.boundOf(compA) == 0);  // (BR25.A: the lanes are merged before it; it was 2, refused)
+  CHECK(w.mergeOf(a) == 8);
+  CHECK(w.boundOf(compB) == 0);  // (SL.3: on stereo lanes it runs per lane)
   CHECK(w.replicatedOf(compB) == 4);
   const LaneRefusalCable ra = laneRefusalCable(d.doc(), w, a), rb = laneRefusalCable(d.doc(), w, b), rc = laneRefusalCable(d.doc(), w, c);
-  CHECK((!ra.stereoLanes && ra.stereoModule));
-  CHECK((rb.stereoLanes && !rb.stereoModule));  // (SL.3: nothing to refuse there)
-  CHECK((!rc.stereoLanes && !rc.stereoModule));
+  CHECK((!ra.stereoLanes && !ra.laneModule));  // (nothing to refuse there)
+  CHECK((rb.stereoLanes && !rb.laneModule));   // (SL.3: nor there)
+  CHECK((!rc.stereoLanes && rc.laneModule));   // (a Merge of 16)
 }
 
 // ---- SL.3 (docs/plans/SL.md "SL.3"; lanes.h "REPLICATED GROUPS"; lower.h "Replicated groups") --------------------------
 
-TEST_CASE("SL.3 laneWidths: a module bound to a left / right pair is replicated on stereo lanes, bound on mono lanes") {
+TEST_CASE("SL.3 laneWidths: a module that takes a left / right pair is replicated on stereo lanes; mono lanes are merged before it") {
   for (const char* key : {"compressor", "limiter", "utility", "envelope_follower", "stereo_imager", "convolution"}) {
     CAPTURE(key);
     Doc d;
     const DeviceId st = d.lanes(LaneModule::Lanes, 4, true), m = d.module(key), merge = d.lanes(LaneModule::Merge, 4, true);
-    d.wire(st, kMainPort, m, kMainPort);
+    const WireId in = d.wire(st, kMainPort, m, kMainPort);
     const WireId after = d.wire(m, kMainPort, merge, kMainPort);
     const LaneWidths w = laneWidths(d.doc());
     CHECK(w.replicatedOf(m) == 4);
     CHECK(w.boundOf(m) == 0);
+    CHECK(w.merged.empty());
     CHECK(w.conflicts.empty());
     // It is ON the cable: N lanes, stereo — its lane mask and its controls' lane tabs — and what leaves it is the cable.
     CHECK(w.onShape(m) == LaneShape{4, true});
     CHECK(w.shapeOf(after) == LaneShape{4, true});
     CHECK(w.boundOf(merge) == 0);
-    // Not replicated when asked not to (the lowering's fallback): bound.
+    // Not replicated when asked not to (the lowering's fallback): merged (BR25.A; it was bound).
     const LaneWidths plain = laneWidths(d.doc(), false);
     CHECK(plain.replicated.empty());
-    CHECK(plain.boundOf(m) == 2);
-    // On mono lanes: bound, as before.
+    CHECK(plain.boundOf(m) == 0);
+    CHECK(plain.mergeOf(in) == 8);
+    CHECK(plain.of(after) == 0);
+    // On mono lanes: merged.
     Doc e;
     const DeviceId mono = e.lanes(LaneModule::Lanes, 8, false), n = e.module(key);
-    e.wire(mono, kMainPort, n, kMainPort);
+    const WireId into = e.wire(mono, kMainPort, n, kMainPort);
     const LaneWidths v = laneWidths(e.doc());
     CHECK(v.replicated.empty());
-    CHECK(v.boundOf(n) == 2);
+    CHECK(v.boundOf(n) == 0);
+    CHECK(v.mergeOf(into) == 8);
   }
-  // Not a lane module (a second Lanes reads two channels: bound, refused), and not the Reverb (no pair declared, no
-  // `channel` block on its In: whatever it does on a lane cable is what it did before SL.3).
+  // Not a lane module (a second Lanes) and not the Reverb, which has an N of its own: the lanes are merged before them.
   for (const int which : {0, 1}) {
     CAPTURE(which);
     Doc d;
     const DeviceId st = d.lanes(LaneModule::Lanes, 4, true);
     const DeviceId m = which == 0 ? d.lanes(LaneModule::Lanes, 4, true) : d.module("reverb");
-    d.wire(st, kMainPort, m, kMainPort);
+    const WireId in = d.wire(st, kMainPort, m, kMainPort);
     const LaneWidths w = laneWidths(d.doc());
     CHECK(w.replicatedOf(m) == 0);
-    if (which == 0) CHECK(w.boundOf(m) == 2);
+    CHECK(w.boundOf(m) == 0);
+    CHECK(w.mergeOf(in) == 8);
   }
 }
 

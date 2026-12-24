@@ -8,7 +8,7 @@
 //   - a lane mask on the module: the lanes it leaves out pass their input, the others are processed
 //   - the JIT renders it to the interpreter's bits
 //   - a Convolution Reverb / a Stereo Imager on 8 stereo lanes: 8 engines, each its own history, ONE prepared IR
-//   - mono lanes are still refused, with the words that say what to do
+//   - mono lanes are merged before it (BR25.A: tests/app/test_lane_merge.cpp)
 // SL.5 (docs/plans/SL.md "SL.5"; lanes.h "Lane data"): the Stereo Imager's DATA per lane —
 //   - own curves on lanes 1 and 3: lane k IS the plain Imager with lane k's curve (Linear and Minimum); the others All's
 //   - a Scale spread (Even; BR.AA: the Scale value block's) over 4 lanes: lane k is the plain Imager at the scale the
@@ -536,7 +536,7 @@ TEST_CASE("BR22.F lanes: a Stereo Imager's displays on 4 stereo lanes read the l
   }
 }
 
-TEST_CASE("SL.3 refusal: mono lanes into a Stereo Imager, a Convolution Reverb, a Compressor still say what to do") {
+TEST_CASE("BR25.A mono lanes into a Stereo Imager, a Convolution Reverb, a Compressor are merged before it (SL.3 refused them)") {
   for (const int which : {0, 1, 2}) {
     CAPTURE(which);
     Song s;
@@ -551,7 +551,8 @@ TEST_CASE("SL.3 refusal: mono lanes into a Stereo Imager, a Convolution Reverb, 
     const Rendered r = render(s, 70, {s.idOf(in)});
     CAPTURE(r.error);
     CHECK(r.error.empty());
-    CHECK(r.cut[0] == "8 mono lanes into a stereo input: switch the lanes to Stereo, or merge them first");
+    CHECK(r.cut[0].empty());
+    CHECK(peak(r.L) > 1e-3);
   }
 }
 

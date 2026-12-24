@@ -158,7 +158,7 @@ constexpr std::array<ModuleInfo, 50> kModules = {{
      "ones, a mono signal to all. Every module on a lane cable runs once per lane (one Delay Tap is N delay lines)."},
     {ModuleKind::Merge, "merge", "Merge",
      "Sums a lane cable back to stereo: the even lanes to the left, the odd ones to the right, scaled so N lanes keep "
-     "their power. A lane cable must be merged before it reaches a mixer."},
+     "their power. A lane cable into a mixer or into a module that takes a stereo signal is merged like this by itself."},
     {ModuleKind::Unpack, "unpack", "Unpack",
      "Splits a lane cable into its N lanes, one mono output each, to patch them one by one."},
     {ModuleKind::Pack, "lane_pack", "Pack",
@@ -6716,7 +6716,9 @@ BlockSet reverbBlocks(IdSource& ids, const ReverbOptions& o, ReverbRoles* roles)
   // (BR21.B: against the dry input by the strip's Mix: lower.h "Group Mix")
   k.out(k.op("mul", "wet level", {{"a", Sig{r.merge, main}}, {"b", k.k(kReverbWetGain)}}));
 
-  DevicePtr g = groupDevice(r.group, o.inGroup, o.name.empty() ? std::string("Reverb") : o.name, o.active, reverbPanel(r));
+  // BR25.A: its Lanes module reads one left / right pair: a lane cable is merged at the door, not after the predelay and
+  // the cuts have run on every lane (the same sound: they are linear).
+  DevicePtr g = stereoInput(groupDevice(r.group, o.inGroup, o.name.empty() ? std::string("Reverb") : o.name, o.active, reverbPanel(r)));
   auto gd = std::make_shared<Device>(*g);
   gd->settings.push_back(DeviceValue{std::string(kLaneCountSetting), static_cast<double>(lanes)});
   gd->settings.push_back(DeviceValue{std::string(kReverbPresetSetting), static_cast<double>(preset)});
@@ -6876,7 +6878,7 @@ BlockSet convolutionBlocks(IdSource& ids, const ConvolutionOptions& o, Convoluti
   // (BR21.B: the dry / wet is the strip's Mix, linear, its dry aligned by the lowering: lower.h "Group Mix")
   k.out(level);
 
-  // SL.3: a left / right effect (the Convolver's two channels, Width): on stereo lanes once per lane, mono lanes refused.
+  // SL.3: a left / right effect (the Convolver's two channels, Width): on stereo lanes once per lane, mono lanes merged before it.
   DevicePtr g = stereoInput(groupDevice(r.group, o.inGroup, o.name.empty() ? std::string("Convolution Reverb") : o.name, o.active,
                                         convolutionPanel(r)));
   if (roles != nullptr) *roles = r;
@@ -7082,7 +7084,7 @@ BlockSet stereoImagerBlocks(IdSource& ids, const StereoImagerOptions& o, StereoI
   k.b.wire(r.image, "out", r.scope, "in");
   k.out(Sig{r.scope, "out"});
 
-  // SL.3: a left / right effect by nature: on stereo lanes once per lane, mono lanes refused (lanes.h kStereoInputSetting).
+  // SL.3: a left / right effect by nature: on stereo lanes once per lane, mono lanes merged before it (lanes.h kStereoInputSetting).
   DevicePtr g = stereoInput(groupDevice(r.group, o.inGroup, o.name.empty() ? std::string("Stereo Imager") : o.name, o.active,
                                         stereoImagerPanel(r)));
   if (roles != nullptr) *roles = r;

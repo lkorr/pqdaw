@@ -5246,3 +5246,10 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - **Groove**: the window says how many notes it moves and by how much, and a bounce made before can be moved with one click. A bounce made under a groove
   since 22 December already has the groove in its sound and now swings twice: take the groove off it, or bounce it again.
 - Try: is the frame enough on a track in the frame's own colour; does the Groove window's line say what you hear.
+
+## BR25.A 👁 Mono lanes into stereo devices
+- Three mono delays into a Stereo Imager play now, and so do lanes into any other device, plugin, Send or mixer that takes a stereo
+  signal. No red cable; it sounds as with a Merge on it: lane 1 left, lane 2 in the middle, lane 3 right.
+- Try: your circuit of the ticket, then the lanes straight into the track's Out. Is the level what you expect after the three delays?
+- Still red: a Merge, Unpack or Matrix set to another number of lanes, two cables with different numbers of lanes at one block.
+- Not tried in the live app.
