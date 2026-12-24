@@ -594,7 +594,8 @@ std::optional<EqChip::Text> VisualizerWindow::eqText(const doc::PaintTarget& t, 
   if (!t.track.valid()) return std::nullopt;
   const doc::Project& p = *ctx_.doc();
   const std::string of = paintedName(p, t.track);
-  const std::optional<doc::PaintEq> e = doc::paintEq(p, t);
+  const std::optional<doc::PaintHome> home = doc::paintHome(p, t);
+  const doc::PaintEq* e = home ? &home->eq : nullptr;
   EqChip::Text out;
   out.track = of;
   for (size_t i = 0; i < shownTracks_.size(); ++i)
@@ -607,6 +608,9 @@ std::optional<EqChip::Text> VisualizerWindow::eqText(const doc::PaintTarget& t, 
   out.live = e->active;
   out.name = blockName(p, e->id, "EQ") + (e->active ? "" : " (off)");
   out.info = "The EQ that is drawn on: " + placeOf(p, *e) + (e->nested ? " on " : e->next.valid() ? " on " : " of ") + of + ". Click to pick another one, or to make a new one.";
+  if (!home->joins.empty())  // (VS.46)
+    out.info += home->joins.size() == 1 ? " What you draw next puts the other EQ that drawing made here into it."
+                                        : " What you draw next puts the other EQs that drawing made here into it.";
   if (!refusal.empty()) out.info += " " + refusal;
   if (!e->active) out.info += " It is switched off: nothing of it is heard.";
   if (e->form != doc::EqForm::Plain) return out;
@@ -628,7 +632,8 @@ void VisualizerWindow::openEqMenu(Vec2 at) {
   const doc::PaintTarget now = target();
   if (!now.track.valid()) return;
   const doc::Snapshot p = ctx_.doc();
-  const doc::DeviceId current = doc::paintEqOf(*p, now);
+  const std::optional<doc::PaintHome> home = doc::paintHome(*p, now);
+  const doc::DeviceId current = home ? home->eq.id : doc::DeviceId{};
   std::vector<MenuItem> items;
   const auto pick = [this](const doc::PaintTarget& t) {
     choose(t);
@@ -641,6 +646,7 @@ void VisualizerWindow::openEqMenu(Vec2 at) {
     i.checked = e.id == current;
     i.enabled = e.form == doc::EqForm::Plain;
     i.info = i.enabled ? "Draw on this one." : whyNot(e.form);
+    if (home && std::find(home->joins.begin(), home->joins.end(), e.id) != home->joins.end()) i.info = "Drawing made this one too: what you draw next puts it into the one that is ticked.";
     off = off || (i.checked && !e.active);
     items.push_back(std::move(i));
   }
@@ -837,7 +843,13 @@ std::optional<Loudness> VisualizerWindow::loudAt(const doc::PaintTarget& t, cons
     for (const VisualizerSource& s : port_.sources())
       if (s.track == t.track) own.push_back({s.source, nullptr, nullptr});
   if (track == nullptr || (!shown && own.empty())) return std::nullopt;
-  const std::optional<doc::PaintEq> eq = doc::paintEq(*ctx_.doc(), t);
+  const doc::DeviceId before = doc::paintEqOf(*ctx_.doc(), t);
+  // The print is behind the EQ and, VS.46, behind those that come after it.
+  std::vector<RowGainPtr> behind;
+  for (bool reached = false; const doc::PaintEq& e : doc::paintEqs(*ctx_.doc(), t.track)) {
+    reached = reached || e.id == before;
+    if (reached && e.active && (e.id == before || e.exact())) behind.push_back(std::make_shared<const EqShape>(e, ctx_.sampleRate()));
+  }
   // (The prints are behind the fader: it is taken out as it was when they were made. One that cannot be told: as it is now.)
   double db = static_cast<double>(track->mixer.volumeDb);
   if (shown) {
@@ -845,7 +857,7 @@ std::optional<Loudness> VisualizerWindow::loudAt(const doc::PaintTarget& t, cons
     if (RowGainPtr eqs; own.size() == 1 && eqs_.behindEqs(t.track, eqs)) own[0].now = std::move(eqs), db = 0.0;
     for (LevelSource& s : own) s.over = {};  // (its groups come after it)
   }
-  return loudUnder(port_.prints(), own, band, from, to, ctx_.sampleRate(), eq && eq->active ? gainHeard(std::make_shared<const EqShape>(*eq, ctx_.sampleRate()), timeOf(t.track)) : nullptr, db);
+  return loudUnder(port_.prints(), own, band, from, to, ctx_.sampleRate(), behind.empty() ? nullptr : gainHeard(gainProduct(std::move(behind)), timeOf(t.track)), db);
 }
 
 void VisualizerWindow::openSourceMenu(Vec2 at) {

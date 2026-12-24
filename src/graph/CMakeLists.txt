@@ -26,6 +26,7 @@ pq_add_module(pq_graph
     src/inspect.cpp
     src/project.cpp
     src/param_curve.cpp
+    src/linear_rule.cpp  # VS.46
     src/response_rules.cpp
     src/control_eval.cpp
     src/response.cpp

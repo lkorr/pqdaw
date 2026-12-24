@@ -114,8 +114,14 @@ bool EqBrushTool::dispatch(const doc::ops::EditResult& r, const char* label, uin
   };
   if (!r.ok()) return refuse(r.error().message);
   if (r->empty()) return true;
+  const bool had = target_.eq.valid() && doc::findDevice(*ctx_.doc(), target_.eq).device != nullptr;
   const ViewContext::NoTouch still(ctx_);  // (a new band's knobs, while automation is recorded: no lanes but the stroke's)
   if (const Status st = late != 0 ? ctx_.store().dispatchLate(r->command, late) : ctx_.store().dispatch(r->command); !st.ok()) return refuse(st.error().message);
+  // VS.46: what is in hand was put into the EQ before it.
+  if (had && !r->devices.empty() && doc::findDevice(*ctx_.doc(), target_.eq).device == nullptr) {
+    target_ = {target_.track, r->devices.front(), target_.fresh};
+    if (onEq) onEq(target_);
+  }
   documentChanged();  // (the window tells it too; not everybody has a window)
   return true;
 }
@@ -615,7 +621,12 @@ void EqBrushTool::land() {
     return;
   }
   const doc::BrushFit fit = w.job->take();
-  const doc::ops::EditResult r = doc::ops::paintStroke(*ctx_.doc(), ctx_.store().ids(), w.target, fit, w.stroke->dynamic ? thresholdsOf(w.target, fit) : std::vector<double>{}, w.job->under());
+  std::vector<double> thresholds;
+  if (w.stroke->dynamic) {  // (VS.46: by what is heard where it ends up)
+    const std::optional<doc::PaintHome> home = doc::paintHome(*ctx_.doc(), w.target);
+    thresholds = thresholdsOf(home ? doc::PaintTarget{w.target.track, home->eq.id, w.target.fresh} : w.target, fit);
+  }
+  const doc::ops::EditResult r = doc::ops::paintStroke(*ctx_.doc(), ctx_.store().ids(), w.target, fit, thresholds, w.job->under());
   if (dispatch(r, kLabel, w.place)) {
     if (r->empty()) ctx_.setStatus(std::string(kLabel) + ": the strokes there do as much as they may already. All strokes of an EQ together boost at most 24 dB and cut at most 36 dB.");
     if (!r->devices.empty() && r->devices.front().valid()) w.on = eqOf({w.target.track, r->devices.front()});

@@ -144,6 +144,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_playback_link.cpp
     app/test_listening_link.cpp  # VS.19: who is only listened to sounds as soloed in the mixer, bit for bit, without a compile; exports and saves know nothing of it
     app/test_listening_song.cpp  # VS.19: ... through random edits, frozen and sleeping tracks, the autosave, a parked project, another engine
+    app/test_merge_eq_playback.cpp  # VS.46: two EQs with a Utility or an imager between them against the one they are put into: still bands and strokes, the difference and third octaves
     app/test_eq_brush_playback.cpp  # VS.5: brush strokes through the real engine: the level of what was painted, no clicks
     app/test_playback_ir.cpp
     app/test_playback_semantics.cpp
@@ -573,6 +574,7 @@ pq_add_test(pq_tests_graph PERF
     graph/test_parse_fuzz.cpp
     graph/test_kernel_map.cpp
     graph/test_infer.cpp
+    graph/test_linear_rule.cpp  # VS.46: which atoms are linear in a sound, and a circuit of them (products, loops, oscillators)
     graph/test_optimise.cpp
     graph/test_schedule.cpp
     graph/test_sleep_plan.cpp
@@ -875,6 +877,7 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
     document/test_apply_runs.cpp  # FD.8: a Batch's runs (blocks appended, cables, blocks removed in one pass) == the steps one by one: the chips' batches, refusals at the same step with the same words, one undo step; perf: Reverb preset / N at 16 lanes
     document/test_paint_mixer.cpp  # VS.34: what volume and mute make of a print, what of it can be told, whose groups' faders dim a track
     document/test_paint_eq.cpp  # VS.4b: the EQ that is drawn on (chosen, at the end, before the master's limiter, or made), bands and strokes in one undo step, moved / deleted / full / frozen, what is known of it part by part, the document without it
+    document/test_merge_eq.cpp  # VS.46: the EQ that is drawn on is found through what lets it pass (by its atoms and by what moves them), EQs that painting made become one, by hand too, why not
     document/test_paint_eq_dynamic.cpp  # VS.11: dynamic bands painted: the switch, Threshold as knob and lane, what is known of them
     document/test_dynamic_band.cpp  # VS.11: the band's dynamic part (made at the first switch-on, folded away when off, the listening cable, how the input is read, stages, panels, save / load)
     document/test_eq_brush.cpp  # VS.5: a brush stroke as bells (exact cases, a table of shapes against the EQ's real response), strokes in an EQ's lanes: written, read back, moved, scaled, removed, edited by hand

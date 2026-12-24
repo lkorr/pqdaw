@@ -10,6 +10,7 @@
 #include <string>
 #include <utility>
 
+#include "../common/eq_menu.h"
 #include "../common/paint.h"
 #include "../common/items_menu.h"
 #include "internal.h"
@@ -1067,6 +1068,7 @@ bool FrameBase::onPointer(const ui::PointerEvent& e) {
       }
       // VP.6: a plugin's editor — off, in its own window, or projected into its block in the circuit.
       if (loc.device != nullptr && doc::isPluginDevice(*loc.device)) items.push_back(pluginEditorMenu(ctx_, id));
+      if (std::optional<ui::MenuItem> merge = mergeEqItem(ctx_, id, [im = &impl_](const doc::ops::EditResult& e) { (void)im->run(e, true); })) items.push_back(std::move(*merge));  // VS.46
       // RD.1: a module's values back to a freshly placed one's (ops::resetModule; absent where no definition holds it).
       if (loc.device != nullptr && doc::ops::canResetModule(*ctx_.doc(), id)) {
         DeviceChainView::Impl* im = &impl_;

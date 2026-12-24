@@ -3,6 +3,7 @@
 // meta engine (Stereo Imager), a Math module (back to its default equation) and a group-made module with inner values
 // (Phase Accumulator); the Device view's frame menu. Values back, cables intact, one undo step restores everything.
 // Absent on a user's own group and on a plain block.
+// VS.46: "Merge into the EQ Before" in the same two menus.
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -21,6 +22,7 @@
 #include "pq/document/modules_imager.h"
 #include "pq/document/modules_math.h"
 #include "pq/document/main_path.h"
+#include "pq/document/paint_eq.h"
 #include "pq/ui/overlay.h"
 #include "pq/ui/test_driver.h"
 #include "pq/views/device_chain/device_chain.h"
@@ -273,4 +275,65 @@ TEST_CASE("RD.1 reset (circuit block menu): absent on a user's own group") {
   REQUIRE(m != nullptr);
   CHECK(ResetUi::offers(*m, "Copy"));
   CHECK_FALSE(ResetUi::offers(*m, kItem));
+}
+
+TEST_CASE("VS.46 merge: an EQ into the one before it, from the circuit's block menu and from the Device view's; off, with the reason, where it cannot be") {
+  constexpr std::string_view kMerge = "Merge into the EQ Before";
+  ResetUi u;
+  doc::DocumentStore& st = u.ctx.store();
+  const doc::DeviceId a = test_blocks::addModule(st, u.track, "eq"), pan = test_blocks::addModule(st, u.track, "utility"), b = test_blocks::addModule(st, u.track, "eq");
+  const auto left = [&] { return doc::findDevice(*u.ctx.doc(), b).device == nullptr && doc::findDevice(*u.ctx.doc(), a).device != nullptr; };
+  u.showCircuit();
+  Menu* m = u.blockMenu(a);
+  REQUIRE(m != nullptr);
+  CHECK_FALSE(ResetUi::offers(*m, kMerge));  // (nothing before it)
+  u.d.press("Escape");
+  m = u.blockMenu(pan);
+  REQUIRE(m != nullptr);
+  CHECK_FALSE(ResetUi::offers(*m, kMerge));
+  u.d.press("Escape");
+  const size_t h0 = u.history();
+  m = u.blockMenu(b);
+  REQUIRE(m != nullptr);
+  u.choose(*m, kMerge);
+  CHECK(u.history() == h0 + 1);
+  CHECK(left());
+  CHECK(doc::eqInfo(*u.ctx.doc(), a)->bands[0].size() == 8);
+  REQUIRE(st.undo());
+  CHECK_FALSE(left());
+
+  // Between them now what is none.
+  const doc::DeviceId squeeze = test_blocks::addModule(st, u.track, "compressor", 4);
+  REQUIRE(doc::eqMerge(*u.ctx.doc(), b).problem.find("does not do the same") != std::string::npos);
+  u.d.tree().layoutNow();
+  u.d.step();
+  m = u.blockMenu(b);
+  REQUIRE(m != nullptr);
+  const auto off = std::find_if(m->items().begin(), m->items().end(), [&](const MenuItem& i) { return i.label == kMerge; });
+  REQUIRE(off != m->items().end());
+  CHECK_FALSE(off->enabled);
+  CHECK(off->info.find("does not do the same") != std::string::npos);
+  u.choose(*m, kMerge);
+  CHECK_FALSE(left());
+  u.d.press("Escape");
+  REQUIRE(st.dispatch(doc::SetDeviceActive{squeeze, false}).ok());
+
+  u.ctx.setSelectedTrack(u.track);
+  u.ctx.setDetailVisible(true);
+  u.ctx.setDetailMode(DetailMode::Device);
+  u.d.tree().layoutNow();
+  u.d.step();
+  DeviceChainView* chain = findDeviceChain(*u.shell);
+  REQUIRE(chain != nullptr);
+  chain->revealDevice(b);
+  u.d.tree().layoutNow();
+  u.d.step();
+  Widget* f = chain->frameOf(b);
+  REQUIRE(f != nullptr);
+  const IRect r = f->rect();
+  u.d.click({static_cast<float>(r.x + r.w / 2), static_cast<float>(r.y + 8)}, mod::kNone, PointerButton::Right);
+  m = u.topMenu();
+  REQUIRE(m != nullptr);
+  u.choose(*m, kMerge);
+  CHECK(left());
 }

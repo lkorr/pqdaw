@@ -2,9 +2,11 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <memory>
 #include <random>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -490,4 +492,121 @@ TEST_CASE("VS.5 target: a new EQ that was asked for is made once, also when some
   s.scribble();
   s.land();
   CHECK(s.eqs(s.bass).size() == 2);
+}
+
+// ---- one EQ (VS.46) -----------------------------------------------------------------------------------------------------------
+
+TEST_CASE("VS.46 target: with an imager put behind its EQ a track is drawn on as before, and two EQs that drawing made become the one that the strip names") {
+  Brushed s;
+  s.name("Bass");
+  s.tool("eq-line");
+  s.d.click(s.at(200.0));
+  REQUIRE(s.eqs(s.bass).size() == 1);
+  const doc::DeviceId first = s.w->target().eq;
+  (void)test_blocks::addModule(s.ctx.store(), s.bass, "stereo_imager");
+  const auto info = [&] { return s.w->tools().eq().text().info; };
+  CHECK(s.chip() == "EQ \xC2\xB7 Bass");
+  CHECK(info().find("before Stereo Imager on Bass") != std::string::npos);
+  CHECK_FALSE(s.w->tools().eq().text().estimate);  // (the picture shows an edit of it as it would be at the end)
+  s.d.click(s.at(3000.0));
+  REQUIRE(s.eqs(s.bass).size() == 1);
+  CHECK(s.eqs(s.bass)[0].bands.size() == 2);
+  CHECK(info().find("puts the other EQ") == std::string::npos);
+
+  // As a song has them from before: a second one, behind the imager.
+  doc::BrushMask m(doc::EqBrush{kBeat, 1.0, 1.0, -9.0});
+  m.moveTo(3.0 * kBeat, 1000.0);
+  const doc::ops::EditResult more = doc::ops::paintStroke(*s.ctx.doc(), s.ctx.store().ids(), {s.bass, {}, true}, doc::fitBrush(m));
+  REQUIRE(more.ok());
+  REQUIRE(s.ctx.store().dispatch(more->command).ok());
+  const doc::DeviceId second = more->devices.front();
+  REQUIRE(s.ctx.store().dispatch(doc::SetDeviceSetting{second, std::string(doc::kEqPaintedSetting), 1.0}).ok());
+  REQUIRE(s.eqs(s.bass).size() == 2);
+  CHECK(info().find("puts the other EQ") != std::string::npos);
+  // The menu ticks the one that will be used, also with the other one picked.
+  const auto ticked = [&](int pick) {
+    s.d.click(vtest::centre(s.w->tools().eq().rect()));
+    auto* menu = dynamic_cast<Menu*>(s.layer->top());
+    REQUIRE(menu != nullptr);
+    REQUIRE(menu->items().size() >= 3);
+    CHECK(menu->items()[0].checked);
+    CHECK_FALSE(menu->items()[1].checked);
+    CHECK(menu->items()[1].info.find("Drawing made this one too") != std::string::npos);
+    if (pick >= 0) s.d.click(vtest::centre(menu->itemRect(pick)));
+    else s.d.press("Escape");
+  };
+  ticked(1);
+  CHECK(s.w->target().eq == second);
+  ticked(-1);
+  CHECK(info().find("before Stereo Imager on Bass") != std::string::npos);
+
+  s.tool("eq-brush");
+  CHECK(s.brush().target().eq == second);
+  const size_t steps = s.ctx.store().history().cursor();
+  s.d.down(s.on(8, 400));
+  s.d.move(s.on(9, 500));
+  s.d.up(s.on(9, 500));
+  s.land();
+  CHECK(s.ctx.store().history().cursor() == steps + 1);
+  REQUIRE(s.eqs(s.bass).size() == 1);
+  CHECK(s.eqs(s.bass)[0].id == first);
+  CHECK(s.strokes(s.bass) == 2);
+  CHECK(s.w->target().eq == first);
+  CHECK(s.brush().target().eq == first);
+  CHECK(s.brush().strokes().size() == 2);  // (both are there to be taken)
+  CHECK(info().find("puts the other EQ") == std::string::npos);
+  REQUIRE(s.ctx.undo());
+  CHECK(s.eqs(s.bass).size() == 2);
+  CHECK(s.strokes(s.bass) == 1);
+}
+
+// While the edit is sent the window hears of it, and the EQ that was picked is gone: what the track is drawn on without it is the user's own.
+TEST_CASE("VS.46 target: a line drawn in the second of two EQs goes into the first, past an EQ of the user's own behind them, and is in hand") {
+  Brushed s;
+  s.name("Bass");
+  s.tool("eq-line");
+  s.d.click(s.at(200.0));
+  const doc::DeviceId first = s.w->target().eq;
+  REQUIRE(first.valid());
+  (void)test_blocks::addModule(s.ctx.store(), s.bass, "stereo_imager");
+  doc::ops::PaintBandEdit line;
+  line.hz = 1000.0, line.gainDb = -9.0;
+  const doc::ops::EditResult more = doc::ops::paintBands(*s.ctx.doc(), s.ctx.store().ids(), {s.bass, {}, true}, std::span(&line, 1), "EQ Line");
+  REQUIRE(more.ok());
+  REQUIRE(s.ctx.store().dispatch(more->command).ok());
+  const doc::DeviceId second = more->devices.at(0), taken = more->devices.at(1);
+  REQUIRE(s.ctx.store().dispatch(doc::SetDeviceSetting{second, std::string(doc::kEqPaintedSetting), 1.0}).ok());
+  const doc::DeviceId own = test_blocks::addModule(s.ctx.store(), s.bass, "eq");
+  REQUIRE(s.eqs(s.bass).size() == 3);
+  REQUIRE(s.eqs(s.bass)[2].id == own);
+
+  s.d.click(vtest::centre(s.w->tools().eq().rect()));
+  auto* menu = dynamic_cast<Menu*>(s.layer->top());
+  REQUIRE(menu != nullptr);
+  s.d.click(vtest::centre(menu->itemRect(1)));
+  REQUIRE(s.w->target().eq == second);
+  s.d.click(s.at(1000.0));
+  REQUIRE(s.w->lines().selected() == taken);
+
+  const doc::Snapshot before = s.ctx.doc();
+  const std::vector<doc::PaintEq> was = s.eqs(s.bass);
+  const size_t steps = s.ctx.store().history().cursor();
+  s.d.click(s.at(6000.0));
+  CHECK(s.ctx.store().history().cursor() == steps + 1);
+  CHECK_FALSE(s.ctx.store().inGesture());
+  const std::vector<doc::PaintEq> now = s.eqs(s.bass);
+  REQUIRE(now.size() == 2);
+  CHECK(now[0].id == first);
+  CHECK(now[1] == was[2]);  // (the user's)
+  CHECK(now[1].id == own);
+  REQUIRE(now[0].bands.size() == 3);
+  CHECK(now[0].bands[0].id == was[0].bands[0].id);
+  CHECK(now[0].bands[1].id == taken);
+  const doc::PaintBand& drawn = now[0].bands[2];
+  CHECK(std::fabs(std::log2(drawn.frequency.at(0.0) / 6000.0)) < 0.05);
+  CHECK(s.w->lines().selected() == drawn.id);
+  CHECK(s.w->lines().target().eq == first);
+  CHECK(s.w->target().eq == first);
+  REQUIRE(s.ctx.undo());
+  CHECK(*s.ctx.doc() == *before);
 }

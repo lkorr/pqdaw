@@ -6,13 +6,18 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <vector>
 
 #include "pq/document/commands.h"
 #include "pq/document/edit_core.h"
 
 namespace pq::doc {
-struct RackInfo;  // pq/document/racks.h
+struct RackInfo;     // pq/document/racks.h
+struct PaintTarget;  // pq/document/paint_eq.h
+}
+namespace pq::doc::ops {
+struct PaintBandEdit;  // pq/document/paint_eq.h
 }
 
 namespace pq::doc::ops::detail {
@@ -89,6 +94,12 @@ Status setUnits(Steps& k, DeviceId block, double value);
 // VS.13: EQ band `band` (no band of its chain soloed) once more, right after it: its blocks, the cables into them and their automation,
 // all but that of its Frequency, Q, Gain and Threshold, which a brush stroke brings itself. The copy. edit_eq.cpp.
 Result<DeviceId> copyBand(Steps& k, IdSource& ids, DeviceId band);
+// VS.46: the bands of EQ `from` (Stereo, as made) into chain A of `into`, after its own, `from` taken off its way and removed, its Output added:
+// the bands keep their ids and all that is on them. Whether that sounds the same is the caller's to know (paint_eq.h eqMerge). edit_eq.cpp.
+Status moveBands(Steps& k, IdSource& ids, DeviceId into, DeviceId from);
+// VS.46: ops::paintBands without gatherPaintEqs, for what is a part of another edit (a stroke that is moved, what an eraser leaves): the
+// EQ that edit works on stays the one `target` names. `target` can be drawn on (paintRefusal). paint_eq.cpp.
+EditResult paintBandsThere(const Project& p, IdSource& ids, const PaintTarget& target, std::span<const PaintBandEdit> edits, std::string label);
 // `e`, which makes EQ `eq` one of its presets, with the bands an EQ brush painted in it again: a preset has none (edit_modules.h
 // presetBlocks), and the strokes belong to the song. Any other module, or an EQ nobody painted on: `e` as it is. edit_eq.cpp.
 // Strokes that differ between the sides of an EQ in L/R or M/S stay on theirs. A preset that does the same on both sides, as every one in

@@ -198,7 +198,8 @@ TEST_CASE("VS.4b paint EQ: what follows it decides whether it is exact: by what 
   for (const Follower f : {Follower{"utility", EqPlace::Clear}, Follower{"eq", EqPlace::Clear}, Follower{"multiband_split", EqPlace::Clear},
                            Follower{"auto_filter", EqPlace::Under} /* (its envelope follower) */, Follower{"compressor", EqPlace::Under}, Follower{"limiter", EqPlace::Under}, Follower{"saturator", EqPlace::Under},
                            Follower{"reverb", EqPlace::Under}, Follower{"delay_tap", EqPlace::Under}, Follower{"spectrum", EqPlace::Clear}, Follower{"lufs_meter", EqPlace::Clear},
-                           Follower{"tuner", EqPlace::Clear}, Follower{"level_meter", EqPlace::Clear}}) {
+                           Follower{"tuner", EqPlace::Clear}, Follower{"level_meter", EqPlace::Clear}, Follower{"stereo_imager", EqPlace::Clear},
+                           Follower{"auto_pan", EqPlace::Under}, Follower{"chorus", EqPlace::Under}, Follower{"phaser", EqPlace::Under} /* (VS.46: an oscillator moves them) */}) {
     CAPTURE(f.key);
     Doc d;
     const DeviceId eq = test_blocks::addModule(d.store, d.track, "eq");

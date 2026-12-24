@@ -166,6 +166,7 @@ constexpr Line kLines[] = {
     {"Reset Position", "Puts the block back where the layout places it"},
     {"Reset Size", "Gives the block its own size again"},
     {"Reset State", "Clears the block's running state (buffers, envelopes, phases) as a fresh start; no undo step"},
+    {"Merge into the EQ Before", "Moves this EQ's bands into the EQ before it, which then does what both did; this one is gone"},
     {"Reset to Default", "Gives the module the values of a freshly placed one (its cables stay)"},
     {"Save as Group Preset", "Saves the group to the user library as a preset"},
     {"Save as Default Preset", "Uses these settings whenever this device is placed"},

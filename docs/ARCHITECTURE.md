@@ -1420,8 +1420,15 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
 - **Drawing on an EQ (VS.4 / VS.4b: `pq/document/paint_eq.h`, `tool_strip.h`, `eq_lines.h`, `row_gain.h`, `eq_shape.h`,
   `source_eq.h`)**: the Visualizer is the big window of the ordinary EQ. *Whose* (`paintedOn`): what is shown, a track's, a
   group's when exactly its members are, the master's when everything is. *Which* (`doc::PaintTarget`): the one it was opened
-  from (`openVisualizer`) or that was picked in the strip, else the last plain EQ at the end of that chain, else a new one there
-  (on the master before a limiter that ends it). Nothing marks it; a still band is a line, a band with lanes the brush's strokes
+  from (`openVisualizer`) or that was picked in the strip, else the last plain EQ that nothing but what lets an EQ pass comes after
+  (`EqPlace::Clear`), else a new one at the end (on the master before a limiter that ends it). *What lets an EQ pass* (VS.46): the
+  sound runs through atoms that are linear in it and forget it within milliseconds, alone (`pq/graph/linear_rule.h`: a table by
+  atom; an engine by the circuit it expands into, `graph::soundPath`), no loop, no product of it with itself, and what else gets in
+  moves as a knob does (`carriesControl`): then an EQ that treats all channels alike does the same before it as behind it, still bands to
+  -130 dB; automated ones behind an imager that widens (a side 8 ms late) as if they had moved by those 8 ms. *One of two*:
+  EQs that painting made (`kEqPaintedSetting`, or all bands the brush's; no name; not by "New EQ at the end") with nothing else between
+  them are put into the first by the next line or stroke, in its undo step (`ops::gatherPaintEqs`; `paintHome` says so before);
+  others by the menu's "Merge into the EQ Before" (`doc::eqMerge` has the reasons why not, `ops::mergeEqs`). A still band is a line, a band with lanes the brush's strokes
   (VS.5). `ops::paintBands` makes or finds the EQ and edits any number of bands in one step, as knobs also while automation is
   recorded (`ViewContext::NoTouch`). *Its two filters* (VS.35, `edge_filter.h`): with any tool in hand a high-pass is dragged in from the
   flat picture's bottom edge and a low-pass from its top edge, one of each (`EqLines::pull` / `pullTo` / `letGo` / `slope`, for every view);

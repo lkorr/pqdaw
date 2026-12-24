@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "../common/covered_by.h"
+#include "../common/eq_menu.h"
 #include "../common/groove_chip.h"
 #include "../common/items_menu.h"
 #include "../common/paint.h"
@@ -3697,6 +3698,7 @@ ui::Menu* ProjectPatchView::openNodeMenu(uint32_t node, Vec2 at) {
     // VP.6: a plugin's editor — off, in its own window, or projected into this block.
     if (const doc::Device* pd = ctx_.findDevice(d).device; pd != nullptr && doc::isPluginDevice(*pd))
       items.push_back(pluginEditorMenu(ctx_, d));
+    if (std::optional<ui::MenuItem> merge = mergeEqItem(ctx_, d, [this](const doc::ops::EditResult& e) { (void)apply(e, "Merge EQs"); })) items.push_back(std::move(*merge));  // VS.46
     // RD.1: a module's values back to a freshly placed one's (ops::resetModule: cables kept, one undo step). Absent on
     // a group no module definition holds (a user's own group), a rack's parts, a plugin and every non-group block.
     if (n.group && ctx_.doc() != nullptr && doc::ops::canResetModule(*ctx_.doc(), d))

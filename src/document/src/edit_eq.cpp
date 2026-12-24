@@ -327,6 +327,35 @@ Result<DeviceId> detail::copyBand(Steps& k, IdSource& ids, DeviceId band) {
   return copy;
 }
 
+Status detail::moveBands(Steps& k, IdSource& ids, DeviceId into, DeviceId from) {
+  const std::optional<EqInfo> a = eqInfo(k.doc(), into), b = eqInfo(k.doc(), from);
+  if (!a || !b) return notFound("EQ not found");
+  if (a->bands[0].size() + b->bands[0].size() > kMaxBandsPerChain) return invalid("A chain holds at most 32 bands");
+  const auto output = [&](const EqInfo& e) {
+    const Device* d = findDevice(k.doc(), e.output).device;
+    return d != nullptr ? valueBlockUnits(*d) : 0.0;
+  };
+  const double db = output(*b);
+  PQ_DOC_TRY(releaseSolo(k, a->bands[0]));
+  PQ_DOC_TRY(releaseSolo(k, b->bands[0]));
+  std::vector<DeviceId> order = groupsOf(a->bands[0]);
+  PQ_DOC_TRY(relaySeries(k, ids, b->chain[0], {}));  // (its bands off its way: they come without the cables between them)
+  for (const BandInfo& band : b->bands[0]) {
+    const auto named = [&](DeviceId x) { return findDevice(k.doc(), x).device->name == findDevice(k.doc(), band.group).device->name; };
+    if (findDevice(k.doc(), band.group).device->name.starts_with("Band ") && std::any_of(order.begin(), order.end(), named))
+      PQ_DOC_TRY(k.add(RenameDevice{band.group, nextBandName(k.doc(), *eqInfo(k.doc(), into))}));  // (addBand's; the user's own stays)
+    PQ_DOC_TRY(k.add(SetDeviceGroup{band.group, a->chain[0]}));
+    order.push_back(band.group);
+  }
+  PQ_DOC_TRY(relaySeries(k, ids, a->chain[0], order));
+  PQ_DOC_TRY(detach(k, ids, nullptr, from));
+  PQ_DOC_TRY(k.add(RemoveDevice{from}));
+  if (db != 0.0) PQ_DOC_TRY(setUnits(k, a->output, output(*a) + db));
+  PQ_DOC_TRY(layListening(k, ids, into));
+  PQ_DOC_TRY(declareInput(k, into));
+  return relayPanel(k, into);
+}
+
 namespace {
 EqMode modeOf(const Project& p, const EqInfo& e) {
   const Device* mode = findDevice(p, e.mode).device;
@@ -425,7 +454,16 @@ Result<PresetBlocks> presetBlocks(const Project& p, std::span<const DeviceId> de
   std::vector<DeviceId> marked;
   for (const DevicePtr& d : all->devices)
     if (d->setting(kBandStrokesSetting) != nullptr) marked.push_back(d->id);
+  const auto unmark = [](BlockSet& set) {  // VS.46: what is saved is the user's
+    for (DevicePtr& d : set.devices)
+      if (d->setting(kEqPaintedSetting) != nullptr) {
+        auto x = std::make_shared<Device>(*d);
+        std::erase_if(x->settings, [](const DeviceValue& v) { return v.name == kEqPaintedSetting; });
+        d = std::move(x);
+      }
+  };
   if (marked.empty()) {
+    unmark(*all);
     out.blocks = std::move(*all);
     return out;
   }
@@ -452,6 +490,7 @@ Result<PresetBlocks> presetBlocks(const Project& p, std::span<const DeviceId> de
   }
   Result<BlockSet> rest = copyBlocks(k.doc(), devices);
   if (!rest) return rest.error();
+  unmark(*rest);
   out.blocks = std::move(*rest);
   return out;
 }

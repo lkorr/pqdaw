@@ -59,6 +59,9 @@ enum class BandRole : uint8_t {
   Listen, Sidechain,                           // VS.11: its two groups (the setting is on the group)
 };
 enum class EqRole : uint8_t { None = 0, Mode, Output, EditChain };
+// VS.46 (paint_eq.h): on the EQ itself: 1: painting made it, so painting may put its bands into another one it made; 0: painting made it
+// where the user asked for one more, so it stays by itself.
+inline constexpr std::string_view kEqPaintedSetting = "eqPainted";
 inline constexpr std::string_view kBandRoleSetting = "bandRole", kEqRoleSetting = "eqRole";
 inline constexpr std::string_view kBandChainSetting = "bandChain";  // a chain group: 1 = A, 2 = B
 // Band solo (ops::setBandSolo): the soloed band carries kBandSoloSetting = 1, each other band of its chain the active

@@ -710,7 +710,7 @@ Status place(Steps& k, IdSource& ids, const PaintTarget& target, std::span<const
     e.stretches.push_back(std::move(s));
     edits.push_back(std::move(e));
   }
-  const EditResult made = paintBands(k.doc(), ids, target, edits, "Paint EQ");
+  const EditResult made = paintBandsThere(k.doc(), ids, target, edits, "Paint EQ");
   PQ_DOC_TRY(k.add(made));
   if (made->devices.empty()) return ok();
   eqId = made->devices.front();
@@ -773,9 +773,15 @@ Status detail::markStrokes(Steps& k, const Project& p, const PaintTarget& target
   const std::optional<PaintEq> was = paintEq(p, target), is = paintEq(k.doc(), target);
   if (!is) return ok();
   std::vector<SetDeviceSetting> marks;
+  std::vector<PaintEq> apart;  // the track's EQs in `p`, for a band that this edit put into this one from another (VS.46): it is no new one
   for (const PaintBand& b : is->bands) {
     if (!b.strokes) continue;
     const PaintBand* old = was ? bandOf(*was, b.id) : nullptr;
+    if (old == nullptr && findDevice(p, b.id).device != nullptr) {
+      if (apart.empty()) apart = paintEqs(p, target.track);
+      for (const PaintEq& e : apart)
+        if (old == nullptr) old = bandOf(e, b.id);
+    }
     const auto same = [](const PaintParam& x, const PaintParam& y) { return x.lane == y.lane && x.position == y.position; };
     if (old != nullptr && same(b.gain, old->gain) && same(b.frequency, old->frequency) && same(b.q, old->q) && same(b.threshold, old->threshold)) continue;
     const std::vector<Stretch> before = old != nullptr ? stretches(*old) : std::vector<Stretch>{};
@@ -956,10 +962,8 @@ Status editable(const Project& p, const PaintTarget& target) {
   return ok();
 }
 
-}  // namespace
-
-EditResult paintStroke(const Project& p, IdSource& ids, const PaintTarget& target, const BrushFit& fit, std::span<const double> thresholds, const StrokesUnder& under) {
-  PQ_DOC_TRY(editable(p, target));
+// paintStroke into the EQ that `target` names (editable): without gatherPaintEqs.
+EditResult paintStrokeThere(const Project& p, IdSource& ids, const PaintTarget& target, const BrushFit& fit, std::span<const double> thresholds, const StrokesUnder& under) {
   const bool dynamic = !thresholds.empty();
   if (dynamic && thresholds.size() != fit.tracks.size()) return invalid("a threshold for each track of a dynamic stroke");
   Steps k(p);
@@ -990,7 +994,7 @@ EditResult paintStroke(const Project& p, IdSource& ids, const PaintTarget& targe
     static_cast<BrushTrack&>(part) = t;
     if (dynamic) part.threshold = flat(was ? thresholdThere(*was, under.there, t).value_or(thresholds[i]) : thresholds[i], fit.from);
   }
-  if (!along.empty()) PQ_DOC_TRY(k.add(paintBands(k.doc(), ids, target, along, "Paint EQ")));
+  if (!along.empty()) PQ_DOC_TRY(k.add(paintBandsThere(k.doc(), ids, target, along, "Paint EQ")));
   // What was dissolved comes back in the band it was in, as far as it can be told apart: the bell that is nearest to it, at most an octave away.
   for (const PaintedStroke& s : under.gone)
     for (const PaintedStroke::Part& part : s.parts) {
@@ -1010,6 +1014,16 @@ EditResult paintStroke(const Project& p, IdSource& ids, const PaintTarget& targe
   PQ_DOC_TRY(markStrokes(k, p, used.front().valid() ? PaintTarget(target.track, used.front()) : target, true));
   if (!used.front().valid()) used.clear();
   return finish(k, fit.boost ? "Paint EQ Boost" : "Paint EQ Cut", std::move(used));
+}
+
+}  // namespace
+
+EditResult paintStroke(const Project& p, IdSource& ids, const PaintTarget& target, const BrushFit& fit, std::span<const double> thresholds, const StrokesUnder& under) {
+  PQ_DOC_TRY(editable(p, target));
+  if (!fit.tracks.empty())  // VS.46
+    if (const std::optional<GatheredEqs> one = gatherPaintEqs(p, ids, target))
+      if (EditResult r = one->after(paintStrokeThere(one->doc, ids, one->target, fit, thresholds, under)); r.ok()) return r;  // (no room there: as they are)
+  return paintStrokeThere(p, ids, target, fit, thresholds, under);
 }
 
 EditResult moveStroke(const Project& p, IdSource& ids, const PaintTarget& target, const PaintedStroke& stroke, Ticks dt, double octaves, bool* weaker) {
@@ -1147,7 +1161,7 @@ EditResult eraseStrokes(const Project& p, IdSource& ids, const PaintTarget& targ
     PQ_DOC_TRY(markStrokes(k, p, target, true));
   }
   for (const StrokesErased::Again& a : what.again) {
-    const EditResult made = paintStroke(k.doc(), ids, target, a.fit, std::vector<double>(a.dynamic ? a.fit.tracks.size() : 0, kBandThresholdDb), a.under);
+    const EditResult made = paintStrokeThere(k.doc(), ids, target, a.fit, std::vector<double>(a.dynamic ? a.fit.tracks.size() : 0, kBandThresholdDb), a.under);
     PQ_DOC_TRY(k.add(made));
     for (const BrushUnder& u : a.under.bells) bands.push_back(u.band);
     if (!made->devices.empty()) bands.insert(bands.end(), made->devices.begin() + 1, made->devices.end());

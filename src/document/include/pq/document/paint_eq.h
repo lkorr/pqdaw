@@ -10,9 +10,23 @@
 //   which one      PaintTarget: the EQ that was chosen (the one the Visualizer was opened from, a pick in its menu, the one that
 //                  was drawn on before); without one, the last EQ of the chain that is switched on, exact() (below) and at its
 //                  end; without such a one the first line makes a new EQ there.
-//   at the end     after everything else of the chain, a limiter included: into the mixer. So only the fader comes after it,
-//                  and a boost can go over the ceiling of a limiter before it. All that reaches the mixer goes through it, also
+//   at the end     a new one: after everything else of the chain, a limiter included: into the mixer. So only the fader comes after
+//                  it, and a boost can go over the ceiling of a limiter before it. All that reaches the mixer goes through it, also
 //                  chains side by side.
+//   what follows   VS.46: one that something was put behind since is still the one, where an EQ before that does what it would do behind
+//                  it (EqPlace::Clear): gains, balance, a Stereo Imager, filters, other EQs; not a compressor, a distortion, a reverb, a
+//                  delay, a chorus or a tremolo. By the atoms the sound runs through (graph/linear_rule.h) and by what moves them, not
+//                  by a module's name. With a band that stands still, and nothing behind it that moves, it is the same to the last
+//                  digit; where one of them is automated, as good as the same: a filter's few milliseconds see the other a little
+//                  earlier or later, under the 20 ms the engine itself takes to follow a lane. A Stereo Imager in its Linear mode holds
+//                  the sound back by 21 ms and has the lanes behind it wait as long (VS.15): before it or behind, a stroke is heard at
+//                  its place. One that WIDENS adds a side that comes 8 ms late, through all-passes: strokes act on that part some ms
+//                  earlier than behind it, as if they had been moved by 8 ms (-20 dB off in a song full of strokes, 99 of 100 third octaves
+//                  of 50 ms within 1.2 dB; tests/app/test_merge_eq_playback.cpp has the bounds). What keeps a sound for longer would be
+//                  heard to play the strokes late.
+//   one of two     VS.46: EQs that painting made and that could change places are put into the first of them by the next line or stroke
+//                  (gatherPaintEqs): the same bands, with their automation and cables, one after the other. One that the user made, or
+//                  gave a name, or asked for as one more (PaintTarget::fresh), never by itself: eqMerge, ops::mergeEqs.
 //                  The MASTER's end is before a limiter that ends its chain (the Limiter, a plugin called one): after it a boost
 //                  would clip.
 //   what it does   to a print, and what it would do now, is known band by band: a band with a cable into it or with other
@@ -90,9 +104,9 @@ enum class EqForm : uint8_t {
 };
 // What becomes of what it does on the way to the track's mixer.
 enum class EqPlace : uint8_t {
-  Clear,   // all of the track's sound comes out of it, and what follows it does to a cell what it did before, whatever its
-           // level: gains, balance, other EQs and filters. (By the atoms the signal runs through, not by a module's name.)
-  Under,   // something that follows it does not: a compressor, a distortion, a reverb
+  Clear,   // all of the track's sound comes out of it, and it does before what follows what it would do behind it (above): so it
+           // does to a cell of a print, too
+  Under,   // something that follows it is not like that: a compressor, a distortion, a reverb, a chorus
   Beside,  // only a part of the sound comes out of it, or none
 };
 
@@ -109,7 +123,8 @@ struct PaintEq {
   bool outputKnown = true, mixKnown = true;  // no: a lane or a cable moves it
   uint32_t oversample = 1;
   std::vector<PaintBand> bands;  // in series
-  bool limited = false;          // the master's: the limiter that ends the chain comes right after it
+  bool limited = false;          // the master's: nothing between it and the limiter that ends the chain but what lets it pass
+  bool painted = false;          // VS.46: painting made it (kEqPaintedSetting; of an older song: the brush made all of its bands), and it has no name
   // Whether there is nothing in it but its bands, Output and Mix.
   bool known = true;
   bool told() const noexcept;    // all of what it does is known
@@ -136,6 +151,18 @@ void playKnobs(std::vector<PaintEq>& eqs, std::span<const ParamRef> overridden);
 // The one that is painted on (invalid: none yet, the next line makes it).
 DeviceId paintEqOf(const Project& p, const PaintTarget& target);
 std::optional<PaintEq> paintEq(const Project& p, const PaintTarget& target);
+// VS.46: where a new line or stroke for `target` ends up: in that one, or in the EQ it is put into then (ops::gatherPaintEqs).
+struct PaintHome {
+  PaintEq eq;                   // as it is now
+  std::vector<DeviceId> joins;  // the EQs that are put into it
+};
+std::optional<PaintHome> paintHome(const Project& p, const PaintTarget& target);
+// VS.46: the EQ before `eq` on its way (invalid: none), and why the bands of `eq` cannot act there ("": they can, with the same sound).
+struct EqMerge {
+  DeviceId into;
+  std::string problem;
+};
+EqMerge eqMerge(const Project& p, DeviceId eq);
 // One side of EQ `eq` alone (`chain` 0: stereo, left or mid; 1: right or side), its bands as paintEq has them. nullopt: no EQ, or there is
 // something else than bands in series in it.
 std::optional<PaintEq> paintEqSide(const Project& p, DeviceId eq, uint32_t chain);
@@ -178,6 +205,20 @@ struct PaintBandEdit {
   std::optional<double> thresholdDb;    // … from here on (a band that never was dynamic: kBandThresholdDb)
   std::vector<PaintStretch> stretches;  // in this order, a later one over an earlier one
 };
+// VS.46: EQ `eq` into the one before it (eqMerge), one undo step: its bands, as they are (ids, lanes, cables), after the other one's, its
+// Output added to that one's; it is gone. A solo in either is released. Refused with eqMerge's problem. Edit::devices: the one that is left.
+EditResult mergeEqs(const Project& p, IdSource& ids, DeviceId eq);
+// VS.46: `target`'s EQ and those that painting made beside it as one, in the first one's place. nullopt: there is nothing to put together
+// (the usual case, told by a look at the track's blocks where it has one EQ). paintBands with a new band and paintStroke do this first
+// and go on in `doc` (after() joins the two), unless what is new has no room there. Band ids stay valid. What moves, changes or erases
+// a stroke does not: it stays in the EQ it is in, also where it takes a new band.
+struct GatheredEqs {
+  Project doc;
+  PaintTarget target;  // the EQ that is left
+  std::vector<Command> commands;
+  EditResult after(EditResult then) const;  // `then`, an edit of `doc`, as one of the document before: one undo step, called as `then` is
+};
+std::optional<GatheredEqs> gatherPaintEqs(const Project& p, IdSource& ids, const PaintTarget& target);
 // The EQ of `target` (paintEqOf), a new one at the end of the chain (above) when it has none: without bands (the default EQ's four are
 // left out). Edit::devices: it. The edit is empty when it is there already.
 EditResult ensurePaintEq(const Project& p, IdSource& ids, const PaintTarget& target);

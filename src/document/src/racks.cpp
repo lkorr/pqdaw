@@ -382,6 +382,7 @@ bool rackGroupSetting(std::string_view name) noexcept {
          name == kLaneMaskSetting || name == kStereoInputSetting ||                                 // FD.5 (lanes.h)
          name == kLaneStereoSetting ||                                                              // SL.1 (lanes.h)
          name == kReverbPresetSetting ||                                                              // FD.6 (modules.h)
+         name == kEqPaintedSetting ||                                                                 // VS.46 (modules_eq.h)
          name == kMultibandBandsSetting || name == kMultibandRoleSetting;                             // MB.1 (modules.h)
 }
 
