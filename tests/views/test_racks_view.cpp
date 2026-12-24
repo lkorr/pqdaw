@@ -317,6 +317,12 @@ TEST_CASE("rack view (AU.8, real dispatch): two instruments are not dropped into
   u.run(doc::ops::dissolveDevices(*st.current(), st.ids(), &library(), std::vector<doc::DeviceId>{u.util, u.rack}));
   const doc::DeviceId rack = u.run(doc::ops::addRack(*st.current(), st.ids(), u.keys, true, 0)).devices.at(0);
   const doc::DeviceId fx = test_blocks::addModule(st, u.keys, "utility");
+  // Its second chain: an instrument of its own with an effect behind it.
+  const doc::ChainId other = u.run(doc::ops::addChain(*st.current(), st.ids(), rack)).devices.at(0);
+  const doc::DeviceId op =
+      u.run(doc::ops::addToChain(*st.current(), st.ids(), other, "module:operator", doc::DeviceKind::Instrument)).devices.at(0);
+  const doc::DeviceId behind =
+      u.run(doc::ops::addToChain(*st.current(), st.ids(), other, "module:utility", doc::DeviceKind::AudioEffect)).devices.at(0);
   const auto plugin = [&](const char* name) {
     doc::PluginRef ref;
     ref.format = "vst3";
@@ -336,12 +342,16 @@ TEST_CASE("rack view (AU.8, real dispatch): two instruments are not dropped into
   const Ids start = u.path();
   REQUIRE(start == Ids{rack, fx, a, b});
   REQUIRE(u.rackOf(rack).instrument);
-  const doc::ChainId chain = u.rackOf(rack).chains.at(0).id;
-  const auto in = [&] {
+  const doc::ChainId chain = rack;  // (a rack's id is its first chain's)
+  const auto held = [&](doc::ChainId c) {
+    const doc::RackInfo r = u.rackOf(rack);
+    REQUIRE(r.findChain(c) != nullptr);
     Ids out;
-    for (const doc::Device* d : u.rackOf(rack).chains.at(0).devices) out.push_back(d->id);
+    for (const doc::Device* d : r.findChain(c)->devices) out.push_back(d->id);
     return out;
   };
+  const auto in = [&] { return held(chain); };
+  REQUIRE(held(other) == Ids{op, behind});
   const auto row = [&] {
     Widget* w = u.in(rack, "chains/chain[" + std::to_string(chain.value) + "]");
     REQUIRE(w != nullptr);
@@ -356,19 +366,30 @@ TEST_CASE("rack view (AU.8, real dispatch): two instruments are not dropped into
   CHECK(in().empty());
   CHECK(u.history() == h);
   CHECK(u.ctx.status() == "A chain holds one instrument");
-  // One of them and the effect before it: the instrument heads the chain.
+  // A plugin cannot run in the chain (per voice, VP.4b): the drag is cancelled whole, the effect beside it stays too.
   u.d.click(u.title(fx));
   u.d.click(u.title(b), mod::kCtrl);
   REQUIRE(u.view().selection().size() == 2);
   u.d.drag(u.title(b), row(), 10);
-  CHECK(u.history() == h + 1);
-  CHECK(in() == Ids{b, fx});
-  CHECK(u.path() == Ids{rack, a});
-  REQUIRE(u.ctx.undo());
   CHECK(u.path() == start);
   CHECK(in().empty());
+  CHECK(u.history() == h);
+  CHECK(u.ctx.status().find(doc::kPluginPerVoiceRefusal) != std::string::npos);
+  // The other chain's instrument and the effect behind it: the instrument heads the chain.
+  u.view().showChain(rack, other);
+  u.d.click(u.title(op));
+  u.d.click(u.title(behind), mod::kCtrl);
+  REQUIRE(u.view().selection().size() == 2);
+  u.d.drag(u.title(behind), row(), 10);
+  CHECK(u.history() == h + 1);
+  CHECK(in() == Ids{op, behind});
+  CHECK(held(other).empty());
+  CHECK(u.path() == start);
+  REQUIRE(u.ctx.undo());
+  CHECK(in().empty());
+  CHECK(held(other) == Ids{op, behind});
   REQUIRE(u.ctx.redo());
-  CHECK(in() == Ids{b, fx});
+  CHECK(in() == Ids{op, behind});
 }
 
 TEST_CASE("rack view (AU.8, real dispatch): an effect and a rack whose chains were reordered go into a chain in their order") {

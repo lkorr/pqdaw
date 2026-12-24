@@ -276,10 +276,23 @@ TEST_CASE("device sets (AU.8): two instruments are not pasted onto one path or i
   CHECK(r.track(r.midi).devices.size() == n + 2);
   r.edit(ops::pasteDevices(r.doc(), r.store.ids(), r.midi, r.copy({a})));
   CHECK(r.chain(r.midi) == std::vector<std::string>{"Ada"});
-  // An Instrument Rack's chain.
+  // A plugin and a stock instrument: the same.
+  const DeviceId x = test_blocks::addModule(r.store, r.midi, "operator", ops::kOffPath);
+  const DeviceId y = test_blocks::addModule(r.store, r.midi, "operator", ops::kOffPath);
+  const auto mixed = ops::pasteDevices(r.doc(), r.store.ids(), r.midi, r.copy({a, x}));
+  REQUIRE_FALSE(mixed.ok());
+  CHECK(mixed.error().message.find("one instrument") != std::string::npos);
+  // An Instrument Rack's chain. (Stock instruments: a chain runs per voice, a plugin does not go in, VP.4b.)
   const DeviceId chain = r.edit(ops::addRack(r.doc(), r.store.ids(), r.midi, true)).devices.at(0);
-  CHECK_FALSE(ops::pasteDevices(r.doc(), r.store.ids(), r.midi, two, 0, chain).ok());
-  r.edit(ops::pasteDevices(r.doc(), r.store.ids(), r.midi, r.copy({b}), 0, chain));
+  const DeviceSet stock = r.copy({x, y});
+  REQUIRE(stock.places.size() == 2);
+  const auto intoChain = ops::pasteDevices(r.doc(), r.store.ids(), r.midi, stock, 0, chain);
+  REQUIRE_FALSE(intoChain.ok());
+  CHECK(intoChain.error().message.find("one instrument") != std::string::npos);
+  const auto perVoice = ops::pasteDevices(r.doc(), r.store.ids(), r.midi, r.copy({b}), 0, chain);
+  REQUIRE_FALSE(perVoice.ok());
+  CHECK(perVoice.error().message.find(kPluginPerVoiceRefusal) != std::string::npos);
+  r.edit(ops::pasteDevices(r.doc(), r.store.ids(), r.midi, r.copy({x}), 0, chain));
   const std::optional<RackInfo> k = rackOf(r.doc(), chain);
   REQUIRE(k);
   CHECK(k->findChain(chain)->devices.size() == 1);
