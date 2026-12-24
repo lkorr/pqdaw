@@ -766,6 +766,7 @@ TEST_CASE("VS.34 eqs: the pan of now over the pan it was heard at, for a cell on
   const auto about = [](double db) { return doctest::Approx(db).epsilon(0.001); };
   const auto change = [&](const PaintState& heard, float lies, std::span<const doc::ParamRef> by = {}) { return t.change({heard}, 1, 3000.0, by, 0.0, 0.0, lies); };
   const PaintState middle = at(0.0f);
+  CHECK(change(middle, -1.0f) == about(0.0));  // (applied once: before that nothing can have moved)
   set(doc::SetTrackPan{t.track, 0.5f});
   CHECK(t.eqs.moved(*t.store.current(), {}));
   CHECK(change(middle, -1.0f) == about(-6.0206));

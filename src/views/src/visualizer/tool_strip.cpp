@@ -44,11 +44,12 @@ constexpr float kFind = 44.0f, kLine = 56.0f, kBrush = 62.0f;  // (in one frame:
 struct Wide {
   float gap, chip, mode[2], side[3], strength, width, size, softness, thresholdName, threshold, listensTo, slider, shape, slope;
 };
-constexpr float kStrengthName = 50.0f, kSlider = 96.0f, kSnugSlider = 76.0f, kDb = 54.0f, kWidthName = 34.0f, kSizeName = 26.0f, kSoftnessName = 48.0f, kSlopeName = 30.0f;
+constexpr float kStrengthName = 50.0f, kSlider = 96.0f, kSnugSlider = 56.0f, kDb = 54.0f, kWidthName = 34.0f, kSizeName = 26.0f, kSoftnessName = 48.0f, kSlopeName = 30.0f;
 constexpr float kFindBrush = 42.0f, kFindRegion = 48.0f, kFindControls = kFindBrush + kFindRegion + 14.0f + kSizeName + 2.0f + 48.0f;
 constexpr Wide kNamed{14.0f, 150.0f, {46.0f, 58.0f}, {38.0f, 44.0f, 44.0f}, kStrengthName + 2.0f + kSlider + 6.0f + kDb, 58.0f, 48.0f, 48.0f, 54.0f, 58.0f, 96.0f, kSlider, ShapeChip::kNamed, 72.0f};
-// (As wide as the named ones were before there was a shape: every window has the rows it had.)
-constexpr Wide kSnug{8.0f, 150.0f, {46.0f, 58.0f}, {38.0f, 44.0f, 44.0f}, kStrengthName + 2.0f + kSnugSlider + 6.0f + kDb, 58.0f, 48.0f, 48.0f, 54.0f, 58.0f, 96.0f, kSnugSlider, ShapeChip::kBare, 72.0f};
+// (With their names in a window of 640 px, Erase and the shape beside them: as close as the texts let them, the slider short. But Static and
+// Dynamic as wide as with more room: a press on one of them can lead from there to here, and no button moves by it.)
+constexpr Wide kSnug{7.0f, 150.0f, {46.0f, 58.0f}, {33.0f, 40.0f, 40.0f}, kStrengthName + 2.0f + kSnugSlider + 6.0f + kDb, 58.0f, 44.0f, 44.0f, 54.0f, 58.0f, 96.0f, kSnugSlider, ShapeChip::kBare, 72.0f};
 constexpr Wide kBare{5.0f, 118.0f, {42.0f, 54.0f}, {33.0f, 40.0f, 40.0f}, 56.0f, 52.0f, 42.0f, 42.0f, 18.0f, 54.0f, 96.0f, 0.0f, ShapeChip::kBare, 62.0f};
 constexpr const Wide* kSizes[3] = {&kNamed, &kSnug, &kBare};  // [ToolStrip::Fit::size]
 float toolsWidth(bool line, bool brush) { return kFind + (line ? kLine : 0.0f) + (brush ? kBrush : 0.0f); }
