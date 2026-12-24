@@ -5212,5 +5212,5 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Where the picture has no EQ of its own (a mix of some tracks, an EQ on left and right apart) there is no handle; the status line says why.
 - The line of a filter that is there is now also seen, thin, with Find or the brush in hand.
 - In 3D and from the front they are pulled in from the two ends of the EQ plane's front edge; back at the end they are gone. The plane goes down
-  to its lower limit for them and no further.
+  to its lower limit for them and no further. In 3D only with Find in hand: with EQ Line or EQ Brush a click there is the tool's, on the land behind.
 - Tell me: whether the 8 pixels at the edge get in the way of a loop you want to begin there, and whether the thin lines disturb with Find. Not tried in the live app.

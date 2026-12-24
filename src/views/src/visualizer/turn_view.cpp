@@ -49,7 +49,7 @@ constexpr float kFlatPerDb = kEqReach * turn::kHeight / static_cast<float>(TurnV
 constexpr float kMaskDark = 0.72f;
 constexpr float kPlumb = 10.0f;            // logical px between a pointer and its place that need no line
 constexpr float kEndReach = 14.0f;         // logical px around an end of the front edge's curve that a filter is pulled in from …
-constexpr float kEndBelow = 4.0f;          // … and so far under it: what is seen there is the land, and a tool's
+constexpr float kEndBelow = 4.0f;          // … and so far under it: what is seen there is the land
 constexpr float kEndBack = 4.0f;           // … and as near to it that it is back there, and gone
 constexpr float kNearEdge = 22.0f;         // … between a pointer and the raised EQ's curve that still point at it, where the land is seen behind
 constexpr float kLaidOver = 0.012f;        // a line that lies on the land: over it by this much of the height,
@@ -2270,7 +2270,9 @@ std::optional<EqLines::End> TurnView::endAt(Vec2 p) const noexcept {
   float best = kEndReach * s;
   for (const EqLines::End e : {EqLines::End::Low, EqLines::End::High}) {
     const Vec2 at = endPlace(e);
-    if (const float d = std::hypot(at.x - p.x, at.y - p.y); d <= best && (p.y <= at.y + kEndBelow * s || !land_.under(p))) best = d, out = e;
+    // (All of the land can be reached with a tool in hand; with none it begins under the curve's end.)
+    const bool lands = p.y > at.y + kEndBelow * s || (pane_.tool() != nullptr && mode_ != TurnMode::Front);
+    if (const float d = std::hypot(at.x - p.x, at.y - p.y); d <= best && !(lands && land_.under(p))) best = d, out = e;
   }
   return out;
 }
@@ -2303,7 +2305,7 @@ void TurnView::paintEnds(PaintContext& ctx) const {
   const float s = ctx.scale.factor, T = std::clamp(depthOf(now_), -1.0f, 1.0f);
   for (const EqLines::End e : {EqLines::End::Low, EqLines::End::High}) {
     const bool hot = pullsAt_ == e;
-    if (!hot && edited_.lines->filterAt(e) != nullptr) continue;  // (its node is there)
+    if (!hot && (edited_.lines->filterAt(e) != nullptr || endAt(endPlace(e)) != e)) continue;  // (its node is there; or a tool is in hand, and the land)
     const float out = e == EqLines::End::Low ? -1.0f : 1.0f, foot = std::max(stand_.heightOf(stand_.least), -turn::kHeight);
     std::array<Vec2, 5> fall;
     for (size_t k = 0; k < fall.size(); ++k) {
