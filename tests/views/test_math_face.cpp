@@ -1709,6 +1709,8 @@ TEST_CASE("MX.4 math face: the scene rebuilt while a cable is drawn out of a jac
 // for the whole executable: on the first access violation / illegal instruction / divide by zero it prints the faulting
 // address and the stack as module+offset, and whether the thread is the one that runs the tests (a driver thread is
 // not), then lets the exception go on to doctest's own handler. One print per process; no cost until a fault.
+// Also where that thread began, which says whose it is, and what lies on its stack: a call to nothing (address 0) has no
+// frames to walk, but whoever made it has left its return address there, on top.
 #include <windows.h>  // (WIN32_LEAN_AND_MEAN, NOMINMAX: the build's)
 
 #include <atomic>
@@ -1728,6 +1730,16 @@ void crashWhere(const void* addr, char* out, size_t n) {
   } else {
     std::snprintf(out, n, "%p (no module)", addr);
   }
+}
+
+// The Win32 start address of this thread (null: not told).
+const void* threadStart() {
+  using Query = LONG(NTAPI*)(HANDLE, int, void*, ULONG, ULONG*);
+  const HMODULE nt = GetModuleHandleA("ntdll.dll");
+  const auto query = nt != nullptr ? reinterpret_cast<Query>(reinterpret_cast<void*>(GetProcAddress(nt, "NtQueryInformationThread"))) : nullptr;
+  constexpr int kWin32StartAddress = 9;  // ThreadQuerySetWin32StartAddress
+  const void* at = nullptr;
+  return query != nullptr && query(GetCurrentThread(), kWin32StartAddress, &at, sizeof at, nullptr) >= 0 ? at : nullptr;
 }
 
 const DWORD gTestThread = GetCurrentThreadId();  // (static initialisation runs on the thread that runs the tests)
@@ -1751,6 +1763,19 @@ LONG CALLBACK crashTrace(EXCEPTION_POINTERS* x) {
   for (USHORT i = 0; i < n; ++i) {
     crashWhere(frames[i], w, sizeof w);
     std::fprintf(stderr, "[crash trace]   #%u %s\n", static_cast<unsigned>(i), w);
+  }
+  crashWhere(threadStart(), w, sizeof w);
+  std::fprintf(stderr, "[crash trace] the thread began at %s\n", w);
+  ULONG_PTR low = 0, high = 0;
+  GetCurrentThreadStackLimits(&low, &high);
+  int told = 0;
+  for (ULONG_PTR at = x->ContextRecord->Rsp, k = 0; k < 512 && told < 24 && at >= low && at + sizeof(void*) <= high; ++k, at += sizeof(void*)) {
+    const void* word = nullptr;
+    std::memcpy(&word, reinterpret_cast<const void*>(at), sizeof word);
+    HMODULE m = nullptr;
+    if (word == nullptr || GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<LPCSTR>(word), &m) == 0) continue;
+    crashWhere(word, w, sizeof w);
+    std::fprintf(stderr, "[crash trace]   on its stack, +%u: %s\n", static_cast<unsigned>(8 * k), w), ++told;
   }
   std::fflush(stderr);
   return EXCEPTION_CONTINUE_SEARCH;
