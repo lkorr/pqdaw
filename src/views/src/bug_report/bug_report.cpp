@@ -507,6 +507,102 @@ Result<WriteResult> writeReport(const fs::path& root, const Draft& d, std::strin
   return r;
 }
 
+namespace {
+
+// Whether a sentence starts at `at`.
+bool startsSentence(std::string_view text, size_t at) {
+  const size_t last = at == 0 ? std::string_view::npos : text.find_last_not_of(" \t\r", at - 1);
+  return last == std::string_view::npos || std::string_view(".!?\n").find(text[last]) != std::string_view::npos;
+}
+void capitalise(std::string& s, size_t at) {
+  if (at < s.size() && s[at] >= 'a' && s[at] <= 'z') s[at] = static_cast<char>(s[at] - 'a' + 'A');
+}
+bool isLetter(char c) {
+  return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || static_cast<unsigned char>(c) >= 0x80;
+}
+
+// The words of `s` without case and punctuation, each with where it begins ("Ctrl+E": two, "it's": one).
+struct Word {
+  std::string letters;
+  size_t at;
+};
+std::vector<Word> wordsOf(std::string_view s) {
+  std::vector<Word> out;
+  bool in = false;
+  for (size_t i = 0; i < s.size(); ++i) {
+    if (isLetter(s[i])) {
+      if (!in) out.push_back({{}, i});
+      out.back().letters += s[i] >= 'A' && s[i] <= 'Z' ? static_cast<char>(s[i] - 'A' + 'a') : s[i];
+      in = true;
+    } else if (s[i] != '\'') {
+      in = false;
+    }
+  }
+  return out;
+}
+
+// What `said` has behind the words of `known`, where the two agree best.
+std::string_view behindWords(std::string_view said, std::string_view known) {
+  const std::vector<Word> a = wordsOf(known), b = wordsOf(said);
+  std::vector<size_t> row(b.size() + 1);  // the edits from a's words to the first j of b's
+  for (size_t j = 0; j <= b.size(); ++j) row[j] = j;
+  for (size_t i = 1; i <= a.size(); ++i) {
+    size_t diagonal = row[0];
+    row[0] = i;
+    for (size_t j = 1; j <= b.size(); ++j) {
+      const size_t same = diagonal + (a[i - 1].letters == b[j - 1].letters ? 0 : 1);
+      diagonal = row[j];
+      row[j] = std::min({same, row[j] + 1, row[j - 1] + 1});
+    }
+  }
+  size_t best = 0;
+  for (size_t j = 1; j <= b.size(); ++j)
+    if (row[j] <= row[best]) best = j;  // of two as good the longer: a word heard differently now is no new one
+  return best < b.size() ? said.substr(b[best].at) : std::string_view{};
+}
+
+// The occurrence of `words` in `text` nearest to `at`, as words of their own.
+size_t findWords(std::string_view text, std::string_view words, size_t at) {
+  size_t best = std::string_view::npos;
+  const auto away = [&](size_t p) { return p > at ? p - at : at - p; };
+  for (size_t p = text.find(words); p != std::string_view::npos; p = text.find(words, p + 1)) {
+    const size_t end = p + words.size();
+    if ((p > 0 && isLetter(text[p - 1]) && isLetter(words.front())) || (end < text.size() && isLetter(text[end]) && isLetter(words.back()))) continue;
+    if (best == std::string_view::npos || away(p) < away(best)) best = p;
+  }
+  return best;
+}
+
+}  // namespace
+
+SaidEdit putSaid(std::string_view text, size_t caret, Said& last, std::string_view said, bool replacesLast) {
+  caret = std::min(caret, text.size());
+  if (!replacesLast) last = {};
+  if (replacesLast) {
+    const size_t at = last.text.empty() ? std::string_view::npos : findWords(text, last.text, last.at);
+    if (at == std::string_view::npos) {
+      if (!last.text.empty()) last.kept += (last.kept.empty() ? "" : " ") + last.text;
+      last.text.clear();
+    }
+    if (!last.kept.empty()) said = behindWords(said, last.kept);
+    if (said.empty()) return {caret, 0, {}, caret};
+    if (at != std::string_view::npos) {
+      SaidEdit e{at, last.text.size(), std::string(said), caret};
+      if (startsSentence(text, at)) capitalise(e.put, 0);
+      if (caret >= at + e.removed) e.caret = caret - e.removed + e.put.size();
+      else if (caret > at) e.caret = std::min(caret, at + e.put.size());
+      last.text = e.put;
+      last.at = at;
+      return e;
+    }
+  }
+  std::string whole(text);
+  const size_t end = insertSaid(whole, caret, said);
+  last.at = end - said.size();
+  last.text = whole.substr(last.at, said.size());
+  return {caret, 0, whole.substr(caret, whole.size() - text.size()), end};
+}
+
 size_t insertSaid(std::string& text, size_t at, std::string_view said) {
   at = std::min(at, text.size());
   const auto blank = [](char c) { return c == ' ' || c == '\n' || c == '\t' || c == '\r'; };
@@ -514,9 +610,7 @@ size_t insertSaid(std::string& text, size_t at, std::string_view said) {
   if (at > 0 && !blank(text[at - 1])) s += ' ';
   const size_t first = s.size();
   s += said;
-  const size_t last = text.find_last_not_of(" \t\r", at == 0 ? std::string::npos : at - 1);
-  const bool starts = at == 0 || last == std::string::npos || std::string_view(".!?\n").find(text[last]) != std::string_view::npos;
-  if (starts && first < s.size() && s[first] >= 'a' && s[first] <= 'z') s[first] = static_cast<char>(s[first] - 'a' + 'A');
+  if (startsSentence(text, at)) capitalise(s, first);
   const size_t end = at + s.size();
   if (at < text.size() && !blank(text[at])) s += ' ';
   text.insert(at, s);

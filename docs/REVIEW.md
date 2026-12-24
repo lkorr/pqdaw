@@ -5064,6 +5064,8 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 ## DC.1 · Dictation in the bug report · 2026-12-23
 - F12, then Dictate over the description (or Ctrl+D): red while it listens, with the level beside it. Speak; whenever you pause,
   what you said is written at the caret. Click again to stop; Submit waits for the last words.
+- DC.2: pause in the middle of a sentence and go on within 4 s: the sentence is written anew as a whole, in the place of its first
+  half (so words can still change shortly after they appear). Words you have corrected by hand stay; only the rest is added.
 - English. It runs on this computer (Whisper small, 190 MB in %LOCALAPPDATA%\pqdaw\models); nothing is sent or kept.
 - It listens to Windows' default input, not to the DAW's audio device. Music from speakers is heard too: use headphones or stop it.
 - Check: your own voice (it was only tried with synthetic voices), names of modules it gets wrong, and whether 0.7 s is the right

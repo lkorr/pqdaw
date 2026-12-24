@@ -3,8 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <exception>
-
-#include "pq/speech/segmenter.h"
+#include <string_view>
 
 namespace pq::speech {
 
@@ -83,7 +82,7 @@ void Dictation::settle() {
   tell();
 }
 
-void Dictation::queue(uint64_t run, std::vector<float> phrase) {
+void Dictation::queue(uint64_t run, Segmenter::Phrase phrase) {
   {
     const std::lock_guard lk(m_);
     ++jobsOut_;
@@ -173,50 +172,137 @@ void Dictation::capture(uint64_t session, uint64_t run) {
   });
 }
 
-void Dictation::work() {
-  std::string before;  // the end of what was said, for the next phrase
-  uint64_t beforeRun = 0;
-  for (;;) {
-    Job job;
-    {
-      std::unique_lock lk(m_);
-      cv_.wait(lk, [this] { return quit_ || !jobs_.empty(); });
-      if (quit_) return;
-      job = std::move(jobs_.front());
-      jobs_.pop_front();
+// `next` belongs to the sentence whose sound has `samples` so far.
+bool Dictation::goesOn(size_t samples, const Segmenter::Phrase& next) noexcept {
+  constexpr float kPause = 4.0f;  // seconds
+  constexpr size_t kLongest = size_t{15} * kSampleRate;
+  return samples > 0 && next.pause < kPause && samples + next.samples.size() <= kLongest;
+}
+
+std::vector<Dictation::Job> Dictation::take(const Sentence& s) {
+  std::vector<Job> out;
+  std::unique_lock lk(m_);
+  cv_.wait(lk, [this] { return quit_ || !jobs_.empty(); });
+  if (quit_) return out;
+  const auto next = [&] {
+    out.push_back(std::move(jobs_.front()));
+    jobs_.pop_front();
+  };
+  next();
+  const Job& first = out.front();
+  if (first.phrase.samples.empty()) return out;
+  size_t samples = first.phrase.samples.size();
+  if (first.run == s.run && goesOn(s.sound.size(), first.phrase)) samples += s.sound.size();
+  while (!jobs_.empty() && jobs_.front().run == out.front().run && !jobs_.front().phrase.samples.empty() && goesOn(samples, jobs_.front().phrase)) {
+    samples += jobs_.front().phrase.samples.size();
+    next();
+  }
+  return out;
+}
+
+namespace {
+
+// Whether `whole` is about the words of `part` (at most half of its letters differ) and more. Recognised with what follows, a
+// sentence could come out without one of its halves.
+bool goesBeyond(std::string_view whole, std::string_view part) {
+  const auto letters = [](std::string_view s) {
+    std::string out;
+    for (const char c : s)
+      if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) out += c;
+      else if (c >= 'A' && c <= 'Z') out += static_cast<char>(c - 'A' + 'a');
+    return out;
+  };
+  const std::string a = letters(part), b = letters(whole);
+  if (b.size() <= a.size()) return false;
+  std::vector<size_t> row(b.size() + 1);  // the edits from a's start to each start of b
+  for (size_t j = 0; j <= b.size(); ++j) row[j] = j;
+  for (size_t i = 1; i <= a.size(); ++i) {
+    size_t diagonal = row[0];
+    row[0] = i;
+    for (size_t j = 1; j <= b.size(); ++j) {
+      const size_t same = diagonal + (a[i - 1] == b[j - 1] ? 0 : 1);
+      diagonal = row[j];
+      row[j] = std::min({same, row[j] + 1, row[j - 1] + 1});
     }
-    std::string text;
-    try {
-      if (const auto loaded = hooks_.recogniser->load(); !loaded) fail(job.run, loaded.error().message);
-      else if (!job.phrase.empty()) text = hooks_.recogniser->transcribe(job.phrase, job.run == beforeRun ? before : std::string_view{});
-    } catch (const std::exception& e) {
-      fail(job.run, std::string("Writing it down failed: ") + e.what());
+  }
+  return *std::min_element(row.begin(), row.end()) * 2 <= a.size();
+}
+
+bool endsSentence(std::string_view s) { return !s.empty() && std::string_view(".!?").find(s.back()) != std::string_view::npos; }
+
+}  // namespace
+
+std::string Dictation::write(Sentence& s, std::span<const Job> phrases, bool& replacesLast) {
+  Recogniser& r = *hooks_.recogniser;
+  replacesLast = false;
+  // `s` is over: a new one, with the end of what it said for the recogniser.
+  const auto next = [&s] {
+    constexpr size_t kBefore = 160;
+    if (!s.text.empty()) s.before += (s.before.empty() ? "" : " ") + s.text;
+    if (s.before.size() > kBefore) {  // from a word's start on
+      const size_t space = s.before.find(' ', s.before.size() - kBefore);
+      s.before.erase(0, space == std::string::npos ? s.before.size() : space + 1);
     }
-    if (job.phrase.empty()) {
-      --jobsOut_;
-      toUi([](Dictation& d) {
-        if (d.idle()) d.tell();
-      });
-      continue;
-    }
-    if (!text.empty()) {
-      constexpr size_t kBefore = 160;
-      if (beforeRun != job.run) before.clear();
-      beforeRun = job.run;
-      before += (before.empty() ? "" : " ") + text;
-      if (before.size() > kBefore) {  // from a word's start on
-        const size_t space = before.find(' ', before.size() - kBefore);
-        before.erase(0, space == std::string::npos ? before.size() : space + 1);
+    s.sound.clear();
+    s.text.clear();
+  };
+  const auto add = [&] {
+    for (const Job& j : phrases) s.sound.insert(s.sound.end(), j.phrase.samples.begin(), j.phrase.samples.end());
+  };
+  if (s.run != phrases.front().run) s = {.run = phrases.front().run};
+  if (!goesOn(s.sound.size(), phrases.front().phrase)) next();
+  const size_t had = s.sound.size();
+  add();
+  std::string text = withoutEllipses(r.transcribe(s.sound, s.before));
+  if (had > 0) {
+    if (goesBeyond(text, s.text)) {
+      if (endsSentence(s.text) && text.size() > s.text.size() && text.starts_with(s.text) && text[s.text.size()] == ' ') {
+        text.erase(0, s.text.size() + 1);
+        next();
+        add();
+      } else {
+        replacesLast = true;
       }
+      return s.text = std::move(text);
     }
-    --jobsOut_;
-    toUi([run = job.run, text = std::move(text)](Dictation& d) {
-      if (run != d.run_) {  // cancelled meanwhile
+    s.sound.resize(had);  // what was said since, alone
+    Sentence was = s;
+    next();
+    add();
+    text = withoutEllipses(r.transcribe(s.sound, s.before));
+    if (text.empty()) {  // a noise: the sentence is still under way
+      s = std::move(was);
+      return {};
+    }
+  }
+  if (text.empty()) s.sound.clear();
+  return s.text = std::move(text);
+}
+
+void Dictation::work() {
+  Sentence s;
+  for (;;) {
+    const std::vector<Job> jobs = take(s);
+    if (jobs.empty()) return;
+    const uint64_t run = jobs.front().run;
+    const auto n = static_cast<uint32_t>(jobs.size());
+    const bool load = jobs.front().phrase.samples.empty();
+    std::string text;
+    bool replacesLast = false;
+    try {
+      if (const auto loaded = hooks_.recogniser->load(); !loaded) fail(run, loaded.error().message);
+      else if (!load) text = write(s, jobs, replacesLast);
+    } catch (const std::exception& e) {
+      fail(run, std::string("Writing it down failed: ") + e.what());
+    }
+    jobsOut_ -= n;
+    toUi([run, load, n, replacesLast, text = std::move(text)](Dictation& d) {
+      if (load || run != d.run_) {  // (cancelled meanwhile)
         if (d.idle()) d.tell();
         return;
       }
-      if (d.status_.pending > 0) --d.status_.pending;
-      if (!text.empty() && d.hooks_.onText) d.hooks_.onText(text);
+      d.status_.pending -= std::min(d.status_.pending, n);
+      if (!text.empty() && d.hooks_.onText) d.hooks_.onText(text, replacesLast);
       d.settle();
     });
   }

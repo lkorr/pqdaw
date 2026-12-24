@@ -161,6 +161,7 @@ private:
   void releaseDictation();  // posted: never inside one of its callbacks
   DictationParts dictationParts_;
   bool submitAfterDictation_ = false;
+  views::bugreport::Said said_;  // the words written last (DC.2)
   std::unique_ptr<speech::Dictation> dictation_;  // last: its threads end first
 };
 
