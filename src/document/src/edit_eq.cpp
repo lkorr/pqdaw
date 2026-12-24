@@ -490,7 +490,7 @@ std::optional<StrokesLane> strokesLane(const Project& p, DeviceId block) {
     if (i + 1 < pts.size() && pts[i - 1].tick == pts[i + 1].tick) continue;  // (within a step: nothing of it is heard)
     if (away(pts[i]) > away(pts[most])) most = i;
   }
-  if (away(pts[most]) * 48.0 <= 0.01) return std::nullopt;  // (edit_eq_brush.h kBrushZeroDb: no strokes)
+  if (away(pts[most]) * 48.0 <= 0.01) return std::nullopt;  // (edit_eq_brush.h kBrushLeastDb: no strokes)
   return StrokesLane{l.track->id, own, l.device, role, static_cast<double>(pts[most].tick), most + 1 < pts.size() && pts[most + 1].tick == pts[most].tick};
 }
 }  // namespace

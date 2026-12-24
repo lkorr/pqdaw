@@ -67,6 +67,10 @@ inline constexpr std::string_view kBandSoloSetting = "bandSolo", kSoloRestoreSet
 // VS.5 (edit_eq_brush.h): 1 on a band that the Visualizer's brush made. Only such bands hold its strokes; every other one is the
 // user's own, whatever automation it has.
 inline constexpr std::string_view kBandStrokesSetting = "bandStrokes";
+// VS.16 (edit_eq_brush.h "AS PAINTED"): 1 on such a band for each of its strokes that is as the brush left it, eight hex digits of what the
+// stroke is behind the prefix. Nothing that plays reads it (a Meta change).
+inline constexpr std::string_view kStrokeMarkPrefix = "stroke_";
+constexpr bool strokeMarkSetting(std::string_view name) noexcept { return name.starts_with(kStrokeMarkPrefix); }
 inline constexpr const char* kBandTypeItems = "Low Pass|High Pass|Band Pass|Notch|Bell|Low Shelf|High Shelf|All Pass";
 inline constexpr const char* kEqModeItems = "Stereo|L/R|M/S";
 inline constexpr const char* kOversampleItems = "1×|2×|4×|8×";  // TX.group-oversample: a group's `oversample` (model.h)

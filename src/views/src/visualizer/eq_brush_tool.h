@@ -4,11 +4,13 @@
 // wanted (docs/plans/VS.md "EQ: brush mode", "VS.4b"; pq/document/eq_brush.h how paint becomes bands, edit_eq_brush.h the strokes in
 // their lanes, and whose bands are whose: the user's own on that EQ are neither shown nor touched here).
 //
-//   drag             paints with the strip's strength (Cut | Boost), size and softness; going over the same place twice in one
-//                    stroke does nothing more. One undo step per stroke, written after the button is let go
+//   drag             paints with the strip's strength (Cut | Boost), size and softness. Each pass over a place adds that strength, within
+//                    a stroke and over strokes that are there (VS.16, eq_brush.h "the mask", edit_eq_brush.h OVER OTHERS). One undo step per
+//                    stroke, written after the button is let go
 //   wheel            the brush's size; Alt + drag: size (sideways) and softness (upwards)
 //   Ctrl held        the strokes that are there (or setSelecting): click selects one, drag moves it (Shift: only along one
-//                    axis); the strip's strength and Cut | Boost then change that one
+//                    axis); the strip's strength is then all of that one's dB, and it and Cut | Boost change it. With none selected
+//                    it is one pass's
 //   Static | Dynamic (VS.11)  what the next stroke is, and turns the selected one. A dynamic stroke's bands act while the sound
 //                    there is over their Threshold: it is set from what is printed under the stroke (thresholdsFor), then in the
 //                    strip. No picture of it before it is played: the paint is a tint alone, its line is dashed
@@ -26,26 +28,31 @@
 // While painting, the picture itself shows the result (preview()): the sound follows with the edit, when the button is let go
 // — a compile per pointer move, for bands that are not known before the stroke is whole, would be of no use.
 //
-// Finding a stroke's bands (doc::BrushFitJob) takes less than a millisecond for a dab and up to some hundred for a scribble over
-// a whole song. So a stroke that was let go waits: a little is done at once and in every frame after it (turn()), most often it
-// is through within the first. Its tint and the picture stay as they were until its lanes are there; after kPatience the tint
-// breathes: not heard yet (a stroke that is there has no tint). Playback that reaches it before plays the song
-// without it, as before the stroke; it comes in, whole, with the edit. Meanwhile:
+// Finding a stroke's bands (doc::StrokeFitJob) takes less than a millisecond for a dab and up to some hundred for a scribble over
+// a whole song (over others as long as over none: it is only fitted anew from its beginning to its end). So a stroke that was let go
+// waits: a little is done at once and in every frame after it (turn()), most often it is through within the first. Its tint and the
+// picture stay as they were until its lanes are there; after kPatience the tint breathes: not heard yet (a stroke that is there has
+// no tint). Playback that reaches it before plays the song without it, as before the stroke; it comes in, whole, with
+// the edit. Meanwhile:
 //   the next stroke         can be painted; strokes enter the document in the order they were painted, each its own undo step,
-//                           each on the track it was painted on, whatever is shown by then
+//                           each on the track it was painted on, whatever is shown by then. One is fitted at a time, to what the EQ is
+//                           once those before it are in it (Waiting::on: when that changed on the way, it begins again)
 //   undo                    takes back the newest one, as if it were there, and nothing else
 //   every other command and edit, a press anywhere but on this picture, saving, exporting, closing the window
-//                           finds them done: they are finished first, however long that takes (a scribble: some 0.2 s)
+//                           finds them done: they are finished first. It never waits long for that: what is not through within
+//                           kFinishMs is found quickly instead (doc::BrushFitOptions::quick: a scribble's bells some dB further off)
 //   another gesture         (a knob held, in the store) begins after them; one that was there before is not mixed with them:
 //                           they wait for its end
 // Undo and edits are the document store's doing, wherever they come from (doc::LateEdits).
 //
 // UI thread.
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -63,6 +70,9 @@ public:
   static constexpr float kSlop = 4.0f;             // logical px a press on a stroke moves before it is a drag
   static constexpr double kSizePerNotch = 0.25;    // octaves of the size itself: four notches double it
   static constexpr double kSoftPerPx = 1.0 / 120.0;  // Alt + drag
+  static constexpr double kLeap = 0.25;            // paintTo: on by this much of the picture (back: by EqBrush::back)
+  static constexpr double kPass = 6.0;             // logical px: at least this far a hand has to go back to paint a place once more, however
+                                                   // thin the brush: one that is held still, or follows a line, goes to and fro by one or two
 
   // `strip` outlives this.
   EqBrushTool(ViewContext& ctx, ToolStrip& strip) : ctx_(ctx), strip_(strip) { ctx_.store().setLateEdits(this); }
@@ -91,6 +101,9 @@ public:
 
   const std::vector<doc::PaintedStroke>& strokes() const noexcept { return strokes_; }
   const doc::PaintedStroke* selected() const noexcept { return selected_ ? &*selected_ : nullptr; }
+  // What one pass gives, dB, whatever the strip shows now: remembered by the window.
+  double perPass() const noexcept { return pass_ ? *pass_ : target_.track.valid() ? strip_.settings().strength : mine_.strength; }
+  void setPerPass(double db) noexcept { mine_.strength = db; }  // (before the tool is in hand)
   bool painting() const noexcept { return state_ == State::Painting; }
   bool holding() const noexcept { return state_ != State::Idle || open_; }  // a gesture is going on
 
@@ -106,7 +119,8 @@ public:
   void turn(double now = 0.0);  // seconds, the frame's
   static constexpr double kTurnMs = 5.0;
   static constexpr double kPatience = 0.3, kBreath = 1.2;  // seconds: until the tint of a stroke that waits breathes; one breath
-  double turnMs = kTurnMs;
+  static constexpr double kFinishMs = 10.0;                  // for finding strokes as usual when somebody needs them done (finish())
+  double turnMs = kTurnMs, finishMs = kFinishMs;
   // All of it.
   void finish();
 
@@ -116,6 +130,10 @@ public:
   bool key(const ui::KeyEvent& e) override;
   void paint(ui::PaintContext& ctx, const PlotMap& map) override;
   void lines(const PlotMap& map, const std::function<void(const Line&)>& draw) const override;
+  void told(ui::Vec2 p, const PlotMap& map, std::vector<std::string>& lines) const override;
+  std::optional<float> tells(const PlotMap& map) const override {
+    return state_ == State::Painting ? std::optional(static_cast<float>(strip_.settings().size) * map.scale) : std::nullopt;
+  }
   void held(const std::function<void(const Held&)>& f) const override;
   bool sizing() const override { return state_ == State::Sizing; }
   bool leaps() const override { return state_ == State::Painting; }
@@ -126,17 +144,22 @@ public:
 private:
   static PaintSettings first() noexcept {
     PaintSettings s;
-    s.strength = -doc::brushDb(0.3, false);  // an eraser of 30 %: a line's 12 dB would be a hole
+    s.strength = PaintSettings::kPerPassDb;
     return s;
   }
   enum class State : uint8_t { Idle, Painting, Sizing, Pressed, Moving };
+  // What strokes left over (doc::BrushFit::rest), of the static ones and of the dynamic ones: neither kind makes good what the other lacks.
+  using Rests = std::array<doc::BrushRest, 2>;
   struct Waiting {
     std::shared_ptr<GrowingStroke> stroke;
     double cell = 8.0;
     doc::PaintTarget target;
-    std::optional<doc::BrushFitJob> job;   // none yet: those before it are not in the document, and take bands too
+    std::optional<doc::StrokeFitJob> job;  // none yet: those before it are not in the document
     bool found = false;
     uint64_t place = 0;                    // VS.32: DocumentStore::nextPlace, when it was let go
+    doc::Snapshot in;                      // … and in which document
+    std::optional<doc::PaintEq> on;        // … the EQ there
+    Rests rest;                            // … what the strokes in it left over
   };
   PlotMap inLanes(const PlotMap& map) const {
     PlotMap out = map;
@@ -147,7 +170,8 @@ private:
   const doc::PaintedStroke* strokeUnder(ui::Vec2 p, const PlotMap& map) const noexcept;
   void paintTo(const ui::PointerEvent& e, const PlotMap& map);
   void finishPaint();
-  bool start(Waiting& w);
+  bool start(Waiting& w, int quick = 0);
+  Rests restOf(const std::optional<doc::PaintEq>& eq) const;
   void showPaint();
   void land();
   // This EQ was made: the strokes that wait for a new one on that track go into it, so that one is made.
@@ -161,6 +185,7 @@ private:
   void hoverStroke(const doc::PaintedStroke* s);
   void select(const doc::PaintedStroke* s);
   void answer();
+  std::optional<doc::PaintEq> eqOf(const doc::PaintTarget& t) const { return doc::paintEq(*ctx_.doc(), t); }
   void selectNear(const doc::PaintedStroke& was, Ticks by, double octaves, bool dynamic);
   std::vector<double> thresholdsOf(const doc::PaintTarget& t, const doc::BrushFit& fit) const;
   void show(RowGainPtr p);
@@ -191,6 +216,7 @@ private:
   std::vector<doc::PaintedStroke> strokes_;
   std::optional<doc::PaintedStroke> selected_, hover_;
   PaintSettings mine_ = first(), lines_;  // the strip's, while the tool is in hand and while it is not
+  std::optional<double> pass_;            // while a stroke is selected: the strength of a pass
   bool selecting_ = false, ctrl_ = false;
 
   State state_ = State::Idle;
@@ -199,11 +225,19 @@ private:
   std::shared_ptr<GrowingStroke> stroke_;  // Painting
   uint32_t run_ = 0;                       // … PlotMap::run
   int64_t turn_ = 0;                       // … PlotMap::turn
-  std::optional<double> heard_;            // … the tick it was painted to last, as heard
-  double heardHz_ = 0.0;
-  bool down_ = false;                      // … the mask's pen is there
+  std::array<int64_t, doc::BrushMask::kPens> penTurn_{};  // … and which round each of the mask's pens is for
   double cell_ = 8.0;                      // … its tint's cells, device px
+  float heldX_ = 0.0f;                     // … where the pointer was at the last event …
+  double heldTick_ = 0.0, heldHz_ = 0.0;   // … over what, the tick as heard …
+  bool came_ = false;                      // … and it is painting from there on
+  bool gone_ = false;                      // … the pointer has been where there is nothing to paint since (leave)
+  double wentBack_ = 0.0;                  // … how far the picture has gone back under it since it last went on
   std::vector<Waiting> waiting_;           // in the order they were painted
+  struct Left {
+    doc::PaintEq eq;
+    Rests rest;
+  };
+  std::vector<Left> lefts_;                // what the last strokes left over, by what the EQ was after each (an undo goes back to one)
   double now_ = 0.0, waitsSince_ = 0.0;    // of turn(): the last one, and when the first of waiting_ was begun (0: not since a frame)
   float breath_ = 1.0f;                    // how strong the tint of what waits is
   PaintSettings before_;                   // Sizing: at the press

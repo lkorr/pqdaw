@@ -1564,7 +1564,7 @@ void TurnView::paint(PaintContext& ctx) {
   pane_.paintLift(ctx, rect());
   if (port_.prints().bytes() != 0) pane_.paintHint(ctx, rect());  // (nothing played at all: the floor alone)
   if (pointer_ && !pointed_.empty() && ctx.res.text != nullptr && ctx.res.uiFonts != nullptr)
-    paintPointerBox(ctx, pointerBox(*ctx.res.text, *ctx.res.uiFonts, ctx.scale, pointed_, *pointer_, rect()), pointed_);
+    paintPointerBox(ctx, pointerBox(*ctx.res.text, *ctx.res.uiFonts, ctx.scale, pointed_, *pointer_, rect(), ringBy_), pointed_);
   if (there) tellPlace();
   dl.popClip();
 }
@@ -1727,10 +1727,16 @@ void TurnView::paintEq(PaintContext& ctx, float alpha) {
 // ---- the pointer -----------------------------------------------------------------------------------------------------------
 
 // Over the front edge: which frequency, who is loudest there now, how loud. With a paint tool in 3D: the same of the place on the land
-// where it would act, and when that is, as in Flat; nothing while it paints. Under the EQ's plane most of the land is seen through the raised
-// front edge (VS.25): there the edge is its curve, and the rest is the land.
+// where it would act, and when that is, as in Flat; while it paints, what it has painted there (PlotTool::tells). Under the EQ's plane most of the
+// land is seen through the raised front edge (VS.25): there the edge is its curve, and the rest is the land.
 void TurnView::readPointer() {
   std::vector<PointerLine> lines;
+  ringBy_ = {};
+  if (pointer_ && hand_ && pane_.holder_ != nullptr)
+    if (const PlotMap m = landMap(hand_->x); const std::optional<float> reach = pane_.holder_->tells(m)) {
+      PrintPane::said(*pane_.holder_, *hand_, m, lines);
+      ringBy_ = reachAt(*hand_, *reach);
+    }
   float F = 0.0f, H = 0.0f;
   const bool free = pointer_ && !turning_ && !pullsAt_ && pane_.holder_ == nullptr;
   if (pullsAt_ && editable() && !turning_) {
@@ -1785,6 +1791,9 @@ void TurnView::readPointer() {
     if (first.first > 0.0f) tell(first, rgba(255, 255, 255, 235));
     if (second.first > 0.0f && (summed || dbOf(first.first) - dbOf(second.first) <= PrintPane::kRunnerDb)) tell(second, rgba(255, 255, 255, 190));
     if (summed && !mostly) tellOther();
+    if (const PlotTool* t = pane_.tool(); t != nullptr && hand_) {  // (what is painted there, at this moment)
+      PrintPane::said(*t, *hand_, landMap(hand_->x), lines);
+    }
     char freq[24], note[24], text[64];
     stereo::hzText(hz, freq, sizeof freq);
     stereo::noteText(hz, note, sizeof note);
@@ -1793,6 +1802,20 @@ void TurnView::readPointer() {
   }
   if (lines != pointed_) pointed_ = std::move(lines), changed();
   else if (!pointed_.empty()) changed();
+}
+
+Vec2 TurnView::reachAt(Vec2 at, float px) const {
+  const PlotMap m = landMap();
+  const auto land = [&](float x, float y) { return Vec2{across_.at(m.rowAt(y)), 2.0f * (x - static_cast<float>(m.rect.x)) / static_cast<float>(std::max(1, m.rect.w)) - 1.0f}; };
+  const Vec2 here = land(at.x, at.y);
+  const float H = land_.cloth(here.x, here.y);
+  const auto seen = [&](float x, float y) {
+    const Vec2 p = land(x, y);
+    return view_(p.x, H, p.y);
+  };
+  // (Two radii of it at right angles are seen as those of an ellipse.)
+  const Vec2 a = seen(at.x - px, at.y), b = seen(at.x + px, at.y), c = seen(at.x, at.y - px), d = seen(at.x, at.y + px);
+  return {0.5f * std::hypot(b.x - a.x, d.x - c.x), 0.5f * std::hypot(b.y - a.y, d.y - c.y)};
 }
 
 bool TurnView::onPointer(const PointerEvent& e) {
@@ -2250,7 +2273,7 @@ bool TurnView::give(const PointerEvent& e) {
   if (runs) map.tick0 = window_.t0 + heldBy_, map.land = folds_ ? &time_ : &plain_, map.landBy = heldBy_;
   if (runs) heldTick_ = map.tick0 + (static_cast<double>(there.pos.x) - map.rect.x) * map.ticksPerPx;
   const bool took = pane_.toolPointer(there, map, true);
-  if (pane_.holder_ != nullptr) pointed_.clear();
+  if (pane_.holder_ != nullptr) readPointer();
   if (pane_.holder_ == nullptr) sizing_ = false, heldBy_ = 0.0;
   else if (e.type == PointerType::Down) sizing_ = pane_.holder_->sizing(), sizeFrom_ = e.pos, sizeAt_ = *at;
   if (took || e.type == PointerType::Move) changed();

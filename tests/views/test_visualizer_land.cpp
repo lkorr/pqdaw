@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "../../src/views/src/visualizer/eq_brush_tool.h"
+#include "../../src/views/src/visualizer/eq_brush_gain.h"
 #include "../../src/views/src/visualizer/eq_marks.h"
 #include "../../src/views/src/visualizer/eq_plane.h"
 #include "../../src/views/src/visualizer/eq_shape.h"
@@ -441,6 +442,90 @@ TEST_CASE("visualizer land: a dab and a stroke on the land are the edits they ar
   }
 }
 
+TEST_CASE("VS.16 visualizer land: every pass adds there too, and the box at the pointer says how much is painted") {
+  Turned s;
+  s.two();
+  s.show(4, 12);
+  s.ctx.setStartMarker(12 * kBar);
+  s.alone("Pad");
+  s.hold(PlotMode::EqBrush);
+  s.brushOf(1.0, 34.0, 1.0);
+  s.to("turned");
+  double tick = 0.0, hz = 0.0;
+  for (double bar = 11.0; bar > 6.0 && tick == 0.0; bar -= 0.25)
+    for (double f = 300.0; f < 3000.0 && tick == 0.0; f *= 1.02)
+      if (const double t = bar * static_cast<double>(kBar); inSight(s, t, f) && inSight(s, t - 0.5 * kBar, f)) tick = t, hz = f;
+  REQUIRE(tick > 0.0);
+  const auto says = [](std::span<const PointerLine> lines) {
+    std::string out;
+    for (const PointerLine& l : lines)
+      if (l.text.find("painted") != std::string::npos) out += l.text;
+    return out;
+  };
+  const Vec2 at = s.turn().onLand(tick, hz);
+  s.d.move(at);
+  CHECK(says(s.turn().pointerLines()).empty());
+  // Three dabs, each its undo step: one stroke, stronger each time.
+  const size_t steps = s.steps();
+  for (int i = 1; i <= 3; ++i) {
+    s.d.click(s.turn().onLand(tick, hz));
+    s.landed();
+    CHECK(s.steps() == steps + static_cast<size_t>(i));
+    const std::vector<doc::PaintedStroke> is = s.strokesOf("Pad");
+    REQUIRE(is.size() == 1);
+    CHECK(is[0].db() == doctest::Approx(-static_cast<double>(i)).epsilon(0.08));  // (the land sinks under it: not quite the same place)
+  }
+  s.settle();
+  s.d.move(s.turn().onLand(tick, hz));
+  const std::string land = says(s.turn().pointerLines());
+  CHECK(land.find(" dB painted") != std::string::npos);
+  s.to("flat");
+  s.d.move(s.flatAt(tick, hz));
+  const std::string flat = says(s.w->print().pointerLines());
+  CHECK(flat.starts_with("\xE2\x88\x92"));
+  const auto db = [](const std::string& t) { return t.size() > 3 ? std::strtod(t.c_str() + 3, nullptr) : 0.0; };  // (after the minus sign)
+  CHECK(db(land) == doctest::Approx(db(flat)).epsilon(0.06));
+  CHECK(db(flat) > 2.6);
+}
+
+TEST_CASE("VS.16 visualizer land: while it paints the box says what is painted there, more with every pass; not over the brush") {
+  Turned s;
+  s.two();
+  s.show(4, 12);
+  s.ctx.setStartMarker(12 * kBar);
+  s.alone("Pad");
+  s.hold(PlotMode::EqBrush);
+  s.brushOf(1.0, 24.0, 0.5);  // (its middle is flat: of one that is soft up to there the box may say 3.9 after four passes, for a place between two of the mask's)
+  s.to("turned");
+  double tick = 0.0, hz = 0.0;
+  for (double bar = 11.0; bar > 6.0 && tick == 0.0; bar -= 0.25)
+    for (double f = 300.0; f < 3000.0 && tick == 0.0; f *= 1.02)
+      if (const double t = bar * static_cast<double>(kBar); inSight(s, t, f) && inSight(s, t - 0.5 * kBar, f)) tick = t, hz = f;
+  REQUIRE(tick > 0.0);
+  const auto box = [&] {
+    std::string out;
+    for (const PointerLine& l : s.turn().pointerLines()) out += (out.empty() ? "" : "|") + l.text;
+    return out;
+  };
+  const Vec2 p = s.turn().onLand(tick, hz), aside = s.turn().onLand(tick - 1.5 * kBar, hz);
+  s.d.move(p);
+  s.d.down(p);
+  CHECK(box() == "\xE2\x88\x92" "1.0 dB");
+  for (int pass = 2; pass <= 4; ++pass) {
+    for (int i = 1; i <= 12; ++i) s.d.move({p.x + (aside.x - p.x) * static_cast<float>(i) / 12.0f, p.y + (aside.y - p.y) * static_cast<float>(i) / 12.0f});
+    for (int i = 11; i >= 0; --i) s.d.move({p.x + (aside.x - p.x) * static_cast<float>(i) / 12.0f, p.y + (aside.y - p.y) * static_cast<float>(i) / 12.0f});
+    CHECK(box() == "\xE2\x88\x92" + std::to_string(pass) + ".0 dB");
+  }
+  // A frame does not take it away; Esc does.
+  s.settle(0.1);
+  CHECK(box() == "\xE2\x88\x92" "4.0 dB");
+  s.d.press("Escape");
+  s.d.up(p);
+  s.settle(0.1);
+  CHECK(box().find("painted") == std::string::npos);
+  CHECK(s.strokesOf("Pad").empty());
+}
+
 TEST_CASE("visualizer land: it sinks and rises while one paints, and a pointer that is held still stays where it is") {
   for (const bool boost : {false, true}) {
     CAPTURE(boost);
@@ -585,6 +670,95 @@ TEST_CASE("visualizer land: while the song plays, the land runs on under a strok
     REQUIRE(s.ctx.store().undo());
     CHECK(s.strokesOf("Pad").empty());
   }
+}
+
+TEST_CASE("VS.16 visualizer land: the number beside the brush is there with every look of the marks, with Lines and with none, in Flat and in 3D") {
+  Turned s;
+  s.two();
+  s.show(4, 12);
+  s.ctx.setStartMarker(12 * kBar);
+  s.alone("Pad");
+  s.hold(PlotMode::EqBrush);
+  s.brushOf(1.0, 24.0, 1.0);
+  s.to("turned");
+  double tick = 0.0, hz = 0.0;
+  for (double bar = 11.0; bar > 6.0 && tick == 0.0; bar -= 0.25)
+    for (double f = 300.0; f < 3000.0 && tick == 0.0; f *= 1.02)
+      if (const double t = bar * static_cast<double>(kBar); inSight(s, t, f) && inSight(s, t - 0.5 * kBar, f)) tick = t, hz = f;
+  REQUIRE(tick > 0.0);
+  const std::string minus = "\xE2\x88\x92";
+  for (const bool painted : {false, true})  // nothing there; over a stroke of 1 dB
+    for (const char* view : {"flat", "turned"}) {
+      s.to(view);
+      const bool flat = std::string_view(view) == "flat";
+      const auto box = [&] {
+        std::string out;
+        for (const PointerLine& l : flat ? s.w->print().pointerLines() : s.turn().pointerLines()) out += (out.empty() ? "" : "|") + l.text;
+        return out;
+      };
+      const auto at = [&](double t) { return flat ? s.flatAt(t, hz) : s.turn().onLand(t, hz); };
+      if (painted && flat) {
+        s.d.drag(at(tick - 1.0 * kBar), at(tick + 1.0 * kBar), 12);
+        s.landed();
+        REQUIRE(s.strokesOf("Pad").size() == 1);
+      }
+      for (const MarkLook look : {MarkLook::Cloud, MarkLook::Outline, MarkLook::Contours, MarkLook::Off})
+        for (const bool lines : {false, true}) {
+          CAPTURE(painted);
+          CAPTURE(std::string(view));
+          CAPTURE(static_cast<int>(look));
+          CAPTURE(lines);
+          s.w->setMarkLines(lines);
+          s.w->setMarks(look);
+          s.settle();
+          const Vec2 p = at(tick), aside = at(tick - 1.5 * kBar);
+          s.d.move(p);
+          CHECK((box().find("dB painted") != std::string::npos) == painted);
+          s.d.down(p);
+          CHECK(box() == minus + (painted ? "2.0 dB" : "1.0 dB"));
+          for (int i = 1; i <= 24; ++i) {
+            const float way = static_cast<float>(i <= 12 ? i : 24 - i) / 12.0f;
+            s.d.move({p.x + (aside.x - p.x) * way, p.y + (aside.y - p.y) * way});
+          }
+          CHECK(box() == minus + (painted ? "3.0 dB" : "2.0 dB"));
+          s.d.press("Escape");
+          s.d.up(p);
+          CHECK(s.strokesOf("Pad").size() == (painted ? 1u : 0u));
+        }
+    }
+}
+
+// Where a loop begins again near the song's start, what lies under the hand then is land from before it. Nothing is painted on that, and
+// not at the start instead.
+TEST_CASE("VS.16 visualizer land: a loop begins again under a brush over land from before the song's start: nothing is painted at the start") {
+  Playing s;
+  s.start(PlotMode::EqBrush);
+  s.brushOf(12.0, 20.0, 0.5);
+  const auto [bar, hz] = s.open();
+  REQUIRE(bar > 0.0);
+  const Vec2 p = s.turn().onLand(bar * static_cast<double>(kBar), hz);
+  const size_t steps = s.steps();
+  s.d.move(p);
+  s.d.down(p);
+  const double behind = s.turn().window().now - bar * static_cast<double>(kBar);  // (the hand is still, the land goes by)
+  s.frames(20);
+  s.at = 0.1;
+  s.frames(60);
+  REQUIRE(s.turn().window().now - behind < -0.5 * static_cast<double>(kBar));
+  s.d.up(p);
+  s.landed();
+  CHECK(s.steps() == steps + 1);
+  CHECK(std::fabs(heardAt(s, bar + 0.05, hz)) > 9.0);
+  for (double b = 0.0; b < bar - 1.0; b += 0.05) CHECK(std::fabs(heardAt(s, b, hz)) < 0.3);
+  // Nothing can be put down there.
+  s.at = 0.1;
+  s.frames(60);
+  REQUIRE_FALSE(s.turn().spotAt(p).has_value());
+  s.d.down(p);
+  s.d.move({p.x + 4.0f, p.y});
+  s.d.up({p.x + 4.0f, p.y});
+  s.landed();
+  CHECK(s.steps() == steps + 1);
 }
 
 // VS.25: the plane has no time of its own. Its lines are those of the land, a rib stays on its bar while it runs away, a line is worked out once,
@@ -1725,7 +1899,7 @@ TEST_CASE("visualizer land: a painted band is no line and has no node: nobody ta
   CHECK_FALSE(s.w->lines().selected().valid());
 }
 
-TEST_CASE("visualizer land: 300 things one does in Flat, 3D and Front: never is a stroke's automation off (VS.24)" * doctest::test_suite("slow")) {
+TEST_CASE("visualizer land: 600 things one does in Flat, 3D and Front: never is a stroke's automation off (VS.24)" * doctest::test_suite("slow")) {
   Turned s;
   s.two();
   s.show(4, 12);
@@ -1752,7 +1926,7 @@ TEST_CASE("visualizer land: 300 things one does in Flat, 3D and Front: never is 
   std::vector<std::string> done;
   size_t most = 0;
   double at = 9.0;
-  for (int step = 0; step < 300; ++step) {
+  for (int step = 0; step < 600; ++step) {
     const uint32_t what = below(20);
     s.brush().turnMs = below(2) == 0 ? 0.0 : 1e9;  // (found over several frames, or at the release)
     const Mods m = kHeld[below(6)];
@@ -1839,6 +2013,49 @@ int differ(uint32_t a, uint32_t b) {
 uint32_t rowAt(double hz) { return static_cast<uint32_t>(dsp::sourceRowOf(static_cast<float>(hz))); }
 constexpr uint32_t kSilent = 0u, kQuiet = 0xFF303030u, kLoud = 0xFFF0F0F0u;
 }  // namespace
+
+// VS.16: a stroke that grows is drawn again only where it was painted since. Its marks are shares of the most it gives, and that goes up with
+// every pass: then all of it is.
+TEST_CASE("VS.16 marks: a stroke that goes over its place again and again looks at every moment as if it was drawn at once") {
+  constexpr double kFrom = 3.0 * kPpq, kEach = 0.125 * kPpq;
+  constexpr size_t kColumns = 64;
+  for (const MarkLook look : {MarkLook::Cloud, MarkLook::Outline, MarkLook::Off}) {
+    CAPTURE(static_cast<int>(look));
+    const auto stroke = std::make_shared<GrowingStroke>(doc::EqBrush{0.5 * kPpq, 0.8, 1.0, -1.0});
+    const EqMarks::What what{look, true, {}};
+    EqMarks grows;
+    std::vector<Column> seen(kColumns), over(kColumns);
+    const auto column = [&](EqMarks& m, size_t i, Column& on, Column& above) { on = marked(m, rgba(90, 120, 60), kFrom + static_cast<double>(i) * kEach, &above); };
+    for (size_t i = 0; i < kColumns; ++i) column(grows, i, seen[i], over[i]);
+    size_t drawn = 0, whole = 0;
+    const auto to = [&](double beat, double hz) {
+      stroke->mask.moveTo(beat * kPpq, hz);
+      if (const doc::BrushMask::Range r = stroke->mask.takeChanged(); r.to > r.from) whole += stroke->step(r).from == stroke->mask.from() && r.from > stroke->mask.from() ? 1 : 0;
+      const TickSpan again = grows.set({{std::make_shared<const BrushGain>(stroke), 0, {}}}, what);
+      for (size_t i = 0; i < kColumns; ++i)
+        if (const double t = kFrom + static_cast<double>(i) * kEach; again.overlaps(t - kEach, t + 2.0 * kEach)) column(grows, i, seen[i], over[i]), ++drawn;
+    };
+    size_t steps = 0;
+    for (int pass = 0; pass < 6; ++pass) {
+      for (int k = 0; k <= 24; ++k, ++steps) to(pass % 2 == 0 ? 4.0 + 0.2 * k : 8.8 - 0.2 * k, 700.0 * std::exp2(0.05 * k));
+      EqMarks fresh;
+      (void)fresh.set({{std::make_shared<const BrushGain>(stroke), 0, {}}}, what);
+      size_t differ = 0;
+      for (size_t i = 0; i < kColumns; ++i) {
+        Column on, above;
+        column(fresh, i, on, above);
+        differ += on != seen[i] || above != over[i] ? 1 : 0;
+      }
+      CAPTURE(pass);
+      CHECK(differ == 0);
+      CHECK(std::fabs(stroke->measure) >= 0.999 * std::fabs(stroke->mask.most()));
+      CHECK(std::fabs(stroke->measure) <= 1.1 * std::max(1.0, std::fabs(stroke->mask.most())));
+    }
+    CHECK(stroke->mask.most() < -5.5);
+    CHECK(whole <= 24);  // a few times for each pass, not with every move …
+    CHECK(drawn < steps * kColumns / 3);  // … and most of the time a piece of it
+  }
+}
 
 TEST_CASE("eq marks: a line's: its band and nothing else, its outline at half its gain, less of it over what is loud") {
   for (const double db : {-12.0, 12.0}) {

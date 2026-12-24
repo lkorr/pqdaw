@@ -11,7 +11,9 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include "lane_time.h"
 #include "pq/dsp/source_analyzer.h"
@@ -107,6 +109,11 @@ public:
     bool grips = false;  // pointer() takes hold of it: a pointer on it, where it is seen, is on it
   };
   virtual void lines(const PlotMap&, const std::function<void(const Line&)>&) const {}
+  // VS.16: what the tool has done at that place, for the box at the pointer: lines added to `lines`.
+  virtual void told(ui::Vec2, const PlotMap&, std::vector<std::string>&) const {}
+  // … is what one wants to read while a gesture goes on: then the box is there meanwhile and says that alone, beside what lies under the
+  // hand, which reaches this far from the pointer (px of the map). Nothing: no box as long as the button is held.
+  virtual std::optional<float> tells(const PlotMap&) const { return std::nullopt; }
   // VS.17: the strokes that are pointed at or selected, by a band of theirs and their first tick: where the marks have no edge of their own
   // (a cloud, contours) the views draw one around these.
   struct Held {

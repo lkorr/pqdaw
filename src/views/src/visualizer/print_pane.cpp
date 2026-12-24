@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <numbers>
 #include <utility>
 
 #include "../common/paint.h"
@@ -571,6 +572,7 @@ bool PrintPane::cancelGesture() {
   over_ = true;
   (void)moves_.last();
   (void)t->cancel();
+  turn_->on() ? turn_->wake() : readPointer();  // (nothing is painted any more: no box says so)
   return true;
 }
 
@@ -654,6 +656,7 @@ std::optional<uint32_t> PrintPane::tell(Vec2 at, const PlotMap& map, std::vector
     if (second.source != nullptr && first.db - second.db <= kRunnerDb) say(second, rgba(255, 255, 255, 190));
     if (other >= 0.1f && other <= 0.5f) sayOther();
   }
+  if (tool_ != nullptr) said(*tool_, at, map, lines);  // (what is painted there)
   char freq[24], note[24], bar[kRulerLabelMaxChars], text[128];
   stereo::hzText(hz, freq, sizeof freq);
   stereo::noteText(hz, note, sizeof note);
@@ -663,6 +666,12 @@ std::optional<uint32_t> PrintPane::tell(Vec2 at, const PlotMap& map, std::vector
   return strongest;
 }
 
+void PrintPane::said(const PlotTool& t, Vec2 at, const PlotMap& map, std::vector<PointerLine>& lines) {
+  std::vector<std::string> told;
+  t.told(at, map, told);
+  for (std::string& s : told) lines.push_back({std::move(s), 0, rgba(255, 255, 255, 210), {}});
+}
+
 void PrintPane::readPointer() {
   std::vector<PointerLine> lines;
   IRect box;
@@ -670,7 +679,12 @@ void PrintPane::readPointer() {
   const UiTree* t = tree();
   const PaintResources* res = t != nullptr ? t->resources() : nullptr;
   const IRect r = plot_->rect();
-  if (pointer_ && r.contains(*pointer_)) {
+  if (const std::optional<float> reach = holder_ != nullptr && !turn_->on() ? holder_->tells(plotMap()) : std::nullopt) {  // (VS.16: while it is painted)
+    const Vec2 at{std::clamp(heldAt_.pos.x, static_cast<float>(r.x), static_cast<float>(r.right())), std::clamp(heldAt_.pos.y, static_cast<float>(r.y), static_cast<float>(r.bottom()))};
+    said(*holder_, at, plotMap(), lines);
+    const float clear = std::numbers::sqrt2_v<float> / 2.0f * *reach;  // (the corner of the box is outside the ring)
+    if (res != nullptr && res->text != nullptr && res->uiFonts != nullptr) box = pointerBox(*res->text, *res->uiFonts, t->uiScale(), lines, at, r, {clear, clear});
+  } else if (pointer_ && r.contains(*pointer_)) {
     const Vec2 at = *pointer_;
     strongest = tell(at, plotMap(), lines);
     if (res != nullptr && res->text != nullptr && res->uiFonts != nullptr) box = pointerBox(*res->text, *res->uiFonts, t->uiScale(), lines, at, r);
@@ -1044,6 +1058,7 @@ void PrintPane::carry() {
   PointerEvent e = heldAt_;
   e.type = PointerType::Move;
   (void)toolPointer(e, plotMap());
+  readPointer();
 }
 
 void PrintPane::readPlayhead() {

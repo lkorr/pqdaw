@@ -347,6 +347,7 @@ private:
   void paintLabels(ui::PaintContext& ctx, float alpha);
   void paintEq(ui::PaintContext& ctx, float alpha);
   void readPointer();
+  ui::Vec2 reachAt(ui::Vec2 at, float px) const;  // how far a ring of that radius round a place in landMap() is seen to reach, to the side and up
   const Node* nodeAt(ui::Vec2 p) const noexcept;
   const doc::PaintBand* band(doc::DeviceId id) const noexcept;
   bool wheelNode(const ui::PointerEvent& e);
@@ -560,6 +561,7 @@ private:
   double wheelQ_ = 0.0;
   std::optional<ui::Vec2> pointer_;
   std::vector<PointerLine> pointed_;
+  ui::Vec2 ringBy_{};                 // … that much further from the pointer (pointerBox)
   std::vector<ui::Vec2> pts_, base_, dev_;
   std::vector<ui::Rgba> cols_;
   std::vector<uint32_t> idx_;

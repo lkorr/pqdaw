@@ -283,6 +283,7 @@ views::ViewPrefs loadViewPrefs(const std::string& path) {
     number("w", prefs.visualizerW, 16000.0f), number("h", prefs.visualizerH, 16000.0f);
     number("split", prefs.visualizerSplit, 16000.0f);
     number("lineDb", prefs.visualizerLineDb, 24.0f), number("lineWidth", prefs.visualizerLineWidth, 5.0f);  // VS.4 (the strip keeps them in its ranges)
+    number("brushDb", prefs.visualizerBrushDb, 24.0f);  // VS.16
     if (const auto n = f->find("findSize"); n != f->end() && n->is_number()) prefs.visualizerFindSize = static_cast<uint8_t>(std::clamp(n->get<float>(), 0.0f, 200.0f));  // VS.39 (as that)
     if (const auto b = f->find("stereo"); b != f->end() && b->is_boolean()) prefs.visualizerStereo = b->get<bool>();
     if (const auto b = f->find("spectrogram"); b != f->end() && b->is_boolean()) prefs.visualizerSpectrogram = b->get<bool>();
@@ -398,7 +399,7 @@ Status saveViewPrefs(const std::string& path, const views::ViewPrefs& prefs) {
                            {"response", {{"attack", prefs.visualizerResponse.attackMs}, {"release", prefs.visualizerResponse.releaseMs}, {"width", prefs.visualizerResponse.widthMs},
                                          {"floor", prefs.visualizerResponse.floorDb}, {"ceiling", prefs.visualizerResponse.ceilDb}, {"contrast", prefs.visualizerResponse.contrast},
                                          {"hold", prefs.visualizerResponse.hold}}},
-                           {"lineDb", prefs.visualizerLineDb}, {"lineWidth", prefs.visualizerLineWidth},  // VS.4
+                           {"lineDb", prefs.visualizerLineDb}, {"lineWidth", prefs.visualizerLineWidth}, {"brushDb", prefs.visualizerBrushDb},  // VS.4, VS.16
                            {"findRegion", prefs.visualizerFindRegion}, {"findSize", prefs.visualizerFindSize}};  // VS.39
   return saveSection(path, "views", std::move(v));
 }

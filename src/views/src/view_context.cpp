@@ -8,6 +8,7 @@
 #include "pq/views/note_preview.h"
 
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <atomic>
 #include <cassert>
@@ -2501,9 +2502,11 @@ void ViewContext::registerGlobalActions() {
   // field keeps Ctrl+Z (SW-A-02).
   add("edit.undo", [this] { (void)undo(); }, [this] { return canUndo(); });
   // VS.5: a command works on what the user sees: late edits are in the document before it reads it (the store alone would bring
-  // them in between what the command worked out and its edit).
-  actions_.before = [this, undo = actions_.find("edit.undo")](ui::ActionIndex a) {
-    if (a != undo) (void)settledDoc();
+  // them in between what the command worked out and its edit). Not what only starts and stops the playback: it reads no document, and
+  // to be hurried costs a stroke of the EQ brush its likeness (VS.16: a coarser fit), above all right after painting, to hear it.
+  actions_.before = [this, none = std::array{actions_.find("edit.undo"), actions_.find("transport.playStop"), actions_.find("transport.continue"),
+                                             actions_.find("transport.panic")}](ui::ActionIndex a) {
+    if (std::find(none.begin(), none.end(), a) == none.end()) (void)settledDoc();
   };
   add("edit.redo", [this] { (void)redo(); }, [this] { return canRedo(); });
   add("file.new", [this] { requestNew(); });

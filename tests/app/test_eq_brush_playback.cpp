@@ -171,10 +171,11 @@ TEST_CASE("VS.5 playback: from one hard stroke to the next the bell is not heard
   }
 }
 
-TEST_CASE("VS.20 playback: a scribble is heard no louder than its brush") {
-  // To and fro over a picture of 1200 x 600 px and 32 beats, +13 dB: the bells overlap, and what they play adds up.
+TEST_CASE("VS.20 playback: a scribble is heard no louder than it was painted") {
+  // To and fro over a picture of 1200 x 600 px and 32 beats, +13 dB: the bells overlap, and what they play adds up. (Its passes add too, up to
+  // 24 dB, VS.16: what counts is the most that was painted at that moment, at any height.)
   struct Heard {
-    double most = 0.0, least = 0.0, over = 0.0;  // dB, dB, ms at more than 3 dB over the brush
+    double most = 0.0, least = 0.0, beyond = -100.0, over = 0.0;  // dB, dB, dB over what was painted then, ms at more than 3 dB over it
   };
   const auto scribble = [](uint32_t seed, double smallest, double largest, int steps, double hz, double beats) {
     std::mt19937 rng(seed);
@@ -187,23 +188,38 @@ TEST_CASE("VS.20 playback: a scribble is heard no louder than its brush") {
       x = std::clamp(x + any(-40.0, 40.0), 200.0, 1200.0), y = std::clamp(y + any(-40.0, 40.0), 0.0, 600.0);
     }
     Strokes s;
-    s.paint(EqBrush{size * beatsPerPx * static_cast<double>(kPpq), size / pxPerOctave, 0.5, 13.0}, way);
+    const EqBrush brush{size * beatsPerPx * static_cast<double>(kPpq), size / pxPerOctave, 0.5, 13.0};
+    s.paint(brush, way);
+    BrushMask mask(brush);
+    for (const auto& [beat, at] : way) mask.moveTo(beat * static_cast<double>(kPpq), at);
+    std::vector<float> column(400);
+    const auto painted = [&](double beat) {  // … within the 20 ms the engine follows a lane in
+      double most = 0.0;
+      for (const double ms : {-20.0, -10.0, 0.0, 10.0, 20.0}) {
+        mask.column((beat + ms * 1e-3 * kSr / kBeatFrames) * static_cast<double>(kPpq), column);
+        for (const float db : column) most = std::max(most, static_cast<double>(db));
+      }
+      return most;
+    };
     const std::vector<double> is = s.level(hz, beats);
     Heard h;
     for (size_t i = 0; i < is.size(); ++i) {
       if (s.beatOf(i) < 1.0) continue;
       h.most = std::max(h.most, is[i]), h.least = std::min(h.least, is[i]);
-      if (is[i] > 16.0) h.over += 1000.0 * static_cast<double>(kHop) / kSr;
+      const double beyond = is[i] - painted(s.beatOf(i));
+      h.beyond = std::max(h.beyond, beyond);
+      if (beyond > 3.0) h.over += 1000.0 * static_cast<double>(kHop) / kSr;
     }
-    MESSAGE("a brush of +13 dB and " << size << " px at " << hz << " Hz: " << h.most << " dB at the most, " << h.over << " ms above 16; " << h.least << " dB at the least");
+    MESSAGE("a brush of +13 dB and " << size << " px at " << hz << " Hz: " << h.most << " dB at the most, " << h.beyond << " beyond what was painted then, more than 3 of it for " << h.over
+                                     << " ms; " << h.least << " dB at the least");
     CHECK(h.most > 11.0);
     CHECK(h.least > -0.5);
     return h;
   };
-  // (17.5 dB before there was a limit)
-  CHECK(scribble(48, 12.0, 30.0, 100, 185.0, 21.0).most < 15.0);
-  // A thin brush and big jumps: 23 dB before, above 16 for 59 ms. Its bells pass each other faster than the engine follows a lane (20 ms),
-  // so the lanes, which are never above 15 here, are not all that is heard: for a few milliseconds it is still 19.
+  // (4.5 dB before the bells had a limit; 0.5 now)
+  CHECK(scribble(48, 12.0, 30.0, 100, 185.0, 21.0).beyond < 2.0);
+  // A thin brush and big jumps: 10 dB before there was one, more than 3 for 59 ms. Its bells pass each other faster than the engine follows
+  // a lane (20 ms), so what the lanes say is not all that is heard: for 10 ms it is still up to 4.
   CHECK(scribble(3, 4.0, 9.0, 160, 1947.0, 18.0).over < 15.0);
 }
 

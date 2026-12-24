@@ -1109,7 +1109,8 @@ TEST_CASE("VS.4b strip: everything is to be had in the narrowest window, whateve
         CHECK(r.right() <= strip.rect().right());
         CHECK(r.bottom() <= strip.rect().bottom());
       }
-      if (m != PlotMode::Find) CHECK((strip.find("strength")->rect().w > 40 || strip.find("strength-box")->rect().w > 40));
+      const char* strength = m == PlotMode::EqBrush ? "strength-pass" : "strength";  // (VS.16: the brush's is a pass's)
+      if (m != PlotMode::Find) CHECK((strip.find(strength)->rect().w > 40 || strip.find("strength-box")->rect().w > 40));
       CHECK(strip.rect().bottom() <= s.w->print().rect().y);
     }
 }

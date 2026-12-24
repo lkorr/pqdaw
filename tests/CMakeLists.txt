@@ -859,6 +859,7 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
     document/test_paint_eq_dynamic.cpp  # VS.11: dynamic bands painted: the switch, Threshold as knob and lane, what is known of them
     document/test_dynamic_band.cpp  # VS.11: the band's dynamic part (made at the first switch-on, folded away when off, the listening cable, how the input is read, stages, panels, save / load)
     document/test_eq_brush.cpp  # VS.5: a brush stroke as bells (exact cases, a table of shapes against the EQ's real response), strokes in an EQ's lanes: written, read back, moved, scaled, removed, edited by hand
+    document/test_eq_brush_over.cpp  # VS.16: the brush builds up: passes, strokes over strokes against their exact sum, bands after a hundred, what is never taken over
     document/test_eq_brush_dynamic.cpp  # VS.11: dynamic strokes (bands of their own, thresholds over their stretch, moved, turned static and back)
     document/test_eq_copies.cpp  # copies of a painted EQ take its strokes along (Duplicate, paste, cut, groups, racks, another project), presets leave them out
     document/test_eq_painted.cpp  # a painted band's controls stand for its strokes as a whole (where they are shown, turned, their ends, undo)

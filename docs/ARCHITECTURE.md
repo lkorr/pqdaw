@@ -1405,11 +1405,52 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   same until they are played. The highlight's shares and the box at the pointer go through the same gains; the stereo image
   shows what was heard.
 - **Brush strokes (VS.5: `pq/document/eq_brush.h`, `edit_eq_brush.h`; `src/views/src/visualizer/eq_brush_tool.h`)**: a stroke is a
-  mask of dB over time × frequency (painting twice in one stroke does not add up); `BrushFitJob` finds the fewest bells that
-  sound like it, in turns of 5 ms on the UI thread (`EqBrushTool::turn`), and `ops::paintStroke` writes them as gain, frequency
-  and Q lanes into bands of the EQ that `PaintTarget` names. Such a band is marked (`kBandStrokesSetting`); nothing else about
-  a stroke is stored: it is the stretch between two zeros of a marked band's gain (`paintedStrokes`). Strokes that do not
-  overlap in time share bands. Until its lanes are there a stroke is a late edit, and its tint breathes after 0.3 s.
+  mask of dB over time × frequency; `BrushFitJob` finds the fewest bells that sound like it, in turns of 5 ms on the UI thread
+  (`EqBrushTool::turn`), and `ops::paintStroke` writes them as gain, frequency and Q lanes into bands of the EQ that
+  `PaintTarget` names. Such a band is marked (`kBandStrokesSetting`); nothing else about a stroke is stored: it is the stretch
+  between two zeros of a marked band's gain (`paintedStrokes`). Strokes that do not overlap in time share bands. Until its
+  lanes are there a stroke is a late edit, and its tint breathes after 0.3 s.
+- **The brush builds up (VS.16)**: its strength is what *one pass* gives, however fast or slow the hand; to and fro adds each time
+  (`BrushMask`: every cell remembers how much of the pass that is going on it has had already, and forgets it as the brush goes
+  away: by a quarter of its radius, and 6 px at least, so that a trembling hand adds nothing with a thin one either:
+  `EqBrush::back`), together never beyond ±24 dB. What counts is the way over the song: a picture that goes on under a pointer that is held
+  still is painted too, each place once, and where it leaps (a place is clicked) the brush is lifted (`EqBrushTool::paintTo`). Over a
+  loop's seam in 3D the ring lies on the end of one round and on the beginning of the next: the mask has a pen for this round and one for
+  each beside it (`BrushMask::kPens`, by `PlotMap::turn`), so both sides are painted at once and each place has one pass, also when the hand or
+  the song goes on over it, and in a loop shorter than the brush. A hand that comes back to
+  the land in another place than where it left it (`leave`: over a stretch that is empty floor, VS.31) painted nothing in between. A stroke over
+  others of its kind (static | dynamic) becomes one with them: `strokesUnder` picks those it lies over, `BrushFitJob` finds bells
+  for the sum of both (`StrokeFitJob` has the two in one), and `paintStroke` puts these in the place of what was there. Only the
+  time of the new stroke is fitted again, and on to the ends of strokes that end within ten radii of the brush
+  (`StrokesUnder::window`: those are found anew whole, so a hundred strokes in a place are 3 or 4 bands and not a pile of pieces): a
+  stroke that goes on further keeps its band, comes gently from its values at that window's ends (`kFromGiven`), and keeps every
+  point of its lanes outside; so the time a stroke takes has a bound, whatever it hangs together with. Where cuts and boosts end at
+  nothing audible the bells go, and with its last stroke a band. Never taken over: a band that no longer fits the brush (another
+  type, more stages, a cable, an odd lane), one without an end, one with a sidechain (`suits`), and a stroke that somebody edited by
+  hand; the new stroke is on top of those. To know the last kind a band has a mark for each of its strokes that is as the brush or
+  the strip left it, a hash of its points (`kStrokeMarkPrefix`, a Meta change). A dynamic one keeps the thresholds of the first
+  pass. Bells are never quite the paint; what a fit is off by (`BrushRest`) goes into the next one there, so twenty passes are as
+  far off as one is, and the bells of a moment never add up to much more than the most that was painted then (`capAt`). Where many
+  strokes, cuts and boosts, cross each other a few bells cannot always follow their sum: is one fit of it all poor
+  (`BrushFit::poor`) or beyond the ceiling (`overDb`), `StrokeFitJob` tries one with only what is not in the first, then one of the
+  new paint alone, on top, and takes the first good or clearly best one; so what is there is not made worse, and what lies on top does not pile up. It is the
+  tool's to remember, by what the EQ was after each stroke; not in the document. Strokes that wait are fitted one at a time, each to
+  what those before it have made of the EQ. Whoever needs them done (an edit, saving: `finish`) never waits long: what is not
+  through within `kFinishMs` is found by fewer moments and bells (`BrushFitOptions::quick`), further off, at once.
+  The box at the pointer says how much is painted there, and while one paints nothing else (`PlotTool::tells`, `told`), as far from the
+  hand as the brush reaches. A stroke that grows draws only where it was painted since; its marks are shares of the most it gives, so
+  they are drawn against a measure that goes up in steps (`GrowingStroke::step`), and all of it again at each. A copy of an EQ has the marks of
+  its strokes too (they are settings of the bands): what is painted on it adds to them.
+- **The ceiling (VS.16, `eq_brush.h` THE CEILING)**: all strokes of an EQ together boost at most 24.5 dB (`kMostBoostDb`) and cut at most
+  36 dB at any place, however they are painted, moved or made stronger. What counts is what there can be to hear: the static ones, boosts
+  and cuts, and the dynamic ones both at the most they do and at rest, whichever is more, so that a dynamic cut makes no room for a boost.
+  Two things see to it. The fit knows the strokes that stay beside it (`BrushBeside`) and aims at no more than is free there, 24 dB in
+  all. Then `Ceiling` goes over the finished lanes, moment by moment (`Stage::Hold`, before the rest is worked out): where it is too much,
+  the bells that boost there give way, each by its part in it; a cut fitted beside them does not get deeper by it. What nothing is left of
+  is no band. `moveStroke` does the same with the stroke it moves, when it is let go; `setStrokeDb` stops where there is no more room
+  (`strongest`). A fit whose bells cannot give way enough, as it lost a cut that held others down, is not taken: on top a stroke always can.
+  What is there already stays as it is: a stroke that somebody turned up by hand can be beyond it, and boosts can come out
+  from under a cut that is taken away; what is painted there then adds nothing. The user's own bands do not count.
 - **Behind a Track Delay (VS.15: `src/views/src/visualizer/lane_time.h`)**: the prints are where a track is *heard*, its lanes are
   at the ticks of its sound, and its Track Delay lies between them (`VisualizerSource::late`, seconds, from
   `ProjectLink::sourceDelay`). `LaneTime` goes there and back (`lane`, `heard`) through the tempo map. What the pointer paints,

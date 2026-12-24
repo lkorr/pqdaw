@@ -1228,7 +1228,7 @@ TEST_CASE("visualizer window: at every width all is there and apart, and no butt
     // By their names, the strength with its slider, from 640 px up; without anywhere below.
     const auto spelled = [&](bool dynamic) {
       const bool named = wide >= 640.0f;
-      CHECK(strip.find("strength")->rect().empty() == !named);
+      CHECK(strip.find(strip.mode() == PlotMode::EqBrush ? "strength-pass" : "strength")->rect().empty() == !named);  // (VS.16: a pass's)
       CHECK(strip.find("strength-box")->rect().empty() == named);
       if (dynamic) CHECK(strip.find("threshold")->rect().w >= 40);
     };

@@ -283,6 +283,7 @@ void VisualizerWindow::addTools() {
     applyTool();
   };
   brush_ = std::make_unique<EqBrushTool>(ctx_, *tools_);
+  brush_->setPerPass(static_cast<double>(ctx_.viewPrefs().visualizerBrushDb));
   edges_ = std::make_unique<EdgeFilter>(ctx_, *lines_);
   brush_->turnWanted = [this] {
     requestFrame();
@@ -792,6 +793,7 @@ void VisualizerWindow::remember() {
   p.visualizerFindRegion = tools_->finding().region, p.visualizerFindSize = static_cast<uint8_t>(tools_->finding().size);
   if (tools_->mode() != PlotMode::EqBrush)  // (the brush has its own in the strip)
     p.visualizerLineDb = static_cast<float>(tools_->settings().strength), p.visualizerLineWidth = static_cast<float>(tools_->settings().width);
+  if (brush_ != nullptr) p.visualizerBrushDb = static_cast<float>(brush_->perPass());
   ctx_.setViewPrefs(p);
 }
 

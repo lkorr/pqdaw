@@ -11,7 +11,7 @@
 //   Find       the plain pointer and the highlight (VS.3), drawn with a brush of its own size or as a region (VS.39). In the stereo image
 //              it is that whatever is in hand here.
 //   EQ Line    a cut or a boost over the whole song (eq_lines.h, VS.4)
-//   EQ Brush   painted where and when it is wanted (VS.5)
+//   EQ Brush   painted where and when it is wanted (VS.5). Its strength is "Per pass" (VS.16) while no stroke is selected
 //   the EQ     whose bands these are: a click lists the others there and a new one (onEq). ≈: what the picture shows of an
 //              edit is an estimate until it is played. Always there, whichever tool is in hand.
 //   Static | Dynamic   for a line and a stroke alike (VS.11). Dynamic: the strength is the most it does, done while the sound there
@@ -43,14 +43,15 @@ enum class PlotMode : uint8_t { Find, EqLine, EqBrush };
 
 // What the strip's controls say. One set for both EQ tools; each uses what it needs.
 struct PaintSettings {
-  static constexpr double kMinDb = 0.5, kMaxDb = 24.0;            // the EQ's Gain ends at ±24
+  static constexpr double kMinDb = 0.1, kMaxDb = 24.0;            // the EQ's Gain ends at ±24
+  static constexpr double kPerPassDb = 1.0;                       // the brush's strength at first
   static constexpr double kMinWidth = 0.04, kMaxWidth = 5.0;      // octaves
   static constexpr double kMinSize = 4.0, kMaxSize = 200.0;       // logical px
   static constexpr double kMinThreshold = -80.0;                  // dB, the band's
   bool dynamic = false;    // only above a threshold (VS.11)
   double threshold = -30.0;  // … of the line that is selected
   bool boost = false;
-  double strength = 12.0;  // dB
+  double strength = 12.0;  // dB: a line's, a selected stroke's; of the brush what one pass gives
   double width = 0.5;      // a line's, in octaves, between the two places where half its dB are left
   double size = 28.0;      // the brush's radius
   double softness = 1.0;   // the brush's: 0 … 1
@@ -117,6 +118,9 @@ public:
   void setDynamicThere(bool on, bool other);
   // What is selected is of a kind that has no gain (a low cut): Strength and Cut | Boost are off.
   void setHasGain(bool on);
+  // VS.16: the strength is what one pass of the brush gives, not all that the selected one does: it is named so, and its slider has most
+  // of its way for the small ones.
+  void setPerPass(bool on);
   // Something dynamic is selected: its Threshold can be set, `sidechain` says what it listens to, and `choose`: that can be picked
   // here (not a stroke's: its band may have others). Without: nothing is, and both say what the next one gets.
   void setAnswers(bool threshold, std::optional<EqChip::Text> sidechain = {}, bool choose = false);
@@ -162,13 +166,13 @@ private:
   bool offered_[3] = {true, true, true};
   bool dynamicOffered_ = false, dynamicThere_ = false, roomForDynamic_ = false;
   float free_ = 0.0f;
-  bool hasGain_ = true, answers_ = false, listens_ = false;
+  bool hasGain_ = true, answers_ = false, listens_ = false, perPass_ = false;
   ui::Toggle* tools_[3] = {};
   EqChip* eq_ = nullptr;
   ui::Toggle *static_ = nullptr, *dynamic_ = nullptr;
   ui::Toggle* cut_ = nullptr;
   ui::Toggle* boost_ = nullptr;
-  ui::Fader* strength_ = nullptr;
+  ui::Fader *strength_ = nullptr, *pass_ = nullptr;  // pass_: in its place while the strength is a pass's
   ui::Label *strengthName_ = nullptr, *strengthText_ = nullptr, *widthName_ = nullptr, *sizeName_ = nullptr, *softnessName_ = nullptr;
   ui::DragBox* strengthBox_ = nullptr;  // the strength where there is no room for the slider
   ui::DragBox *width_ = nullptr, *size_ = nullptr, *softness_ = nullptr;

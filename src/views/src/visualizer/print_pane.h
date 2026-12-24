@@ -194,6 +194,7 @@ private:
   void lastMove(bool frame);         // what was kept of the pointer's moves
   // What is heard at a place of `map`, as the pointer's lines: the source's number, if there is one to see.
   std::optional<uint32_t> tell(ui::Vec2 at, const PlotMap& map, std::vector<PointerLine>& lines);
+  static void said(const PlotTool& t, ui::Vec2 at, const PlotMap& map, std::vector<PointerLine>& lines);  // PlotTool::told
   void hold(PlotTool*& place, PlotTool* tool);
   // `turned`: from the turned view, with its own map; only the tool in hand has it then, not the highlight.
   bool toolPointer(const ui::PointerEvent& e, const PlotMap& map, bool turned = false);

@@ -6,6 +6,7 @@
 //
 // UI thread. Costs: tests/views/test_eq_brush_tool.cpp "eq brush perf".
 
+#include <cmath>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -18,9 +19,19 @@ namespace pq::views::visualizer {
 // A stroke while it grows. Every BrushGain with it reads the same mask, as far as it is painted now; what makes a later one
 // another gain than an earlier one is what was painted between them.
 struct GrowingStroke {
-  explicit GrowingStroke(const doc::EqBrush& b) : mask(b) {}
+  explicit GrowingStroke(const doc::EqBrush& b) : mask(b), measure(b.db) {}
+  // What was painted just now, into `painted`: all of it once it gives more than it is measured by. (That goes in steps of a twelfth, about
+  // one for each pass: a stroke that is drawn a piece at a time has one measure in all of them.)
+  TickSpan step(const doc::BrushMask::Range& now) {
+    const double most = std::fabs(mask.most());
+    const bool more = most > 1.001 * std::fabs(measure);
+    if (more) measure = std::copysign(std::exp2(std::ceil(8.0 * std::log2(most)) / 8.0), mask.brush().db);
+    painted.push_back(more ? TickSpan{mask.from(), mask.to()} : TickSpan{now.from, now.to});
+    return painted.back();
+  }
   doc::BrushMask mask;
-  std::vector<TickSpan> painted;  // by each step
+  std::vector<TickSpan> painted;  // by each step: what is to be drawn again
+  double measure;                 // dB: what its tint and its marks are shares of: the most it gives, a little rounded up
   bool dynamic = false;           // VS.11: it will answer to the sound: what it does cannot be shown before it is played
 };
 
