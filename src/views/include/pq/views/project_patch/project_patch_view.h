@@ -1236,6 +1236,7 @@ public:
   // input, or its main output into a param (or input) of a device.
   struct SpawnLink {
     enum class Kind : uint8_t { None, FromOutput, IntoParam };
+    SpawnLink() {}  // (written out: clang takes no `= {}` of a nested aggregate with default values inside this class)
     Kind kind = Kind::None;
     doc::DeviceId device;  // FromOutput: the source (invalid with `notes`); IntoParam: the target
     std::string port;      // FromOutput: the output; IntoParam: the param or input
