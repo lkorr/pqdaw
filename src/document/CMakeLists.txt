@@ -38,6 +38,7 @@ pq_add_module(pq_doc
     src/paint_mixer.cpp  # VS.34: what volume, mute and pan do to a print
     src/eq_brush.cpp  # VS.5: a brush stroke as bells (mask, fit, lanes)
     src/edit_eq_brush.cpp  # VS.5: brush strokes in the paint EQ's lanes
+    src/eq_eraser.cpp  # VS.41: the eraser: what it takes away from them
     src/edit_math.cpp
     src/edit_reset.cpp  # RD.1: Reset to Default (a module group back to its definition)
     src/edit_multiband.cpp  # MB.1: the Multiband Split's band count

@@ -20,7 +20,7 @@ constexpr const char* kHelp[3] = {
     ("Click in the spectrogram to cut or boost that frequency over the whole song. Drag a line to move it, turn the wheel over it to make it "
      "wider or narrower, right-click to remove it. The lines are the bands of the EQ that is named beside the tools."),
     "Paint in the spectrogram to cut or boost a sound where and when it is: every pass over a place adds to it. The strokes are automation of the EQ "
-    "that is named beside the tools."};
+    "that is named beside the tools. Erase takes them away again."};
 constexpr const char* kPerPass = "Per pass";
 constexpr const char* kPerPassHelp =
     "What going over a place once gives, a click too. Go to and fro, or paint there again later, and it adds up: small steps, like an eraser that takes "
@@ -36,18 +36,18 @@ double passAt(double db) noexcept { return std::log(std::max(db, PaintSettings::
 // logical px: the parts of the strip, left to right, with their names and without.
 constexpr float kFind = 44.0f, kLine = 56.0f, kBrush = 62.0f, kBetween = 3.0f;
 struct Wide {
-  float gap, chip, mode[2], side[2], strength, width, size, softness, thresholdName, threshold, listensTo;
+  float gap, chip, mode[2], side[3], strength, width, size, softness, thresholdName, threshold, listensTo;
 };
 constexpr float kStrengthName = 50.0f, kSlider = 96.0f, kDb = 54.0f, kWidthName = 34.0f, kSizeName = 26.0f, kSoftnessName = 48.0f;
 constexpr float kFindBrush = 42.0f, kFindRegion = 48.0f, kFindControls = kFindBrush + 1.0f + kFindRegion + 14.0f + kSizeName + 2.0f + 48.0f;
-constexpr Wide kNamed{14.0f, 150.0f, {46.0f, 58.0f}, {38.0f, 44.0f}, kStrengthName + 2.0f + kSlider + 6.0f + kDb, 58.0f, 48.0f, 48.0f, 54.0f, 58.0f, 96.0f};
-constexpr Wide kBare{6.0f, 118.0f, {42.0f, 54.0f}, {33.0f, 40.0f}, 56.0f, 52.0f, 42.0f, 42.0f, 18.0f, 54.0f, 96.0f};
+constexpr Wide kNamed{14.0f, 150.0f, {46.0f, 58.0f}, {38.0f, 44.0f, 44.0f}, kStrengthName + 2.0f + kSlider + 6.0f + kDb, 58.0f, 48.0f, 48.0f, 54.0f, 58.0f, 96.0f};
+constexpr Wide kBare{6.0f, 118.0f, {42.0f, 54.0f}, {33.0f, 40.0f, 40.0f}, 56.0f, 52.0f, 42.0f, 42.0f, 18.0f, 54.0f, 96.0f};
 float toolsWidth(bool line, bool brush) { return kFind + (line ? kBetween + kLine : 0.0f) + (brush ? kBetween + kBrush : 0.0f); }
 float modes(const Wide& w, bool dynamic) { return dynamic ? w.mode[0] + 1.0f + w.mode[1] + w.gap : 0.0f; }
 float controls(const Wide& w, bool named, bool brush) {
   const float line = (named ? kWidthName + 2.0f : 0.0f) + w.width;
   const float stroke = (named ? kSizeName + kSoftnessName + 4.0f + 10.0f : 4.0f) + w.size + w.softness;
-  return w.side[0] + 1.0f + w.side[1] + w.gap + w.strength + w.gap + (brush ? std::max(line, stroke) : line);
+  return w.side[0] + 1.0f + w.side[1] + (brush ? 1.0f + w.side[2] : 0.0f) + w.gap + w.strength + w.gap + (brush ? std::max(line, stroke) : line);
 }
 float listening(const Wide& w) { return w.gap + w.thresholdName + 2.0f + w.threshold + 4.0f + w.listensTo; }
 }  // namespace
@@ -152,8 +152,26 @@ ToolStrip::ToolStrip() : Widget("tools") {
   dynamic_ = half("dynamic", "Dynamic", &PaintSettings::dynamic, true,
                   "What is drawn acts only while the sound there is louder than its threshold: the more, the louder it is, up to its strength. The threshold "
                   "is set from the sound that is printed there. A held sound has no loud moments: there it does about 2 dB all the time.");
-  cut_ = half("cut", "Cut", &PaintSettings::boost, false, "What is drawn takes the sound down there.");
-  boost_ = half("boost", "Boost", &PaintSettings::boost, true, "What is drawn brings the sound up there.");
+  // One of three: the brush cuts, boosts or erases.
+  auto brushes = [&](const char* name, const char* text, bool boost, bool erase, const char* help) {
+    Toggle& t = add<Toggle>(name, text, ToggleStyle::Accent, false);
+    t.setFocusable(false);
+    t.setInfo(text, help);
+    t.onToggle = [this, boost, erase](bool) {
+      const bool other = erasing() != erase || (!erase && settings_.boost != boost);
+      if (other) turn(Phase::Begin);
+      settings_.erase = erase;
+      if (!erase) settings_.boost = boost;  // (which of them it was, for the next one)
+      show();
+      if (other) turn(Phase::Change), turn(Phase::End);
+    };
+    return &t;
+  };
+  cut_ = brushes("cut", "Cut", false, false, "What is drawn takes the sound down there.");
+  boost_ = brushes("boost", "Boost", true, false, "What is drawn brings the sound up there.");
+  erase_ = brushes("erase", "Erase", false, true,
+               "The brush takes away what was painted on this EQ, in all of its bands at once: cuts and boosts, static and dynamic ones. The EQ's lines and filters "
+               "stay as they are when it goes over them. A click removes the one stroke or line that is lit under it.");
   auto label = [&](const char* name, const char* text) { return &add<Label>(name, text, FontRoleId::Small, TextTone::Secondary, TextAlign::Left); };
   strengthName_ = label("strength-name", "Strength");
   strength_ = &add<Fader>("strength", spec(PaintSettings::kMinDb, PaintSettings::kMaxDb, d.strength, 0.1, 90.0, 1, "dB"), Fader::Orientation::Horizontal);
@@ -168,6 +186,10 @@ ToolStrip::ToolStrip() : Widget("tools") {
     const std::optional<double> db = parseValue(text, spec(PaintSettings::kMinDb, PaintSettings::kMaxDb, 1.0, 0.1, 90.0, 1, "dB"));
     return db ? std::optional(passAt(std::fabs(*db))) : std::nullopt;
   };
+  rub_ = &add<Fader>("strength-erase", spec(100.0 * PaintSettings::kMinRub, 100.0, 100.0 * d.rub, 5.0, 90.0, 0, "%"), Fader::Orientation::Horizontal);
+  rubBox_ = &add<DragBox>("strength-erase-box", spec(100.0 * PaintSettings::kMinRub, 100.0, 100.0 * d.rub, 5.0, 200.0, 0, "%"));
+  for (ValueControl* c : {static_cast<ValueControl*>(rub_), static_cast<ValueControl*>(rubBox_)})
+    c->setInfo("Strength", "How much of what was painted the eraser takes when it goes over a place once. 100 %: all of it. Less: it fades with every pass.");
   strengthText_ = label("strength-text", "");
   widthName_ = label("width-name", "Width");
   width_ = &add<DragBox>("width", spec(PaintSettings::kMinWidth, PaintSettings::kMaxWidth, d.width, 0.01, 300.0, 2, "oct"));
@@ -223,6 +245,8 @@ ToolStrip::ToolStrip() : Widget("tools") {
   wire(*strength_, &PaintSettings::strength, 1.0);
   wire(*strengthBox_, &PaintSettings::strength, 1.0);
   wire(*pass_, &PaintSettings::strength, 1.0);
+  wire(*rub_, &PaintSettings::rub, 0.01);
+  wire(*rubBox_, &PaintSettings::rub, 0.01);
   const auto turned = [this] {  // (it stands at a place of its way, not at a dB)
     settings_.strength = passDb(pass_->value());
     show();
@@ -314,7 +338,6 @@ void ToolStrip::setHasGain(bool on) {
 
 void ToolStrip::setPerPass(bool on) {
   if (std::exchange(perPass_, on) == on) return;
-  strengthName_->setText(on ? kPerPass : "Strength");
   strengthBox_->setInfo(on ? kPerPass : "Strength", on ? kPerPassHelp : strength_->info().body);
   show();
 }
@@ -351,7 +374,7 @@ void ToolStrip::setFind(const FindSettings& f) {
 }
 
 void ToolStrip::show() {
-  const bool line = mode_ == PlotMode::EqLine, brush = mode_ == PlotMode::EqBrush, eq = line || brush;
+  const bool line = mode_ == PlotMode::EqLine, brush = mode_ == PlotMode::EqBrush, eq = line || brush, erase = erasing();
   for (size_t i = 0; i < 3; ++i) {
     tools_[i]->setOn(static_cast<size_t>(mode_) == i);
     tools_[i]->setVisible(offered_[i]);
@@ -362,27 +385,32 @@ void ToolStrip::show() {
   eq_->setQuiet(!eq);
   static_->setOn(!settings_.dynamic), dynamic_->setOn(settings_.dynamic);
   static_->setVisible(eq && dynamicOffered_), dynamic_->setVisible(eq && dynamicOffered_);
-  cut_->setOn(!settings_.boost), boost_->setOn(settings_.boost);
+  cut_->setOn(!erase && !settings_.boost), boost_->setOn(!erase && settings_.boost), erase_->setOn(erase);
+  strengthName_->setText(perPass_ && !erase ? kPerPass : "Strength");
   strength_->setValue(settings_.strength), strengthBox_->setValue(settings_.strength);
   if (passDb(pass_->value()) != settings_.strength) pass_->setValue(passAt(settings_.strength));
   width_->setValue(settings_.width);
   size_->setValue(settings_.size);
   softness_->setValue(100.0 * settings_.softness);
   threshold_->setValue(settings_.threshold);
+  rub_->setValue(100.0 * settings_.rub), rubBox_->setValue(100.0 * settings_.rub);
   char text[32];
-  std::snprintf(text, sizeof text, "%s%.1f dB", settings_.boost ? "+" : "\xE2\x88\x92", settings_.strength);
+  if (erase) std::snprintf(text, sizeof text, "%.0f %%", 100.0 * settings_.rub);
+  else std::snprintf(text, sizeof text, "%s%.1f dB", settings_.boost ? "+" : "\xE2\x88\x92", settings_.strength);
   if (strengthText_->text() != text) strengthText_->setText(text);
   for (Widget* w : {static_cast<Widget*>(cut_), static_cast<Widget*>(boost_), static_cast<Widget*>(strength_), static_cast<Widget*>(strengthBox_),
                     static_cast<Widget*>(strengthName_), static_cast<Widget*>(strengthText_)})
     w->setVisible(eq);
-  strength_->setVisible(eq && !perPass_), pass_->setVisible(eq && perPass_);
+  strength_->setVisible(eq && !perPass_ && !erase), pass_->setVisible(eq && perPass_ && !erase), strengthBox_->setVisible(eq && !erase);
+  erase_->setVisible(brush), rub_->setVisible(erase), rubBox_->setVisible(erase);
   for (Widget* w : {static_cast<Widget*>(cut_), static_cast<Widget*>(boost_), static_cast<Widget*>(strength_), static_cast<Widget*>(pass_), static_cast<Widget*>(strengthBox_), static_cast<Widget*>(static_),
                     static_cast<Widget*>(dynamic_)})
     w->setEnabled(hasGain_);
+  if (erase) static_->setEnabled(false), dynamic_->setEnabled(false);  // (it takes both)
   widthName_->setVisible(line), width_->setVisible(line);
   sizeName_->setVisible(brush), size_->setVisible(brush);
   softnessName_->setVisible(brush), softness_->setVisible(brush);
-  const bool listening = eq && dynamicOffered_ && settings_.dynamic && hasGain_;
+  const bool listening = eq && dynamicOffered_ && settings_.dynamic && hasGain_ && !erase;
   for (Widget* w : {static_cast<Widget*>(thresholdName_), static_cast<Widget*>(thresholdShort_), static_cast<Widget*>(threshold_), static_cast<Widget*>(listensTo_)}) w->setVisible(listening);
   threshold_->setEnabled(answers_), listensTo_->setEnabled(listens_);
   findBrush_->setOn(!find_.region), findRegion_->setOn(find_.region);
@@ -451,19 +479,24 @@ void ToolStrip::arrange(LayoutPass& pass) {
   put(*static_, w.mode[0], 1.0f);
   put(*dynamic_, w.mode[1], w.gap);
   put(*cut_, w.side[0], 1.0f);
-  put(*boost_, w.side[1], w.gap);
+  put(*boost_, w.side[1], erase_->visible() ? 1.0f : w.gap);
+  put(*erase_, w.side[2], w.gap);
+  Fader& slider = erasing() ? *rub_ : perPass_ ? *pass_ : *strength_;
   if (fit.named) {
-    none(*strengthBox_);
+    none(*strengthBox_), none(*rubBox_);
     put(*strengthName_, kStrengthName, 2.0f);
-    put(perPass_ ? *pass_ : *strength_, kSlider, 6.0f);
-    none(perPass_ ? *strength_ : *pass_);
+    for (Fader* f : {strength_, pass_, rub_})
+      if (f != &slider) none(*f);
+    put(slider, kSlider, 6.0f);
     put(*strengthText_, kDb, w.gap);
     put(*widthName_, kWidthName, 2.0f);
   } else {
-    for (Widget* c : {static_cast<Widget*>(strengthName_), static_cast<Widget*>(strength_), static_cast<Widget*>(pass_), static_cast<Widget*>(strengthText_), static_cast<Widget*>(widthName_),
+    for (Widget* c : {static_cast<Widget*>(strengthName_), static_cast<Widget*>(strength_), static_cast<Widget*>(pass_), static_cast<Widget*>(rub_), static_cast<Widget*>(strengthText_), static_cast<Widget*>(widthName_),
                       static_cast<Widget*>(sizeName_), static_cast<Widget*>(softnessName_)})
       none(*c);
-    put(*strengthBox_, w.strength, w.gap);
+    DragBox& box = erasing() ? *rubBox_ : *strengthBox_;
+    none(erasing() ? *strengthBox_ : *rubBox_);
+    put(box, w.strength, w.gap);
   }
   put(*width_, w.width, w.gap);
   if (fit.named) put(*sizeName_, kSizeName, 2.0f);

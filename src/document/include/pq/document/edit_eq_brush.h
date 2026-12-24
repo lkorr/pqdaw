@@ -153,6 +153,8 @@ private:
   std::optional<BrushFitJob> job_;
   std::optional<BrushFit> fit_;
 };
+// VS.41: of `those` alone (`much`: how much each of them matters) those that may be found anew; the eraser needs no more of them.
+StrokesUnder strokesUnder(const Project& p, const PaintEq& eq, const BrushMask& mask, std::span<const PaintedStroke> those, std::span<const double> much, bool dynamic, bool whole);
 // Whether there are any from `from` to `to` that it could become one with.
 bool strokesToAddTo(const Project& p, const PaintEq& eq, Ticks from, Ticks to, bool dynamic = false);
 
@@ -160,6 +162,24 @@ bool strokesToAddTo(const Project& p, const PaintEq& eq, Ticks from, Ticks to, b
 // more, and what to say when there is none. `dynamic`: a dynamic one (VS.11): it shares bands with its own kind only.
 uint32_t strokeRoom(const std::optional<PaintEq>& eq, Ticks from, Ticks to, bool dynamic = false, std::span<const PaintedStroke> gone = {});
 std::string noStrokeRoom(const std::optional<PaintEq>& eq, Ticks from, Ticks to, bool dynamic = false);
+
+// VS.41: what an eraser makes of the strokes of an EQ (eq_eraser.h).
+struct GainAnew {  // of a stroke's gain lane: these points from `from` to `to`
+  DeviceId band;
+  Ticks from = 0, to = 0;
+  std::vector<Breakpoint> gain;
+};
+struct StrokesErased {
+  struct Again {
+    BrushFit fit;
+    StrokesUnder under;
+    bool dynamic = false;
+  };
+  std::vector<GainAnew> less;
+  std::vector<Again> again;  // … and those that were found anew
+  Ticks from = 0, to = 0;    // where the eraser was
+  bool empty() const noexcept { return less.empty() && again.empty(); }
+};
 
 namespace ops {
 
@@ -184,6 +204,9 @@ EditResult setStrokeDb(const Project& p, IdSource& ids, const PaintTarget& targe
 EditResult setStrokeThreshold(const Project& p, IdSource& ids, const PaintTarget& target, const PaintedStroke& s, std::span<const double> thresholds);
 // Its gains are 0 dB again; a band of the brush's without any stroke left is removed (it would cost CPU for nothing).
 EditResult deleteStroke(const Project& p, IdSource& ids, const PaintTarget& target, const PaintedStroke& s);
+// VS.41: `what` was worked out for the same `p`. As one undo step, however many bands it is; those without any stroke left are removed, and of the
+// others the points on Frequency, Q and Threshold that are far from any stroke now. Empty when `what` is.
+EditResult eraseStrokes(const Project& p, IdSource& ids, const PaintTarget& target, const StrokesErased& what);
 
 }  // namespace ops
 }  // namespace pq::doc

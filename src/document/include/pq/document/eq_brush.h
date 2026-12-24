@@ -68,6 +68,7 @@ struct EqBrush {
   double softness = 1.0;     // 0 … 1: how much of the radius is fall-off
   double db = -1.0;          // what one pass gives at its centre: negative cuts, positive boosts; within ±24
   double back = 0.25;        // how far it may go back, in radii, and come again without adding: a hand that trembles does
+  bool area = false;         // VS.41, the eraser (eq_eraser.h): over frequency it falls off to its rim as over time. (Else as a bell, which has skirts.)
   double halfWidthOct() const noexcept;  // from the centre to half of the dB, as the bell can be (Q 0.1 … 40)
   double q() const noexcept;
   double ramp() const noexcept;          // how much of radiusTicks is fall-off (never none: a gain that jumps clicks)
@@ -228,6 +229,7 @@ struct BrushFitOptions {
   BrushWindow window;     // over others: from where to where (StrokesUnder::window); none: brushWindow(mask)
   bool dynamic = false;   // the stroke is (THE CEILING: what is beside it counts otherwise)
   int quick = 0;          // 1: good enough, at once; 2 and 4: twice, four times as coarse, where several can't wait
+  double erase = 0.0;     // VS.41: the mask is an eraser's of this strength (eq_eraser.h): wanted is what it leaves of what it is fitted over
 };
 // The fit a little at a time, for the UI thread. How the work is cut up makes no difference to the result. The mask outlives
 // this and stays as it is.

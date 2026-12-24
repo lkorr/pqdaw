@@ -1497,6 +1497,16 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   (`strongest`). A fit whose bells cannot give way enough, as it lost a cut that held others down, is not taken: on top a stroke always can.
   What is there already stays as it is: a stroke that somebody turned up by hand can be beyond it, and boosts can come out
   from under a cut that is taken away; what is painted there then adds nothing. The user's own bands do not count.
+- **The eraser (VS.41: `pq/document/eq_eraser.h`; `EqBrushTool` "Erase")**: the brush's third kind beside Cut and Boost. Its mask is the
+  brush's too, but counts passes and has a rim over frequency as over time (`EqBrush::area`); a pass takes the strip's strength of what is
+  there. Wanted is, bell by bell, what `eraseBell` leaves: skirts go with the middle they belong to, so that a stroke is gone when its middle
+  was gone over, and one an octave away is not touched. `EraseJob` first takes it out of the gain lanes alone, for every stroke of the EQ
+  (static, dynamic, by hand, endless): frequency, Q and every point outside stay. Where one could hear that this is not what is wanted (a
+  hole in a wide bell, its upper half), those strokes, and only if they are as painted, are found anew by the brush's own fit
+  (`BrushFitOptions::erase`), with one band more at the most and if what is gained is worth the points. `ops::eraseStrokes` writes all of it as one step, removes bands without strokes and the
+  frequency, Q and threshold points that lie far from any stroke. The EQ's lines and filters are not touched; a click, not a drag, removes
+  the one line or stroke that is lit under it: what was not lit at the press (a page was turned under a pointer that stands still) is
+  only dabbed at. Before it is in the document the picture and the marks show it (`ErasedGain`, `ErasedAt`).
 - **Behind a Track Delay (VS.15: `src/views/src/visualizer/lane_time.h`)**: the prints are where a track is *heard*, its lanes are
   at the ticks of its sound, and its Track Delay lies between them (`VisualizerSource::late`, seconds, from
   `ProjectLink::sourceDelay`). `LaneTime` goes there and back (`lane`, `heard`) through the tempo map. What the pointer paints,

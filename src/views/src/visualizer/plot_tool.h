@@ -147,6 +147,8 @@ public:
   virtual bool runsOn() const { return false; }
   // … is about where the pointer is, whatever way it came: FrameMoves.
   virtual bool placing() const { return false; }
+  // VS.41: the pointer is its own over what PrintPane::setEdges has too.
+  virtual bool foremost() const { return false; }
   // Set by the pane: how the picture shows what the lines and strokes leave in it (eq_marks.h). Off: only the one that is pointed at,
   // selected or held is seen, and that paint() shows.
   MarkLook marks = MarkLook::Off;

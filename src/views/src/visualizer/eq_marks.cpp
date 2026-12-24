@@ -17,6 +17,7 @@ namespace pq::views::visualizer {
 namespace {
 
 constexpr uint32_t kReadCells = 30, kColumnCells = 60;  // a group's rows at a tick; a column's texels
+constexpr uint32_t kErasedColumnCells = 40;              // what an eraser leaves at a tick
 constexpr double kFlatDb = 0.05;                        // (EqShape's)
 constexpr double kCutDb = -12.0;                        // what a kind without a gain counts as: a low cut, a notch
 constexpr float kLeast = 0.02f;                         // of its dB: less leaves no mark
@@ -205,9 +206,10 @@ float cloudOf(double share, double db) noexcept {
 
 // ---- which there are -------------------------------------------------------------------------------------------------------
 
-bool EqMarks::same(const Group& a, const Group& b) noexcept {
+bool EqMarks::same(const Group& a, const Group& b) noexcept { return a.erased == b.erased && a.steps == b.steps && sameBands(a, b); }
+bool EqMarks::sameBands(const Group& a, const Group& b) noexcept {
   if (a.span.from != b.span.from || a.span.to != b.span.to || a.db != b.db || a.source != b.source || a.still != b.still || a.dynamic != b.dynamic || a.most != b.most ||
-      a.growing != b.growing || a.steps != b.steps || !(a.time == b.time))
+      a.growing != b.growing || !(a.time == b.time))
     return false;
   if (a.eq == b.eq) return a.bands == b.bands;
   if (a.eq == nullptr || b.eq == nullptr || a.eq->sampleRate() != b.eq->sampleRate()) return false;
@@ -218,7 +220,7 @@ bool EqMarks::same(const Group& a, const Group& b) noexcept {
 
 TickSpan EqMarks::heard(const Group& g, const TickSpan& s) noexcept { return s.empty() ? s : TickSpan{g.time.heard(s.from), g.time.heard(s.to)}; }
 
-void EqMarks::add(const RowGainPtr& gain, const Layer& of, const What& what, std::vector<Group>& out) const {
+void EqMarks::add(const RowGainPtr& gain, const Layer& of, const What& what, const ErasedGain* erased, std::vector<Group>& out) const {
   if (const auto* brush = dynamic_cast<const BrushGain*>(gain.get()); brush != nullptr) {
     if (!what.growing) return;
     for (const BrushGain::Paint& p : brush->strokes()) {
@@ -245,6 +247,7 @@ void EqMarks::add(const RowGainPtr& gain, const Layer& of, const What& what, std
         if (eq.bands[i].id == part.band) g.bands.push_back(i), g.most.push_back(static_cast<float>(part.db)), g.dynamic = eq.bands[i].dynamic;
     g.span = {static_cast<double>(s.from), s.endless ? TickSpan::all().to : static_cast<double>(s.to)};
     g.db = static_cast<float>(s.db());
+    if (erased != nullptr && erased->acts().overlaps(g.span.from, g.span.to)) g.erased = erased->eraser().stroke, g.steps = erased->eraser().steps;
     if (std::fabs(g.db) >= kFlatDb) out.push_back(std::move(g));
   }
   if (!what.lines.valid() || eq.id != what.lines) return;
@@ -277,11 +280,13 @@ TickSpan EqMarks::set(std::vector<Layer> layers, const What& what) {
     const std::span<const RowGainPtr> parts = l.gain->parts().empty() ? std::span<const RowGainPtr>(&l.gain, 1) : l.gain->parts();
     // A stroke that is being moved: the EQ as it will be stands for the one that is there.
     const GainInstead* instead = nullptr;
+    const ErasedGain* erased = nullptr;
     for (const RowGainPtr& p : parts)
       if (const auto* i = dynamic_cast<const GainInstead*>(p.get()); i != nullptr) instead = i;
+      else if (const auto* e = dynamic_cast<const ErasedGain*>(p.get()); e != nullptr && e->is() != nullptr) erased = e;
     for (const RowGainPtr& p : parts)
-      if (instead == nullptr || instead->is() == nullptr || !p->pairs(*instead->is())) add(p, l, what, now);
-    if (instead != nullptr && instead->will() != nullptr) add(instead->will(), l, what, now);
+      if (instead == nullptr || instead->is() == nullptr || !p->pairs(*instead->is())) add(p, l, what, erased != nullptr && p->pairs(*erased->is()) ? erased : nullptr, now);
+    if (instead != nullptr && instead->will() != nullptr) add(instead->will(), l, what, nullptr, now);
   }
   // What is in both is not made again; of a stroke that grew only what was painted since.
   TickSpan out;
@@ -304,6 +309,15 @@ TickSpan EqMarks::set(std::vector<Layer> layers, const What& what) {
         continue;
       }
     }
+    // One that is being erased, more of it or no more: where the eraser was in between.
+    const auto was = std::find_if(groups_.begin(), groups_.end(), [&](const Group& o) { return (o.erased != nullptr || g.erased != nullptr) && !kept[static_cast<size_t>(&o - groups_.data())] && sameBands(o, g); });
+    if (was != groups_.end() && (was->erased == nullptr || g.erased == nullptr || was->erased == g.erased)) {
+      kept[static_cast<size_t>(was - groups_.begin())] = true;
+      const Group& e = g.erased != nullptr ? g : *was;
+      const size_t a = was->erased != nullptr ? was->steps : 0, b = g.erased != nullptr ? g.steps : 0;
+      for (size_t s = std::min(a, b); s < std::max(a, b); ++s) out = out | heard(g, e.erased->painted[s] & g.span);
+      continue;
+    }
     out = out | heard(g, g.span);
   }
   const auto level = [](const Group& g) { return g.still && !g.dynamic; };
@@ -315,6 +329,7 @@ TickSpan EqMarks::set(std::vector<Layer> layers, const What& what) {
   if (!sameLook)
     for (const Group& g : now) out = out | heard(g, g.span);
   groups_ = std::move(now);
+  for (std::optional<ErasedAt>& at : erasedAt_) at.reset();  // (the stroke it is of may be gone with them)
   layers_ = std::move(layers);
   what_ = what;
   dynamic_ = std::any_of(groups_.begin(), groups_.end(), [](const Group& g) { return g.dynamic; });
@@ -401,6 +416,19 @@ uint32_t EqMarks::read(const Group& g, double tick, float* rows, float most) con
     return 1;
   }
   const __m256 zero = _mm256_setzero_ps(), one = _mm256_set1_ps(most);
+  uint32_t cells = 0;
+  if (g.erased != nullptr)
+    if (const ErasedAt& at = erasedAt(*g.erased, tick, cells); at.any()) {
+      alignas(32) std::array<float, kRows> is, left;
+      std::fill_n(rows, kRows, 0.0f);
+      const __m256 share = _mm256_set1_ps(1.0f / g.db);
+      for (const uint32_t b : g.bands) {
+        at.of(g.eq->eq().bands[b], g.eq->sampleRate(), is.data(), left.data());
+        for (uint32_t r = 0; r < kRows; r += 8) _mm256_store_ps(rows + r, _mm256_fmadd_ps(share, _mm256_load_ps(left.data() + r), _mm256_load_ps(rows + r)));
+      }
+      for (uint32_t r = 0; r < kRows; r += 8) _mm256_store_ps(rows + r, _mm256_min_ps(one, _mm256_max_ps(zero, _mm256_load_ps(rows + r))));
+      return cells + 5 * kReadCells * static_cast<uint32_t>(g.bands.size());
+    }
   if (g.growing != nullptr) powerOf(g.growing->mask, tick, rows);
   else {
     std::fill_n(rows, kRows, 1.0f);
@@ -410,7 +438,15 @@ uint32_t EqMarks::read(const Group& g, double tick, float* rows, float most) con
   const __m256 per = _mm256_set1_ps(3.01029996f / (g.growing != nullptr ? std::fabs(g.db) : g.db)), least = _mm256_set1_ps(1e-12f);
   for (uint32_t r = 0; r < kRows; r += 8)
     _mm256_store_ps(rows + r, _mm256_min_ps(one, _mm256_max_ps(zero, _mm256_mul_ps(per, fastLog2(_mm256_max_ps(least, _mm256_load_ps(rows + r)))))));
-  return kReadCells * std::max(1u, static_cast<uint32_t>(g.bands.size()));
+  return cells + kReadCells * std::max(1u, static_cast<uint32_t>(g.bands.size()));
+}
+
+const ErasedAt& EqMarks::erasedAt(const GrowingStroke& eraser, double tick, uint32_t& cells) const {
+  for (const std::optional<ErasedAt>& at : erasedAt_)
+    if (at && at->is(eraser, tick)) return *at;
+  cells += kErasedColumnCells;
+  erasedLast_ ^= 1;
+  return erasedAt_[erasedLast_].emplace(eraser, tick);
 }
 
 uint32_t EqMarks::readStill() {
@@ -564,7 +600,7 @@ uint32_t EqMarks::over(double tick0, double tick1, uint32_t* texels, uint32_t* l
       continue;
     }
     if (g.rows.empty()) g.rows = AlignedBuffer<float>(kRows), g.edge = -1.0;
-    if (g.edge != from || g.growing != nullptr) cells += read(g, from, g.rows.data());
+    if (g.edge != from || g.growing != nullptr || g.erased != nullptr) cells += read(g, from, g.rows.data());
     cells += read(g, to, next);
     if (!std::exchange(laid, true)) std::fill_n(inks, kRows, 0.0f);
     // Shorter than a column or two: what it does between its ends.
@@ -671,7 +707,7 @@ std::vector<double> EqMarks::looks(const Group& g, double& from, double& to) con
   at.push_back(from), at.push_back(to);
   std::sort(at.begin(), at.end());
   at.erase(std::unique(at.begin(), at.end(), [](double a, double b) { return b - a < 1.0; }), at.end());
-  const double step = std::max(0.5 * kColumn, (to - from) / (g.growing != nullptr ? kGrowingLooks : kLooks));
+  const double step = std::max(0.5 * kColumn, (to - from) / (g.growing != nullptr || g.erased != nullptr ? kGrowingLooks : kLooks));
   std::vector<double> all;
   for (size_t i = 0; i < at.size(); ++i) {
     if (i > 0)

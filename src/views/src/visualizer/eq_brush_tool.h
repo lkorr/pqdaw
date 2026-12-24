@@ -7,6 +7,12 @@
 //   drag             paints with the strip's strength (Cut | Boost), size and softness. Each pass over a place adds that strength, within
 //                    a stroke and over strokes that are there (VS.16, eq_brush.h "the mask", edit_eq_brush.h OVER OTHERS). One undo step per
 //                    stroke, written after the button is let go
+//   Erase            (VS.41) beside Cut | Boost: the same brush takes away what was painted, whatever bands it is spread over (pq/document/
+//                    eq_eraser.h), with each pass the strip's strength of what is there; static and dynamic strokes, those with a sidechain or set
+//                    by hand too. Not the EQ's lines, nor its filters, however often it goes over them. A click takes what is lit under the
+//                    pointer as a whole: a line that is marked (kGrab), else the stroke; the box there says so. Where the picture has gone on
+//                    since, under a pointer that stands still, nothing is lit, and a click erases what is under the brush, as any press.
+//                    A stroke is selected (Ctrl) with the eraser in hand: it is still in hand after it
 //   wheel            the brush's size; Alt + drag: size (sideways) and softness (upwards)
 //   Ctrl held        the strokes that are there (or setSelecting): click selects one, drag moves it (Shift: only along one
 //                    axis); the strip's strength is then all of that one's dB, and it and Cut | Boost change it. With none selected
@@ -19,7 +25,7 @@
 //                    still. Where the song jumps under it the brush is lifted: nothing is painted between the two places
 //   Esc              the stroke or the move in progress: as if it had not begun; else nothing is selected any more
 //
-// Drawn: a ring as large as the brush and, inside, where it is half as strong; the paint as a tint (also where no sound was
+// Drawn: a ring as large as the brush (blue, amber, the eraser's white) and, inside, where it is half as strong; the paint as a tint (also where no sound was
 // printed yet), blue where it takes away and amber where it adds. Of the strokes that are there only the one that is pointed at,
 // selected or moved has its tint and a line along its middle (or an edge: held()); with `middles` every one has that line.
 // VS.15: behind a Track Delay the picture has the sound later than the lanes that act on it. Here every tick is a lane's; the map
@@ -43,6 +49,8 @@
 //                           kFinishMs is found quickly instead (doc::BrushFitOptions::quick: a scribble's bells some dB further off)
 //   another gesture         (a knob held, in the store) begins after them; one that was there before is not mixed with them:
 //                           they wait for its end
+//   the eraser              what waits when it is put down is finished first, as it erases what is there; so is what it left when the next
+//                           stroke is begun (doc::EraseJob: some ms, at the most as long as a stroke)
 // Undo and edits are the document store's doing, wherever they come from (doc::LateEdits).
 //
 // UI thread.
@@ -59,6 +67,7 @@
 #include "eq_brush_gain.h"
 #include "plot_tool.h"
 #include "pq/document/edit_eq_brush.h"
+#include "pq/document/eq_eraser.h"
 #include "pq/document/paint_eq.h"
 #include "pq/views/view_context.h"
 #include "tool_strip.h"
@@ -67,7 +76,8 @@ namespace pq::views::visualizer {
 
 class EqBrushTool final : public PlotTool, private doc::LateEdits {
 public:
-  static constexpr float kSlop = 4.0f;             // logical px a press on a stroke moves before it is a drag
+  static constexpr float kSlop = 4.0f;             // logical px a press on a stroke, or the eraser's, moves before it is a drag
+  static constexpr float kGrab = 6.0f;             // … around a line within which the eraser's click means it
   static constexpr double kSizePerNotch = 0.25;    // octaves of the size itself: four notches double it
   static constexpr double kSoftPerPx = 1.0 / 120.0;  // Alt + drag
   static constexpr double kLeap = 0.25;            // paintTo: on by this much of the picture (back: by EqBrush::back)
@@ -133,12 +143,14 @@ public:
   void paint(ui::PaintContext& ctx, const PlotMap& map) override;
   void lines(const PlotMap& map, const std::function<void(const Line&)>& draw) const override;
   void told(ui::Vec2 p, const PlotMap& map, std::vector<std::string>& lines) const override;
+  Word says(ui::Vec2 p, const PlotMap& map) const override;
   std::optional<float> tells(const PlotMap& map) const override {
     return state_ == State::Painting ? std::optional(static_cast<float>(strip_.settings().size) * map.scale) : std::nullopt;
   }
   void held(const std::function<void(const Held&)>& f) const override;
   bool sizing() const override { return state_ == State::Sizing; }
   bool leaps() const override { return state_ == State::Painting; }
+  bool foremost() const override { return erasing(); }
   bool timing() const override { return state_ == State::Painting || state_ == State::Pressed || state_ == State::Moving; }
   ui::Cursor cursorAt(ui::Vec2 p, const PlotMap& map) const override;
   std::shared_ptr<const RowGain> preview() const override { return preview_; }
@@ -157,6 +169,7 @@ private:
     double cell = 8.0;
     doc::PaintTarget target;
     std::optional<doc::StrokeFitJob> job;  // none yet: those before it are not in the document
+    std::optional<doc::EraseJob> erase;    // VS.41: … or that, of an eraser
     bool found = false;
     uint64_t place = 0;                    // VS.32: DocumentStore::nextPlace, when it was let go
     doc::Snapshot in;                      // … and in which document
@@ -169,6 +182,27 @@ private:
     return out;
   }
   doc::EqBrush brushAt(const PlotMap& map) const noexcept;
+  bool erasing() const noexcept { return target_.track.valid() && (strip_.settings().erase || rubs_) && !selecting(); }
+  // The line a click of the eraser means: none, unless they are marked.
+  const doc::PaintBand* lineUnder(ui::Vec2 p, const PlotMap& map) const noexcept;
+  // What a click of the eraser there would take as a whole, one of the two or none: only what is lit already.
+  struct Lit {
+    const doc::PaintBand* line = nullptr;
+    const doc::PaintedStroke* stroke = nullptr;
+  };
+  Lit litAt(ui::Vec2 p, const PlotMap& map) const noexcept;
+  bool clicked();
+  // The eraser that is in hand or waits on this track.
+  const GrowingStroke* eraser() const noexcept;
+  ui::Rgba ringColour() const noexcept;
+  // Where it is half as strong, of its radius. (An eraser's edge is half as wide: doc::eraserBrush.)
+  float innerRing() const noexcept { return 1.0f - (erasing() ? 0.25f : 0.5f) * static_cast<float>(strip_.settings().softness); }
+  std::optional<float> overLineAt(const PlotMap& map) const noexcept {
+    if (overLine_.valid() && eq_)
+      for (const doc::PaintBand& b : eq_->bands)
+        if (b.id == overLine_) return map.yOfHz(static_cast<float>(b.frequency.at(0.0)));
+    return std::nullopt;
+  }
   const doc::PaintedStroke* strokeUnder(ui::Vec2 p, const PlotMap& map) const noexcept;
   void paintTo(const ui::PointerEvent& e, const PlotMap& map);
   void finishPaint();
@@ -194,9 +228,10 @@ private:
   bool dispatch(const doc::ops::EditResult& r, const char* label, uint64_t late = 0);  // `late`: a stroke's place
   void remove(doc::PaintedStroke s);
   // doc::LateEdits: the strokes that wait
-  static constexpr const char* kLabel = "EQ Brush";
+  static constexpr const char *kLabel = "EQ Brush", *kEraser = "EQ Eraser";
+  const char* labelOf(const Waiting& w) const noexcept { return w.stroke->erases > 0.0 ? kEraser : kLabel; }
   size_t late() const noexcept override { return waiting_.size(); }
-  std::string_view lateLabel() const noexcept override { return kLabel; }
+  std::string_view lateLabel() const noexcept override { return waiting_.empty() ? kLabel : labelOf(waiting_.back()); }
   uint64_t latePlace() const noexcept override { return waiting_.back().place; }
   void finishLate() override { finish(); }
   void dropLate() override;
@@ -218,6 +253,7 @@ private:
   std::optional<doc::PaintedStroke> selected_, hover_;
   PaintSettings mine_ = first(), lines_;  // the strip's, while the tool is in hand and while it is not
   std::optional<double> pass_;            // while a stroke is selected: the strength of a pass
+  bool rubs_ = false;                     // … and the eraser is what is in hand (the strip is the stroke's)
   bool selecting_ = false, ctrl_ = false;
 
   State state_ = State::Idle;
@@ -232,8 +268,13 @@ private:
   double heldTick_ = 0.0, heldHz_ = 0.0;   // … over what, the tick as heard …
   bool came_ = false;                      // … and it is painting from there on
   bool gone_ = false;                      // … the pointer has been where there is nothing to paint since (leave)
+  bool swept_ = false;                     // … it went further than a click
   double wentBack_ = 0.0;                  // … how far the picture has gone back under it since it last went on
   std::vector<Waiting> waiting_;           // in the order they were painted
+  std::shared_ptr<const EqShape> erased_;  // VS.41: the EQ an eraser is over
+  doc::DeviceId overLine_;                 // … the line that is lit: its click would take it
+  doc::DeviceId clickLine_;                // … what was lit under it when it was put down: that line …
+  std::optional<doc::PaintedStroke> clickStroke_;  // … or that stroke
   struct Left {
     doc::PaintEq eq;
     Rests rest;

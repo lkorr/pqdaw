@@ -536,8 +536,10 @@ bool PrintPane::toolPointer(const PointerEvent& e, const PlotMap& map, bool turn
     }
     return took || e.type != PointerType::Wheel;  // (a wheel the tool leaves zooms and scrolls under its gesture)
   }
+  const bool foremost = tool_ != nullptr && tool_->foremost();
+  if (foremost && edges_ != nullptr) edges_->leave();
   for (PlotTool* t : {edges_, tool_, highlight_}) {
-    if (t == nullptr || (turned && t == edges_) || (t == highlight_ && (turned ? turn_->hand() != t : tool_ != nullptr)) || !t->pointer(e, map)) continue;
+    if (t == nullptr || (t == edges_ && (turned || foremost)) || (t == highlight_ && (turned ? turn_->hand() != t : tool_ != nullptr)) || !t->pointer(e, map)) continue;
     if (e.type == PointerType::Move && t == edges_)
       for (PlotTool* o : {tool_, highlight_})
         if (o != nullptr) o->leave();
@@ -555,7 +557,7 @@ bool PrintPane::toolPointer(const PointerEvent& e, const PlotMap& map, bool turn
 
 Cursor PrintPane::toolCursor(Vec2 at, Cursor none) const {
   const PlotMap map = plotMap();
-  if (edges_ != nullptr && holder_ == nullptr && !turn_->on())
+  if (edges_ != nullptr && holder_ == nullptr && !turn_->on() && !(tool_ != nullptr && tool_->foremost()))
     if (const Cursor c = edges_->cursorAt(at, map); c != Cursor::Arrow) return c;
   const PlotTool* t = toolAt();
   return t != nullptr ? t->cursorAt(at, map) : none;
@@ -731,7 +733,8 @@ bool PrintPane::onKey(const KeyEvent& e) {
     there.type = PointerType::Move;
     there.pos = *pointer_;
     there.mods = static_cast<Mods>(e.down ? e.mods | mod::kCtrl : e.mods & ~mod::kCtrl);
-    if (toolPointer(there, plotMap())) pointer_.reset(), readPointer();
+    if (toolPointer(there, plotMap())) pointer_.reset();
+    readPointer();  // (what a click would do is another thing with it)
   }
   if (!e.down || (e.mods & mod::kChordMask) != mod::kNone) return false;
   const IRect r = plot_->rect();

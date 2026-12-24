@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <utility>
@@ -269,6 +270,11 @@ std::optional<BrushUnder> goesOn(const Project& p, const PaintBand& b, const Bru
 }
 
 
+// A band's part of `s` can be found anew by a fit of `mask`.
+bool mayFit(const Project& p, const PaintBand& b, const BrushMask& mask, const PaintedStroke& s, bool dynamic) {
+  return joins(b, dynamic) && brushFollows(mask, bellOf(b, s.from, s.to)) && asPainted(p, b, s.from, s.to);
+}
+
 // What the new stroke lies over and may become one with: those with the most in common first.
 struct Over {
   double much = 0.0;
@@ -280,10 +286,7 @@ std::vector<Over> liesOver(const Project& p, const PaintEq& eq, const BrushMask&
   for (PaintedStroke& s : paintedStrokes(eq)) {
     if (s.endless || s.to <= mine.from || s.from >= mine.to) continue;
     // (Each band by itself: one that was set by hand and one that lies on it, from the same tick to the same, are one stroke to look at.)
-    std::erase_if(s.parts, [&](const PaintedStroke::Part& part) {
-      const PaintBand& b = *bandOf(eq, part.band);
-      return !joins(b, dynamic) || !brushFollows(mask, bellOf(b, s.from, s.to)) || !asPainted(p, b, s.from, s.to);
-    });
+    std::erase_if(s.parts, [&](const PaintedStroke::Part& part) { return !mayFit(p, *bandOf(eq, part.band), mask, s, dynamic); });
     if (s.parts.empty()) continue;
     if (const double much = together(eq, s, mask); much > 0.0) out.push_back({much, std::move(s)});
   }
@@ -371,6 +374,16 @@ bool strokesToAddTo(const Project& p, const PaintEq& eq, Ticks from, Ticks to, b
 
 StrokesUnder strokesUnder(const Project& p, const PaintEq& eq, const BrushMask& mask, bool dynamic, bool whole) {
   return mask.empty() ? StrokesUnder{} : pick(p, eq, mask, whole, liesOver(p, eq, mask, dynamic), nullptr);
+}
+StrokesUnder strokesUnder(const Project& p, const PaintEq& eq, const BrushMask& mask, std::span<const PaintedStroke> those, std::span<const double> much, bool dynamic, bool whole) {
+  std::vector<Over> all;
+  for (size_t i = 0; i < those.size(); ++i) {
+    Over o{much[i], those[i]};
+    std::erase_if(o.s.parts, [&](const PaintedStroke::Part& part) { return !mayFit(p, *bandOf(eq, part.band), mask, o.s, dynamic); });
+    if (!o.s.endless && !o.s.parts.empty()) all.push_back(std::move(o));
+  }
+  std::stable_sort(all.begin(), all.end(), [](const Over& a, const Over& b) { return a.much > b.much; });
+  return mask.empty() || all.empty() ? StrokesUnder{} : pick(p, eq, mask, whole, std::move(all), nullptr);
 }
 
 StrokeFitJob::StrokeFitJob(const Project& p, const std::optional<PaintEq>& eq, const BrushMask& mask, bool dynamic, BrushRest rest, int quick)
@@ -485,24 +498,26 @@ Result<std::vector<Breakpoint>> cut(const PaintParam& param, Ticks from, Ticks t
   return pts;
 }
 
-// `points` in place of the gain lane's [from, to]; endless: of everything from `from` on. (Not drawAutomation: it keeps every
-// point on the last tick, and a stroke cut off by a clip's end has its old gain there.)
-Status rewriteGain(Steps& k, IdSource& ids, TrackId track, LaneId lane, Ticks from, Ticks to, bool endless, std::vector<Breakpoint> points) {
-  const Track* t = findTrackPtr(k.doc(), track);
-  const AutomationLane* l = t != nullptr ? findLane(*t, lane) : nullptr;
-  if (l == nullptr) return notFound("lane not found");
-  const uint32_t firstNew = ids.peek();
-  Points all = envBefore(l->points, from, ids, true);
+// `points` in place of a lane's [from, to]; endless: of everything from `from` on. (Not drawAutomation: it keeps every
+// point on the last tick, and a stroke cut off by a clip's end has its old gain there.) `firstNew`: simplify().
+Points rewritten(const Points& lane, Ticks from, Ticks to, bool endless, std::vector<Breakpoint> points, IdSource& ids, uint32_t firstNew) {
+  Points all = envBefore(lane, from, ids, true);
   for (Breakpoint& b : points) b.id = ids.breakpoint();
   append(all, points);
   if (!endless) {
-    Points rest = envFrom(l->points, to, ids);
+    Points rest = envFrom(lane, to, ids);
     while (rest.size() > 1 && rest[1].tick == to) rest.erase(rest.begin());
     append(all, rest);
   }
   simplify(all, firstNew, ids);
+  return all;
+}
+Status rewriteGain(Steps& k, IdSource& ids, TrackId track, LaneId lane, Ticks from, Ticks to, bool endless, std::vector<Breakpoint> points) {
+  const Track* t = findTrackPtr(k.doc(), track);
+  const AutomationLane* l = t != nullptr ? findLane(*t, lane) : nullptr;
+  if (l == nullptr) return notFound("lane not found");
   Batch b;
-  emitLaneDiff(b, track, *l, std::move(all));
+  emitLaneDiff(b, track, *l, rewritten(l->points, from, to, endless, std::move(points), ids, ids.peek()));
   return k.addAll(b.commands);
 }
 
@@ -656,6 +671,45 @@ Status sweep(Steps& k, IdSource& ids, const PaintTarget& target, std::span<const
   return ok();
 }
 
+// VS.41: where a band's gain is 0 dB nothing is heard, so of the lanes that say where it stands the points there that are far from both strokes
+// beside it go. They stand still in between: a way from one to the other would be worked out for nothing. (Only where `from` … `to` is.)
+Status tidy(Steps& k, IdSource& ids, const PaintTarget& target, std::span<const DeviceId> bands, Ticks from, Ticks to) {
+  const std::optional<PaintEq> eq = paintEq(k.doc(), target);
+  Batch out;
+  for (const DeviceId id : bands) {
+    const PaintBand* b = eq ? bandOf(*eq, id) : nullptr;
+    const std::vector<Stretch> all = b != nullptr ? stretches(*b) : std::vector<Stretch>{};
+    if (all.empty()) continue;
+    for (const PaintParam* p : {&b->frequency, &b->q, &b->threshold}) {
+      if (!p->lane || (p == &b->threshold && !b->dynamic)) continue;
+      const uint32_t firstNew = ids.peek();
+      Points now = p->lane->points;
+      bool other = false;
+      for (size_t i = 0; i <= all.size(); ++i) {
+        const bool first = i == 0, last = i == all.size();
+        if (!first && all[i - 1].endless) break;
+        const Ticks a = first ? 0 : all[i - 1].to, z = last ? std::numeric_limits<Ticks>::max() : all[i].from;
+        if (a >= to || z <= from) continue;
+        const Ticks lead = first || last ? kBrushLead : std::min(kBrushLead, (z - a) / 2), x = first ? 0 : a + lead, y = last ? z : z - lead;
+        if (y <= x) continue;
+        const auto lo = first ? now.begin() : std::upper_bound(now.begin(), now.end(), x, [](Ticks t, const Breakpoint& q) { return t < q.tick; });
+        const auto hi = last ? now.end() : std::lower_bound(lo, now.end(), y, [](const Breakpoint& q, Ticks t) { return q.tick < t; });
+        const auto at = [&](Ticks t) { return static_cast<float>(p->positionAt(static_cast<double>(t))); };  // (what is written keeps the ends)
+        const float v = first ? at(y) : at(x), w = last ? v : at(y);
+        // (With one point there at the most, and that where the lane stands anyway, it is as it should be.)
+        if (v == w && hi - lo <= 1 && std::all_of(lo, hi, [&](const Breakpoint& q) { return q.value == v; })) continue;
+        std::vector<Breakpoint> still{{x, v, 0.0f, {}}};
+        if (!last) still.push_back({y, v, 0.0f, {}});
+        if (w != v) still.push_back({y, w, 0.0f, {}});
+        now = rewritten(now, x, last ? x : y, last, std::move(still), ids, firstNew);
+        other = true;
+      }
+      if (other) emitLaneDiff(out, target.track, *p->lane, std::move(now));
+    }
+  }
+  return k.addAll(out.commands);
+}
+
 // Which strokes of its bands are as painted now: those that were, and what this edit wrote if that is (`painted`: it is a stroke of
 // the brush, or changes one that was as painted). `p`: before it.
 Status mark(Steps& k, const Project& p, const PaintTarget& target, bool painted) {
@@ -674,7 +728,7 @@ Status mark(Steps& k, const Project& p, const PaintTarget& target, bool painted)
     for (const Stretch& s : stretches(b)) {
       if (s.endless) continue;
       std::string m = markOf(b, s.from, s.to);
-      const bool others = std::any_of(before.begin(), before.end(), [&](const Stretch& o) { return o.from == s.from && o.to == s.to && !pq::doc::asPainted(dWas, *old, o.from, o.to); });
+      const bool others = std::any_of(before.begin(), before.end(), [&](const Stretch& o) { return o.from < s.to && o.to > s.from && !pq::doc::asPainted(dWas, *old, o.from, o.to); });
       if (d.setting(m) != nullptr || (painted && !others)) now.push_back(std::move(m));
     }
     for (const DeviceValue& v : d.settings)
@@ -964,6 +1018,45 @@ EditResult deleteStroke(const Project& p, IdSource& ids, const PaintTarget& targ
   PQ_DOC_TRY(sweep(k, ids, target, s->parts));
   PQ_DOC_TRY(mark(k, p, target, false));
   return finish(k, "Delete EQ Stroke", {});
+}
+
+EditResult eraseStrokes(const Project& p, IdSource& ids, const PaintTarget& target, const StrokesErased& what) {
+  PQ_DOC_TRY(editable(p, target));
+  Steps k(p);
+  std::vector<DeviceId> bands;
+  if (!what.less.empty()) {
+    // (Each lane once, and all of them at once: it may be all bands of the EQ.)
+    const std::optional<PaintEq> eq = paintEq(p, target);
+    std::vector<PaintedStroke::Part> had;
+    Batch gains;
+    for (const GainAnew& g : what.less) {
+      if (std::find(bands.begin(), bands.end(), g.band) != bands.end()) continue;
+      const PaintBand* b = eq ? bandOf(*eq, g.band) : nullptr;
+      if (b == nullptr || !b->gain.lane) return notFound("the stroke is gone");
+      const uint32_t firstNew = ids.peek();
+      Points now = b->gain.lane->points;
+      for (const GainAnew& o : what.less)
+        if (o.band == g.band) now = rewritten(now, o.from, o.to, false, o.gain, ids, firstNew);
+      // (Where the new piece begins and ends the lane has the same place already.)
+      for (size_t i = now.size(); --i > 0;)
+        if (now[i].tick == now[i - 1].tick && std::fabs(now[i].value - now[i - 1].value) < 1e-5f) now.erase(now.begin() + static_cast<std::ptrdiff_t>(i) - 1);
+      emitLaneDiff(gains, target.track, *b->gain.lane, std::move(now));
+      bands.push_back(g.band), had.push_back({g.band});
+    }
+    PQ_DOC_TRY(k.addAll(gains.commands));
+    PQ_DOC_TRY(sweep(k, ids, target, had));
+    PQ_DOC_TRY(mark(k, p, target, true));
+  }
+  for (const StrokesErased::Again& a : what.again) {
+    const EditResult made = paintStroke(k.doc(), ids, target, a.fit, std::vector<double>(a.dynamic ? a.fit.tracks.size() : 0, kBandThresholdDb), a.under);
+    PQ_DOC_TRY(k.add(made));
+    for (const BrushUnder& u : a.under.bells) bands.push_back(u.band);
+    if (!made->devices.empty()) bands.insert(bands.end(), made->devices.begin() + 1, made->devices.end());
+  }
+  std::sort(bands.begin(), bands.end(), [](DeviceId a, DeviceId b) { return a.value < b.value; });
+  bands.erase(std::unique(bands.begin(), bands.end()), bands.end());
+  PQ_DOC_TRY(tidy(k, ids, target, bands, what.from, what.to));
+  return finish(k, "Erase EQ Strokes", {});
 }
 
 }  // namespace ops

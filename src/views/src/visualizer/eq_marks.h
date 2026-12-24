@@ -36,10 +36,12 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
 #include "band_motion.h"
+#include "eq_brush_gain.h"
 #include "eq_outline.h"
 #include "lane_time.h"
 #include "pq/core/aligned_buffer.h"
@@ -59,9 +61,6 @@ inline constexpr float kMarkOnLand = 2.0f;  // … how wide on the land: most of
 
 // How much of a cloud there is at a place (0 … 1) where `share` of the `db` (> 0) of its strongest one are.
 float cloudOf(double share, double db) noexcept;
-
-class EqShape;
-struct GrowingStroke;
 
 class EqMarks {
 public:
@@ -126,7 +125,8 @@ private:
     std::vector<uint32_t> bands;          // in eq's
     std::vector<float> most;              // the most each of them does, dB
     std::shared_ptr<const GrowingStroke> growing;  // instead
-    size_t steps = 0;
+    std::shared_ptr<const GrowingStroke> erased;   // VS.41: … or an eraser that is over them, and not in the document yet
+    size_t steps = 0;                     // of either
     LaneTime time;
     TickSpan span;                        // of the lanes, as every tick here
     float db = 0.0f;                      // the most it does
@@ -146,9 +146,11 @@ private:
     bool dynamic = false, traced = false;
   };
   static bool same(const Group& a, const Group& b) noexcept;
+  static bool sameBands(const Group& a, const Group& b) noexcept;  // … but for what an eraser did to them
   static TickSpan heard(const Group& g, const TickSpan& s) noexcept;  // … in the picture
-  void add(const RowGainPtr& gain, const Layer& of, const What& what, std::vector<Group>& out) const;
+  void add(const RowGainPtr& gain, const Layer& of, const What& what, const ErasedGain* erased, std::vector<Group>& out) const;
   uint32_t read(const Group& g, double tick, float* rows, float most = 1.0f) const;  // cells
+  const ErasedAt& erasedAt(const GrowingStroke& eraser, double tick, uint32_t& cells) const;
   uint32_t readStill();                                     // still_ …
   MarkLook lookOf(const Group& g) const noexcept { return what_.look == MarkLook::Off && g.growing != nullptr ? MarkLook::Cloud : what_.look; }
   uint32_t cloud(double tick0, double tick1, uint32_t* texels, uint32_t* layer, bool& laid);
@@ -174,6 +176,9 @@ private:
   std::vector<Hills> hills_;
   AlignedBuffer<float> sheet_;   // a column of the same; and rows at its end and in its middle
   std::vector<float> across_;
+  // VS.41: what an eraser leaves is the same for every stroke at a tick, and a column begins where the one before it ends: the last two of them.
+  mutable std::array<std::optional<ErasedAt>, 2> erasedAt_;
+  mutable size_t erasedLast_ = 0;
   OutlinePath cut_;
 };
 

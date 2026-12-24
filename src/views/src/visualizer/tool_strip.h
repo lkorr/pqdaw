@@ -4,7 +4,7 @@
 //
 //   [Find] [EQ Line] [EQ Brush]  [■ Drums EQ  ≈ ▾]                                   (the window's: EQ Marks, Flat | 3D | Front)
 //   ( Static | Dynamic )  ( Cut | Boost )  Strength ─●── −12.0 dB  Width 0.50 oct
-//                                                                                                  Size 40 px  Softness 100 %
+//                         ( Cut | Boost | Erase )                                                  Size 40 px  Softness 100 %
 //                                                                                  … when Dynamic:  Threshold −24.0 dB  [No sidechain ▾]
 //   … or, with Find in hand:  ( Brush | Region )  Size 24 px
 //
@@ -12,6 +12,8 @@
 //              it is that whatever is in hand here.
 //   EQ Line    a cut or a boost over the whole song (eq_lines.h, VS.4)
 //   EQ Brush   painted where and when it is wanted (VS.5). Its strength is "Per pass" (VS.16) while no stroke is selected
+//              Erase (VS.41): the brush takes away what was painted, static and dynamic alike; its strength is then how much of it with each
+//              pass, in percent
 //   the EQ     whose bands these are: a click lists the others there and a new one (onEq). ≈: what the picture shows of an
 //              edit is an estimate until it is played. Always there, whichever tool is in hand.
 //   Static | Dynamic   for a line and a stroke alike (VS.11). Dynamic: the strength is the most it does, done while the sound there
@@ -48,6 +50,7 @@ struct PaintSettings {
   static constexpr double kMinWidth = 0.04, kMaxWidth = 5.0;      // octaves
   static constexpr double kMinSize = 4.0, kMaxSize = 200.0;       // logical px
   static constexpr double kMinThreshold = -80.0;                  // dB, the band's
+  static constexpr double kMinRub = 0.1;
   bool dynamic = false;    // only above a threshold (VS.11)
   double threshold = -30.0;  // … of the line that is selected
   bool boost = false;
@@ -55,6 +58,8 @@ struct PaintSettings {
   double width = 0.5;      // a line's, in octaves, between the two places where half its dB are left
   double size = 28.0;      // the brush's radius
   double softness = 1.0;   // the brush's: 0 … 1
+  bool erase = false;      // VS.41: the brush is an eraser …
+  double rub = 1.0;        // … that takes this share of what is there with each pass
   double db() const noexcept { return boost ? strength : -strength; }
   friend bool operator==(const PaintSettings&, const PaintSettings&) = default;
 };
@@ -171,6 +176,7 @@ private:
   std::string refusal_, own_[3], hint_;
   const std::string& whyNot(size_t i) const noexcept { return refusal_.empty() ? own_[i] : refusal_; }
   bool offered_[3] = {true, true, true};
+  bool erasing() const noexcept { return mode_ == PlotMode::EqBrush && settings_.erase; }
   bool dynamicOffered_ = false, dynamicThere_ = false, roomForDynamic_ = false;
   float free_ = 0.0f;
   bool hasGain_ = true, answers_ = false, listens_ = false, perPass_ = false;
@@ -179,7 +185,10 @@ private:
   ui::Toggle *static_ = nullptr, *dynamic_ = nullptr;
   ui::Toggle* cut_ = nullptr;
   ui::Toggle* boost_ = nullptr;
+  ui::Toggle* erase_ = nullptr;
   ui::Fader *strength_ = nullptr, *pass_ = nullptr;  // pass_: in its place while the strength is a pass's
+  ui::Fader* rub_ = nullptr;                         // … and the eraser's
+  ui::DragBox* rubBox_ = nullptr;
   ui::Label *strengthName_ = nullptr, *strengthText_ = nullptr, *widthName_ = nullptr, *sizeName_ = nullptr, *softnessName_ = nullptr;
   ui::DragBox* strengthBox_ = nullptr;  // the strength where there is no room for the slider
   ui::DragBox *width_ = nullptr, *size_ = nullptr, *softness_ = nullptr;
