@@ -1426,6 +1426,49 @@ TEST_CASE("GU3 groove mode: Ctrl+C and Ctrl+V copy the grooves, not the clips: a
   CHECK(doc::findTrackPtr(*f.ctx.doc(), bass)->clips.size() == clips);
 }
 
+TEST_CASE("GU3 groove mode (TB.10): grooves copied in one project are pasted in another; copying clips anywhere puts the clips first") {
+  Fixture a, b;
+  const auto shared = std::make_shared<Clipboards>();
+  a.ctx.setClipboards(shared);
+  b.ctx.setClipboards(shared);
+  a.add(a.trackId("Drums"), kBar, 3 * kBar, swung(0.2));
+  a.selectRow("Drums");
+  (void)a.d.press("G");
+  a.d.step();
+  (void)a.d.press("Ctrl+C");
+  a.d.step();
+  const doc::TrackId bass = b.trackId("Bass");
+  ArrangementView::Selection s;
+  s.tracks = {bass};
+  s.time = TickRange{6 * kBar, 7 * kBar};
+  s.range = true;
+  b.arr->setSelection(s);
+  b.d.step();
+  const size_t h = b.history(), clips = doc::findTrackPtr(*b.ctx.doc(), bass)->clips.size();
+  (void)b.d.press("Ctrl+V");
+  b.d.step();
+  CHECK(b.history() == h + 1);
+  const auto& ss = doc::findGroove(*b.ctx.doc(), b.grooveOf(bass))->sections;
+  REQUIRE(ss.size() == 1);
+  CHECK(ss[0].range.start == 6 * kBar);
+  CHECK(ss[0].groove.beat == swung(0.2));
+  CHECK(doc::findTrackPtr(*b.ctx.doc(), bass)->clips.size() == clips);
+  // Clips copied in the first project: Ctrl+V in the second pastes those.
+  (void)a.d.press("G");
+  a.d.step();
+  REQUIRE_FALSE(shared->grooveRange.rows.empty());
+  a.headerClick("Bass", mod::kNone);  // the arrangement has the keyboard
+  ArrangementView::Selection c;
+  const doc::Track& from = *doc::findTrackPtr(*a.ctx.doc(), a.trackId("Bass"));
+  c.tracks = {from.id};
+  c.clips = {{from.id, from.clips.front().id}};
+  a.arr->setSelection(c);
+  a.d.step();
+  CHECK(a.d.press("Ctrl+C") == KeyResult::Action);
+  CHECK(shared->grooveRange.rows.empty());
+  CHECK(shared->clips.clips.size() == 1);
+}
+
 TEST_CASE("GU3 groove mode: a copied groove takes its over-time curve along") {
   Fixture f;
   const doc::TrackId drums = f.trackId("Drums"), bass = f.trackId("Bass");

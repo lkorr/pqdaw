@@ -44,6 +44,7 @@ Result<std::string> linkOrCopy(std::string_view pathUtf8, std::string_view dirUt
 
 Clipboards::~Clipboards() {
   blocks = {};
+  clips = {};
   sweep();
 }
 
@@ -64,7 +65,8 @@ void Clipboards::keepTakes(std::vector<doc::CarriedSample>& samples, std::string
 
 void Clipboards::sweep() {
   const auto used = [&](const std::string& path) {
-    return std::any_of(blocks.samples.begin(), blocks.samples.end(), [&](const doc::CarriedSample& s) { return s.ref.path == path; });
+    const auto is = [&](const doc::CarriedSample& s) { return s.ref.path == path; };
+    return std::any_of(blocks.samples.begin(), blocks.samples.end(), is) || std::any_of(clips.samples.begin(), clips.samples.end(), is);
   };
   std::erase_if(links_, [&](const std::string& path) {
     if (used(path)) return false;

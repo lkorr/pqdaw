@@ -9,6 +9,7 @@
 
 #include "edit_common.h"
 #include "pq/document/commands.h"
+#include "pq/document/edit_notes.h"
 #include "pq/meta/registry.h"
 #include "pq/meta/type.h"
 
@@ -32,6 +33,14 @@ std::filesystem::path pathOf(std::string_view utf8) { return std::filesystem::pa
 const SampleResolution* resolutionOf(std::span<const SampleResolution> resolved, SampleId id) {
   const auto it = std::find_if(resolved.begin(), resolved.end(), [&](const SampleResolution& r) { return r.id == id; });
   return it != resolved.end() && !it->path.empty() ? &*it : nullptr;
+}
+
+// `name`, else "<name> (2)", "<name> (3)", …: the first that `taken` does not hold.
+template <class Taken>
+std::string freeName(const std::string& name, const Taken& taken) {
+  std::string n = name;
+  for (int k = 2; taken(n); ++k) n = name + " (" + std::to_string(k) + ")";
+  return n;
 }
 
 }  // namespace
@@ -134,6 +143,41 @@ BlockSet rehomeBlocks(const BlockSet& set, const SampleMap& samples, uint32_t* u
     if (c) d = std::move(c);
   }
   return out;
+}
+
+AdoptedTuning adoptTuning(const Project& target, IdSource& ids, const TuningSlot& t) {
+  const TuningSlot* same = nullptr;
+  for (const TuningSlotPtr& s : *target.tunings)
+    if (s->def == t.def && (same == nullptr || (same->name != t.name && s->name == t.name))) same = s.get();
+  if (same != nullptr) return {same->id, std::nullopt};
+  TuningSlot slot = t;
+  slot.id = ids.tuning();
+  slot.name = freeName(t.name, [&](const std::string& n) {
+    return std::any_of(target.tunings->begin(), target.tunings->end(), [&](const TuningSlotPtr& s) { return s->name == n; });
+  });
+  return {slot.id, std::move(slot)};
+}
+
+ops::EditResult ops::adoptGroove(const Project& target, IdSource& ids, const GrooveSlot& g, std::span<const TrackId> tracks, bool link,
+                                 std::string label) {
+  if (link)
+    for (const GrooveSlotPtr& s : *target.grooves)
+      if (s->enabled == g.enabled && s->sections == g.sections) return assignGroove(target, tracks, GrooveAssignment::mainGroove(s->id), std::move(label));
+  GrooveSlot slot = g;
+  slot.id = ids.groove();
+  slot.name = g.id == kMasterGrooveId ? nextGrooveName(target) : freeName(g.name, [&](const std::string& n) {
+    return std::any_of(target.grooves->begin(), target.grooves->end(), [&](const GrooveSlotPtr& s) { return s->name == n; });
+  });
+  Edit e = detail::makeEdit(std::move(label));
+  e.grooves.push_back(slot.id);
+  const GrooveAssignment use = GrooveAssignment::mainGroove(slot.id);
+  detail::batchOf(e).commands.push_back(AddGroove{std::move(slot)});
+  for (const TrackId t : tracks) {
+    if (!findTrack(target, t)) return Error{ErrorCode::NotFound, "track not found", {}};
+    detail::batchOf(e).commands.push_back(SetTrackGroove{t, use});
+    e.tracks.push_back(t);
+  }
+  return e;
 }
 
 Result<Snapshot> withSamples(const Snapshot& p, std::span<const SampleRef> added) {

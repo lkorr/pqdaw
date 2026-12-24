@@ -1321,10 +1321,6 @@ private:
   tuning::MosRegionSet morphRegions_;
   double morphRegionsPeriod_ = 0.0;
   int32_t morphRegionsReps_ = 0, morphRegionsMax_ = 0;
-  std::vector<doc::Note> clipboard_;  // starts relative to the earliest copied note
-  std::vector<doc::NoteCurves> clipboardCurves_;  // T7.4: the copied notes' pitch curves (keyed by the source ids)
-  std::vector<doc::JiGroup> clipboardGroups_;     // T7.13: the JI groups whose anchor was copied (source ids)
-  std::vector<doc::NoteWritten> clipboardWritten_;  // and the copied members' written identities
   // T7.6 / T7.14: the curve records a gesture in progress shows instead of the document's (whole records, sorted by
   // note id; an empty record = the note shown without one), and the depth of the last vibrato made (the default of
   // the next pen vibrato).

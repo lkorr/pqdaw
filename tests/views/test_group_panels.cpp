@@ -848,12 +848,37 @@ TEST_CASE("circuit (TB.1, real dispatch): a plugin block pasted or duplicated ta
   u.ctx.setPluginStateHooks({}, {});
 }
 
-TEST_CASE("groove clipboard (TB.1): a groove copied in another project is not one of this project's, whatever has its id") {
+TEST_CASE("groove clipboard (TB.10): a groove copied in another project comes along as it was, never as whatever has its id here") {
   Ui u;
   const doc::GrooveId master = u.ctx.doc()->masterGroove;
+  doc::GrooveSlot swing = *doc::findGroove(*u.ctx.doc(), master);
+  swing.enabled = true;
+  swing.sections.push_back({});
+  swing.sections[0].range = {0, 4 * kTicksPerWhole};
+  swing.sections[0].groove.beat = doc::grooveSwing(doc::grooveDivide(kTicksPerWhole / 4, 2), 1.0 / 3.0);
+  const doc::Snapshot straight = u.ctx.doc();
+  REQUIRE(u.ctx.store().dispatch(doc::SetGroove{swing}).ok());
+  swing = *doc::findGroove(*u.ctx.doc(), master);
   u.ctx.setGrooveClipboard(master);
-  CHECK(u.ctx.grooveClipboard() == master);
-  u.ctx.store().reset(u.ctx.doc());
-  REQUIRE(doc::findGroove(*u.ctx.doc(), master) != nullptr);
-  CHECK_FALSE(u.ctx.grooveClipboard().valid());
+  bool here = false;
+  REQUIRE(u.ctx.grooveClipboard(&here) != nullptr);
+  CHECK(here);
+  u.ctx.store().reset(straight);  // another project: its Master has the same id, and is straight
+  u.d.step();
+  REQUIRE(u.ctx.grooveClipboard(&here) != nullptr);
+  CHECK_FALSE(here);
+  const size_t h = u.history(), n = u.ctx.doc()->grooves->size();
+  REQUIRE(u.view().pasteGroove(u.ids.keys, false));
+  CHECK(u.history() == h + 1);
+  CHECK(doc::findGroove(*u.ctx.doc(), master)->sections.empty());
+  const doc::GrooveSlot* g = doc::trackGroove(*u.ctx.doc(), u.ids.keys);
+  REQUIRE(g != nullptr);
+  CHECK(g->id != master);
+  CHECK(g->name != "Master");
+  CHECK(g->sections == swing.sections);
+  // Linked again: the one that came the first time; a copy is one more.
+  CHECK_FALSE(u.view().pasteGroove(u.ids.keys, false));
+  CHECK(u.ctx.doc()->grooves->size() == n + 1);
+  REQUIRE(u.view().pasteGroove(u.ids.keys, true));
+  CHECK(u.ctx.doc()->grooves->size() == n + 2);
 }

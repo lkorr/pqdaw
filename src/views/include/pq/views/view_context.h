@@ -653,6 +653,14 @@ public:
   // about that ("": nothing). The plugins' states are seeded: dispatch the edit next.
   using PasteBlocksFn = std::function<doc::ops::EditResult(const doc::Project&, const doc::DeviceSet&)>;
   doc::ops::EditResult pasteBlockClipboard(const PasteBlocksFn& make, std::string* note = nullptr);
+  // TB.10: clips copied in this document: with the samples they play and the tuning each is heard in. A paste of clips copied
+  // elsewhere asks sampleEntries for `samples` and doc::adoptTuning for the tunings.
+  void setClipClipboard(ClipClipboard clips);
+  // The open document's entries for samples copied in `document` (a DocumentStore::serial): `added` has to go into its table
+  // first. Copied here, only what the table has lost since (undone) is added, under its own id, and `ids` stays empty. A take
+  // is put into this project's recordings (its new path in `placed`): dropPlaced when the paste does not happen after all.
+  Result<doc::AdoptedSamples> sampleEntries(std::span<const doc::CarriedSample> samples, uint64_t document, std::vector<std::string>& placed);
+  static void dropPlaced(const std::vector<std::string>& placed);
   void setClipboards(std::shared_ptr<Clipboards> c) { clipboards_ = std::move(c); }
   Clipboards& clipboards() noexcept { return *clipboards_; }
   // KB.help2: the piano roll's help window, per session (RollHelpView).
@@ -1029,9 +1037,10 @@ public:
   // layer the section has) becomes the groove's.
   void followGrooveLayer(doc::GrooveId g, const doc::GrooveLayers& section);
   // GL.5: the groove copied with Ctrl+C on a groove block (Ctrl+V links it, Ctrl+Shift+V pastes an independent copy).
-  // View state; invalid: none (TB.1: nor for a groove of another document).
-  doc::GrooveId grooveClipboard() const noexcept { return grooveClipboardDoc_ == store_.serial() ? grooveClipboard_ : doc::GrooveId{}; }
-  void setGrooveClipboard(doc::GrooveId g) noexcept { grooveClipboard_ = g, grooveClipboardDoc_ = store_.serial(); }
+  // The project's own groove as it is now (`here`), or, copied in another project (TB.10) or deleted since, the groove as it
+  // was at the copy: doc::ops::adoptGroove. Null: nothing copied.
+  const doc::GrooveSlot* grooveClipboard(bool* here = nullptr) const noexcept;
+  void setGrooveClipboard(doc::GrooveId g);
   uint64_t grooveLayerSerial() const noexcept { return grooveLayerSerial_; }
 
   // --- editing tools (T3.11) ---
@@ -1490,8 +1499,6 @@ private:
   std::string trackGrid_;  // GM.2
   const void* gridReporter_ = nullptr;  // GL.4
   std::vector<std::pair<uint32_t, doc::GrooveLayer>> grooveLayers_;  // GL.4: (groove id, layer), the grooves set
-  uint64_t grooveClipboardDoc_ = 0;  // TB.1
-  doc::GrooveId grooveClipboard_;                                    // GL.5
   uint64_t grooveLayerSerial_ = 0;
   bool fullscreen_ = false;  // FS.1
   bool detailVisible_ = false;  // T3.x-fix-look: collapsed until a clip is shown in it (Live)

@@ -1630,7 +1630,7 @@ bool Editor::fillClipboard(Clipboard& out) const {
 bool Editor::copySelection() {
   Clipboard cb;
   if (!fillClipboard(cb) || cb.clips.empty()) return false;
-  clipboard_ = std::move(cb);
+  ctx_.setClipClipboard(std::move(cb));
   return true;
 }
 
@@ -1644,36 +1644,60 @@ bool Editor::cutSelection() {
 bool Editor::pasteAt(const Clipboard& cb, Ticks at, int32_t firstMidi, std::string_view what, bool selectRange) {
   const std::vector<int32_t> mrows = midiRows();
   const auto rows = geo().rows();
-  // TB.1: from another project: a clip that names something of that one (a sample, a tuning) would play whatever has the
-  // id here.
   const bool here = cb.document == ctx_.store().serial();
-  if (!here)
-    for (const ClipboardEntry& e : cb.clips) {
-      const bool tuned = (e.clip.audio ? e.clip.audio->tuning : e.clip.clip->tuning).mode == doc::TuningMode::Main;
-      if (e.clip.audio == nullptr && !tuned) continue;
-      ctx_.setStatus(std::string(what) + ": copied in another project, whose " +
-                     (e.clip.audio ? "samples these clips play (samples" : "tuning these clips use (tunings") + " cannot be pasted between projects yet)");
-      return false;
-    }
   doc::IdSource& ids = ctx_.store().ids();
   Chain ch(ctx_.doc(), std::string(what));
   std::vector<doc::ClipRef> made;
-  size_t dropped = 0;
+  std::vector<std::pair<const ClipboardEntry*, doc::TrackId>> go;
   for (const ClipboardEntry& e : cb.clips) {
     const size_t mi = static_cast<size_t>(firstMidi) + e.rowOffset;
-    if (firstMidi < 0 || mi >= mrows.size()) {
-      ++dropped;
-      continue;
-    }
+    if (firstMidi < 0 || mi >= mrows.size()) continue;
     const ArrangementRow& row = rows[static_cast<size_t>(mrows[mi])];
-    const doc::TrackId track = row.id;
     // T5.6: a clip goes only onto a track of its kind (note clips: MIDI, audio clips: audio).
-    if ((e.clip.audio != nullptr) != (row.track->kind == doc::TrackKind::Audio)) {
-      ++dropped;
-      continue;
-    }
+    if ((e.clip.audio != nullptr) == (row.track->kind == doc::TrackKind::Audio)) go.emplace_back(&e, row.id);
+  }
+  const size_t dropped = cb.clips.size() - go.size();
+  // TB.10: the samples those play, as this project's own.
+  std::vector<doc::CarriedSample> play;
+  for (const doc::CarriedSample& s : cb.samples)
+    if (std::any_of(go.begin(), go.end(), [&](const auto& g) { return g.first->clip.audio && g.first->clip.audio->sample == s.ref.id; })) play.push_back(s);
+  std::vector<std::string> placed;
+  const Result<doc::AdoptedSamples> samples = ctx_.sampleEntries(play, cb.document, placed);
+  if (!samples) {
+    ViewContext::dropPlaced(placed);
+    ctx_.setStatus(std::string(what) + ": " + samples.error().message);
+    return false;
+  }
+  for (const doc::SampleRef& r : samples->added) (void)ch.run(doc::AddSample{r});
+  size_t tunings = 0;  // added
+  for (const auto& [entry, track] : go) {
+    const ClipboardEntry& e = *entry;
     const Ticks start = at + e.clip.start();
     doc::ClipSlot c = cloneFresh(e.clip, ids, start, *ch.snap->timeline);
+    if (!here) {
+      // It sounds as it did: a tuning of its own stays one, the track's is written down only where this track has another.
+      doc::TuningAssignment in = doc::TuningAssignment::inherit();
+      const std::optional<doc::TrackPath> path = doc::findTrack(*ch.snap, track);
+      const bool own = (e.clip.audio ? e.clip.audio->tuning : e.clip.clip->tuning).mode == doc::TuningMode::Main;
+      const doc::TuningDef* plays = !own && path ? doc::effectiveTuning(*ch.snap, *path) : nullptr;
+      if (e.tuning && (plays == nullptr || !(*plays == e.tuning->def))) {
+        const doc::AdoptedTuning t = doc::adoptTuning(*ch.snap, ids, *e.tuning);
+        if (t.added && !ch.run(doc::AddTuning{*t.added})) break;
+        tunings += t.added ? 1 : 0;
+        in = doc::TuningAssignment::mainTuning(t.id);
+      }
+      if (c.audio) {
+        auto a = std::make_shared<doc::AudioClip>(*c.audio);
+        a->tuning = in;
+        for (const auto& [there, now] : samples->ids)
+          if (there == e.clip.audio->sample.value) a->sample = doc::SampleId{now};
+        c.audio = std::move(a);
+      } else {
+        auto n = std::make_shared<doc::NoteClip>(*c.clip);
+        n->tuning = in;
+        c.clip = std::move(n);
+      }
+    }
     if (!carve(ch, ids, track, start, start + c.length())) break;
     const doc::ClipRef ref{track, c.id};
     if (!ch.run(doc::AddClip{track, c.clip, c.audio})) break;
@@ -1690,11 +1714,20 @@ bool Editor::pasteAt(const Clipboard& cb, Ticks at, int32_t firstMidi, std::stri
     }
   }
   if (!ch.error.empty()) {
+    ViewContext::dropPlaced(placed);
     ctx_.setStatus(std::string(what) + ": " + ch.error);
     return false;
   }
-  if (dropped) ctx_.setStatus(std::string(what) + ": " + std::to_string(dropped) + " clip(s) had no track of their kind to go to");
-  if (!dispatch(std::move(ch.batch), what)) return false;
+  std::string note = dropped ? std::to_string(dropped) + " clip(s) had no track of their kind to go to" : std::string();
+  const auto added = [&](size_t n, const char* thing) {
+    if (n > 0) note += (note.empty() ? "" : "; ") + std::to_string(n) + " " + thing + (n == 1 ? "" : "s") + " added to the project";
+  };
+  if (!here) added(samples->added.size(), "sample"), added(tunings, "tuning");
+  if (!note.empty()) ctx_.setStatus(std::string(what) + ": " + note);
+  if (!dispatch(std::move(ch.batch), what)) {
+    ViewContext::dropPlaced(placed);
+    return false;
+  }
   Selection s = selectionOfClips(made);
   s.time = TickRange{at, at + cb.length};
   if (selectRange) {  // a duplicated time selection: the same tracks, the range after it
@@ -1706,7 +1739,7 @@ bool Editor::pasteAt(const Clipboard& cb, Ticks at, int32_t firstMidi, std::stri
 }
 
 bool Editor::paste() {
-  if (clipboard_.clips.empty()) return false;
+  if (!hasClipboard()) return false;
   if (!sel_.time || sel_.tracks.empty()) {
     ctx_.setStatus("Paste: click a track to choose where");
     return false;
@@ -1728,7 +1761,7 @@ bool Editor::paste() {
   const Ticks at = (lastPaste_ && sel_.time == lastPaste_ && !sel_.range) ? sel_.time->end
                    : sel_.insert && !sel_.range                              ? *sel_.insert  // BR17.C: the click in the clip
                                                                              : sel_.time->start;
-  if (!pasteAt(clipboard_, at, first, "Paste", false)) return false;
+  if (!pasteAt(ctx_.clipboards().clips, at, first, "Paste", false)) return false;
   lastPaste_ = sel_.time;
   return true;
 }

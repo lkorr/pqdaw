@@ -5068,3 +5068,12 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - It listens to Windows' default input, not to the DAW's audio device. Music from speakers is heard too: use headphones or stop it.
 - Check: your own voice (it was only tried with synthetic voices), names of modules it gets wrong, and whether 0.7 s is the right
   pause.
+
+## TB.10 · Clips, notes and grooves between open projects · 2026-12-23
+- Ctrl+C on clips in one tab, Ctrl+V on a track in another: they bring their sample and sound in the tuning they had. If that
+  project has no such tuning, it is added under its name; the status line says what was added. One undo takes it all back.
+- The file of a sample is used where it lies, not copied into the project folder.
+- Notes of the clip view paste into any project's clip; there they follow the tuning of the clip they land in.
+- Grooves (G, then Ctrl+C) and groove blocks (Ctrl+C / Ctrl+V) as well.
+- Clips go onto tracks of their kind only, from the clicked track down: a clip that finds none is left out and counted.
+- Automation of the track a clip lay on does not come along to another project.

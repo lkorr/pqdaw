@@ -506,20 +506,80 @@ void ViewContext::setBlockClipboard(doc::DeviceSet blocks) {
   clipboards_->sweep();
 }
 
+void ViewContext::setClipClipboard(ClipClipboard c) {
+  c.document = store_.serial();
+  const doc::Project& p = *doc();
+  std::vector<uint32_t> samples;
+  for (ClipClipboard::Entry& e : c.clips) {
+    const doc::AudioClip* a = e.clip.audio.get();
+    if (a != nullptr) samples.push_back(a->sample.value);
+    const doc::TuningAssignment own = a != nullptr ? a->tuning : e.clip.clip->tuning;
+    doc::TuningId in = own.main;
+    if (own.mode != doc::TuningMode::Main) {
+      in = {};
+      const bool asks = a != nullptr ? a->transpose.unit == doc::TransposeUnit::Steps && a->transpose.steps != 0 : !e.clip.clip->notes.empty();
+      if (const std::optional<doc::TrackPath> at = asks ? doc::findTrack(p, e.track) : std::nullopt) in = doc::effectiveTuningRef(p, *at).main;
+    }
+    e.tuning = nullptr;
+    for (const doc::TuningSlotPtr& s : *p.tunings)
+      if (in.valid() && s->id == in) e.tuning = s;
+  }
+  c.samples = doc::carrySamples(p, samples, sampleRes_, projectDir_);
+  clipboards_->keepTakes(c.samples, unsaved_.root);
+  clipboards_->clips = std::move(c);
+  clipboards_->grooveRange = {};
+  clipboards_->sweep();
+}
+
+const doc::GrooveSlot* ViewContext::grooveClipboard(bool* here) const noexcept {
+  const GrooveClipboard& c = clipboards_->groove;
+  const doc::GrooveSlot* own = c.groove && c.document == store_.serial() ? doc::findGroove(*doc(), c.groove->id) : nullptr;
+  if (here != nullptr) *here = own != nullptr;
+  return own != nullptr ? own : c.groove.get();
+}
+
+void ViewContext::setGrooveClipboard(doc::GrooveId g) {
+  const doc::GrooveSlot* s = doc::findGroove(*doc(), g);
+  clipboards_->groove = {s != nullptr ? std::make_shared<const doc::GrooveSlot>(*s) : nullptr, store_.serial()};
+}
+
 Result<std::string> ViewContext::placeTake(const std::string& path) const {
   const std::string dir = projectDir_.empty() ? unsavedRecordingDir_ : projectDir_ + "/samples/recorded";
-  if (dir.empty()) return Error{ErrorCode::NotFound, "this project has no folder for the recording these blocks play", {}};
+  if (dir.empty()) return Error{ErrorCode::NotFound, "this project has no folder for the recording that was copied", {}};
   return linkOrCopy(path, dir);
 }
 
-doc::ops::EditResult ViewContext::pasteBlockClipboard(const PasteBlocksFn& make, std::string* note) {
-  const BlockClipboard& c = clipboards_->blocks;
-  std::vector<std::string> placed;  // recordings put into this project for it
+Result<doc::AdoptedSamples> ViewContext::sampleEntries(std::span<const doc::CarriedSample> samples, uint64_t document,
+                                                       std::vector<std::string>& placed) {
   const auto place = [&](const std::string& path) {
     Result<std::string> to = placeTake(path);
     if (to) placed.push_back(*to);
     return to;
   };
+  if (document != store_.serial()) return doc::adoptSamples(*doc(), store_.ids(), samples, sampleRes_, projectDir_, place);
+  doc::AdoptedSamples out;
+  for (const doc::CarriedSample& s : samples) {
+    if (doc::findSample(*doc(), s.ref.id) != nullptr) continue;
+    doc::SampleRef r = s.ref;  // its entry went since the copy (what added it was undone): back, as it was
+    if (s.take) {
+      Result<std::string> to = place(r.path);
+      if (!to) return std::move(to).error();
+      r.path = std::move(*to);
+    }
+    r.path = doc::storedSamplePath(r.path, projectDir_);
+    out.added.push_back(std::move(r));
+  }
+  return out;
+}
+
+void ViewContext::dropPlaced(const std::vector<std::string>& placed) {
+  std::error_code ec;
+  for (const std::string& path : placed) std::filesystem::remove(pathFromUtf8(path), ec);  // (links or copies made just now)
+}
+
+doc::ops::EditResult ViewContext::pasteBlockClipboard(const PasteBlocksFn& make, std::string* note) {
+  const BlockClipboard& c = clipboards_->blocks;
+  std::vector<std::string> placed;  // recordings put into this project for it
   const auto pasteOnto = [&](const std::vector<doc::SampleRef>& added, const doc::DeviceSet& set) -> doc::ops::EditResult {
     const Result<doc::Snapshot> with = doc::withSamples(doc(), added);
     if (!with) return with.error();
@@ -528,23 +588,9 @@ doc::ops::EditResult ViewContext::pasteBlockClipboard(const PasteBlocksFn& make,
     return doc::ops::withSamplesFirst(std::move(*made), added);
   };
   doc::ops::EditResult e = [&]() -> doc::ops::EditResult {
-    if (blockClipboardHere()) {
-      std::vector<doc::SampleRef> gone;  // their entries went since the copy (what added them was undone): back, as they were
-      for (const doc::CarriedSample& s : c.samples) {
-        if (doc::findSample(*doc(), s.ref.id) != nullptr) continue;
-        doc::SampleRef r = s.ref;
-        if (s.take) {
-          Result<std::string> to = place(r.path);
-          if (!to) return std::move(to).error();
-          r.path = std::move(*to);
-        }
-        r.path = doc::storedSamplePath(r.path, projectDir_);
-        gone.push_back(std::move(r));
-      }
-      return gone.empty() ? make(*doc(), c.set) : pasteOnto(gone, c.set);
-    }
-    const Result<doc::AdoptedSamples> samples = doc::adoptSamples(*doc(), store_.ids(), c.samples, sampleRes_, projectDir_, place);
+    const Result<doc::AdoptedSamples> samples = sampleEntries(c.samples, c.document, placed);
     if (!samples) return samples.error();
+    if (blockClipboardHere()) return samples->added.empty() ? make(*doc(), c.set) : pasteOnto(samples->added, c.set);
     uint32_t unbound = 0;
     doc::DeviceSet set = c.set;
     set.blocks = doc::rehomeBlocks(c.set.blocks, samples->ids, &unbound);
@@ -559,9 +605,7 @@ doc::ops::EditResult ViewContext::pasteBlockClipboard(const PasteBlocksFn& make,
     return made;
   }();
   if (e) seedPastedPlugins(*e);
-  std::error_code ec;
-  if (!e)
-    for (const std::string& path : placed) std::filesystem::remove(pathFromUtf8(path), ec);  // (links or copies made just now)
+  else dropPlaced(placed);
   return e;
 }
 

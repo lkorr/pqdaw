@@ -2653,13 +2653,15 @@ bool ProjectPatchView::copyGroove(doc::TrackId track) {
 
 bool ProjectPatchView::pasteGroove(doc::TrackId track, bool independent) {
   const doc::Snapshot& p = ctx_.doc();
-  const doc::GrooveSlot* g = p ? doc::findGroove(*p, ctx_.grooveClipboard()) : nullptr;
+  bool here = false;
+  const doc::GrooveSlot* g = p ? ctx_.grooveClipboard(&here) : nullptr;
   if (g == nullptr) {
     ctx_.setStatus("Paste Groove: nothing copied (Ctrl+C on a groove block copies its groove)");
     return false;
   }
   const doc::TrackId self[1] = {track};
-  const doc::ops::EditResult e = independent ? doc::ops::newGroove(*p, ctx_.store().ids(), g, self, "Paste Groove Copy")
+  const doc::ops::EditResult e = !here ? doc::ops::adoptGroove(*p, ctx_.store().ids(), *g, self, !independent, independent ? "Paste Groove Copy" : "Paste Groove")
+                                 : independent ? doc::ops::newGroove(*p, ctx_.store().ids(), g, self, "Paste Groove Copy")
                                              : doc::ops::assignGroove(*p, self, doc::GrooveAssignment::mainGroove(g->id), "Paste Groove");
   if (!e) {
     ctx_.setStatus("Paste Groove: " + e.error().message);
@@ -3679,7 +3681,7 @@ ui::Menu* ProjectPatchView::openNodeMenu(uint32_t node, Vec2 at) {
     items.push_back(ui::MenuItem::item("Copy Groove", [this, t] { (void)copyGroove(t); }, "Ctrl+C"));
     ui::MenuItem link = ui::MenuItem::item("Paste Groove (Linked)", [this, t] { (void)pasteGroove(t, false); }, "Ctrl+V");
     ui::MenuItem copy = ui::MenuItem::item("Paste Groove as a Copy", [this, t] { (void)pasteGroove(t, true); }, "Ctrl+Shift+V");
-    link.enabled = copy.enabled = ctx_.doc() && doc::findGroove(*ctx_.doc(), ctx_.grooveClipboard()) != nullptr;
+    link.enabled = copy.enabled = ctx_.doc() && ctx_.grooveClipboard() != nullptr;
     items.push_back(std::move(link));
     items.push_back(std::move(copy));
     items.push_back(ui::MenuItem::sep());
