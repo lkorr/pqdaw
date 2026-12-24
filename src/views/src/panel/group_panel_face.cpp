@@ -1593,6 +1593,11 @@ bool GroupPanelFace::dragging() const noexcept {
   return capture_ >= 0 && static_cast<size_t>(capture_) < elements_.size() && elements_[static_cast<size_t>(capture_)]->dragging();
 }
 
+bool GroupPanelFace::holdsMoves() const noexcept {
+  if (ringDrag_.active()) return true;
+  return capture_ >= 0 && static_cast<size_t>(capture_) < elements_.size() && elements_[static_cast<size_t>(capture_)]->holdsMoves();
+}
+
 bool GroupPanelFace::altPress(Vec2 l, float pxPerUnit) const {
   if (ringAt(l, pxPerUnit) >= 0) return true;  // MD.4: Alt+click on a ring flips its polarity
   const int32_t i = elementAt(l);

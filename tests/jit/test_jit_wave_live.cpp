@@ -3,6 +3,7 @@
 #include <doctest/doctest.h>
 
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -106,6 +107,14 @@ patch W {
 }
 )";
 
+// The JIT's loop slices off while it lives (read once per compile; not in the compile cache's key).
+struct PerFrameLoops {
+  PerFrameLoops() { _putenv_s("PQ_JIT_LOOP_SLICES", "0"); }
+  ~PerFrameLoops() { _putenv_s("PQ_JIT_LOOP_SLICES", ""); }
+  PerFrameLoops(const PerFrameLoops&) = delete;
+  PerFrameLoops& operator=(const PerFrameLoops&) = delete;
+};
+
 }  // namespace
 
 TEST_CASE("wavetable_live / wavetable_shape in oversample regions: interpreter == JIT through swaps; no allocation") {
@@ -181,7 +190,7 @@ TEST_CASE("wavetable_live / wavetable_shape in oversample regions: interpreter =
 // the interpreter calls the kernel: bit-identical, Mirror with corrections and Bend without, through a table swap and
 // its crossfade (the step's fallback to the kernel), at odd block sizes; nothing allocates.
 TEST_CASE("wavetable_live in a per-sample feedback loop: the JIT's per-frame pair == the interpreter's kernel (CP.4)") {
-  for (const char* modes : {"1, 1", "0, 0", "2, 1", "0, 1"}) {  // the warp mode, the corrections (after the table)
+  for (const char* modes : {"1, 1", "0, 0", "2, 1", "0, 1", "1.25, 1", "0.25, 0"}) {  // the warp mode, the corrections (after the table)
     CAPTURE(std::string(modes));
     const std::string text = std::string(R"(
 patch L {
@@ -288,6 +297,7 @@ patch VL {
         REQUIRE(compiler().compile(c.sched, o, &st).ok());
       }
       CHECK(st.wavetablesInline >= 1);
+      CHECK(st.slicedLoops == (std::string(modes).back() == '1' ? 1u : 0u));  // (corrections: slices of 4 frames too)
       constexpr uint32_t kBlock = 64, kBlocks = 60;
       std::vector<float> mix[2];
       uint64_t violations = 0;
@@ -351,7 +361,10 @@ patch VL {
 // that ran and are free), velocities that switch the drive on in one group only (the per-group fallback), a param
 // ramp moving, a table swap; every warp mode with and without corrections; Pairs256 and Pairs512 (= Pairs256 without
 // AVX-512): interpreter == JIT bit for bit, nothing allocates, and the stage got its pair function.
+// With corrections the loop runs in slices of frames, group by group, and gets no pair function; the pair's frame is then
+// compiled with the slices off (PQ_JIT_LOOP_SLICES=0), and "Loop slices" below has the same voices through the slices.
 TEST_CASE("wavetable_live in a per-sample voice loop: a voice pair's generated frame == the interpreter's kernel (SW.J5)") {
+  const PerFrameLoops perFrame;
   for (const jit::VoiceCode vc : {jit::VoiceCode::Pairs256, jit::VoiceCode::Pairs512})
     for (const char* modes : {"0, 0", "0, 1", "1, 1", "2, 0", "2, 1"}) {
       CAPTURE(static_cast<int>(vc));
@@ -453,4 +466,297 @@ patch VP {
       CHECK(peak > 0.05);
       CHECK(std::isfinite(peak));
     }
+}
+
+// Loop slices (src/jit/src/codegen.cpp): a feedback loop whose cycles all pass a Wavetable with corrections runs 4 frames
+// at once between correction events. The loop drives the oscillator's frequency (the phase inside the loop), the phase
+// distortion, sync and fold, through a smoothed gain that moves and settles; two Wavetables in one loop; 1, 3, 8 and 20
+// voices with releases, knobs moving (ramps), a table swap, blocks of odd lengths: interpreter == JIT bit for bit, and
+// the slices off == on. A loop with a cycle past the Wavetable has none.
+TEST_CASE("wavetable_live in a per-sample voice loop: slices of frames == the interpreter's kernels") {
+  struct Shape {
+    const char* name;
+    const char* body;
+    uint32_t slices;
+  };
+  const Shape shapes[] = {
+      {"frequency and phase distortion", R"(
+    fb = z1(g)
+    ph = phasor(voice.hz * (1 + fb * 0.5))
+    w = wavetable_live(ph, pos, 0, 0.2, 0, fb * 0.7, 0, 0, 1, 0, 1)
+    g = gain(w, amt, 0.001)
+    y = w * gate_to_real(voice.gate))", 1},
+      {"sync, fold and drive, Mirror", R"(
+    fb = z1(w * amt)
+    ph = phasor(voice.hz)
+    w = wavetable_live(ph, pos, fb, abs(fb), abs(fb) * 0.3, 0.1, 0.4, 0.2, 1, 1, 1)
+    y = w * gate_to_real(voice.gate))", 1},
+      {"two Wavetables", R"(
+    ph = phasor(voice.hz)
+    a = wavetable_live(ph, pos, 0.2, 0, 0, z1(b) * amt, 0, 0, 1, 2, 1)
+    b = wavetable_live(ph, 0.6, z1(a) * 0.4, 0, 0, a * 0.3, 0, 0, 1, 0, 1)
+    y = (a + b) * gate_to_real(voice.gate))", 1},
+      {"a cycle past the Wavetable", R"(
+    ph = phasor(voice.hz)
+    s = z1(s) * 0.5 + z1(w) * 0.5
+    w = wavetable_live(ph, pos, 0, 0.2, 0, s * amt, 0, 0, 1, 0, 1)
+    y = w * gate_to_real(voice.gate))", 0}};
+  for (const Shape& shape : shapes) {
+    CAPTURE(std::string(shape.name));
+    const std::string text = std::string("patch SL {\n  param pos = 0.3 [0..1]\n  param amt = 0.6 [0..1]\n  out y : audio voice\n"
+                                         "  oversample(8) {") + shape.body + "\n  }\n}\n";
+    const Compiled c = compileText(text.c_str());
+    constexpr uint32_t kGroups = 3, kBlocks = 90;
+    std::vector<float> mix[3];
+    for (int run = 0; run < 3; ++run) {  // the interpreter, the JIT with slices, the JIT without
+      CAPTURE(run);
+      Rig rig;
+      pq::Result<std::unique_ptr<eng::ProgramImage>> img = [&]() -> pq::Result<std::unique_ptr<eng::ProgramImage>> {
+        if (run == 0) {
+          eng::InterpretOptions io;
+          io.maxBlockFrames = 64;
+          io.maxVoiceGroups = kGroups;
+          io.resources = &rig.res;
+          return eng::buildInterpreted(c.sched, io);
+        }
+        const std::unique_ptr<PerFrameLoops> off = run == 2 ? std::make_unique<PerFrameLoops>() : nullptr;
+        jit::CompileOptions o;
+        o.maxBlockFrames = 64;
+        o.maxVoiceGroups = kGroups;
+        o.resources = &rig.res;
+        jit::CompileStats st;
+        // (a compiler of its own: the switch is not part of the cache's key)
+        std::unique_ptr<jit::Compiler> own;
+        if (run == 2) {
+          auto made = jit::Compiler::create();
+          REQUIRE(made.ok());
+          own = std::move(made.value());
+        }
+        auto r = (own ? *own : compiler()).compile(c.sched, o, &st);
+        if (r.ok()) CHECK(st.slicedLoops == (run == 1 ? shape.slices : 0u));
+        return r;
+      }();
+      REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
+      eng::VoiceEngine ve;
+      eng::VoiceConfig cfg;
+      cfg.maxVoices = 24;
+      REQUIRE(ve.prepare(img->get(), cfg).ok());
+      eng::EventBuffer buf(64);
+      uint64_t violations = 0;
+      int64_t time = 0;
+      for (uint32_t b = 0; b < kBlocks; ++b) {
+        if (b == 70) rig.swap(true);
+        buf.clear();
+        if (b == 0) buf.push(eng::noteOn(0, 1, 110.0f, 0.7f));  // a lone voice on lane 0
+        if (b == 20)
+          for (uint32_t v = 2; v <= 3; ++v) buf.push(eng::noteOn(7, v, 60.0f + 71.0f * v, 0.6f));
+        if (b == 30)
+          for (uint32_t v = 4; v <= 8; ++v) buf.push(eng::noteOn(3, v, 90.0f + 153.0f * v, 0.5f));
+        if (b == 40)
+          for (uint32_t v = 9; v <= 20; ++v) buf.push(eng::noteOn(5, v, 50.0f + 41.0f * v, 0.5f));
+        if (b == 55)
+          for (uint32_t v = 2; v <= 20; ++v) buf.push(eng::noteOff(5, v));  // one left
+        eng::ProcessContext ctx;
+        ctx.frames = b % 5 == 4 ? 37 : 64;
+        ctx.sampleRate = 48000.0;
+        ctx.sampleTime = time;
+        ctx.events = &buf.list();
+        const float params[2] = {b < 12 ? 0.3f : 0.55f, b < 15 || b >= 80 ? 0.6f : b < 60 ? 0.35f : 0.0f};
+        ctx.params = params;
+        violations += pq::alloc_trap::countRtViolations([&] {
+          pq::DenormalGuard dg;
+          ve.process(ctx);
+        });
+        rig.rec.quiescent(rig.reader);
+        mix[run].insert(mix[run].end(), ve.mix(0), ve.mix(0) + ctx.frames);
+        time += ctx.frames;
+      }
+      CHECK(violations == 0);
+    }
+    for (int run = 1; run < 3; ++run) {
+      CAPTURE(run);
+      REQUIRE(mix[0].size() == mix[run].size());
+      size_t firstDiff = mix[0].size();
+      for (size_t n = 0; n < mix[0].size() && firstDiff == mix[0].size(); ++n)
+        if (std::memcmp(&mix[0][n], &mix[run][n], sizeof(float)) != 0) firstDiff = n;
+      CAPTURE(firstDiff);
+      CHECK(firstDiff == mix[0].size());
+    }
+    double peak = 0;
+    for (const float v : mix[1]) peak = std::max(peak, std::fabs(static_cast<double>(v)));
+    CHECK(peak > 0.05);
+    CHECK(std::isfinite(peak));
+  }
+}
+
+// A voice group's smoothed gain in a per-sample feedback loop (a VCA in the loop, no Wavetable): generated inline, the
+// loop makes no call. The gain moves, settles and stops at exactly 0; 2 voices, then a pair of groups; a ramped target
+// (blocks in which the knob moves: the kernel's call) == the interpreter, bit for bit.
+TEST_CASE("a smoothed voice gain in a per-sample feedback loop is inline: interpreter == JIT") {
+  const Compiled c = compileText(R"(
+patch VG {
+  param amt = 0.6 [0..1]
+  out y : audio voice
+  s = gain(z1(m), amt * 0.9, 0.004)
+  m = gain_add(phasor(voice.hz) - 0.5, s, voice.velocity, 0.001)
+  y = m * gate_to_real(voice.gate)
+}
+)");
+  uint32_t gains = 0;
+  for (const auto& op : c.sched.ops) gains += op.kernel == dsp::Atom::Gain || op.kernel == dsp::Atom::GainAdd ? 1u : 0u;
+  REQUIRE(gains == 2);
+  std::vector<float> mix[2];
+  for (int backend = 0; backend < 2; ++backend) {
+    CAPTURE(backend);
+    pq::Result<std::unique_ptr<eng::ProgramImage>> img = [&]() -> pq::Result<std::unique_ptr<eng::ProgramImage>> {
+      if (backend == 0) {
+        eng::InterpretOptions io;
+        io.maxBlockFrames = 64;
+        io.maxVoiceGroups = 2;
+        return eng::buildInterpreted(c.sched, io);
+      }
+      jit::CompileOptions o;
+      o.maxBlockFrames = 64;
+      o.maxVoiceGroups = 2;
+      jit::CompileStats st;
+      auto r = compiler().compile(c.sched, o, &st);
+      // What is called: the ramp ops and the ops that are no dsp kernel (the voice sum), never a gain.
+      uint32_t others = static_cast<uint32_t>(c.sched.ramps.size());
+      for (const auto& op : c.sched.ops) others += op.kind != pq::graph::OpKind::Kernel ? 1u : 0u;
+      if (r.ok()) CHECK(st.calledOps == others);
+      return r;
+    }();
+    REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
+    eng::VoiceEngine ve;
+    eng::VoiceConfig cfg;
+    cfg.maxVoices = 16;
+    REQUIRE(ve.prepare(img->get(), cfg).ok());
+    eng::EventBuffer buf(64);
+    uint64_t violations = 0;
+    for (uint32_t b = 0; b < 200; ++b) {
+      buf.clear();
+      if (b == 0)
+        for (uint32_t v = 1; v <= 2; ++v) buf.push(eng::noteOn(v * 9, v, 100.0f * v, 0.5f));
+      if (b == 60)
+        for (uint32_t v = 3; v <= 12; ++v) buf.push(eng::noteOn(5, v, 70.0f + 30.0f * v, 0.4f));
+      if (b == 150)
+        for (uint32_t v = 2; v <= 12; ++v) buf.push(eng::noteOff(3, v));
+      eng::ProcessContext ctx;
+      ctx.frames = 64;
+      ctx.sampleRate = 48000.0;
+      ctx.sampleTime = static_cast<int64_t>(b) * 64;
+      ctx.events = &buf.list();
+      const float params[1] = {b < 40 ? 0.6f : b < 100 ? 0.95f : b < 180 ? 0.0f : 0.5f};
+      ctx.params = params;
+      violations += pq::alloc_trap::countRtViolations([&] {
+        pq::DenormalGuard dg;
+        ve.process(ctx);
+      });
+      mix[backend].insert(mix[backend].end(), ve.mix(0), ve.mix(0) + 64);
+    }
+    CHECK(violations == 0);
+  }
+  size_t firstDiff = mix[0].size();
+  for (size_t n = 0; n < mix[0].size() && firstDiff == mix[0].size(); ++n)
+    if (std::memcmp(&mix[0][n], &mix[1][n], sizeof(float)) != 0) firstDiff = n;
+  CAPTURE(firstDiff);
+  CHECK(firstDiff == mix[0].size());
+  double peak = 0;
+  for (const float v : mix[1]) peak = std::max(peak, std::fabs(static_cast<double>(v)));
+  CHECK(peak > 0.05);
+}
+
+// One knob of a Wavetable dragged while its other knobs rest: only the moving ramp's input is a block, the others stay
+// the patterns they are (dsp::rampsApart, pq/graph/schedule.h "Param ramps"), alike in both backends, bit for bit: in an
+// oversample region (one call a block) and in a feedback loop (one frame a call; the JIT's generated frame), 2 and 11
+// voices; each knob in turn, then two at once, from and to 0 (a shaper switching on and off).
+TEST_CASE("wavetable_live with one ramp moving: the resting ones stay patterns, interpreter == JIT") {
+  // Kernels that are one function for every Spl mask take any mix; one specialised per mask does not.
+  CHECK(dsp::rampsApart(dsp::Atom::WavetableLive, 8, 0x3FEu, 0xFEu));
+  CHECK_FALSE(dsp::rampsApart(dsp::Atom::GainAdd, 8, 0xCu, 0xCu));
+  CHECK_FALSE(dsp::rampsApart(dsp::Atom::WavetableLive, 8, 0x3FEu, 0u));
+  CHECK(dsp::rampsApart(dsp::Atom::Mux, 8, 0xFFFFFFFEu, 0xFFFFFFFEu));  // (31 ramps: not 2^31 lookups)
+  for (const char* loop : {"0", "z1(w) * 0.3"}) {
+    CAPTURE(std::string(loop));
+    const std::string text = std::string(R"(
+patch WR {
+  param pos = 0.3 [0..1]
+  param warp = 0.2 [-1..1]
+  param fold = 0.1 [0..1]
+  param sync = 0 [0..1]
+  param pd = 0.3 [-1..1]
+  param drive = 0 [0..1]
+  param bias = 0.1 [-1..1]
+  out y : audio voice
+  ph = phasor(voice.hz)
+  oversample(4, phase: ph) {
+    w = wavetable_live(ph + )") + loop + R"(, pos, warp, fold, sync, pd, drive, bias, 1, 0, 1)
+    y = w * gate_to_real(voice.gate)
+  }
+}
+)";
+    const Compiled c = compileText(text.c_str());
+    REQUIRE(c.sched.ramps.size() >= 7);
+    for (const uint32_t voices : {2u, 11u}) {
+      CAPTURE(voices);
+      constexpr uint32_t kBlock = 64, kBlocks = 270;
+      std::vector<float> mix[2];
+      for (int backend = 0; backend < 2; ++backend) {
+        Rig rig;
+        pq::Result<std::unique_ptr<eng::ProgramImage>> img = [&]() -> pq::Result<std::unique_ptr<eng::ProgramImage>> {
+          if (backend == 0) {
+            eng::InterpretOptions io;
+            io.maxBlockFrames = kBlock;
+            io.maxVoiceGroups = 2;
+            io.resources = &rig.res;
+            return eng::buildInterpreted(c.sched, io);
+          }
+          jit::CompileOptions o;
+          o.maxBlockFrames = kBlock;
+          o.maxVoiceGroups = 2;
+          o.resources = &rig.res;
+          return compiler().compile(c.sched, o);
+        }();
+        REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
+        eng::VoiceEngine ve;
+        eng::VoiceConfig cfg;
+        cfg.maxVoices = 16;
+        REQUIRE(ve.prepare(img->get(), cfg).ok());
+        eng::EventBuffer buf(64);
+        float params[7] = {0.3f, 0.2f, 0.1f, 0.0f, 0.3f, 0.0f, 0.1f};
+        uint64_t violations = 0;
+        for (uint32_t b = 0; b < kBlocks; ++b) {
+          buf.clear();
+          if (b == 0)
+            for (uint32_t v = 1; v <= voices; ++v) buf.push(eng::noteOn(v, v, 60.0f + 47.0f * v, 0.5f));
+          // Every 30 blocks (two ramps' lengths) a knob: to a new value, 6 blocks later on again before it arrived.
+          const uint32_t step = b / 30, at = b % 30;
+          if (step >= 1 && step <= 7 && (at == 0 || at == 6)) params[step - 1] = at == 0 ? 0.6f : step % 2 != 0 ? 0.0f : 0.45f;
+          if (step == 8 && at == 0) params[1] = -0.4f, params[5] = 0.5f;
+          eng::ProcessContext ctx;
+          ctx.frames = kBlock;
+          ctx.sampleRate = 48000.0;
+          ctx.sampleTime = static_cast<int64_t>(b) * kBlock;
+          ctx.events = &buf.list();
+          ctx.params = params;
+          violations += pq::alloc_trap::countRtViolations([&] {
+            pq::DenormalGuard dg;
+            ve.process(ctx);
+          });
+          rig.rec.quiescent(rig.reader);
+          mix[backend].insert(mix[backend].end(), ve.mix(0), ve.mix(0) + kBlock);
+        }
+        CHECK(violations == 0);
+      }
+      size_t firstDiff = mix[0].size();
+      for (size_t n = 0; n < mix[0].size() && firstDiff == mix[0].size(); ++n)
+        if (std::memcmp(&mix[0][n], &mix[1][n], sizeof(float)) != 0) firstDiff = n;
+      CAPTURE(firstDiff);
+      CHECK(firstDiff == mix[0].size());
+      double peak = 0;
+      for (const float v : mix[1]) peak = std::max(peak, std::fabs(static_cast<double>(v)));
+      CHECK(peak > 0.05);
+      CHECK(std::isfinite(peak));
+    }
+  }
 }

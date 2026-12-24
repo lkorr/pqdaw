@@ -209,8 +209,8 @@ BlockSet mathEquationBlocks(IdSource& ids, const MathScript& s, const MathRoles&
 // state: text "", `reason` in kMathReasonField, `last` in kMathLastField; the Tolerance control shows while the module
 // has a Tolerance jack.
 // MX.16: of a program (the equation element's text is all its lines; the circuit area always). MX.17: the plot shows
-// for every program that has a setup (math_plot.h mathPlotSetup(MathScript)): its `equation` field is the program as
-// one expression where it is one, else the program's text.
+// for every program that has a setup (math_plot.h mathPlotSetup(MathScript)): its `equation` field is the
+// program's own text (the element plots it as one expression where it is one: math_expr.h mathScriptFlatten).
 // MX.24: what the group's face settings (model.h "Math faces") ask of its face: `open` a single operation's full face
 // (with its circuit area, the operation inside, and kMathCollapseField on the equation element: the box's collapse
 // control) instead of the round one — the full face wherever the module is; `zoom` the plot's static view, ±2^zoom

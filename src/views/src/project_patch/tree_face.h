@@ -55,6 +55,7 @@ public:
   int32_t hitTest(ui::Vec2 local, float pxPerUnit) const noexcept override;
   bool onPointer(const FacePointer& e) override;
   bool dragging() const noexcept override { return pressed_ && tree_.captured() != nullptr; }
+  bool holdsMoves() const noexcept override { return pressed_ && tree_.captured() != nullptr && tree_.captured()->holdsMoves(); }
   bool onKey(const ui::KeyEvent& e) override;
   bool onText(const ui::TextEvent& e) override { return open_ && tree_.dispatchText(e); }
   bool wantsText() const noexcept override { return open_ && tree_.focus() != nullptr && tree_.focus()->acceptsTextInput(); }

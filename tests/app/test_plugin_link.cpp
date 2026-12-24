@@ -1966,3 +1966,127 @@ TEST_CASE("BR22.M Resampling: two tracks record the master, unmonitored, with a 
   CHECK(link->stats().compileErrors == 0);
   CHECK(diff(render(d.store.current()), ref) < 1e-6f);  // (the plugin at unity: which copy it plays in is not heard)
 }
+
+// BR22.Q (Q?-BR22.M-a): the master ran twice while a track resampled, with ONE instance of each plugin on it, so one of
+// the two masters heard no plugin: the speakers or the take, whichever came second.
+TEST_CASE("BR22.Q Resampling with a plugin on the master: heard unarmed and exported; armed, the take has a second "
+          "instance that follows the first and goes when disarmed") {
+  for (PluginFormat f : {PluginFormat::Vst3, PluginFormat::Clap}) {
+    CAPTURE(fmt(f));
+    KeepLoaded keep(pqt::fxPath(f));
+    Doc d;
+    (void)d.midi("Synth");
+    const auto ref = render(d.store.current());
+    REQUIRE(peak(ref) > 0.01f);
+    const TrackId master = d.store.current()->master->id;
+    const DeviceId fx = d.plugin(master, refOf(pqt::fxPath(f)));
+    d.param(fx, 1, 0.25);  // half
+    auto e = ops::createTrack(*d.store.current(), d.store.ids(), TrackKind::Audio, {}, "Take");
+    test_blocks::dispatchEdit(d.store, e);
+    const TrackId take = e->tracks.at(0);
+    test_blocks::dispatchEdit(d.store, ops::setAudioFrom(*d.store.current(), d.store.ids(), take, AudioFrom::resampling()));
+    CHECK(diff(render(d.store.current()), ref, 0.5f) < 1e-6f);
+
+    pqt::TempDir dir(f == PluginFormat::Vst3 ? "br22q_vst3" : "br22q_clap");
+    app::LinkConfig c;
+    c.compileThread = false;
+    c.sleepAfterMs = 0.0f;
+    c.jit = false;
+    c.blockFrames = kBlock;
+    c.unsavedDir = dir.str();
+    auto made = app::ProjectLink::create(c, d.store.current());
+    REQUIRE_MESSAGE(made.ok(), (made.ok() ? std::string() : made.error().message));
+    app::ProjectLink& link = **made;
+    link.setRecordStore(&d.store);
+    const ListenerId sub = d.store.subscribe([&](const StoreEvent& ev) { link.onDocumentChange(ev); });
+    app::PluginPool& pool = *link.pluginPool();
+    plugins::HostedPlugin* first = pool.find(fx);
+    REQUIRE(first != nullptr);
+    CHECK(pool.findShadow(fx, take) == nullptr);
+    std::vector<float> outL, l(kBlock), r(kBlock);
+    int64_t time = 0;
+    auto run = [&](uint32_t blocks) {
+      for (uint32_t k = 0; k < blocks; ++k) {
+        float* ch[2] = {l.data(), r.data()};
+        {
+          RtScope rt;
+          DenormalGuard dg;
+          link.engine().process(engine::AudioBlock{nullptr, 0, ch, 2, kBlock, time});
+        }
+        outL.insert(outL.end(), l.begin(), l.end());
+        time += kBlock;
+        if ((k & 15) == 15) (void)link.recording().pump();
+      }
+      (void)link.playhead();
+    };
+    link.flush();
+    run(20);
+    (void)fxLife(f);
+
+    // Armed and recorded at once: the second instance is there, with the first one's values; the first is untouched.
+    test_blocks::dispatchEdit(d.store, ops::armTrack(*d.store.current(), take, true));
+    link.record(0);
+    plugins::HostedPlugin* second = pool.findShadow(fx, take);
+    REQUIRE(second != nullptr);
+    REQUIRE(second->instance() != nullptr);
+    CHECK(second != first);
+    CHECK(pool.find(fx) == first);
+    CHECK(pool.shadowSlotOf(fx, take) != kNoPluginSlot);
+    CHECK(pool.shadowSlotOf(fx, take) != pool.slotOf(fx));
+    CHECK(second->instance()->getParam(1) == doctest::Approx(0.25));
+    const size_t e0 = outL.size();
+    run(80);
+    link.stop();
+    run(4);
+    uint32_t created = 0, gone = 0;
+    for (const PqTestFxLife& x : fxLife(f)) {
+      created += x.kind == kPqFxCreate ? 1u : 0u;
+      gone += x.kind == kPqFxDestroy ? 1u : 0u;
+    }
+    CHECK(created == 1);
+    CHECK(gone == 0);
+    const Track* t = findTrackPtr(*d.store.current(), take);
+    REQUIRE(t->clips.size() == 1);
+    REQUIRE(t->clips[0].audio != nullptr);
+    const SampleRef* s = findSample(*d.store.current(), t->clips[0].audio->sample);
+    REQUIRE(s != nullptr);
+    const auto w = media::readWav(std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(s->path.data()), s->path.size())));
+    REQUIRE(w.ok());
+    const std::vector<float>& got = w->channels.at(0);
+    REQUIRE(got.size() > 15000);
+    float worst = 0.0f, loud = 0.0f;
+    // (From 1500 frames on: the second master begins at Record here, no output is running, and its gains' 2 ms smoothers
+    // settle; a running output is waited for.)
+    for (size_t i = 1500; i < got.size() && e0 + i + link.outputLatency() < outL.size(); ++i) {
+      worst = std::max(worst, std::fabs(got[i] - outL[e0 + i + link.outputLatency()]));
+      loud = std::max(loud, std::fabs(got[i]));
+    }
+    CHECK(loud == doctest::Approx(0.5f * peak(ref)).epsilon(0.05));
+    CHECK(worst < 1e-6f);  // what the speakers played
+
+    // A preset loaded inside the first: the second has it once it is still.
+    first->instance()->setParam(3, 0.5);
+    run(4);
+    first->instance()->requests().raise(plugins::request::kStateDirty);
+    const auto want = first->instance()->saveState();
+    REQUIRE(want.ok());
+    bool same = false;
+    for (int k = 0; k < 200 && !same; ++k) {
+      (void)link.pumpPlugins();
+      run(1);
+      const auto has = second->instance()->saveState();
+      same = has.ok() && *has == *want;
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(same);
+
+    // Disarmed: gone, the first still the same.
+    test_blocks::dispatchEdit(d.store, ops::armTrack(*d.store.current(), take, false));
+    link.flush();
+    CHECK(pool.findShadow(fx, take) == nullptr);
+    CHECK(pool.shadowSlotOf(fx, take) == kNoPluginSlot);
+    CHECK(pool.find(fx) == first);
+    run(4);
+    d.store.unsubscribe(sub);
+  }
+}

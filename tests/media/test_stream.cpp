@@ -911,10 +911,10 @@ TEST_CASE("pool: pin — a streamed sample becomes resident with mips, pinned sa
   fs::remove_all(dir, ec);
 }
 
-TEST_CASE("pool: with no active stream the disk thread makes 0 wakeups in 10 s" * doctest::test_suite("slow")) {
+TEST_CASE("pool: with no active stream the disk thread makes 0 wakeups in 2 s" * doctest::test_suite("slow")) {
   SamplePool pool;
   pool.startDiskThread();
-  std::this_thread::sleep_for(std::chrono::seconds(10));
+  std::this_thread::sleep_for(std::chrono::seconds(2));  // (its slowest poll is 50 ms: any would show 40 times)
   CHECK(pool.stats().diskWakeups == 0);
   // Engaged, it polls; disengaged again it goes back to blocking.
   pool.engage();

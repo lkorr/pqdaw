@@ -13,8 +13,8 @@ inline bool offPath(const pq::doc::Project& p, pq::doc::DeviceId d) {
 }
 
 // The project's wires that are not main links (the ones a test draws: the main paths' links are the series).
-inline pq::doc::WireList drawnWires(const pq::doc::Project& p) {
-  pq::doc::WireList out;
+inline pq::doc::WireVec drawnWires(const pq::doc::Project& p) {
+  pq::doc::WireVec out;
   for (const pq::doc::Wire& w : pq::doc::wiresOf(p))
     if (!w.mainLink()) out.push_back(w);
   return out;

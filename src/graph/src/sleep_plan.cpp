@@ -256,7 +256,7 @@ private:
   uint64_t watchOf(uint32_t i) const noexcept { return i < s_.watchOf.size() ? s_.watchOf[i] : 0; }
   bool isTap(uint32_t i) const noexcept { return s_.ops[i].kind == OpKind::Kernel && isTapSink(s_.ops[i].kernel); }
 
-  // ---- K: computed from params and constants only (constant while they are) --------------------------------------
+  // ---- K: computed from params, constants and their curves only (constant while they are) --------------------------------------
   bool inK(const In& x) const noexcept {
     switch (x.kind) {
       case InKind::Param: case InKind::ConstZero: case InKind::ConstK: return true;
@@ -286,7 +286,8 @@ private:
         canon_[valBase_[i]] = code(in(i, 0));
         continue;
       }
-      if (info.stateSize != 0 || info.resource != dsp::Resource::None) continue;
+      // (a curve of params: its publication wakes every segment that reads one, ImageHost::begin)
+      if (info.stateSize != 0 || (info.resource != dsp::Resource::None && info.resource != dsp::Resource::Curve)) continue;
       bool k = true;
       for (uint32_t j = 0; j < op.numIn && k; ++j) k = inK(in(i, j));
       if (k)

@@ -151,7 +151,7 @@ struct Ui {
     FAIL("no point on the cable");
     return {};
   }
-  std::vector<doc::Wire> wires() const { return doc::wiresOf(*ctx.doc()); }
+  std::vector<doc::Wire> wires() const { return doc::wiresOf(*ctx.doc()).vec(); }
   // TX.all-free: a wire names a main port "" (doc::kMainPort); compared by the port it stands for.
   bool wired(doc::DeviceId from, std::string_view out, doc::DeviceId to, std::string_view param) const {
     for (const doc::Wire& w : wires()) {

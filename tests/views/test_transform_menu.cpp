@@ -204,6 +204,68 @@ TEST_CASE("transform menu (real dispatch): Ctrl+Q at the pointer, a pick preview
   r.d.step();
 }
 
+TEST_CASE("transform menu (real dispatch): a knob drag edits the notes once per frame; its release and Enter keep the last value, Esc restores") {
+  Roll r;
+  r.focusNotes();
+  const std::vector<doc::NoteId> chord = r.chord({7, 0, 4}, kQ, kQ);
+  r.select(chord);
+  const size_t h0 = r.history();
+  const doc::Snapshot before = r.ctx.store().current();
+  const Vec2 over = r.at(static_cast<double>(kQ) * 1.5, 4);
+  openPopover(r, over, "arpeggiate");
+  size_t events = 0;
+  const doc::ListenerId sub = r.ctx.store().subscribe([&](const doc::StoreEvent&) { ++events; });
+  auto gate = [&] { return transformMemory(r.ctx).params.arpeggiate.gate; };
+  const int32_t g0 = gate();
+  const Vec2 g = itemAt(r, "gate");
+  r.d.setHoldMoves(true);
+  r.d.move(g);
+  r.d.down(g);
+  r.d.step();
+  events = 0;
+  for (const float dy : {20.0f, 40.0f, 60.0f}) r.d.move({g.x, g.y + dy});
+  CHECK(events == 0);
+  r.d.step();
+  CHECK(events == 1);
+  const int32_t g1 = gate();
+  CHECK(g1 < g0);
+  // Released without a frame: the last position counts.
+  r.d.move({g.x, g.y + 80.0f});
+  r.d.up({g.x, g.y + 80.0f});
+  CHECK(events == 2);
+  CHECK(gate() < g1);
+  for (const Ticks l : lengths(r)) CHECK(l == std::max<Ticks>(kQ / 4 * gate() / 100, 1));
+  // Enter right after a move, the button still down: the applied notes have it.
+  const Vec2 again = itemAt(r, "gate");
+  r.d.down(again);
+  r.d.move({again.x, again.y - 20.0f});
+  const int32_t g2 = gate();
+  CHECK(r.d.press("Enter") != KeyResult::Unhandled);
+  CHECK(gate() > g2);
+  r.d.up({again.x, again.y - 20.0f});
+  r.d.step();
+  CHECK(r.history() == h0 + 1);
+  for (const Ticks l : lengths(r)) CHECK(l == std::max<Ticks>(kQ / 4 * gate() / 100, 1));
+  REQUIRE(r.ctx.store().undo());
+  r.d.step();
+  CHECK(r.ctx.store().current() == before);
+
+  // Esc with a move waiting: the notes as they were, and nothing comes after it.
+  r.select(chord);
+  openPopover(r, over, "arpeggiate");
+  const Vec2 e = itemAt(r, "gate");
+  r.d.down(e);
+  r.d.move({e.x, e.y + 30.0f});
+  CHECK(r.d.press("Escape") != KeyResult::Unhandled);
+  r.d.step();
+  r.d.up({e.x, e.y + 30.0f});
+  r.d.step();
+  CHECK(topRadial(r) == nullptr);
+  CHECK_FALSE(r.ctx.store().inGesture());
+  CHECK(r.ctx.store().current() == before);
+  r.ctx.store().unsubscribe(sub);
+}
+
 TEST_CASE("transform menu (real dispatch): Esc, Cancel and a press outside put the notes and the selection back") {
   Roll r;
   r.focusNotes();

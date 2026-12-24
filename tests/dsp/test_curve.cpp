@@ -506,3 +506,54 @@ TEST_CASE("curve (CP.4): the per-frame step equals the kernel's one-frame call b
         }
       }
 }
+
+// BR24: a block whose position rests is one value (kernels_curve.cpp run): the same bits as frame by frame.
+TEST_CASE("curve atom: a position that rests or moves, bit for bit frame by frame (BR24)") {
+  for (const Curve& cv : {curvePreset(CurvePreset::Exponential, 0.0, 1000.0), curvePreset(CurvePreset::Octave, 20.0, 20000.0),
+                          dbCurve(0.001, 4.0), curvePreset(CurvePreset::Linear, -1.0, 1.0)}) {
+    const CurveSlot slot(compileCurve(cv));
+    const uint32_t frames = 200;
+    std::vector<float> x(frames * 8);
+    for (uint32_t f = 0; f < frames; ++f)
+      for (uint32_t l = 0; l < 8; ++l) {
+        float v = 0.05f + 0.1f * static_cast<float>(l);
+        if (f >= 50 && f < 120) v += 0.01f * static_cast<float>(f - 50) / 70.0f;
+        if (f == 150 && l == 3) v = 0.9f;  // one lane, one frame
+        if (f >= 180 && l == 0) v = f % 2 == 0 ? 0.0f : -0.0f;
+        x[f * 8 + l] = v;
+      }
+    std::vector<float> whole;
+    for (uint32_t f0 = 0; f0 < frames; f0 += 25) {  // blocks 0, 1, 5 rest; the others move, or step once
+      const std::vector<float> b = runKernel(&slot, std::vector<float>(x.begin() + f0 * 8, x.begin() + (f0 + 25) * 8), 8, false, 25);
+      whole.insert(whole.end(), b.begin(), b.end());
+    }
+    bool same = true;
+    for (uint32_t f = 0; f < frames; ++f) {
+      const std::vector<float> row(x.begin() + f * 8, x.begin() + (f + 1) * 8);
+      same &= std::memcmp(runKernel(&slot, row, 8, false, 1).data(), whole.data() + f * 8, 32) == 0;
+    }
+    CHECK(same);
+    // The 1-lane kernel, a count with a remainder: its tail is computed as ever.
+    std::vector<float> rest(103, 0.35f);
+    CHECK(runKernel(&slot, rest, 1, false, 103) == std::vector<float>(103, runKernel(&slot, {0.35f}, 1, false, 1)[0]));
+    rest[102] = 0.6f;
+    CHECK(runKernel(&slot, rest, 1, false, 103)[102] == runKernel(&slot, {0.6f}, 1, false, 1)[0]);
+  }
+}
+
+// That it takes the shortcut, seen without a counter: the output lies one row above the input, so a call that evaluates
+// every row reads back what it wrote. At rest only the first row is evaluated.
+TEST_CASE("curve atom: a position at rest is evaluated once (BR24)") {
+  for (const Curve& cv : {curvePreset(CurvePreset::Octave, 20.0, 20000.0), dbCurve(0.001, 4.0)}) {  // (dB: a line, then an exp)
+    const CurveSlot slot(compileCurve(cv));
+    const float want = runKernel(&slot, {0.35f}, 1, false, 1)[0];
+    for (uint32_t lanes : {1u, 8u}) {
+      std::vector<float> buf(8 + 512, 0.35f);
+      alignas(32) float conv[8] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+      const float* ins[2] = {buf.data(), conv};
+      float* outs[1] = {buf.data() + 8};
+      findKernel(Atom::Curve, lanes, 2u)(KernelArgs{ins, outs, nullptr, &slot, 512 / lanes, 2, 1, 2u});
+      CHECK(std::vector<float>(outs[0], outs[0] + 512) == std::vector<float>(512, want));
+    }
+  }
+}

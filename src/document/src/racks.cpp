@@ -6,6 +6,7 @@
 #include <cmath>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -43,6 +44,8 @@ double valueOf(const Device& d, bool units = false) {
   return units ? dsp::evalCurveUnits(*c, pos) : dsp::evalCurve(*c, pos);
 }
 
+thread_local uint64_t walks = 0;  // rackWalks()
+
 struct TrackIndex {
   const Track& t;
   std::unordered_map<uint32_t, const Device*> byId;
@@ -50,6 +53,7 @@ struct TrackIndex {
   std::unordered_map<uint32_t, std::vector<const Wire*>> from;         // every wire out of a device
   std::unordered_map<uint32_t, std::vector<const Wire*>> inTerm;       // wires out of a group's In terminal
   explicit TrackIndex(const Project& p, const Track& tr) : t(tr) {
+    ++walks;
     for (const DevicePtr& d : t.devices) byId[d->id.value] = d.get();
     for (const Wire& w : wiresOf(p)) {
       const bool fromHere = w.from.valid() ? byId.count(w.from.value) != 0 : w.noteSource == t.id;
@@ -179,8 +183,9 @@ Zone zoneFrom(const TrackIndex& ix, const Device& zg) {
   return Zone{v(RackRole::ZoneLo), v(RackRole::ZoneFadeLo), v(RackRole::ZoneFadeHi), v(RackRole::ZoneHi)};
 }
 
+// `voices`: the project's instrument groups, looked up at the first rack that asks (once for all the racks of a track).
 RackInfo makeInfo(const Project& p, const TrackIndex& ix, const std::vector<const Device*>& set,
-                  const std::vector<std::vector<const Device*>>& sets) {
+                  const std::vector<std::vector<const Device*>>& sets, std::optional<VoiceContexts>& voices) {
   RackInfo r;
   r.track = ix.t.id;
   r.parent = set.front()->group;
@@ -189,7 +194,11 @@ RackInfo makeInfo(const Project& p, const TrackIndex& ix, const std::vector<cons
   {
     const Wire* feed = TrackIndex::of(ix.into, set.front()->id).front();
     // (Only a MIDI track's source carries notes: an audio track's is its clips' audio.)
-    r.instrument = (feed->fromNoteSource() && ix.t.kind == TrackKind::Midi) || isInstrumentGroup(p, set.front()->id);
+    r.instrument = feed->fromNoteSource() && ix.t.kind == TrackKind::Midi;
+    if (!r.instrument) {
+      if (!voices) voices = voiceContexts(p);
+      r.instrument = voices->blockOf(set.front()->id) != nullptr;
+    }
   }
   r.keyUnit = settingOr(*set.front(), kKeyUnitSetting, 0.0) >= 0.5 ? KeyZoneUnit::Degree : KeyZoneUnit::Hz;
   bool sawVoiceWire = false;
@@ -293,6 +302,28 @@ RackInfo makeInfo(const Project& p, const TrackIndex& ix, const std::vector<cons
   return r;
 }
 
+// Whether `d` can be a chain at all, told without a TrackIndex: most groups asked about are modules in a series, and no
+// rack of the track has to be worked out for them. Never false for a chain: one is fed, and it holds a chain mixer or
+// another group beside it has the same feeds (parallelSets).
+bool mayBeChain(const Project& p, const Track& t, const Device& d) {
+  const Wire* feed = nullptr;
+  for (const Wire& w : wiresOf(p))
+    if (w.to == d.id && !w.toMixer() && w.param == kMainPort) {
+      feed = &w;
+      break;
+    }
+  if (feed == nullptr) return false;
+  for (const DevicePtr& m : t.devices)
+    if (m->group == d.id && rackRole(*m) == RackRole::Mixer) return true;
+  for (const Wire& w : wiresOf(p)) {
+    if (w.from != feed->from || w.noteSource != feed->noteSource || w.to == d.id || !w.to.valid() || w.toMixer()) continue;
+    if (w.param != kMainPort || w.port != feed->port) continue;
+    for (const DevicePtr& x : t.devices)
+      if (x->id == w.to && x->group == d.group && isGroupDevice(*x)) return true;
+  }
+  return false;
+}
+
 }  // namespace
 
 bool rackValueSetting(std::string_view name) noexcept {
@@ -302,6 +333,7 @@ bool rackValueSetting(std::string_view name) noexcept {
   if (name == kMathRoleSetting) return true;                            // MX.2 (modules.h)
   if (name == kValueRangedSetting || name == kSpreadRoleSetting) return true;  // FD.3 (model.h, modules.h)
   if (name == kValueOffAtZeroSetting) return true;                      // LF.1 (model.h)
+  if (name == kValueStereoSetting) return true;                         // Q?-FD.2-a (model.h)
   if (name == kGroupMixSetting) return true;                            // BR21.B (model.h)
   if (name == kMatrixRoleSetting) return true;                          // FD.4 (modules.h)
   if (name == kReverbRoleSetting) return true;                          // FD.6 (modules.h)
@@ -383,12 +415,15 @@ std::string RackInfo::macroName(uint32_t k) const {
   return "Macro " + std::to_string(k + 1);
 }
 
+uint64_t rackWalks() noexcept { return walks; }
+
 std::vector<RackInfo> findRacks(const Project& p, const Track& t) {
   const TrackIndex ix(p, t);
   const auto sets = parallelSets(ix);
   std::vector<RackInfo> out;
   out.reserve(sets.size());
-  for (const auto& s : sets) out.push_back(makeInfo(p, ix, s, sets));
+  std::optional<VoiceContexts> voices;
+  for (const auto& s : sets) out.push_back(makeInfo(p, ix, s, sets, voices));
   return out;
 }
 
@@ -403,8 +438,13 @@ std::optional<RackInfo> rackOf(const Project& p, DeviceId id) {
 }
 
 std::optional<RackInfo> rackOfChain(const Project& p, const Track& t, DeviceId d) {
-  for (RackInfo& r : findRacks(p, t))
-    if (r.findChain(d) != nullptr) return std::move(r);
+  const auto it = std::find_if(t.devices.begin(), t.devices.end(), [&](const DevicePtr& x) { return x->id == d; });
+  if (it == t.devices.end() || !isGroupDevice(**it) || !mayBeChain(p, t, **it)) return std::nullopt;
+  const TrackIndex ix(p, t);
+  const auto sets = parallelSets(ix);
+  std::optional<VoiceContexts> voices;
+  for (const auto& s : sets)
+    if (std::find(s.begin(), s.end(), it->get()) != s.end()) return makeInfo(p, ix, s, sets, voices);
   return std::nullopt;
 }
 

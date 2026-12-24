@@ -592,6 +592,40 @@ TEST_CASE("SI.1 widen: the mono sum is the input's, g = 0 is bit-exact, −g exc
   }
 }
 
+TEST_CASE("BR22.I widen: the frames done 8 at a time are the lines run one frame at a time, bit for bit") {
+  const size_t n = 30000;
+  const auto x = noise(n, 5);
+  std::vector<float> g(n);
+  for (size_t i = 0; i < n; ++i) g[i] = 1.5f * std::sin(static_cast<float>(i) * 0.001f) + 0.01f;
+  for (const double rate : {8000.0, 44100.0, 192000.0}) {  // (the shortest lines first)
+    CAPTURE(rate);
+    std::vector<float> line[4];
+    for (uint32_t k = 0; k < 4; ++k) line[k].assign(widenDelayFrames(k, rate), 0.0f);
+    std::vector<std::vector<float>> want(2, std::vector<float>(n));
+    for (size_t i = 0; i < n; ++i) {
+      float* slot = &line[0][i % line[0].size()];
+      float v = *slot;
+      const float sum = x[0][i] + x[1][i];
+      *slot = 0.5f * sum;
+      for (uint32_t k = 1; k < 4; ++k) {
+        slot = &line[k][i % line[k].size()];
+        const float old = *slot, in = kWidenAllpassGain * old, w = v + in, back = kWidenAllpassGain * w;
+        *slot = w;
+        v = old - back;
+      }
+      const float t = g[i] * v;
+      want[0][i] = x[0][i] + t;
+      want[1][i] = x[1][i] - t;
+    }
+    for (const std::vector<uint32_t>& blocks : {std::vector<uint32_t>{256}, {128, 31, 500, 1}, {7, 9, 8, 3}}) {
+      Widen w(rate);
+      const auto y = w.run(x, 0.0f, &g, blocks);
+      CHECK(y[0] == want[0]);
+      CHECK(y[1] == want[1]);
+    }
+  }
+}
+
 TEST_CASE("SI.1 widen: D is an all-pass delay (a smeared impulse of the input's energy, nothing before 8 ms)") {
   for (const double rate : {44100.0, 48000.0, 96000.0}) {
     Widen w(rate);

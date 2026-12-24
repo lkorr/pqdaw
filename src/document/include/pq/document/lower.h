@@ -114,6 +114,13 @@
 //                        reading what its original reads except B's route (the previous shadow's out instead), and B
 //                        reads the master's shadow's `out`. B reaching no master reads the master's own `out`. (AQ.8: a
 //                        shadow writes no displays, ProjectTrack::shadow: its original does.)
+//                        BR22.Q: made only while B is armed or monitors In (resampleShadows): otherwise B's input reads
+//                        0 and nothing is paid. Unless B monitors In, B itself reads nothing: a graph track of its own (the
+//                        CAPTURE, after the shadows: `in m<wire>` → `export rec`) reads the master's shadow and is what
+//                        the recorder captures, so arming changes no patch, no unit and no latency of what is heard.
+//                        What holds sound outside the images is the shadow's own: a plugin's instance (LowerOptions::
+//                        shadowPluginSlotOf) and a convolution's / stretcher's sample slot (metaSlotOf at
+//                        shadowMetaPath). A route track without either shares its original's patch.
 // Every such wire is graph::WireKind::Audio: a bus between units (no merge), latency-compensated like a send, so B's
 // input arrives at its unit's arrival A_u — the song time the recorder places it at (no device latency). Nothing is
 // lowered (no node, no bus, no shadow) without an Audio In cable; a cable whose source is not lowered is Inactive (B's
@@ -297,7 +304,32 @@ struct LowerOptions {
   // pass-through effect, a silent instrument); unset latency: the description's.
   std::function<uint32_t(DeviceId)> pluginSlotOf;
   std::function<uint32_t(DeviceId)> pluginLatencyOf;
+  // BR22.Q ("Audio In": Resampling): the same for the plugin's second instance, in the shadow made for recording track
+  // `by`. Unset / kNoPluginSlot: it passes through there (never the original's slot: an instance runs once per block, and
+  // what is heard has it).
+  std::function<uint32_t(DeviceId, TrackId by)> shadowPluginSlotOf;
+  std::function<uint32_t(DeviceId, TrackId by)> shadowPluginLatencyOf;
+  // BR22.Q: whether this lowering may record (the playback link). False (an offline render): an armed track needs no
+  // second master; one that monitors In is heard, and has it.
+  bool recording = true;
+  // BR22.Q: the tracks on Resampling a running take records: they need the second master until it ends, armed or not (a
+  // disarmed track's take goes on, whatever its source).
+  std::vector<TrackId> takes;
 };
+
+// BR22.Q ("Audio In": Resampling): the recording tracks that need the master without them now — on Resampling, reaching
+// the master, monitoring In or (with `recording`) armed — and the tracks run a second time for each: the groups on its
+// output route, then the master. What lower() makes shadows of, and what the plugin pool makes second instances for.
+struct ResampleShadow {
+  TrackId by;
+  std::vector<TrackId> route;
+};
+// `takes`: LowerOptions::takes.
+std::vector<ResampleShadow> resampleShadows(const Project& project, bool recording = true, std::span<const TrackId> takes = {});
+// The path LowerOptions::metaSlotOf is asked with for the shadow's own slot of a resource (the listed MetaResource keeps
+// the document's path), and whether a path is one (no instance path has a '#').
+std::string shadowMetaPath(std::string_view path, TrackId by);
+bool isShadowMetaPath(std::string_view path) noexcept;
 
 // One track's patch (immutable once made; shared between lowerings while its IR is equal, so the link sees which
 // tracks changed).
@@ -610,7 +642,8 @@ struct WireState {
 //   CONTROLS    a lane cable into a control ON ITS OWN TRACK carries every lane (no `channel(…, 0)`): the control's
 //               site (the position sum, the curve atom, the add / units stages: all element-wise) is per lane, and so is
 //               everything the control feeds — in every wire law. Its ring shows
-//               the first lane. A mono or stereo cable gives its first channel as before, and across tracks a wire
+//               the first lane. A mono or stereo cable gives its first channel as before (into a stereo value block, model.h
+//               kValueStereoSetting, both: the control is per channel in the same way), and across tracks a wire
 //               into a control always does (a control's m<wire> bus is one channel). (graph: a callee `param` bound at
 //               the call takes any width, infer.h.)
 //   ENGINES     no mid: a lane cable into the input of a native engine with a fixed-width output (Noise, the Sampler:
@@ -671,7 +704,7 @@ struct WireState {
 //   SETTINGS   a control (a value block) is NOT copied: one knob, one runtime param, one automation lane, one tap. It
 //              is per lane exactly as a control on a lane cable is ("Lane tabs", CONTROLS above: its lane offsets and
 //              live spread, a lane cable into it, a cable from a block of the instances — lane k's signal on lane k);
-//              instance k reads channel 2k of it. A control with no lane value and no cable into it is read directly
+//              instance k reads channel 2k of it (of a stereo control, model.h kValueStereoSetting, 2k and 2k + 1). A control with no lane value and no cable into it is read directly
 //              (a literal one still folds: "Structural value blocks").
 //   ANALYSERS  a native engine that passes its input on (meta::Type::analyser) is not copied either: every lane is
 //              wired into it (cables into one input add: its display shows the SUM of the lanes) and its readers read
@@ -838,6 +871,7 @@ struct DelayedSend {
 };
 
 inline constexpr uint32_t kShadowTrackBase = 0x40000000u;  // RT.2: LoweredProject::ownTracks
+inline constexpr uint32_t kCapturePosition = 63;           // BR22.Q (a route is at most kMaxTrackDepth + 1 long)
 // T6.1: an audio track whose patch reads its Ext. In (`trackInput`), and the device input channels the engine binds to it
 // (T6.7).
 struct AudioInputBinding {
@@ -871,7 +905,8 @@ struct LoweredProject {
   std::vector<CurveSite> curves;                              // GU.1: one per driven control (its `curve` atom's slot)
   std::vector<AudioInputBinding> audioInputs;                 // T6.1: the audio tracks reading `trackInput`
   // RT.2 (lower.h "Audio In"): the audio tracks recording a cable — bus "<id>:rec" of graph track `track` — and the
-  // graph track its source is lowered in (a Resampling shadow for Resampling; graph::kNone: an Inactive cable).
+  // graph track its source is lowered in (a Resampling shadow for Resampling; graph::kNone: an Inactive cable). BR22.Q:
+  // `track` is Resampling's capture track when the recording track does not monitor it (its bus: "<graph id>:rec").
   struct AudioInTap {
     TrackId id;
     uint32_t track = 0;
@@ -879,8 +914,9 @@ struct LoweredProject {
   };
   std::vector<AudioInTap> audioInTaps;
   // RT.2: graph tracks [ownTracks, size) are Resampling SHADOWS (a group / the master on the recording track's route,
-  // again, without it: "Audio In" above): trackIds names the track each repeats, patches holds the same patch, its
-  // ProjectTrack id is kShadowTrackBase | (recording track id << 6) | route position.
+  // again, without it: "Audio In" above): trackIds names the track each repeats, patches holds the same patch (BR22.Q:
+  // or its copy with slots of its own), its ProjectTrack id is kShadowTrackBase | (recording track id << 6) | route
+  // position. BR22.Q: and the captures (trackIds: the recording track; position kCapturePosition).
   uint32_t ownTracks = 0;
   std::vector<DeviceId> frozenKeep;  // FZ.1: blocks of frozen tracks lowered from their slot that still run (by id)
   // The combined library graph.library points into when the lowering added patches of its own (the native engines'
@@ -977,6 +1013,10 @@ double paramValue(const Device& device, std::string_view param, const graph::Par
 //                 choice is made before type inference, so each branch keeps its own width (the EQ's matrix: the
 //                 stereo In in Stereo mode, a mono channel in L/R and M/S).
 // LF.1: an OFF-AT-ZERO block (model.h kValueOffAtZeroSetting), continuous, is such a literal only while it gives 0.
+//   ZERO PRODUCT  such a block wired straight into a mul block's `a` or `b` (one plain wire there) is one too: at 0 the
+//                 product lowers as that 0 (its wires start at the block; a depth cable out of it keeps the product), so
+//                 what is multiplied is not compiled where nothing else reads it (the Wavetable Synth's LFOs at Depth 0,
+//                 the Operator's operators at Level 0).
 bool lowersAsLiteral(const Project& project, const Device& device);
 // The knob curve menus' presets (the "Knob Curve" submenus; the patch language's names): the curves `declared` can
 // switch to, in menu order — Octave (min > 0 and not a dB gain, or a declared exp0 curve, which it keeps), Exponential,
@@ -1108,7 +1148,7 @@ bool noteDegreeTable(const TuningDef& def, NoteDegreeTable& out);
 // FZ.2: the export is a bus of the graph (ProjectGraph::taps, "<id>:own"), which the freeze render captures.
 // FZ.5: the cables the bus nodes stand for ("Bus nodes" above): one per Send X / Return X block that is on and names an
 // active return, made as the lowering makes them and never stored. Whoever asks what a track hears or feeds adds these.
-WireList busCables(const Project& p);
+WireVec busCables(const Project& p);
 struct FrozenKeep {
   std::vector<DeviceId> blocks;  // the track's blocks that keep running (list order)
   bool source = false;           // its own source (notes, clips, input) still feeds another track
@@ -1134,7 +1174,8 @@ std::vector<LoweredParam> lowerParams(const Project& project, bool tuningNodes, 
 // What, besides structural changes, decides the lowered graph: the sends that are lowered only while stored (return
 // → return sends, sends that close a loop) and which of them are delayed. A send level edit that changes this key
 // (a return's send to another return turned up from −∞, or back) needs a compile (the link compares it on every
-// Param change). BR22.M: and the audio tracks that hear an Audio In cable (Monitor In).
+// Param change). BR22.M: and the audio tracks that hear an Audio In cable (Monitor In). BR22.Q: and the armed ones on
+// Resampling (resampleShadows).
 std::vector<uint64_t> conditionalSendsKey(const Project& project);
 // The sends lower() gives an automatic 1-sample delay (LoweredProject::delayedSends), without lowering the graph.
 std::vector<DelayedSend> delayedSends(const Project& project);

@@ -111,6 +111,12 @@ Status checkList(ListKind kind, const std::vector<DevicePtr>& devices, std::vect
 // (runs of like steps in one pass), then what follows a whole command (apply()'s final passes), once. What a Batch of
 // them does, with the refusal's message as the step gave it (no "step i of …" prefix).
 Result<Snapshot> applyAll(const Snapshot& s, std::span<const Command> commands, ChangeSet& changes);
+// Audit document-12: applyAll in two halves, for a builder that finishes several steps at once (ops::detail::Steps).
+// applyUnfinished: the steps and the rules a whole command is refused by, without its follow-ups (lanes, panels, chain
+// links, sidechain switches, mappings, a Math module's text). finishSteps: the follow-ups of everything between
+// `before` and `after`, `changes` what those steps changed.
+Result<Snapshot> applyUnfinished(const Snapshot& s, std::span<const Command> commands, ChangeSet& changes);
+Result<Snapshot> finishSteps(const Snapshot& before, const Snapshot& after, ChangeSet& changes);
 // FD.8: what checkList asks of one device of a list, but its id being the list's only one; `index`: the list.
 Status checkListDevice(ListKind kind, const Device& device, const DeviceIndex& index);
 // TMM.13-fix1 L7: a chain link (Wire::chain, a grouped series' link) joins, on one track, a group's In terminal, its

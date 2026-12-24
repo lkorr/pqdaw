@@ -259,15 +259,8 @@ TEST_CASE("GU.10 Operator: A alone is the default chain at level 1; B modulating
     if (rb > 0.01 * peakOf(a)) worst = std::max(worst, std::fabs(ra - rb) / rb);
   }
   CHECK(worst < 0.03);
-  // B (coarse 2) at level 0.5 into A's phase: FM — a different sound, still finite and bounded by A's level.
-  const DeviceId bEnv = [&] {
-    const Track& t = *findTrackPtr(*op.store.current(), op.keys);
-    for (const Device* d : groupMembersDeep(t.devices, op.named(opGroup, "Envelope B")))
-      if (d->patch == "meta:envelope") return d->id;
-    return DeviceId{};
-  }();
-  REQUIRE(bEnv.valid());
-  op.edit(ops::setDeviceParamValue(*op.store.current(), library(), bEnv, "amount", 0.5));
+  // B (coarse 2) at Level 0.5 into A's phase: FM — a different sound, still finite and bounded by A's level.
+  op.set(op.named(opGroup, "Level B"), 0.5);
   op.set(op.named(opGroup, "Coarse B"), 2.0);
   const golden::Channels fm = both(op.store.current());
   CHECK(maxDiff(fm, a) > 0.01);
@@ -297,6 +290,37 @@ std::map<std::string, int> atomsOf(const Snapshot& s) {
       if (n.kind == graph::NodeKind::Atom) ++out[std::string(graph::atomSignature(n.atom).name)];
   return out;
 }
+
+}  // namespace
+
+TEST_CASE("modules-at-rest-5: an Operator compiles only the operators that are heard; a level off 0 brings its own in") {
+  Song s;
+  {  // the default instrument out: the Operator is the song's only sound
+    std::vector<DeviceId> all;
+    for (const DevicePtr& d : findTrackPtr(*s.store.current(), s.keys)->devices) all.push_back(d->id);
+    s.edit(ops::deleteDevices(*s.store.current(), all));
+  }
+  const DeviceId op = s.insert(operatorBlocks(s.store.ids()), 0);
+  const auto oscillators = [&] { return atomsOf(s.store.current())["phasor"]; };
+  const int one = oscillators();
+  CHECK(one > 0);
+  s.set(s.named(op, "Level B"), 0.5);
+  CHECK(oscillators() == 2 * one);
+  s.set(s.named(op, "Level D"), 0.5);  // (D is heard through C alone, and C is at 0)
+  CHECK(oscillators() == 2 * one);
+  s.set(s.named(op, "Level C"), 0.5);
+  CHECK(oscillators() == 4 * one);
+  s.set(s.named(op, "Level B"), 0.0);
+  CHECK(oscillators() == one);
+  // At 0 but driven, it plays: a cable (an LFO) into Level B.
+  const golden::Channels a = both(s.store.current());
+  const DeviceId lfo = s.edit(ops::pasteBlocks(*s.store.current(), s.store.ids(), s.keys, lfoBlocks(s.store.ids()))).devices.at(0);
+  s.edit(ops::connectWire(*s.store.current(), s.store.ids(), lfo, std::string(kMainPort), s.named(op, "Level B"), std::string(kValueParam)));
+  CHECK(oscillators() > 2 * one);
+  CHECK(maxDiff(both(s.store.current()), a) > 0.01);
+}
+
+namespace {
 
 using MakeBlocks = BlockSet (*)(IdSource&, const StockModuleOptions&);
 
@@ -401,7 +425,7 @@ TEST_CASE("GU.f4 LFO: only the chosen shape and phase path are compiled") {
   CHECK_FALSE(b.literal("Hold"));
   CHECK(b.count("sine") == 1);  // Sine, free-running
   CHECK(b.count("mux") == 0);
-  CHECK(b.count("transport.beat") == 0);
+  CHECK(b.count("transport.beatMod") == 0);
   CHECK(b.count("phasor") == 1);
   CHECK(b.count("noise_step") == 0);  // Jitter 0
   CHECK(b.count("follow") == 0);      // Smooth 0
@@ -417,7 +441,8 @@ TEST_CASE("GU.f4 LFO: only the chosen shape and phase path are compiled") {
   CHECK(b.count("mux") == 0);
   CHECK(b.count("floor") == 1);
   CHECK(b.count("latch") == 1);
-  CHECK(b.count("transport.beat") == 1);
+  CHECK(b.count("transport.beatMod") == 1);  // (the wrapped beat: exact far into a song)
+  CHECK(b.count("transport.beat") == 0);
   CHECK(b.count("phasor") == 1);
 }
 

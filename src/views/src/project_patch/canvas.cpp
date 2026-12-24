@@ -3253,6 +3253,10 @@ void ProjectCanvas::finishDeviceMove(Vec2 pos) {
   (void)v.moveToTrack(moved.device, band.track, w);
 }
 
+bool ProjectCanvas::holdsMoves() const noexcept {
+  return drag_ == Drag::Lane ? view_.laneHoldsMoves() : CircuitCanvas::holdsMoves();
+}
+
 // TX.lane-edit: a press in a window body goes to the arrangement's automation and editor (lane_edit.cpp: the surface
 // bound for the call); its drag keeps the pointer (Drag::Lane) until it ends. Over a body (no drag) the hover shows what a
 // press would grab, and laneCursor_ is its cursor. A double-click on a clip opens its editor (the piano roll, Clip View).

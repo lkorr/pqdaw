@@ -20,6 +20,8 @@ namespace pq::doc {
 //                     Wavetable (oversampling ×2: an LFO) → mul ← Depth (a value block) → a Units wire into
 //                     LFO 1: the oscillator Wavetable's `position` (Depth 0 … 1)
 //                     LFO 2: the oscillator's Pitch value block (Depth 0 … 1200 cents: vibrato)
+//                     Both Depths are off at zero (model.h kValueOffAtZeroSetting) and start there — LFO 1's at 1/4 when
+//                     the table it starts with has several frames —: an LFO at Depth 0 is not compiled.
 // Its panel: a `tabs` element "Osc|Env|LFO 1|LFO 2" (unbound: view state), the Pitch knob always shown, and per tab the
 // child modules' panels embedded (GU.6): Osc the Wavetable, Env the Envelope, LFO n its Phase Accumulator (the rate on
 // its Frequency arc), its Wavetable (the shape) and its Depth knob. Everything is per voice (inside the instrument).

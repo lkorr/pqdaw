@@ -242,6 +242,7 @@ private:
   void probeFailed(uint32_t device, Entry& e, bool openGl);
   void close(uint32_t device, Entry& e, bool keepFrame = false);
   void applyModes();
+  void update(bool keysToo);           // pump(); from setMode without the keys that wait
   // BR.S
   void openDue();                      // the entries due to open: one per pump
   bool deviceReady();                  // the capture device exists (never waits; starts its creation)
@@ -311,7 +312,7 @@ private:
   std::map<uint32_t, std::unique_ptr<FaceState>> faces_;
   FaceState& faceOf(uint32_t device);
   void dropFaceIfIdle(uint32_t device);
-  std::vector<ui::KeyEvent> queuedKeys_;       // keys an editor passed back from inside a call into it (audit finding 23)
+  std::vector<ui::KeyEvent> queuedKeys_;       // keys the editors passed back, for the next pump (BR22.R; finding 23)
   std::map<uint32_t, std::pair<plugins::PluginInstance*, bool>> hasEditorOf_;  // per device: the instance asked, its answer
 };
 

@@ -75,6 +75,7 @@ struct LiveRegion {
   bool corr;
   Ctl warp, fold, sync;
   Ctl pd = constant(0), drive = constant(0), bias = constant(0);  // WT.3
+  bool automatic = false;    // WV.1: an automatic factor (wave_live.h "Stride")
   bool splControls = false;  // controls as Spl patterns (one value per block, at its end)
   State up{Atom::OversamplePhase, 1, 48000.0}, down{Atom::OversampleDown, 1, 48000.0};
   State live;
@@ -101,7 +102,7 @@ struct LiveRegion {
       else std::copy(phase, phase + frames, ph.begin());
     }
     alignas(32) float pos[8] = {}, wv[8], fv[8], sv[8], modeV[8], corrV[8], pv[8], dv[8], bv[8];
-    std::fill(modeV, modeV + 8, static_cast<float>(mode));
+    std::fill(modeV, modeV + 8, static_cast<float>(mode) + (automatic ? kLiveAutomatic : 0.0f));
     std::fill(corrV, corrV + 8, corr ? 1.0f : 0.0f);
     uint32_t spl = (1u << 1) | (1u << 8) | (1u << 9);  // (kernel inputs: … sync, pd, drive, bias, mode, corr)
     if (splControls) {

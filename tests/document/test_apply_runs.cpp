@@ -7,6 +7,10 @@
 //                 two wires on one pair of ports, a wire id in use, a block removed twice — is refused at the same step
 //                 with the same words, wherever in a run the step sits
 //   one undo      the chips' edits are one undo step each, and each builds the commands the store applies unchanged
+//   finished once (document-12) grouping devices of the Device view runs what follows a command as often for 12 as for 3,
+//                 and a block put into a group is refused as the check of the whole list refuses it
+//   racks once    grouping and pasting index the track to find its racks as often for 12 devices as for 3; rackOfChain says
+//                 what a search of all the racks says, for every block; steps taken at once are refused as one by one
 //   linear        (perf) the op and its dispatch at 16 lanes cost at most a few times the 8-lane ones, and stay within
 //                 a frame's order of magnitude (they took 6 to 12 s)
 #include <doctest/doctest.h>
@@ -22,8 +26,10 @@
 #include "pq/document/edit_devices.h"
 #include "pq/document/edit_lanes.h"
 #include "pq/document/edit_tracks.h"
+#include "pq/document/main_path.h"
 #include "pq/document/modules_lanes.h"
 #include "pq/document/modules_reverb.h"
+#include "pq/document/racks.h"
 #include "pq/document/model.h"
 #include "pq/document/store.h"
 
@@ -320,6 +326,174 @@ TEST_CASE("FD.8 runs: a chip's edit is one undo step, and the builder's commands
   CHECK(*d.store.current() == *after);
   // Every block the edit names is there (Edit::devices: what the views select).
   for (const DeviceId id : e.devices) CHECK(findDevice(*after, id).device != nullptr);
+}
+
+TEST_CASE("document-12: grouping devices looks the document over as often for 12 as for 3") {
+  std::vector<uint64_t> passes;
+  for (const size_t n : {size_t{3}, size_t{12}}) {
+    Doc d;
+    std::vector<DeviceId> devs;
+    for (size_t i = 0; i < n; ++i) devs.push_back(d.module("utility"));
+    const uint64_t from = followUpPasses();
+    const auto e = ops::groupDevices(d.doc(), d.store.ids(), devs);
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    passes.push_back(followUpPasses() - from);
+    d.edit(e);
+    const auto rack = rackOf(d.doc(), e->devices.at(0));
+    REQUIRE(rack.has_value());
+    REQUIRE(rack->chains.size() == 1);
+    std::vector<DeviceId> inside;
+    for (const Device* x : rack->chains[0].devices) inside.push_back(x->id);
+    CHECK(inside == devs);
+  }
+  CHECK(passes[0] == passes[1]);
+  CHECK(passes[1] <= 4);
+}
+
+TEST_CASE("document-12: a block put into a group is refused as the whole list is") {
+  Doc d;
+  IdSource& ids = d.store.ids();
+  Batch b{"Test", {}};
+  auto add = [&](DevicePtr x) {
+    b.commands.push_back(AddDevice{d.track, x, kAppend});
+    return x->id;
+  };
+  std::vector<DeviceId> nest;  // kMaxGroupDepth groups, one in the other
+  for (uint32_t i = 0; i < kMaxGroupDepth; ++i) nest.push_back(add(group(ids.device(), nest.empty() ? DeviceId{} : nest.back())));
+  const DeviceId leaf = add(atom(ids.device()));
+  const DeviceId outer = add(group(ids.device())), inner = add(group(ids.device(), outer));
+  const DeviceId deep = add(atom(ids.device(), inner));
+  ChangeSet built;
+  auto made = apply(d.store.current(), b, built);
+  REQUIRE_MESSAGE(made.ok(), (made.ok() ? std::string() : made.error().message));
+  const Snapshot s = *made;
+  auto put = [&](DeviceId x, DeviceId into) -> std::string {
+    ChangeSet cs;
+    auto r = apply(s, SetDeviceGroup{x, into}, cs);
+    if (!r) return r.error().message;
+    CHECK(findDevice(**r, x).device->group == into);
+    return "";
+  };
+  const std::string tooDeep = "groups nest at most " + std::to_string(kMaxGroupDepth) + " deep";
+  CHECK(put(leaf, nest.back()) == "");  // its 16th group
+  CHECK(put(outer, nest[kMaxGroupDepth - 3]) == "");       // `deep` in 16 groups
+  CHECK(put(outer, nest[kMaxGroupDepth - 2]) == tooDeep);  // `deep` in 17: the block two levels inside is what breaks it
+  CHECK(put(outer, inner) == "a group cannot be inside itself");
+  CHECK(put(outer, outer) == "a group cannot be inside itself");
+  CHECK(put(leaf, deep) == "a group member's group is not a group");
+  CHECK(put(leaf, DeviceId{999999}) == "a group member's group is not in its track");
+  CHECK(put(inner, DeviceId{}) == "");
+}
+
+// A track with racks of every kind: two on the path one after the other, one of two chains (one of them without its mixer),
+// a rack in a chain, plain modules around them, and two modules side by side (fed alike and summed alike).
+TEST_CASE("racks: rackOfChain finds what a search of all the racks finds") {
+  Doc d;
+  auto chain = [&](DeviceId after) { return d.edit(ops::addChain(d.doc(), d.store.ids(), after)).devices.at(0); };
+  auto rackAt = [&] { return d.edit(ops::addRack(d.doc(), d.store.ids(), d.track, false, kAppend)).devices.at(0); };
+  d.module("utility");
+  const DeviceId a = rackAt(), b = chain(a), c = rackAt();
+  const DeviceId in = d.module("utility");
+  d.edit(ops::moveIntoChain(d.doc(), d.store.ids(), in, kAppend, a));
+  const DeviceId nested = rackAt();
+  d.edit(ops::moveIntoChain(d.doc(), d.store.ids(), nested, kAppend, b));
+  d.module("eq");
+  const DeviceId left = d.module("utility"), right = d.module("utility");
+  {  // `right` beside `left`: the cables of the one, doubled
+    Batch side{"Test", {}};
+    for (const Wire& w : wiresOf(d.doc()))
+      if (w.mainLink() && (w.from == right || w.to == right)) side.commands.push_back(RemoveWire{w.id});
+    for (const Wire& w : wiresOf(d.doc()))
+      if (w.mainLink() && w.to == left) {
+        Wire x = w;
+        x.id = d.store.ids().wire();
+        x.to = right;
+        side.commands.push_back(AddWire{x});
+      }
+    for (const DeviceId from : {left, right}) {
+      Wire x;
+      x.id = d.store.ids().wire();
+      x.from = from;
+      x.mixer = d.track;
+      side.commands.push_back(AddWire{x});
+    }
+    const pq::Status st = d.store.dispatch(side);
+    REQUIRE_MESSAGE(st.ok(), (st.ok() ? std::string() : st.error().message));
+  }
+  const RackInfo two = rackOf(d.doc(), b).value();
+  for (const DevicePtr& x : findTrackPtr(d.doc(), d.track)->devices)
+    if (x->group == a && rackRole(*x) == RackRole::Mixer) {
+      d.edit(ops::deleteDevices(d.doc(), std::vector<DeviceId>{x->id}));
+      break;
+    }
+  const Track& t = *findTrackPtr(d.doc(), d.track);
+  const std::vector<RackInfo> racks = findRacks(d.doc(), t);
+  CHECK(two.chains.size() == 2);
+  size_t chains = 0;
+  for (const DevicePtr& x : t.devices) {
+    const RackInfo* want = nullptr;
+    for (const RackInfo& r : racks)
+      if (want == nullptr && r.findChain(x->id) != nullptr) want = &r;
+    const std::optional<RackInfo> got = rackOfChain(d.doc(), t, x->id);
+    CAPTURE(x->id.value);
+    REQUIRE(got.has_value() == (want != nullptr));
+    if (want == nullptr) continue;
+    ++chains;
+    CHECK(got->id == want->id);
+    CHECK(got->parent == want->parent);
+    CHECK(got->instrument == want->instrument);
+    REQUIRE(got->chains.size() == want->chains.size());
+    for (size_t i = 0; i < want->chains.size(); ++i) {
+      CHECK(got->chains[i].id == want->chains[i].id);
+      CHECK(got->chains[i].mixer == want->chains[i].mixer);
+      CHECK(got->chains[i].devices == want->chains[i].devices);
+    }
+  }
+  for (const DeviceId x : {a, b, c, nested, left, right}) {
+    CAPTURE(x.value);
+    CHECK(rackOfChain(d.doc(), t, x).has_value());
+  }
+  CHECK(chains == 6);
+  CHECK_FALSE(rackOfChain(d.doc(), t, in).has_value());
+  CHECK_FALSE(rackOfChain(d.doc(), t, DeviceId{999999}).has_value());
+}
+
+// `c` feeds `b` already, so putting it before `b` fails at its last cable; the frozen track refuses the first step.
+TEST_CASE("racks: a device put on the path of a frozen track is refused for that, not for what a later step meets") {
+  Doc d;
+  d.module("utility");
+  const DeviceId b = d.module("utility");
+  const DeviceId c = d.edit(ops::addDevice(d.doc(), d.store.ids(), d.track, "module:utility", DeviceKind::AudioEffect, ops::kOffPath)).devices.at(0);
+  d.edit(ops::connectWire(d.doc(), d.store.ids(), c, std::string(kMainPort), b, std::string(kMainPort)));
+  const auto open = ops::insertOnPath(d.doc(), d.store.ids(), c, 1);
+  REQUIRE(!open.ok());
+  CHECK(open.error().message.find("already wired") != std::string::npos);
+  REQUIRE(d.store.dispatch(SetTrackFrozen{d.track, true}).ok());
+  const auto frozen = ops::insertOnPath(d.doc(), d.store.ids(), c, 1);
+  REQUIRE(!frozen.ok());
+  CHECK(frozen.error().message == kFrozenRefusal);
+}
+
+TEST_CASE("racks: grouping and pasting devices walk the track for its racks as often for 12 as for 3") {
+  std::vector<uint64_t> grouped, pasted;
+  for (const size_t n : {size_t{3}, size_t{12}}) {
+    Doc d;
+    std::vector<DeviceId> devs;
+    for (size_t i = 0; i < n; ++i) devs.push_back(d.module("utility"));
+    uint64_t from = rackWalks();
+    const auto g = ops::groupDevices(d.doc(), d.store.ids(), devs);
+    grouped.push_back(rackWalks() - from);
+    REQUIRE_MESSAGE(g.ok(), (g.ok() ? std::string() : g.error().message));
+    const auto set = ops::copyDevices(d.doc(), devs);
+    REQUIRE(set.ok());
+    from = rackWalks();
+    const auto e = ops::pasteDevices(d.doc(), d.store.ids(), d.track, *set, kAppend);
+    pasted.push_back(rackWalks() - from);
+    d.edit(e);
+    CHECK(mainPath(d.doc(), *findTrackPtr(d.doc(), d.track)).blocks.size() == 2 * n);
+  }
+  CHECK(grouped[0] == grouped[1]);
+  CHECK(pasted[0] == pasted[1]);
 }
 
 namespace {

@@ -1194,6 +1194,7 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
   st.framePairs = gen->framePairs;
   st.svfChains = gen->svfChains;
   st.curvesInline = gen->curvesInline;
+  st.slicedLoops = gen->slicedLoops;
   st.wavetablesInline = gen->wavetablesInline;
   Key irHash;
   if (cc.verify) {

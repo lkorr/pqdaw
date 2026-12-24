@@ -338,6 +338,19 @@ TEST_CASE("SL.3 per lane: an Envelope Follower on 4 stereo lanes follows each la
   perLane(followerCase());
 }
 
+// modules-at-rest-4: the Auto Filter's Frequency is a stereo control: on lanes too each ear has its own cutoff.
+TEST_CASE("SL.3 per lane: an Auto Filter with its LFO at Stereo Phase 1/4 on 4 stereo lanes — lane k is the filter alone on lane k") {
+  Case k{"Auto Filter", stock<StockModuleOptions>([](IdSource& i, const StockModuleOptions& o) { return autoFilterBlocks(i, o); }), {}};
+  k.edit = [](Song& s, DeviceId filter) {
+    const Track* t = findDevice(*s.store.current(), filter).track;
+    REQUIRE(t != nullptr);
+    for (const Device* d : groupMembersDeep(t->devices, filter)) {
+      if (d->name == "LFO Amount") run(s, ops::setDeviceParam(*s.store.current(), d->id, std::string(kValueParam), 1.0));
+      if (d->name == "Stereo Phase") run(s, ops::setDeviceParam(*s.store.current(), d->id, std::string(kValueParam), 0.25));
+    }
+  };
+  perLane(k);
+}
 TEST_CASE("SL.3 per lane: an EQ in L/R and in M/S mode on 4 stereo lanes — lane k is the EQ alone on lane k") {
   perLane(eqCase(EqMode::LeftRight));
   perLane(eqCase(EqMode::MidSide));

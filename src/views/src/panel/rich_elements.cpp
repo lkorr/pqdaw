@@ -437,6 +437,7 @@ public:
     return false;
   }
   bool dragging() const noexcept override { return dragPart_ != kNoPart || spread_ || depth_.active() || editText_.selecting(); }
+  bool holdsMoves() const noexcept override { return dragPart_ != kNoPart || ValueElement::holdsMoves(); }
   // TI.1: the type-in's caret blink while a value is typed (the host repaints this element only).
   bool update(double now) override { return editText_.blink(now, edit_ != kNoPart); }
   double nextWake() const noexcept override { return editText_.blinkDue(edit_ != kNoPart); }

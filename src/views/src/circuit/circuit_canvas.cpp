@@ -4115,6 +4115,12 @@ std::optional<Vec2> CircuitCanvas::contextMenuPoint() const {
   return rect().contains(p) ? std::optional<Vec2>(p) : std::nullopt;
 }
 
+bool CircuitCanvas::holdsMoves() const noexcept {
+  const Impl& m = *impl_;
+  return m.faceCapture >= 0 && static_cast<size_t>(m.faceCapture) < m.faces.size() &&
+         m.faces[static_cast<size_t>(m.faceCapture)].face->holdsMoves();
+}
+
 void CircuitCanvas::onCaptureLost() {
   Impl& m = *impl_;
   clearNodeDrag();  // TX.block-drag

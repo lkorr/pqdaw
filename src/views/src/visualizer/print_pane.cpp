@@ -86,10 +86,12 @@ public:
   }
   bool onKey(const KeyEvent& e) override { return e.down && e.key == key::kEscape && p_.cancelGesture(); }  // (it holds the pointer)
   Cursor cursorAt(Vec2 at) const override {
+    if (p_.turn_->byHand()) return Cursor::Move;
     const PlotTool* t = p_.toolAt();
     return t != nullptr ? t->cursorAt(at, p_.plotMap()) : Control::cursorAt(at);
   }
   bool onPointer(const PointerEvent& e) override {
+    if (e.type == PointerType::Down) p_.wheeledAt_.reset();
     // The right button's drag turns it, whatever is in hand; its click is the tool's (TurnView::pull).
     if (p_.turn_->pulling() || (e.type == PointerType::Down && e.button == PointerButton::Right && p_.holder_ == nullptr && !p_.over_)) {
       if (UiTree* t = tree(); t != nullptr && e.type == PointerType::Down) t->setFocus(&p_);
@@ -101,7 +103,7 @@ public:
       p_.setRows(0.0, kRows);
       return true;
     }
-    const bool took = p_.toolPointer(e, p_.plotMap());
+    const bool took = !p_.wheelsOn(e) && p_.toolPointer(e, p_.plotMap());
     if (e.type != PointerType::Wheel) {
       if (took && e.type != PointerType::Up) p_.pointer_.reset();
       else p_.pointer_ = e.pos;
@@ -351,11 +353,18 @@ void PrintPane::wheel(const PointerEvent& e) {
     (void)turn_->onPointer(e);
     return;
   }
+  wheeledAt_ = e.pos, wheeledBy_ = e.mods;
   const float step = 48.0f * (tree() ? tree()->scale() : 1.0f);
   if ((e.mods & mod::kCtrl) != 0 && (e.mods & mod::kAlt) != 0) zoomRowsAt(e.pos.y, std::pow(1.15, static_cast<double>(e.wheel.y)));
   else if ((e.mods & mod::kCtrl) != 0) zoomAt(e.pos.x, std::pow(1.25, static_cast<double>(e.wheel.y)));
   else if ((e.mods & mod::kShift) != 0 || e.wheel.x != 0.0f) scrollByPx(static_cast<double>((e.wheel.x != 0.0f ? e.wheel.x : -e.wheel.y) * step));
   else scrollRowsByPx(static_cast<double>(e.wheel.y * step));
+}
+
+bool PrintPane::wheelsOn(const PointerEvent& e) const noexcept {
+  const float reach = TurnView::kSlop * (tree() ? tree()->scale() : 1.0f);
+  return e.type == PointerType::Wheel && wheeledAt_ && holder_ == nullptr && !over_ && e.mods == wheeledBy_ && std::fabs(e.pos.x - wheeledAt_->x) < reach &&
+         std::fabs(e.pos.y - wheeledAt_->y) < reach;
 }
 
 bool PrintPane::panBegin(Vec2 pos) {
@@ -377,6 +386,8 @@ void PrintPane::panBy(Vec2 d) {
     panOrigin_ = origin_;
     panRow0_ = row0_;
   }
+  toolsLeave();  // (nothing is pointed at until the pointer moves by itself again)
+  if (pointer_) pointer_.reset(), readPointer();
   panWay_.x += d.x;
   panWay_.y += d.y;
   setTimeView(std::max(0.0, panOrigin_ - static_cast<double>(panWay_.x) / devicePxPerTick()), pxPerTick_);

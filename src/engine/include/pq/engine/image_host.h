@@ -86,6 +86,7 @@
 #include "pq/dsp/tables.h"
 #include "pq/engine/inspect.h"
 #include "pq/engine/interpreter.h"
+#include "pq/dsp/curve.h"
 #include "pq/engine/program_image.h"
 #include "pq/graph/schedule.h"
 
@@ -321,12 +322,19 @@ public:
   // Starts a block: false for frames == 0 (nothing to do) or frames > maxBlockFrames (every output zeroed, counted
   // in rejectedBlocks()). Otherwise splats the params and resolves the engine sources (extPtr / extTable).
   bool begin(const ProcessContext& ctx) noexcept;  // RT-safe
-  // T1b.x-perf (Q126): some param differs (bitwise, after clamping) from the previous block's, or this is the first
-  // block (after begin(); what the JIT's memo regions test).
-  bool paramsChanged() const noexcept { return paramsChanged_; }
+  // T1b.x-perf (Q126): what memo regions compute from moved (after begin(); both backends test it): some param differs
+  // (bitwise, after clamping) from the previous block's, a curve the image reads was published, a value of
+  // graph::memoExternal (the tempo) differs, or this is the first block.
+  bool paramsChanged() const noexcept { return paramsChanged_ || memoExtsChanged_; }
   // TX.vca-knob2 (graph::Schedule::memoMask): bit p mod 64 set for each param p that changed this block; all bits in
-  // the first block; 0 while paramsChanged() is false.
+  // the first block and when a curve or the tempo changed; 0 while paramsChanged() is false.
   uint64_t paramsChangedMask() const noexcept { return paramsChangedMask_; }
+  // A curve this image reads was published since the block it last ran (ProgramImage::curvesMoved). RT-safe.
+  bool curvesMoved() const noexcept {
+    for (const CurveWatch& w : curves_)
+      if (w.slot->version() != w.version) return true;
+    return false;
+  }
   // JF.1 (graph/schedule.h "Watched taps"): bit w set when watch w's tap is read this block (TapRing::wanted, taken
   // once in begin()); an op of Schedule::watchOf w runs only while it is set.
   uint64_t watchMask() const noexcept { return watchMask_; }
@@ -354,7 +362,7 @@ public:
 
 private:
   enum class Src : uint8_t {
-    RootGlobal, RootVoice, VoiceSig, TransportBpm, TransportBeat, TransportBarPhase, TransportPlaying, TrackIn,
+    RootGlobal, RootVoice, VoiceSig, TransportBpm, TransportBeat, TransportBeatMod, TransportBarPhase, TransportPlaying, TrackIn,
     Sidechain, Clip, Silence
   };
   struct ExtRun {
@@ -498,6 +506,8 @@ private:
 
   void transportRamp(ExtRun& e, const TransportSnapshot& tr, uint32_t frames) noexcept;  // PX.3: RT-safe
   void resolveExternals(const ProcessContext& ctx, uint32_t frames) noexcept;
+  bool takeCurves() noexcept;     // begin(), RT-safe: whether a curve it reads was published since its previous block
+  void takeMemoExts() noexcept;   // begin(), RT-safe: memoExtsChanged_
   void copyOut(const OutCopy& c, float* dst, uint32_t frames, bool voice) noexcept;
   // A global out: the copy and its silence check in one pass (T5.x-perf-audio). Returns whether dst is all ±0.
   bool copyGlobalOut(const OutCopy& c, float* dst, uint32_t frames) noexcept;
@@ -517,6 +527,15 @@ private:
   // block's lane masks, while someone reads them.
   void tapLayout(const graph::Schedule& s);
   void tapMasks(const VoiceTable* vt) noexcept;
+
+  struct CurveWatch {  // a curve slot the image reads, with the version of its previous block
+    const dsp::CurveSlot* slot = nullptr;
+    uint32_t version = 0;
+  };
+  struct MemoExt {  // an external memo regions may read (graph::memoExternal), with lane 0 of its previous block's value
+    uint32_t ext = 0;
+    uint32_t bits = 0;
+  };
 
   // PF.4b: the image's tables and its buf / aux / state block are on the RT heap (pq/core/rt_heap.h).
   template <class T>
@@ -541,11 +560,14 @@ private:
   SleepMode sleepMode_ = SleepMode::On;    // Sleep (T1.x-silence)
   bool firstBlock_ = true;
   bool paramsChanged_ = true;
+  bool curvesChanged_ = false;             // a curve was published: counts as every param changed
+  bool memoExtsChanged_ = false;           // a memoExts_ value moved: memo regions run, nothing wakes
   bool dormantCapable_ = false;
   bool anyRamps_ = false;                  // TX.smooth-fix1: param ramps (below)
   bool planSegments_ = false;              // the schedule has sleep segments (whatever the mode)
   bool meterActivated_ = false;            // activate() done for meterKey_ (first block after the bind)
   bool metering_ = false;
+  uint32_t curveGen_ = 0;                  // dsp::CurveSlot::generation() at the last look at curves_
   RunCtx run_;
   SleepStats sleepStats_;
   Table<ExtRun> exts_{rtHeap()};
@@ -566,6 +588,8 @@ private:
   std::vector<ConeRecord> coneRecords_;       // per stage (generated code's decideCones record)
   Table<const float*> globalRampRem_{rtHeap()};  // TX.smooth: lane 0's frames left of each global param ramp
   Table<VoiceTap*> voiceTaps_{rtHeap()};     // TMM.2 (tapLayout)
+  Table<MemoExt> memoExts_{rtHeap()};        // externals()
+  Table<CurveWatch> curves_{rtHeap()};       // specialOps(): every slot once
   // ---- colder: params (read when they change), ramps, voice stages, special ops, build-time data.
   Table<ParamRun> params_{rtHeap()};
   Table<uint32_t> paramBits_{rtHeap()};      // per param: lane 0 of its pattern in the previous block

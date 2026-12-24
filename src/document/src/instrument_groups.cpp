@@ -282,7 +282,7 @@ bool migrateToInstrumentGroups(Project& p, IdSource* given) {
   IdSource own;
   own.reserveThrough(maxEntityId(p));
   IdSource& ids = given != nullptr ? *given : own;
-  WireList wires = wiresOf(p);
+  WireVec wires = wiresOf(p).vec();
   std::vector<WireId> removed;
   std::unordered_map<uint32_t, TrackPlan> plans;  // by track id
   std::unordered_set<uint32_t> placed;            // devices given a context here

@@ -63,7 +63,7 @@ struct HostLayout {
   std::vector<uint32_t> coneSlot;
   uint32_t meterOff = 0;                     // buf: per region (cycles, timings) as two uint64: the cost meter (T4.5)
   uint32_t meterFlagOff = 0;                 // aux: non-zero while the block is metered (T4.5)
-  // T1b.x-perf (Q126): buf: one word, non-zero when this block's params equal the previous block's (written by
+  // T1b.x-perf (Q126): buf: one word, non-zero when this block's params, curves and tempo equal the previous block's (written by
   // JitImage::process from ImageHost::paramsChanged): the memo Control regions (codegen.h) are then skipped, their
   // buffers still hold the values.
   uint32_t memoOff = 0;
@@ -130,6 +130,7 @@ public:
   uint64_t rejectedBlocks() const noexcept override { return host_.rejectedBlocks(); }
   const engine::SleepStats* sleepStats() const noexcept override { return &host_.sleepStats(); }
   void stateReset() noexcept override { host_.stateReset(); }  // MX.19, RT-safe
+  bool curvesMoved() const noexcept override { return host_.curvesMoved(); }  // RT-safe
   bool bindInspect(const engine::InspectBinding& b) override { return host_.bindInspect(b); }
   const engine::CostMeter* boundMeter() const noexcept override { return host_.boundMeter(); }
 

@@ -157,7 +157,8 @@
 // loop wrap fade the sounding clips out (2 ms) and start the clips under the new position with a fade in; while
 // stopped only those fades run. publishAudio swaps the AudioSequenceImage like the other images (an image whose voices
 // still fade out after a swap stays held: hazards cur + prev). A tempo swap while playing fades the clips over too
-// (their sample positions moved); a new map and the clips built for it swap in one block, and a signature edit, which
+// (their sample positions moved), except the Complex ones, which play on at the new tempo (ClipPlayer "Tempo changes while
+// playing"); a new map and the clips built for it swap in one block, and a signature edit, which
 // moves no sample, leaves the clips playing (AQ.21). clipPlayer() exposes the slots' audio for ProcessContext::clipIn. Pooled samples:
 // the audio thread reads their residency (media::PooledSample::view) under TimelineConfig::sampleReclaimer, on which it
 // announces a quiescent state at the end of every process() like on its own reclaimer.
@@ -549,7 +550,8 @@ private:
   void drainCommands() noexcept;
   void pickUpImages() noexcept;
   void swapSequence(const SequenceImage* next) noexcept;
-  void swapTempo(const TempoImage* next) noexcept;
+  // withClips: the clips built for `next` are taken in this block too. True: they move with it (*move for setImage).
+  bool swapTempo(const TempoImage* next, bool withClips, ClipPlayer::Move* move) noexcept;
   void updateLoopSamples() noexcept;
   void releaseTrack(uint32_t track, uint32_t frame) noexcept;
   void releaseAll(uint32_t frame) noexcept;           // note-offs for every sounding note at `frame`

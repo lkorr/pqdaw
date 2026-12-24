@@ -12,6 +12,7 @@
 #include <optional>
 #include <set>
 #include <unordered_map>
+#include <utility>
 
 #include <pugixml.hpp>
 #include <zlib.h>
@@ -480,27 +481,50 @@ float gainDb(double linear, float floor = kMinVolumeDb, float ceil = kMaxVolumeD
   return static_cast<float>(std::clamp(20.0 * std::log10(linear), static_cast<double>(floor), static_cast<double>(ceil)));
 }
 
-// Where a clip's sample is on this disk: its absolute path, else relative to the .als, else by name in its Samples
-// folder. Empty: not found.
-std::string findSample(const std::string& path, const std::string& relativePath, const std::string& alsDir) {
-  std::error_code ec;
-  auto exists = [&](const fs::path& p) { return !p.empty() && fs::is_regular_file(p, ec); };
-  if (!path.empty()) {
-    const fs::path p = pathFromUtf8(path);
-    if (exists(p)) return utf8Of(p);
+// Where the clips' samples are on this disk: the absolute path, else relative to the .als, else by name in its Samples
+// folder (walked once, at the first sample that needs it). Empty: not found. Each sample is looked for once, a missing
+// one too: asking a server that is gone for every clip of it takes seconds each time.
+class SampleFinder {
+public:
+  explicit SampleFinder(const std::string& alsDir) : dir_(pathFromUtf8(alsDir)) {}
+  const std::string& find(const std::string& path, const std::string& relativePath) {
+    const auto [it, fresh] = asked_.try_emplace(std::pair(path, relativePath));
+    if (fresh) it->second = search(path, relativePath);
+    return it->second;
   }
-  const fs::path dir = pathFromUtf8(alsDir);
-  if (!relativePath.empty() && !alsDir.empty()) {
-    const fs::path p = dir / pathFromUtf8(relativePath);
-    if (exists(p)) return utf8Of(p.lexically_normal());
+
+private:
+  std::string search(const std::string& path, const std::string& relativePath) {
+    std::error_code ec;
+    auto exists = [&](const fs::path& p) { return !p.empty() && fs::is_regular_file(p, ec); };
+    if (!path.empty()) {
+      const fs::path p = pathFromUtf8(path);
+      if (exists(p)) return utf8Of(p);
+    }
+    if (dir_.empty()) return {};
+    if (!relativePath.empty()) {
+      const fs::path p = dir_ / pathFromUtf8(relativePath);
+      if (exists(p)) return utf8Of(p.lexically_normal());
+    }
+    std::string name = relativePath.empty() ? path : relativePath;
+    if (const size_t k = name.find_last_of("/\\"); k != std::string::npos) name = name.substr(k + 1);
+    if (name.empty()) return {};
+    if (!walked_) walk();
+    const auto it = byName_.find(name);
+    return it != byName_.end() ? it->second : std::string{};
   }
-  std::string name = relativePath.empty() ? path : relativePath;
-  if (const size_t k = name.find_last_of("/\\"); k != std::string::npos) name = name.substr(k + 1);
-  if (!name.empty() && !alsDir.empty() && fs::is_directory(dir / "Samples", ec))
-    for (fs::recursive_directory_iterator it(dir / "Samples", ec), end; !ec && it != end; it.increment(ec))
-      if (it->is_regular_file(ec) && utf8Of(it->path().filename()) == name) return utf8Of(it->path());
-  return {};
-}
+  void walk() {
+    walked_ = true;
+    std::error_code ec;
+    if (!fs::is_directory(dir_ / "Samples", ec)) return;
+    for (fs::recursive_directory_iterator it(dir_ / "Samples", ec), end; !ec && it != end; it.increment(ec))
+      if (it->is_regular_file(ec)) byName_.emplace(utf8Of(it->path().filename()), utf8Of(it->path()));  // (the first of a name)
+  }
+  fs::path dir_;
+  bool walked_ = false;
+  std::unordered_map<std::string, std::string> byName_;
+  std::map<std::pair<std::string, std::string>, std::string> asked_;
+};
 
 dsp::AudioWarp warpOf(const AlsClip& c) {
   if (!c.warped) return AudioWarp::Off;
@@ -573,8 +597,7 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
   auto take = [&](Command c) { return sc.push(std::move(c)); };
   auto takeAll = [&](EditResult& r) -> Status {
     if (!r) return std::move(r).error();
-    for (Command& c : batchOf(*r).commands) PQ_DOC_TRY(take(std::move(c)));
-    return ok();
+    return sc.pushAll(std::move(batchOf(*r).commands));
   };
 
   // 0. Replace: the project's own tracks and returns go first.
@@ -703,9 +726,10 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
 
   // 4. The clips.
   std::map<std::string, SampleId> samples;  // absolute path → table entry
+  SampleFinder finder(opt.alsDir);
   // A sample of the set into the table once (path / relativePath as Live names it); invalid: not found (reported).
   auto sampleOf = [&](const std::string& path, const std::string& relativePath) -> Result<SampleId> {
-    const std::string abs = findSample(path, relativePath, opt.alsDir);
+    const std::string abs = finder.find(path, relativePath);
     if (abs.empty() || !opt.probe) {
       rep.missingSamples.push_back(relativePath.empty() ? path : relativePath);
       return SampleId{};
@@ -724,11 +748,12 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
     if (t->kind != AlsTrack::Kind::Midi && t->kind != AlsTrack::Kind::Audio) continue;
     const Track* track = findTrackPtr(*sc.snap, id);
     if (track == nullptr) return notFound("an imported track went missing");
+    const Colour trackColour = track->colour;  // (the first clip added replaces the track)
     InputPitchMapPtr map;
     for (const AlsClip& c : t->clips) {
       const Ticks start = std::max<Ticks>(0, beatTicks(c.start));
       const Ticks length = std::max<Ticks>(1, beatTicks(c.end - c.start));
-      const Colour colour = c.colour >= 0 ? alsColour(c.colour) : track->colour;
+      const Colour colour = c.colour >= 0 ? alsColour(c.colour) : trackColour;
       if (!c.audio) {
         if (t->kind != AlsTrack::Kind::Midi) continue;
         if (!map) {

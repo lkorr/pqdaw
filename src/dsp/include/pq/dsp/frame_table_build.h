@@ -206,6 +206,12 @@ public:
   std::span<const std::complex<double>> frameSpectrum(uint32_t frame) const noexcept;
   uint32_t frames() const noexcept;
 
+  // Tests (BR24). A bake's last group of one to four frames (a table of one frame: a Wavetable of one keyframe) fills its
+  // transforms with more of its own work instead of empty frames, bit for bit the same table. bakeWideOnly(true): not so,
+  // every group computes eight frames; bakeTransforms(): the vector transforms (four lanes, 2048 points) of all bakes so far.
+  void bakeWideOnly(bool on) noexcept;
+  uint64_t bakeTransforms() const noexcept;
+
 private:
   Status validate(const FrameTableSpec& spec, const FrameTable& out);
   struct Impl;

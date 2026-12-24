@@ -313,6 +313,7 @@ public:
   void arrange(LayoutPass& pass) override;
   void paint(PaintContext& ctx) override;
   bool onPointer(const PointerEvent& e) override;
+  bool holdsMoves() const noexcept override { return drag_ >= 0; }  // a knob's or slider's drag
   bool onKey(const KeyEvent& e) override;
   bool onText(const TextEvent& e) override;
   void onFrame(double now) override;

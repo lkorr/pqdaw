@@ -317,8 +317,13 @@ private:
         auto [it, fresh] = picks_.try_emplace({s.from.value, s.port});
         if (fresh)
           for (uint32_t i = 0; i < g.n; ++i) {
-            it->second[i] = atom(e.g, "channel", 2.0 * i);  // lane i's value (of one value: that value)
-            hwire(s.from.value, srcOf(s), it->second[i], "x");
+            // Lane i's value (of one value: that value); a stereo control's is a pair, each ear its own.
+            if (stereoValueBlock(v)) {
+              it->second[i] = pairOf(e.g, s.from.value, srcOf(s), 2 * i);
+            } else {
+              it->second[i] = atom(e.g, "channel", 2.0 * i);
+              hwire(s.from.value, srcOf(s), it->second[i], "x");
+            }
           }
         return out(it->second[k]);
       }

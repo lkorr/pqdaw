@@ -648,3 +648,223 @@ TEST_CASE("sample atoms: DQ.1c sparse lanes — the same bits as the eight-lane 
   CHECK(sparseBlocks == 4);
   CHECK(ended == 3);  // lanes 2, 5 and 7 reach the sample's end inside a sparse block
 }
+
+// A call whose playing lanes all stay clear of the loop's seam, the loop crossfade and the fades in / out runs the plain
+// loop (kernels_sample.cpp clearOfEdges), at any mip level; one lane at an edge sends the whole call to the general one.
+// So lane 7, kept at an edge in every call (a five-frame loop, a fade in that never ends), gives the reference for the
+// other lanes, which cross their own seams and fades now and then: the same bits.
+TEST_CASE("sample atoms: a call clear of the seam and the fades reads the same bits as the general loops") {
+  const std::vector<float> l = noise(3000, 21), r = noise(3000, 22);
+  Slot mono(l, {}, 3, 44100.0), stereo(l, r, 3, 44100.0);
+  enum Kind { kLoop, kPingPong, kLoopFade, kFades, kKinds };
+  for (const Atom atom : {Atom::SampleReadCubic, Atom::SampleReadLinear})
+    for (const Slot* s : {&mono, &stereo})
+      for (int kind = 0; kind < kKinds; ++kind)
+        for (const float speed : {1.0f, 2.6f, 5.0f, 9.0f, -1.0f})  // levels 0 … 3, backwards
+          for (const uint32_t lanes : {0x12u, 0x7Fu}) {           // sparse, dense
+            CAPTURE(kind);
+            CAPTURE(speed);
+            CAPTURE(lanes);
+            Reader plain(8, atom), edge(8, atom);
+            for (Reader* x : {&plain, &edge})
+              for (uint32_t k = 0; k < 8; ++k) {
+                const float kf = static_cast<float>(k);
+                x->rate[k] = speed * (1.0f + 0.013f * kf);
+                x->start[k] = 700.25f + 90.0f * kf;
+                if (kind != kFades) {
+                  x->ls[k] = 500.0f + 7.0f * kf;
+                  x->le[k] = 2600.0f - 31.0f * kf;
+                }
+                x->pp[k] = kind == kPingPong ? 1.0f : 0.0f;
+                x->fade[k] = kind == kLoopFade ? 120.0f + kf : 0.0f;
+                x->fi[k] = kind == kFades ? 200.0f + kf : 0.0f;
+                x->fo[k] = kind == kFades ? 300.0f + kf : 0.0f;
+                if (k == 7) {
+                  x->start[k] = 1000.0f;
+                  if (kind == kFades) x->fi[k] = 1.0e6f, x->start[k] = speed < 0 ? 2900.0f : 0.0f;
+                  else x->ls[k] = 1000.0f, x->le[k] = 1005.0f;
+                }
+              }
+            uint32_t differing = 0;
+            for (int b = 0; b < 40; ++b) {
+              const uint32_t frames = b % 3 == 0 ? 64u : b % 3 == 1 ? 17u : 128u;
+              plain.run(s->slot, frames, b == 0 ? lanes : 0);
+              edge.run(s->slot, frames, b == 0 ? lanes | 0x80u : 0);
+              for (uint32_t t = 0; t < frames; ++t)
+                for (uint32_t k = 0; k < 7; ++k) {
+                  const size_t i = static_cast<size_t>(t) * 8 + k;
+                  const auto same = [i](const std::vector<float>& x, const std::vector<float>& y) {
+                    return std::bit_cast<uint32_t>(x[i]) == std::bit_cast<uint32_t>(y[i]);
+                  };
+                  differing += !same(plain.out, edge.out) || !same(plain.right, edge.right) ||
+                               !same(plain.playing, edge.playing) || !same(plain.pos, edge.pos);
+                }
+            }
+            CHECK(differing == 0);
+          }
+}
+
+// The same at every edge exactly: 8-frame calls that begin on each frame around loopStart, the crossfade, loopEnd and
+// the ends of the fades (one frame too generous in clearOfEdges changes a tap or a gain here).
+TEST_CASE("sample atoms: a call beginning or ending on any frame around the seam and the fades reads the same bits") {
+  const std::vector<float> l = noise(200, 31), r = noise(200, 32);
+  Slot s(l, r, 0, 48000.0);
+  for (int kind = 0; kind < 4; ++kind)  // loop, ping-pong, loop crossfade, fades in / out
+    for (const float rate : {1.0f, -1.0f})
+      for (int offset = 0; offset < 80; ++offset) {
+        CAPTURE(kind);
+        CAPTURE(rate);
+        CAPTURE(offset);
+        Reader plain(8), edge(8);
+        for (Reader* x : {&plain, &edge}) {
+          x->rate.assign(8, rate);
+          x->start.assign(8, 40.25f + static_cast<float>(offset));
+          if (kind < 3) {
+            x->ls.assign(8, 60.0f);
+            x->le.assign(8, 100.0f);
+            x->pp.assign(8, kind == 1 ? 1.0f : 0.0f);
+            x->fade.assign(8, kind == 2 ? 12.0f : 0.0f);
+            x->start[7] = x->ls[7] = 10.0f;  // lane 7: at its seam in every call
+            x->le[7] = 13.0f;
+          } else {
+            x->end.assign(8, 130.0f);
+            x->fi.assign(8, 10.0f);
+            x->fo.assign(8, 10.0f);
+            x->fi[7] = 1.0e6f;
+          }
+        }
+        uint32_t differing = 0;
+        for (int b = 0; b < 12; ++b) {
+          plain.run(s.slot, 8, b == 0 ? 0x04u : 0);
+          edge.run(s.slot, 8, b == 0 ? 0x84u : 0);
+          for (size_t i = 2; i < 64; i += 8)
+            differing += std::bit_cast<uint32_t>(plain.out[i]) != std::bit_cast<uint32_t>(edge.out[i]) ||
+                         std::bit_cast<uint32_t>(plain.right[i]) != std::bit_cast<uint32_t>(edge.right[i]) ||
+                         std::bit_cast<uint32_t>(plain.playing[i]) != std::bit_cast<uint32_t>(edge.playing[i]) ||
+                         std::bit_cast<uint32_t>(plain.pos[i]) != std::bit_cast<uint32_t>(edge.pos[i]);
+        }
+        CHECK(differing == 0);
+      }
+}
+
+namespace {
+
+// Counts the reads that hit an armed page (PAGE_GUARD: the first access raises once, then the page is plain again).
+uint32_t gGuardHits = 0;
+LONG CALLBACK countGuardHit(EXCEPTION_POINTERS* e) {
+  if (e->ExceptionRecord->ExceptionCode != STATUS_GUARD_PAGE_VIOLATION) return EXCEPTION_CONTINUE_SEARCH;
+  ++gGuardHits;
+  return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+}  // namespace
+
+// The cost, without a clock: the general loops gather for all eight lanes, the sparse read only touches the playing
+// lanes' frames. A stopped lane's playhead lies on a guard page: a call clear of the edges must not read there.
+TEST_CASE("sample atoms: one playing lane clear of the seam and the fades is read alone (loop, fades, mip level)") {
+  constexpr size_t kPage = 4096, kPageFloats = kPage / sizeof(float);
+  constexpr int32_t kLen = 8 * static_cast<int32_t>(kPageFloats);
+  // Level 0 on pages 1 … 8, level 1 on pages 10 … 13, a zero page around each.
+  void* base = VirtualAlloc(nullptr, 15 * kPage, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+  REQUIRE(base != nullptr);
+  auto* mem = static_cast<float*>(base);
+  float* l0 = mem + kPageFloats;
+  float* l1 = mem + 10 * kPageFloats;
+  for (int32_t k = 0; k < kLen; ++k) l0[k] = 0.5f;
+  for (int32_t k = 0; k < kLen / 2; ++k) l1[k] = 0.25f;
+  pq::dsp::SampleSource src;
+  src.owner = std::shared_ptr<const void>(base, [](const void* p) { VirtualFree(const_cast<void*>(p), 0, MEM_RELEASE); });
+  src.levels = 1;
+  src.level[0] = {{l0, l0}, kLen};
+  src.level[1] = {{l1, l1}, kLen / 2};
+  pq::EpochReclaimer reclaimer(1);
+  SampleSlot slot;
+  REQUIRE(slot.publish(src, 48000.0, reclaimer).ok());
+  constexpr int32_t kParked = 7500;  // the stopped lane: page 8 of the memory, at level 1 page 13
+
+  void* handler = AddVectoredExceptionHandler(1, countGuardHit);
+  REQUIRE(handler != nullptr);
+  // The guard hits of one 64-frame call: lane 2 plays from `start` on, lane 5 is stopped at kParked.
+  const auto hits = [&](Reader& r, float start) {
+    r.start.assign(8, start);
+    r.run(slot, 8, 1u << 2);
+    r.st.index[5] = kParked;
+    DWORD old = 0;
+    float* parked = r.rate[2] > 2.0f ? l1 + kParked / 2 : l0 + kParked;
+    CHECK(VirtualProtect(parked, sizeof(float), PAGE_READWRITE | PAGE_GUARD, &old) != 0);
+    gGuardHits = 0;
+    r.run(slot, 64);
+    const uint32_t n = gGuardHits;
+    CHECK(VirtualProtect(parked, sizeof(float), PAGE_READWRITE, &old) != 0);
+    CHECK(r.at(63, 2) != 0.0f);
+    return n;
+  };
+  const auto loopOf = [](Reader& r) {
+    r.ls.assign(8, 100.0f);
+    r.le.assign(8, 6000.0f);
+  };
+  {
+    Reader r;
+    loopOf(r);
+    CHECK(hits(r, 2000.0f) == 0);
+    CHECK(hits(r, 5970.0f) == 1);  // across the seam: the eight-lane loop
+  }
+  {
+    Reader r;
+    loopOf(r);
+    r.pp.assign(8, 1.0f);
+    CHECK(hits(r, 2000.0f) == 0);
+  }
+  {
+    Reader r;
+    loopOf(r);
+    r.fade.assign(8, 50.0f);
+    CHECK(hits(r, 2000.0f) == 0);
+    CHECK(hits(r, 5880.0f) == 1);  // enters the crossfade (5950 …)
+  }
+  {
+    Reader r;
+    r.fi.assign(8, 4.0f);
+    r.fo.assign(8, 100.0f);
+    CHECK(hits(r, 2000.0f) == 0);  // (the fade in ends in the trigger's call)
+    r.fi.assign(8, 40.0f);
+    CHECK(hits(r, 2000.0f) == 1);
+  }
+  {
+    Reader r;
+    r.rate.assign(8, 2.5f);
+    CHECK(hits(r, 2000.0f) == 0);
+    loopOf(r);
+    CHECK(hits(r, 2000.0f) == 0);
+  }
+  RemoveVectoredExceptionHandler(handler);
+}
+
+// A trigger starts forwards in every mode: a lane whose last note ended on its way back, triggered with ping-pong off
+// and switched to ping-pong while the new note sounds, goes on forwards (it turned back at once, and before the loop it
+// ran out of the sample's start and stopped).
+TEST_CASE("sample atoms: a note triggered with ping-pong off starts forwards when ping-pong is switched on") {
+  Slot s(noise(3000, 41), {}, 0, 48000.0);
+  for (const uint32_t lanes : {1u, 8u})
+    for (const bool loopOff : {false, true}) {  // triggered with the loop on, or with no loop at all
+      CAPTURE(lanes);
+      CAPTURE(loopOff);
+      Reader r(lanes);
+      r.start.assign(8, 550.0f);
+      r.ls.assign(8, 500.0f);
+      r.le.assign(8, 600.0f);
+      r.pp.assign(8, 1.0f);
+      r.run(s.slot, 80, 1);  // turns at 599
+      REQUIRE(r.pos[static_cast<size_t>(79) * lanes] < r.pos[static_cast<size_t>(78) * lanes]);
+      r.pp.assign(8, 0.0f);
+      if (loopOff) r.le.assign(8, 0.0f);
+      r.start.assign(8, 20.0f);  // the new note begins before the loop
+      r.run(s.slot, 16, 1);
+      r.pp.assign(8, 1.0f);
+      r.le.assign(8, 600.0f);
+      r.run(s.slot, 64);
+      CHECK(r.pos[0] == 36.0f);
+      CHECK(r.pos[static_cast<size_t>(63) * lanes] == 99.0f);
+      CHECK(pq::dsp::maskIsTrue(r.playing[static_cast<size_t>(63) * lanes]));
+    }
+}
