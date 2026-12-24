@@ -629,10 +629,18 @@ TEST_CASE("audio clip warp (SW.7 SW-A-12, real dispatch): a warp marker drag sna
   const float dx = v.xOfContent(static_cast<double>(m0.content) + 1.3 * static_cast<double>(kPpq)) - x0;  // 1.3 quarters
   REQUIRE(dx > 8.0f);
   f.d.drag(f.stripAt(x0), f.stripAt(x0 + dx), 6);
-  REQUIRE(f.clip().markers.size() == 1);
-  CHECK(f.clip().markers[0].content % kCell == 0);  // on the half-note grid, not 1/16
-  CHECK(f.clip().markers[0].content != m0.content);
+  // ZW.4 (ticket 2026-12-23_18-18-29): the clip's only marker dragged: the ends of what plays are pinned in the same step,
+  // so the audio on both sides stretches (it was only shifted before, and one marker was left).
+  auto dragged = [&]() -> const doc::WarpMarker& {
+    REQUIRE(v.selectedWarpMarker() >= 0);
+    return f.clip().markers[static_cast<size_t>(v.selectedWarpMarker())];
+  };
+  CHECK(f.clip().markers.size() == 3);
+  CHECK(f.clip().markers.front().content < m0.content);
+  CHECK(dragged().content % kCell == 0);  // on the half-note grid, not 1/16
+  CHECK(dragged().content != m0.content);
   REQUIRE(f.ctx.undo());
+  REQUIRE(f.clip().markers.size() == 1);
   REQUIRE(f.clip().markers[0].content == m0.content);
   // Shift held from mid-drag: exactly where the pointer went (a tick's rounding).
   f.d.move(f.stripAt(x0));
@@ -640,7 +648,7 @@ TEST_CASE("audio clip warp (SW.7 SW-A-12, real dispatch): a warp marker drag sna
   f.d.move(f.stripAt(x0 + dx * 0.5f));
   f.d.move(f.stripAt(x0 + dx), mod::kShift);
   f.d.up(f.stripAt(x0 + dx), PointerButton::Left, mod::kShift);
-  const Ticks moved = f.clip().markers[0].content - m0.content;
+  const Ticks moved = dragged().content - m0.content;
   CHECK(moved % (kPpq / 4) != 0);  // neither the grid nor the old fixed 1/16
   CHECK(std::abs(static_cast<double>(moved) - 1.3 * static_cast<double>(kPpq)) < 0.05 * static_cast<double>(kPpq));
 }

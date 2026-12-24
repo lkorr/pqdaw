@@ -1472,6 +1472,8 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 ## ZW · Sample window: the audio clip panel, magnified under the clip (user 2026-12-22; plan docs/plans/ZW.md)
 - [x] ZW.1 👁 Sample Editor: Docked | Zoom; the panel in a window under the clip, the lens, part of a clip dimmed
 - [x] ZW.2 👁 Several clips: the cards alone, ranges, one undo step per change for all
+- [x] ZW.4 👁 The piano roll's window has the lens and shares one place with the sample window; seven tickets of 2026-12-23
+- [x] ZW.5 👁 Several clips of one track side by side: a click edits one, All every one
 - [ ] ZW.3 Warp markers of several clips of the same length (only if asked)
 
 ## TB · Project tabs: several projects open, switching stops playback, copy between them (user 2026-12-22; plan docs/plans/TB.md; after AQ-merge and AF.2)

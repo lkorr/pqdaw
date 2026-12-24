@@ -34,6 +34,7 @@
 #include "pq/document/modules.h"
 #include "pq/document/modules_eq.h"
 #include "pq/views/arrangement/arrangement.h"
+#include "pq/views/audio_clip/audio_clip_view.h"
 #include "pq/views/browser/browser_panel.h"
 #include "pq/views/browser/demo_index.h"
 #include "pq/views/browser/library.h"
@@ -602,7 +603,7 @@ Status setupClipWindow(Shell& shell, bool patch, bool offscreen) {
   if (!run(doc::ops::addNotes(*store.current(), store.ids(), c->clips[0], notes))) return Error{ErrorCode::Unknown, "clip-window: addNotes failed", {}};
   ViewPrefs p = ctx.viewPrefs();
   p.floatingClipEditor = true;
-  p.clipWindowX = 520.0f, p.clipWindowY = 380.0f, p.clipWindowW = 700.0f, p.clipWindowH = 360.0f;
+  p.clipWindowX = 520.0f, p.clipWindowY = 380.0f, p.clipWindowW = 700.0f, p.clipWindowH = 360.0f, p.clipWindowPlaced = true;
   ctx.setViewPrefs(p);
   shell.tree().layoutNow();
   if (patch) {
@@ -1994,8 +1995,8 @@ Status setupClipMenu(Shell& shell, bool beats) {
 }
 
 // ZW.1 / ZW.2: the sample window (the preference Zoom) under the first Drums clip (Beats); `Part`: a drag over the
-// middle half of its bar; `Several`: that clip, the one after it and Vox. The scene's frames run the lens out.
-enum class SampleWindowScene : uint8_t { One, Part, Several };
+// middle half of its bar; `Several`: that clip, the one after it and Vox; `Group` (ZW.5): Drums' two, the second one edited. The scene's frames run the lens out.
+enum class SampleWindowScene : uint8_t { One, Part, Several, Group };
 Status setupSampleWindow(Shell& shell, SampleWindowScene what) {
   ArrangementView* a = arrangementOf(shell);
   if (!a) return Error{ErrorCode::NotFound, "arrangement view not installed", {}};
@@ -2031,9 +2032,15 @@ Status setupSampleWindow(Shell& shell, SampleWindowScene what) {
     ev.button = ui::PointerButton::Left;
     (void)shell.tree().dispatchPointer(ev);
   } else {
-    a->selectClips(std::span<const doc::ClipRef>(refs.data(), what == SampleWindowScene::Several ? 3 : 1), false);
+    a->selectClips(std::span<const doc::ClipRef>(refs.data(), what == SampleWindowScene::Several ? 3 : what == SampleWindowScene::Group ? 2 : 1), false);
   }
   shell.tree().layoutNow();
+  if (what == SampleWindowScene::Group) {
+    AudioClipView* v = findAudioClipView(shell);
+    if (v == nullptr || !v->grouped()) return Error{ErrorCode::NotFound, "sample-window-group: the clips did not open as a group", {}};
+    v->activate(refs[1]);
+    shell.tree().layoutNow();
+  }
   return Ok{};
 }
 
@@ -5490,6 +5497,7 @@ constexpr SceneEntry kScenes[] = {
     {"sample-window", 1280, 1000, [](Shell& s) { return setupSampleWindow(s, SampleWindowScene::One); }},  // ZW.1: the same --project
     {"sample-window-part", 1280, 1000, [](Shell& s) { return setupSampleWindow(s, SampleWindowScene::Part); }},  // ZW.1
     {"sample-window-several", 1280, 1000, [](Shell& s) { return setupSampleWindow(s, SampleWindowScene::Several); }},  // ZW.2
+    {"sample-window-group", 1280, 1000, [](Shell& s) { return setupSampleWindow(s, SampleWindowScene::Group); }},  // ZW.5
     {"arrangement-audio-rendered", 1280, 800, setupArrangementAudioRendered},  // SX.4: the same --project (+ the clip renderer)
     {"arrangement-takes", 1280, 800, [](Shell& s) { return setupArrangementTakes(s, false); }},  // T6.10: the same --project
     {"arrangement-comp", 1280, 800, [](Shell& s) { return setupArrangementTakes(s, true); }},    // T6.10

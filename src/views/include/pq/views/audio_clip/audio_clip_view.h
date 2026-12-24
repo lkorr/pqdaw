@@ -48,6 +48,15 @@
 //              frame kept, so the audio around it stretches (1/16 notes, Shift: free); Ctrl-drag: slide the source
 //              under it (its content tick kept); click selects, Delete removes the selected one; Esc cancels a drag.
 //              ops::addWarpMarker / moveWarpMarker / slideWarpMarker / removeWarpMarker
+//   ZW.4: a transient in the warp strip shows a pale marker under the pointer: dragging it makes the marker and moves it
+//              (one step). Where nothing holds the audio on a side of the dragged marker, the end of what the clip plays is
+//              marked too, so the audio between stretches and the rest stays; the same for a clip's only marker.
+//   ZW.4: a click    in the played part picks that place in the song: the insert marker and where Play starts, as a click on
+//              the clip's body in the arrangement (ViewContext::pickClipTime); a drag selects time. On a transient within
+//              reach, else on the grid; Shift: exactly there. Ctrl+E cuts there, and Ctrl+J, L, D, C, X, V are the arrangement's.
+// ZW.5: several clips of one track (every audio clip it has in the highlighted stretch) are shown side by side at their song
+//              times: a click on one edits that one alone, its name again or All: all of them; a cut stays in the window.
+//   middle drag   scrolls the view. The playhead is drawn, and the insert marker (paler) while it is elsewhere.
 //   right-click   Warp From Here (at the marker or point: markers after it go, the source reads at the detected tempo
 //              from there), Warp as N-Bar Loop (N the power of two nearest the detected tempo, else 120 BPM), Delete
 //              Warp Marker.  ops::warpFromHere / warpAsLoop (an Off clip warps in the "Default warp mode" preference)
@@ -96,6 +105,7 @@ class FillBox;
 class Section;
 class CardFlow;
 }
+class GroupDisplay;
 
 // "7" → 7 steps, "700c" / "700 ¢" → cents, "+7st" → 700 cents, "3/2" → ratio; nullopt for anything else.
 std::optional<doc::AudioTranspose> parseTranspose(std::string_view text);
@@ -122,7 +132,17 @@ public:
   const doc::AudioClip* clip() const noexcept { return clip_.get(); }
   // ZW.1: shows `clips` (audio clips, the first one leads; those that went are passed over) with `highlight` (song ticks;
   // one clip) instead of the detail clip, stacked, the view fitted; clearClips goes back to the detail clip, docked.
-  void showClips(std::span<const doc::ClipRef> clips, std::optional<TickRange> highlight);
+  // ZW.5: `group`: they are the audio clips one track has in that stretch of the song: shown side by side, magnified (it stays
+  // on the stretch as clips there are cut or go).
+  void showClips(std::span<const doc::ClipRef> clips, std::optional<TickRange> highlight, std::optional<TickRange> group = std::nullopt);
+  void setHighlight(std::optional<TickRange> h);
+  bool grouped() const noexcept { return group_.has_value(); }
+  std::span<const doc::ClipRef> groupClips() const noexcept { return groupClips_; }
+  // The group's clip that is edited alone (null: all of them), and choosing it.
+  const std::optional<doc::ClipRef>& active() const noexcept { return active_; }
+  void activate(std::optional<doc::ClipRef> clip);
+  // ZW.4: the selection is changing because of a press in the panel itself.
+  bool picking() const noexcept { return picking_; }
   void clearClips();
   std::span<const doc::ClipRef> clips() const noexcept { return targets_; }
   bool several() const noexcept { return targets_.size() > 1; }
@@ -185,8 +205,13 @@ public:
   ui::Menu* openSampleMenu(ui::Vec2 at);
   ui::Widget& box() noexcept { return *box_; }
 
+  // ZW.4: the song tick a click at device x picks, unsnapped (nullopt: the clip does not play that part); x of a song tick.
+  std::optional<Ticks> songAtX(float x) const noexcept;
+  float xOfSong(Ticks t) const noexcept;
+
   void paint(ui::PaintContext& ctx) override;
   void arrange(ui::LayoutPass& pass) override;
+  void onTimer(uint32_t id) override;  // the playhead's next step
   bool onKey(const ui::KeyEvent& e) override;  // Esc cancels a marker / loop drag (M5 review M8)
   bool dragging() const noexcept;
 
@@ -196,6 +221,7 @@ public:
 
 private:
   friend class audio_clip::SampleDisplay;
+  friend class GroupDisplay;
   friend class audio_clip::TransposeKnob;
   bool dispatch(const doc::ops::EditResult& e, std::string_view what);
   void bindGesture(ui::ValueControl& c, std::string label, std::function<void(double)> apply);
@@ -210,6 +236,11 @@ private:
   void dropBase() noexcept;
   void refreshSeveral();
   void setStacked(bool on);
+  void refreshPlayhead();
+  void panGroup(float dx);
+  bool wheelGroup(const ui::PointerEvent& e);
+  void openAlone(const doc::ClipRef& clip);
+  bool cutAtInsert(ui::ActionIndex split);
 
   ViewContext& ctx_;
   // ZW.1 / ZW.2: the clips given (empty: the detail clip), the part highlighted, the clips and their tunings as the
@@ -217,6 +248,13 @@ private:
   std::vector<doc::ClipRef> targets_;
   std::optional<TickRange> highlight_;
   bool stacked_ = false;
+  std::optional<TickRange> group_;  // ZW.5: the stretch of groupTrack_ shown, its clips now, the one edited alone
+  doc::TrackId groupTrack_{};
+  std::vector<doc::ClipRef> groupClips_;
+  std::optional<doc::ClipRef> active_;
+  GroupDisplay* groupView_ = nullptr;
+  bool picking_ = false;        // ZW.4: the selection changes because of a pick in the display: its view stays
+  uint32_t playheadTimer_ = 0;  // ZW.4: while playing and shown
   doc::Snapshot baseDoc_;  // (holds base_)
   std::vector<const doc::AudioClip*> base_;
   std::vector<std::optional<tuning::Tuning>> baseTunings_;  // (several clips, a transpose turned)

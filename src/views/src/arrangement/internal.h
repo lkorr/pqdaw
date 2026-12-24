@@ -756,6 +756,8 @@ public:
   bool paste();
   bool duplicateSelection();
   bool splitSelection();
+  // ZW.4: ViewContext::pickClipTime: what a click (an empty range) or a drag on the clip's body selects.
+  void pickTime(const doc::ClipRef& ref, std::optional<TickRange> r, std::optional<TickRange> group);
   bool consolidateSelection();
   bool insertMidiClip();
   bool insertTime();
@@ -974,6 +976,11 @@ private:
   bool zoomStale_ = true;                // the selection or the document changed since zoomClips_ was made
   bool zoomShown_ = false;               // the window was given a target
   bool zoomPressed_ = false;             // a button was down at the last sync
+  // ZW.5: the stretch of one track the sample window shows as a group: the one a press in it kept (until the selection
+  // changes otherwise), else what the selection makes (groupOf). nullopt: none.
+  std::optional<TickRange> zoomGroup_, keptGroup_, nextGroup_;
+  doc::TrackId keptTrack_{};
+  std::optional<TickRange> groupOf(std::span<const doc::ClipRef> clips) const;
   uint64_t zoomSerial_ = 1;              // SampleZoom::Target::serial
   LayoutHook layoutHook_{*this};
   ui::UiTree* hookTree_ = nullptr;  // the tree layoutHook_ observes

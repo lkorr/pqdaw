@@ -679,6 +679,10 @@ bool DragBox::onPointer(const PointerEvent& e) {
       if (e.button != PointerButton::Left) return false;
       if (e.clickCount >= 2) {  // SW.7 (SW-A-14): the default, as every value control (the first click's drag has ended)
         dragEnd();
+        if (doubleClickTypes_) {
+          beginEdit();
+          return true;
+        }
         resetToDefault();
         return true;
       }

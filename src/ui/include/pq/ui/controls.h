@@ -372,7 +372,9 @@ public:
     markDirty();
   }
   bool editing() const noexcept { return editing_; }
-  // Type-in mode (double-click does this). The current text is selected.
+  // A double-click types a value instead of setting the default (a value whose default means nothing: a tempo).
+  void setDoubleClickTypes(bool on) noexcept { doubleClickTypes_ = on; }
+  // Type-in mode (Enter, Ctrl+click, a digit; a double-click with setDoubleClickTypes). The current text is selected.
   void beginEdit();
   void commitEdit();
   void cancelEdit();
@@ -391,6 +393,7 @@ private:
   TextAlign align_;
   Style style_ = Style::Field;
   bool editing_ = false;
+  bool doubleClickTypes_ = false;
 };
 
 // Fader: a track with a value fill and a thumb. Dragging the thumb is relative (the thumb follows the pointer;

@@ -7,10 +7,20 @@ panel at the bottom has. Optional, a preference. "We're effectively going to be 
 ## Decided with the user
 - Preferences → Display → Windows → **Sample Editor: Docked | Zoom**. Docked (default) is today's panel and popup. In Zoom
   the popup is off and the detail view keeps the device chain.
-- The waveform is for **one** clip. Several clips: the shared settings only, no picture of the group.
+- Several clips on different tracks: the shared settings only, no picture (one track: ZW.5 below).
 - A highlight over part of a clip shows that part; the rest is dimmed; edits are the whole clip's.
-- It never covers what is highlighted, and opens in a consistent place under the press.
+- It opens clear of what is highlighted, in a consistent place under the press, until the user moves it (below).
 - No keys to keep it closed (no Esc, no Ctrl+Space). × closes it; pressing the clip opens it again.
+
+## Decided 2026-12-23 (tickets 18-13-10 … 18-22-16 and the user in the session)
+- **Its place is the user's.** Dragged anywhere, over the sample too, it stays there and opens there from then on. A
+  double-click on its title gives the place up: by the clip again.
+- **The piano roll's window and this one are one place**: same rule, same saved place and size, same lens; opening one closes
+  the other and takes over where it was, the lens gliding from clip to clip. Only the experience is shared
+  (`placeEditor`, `ViewContext::takeEditorPlace`), each keeps its own window class. A pinned piano roll stays.
+- **A press in the sample is a press in the arrangement at that time**: marker, playing from there, time selection, Ctrl+E.
+- **Several clips of one track are shown side by side** ("one track is enough"), a click works on one alone, All on every one.
+  Clips on several tracks: the cards, every change on all of them.
 
 ## What Live does (manual, "Clip View", "Arrangement View", "Audio Clips, Tempo, and Warping")
 - Several clips: only the properties they have in common; a range is shown and adjusted as one; dragged to its absolute
@@ -32,4 +42,7 @@ panel at the bottom has. Optional, a preference. "We're effectively going to be 
 ## Tasks
 - **ZW.1** the window, the lens, the preference, part of a clip.
 - **ZW.2** several clips.
+- **ZW.4** the piano roll's lens and the shared place; the tickets: place kept, clicks and cuts in the sample, no blink on a
+  change of clip, middle drag, warp markers on transients, wider clip edge grips, typed BPM.
+- **ZW.5** the group: `AudioClipView::showClips(…, group)` with a `SampleDisplay` per unbroken stretch of each clip.
 - **ZW.3** (open, only if asked) warp markers of several clips of the same length.

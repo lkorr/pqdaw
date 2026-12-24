@@ -40,7 +40,10 @@ using Selection = ArrangementView::Selection;
 
 namespace {
 
-constexpr float kEdgeGrab = 4.0f;       // logical px at each clip end that resize instead of move
+// Logical px at each clip end that resize instead of move (ticket 2026-12-23_18-21-43: 4 px was too fine a target). On
+// the title strip wide, and reaching a little past the clip's end; in the body narrower: a time selection from the clip's
+// very start begins there.
+constexpr float kEdgeGrabTitle = 12.0f, kEdgeGrabBody = 6.0f, kEdgeGrabOutside = 5.0f;
 constexpr size_t kMaxPreviewRects = 24;  // more dragged clips than this: their bounding box is damaged
 
 Ticks floorMod(Ticks a, Ticks m) noexcept {
@@ -277,15 +280,44 @@ IRect Editor::highlightRect(const EditSurface& s) const {
   return u;
 }
 
+// ZW.5: the clips are every audio clip one track has in the highlighted stretch, and more than one: that stretch.
+std::optional<TickRange> Editor::groupOf(std::span<const doc::ClipRef> clips) const {
+  if (clips.size() < 2) return std::nullopt;
+  for (const doc::ClipRef& r : clips)
+    if (r.track != clips.front().track) return std::nullopt;
+  const doc::Track* t = doc::findTrackPtr(*ctx_.doc(), clips.front().track);
+  if (t == nullptr) return std::nullopt;
+  std::unordered_set<uint32_t> chosen;
+  for (const doc::ClipRef& r : clips) chosen.insert(r.clip.value);
+  Ticks lo = std::numeric_limits<Ticks>::max(), hi = std::numeric_limits<Ticks>::min();
+  for (const doc::ClipSlot& c : t->clips)
+    if (chosen.contains(c.id.value)) lo = std::min(lo, c.start()), hi = std::max(hi, c.end());
+  if (sel_.range && sel_.time) lo = std::max(lo, sel_.time->start), hi = std::min(hi, sel_.time->end);
+  if (hi <= lo) return std::nullopt;
+  for (const doc::ClipSlot& c : t->clips)
+    if (c.isAudio() && c.start() < hi && c.end() > lo && !chosen.contains(c.id.value)) return std::nullopt;  // one between them is left out
+  return TickRange{lo, hi};
+}
+
 void Editor::syncSampleZoom() {
   SampleZoom& zoom = *ctx_.sampleZoom();
   if (zoomStale_) {
     zoomStale_ = false;
     zoomClips_.clear();
+    zoomGroup_ = keptGroup_;
     ClipFinder find{*ctx_.doc(), {}};
+    if (!keptGroup_)
     for (const doc::ClipRef& r : sel_.clips)
       if (const doc::ClipSlot* c = find(r); c != nullptr && c->isAudio()) zoomClips_.push_back(r);
-    const auto it = std::find_if(zoomClips_.begin(), zoomClips_.end(),
+    if (!keptGroup_) zoomGroup_ = groupOf(zoomClips_);
+    if (zoomGroup_) {  // in song order, whichever was pressed
+      const doc::TrackId track = keptGroup_ ? keptTrack_ : zoomClips_.front().track;
+      zoomClips_.clear();
+      if (const doc::Track* t = doc::findTrackPtr(*ctx_.doc(), track))
+        for (const doc::ClipSlot& c : t->clips)
+          if (c.isAudio() && c.start() < zoomGroup_->end && c.end() > zoomGroup_->start) zoomClips_.push_back({track, c.id});
+    }
+    const auto it = zoomGroup_ ? zoomClips_.end() : std::find_if(zoomClips_.begin(), zoomClips_.end(),
                                  [&](const doc::ClipRef& r) { return r.clip == popupPress_.clip && r.track == popupPress_.track; });
     if (it != zoomClips_.end()) std::rotate(zoomClips_.begin(), it, it + 1);
   }
@@ -310,7 +342,17 @@ void Editor::syncSampleZoom() {
   const doc::ClipSlot* c = findClip(*ctx_.doc(), lead);
   const int32_t row = s.rowOf(lead.track);
   const IRect all = highlightRect(s);
-  if (zoomClips_.size() == 1 && c != nullptr) {
+  t.group = zoomGroup_;
+  if (zoomGroup_) {
+    if (row >= 0) {
+      const IRect v = s.viewport(), lane = s.rowLaneRect(row);
+      const TimeAxis ax = s.axis(row);
+      const auto at = [&](Ticks x) { return std::clamp(ax.x(static_cast<double>(x)), static_cast<float>(v.x), static_cast<float>(v.right())); };
+      const auto a = static_cast<int32_t>(std::floor(at(zoomGroup_->start))), b = static_cast<int32_t>(std::ceil(at(zoomGroup_->end)));
+      t.region = intersect(IRect{a, lane.y, b - a, lane.h}, v);
+    }
+    if (sel_.range && sel_.time && *sel_.time != *zoomGroup_) t.highlight = sel_.time;
+  } else if (zoomClips_.size() == 1 && c != nullptr) {
     if (row >= 0) t.region = intersect(playedClipBox(s, row, *c), s.viewport());
     if (sel_.range && sel_.time && (sel_.time->start > c->start() || sel_.time->end < c->end())) {  // part of it
       t.highlight = sel_.time;
@@ -442,8 +484,14 @@ Editor::Hit Editor::hitTest(Vec2 p) const {
   const TimeAxis ax = g.axis(h.row);
   const doc::Track& t = *row.track;
   const ClipIndex& ix = view_.model().clips(t);
-  const auto from = static_cast<Ticks>(std::floor(ax.tick(p.x - 1.0f)));
-  const auto to = static_cast<Ticks>(std::ceil(ax.tick(p.x + 1.0f))) + 1;
+  const float titleB = top + static_cast<float>(g.clipTitleHeight(h.row));
+  const bool inTitle = p.y < titleB || bottom - titleB < 4.0f;  // a body under 4 px: the clip is all title
+  const float out = inTitle ? static_cast<float>(s.px(kEdgeGrabOutside)) : 0.0f;
+  const auto from = static_cast<Ticks>(std::floor(ax.tick(p.x - 1.0f - out)));
+  const auto to = static_cast<Ticks>(std::ceil(ax.tick(p.x + 1.0f + out))) + 1;
+  size_t near = t.clips.size();  // the clip whose edge is nearest beside the pointer, when no clip is under it
+  float nearD = out;
+  int nearZone = 0;
   // GR.13: an audio clip is drawn (and pressed) where its track's groove plays it: its edges at R(edge).
   const TimeWarp groove = t.kind == doc::TrackKind::Audio ? view_.model().trackWarp(t.id) : TimeWarp{};
   const auto [wFrom, wTo] = view_.model().writtenWindow(t, from, to);
@@ -451,11 +499,14 @@ Editor::Hit Editor::hitTest(Vec2 p) const {
   for (size_t j = b; j-- > a;) {  // the last drawn is on top
     const float x0 = std::round(ax.x(static_cast<double>(groove.fwd(ix.start[j]))));
     const float x1 = std::max(x0 + 1.0f, std::round(ax.x(static_cast<double>(groove.fwd(ix.end[j])))));
-    if (p.x < x0 || p.x >= x1) continue;
+    if (p.x < x0 || p.x >= x1) {
+      const float d = p.x < x0 ? x0 - p.x : p.x - x1;
+      if (d < nearD) near = j, nearD = d, nearZone = p.x < x0 ? -1 : 1;
+      continue;
+    }
     h.clip = &t.clips[j];
     h.ref = {t.id, t.clips[j].id};
-    const float edge = std::min(static_cast<float>(s.px(kEdgeGrab)), std::floor((x1 - x0) / 4.0f));
-    const float titleB = top + static_cast<float>(g.clipTitleHeight(h.row));
+    const float edge = std::min(static_cast<float>(s.px(inTitle ? kEdgeGrabTitle : kEdgeGrabBody)), std::floor((x1 - x0) / 4.0f));
     // T5.6: an audio clip's handles (fades, gain) at the top of its body take the press before the edges.
     if (const doc::AudioClipPtr& ac = t.clips[j].audio; ac && p.y >= titleB && ctx_.sampleAvailable(ac->sample)) {
       const AudioHandleRects hr = audioHandles(*ac, x0, x1, titleB, bottom - 1.0f, ax.k, s.factor);
@@ -470,8 +521,13 @@ Editor::Hit Editor::hitTest(Vec2 p) const {
     }
     if (edge >= 1.0f && p.x < x0 + edge) h.zone = -1;
     else if (edge >= 1.0f && p.x >= x1 - edge) h.zone = 1;
-    else h.zone = (p.y < titleB || bottom - titleB < 4.0f) ? 0 : 2;  // a body under 4 px: the clip is all title
+    else h.zone = inTitle ? 0 : 2;
     return h;
+  }
+  if (near < t.clips.size()) {
+    h.clip = &t.clips[near];
+    h.ref = {t.id, t.clips[near].id};
+    h.zone = nearZone;
   }
   return h;
 }
@@ -505,6 +561,7 @@ void Editor::setSelection(Selection s, bool showInClipView) {
   Selection old = std::move(sel_);
   sel_ = std::move(s);
   zoomStale_ = true;
+  keptGroup_ = std::exchange(nextGroup_, std::nullopt);
   ids_.clear();
   for (const doc::ClipRef& r : sel_.clips) ids_.push_back(r.clip.value);
   std::sort(ids_.begin(), ids_.end());
@@ -1782,6 +1839,29 @@ bool Editor::duplicateSelection() {
   return apply(doc::ops::duplicateClips(*ctx_.doc(), ctx_.store().ids(), sel_.clips, !ctx_.doc()->lockEnvelopes), "Duplicate", true);
 }
 
+void Editor::pickTime(const doc::ClipRef& ref, std::optional<TickRange> r, std::optional<TickRange> group) {
+  if (drag_.kind != DragKind::None) return;
+  std::vector<doc::ClipRef> clips;
+  if (ref.clip.valid()) {
+    if (findClip(*ctx_.doc(), ref) == nullptr) return;
+    clips.push_back(ref);
+  } else if (const doc::Track* t = group ? doc::findTrackPtr(*ctx_.doc(), ref.track) : nullptr) {
+    for (const doc::ClipSlot& c : t->clips)
+      if (c.isAudio() && c.start() < group->end && c.end() > group->start) clips.push_back({ref.track, c.id});
+  }
+  Selection s = selectionOfClips(std::move(clips));
+  if (r && r->end > r->start) {
+    s.time = *r;
+    s.range = true;
+  } else if (r) {
+    s.insert = r->start;
+  }
+  nextGroup_ = group;  // (setSelection syncs the window)
+  keptTrack_ = ref.track;
+  setSelection(std::move(s), false);
+  if (r && ctx_.startMarker() != r->start) placeStart(r->start);
+}
+
 bool Editor::splitSelection() {
   if (!sel_.time) return false;
   std::vector<Ticks> at;
@@ -1801,6 +1881,19 @@ bool Editor::splitSelection() {
   if (clips.empty()) return false;
   const doc::ops::EditResult e = doc::ops::splitClips(p, ctx_.store().ids(), clips, at);
   if (!apply(e, "Split", false)) return false;
+  if (sel_.insert && !sel_.range) {
+    // ZW.4: cut at a click in a clip: the piece after the cut is selected, so the clip's editor and the next edit have a
+    // clip (nothing was: the sample window closed at every cut).
+    std::vector<doc::ClipRef> after;
+    for (const doc::ClipRef& r : e->clips)
+      if (const doc::ClipSlot* c = findClip(*ctx_.doc(), r); c && c->start() == at.front()) after.push_back(r);
+    if (!after.empty()) {
+      Selection n = selectionOfClips(std::move(after));
+      n.insert = at.front();
+      setSelection(std::move(n), true);
+      return true;
+    }
+  }
   Selection s = sel_;
   s.clips.clear();
   if (s.range) {

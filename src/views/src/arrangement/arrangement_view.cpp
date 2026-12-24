@@ -118,6 +118,7 @@ ArrangementView::ArrangementView(ViewContext& ctx)
 }
 
 ArrangementView::~ArrangementView() {
+  ctx_.setClipTimePicker({});
   if (playheadTimer_) cancelTimer(playheadTimer_);
   if (freezeTimer_) cancelTimer(freezeTimer_);
   // Park the actions: the registry outlives the view (a rebuilt shell installs a new arrangement over them).
@@ -166,6 +167,7 @@ void ArrangementView::registerActions() {
   set(kActionIds[3], [this] { zoomOut(); });
   // T3.9 editing. A disabled action's chord falls through (Q27), e.g. Delete with nothing selected.
   arrangement::Editor* const ed = editor_.get();
+  ctx_.setClipTimePicker([ed](const doc::ClipRef& clip, std::optional<TickRange> r, std::optional<TickRange> group) { ed->pickTime(clip, r, group); });  // ZW.4
   auto edit = [&](std::string_view id, std::function<void()> h, std::function<bool()> en, ActionOptions o = {}) {
     [[maybe_unused]] auto r = a.set(std::string(id), std::move(h), std::move(en), o);
     assert(r.ok());

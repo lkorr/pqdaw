@@ -21,6 +21,7 @@
 #include "pq/ui/overlay.h"
 #include "pq/ui/test_driver.h"
 #include "pq/views/arrangement/arrangement.h"
+#include "pq/views/audio_clip/sample_window.h"
 #include "pq/views/fake_transport.h"
 #include "pq/views/piano_roll/clip_view.h"
 #include "pq/views/piano_roll/clip_window.h"
@@ -96,7 +97,7 @@ struct Fx {
   void setFloating(bool on, bool place = true) {
     ViewPrefs p = ctx.viewPrefs();
     p.floatingClipEditor = on;
-    if (place) p.clipWindowX = 260.0f, p.clipWindowY = 300.0f, p.clipWindowW = 900.0f, p.clipWindowH = 400.0f;  // clear of the clips
+    if (place) p.clipWindowX = 260.0f, p.clipWindowY = 300.0f, p.clipWindowW = 900.0f, p.clipWindowH = 400.0f, p.clipWindowPlaced = true;  // clear of the clips
     ctx.setViewPrefs(p);
     d.step();
   }
@@ -357,22 +358,31 @@ TEST_CASE("tethers (PR.2): tetherPath runs from the window's border to the targe
   CHECK(p->b.y == 520.0f);
 }
 
-TEST_CASE("tethers (PR.2): a floating clip window is tethered to its clip; follows moves and scrolls; idle costs nothing") {
+// ZW.4: a clip in view is joined to its window by the sample window's lens (a tether was drawn there before); the tether is
+// left for a clip out of view.
+TEST_CASE("clip window (ZW.4): joined to its clip by the lens; follows moves and scrolls, a tether when it is out of view; idle "
+          "costs nothing") {
   Fx f;
   TetherLayer& layer = tetherLayer(*f.shell);
   CHECK(layer.paths().empty());
-  // Docked: no tethers.
+  // Docked: neither.
   f.clickClip(f.a);
   CHECK(layer.paths().empty());
+  auto lens = [&]() -> SampleLens& {
+    auto* l = dynamic_cast<SampleLens*>(f.shell->slot(ShellSlot::Cables).find("clip-lens-1"));
+    REQUIRE(l != nullptr);
+    return *l;
+  };
+  auto box = [&](const doc::ClipRef& c) { return intersect(f.arr->clipRect(c), f.arr->lanesViewport()); };
   f.setFloating(true);
   f.clickClip(f.a);
   REQUIRE(f.windows().windows().size() == 1);
   ClipWindow& w = *f.windows().windows()[0];
   f.d.step();
-  REQUIRE(layer.paths().size() == 1);
-  CHECK(onBorder(layer.paths()[0].a, w.rect()));
-  CHECK(within(layer.paths()[0].b, f.arr->clipRect(f.a).toRect()));
-  CHECK_FALSE(layer.paths()[0].arrow);
+  CHECK(layer.paths().empty());
+  CHECK(lens().from() == box(f.a));
+  CHECK(lens().to() == w.rect());
+  CHECK(w.colour() == hex(0x5FA8D8));  // (the clip's: its edge and the lens)
 
   // Idle: nothing changes, no frame is drawn.
   f.d.advance(0.5);
@@ -382,33 +392,32 @@ TEST_CASE("tethers (PR.2): a floating clip window is tethered to its clip; follo
   CHECK(layer.changes() == changes);
   CHECK(f.d.framesDrawn() == frames);
 
-  // The window dragged by its title: the tether follows.
-  const TetherPath before = layer.paths()[0];
+  // The window dragged by its title: the lens follows.
   f.d.drag(Fx::titlePoint(w), {Fx::titlePoint(w).x + 150.0f, Fx::titlePoint(w).y + 40.0f}, 5);
   f.d.step();
-  REQUIRE(layer.paths().size() == 1);
-  CHECK_FALSE(layer.paths()[0] == before);
-  CHECK(onBorder(layer.paths()[0].a, w.rect()));
-  CHECK(layer.changes() > changes);
+  CHECK(lens().to() == w.rect());
 
-  // Another clip: the tether goes to it.
+  // Another clip: the lens glides to it, then rests.
   f.clickClip(f.b);
-  f.d.step();
-  REQUIRE(layer.paths().size() == 1);
-  CHECK(within(layer.paths()[0].b, f.arr->clipRect(f.b).toRect()));
+  CHECK(lens().from() == box(f.b));
+  f.d.advance(0.5);
+  CHECK_FALSE(lens().gliding());
+  CHECK_FALSE(f.d.step());
 
   // The arrangement scrolled past the clip: the tether ends at the lanes' left edge with an arrow.
   f.arr->setTimeView(static_cast<double>(8 * kTicksPerWhole), f.arr->pxPerTick());
   f.d.step();
   REQUIRE(layer.paths().size() == 1);
   CHECK(layer.paths()[0].arrow);
+  CHECK(lens().from().empty());
+  CHECK(onBorder(layer.paths()[0].a, w.rect()));
   CHECK(std::abs(layer.paths()[0].b.x - static_cast<float>(f.arr->lanesViewport().x)) <= 1.0f);
   f.arr->setTimeView(0.0, f.arr->pxPerTick());
   f.d.step();
-  REQUIRE(layer.paths().size() == 1);
-  CHECK_FALSE(layer.paths()[0].arrow);
+  CHECK(layer.paths().empty());
+  CHECK(lens().from() == box(f.b));
 
-  // The project patch view shown: the tether goes to the clip in its lane (the window small at the top right, off it).
+  // The project patch view shown: the join goes to the clip in its lane (the window small at the top right, off it).
   w.setGeometry({860.0f, 40.0f, 420.0f, 220.0f});
   project_patch::ProjectPatchView* patch = findProjectPatch(*f.shell);
   REQUIRE(patch != nullptr);
@@ -418,23 +427,25 @@ TEST_CASE("tethers (PR.2): a floating clip window is tethered to its clip; follo
   f.d.step();
   const Rect lane = patch->clipLaneRect(f.b);
   REQUIRE(lane.x1 > lane.x0);
-  REQUIRE(layer.paths().size() == 1);
-  CHECK((within(layer.paths()[0].b, lane) || layer.paths()[0].arrow));
+  const bool seen = !lens().from().empty();
+  if (seen) CHECK(within({static_cast<float>(lens().from().x), static_cast<float>(lens().from().y)}, lane));
+  else REQUIRE(layer.paths().size() == 1);
   // Panning the canvas (a middle drag) moves it.
-  const TetherPath onPatch = layer.paths()[0];
+  const IRect onPatch = lens().from();
+  const std::vector<TetherPath> wasPaths(layer.paths().begin(), layer.paths().end());
   const IRect cv = patch->canvas().rect();
   const Vec2 from{static_cast<float>(cv.x) + 40.0f, static_cast<float>(cv.y) + 40.0f};
   f.d.drag(from, {from.x + 30.0f, from.y + 50.0f}, 4, mod::kNone, PointerButton::Middle);
   f.d.step();
-  REQUIRE(layer.paths().size() == 1);
-  CHECK_FALSE(layer.paths()[0] == onPatch);
+  CHECK((lens().from() != onPatch || layer.paths().size() != wasPaths.size() || !(layer.paths()[0] == wasPaths[0])));
   patch->setShown(false, false);
   f.d.step();
 
-  // Closed: no tethers.
+  // Closed: neither.
   f.d.click(centreOf(w.closeButton().rect()));
   f.d.step();
   CHECK(layer.paths().empty());
+  CHECK(lens().from().empty());
 }
 
 // TT.1: the tether is a loose cable (the circuit's rope): it hangs below its chord; dragging the window by its title
@@ -447,6 +458,7 @@ TEST_CASE("tethers (TT.1): a loose hanging cable; a window drag swings it with t
   f.clickClip(f.a);
   REQUIRE(f.windows().windows().size() == 1);
   ClipWindow& w = *f.windows().windows()[0];
+  f.arr->setTimeView(static_cast<double>(8 * kTicksPerWhole), f.arr->pxPerTick());  // (ZW.4: the clip out of view: the tether)
   f.d.advance(0.5);
   REQUIRE(layer.paths().size() == 1);
   CHECK_FALSE(layer.moving());

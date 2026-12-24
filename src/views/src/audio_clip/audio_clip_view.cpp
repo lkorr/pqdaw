@@ -191,19 +191,48 @@ constexpr double kMaxPxPerSample = 64.0;
 // starts whole.
 class SampleDisplay : public Control {
 public:
-  explicit SampleDisplay(AudioClipView& v) : Control("sample"), v_(v) {
+  explicit SampleDisplay(AudioClipView& v, std::string name = "sample") : Control(std::move(name)), v_(v) {
     setFocusable(true);  // a press focuses it, so Esc / Delete reach it (M5 review M8)
     setInfo("Sample", "The sample, the part this clip plays lit. Drag the start marker in the strip above it to choose "
                       "where the clip starts; drag the loop brace or its ends (on the grid; hold Shift: off it). Warped clips: "
-                      "double-click to add a warp marker, drag one to stretch the audio around it, Ctrl-drag to slide "
+                      "double-click to add a warp marker, or drag a hit from the strip above the waveform; drag a marker to stretch the audio around it, Ctrl-drag to slide "
                       "the audio under it, double-click or Delete removes it; right-click for Warp From Here and Warp "
                       "as Loop. Each edit is one undo step. The wheel zooms about the pointer, down to single samples "
-                      "(Shift: scroll); drag the time ruler to scroll and zoom, double-click it for the whole sample.");
+                      "(Shift: scroll), a middle drag moves it; drag the time ruler to scroll and zoom. Click to place the "
+                      "playhead, drag to select time; Ctrl+E cuts the clip there.");
   }
   void paint(PaintContext& ctx) override;
   bool onPointer(const PointerEvent& e) override;
   bool onKey(const KeyEvent& e) override;
   void onCaptureLost() override { cancel(); }
+  // The clip it shows (the view's; a tile's: one of the group's).
+  void setClip(const doc::ClipRef& ref, doc::AudioClipPtr clip) {
+    if (!(ref.clip == ref_.clip && ref.track == ref_.track)) {
+      (void)cancel();
+      selected_ = -1;
+      ghost_ = -1.0;
+      playhead_.reset(), insert_.reset();
+    }
+    ref_ = ref;
+    clip_ = std::move(clip);
+  }
+  // ZW.5: a tile of the group (GroupDisplay): it shows one unbroken stretch of the clip where the song plays it, song0 … song1
+  // over its width, from pos0 to pos1 on the clip's own axis (pos0 > pos1: a reversed clip). No strips but the warp
+  // markers'; the view is the group's.
+  struct Tile {
+    Ticks song0 = 0, song1 = 1;
+    double pos0 = 0.0, pos1 = 1.0;
+  };
+  void setTile(const Tile& t) noexcept { tile_ = t; }
+  bool panBegin(Vec2) override { return clip_ && sample() && drag_ == Drag::None; }  // ZW.4: a middle drag (BR.AJ)
+  void panBy(Vec2 d) override {
+    if (tile_) return v_.panGroup(d.x);
+    if (const IRect w = wave(); w.w > 0) setZoom(z0_ - static_cast<double>(d.x) / w.w * (z1_ - z0_), z1_ - z0_);
+  }
+  void onHoverChanged(bool hovered) override {
+    if (!hovered) setGhost(-1.0);
+    Control::onHoverChanged(hovered);
+  }
   // WF.2: a marker or brace held past the display's side keeps the view scrolling under it (zoomed in, the place it is
   // going to is outside the view), a frame at a time while the pointer rests there.
   void onFrame(double now) override {
@@ -213,7 +242,7 @@ public:
     requestFrame();
   }
   bool edgeScrolling() const noexcept {
-    if (drag_ == Drag::None || drag_ == Drag::View || z1_ - z0_ >= 1.0) return false;
+    if (tile_ || drag_ == Drag::None || drag_ == Drag::View || drag_ == Drag::WarpNew || (drag_ == Drag::Select && !selecting_) || z1_ - z0_ >= 1.0) return false;
     const IRect w = wave();
     return lastDrag_.pos.x < static_cast<float>(w.x) || lastDrag_.pos.x > static_cast<float>(w.right());
   }
@@ -221,6 +250,8 @@ public:
     Drag d = drag_;
     if (d == Drag::None && inTimeline(p)) d = Drag::View;
     if (d == Drag::None) d = hit(p).drag;
+    if (d == Drag::None && ghostAt(p) >= 0.0) d = Drag::WarpNew;
+    if (d == Drag::Select) d = Drag::None;
     switch (d) {
       case Drag::None: return Cursor::Arrow;
       case Drag::View: return Cursor::ResizeNS;
@@ -236,33 +267,34 @@ public:
       z1_ = pressZ1_;
     }
     drag_ = Drag::None;
-    frozen_ = false;
+    frozen_ = selecting_ = false;
     if (gestureOpen_ && v_.ctx_.store().inGesture()) (void)v_.ctx_.store().cancelGesture();
     gestureOpen_ = false;
     markDirty();
     return true;
   }
   int32_t selected() const noexcept {
-    return v_.clip_ && selected_ >= 0 && static_cast<size_t>(selected_) < v_.clip_->markers.size() ? selected_ : -1;
+    return clip_ && selected_ >= 0 && static_cast<size_t>(selected_) < clip_->markers.size() ? selected_ : -1;
   }
 
   // Geometry (device px), from the last layout.
-  bool warped() const noexcept { return v_.clip_ && doc::isWarped(v_.clip_->warp); }
+  bool warped() const noexcept { return clip_ && doc::isWarped(clip_->warp); }
   IRect ruler() const noexcept {
     const IRect r = rect();
-    const int32_t h = tree() ? tree()->uiScale().px(kRulerH) : static_cast<int32_t>(kRulerH);
+    const int32_t h = tile_ ? 0 : tree() ? tree()->uiScale().px(kRulerH) : static_cast<int32_t>(kRulerH);
     return {r.x, r.y, r.w, std::min(h, r.h)};
   }
   // AC.look: the time ruler (bar.beat / seconds) under the loop strip.
   IRect timeline() const noexcept {
     const IRect r = rect(), u = ruler();
-    const int32_t h = tree() ? tree()->uiScale().px(kTimeH) : static_cast<int32_t>(kTimeH);
+    const int32_t h = tile_ ? 0 : tree() ? tree()->uiScale().px(kTimeH) : static_cast<int32_t>(kTimeH);
     return {r.x, u.bottom(), r.w, std::max(0, std::min(h, r.bottom() - u.bottom()))};
   }
   IRect strip() const noexcept {
     const IRect r = rect(), u = timeline();
-    if (!warped()) return {r.x, u.bottom(), r.w, 0};
+    if (!warped() && !tile_) return {r.x, u.bottom(), r.w, 0};
     const int32_t h = tree() ? tree()->uiScale().px(kWarpStripH) : static_cast<int32_t>(kWarpStripH);
+    if (!warped()) return {r.x, std::min(r.bottom(), u.bottom() + h), r.w, 0};  // (a tile's waveform as high as its neighbours')
     return {r.x, u.bottom(), r.w, std::max(0, std::min(h, r.bottom() - u.bottom()))};
   }
   IRect wave() const noexcept {
@@ -278,14 +310,14 @@ public:
     return s ? s->rate : 48000.0;
   }
   // Content (warped) of a source frame and back, through the clip's law.
-  double contentOf(double frame) const noexcept { return v_.clip_ ? doc::warpContentAt(*v_.clip_, rate(), frame) : 0.0; }
-  double frameOf(double content) const noexcept { return v_.clip_ ? doc::warpFrameAt(*v_.clip_, rate(), content) : 0.0; }
+  double contentOf(double frame) const noexcept { return clip_ ? doc::warpContentAt(*clip_, rate(), frame) : 0.0; }
+  double frameOf(double content) const noexcept { return clip_ ? doc::warpFrameAt(*clip_, rate(), content) : 0.0; }
   // The whole axis (warped: content ticks), and the part of it in view.
   void fullAxis(double& a0, double& a1) const noexcept {
     a0 = 0.0;
     a1 = 1.0;
-    if (!v_.clip_ || !sample()) return;
-    const doc::AudioClip& c = *v_.clip_;
+    if (!clip_ || !sample()) return;
+    const doc::AudioClip& c = *clip_;
     // The file, widened to what the clip plays (a looped clip: its brace; else its length from the start marker).
     const bool looped = contentLooped(doc::contentLoop(c));
     const double end = static_cast<double>(looped ? c.loop.end : c.contentStart + c.length);
@@ -299,6 +331,11 @@ public:
       a1 = axis1_;
       return;
     }
+    if (tile_) {
+      a0 = tile_->pos0;
+      a1 = tile_->pos1;
+      return;
+    }
     double f0 = 0, f1 = 1;
     fullAxis(f0, f1);
     a0 = f0 + z0_ * (f1 - f0);
@@ -309,7 +346,7 @@ public:
   bool playedRange(double& lo, double& hi) const noexcept {
     const doc::SampleRef* s = sample();
     if (!s) return false;
-    const doc::AudioClip& c = *v_.clip_;
+    const doc::AudioClip& c = *clip_;
     if (warped()) {
       lo = static_cast<double>(c.contentStart);
       hi = static_cast<double>(contentLooped(doc::contentLoop(c)) ? c.loop.end : c.contentStart + c.length);
@@ -320,8 +357,8 @@ public:
     return hi > lo;
   }
   bool highlightRange(double& lo, double& hi) const noexcept {
-    if (!v_.highlight_ || !sample() || v_.several()) return false;
-    const doc::AudioClip& c = *v_.clip_;
+    if (!v_.highlight_ || !sample() || tile_ || v_.several()) return false;
+    const doc::AudioClip& c = *clip_;
     Ticks a = std::max(v_.highlight_->start, c.start), b = std::min(v_.highlight_->end, c.start + c.length);
     if (a >= b || (a == c.start && b == c.start + c.length)) return false;
     if (warped()) {
@@ -353,6 +390,112 @@ public:
     double lo = 0.0, hi = 0.0;
     if (!highlightRange(lo, hi)) return std::nullopt;
     return warped() ? std::pair(xOfContent(lo), xOfContent(hi)) : std::pair(xOf(lo), xOf(hi));
+  }
+  // ZW.4: the song tick at which the clip plays the place `pos` on the display's axis (its first pass there); `clamp`: a
+  // place it does not play gives the nearer end of the clip, else nullopt. And the place a song tick inside it plays.
+  std::optional<double> songAt(double pos, bool clamp) const noexcept {
+    if (tile_ && clip_ && sample()) {
+      const double u = tile_->pos1 != tile_->pos0 ? (pos - tile_->pos0) / (tile_->pos1 - tile_->pos0) : 0.0;
+      if (!clamp && !(u >= -1e-9 && u <= 1.0 + 1e-9)) return std::nullopt;
+      return static_cast<double>(tile_->song0) + std::clamp(u, 0.0, 1.0) * static_cast<double>(tile_->song1 - tile_->song0);
+    }
+    double lo = 0.0, hi = 0.0;
+    if (!playedRange(lo, hi)) return std::nullopt;
+    const doc::AudioClip& c = *clip_;
+    if (!warped()) {
+      if (!clamp && (pos < lo || pos > hi)) return std::nullopt;
+      double s = (std::clamp(pos, lo, hi) - lo) / (rate() * speedRatio());
+      if (c.reverse) s = c.seconds - s;
+      const TempoMap& tm = v_.snap_->timeline->tempoMap;
+      return std::clamp(tm.secondsToTicks(tm.ticksToSeconds(c.start) + s), static_cast<double>(c.start), static_cast<double>(c.start + c.length));
+    }
+    const ContentLoop l = doc::contentLoop(c);
+    const auto first = static_cast<double>(clipContentAt(c.contentStart, l, 0)), len = static_cast<double>(c.length);
+    double o = pos - first;
+    if (contentLooped(l)) {
+      const auto ls = static_cast<double>(l.start), le = static_cast<double>(l.end);
+      if (!clamp && (pos < std::min(first, ls) || pos > le)) return std::nullopt;
+      o = std::min(pos, le) - first;
+      if (o < 0.0 && pos >= ls) o = le - first + (pos - ls);  // before the start marker, inside the loop: the first repeat
+    }
+    if (!clamp && (o < 0.0 || o > len)) return std::nullopt;
+    o = std::clamp(o, 0.0, len);
+    return static_cast<double>(c.start) + (c.reverse ? len - o : o);
+  }
+  double posOfSong(Ticks t) const noexcept {
+    if (tile_) return tile_->pos0 + (tile_->pos1 - tile_->pos0) * static_cast<double>(t - tile_->song0) / static_cast<double>(std::max<Ticks>(1, tile_->song1 - tile_->song0));
+    const doc::AudioClip& c = *clip_;
+    const Ticks o = std::clamp<Ticks>(t - c.start, 0, c.length), w = c.reverse ? c.length - o : o;
+    if (warped()) return static_cast<double>(clipContentAt(c.contentStart, doc::contentLoop(c), w));
+    const TempoMap& tm = v_.snap_->timeline->tempoMap;
+    const double s = std::min(tm.ticksToSeconds(c.start + o) - tm.ticksToSeconds(c.start), c.seconds);
+    return c.contentStartFrame + (c.reverse ? c.seconds - s : s) * rate() * speedRatio();
+  }
+  double posAtX(float x) const noexcept { return warped() ? contentAtX(x) : frameAt(x); }
+  float xOfSong(Ticks t) const noexcept { return warped() ? xOfContent(posOfSong(t)) : xOf(posOfSong(t)); }
+  // The tick a click or a drag to x picks: a transient within reach, else the grid; Shift: as it is.
+  std::optional<Ticks> pickAt(float x, Mods mods, bool clamp) const {
+    const bool free = mod::snapFree(mods);
+    double pos = posAtX(x);
+    const double onset = free ? -1.0 : transientNear(x, 1.0f);
+    if (onset >= 0.0) pos = warped() ? contentOf(onset) : onset;
+    const std::optional<double> song = songAt(pos, clamp);
+    if (!song) return std::nullopt;
+    const doc::AudioClip& c = *clip_;
+    auto t = static_cast<Ticks>(std::llround(*song));
+    if (const Grid g = contentGrid(*v_.snap_); !free && onset < 0.0 && g.snapping()) t = g.snap(std::max<Ticks>(0, t));
+    return std::clamp<Ticks>(t, c.start, c.start + c.length);
+  }
+  // The transient's frame nearest x within `reach` grab widths (−1: none).
+  double transientNear(float x, float reach) const {
+    const SampleAnalysisResult* an = clip_ ? v_.ctx_.sampleAnalysis().get(clip_->sample) : nullptr;
+    if (an == nullptr || !an->transients) return -1.0;
+    double best = -1.0;
+    float bd = reach * grab() + 0.5f;
+    for (const double f : an->transients->onsets)
+      if (const float d = std::abs(xOf(f) - x); d < bd) bd = d, best = f;
+    return best;
+  }
+  // ZW.4: the transient whose pale marker the pointer is on in the warp strip (−1: none there, or it has its marker).
+  double ghostAt(Vec2 p) const {
+    const IRect s = strip();
+    if (s.h <= 0 || p.y < static_cast<float>(s.y) || p.y >= static_cast<float>(s.bottom()) || markerNear(p.x) >= 0) return -1.0;
+    return transientNear(p.x, 2.0f);
+  }
+  void setGhost(double frame) {
+    if (frame == ghost_) return;
+    ghost_ = frame;
+    markDirty();
+  }
+  // The playhead (nullopt: not in this clip), the insert marker: a line each; only their columns are repainted.
+  void setLines(std::optional<Ticks> playhead, std::optional<Ticks> insert) {
+    auto inside = [this](std::optional<Ticks> t) -> std::optional<Ticks> {
+      if (!t || !clip_ || !sample() || rect().w <= 0) return std::nullopt;
+      const Ticks a = tile_ ? tile_->song0 : clip_->start, b = tile_ ? tile_->song1 : clip_->start + clip_->length;
+      return *t > a && *t < b ? t : std::nullopt;
+    };
+    playhead = inside(playhead), insert = inside(insert);
+    auto move = [this](std::optional<Ticks>& at, std::optional<Ticks> to) {
+      if (at == to) return;
+      if (at && to && std::round(xOfSong(*at)) == std::round(xOfSong(*to))) return void(at = to);
+      damageLine(at);
+      at = to;
+      damageLine(at);
+    };
+    move(playhead_, playhead);
+    move(insert_, insert);
+  }
+  void damageLine(std::optional<Ticks> t) {
+    if (!t || tree() == nullptr) return;
+    const IRect r = rect(), d = intersect(r, {static_cast<int32_t>(std::round(xOfSong(*t))) - 1, r.y, tree()->uiScale().px(1.0f) + 3, r.h});
+    if (!d.empty()) tree()->damage().add(d.toRect());
+  }
+  double pxPerSongTick() const noexcept {
+    double a0 = 0, a1 = 1;
+    if (warped()) axis(a0, a1);
+    const doc::AudioClip& c = *clip_;
+    if (warped()) return a1 > a0 ? wave().w / (a1 - a0) : 0.0;
+    return c.length > 0 ? std::abs(xOf(c.contentStartFrame + c.seconds * rate() * speedRatio()) - xOf(c.contentStartFrame)) / static_cast<double>(c.length) : 0.0;
   }
   // The view on the highlighted part, else on what the clip plays, with a little around it.
   void fit() {
@@ -404,7 +547,7 @@ public:
     double a0 = 0, a1 = 1;
     axis(a0, a1);
     const double scale = tree() ? static_cast<double>(tree()->scale()) : 1.0;
-    const double ppt = a1 > a0 && w.w > 0 ? static_cast<double>(w.w) / (a1 - a0) / scale : 0.0;
+    const double ppt = a1 != a0 && w.w > 0 ? static_cast<double>(w.w) / std::abs(a1 - a0) / scale : 0.0;
     return Grid(v_.ctx_.grid(), p.timeline->sigMap, ppt);
   }
   double contentAtX(float x) const noexcept {
@@ -413,43 +556,50 @@ public:
     axis(a0, a1);
     return w.w > 0 ? a0 + (static_cast<double>(x) - w.x) / static_cast<double>(w.w) * (a1 - a0) : a0;
   }
+  // An Off clip's axis: source frames.
+  void frameAxis(double& f0, double& f1) const noexcept {
+    f0 = tile_ ? tile_->pos0 : z0_ * frames();
+    f1 = tile_ ? tile_->pos1 : z1_ * frames();
+  }
   float xOf(double frame) const noexcept {
     if (warped()) return xOfContent(contentOf(frame));
     const IRect w = wave();
-    const double f0 = z0_ * frames(), f1 = z1_ * frames();
+    double f0 = 0.0, f1 = 1.0;
+    frameAxis(f0, f1);
     return static_cast<float>(w.x) + static_cast<float>((frame - f0) / (f1 - f0) * static_cast<double>(w.w));
   }
   double frameAt(float x) const noexcept {
     if (warped()) return frameOf(contentAtX(x));
     const IRect w = wave();
-    const double f0 = z0_ * frames(), f1 = z1_ * frames();
+    double f0 = 0.0, f1 = 1.0;
+    frameAxis(f0, f1);
     return w.w > 0 ? f0 + (static_cast<double>(x) - w.x) / static_cast<double>(w.w) * (f1 - f0) : f0;
   }
   const doc::SampleRef* sample() const noexcept {
-    return v_.clip_ && v_.snap_ ? doc::findSample(*v_.snap_, v_.clip_->sample) : nullptr;
+    return clip_ && v_.snap_ ? doc::findSample(*v_.snap_, clip_->sample) : nullptr;
   }
   double speedRatio() const noexcept {
-    if (!v_.clip_ || !v_.snap_) return 1.0;
-    const std::optional<doc::TrackPath> path = doc::findTrack(*v_.snap_, v_.ref_.track);
-    return path ? doc::audioRateRatio(*v_.snap_, *path, *v_.clip_) : 1.0;
+    if (!clip_ || !v_.snap_) return 1.0;
+    const std::optional<doc::TrackPath> path = doc::findTrack(*v_.snap_, ref_.track);
+    return path ? doc::audioRateRatio(*v_.snap_, *path, *clip_) : 1.0;
   }
   double markerFrame() const noexcept {
-    if (!v_.clip_) return 0.0;
-    const doc::AudioClip& c = *v_.clip_;
+    if (!clip_) return 0.0;
+    const doc::AudioClip& c = *clip_;
     return c.warp == doc::AudioWarp::Off ? c.contentStartFrame : frameOf(static_cast<double>(c.contentStart));
   }
   float startX() const noexcept {
-    if (!v_.clip_) return 0.0f;
-    return warped() ? xOfContent(static_cast<double>(v_.clip_->contentStart)) : xOf(v_.clip_->contentStartFrame);
+    if (!clip_) return 0.0f;
+    return warped() ? xOfContent(static_cast<double>(clip_->contentStart)) : xOf(clip_->contentStartFrame);
   }
   float warpMarkerX(size_t i) const noexcept {
-    if (!v_.clip_ || i >= v_.clip_->markers.size()) return 0.0f;
-    return xOfContent(static_cast<double>(v_.clip_->markers[i].content));
+    if (!clip_ || i >= clip_->markers.size()) return 0.0f;
+    return xOfContent(static_cast<double>(clip_->markers[i].content));
   }
   Menu* openMenu(Vec2 at);
 
 private:
-  enum class Drag : uint8_t { None, Marker, LoopStart, LoopEnd, Brace, WarpMove, WarpSlide, View };
+  enum class Drag : uint8_t { None, Marker, LoopStart, LoopEnd, Brace, WarpMove, WarpSlide, View, Select, WarpNew };
   struct Hit {
     Drag drag = Drag::None;
     int32_t marker = -1;
@@ -460,7 +610,7 @@ private:
     if (!warped()) return -1;
     int32_t best = -1;
     float bd = grab() + 0.5f;
-    for (size_t i = 0; i < v_.clip_->markers.size(); ++i) {
+    for (size_t i = 0; i < clip_->markers.size(); ++i) {
       const float d = std::abs(warpMarkerX(i) - x);
       if (d < bd) {
         bd = d;
@@ -470,11 +620,11 @@ private:
     return best;
   }
   Hit hit(Vec2 p) const {
-    if (!v_.clip_ || !sample()) return {};
+    if (!clip_ || !sample()) return {};
     const IRect u = ruler();
     const float g = grab();
     if (p.y < static_cast<float>(u.y) || p.y >= static_cast<float>(rect().bottom())) return {};
-    const doc::AudioClip& c = *v_.clip_;
+    const doc::AudioClip& c = *clip_;
     if (p.y < static_cast<float>(u.bottom())) {  // the ruler: loop brace, start marker
       if (warped() && c.loop.enabled) {
         const float xa = xOfContent(static_cast<double>(c.loop.start)), xb = xOfContent(static_cast<double>(c.loop.end));
@@ -486,11 +636,14 @@ private:
       return {};
     }
     if (const int32_t m = markerNear(p.x); m >= 0) return {Drag::WarpMove, m};
-    if (std::abs(p.x - startX()) <= g && !warped()) return {Drag::Marker};
+    if (!tile_ && std::abs(p.x - startX()) <= g && !warped()) return {Drag::Marker};
     return {};
   }
   void dragTo(const PointerEvent& e);
   void doubleClick(Vec2 p);
+  void pick(TickRange r);
+  void pinAround(double content);
+  bool forwardKey(const KeyEvent& e);
   // AC.look: the waveform's columns (per channel: the peak body's [lo, hi] and the RMS, full scale 1), recomputed only
   // when what they depend on changes (the clip, the axis, the width, the overview / window revision): painting reads
   // them, it never rescans the sample.
@@ -499,6 +652,7 @@ private:
     uint64_t revision = ~uint64_t{0};
     int32_t x = 0, w = -1;
     double a0 = 0.0, a1 = 0.0;
+    double f0 = 0.0, f1 = 0.0;       // ZW.5: an Off clip's axis
     bool samples = false;
     uint32_t channels = 0;
     double z0 = 0.0, z1 = 1.0;       // WF.1: the view
@@ -516,6 +670,9 @@ private:
 
   bool wheel(const PointerEvent& e);
   AudioClipView& v_;
+  doc::ClipRef ref_{};
+  doc::AudioClipPtr clip_;
+  std::optional<Tile> tile_;
   Columns cols_;
   // WF.1: the view (fractions of the whole axis), a view drag's press, the last paint's waveform.
   double z0_ = 0.0, z1_ = 1.0;
@@ -535,6 +692,11 @@ private:
   doc::AudioClipPtr pressClip_;
   int32_t marker_ = -1;    // the warp marker being dragged
   int32_t selected_ = -1;  // the selected warp marker (Delete)
+  // ZW.4: a Select drag: the tick pressed and whether it has moved; the ghost marker's frame (−1: none); the lines drawn.
+  Ticks selectFrom_ = 0;
+  bool selecting_ = false;
+  double ghost_ = -1.0;
+  std::optional<Ticks> playhead_, insert_;
   bool frozen_ = false;
   double axis0_ = 0.0, axis1_ = 1.0;
   bool gestureOpen_ = false;
@@ -544,14 +706,18 @@ const SampleDisplay::Columns* SampleDisplay::columns(const WaveformData& data, b
   const IRect w = wave();
   double a0 = 0, a1 = 1;
   if (warped()) axis(a0, a1);
+  double af0 = 0.0, af1 = 0.0;
+  if (!warped()) frameAxis(af0, af1);
   Columns& k = cols_;
   const uint64_t rev = v_.ctx_.waveforms().revision();
-  if (k.clip == v_.clip_ && k.revision == rev && k.x == w.x && k.w == w.w && k.a0 == a0 && k.a1 == a1 && k.samples == samples &&
-      k.channels == data.channels && k.z0 == z0_ && k.z1 == z1_)
+  if (k.clip == clip_ && k.revision == rev && k.x == w.x && k.w == w.w && k.a0 == a0 && k.a1 == a1 && k.samples == samples &&
+      k.channels == data.channels && k.z0 == z0_ && k.z1 == z1_ && k.f0 == af0 && k.f1 == af1)
     return &k;
+  k.f0 = af0;
+  k.f1 = af1;
   k.z0 = z0_;
   k.z1 = z1_;
-  k.clip = v_.clip_;
+  k.clip = clip_;
   k.revision = rev;
   k.x = w.x;
   k.w = w.w;
@@ -729,7 +895,7 @@ void SampleDisplay::paintWaveform(PaintContext& ctx, float xa, float xb, Rgba co
   const Theme& th = *ctx.res.theme;
   DrawList& dl = ctx.dl;
   const IRect w = wave();
-  const media::WaveformOverview* ov = v_.ctx_.waveforms().overview(v_.clip_->sample);
+  const media::WaveformOverview* ov = v_.ctx_.waveforms().overview(clip_->sample);
   if (!ov) {
     const FontId font = ctx.res.uiFonts ? ctx.res.uiFonts->small : kNoFont;
     paint::text(ctx, font, w, "Loading waveform\xE2\x80\xA6", th.face.ink, TextAlign::Center, 8, 8);
@@ -746,14 +912,15 @@ void SampleDisplay::paintWaveform(PaintContext& ctx, float xa, float xb, Rgba co
   const double fpp = (vf1 - vf0) / std::max(1, w.w);
   bool samples = false;
   if (vf1 > vf0 && waveformLevelFor(data, fpp) < 0)
-    if (const media::SampleWindow* sw = v_.ctx_.waveforms().window(v_.clip_->sample, static_cast<int64_t>(std::floor(vf0)) - kWaveformSampleMargin,
+    if (const media::SampleWindow* sw = v_.ctx_.waveforms().window(clip_->sample, static_cast<int64_t>(std::floor(vf0)) - kWaveformSampleMargin,
                                                                    static_cast<int64_t>(std::ceil(vf1)) + kWaveformSampleMargin)) {
       data = waveformData(*ov, sw, lv);
       samples = true;
     }
   // The body (the peak / RMS envelope) down to kBodyFramesPerPx, the signal itself from kSignalFramesPerPx, both
   // cross-faded between.
-  const float mix = vf1 > vf0 ? static_cast<float>(std::clamp((kBodyFramesPerPx - fpp) / (kBodyFramesPerPx - kSignalFramesPerPx), 0.0, 1.0)) : 0.0f;
+  const bool backwards = tile_ && tile_->pos1 < tile_->pos0;  // (a reversed clip in the group: its body at every zoom)
+  const float mix = vf1 > vf0 && !backwards ? static_cast<float>(std::clamp((kBodyFramesPerPx - fpp) / (kBodyFramesPerPx - kSignalFramesPerPx), 0.0, 1.0)) : 0.0f;
   signalMix_ = mix;
   signalStats_ = {};
   const uint32_t channels = std::max<uint32_t>(1, data.channels);
@@ -840,14 +1007,15 @@ void SampleDisplay::paintWaveform(PaintContext& ctx, float xa, float xb, Rgba co
       part(xa, xb, rmsIn);
     };
     if (!warped()) {
-      const double f0 = z0_ * frames(), f1 = z1_ * frames();
+      double f0 = 0.0, f1 = 1.0;
+      frameAxis(f0, f1);
       piece(f0, f1, static_cast<double>(w.x), static_cast<double>(w.right()));
     } else {
       double a0 = 0, a1 = 1;
       axis(a0, a1);
       cuts_.clear();
       cuts_.push_back(a0);
-      for (const doc::WarpMarker& m : v_.clip_->markers) {
+      for (const doc::WarpMarker& m : clip_->markers) {
         const auto t = static_cast<double>(m.content);
         if (t > cuts_.back() && t < a1) cuts_.push_back(t);
       }
@@ -953,7 +1121,7 @@ void SampleDisplay::paintTimeline(PaintContext& ctx) {
 // accent.solo; alpha by |log2 speed|, full at an octave), with its speed in the warp strip when it fits. The parts
 // before the first and after the last marker run at their neighbour's slope (warpFrameAt).
 void SampleDisplay::paintStretch(PaintContext& ctx) {
-  const doc::AudioClip& c = *v_.clip_;
+  const doc::AudioClip& c = *clip_;
   if (c.markers.size() < 2) return;
   const Theme& th = *ctx.res.theme;
   DrawList& dl = ctx.dl;
@@ -996,7 +1164,7 @@ void SampleDisplay::paintStretch(PaintContext& ctx) {
 // reversed clip plays the region backwards: its fade-in is at the region's right end. A looped clip's fade-out happens
 // in some later pass of the loop, so only its fade-in is drawn.
 void SampleDisplay::paintFades(PaintContext& ctx, float xa, float xb) {
-  const doc::AudioClip& c = *v_.clip_;
+  const doc::AudioClip& c = *clip_;
   const Theme& th = *ctx.res.theme;
   DrawList& dl = ctx.dl;
   const IRect w = wave();
@@ -1005,6 +1173,7 @@ void SampleDisplay::paintFades(PaintContext& ctx, float xa, float xb) {
   // A fade's width in px from the region's start (in) or end (out).
   auto width = [&](Ticks len, bool atStart) -> float {
     if (len <= 0) return 0.0f;
+    if (tile_) return xOfSong(c.start + len) - xOfSong(c.start);
     if (warped()) {
       const double s = static_cast<double>(c.contentStart);
       const double e = static_cast<double>(c.contentStart + c.length);
@@ -1015,7 +1184,7 @@ void SampleDisplay::paintFades(PaintContext& ctx, float xa, float xb) {
                                 : tm.ticksToSeconds(c.start + c.length) - tm.ticksToSeconds(c.start + c.length - len);
     return xOf(c.contentStartFrame + secs * rate() * speedRatio()) - xOf(c.contentStartFrame);
   };
-  const bool looped = warped() && contentLooped(doc::contentLoop(c));
+  const bool looped = !tile_ && warped() && contentLooped(doc::contentLoop(c));
   const float inW = width(fi, true), outW = looped ? 0.0f : width(fo, false);
   const Rgba shade = rgba(0, 0, 0, 96), line = withAlpha(th.face.handle, 150);
   const float lw = std::max(1.0f, ctx.scale.factor);
@@ -1039,7 +1208,7 @@ void SampleDisplay::paintFades(PaintContext& ctx, float xa, float xb) {
     smoothPolyline(dl, pts, static_cast<uint32_t>(n + 1), line, lw);
   };
   // Forward: in at the region's start rising, out at its end falling; reversed: mirrored.
-  if (!c.reverse) {
+  if (!c.reverse || tile_) {  // (a tile runs with the song)
     fade(xa, inW, c.fadeIn.curve, true);
     fade(xb - outW, outW, c.fadeOut.curve, false);
   } else {
@@ -1067,8 +1236,8 @@ void SampleDisplay::paint(PaintContext& ctx) {
   if (st.h > 0) dl.addRectFilled(st.toRect(), lerp(bg, th->face.track, 0.18f));
   dl.addRectFilled({static_cast<float>(r.x), static_cast<float>(tl.bottom()) - 1.0f, static_cast<float>(r.right()), static_cast<float>(tl.bottom())},
                    th->face.track);
-  if (!v_.clip_) return;
-  const doc::AudioClip& c = *v_.clip_;
+  if (!clip_ || r.w <= 0) return;
+  const doc::AudioClip& c = *clip_;
   const doc::SampleRef* s = sample();
   const Rgba colour = hex(c.colour.rgb);
   const FontId font = ctx.res.uiFonts ? ctx.res.uiFonts->small : kNoFont;
@@ -1090,10 +1259,11 @@ void SampleDisplay::paint(PaintContext& ctx) {
     xa = xOf(c.contentStartFrame);
     xb = xOf(c.contentStartFrame + c.seconds * s->rate * speedRatio());
   }
+  if (tile_) xa = xOfSong(c.start), xb = xOfSong(c.start + c.length);  // (the fades hang there)
   // WF.1: zoomed in, the region's ends may lie far outside the display: the fades hang on the ends themselves.
   const float fxa = std::clamp(std::round(xa), wx0 - 1.0e6f, wx1 + 1.0e6f), fxb = std::clamp(std::round(xb), wx0 - 1.0e6f, wx1 + 1.0e6f);
-  xa = std::clamp(std::round(xa), wx0, wx1);
-  xb = std::clamp(std::round(xb), wx0, wx1);
+  xa = tile_ ? wx0 : std::clamp(std::round(xa), wx0, wx1);
+  xb = tile_ ? wx1 : std::clamp(std::round(xb), wx0, wx1);
   if (xb > xa) {
     dl.addRectFilled({xa, wy0, xb, wy1}, lerp(bg, colour, 0.075f));
     if (st.h > 0) dl.addRectFilled({xa, static_cast<float>(st.y), xb, static_cast<float>(st.bottom())}, withAlpha(colour, 18));
@@ -1103,6 +1273,7 @@ void SampleDisplay::paint(PaintContext& ctx) {
   if (isWarped) {
     double a0 = 0, a1 = 1;
     axis(a0, a1);
+    if (a1 < a0) std::swap(a0, a1);
     const double pxPerTick = static_cast<double>(w.w) / (a1 - a0);
     Ticks step = kPpq;
     while (static_cast<double>(step) * pxPerTick < 6.0 && step < (Ticks{1} << 40)) step *= 2;
@@ -1149,7 +1320,7 @@ void SampleDisplay::paint(PaintContext& ctx) {
     }
   }
   // Warped: the loop brace in the loop strip (lit when on), its ends as grips.
-  if (isWarped) {
+  if (isWarped && !tile_) {
     const float la = std::clamp(std::round(xOfContent(static_cast<double>(c.loop.start))), wx0 - 64.0f, wx1 + 64.0f);
     const float lb = std::clamp(std::round(xOfContent(static_cast<double>(c.loop.end))), wx0 - 64.0f, wx1 + 64.0f);
     const Rgba braceCol = c.loop.enabled ? th->face.value : th->face.tick;
@@ -1162,12 +1333,22 @@ void SampleDisplay::paint(PaintContext& ctx) {
     }
   }
   // The clip gain as a readout (the waveform is drawn at unity).
-  if (c.gainDb != 0.0f && font != kNoFont) {
+  if (c.gainDb != 0.0f && font != kNoFont && !tile_) {
     char g[32];
     if (c.gainDb <= doc::kMinClipGainDb) std::snprintf(g, sizeof g, "Gain -inf dB");
     else std::snprintf(g, sizeof g, "Gain %+.1f dB", static_cast<double>(c.gainDb));
     paint::text(ctx, font, {w.x, w.y + ctx.scale.px(4.0f), w.w, ctx.scale.px(16.0f)}, g, th->text.secondary, TextAlign::Right,
                 ctx.scale.px(8.0f), ctx.scale.px(8.0f));
+  }
+  // ZW.4: the playhead, and the insert marker where it is elsewhere.
+  {
+    const float lw = static_cast<float>(std::max(1, ctx.scale.px(1.0f))), top = static_cast<float>(tl.y);
+    auto line = [&](std::optional<Ticks> t, Rgba col) {
+      if (!t) return;
+      if (const float x = std::round(xOfSong(*t)); x > wx0 - lw && x < wx1) dl.addRectFilled({x, top, x + lw, wy1}, col);
+    };
+    if (insert_ != playhead_) line(insert_, withAlpha(th->arrangement.playhead, 110));
+    line(playhead_, th->arrangement.playhead);
   }
   // Warp markers: a tag with a point in the strip (Live's yellow), a line over the waveform; the selected one light.
   if (isWarped && st.h > 0) {
@@ -1185,7 +1366,15 @@ void SampleDisplay::paint(PaintContext& ctx) {
       dl.addTriangleFilled({x - hw + 0.5f, neck - 0.5f}, {x + hw + 0.5f, neck - 0.5f}, {x + 0.5f, sy1}, body);
       dl.addRectFilled({x, sy0 + 2.0f, x + 1.0f, neck - 1.0f}, withAlpha(th->face.body, 120));  // a grip line
     }
+    if (ghost_ >= 0.0) {  // ZW.4: the marker a drag here makes
+      const float x = std::round(xOf(ghost_));
+      const Rgba body = withAlpha(pin, 120);
+      dl.addRectFilled({x, wy0, x + 1.0f, wy1}, withAlpha(pin, 70));
+      dl.addRoundedRectFilled({x - hw + 0.5f, sy0, x + hw + 0.5f, neck}, ctx.scale.exact(2.0f), body);
+      dl.addTriangleFilled({x - hw + 0.5f, neck}, {x + hw + 0.5f, neck}, {x + 0.5f, sy1}, body);
+    }
   }
+  if (tile_) return;
   // The start marker (M5 review UI 2): a flag in the accent colour filling the loop strip, and a 2-px line down.
   const float mx = std::clamp(std::round(startX()), wx0 - 4096.0f, wx1 + 4096.0f);
   const float fh = static_cast<float>(u.h);
@@ -1204,11 +1393,60 @@ bool SampleDisplay::onKey(const KeyEvent& e) {
     (void)v_.removeWarpMarker(i);
     return true;
   }
-  return false;
+  return drag_ == Drag::None && forwardKey(e);
+}
+
+// ZW.4: the clip's keys in the arrangement, which has this clip and the place picked here selected.
+bool SampleDisplay::forwardKey(const KeyEvent& e) {
+  if (e.repeat || (e.mods & mod::kChordMask) != mod::kCtrl) return false;
+  const char* id = nullptr;
+  switch (e.key) {
+    case 'e': id = "arrangement.split"; break;
+    case 'j': id = "arrangement.consolidate"; break;
+    case 'l': id = "arrangement.loopSelection"; break;
+    case 'd': id = "arrangement.duplicate"; break;
+    case 'c': id = "arrangement.copy"; break;
+    case 'x': id = "arrangement.cut"; break;
+    case 'v': id = "arrangement.paste"; break;
+    default: return false;
+  }
+  const ActionRegistry& a = v_.ctx_.actions();
+  const ActionIndex i = a.find(id);
+  if (i == kNoAction || !a.enabled(i)) return false;
+  if (e.key == 'e' && v_.stacked_ && clip_) return v_.cutAtInsert(i);
+  (void)a.invoke(i);
+  return true;
+}
+
+void SampleDisplay::pick(TickRange r) {
+  v_.picking_ = true;
+  (void)v_.ctx_.pickClipTime(ref_, r, v_.group_);
+  v_.picking_ = false;
+}
+
+// ZW.4: a marker at each end of what the clip plays where no other marker lies on that side of `content` (they change
+// nothing by themselves): moving the one at `content` then stretches the audio between, and leaves the rest.
+void SampleDisplay::pinAround(double content) {
+  double lo = 0.0, hi = 0.0;
+  if (!playedRange(lo, hi)) return;
+  for (const double end : {lo, hi}) {
+    const std::vector<doc::WarpMarker>& m = clip_->markers;
+    const bool left = end == lo;
+    if (left ? !(end < content) || (!m.empty() && static_cast<double>(m.front().content) < content)
+             : !(end > content) || (!m.empty() && static_cast<double>(m.back().content) > content))
+      continue;
+    if (const double f = frameOf(end); f < 0.0 || f > frames()) continue;
+    if (const doc::ops::EditResult e = doc::ops::addWarpMarker(*v_.ctx_.doc(), ref_, static_cast<Ticks>(std::llround(end))); e)
+      (void)v_.dispatch(e, "Move Warp Marker");
+  }
 }
 
 void SampleDisplay::doubleClick(Vec2 p) {
-  if (!warped() || p.y < static_cast<float>(ruler().bottom())) return;
+  if (p.y < static_cast<float>(ruler().bottom())) return;
+  if (!warped()) {
+    if (clip_ && sample()) v_.ctx_.setStatus("Warp markers need Warp on");
+    return;
+  }
   if (const int32_t m = markerNear(p.x); m >= 0) {  // on a marker: remove it (Live)
     selected_ = -1;
     (void)v_.removeWarpMarker(static_cast<size_t>(m));
@@ -1216,20 +1454,11 @@ void SampleDisplay::doubleClick(Vec2 p) {
   }
   // At a transient within reach, else where clicked.
   double content = contentAtX(p.x);
-  if (const SampleAnalysisResult* an = v_.ctx_.sampleAnalysis().get(v_.clip_->sample); an && an->transients) {
-    float bd = grab() + 0.5f;
-    for (const double f : an->transients->onsets) {
-      const float d = std::abs(xOf(f) - p.x);
-      if (d < bd) {
-        bd = d;
-        content = contentOf(f);
-      }
-    }
-  }
+  if (const double f = transientNear(p.x, ghostAt(p) >= 0.0 ? 2.0f : 1.0f); f >= 0.0) content = contentOf(f);
   const auto t = static_cast<Ticks>(std::llround(content));
-  if (v_.dispatch(doc::ops::addWarpMarker(*v_.ctx_.doc(), v_.ref_, t), "Add Warp Marker") && v_.clip_) {
-    for (size_t i = 0; i < v_.clip_->markers.size(); ++i)
-      if (v_.clip_->markers[i].content == t) selected_ = static_cast<int32_t>(i);
+  if (v_.dispatch(doc::ops::addWarpMarker(*v_.ctx_.doc(), ref_, t), "Add Warp Marker") && clip_) {
+    for (size_t i = 0; i < clip_->markers.size(); ++i)
+      if (clip_->markers[i].content == t) selected_ = static_cast<int32_t>(i);
   }
   markDirty();
 }
@@ -1237,14 +1466,16 @@ void SampleDisplay::doubleClick(Vec2 p) {
 bool SampleDisplay::onPointer(const PointerEvent& e) {
   switch (e.type) {
     case PointerType::Down: {
+      if (tile_ && (e.button == PointerButton::Left || e.button == PointerButton::Right)) v_.activate(ref_);  // ZW.5: the clip pressed is the one edited
       if (e.button == PointerButton::Right) {
         if (e.pos.y >= static_cast<float>(ruler().bottom())) (void)openMenu(e.pos);
         return true;
       }
       if (e.button != PointerButton::Left) return false;
-      if (inTimeline(e.pos) && v_.clip_ && sample()) {  // WF.1: the time ruler is the view's (scroll, zoom, fit)
-        if (e.clickCount >= 2) {
-          resetView();
+      if (inTimeline(e.pos) && clip_ && sample()) {  // WF.1: the time ruler is the view's (scroll, zoom, fit)
+        if (e.clickCount >= 2) {  // ZW.4 (ticket 2026-12-23_18-18-29): warped, a marker, as anywhere else over the audio
+          if (warped()) doubleClick(e.pos);
+          else resetView();
           markDirty();
           return true;
         }
@@ -1264,6 +1495,23 @@ bool SampleDisplay::onPointer(const PointerEvent& e) {
           selected_ = -1;
           markDirty();
         }
+        // ZW.4: a pale marker is dragged into a real one; else the press picks the place (a drag from it: time). In the
+        // strip it waits for the release, so that a drag there warps without moving the playhead.
+        ghost_ = ghostAt(e.pos);
+        if (ghost_ < 0.0) {
+          if (!clip_ || !sample() || e.pos.y < static_cast<float>(timeline().bottom())) return true;
+          const std::optional<Ticks> t = pickAt(e.pos.x, e.mods, false);
+          if (!t) return true;
+          selectFrom_ = *t;
+          pick({*t, *t});
+          if (!clip_) return true;
+        }
+        drag_ = ghost_ >= 0.0 ? Drag::WarpNew : Drag::Select;
+        selecting_ = gestureOpen_ = false;
+        pressX_ = e.pos.x;
+        pressClip_ = clip_;
+        lastDrag_ = e;
+        edgeAt_ = -1.0;
         return true;
       }
       drag_ = h.drag;
@@ -1273,7 +1521,7 @@ bool SampleDisplay::onPointer(const PointerEvent& e) {
         if ((e.mods & mod::kCtrl) != 0) drag_ = Drag::WarpSlide;
       }
       pressX_ = e.pos.x;
-      pressClip_ = v_.clip_;
+      pressClip_ = clip_;
       frozen_ = false;
       axis(axis0_, axis1_);
       frozen_ = true;  // the axis stays as pressed until the drag ends
@@ -1299,6 +1547,7 @@ bool SampleDisplay::onPointer(const PointerEvent& e) {
         setZoom(anchor - (frac + static_cast<double>(e.pos.x - pressPos_.x) / std::max(1, w.w)) * got, got);
         return true;
       }
+      if (drag_ == Drag::None) setGhost(ghostAt(e.pos));
       if (drag_ != Drag::None) {
         lastDrag_ = e;
         dragTo(e);
@@ -1307,8 +1556,10 @@ bool SampleDisplay::onPointer(const PointerEvent& e) {
       return drag_ != Drag::None;
     case PointerType::Up:
       if (drag_ == Drag::None) return e.button == PointerButton::Right;
+      if (drag_ == Drag::WarpNew)  // not dragged: a click on a transient
+        if (const std::optional<Ticks> t = pickAt(xOf(ghost_), e.mods & ~mod::kShift, false)) pick({*t, *t});
       drag_ = Drag::None;
-      frozen_ = false;
+      frozen_ = selecting_ = false;
       if (gestureOpen_ && v_.ctx_.store().inGesture()) (void)v_.ctx_.store().commitGesture();
       gestureOpen_ = false;
       markDirty();
@@ -1319,7 +1570,8 @@ bool SampleDisplay::onPointer(const PointerEvent& e) {
 
 // WF.1: the wheel — zoom about the pointer (Ctrl too); Shift or a sideways wheel scrolls; Alt passes it on.
 bool SampleDisplay::wheel(const PointerEvent& e) {
-  if (!v_.clip_ || !sample() || (e.mods & mod::kAlt) != 0 || drag_ != Drag::None) return false;
+  if (!clip_ || !sample() || (e.mods & mod::kAlt) != 0 || drag_ != Drag::None) return false;
+  if (tile_) return v_.wheelGroup(e);
   const IRect w = wave();
   if (w.w <= 0) return false;
   const double span = z1_ - z0_;
@@ -1354,13 +1606,44 @@ void SampleDisplay::dragTo(const PointerEvent& e) {
   const doc::AudioClip& c0 = *pressClip_;
   const doc::SampleRef* s = sample();
   if (!s) return;
+  if ((drag_ == Drag::Select && !selecting_) || drag_ == Drag::WarpNew)  // a click with a shaking hand is a click
+    if (std::abs(e.pos.x - pressX_) < 0.6f * grab()) return;
+  if (drag_ == Drag::Select) {  // ZW.4: time, from the place pressed
+    selecting_ = true;
+    const std::optional<Ticks> t = pickAt(e.pos.x, e.mods, true);
+    if (!t) return;
+    const TickRange r{std::min(selectFrom_, *t), std::max(selectFrom_, *t)};
+    if (v_.highlight_ && *v_.highlight_ == r) return;
+    pick(r);
+    return;
+  }
+  const bool made = drag_ == Drag::WarpNew;
   if (!gestureOpen_) {  // the first move opens the gesture: a click alone records nothing
     const char* label = drag_ == Drag::Marker      ? "Clip Start"
-                        : drag_ == Drag::WarpMove  ? "Move Warp Marker"
+                        : drag_ == Drag::WarpMove || made ? "Move Warp Marker"
                         : drag_ == Drag::WarpSlide ? "Slide Warp Marker"
                                                    : "Clip Loop";
     if (const Status st = v_.ctx_.store().beginGesture(label); !st) v_.ctx_.setStatus(std::string(label) + ": " + st.error().message);  // SW-A-03
     gestureOpen_ = true;
+    // ZW.4: a marker made by its drag, and a clip's only marker: the ends of the part it plays are held.
+    if (made || (drag_ == Drag::WarpMove && c0.markers.size() == 1)) {
+      const auto at = made ? static_cast<Ticks>(std::llround(contentOf(ghost_))) : c0.markers.front().content;
+      frozen_ = false;
+      axis(axis0_, axis1_);
+      frozen_ = true;
+      pinAround(static_cast<double>(at));
+      if (made) (void)v_.dispatch(doc::ops::addWarpMarker(*v_.ctx_.doc(), ref_, at), "Move Warp Marker");
+      marker_ = -1;
+      for (size_t i = 0; clip_ && i < clip_->markers.size(); ++i)
+        if (clip_->markers[i].content == at) marker_ = static_cast<int32_t>(i);
+      if (marker_ < 0) return void(cancel());
+      if (made) pressContent_ = contentAtX(pressX_);
+      ghost_ = -1.0;
+      selected_ = marker_;
+      drag_ = Drag::WarpMove;
+      pressClip_ = clip_;
+      return dragTo(e);
+    }
   }
   // SW.7 (SW-A-12): the user's grid (adaptive at this view's zoom), on the clip's content ticks; Shift held
   // (mod::kSnapFree) = off it, as in every time view.
@@ -1379,33 +1662,33 @@ void SampleDisplay::dragTo(const PointerEvent& e) {
     const doc::WarpMarker m0 = c0.markers[static_cast<size_t>(marker_)];
     if (drag_ == Drag::WarpMove) {
       const Ticks t = snapTicks(static_cast<double>(m0.content) + dContent);
-      if (v_.clip_ && static_cast<size_t>(marker_) < v_.clip_->markers.size() && v_.clip_->markers[static_cast<size_t>(marker_)].content == t) return;
-      (void)v_.dispatch(doc::ops::moveWarpMarker(*snap, v_.ref_, static_cast<size_t>(marker_), t), "Move Warp Marker");
+      if (clip_ && static_cast<size_t>(marker_) < clip_->markers.size() && clip_->markers[static_cast<size_t>(marker_)].content == t) return;
+      (void)v_.dispatch(doc::ops::moveWarpMarker(*snap, ref_, static_cast<size_t>(marker_), t), "Move Warp Marker");
     } else {
       // The source frame under the pointer follows it: the marker reads earlier source as the pointer moves right.
       const double df = doc::warpFrameAt(c0, r, contentAtX(e.pos.x)) - doc::warpFrameAt(c0, r, pressContent_);
-      (void)v_.dispatch(doc::ops::slideWarpMarker(*snap, v_.ref_, static_cast<size_t>(marker_), m0.sourceFrame - df),
+      (void)v_.dispatch(doc::ops::slideWarpMarker(*snap, ref_, static_cast<size_t>(marker_), m0.sourceFrame - df),
                         "Slide Warp Marker");
     }
     return;
   }
   if (drag_ == Drag::Marker) {
-    doc::AudioClip n = *v_.clip_;
+    doc::AudioClip n = *clip_;
     if (c0.warp == doc::AudioWarp::Off) {
       const double df = frameAt(e.pos.x) - pressFrame_;
       const double span = c0.seconds * s->rate * speedRatio();
       n.contentStartFrame = std::clamp(c0.contentStartFrame + df, 0.0, std::max(0.0, static_cast<double>(s->frames) - span));
-      if (n.contentStartFrame == v_.clip_->contentStartFrame) return;
+      if (n.contentStartFrame == clip_->contentStartFrame) return;
     } else {
       const auto fileTicks = static_cast<Ticks>(std::floor(doc::warpContentAt(c0, r, static_cast<double>(s->frames))));
       const auto firstTick = static_cast<Ticks>(std::ceil(doc::warpContentAt(c0, r, 0.0)));
       n.contentStart = std::clamp<Ticks>(snapTicks(static_cast<double>(c0.contentStart) + dContent), std::min<Ticks>(0, firstTick),
                                          std::max<Ticks>(firstTick, fileTicks - 1));
-      if (n.contentStart == v_.clip_->contentStart) return;
+      if (n.contentStart == clip_->contentStart) return;
     }
     doc::Batch b;
     b.label = "Clip Start";
-    b.commands.push_back(doc::SetAudioClip{v_.ref_, std::make_shared<const doc::AudioClip>(std::move(n))});
+    b.commands.push_back(doc::SetAudioClip{ref_, std::make_shared<const doc::AudioClip>(std::move(n))});
     if (Status st = v_.ctx_.store().dispatch(doc::Command(std::move(b))); !st) v_.ctx_.setStatus("Clip Start: " + st.error().message);
     return;
   }
@@ -1426,14 +1709,14 @@ void SampleDisplay::dragTo(const PointerEvent& e) {
     loop.start = std::clamp<Ticks>(snapTicks(static_cast<double>(c0.loop.start + dt)), 0, std::max<Ticks>(0, fileTicks - len));
     loop.end = loop.start + len;
   }
-  if (loop == v_.clip_->loop) return;
-  (void)v_.dispatch(doc::ops::setAudioClipLoop(*snap, v_.ref_, loop), "Clip Loop");
+  if (loop == clip_->loop) return;
+  (void)v_.dispatch(doc::ops::setAudioClipLoop(*snap, ref_, loop), "Clip Loop");
 }
 
 Menu* SampleDisplay::openMenu(Vec2 at) {
-  if (!v_.clip_ || !sample()) return nullptr;
+  if (!clip_ || !sample()) return nullptr;
   const int32_t m = markerNear(at.x);
-  const Ticks here = m >= 0 ? v_.clip_->markers[static_cast<size_t>(m)].content
+  const Ticks here = m >= 0 ? clip_->markers[static_cast<size_t>(m)].content
                             : static_cast<Ticks>(std::llround(warped() ? contentAtX(at.x) : 0.0));
   std::vector<MenuItem> items;
   MenuItem from = MenuItem::item("Warp From Here", [this, here] { (void)v_.warpFromHere(here); });
@@ -1441,7 +1724,7 @@ Menu* SampleDisplay::openMenu(Vec2 at) {
   items.push_back(std::move(from));
   double a = 0, b = 0;
   {  // the region "Warp as Loop" uses, in seconds of source
-    const doc::AudioClip& c = *v_.clip_;
+    const doc::AudioClip& c = *clip_;
     if (warped()) {
       const bool looped = c.loop.enabled && c.loop.end > c.loop.start;
       a = frameOf(static_cast<double>(looped ? c.loop.start : c.contentStart));
@@ -1453,6 +1736,13 @@ Menu* SampleDisplay::openMenu(Vec2 at) {
   }
   const int32_t bars = loopBarsFor((b - a) / rate(), v_.detectedBpm(), v_.beatsPerBarAtClip());
   items.push_back(MenuItem::item("Warp as " + std::to_string(bars) + "-Bar Loop", [this] { (void)v_.warpAsLoop(); }));
+  items.push_back(MenuItem::sep());
+  if (tile_) {
+    items.push_back(MenuItem::item("Open This Clip Alone", [this] { v_.openAlone(ref_); }));
+  } else {
+    items.push_back(MenuItem::item("Show Whole Sample", [this] { resetView(), markDirty(); }));
+    items.push_back(MenuItem::item("Show What Plays", [this] { fit(); }));
+  }
   if (m >= 0) {
     items.push_back(MenuItem::sep());
     items.push_back(MenuItem::item("Delete Warp Marker", [this, m] { (void)v_.removeWarpMarker(static_cast<size_t>(m)); }, "Delete"));
@@ -1596,10 +1886,320 @@ private:
 
 // ---- the view ---------------------------------------------------------------------------------------------------
 
-bool AudioClipView::dragging() const noexcept { return display_ != nullptr && display_->dragging(); }
+// ZW.5: the group: the highlighted clips of one track side by side where the song plays them, magnified: a ruler of song time, a
+// row of the clips' names, then a tile per unbroken stretch of each (a SampleDisplay: its warp markers, clicks and drags work as
+// in the single view). The clip pressed is the active one, which the cards and the tiles edit, the others under a veil;
+// none active ("All"): the cards edit every one.
+class GroupDisplay final : public Widget {
+  using Chip = audio_clip::Chip;
+  using SampleDisplay = audio_clip::SampleDisplay;
+
+public:
+  static constexpr float kTitles = 18.0f, kAllW = 40.0f;  // logical px
+  static constexpr size_t kMaxTiles = 256;
+  explicit GroupDisplay(AudioClipView& v) : Widget("group"), v_(v) {
+    setLayout(LayoutKind::Custom);
+    setVisible(false);
+    all_ = &add<Chip>("all", "All");
+    all_->setInfo("All Clips", "The controls edit every clip shown. Click a clip to edit that one alone.");
+    all_->onPress = [this] { v_.activate(std::nullopt); };
+  }
+  InfoText info() const override {
+    return {"Clips", "The highlighted clips, magnified. Click one to edit it alone (its name again, or All: all of them); "
+                     "Ctrl+E cuts it where you clicked. Double-click a name to open that clip by itself. The wheel zooms, a "
+                     "middle drag scrolls."};
+  }
+  // The clips, or something in them, changed.
+  void rebuild() {
+    const TickRange span = *v_.group_;
+    if (span != span_) {
+      span_ = span;
+      t0_ = static_cast<double>(span.start);
+      t1_ = static_cast<double>(span.end);
+    }
+    pieces_.clear();
+    for (size_t i = 0; i < v_.groupClips_.size(); ++i) cut(i);
+    while (tiles_.size() < pieces_.size()) tiles_.push_back(&add<SampleDisplay>(v_, "tile-" + std::to_string(tiles_.size() + 1)));
+    for (size_t i = 0; i < tiles_.size(); ++i) {
+      if (i < pieces_.size()) tiles_[i]->setClip(v_.groupClips_[pieces_[i].clip], pieces_[i].audio);
+      tiles_[i]->setVisible(i < pieces_.size());
+    }
+    all_->setOn(!v_.active_);
+    invalidateArrange();
+    markDirty();
+  }
+  std::span<SampleDisplay* const> tiles() const noexcept { return {tiles_.data(), pieces_.size()}; }
+  SampleDisplay* dragged() const noexcept {
+    for (SampleDisplay* t : tiles_)
+      if (t->dragging()) return t;
+    return nullptr;
+  }
+  double pxPerTick() const noexcept { return rect().w / std::max(1.0, t1_ - t0_); }
+  double x(double t) const noexcept { return rect().x + (t - t0_) * pxPerTick(); }
+  double tickAt(float px) const noexcept { return t0_ + (static_cast<double>(px) - rect().x) / std::max(1e-12, pxPerTick()); }
+  void setView(double t0, double span) {
+    const double lo = static_cast<double>(span_.start), hi = static_cast<double>(span_.end);
+    span = std::clamp(span, std::min(hi - lo, static_cast<double>(kPpq) / 64.0), hi - lo);
+    t0 = std::clamp(t0, lo, hi - span);
+    if (t0 == t0_ && t0 + span == t1_) return;
+    t0_ = t0;
+    t1_ = t0 + span;
+    invalidateArrange();
+    markDirty();
+  }
+  void pan(float dx) { setView(t0_ - static_cast<double>(dx) / std::max(1e-12, pxPerTick()), t1_ - t0_); }
+  bool wheel(const PointerEvent& e) {
+    const double span = t1_ - t0_;
+    if ((e.mods & mod::kShift) != 0 || e.wheel.x != 0.0f) {
+      setView(t0_ + (e.wheel.x != 0.0f ? e.wheel.x : -e.wheel.y) * span * 0.125, span);
+      return true;
+    }
+    if (e.wheel.y == 0.0f || (e.mods & mod::kAlt) != 0) return false;
+    zoomAt(e.pos.x, tickAt(e.pos.x), span * std::pow(0.8, static_cast<double>(e.wheel.y)));
+    return true;
+  }
+  bool panBegin(Vec2) override { return true; }
+  void panBy(Vec2 d) override { pan(d.x); }
+
+  void arrange(LayoutPass& pass) override {
+    const IRect r = rect();
+    const int32_t top = r.y + pass.px(kTimeH) + pass.px(kTitles);
+    pass.place(*all_, {r.right() - pass.px(kAllW), r.y, pass.px(kAllW), pass.px(kTimeH)});
+    for (size_t i = 0; i < pieces_.size(); ++i) {
+      const Piece& p = pieces_[i];
+      const double a = std::max(static_cast<double>(p.s0), t0_), b = std::min(static_cast<double>(p.s1), t1_);
+      const auto x0 = static_cast<int32_t>(std::lround(x(a))), x1 = static_cast<int32_t>(std::lround(x(b)));
+      if (!(b > a) || x1 <= x0) {
+        pass.place(*tiles_[i], {r.x, top, 0, 0});
+        continue;
+      }
+      const double k = (p.p1 - p.p0) / static_cast<double>(p.s1 - p.s0);
+      const auto s0 = static_cast<Ticks>(std::llround(a)), s1 = std::max(s0 + 1, static_cast<Ticks>(std::llround(b)));
+      tiles_[i]->setTile({s0, s1, p.p0 + k * static_cast<double>(s0 - p.s0), p.p0 + k * static_cast<double>(s1 - p.s0)});
+      pass.place(*tiles_[i], {x0, top, x1 - x0, std::max(0, r.bottom() - top)});
+    }
+  }
+
+  void paint(PaintContext& ctx) override {
+    const Theme* th = ctx.res.theme;
+    if (!th || !v_.snap_) return;
+    DrawList& dl = ctx.dl;
+    const IRect r = rect();
+    const Rgba bg = th->face.body;
+    dl.addRectFilled(r.toRect(), lerp(bg, th->face.track, 0.25f));
+    dl.addRectFilled({static_cast<float>(r.x), static_cast<float>(r.y), static_cast<float>(r.right()), static_cast<float>(r.y + ctx.scale.px(kTimeH))},
+                     lerp(bg, th->face.track, 0.75f));
+    const FontId font = ctx.res.uiFonts ? ctx.res.uiFonts->small : kNoFont;
+    if (font == kNoFont) return;
+    // The ruler: song bars, and beats where they are wide enough.
+    const TimeSigMap& sigs = v_.snap_->timeline->sigMap;
+    const double ppt = pxPerTick();
+    const float y1 = static_cast<float>(r.y + ctx.scale.px(kTimeH));
+    const int32_t labelsEnd = r.right() - ctx.scale.px(kAllW + 4.0f);
+    char buf[kRulerLabelMaxChars];
+    int64_t every = 1;
+    while (static_cast<double>(every * kTicksPerWhole) * ppt < ctx.scale.px(44.0f) && every < (int64_t{1} << 30)) every *= 2;
+    const bool beats = every == 1 && static_cast<double>(kPpq) * ppt >= ctx.scale.px(44.0f);
+    int64_t bar = sigs.ticksToBarBeat(static_cast<Ticks>(t0_)).bar;
+    bar -= ((bar % every) + every) % every;
+    auto label = [&](Ticks t, bool strong) {
+      const auto px = static_cast<int32_t>(std::lround(x(static_cast<double>(t))));
+      if (px < r.x || px >= labelsEnd) return;
+      dl.addRectFilled({static_cast<float>(px), y1 - ctx.scale.px(strong ? 6.0f : 4.0f), static_cast<float>(px + 1), y1}, th->face.tick);
+      const std::string_view s{buf, formatRulerPosition(rulerPosition(sigs, t), buf)};
+      paint::text(ctx, font, {px, r.y, labelsEnd - px, ctx.scale.px(kTimeH - 2.0f)}, s, strong ? th->text.secondary : th->face.ink, TextAlign::Left,
+                  ctx.scale.px(3.0f), 0);
+    };
+    for (int n = 0; n < 2000; ++n, bar += every) {
+      const Ticks at = sigs.barToTicks(bar), next = sigs.barToTicks(bar + 1);
+      if (static_cast<double>(at) > t1_) break;
+      label(at, true);
+      if (beats)
+        for (Ticks t = at + kPpq; t < next; t += kPpq) label(t, false);
+    }
+    // The names, each over its clip.
+    for (size_t i = 0; i < v_.groupClips_.size(); ++i) {
+      const IRect t = titleRect(i);
+      const doc::AudioClip* c = clip_edits::findAudioClip(*v_.snap_, v_.groupClips_[i]);
+      if (t.w <= 1 || c == nullptr) continue;
+      const Rgba fill = lit(i) ? hex(c->colour.rgb) : lerp(hex(c->colour.rgb), bg, 0.55f);
+      dl.addRectFilled({static_cast<float>(t.x), static_cast<float>(t.y), static_cast<float>(t.right() - 1), static_cast<float>(t.bottom())}, fill);
+      paint::text(ctx, font, {t.x, t.y, t.w - 1, t.h}, c->name, textOn(*th, fill), TextAlign::Left, ctx.scale.px(5.0f), ctx.scale.px(3.0f));
+    }
+  }
+
+  void paintOver(PaintContext& ctx) override {
+    const Theme* th = ctx.res.theme;
+    if (!th) return;
+    DrawList& dl = ctx.dl;
+    const IRect r = rect();
+    const Rgba veil = withAlpha(th->face.body, 150);
+    const float wide = std::max(1.0f, ctx.scale.exact(1.0f));
+    for (size_t i = 0; i < v_.groupClips_.size(); ++i) {
+      const IRect t = titleRect(i);
+      if (t.w <= 0) continue;
+      const Rect body{static_cast<float>(t.x), static_cast<float>(t.bottom()), static_cast<float>(t.right()), static_cast<float>(r.bottom())};
+      if (!lit(i)) dl.addRectFilled(body, veil);
+      dl.addRectFilled({body.x1 - 1.0f, static_cast<float>(t.y), body.x1, body.y1}, th->face.track);  // the cut
+      if (v_.active_ && lit(i)) dl.addRectStroke({body.x0, static_cast<float>(t.y), body.x1, body.y1}, withAlpha(th->text.primary, 170), wide);
+    }
+    if (v_.highlight_ && *v_.highlight_ != span_) {  // time picked in it: the rest dimmed
+      const float top = static_cast<float>(r.y + ctx.scale.px(kTimeH + kTitles)), y1 = static_cast<float>(r.bottom());
+      const auto at = [&](Ticks t) { return std::clamp(static_cast<float>(std::round(x(static_cast<double>(t)))), static_cast<float>(r.x), static_cast<float>(r.right())); };
+      const float a = at(v_.highlight_->start), b = at(v_.highlight_->end);
+      if (a > static_cast<float>(r.x)) dl.addRectFilled({static_cast<float>(r.x), top, a, y1}, veil);
+      if (b < static_cast<float>(r.right())) dl.addRectFilled({b, top, static_cast<float>(r.right()), y1}, veil);
+    }
+  }
+
+  bool onPointer(const PointerEvent& e) override {
+    if (e.type == PointerType::Wheel) return wheel(e);
+    if (e.type == PointerType::Down && e.button == PointerButton::Left) {
+      const float s = tree() ? tree()->scale() : 1.0f;
+      if (e.pos.y < static_cast<float>(rect().y) + kTimeH * s) {
+        ruler_ = true;
+        press_ = e.pos;
+        pressTick_ = tickAt(e.pos.x);
+        pressSpan_ = t1_ - t0_;
+        if (e.clickCount >= 2) setView(static_cast<double>(span_.start), static_cast<double>(span_.end - span_.start));
+        return true;
+      }
+      for (size_t i = 0; i < v_.groupClips_.size(); ++i) {
+        const IRect t = titleRect(i);
+        if (!(e.pos.x >= static_cast<float>(t.x) && e.pos.x < static_cast<float>(t.right()) && e.pos.y < static_cast<float>(t.bottom()))) continue;
+        const doc::ClipRef c = v_.groupClips_[i];
+        if (e.clickCount >= 2) v_.openAlone(c);
+        else v_.activate(v_.active_ && lit(i) ? std::nullopt : std::optional<doc::ClipRef>(c));
+        return true;
+      }
+      v_.activate(std::nullopt);
+      return true;
+    }
+    if (e.type == PointerType::Move && ruler_) {  // sideways scrolls, up / down zooms (as the single view's ruler)
+      const double us = tree() ? static_cast<double>(tree()->uiScale().factor) : 1.0;
+      zoomAt(e.pos.x, pressTick_, pressSpan_ * std::exp(-static_cast<double>(e.pos.y - press_.y) / (90.0 * std::max(0.1, us))));
+      return true;
+    }
+    if (e.type == PointerType::Up) return std::exchange(ruler_, false);
+    return false;
+  }
+  void onCaptureLost() override { ruler_ = false; }
+
+private:
+  struct Piece {
+    size_t clip = 0;  // in groupClips_
+    doc::AudioClipPtr audio;
+    Ticks s0 = 0, s1 = 0;
+    double p0 = 0.0, p1 = 0.0;
+  };
+  // The view `span` ticks wide with `tick` under px.
+  void zoomAt(float px, double tick, double span) {
+    const double most = static_cast<double>(span_.end - span_.start);
+    span = std::clamp(span, std::min(most, static_cast<double>(kPpq) / 64.0), most);
+    setView(tick - (static_cast<double>(px) - rect().x) / std::max(1, rect().w) * span, span);
+  }
+  bool lit(size_t i) const noexcept { return !v_.active_ || v_.active_->clip == v_.groupClips_[i].clip; }
+  IRect titleRect(size_t i) const noexcept {
+    const IRect r = rect();
+    const doc::AudioClip* c = v_.snap_ ? clip_edits::findAudioClip(*v_.snap_, v_.groupClips_[i]) : nullptr;
+    if (c == nullptr) return {};
+    const double lo = r.x, hi = r.right();
+    const auto x0 = static_cast<int32_t>(std::lround(std::clamp(x(static_cast<double>(std::max(c->start, span_.start))), lo, hi)));
+    const auto x1 = static_cast<int32_t>(std::lround(std::clamp(x(static_cast<double>(std::min(c->start + c->length, span_.end))), lo, hi)));
+    const auto s = tree() ? tree()->uiScale() : UiScale{};
+    return {x0, r.y + s.px(kTimeH), std::max(0, x1 - x0), s.px(kTitles)};
+  }
+  // Clip i's stretches inside the span.
+  void cut(size_t i) {
+    const doc::Track* tr = doc::findTrackPtr(*v_.snap_, v_.groupClips_[i].track);
+    const int32_t at = tr ? doc::findClipIndex(*tr, v_.groupClips_[i].clip) : -1;
+    if (at < 0 || !tr->clips[static_cast<size_t>(at)].audio) return;
+    const doc::AudioClipPtr a = tr->clips[static_cast<size_t>(at)].audio;
+    const doc::AudioClip& c = *a;
+    const Ticks end = c.start + c.length, s0 = std::max(c.start, span_.start), s1 = std::min(end, span_.end);
+    if (s1 <= s0 || pieces_.size() >= kMaxTiles) return;
+    if (!doc::isWarped(c.warp)) {
+      const std::optional<doc::TrackPath> path = doc::findTrack(*v_.snap_, v_.groupClips_[i].track);
+      const doc::SampleRef* s = doc::findSample(*v_.snap_, c.sample);
+      const double k = (s ? s->rate : 48000.0) * (path ? doc::audioRateRatio(*v_.snap_, *path, c) : 1.0);
+      const TempoMap& tm = v_.snap_->timeline->tempoMap;
+      const auto pos = [&](Ticks t) {
+        const double sec = std::min(tm.ticksToSeconds(t) - tm.ticksToSeconds(c.start), c.seconds);
+        return c.contentStartFrame + (c.reverse ? c.seconds - sec : sec) * k;
+      };
+      pieces_.push_back({i, a, s0, s1, pos(s0), pos(s1)});
+      return;
+    }
+    // A reversed clip plays its window backwards: the stretches of the mirrored part, mirrored.
+    const Ticks from = c.reverse ? c.start + end - s1 : s0, to = c.reverse ? c.start + end - s0 : s1;
+    forEachClipSegment(c.start, c.length, c.contentStart, doc::contentLoop(c), from, to, [&](const ClipSegment& g) {
+      if (pieces_.size() >= kMaxTiles) return;
+      const Ticks len = g.contentTo - g.contentFrom;
+      const auto lo = static_cast<double>(g.contentFrom), hi = static_cast<double>(g.contentTo);
+      if (c.reverse) pieces_.push_back({i, a, c.start + end - g.at - len, c.start + end - g.at, hi, lo});
+      else pieces_.push_back({i, a, g.at, g.at + len, lo, hi});
+    });
+  }
+
+  AudioClipView& v_;
+  Chip* all_ = nullptr;
+  std::vector<SampleDisplay*> tiles_;  // one per piece (more: hidden)
+  std::vector<Piece> pieces_;
+  TickRange span_{};
+  double t0_ = 0.0, t1_ = 1.0;
+  bool ruler_ = false;
+  Vec2 press_{0.0f, 0.0f};
+  double pressTick_ = 0.0, pressSpan_ = 1.0;
+};
+
+bool AudioClipView::dragging() const noexcept {
+  return (display_ != nullptr && display_->dragging()) || (groupView_ != nullptr && groupView_->dragged() != nullptr);
+}
+
+void AudioClipView::panGroup(float dx) { groupView_->pan(dx); }
+bool AudioClipView::wheelGroup(const PointerEvent& e) { return groupView_->wheel(e); }
+
+void AudioClipView::activate(std::optional<doc::ClipRef> clip) {
+  if (!group_ || (clip ? active_ && active_->clip == clip->clip : !active_)) return;
+  active_ = clip;
+  snap_.reset();  // (the cards again, though the document is the same)
+  refresh();
+  invalidateArrange();  // (the window's title says which)
+  const bool was = std::exchange(picking_, true);  // the arrangement selects what is edited: copy, duplicate … act on it
+  (void)ctx_.pickClipTime(clip ? *clip : doc::ClipRef{groupTrack_, {}}, std::nullopt, group_);
+  picking_ = was;
+}
+
+void AudioClipView::openAlone(const doc::ClipRef& clip) {
+  if (clip_edits::findAudioClip(*ctx_.doc(), clip) != nullptr) (void)ctx_.pickClipTime(clip, std::nullopt);
+}
+
+// Ctrl+E in the window: the pieces stay side by side in it (the clip's span becomes a group; a group keeps its span).
+bool AudioClipView::cutAtInsert(ActionIndex split) {
+  const TickRange span = group_ ? *group_ : TickRange{clip_->start, clip_->start + clip_->length};
+  const doc::TrackId track = ref_.track;
+  const doc::Snapshot before = ctx_.doc();
+  (void)ctx_.actions().invoke(split);
+  if (ctx_.doc() == before) return true;
+  const doc::Track* t = doc::findTrackPtr(*ctx_.doc(), track);
+  if (t == nullptr) return true;
+  const Ticks at = ctx_.startMarker();
+  for (const doc::ClipSlot& c : t->clips)
+    if (c.isAudio() && c.start() <= at && c.end() > at) {
+      picking_ = group_.has_value();
+      (void)ctx_.pickClipTime({track, c.id}, TickRange{at, at}, span);
+      picking_ = false;
+      if (group_) activate(doc::ClipRef{track, c.id});
+      break;
+    }
+  return true;
+}
+
+
 
 bool AudioClipView::onKey(const KeyEvent& e) {
-  if (e.down && e.key == key::kEscape && display_ != nullptr && display_->cancel()) {
+  audio_clip::SampleDisplay* d = groupView_ != nullptr && groupView_->dragged() != nullptr ? groupView_->dragged() : display_;
+  if (e.down && e.key == key::kEscape && d != nullptr && d->cancel()) {
     if (tree() && tree()->captured()) tree()->releaseCapture();
     return true;
   }
@@ -1751,8 +2351,9 @@ AudioClipView::AudioClipView(ViewContext& ctx) : Widget("audio-clip-view"), ctx_
     const ValueSpec bs = clip_edits::bpmSpec();
     bpm_ = &tempo.add<FillBox>("bpm", "BPM", bs, false);
     bpm_->setWidth(Length::flex(2));
+    bpm_->setDoubleClickTypes(true);  // ticket 2026-12-23_18-22-16
     bpm_->setInfo("Source Tempo", "The tempo the source plays at its own speed. Warping an unwarped clip sets it so the clip "
-                                  "sounds as it did; set it to the file's real tempo to make the clip follow the song. "
+                                  "sounds as it did; set it to the file's real tempo to make the clip follow the song (double-click to type it). "
                                   "Warp markers override it between them.");
     bindGesture(*bpm_, "Clip Tempo", [this](double v) {
       turn(*bpm_, v, "Clip Tempo", [](const doc::AudioClip& c) { return c.sourceBpm; }, clip_edits::sourceBpmEdit);
@@ -1847,16 +2448,56 @@ AudioClipView::AudioClipView(ViewContext& ctx) : Widget("audio-clip-view"), ctx_
   paramGesture(*envOrder_, "Warp Settings", &doc::WarpParams::envelope);
 
   display_ = &add<audio_clip::SampleDisplay>(*this);
+  groupView_ = &add<GroupDisplay>(*this);
 
   docSub_ = ctx_.subscribe([this](const doc::StoreEvent&) { refresh(); });
   viewSub_ = ctx_.observe([this](uint32_t bits) {
     if (bits & (view_change::kDetailClip | view_change::kSamples)) refresh();
-    if (bits & (view_change::kWaveforms | view_change::kSamples | view_change::kSampleAnalysis)) display_->markDirty();
+    if (bits & (view_change::kWaveforms | view_change::kSamples | view_change::kSampleAnalysis)) (group_ ? static_cast<Widget*>(groupView_) : display_)->markDirty();
+    if (bits & (view_change::kTransport | view_change::kLayout)) refreshPlayhead();
   });
   refresh();
 }
 
-AudioClipView::~AudioClipView() = default;
+AudioClipView::~AudioClipView() {
+  if (playheadTimer_) cancelTimer(playheadTimer_);
+}
+
+std::optional<Ticks> AudioClipView::songAtX(float x) const noexcept {
+  const std::optional<double> t = clip_ ? display_->songAt(display_->posAtX(x), false) : std::nullopt;
+  return t ? std::optional<Ticks>(static_cast<Ticks>(std::llround(*t))) : std::nullopt;
+}
+float AudioClipView::xOfSong(Ticks t) const noexcept { return clip_ ? display_->xOfSong(t) : 0.0f; }
+
+// ZW.4: the playhead as the clip view's (roll_playhead.cpp): read on transport changes; while playing and shown, again when it will
+// have moved a pixel. Nothing runs while stopped or hidden.
+void AudioClipView::refreshPlayhead() {
+  bool shown = tree() != nullptr && clip_ != nullptr;
+  for (const Widget* w = this; shown && w != nullptr; w = w->parent()) shown = w->visible();
+  if (playheadTimer_) cancelTimer(playheadTimer_);
+  playheadTimer_ = 0;
+  shown = shown && (group_ || !several());
+  if (!shown) return display_->setLines(std::nullopt, std::nullopt);
+  const PlayheadSnapshot ph = ctx_.transport().playhead();
+  if (group_) {
+    for (audio_clip::SampleDisplay* t : groupView_->tiles()) t->setLines(ph.tick, ctx_.startMarker());
+  } else {
+    display_->setLines(ph.tick, ctx_.startMarker());
+  }
+  if (!ph.playing) return;
+  const double perSecond = std::max(1e-9, ctx_.doc()->timeline->tempoMap.bpmAt(ph.tick) / 60.0 * static_cast<double>(kPpq));
+  double wait = 1.0 / std::max(1e-12, (group_ ? groupView_->pxPerTick() : display_->pxPerSongTick()) * perSecond);
+  const TickRange span = group_ ? *group_ : TickRange{clip_->start, clip_->start + clip_->length};
+  if (ph.tick < span.start) wait = static_cast<double>(span.start - ph.tick) / perSecond;
+  else if (ph.tick >= span.end) wait = 0.1;
+  playheadTimer_ = requestTimer(std::clamp(wait, 1.0 / 144.0, 0.1));
+}
+
+void AudioClipView::onTimer(uint32_t id) {
+  if (id != playheadTimer_) return;
+  playheadTimer_ = 0;
+  refreshPlayhead();
+}
 
 void AudioClipView::bindGesture(ValueControl& c, std::string label, std::function<void(double)> apply) {
   c.onGestureBegin = [this, label] {
@@ -1878,7 +2519,17 @@ void AudioClipView::bindGesture(ValueControl& c, std::string label, std::functio
 
 void AudioClipView::refresh() {
   const doc::Snapshot cur = ctx_.doc();
-  if (!targets_.empty())  // ZW.1: the clips given, less those that went
+  if (group_) {  // ZW.5: what the track has there now (a cut made more of them); the active one, else all
+    const bool many = several();
+    groupClips_.clear();
+    if (const doc::Track* t = doc::findTrackPtr(*cur, groupTrack_))
+      for (const doc::ClipSlot& c : t->clips)
+        if (c.isAudio() && c.start() < group_->end && c.end() > group_->start) groupClips_.push_back({groupTrack_, c.id});
+    if (active_ && std::none_of(groupClips_.begin(), groupClips_.end(), [&](const doc::ClipRef& r) { return r.clip == active_->clip; })) active_.reset();
+    if (active_) targets_.assign(1, *active_);
+    else targets_ = groupClips_;
+    if (several() != many) setStacked(true);
+  } else if (!targets_.empty())  // ZW.1: the clips given, less those that went
     std::erase_if(targets_, [&](const doc::ClipRef& r) { return clip_edits::findAudioClip(*cur, r) == nullptr; });
   const doc::ClipRef want = targets_.empty() ? (stacked_ ? doc::ClipRef{} : ctx_.detailClip()) : targets_.front();
   doc::AudioClipPtr c;
@@ -1892,9 +2543,11 @@ void AudioClipView::refresh() {
   ref_ = want;
   clip_ = c;
   snap_ = cur;
+  display_->setClip(ref_, clip_);
   setVisible(clip_ != nullptr);
   if (!clip_) return;
   if (!changed) return;
+  if (group_) groupView_->rebuild();
   const doc::AudioClip& a = *clip_;
   const doc::SampleRef* s = doc::findSample(*cur, a.sample);
   const std::string path = ctx_.samplePath(a.sample);
@@ -1980,6 +2633,7 @@ void AudioClipView::refresh() {
   refreshSeveral();
   box_->markDirty();
   display_->markDirty();
+  refreshPlayhead();
 }
 
 namespace {
@@ -2117,16 +2771,32 @@ void AudioClipView::refreshSeveral() {
 
 // --- ZW.1: the panel in the sample window ---
 
-void AudioClipView::showClips(std::span<const doc::ClipRef> clips, std::optional<TickRange> highlight) {
+void AudioClipView::showClips(std::span<const doc::ClipRef> clips, std::optional<TickRange> highlight, std::optional<TickRange> group) {
+  // ZW.4: a place or time picked in the display itself: what it shows stays where it is under the pointer.
+  const bool stay = picking_ && clips.size() == 1 && targets_.size() == 1 && clips[0].clip == ref_.clip && clips[0].track == ref_.track;
+  if (!group || !group_ || *group != *group_ || clips.empty() || clips[0].track != groupTrack_) active_.reset();
+  group_ = clips.empty() ? std::nullopt : group;
+  groupTrack_ = clips.empty() ? doc::TrackId{} : clips[0].track;
+  snap_.reset();
   targets_.assign(clips.begin(), clips.end());
   highlight_ = highlight;
   setStacked(true);
   refresh();
-  if (clip_ && !several()) display_->fit();
+  if (clip_ && !several() && !stay) display_->fit();
   display_->markDirty();
+  refreshPlayhead();
+}
+
+void AudioClipView::setHighlight(std::optional<TickRange> h) {
+  if (h == highlight_) return;
+  highlight_ = h;
+  (group_ ? static_cast<Widget*>(groupView_) : display_)->markDirty();
 }
 
 void AudioClipView::clearClips() {
+  group_.reset();
+  active_.reset();
+  groupClips_.clear();
   targets_.clear();
   highlight_.reset();
   setStacked(false);
@@ -2138,7 +2808,8 @@ void AudioClipView::setStacked(bool on) {
   stacked_ = on;
   const bool many = several();
   for (Widget* w : {static_cast<Widget*>(name_), static_cast<Widget*>(file_), static_cast<Widget*>(format_)}) w->setVisible(!on);
-  display_->setVisible(!many);
+  display_->setVisible(!many && !group_);
+  groupView_->setVisible(group_.has_value());
   flow_->setEven(on);
   transpose_->setWidth(Length::fixed(many ? 124.0f : 100.0f));
   detune_->setWidth(Length::fixed(many ? 82.0f : 54.0f));
@@ -2315,7 +2986,8 @@ void AudioClipView::arrange(LayoutPass& pass) {
   if (stacked_) {  // ZW.1: the waveform over one row of cards
     const int32_t h = std::min(r.h, pass.px(kCardsH));
     pass.place(*box_, {r.x, r.bottom() - h, r.w, h});
-    if (display_->visible()) pass.place(*display_, {r.x, r.y, r.w, r.h - h});
+    for (Widget* w : {static_cast<Widget*>(display_), static_cast<Widget*>(groupView_)})
+      if (w->visible()) pass.place(*w, {r.x, r.y, r.w, r.h - h});
     return;
   }
   // One column of cards: kBoxWidth (at most half the view). AC.fix: when the view is too short for the stack, the

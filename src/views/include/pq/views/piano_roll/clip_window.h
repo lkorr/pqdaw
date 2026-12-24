@@ -14,11 +14,15 @@
 // (another clip retargets it); its pin (title bar) keeps it on its clip, and the next clip then opens a second window
 // with a ClipView of its own. The pianoroll actions act on the clip view last pressed in (ViewContext::activeClipView).
 // × or Esc (with the focus on the window, not in the roll, where Esc deselects) closes a window; a window whose clip
-// is deleted closes. Place and size of the following window are app settings (ViewPrefs::clipWindow*); pinned windows
-// open offset from it.
+// is deleted closes. Pinned windows open offset from the following one.
+// ZW.4: the following window and the sample window are ONE place on the screen (placeEditor, audio_clip/sample_window.h):
+// by the clip until the user drags it somewhere, then there (ViewPrefs::clipWindow*); opening one closes the other.
 //
-// PR.2: each window is tethered (pq/views/shell/tethers.h) to its clip's box where it is drawn: the arrangement's lane,
-// or the clip's project-patch lane while the patch view is shown.
+// PR.2, ZW.4: each window is joined to its clip's box where it is drawn (the arrangement's lane, or the clip's
+// project-patch lane while the patch view is shown) by the sample window's lens (audio_clip/sample_window.h SampleLens):
+// the frame around the clip, a line from its corners to the window's, the faces between tinted in the clip's colour. It
+// grows when the window opens and glides to the next clip. A clip scrolled out of view: a tether with an arrow
+// (pq/views/shell/tethers.h) says where it is.
 //
 // CPU: nothing runs while idle; the windows react to clip opens, document changes (one lookup per open window) and
 // presses (one hit test).
@@ -28,6 +32,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "pq/document/model.h"
@@ -44,8 +49,7 @@ class ClipWindows;
 
 class ClipWindow : public ui::FloatingWindow {
 public:
-  // Logical px: the first opening (less when the main window is smaller), and the least size.
-  static constexpr float kWidth = 960.0f, kHeight = 440.0f, kMinW = 420.0f, kMinH = 220.0f;
+  static constexpr float kMinW = 420.0f, kMinH = 220.0f;  // logical px: the least size (the first: kEditorWidth / kEditorHeight)
 
   // Takes `view` as its content (the docked one when `docked`).
   ClipWindow(std::string name, ClipWindows& owner, std::unique_ptr<ClipView> view, bool docked);
@@ -58,8 +62,12 @@ public:
   // Whether it holds the shell's (docked) clip view, else one of its own.
   bool holdsDocked() const noexcept { return docked_; }
 
+  void setColour(ui::Rgba c);  // the clip's: the window's edge, as the lens
+  ui::Rgba colour() const noexcept { return colour_; }
+
   bool onKey(const ui::KeyEvent& e) override;
   ui::InfoText info() const override;
+  void paintOver(ui::PaintContext& ctx) override;
 
 protected:
   void arrangeBody(ui::LayoutPass& pass, const ui::IRect& body) override;
@@ -70,6 +78,9 @@ private:
   ClipView* view_ = nullptr;
   ui::Toggle* pin_ = nullptr;
   bool docked_ = false;
+  ui::Rgba colour_{};
+  Geometry placedAt_{};      // as placed or left by the user
+  ui::IRect cameFrom_{};     // ZW.4: the clip the sample window it took the place of was joined to
 };
 
 class ClipWindows : private ui::TreeObserver {
@@ -91,6 +102,12 @@ public:
   ClipView& docked() const noexcept { return docked_; }
   // PR.2: runs after a window opened, retargeted or closed (the tethers follow); a token that dies with this object.
   std::function<void()> onChanged;
+  // ZW.4: a clip as the arrangement draws it, inside the lanes' viewport (device px; empty: out of view).
+  struct Box {
+    ui::IRect box{}, viewport{};
+  };
+  std::function<Box(const doc::ClipRef&)> clipBox;
+  static ui::IRect takeCameFrom(ClipWindow& w) { return std::exchange(w.cameFrom_, {}); }
   std::weak_ptr<bool> life() const noexcept { return alive_; }
 
 private:
@@ -102,7 +119,9 @@ private:
   void retitle(ClipWindow& w) const;
   void pinChanged(ClipWindow& w);
   void geometryChanged(const ui::FloatingWindow& w);
+  ui::FloatingWindow::Geometry geometryFor(const doc::ClipRef& clip, std::optional<ui::IRect> current) const;
   ui::FloatingWindow::Geometry firstGeometry() const;
+  float pressX_ = 0.0f;  // the last press (device px)
 
   ui::UiTree& tree_;  // (not the Shell: the widgets outlive it)
   ui::OverlayLayer& overlay_;

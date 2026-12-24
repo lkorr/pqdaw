@@ -7,12 +7,17 @@
 // the clip) or Zoom (ViewPrefs::sampleWindow). Zoom: selecting an audio clip opens a SampleWindow with the panel in it,
 // stacked (AudioClipView::showClips: the waveform over one row of cards), and the detail view keeps the device chain; the
 // popup is off. A time selection over part of one clip shows that part, the rest dimmed. Several audio clips selected: the
-// cards alone, for all of them at once (as Live's clip view).
+// cards alone, for all of them at once (as Live's clip view), on however many tracks; every clip one track has in the
+// highlighted stretch: those clips side by side as well (ZW.5, AudioClipView::showClips `group`).
 //
-// Where: centred under where the clip was pressed (sampleWindowPlace: below what is highlighted, else above it, else
-// beside it; never over it). It stays there while the selection lasts, unless the clip comes under it (a scroll, a
-// zoom). Moved by its title or resized it stays where the user put it, until another clip is selected; its size is the
-// setting ViewPrefs::sampleWindowW / H. Nowhere to go without covering the highlight: the panel shows docked for this
+// Where: ZW.4 (ticket 2026-12-23_18-13-10): dragged somewhere by its title, it always opens there
+// (ViewPrefs::clipWindowPlaced, X / Y), whatever lies under it; a double-click on the title gives the place up. Until
+// then: centred under where the clip was pressed (sampleWindowPlace: below what is highlighted, else above it, else
+// beside it; never over it), and it stays there, for the next clip too, unless what is highlighted comes under it. Its
+// size is the setting ViewPrefs::clipWindowW / H. The piano roll's window has the same place and size: one or the other is
+// open, and the one that opens takes over where the other was, the lens gliding (ViewContext::takeEditorPlace).
+// Another clip selected while it is open (ticket 18-17-12): the window stays on show and changes over, the lens gliding
+// from the one clip to the other; it opens (the frame grows) only when it was not there. Nowhere to go without covering the highlight: the panel shows docked for this
 // selection. It is out of the way while the button is down and while a drag runs in the arrangement. × closes it; a
 // press on the clip opens it again.
 //
@@ -37,6 +42,7 @@
 #include "pq/document/model.h"
 #include "pq/ui/draw_list.h"
 #include "pq/ui/overlay.h"
+#include "pq/ui/theme.h"
 #include "pq/ui/widget.h"
 #include "pq/views/audio_clip/audio_clip_view.h"
 #include "pq/views/view_context.h"
@@ -51,17 +57,35 @@ class Shell;
 std::optional<ui::IRect> sampleWindowPlace(const ui::IRect& area, const ui::IRect& clear, float pressX, ui::ISize size, ui::ISize least,
                                            int32_t gap);
 
+// ZW.4: where an editor's window goes: this one's and the piano roll's (clip_window.h) are one place on the screen, with one
+// size (ViewPrefs::clipWindow*). Where the user put it, whatever is under it; until then on from `current` (this window's
+// rect or the other editor's) while that covers nothing of `clear`; else by sampleWindowPlace. nullopt: nowhere.
+inline constexpr float kEditorWidth = 1020.0f, kEditorHeight = 430.0f;  // logical px: the first size
+struct EditorPlacing {  // device px
+  ui::IRect all{}, area{}, lanes{}, clear{};  // the layer, the panels, the lanes' viewport, the highlight
+  float pressX = 0.0f;                        // as sampleWindowPlace
+  ui::ISize size{}, least{};                  // size: a compact window's
+  bool compact = false;                       // the cards alone: its size is its own
+  float scale = 1.0f;
+  std::optional<ui::IRect> current;
+};
+std::optional<ui::IRect> placeEditor(const ViewPrefs& prefs, const EditorPlacing& q);
+// The user dragged or sized it (from `was`): what the next opening uses.
+void keepEditorGeometry(ViewContext& ctx, const ui::FloatingWindow::Geometry& was, const ui::FloatingWindow::Geometry& now, bool compact);
+
 class SampleLens : public ui::Widget {
 public:
   static constexpr double kGrowSeconds = 0.12;
-  SampleLens();
+  explicit SampleLens(std::string name = "sample-lens");
   // Joins `from` (the highlight as drawn) to `to` (the window), device px, in `colour`; an empty rect: nothing. Damages
   // only on a change.
-  void join(const ui::IRect& from, const ui::IRect& to, ui::Rgba colour);
+  // `glide`: the join moves from the highlight it had to `from` in kGrowSeconds (another clip), rather than at once.
+  void join(const ui::IRect& from, const ui::IRect& to, ui::Rgba colour, bool glide = false);
   void clear() { join({}, {}, {}); }
   // The frame grows from `from` to `to`; `done` runs when it is there (at once when not animated).
   void grow(std::function<void()> done);
   bool growing() const noexcept { return done_ != nullptr; }
+  bool gliding() const noexcept { return gliding_; }
   void setAnimated(bool on) noexcept { animated_ = on; }
 
   // The faces and corner lines drawn between two rects: bit 0 top, 1 right, 2 bottom, 3 left (a face shows when that side
@@ -78,20 +102,27 @@ public:
   void onFrame(double now) override;
 
 private:
-  ui::Rect shownTo() const noexcept;  // `to`, or as far as the frame has grown
+  ui::Rect shownTo() const noexcept;    // `to`, or as far as the frame has grown
+  ui::Rect shownFrom() const noexcept;  // `from`, or as far as the join has glided
   void damage();
   ui::IRect from_{}, to_{};
   ui::Rgba colour_{};
   std::function<void()> done_;
   double growFrom_ = -1.0;
   float grown_ = 1.0f;
+  ui::Rect glideFrom_{};  // what the glide started from
+  double glideAt_ = -1.0;
+  float glided_ = 1.0f;
+  bool gliding_ = false;
   bool animated_ = true;
 };
 
+// The edge of a window joined by a lens, in the clip's colour as the lens's lines.
+void paintLensEdge(ui::PaintContext& ctx, const ui::Theme& th, const ui::IRect& window, ui::Rgba colour);
+
 class SampleWindow : public ui::FloatingWindow {
 public:
-  // Logical px: the first size, and the least of a window with a waveform.
-  static constexpr float kWidth = 1020.0f, kHeight = 430.0f, kMinW = 560.0f;
+  static constexpr float kMinW = 560.0f;  // logical px: the least of a window with a waveform
   static constexpr float kSnugW = 900.0f;  // its first width may shrink to this, to stay over the lanes (clear of the track headers)
   static constexpr float kMinH = kTitleH + 110.0f + AudioClipView::kCardsH + kEdge;
   static constexpr float kCompactH = kTitleH + AudioClipView::kCardsH + kEdge;  // several clips: the cards alone
@@ -103,7 +134,10 @@ public:
   const std::string& note() const noexcept { return note_; }
   void setColour(ui::Rgba c);  // the clip's: the window's edge, as the lens
 
+  std::function<void()> onHome;  // ZW.4: a double-click on the title: back to opening under the clip
+
   bool onKey(const ui::KeyEvent& e) override;
+  bool onPointer(const ui::PointerEvent& e) override;
   ui::InfoText info() const override;
   void paint(ui::PaintContext& ctx) override;
   void paintOver(ui::PaintContext& ctx) override;
@@ -158,11 +192,14 @@ private:
   bool closed_ = false;    // × : until the next press
   bool closing_ = false;   // close() rather than ×
   bool placed_ = false;    // for this selection
-  bool moved_ = false;     // the user put it where it is
+  bool moved_ = false;     // the user put it where it is, or sized it, for this selection
+  bool rehome_ = false;    // ZW.4: the place was given up: under the clip again
+  bool glide_ = false;     // the lens's next join glides (the window went on to another clip)
   bool wasHidden_ = false; // a drag ran since it was placed
   bool filled_ = false;    // the panel shows this selection
   bool focusNext_ = false;
-  float placedW_ = 0.0f, placedH_ = 0.0f;  // logical px: its size as placed (a resize is remembered, a move is not)
+  std::optional<TickRange> group_;  // ZW.5: the clips are one track's in this stretch
+  ui::FloatingWindow::Geometry placedAt_{};  // as placed or left by the user (a move and a resize are told apart by it)
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 

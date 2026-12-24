@@ -310,14 +310,16 @@ struct ViewPrefs {
   float samplePickerWidth = 0.0f, samplePickerHeight = 0.0f;
   // PR.1 (Preferences → Display → Windows; docs/plans/UX.md D1): the MIDI clip editor Docked in the detail view (Live's
   // layout, the default) or Floating: a movable window over the app (pq/views/piano_roll/clip_window.h) while the
-  // detail view shows the device chain. Its place and size (logical px from the window's top-left; w 0: not placed yet).
+  // detail view shows the device chain. ZW.4: the place and size of both editors' window (logical px from the main window's
+  // top-left; w, h 0: the default size). It opens by the clip until the user drags it somewhere (clipWindowPlaced): from
+  // then on there.
   bool floatingClipEditor = false;
   float clipWindowX = 0.0f, clipWindowY = 0.0f, clipWindowW = 0.0f, clipWindowH = 0.0f;
+  bool clipWindowPlaced = false;
   // ZW.1 (Preferences → Display → Windows → Sample Editor): the audio clip panel Docked in the detail view (the default,
   // with the popup around the clip) or as a Zoom window that opens under the selected clip, joined to it by a lens
-  // (pq/views/audio_clip/sample_window.h). The window's size (logical px; 0: its default); its place follows the clip.
+  // (pq/views/audio_clip/sample_window.h). ZW.4: its place and size are the clip editor's (clipWindow*).
   bool sampleWindow = false;
-  float sampleWindowW = 0.0f, sampleWindowH = 0.0f;
   // CW.1 / CI.1 (Preferences → Display → Windows → Circuit, View > Circuit View): where the circuit key (view.togglePatch)
   // shows the circuit — the project patch view In place (over the track area, the default) or Floating in a window beside
   // the arrangement (pq/views/project_patch/circuit_window.h), and that window's place; or only the clicked device's own
@@ -358,6 +360,7 @@ public:
     ui::IRect clear{};     // everything highlighted there (`region` and the rest of a time selection): never covered
     ui::IRect lanes{};     // their surface's viewport: the window keeps to its width when that is enough
     float pressX = 0.0f;   // where it was pressed (device px; NaN: nowhere, the region's centre)
+    std::optional<TickRange> group;  // ZW.5: the clips are all the audio clips of one track in this stretch
     uint64_t serial = 0;   // a new one for every press in the lanes: a window closed by its × opens again
     bool pressed = false;  // the button is still down: the window for a new selection waits for the release
     bool hidden = false;   // a drag runs in the arrangement: the window is out of the way until it ends
@@ -848,6 +851,30 @@ public:
   // Whether `clip` is shown by a floating editor rather than the detail view: a note clip in Floating mode, an audio
   // clip with the sample window on (ZW.1; not while the panel is docked for want of room: setSampleDocked).
   bool clipFloats(const doc::ClipRef& clip) const;
+  // ZW.4: a place or a range of song time picked inside a clip's own editor (the sample display): the arrangement selects
+  // it as a click or a drag on the clip's body there does (the insert marker, where Play starts; `range` empty: a click).
+  // ZW.5: no `range`: the clip is selected, the marker stays. `group`: the editor goes on showing every clip of the
+  // track in that stretch, whichever is selected (`clip` without a clip id: all of them are).
+  // The arrangement installs the picker; false: none.
+  using ClipTimePicker = std::function<void(const doc::ClipRef& clip, std::optional<TickRange> range, std::optional<TickRange> group)>;
+  void setClipTimePicker(ClipTimePicker f) { clipTimePicker_ = std::move(f); }
+  bool pickClipTime(const doc::ClipRef& clip, std::optional<TickRange> range, std::optional<TickRange> group = std::nullopt) {
+    if (!clipTimePicker_) return false;
+    clipTimePicker_(clip, range, group);
+    return true;
+  }
+  // ZW.4: the piano roll's window and the sample window are one place on the screen: the one that opens takes the other's
+  // (its rect and what its lens was joined to, device px), which closes. Each registers how it gives its place up.
+  enum class EditorSlot : uint8_t { Notes, Audio };
+  struct EditorPlace {
+    ui::IRect window{}, from{};
+  };
+  using EditorYield = std::function<std::optional<EditorPlace>()>;
+  void setEditorYield(EditorSlot s, EditorYield f) { editorYield_[static_cast<size_t>(s)] = std::move(f); }
+  std::optional<EditorPlace> takeEditorPlace(EditorSlot from) {
+    const EditorYield& f = editorYield_[static_cast<size_t>(from)];
+    return f ? f() : std::nullopt;
+  }
   // ZW.1: the sample window (null: none installed). sampleZooms: it is installed and chosen in the preferences.
   void setSampleZoom(SampleZoom* z) noexcept { sampleZoom_ = z; }
   SampleZoom* sampleZoom() const noexcept { return sampleZoom_; }
@@ -1466,6 +1493,8 @@ private:
   Result<std::string> placeTake(const std::string& path) const;  // TB.9: a carried recording into this project's own
   RollHelpView rollHelp_;         // KB.help2
   ClipEditorOpener clipEditorOpener_;    // PR.1
+  ClipTimePicker clipTimePicker_;        // ZW.4
+  EditorYield editorYield_[2];           // ZW.4
   SampleZoom* sampleZoom_ = nullptr;     // ZW.1
   bool sampleDocked_ = false;            // ZW.1
   doc::ClipRef floatingClip_{};          // PR.1
