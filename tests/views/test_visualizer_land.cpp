@@ -3388,6 +3388,8 @@ TEST_CASE("visualizer land: the track goes, or its render is done, while a line 
       return out;
     };
     const std::vector<std::pair<double, double>> before = lines();
+    const doc::Snapshot was = s.ctx.doc();
+    const size_t steps = s.ctx.store().history().cursor();
     const auto at = s.turn().nodeOf(s.bandsOf("Pad")[0].id);
     REQUIRE(at.has_value());
     if (node) p = *at;
@@ -3404,9 +3406,40 @@ TEST_CASE("visualizer land: the track goes, or its render is done, while a line 
     CHECK_FALSE(s.ctx.store().inGesture());
     s.d.up(to);
     s.settle(0.1);
+    // It came in the drag's own gesture and went back with it: the track is there, not frozen, with its line, and nothing of either is in the history.
+    // So nothing refuses the tool: it stays in hand.
+    const auto asBefore = [&] {
+      CHECK_FALSE(s.ctx.store().inGesture());
+      const auto track = doc::findTrackPtr(*s.ctx.doc(), pad);
+      REQUIRE(track != nullptr);
+      CHECK_FALSE(track->frozen);
+      CHECK(lines() == before);
+      CHECK(s.ctx.doc() == was);
+      CHECK(s.ctx.store().history().cursor() == steps);
+      CHECK(s.w->target().track == pad);
+      CHECK(s.w->tools().mode() == PlotMode::EqLine);
+      CHECK(s.w->print().tool() == &s.w->lines());
+    };
+    asBefore();
+    // The same drag, let go this time, is one step, and one undo takes all of it back.
+    s.d.down(p);
+    s.d.move({0.5f * (p.x + to.x), 0.5f * (p.y + to.y)});
+    s.d.move(to);
+    CHECK(s.w->lines().holding());
+    s.d.up(to);
+    s.settle(0.1);
     CHECK_FALSE(s.ctx.store().inGesture());
+    CHECK(lines().size() == 1);
+    CHECK(lines() != before);
+    CHECK(s.ctx.store().history().cursor() == steps + 1);
+    REQUIRE(s.ctx.undoEdit());
+    s.settle(0.1);
+    asBefore();
+    // With nothing held the track stays frozen, or away, and then the tool goes.
+    if (frozen) REQUIRE(s.ctx.store().dispatch(doc::SetTrackFrozen{pad, true}).ok());
+    else REQUIRE(s.ctx.store().dispatch(doc::RemoveTrack{pad}).ok());
+    s.settle(0.1);
     CHECK(s.w->print().tool() == nullptr);
-    if (frozen) CHECK(lines() == before);
   }
 }
 
