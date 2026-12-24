@@ -1711,6 +1711,8 @@ TEST_CASE("MX.4 math face: the scene rebuilt while a cable is drawn out of a jac
 // not), then lets the exception go on to doctest's own handler. One print per process; no cost until a fault.
 // Also where that thread began, which says whose it is, and what lies on its stack: a call to nothing (address 0) has no
 // frames to walk, but whoever made it has left its return address there, on top.
+// Any other exception (doctest calls it "Unhandled SEH exception" and names no code) gets one line, the first eight of a process:
+// most are caught by who raised them. Not C++ ones, a thread's name or debug text.
 #include <windows.h>  // (WIN32_LEAN_AND_MEAN, NOMINMAX: the build's)
 
 #include <atomic>
@@ -1747,8 +1749,18 @@ const DWORD gTestThread = GetCurrentThreadId();  // (static initialisation runs 
 LONG CALLBACK crashTrace(EXCEPTION_POINTERS* x) {
   const EXCEPTION_RECORD& r = *x->ExceptionRecord;
   if (r.ExceptionCode != EXCEPTION_ACCESS_VIOLATION && r.ExceptionCode != EXCEPTION_ILLEGAL_INSTRUCTION &&
-      r.ExceptionCode != EXCEPTION_INT_DIVIDE_BY_ZERO && r.ExceptionCode != EXCEPTION_PRIV_INSTRUCTION)
+      r.ExceptionCode != EXCEPTION_INT_DIVIDE_BY_ZERO && r.ExceptionCode != EXCEPTION_PRIV_INSTRUCTION) {
+    constexpr DWORD kCpp = 0xE06D7363, kThreadName = 0x406D1388, kDebugText = 0x40010006, kDebugTextWide = 0x4001000A;
+    static std::atomic<int> others{0};
+    if (r.ExceptionCode == kCpp || r.ExceptionCode == kThreadName || r.ExceptionCode == kDebugText || r.ExceptionCode == kDebugTextWide || others.fetch_add(1) >= 8)
+      return EXCEPTION_CONTINUE_SEARCH;
+    char at[MAX_PATH + 32], began[MAX_PATH + 32];
+    crashWhere(r.ExceptionAddress, at, sizeof at), crashWhere(threadStart(), began, sizeof began);
+    std::fprintf(stderr, "\n[crash trace] exception 0x%08lX at %s on thread %lu, which began at %s (%s)\n", r.ExceptionCode, at, GetCurrentThreadId(), began,
+                 GetCurrentThreadId() == gTestThread ? "the thread running the tests" : "ANOTHER thread, not the tests'");
+    std::fflush(stderr);
     return EXCEPTION_CONTINUE_SEARCH;
+  }
   static std::atomic<bool> printed{false};
   if (printed.exchange(true)) return EXCEPTION_CONTINUE_SEARCH;
   char w[MAX_PATH + 32];
