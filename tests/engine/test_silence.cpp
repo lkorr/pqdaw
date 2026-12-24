@@ -8,6 +8,8 @@
 //     keeps awake only the segments that wake on that param;
 //   - AQ.23: regions of an oversample factor sleep too; a delay line's history is looked at and cleared a bounded number
 //     of frames a block;
+//   - CP.7: an LFO sleeps with what it moves, its phase where running would have brought it; a source heard only through
+//     closed gains need not be silent;
 //   - every patch of the corpus (tests/graph/cases, tests/engine/patches, stdlib): Shadow runs never see a region it
 //     would have skipped produce anything but zeros, and sleeping runs equal the Shadow runs.
 #include <doctest/doctest.h>
@@ -18,6 +20,7 @@
 #include <vector>
 
 #include "pq/core/epoch_reclaimer.h"
+#include "pq/core/voice_tap.h"
 #include "pq/dsp/curve.h"
 #include "silence_harness.h"
 
@@ -576,4 +579,161 @@ patch Knob {
       REQUIRE(x.empty() == !looked);
       if (looked) CHECK(*std::max_element(x.begin(), x.end()) - *std::min_element(x.begin(), x.end()) > 0.95f);
     }
+}
+
+namespace {
+// Slot 0 sounds in two bursts (burst()), every other one always.
+Input burstAndTone() {
+  return [first = burst()](const eng::IoSlot& sl, bool b, bool p, uint64_t t) -> float {
+    return sl.ordinal == 0 ? first(sl, b, p, t) : static_cast<float>(0.5 * std::sin(0.05 * static_cast<double>(t) + 0.3));
+  };
+}
+bool dormantAt(const Run& r, uint64_t t) {
+  size_t b = 0;
+  while (b + 1 < r.blockStart.size() && r.blockStart[b + 1] <= t) ++b;
+  return r.dormant[b] != 0;
+}
+}  // namespace
+
+TEST_CASE("silence (CP.7): an LFO sleeps with what it moves; its phase goes on, and a new rate takes hold in the same block") {
+  // Nothing here has a memory that sleep cuts: the runs are equal sample for sample, over sleeps of irregular blocks and a
+  // rate that is turned while everything sleeps.
+  const interp_test::Compiled c = interp_test::compileText(R"(
+patch Trem {
+  in    x : audio
+  param rate = 3 [0.1..5000]
+  out   y : audio
+  a = sine(phasor(rate))
+  b = sine_hz(0.77 * rate + 1)
+  y = x * (0.5 + 0.3 * a + 0.2 * b * a)
+}
+)");
+  auto params = [](uint64_t t, std::vector<float>& p) { p[0] = t < 30000 ? 3.0f : t < 50000 ? 1234.5f : 7.0f; };
+  const std::vector<uint32_t> blocks{64, 37, 1, 100, 13};
+  const Run on = run(c, eng::SleepMode::On, burst(), 130000, blocks, interp_test::rigImageBuilder(), params);
+  const Run off = run(c, eng::SleepMode::Off, burst(), 130000, blocks, interp_test::rigImageBuilder(), params);
+  const Run shadow = run(c, eng::SleepMode::Shadow, burst(), 130000, blocks, interp_test::rigImageBuilder(), params);
+  REQUIRE(on.error.empty());
+  std::string where;
+  CHECK_MESSAGE(sameValues(on, off, where), where);
+  CHECK(shadow.stats.violations == 0);
+  CHECK(on.rtViolations == 0);
+  CHECK(dormantAt(on, 20000));
+  CHECK(dormantAt(on, 40000));
+  CHECK(dormantAt(on, 70000));
+  CHECK(dormantAt(on, 129000));
+  CHECK_FALSE(dormantAt(on, 2000));
+  CHECK_FALSE(dormantAt(on, kResume + 100));
+}
+
+TEST_CASE("silence (CP.7): two effects that share an LFO sleep each on its own; it runs while one of them does") {
+  const interp_test::Compiled c = interp_test::compileText(R"(
+patch Two {
+  in    x : audio
+  in    n : audio
+  out   y : audio
+  out   z : audio
+  lfo = sine(phasor(3Hz))
+  d = delay(x * (0.5 + 0.5 * lfo) + d * 0.3, 5ms, 10ms)
+  e = delay(n * (0.5 - 0.5 * lfo) + e * 0.3, 7ms, 10ms)
+  y = d
+  z = e
+}
+)");
+  const Run on = run(c, eng::SleepMode::On, burstAndTone(), 100000, {64, 37}, interp_test::rigImageBuilder());
+  const Run off = run(c, eng::SleepMode::Off, burstAndTone(), 100000, {64, 37}, interp_test::rigImageBuilder());
+  REQUIRE(on.error.empty());
+  bool same = true;
+  for (size_t f = 0; f < on.out[1].size(); ++f) same = same && on.out[1][f] == off.out[1][f];
+  CHECK(same);                         // z: the LFO ran on for it
+  CHECK(maxAbsDiff(on, off) <= 4e-6);  // y: its tail is cut under the epsilon
+  CHECK(on.stats.asleepBlocks > 1000);  // y's
+  CHECK_FALSE(dormantAt(on, 70000));
+}
+
+TEST_CASE("silence (CP.7): the face of an LFO keeps it running while somebody looks, and only then") {
+  const interp_test::Compiled c = interp_test::compileText(R"(
+patch Face {
+  in    x : audio
+  out   y : audio
+  p = phasor(3Hz)
+  t = voice_tap(p, 0)
+  y = x * sine(p)
+}
+)");
+  pq::VoiceTap tap(pq::VoiceTapConfig{1, 64, 8});
+  std::vector<pq::VoiceTap*> taps = {&tap};
+  eng::Resources res = interp_test::tables().resources;
+  res.voiceTaps = taps;
+  constexpr uint64_t kLook = 64 * 400, kAway = 64 * 600;
+  const Run on = run(c, eng::SleepMode::On, burst(), 64 * 1000, {64}, interp_test::rigImageBuilder(), {}, 1024, &res, [&](uint64_t t) {
+    if (t == kLook) tap.addReader();
+    if (t == kAway) tap.removeReader();
+    return t == kLook;
+  });
+  REQUIRE(on.error.empty());
+  CHECK(dormantAt(on, kLook - 64));
+  CHECK_FALSE(dormantAt(on, kLook));
+  CHECK_FALSE(dormantAt(on, kAway - 64));
+  CHECK(dormantAt(on, kAway + 64 * 8));
+  const uint64_t records = tap.written(0);
+  CHECK(records >= 199);
+  CHECK(records <= 200);
+  pq::VoiceTapRecord r;  // the phase is where it would be without the sleep before
+  REQUIRE(tap.read(0, records - 1, r));
+  double at = 3.0 / 48000.0 * static_cast<double>(kAway - 64 + 56);  // the last block's last sample
+  at -= std::floor(at);
+  CHECK(static_cast<double>(r.sample[7][0]) == doctest::Approx(at).epsilon(0.002));
+}
+
+TEST_CASE("silence (CP.7): what is heard only through closed gains sleeps although it sounds, and wakes as a gain opens") {
+  // A Return whose sends are all turned down: two inputs, one through a gain, one mixed in.
+  const interp_test::Compiled c = interp_test::compileText(R"(
+patch Return {
+  in    u : audio
+  in    v : audio
+  param a = 0 [0..1]
+  param b = 0 [0..1]
+  out   y : audio
+  s = gain(u, a, 5ms) + gain(v, b, 5ms)
+  d = delay(s + d * 0.4, 7ms, 20ms)
+  y = d + s
+}
+)");
+  constexpr uint64_t kOpen = 64 * 700, kShut = 64 * 800, kEnd = 64 * 2000;
+  const Input tones = [](const eng::IoSlot& sl, bool, bool, uint64_t t) {
+    return static_cast<float>(0.4 * std::sin(0.05 * static_cast<double>(t) * (1 + sl.ordinal) + 0.3));
+  };
+  auto params = [](uint64_t t, std::vector<float>& p) {
+    p[0] = t >= kOpen && t < kShut ? 0.8f : 0.0f;
+    p[1] = 0.0f;
+  };
+  const Run on = run(c, eng::SleepMode::On, tones, kEnd, {64}, interp_test::rigImageBuilder(), params);
+  const Run off = run(c, eng::SleepMode::Off, tones, kEnd, {64}, interp_test::rigImageBuilder(), params);
+  const Run shadow = run(c, eng::SleepMode::Shadow, tones, kEnd, {64}, interp_test::rigImageBuilder(), params);
+  REQUIRE(on.error.empty());
+  CHECK(shadow.stats.violations == 0);
+  CHECK(on.rtViolations == 0);
+  CHECK(dormantAt(on, kOpen - 64));
+  CHECK_FALSE(dormantAt(on, kOpen));
+  CHECK_FALSE(dormantAt(on, kShut + 64));
+  CHECK(dormantAt(on, kEnd - 64));
+  std::string where;
+  CHECK_MESSAGE(sameValues(on, shadow, where), where);
+  CHECK(maxAbsDiff(on, off) <= 4e-6);  // the tail's cut
+  bool same = true;
+  for (uint64_t t = 0; t < kShut; ++t) same = same && on.out[0][t] == off.out[0][t];
+  CHECK(same);  // the opening gain's first samples included
+  CHECK(std::fabs(on.out[0][kOpen + 63]) > 0.001f);
+  // Heard in another way as well, the input counts as before.
+  const interp_test::Compiled open = interp_test::compileText(R"(
+patch Dry {
+  in    u : audio
+  param a = 0 [0..1]
+  out   y : audio
+  y = z1(gain(u, a, 5ms) + u * 0.5)
+}
+)");
+  const Run dry = run(open, eng::SleepMode::On, tones, 64 * 300, {64}, interp_test::rigImageBuilder());
+  CHECK(dry.stats.asleepBlocks == 0);
 }

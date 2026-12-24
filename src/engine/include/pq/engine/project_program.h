@@ -92,7 +92,9 @@
 // (ProcessContext::dormant: every sleepable region asleep — its reverbs' and delays' tails done —, its outputs
 // silent, nothing else in it keeping state). Every run marks the buses the unit produces silent or not from its
 // image's outSilent report, and each image gets its input buses' flags as ProcessContext::inSilent. quiet() is false
-// while any unit reported a tail in progress (tailsDone false).
+// while any unit reported a tail in progress (tailsDone false). CP.7: a bus such a unit hears only through gains that rest on
+// 0 (a Return whose sends are all down; ProcessContext::inClosed) may sound meanwhile, and in the blocks it is skipped the
+// unit's LFOs go on (ProgramImage::advanceIdle).
 // M4 review L1: the linked params are compared only in blocks after a project param may have changed (a write through
 // projectParams(), an adopted larger block, or a BlockHook whose paramWrites counter moved): a silent project with
 // no param activity costs one compare of a generation per unit instead of one per link.

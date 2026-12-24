@@ -318,3 +318,12 @@ KernelFn findTableKernel(Atom a, uint32_t lanes, uint32_t m) noexcept {
 }
 
 }  // namespace pq::dsp::detail
+
+namespace pq::dsp {
+
+uint32_t phaseIncrement(const PhasorState& state, float hz) noexcept {  // RT-safe
+  using detail::S1;
+  return static_cast<uint32_t>(_mm_cvtsi128_si32(detail::PhasorK<false>::increment<S1>(S1::set(hz), state)));
+}
+
+}  // namespace pq::dsp

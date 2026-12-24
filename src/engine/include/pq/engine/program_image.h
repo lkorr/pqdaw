@@ -179,9 +179,14 @@ struct ProcessContext {
   // Out: per global out slot (io().globalOut), set by process() to 1 when the slot's data of this block is exactly ±0.
   uint8_t* outSilent = nullptr;
   // Written by process() (false when it refused the block):
-  bool tailsDone = false;  // every sleepable region of the image is asleep: no tail is in progress
-  bool dormant = false;    // tailsDone, every global out silent, no voice group ran and nothing else in the image keeps
-                           // state: the next block, with silent inputs and the same params, would change nothing
+  bool tailsDone = false;  // every sleepable region of the image is asleep, or would be but for a display or the voices that
+                           // read its phases (CP.7): no tail is in progress
+  bool dormant = false;    // every sleepable region asleep, every global out silent, no voice group ran and nothing else in
+                           // the image keeps state: the next block, with silent inputs and the same params, would change
+                           // nothing but the phases ProgramImage::advanceIdle moves on
+  // CP.7: per global in slot, written when `dormant` is: 1 = nothing of the slot is heard while the params stay what they are
+  // (every gain that reads it rests on 0: a send turned all the way down), so it need not be silent. Null: not asked.
+  uint8_t* inClosed = nullptr;
 };
 
 // T1.x-silence (SPEC §7.7): what an image does with its schedule's sleep plan (pq/graph/schedule.h "Sleep plan";
@@ -271,6 +276,10 @@ public:
   // audio thread): the image drops whatever it derived from the old state (sleep marks, a delay's scan positions) and
   // runs its next block as a fresh image runs its first. RT-safe.
   virtual void stateReset() noexcept {}
+  // CP.7: whether time passes in the image although it is dormant (a free-running LFO), and the call a caller who does not run
+  // it then makes for every block it skips: afterwards its phases are exactly where running it would have left them. RT-safe.
+  virtual bool movesIdle() const noexcept { return false; }
+  virtual void advanceIdle(uint32_t /*frames*/) noexcept {}
   // T4.5 (pq/engine/inspect.h): binds the image's probes (Schedule::probes, by id) to their taps and the image to a
   // cost meter. Not RT-safe: call before the image is published (the bound taps and meter must outlive it). False:
   // the image cannot be inspected (nothing is bound).

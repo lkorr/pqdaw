@@ -724,6 +724,9 @@ uint32_t silenceTail(Atom a, const StateInit& init) noexcept;  // RT-safe
 bool hasDecayState(Atom a) noexcept;
 bool decayStateSmall(Atom a, const void* state, float eps, bool historySmall = false) noexcept;
 bool decayStateFlush(Atom a, void* state) noexcept;
+// CP.7: phasor, sine_hz: what the phase of lane 0 (PhasorState::phase, 2^32 = one cycle) grows by per frame at `hz`, exactly
+// as the kernel and the generated code step it. n frames at one rate add n times that, modulo 2^32. RT-safe.
+uint32_t phaseIncrement(const PhasorState& state, float hz) noexcept;
 // AU.dsp (RB-DY H4): an atom whose state CONVERGES on a constant input rather than decaying to 0 (follow: y → x). In
 // float a one-pole stops moving at a fixed point (x itself, or an ulp-bound step short of it: the step (x − y)·(1 − r)
 // rounds away; with a slow release that is up to ~0.5 dB short of a 70 dB target), so the host does not compare y with

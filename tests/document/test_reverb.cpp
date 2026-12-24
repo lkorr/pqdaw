@@ -294,7 +294,7 @@ TEST_CASE("FD.6 Reverb: the loop runs on run-time bounds, whatever drives Size a
   CHECK(subs.front() == kAsked);
 }
 
-TEST_CASE("FD.6 Reverb: in silence everything sleeps but the Mod LFO, which has a region of its own") {
+TEST_CASE("FD.6 Reverb: in silence everything sleeps, the Mod LFO in a region and a segment of its own (CP.7)") {
   // On an audio track and behind an instrument on a MIDI track (there the LFO is in an earlier stage anyway).
   for (const TrackKind kind : {TrackKind::Audio, TrackKind::Midi})
     for (const ReverbPreset preset : kPresets) {
@@ -321,6 +321,7 @@ TEST_CASE("FD.6 Reverb: in silence everything sleeps but the Mod LFO, which has 
       uint32_t reverbLoops = 0, lfoRegions = 0;
       for (uint32_t u = 0; u < compiler.numUnits(); ++u) {
         const pq::graph::Schedule& s = *compiler.unit(u).schedule;
+        CHECK(s.sleep.dormantCapable);
         for (size_t r = 0; r < s.regions.size(); ++r) {
           const pq::graph::Region& reg = s.regions[r];
           const bool sleeps = r < s.sleep.regions.size() && s.sleep.regions[r].segment != pq::graph::kNone;
@@ -338,7 +339,12 @@ TEST_CASE("FD.6 Reverb: in silence everything sleeps but the Mod LFO, which has 
           }
           if (reg.poly == pq::graph::Poly::Global && phasors > 0 && reg.kind == pq::graph::RegionKind::Block) {
             ++lfoRegions;
-            CHECK_FALSE(sleeps);  // a phasor's state moves in silence
+            // CP.7: a phasor's state moves in silence, but the host knows where to: it sleeps while the loop does.
+            REQUIRE(sleeps);
+            const pq::graph::SleepSegment& g = s.sleep.segments[s.sleep.regions[r].segment];
+            CHECK(g.numSources == 0);
+            CHECK(g.readBy != 0);
+            CHECK_FALSE(g.voices);
           }
         }
       }

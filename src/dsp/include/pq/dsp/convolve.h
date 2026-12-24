@@ -198,6 +198,9 @@ struct ConvBlockCache {
   const void* owner = nullptr;               // who ran it (its atom's state: in a feedback loop many calls a block)
   const void* reader = nullptr;              // the last other caller, and how far it has read
   uint32_t written = 0, read = 0, tail = 0;
+  // CP.7: frames of silence put into the slot's engines since the last sound; until the first one nothing is in them, and an
+  // atom that starts (a new image's, a loaded song's) need not run a tail of silence before it may sleep.
+  uint64_t quiet = uint64_t{1} << 62;
   float out[2][kFrames];
 };
 

@@ -73,6 +73,10 @@ struct ProjectProgram::Packet : RtHeapObject {
   // Silence (T1.x-silence): ProcessContext::inSilent / outSilent and the buses behind them.
   Table<const BusStore*> inStoreOf{rtHeap()};             // per global in slot (null: reads zeros)
   Table<uint8_t> inSilent{rtHeap()}, outSilent{rtHeap()};  // per global in / out slot
+  // CP.7: ProcessContext::inClosed; and, while the unit is dormant, per inStores entry whether every slot that reads it is
+  // closed: such a bus may sound (a track whose send is down) and the unit stays idle.
+  Table<uint8_t> inClosed{rtHeap()}, storeClosed{rtHeap()};
+  bool movesIdle = false;                                 // ProgramImage::movesIdle
   Table<BusStore*> outStores{rtHeap()};                   // the distinct buses it produces
   Table<uint32_t> outStoreOf{rtHeap()};                   // per global out slot: index into outStores, or kNone
   Table<uint8_t> outStoreSilent{rtHeap()};                // scratch, per outStores entry
@@ -613,6 +617,8 @@ Result<std::unique_ptr<ProjectProgram::Packet>> ProjectProgram::makePacket(
   p->inLine.assign(p->inPtrs.size(), nullptr);
   p->compSlots.assign(p->inPtrs.size(), 0u);
   p->inSilent.assign(ui.in.size(), 0);
+  p->inClosed.assign(ui.in.size(), 0);
+  p->storeClosed.assign(p->inStores.size(), 0);
   p->storeLine.assign(p->inStores.size(), nullptr);
   p->outSilent.assign(ui.out.size(), 0);
   for (const BusRef& r : ui.out) {
@@ -662,6 +668,7 @@ Result<std::unique_ptr<ProjectProgram::Packet>> ProjectProgram::makePacket(
     }
   }
   p->image = std::move(ui.image);
+  p->movesIdle = p->image->movesIdle();
   return p;
 }
 
@@ -2188,11 +2195,10 @@ bool ProjectProgram::runUnit(Unit& U, const Slot& s, uint32_t frames, int64_t ti
     // every sleepable region asleep, nothing else keeping state, outputs silent).
     // (BR22.F: a display began to look: one block runs, so that its tap gets the values there are.)
     bool quiet = old == nullptr && !liveInput && !viewArrived_ && (!U.voices || (U.voices->liveVoices() == 0 && U.eventBuf.list().count == 0));
-    if (ce != nullptr) {
-      for (size_t k = 0; k < p->inStores.size(); ++k) quiet = quiet && silentVia(p->inStores[k], p->storeLine[k]);
-    } else {
-      for (const BusStore* b : p->inStores) quiet = quiet && b->silent;
-    }
+    // (CP.7: a dormant unit does not hear a bus whose every gain rests on 0; a param that opens one ends `quiet` below.)
+    const uint8_t* deaf = U.dormant ? p->storeClosed.data() : nullptr;
+    for (size_t k = 0; k < p->inStores.size() && quiet; ++k)
+      quiet = (ce != nullptr ? silentVia(p->inStores[k], p->storeLine[k]) : p->inStores[k]->silent) || (deaf != nullptr && deaf[k] != 0);
     for (uint32_t k : p->clipSlots) quiet = quiet && clipSilent(k);  // T5.4: no audio from its clips (T6.2b: delayed)
     quiet = quiet && !p->paramsMoved && !curvesMoved;
     U.quietBlocks = quiet ? U.quietBlocks + 1 : 0;
@@ -2204,6 +2210,7 @@ bool ProjectProgram::runUnit(Unit& U, const Slot& s, uint32_t frames, int64_t ti
         U.idle = true;
       }
       if (U.voices) U.voices->advanceIdle(frames);
+      if (p->movesIdle) p->image->advanceIdle(frames);  // CP.7: its LFOs go on
       for (TapRing* t : p->signalTaps) t->hold(frames);  // BR.C, BR22.F: what stands there (nothing when unwatched)
       ++U.stats.idleBlocks;
       return false;
@@ -2262,6 +2269,7 @@ bool ProjectProgram::runUnit(Unit& U, const Slot& s, uint32_t frames, int64_t ti
   ctx.viewArrived = viewArrived_;  // BR22.F
   ctx.inSilent = p->inSilent.data();
   ctx.outSilent = p->outSilent.data();
+  ctx.inClosed = p->inClosed.data();
   ctx.in = ce != nullptr ? p->inLive.data() : p->inPtrs.data();
   ctx.numIn = static_cast<uint32_t>(p->inPtrs.size());
   ctx.out = p->outPtrs.data();
@@ -2301,6 +2309,7 @@ bool ProjectProgram::runUnit(Unit& U, const Slot& s, uint32_t frames, int64_t ti
     fctx.paramsUnchanged = false;
     fctx.inSilent = nullptr;
     fctx.outSilent = nullptr;
+    fctx.inClosed = nullptr;
     fctx.pluginCache = false;
     fctx.pluginTwin = true;  // VP.4: its plugin calls get the new image's output of this block (Q?-VP-f)
     if (U.voices) {
@@ -2317,6 +2326,12 @@ bool ProjectProgram::runUnit(Unit& U, const Slot& s, uint32_t frames, int64_t ti
   // the faded bus is old + g·(new − old)).
   U.dormant = old == nullptr && ctx.dormant;
   U.tailsDone = old == nullptr && ctx.tailsDone;
+  if (U.dormant)  // CP.7 (as it falls asleep: it is not run again before something wakes it)
+    for (size_t k = 0; k < p->inStores.size(); ++k) {
+      bool all = true;
+      for (size_t i = 0; i < p->inStoreOf.size() && all; ++i) all = p->inStoreOf[i] != p->inStores[k] || p->inClosed[i] != 0;
+      p->storeClosed[k] = all ? 1 : 0;
+    }
   for (uint8_t& z : p->outStoreSilent) z = old == nullptr ? 1 : 0;
   for (size_t k = 0; k < p->outStoreOf.size(); ++k)
     if (p->outStoreOf[k] != graph::kNone && p->outSilent[k] == 0) p->outStoreSilent[p->outStoreOf[k]] = 0;

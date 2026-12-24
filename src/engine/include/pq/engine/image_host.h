@@ -60,7 +60,11 @@
 //                it or zero its fill buffers instead (fillRegion), one branch per region per block. ε = kSleepEpsilon
 //                (2^-30, −180 dBFS on the state, so ≤ −120 dBFS at the output through 60 dB of gain): the tail cut a
 //                decaying (feedback) segment gets; a feed-forward one ends exactly.
-//                After the last stage: ProcessContext::outSilent / tailsDone / dormant.
+//                CP.7: a source heard only through gains that rest on 0 (a send turned all the way down) need not be silent:
+//                gain and gain_add let nothing of it through (closed(); a param change wakes the segment). A phasor of a
+//                sleeping segment (SleepStateKind::Phase) moves on by its step a frame, as if it ran; one that voices, a watched
+//                display or a segment of a later stage reads (SleepSegment::voices, liveWatch, readBy) runs while those do.
+//                After the last stage: ProcessContext::outSilent / tailsDone / dormant / inClosed.
 //
 //   inspection   (T4.5, pq/engine/inspect.h) probes: after each voice group of a probed voice value's stage and after
 //                the last stage for global values, the bound probes' values are copied into their TapRing / ProbeLevel
@@ -77,6 +81,7 @@
 #include <functional>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "pq/core/aligned_buffer.h"
@@ -92,6 +97,9 @@
 
 namespace pq {
 class TapRing;  // pq/core/tap_ring.h
+namespace dsp {
+struct GainState;  // pq/dsp/atom_state.h
+}
 }
 
 namespace pq::engine::host {
@@ -296,6 +304,9 @@ public:
   const SleepStats& sleepStats() const noexcept { return sleepStats_; }
   // MX.19 (ProgramImage::stateReset): forget what the sleep plan and the param pass knew of the state. RT-safe.
   void stateReset() noexcept;
+  // CP.7 (ProgramImage::movesIdle / advanceIdle): `frames` pass without the image being run, dormant: its phases go on.
+  bool movesIdle() const noexcept { return hasPhases_; }
+  void advanceIdle(uint32_t frames) noexcept;  // RT-safe
   void countLoopSubBlocks(uint64_t subBlocks, uint64_t queries) noexcept {  // RT-safe: FD.1b (the interpreter)
     sleepStats_.loopSubBlocks += subBlocks;
     sleepStats_.loopBoundQueries += queries;
@@ -422,6 +433,13 @@ private:
     uint32_t inSlot = graph::kNone;  // a global root input: its io().globalIn slot (ProcessContext::inSilent)
     uint32_t perFrame = 1;           // floats per frame: lanes · its oversample factor (0: an 8-float pattern)
     uint64_t watch = 0;              // AQ.8 (schedule.h "Displays"): 0, or it counts only while one of these is watched
+    uint32_t firstGate = 0, numGates = 0;  // CP.7: into gates_: the segment hears `ext` only through these (0: otherwise)
+    bool voiceSum = false;           // CP.7: `buf` is a voice reducer's: 0 in a block without voices
+  };
+  // CP.7: a global in slot that only gains read (ProcessContext::inClosed), and those gains.
+  struct GatedIn {
+    uint32_t slot = 0;
+    uint32_t firstGate = 0, numGates = 0;
   };
   struct SegParam {
     uint32_t slot = 0;
@@ -443,11 +461,21 @@ private:
     bool flushing = false;           // a flush in progress: the reach is ±0 up to cleanTo
     uint32_t lo = 0, hi = 0, cleanTo = 0;
     uint64_t watch = 0;              // AQ.8: as SegSource::watch
+    const float* rate = nullptr;     // CP.7, Phase: the phasor's hz (still what it was in the last block that ran it)
+    uint32_t inc = 0;                // … and its phase's step a frame, taken when the segment falls asleep
   };
   struct SegRun {
     uint32_t stage = 0;
     uint32_t firstSource = 0, numSources = 0, firstState = 0, numStates = 0, firstParam = 0, numParams = 0;
     bool asleep = false;
+    bool rests = false;              // CP.7: quiescent under silent sources: asleep, or awake only for who reads its phases
+    bool will = false;               // CP.7: sleeps in this block: foreseen (foresee), then decided (decideSleep)
+    bool looked = false;             // CP.7: one of its voice taps is looked at in this block
+    bool moves = false;              // CP.7: others may read what moves in it: it rests only from fully cleared states
+    bool hasPhase = false;           // CP.7: holds a Phase state
+    bool voices = false;             // CP.7: SleepSegment::voices
+    uint32_t readBy = 0;             // CP.7: SleepSegment::readBy
+    uint32_t firstVoiceTap = 0, numVoiceTaps = 0;  // CP.7: into segVoiceTaps_: awake while one is looked at
     bool skip = false;               // asleep and SleepMode::On: the backends skip its regions
     bool converges = false;          // AU.dsp: holds a Converged state
     bool settled = false;            // AU.dsp: its other states were flushed before the block that just ran
@@ -469,6 +497,7 @@ private:
     uint32_t perFrame = 1;           // floats per frame: lanes · its oversample factor (0: an 8-float pattern)
   };
   bool sleepLayout(const graph::Schedule& s, SleepMode mode);
+  void gateLayout(const graph::Schedule& s);  // CP.7: SegSource::firstGate / numGates, gatedIns_
   bool coneLayout(const graph::Schedule& s, SleepMode mode);  // DQ.1a
   struct ConeRun {
     graph::Operand cond;
@@ -480,6 +509,15 @@ private:
     graph::SleepStateKind kind = graph::SleepStateKind::Memory;
   };
   void decideSleep(uint32_t stage, const ProcessContext& ctx, uint32_t frames) noexcept;
+  bool sourcesSilent(const SegRun& g, const ProcessContext& ctx, uint32_t frames, bool early) const noexcept;
+  bool wakingParam(const SegRun& g) const noexcept;
+  bool readMoving(const SegRun& g) const noexcept;
+  void foresee(const ProcessContext& ctx, uint32_t frames) noexcept;
+  void sleepWithReaders(uint32_t first, uint32_t end) noexcept;
+  void movePhases(const SegRun& g, uint32_t frames) noexcept;
+  // CP.7: gates_[first … first + n) let nothing through while their params stay what they are: each has run, is settled and
+  // heads for 0 (pq/dsp/atoms.h, gain: it is then not even read what it multiplies).
+  bool closed(uint32_t first, uint32_t n) const noexcept;
   // AQ.23: a segment's work on its delay lines in one block, in ring frames.
   struct RingWork {
     uint32_t left = 0;  // may still be done, besides twice what the block writes into each line
@@ -576,6 +614,10 @@ private:
   Table<uint32_t> stageSegFirst_{rtHeap()};  // per stage + 1 sentinel: its first segment (segments in stage order)
   Table<OutCopy> outs_{rtHeap()};            // voice stage copies (via StageRun), then the global ones
   uint32_t asleepSegs_ = 0;  // PX.3 (X8): segments of segs_ asleep (decideSleep keeps it; sleepReports reads it)
+  uint32_t restSegs_ = 0;    // CP.7: … and at rest (SegRun::rests)
+  bool hasPhases_ = false;   // CP.7: some segment holds a Phase state
+  bool foresees_ = false;    // CP.7: some segment is read by others (SegRun::readBy) or holds a voice tap
+  bool voicesRun_ = false;   // CP.7: a voice group is occupied in this block
   Table<SegRun> segs_{rtHeap()};
   // DQ.1a voice cones (coneLayout).
   Table<ConeRun> cones_{rtHeap()};
@@ -635,6 +677,9 @@ private:
   Table<uint32_t> regionFillFirst_{rtHeap()};  // per region + 1 sentinel: into fills_
   Table<FillRun> fills_{rtHeap()};
   Table<TapRing*> segTaps_{rtHeap()};  // BR.C: per segment, the analysis taps (signal_tap) of its regions
+  Table<const VoiceTap*> segVoiceTaps_{rtHeap()};  // CP.7: … and its voice taps (of an LFO that no voice runs)
+  Table<const dsp::GainState*> gates_{rtHeap()};   // CP.7 (gateLayout)
+  Table<GatedIn> gatedIns_{rtHeap()};
   float* stateMem_ = nullptr;
   RtHeapArray<float> mem_;                 // buf, aux, state
   uint64_t rejected_ = 0;
@@ -685,6 +730,9 @@ void ImageHost::run(ProcessContext& ctx, GlobalStage&& global, VoiceStage&& voic
   const uint32_t frames = ctx.frames;
   const VoiceTable* vt = voices_;
   bool anyVoice = false;
+  voicesRun_ = false;  // CP.7: what the voice stages below will find, for the segments of the stages before them
+  for (uint32_t gi = 0; gi < groups_ && !voicesRun_; ++gi) voicesRun_ = (vt->groups[gi].laneMask & 0xFFu) != 0;
+  if (foresees_) foresee(ctx, frames);
   if (!voiceTaps_.empty()) tapMasks(vt);
   for (uint32_t k = 0; k < stages_.size(); ++k) {
     const StageRun& st = stages_[k];

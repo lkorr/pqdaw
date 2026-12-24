@@ -21,6 +21,12 @@
 // tails count inner frames): the converters at its edges are Memory atoms whose half-bands decay. Before, whatever ran
 // oversampled never slept, nor did a feedback loop with a part of it inside: a Reverb at 8x cost as much in silence as in
 // sound, and its unit reported no tail, so that the engine's idle gate cut the echoes that came after a gap.
+//
+// CP.7: an op that always runs (a Control region's: params and constants, once per block) is Z by the same rules, and so
+// is the ramp of a value that is 0 whatever the params are. A track nothing plays into gives its first block the constant
+// 0: 0 · Value was a value "computed from params", so whatever had memory behind a VCA there never slept. And an LFO sleeps
+// with what it moves (freePhase), one that only voices read between the notes (SleepSegment::voices): schedule.h "FREE
+// PHASES", "VOICES". A Reverb, a Chorus or an Auto Pan never slept, nor did a track whose filter an LFO moves.
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -160,6 +166,7 @@ private:
     inBase_.assign(n_ + 1, 0);
     ins_.clear();
     std::vector<uint32_t> lastWriter(s_.buffers.size(), kNone);
+    writes_.assign(s_.buffers.size(), 0);
     std::vector<uint32_t> solveAt(n_ + 1, kNone);  // first solve block starting at op i (blocks are in op order)
     for (uint32_t b = 0; b < s_.solves.size(); ++b)
       if (s_.solves[b].firstOp < n_ && solveAt[s_.solves[b].firstOp] == kNone) solveAt[s_.solves[b].firstOp] = b;
@@ -186,8 +193,10 @@ private:
         for (uint32_t u = sb.firstUnknown; u < sb.firstUnknown + sb.numUnknowns && u < s_.unknowns.size(); ++u)
           solverRead(s_.unknowns[u].init);
         for (uint32_t u = sb.firstUnknown; u < sb.firstUnknown + sb.numUnknowns && u < s_.unknowns.size(); ++u)
-          if (s_.unknowns[u].value.kind == Operand::Kind::Buffer && s_.unknowns[u].value.index < lastWriter.size())
+          if (s_.unknowns[u].value.kind == Operand::Kind::Buffer && s_.unknowns[u].value.index < lastWriter.size()) {
             lastWriter[s_.unknowns[u].value.index] = kSolveWrite;
+            ++writes_[s_.unknowns[u].value.index];
+          }
         if (sb.numOps == 0) equationsRead(sb);
       }
       const Op& op = s_.ops[i];
@@ -231,7 +240,9 @@ private:
       }
       for (uint32_t k = 0; k < op.numOut; ++k) {
         const Operand& o = s_.operands[op.firstOperand + op.numIn + k];
-        if (o.kind == Operand::Kind::Buffer && o.index < lastWriter.size()) lastWriter[o.index] = valBase_[i] + k;
+        if (o.kind != Operand::Kind::Buffer || o.index >= lastWriter.size()) continue;
+        lastWriter[o.index] = valBase_[i] + k;
+        ++writes_[o.index];
       }
       for (uint32_t b : solveEndsAt[i]) equationsRead(s_.solves[b]);
     }
@@ -240,6 +251,12 @@ private:
       if (o.poly != Poly::Global || o.value.kind != Operand::Kind::Buffer || o.value.index >= lastWriter.size()) continue;
       const uint32_t w = lastWriter[o.value.index];
       if (w != kNone && w != kSolveWrite) outputRead_[w] = 1;
+    }
+    probed_.assign(nv, 0);
+    for (const ProbeRef& pr : s_.probes) {  // (a probed value has its buffer to itself)
+      if (pr.poly != Poly::Global || pr.value.kind != Operand::Kind::Buffer || pr.value.index >= lastWriter.size()) continue;
+      const uint32_t w = lastWriter[pr.value.index];
+      if (w != kNone && w != kSolveWrite) probed_[w] = 1;
     }
     // The memory write half of each state entry (split z1 / delay pairs share their state).
     writerOf_.assign(s_.state.entries.size(), kNone);
@@ -255,6 +272,10 @@ private:
   // AQ.8: op i only feeds displays (a tap included): the watches it runs for, 0: it always runs.
   uint64_t watchOf(uint32_t i) const noexcept { return i < s_.watchOf.size() ? s_.watchOf[i] : 0; }
   bool isTap(uint32_t i) const noexcept { return s_.ops[i].kind == OpKind::Kernel && isTapSink(s_.ops[i].kernel); }
+  bool isPhase(uint32_t i) const noexcept {
+    return s_.ops[i].kind == OpKind::Kernel && (s_.ops[i].kernel == Atom::Phasor || s_.ops[i].kernel == Atom::SineHz);
+  }
+  bool isRamp(uint32_t i) const noexcept { return s_.ops[i].kind == OpKind::Kernel && s_.ops[i].kernel == Atom::ParamRamp; }
 
   // ---- K: computed from params, constants and their curves only (constant while they are) --------------------------------------
   bool inK(const In& x) const noexcept {
@@ -305,8 +326,8 @@ private:
   bool inZ(const In& x) const noexcept {
     switch (x.kind) {
       // A source is assumed silent — unless it is computed from params only (a coefficient an earlier stage
-      // computed): that is constant, not silent.
-      case InKind::Source: return x.value == kNone || !K_[x.value];
+      // computed): that is constant, not silent (CP.7: but where it is 0 whatever they are).
+      case InKind::Source: return x.value == kNone || !K_[x.value] || Z_[valOp_[x.value]] != 0;
       case InKind::ConstZero: return true;
       case InKind::Value: return Z_[valOp_[x.value]] != 0;
       default: return false;
@@ -315,9 +336,10 @@ private:
   bool eligible(uint32_t i) const noexcept {
     if (!global(i)) return false;
     const Region& reg = s_.regions[regionOf_[i]];
-    if (reg.kind == RegionKind::Control || reg.numSolves > 0) return false;
+    if (reg.numSolves > 0) return false;
     const Op& op = s_.ops[i];
     if (op.kind == OpKind::Reduce || op.kind == OpKind::Plugin) return false;
+    if (isRamp(i)) return true;  // CP.7 (rule(): only of a value that is always 0)
     if (op.kind == OpKind::Kernel && dsp::kernelInfo(op.kernel).stateSize != 0) return cand_[regionOf_[i]] != 0;
     return true;
   }
@@ -326,6 +348,9 @@ private:
     if (op.kind == OpKind::Broadcast || op.kind == OpKind::Send) return op.numIn >= 1 && inZ(in(i, 0));
     if (op.kind != OpKind::Kernel) return false;
     if (equalK(i)) return true;
+    // CP.7: at rest on 0 from its first block on (it starts at its source, and what is transferred is a ramp of the same
+    // expression). Of any other source it may still be moving when the source is silent.
+    if (isRamp(i)) return op.numIn >= 1 && inK(in(i, 0)) && inZ(in(i, 0));
     const dsp::SilenceInfo si = dsp::silenceInfo(op.kernel);
     const uint32_t mask = op.numIn >= 32 ? si.inputs : si.inputs & ((1u << op.numIn) - 1u);
     switch (si.rule) {
@@ -514,6 +539,7 @@ private:
   bool relied(uint32_t i, uint32_t k) const noexcept {
     const Op& op = s_.ops[i];
     if (isTap(i)) return in(i, k).kind == InKind::Value || in(i, k).kind == InKind::Source;
+    if (isPhase(i)) return k == 1 && freePhase(i);  // CP.7: its reset
     if (!Z_[i] && !C_[i]) return false;
     if (op.kind == OpKind::Broadcast || op.kind == OpKind::Send) return k == 0;
     if (op.kind != OpKind::Kernel) return false;
@@ -566,9 +592,24 @@ private:
   }
 
   // ---- which ops keep their state under H -------------------------------------------------------------------------
+  // CP.7: a free-running phase the host can move on while its region sleeps: its reset is Z, its rate K and still where it
+  // was computed when the host looks (a param, a constant, or a pattern nothing else is ever written over: what memo regions
+  // rely on, schedule.h "5. Buffers"). A display's own pauses while nobody looks, as it always did.
+  bool freePhase(uint32_t i) const noexcept {
+    const Op& op = s_.ops[i];
+    if (!isPhase(i) || op.lanes != 1 || op.numIn < 2 || op.state == kNone || !global(i) || watchOf(i) != 0) return false;
+    if (!inK(in(i, 0)) || !inZ(in(i, 1))) return false;
+    const Operand& hz = s_.operands[op.firstOperand];
+    if (hz.kind == Operand::Kind::Buffer) return s_.buffers[hz.index].cls == Buffer::Class::Pattern && writes_[hz.index] == 1;
+    return hz.kind == Operand::Kind::Param || hz.kind == Operand::Kind::Const;
+  }
   // How op i's state behaves under H, or false when it does not keep it (the region cannot sleep).
   bool stateKind(uint32_t i, SleepStateKind& kind) const noexcept {
     const Op& op = s_.ops[i];
+    if (freePhase(i)) {
+      kind = SleepStateKind::Phase;
+      return true;
+    }
     const dsp::SilenceInfo si = dsp::silenceInfo(op.kernel);
     if (si.rule == SilenceRule::Memory && Z_[i]) {
       kind = isDelayAtom(op.kernel)         ? SleepStateKind::Delay
@@ -601,10 +642,12 @@ private:
             if (x.kind != InKind::Value) continue;
             const uint32_t from = valOp_[x.value];
             if (!Z_[from] && (regionOf_[from] == kNone || !cand_[regionOf_[from]])) return false;
+            if (moving(x.value) && regionOf_[from] != regionOf_[i]) return false;  // CP.7: an LFO's that could sleep
           }
           return true;
         }
         if (dsp::kernelInfo(op.kernel).stateSize == 0) return true;
+        if (op.kernel == Atom::VoiceTap) return true;  // CP.7: a display: the host keeps it awake while somebody looks
         SleepStateKind k{};
         return stateKind(i, k);
       }
@@ -626,12 +669,23 @@ private:
     const uint32_t q = regionOf_[op];
     return q != kNone && cand_[q] && find(q) == find(r);
   }
-  // Value v of region r is read outside r's segment by something that always runs (a display that does: liveWatch).
+  // Value v of region r is read outside r's segment by something that may run while r sleeps (a display that does:
+  // liveWatch; CP.7: not Z, sleepsWith) or, moving, by a probe (which reads 0 of a sleeping region).
   bool readOutside(uint32_t v, uint32_t r) noexcept {
-    if (outputRead_[v]) return true;
+    const uint32_t op = valOp_[v];
+    if (outputRead_[v] || (probed_[v] && moving(v))) return true;
     for (const uint32_t q : readers_[v])
-      if (watchOf(q) == 0 && !sameSegment(q, r)) return true;
+      if (watchOf(q) == 0 && !sameSegment(q, r) && (Z_[op] || !sleepsWith(q, op))) return true;
     return false;
+  }
+  // CP.7: value v moves although every source is silent: an LFO's. Who reads it does not join its segment (unite()): the
+  // parts of a unit that share an LFO go on sleeping each on its own, and it runs while one of them does.
+  bool moving(uint32_t v) const noexcept { return !Z_[valOp_[v]] && !C_[valOp_[v]] && !K_[v]; }
+  // CP.7: reader q of an op's value sleeps or does not run at all whenever the op's segment may: a voice stage's, a sleepable
+  // region's of this stage or a later one (the host looks: SleepSegment::voices, readBy).
+  bool sleepsWith(uint32_t q, uint32_t op) const noexcept {
+    if (!global(q)) return regionOf_[q] != kNone;
+    return stageOf_[q] >= stageOf_[op] && cand_[regionOf_[q]];
   }
   // Values of the same stage a candidate relies on through ops that always run: back to candidates (joined).
   // Ops already visited in the current walk generation (newWalk() starts one).
@@ -722,7 +776,7 @@ private:
           if (x.kind != InKind::Value) continue;
           const uint32_t rj = regionOf_[valOp_[x.value]];
           if (rj != kNone && cand_[rj]) {
-            join(r, rj);
+            if (!moving(x.value)) join(r, rj);  // (CP.7)
           } else if (relied(i, k)) {
             walk(r, x.value);
           }
@@ -846,6 +900,12 @@ private:
           bool holds = op.kind == OpKind::Send ||
                        (op.kind == OpKind::Kernel && (dsp::kernelInfo(op.kernel).stateSize != 0 || (isTap(i) && op.resource != kNone)));
           for (uint32_t o = 0; o < op.numOut && !holds; ++o) holds = readOutside(valBase_[i] + o, r);
+          for (uint32_t o = 0; o < op.numOut && !Z_[i]; ++o)  // CP.7
+            for (const uint32_t q : readers_[valBase_[i] + o]) {
+              if (watchOf(q) != 0) continue;
+              if (!global(q)) seg.voices = true;
+              else if (!sameSegment(q, r)) seg.readBy |= uint32_t{1} << (segOfRoot[find(regionOf_[q])] & 31u);
+            }
           for (uint32_t k = 0; k < op.numIn && holds && watch == 0; ++k)
             if (relied(i, k)) sourcesOf(in(i, k), once, [&](const In& x) { addSource(x, 0); }, [] {});
           if (op.kind != OpKind::Kernel) continue;
@@ -855,7 +915,7 @@ private:
           SleepStateKind kind{};
           if (!stateKind(i, kind)) continue;  // (a display's: it moves on its own, or on a live value: liveWatch below)
           const dsp::SilenceInfo si = dsp::silenceInfo(op.kernel);
-          if (kind == SleepStateKind::Settled) addParams(in(i, 0), watch, false);
+          if (kind == SleepStateKind::Settled || kind == SleepStateKind::Phase) addParams(in(i, 0), watch, false);
           if (kind == SleepStateKind::Smoother)
             for (uint32_t k = 0; k < op.numIn && k < 32; ++k) {
               if ((si.settle >> k) & 1u) addParams(in(i, k), watch, false);
@@ -866,7 +926,7 @@ private:
           const uint32_t tail = dsp::silenceTail(op.kernel, s_.state.entries[op.state].init);
           auto it = std::find_if(states.begin(), states.end(), [&](const SleepState& x) { return x.entry == op.state; });
           if (it == states.end()) {
-            states.push_back({op.state, kind, tail, watch});
+            states.push_back({op.state, kind, tail, i, watch});
           } else {  // (the halves of a split pair)
             it->tail = std::max(it->tail, tail);
             it->watch = it->watch != 0 && watch != 0 ? it->watch | watch : 0;
@@ -922,7 +982,7 @@ private:
         const Region& reg = s_.regions[r];
         std::vector<uint32_t> fills;
         for (uint32_t i = reg.firstOp; i < reg.firstOp + reg.numOps; ++i)
-          for (uint32_t o = 0; o < s_.ops[i].numOut; ++o) {
+          for (uint32_t o = 0; o < s_.ops[i].numOut && Z_[i]; ++o) {  // (CP.7: nothing reads another while it sleeps)
             const uint32_t v = valBase_[i] + o;
             bool outside = outputRead_[v] != 0;
             for (uint32_t q : readers_[v]) outside = outside || !sameSegment(q, r);
@@ -977,7 +1037,8 @@ private:
   std::vector<uint8_t> global_;     // per region: in a global stage
   std::vector<uint32_t> valBase_, valOp_;
   std::vector<std::vector<uint32_t>> readers_;
-  std::vector<uint8_t> outputRead_;
+  std::vector<uint8_t> outputRead_, probed_;
+  std::vector<uint32_t> writes_;    // per buffer: how many ops write it
   std::vector<uint32_t> inBase_;
   std::vector<In> ins_;
   std::vector<uint32_t> writerOf_;  // per state entry: its write-half op

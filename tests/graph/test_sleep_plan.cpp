@@ -100,7 +100,7 @@ patch Echo {
 
 TEST_CASE("sleep plan: generators and offsets keep a region awake (T1.x-silence)") {
   {
-    Compiled c;  // an LFO inside the region: the phasor's state moves on its own
+    Compiled c;  // an LFO beside the signal: its phase moves on its own
     compile(c, R"(
 patch Trem {
   in    x : audio
@@ -108,9 +108,9 @@ patch Trem {
   y = x * (0.5 + 0.5 * sine(phasor(5Hz)))
 }
 )");
-    // FD.6 (schedule.h "Order", free-running items): the LFO has a region of its own, which never sleeps (so the image
-    // is never dormant); the multiply that reads the input is the other region, and that one sleeps. Before FD.6 they
-    // shared a region and nothing slept (the check here was `sleepingRegions == 0`).
+    // FD.6 (schedule.h "Order", free-running items): the LFO has a region of its own; the multiply that reads the input is
+    // the other region, and that one sleeps. CP.7: the LFO sleeps while the multiply does (the host moves its phase on), in
+    // a segment of its own: what else it moved would not have to be silent for the multiply to sleep.
     const Schedule& s = c.sched;
     uint32_t lfo = kNone, rest = kNone;
     for (uint32_t r = 0; r < s.regions.size(); ++r) {
@@ -123,10 +123,18 @@ patch Trem {
     REQUIRE(lfo != kNone);
     REQUIRE(rest != kNone);
     CHECK(lfo < rest);
-    CHECK(s.sleep.regions[lfo].segment == kNone);
-    CHECK(s.sleep.regions[rest].segment != kNone);
-    CHECK(sleepingRegions(c.sched) == 1);
-    CHECK_FALSE(c.sched.sleep.dormantCapable);
+    REQUIRE(s.sleep.segments.size() == 2);
+    REQUIRE(s.sleep.regions[lfo].segment != kNone);
+    REQUIRE(s.sleep.regions[rest].segment != kNone);
+    CHECK(s.sleep.regions[lfo].segment != s.sleep.regions[rest].segment);
+    const SleepSegment& own = s.sleep.segments[s.sleep.regions[lfo].segment];
+    CHECK(own.numSources == 0);
+    CHECK(own.readBy == 1u << s.sleep.regions[rest].segment);
+    CHECK_FALSE(own.voices);
+    CHECK(kinds(s, own) == std::vector<SleepStateKind>{SleepStateKind::Phase});
+    CHECK(s.sleep.segments[s.sleep.regions[rest].segment].numSources == 1);
+    CHECK(s.sleep.segments[s.sleep.regions[rest].segment].readBy == 0);
+    CHECK(c.sched.sleep.dormantCapable);
   }
   {
     Compiled c;  // FD.6: a patch of generators only has no signal to wait for: one region, as before, awake
@@ -400,9 +408,16 @@ patch P {
       const Schedule& s = c.sched;
       REQUIRE(!s.sleep.segments.empty());
       REQUIRE(s.sleep.sourceWatch.size() == s.sleep.sources.size());
-      uint32_t always = 0, shown = 0;
+      uint32_t always = 0, shown = 0, phases = 0;
       uint64_t live = 0;
       for (const SleepSegment& g : s.sleep.segments) {
+        if (kinds(s, g) == std::vector<SleepStateKind>{SleepStateKind::Phase}) {  // CP.7: the LFO's own: it waits for its readers
+          ++phases;
+          CHECK(g.numSources == 0);
+          CHECK(g.readBy != 0);
+          live |= g.liveWatch;
+          continue;
+        }
         for (uint32_t k = g.firstSource; k < g.firstSource + g.numSources; ++k) {
           CHECK(s.sleep.sources[k].kind == Operand::Kind::Buffer);
           always += s.sleep.sourceWatch[k] == 0 ? 1u : 0u;
@@ -410,7 +425,8 @@ patch P {
         }
         live |= g.liveWatch;
       }
-      CHECK(always == s.sleep.segments.size());  // each: the sum alone
+      CHECK(phases == 1);
+      CHECK(always == s.sleep.segments.size() - phases);  // each: the sum alone
       // The ring shows the LFO however silent the sum is: while it is looked at the LFO keeps the segment awake (a source
       // when it is an earlier stage's, as here; a live value of the segment's own stage: liveWatch).
       CAPTURE(live);
@@ -493,6 +509,114 @@ patch Swept {
     }
     CHECK(loops == 1);
     CHECK(live == 1);
+  }
+}
+
+TEST_CASE("sleep plan (CP.7): what a constant 0 is scaled to is silence: nothing behind it stays awake, and no param of it wakes it") {
+  Compiled c;  // a track nothing plays into: a VCA, then something with memory
+  compile(c, R"(
+patch Unfed {
+  param v = 0.7 [0..2]
+  param on = 1 [0..1]
+  param fc = 1000 [20..20000]
+  out   y : audio
+  x = 0 * v
+  s = select(on > 0.5, x, x * 0.5)
+  y = svf(s, fc, 1) + z1(x)
+}
+)");
+  const Schedule& s = c.sched;
+  REQUIRE(s.sleep.segments.size() == 1);
+  CHECK(s.sleep.dormantCapable);
+  const SleepSegment& g = s.sleep.segments[0];
+  CHECK(g.numSources == 0);
+  CHECK(kinds(s, g) == std::vector<SleepStateKind>{SleepStateKind::Memory, SleepStateKind::Decay});
+
+  Compiled r;  // added to a signal: through the ramp the block reads it by, which rests on 0
+  compile(r, R"(
+patch Mix {
+  in    x : audio
+  param v = 0.7 [0..2]
+  param fc = 1000 [20..20000]
+  out   y : audio
+  y = svf(x + 0 * v, fc, 1)
+}
+)");
+  REQUIRE(r.sched.sleep.segments.size() == 1);
+  CHECK(r.sched.sleep.dormantCapable);
+  CHECK(r.sched.sleep.segments[0].numSources == 1);  // x alone
+
+  Compiled k;  // not 0: a constant offset keeps what remembers it awake, as ever
+  compile(k, R"(
+patch Offset {
+  param v = 0.7 [0..2]
+  param fc = 1000 [20..20000]
+  out   y : audio
+  y = svf(0.1 * v, fc, 1)
+}
+)");
+  CHECK(k.sched.sleep.segments.empty());
+  CHECK_FALSE(k.sched.sleep.dormantCapable);
+}
+
+TEST_CASE("sleep plan (CP.7): an LFO sleeps unless something reads it that may run while its input is silent") {
+  auto phase = [](const Schedule& s) -> const SleepSegment* {  // the segment that holds the phasor
+    for (const SleepSegment& g : s.sleep.segments)
+      for (uint32_t k = g.firstState; k < g.firstState + g.numStates; ++k)
+        if (s.sleep.states[k].kind == SleepStateKind::Phase) return &g;
+    return nullptr;
+  };
+  {
+    Compiled c;  // voices read it: it runs while one does; its rate's knob is a param of it (its step is a new one)
+    compile(c, R"(
+patch Vibrato {
+  param rate = 5 [0.1..20]
+  out   y : audio
+  lfo = shared(sine(phasor(rate)))
+  y = voice_sum(sine(phasor(voice.hz * (1 + 0.01 * lfo))) * voice.velocity)
+}
+)", true, true);
+    const SleepSegment* g = phase(c.sched);
+    REQUIRE(g != nullptr);
+    CHECK(g->voices);
+    CHECK(g->readBy == 0);
+    CHECK(g->numParams == 1);
+    CHECK(c.sched.sleep.dormantCapable);
+  }
+  {
+    Compiled c;  // two effects share it, behind the voices: each still sleeps alone, it while both do
+    compile(c, R"(
+patch Two {
+  in    b : audio
+  out   y : audio
+  out   z : audio
+  lfo = sine(phasor(1Hz))
+  x = voice_sum(sine(phasor(voice.hz)) * voice.velocity)
+  y = svf(x, 1000 + 400 * lfo, 0.7, 1)
+  z = svf(b, 1000 + 400 * lfo, 0.7, 1)
+}
+)", true, true);
+    const SleepSegment* g = phase(c.sched);
+    REQUIRE(g != nullptr);
+    CHECK_FALSE(g->voices);
+    uint32_t filters = 0, bits = 0;
+    for (uint32_t k = 0; k < c.sched.sleep.segments.size(); ++k)
+      if (&c.sched.sleep.segments[k] != g) {
+        ++filters, bits |= 1u << k;
+        CHECK(c.sched.sleep.segments[k].numSources == 1);
+      }
+    CHECK(filters == 2);
+    CHECK(g->readBy == bits);
+  }
+  // What it is not: a phase that its input resets or whose rate moves is no longer known without running it, and one that is
+  // heard, or that something with memory of its own follows, runs.
+  for (const char* y : {"x * sine(phasor(5Hz, x > 0.5))", "x * sine(phasor(5 + follow(abs(x), 5ms, 20ms)))", "x + 0.1 * sine(phasor(5Hz))",
+                        "x * z1(sine(phasor(5Hz)))"}) {
+    CAPTURE(std::string(y));
+    Compiled c;
+    compile(c, std::string("patch Not {\n  in  x : audio\n  out y : audio\n  y = ") + y + "\n}\n");
+    CHECK(phase(c.sched) == nullptr);
+    CHECK_FALSE(c.sched.sleep.dormantCapable);
   }
 }
 

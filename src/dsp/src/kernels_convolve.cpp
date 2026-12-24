@@ -71,8 +71,8 @@ void convolveKernel(const KernelArgs& a) noexcept {  // RT-safe
   // nothing to cross, so it ends now (and a swap waiting for it — a unit that slept through it — goes in next sweep).
   if (st.tail != 0 && st.silent >= st.tail && e->fading()) e->skipFade();  // (tail 0: unknown, a reset)
   const bool sound = (kSplL ? a.in[0][0] != 0.0f : anyNonZero(a.in[0], n)) || (kSplR ? a.in[1][0] != 0.0f : anyNonZero(a.in[1], n));
-  if (sound) st.silent = 0;
-  else st.silent += n;
+  cache.quiet = sound ? 0 : cache.quiet + n;
+  st.silent = cache.quiet;
   if constexpr (!kSplL && !kSplR) {
     st.tail = e->run(a.in[0], a.in[1], a.out[0], a.out[1], n, a.in[2], kPosStride);
   } else {

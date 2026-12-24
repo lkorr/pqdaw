@@ -3,6 +3,8 @@
 //   - a unit whose image is dormant is skipped while its buses stay silent (as T3.17-fix2's idle units), bit-exactly:
 //     the same samples as running every unit; within the −120 dBFS tail cut of never sleeping;
 //   - silent buses are marked by their producer's report, so the units reading them sleep too;
+//   - CP.7: a Return whose sends are all down is skipped while the tracks sound, an instrument with an LFO between its
+//     notes; their LFOs are then where running would have brought them;
 //   - the engine's idle gate waits for every tail (M3 review M15a): an echo 400 ms after a short note plays as without
 //     the gate, where the old gate (quiet + 250 ms of silent output) froze it; and the engine still falls asleep once
 //     the last echo has died away.
@@ -216,6 +218,100 @@ TEST_CASE("project silence: dormant units are skipped bit-exactly; silent buses 
   // Quiet (for the engine's gate) only once the last echo and the reverb are below −120 dBFS: well after the notes.
   CHECK(skip.firstQuiet > 48000);
   CHECK(skip.rtViolations == 0);
+}
+
+TEST_CASE("project silence (CP.7): a Return behind a closed send is skipped while the track sounds, an instrument with an LFO between "
+          "its notes; both come back as if they had run") {
+  const char* tracks = R"(
+patch Track {
+  out   out  : audio global mono
+  out   send : audio global mono
+  e = Synth()
+  lfo = shared(sine(phasor(0.7Hz)))
+  out  = e * (0.6 + 0.4 * lfo)
+  send = e * 0.3
+}
+
+patch Return {
+  in    in : audio global mono
+  param open = 0 [0..1]
+  out   out : audio global mono
+  lfo = sine(phasor(0.9Hz))
+  out = Verb(gain(in, open, 2ms)) * (1 + 0.5 * lfo)
+}
+
+patch Master {
+  in    in : audio global mono
+  out   out : audio global mono
+  out = tanh(in)
+}
+)";
+  constexpr uint64_t kBlocks = 9000, kOpen = 1500, kShut = 1700, kGap = 4000, kNote = 7000;
+  struct Result {
+    std::vector<float> out;
+    std::vector<std::vector<uint64_t>> idle;  // per block, per unit
+    uint64_t rtViolations = 0;
+  };
+  auto render = [&](bool idleUnits) {
+    auto proj = makeProject(1, true, tracks);
+    eng::ProjectCompileOptions co = compileOptions(true);
+    co.paramLinks = {{1, "open", 0}};
+    eng::ProjectCompiler compiler(co);
+    auto b = compiler.build(proj->graph);
+    REQUIRE_MESSAGE(b.ok(), (b.ok() ? "" : b.error().message));
+    eng::NoteListSource notes({{0, static_cast<int64_t>(kGap * kBlock), 220.0f, 0.8f, 0.5f},
+                               {static_cast<int64_t>(kNote * kBlock + 21), 48000, 330.0f, 0.8f, 0.5f}});
+    eng::ProjectConfig pc;
+    pc.sampleRate = kSr;
+    pc.maxBlockFrames = kBlock;
+    pc.numOut = 1;
+    pc.idleUnits = idleUnits;
+    pc.eventSources.push_back(notes.source());
+    auto prog = eng::ProjectProgram::create(pc, b.value().layout);
+    REQUIRE(prog.ok());
+    eng::ProjectProgram& program = *prog.value();
+    program.reserveProjectParams(1);
+    program.adoptProjectParams();
+    program.projectParams()[0] = 0.0f;
+    for (uint32_t u = 0; u < b.value().images.size(); ++u) REQUIRE(program.publish(u, std::move(b.value().images[u])).ok());
+    Result r;
+    std::vector<float> l(kBlock);
+    float* outs[1] = {l.data()};
+    for (uint64_t k = 0; k < kBlocks; ++k) {
+      if (k == kOpen || k == kShut) program.projectParams()[0] = k == kOpen ? 0.8f : 0.0f;
+      eng::AudioBlock ab;
+      ab.out = outs;
+      ab.numOut = 1;
+      ab.frames = kBlock;
+      ab.frameTime = static_cast<int64_t>(k * kBlock);
+      r.rtViolations += pq::alloc_trap::countRtViolations([&] {
+        pq::DenormalGuard dg;
+        program.process(ab);
+      });
+      r.out.insert(r.out.end(), l.begin(), l.end());
+      std::vector<uint64_t> idle;
+      for (uint32_t u = 0; u < program.numUnits(); ++u) idle.push_back(program.unitStats(u).idleBlocks);
+      r.idle.push_back(std::move(idle));
+    }
+    return r;
+  };
+  const Result on = render(true), all = render(false);
+  CHECK(on.rtViolations == 0);
+  REQUIRE(on.idle[0].size() == 3);  // the track, the return, the master
+  size_t differs = 0;
+  while (differs < on.out.size() && on.out[differs] == all.out[differs]) ++differs;
+  CHECK(differs == on.out.size());
+  auto slept = [&](uint32_t unit, uint64_t from, uint64_t to) { return on.idle[to - 1][unit] - on.idle[from][unit]; };
+  CHECK(slept(1, 100, kOpen) == kOpen - 101);  // the track sounds, its send is down
+  CHECK(slept(1, kOpen - 1, kShut + 1) == 0);
+  CHECK(slept(1, kGap - 100, kGap) == 99);     // the reverb's tail is over
+  CHECK(slept(0, 0, kGap) == 0);
+  CHECK(slept(0, kNote - 500, kNote) == 499);  // between the notes
+  CHECK(slept(0, kNote - 1, kNote + 100) == 0);
+  float open = 0.0f, shut = 0.0f;
+  for (size_t i = 0; i < on.out.size(); ++i) (i < kGap * kBlock ? open : shut) = std::max(i < kGap * kBlock ? open : shut, std::fabs(on.out[i]));
+  CHECK(open > 0.05f);
+  CHECK(shut > 0.05f);  // the second note is heard
 }
 
 // OP.4: a silent bus is neither scanned nor, once zeros are published for a window that held nothing else, published

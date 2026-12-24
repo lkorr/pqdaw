@@ -512,7 +512,16 @@ struct StateLayout {
 //     every source is silent (an LFO in this stage): awake while one of them is looked at. The host runs one block under
 //     H before a watched segment sleeps, so its taps then hold the values of silence (TapRing::hold). A tap without a
 //     watch (in a Loop region) is waited for like a kept state.
-// Each sleepable region lists the buffers it FILLS while asleep (its values read outside its segment).
+//   - FREE PHASES (CP.7): an LFO is never silent, but where it only moves something silent nobody hears it: a phasor
+//     whose rate is K and whose reset is Z keeps its state in the sense that the host knows it (SleepStateKind::Phase), and
+//     its region sleeps with what it moves. Its values are not Z: read outside the segment (an output, a region that always
+//     runs, a probe) they keep it awake, as before.
+//   - VOICES, LATER STAGES (CP.7): voice stages run only while a voice does, so a value only they read need not be Z: its
+//     segment is awake in every block with a voice (SleepSegment::voices), and an instrument's LFO rests between its notes.
+//     Nor need one that only sleepable regions of a later global stage read (the LFO of a Chorus behind an instrument, before
+//     the voices): its segment sleeps while theirs do (SleepSegment::readBy).
+// Each sleepable region lists the buffers it FILLS while asleep (its Z values read outside its segment; the others are read
+// by nothing then).
 enum class SleepStateKind : uint8_t {
   Memory,    // z1 / rise / fall / change: lane 0's word ≤ ε (then flushed to 0)
   Delay,     // a global delay line: the last `tail` frames written ≤ ε (then flushed)
@@ -524,12 +533,16 @@ enum class SleepStateKind : uint8_t {
   Converged, // AU.dsp, a follower on a C input (dsp::hasConvergeState): y did not move in a block that ran under H from
              // the segment's other states flushed (dsp::convergeStateStill: a fixed point, kept; or decayed to ≤ ε
              // toward 0, set to 0)
+  Phase,     // CP.7, a phasor / sine_hz at a K rate (`op`'s input 0) with a Z reset: nothing to wait for. It moves on
+             // while it sleeps, a known step a frame, which the host adds (dsp::phaseIncrement): exactly the phase it
+             // would have had
 };
 
 struct SleepState {
   uint32_t entry = kNone;  // StateLayout::entries
   SleepStateKind kind = SleepStateKind::Memory;
   uint32_t tail = 0;       // frames of history (dsp::silenceTail)
+  uint32_t op = kNone;     // CP.7, Phase: Schedule::ops index of the phasor (whose input 0 the host reads its rate from)
   uint64_t watch = 0;      // AQ.8 ("Displays"): 0, or checked only while one of these watches is looked at
 };
 
@@ -540,6 +553,9 @@ struct SleepSegment {
   uint32_t firstParam = 0, numParams = 0;    // into SleepPlan::params (param slot indices)
   uint32_t tailFrames = 0;                   // its longest memory (informational: the tail after the last sound)
   bool feedback = false;                     // holds a Loop region (its tail decays rather than ends exactly)
+  bool voices = false;                       // CP.7: voice stages read values of it that are not Z: awake while a voice runs
+  uint32_t readBy = 0;                       // CP.7: bit k mod 32: segment k, of this stage or a later one, reads such
+                                             // values: awake unless every one of those sleeps through the block
   uint64_t liveWatch = 0;                    // AQ.8 ("Displays"): the watches whose displays move while it is silent
 };
 

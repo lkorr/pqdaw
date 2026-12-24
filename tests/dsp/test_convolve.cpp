@@ -393,6 +393,39 @@ TEST_CASE("CV.1 convolve atom: after the engine's tail of silent input the outpu
   CHECK(decayStateSmall(Atom::Convolve, &st2, 0.0f));
 }
 
+TEST_CASE("CP.7 convolve atom: an engine nothing ever sounded in is at rest at once; another atom on it knows what is in it") {
+  pq::EpochReclaimer reclaimer(1);
+  SampleSlot slot;
+  slot.setConvolver(ConvEngine::build(noiseIr(30000, 2, 6)), reclaimer);
+  const uint32_t tail = slot.convolver()->tailFrames();
+  const KernelFn fn = findKernel(Atom::Convolve, 1, 0b100);
+  REQUIRE(fn != nullptr);
+  constexpr uint32_t kB = 256;
+  std::vector<float> xl(kB, 0.0f), xr(kB, 0.0f), yl(kB), yr(kB);
+  const float* ins[3] = {xl.data(), xr.data(), kPos0};
+  float* outs[2] = {yl.data(), yr.data()};
+  ConvolveState a{}, b{};
+  const KernelArgs first{ins, outs, &a, &slot, kB, 3, 2, 0}, second{ins, outs, &b, &slot, kB, 3, 2, 0};
+  fn(first);
+  CHECK(decayStateSmall(Atom::Convolve, &a, 0.0f));
+  xr[7] = 0.25f;
+  fn(first);
+  xr[7] = 0.0f;
+  CHECK_FALSE(decayStateSmall(Atom::Convolve, &a, 0.0f));
+  // A new image's atom takes over while the tail rings: at rest once that is over, no earlier.
+  uint64_t silent = 0;
+  do {
+    fn(second);
+    silent += kB;
+    REQUIRE(silent < 2 * uint64_t{tail});
+  } while (!decayStateSmall(Atom::Convolve, &b, 0.0f));
+  CHECK(silent >= tail);
+  CHECK(silent < tail + kB);
+  fn(second);
+  CHECK(peakOf(yl) == 0.0);
+  CHECK(peakOf(yr) == 0.0);
+}
+
 TEST_CASE("CV.1 convolve prep: trim, length, reverse, stretch, resampling, decay, normalisation") {
   const double fs = 48000.0;
   std::vector<float> ramp(1000);

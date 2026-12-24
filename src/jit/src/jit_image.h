@@ -130,6 +130,8 @@ public:
   uint64_t rejectedBlocks() const noexcept override { return host_.rejectedBlocks(); }
   const engine::SleepStats* sleepStats() const noexcept override { return &host_.sleepStats(); }
   void stateReset() noexcept override { host_.stateReset(); }  // MX.19, RT-safe
+  bool movesIdle() const noexcept override { return host_.movesIdle(); }  // CP.7, RT-safe
+  void advanceIdle(uint32_t frames) noexcept override { host_.advanceIdle(frames); }  // CP.7, RT-safe
   bool curvesMoved() const noexcept override { return host_.curvesMoved(); }  // RT-safe
   bool bindInspect(const engine::InspectBinding& b) override { return host_.bindInspect(b); }
   const engine::CostMeter* boundMeter() const noexcept override { return host_.boundMeter(); }

@@ -14,7 +14,7 @@
 //   stability  60 s of full-scale noise at Decay 30 s (the maximum): finite and below the Guard's bound (slow)
 //   mono       L + R of the tail does not cancel
 //   silence    nothing in, exactly nothing out; after an impulse or a note the tail ends in exact silence (its regions
-//              sleep; the Mod LFO alone runs on), with idle units on or off the same samples
+//              sleep, CP.7: the Mod LFO with them), with idle units on or off the same samples
 //   backends   the JIT plays the interpreter's samples (to rounding)
 #include <doctest/doctest.h>
 
@@ -499,9 +499,9 @@ TEST_CASE("reverb: behind an instrument the tail ends in exact silence, the same
   // A note of 1/8 s into the Reverb (Decay 0.3 s, wet only), the next at 8 s. The tail is -60 dB after 0.3 s; once the
   // Tank's and the stage delays' last frames and the shelf are below the sleep plan's epsilon they are flushed and the
   // loop's region is skipped: the output is EXACTLY 0 from then on (left to decay it would take 3.8 s to leave float32).
-  // The Mod LFO's region keeps running (a phasor's state moves in silence), so the unit is not idle as a whole;
-  // tests/document/test_reverb.cpp checks which regions sleep, on an audio track too (there the test sources here, made
-  // of a phasor, are never provably silent, so only this rig shows it at run time).
+  // CP.7: the Mod LFO sleeps with them, so the unit is idle as a whole (its phase moves on: the second note is the same
+  // samples); tests/document/test_reverb.cpp checks which regions sleep, on an audio track too (there the test sources here,
+  // made of a phasor, are never provably silent, so only this rig shows it at run time).
   namespace dyn = dynamics_fixture;
   dyn::NoteRig r("reverb", {{0, kPpq / 4}, {16 * kPpq, kPpq / 4}});
   r.set("Decay", 0.3);
@@ -518,6 +518,10 @@ TEST_CASE("reverb: behind an instrument the tail ends in exact silence, the same
   MESSAGE("Decay 0.3 s: the output is exactly 0 from " << static_cast<double>(last + 1) / kRate << " s on (the note ends at 0.125 s)");
   CHECK(peak(a.out[0], 0, static_cast<size_t>(0.5 * kRate)) > 1e-3);
   CHECK(last < static_cast<size_t>(4.0 * kRate));
+  const size_t silentBlock = static_cast<size_t>(5.0 * kRate) / dyn::kBlock, secondBlock = second / dyn::kBlock;
+  size_t awake = 0;
+  for (size_t k = silentBlock; k < secondBlock; ++k) awake += a.idle[k] ? 0u : 1u;
+  CHECK(awake == 0);
   CHECK(peak(a.out[0], second) > 1e-3);  // the second note sounds
 }
 

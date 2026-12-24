@@ -265,6 +265,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_br21a.cpp  # BR21.A: audio / LFO tickets (late-play tone, Phaser at audio rate, saw sweep, rates to 0, synced LFO while stopped, delays from 0)
     app/test_fx2.cpp  # FX.2: Chorus-Ensemble, Phaser-Flanger, EQ Three (notches, comb, flatness, kills)
     app/test_lfo_idle.cpp  # LF.2: an unwired LFO's ops are watched (cost nothing unseen)
+    app/test_idle_devices.cpp  # CP.7: every stock module, alone and in pairs, sleeps in silence (the list of those that must not)
     app/test_note_clicks.cpp  # BR17.I: the ticket's velocity-scaled envelope plays without clicks
     app/test_au_fold.cpp  # AU.fold: the Wavetable fold in the default instrument (static, dragged, automated, cabled): no clicks, no aliasing
     app/test_meta_wavetable.cpp  # TMM.5: the Wavetable through the link (off-thread tables, click-free, alias suite, golden; taps → face dots)

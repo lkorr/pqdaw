@@ -1269,6 +1269,63 @@ void ImageHost::meterEnd(uint32_t frames) noexcept {  // RT-safe
 
 // ---- sleep (T1.x-silence) ---------------------------------------------------------------------------------------
 
+// CP.7: per segment and external it waits for, the gains (gain, gain_add: smoothers it keeps) that read it as their signal,
+// when nothing else of the segment or of what always runs reads it: it is heard there only while one of them is open. And
+// the global in slots of which that is true in the whole image (gatedIns_).
+void ImageHost::gateLayout(const g::Schedule& s) {
+  using dsp::Atom;
+  struct Read {
+    uint32_t ext, seg;
+    const dsp::GainState* gate;  // null: it is read in another way
+  };
+  std::vector<Read> reads;
+  auto other = [&](const g::Operand& o) {
+    if (o.kind == g::Operand::Kind::External) reads.push_back({o.index, g::kNone, nullptr});
+  };
+  for (uint32_t r = 0; r < s.regions.size(); ++r) {
+    const uint32_t seg = s.sleep.regions[r].segment;
+    for (uint32_t i = s.regions[r].firstOp; i < s.regions[r].firstOp + s.regions[r].numOps; ++i) {
+      const g::Op& op = s.ops[i];
+      const uint32_t signal = op.kind != g::OpKind::Kernel ? g::kNone : op.kernel == Atom::Gain ? 0u : op.kernel == Atom::GainAdd ? 1u : g::kNone;
+      const bool gain = signal != g::kNone && op.lanes == 1 && op.state < s.state.entries.size() && seg != g::kNone;
+      for (uint32_t k = 0; k < op.numIn; ++k)
+        if (const g::Operand& o = s.inputs(op)[k]; o.kind == g::Operand::Kind::External)
+          reads.push_back({o.index, seg, gain && k == signal ? reinterpret_cast<const dsp::GainState*>(globalState() + s.state.entries[op.state].offset) : nullptr});
+    }
+  }
+  for (const g::OutputRef& o : s.outputs) other(o.value);
+  for (const g::ProbeRef& p : s.probes) other(p.value);
+  for (const g::SolveUnknown& u : s.unknowns) other(u.value), other(u.init);
+  for (const g::SolveEquation& e : s.equations) other(e.lhs), other(e.rhs);
+  for (const g::Ramp& p : s.ramps) other(p.source);
+  gates_.clear();
+  gatedIns_.clear();
+  auto collect = [&](auto&& counts, uint32_t& first, uint32_t& n) {
+    first = static_cast<uint32_t>(gates_.size());
+    n = 0;
+    for (const Read& x : reads)
+      if (counts(x) && x.gate == nullptr) return;
+    for (const Read& x : reads)
+      if (counts(x)) gates_.push_back(x.gate), ++n;
+  };
+  for (uint32_t gi = 0; gi < segs_.size(); ++gi)
+    for (uint32_t k = segs_[gi].firstSource; k < segs_[gi].firstSource + segs_[gi].numSources; ++k) {
+      SegSource& src = segSources_[k];
+      if (src.buf == nullptr)
+        collect([&](const Read& x) { return x.ext == src.ext && (x.seg == gi || x.seg == g::kNone); }, src.firstGate, src.numGates);
+    }
+  uint32_t slots = 0;
+  for (const ExtRun& e : exts_)
+    if (e.src == Src::RootGlobal) slots = std::max(slots, e.index + 1);
+  for (uint32_t slot = 0; slot < slots; ++slot) {
+    GatedIn in;
+    in.slot = slot;
+    collect([&](const Read& x) { return x.ext < exts_.size() && exts_[x.ext].src == Src::RootGlobal && exts_[x.ext].index == slot; },
+            in.firstGate, in.numGates);
+    if (in.numGates != 0) gatedIns_.push_back(in);
+  }
+}
+
 bool ImageHost::sleepLayout(const g::Schedule& s, SleepMode mode) {
   sleepMode_ = mode;
   const g::SleepPlan& plan = s.sleep;
@@ -1279,11 +1336,21 @@ bool ImageHost::sleepLayout(const g::Schedule& s, SleepMode mode) {
   paramBits_.assign(params_.size(), 0);
   paramChanged_.assign(params_.size(), 1);
   dormantCapable_ = plan.dormantCapable;
-  asleepSegs_ = 0;
+  asleepSegs_ = restSegs_ = 0;
+  hasPhases_ = foresees_ = false;
   if (mode == SleepMode::Off || plan.segments.empty() || plan.regions.size() != s.regions.size()) {
     segs_.clear();
     return true;
   }
+  // CP.7: 1: only voice reducers that start at 0 write it, 2: something else does.
+  std::vector<uint8_t> voiceSum(s.buffers.size(), 0);
+  for (uint32_t i = 0; i < s.ops.size(); ++i)
+    for (const g::Operand& o : s.outputsOf(s.ops[i])) {
+      if (o.kind != g::Operand::Kind::Buffer || o.index >= voiceSum.size()) continue;
+      const bool sum = s.ops[i].kind == g::OpKind::Reduce && !reduceInfos_[opInfo_[i]].isBool &&
+                       reduceInfos_[opInfo_[i]].mode != ReduceMode::Highest && reduceInfos_[opInfo_[i]].mode != ReduceMode::Lowest;
+      voiceSum[o.index] |= sum ? 1u : 2u;
+    }
   float* auxp = auxMem_;
   for (uint32_t gi = 0; gi < plan.segments.size(); ++gi) {
     const g::SleepSegment& sg = plan.segments[gi];
@@ -1297,6 +1364,8 @@ bool ImageHost::sleepLayout(const g::Schedule& s, SleepMode mode) {
     r.stage = sg.stage;
     r.liveWatch = sg.liveWatch;
     r.displays = sg.liveWatch != 0;
+    r.voices = sg.voices;
+    r.readBy = sg.readBy;
     r.firstSource = static_cast<uint32_t>(segSources_.size());
     for (uint32_t k = sg.firstSource; k < sg.firstSource + sg.numSources; ++k) {
       const g::Operand& o = plan.sources[k];
@@ -1312,6 +1381,7 @@ bool ImageHost::sleepLayout(const g::Schedule& s, SleepMode mode) {
         if (bufPerGroup_[o.index]) return fail("sleep source is a per-group buffer");
         src.buf = resolve(o, 0);
         src.perFrame = isPatternOperand(s, o) ? 0u : lanesOfOperand(s, o) * factorOfOperand(s, o);
+        src.voiceSum = voiceSum[o.index] == 1;
       } else {
         return fail("sleep source is neither an engine input nor a buffer");
       }
@@ -1328,6 +1398,7 @@ bool ImageHost::sleepLayout(const g::Schedule& s, SleepMode mode) {
       const g::StateEntry& e = s.state.entries[st.entry];
       const bool byAtom = st.kind == g::SleepStateKind::Decay || st.kind == g::SleepStateKind::Converged;
       const size_t need = st.kind == g::SleepStateKind::Delay      ? sizeof(dsp::DelayState)
+                          : st.kind == g::SleepStateKind::Phase    ? sizeof(dsp::PhasorState)
                           : st.kind == g::SleepStateKind::Smoother ? sizeof(dsp::GainState)
                           : byAtom                                 ? dsp::stateBytes(static_cast<dsp::Atom>(e.tag.kernel), e.init)
                                                                    : sizeof(float);
@@ -1346,6 +1417,14 @@ bool ImageHost::sleepLayout(const g::Schedule& s, SleepMode mode) {
       ss.tail = std::max<uint32_t>(st.tail, 1u);
       ss.factor = std::max<uint32_t>(e.tag.factor, 1u);
       ss.watch = st.watch;
+      if (st.kind == g::SleepStateKind::Phase) {  // CP.7
+        if (st.op >= s.ops.size() || s.ops[st.op].numIn == 0) return fail("a sleeping phase has no phasor");
+        const g::Operand& hz = s.inputs(s.ops[st.op])[0];
+        if (!validOperand(s, hz) || hz.kind == g::Operand::Kind::External || !isPatternOperand(s, hz))
+          return fail("a sleeping phase has no constant rate");
+        ss.rate = resolve(hz, 0);
+        r.hasPhase = hasPhases_ = true;
+      }
       r.displays = r.displays || st.watch != 0;
       segStates_.push_back(ss);
     }
@@ -1389,22 +1468,29 @@ bool ImageHost::sleepLayout(const g::Schedule& s, SleepMode mode) {
   regionFillFirst_[s.regions.size()] = static_cast<uint32_t>(fills_.size());
   for (uint32_t gi = 0; gi < segs_.size(); ++gi) {  // BR.C: each segment's analysis taps
     segs_[gi].firstTap = static_cast<uint32_t>(segTaps_.size());
+    segs_[gi].firstVoiceTap = static_cast<uint32_t>(segVoiceTaps_.size());
     for (uint32_t r = 0; r < s.regions.size(); ++r) {
       if (regionSeg_[r] != gi) continue;
       for (uint32_t i = s.regions[r].firstOp; i < s.regions[r].firstOp + s.regions[r].numOps; ++i) {
         const g::Op& op = s.ops[i];
-        if (op.kind != g::OpKind::Kernel || op.resource == g::kNone ||
-            dsp::kernelInfo(op.kernel).resource != dsp::Resource::SignalTap)
-          continue;
+        if (op.kind != g::OpKind::Kernel || op.resource == g::kNone) continue;
+        if (op.kernel == dsp::Atom::VoiceTap)  // CP.7
+          if (const auto* t = static_cast<const VoiceTap*>(resource(dsp::Resource::VoiceTap, op.resource))) segVoiceTaps_.push_back(t);
+        if (dsp::kernelInfo(op.kernel).resource != dsp::Resource::SignalTap) continue;
         auto* t = static_cast<TapRing*>(const_cast<void*>(resource(dsp::Resource::SignalTap, op.resource)));
         if (t != nullptr && std::find(segTaps_.begin() + segs_[gi].firstTap, segTaps_.end(), t) == segTaps_.end())
           segTaps_.push_back(t);
         segs_[gi].tapWatch |= s.watchOf.empty() ? 0 : s.watchOf[i];
       }
     }
+    segs_[gi].numVoiceTaps = static_cast<uint32_t>(segVoiceTaps_.size()) - segs_[gi].firstVoiceTap;
+    segs_[gi].displays = segs_[gi].displays || segs_[gi].numVoiceTaps != 0;
+    segs_[gi].moves = segs_[gi].readBy != 0 || segs_[gi].voices || segs_[gi].liveWatch != 0 || segs_[gi].numVoiceTaps != 0;
+    foresees_ = foresees_ || segs_[gi].readBy != 0 || segs_[gi].numVoiceTaps != 0;
     segs_[gi].numTaps = static_cast<uint32_t>(segTaps_.size()) - segs_[gi].firstTap;
     segs_[gi].displays = segs_[gi].displays || segs_[gi].numTaps != 0;
   }
+  gateLayout(s);
   return true;
 }
 
@@ -1652,6 +1738,7 @@ bool ImageHost::segmentQuiescent(SegRun& g, uint32_t frames) noexcept {  // RT-s
         quiet = (std::bit_cast<uint32_t>(reinterpret_cast<const dsp::GainState*>(st.ptr)->d[0]) & 0x7FFFFFFFu) == 0;
         break;
       case g::SleepStateKind::Settled: break;
+      case g::SleepStateKind::Phase: break;  // CP.7: movePhases
       case g::SleepStateKind::Converged: break;  // below, once the others are flushed
       case g::SleepStateKind::Decay:
         quiet = dsp::decayStateSmall(static_cast<dsp::Atom>(st.atom), st.ptr, kSleepEpsilon, st.small);
@@ -1665,7 +1752,8 @@ bool ImageHost::segmentQuiescent(SegRun& g, uint32_t frames) noexcept {  // RT-s
   if (!quiet) return false;
   // AQ.8: a watched display goes on (TapRing::hold) at what silence computes: one block of it first. AU.dsp (H4): so do
   // followers, whose inputs are the exact constants only in a block that ran from the flushed others.
-  const bool settles = g.converges || (g.tapWatch & watchMask_) != 0;
+  // CP.7: and so does what may run on while it rests: from states that are exactly 0.
+  const bool settles = g.converges || g.moves || (g.tapWatch & watchMask_) != 0;
   // AQ.23: the delay lines first: a long one takes several blocks. Asleep it goes on (nobody reads it; what a wake finds of
   // it is ≤ ε); a segment that has to run from the flushed state waits for it. Shadow runs from it at once.
   RingWork flush{sleepMode_ == SleepMode::Shadow && !settles ? 1u << 31 : kDelayFlushFrames};
@@ -1779,35 +1867,107 @@ bool ImageHost::flushDelays(SegRun& g, uint32_t frames, RingWork& work) noexcept
   return done;
 }
 
-void ImageHost::decideSleep(uint32_t stage, const ProcessContext& ctx, uint32_t frames) noexcept {  // RT-safe
-  // AQ.8 (schedule.h "Displays"): what only displays read counts while one of them is watched this block.
-  const uint64_t watched = watchMask_;
-  const auto counts = [watched](uint64_t watch) noexcept { return watch == 0 || (watch & watched) != 0; };
-  for (uint32_t gi = stageSegFirst_[stage]; gi < stageSegFirst_[stage + 1]; ++gi) {
-    SegRun& g = segs_[gi];
-    bool silentIn = (g.liveWatch & watched) == 0;
-    for (uint32_t k = g.firstSource; k < g.firstSource + g.numSources && silentIn; ++k) {
-      const SegSource& src = segSources_[k];
-      if (!counts(src.watch)) continue;
-      if (src.inSlot != g::kNone && ctx.inSilent != nullptr && src.inSlot < ctx.numIn && ctx.inSilent[src.inSlot] != 0) continue;
-      const float* p = src.buf != nullptr ? src.buf : extPtr(src.ext, 0);
-      silentIn = allSilent(p, src.perFrame == 0 ? 8u : frames * src.perFrame);
+bool ImageHost::closed(uint32_t first, uint32_t n) const noexcept {  // RT-safe
+  for (uint32_t k = first; k < first + n; ++k) {
+    const dsp::GainState& s = *gates_[k];
+    if (s.started[0] == 0.0f || s.target[0] != 0.0f || s.d[0] != 0.0f) return false;
+  }
+  return true;
+}
+
+// CP.7: whether what segment g waits for is silent in this block. `early`: asked in an earlier stage, for a segment it reads:
+// then a value of the stages between counts as loud, but for the voices' sums of a block without voices.
+bool ImageHost::sourcesSilent(const SegRun& g, const ProcessContext& ctx, uint32_t frames, bool early) const noexcept {  // RT-safe
+  const float* seen = nullptr;  // (one buffer may be listed through several inputs)
+  for (uint32_t k = g.firstSource; k < g.firstSource + g.numSources; ++k) {
+    const SegSource& src = segSources_[k];
+    if (src.watch != 0 && (src.watch & watchMask_) == 0) continue;  // AQ.8 (schedule.h "Displays")
+    if (src.inSlot != g::kNone && ctx.inSilent != nullptr && src.inSlot < ctx.numIn && ctx.inSilent[src.inSlot] != 0) continue;
+    if (src.numGates != 0 && closed(src.firstGate, src.numGates)) continue;
+    if (early && src.buf != nullptr) {
+      if (!src.voiceSum || voicesRun_) return false;
+      continue;
     }
+    const float* p = src.buf != nullptr ? src.buf : extPtr(src.ext, 0);
+    if (p == seen) continue;
+    if (!allSilent(p, src.perFrame == 0 ? 8u : frames * src.perFrame)) return false;
+    seen = p;
+  }
+  return true;
+}
+
+// Whether a param the segment wakes on changed in this block (whichever values rest on a curve: a published one wakes all).
+bool ImageHost::wakingParam(const SegRun& g) const noexcept {  // RT-safe
+  if (curvesChanged_) return true;
+  if (!paramsChanged_) return false;  // PX.3 (X8): every paramChanged_ is 0 (begin())
+  for (uint32_t k = g.firstParam; k < g.firstParam + g.numParams; ++k)
+    if (paramChanged_[segParams_[k].slot] != 0 && (segParams_[k].watch == 0 || (segParams_[k].watch & watchMask_) != 0)) return true;
+  return false;
+}
+
+// CP.7: whether a voice or a display reads what moves in the segment although its sources are silent (an LFO), or may.
+bool ImageHost::readMoving(const SegRun& g) const noexcept {  // RT-safe
+  return (g.liveWatch & watchMask_) != 0 || (g.voices && voicesRun_) || g.looked;
+}
+
+// CP.7: of the segments [first, end): one that a segment reads which does not sleep in this block does not sleep either
+// (`will` of the later ones is what foresee() or decideSleep() left). Ends: each round but the last takes one out.
+void ImageHost::sleepWithReaders(uint32_t first, uint32_t end) noexcept {  // RT-safe
+  for (bool again = true; again;) {
+    again = false;
+    for (uint32_t gi = end; gi-- > first;) {
+      SegRun& g = segs_[gi];
+      if (!g.will || g.readBy == 0) continue;
+      for (uint32_t k = stageSegFirst_[g.stage]; k < segs_.size() && g.will; ++k)
+        if (k != gi && ((g.readBy >> (k & 31u)) & 1u) != 0 && !segs_[k].will) g.will = false;
+      again = again || !g.will;
+    }
+  }
+}
+
+// CP.7, before the first stage: which segments will sleep in this block, for those of earlier stages that they read. Said
+// only of one that decideSleep() is then sure to find asleep: it is, and nothing known by now wakes it.
+void ImageHost::foresee(const ProcessContext& ctx, uint32_t frames) noexcept {  // RT-safe
+  for (SegRun& g : segs_) {
+    g.looked = false;
+    for (uint32_t k = g.firstVoiceTap; k < g.firstVoiceTap + g.numVoiceTaps && !g.looked; ++k) g.looked = segVoiceTaps_[k]->wanted();
+    g.will = g.asleep && g.rampLeft == 0 && !(ctx.viewArrived && g.displays) && !firstBlock_ && !wakingParam(g) && !readMoving(g) &&
+             sourcesSilent(g, ctx, frames, true);
+  }
+  sleepWithReaders(0, static_cast<uint32_t>(segs_.size()));
+}
+
+// CP.7: the phases of a sleeping segment after `frames` more, as its phasors would have left them.
+void ImageHost::movePhases(const SegRun& g, uint32_t frames) noexcept {  // RT-safe
+  for (uint32_t k = g.firstState; k < g.firstState + g.numStates; ++k) {
+    const SegState& st = segStates_[k];
+    if (st.kind == g::SleepStateKind::Phase) reinterpret_cast<dsp::PhasorState*>(st.ptr)->phase[0] += st.inc * (frames * st.factor);
+  }
+}
+
+void ImageHost::advanceIdle(uint32_t frames) noexcept {  // RT-safe
+  for (const SegRun& g : segs_)
+    if (g.hasPhase && g.asleep) movePhases(g, frames);
+}
+
+void ImageHost::decideSleep(uint32_t stage, const ProcessContext& ctx, uint32_t frames) noexcept {  // RT-safe
+  const uint32_t first = stageSegFirst_[stage], end = stageSegFirst_[stage + 1];
+  for (uint32_t gi = first; gi < end; ++gi) {
+    SegRun& g = segs_[gi];
+    const bool silentIn = sourcesSilent(g, ctx, frames, false);
     // EX.x-fix-settle: while the ramp of a param it wakes on moves, a smoother follows a moving target: awake until
     // the ramp ends, so it falls asleep AT its target. (Asleep mid-ramp, a gain kept the target of the block it fell
     // asleep in, and the next sound faded from there: a stopped locate's automation value reached it only once the
     // transport played.) A ramp lasts the stage's ramp length (kParamRampSeconds) after a change: nothing at rest.
     // AU.dsp (RB-DY M1): per segment, from its own params' changes (rampLeft; the stage's ramps of other params keep
     // it awake no longer).
-    bool changed = curvesChanged_;  // (whichever values rest on the curve: every segment runs)
-    if (paramsChanged_)  // PX.3 (X8): else every paramChanged_ is 0 (begin())
-      for (uint32_t k = g.firstParam; k < g.firstParam + g.numParams && !changed; ++k)
-        changed = paramChanged_[segParams_[k].slot] != 0 && counts(segParams_[k].watch);
+    // (CP.7: before its first block nothing has computed the rates its phases would go on at.)
+    bool changed = wakingParam(g) || (g.hasPhase && firstBlock_);
     if (changed && anyRamps_ && rampStage_[stage]) g.rampLeft = rampFrames_[stage];
     changed = changed || g.rampLeft != 0 || (ctx.viewArrived && g.displays);  // (BR22.F)
     if (!silentIn || changed) {
-      if (g.asleep) ++sleepStats_.wakes, --asleepSegs_;
-      g.asleep = false;
+      if (g.rests) --restSegs_;
+      g.rests = false;
       g.settled = false;
       g.flushing = false;
       // PX.3 (X8): an awake segment whose states nothing marked since its last reset skips the walk.
@@ -1817,19 +1977,35 @@ void ImageHost::decideSleep(uint32_t stage, const ProcessContext& ctx, uint32_t 
       }
       // What this block writes into the delay lines is looked at at the next look like any other write (CP.4: a block
       // awake for a param change writes what the region computes: zeros from a silent region).
-    } else if (!g.asleep) {
-      if (segmentQuiescent(g, frames)) {
-        g.asleep = true;
-        ++sleepStats_.sleeps;
-        ++asleepSegs_;
-      }
-    } else if (g.flushing) {
+    } else if (!g.rests && segmentQuiescent(g, frames)) {
+      g.rests = true;
+      ++restSegs_;
+    }
+    g.will = g.rests && !readMoving(g);
+  }
+  if (foresees_) sleepWithReaders(first, end);
+  for (uint32_t gi = first; gi < end; ++gi) {
+    SegRun& g = segs_[gi];
+    const bool asleep = g.will;
+    if (asleep && !g.asleep) {
+      ++sleepStats_.sleeps;
+      ++asleepSegs_;
+      if (g.hasPhase)  // CP.7: their rates are what they were in the block before: nothing changed since
+        for (uint32_t k = g.firstState; k < g.firstState + g.numStates; ++k)
+          if (SegState& st = segStates_[k]; st.kind == g::SleepStateKind::Phase)
+            st.inc = dsp::phaseIncrement(*reinterpret_cast<const dsp::PhasorState*>(st.ptr), st.rate[0]);
+    } else if (asleep && g.flushing) {
       RingWork flush{kDelayFlushFrames};
       g.flushing = !flushDelays(g, 0, flush);
+    } else if (!asleep && g.asleep) {
+      ++sleepStats_.wakes;
+      --asleepSegs_;
     }
+    g.asleep = asleep;
     if (g.asleep) ++sleepStats_.asleepBlocks;
     g.skip = g.asleep && sleepMode_ == SleepMode::On;
     *g.flag = g.skip ? 0xFFFFFFFFu : 0u;
+    if (g.skip && g.hasPhase) movePhases(g, frames);
     if (!g.skip) g.unseen = std::min(g.unseen, 1u << 30) + frames;  // its delay lines are written
     if (g.skip)  // BR.C: a skipped signal_tap writes nothing: its taps go on at what stands there (BR22.F; silence: 0)
       for (uint32_t k = g.firstTap; k < g.firstTap + g.numTaps; ++k) segTaps_[k]->hold(frames);
@@ -1843,13 +2019,14 @@ void ImageHost::decideSleep(uint32_t stage, const ProcessContext& ctx, uint32_t 
 void ImageHost::stateReset() noexcept {  // RT-safe
   for (SegRun& g : segs_) {
     g.asleep = false;
+    g.rests = false;
     g.skip = false;
     g.settled = false;
     g.flushing = false;
     g.clean = true;
     if (g.flag != nullptr) *g.flag = 0u;
   }
-  asleepSegs_ = 0;
+  asleepSegs_ = restSegs_ = 0;
   for (SegState& st : segStates_) {
     st.known = false;
     st.small = st.flushed = false;
@@ -1859,12 +2036,19 @@ void ImageHost::stateReset() noexcept {  // RT-safe
 
 void ImageHost::sleepReports(ProcessContext& ctx, bool anyVoice, bool outsSilent) noexcept {  // RT-safe
   // PX.3 (X8): the asleep count decideSleep keeps, not a walk of every segment.
-  bool asleep = (sleepMode_ != SleepMode::Off || !planSegments_) && asleepSegs_ == segs_.size();  // Off: never done
-  for (const PluginInfo& pi : pluginInfos_) asleep = asleep && (pi.slot == nullptr || !pi.slot->ringing());  // BR22.M
-  ctx.tailsDone = asleep;
-  bool dormant = asleep && outsSilent && !anyVoice && dormantCapable_ && sleepMode_ != SleepMode::Off;
+  bool done = (sleepMode_ != SleepMode::Off || !planSegments_) && restSegs_ == segs_.size();  // Off: never done
+  for (const PluginInfo& pi : pluginInfos_) done = done && (pi.slot == nullptr || !pi.slot->ringing());  // BR22.M
+  ctx.tailsDone = done;
+  bool dormant = done && asleepSegs_ == segs_.size() && outsSilent && !anyVoice && dormantCapable_ && sleepMode_ != SleepMode::Off;
   for (size_t k = 0; dormant && k < globalRampRem_.size(); ++k) dormant = *globalRampRem_[k] == 0.0f;
+  // CP.7: and until the last delay line is cleared: a unit that is skipped would leave the rest of it for the wake.
+  for (size_t k = 0; dormant && k < segs_.size(); ++k) dormant = !segs_[k].flushing;
   ctx.dormant = dormant;
+  if (dormant && ctx.inClosed != nullptr) {  // CP.7: once, as it falls asleep: the caller does not run it again meanwhile
+    std::memset(ctx.inClosed, 0, ctx.numIn);
+    for (const GatedIn& in : gatedIns_)
+      if (in.slot < ctx.numIn && closed(in.firstGate, in.numGates)) ctx.inClosed[in.slot] = 1;
+  }
   firstBlock_ = false;
 }
 
