@@ -362,6 +362,35 @@ TEST_CASE("render edits: Flatten is offered once the frozen track plays its rend
   f.ctx.setRenderEditPort(nullptr);
 }
 
+TEST_CASE("TA.1: a deactivated track plays again from its menu and with 0") {
+  Fx f;
+  const doc::TrackId bass = f.track("Bass").id;
+  REQUIRE(f.ctx.store().dispatch(doc::SetTrackActive{bass, false}).ok());
+  f.d.step();
+  size_t h = f.history();
+  f.menu("Bass", "Activate Track");
+  CHECK(f.track("Bass").active);
+  CHECK(f.history() == h + 1);
+  // The item is there for a deactivated track only.
+  f.d.click(f.title("Bass"), mod::kNone, PointerButton::Right);
+  f.d.step();
+  auto* m = dynamic_cast<Menu*>(f.layer().top());
+  REQUIRE(m != nullptr);
+  for (const auto& item : m->items()) CHECK(item.label != "Activate Track");
+  f.d.press("Escape");
+  f.d.step();
+  // 0 with the track selected.
+  REQUIRE(f.ctx.store().dispatch(doc::SetTrackActive{bass, false}).ok());
+  f.d.step();
+  f.d.click(f.title("Bass"));
+  f.d.step();
+  h = f.history();
+  CHECK(f.d.press("0") == KeyResult::Action);
+  CHECK(f.track("Bass").active);
+  CHECK_FALSE(f.track("Bass").mixer.mute);
+  CHECK(f.history() == h + 1);
+}
+
 TEST_CASE("render edits: Ctrl+J over a time selection on an audio track asks for its consolidation render") {
   Fx f;
   FakeRenderEdits port;

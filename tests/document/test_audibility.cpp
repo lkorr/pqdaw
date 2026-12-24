@@ -200,6 +200,26 @@ TEST_CASE("mixer ops: activator, exclusive / additive solo and arm, a return's P
   CHECK_FALSE(trk("B").mixer.mute);
   CHECK_FALSE(ops::setTracksMute(*s.current(), std::vector{t.id["M"]}, true).ok());
 
+  // TA.1: a deactivated track is off; its activator brings it back, muted or not, in one undo step.
+  const std::vector<TrackId> a{t.id["A"]};
+  for (const bool muted : {false, true}) {
+    CAPTURE(muted);
+    REQUIRE(s.dispatch(SetTrackMute{a[0], muted}).ok());
+    REQUIRE(s.dispatch(SetTrackActive{a[0], false}).ok());
+    commit(ops::toggleTracksMute(*s.current(), a));
+    CHECK(trk("A").active);
+    CHECK_FALSE(trk("A").mixer.mute);
+  }
+  // With a sounding track selected too: first all off, then all on and active.
+  REQUIRE(s.dispatch(SetTrackActive{a[0], false}).ok());
+  commit(ops::toggleTracksMute(*s.current(), ab));
+  CHECK_FALSE(trk("A").active);
+  CHECK(trk("B").mixer.mute);
+  commit(ops::toggleTracksMute(*s.current(), ab));
+  CHECK(trk("A").active);
+  CHECK_FALSE(trk("A").mixer.mute);
+  CHECK_FALSE(trk("B").mixer.mute);
+
   // Exclusive solo: soloing D unsolos A; Ctrl (additive) adds; a click on a soloed track unsolos only it.
   c = commit(ops::soloTrack(*s.current(), t.id["A"], false));
   CHECK(c.paramOnly());

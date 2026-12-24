@@ -100,7 +100,8 @@ constexpr Line kLines[] = {
     {"11-Tuplet", "The grid divides each step in eleven"},
     {"Off", "Turns it off"},
     // ---- clips and tracks (arrangement) ----
-    {"Bounce to New Track", "Renders the selection's audio (its devices included) onto a new audio track"},
+    {"Activate Track", "Plays a deactivated track again (Bounce to New Track deactivates the track it renders)"},
+    {"Bounce to New Track", "Renders the selection's audio (its devices included) onto a new audio track; the original is deactivated"},
     {"Deactivate / Activate", "Mutes the selected clips (they stay, greyed) or plays them again"},
     {"Export MIDI", "Writes the selected note clips to a MIDI file: pick how the tuning is carried"},
     {"Flatten", "Replaces the frozen track's devices with the audio they made (keeps the sound, drops the devices)"},

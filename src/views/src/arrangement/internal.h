@@ -815,6 +815,7 @@ public:
   bool freezeSelection(bool frozen);
   bool flattenSelection();
   bool bounceSelection();
+  bool activateSelection();  // TA.1: the selection's deactivated tracks play again
   void freezeItems(std::vector<ui::MenuItem>& items);
   ui::MenuItem exportMidiItem();  // MF.3: the clip menu's Export MIDI submenu
   ui::Menu* openTrackMenu(doc::TrackId id, ui::Vec2 at);

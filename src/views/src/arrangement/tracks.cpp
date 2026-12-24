@@ -304,6 +304,15 @@ bool Editor::bounceSelection() {
   return ctx_.startRenderEdit(job);
 }
 
+// TA.1: the selected tracks that are deactivated (Bounce to New Track leaves its source so) play again.
+bool Editor::activateSelection() {
+  std::vector<doc::TrackId> off;
+  for (const doc::TrackId id : sel_.tracks)
+    if (const doc::Track* t = doc::findTrackPtr(*ctx_.doc(), id); t != nullptr && !t->active) off.push_back(id);
+  if (off.empty()) return false;
+  return apply(doc::ops::setTracksActive(*ctx_.doc(), off, true), "Activate Track", false);
+}
+
 void Editor::freezeItems(std::vector<MenuItem>& items) {
   const std::vector<const doc::Track*> leaves = clipLeaves(*ctx_.doc(), sel_.tracks);
   const auto frozen = static_cast<size_t>(std::count_if(leaves.begin(), leaves.end(), [](const doc::Track* t) { return t->frozen; }));
@@ -344,6 +353,11 @@ Menu* Editor::openTrackMenu(doc::TrackId id, Vec2 at) {
   items.push_back(MenuItem::sep());
   items.push_back(action("Open Track Circuit", "view.trackCircuit", "Ctrl+Alt+C"));  // T5.x-circuit-chain
   items.push_back(MenuItem::sep());
+  if (std::any_of(sel_.tracks.begin(), sel_.tracks.end(), [&](doc::TrackId s) {
+        const doc::Track* x = doc::findTrackPtr(*ctx_.doc(), s);
+        return x != nullptr && !x->active;
+      }))
+    items.push_back(MenuItem::item("Activate Track", [this] { (void)activateSelection(); }));  // TA.1
   freezeItems(items);  // FZ.3
   items.push_back(MenuItem::sep());
   MenuItem del = MenuItem::item("Delete", [this] { (void)deleteTracks(); }, "Delete");

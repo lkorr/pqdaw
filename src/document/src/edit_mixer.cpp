@@ -43,13 +43,17 @@ EditResult toggleTracksMute(const Project& p, std::span<const TrackId> tracks) {
     const Track* t = findTrackPtr(p, id);
     if (!t) return notFound("track not found");
     if (t->kind == TrackKind::Master) continue;  // a selected master is left alone
-    anyOn = anyOn || !t->mixer.mute;
+    anyOn = anyOn || (t->active && !t->mixer.mute);
   }
   std::vector<TrackId> sel;
   sel.reserve(tracks.size());
   for (TrackId id : tracks)
     if (const Track* t = findTrackPtr(p, id); t->kind != TrackKind::Master) sel.push_back(id);
-  return setTracksMute(p, sel, anyOn);
+  EditResult e = setTracksMute(p, sel, anyOn);
+  if (!e.ok() || anyOn) return e;
+  for (const TrackId id : e->tracks)  // TA.1: a deactivated track comes back too (each id once: setTracksMute's list)
+    if (!findTrackPtr(p, id)->active) batchOf(*e).commands.push_back(SetTrackActive{id, true});
+  return e;
 }
 
 EditResult soloTrack(const Project& p, TrackId track, bool additive) { return toggleTracksSolo(p, {&track, 1}, additive); }
