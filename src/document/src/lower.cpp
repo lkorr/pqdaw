@@ -32,6 +32,7 @@
 #include "pq/document/plugin_devices.h"
 #include "pq/document/panel.h"
 #include "pq/document/pitch_resolve.h"
+#include "pq/document/scan_count.h"
 #include "pq/graph/atoms.h"
 #include "pq/tuning/tuning.h"
 #include "pq/graph/kernel_map.h"
@@ -3165,6 +3166,14 @@ struct Build {
     uint16_t fan = 0;            // BR25.A2: the wet is one, the dry is stereo: given to the lanes
   };
   std::vector<MixPass> mixPass;
+  // The Mix blocks of this patch's groups (mixDevice asks for each group: found in one pass over its devices and cables).
+  struct MixBlocks {
+    bool made = false;
+    std::unordered_map<uint32_t, uint32_t> of;     // the id of the group it is in → its lowered index (the first)
+    std::unordered_map<uint32_t, uint32_t> inner;  // SL.3: … of the replicated group whose inner instance it is in
+    std::vector<uint8_t> driven;                   // per lowered device: a Mix block a cable goes into (empty: no Mix block)
+  };
+  MixBlocks mixBlocks;
   std::vector<PortRef> laneIndex;  // BR25.A2: the constants 0, 1, 2 … (lanesTwice)
   std::vector<uint32_t> lanesShown;  // BR25.A3: the analysers (lowered indices) finishMixAnalysers gave the merged lanes
   void wireEnd(WireId w, PortRef from, NodeIndex to, uint32_t entity) {
@@ -3353,6 +3362,29 @@ PortRef laneOffsets(Build& b, PortRef all, const LaneTabs& t, DeviceId device) {
 
 // Every wire is in: the lanes that pass read what drives each masked module's main input (nothing: silence).
 PortRef outOf(Build& b, uint32_t k, uint16_t port);
+const Build::MixBlocks& mixBlocksOf(Build& b, const LaneReplicas* reps) {
+  Build::MixBlocks& m = b.mixBlocks;
+  if (m.made) return m;
+  m.made = true;
+  detail::countScan(Scan::GroupMixes);
+  std::unordered_map<uint32_t, uint32_t> at;  // device id → its first lowered index (made for a block in an inner instance)
+  for (uint32_t i = 0; i < b.td.size(); ++i) {
+    const Device& d = *b.td[i].device;
+    if (!d.active || b.td[i].callee == nullptr || !isGroupMixBlock(d)) continue;
+    if (m.driven.empty()) m.driven.assign(b.td.size(), 0);
+    m.of.emplace(d.group.value, i);
+    if (reps == nullptr || !reps->synthetic(d.group.value)) continue;
+    if (at.empty())
+      for (uint32_t x = 0; x < b.td.size(); ++x) at.emplace(b.td[x].device->id.value, x);
+    if (const auto x = at.find(d.group.value); x != at.end()) m.inner.emplace(b.td[x->second].device->group.value, i);
+  }
+  if (!m.driven.empty() && b.wp != nullptr)
+    for (const uint32_t j : b.wp->wiresInto(b.node)) {
+      const LWire& w = b.wp->wires[j];
+      if (!w.input && w.wire != nullptr && w.toDev < b.td.size() && w.wire->to == b.td[w.toDev].device->id) m.driven[w.toDev] = 1;
+    }
+  return m;
+}
 // BR21.B (lower.h "Group Mix"; model.h kGroupMixSetting): group `k` (just called, behind its mask) with a Mix block that
 // is below 100 % or driven: its main output becomes dry + Mix · (wet − dry), wet its output, dry its In (the callee's
 // `input`) through a `latency` the compiler sets to the wet's arrival (an aligned set: graph::AlignSet), so a module with
@@ -3368,25 +3400,14 @@ void mixDevice(Build& b, uint32_t k) {
   if (reps != nullptr && reps->helper(d.device->id.value)) return;  // an inner instance
   // (a lane copy of a group nested in a replicated one reads the document group's Mix block: controls are not copied)
   const uint32_t gid = reps != nullptr ? reps->original(d.device->id.value) : d.device->id.value;
-  auto inG = [&](const Device& m) {
-    if (m.group.value == gid) return true;
-    if (reps == nullptr || !m.group.valid() || !reps->synthetic(m.group.value)) return false;
-    for (const LDev& x : b.td.devs)  // (inside an inner instance of G)
-      if (x.device->id == m.group) return x.device->group == d.device->id;
-    return false;
-  };
-  uint32_t mix = graph::kNone;
-  for (uint32_t i = 0; i < b.td.size(); ++i)
-    if (inG(*b.td[i].device) && b.td[i].device->active && isGroupMixBlock(*b.td[i].device) && b.td[i].callee != nullptr) {
-      mix = i;
-      break;
-    }
+  const Build::MixBlocks& blocks = mixBlocksOf(b, reps);
+  uint32_t mix = graph::kNone;  // (the first of the list, directly in G or in an inner instance of it)
+  if (const auto it = blocks.of.find(gid); it != blocks.of.end()) mix = it->second;
+  if (const auto it = blocks.inner.find(d.device->id.value); it != blocks.inner.end() && (mix == graph::kNone || it->second < mix))
+    mix = it->second;
   if (mix == graph::kNone) return;
   const DeviceId mixId = b.td[mix].device->id;
-  bool driven = b.pl != nullptr && b.pl->laneOf(mixId, kValueParam) != 0;
-  if (!driven && b.wp != nullptr)
-    for (const LWire& w : b.wp->wires)
-      if (w.toDev == mix && !w.input && w.wire != nullptr && w.wire->to == mixId) driven = true;
+  const bool driven = blocks.driven[mix] != 0 || (b.pl != nullptr && b.pl->laneOf(mixId, kValueParam) != 0);
   if (!driven && groupMixFull(*b.td[mix].device)) return;
   const uint32_t pin = audioInIndex(*d.callee);
   if (pin == graph::kNone) return;

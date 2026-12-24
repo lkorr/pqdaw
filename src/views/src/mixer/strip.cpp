@@ -254,7 +254,7 @@ void MixerController::openMonitorMenu(Widget& chooser, doc::TrackId id) {
   std::vector<MenuItem> items;
   for (const doc::MonitorMode m : {doc::MonitorMode::In, doc::MonitorMode::Auto, doc::MonitorMode::Off}) {
     // BR.Q: Auto monitors Ext. In while armed; a track / Resampling source is never played through under Auto.
-    const bool internal = t->kind == doc::TrackKind::Audio && doc::audioInWireOf(*ctx.doc(), id) != nullptr;
+    const bool internal = t->kind == doc::TrackKind::Audio && ctx.audioInWire(id) != nullptr;
     const char* label = m == doc::MonitorMode::In ? "Monitor In (always)"
                         : m == doc::MonitorMode::Auto ? (internal ? "Monitor Auto (off: records silently)" : "Monitor Auto (while armed)")
                                                       : "Monitor Off";
@@ -623,7 +623,8 @@ void MixerStrip::bind(const doc::Project& p, const doc::Track& t) {
   if (output_) static_cast<Chooser*>(output_)->setText(mixer::outputLabel(p, t));
   if (midiIn_) static_cast<Chooser*>(midiIn_)->setText(mixer::midiInLabel(t.mixer.midiIn));  // T6.4
   if (audioIn_) {  // RT.3: read back from the wire (a cable drawn in the circuit reads "<Track>" over "<output>")
-    const doc::AudioFrom from = doc::audioFromOf(p, t.id);
+    ViewContext& vc = ctl_->ctx;  // (`p`: the context's document, but for a view that shows another one)
+    const doc::AudioFrom from = doc::audioFromOf(p, t, &p == vc.doc().get() ? vc.audioInWire(t.id) : doc::audioInWireOf(p, t.id));
     static_cast<Chooser*>(audioIn_)->setText(audio_from::fromLabel(ctl_->ctx, from));
     if (audioChannel_) {
       static_cast<Chooser*>(audioChannel_)->setText(audio_from::channelLabel(ctl_->ctx, from));

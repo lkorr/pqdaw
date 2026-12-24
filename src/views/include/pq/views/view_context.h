@@ -453,6 +453,9 @@ public:
   // AQ.6: a serial that moves when the cables' ENDS do (doc::sameWireEnds: one made, removed, plugged elsewhere, its law
   // switched), not at each step of a depth drag: what a view derives from the ends alone is redone only then. From 1.
   uint64_t wireEnds() const;
+  // doc::audioInWireOf on the current document (the cable onto `track`'s Audio In, or null): one walk per wireEnds() for all
+  // the mixer's strips. Valid until the document changes.
+  const doc::Wire* audioInWire(doc::TrackId track) const;
   // Whether a cable goes into (device, param) — a control or an input, a macro's mapping too (a mixer's or a main port's
   // cable names none): one index per wireEnds() for every panel (each made its own: 5,000 names copied and sorted per
   // panel at each step of a drag).
@@ -1603,6 +1606,8 @@ private:
   mutable std::vector<std::pair<uint32_t, doc::DeviceLoc>> deviceIndex_;  // sorted by id (the first of an id)
   mutable doc::Snapshot wireEndsOf_;  // AQ.6 (wireEnds): the document compared last (held: the next is compared with it)
   mutable uint64_t wireEnds_ = 0, wiresIntoOf_ = 0;
+  mutable uint64_t audioInsOf_ = 0;  // (audioInWire) wireEnds() of …
+  mutable std::vector<std::pair<uint32_t, doc::WireId>> audioIns_;  // … by track id: its cable
   mutable std::vector<std::pair<uint32_t, std::string>> wiresInto_;  // (wireInto) sorted (device, param)
   struct Derived;  // (isInstrumentGroup, racks)
   Derived& derived() const;

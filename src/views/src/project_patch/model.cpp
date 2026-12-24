@@ -159,6 +159,7 @@ struct DocDerived {
   std::optional<std::unordered_map<uint32_t, float>> latencies;
   bool structureKept = false;  // SW-A-04 (carryDerived): only the pointer tables are made by prepare
   std::optional<doc::MainLinks> mainLinks;      // made once (one pass over the wires)
+  std::optional<doc::AudioInCables> audioIns;  // made once, at the first audio track's lane (the same)
   std::optional<doc::VoiceContexts> contexts;  // GU.2: made at the first group off its track's path (an instrument group?)
 };
 
@@ -1689,7 +1690,8 @@ struct Builder {
       }
       // RT.3: an audio track's Audio In terminal (over its lane's top-left; placeLanes), its source chip as its label.
       if (t.kind == doc::TrackKind::Audio) {
-        const doc::AudioFrom from = doc::audioFromOf(p, t.id);
+        if (!derived->audioIns) derived->audioIns.emplace(p);
+        const doc::AudioFrom from = doc::audioFromOf(p, t, derived->audioIns->of(t.id));
         Node s;
         s.kind = NodeKind::AudioIn;
         s.band = bi;
@@ -3359,22 +3361,23 @@ void markDeadEnds(ProjectPatch& pp, const doc::Project& project, DocDerived& der
 void markLatencies(ProjectPatch& pp, const doc::Project& project, DocDerived& derived) {
   if (!derived.latencies) {
     auto& map = derived.latencies.emplace();
-    const std::string imager = std::string(doc::kMetaDevicePrefix) + std::string(meta::kImagerType);
-    doc::forEachTrack(project, [&](const doc::Track& t, const doc::Track*) {
-      std::unordered_map<uint32_t, const doc::Device*> byId;
-      for (const doc::DevicePtr& d : t.devices) byId.emplace(d->id.value, d.get());
-      for (const doc::DevicePtr& d : t.devices) {
-        if (d->patch != "atom:latency" && d->patch != "atom:lead" && d->patch != imager) continue;
-        const float ms = static_cast<float>(doc::reportedLatencySeconds(project, d->id) * 1000.0);
-        if (!(ms > 0.0f)) continue;
-        for (const doc::Device* at = d.get(); at != nullptr;) {
-          float& v = map[at->id.value];
-          v = std::max(v, ms);
-          const auto it = byId.find(at->group.value);
-          at = at->group.valid() && it != byId.end() ? it->second : nullptr;
-        }
+    std::unordered_map<uint32_t, const doc::Device*> byId;  // the blocks of `of`
+    const doc::Track* of = nullptr;
+    for (const doc::ReportedLatency& r : doc::reportedLatencies(project)) {  // (track by track)
+      if (r.track != of) {
+        of = r.track;
+        byId.clear();
+        for (const doc::DevicePtr& d : of->devices) byId.emplace(d->id.value, d.get());
       }
-    });
+      const float ms = static_cast<float>(r.seconds * 1000.0);
+      if (!(ms > 0.0f)) continue;
+      for (const doc::Device* at = r.device; at != nullptr;) {
+        float& v = map[at->id.value];
+        v = std::max(v, ms);
+        const auto it = byId.find(at->group.value);
+        at = at->group.valid() && it != byId.end() ? it->second : nullptr;
+      }
+    }
   }
   const auto& map = *derived.latencies;
   if (map.empty()) return;

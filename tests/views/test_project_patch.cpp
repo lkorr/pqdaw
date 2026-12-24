@@ -23,7 +23,9 @@
 #include "pq/document/edit_panels.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/modules.h"
+#include "pq/document/modules_eq.h"
 #include "pq/document/modules_imager.h"
+#include "pq/document/scan_count.h"
 #include "pq/document/main_path.h"
 #include "pq/document/meta.h"
 #include "pq/meta/imager.h"
@@ -5657,4 +5659,48 @@ TEST_CASE("BR17.G project patch: Node::latencyMs is the latency a block reports 
   CHECK(si->mode == dsp::ImagerMode::Minimum);  // (the default: zero latency)
   REQUIRE(store.dispatch(doc::SetDeviceSetting{si->roles.eq, std::string(meta::kImagerModeSetting), 0.0}).ok());
   CHECK(latencyOf(imager) == doctest::Approx(static_cast<float>(dsp::kImagerLatencySeconds * 1000.0)).epsilon(1e-4));
+}
+
+TEST_CASE("BR17.G project patch: what reports latency is found in one walk, a lookahead cabled from another track too, as asking each block says") {
+  doc::DocumentStore store;
+  auto run = [&](const doc::ops::EditResult& e) {
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(store.dispatch(e->command).ok());
+    return *e;
+  };
+  for (const char* name : {"A", "B"}) {
+    const doc::TrackId t = run(doc::ops::createTrack(*store.current(), store.ids(), doc::TrackKind::Audio, {}, name)).tracks.at(0);
+    for (const char* key : {"limiter", "stereo_imager", "compressor", "limiter"}) (void)test_blocks::addModule(store, t, key);
+  }
+  const auto check = [&](const doc::Project& p) {
+    std::vector<std::pair<uint32_t, double>> want, got;
+    doc::forEachDevice(p, [&](const doc::Device& d, const doc::Track&) {
+      if (doc::isGroupDevice(d)) return;
+      if (const double s = doc::reportedLatencySeconds(p, d.id); s > 0.0) want.emplace_back(d.id.value, s);
+    });
+    for (const doc::ReportedLatency& r : doc::reportedLatencies(p)) got.emplace_back(r.device->id.value, r.seconds);
+    CHECK((got == want));
+    CHECK(want.size() >= 4);  // (the Limiters' at least)
+  };
+  check(*store.current());
+  // A bare latency block on one track, its time from a value block of the other: the cable's, not the block's own.
+  std::vector<doc::TrackId> tracks;
+  doc::forEachTrack(*store.current(), [&](const doc::Track& t, const doc::Track*) { if (t.kind == doc::TrackKind::Audio) tracks.push_back(t.id); });
+  const doc::DeviceId late = run(doc::ops::addDevice(*store.current(), store.ids(), tracks.at(0), "atom:latency", doc::DeviceKind::AudioEffect, doc::ops::kOffPath)).devices.at(0);
+  const doc::DeviceId time = run(doc::ops::addDevice(*store.current(), store.ids(), tracks.at(1), std::string(doc::kValueDevice), doc::DeviceKind::AudioEffect, doc::ops::kOffPath)).devices.at(0);
+  REQUIRE(store.dispatch(doc::SetDeviceParam{time, std::string(doc::kValueParam), 0.25}).ok());
+  doc::Wire w;
+  w.id = store.ids().wire();
+  w.from = time, w.port = std::string(doc::kMainPort), w.to = late, w.param = "time", w.law = doc::WireLaw::Raw;
+  REQUIRE(store.dispatch(doc::AddWire{w}).ok());
+  CHECK(doc::reportedLatencySeconds(*store.current(), late) > 0.0);
+  check(*store.current());
+  const uint64_t from = scans(doc::Scan::Latencies), audio = scans(doc::Scan::AudioInCables);
+  const doc::LoweredProject low = lowerOf(*store.current());
+  const ProjectPatch pp = buildProjectPatch(*store.current(), low, &library());
+  CHECK(scans(doc::Scan::Latencies) - from == 1);
+  CHECK(scans(doc::Scan::AudioInCables) - audio == 1);  // two audio tracks' Audio In terminals
+  for (const Node& n : pp.nodes)
+    if (n.kind == NodeKind::Device && n.group)
+      CHECK(n.latencyMs == static_cast<float>(doc::reportedLatencySeconds(*store.current(), n.device) * 1000.0));
 }

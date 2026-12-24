@@ -8,6 +8,7 @@
 #include "edit_common.h"
 #include "pq/document/wire_types.h"
 #include "pq/document/edit_core.h"
+#include "pq/document/scan_count.h"
 
 namespace pq::doc {
 
@@ -55,6 +56,7 @@ AudioFrom AudioFrom::resampling() noexcept {
 }
 
 const Wire* audioInWireOf(const Project& p, TrackId track) noexcept {
+  detail::countScan(Scan::AudioInCables);
   for (const Wire& w : wiresOf(p))
     if (w.recordInput == track && track.valid()) return &w;
   return nullptr;
@@ -63,11 +65,29 @@ const Wire* audioInWireOf(const Project& p, TrackId track) noexcept {
 AudioFrom audioFromOf(const Project& p, TrackId track) {
   const Track* t = findTrackPtr(p, track);
   if (t == nullptr || t->kind != TrackKind::Audio) return AudioFrom::none();
-  if (const Wire* w = audioInWireOf(p, track)) {
+  return audioFromOf(p, *t, audioInWireOf(p, track));
+}
+
+AudioFrom audioFromOf(const Project& p, const Track& t, const Wire* w) {
+  if (t.kind != TrackKind::Audio) return AudioFrom::none();
+  if (w != nullptr) {
     if (w->fromMixerOut() && p.master && w->mixerOut == p.master->id) return AudioFrom::resampling();
     return AudioFrom::output(*w);
   }
-  return AudioFrom::extIn(t->mixer.audioIn);
+  return AudioFrom::extIn(t.mixer.audioIn);
+}
+
+AudioInCables::AudioInCables(const Project& p) {
+  detail::countScan(Scan::AudioInCables);
+  for (const Wire& w : wiresOf(p))
+    if (w.recordInput.valid()) byTrack_.emplace_back(w.recordInput.value, &w);
+  std::stable_sort(byTrack_.begin(), byTrack_.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  byTrack_.erase(std::unique(byTrack_.begin(), byTrack_.end(), [](const auto& a, const auto& b) { return a.first == b.first; }), byTrack_.end());
+}
+
+const Wire* AudioInCables::of(TrackId track) const noexcept {
+  const auto it = std::lower_bound(byTrack_.begin(), byTrack_.end(), track.value, [](const auto& e, uint32_t v) { return e.first < v; });
+  return it != byTrack_.end() && it->first == track.value ? it->second : nullptr;
 }
 
 // ---- AudioInSources ------------------------------------------------------------------------------------------------

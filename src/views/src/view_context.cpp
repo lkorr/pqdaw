@@ -22,6 +22,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "pq/document/audio_in.h"
 #include "pq/document/commands.h"
 #include "pq/document/instrument_groups.h"
 #include "pq/document/lanes.h"
@@ -84,6 +85,19 @@ uint64_t ViewContext::wireEnds() const {
   if (wireEnds_ == 0 || !doc::sameWireEnds(wireEndsOf_ ? doc::wiresOf(*wireEndsOf_) : kNone, now)) ++wireEnds_;
   wireEndsOf_ = s;
   return wireEnds_;
+}
+
+const doc::Wire* ViewContext::audioInWire(doc::TrackId track) const {
+  const doc::Snapshot& s = doc();
+  if (!s) return nullptr;
+  if (const uint64_t ends = wireEnds(); ends != audioInsOf_) {
+    audioInsOf_ = ends;
+    audioIns_.clear();
+    const doc::AudioInCables cables(*s);
+    for (const auto& [t, w] : cables.all()) audioIns_.emplace_back(t, w->id);
+  }
+  const auto it = std::lower_bound(audioIns_.begin(), audioIns_.end(), track.value, [](const auto& e, uint32_t v) { return e.first < v; });
+  return it != audioIns_.end() && it->first == track.value ? doc::findWire(*s, it->second) : nullptr;
 }
 
 struct ViewContext::Derived {

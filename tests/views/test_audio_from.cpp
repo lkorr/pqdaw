@@ -12,6 +12,7 @@
 #include "../ui/golden_check.h"
 #include "pq/document/audio_in.h"
 #include "pq/document/edit_devices.h"
+#include "pq/document/scan_count.h"
 #include "pq/ui/gpu.h"
 #include "pq/ui/image.h"
 #include "pq/ui/offscreen.h"
@@ -527,3 +528,27 @@ void golden(const char* name) {
 TEST_CASE("render: project-patch-audio-in matches the golden image") { golden("project-patch-audio-in"); }
 TEST_CASE("render: mixer-audio-in matches the golden image") { golden("mixer-audio-in"); }
 TEST_CASE("render: tracks-audio-in matches the golden image") { golden("tracks-audio-in"); }
+
+TEST_CASE("mixer strips: the cables onto the Audio Ins are looked for once for all strips, and not again for a mute") {
+  Ui u;
+  const uint64_t open = scans(doc::Scan::AudioInCables);
+  MixerStrip& s = u.mixerStrip(u.vox);
+  CHECK(scans(doc::Scan::AudioInCables) - open <= 1);  // (the header strips have looked already: three audio tracks)
+  CHECK(chooserText(s.audioIn()) == "No Input");
+  const uint64_t mute = scans(doc::Scan::AudioInCables);
+  REQUIRE(u.ctx.store().dispatch(doc::SetTrackMute{u.drums, true}).ok());
+  u.d.step();
+  CHECK(scans(doc::Scan::AudioInCables) == mute);
+  // A new cable is seen.
+  auto e = doc::ops::setAudioFrom(*u.ctx.doc(), u.ctx.store().ids(), u.vox, doc::AudioFrom::resampling(), &library());
+  REQUIRE(e.ok());
+  REQUIRE(u.ctx.store().dispatch(e->command).ok());
+  u.d.step();
+  CHECK(u.ctx.audioInWire(u.vox) == doc::audioInWireOf(*u.ctx.doc(), u.vox));
+  CHECK(u.ctx.audioInWire(u.vox) != nullptr);
+  CHECK(chooserText(u.mixerStrip(u.vox).audioIn()) == "Resampling");
+  REQUIRE(u.ctx.store().undo());
+  u.d.step();
+  CHECK(u.ctx.audioInWire(u.vox) == nullptr);
+  CHECK(chooserText(u.mixerStrip(u.vox).audioIn()) == "No Input");
+}

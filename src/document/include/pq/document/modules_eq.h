@@ -134,6 +134,14 @@ double valueBlockUnits(const Device& valueBlock) noexcept;
 // on parallel paths (the Limiter's audio and detector). 0: none. What the circuit's cable tag shows (display only; the
 // compiler's graph::pathLatency is the truth for plugin-delay compensation).
 double reportedLatencySeconds(const Project& p, DeviceId d);
+// Every single block of `p` that reports one (> 0; no groups), with reportedLatencySeconds' answer, in the order of the tracks
+// and their blocks: one walk of the project for all of them.
+struct ReportedLatency {
+  const Track* track = nullptr;
+  const Device* device = nullptr;
+  double seconds = 0.0;
+};
+std::vector<ReportedLatency> reportedLatencies(const Project& p);
 
 struct EqBandOptions {
   DeviceId id;       // the group's (invalid: a fresh one)
