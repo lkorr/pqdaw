@@ -440,6 +440,14 @@ TEST_CASE("VS.42 as every stroke: moved, another slope, found by its line, taken
     const double line = pathSides(pathOf(type, {{0.0, 1.0}, {1.0, 1.0}}), 1000.0 * std::sqrt(2.0)).hz[0];
     CHECK(strokeAt(eq, all, kAt + 2.0 * kBeat, line) == &all[0]);
     CHECK(strokeAt(eq, all, kAt + 6.0 * kBeat, line) == nullptr);
+    if (type == kBand) {
+      // Also where it was drawn, in the middle of what it lets through, but not anywhere in there.
+      const double middle = 1000.0 * std::sqrt(2.0);
+      CHECK(strokeAt(eq, all, kAt + 2.0 * kBeat, middle) == &all[0]);
+      CHECK(strokeAt(eq, all, kAt + 2.0 * kBeat, middle * std::exp2(0.1)) == &all[0]);
+      CHECK(strokeAt(eq, all, kAt + 2.0 * kBeat, middle * std::exp2(0.5)) == nullptr);
+      CHECK(strokeAt(eq, all, kAt + 6.0 * kBeat, middle) == nullptr);
+    }
     // No strength of its own.
     CHECK_FALSE(ops::setStrokeDb(s.doc(), s.store.ids(), s.track, k, -6.0).ok());
     CHECK_FALSE(ops::setStrokeThreshold(s.doc(), s.store.ids(), s.track, k, std::vector<double>(k.parts.size(), -30.0)).ok());

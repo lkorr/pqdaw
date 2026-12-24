@@ -207,6 +207,8 @@ std::string paintedName(const doc::Project& p, doc::TrackId t);
 // many in series: between the places where it is 3 dB down.
 double widthOfQ(double q, uint32_t stages = 1) noexcept;
 double qOfWidth(double octaves, uint32_t stages = 1) noexcept;
+// The widest Band Pass of so many stages: the EQ's Q ends at 0.1.
+double widestPass(uint32_t stages) noexcept;
 std::string frequencyText(double hz);  // "820 Hz", "8.20 kHz", "12.0 kHz"
 
 }  // namespace pq::views::visualizer

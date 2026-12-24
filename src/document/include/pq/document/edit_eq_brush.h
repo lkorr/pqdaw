@@ -124,7 +124,8 @@ std::vector<StrokeLane> strokeLanes(const Project& p, TrackId track);
 // What the parts of `s` do at (tick, hz), dB; moved by `octaves` and scaled by `gain` (what an edit would make of it).
 double strokeDb(const PaintEq& eq, const PaintedStroke& s, double tick, double hz, double octaves = 0.0, double gain = 1.0) noexcept;
 // The stroke a click at (tick, hz) means: the one that does the most there, if that is at least a third of its own largest
-// (nullptr: none). A drawn filter or shelf goes first on its line, and last elsewhere.
+// (nullptr: none). A drawn filter or shelf goes first on its line, and last elsewhere; of a Band Pass the line that was drawn is the middle, where it
+// takes nothing away: that goes last of all.
 const PaintedStroke* strokeAt(const PaintEq& eq, std::span<const PaintedStroke> strokes, double tick, double hz) noexcept;
 
 // What a new stroke of that paint becomes one with.

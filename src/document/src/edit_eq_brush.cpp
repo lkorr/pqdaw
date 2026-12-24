@@ -496,23 +496,31 @@ double strokeDb(const PaintEq& eq, const PaintedStroke& s, double tick, double h
 }
 
 const PaintedStroke* strokeAt(const PaintEq& eq, std::span<const PaintedStroke> strokes, double tick, double hz) noexcept {
-  // VS.42: a filter or a shelf acts far beyond its line, over whatever lies there: on its line it is meant, then a bell, then what it takes away.
+  // VS.42: a filter or a shelf acts far beyond its line, over whatever lies there: on its line it is meant, then a bell, then what it takes away,
+  // then a Band Pass on the line between its two sides (not anywhere between them: that can be nearly all of the picture).
   constexpr double kOnLine = 1.0 / 6.0;  // octaves
-  const PaintedStroke *best = nullptr, *line = nullptr, *area = nullptr;
-  double most = 0.0, much = 0.0, near = kOnLine;
+  const PaintedStroke *best = nullptr, *line = nullptr, *area = nullptr, *between = nullptr;
+  double most = 0.0, much = 0.0, near = kOnLine, nearMiddle = kOnLine;
   for (const PaintedStroke& s : strokes) {
     if (!s.covers(tick)) continue;
     const PaintBand* const b = s.parts.empty() ? nullptr : bandOf(eq, s.parts.front().band);
     const bool wide = b != nullptr && b->type != 4;
-    if (wide)
+    if (wide) {
+      double offs = 0.0;
+      uint32_t sides = 0;
       for (const PaintedStroke::Part& p : s.parts)
-        if (const PaintBand* x = bandOf(eq, p.band); x != nullptr && tick >= static_cast<double>(p.first) && (s.endless || tick <= static_cast<double>(p.last)))
-          if (const double off = std::fabs(std::log2(std::max(1e-3, x->frequency.at(tick)) / hz)); off < near) near = off, line = &s;
+        if (const PaintBand* x = bandOf(eq, p.band); x != nullptr && tick >= static_cast<double>(p.first) && (s.endless || tick <= static_cast<double>(p.last))) {
+          const double off = std::log2(std::max(1e-3, x->frequency.at(tick)) / hz);
+          offs += off, ++sides;
+          if (std::fabs(off) < near) near = std::fabs(off), line = &s;
+        }
+      if (const double off = 0.5 * std::fabs(offs); sides == 2 && off < nearMiddle && strokeType(eq, s) == 2) nearMiddle = off, between = &s;
+    }
     const double db = std::fabs(strokeDb(eq, s, tick, hz));
     if (db < std::fabs(s.db()) / 3.0) continue;
     if (double& than = wide ? much : most; db > than) than = db, (wide ? area : best) = &s;
   }
-  return line != nullptr ? line : best != nullptr ? best : area;
+  return line != nullptr ? line : best != nullptr ? best : area != nullptr ? area : between;
 }
 
 namespace ops {

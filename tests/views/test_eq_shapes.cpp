@@ -137,6 +137,16 @@ struct Stage {
     return false;
   }
   size_t steps() { return ctx.store().history().cursor(); }
+  // In 3D, its land laid: that takes a GPU and some frames (visualizer_turned.h).
+  void turned() {
+    REQUIRE(d.enableGpu().ok());
+    w->print().turn().setMode(TurnMode::Turned);
+    d.advance(1.5);
+    for (int i = 0; i < 3; ++i) {
+      REQUIRE(d.render().ok());
+      d.advance(0.02);
+    }
+  }
 };
 
 bool close(double hz, double to) { return std::fabs(std::log2(hz / to)) < 0.08; }
@@ -264,9 +274,23 @@ TEST_CASE("VS.42 lines: there is one Low Pass also when a line is turned into it
   const auto* slope = dynamic_cast<const DragBox*>(s.control("slope"));
   REQUIRE(slope != nullptr);
   CHECK(slope->value() == doctest::Approx(384.0));
+  // So steep it is not 8 octaves wide: the EQ's Q ends before. The strip says what it is, and the wheel over it leaves it there.
+  const auto* range = dynamic_cast<const DragBox*>(s.control("range"));
+  REQUIRE(range != nullptr);
+  const auto wide = [&] { return widthOfQ(band().q.at(0.0), band().stages); };
+  CHECK(wide() == doctest::Approx(1.44).epsilon(0.01));
+  CHECK(range->value() == doctest::Approx(wide()).epsilon(0.01));
   s.d.move(s.at(8, 1500));
-  s.d.wheel(s.at(8, 1500), 1.0f);  // (as wide as it goes: it stays there)
-  CHECK(widthOfQ(band().q.at(0.0), band().stages) == doctest::Approx(PaintSettings::kMaxRange).epsilon(0.03));
+  s.d.wheel(s.at(8, 1500), 1.0f);
+  CHECK(wide() == doctest::Approx(1.44).epsilon(0.01));
+  // Less steep it can be wider.
+  s.d.press("Escape");
+  s.set([](PaintSettings& p) { p.range = PaintSettings::kMaxRange, p.slope = 12.0; });
+  CHECK(range->value() == doctest::Approx(widestPass(2)).epsilon(0.01));
+  CHECK(widestPass(2) == doctest::Approx(5.44).epsilon(0.01));
+  s.d.click(Stage::centre(s.control("eq-brush")->rect()));
+  s.d.tree().layoutNow();
+  CHECK(range->value() == doctest::Approx(PaintSettings::kMaxRange));  // (two filters: nothing ends there)
 }
 
 TEST_CASE("VS.42 brush: a falling line closes a Low Pass, seen as it is drawn; before and after it nothing is done") {
@@ -280,10 +304,11 @@ TEST_CASE("VS.42 brush: a falling line closes a Low Pass, seen as it is drawn; b
   const TickSpan acts = s.w->brush().preview()->acts();
   CHECK(acts.from == doctest::Approx(4.0 * kBeat).epsilon(0.03));
   CHECK(acts.to == doctest::Approx(8.0 * kBeat).epsilon(0.03));
-  alignas(32) std::array<float, kRows> db{};
-  REQUIRE(s.w->brush().preview()->over(6.0 * kBeat, 6.0 * kBeat + 1.0, db.data()) != 0);
-  CHECK(db[static_cast<size_t>(dsp::sourceRowOf(8000.0f))] < -20.0f);  // (gone there …
-  CHECK(std::fabs(db[static_cast<size_t>(dsp::sourceRowOf(200.0f))]) < 0.5f);  // … and not there)
+  alignas(32) std::array<float, kRows> power{};
+  REQUIRE(s.w->brush().preview()->over(6.0 * kBeat, 6.0 * kBeat + 1.0, power.data()) != 0);
+  const auto db = [&](float hz) { return 10.0f * std::log10(std::max(1e-12f, power[static_cast<size_t>(dsp::sourceRowOf(hz))])); };
+  CHECK(db(8000.0f) < -20.0f);            // (gone there …
+  CHECK(std::fabs(db(200.0f)) < 0.5f);  // … and not there)
   s.d.up(s.at(8, 500));
   CHECK(s.w->brush().preview() == nullptr);
   CHECK(s.steps() == before + 1);
@@ -335,6 +360,8 @@ TEST_CASE("VS.42 brush: selected, its slope and width are the strip's; moved; re
   s.pick("Band Pass");
   s.draw({{2, 1000}, {8, 1000}});
   s.pick("Low Shelf");  // (what is drawn next is something else)
+  s.d.click(s.at(5, 1500), mod::kCtrl);  // (neither on a side nor where it was drawn)
+  CHECK(s.w->brush().selected() == nullptr);
   s.d.click(s.at(5, 1000), mod::kCtrl);
   REQUIRE(s.w->brush().selected() != nullptr);
   CHECK(s.w->tools().kind() == kBandPass);
@@ -427,11 +454,11 @@ TEST_CASE("VS.42 the eraser beside a shape: a drag over a drawn filter leaves it
 TEST_CASE("VS.42 brush: a line is drawn on the land in 3D too") {
   Stage s(PlotMode::EqBrush);
   s.pick("Low Pass");
-  s.w->print().turn().setMode(TurnMode::Turned);
-  s.d.advance(1.5);
+  s.turned();
   REQUIRE(s.w->tools().mode() == PlotMode::EqBrush);
   const IRect r = s.w->print().plotRect();
   const Vec2 c = Stage::centre(r);
+  REQUIRE(s.w->print().turn().spotAt({c.x - 0.15f * static_cast<float>(r.w), c.y}).has_value());  // (on the land)
   const size_t before = s.steps();
   s.d.down({c.x - 0.15f * static_cast<float>(r.w), c.y});
   for (int i = 1; i <= 20; ++i) s.d.move({c.x + (-0.15f + 0.015f * static_cast<float>(i)) * static_cast<float>(r.w), c.y + 0.004f * static_cast<float>(i * r.h)}), s.d.advance(0.016);
@@ -521,7 +548,6 @@ TEST_CASE("VS.42 eq shape pictures") {
   s.pick("Band Pass");
   s.d.move(s.at(12, 900));
   save("drawn");
-  s.w->print().turn().setMode(TurnMode::Turned);
-  s.d.advance(1.5);
+  s.turned();
   save("turned");
 }

@@ -85,6 +85,10 @@ std::string paintedName(const doc::Project& p, doc::TrackId t) {
 static double narrower(uint32_t stages) noexcept { return stages <= 1 ? 1.0 : std::sqrt(std::exp2(1.0 / stages) - 1.0); }
 double widthOfQ(double q, uint32_t stages) noexcept { return 2.0 * std::asinh(0.5 * narrower(stages) / std::max(q, 1e-3)) / std::log(2.0); }
 double qOfWidth(double octaves, uint32_t stages) noexcept { return 0.5 * narrower(stages) / std::sinh(0.5 * std::log(2.0) * std::max(octaves, 1e-3)); }
+double widestPass(uint32_t stages) noexcept {
+  constexpr double kLeastQ = 0.1;  // (doc::ops::paintBands)
+  return std::min(PaintSettings::kMaxRange, widthOfQ(kLeastQ, stages));
+}
 
 std::string frequencyText(double hz) {
   char t[32];
@@ -543,7 +547,7 @@ bool EqLines::pointer(const PointerEvent& e, const PlotMap& map) {
       }
       const bool passes = b->type == kBandPass;
       wheelWidth_ = std::clamp(wheelWidth_ * std::exp2(kWidthPerNotch * static_cast<double>(e.wheel.y)), passes ? PaintSettings::kMinRange : PaintSettings::kMinWidth,
-                               passes ? PaintSettings::kMaxRange : PaintSettings::kMaxWidth);
+                               passes ? widestPass(b->stages) : PaintSettings::kMaxWidth);
       doc::ops::PaintBandEdit w;
       w.band = id;
       w.q = qOfWidth(wheelWidth_, passes ? b->stages : 1);

@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "../common/paint.h"
+#include "eq_lines.h"
 #include "pq/document/modules_eq.h"
 #include "pq/ui/theme.h"
 
@@ -419,14 +420,18 @@ void ToolStrip::show() {
   strength_->setValue(settings_.strength), strengthBox_->setValue(settings_.strength);
   if (passDb(pass_->value()) != settings_.strength) pass_->setValue(passAt(settings_.strength));
   width_->setValue(settings_.width);
-  range_->setValue(settings_.range);
-  // (A line of the EQ's own Band Pass has half a stage's slope on either side; one that is drawn is two filters.)
-  if (const double most = line && now == kBandPass ? 0.5 * PaintSettings::kMaxSlope : PaintSettings::kMaxSlope; slope_->spec().max != most) {
-    ValueSpec to = slope_->spec();
+  // (A line of the EQ's own Band Pass has half a stage's slope on either side, and is as wide as its Q lets it; one that is drawn is two filters.)
+  const auto upTo = [](DragBox& c, double most) {
+    if (c.spec().max == most) return;
+    ValueSpec to = c.spec();
     to.max = most;
-    slope_->setSpec(std::move(to));
-  }
+    c.setSpec(std::move(to));
+  };
+  const bool own = line && now == kBandPass;
+  upTo(*slope_, own ? 0.5 * PaintSettings::kMaxSlope : PaintSettings::kMaxSlope);
   slope_->setValue(settings_.slope);
+  upTo(*range_, own ? widestPass(static_cast<uint32_t>(std::lround(slope_->value() / (0.5 * PaintSettings::kStageDb)))) : PaintSettings::kMaxRange);
+  range_->setValue(settings_.range);
   size_->setValue(settings_.size);
   softness_->setValue(100.0 * settings_.softness);
   threshold_->setValue(settings_.threshold);
