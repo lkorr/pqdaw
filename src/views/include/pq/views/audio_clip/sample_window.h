@@ -92,8 +92,8 @@ public:
   void setAnimated(bool on) noexcept { animated_ = on; }
 
   // The faces and corner lines drawn between two rects: bit 0 top, 1 right, 2 bottom, 3 left (a face shows when that side
-  // of `to` lies outside `from`), and the corners (0 top-left, clockwise) with a line: those of a shown face whose line does not
-  // cross `from`.
+  // of `to` lies outside `from`), and the corners (0 top-left, clockwise) with a line: all four as soon as a face shows (user,
+  // 2026-12-24: the frame reads as one only with every line, also those that cross the clip or a face).
   struct Join {
     uint8_t faces = 0, corners = 0;
   };

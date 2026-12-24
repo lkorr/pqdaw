@@ -194,8 +194,8 @@ TEST_CASE("sample window: the lens draws only what turns away from the clip") {
   using J = SampleLens::Join;
   auto same = [](J a, J b) { return a.faces == b.faces && a.corners == b.corners; };
   CHECK(same(SampleLens::joinOf(clip, {300, 200, 900, 600}), {2 | 4 | 8, 15}));  // wider, below: both sides and the bottom
-  CHECK(same(SampleLens::joinOf(clip, {520, 200, 680, 600}), {4, 4 | 8}));       // narrower, below: the bottom alone
-  CHECK(same(SampleLens::joinOf(clip, {600, 200, 1200, 600}), {2 | 4, 2 | 4 | 8}));
+  CHECK(same(SampleLens::joinOf(clip, {520, 200, 680, 600}), {4, 15}));          // narrower, below: the bottom alone, every line
+  CHECK(same(SampleLens::joinOf(clip, {600, 200, 1200, 600}), {2 | 4, 15}));
   CHECK(same(SampleLens::joinOf({}, {600, 200, 1200, 600}), {0, 0}));
 }
 

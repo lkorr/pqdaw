@@ -180,7 +180,7 @@ StatusBar::StatusBar(ViewContext& ctx) : Widget("status-bar"), ctx_(ctx) {
   };
   clipSel_ = selector("view-clip", "Clip", DetailMode::Clip);
   clipSel_->setInfo("Clip View Selector", "Shows the clip view in the detail view (Shift+Tab switches clip / device; "
-                                          "Ctrl+Alt+L hides or shows the detail view).");
+                                          "Shift+D hides or shows the detail view).");
   deviceSel_ = selector("view-device", "Device", DetailMode::Device);
   deviceSel_->setInfo("Device View Selector", "Shows the device view in the detail view (Shift+Tab switches clip / device).");
   sub_ = ctx_.observe([this](uint32_t what) {

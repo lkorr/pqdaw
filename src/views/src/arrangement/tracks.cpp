@@ -342,7 +342,7 @@ Menu* Editor::openTrackMenu(doc::TrackId id, Vec2 at) {
   items.push_back(MenuItem::sep());
   items.push_back(MenuItem::item("Colour…", [this, at] { (void)openColourPicker(at); }));
   items.push_back(MenuItem::sep());
-  items.push_back(action("Open Track Circuit", "view.trackCircuit", "Ctrl+Alt+C"));  // T5.x-circuit-chain
+  items.push_back(action("Open Track Circuit", "view.trackCircuit", "Shift+C"));  // T5.x-circuit-chain
   items.push_back(MenuItem::sep());
   freezeItems(items);  // FZ.3
   items.push_back(MenuItem::sep());

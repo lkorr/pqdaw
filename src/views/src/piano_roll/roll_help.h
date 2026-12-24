@@ -36,6 +36,7 @@
 
 namespace pq::views {
 class ViewContext;
+struct RollHelpView;
 }
 
 namespace pq::views::roll {
@@ -54,6 +55,15 @@ struct HelpSection {
 
 // The table (roll_help_content.cpp).
 std::span<const HelpSection> rollHelpSections() noexcept;
+
+// HK.1: what a help window shows: the piano roll's help, or the hotkey sheet (../shell/hotkey_sheet.h). Static data, told
+// apart by address.
+struct HelpDoc {
+  std::string_view id;  // the widget's name
+  std::string_view title, closeTip, info;
+  std::span<const HelpSection> sections;
+};
+const HelpDoc& rollHelpDoc() noexcept;
 
 // One piece of a gesture as shown.
 struct HelpToken {
@@ -81,7 +91,8 @@ public:
   static constexpr float kMinW = 360.0f, kMinH = 220.0f;
   static constexpr float kNarrow = 600.0f;  // narrower: no section list
 
-  explicit RollHelpWindow(const ui::Keymap& keymap);
+  explicit RollHelpWindow(const ui::Keymap& keymap, const HelpDoc& doc = rollHelpDoc());
+  const HelpDoc& doc() const noexcept { return doc_; }
 
   size_t sectionCount() const noexcept;
   size_t entryCount(size_t section) const noexcept;
@@ -106,6 +117,7 @@ protected:
   void arrangeBody(ui::LayoutPass& pass, const ui::IRect& body) override;
 
 private:
+  const HelpDoc& doc_;
   HelpRail* rail_ = nullptr;
   ui::ScrollView* scroll_ = nullptr;
   HelpContent* content_ = nullptr;
@@ -113,10 +125,13 @@ private:
   int32_t pendingSection_ = -1;
 };
 
-// The open help window of `from`'s tree (null: closed).
-RollHelpWindow* openRollHelpWindow(const ui::Widget& from);
+// The open help window of `from`'s tree that shows `doc` (null: closed).
+RollHelpWindow* openRollHelpWindow(const ui::Widget& from, const HelpDoc& doc = rollHelpDoc());
 // Opens the window (where the session last had it, at the section it showed; the first time over the roll, `over`:
 // the note area); when it is open, closes it and returns null. `onClosed` runs once when it closes, for any reason.
 RollHelpWindow* toggleRollHelp(ui::Widget& from, ViewContext& ctx, const ui::IRect& over, std::function<void()> onClosed);
+// The same over any table; `view` (of the context, it outlives the window) is where its place and section are kept.
+RollHelpWindow* toggleRollHelp(ui::Widget& from, ViewContext& ctx, const ui::IRect& over, std::function<void()> onClosed,
+                               const HelpDoc& doc, RollHelpView& view);
 
 }  // namespace pq::views::roll

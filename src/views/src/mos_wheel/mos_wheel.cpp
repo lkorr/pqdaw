@@ -1052,7 +1052,7 @@ void installMosWheel(Shell& shell) { shell.slot(ShellSlot::ClipDetail).add<MosWh
 
 TuningChip::TuningChip(std::string name, ViewContext& ctx) : Control(std::move(name)), ctx_(ctx) {
   setFocusable(false);
-  setInfo("Tuning", "The named tuning this follows. Click: the MOS wheel (Ctrl+Shift+W) edits it, and every track and clip "
+  setInfo("Tuning", "The named tuning this follows. Click: the MOS wheel (Shift+W) edits it, and every track and clip "
                     "on it changes too. Right-click: choose another tuning, Inherit, or New Tuning (a copy of this one).");
   // T3.x-fix-paint (M3 review M12a): a chip repaints only when what it shows changed. Most document events cannot
   // change a resolved tuning (a mixer drag is a Param event per frame: before, every chip of every header repainted

@@ -59,6 +59,7 @@ set(PQ_VIEWS_SOURCES
   src/shell/control_bar.cpp
   src/shell/menu_bar.cpp
   src/shell/panels.cpp
+  src/shell/hotkey_sheet.cpp  # HK.1: Help > Hotkeys (F1), its table
   src/shell/tab_strip.cpp  # TB.6
   src/shell/tethers.cpp
   src/shell/default_content.cpp

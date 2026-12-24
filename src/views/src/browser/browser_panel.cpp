@@ -1263,6 +1263,8 @@ bool BrowserPanel::onKey(const KeyEvent& e) {
       return false;
     }
   }
+  // HK.1: Shift + a letter opens and closes windows (Shift+B: this panel), here too; the search ignores case anyway.
+  if (m == mod::kShift && e.key >= 'a' && e.key <= 'z' && tree() && tree()->focus() != search_) return false;
   // Typing while the browser has focus goes to the search field.
   // M5 review H4: the key is consumed (it used to fall through to the keymaps, so B toggled Draw Mode and a digit ran
   // its binding while also starting a search); the text event that follows lands in the field. Space is left to the
