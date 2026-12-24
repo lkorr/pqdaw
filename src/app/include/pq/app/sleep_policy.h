@@ -3,7 +3,7 @@
 // AF.3 (docs/plans/AF.md "Rules"): which track falls asleep next. Pure: the clock, the costs and the project's load come
 // from outside (ProjectLink::pumpAutoSleep, once a second; tests: a clock of their own). UI thread.
 //
-//   muted                           kMutedAfter muted and untouched, a quarter of the track threshold (0.5 %)
+//   muted, or its group is (CP.6b)  kMutedAfter muted and untouched, a quarter of the track threshold (0.5 %)
 //   not heard: others are soloed    kSoloedAfter, the same (CP.6: a short solo does not render the rest of the song)
 //   any track                       kAfter untouched, the track threshold (2 %)
 //   a busy project                  kBusyAfter untouched, kBusyLeast: from the project threshold (40 %) on, until what
@@ -45,7 +45,7 @@ public:
     float saves = 0.0f;    // what of the load goes when it sleeps
     bool may = false;      // nothing else keeps it awake
     bool unheard = false;
-    bool muted = false;    // … by its own Mute
+    bool muted = false;    // … by a Mute: its own, or its group's (Unheard::Muted)
     bool asked = false;    // it sleeps, or is on its way
   };
 

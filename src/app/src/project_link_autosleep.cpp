@@ -173,16 +173,17 @@ void ProjectLink::pumpAutoSleep() {
         w.sourced = true;
       }
     }
-    const bool unheard = trackUnheard(*current_, *t, listening());
+    const Unheard silent = unheard(*t);
+    const uint32_t why = silent != Unheard::No ? a.why & kNeverReasons : a.why;
     tracks.push_back({.id = a.track.value,
                       .cost = w.readings >= kCostReadings ? w.cost : 0.0f,
-                      .may = (unheard ? a.why & kNeverReasons : a.why) == 0,
-                      .unheard = unheard,
-                      .muted = unheard && t->mixer.mute,
+                      .may = why == 0,
+                      .unheard = silent != Unheard::No,
+                      .muted = silent == Unheard::Muted,
                       .asked = w.asked});
     // Dear enough by itself to go (as SleepPolicy), if it could.
-    const uint32_t never = (unheard ? a.why & kNeverReasons : a.why) & kLastingReasons;
-    if (never != 0 && !t->frozen && tracks.back().cost >= (unheard ? SleepPolicy::kMutedShare : 1.0f) * autoSleep_.trackPercent)
+    const uint32_t never = why & kLastingReasons;
+    if (never != 0 && !t->frozen && tracks.back().cost >= (silent != Unheard::No ? SleepPolicy::kMutedShare : 1.0f) * autoSleep_.trackPercent)
       sleepNever_.emplace_back(a.track.value, never);
   }
   std::erase_if(st.tracks, [&](const auto& e) { return std::none_of(tracks.begin(), tracks.end(), [&](const auto& t) { return t.id == e.first; }); });

@@ -626,6 +626,159 @@ TEST_CASE("CP.6a sleep: laps that do not settle keep a track live while it is he
   CHECK(r.a->violations == 0);
 }
 
+// CP.6b: a muted group silences its members, unless something of them leaves before the mute. By the wires, not by a list of cases.
+TEST_CASE("CP.6b sleep: a member of a muted group is not heard, unless a way leaves it before the mute") {
+  playback_fixture::Fixture f;
+  f.store.setDeviceLibrary(&playback_fixture::unitsLibrary());
+  auto edit = [&](Command c) {
+    const Status st = f.store.dispatch(playback_fixture::inUnits(f.store, std::move(c)));
+    REQUIRE_MESSAGE(st.ok(), (st.ok() ? std::string() : st.error().message));
+  };
+  using app::Unheard;
+  auto why = [&](TrackId t) { return app::whyUnheard(*f.snap(), *findTrackPtr(*f.snap(), t), nullptr); };
+  auto wire = [&](auto set) {
+    Wire w;
+    w.id = f.store.ids().wire();
+    set(w);
+    edit(AddWire{w});
+  };
+  CHECK(why(f.mos) == Unheard::No);
+  CHECK(why(f.lead) == Unheard::No);
+  edit(SetTrackMute{f.grp, true});
+  CHECK(why(f.mos) == Unheard::Muted);
+  CHECK(why(f.lead) == Unheard::No);
+  SUBCASE("the group is heard again") {
+    edit(SetTrackMute{f.grp, false});
+    CHECK(why(f.mos) == Unheard::No);
+  }
+  SUBCASE("a lane moves the group's mute") {
+    AutomationLane l;
+    l.id = f.store.ids().lane();
+    l.param = ParamRef::track(ParamKind::TrackMute, f.grp);
+    l.points = {{0, 1.0f, 0.0f, f.store.ids().breakpoint()}, {4 * kPpq, 0.0f, 0.0f, f.store.ids().breakpoint()}};
+    edit(AddAutomationLane{f.grp, std::make_shared<const AutomationLane>(std::move(l))});
+    CHECK(why(f.mos) == Unheard::No);
+  }
+  SUBCASE("its own send") {
+    edit(SetSendLevel{f.mos, f.echo, -30.0f});
+    CHECK(why(f.mos) == Unheard::No);
+    edit(SetTrackMute{f.echo, true});  // into a return that nobody hears either
+    CHECK(why(f.mos) == Unheard::Muted);
+    edit(SetTrackMute{f.echo, false});
+    edit(SetSendLevel{f.mos, f.echo, kMinVolumeDb});
+    CHECK(why(f.mos) == Unheard::Muted);
+  }
+  SUBCASE("a lane on its send") {
+    AutomationLane l;
+    l.id = f.store.ids().lane();
+    l.param = ParamRef::track(ParamKind::TrackSend, f.mos, f.echo);
+    l.points = {{0, kMinVolumeDb, 0.0f, f.store.ids().breakpoint()}, {4 * kPpq, -6.0f, 0.0f, f.store.ids().breakpoint()}};
+    edit(AddAutomationLane{f.mos, std::make_shared<const AutomationLane>(std::move(l))});
+    CHECK(why(f.mos) == Unheard::No);
+  }
+  SUBCASE("the group's send closes with its mute, a Send X block in the group does not") {
+    edit(SetSendLevel{f.grp, f.echo, 0.0f});
+    CHECK(why(f.mos) == Unheard::Muted);
+    Device d = *makeDevice(f.store.ids().device(), std::string(kBusSendDevice), DeviceKind::AudioEffect);
+    d.settings.push_back({std::string(kBusSetting), static_cast<double>(f.echo.value)});
+    edit(AddDevice{f.grp, std::make_shared<const Device>(std::move(d)), kAppend});
+    CHECK(why(f.mos) == Unheard::No);
+  }
+  SUBCASE("a cable out of the group's effect") {
+    const DeviceId from = test_blocks::appendAfter(f.store, f.grp, std::string(kModuleItemPrefix) + "utility");
+    const DeviceId to = test_blocks::appendAfter(f.store, f.lead, std::string(kModuleItemPrefix) + "utility");
+    CHECK(why(f.mos) == Unheard::Muted);  // (its cables stay inside the group)
+    wire([&](Wire& w) { w.from = from, w.to = to; });
+    CHECK(why(f.mos) == Unheard::No);
+  }
+  SUBCASE("another track records it") {
+    const TrackId take = f.store.ids().track();
+    edit(AddTrack{playback_fixture::track(take, TrackKind::Audio, "Take"), {}, kAppend});
+    wire([&](Wire& w) { w.mixerOut = f.mos, w.recordInput = take; });
+    CHECK(why(f.mos) == Unheard::No);
+  }
+  SUBCASE("routed out of the group; into a group in the group") {
+    edit(SetTrackOutput{f.mos, Output{OutputKind::Master, {}}});
+    CHECK(why(f.mos) == Unheard::No);
+    edit(SetTrackOutput{f.mos, Output{}});
+    const TrackId inner = f.store.ids().track();
+    edit(AddTrack{playback_fixture::track(inner, TrackKind::Group, "Inner"), f.grp, kAppend});
+    edit(MoveTrack{f.mos, inner, kAppend});
+    CHECK(why(f.mos) == Unheard::Muted);
+    edit(SetSendLevel{inner, f.echo, 0.0f});  // (the inner group is not muted: its send is open)
+    CHECK(why(f.mos) == Unheard::No);
+  }
+}
+
+TEST_CASE("CP.6b sleep: a member of a muted group sleeps although it plays by chance; its send, and the group's mute, wake it") {
+  Rig r("muted_group", [](playback_fixture::Fixture& f) {
+    const NoteKey key = keyOf(*findTrackPtr(*f.snap(), f.mos)->clips.front().clip->notes.begin());
+    REQUIRE(f.store.dispatch(SetNoteProperty{ClipRef{f.mos, f.mosClip}, {key}, NoteProperty::VelocityRange, 20.0f}).ok());
+  });
+  const auto mos = [&] { return r.a->link->trackSleep(r.f.mos); };
+  const auto falls = [&] {
+    r.both([](app::ProjectLink& l) { l.stop(); });
+    r.run(0.1);
+    r.ready(r.f.mos);
+    r.both([](app::ProjectLink& l) { l.play(0); });
+    for (int k = 0; k < 60 && mos().state != State::Asleep; ++k) r.run(0.05);
+    REQUIRE_MESSAGE(mos().state == State::Asleep, mos().why);
+  };
+  r.both([](app::ProjectLink& l) { l.setLoop({0, 2 * kTicksPerWhole, true}); });
+  r.run(0.1);
+  CHECK_FALSE(r.a->link->requestSleep(r.f.mos));
+  CHECK(mos().why == "note chance");
+  r.edit(SetTrackMute{r.f.grp, true});
+  r.run(0.1);
+  falls();
+  r.edit(SetSendLevel{r.f.mos, r.f.echo, -6.0f});
+  CHECK(mos().why == "heard again");
+  r.run(0.6);
+  CHECK(mos().state == State::Live);
+  r.edit(SetSendLevel{r.f.mos, r.f.echo, kMinVolumeDb});
+  falls();
+  r.edit(SetTrackMute{r.f.grp, false});
+  CHECK(mos().why == "heard again");
+  r.run(0.6);
+  CHECK(mos().state == State::Live);
+  CHECK(r.a->violations == 0);
+}
+
+TEST_CASE("CP.6b sleep: who is heard is worked out once per edit, however many sleep") {
+  Rig r("muted_group_cost", [](playback_fixture::Fixture& f) {
+    REQUIRE(f.store.dispatch(SetSendLevel{f.lead, f.echo, kMinVolumeDb}).ok());
+    REQUIRE(f.store.dispatch(MoveTrack{f.lead, f.grp, kAppend}).ok());
+    REQUIRE(f.store.dispatch(SetTrackMute{f.grp, true}).ok());
+  });
+  r.both([](app::ProjectLink& l) { l.setLoop({0, 2 * kTicksPerWhole, true}); });
+  const auto sleeps = [&](TrackId t) { return r.a->link->trackSleep(t).state == State::Asleep; };
+  const auto falls = [&](TrackId t, TrackId too) {
+    r.both([](app::ProjectLink& l) { l.stop(); });
+    r.run(0.1);
+    r.ready(t);
+    r.both([](app::ProjectLink& l) { l.play(0); });
+    for (int k = 0; k < 60 && !(sleeps(t) && sleeps(too)); ++k) r.run(0.05);
+    REQUIRE_MESSAGE(sleeps(t), r.a->link->trackSleep(t).why);
+    REQUIRE_MESSAGE(sleeps(too), r.a->link->trackSleep(too).why);
+  };
+  const auto walks = [&] { return r.a->link->unheardWalks(); };
+  float db = -3.0f;
+  const auto edit = [&] {  // of a track that neither sleeps nor plays into the group
+    const uint64_t before = walks();
+    r.edit(SetTrackVolume{r.f.muted, db -= 1.0f});
+    r.paced(0.3);  // (the sleepers are looked at every 0.1 s of the clock)
+    return walks() - before;
+  };
+  falls(r.f.mos, r.f.mos);
+  const uint64_t one = edit();
+  CHECK(one > 0);
+  const uint64_t still = walks();
+  r.paced(1.0);
+  CHECK(walks() == still);
+  falls(r.f.lead, r.f.mos);
+  CHECK(edit() == one);
+}
+
 // VS.19: a solo that is only listened to (ViewContext::listen): whom it silences is no more to be put to sleep for that, whom it lets
 // be heard is woken.
 TEST_CASE("VS.19 sleep: who is only listened to: a track that sleeps because it is not heard is woken, one it silences goes on sleeping") {
@@ -674,6 +827,39 @@ TEST_CASE("AF.2 sleep: a muted track with a Send X block does not sleep: its bus
   r.edit(SetTrackSolo{r.f.mos, true});
   r.run(0.5);
   CHECK_FALSE(r.a->link->requestSleep(r.f.lead));
+}
+
+// CP.6s: what a return hears of a sleeping track is its render through its own sends, as they stand now.
+TEST_CASE("CP.6s sleep: a send fader moved while its track sleeps, and a lane on it, are heard in the return as live") {
+  bool lane = false;
+  SUBCASE("the fader") {}
+  SUBCASE("a lane") { lane = true; }
+  Rig r(lane ? "send_lane" : "send", [&](playback_fixture::Fixture& f) {
+    if (!lane) return;
+    AutomationLane l;
+    l.id = f.store.ids().lane();
+    l.param = ParamRef::track(ParamKind::TrackSend, f.lead, f.echo);
+    l.points = {{0, -24.0f, 0.0f, f.store.ids().breakpoint()}, {2 * kPpq, 0.0f, 0.0f, f.store.ids().breakpoint()}, {6 * kPpq, -12.0f, 0.0f, f.store.ids().breakpoint()}};
+    REQUIRE(f.store.dispatch(AddAutomationLane{f.lead, std::make_shared<const AutomationLane>(std::move(l))}).ok());
+  });
+  r.both([](app::ProjectLink& l) { l.setLoop({0, 2 * kTicksPerWhole, true}); });
+  r.ready(r.f.lead);
+  r.both([](app::ProjectLink& l) { l.play(0); });
+  r.until(State::Asleep, 20.0);
+  r.a->track = r.b->track = r.f.echo;  // (what is compared from here on: the return's own out)
+  size_t from = r.a->bus.size();
+  r.run(4.5);
+  CHECK(r.nullDb(from) <= -60.0);
+  if (!lane) {
+    from = r.a->bus.size();
+    r.edit(SetSendLevel{r.f.lead, r.f.echo, 0.0f});
+    r.run(1.0);
+    r.edit(SetSendLevel{r.f.lead, r.f.echo, -20.0f});
+    r.run(3.5);
+    CHECK(r.nullDb(from) <= -60.0);
+  }
+  CHECK(r.sleep().state == State::Asleep);
+  CHECK(r.a->violations == 0);
 }
 
 // (AF.4: the one that hears used to be rendered first and refused after it, at every try.)

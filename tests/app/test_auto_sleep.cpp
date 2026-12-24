@@ -271,6 +271,26 @@ TEST_CASE("CP.6 auto sleep: a muted track sleeps 3 s after its Mute; muted again
   CHECK(r.a.violations == 0);
 }
 
+TEST_CASE("CP.6b auto sleep: 3 s after its group's Mute a member sleeps") {
+  Rig r("group_mute");
+  r.a.link->setInsideShown([&](std::vector<TrackId>& v) {  // (the others stay awake)
+    forEachTrack(*r.f.snap(), [&](const Track& t, const Track*) {
+      if (t.id != r.f.mos) v.push_back(t.id);
+    });
+  });
+  r.on(0.001f);
+  for (Player* p : {&r.a, &r.b}) p->link->play(0);
+  r.run(6.0);
+  CHECK(r.state(r.f.mos) == State::Live);
+  r.edit(SetTrackMute{r.f.grp, true});
+  r.run(2.0);
+  CHECK_FALSE(r.a.link->trackSleep(r.f.mos).asked);
+  r.run(4.0);  // (a second at most until it is noticed, and until the policy looks)
+  CHECK(r.a.link->trackSleep(r.f.mos).asked);
+  CHECK_MESSAGE(r.until(r.f.mos, State::Asleep, 12.0), r.a.link->trackSleep(r.f.mos).why);
+  CHECK(r.a.violations == 0);
+}
+
 TEST_CASE("AF.3 auto sleep: a busy song: 15 s, by the CPU meter; the setting off wakes them; Clear wakes them and empties the folder") {
   Rig r("busy", 6);
   r.on(50.0f, 5.0f);  // no track is heavy by itself

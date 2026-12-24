@@ -467,6 +467,8 @@ enum class StayLive : uint8_t {
 inline constexpr uint32_t kSongReasons = (1u << static_cast<uint32_t>(StayLive::Frozen)) - 1u;
 std::string_view toText(StayLive s) noexcept;
 
+enum class Unheard : uint8_t;  // CP.6b (src/sleep_reasons.h)
+
 class ProjectLink final : public views::TransportPort,
                           public views::MeterSource,
                           public views::ModulationSource,
@@ -929,6 +931,7 @@ public:
   };
   std::span<const TrackAwake> readTrackAwake();
   uint64_t awakeWalks() const noexcept;  // graph walks made so far (tests)
+  uint64_t unheardWalks() const noexcept;  // CP.6b: walks over every cable to tell who is heard, so far (tests)
   // After readTrackAwake: what the signal graph refused on `track` itself, one "reason: atom in device" each (a tooltip,
   // the survey). UI thread; empty while a compile holds the compile path.
   std::vector<std::string> awakeDetails(doc::TrackId track);
@@ -1363,6 +1366,7 @@ private:
   };
   static SleepState* newSleepState();
   std::unique_ptr<SleepState, SleepStateDeleter> sleep_{newSleepState()};  // UI thread
+  Unheard unheard(const doc::Track& t) const;  // whyUnheard as the document and listening() are now, kept while they are
   struct FrozenPub;
   struct SleepJob {   // for the compile path: build the understudy, or clear the live side
     bool build = false;

@@ -64,18 +64,114 @@ std::optional<doc::Project> sleepDocument(const doc::Snapshot& s, doc::TrackId t
   return *store.current();
 }
 
-}  // namespace
+// CP.6b: the ways from a track's mixer to the master, over the document. In doubt it is heard. The common track costs its chain of
+// groups; the cables are looked at only where that ends at a mute.
+class WaysOut {
+public:
+  WaysOut(const doc::Project& p, WaysPastMute& past) : p_(p), past_(past) {}
+  bool heard(const doc::Track& t) { return heard(t, true); }
 
-bool trackUnheard(const doc::Project& p, const doc::Track& t, const std::vector<doc::TrackId>* listening) {
+private:
+  bool heard(const doc::Track& t, bool first) {
+    if (t.kind == doc::TrackKind::Master) return true;
+    if (std::find(seen_.begin(), seen_.end(), t.id) != seen_.end()) return false;  // (what it was found to reach is counted)
+    seen_.push_back(t.id);
+    if (!t.mixer.mute || lane(t, doc::ParamKind::TrackMute, 0)) {
+      if (outputHeard(t)) return true;
+      for (const doc::TrackPtr& r : p_.returns)
+        if (r->active && r->id != t.id && sends(t, r->id) && heard(*r, false)) return true;
+      if (taken(t.id)) return true;  // (an Audio In: it may be recorded)
+    }
+    if (first) return false;
+    const auto [it, isNew] = past_.inside.try_emplace(t.id.value, false);
+    if (isNew) it->second = leavesInside(t);
+    return it->second;
+  }
+  bool taken(doc::TrackId t) {
+    if (!past_.taken) {
+      ++past_.walks;
+      std::vector<uint32_t>& v = past_.taken.emplace();
+      for (const doc::Wire& w : doc::wiresOf(p_))
+        if (w.mixerOut.valid()) v.push_back(w.mixerOut.value);
+      std::sort(v.begin(), v.end());
+    }
+    return std::binary_search(past_.taken->begin(), past_.taken->end(), t.value);
+  }
+  bool outputHeard(const doc::Track& t) {
+    const doc::Output& o = t.mixer.output;
+    if (o.kind == doc::OutputKind::None) return false;
+    const doc::Track* to = nullptr;
+    if (o.kind == doc::OutputKind::Track) to = doc::findTrackPtr(p_, o.track);
+    else if (o.kind == doc::OutputKind::Default)
+      doc::forEachTrack(p_, [&](const doc::Track& x, const doc::Track* parent) {
+        if (x.id == t.id) to = parent;
+      });
+    return to == nullptr || to->kind != doc::TrackKind::Group || heard(*to, false);
+  }
+  static bool lane(const doc::Track& t, doc::ParamKind kind, uint32_t target) {
+    return std::any_of(t.lanes.begin(), t.lanes.end(), [&](const doc::LanePtr& l) { return l->param.kind == kind && l->param.target == target; });
+  }
+  static bool sends(const doc::Track& t, doc::TrackId to) {
+    return lane(t, doc::ParamKind::TrackSend, to.value) ||
+           std::any_of(t.mixer.sends.begin(), t.mixer.sends.end(), [&](const doc::Send& s) { return s.target == to && s.levelDb > doc::kMinVolumeDb; });
+  }
+  // Whether a cable, a Send X block or another track's Return X block takes what sounds in `t` elsewhere before its mixer.
+  bool leavesInside(const doc::Track& t) {
+    std::vector<uint32_t> own;
+    own.reserve(t.devices.size());
+    for (const doc::DevicePtr& d : t.devices) {
+      if (doc::isBusSendDevice(*d)) return true;
+      own.push_back(d->id.value);
+    }
+    std::sort(own.begin(), own.end());
+    const auto inside = [&](doc::DeviceId d) { return d.valid() && std::binary_search(own.begin(), own.end(), d.value); };
+    ++past_.walks;
+    for (const doc::Wire& w : doc::wiresOf(p_))
+      if ((inside(w.from) || w.noteSource == t.id) && !inside(w.to) && w.mixer != t.id) return true;
+    bool read = false;
+    if (t.kind == doc::TrackKind::Return)
+      doc::forEachTrack(p_, [&](const doc::Track& x, const doc::Track*) {
+        for (const doc::DevicePtr& d : x.devices) read = read || (doc::isBusReturnDevice(*d) && doc::busOf(*d) == t.id);
+      });
+    return read;
+  }
+
+  const doc::Project& p_;
+  WaysPastMute& past_;
+  std::vector<doc::TrackId> seen_;
+};
+
+Unheard whyUnheard(const doc::Project& p, const doc::Track& t, const std::vector<doc::TrackId>* listening, WaysPastMute& past) {
   for (const doc::LanePtr& l : t.lanes)
-    if (l->param.kind == doc::ParamKind::TrackMute) return false;
-  if (t.mixer.mute) return true;
+    if (l->param.kind == doc::ParamKind::TrackMute) return Unheard::No;
+  if (t.mixer.mute || !WaysOut(p, past).heard(t)) return Unheard::Muted;
   const auto shut = [&](const std::vector<doc::TrackId>* soloed) {
     const doc::AudibilityMap aud = doc::computeAudibility(p, {.soloed = soloed});
     const doc::TrackAudibility* a = aud.find(t.id);
     return a != nullptr && !a->output && !a->sends;
   };
-  return shut(nullptr) && (listening == nullptr || shut(listening));
+  return shut(nullptr) && (listening == nullptr || shut(listening)) ? Unheard::Soloed : Unheard::No;
+}
+
+}  // namespace
+
+Unheard whyUnheard(const doc::Project& p, const doc::Track& t, const std::vector<doc::TrackId>* listening) {
+  WaysPastMute past;
+  return whyUnheard(p, t, listening, past);
+}
+
+Unheard UnheardTracks::why(const doc::Snapshot& p, const doc::Track& t, const std::vector<doc::TrackId>* listening) {
+  const bool same = of_.lock() == p && (listening != nullptr ? to_ && *to_ == *listening : !to_);
+  if (!same) {
+    of_ = p;
+    to_ = listening != nullptr ? std::optional(*listening) : std::nullopt;
+    known_.clear();
+    ways_.taken.reset();
+    ways_.inside.clear();
+  }
+  const auto [it, isNew] = known_.try_emplace(t.id.value, Unheard::No);
+  if (isNew) it->second = whyUnheard(*p, t, listening, ways_);
+  return it->second;
 }
 
 struct ProjectLink::Sleeper {
@@ -123,10 +219,13 @@ struct ProjectLink::SleepState {
     friend bool operator==(const Told&, const Told&) = default;
   };
   std::vector<Told> told, telling;
+  UnheardTracks unheard;
 };
 
 void ProjectLink::SleepStateDeleter::operator()(SleepState* s) const noexcept { delete s; }
 ProjectLink::SleepState* ProjectLink::newSleepState() { return new SleepState; }
+Unheard ProjectLink::unheard(const doc::Track& t) const { return sleep_->unheard.why(current_, t, listening()); }
+uint64_t ProjectLink::unheardWalks() const noexcept { return sleep_->unheard.walks(); }
 
 // ---- What others ask -------------------------------------------------------------------------------------------------
 
@@ -382,7 +481,7 @@ void ProjectLink::sleepOnChange() {
       wakeSleeper(s, true, "deleted", SleepEnd::Woken);
       continue;
     }
-    if (s.unheard && !trackUnheard(*current_, *t, listening())) {
+    if (s.unheard && unheard(*t) == Unheard::No) {
       wakeSleeper(s, true, "heard again", SleepEnd::Heard);
       continue;
     }
@@ -436,7 +535,7 @@ void ProjectLink::pumpSleep() {
     if (!s.unheard) s.unsettled = !r.ok && r.stats.unsettled;
     if (!r.ok) {
       const doc::Track* t = doc::findTrackPtr(*current_, s.track);
-      if (s.unsettled && !s.unheard && t != nullptr && trackUnheard(*current_, *t, listening())) {
+      if (s.unsettled && !s.unheard && t != nullptr && unheard(*t) != Unheard::No) {
         s.stage = Stage::None;  // (asked for again below, as it is)
         sleep_->awakeAt = 0.0;
       } else {
@@ -507,7 +606,7 @@ void ProjectLink::pumpSleep() {
     const doc::Track* t = doc::findTrackPtr(*current_, s.track);
     if (looked && s.want) {
       const auto it = why.find(id);
-      const bool silent = t != nullptr && trackUnheard(*current_, *t, listening());
+      const bool silent = t != nullptr && unheard(*t) != Unheard::No;
       const uint32_t w = it == why.end() ? kNone : silent ? it->second.first & kNeverReasons : it->second.first;
       if (w != 0) wakeSleeper(s, (w & ~kCalmReasons) != 0, it == why.end() ? "not a track that plays" : textOf(w), SleepEnd::Woken);
       else if (s.stage == Stage::None && !s.waking && now >= s.notBefore) {

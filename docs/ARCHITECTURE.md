@@ -1293,7 +1293,9 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
     track awake (the CPU meter's figure plus what the sleeping tracks save) go to `SleepPolicy` (`sleep_policy.h`, pure:
     thresholds, order, back-off), which names one track at most. A touch is an edit that moves the track's freeze document
     or a calm reason. `awakeLoad()` feeds the CPU meter's info text. A muted track is asked for 3 s after its Mute or its last
-    touch (CP.6; one that only a solo silences after 20 s, so a short solo renders nothing). Unmuted, it sleeps on if its
+    touch (CP.6; one that only a solo silences after 20 s, so a short solo renders nothing); so is one whose every way to the
+    master ends at a mute, a muted group's member above all (CP.6b, `whyUnheard`: by its output and open sends; a cable or a
+    Send X block out of a group on the way, or a recording of it, counts as heard). Unmuted, it sleeps on if its
     render is what it would play; if not (chance, a free LFO: `SleepEnd::Heard`) it wakes, and finds the render again the
     next time it is muted.
   - *Render*: `FreezeService::requestSleepRender` (the freeze thread, one at a time, frozen tracks first; held while tracks
