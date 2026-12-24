@@ -235,11 +235,13 @@ __declspec(noinline) void runRow(Row& r, const Grid& g, uint32_t t0) noexcept {
     const auto frame = [&](auto edge) {
       constexpr bool kEdge = decltype(edge)::value;
       __m256 x = _mm256_setzero_ps();
-      if (!kEdge || T < frames) x = _mm256_castps128_ps256(_mm_unpacklo_ps(_mm_load_ss(xa + T), _mm_load_ss(xb + T)));
+      bool plays = !kEdge || T < frames;  // (variables: MSVC's C4127 for a condition that one of the two makes constant)
+      if (plays) x = _mm256_castps128_ps256(_mm_unpacklo_ps(_mm_load_ss(xa + T), _mm_load_ss(xb + T)));
       vec.template step<kEdge>(x, s, toEnd, T, frames, ys);
       for (uint32_t i = 0; i < numTaps; ++i) {
         const int32_t t = T - static_cast<int32_t>(taps[i].from / 2);
-        if (!kEdge || (t >= 0 && t < frames)) taps[i].to[t] = y[taps[i].from];
+        plays = !kEdge || (t >= 0 && t < frames);
+        if (plays) taps[i].to[t] = y[taps[i].from];
       }
       toEnd = _mm256_add_ps(toEnd, one);
       ++T;
