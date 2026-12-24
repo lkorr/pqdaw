@@ -80,6 +80,7 @@ struct Fx {
     shell = std::move(*s);
     d.tree().layoutNow();
     view().setPushAnimated(false);
+    view().setAllTracks(true);  // CV.2
     view().setShown(true, false);
     d.tree().layoutNow();
     frame(keys);

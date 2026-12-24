@@ -1460,6 +1460,7 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 
 ## CD · Circuit view instead of the Device view (user 2026-12-22: quick reordering first)
 - [x] **CD.1 👁 Drop a block onto another block's half or a cable: it goes into the path there; Tab, paste and duplicate too**
+- [x] **CV.2 👁 The circuit shows only the selected tracks** (user 2026-12-23): follows the arrangement's selection, Ctrl+click for several, Show All Tracks for the project; a group's Σ at the start of its strip (ticket 2026-12-23_18-52-39)
 
 ## BR23 · Tickets of 2026-12-22 evening, open audit work
 - [x] **BR23.A 👁 Six tickets** (bug_reports/2026-12-22_*): 17-08-03 Ctrl+E splits audio at the click; 17-17-46 a drag on the background inside an instrument group selects, only the header moves the group; 17-19-12 the tuning menu (Ctrl+Shift+W) starts on 12edo, between 5L 7s and 7L 5s; 17-23-18 a clicked MIDI clip opens centred on the clicked place; 18-03-31 tracks can be dragged out of groups as in Live; 19-53-01 Alt+click inside a plugin's editor does not drag the module

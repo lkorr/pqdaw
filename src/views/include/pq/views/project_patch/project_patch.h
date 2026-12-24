@@ -473,6 +473,10 @@ struct Band {
   // TL.2: the automation sub-lanes shown under its lane (LayoutOptions::subLanes): their total height (world units), from
   // laneY + laneH down. A folded band keeps them.
   float subH = 0;
+  // CV.2: the tracks left out of this model (LayoutOptions::onlyTracks) a cable of this band runs to or from — a sidechain,
+  // a modulation, an Audio In, no plain route or send —, and their names ("Drums, Bass": in the band's title strip).
+  std::vector<doc::TrackId> linked;
+  std::string linkedNames;
 };
 
 struct ProjectPatch {
@@ -492,6 +496,7 @@ struct ProjectPatch {
   // (origin its (0, 0), scale 1): node 0 is the group's module (Node::rootHost), then its sockets and blocks at every
   // depth. `scoped` too (no bands, lanes or strips are drawn or hit).
   bool rooted = false;
+  bool partial = false;  // CV.2: some tracks are left out (LayoutOptions::onlyTracks)
   uint32_t bandOf(doc::TrackId t) const noexcept;
   uint32_t nodeOf(doc::DeviceId d) const noexcept;  // a device inside a closed group: the group's block
 };
@@ -697,6 +702,10 @@ struct LayoutOptions {
   // an unfolded band's mixer (and the master's Out) under it, wherever the user placed it in the other circuit views.
   // The canvas keeps the column in view (ProjectCanvas::columnShift). Ignored in a scoped model.
   bool mixerColumn = false;
+  // CV.2 (the user, 2026-12-23: "I want it to only show the device that you're currently clicked on"): only these tracks'
+  // bands, a group with its members, a member whose group is not listed as a top-level band. Empty (or none of them in the
+  // project): every track. A cable between two of them is drawn; one to a track left out is not (Band::linked names it).
+  std::span<const doc::TrackId> onlyTracks;
 };
 
 // TX.mod-all: which edge of its block an anchored param's wire enters by (the one nearest the control; never the
@@ -742,7 +751,7 @@ inline float laneBlock(const Band& b) noexcept {
 // BR22.B: the leftmost x a top-level block of band `b` may have (ticket 2026-12-21_23-32-36): right of the band's left edge
 // and of its input jack — where the layout starts its main path.
 inline float bandWall(const Band& b) noexcept {
-  return b.x0 + 8.0f + (b.input != kNone && b.kind != doc::TrackKind::Group ? metrics::kInputRoom : 0.0f);
+  return b.x0 + 8.0f + (b.input != kNone ? metrics::kInputRoom : 0.0f);
 }
 // BR22.B: whether a mixer the user placed at (x, y, h) moves right of a block at (bx, by, bh): one that starts left of it at
 // its height (metrics::kMixerRoom between them).

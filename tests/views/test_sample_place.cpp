@@ -106,6 +106,7 @@ struct Fixture {
     shell = std::move(*s);
     b = findBrowser(*shell);
     REQUIRE(b != nullptr);
+    view().setAllTracks(true);  // CV.2
     view().setShown(true, false);
     d.tree().layoutNow();
     d.step();

@@ -243,6 +243,8 @@ void ProjectPatchView::setShown(bool on, bool animate) {
     ensureTimeWindow();  // TL.1: the lanes show the arrangement's time window (set by it once it was laid out)
     if (arr != nullptr) leaveRoots();  // MX.18: shown beside the arrangement at its rows (viewForArrangement)
     (void)laneEditReady();  // TX.lane-edit: the windows get the arrangement's selection damage from now on
+    const std::vector<doc::TrackId> chosen = embedded() ? std::vector<doc::TrackId>{} : selectedTracks();
+    if (!embedded()) (void)setShownTracks(chosen);  // CV.2
     stale_ = stale_ || built_ != ctx_.doc() || (!patch_.scoped && patch_.mixerColumn != floating());  // (CI.2)
     if (!stale_) {  // TL.2: lanes shown / hidden in the arrangement meanwhile
       std::vector<SubLaneSpec> now;
@@ -254,13 +256,12 @@ void ProjectPatchView::setShown(bool on, bool animate) {
     if (fl && tree() != nullptr) {
       // CW.1: in its window, the selected track's band framed (none: the whole project).
       tree()->layoutNow();
-      if (ctx_.selectedTrack().valid() && patch_.bandOf(ctx_.selectedTrack()) != kNone) {
-        foldAllBut(ctx_.selectedTrack());  // CI.1: the window opens on the selected track, every other one minimised
-        focusBand(ctx_.selectedTrack(), false);
-      }
-      else fitAll(false);
+      // CI.1: the window opens on the selected track(s), every other one (in a selected group; with allTracks) minimised.
+      if (!chosen.empty()) foldAllBut(chosen);
+      frameTracks(chosen);
       fitted_ = true;
     } else if (arr != nullptr && tree() != nullptr) {
+      if (openBands(chosen)) relayout();  // CV.2 (the floating window may have folded them)
       tree()->layoutNow();  // the arrangement's rows, the canvas's rect
       canvas_->setView(viewForArrangement());
       fitted_ = true;
@@ -374,6 +375,7 @@ circuit::CircuitCanvas::View ProjectPatchView::viewForArrangement() const {
     const ui::IRect lr = arr->rowLaneRect(static_cast<int32_t>(i));
     if (lr.bottom() <= vp.y) continue;
     const uint32_t b = patch_.bandOf(arr->rows()[i].id);
+    if (b == kNone && patch_.partial) continue;  // CV.2: the first row in view that is shown
     if (b == kNone) break;
     // A group's band: its container's top (the frame around it and its members starts there).
     const Band& band = patch_.bands[b];
@@ -720,7 +722,10 @@ void ProjectPatchView::rebuild() {
   }
   // MX.18: a level of the root path whose group or area is gone (a delete, an undo): the nearest that is still there.
   dropLostRoots(*snap);
+  // CV.2: a shown track gone (a delete, an undo): the others; none left: the whole project.
+  if (!sameDoc) std::erase_if(shownTracks_, [&](doc::TrackId t) { return doc::findTrackPtr(*snap, t) == nullptr; });
   LayoutOptions opt;
+  opt.onlyTracks = shownTracks_;
   opt.root = root();
   opt.mixerColumn = !embedded() && floating();  // CI.2
   opt.layoutCache = &layoutCache_;
@@ -975,6 +980,8 @@ void ProjectPatchView::rebuild() {
 void ProjectPatchView::onDocument(const doc::StoreEvent& e) {
   restorePlaces(e);  // BR22.B
   if (e.kind == doc::StoreEventKind::Reset) {
+    shownTracks_.clear();  // CV.2: ids of the other project
+    openedBands_.clear();
     expandedMixers_.clear();
     seenBlocks_.clear();  // BR.M (another project)
     heldBandH_.clear();   // BR.Z
@@ -1173,7 +1180,12 @@ void ProjectPatchView::fitAll(bool animate) {
 void ProjectPatchView::focusBand(doc::TrackId track, bool animate) {
   leaveRoots();
   sync();
-  const uint32_t b = patch_.bandOf(track);
+  uint32_t b = patch_.bandOf(track);
+  if (b == kNone && patch_.partial && doc::findTrackPtr(*ctx_.doc(), track) != nullptr) {  // CV.2: what is asked for is shown
+    (void)setShownTracks({track});
+    sync();
+    b = patch_.bandOf(track);
+  }
   if (b == kNone) return;
   const Band& band = patch_.bands[b];
   const float x0 = band.kind == doc::TrackKind::Group ? band.cx0 : band.x0;
@@ -1274,6 +1286,10 @@ bool ProjectPatchView::openCircuit(doc::TrackId track, doc::DeviceId device, boo
   }
   leaveRoots();
   sync();
+  if (!embedded() && !showsTrack(track)) {  // CV.2: … and so is its track
+    (void)setShownTracks({track});
+    sync();
+  }
   viewAnim_.active = false;
   focus_ = device.valid() ? device : doc::DeviceId{};
   if (bandFolded(track)) setBandFolded(track, false);  // CI.1: what is asked for is shown
@@ -1419,8 +1435,10 @@ doc::ClipRef ProjectPatchView::laneClipAt(Vec2 device) const {
 
 void ProjectPatchView::openClip(const doc::ClipRef& clip) {
   if (!clip.clip.valid()) return;
-  ctx_.setSelectedTrack(clip.track);
-  if (ArrangementView* arr = arrangementNear(*this)) arr->selectClips(std::span<const doc::ClipRef>(&clip, 1), true);
+  selectHere([&] {  // CV.2
+    ctx_.setSelectedTrack(clip.track);
+    if (ArrangementView* arr = arrangementNear(*this)) arr->selectClips(std::span<const doc::ClipRef>(&clip, 1), true);
+  });
   ctx_.setDetailClip(clip);
   if (!ctx_.clipFloats(clip)) {  // PR.1: a floating note clip is in its window (setDetailClip opened it)
     ctx_.setDetailVisible(true);
@@ -1514,7 +1532,7 @@ bool ProjectPatchView::bandFolded(doc::TrackId track) const noexcept {
 void ProjectPatchView::setBandFolded(doc::TrackId track, bool folded) {
   auto& nudges = ctx_.store().view().patchNudges;
   if (bandFolded(track) == folded) return;
-  if (track == shownBand_) shownBand_ = {};  // BR22.A: the user's now
+  std::erase(openedBands_, track);  // BR22.A: the user's now
   doc::PatchNudge& n = nudges[track.value];
   n.folded = folded;
   if (n.empty()) nudges.erase(track.value);
@@ -1572,30 +1590,121 @@ void ProjectPatchView::setTuningWheel(doc::TrackId track, bool wheel) {
   relayout();
 }
 
-void ProjectPatchView::showTrack(doc::TrackId track) {
-  if (doc::findTrackPtr(*ctx_.doc(), track) == nullptr) return;
+// ---- the tracks shown (CV.2) ----------------------------------------------------------------------------------------
+
+namespace {
+
+// `track` is one of `tracks` or inside a group that is.
+bool coveredBy(const doc::Project& p, std::span<const doc::TrackId> tracks, doc::TrackId track) {
+  auto inside = [&](auto& self, const doc::Track& t) -> bool {
+    return t.id == track || std::any_of(t.children.begin(), t.children.end(), [&](const doc::TrackPtr& c) { return self(self, *c); });
+  };
+  return std::any_of(tracks.begin(), tracks.end(), [&](doc::TrackId t) {
+    if (t == track) return true;
+    const doc::Track* g = doc::findTrackPtr(p, t);
+    return g != nullptr && inside(inside, *g);
+  });
+}
+
+}  // namespace
+
+std::vector<doc::TrackId> ProjectPatchView::selectedTracks() const {
+  const doc::Project& p = *ctx_.doc();
+  const doc::TrackId one = ctx_.selectedTrack();
+  std::vector<doc::TrackId> out;
+  if (const ArrangementView* arr = arrangementNear(*this)) out = arr->selection().tracks;
+  std::erase_if(out, [&](doc::TrackId t) { return doc::findTrackPtr(p, t) == nullptr; });
+  if (one.valid() && doc::findTrackPtr(p, one) != nullptr && !coveredBy(p, out, one)) out = {one};
+  return out;
+}
+
+bool ProjectPatchView::showsTrack(doc::TrackId track) const {
+  return shownTracks_.empty() || coveredBy(*ctx_.doc(), shownTracks_, track);
+}
+
+bool ProjectPatchView::setShownTracks(std::vector<doc::TrackId> tracks) {
+  if (allTracks_) tracks.clear();
+  if (tracks == shownTracks_) return false;
+  shownTracks_ = std::move(tracks);
+  stale_ = true;
+  return true;
+}
+
+bool ProjectPatchView::selectsTrack(doc::TrackId track) const { return coveredBy(*ctx_.doc(), selectedTracks(), track); }
+
+void ProjectPatchView::followSelection() {
+  if (embedded() || !shown()) return;
+  std::vector<doc::TrackId> want = selectedTracks();
+  // (A gesture in a band's lane has that surface bound.)
+  const bool here = ownSelection_ || (laneEdit_ && laneEdit_->set() != nullptr && &laneEdit_->set()->current() == laneEdit_.get());
+  if (here && std::all_of(want.begin(), want.end(), [&](doc::TrackId t) { return showsTrack(t); })) return;
+  if (!floating() && (allTracks_ || want == shownTracks_)) return;  // in place the view moves only when what it shows changes
+  showTracks(std::move(want));
+}
+
+bool ProjectPatchView::openBands(std::span<const doc::TrackId> tracks) {
   auto& nudges = ctx_.store().view().patchNudges;
+  bool changed = false;
   const auto fold = [&](doc::TrackId t, bool folded) {
     doc::PatchNudge& n = nudges[t.value];
     n.folded = folded;
     if (n.empty()) nudges.erase(t.value);
+    changed = true;
   };
-  const doc::TrackId before = shownBand_;
-  const bool close = before.valid() && before != track && !bandFolded(before) && doc::findTrackPtr(*ctx_.doc(), before) != nullptr;
-  const bool open = bandFolded(track);
-  if (close) fold(before, true);
-  if (open) fold(track, false);
-  if (open || before != track) shownBand_ = open ? track : doc::TrackId{};
-  if (close || open) relayout();  // BR22.L: looking at a track is no change to save (the folds go with the next save)
-  focusBand(track, false);
+  std::erase_if(openedBands_, [&](doc::TrackId t) {
+    if (std::find(tracks.begin(), tracks.end(), t) != tracks.end()) return false;
+    if (!bandFolded(t) && doc::findTrackPtr(*ctx_.doc(), t) != nullptr) fold(t, true);
+    return true;
+  });
+  for (const doc::TrackId t : tracks)
+    if (bandFolded(t)) {
+      fold(t, false);
+      if (std::find(openedBands_.begin(), openedBands_.end(), t) == openedBands_.end()) openedBands_.push_back(t);
+    }
+  return changed;
 }
 
-void ProjectPatchView::foldAllBut(doc::TrackId track) {
-  shownBand_ = track;
+void ProjectPatchView::frameTracks(std::span<const doc::TrackId> tracks) {
+  if (tracks.size() == 1) focusBand(tracks.front(), false);
+  else if (allTracks_ && ctx_.selectedTrack().valid()) focusBand(ctx_.selectedTrack(), false);
+  else fitAll(false);
+}
+
+void ProjectPatchView::showTracks(std::vector<doc::TrackId> tracks) {
+  std::erase_if(tracks, [&](doc::TrackId t) { return doc::findTrackPtr(*ctx_.doc(), t) == nullptr; });
+  bool changed = setShownTracks(tracks);
+  if (tracks.empty() && !changed) return;
+  if (!tracks.empty() && openBands(tracks)) changed = true;
+  if (changed) relayout();  // BR22.L: looking at a track is no change to save (the folds go with the next save)
+  frameTracks(tracks);
+}
+
+void ProjectPatchView::setAllTracks(bool on) {
+  if (allTracks_ == on) return;
+  allTracks_ = on;
+  if (!shown()) return;  // (showing it sets the tracks)
+  const std::vector<doc::TrackId> chosen = selectedTracks();
+  showTracks(chosen);
+  if (on && floating() && !chosen.empty()) {  // CI.1: every other one minimised
+    foldAllBut(chosen);
+    frameTracks(chosen);
+  }
+}
+
+ui::Menu* ProjectPatchView::openSpaceMenu(Vec2 at) {
+  std::vector<ui::MenuItem> items;
+  items.push_back(ui::MenuItem::item("Zoom to Project", [this] { fitAll(); }, "F"));
+  items.push_back(ui::MenuItem::item("Show All Tracks", [this] { setAllTracks(!allTracks_); }));
+  items.back().checked = allTracks_;
+  return ui::openContextMenu(*canvas_, at, std::move(items));
+}
+
+void ProjectPatchView::foldAllBut(std::span<const doc::TrackId> tracks) {
+  openedBands_.assign(tracks.begin(), tracks.end());
   auto& nudges = ctx_.store().view().patchNudges;
   bool changed = false;
   for (const Band& b : patch_.bands) {
-    const bool folded = b.track != track;
+    const bool folded = std::find(tracks.begin(), tracks.end(), b.track) == tracks.end();
     if (bandFolded(b.track) == folded) continue;
     doc::PatchNudge& n = nudges[b.track.value];
     n.folded = folded;
@@ -1603,7 +1712,7 @@ void ProjectPatchView::foldAllBut(doc::TrackId track) {
     changed = true;
   }
   if (!changed) return;
-  // BR22.L: opening the window is no change to save (as showTrack).
+  // BR22.L: opening the window is no change to save (as showTracks).
   relayout();
 }
 
@@ -3424,6 +3533,18 @@ ui::Menu* ProjectPatchView::openBandMenu(uint32_t band, Vec2 at) {
   const doc::TrackId track = b.track;
   items.push_back(ui::MenuItem::item("Zoom to Band", [this, track] { focusBand(track); }));
   items.push_back(ui::MenuItem::item("Zoom to Project", [this] { fitAll(); }, "F"));
+  if (!embedded()) {  // CV.2
+    if (!b.linked.empty())
+      items.push_back(ui::MenuItem::item("Show " + b.linkedNames + " Too", [this, more = b.linked] {
+        std::vector<doc::TrackId> all = shownTracks_;
+        all.insert(all.end(), more.begin(), more.end());
+        showTracks(std::move(all));
+      }));
+    if (!b.linked.empty()) items.back().info = "Shows the tracks this one is cabled with as well";
+    ui::MenuItem every = ui::MenuItem::item("Show All Tracks", [this] { setAllTracks(!allTracks_); });
+    every.checked = allTracks_;
+    items.push_back(std::move(every));
+  }
   // TL.1: a band's circuit folded to its title strip and its lane (all of them: the view reads as the arrangement).
   items.push_back(ui::MenuItem::sep());
   items.push_back(ui::MenuItem::item(b.folded ? "Unfold Circuit" : "Fold Circuit", [this, track, f = b.folded] { setBandFolded(track, !f); }));

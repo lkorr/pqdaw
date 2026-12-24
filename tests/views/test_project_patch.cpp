@@ -691,13 +691,13 @@ TEST_CASE("project patch: the layout mirrors the arrangement (lane order, groups
       CHECK(right == doctest::Approx(pp.laneX1 + metrics::kLaneInset - 12.0f));
       CHECK(mix.x >= chainEnd + metrics::kNodeGap - 0.01f);
     }
-    // A group's own chain starts right of its members' chains; its container holds them.
+    // A group's own chain starts at its band's start, right of its input socket (ticket 2026-12-23_18-52-39: it was right of
+    // its members' chains); its container holds them.
     if (b.kind == doc::TrackKind::Group && b.lastMember != kNone) {
       const uint32_t gi = static_cast<uint32_t>(&b - pp.bands.data());
+      CHECK(pp.nodes[b.source].x == doctest::Approx(bandWall(b)));
+      CHECK(pp.nodes[b.source].x > pp.nodes[b.input].x);
       for (uint32_t c = gi + 1; c <= b.lastMember; ++c) {
-        float memberEnd = -1e30f;
-        for (const uint32_t d : pp.bands[c].devices) memberEnd = std::max(memberEnd, pp.nodes[d].x + pp.nodes[d].w);
-        CHECK(pp.nodes[b.source].x > memberEnd);
         CHECK(pp.bands[c].x0 >= b.cx0);
         CHECK(pp.bands[c].y + pp.bands[c].h <= b.cy1);
       }
