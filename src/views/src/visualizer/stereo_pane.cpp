@@ -714,7 +714,7 @@ void StereoPane::paint(PaintContext& ctx) {
   for (const Voice& v : voices_)
     if (v.drawn) ribbons_.push_back({v.pos.data(), v.width.data(), v.level.data(), v.colour.data(), v.ridge.data(), v.source.dimmed ? kDimmed : 1.0f, shine});
   stack_.draw(dl, pm, ribbons_, kPoints, u);
-  stereo::sideLabels(p, pm, pm.plot.y1 + 4.5f * u, u);
+  stereo::sideLabels(p, pm, pm.plot.y1 + 4.5f * u, u, rgba(198, 202, 212, 150));
   if (highlight_ != nullptr) highlight_->paint(ctx, plotMap());
   if (range_ && !playing_ && ctx.res.uiFonts != nullptr) {  // (it is not the start marker's sound)
     const Rect& f = pm.plot;

@@ -241,6 +241,13 @@ public:
   std::span<const ui::TerrainRowLook> looks() const noexcept { return looks_; }
   int64_t sliceColumns() const noexcept { return per_; }
   const std::array<uint16_t, kRows>& nowHeights() const noexcept { return sum_; }
+  // The numbers beside the land as they were drawn last: frequencies ("1k"), bars ("9"), beats ("9.3").
+  struct Number {
+    ui::Rect box;        // its letters, device px
+    float light = 0.0f;  // 0 … 1
+    std::string text;
+  };
+  const std::vector<Number>& numbers() const noexcept { return numbers_; }
   const std::array<float, kRows>& fallen() const noexcept { return held_; }  // … as drawn
   std::optional<ui::Vec2> nodeOf(doc::DeviceId band) const;
   // Where a place of the picture is on the screen, on the land as it is drawn; the place under the pointer (null: none).
@@ -607,6 +614,7 @@ private:
   double wheelQ_ = 0.0;
   std::optional<ui::Vec2> pointer_;
   std::vector<PointerLine> pointed_;
+  std::vector<Number> numbers_;
   ui::Vec2 ringBy_{};                 // … that much further from the pointer (pointerBox)
   std::optional<PointedAt> edge_;     // … and what that is about, where it is the front edge
   std::vector<ui::Vec2> pts_, base_, dev_;

@@ -610,6 +610,17 @@ TEST_CASE("visualizer sum: what the chain adds has a name, is there only After, 
   CHECK(s.light(after, 8.0, 3000.0) > black + 60);
   CHECK(s.colour(after, 8.0, 3000.0).C < 0.02f);  // no track's colour
   CHECK(distance(s.colour(after, 8.0, 500.0), s.colour(before, 8.0, 500.0)) < 0.02f);
+  // Its swatch is a frame, a track's is full: in the middle of the one is what is beside it.
+  for (size_t i = 0; i < s.w->legend().items().size(); ++i) {
+    const Legend::Item& it = s.w->legend().items()[i];
+    CAPTURE(it.name);
+    const IRect r = s.w->legend().itemRect(i);
+    const auto y = static_cast<uint32_t>(r.y + r.h / 2), x = static_cast<uint32_t>(r.x + s.d.tree().scale() * 11.0f), beside = static_cast<uint32_t>(r.x + s.d.tree().scale() * 18.0f);
+    const auto lumaAt = [&](uint32_t px) { return Summing::luma({after.pixel(px, y)[0], after.pixel(px, y)[1], after.pixel(px, y)[2]}); };
+    const bool added = it.track == kAddedTrack;
+    CHECK((std::abs(lumaAt(x) - lumaAt(beside)) <= 2) == added);
+    CHECK(lumaAt(static_cast<uint32_t>(r.x + s.d.tree().scale() * 6.5f)) > lumaAt(beside) + 30);
+  }
   s.pick("Added");
   const Image alone = s.picture();
   CHECK(s.light(alone, 8.0, 3000.0) == s.light(after, 8.0, 3000.0));

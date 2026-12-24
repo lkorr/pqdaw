@@ -450,6 +450,92 @@ TEST_CASE("visualizer turn: from above the terrain is the spectrogram, pixel by 
 
 // ---- the window ----------------------------------------------------------------------------------------------------------------
 
+// ---- the numbers beside it ---------------------------------------------------------------------------------------------------
+
+namespace {
+const TurnView::Number* numberOf(const Turned& s, std::string_view text) {
+  for (const TurnView::Number& n : s.turn().numbers())
+    if (n.text == text) return &n;
+  return nullptr;
+}
+Vec2 middleOf(const Rect& r) { return {0.5f * (r.x0 + r.x1), 0.5f * (r.y0 + r.y1)}; }
+}  // namespace
+
+TEST_CASE("visualizer turn: dragged half out of the pane the land still says its frequencies") {
+  Turned s;
+  s.two();
+  s.show(4, 12);
+  for (const char* view : {"front", "turned"}) {
+    CAPTURE(std::string(view));
+    s.to(view);
+    const bool front = view[0] == 'f';
+    const Rect pane = s.turn().rect().toRect();
+    const auto F = s.turn().across().at(static_cast<double>(dsp::sourceRowOf(1000.0f)));
+    REQUIRE(numberOf(s, "1k") != nullptr);
+    const float light = numberOf(s, "1k")->light;
+    // Pulled down by half a pane, step by step.
+    const Vec2 a = s.middle();
+    const float step = 0.05f * (pane.y1 - pane.y0);
+    Vec2 was = middleOf(numberOf(s, "1k")->box);
+    int under = 0;
+    s.d.down(a, PointerButton::Middle);
+    for (int i = 1; i <= 10; ++i) {
+      CAPTURE(i);
+      s.d.move({a.x, a.y + step * static_cast<float>(i)});
+      s.d.advance(0.02);
+      REQUIRE(s.d.render().ok());
+      for (const TurnView::Number& n : s.turn().numbers()) {
+        CHECK(n.box.x0 >= pane.x0); CHECK(n.box.x1 <= pane.x1); CHECK(n.box.y1 <= pane.y1);
+      }
+      const TurnView::Number* n = numberOf(s, "1k");
+      REQUIRE(n != nullptr);
+      const Vec2 now = middleOf(n->box), edge = s.turn().projector()(F, -turn::kHeight, 1.0f), rear = s.turn().projector()(F, -turn::kHeight, -1.0f);
+      CHECK(std::hypot(now.x - was.x, now.y - was.y) < step + 24.0f);  // (it goes along, it does not jump)
+      was = now;
+      if (edge.y < pane.y1) continue;
+      ++under;
+      if (front) {
+        CHECK(std::fabs(now.x - edge.x) < 2.0f);
+        CHECK(now.y > pane.y1 - 24.0f);
+        CHECK(n->light == doctest::Approx(light));
+      } else {  // beside its own line of the floor, as far from it as from the edge
+        const float dx = rear.x - edge.x, dy = rear.y - edge.y;
+        CHECK(std::fabs((now.x - edge.x) * dy - (now.y - edge.y) * dx) / std::hypot(dx, dy) < 24.0f);
+        CHECK(now.y > std::min(edge.y, rear.y));
+      }
+    }
+    CHECK(under >= 3);
+    s.d.up({a.x, a.y + 10.0f * step}, PointerButton::Middle);
+  }
+}
+
+TEST_CASE("visualizer turn: one bar in view has its beats' numbers, eight have the bars' alone") {
+  Turned s;
+  s.two();
+  s.show(8, 9);
+  s.ctx.setStartMarker(9 * kBar);  // (now, the front edge)
+  s.to("turned");
+  for (const std::string n : {"9", "9.2", "9.3", "9.4"}) CHECK_MESSAGE(numberOf(s, n) != nullptr, n);
+  CHECK(numberOf(s, "9.5") == nullptr);
+  REQUIRE(numberOf(s, "9") != nullptr);
+  REQUIRE(numberOf(s, "9.4") != nullptr);
+  CHECK(numberOf(s, "9.4")->light < numberOf(s, "9")->light);  // (nearer, and still fainter)
+  // As many as the signature has.
+  REQUIRE(s.ctx.store().dispatch(doc::SetTimeSignatures{{{0, {3, 4}}}}).ok());
+  s.bars(*s.w, 6, 6.75);  // (in bars of four)
+  s.ctx.setStartMarker(27 * kBar / 4);
+  s.settle();
+  CHECK(numberOf(s, "9.3") != nullptr);
+  CHECK(numberOf(s, "9.4") == nullptr);
+  REQUIRE(s.ctx.store().dispatch(doc::SetTimeSignatures{{{0, {4, 4}}}}).ok());
+  s.bars(*s.w, 4, 12);
+  s.ctx.setStartMarker(12 * kBar);
+  s.settle();
+  REQUIRE(numberOf(s, "5") != nullptr);
+  CHECK(numberOf(s, "5")->light >= 0.55f);  // the farthest one
+  for (const TurnView::Number& n : s.turn().numbers()) CHECK_MESSAGE(n.text.find('.') == std::string::npos, n.text);
+}
+
 TEST_CASE("visualizer turn: Flat costs nothing: no terrain, no frames, the pane's own gestures") {
   Turned s;
   s.song();

@@ -189,7 +189,14 @@ void Legend::paint(PaintContext& ctx) {
     const float k = off ? 0.35f : it.sounds ? 1.0f : 0.5f;
     const Rgba lo = setAlpha(packed(rgbOf(rampAt(it.colour, 0.1f))), k), hi = setAlpha(packed(rgbOf(rampAt(it.colour, 0.9f))), k);
     const int32_t h = px(kSwatch), y = r.y + (r.h - h) / 2, x = r.x + px(kPadX);
-    ctx.dl.addRectFilledMultiColor(IRect{x, y, h, h}.toRect(), lo, hi, hi, lo);
+    if (it.track == kAddedTrack) {  // no track's: a frame, not a grey track's square
+      const int32_t line = std::max(1, px(1.5f));
+      for (const int32_t at : {y, y + h - line}) ctx.dl.addRectFilledMultiColor(IRect{x, at, h, line}.toRect(), lo, hi, hi, lo);
+      ctx.dl.addRectFilled(IRect{x, y + line, line, h - 2 * line}.toRect(), lo);
+      ctx.dl.addRectFilled(IRect{x + h - line, y + line, line, h - 2 * line}.toRect(), hi);
+    } else {
+      ctx.dl.addRectFilledMultiColor(IRect{x, y, h, h}.toRect(), lo, hi, hi, lo);
+    }
     if (!off) paintSwatchEdge(ctx, {x, y, h, h}, setAlpha(packed(rgbOf(rampAt(it.colour, 0.5f))), k), th->menu.fill);
     const Rgba text = off || !it.sounds ? th->text.disabled : th->text.primary;
     const int32_t right = px(kPadX) - 1 + (it.group ? px(kArrow) : 0);

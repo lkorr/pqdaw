@@ -107,11 +107,10 @@ private:
 // ---- the frame ---------------------------------------------------------------------------------------------------------------
 
 // Under the plot, their middle at y.
-inline void sideLabels(ui::FacePainter& p, const StereoImagePlot& pm, float y, float unit = 1.0f) {
-  using namespace ui::signal_theme;
-  p.textAligned({pm.plot.x0 + 2.0f * unit, y}, "LEFT", 5.5f * unit, kGridLabel, 0.0f);
-  p.textAligned({pm.cx(), y}, "0", 5.5f * unit, kGridLabel, 0.5f);
-  p.textAligned({pm.plot.x1 - 2.0f * unit, y}, "RIGHT", 5.5f * unit, kGridLabel, 1.0f);
+inline void sideLabels(ui::FacePainter& p, const StereoImagePlot& pm, float y, float unit = 1.0f, Rgba colour = ui::signal_theme::kGridLabel) {
+  p.textAligned({pm.plot.x0 + 2.0f * unit, y}, "LEFT", 5.5f * unit, colour, 0.0f);
+  p.textAligned({pm.cx(), y}, "0", 5.5f * unit, colour, 0.5f);
+  p.textAligned({pm.plot.x1 - 2.0f * unit, y}, "RIGHT", 5.5f * unit, colour, 1.0f);
 }
 
 // ---- the numbers -------------------------------------------------------------------------------------------------------------

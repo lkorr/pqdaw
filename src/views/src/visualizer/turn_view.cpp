@@ -1681,39 +1681,63 @@ void TurnView::paintLevels(PaintContext& ctx, float alpha, bool names) {
 
 // The names of the frequencies along the front edge of the floor, the bars' along the side that is seen.
 void TurnView::paintLabels(PaintContext& ctx, float alpha) {
+  numbers_.clear();
   TextSystem* ts = ctx.res.text;
   if (ts == nullptr || ctx.res.uiFonts == nullptr || alpha <= 0.0f) return;
   const FontId font = ctx.res.uiFonts->small;
   const auto size = static_cast<float>(ts->metrics(font).pixelSize), cap = std::round(0.727f * size), gap = std::round(static_cast<float>(ctx.scale.px(6.0f)));
-  Rect taken[64];
-  size_t n = 0;
-  // Its cap height's middle at `at`; align 0 … 1: how much of it lies left of there.
-  const auto say = [&](Vec2 at, float align, std::string_view s, float a, float room) {
+  const float left = static_cast<float>(rect().x) + 2.0f, right = static_cast<float>(rect().right()) - 2.0f, foot = static_cast<float>(rect().bottom()) - 1.0f;
+  // Its cap height's middle at `at`; align 0 … 1: how much of it lies left of there. `ground`: how dark it is under it (over the land).
+  const auto say = [&](Vec2 at, float align, std::string_view s, float a, float room, float ground = 0.0f) {
     const float w = static_cast<float>(ts->measure(font, s));
     const Rect box{std::round(at.x - align * w), std::round(at.y - 0.5f * cap), std::round(at.x - align * w) + w, std::round(at.y + 0.5f * cap)};
-    if (n == std::size(taken) || a <= 0.0f || box.x0 < static_cast<float>(rect().x) + 2.0f || box.x1 > static_cast<float>(rect().right()) - 2.0f || box.y1 > static_cast<float>(rect().bottom()) - 1.0f) return;
-    for (size_t i = 0; i < n; ++i)
-      if (box.x0 < taken[i].x1 + room && box.x1 > taken[i].x0 - room && box.y0 < taken[i].y1 + 0.4f * room && box.y1 > taken[i].y0 - 0.4f * room) return;
-    taken[n++] = box;
-    ts->draw(ctx.dl, font, {box.x0, box.y1}, s, rgba(198, 202, 212, static_cast<uint8_t>(std::lround(200.0f * std::min(a, 1.0f)))));
+    if (numbers_.size() == 64 || a <= 0.0f || box.x0 < left || box.x1 > right || box.y1 > foot) return;
+    for (const Number& t : numbers_)
+      if (box.x0 < t.box.x1 + room && box.x1 > t.box.x0 - room && box.y0 < t.box.y1 + 0.4f * room && box.y1 > t.box.y0 - 0.4f * room) return;
+    a = std::min(a, 1.0f);
+    numbers_.push_back({box, a, std::string(s)});
+    if (const float by = 0.5f * gap; ground > 0.0f) ctx.dl.addRoundedRectFilled({box.x0 - by, box.y0 - by, box.x1 + by, box.y1 + by}, by, mulAlpha(kGround, 0.6f * a * ground));
+    ts->draw(ctx.dl, font, {box.x0, box.y1}, s, rgba(198, 202, 212, static_cast<uint8_t>(std::lround(200.0f * a))));
   };
-  const float across = std::clamp(4.0f * std::fabs(view_.R[0]), 0.0f, 1.0f), along = std::clamp(4.0f * std::fabs(view_.R[2]) - 0.6f, 0.0f, 1.0f);
+  const float across = std::clamp(4.0f * std::fabs(view_.R[0]), 0.0f, 1.0f), along = std::clamp(6.0f * std::fabs(view_.R[2]) - 0.6f, 0.0f, 1.0f);
   char buf[kRulerLabelMaxChars];
   // The frequencies stand off their edge of the floor, on the side away from the land: under it, or beside it where it goes steeply up.
   const Vec2 low = view_(-1.0f, -turn::kHeight, 1.0f), high = view_(1.0f, -turn::kHeight, 1.0f);
   const float length = std::max(std::hypot(high.x - low.x, high.y - low.y), 1.0f);
   const Vec2 off{(low.y - high.y) / length, (high.x - low.x) / length};
-  frequencies(hzOfRow(across_.row0), hzOfRow(across_.row1), [&](double hz, int rank) {
-    if (rank > 4) return;
-    const Vec2 at = view_(across_.at(rowOfHz(hz)), -turn::kHeight, 1.0f);
-    const std::string_view name{buf, formatHz(hz, buf)};
-    const float away = gap + 0.5f * (std::fabs(off.x) * static_cast<float>(ts->measure(font, name)) + std::fabs(off.y) * cap);
-    say({at.x + off.x * away, at.y + off.y * away}, 0.5f, name, alpha * across, (rank < 2 ? 1.0f : 1.8f) * size);
-  });
+  bool any = false;  // … that stand elsewhere
+  const auto hertz = [&](bool elsewhere) {
+    frequencies(hzOfRow(across_.row0), hzOfRow(across_.row1), [&](double hz, int rank) {
+      if (rank > 4) return;
+      const float F = across_.at(rowOfHz(hz));
+      const Vec2 edge = view_(F, -turn::kHeight, 1.0f), rear = view_(F, -turn::kHeight, -1.0f), way{rear.x - edge.x, rear.y - edge.y};
+      const std::string_view name{buf, formatHz(hz, buf)};
+      const float w = static_cast<float>(ts->measure(font, name)), away = gap + 0.5f * (std::fabs(off.x) * w + std::fabs(off.y) * cap);
+      Vec2 at{edge.x + off.x * away, edge.y + off.y * away};
+      // Where the edge is not in the pane any more it goes back along its own line of the floor, no further than it has to. From the front that line
+      // is a point: there it stays at the pane's foot, over its frequency.
+      const float x0 = left + 0.5f * w + 1.0f, x1 = right - 0.5f * w - 1.0f, y1 = foot - 0.5f * cap - 1.0f;
+      float back = 0.0f;  // 0 … 1: of the way
+      if (at.y > y1 && way.y < 0.0f) back = std::max(back, std::min((y1 - at.y) / way.y, 1.0f));
+      if (at.x < x0 && way.x > 0.0f) back = std::max(back, std::min((x0 - at.x) / way.x, 1.0f));
+      if (at.x > x1 && way.x < 0.0f) back = std::max(back, std::min((x1 - at.x) / way.x, 1.0f));
+      at = {at.x + back * way.x, at.y + back * way.y};
+      const float under = std::max(0.0f, at.y - y1);
+      const float moved = std::min((back * std::hypot(way.x, way.y) + under) / size, 1.0f);
+      any = any || moved > 0.0f;
+      if ((moved > 0.0f) != elsewhere) return;
+      at.y -= under + 0.5f * gap * moved;
+      say(at, 0.5f, name, alpha * across * mix(1.0f, front_, std::min(under / (2.0f * size), 1.0f)), (rank < 2 ? 1.0f : 1.8f) * size, moved);
+    });
+  };
+  hertz(false);
   // (the side F = −1 is the near one while T points to the right)
   const float side = view_.R[2] >= 0.0f ? -1.0f : 1.0f;
   const TimeSigMap& sig = ctx_.doc()->timeline->sigMap;
-  if (pieces_.empty()) return;
+  if (pieces_.empty()) {
+    if (any) hertz(true);
+    return;
+  }
   const double ticks = window_.t1 - window_.t0;
   const double bar = static_cast<double>(ticksPerBar(sig.signatureAt(static_cast<Ticks>(pieces_.front().song(pieces_.front().from)))));
   int64_t bars = 1;
@@ -1721,26 +1745,43 @@ void TurnView::paintLabels(PaintContext& ctx, float alpha) {
   // On the way (Side) the numbers of what is in both stay, those of the flat picture go while the land comes over it, and then the land's
   // come: two in one place are none that can be read.
   const auto both = [&](double box) { return box >= both_.from && box < both_.to; };
-  const auto number = [&](const Piece& p, bool last, const Window& in, bool flat) {
+  const auto put = [&](const Piece& p, const Window& in, bool flat, double tick, std::string_view name, float light) {
+    if (tick < p.song(p.from) || (tick - p.by >= p.gone0 && tick - p.by < p.gone1) || (flat && both(tick))) return;
+    const float strong = beside_ == nullptr || (!flat && both(tick - p.by)) ? 1.0f : 1.0f - (flat ? over_ : under_);
+    const auto t = static_cast<float>(2.0 * (tick - p.by - in.t0) / (in.t1 - in.t0) - 1.0);
+    const Vec2 at = view_(side, -turn::kHeight, t);
+    say({at.x + side * gap, at.y + 0.5f * gap}, side < 0.0f ? 1.0f : 0.0f, name, light * strong * alpha * along * (0.8f + 0.2f * t), 0.6f * size);
+  };
+  const auto number = [&](const Piece& p, bool last, const Window& in, bool flat, bool beats) {
     const double a = p.song(p.from), b = p.song(p.to);
+    const auto over = [&](double tick) { return tick > b || (tick == b && !last); };  // (at a seam: where the song goes on)
     for (int64_t k = sig.ticksToBarBeat(static_cast<Ticks>(a)).bar / bars * bars;; k += bars) {
       const auto tick = static_cast<double>(sig.barToTicks(k));
-      if (tick > b || (tick == b && !last)) break;  // (at a seam: where the song goes on)
-      if (tick < a) continue;
-      if (tick - p.by >= p.gone0 && tick - p.by < p.gone1) continue;
-      if (flat && both(tick)) continue;
-      const float strong = beside_ == nullptr || (!flat && both(tick - p.by)) ? 1.0f : 1.0f - (flat ? over_ : under_);
-      const auto t = static_cast<float>(2.0 * (tick - p.by - in.t0) / (in.t1 - in.t0) - 1.0);
-      const Vec2 at = view_(side, -turn::kHeight, t);
-      const std::string_view name(buf, static_cast<size_t>(std::max(0, std::snprintf(buf, sizeof buf, "%lld", static_cast<long long>(k + 1)))));
-      say({at.x + side * gap, at.y + 0.5f * gap}, side < 0.0f ? 1.0f : 0.0f, name, strong * alpha * along * (0.35f + 0.65f * (0.5f + 0.5f * t)), 0.6f * size);
+      if (over(tick)) break;
+      if (!beats) {
+        put(p, in, flat, tick, {buf, static_cast<size_t>(std::max(0, std::snprintf(buf, sizeof buf, "%lld", static_cast<long long>(k + 1))))}, 1.0f);
+        continue;
+      }
+      const int64_t n = sig.signatureAtBar(k).numerator;
+      int64_t each = 1;
+      while (n > 16 * each) each *= 2;
+      for (int64_t i = each; i < n; i += each) {
+        const auto at = static_cast<double>(sig.barBeatToTicks({k, i, 0}));
+        if (over(at)) break;
+        put(p, in, flat, at, {buf, static_cast<size_t>(std::max(0, std::snprintf(buf, sizeof buf, "%lld.%lld", static_cast<long long>(k + 1), static_cast<long long>(i + 1))))}, 0.6f);
+      }
     }
   };
-  const auto numbers = [&](const std::vector<Piece>& all, const Window& in, bool flat) {
-    for (const Piece& p : all) number(p, &p == &all.back(), in, flat);
+  const auto numbers = [&](const std::vector<Piece>& all, const Window& in, bool flat, bool beats) {
+    for (const Piece& p : all) number(p, &p == &all.back(), in, flat, beats);
   };
-  numbers(flat_ ? beside_->pieces : pieces_, flat_ ? beside_->window : window_, false);
-  if (beside_ != nullptr) numbers(flat_ ? pieces_ : beside_->pieces, flat_ ? window_ : beside_->window, true);
+  // What stands at its own place first, then the frequencies that do not; the beats, where a few bars are all there is, give way to all of them.
+  for (const bool beats : {false, true}) {
+    if (beats && ticks > 3.0 * bar) break;
+    numbers(flat_ ? beside_->pieces : pieces_, flat_ ? beside_->window : window_, false, beats);
+    if (beside_ != nullptr) numbers(flat_ ? pieces_ : beside_->pieces, flat_ ? window_ : beside_->window, true, beats);
+    if (!beats && any) hertz(true);
+  }
 }
 
 void TurnView::paintEq(PaintContext& ctx, float alpha) {
