@@ -721,7 +721,7 @@ TEST_CASE("visualizer plane: bands that add up to more than 24 dB have no flat t
     // (The box is higher for it, and the land smaller, only while something is up there.)
     CHECK(s.turn().stand().top == doctest::Approx(box + (i == 1 ? 0.0f : 0.27f)).epsilon(0.01));
     const float now = high(1000.0, 14.0 * i);
-    CHECK(now > was + (i <= 4 ? 5.0f : 2.0f));
+    CHECK(now > was + (i <= 4 ? 5.0f : 1.0f));  // (closer and closer together, but never less than a pixel)
     was = now;
     // All of the plane is in the pane, also at the back.
     const Rect pane = s.turn().rect().toRect();
@@ -757,6 +757,16 @@ TEST_CASE("visualizer plane: bands that add up to more than 24 dB have no flat t
   s.settle(1.5);
   CHECK(planeOf(s).axis() == 24.0);
   CHECK(high(1000.0, 24.0) == doctest::Approx(0.92f * 0.5f * (s.turn().projector()(0.0f, -turn::kHeight, 1.0f).y - s.turn().projector()(0.0f, turn::kHeight, 1.0f).y)).epsilon(0.01));
+  // Opened over a sum like that it is as wide from the first look on, and does not widen before one's eyes.
+  s.to("flat");
+  for (int i = 0; i < 6; ++i) REQUIRE(s.bell("Pad", 1000.0, 14.0, 1.0).valid());
+  s.settle(1.5);
+  s.press("front");
+  for (int i = 0; i < 10; ++i) {
+    REQUIRE(s.d.render().ok());
+    s.d.advance(0.02);
+  }
+  CHECK(planeOf(s).axis() == 96.0);
 }
 
 TEST_CASE("visualizer plane: a High Pass and a Low Pass are pulled in from the ends of the front edge, and go when they are back there") {

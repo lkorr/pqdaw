@@ -184,7 +184,7 @@ private:
 
   EqMarks::Layer does_;
   RowGainPtr cuts_;  // … what of it does not count (plane::cutsOf)
-  bool on_ = false, fresh_ = true;  // (fresh: not seen since it was put away)
+  bool on_ = false, fresh_ = true, freshAxis_ = true;  // (fresh: not seen since it was put away)
   float hand_ = 0.0f;
   std::array<Lift, ui::kTerrainSlots> lifts_;
   uint64_t motion_ = 0, version_ = 0;    // … ; how often something of it was another one

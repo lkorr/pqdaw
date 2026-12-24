@@ -208,7 +208,7 @@ void EqPlane::rest(Terrain& to) {
 void EqPlane::forget() noexcept {
   lifts_.fill({});
   now_.clear();
-  fresh_ = true;
+  fresh_ = freshAxis_ = true;
 }
 
 // ---- a frame ---------------------------------------------------------------------------------------------------------------
@@ -242,6 +242,7 @@ void EqPlane::setFront(float db, bool playing) noexcept {
   wantedAxis_ = plane::kFronts[2];
   for (const float s : {plane::kFronts[1], plane::kFronts[0]})
     if (db <= plane::kHolds * s) wantedAxis_ = s;
+  if (std::exchange(freshAxis_, false)) axis_.set(wantedAxis_);
   if (wantedAxis_ >= axis_.to) calm_ = playing ? 0.0f : 10.0f;  // (stopped there is nothing to wait for)
 }
 
