@@ -175,13 +175,30 @@ public:
     std::vector<Command>& out = batchOf(e_).commands;
     out.insert(out.end(), std::make_move_iterator(after_.begin()), std::make_move_iterator(after_.end()));
     // Two tracks that monitor the master and are heard in it are refused (audio_in.h "Loops"): then the copy's Audio In is
-    // left empty. Asked of the document as it would be, and only for a copy that monitors Resampling.
-    for (size_t i = resampling_.size(); i-- > 0;) {
-      Steps st(p_);
-      if (!st.addAll(out) || !resamplingLoop(st.doc()) || resamplingLoop(p_)) return;  // (a refusal is the dispatch's to tell)
-      out.erase(out.begin() + static_cast<std::ptrdiff_t>(resampling_[i]));
-      leaveOut("Resampling (another track monitors it)");
+    // left empty. Only a copy that monitors Resampling asks. Refused with those cables and taken without them, they are the
+    // reason (not told by the message: of several steps it is the first one's, "Frozen" for a cable into a frozen copy); then
+    // each goes back in that the document takes, so no more copies than must lose their source. Refused without them as
+    // well: nothing is left out, the dispatch tells why.
+    if (resampling_.empty() || resamplingLoop(p_)) return;
+    const auto taken = [&](const std::vector<Command>& steps) { return static_cast<bool>(Steps(p_).addAll(steps)); };
+    if (taken(out)) return;
+    const auto without = [&](const std::vector<size_t>& gone) {
+      std::vector<Command> steps;
+      steps.reserve(out.size());
+      for (size_t i = 0; i < out.size(); ++i)
+        if (std::find(gone.begin(), gone.end(), i) == gone.end()) steps.push_back(out[i]);
+      return steps;
+    };
+    std::vector<size_t> gone = resampling_;
+    std::vector<Command> best = without(gone);
+    if (!taken(best)) return;
+    for (size_t k = 0; resampling_.size() > 1 && k < resampling_.size(); ++k) {
+      std::vector<size_t> fewer = gone;
+      std::erase(fewer, resampling_[k]);
+      if (std::vector<Command> steps = without(fewer); taken(steps)) best = std::move(steps), gone = std::move(fewer);
     }
+    out = std::move(best);
+    for (size_t k = 0; k < gone.size(); ++k) leaveOut("Resampling (another track monitors it)");
   }
 
 private:

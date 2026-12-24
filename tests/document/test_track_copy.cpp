@@ -316,6 +316,38 @@ TEST_CASE("track copy (BR25.B): Resampling: a copy that would be heard with the 
   checkSound(d.p());
 }
 
+TEST_CASE("track copy (BR25.B): Resampling: of several copies only those go without it that must, and undo gives the song back") {
+  Doc d;
+  const TrackId rec = d.track(TrackKind::Audio, "Rec"), aside = d.track(TrackKind::Audio, "Aside");
+  for (const TrackId t : {rec, aside}) d.edit(ops::setAudioFrom(d.p(), d.store.ids(), t, AudioFrom::resampling()));
+  d.cmd(SetTrackOutput{aside, Output{OutputKind::None, {}}});  // (monitors the master too, but is not heard in it)
+  for (const TrackId t : {rec, aside}) d.cmd(SetTrackMonitor{t, MonitorMode::In});
+  const auto from = [&](TrackId t) { return audioFromOf(d.p(), t).kind; };
+  const auto dup = [&](std::vector<TrackId> tracks, const Names& leftOut) {
+    const Snapshot before = d.store.current();
+    ops::TrackCopies made;
+    d.edit(ops::duplicateTracks(d.p(), d.store.ids(), tracks, &made));
+    CHECK(made.leftOut == leftOut);
+    CHECK((from(rec) == AudioFromKind::Resampling && from(aside) == AudioFromKind::Resampling));
+    checkSound(d.p());
+    std::vector<AudioFromKind> got;  // of the copies, in the order of `tracks`
+    for (const TrackId t : tracks)
+      for (const auto& [was, copy] : made.tracks)
+        if (was == t) got.push_back(from(copy));
+    REQUIRE(d.store.undo());
+    CHECK(d.store.current() == before);
+    return got;
+  };
+  const Names one{"Resampling (another track monitors it)"};
+  using Kinds = std::vector<AudioFromKind>;
+  // Rec's copy would be heard with Rec; the one beside it is no reason to lose anything.
+  CHECK(dup({rec, aside}, one) == Kinds{AudioFromKind::None, AudioFromKind::Resampling});
+  CHECK(dup({aside}, {}) == Kinds{AudioFromKind::Resampling});
+  // Along with a frozen track, onto whose copy a cable goes: taken one by one those steps are refused for another reason.
+  d.cmd(SetTrackFrozen{d.loop, true});
+  CHECK(dup({d.loop, rec}, one) == Kinds{AudioFromKind::None, AudioFromKind::None});
+}
+
 TEST_CASE("track copy (BR25.B): automation of a tuning and a groove is there once: a copy follows it, a cut track takes it along and brings it back") {
   Doc d;
   REQUIRE_FALSE(d.p().tunings->empty());
