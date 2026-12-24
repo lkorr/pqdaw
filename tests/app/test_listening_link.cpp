@@ -149,6 +149,59 @@ TEST_CASE("VS.19 link: an edit that ends the listening is heard as the project h
   x.same(900, 0.005f);  // (Mos rests in the second half of the loop)
 }
 
+// Two projects open (TB): one of them is parked while somebody is listened to in it, and shown again. Each pair is one project twice, as
+// above: what its second link has as edits is what is to be heard. The user's own solos: Mos in the first project, Lead in the other.
+TEST_CASE("VS.19 link: listened to in a project that is parked and shown again: heard there as before, and never in the other one") {
+  Pair x, y;
+  const Tracks mos{x.f.mos}, lead{x.f.lead}, other{y.f.lead};
+  const auto change = [](Pair& from, Pair& to) {  // as ShellApp::activate has it
+    for (Side* s : {&from.a, &from.b}) s->link->stop(), (void)s->ctx->settledDoc();
+    for (Side* s : {&to.a, &to.b}) s->link->unpark();
+    for (Side* s : {&from.a, &from.b}) s->link->park({});
+    for (Side* s : {&to.a, &to.b}) s->link->play(0);
+    CHECK(from.a.link->parked());
+    CHECK_FALSE(to.a.link->parked());
+  };
+  const auto own = [](const Side& s) {
+    Tracks out;
+    forEachTrack(*s.ctx->doc(), [&](const Track& t, const Track*) { if (t.mixer.solo) out.push_back(t.id); });
+    return out;
+  };
+  for (Side* s : {&y.a, &y.b}) s->solo(other), s->link->flush();
+  y.same(100, 0.0f);
+  change(y, x);
+  for (Side* s : {&x.a, &x.b}) s->solo(mos), s->link->flush();
+  x.same(300, 0.005f);
+  x.hear(lead, mos);
+  x.same(300, 0.005f);
+  for (int round = 0; round < 2; ++round) {
+    CAPTURE(round);
+    change(x, y);
+    CHECK(y.a.ctx->listening() == nullptr);
+    CHECK(y.a.link->listening() == nullptr);
+    CHECK(own(y.a) == other);
+    y.same(300, 0.005f);
+    if (round == 1) {  // somebody is listened to there, too: each has its own
+      y.hear(Tracks{y.f.mos}, other);
+      y.same(300, 0.005f);
+    }
+    change(y, x);
+    REQUIRE(x.a.link->listening() != nullptr);
+    CHECK(*x.a.link->listening() == lead);
+    CHECK(own(x.a) == mos);
+    x.same(300, 0.005f);
+  }
+  x.hear(std::nullopt, mos);  // the highlight goes: the user's own again
+  x.same(300, 0.005f);
+  change(x, y);
+  REQUIRE(y.a.ctx->listening() != nullptr);
+  CHECK(*y.a.ctx->listening() == Tracks{y.f.mos});
+  y.same(300, 0.005f);
+  y.hear(std::nullopt, other);
+  y.same(300, 0.005f);
+  CHECK(own(y.a) == other);
+}
+
 TEST_CASE("VS.19 link: an export and a save while somebody is listened to: the same bytes") {
   playback_fixture::Fixture f;
   Side s(f.snap());

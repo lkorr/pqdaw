@@ -298,6 +298,42 @@ TEST_CASE("VS.19 solo: it is over with its highlight, and what was soloed before
   }
 }
 
+// TB: another project's tab is shown for a while. This one's tree is not presented (ProjectTab::letGo, park), its sources are not looked at.
+TEST_CASE("VS.19 solo: another tab is shown and this one again: the highlight, its card and the lit S are there, and end it") {
+  bool shows = false;
+  SUBCASE("heard only") {}
+  SUBCASE("shown too") { shows = true; }
+  Card s;
+  s.mixer("Bass");
+  s.around(4.0, 8.0, 300.0f, 900.0f);
+  if (shows) s.shows();
+  s.press("Bass");  // (off)
+  s.press("Pad");
+  REQUIRE(s.soloed() == "Pad");
+  const std::string said = s.says(), drawn = s.drawn();
+  const size_t steps = s.steps();
+  s.d.tree().cancelInteraction();
+  s.d.tree().setPresented(false);
+  s.d.advance(1.0);
+  CHECK(s.soloed() == "Pad");
+  s.port.changed();
+  s.d.advance(1.0);
+  CHECK(s.soloed() == "Pad");
+  s.d.tree().setPresented(true);
+  s.d.advance(0.3);
+  CHECK(s.card().tool(On::Song).has());
+  CHECK_FALSE(s.card().card().empty());
+  CHECK(s.soloed() == "Pad");
+  CHECK(s.card().solo().made(s.port.byName("Pad")->track));
+  CHECK(s.says() == said);
+  CHECK(s.drawn() == drawn);
+  CHECK(s.steps() == steps);
+  s.d.press("Escape");
+  CHECK_FALSE(s.card().tool(On::Song).has());
+  CHECK(s.ctx.listening() == nullptr);
+  CHECK(s.soloed() == "Bass");
+}
+
 TEST_CASE("VS.19 solo: a new highlight: it goes on where its track is in there, else it is over") {
   Card s;
   s.around(4.0, 8.0, 300.0f, 900.0f);
