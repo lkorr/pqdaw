@@ -143,6 +143,7 @@ struct Live : Hits {
   std::vector<float> out = std::vector<float>(static_cast<size_t>(8 * kBeat));  // the last round, as it left the master
   uint32_t drawn = 0;
   bool taps = false;  // what the feeds read on their own thread matters
+  bool ahead = false;  // turned, with what comes
   void start() {
     if (jit) config = [](LinkConfig& c) { c.jit = true; };
     Hits::start();
@@ -157,6 +158,7 @@ struct Live : Hits {
     ctx.setAnalysisSource([this](DeviceId dv) { return link->deviceAnalysisTap(dv); }, kSr);
     ctx.setSignalTapSource([this](DeviceId dv, std::string_view path) { return link->metaSignalTap(dv, path, 0); });
     open();
+    REQUIRE(ctx.store().dispatch(SetLoop{{0, 8 * kPpq, true}}).ok());  // (what the view goes by)
     REQUIRE(d->enableGpu().ok());
     w->brush().turnMs = 1e9;
     link->play(0);
@@ -203,6 +205,7 @@ struct Live : Hits {
   }
   void press(const char* name) {
     ui::Widget* b = w->find(name);
+    if (b == nullptr) b = w->turn().find(name);
     REQUIRE(b != nullptr);
     const ui::IRect at = b->rect();
     d->click({static_cast<float>(at.x) + 0.5f * static_cast<float>(at.w), static_cast<float>(at.y) + 0.5f * static_cast<float>(at.h)});
@@ -250,6 +253,7 @@ struct Live : Hits {
     s.strength = 24.0, s.size = size, s.softness = 0.3;
     w->tools().setSettings(s);
     if (turned) press("turned");
+    if (ahead) press("ahead");
     frames(8.0);
     const std::array<double, 16> was = round();
     for (size_t k = 0; k < was.size(); ++k) CHECK((was[k] > -10.0) == (k % 2 == 0));
@@ -264,6 +268,7 @@ struct Live : Hits {
       TurnView& t = w->turn();
       CAPTURE(t.window().t0 / kPpq);
       CAPTURE(t.window().t1 / kPpq);
+      CHECK((t.window().t1 > t.window().now + 2.0 * kPpq) == ahead);
       // Where nothing of the land stands before that hit: the ring lies there, and the words at the pointer are of there.
       double seen = 0.0;
       for (double b = 4.02; b < 4.2 && seen == 0.0; b += 0.01) {
@@ -553,11 +558,15 @@ TEST_CASE("VS.13: a stroke painted in 3D while the song goes round a loop is hea
   Live x;
   const DeviceId eq = x.eq(x.a);
   x.start();
-  // (With the loop's end lying behind its beginning the land runs on under the hand, to the next beat; with nothing there it waits.)
-  const Live::Painted p = x.paintBeat4(eq, true, 14.0, "3d");
-  REQUIRE_FALSE(p.under.empty());
-  CHECK(p.under.front() == 4.0);
-  CHECK(p.under == std::vector<double>{4.0});  // (VS.23 without Ahead: nothing of the song is under the hand after the jump. With the land going on over the seam a second beat can be.)
+  // The loop's end lies behind its beginning: the land runs on under the hand, to the next beat.
+  CHECK(x.paintBeat4(eq, true, 14.0, "3d").under == std::vector<double>{4.0, 5.0});
+}
+TEST_CASE("VS.23: … and with what comes lying before now" * doctest::test_suite("slow")) {
+  Live x;
+  const DeviceId eq = x.eq(x.a);
+  x.start();
+  x.ahead = true;
+  CHECK(x.paintBeat4(eq, true, 14.0, "3d_ahead").under == std::vector<double>{4.0, 5.0});
 }
 TEST_CASE("VS.23: a stroke painted in 3D that is let go before the loop's end is on the beat it was painted over, and on no other") {
   Live x;
@@ -578,7 +587,6 @@ TEST_CASE("VS.13: … behind a Track Delay too, and with the JIT's code" * docte
     const Live::Painted p = x.paintBeat4(eq, true, 14.0, jit ? "3d_jit" : "3d_late");
     REQUIRE_FALSE(p.under.empty());
     CHECK(p.under.front() == 4.0);
-    CHECK(p.under == std::vector<double>{4.0});  // (without Ahead, as above)
   }
 }
 
@@ -605,7 +613,6 @@ TEST_CASE("VS.13: the smallest window, and the smallest one with both pictures, 
       const Live::Painted p = x.paintBeat4(eq, turned, 5.0, std::string(both ? "both" : "small") + (turned ? "_3d" : "_flat"));
       REQUIRE_FALSE(p.under.empty());
       CHECK(p.under.front() == 4.0);
-      CHECK(p.under == std::vector<double>{4.0});  // (turned: without Ahead, as above)
       if (!turned) CHECK(p.under.size() == 1);
       CHECK(x.w->stereo().visible() == both);
       CHECK(x.w->print().rect().h >= static_cast<int32_t>(PrintPane::kMinH));

@@ -90,7 +90,8 @@ private:
   HighlightShares shares_, building_;
   std::vector<dsp::PrintStore::Region> regions_;
   std::vector<HighlightShape::Stretch> strips_;
-  StereoPane::Columns span_;
+  std::vector<StereoPane::Columns> spans_;  // where it has something; … together
+  int64_t columns_ = 0;
   double ticks_ = 0.0;
   size_t next_ = kIdle;
   uint32_t stamp_ = 0;

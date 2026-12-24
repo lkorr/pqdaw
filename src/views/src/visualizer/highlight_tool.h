@@ -9,6 +9,9 @@
 // Painted: everything else darker, a light line around. What is in it and the card with the numbers: highlight.h,
 // highlight_readout.h.
 //
+// Turned, in a loop (VS.23), it may go over the place where the end of the loop has its beginning next to it. It is then in both, and
+// so is all that is measured. A finished one that is moved over it goes round as well, but not one that is longer than what lies there.
+//
 // UI thread. While it is drawn only what the new piece of line encloses is painted again.
 
 #include <functional>
@@ -31,7 +34,7 @@ public:
   std::function<void()> onStart;                         // a drag begins (the shape is still what it was)
   std::function<void()> onShape;                         // the shape is another one
   std::function<void()> onDone;                          // a drag ended with a new or moved highlight
-  std::function<void(const ui::PointerEvent&)> onClick;  // the press of a click
+  std::function<void(const ui::PointerEvent&, HighlightPoint)> onClick;  // the press of a click, and what was there then
 
   const HighlightShape& shape() const noexcept { return shape_; }
   bool has() const noexcept { return !shape_.empty(); }
@@ -43,6 +46,7 @@ public:
   void paint(ui::PaintContext& ctx, const PlotMap& map) override;
   void lines(const PlotMap& map, const std::function<void(const Line&)>& line) const override;  // … the one that is being drawn
   bool timing() const override { return state_ != State::Idle; }
+  bool runsOn() const override { return true; }
   ui::Cursor cursorAt(ui::Vec2 p, const PlotMap& map) const override;
 
 private:
@@ -50,8 +54,12 @@ private:
   HighlightPoint at(ui::Vec2 p, const PlotMap& map) const noexcept;
   void drag(const ui::PointerEvent& e, const PlotMap& map);
   void changed(const ui::IRect& part);
+  void lay(const PlotMap& map);
   double x0_, x1_;
   HighlightShape shape_, before_;
+  bool runs_ = false;     // it was begun with a PlotMap::land:
+  HighlightShape drawn_;  // … shape_ in the ticks of the gesture, which count on where the song jumps
+  bool round_ = false;    // … where it is to go round
   State state_ = State::Idle;
   ui::PointerEvent press_;
   HighlightPoint from_;  // the press; Move: where the pointer was last

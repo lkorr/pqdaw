@@ -2413,6 +2413,9 @@ TEST_CASE("visualizer turn costs on the GPU (perf)" * doctest::test_suite("perf"
       measure("Flat, playing", hz, true, nothing);
       v.to("turned");
       measure("3D, playing", hz, true, nothing);
+      v.to("ahead");
+      measure("3D, playing, Ahead", hz, true, nothing);
+      v.to("ahead");
       (void)v.run(0.8);
       if (hz > 0.0) MESSAGE("video memory " << flat << " MB flat, " << v.megabytes() << " MB in 3D");
       const Vec2 m = s.middle();

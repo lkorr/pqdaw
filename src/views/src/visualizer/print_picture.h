@@ -40,12 +40,15 @@
 //
 // UI thread. Costs: tests/views/test_visualizer.cpp "visualizer perf", bench/RESULTS.md.
 
+#include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "eq_marks.h"
@@ -148,6 +151,21 @@ public:
   void reset();
   // Brings the picture up to date for `span`. Without a pool (no GPU) everything but the texture.
   Change sync(ui::TexturePool* pool, dsp::PrintStore& store, const Span& span, Look look, double nearFrom = 0.0, double nearTo = 0.0);
+  // VS.23: the same for a picture of several pieces of the song, as a loop makes one (land_time.h). Each lies in the ring (and in the
+  // texture) `shift` columns after its own place, a whole number of tiles: what two of them have in common is there once when they
+  // have the same shift, and may not meet when they have not. `near`: where Look::Near looks, ticks of the song.
+  struct Piece {
+    double from = 0.0, to = 0.0;  // ticks of the song
+    int64_t shift = 0;
+  };
+  Change sync(ui::TexturePool* pool, dsp::PrintStore& store, std::span<const Piece> pieces, double pxPerTick, Look look, std::span<const TickSpan> near);
+  std::span<const TickSpan> changes() const noexcept { return changes_; }  // what of each piece the last one changed
+  // How far a piece has to be moved that goes on `ticks` earlier in the song than the one before it ends, in a picture of `shown` columns:
+  // 0 where the ring has room for all that lies between.
+  static int64_t shiftFor(double columns, double shown) noexcept;
+  static int64_t roomFor(double shown) noexcept { return 2 * static_cast<int64_t>(ringFor(static_cast<int64_t>(std::ceil(shown)) + 3)); }  // and so far apart pieces may lie
+  // The piece heights() is asked about, by its shift; every sync() sets it back to 0.
+  void lookAt(int64_t shift) noexcept { shift_ = shift; }
   // Draws rows [row0, row1) (row0 at y1, the bottom) of the span it was synced for into [span.x0, span.x1] × [y0, y1], the strokes' layer
   // over them.
   void draw(ui::DrawList& dl, const Span& span, float y0, float y1, double row0, double row1) const;
@@ -236,7 +254,8 @@ private:
     uint64_t patch = 0;
   };
   double nodeTicks() const noexcept { return static_cast<double>(dsp::PrintStore::kColumnTicks) * dsp::PrintStore::span(static_cast<uint32_t>(level_)); }
-  size_t slotOf(int64_t node) const noexcept { return static_cast<size_t>(node) & (ring_.size() - 1); }
+  static size_t ringFor(int64_t columns) noexcept { return std::bit_ceil(static_cast<size_t>(std::max<int64_t>(columns + kTile, 1024))); }
+  size_t slotOf(int64_t node) const noexcept { return static_cast<size_t>(node + shift_) & (ring_.size() - 1); }
   Column& at(int64_t node) noexcept { return ring_[slotOf(node)]; }
   const Column& at(int64_t node) const noexcept { return ring_[slotOf(node)]; }
   uint16_t* heightsAt(int64_t node) noexcept { return high_ ? heights_.data() + slotOf(node) * kRows : nullptr; }
@@ -306,7 +325,15 @@ private:
   std::array<uint64_t, 2> motionSeen_{};  // its stamp at the last look nearby, and at the last one at everything
   AlignedBuffer<uint16_t> mixLevels_;   // the ring's mixed columns, kRows each (mixColumn), while there is all_
   AlignedBuffer<uint32_t> mixColours_;
-  int64_t resume_ = -1;        // the tile the last look had no more time for (−1: it was through)
+  int64_t shift_ = 0;          // of the piece that is worked on
+  struct Tile {
+    int64_t first = 0, from = 0, to = 0;  // its first column; those of them that are wanted
+    size_t piece = 0;
+  };
+  std::vector<Tile> tiles_;    // sync()
+  std::vector<std::pair<int64_t, int64_t>> looked_;
+  std::vector<TickSpan> changes_;
+  int64_t resume_ = -1;        // the tile the last look had no more time for, by its place in the ring's row (−1: it was through)
   uint32_t looks_ = 1;         // rises when every column's looks changed
   std::vector<Column> ring_;   // a power of two
   int level_ = -1;

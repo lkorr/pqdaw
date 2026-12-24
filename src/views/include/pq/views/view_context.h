@@ -333,6 +333,7 @@ struct ViewPrefs {
   bool visualizerStereo = true, visualizerSpectrogram = true;
   VisualizerTurn visualizerTurn = VisualizerTurn::Flat;  // VS.10
   bool visualizerSummed = false, visualizerAfter = false, visualizerCancelled = false;  // VS.12: Summed | After | the marks
+  bool visualizerAhead = false;                          // VS.23: the land shows what comes next
   MarkLook visualizerMarks = MarkLook::Cloud;            // VS.13, VS.17: what the EQ's lines and strokes leave in the picture
   MarkLook visualizerMarkLook = MarkLook::Cloud;         // … and when they are switched on again (never Off)
   bool visualizerSoloShows = false;                      // VS.19: a solo made in the highlight's card is seen too, not only heard

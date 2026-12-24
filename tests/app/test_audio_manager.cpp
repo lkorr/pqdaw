@@ -370,7 +370,7 @@ TEST_CASE("settings: the view prefs section (T4.15) round-trips next to the audi
   v.circuitWindowX = 400.0f, v.circuitWindowY = 90.0f, v.circuitWindowW = 760.0f, v.circuitWindowH = 520.0f;
   v.visualizerX = 60.0f, v.visualizerY = 280.0f, v.visualizerW = 1100.0f, v.visualizerH = 480.0f;  // VS.2
   v.visualizerSplit = 180.0f, v.visualizerSpectrogram = false, v.visualizerTurn = pq::views::VisualizerTurn::Front, v.visualizerMarks = pq::views::MarkLook::Off, v.visualizerMarkLook = pq::views::MarkLook::Contours;
-  v.visualizerSummed = true, v.visualizerCancelled = true;  // VS.12
+  v.visualizerSummed = true, v.visualizerCancelled = true, v.visualizerAhead = true;  // VS.12, VS.23
   v.visualizerSoloShows = true;  // VS.19
   v.visualizerLineDb = 7.5f, v.visualizerLineWidth = 1.25f;  // VS.4
   v.visualizerResponse = {5.0f, 120.0f, 90.0f, -96.0f, -12.0f, 85.0f, false};  // VS.3

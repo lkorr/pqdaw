@@ -277,7 +277,7 @@ Status Renderer::TerrainGpu::queue(const TerrainPass& p) {
                                  p.curves.size() > kTerrainMaxCurves))
     return Error{ErrorCode::InvalidArgument, "queueTerrain: a picture that is not live, or not a look a row", {}};
   const Texture& out = r.textures_[p.out];
-  if (p.w == 0 || p.h == 0 || p.w > out.width || p.h > out.height || p.rows.empty() || p.rows.size() > kTerrainMaxRows)
+  if (p.w == 0 || p.h == 0 || p.w > out.width || p.h > out.height || p.rows.empty() || p.rows.size() > kTerrainMaxRows + kTerrainMoreRows)
     return Error{ErrorCode::InvalidArgument, "queueTerrain: bad size or rows", {}};
   const uint32_t which = fromFront(p.view, p.picture) ? kDirect : static_cast<uint64_t>(out.width) * out.height <= kEightSamplePixels ? 0 : 1;
   if (Status s = pipelinesFor(which); !s) return s;
@@ -524,11 +524,12 @@ void Renderer::TerrainGpu::record(VkCommandBuffer cb, uint32_t slot) noexcept {
       strips(0, front);
       if (walls) draw(Surface, 1, front, kFace, 1);
       draw(Line, 2, 0, kCurve, static_cast<uint32_t>(p.curves.size()));
-      draw(Line, 1, 0, kCurve, static_cast<uint32_t>(p.curves.size()));
+      if (!p.d.picture.through) draw(Line, 1, 0, kCurve, static_cast<uint32_t>(p.curves.size()));
       if (n > front + 2) {
         strips(front + 1, n - front - 2);
         if (walls) draw(Surface, 1, n - 1, kFace, 1);
       }
+      if (p.d.picture.through) draw(Line, 1, 0, kCurve, static_cast<uint32_t>(p.curves.size()));
     } else if (v.solid) {
       const bool ends = v.edgeFade > 0.004f;
       const uint32_t newest = v.newestLast ? n - 1 : 0;

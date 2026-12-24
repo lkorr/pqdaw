@@ -76,10 +76,11 @@ struct Turned : Stage {
   }
   void turnTo(const cam3d::Pose& p) { turnBy(static_cast<double>(p.yaw - turn().pose().yaw), static_cast<double>(p.pitch - turn().pose().pitch)); }
   cam3d::Pose home() const { return turn().home(); }  // where 3D opens
-  // A button of the window, or one of the tools' strip.
+  // A button of the window, one of the tools' strip or of the turned view.
   void press(const char* name) {
     const Widget* b = w->find(name);
     if (b == nullptr) b = w->tools().find(name);
+    if (b == nullptr) b = turn().find(name);
     REQUIRE(b != nullptr);
     d.click(centre(b->rect()));
   }

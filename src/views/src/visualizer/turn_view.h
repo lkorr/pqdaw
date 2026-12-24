@@ -17,10 +17,18 @@
 //   time        the box holds as much time as Flat shows: the depth's zoom is the same Ctrl + wheel, and turning changes what is
 //               seen, not how much. Its front edge is NOW: the playhead while playing, the start marker while stopped. What came
 //               before runs away from it and fades. While the way there goes on, the box slides from what Flat shows.
-//               Playing: nothing lies after now (it would stand in front of it). Stopped, with less song before the marker than the
+//               Playing: nothing lies after now (it would stand in front of it), unless "Ahead" is on, below. Stopped, with less song before the marker than the
 //               box holds (at bar 1: none): the box holds the first bars instead, and what comes after the marker lies in front of
 //               it, low and dim, so there is something to see. The same with a highlight after the marker (drawing one puts the
 //               marker at its beginning): the box reaches to its end.
+//   a loop      where the song goes back to the loop's beginning nothing in the box jumps: behind now lies what was played, the loop's end
+//               behind its beginning (VS.23; LandTime: which part of the song lies where. The box' ticks are the song's at now and count on
+//               over a seam; Piece: a stretch without one). A slice and a column of the picture are there once when the loop has room in
+//               their rings, however often it is seen; a longer one goes on beside itself in them (Piece::slices, columns).
+//   Ahead       (a switch, 3D only) now stands at a third from the front, and before it lies what comes next, in a loop its beginning after
+//               its end: as it was printed last, with the EQ as it is now, lower and see-through, thinnest before now, whose curves
+//               show through it. Nothing is guessed: what was not printed is the floor. The tools work there as behind now: a place is the
+//               song's tick that lies there. Off it is no work at all.
 //   slices      a slice is S of the picture's columns, S the least with which the box fits into the terrain's 320 slots (longer
 //               ranges: coarser slices, like the spectrogram's own columns); it lies fixed on the song and takes the PEAK of its
 //               columns, so nothing flickers while it passes. One is uploaded when it changed, 2 KB.
@@ -35,7 +43,8 @@
 //               where a gesture starts; from there on the pointer goes over a level plane (Land::led), so a straight drag is a
 //               straight stroke. The land sinks and rises with the preview, and while the song plays it runs on under the hand: a
 //               stroke lies where the pointer was over the song at each moment, so a gesture that is about time (PlotTool::timing)
-//               goes on in every frame, also while the pointer is still (VS.23, carry()). A tool's lines
+//               goes on in every frame, also while the pointer is still (VS.23, carry()), and over a loop's seam at its beginning; what is
+//               about one stretch of the song (a line) stays on the side of it where it began (PlotTool::leaps). A tool's lines
 //               and the brush's circle are laid over the land, faint where a ridge stands before them; a held pointer that is not
 //               where its place is has a thin line to there. From the front there is no time to paint in: a line's frequency is read
 //               off the front edge there, and the window refuses the brush. Marks: eq_marks.h, they are in the picture.
@@ -72,6 +81,7 @@
 #include "band_motion.h"
 #include "eq_lines.h"
 #include "highlight_tool.h"
+#include "land_time.h"
 #include "pointer_box.h"
 #include "pq/ui/controls.h"
 #include "pq/ui/terrain.h"
@@ -168,7 +178,6 @@ public:
     double t0 = 0.0, t1 = 0.0, now = 0.0;
   };
   const Window& window() const noexcept { return window_; }
-  PrintPicture::Span span() const noexcept;  // what of the song is in the box
   const turn::Lens& projector() const noexcept { return view_; }
   cam3d::Pose home() const noexcept { return turn::home(turnedRect()); }  // where 3D opens
   const turn::Across& across() const noexcept { return across_; }
@@ -194,13 +203,25 @@ public:
     double tick = 0.0, hz = 0.0;
   };
   std::optional<Spot> spotAt(ui::Vec2 p) const;
-  PlotMap landMap() const noexcept;  // what the tools are given: the box as a flat picture
+  TickSpan span() const noexcept;  // from the first to the last tick of the song that is in the box
+  // What of the song lies where in the box (its time in ticks: window()), over a loop's seams too; to come: as far as the box goes.
+  const LandTime& landTime() const noexcept { return folds_ ? time_ : plain_; }
+  // What the tools are given: the box as a flat picture, its ticks those of the song at `x` (null: at now).
+  PlotMap landMap(std::optional<float> x = std::nullopt) const noexcept;
   ui::Vec2 place(double hz, double db) const noexcept;  // in the front edge, device px
   uint64_t frames() const noexcept { return frames_; }
 
 private:
   // awayOf: by then what the flat pane draws over the picture has faded (rules, tools, playhead), and its ruler and axis.
   static constexpr float kOver = 0.07f, kVeil = 0.2f;
+  // A stretch of the song in the box, without a jump in it. Box ticks; the song is at box + by.
+  struct Piece {
+    double from = 0.0, to = 0.0, by = 0.0;
+    double begins = 0.0, ends = 0.0;  // where the song jumps, in the box or not (nowhere: without end)
+    int64_t slices = 0, columns = 0;  // how far its slices are moved in the terrain's ring, its columns in the picture's
+    int64_t turn = 0;                 // how often the song had gone back before it
+    double song(double box) const noexcept { return box + by; }
+  };
   struct Slot {
     int64_t slice = std::numeric_limits<int64_t>::min();
     bool stale = true;
@@ -232,10 +253,17 @@ private:
   void setModeNow(TurnMode m);
   bool readTime(float dt);     // window_; true: it is another one, or still gliding
   void lay();                  // window_ for the pose
+  void layPieces();            // … and what is in it
+  int64_t slicesFor(double ticks) const noexcept;  // Piece::slices of the next one, that many ticks earlier in the song than this one's end
+  size_t pieceAt(double box) const noexcept;       // pieces_ is not empty
+  double boxAt(float T) const noexcept { return window_.t0 + 0.5 * (static_cast<double>(T) + 1.0) * (window_.t1 - window_.t0); }
+  float depthOf(double box) const noexcept { return static_cast<float>(2.0 * (box - window_.t0) / (window_.t1 - window_.t0) - 1.0); }
+  PlotMap mapOf(const Piece& p) const noexcept;
   double ticksPerSecond(double tick) const;
   bool read(PrintPicture::Look look, double from = 0.0, double to = 0.0);  // the picture over the box; true: another one
   bool prepare(ui::TexturePool* images);  // everything the terrain is drawn from; false: nothing to draw
-  void slices(int64_t first, int64_t last);
+  void slices(const Piece& p, int64_t first, int64_t last);
+  uint32_t slotOf(const Piece& p, int64_t slice) const noexcept;
   void readNow(float dt);      // the front edge
   void readShape();            // the lit patch
   void readEq();               // curve_, bands_
@@ -262,6 +290,7 @@ private:
   void openMenu(const Node& n, ui::Vec2 at);
   void run(const doc::ops::EditResult& r, const char* label);
   void changed() { markDirty(); }
+  void arrange(ui::LayoutPass& pass) override;
   // ---- the tool in hand ----
   std::optional<ui::Vec2> placeAt(ui::Vec2 p, bool held) const;  // in landMap()
   bool overSong(ui::Vec2 p) const;  // a hand that holds a tool: there is something of the song in the box where it is
@@ -279,7 +308,8 @@ private:
     float width = 1.0f;
     bool under = false, dashed = false;
   };
-  void layOver(ui::DrawList& dl, const PlotMap& m, std::span<const ui::Vec2> points, const Laid& how);
+  // (as far as they lie in `on`: where the song jumps they go on in the next piece, by its own map)
+  void layOver(ui::DrawList& dl, const PlotMap& m, const Piece& on, std::span<const ui::Vec2> points, const Laid& how);
   void paintTool(ui::PaintContext& ctx, float alpha);
 
   ViewContext& ctx_;
@@ -310,9 +340,19 @@ private:
   float slipWay_ = 1.0f, after_ = 1.0f;  // … ; how much is seen of what lies after now
   float dip_ = 1.0f;                  // the light while it goes to another place of the song
   bool playing_ = false, timed_ = false;
-  uint32_t run_ = 0;                  // PlotMap::run
+  uint32_t run_ = 0;                  // PlotMap::run: how often it jumped
+  LandTime time_, plain_;             // plain_: the song as it is, on the way to Flat
+  bool folds_ = true;                 // time_ is what is in the box
+  std::vector<Piece> pieces_;         // … from the back to the front; before the song's beginning there is none
+  Piece at_;                          // of the one now is in: slices, columns, turn
+  std::vector<PrintPicture::Piece> parts_;
+  std::vector<TickSpan> near_;
+  ui::Toggle* coming_;                // "Ahead": while it plays what comes next is there
+  float ahead_ = 0.0f;                // … how much of it
+  int64_t heldTurn_ = 0;              // Piece::turn where the tool's gesture began
+  double heldBy_ = 0.0;               // … and Piece::by, as it was there: PlotTool::runsOn()
   FrameMoves moves_;                  // while a point is dragged
-  double printedTo_ = -1.0;           // while playing nothing is there after it
+  double printedTo_ = -1.0;           // while playing nothing new is there after it (box ticks)
 
   // the terrain
   ui::Terrain terrain_;

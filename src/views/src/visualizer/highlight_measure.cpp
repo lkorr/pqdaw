@@ -32,31 +32,39 @@ double HighlightMeasure::energy(const PrintStore::View& view, size_t i) {
   const uint32_t source = sources_[i].source;
   if (!weights_.any(i, source)) return view.energy(source, regions_);
   double sum = 0.0;
-  weights_.pieces(view, i, source, span_, std::max<int64_t>(1, (span_.c1 - span_.c0 + kPieces - 1) / kPieces), [&](GridColumns t, const float* weight) {
-    const auto a = static_cast<Ticks>(t.c0) * PrintStore::kColumnTicks, b = static_cast<Ticks>(t.c1) * PrintStore::kColumnTicks;
-    piece_.clear();
-    for (PrintStore::Region x : regions_) {
-      x.from = std::max(x.from, a), x.to = std::min(x.to, b);
-      if (x.to > x.from) piece_.push_back(x);
-    }
-    if (!piece_.empty()) sum += view.energy(source, piece_, weight);
-  });
+  const int64_t most = std::max<int64_t>(1, (columns_ + kPieces - 1) / kPieces);
+  for (const GridColumns& span : spans_)
+    weights_.pieces(view, i, source, span, most, [&](GridColumns t, const float* weight) {
+      const auto a = static_cast<Ticks>(t.c0) * PrintStore::kColumnTicks, b = static_cast<Ticks>(t.c1) * PrintStore::kColumnTicks;
+      piece_.clear();
+      for (PrintStore::Region x : regions_) {
+        x.from = std::max(x.from, a), x.to = std::min(x.to, b);
+        if (x.to > x.from) piece_.push_back(x);
+      }
+      if (!piece_.empty()) sum += view.energy(source, piece_, weight);
+    });
   return sum;
 }
 
 // ---- the song ------------------------------------------------------------------------------------------------------------
 
 void HighlightMeasure::begin(const HighlightShape& shape) {
-  const HighlightShape::Bounds& b = shape.bounds();
   regions(shape, regions_, strips_);
-  span_ = {static_cast<int64_t>(std::floor(std::max(0.0, b.x0) / kColumn)), static_cast<int64_t>(std::ceil(std::max(0.0, b.x1) / kColumn))};
-  ticks_ = std::max(1.0, b.x1 - b.x0);
+  spans_.clear();
+  ticks_ = 0.0;
+  for (const HighlightShape::Time& t : shape.times()) {
+    spans_.push_back({static_cast<int64_t>(std::floor(std::max(0.0, t.x0) / kColumn)), static_cast<int64_t>(std::ceil(std::max(0.0, t.x1) / kColumn))});
+    ticks_ += t.x1 - t.x0;
+  }
+  ticks_ = std::max(1.0, ticks_);
   // VS.15: what goes into a sum that is heard later lies that much earlier.
-  if (const double middle = 0.5 * (b.x0 + b.x1); !weights_.late().none()) {
+  if (const double middle = 0.5 * (shape.times()[0].x0 + shape.times()[0].x1); !weights_.late().none()) {
     const int64_t early = std::llround((middle - weights_.late().lane(middle)) / kColumn);
-    span_ = {std::max<int64_t>(0, span_.c0 - early), std::max<int64_t>(0, span_.c1 - early)};
+    for (GridColumns& span : spans_) span = {std::max<int64_t>(0, span.c0 - early), std::max<int64_t>(0, span.c1 - early)};
     for (PrintStore::Region& r : regions_) r.from -= early * PrintStore::kColumnTicks, r.to -= early * PrintStore::kColumnTicks;
   }
+  columns_ = 0;
+  for (const GridColumns& span : spans_) columns_ += span.c1 - span.c0;
   stamp_ = port_.prints().stamp();
   weights_.begin();
   building_.rows.clear();
@@ -67,11 +75,17 @@ bool HighlightMeasure::step() {
   if (!busy()) return false;
   const PrintStore::View view = port_.prints().view(false);
   int64_t left = kColumnsAFrame;
-  for (; next_ < sources_.size() && left > 0; ++next_, left -= span_.c1 - span_.c0 + kColumnsASource) {
+  for (; next_ < sources_.size() && left > 0; ++next_, left -= columns_ + kColumnsASource) {
     SourceShare s;
     s.source = static_cast<uint32_t>(next_);
     s.power = energy(view, next_) / ticks_;
-    coverage(view, sources_[next_].source, sources_[next_].revision, span_.c0, span_.c1, s, sources_[next_].still.get());
+    float missing = 0.0f, outdated = 0.0f;
+    for (const GridColumns& span : spans_) {
+      coverage(view, sources_[next_].source, sources_[next_].revision, span.c0, span.c1, s, sources_[next_].still.get());
+      const float part = columns_ > 0 ? static_cast<float>(static_cast<double>(span.c1 - span.c0) / static_cast<double>(columns_)) : 0.0f;
+      missing += part * s.missing, outdated += part * s.outdated;
+    }
+    s.missing = missing, s.outdated = outdated;
     building_.rows.push_back(s);
   }
   if (next_ < sources_.size()) return false;
@@ -86,7 +100,8 @@ bool HighlightMeasure::changed() const {
   bool newer = false;
   const PrintStore::View view = port_.prints().view(false);
   for (const Source& s : sources_)
-    view.blocks(s.source, span_.c0, span_.c1, PrintStore::kLevels - 1, [&](const PrintStore::Block& b) { newer = newer || b.stamp > stamp_; });
+    for (const GridColumns& span : spans_)
+      view.blocks(s.source, span.c0, span.c1, PrintStore::kLevels - 1, [&](const PrintStore::Block& b) { newer = newer || b.stamp > stamp_; });
   return newer;
 }
 

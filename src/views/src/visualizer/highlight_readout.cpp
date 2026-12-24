@@ -103,25 +103,21 @@ HighlightReadout::HighlightReadout(ViewContext& ctx, VisualizerPort& port, Stere
   stereoTool_.onShape = [this] { shapeChanged(On::Stereo); };
   songTool_.onDone = [this] {
     fresh_ = true;
-    const HighlightShape::Bounds& b = songTool_.shape().bounds();
+    const HighlightShape::Time t = songTool_.shape().times()[0];  // (over a loop's end: up to there)
     constexpr double kColumn = static_cast<double>(PrintStore::kColumnTicks);
-    const auto c0 = static_cast<int64_t>(std::floor(b.x0 / kColumn));
-    stereo_.setRange(StereoPane::Columns{c0, std::max(c0 + 1, static_cast<int64_t>(std::ceil(b.x1 / kColumn)))});
-    ctx_.placeStart(std::max<Ticks>(0, std::llround(b.x0)));
+    const auto c0 = static_cast<int64_t>(std::floor(t.x0 / kColumn));
+    stereo_.setRange(StereoPane::Columns{c0, std::max(c0 + 1, static_cast<int64_t>(std::ceil(t.x1 / kColumn)))});
+    ctx_.placeStart(std::max<Ticks>(0, std::llround(songTool_.shape().begins())));
     if (solo_.on()) wantNumbers(false);  // (checkSolo)
   };
-  songTool_.onClick = [this](const PointerEvent& e) {
-    const bool turned = print_.turn().on();
-    const PlotMap m = turned ? print_.turn().landMap() : print_.plotMap();
-    const double tick = m.tickAt(e.pos.x);
-    if (songTool_.has() && !songTool_.shape().contains({tick, m.rowAt(e.pos.y)})) songTool_.clear();
+  songTool_.onClick = [this](const PointerEvent& e, HighlightPoint at) {
+    if (songTool_.has() && !songTool_.shape().contains(at)) songTool_.clear();
     else if (songTool_.has()) touch(On::Song);
-    if (!turned) ctx_.placeStart(print_.snapped(tick, e.mods));  // (turned, all of the land would slide to there)
+    if (!print_.turn().on()) ctx_.placeStart(print_.snapped(at.x, e.mods));  // (turned, all of the land would slide to there)
   };
-  stereoTool_.onClick = [this](const PointerEvent& e) {
-    const PlotMap m = stereo_.plotMap();
+  stereoTool_.onClick = [this](const PointerEvent&, HighlightPoint at) {
     if (!stereoTool_.has()) return;
-    if (!stereoTool_.shape().contains({m.tickAt(e.pos.x), m.rowAt(e.pos.y)})) stereoTool_.clear();
+    if (!stereoTool_.shape().contains(at)) stereoTool_.clear();
     else touch(On::Stereo);
   };
   stereoTool_.onDone = [this] {
@@ -334,8 +330,8 @@ void HighlightReadout::write() {
   const std::string n0 = noteName(lo), n1 = noteName(hi);
   notes_ = n0 == n1 ? n0 : n0 + kDash + n1;
   const TimeSigMap& sigs = ctx_.doc()->timeline->sigMap;
-  const HighlightShape::Bounds& song = songTool_.shape().bounds();
-  if (on_ == On::Song || (songTool_.has() && !stereo_.playing())) when_ = "Bars " + rulerText(sigs, song.x0) + kDash + rulerText(sigs, song.x1);
+  const HighlightShape& song = songTool_.shape();
+  if (on_ == On::Song || (songTool_.has() && !stereo_.playing())) when_ = "Bars " + rulerText(sigs, song.begins()) + kDash + rulerText(sigs, song.ends());
   else if (stereo_.playing()) when_ = "The last second";
   else when_ = "At the start marker, " + rulerText(sigs, static_cast<double>(ctx_.startMarker()));
   if (on_ == On::Stereo) {
@@ -485,7 +481,8 @@ void HighlightReadout::reposition() {
   if (there) {
     const PlotMap m = stereo ? stereo_.plotMap() : print_.plotMap();
     const HighlightShape::Bounds& b = active().shape().bounds();
-    const auto x0 = static_cast<int32_t>(std::clamp(m.xOf(b.x0), -1e6f, 1e6f)), x1 = static_cast<int32_t>(std::clamp(m.xOf(b.x1), -1e6f, 1e6f));
+    const HighlightShape::Time t = active().shape().times()[0];
+    const auto x0 = static_cast<int32_t>(std::clamp(m.xOf(t.x0), -1e6f, 1e6f)), x1 = static_cast<int32_t>(std::clamp(m.xOf(t.x1), -1e6f, 1e6f));
     const auto y0 = static_cast<int32_t>(std::clamp(m.yOf(b.row1), -1e6f, 1e6f)), y1 = static_cast<int32_t>(std::clamp(m.yOf(b.row0), -1e6f, 1e6f));
     IRect region = intersect({x0, y0, x1 - x0 + 1, y1 - y0 + 1}, m.rect);
     if (region.empty() && solo_.on() && !m.rect.empty())  // VS.19: scrolled out of sight, but what it solos is heard: the card waits at that edge

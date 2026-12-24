@@ -680,8 +680,8 @@ void PrintPane::setSources(std::span<const PrintPicture::Source> sources, RowGai
 // How loud what is seen of it is, in whichever view.
 bool PrintPane::lookLift() {
   if (plot_->rect().empty()) return false;  // (not laid out yet: the first look at the prints asks again)
-  const PrintPicture::Span s = turn_->on() ? turn_->span() : span();
-  return lift_.look(port_.prints(), s.from, s.to(), playhead_.has_value());
+  const TickSpan s = turn_->on() ? turn_->span() : TickSpan{span().from, span().to()};
+  return lift_.look(port_.prints(), s.from, s.to, playhead_.has_value());
 }
 
 void PrintPane::lifted() {

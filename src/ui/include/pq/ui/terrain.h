@@ -49,6 +49,7 @@ inline constexpr uint32_t kTerrainCols = 512;                 // points a slice
 inline constexpr uint32_t kTerrainSlots = 320;                // the ring of slices
 inline constexpr uint32_t kTerrainLiveSlot = kTerrainSlots;   // one more: the live leading edge
 inline constexpr uint32_t kTerrainMaxRows = kTerrainSlots + 4;
+inline constexpr uint32_t kTerrainMoreRows = 192;            // … and these where the rows' time jumps: three at the same T for each jump
 inline constexpr uint32_t kTerrainMaxCurves = 24;             // VS.10: curves in the front wall
 inline constexpr uint32_t kTerrainRules = 16;
 inline constexpr uint32_t kTerrainTints = 10;                 // VS.10: colours a slice's parts can be coated with
@@ -148,6 +149,7 @@ struct TerrainPicture {
   } field;
   float rules[kTerrainRules] = {};  // rows with a rule (below 0: none)
   uint32_t front = 0;             // the row the wall and the curves stand at
+  bool through = false;           // the curves are seen through what lies before that row
   bool operator==(const TerrainPicture&) const = default;
 };
 
@@ -181,7 +183,7 @@ public:
   // is 0 and range 1, the marks after them.)
   void setLevels(uint32_t slot, std::span<const float> levels);
   void setPalette(std::span<const Rgba> colours);  // kTerrainPalette² entries
-  // The terrain seen by `view` in a w × h px target, in `rows` (≤ kTerrainMaxRows). False: nothing to draw.
+  // The terrain seen by `view` in a w × h px target, in `rows` (≤ kTerrainMaxRows + kTerrainMoreRows). False: nothing to draw.
   bool render(uint32_t w, uint32_t h, std::span<const TerrainRow> rows, const TerrainView& view, const TerrainLine& line);
   // VS.10: coloured from `picture`, which somebody else owns; `looks`: one a row. After it changed inside: pictureChanged().
   bool render(uint32_t w, uint32_t h, std::span<const TerrainRow> rows, const TerrainView& view, const TerrainPicture& picture,

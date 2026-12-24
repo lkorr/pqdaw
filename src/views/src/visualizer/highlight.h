@@ -5,7 +5,8 @@
 //
 //   shape         a freehand loop or a box. x: song ticks (the spectrogram) or pan −1 … +1 (the stereo image); y: rows of the
 //                 PrintStore. In it is what the line goes around, whichever way and however often it winds (a circle drawn
-//                 twice has no hole).
+//                 twice has no hole). One that was drawn over the end of a loop, where a picture goes on with its beginning
+//                 (VS.23, land_time.h), is two stretches of the song: goRound().
 //   spectrogram   time × frequency → regions() → PrintStore::View::energy(). A box is one region; a loop is cut into at
 //                 most kStrips strips of the song, on multiples of a power of two of grid columns (so each is read from
 //                 one coarse column or few), each as high as the loop is at its middle.
@@ -52,15 +53,41 @@ public:
   // Its line goes on to p. `perX`, `perRow`: device px. True: only the line's end changed (else every point may have).
   bool extend(HighlightPoint p, double perX, double perRow);
   void moveBy(double dx, double drow);
+  // It begins before the tick `end`; what it has from there on lies from `start` on, as in a loop. All that is asked of it afterwards
+  // is about where it lies in the song. (moveBy() moves it as it was drawn, all of it alike.)
+  void goRound(double start, double end);
+  // In one piece again, as it was drawn, and so that `at`, a place in one of its stretches, is in it.
+  void unroll(HighlightPoint at);
+  bool goesRound() const noexcept { return !ends_.empty(); }
 
   bool empty() const noexcept { return points_.size() < 3; }
   bool isBox() const noexcept { return box_; }
-  // The outline, closed from the last to the first; the last is where the pointer is.
+  // The outline as it was drawn, closed from the last to the first; the last is where the pointer is.
   std::span<const HighlightPoint> points() const noexcept { return points_; }
+  // … and how much earlier it lies in the song: f(0), then once for each time it goes round.
+  template <class F>
+  void rounds(F&& f) const {
+    for (int k = 0; k <= rounds_; ++k) f(k * (end_ - start_));
+  }
+  // What is inside lies in these, closed the same way: f(points).
+  template <class F>
+  void outlines(F&& f) const {
+    if (ends_.empty()) return f(points());
+    for (size_t i = 0; i < ends_.size(); ++i) f(std::span(parts_).subspan(i == 0 ? 0 : ends_[i - 1], ends_[i] - (i == 0 ? 0 : ends_[i - 1])));
+  }
   const Bounds& bounds() const noexcept { return bounds_; }
+  // The stretches of x it has something in, apart from each other, as it was drawn; where that begins, and where it ends.
+  struct Time {
+    double x0 = 0.0, x1 = 0.0;
+  };
+  std::span<const Time> times() const noexcept { return {times_.data(), twice_ ? size_t{2} : size_t{1}}; }
+  double begins() const noexcept { return begins_; }
+  double ends() const noexcept { return finishes_; }
   bool contains(HighlightPoint p) const noexcept;
   double area() const;  // of what is inside, in x × rows: an eight has both of its halves
-  friend bool operator==(const HighlightShape& a, const HighlightShape& b) noexcept { return a.box_ == b.box_ && a.points_ == b.points_; }
+  friend bool operator==(const HighlightShape& a, const HighlightShape& b) noexcept {
+    return a.box_ == b.box_ && a.start_ == b.start_ && a.end_ == b.end_ && a.points_ == b.points_;
+  }
 
   enum class Cut : uint8_t { X, Rows };
   struct Stretch {
@@ -73,8 +100,15 @@ public:
   void cut(Cut along, double from, double h, double lo, double hi, std::vector<Stretch>& out) const;
 
 private:
-  void measure() noexcept;
+  void measure();
   std::vector<HighlightPoint> points_;
+  double start_ = 0.0, end_ = 0.0;      // goRound() (0, 0: it does not)
+  std::vector<HighlightPoint> parts_;   // … and past the end: its outlines, one after the other,
+  std::vector<size_t> ends_;            // … where each ends
+  std::array<Time, 2> times_{};
+  bool twice_ = false;
+  int rounds_ = 0;
+  double begins_ = 0.0, finishes_ = 0.0;
   Bounds bounds_;
   double step_ = kStepPx;
   bool box_ = false;

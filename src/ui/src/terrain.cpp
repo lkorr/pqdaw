@@ -82,7 +82,7 @@ bool Terrain::render(uint32_t w, uint32_t h, std::span<const TerrainRow> rows, c
 }
 
 bool Terrain::renderPass(uint32_t w, uint32_t h, const TerrainPass& s) {
-  if (!attached() || w == 0 || h == 0 || s.rows.empty() || s.rows.size() > kTerrainMaxRows) return false;
+  if (!attached() || w == 0 || h == 0 || s.rows.empty() || s.rows.size() > kTerrainMaxRows + kTerrainMoreRows) return false;
   const auto same = [](const auto& a, const auto& b) { return std::equal(a.begin(), a.end(), b.begin(), b.end()); };
   if (!dirty_ && out_ != 0 && w == w_ && h == h_ && s.view == view_ && s.line == line_ && s.picture == picture_ && same(s.rows, rows_) &&
       same(s.looks, looks_) && same(s.curves, curves_))

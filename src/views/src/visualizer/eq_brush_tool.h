@@ -117,6 +117,7 @@ public:
   void lines(const PlotMap& map, const std::function<void(const Line&)>& draw) const override;
   void held(const std::function<void(const Held&)>& f) const override;
   bool sizing() const override { return state_ == State::Sizing; }
+  bool leaps() const override { return state_ == State::Painting; }
   bool timing() const override { return state_ == State::Painting || state_ == State::Pressed || state_ == State::Moving; }
   ui::Cursor cursorAt(ui::Vec2 p, const PlotMap& map) const override;
   std::shared_ptr<const RowGain> preview() const override { return preview_; }

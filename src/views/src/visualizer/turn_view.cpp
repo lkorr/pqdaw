@@ -36,6 +36,13 @@ constexpr double kJump = 0.25;             // seconds the playhead moves between
 constexpr float kAfterSeconds = 0.3f;
 constexpr float kAfterRise = 0.4f, kAfterLight = 0.5f;  // what lies after now: this high, this bright
 constexpr float kAheadRise = 0.6f, kAheadLight = 0.9f;  // … with a highlight in it
+constexpr double kComing = 1.0 / 3.0;      // of the box lies before now when what comes next is there
+constexpr float kComingSeconds = 0.4f, kComingRise = 0.6f, kComingLight = 0.2f, kComingIn = 0.18f;  // … ; that high; that bright; it comes in over so much of T
+constexpr float kComingLit = 0.5f;         // … with a highlight in it
+constexpr float kComingNear = 0.5f;        // … and where it reaches now it is thinner by that much
+constexpr double kLeastLoop = 1.0 / 64.0;  // of what the box shows: a shorter one is not laid out
+constexpr size_t kMostPieces = kTerrainMoreRows / 3;
+constexpr size_t kMostLaid = 8;            // pieces a tool draws in: those nearest to now
 constexpr float kEqReach = 0.92f;          // ± kEqDb, of the box' half height
 constexpr float kMaskDark = 0.72f;
 constexpr float kPlumb = 10.0f;            // logical px between a pointer and its place that need no line
@@ -87,6 +94,19 @@ TurnView::TurnView(ViewContext& ctx, VisualizerPort& port, PrintPane& pane, Prin
           "selected one for Q, double-click for a new one, right-click for more.");
   orbit_.pose = turn::kFlat;
   orbit_.limits = turn::kLimits;
+  setLayout(LayoutKind::Custom);  // (arrange())
+  coming_ = &add<Toggle>("ahead", "Ahead", ToggleStyle::Accent, ctx.viewPrefs().visualizerAhead);
+  coming_->setInfo("Ahead",
+                   "While the song plays, what comes next lies before now and comes towards it, see-through: as it was printed last, with the EQ as it is now. In a "
+                   "loop its beginning follows its end. Paint on it, and hear it when the song gets there. Empty where nothing was played yet.");
+  coming_->setFocusable(false);
+  coming_->onToggle = [this](bool on) {
+    ViewPrefs p = ctx_.viewPrefs();
+    p.visualizerAhead = on;
+    ctx_.setViewPrefs(p);
+    wake(), changed();
+  };
+  coming_->setVisible(false);
   for (uint32_t r = 0; r < kRows; ++r) perDb_[r] = 1.0f / (kPeakDb - floorDbAt(dsp::sourceRowHz(static_cast<float>(r) + 0.5f)));
   setVisible(false);
 }
@@ -96,7 +116,13 @@ TurnView::~TurnView() = default;
 // ---- which view ------------------------------------------------------------------------------------------------------------
 
 void TurnView::setModeNow(TurnMode m) {
+  coming_->setVisible(m == TurnMode::Turned);  // (from the front there is no time to be seen)
   if (std::exchange(mode_, m) != m && onMode) onMode();
+}
+
+void TurnView::arrange(LayoutPass& pass) {
+  const int32_t gap = pass.px(8.0f), w = pass.px(44.0f);
+  pass.place(*coming_, {rect().right() - gap - w, rect().y + gap, w, pass.px(18.0f)});
 }
 
 void TurnView::setMode(TurnMode m, bool turning) {
@@ -206,10 +232,30 @@ double TurnView::ticksPerSecond(double tick) const { return ctx_.doc()->timeline
 bool TurnView::readTime(float dt) {
   const PlayheadSnapshot ph = ctx_.transport().playhead();
   const double shown = pane_.plotRect().w / pane_.devicePxPerTick();
-  const double now = static_cast<double>(ph.playing ? ph.tick : ctx_.startMarker());
-  double end = ph.playing || now >= shown ? now : shown;
+  double now = static_cast<double>(ph.playing ? ph.tick : ctx_.startMarker());
+  // VS.23: from the loop's end back to its beginning the song goes on without a jump: so does the box, and all that is in it.
+  const doc::LoopRegion& loop = ctx_.doc()->loop;
+  const double length = loop.enabled ? static_cast<double>(loop.end - loop.start) : 0.0, from = static_cast<double>(loop.start), to = length >= kLeastLoop * shown ? static_cast<double>(loop.end) : from;
+  const bool inside = timed_ && playing_ && ph.playing && to > from && now_ < to;
+  const double most = kJump * ticksPerSecond(now);
+  if (inside && now >= to && now - to < most) now = to - 1.0;  // (a playhead that is told a little ahead of the engine)
+  if (inside && now < now_ && now >= from && to - now_ + now - from <= most) {
+    time_.play(now_, from, to);
+    at_.slices += slicesFor(length), ++at_.turn;
+    at_.columns += column_ > 0.0 ? PrintPicture::shiftFor(length / column_, flatTicks_ / column_) : 0;
+    const double back = time_.cross();
+    now_ += back, end_ += back;
+    if (pane_.holder_ != nullptr) heldBy_ -= back;
+    nowStale_ = true;
+  }
+  const float comes = coming_->on() && ph.playing ? 1.0f : 0.0f;
+  if (!timed_) ahead_ = comes;
+  const bool unfolds = ahead_ != comes;
+  if (unfolds) ahead_ = comes > ahead_ ? std::min(comes, ahead_ + dt / kComingSeconds) : std::max(comes, ahead_ - dt / kComingSeconds);
+  double end = ph.playing ? now + kComing * shown * static_cast<double>(turn::smooth(ahead_) * (1.0f - front_)) : now >= shown ? now : shown;
   if (!ph.playing && highlight_ != nullptr && highlight_->has())
-    if (const HighlightShape::Bounds& h = highlight_->shape().bounds(); h.x1 > now && h.x0 < now + shown) end = std::max(end, std::min(h.x1 + 0.03 * shown, now + 0.9 * shown));
+    for (const HighlightShape::Time& h : highlight_->shape().times())
+      if (h.x1 > now && h.x0 < now + shown) end = std::max(end, std::min(h.x1 + 0.03 * shown, now + 0.9 * shown));
   const double second = ticksPerSecond(now);
   const bool jumped = timed_ && (ph.playing != playing_ || (ph.playing ? now < now_ || now - now_ > kJump * second : now != now_ || (end != end_ && shown == flatTicks_)));
   bool moved = !timed_ || now != now_ || end != end_ || shown != flatTicks_;
@@ -220,6 +266,8 @@ bool TurnView::readTime(float dt) {
     slipWay_ = 0.0f;
     ++run_;
     left_ = pane_.holder_ != nullptr;
+    time_.forget();
+    heldBy_ = 0.0;
   }
   const bool gliding = slip_ != 0.0;
   if (gliding && !jumped) {
@@ -232,7 +280,9 @@ bool TurnView::readTime(float dt) {
   if (fades) after_ = after > after_ ? std::min(after, after_ + dt / kAfterSeconds) : std::max(after, after_ - dt / kAfterSeconds);
   if (moved || ph.playing != playing_) nowStale_ = true;
   playing_ = ph.playing, now_ = now, end_ = end, flatTicks_ = shown, timed_ = true;
-  return moved || gliding || fades;
+  if (ph.playing) time_.play(now, from, to);
+  else time_.stop();
+  return moved || gliding || fades || unfolds;
 }
 
 void TurnView::lay() {
@@ -242,19 +292,80 @@ void TurnView::lay() {
   const double s = std::max(0.0, static_cast<double>(away_ - kOver) / (1.0 - static_cast<double>(kOver)));  // (what the flat pane draws over the picture does not slide)
   double gone = way * s;
   dip_ = 1.0f;
-  if (std::fabs(way) > 2.0 * flatTicks_) {
+  const LandTime::Stretch on = time_.at(now_);
+  const bool jumps = s < 1.0 && (on.from > end_ - flatTicks_ || on.to < end_);  // the flat picture has the song as it is, one time after the other
+  folds_ = !jumps || s >= 0.5;
+  if (away_ < 1.0f && !(jumps && folds_)) at_.slices = at_.columns = 0;  // (Flat has every column at its own place)
+  if (std::fabs(way) > 2.0 * flatTicks_ || jumps) {
     // Too far to slide there: it leaves the one place in the dark and arrives at the other.
-    const double step = std::copysign(flatTicks_, way);
+    const double step = std::copysign(std::min(flatTicks_, 0.5 * std::fabs(way)), way);
     gone = s < 0.5 ? step * 2.0 * s : way - step * 2.0 * (1.0 - s);
     dip_ = turn::smooth(static_cast<float>(std::fabs(2.0 * s - 1.0)));
   }
   window_ = {from + gone, from + gone + flatTicks_, now_};
   if (s >= 1.0 && slip_ == 0.0) window_ = {end_ - flatTicks_, end_, now_};  // (to the last bit: now is in the box)
+  layPieces();
 }
 
-PrintPicture::Span TurnView::span() const noexcept {
-  const double per = pane_.devicePxPerTick(), t0 = std::max(0.0, window_.t0);
-  return {t0, per, 0.0f, static_cast<float>(std::max(1.0, (window_.t1 - t0) * per))};
+int64_t TurnView::slicesFor(double ticks) const noexcept {
+  const double each = column_ * static_cast<double>(per_);
+  if (!(each > 0.0)) return 0;
+  const auto n = static_cast<int64_t>(std::ceil(ticks / each));
+  return n + 6 <= static_cast<int64_t>(kTerrainSlots) ? 0 : n + 1;  // (all of the loop has room: its slices are there once, however often it is seen)
+}
+
+uint32_t TurnView::slotOf(const Piece& p, int64_t slice) const noexcept {
+  constexpr auto kSlots = static_cast<int64_t>(kTerrainSlots);
+  return static_cast<uint32_t>(((slice + p.slices) % kSlots + kSlots) % kSlots);
+}
+
+size_t TurnView::pieceAt(double box) const noexcept {
+  const auto next = std::partition_point(pieces_.begin(), pieces_.end(), [&](const Piece& p) { return p.from <= box; });
+  return next == pieces_.begin() ? 0 : static_cast<size_t>(next - pieces_.begin()) - 1;
+}
+
+void TurnView::layPieces() {
+  pieces_.clear();
+  const LandTime& time = landTime();
+  time.each(window_.t0, window_.t1, [&](const LandTime::Stretch& s) {
+    const LandTime::Stretch whole = time.at(s.from);
+    if (const double from = std::max(s.from, -s.by); s.to > from) pieces_.push_back({from, s.to, s.by, whole.from, whole.to, 0, 0, 0});
+  });
+  if (pieces_.empty()) return;
+  if (pieces_.size() > kMostPieces) pieces_.erase(pieces_.begin(), pieces_.end() - static_cast<std::ptrdiff_t>(kMostPieces));
+  // The one now is in lies where it lay; the others beside it, as far off as the loop is long.
+  const size_t k = pieceAt(now_);
+  const auto lies = [&](Piece& p, const Piece& next, int64_t way) {
+    const double ticks = std::fabs(p.by - next.by);
+    p.slices = next.slices + way * slicesFor(ticks);
+    p.columns = next.columns + way * (column_ > 0.0 ? PrintPicture::shiftFor(ticks / column_, flatTicks_ / column_) : 0);
+    p.turn = next.turn + way;
+  };
+  pieces_[k].slices = at_.slices, pieces_[k].columns = at_.columns, pieces_[k].turn = at_.turn;
+  for (size_t i = k + 1; i < pieces_.size(); ++i) lies(pieces_[i], pieces_[i - 1], 1);
+  for (size_t i = k; i-- > 0;) lies(pieces_[i], pieces_[i + 1], -1);
+  // (After a change of the loop two pieces may come to lie in one place of a ring: the older one, far behind now, is left out.)
+  const double each = column_ * static_cast<double>(per_);
+  if (k == 0 || !(each > 0.0)) return;
+  const auto fits = [&](size_t i, double unit, int64_t Piece::* moved, int64_t room) {
+    const auto place = [&](const Piece& p) { return std::pair{static_cast<int64_t>(std::floor(p.song(p.from) / unit)) + p.*moved, static_cast<int64_t>(std::ceil(p.song(p.to) / unit)) + p.*moved}; };
+    const auto [a, b] = place(pieces_[i]);
+    for (size_t j = i + 1; j < pieces_.size(); ++j)
+      if (const auto [c, d] = place(pieces_[j]); std::max(b, d) - std::min(a, c) > room || (pieces_[j].*moved != pieces_[i].*moved && a < d && c < b)) return false;
+    return true;
+  };
+  for (size_t i = k; i-- > 0;)
+    if (!fits(i, each, &Piece::slices, kTerrainSlots) || !fits(i, column_, &Piece::columns, PrintPicture::roomFor(flatTicks_ / column_))) {
+      pieces_.erase(pieces_.begin(), pieces_.begin() + static_cast<std::ptrdiff_t>(i) + 1);
+      break;
+    }
+}
+
+TickSpan TurnView::span() const noexcept {
+  if (pieces_.empty()) return {std::max(0.0, window_.t0), window_.t1};
+  TickSpan s;
+  for (const Piece& p : pieces_) s = s | TickSpan{p.song(p.from), p.song(p.to)};
+  return s;
 }
 
 // ---- the picture's heights --------------------------------------------------------------------------------------------------
@@ -266,12 +377,23 @@ void TurnView::printed(PrintPicture::Look look, double from, double to) {
 bool TurnView::read(PrintPicture::Look look, double from, double to) {
   const UiTree* t = tree();
   if (!on_ || !timed_ || t == nullptr || t->resources() == nullptr || rect().empty()) return false;
-  const PrintPicture::Change c = picture_.sync(t->resources()->images, port_.prints(), span(), look, from, to);
+  // (what is in the box more than once, and in one place in the picture's ring, is asked for once)
+  parts_.clear(), near_.clear();
+  for (const Piece& p : pieces_) {
+    const PrintPicture::Piece x{p.song(p.from), p.song(p.to), p.columns};
+    const auto had = std::find_if(parts_.begin(), parts_.end(), [&](const PrintPicture::Piece& y) { return y.shift == x.shift && x.from <= y.to && x.to >= y.from; });
+    if (had == parts_.end()) parts_.push_back(x);
+    else had->from = std::min(had->from, x.from), had->to = std::max(had->to, x.to);
+    if (look != PrintPicture::Look::Near) continue;
+    if (const double a = std::max(from, p.from), b = std::min(to, p.to); b > a) near_.push_back({p.song(a), p.song(b)});
+  }
+  const PrintPicture::Change c = picture_.sync(t->resources()->images, port_.prints(), parts_, pane_.devicePxPerTick(), look, near_);
   if (c.any()) {
     if (per_ > 0) {
       const double each = column_ * static_cast<double>(per_);
-      for (Slot& s : slots_)
-        if (static_cast<double>(s.slice + 1) * each > c.from && static_cast<double>(s.slice) * each < c.to) s.stale = true;
+      for (const TickSpan& x : picture_.changes())
+        for (Slot& s : slots_)
+          if (static_cast<double>(s.slice + 1) * each > x.from && static_cast<double>(s.slice) * each < x.to) s.stale = true;
     }
     if (!playing_) nowStale_ = true;
     terrain_.pictureChanged();
@@ -400,7 +522,7 @@ uint32_t TurnView::slice(int64_t n, float* out, Coat& coat) const {
 }
 
 // The slices [first, last] into their slots, those that are not there or not as they are now.
-void TurnView::slices(int64_t first, int64_t last) {
+void TurnView::slices(const Piece& p, int64_t first, int64_t last) {
   const double each = column_ * static_cast<double>(per_);
   bool cut = false;
   thread_local std::vector<HighlightShape::Stretch> stretches;  // lint-static-ok: UI thread scratch
@@ -412,8 +534,9 @@ void TurnView::slices(int64_t first, int64_t last) {
     if (!batch_.empty()) terrain_.setLevels(begin, batch_);
     batch_.clear();
   };
+  picture_.lookAt(p.columns);
   for (int64_t n = first; n <= last; ++n) {
-    const auto slot = static_cast<uint32_t>(n % kTerrainSlots);
+    const uint32_t slot = slotOf(p, n);
     Slot& s = slots_[slot];
     if (slot == 0 || (s.slice == n && !s.stale)) flush();
     if (s.slice == n && !s.stale) continue;
@@ -437,6 +560,7 @@ void TurnView::slices(int64_t first, int64_t last) {
     mark(coat, lit.data(), out + kRows);
   }
   flush();
+  picture_.lookAt(0);
 }
 
 // ---- now -------------------------------------------------------------------------------------------------------------------
@@ -451,7 +575,16 @@ void TurnView::readNow(float dt) {
   heldEach_.resize(n * kRows, 0.0f);
   const bool summed = picture_.summed();  // (each_: how much of the colour is whose)
   if (playing_) {
-    printedTo_ = picture_.front(port_.prints(), now_, kHold * ticksPerSecond(now_), sum_.data(), each_.data());
+    const LandTime::Stretch on = time_.at(now_);
+    const double hold = kHold * ticksPerSecond(now_), since = now_ - on.from;
+    printedTo_ = picture_.front(port_.prints(), now_, std::min(hold, since), sum_.data(), each_.data());
+    if (printedTo_ >= 0.0) {
+      printedTo_ = on.box(printedTo_);
+    } else if (since < hold) {  // it has just gone back: what sounded last is the loop's end
+      const LandTime::Stretch before = time_.at(on.from - 1.0);
+      printedTo_ = picture_.front(port_.prints(), before.song(on.from) - 1.0, hold - since, sum_.data(), each_.data());
+      if (printedTo_ >= 0.0) printedTo_ = before.box(printedTo_);
+    }
   } else {
     printedTo_ = -1.0;
     read_.resize(n * kRows);
@@ -732,95 +865,153 @@ bool TurnView::prepare(TexturePool* images) {
     if (const uint64_t stamp = motion_->stamp(); stamp != motionStamp_) {
       motionStamp_ = stamp;
       nowStale_ = true;
-      const double each = column_ * static_cast<double>(per_), near = playing_ ? now_ - kReach * ticksPerSecond(now_) : -1.0;
+      const double each = column_ * static_cast<double>(per_), near = playing_ ? now_ - kReach * ticksPerSecond(now_) : window_.t0;
       Moves m;  // (only where they did something else than what is on the terrain)
-      for (Slot& x : slots_)
-        if (!x.stale && static_cast<double>(x.slice + 1) * each > near) (void)movesAt((static_cast<double>(x.slice) + 0.5) * each, m), x.stale = m.key() != x.moved;
+      for (const Piece& p : pieces_) {
+        if (p.to <= near || (playing_ && p.from > now_)) continue;
+        const double a = p.song(std::max(p.from, near)), b = p.song(playing_ ? std::min(p.to, now_ + kColumn) : p.to);
+        for (Slot& x : slots_)
+          if (!x.stale && static_cast<double>(x.slice + 1) * each > a && static_cast<double>(x.slice) * each < b) (void)movesAt((static_cast<double>(x.slice) + 0.5) * each, m), x.stale = m.key() != x.moved;
+      }
     }
   readNow(0.0f);
   placeNodes();
 
-  // The rows: the box' far edge, a slice's middle each, now, the near edge.
+  // The rows, from the back to the front: of each piece where it begins, a slice's middle each and where it ends; among them now.
+  if (pieces_.empty()) return false;
   const double each = column_ * static_cast<double>(per_);
-  const double a = std::max(window_.t0, 0.0), b = window_.t1;
-  const double heard = playing_ ? printedTo_ >= 0.0 ? std::min(printedTo_, now_) : now_ : b;  // while playing nothing is known after it
+  const double a = pieces_.front().from, b = window_.t1;
+  const double heard = playing_ ? printedTo_ >= 0.0 ? std::min(printedTo_, now_) : now_ : b;  // while playing nothing new is known after it
   wall_ = now_ >= a && now_ <= b;
-  const auto first = std::max<int64_t>(0, static_cast<int64_t>(std::floor(a / each - 0.5))), last = static_cast<int64_t>(std::floor(b / each + 0.5));
-  // Turned and playing a slice is there once all of it is known, so that it is uploaded once; the wall stands before the next one.
+  const float after = turn::smooth(after_), comes = turn::smooth(ahead_), behind = mix(1.0f, 0.18f, front_);
+  const bool unseen = away_ >= 1.0f && after <= 0.0f && comes <= 0.0f;  // what lies after now
+  // Turned and playing a slice is there once all of it is known, so that it is uploaded once; the wall stands before the next one. What
+  // comes next is what an earlier pass has printed: whole slices too, up to the box' near edge.
   const bool whole = playing_ && away_ >= 1.0f;
-  slices(first, whole ? std::min(last, static_cast<int64_t>(std::floor(heard / each)) - 1) : last);
+  struct Known {
+    int64_t first = 0, last = std::numeric_limits<int64_t>::max();
+  };
+  const auto known = [&](const Piece& p, bool later) {
+    Known k;
+    const auto from = [&](double box) { return static_cast<int64_t>(std::ceil(p.song(box) / each - 1e-9)); };
+    const auto to = [&](double box) { return static_cast<int64_t>(std::floor(p.song(box) / each + 1e-9)) - 1; };
+    if (std::isfinite(p.begins)) k.first = std::max<int64_t>(0, from(p.begins));  // (a slice over the seam has something in it that isn't played there)
+    if (std::isfinite(p.ends)) k.last = to(p.ends);
+    if (whole && later) k.first = std::max(k.first, from(std::max(now_, p.from))), k.last = std::min(k.last, to(p.to));
+    if (whole && !later) k.last = std::min(k.last, to(heard));
+    return k;
+  };
+  const auto first = [&](const Piece& p) { return std::max<int64_t>(0, static_cast<int64_t>(std::floor(p.song(p.from) / each - 0.5))); };
+  const auto last = [&](const Piece& p) { return static_cast<int64_t>(std::floor(p.song(p.to) / each + 0.5)); };
+  for (const Piece& p : pieces_)
+    for (const bool later : {false, true}) {
+      if (later ? !whole || unseen || p.to <= now_ : whole && p.from > now_) continue;
+      const Known k = known(p, later);
+      slices(p, std::max(first(p), k.first), std::min(last(p), k.last));
+    }
 
   rows_.clear(), looks_.clear();
   // (from a whole number of the ring's lines on, so that a row's column is a small number)
-  const double lines = picture_.lines(), base = std::floor(a / column_ / lines) * lines;
+  const double lines = picture_.lines();
+  double base = 0.0;
   const TimeSigMap& sig = ctx_.doc()->timeline->sigMap;
-  const double bar = static_cast<double>(ticksPerBar(sig.signatureAt(static_cast<Ticks>(a))));
-  int64_t bars = 1;
+  const double bar = static_cast<double>(ticksPerBar(sig.signatureAt(static_cast<Ticks>(pieces_.front().song(a)))));
+  int64_t bars = 1, bar0 = 0;
   while (ticks / (bar * static_cast<double>(bars)) > 12.0) bars *= 2;
-  const int64_t bar0 = sig.ticksToBarBeat(static_cast<Ticks>(a)).bar / bars * bars;
   const auto barAt = [&](double tick) {
     const auto at = static_cast<Ticks>(tick);
     const int64_t n = sig.ticksToBarBeat(at).bar;
     const Ticks t0 = sig.barToTicks(n), t1 = sig.barToTicks(n + 1);
     return static_cast<float>((static_cast<double>(n - bar0) + (tick - static_cast<double>(t0)) / static_cast<double>(t1 - t0)) / static_cast<double>(bars));
   };
-  const float tNow = static_cast<float>(2.0 * (now_ - window_.t0) / ticks - 1.0);
-  const float after = turn::smooth(after_), behind = mix(1.0f, 0.18f, front_);
+  const float tNow = depthOf(now_);
   // The dark around a highlight: none while nothing of it is in the box; it comes and goes within 0.3 s of the song.
   float dark = 0.0f;
   bool ahead = false;  // it is (also) in what comes after now: that part is there to be looked at
+  float lit = 0.0f;    // … how much, while it plays
   if (!shape_.empty()) {
-    const HighlightShape::Bounds& h = shape_.bounds();
     const auto in = [soft = 0.3 * ticksPerSecond(now_)](double far) { return turn::smooth(static_cast<float>(far / soft)); };
-    ahead = after > 0.0f && h.x1 > now_ && h.x0 < window_.t1;
-    dark = std::max(std::min(in(now_ - h.x0), in(h.x1 - window_.t0)), ahead ? after * (1.0f - front_) : 0.0f);
+    for (const Piece& p : pieces_)
+      for (const HighlightShape::Time& h : shape_.times()) {
+        const double x0 = std::max(h.x0 - p.by, p.from), x1 = std::min(h.x1 - p.by, p.to);
+        if (!(x1 > x0)) continue;
+        dark = std::max(dark, std::min(in(now_ - x0), in(x1 - window_.t0)));
+        if (unseen || !(x1 > now_)) continue;
+        ahead = true;
+        dark = std::max(dark, std::max(after, comes * in(window_.t1 - x0)) * (1.0f - front_));
+        lit = std::max(lit, in(window_.t1 - x0) * in(x1 - now_));
+      }
   }
   const float afterRise = ahead ? kAheadRise : kAfterRise, afterLight = ahead ? kAheadLight : kAfterLight;
-  const auto add = [&](double tick, float slotA, float slotB, float share, bool later) {
+  const Piece* of = nullptr;  // the last row's
+  const auto add = [&](const Piece& p, double tick, float slotA, float slotB, float share, bool later) {
     TerrainRow row;
     row.slotA = slotA, row.slotB = slotB, row.mix = share;
-    row.T = static_cast<float>(2.0 * (tick - window_.t0) / ticks - 1.0);
+    row.T = depthOf(tick);
     if (!rows_.empty()) {
-      const TerrainRow& p = rows_.back();
-      row.refA = p.slotA, row.refB = p.slotB, row.refMix = p.mix;
-      row.invDT = row.T - p.T > 1e-5f ? 1.0f / (row.T - p.T) : 0.0f;
+      const TerrainRow& r = rows_.back();
+      row.refA = r.slotA, row.refB = r.slotB, row.refMix = r.mix;
+      row.invDT = row.T - r.T > 1e-5f ? 1.0f / (row.T - r.T) : 0.0f;
     }
-    // Older: darker, slowly at first; at the back it is all but gone.
+    // Older: darker, slowly at first; at the back it is all but gone. To come: thin, and at the box' near edge it is only just there.
     const float age = 0.5f * std::max(0.0f, tNow - row.T);
-    const float light = later ? after * afterLight * (1.0f - front_) : behind * (1.0f - 0.9f * turn::smooth(age * 0.95f));
+    const float next = comes * mix(kComingLight, kComingLit, lit) * turn::smooth((1.0f - row.T) / kComingIn) * mix(kComingNear, 1.0f, turn::smooth(1.5f * (row.T - tNow)));
+    const float light = later ? std::max(after * afterLight, next) * (1.0f - front_) : behind * (1.0f - 0.9f * turn::smooth(age * 0.95f));
+    TerrainRowLook look{static_cast<float>(p.song(tick) / column_ + static_cast<double>(p.columns) - base), later ? mix(1.0f, mix(kComingRise, afterRise, after), away_) : 1.0f,
+                        mix(1.0f, light, away_) * dip_, barAt(p.song(tick))};
+    if (std::exchange(of, &p) != &p && !rows_.empty()) {  // over a seam the step from the one to the other has the colours of the one, not of all the song between them
+      rows_.push_back(row);
+      looks_.push_back({looks_.back().column, look.rise, look.alpha, looks_.back().bar});
+      row.refA = row.slotA, row.refB = row.slotB, row.refMix = row.mix, row.invDT = 0.0f;
+    }
     rows_.push_back(row);
-    looks_.push_back({static_cast<float>(tick / column_ - base), later ? mix(1.0f, afterRise, away_) : 1.0f, mix(1.0f, light, away_) * dip_, barAt(tick)});
+    looks_.push_back(look);
   };
-  // At `tick`, between the middles of the two slices around it.
-  const auto between = [&](double tick, bool later) {
-    const double at = std::max(0.0, tick / each - 0.5);
+  // At `tick`, between the middles of the two slices around it, those that are known.
+  const auto between = [&](const Piece& p, double tick, bool later) {
+    const Known k = known(p, later);
+    if (k.last < k.first) {
+      if (rows_.empty()) add(p, tick, static_cast<float>(kTerrainLiveSlot), static_cast<float>(kTerrainLiveSlot), 0.0f, later);
+      return;
+    }
+    const double at = std::max(0.0, p.song(tick) / each - 0.5);
     const auto n = static_cast<int64_t>(at);
-    add(tick, static_cast<float>(n % kTerrainSlots), static_cast<float>((n + 1) % kTerrainSlots), static_cast<float>(at - static_cast<double>(n)), later);
+    const auto slot = [&](int64_t i) { return static_cast<float>(slotOf(p, std::clamp(i, k.first, k.last))); };
+    add(p, tick, slot(n), slot(n + 1), static_cast<float>(at - static_cast<double>(n)), later);
   };
-  const auto live = [&] {
-    if (rows_.empty()) between(a, false);
-    frontRow_ = static_cast<uint32_t>(rows_.size());
-    add(now_, static_cast<float>(kTerrainLiveSlot), static_cast<float>(kTerrainLiveSlot), 0.0f, false);
+  const auto live = [&](const Piece& p) {
+    if (rows_.empty()) between(p, p.from, false);
+    add(p, now_, static_cast<float>(kTerrainLiveSlot), static_cast<float>(kTerrainLiveSlot), 0.0f, false);
+    frontRow_ = static_cast<uint32_t>(rows_.size() - 1);
   };
   bool passed = !wall_;
-  const bool unseen = away_ >= 1.0f && after <= 0.0f;  // what lies after now
-  if (!wall_ || now_ > a) between(a, now_ < a);
-  for (int64_t n = first; n <= last; ++n) {
-    const double at = (static_cast<double>(n) + 0.5) * each;
-    if (at <= a) continue;
-    if (at >= b) break;
-    if (!passed && at > now_) {
-      live(), passed = true;
-      if (unseen) break;
-      between(now_, true);
+  float seen = 0.0f;  // bars, all pieces together
+  for (const Piece& p : pieces_) {
+    const bool end = &p == &pieces_.back();
+    if (unseen && passed && wall_) break;
+    base = std::floor((p.song(p.from) / column_ + static_cast<double>(p.columns)) / lines) * lines;
+    bar0 = sig.ticksToBarBeat(static_cast<Ticks>(p.song(p.from))).bar / bars * bars;
+    if (!wall_ || now_ != p.from) between(p, p.from, now_ < p.from);
+    const Known back = known(p, false), next = known(p, true);
+    for (int64_t n = std::max(first(p), back.first), n1 = std::min(last(p), std::max(back.last, next.last)); n <= n1; ++n) {
+      const double at = (static_cast<double>(n) + 0.5) * each - p.by;
+      if (at <= p.from) continue;
+      if (at >= p.to) break;
+      if (!passed && at > now_) {
+        live(p), passed = true;
+        if (unseen) break;
+        between(p, now_, true);
+      }
+      const bool later = passed && now_ < at && wall_;
+      if (whole && (later ? n < next.first || n > next.last : n > back.last)) continue;
+      add(p, at, static_cast<float>(slotOf(p, n)), static_cast<float>(slotOf(p, n)), 0.0f, later);
     }
-    if (whole && static_cast<double>(n + 1) * each > heard) continue;
-    add(at, static_cast<float>(n % kTerrainSlots), static_cast<float>(n % kTerrainSlots), 0.0f, passed && now_ < at && wall_);
-  }
-  if (!passed) live();
-  if (!(unseen && wall_) && window_.t1 - now_ > 1e-6 * ticks) {
-    if (wall_ && rows_.size() == frontRow_ + 1) between(now_, true);
-    between(b, wall_ || now_ < a);
+    if (!passed && (end || now_ < p.to)) live(p), passed = true;
+    if (!(unseen && wall_ && passed) && (!end || p.to - now_ > 1e-6 * ticks)) {
+      if (wall_ && passed && now_ < p.to && rows_.size() == frontRow_ + 1) between(p, now_, true);
+      between(p, p.to, now_ < p.to && (wall_ || now_ < a));
+    }
+    if (of == &p) seen += looks_.back().bar - barAt(p.song(p.from));
   }
   if (!wall_) frontRow_ = static_cast<uint32_t>(rows_.size() - 1);
   if (rows_.size() < 2) return false;
@@ -859,7 +1050,7 @@ bool TurnView::prepare(TexturePool* images) {
     pic.field.veil = look != MarkLook::Outline;
     pic.field.alpha = (pic.field.veil ? away_ : mix(kMarkInk / 255.0f, 0.88f, away_)) * (1.0f - front_) * dip_;
     pic.field.widthPx = mix(kMarkWidth, kMarkOnLand, away_) * s;
-    pic.field.dash = std::max(1e-3f, mix(1.0f, kRopeDash, away_) * (kMarkDash + kMarkGap) * s / static_cast<float>(std::max(1, r.w)) * (looks_.back().bar - looks_.front().bar));
+    pic.field.dash = std::max(1e-3f, mix(1.0f, kRopeDash, away_) * (kMarkDash + kMarkGap) * s / static_cast<float>(std::max(1, r.w)) * seen);
     pic.field.above = tint(kMarkBoost), pic.field.below = tint(kMarkCut);
   }
   pic.ruleAlpha = 0.08f * away_, pic.barAlpha = 0.17f * away_ * (1.0f - front_);
@@ -870,6 +1061,7 @@ bool TurnView::prepare(TexturePool* images) {
     if (rank <= (across_.row1 - across_.row0 < 0.5 * kRows ? 2 : 1) && rules < kTerrainRules) pic.rules[rules++] = static_cast<float>(rowOfHz(hz));
   });
   pic.front = frontRow_;
+  pic.through = playing_ && comes > 0.0f;  // (now is what is read: what comes next lies before it, not over it)
 
   curves_.clear();
   if (wall_ && away_ > 0.0f) {
@@ -969,7 +1161,8 @@ void TurnView::paint(PaintContext& ctx) {
   if (away_ < kOver) {
     if (there) {  // (what the flat picture has over that one for its strokes: half as high as the land is, that is nowhere far from it)
       const double t0 = window_.t0, per = 2.0 / (window_.t1 - window_.t0);
-      picture_.drawStrokes(dl, span(), across_.row0, across_.row1, 1.0f - turn::smooth(away_ / kOver),
+      const double from = std::max(0.0, t0), px = pane_.devicePxPerTick();  // (so near to Flat the box has the flat picture's span, in one piece)
+      picture_.drawStrokes(dl, {from, px, 0.0f, static_cast<float>(std::max(1.0, (window_.t1 - from) * px))}, across_.row0, across_.row1, 1.0f - turn::smooth(away_ / kOver),
                            [&](double tick, double row) { return view_(across_.at(row), 0.0f, static_cast<float>((tick - t0) * per - 1.0)); });
     }
     const uint32_t from = dl.vtxCurrentIdx();
@@ -1028,18 +1221,22 @@ void TurnView::paintLabels(PaintContext& ctx, float alpha) {
   // (the side F = −1 is the near one while T points to the right)
   const float side = view_.R[2] >= 0.0f ? -1.0f : 1.0f;
   const TimeSigMap& sig = ctx_.doc()->timeline->sigMap;
-  const double ticks = window_.t1 - window_.t0, a = std::max(0.0, window_.t0);
-  const double bar = static_cast<double>(ticksPerBar(sig.signatureAt(static_cast<Ticks>(a))));
+  if (pieces_.empty()) return;
+  const double ticks = window_.t1 - window_.t0;
+  const double bar = static_cast<double>(ticksPerBar(sig.signatureAt(static_cast<Ticks>(pieces_.front().song(pieces_.front().from)))));
   int64_t bars = 1;
   while (ticks / (bar * static_cast<double>(bars)) > 12.0) bars *= 2;
-  for (int64_t k = sig.ticksToBarBeat(static_cast<Ticks>(a)).bar / bars * bars;; k += bars) {
-    const auto tick = static_cast<double>(sig.barToTicks(k));
-    if (tick > window_.t1) break;
-    if (tick < a) continue;
-    const auto t = static_cast<float>(2.0 * (tick - window_.t0) / ticks - 1.0);
-    const Vec2 at = view_(side, -turn::kHeight, t);
-    const std::string_view name(buf, static_cast<size_t>(std::max(0, std::snprintf(buf, sizeof buf, "%lld", static_cast<long long>(k + 1)))));
-    say({at.x + side * gap, at.y + 0.5f * gap}, side < 0.0f ? 1.0f : 0.0f, name, alpha * along * (0.35f + 0.65f * (0.5f + 0.5f * t)), 0.6f * size);
+  for (const Piece& p : pieces_) {
+    const double a = p.song(p.from), b = p.song(p.to);
+    for (int64_t k = sig.ticksToBarBeat(static_cast<Ticks>(a)).bar / bars * bars;; k += bars) {
+      const auto tick = static_cast<double>(sig.barToTicks(k));
+      if (tick > b || (tick == b && &p != &pieces_.back())) break;  // (at a seam: where the song goes on)
+      if (tick < a) continue;
+      const float t = depthOf(tick - p.by);
+      const Vec2 at = view_(side, -turn::kHeight, t);
+      const std::string_view name(buf, static_cast<size_t>(std::max(0, std::snprintf(buf, sizeof buf, "%lld", static_cast<long long>(k + 1)))));
+      say({at.x + side * gap, at.y + 0.5f * gap}, side < 0.0f ? 1.0f : 0.0f, name, alpha * along * (0.35f + 0.65f * (0.5f + 0.5f * t)), 0.6f * size);
+    }
   }
 }
 
@@ -1145,7 +1342,7 @@ void TurnView::readPointer() {
                     turn::onPlane(view_, *pointer_, static_cast<float>(2.0 * (now_ - window_.t0) / (window_.t1 - window_.t0) - 1.0), F, H) && std::fabs(F) <= 1.0f &&
                     std::fabs(H) <= turn::kHeight;
   if (free && hand_ && mode_ != TurnMode::Front && (pane_.tool() != nullptr || !edge)) {
-    if (!hover_.valid()) (void)pane_.tell(*hand_, landMap(), lines);
+    if (!hover_.valid()) (void)pane_.tell(*hand_, landMap(hand_->x), lines);
   } else if (edge) {
     const double row = across_.rowOf(F);
     const float hz = static_cast<float>(hzOfRow(row));
@@ -1492,21 +1689,27 @@ Cursor TurnView::cursorAt(Vec2 p) const {
   const PlotTool* t = pane_.holder_ != nullptr ? pane_.holder_ : hand();
   if (t == nullptr) return Cursor::Arrow;
   const std::optional<Vec2> at = placeAt(p, pane_.holder_ != nullptr);
-  return at ? t->cursorAt(*at, landMap()) : Cursor::Arrow;
+  return at ? t->cursorAt(*at, landMap(at->x)) : Cursor::Arrow;
 }
 
 // ---- the tool in hand (VS.13) -----------------------------------------------------------------------------------------------
 
 PlotTool* TurnView::hand() const noexcept { return pane_.tool() != nullptr ? pane_.tool() : mode_ != TurnMode::Front ? pane_.highlight_ : nullptr; }
 
-PlotMap TurnView::landMap() const noexcept {
+PlotMap TurnView::landMap(std::optional<float> x) const noexcept {
+  if (pieces_.empty()) return mapOf({});
+  const IRect r = pane_.plotRect();
+  return mapOf(pieces_[pieceAt(x ? boxAt(2.0f * (*x - static_cast<float>(r.x)) / static_cast<float>(std::max(1, r.w)) - 1.0f) : now_)]);
+}
+
+PlotMap TurnView::mapOf(const Piece& p) const noexcept {
   PlotMap m;
   m.rect = pane_.plotRect();
-  m.tick0 = window_.t0;
+  m.tick0 = p.song(window_.t0);
   m.ticksPerPx = (window_.t1 - window_.t0) / std::max(1, m.rect.w);
   m.row0 = pane_.row0(), m.row1 = pane_.row1();
   m.scale = tree() ? tree()->scale() : 1.0f;
-  m.run = run_;
+  m.run = (run_ << 16) ^ static_cast<uint32_t>(p.turn);
   return m;
 }
 
@@ -1530,7 +1733,7 @@ std::optional<Vec2> TurnView::placeAt(Vec2 p, bool held) const {
 bool TurnView::overSong(Vec2 p) const {
   if (mode_ == TurnMode::Front) return true;  // (it is at now)
   const double tick = window_.t0 + 0.5 * (static_cast<double>(land_.past({p.x + grip_.x, p.y + grip_.y}, from_).T) + 1.0) * (window_.t1 - window_.t0);
-  return tick >= std::max(0.0, window_.t0) && tick <= window_.t1;
+  return tick >= (pieces_.empty() ? std::max(0.0, window_.t0) : pieces_.front().from) && tick <= window_.t1;
 }
 
 std::optional<Land::Place> TurnView::touched(Vec2 p) const {
@@ -1571,6 +1774,16 @@ bool TurnView::give(const PointerEvent& e) {
     if (hand_ && e.type == PointerType::Move) t->leave(), hand_.reset(), changed();
     return held;
   }
+  // Where the song jumps under it a brush goes on, a highlight as if there were no jump; what is about one stretch of the song stays on
+  // the side where it began.
+  const float x0 = static_cast<float>(pane_.plotRect().x), wide = static_cast<float>(std::max(1, pane_.plotRect().w));
+  const Piece* on = pieces_.empty() ? nullptr : &pieces_[pieceAt(boxAt(2.0f * (at->x - x0) / wide - 1.0f))];
+  if (on != nullptr && e.type == PointerType::Down) heldTurn_ = on->turn, heldBy_ = on->by;
+  const bool runs = on != nullptr && t->runsOn() && (pane_.holder_ != nullptr || e.type == PointerType::Down);
+  if (on != nullptr && pane_.holder_ != nullptr && !runs && !t->leaps() && on->turn != heldTurn_) {
+    on = &*std::min_element(pieces_.begin(), pieces_.end(), [&](const Piece& a, const Piece& b) { return std::abs(a.turn - heldTurn_) < std::abs(b.turn - heldTurn_); });
+    at->x = std::clamp(at->x, x0 + 0.5f * (depthOf(on->from) + 1.0f) * wide, x0 + 0.5f * (depthOf(on->to) + 1.0f) * wide);
+  }
   PointerEvent there = e;
   there.pos = *at;
   hand_ = at;
@@ -1582,9 +1795,11 @@ bool TurnView::give(const PointerEvent& e) {
       grip_ = {seen.x - e.pos.x, seen.y - e.pos.y};
     }
   }
-  const bool took = pane_.toolPointer(there, landMap(), true);
+  PlotMap map = on != nullptr ? mapOf(*on) : landMap();
+  if (runs) map.tick0 = window_.t0 + heldBy_, map.land = folds_ ? &time_ : &plain_, map.landBy = heldBy_;
+  const bool took = pane_.toolPointer(there, map, true);
   if (pane_.holder_ != nullptr) pointed_.clear();
-  if (pane_.holder_ == nullptr) sizing_ = false;
+  if (pane_.holder_ == nullptr) sizing_ = false, heldBy_ = 0.0;
   else if (e.type == PointerType::Down) sizing_ = pane_.holder_->sizing(), sizeFrom_ = e.pos, sizeAt_ = *at;
   if (took || e.type == PointerType::Move) changed();
   return took;
@@ -1621,21 +1836,25 @@ void TurnView::aim(Mods mods) {
 }
 
 Vec2 TurnView::onLand(double tick, double hz) const {
-  const float F = across_.at(rowOfHz(hz)), T = static_cast<float>(2.0 * (tick - window_.t0) / (window_.t1 - window_.t0) - 1.0);
+  double at = tick - time_.at(now_).by;  // (in a loop it may be there more than once: the one nearest to now)
+  bool there = false;
+  for (const Piece& p : pieces_)
+    if (const double x = tick - p.by; x >= p.from && x <= p.to && (!there || std::fabs(x - now_) < std::fabs(at - now_))) at = x, there = true;
+  const float F = across_.at(rowOfHz(hz)), T = depthOf(at);
   return view_(F, land_.cloth(F, T), T);
 }
 
 std::optional<TurnView::Spot> TurnView::spotAt(Vec2 p) const {
   const std::optional<Vec2> at = placeAt(p, false);
   if (!at) return std::nullopt;
-  const PlotMap m = landMap();
+  const PlotMap m = landMap(at->x);
   return Spot{m.tickAt(at->x), static_cast<double>(m.hzAt(at->y))};
 }
 
 // Its lines over the land: bent with it, faint where something of it stands before them.
-void TurnView::layOver(DrawList& dl, const PlotMap& m, std::span<const Vec2> points, const Laid& how) {
+void TurnView::layOver(DrawList& dl, const PlotMap& m, const Piece& on, std::span<const Vec2> points, const Laid& how) {
   if (points.size() < 2) return;
-  const float step = 5.0f * m.scale, last = rows_.back().T;
+  const float step = 5.0f * m.scale, begin = std::max(rows_.front().T, depthOf(on.from)), last = std::min(rows_.back().T, depthOf(on.to));
   // Where it goes.
   rope_.clear();
   float way = 0.0f;  // along the line, in the picture: its dashes stay where they are, however it is turned
@@ -1647,7 +1866,7 @@ void TurnView::layOver(DrawList& dl, const PlotMap& m, std::span<const Vec2> poi
       const float s = static_cast<float>(k) / static_cast<float>(n);
       const Vec2 at{mix(a.x, b.x, s), mix(a.y, b.y, s)};
       Rope r{across_.at(m.rowAt(at.y)), 2.0f * (at.x - static_cast<float>(m.rect.x)) / static_cast<float>(std::max(1, m.rect.w)) - 1.0f, -turn::kHeight, way + s * length};
-      r.in = std::fabs(r.F) <= 1.0f && r.T >= rows_.front().T && r.T <= last;
+      r.in = std::fabs(r.F) <= 1.0f && r.T >= begin && r.T <= last;
       if (r.in) r.H = land_.cloth(r.F, r.T);
       rope_.push_back(r);
     }
@@ -1722,34 +1941,40 @@ void TurnView::paintTool(PaintContext& ctx, float alpha) {
   const float wide = static_cast<float>(std::max(1, m.rect.w)), high = static_cast<float>(std::max(1, m.rect.h));
   const float F = held ? across_.at(m.rowAt(hand_->y)) : 0.0f, T = held ? 2.0f * (hand_->x - static_cast<float>(m.rect.x)) / wide - 1.0f : 0.0f;
   float nearest = std::numeric_limits<float>::max(), H = 0.0f;
-  if (const MarkLook look = picture_.marks().look; look == MarkLook::Cloud || look == MarkLook::Contours)
-    t->held([&](const PlotTool::Held& h) {
-      picture_.outlineOf(h.band, h.from, window_.t0, window_.t1, [&](const EqMarks::Outline& o) {
-        outline_.clear();
-        for (const OutlinePoint& q : o.points) outline_.push_back({m.xOf(q.tick), m.yOf(static_cast<double>(q.row))});
-        layOver(ctx.dl, m, outline_, {withAlpha(o.colour, h.chosen ? 235 : 160), (h.chosen ? 1.5f : 1.0f) * m.scale, true, o.dynamic});
+  // What it has in a loop is there as often as the loop is.
+  const size_t about = pieces_.empty() ? 0 : pieceAt(now_), p0 = about > kMostLaid / 2 ? about - kMostLaid / 2 : 0;
+  for (size_t i = p0; i < std::min(pieces_.size(), p0 + kMostLaid); ++i) {
+    const Piece& p = pieces_[i];
+    const PlotMap map = mapOf(p);
+    if (const MarkLook look = picture_.marks().look; look == MarkLook::Cloud || look == MarkLook::Contours)
+      t->held([&](const PlotTool::Held& h) {
+        picture_.outlineOf(h.band, h.from, p.song(p.from), p.song(p.to), [&](const EqMarks::Outline& o) {
+          outline_.clear();
+          for (const OutlinePoint& q : o.points) outline_.push_back({map.xOf(q.tick), map.yOf(static_cast<double>(q.row))});
+          layOver(ctx.dl, map, p, outline_, {withAlpha(o.colour, h.chosen ? 235 : 160), (h.chosen ? 1.5f : 1.0f) * m.scale, true, o.dynamic});
+        });
       });
+    t->lines(map, [&](const PlotTool::Line& line) {
+      layOver(ctx.dl, map, p, line.points, {line.colour, line.width, line.under, line.dashed});
+      if (line.grips && mode_ != TurnMode::Front)
+        for (const Rope& r : rope_) {
+          const bool there = r.in && r.seen;
+          if (!grips_.empty() && !there) grips_.back().on = false;
+          if (there) grips_.push_back({view_(r.F, r.H, r.T), {r.F, r.H, r.T}, &r != &rope_.back()});
+        }
+      if (!held || !line.under) return;
+      // How high the nearest of them lies round the hand: the middle of the ring, or on the line. (Not the ground there: a cut is a hole.)
+      const auto away = [&](const Rope& r) { return std::hypot((r.F - F) * high, (r.T - T) * wide); };
+      float least = nearest, sum = 0.0f;
+      for (const Rope& r : rope_) least = r.in ? std::min(least, away(r)) : least;
+      if (least >= nearest) return;
+      nearest = least;
+      int n = 0;
+      for (const Rope& r : rope_)
+        if (r.in && away(r) <= 2.0f * least + 10.0f * m.scale) sum += r.H, ++n;
+      H = sum / static_cast<float>(n);
     });
-  t->lines(m, [&](const PlotTool::Line& line) {
-    layOver(ctx.dl, m, line.points, {line.colour, line.width, line.under, line.dashed});
-    if (line.grips && mode_ != TurnMode::Front)
-      for (const Rope& r : rope_) {
-        const bool there = r.in && r.seen;
-        if (!grips_.empty() && !there) grips_.back().on = false;
-        if (there) grips_.push_back({view_(r.F, r.H, r.T), {r.F, r.H, r.T}, &r != &rope_.back()});
-      }
-    if (!held || !line.under) return;
-    // How high the nearest of them lies round the hand: the middle of the ring, or on the line. (Not the ground there: a cut is a hole.)
-    const auto away = [&](const Rope& r) { return std::hypot((r.F - F) * high, (r.T - T) * wide); };
-    float least = nearest, sum = 0.0f;
-    for (const Rope& r : rope_) least = r.in ? std::min(least, away(r)) : least;
-    if (least >= nearest) return;
-    nearest = least;
-    int n = 0;
-    for (const Rope& r : rope_)
-      if (r.in && away(r) <= 2.0f * least + 10.0f * m.scale) sum += r.H, ++n;
-    H = sum / static_cast<float>(n);
-  });
+  }
   if (nearest < std::numeric_limits<float>::max()) {
     const Vec2 plumb[2] = {*pointer_, view_(F, H, T)};
     if (std::hypot(plumb[1].x - plumb[0].x, plumb[1].y - plumb[0].y) > kPlumb * m.scale) {
