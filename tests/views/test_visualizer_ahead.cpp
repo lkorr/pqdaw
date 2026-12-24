@@ -432,14 +432,14 @@ TEST_CASE("visualizer ahead: the land is what was played and what comes, in othe
 
 // VS.25: the plane is what it is there without a loop, slice by slice; no part of the box is without one.
 TEST_CASE("visualizer ahead: the plane lies over what was played and over what comes, and goes on over the seams") {
-  Rounds plain;
+  Rounds plain(1000, 589);  // (high enough for a rib on every bar)
   plain.open(16.0, "Pad");
   paintedOn(plain);
   plain.play(13.0, 0.5);
   const EqPlane& there = plain.turn().eqPlane();
   for (const bool ahead : {true, false}) {
     CAPTURE(ahead);
-    Rounds s;
+    Rounds s(1000, 589);
     s.open(16.0, "Pad");
     paintedOn(s);
     s.loop(8.0, 10.0);

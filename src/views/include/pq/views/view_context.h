@@ -328,6 +328,7 @@ struct ViewPrefs {
   // CI.3 (View > Keep Circuit Mixers in View): the floating circuit's column of track headers and mixers stays at the
   // window's right edge whatever the pan and zoom. Off (the default): it is at the lanes' right end and scrolls with them.
   bool circuitPinMixers = false;
+  bool visualizerMixer = true;  // VS.34: the Visualizer's names are a small mixer
   float circuitWindowX = 0.0f, circuitWindowY = 0.0f, circuitWindowW = 0.0f, circuitWindowH = 0.0f;
   // VS.2: the Visualizer's place (as the circuit window's), the height of its upper view, and which of the two it shows.
   float visualizerX = 0.0f, visualizerY = 0.0f, visualizerW = 0.0f, visualizerH = 0.0f;

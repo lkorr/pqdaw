@@ -156,8 +156,8 @@ struct Both {
     d.advance(0.1);
   }
   void all() {
-    REQUIRE_FALSE(w->legend().backRect().empty());
-    d.click(centre(w->legend().backRect()));
+    REQUIRE_FALSE(w->back().backRect().empty());
+    d.click(centre(w->back().backRect()));
     d.advance(0.1);
   }
   void esc() {

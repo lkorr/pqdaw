@@ -3,13 +3,15 @@
 // VS.2: the Visualizer window (pq/views/visualizer.h).
 //
 //   ┌ Visualizer ───────────────────────────────────────── × ┐
-//   │ ◂ Drums   ■ Kick  ■ Snare  ■ Hats ▸  …                 │   Legend: every shown source by name and colour
+//   │ [Follow] ◂ All        [Mixer] [Summed] [After] [views]  │   the way back
 //   │ [Find][EQ Line][EQ Brush] [EQ · Drums ▾]                │   ToolStrip: what the pointer does in the spectrogram, to which EQ;
 //   │ (its controls)            [Marks] [Flat][3D][Front]     │   what the EQ's lines and strokes leave in it (eq_marks.h, VS.13);
 //   │                                                         │   from where it is seen (turn_view.h, VS.10)
 //   │ ┌ StereoPane: every source between left and right ────┐ │
 //   │ ├ splitter ───────────────────────────────────────────┤ │
 //   │ │ PrintPane: the spectrogram on the song's time       │ │   either view can be hidden, not both
+//   │ Drums │ ■ Kick │ ■ Snare │ ■ Hats ▸ │ …        │ Master │   SourceBar (VS.34): every shown source by name and colour, each a
+//   │ ┃▌ -3 │ ┃▌ -2  │ ┃▌ -6   │ ┃▌ -9   │          │ ┃▌ -1  │   strip of the mixer; [Mixer] off: the names alone (Legend)
 //   └─────────────────────────────────────────────────────────┘
 // Over both views: HighlightReadout (VS.3), who sounds in what is drawn around in one of them.
 // The big window of the ordinary EQ (VS.4b): the EQ tools draw on the chain of what is shown, a track's, a group's or the
@@ -36,7 +38,9 @@
 #include "band_history.h"
 #include "band_level.h"
 #include "highlight_readout.h"
+#include "legend.h"
 #include "print_pane.h"
+#include "source_bar.h"
 #include "source_colours.h"
 #include "source_set.h"
 #include "stereo_pane.h"
@@ -53,66 +57,9 @@ namespace pq::views::visualizer {
 class EqLines;      // eq_lines.h
 class EqBrushTool;  // eq_brush_tool.h
 
-// The names: a click shows one alone (again: all), a double-click or its arrow opens a group, hovering lights one.
-class Legend final : public ui::Control {
-public:
-  static constexpr float kRowH = 22.0f;  // logical px
-  static constexpr int kMaxLines = 3;    // more names than fit are cut shorter
-  struct Item {
-    doc::TrackId track;
-    std::string name;
-    Oklch colour;
-    bool group = false, sounds = true;
-    friend bool operator==(const Item&, const Item&) = default;
-  };
-  Legend();
-  // `back`: the group whose members these are (empty: none); `only`: the one shown alone (invalid: all are).
-  void set(std::vector<Item> items, std::string back, doc::TrackId only);
-  std::function<void(doc::TrackId)> onHover;               // invalid: none
-  std::function<void(doc::TrackId, bool open)> onPick;     // open: its members
-  std::function<void()> onBack;
-  // The one the pointer is on in a picture: its name is lit, nothing else happens. Invalid: none.
-  void setLit(doc::TrackId t);
-  doc::TrackId lit() const noexcept { return lit_; }
-
-  int32_t heightFor(int32_t width) const;  // device px
-  void setIndent(int32_t px);              // where the first line begins, device px: something else is there
-  const std::vector<Item>& items() const noexcept { return items_; }
-  ui::IRect itemRect(size_t i) const noexcept;
-  ui::IRect backRect() const noexcept;
-
-  void paint(ui::PaintContext& ctx) override;
-  bool onPointer(const ui::PointerEvent& e) override;
-  void onHoverChanged(bool hovered) override;
-  ui::Cursor cursorAt(ui::Vec2 p) const override;
-  ui::InfoText info() const override;
-
-private:
-  struct Place {
-    int32_t x = 0, y = 0, w = 0;  // from the legend's corner; h: a row
-  };
-  int32_t place(int32_t width, std::vector<Place>& out) const;  // the back chip, then the items; returns the lines
-  void ensurePlaced() const;
-  int hit(ui::Vec2 p) const;  // −2 nothing, −1 back, else the item
-  void hover(int i);
-  std::vector<Item> items_;
-  std::string back_;
-  doc::TrackId only_, lit_;
-  doc::TrackId pressed_;      // the last click was on; invalid: on none of them
-  bool pressedBack_ = false;
-  int hover_ = -2;
-  mutable std::vector<Place> places_;
-  mutable int32_t placedW_ = -1;
-  int32_t indent_ = 0;
-};
-
-// What a chain adds, as one more track in the lists.
-inline constexpr doc::TrackId kAddedTrack{UINT32_MAX};
-inline constexpr Oklch kAddedColour{0.70f, 0.0f, 0.0f};
-
 class VisualizerWindow final : public ui::FloatingWindow, private ui::TreeObserver {
 public:
-  static constexpr float kMinW = 380.0f, kMinH = 252.0f;
+  static constexpr float kMinW = 380.0f, kMinH = 280.0f;
   static constexpr float kSoundsBeside = 600.0f;  // VS.12: from this width on [Ø] [Summed] [After] are in the top row
   enum class View : uint8_t { Stereo, Spectrogram };
 
@@ -122,7 +69,10 @@ public:
   bool shown(View v) const noexcept;
   void closed();  // (the layer destroys it a frame later)
 
-  Legend& legend() const noexcept { return *legend_; }
+  Legend& legend() const noexcept { return *legend_; }  // the names
+  Legend& back() const noexcept { return *back_; }      // the way back, at the top
+  SourceBar& bar() const noexcept { return *bar_; }
+  ui::Toggle& mixerToggle() const noexcept { return *mixer_; }
   StereoPane& stereo() const noexcept { return *stereo_; }
   PrintPane& print() const noexcept { return *print_; }
   ui::Splitter& splitter() const noexcept { return *split_; }
@@ -181,6 +131,8 @@ private:
   void applyTool();  // VS.4: what the strip says, and the document, into the pane's hand
   void applyTurn();  // VS.10: the buttons and the tools, as the picture is seen
   void addSounds();
+  void addBar();  // VS.34
+  std::vector<uint32_t> inBar() const;  // whose names are there: what is shown, and who is not only because of a solo
   uint32_t numberOf(doc::TrackId track) const noexcept;  // its source's (BandMotion::kMaster: it has none)
   void readChain();  // VS.12: summing_, after_ and chain_ for what is shown
   // Whether source `i` of the port is in the sound that is shown: all are, but in a sum and after a chain those that do not go into it.
@@ -227,7 +179,7 @@ private:
     bool addedOnly = false, master = false;
     PlotMode tool = PlotMode::Find, put = PlotMode::Find;
     PlotMode left = PlotMode::Find;   // what was in hand when the pictures had followed: else the user took something else
-    int32_t namesH = 0, toolsH = 0;   // their room stays, so that nothing moves under the pointer that goes from S to S
+    int32_t barH = 0, toolsH = 0;   // their room stays, so that nothing moves under the pointer that goes from S to S
     // The card's:
     std::string within;
     bool after = false, summing = false;
@@ -239,7 +191,9 @@ private:
   };
   ViewContext& ctx_;
   VisualizerPort& port_;
-  Legend* legend_ = nullptr;
+  SourceBar* bar_ = nullptr;
+  Legend *legend_ = nullptr, *back_ = nullptr;  // the bar's names; the way back
+  ui::Toggle* mixer_ = nullptr;
   ui::Toggle* stereoToggle_ = nullptr;
   ui::Toggle* printToggle_ = nullptr;
   ui::Splitter* split_ = nullptr;

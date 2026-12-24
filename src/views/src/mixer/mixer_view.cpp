@@ -116,38 +116,34 @@ uint64_t MixerView::foldStamp() const {
 }
 
 void MixerView::onDocument(const doc::StoreEvent& e) {
-  const doc::ChangeSet& c = e.changes;
-  if (e.kind != doc::StoreEventKind::Reset && !stale_ && foldStamp() == folds_) {
-    if (c.flags == doc::kChangeSequence || c.flags == doc::kChangeMetaData) return;
-    if (c.flags == doc::kChangeParam) {
-      bool all = false, any = false;
-      for (const doc::ParamRef& r : c.params) {
-        if (!doc::isTrackParam(r.kind)) continue;
-        any = true;
-        all = all || (r.kind != doc::ParamKind::TrackVolume && r.kind != doc::ParamKind::TrackPan && r.kind != doc::ParamKind::TrackSend);
-      }
-      if (!any) return;
-      if (shown()) {
-        const doc::Project& p = *e.after;
-        for (MixerStrip* s : strips_) {
-          if (!all && std::none_of(c.params.begin(), c.params.end(), [&](const doc::ParamRef& r) {
-                return doc::isTrackParam(r.kind) && (r.owner == s->trackId().value || r.target == s->trackId().value);
-              }))
-            continue;
-          const doc::Track* t = s->trackId() == (p.master ? p.master->id : doc::TrackId{}) ? p.master.get() : doc::findTrackPtr(p, s->trackId());
-          if (t == nullptr) {  // (not a param change's doing: the strips are not the document's)
-            stale_ = true;
-            sync();
-            return;
-          }
-          s->bind(p, *t);
-        }
-        return;
-      }
-    }
-  }
+  if (e.kind != doc::StoreEventKind::Reset && !stale_ && foldStamp() == folds_ && (shown() || MixerController::rebind(e, {})) && MixerController::rebind(e, strips_)) return;
   stale_ = true;
   if (shown()) sync();
+}
+
+bool MixerController::rebind(const doc::StoreEvent& e, std::span<MixerStrip* const> strips) {
+  const doc::ChangeSet& c = e.changes;
+  if (e.kind == doc::StoreEventKind::Reset) return false;
+  if (c.flags == doc::kChangeSequence || c.flags == doc::kChangeMetaData) return true;
+  if (c.flags != doc::kChangeParam) return false;
+  bool all = false, any = false;
+  for (const doc::ParamRef& r : c.params) {
+    if (!doc::isTrackParam(r.kind)) continue;
+    any = true;
+    all = all || (r.kind != doc::ParamKind::TrackVolume && r.kind != doc::ParamKind::TrackPan && r.kind != doc::ParamKind::TrackSend);
+  }
+  if (!any) return true;
+  const doc::Project& p = *e.after;
+  for (MixerStrip* s : strips) {
+    if (!all && std::none_of(c.params.begin(), c.params.end(), [&](const doc::ParamRef& r) {
+          return doc::isTrackParam(r.kind) && (r.owner == s->trackId().value || r.target == s->trackId().value);
+        }))
+      continue;
+    const doc::Track* t = s->trackId() == (p.master ? p.master->id : doc::TrackId{}) ? p.master.get() : doc::findTrackPtr(p, s->trackId());
+    if (t == nullptr) return false;  // (not a param change's doing: the strips are not the document's)
+    s->bind(p, *t);
+  }
+  return true;
 }
 
 // Strips follow the document: tracks in arrangement order (members of folded groups hidden), the returns, then the

@@ -394,7 +394,7 @@ TEST_CASE("VS.19 solo: the card is about others: a group opened or closed in the
     CHECK_FALSE(c.card().card().empty());  // (the highlight stays)
     c.press("Kick");
     CHECK(c.soloed() == "Kick");
-    c.d.click(centre(c.w->legend().backRect()));
+    c.d.click(centre(c.w->back().backRect()));
     c.d.advance(0.3);
     CHECK(c.drawn() == kAll);
     CHECK(c.ctx.listening() == nullptr);
@@ -409,7 +409,7 @@ TEST_CASE("VS.19 solo: the card is about others: a group opened or closed in the
     c.press("Snare");
     CHECK(c.ctx.listening() == nullptr);
     c.press("Kick");
-    c.d.click(centre(c.w->legend().backRect()));
+    c.d.click(centre(c.w->back().backRect()));
     c.d.advance(0.3);
     CHECK(c.ctx.listening() == nullptr);
   }

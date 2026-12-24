@@ -1061,7 +1061,7 @@ TEST_CASE("VS.4b window: opened from an EQ it shows its track and draws on that 
   CHECK(s.w->drawn().size() == 3);
   CHECK(s.w->target().eq == top);
   s.d.tree().layoutNow();
-  s.d.click(vtest::centre(s.w->legend().backRect()));
+  s.d.click(vtest::centre(s.w->back().backRect()));
   CHECK(s.w->drawn().size() == 1);
   // A port that lists the track only later.
   std::vector<VisualizerSource> all = std::exchange(s.port.list, {});

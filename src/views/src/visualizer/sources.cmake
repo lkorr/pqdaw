@@ -6,6 +6,7 @@ set(PQ_VIEWS_VISUALIZER_SOURCES
   src/visualizer/highlight_measure.cpp
   src/visualizer/highlight_readout.cpp
   src/visualizer/highlight_tool.cpp
+  src/visualizer/legend.cpp
   src/visualizer/print_compose.cpp
   src/visualizer/print_lift.cpp
   src/visualizer/print_pane.cpp
@@ -13,6 +14,7 @@ set(PQ_VIEWS_VISUALIZER_SOURCES
   src/visualizer/print_weights.cpp
   src/visualizer/row_gain.cpp
   src/visualizer/response_card.cpp
+  src/visualizer/source_bar.cpp
   src/visualizer/source_colours.cpp
   src/visualizer/source_eq.cpp
   src/visualizer/source_set.cpp

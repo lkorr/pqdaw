@@ -628,7 +628,7 @@ TEST_CASE("visualizer window: the names: point, click, double-click, Esc; the so
   CHECK(drawn() == all);
   s.d.click(arrow("Vocals"));
   CHECK(drawn() == "Vocal Double");
-  s.d.click(centre(w.legend().backRect()));
+  s.d.click(centre(w.back().backRect()));
   CHECK(drawn() == all);
   s.d.doubleClick(name("Bass"));  // no group: as a click
   CHECK(drawn() == "Bass");

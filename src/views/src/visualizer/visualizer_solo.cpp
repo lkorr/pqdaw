@@ -21,7 +21,7 @@ bool VisualizerWindow::followSolo() {
       kept_ = std::make_unique<Kept>();
       kept_->pick = pick_, kept_->solo = solo_, kept_->addedOnly = addedOnly_, kept_->master = master_;
       kept_->tool = kept_->left = tools_->mode(), kept_->put = put_;
-      kept_->namesH = legend_->rect().h, kept_->toolsH = tools_->rect().h;
+      kept_->barH = bar_->rect().h, kept_->toolsH = tools_->rect().h;
       kept_->within = readout_->within();
       kept_->after = after_, kept_->summing = summing_, kept_->container = container_, kept_->chain = chain_;
     }
